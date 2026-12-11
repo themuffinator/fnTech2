@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "shared/shared.h"
 #include "common/common.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 #include "common/json.h"
 #include "common/mapdb.h"
 
@@ -164,13 +165,133 @@ static void MapDB_ParseKeys(json_parse_t *parser, void *obj, const mapdb_key_t *
 	}
 }
 
+typedef struct {
+	const char *bsp;
+	const char *title;
+	uint8_t     unit;
+} classic_mapdb_entry_t;
+
+static void MapDB_PopulateClassicFallback(void)
+{
+	static const classic_mapdb_entry_t q2_units[] = {
+		{ "base1",   "Unit 1: Base",            1 },
+		{ "bunk1",   "Unit 2: Warehouse",       2 },
+		{ "jail1",   "Unit 3: Jail",            3 },
+		{ "mintro",  "Unit 4: Mines",           4 },
+		{ "fact1",   "Unit 5: Factory",         5 },
+		{ "power1",  "Unit 6: Power & Cooling", 6 },
+		{ "biggun",  "Unit 7: Big Gun",         7 },
+		{ "hangar1", "Unit 8: Hangar",          8 },
+		{ "city1",   "Unit 9: City",            9 },
+		{ "boss1",   "Unit 10: Boss",           10 },
+	};
+	static const classic_mapdb_entry_t xatrix_units[] = {
+		{ "xswamp",   "Unit 1: Swamps",         1 },
+		{ "xcompnd1", "Unit 2: Compound",       2 },
+		{ "xware",    "Unit 3: Warehouse",      3 },
+		{ "xsewer1",  "Unit 4: Sewer",          4 },
+		{ "xship",    "Unit 5: Moon Base",      5 },
+	};
+	static const classic_mapdb_entry_t rogue_units[] = {
+		{ "rmine1",   "Unit 1: Mines",          1 },
+		{ "rware1",   "Unit 2: Warehouse",      2 },
+		{ "rhangar1", "Unit 3: Hangar",         3 },
+		{ "rbase1",   "Unit 4: Research",       4 },
+		{ "rboss",    "Unit 5: Widow's Lair",   5 },
+	};
+	static const classic_mapdb_entry_t demo_units[] = {
+		{ "base1", "Outer Base",    1 },
+		{ "base2", "Installation",  2 },
+		{ "base3", "Comm Center",   3 },
+	};
+
+	const fntech2_profile_id_t profile_id = Com_ActiveGameProfileId();
+	const char *ep_id = "baseq2";
+	const char *ep_cmd = "newgame";
+	const char *ep_name = "Quake II";
+	const char *short_name = "Q2";
+	const classic_mapdb_entry_t *entries = q2_units;
+	size_t num_entries = q_countof(q2_units);
+
+	if (profile_id == FNTECH2_PROFILE_Q2_TEST) {
+		ep_id = "q2test";
+		ep_cmd = "map base1";
+		ep_name = "Quake II Test";
+		short_name = "Q2T";
+		entries = demo_units;
+		num_entries = q_countof(demo_units);
+	} else if (profile_id == FNTECH2_PROFILE_Q2_DEMO) {
+		ep_id = "q2demo";
+		ep_cmd = "newgame";
+		ep_name = "Quake II Demo";
+		short_name = "DEMO";
+		entries = demo_units;
+		num_entries = q_countof(demo_units);
+	} else if (fs_game && !Q_stricmp(fs_game->string, "xatrix")) {
+		ep_id = "xatrix";
+		ep_cmd = "newgame";
+		ep_name = "The Reckoning";
+		short_name = "XAT";
+		entries = xatrix_units;
+		num_entries = q_countof(xatrix_units);
+	} else if (fs_game && !Q_stricmp(fs_game->string, "rogue")) {
+		ep_id = "rogue";
+		ep_cmd = "newgame";
+		ep_name = "Ground Zero";
+		short_name = "ROG";
+		entries = rogue_units;
+		num_entries = q_countof(rogue_units);
+	}
+
+	// Keep only maps that actually exist in mounted archives (or all if none detected yet)
+	size_t available = 0;
+	for (size_t i = 0; i < num_entries; i++) {
+		if (FS_FileExists(va("maps/%s.bsp", entries[i].bsp)))
+			available++;
+	}
+	bool filter_by_fs = available > 0;
+	size_t out_count = filter_by_fs ? available : num_entries;
+
+	mapdb.num_episodes = 1;
+	mapdb.episodes = Z_TagMallocz(sizeof(mapdb_episode_t), TAG_MAPDB);
+	Q_strlcpy(mapdb.episodes[0].id, ep_id, sizeof(mapdb.episodes[0].id));
+	Q_strlcpy(mapdb.episodes[0].command, ep_cmd, sizeof(mapdb.episodes[0].command));
+	Q_strlcpy(mapdb.episodes[0].name, ep_name, sizeof(mapdb.episodes[0].name));
+	mapdb.episodes[0].needsSkillSelect = true;
+
+	mapdb.num_maps = out_count;
+	mapdb.maps = Z_TagMallocz(sizeof(mapdb_map_t) * out_count, TAG_MAPDB);
+
+	for (size_t i = 0, dst = 0; i < num_entries && dst < out_count; i++) {
+		if (filter_by_fs && !FS_FileExists(va("maps/%s.bsp", entries[i].bsp)))
+			continue;
+		mapdb_map_t *m = &mapdb.maps[dst++];
+		Q_strlcpy(m->bsp, entries[i].bsp, sizeof(m->bsp));
+		Q_strlcpy(m->title, entries[i].title, sizeof(m->title));
+		Q_strlcpy(m->episode, ep_id, sizeof(m->episode));
+		Q_strlcpy(m->short_name, short_name, sizeof(m->short_name));
+		m->unit = entries[i].unit;
+		m->sp = true;
+		m->coop = true;
+	}
+
+	Com_DPrintf("mapdb.json not found; using built-in %s campaign fallback (%zu units)\n",
+	            ep_name, mapdb.num_maps);
+}
+
 void MapDB_Init(void)
 {
+	if (!FS_FileExists("mapdb.json")) {
+		MapDB_PopulateClassicFallback();
+		return;
+	}
+
 	json_parse_t parser = {0};
 	
     if (Json_ErrorHandler(parser)) {
 		Com_WPrintf("Failed to load/parse mapdb.json[%s]: %s\n", parser.error_loc, parser.error);
 		MapDB_Shutdown();
+		MapDB_PopulateClassicFallback();
         return;
     }
 	

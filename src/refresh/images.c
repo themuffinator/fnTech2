@@ -26,6 +26,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "common/sizebuf.h"
 #include "system/system.h"
@@ -2228,7 +2229,18 @@ void IMG_GetPalette(void)
     return;
 
 fail:
-    Com_Error(ERR_FATAL, "Couldn't load %s: %s", R_COLORMAP_PCX, Q_ErrorString(ret));
+    {
+        const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+        Com_Error(ERR_FATAL,
+                  "Couldn't load %s: %s\n"
+                  "Active profile: %s | basedir: '%s' | homedir: '%s'\n"
+                  "Verify that +set basedir points to the parent directory containing '%s/' (not '%s/' itself).",
+                  R_COLORMAP_PCX, Q_ErrorString(ret),
+                  profile ? profile->key : "unknown",
+                  sys_basedir ? sys_basedir->string : "",
+                  sys_homedir ? sys_homedir->string : "",
+                  BASEGAME, BASEGAME);
+    }
 }
 
 static const cmdreg_t img_cmd[] = {

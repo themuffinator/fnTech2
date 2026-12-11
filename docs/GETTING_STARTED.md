@@ -44,6 +44,12 @@ the read-only game installation using `basedir` and `homedir`:
 Passing an explicit `+set homedir <path>` prevents fnTech2 from writing into
 your Windows `Saved Games\NightDive Studios\Quake II` directory.
 
+For a portable setup that stores configs, saves, and logs beside the executable
+without passing a full path, either launch with `+set fs_portable 1` or create
+an empty `portable.txt` file in the same directory as `fntech2`. When local
+game data (`baseq2/pak0.pak` or `Q2Game.kpf`) is present in the default
+directory, fnTech2 prefers it over Steam/GOG/Xbox auto-discovery.
+
 ## 3. Running a dedicated server
 
 ```powershell

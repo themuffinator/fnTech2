@@ -224,6 +224,7 @@ static unsigned     fs_count_strlwr;
 #endif
 
 static cvar_t       *fs_autoexec;
+static cvar_t       *fs_portable;
 
 #if USE_DEBUG
 static cvar_t       *fs_debug;
@@ -3955,6 +3956,46 @@ static void fs_game_generator(genctx_t *ctx)
 #include <windows.h>
 #endif
 
+static bool fs_real_path_exists(const char *path)
+{
+    return path && path[0] && os_access(path, F_OK) == 0;
+}
+
+static bool fs_dir_has_profile_data(const char *dir, int rerelease_mode)
+{
+    char probe[MAX_OSPATH];
+
+    if (!dir || !dir[0])
+        return false;
+
+    if (rerelease_mode == RERELEASE_MODE_YES) {
+        if (Q_snprintf(probe, sizeof(probe), "%s/Q2Game.kpf", dir) < sizeof(probe) &&
+            fs_real_path_exists(probe)) {
+            return true;
+        }
+    }
+
+    if (Q_snprintf(probe, sizeof(probe), "%s/" BASEGAME "/pak0.pak", dir) < sizeof(probe) &&
+        fs_real_path_exists(probe)) {
+        return true;
+    }
+
+    return false;
+}
+
+static bool fs_is_portable_mode(void)
+{
+    if (fs_portable && fs_portable->integer != 0)
+        return true;
+
+    return fs_real_path_exists("./portable.txt");
+}
+
+static bool fs_homedir_is_explicit(void)
+{
+    return sys_homedir && strcmp(sys_homedir->string, sys_homedir->default_string) != 0;
+}
+
 /*
 ================
 FS_FindBaseDir
@@ -3962,9 +4003,7 @@ FS_FindBaseDir
 */
 static void FS_FindBaseDir(void)
 {
-    // TODO: figure out something here. DEFGAME macro
-    // is empty by default which we should fix.
-    //static const char *defgame = "baseq2";
+    bool portable = fs_is_portable_mode();
 
     // Don't try to detect the base directory if it was already explicitly specified
     bool detect_base_dir = !strcmp(sys_basedir->string, sys_basedir->default_string);
@@ -3974,6 +4013,12 @@ static void FS_FindBaseDir(void)
 #ifdef _WIN32
     detect_base_dir &= !strcmp(sys_libdir->string, sys_libdir->default_string);
 #endif
+
+    // Prefer local game data beside the executable before falling back to store auto-discovery
+    if (detect_base_dir && fs_dir_has_profile_data(sys_basedir->string, com_rerelease->integer)) {
+        Com_DPrintf("Using local game data in '%s' (skipping store auto-discovery)\n", sys_basedir->string);
+        detect_base_dir = false;
+    }
 
     if (detect_base_dir) {
         // find Steam installation dir first
@@ -3994,9 +4039,14 @@ static void FS_FindBaseDir(void)
         }
     }
 
+    if (portable && !fs_homedir_is_explicit()) {
+        Cvar_Set("homedir", ".");
+        Com_Printf("Portable mode enabled: using '%s' as homedir\n", sys_homedir->string);
+    }
+
     // TODO: find a better home (lol) for me
 #ifdef _WIN32
-    if (com_rerelease->integer == RERELEASE_MODE_YES && !sys_homedir->string[0]) {
+    if (!portable && com_rerelease->integer == RERELEASE_MODE_YES && !sys_homedir->string[0]) {
         char homedir[MAX_OSPATH];
         if (Sys_GetRereleaseHomeDir(homedir, sizeof(homedir) - 2)) {
             FS_NormalizePath(homedir);
@@ -4021,6 +4071,7 @@ void FS_Init(void)
     Cmd_Register(c_fs);
 
     fs_autoexec = Cvar_Get("fs_autoexec", "1", 0);
+    fs_portable = Cvar_Get("fs_portable", "0", CVAR_NOSET);
 
 #if USE_DEBUG
     fs_debug = Cvar_Get("fs_debug", "0", 0);
@@ -4036,6 +4087,20 @@ void FS_Init(void)
 
     if (com_rerelease->integer != RERELEASE_MODE_NEVER) {
         FS_FindBaseDir();
+    } else if (fs_is_portable_mode() && !fs_homedir_is_explicit()) {
+        Cvar_Set("homedir", ".");
+        Com_Printf("Portable mode enabled: using '%s' as homedir\n", sys_homedir->string);
+    }
+
+    // Warn on a common misconfiguration: pointing basedir directly at baseq2/
+    {
+        char direct_pak[MAX_OSPATH], nested_pak[MAX_OSPATH];
+        if (Q_snprintf(direct_pak, sizeof(direct_pak), "%s/pak0.pak", sys_basedir->string) < sizeof(direct_pak) &&
+            Q_snprintf(nested_pak, sizeof(nested_pak), "%s/" BASEGAME "/pak0.pak", sys_basedir->string) < sizeof(nested_pak) &&
+            fs_real_path_exists(direct_pak) && !fs_real_path_exists(nested_pak)) {
+            Com_WPrintf("basedir '%s' contains pak0.pak directly; pass the parent directory containing '" BASEGAME "/' instead.\n",
+                        sys_basedir->string);
+        }
     }
 
     fs_game->changed = fs_game_changed;

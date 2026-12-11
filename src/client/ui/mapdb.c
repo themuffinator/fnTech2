@@ -29,8 +29,10 @@ static void MapDB_Run_f(void)
 
 	if (!strcmp(mapdb_type->string, "episode")) {
 		int episode = mapdb_episode->integer;
+		if (episode < 0 && mapdb->num_episodes > 0)
+			episode = 0;
 
-		if (episode < 0 || episode >= mapdb->num_episodes) {
+		if (episode < 0 || (size_t)episode >= mapdb->num_episodes) {
 			Com_WPrintf("bad _mapdb_episode\n");
 			return;
 		}
@@ -41,13 +43,16 @@ static void MapDB_Run_f(void)
 		Cbuf_AddText(&cmd_buffer, "\n");
 	} else if (!strcmp(mapdb_type->string, "level")) {
 		int level = mapdb_level->integer;
+		if (level < 0 && mapdb->num_maps > 0)
+			level = 0;
 
-		if (level < 0 || level >= mapdb->num_maps) {
+		if (level < 0 || (size_t)level >= mapdb->num_maps) {
 			Com_WPrintf("bad _mapdb_level\n");
 			return;
 		}
 
-		Cvar_Set("g_start_items", mapdb->maps[level].start_items);
+		const char *start_items = mapdb->maps[level].start_items;
+		Cvar_Set("g_start_items", start_items ? start_items : "");
 
 		Cbuf_AddText(&cmd_buffer, "map ");
 		Cbuf_AddText(&cmd_buffer, mapdb->maps[level].bsp);
