@@ -35,6 +35,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <versionhelpers.h>
 #endif
 
+#if USE_SDL
+#include <SDL3/SDL.h>
+#endif
+
 HINSTANCE                       hGlobalInstance;
 
 #if USE_WINSVC
@@ -833,6 +837,11 @@ void Sys_Error(const char *error, ...)
     Q_vsnprintf(text, sizeof(text), error, argptr);
     va_end(argptr);
 
+#if USE_REF
+    if (vid && vid->fatal_shutdown)
+        vid->fatal_shutdown();
+#endif
+
 #if USE_CLIENT
     Win_Shutdown();
 #endif
@@ -880,6 +889,10 @@ This function never returns.
 */
 void Sys_Quit(void)
 {
+#if USE_SDL
+    SDL_Quit();
+#endif
+
 #if USE_WINSVC
     if (statusHandle)
         longjmp(exitBuf, 1);

@@ -31,3 +31,12 @@ rules.
   `build-rerelease-game`) for engine-only default builds, and add generated
   documentation, compatibility ledger, roadmap, and automated C/Python unit
   tests.
+- Upgrade bundled **SDL3** to `3.4.22` (with Windows WASAPI audio, HIDAPI /
+  RawInput controller support, static fallback linking, and dummy test drivers)
+  and complete SDL3 driver modernization across video, input, audio, and Windows
+  lifecycle: fix `SDL_AudioStream` format negotiation and ring-buffer wrap
+  handling, 64-bit `SDL_WindowFlags`, indexed window-icon palette creation,
+  `SDL_GetWindowDisplayScale` HiDPI scaling, sub-pixel relative mouse
+  accumulation, high-resolution integer mouse-wheel stepping, primary-selection
+  paste, nanosecond event timestamp conversion, and clean Windows `SDL_Quit` /
+  `fatal_shutdown` handling.

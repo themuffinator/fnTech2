@@ -47,7 +47,8 @@ wraps under `subprojects/*.wrap`:
 - [zlib-ng](https://github.com/zlib-ng/zlib-ng) / [zlib](https://zlib.net/) —
   DEFLATE compression/decompression for archives, protocols, and PNGs.
 - [SDL3](https://github.com/libsdl-org/SDL) — cross-platform windowing, input,
-  and audio output.
+  and audio output (Meson build overlay adapted from
+  [Meson WrapDB](https://github.com/mesonbuild/wrapdb), MIT License).
 - [OpenAL Soft](https://openal-soft.org/) — spatial 3D audio and EFX reverb.
 - [libpng](http://www.libpng.org/pub/png/libpng.html) and
   [libjpeg-turbo](https://libjpeg-turbo.org/) — PNG and JPEG texture and

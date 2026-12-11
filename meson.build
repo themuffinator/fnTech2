@@ -433,7 +433,11 @@ if curl.found()
   config.set10('USE_CURL', true)
 endif
 
-sdl3 = dependency('sdl3', required: get_option('sdl3'))
+sdl3 = dependency('sdl3',
+  version:         '>= 3.2.0',
+  required:        get_option('sdl3'),
+  default_options: fallback_opt + [ 'werror=false' ],
+)
 if sdl3.found()
   client_src += 'src/unix/video/sdl.c'
   config.set('USE_SDL', 'USE_CLIENT')
@@ -712,6 +716,17 @@ if get_option('unit-tests')
     install: false,
   )
   test('game_profile_tests', game_profile_tests)
+
+  if sdl3.found()
+    sdl3_test_args = sdl3.type_name() == 'internal' ? ['-DFNTECH2_SDL3_INTERNAL=1'] : []
+    sdl3_tests = executable('sdl3_tests',
+      'tests/sdl3_tests.c',
+      dependencies: [sdl3],
+      c_args: sdl3_test_args,
+      install: false,
+    )
+    test('sdl3_tests', sdl3_tests)
+  endif
 endif
 
 config.set('REVISION',            0)

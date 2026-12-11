@@ -49,7 +49,7 @@ Meson resolves system packages first and falls back to the pinned wrap recipes
 in `subprojects/`:
 
 - `zlib-ng.wrap` (zlib License)
-- `sdl3.wrap` (zlib License)
+- `sdl3.wrap` (zlib License; Meson build overlay in `subprojects/packagefiles/sdl3/` adapted from [Meson WrapDB](https://github.com/mesonbuild/wrapdb) under the MIT License — see `subprojects/packagefiles/sdl3/LICENSE.build`)
 - `openal-soft.wrap` (LGPL-2.0-or-later)
 - `libpng.wrap` (libpng License)
 - `libjpeg-turbo.wrap` (IJG / Modified BSD / zlib)
