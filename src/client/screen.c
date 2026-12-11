@@ -1873,7 +1873,11 @@ static void SCR_DrawPOIs(color_t base_color)
     
     scr_poi_t *poi = &scr.pois[0];
 
-    float max_height = scr.hud_height * 0.75f;
+    float vx = scr.vrect.x * scr.hud_scale;
+    float vy = scr.vrect.y * scr.hud_scale;
+    float vw = scr.vrect.width > 0 ? scr.vrect.width * scr.hud_scale : (float)scr.hud_width;
+    float vh = scr.vrect.height > 0 ? scr.vrect.height * scr.hud_scale : (float)scr.hud_height;
+    float max_height = vy + vh * 0.75f;
 
     for (int i = 0; i < MAX_TRACKED_POIS; i++, poi++) {
 
@@ -1892,18 +1896,18 @@ static void SCR_DrawPOIs(color_t base_color)
             VectorScale(sp, sp[3], sp);
         }
 
-        sp[0] = ((sp[0] * 0.5f) + 0.5f) * scr.hud_width;
-        sp[1] = ((-sp[1] * 0.5f) + 0.5f) * scr.hud_height;
+        sp[0] = vx + ((sp[0] * 0.5f) + 0.5f) * vw;
+        sp[1] = vy + ((-sp[1] * 0.5f) + 0.5f) * vh;
 
         if (behind) {
-            sp[0] = scr.hud_width - sp[0];
-            sp[1] = scr.hud_height - sp[1];
+            sp[0] = (vx + vw) - (sp[0] - vx);
+            sp[1] = (vy + vh) - (sp[1] - vy);
 
-            if (sp[1] > 0) {
-                if (sp[0] < scr.hud_width / 2)
-                    sp[0] = 0;
+            if (sp[1] > vy) {
+                if (sp[0] < vx + vw * 0.5f)
+                    sp[0] = vx;
                 else
-                    sp[0] = scr.hud_width - 1;
+                    sp[0] = vx + vw - 1;
 
                 sp[1] = min(sp[1], max_height);
             }
@@ -2014,8 +2018,9 @@ static void SCR_Draw2D(void)
     /* Draw cgame HUD elements
      * Note: a scaling factor of 1 is fine, we're passing a "pre-scale" HUD rect
      * and the drawing functions do the scaling */
+    float safe_zone = Q_clipf(scr_safe_zone->value, 0.0f, 0.25f);
     vrect_t hud_rect = {0, 0, scr.hud_width, scr.hud_height};
-    vrect_t hud_safe = {scr.hud_width * scr_safe_zone->value, scr.hud_height * scr_safe_zone->value};
+    vrect_t hud_safe = {Q_rint(scr.hud_width * safe_zone), Q_rint(scr.hud_height * safe_zone)};
     cgame->DrawHUD(0, &cl.cgame_data, hud_rect, hud_safe, 1, 0, &cl.frame.ps);
 
     CL_Carousel_Draw();

@@ -22,20 +22,20 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 /* Draw item/ammo count for carousel and weapons/items wheel.
  * Notably, the count should be drawn a bit smaller than usual
  * text, but never below 100% */
-static void draw_count(int x, int y, float scale, int flags, color_t color, int value)
+static void draw_count(int x, int y, float scale, int flags, color_t color, int value, float restore_scale)
 {
     // Compute an integer text scale factor
-    int scale_factor = ((1.f / scr.hud_scale) * scale) + 0.5f;
+    int scale_factor = ((1.f / restore_scale) * scale) + 0.5f;
     if (scale_factor < 1)
         scale_factor = 1;
 
     // Scale manually, as SCR_DrawStringStretch() can't scale below 100%
     R_SetScale(1.f / scale_factor);
 
-    float coord_scale = 1.f / (scale_factor * scr.hud_scale);
+    float coord_scale = 1.f / (scale_factor * restore_scale);
     SCR_DrawString(x * coord_scale, y * coord_scale, flags, color, va("%i", value));
 
-    R_SetScale(scr.hud_scale);
+    R_SetScale(restore_scale);
 }
 
 static cvar_t *wc_screen_frac_y;
@@ -126,20 +126,34 @@ void CL_Carousel_Draw(void)
         return;
 
     int carousel_w = cl.carousel.num_slots * (CAROUSEL_ICON_SIZE + CAROUSEL_PAD);
-    int center_x = scr.hud_width / 2;
+    float draw_scale = scr.hud_scale;
+    int view_w = scr.hud_width;
+    int view_h = scr.hud_height;
+
+    if (carousel_w > view_w - 8 && view_w > 8) {
+        float shrink = (float)(view_w - 8) / (float)carousel_w;
+        draw_scale = scr.hud_scale / shrink;
+        view_w = Q_rint(scr.hud_width / shrink);
+        view_h = Q_rint(scr.hud_height / shrink);
+        R_SetScale(draw_scale);
+    }
+
+    int center_x = view_w / 2;
     int carousel_x = center_x - (carousel_w / 2);
-    int carousel_y = (int) (scr.hud_height * wc_screen_frac_y->value);
-    
+    int carousel_y = (int)(view_h * wc_screen_frac_y->value);
+    int max_y = max(20, view_h - CAROUSEL_ICON_SIZE - 16);
+    carousel_y = Q_clip(carousel_y, 20, max_y);
+
     for (int i = 0; i < cl.carousel.num_slots; i++, carousel_x += CAROUSEL_ICON_SIZE + CAROUSEL_PAD) {
         bool selected = cl.carousel.selected == cl.carousel.slots[i].item_index;
         const cl_wheel_weapon_t *weap = &cl.wheel_data.weapons[cl.carousel.slots[i].data_id];
         const cl_wheel_icon_t *icons = &weap->icons;
 
         R_DrawPicShadow(carousel_x, carousel_y, selected ? icons->selected : icons->wheel, 2);
-        
+
         if (selected) {
             R_DrawPic(carousel_x - 1, carousel_y - 1, COLOR_WHITE, scr.carousel_selected);
-            
+
             char localized[CS_MAX_STRING_LENGTH];
 
             // TODO: cache localized item names in cl somewhere.
@@ -157,9 +171,12 @@ void CL_Carousel_Draw(void)
             else
                 color = selected ? COLOR_RGB(255, 255, 83) : COLOR_WHITE;
 
-            draw_count(carousel_x + (CAROUSEL_ICON_SIZE / 2), carousel_y + CAROUSEL_ICON_SIZE + 2, wc_ammo_scale->value, UI_DROPSHADOW | UI_CENTER, color, count);
+            draw_count(carousel_x + (CAROUSEL_ICON_SIZE / 2), carousel_y + CAROUSEL_ICON_SIZE + 2, wc_ammo_scale->value, UI_DROPSHADOW | UI_CENTER, color, count, draw_scale);
         }
     }
+
+    if (draw_scale != scr.hud_scale)
+        R_SetScale(scr.hud_scale);
 }
 
 void CL_Carousel_ClearInput(void)
@@ -332,23 +349,42 @@ void CL_Wheel_Close(bool released)
         CL_ClientCommand(va("use_index_only %i\n", cl.wheel.slots[cl.wheel.selected].item_index));
 }
 
+#define WHEEL_PADDING 74
+
 static int get_wheel_draw_size(void)
 {
-    // Find an integer fraction (or multiple) of the original wheel size to choose draw size
-    /* The rerelease weapon wheel image (which we're using) has a 74 pixels padding of fully
-     * transparent pixels, ignore those then calculating scaling */
-    const int wheel_padding = 74;
-    const int wheel_content_size = scr.wheel_size - wheel_padding;
-    int real_hud_height = scr.hud_height / scr.hud_scale;
+    // Find an integer fraction (or multiple) of the original wheel size to choose draw size.
+    // The rerelease weapon wheel image has transparent outer padding; ignore it when scaling,
+    // and size against the shorter screen axis so wide and tall aspect ratios both fit cleanly.
+    const int wheel_content_size = scr.wheel_size - WHEEL_PADDING;
+    if (wheel_content_size <= 0 || scr.hud_scale <= 0.0f)
+        return 0;
+
+    int real_hud_width = Q_rint(scr.hud_width / scr.hud_scale);
+    int real_hud_height = Q_rint(scr.hud_height / scr.hud_scale);
+    int real_hud_min = min(real_hud_width, real_hud_height);
+    if (real_hud_min <= 0)
+        return 0;
+
     int wheel_draw_size;
-    if (wheel_content_size >= real_hud_height) {
-        int wheel_size_div = (2 * wheel_content_size - 1) / real_hud_height;
+    if (wheel_content_size >= real_hud_min) {
+        int wheel_size_div = (2 * wheel_content_size - 1) / real_hud_min;
+        if (wheel_size_div < 1)
+            wheel_size_div = 1;
         wheel_draw_size = scr.wheel_size / wheel_size_div;
     } else {
-        int wheel_size_mul = real_hud_height / wheel_content_size;
+        int wheel_size_mul = real_hud_min / wheel_content_size;
+        if (wheel_size_mul < 1)
+            wheel_size_mul = 1;
         wheel_draw_size = scr.wheel_size * wheel_size_mul;
     }
-    return wheel_draw_size * scr.hud_scale;
+
+    int virtual_size = Q_rint(wheel_draw_size * scr.hud_scale);
+    int max_virtual = min(scr.hud_width, scr.hud_height);
+    if (max_virtual > 0 && virtual_size > max_virtual)
+        virtual_size = max_virtual;
+
+    return virtual_size;
 }
 
 void CL_Wheel_Input(int x, int y)
@@ -423,7 +459,9 @@ void CL_Wheel_Update(void)
     }
 
     // check selection stuff
-    bool can_select = (cl.wheel.distance > 140);
+    float inner_size = (scr.hud_scale > 0.0f) ? (get_wheel_draw_size() / scr.hud_scale * 0.64f) : 0.0f;
+    float select_dist = min(140.0f, inner_size * 0.28f);
+    bool can_select = (inner_size > 0.0f && cl.wheel.distance > select_dist);
 
     if (can_select) {
         for (int i = 0; i < cl.wheel.num_slots; i++) {
@@ -514,7 +552,7 @@ static void draw_wheel_slot(int slot_idx, int center_x, int center_y, int wheel_
 
     int min_count = slot->is_powerup ? 2 : 0;
     if (count != -1 && count >= min_count) {
-        draw_count(center_x + p[0] + size, center_y + p[1] + size, ww_ammo_scale->value * scale, UI_CENTER | UI_DROPSHADOW, COLOR_SETA_F(count_color, wheel_alpha), count);
+        draw_count(center_x + p[0] + size, center_y + p[1] + size, ww_ammo_scale->value * scale, UI_CENTER | UI_DROPSHADOW, COLOR_SETA_F(count_color, wheel_alpha), count, scr.hud_scale);
     }
 
     // We may need it later
@@ -528,13 +566,30 @@ void CL_Wheel_Draw(void)
 {
     if (cl.wheel.state != WHEEL_OPEN && cl.wheel.timer == 0.0f)
         return;
-    
-    int center_x = (scr.hud_width / 2);
+
+    int wheel_draw_size = get_wheel_draw_size();
+    if (wheel_draw_size <= 0)
+        return;
+
+    // Keep offset within the central 16:9 action zone on ultrawide displays
+    // and clamp inside the screen bounds on narrow/tall displays.
+    int offset_x = min(scr.hud_width / 4, (scr.hud_height * 4) / 9);
+    int center_x = scr.hud_width / 2;
 
     if (cl.wheel.is_powerup_wheel)
-        center_x -= (scr.hud_width / 4);
+        center_x -= offset_x;
     else
-        center_x += (scr.hud_width / 4);
+        center_x += offset_x;
+
+    int half_visible = (scr.wheel_size > WHEEL_PADDING)
+        ? (wheel_draw_size * (scr.wheel_size - WHEEL_PADDING)) / (2 * scr.wheel_size)
+        : (wheel_draw_size / 2);
+    int min_cx = half_visible + 8;
+    int max_cx = scr.hud_width - half_visible - 8;
+    if (min_cx <= max_cx)
+        center_x = Q_clip(center_x, min_cx, max_cx);
+    else
+        center_x = scr.hud_width / 2;
 
     int center_y = scr.hud_height / 2;
 
@@ -542,7 +597,6 @@ void CL_Wheel_Draw(void)
     float tween = 0.5f - (cos((t * t) * M_PIf) * 0.5f);
     float wheel_alpha = 1.0f - tween;
     color_t base_color = COLOR_SETA_F(COLOR_WHITE, wheel_alpha);
-    int wheel_draw_size = get_wheel_draw_size();
 
     R_DrawStretchPic(center_x - (wheel_draw_size / 2), center_y - (wheel_draw_size / 2), wheel_draw_size, wheel_draw_size, base_color, scr.wheel_circle);
 
@@ -582,11 +636,12 @@ void CL_Wheel_Draw(void)
 
         if (ammo_index != -1) {
             const cl_wheel_ammo_t *ammo = &cl.wheel_data.ammo[ammo_index];
+            int ammo_size = Q_clip(wheel_draw_size / 7, 24, 72);
 
-            R_DrawStretchPicShadowAlpha(center_x - (24 * 3) / 2, center_y - ((24 * 3) / 2), (24 * 3), (24 * 3), ammo->icons.wheel, 2, wheel_alpha);
+            R_DrawStretchPicShadowAlpha(center_x - ammo_size / 2, center_y - ammo_size / 2, ammo_size, ammo_size, ammo->icons.wheel, 2, wheel_alpha);
 
             color_t color = slot_count_color(false, warn_low); // don't use selected color inside the wheel
-            SCR_DrawString(center_x, center_y + 32, UI_CENTER | UI_DROPSHADOW, COLOR_SETA_F(color, wheel_alpha), va("%i", count));
+            SCR_DrawString(center_x, center_y + ammo_size / 2 + 4, UI_CENTER | UI_DROPSHADOW, COLOR_SETA_F(color, wheel_alpha), va("%i", count));
         }
     }
 
@@ -597,6 +652,7 @@ void CL_Wheel_Draw(void)
                      wheel_button_draw_size,
                      wheel_button_draw_size,
                      COLOR_SETA_F(COLOR_WHITE, wheel_alpha * 0.5f), scr.wheel_button);
+    R_SetScale(scr.hud_scale);
 }
 
 void CL_Wheel_Precache(void)

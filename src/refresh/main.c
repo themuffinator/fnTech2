@@ -698,8 +698,8 @@ static void GL_PostProcess(glStateBits_t bits, int x, int y, int w, int h)
 static void GL_DrawBloom(bool waterwarp)
 {
     int iterations = Cvar_ClampInteger(gl_bloom, 1, 8) * 2;
-    int w = glr.fd.width / 4;
-    int h = glr.fd.height / 4;
+    int w = max(1, glr.fd.width / 4);
+    int h = max(1, glr.fd.height / 4);
 
     qglViewport(0, 0, w, h);
     GL_Ortho(0, w, h, 0, -1, 1);

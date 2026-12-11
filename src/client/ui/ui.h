@@ -110,6 +110,10 @@ typedef struct menuFrameWork_s {
     color_t color;
     int y1, y2;
 
+    int view_top, view_bottom;
+    int scroll_y, scroll_max;
+    bool scrollable;
+
     int mins[2];
     int maxs[2];
 

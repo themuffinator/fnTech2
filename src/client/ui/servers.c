@@ -900,9 +900,9 @@ static void SizeCompact(void)
 //
     m_servers.list.generic.x            = 0;
     m_servers.list.generic.y            = CONCHAR_HEIGHT;
-    m_servers.list.generic.height       = uis.height / 2 - CONCHAR_HEIGHT;
+    m_servers.list.generic.height       = max(MLIST_SPACING * 2, uis.height / 2 - CONCHAR_HEIGHT);
 
-    m_servers.list.columns[0].width     = w - 10 * CONCHAR_WIDTH - MLIST_PADDING * 2;
+    m_servers.list.columns[0].width     = max(CONCHAR_WIDTH * 4, w - 10 * CONCHAR_WIDTH - MLIST_PADDING * 2);
     m_servers.list.columns[1].width     = 0;
     m_servers.list.columns[2].width     = 0;
     m_servers.list.columns[3].width     = 7 * CONCHAR_WIDTH + MLIST_PADDING;
@@ -913,11 +913,11 @@ static void SizeCompact(void)
 //
     m_servers.players.generic.x         = 0;
     m_servers.players.generic.y         = uis.height / 2 + 1;
-    m_servers.players.generic.height    = (uis.height + 1) / 2 - CONCHAR_HEIGHT - 2;
+    m_servers.players.generic.height    = max(MLIST_SPACING * 2, (uis.height + 1) / 2 - CONCHAR_HEIGHT - 2);
 
     m_servers.players.columns[0].width  = 3 * CONCHAR_WIDTH + MLIST_PADDING;
     m_servers.players.columns[1].width  = 3 * CONCHAR_WIDTH + MLIST_PADDING;
-    m_servers.players.columns[2].width  = w - 6 * CONCHAR_WIDTH - MLIST_PADDING * 2;
+    m_servers.players.columns[2].width  = max(CONCHAR_WIDTH * 4, w - 6 * CONCHAR_WIDTH - MLIST_PADDING * 2);
 
     m_servers.players.mlFlags           |= MLF_SCROLLBAR;
 }
@@ -1012,7 +1012,7 @@ static void DrawStatus(void)
 {
     int w;
 
-    if (m_servers.pingstage == PING_STAGES)
+    if (m_servers.pingstage == PING_STAGES && m_servers.list.numItems > 0)
         w = m_servers.pingindex * uis.width / m_servers.list.numItems;
     else
         w = uis.width;

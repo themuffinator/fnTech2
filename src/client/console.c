@@ -369,10 +369,10 @@ void Con_CheckResize(void)
 {
     con.scale = R_ClampScale(con_scale);
 
-    con.vidWidth = Q_rint(r_config.width * con.scale);
-    con.vidHeight = Q_rint(r_config.height * con.scale);
+    con.vidWidth = max(1, Q_rint(r_config.width * con.scale));
+    con.vidHeight = max(1, Q_rint(r_config.height * con.scale));
 
-    con.linewidth = Q_clip(con.vidWidth / CONCHAR_WIDTH - 2, 0, CON_LINEWIDTH);
+    con.linewidth = Q_clip(con.vidWidth / CONCHAR_WIDTH - 2, 1, CON_LINEWIDTH);
     con.prompt.inputLine.visibleChars = con.linewidth;
     con.prompt.widthInChars = con.linewidth;
     con.chatPrompt.inputLine.visibleChars = con.linewidth;
@@ -895,6 +895,8 @@ static void Con_DrawSolidConsole(void)
         strcat(buffer, ": ");
         i = strlen(buffer);
         buffer[i++] = '\x80';
+        if (y < 0)
+            y = 0;
         // where's the dot go?
         n = y * cls.download.percent / 100;
         for (j = 0; j < y; j++) {

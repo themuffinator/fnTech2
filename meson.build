@@ -10,6 +10,7 @@ project('fnTech2', 'c',
 )
 
 common_src = [
+  'src/common/aspect.c',
   'src/common/bsp.c',
   'src/common/cmd.c',
   'src/common/cmodel.c',
@@ -79,6 +80,7 @@ common_src = [
   'inc/shared/platform.h',
   'inc/shared/shared.h',
 
+  'inc/common/aspect.h',
   'inc/common/natsort.h',
   'inc/common/async.h',
   'inc/common/bsp.h',
@@ -708,6 +710,15 @@ if get_option('build-rerelease-game')
 endif
 
 if get_option('unit-tests')
+  aspect_tests = executable('aspect_tests',
+    'tests/aspect_tests.c',
+    'src/common/aspect.c',
+    dependencies: [cc.find_library('m', required: false)],
+    include_directories: ['inc', 'version'],
+    install: false,
+  )
+  test('aspect_tests', aspect_tests)
+
   game_profile_tests = executable('game_profile_tests',
     'tests/game_profile_tests.c',
     'src/common/game_profile.c',

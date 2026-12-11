@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "ui.h"
 #include "../client.h"
+#include "common/aspect.h"
 
 /*
 =============================================================================
@@ -129,63 +130,150 @@ static void Draw(menuFrameWork_t *self)
 
     Menu_Draw(self);
 
-    R_RenderFrame(&m_player.refdef);
+    if (m_player.refdef.width > 0 && m_player.refdef.height > 0) {
+        R_RenderFrame(&m_player.refdef);
+    }
 
     R_SetScale(uis.scale);
 }
 
 static void Size(menuFrameWork_t *self)
 {
-    int w = uis.width / uis.scale;
-    int h = uis.height / uis.scale;
-    int x = uis.width / 2;
-    int y = uis.height / 2 - MENU_SPACING * 5 / 2;
+    int w = r_config.width;
+    int h = r_config.height;
+    int x, y;
+    int banner_h = m_player.menu.banner ? GENERIC_SPACING(m_player.menu.banner_rc.height) : 0;
+    int controls_h = MENU_SPACING * 5 + m_player.dogtag.generic.height;
+    int total_h = banner_h + controls_h;
 
-    m_player.refdef.x = w / 2;
-    m_player.refdef.y = h / 10;
-    m_player.refdef.width = w / 2;
-    m_player.refdef.height = h - h / 5;
-
-    m_player.refdef.fov_x = 90;
-    m_player.refdef.fov_y = V_CalcFov(m_player.refdef.fov_x,
-                                      m_player.refdef.width, m_player.refdef.height);
-
-    if (uis.width < 800 && uis.width >= 640) {
-        x -= CONCHAR_WIDTH * 10;
+    if (w < 1 || h < 1 || uis.scale <= 0.0f) {
+        m_player.refdef.x = 0;
+        m_player.refdef.y = 0;
+        m_player.refdef.width = 0;
+        m_player.refdef.height = 0;
+        return;
     }
 
-    if (m_player.menu.banner) {
-        h = GENERIC_SPACING(m_player.menu.banner_rc.height);
-        m_player.menu.banner_rc.x = x - m_player.menu.banner_rc.width / 2;
-        m_player.menu.banner_rc.y = y - h / 2;
-        y += h / 2;
-    }
+    bool stacked = (uis.height > uis.width || uis.width < 560) && uis.height >= total_h + 100;
 
-    if (uis.width < 640) {
-        x -= CONCHAR_WIDTH * 10;
-        m_player.hand.generic.name = "hand";
+    if (stacked) {
+        // Portrait / square / narrow viewport: stack controls on top and 3D model preview below.
+        m_player.hand.generic.name = (uis.width < 320) ? "hand" : "handedness";
+
+        // Controls span roughly [-96, +176] around x (center offset +40); shift x so the block is centered.
+        x = uis.width / 2 - 40;
+        if (x < 100)
+            x = 100;
+        if (x + 180 > uis.width)
+            x = max(64, uis.width - 180);
+
+        int top_margin = max(CONCHAR_HEIGHT * 2, uis.height / 16);
+        y = top_margin;
+
+        if (m_player.menu.banner) {
+            m_player.menu.banner_rc.x = (uis.width - m_player.menu.banner_rc.width) / 2;
+            m_player.menu.banner_rc.y = y;
+            y += banner_h;
+        }
+
+        m_player.name.generic.x   = x;
+        m_player.name.generic.y   = y;
+        y += MENU_SPACING * 2;
+
+        m_player.model.generic.x  = x;
+        m_player.model.generic.y  = y;
+        y += MENU_SPACING;
+
+        m_player.skin.generic.x   = x;
+        m_player.skin.generic.y   = y;
+        y += MENU_SPACING;
+
+        m_player.hand.generic.x   = x;
+        m_player.hand.generic.y   = y;
+        y += MENU_SPACING;
+
+        m_player.dogtag.generic.x = x;
+        m_player.dogtag.generic.y = y;
+
+        int controls_bottom = y + MENU_SPACING + m_player.dogtag.generic.height + MENU_SPACING;
+        int controls_bottom_px = Q_rint(controls_bottom / uis.scale);
+        int bottom_pad = h / 24;
+        int avail_h = max(0, h - controls_bottom_px - bottom_pad);
+        int preview_h = min(avail_h, Q_rint(w * 1.15f));
+        int preview_y = controls_bottom_px + (avail_h - preview_h) / 2;
+
+        m_player.refdef.x = 0;
+        m_player.refdef.y = preview_y;
+        m_player.refdef.width = w;
+        m_player.refdef.height = preview_h;
     } else {
-        m_player.hand.generic.name = "handedness";
+        // Landscape (4:3, 16:10, 16:9, 21:9, 32:9) or very short viewport:
+        // keep controls and 3D preview side-by-side within a comfortable central band
+        // so they never overlap on narrow screens and never drift apart on ultrawide.
+        int panel_w = min(uis.width, max(640, (uis.height * 16) / 9));
+        int panel_left = (uis.width - panel_w) / 2;
+        int mid_x = panel_left + panel_w / 2;
+
+        if (panel_w < 560) {
+            m_player.hand.generic.name = "hand";
+            x = panel_left + panel_w / 4 - 24;
+        } else {
+            m_player.hand.generic.name = "handedness";
+            x = panel_left + panel_w / 4 - 40;
+            if (x - 96 < panel_left + 8)
+                x = panel_left + 104;
+            if (x + 176 > mid_x - 8)
+                x = mid_x - 184;
+        }
+
+        y = max(CONCHAR_HEIGHT, (uis.height - total_h) / 2);
+
+        if (m_player.menu.banner) {
+            int bx = x + 40 - m_player.menu.banner_rc.width / 2;
+            bx = Q_clip(bx, panel_left + 4, max(panel_left + 4, mid_x - m_player.menu.banner_rc.width - 4));
+            m_player.menu.banner_rc.x = bx;
+            m_player.menu.banner_rc.y = y;
+            y += banner_h;
+        }
+
+        m_player.name.generic.x   = x;
+        m_player.name.generic.y   = y;
+        y += MENU_SPACING * 2;
+
+        m_player.model.generic.x  = x;
+        m_player.model.generic.y  = y;
+        y += MENU_SPACING;
+
+        m_player.skin.generic.x   = x;
+        m_player.skin.generic.y   = y;
+        y += MENU_SPACING;
+
+        m_player.hand.generic.x   = x;
+        m_player.hand.generic.y   = y;
+        y += MENU_SPACING;
+
+        m_player.dogtag.generic.x = x;
+        m_player.dogtag.generic.y = y;
+
+        int ref_x = Q_clip(Q_rint(mid_x / uis.scale), 0, w);
+        int ref_w = Q_clip(Q_rint((panel_w / 2) / uis.scale), 0, w - ref_x);
+
+        m_player.refdef.x = ref_x;
+        m_player.refdef.y = h / 10;
+        m_player.refdef.width = ref_w;
+        m_player.refdef.height = h - h / 5;
     }
 
-    m_player.name.generic.x     = x;
-    m_player.name.generic.y     = y;
-    y += MENU_SPACING * 2;
-
-    m_player.model.generic.x    = x;
-    m_player.model.generic.y    = y;
-    y += MENU_SPACING;
-
-    m_player.skin.generic.x     = x;
-    m_player.skin.generic.y     = y;
-    y += MENU_SPACING;
-
-    m_player.hand.generic.x     = x;
-    m_player.hand.generic.y     = y;
-    y += MENU_SPACING;
-
-    m_player.dogtag.generic.x     = x;
-    m_player.dogtag.generic.y     = y;
+    // Use Hor+/Vert+ relative to a square 1:1 preview reference so the player model
+    // never has head/feet cropped on wide/ultrawide screens or squashed on tall screens.
+    if (m_player.refdef.width > 0 && m_player.refdef.height > 0) {
+        Aspect_CalcFovPair(90.0f, 1.0f, 1.0f,
+                           (float)m_player.refdef.width,
+                           (float)m_player.refdef.height,
+                           FOV_SCALE_AUTO,
+                           &m_player.refdef.fov_x,
+                           &m_player.refdef.fov_y);
+    }
 }
 
 static menuSound_t Change(menuCommon_t *self)

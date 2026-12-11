@@ -1924,16 +1924,109 @@ static void UI_ClearBounds(int mins[2], int maxs[2])
 
 static void UI_AddRectToBounds(const vrect_t *rc, int mins[2], int maxs[2])
 {
+    if (rc->width <= 0 || rc->height <= 0) {
+        return;
+    }
+
     if (mins[0] > rc->x) {
         mins[0] = rc->x;
-    } else if (maxs[0] < rc->x + rc->width) {
+    }
+    if (maxs[0] < rc->x + rc->width) {
         maxs[0] = rc->x + rc->width;
     }
 
     if (mins[1] > rc->y) {
         mins[1] = rc->y;
-    } else if (maxs[1] < rc->y + rc->height) {
+    }
+    if (maxs[1] < rc->y + rc->height) {
         maxs[1] = rc->y + rc->height;
+    }
+}
+
+static void Menu_ShiftItems(menuFrameWork_t *menu, int dx, int dy)
+{
+    int i;
+
+    if (!dx && !dy) {
+        return;
+    }
+
+    if (menu->banner) {
+        menu->banner_rc.x += dx;
+        menu->banner_rc.y += dy;
+    }
+    if (menu->plaque) {
+        menu->plaque_rc.x += dx;
+        menu->plaque_rc.y += dy;
+    }
+    if (menu->logo) {
+        menu->logo_rc.x += dx;
+        menu->logo_rc.y += dy;
+    }
+
+    for (i = 0; i < menu->nitems; i++) {
+        menuCommon_t *item = menu->items[i];
+        item->x += dx;
+        item->y += dy;
+        if (item->rect.width > 0 && item->rect.height > 0) {
+            item->rect.x += dx;
+            item->rect.y += dy;
+        }
+    }
+}
+
+static int Menu_ItemVisualBottom(const menuCommon_t *item)
+{
+    int bottom = item->rect.y + item->rect.height;
+
+    if (item->type == MTYPE_IMAGESPINCONTROL) {
+        int img_bottom = item->y + MENU_SPACING + item->height;
+        if (img_bottom > bottom)
+            bottom = img_bottom;
+    } else if (item->type == MTYPE_UNIT) {
+        int multi_bottom = item->y + CONCHAR_HEIGHT * 2 + 2;
+        if (multi_bottom > bottom)
+            bottom = multi_bottom;
+    }
+
+    return bottom;
+}
+
+static void Menu_SetScroll(menuFrameWork_t *menu, int new_scroll)
+{
+    if (!menu->scrollable) {
+        return;
+    }
+
+    new_scroll = Q_clip(new_scroll, 0, menu->scroll_max);
+    int delta = menu->scroll_y - new_scroll;
+    if (delta) {
+        Menu_ShiftItems(menu, 0, delta);
+        menu->scroll_y = new_scroll;
+    }
+}
+
+static void Menu_EnsureFocusVisible(menuFrameWork_t *menu)
+{
+    menuCommon_t *item;
+    int top, bottom;
+
+    if (!menu->scrollable) {
+        return;
+    }
+
+    item = Menu_ItemAtCursor(menu);
+    if (!item || (item->flags & QMF_HIDDEN) || item->rect.height <= 0) {
+        return;
+    }
+
+    top = item->rect.y;
+    bottom = Menu_ItemVisualBottom(item);
+
+    if (top < menu->view_top) {
+        Menu_SetScroll(menu, menu->scroll_y - (menu->view_top - top));
+    } else if (bottom > menu->view_bottom) {
+        Menu_SetScroll(menu, menu->scroll_y + (bottom - menu->view_bottom));
     }
 }
 
@@ -1946,6 +2039,11 @@ void Menu_Init(menuFrameWork_t *menu)
 
     menu->y1 = 0;
     menu->y2 = uis.height;
+    menu->view_top = 0;
+    menu->view_bottom = uis.height;
+    menu->scroll_y = 0;
+    menu->scroll_max = 0;
+    menu->scrollable = false;
 
     if (!menu->size) {
         menu->size = Menu_Size;
@@ -2014,6 +2112,68 @@ void Menu_Init(menuFrameWork_t *menu)
         }
     }
 
+    // On narrow/tall or very short/wide screens, keep standard Menu_Size menus
+    // centered within the viewport horizontally and scrollable vertically if needed.
+    if (menu->size == Menu_Size) {
+        int content_min_x = 999999, content_max_x = -999999;
+        int content_max_y = -999999;
+
+        if (menu->banner) {
+            content_min_x = min(content_min_x, menu->banner_rc.x);
+            content_max_x = max(content_max_x, menu->banner_rc.x + menu->banner_rc.width);
+            content_max_y = max(content_max_y, menu->banner_rc.y + menu->banner_rc.height);
+        }
+        if (menu->plaque) {
+            content_min_x = min(content_min_x, menu->plaque_rc.x);
+            content_max_x = max(content_max_x, menu->plaque_rc.x + menu->plaque_rc.width);
+            content_max_y = max(content_max_y, menu->plaque_rc.y + menu->plaque_rc.height);
+        }
+        if (menu->logo) {
+            content_min_x = min(content_min_x, menu->logo_rc.x);
+            content_max_x = max(content_max_x, menu->logo_rc.x + menu->logo_rc.width);
+            content_max_y = max(content_max_y, menu->logo_rc.y + menu->logo_rc.height);
+        }
+
+        for (i = 0; i < menu->nitems; i++) {
+            menuCommon_t *c = menu->items[i];
+            if ((c->flags & QMF_HIDDEN) || c->rect.width <= 0 || c->rect.height <= 0)
+                continue;
+            content_min_x = min(content_min_x, c->rect.x);
+            content_max_x = max(content_max_x, c->rect.x + c->rect.width);
+            content_max_y = max(content_max_y, Menu_ItemVisualBottom(c));
+            if (c->type == MTYPE_IMAGESPINCONTROL) {
+                int img_left = c->x + LCOLUMN_OFFSET;
+                int img_right = img_left + c->width;
+                content_min_x = min(content_min_x, img_left);
+                content_max_x = max(content_max_x, img_right);
+            }
+        }
+
+        if (content_min_x < content_max_x) {
+            int margin = 4;
+            int shift_x = 0;
+
+            if (content_min_x < margin || content_max_x > uis.width - margin) {
+                int content_w = content_max_x - content_min_x;
+                if (content_w <= uis.width - margin * 2) {
+                    if (content_min_x < margin)
+                        shift_x = margin - content_min_x;
+                    else if (content_max_x > uis.width - margin)
+                        shift_x = (uis.width - margin) - content_max_x;
+                } else {
+                    shift_x = (uis.width - content_w) / 2 - content_min_x;
+                }
+                Menu_ShiftItems(menu, shift_x, 0);
+            }
+        }
+
+        if (!menu->compact && content_max_y > menu->view_bottom && menu->view_bottom > menu->view_top) {
+            menu->scrollable = true;
+            menu->scroll_max = content_max_y - menu->view_bottom;
+            Menu_EnsureFocusVisible(menu);
+        }
+    }
+
     // calc menu bounding box
     UI_ClearBounds(menu->mins, menu->maxs);
 
@@ -2022,6 +2182,11 @@ void Menu_Init(menuFrameWork_t *menu)
         rc = &((menuCommon_t *)item)->rect;
 
         UI_AddRectToBounds(rc, menu->mins, menu->maxs);
+    }
+
+    if (menu->mins[0] > menu->maxs[0]) {
+        menu->mins[0] = menu->maxs[0] = uis.width / 2;
+        menu->mins[1] = menu->maxs[1] = uis.height / 2;
     }
 
     // expand
@@ -2068,12 +2233,21 @@ void Menu_Size(menuFrameWork_t *menu)
 
     // set menu top/bottom
     if (menu->compact) {
-        menu->y1 = (uis.height - h) / 2 - MENU_SPACING;
-        menu->y2 = (uis.height + h) / 2 + MENU_SPACING;
+        menu->y1 = max(0, (uis.height - h) / 2 - MENU_SPACING);
+        menu->y2 = min(uis.height, (uis.height + h) / 2 + MENU_SPACING);
     } else {
         menu->y1 = 0;
         menu->y2 = uis.height;
     }
+
+    int avail_top = menu->y1 + (menu->title ? MENU_SPACING + 2 : 0);
+    int avail_bottom = menu->y2 - (menu->compact ? 0 : CONCHAR_HEIGHT);
+    if (avail_bottom < avail_top) {
+        avail_top = menu->y1;
+        avail_bottom = menu->y2;
+    }
+    menu->view_top = avail_top;
+    menu->view_bottom = avail_bottom;
 
     // set menu horizontal base
     if (widest == -1) {
@@ -2091,7 +2265,10 @@ void Menu_Size(menuFrameWork_t *menu)
     }
 
     // set menu vertical base
-    y = (uis.height - h) / 2;
+    y = avail_top + ((avail_bottom - avail_top) - h) / 2;
+    if (y < avail_top) {
+        y = avail_top;
+    }
 
     // banner is horizontally centered and
     // positioned on top of all menu items
@@ -2137,7 +2314,6 @@ void Menu_Size(menuFrameWork_t *menu)
             y += MENU_SPACING;
         }
     }
-
 }
 
 menuCommon_t *Menu_ItemAtCursor(menuFrameWork_t *m)
@@ -2188,6 +2364,7 @@ void Menu_SetFocus(menuCommon_t *focus)
         }
     }
 
+    Menu_EnsureFocusVisible(menu);
 }
 
 /*
@@ -2257,6 +2434,10 @@ static void Menu_DrawStatus(menuFrameWork_t *menu)
     char    *txt, *p;
     int     lens[8];
     char    *ptrs[8];
+
+    if (linewidth < 1) {
+        return;
+    }
 
     txt = menu->status;
     x = 0;
@@ -2328,6 +2509,16 @@ void Menu_Draw(menuFrameWork_t *menu)
 //
 // draw banner, plaque and logo
 //
+    if (menu->scrollable) {
+        clipRect_t rc = {
+            .left = 0,
+            .top = menu->view_top,
+            .right = uis.width,
+            .bottom = menu->view_bottom,
+        };
+        R_SetClipRect(&rc);
+    }
+
     if (menu->banner) {
         R_DrawPic(menu->banner_rc.x, menu->banner_rc.y, color, menu->banner);
     }
@@ -2393,6 +2584,16 @@ void Menu_Draw(menuFrameWork_t *menu)
 
         if (ui_debug->integer) {
             UI_DrawRect8(&((menuCommon_t *)item)->rect, 1, 223);
+        }
+    }
+
+    if (menu->scrollable) {
+        R_SetClipRect(NULL);
+        if (menu->scroll_y > 0) {
+            UI_DrawChar(uis.width - CONCHAR_WIDTH - 2, menu->view_top, 0, COLOR_WHITE, '^');
+        }
+        if (menu->scroll_y < menu->scroll_max) {
+            UI_DrawChar(uis.width - CONCHAR_WIDTH - 2, menu->view_bottom - CONCHAR_HEIGHT, 0, COLOR_WHITE, 'v');
         }
     }
 
@@ -2598,6 +2799,11 @@ menuCommon_t *Menu_HitTest(menuFrameWork_t *menu)
     menuCommon_t *item;
 
     if (menu->keywait) {
+        return NULL;
+    }
+
+    if (menu->scrollable &&
+        (uis.mouseCoords[1] < menu->view_top || uis.mouseCoords[1] >= menu->view_bottom)) {
         return NULL;
     }
 

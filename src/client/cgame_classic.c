@@ -303,14 +303,14 @@ static void layout_pic(vrect_t hud_vrect, const char **s, const player_state_t *
     const char* pic = cgi.get_configstring(csr->images + value);
     if (pic[0]) {
         // hack for action mod scope scaling
-        if (x == hud_vrect.width  / 2 - 160 &&
-            y == hud_vrect.height / 2 - 120 &&
+        if (x == hud_vrect.x + hud_vrect.width / 2 - 160 &&
+            y == hud_vrect.y + hud_vrect.height / 2 - 120 &&
             Com_WildCmp("scope?x", pic))
         {
             int w = 320 * ch_scale->value;
             int h = 240 * ch_scale->value;
-            cgi.SCR_DrawPic((hud_vrect.width  - w) / 2 + ch_x->integer,
-                            (hud_vrect.height - h) / 2 + ch_y->integer,
+            cgi.SCR_DrawPic(hud_vrect.x + (hud_vrect.width - w) / 2 + ch_x->integer,
+                            hud_vrect.y + (hud_vrect.height - h) / 2 + ch_y->integer,
                             w, h, pic);
         } else {
             DrawPic(x, y, pic);
@@ -525,7 +525,7 @@ static void SCR_DrawHealthBar(vrect_t hud_vrect, int x, int y, int value)
     const rgba_t rgba_fg = {.r = 239, .g = 0, .b = 0, .a = 255};    // index 240
     const rgba_t rgba_bg = {.r = 63, .g = 63, .b = 63, .a = 255};   // index 4
 
-    int bar_width = hud_vrect.width / 3;
+    int bar_width = Q_clip(hud_vrect.width / 3, 64, 320);
     float percent = (value - 1) / 254.0f;
     int w = bar_width * percent + 0.5f;
     int h = CONCHAR_HEIGHT / 2;
@@ -850,9 +850,11 @@ static void SCR_DrawCenterString(vrect_t hud_vrect)
     color_t color = ui_color;
     color.a *= alpha;
 
-    y = hud_vrect.height / 4 - scr_center_lines * 8 / 2;
+    y = hud_vrect.y + hud_vrect.height / 4 - scr_center_lines * CONCHAR_HEIGHT / 2;
+    if (y < hud_vrect.y)
+        y = hud_vrect.y;
 
-    CG_DrawStringMulti(hud_vrect.width / 2, y, UI_CENTER,
+    CG_DrawStringMulti(hud_vrect.x + hud_vrect.width / 2, y, UI_CENTER,
                        MAX_STRING_CHARS, scr_centerstring, color);
 }
 

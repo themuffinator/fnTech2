@@ -77,7 +77,9 @@ void UI_PushMenu(menuFrameWork_t *menu)
 
     if (!uis.activeMenu) {
         // opening menu moves cursor to the nice location
-        IN_WarpMouse(menu->mins[0] / uis.scale, menu->mins[1] / uis.scale);
+        if (uis.scale > 0.0f) {
+            IN_WarpMouse(menu->mins[0] / uis.scale, menu->mins[1] / uis.scale);
+        }
 
         uis.mouseCoords[0] = menu->mins[0];
         uis.mouseCoords[1] = menu->mins[1];
@@ -98,9 +100,13 @@ static void UI_Resize(void)
 {
     int i;
 
+    if (r_config.width < 1 || r_config.height < 1) {
+        return;
+    }
+
     uis.scale = R_ClampScale(ui_scale);
-    uis.width = Q_rint(r_config.width * uis.scale);
-    uis.height = Q_rint(r_config.height * uis.scale);
+    uis.width = max(1, Q_rint(r_config.width * uis.scale));
+    uis.height = max(1, Q_rint(r_config.height * uis.scale));
 
     for (i = 0; i < uis.menuDepth; i++) {
         Menu_Init(uis.layers[i]);
@@ -386,6 +392,10 @@ UI_MouseEvent
 */
 void UI_MouseEvent(int x, int y)
 {
+    if (r_config.width < 1 || r_config.height < 1) {
+        return;
+    }
+
     x = Q_clip(x, 0, r_config.width - 1);
     y = Q_clip(y, 0, r_config.height - 1);
 

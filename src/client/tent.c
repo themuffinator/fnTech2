@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_tent.c -- client side temporary entities
 
 #include "client.h"
+#include "common/aspect.h"
 #include "common/mdfour.h"
 
 static cvar_t *cl_compass_time;
@@ -968,11 +969,17 @@ static void CL_AddPlayerBeams(void)
 
             // adjust offset for gun fov
             if (cl_gunfov->value > 0) {
-                float fov_x = Cvar_ClampValue(cl_gunfov, 30, 160);
-                float fov_y = V_CalcFov(fov_x, 4, 3);
+                float gun_base = Cvar_ClampValue(cl_gunfov, 30, 160);
+                float world_fov_x, world_fov_y;
+                float gun_fov_x, gun_fov_y;
+                float vw = scr.vrect.width > 0 ? (float)scr.vrect.width : ASPECT_REF_WIDTH;
+                float vh = scr.vrect.height > 0 ? (float)scr.vrect.height : ASPECT_REF_HEIGHT;
 
-                x *= tanf(cl.fov_x * (M_PIf / 360)) / tanf(fov_x * (M_PIf / 360));
-                z *= tanf(cl.fov_y * (M_PIf / 360)) / tanf(fov_y * (M_PIf / 360));
+                Aspect_CalcViewportFov(cl.fov_x, vw, vh, cl_adjustfov->integer, &world_fov_x, &world_fov_y);
+                Aspect_CalcViewportFov(gun_base, vw, vh, cl_adjustfov->integer, &gun_fov_x, &gun_fov_y);
+
+                x *= tanf(world_fov_x * (M_PIf / 360)) / tanf(gun_fov_x * (M_PIf / 360));
+                z *= tanf(world_fov_y * (M_PIf / 360)) / tanf(gun_fov_y * (M_PIf / 360));
             }
 
             VectorMA(b->start, hand_multiplier * x, cl.v_right, org);

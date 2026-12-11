@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "common/aspect.h"
 
 typedef enum {
     SHADOW_NO,
@@ -923,14 +924,13 @@ static void setup_weaponmodel(void)
     float fov_y = glr.fd.fov_y;
     float reflect_x = 1.0f;
 
-    if (cl_gunfov->value > 0) {
-        fov_x = Cvar_ClampValue(cl_gunfov, 30, 160);
-        if (cl_adjustfov->integer) {
-            fov_y = V_CalcFov(fov_x, 4, 3);
-            fov_x = V_CalcFov(fov_y, glr.fd.height, glr.fd.width);
-        } else {
-            fov_y = V_CalcFov(fov_x, glr.fd.width, glr.fd.height);
-        }
+    if (cl_gunfov && cl_gunfov->value > 0) {
+        float gun_fov = Cvar_ClampValue(cl_gunfov, 30, 160);
+        Aspect_CalcViewportFov(gun_fov,
+                               (float)glr.fd.width,
+                               (float)glr.fd.height,
+                               cl_adjustfov ? cl_adjustfov->integer : 1,
+                               &fov_x, &fov_y);
     }
 
     if ((info_hand->integer == 1 && cl_gun->integer == 1) || cl_gun->integer == 3) {

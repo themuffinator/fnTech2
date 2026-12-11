@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_view.c -- player rendering positioning
 
 #include "client.h"
+#include "common/aspect.h"
 
 //=============
 //
@@ -449,18 +450,10 @@ V_CalcFov
 */
 float V_CalcFov(float fov_x, float width, float height)
 {
-    float    a;
-    float    x;
-
     if (fov_x < 0.75f || fov_x > 179)
         Com_Error(ERR_DROP, "%s: bad fov: %f", __func__, fov_x);
 
-    x = width / tanf(fov_x * (M_PIf / 360));
-
-    a = atanf(height / x);
-    a = a * (360 / M_PIf);
-
-    return a;
+    return Aspect_CalcFov(fov_x, width, height);
 }
 
 /*
@@ -571,14 +564,13 @@ void V_RenderView(void)
         cl.refdef.width = scr.vrect.width;
         cl.refdef.height = scr.vrect.height;
 
-        // adjust for non-4/3 screens
-        if (cl_adjustfov->integer) {
-            cl.refdef.fov_y = cl.fov_y;
-            cl.refdef.fov_x = V_CalcFov(cl.refdef.fov_y, cl.refdef.height, cl.refdef.width);
-        } else {
-            cl.refdef.fov_x = cl.fov_x;
-            cl.refdef.fov_y = V_CalcFov(cl.refdef.fov_x, cl.refdef.width, cl.refdef.height);
-        }
+        // adjust for non-4/3 screens (wide and tall)
+        Aspect_CalcViewportFov(cl.fov_x,
+                               (float)cl.refdef.width,
+                               (float)cl.refdef.height,
+                               cl_adjustfov->integer,
+                               &cl.refdef.fov_x,
+                               &cl.refdef.fov_y);
 
         cl.refdef.frametime = cls.frametime;
         cl.refdef.time = cl.time * 0.001f;
@@ -646,6 +638,21 @@ void V_RenderView(void)
 
 #undef Q_FP
         }
+    } else if (cl.fov_x > 0.0f &&
+               (cl.refdef.x != scr.vrect.x ||
+                cl.refdef.y != scr.vrect.y ||
+                cl.refdef.width != scr.vrect.width ||
+                cl.refdef.height != scr.vrect.height)) {
+        cl.refdef.x = scr.vrect.x;
+        cl.refdef.y = scr.vrect.y;
+        cl.refdef.width = scr.vrect.width;
+        cl.refdef.height = scr.vrect.height;
+        Aspect_CalcViewportFov(cl.fov_x,
+                               (float)cl.refdef.width,
+                               (float)cl.refdef.height,
+                               cl_adjustfov->integer,
+                               &cl.refdef.fov_x,
+                               &cl.refdef.fov_y);
     }
 
     R_RenderFrame(&cl.refdef);
@@ -719,7 +726,7 @@ void V_Init(void)
     cl_add_blend = Cvar_Get("cl_blend", "1", 0);
     cl_add_blend->changed = cl_add_blend_changed;
 
-    cl_adjustfov = Cvar_Get("cl_adjustfov", "1", 0);
+    cl_adjustfov = Cvar_Get("cl_adjustfov", "1", CVAR_ARCHIVE);
 }
 
 void V_Shutdown(void)

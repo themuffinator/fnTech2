@@ -1,0 +1,62 @@
+/*
+===========================================================================
+Copyright (C) 2026 fnTech2 contributors
+
+This file is part of fnTech2.
+
+fnTech2 is free software; you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2 of the License, or (at your option) any later
+version.
+===========================================================================
+*/
+
+#pragma once
+
+#include <stdbool.h>
+
+#define ASPECT_REF_WIDTH        4.0f
+#define ASPECT_REF_HEIGHT       3.0f
+
+#define ASPECT_FOV_MIN          0.75f
+#define ASPECT_FOV_MAX          179.0f
+
+#define ASPECT_UI_MIN_WIDTH     320
+#define ASPECT_UI_MIN_HEIGHT    240
+
+typedef enum {
+    FOV_SCALE_FIXED_HOR = 0,    // Fixed horizontal FOV (Vert- on wide, Vert+ on tall)
+    FOV_SCALE_AUTO      = 1,    // Hor+ when aspect >= ref, Vert+ when aspect < ref
+    FOV_SCALE_FIXED_VER = 2,    // Fixed reference vertical FOV (Hor+ on wide, Hor- on tall)
+} fov_scale_mode_t;
+
+// Convert a field of view along `from_dim` to the matching field of view along `to_dim`
+// preserving square pixels: tan(out/2) / tan(in/2) = to_dim / from_dim.
+float Aspect_CalcFov(float fov_from, float from_dim, float to_dim);
+
+// Compute a distortion-free (fov_x, fov_y) pair for viewport (width, height) from a
+// horizontal FOV authored at reference aspect (ref_width : ref_height).
+// Guarantees tan(fov_x/2) / tan(fov_y/2) == width / height and clamps extreme ribbons
+// without stretching either axis.
+void Aspect_CalcFovPair(float base_fov_x,
+                        float ref_width, float ref_height,
+                        float width, float height,
+                        fov_scale_mode_t mode,
+                        float *out_fov_x, float *out_fov_y);
+
+// Convenience wrapper for Quake II's 4:3 authored reference aspect ratio.
+void Aspect_CalcViewportFov(float base_fov_x,
+                            float width, float height,
+                            int adjust_mode,
+                            float *out_fov_x, float *out_fov_y);
+
+// Compute rotationally symmetric integer UI auto-scale factor (pixel multiplier >= 1)
+// for a physical framebuffer of (width, height) and display DPI multiplier dpi_scale.
+// Never shrinks the virtual canvas below ASPECT_UI_MIN_WIDTH x ASPECT_UI_MIN_HEIGHT.
+int Aspect_CalcAutoScale(int width, int height, int dpi_scale);
+
+// Compute the renderer's 2D inverse scale factor (virtual_coord = physical_coord * scale).
+// If requested_scale <= 0, uses Aspect_CalcAutoScale. Otherwise honors requested_scale
+// (clamped to [1, 10]) while capping the effective scale so the virtual canvas remains
+// at least ASPECT_UI_MIN_WIDTH x ASPECT_UI_MIN_HEIGHT.
+float Aspect_ClampScale(int width, int height, int dpi_scale, float requested_scale);

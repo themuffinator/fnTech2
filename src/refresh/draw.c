@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "common/aspect.h"
 
 drawStatic_t draw;
 
@@ -141,7 +142,7 @@ static void GL_DrawVignette(float frac, color_t outer, color_t inner)
 
     tess.texnum[TMU_TEXTURE] = TEXNUM_WHITE;
 
-    int x = 0, y = 0;
+    int x = glr.fd.x, y = glr.fd.y;
     int w = glr.fd.width, h = glr.fd.height;
     int distance = min(w, h) * frac;
 
@@ -266,39 +267,18 @@ clear:
     draw.scissor = true;
 }
 
-static int get_auto_scale(void)
-{
-    int scale = 1;
-
-    if (r_config.height < r_config.width) {
-        if (r_config.height >= 2160)
-            scale = 4;
-        else if (r_config.height >= 720)
-            scale = 2;
-    } else {
-        if (r_config.width >= 3840)
-            scale = 4;
-        else if (r_config.width >= 1920)
-            scale = 2;
-    }
-
-    if (vid && vid->get_dpi_scale) {
-        int min_scale = vid->get_dpi_scale();
-        return max(scale, min_scale);
-    }
-
-    return scale;
-}
-
 float R_ClampScale(cvar_t *var)
 {
     if (!var)
         return 1.0f;
 
-    if (var->value)
-        return 1.0f / Cvar_ClampValue(var, 1.0f, 10.0f);
+    int dpi_scale = (vid && vid->get_dpi_scale) ? vid->get_dpi_scale() : 1;
+    float requested = 0.0f;
 
-    return 1.0f / get_auto_scale();
+    if (var->value)
+        requested = Cvar_ClampValue(var, 1.0f, 10.0f);
+
+    return Aspect_ClampScale(r_config.width, r_config.height, dpi_scale, requested);
 }
 
 void R_SetScale(float scale)
@@ -334,19 +314,30 @@ void R_DrawKeepAspectPic(int x, int y, int w, int h, color_t color, qhandle_t pi
 {
     const image_t *image = IMG_ForHandle(pic);
 
-    if (image->flags & IF_SCRAP) {
-        R_DrawStretchPic(x, y, w, h, color, pic);
+    if (w <= 0 || h <= 0)
         return;
+
+    float aspect = image->aspect;
+    if (aspect <= 0.0f) {
+        if (image->width > 0 && image->height > 0)
+            aspect = (float)image->width / (float)image->height;
+        else
+            aspect = 1.0f;
     }
 
-    float scale_w = w;
-    float scale_h = h * image->aspect;
+    float scale_w = (float)w;
+    float scale_h = (float)h * aspect;
     float scale = max(scale_w, scale_h);
 
     float s = (1.0f - scale_w / scale) * 0.5f;
     float t = (1.0f - scale_h / scale) * 0.5f;
 
-    GL_StretchPic(x, y, w, h, s, t, 1.0f - s, 1.0f - t, color, image);
+    float s1 = image->sl + (image->sh - image->sl) * s;
+    float s2 = image->sl + (image->sh - image->sl) * (1.0f - s);
+    float t1 = image->tl + (image->th - image->tl) * t;
+    float t2 = image->tl + (image->th - image->tl) * (1.0f - t);
+
+    GL_StretchPic(x, y, w, h, s1, t1, s2, t2, color, image);
 }
 
 void R_DrawPic(int x, int y, color_t color, qhandle_t pic)

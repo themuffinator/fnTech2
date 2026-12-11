@@ -1199,11 +1199,14 @@ bool GL_InitFramebuffers(void)
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLOOM);
     GL_InitPostProcTexture(bloom_w, bloom_h);
 
+    int blur_w = bloom_w ? max(1, bloom_w / 4) : 0;
+    int blur_h = bloom_h ? max(1, bloom_h / 4) : 0;
+
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLUR_0);
-    GL_InitPostProcTexture(bloom_w / 4, bloom_h / 4);
+    GL_InitPostProcTexture(blur_w, blur_h);
 
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLUR_1);
-    GL_InitPostProcTexture(bloom_w / 4, bloom_h / 4);
+    GL_InitPostProcTexture(blur_w, blur_h);
 
     qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE);
     qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, scene_w ? TEXNUM_PP_SCENE : GL_NONE, 0);

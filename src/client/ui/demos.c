@@ -541,7 +541,7 @@ static void Size(menuFrameWork_t *self)
     m_demos.list.generic.x      = 0;
     m_demos.list.generic.y      = CONCHAR_HEIGHT;
     m_demos.list.generic.width  = 0;
-    m_demos.list.generic.height = uis.height - CONCHAR_HEIGHT * 2 - 1;
+    m_demos.list.generic.height = max(MLIST_SPACING * 3, uis.height - CONCHAR_HEIGHT * 2 - 1);
 
     w1 = 17 + m_demos.widest_map + m_demos.widest_pov;
     w2 = uis.width - w1 * CONCHAR_WIDTH - MLIST_PADDING * 4 - MLIST_SCROLLBAR_WIDTH;
@@ -556,12 +556,22 @@ static void Size(menuFrameWork_t *self)
     } else {
         // map and pov don't fit
         w2 = uis.width - 17 * CONCHAR_WIDTH - MLIST_PADDING * 2 - MLIST_SCROLLBAR_WIDTH;
-        m_demos.list.columns[0].width = w2;
-        m_demos.list.columns[1].width = 12 * CONCHAR_WIDTH + MLIST_PADDING;
-        m_demos.list.columns[2].width = 5 * CONCHAR_WIDTH + MLIST_PADDING;
-        m_demos.list.columns[3].width = 0;
-        m_demos.list.columns[4].width = 0;
-        m_demos.list.numcolumns = COL_MAX - 2;
+        if (w2 >= 8 * CONCHAR_WIDTH) {
+            m_demos.list.columns[0].width = w2;
+            m_demos.list.columns[1].width = 12 * CONCHAR_WIDTH + MLIST_PADDING;
+            m_demos.list.columns[2].width = 5 * CONCHAR_WIDTH + MLIST_PADDING;
+            m_demos.list.columns[3].width = 0;
+            m_demos.list.columns[4].width = 0;
+            m_demos.list.numcolumns = COL_MAX - 2;
+        } else {
+            // very narrow viewport: keep name column readable
+            m_demos.list.columns[0].width = max(CONCHAR_WIDTH * 4, uis.width - MLIST_SCROLLBAR_WIDTH);
+            m_demos.list.columns[1].width = 0;
+            m_demos.list.columns[2].width = 0;
+            m_demos.list.columns[3].width = 0;
+            m_demos.list.columns[4].width = 0;
+            m_demos.list.numcolumns = 1;
+        }
     }
 }
 
