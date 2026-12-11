@@ -92,7 +92,7 @@ typedef struct mface_s {
     byte            styles[MAX_LIGHTMAPS];
     byte            numstyles;
 
-    byte            hash;
+    uint32_t        hash;
     uint16_t        numsurfedges;
 
     mtexinfo_t      *texinfo;
@@ -105,6 +105,7 @@ typedef struct mface_s {
     int             drawflags; // DSURF_PLANEBACK, etc
     uint64_t        statebits;
     int             firstvert;
+    uint32_t        firstindex;
     uint16_t        light_s, light_t;
     float           stylecache[MAX_LIGHTMAPS];
 

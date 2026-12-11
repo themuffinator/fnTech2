@@ -1,0 +1,67 @@
+{
+  "record": "2026-12-11-perf04-world-culling-and-batching",
+  "date": "2026-12-11",
+  "task_id": "PERF-04",
+  "status": "closed",
+  "platform": "windows",
+  "architectures": ["x64", "x86"],
+  "gpus": [
+    "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "Intel(R) Iris(R) Xe Graphics"
+  ],
+  "builds": {
+    "win64_dev": {"meson_tests": "10/10"},
+    "win32_dev_werror": {"meson_tests": "10/10"}
+  },
+  "measurements": {
+    "vk_rtx_q2re_base1_x64": {
+      "world_draws_before": 5287,
+      "world_draws_after": 40,
+      "total_draws_after": 129,
+      "cpu_record_median_ms": 0.461,
+      "gpu_median_ms_idle": 1.813,
+      "gpu_world_median_ms_idle": 0.919,
+      "validation_vuids": 0,
+      "vk_allocs": 9,
+      "queue_wait_idles_sum": 0,
+      "device_wait_idles_sum": 0
+    },
+    "vk_rtx_q2re_base1_novis_nocull": {
+      "world_draws": 198,
+      "total_draws": 287,
+      "cpu_world_median_ms": 9.836,
+      "gpu_world_median_ms": 2.399,
+      "tris_median": 92856
+    },
+    "vk_rtx_q2re_mgu2m2_x64": {
+      "world_draws_before": 9637,
+      "world_draws_after": 78,
+      "cpu_median_ms_idle": 1.736,
+      "gpu_median_ms_idle": 0.325,
+      "gpu_world_median_ms": 0.053
+    },
+    "vk_rtx_q2_base1_x86": {
+      "total_draws_before": 2952,
+      "world_draws_after": 32,
+      "total_draws_after": 67,
+      "cpu_median_ms_idle": 0.446,
+      "gpu_median_ms_idle": 0.13,
+      "gpu_world_median_ms_idle": 0.025,
+      "validation_vuids": 0,
+      "vk_allocs": 3
+    },
+    "gl_iris_q2re_base1_x64": {
+      "draws_before": 61,
+      "draws_after": 58,
+      "gpu_median_ms_idle": 2.441,
+      "gl_errors": 0
+    },
+    "gl_iris_q2_base1_x86": {
+      "draws_before": 68,
+      "draws_after": 65,
+      "cpu_median_ms_idle": 0.492,
+      "gpu_median_ms_idle": 0.394,
+      "gl_errors": 0
+    }
+  }
+}

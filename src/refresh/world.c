@@ -175,7 +175,25 @@ static bool GL_LightGridPoint(const lightgrid_t *grid, const vec3_t start, vec3_
     return true;
 }
 
-static bool GL_LightPoint_(const vec3_t start, vec3_t color)
+static bool GL_BoxIntersectsSphere(const vec3_t mins, const vec3_t maxs,
+                                   const vec3_t center, float radius)
+{
+    float dist2 = 0.0f;
+
+    for (int i = 0; i < 3; i++) {
+        if (center[i] < mins[i]) {
+            float d = mins[i] - center[i];
+            dist2 += d * d;
+        } else if (center[i] > maxs[i]) {
+            float d = center[i] - maxs[i];
+            dist2 += d * d;
+        }
+    }
+
+    return dist2 <= radius * radius;
+}
+
+static bool GL_LightPoint_(const vec3_t start, vec3_t color, bool need_ground_point)
 {
     const bsp_t     *bsp = gl_static.world.cache;
     int             index;
@@ -187,6 +205,11 @@ static bool GL_LightPoint_(const vec3_t start, vec3_t color)
 
     if (!bsp || !bsp->lightmap)
         return false;
+
+    // When planar ground projection is not required, try the BSPX lightgrid
+    // before paying for full BSP + inline-bmodel raytraces.
+    if (!need_ground_point && GL_LightGridPoint(&bsp->lightgrid, start, color))
+        return true;
 
     end[0] = start[0];
     end[1] = start[1];
@@ -231,7 +254,7 @@ static bool GL_LightPoint_(const vec3_t start, vec3_t color)
 
     LerpVector(start, end, glr.lightpoint.fraction, glr.lightpoint.pos);
 
-    if (GL_LightGridPoint(&bsp->lightgrid, start, color))
+    if (need_ground_point && GL_LightGridPoint(&bsp->lightgrid, start, color))
         return true;
 
     if (!glr.lightpoint.surf)
@@ -244,20 +267,23 @@ static bool GL_LightPoint_(const vec3_t start, vec3_t color)
     return true;
 }
 
-static void GL_MarkLights_r(const mnode_t *node, const dlight_t *light, uint64_t lightbit)
+static void GL_MarkLights_r(const mnode_t *node, const vec3_t center, float radius,
+                            uint64_t lightbit, bool check_pvs)
 {
     mface_t *face;
     vec_t dot;
     int i;
-    float cutoff = (gl_backend->use_per_pixel_lighting() ? 0 : DLIGHT_CUTOFF);
 
     while (node->plane) {
-        dot = PlaneDiffFast(light->transformed, node->plane);
-        if (dot > light->radius - cutoff) {
+        if (check_pvs && node->visframe != glr.visframe)
+            return;
+
+        dot = PlaneDiffFast(center, node->plane);
+        if (dot > radius) {
             node = node->children[0];
             continue;
         }
-        if (dot < -light->radius + cutoff) {
+        if (dot < -radius) {
             node = node->children[1];
             continue;
         }
@@ -272,7 +298,7 @@ static void GL_MarkLights_r(const mnode_t *node, const dlight_t *light, uint64_t
             face->dlightbits |= lightbit;
         }
 
-        GL_MarkLights_r(node->children[0], light, lightbit);
+        GL_MarkLights_r(node->children[0], center, radius, lightbit, check_pvs);
         node = node->children[1];
     }
 }
@@ -281,15 +307,28 @@ static void GL_MarkLights(void)
 {
     glCpuProfileGuard_t cpu = GL_ProfileCpuBegin(GL_CPU_PROFILE_MARK_LIGHTS);
     int i;
+    int nl = min(glr.fd.num_dlights, (int)MAX_DLIGHTS);
     dlight_t *light;
+    const bool ppl = gl_backend->use_per_pixel_lighting();
+    const float cutoff = ppl ? 0.0f : (float)DLIGHT_CUTOFF;
 
     if (!++glr.dlightframe)
         glr.dlightframe = 1;
     glr.world_dlightframe = glr.dlightframe;
 
-    for (i = 0, light = glr.fd.dlights; i < glr.fd.num_dlights; i++, light++) {
+    for (i = 0, light = glr.fd.dlights; i < nl; i++, light++) {
+        vec3_t cull_center;
+        float cull_radius = GL_DlightCullRadius(light, cull_center);
+        if (cull_radius <= 0.0f)
+            continue;
+        if (GL_CullSphere(cull_center, cull_radius) == CULL_OUT)
+            continue;
+        float mark_radius = cull_radius - cutoff;
+        if (mark_radius <= 0.0f)
+            continue;
         VectorCopy(light->origin, light->transformed);
-        GL_MarkLights_r(gl_static.world.cache->nodes, light, BIT_ULL(i));
+        GL_MarkLights_r(gl_static.world.cache->nodes, cull_center, mark_radius,
+                        BIT_ULL(i), true);
     }
     GL_ProfileCpuEnd(&cpu);
 }
@@ -297,16 +336,44 @@ static void GL_MarkLights(void)
 static void GL_TransformLights(const mmodel_t *model)
 {
     int i;
+    int nl = min(glr.fd.num_dlights, (int)MAX_DLIGHTS);
     dlight_t *light;
-    vec3_t temp;
+    vec3_t temp, bmins, bmaxs, bcenter;
+    const bool ppl = gl_backend->use_per_pixel_lighting();
+    const float cutoff = ppl ? 0.0f : (float)DLIGHT_CUTOFF;
 
     if (!++glr.dlightframe)
         glr.dlightframe = 1;
 
-    for (i = 0, light = glr.fd.dlights; i < glr.fd.num_dlights; i++, light++) {
+    if (!glr.entrotated) {
+        VectorAdd(model->mins, glr.ent->origin, bmins);
+        VectorAdd(model->maxs, glr.ent->origin, bmaxs);
+    } else {
+        VectorCopy(glr.ent->origin, bcenter);
+    }
+
+    for (i = 0, light = glr.fd.dlights; i < nl; i++, light++) {
+        vec3_t cull_center;
+        float cull_radius = GL_DlightCullRadius(light, cull_center);
+        if (cull_radius <= 0.0f)
+            continue;
+        float mark_radius = cull_radius - cutoff;
+        if (mark_radius <= 0.0f)
+            continue;
+        if (!glr.entrotated) {
+            if (!GL_BoxIntersectsSphere(bmins, bmaxs, cull_center, mark_radius))
+                continue;
+        } else {
+            float max_dist = model->radius + mark_radius;
+            if (DistanceSquared(cull_center, bcenter) > max_dist * max_dist)
+                continue;
+        }
         VectorSubtract(light->origin, glr.ent->origin, temp);
         VectorRotate(temp, glr.entaxis, light->transformed);
-        GL_MarkLights_r(model->headnode, light, BIT_ULL(i));
+        VectorSubtract(cull_center, glr.ent->origin, temp);
+        vec3_t local_center;
+        VectorRotate(temp, glr.entaxis, local_center);
+        GL_MarkLights_r(model->headnode, local_center, mark_radius, BIT_ULL(i), false);
     }
 }
 
@@ -325,7 +392,7 @@ static void GL_AddLights(const vec3_t origin, vec3_t color)
     }
 }
 
-void GL_LightPoint(const vec3_t origin, vec3_t color)
+void GL_LightPointEx(const vec3_t origin, vec3_t color, bool need_ground_point)
 {
     if (gl_fullbright->integer) {
         VectorSet(color, 1, 1, 1);
@@ -333,7 +400,7 @@ void GL_LightPoint(const vec3_t origin, vec3_t color)
     }
 
     // get lighting from world
-    if (!GL_LightPoint_(origin, color))
+    if (!GL_LightPoint_(origin, color, need_ground_point))
         VectorSet(color, 1, 1, 1);
 
     // add dynamic lights
@@ -341,9 +408,14 @@ void GL_LightPoint(const vec3_t origin, vec3_t color)
         GL_AddLights(origin, color);
 }
 
+void GL_LightPoint(const vec3_t origin, vec3_t color)
+{
+    GL_LightPointEx(origin, color, true);
+}
+
 void GL_R_LightPoint(const vec3_t origin, vec3_t color)
 {
-    GL_LightPoint(origin, color);
+    GL_LightPointEx(origin, color, false);
 }
 
 static void GL_MarkLeaves(void)
@@ -425,23 +497,6 @@ void GL_UpdateViewPVS(void)
         return;
 
     GL_MarkLeaves();
-}
-
-static q_unused bool GL_BoxIntersectsSphere(const vec3_t mins, const vec3_t maxs, const vec3_t center, float radius)
-{
-    float dist2 = 0.0f;
-
-    for (int i = 0; i < 3; i++) {
-        if (center[i] < mins[i]) {
-            float d = mins[i] - center[i];
-            dist2 += d * d;
-        } else if (center[i] > maxs[i]) {
-            float d = center[i] - maxs[i];
-            dist2 += d * d;
-        }
-    }
-
-    return dist2 <= radius * radius;
 }
 
 static q_unused bool GL_BoxIntersectsBox(const vec3_t mins, const vec3_t maxs, const vec3_t test_mins, const vec3_t test_maxs)

@@ -20,11 +20,45 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 tesselator_t tess;
 
-#define FACE_HASH_SIZE  256
-
-static mface_t  *faces_head[FACE_HASH_SIZE];
-static mface_t  **faces_next[FACE_HASH_SIZE];
+static mface_t  **faces_head;
+static mface_t  ***faces_next;
+static uint32_t *faces_active;
+static uint32_t faces_active_count;
+static uint32_t faces_bucket_count;
+static uint32_t faces_bucket_capacity;
 static mface_t  *faces_alpha;
+
+void GL_ResetFaceBuckets(uint32_t num_buckets)
+{
+    faces_active_count = 0;
+    if (num_buckets == 0) {
+        Z_Free(faces_head);
+        Z_Free(faces_next);
+        Z_Free(faces_active);
+        faces_head = NULL;
+        faces_next = NULL;
+        faces_active = NULL;
+        faces_bucket_count = 0;
+        faces_bucket_capacity = 0;
+        return;
+    }
+
+    if (num_buckets > faces_bucket_capacity) {
+        Z_Free(faces_head);
+        Z_Free(faces_next);
+        Z_Free(faces_active);
+        faces_head = R_Mallocz(num_buckets * sizeof(*faces_head));
+        faces_next = R_Mallocz(num_buckets * sizeof(*faces_next));
+        faces_active = R_Mallocz(num_buckets * sizeof(*faces_active));
+        faces_bucket_capacity = num_buckets;
+    } else if (faces_head) {
+        memset(faces_head, 0, num_buckets * sizeof(*faces_head));
+    }
+
+    faces_bucket_count = num_buckets;
+    for (uint32_t i = 0; i < num_buckets; i++)
+        faces_next[i] = &faces_head[i];
+}
 
 void GL_Flush2D(void)
 {
@@ -852,6 +886,8 @@ void GL_InitArrays(void)
 
 void GL_ShutdownArrays(void)
 {
+    GL_ResetFaceBuckets(0);
+
     if (gl_config.caps & QGL_CAP_CLIENT_VA)
         return;
 
@@ -1032,17 +1068,23 @@ static void GL_DrawFace(const mface_t *surf)
         GL_Flush3D();
     }
 
-    if (q_unlikely(gl_static.world.vertices))
-        j = GL_CopyVerts(surf);
-    else
-        j = surf->firstvert;
+    if (q_likely(!gl_static.world.vertices && gl_static.world.indices)) {
+        memcpy(tess.indices + tess.numindices,
+               gl_static.world.indices + surf->firstindex,
+               (size_t)numindices * sizeof(glIndex_t));
+    } else {
+        if (q_unlikely(gl_static.world.vertices))
+            j = GL_CopyVerts(surf);
+        else
+            j = surf->firstvert;
 
-    dst_indices = tess.indices + tess.numindices;
-    for (i = 0; i < numtris; i++) {
-        dst_indices[0] = j;
-        dst_indices[1] = j + (i + 1);
-        dst_indices[2] = j + (i + 2);
-        dst_indices += 3;
+        dst_indices = tess.indices + tess.numindices;
+        for (i = 0; i < numtris; i++) {
+            dst_indices[0] = j;
+            dst_indices[1] = j + (i + 1);
+            dst_indices[2] = j + (i + 2);
+            dst_indices += 3;
+        }
     }
     tess.numindices += numindices;
 
@@ -1058,8 +1100,12 @@ static void GL_DrawFace(const mface_t *surf)
 
 void GL_ClearSolidFaces(void)
 {
-    for (int i = 0; i < FACE_HASH_SIZE; i++)
-        faces_next[i] = &faces_head[i];
+    for (uint32_t i = 0; i < faces_active_count; i++) {
+        uint32_t b = faces_active[i];
+        faces_head[b] = NULL;
+        faces_next[b] = &faces_head[b];
+    }
+    faces_active_count = 0;
 }
 
 void GL_DrawSolidFaces(void)
@@ -1069,11 +1115,14 @@ void GL_DrawSolidFaces(void)
     tess.dlight_bits = 0;
     glr.active_dlightframe = glr.dlightframe;
 
-    for (int i = 0; i < FACE_HASH_SIZE; i++) {
-        for (const mface_t *face = faces_head[i]; face; face = face->next)
+    for (uint32_t i = 0; i < faces_active_count; i++) {
+        uint32_t b = faces_active[i];
+        for (const mface_t *face = faces_head[b]; face; face = face->next)
             GL_DrawFace(face);
-        faces_head[i] = NULL;
+        faces_head[b] = NULL;
+        faces_next[b] = &faces_head[b];
     }
+    faces_active_count = 0;
     GL_ProfileCpuEnd(&cpu);
 }
 
@@ -1135,10 +1184,17 @@ void GL_DrawAlphaFaces(void)
 
 void GL_AddSolidFace(mface_t *face)
 {
-    // preserve front-to-back ordering
+    uint32_t b = face->hash;
+    if (q_unlikely(b >= faces_bucket_count))
+        return;
+    // preserve front-to-back ordering within each collision-free material bucket
     face->next = NULL;
-    *faces_next[face->hash] = face;
-    faces_next[face->hash] = &face->next;
+    if (!faces_head[b]) {
+        faces_next[b] = &faces_head[b];
+        faces_active[faces_active_count++] = b;
+    }
+    *faces_next[b] = face;
+    faces_next[b] = &face->next;
 }
 
 void GL_AddAlphaFace(mface_t *face)

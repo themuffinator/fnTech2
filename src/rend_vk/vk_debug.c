@@ -29,6 +29,7 @@ typedef struct {
     uint64_t draws;
     uint64_t vertices;
     uint64_t indices;
+    uint64_t prim_verts;
     uint64_t upload_bytes;
 } vk_debug_domain_stats_t;
 
@@ -867,16 +868,14 @@ static void VK_Debug_EmitPerfJson(void)
 {
     const vk_debug_frame_stats_t *stats = &vk_debug.last;
     uint64_t draws = 0;
-    uint64_t vertices = 0;
-    uint64_t indices = 0;
+    uint64_t prim_verts = 0;
     uint64_t uploads = 0;
     for (int i = 0; i < VK_DEBUG_DOMAIN_COUNT; i++) {
         draws += stats->domains[i].draws;
-        vertices += stats->domains[i].vertices;
-        indices += stats->domains[i].indices;
+        prim_verts += stats->domains[i].prim_verts;
         uploads += stats->domains[i].upload_bytes;
     }
-    const uint64_t tris = indices ? (indices / 3) : (vertices / 3);
+    const uint64_t tris = prim_verts / 3;
     const char *dev = (vk_debug.ctx && vk_debug.ctx->device_name[0])
         ? vk_debug.ctx->device_name : "unknown";
     const uint32_t w = vk_debug.ctx ? vk_debug.ctx->scene_extent.width : (uint32_t)r_config.width;
@@ -1248,6 +1247,7 @@ void VK_Debug_RecordDraw(vk_debug_domain_t domain, uint32_t vertices,
     stats->draws++;
     stats->vertices += vertices;
     stats->indices += indices;
+    stats->prim_verts += indices ? indices : vertices;
 }
 
 void VK_Debug_RecordFastLitDraw(vk_debug_domain_t domain)

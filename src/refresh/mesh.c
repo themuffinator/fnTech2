@@ -411,7 +411,9 @@ static void setup_color(void)
     } else if (flags & RF_TRACKER) {
         VectorClear(color);
     } else {
-        GL_LightPoint(origin, color);
+        const bool need_shadow_ground = gl_shadows->integer > 0 &&
+            !(flags & (RF_TRANSLUCENT | RF_WEAPONMODEL | RF_NOSHADOW));
+        GL_LightPointEx(origin, color, need_shadow_ground);
 
         if (flags & RF_MINLIGHT) {
             f = VectorLength(color);

@@ -21,7 +21,6 @@ with this program; if not, write to the Free Software Foundation, Inc.,
  *
  */
 #include "gl.h"
-#include "common/mdfour.h"
 
 lightmap_builder_t lm;
 static byte lm_buffer[0x4000000];
@@ -865,27 +864,46 @@ static void build_surface_light(mface_t *surf, vec_t *vbo)
     }
 }
 
-static void calc_surface_hash(mface_t *surf)
+typedef struct {
+    uint32_t image;
+    uint32_t lightmap;
+    uint64_t statebits;
+} glSurfBucketKey_t;
+
+static uint32_t surf_bucket_hash(const void *key)
 {
-    const struct {
-        uint32_t image;
-        uint32_t lightmap;
-        uint64_t statebits;
-    } args = {
-        .image = surf->texinfo->image - r_images,
-        .lightmap = surf->light_m ? surf->light_m - lm.lightmaps : 0,
+    const byte *p = (const byte *)key;
+    uint64_t h = UINT64_C(14695981039346656037);
+    for (size_t i = 0; i < sizeof(glSurfBucketKey_t); i++) {
+        h ^= (uint64_t)p[i];
+        h *= UINT64_C(1099511628211);
+    }
+    return (uint32_t)(h ^ (h >> 32));
+}
+
+static bool surf_bucket_cmp(const void *a, const void *b)
+{
+    return memcmp(a, b, sizeof(glSurfBucketKey_t)) == 0;
+}
+
+static void assign_surface_bucket(mface_t *surf, hash_map_t *bucket_map,
+                                  uint32_t *num_buckets)
+{
+    const glSurfBucketKey_t key = {
+        .image = (uint32_t)(surf->texinfo->image - r_images),
+        .lightmap = surf->light_m ? (uint32_t)(surf->light_m - lm.lightmaps) : 0u,
         .statebits = surf->statebits,
     };
-    struct mdfour md;
-    uint8_t out[16];
 
-    mdfour_begin(&md);
-    mdfour_update(&md, (const uint8_t *)&args, sizeof(args));
-    mdfour_result(&md, out);
+    uint32_t *existing = HashMap_Lookup(uint32_t, bucket_map, &key);
+    if (existing) {
+        surf->hash = *existing;
+        return;
+    }
 
-    surf->hash = 0;
-    for (int i = 0; i < 16; i++)
-        surf->hash ^= out[i];
+    uint32_t id = (*num_buckets)++;
+    HashMap_Insert(bucket_map, &key, &id);
+    surf->hash = id;
 }
 
 static bool create_surface_vbo(size_t size)
@@ -960,6 +978,30 @@ static void upload_world_surfaces(void)
     if (!gl_static.world.vertices)
         GL_BindBuffer(GL_ARRAY_BUFFER, gl_static.world.buffer);
 
+    // pre-build static triangle index buffer for VBO path (eliminates per-frame CPU fan triangulation)
+    Z_Free(gl_static.world.indices);
+    gl_static.world.indices = NULL;
+    gl_static.world.num_indices = 0;
+    if (!gl_static.world.vertices) {
+        size_t total_indices = 0;
+        for (i = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
+            if (surf->drawflags & SURF_SKY && !gl_static.use_cubemaps)
+                continue;
+            if (surf->drawflags & SURF_NODRAW)
+                continue;
+            total_indices += (size_t)(surf->numsurfedges - 2) * 3u;
+        }
+        if (total_indices > 0) {
+            gl_static.world.indices = R_Malloc(total_indices * sizeof(glIndex_t));
+            gl_static.world.num_indices = total_indices;
+        }
+    }
+
+    hash_map_t *bucket_map = HashMap_TagCreate(
+        glSurfBucketKey_t, uint32_t, surf_bucket_hash, surf_bucket_cmp, TAG_RENDERER);
+    uint32_t num_buckets = 0;
+    uint32_t currindex = 0;
+
     currvert = 0;
     lastvert = 0;
     size_t normal_index = 0;
@@ -989,13 +1031,30 @@ static void upload_world_surfaces(void)
 
         surf->light_m = NULL;   // start with no lightmap
         surf->firstvert = currvert;
+        surf->firstindex = currindex;
         build_surface_poly(surf, vbo, normal_index);
         build_surface_light(surf, vbo);
 
-        calc_surface_hash(surf);
+        assign_surface_bucket(surf, bucket_map, &num_buckets);
+
+        if (gl_static.world.indices) {
+            int numtris = surf->numsurfedges - 2;
+            glIndex_t *dst = gl_static.world.indices + currindex;
+            for (int t = 0; t < numtris; t++) {
+                dst[0] = (glIndex_t)currvert;
+                dst[1] = (glIndex_t)(currvert + t + 1);
+                dst[2] = (glIndex_t)(currvert + t + 2);
+                dst += 3;
+            }
+            currindex += (uint32_t)(numtris * 3);
+        }
 
         currvert += surf->numsurfedges;
     }
+
+    HashMap_Destroy(bucket_map);
+    gl_static.world.num_buckets = num_buckets;
+    GL_ResetFaceBuckets(num_buckets);
 
     // upload the last VBO chunk
     if (!gl_static.world.vertices)
@@ -1057,6 +1116,8 @@ void GL_FreeWorld(void)
 
     BSP_Free(gl_static.world.cache);
     Z_Free(gl_static.world.vertices);
+    Z_Free(gl_static.world.indices);
+    GL_ResetFaceBuckets(0);
     GL_DeleteBuffers(1, &gl_static.world.buffer);
 
     if (gls.currentva == VA_3D)

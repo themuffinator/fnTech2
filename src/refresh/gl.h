@@ -131,6 +131,9 @@ typedef struct {
     struct {
         bsp_t       *cache;
         vec_t       *vertices;
+        glIndex_t   *indices;
+        size_t      num_indices;
+        uint32_t    num_buckets;
         GLuint      buffer;
         size_t      buffer_size;
         vec_t       size;
@@ -1363,6 +1366,7 @@ void GL_AddAlphaFace(mface_t *face);
 void GL_AddSolidFace(mface_t *face);
 void GL_DrawAlphaFaces(void);
 void GL_DrawSolidFaces(void);
+void GL_ResetFaceBuckets(uint32_t num_buckets);
 void GL_ClearSolidFaces(void);
 
 /*
@@ -1373,6 +1377,7 @@ void GL_DrawBspModel(mmodel_t *model);
 void GL_DrawWorld(void);
 void GL_UpdateViewPVS(void);
 void GL_SampleLightPoint(vec3_t color);
+void GL_LightPointEx(const vec3_t origin, vec3_t color, bool need_ground_point);
 void GL_LightPoint(const vec3_t origin, vec3_t color);
 
 /*

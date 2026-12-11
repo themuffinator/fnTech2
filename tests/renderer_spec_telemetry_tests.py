@@ -134,3 +134,31 @@ def test_perf03_vram_allocator_caches_and_loading_contract() -> None:
     models_c = (ROOT / "src" / "refresh" / "models.c").read_text(encoding="utf-8")
     assert "hash_table" in models_c
 
+
+def test_perf04_world_culling_indexed_batching_and_gl_buckets_contract() -> None:
+    vk_world_c = (ROOT / "src" / "rend_vk" / "vk_world.c").read_text(encoding="utf-8")
+    assert "VK_World_SetupFrustum" in vk_world_c
+    assert "VK_World_MarkLeaves" in vk_world_c
+    assert "VK_World_MarkLights" in vk_world_c
+    assert "VK_World_WalkNode_r" in vk_world_c
+    assert "VK_World_BuildVisibleLists" in vk_world_c
+    assert "vkCmdBindIndexBuffer" in vk_world_c
+    assert "vkCmdDrawIndexed" in vk_world_c
+    assert "VK_Shadow_HasActiveSunLighting" in vk_world_c
+    assert "texinfo_descriptor_sets" in vk_world_c
+
+    surf_c = (ROOT / "src" / "refresh" / "surf.c").read_text(encoding="utf-8")
+    assert "assign_surface_bucket" in surf_c
+    assert "mdfour_begin" not in surf_c
+    assert "gl_static.world.indices" in surf_c
+
+    tess_c = (ROOT / "src" / "refresh" / "tess.c").read_text(encoding="utf-8")
+    assert "GL_ResetFaceBuckets" in tess_c
+    assert "faces_active" in tess_c
+
+    world_c = (ROOT / "src" / "refresh" / "world.c").read_text(encoding="utf-8")
+    assert "GL_LightPointEx" in world_c
+    assert "GL_DlightCullRadius" in world_c
+    assert "GL_BoxIntersectsSphere" in world_c
+
+

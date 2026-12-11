@@ -2974,6 +2974,11 @@ bool VK_Shadow_HasActiveReceiverLighting(void)
     return vk_shadow.sun_active || vk_shadow.uniform.dlight_count[0] > 0.0f;
 }
 
+bool VK_Shadow_HasActiveSunLighting(void)
+{
+    return vk_shadow.sun_active;
+}
+
 bool VK_Shadow_HasActiveSurfaceFog(void)
 {
     // The opaque receiver shaders invoke apply_fog(..., false), so a
