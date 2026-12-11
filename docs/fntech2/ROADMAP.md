@@ -37,7 +37,7 @@ Status reconciled on 11 December 2026 at initial repository bootstrap.
 - **Q2CL-01** Classic Quake II retail (`q2`) + mission packs (`xatrix`, `rogue`, `ctf`) end-to-end compatibility and bidirectional `3.20` interop. *P1, not started.*
 - **Q2RE-01** Quake II Rerelease (`q2re`) retail `game_x64.dll`, campaign/save, demo, and bidirectional KEX interop verification. *P1, not started.*
 - **REND-01** Modular renderer boundary and modern rendering/Vulkan/path-tracing track (informed by fnTech3 and WORR). *P2, not started.*
-- **UXLN-01** Standalone game discovery launcher, demo browser/overlay, and accessibility UX (informed by fnTech3 and Q2REX concepts). *P2, not started.*
+- **UXLN-01** Standalone game discovery launcher, demo browser/overlay, and accessibility UX (informed by fnTech3 and modern id Tech UX best practices). *P2, not started.*
 
 Checkpoints, acceptance criteria, and evidence:
 [roadmap/foundation.md](roadmap/foundation.md).

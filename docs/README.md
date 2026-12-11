@@ -42,7 +42,7 @@ observed evidence and open gates.
 
 - [2026-12-11 Bootstrap baseline](fntech2/2026-12-11-bootstrap-baseline.md)
   ([JSON](fntech2/2026-12-11-bootstrap-baseline.json)) — pinned `q2repro` /
-  `q2proto` / `WORR` / `Q2REX` / `fnTech3` baseline, initial profile scaffold,
+  `q2proto` / `WORR` / `fnTech3` baseline, initial profile scaffold,
   and build/test verification.
 
 ## Inherited upstream documentation

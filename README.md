@@ -36,8 +36,7 @@ fnTech2 is built on
 [Paril/q2repro](https://github.com/Paril/q2repro) (descended from
 [Q2PRO](https://github.com/skullernet/q2pro) and id Software's GPL Quake II
 release) and draws architectural and UX inspiration from
-[WORR](https://github.com/DarkMatter-Productions/WORR) and
-[Q2REX](https://github.com/DarkMatter-Productions/Q2REX).
+[WORR](https://github.com/DarkMatter-Productions/WORR).
 
 ### Initial games and status
 
@@ -152,8 +151,7 @@ fnTech2 builds directly on
 [Q2PRO](https://github.com/skullernet/q2pro), and id Software's GPL Quake II
 release, following the unified-engine model of
 [fnTech3](https://github.com/themuffinator/fnTech3) with insight and
-inspiration from [WORR](https://github.com/DarkMatter-Productions/WORR) and
-[Q2REX](https://github.com/DarkMatter-Productions/Q2REX).
+inspiration from [WORR](https://github.com/DarkMatter-Productions/WORR).
 
 See [CREDITS.md](CREDITS.md) for pinned source lineage and acknowledgements,
 and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party licenses.
@@ -166,6 +164,15 @@ fnTech2 is free software under the
 [GNU General Public License, version 2](LICENSE). Inherited engine sources are
 GPL-2.0-or-later and retain their original copyright and license headers.
 fnTech2 comes with no warranty.
+
+### Clean-room & compliance
+
+fnTech2 is developed under `GPL-2.0-or-later` to remain as
+legally and license compliant as is reasonably and practically possible. It
+does not incorporate proprietary, private, leaked, or reverse-engineered engine
+code (including the KEX engine), and targets retail compatibility solely
+through GPL-compatible open-source baselines, published specifications/SDKs,
+and black-box interoperability with user-supplied installations.
 
 ### Bring your own games
 

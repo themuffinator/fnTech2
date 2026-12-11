@@ -10,8 +10,7 @@ GitHub remote `https://github.com/themuffinator/fnTech2`, modeled on
 [fnTech3](https://github.com/themuffinator/fnTech3) and built on pinned
 [Paril/q2repro](https://github.com/Paril/q2repro) +
 [res2k/q2proto](https://github.com/res2k/q2proto), with
-[WORR](https://github.com/DarkMatter-Productions/WORR) and
-[Q2REX](https://github.com/DarkMatter-Productions/Q2REX) pinned as reference
+[WORR](https://github.com/DarkMatter-Productions/WORR) pinned as reference
 inspiration.
 
 ## Observed baseline facts
@@ -23,7 +22,6 @@ inspiration.
 - **Reference pins**:
   - `themuffinator/fnTech3`: `0e007edab1cab21a785e3505b11188ab3641eef3` (GPL-2.0-or-later)
   - `DarkMatter-Productions/WORR`: `cae4f51b8c6a6cda5a18419ac54645c0a767adb9` (GPL-2.0-or-later, reference only)
-  - `DarkMatter-Productions/Q2REX`: `daffbeae1c8a1a8f85c8c39fc3fbf12836291f66` (private, reference observation only; no code copied)
 - **Wrap redirect fix discovered during build**: Upstream `subprojects/fmt.wrap`
   and `subprojects/jsoncpp.wrap` used `[wrap-redirect]` into the uninitialized
   `subprojects/rerelease-game` submodule, causing Meson 1.10.2 to fail before

@@ -21,7 +21,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
-# Local agentic, scratch, and reverse-engineering artifacts (never committed)
+# Local agentic, scratch, and temporary probe artifacts (never committed)
 .tmp/
 .agents/temp/
 .ref/

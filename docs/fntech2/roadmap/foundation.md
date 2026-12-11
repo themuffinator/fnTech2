@@ -87,5 +87,5 @@ packs, all official demos, and `q2test`) and Quake II Rerelease.
   `fnTech3-launcher` (Steam, GOG, Microsoft Store, and local folders validated
   through `Com_ProbeGameProfileMarkers`).
 - [ ] Design independently authored quality-of-life improvements inspired by
-  `fnTech3` and `Q2REX` concepts (demo playback controls, chat/accessibility
-  wrapping, widescreen/HUD polish, entity editor).
+  `fnTech3` and modern id Tech UX best practices (demo playback controls,
+  chat/accessibility wrapping, widescreen/HUD polish, entity editor).

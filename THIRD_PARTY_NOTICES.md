@@ -33,9 +33,15 @@ replace, [`LICENSE`](LICENSE) or the licenses shipped with each dependency.
 - **WORR** ([DarkMatter-Productions/WORR](https://github.com/DarkMatter-Productions/WORR),
   `GPL-2.0-or-later`): architectural reference and inspiration only at
   bootstrap.
-- **Q2REX** ([DarkMatter-Productions/Q2REX](https://github.com/DarkMatter-Productions/Q2REX),
-  private): reference observation and UX/feature inspiration only. No source
-  text, binaries, or assets from Q2REX are incorporated into fnTech2.
+
+## Licensing and clean-room compliance
+
+fnTech2 is developed under `GPL-2.0-or-later` and aims to remain as legally and
+license compliant as is reasonably and practically possible. The project does
+not incorporate proprietary, leaked, private, or reverse-engineered engine code
+(including the KEX engine). Retail compatibility is implemented solely from
+GPL-compatible open-source baselines, published SDKs/specifications, and
+black-box interoperability observation of user-supplied retail installations.
 
 ## Bundled dependency fallbacks (`subprojects/*.wrap`)
 

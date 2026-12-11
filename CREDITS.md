@@ -38,12 +38,6 @@ remain authoritative.
   serves as an architectural and modernization reference for advancing
   `q2repro` (modern rendering/Vulkan/RT concepts, rerelease ergonomics, and
   packaging). No implementation code is incorporated at bootstrap.
-- [Q2REX](https://github.com/DarkMatter-Productions/Q2REX) (private repository,
-  pinned reference `daffbeae1c8a1a8f85c8c39fc3fbf12836291f66`) serves as
-  **reference insight and UX/feature inspiration only** (rerelease
-  compatibility expectations, multiplayer/demo UX, and accessibility concepts).
-  No source text or proprietary material from Q2REX is incorporated into
-  fnTech2.
 
 ## Third-party libraries and components
 

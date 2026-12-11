@@ -24,12 +24,6 @@
       "commit": "cae4f51b8c6a6cda5a18419ac54645c0a767adb9",
       "license": "GPL-2.0-or-later",
       "usage": "reference-only"
-    },
-    "q2rex_reference": {
-      "url": "https://github.com/DarkMatter-Productions/Q2REX",
-      "commit": "daffbeae1c8a1a8f85c8c39fc3fbf12836291f66",
-      "license": "private-unspecified",
-      "usage": "reference-observation-only-no-code-copied"
     }
   },
   "profiles": ["q2", "q2-demo", "q2-test", "q2re"],

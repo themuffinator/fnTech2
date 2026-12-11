@@ -22,14 +22,14 @@ the unified-engine architecture of
   `17cdce41baa1032dee9e79cfe2f110a90f7b13e8`, supplies the wire and demo
   protocol layer (`q2proto/`).
 - [WORR](https://github.com/DarkMatter-Productions/WORR) (GPL-2.0-or-later,
-  `cae4f51b8c6a6cda5a18419ac54645c0a767adb9`) and
-  [Q2REX](https://github.com/DarkMatter-Productions/Q2REX) (private,
-  `daffbeae1c8a1a8f85c8c39fc3fbf12836291f66`, reference observation only)
-  inform future rendering, UX, and rerelease compatibility tracks.
+  `cae4f51b8c6a6cda5a18419ac54645c0a767adb9`) informs future rendering, UX, and
+  rerelease compatibility tracks.
 
-fnTech2 is engine-only. It contains no retail game data, maps, models, sounds,
-`Q2Game.kpf`, or proprietary runtimes. Every profile is exercised against a
-user-supplied legitimate installation.
+fnTech2 is engine-only and strictly `GPL-2.0-or-later`. It contains no retail
+game data, maps, models, sounds, `Q2Game.kpf`, proprietary runtimes, or
+reverse-engineered proprietary engine code (including the KEX engine). Every
+profile is implemented from GPL-compatible baselines, public specifications,
+and black-box interoperability against user-supplied legitimate installations.
 
 ## Profiles
 

@@ -9,8 +9,7 @@ installed game profile at startup. It is the id Tech 2 counterpart to
 [q2repro](https://github.com/Paril/q2repro) (which descends from
 [Q2PRO](https://github.com/skullernet/q2pro) and id Software's GPL Quake II
 release) and informed by architectural, UX, and compatibility insights from
-[WORR](https://github.com/DarkMatter-Productions/WORR) and
-[Q2REX](https://github.com/DarkMatter-Productions/Q2REX).
+[WORR](https://github.com/DarkMatter-Productions/WORR).
 
 The initial game scope is:
 
@@ -77,7 +76,7 @@ evidence.
    original retail Quake II (`3.05`–`3.20`), official Q2 demos, pre-release
    `q2test`, and retail Quake II Rerelease (`quake2ex_steam.exe` / KEX
    behavior). Keep retail observations distinct from source-port comparison
-   evidence (`q2repro`, `Q2PRO`, `WORR`, `Q2REX`).
+   evidence (`q2repro`, `Q2PRO`, `WORR`).
 7. Preserve working renderer, audio, platform, packaging, tooling, performance,
    and diagnostics unless profile evidence requires a narrowly scoped change.
 8. fnTech2 is engine-only. Do not redistribute retail game data, maps, models,
@@ -160,14 +159,6 @@ evidence.
   path-tracing renderer architecture, C++ modernization, packaging, and
   rerelease UX ideas. Any incorporated code must be reviewed for scope and
   attributed in `CREDITS.md` and `THIRD_PARTY_NOTICES.md`.
-- [DarkMatter-Productions/Q2REX](https://github.com/DarkMatter-Productions/Q2REX)
-  — private Quake II Rerelease source port and multiplayer experience, pinned
-  for reference observation at `daffbeae1c8a1a8f85c8c39fc3fbf12836291f66` (local
-  mirror at `E:\_SOURCE\_CODE\Q2REX`). **Reference insight and UX/feature
-  inspiration only**: Q2REX is a private repository with no public GPL license
-  declaration; never copy source text or proprietary assets from Q2REX into
-  fnTech2. Design and implement all fnTech2 features independently under
-  GPL-2.0-or-later.
 - `E:\Repositories\fnTech3`
   ([themuffinator/fnTech3](https://github.com/themuffinator/fnTech3)) — sister
   id Tech 3 unified engine, pinned at
@@ -183,10 +174,24 @@ evidence.
   - `E:\_SOURCE\_CODE\` and `E:\_SOURCE\_ASSETS\` (reference sources and
     extracted reference assets; never commit anything from these paths).
 
-## External code and attribution
+## Licensing, compliance, and external code
 
+fnTech2 is strictly `GPL-2.0-or-later` and must stay as legally and license
+compliant as is reasonably and practically possible:
+
+- **No reverse-engineered or proprietary engine content**: Never use,
+  reference, link, credit, or incorporate code, data structures, or
+  implementation details from private or unlicensed repositories, leaked or
+  proprietary source code, or reverse-engineered/decompiled proprietary engines
+  (including the KEX engine).
+- **Permitted compatibility sources**: Build exclusively on GPL-compatible
+  public open-source baselines (`q2repro`, `Q2PRO`, `q2proto`, `WORR`,
+  `fnTech3`), published game/mod SDKs and public documentation, and lawful
+  black-box interoperability observation of user-supplied retail installations
+  (observable wire traffic, archive/file formats, exported module interfaces,
+  and runtime behavior).
 - Before incorporating external code, verify that its license is compatible
-  with the repository's GPL-2.0-or-later license. Preserve original license
+  with the repository's `GPL-2.0-or-later` license. Preserve original license
   headers and provenance comments.
 - Credit incorporated or adapted work in `CREDITS.md` and, where appropriate,
   `THIRD_PARTY_NOTICES.md`, with an embedded link to the original source.
