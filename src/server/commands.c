@@ -363,10 +363,10 @@ static void SV_Endgame_f(void)
     // First try to take a nice high-res image from pics/ach
     const char *ach_image = NULL;
     char ach_id[MAX_QPATH];
-    if(arg_len >= 4
-       && !strncmp(arg, "victor", 6)
-       && !strncmp(arg + arg_len - 4, ".pcx", 4)) {
-        Q_strnlcpy(ach_id, arg + 6, arg_len - 10, sizeof(arg_len));
+    if (arg_len >= 10
+        && !strncmp(arg, "victor", 6)
+        && !strncmp(arg + arg_len - 4, ".pcx", 4)) {
+        Q_strnlcpy(ach_id, arg + 6, arg_len - 10, sizeof(ach_id));
         if (!strcmp(ach_id, "y")) { // Quake II campaign
             ach_image = "end";
         } else if (!strcmp(ach_id, "r")) { // rogue

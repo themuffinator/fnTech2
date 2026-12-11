@@ -667,6 +667,11 @@ void SV_BuildClientFrame(client_t *client)
         if (ent->svflags & SVF_NOCLIENT)
             continue;
 
+        // ignore instanced entities that are not visible to this player
+        if ((ent->svflags & SVF_INSTANCED) && client->ge->Entity_IsVisibleToPlayer &&
+            !client->ge->Entity_IsVisibleToPlayer(ent, clent))
+            continue;
+
         // ignore ents without visible models unless they have an effect
         if (!HAS_EFFECTS(ent))
             continue;

@@ -80,6 +80,8 @@ void        Com_BeginRedirect(int target, char *buffer, size_t buffersize, rdflu
 void        Com_EndRedirect(void);
 
 void        Com_AbortFunc(void (*func)(void *), void *arg);
+void        Com_FreeLibraryDeferred(void *handle);
+void        Com_FlushDeferredLibraries(void);
 
 q_cold
 void        Com_SetLastError(const char *msg);

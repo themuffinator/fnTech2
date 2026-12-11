@@ -613,6 +613,36 @@ void Com_AbortFunc(void (*func)(void *), void *arg)
     com_abort_arg = arg;
 }
 
+#define MAX_DEFERRED_LIBS   8
+static void *com_deferred_libs[MAX_DEFERRED_LIBS];
+static int  com_num_deferred_libs;
+
+void Com_FreeLibraryDeferred(void *handle)
+{
+    if (!handle) {
+        return;
+    }
+
+    if (com_errorEntered) {
+        if (com_num_deferred_libs < MAX_DEFERRED_LIBS) {
+            com_deferred_libs[com_num_deferred_libs++] = handle;
+            return;
+        }
+        Com_WPrintf("%s: deferred library queue full, unloading immediately\n", __func__);
+    }
+
+    Sys_FreeLibrary(handle);
+}
+
+void Com_FlushDeferredLibraries(void)
+{
+    for (int i = 0; i < com_num_deferred_libs; i++) {
+        Sys_FreeLibrary(com_deferred_libs[i]);
+        com_deferred_libs[i] = NULL;
+    }
+    com_num_deferred_libs = 0;
+}
+
 /*
 =============
 Com_Quit
@@ -636,6 +666,7 @@ void Com_Quit(const char *reason, error_type_t type)
 
     SV_Shutdown(buffer, type);
     CL_Shutdown();
+    Com_FlushDeferredLibraries();
     NET_Shutdown();
     Sys_SaveHistory();
     logfile_close();
@@ -882,8 +913,10 @@ Qcommon_Init
 */
 void Qcommon_Init(int argc, char **argv)
 {
-    if (setjmp(com_abortframe))
+    if (setjmp(com_abortframe)) {
+        Com_FlushDeferredLibraries();
         Sys_Error("Error during initialization: %s", com_errorMsg);
+    }
 
     com_argc = argc;
     com_argv = argv;
@@ -1082,6 +1115,7 @@ void Qcommon_Frame(void)
     static float frac;
 
     if (setjmp(com_abortframe)) {
+        Com_FlushDeferredLibraries();
         return; // an ERR_DROP was thrown
     }
 

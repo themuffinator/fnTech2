@@ -1074,7 +1074,7 @@ static const game3_import_ex_t game3_import_ex = {
     .TagRealloc = PF_TagRealloc,
 };
 
-game_export_t *GetGame3Proxy(game_import_t *import, void *game3_entry, void *game3_ex_entry)
+game_export_t *GetGame3Proxy(game_import_t *import, void *game3_entry, void *game3_ex_entry, int *out_apiversion)
 {
     game_import = *import;
 
@@ -1136,12 +1136,24 @@ game_export_t *GetGame3Proxy(game_import_t *import, void *game3_entry, void *gam
     import3.AreasConnected = import->AreasConnected;
 
     game3_export = entry(&import3);
+    if (!game3_export) {
+        Com_Error(ERR_DROP, "Game library returned NULL exports");
+    }
+    if (out_apiversion) {
+        *out_apiversion = game3_export->apiversion;
+    }
+    if (game3_export->apiversion != GAME3_API_VERSION_OLD &&
+        game3_export->apiversion != GAME3_API_VERSION_NEW) {
+        game3_export = NULL;
+        game3_export_ex = NULL;
+        return NULL;
+    }
     if (game3_ex_entry)
     {
         game3_export_ex = entry_ex(&game3_import_ex);
         if (game3_export_ex && game3_export_ex->apiversion < GAME3_API_VERSION_EX_MINIMUM)
             game3_export_ex = NULL;
-        else
+        else if (game3_export_ex)
             Com_DPrintf("Game supports Q2PRO extended API version %d.\n", game3_export_ex->apiversion);
     }
     else

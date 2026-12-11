@@ -970,13 +970,19 @@ static void CL_TranslatePlayerNameTokens(char *s, size_t size)
 static void CL_HandlePrint(int level, char *s)
 {
     const char *fmt;
+    bool no_notify = (level & PRINT_NO_NOTIFY) != 0;
+    level &= ~PRINT_NO_NOTIFY;
 
     /* Called here rather than CL_ParseLocPrint() because ##P tokens
      * arrive via svc_print broadcast messages, not localized prints. */
     CL_TranslatePlayerNameTokens(s, MAX_STRING_CHARS);
 
     if (level != PRINT_CHAT) {
-        if (cl.csr.extended) {
+        if (no_notify) {
+            Con_SkipNotify(true);
+            Com_Printf("%s", s);
+            Con_SkipNotify(false);
+        } else if (cl.csr.extended) {
             if (level == PRINT_TYPEWRITER || level == PRINT_CENTER) {
                 Con_SkipNotify(true);
                 cgame->ParseCenterPrint(s, 0, level == PRINT_CENTER);
@@ -1013,8 +1019,8 @@ static void CL_HandlePrint(int level, char *s)
     CL_CheckForIP(s);
 
     // disable notify
-    bool use_cgame_notify = cl_cgame_notify->integer && cl.csr.extended;
-    if (!cl_chat_notify->integer || use_cgame_notify) {
+    bool use_cgame_notify = !no_notify && cl_cgame_notify->integer && cl.csr.extended;
+    if (no_notify || !cl_chat_notify->integer || use_cgame_notify) {
         Con_SkipNotify(true);
     }
 

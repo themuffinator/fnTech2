@@ -424,8 +424,10 @@ void CG_Load(const char* new_game, bool is_rerelease_server)
 
         cgame_entry_t entry = NULL;
         if (is_rerelease_server) {
-            if (cgame_library)
-                Sys_FreeLibrary(cgame_library);
+            if (cgame_library) {
+                Com_FreeLibraryDeferred(cgame_library);
+                cgame_library = NULL;
+            }
             cgame_library = GameDll_Load();
             if (cgame_library)
                 entry = Sys_GetProcAddress(cgame_library, "GetCGameAPI");
@@ -453,6 +455,6 @@ void CG_Unload(void)
     cgame = NULL;
     Z_Freep(&current_game);
 
-    Sys_FreeLibrary(cgame_library);
+    Com_FreeLibraryDeferred(cgame_library);
     cgame_library = NULL;
 }

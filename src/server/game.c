@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "game3_proxy/game3_proxy.h"
 #include "common/loc.h"
 #include "common/gamedll.h"
+#include "common/game_profile.h"
 
 #if USE_CLIENT
 #include "client/video.h"
@@ -225,9 +226,15 @@ static void PF_Client_Print(edict_t *ent, int level, const char *msg)
 {
     int         clientNum;
     client_t    *client;
+    bool        no_notify = (level & PRINT_NO_NOTIFY) != 0;
+    int         base_level = level & ~PRINT_NO_NOTIFY;
 
     if (!ent) {
-        Com_LPrintf(level == PRINT_CHAT ? PRINT_TALK : PRINT_ALL, "%s", msg);
+        if (no_notify)
+            Con_SkipNotify(true);
+        Com_LPrintf(base_level == PRINT_CHAT ? PRINT_TALK : PRINT_ALL, "%s", msg);
+        if (no_notify)
+            Con_SkipNotify(false);
         return;
     }
 
@@ -244,11 +251,13 @@ static void PF_Client_Print(edict_t *ent, int level, const char *msg)
     }
 
     q2proto_svc_message_t message = {.type = Q2P_SVC_PRINT, .print = {0}};
-    message.print.level = level;
+    bool supports_no_notify = client->protocol == PROTOCOL_VERSION_RERELEASE
+                           || client->protocol == PROTOCOL_VERSION_KEX;
+    message.print.level = supports_no_notify ? level : base_level;
     message.print.string = q2proto_make_string(msg);
     q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
 
-    if (level >= client->messagelevel) {
+    if (base_level >= client->messagelevel) {
         SV_ClientAddMessage(client, MSG_RELIABLE);
     }
 
@@ -634,28 +643,26 @@ static void PF_StartSound(edict_t *entity, soundchan_t channel,
     SV_StartSound(NULL, entity, channel, soundindex, volume, attenuation, timeofs);
 }
 
-// TODO: support origin; add range checks?
 static void PF_LocalSound(edict_t *target, const vec3_t origin,
                           edict_t *entity, soundchan_t channel,
                           int soundindex, float volume,
                           float attenuation, float timeofs,
                           uint32_t dupe_key)
 {
-    int entnum = NUM_FOR_EDICT(target);
+    if (!target)
+        return;
 
-    q2proto_sound_t snd = {.index = soundindex};
-    // always send the entity number for channel overrides
-    snd.has_entity_channel = true;
-    snd.entity = entnum;
-    snd.channel = channel;
-    snd.volume = volume;
-    snd.attenuation = attenuation;
-    snd.timeofs = timeofs;
+    if (volume < 0 || volume > 1)
+        Com_Error(ERR_DROP, "%s: volume = %f", __func__, volume);
+    if (attenuation < 0 || attenuation > 4)
+        Com_Error(ERR_DROP, "%s: attenuation = %f", __func__, attenuation);
+    if (timeofs < 0 || timeofs > 0.255f)
+        Com_Error(ERR_DROP, "%s: timeofs = %f", __func__, timeofs);
+    if (soundindex < 0 || soundindex >= svs.csr.max_sounds)
+        Com_Error(ERR_DROP, "%s: soundindex = %d", __func__, soundindex);
 
-    q2proto_svc_message_t message = {.type = Q2P_SVC_SOUND, .sound = {0}};
-    q2proto_sound_encode_message(&snd, &message.sound);
-
-    int clientNum = entnum - 1;
+    int target_entnum = NUM_FOR_EDICT(target);
+    int clientNum = target_entnum - 1;
     if (clientNum < 0 || clientNum >= sv_maxclients->integer) {
         Com_WPrintf("%s to a non-client %d\n", __func__, clientNum);
         return;
@@ -666,6 +673,34 @@ static void PF_LocalSound(edict_t *target, const vec3_t origin,
         Com_WPrintf("%s to a free/zombie client %d\n", __func__, clientNum);
         return;
     }
+
+    edict_t *sound_ent = entity ? entity : target;
+    q2proto_sound_t snd = {.index = soundindex};
+    // always send the entity number for channel overrides
+    snd.has_entity_channel = true;
+    snd.entity = NUM_FOR_EDICT(sound_ent);
+    snd.channel = channel;
+    snd.volume = volume;
+    snd.attenuation = attenuation;
+    snd.timeofs = timeofs;
+
+    if (origin) {
+        snd.has_position = true;
+        VectorCopy(origin, snd.pos);
+    } else if (entity && entity != target && (entity->svflags & SVF_NOCLIENT)) {
+        vec3_t origin_v;
+        if (entity->solid == SOLID_BSP) {
+            VectorAvg(entity->mins, entity->maxs, origin_v);
+            VectorAdd(origin_v, entity->s.origin, origin_v);
+        } else {
+            VectorCopy(entity->s.origin, origin_v);
+        }
+        snd.has_position = true;
+        VectorCopy(origin_v, snd.pos);
+    }
+
+    q2proto_svc_message_t message = {.type = Q2P_SVC_SOUND, .sound = {0}};
+    q2proto_sound_encode_message(&snd, &message.sound);
 
     q2proto_server_write(&client->q2proto_ctx, Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &message);
 
@@ -826,7 +861,6 @@ static void PF_Loc_Print(edict_t* ent, int level, const char* base, const char**
             broadcast_level = PRINT_CHAT;
         PF_Broadcast_Print(broadcast_level, string);
     } else {
-        level &= ~PRINT_NO_NOTIFY; // TODO implement
         PF_Client_Print(ent, level, string);
     }
 }
@@ -1071,7 +1105,7 @@ void SV_ShutdownGameProgs(void)
         ge = NULL;
     }
     if (game_library) {
-        Sys_FreeLibrary(game_library);
+        Com_FreeLibraryDeferred(game_library);
         game_library = NULL;
     }
     Cvar_Set("g_features", "0");
@@ -1106,28 +1140,52 @@ void SV_InitGameProgs(void)
     import.frame_time_s = SV_FRAMETIME * 0.001f;
     import.frame_time_ms = SV_FRAMETIME;
 
-    ge = entry(&import);
-    if (!ge) {
-        Com_Error(ERR_DROP, "Game library returned NULL exports");
-    }
-
-    Com_DPrintf("Game API version: %d\n", ge->apiversion);
-
     // get extended api if present
-    void* entry_ex = Sys_GetProcAddress(game_library, "GetGameAPIEx");
+    void *entry_ex = Sys_GetProcAddress(game_library, "GetGameAPIEx");
 
-    if (ge->apiversion != GAME_API_VERSION) {
-        if (ge->apiversion == GAME3_API_VERSION_OLD || ge->apiversion == GAME3_API_VERSION_NEW) {
-            Com_DPrintf("... using proxy game\n");
-            if (ge->apiversion == GAME3_API_VERSION_NEW)
-                svs.game_api = Q2PROTO_GAME_Q2PRO_EXTENDED_V2;
-            else
-                svs.game_api = Q2PROTO_GAME_VANILLA; // may also be Q2PROTO_GAME_Q2PRO_EXTENDED, we'll know after checking g_features
-            ge = GetGame3Proxy(&import, entry, entry_ex);
-        } else {
-            Com_Error(ERR_DROP, "...but expected %d\n", GAME_API_VERSION);
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    bool use_rerelease_abi = !profile || profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE;
+
+    if (!use_rerelease_abi) {
+        /* Classic profiles (q2, q2-demo, q2-test) invoke GetGameAPI directly
+         * with a classic game3_import_t so modules calling gi.* inside
+         * GetGameAPI() never receive an incompatible rerelease import table. */
+        int classic_apiversion = 0;
+        ge = GetGame3Proxy(&import, entry, entry_ex, &classic_apiversion);
+        Com_DPrintf("Classic game API version: %d\n", classic_apiversion);
+        if (!ge) {
+            if (classic_apiversion == GAME_API_VERSION) {
+                Com_Error(ERR_DROP,
+                          "Active profile '%s' expects classic Game API (%d/%d), but loaded module exported rerelease API %d (launch with +set com_gameProfile q2re)",
+                          profile->key, GAME3_API_VERSION_OLD, GAME3_API_VERSION_NEW, classic_apiversion);
+            }
+            Com_Error(ERR_DROP,
+                      "Game library exported unsupported classic API version %d (expected %d or %d)",
+                      classic_apiversion, GAME3_API_VERSION_OLD, GAME3_API_VERSION_NEW);
         }
+
+        Com_DPrintf("... using proxy game\n");
+        if (classic_apiversion == GAME3_API_VERSION_NEW)
+            svs.game_api = Q2PROTO_GAME_Q2PRO_EXTENDED_V2;
+        else
+            svs.game_api = Q2PROTO_GAME_VANILLA; // may also be Q2PROTO_GAME_Q2PRO_EXTENDED, we'll know after checking g_features
     } else {
+        ge = entry(&import);
+        if (!ge) {
+            Com_Error(ERR_DROP, "Game library returned NULL exports");
+        }
+
+        Com_DPrintf("Game API version: %d\n", ge->apiversion);
+
+        if (ge->apiversion != GAME_API_VERSION) {
+            if (ge->apiversion == GAME3_API_VERSION_OLD || ge->apiversion == GAME3_API_VERSION_NEW) {
+                Com_Error(ERR_DROP,
+                          "Active profile '%s' requires rerelease Game API %d, but loaded module exported classic API %d (launch with +set com_gameProfile q2)",
+                          profile ? profile->key : "q2re", GAME_API_VERSION, ge->apiversion);
+            }
+            Com_Error(ERR_DROP, "Game library exported API version %d, expected %d", ge->apiversion, GAME_API_VERSION);
+        }
+
         svs.game_api = Q2PROTO_GAME_RERELEASE;
         Cvar_SetInteger(g_features, GMF_PROTOCOL_EXTENSIONS | GMF_ENHANCED_SAVEGAMES | GMF_PROPERINUSE | GMF_WANT_ALL_DISCONNECTS, FROM_CODE);
     }

@@ -24,6 +24,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define SAVE_VERSION    1
 
 #define SAVE_CURRENT    ".current"
+#define SAVE_RESTART    ".restart"
 #define SAVE_AUTO       "save0"
 
 // only load saves from home dir
@@ -286,60 +287,122 @@ fail:
     return -1;
 }
 
-// try to fetch a friendly name from the given title.
-// - for strings with EOUs, check if there's a matching unit
-//   that we can pull the unit name from.
-// - if no EOU, check if the BSP exists at all stand-alone.
-static void SV_GetFriendlyMapDBTitle(char *name, size_t name_len)
+static bool is_cinematic_or_pic_name(const char *s)
 {
-    int i = 0;
+    if (!s || !*s)
+        return false;
+    const char *ext = COM_FileExtension(s);
+    return !Q_stricmp(ext, ".cin") || !Q_stricmp(ext, ".roq") ||
+           !Q_stricmp(ext, ".ogv") || !Q_stricmp(ext, ".pcx");
+}
+
+// Pure, side-effect-free extraction of the target BSP name from a mapcmd string
+// (e.g. "*ntro.cin+base1", "eou1_.cin+*bunk1$start", "!base2.bsp").
+static void SV_ExtractSaveMapName(const char *mapcmd, char *out, size_t out_size)
+{
+    if (!out || !out_size)
+        return;
+
+    out[0] = 0;
+    if (!mapcmd || !*mapcmd)
+        return;
+
+    const char *s = strrchr(mapcmd, '+');
+    s = s ? (s + 1) : mapcmd;
+
+    while (*s == '!' || *s == '*')
+        s++;
+
+    size_t len = 0;
+    while (s[len] && s[len] != '$' && len + 1 < out_size)
+        len++;
+
+    Q_strnlcpy(out, s, len, out_size);
+
+    char *ext = COM_FileExtension(out);
+    if (!Q_stricmp(ext, ".bsp"))
+        *ext = 0;
+}
+
+// Try to fetch a friendly name from mapdb.json without mutating server cvars
+// or touching disk. Falls back to saved CS_NAME comment or extracted BSP name.
+static void SV_GetFriendlyMapDBTitle(char *name, size_t name_len, const char *comment)
+{
     const mapdb_t *mapdb = MapDB_Get();
-    const char *bsp_name = strrchr(name, '+');
+    char server_bsp[MAX_QPATH];
 
-    if (!bsp_name)
-        bsp_name = name;
-    else
-        bsp_name++;
+    SV_ExtractSaveMapName(name, server_bsp, sizeof(server_bsp));
 
-    if (*bsp_name == '*')
-        bsp_name++;
+    const char *clean_cmd = name;
+    while (*clean_cmd == '!')
+        clean_cmd++;
 
-    mapcmd_t cmd = { 0 };
-    Q_strlcpy(cmd.buffer, bsp_name, sizeof(cmd.buffer));
-
-    if (!SV_ParseMapCmd(&cmd))
-        return;
-
-    // the BSP needs to exist for short episode listing
-    // TODO: hash mapping for names
     const mapdb_map_t *mapdb_map = NULL;
-
-    for (mapdb_map = mapdb->maps, i = 0; i < mapdb->num_maps; mapdb_map++, i++)
-        if (!mapdb_map->sp && !strcmp(mapdb_map->bsp, cmd.server))
-            break;
-
-    // no idea what map this came from
-    if (i == mapdb->num_maps)
-        return;
-
-    // find a matching unit
     const mapdb_map_t *mapdb_unit = NULL;
-    
-    for (mapdb_unit = mapdb->maps, i = 0; i < mapdb->num_maps; mapdb_unit++, i++)
-        if (mapdb_unit->sp && !strcmp(mapdb_unit->bsp, name))
-            break;
 
-    if (i != mapdb->num_maps) {
-        Q_snprintf(name, name_len, "[%s] %s", mapdb_map->short_name, mapdb_unit->title);
+    for (size_t i = 0; i < mapdb->num_maps; i++) {
+        const mapdb_map_t *m = &mapdb->maps[i];
+        if (!m->sp && server_bsp[0] && !Q_stricmp(m->bsp, server_bsp)) {
+            mapdb_map = m;
+            break;
+        }
+    }
+
+    for (size_t i = 0; i < mapdb->num_maps; i++) {
+        const mapdb_map_t *m = &mapdb->maps[i];
+        if (m->sp && !Q_stricmp(m->bsp, clean_cmd)) {
+            mapdb_unit = m;
+            break;
+        }
+    }
+
+    if (!mapdb_unit && server_bsp[0] && strchr(clean_cmd, '+')) {
+        char unit_bsp[MAX_QPATH];
+        for (size_t i = 0; i < mapdb->num_maps; i++) {
+            const mapdb_map_t *m = &mapdb->maps[i];
+            if (!m->sp)
+                continue;
+            SV_ExtractSaveMapName(m->bsp, unit_bsp, sizeof(unit_bsp));
+            if (unit_bsp[0] && !Q_stricmp(unit_bsp, server_bsp)) {
+                mapdb_unit = m;
+                break;
+            }
+        }
+    }
+
+    const char *title = NULL;
+    const char *short_name = NULL;
+
+    if (mapdb_unit && mapdb_unit->title[0]) {
+        title = mapdb_unit->title;
+        if (mapdb_map && mapdb_map->short_name[0])
+            short_name = mapdb_map->short_name;
+        else if (mapdb_unit->short_name[0])
+            short_name = mapdb_unit->short_name;
+    } else if (mapdb_map && mapdb_map->title[0]) {
+        title = mapdb_map->title;
+        if (mapdb_map->short_name[0])
+            short_name = mapdb_map->short_name;
+    }
+
+    if (title) {
+        if (short_name)
+            Q_snprintf(name, name_len, "[%s] %s", short_name, title);
+        else
+            Q_strlcpy(name, title, name_len);
         return;
     }
-    
-    Q_snprintf(name, name_len, "[%s] %s", mapdb_map->short_name, mapdb_map->title);
+
+    if (comment && comment[0] && !is_cinematic_or_pic_name(comment)) {
+        Q_strlcpy(name, comment, name_len);
+    } else if (server_bsp[0]) {
+        Q_strlcpy(name, server_bsp, name_len);
+    }
 }
 
 char *SV_GetSaveInfo(const char *dir)
 {
-    char        name[MAX_QPATH], date[MAX_QPATH];
+    char        name[MAX_QPATH], comment[MAX_QPATH], date[MAX_QPATH];
     size_t      len;
     int64_t     timestamp;
     int         autosave, year;
@@ -361,10 +424,10 @@ char *SV_GetSaveInfo(const char *dir)
     // read the comment field
     timestamp = MSG_ReadLong64();
     autosave = MSG_ReadByte();
-    MSG_ReadString(NULL, 0);
+    MSG_ReadString(comment, sizeof(comment));
     MSG_ReadString(name, sizeof(name));
 
-    SV_GetFriendlyMapDBTitle(name, sizeof(name));
+    SV_GetFriendlyMapDBTitle(name, sizeof(name), comment);
 
     if (autosave == SAVE_LEVEL_START)
         return Z_CopyString(va("ENTERING %s", name));
@@ -567,6 +630,7 @@ bool SV_AutoSaveBegin(const mapcmd_t *cmd)
     // check for clearing the current savegame
     if (cmd->endofunit) {
         wipe_save_dir(SAVE_CURRENT);
+        wipe_save_dir(SAVE_RESTART);
         return false;
     }
 
@@ -620,6 +684,12 @@ void SV_AutoSaveEnd(void)
     if (copy_save_dir(SAVE_CURRENT, SAVE_AUTO)) {
         Com_EPrintf("Couldn't write '%s' directory.\n", SAVE_AUTO);
         return;
+    }
+
+    // refresh the level-start restart snapshot for restart_level
+    wipe_save_dir(SAVE_RESTART);
+    if (copy_save_dir(SAVE_CURRENT, SAVE_RESTART)) {
+        Com_WPrintf("Couldn't write '%s' directory.\n", SAVE_RESTART);
     }
 }
 
@@ -746,6 +816,14 @@ static void SV_Savegame_f(void)
     if (!ge->CanSave())
         return;
 
+    // Preserve the pre-save level-start state for restart_level once per level
+    if (!FS_FileExistsEx("save/" SAVE_RESTART "/server.ssv", SAVE_LOOKUP_FLAGS) &&
+        FS_FileExistsEx("save/" SAVE_CURRENT "/server.ssv", SAVE_LOOKUP_FLAGS) &&
+        FS_FileExistsEx("save/" SAVE_CURRENT "/game.ssv", SAVE_LOOKUP_FLAGS)) {
+        wipe_save_dir(SAVE_RESTART);
+        copy_save_dir(SAVE_CURRENT, SAVE_RESTART);
+    }
+
     if (!strcmp(Cmd_Argv(0), "autosave")) {
         dir = "save1";
         type = SAVE_AUTOSAVE;
@@ -792,10 +870,54 @@ static void SV_Savegame_f(void)
     Com_Printf("Game saved.\n");
 }
 
+static bool load_save_slot(const char *dir)
+{
+    if (!FS_FileExistsEx(va("save/%s/server.ssv", dir), SAVE_LOOKUP_FLAGS) ||
+        !FS_FileExistsEx(va("save/%s/game.ssv", dir), SAVE_LOOKUP_FLAGS)) {
+        return false;
+    }
+
+    if (wipe_save_dir(SAVE_CURRENT)) {
+        Com_Printf("Couldn't wipe '%s' directory.\n", SAVE_CURRENT);
+        return true;
+    }
+
+    if (copy_save_dir(dir, SAVE_CURRENT)) {
+        Com_Printf("Couldn't read '%s' directory.\n", dir);
+        return true;
+    }
+
+    if (read_server_file()) {
+        Com_Printf("Couldn't read server file.\n");
+    }
+
+    return true;
+}
+
+static void SV_RestartLevel_f(void)
+{
+    if (sv.state != ss_game) {
+        Com_Printf("You must be in a game to restart the level.\n");
+        return;
+    }
+
+    if (have_enhanced_savegames() && !Cvar_VariableInteger("deathmatch")) {
+        if (load_save_slot(SAVE_RESTART))
+            return;
+        if (load_save_slot(SAVE_AUTO))
+            return;
+    }
+
+    if (sv.name[0]) {
+        Cbuf_AddText(&cmd_buffer, va("gamemap \"%s\"\n", sv.name));
+    }
+}
+
 static const cmdreg_t c_savegames[] = {
     { "autosave", SV_Savegame_f },
     { "save", SV_Savegame_f, SV_Savegame_c },
     { "load", SV_Loadgame_f, SV_Savegame_c },
+    { "restart_level", SV_RestartLevel_f },
     { NULL }
 };
 
