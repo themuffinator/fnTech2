@@ -304,6 +304,7 @@ cvar_t *gl_showcull;
 cvar_t *gl_clear;
 cvar_t *gl_clearcolor;
 cvar_t *gl_finish;
+cvar_t *gl_persistent_buffers;
 cvar_t *gl_novis;
 cvar_t *gl_lockpvs;
 cvar_t *gl_lightmap;
@@ -1937,6 +1938,7 @@ void GL_R_BeginFrame(void) {
   memset(&c, 0, sizeof(c));
   GL_ProfileBeginFrame();
   GL_ProfileGpuFrameBegin();
+  GL_RingBeginFrame();
   gl_frame_debug_group = GL_DebugGroupBegin("frame");
 
   if (gl_finish->integer)
@@ -1980,6 +1982,7 @@ void GL_R_EndFrame(void) {
   GL_ProfileGpuFrameEnd();
   GL_DebugGroupEnd(&gl_frame_debug_group);
   GL_ProfileEndFrame();
+  GL_RingEndFrame();
 
   vid->swap_buffers();
 
@@ -2756,6 +2759,7 @@ static void GL_Register(void) {
   gl_clearcolor->changed = gl_clearcolor_changed;
   gl_clearcolor->generator = Com_Color_g;
   gl_finish = Cvar_Get("gl_finish", "0", 0);
+  gl_persistent_buffers = Cvar_Get("gl_persistent_buffers", "1", CVAR_ARCHIVE);
   gl_novis = Cvar_Get("gl_novis", "0", 0);
   gl_novis->changed = gl_novis_changed;
   gl_lockpvs = Cvar_Get("gl_lockpvs", "0", CVAR_CHEAT);
@@ -2924,6 +2928,18 @@ static void GL_SetupConfig(void) {
       qglDebugMessageControl(GL_DONT_CARE, GL_DONT_CARE,
                              GL_DEBUG_SEVERITY_NOTIFICATION, 0, NULL, GL_FALSE);
     qglDebugMessageCallback(myDebugProc, NULL);
+  }
+
+  if (gl_config.caps & QGL_CAP_SHADER) {
+    integer = 0;
+    qglGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &integer);
+    if (integer < 1)
+      integer = 256;
+    else if (integer & (integer - 1))
+      integer = Q_npot32(integer);
+    gl_config.ubo_align = integer;
+  } else {
+    gl_config.ubo_align = 256;
   }
 
   if (gl_config.caps & QGL_CAP_SHADER_STORAGE) {

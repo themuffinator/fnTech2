@@ -423,6 +423,11 @@ typedef struct {
     size_t md5_palette_offset;
     size_t md5_palette_capacity;
     size_t md5_palette_upload_bytes;
+    VkBuffer md5_bound_weight_buffer;
+    size_t md5_bound_weight_bytes;
+    VkBuffer md5_bound_palette_buffer;
+    size_t md5_bound_palette_offset;
+    size_t md5_bound_palette_capacity;
 #endif
 } vk_entity_frame_buffer_t;
 
@@ -8666,6 +8671,13 @@ static void VK_Entity_UpdateMd5DescriptorSets(void)
     if (!set || !frame->instance_buffer || !frame->md5_palette_capacity) {
         return;
     }
+    if (frame->md5_bound_weight_buffer == vk_entity.gpu_md5_weight_buffer &&
+        frame->md5_bound_weight_bytes == vk_entity.gpu_md5_weight_buffer_bytes &&
+        frame->md5_bound_palette_buffer == frame->instance_buffer &&
+        frame->md5_bound_palette_offset == frame->md5_palette_offset &&
+        frame->md5_bound_palette_capacity == frame->md5_palette_capacity) {
+        return;
+    }
     /* The current frame fence is waited before this stream is prepared.
      * Other frame-indexed descriptor sets can still be pending on the GPU. */
     VkDescriptorBufferInfo weight_info = {
@@ -8697,6 +8709,11 @@ static void VK_Entity_UpdateMd5DescriptorSets(void)
     };
     vkUpdateDescriptorSets(vk_entity.ctx->device, q_countof(writes), writes,
                            0, NULL);
+    frame->md5_bound_weight_buffer = vk_entity.gpu_md5_weight_buffer;
+    frame->md5_bound_weight_bytes = vk_entity.gpu_md5_weight_buffer_bytes;
+    frame->md5_bound_palette_buffer = frame->instance_buffer;
+    frame->md5_bound_palette_offset = frame->md5_palette_offset;
+    frame->md5_bound_palette_capacity = frame->md5_palette_capacity;
 }
 #endif
 
@@ -10293,7 +10310,8 @@ static inline bool VK_Entity_BmodelBindingCacheEnabled(void)
 #if USE_MD5
 static bool VK_Entity_BindGpuMd5Batch(VkCommandBuffer cmd,
                                       const vk_entity_frame_buffer_t *frame,
-                                      const vk_batch_t *batch)
+                                      const vk_batch_t *batch,
+                                      bool *md5_set_bound)
 {
     if (!cmd || !frame || !batch || !batch->gpu_md5 ||
         !batch->gpu_md5_mesh || !frame->instance_buffer ||
@@ -10319,9 +10337,14 @@ static bool VK_Entity_BindGpuMd5Batch(VkCommandBuffer cmd,
     const VkDeviceSize offsets[2] = { 0, frame->md5_instance_offset };
     vkCmdBindVertexBuffers(cmd, 0, q_countof(buffers), buffers, offsets);
     vkCmdBindIndexBuffer(cmd, mesh->gpu_index_buffer, 0, VK_INDEX_TYPE_UINT16);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            vk_entity.pipeline_layout, 3, 1, &md5_set, 0,
-                            NULL);
+    if (!md5_set_bound || !*md5_set_bound) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                vk_entity.pipeline_layout, 3, 1, &md5_set, 0,
+                                NULL);
+        if (md5_set_bound) {
+            *md5_set_bound = true;
+        }
+    }
     return true;
 }
 #endif
@@ -10401,6 +10424,9 @@ static void VK_Entity_RecordCelShadingPass(
     VkDescriptorSet last_set = VK_NULL_HANDLE;
     float last_line_width = -1.0f;
     bool using_weapon_push = false;
+#if USE_MD5
+    bool md5_set_bound = false;
+#endif
 
     for (uint32_t i = 0; i < vk_entity.batch_count; i++) {
         const vk_batch_t *batch = &vk_entity.batches[i];
@@ -10428,7 +10454,7 @@ static void VK_Entity_RecordCelShadingPass(
             }
 #if USE_MD5
         } else if (batch->gpu_md5) {
-            if (!VK_Entity_BindGpuMd5Batch(cmd, frame, batch)) {
+            if (!VK_Entity_BindGpuMd5Batch(cmd, frame, batch, &md5_set_bound)) {
                 continue;
             }
             if (dynamic_buffers_bound) {
@@ -10586,6 +10612,9 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
 
     bool dynamic_buffers_bound = false;
     bool bmodel_buffers_bound = false;
+#if USE_MD5
+    bool md5_set_bound = false;
+#endif
     if (vk_entity.vertex_count) {
         VK_Entity_BindDynamicBuffers(cmd, frame);
         dynamic_buffers_bound = true;
@@ -10671,7 +10700,8 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                 bmodel_buffers_bound = false;
 #if USE_MD5
             } else if (batch->gpu_md5) {
-                if (!VK_Entity_BindGpuMd5Batch(cmd, frame, batch)) {
+                if (!VK_Entity_BindGpuMd5Batch(cmd, frame, batch,
+                                               &md5_set_bound)) {
                     continue;
                 }
                 dynamic_buffers_bound = false;
@@ -10820,7 +10850,8 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                     bmodel_buffers_bound = false;
 #if USE_MD5
                 } else if (batch->gpu_md5) {
-                    if (!VK_Entity_BindGpuMd5Batch(cmd, frame, batch)) {
+                    if (!VK_Entity_BindGpuMd5Batch(cmd, frame, batch,
+                                                   &md5_set_bound)) {
                         continue;
                     }
                     dynamic_buffers_bound = false;
@@ -11168,6 +11199,9 @@ static void VK_Entity_RecordDepthHackBloomEmissionPhase(
     bool dynamic_buffers_bound = false;
     bool bmodel_buffers_bound = false;
     bool using_weapon_push = false;
+#if USE_MD5
+    bool md5_set_bound = false;
+#endif
     VkPipeline bound_pipeline = VK_NULL_HANDLE;
     VkDescriptorSet last_set = VK_NULL_HANDLE;
     for (uint32_t i = 0; i < vk_entity.batch_count; ++i) {
@@ -11203,7 +11237,7 @@ static void VK_Entity_RecordDepthHackBloomEmissionPhase(
             bmodel_buffers_bound = true;
 #if USE_MD5
         } else if (batch->gpu_md5) {
-            if (!VK_Entity_BindGpuMd5Batch(cmd, frame, batch)) {
+            if (!VK_Entity_BindGpuMd5Batch(cmd, frame, batch, &md5_set_bound)) {
                 continue;
             }
             dynamic_buffers_bound = false;
@@ -11395,6 +11429,9 @@ void VK_Entity_RecordBloomEmission(VkCommandBuffer cmd, const VkExtent2D *extent
     }
     bool dynamic_buffers_bound = false;
     bool bmodel_buffers_bound = false;
+#if USE_MD5
+    bool md5_set_bound = false;
+#endif
     VkPipeline bound_pipeline = VK_NULL_HANDLE;
     VkDescriptorSet last_set = VK_NULL_HANDLE;
     for (uint32_t i = 0; i < vk_entity.batch_count; i++) {
@@ -11476,7 +11513,7 @@ void VK_Entity_RecordBloomEmission(VkCommandBuffer cmd, const VkExtent2D *extent
             bmodel_buffers_bound = true;
 #if USE_MD5
         } else if (batch->gpu_md5) {
-            if (!VK_Entity_BindGpuMd5Batch(cmd, frame, batch)) {
+            if (!VK_Entity_BindGpuMd5Batch(cmd, frame, batch, &md5_set_bound)) {
                 continue;
             }
             dynamic_buffers_bound = false;

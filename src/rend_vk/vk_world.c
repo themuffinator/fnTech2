@@ -135,6 +135,9 @@ typedef struct {
     qhandle_t sky_lightmap_white_image;
     VkDescriptorSet sky_lightmap_white_set;
     vk_world_face_lightmap_t *face_lms;
+    uint32_t *animated_lm_faces;
+    uint32_t animated_lm_face_count;
+    uint32_t *dirty_lm_faces;
     byte *lightmap_rgba;
     int lightmap_atlas_size;
     int lightmap_built_shift;
@@ -1427,6 +1430,11 @@ static void VK_World_ClearLightmap(void)
 
     free(vk_world.face_lms);
     vk_world.face_lms = NULL;
+    free(vk_world.animated_lm_faces);
+    vk_world.animated_lm_faces = NULL;
+    vk_world.animated_lm_face_count = 0;
+    free(vk_world.dirty_lm_faces);
+    vk_world.dirty_lm_faces = NULL;
     free(vk_world.lightmap_rgba);
     vk_world.lightmap_rgba = NULL;
     vk_world.lightmap_atlas_size = 0;
@@ -2071,28 +2079,12 @@ static bool VK_World_UploadLightmapDirtyRect(int x, int y, int w, int h)
     }
 
     size_t bytes;
-    size_t row_bytes;
-    if (!VK_World_ImageBytes(w, h, 4, &bytes, "lightmap dirty rect") ||
-        !VK_World_ArrayBytes((size_t)w, 4, &row_bytes, "lightmap dirty rect row")) {
+    if (!VK_World_ImageBytes(w, h, 4, &bytes, "lightmap dirty rect")) {
         return false;
     }
 
-    byte *rect_rgba = malloc(bytes);
-    if (!rect_rgba) {
-        Com_SetLastError("Vulkan world: out of memory for lightmap dirty rect upload");
-        return false;
-    }
-
-    for (int row = 0; row < h; row++) {
-        const byte *src = vk_world.lightmap_rgba +
-                          (((size_t)(y + row) * (size_t)atlas_size + (size_t)x) * 4);
-        byte *dst = rect_rgba + (size_t)row * row_bytes;
-        memcpy(dst, src, row_bytes);
-    }
-
-    bool ok = VK_UI_UpdateImageRGBASubRect(vk_world.lightmap_handle, x, y, w, h, rect_rgba);
-    free(rect_rgba);
-    if (!ok) {
+    if (!VK_UI_UpdateImageRGBASubRectRows(vk_world.lightmap_handle, x, y, w, h,
+                                          vk_world.lightmap_rgba, atlas_size)) {
         Com_SetLastError("Vulkan world: failed to upload lightmap dirty rect");
         return false;
     }
@@ -2121,11 +2113,18 @@ static bool VK_World_UpdateLightmapStyles(const refdef_t *fd)
     int dirty_max_x = 0;
     int dirty_max_y = 0;
     int updated_faces = 0;
+    uint64_t updated_face_texels = 0;
+    const int atlas_size = vk_world.lightmap_atlas_size;
+    const bool scan_animated_only = !gains_changed && !changed_styles[0] &&
+                                    vk_world.animated_lm_faces != NULL;
+    const uint32_t scan_count = scan_animated_only
+        ? vk_world.animated_lm_face_count : (uint32_t)vk_world.bsp->numfaces;
 
-    for (int i = 0; i < vk_world.bsp->numfaces; i++) {
+    for (uint32_t idx = 0; idx < scan_count; idx++) {
+        const int i = scan_animated_only ? (int)vk_world.animated_lm_faces[idx] : (int)idx;
         const mface_t *face = &vk_world.bsp->faces[i];
 
-        if (!VK_World_DrawableFace(face)) {
+        if (!scan_animated_only && !VK_World_DrawableFace(face)) {
             continue;
         }
 
@@ -2135,30 +2134,54 @@ static bool VK_World_UpdateLightmapStyles(const refdef_t *fd)
             continue;
         }
 
-        VK_World_BuildFaceLightmapPixels(face, face_lm, vk_world.lightmap_atlas_size, fd,
+        VK_World_BuildFaceLightmapPixels(face, face_lm, atlas_size, fd,
                                          vk_world.lightmap_rgba);
 
-        int face_x = (int)face_lm->x - 1;
-        int face_y = (int)face_lm->y - 1;
-        int face_w = (int)face_lm->width + 2;
-        int face_h = (int)face_lm->height + 2;
+        int face_x = max(0, (int)face_lm->x - 1);
+        int face_y = max(0, (int)face_lm->y - 1);
+        int face_x2 = min(atlas_size, (int)face_lm->x + (int)face_lm->width + 1);
+        int face_y2 = min(atlas_size, (int)face_lm->y + (int)face_lm->height + 1);
+        int face_w = max(0, face_x2 - face_x);
+        int face_h = max(0, face_y2 - face_y);
 
         dirty_min_x = min(dirty_min_x, face_x);
         dirty_min_y = min(dirty_min_y, face_y);
-        dirty_max_x = max(dirty_max_x, face_x + face_w);
-        dirty_max_y = max(dirty_max_y, face_y + face_h);
+        dirty_max_x = max(dirty_max_x, face_x2);
+        dirty_max_y = max(dirty_max_y, face_y2);
+        updated_face_texels += (uint64_t)face_w * (uint64_t)face_h;
+        if (vk_world.dirty_lm_faces && updated_faces < vk_world.bsp->numfaces) {
+            vk_world.dirty_lm_faces[updated_faces] = (uint32_t)i;
+        }
         updated_faces++;
     }
 
     if (updated_faces > 0) {
-        dirty_min_x = max(0, min(vk_world.lightmap_atlas_size, dirty_min_x));
-        dirty_min_y = max(0, min(vk_world.lightmap_atlas_size, dirty_min_y));
-        dirty_max_x = max(0, min(vk_world.lightmap_atlas_size, dirty_max_x));
-        dirty_max_y = max(0, min(vk_world.lightmap_atlas_size, dirty_max_y));
+        dirty_min_x = max(0, min(atlas_size, dirty_min_x));
+        dirty_min_y = max(0, min(atlas_size, dirty_min_y));
+        dirty_max_x = max(0, min(atlas_size, dirty_max_x));
+        dirty_max_y = max(0, min(atlas_size, dirty_max_y));
 
         int dirty_w = dirty_max_x - dirty_min_x;
         int dirty_h = dirty_max_y - dirty_min_y;
-        if (dirty_w > 0 && dirty_h > 0) {
+        uint64_t bbox_texels = (uint64_t)max(dirty_w, 0) * (uint64_t)max(dirty_h, 0);
+        if (!gains_changed && vk_world.dirty_lm_faces &&
+            updated_faces <= 4096 &&
+            updated_face_texels * 2ULL < bbox_texels) {
+            for (int k = 0; k < updated_faces; k++) {
+                const vk_world_face_lightmap_t *face_lm =
+                    &vk_world.face_lms[vk_world.dirty_lm_faces[k]];
+                int fx = max(0, (int)face_lm->x - 1);
+                int fy = max(0, (int)face_lm->y - 1);
+                int fx2 = min(atlas_size, (int)face_lm->x + (int)face_lm->width + 1);
+                int fy2 = min(atlas_size, (int)face_lm->y + (int)face_lm->height + 1);
+                int fw = fx2 - fx;
+                int fh = fy2 - fy;
+                if (fw > 0 && fh > 0 &&
+                    !VK_World_UploadLightmapDirtyRect(fx, fy, fw, fh)) {
+                    return false;
+                }
+            }
+        } else if (dirty_w > 0 && dirty_h > 0) {
             if (!VK_World_UploadLightmapDirtyRect(dirty_min_x, dirty_min_y, dirty_w, dirty_h)) {
                 return false;
             }
@@ -3810,6 +3833,51 @@ void VK_World_BeginRegistration(const char *map)
     vk_world.face_lms = face_lms;
     vk_world.lightmap_rgba = atlas_rgba;
     vk_world.lightmap_atlas_size = atlas_size;
+    if (vk_world.bsp && vk_world.bsp->numfaces > 0 && face_lms) {
+        uint32_t anim_count = 0;
+        for (int i = 0; i < vk_world.bsp->numfaces; i++) {
+            const mface_t *face = &vk_world.bsp->faces[i];
+            if (!VK_World_DrawableFace(face) || !face_lms[i].has_lightmap) {
+                continue;
+            }
+            for (int s = 0; s < face->numstyles; s++) {
+                byte style = face->styles[s];
+                if (style == 255) {
+                    break;
+                }
+                if (style != 0) {
+                    anim_count++;
+                    break;
+                }
+            }
+        }
+        if (anim_count > 0) {
+            vk_world.animated_lm_faces = malloc((size_t)anim_count *
+                                                sizeof(*vk_world.animated_lm_faces));
+            if (vk_world.animated_lm_faces) {
+                uint32_t write_idx = 0;
+                for (int i = 0; i < vk_world.bsp->numfaces && write_idx < anim_count; i++) {
+                    const mface_t *face = &vk_world.bsp->faces[i];
+                    if (!VK_World_DrawableFace(face) || !face_lms[i].has_lightmap) {
+                        continue;
+                    }
+                    for (int s = 0; s < face->numstyles; s++) {
+                        byte style = face->styles[s];
+                        if (style == 255) {
+                            break;
+                        }
+                        if (style != 0) {
+                            vk_world.animated_lm_faces[write_idx++] = (uint32_t)i;
+                            break;
+                        }
+                    }
+                }
+                vk_world.animated_lm_face_count = write_idx;
+            }
+        }
+        vk_world.dirty_lm_faces = malloc((size_t)vk_world.bsp->numfaces *
+                                         sizeof(*vk_world.dirty_lm_faces));
+    }
     vk_world.lightmap_built_shift = VK_World_LightmapShift();
     vk_world.lightmap_built_cap = VK_World_LightmapCap();
     vk_world.style_cache_valid = false;

@@ -99,7 +99,7 @@ typedef struct {
     VkDescriptorSet dof_ping_descriptor_set;
     VkDescriptorSet dof_pong_descriptor_set;
     VkDescriptorSet dof_composite_descriptor_set;
-    VkDescriptorSet auto_exposure_descriptor_set;
+    VkDescriptorSet auto_exposure_descriptor_sets[2];
     bool descriptor_lut_active;
     bool descriptor_bloom_active;
     bool descriptor_show_bloom_active;
@@ -715,7 +715,8 @@ static void VK_PostProcess_DestroyExternalDescriptors(
     VK_UI_DestroyExternalImageDescriptor(&frame->dof_ping_descriptor_set);
     VK_UI_DestroyExternalImageDescriptor(&frame->dof_pong_descriptor_set);
     VK_UI_DestroyExternalImageDescriptor(&frame->dof_composite_descriptor_set);
-    VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_descriptor_set);
+    VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_descriptor_sets[0]);
+    VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_descriptor_sets[1]);
     frame->descriptor_lut_active = false;
     frame->descriptor_bloom_active = false;
     frame->descriptor_show_bloom_active = false;
@@ -938,19 +939,23 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
     }
 
     if (vk_postprocess.hdr_auto_active) {
-        vk_postprocess_bloom_image_t *previous =
-            &frame->auto_exposure[frame->auto_exposure_index];
-        if (!previous->view) {
+        if (!frame->auto_exposure[0].view || !frame->auto_exposure[1].view) {
             Com_WPrintf("Vulkan HDR auto exposure resources are unavailable\n");
             vk_postprocess.hdr_auto_active = false;
         } else {
-            frame->auto_exposure_descriptor_set =
-                VK_UI_CreateExternalImageTripleDescriptor(
-                    scene_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    previous->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    scene_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            if (!frame->auto_exposure_descriptor_set) {
+            for (uint32_t i = 0; i < 2; ++i) {
+                frame->auto_exposure_descriptor_sets[i] =
+                    VK_UI_CreateExternalImageTripleDescriptor(
+                        scene_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        frame->auto_exposure[i].view,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        scene_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            }
+            if (!frame->auto_exposure_descriptor_sets[0] ||
+                !frame->auto_exposure_descriptor_sets[1]) {
                 Com_WPrintf("Vulkan HDR auto exposure descriptor could not be allocated\n");
+                VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_descriptor_sets[0]);
+                VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_descriptor_sets[1]);
                 vk_postprocess.hdr_auto_active = false;
             }
         }
@@ -2651,7 +2656,8 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
     vk_postprocess_frame_resources_t *frame =
         VK_PostProcess_CurrentFrameResources();
     if (!vk_postprocess.hdr_auto_active || !cmd || !frame ||
-        !frame->auto_exposure_descriptor_set ||
+        !frame->auto_exposure_descriptor_sets[0] ||
+        !frame->auto_exposure_descriptor_sets[1] ||
         !frame->blur_kernel_descriptor_set ||
         !frame->auto_exposure_kernel_descriptor_set ||
         !vk_postprocess.auto_exposure_pipeline ||
@@ -2727,7 +2733,7 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     VkDescriptorSet descriptor_sets[] = {
-        frame->auto_exposure_descriptor_set,
+        frame->auto_exposure_descriptor_sets[frame->auto_exposure_index],
         frame->auto_exposure_kernel_descriptor_set,
     };
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -2761,9 +2767,6 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
     vkUpdateDescriptorSets(vk_postprocess.ctx->device, 1, &write, 0, NULL);
     frame->auto_exposure_index = target_index;
     frame->auto_exposure_valid = true;
-    // The source binding follows the ping-pong index; refresh it when this
-    // slot is next reused after its fence has completed.
-    frame->descriptor_hdr_auto_active = false;
     VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_POSTPROCESS, 3, 0);
 }
 

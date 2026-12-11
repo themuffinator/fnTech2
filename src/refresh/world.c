@@ -283,7 +283,9 @@ static void GL_MarkLights(void)
     int i;
     dlight_t *light;
 
-    glr.dlightframe++;
+    if (!++glr.dlightframe)
+        glr.dlightframe = 1;
+    glr.world_dlightframe = glr.dlightframe;
 
     for (i = 0, light = glr.fd.dlights; i < glr.fd.num_dlights; i++, light++) {
         VectorCopy(light->origin, light->transformed);
@@ -298,7 +300,8 @@ static void GL_TransformLights(const mmodel_t *model)
     dlight_t *light;
     vec3_t temp;
 
-    glr.dlightframe++;
+    if (!++glr.dlightframe)
+        glr.dlightframe = 1;
 
     for (i = 0, light = glr.fd.dlights; i < glr.fd.num_dlights; i++, light++) {
         VectorSubtract(light->origin, glr.ent->origin, temp);

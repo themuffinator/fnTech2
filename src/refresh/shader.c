@@ -1663,8 +1663,8 @@ static void shader_color(GLfloat r, GLfloat g, GLfloat b, GLfloat a) {
 }
 
 static void shader_load_uniforms(void) {
-  GL_BindBuffer(GL_UNIFORM_BUFFER, gl_static.uniform_buffer);
-  qglBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(gls.u_block), &gls.u_block);
+  GL_RingUploadUniform(UBO_UNIFORMS, gl_static.uniform_buffer, &gls.u_block,
+                       sizeof(gls.u_block), sizeof(gls.u_block));
   c.uniformUploads++;
 }
 
@@ -1734,11 +1734,11 @@ static void shader_load_lights(void) {
   gls.u_dlights.num_dlights = i;
   c.dlightsUsed += i;
 
-  GL_BindBuffer(GL_UNIFORM_BUFFER, gl_static.dlight_buffer);
-  qglBufferSubData(GL_UNIFORM_BUFFER, 0,
-                   sizeof(GLint[4]) + (sizeof(gls.u_dlights.lights[0]) *
-                                       gls.u_dlights.num_dlights),
-                   &gls.u_dlights);
+  GL_RingUploadUniform(
+      UBO_DLIGHTS, gl_static.dlight_buffer, &gls.u_dlights,
+      sizeof(GLint[4]) +
+          (sizeof(gls.u_dlights.lights[0]) * gls.u_dlights.num_dlights),
+      sizeof(gls.u_dlights));
   c.uniformUploads++;
   c.dlightUploads++;
 }

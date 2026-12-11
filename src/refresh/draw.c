@@ -369,8 +369,19 @@ void GL_R_DrawStretchRaw(int x, int y, int w, int h)
 
 void GL_R_UpdateRawPic(int pic_w, int pic_h, const uint32_t *pic)
 {
+    if (!pic || pic_w <= 0 || pic_h <= 0)
+        return;
+
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_RAW);
-    qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pic_w, pic_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pic);
+    if (gl_static.raw_pic_width == pic_w && gl_static.raw_pic_height == pic_h) {
+        qglTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pic_w, pic_h, GL_RGBA, GL_UNSIGNED_BYTE, pic);
+    } else {
+        qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pic_w, pic_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pic);
+        gl_static.raw_pic_width = pic_w;
+        gl_static.raw_pic_height = pic_h;
+    }
+    c.texUploads++;
+    c.textureUploadBytes += (uint64_t)pic_w * (uint64_t)pic_h * 4ULL;
 }
 
 bool GL_R_UpdateImageRGBA(qhandle_t handle, int width, int height, const byte *pic)

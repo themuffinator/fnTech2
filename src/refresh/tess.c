@@ -552,6 +552,167 @@ static const glVaDesc_t arraydescs[VA_TOTAL][VERT_ATTR_COUNT] = {
     },
 };
 
+static GLsync gl_ring_fences[GL_RING_FRAMES];
+static unsigned gl_ring_slot;
+static bool gl_ring_used_this_frame;
+static bool gl_vertex_ring_bound;
+
+static inline bool GL_RingEnabled(void)
+{
+    return !gl_persistent_buffers || gl_persistent_buffers->integer != 0;
+}
+
+static void GL_RingInitOne(glStreamRing_t *ring, GLenum target, GLsizeiptr slot_size)
+{
+    memset(ring, 0, sizeof(*ring));
+    if (!qglFenceSync || !qglClientWaitSync || !qglDeleteSync)
+        return;
+    if (!(gl_config.caps & QGL_CAP_MAP_BUFFER_RANGE) || !qglMapBufferRange || !qglUnmapBuffer)
+        return;
+
+    ring->target = target;
+    ring->slot_size = slot_size;
+    ring->total_size = slot_size * GL_RING_FRAMES;
+    qglGenBuffers(1, &ring->buffer);
+    if (!ring->buffer)
+        return;
+
+    GL_BindBuffer(target, ring->buffer);
+    if ((gl_config.caps & QGL_CAP_BUFFER_STORAGE) && qglBufferStorage) {
+        const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+        qglBufferStorage(target, ring->total_size, NULL, flags);
+        ring->mapped = (byte *)qglMapBufferRange(target, 0, ring->total_size, flags);
+        if (ring->mapped) {
+            ring->persistent = true;
+            ring->active = true;
+            return;
+        }
+        // Buffer storage mapping failed; fall back cleanly to mutable buffer.
+        qglDeleteBuffers(1, &ring->buffer);
+        ring->buffer = 0;
+        qglGenBuffers(1, &ring->buffer);
+        if (!ring->buffer)
+            return;
+        GL_BindBuffer(target, ring->buffer);
+    }
+
+    qglBufferData(target, ring->total_size, NULL, GL_STREAM_DRAW);
+    ring->persistent = false;
+    ring->active = true;
+}
+
+static void GL_RingShutdownOne(glStreamRing_t *ring)
+{
+    if (!ring->buffer) {
+        memset(ring, 0, sizeof(*ring));
+        return;
+    }
+    if (ring->persistent && ring->mapped && qglUnmapBuffer) {
+        GL_BindBuffer(ring->target, ring->buffer);
+        qglUnmapBuffer(ring->target);
+    }
+    GL_BindBuffer(ring->target, 0);
+    qglDeleteBuffers(1, &ring->buffer);
+    memset(ring, 0, sizeof(*ring));
+}
+
+static bool GL_RingUpload(glStreamRing_t *ring, const void *data,
+                          GLsizeiptr copy_size, GLsizeiptr alloc_size,
+                          GLsizeiptr align, GLintptr *out_offset)
+{
+    if (!ring->active || !GL_RingEnabled() || !data || copy_size <= 0 || alloc_size < copy_size)
+        return false;
+
+    if (align < 1)
+        align = 1;
+    GLsizeiptr aligned = (ring->offset + (align - 1)) & ~(align - 1);
+    if (aligned + alloc_size > ring->slot_size)
+        return false;
+
+    GLintptr byte_offset = (GLintptr)gl_ring_slot * ring->slot_size + aligned;
+    if (ring->persistent && ring->mapped) {
+        memcpy(ring->mapped + byte_offset, data, (size_t)copy_size);
+    } else {
+        GL_BindBuffer(ring->target, ring->buffer);
+        void *ptr = qglMapBufferRange(ring->target, byte_offset, copy_size,
+                                      GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+        if (!ptr)
+            return false;
+        memcpy(ptr, data, (size_t)copy_size);
+        qglUnmapBuffer(ring->target);
+    }
+
+    ring->offset = aligned + alloc_size;
+    gl_ring_used_this_frame = true;
+    *out_offset = byte_offset;
+    return true;
+}
+
+void GL_RingBeginFrame(void)
+{
+    if (!gl_static.vertex_ring.active && !gl_static.index_ring.active &&
+        !gl_static.uniform_ring.active)
+        return;
+
+    gl_ring_slot = (gl_ring_slot + 1) % GL_RING_FRAMES;
+    GLsync fence = gl_ring_fences[gl_ring_slot];
+    if (fence) {
+        GLenum res = GL_TIMEOUT_EXPIRED;
+        while (res == GL_TIMEOUT_EXPIRED) {
+            res = qglClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
+            if (res == GL_WAIT_FAILED)
+                break;
+        }
+        qglDeleteSync(fence);
+        gl_ring_fences[gl_ring_slot] = 0;
+    }
+
+    gl_static.vertex_ring.offset = 0;
+    gl_static.index_ring.offset = 0;
+    gl_static.uniform_ring.offset = 0;
+    gl_ring_used_this_frame = false;
+}
+
+void GL_RingEndFrame(void)
+{
+    if (!gl_ring_used_this_frame || !qglFenceSync)
+        return;
+
+    if (gl_ring_fences[gl_ring_slot]) {
+        qglDeleteSync(gl_ring_fences[gl_ring_slot]);
+        gl_ring_fences[gl_ring_slot] = 0;
+    }
+    gl_ring_fences[gl_ring_slot] = qglFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl_ring_used_this_frame = false;
+}
+
+void GL_RingUploadUniform(GLuint binding_slot, GLuint fallback_buffer,
+                          const void *data, GLsizeiptr copy_size,
+                          GLsizeiptr block_size)
+{
+    if (!data || copy_size <= 0)
+        return;
+    if (block_size < copy_size)
+        block_size = copy_size;
+
+    GLintptr offset = 0;
+    GLsizeiptr align = gl_config.ubo_align > 0 ? gl_config.ubo_align : 256;
+    if (qglBindBufferRange &&
+        GL_RingUpload(&gl_static.uniform_ring, data, copy_size, block_size,
+                      align, &offset)) {
+        GL_BindBufferRange(GL_UNIFORM_BUFFER, binding_slot,
+                           gl_static.uniform_ring.buffer, offset, block_size);
+        return;
+    }
+
+    if (!fallback_buffer)
+        return;
+    GL_BindBufferBase(GL_UNIFORM_BUFFER, binding_slot, fallback_buffer);
+    if (binding_slot == UBO_SKELETON)
+        qglBufferData(GL_UNIFORM_BUFFER, block_size, NULL, GL_STREAM_DRAW);
+    qglBufferSubData(GL_UNIFORM_BUFFER, 0, copy_size, data);
+}
+
 void GL_BindArrays(glVertexArray_t va_type)
 {
     if (gls.currentva == va_type)
@@ -573,6 +734,7 @@ void GL_BindArrays(glVertexArray_t va_type)
         gl_backend->array_pointers(arraydescs[va_type], ptr);
     }
 
+    gl_vertex_ring_bound = false;
     gls.currentva = va_type;
     c.vertexArrayBinds++;
 }
@@ -589,8 +751,23 @@ void GL_LockArrays(GLsizei count)
     } else {
         const glVaDesc_t *desc = &arraydescs[gls.currentva][VERT_ATTR_POS];
         GLsizeiptr bytes = count * desc->stride;
+        GLintptr offset = 0;
+        if (GL_RingUpload(&gl_static.vertex_ring, tess.vertices, bytes, bytes,
+                          16, &offset)) {
+            GL_BindBuffer(GL_ARRAY_BUFFER, gl_static.vertex_ring.buffer);
+            gl_backend->array_pointers(arraydescs[gls.currentva],
+                                       (const GLfloat *)(uintptr_t)offset);
+            gl_vertex_ring_bound = true;
+            c.streamedVertexBytes += (uint64_t)bytes;
+            return;
+        }
         GL_BindBuffer(GL_ARRAY_BUFFER, gl_static.vertex_buffer);
-        qglBufferData(GL_ARRAY_BUFFER, bytes, tess.vertices, GL_STREAM_DRAW);
+        if (gl_vertex_ring_bound) {
+            gl_backend->array_pointers(arraydescs[gls.currentva], NULL);
+            gl_vertex_ring_bound = false;
+        }
+        qglBufferData(GL_ARRAY_BUFFER, bytes, NULL, GL_STREAM_DRAW);
+        qglBufferSubData(GL_ARRAY_BUFFER, 0, bytes, tess.vertices);
         c.streamedVertexBytes += (uint64_t)bytes;
     }
 }
@@ -621,11 +798,19 @@ void GL_DrawIndexed(showtris_t showtris)
     if (gl_config.caps & QGL_CAP_CLIENT_VA) {
         GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     } else {
-        GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_static.index_buffer);
         GLsizeiptr bytes = tess.numindices * sizeof(indices[0]);
-        qglBufferData(GL_ELEMENT_ARRAY_BUFFER, bytes, indices, GL_STREAM_DRAW);
+        GLintptr offset = 0;
+        if (GL_RingUpload(&gl_static.index_ring, indices, bytes, bytes,
+                          sizeof(indices[0]), &offset)) {
+            GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_static.index_ring.buffer);
+            indices = (const glIndex_t *)(uintptr_t)offset;
+        } else {
+            GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_static.index_buffer);
+            qglBufferData(GL_ELEMENT_ARRAY_BUFFER, bytes, NULL, GL_STREAM_DRAW);
+            qglBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, bytes, indices);
+            indices = NULL;
+        }
         c.streamedIndexBytes += (uint64_t)bytes;
-        indices = NULL;
     }
 
     qglDrawElements(GL_TRIANGLES, tess.numindices, QGL_INDEX_TYPE, indices);
@@ -647,12 +832,42 @@ void GL_InitArrays(void)
 
     qglGenBuffers(1, &gl_static.index_buffer);
     qglGenBuffers(1, &gl_static.vertex_buffer);
+
+    memset(gl_ring_fences, 0, sizeof(gl_ring_fences));
+    gl_ring_slot = 0;
+    gl_ring_used_this_frame = false;
+    gl_vertex_ring_bound = false;
+
+    GL_RingInitOne(&gl_static.vertex_ring, GL_ARRAY_BUFFER, 4 * 1024 * 1024);
+    GL_RingInitOne(&gl_static.index_ring, GL_ELEMENT_ARRAY_BUFFER, 2 * 1024 * 1024);
+    if (gl_config.caps & QGL_CAP_SHADER) {
+        GL_RingInitOne(&gl_static.uniform_ring, GL_UNIFORM_BUFFER, 4 * 1024 * 1024);
+    }
+    GL_BindBuffer(GL_ARRAY_BUFFER, 0);
+    GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    if (gl_config.caps & QGL_CAP_SHADER) {
+        GL_BindBuffer(GL_UNIFORM_BUFFER, 0);
+    }
 }
 
 void GL_ShutdownArrays(void)
 {
     if (gl_config.caps & QGL_CAP_CLIENT_VA)
         return;
+
+    for (int i = 0; i < GL_RING_FRAMES; i++) {
+        if (gl_ring_fences[i]) {
+            qglDeleteSync(gl_ring_fences[i]);
+            gl_ring_fences[i] = 0;
+        }
+    }
+    gl_ring_slot = 0;
+    gl_ring_used_this_frame = false;
+    gl_vertex_ring_bound = false;
+
+    GL_RingShutdownOne(&gl_static.vertex_ring);
+    GL_RingShutdownOne(&gl_static.index_ring);
+    GL_RingShutdownOne(&gl_static.uniform_ring);
 
     qglDeleteVertexArrays(1, &gl_static.array_object);
     qglDeleteBuffers(1, &gl_static.index_buffer);
@@ -837,7 +1052,8 @@ static void GL_DrawFace(const mface_t *surf)
     c.facesTris += numtris;
     c.facesDrawn++;
 
-    tess.dlight_bits |= surf->dlightbits;
+    if (surf->dlightframe == glr.active_dlightframe)
+        tess.dlight_bits |= surf->dlightbits;
 }
 
 void GL_ClearSolidFaces(void)
@@ -851,6 +1067,7 @@ void GL_DrawSolidFaces(void)
     glCpuProfileGuard_t cpu =
         GL_ProfileCpuBegin(GL_CPU_PROFILE_DRAW_SOLID_FACES);
     tess.dlight_bits = 0;
+    glr.active_dlightframe = glr.dlightframe;
 
     for (int i = 0; i < FACE_HASH_SIZE; i++) {
         for (const mface_t *face = faces_head[i]; face; face = face->next)
@@ -890,6 +1107,7 @@ void GL_DrawAlphaFaces(void)
         return;
     
     tess.dlight_bits = 0;
+    glr.active_dlightframe = glr.world_dlightframe;
 
     glr.ent = NULL;
 
@@ -925,6 +1143,15 @@ void GL_AddSolidFace(mface_t *face)
 
 void GL_AddAlphaFace(mface_t *face)
 {
+    // Normalize per-entity dlight stamps onto the frame's world dlight stamp
+    // so both world and inline-bmodel alpha faces preserve valid dynamic lights
+    // while stale bits from earlier frames are never leaked.
+    if (face->dlightframe == glr.dlightframe) {
+        face->dlightframe = glr.world_dlightframe;
+    } else {
+        face->dlightframe = 0;
+        face->dlightbits = 0;
+    }
     // draw back-to-front
     face->entity = glr.ent;
     face->next = faces_alpha;

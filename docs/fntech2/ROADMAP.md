@@ -15,11 +15,11 @@ Status reconciled on 11 December 2026 against the task checkboxes, dated evidenc
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **7 / 33** (26 open) |
+| Roadmap tasks closed | **8 / 33** (25 open) |
 | Categories | 7: 0 complete, 7 partial, 0 not started; the five OPT decisions are not scored |
 | Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2`/`q2-test`/`q2re` identity & isolation `PASS`; `q2` and `q2re` rendering gates `PARTIAL`; `gravitybone` playable) |
 | Renderer performance audit | Completed 11 December 2026 ([audit](2026-12-11-renderer-performance-audit.md)); `PERF-01` baseline recorded ([baseline](2026-12-11-renderer-performance-baseline.md)) |
-| [1.0 gate](roadmap/version-1.md#the-10-gate) | 6 / 24 gate tasks closed (proposed, not yet approved) |
+| [1.0 gate](roadmap/version-1.md#the-10-gate) | 7 / 24 gate tasks closed (proposed, not yet approved) |
 
 Completion estimates are engineering judgments, accurate to about ±10 points, not measured effort; do not average them. See [completion estimates](roadmap/maintaining.md#completion-estimates).
 
@@ -28,7 +28,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | [Profiles (PROF) and core runtime (CORE)](#profiles-and-core-runtime) | 100% / 90% | 4 / 4, 0 / 2 | Linux x64 SDL3 (`CORE-01`) and X11/Wayland vsync/pacing (`CORE-02`) runtime qualification |
 | [Initial game profiles (Q2CL/Q2DT/Q2RE)](#initial-game-profiles-and-compatibility) | 20% | 0 / 1, 0 / 2, 0 / 1 | Classic `q2` mission packs/saves/3.20 interop, `q2-test` contract audit, `q2-demo` 3.05–3.20 matrix, `q2re` campaigns/saves/KEX demos (`#22`) & peer interop |
 | [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 68% | 2 / 5 | MSAA with GLSL post-processing (`#25`), supersampling & `gl_resolution_scale` (`#26`), AMD & Linux X11/Wayland driver qualification |
-| [Renderer performance and optimization (PERF)](#renderer-performance-and-optimization) | 10% | 1 / 10 | Removing mid-frame `vkQueueWaitIdle` & GL stale `dlightbits`, ring buffers, VRAM/pipeline caches, VK world culling, Early-Z, GPU shadow casting, Ironwail-style clustered lighting, GPU lightstyles/BCn DDS, MDI/bindless/instancing |
+| [Renderer performance and optimization (PERF)](#renderer-performance-and-optimization) | 22% | 2 / 10 | VRAM/pipeline caches, VK world PVS/frustum culling & indexed batching, Early-Z, GPU shadow casting, Ironwail-style clustered lighting, GPU lightstyles/BCn DDS, MDI/bindless/instancing |
 | [Bots and runtime navigation (BOT)](#bots-and-runtime-navigation) | 65% | 0 / 2 | Dated `q2re`/`q2` soak & p95 qualification records, gametype breadth (CTF, Horde, Co-op, mission packs) |
 | [Audio (AUD), input (INP) and UX (UXLN)](#audio-input-ui-and-launcher) | 40% / 0% / 55% | 0 / 1, 0 / 1, 0 / 2 | OpenAL listening & device lifecycle, SDL3 gamepad/controller (`#27`), launcher demo browser/QoL, full KFont expansion (`#23`), cvar/menu docs (`#24`) |
 | [Platforms (PLAT) and release (REL)](#platforms-packaging-and-release-qualification) | 35% / 15% | 0 / 1, 0 / 1 | Windows x64/x86 & Linux x64 CI/runtime sign-off, engine-only final packages, compatibility ledger closure |
@@ -48,7 +48,7 @@ Dependencies between workstreams are recorded in [delivery sequence and dependen
 
 ## The road to 1.0
 
-Proposed 11 December 2026, awaiting project-owner approval. fnTech2 1.0 is a complete, engine-only, high-performance replacement for classic Quake II (`q2` + mission packs), Quake II Demo (`q2-demo`), Quake II Test (`q2-test`), and Quake II Rerelease (`q2re`) on Windows (x64 + x86) and Linux x64, meeting every applicable gate in [`COMPATIBILITY.md`](COMPATIBILITY.md) on both OpenGL and Vulkan. 24 tasks form the 1.0 gate (6 already closed); every other open task continues cleanly after 1.0. Releases keep `0.x` numbering and publish as ordinary releases (never GitHub prereleases).
+Proposed 11 December 2026, awaiting project-owner approval. fnTech2 1.0 is a complete, engine-only, high-performance replacement for classic Quake II (`q2` + mission packs), Quake II Demo (`q2-demo`), Quake II Test (`q2-test`), and Quake II Rerelease (`q2re`) on Windows (x64 + x86) and Linux x64, meeting every applicable gate in [`COMPATIBILITY.md`](COMPATIBILITY.md) on both OpenGL and Vulkan. 24 tasks form the 1.0 gate (7 already closed); every other open task continues cleanly after 1.0. Releases keep `0.x` numbering and publish as ordinary releases (never GitHub prereleases).
 
 Gate, open decisions, and version-number policy: [roadmap/version-1.md](roadmap/version-1.md).
 
@@ -88,9 +88,8 @@ Checkpoints, acceptance and evidence: [roadmap/rendering.md](roadmap/rendering.m
 
 ## Renderer performance and optimization
 
-`PERF-01` is closed with unified OpenGL/Vulkan `FNTECH2_PERF_JSON` telemetry, fixed GL/VK timers, `scripts/bench_renderers.py`, and recorded baseline budgets across NVIDIA RTX 4060 and Intel Iris Xe ([baseline](2026-12-11-renderer-performance-baseline.md)). Next: eliminate mid-frame `vkQueueWaitIdle` stalls and GL stale `dlightbits`, add ring buffers, VRAM/pipeline caches, Vulkan world PVS/frustum culling, Early-Z, GPU shadow casting, and Ironwail-style GPU-driven passes.
+`PERF-01` and `PERF-02` are closed: unified OpenGL/Vulkan `FNTECH2_PERF_JSON` telemetry and baselines ([baseline](2026-12-11-renderer-performance-baseline.md)), zero mid-frame `vkQueueWaitIdle` / shadow-shrink `vkDeviceWaitIdle` stalls, batched per-face lightmap staging, fixed GL stale `dlightbits`, and Ironwail-style triple-buffered GL persistent coherent rings ([PERF-02](2026-12-11-perf02-stalls-and-streaming.md)). Next: VRAM/pipeline caches, Vulkan world PVS/frustum culling, Early-Z, GPU shadow casting, and Ironwail-style GPU-driven passes.
 
-- **PERF-02** Eliminate mid-frame GPU stalls, GL stale `dlightbits`, and per-draw upload churn with persistent ring buffers. *P0, not started.*
 - **PERF-03** Vulkan VRAM suballocation, persisted `VkPipelineCache`, GL shader binary/parallel compile, and load-time batching. *P1, not started.*
 - **PERF-04** World BSP PVS/areabits/frustum culling, indexed static geometry, material sorting, and per-batch dlights. *P1, not started.*
 - **PERF-05** Hardware Early-Z restoration, backface culling, depth pre-pass evaluation, and bloom/post-process bandwidth cuts. *P1, not started.*
@@ -100,7 +99,7 @@ Checkpoints, acceptance and evidence: [roadmap/rendering.md](roadmap/rendering.m
 - **PERF-09** Ironwail-style GPU-driven submission: cross-entity instancing, bindless textures, Multi-Draw Indirect, and compute culling. *P2, not started.*
 - **PERF-10** Render-thread decoupling feasibility and immutable frame-snapshot command queue. *P2, not started.*
 
-Closed: PERF-01.
+Closed: PERF-01, PERF-02.
 
 Checkpoints, acceptance and evidence: [roadmap/renderer-performance.md](roadmap/renderer-performance.md).
 

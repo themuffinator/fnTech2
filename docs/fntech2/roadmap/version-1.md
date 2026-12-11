@@ -17,7 +17,7 @@ Part of the [fnTech2 development roadmap](../ROADMAP.md). It defines what fnTech
 
 ## The 1.0 gate
 
-**6 / 24 gate tasks closed.** A gate task closes 1.0 to the scope stated in its row; any broader ambition inside the task continues after 1.0.
+**7 / 24 gate tasks closed.** A gate task closes 1.0 to the scope stated in its row; any broader ambition inside the task continues after 1.0.
 
 | Task | Area | Scope for 1.0 |
 | --- | --- | --- |
@@ -35,7 +35,7 @@ Part of the [fnTech2 development roadmap](../ROADMAP.md). It defines what fnTech
 | **REND-03** | Rendering | True MSAA with GLSL post-processing (`#25`) and Vulkan MSAA continuity across DOF and resolution scaling. |
 | **REND-05** | Rendering | Resolution of every audit spec/correctness defect (64-bit `statebits`, GL shadow FBO, VK 128 B push constants, sync/LIFO hazards) plus Linux & multi-vendor Vulkan/GL driver breadth. |
 | **PERF-01** | Performance | Unified OpenGL/Vulkan GPU/CPU telemetry, profiling bug fixes, repeatable benchmark suite, and declared frame-time budgets. *(Closed.)* |
-| **PERF-02** | Performance | Elimination of mid-frame Vulkan `vkQueueWaitIdle` stalls, OpenGL stale `dlightbits`, and per-draw upload stalls via persistent/ring buffers. |
+| **PERF-02** | Performance | Elimination of mid-frame Vulkan `vkQueueWaitIdle` stalls, OpenGL stale `dlightbits`, and per-draw upload stalls via persistent/ring buffers. *(Closed.)* |
 | **PERF-03** | Performance | Vulkan VRAM suballocation, persisted `VkPipelineCache`, OpenGL shader binary/parallel compile, and load-time upload batching. |
 | **PERF-04** | Performance | Vulkan world PVS/areabits/frustum culling, indexed material-sorted world batches, OpenGL hash-collision fix, and per-batch dlight admission. |
 | **PERF-05** | Performance | Hardware Early-Z restoration (discard-free opaque shaders), backface culling, and elimination of default Vulkan bloom extra geometry passes/copies. |

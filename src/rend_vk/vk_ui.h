@@ -50,6 +50,8 @@ VkImageView VK_UI_GetImageView(qhandle_t pic);
 VkImage VK_UI_GetImage(qhandle_t pic);
 bool VK_UI_UpdateImageRGBA(qhandle_t handle, int width, int height, const byte *pic);
 bool VK_UI_UpdateImageRGBASubRect(qhandle_t handle, int x, int y, int width, int height, const byte *pic);
+bool VK_UI_UpdateImageRGBASubRectRows(qhandle_t handle, int x, int y, int width, int height,
+                                      const byte *atlas_rgba, int atlas_stride_pixels);
 void VK_UI_UpdateRawPic(int pic_w, int pic_h, const uint32_t *pic);
 void VK_UI_DrawStretchRaw(int x, int y, int w, int h);
 void VK_UI_DrawPic(int x, int y, color_t color, qhandle_t pic);

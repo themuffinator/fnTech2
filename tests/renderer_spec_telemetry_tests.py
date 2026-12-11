@@ -67,3 +67,28 @@ def test_unified_perf_telemetry_schema_and_gl_fixes() -> None:
     vk_debug_c = (ROOT / "src" / "rend_vk" / "vk_debug.c").read_text(encoding="utf-8")
     assert 'FNTECH2_PERF_JSON ' in vk_debug_c
     assert 'Cvar_Get("r_perf_log"' in vk_debug_c
+
+
+def test_perf02_stalls_and_persistent_rings_contract() -> None:
+    vk_ui_c = (ROOT / "src" / "rend_vk" / "vk_ui.c").read_text(encoding="utf-8")
+    assert "VK_UI_QueueImageSubRectUpload" in vk_ui_c
+    assert "VK_UI_RecordPendingImageUploads" in vk_ui_c
+    assert "VK_UI_UpdateImageRGBASubRectRows" in vk_ui_c
+
+    vk_shadow_c = (ROOT / "src" / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
+    assert "VK_Shadow_RetireActiveResources" in vk_shadow_c
+    assert "VK_Shadow_ReapRetiredResources" in vk_shadow_c
+
+    vk_post_c = (ROOT / "src" / "rend_vk" / "vk_postprocess.c").read_text(encoding="utf-8")
+    assert "auto_exposure_descriptor_sets[2]" in vk_post_c
+    assert "frame->descriptor_hdr_auto_active = false;" not in vk_post_c.split("VK_PostProcess_RecordAutoExposure")[1]
+
+    tess_c = (ROOT / "src" / "refresh" / "tess.c").read_text(encoding="utf-8")
+    assert "GL_RingInitOne" in tess_c
+    assert "GL_RingUploadUniform" in tess_c
+    assert "GL_MAP_PERSISTENT_BIT" in tess_c
+    assert "if (surf->dlightframe == glr.active_dlightframe)" in tess_c
+
+    draw_c = (ROOT / "src" / "refresh" / "draw.c").read_text(encoding="utf-8")
+    raw_idx = draw_c.index("void GL_R_UpdateRawPic")
+    assert "qglTexSubImage2D" in draw_c[raw_idx:raw_idx + 600]

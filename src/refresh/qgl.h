@@ -64,6 +64,21 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #ifndef GL_DEPTH_COMPONENT24
 #define GL_DEPTH_COMPONENT24 0x81A6
 #endif
+#ifndef GL_MAP_WRITE_BIT
+#define GL_MAP_WRITE_BIT 0x0002
+#endif
+#ifndef GL_MAP_UNSYNCHRONIZED_BIT
+#define GL_MAP_UNSYNCHRONIZED_BIT 0x0020
+#endif
+#ifndef GL_MAP_PERSISTENT_BIT
+#define GL_MAP_PERSISTENT_BIT 0x0040
+#endif
+#ifndef GL_MAP_COHERENT_BIT
+#define GL_MAP_COHERENT_BIT 0x0080
+#endif
+#ifndef GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT
+#define GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT 0x8A34
+#endif
 #ifndef GL_TIME_ELAPSED
 #define GL_TIME_ELAPSED 0x88BF
 #endif
@@ -208,6 +223,8 @@ QGLAPI void (APIENTRYP qglGenVertexArrays)(GLsizei n, GLuint *arrays);
 QGLAPI void (APIENTRYP qglGenerateMipmap)(GLenum target);
 QGLAPI void (APIENTRYP qglGetFramebufferAttachmentParameteriv)(GLenum target, GLenum attachment, GLenum pname, GLint *params);
 QGLAPI const GLubyte *(APIENTRYP qglGetStringi)(GLenum name, GLuint index);
+QGLAPI void *(APIENTRYP qglMapBufferRange)(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access);
+QGLAPI GLboolean (APIENTRYP qglUnmapBuffer)(GLenum target);
 QGLAPI void (APIENTRYP qglCopyTexSubImage3D)(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLint x, GLint y, GLsizei width, GLsizei height);
 QGLAPI void (APIENTRYP qglRenderbufferStorage)(GLenum target, GLenum internalformat, GLsizei width, GLsizei height);
 QGLAPI void (APIENTRYP qglTexImage3D)(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLsizei depth, GLint border, GLenum format, GLenum type, const void *pixels);
@@ -239,6 +256,7 @@ QGLAPI void (APIENTRYP qglPopDebugGroup)(void);
 
 // GL 4.4
 QGLAPI void (APIENTRYP qglBindTextures)(GLuint first, GLsizei count, const GLuint *textures);
+QGLAPI void (APIENTRYP qglBufferStorage)(GLenum target, GLsizeiptr size, const void *data, GLbitfield flags);
 
 // GL 4.5
 QGLAPI void (APIENTRYP qglBindTextureUnit)(GLuint unit, GLuint texture);

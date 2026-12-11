@@ -147,7 +147,7 @@ def run_case(
         cmd += ["+screenshot", screenshot_name, "+wait", "4"]
     cmd += ["+wait", str(sample_waits), "+quit"]
 
-    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=120)
     samples: list[dict[str, Any]] = []
     if log_path.exists():
         for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():

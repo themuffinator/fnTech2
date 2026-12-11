@@ -1226,9 +1226,9 @@ static void draw_alias_skeleton(const md5_model_t *model)
             VectorCopy(in->axis[2], out->axis[2]);
         }
 
-        GL_BindBuffer(GL_UNIFORM_BUFFER, gl_static.skeleton_buffer);
-        qglBufferData(GL_UNIFORM_BUFFER, sizeof(joints), NULL, GL_STREAM_DRAW);
-        qglBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(joints[0]) * model->num_joints, joints);
+        GL_RingUploadUniform(UBO_SKELETON, gl_static.skeleton_buffer, joints,
+                             sizeof(joints[0]) * model->num_joints,
+                             sizeof(joints));
 
         meshbits &= ~GLS_MESH_MD2;
         meshbits |=  GLS_MESH_MD5 | GLS_MESH_LERP;

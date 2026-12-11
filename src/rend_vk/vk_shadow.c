@@ -55,6 +55,7 @@ typedef struct {
     size_t vertex_buffer_bytes;
     size_t vertex_upload_bytes;
     bool vertex_upload_recorded;
+    uint64_t descriptor_generation;
 } vk_shadow_frame_resources_t;
 
 typedef struct {
@@ -183,6 +184,8 @@ typedef struct {
     uint32_t last_shrink_from_capacity;
     uint32_t last_shrink_to_capacity;
     uint32_t test_sun_resolution_drop_frames;
+    uint64_t frame_counter;
+    uint64_t descriptor_generation;
     bool moment_mips_supported;
     int max_active_page;
     bool sun_active;
@@ -243,8 +246,16 @@ typedef struct {
     bool valid;
 } vk_shadow_page_mapping_t;
 
+typedef struct {
+    vk_shadow_resources_t resources;
+    uint64_t retire_frame;
+} vk_shadow_retired_pool_t;
+
 static vk_shadow_state_t vk_shadow;
 static vk_shadow_resources_t *vk_shadow_rollback_resources;
+static vk_shadow_retired_pool_t *vk_shadow_retired_pools;
+static uint32_t vk_shadow_retired_pool_count;
+static uint32_t vk_shadow_retired_pool_capacity;
 // The currently selected pool lives in vk_shadow's resource fields so the
 // established allocator and render helpers stay transactional. Inactive pools
 // are parked here and swapped in only while their pages are prepared/recorded.
@@ -1083,8 +1094,13 @@ static bool VK_Shadow_CreateDescriptors(void)
     return true;
 }
 
-static void VK_Shadow_UpdateDescriptorSet(void)
+static void VK_Shadow_UpdateFrameDescriptorSet(uint32_t frame_index)
 {
+    if (!vk_shadow.ctx || !vk_shadow.ctx->device ||
+        frame_index >= VK_MAX_FRAMES_IN_FLIGHT) {
+        return;
+    }
+
     VkImageView fallback_depth_view = vk_shadow.array_view;
     VkSampler fallback_depth_sampler = vk_shadow.sampler;
     VkSampler fallback_compare_sampler = vk_shadow.compare_sampler;
@@ -1160,52 +1176,80 @@ static void VK_Shadow_UpdateDescriptorSet(void)
                 : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
         };
     }
+
+    vk_shadow_frame_resources_t *frame = &vk_shadow.frame_resources[frame_index];
+    if (!frame->descriptor_set || !frame->uniform_buffer) {
+        return;
+    }
+    VkDescriptorBufferInfo buffer_info = {
+        .buffer = frame->uniform_buffer,
+        .offset = 0,
+        .range = sizeof(vk_shadow.uniform),
+    };
+    VkWriteDescriptorSet writes[4] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = frame->descriptor_set,
+            .dstBinding = 0,
+            .descriptorCount = VK_SHADOW_RESOLUTION_POOL_COUNT,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = image_infos,
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = frame->descriptor_set,
+            .dstBinding = 1,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+            .pBufferInfo = &buffer_info,
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = frame->descriptor_set,
+            .dstBinding = 2,
+            .descriptorCount = VK_SHADOW_RESOLUTION_POOL_COUNT,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = moment_infos,
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = frame->descriptor_set,
+            .dstBinding = 3,
+            .descriptorCount = VK_SHADOW_RESOLUTION_POOL_COUNT,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = compare_infos,
+        },
+    };
+    vkUpdateDescriptorSets(vk_shadow.ctx->device, q_countof(writes), writes,
+                           0, NULL);
+    frame->descriptor_generation = vk_shadow.descriptor_generation;
+}
+
+static void VK_Shadow_UpdateDescriptorSet(void)
+{
+    vk_shadow.descriptor_generation++;
     for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
-        vk_shadow_frame_resources_t *frame = &vk_shadow.frame_resources[i];
-        if (!frame->descriptor_set || !frame->uniform_buffer) {
-            continue;
-        }
-        VkDescriptorBufferInfo buffer_info = {
-            .buffer = frame->uniform_buffer,
-            .offset = 0,
-            .range = sizeof(vk_shadow.uniform),
-        };
-        VkWriteDescriptorSet writes[4] = {
-            {
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = frame->descriptor_set,
-                .dstBinding = 0,
-                .descriptorCount = VK_SHADOW_RESOLUTION_POOL_COUNT,
-                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .pImageInfo = image_infos,
-            },
-            {
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = frame->descriptor_set,
-                .dstBinding = 1,
-                .descriptorCount = 1,
-                .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                .pBufferInfo = &buffer_info,
-            },
-            {
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = frame->descriptor_set,
-                .dstBinding = 2,
-                .descriptorCount = VK_SHADOW_RESOLUTION_POOL_COUNT,
-                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .pImageInfo = moment_infos,
-            },
-            {
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = frame->descriptor_set,
-                .dstBinding = 3,
-                .descriptorCount = VK_SHADOW_RESOLUTION_POOL_COUNT,
-                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .pImageInfo = compare_infos,
-            },
-        };
-        vkUpdateDescriptorSets(vk_shadow.ctx->device, q_countof(writes), writes,
-                               0, NULL);
+        VK_Shadow_UpdateFrameDescriptorSet(i);
+    }
+}
+
+static void VK_Shadow_MarkDescriptorsDirty(void)
+{
+    vk_shadow.descriptor_generation++;
+    if (vk_shadow.ctx && vk_shadow.ctx->current_frame < VK_MAX_FRAMES_IN_FLIGHT) {
+        VK_Shadow_UpdateFrameDescriptorSet(vk_shadow.ctx->current_frame);
+    }
+}
+
+static void VK_Shadow_SyncCurrentFrameDescriptorSet(void)
+{
+    if (!vk_shadow.ctx || vk_shadow.ctx->current_frame >= VK_MAX_FRAMES_IN_FLIGHT) {
+        return;
+    }
+    vk_shadow_frame_resources_t *frame =
+        &vk_shadow.frame_resources[vk_shadow.ctx->current_frame];
+    if (frame->descriptor_generation != vk_shadow.descriptor_generation) {
+        VK_Shadow_UpdateFrameDescriptorSet(vk_shadow.ctx->current_frame);
     }
 }
 
@@ -1469,6 +1513,148 @@ static void VK_Shadow_DestroyResources(void)
         VK_Shadow_SwapResources(vk_shadow_rollback_resources);
         VK_Shadow_UpdateDescriptorSet();
         vk_shadow_rollback_resources = NULL;
+    }
+}
+
+static void VK_Shadow_DestroyResourceBundle(vk_shadow_resources_t *res)
+{
+    if (!res || !vk_shadow.ctx || !vk_shadow.ctx->device) {
+        if (res) {
+            memset(res, 0, sizeof(*res));
+        }
+        return;
+    }
+    VkDevice device = vk_shadow.ctx->device;
+
+    for (uint32_t i = 0; i < res->page_capacity && i < VK_SHADOW_MAX_PAGES; i++) {
+        if (res->moment_framebuffers[i]) {
+            vkDestroyFramebuffer(device, res->moment_framebuffers[i], NULL);
+            res->moment_framebuffers[i] = VK_NULL_HANDLE;
+        }
+        if (res->framebuffers[i]) {
+            vkDestroyFramebuffer(device, res->framebuffers[i], NULL);
+            res->framebuffers[i] = VK_NULL_HANDLE;
+        }
+        if (res->moment_layer_views[i]) {
+            vkDestroyImageView(device, res->moment_layer_views[i], NULL);
+            res->moment_layer_views[i] = VK_NULL_HANDLE;
+        }
+        if (res->layer_views[i]) {
+            vkDestroyImageView(device, res->layer_views[i], NULL);
+            res->layer_views[i] = VK_NULL_HANDLE;
+        }
+    }
+    if (res->alpha_pipeline) {
+        vkDestroyPipeline(device, res->alpha_pipeline, NULL);
+    }
+    if (res->pipeline) {
+        vkDestroyPipeline(device, res->pipeline, NULL);
+    }
+    if (res->pipeline_layout) {
+        vkDestroyPipelineLayout(device, res->pipeline_layout, NULL);
+    }
+    if (res->material_descriptor_set_layout) {
+        vkDestroyDescriptorSetLayout(device, res->material_descriptor_set_layout,
+                                     NULL);
+    }
+    if (res->render_pass) {
+        vkDestroyRenderPass(device, res->render_pass, NULL);
+    }
+    if (res->sampler) {
+        vkDestroySampler(device, res->sampler, NULL);
+    }
+    if (res->compare_sampler) {
+        vkDestroySampler(device, res->compare_sampler, NULL);
+    }
+    if (res->moment_sampler) {
+        vkDestroySampler(device, res->moment_sampler, NULL);
+    }
+    if (res->moment_array_view) {
+        vkDestroyImageView(device, res->moment_array_view, NULL);
+    }
+    if (res->array_view) {
+        vkDestroyImageView(device, res->array_view, NULL);
+    }
+    if (res->moment_image) {
+        vkDestroyImage(device, res->moment_image, NULL);
+    }
+    if (res->image) {
+        vkDestroyImage(device, res->image, NULL);
+    }
+    if (res->moment_memory) {
+        vkFreeMemory(device, res->moment_memory, NULL);
+    }
+    if (res->memory) {
+        vkFreeMemory(device, res->memory, NULL);
+    }
+    memset(res, 0, sizeof(*res));
+    res->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    res->mip_levels = 1;
+}
+
+static bool VK_Shadow_RetireActiveResources(void)
+{
+    vk_shadow_resources_t retired = {
+        .layout = VK_IMAGE_LAYOUT_UNDEFINED,
+        .mip_levels = 1,
+    };
+    VK_Shadow_SwapResources(&retired);
+    vk_shadow.resources_ok = false;
+    vk_shadow.layout_initialized = false;
+    vk_shadow.moment_layout_initialized = false;
+    vk_shadow.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    vk_shadow.page_capacity = 0;
+    vk_shadow.resolution = 0;
+    vk_shadow.mip_levels = 1;
+
+    if (!retired.image && !retired.moment_image && !retired.pipeline &&
+        !retired.render_pass) {
+        return true;
+    }
+
+    if (vk_shadow_retired_pool_count >= vk_shadow_retired_pool_capacity) {
+        uint32_t new_cap = vk_shadow_retired_pool_capacity
+            ? vk_shadow_retired_pool_capacity * 2u : 4u;
+        vk_shadow_retired_pool_t *resized = realloc(
+            vk_shadow_retired_pools, (size_t)new_cap * sizeof(*resized));
+        if (!resized) {
+            if (vk_shadow.ctx && vk_shadow.ctx->device) {
+                VK_Debug_RecordWaitIdle(true);
+                vkDeviceWaitIdle(vk_shadow.ctx->device);
+            }
+            VK_Shadow_DestroyResourceBundle(&retired);
+            return false;
+        }
+        vk_shadow_retired_pools = resized;
+        vk_shadow_retired_pool_capacity = new_cap;
+    }
+
+    vk_shadow_retired_pools[vk_shadow_retired_pool_count++] =
+        (vk_shadow_retired_pool_t) {
+            .resources = retired,
+            .retire_frame = vk_shadow.frame_counter + VK_MAX_FRAMES_IN_FLIGHT,
+        };
+    return true;
+}
+
+static void VK_Shadow_ReapRetiredResources(bool force_all)
+{
+    uint32_t write_index = 0;
+    for (uint32_t i = 0; i < vk_shadow_retired_pool_count; ++i) {
+        if (force_all || vk_shadow.frame_counter >= vk_shadow_retired_pools[i].retire_frame) {
+            VK_Shadow_DestroyResourceBundle(&vk_shadow_retired_pools[i].resources);
+        } else {
+            if (write_index != i) {
+                vk_shadow_retired_pools[write_index] = vk_shadow_retired_pools[i];
+            }
+            write_index++;
+        }
+    }
+    vk_shadow_retired_pool_count = write_index;
+    if (force_all) {
+        free(vk_shadow_retired_pools);
+        vk_shadow_retired_pools = NULL;
+        vk_shadow_retired_pool_capacity = 0;
     }
 }
 
@@ -2892,6 +3078,7 @@ void VK_Shadow_Shutdown(vk_context_t *ctx)
         vkDeviceWaitIdle(vk_shadow.ctx->device);
     }
     VK_Shadow_FreeWorldCache();
+    VK_Shadow_ReapRetiredResources(true);
     VK_Shadow_DestroyResolutionPools();
     for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
         VK_Shadow_DestroyVertexBuffer(&vk_shadow.frame_resources[i]);
@@ -2910,6 +3097,7 @@ VkDescriptorSetLayout VK_Shadow_GetDescriptorSetLayout(void)
 
 VkDescriptorSet VK_Shadow_GetDescriptorSet(void)
 {
+    VK_Shadow_SyncCurrentFrameDescriptorSet();
     vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
     return frame ? frame->descriptor_set : VK_NULL_HANDLE;
 }
@@ -3123,6 +3311,9 @@ void VK_Shadow_BeginFrame(void *userdata,
                           uint32_t required_page_count)
 {
     (void)userdata;
+    vk_shadow.frame_counter++;
+    VK_Shadow_ReapRetiredResources(false);
+    VK_Shadow_SyncCurrentFrameDescriptorSet();
     vk_shadow.frame_active = policy && policy->enabled;
     // Pages rendered before a mid-frame reallocation were destroyed with the
     // old image while their resident entries stayed clean; keep reporting
@@ -3173,10 +3364,9 @@ void VK_Shadow_BeginFrame(void *userdata,
                 }
                 continue;
             }
-            vkDeviceWaitIdle(vk_shadow.ctx->device);
-            VK_Shadow_DestroyResources();
+            VK_Shadow_RetireActiveResources();
             VK_Shadow_InvalidatePoolMappings(pool_index, 0);
-            VK_Shadow_UpdateDescriptorSet();
+            VK_Shadow_MarkDescriptorsDirty();
             vk_shadow.last_shrink_from_capacity = previous_capacity;
             vk_shadow.last_shrink_to_capacity = 0;
             if (vk_shadow.shrink_count < UINT32_MAX) {

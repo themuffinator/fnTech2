@@ -1,0 +1,27 @@
+{
+  "record": "2026-12-11-perf02-stalls-and-streaming",
+  "schema_version": 1,
+  "date": "2026-12-11",
+  "tasks_closed": ["PERF-02"],
+  "vulkan_validation": {
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "scene": "q2re base1 r_shadowmaps 1 vk_hdr 1 vk_hdr_auto_exposure 1 1280x720",
+    "vuids": 0,
+    "queue_wait_idles": 0,
+    "device_wait_idles": 0,
+    "exit_code": 0
+  },
+  "opengl_validation": {
+    "gpu": "Intel(R) Iris(R) Xe Graphics",
+    "scene": "q2re base1 gl_persistent_buffers 1 gl_showerrors 2 1280x720",
+    "gl_errors": 0,
+    "exit_code": 0
+  },
+  "key_deltas": {
+    "q2_base1_vk_rtx4060_cpu_ms": { "before": 3.042, "after": 0.96, "qwi_before": 354, "qwi_after": 0 },
+    "q2_base1_vk_irisxe_cpu_ms": { "before": 4.482, "after": 3.46, "qwi_before": 280, "qwi_after": 0 },
+    "q2re_base1_vk_rtx4060_cpu_ms": { "before": 13.774, "after": 7.555, "qwi_before": 87, "qwi_after": 0, "upload_bytes_before": 11045708, "upload_bytes_after": 5028252 },
+    "q2re_mine1_vk_rtx4060_gpu_ms": { "before": 0.742, "after": 0.665 },
+    "q2re_mgu2m2_gl_irisxe_gpu_ms": { "before": 1.180, "after": 1.03 }
+  }
+}

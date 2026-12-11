@@ -107,6 +107,21 @@ typedef struct {
     bool visible;
 } glquery_t;
 
+#define GL_RING_FRAMES 3
+
+typedef struct {
+    GLuint          buffer;
+    GLenum          target;
+    byte            *mapped;
+    GLsizeiptr      slot_size;
+    GLsizeiptr      total_size;
+    GLsizeiptr      offset;
+    unsigned        slot;
+    GLsync          fences[GL_RING_FRAMES];
+    bool            persistent;
+    bool            active;
+} glStreamRing_t;
+
 typedef struct {
     bool            registering;
     bool            use_shaders;
@@ -133,6 +148,11 @@ typedef struct {
     GLuint          array_object;
     GLuint          index_buffer;
     GLuint          vertex_buffer;
+    glStreamRing_t  vertex_ring;
+    glStreamRing_t  index_ring;
+    glStreamRing_t  uniform_ring;
+    int             raw_pic_width;
+    int             raw_pic_height;
     GLuint          warp_program;
     GLuint          texnums[NUM_AUTO_TEXTURES];
     GLenum          samples_passed;
@@ -169,6 +189,8 @@ typedef struct {
     unsigned        visframe;
     unsigned        drawframe;
     unsigned        dlightframe;
+    unsigned        world_dlightframe;
+    unsigned        active_dlightframe;
     int             viewcluster1;
     int             viewcluster2;
     int             nodes_visible;
@@ -221,6 +243,8 @@ typedef enum {
     QGL_CAP_SHADER_STORAGE              = BIT(14),
     QGL_CAP_TIMER_QUERY                 = BIT(15),
     QGL_CAP_DEBUG_GROUPS                = BIT(16),
+    QGL_CAP_MAP_BUFFER_RANGE            = BIT(17),
+    QGL_CAP_BUFFER_STORAGE              = BIT(18),
     QGL_CAP_SKELETON_MASK               = QGL_CAP_BUFFER_TEXTURE | QGL_CAP_SHADER_STORAGE,
 } glcap_t;
 
@@ -238,6 +262,7 @@ typedef struct {
     int     max_texture_size_log2;
     int     max_texture_size;
     int     ssbo_align;
+    int     ubo_align;
     float   max_anisotropy;
     bool    webgl;
 } glConfig_t;
@@ -1172,6 +1197,14 @@ static inline void GL_BindBufferBase(GLenum target, GLuint index, GLuint buffer)
     gls.currentbuffer[i] = buffer;
 }
 
+static inline void GL_BindBufferRange(GLenum target, GLuint index, GLuint buffer,
+                                      GLintptr offset, GLsizeiptr size)
+{
+    glBufferBinding_t i = GL_BindingForTarget(target);
+    qglBindBufferRange(target, index, buffer, offset, size);
+    gls.currentbuffer[i] = buffer;
+}
+
 static inline void GL_ClearDepth(GLfloat d)
 {
     if (qglClearDepthf)
@@ -1302,6 +1335,12 @@ void GL_DrawFlares(void);
 void GL_BindArrays(glVertexArray_t va_type);
 void GL_LockArrays(GLsizei count);
 void GL_UnlockArrays(void);
+void GL_RingBeginFrame(void);
+void GL_RingEndFrame(void);
+void GL_RingUploadUniform(GLuint binding_slot, GLuint fallback_buffer,
+                          const void *data, GLsizeiptr copy_size,
+                          GLsizeiptr block_size);
+extern cvar_t *gl_persistent_buffers;
 void GL_DrawIndexed(showtris_t showtris);
 void GL_InitArrays(void);
 void GL_ShutdownArrays(void);

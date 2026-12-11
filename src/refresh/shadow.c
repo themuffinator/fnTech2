@@ -1781,9 +1781,8 @@ void GL_Shadow_EndFrame(void *userdata,
       gls.u_shadows.sun[1] > 0.0f;
 
   if (gl_static.shadow_buffer) {
-    GL_BindBuffer(GL_UNIFORM_BUFFER, gl_static.shadow_buffer);
-    qglBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(gls.u_shadows),
-                     &gls.u_shadows);
+    GL_RingUploadUniform(UBO_SHADOWS, gl_static.shadow_buffer, &gls.u_shadows,
+                         sizeof(gls.u_shadows), sizeof(gls.u_shadows));
     c.uniformUploads++;
   }
 }

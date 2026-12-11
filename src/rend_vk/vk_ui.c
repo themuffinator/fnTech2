@@ -69,6 +69,15 @@ typedef struct {
 } vk_ui_draw_t;
 
 typedef struct {
+    VkImage image;
+    VkDeviceSize buffer_offset;
+    int x;
+    int y;
+    int width;
+    int height;
+} vk_ui_pending_image_upload_t;
+
+typedef struct {
     VkBuffer vertex_buffer;
     VkDeviceMemory vertex_memory;
     size_t vertex_buffer_bytes;
@@ -90,6 +99,14 @@ typedef struct {
     VkDeviceMemory showtris_vertex_staging_memory;
     void *showtris_vertex_staging_mapped;
     size_t showtris_vertex_upload_bytes;
+    VkBuffer image_staging_buffer;
+    VkDeviceMemory image_staging_memory;
+    void *image_staging_mapped;
+    size_t image_staging_capacity;
+    size_t image_staging_used;
+    vk_ui_pending_image_upload_t *pending_image_uploads;
+    uint32_t pending_image_upload_count;
+    uint32_t pending_image_upload_capacity;
 } vk_ui_frame_buffers_t;
 
 typedef struct {
@@ -97,6 +114,7 @@ typedef struct {
 
     bool initialized;
     bool swapchain_ready;
+    bool frame_upload_open;
 
     float base_scale;
     float virtual_width;
@@ -948,6 +966,14 @@ static void VK_UI_DestroyImageResources(vk_ui_image_t *image)
     }
 
     if (image->image) {
+        for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+            vk_ui_frame_buffers_t *frame = &vk_ui.frame_buffers[i];
+            for (uint32_t j = 0; j < frame->pending_image_upload_count; ++j) {
+                if (frame->pending_image_uploads[j].image == image->image) {
+                    frame->pending_image_uploads[j].image = VK_NULL_HANDLE;
+                }
+            }
+        }
         vkDestroyImage(device, image->image, NULL);
         image->image = VK_NULL_HANDLE;
     }
@@ -2191,6 +2217,266 @@ static bool VK_UI_UploadImageDataSubRect(vk_ui_image_t *image, int x, int y,
     return ok;
 }
 
+static bool VK_UI_EnsureImageStagingSpace(vk_ui_frame_buffers_t *frame,
+                                          size_t bytes,
+                                          size_t *out_offset)
+{
+    if (!frame || !bytes || !out_offset) {
+        return false;
+    }
+
+    const size_t align = 256u;
+    const size_t aligned_used = (frame->image_staging_used + (align - 1u)) & ~(align - 1u);
+    if (aligned_used < frame->image_staging_used || bytes > SIZE_MAX - aligned_used) {
+        Com_SetLastError("Vulkan UI: per-frame image staging size overflow");
+        return false;
+    }
+    const size_t required = aligned_used + bytes;
+
+    if (required > frame->image_staging_capacity ||
+        !frame->image_staging_buffer || !frame->image_staging_mapped) {
+        size_t new_capacity = frame->image_staging_capacity
+            ? frame->image_staging_capacity : (512u * 1024u);
+        while (new_capacity < required) {
+            if (new_capacity > SIZE_MAX / 2u) {
+                new_capacity = required;
+                break;
+            }
+            new_capacity *= 2u;
+        }
+
+        VkBuffer new_buffer = VK_NULL_HANDLE;
+        VkDeviceMemory new_memory = VK_NULL_HANDLE;
+        void *new_mapped = NULL;
+        if (!VK_UI_CreateBuffer(new_capacity,
+                                VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                &new_buffer, &new_memory, &new_mapped)) {
+            return false;
+        }
+
+        if (frame->image_staging_used && frame->image_staging_mapped) {
+            memcpy(new_mapped, frame->image_staging_mapped, frame->image_staging_used);
+        }
+
+        VK_UI_DestroyBuffer(&frame->image_staging_buffer,
+                            &frame->image_staging_memory,
+                            &frame->image_staging_mapped);
+        frame->image_staging_buffer = new_buffer;
+        frame->image_staging_memory = new_memory;
+        frame->image_staging_mapped = new_mapped;
+        frame->image_staging_capacity = new_capacity;
+    }
+
+    *out_offset = aligned_used;
+    frame->image_staging_used = required;
+    return true;
+}
+
+static bool VK_UI_QueueImageSubRectUpload(vk_ui_image_t *image, int x, int y,
+                                          int width, int height,
+                                          const byte *rgba, int src_stride_pixels)
+{
+    vk_ui_frame_buffers_t *frame = VK_UI_CurrentFrameBuffers();
+    if (!frame || !vk_ui.frame_upload_open || !image || !image->image ||
+        !rgba || width <= 0 || height <= 0 || image->mip_levels > 1) {
+        return false;
+    }
+
+    size_t pixel_size = 0;
+    size_t row_bytes = 0;
+    if (!VK_UI_TextureByteSize(width, height, 4, &pixel_size) ||
+        !VK_UI_TextureByteSize(width, 1, 4, &row_bytes)) {
+        Com_SetLastError("Vulkan UI: image upload size overflow");
+        return false;
+    }
+
+    if (frame->pending_image_upload_count >= frame->pending_image_upload_capacity) {
+        uint32_t new_cap = frame->pending_image_upload_capacity
+            ? frame->pending_image_upload_capacity * 2u : 16u;
+        vk_ui_pending_image_upload_t *resized = realloc(
+            frame->pending_image_uploads,
+            (size_t)new_cap * sizeof(*resized));
+        if (!resized) {
+            Com_SetLastError("Vulkan UI: out of memory for pending image upload queue");
+            return false;
+        }
+        frame->pending_image_uploads = resized;
+        frame->pending_image_upload_capacity = new_cap;
+    }
+
+    size_t offset = 0;
+    if (!VK_UI_EnsureImageStagingSpace(frame, pixel_size, &offset)) {
+        return false;
+    }
+
+    byte *dst = (byte *)frame->image_staging_mapped + offset;
+    if (src_stride_pixels <= 0 || src_stride_pixels == width) {
+        memcpy(dst, rgba, pixel_size);
+    } else {
+        for (int row = 0; row < height; ++row) {
+            const byte *src_row = rgba +
+                (((size_t)(y + row) * (size_t)src_stride_pixels + (size_t)x) * 4u);
+            memcpy(dst + (size_t)row * row_bytes, src_row, row_bytes);
+        }
+    }
+
+    frame->pending_image_uploads[frame->pending_image_upload_count++] =
+        (vk_ui_pending_image_upload_t) {
+            .image = image->image,
+            .buffer_offset = (VkDeviceSize)offset,
+            .x = x,
+            .y = y,
+            .width = width,
+            .height = height,
+        };
+    return true;
+}
+
+static void VK_UI_RecordPendingImageUploads(VkCommandBuffer cmd,
+                                            vk_ui_frame_buffers_t *frame)
+{
+    if (!cmd || !frame || !frame->pending_image_upload_count) {
+        return;
+    }
+    if (!frame->image_staging_buffer) {
+        frame->pending_image_upload_count = 0;
+        frame->image_staging_used = 0;
+        return;
+    }
+
+    VkBufferImageCopy stack_regions[64];
+    uint32_t i = 0;
+    while (i < frame->pending_image_upload_count) {
+        const VkImage target_image = frame->pending_image_uploads[i].image;
+        if (!target_image || frame->pending_image_uploads[i].width <= 0 ||
+            frame->pending_image_uploads[i].height <= 0) {
+            ++i;
+            continue;
+        }
+
+        uint32_t end = i + 1;
+        while (end < frame->pending_image_upload_count &&
+               frame->pending_image_uploads[end].image == target_image &&
+               frame->pending_image_uploads[end].width > 0 &&
+               frame->pending_image_uploads[end].height > 0) {
+            ++end;
+        }
+
+        const uint32_t region_count = end - i;
+        VkBufferImageCopy *regions = stack_regions;
+        if (region_count > q_countof(stack_regions)) {
+            regions = malloc((size_t)region_count * sizeof(*regions));
+            if (!regions) {
+                regions = stack_regions;
+            }
+        }
+
+        VkImageMemoryBarrier to_transfer = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = target_image,
+            .subresourceRange = {
+                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                .baseMipLevel = 0,
+                .levelCount = 1,
+                .baseArrayLayer = 0,
+                .layerCount = 1,
+            },
+        };
+        vkCmdPipelineBarrier(cmd,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, NULL, 0, NULL, 1, &to_transfer);
+
+        if (regions == stack_regions && region_count > q_countof(stack_regions)) {
+            for (uint32_t k = i; k < end; ++k) {
+                const vk_ui_pending_image_upload_t *up = &frame->pending_image_uploads[k];
+                VkBufferImageCopy copy_region = {
+                    .bufferOffset = up->buffer_offset,
+                    .bufferRowLength = 0,
+                    .bufferImageHeight = 0,
+                    .imageSubresource = {
+                        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                        .mipLevel = 0,
+                        .baseArrayLayer = 0,
+                        .layerCount = 1,
+                    },
+                    .imageOffset = { up->x, up->y, 0 },
+                    .imageExtent = {
+                        .width = (uint32_t)up->width,
+                        .height = (uint32_t)up->height,
+                        .depth = 1,
+                    },
+                };
+                vkCmdCopyBufferToImage(cmd, frame->image_staging_buffer, target_image,
+                                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                       1, &copy_region);
+            }
+        } else {
+            for (uint32_t r = 0; r < region_count; ++r) {
+                const vk_ui_pending_image_upload_t *up = &frame->pending_image_uploads[i + r];
+                regions[r] = (VkBufferImageCopy) {
+                    .bufferOffset = up->buffer_offset,
+                    .bufferRowLength = 0,
+                    .bufferImageHeight = 0,
+                    .imageSubresource = {
+                        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                        .mipLevel = 0,
+                        .baseArrayLayer = 0,
+                        .layerCount = 1,
+                    },
+                    .imageOffset = { up->x, up->y, 0 },
+                    .imageExtent = {
+                        .width = (uint32_t)up->width,
+                        .height = (uint32_t)up->height,
+                        .depth = 1,
+                    },
+                };
+            }
+            vkCmdCopyBufferToImage(cmd, frame->image_staging_buffer, target_image,
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   region_count, regions);
+            if (regions != stack_regions) {
+                free(regions);
+            }
+        }
+
+        VkImageMemoryBarrier to_shader = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = target_image,
+            .subresourceRange = {
+                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                .baseMipLevel = 0,
+                .levelCount = 1,
+                .baseArrayLayer = 0,
+                .layerCount = 1,
+            },
+        };
+        vkCmdPipelineBarrier(cmd,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             0, 0, NULL, 0, NULL, 1, &to_shader);
+
+        i = end;
+    }
+
+    frame->pending_image_upload_count = 0;
+    frame->image_staging_used = 0;
+}
+
 static bool VK_UI_SetImagePixels(vk_ui_image_t *image, int width, int height, const byte *rgba)
 {
     if (!image || !rgba || width <= 0 || height <= 0) {
@@ -2219,6 +2505,11 @@ static bool VK_UI_SetImagePixels(vk_ui_image_t *image, int width, int height, co
         }
 
         VK_UI_UpdateDescriptorSet(image);
+        return true;
+    }
+
+    if (vk_ui.frame_upload_open && image->mip_levels == 1 &&
+        VK_UI_QueueImageSubRectUpload(image, 0, 0, width, height, rgba, 0)) {
         return true;
     }
 
@@ -3750,6 +4041,15 @@ void VK_UI_Shutdown(vk_context_t *ctx)
                                 &frame->showtris_vertex_memory, NULL);
             frame->showtris_vertex_buffer_bytes = 0;
             frame->showtris_vertex_upload_bytes = 0;
+            VK_UI_DestroyBuffer(&frame->image_staging_buffer,
+                                &frame->image_staging_memory,
+                                &frame->image_staging_mapped);
+            frame->image_staging_capacity = 0;
+            frame->image_staging_used = 0;
+            free(frame->pending_image_uploads);
+            frame->pending_image_uploads = NULL;
+            frame->pending_image_upload_count = 0;
+            frame->pending_image_upload_capacity = 0;
         }
     }
 
@@ -3777,10 +4077,12 @@ void VK_UI_BeginFrame(void)
     vk_ui.showtris_vertex_count = 0;
     vk_ui.clip_enabled = false;
     vk_ui.scale = 1.0f;
+    vk_ui.frame_upload_open = true;
 }
 
 void VK_UI_EndFrame(void)
 {
+    vk_ui.frame_upload_open = false;
 }
 
 void VK_UI_RecordUploads(VkCommandBuffer cmd)
@@ -3789,6 +4091,7 @@ void VK_UI_RecordUploads(VkCommandBuffer cmd)
     if (!frame) {
         return;
     }
+    VK_UI_RecordPendingImageUploads(cmd, frame);
     frame->vertex_upload_bytes = 0;
     frame->index_upload_bytes = 0;
     frame->showtris_vertex_upload_bytes = 0;
@@ -4347,8 +4650,68 @@ bool VK_UI_UpdateImageRGBASubRect(qhandle_t handle, int x, int y, int width,
     return false;
   }
 
+  if (vk_ui.frame_upload_open &&
+      VK_UI_QueueImageSubRectUpload(image, x, y, width, height, pic, 0)) {
+    return true;
+  }
+
   return VK_UI_UploadImageDataSubRect(image, x, y, width, height, pic,
                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+bool VK_UI_UpdateImageRGBASubRectRows(qhandle_t handle, int x, int y,
+                                      int width, int height,
+                                      const byte *atlas_rgba,
+                                      int atlas_stride_pixels) {
+  vk_ui_image_t *image = VK_UI_ImageForHandle(handle);
+  if (!image || !image->image || !image->view || !atlas_rgba || width <= 0 ||
+      height <= 0 || atlas_stride_pixels < x + width) {
+    return false;
+  }
+
+  if (image->mip_levels > 1) {
+    Com_SetLastError(
+        "Vulkan UI: material sub-rect update requires a full image upload");
+    return false;
+  }
+
+  if (image->width <= 0 || image->height <= 0 || x < 0 || y < 0 ||
+      width > image->width || height > image->height ||
+      x > image->width - width || y > image->height - height) {
+    Com_SetLastError("Vulkan UI: sub-rect update out of bounds");
+    return false;
+  }
+
+  if (vk_ui.frame_upload_open &&
+      VK_UI_QueueImageSubRectUpload(image, x, y, width, height, atlas_rgba,
+                                    atlas_stride_pixels)) {
+    return true;
+  }
+
+  size_t bytes = 0;
+  size_t row_bytes = 0;
+  if (!VK_UI_TextureByteSize(width, height, 4, &bytes) ||
+      !VK_UI_TextureByteSize(width, 1, 4, &row_bytes)) {
+    Com_SetLastError("Vulkan UI: sub-rect upload size overflow");
+    return false;
+  }
+
+  byte *rect_rgba = malloc(bytes);
+  if (!rect_rgba) {
+    Com_SetLastError("Vulkan UI: out of memory for sub-rect upload");
+    return false;
+  }
+  for (int row = 0; row < height; ++row) {
+    const byte *src = atlas_rgba +
+        (((size_t)(y + row) * (size_t)atlas_stride_pixels + (size_t)x) * 4u);
+    memcpy(rect_rgba + (size_t)row * row_bytes, src, row_bytes);
+  }
+
+  bool ok = VK_UI_UploadImageDataSubRect(
+      image, x, y, width, height, rect_rgba,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  free(rect_rgba);
+  return ok;
 }
 
 void VK_UI_UpdateRawPic(int pic_w, int pic_h, const uint32_t *pic) {

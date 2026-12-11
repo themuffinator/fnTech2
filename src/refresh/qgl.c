@@ -302,7 +302,8 @@ static const glsection_t sections[] = {
         .ver_es = QGL_VER(3, 0),
         // NPOT textures are technically GL 2.0, but only enable them on 3.0 to
         // ensure full hardware support, including mipmaps.
-        .caps = QGL_CAP_TEXTURE_MAX_LEVEL | QGL_CAP_TEXTURE_NON_POWER_OF_TWO,
+        .caps = QGL_CAP_TEXTURE_MAX_LEVEL | QGL_CAP_TEXTURE_NON_POWER_OF_TWO |
+                QGL_CAP_MAP_BUFFER_RANGE,
         .functions = (const glfunction_t []) {
             QGL_FN(BindBufferBase),
             QGL_FN(BindBufferRange),
@@ -313,7 +314,9 @@ static const glsection_t sections[] = {
             QGL_FN(FramebufferTextureLayer),
             QGL_FN(GenVertexArrays),
             QGL_FN(GetStringi),
+            QGL_FN(MapBufferRange),
             QGL_FN(TexImage3D),
+            QGL_FN(UnmapBuffer),
             QGL_FN(VertexAttribIPointer),
             { NULL }
         }
@@ -422,6 +425,18 @@ static const glsection_t sections[] = {
     {
         .ver_gl = QGL_VER(4, 4),
         .caps = QGL_CAP_QUERY_RESULT_NO_WAIT,
+    },
+
+    // GL 4.4
+    // ARB_buffer_storage
+    {
+        .ver_gl = QGL_VER(4, 4),
+        .extension = "GL_ARB_buffer_storage",
+        .caps = QGL_CAP_BUFFER_STORAGE,
+        .functions = (const glfunction_t []) {
+            QGL_FN(BufferStorage),
+            { NULL }
+        }
     },
 
     // GL 4.4
