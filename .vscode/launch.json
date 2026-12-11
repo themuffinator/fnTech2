@@ -1,0 +1,70 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "fnTech2 Client — q2re (win64-dev, windowed)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/meson/build/win64-dev/fntech2.exe",
+      "args": [
+        "+set", "com_gameProfile", "q2re",
+        "+set", "homedir", "${workspaceFolder}/.tmp/vscode-q2re",
+        "+set", "vid_fullscreen", "0"
+      ],
+      "cwd": "${workspaceFolder}/meson/build/win64-dev",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "fnTech2 Dedicated — q2re (win64-dev)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/meson/build/win64-dev/fntech2.ded.exe",
+      "args": [
+        "+set", "com_gameProfile", "q2re",
+        "+set", "homedir", "${workspaceFolder}/.tmp/vscode-q2re-ded"
+      ],
+      "cwd": "${workspaceFolder}/meson/build/win64-dev",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "fnTech2 Client — q2 classic (win32-dev, windowed)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/meson/build/win32-dev/fntech2.exe",
+      "args": [
+        "+set", "com_gameProfile", "q2",
+        "+set", "homedir", "${workspaceFolder}/.tmp/vscode-q2",
+        "+set", "vid_fullscreen", "0"
+      ],
+      "cwd": "${workspaceFolder}/meson/build/win32-dev",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "fnTech2 Client — q2-demo (win32-dev, windowed)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/meson/build/win32-dev/fntech2.exe",
+      "args": [
+        "+set", "com_gameProfile", "q2-demo",
+        "+set", "homedir", "${workspaceFolder}/.tmp/vscode-q2-demo",
+        "+set", "vid_fullscreen", "0"
+      ],
+      "cwd": "${workspaceFolder}/meson/build/win32-dev",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "fnTech2 Client — q2-test (win32-dev, windowed)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/meson/build/win32-dev/fntech2.exe",
+      "args": [
+        "+set", "com_gameProfile", "q2-test",
+        "+set", "basedir", "E:/Games/Q2TEST",
+        "+set", "homedir", "${workspaceFolder}/.tmp/vscode-q2-test",
+        "+set", "vid_fullscreen", "0"
+      ],
+      "cwd": "${workspaceFolder}/meson/build/win32-dev",
+      "console": "integratedTerminal"
+    }
+  ]
+}

@@ -1,63 +1,181 @@
-Q2REPRO
-=====
+<div align="center">
 
-Q2REPRO is a fork of [Q2PRO](https://github.com/skullernet/q2pro) designed
-to be a drop-in replacement of the Kex Quake II re-release engine.
+<h1>fnTech2</h1>
 
-Goals:
+### Unified modern source port for id Tech 2 games
 
-* All re-release content fully playable (mostly complete; some minor visual things unfinished)
-* Compatibility with existing Quake II network protocols (incomplete; our first focus is the first point)
-* Full netplay support with the native re-release game DLL (incomplete; it works better with our custom game_x64 but is still a WIP)
-* No installation required (complete! all you need is the exe; for Win64, no additional DLLs or files are required. Just open & play whenever; it will pick up your Steam / GoG installation directory. You can also drop it into your game dir like other clients.)
-* Full support of all re-release features (mostly complete; see Issues tab for things unfinished)
-* Default configuration should match re-release (complete but still being worked on)
+<p>
+  <a href="docs/fntech2/COMPATIBILITY.md"><img alt="Compatibility Status" src="https://img.shields.io/badge/Compatibility-In%20Progress-2563eb?style=for-the-badge"></a>
+  <a href="#3-getting-started"><img alt="Quick Start" src="https://img.shields.io/badge/Quick-Start-16a34a?style=for-the-badge"></a>
+  <a href="#4-documentation"><img alt="Player Documentation" src="https://img.shields.io/badge/Player-Docs-f59e0b?style=for-the-badge"></a>
+  <a href="BUILD.md"><img alt="Build Guide" src="https://img.shields.io/badge/Build-Guide-7c3aed?style=for-the-badge"></a>
+  <a href="LICENSE"><img alt="GPL-2.0 License" src="https://img.shields.io/badge/License-GPL--2.0-c2410c?style=for-the-badge"></a>
+</p>
 
-Supported features include (from Q2PRO):
+*Initial targets: Quake II (retail, mission packs, demos, and Q2Test) and Quake II Rerelease · Base version: `0.1.0` · Current build: `0.1.0`*
 
-* unified OpenGL renderer with support for wide range of OpenGL versions
-* enhanced console with persistent command history and autocompletion
-* rendering / physics / packet rate separation
-* syncing to GPU for reduced input lag with vsync on
-* ZIP packfiles (.pkz)
-* JPEG/PNG textures and screenshots
-* MD3 and MD5 (re-release) models
-* Ogg Vorbis music and Ogg Theora cinematics
-* compatibility with re-release assets
-* fast and secure HTTP downloads
-* multichannel sound using OpenAL
-* stereo WAV files support
-* seeking in demos, recording from demos, server side multiview demos
-* live game broadcasting capabilities
-* network protocol extensions for larger maps
-* eliminates frame overflows (even for legacy clients)
-* won't crash if game data is corrupted
+</div>
 
-New features that differ from Q2PRO:
+> [!IMPORTANT]
+> **fnTech2 is in early bootstrap.** No game profile has completed full
+> compatibility sign-off yet. Check the
+> [compatibility ledger](docs/fntech2/COMPATIBILITY.md) for verified evidence
+> and open gates before relying on any profile.
 
-* Support for weapon wheels and carousel from re-release (+wheel / +wheel2)
-* Reverb support (enabled by default; `al_reverb` cvar)
-* Per-pixel lighting (enabled by default; `gl_per_pixel_lighting` cvar. Requires `gl_shaders`. Still a WIP and may reduce performance. No shadow mapping implemented yet.)
-* Defer commands on map (when commands are entered after a `map` cmd, they are deferred until the map is loaded)
-* Archive natsort (re-release uses natsort on pak, as well as always loading `pakN` first; this order is maintained in Q2REPRO)
-* Navigation file support (can load .nav files from re-release, & supports `GetPathToGoal`; can be debugged, but not edited, with `nav_debug 1`)
-* MapDB support (can load `mapdb.json` and display levels + episodes in Single Player menu)
-* KFont support (only used for cgame currently)
-* Minor gl_shadow visual tweaks
-* Light style interpolation on by default (`cl_lerp_lightstyles` cvar)
-* Shadow light support (only for lighting, no shadowing yet; `cl_shadowlights` can be set to 0 to disable these)
-* 40hz tick rate, can be controlled with `sv_tick_rate` like re-release
-* POI support (for compass, etc)
-* `+holster` support (for carousel/wheel)
-* Dog tag support (for multiplayer)
-* Client game DLL support (only the thin game_x64 cgame impl)
-* New menu, baked into the executable (`q2repro.menu` can be overridden by mod folder)
-* No color clipping/clamping on entity lightmap/lightgrid colors
-* Removed `gl_doublelight_entities`; use `gl_modulate_entities`
-* Damage markers, hit markers
-* OpenAL is now the default & only supported audio output in our builds, but you can compile software audio if you want
+## 1. Introduction
 
-For building Q2REPRO, consult the BUILDING.md file.
+**fnTech2** is a free, modern, profile-driven engine for classic
+and remastered id Tech 2 games — the id Tech 2 counterpart to
+[fnTech3](https://github.com/themuffinator/fnTech3). You keep your own
+legitimate copy of each game; fnTech2 replaces the engine
+executable with modern graphics, spatial 3D audio, widescreen/high-DPI display
+support, and clean profile isolation so every game still plays by its own
+rules.
 
-For information on using and configuring Q2REPRO, refer to client and server
-manuals available in doc/ subdirectory.
+fnTech2 is built on
+[Paril/q2repro](https://github.com/Paril/q2repro) (descended from
+[Q2PRO](https://github.com/skullernet/q2pro) and id Software's GPL Quake II
+release) and draws architectural and UX inspiration from
+[WORR](https://github.com/DarkMatter-Productions/WORR) and
+[Q2REX](https://github.com/DarkMatter-Productions/Q2REX).
+
+### Initial games and status
+
+| Game / edition | Startup profile | Status |
+| --- | --- | --- |
+| Quake II (retail `3.05`–`3.20` / `3.21` + mission packs `xatrix`, `rogue`, `ctf`) | `q2` (`quake2`) | **Experimental** — profile registered and selectable in every build; retail module ABI, protocol, demo, savegame, and interop gates remain open ([Games Guide](docs/GAMES.md#quake-ii-q2)). |
+| Quake II Demo (all official shareware / demo releases, `3.05`–`3.20`) | `q2-demo` (`q2demo`) | **Experimental** — profile registered and selectable in every build; demo-version protocol, archive, and module gates remain open ([Games Guide](docs/GAMES.md#quake-ii-demo-q2-demo)). |
+| Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`) | **Experimental** — profile registered and selectable in every build; pre-release contract audit and all runtime gates remain open ([Games Guide](docs/GAMES.md#quake-ii-test-q2-test)). |
+| Quake II Rerelease (2023 Nightdive / id Software) | `q2re` (`quake2re`) | **Experimental** — inherited `q2repro` baseline; profile registered and selectable in every build; full compatibility and interop gates remain open ([Games Guide](docs/GAMES.md#quake-ii-rerelease-q2re)). |
+
+**No game is finished yet.** The [Games Guide](docs/GAMES.md) states plainly
+what each profile expects and what is currently verified, and the
+[compatibility ledger](docs/fntech2/COMPATIBILITY.md) records every measured
+test behind it.
+
+fnTech2 contains no game files, no retail DLLs, and no
+proprietary runtimes. Use your own legitimate installations; fnTech2
+reads them without modifying them.
+
+## 2. Foundation & Planned Features
+
+Inherited from `q2repro` / `Q2PRO` / `q2proto` and expanding toward the
+fnTech3 unified feature set:
+
+- **Immutable startup game profiles** — one engine for multiple id Tech 2
+  editions (`q2`, `q2-demo`, `q2-test`, `q2re`, and future id Tech 2 titles).
+  Select a profile once at startup via `+set com_gameProfile <key>` before the
+  filesystem, network, or game modules initialize, preventing cross-profile
+  contamination.
+- **Modular protocol support (`q2proto`)** — vanilla `34`, legacy `26` demos,
+  R1Q2 `35`, Q2PRO `36`, Q2REPRO `1038`, and KEX `2022`/`2023` codecs, to be
+  extended cleanly for all official Q2 demo/test protocol variants.
+- **Modern rendering baseline & roadmap** — unified OpenGL renderer with
+  per-pixel lighting, MD3/MD5 models, PNG/JPEG/TGA textures, and high-DPI
+  SDL3/Win32 windowing; roadmap tracks Vulkan and path-traced lighting inspired
+  by fnTech3 and WORR.
+- **Spatial audio** — OpenAL Soft backend with EFX reverb (`al_reverb`), Ogg
+  Vorbis / PCM music playback, and legacy software mixer option.
+- **Rerelease content support** — `.kpf`/`.pak`/`.pkz` natural-sorted
+  archives, `mapdb.json` episode/level metadata, `.nav` bot navigation queries,
+  KFont text, and weapon wheel/carousel support.
+- **Diagnostics, demos & security** — persistent autocompleting console, HTTP
+  downloads via libcurl, demo seeking and multiview demos (MVD/GTV), and strict
+  untrusted-input hardening.
+
+## 3. Getting Started
+
+Build `fntech2` and `fntech2.ded` using the
+[Build Guide](BUILD.md), then launch with an explicit profile, read-only game
+folder (`basedir`), and isolated writable folder (`homedir`).
+
+### Starting the client (windowed)
+
+```powershell
+# Quake II Rerelease (Windows x64 build)
+.\fntech2.exe +set com_gameProfile q2re +set basedir "C:\Program Files (x86)\Steam\steamapps\common\Quake 2\rerelease" +set homedir ".\.tmp\q2re-home" +set vid_fullscreen 0
+
+# Classic Quake II retail (Windows x86 build for retail gamex86.dll)
+.\fntech2.exe +set com_gameProfile q2 +set basedir "<Quake II folder>" +set homedir ".\.tmp\q2-home" +set vid_fullscreen 0
+
+# Quake II Demo / Q2Test (Windows x86 build for retail gamex86.dll)
+.\fntech2.exe +set com_gameProfile q2-demo +set basedir "<Quake II Demo folder>" +set homedir ".\.tmp\q2demo-home" +set vid_fullscreen 0
+.\fntech2.exe +set com_gameProfile q2-test +set basedir "<Q2Test folder>" +set homedir ".\.tmp\q2test-home" +set vid_fullscreen 0
+```
+
+Run `gameList` in the console to inspect every registered profile, its aliases,
+module ABI boundary, and the active process selection.
+
+### Dedicated server
+
+```powershell
+.\fntech2.ded.exe +set com_gameProfile q2re +set basedir "<Quake II Rerelease folder>" +set homedir ".\.tmp\q2re-server" +map q2dm1
+```
+
+See [Getting Started](docs/GETTING_STARTED.md) for full command-line options,
+Steam/GOG auto-discovery behavior, and home-directory isolation.
+
+## 4. Documentation
+
+The [documentation index](docs/README.md) lists every guide and engineering
+record.
+
+### Player guides
+
+- [Getting Started](docs/GETTING_STARTED.md) — launching profiles, home
+  folders, console basics, and dedicated servers.
+- [Games Guide](docs/GAMES.md) — `q2`, `q2-demo`, `q2-test`, and `q2re`
+  requirements, architecture boundaries, and current status.
+
+### Technical and maintainer docs
+
+- [Build Guide](BUILD.md) — compiling fnTech2 with Meson and
+  Ninja on Windows and Linux.
+- [Architecture Overview](docs/fntech2/ARCHITECTURE.md) — profiles, boundaries,
+  `q2proto`, filesystem, renderers, and verification.
+- [Compatibility Ledger](docs/fntech2/COMPATIBILITY.md) — unified goal,
+  evidence levels, gate matrices, and release sign-off rules.
+- [Development Roadmap](docs/fntech2/ROADMAP.md) — active engineering tracks
+  and checkpoints.
+- [Releasing Guide](docs/fntech2/RELEASING.md) — versioning and ordinary draft
+  release workflow.
+- [Changelog](CHANGELOG.md) — reviewed user-visible history starting at
+  `0.1.0`.
+- [Mission & Contributor Rules](AGENTS.md) — architecture invariants,
+  evidence policy, and runtime-test safety.
+
+## 5. Credits
+
+fnTech2 builds directly on
+[Paril/q2repro](https://github.com/Paril/q2repro),
+[res2k/q2proto](https://github.com/res2k/q2proto),
+[Q2PRO](https://github.com/skullernet/q2pro), and id Software's GPL Quake II
+release, following the unified-engine model of
+[fnTech3](https://github.com/themuffinator/fnTech3) with insight and
+inspiration from [WORR](https://github.com/DarkMatter-Productions/WORR) and
+[Q2REX](https://github.com/DarkMatter-Productions/Q2REX).
+
+See [CREDITS.md](CREDITS.md) for pinned source lineage and acknowledgements,
+and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party licenses.
+
+## 6. Legal
+
+### License
+
+fnTech2 is free software under the
+[GNU General Public License, version 2](LICENSE). Inherited engine sources are
+GPL-2.0-or-later and retain their original copyright and license headers.
+fnTech2 comes with no warranty.
+
+### Bring your own games
+
+fnTech2 is an engine only. It contains no game data, maps,
+models, sounds, music, retail game modules, or proprietary runtimes. To play,
+you need a legitimate copy of each game installed on your computer.
+
+### Online services & trademarks
+
+fnTech2 never fakes Steam, PlayFab, Xbox, or other online
+services; unavailable services fail honestly. All game names and trademarks
+belong to their respective owners, and fnTech2 is not affiliated
+with or endorsed by them.

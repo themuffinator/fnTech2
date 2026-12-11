@@ -1,0 +1,114 @@
+# Build Guide
+
+fnTech2 builds one unified id Tech 2 engine distribution using **Meson** and
+**Ninja**. A standard engine-only build produces:
+
+- the shared client executable: `fntech2` (`fntech2.exe` on Windows);
+- the dedicated server executable: `fntech2.ded` (`fntech2.ded.exe` on
+  Windows); and
+- the Meson C unit test binaries (run via `meson test`).
+
+Every build includes all registered game profiles (`q2`, `q2-demo`, `q2-test`,
+`q2re`). A successful build proves that the engine compiles and links; it does
+not establish any game's compatibility. Check each profile's runtime and
+interoperability gates in
+[`docs/fntech2/COMPATIBILITY.md`](docs/fntech2/COMPATIBILITY.md).
+
+## Architecture and native module boundaries
+
+Native Quake II game libraries must match the engine's CPU architecture:
+
+- **Windows x64 (`win64-dev`)** — matches retail Quake II Rerelease
+  (`game_x64.dll`) and 64-bit source-port mods.
+- **Windows x86 (`win32-dev`)** — matches original retail Quake II (`3.05`–
+  `3.20`), mission packs (`xatrix`, `rogue`, `ctf`), official Q2 demos, and
+  pre-release `q2test` (`gamex86.dll`).
+- **Linux (`x86_64` / `i686`)** — dedicated server and native client targets
+  for matching Linux game libraries.
+
+Because retail classic Q2 modules are 32-bit and retail Q2RE modules are
+64-bit, fnTech2 explicitly documents which build architecture loads which
+retail modules rather than hiding the boundary.
+
+## Quick start on Windows (Visual Studio 2022)
+
+Install Visual Studio 2022 with the **Desktop development with C++** workload,
+Python 3, Meson (`>= 1.10.0`), and Ninja. Optionally install NASM if building
+SIMD-accelerated `libjpeg-turbo`.
+
+From an **x64 Native Tools Command Prompt for VS 2022** (or **x86 Native Tools
+Command Prompt** for `win32-dev`) at the repository root:
+
+```bat
+meson setup meson/build/win64-dev --buildtype=debugoptimized --wrap-mode=forcefallback
+meson compile -C meson/build/win64-dev
+meson test -C meson/build/win64-dev
+```
+
+Run the Python source and documentation contract suite:
+
+```bat
+python -m pytest
+```
+
+If `subprojects/` dependencies are not yet downloaded locally, Meson fetches
+them through the wrap files under `subprojects/*.wrap` during `meson setup`.
+For a minimal dedicated-server or offline build when optional client
+dependencies are unavailable, you can disable individual features (for example
+`-Davcodec=disabled -Dlibcurl=disabled`).
+
+## Quick start on Linux
+
+Install Meson (`>= 1.10.0`), Ninja, a C11 compiler (`gcc` or `clang`), Python
+3, and development libraries:
+
+```sh
+sudo apt-get install meson ninja-build gcc libc6-dev libsdl3-dev \
+  libopenal-dev libpng-dev libjpeg-dev zlib1g-dev mesa-common-dev \
+  libcurl4-gnutls-dev libx11-dev libxi-dev libwayland-dev \
+  wayland-protocols libdecor-0-dev libavcodec-dev libavformat-dev \
+  libavutil-dev libswresample-dev libswscale-dev
+```
+
+Configure, compile, and test:
+
+```sh
+meson setup meson/build/linux-dev
+meson compile -C meson/build/linux-dev
+meson test -C meson/build/linux-dev
+python3 -m pytest
+```
+
+## Key Meson options
+
+All inherited Q2PRO/q2repro options live in [`meson_options.txt`](meson_options.txt).
+The fnTech2-specific options are:
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-Dbuild-client=true\|false` | `true` | Build the `fntech2` client executable. |
+| `-Dbuild-server=true\|false` | `true` | Build the `fntech2.ded` dedicated server executable. |
+| `-Dbuild-game=true\|false` | `false` | Opt-in build of the bundled classic reference `game<cpu>` shared library (`src/game/`). Off by default so builds stay engine-only. |
+| `-Dbuild-rerelease-game=true\|false` | `false` | Opt-in build of the `subprojects/rerelease-game` submodule (requires `git submodule update --init subprojects/rerelease-game`). Off by default so builds stay engine-only. |
+| `-Dunit-tests=true\|false` | `true` | Build and register Meson C unit tests (such as `game_profile_tests`). |
+| `-Dbase-game=baseq2` | `baseq2` | Default base game directory name. |
+| `-Dsdl3=auto\|enabled\|disabled` | `auto` | SDL3 video, input, and audio backend. |
+| `-Dopenal=auto\|enabled\|disabled` | `auto` | OpenAL spatial sound backend (with reverb support). |
+| `-Davcodec=auto\|enabled\|disabled` | `auto` | FFmpeg decoding for `.cin`, Ogg Theora cinematics, and Ogg Vorbis music. |
+| `-Dlibcurl=auto\|enabled\|disabled` | `auto` | Fast HTTP content downloads via libcurl. |
+| `-Dmd3=true\|false` | `true` | MD3 model loading support. |
+| `-Dmd5=true\|false` | `true` | MD5 (Quake II Rerelease) model loading support. |
+
+## Generating landing documentation
+
+`README.md` and `.install/README.html` are generated from
+`version/fntech2_version.h` and `docs/templates/`. After updating templates or
+the version header, regenerate and verify them with:
+
+```sh
+python scripts/generate_docs.py
+python -m pytest tests/generate_docs_tests.py tests/docs_links_tests.py
+```
+
+For upstream `q2repro` / `Q2PRO` legacy build notes (including MinGW
+cross-compilation and system-wide Linux installs), see [`BUILDING.md`](BUILDING.md).

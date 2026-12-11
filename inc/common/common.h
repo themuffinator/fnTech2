@@ -20,17 +20,18 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "common/cmd.h"
 #include "common/utils.h"
+#include "fntech2_version.h"
 
 //
 // common.h -- definitions common between client and server, but not game.dll
 //
 
-#define PRODUCT         "Q2REPRO"
+#define PRODUCT         FNTECH2_DISPLAY_NAME
 
 #if USE_CLIENT
-#define APPLICATION     "q2repro"
+#define APPLICATION     FNTECH2_EXECUTABLE_BASENAME
 #else
-#define APPLICATION     "q2reproded"
+#define APPLICATION     FNTECH2_EXECUTABLE_BASENAME ".ded"
 #endif
 
 #define COM_DEFAULT_CFG     "default.cfg"
@@ -38,7 +39,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define COM_POSTEXEC_CFG    "postexec.cfg"
 #define COM_POSTINIT_CFG    "postinit.cfg"
 
-#define COM_CONFIG_CFG      "q2reproconfig.cfg"
+#define COM_CONFIG_CFG      "fntech2config.cfg"
 
 // FIXME: rename these
 #define COM_HISTORYFILE_NAME    ".conhistory"
@@ -167,6 +168,7 @@ extern cvar_t   *sv_paused;
 extern cvar_t   *com_timedemo;
 extern cvar_t   *com_sleep;
 
+extern cvar_t   *com_gameProfile;
 extern cvar_t   *com_rerelease;
 
 extern cvar_t   *allow_download;

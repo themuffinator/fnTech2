@@ -1,0 +1,11 @@
+{
+  "files.eol": "\n",
+  "files.trimTrailingWhitespace": true,
+  "files.insertFinalNewline": true,
+  "search.exclude": {
+    "**/meson/**": true,
+    "**/.tmp/**": true,
+    "**/.agents/temp/**": true,
+    "**/subprojects/!(*.wrap|packagefiles)": true
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "date": "2026-12-11",
+  "record": "2026-12-11-bootstrap-baseline",
+  "version": "0.1.0",
+  "upstream_pins": {
+    "q2repro": {
+      "url": "https://github.com/Paril/q2repro",
+      "branch": "rerelease-game",
+      "commit": "d9b759715e798cdba37200998607152480231850",
+      "license": "GPL-2.0-or-later"
+    },
+    "q2proto": {
+      "url": "https://github.com/res2k/q2proto",
+      "commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+      "license": "GPL-2.0-or-later"
+    },
+    "fntech3_reference": {
+      "url": "https://github.com/themuffinator/fnTech3",
+      "commit": "0e007edab1cab21a785e3505b11188ab3641eef3",
+      "license": "GPL-2.0-or-later"
+    },
+    "worr_reference": {
+      "url": "https://github.com/DarkMatter-Productions/WORR",
+      "commit": "cae4f51b8c6a6cda5a18419ac54645c0a767adb9",
+      "license": "GPL-2.0-or-later",
+      "usage": "reference-only"
+    },
+    "q2rex_reference": {
+      "url": "https://github.com/DarkMatter-Productions/Q2REX",
+      "commit": "daffbeae1c8a1a8f85c8c39fc3fbf12836291f66",
+      "license": "private-unspecified",
+      "usage": "reference-observation-only-no-code-copied"
+    }
+  },
+  "profiles": ["q2", "q2-demo", "q2-test", "q2re"],
+  "build": {
+    "platform": "Windows",
+    "arch": "x86_64",
+    "compiler": "MSVC 19.44.35222 (VS 2022)",
+    "meson": "1.10.2",
+    "build_dir": "meson/build/win64-dev",
+    "targets": ["fntech2.exe", "fntech2.ded.exe", "game_profile_tests.exe"],
+    "status": "pass"
+  },
+  "checks": {
+    "meson_tests": {
+      "passed": 2,
+      "failed": 0,
+      "cases": ["libpng:pngtest", "fnTech2:game_profile_tests"]
+    },
+    "pytest": {
+      "passed": 8,
+      "failed": 0
+    },
+    "headless_probes": {
+      "binary": "meson/build/win64-dev/fntech2.ded.exe",
+      "q2re_immutability_and_gamelist": "pass",
+      "q2test_alias_resolution": "pass",
+      "invalid_profile_rejection": "pass"
+    }
+  },
+  "gates_closed": []
+}

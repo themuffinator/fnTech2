@@ -2,17 +2,17 @@ name: build
 
 on:
   push:
-    branches: [rerelease-game, ci]
+    branches: [main]
   pull_request:
-    branches: [rerelease-game]
+    branches: [main]
   workflow_dispatch:
 
 env:
-  # FIXME: Re-add '--fatal-meson-warnings' when meson fixed 'CMake Toolchain: Failed to determine CMake compilers state' w/ openal
   MESON_ARGS: >-
     -Danticheat-server=true
     -Dpacketdup-hack=true
     -Dtests=true
+    -Dunit-tests=true
     -Dwerror=true
     -Davcodec=enabled
     -Dffmpeg:werror=false
@@ -33,27 +33,22 @@ env:
 
   MESON_ARGS_LINUX: >-
     -Dwrap_mode=nofallback
-    --force-fallback-for=fmt,jsoncpp,ffmpeg,sdl3
+    --force-fallback-for=ffmpeg,sdl3
     -Dsdl3=enabled
     -Dwayland=enabled
     -Dx11=enabled
 
-  MESON_ARGS_MACOS: >-
-    -Dbuildtype=release
-    -Dicmp-errors=disabled
-    -Dpkg_config_path=/opt/homebrew/opt/openal-soft/lib/pkgconfig
-    -Dwrap_mode=nofallback
-    --force-fallback-for=fmt,jsoncpp,ffmpeg
-
-  MESON_ARGS_FREEBSD: >-
-    -Dbuildtype=release
-    -Dc_std=c23
-    -Dicmp-errors=disabled
-    -Dwindows-crash-dumps=disabled
-    -Dwrap_mode=nofallback
-    --force-fallback-for=fmt,jsoncpp,openal-soft,ffmpeg
-
 jobs:
+  source-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pytest
+      - run: python -m pytest
+
   mingw:
     runs-on: ubuntu-24.04
     strategy:
@@ -110,7 +105,7 @@ jobs:
       - uses: ilammy/setup-nasm@v1
 
       - name: Install dependencies
-        run: pip3 install --no-input meson ninja
+        run: pip3 install --no-input "meson>=1.10" ninja pytest
 
       - name: Build - meson setup
         run: |
@@ -120,9 +115,11 @@ jobs:
         run: |
           meson configure builddir
 
-      - name: Build - meson compile
+      - name: Build - meson compile and test
         run: |
           meson compile -C builddir
+          meson test -C builddir --print-errorlogs
+          python -m pytest
           meson install -C builddir --tags runtime --destdir ${{ github.workspace }}/installdir
 
       - name: Setup variables
@@ -133,7 +130,7 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: q2pro-rr-windows-${{ matrix.arch }}-${{env.GITHUB_SHA_SHORT}}
+          name: fntech2-windows-${{ matrix.arch }}-${{ env.GITHUB_SHA_SHORT }}
           path: installdir/
 
   linux:
@@ -159,7 +156,7 @@ jobs:
           libwayland-dev wayland-protocols libdecor-0-dev \
           libudev-dev libdbus-1-dev libpipewire-0.3-dev \
           libxkbcommon-dev libegl-dev
-          python -m pip install "meson>=1.10"
+          python -m pip install "meson>=1.10" pytest
 
       - name: Build - meson setup
         run: |
@@ -172,9 +169,11 @@ jobs:
         run: |
           meson configure builddir
 
-      - name: Build - meson compile
+      - name: Build - meson compile and test
         run: |
           meson compile -C builddir
+          meson test -C builddir --print-errorlogs
+          python -m pytest
           meson install -C builddir --tags runtime --destdir ${{ github.workspace }}/installdir
 
       - name: Setup variables
@@ -185,51 +184,5 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: q2pro-rr-linux-${{ matrix.cc }}-x86_64-${{env.GITHUB_SHA_SHORT}}
+          name: fntech2-linux-${{ matrix.cc }}-x86_64-${{ env.GITHUB_SHA_SHORT }}
           path: installdir/
-
-  macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-
-      - name: Install dependencies
-        run: |
-          brew update
-          brew install meson sdl3 openal-soft libpng jpeg-turbo
-
-      - name: Build - meson setup
-        run: |
-          meson setup ${{ env.MESON_ARGS }} ${{ env.MESON_ARGS_MACOS }} builddir
-
-      - name: Build info - meson configure
-        run: |
-          meson configure builddir
-
-      - name: Build - meson compile
-        run: |
-          meson compile -C builddir
-
-  freebsd:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-
-      - name: Build
-        uses: cross-platform-actions/action@v1.7.0
-        with:
-          operating_system: freebsd
-          architecture: x86-64
-          version: '14.5'
-          run: |
-            sudo pkg update
-            sudo pkg install -y git meson pkgconf nasm python \
-            sdl3 curl png jpeg-turbo libX11 libdecor evdev-proto wayland-protocols
-            meson setup ${{ env.MESON_ARGS }} ${{ env.MESON_ARGS_FREEBSD }} builddir
-            meson configure builddir
-            meson compile -C builddir

@@ -2,6 +2,7 @@
 #include "config.h"
 #endif
 
+#include "fntech2_version.h"
 #include <windows.h>
 
 #pragma code_page(65001)
@@ -13,18 +14,17 @@
 #endif
 
 #ifdef _WIN64
-#define VER_FILEDESCRIPTION_STR     "Q2PRO dedicated server (64-bit)"
-#define VER_ORIGINALFILENAME_STR    "q2proded64.exe"
+#define VER_FILEDESCRIPTION_STR     "fnTech2 dedicated server (64-bit)"
 #else
-#define VER_FILEDESCRIPTION_STR     "Q2PRO dedicated server"
-#define VER_ORIGINALFILENAME_STR    "q2proded.exe"
+#define VER_FILEDESCRIPTION_STR     "fnTech2 dedicated server (32-bit)"
 #endif
+#define VER_ORIGINALFILENAME_STR    FNTECH2_EXECUTABLE_BASENAME ".ded.exe"
 
 LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 
 VS_VERSION_INFO VERSIONINFO
-    FILEVERSION     REVISION,0,0,0
-    PRODUCTVERSION  REVISION,0,0,0
+    FILEVERSION     FNTECH2_WINDOWS_FILE_VERSION
+    PRODUCTVERSION  FNTECH2_WINDOWS_PRODUCT_VERSION
     FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
     FILEFLAGS       VER_FILEFLAGS
     FILEOS          VOS_NT_WINDOWS32
@@ -35,15 +35,15 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "Comments", "https://github.com/skullernet/q2pro"
-            VALUE "CompanyName", "skuller.net"
+            VALUE "Comments", "https://github.com/themuffinator/fnTech2"
+            VALUE "CompanyName", "fnTech2 contributors"
             VALUE "FileDescription", VER_FILEDESCRIPTION_STR
             VALUE "OriginalFilename", VER_ORIGINALFILENAME_STR
-            VALUE "FileVersion", VERSION
-            VALUE "InternalName", "q2proded"
-            VALUE "LegalCopyright", "Copyright © 2023 skuller.net"
-            VALUE "ProductName", "Q2PRO"
-            VALUE "ProductVersion", VERSION
+            VALUE "FileVersion", FNTECH2_VERSION_STRING
+            VALUE "InternalName", FNTECH2_EXECUTABLE_BASENAME ".ded"
+            VALUE "LegalCopyright", "Copyright (C) 2026 fnTech2 contributors; based on q2repro / Q2PRO / Quake II"
+            VALUE "ProductName", FNTECH2_DISPLAY_NAME
+            VALUE "ProductVersion", FNTECH2_VERSION_STRING
         END
     END
     BLOCK "VarFileInfo"

@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>${project_name_short} &ndash; Read Me First</title>
+  <style>
+    :root {
+      --bg: #080b0e;
+      --surface: #10161c;
+      --surface-2: #161f27;
+      --line: #233240;
+      --line-strong: #32485c;
+      --text: #eef5fa;
+      --text-soft: #c7d6e2;
+      --muted: #8fa4b8;
+      --accent: #f59e0b;
+      --accent-strong: #fbbf24;
+      --accent-ink: #1a1000;
+      --accent-soft: rgba(245, 158, 11, 0.14);
+      --accent-line: rgba(245, 158, 11, 0.48);
+      --ember: #ea580c;
+      --code-bg: rgba(245, 158, 11, 0.13);
+      --code-text: #fde68a;
+      --glow-1: rgba(245, 158, 11, 0.16);
+      --glow-2: rgba(234, 88, 12, 0.10);
+      --shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+      --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+      --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+      --mono: "Cascadia Code", "Cascadia Mono", Consolas, "SFMono-Regular", Menlo, monospace;
+    }
+
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f8fafc;
+        --surface: #ffffff;
+        --surface-2: #f1f5f9;
+        --line: #dbe4ee;
+        --line-strong: #bfd0e0;
+        --text: #0f172a;
+        --text-soft: #334155;
+        --muted: #64748b;
+        --accent-strong: #b45309;
+        --accent-ink: #1a1000;
+        --accent-soft: rgba(245, 158, 11, 0.10);
+        --accent-line: rgba(180, 83, 9, 0.42);
+        --code-bg: #fef3c7;
+        --code-text: #92400e;
+        --glow-1: rgba(245, 158, 11, 0.10);
+        --glow-2: rgba(234, 88, 12, 0.06);
+        --shadow: 0 18px 40px rgba(15, 23, 42, 0.12);
+      }
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(60rem 30rem at 10% -6rem, var(--glow-1), transparent 70%),
+        radial-gradient(48rem 26rem at 95% -8rem, var(--glow-2), transparent 70%),
+        var(--bg);
+      color: var(--text);
+      font: 16px/1.68 var(--font);
+    }
+
+    main {
+      width: min(1040px, calc(100% - 32px));
+      margin: 0 auto;
+      padding: 40px 0 56px;
+    }
+
+    a {
+      color: var(--accent-strong);
+      text-decoration-color: var(--accent-line);
+      text-underline-offset: 3px;
+    }
+    a:hover { text-decoration-color: currentColor; }
+
+    code {
+      padding: 0.12em 0.42em;
+      border-radius: 6px;
+      background: var(--code-bg);
+      color: var(--code-text);
+      font-family: var(--mono);
+      font-size: 0.87em;
+      overflow-wrap: anywhere;
+    }
+
+    .hero, .section {
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+    }
+
+    .hero {
+      padding: 42px 44px;
+      background:
+        radial-gradient(120% 150% at 0% 0%, rgba(245, 158, 11, 0.24), transparent 55%),
+        radial-gradient(90% 130% at 100% 0%, rgba(234, 88, 12, 0.18), transparent 60%),
+        var(--surface);
+    }
+
+    .eyebrow {
+      margin: 0 0 8px;
+      color: var(--accent-strong);
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.15em;
+      text-transform: uppercase;
+    }
+
+    h1, h2, h3 {
+      font-family: var(--font-display);
+      color: var(--text);
+    }
+    h1 {
+      margin: 0;
+      font-size: clamp(2.6rem, 6vw, 4rem);
+      font-weight: 800;
+      line-height: 1;
+      letter-spacing: -0.025em;
+    }
+    .tagline {
+      margin: 10px 0 0;
+      color: var(--text);
+      font-size: 0.98rem;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+    }
+    .tagline::after {
+      content: "";
+      display: block;
+      width: 76px;
+      height: 4px;
+      margin-top: 16px;
+      border-radius: 4px;
+      background: linear-gradient(90deg, var(--accent), var(--ember));
+    }
+    .subtitle {
+      max-width: 720px;
+      margin: 16px 0 0;
+      color: var(--text-soft);
+      font-size: 1.08rem;
+    }
+
+    .stats, .feature-grid, .steps {
+      display: grid;
+      gap: 14px;
+    }
+    .stats {
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      margin-top: 18px;
+    }
+    .card, .feature-group, .step {
+      padding: 18px 20px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: var(--surface-2);
+    }
+    .card strong {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--muted);
+      font-size: 0.75rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+    }
+    .card p {
+      margin: 0;
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .section {
+      margin-top: 22px;
+      padding: 30px 32px;
+    }
+    h2 {
+      margin: 0;
+      font-size: 1.55rem;
+      font-weight: 750;
+    }
+    h2 span { color: var(--accent); }
+    h3 { margin: 0 0 6px; font-size: 1.05rem; }
+    .lead {
+      max-width: 820px;
+      margin: 10px 0 0;
+      color: var(--text-soft);
+    }
+    .feature-grid {
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      margin-top: 20px;
+    }
+    .steps {
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      margin-top: 20px;
+    }
+    .feature-group p, .step p, li {
+      color: var(--text-soft);
+      margin: 0;
+      font-size: 0.95rem;
+    }
+    .note {
+      margin: 18px 0 0;
+      padding: 14px 18px;
+      border: 1px solid var(--accent-line);
+      border-left-width: 4px;
+      border-radius: 12px;
+      background: var(--accent-soft);
+      color: var(--text-soft);
+    }
+    ul { margin: 12px 0 0; padding-left: 1.3em; }
+    li { margin: 0.35em 0; }
+    li::marker { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="hero">
+      <p class="eyebrow">Read me first &middot; version ${version}</p>
+      <h1>${project_name_short}</h1>
+      <p class="tagline">Unified source port for id Tech 2</p>
+      <p class="subtitle"><strong>${project_name_short}</strong> is a free, modern, profile-driven engine for classic and remastered id Tech 2 games, built on <code>q2repro</code> and modeled after <code>fnTech3</code>. It plays the copies you already own without modifying them.</p>
+    </section>
+
+    <div class="stats">
+      <article class="card">
+        <strong>Initial Targets</strong>
+        <p>${compatibility_target}</p>
+      </article>
+      <article class="card">
+        <strong>Version</strong>
+        <p>${version}</p>
+      </article>
+      <article class="card">
+        <strong>License</strong>
+        <p><a href="../LICENSE">GPL version 2</a></p>
+      </article>
+    </div>
+
+    <section class="section" id="getting-started">
+      <h2><span>1.</span> Getting Started</h2>
+      <p class="lead">${project_name_short} contains no game files or retail game modules. Supply your own legitimate installation and select its profile at startup.</p>
+      <div class="steps">
+        <article class="step">
+          <h3>Choose a profile</h3>
+          <p>Pass <code>+set com_gameProfile q2re</code> for Quake II Rerelease, <code>q2</code> for classic retail Quake II, <code>q2-demo</code> for official Q2 demos, or <code>q2-test</code> for pre-release Q2Test.</p>
+        </article>
+        <article class="step">
+          <h3>Point to your game folder</h3>
+          <p>Pass <code>+set basedir "&lt;game folder&gt;"</code> and keep configs/saves separate with <code>+set homedir "&lt;writable folder&gt;"</code>.</p>
+        </article>
+        <article class="step">
+          <h3>Launch client or server</h3>
+          <p>Run <code>${executable_basename}.exe</code> for the client or <code>${executable_basename}.ded.exe</code> for a dedicated server. Use <code>gameList</code> in the console to inspect profiles.</p>
+        </article>
+      </div>
+      <p class="note"><strong>Early bootstrap status:</strong> All four initial profiles are selectable in every build, and no profile has full compatibility sign-off yet. Classic retail Q2/demo/test modules are 32-bit x86 (<code>gamex86.dll</code>); Quake II Rerelease ships 64-bit x64 (<code>game_x64.dll</code>).</p>
+    </section>
+
+    <section class="section" id="documentation">
+      <h2><span>2.</span> Documentation</h2>
+      <ul>
+        <li><a href="../docs/GETTING_STARTED.md">Getting Started</a> &mdash; startup profiles, paths, and console basics.</li>
+        <li><a href="../docs/GAMES.md">Games Guide</a> &mdash; requirements and status for <code>q2</code>, <code>q2-demo</code>, <code>q2-test</code>, and <code>q2re</code>.</li>
+        <li><a href="../docs/fntech2/COMPATIBILITY.md">Compatibility Ledger</a> &mdash; verified evidence and open gates.</li>
+        <li><a href="../docs/fntech2/ARCHITECTURE.md">Architecture Overview</a> &mdash; how profiles, boundaries, and subsystems fit together.</li>
+        <li><a href="../BUILD.md">Build Guide</a> &mdash; compiling with Meson and Ninja.</li>
+        <li><a href="../CREDITS.md">Credits</a> and <a href="../THIRD_PARTY_NOTICES.md">Third-party notices</a>.</li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>

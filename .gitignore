@@ -1,5 +1,34 @@
-/subprojects/*/
-!/subprojects/packagefiles/
-!/subprojects/rerelease-game/
+# Build and staging directories
+build/
+/build-*/
+/builddir*/
+/meson/
+output/
+
+# Editor and IDE state
+.vs/
+.vscode/*
+!.vscode/launch.json
+!.vscode/settings.json
+!.vscode/tasks.json
+*.user
+.idea
 /tags
 /TAGS
+
+# Python and test artifacts
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local agentic, scratch, and reverse-engineering artifacts (never committed)
+.tmp/
+.agents/temp/
+.ref/
+
+# Meson subprojects (keep wraps, packagefiles, and submodule pointer)
+/subprojects/*/
+/subprojects/.wraplock
+!/subprojects/packagefiles/
+!/subprojects/packagefiles/**
+!/subprojects/rerelease-game/

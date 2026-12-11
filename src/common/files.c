@@ -69,6 +69,7 @@ FORWARD_EMBEDDED_FILE(q2pro_menu);
 
 static const builtin_file_t builtin_files[] = {
 #if USE_CLIENT
+    { APPLICATION ".menu", res_q2pro_menu, &res_q2pro_menu_size },
     { "q2repro.menu", res_q2pro_menu, &res_q2pro_menu_size },
 #endif
     { NULL }
@@ -3995,7 +3996,7 @@ static void FS_FindBaseDir(void)
 
     // TODO: find a better home (lol) for me
 #ifdef _WIN32
-    if (com_rerelease->integer == RERELEASE_MODE_YES) {
+    if (com_rerelease->integer == RERELEASE_MODE_YES && !sys_homedir->string[0]) {
         char homedir[MAX_OSPATH];
         if (Sys_GetRereleaseHomeDir(homedir, sizeof(homedir) - 2)) {
             FS_NormalizePath(homedir);

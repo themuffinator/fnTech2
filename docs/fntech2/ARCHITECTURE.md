@@ -1,0 +1,133 @@
+# fnTech2 architecture overview
+
+This is the maintainer's map of fnTech2: how one engine carries immutable id
+Tech 2 game profiles, where each subsystem lives, and how changes are verified.
+The rules every change must keep are in [AGENTS.md](../../AGENTS.md); the
+evidence and open gates for each profile are in the
+[compatibility ledger](COMPATIBILITY.md); building is described in the
+[Build Guide](../../BUILD.md). Player-facing documentation is indexed in
+[`docs/README.md`](../README.md).
+
+## Lineage
+
+fnTech2 builds on one GPL-2.0-or-later id Tech 2 engine baseline and mirrors
+the unified-engine architecture of
+[fnTech3](https://github.com/themuffinator/fnTech3):
+
+- [Paril/q2repro](https://github.com/Paril/q2repro) (`rerelease-game` branch),
+  pinned at `d9b759715e798cdba37200998607152480231850`, supplies the engine
+  codebase (descended from [Q2PRO](https://github.com/skullernet/q2pro) and id
+  Software's GPL Quake II release).
+- [res2k/q2proto](https://github.com/res2k/q2proto), pinned at
+  `17cdce41baa1032dee9e79cfe2f110a90f7b13e8`, supplies the wire and demo
+  protocol layer (`q2proto/`).
+- [WORR](https://github.com/DarkMatter-Productions/WORR) (GPL-2.0-or-later,
+  `cae4f51b8c6a6cda5a18419ac54645c0a767adb9`) and
+  [Q2REX](https://github.com/DarkMatter-Productions/Q2REX) (private,
+  `daffbeae1c8a1a8f85c8c39fc3fbf12836291f66`, reference observation only)
+  inform future rendering, UX, and rerelease compatibility tracks.
+
+fnTech2 is engine-only. It contains no retail game data, maps, models, sounds,
+`Q2Game.kpf`, or proprietary runtimes. Every profile is exercised against a
+user-supplied legitimate installation.
+
+## Profiles
+
+### The catalog
+
+[`inc/common/game_profile.h`](../../inc/common/game_profile.h) and
+[`src/common/game_profile.c`](../../src/common/game_profile.c) define the
+static profile catalog and immutable startup selector. Each catalog entry owns
+its compatibility-sensitive identity: canonical key and aliases, display title,
+base directory, store auto-discovery policy (`rerelease_mode_t`), expected
+retail game-module ABI and architecture, and supported protocol families.
+
+| Profile | Aliases | Base directory | Rerelease discovery | Primary protocols (`q2proto`) | Retail module ABI / arch |
+| --- | --- | --- | --- | --- | --- |
+| `q2` | `quake2`, `q2-retail` | `baseq2` | Classic (`0`) | Vanilla `34` (R1Q2 `35`, Q2PRO `36`, legacy `26` demos) | Classic `GetGameAPI` v3 (`gamex86.dll`, Windows x86) |
+| `q2-demo` | `q2demo`, `quake2-demo` | `baseq2` | Explicit (`-1`) | Legacy demo `26`–`34` (audit open) | Classic demo `GetGameAPI` v3 (`gamex86.dll`, Windows x86) |
+| `q2-test` | `q2test`, `quake2-test` | `baseq2` | Explicit (`-1`) | Pre-release `q2test` (audit open) | Pre-release `GetGameAPI` (`gamex86.dll`, Windows x86) |
+| `q2re` | `quake2re`, `q2-rerelease`, `rerelease` | `baseq2` | Rerelease (`1`) | `Q2REPRO` (`1038`), `KEX` (`2023`), `KEX_DEMOS` (`2022`) | Rerelease `GetGameAPI` + `GetCGameAPI` (`game_x64.dll`, Windows x64) |
+
+### Selection and immutability
+
+`Com_InitGameProfile` in [`src/common/game_profile.c`](../../src/common/game_profile.c)
+runs from `Qcommon_Init` ([`src/common/common.c`](../../src/common/common.c))
+after early command-line `+set` parsing and `Sys_Init`, and strictly before
+`FS_Init`, network initialization, or module loading:
+
+1. `com_gameProfile` is registered `CVAR_NOSET` with default `"auto"`.
+   An explicit canonical key or alias wins. An unknown value terminates
+   immediately with `ERR_FATAL` listing valid profiles.
+2. With `"auto"`, legacy `+set com_rerelease 0` resolves to `q2`, and
+   `+set com_rerelease 1` (or default) resolves to `q2re`. Explicit
+   `+set com_rerelease -1` keeps the resolved profile while disabling store
+   auto-detection. Full installation-marker probing is planned in
+   [Roadmap Track PROF-02](roadmap/foundation.md).
+3. Activation locks the internal active-profile pointer permanently for the
+   process lifetime; any second activation attempt targeting a different
+   profile triggers `ERR_FATAL`. After `Com_AddEarlyCommands(true)` finishes,
+   `Com_LockGameProfileCvars` adds `CVAR_ROM` to both `com_gameProfile` and
+   `com_rerelease`.
+4. `gameList` prints the catalog, aliases, architecture boundaries, and active
+   selection in the console.
+
+## Boundaries and subsystems
+
+### Filesystem and archives
+
+[`src/common/files.c`](../../src/common/files.c) mounts `.pak`, `.pkz`, and
+`.kpf` archives using natural sorting (`src/common/natsort.c`, matching
+Rerelease precedence) and embeds `fntech2.menu` (with a `q2repro.menu`
+compatibility alias). `FS_FindBaseDir` queries Steam (`src/common/steam.c`),
+GOG, and Xbox/MS Store paths according to the active profile's discovery policy
+and preserves any explicit `+set homedir` without overwriting it with the
+Windows `Saved Games` rerelease path.
+
+### Game modules (`sgame` and `cgame`)
+
+- [`src/common/gamedll.c`](../../src/common/gamedll.c) resolves game DLLs/SOs.
+- [`src/server/game.c`](../../src/server/game.c) hosts the server game
+  boundary, delegating classic API v3 modules through
+  [`src/server/game3_proxy/game3_proxy.c`](../../src/server/game3_proxy/game3_proxy.c)
+  and [`src/common/game3_convert.c`](../../src/common/game3_convert.c).
+- [`src/client/cgame.c`](../../src/client/cgame.c) and
+  [`src/client/cgame_classic.c`](../../src/client/cgame_classic.c) host
+  rerelease `GetCGameAPI` and classic client-side presentation respectively.
+- Because classic retail Q2/demo/test modules are 32-bit Windows x86 while
+  retail Q2RE modules are 64-bit Windows x64, profile-scoped module probing and
+  clear architecture diagnostics are tracked in
+  [Roadmap Track PROF-03](roadmap/foundation.md).
+
+### Protocols and demos (`q2proto`)
+
+`q2proto/` (`q2proto_proto_vanilla.c`, `q2proto_proto_r1q2.c`,
+`q2proto_proto_q2pro.c`, `q2proto_proto_q2repro.c`, `q2proto_proto_kex.c`)
+combined with `src/common/q2proto-glue.c` and `src/common/q2proto-packing.c`
+provides the codec layer. Profile-strict protocol admission (preventing a `q2`
+server from advertising `q2re` protocols or vice versa, and extending demo/test
+protocol coverage for all Q2 demo/test versions) is tracked in the roadmap.
+
+### Renderer, UI, and audio
+
+- **Renderer**: `src/refresh/` currently provides the inherited Q2PRO/q2repro
+  unified OpenGL renderer (legacy + GLSL shaders, per-pixel lighting, MD3/MD5
+  models, sky, debug overlays). Modern multi-backend rendering (modular
+  renderer boundary, Vulkan, and optional path tracing) is tracked in the
+  roadmap.
+- **UI**: `src/client/ui/` provides the built-in menu framework (`fntech2.menu`,
+  `mapdb.json` episode/level browser, demo/server browsers) alongside
+  `src/client/wheel.c` (rerelease weapon wheel and carousel).
+- **Audio**: `src/client/sound/` provides OpenAL Soft with EFX reverb
+  (`al_reverb`), software DMA fallback (`src/client/sound/dma.c`), and
+  FFmpeg-backed Ogg Vorbis / PCM music (`src/client/sound/ogg.c`).
+
+## Verification
+
+- `meson test -C <builddir>` runs C unit tests (starting with
+  `game_profile_tests`).
+- `python -m pytest` runs the Python source and documentation contract suite
+  (`tests/*_tests.py`).
+- Dated evidence records under `docs/fntech2/` pair human-readable Markdown
+  reports (`YYYY-MM-DD-<slug>.md`) with machine-readable JSON companions
+  (`YYYY-MM-DD-<slug>.json`).

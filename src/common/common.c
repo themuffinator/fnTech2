@@ -32,6 +32,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/field.h"
 #include "common/fifo.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 #include "common/math.h"
 #include "common/mdfour.h"
 #include "common/msg.h"
@@ -110,6 +111,7 @@ cvar_t  *com_debug_break;
 #endif
 cvar_t  *com_fatal_error;
 
+cvar_t  *com_gameProfile;
 cvar_t  *com_rerelease;
 
 cvar_t  *allow_download;
@@ -941,7 +943,8 @@ void Qcommon_Init(int argc, char **argv)
     com_debug_break = Cvar_Get("com_debug_break", "0", 0);
 #endif
     com_fatal_error = Cvar_Get("com_fatal_error", "0", 0);
-    com_rerelease = Cvar_Get("com_rerelease", va("%i", RERELEASE_MODE_YES), CVAR_ARCHIVE);
+    com_gameProfile = Cvar_Get("com_gameProfile", "auto", CVAR_NOSET);
+    com_rerelease = Cvar_Get("com_rerelease", "auto", CVAR_NOSET);
     com_version = Cvar_Get("version", com_version_string, CVAR_SERVERINFO | CVAR_ROM);
 
     allow_download = Cvar_Get("allow_download", COM_DEDICATED ? "0" : "1", CVAR_ARCHIVE);
@@ -987,6 +990,8 @@ void Qcommon_Init(int argc, char **argv)
 
     Sys_Init();
 
+    Com_InitGameProfile();
+
     Sys_RunConsole();
 
     FS_Init();
@@ -1005,6 +1010,8 @@ void Qcommon_Init(int argc, char **argv)
     FS_AddConfigFiles(true);
 
     Com_AddEarlyCommands(true);
+
+    Com_LockGameProfileCvars();
 
     Cmd_AddCommand("lasterror", Com_LastError_f);
 
@@ -1050,8 +1057,8 @@ void Qcommon_Init(int argc, char **argv)
 
     Com_Printf("====== " PRODUCT " initialized ======\n\n");
     Com_NPrintf(APPLICATION " " VERSION ", " __DATE__ "\n");
-    Com_Printf("https://github.com/Paril/q2pro\n\n");
-    Com_Printf("forked from https://github.com/skullernet/q2pro\n\n");
+    Com_Printf("https://github.com/themuffinator/fnTech2\n");
+    Com_Printf("based on q2repro (https://github.com/Paril/q2repro) and Q2PRO (https://github.com/skullernet/q2pro)\n\n");
     Com_DPrintf("Compiled features: %s\n", Com_GetFeatures());
 
     time(&com_startTime);

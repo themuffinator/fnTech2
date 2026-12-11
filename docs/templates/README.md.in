@@ -1,0 +1,181 @@
+<div align="center">
+
+<h1>${project_name_short}</h1>
+
+### Unified modern source port for id Tech 2 games
+
+<p>
+  <a href="docs/fntech2/COMPATIBILITY.md"><img alt="Compatibility Status" src="https://img.shields.io/badge/Compatibility-In%20Progress-2563eb?style=for-the-badge"></a>
+  <a href="#3-getting-started"><img alt="Quick Start" src="https://img.shields.io/badge/Quick-Start-16a34a?style=for-the-badge"></a>
+  <a href="#4-documentation"><img alt="Player Documentation" src="https://img.shields.io/badge/Player-Docs-f59e0b?style=for-the-badge"></a>
+  <a href="BUILD.md"><img alt="Build Guide" src="https://img.shields.io/badge/Build-Guide-7c3aed?style=for-the-badge"></a>
+  <a href="LICENSE"><img alt="GPL-2.0 License" src="https://img.shields.io/badge/License-GPL--2.0-c2410c?style=for-the-badge"></a>
+</p>
+
+*Initial targets: ${compatibility_target} · Base version: `${base_version}` · Current build: `${version}`*
+
+</div>
+
+> [!IMPORTANT]
+> **fnTech2 is in early bootstrap.** No game profile has completed full
+> compatibility sign-off yet. Check the
+> [compatibility ledger](docs/fntech2/COMPATIBILITY.md) for verified evidence
+> and open gates before relying on any profile.
+
+## 1. Introduction
+
+**${project_name_short}** is a free, modern, profile-driven engine for classic
+and remastered id Tech 2 games — the id Tech 2 counterpart to
+[fnTech3](https://github.com/themuffinator/fnTech3). You keep your own
+legitimate copy of each game; ${project_name_short} replaces the engine
+executable with modern graphics, spatial 3D audio, widescreen/high-DPI display
+support, and clean profile isolation so every game still plays by its own
+rules.
+
+${project_name_short} is built on
+[Paril/q2repro](https://github.com/Paril/q2repro) (descended from
+[Q2PRO](https://github.com/skullernet/q2pro) and id Software's GPL Quake II
+release) and draws architectural and UX inspiration from
+[WORR](https://github.com/DarkMatter-Productions/WORR) and
+[Q2REX](https://github.com/DarkMatter-Productions/Q2REX).
+
+### Initial games and status
+
+| Game / edition | Startup profile | Status |
+| --- | --- | --- |
+| Quake II (retail `3.05`–`3.20` / `3.21` + mission packs `xatrix`, `rogue`, `ctf`) | `q2` (`quake2`) | **Experimental** — profile registered and selectable in every build; retail module ABI, protocol, demo, savegame, and interop gates remain open ([Games Guide](docs/GAMES.md#quake-ii-q2)). |
+| Quake II Demo (all official shareware / demo releases, `3.05`–`3.20`) | `q2-demo` (`q2demo`) | **Experimental** — profile registered and selectable in every build; demo-version protocol, archive, and module gates remain open ([Games Guide](docs/GAMES.md#quake-ii-demo-q2-demo)). |
+| Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`) | **Experimental** — profile registered and selectable in every build; pre-release contract audit and all runtime gates remain open ([Games Guide](docs/GAMES.md#quake-ii-test-q2-test)). |
+| Quake II Rerelease (2023 Nightdive / id Software) | `q2re` (`quake2re`) | **Experimental** — inherited `q2repro` baseline; profile registered and selectable in every build; full compatibility and interop gates remain open ([Games Guide](docs/GAMES.md#quake-ii-rerelease-q2re)). |
+
+**No game is finished yet.** The [Games Guide](docs/GAMES.md) states plainly
+what each profile expects and what is currently verified, and the
+[compatibility ledger](docs/fntech2/COMPATIBILITY.md) records every measured
+test behind it.
+
+${project_name_short} contains no game files, no retail DLLs, and no
+proprietary runtimes. Use your own legitimate installations; ${project_name_short}
+reads them without modifying them.
+
+## 2. Foundation & Planned Features
+
+Inherited from `q2repro` / `Q2PRO` / `q2proto` and expanding toward the
+fnTech3 unified feature set:
+
+- **Immutable startup game profiles** — one engine for multiple id Tech 2
+  editions (`q2`, `q2-demo`, `q2-test`, `q2re`, and future id Tech 2 titles).
+  Select a profile once at startup via `+set com_gameProfile <key>` before the
+  filesystem, network, or game modules initialize, preventing cross-profile
+  contamination.
+- **Modular protocol support (`q2proto`)** — vanilla `34`, legacy `26` demos,
+  R1Q2 `35`, Q2PRO `36`, Q2REPRO `1038`, and KEX `2022`/`2023` codecs, to be
+  extended cleanly for all official Q2 demo/test protocol variants.
+- **Modern rendering baseline & roadmap** — unified OpenGL renderer with
+  per-pixel lighting, MD3/MD5 models, PNG/JPEG/TGA textures, and high-DPI
+  SDL3/Win32 windowing; roadmap tracks Vulkan and path-traced lighting inspired
+  by fnTech3 and WORR.
+- **Spatial audio** — OpenAL Soft backend with EFX reverb (`al_reverb`), Ogg
+  Vorbis / PCM music playback, and legacy software mixer option.
+- **Rerelease content support** — `.kpf`/`.pak`/`.pkz` natural-sorted
+  archives, `mapdb.json` episode/level metadata, `.nav` bot navigation queries,
+  KFont text, and weapon wheel/carousel support.
+- **Diagnostics, demos & security** — persistent autocompleting console, HTTP
+  downloads via libcurl, demo seeking and multiview demos (MVD/GTV), and strict
+  untrusted-input hardening.
+
+## 3. Getting Started
+
+Build `${executable_basename}` and `${executable_basename}.ded` using the
+[Build Guide](BUILD.md), then launch with an explicit profile, read-only game
+folder (`basedir`), and isolated writable folder (`homedir`).
+
+### Starting the client (windowed)
+
+```powershell
+# Quake II Rerelease (Windows x64 build)
+.\${executable_basename}.exe +set com_gameProfile q2re +set basedir "C:\Program Files (x86)\Steam\steamapps\common\Quake 2\rerelease" +set homedir ".\.tmp\q2re-home" +set vid_fullscreen 0
+
+# Classic Quake II retail (Windows x86 build for retail gamex86.dll)
+.\${executable_basename}.exe +set com_gameProfile q2 +set basedir "<Quake II folder>" +set homedir ".\.tmp\q2-home" +set vid_fullscreen 0
+
+# Quake II Demo / Q2Test (Windows x86 build for retail gamex86.dll)
+.\${executable_basename}.exe +set com_gameProfile q2-demo +set basedir "<Quake II Demo folder>" +set homedir ".\.tmp\q2demo-home" +set vid_fullscreen 0
+.\${executable_basename}.exe +set com_gameProfile q2-test +set basedir "<Q2Test folder>" +set homedir ".\.tmp\q2test-home" +set vid_fullscreen 0
+```
+
+Run `gameList` in the console to inspect every registered profile, its aliases,
+module ABI boundary, and the active process selection.
+
+### Dedicated server
+
+```powershell
+.\${executable_basename}.ded.exe +set com_gameProfile q2re +set basedir "<Quake II Rerelease folder>" +set homedir ".\.tmp\q2re-server" +map q2dm1
+```
+
+See [Getting Started](docs/GETTING_STARTED.md) for full command-line options,
+Steam/GOG auto-discovery behavior, and home-directory isolation.
+
+## 4. Documentation
+
+The [documentation index](docs/README.md) lists every guide and engineering
+record.
+
+### Player guides
+
+- [Getting Started](docs/GETTING_STARTED.md) — launching profiles, home
+  folders, console basics, and dedicated servers.
+- [Games Guide](docs/GAMES.md) — `q2`, `q2-demo`, `q2-test`, and `q2re`
+  requirements, architecture boundaries, and current status.
+
+### Technical and maintainer docs
+
+- [Build Guide](BUILD.md) — compiling ${project_name_short} with Meson and
+  Ninja on Windows and Linux.
+- [Architecture Overview](docs/fntech2/ARCHITECTURE.md) — profiles, boundaries,
+  `q2proto`, filesystem, renderers, and verification.
+- [Compatibility Ledger](docs/fntech2/COMPATIBILITY.md) — unified goal,
+  evidence levels, gate matrices, and release sign-off rules.
+- [Development Roadmap](docs/fntech2/ROADMAP.md) — active engineering tracks
+  and checkpoints.
+- [Releasing Guide](docs/fntech2/RELEASING.md) — versioning and ordinary draft
+  release workflow.
+- [Changelog](CHANGELOG.md) — reviewed user-visible history starting at
+  `0.1.0`.
+- [Mission & Contributor Rules](AGENTS.md) — architecture invariants,
+  evidence policy, and runtime-test safety.
+
+## 5. Credits
+
+${project_name_short} builds directly on
+[Paril/q2repro](https://github.com/Paril/q2repro),
+[res2k/q2proto](https://github.com/res2k/q2proto),
+[Q2PRO](https://github.com/skullernet/q2pro), and id Software's GPL Quake II
+release, following the unified-engine model of
+[fnTech3](https://github.com/themuffinator/fnTech3) with insight and
+inspiration from [WORR](https://github.com/DarkMatter-Productions/WORR) and
+[Q2REX](https://github.com/DarkMatter-Productions/Q2REX).
+
+See [CREDITS.md](CREDITS.md) for pinned source lineage and acknowledgements,
+and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party licenses.
+
+## 6. Legal
+
+### License
+
+${project_name_short} is free software under the
+[GNU General Public License, version 2](LICENSE). Inherited engine sources are
+GPL-2.0-or-later and retain their original copyright and license headers.
+${project_name_short} comes with no warranty.
+
+### Bring your own games
+
+${project_name_short} is an engine only. It contains no game data, maps,
+models, sounds, music, retail game modules, or proprietary runtimes. To play,
+you need a legitimate copy of each game installed on your computer.
+
+### Online services & trademarks
+
+${project_name_short} never fakes Steam, PlayFab, Xbox, or other online
+services; unavailable services fail honestly. All game names and trademarks
+belong to their respective owners, and ${project_name_short} is not affiliated
+with or endorsed by them.

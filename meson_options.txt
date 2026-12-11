@@ -18,6 +18,26 @@ option('base-game',
   value: 'baseq2',
   description: 'Name of the base game directory')
 
+option('build-client',
+  type: 'boolean',
+  value: true,
+  description: 'Build the shared fnTech2 client executable')
+
+option('build-server',
+  type: 'boolean',
+  value: true,
+  description: 'Build the fnTech2 dedicated server executable')
+
+option('build-game',
+  type: 'boolean',
+  value: false,
+  description: 'Build the optional bundled classic reference game library (engine-only builds leave this off)')
+
+option('build-rerelease-game',
+  type: 'boolean',
+  value: false,
+  description: 'Build the optional rerelease-game subproject (requires subprojects/rerelease-game submodule)')
+
 option('client-gtv',
   type: 'boolean',
   value: false,
@@ -51,7 +71,7 @@ option('game-new-api',
 
 option('homedir',
   type: 'string',
-  value: '~/.q2pro',
+  value: '~/.fntech2',
   description: 'Default value for "homedir" console variable')
 
 option('icmp-errors',
@@ -150,6 +170,11 @@ option('tga',
   type: 'boolean',
   value: true,
   description: 'TGA images support')
+
+option('unit-tests',
+  type: 'boolean',
+  value: true,
+  description: 'Build and register fnTech2 C unit tests')
 
 option('variable-fps',
   type: 'boolean',

@@ -7,7 +7,7 @@ common_deps += cc.find_library('ws2_32')
 client_deps += cc.find_library('opengl32')
 
 rc_args = ['-DHAVE_CONFIG_H']
-rc_inc = meson.project_build_root()
+rc_inc = [meson.project_build_root(), include_directories('../../version')]
 
 client_src += windows.compile_resources('res/q2pro.rc',
   args:                rc_args,

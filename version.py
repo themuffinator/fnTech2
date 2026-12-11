@@ -1,15 +1,19 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
+from __future__ import annotations
 
-import subprocess
+import sys
+from pathlib import Path
 
-try:
-    with open('VERSION', encoding='utf-8') as f:
-        print(f.readline().strip())
-except:
-    try:
-        kwargs = { 'capture_output': True, 'encoding': 'utf-8', 'check': True }
-        rev = subprocess.run(['git', 'rev-list',  '--count', 'HEAD'], **kwargs).stdout.strip()
-        sha = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], **kwargs).stdout.strip()
-        print(f'r{rev}~{sha}')
-    except:
-        print('r666~unknown')
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from fntech2_meta import base_metadata  # noqa: E402
+
+
+def main() -> int:
+    print(base_metadata()["version"])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

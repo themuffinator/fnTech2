@@ -1,6 +1,6 @@
-project('q2repro', 'c',
+project('fnTech2', 'c',
   license: 'GPL-2.0-or-later',
-  version: run_command(find_program('python3'), 'version.py', check: true).stdout().strip(),
+  version: run_command(find_program('python3', 'python'), 'version.py', check: true).stdout().strip(),
   meson_version: '>= 1.10.0',
   default_options: [
     meson.version().version_compare('>=1.3.0') ? 'c_std=gnu11,c11' : 'c_std=gnu11',
@@ -20,6 +20,7 @@ common_src = [
   'src/common/field.c',
   'src/common/fifo.c',
   'src/common/files.c',
+  'src/common/game_profile.c',
   'src/common/game3_convert.c',
   'src/common/game3_pmove/new.c',
   'src/common/game3_pmove/old.c',
@@ -89,6 +90,7 @@ common_src = [
   'inc/common/field.h',
   'inc/common/fifo.h',
   'inc/common/files.h',
+  'inc/common/game_profile.h',
   'inc/common/gamedll.h',
   'inc/common/hash_map.h',
   'inc/common/intreadwrite.h',
@@ -643,57 +645,76 @@ if get_option('game-abi-hack').require(x86 and cc.get_id() == 'gcc' and cc.has_a
   engine_args += '-mstackrealign'
 endif
 
-executable('q2repro', common_src, client_src, refresh_src,
-  dependencies:          common_deps + client_deps,
-  include_directories:   ['inc', 'q2proto/inc'],
-  gnu_symbol_visibility: 'hidden',
-  win_subsystem:         'windows,6.0',
-  link_args:             exe_link_args,
-  c_args:                ['-DUSE_CLIENT=1', '-DUSE_REF=1', engine_args],
-  install:               true,
-  install_dir:           bindir,
-)
+if get_option('build-client')
+  executable('fntech2', common_src, client_src, refresh_src,
+    dependencies:          common_deps + client_deps,
+    include_directories:   ['inc', 'q2proto/inc', 'version'],
+    gnu_symbol_visibility: 'hidden',
+    win_subsystem:         'windows,6.0',
+    link_args:             exe_link_args,
+    c_args:                ['-DUSE_CLIENT=1', '-DUSE_REF=1', engine_args],
+    install:               true,
+    install_dir:           bindir,
+  )
+endif
 
-executable('q2reproded', common_src, server_src,
-  dependencies:          common_deps + server_deps,
-  include_directories:   ['inc', 'q2proto/inc'],
-  gnu_symbol_visibility: 'hidden',
-  win_subsystem:         'console,6.0',
-  link_args:             exe_link_args,
-  c_args:                ['-DUSE_SERVER=1', engine_args],
-  install:               true,
-  install_dir:           bindir,
-)
+if get_option('build-server')
+  executable('fntech2.ded', common_src, server_src,
+    dependencies:          common_deps + server_deps,
+    include_directories:   ['inc', 'q2proto/inc', 'version'],
+    gnu_symbol_visibility: 'hidden',
+    win_subsystem:         'console,6.0',
+    link_args:             exe_link_args,
+    c_args:                ['-DUSE_SERVER=1', engine_args],
+    install:               true,
+    install_dir:           bindir,
+  )
+endif
 
-shared_library('game' + cpu, game_src,
-  name_prefix:           '',
-  dependencies:          game_deps,
-  include_directories:   ['inc', '.'],
-  gnu_symbol_visibility: 'hidden',
-  link_args:             dll_link_args,
-  build_subdir:          get_option('base-game'),
-  install:               true,
-  install_dir:           libdir / get_option('base-game'),
-  override_options:      get_option('game-build-options'),
-)
+if get_option('build-game')
+  shared_library('game' + cpu, game_src,
+    name_prefix:           '',
+    dependencies:          game_deps,
+    include_directories:   ['inc', '.', 'version'],
+    gnu_symbol_visibility: 'hidden',
+    link_args:             dll_link_args,
+    build_subdir:          get_option('base-game'),
+    install:               true,
+    install_dir:           libdir / get_option('base-game'),
+    override_options:      get_option('game-build-options'),
+  )
+endif
 
-rr_game_subproject = subproject('rerelease-game')
-rr_game_dll = rr_game_subproject.get_variable('game_dll')
+if get_option('build-rerelease-game')
+  rr_game_subproject = subproject('rerelease-game')
+  rr_game_dll = rr_game_subproject.get_variable('game_dll')
 
-prog_copy_game_dll = find_program('copy-game-dll.py')
-custom_target(
-    'copy_game_dll',
-    build_by_default: true,
-    input : rr_game_dll,
-    output: '@PLAINNAME@',
-    command : [prog_copy_game_dll, '@OUTPUT@', '@INPUT@'],
-    build_subdir: get_option('base-game'),
-    install: true,
-    install_dir: libdir / get_option('base-game'),
-    install_tag: 'runtime',
-)
+  prog_copy_game_dll = find_program('copy-game-dll.py')
+  custom_target(
+      'copy_game_dll',
+      build_by_default: true,
+      input : rr_game_dll,
+      output: '@PLAINNAME@',
+      command : [prog_copy_game_dll, '@OUTPUT@', '@INPUT@'],
+      build_subdir: get_option('base-game'),
+      install: true,
+      install_dir: libdir / get_option('base-game'),
+      install_tag: 'runtime',
+  )
+endif
 
-config.set('REVISION',            meson.project_version().substring(1).split('~')[0].to_int())
+if get_option('unit-tests')
+  game_profile_tests = executable('game_profile_tests',
+    'tests/game_profile_tests.c',
+    'src/common/game_profile.c',
+    include_directories: ['inc', 'version'],
+    c_args: ['-DFNTECH2_GAME_PROFILE_TEST_ONLY=1'],
+    install: false,
+  )
+  test('game_profile_tests', game_profile_tests)
+endif
+
+config.set('REVISION',            0)
 config.set_quoted('VERSION',      meson.project_version())
 config.set_quoted('CPUSTRING',    cpu)
 config.set_quoted('BUILDSTRING',  sys)
