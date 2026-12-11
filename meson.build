@@ -674,6 +674,8 @@ if vulkan_found
   refresh_src += [
     'src/rend_vk/qvk.c',
     'src/rend_vk/qvk.h',
+    'src/rend_vk/vk_alloc.c',
+    'src/rend_vk/vk_alloc.h',
     'src/rend_vk/vk_debug.c',
     'src/rend_vk/vk_debug.h',
     'src/rend_vk/vk_entity.c',

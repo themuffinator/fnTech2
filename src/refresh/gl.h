@@ -141,6 +141,7 @@ typedef struct {
     GLuint          uniform_buffer;
     GLuint          dlight_buffer;
     GLuint          shadow_buffer;
+    GLuint          blur_buffer;
 #if USE_MD5
     GLuint          skeleton_buffer;
     GLuint          skeleton_tex[2];
@@ -245,6 +246,8 @@ typedef enum {
     QGL_CAP_DEBUG_GROUPS                = BIT(16),
     QGL_CAP_MAP_BUFFER_RANGE            = BIT(17),
     QGL_CAP_BUFFER_STORAGE              = BIT(18),
+    QGL_CAP_PROGRAM_BINARY              = BIT(19),
+    QGL_CAP_PARALLEL_SHADER_COMPILE     = BIT(20),
     QGL_CAP_SKELETON_MASK               = QGL_CAP_BUFFER_TEXTURE | QGL_CAP_SHADER_STORAGE,
 } glcap_t;
 
@@ -935,7 +938,7 @@ typedef enum {
     GLB_COUNT
 } glBufferBinding_t;
 
-enum { UBO_UNIFORMS, UBO_SKELETON, UBO_DLIGHTS, UBO_SHADOWS };
+enum { UBO_UNIFORMS, UBO_SKELETON, UBO_DLIGHTS, UBO_SHADOWS, UBO_BLUR };
 enum { SSBO_WEIGHTS, SSBO_JOINTNUMS };
 
 #define GL_SHADOW_MAX_PAGES 64
@@ -1038,6 +1041,14 @@ typedef struct {
     glShadowPage_t  pages[GL_SHADOW_MAX_PAGES];
 } glUniformShadowPages_t;
 
+#define GL_BLUR_MAX_RADIUS  50
+#define GL_BLUR_MAX_TAPS    ((GL_BLUR_MAX_RADIUS + 2) / 2)
+
+typedef struct {
+    vec4_t          params; // x = samples, y = sigma, z/w = pad
+    vec4_t          taps[GL_BLUR_MAX_TAPS]; // xy = tap 2k (offset, weight), zw = tap 2k+1
+} glUniformBlur_t;
+
 typedef struct {
     glTmu_t             client_tmu;
     glTmu_t             server_tmu;
@@ -1055,6 +1066,7 @@ typedef struct {
     bool                u_block_dirty;
     glUniformDlights_t  u_dlights;
     glUniformShadowPages_t u_shadows;
+    glUniformBlur_t     u_blur;
     uint64_t            dlight_bits;
     uint64_t            dlight_receiver_key;
 } glState_t;

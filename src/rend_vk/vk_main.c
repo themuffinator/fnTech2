@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "vk_local.h"
+#include "vk_alloc.h"
 #include "vk_debug.h"
 #include "vk_entity.h"
 #include "vk_postprocess.h"
@@ -1198,6 +1199,8 @@ static bool VK_SelectPhysicalDevice(void)
     return true;
 }
 
+static void VK_InitPipelineCache(vk_context_t *ctx);
+
 static bool VK_CreateDevice(void)
 {
     float queue_priority = 1.0f;
@@ -1277,7 +1280,109 @@ static bool VK_CreateDevice(void)
         }
     }
 
+    if (!VK_Alloc_Init(&vk_state.ctx)) {
+        vkDestroyDevice(vk_state.ctx.device, NULL);
+        vk_state.ctx.device = VK_NULL_HANDLE;
+        return false;
+    }
+    VK_InitPipelineCache(&vk_state.ctx);
+
     return true;
+}
+
+static bool VK_BuildPipelineCachePath(char *out, size_t out_size)
+{
+    const char *dir = fs_gamedir && *fs_gamedir ? fs_gamedir : NULL;
+    if (!dir) {
+        cvar_t *homedir = Cvar_FindVar("homedir");
+        if (homedir && homedir->string && *homedir->string) {
+            dir = homedir->string;
+        }
+    }
+    if (!dir || !*dir) {
+        return false;
+    }
+    return Q_snprintf(out, out_size, "%s/vk_pipeline_cache.bin", dir) < out_size;
+}
+
+static void VK_InitPipelineCache(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->device) {
+        return;
+    }
+    cvar_t *cache_var = Cvar_Get("r_vk_pipeline_cache", "1", CVAR_ARCHIVE);
+    if (cache_var && !cache_var->integer) {
+        ctx->pipeline_cache = VK_NULL_HANDLE;
+        return;
+    }
+
+    void *initial_data = NULL;
+    size_t initial_size = 0;
+    char cache_path[MAX_OSPATH];
+    if (VK_BuildPipelineCachePath(cache_path, sizeof(cache_path))) {
+        FILE *fp = fopen(cache_path, "rb");
+        if (fp) {
+            if (fseek(fp, 0, SEEK_END) == 0) {
+                long fsize = ftell(fp);
+                if (fsize > 0 && fsize <= 64L * 1024L * 1024L &&
+                    fseek(fp, 0, SEEK_SET) == 0) {
+                    initial_data = malloc((size_t)fsize);
+                    if (initial_data) {
+                        if (fread(initial_data, 1, (size_t)fsize, fp) == (size_t)fsize) {
+                            initial_size = (size_t)fsize;
+                        } else {
+                            free(initial_data);
+                            initial_data = NULL;
+                        }
+                    }
+                }
+            }
+            fclose(fp);
+        }
+    }
+
+    VkPipelineCacheCreateInfo cache_info = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+        .initialDataSize = initial_size,
+        .pInitialData = initial_data,
+    };
+    if (vkCreatePipelineCache(ctx->device, &cache_info, NULL,
+                              &ctx->pipeline_cache) != VK_SUCCESS) {
+        ctx->pipeline_cache = VK_NULL_HANDLE;
+    } else if (initial_size) {
+        Com_DPrintf("Vulkan: loaded pipeline cache (%zu bytes)\n", initial_size);
+    }
+    free(initial_data);
+}
+
+static void VK_SaveAndDestroyPipelineCache(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->device || !ctx->pipeline_cache) {
+        return;
+    }
+
+    char cache_path[MAX_OSPATH];
+    size_t data_size = 0;
+    if (VK_BuildPipelineCachePath(cache_path, sizeof(cache_path)) &&
+        vkGetPipelineCacheData(ctx->device, ctx->pipeline_cache, &data_size, NULL) == VK_SUCCESS &&
+        data_size > 0 && data_size <= 64u * 1024u * 1024u) {
+        void *data = malloc(data_size);
+        if (data) {
+            if (vkGetPipelineCacheData(ctx->device, ctx->pipeline_cache, &data_size, data) == VK_SUCCESS) {
+                FS_CreatePath(cache_path);
+                FILE *fp = fopen(cache_path, "wb");
+                if (fp) {
+                    (void)fwrite(data, 1, data_size, fp);
+                    fclose(fp);
+                    Com_DPrintf("Vulkan: saved pipeline cache (%zu bytes)\n", data_size);
+                }
+            }
+            free(data);
+        }
+    }
+
+    vkDestroyPipelineCache(ctx->device, ctx->pipeline_cache, NULL);
+    ctx->pipeline_cache = VK_NULL_HANDLE;
 }
 
 static bool VK_CreateCommandPool(vk_context_t *ctx)
@@ -1599,27 +1704,15 @@ static bool VK_CreateDeviceLocalImage(vk_context_t *ctx,
         return VK_Check(result, what);
     }
 
-    VkMemoryRequirements requirements;
-    vkGetImageMemoryRequirements(ctx->device, *out_image, &requirements);
-    const uint32_t memory_type = VK_FindMemoryType(
-        ctx->physical_device, requirements.memoryTypeBits,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (memory_type == UINT32_MAX) {
-        Com_SetLastError("Vulkan: no suitable device-local image memory type found");
+    if (!VK_Alloc_BindImageTracked(ctx, *out_image,
+                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                   out_memory, what)) {
+        vkDestroyImage(ctx->device, *out_image, NULL);
+        *out_image = VK_NULL_HANDLE;
+        *out_memory = VK_NULL_HANDLE;
         return false;
     }
-
-    VkMemoryAllocateInfo allocation = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = memory_type,
-    };
-    result = vkAllocateMemory(ctx->device, &allocation, NULL, out_memory);
-    if (result != VK_SUCCESS) {
-        return VK_Check(result, "vkAllocateMemory(device-local image)");
-    }
-    result = vkBindImageMemory(ctx->device, *out_image, *out_memory, 0);
-    return VK_Check(result, "vkBindImageMemory(device-local image)");
+    return true;
 }
 
 static VkImageView VK_PresentationDepthView(const vk_frame_context_t *frame)
@@ -1802,13 +1895,12 @@ static void VK_DestroyLiquidSceneResources(vk_context_t *ctx)
             frame->liquid_scene_view = VK_NULL_HANDLE;
         }
         if (frame->liquid_scene_image) {
-            vkDestroyImage(ctx->device, frame->liquid_scene_image, NULL);
+            VkImage img = frame->liquid_scene_image;
+            vkDestroyImage(ctx->device, img, NULL);
+            VK_Alloc_FreeImage(ctx, img);
             frame->liquid_scene_image = VK_NULL_HANDLE;
         }
-        if (frame->liquid_scene_memory) {
-            vkFreeMemory(ctx->device, frame->liquid_scene_memory, NULL);
-            frame->liquid_scene_memory = VK_NULL_HANDLE;
-        }
+        frame->liquid_scene_memory = VK_NULL_HANDLE;
         frame->liquid_scene_initialized = false;
     }
 }
@@ -1843,19 +1935,17 @@ static void VK_DestroyLinearSceneResources(vk_context_t *ctx)
             vkDestroyImageView(ctx->device, frame->linear_scene_copy_view, NULL);
         }
         if (frame->linear_scene_copy_image) {
-            vkDestroyImage(ctx->device, frame->linear_scene_copy_image, NULL);
-        }
-        if (frame->linear_scene_copy_memory) {
-            vkFreeMemory(ctx->device, frame->linear_scene_copy_memory, NULL);
+            VkImage img = frame->linear_scene_copy_image;
+            vkDestroyImage(ctx->device, img, NULL);
+            VK_Alloc_FreeImage(ctx, img);
         }
         if (frame->linear_scene_view) {
             vkDestroyImageView(ctx->device, frame->linear_scene_view, NULL);
         }
         if (frame->linear_scene_image) {
-            vkDestroyImage(ctx->device, frame->linear_scene_image, NULL);
-        }
-        if (frame->linear_scene_memory) {
-            vkFreeMemory(ctx->device, frame->linear_scene_memory, NULL);
+            VkImage img = frame->linear_scene_image;
+            vkDestroyImage(ctx->device, img, NULL);
+            VK_Alloc_FreeImage(ctx, img);
         }
         frame->linear_scene_copy_descriptor_set = VK_NULL_HANDLE;
         frame->linear_scene_descriptor_set = VK_NULL_HANDLE;
@@ -1921,24 +2011,12 @@ static bool VK_CreateLinearSceneResources(vk_context_t *ctx)
         for (uint32_t image = 0; image < q_countof(images); ++image) {
             result = vkCreateImage(ctx->device, infos[image], NULL, images[image]);
             if (result != VK_SUCCESS) goto unavailable;
-            VkMemoryRequirements requirements;
-            vkGetImageMemoryRequirements(ctx->device, *images[image], &requirements);
-            uint32_t memory_type = VK_FindMemoryType(
-                ctx->physical_device, requirements.memoryTypeBits,
-                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-            if (memory_type == UINT32_MAX) {
-                result = VK_ERROR_FEATURE_NOT_PRESENT;
+            if (!VK_Alloc_BindImageTracked(ctx, *images[image],
+                                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                           memories[image], "linear scene image")) {
+                result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
                 goto unavailable;
             }
-            VkMemoryAllocateInfo allocation = {
-                .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-                .allocationSize = requirements.size,
-                .memoryTypeIndex = memory_type,
-            };
-            result = vkAllocateMemory(ctx->device, &allocation, NULL, memories[image]);
-            if (result != VK_SUCCESS) goto unavailable;
-            result = vkBindImageMemory(ctx->device, *images[image], *memories[image], 0);
-            if (result != VK_SUCCESS) goto unavailable;
         }
         view_info.image = frame->linear_scene_image;
         view_info.subresourceRange.levelCount = 1;
@@ -2091,13 +2169,12 @@ static void VK_DestroyBloomEmissionImages(vk_context_t *ctx)
             frame->bloom_emission_view = VK_NULL_HANDLE;
         }
         if (frame->bloom_emission_image) {
-            vkDestroyImage(ctx->device, frame->bloom_emission_image, NULL);
+            VkImage img = frame->bloom_emission_image;
+            vkDestroyImage(ctx->device, img, NULL);
+            VK_Alloc_FreeImage(ctx, img);
             frame->bloom_emission_image = VK_NULL_HANDLE;
         }
-        if (frame->bloom_emission_memory) {
-            vkFreeMemory(ctx->device, frame->bloom_emission_memory, NULL);
-            frame->bloom_emission_memory = VK_NULL_HANDLE;
-        }
+        frame->bloom_emission_memory = VK_NULL_HANDLE;
         frame->bloom_emission_initialized = false;
     }
 }
@@ -2319,29 +2396,11 @@ static bool VK_CreateBloomEmissionResources(vk_context_t *ctx)
         if (result != VK_SUCCESS) {
             goto unavailable;
         }
-        VkMemoryRequirements requirements;
-        vkGetImageMemoryRequirements(ctx->device, frame->bloom_emission_image,
-                                     &requirements);
-        uint32_t memory_type = VK_FindMemoryType(
-            ctx->physical_device, requirements.memoryTypeBits,
-            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (memory_type == UINT32_MAX) {
-            result = VK_ERROR_FEATURE_NOT_PRESENT;
-            goto unavailable;
-        }
-        VkMemoryAllocateInfo alloc_info = {
-            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-            .allocationSize = requirements.size,
-            .memoryTypeIndex = memory_type,
-        };
-        result = vkAllocateMemory(ctx->device, &alloc_info, NULL,
-                                  &frame->bloom_emission_memory);
-        if (result != VK_SUCCESS) {
-            goto unavailable;
-        }
-        result = vkBindImageMemory(ctx->device, frame->bloom_emission_image,
-                                   frame->bloom_emission_memory, 0);
-        if (result != VK_SUCCESS) {
+        if (!VK_Alloc_BindImageTracked(ctx, frame->bloom_emission_image,
+                                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                       &frame->bloom_emission_memory,
+                                       "bloom emission image")) {
+            result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
             goto unavailable;
         }
         view_info.image = frame->bloom_emission_image;
@@ -2433,29 +2492,11 @@ static bool VK_CreateLiquidSceneResources(vk_context_t *ctx)
             goto unavailable;
         }
 
-        VkMemoryRequirements requirements;
-        vkGetImageMemoryRequirements(ctx->device, frame->liquid_scene_image,
-                                     &requirements);
-        uint32_t memory_type = VK_FindMemoryType(
-            ctx->physical_device, requirements.memoryTypeBits,
-            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (memory_type == UINT32_MAX) {
-            result = VK_ERROR_FEATURE_NOT_PRESENT;
-            goto unavailable;
-        }
-        VkMemoryAllocateInfo alloc_info = {
-            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-            .allocationSize = requirements.size,
-            .memoryTypeIndex = memory_type,
-        };
-        result = vkAllocateMemory(ctx->device, &alloc_info, NULL,
-                                  &frame->liquid_scene_memory);
-        if (result != VK_SUCCESS) {
-            goto unavailable;
-        }
-        result = vkBindImageMemory(ctx->device, frame->liquid_scene_image,
-                                   frame->liquid_scene_memory, 0);
-        if (result != VK_SUCCESS) {
+        if (!VK_Alloc_BindImageTracked(ctx, frame->liquid_scene_image,
+                                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                       &frame->liquid_scene_memory,
+                                       "liquid scene image")) {
+            result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
             goto unavailable;
         }
 
@@ -2536,50 +2577,45 @@ static void VK_DestroySwapchain(vk_context_t *ctx)
             frame->presentation_depth_view = VK_NULL_HANDLE;
         }
         if (frame->presentation_depth_image) {
-            vkDestroyImage(ctx->device, frame->presentation_depth_image,
-                           NULL);
+            VkImage img = frame->presentation_depth_image;
+            vkDestroyImage(ctx->device, img, NULL);
+            VK_Alloc_FreeImage(ctx, img);
             frame->presentation_depth_image = VK_NULL_HANDLE;
         }
-        if (frame->presentation_depth_memory) {
-            vkFreeMemory(ctx->device, frame->presentation_depth_memory, NULL);
-            frame->presentation_depth_memory = VK_NULL_HANDLE;
-        }
+        frame->presentation_depth_memory = VK_NULL_HANDLE;
         if (frame->msaa_color_view) {
             vkDestroyImageView(ctx->device, frame->msaa_color_view, NULL);
             frame->msaa_color_view = VK_NULL_HANDLE;
         }
         if (frame->msaa_color_image) {
-            vkDestroyImage(ctx->device, frame->msaa_color_image, NULL);
+            VkImage img = frame->msaa_color_image;
+            vkDestroyImage(ctx->device, img, NULL);
+            VK_Alloc_FreeImage(ctx, img);
             frame->msaa_color_image = VK_NULL_HANDLE;
         }
-        if (frame->msaa_color_memory) {
-            vkFreeMemory(ctx->device, frame->msaa_color_memory, NULL);
-            frame->msaa_color_memory = VK_NULL_HANDLE;
-        }
+        frame->msaa_color_memory = VK_NULL_HANDLE;
         if (frame->msaa_depth_view) {
             vkDestroyImageView(ctx->device, frame->msaa_depth_view, NULL);
             frame->msaa_depth_view = VK_NULL_HANDLE;
         }
         if (frame->msaa_depth_image) {
-            vkDestroyImage(ctx->device, frame->msaa_depth_image, NULL);
+            VkImage img = frame->msaa_depth_image;
+            vkDestroyImage(ctx->device, img, NULL);
+            VK_Alloc_FreeImage(ctx, img);
             frame->msaa_depth_image = VK_NULL_HANDLE;
         }
-        if (frame->msaa_depth_memory) {
-            vkFreeMemory(ctx->device, frame->msaa_depth_memory, NULL);
-            frame->msaa_depth_memory = VK_NULL_HANDLE;
-        }
+        frame->msaa_depth_memory = VK_NULL_HANDLE;
         if (frame->depth_view) {
             vkDestroyImageView(ctx->device, frame->depth_view, NULL);
             frame->depth_view = VK_NULL_HANDLE;
         }
         if (frame->depth_image) {
-            vkDestroyImage(ctx->device, frame->depth_image, NULL);
+            VkImage img = frame->depth_image;
+            vkDestroyImage(ctx->device, img, NULL);
+            VK_Alloc_FreeImage(ctx, img);
             frame->depth_image = VK_NULL_HANDLE;
         }
-        if (frame->depth_memory) {
-            vkFreeMemory(ctx->device, frame->depth_memory, NULL);
-            frame->depth_memory = VK_NULL_HANDLE;
-        }
+        frame->depth_memory = VK_NULL_HANDLE;
         if (frame->in_flight_fence) {
             vkDestroyFence(ctx->device, frame->in_flight_fence, NULL);
             frame->in_flight_fence = VK_NULL_HANDLE;
@@ -5358,6 +5394,9 @@ static void VK_DestroyContext(void)
         ctx->command_pool = VK_NULL_HANDLE;
     }
 
+    VK_SaveAndDestroyPipelineCache(ctx);
+    VK_Alloc_Shutdown(ctx);
+
     if (ctx->device) {
         vkDestroyDevice(ctx->device, NULL);
         ctx->device = VK_NULL_HANDLE;
@@ -5648,6 +5687,7 @@ static void VK_R_Shutdown(bool total)
 
 static void VK_R_BeginRegistration(const char *map)
 {
+    VK_UI_BeginUploadBatch();
     VK_Entity_BeginRegistration();
     VK_World_BeginRegistration(map);
 }
@@ -5692,12 +5732,17 @@ static void VK_R_SetSky(const char *name, float rotate, bool autorotate, const v
 
 static void VK_R_EndRegistration(void)
 {
+    VK_UI_FlushUploadBatch();
     if (vk_state.initialized && vk_state.ctx.device) {
         (void)VK_WaitForSubmittedFrames(&vk_state.ctx,
                                         "vkWaitForFences(end registration)");
     }
     VK_World_EndRegistration();
     VK_Entity_EndRegistration();
+    Com_DPrintf("Vulkan: registration complete (vkAllocateMemory=%u, live_blocks=%u, live_mb=%.1f)\n",
+                VK_Alloc_GetTotalVkAllocations(&vk_state.ctx),
+                VK_Alloc_GetLiveVkBlocks(&vk_state.ctx),
+                (double)VK_Alloc_GetLiveAllocatedBytes(&vk_state.ctx) / (1024.0 * 1024.0));
 }
 
 static void VK_R_RenderFrame(const refdef_t *fd)

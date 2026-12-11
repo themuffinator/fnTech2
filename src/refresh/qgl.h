@@ -94,6 +94,18 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #ifndef GL_R16F
 #define GL_R16F 0x822D
 #endif
+#ifndef GL_PROGRAM_BINARY_RETRIEVABLE_HINT
+#define GL_PROGRAM_BINARY_RETRIEVABLE_HINT 0x8257
+#endif
+#ifndef GL_PROGRAM_BINARY_LENGTH
+#define GL_PROGRAM_BINARY_LENGTH 0x8741
+#endif
+#ifndef GL_NUM_PROGRAM_BINARY_FORMATS
+#define GL_NUM_PROGRAM_BINARY_FORMATS 0x87FE
+#endif
+#ifndef GL_PROGRAM_BINARY_FORMATS
+#define GL_PROGRAM_BINARY_FORMATS 0x87FF
+#endif
 
 // GL 1.1
 QGLAPI void (APIENTRYP qglBindTexture)(GLenum target, GLuint texture);
@@ -247,6 +259,12 @@ QGLAPI GLsync (APIENTRYP qglFenceSync)(GLenum condition, GLbitfield flags);
 // GL 4.1
 QGLAPI void (APIENTRYP qglClearDepthf)(GLfloat d);
 QGLAPI void (APIENTRYP qglDepthRangef)(GLfloat n, GLfloat f);
+QGLAPI void (APIENTRYP qglGetProgramBinary)(GLuint program, GLsizei bufSize, GLsizei *length, GLenum *binaryFormat, void *binary);
+QGLAPI void (APIENTRYP qglProgramBinary)(GLuint program, GLenum binaryFormat, const void *binary, GLsizei length);
+QGLAPI void (APIENTRYP qglProgramParameteri)(GLuint program, GLenum pname, GLint value);
+
+// GL_KHR_parallel_shader_compile
+QGLAPI void (APIENTRYP qglMaxShaderCompilerThreadsKHR)(GLuint count);
 
 // GL 4.3
 QGLAPI void (APIENTRYP qglDebugMessageCallback)(GLDEBUGPROC callback, const void *userParam);

@@ -1,0 +1,62 @@
+{
+  "record": "2026-12-11-perf03-vram-caches-and-loading",
+  "date": "2026-12-11",
+  "task_id": "PERF-03",
+  "status": "closed",
+  "platform": "windows",
+  "architectures": ["x64", "x86"],
+  "gpus": [
+    "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "Intel(R) Iris(R) Xe Graphics"
+  ],
+  "builds": {
+    "win64_dev": {"meson_tests": "10/10"},
+    "win32_dev_werror": {"meson_tests": "10/10"}
+  },
+  "measurements": {
+    "vk_q2re_base1_x64": {
+      "cold_wall_s": 4.646,
+      "warm_wall_s": 4.133,
+      "rollback_wall_s": 4.563,
+      "vk_allocate_memory": 11,
+      "live_blocks": 11,
+      "live_mb": 320.0,
+      "pipeline_cache_bytes": 1316720,
+      "validation_vuids": 0,
+      "steady_cpu_median_ms": 8.166,
+      "steady_gpu_median_ms": 2.639,
+      "steady_queue_wait_idles_sum": 0,
+      "steady_device_wait_idles_sum": 0
+    },
+    "gl_q2re_base1_x64": {
+      "cold_wall_s": 4.298,
+      "warm_wall_s": 3.768,
+      "rollback_wall_s": 2.803,
+      "program_cache_bytes": 882441,
+      "warm_cache_hits": 23,
+      "warm_cache_misses": 0,
+      "gl_errors": 0,
+      "steady_cpu_median_ms": 5.079,
+      "steady_gpu_median_ms": 2.312
+    },
+    "vk_q2_base1_x86": {
+      "cold_val_wall_s": 5.195,
+      "warm_wall_s": 3.987,
+      "vk_allocate_memory": 5,
+      "live_blocks": 5,
+      "live_mb": 128.0,
+      "validation_vuids": 0,
+      "steady_cpu_median_ms": 0.58,
+      "steady_gpu_median_ms": 0.167
+    },
+    "gl_q2_base1_x86": {
+      "cold_wall_s": 10.003,
+      "warm_wall_s": 2.175,
+      "warm_cache_hits": 16,
+      "warm_cache_misses": 0,
+      "gl_errors": 0,
+      "steady_cpu_median_ms": 1.171,
+      "steady_gpu_median_ms": 0.46
+    }
+  }
+}

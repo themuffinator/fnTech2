@@ -3,6 +3,7 @@ Copyright (C) 2026
 */
 
 #include "vk_entity.h"
+#include "vk_alloc.h"
 #include "vk_debug.h"
 
 #include "vk_entity_spv.h"
@@ -562,7 +563,9 @@ typedef struct {
     vk_md5_gpu_weight_t *md5_weights;
     uint32_t md5_weight_count;
     uint32_t md5_weight_capacity;
+    bool md5_weights_dirty;
 #endif
+    bool registering;
 
     vk_batch_t *batches;
     uint32_t batch_count;
@@ -2349,19 +2352,6 @@ static void VK_Entity_FreeAllModels(void)
     vk_entity.num_models = 0;
 }
 
-static uint32_t VK_Entity_FindMemoryType(uint32_t type_filter, VkMemoryPropertyFlags properties)
-{
-    VkPhysicalDeviceMemoryProperties mem_props;
-    vkGetPhysicalDeviceMemoryProperties(vk_entity.ctx->physical_device, &mem_props);
-    for (uint32_t i = 0; i < mem_props.memoryTypeCount; ++i) {
-        if ((type_filter & BIT(i)) &&
-            (mem_props.memoryTypes[i].propertyFlags & properties) == properties) {
-            return i;
-        }
-    }
-    return UINT32_MAX;
-}
-
 #define VK_ENTITY_STREAM_BUFFER_MIN_BYTES (64u * 1024u)
 
 static bool VK_Entity_GrowStreamBuffer(size_t current, size_t needed,
@@ -2401,16 +2391,16 @@ static void VK_Entity_DestroyBuffer(VkBuffer *buffer, VkDeviceMemory *memory,
         return;
     }
     VkDevice device = vk_entity.ctx->device;
-    if (mapped && *mapped && memory && *memory) {
-        vkUnmapMemory(device, *memory);
+    if (mapped) {
         *mapped = NULL;
     }
     if (buffer && *buffer) {
-        vkDestroyBuffer(device, *buffer, NULL);
+        VkBuffer handle = *buffer;
+        vkDestroyBuffer(device, handle, NULL);
+        VK_Alloc_FreeBuffer(vk_entity.ctx, handle);
         *buffer = VK_NULL_HANDLE;
     }
-    if (memory && *memory) {
-        vkFreeMemory(device, *memory, NULL);
+    if (memory) {
         *memory = VK_NULL_HANDLE;
     }
 }
@@ -2456,31 +2446,8 @@ static bool VK_Entity_CreateBuffer(size_t size, VkBufferUsageFlags usage,
         return false;
     }
 
-    VkMemoryRequirements requirements;
-    vkGetBufferMemoryRequirements(vk_entity.ctx->device, *out_buffer, &requirements);
-    uint32_t memory_index = VK_Entity_FindMemoryType(requirements.memoryTypeBits,
-                                                     properties);
-    if (memory_index == UINT32_MAX) {
-        Com_SetLastError(va("Vulkan entity: suitable %s memory type not found", what));
-        VK_Entity_DestroyBuffer(out_buffer, out_memory, out_mapped);
-        return false;
-    }
-
-    VkMemoryAllocateInfo alloc_info = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = memory_index,
-    };
-    if (!VK_Entity_Check(vkAllocateMemory(vk_entity.ctx->device, &alloc_info, NULL,
-                                          out_memory), what) ||
-        !VK_Entity_Check(vkBindBufferMemory(vk_entity.ctx->device, *out_buffer,
-                                            *out_memory, 0), what)) {
-        VK_Entity_DestroyBuffer(out_buffer, out_memory, out_mapped);
-        return false;
-    }
-    if (out_mapped &&
-        !VK_Entity_Check(vkMapMemory(vk_entity.ctx->device, *out_memory, 0,
-                                     size, 0, out_mapped), what)) {
+    if (!VK_Alloc_BindBufferTracked(vk_entity.ctx, *out_buffer, properties,
+                                    out_memory, out_mapped, what)) {
         VK_Entity_DestroyBuffer(out_buffer, out_memory, out_mapped);
         return false;
     }
@@ -2766,6 +2733,7 @@ static bool VK_Entity_UploadMd5WeightBuffer(void)
     vk_entity.gpu_md5_weight_buffer = new_buffer;
     vk_entity.gpu_md5_weight_memory = new_memory;
     vk_entity.gpu_md5_weight_buffer_bytes = bytes;
+    vk_entity.md5_weights_dirty = false;
     VK_Entity_UpdateMd5DescriptorSets();
     VK_Debug_RecordUpload(VK_DEBUG_DOMAIN_ENTITY, bytes);
     return true;
@@ -2905,7 +2873,11 @@ static bool VK_Entity_CreateMd5GpuResources(vk_md5_t *md5)
     }
 
     if (ok) {
-        ok = VK_Entity_UploadMd5WeightBuffer();
+        if (vk_entity.registering) {
+            vk_entity.md5_weights_dirty = true;
+        } else {
+            ok = VK_Entity_UploadMd5WeightBuffer();
+        }
     }
     if (!ok) {
         vk_entity.md5_weight_count = initial_weight_count;
@@ -7407,28 +7379,49 @@ static bool VK_Entity_LoadMD2(vk_model_t *model, const byte *raw, size_t len)
         Com_DPrintf("%s has %u bad triangles\n", model->name, (max_indices - num_indices) / 3);
     }
 
-    for (uint32_t i = 0; i < num_indices; i++) {
-        remap[i] = UINT16_MAX;
+    uint32_t hash_cap = 16u;
+    while (hash_cap < num_indices * 2u) {
+        hash_cap <<= 1;
     }
+    uint32_t *hash_slots = malloc((size_t)hash_cap * sizeof(*hash_slots));
+    if (!hash_slots) {
+        goto fail;
+    }
+    memset(hash_slots, 0xff, (size_t)hash_cap * sizeof(*hash_slots));
+    const uint32_t hash_mask = hash_cap - 1u;
 
     for (uint32_t i = 0; i < num_indices; i++) {
-        if (remap[i] != UINT16_MAX) {
-            continue;
-        }
-        for (uint32_t j = i + 1; j < num_indices; j++) {
-            if (vert_indices[i] == vert_indices[j] &&
-                st[tc_indices[i]].s == st[tc_indices[j]].s &&
-                st[tc_indices[i]].t == st[tc_indices[j]].t) {
-                remap[j] = (uint16_t)i;
-                final_indices[j] = (uint16_t)num_vertices;
+        const uint16_t v = vert_indices[i];
+        const int16_t s = st[tc_indices[i]].s;
+        const int16_t t = st[tc_indices[i]].t;
+        uint32_t h = ((uint32_t)v * 2654435761u) ^
+                     ((uint32_t)(uint16_t)s * 2246822519u) ^
+                     ((uint32_t)(uint16_t)t * 3266489917u);
+        uint32_t slot = h & hash_mask;
+        bool found = false;
+        while (hash_slots[slot] != UINT32_MAX) {
+            const uint32_t existing = hash_slots[slot];
+            if (vert_indices[existing] == v &&
+                st[tc_indices[existing]].s == s &&
+                st[tc_indices[existing]].t == t) {
+                remap[i] = (uint16_t)existing;
+                final_indices[i] = final_indices[existing];
+                found = true;
+                break;
             }
+            slot = (slot + 1u) & hash_mask;
         }
-        if (num_vertices == UINT16_MAX) {
-            goto fail;
+        if (!found) {
+            if (num_vertices == UINT16_MAX) {
+                free(hash_slots);
+                goto fail;
+            }
+            hash_slots[slot] = i;
+            remap[i] = (uint16_t)i;
+            final_indices[i] = (uint16_t)num_vertices++;
         }
-        remap[i] = (uint16_t)i;
-        final_indices[i] = (uint16_t)num_vertices++;
     }
+    free(hash_slots);
 
     size_t frame_vertices = 0;
     size_t vector_components = 0;
@@ -8330,7 +8323,7 @@ static bool VK_Entity_CreatePipelineEx(vk_context_t *ctx, vk_entity_blend_t blen
         .subpass = 0,
     };
 
-    bool ok = VK_Entity_Check(vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1, &info, NULL, out_pipeline),
+    bool ok = VK_Entity_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1, &info, NULL, out_pipeline),
                               bloom_depth_sample ?
                                   "vkCreateGraphicsPipelines(entity rim bloom depth sample)" :
                               bloom_extract ? "vkCreateGraphicsPipelines(entity bloom extract)" :
@@ -8363,7 +8356,7 @@ static bool VK_Entity_CreatePipelineEx(vk_context_t *ctx, vk_entity_blend_t blen
         multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         info.renderPass = ctx->scene_single_sample_render_pass;
         ok = VK_Entity_Check(vkCreateGraphicsPipelines(
-                                 ctx->device, VK_NULL_HANDLE, 1, &info, NULL,
+                                 ctx->device, ctx->pipeline_cache, 1, &info, NULL,
                                  &single_sample_pipeline),
                              "vkCreateGraphicsPipelines(entity single sample)");
         if (ok) {
@@ -9458,6 +9451,7 @@ void VK_Entity_BeginRegistration(void)
     if (!vk_entity.initialized) {
         return;
     }
+    vk_entity.registering = true;
     vk_entity.registration_sequence++;
     if (vk_entity.registration_sequence <= 0) {
         vk_entity.registration_sequence = 1;
@@ -9469,6 +9463,12 @@ void VK_Entity_EndRegistration(void)
     if (!vk_entity.initialized) {
         return;
     }
+    vk_entity.registering = false;
+#if USE_MD5
+    if (vk_entity.md5_weights_dirty) {
+        (void)VK_Entity_UploadMd5WeightBuffer();
+    }
+#endif
 
     for (int i = 0; i < vk_entity.num_models; i++) {
         vk_model_t *model = &vk_entity.models[i];
@@ -9599,6 +9599,11 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
 
 void VK_Entity_RenderFrame(const refdef_t *fd)
 {
+#if USE_MD5
+    if (vk_entity.md5_weights_dirty) {
+        (void)VK_Entity_UploadMd5WeightBuffer();
+    }
+#endif
     vk_entity_frame_buffer_t *frame = VK_Entity_CurrentFrameBuffer();
     if (frame) {
         frame->vertex_upload_bytes = 0;

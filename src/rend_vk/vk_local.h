@@ -127,10 +127,23 @@ typedef struct vk_scene_pipeline_variant_s {
 
 #define VK_MAX_SCENE_PIPELINE_VARIANTS 128
 
+typedef struct vk_allocator_s vk_allocator_t;
+
+typedef struct vk_allocation_s {
+    VkDeviceMemory memory;
+    VkDeviceSize offset;
+    VkDeviceSize size;
+    void *mapped;
+    uint32_t block_index;
+    bool valid;
+} vk_allocation_t;
+
 typedef struct vk_context_s {
     VkInstance instance;
     VkPhysicalDevice physical_device;
     VkDevice device;
+    vk_allocator_t *allocator;
+    VkPipelineCache pipeline_cache;
     char device_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
     VkPhysicalDeviceType device_type;
     // Device-level sampler capability is selected once with the logical

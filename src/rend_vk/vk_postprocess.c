@@ -8,6 +8,7 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "vk_postprocess.h"
+#include "vk_alloc.h"
 
 #include "vk_bloom_spv.h"
 #include "vk_crt_spv.h"
@@ -336,10 +337,6 @@ static bool VK_PostProcess_Check(VkResult result, const char *what)
     return false;
 }
 
-static uint32_t VK_PostProcess_FindMemoryType(VkPhysicalDevice physical_device,
-                                              uint32_t type_filter,
-                                              VkMemoryPropertyFlags properties);
-
 static void VK_PostProcess_DestroyBlurKernelResources(void)
 {
     vk_context_t *ctx = vk_postprocess.ctx;
@@ -350,18 +347,14 @@ static void VK_PostProcess_DestroyBlurKernelResources(void)
     for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
         vk_postprocess_frame_resources_t *frame =
             &vk_postprocess.frame_resources[i];
-        if (frame->blur_kernel_mapped) {
-            vkUnmapMemory(ctx->device, frame->blur_kernel_memory);
-            frame->blur_kernel_mapped = NULL;
-        }
+        frame->blur_kernel_mapped = NULL;
         if (frame->blur_kernel_buffer) {
-            vkDestroyBuffer(ctx->device, frame->blur_kernel_buffer, NULL);
+            VkBuffer buf = frame->blur_kernel_buffer;
+            vkDestroyBuffer(ctx->device, buf, NULL);
+            VK_Alloc_FreeBuffer(ctx, buf);
             frame->blur_kernel_buffer = VK_NULL_HANDLE;
         }
-        if (frame->blur_kernel_memory) {
-            vkFreeMemory(ctx->device, frame->blur_kernel_memory, NULL);
-            frame->blur_kernel_memory = VK_NULL_HANDLE;
-        }
+        frame->blur_kernel_memory = VK_NULL_HANDLE;
         frame->blur_kernel_descriptor_set = VK_NULL_HANDLE;
         frame->direct_scene_kernel_descriptor_set = VK_NULL_HANDLE;
         frame->auto_exposure_kernel_descriptor_set = VK_NULL_HANDLE;
@@ -407,38 +400,14 @@ static bool VK_PostProcess_CreateBlurKernelBuffer(
         return false;
     }
 
-    VkMemoryRequirements requirements;
-    vkGetBufferMemoryRequirements(ctx->device, frame->blur_kernel_buffer,
-                                  &requirements);
-    uint32_t memory_type = VK_PostProcess_FindMemoryType(
-        ctx->physical_device, requirements.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (memory_type == UINT32_MAX) {
-        Com_WPrintf("Vulkan post-process: host-visible blur-kernel memory is unavailable\n");
-        return false;
-    }
-
-    VkMemoryAllocateInfo allocation_info = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = memory_type,
-    };
-    if (!VK_PostProcess_Check(vkAllocateMemory(ctx->device, &allocation_info,
-                                                NULL,
-                                                &frame->blur_kernel_memory),
-                              "vkAllocateMemory(blur kernel)")) {
-        return false;
-    }
-    if (!VK_PostProcess_Check(vkBindBufferMemory(ctx->device,
-                                                  frame->blur_kernel_buffer,
-                                                  frame->blur_kernel_memory, 0),
-                              "vkBindBufferMemory(blur kernel)")) {
-        return false;
-    }
-    if (!VK_PostProcess_Check(vkMapMemory(ctx->device, frame->blur_kernel_memory,
-                                           0, requirements.size, 0,
-                                           &frame->blur_kernel_mapped),
-                              "vkMapMemory(blur kernel)")) {
+    if (!VK_Alloc_BindBufferTracked(ctx, frame->blur_kernel_buffer,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                    &frame->blur_kernel_memory,
+                                    &frame->blur_kernel_mapped,
+                                    "blur kernel")) {
+        vkDestroyBuffer(ctx->device, frame->blur_kernel_buffer, NULL);
+        frame->blur_kernel_buffer = VK_NULL_HANDLE;
         return false;
     }
     memset(frame->blur_kernel_mapped, 0, sizeof(vk_postprocess_blur_kernel_t));
@@ -971,22 +940,6 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
     frame->descriptor_generation = vk_postprocess.descriptor_generation;
 }
 
-static uint32_t VK_PostProcess_FindMemoryType(VkPhysicalDevice physical_device,
-                                               uint32_t type_filter,
-                                               VkMemoryPropertyFlags properties)
-{
-    VkPhysicalDeviceMemoryProperties memory_properties;
-    vkGetPhysicalDeviceMemoryProperties(physical_device, &memory_properties);
-    for (uint32_t i = 0; i < memory_properties.memoryTypeCount; i++) {
-        if ((type_filter & BIT(i)) &&
-            (memory_properties.memoryTypes[i].propertyFlags & properties) ==
-                properties) {
-            return i;
-        }
-    }
-    return UINT32_MAX;
-}
-
 static void VK_PostProcess_DestroyBloomImage(vk_postprocess_bloom_image_t *image)
 {
     if (!image || !vk_postprocess.ctx || !vk_postprocess.ctx->device) {
@@ -1007,13 +960,12 @@ static void VK_PostProcess_DestroyBloomImage(vk_postprocess_bloom_image_t *image
         image->render_view = VK_NULL_HANDLE;
     }
     if (image->image) {
-        vkDestroyImage(device, image->image, NULL);
+        VkImage img = image->image;
+        vkDestroyImage(device, img, NULL);
+        VK_Alloc_FreeImage(vk_postprocess.ctx, img);
         image->image = VK_NULL_HANDLE;
     }
-    if (image->memory) {
-        vkFreeMemory(device, image->memory, NULL);
-        image->memory = VK_NULL_HANDLE;
-    }
+    image->memory = VK_NULL_HANDLE;
     image->mip_levels = 0;
     image->initialized = false;
     image->mip_chain_initialized = false;
@@ -1111,31 +1063,9 @@ static bool VK_PostProcess_CreateTargetImage(uint32_t width, uint32_t height,
         return false;
     }
 
-    VkMemoryRequirements requirements;
-    vkGetImageMemoryRequirements(ctx->device, image->image, &requirements);
-    uint32_t memory_type = VK_PostProcess_FindMemoryType(
-        ctx->physical_device, requirements.memoryTypeBits,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (memory_type == UINT32_MAX) {
-        Com_SetLastError("Vulkan postprocess: suitable image memory type not found");
-        VK_PostProcess_DestroyBloomImage(image);
-        return false;
-    }
-
-    VkMemoryAllocateInfo alloc_info = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = memory_type,
-    };
-    if (!VK_PostProcess_Check(vkAllocateMemory(ctx->device, &alloc_info, NULL,
-                                                &image->memory),
-                              "vkAllocateMemory(postprocess)")) {
-        VK_PostProcess_DestroyBloomImage(image);
-        return false;
-    }
-    if (!VK_PostProcess_Check(vkBindImageMemory(ctx->device, image->image,
-                                                 image->memory, 0),
-                              "vkBindImageMemory(postprocess)")) {
+    if (!VK_Alloc_BindImageTracked(ctx, image->image,
+                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                   &image->memory, "postprocess target")) {
         VK_PostProcess_DestroyBloomImage(image);
         return false;
     }
@@ -1911,7 +1841,7 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
         .subpass = 0,
     };
     bool created = VK_PostProcess_Check(
-        vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+        vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
                                   &pipeline_info, NULL,
                                   &vk_postprocess.final_pipeline),
         "vkCreateGraphicsPipelines(final postprocess)");
@@ -1919,7 +1849,7 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
         pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
         stages[1].module = frag_shader;
         created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
                                       &pipeline_info, NULL,
                                       &vk_postprocess.auto_exposure_pipeline),
             "vkCreateGraphicsPipelines(auto exposure)");
@@ -1928,7 +1858,7 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
         pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
         stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_COPY];
         created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
                                       &pipeline_info, NULL,
                                       &vk_postprocess.bloom_copy_pipeline),
             "vkCreateGraphicsPipelines(bloom copy)");
@@ -1937,7 +1867,7 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
         pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
         stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_PREFILTER];
         created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
                                       &pipeline_info, NULL,
                                       &vk_postprocess.bloom_prefilter_pipeline),
             "vkCreateGraphicsPipelines(bloom prefilter)");
@@ -1946,7 +1876,7 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
         pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
         stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_BLUR_X];
         created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
                                       &pipeline_info, NULL,
                                       &vk_postprocess.bloom_blur_x_pipeline),
             "vkCreateGraphicsPipelines(bloom blur X)");
@@ -1955,7 +1885,7 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
         pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
         stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_BLUR_Y];
         created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
                                       &pipeline_info, NULL,
                                       &vk_postprocess.bloom_blur_y_pipeline),
             "vkCreateGraphicsPipelines(bloom blur Y)");
@@ -1964,7 +1894,7 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
         pipeline_info.renderPass = vk_postprocess.dof_coc_render_pass;
         stages[1].module = dof_frag_shader;
         created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
                                       &pipeline_info, NULL,
                                       &vk_postprocess.dof_coc_pipeline),
             "vkCreateGraphicsPipelines(DOF CoC)");
@@ -1973,7 +1903,7 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
         pipeline_info.renderPass = vk_postprocess.dof_half_render_pass;
         stages[1].module = dof_frag_shader;
         created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
                                       &pipeline_info, NULL,
                                       &vk_postprocess.dof_half_pipeline),
             "vkCreateGraphicsPipelines(DOF half)");
@@ -1982,7 +1912,7 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
         pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
         stages[1].module = dof_frag_shader;
         created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
                                       &pipeline_info, NULL,
                                       &vk_postprocess.dof_pipeline),
             "vkCreateGraphicsPipelines(DOF combine)");
@@ -1991,7 +1921,7 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
         pipeline_info.renderPass = ctx->presentation_load_render_pass;
         stages[1].module = crt_frag_shader;
         created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
                                       &pipeline_info, NULL,
                                       &vk_postprocess.crt_pipeline),
             "vkCreateGraphicsPipelines(CRT)");

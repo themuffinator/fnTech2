@@ -8,6 +8,7 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "vk_world.h"
+#include "vk_alloc.h"
 #include "vk_debug.h"
 
 #include "vk_shadow.h"
@@ -510,21 +511,6 @@ static inline bool VK_World_IsWorldFaceIndex(const bsp_t *bsp, int face_index)
     return vk_world.world_face_mask[face_index] != 0;
 }
 
-static uint32_t VK_World_FindMemoryType(uint32_t type_filter, VkMemoryPropertyFlags properties)
-{
-    VkPhysicalDeviceMemoryProperties mem_props;
-    vkGetPhysicalDeviceMemoryProperties(vk_world.ctx->physical_device, &mem_props);
-
-    for (uint32_t i = 0; i < mem_props.memoryTypeCount; ++i) {
-        if ((type_filter & BIT(i)) &&
-            (mem_props.memoryTypes[i].propertyFlags & properties) == properties) {
-            return i;
-        }
-    }
-
-    return UINT32_MAX;
-}
-
 static void VK_World_DestroyVertexBuffer(void)
 {
     if (!vk_world.ctx || !vk_world.ctx->device) {
@@ -534,14 +520,13 @@ static void VK_World_DestroyVertexBuffer(void)
     VkDevice device = vk_world.ctx->device;
 
     if (vk_world.vertex_buffer) {
-        vkDestroyBuffer(device, vk_world.vertex_buffer, NULL);
+        VkBuffer buf = vk_world.vertex_buffer;
+        vkDestroyBuffer(device, buf, NULL);
+        VK_Alloc_FreeBuffer(vk_world.ctx, buf);
         vk_world.vertex_buffer = VK_NULL_HANDLE;
     }
 
-    if (vk_world.vertex_memory) {
-        vkFreeMemory(device, vk_world.vertex_memory, NULL);
-        vk_world.vertex_memory = VK_NULL_HANDLE;
-    }
+    vk_world.vertex_memory = VK_NULL_HANDLE;
 
     vk_world.vertex_buffer_bytes = 0;
     vk_world.vertex_count = 0;
@@ -598,20 +583,16 @@ static void VK_World_DestroyFrameVertexBuffer(vk_world_frame_buffer_t *frame)
 
     VkDevice device = vk_world.ctx->device;
 
-    if (frame->vertex_mapped && frame->vertex_memory) {
-        vkUnmapMemory(device, frame->vertex_memory);
-        frame->vertex_mapped = NULL;
-    }
+    frame->vertex_mapped = NULL;
 
     if (frame->vertex_buffer) {
-        vkDestroyBuffer(device, frame->vertex_buffer, NULL);
+        VkBuffer buf = frame->vertex_buffer;
+        vkDestroyBuffer(device, buf, NULL);
+        VK_Alloc_FreeBuffer(vk_world.ctx, buf);
         frame->vertex_buffer = VK_NULL_HANDLE;
     }
 
-    if (frame->vertex_memory) {
-        vkFreeMemory(device, frame->vertex_memory, NULL);
-        frame->vertex_memory = VK_NULL_HANDLE;
-    }
+    frame->vertex_memory = VK_NULL_HANDLE;
 }
 
 static void VK_World_DestroySkyVertexBuffer(void)
@@ -623,14 +604,13 @@ static void VK_World_DestroySkyVertexBuffer(void)
     VkDevice device = vk_world.ctx->device;
 
     if (vk_world.sky_vertex_buffer) {
-        vkDestroyBuffer(device, vk_world.sky_vertex_buffer, NULL);
+        VkBuffer buf = vk_world.sky_vertex_buffer;
+        vkDestroyBuffer(device, buf, NULL);
+        VK_Alloc_FreeBuffer(vk_world.ctx, buf);
         vk_world.sky_vertex_buffer = VK_NULL_HANDLE;
     }
 
-    if (vk_world.sky_vertex_memory) {
-        vkFreeMemory(device, vk_world.sky_vertex_memory, NULL);
-        vk_world.sky_vertex_memory = VK_NULL_HANDLE;
-    }
+    vk_world.sky_vertex_memory = VK_NULL_HANDLE;
 
     vk_world.sky_vertex_buffer_bytes = 0;
     vk_world.sky_vertex_count = 0;
@@ -644,13 +624,12 @@ static void VK_World_DestroySkyPortalVertexBuffer(void)
 
     VkDevice device = vk_world.ctx->device;
     if (vk_world.sky_portal_vertex_buffer) {
-        vkDestroyBuffer(device, vk_world.sky_portal_vertex_buffer, NULL);
+        VkBuffer buf = vk_world.sky_portal_vertex_buffer;
+        vkDestroyBuffer(device, buf, NULL);
+        VK_Alloc_FreeBuffer(vk_world.ctx, buf);
         vk_world.sky_portal_vertex_buffer = VK_NULL_HANDLE;
     }
-    if (vk_world.sky_portal_vertex_memory) {
-        vkFreeMemory(device, vk_world.sky_portal_vertex_memory, NULL);
-        vk_world.sky_portal_vertex_memory = VK_NULL_HANDLE;
-    }
+    vk_world.sky_portal_vertex_memory = VK_NULL_HANDLE;
     vk_world.sky_portal_vertex_buffer_bytes = 0;
     vk_world.sky_portal_vertex_count = 0;
 }
@@ -668,13 +647,12 @@ static void VK_World_DestroySkyTextureArray(void)
         vk_world.sky_array_view = VK_NULL_HANDLE;
     }
     if (vk_world.sky_array_image) {
-        vkDestroyImage(device, vk_world.sky_array_image, NULL);
+        VkImage img = vk_world.sky_array_image;
+        vkDestroyImage(device, img, NULL);
+        VK_Alloc_FreeImage(vk_world.ctx, img);
         vk_world.sky_array_image = VK_NULL_HANDLE;
     }
-    if (vk_world.sky_array_memory) {
-        vkFreeMemory(device, vk_world.sky_array_memory, NULL);
-        vk_world.sky_array_memory = VK_NULL_HANDLE;
-    }
+    vk_world.sky_array_memory = VK_NULL_HANDLE;
 }
 
 static bool VK_World_CreateVertexBuffer(size_t size)
@@ -695,35 +673,11 @@ static bool VK_World_CreateVertexBuffer(size_t size)
         return false;
     }
 
-    VkMemoryRequirements requirements;
-    vkGetBufferMemoryRequirements(device, vk_world.vertex_buffer, &requirements);
-
-    uint32_t memory_index = VK_World_FindMemoryType(requirements.memoryTypeBits,
-                                                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (memory_index == UINT32_MAX) {
-        Com_SetLastError("Vulkan world: suitable device-local vertex memory type not found");
+    if (!VK_Alloc_BindBufferTracked(vk_world.ctx, vk_world.vertex_buffer,
+                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                    &vk_world.vertex_memory, NULL,
+                                    "world vertices")) {
         vkDestroyBuffer(device, vk_world.vertex_buffer, NULL);
-        vk_world.vertex_buffer = VK_NULL_HANDLE;
-        return false;
-    }
-
-    VkMemoryAllocateInfo alloc_info = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = memory_index,
-    };
-
-    if (!VK_World_Check(vkAllocateMemory(device, &alloc_info, NULL, &vk_world.vertex_memory),
-                        "vkAllocateMemory")) {
-        vkDestroyBuffer(device, vk_world.vertex_buffer, NULL);
-        vk_world.vertex_buffer = VK_NULL_HANDLE;
-        return false;
-    }
-
-    if (!VK_World_Check(vkBindBufferMemory(device, vk_world.vertex_buffer, vk_world.vertex_memory, 0),
-                        "vkBindBufferMemory")) {
-        vkDestroyBuffer(device, vk_world.vertex_buffer, NULL);
-        vkFreeMemory(device, vk_world.vertex_memory, NULL);
         vk_world.vertex_buffer = VK_NULL_HANDLE;
         vk_world.vertex_memory = VK_NULL_HANDLE;
         return false;
@@ -742,16 +696,16 @@ static void VK_World_DestroyStagingBuffer(VkBuffer *buffer,
     }
 
     VkDevice device = vk_world.ctx->device;
-    if (*mapped && *memory) {
-        vkUnmapMemory(device, *memory);
+    if (mapped) {
         *mapped = NULL;
     }
     if (*buffer) {
-        vkDestroyBuffer(device, *buffer, NULL);
+        VkBuffer buf = *buffer;
+        vkDestroyBuffer(device, buf, NULL);
+        VK_Alloc_FreeBuffer(vk_world.ctx, buf);
         *buffer = VK_NULL_HANDLE;
     }
-    if (*memory) {
-        vkFreeMemory(device, *memory, NULL);
+    if (memory) {
         *memory = VK_NULL_HANDLE;
     }
 }
@@ -776,34 +730,11 @@ static bool VK_World_CreateStagingBuffer(size_t size, VkBuffer *out_buffer,
         return false;
     }
 
-    VkMemoryRequirements requirements;
-    vkGetBufferMemoryRequirements(device, *out_buffer, &requirements);
-    uint32_t memory_index = VK_World_FindMemoryType(
-        requirements.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (memory_index == UINT32_MAX) {
-        Com_SetLastError("Vulkan world: suitable staging memory type not found");
-        VK_World_DestroyStagingBuffer(out_buffer, out_memory, out_mapped);
-        return false;
-    }
-
-    VkMemoryAllocateInfo alloc_info = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = memory_index,
-    };
-    if (!VK_World_Check(vkAllocateMemory(device, &alloc_info, NULL, out_memory),
-                        "vkAllocateMemory(world staging)")) {
-        VK_World_DestroyStagingBuffer(out_buffer, out_memory, out_mapped);
-        return false;
-    }
-    if (!VK_World_Check(vkBindBufferMemory(device, *out_buffer, *out_memory, 0),
-                        "vkBindBufferMemory(world staging)")) {
-        VK_World_DestroyStagingBuffer(out_buffer, out_memory, out_mapped);
-        return false;
-    }
-    if (!VK_World_Check(vkMapMemory(device, *out_memory, 0, size, 0, out_mapped),
-                        "vkMapMemory(world staging)")) {
+    if (!VK_Alloc_BindBufferTracked(vk_world.ctx, *out_buffer,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                    out_memory, out_mapped,
+                                    "world staging")) {
         VK_World_DestroyStagingBuffer(out_buffer, out_memory, out_mapped);
         return false;
     }
@@ -903,41 +834,11 @@ static bool VK_World_CreateFrameVertexBuffer(vk_world_frame_buffer_t *frame)
         return false;
     }
 
-    VkMemoryRequirements requirements;
-    vkGetBufferMemoryRequirements(device, frame->vertex_buffer,
-                                  &requirements);
-    uint32_t memory_index = VK_World_FindMemoryType(
-        requirements.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (memory_index == UINT32_MAX) {
-        Com_SetLastError("Vulkan world: suitable animation-frame memory type not found");
-        VK_World_DestroyFrameVertexBuffer(frame);
-        return false;
-    }
-
-    VkMemoryAllocateInfo alloc_info = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = memory_index,
-    };
-    if (!VK_World_Check(vkAllocateMemory(device, &alloc_info, NULL,
-                                         &frame->vertex_memory),
-                        "vkAllocateMemory(world animation frame)")) {
-        VK_World_DestroyFrameVertexBuffer(frame);
-        return false;
-    }
-
-    if (!VK_World_Check(vkBindBufferMemory(device, frame->vertex_buffer,
-                                           frame->vertex_memory, 0),
-                        "vkBindBufferMemory(world animation frame)")) {
-        VK_World_DestroyFrameVertexBuffer(frame);
-        return false;
-    }
-
-    if (!VK_World_Check(vkMapMemory(device, frame->vertex_memory, 0,
-                                    sizeof(vk_world_frame_vertex_t), 0,
-                                    &frame->vertex_mapped),
-                        "vkMapMemory(world animation frame)")) {
+    if (!VK_Alloc_BindBufferTracked(vk_world.ctx, frame->vertex_buffer,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                    &frame->vertex_memory, &frame->vertex_mapped,
+                                    "world animation frame")) {
         VK_World_DestroyFrameVertexBuffer(frame);
         return false;
     }
@@ -1007,30 +908,11 @@ static bool VK_World_CreateSkyPortalVertexBuffer(size_t bytes)
         return false;
     }
 
-    VkMemoryRequirements requirements;
-    vkGetBufferMemoryRequirements(device, vk_world.sky_portal_vertex_buffer,
-                                  &requirements);
-    const uint32_t memory_index = VK_World_FindMemoryType(
-        requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (memory_index == UINT32_MAX) {
-        Com_SetLastError("Vulkan world: suitable device-local sky portal memory type not found");
-        VK_World_DestroySkyPortalVertexBuffer();
-        return false;
-    }
-
-    const VkMemoryAllocateInfo alloc_info = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = memory_index,
-    };
-    if (!VK_World_Check(vkAllocateMemory(device, &alloc_info, NULL,
-                                         &vk_world.sky_portal_vertex_memory),
-                        "vkAllocateMemory(sky portals)") ||
-        !VK_World_Check(vkBindBufferMemory(device,
-                                           vk_world.sky_portal_vertex_buffer,
-                                           vk_world.sky_portal_vertex_memory,
-                                           0),
-                        "vkBindBufferMemory(sky portals)")) {
+    if (!VK_Alloc_BindBufferTracked(vk_world.ctx,
+                                    vk_world.sky_portal_vertex_buffer,
+                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                    &vk_world.sky_portal_vertex_memory, NULL,
+                                    "sky portals")) {
         VK_World_DestroySkyPortalVertexBuffer();
         return false;
     }
@@ -1150,31 +1032,10 @@ static bool VK_World_UploadSkyVertices(const vk_world_vertex_t *vertices, uint32
         return false;
     }
 
-    VkMemoryRequirements requirements;
-    vkGetBufferMemoryRequirements(device, vk_world.sky_vertex_buffer, &requirements);
-
-    uint32_t memory_index = VK_World_FindMemoryType(requirements.memoryTypeBits,
-                                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (memory_index == UINT32_MAX) {
-        Com_SetLastError("Vulkan world: suitable device-local sky vertex memory type not found");
-        VK_World_DestroySkyVertexBuffer();
-        return false;
-    }
-
-    VkMemoryAllocateInfo alloc_info = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = memory_index,
-    };
-    if (!VK_World_Check(vkAllocateMemory(device, &alloc_info, NULL, &vk_world.sky_vertex_memory),
-                        "vkAllocateMemory(sky)")) {
-        VK_World_DestroySkyVertexBuffer();
-        return false;
-    }
-
-    if (!VK_World_Check(vkBindBufferMemory(device, vk_world.sky_vertex_buffer,
-                                           vk_world.sky_vertex_memory, 0),
-                        "vkBindBufferMemory(sky)")) {
+    if (!VK_Alloc_BindBufferTracked(vk_world.ctx, vk_world.sky_vertex_buffer,
+                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                    &vk_world.sky_vertex_memory, NULL,
+                                    "sky vertices")) {
         VK_World_DestroySkyVertexBuffer();
         return false;
     }
@@ -1208,6 +1069,7 @@ static bool VK_World_CreateSkyTextureArray(void)
     if (!vk_world.ctx || !vk_world.ctx->device) {
         return false;
     }
+    VK_UI_FlushUploadBatch();
 
     VkImage source_images[VK_WORLD_SKY_FACE_COUNT] = { VK_NULL_HANDLE };
     int width = 0;
@@ -1251,26 +1113,10 @@ static bool VK_World_CreateSkyTextureArray(void)
         return false;
     }
 
-    VkMemoryRequirements requirements;
-    vkGetImageMemoryRequirements(device, vk_world.sky_array_image, &requirements);
-    uint32_t memory_index = VK_World_FindMemoryType(requirements.memoryTypeBits,
-                                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (memory_index == UINT32_MAX) {
-        Com_SetLastError("Vulkan world: suitable device-local sky array memory type not found");
-        VK_World_DestroySkyTextureArray();
-        return false;
-    }
-    VkMemoryAllocateInfo alloc_info = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = memory_index,
-    };
-    if (!VK_World_Check(vkAllocateMemory(device, &alloc_info, NULL,
-                                         &vk_world.sky_array_memory),
-                        "vkAllocateMemory(sky array)") ||
-        !VK_World_Check(vkBindImageMemory(device, vk_world.sky_array_image,
-                                          vk_world.sky_array_memory, 0),
-                        "vkBindImageMemory(sky array)")) {
+    if (!VK_Alloc_BindImageTracked(vk_world.ctx, vk_world.sky_array_image,
+                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                   &vk_world.sky_array_memory,
+                                   "sky array")) {
         VK_World_DestroySkyTextureArray();
         return false;
     }
@@ -3226,7 +3072,7 @@ static bool VK_World_CreatePipelineVariant(vk_context_t *ctx, bool alpha_blend,
         sky_array ? "vkCreateGraphicsPipelines(world sky array)" :
         alpha_blend ? "vkCreateGraphicsPipelines(world alpha)" :
         "vkCreateGraphicsPipelines(world opaque)";
-    bool ok = VK_World_Check(vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+    bool ok = VK_World_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
                                                        &info, NULL, out_pipeline),
                              pipeline_name);
 
@@ -3239,7 +3085,7 @@ static bool VK_World_CreatePipelineVariant(vk_context_t *ctx, bool alpha_blend,
         multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         info.renderPass = ctx->scene_single_sample_render_pass;
         ok = VK_World_Check(vkCreateGraphicsPipelines(
-                                ctx->device, VK_NULL_HANDLE, 1, &info, NULL,
+                                ctx->device, ctx->pipeline_cache, 1, &info, NULL,
                                 &single_sample_pipeline),
                             "vkCreateGraphicsPipelines(world single sample)");
         if (ok) {

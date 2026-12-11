@@ -394,29 +394,50 @@ static int MOD_LoadMD2(model_t *model, const void *rawdata, size_t length)
         return Q_ERR_INVALID_FORMAT;
     }
 
-    for (i = 0; i < numindices; i++)
-        remap[i] = 0xFFFF;
-
-    // remap all triangle indices
+    // remap all triangle indices in O(N) via open-addressed hash table
     numverts = 0;
     src_tc = (dmd2stvert_t *)((byte *)rawdata + header.ofs_st);
-    for (i = 0; i < numindices; i++) {
-        if (remap[i] != 0xFFFF)
-            continue; // already remapped
+    {
+        uint32_t table_cap = 64;
+        while (table_cap < (uint32_t)numindices * 2u) {
+            table_cap <<= 1;
+        }
+        uint32_t table_mask = table_cap - 1u;
+        uint16_t *hash_table = Z_Malloc(table_cap * sizeof(uint16_t));
+        memset(hash_table, 0xFF, table_cap * sizeof(uint16_t));
 
-        for (j = i + 1; j < numindices; j++) {
-            if (vertIndices[i] == vertIndices[j] &&
-                (src_tc[tcIndices[i]].s == src_tc[tcIndices[j]].s &&
-                 src_tc[tcIndices[i]].t == src_tc[tcIndices[j]].t)) {
-                // duplicate vertex
-                remap[j] = i;
-                finalIndices[j] = numverts;
+        for (i = 0; i < numindices; i++) {
+            uint16_t v_idx = vertIndices[i];
+            int16_t s_val = src_tc[tcIndices[i]].s;
+            int16_t t_val = src_tc[tcIndices[i]].t;
+            uint64_t key = (uint64_t)v_idx |
+                           ((uint64_t)(uint16_t)s_val << 16) |
+                           ((uint64_t)(uint16_t)t_val << 32);
+            key ^= key >> 33;
+            key *= UINT64_C(0xff51afd7ed558ccd);
+            key ^= key >> 33;
+            uint32_t slot = (uint32_t)key & table_mask;
+
+            for (;;) {
+                uint16_t rep = hash_table[slot];
+                if (rep == 0xFFFF) {
+                    hash_table[slot] = (uint16_t)i;
+                    remap[i] = (uint16_t)i;
+                    finalIndices[i] = (uint16_t)numverts++;
+                    break;
+                }
+                if (vertIndices[rep] == v_idx &&
+                    src_tc[tcIndices[rep]].s == s_val &&
+                    src_tc[tcIndices[rep]].t == t_val) {
+                    remap[i] = rep;
+                    finalIndices[i] = finalIndices[rep];
+                    break;
+                }
+                slot = (slot + 1u) & table_mask;
             }
         }
 
-        // new vertex
-        remap[i] = i;
-        finalIndices[i] = numverts++;
+        Z_Free(hash_table);
     }
 
     if (numverts > TESS_MAX_VERTICES) {

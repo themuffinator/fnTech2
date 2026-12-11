@@ -8,6 +8,7 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "vk_debug.h"
+#include "vk_alloc.h"
 
 #include "renderer/view_setup.h"
 #include "refresh/debug.h"
@@ -214,22 +215,6 @@ static bool VK_Debug_CreateTimestampQueries(vk_context_t *ctx)
     return true;
 }
 
-static uint32_t VK_Debug_FindMemoryType(uint32_t type_filter,
-                                        VkMemoryPropertyFlags properties)
-{
-    VkPhysicalDeviceMemoryProperties memory_properties;
-    vkGetPhysicalDeviceMemoryProperties(vk_debug.ctx->physical_device,
-                                        &memory_properties);
-    for (uint32_t i = 0; i < memory_properties.memoryTypeCount; i++) {
-        if ((type_filter & BIT(i)) &&
-            (memory_properties.memoryTypes[i].propertyFlags & properties) ==
-                properties) {
-            return i;
-        }
-    }
-    return UINT32_MAX;
-}
-
 static uint32_t VK_Debug_CurrentFrame(void)
 {
     if (!vk_debug.ctx || !vk_debug.ctx->frame_count ||
@@ -257,38 +242,16 @@ static bool VK_Debug_CreateVertexBuffer(vk_debug_frame_buffer_t *frame)
         return false;
     }
 
-    VkMemoryRequirements requirements;
-    vkGetBufferMemoryRequirements(vk_debug.ctx->device, frame->vertex_buffer,
-                                  &requirements);
-    uint32_t memory_type = VK_Debug_FindMemoryType(
-        requirements.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (memory_type == UINT32_MAX) {
-        Com_SetLastError("Vulkan debug: host-visible coherent memory is unavailable");
-        return false;
-    }
-
-    VkMemoryAllocateInfo alloc_info = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = memory_type,
-    };
-    if (!VK_Debug_Check(vkAllocateMemory(vk_debug.ctx->device, &alloc_info,
-                                         NULL, &frame->vertex_memory),
-                        "vkAllocateMemory")) {
-        return false;
-    }
-    if (!VK_Debug_Check(vkBindBufferMemory(vk_debug.ctx->device,
-                                           frame->vertex_buffer,
-                                           frame->vertex_memory, 0),
-                        "vkBindBufferMemory")) {
-        return false;
-    }
-    if (!VK_Debug_Check(vkMapMemory(vk_debug.ctx->device,
-                                    frame->vertex_memory, 0, size, 0,
-                                    (void **)&frame->vertex_mapped),
-                        "vkMapMemory")) {
+    if (!VK_Alloc_BindBufferTracked(vk_debug.ctx, frame->vertex_buffer,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                    &frame->vertex_memory,
+                                    (void **)&frame->vertex_mapped,
+                                    "debug vertices")) {
+        vkDestroyBuffer(vk_debug.ctx->device, frame->vertex_buffer, NULL);
+        frame->vertex_buffer = VK_NULL_HANDLE;
+        frame->vertex_memory = VK_NULL_HANDLE;
+        frame->vertex_mapped = NULL;
         return false;
     }
     return true;
@@ -299,16 +262,10 @@ static void VK_Debug_DestroyShowTrisVertexBuffer(vk_debug_frame_buffer_t *frame)
     if (!frame || !vk_debug.ctx || !vk_debug.ctx->device) {
         return;
     }
-    if (frame->showtris_vertex_mapped && frame->showtris_vertex_memory) {
-        vkUnmapMemory(vk_debug.ctx->device, frame->showtris_vertex_memory);
-    }
     if (frame->showtris_vertex_buffer) {
-        vkDestroyBuffer(vk_debug.ctx->device, frame->showtris_vertex_buffer,
-                        NULL);
-    }
-    if (frame->showtris_vertex_memory) {
-        vkFreeMemory(vk_debug.ctx->device, frame->showtris_vertex_memory,
-                     NULL);
+        VkBuffer buf = frame->showtris_vertex_buffer;
+        vkDestroyBuffer(vk_debug.ctx->device, buf, NULL);
+        VK_Alloc_FreeBuffer(vk_debug.ctx, buf);
     }
     frame->showtris_vertex_buffer = VK_NULL_HANDLE;
     frame->showtris_vertex_memory = VK_NULL_HANDLE;
@@ -340,44 +297,12 @@ static bool VK_Debug_CreateShowTrisVertexBuffer(
         return false;
     }
 
-    VkMemoryRequirements requirements;
-    vkGetBufferMemoryRequirements(vk_debug.ctx->device,
-                                  frame->showtris_vertex_buffer,
-                                  &requirements);
-    uint32_t memory_type = VK_Debug_FindMemoryType(
-        requirements.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (memory_type == UINT32_MAX) {
-        Com_SetLastError("Vulkan debug: host-visible show-tris memory is unavailable");
-        VK_Debug_DestroyShowTrisVertexBuffer(frame);
-        return false;
-    }
-
-    VkMemoryAllocateInfo alloc_info = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = memory_type,
-    };
-    if (!VK_Debug_Check(vkAllocateMemory(vk_debug.ctx->device, &alloc_info,
-                                         NULL,
-                                         &frame->showtris_vertex_memory),
-                        "vkAllocateMemory(show-tris)")) {
-        VK_Debug_DestroyShowTrisVertexBuffer(frame);
-        return false;
-    }
-    if (!VK_Debug_Check(vkBindBufferMemory(vk_debug.ctx->device,
-                                           frame->showtris_vertex_buffer,
-                                           frame->showtris_vertex_memory, 0),
-                        "vkBindBufferMemory(show-tris)")) {
-        VK_Debug_DestroyShowTrisVertexBuffer(frame);
-        return false;
-    }
-    if (!VK_Debug_Check(vkMapMemory(vk_debug.ctx->device,
-                                    frame->showtris_vertex_memory, 0, size,
-                                    0,
-                                    (void **)&frame->showtris_vertex_mapped),
-                        "vkMapMemory(show-tris)")) {
+    if (!VK_Alloc_BindBufferTracked(vk_debug.ctx, frame->showtris_vertex_buffer,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                    &frame->showtris_vertex_memory,
+                                    (void **)&frame->showtris_vertex_mapped,
+                                    "debug show-tris")) {
         VK_Debug_DestroyShowTrisVertexBuffer(frame);
         return false;
     }
@@ -574,7 +499,7 @@ static bool VK_Debug_CreatePipeline(bool depth_test, VkPipeline *out_pipeline)
         .subpass = 0,
     };
     bool ok = VK_Debug_Check(
-        vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+        vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
                                   &pipeline_info, NULL, out_pipeline),
         depth_test ? "vkCreateGraphicsPipelines(depth)" :
                      "vkCreateGraphicsPipelines(no depth)");
@@ -583,7 +508,7 @@ static bool VK_Debug_CreatePipeline(bool depth_test, VkPipeline *out_pipeline)
         multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         pipeline_info.renderPass = ctx->scene_single_sample_render_pass;
         ok = VK_Debug_Check(
-            vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
                                       &pipeline_info, NULL,
                                       &single_sample_pipeline),
             depth_test ? "vkCreateGraphicsPipelines(depth single sample)" :
@@ -845,15 +770,14 @@ void VK_Debug_Shutdown(vk_context_t *ctx)
     for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
         vk_debug_frame_buffer_t *frame = &vk_debug.frame_buffers[i];
         VK_Debug_DestroyShowTrisVertexBuffer(frame);
-        if (frame->vertex_mapped && frame->vertex_memory) {
-            vkUnmapMemory(ctx->device, frame->vertex_memory);
-        }
         if (frame->vertex_buffer) {
-            vkDestroyBuffer(ctx->device, frame->vertex_buffer, NULL);
+            VkBuffer buf = frame->vertex_buffer;
+            vkDestroyBuffer(ctx->device, buf, NULL);
+            VK_Alloc_FreeBuffer(ctx, buf);
+            frame->vertex_buffer = VK_NULL_HANDLE;
         }
-        if (frame->vertex_memory) {
-            vkFreeMemory(ctx->device, frame->vertex_memory, NULL);
-        }
+        frame->vertex_memory = VK_NULL_HANDLE;
+        frame->vertex_mapped = NULL;
     }
     free(vk_debug.showtris_vertices);
     free(vk_debug.showtris_no_depth_vertices);

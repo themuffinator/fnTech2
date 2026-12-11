@@ -113,6 +113,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
     X(vkCreateGraphicsPipelines) \
     X(vkCreateImage) \
     X(vkCreateImageView) \
+    X(vkCreatePipelineCache) \
     X(vkCreatePipelineLayout) \
     X(vkCreateQueryPool) \
     X(vkCreateRenderPass) \
@@ -130,6 +131,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
     X(vkDestroyImage) \
     X(vkDestroyImageView) \
     X(vkDestroyPipeline) \
+    X(vkDestroyPipelineCache) \
     X(vkDestroyPipelineLayout) \
     X(vkDestroyQueryPool) \
     X(vkDestroyRenderPass) \
@@ -145,6 +147,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
     X(vkGetBufferMemoryRequirements) \
     X(vkGetDeviceQueue) \
     X(vkGetImageMemoryRequirements) \
+    X(vkGetPipelineCacheData) \
     X(vkGetQueryPoolResults) \
     X(vkGetSwapchainImagesKHR) \
     X(vkMapMemory) \
@@ -254,6 +257,7 @@ bool QVK_IsLoaded(void);
 #define vkCreateGraphicsPipelines                 qvkCreateGraphicsPipelines
 #define vkCreateImage                             qvkCreateImage
 #define vkCreateImageView                         qvkCreateImageView
+#define vkCreatePipelineCache                     qvkCreatePipelineCache
 #define vkCreatePipelineLayout                    qvkCreatePipelineLayout
 #define vkCreateQueryPool                         qvkCreateQueryPool
 #define vkCreateRenderPass                        qvkCreateRenderPass
@@ -271,6 +275,7 @@ bool QVK_IsLoaded(void);
 #define vkDestroyImage                            qvkDestroyImage
 #define vkDestroyImageView                        qvkDestroyImageView
 #define vkDestroyPipeline                         qvkDestroyPipeline
+#define vkDestroyPipelineCache                    qvkDestroyPipelineCache
 #define vkDestroyPipelineLayout                   qvkDestroyPipelineLayout
 #define vkDestroyQueryPool                        qvkDestroyQueryPool
 #define vkDestroyRenderPass                       qvkDestroyRenderPass
@@ -286,6 +291,7 @@ bool QVK_IsLoaded(void);
 #define vkGetBufferMemoryRequirements             qvkGetBufferMemoryRequirements
 #define vkGetDeviceQueue                          qvkGetDeviceQueue
 #define vkGetImageMemoryRequirements              qvkGetImageMemoryRequirements
+#define vkGetPipelineCacheData                    qvkGetPipelineCacheData
 #define vkGetQueryPoolResults                     qvkGetQueryPoolResults
 #define vkGetSwapchainImagesKHR                   qvkGetSwapchainImagesKHR
 #define vkMapMemory                               qvkMapMemory

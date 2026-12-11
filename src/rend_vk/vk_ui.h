@@ -17,6 +17,8 @@ bool VK_UI_CreateSwapchainResources(vk_context_t *ctx);
 void VK_UI_DestroySwapchainResources(vk_context_t *ctx);
 void VK_UI_BeginFrame(void);
 void VK_UI_EndFrame(void);
+void VK_UI_BeginUploadBatch(void);
+void VK_UI_FlushUploadBatch(void);
 void VK_UI_RecordUploads(VkCommandBuffer cmd);
 void VK_UI_Record(VkCommandBuffer cmd, const VkExtent2D *extent);
 void VK_UI_RecordScene(VkCommandBuffer cmd, const VkExtent2D *extent);

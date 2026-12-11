@@ -396,6 +396,31 @@ static const glsection_t sections[] = {
         }
     },
 
+    // GL 4.1, ES 3.0
+    // ARB_get_program_binary
+    {
+        .extension = "GL_ARB_get_program_binary",
+        .ver_gl = QGL_VER(4, 1),
+        .ver_es = QGL_VER(3, 0),
+        .caps = QGL_CAP_PROGRAM_BINARY,
+        .functions = (const glfunction_t []) {
+            QGL_FN(GetProgramBinary),
+            QGL_FN(ProgramBinary),
+            QGL_FN(ProgramParameteri),
+            { NULL }
+        }
+    },
+
+    // GL_KHR_parallel_shader_compile
+    {
+        .extension = "GL_KHR_parallel_shader_compile",
+        .caps = QGL_CAP_PARALLEL_SHADER_COMPILE,
+        .functions = (const glfunction_t []) {
+            QGL_FN(MaxShaderCompilerThreadsKHR),
+            { NULL }
+        }
+    },
+
     // GL 4.3
     // KHR_debug
     {

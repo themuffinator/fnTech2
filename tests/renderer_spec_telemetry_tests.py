@@ -92,3 +92,45 @@ def test_perf02_stalls_and_persistent_rings_contract() -> None:
     draw_c = (ROOT / "src" / "refresh" / "draw.c").read_text(encoding="utf-8")
     raw_idx = draw_c.index("void GL_R_UpdateRawPic")
     assert "qglTexSubImage2D" in draw_c[raw_idx:raw_idx + 600]
+
+
+def test_perf03_vram_allocator_caches_and_loading_contract() -> None:
+    vk_alloc_c = (ROOT / "src" / "rend_vk" / "vk_alloc.c").read_text(encoding="utf-8")
+    assert "VK_HANDLE_KEY" in vk_alloc_c
+    assert "VK_Alloc_BindBufferTracked" in vk_alloc_c
+    assert "VK_Alloc_BindImageTracked" in vk_alloc_c
+
+    vk_main_c = (ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    assert 'Cvar_Get("r_vk_pipeline_cache"' in vk_main_c
+    assert "vk_pipeline_cache.bin" in vk_main_c
+    assert "VK_UI_BeginUploadBatch" in vk_main_c
+    assert "VK_UI_FlushUploadBatch" in vk_main_c
+
+    for name in ("vk_ui.c", "vk_world.c", "vk_entity.c", "vk_postprocess.c", "vk_shadow.c", "vk_debug.c"):
+        src = (ROOT / "src" / "rend_vk" / name).read_text(encoding="utf-8")
+        found_calls = 0
+        for chunk in src.split("vkCreateGraphicsPipelines(")[1:]:
+            call_args = chunk.split(")", 1)[0]
+            if "," not in call_args:
+                continue
+            found_calls += 1
+            assert "pipeline_cache" in call_args, f"Missing pipeline_cache in {name}: {call_args}"
+            assert "VK_NULL_HANDLE" not in call_args, f"Uncached pipeline cache in {name}: {call_args}"
+        assert found_calls > 0, f"Expected vkCreateGraphicsPipelines calls in {name}"
+
+    vk_ui_c = (ROOT / "src" / "rend_vk" / "vk_ui.c").read_text(encoding="utf-8")
+    assert "VK_UI_NameTable" in vk_ui_c
+    assert "gamma_lut" in vk_ui_c or "lut[" in vk_ui_c
+
+    shader_c = (ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    assert 'Cvar_Get("gl_shader_cache"' in shader_c
+    assert "gl_program_cache.bin" in shader_c
+    assert "qglMaxShaderCompilerThreadsKHR" in shader_c
+    assert "UBO_BLUR" in shader_c
+    blur_idx = shader_c.index("static void shader_update_blur(void)")
+    blur_end = shader_c.index("static void gl_bloom_sigma_changed", blur_idx)
+    assert "qglDeleteProgram" not in shader_c[blur_idx:blur_end]
+
+    models_c = (ROOT / "src" / "refresh" / "models.c").read_text(encoding="utf-8")
+    assert "hash_table" in models_c
+

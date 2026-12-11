@@ -8,6 +8,7 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "vk_ui.h"
+#include "vk_alloc.h"
 #include "vk_debug.h"
 
 #include "common/aspect.h"
@@ -110,11 +111,30 @@ typedef struct {
 } vk_ui_frame_buffers_t;
 
 typedef struct {
+    qhandle_t handle;
+    uint64_t hash;
+    uint8_t state; /* 0 = empty, 1 = occupied, 2 = tombstone */
+} vk_ui_name_entry_t;
+
+typedef struct {
     vk_context_t *ctx;
 
     bool initialized;
     bool swapchain_ready;
     bool frame_upload_open;
+    bool upload_batch_active;
+    VkCommandBuffer upload_batch_cmd;
+    VkBuffer upload_batch_staging_buffer;
+    VkDeviceMemory upload_batch_staging_memory;
+    void *upload_batch_staging_mapped;
+    size_t upload_batch_staging_capacity;
+    size_t upload_batch_staging_used;
+    uint32_t upload_batch_count;
+
+    vk_ui_name_entry_t *name_table;
+    uint32_t name_table_capacity;
+    uint32_t name_table_count;
+    uint32_t name_table_used;
 
     float base_scale;
     float virtual_width;
@@ -326,14 +346,18 @@ static bool VK_UI_ApplyTextureGamma(const vk_ui_image_t *image,
         Com_SetLastError("Vulkan UI: texture gamma allocation failed");
         return false;
     }
-    memcpy(adjusted, rgba, bytes);
 
     const float gamma = Cvar_ClampValue(vk_r_gamma, 0.3f, 3.0f);
+    byte lut[256];
+    for (int i = 0; i < 256; ++i) {
+        lut[i] = VK_UI_GammaByte((byte)i, gamma);
+    }
+
     for (size_t offset = 0; offset < bytes; offset += 4) {
-        byte *pixel = adjusted + offset;
-        pixel[0] = VK_UI_GammaByte(pixel[0], gamma);
-        pixel[1] = VK_UI_GammaByte(pixel[1], gamma);
-        pixel[2] = VK_UI_GammaByte(pixel[2], gamma);
+        adjusted[offset + 0] = lut[rgba[offset + 0]];
+        adjusted[offset + 1] = lut[rgba[offset + 1]];
+        adjusted[offset + 2] = lut[rgba[offset + 2]];
+        adjusted[offset + 3] = rgba[offset + 3];
     }
 
     *out_rgba = adjusted;
@@ -525,37 +549,22 @@ static void VK_UI_RefreshVirtualMetrics(void)
     }
 }
 
-static uint32_t VK_UI_FindMemoryType(uint32_t type_filter, VkMemoryPropertyFlags properties)
-{
-    VkPhysicalDeviceMemoryProperties mem_props;
-    vkGetPhysicalDeviceMemoryProperties(vk_ui.ctx->physical_device, &mem_props);
-
-    for (uint32_t i = 0; i < mem_props.memoryTypeCount; i++) {
-        if ((type_filter & BIT(i)) &&
-            (mem_props.memoryTypes[i].propertyFlags & properties) == properties) {
-            return i;
-        }
-    }
-
-    return UINT32_MAX;
-}
-
 static void VK_UI_DestroyBuffer(VkBuffer *buffer, VkDeviceMemory *memory, void **mapped)
 {
     VkDevice device = VK_UI_Device();
 
-    if (mapped && *mapped) {
-        vkUnmapMemory(device, *memory);
+    if (mapped) {
         *mapped = NULL;
     }
 
     if (buffer && *buffer) {
-        vkDestroyBuffer(device, *buffer, NULL);
+        VkBuffer handle = *buffer;
+        vkDestroyBuffer(device, handle, NULL);
+        VK_Alloc_FreeBuffer(vk_ui.ctx, handle);
         *buffer = VK_NULL_HANDLE;
     }
 
-    if (memory && *memory) {
-        vkFreeMemory(device, *memory, NULL);
+    if (memory) {
         *memory = VK_NULL_HANDLE;
     }
 }
@@ -579,49 +588,17 @@ static bool VK_UI_CreateBuffer(size_t size, VkBufferUsageFlags usage,
         return false;
     }
 
-    VkMemoryRequirements requirements;
-    vkGetBufferMemoryRequirements(device, *out_buffer, &requirements);
-
-    uint32_t memory_index = VK_UI_FindMemoryType(requirements.memoryTypeBits, properties);
-    if (memory_index == UINT32_MAX) {
-        Com_SetLastError("Vulkan UI: suitable buffer memory type not found");
+    if (!VK_Alloc_BindBufferTracked(vk_ui.ctx, *out_buffer, properties,
+                                    out_memory, out_mapped, "UI buffer")) {
         vkDestroyBuffer(device, *out_buffer, NULL);
         *out_buffer = VK_NULL_HANDLE;
-        return false;
-    }
-
-    VkMemoryAllocateInfo alloc_info = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = memory_index,
-    };
-
-    if (!VK_UI_Check(vkAllocateMemory(device, &alloc_info, NULL, out_memory),
-                     "vkAllocateMemory")) {
-        vkDestroyBuffer(device, *out_buffer, NULL);
-        *out_buffer = VK_NULL_HANDLE;
-        return false;
-    }
-
-    if (!VK_UI_Check(vkBindBufferMemory(device, *out_buffer, *out_memory, 0),
-                     "vkBindBufferMemory")) {
-        vkDestroyBuffer(device, *out_buffer, NULL);
-        vkFreeMemory(device, *out_memory, NULL);
-        *out_buffer = VK_NULL_HANDLE;
-        *out_memory = VK_NULL_HANDLE;
-        return false;
-    }
-
-    if (out_mapped) {
-        if (!VK_UI_Check(vkMapMemory(device, *out_memory, 0, size, 0, out_mapped),
-                         "vkMapMemory")) {
-            vkDestroyBuffer(device, *out_buffer, NULL);
-            vkFreeMemory(device, *out_memory, NULL);
-            *out_buffer = VK_NULL_HANDLE;
+        if (out_memory) {
             *out_memory = VK_NULL_HANDLE;
-            *out_mapped = NULL;
-            return false;
         }
+        if (out_mapped) {
+            *out_mapped = NULL;
+        }
+        return false;
     }
 
     return true;
@@ -966,6 +943,9 @@ static void VK_UI_DestroyImageResources(vk_ui_image_t *image)
     }
 
     if (image->image) {
+        if (vk_ui.upload_batch_count) {
+            VK_UI_FlushUploadBatch();
+        }
         for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
             vk_ui_frame_buffers_t *frame = &vk_ui.frame_buffers[i];
             for (uint32_t j = 0; j < frame->pending_image_upload_count; ++j) {
@@ -974,14 +954,13 @@ static void VK_UI_DestroyImageResources(vk_ui_image_t *image)
                 }
             }
         }
-        vkDestroyImage(device, image->image, NULL);
+        VkImage handle = image->image;
+        vkDestroyImage(device, handle, NULL);
+        VK_Alloc_FreeImage(vk_ui.ctx, handle);
         image->image = VK_NULL_HANDLE;
     }
 
-    if (image->image_memory) {
-        vkFreeMemory(device, image->image_memory, NULL);
-        image->image_memory = VK_NULL_HANDLE;
-    }
+    image->image_memory = VK_NULL_HANDLE;
     image->mip_levels = 0;
 }
 
@@ -1064,9 +1043,135 @@ static vk_ui_image_t *VK_UI_AllocImageSlot(qhandle_t *out_handle)
     return &vk_ui.images[handle];
 }
 
+static uint64_t VK_UI_HashImageKey(const char *name, imagetype_t type)
+{
+    uint64_t h = 14695981039346656037ULL ^ ((uint64_t)(uint32_t)type * 1099511628211ULL);
+    for (const unsigned char *p = (const unsigned char *)name; *p; ++p) {
+        h ^= (uint64_t)*p;
+        h *= 1099511628211ULL;
+    }
+    return h ? h : 1ULL;
+}
+
+static bool VK_UI_NameTableRehash(uint32_t new_cap)
+{
+    vk_ui_name_entry_t *entries = calloc(new_cap, sizeof(*entries));
+    if (!entries) {
+        return false;
+    }
+    const uint32_t mask = new_cap - 1u;
+    for (uint32_t i = 0; i < vk_ui.name_table_capacity; ++i) {
+        const vk_ui_name_entry_t *src = &vk_ui.name_table[i];
+        if (src->state != 1u) {
+            continue;
+        }
+        uint32_t idx = (uint32_t)src->hash & mask;
+        while (entries[idx].state == 1u) {
+            idx = (idx + 1u) & mask;
+        }
+        entries[idx] = *src;
+    }
+    free(vk_ui.name_table);
+    vk_ui.name_table = entries;
+    vk_ui.name_table_capacity = new_cap;
+    vk_ui.name_table_used = vk_ui.name_table_count;
+    return true;
+}
+
+static void VK_UI_NameTableInsert(qhandle_t handle)
+{
+    vk_ui_image_t *image = VK_UI_ImageForHandle(handle);
+    if (!image || !image->name[0]) {
+        return;
+    }
+    if (!vk_ui.name_table_capacity ||
+        (vk_ui.name_table_used + 1u) * 10u >= vk_ui.name_table_capacity * 7u) {
+        uint32_t new_cap = vk_ui.name_table_capacity
+            ? vk_ui.name_table_capacity * 2u : 256u;
+        if (vk_ui.name_table_capacity &&
+            vk_ui.name_table_count * 4u < vk_ui.name_table_capacity) {
+            new_cap = vk_ui.name_table_capacity;
+        }
+        if (!VK_UI_NameTableRehash(new_cap)) {
+            return;
+        }
+    }
+    const uint64_t hash = VK_UI_HashImageKey(image->name, image->type);
+    const uint32_t mask = vk_ui.name_table_capacity - 1u;
+    uint32_t idx = (uint32_t)hash & mask;
+    uint32_t first_tomb = UINT32_MAX;
+    for (;;) {
+        vk_ui_name_entry_t *e = &vk_ui.name_table[idx];
+        if (e->state == 0u) {
+            vk_ui_name_entry_t *dst = (first_tomb != UINT32_MAX)
+                ? &vk_ui.name_table[first_tomb] : e;
+            if (dst->state == 0u) {
+                vk_ui.name_table_used++;
+            }
+            dst->handle = handle;
+            dst->hash = hash;
+            dst->state = 1u;
+            vk_ui.name_table_count++;
+            return;
+        }
+        if (e->state == 1u && e->handle == handle) {
+            e->hash = hash;
+            return;
+        }
+        if (e->state == 2u && first_tomb == UINT32_MAX) {
+            first_tomb = idx;
+        }
+        idx = (idx + 1u) & mask;
+    }
+}
+
+static void VK_UI_NameTableRemove(qhandle_t handle, const char *name, imagetype_t type)
+{
+    if (!vk_ui.name_table_capacity || !vk_ui.name_table_count || !name || !*name) {
+        return;
+    }
+    const uint64_t hash = VK_UI_HashImageKey(name, type);
+    const uint32_t mask = vk_ui.name_table_capacity - 1u;
+    uint32_t idx = (uint32_t)hash & mask;
+    for (uint32_t probe = 0; probe < vk_ui.name_table_capacity; ++probe) {
+        vk_ui_name_entry_t *e = &vk_ui.name_table[idx];
+        if (e->state == 0u) {
+            return;
+        }
+        if (e->state == 1u && e->handle == handle) {
+            e->state = 2u;
+            e->handle = 0;
+            e->hash = 0;
+            vk_ui.name_table_count--;
+            return;
+        }
+        idx = (idx + 1u) & mask;
+    }
+}
+
 static vk_ui_image_t *VK_UI_FindImageByName(const char *name, imagetype_t type)
 {
     if (!name || !*name) {
+        return NULL;
+    }
+
+    if (vk_ui.name_table_capacity && vk_ui.name_table_count) {
+        const uint64_t hash = VK_UI_HashImageKey(name, type);
+        const uint32_t mask = vk_ui.name_table_capacity - 1u;
+        uint32_t idx = (uint32_t)hash & mask;
+        for (uint32_t probe = 0; probe < vk_ui.name_table_capacity; ++probe) {
+            const vk_ui_name_entry_t *e = &vk_ui.name_table[idx];
+            if (e->state == 0u) {
+                return NULL;
+            }
+            if (e->state == 1u && e->hash == hash) {
+                vk_ui_image_t *img = VK_UI_ImageForHandle(e->handle);
+                if (img && img->type == type && !strcmp(img->name, name)) {
+                    return img;
+                }
+            }
+            idx = (idx + 1u) & mask;
+        }
         return NULL;
     }
 
@@ -1212,35 +1317,10 @@ static bool VK_UI_CreateImageStorage(vk_ui_image_t *image, int width, int height
         return false;
     }
 
-    VkMemoryRequirements requirements;
-    vkGetImageMemoryRequirements(device, image->image, &requirements);
-
-    uint32_t memory_index = VK_UI_FindMemoryType(requirements.memoryTypeBits,
-                                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (memory_index == UINT32_MAX) {
-        Com_SetLastError("Vulkan UI: suitable image memory type not found");
+    if (!VK_Alloc_BindImageTracked(vk_ui.ctx, image->image,
+                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                   &image->image_memory, "UI image")) {
         vkDestroyImage(device, image->image, NULL);
-        image->image = VK_NULL_HANDLE;
-        return false;
-    }
-
-    VkMemoryAllocateInfo alloc_info = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = memory_index,
-    };
-
-    if (!VK_UI_Check(vkAllocateMemory(device, &alloc_info, NULL, &image->image_memory),
-                     "vkAllocateMemory")) {
-        vkDestroyImage(device, image->image, NULL);
-        image->image = VK_NULL_HANDLE;
-        return false;
-    }
-
-    if (!VK_UI_Check(vkBindImageMemory(device, image->image, image->image_memory, 0),
-                     "vkBindImageMemory")) {
-        vkDestroyImage(device, image->image, NULL);
-        vkFreeMemory(device, image->image_memory, NULL);
         image->image = VK_NULL_HANDLE;
         image->image_memory = VK_NULL_HANDLE;
         return false;
@@ -1262,8 +1342,9 @@ static bool VK_UI_CreateImageStorage(vk_ui_image_t *image, int width, int height
 
     if (!VK_UI_Check(vkCreateImageView(device, &view_info, NULL, &image->view),
                      "vkCreateImageView")) {
-        vkDestroyImage(device, image->image, NULL);
-        vkFreeMemory(device, image->image_memory, NULL);
+        VkImage handle = image->image;
+        vkDestroyImage(device, handle, NULL);
+        VK_Alloc_FreeImage(vk_ui.ctx, handle);
         image->image = VK_NULL_HANDLE;
         image->image_memory = VK_NULL_HANDLE;
         return false;
@@ -1963,33 +2044,52 @@ static void VK_UI_TransitionImageMipRange(
                          1, &barrier);
 }
 
-static bool VK_UI_UploadImageData(vk_ui_image_t *image, int width, int height,
-                                  const byte *rgba, VkImageLayout old_layout) {
-  size_t pixel_size;
-  if (!VK_UI_TextureByteSize(width, height, 4, &pixel_size)) {
-    Com_SetLastError("Vulkan UI: image upload size overflow");
-    return false;
-  }
+#define VK_UI_UPLOAD_BATCH_CAPACITY (16u * 1024u * 1024u)
 
-  VkBuffer staging_buffer = VK_NULL_HANDLE;
-  VkDeviceMemory staging_memory = VK_NULL_HANDLE;
-  void *staging_mapped = NULL;
+void VK_UI_BeginUploadBatch(void)
+{
+    if (!vk_ui.initialized || !vk_ui.ctx || !vk_ui.ctx->device) {
+        return;
+    }
+    vk_ui.upload_batch_active = true;
+}
 
-  if (!VK_UI_CreateBuffer(pixel_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                          &staging_buffer, &staging_memory, &staging_mapped)) {
-    return false;
-  }
+void VK_UI_FlushUploadBatch(void)
+{
+    if (vk_ui.upload_batch_cmd && vk_ui.upload_batch_count) {
+        (void)VK_UI_EndImmediate(vk_ui.upload_batch_cmd);
+        vk_ui.upload_batch_cmd = VK_NULL_HANDLE;
+        vk_ui.upload_batch_count = 0;
+        vk_ui.upload_batch_staging_used = 0;
+    } else if (vk_ui.upload_batch_cmd) {
+        vkEndCommandBuffer(vk_ui.upload_batch_cmd);
+        vkFreeCommandBuffers(vk_ui.ctx->device, vk_ui.ctx->command_pool, 1,
+                             &vk_ui.upload_batch_cmd);
+        vk_ui.upload_batch_cmd = VK_NULL_HANDLE;
+        vk_ui.upload_batch_staging_used = 0;
+    }
+    vk_ui.upload_batch_active = false;
+}
 
-  memcpy(staging_mapped, rgba, pixel_size);
+static bool VK_UI_FlushUploadBatchKeepActive(void)
+{
+    if (!vk_ui.upload_batch_cmd || !vk_ui.upload_batch_count) {
+        return true;
+    }
+    bool ok = VK_UI_EndImmediate(vk_ui.upload_batch_cmd);
+    vk_ui.upload_batch_cmd = VK_NULL_HANDLE;
+    vk_ui.upload_batch_count = 0;
+    vk_ui.upload_batch_staging_used = 0;
+    return ok;
+}
 
-  VkCommandBuffer cmd = VK_NULL_HANDLE;
-  if (!VK_UI_BeginImmediate(&cmd)) {
-    VK_UI_DestroyBuffer(&staging_buffer, &staging_memory, &staging_mapped);
-    return false;
-  }
-
+static bool VK_UI_RecordUploadImageCommands(VkCommandBuffer cmd,
+                                            VkBuffer staging_buffer,
+                                            VkDeviceSize staging_offset,
+                                            vk_ui_image_t *image,
+                                            int width, int height,
+                                            VkImageLayout old_layout)
+{
   const uint32_t mip_levels = max(image->mip_levels, 1u);
   const VkPipelineStageFlags old_stage =
       old_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
@@ -2005,7 +2105,7 @@ static bool VK_UI_UploadImageData(vk_ui_image_t *image, int width, int height,
       VK_PIPELINE_STAGE_TRANSFER_BIT);
 
   VkBufferImageCopy copy_region = {
-      .bufferOffset = 0,
+      .bufferOffset = staging_offset,
       .bufferRowLength = 0,
       .bufferImageHeight = 0,
       .imageSubresource =
@@ -2027,9 +2127,6 @@ static bool VK_UI_UploadImageData(vk_ui_image_t *image, int width, int height,
   vkCmdCopyBufferToImage(cmd, staging_buffer, image->image,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy_region);
 
-  // Mirrors GL_Upload32's glGenerateMipmap path for wall/skin material
-  // images. Keep each completed level transfer-readable before blitting it
-  // into the next one, then make the whole chain shader-readable together.
   for (uint32_t level = 1; level < mip_levels; ++level) {
     VK_UI_TransitionImageMipRange(
         cmd, image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -2084,6 +2181,78 @@ static bool VK_UI_UploadImageData(vk_ui_image_t *image, int width, int height,
       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, mip_levels - 1, 1,
       VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
       VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+  return true;
+}
+
+static bool VK_UI_UploadImageData(vk_ui_image_t *image, int width, int height,
+                                  const byte *rgba, VkImageLayout old_layout) {
+  size_t pixel_size;
+  if (!VK_UI_TextureByteSize(width, height, 4, &pixel_size)) {
+    Com_SetLastError("Vulkan UI: image upload size overflow");
+    return false;
+  }
+
+  if (vk_ui.upload_batch_active && old_layout == VK_IMAGE_LAYOUT_UNDEFINED &&
+      pixel_size <= VK_UI_UPLOAD_BATCH_CAPACITY) {
+    if (!vk_ui.upload_batch_staging_buffer) {
+      if (VK_UI_CreateBuffer(VK_UI_UPLOAD_BATCH_CAPACITY,
+                             VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                             &vk_ui.upload_batch_staging_buffer,
+                             &vk_ui.upload_batch_staging_memory,
+                             &vk_ui.upload_batch_staging_mapped)) {
+        vk_ui.upload_batch_staging_capacity = VK_UI_UPLOAD_BATCH_CAPACITY;
+        vk_ui.upload_batch_staging_used = 0;
+      }
+    }
+    if (vk_ui.upload_batch_staging_buffer && vk_ui.upload_batch_staging_mapped) {
+      size_t aligned = (vk_ui.upload_batch_staging_used + 255u) & ~(size_t)255u;
+      if (aligned + pixel_size > vk_ui.upload_batch_staging_capacity) {
+        if (!VK_UI_FlushUploadBatchKeepActive()) {
+          return false;
+        }
+        aligned = 0;
+      }
+      if (!vk_ui.upload_batch_cmd) {
+        if (!VK_UI_BeginImmediate(&vk_ui.upload_batch_cmd)) {
+          return false;
+        }
+      }
+      memcpy((byte *)vk_ui.upload_batch_staging_mapped + aligned, rgba, pixel_size);
+      VK_UI_RecordUploadImageCommands(vk_ui.upload_batch_cmd,
+                                      vk_ui.upload_batch_staging_buffer,
+                                      (VkDeviceSize)aligned,
+                                      image, width, height, old_layout);
+      vk_ui.upload_batch_staging_used = aligned + pixel_size;
+      vk_ui.upload_batch_count++;
+      image->width = width;
+      image->height = height;
+      return true;
+    }
+  }
+
+  VkBuffer staging_buffer = VK_NULL_HANDLE;
+  VkDeviceMemory staging_memory = VK_NULL_HANDLE;
+  void *staging_mapped = NULL;
+
+  if (!VK_UI_CreateBuffer(pixel_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                          &staging_buffer, &staging_memory, &staging_mapped)) {
+    return false;
+  }
+
+  memcpy(staging_mapped, rgba, pixel_size);
+
+  VkCommandBuffer cmd = VK_NULL_HANDLE;
+  if (!VK_UI_BeginImmediate(&cmd)) {
+    VK_UI_DestroyBuffer(&staging_buffer, &staging_memory, &staging_mapped);
+    return false;
+  }
+
+  VK_UI_RecordUploadImageCommands(cmd, staging_buffer, 0, image, width, height,
+                                  old_layout);
 
   bool ok = VK_UI_EndImmediate(cmd);
   VK_UI_DestroyBuffer(&staging_buffer, &staging_memory, &staging_mapped);
@@ -2487,8 +2656,11 @@ static bool VK_UI_SetImagePixels(vk_ui_image_t *image, int width, int height, co
                            image->width != width || image->height != height);
 
     if (needs_recreate) {
-        vkDeviceWaitIdle(vk_ui.ctx->device);
-        VK_UI_DestroyImageResources(image);
+        if (image->image != VK_NULL_HANDLE || image->view != VK_NULL_HANDLE) {
+            VK_Debug_RecordWaitIdle(true);
+            vkDeviceWaitIdle(vk_ui.ctx->device);
+            VK_UI_DestroyImageResources(image);
+        }
 
         if (!VK_UI_CreateImageStorage(image, width, height)) {
             return false;
@@ -3136,6 +3308,7 @@ static qhandle_t VK_UI_CreateImage(const char *name, imagetype_t type, imageflag
     free(gamma_rgba);
     free(saturation_rgba);
 
+    VK_UI_NameTableInsert(handle);
     return handle;
 }
 
@@ -3924,12 +4097,12 @@ bool VK_UI_CreateSwapchainResources(vk_context_t *ctx)
         .subpass = 0,
     };
 
-    bool ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+    bool ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
                                                     &pipeline_info, NULL, &vk_ui.pipeline),
                           "vkCreateGraphicsPipelines");
     if (ok) {
         input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
-        ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE,
+        ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
                                                     1, &pipeline_info, NULL,
                                                     &vk_ui.showtris_pipeline),
                          "vkCreateGraphicsPipelines(show-tris)");
@@ -3943,13 +4116,13 @@ bool VK_UI_CreateSwapchainResources(vk_context_t *ctx)
         multisample.rasterizationSamples = ctx->scene_samples;
         pipeline_info.renderPass = ctx->scene_render_pass;
         input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE,
+        ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
                                                     1, &pipeline_info, NULL,
                                                     &vk_ui.scene_pipeline),
                          "vkCreateGraphicsPipelines(scene)");
         if (ok) {
             input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
-            ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE,
+            ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
                                                         1, &pipeline_info, NULL,
                                                         &vk_ui.scene_showtris_pipeline),
                              "vkCreateGraphicsPipelines(scene show-tris)");
@@ -4051,8 +4224,15 @@ void VK_UI_Shutdown(vk_context_t *ctx)
             frame->pending_image_upload_count = 0;
             frame->pending_image_upload_capacity = 0;
         }
+        VK_UI_FlushUploadBatch();
+        VK_UI_DestroyBuffer(&vk_ui.upload_batch_staging_buffer,
+                            &vk_ui.upload_batch_staging_memory,
+                            &vk_ui.upload_batch_staging_mapped);
+        vk_ui.upload_batch_staging_capacity = 0;
+        vk_ui.upload_batch_staging_used = 0;
     }
 
+    free(vk_ui.name_table);
     free(vk_ui.images);
     free(vk_ui.vertices);
     free(vk_ui.showtris_vertices);
@@ -4066,6 +4246,10 @@ void VK_UI_BeginFrame(void)
 {
     if (!vk_ui.initialized) {
         return;
+    }
+
+    if (vk_ui.upload_batch_count) {
+        VK_UI_FlushUploadBatch();
     }
 
     VK_UI_RefreshVirtualMetrics();
@@ -4465,11 +4649,13 @@ void VK_UI_UnregisterImage(qhandle_t handle)
 
     const qhandle_t glow_handle = image->glow_image;
     image->glow_image = 0;
+    VK_UI_NameTableRemove(handle, image->name, image->type);
     VK_UI_DestroyImageResources(image);
     memset(image, 0, sizeof(*image));
 
     vk_ui_image_t *glow = VK_UI_ImageForHandle(glow_handle);
     if (glow && glow->internal_glowmap) {
+        VK_UI_NameTableRemove(glow_handle, glow->name, glow->type);
         VK_UI_DestroyImageResources(glow);
         memset(glow, 0, sizeof(*glow));
     }

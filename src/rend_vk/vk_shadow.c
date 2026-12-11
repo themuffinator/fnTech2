@@ -3,6 +3,7 @@ Copyright (C) 2026
 */
 
 #include "vk_shadow.h"
+#include "vk_alloc.h"
 #include "vk_debug.h"
 
 #include "vk_entity.h"
@@ -446,23 +447,6 @@ static bool VK_Shadow_ValidView(const shadow_view_desc_t *view)
            VK_Shadow_ValidStorageFamily(view->storage_family);
 }
 
-static uint32_t VK_Shadow_FindMemoryType(uint32_t type_filter,
-                                         VkMemoryPropertyFlags properties)
-{
-    VkPhysicalDeviceMemoryProperties memory_properties;
-    vkGetPhysicalDeviceMemoryProperties(vk_shadow.ctx->physical_device,
-                                        &memory_properties);
-
-    for (uint32_t i = 0; i < memory_properties.memoryTypeCount; i++) {
-        if ((type_filter & (1u << i)) &&
-            (memory_properties.memoryTypes[i].propertyFlags & properties) ==
-                properties) {
-            return i;
-        }
-    }
-    return UINT32_MAX;
-}
-
 static int VK_Shadow_ClampResolution(int requested)
 {
     requested = (int)Q_clipf((float)requested, 64.0f,
@@ -861,26 +845,21 @@ static void VK_Shadow_DestroyVertexBuffer(vk_shadow_frame_resources_t *frame)
         return;
     }
     VkDevice device = vk_shadow.ctx->device;
-    if (frame->vertex_staging_mapped) {
-        vkUnmapMemory(device, frame->vertex_staging_memory);
-        frame->vertex_staging_mapped = NULL;
-    }
+    frame->vertex_staging_mapped = NULL;
     if (frame->vertex_staging_buffer) {
-        vkDestroyBuffer(device, frame->vertex_staging_buffer, NULL);
+        VkBuffer buf = frame->vertex_staging_buffer;
+        vkDestroyBuffer(device, buf, NULL);
+        VK_Alloc_FreeBuffer(vk_shadow.ctx, buf);
         frame->vertex_staging_buffer = VK_NULL_HANDLE;
     }
-    if (frame->vertex_staging_memory) {
-        vkFreeMemory(device, frame->vertex_staging_memory, NULL);
-        frame->vertex_staging_memory = VK_NULL_HANDLE;
-    }
+    frame->vertex_staging_memory = VK_NULL_HANDLE;
     if (frame->vertex_buffer) {
-        vkDestroyBuffer(device, frame->vertex_buffer, NULL);
+        VkBuffer buf = frame->vertex_buffer;
+        vkDestroyBuffer(device, buf, NULL);
+        VK_Alloc_FreeBuffer(vk_shadow.ctx, buf);
         frame->vertex_buffer = VK_NULL_HANDLE;
     }
-    if (frame->vertex_memory) {
-        vkFreeMemory(device, frame->vertex_memory, NULL);
-        frame->vertex_memory = VK_NULL_HANDLE;
-    }
+    frame->vertex_memory = VK_NULL_HANDLE;
     frame->vertex_buffer_bytes = 0;
     frame->vertex_upload_bytes = 0;
     frame->vertex_upload_recorded = false;
@@ -913,18 +892,14 @@ static void VK_Shadow_DestroyUniformBuffer(vk_shadow_frame_resources_t *frame)
         return;
     }
     VkDevice device = vk_shadow.ctx->device;
-    if (frame->uniform_mapped) {
-        vkUnmapMemory(device, frame->uniform_memory);
-        frame->uniform_mapped = NULL;
-    }
+    frame->uniform_mapped = NULL;
     if (frame->uniform_buffer) {
-        vkDestroyBuffer(device, frame->uniform_buffer, NULL);
+        VkBuffer buf = frame->uniform_buffer;
+        vkDestroyBuffer(device, buf, NULL);
+        VK_Alloc_FreeBuffer(vk_shadow.ctx, buf);
         frame->uniform_buffer = VK_NULL_HANDLE;
     }
-    if (frame->uniform_memory) {
-        vkFreeMemory(device, frame->uniform_memory, NULL);
-        frame->uniform_memory = VK_NULL_HANDLE;
-    }
+    frame->uniform_memory = VK_NULL_HANDLE;
 }
 
 static bool VK_Shadow_CreateUniformBuffer(vk_shadow_frame_resources_t *frame)
@@ -945,38 +920,12 @@ static bool VK_Shadow_CreateUniformBuffer(vk_shadow_frame_resources_t *frame)
         return false;
     }
 
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(device, frame->uniform_buffer, &req);
-    uint32_t memory_index =
-        VK_Shadow_FindMemoryType(req.memoryTypeBits,
-                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (memory_index == UINT32_MAX) {
-        Com_EPrintf("Vulkan shadow: suitable uniform memory type not found\n");
-        VK_Shadow_DestroyUniformBuffer(frame);
-        return false;
-    }
-
-    VkMemoryAllocateInfo alloc_info = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = req.size,
-        .memoryTypeIndex = memory_index,
-    };
-    if (!VK_Shadow_Check(vkAllocateMemory(device, &alloc_info, NULL,
-                                          &frame->uniform_memory),
-                         "vkAllocateMemory(shadow uniforms)")) {
-        VK_Shadow_DestroyUniformBuffer(frame);
-        return false;
-    }
-    if (!VK_Shadow_Check(vkBindBufferMemory(device, frame->uniform_buffer,
-                                            frame->uniform_memory, 0),
-                         "vkBindBufferMemory(shadow uniforms)")) {
-        VK_Shadow_DestroyUniformBuffer(frame);
-        return false;
-    }
-    if (!VK_Shadow_Check(vkMapMemory(device, frame->uniform_memory, 0,
-                                     req.size, 0, &frame->uniform_mapped),
-                         "vkMapMemory(shadow uniforms)")) {
+    if (!VK_Alloc_BindBufferTracked(vk_shadow.ctx, frame->uniform_buffer,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                    &frame->uniform_memory,
+                                    &frame->uniform_mapped,
+                                    "shadow uniforms")) {
         VK_Shadow_DestroyUniformBuffer(frame);
         return false;
     }
@@ -1290,31 +1239,10 @@ static bool VK_Shadow_EnsureVertexBuffer(size_t bytes)
         return false;
     }
 
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(device, frame->vertex_buffer, &req);
-    uint32_t memory_index =
-        VK_Shadow_FindMemoryType(req.memoryTypeBits,
-                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (memory_index == UINT32_MAX) {
-        Com_EPrintf("Vulkan shadow: suitable device-local vertex memory type not found\n");
-        VK_Shadow_DestroyVertexBuffer(frame);
-        return false;
-    }
-
-    VkMemoryAllocateInfo alloc_info = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = req.size,
-        .memoryTypeIndex = memory_index,
-    };
-    if (!VK_Shadow_Check(vkAllocateMemory(device, &alloc_info, NULL,
-                                          &frame->vertex_memory),
-                         "vkAllocateMemory(shadow vertices)")) {
-        VK_Shadow_DestroyVertexBuffer(frame);
-        return false;
-    }
-    if (!VK_Shadow_Check(vkBindBufferMemory(device, frame->vertex_buffer,
-                                            frame->vertex_memory, 0),
-                         "vkBindBufferMemory(shadow vertices)")) {
+    if (!VK_Alloc_BindBufferTracked(vk_shadow.ctx, frame->vertex_buffer,
+                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                    &frame->vertex_memory, NULL,
+                                    "shadow vertices")) {
         VK_Shadow_DestroyVertexBuffer(frame);
         return false;
     }
@@ -1331,31 +1259,12 @@ static bool VK_Shadow_EnsureVertexBuffer(size_t bytes)
         return false;
     }
 
-    VkMemoryRequirements staging_req;
-    vkGetBufferMemoryRequirements(device, frame->vertex_staging_buffer,
-                                  &staging_req);
-    uint32_t staging_memory_index = VK_Shadow_FindMemoryType(
-        staging_req.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (staging_memory_index == UINT32_MAX) {
-        Com_EPrintf("Vulkan shadow: suitable host-visible staging memory type not found\n");
-        VK_Shadow_DestroyVertexBuffer(frame);
-        return false;
-    }
-    VkMemoryAllocateInfo staging_alloc = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = staging_req.size,
-        .memoryTypeIndex = staging_memory_index,
-    };
-    if (!VK_Shadow_Check(vkAllocateMemory(device, &staging_alloc, NULL,
-                                          &frame->vertex_staging_memory),
-                         "vkAllocateMemory(shadow vertex staging)") ||
-        !VK_Shadow_Check(vkBindBufferMemory(device, frame->vertex_staging_buffer,
-                                            frame->vertex_staging_memory, 0),
-                         "vkBindBufferMemory(shadow vertex staging)") ||
-        !VK_Shadow_Check(vkMapMemory(device, frame->vertex_staging_memory, 0,
-                                     capacity, 0, &frame->vertex_staging_mapped),
-                         "vkMapMemory(shadow vertex staging)")) {
+    if (!VK_Alloc_BindBufferTracked(vk_shadow.ctx, frame->vertex_staging_buffer,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                    &frame->vertex_staging_memory,
+                                    &frame->vertex_staging_mapped,
+                                    "shadow vertex staging")) {
         VK_Shadow_DestroyVertexBuffer(frame);
         return false;
     }
@@ -1482,21 +1391,19 @@ static void VK_Shadow_DestroyResources(void)
         vk_shadow.array_view = VK_NULL_HANDLE;
     }
     if (vk_shadow.moment_image) {
-        vkDestroyImage(device, vk_shadow.moment_image, NULL);
+        VkImage img = vk_shadow.moment_image;
+        vkDestroyImage(device, img, NULL);
+        VK_Alloc_FreeImage(vk_shadow.ctx, img);
         vk_shadow.moment_image = VK_NULL_HANDLE;
     }
     if (vk_shadow.image) {
-        vkDestroyImage(device, vk_shadow.image, NULL);
+        VkImage img = vk_shadow.image;
+        vkDestroyImage(device, img, NULL);
+        VK_Alloc_FreeImage(vk_shadow.ctx, img);
         vk_shadow.image = VK_NULL_HANDLE;
     }
-    if (vk_shadow.moment_memory) {
-        vkFreeMemory(device, vk_shadow.moment_memory, NULL);
-        vk_shadow.moment_memory = VK_NULL_HANDLE;
-    }
-    if (vk_shadow.memory) {
-        vkFreeMemory(device, vk_shadow.memory, NULL);
-        vk_shadow.memory = VK_NULL_HANDLE;
-    }
+    vk_shadow.moment_memory = VK_NULL_HANDLE;
+    vk_shadow.memory = VK_NULL_HANDLE;
 
     vk_shadow.resources_ok = false;
     vk_shadow.layout_initialized = false;
@@ -1576,16 +1483,14 @@ static void VK_Shadow_DestroyResourceBundle(vk_shadow_resources_t *res)
         vkDestroyImageView(device, res->array_view, NULL);
     }
     if (res->moment_image) {
-        vkDestroyImage(device, res->moment_image, NULL);
+        VkImage img = res->moment_image;
+        vkDestroyImage(device, img, NULL);
+        VK_Alloc_FreeImage(vk_shadow.ctx, img);
     }
     if (res->image) {
-        vkDestroyImage(device, res->image, NULL);
-    }
-    if (res->moment_memory) {
-        vkFreeMemory(device, res->moment_memory, NULL);
-    }
-    if (res->memory) {
-        vkFreeMemory(device, res->memory, NULL);
+        VkImage img = res->image;
+        vkDestroyImage(device, img, NULL);
+        VK_Alloc_FreeImage(vk_shadow.ctx, img);
     }
     memset(res, 0, sizeof(*res));
     res->layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -1936,7 +1841,7 @@ static bool VK_Shadow_CreatePipeline(VkDevice device)
         .renderPass = vk_shadow.render_pass,
         .subpass = 0,
     };
-    if (!VK_Shadow_Check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE,
+    if (!VK_Shadow_Check(vkCreateGraphicsPipelines(device, vk_shadow.ctx->pipeline_cache,
                                                     1, &info, NULL,
                                                     &vk_shadow.pipeline),
                          "vkCreateGraphicsPipelines(shadow)")) {
@@ -1982,7 +1887,7 @@ static bool VK_Shadow_CreatePipeline(VkDevice device)
     };
     info.stageCount = q_countof(alpha_stages);
     info.pStages = alpha_stages;
-    bool ok = VK_Shadow_Check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE,
+    bool ok = VK_Shadow_Check(vkCreateGraphicsPipelines(device, vk_shadow.ctx->pipeline_cache,
                                                         1, &info, NULL,
                                                         &vk_shadow.alpha_pipeline),
                               "vkCreateGraphicsPipelines(shadow alpha)");
@@ -2089,30 +1994,9 @@ static bool VK_Shadow_EnsureResources(int requested_resolution,
         return false;
     }
 
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(device, vk_shadow.image, &req);
-    uint32_t memory_index =
-        VK_Shadow_FindMemoryType(req.memoryTypeBits,
-                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (memory_index == UINT32_MAX) {
-        Com_EPrintf("Vulkan shadow: suitable image memory type not found\n");
-        VK_Shadow_DestroyResources();
-        return false;
-    }
-    VkMemoryAllocateInfo alloc = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = req.size,
-        .memoryTypeIndex = memory_index,
-    };
-    if (!VK_Shadow_Check(vkAllocateMemory(device, &alloc, NULL,
-                                          &vk_shadow.memory),
-                         "vkAllocateMemory(shadow depth array)")) {
-        VK_Shadow_DestroyResources();
-        return false;
-    }
-    if (!VK_Shadow_Check(vkBindImageMemory(device, vk_shadow.image,
-                                           vk_shadow.memory, 0),
-                         "vkBindImageMemory(shadow depth array)")) {
+    if (!VK_Alloc_BindImageTracked(vk_shadow.ctx, vk_shadow.image,
+                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                   &vk_shadow.memory, "shadow depth array")) {
         VK_Shadow_DestroyResources();
         return false;
     }
@@ -2194,31 +2078,10 @@ static bool VK_Shadow_EnsureResources(int requested_resolution,
             return false;
         }
 
-        VkMemoryRequirements moment_req;
-        vkGetImageMemoryRequirements(device, vk_shadow.moment_image,
-                                     &moment_req);
-        uint32_t moment_memory_index =
-            VK_Shadow_FindMemoryType(moment_req.memoryTypeBits,
-                                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (moment_memory_index == UINT32_MAX) {
-            Com_EPrintf("Vulkan shadow: suitable moment image memory type not found\n");
-            VK_Shadow_DestroyResources();
-            return false;
-        }
-        VkMemoryAllocateInfo moment_alloc = {
-            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-            .allocationSize = moment_req.size,
-            .memoryTypeIndex = moment_memory_index,
-        };
-        if (!VK_Shadow_Check(vkAllocateMemory(device, &moment_alloc, NULL,
-                                              &vk_shadow.moment_memory),
-                             "vkAllocateMemory(shadow moment array)")) {
-            VK_Shadow_DestroyResources();
-            return false;
-        }
-        if (!VK_Shadow_Check(vkBindImageMemory(device, vk_shadow.moment_image,
-                                               vk_shadow.moment_memory, 0),
-                             "vkBindImageMemory(shadow moment array)")) {
+        if (!VK_Alloc_BindImageTracked(vk_shadow.ctx, vk_shadow.moment_image,
+                                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                       &vk_shadow.moment_memory,
+                                       "shadow moment array")) {
             VK_Shadow_DestroyResources();
             return false;
         }
