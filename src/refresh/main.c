@@ -142,16 +142,6 @@ static const vec_t *gl_leaf_mins;
 static const vec_t *gl_leaf_maxs;
 static const mnode_t *gl_leaf_topnode;
 
-static inline int GL_PointContents(const vec3_t p, const mnode_t *headnode,
-                                   bool extended) {
-  if (!headnode)
-    return 0;
-  const mleaf_t *leaf = BSP_PointLeaf(headnode, p);
-  if (!leaf)
-    return 0;
-  return leaf->contents[extended];
-}
-
 static void GL_BoxLeafs_r(const mnode_t *node) {
   while (node->plane) {
     box_plane_t side = BoxOnPlaneSideFast(gl_leaf_mins, gl_leaf_maxs, node->plane);

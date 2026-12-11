@@ -1,17 +1,36 @@
 """Source-level contract tests for the modular OpenGL and Vulkan renderers."""
 
 from pathlib import Path
+import importlib.util
+import os
 import subprocess
 import sys
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+def _load_gen_vk_shaders():
+    script = REPO_ROOT / "scripts" / "gen_vk_shaders.py"
+    spec = importlib.util.spec_from_file_location("gen_vk_shaders", script)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_vulkan_spirv_headers_are_up_to_date():
     script = REPO_ROOT / "scripts" / "gen_vk_shaders.py"
     assert script.is_file(), "Vulkan SPIR-V generator script missing"
+    cmd = [sys.executable, str(script), "--check"]
+    require_spirv_val = os.environ.get("FNTECH2_REQUIRE_SPIRV_VAL", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    if not require_spirv_val:
+        gen_vk_shaders = _load_gen_vk_shaders()
+        if gen_vk_shaders.locate_sdk_tool("spirv-val") is None:
+            cmd.append("--skip-spirv-val")
     proc = subprocess.run(
-        [sys.executable, str(script), "--check"],
+        cmd,
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,

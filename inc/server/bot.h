@@ -18,7 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 /*
  * bot.h -- Server-side C11 entry points for fnTech2's bot & runtime navigation
- * subsystem. Included by src/server/*.c; bridges into src/bot/ via bot_api.h.
+ * subsystem. Included by src/server/ sources; bridges into src/bot/ via bot_api.h.
  */
 
 #pragma once

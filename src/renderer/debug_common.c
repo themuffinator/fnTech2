@@ -23,8 +23,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "shared/list.h"
 #include "common/common.h"
 #include "common/math.h"
+#include "client/client.h"
 #include "refresh/debug.h"
 #include "refresh/refresh.h"
+#include "system/system.h"
 #include <assert.h>
 
 static r_debug_line_t debug_lines[MAX_DEBUG_LINES];

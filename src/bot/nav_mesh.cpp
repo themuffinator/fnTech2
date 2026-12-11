@@ -35,7 +35,6 @@ constexpr uint8_t kRcAreaCrouch = 1;
 constexpr uint8_t kRcAreaWater  = 2;
 constexpr uint8_t kRcAreaSlime  = 3;
 constexpr uint8_t kRcAreaLava   = 4;
-constexpr uint8_t kRcAreaWalk   = RC_WALKABLE_AREA;
 
 struct RcHeightfieldDeleter {
     void operator()(rcHeightfield *p) const { rcFreeHeightField(p); }

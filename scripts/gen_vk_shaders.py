@@ -184,7 +184,7 @@ def replace_path_with_transient_retry(src: Path, dst: Path, attempts: int = 8) -
             delay *= 2.0
 
 
-def find_sdk_tool(name: str, explicit_path: str | None = None) -> str:
+def locate_sdk_tool(name: str, explicit_path: str | None = None) -> str | None:
     candidates = []
     if explicit_path:
         candidates.append(Path(explicit_path))
@@ -201,10 +201,16 @@ def find_sdk_tool(name: str, explicit_path: str | None = None) -> str:
             return str(candidate)
     discovered = shutil.which(f"{name}.exe") or shutil.which(name)
     if discovered:
-        candidates.append(Path(discovered))
-    for candidate in candidates:
+        candidate = Path(discovered)
         if candidate.is_file():
             return str(candidate.resolve())
+    return None
+
+
+def find_sdk_tool(name: str, explicit_path: str | None = None) -> str:
+    found = locate_sdk_tool(name, explicit_path)
+    if found is not None:
+        return found
     raise SystemExit(
         f"native Vulkan shaders: required tool {name} was not found; "
         f"install the Vulkan SDK or pass "
@@ -516,11 +522,19 @@ def main() -> int:
                       help="regenerate tracked headers")
     parser.add_argument("--glslang", help="path to glslangValidator")
     parser.add_argument("--spirv-val", help="path to spirv-val")
+    parser.add_argument(
+        "--skip-spirv-val",
+        action="store_true",
+        help="with --check, verify inventory, SPIR-V structure, and provenance without invoking spirv-val",
+    )
     parser.add_argument("--stamp", help="optional build stamp written after success")
     args = parser.parse_args()
 
+    if args.skip_spirv_val and args.write:
+        parser.error("--skip-spirv-val cannot be used with --write")
+
     validate_inventory()
-    validator = find_sdk_tool("spirv-val", args.spirv_val)
+    validator = None if args.skip_spirv_val else find_sdk_tool("spirv-val", args.spirv_val)
 
     if args.check:
         module_count = 0
@@ -534,7 +548,8 @@ def main() -> int:
                 symbol = str(entry[1])
                 blob = modules[symbol]
                 verify_provenance(blob, module_provenance(entry), symbol)
-                validate_spirv(validator, blob, symbol)
+                if validator is not None:
+                    validate_spirv(validator, blob, symbol)
                 module_count += 1
             if header != render_header(shaders, modules):
                 raise SystemExit(
@@ -544,11 +559,16 @@ def main() -> int:
                 )
         if args.stamp:
             atomic_write(Path(args.stamp).resolve(), "ok\n")
+        validation_note = (
+            "validated" if validator is not None else "verified provenance/freshness (spirv-val skipped) for"
+        )
         print(
-            f"native Vulkan shaders: fresh; validated {module_count} embedded modules "
+            f"native Vulkan shaders: fresh; {validation_note} {module_count} embedded modules "
             f"across {len(SHADER_GROUPS)} headers"
         )
         return 0
+
+    assert validator is not None
 
     compiler = find_sdk_tool("glslangValidator", args.glslang)
 

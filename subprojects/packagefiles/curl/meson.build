@@ -234,6 +234,7 @@ deps = [
   cc.find_library('advapi32'),
   cc.find_library('bcrypt'),
   cc.find_library('crypt32'),
+  cc.find_library('iphlpapi'),
   cc.find_library('secur32'),
   cc.find_library('ws2_32'),
   zlib,

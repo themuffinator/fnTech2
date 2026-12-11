@@ -3040,9 +3040,9 @@ static bool VK_UI_EnqueueQuad(float x, float y, float w, float h,
         return false;
     }
 
-    uint32_t needed_vertices;
-    uint32_t needed_indices;
-    uint32_t needed_draws;
+    uint32_t needed_vertices = 0;
+    uint32_t needed_indices = 0;
+    uint32_t needed_draws = 0;
     if (!VK_UI_AddCount(vk_ui.vertex_count, 4, &needed_vertices, "vertex") ||
         !VK_UI_AddCount(vk_ui.index_count, 6, &needed_indices, "index") ||
         !VK_UI_AddCount(vk_ui.draw_count, 1, &needed_draws, "draw") ||
@@ -3113,9 +3113,9 @@ static bool VK_UI_EnqueueVignette(float x, float y, float w, float h,
         return false;
     }
 
-    uint32_t needed_vertices;
-    uint32_t needed_indices;
-    uint32_t needed_draws;
+    uint32_t needed_vertices = 0;
+    uint32_t needed_indices = 0;
+    uint32_t needed_draws = 0;
     if (!VK_UI_AddCount(vk_ui.vertex_count, 8, &needed_vertices, "vertex") ||
         !VK_UI_AddCount(vk_ui.index_count, 24, &needed_indices, "index") ||
         !VK_UI_AddCount(vk_ui.draw_count, 1, &needed_draws, "draw") ||
@@ -3224,9 +3224,9 @@ static bool VK_UI_EnqueueRotatedQuad(float x, float y, float w, float h,
         return false;
     }
 
-    uint32_t needed_vertices;
-    uint32_t needed_indices;
-    uint32_t needed_draws;
+    uint32_t needed_vertices = 0;
+    uint32_t needed_indices = 0;
+    uint32_t needed_draws = 0;
     if (!VK_UI_AddCount(vk_ui.vertex_count, 4, &needed_vertices, "vertex") ||
         !VK_UI_AddCount(vk_ui.index_count, 6, &needed_indices, "index") ||
         !VK_UI_AddCount(vk_ui.draw_count, 1, &needed_draws, "draw") ||

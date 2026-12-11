@@ -1560,19 +1560,6 @@ static inline uint32_t VK_World_SurfEdgeVertexIndex(const bsp_t *bsp, const msur
     return surfedge->vert ? edge->v[1] : edge->v[0];
 }
 
-static inline byte VK_World_ColorChannel(float v)
-{
-    float c = fabsf(v);
-    if (c > 1.0f)
-        c = 1.0f;
-    c = c * 0.75f + 0.25f;
-    if (c < 0.0f)
-        c = 0.0f;
-    if (c > 1.0f)
-        c = 1.0f;
-    return (byte)(c * 255.0f);
-}
-
 static inline float VK_World_LightStyleWhiteForRefdef(const refdef_t *fd, byte style)
 {
     if (style == 255)
@@ -1815,39 +1802,6 @@ static bool VK_World_SampleFaceLightmap(const mface_t *face, float s, float t, v
 
     VK_World_AdjustLightColor(out_color);
     return true;
-}
-
-static bool VK_World_SampleSurfacePointLight(const mface_t *face, const vec3_t point, vec3_t out_color)
-{
-    if (!face || !point || !out_color || !face->lightmap) {
-        return false;
-    }
-
-    float s = DotProduct(face->lm_axis[0], point) + face->lm_offset[0];
-    float t = DotProduct(face->lm_axis[1], point) + face->lm_offset[1];
-
-    return VK_World_SampleFaceLightmap(face, s, t, out_color);
-}
-
-static color_t VK_World_ColorForFace(const mface_t *face)
-{
-    vec3_t normal;
-    VectorCopy(face->plane->normal, normal);
-
-    if (face->drawflags & DSURF_PLANEBACK) {
-        VectorNegate(normal, normal);
-    }
-
-    color_t color = COLOR_RGBA(VK_World_ColorChannel(normal[0]),
-                               VK_World_ColorChannel(normal[1]),
-                               VK_World_ColorChannel(normal[2]),
-                               255);
-
-    if (face->texinfo && (face->texinfo->c.flags & SURF_WARP)) {
-        color = COLOR_RGBA(color.r / 2, color.g / 2, min(255, (int)color.b + 64), 255);
-    }
-
-    return color;
 }
 
 static bool VK_World_DrawableFace(const mface_t *face)

@@ -459,7 +459,7 @@ config = configuration_data()
 
 texture_formats = []
 
-fallback_opt = ['default_library=static']
+fallback_opt = ['default_library=static', 'werror=false']
 
 zlib = dependency('zlib',
   fallback:        'zlib-ng',
@@ -497,7 +497,7 @@ endif
 sdl3 = dependency('sdl3',
   version:         '>= 3.2.0',
   required:        get_option('sdl3'),
-  default_options: fallback_opt + [ 'werror=false' ],
+  default_options: fallback_opt,
 )
 if sdl3.found()
   client_src += 'src/unix/video/sdl.c'
@@ -548,6 +548,7 @@ endif
 
 # require FFmpeg >= 5.1.3
 ffmpeg_defaults = [
+  'werror=false',
   'tests=disabled',
   'programs=disabled',
   'devices=disabled',
@@ -633,13 +634,19 @@ if not vulkan_opt.disabled()
     vulkan_dep = declare_dependency()
     vulkan_found = true
   else
+    if win32
+      vk_probe_extra = '+ sorted(glob.glob(r"C:\\VulkanSDK\\*\\Include"), reverse=True); '
+    elif not meson.is_cross_build()
+      vk_probe_extra = '+ ["/usr/include", "/usr/local/include"]; '
+    else
+      vk_probe_extra = '; '
+    endif
     vk_inc_probe = run_command(
       find_program('python3', 'python'),
       '-c',
       'import glob, os; '
       + 'cands = [os.path.join(os.environ[k], d) for k in ("VULKAN_SDK", "VK_SDK_PATH") if k in os.environ for d in ("Include", "include")] '
-      + '+ sorted(glob.glob(r"C:\\VulkanSDK\\*\\Include"), reverse=True) '
-      + '+ ["/usr/include", "/usr/local/include"]; '
+      + vk_probe_extra
       + 'print(next((c for c in cands if os.path.isfile(os.path.join(c, "vulkan", "vulkan.h"))), ""), end="")',
       check: false,
     )
@@ -763,7 +770,7 @@ endif
 
 recast_dep = dependency('recastnavigation',
   fallback:        ['recastnavigation', 'recastnavigation_dep'],
-  default_options: fallback_opt + [ 'werror=false' ],
+  default_options: fallback_opt,
 )
 
 bot_lib = static_library('fntech2_bot', bot_src,

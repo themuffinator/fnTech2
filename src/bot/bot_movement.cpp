@@ -31,7 +31,6 @@ constexpr float kMoveCmdMax = 400.0f;
 /* SVFL_MOVESTATE bits mirrored from inc/shared/game.h without pulling game.h */
 constexpr uint64_t kSvflMoveTop = (1ULL << 21);
 constexpr uint64_t kSvflMoveBottom = (1ULL << 22);
-constexpr uint64_t kSvflMoveMoving = (1ULL << 23);
 
 bool NeedsCrouchForClearance(const bot_world_bridge_t &bridge,
                              const Vec3 &origin,

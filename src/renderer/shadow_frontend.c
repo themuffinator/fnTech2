@@ -1993,34 +1993,35 @@ static void ShadowFrontend_FitSunCascade(shadow_view_desc_t *view,
     float tan_y = tanf(DEG2RAD(max(fd->fov_y, 1.0f)) * 0.5f);
 
     vec3_t corners[8];
-    int corner_count = 0;
     const float splits[2] = { split0, split1 };
     for (int s = 0; s < 2; s++) {
         float dist = splits[s];
         float half_x = dist * tan_x;
         float half_y = dist * tan_y;
-        for (int sx = -1; sx <= 1; sx += 2) {
-            for (int sy = -1; sy <= 1; sy += 2) {
+        for (int ix = 0; ix < 2; ix++) {
+            float sx = ix ? 1.0f : -1.0f;
+            for (int iy = 0; iy < 2; iy++) {
+                float sy = iy ? 1.0f : -1.0f;
                 vec3_t point;
                 VectorCopy(fd->vieworg, point);
                 VectorMA(point, dist, view_axis[0], point);
-                VectorMA(point, (float)sx * half_x, view_axis[1], point);
-                VectorMA(point, (float)sy * half_y, view_axis[2], point);
-                VectorCopy(point, corners[corner_count++]);
+                VectorMA(point, sx * half_x, view_axis[1], point);
+                VectorMA(point, sy * half_y, view_axis[2], point);
+                VectorCopy(point, corners[s * 4 + ix * 2 + iy]);
             }
         }
     }
 
     vec3_t center = {0.0f, 0.0f, 0.0f};
-    for (int i = 0; i < corner_count; i++) {
+    for (int i = 0; i < 8; i++) {
         VectorAdd(center, corners[i], center);
     }
-    VectorScale(center, 1.0f / (float)corner_count, center);
+    VectorScale(center, 1.0f / 8.0f, center);
 
     float min_side = FLT_MAX, max_side = -FLT_MAX;
     float min_up = FLT_MAX, max_up = -FLT_MAX;
     float min_depth = FLT_MAX, max_depth = -FLT_MAX;
-    for (int i = 0; i < corner_count; i++) {
+    for (int i = 0; i < 8; i++) {
         vec3_t delta;
         VectorSubtract(corners[i], center, delta);
         float side = DotProduct(delta, axis[1]);

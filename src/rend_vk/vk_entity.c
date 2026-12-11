@@ -798,8 +798,6 @@ static void VK_Entity_TransformPointInverseWithTransform(const vk_entity_transfo
                                                          const vec3_t world, vec3_t out);
 static void VK_Entity_TransformNormalWithTransform(const vk_entity_transform_t *transform,
                                                    const vec3_t local, vec3_t out);
-static void VK_Entity_FaceNormal(const vk_vertex_t tri[3], vec3_t out);
-static void VK_Entity_SetTriNormal(vk_vertex_t tri[3], const vec3_t normal);
 static qhandle_t VK_Entity_SelectMD2Skin(const entity_t *ent, const vk_md2_t *md2);
 static qhandle_t VK_Entity_SelectMD5Skin(const entity_t *ent, const vk_md5_t *md5);
 static bool VK_Entity_AddBspModel(const entity_t *ent, const refdef_t *fd, const bsp_t *bsp,
@@ -4440,25 +4438,6 @@ static void VK_Entity_TransformNormalWithTransform(const vk_entity_transform_t *
     VectorMA(out, local[2] * transform->inv_scale[2], transform->axis[2], out);
     if (VectorNormalize(out) <= 0.0001f) {
         VectorSet(out, 0.0f, 0.0f, 1.0f);
-    }
-}
-
-static void VK_Entity_FaceNormal(const vk_vertex_t tri[3], vec3_t out)
-{
-    vec3_t edge1;
-    vec3_t edge2;
-    VectorSubtract(tri[1].pos, tri[0].pos, edge1);
-    VectorSubtract(tri[2].pos, tri[0].pos, edge2);
-    CrossProduct(edge1, edge2, out);
-    if (VectorNormalize(out) <= 0.0001f) {
-        VectorSet(out, 0.0f, 0.0f, 1.0f);
-    }
-}
-
-static void VK_Entity_SetTriNormal(vk_vertex_t tri[3], const vec3_t normal)
-{
-    for (int i = 0; i < 3; i++) {
-        VectorCopy(normal, tri[i].normal);
     }
 }
 
