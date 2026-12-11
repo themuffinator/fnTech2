@@ -163,7 +163,8 @@ typedef struct {
     player_heightfog_t  heightfog;
     float       frametime;          // seconds since last video frame
     float       time;               // time is used to auto animate
-    float       dof_strength;       // depth-of-field transition strength [0..1]
+    float       dof_strength;       // wheel/slow-time DoF caller intensity [0..1]
+    int         view_count;         // 0 or 1 = single view; >1 = split-screen (skip DoF)
     bool        dof_rect_enabled;   // restrict DOF to a virtual rect
     clipRect_t  dof_rect;
     int         rdflags;            // RDF_UNDERWATER, etc

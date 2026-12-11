@@ -86,7 +86,7 @@ static void write_block(sizebuf_t *buf, glStateBits_t bits) {
        vec2 u_scroll; vec4 u_fog_color; vec4 u_heightfog_start;
        vec4 u_heightfog_end; float u_heightfog_density;
        float u_heightfog_falloff; float u_refract_scale; float u_refract_pad;
-       vec4 u_dof_params; vec4 u_dof_rect; vec4 u_vieworg;
+       vec4 u_dof_params; vec4 u_dof_screen; vec4 u_vieworg;
        vec4 u_crt_params; vec4 u_crt_params2; vec4 u_crt_texel;
        vec4 u_postfx_bloom; vec4 u_postfx_bloom2; vec4 u_postfx_hdr;
        vec4 u_postfx_color; vec4 u_postfx_tint; vec4 u_postfx_auto;
@@ -768,10 +768,10 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
       GLSL(uniform sampler2D u_refract;)
   }
 
-  if (bits & GLS_DOF) {
-    GLSL(uniform sampler2D u_blur;)
-    GLSL(uniform sampler2D u_depth;)
-  }
+  if (bits & (GLS_DOF_DOWNSAMPLE | GLS_DOF))
+    GLSL(uniform sampler2D u_dof_coc;)
+  if (bits & GLS_DOF)
+    GLSL(uniform sampler2D u_dof_blur;)
 
   if (bits & (GLS_POSTFX | GLS_EXPOSURE_UPDATE))
     GLSL(uniform sampler2D u_exposure;)
@@ -819,23 +819,10 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
   else if (bits & GLS_BLUR_BOX)
     write_box_blur(buf);
 
-  if (bits & GLS_DOF) {
-    GLSL(float linearize_depth(float depth) {
-      float z = depth * 2.0 - 1.0;
-      return abs(u_dof_params.w) / max(abs(z + u_dof_params.z), 1e-6);
-    })
-    GLSL(void dof_gather_tap(vec2 base_tc, vec2 offset_uv, float center_dist,
-                             float center_coc, float focus_dist,
-                             float blur_range, float strength,
-                             inout vec3 accum, inout float weight_sum) {
-      vec2 sample_tc = clamp(base_tc + offset_uv, vec2(0.001), vec2(0.999));
-      float s_dist = linearize_depth(texture(u_depth, sample_tc).r);
-      float s_coc = clamp(abs(s_dist - focus_dist) / blur_range, 0.0, 1.0);
-      s_coc = smoothstep(0.0, 1.0, s_coc) * strength;
-      float w = (s_dist < center_dist) ? s_coc : center_coc;
-      w = max(w, 0.05 * center_coc);
-      accum += texture(u_texture, sample_tc).rgb * w;
-      weight_sum += w;
+  if (bits & GLS_DOF_COC) {
+    GLSL(float linearize_depth(float z_near, float z_far, float raw_depth) {
+      float z = raw_depth * 2.0 - 1.0;
+      return (2.0 * z_near) / max(z_far + z_near - z * (z_far - z_near), 1e-5);
     })
   }
 
@@ -1037,56 +1024,97 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
 
            color = min(color, vec3(1.0)); color = crt_to_srgb(color);
            vec4 diffuse = vec4(color, 1.0);)
+    } else if (bits & GLS_DOF_COC) {
+      GLSL(float uBlurRange = u_dof_params.x;
+           float uFocusDistance = u_dof_params.y;
+           float uFocusRange = u_dof_params.z;
+           float zNear = u_dof_screen.z;
+           float zFar = u_dof_screen.w;
+           float rawDepth = texture(u_texture, tc).r;
+           float depth = linearize_depth(zNear, zFar, rawDepth) * zFar;
+           float coc = clamp((depth - uFocusDistance) / uFocusRange, -1.0, 1.0);
+           coc = smoothstep(0.1, 1.0, abs(coc)) * sign(coc);
+           vec4 diffuse = vec4(coc * uBlurRange, 0.0, 0.0, 1.0);)
+    } else if (bits & GLS_DOF_DOWNSAMPLE) {
+      GLSL(vec2 halfTexel = vec2(0.5) / max(u_dof_screen.xy, vec2(1.0));
+           float c0 = texture(u_dof_coc, tc + vec2(-halfTexel.x, -halfTexel.y)).r;
+           float c1 = texture(u_dof_coc, tc + vec2( halfTexel.x, -halfTexel.y)).r;
+           float c2 = texture(u_dof_coc, tc + vec2(-halfTexel.x,  halfTexel.y)).r;
+           float c3 = texture(u_dof_coc, tc + vec2( halfTexel.x,  halfTexel.y)).r;
+           float cocMin = min(min(c0, c1), min(c2, c3));
+           float cocMax = max(max(c0, c1), max(c2, c3));
+           float cocAvg = (cocMax >= -cocMin) ? cocMax : cocMin;
+           vec3 sceneColor = texture(u_texture, tc).rgb;
+           vec4 diffuse = vec4(sceneColor, cocAvg);)
+    } else if (bits & GLS_DOF_BOKEH) {
+      GLSL(const vec2 kernel[22] = vec2[22](
+               vec2( 0.000000,  0.000000),
+               vec2( 0.533333,  0.000000),
+               vec2( 0.332528,  0.416977),
+               vec2(-0.118678,  0.519962),
+               vec2(-0.480517,  0.231405),
+               vec2(-0.480517, -0.231405),
+               vec2(-0.118678, -0.519962),
+               vec2( 0.332528, -0.416977),
+               vec2( 1.000000,  0.000000),
+               vec2( 0.900969,  0.433884),
+               vec2( 0.623490,  0.781831),
+               vec2( 0.222521,  0.974928),
+               vec2(-0.222521,  0.974928),
+               vec2(-0.623490,  0.781831),
+               vec2(-0.900969,  0.433884),
+               vec2(-1.000000,  0.000000),
+               vec2(-0.900969, -0.433884),
+               vec2(-0.623490, -0.781831),
+               vec2(-0.222521, -0.974928),
+               vec2( 0.222521, -0.974928),
+               vec2( 0.623490, -0.781831),
+               vec2( 0.900969, -0.433884));
+           float uBlurRange = u_dof_params.x;
+           float uLumaStrength = u_dof_params.w;
+           vec2 invScreen = vec2(1.0) / max(u_dof_screen.xy, vec2(1.0));
+           float centerCoC = texture(u_texture, tc).a;
+           vec3 bgColor = vec3(0.0);
+           vec3 fgColor = vec3(0.0);
+           float bgWeight = 0.0;
+           float fgWeight = 0.0;
+           for (int k = 0; k < 22; k++) {
+             vec2 o = kernel[k] * uBlurRange;
+             float r = length(o);
+             vec4 s = texture(u_texture, tc + o * invScreen);
+             vec3 rgb = max(s.rgb, vec3(0.0));
+             float lum = dot(rgb, vec3(0.2126, 0.7152, 0.0722)) * uLumaStrength;
+             vec3 t = rgb * (1.0 + 0.2 * lum * lum * lum);
+             vec3 boosted = min(rgb + t * t, vec3(32.0));
+             float bgCoC = max(0.0, min(s.a, centerCoC));
+             float bgW = clamp((bgCoC - r + 2.0) * 0.5, 0.0, 1.0);
+             bgColor += boosted * bgW;
+             bgWeight += bgW;
+             float fgCoC = -s.a;
+             float fgW = clamp((fgCoC - r + 2.0) * 0.5, 0.0, 1.0) *
+                         smoothstep(0.0, 0.1, fgCoC);
+             fgColor += boosted * fgW;
+             fgWeight += fgW;
+           }
+           bgColor *= 1.0 / max(bgWeight, 1.0);
+           fgColor *= 1.0 / max(fgWeight, 1.0);
+           float total = min(1.0, fgWeight * 3.14159265 / 22.0);
+           vec3 color = mix(bgColor, fgColor, total);
+           vec4 diffuse = vec4(color, total);)
+    } else if (bits & GLS_DOF_TENT) {
+      GLSL(vec2 halfTexel = vec2(0.5) / max(u_dof_screen.xy, vec2(1.0));
+           vec4 sum = texture(u_texture, tc + vec2(-halfTexel.x, -halfTexel.y));
+           sum += texture(u_texture, tc + vec2( halfTexel.x, -halfTexel.y));
+           sum += texture(u_texture, tc + vec2(-halfTexel.x,  halfTexel.y));
+           sum += texture(u_texture, tc + vec2( halfTexel.x,  halfTexel.y));
+           vec4 diffuse = sum * 0.25;)
     } else if (bits & GLS_DOF) {
-      GLSL(vec4 scene = texture(u_texture, tc);
-           vec4 diffuse = scene;
-           bool in_rect = tc.x >= u_dof_rect.x && tc.x <= u_dof_rect.z &&
-                          tc.y >= u_dof_rect.y && tc.y <= u_dof_rect.w;
-           float strength = clamp(u_vieworg.w, 0.0, 1.0);
-           if (in_rect && strength > 0.001) {
-             float depth_sample = texture(u_depth, tc).r;
-             float focus_dist = u_dof_params.x;
-             if (focus_dist <= 0.0) {
-               float focus_depth = texture(u_depth, vec2(0.5, 0.5)).r;
-               focus_dist = linearize_depth(focus_depth);
-             }
-             float blur_range = u_dof_params.y;
-             if (blur_range <= 0.0)
-               blur_range = max(64.0, focus_dist * 0.25);
-             float dist = linearize_depth(depth_sample);
-             float coc = clamp(abs(dist - focus_dist) / blur_range, 0.0, 1.0);
-             coc = smoothstep(0.0, 1.0, coc) * strength;
-             if (coc > 0.001) {
-               vec2 scene_size = max(vec2(textureSize(u_texture, 0)), vec2(1.0));
-               vec2 texel = vec2(1.0) / scene_size;
-               float res_scale = clamp(scene_size.y / 1080.0, 0.5, 2.5);
-               vec2 rad = (texel * res_scale) * (1.75 + 4.25 * coc);
-               vec3 accum = scene.rgb * 0.5;
-               float weight_sum = 0.5;
-               dof_gather_tap(tc, vec2( 0.3536,  0.3536) * rad, dist, coc,
-                              focus_dist, blur_range, strength, accum, weight_sum);
-               dof_gather_tap(tc, vec2(-0.3536,  0.3536) * rad, dist, coc,
-                              focus_dist, blur_range, strength, accum, weight_sum);
-               dof_gather_tap(tc, vec2(-0.3536, -0.3536) * rad, dist, coc,
-                              focus_dist, blur_range, strength, accum, weight_sum);
-               dof_gather_tap(tc, vec2( 0.3536, -0.3536) * rad, dist, coc,
-                              focus_dist, blur_range, strength, accum, weight_sum);
-               dof_gather_tap(tc, vec2( 1.0000,  0.0000) * rad, dist, coc,
-                              focus_dist, blur_range, strength, accum, weight_sum);
-               dof_gather_tap(tc, vec2( 0.0000,  1.0000) * rad, dist, coc,
-                              focus_dist, blur_range, strength, accum, weight_sum);
-               dof_gather_tap(tc, vec2(-1.0000,  0.0000) * rad, dist, coc,
-                              focus_dist, blur_range, strength, accum, weight_sum);
-               dof_gather_tap(tc, vec2( 0.0000, -1.0000) * rad, dist, coc,
-                              focus_dist, blur_range, strength, accum, weight_sum);
-               vec3 bokeh = accum / max(weight_sum, 1e-5);
-               vec3 wide_blur = texture(u_blur, tc).rgb;
-               float bokeh_mix = smoothstep(0.0, 0.45, coc);
-               float wide_mix = smoothstep(0.25, 1.0, coc) * 0.92;
-               vec3 mid = mix(scene.rgb, bokeh, bokeh_mix);
-               diffuse = vec4(mix(mid, wide_blur, wide_mix), scene.a);
-             }
-           })
+      GLSL(vec4 src = texture(u_texture, tc);
+           float coc = texture(u_dof_coc, tc).r;
+           vec4 dof = texture(u_dof_blur, tc);
+           float s = smoothstep(0.1, 1.0, abs(coc));
+           float blend = clamp(s + dof.a - s * dof.a, 0.0, 1.0);
+           vec4 diffuse = vec4(mix(src.rgb, dof.rgb, blend), src.a);)
     } else if (bits & GLS_BLOOM_PREFILTER) {
       GLSL(
           vec2 texel = u_fog_color.xy; vec2 o = vec2(0.25) * texel;
@@ -1523,10 +1551,10 @@ static GLuint create_and_use_program(glStateBits_t bits) {
       bind_texture_unit(program, "u_bloom", TMU_LIGHTMAP);
   }
 
-  if (bits & GLS_DOF) {
-    bind_texture_unit(program, "u_blur", TMU_LIGHTMAP);
-    bind_texture_unit(program, "u_depth", TMU_GLOWMAP);
-  }
+  if (bits & (GLS_DOF_DOWNSAMPLE | GLS_DOF))
+    bind_texture_unit(program, "u_dof_coc", TMU_LIGHTMAP);
+  if (bits & GLS_DOF)
+    bind_texture_unit(program, "u_dof_blur", TMU_GLOWMAP);
 
   if (bits & GLS_LIGHTMAP_ENABLE)
     bind_texture_unit(program, "u_lightmap", TMU_LIGHTMAP);

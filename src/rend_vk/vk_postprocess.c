@@ -19,6 +19,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_world.h"
 
 #include "renderer/cvar_sync.h"
+#include "renderer/dof_params.h"
 #include "renderer/view_setup.h"
 
 #include <math.h>
@@ -53,9 +54,9 @@ typedef struct {
 } vk_postprocess_crt_push_t;
 
 typedef struct {
-    float params[4];
-    float projection[4];
-    float rect[4];
+    float params[4];    // uBlurRange, uFocusDistance, uFocusRange, uLumaStrength
+    float screen[4];    // uScreenWidth, uScreenHeight, zNear, zFar
+    float pass_info[4]; // pass_index (0..4), pad, pad, pad
 } vk_postprocess_dof_push_t;
 
 _Static_assert(sizeof(vk_postprocess_push_t) == 128,
@@ -84,6 +85,7 @@ typedef struct {
 typedef struct {
     vk_postprocess_bloom_image_t bloom_ping;
     vk_postprocess_bloom_image_t bloom_pong;
+    vk_postprocess_bloom_image_t dof_coc;
     vk_postprocess_bloom_image_t dof_ping;
     vk_postprocess_bloom_image_t dof_pong;
     vk_postprocess_bloom_image_t dof_scene;
@@ -92,7 +94,8 @@ typedef struct {
     VkDescriptorSet bloom_scene_descriptor_set;
     VkDescriptorSet bloom_ping_descriptor_set;
     VkDescriptorSet bloom_pong_descriptor_set;
-    VkDescriptorSet dof_scene_descriptor_set;
+    VkDescriptorSet dof_coc_descriptor_set;
+    VkDescriptorSet dof_down_descriptor_set;
     VkDescriptorSet dof_ping_descriptor_set;
     VkDescriptorSet dof_pong_descriptor_set;
     VkDescriptorSet dof_composite_descriptor_set;
@@ -116,8 +119,6 @@ typedef struct {
     VkDescriptorSet auto_exposure_kernel_descriptor_set;
     float blur_kernel_sigma;
     bool blur_kernel_initialized;
-    float dof_blur_kernel_sigma;
-    bool dof_blur_kernel_initialized;
     uint32_t auto_exposure_index;
     bool auto_exposure_valid;
 } vk_postprocess_frame_resources_t;
@@ -163,10 +164,16 @@ typedef struct {
     VkPipeline bloom_prefilter_pipeline;
     VkPipeline bloom_blur_x_pipeline;
     VkPipeline bloom_blur_y_pipeline;
+    VkPipeline dof_coc_pipeline;
+    VkPipeline dof_half_pipeline;
     VkPipeline dof_pipeline;
     VkPipeline crt_pipeline;
     VkPipeline auto_exposure_pipeline;
     VkRenderPass bloom_render_pass;
+    VkRenderPass dof_coc_render_pass;
+    VkRenderPass dof_half_render_pass;
+    VkFormat dof_coc_format;
+    VkFormat dof_half_format;
     VkDescriptorSetLayout blur_kernel_descriptor_set_layout;
     VkDescriptorPool blur_kernel_descriptor_pool;
     VkSampler auto_exposure_sampler;
@@ -213,6 +220,8 @@ typedef struct {
     cvar_t *dof;
     cvar_t *dof_focus_distance;
     cvar_t *dof_focus_distance_legacy;
+    cvar_t *dof_focus_range;
+    cvar_t *dof_focus_range_legacy;
     cvar_t *dof_blur_range;
     cvar_t *dof_blur_range_legacy;
     bool waterwarp_active;
@@ -245,6 +254,8 @@ typedef struct {
     uint32_t bloom_active_mip_levels;
     uint32_t dof_width;
     uint32_t dof_height;
+    uint32_t dof_scene_width;
+    uint32_t dof_scene_height;
     vk_postprocess_frame_resources_t frame_resources[VK_MAX_FRAMES_IN_FLIGHT];
     float tint[4];
     float split_shadow[4];
@@ -356,8 +367,6 @@ static void VK_PostProcess_DestroyBlurKernelResources(void)
         frame->auto_exposure_kernel_descriptor_set = VK_NULL_HANDLE;
         frame->blur_kernel_sigma = 0.0f;
         frame->blur_kernel_initialized = false;
-        frame->dof_blur_kernel_sigma = 0.0f;
-        frame->dof_blur_kernel_initialized = false;
     }
     if (vk_postprocess.blur_kernel_descriptor_pool) {
         vkDestroyDescriptorPool(ctx->device,
@@ -654,32 +663,10 @@ static void VK_PostProcess_UpdateBlurKernel(float sigma)
         return;
     }
 
-    // Write only bloom's .xy lanes so DOF's cached .zw kernel stays intact.
+    // Write only bloom's .xy lanes.
     VK_PostProcess_FillPairedGaussian(mapped->offset_weight, 0, sigma);
     frame->blur_kernel_sigma = sigma;
     frame->blur_kernel_initialized = true;
-}
-
-static void VK_PostProcess_UpdateDofBlurKernel(float sigma)
-{
-    vk_postprocess_frame_resources_t *frame =
-        VK_PostProcess_CurrentFrameResources();
-    if (!frame || !frame->blur_kernel_mapped) {
-        return;
-    }
-
-    sigma = max(sigma, 0.5f);
-    if (frame->dof_blur_kernel_initialized &&
-        fabsf(frame->dof_blur_kernel_sigma - sigma) <= 0.00001f) {
-        return;
-    }
-
-    vk_postprocess_blur_kernel_t *mapped = frame->blur_kernel_mapped;
-    // Write only DOF's .zw lanes so bloom's .xy kernel in the same command
-    // buffer is never overwritten.
-    VK_PostProcess_FillPairedGaussian(mapped->offset_weight, 2, sigma);
-    frame->dof_blur_kernel_sigma = sigma;
-    frame->dof_blur_kernel_initialized = true;
 }
 
 static void VK_PostProcess_ParseColor(cvar_t *self, float output[4])
@@ -723,7 +710,8 @@ static void VK_PostProcess_DestroyExternalDescriptors(
     VK_UI_DestroyExternalImageDescriptor(&frame->bloom_scene_descriptor_set);
     VK_UI_DestroyExternalImageDescriptor(&frame->bloom_ping_descriptor_set);
     VK_UI_DestroyExternalImageDescriptor(&frame->bloom_pong_descriptor_set);
-    VK_UI_DestroyExternalImageDescriptor(&frame->dof_scene_descriptor_set);
+    VK_UI_DestroyExternalImageDescriptor(&frame->dof_coc_descriptor_set);
+    VK_UI_DestroyExternalImageDescriptor(&frame->dof_down_descriptor_set);
     VK_UI_DestroyExternalImageDescriptor(&frame->dof_ping_descriptor_set);
     VK_UI_DestroyExternalImageDescriptor(&frame->dof_pong_descriptor_set);
     VK_UI_DestroyExternalImageDescriptor(&frame->dof_composite_descriptor_set);
@@ -843,14 +831,18 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
 
     if (vk_postprocess.dof_active) {
         VkImageView depth_view = VK_PostProcess_CurrentDepthView();
-        if (!depth_view || !frame->dof_ping.view || !frame->dof_pong.view ||
-            !frame->dof_scene.view) {
+        if (!depth_view || !frame->dof_coc.view || !frame->dof_ping.view ||
+            !frame->dof_pong.view || !frame->dof_scene.view) {
             Com_WPrintf("Vulkan depth-aware DOF resources are unavailable\n");
             vk_postprocess.dof_active = false;
         } else {
-            frame->dof_scene_descriptor_set =
+            frame->dof_coc_descriptor_set =
                 VK_UI_CreateExternalImageDescriptor(
-                    scene_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    depth_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+            frame->dof_down_descriptor_set =
+                VK_UI_CreateExternalImagePairDescriptor(
+                    scene_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    frame->dof_coc.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             frame->dof_ping_descriptor_set =
                 VK_UI_CreateExternalImageDescriptor(
                     frame->dof_ping.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -860,10 +852,11 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
             frame->dof_composite_descriptor_set =
                 VK_UI_CreateExternalImageTripleDescriptor(
                     scene_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    frame->dof_ping.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    depth_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
-            if (!frame->dof_scene_descriptor_set || !frame->dof_ping_descriptor_set ||
-                !frame->dof_pong_descriptor_set || !frame->dof_composite_descriptor_set) {
+                    frame->dof_coc.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    frame->dof_ping.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            if (!frame->dof_coc_descriptor_set || !frame->dof_down_descriptor_set ||
+                !frame->dof_ping_descriptor_set || !frame->dof_pong_descriptor_set ||
+                !frame->dof_composite_descriptor_set) {
                 Com_WPrintf("Vulkan depth-aware DOF descriptors could not be allocated\n");
                 VK_PostProcess_DestroyExternalDescriptors(frame);
                 vk_postprocess.dof_active = false;
@@ -1054,12 +1047,15 @@ static void VK_PostProcess_DestroyDofImages(void)
     for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
         vk_postprocess_frame_resources_t *frame =
             &vk_postprocess.frame_resources[i];
+        VK_PostProcess_DestroyBloomImage(&frame->dof_coc);
         VK_PostProcess_DestroyBloomImage(&frame->dof_ping);
         VK_PostProcess_DestroyBloomImage(&frame->dof_pong);
         VK_PostProcess_DestroyBloomImage(&frame->dof_scene);
     }
     vk_postprocess.dof_width = 0;
     vk_postprocess.dof_height = 0;
+    vk_postprocess.dof_scene_width = 0;
+    vk_postprocess.dof_scene_height = 0;
     vk_postprocess.dof_supported = false;
 }
 
@@ -1076,20 +1072,22 @@ static uint32_t VK_PostProcess_BloomMipCount(uint32_t width, uint32_t height)
     return mip_levels;
 }
 
-static bool VK_PostProcess_CreateBloomImage(uint32_t width, uint32_t height,
-                                            uint32_t mip_levels,
-                                            vk_postprocess_bloom_image_t *image)
+static bool VK_PostProcess_CreateTargetImage(uint32_t width, uint32_t height,
+                                             uint32_t mip_levels,
+                                             VkFormat format,
+                                             VkRenderPass render_pass,
+                                             vk_postprocess_bloom_image_t *image)
 {
     vk_context_t *ctx = vk_postprocess.ctx;
-    if (!ctx || !ctx->device || !image || !vk_postprocess.bloom_render_pass ||
-        !width || !height || !mip_levels) {
+    if (!ctx || !ctx->device || !image || !render_pass ||
+        format == VK_FORMAT_UNDEFINED || !width || !height || !mip_levels) {
         return false;
     }
 
     VkImageCreateInfo image_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
-        .format = VK_PostProcess_WorkingFormat(),
+        .format = format,
         .extent = { width, height, 1 },
         .mipLevels = mip_levels,
         .arrayLayers = 1,
@@ -1104,7 +1102,7 @@ static bool VK_PostProcess_CreateBloomImage(uint32_t width, uint32_t height,
     };
     if (!VK_PostProcess_Check(vkCreateImage(ctx->device, &image_info, NULL,
                                             &image->image),
-                              "vkCreateImage(bloom)")) {
+                              "vkCreateImage(postprocess)")) {
         return false;
     }
 
@@ -1114,7 +1112,7 @@ static bool VK_PostProcess_CreateBloomImage(uint32_t width, uint32_t height,
         ctx->physical_device, requirements.memoryTypeBits,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (memory_type == UINT32_MAX) {
-        Com_SetLastError("Vulkan bloom: suitable image memory type not found");
+        Com_SetLastError("Vulkan postprocess: suitable image memory type not found");
         VK_PostProcess_DestroyBloomImage(image);
         return false;
     }
@@ -1126,13 +1124,13 @@ static bool VK_PostProcess_CreateBloomImage(uint32_t width, uint32_t height,
     };
     if (!VK_PostProcess_Check(vkAllocateMemory(ctx->device, &alloc_info, NULL,
                                                 &image->memory),
-                              "vkAllocateMemory(bloom)")) {
+                              "vkAllocateMemory(postprocess)")) {
         VK_PostProcess_DestroyBloomImage(image);
         return false;
     }
     if (!VK_PostProcess_Check(vkBindImageMemory(ctx->device, image->image,
                                                  image->memory, 0),
-                              "vkBindImageMemory(bloom)")) {
+                              "vkBindImageMemory(postprocess)")) {
         VK_PostProcess_DestroyBloomImage(image);
         return false;
     }
@@ -1141,7 +1139,7 @@ static bool VK_PostProcess_CreateBloomImage(uint32_t width, uint32_t height,
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .image = image->image,
         .viewType = VK_IMAGE_VIEW_TYPE_2D,
-        .format = VK_PostProcess_WorkingFormat(),
+        .format = format,
         .subresourceRange = {
             .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
             .levelCount = mip_levels,
@@ -1150,7 +1148,7 @@ static bool VK_PostProcess_CreateBloomImage(uint32_t width, uint32_t height,
     };
     if (!VK_PostProcess_Check(vkCreateImageView(ctx->device, &view_info, NULL,
                                                 &image->view),
-                              "vkCreateImageView(bloom)")) {
+                              "vkCreateImageView(postprocess)")) {
         VK_PostProcess_DestroyBloomImage(image);
         return false;
     }
@@ -1158,14 +1156,14 @@ static bool VK_PostProcess_CreateBloomImage(uint32_t width, uint32_t height,
     view_info.subresourceRange.levelCount = 1;
     if (!VK_PostProcess_Check(vkCreateImageView(ctx->device, &view_info, NULL,
                                                 &image->render_view),
-                              "vkCreateImageView(bloom render)")) {
+                              "vkCreateImageView(postprocess render)")) {
         VK_PostProcess_DestroyBloomImage(image);
         return false;
     }
 
     VkFramebufferCreateInfo framebuffer_info = {
         .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-        .renderPass = vk_postprocess.bloom_render_pass,
+        .renderPass = render_pass,
         .attachmentCount = 1,
         .pAttachments = &image->render_view,
         .width = width,
@@ -1175,12 +1173,22 @@ static bool VK_PostProcess_CreateBloomImage(uint32_t width, uint32_t height,
     if (!VK_PostProcess_Check(vkCreateFramebuffer(ctx->device,
                                                    &framebuffer_info, NULL,
                                                    &image->framebuffer),
-                              "vkCreateFramebuffer(bloom)")) {
+                              "vkCreateFramebuffer(postprocess)")) {
         VK_PostProcess_DestroyBloomImage(image);
         return false;
     }
     image->mip_levels = mip_levels;
     return true;
+}
+
+static bool VK_PostProcess_CreateBloomImage(uint32_t width, uint32_t height,
+                                            uint32_t mip_levels,
+                                            vk_postprocess_bloom_image_t *image)
+{
+    return VK_PostProcess_CreateTargetImage(width, height, mip_levels,
+                                            VK_PostProcess_WorkingFormat(),
+                                            vk_postprocess.bloom_render_pass,
+                                            image);
 }
 
 static bool VK_PostProcess_CreateBloomImages(uint32_t width, uint32_t height)
@@ -1259,23 +1267,61 @@ static bool VK_PostProcess_CreateAutoExposureImages(void)
     return true;
 }
 
+static bool VK_PostProcess_FormatSupportsRenderAndSample(
+    VkPhysicalDevice physical_device, VkFormat format)
+{
+    if (format == VK_FORMAT_UNDEFINED) {
+        return false;
+    }
+    VkFormatProperties props;
+    vkGetPhysicalDeviceFormatProperties(physical_device, format, &props);
+    const VkFormatFeatureFlags required =
+        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    return (props.optimalTilingFeatures & required) == required;
+}
+
+static VkFormat VK_PostProcess_SelectDofCocFormat(vk_context_t *ctx)
+{
+    if (VK_PostProcess_FormatSupportsRenderAndSample(
+            ctx->physical_device, VK_FORMAT_R16_SFLOAT)) {
+        return VK_FORMAT_R16_SFLOAT;
+    }
+    if (VK_PostProcess_FormatSupportsRenderAndSample(
+            ctx->physical_device, VK_FORMAT_R16G16B16A16_SFLOAT)) {
+        return VK_FORMAT_R16G16B16A16_SFLOAT;
+    }
+    return VK_PostProcess_WorkingFormat();
+}
+
+static VkFormat VK_PostProcess_SelectDofHalfFormat(vk_context_t *ctx)
+{
+    if (VK_PostProcess_FormatSupportsRenderAndSample(
+            ctx->physical_device, VK_FORMAT_R16G16B16A16_SFLOAT)) {
+        return VK_FORMAT_R16G16B16A16_SFLOAT;
+    }
+    return VK_PostProcess_WorkingFormat();
+}
+
 static bool VK_PostProcess_CreateDofImages(uint32_t width, uint32_t height)
 {
     vk_context_t *ctx = vk_postprocess.ctx;
     if (!ctx || !ctx->device || !width || !height ||
-        !ctx->scene_extent.width || !ctx->scene_extent.height) {
+        !ctx->scene_extent.width || !ctx->scene_extent.height ||
+        !vk_postprocess.dof_coc_render_pass ||
+        !vk_postprocess.dof_half_render_pass ||
+        !vk_postprocess.bloom_render_pass) {
         return false;
     }
 
-    VkFormatProperties format_properties;
     const VkFormat working_format = VK_PostProcess_WorkingFormat();
-    vkGetPhysicalDeviceFormatProperties(ctx->physical_device, working_format,
-                                        &format_properties);
-    const VkFormatFeatureFlags required =
-        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
-        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-    if ((format_properties.optimalTilingFeatures & required) != required) {
-        Com_WPrintf("Vulkan depth-aware DOF: working format lacks sampled colour attachment support\n");
+    if (!VK_PostProcess_FormatSupportsRenderAndSample(ctx->physical_device,
+                                                      working_format) ||
+        !VK_PostProcess_FormatSupportsRenderAndSample(
+            ctx->physical_device, vk_postprocess.dof_coc_format) ||
+        !VK_PostProcess_FormatSupportsRenderAndSample(
+            ctx->physical_device, vk_postprocess.dof_half_format)) {
+        Com_WPrintf("Vulkan depth-aware DOF: required formats lack sampled colour attachment support\n");
         return false;
     }
 
@@ -1283,13 +1329,22 @@ static bool VK_PostProcess_CreateDofImages(uint32_t width, uint32_t height)
     for (uint32_t i = 0; i < ctx->frame_count; ++i) {
         vk_postprocess_frame_resources_t *frame =
             &vk_postprocess.frame_resources[i];
-        if (!VK_PostProcess_CreateBloomImage(width, height, 1,
-                                             &frame->dof_ping) ||
-            !VK_PostProcess_CreateBloomImage(width, height, 1,
-                                             &frame->dof_pong) ||
-            !VK_PostProcess_CreateBloomImage(ctx->scene_extent.width,
-                                              ctx->scene_extent.height, 1,
-                                              &frame->dof_scene)) {
+        if (!VK_PostProcess_CreateTargetImage(
+                ctx->scene_extent.width, ctx->scene_extent.height, 1,
+                vk_postprocess.dof_coc_format,
+                vk_postprocess.dof_coc_render_pass, &frame->dof_coc) ||
+            !VK_PostProcess_CreateTargetImage(
+                width, height, 1,
+                vk_postprocess.dof_half_format,
+                vk_postprocess.dof_half_render_pass, &frame->dof_ping) ||
+            !VK_PostProcess_CreateTargetImage(
+                width, height, 1,
+                vk_postprocess.dof_half_format,
+                vk_postprocess.dof_half_render_pass, &frame->dof_pong) ||
+            !VK_PostProcess_CreateTargetImage(
+                ctx->scene_extent.width, ctx->scene_extent.height, 1,
+                working_format,
+                vk_postprocess.bloom_render_pass, &frame->dof_scene)) {
             VK_PostProcess_DestroyDofImages();
             return false;
         }
@@ -1297,20 +1352,23 @@ static bool VK_PostProcess_CreateDofImages(uint32_t width, uint32_t height)
 
     vk_postprocess.dof_width = width;
     vk_postprocess.dof_height = height;
+    vk_postprocess.dof_scene_width = ctx->scene_extent.width;
+    vk_postprocess.dof_scene_height = ctx->scene_extent.height;
     vk_postprocess.dof_supported = true;
     return true;
 }
 
-static bool VK_PostProcess_CreateBloomRenderPass(vk_context_t *ctx,
+static bool VK_PostProcess_CreateColorRenderPass(vk_context_t *ctx,
+                                                 VkFormat format,
                                                  VkAttachmentLoadOp load_op,
                                                  VkRenderPass *out_render_pass,
                                                  const char *label)
 {
-    if (!ctx || !out_render_pass) {
+    if (!ctx || !out_render_pass || format == VK_FORMAT_UNDEFINED) {
         return false;
     }
     VkAttachmentDescription color_attachment = {
-        .format = VK_PostProcess_WorkingFormat(),
+        .format = format,
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .loadOp = load_op,
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -1448,20 +1506,25 @@ bool VK_PostProcess_Init(vk_context_t *ctx)
     vk_postprocess.show_bloom =
         Cvar_Get("vk_showbloom", "0", CVAR_CHEAT);
     vk_postprocess.dof = Cvar_Get("r_dof", "1", CVAR_ARCHIVE);
-    vk_postprocess.dof_focus_distance =
-        Cvar_Get("r_dof_focus_distance", "16.0", CVAR_ARCHIVE);
-    vk_postprocess.dof_focus_distance_legacy =
-        Cvar_Get("r_dofFocusDistance",
-                 vk_postprocess.dof_focus_distance->string, CVAR_NOARCHIVE);
-    vk_postprocess.dof_blur_range =
-        Cvar_Get("r_dof_blur_range", "0.0", CVAR_ARCHIVE);
+    vk_postprocess.dof_blur_range = Cvar_Get("r_dofBlurRange", "0.0", 0);
     vk_postprocess.dof_blur_range_legacy =
-        Cvar_Get("r_dofBlurRange", vk_postprocess.dof_blur_range->string,
+        Cvar_Get("r_dof_blur_range", vk_postprocess.dof_blur_range->string,
                  CVAR_NOARCHIVE);
-    R_CvarSync_Register(vk_postprocess.dof_focus_distance,
-                        vk_postprocess.dof_focus_distance_legacy, NULL);
+    vk_postprocess.dof_focus_distance =
+        Cvar_Get("r_dofFocusDistance", "0.0", 0);
+    vk_postprocess.dof_focus_distance_legacy =
+        Cvar_Get("r_dof_focus_distance",
+                 vk_postprocess.dof_focus_distance->string, CVAR_NOARCHIVE);
+    vk_postprocess.dof_focus_range = Cvar_Get("r_dofFocusRange", "0.0", 0);
+    vk_postprocess.dof_focus_range_legacy =
+        Cvar_Get("r_dof_focus_range",
+                 vk_postprocess.dof_focus_range->string, CVAR_NOARCHIVE);
     R_CvarSync_Register(vk_postprocess.dof_blur_range,
                         vk_postprocess.dof_blur_range_legacy, NULL);
+    R_CvarSync_Register(vk_postprocess.dof_focus_distance,
+                        vk_postprocess.dof_focus_distance_legacy, NULL);
+    R_CvarSync_Register(vk_postprocess.dof_focus_range,
+                        vk_postprocess.dof_focus_range_legacy, NULL);
     vk_postprocess.crt_mode = Cvar_Get("r_crtmode", "0", CVAR_ARCHIVE);
     vk_postprocess.crt_bright_boost =
         Cvar_Get("r_crt_brightboost", "1.5", CVAR_SERVERINFO);
@@ -1545,6 +1608,16 @@ void VK_PostProcess_DestroySwapchainResources(vk_context_t *ctx)
                           vk_postprocess.bloom_blur_y_pipeline, NULL);
         vk_postprocess.bloom_blur_y_pipeline = VK_NULL_HANDLE;
     }
+    if (vk_postprocess.dof_coc_pipeline) {
+        vkDestroyPipeline(vk_postprocess.ctx->device,
+                          vk_postprocess.dof_coc_pipeline, NULL);
+        vk_postprocess.dof_coc_pipeline = VK_NULL_HANDLE;
+    }
+    if (vk_postprocess.dof_half_pipeline) {
+        vkDestroyPipeline(vk_postprocess.ctx->device,
+                          vk_postprocess.dof_half_pipeline, NULL);
+        vk_postprocess.dof_half_pipeline = VK_NULL_HANDLE;
+    }
     if (vk_postprocess.dof_pipeline) {
         vkDestroyPipeline(vk_postprocess.ctx->device,
                           vk_postprocess.dof_pipeline, NULL);
@@ -1564,6 +1637,18 @@ void VK_PostProcess_DestroySwapchainResources(vk_context_t *ctx)
     VK_PostProcess_DestroyAutoExposureImages();
     VK_PostProcess_DestroyBloomImages();
     VK_PostProcess_DestroyDofImages();
+    if (vk_postprocess.dof_coc_render_pass) {
+        vkDestroyRenderPass(vk_postprocess.ctx->device,
+                            vk_postprocess.dof_coc_render_pass, NULL);
+        vk_postprocess.dof_coc_render_pass = VK_NULL_HANDLE;
+    }
+    if (vk_postprocess.dof_half_render_pass) {
+        vkDestroyRenderPass(vk_postprocess.ctx->device,
+                            vk_postprocess.dof_half_render_pass, NULL);
+        vk_postprocess.dof_half_render_pass = VK_NULL_HANDLE;
+    }
+    vk_postprocess.dof_coc_format = VK_FORMAT_UNDEFINED;
+    vk_postprocess.dof_half_format = VK_FORMAT_UNDEFINED;
     if (vk_postprocess.bloom_render_pass) {
         vkDestroyRenderPass(vk_postprocess.ctx->device,
                             vk_postprocess.bloom_render_pass, NULL);
@@ -1681,15 +1766,29 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
             return false;
         }
     }
-    if (!VK_PostProcess_CreateBloomRenderPass(
-            ctx, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+    vk_postprocess.dof_coc_format = VK_PostProcess_SelectDofCocFormat(ctx);
+    vk_postprocess.dof_half_format = VK_PostProcess_SelectDofHalfFormat(ctx);
+    if (!VK_PostProcess_CreateColorRenderPass(
+            ctx, VK_PostProcess_WorkingFormat(),
+            VK_ATTACHMENT_LOAD_OP_DONT_CARE,
             &vk_postprocess.bloom_render_pass,
-            "vkCreateRenderPass(bloom)")) {
+            "vkCreateRenderPass(bloom)") ||
+        !VK_PostProcess_CreateColorRenderPass(
+            ctx, vk_postprocess.dof_coc_format,
+            VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            &vk_postprocess.dof_coc_render_pass,
+            "vkCreateRenderPass(DOF CoC)") ||
+        !VK_PostProcess_CreateColorRenderPass(
+            ctx, vk_postprocess.dof_half_format,
+            VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            &vk_postprocess.dof_half_render_pass,
+            "vkCreateRenderPass(DOF half)")) {
         vkDestroyShaderModule(ctx->device, vert_shader, NULL);
         vkDestroyShaderModule(ctx->device, frag_shader, NULL);
         for (uint32_t i = 0; i < VK_BLOOM_SHADER_COUNT; ++i) {
             vkDestroyShaderModule(ctx->device, bloom_frag_shaders[i], NULL);
         }
+        VK_PostProcess_DestroySwapchainResources(ctx);
         return false;
     }
     VkShaderModuleCreateInfo dof_frag_info = {
@@ -1857,13 +1956,31 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
             "vkCreateGraphicsPipelines(bloom blur Y)");
     }
     if (created) {
+        pipeline_info.renderPass = vk_postprocess.dof_coc_render_pass;
+        stages[1].module = dof_frag_shader;
+        created = VK_PostProcess_Check(
+            vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+                                      &pipeline_info, NULL,
+                                      &vk_postprocess.dof_coc_pipeline),
+            "vkCreateGraphicsPipelines(DOF CoC)");
+    }
+    if (created) {
+        pipeline_info.renderPass = vk_postprocess.dof_half_render_pass;
+        stages[1].module = dof_frag_shader;
+        created = VK_PostProcess_Check(
+            vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
+                                      &pipeline_info, NULL,
+                                      &vk_postprocess.dof_half_pipeline),
+            "vkCreateGraphicsPipelines(DOF half)");
+    }
+    if (created) {
         pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
         stages[1].module = dof_frag_shader;
         created = VK_PostProcess_Check(
             vkCreateGraphicsPipelines(ctx->device, VK_NULL_HANDLE, 1,
                                       &pipeline_info, NULL,
                                       &vk_postprocess.dof_pipeline),
-            "vkCreateGraphicsPipelines(DOF)");
+            "vkCreateGraphicsPipelines(DOF combine)");
     }
     if (created) {
         pipeline_info.renderPass = ctx->presentation_load_render_pass;
@@ -1938,44 +2055,48 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         : (fd && fd->height ? (float)fd->height : 1.0f);
 
     memset(&vk_postprocess.dof_push, 0, sizeof(vk_postprocess.dof_push));
-    vk_postprocess.dof_push.rect[2] = 1.0f;
-    vk_postprocess.dof_push.rect[3] = 1.0f;
-    vk_postprocess.dof_requested = fd && vk_postprocess.dof &&
-        vk_postprocess.dof->integer != 0 &&
-        !(fd->rdflags & RDF_NOWORLDMODEL) && fd->dof_strength > 0.0f;
-    if (vk_postprocess.dof_requested) {
-        float zfar = 8192.0f;
-        const bsp_t *bsp = VK_World_GetBsp();
-        if (bsp && bsp->numnodes > 0) {
-            vec3_t extents;
-            VectorSubtract(bsp->nodes[0].maxs, bsp->nodes[0].mins, extents);
-            zfar = max(2048.0f, VectorLength(extents) * 4.0f);
-        }
-        renderer_view_push_t view_push;
-        R_BuildViewPush(fd, VK_GetZNear(), zfar, &view_push);
-        vk_postprocess.dof_push.params[0] =
-            vk_postprocess.dof_focus_distance
-                ? vk_postprocess.dof_focus_distance->value : 16.0f;
-        vk_postprocess.dof_push.params[1] =
+    {
+        const uint32_t scene_w =
+            (vk_postprocess.ctx && vk_postprocess.ctx->scene_extent.width)
+                ? vk_postprocess.ctx->scene_extent.width
+                : (uint32_t)max(fd ? fd->width : 1, 1);
+        const uint32_t scene_h =
+            (vk_postprocess.ctx && vk_postprocess.ctx->scene_extent.height)
+                ? vk_postprocess.ctx->scene_extent.height
+                : (uint32_t)max(fd ? fd->height : 1, 1);
+        const r_dof_dispatch_t dof = R_BuildDofDispatchParams(
+            fd && vk_postprocess.dof && vk_postprocess.dof->integer != 0,
+            fd ? fd->view_count : 1,
+            fd ? fd->dof_strength : 0.0f,
             vk_postprocess.dof_blur_range
-                ? vk_postprocess.dof_blur_range->value : 0.0f;
-        vk_postprocess.dof_push.params[2] = Q_clipf(fd->dof_strength, 0.0f, 1.0f);
-        vk_postprocess.dof_push.params[3] = view_push.proj[10];
-        vk_postprocess.dof_push.projection[0] = view_push.proj[14];
-
-        if (fd->dof_rect_enabled && fd->width > 0 && fd->height > 0) {
-            vk_postprocess.dof_push.rect[0] = Q_clipf(
-                (float)(fd->dof_rect.left - fd->x) / (float)fd->width,
-                0.0f, 1.0f);
-            vk_postprocess.dof_push.rect[1] = Q_clipf(
-                (float)(fd->dof_rect.top - fd->y) / (float)fd->height,
-                0.0f, 1.0f);
-            vk_postprocess.dof_push.rect[2] = Q_clipf(
-                (float)(fd->dof_rect.right - fd->x) / (float)fd->width,
-                0.0f, 1.0f);
-            vk_postprocess.dof_push.rect[3] = Q_clipf(
-                (float)(fd->dof_rect.bottom - fd->y) / (float)fd->height,
-                0.0f, 1.0f);
+                ? vk_postprocess.dof_blur_range->value : 0.0f,
+            vk_postprocess.dof_focus_distance
+                ? vk_postprocess.dof_focus_distance->value : 0.0f,
+            vk_postprocess.dof_focus_range
+                ? vk_postprocess.dof_focus_range->value : 0.0f,
+            scene_w,
+            scene_h);
+        vk_postprocess.dof_requested =
+            fd && dof.active && !(fd->rdflags & RDF_NOWORLDMODEL);
+        if (vk_postprocess.dof_requested) {
+            float znear = max(VK_GetZNear(), 0.01f);
+            float zfar = 8192.0f;
+            const bsp_t *bsp = VK_World_GetBsp();
+            if (bsp && bsp->numnodes > 0) {
+                vec3_t extents;
+                VectorSubtract(bsp->nodes[0].maxs, bsp->nodes[0].mins, extents);
+                zfar = max(2048.0f, VectorLength(extents) * 4.0f);
+            }
+            zfar = max(zfar, znear + 1.0f);
+            vk_postprocess.dof_push.params[0] = dof.blur_range;
+            vk_postprocess.dof_push.params[1] = dof.focus_distance;
+            vk_postprocess.dof_push.params[2] = dof.focus_range;
+            vk_postprocess.dof_push.params[3] = dof.luma_strength;
+            vk_postprocess.dof_push.screen[0] = (float)dof.downsample_width;
+            vk_postprocess.dof_push.screen[1] = (float)dof.downsample_height;
+            vk_postprocess.dof_push.screen[2] = znear;
+            vk_postprocess.dof_push.screen[3] = zfar;
+            vk_postprocess.dof_push.pass_info[0] = 0.0f;
         }
     }
 
@@ -2152,12 +2273,17 @@ bool VK_PostProcess_NeedsSafeResourceUpdate(void)
             vk_postprocess.bloom_height != height;
     }
     if (vk_postprocess.dof_requested) {
-        uint32_t width = max(1u, vk_postprocess.ctx->scene_extent.width / 4u);
-        uint32_t height = max(1u, vk_postprocess.ctx->scene_extent.height / 4u);
+        uint32_t width = 1u, height = 1u;
+        R_CalcDofDownsampleExtent(vk_postprocess.ctx->scene_extent.width,
+                                  vk_postprocess.ctx->scene_extent.height,
+                                  NULL, &width, &height);
         dof_resources_need_rebuild = !frame || vk_postprocess.dof_resources_dirty ||
-            !frame->dof_ping.image || !frame->dof_pong.image ||
-            !frame->dof_scene.image || vk_postprocess.dof_width != width ||
-            vk_postprocess.dof_height != height;
+            !frame->dof_coc.image || !frame->dof_ping.image ||
+            !frame->dof_pong.image || !frame->dof_scene.image ||
+            vk_postprocess.dof_width != width ||
+            vk_postprocess.dof_height != height ||
+            vk_postprocess.dof_scene_width != vk_postprocess.ctx->scene_extent.width ||
+            vk_postprocess.dof_scene_height != vk_postprocess.ctx->scene_extent.height;
     }
     return bloom_resources_need_rebuild || dof_resources_need_rebuild;
 }
@@ -2197,11 +2323,17 @@ void VK_PostProcess_PrepareFrame(void)
     }
 
     if (vk_postprocess.dof_requested) {
-        uint32_t width = max(1u, vk_postprocess.ctx->scene_extent.width / 4u);
-        uint32_t height = max(1u, vk_postprocess.ctx->scene_extent.height / 4u);
-        if (vk_postprocess.dof_resources_dirty || !frame->dof_ping.image ||
-            !frame->dof_pong.image || !frame->dof_scene.image ||
-            vk_postprocess.dof_width != width || vk_postprocess.dof_height != height) {
+        uint32_t width = 1u, height = 1u;
+        R_CalcDofDownsampleExtent(vk_postprocess.ctx->scene_extent.width,
+                                  vk_postprocess.ctx->scene_extent.height,
+                                  NULL, &width, &height);
+        if (vk_postprocess.dof_resources_dirty || !frame->dof_coc.image ||
+            !frame->dof_ping.image || !frame->dof_pong.image ||
+            !frame->dof_scene.image ||
+            vk_postprocess.dof_width != width ||
+            vk_postprocess.dof_height != height ||
+            vk_postprocess.dof_scene_width != vk_postprocess.ctx->scene_extent.width ||
+            vk_postprocess.dof_scene_height != vk_postprocess.ctx->scene_extent.height) {
             VK_PostProcess_DestroyAllExternalDescriptors();
             vk_postprocess.dof_supported =
                 VK_PostProcess_CreateDofImages(width, height);
@@ -2236,8 +2368,9 @@ void VK_PostProcess_PrepareFrame(void)
     vk_postprocess.push.bloom_final[3] = vk_postprocess.show_bloom_active
         ? -2.0f : (float)vk_postprocess.bloom_active_mip_levels;
     vk_postprocess.dof_active = vk_postprocess.dof_requested &&
-        vk_postprocess.dof_supported && frame->dof_ping.image &&
-        frame->dof_pong.image && frame->dof_scene.image &&
+        vk_postprocess.dof_supported && frame->dof_coc.image &&
+        frame->dof_ping.image && frame->dof_pong.image &&
+        frame->dof_scene.image &&
         VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
     (void)previous_bloom_active;
     VK_PostProcess_UpdateExternalDescriptors();
@@ -2634,13 +2767,14 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
     VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_POSTPROCESS, 3, 0);
 }
 
-static void VK_PostProcess_RecordDofComposite(
+static void VK_PostProcess_RecordDofPass(
     VkCommandBuffer cmd, vk_postprocess_bloom_image_t *target,
-    VkDescriptorSet descriptor_set)
+    VkRenderPass render_pass, VkPipeline pipeline,
+    VkDescriptorSet descriptor_set, uint32_t width, uint32_t height,
+    int pass_index)
 {
     if (!cmd || !target || !target->image || !target->framebuffer ||
-        !descriptor_set || !vk_postprocess.dof_pipeline ||
-        !vk_postprocess.ctx) {
+        !render_pass || !pipeline || !descriptor_set || !width || !height) {
         return;
     }
 
@@ -2655,29 +2789,30 @@ static void VK_PostProcess_RecordDofComposite(
                             : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 
-    const VkExtent2D extent = vk_postprocess.ctx->scene_extent;
     VkRenderPassBeginInfo render_info = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass = vk_postprocess.bloom_render_pass,
+        .renderPass = render_pass,
         .framebuffer = target->framebuffer,
         .renderArea = {
-            .extent = extent,
+            .extent = { width, height },
         },
     };
     VkViewport viewport = {
         .x = 0.0f,
-        .y = (float)extent.height,
-        .width = (float)extent.width,
-        .height = -(float)extent.height,
+        .y = (float)height,
+        .width = (float)width,
+        .height = -(float)height,
         .minDepth = 0.0f,
         .maxDepth = 1.0f,
     };
     VkRect2D scissor = {
-        .extent = extent,
+        .extent = { width, height },
     };
+    vk_postprocess_dof_push_t push = vk_postprocess.dof_push;
+    push.pass_info[0] = (float)pass_index;
+
     vkCmdBeginRenderPass(cmd, &render_info, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      vk_postprocess.dof_pipeline);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -2685,65 +2820,58 @@ static void VK_PostProcess_RecordDofComposite(
                             &descriptor_set, 0, NULL);
     vkCmdPushConstants(cmd, vk_postprocess.pipeline_layout,
                        VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof(vk_postprocess.dof_push),
-                       &vk_postprocess.dof_push);
+                       sizeof(push), &push);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_POSTPROCESS, 3, 0);
     vkCmdEndRenderPass(cmd);
     target->initialized = true;
 }
 
-static bool VK_PostProcess_RecordDofBlur(
-    VkCommandBuffer cmd, vk_postprocess_frame_resources_t *frame)
-{
-    if (!vk_postprocess.dof_active || !cmd || !frame ||
-        !frame->dof_scene_descriptor_set || !frame->dof_ping_descriptor_set ||
-        !frame->dof_pong_descriptor_set || !frame->dof_composite_descriptor_set) {
-        return false;
-    }
-
-    // Quarter-resolution downsample followed by four alternating Gaussian passes
-    // (two X/Y pairs) before the depth-aware optical bokeh composite.
-    vk_postprocess_bloom_push_t blur_push = { 0 };
-    const float base_height = vk_postprocess.ctx->scene_extent.height
-        ? (float)vk_postprocess.ctx->scene_extent.height : 1.0f;
-    // DOF ping/pong targets are always quarter-resolution, independent of
-    // vk_bloom_downscale, and read their dedicated .zw kernel lanes.
-    blur_push.params[3] = Cvar_ClampValue(vk_postprocess.bloom_sigma,
-                                          1.0f, 25.0f) *
-        base_height / 2160.0f;
-    blur_push.params[3] = max(blur_push.params[3], 0.5f);
-    blur_push.aux[2] = 1.0f;
-    VK_PostProcess_UpdateDofBlurKernel(blur_push.params[3]);
-    VK_PostProcess_RecordBloomPass(
-        cmd, &frame->dof_ping, frame->dof_scene_descriptor_set,
-        VK_BLOOM_MODE_COPY, vk_postprocess.dof_width,
-        vk_postprocess.dof_height, &blur_push);
-    for (int i = 0; i < 4; i++) {
-        if (i & 1) {
-            VK_PostProcess_RecordBloomPass(
-                cmd, &frame->dof_ping, frame->dof_pong_descriptor_set,
-                VK_BLOOM_MODE_BLUR_X, vk_postprocess.dof_width,
-                vk_postprocess.dof_height, &blur_push);
-        } else {
-            VK_PostProcess_RecordBloomPass(
-                cmd, &frame->dof_pong, frame->dof_ping_descriptor_set,
-                VK_BLOOM_MODE_BLUR_Y, vk_postprocess.dof_width,
-                vk_postprocess.dof_height, &blur_push);
-        }
-    }
-    return true;
-}
-
 void VK_PostProcess_RecordDof(VkCommandBuffer cmd)
 {
     vk_postprocess_frame_resources_t *frame =
         VK_PostProcess_CurrentFrameResources();
-    if (!VK_PostProcess_RecordDofBlur(cmd, frame)) {
+    if (!vk_postprocess.dof_active || !cmd || !frame || !vk_postprocess.ctx ||
+        !frame->dof_coc_descriptor_set || !frame->dof_down_descriptor_set ||
+        !frame->dof_ping_descriptor_set || !frame->dof_pong_descriptor_set ||
+        !frame->dof_composite_descriptor_set) {
         return;
     }
-    VK_PostProcess_RecordDofComposite(cmd, &frame->dof_scene,
-                                      frame->dof_composite_descriptor_set);
+
+    const uint32_t scene_w = vk_postprocess.ctx->scene_extent.width;
+    const uint32_t scene_h = vk_postprocess.ctx->scene_extent.height;
+    const uint32_t down_w = vk_postprocess.dof_width;
+    const uint32_t down_h = vk_postprocess.dof_height;
+
+    // Pass 1: Full-res Circle of Confusion (R16F) from scene depth.
+    VK_PostProcess_RecordDofPass(
+        cmd, &frame->dof_coc, vk_postprocess.dof_coc_render_pass,
+        vk_postprocess.dof_coc_pipeline, frame->dof_coc_descriptor_set,
+        scene_w, scene_h, 0);
+
+    // Pass 2: Downsample scene color + dominant signed CoC (RGBA16F).
+    VK_PostProcess_RecordDofPass(
+        cmd, &frame->dof_ping, vk_postprocess.dof_half_render_pass,
+        vk_postprocess.dof_half_pipeline, frame->dof_down_descriptor_set,
+        down_w, down_h, 1);
+
+    // Pass 3: 22-tap bokeh disc gather (RGBA16F).
+    VK_PostProcess_RecordDofPass(
+        cmd, &frame->dof_pong, vk_postprocess.dof_half_render_pass,
+        vk_postprocess.dof_half_pipeline, frame->dof_ping_descriptor_set,
+        down_w, down_h, 2);
+
+    // Pass 4: 4-tap tent filter (RGBA16F).
+    VK_PostProcess_RecordDofPass(
+        cmd, &frame->dof_ping, vk_postprocess.dof_half_render_pass,
+        vk_postprocess.dof_half_pipeline, frame->dof_pong_descriptor_set,
+        down_w, down_h, 3);
+
+    // Pass 5: Full-res combine with scene color and CoC before UI compositing.
+    VK_PostProcess_RecordDofPass(
+        cmd, &frame->dof_scene, vk_postprocess.bloom_render_pass,
+        vk_postprocess.dof_pipeline, frame->dof_composite_descriptor_set,
+        scene_w, scene_h, 4);
 }
 
 bool VK_PostProcess_UsesCompositePass(void)
@@ -2816,10 +2944,8 @@ bool VK_PostProcess_UsesFinalPass(void)
 bool VK_PostProcess_UsesDof(void)
 {
     return vk_postprocess.initialized && vk_postprocess.swapchain_ready &&
-        vk_postprocess.dof_active && vk_postprocess.dof_pipeline &&
-        vk_postprocess.bloom_copy_pipeline &&
-        vk_postprocess.bloom_blur_x_pipeline &&
-        vk_postprocess.bloom_blur_y_pipeline;
+        vk_postprocess.dof_active && vk_postprocess.dof_coc_pipeline &&
+        vk_postprocess.dof_half_pipeline && vk_postprocess.dof_pipeline;
 }
 
 void VK_PostProcess_RecordFinal(VkCommandBuffer cmd, const VkExtent2D *extent,

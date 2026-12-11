@@ -1,86 +1,147 @@
 #version 450
 
-layout(set = 0, binding = 0) uniform sampler2D scene_sampler;
-layout(set = 0, binding = 1) uniform sampler2D blur_sampler;
-layout(set = 0, binding = 2) uniform sampler2D depth_sampler;
+layout(set = 0, binding = 0) uniform sampler2D tex0;
+layout(set = 0, binding = 1) uniform sampler2D tex1;
+layout(set = 0, binding = 2) uniform sampler2D tex2;
 
 layout(push_constant) uniform DofPush {
-    // x = focus distance, y = blur range, z = transition strength,
-    // w = OpenGL-style projection matrix [10].
+    // x = uBlurRange, y = uFocusDistance, z = uFocusRange, w = uLumaStrength
     vec4 params;
-    // x = OpenGL-style projection matrix [14].
-    vec4 projection;
-    // xy = min UV, zw = max UV in normalized [0..1] scene space.
-    vec4 rect;
+    // x = uScreenWidth (downsample width), y = uScreenHeight (downsample height),
+    // z = zNear, w = zFar
+    vec4 screen;
+    // x = pass index (0 = CoC, 1 = Downsample, 2 = Bokeh, 3 = Tent, 4 = Combine)
+    vec4 pass_info;
 } push_data;
 
 layout(location = 0) out vec4 out_color;
 
-float linearize_depth(float depth) {
-    float z = depth * 2.0 - 1.0;
-    return abs(push_data.projection.x) / max(abs(z + push_data.params.w), 1e-6);
-}
+const vec2 k_dof_kernel[22] = vec2[22](
+    vec2( 0.000000,  0.000000),
+    vec2( 0.533333,  0.000000),
+    vec2( 0.332528,  0.416977),
+    vec2(-0.118678,  0.519962),
+    vec2(-0.480517,  0.231405),
+    vec2(-0.480517, -0.231405),
+    vec2(-0.118678, -0.519962),
+    vec2( 0.332528, -0.416977),
+    vec2( 1.000000,  0.000000),
+    vec2( 0.900969,  0.433884),
+    vec2( 0.623490,  0.781831),
+    vec2( 0.222521,  0.974928),
+    vec2(-0.222521,  0.974928),
+    vec2(-0.623490,  0.781831),
+    vec2(-0.900969,  0.433884),
+    vec2(-1.000000,  0.000000),
+    vec2(-0.900969, -0.433884),
+    vec2(-0.623490, -0.781831),
+    vec2(-0.222521, -0.974928),
+    vec2( 0.222521, -0.974928),
+    vec2( 0.623490, -0.781831),
+    vec2( 0.900969, -0.433884)
+);
 
-void dof_gather_tap(vec2 base_tc, vec2 offset_uv, float center_dist,
-                    float center_coc, float focus_dist, float blur_range,
-                    float strength, inout vec3 accum, inout float weight_sum) {
-    vec2 sample_tc = clamp(base_tc + offset_uv, vec2(0.001), vec2(0.999));
-    float s_dist = linearize_depth(texture(depth_sampler, sample_tc).r);
-    float s_coc = clamp(abs(s_dist - focus_dist) / blur_range, 0.0, 1.0);
-    s_coc = smoothstep(0.0, 1.0, s_coc) * strength;
-    float w = (s_dist < center_dist) ? s_coc : center_coc;
-    w = max(w, 0.05 * center_coc);
-    accum += texture(scene_sampler, sample_tc).rgb * w;
-    weight_sum += w;
+float linearize_depth(float z_near, float z_far, float raw_depth) {
+    float z = raw_depth * 2.0 - 1.0;
+    return (2.0 * z_near) / max(z_far + z_near - z * (z_far - z_near), 1e-5);
 }
 
 void main() {
-    vec2 output_size = max(vec2(textureSize(scene_sampler, 0)), vec2(1.0));
+    int pass_index = int(push_data.pass_info.x + 0.5);
+    float uBlurRange = push_data.params.x;
+    float uFocusDistance = push_data.params.y;
+    float uFocusRange = push_data.params.z;
+    float uLumaStrength = push_data.params.w;
+    vec2 down_size = max(push_data.screen.xy, vec2(1.0));
+    vec2 inv_down_size = vec2(1.0) / down_size;
+
+    if (pass_index == 0) {
+        // Pass 1: CoC Pass (full-res R16F, input: scene depth)
+        ivec2 depth_size = max(textureSize(tex0, 0), ivec2(1));
+        ivec2 pixel = clamp(ivec2(gl_FragCoord.xy), ivec2(0), depth_size - ivec2(1));
+        float rawDepth = texelFetch(tex0, pixel, 0).r;
+        float zNear = push_data.screen.z;
+        float zFar = push_data.screen.w;
+        float depth = linearize_depth(zNear, zFar, rawDepth) * zFar;
+        float coc = clamp((depth - uFocusDistance) / uFocusRange, -1.0, 1.0);
+        coc = smoothstep(0.1, 1.0, abs(coc)) * sign(coc);
+        out_color = vec4(coc * uBlurRange, 0.0, 0.0, 1.0);
+        return;
+    }
+
+    if (pass_index == 1) {
+        // Pass 2: Downsample Pass (downsample_width x downsample_height RGBA16F)
+        vec2 tc = gl_FragCoord.xy * inv_down_size;
+        vec2 halfTexel = vec2(0.5) * inv_down_size;
+        float c0 = texture(tex1, tc + vec2(-halfTexel.x, -halfTexel.y)).r;
+        float c1 = texture(tex1, tc + vec2( halfTexel.x, -halfTexel.y)).r;
+        float c2 = texture(tex1, tc + vec2(-halfTexel.x,  halfTexel.y)).r;
+        float c3 = texture(tex1, tc + vec2( halfTexel.x,  halfTexel.y)).r;
+        float cocMin = min(min(c0, c1), min(c2, c3));
+        float cocMax = max(max(c0, c1), max(c2, c3));
+        float cocAvg = (cocMax >= -cocMin) ? cocMax : cocMin;
+        vec3 sceneColor = texture(tex0, tc).rgb;
+        out_color = vec4(sceneColor, cocAvg);
+        return;
+    }
+
+    if (pass_index == 2) {
+        // Pass 3: 22-tap Bokeh Blur Pass (downsample_width x downsample_height RGBA16F)
+        vec2 tc = gl_FragCoord.xy * inv_down_size;
+        float centerCoC = texture(tex0, tc).a;
+        vec3 bgColor = vec3(0.0);
+        vec3 fgColor = vec3(0.0);
+        float bgWeight = 0.0;
+        float fgWeight = 0.0;
+
+        for (int k = 0; k < 22; k++) {
+            vec2 o = k_dof_kernel[k] * uBlurRange;
+            float r = length(o);
+            vec4 s = texture(tex0, tc + o * inv_down_size);
+            vec3 rgb = max(s.rgb, vec3(0.0));
+            float lum = dot(rgb, vec3(0.2126, 0.7152, 0.0722)) * uLumaStrength;
+            vec3 t = rgb * (1.0 + 0.2 * lum * lum * lum);
+            vec3 boosted = min(rgb + t * t, vec3(32.0));
+
+            float bgCoC = max(0.0, min(s.a, centerCoC));
+            float bgW = clamp((bgCoC - r + 2.0) * 0.5, 0.0, 1.0);
+            bgColor += boosted * bgW;
+            bgWeight += bgW;
+
+            float fgCoC = -s.a;
+            float fgW = clamp((fgCoC - r + 2.0) * 0.5, 0.0, 1.0) *
+                        smoothstep(0.0, 0.1, fgCoC);
+            fgColor += boosted * fgW;
+            fgWeight += fgW;
+        }
+
+        bgColor *= 1.0 / max(bgWeight, 1.0);
+        fgColor *= 1.0 / max(fgWeight, 1.0);
+        float total = min(1.0, fgWeight * 3.14159265 / 22.0);
+        vec3 color = mix(bgColor, fgColor, total);
+        out_color = vec4(color, total);
+        return;
+    }
+
+    if (pass_index == 3) {
+        // Pass 4: 4-tap Tent Filter Pass (downsample_width x downsample_height RGBA16F)
+        vec2 tc = gl_FragCoord.xy * inv_down_size;
+        vec2 halfTexel = vec2(0.5) * inv_down_size;
+        vec4 sum = texture(tex0, tc + vec2(-halfTexel.x, -halfTexel.y));
+        sum += texture(tex0, tc + vec2( halfTexel.x, -halfTexel.y));
+        sum += texture(tex0, tc + vec2(-halfTexel.x,  halfTexel.y));
+        sum += texture(tex0, tc + vec2( halfTexel.x,  halfTexel.y));
+        out_color = sum * 0.25;
+        return;
+    }
+
+    // Pass 5: Full-res Combine Pass (inputs: scene color, full-res CoC, tent bokeh)
+    vec2 output_size = max(vec2(textureSize(tex0, 0)), vec2(1.0));
     vec2 tc = gl_FragCoord.xy / output_size;
-
-    vec4 scene = texture(scene_sampler, tc);
-    bool in_rect = tc.x >= push_data.rect.x && tc.x <= push_data.rect.z &&
-                   tc.y >= push_data.rect.y && tc.y <= push_data.rect.w;
-    float strength = clamp(push_data.params.z, 0.0, 1.0);
-    if (!in_rect || strength <= 0.001) {
-        out_color = scene;
-        return;
-    }
-
-    float focus_dist = push_data.params.x;
-    if (focus_dist <= 0.0) {
-        focus_dist = linearize_depth(texture(depth_sampler, vec2(0.5)).r);
-    }
-    float blur_range = push_data.params.y;
-    if (blur_range <= 0.0) {
-        blur_range = max(64.0, focus_dist * 0.25);
-    }
-
-    float dist = linearize_depth(texture(depth_sampler, tc).r);
-    float coc = clamp(abs(dist - focus_dist) / blur_range, 0.0, 1.0);
-    coc = smoothstep(0.0, 1.0, coc) * strength;
-    if (coc <= 0.001) {
-        out_color = scene;
-        return;
-    }
-
-    vec2 texel = vec2(1.0) / output_size;
-    float res_scale = clamp(output_size.y / 1080.0, 0.5, 2.5);
-    vec2 rad = (texel * res_scale) * (1.75 + 4.25 * coc);
-    vec3 accum = scene.rgb * 0.5;
-    float weight_sum = 0.5;
-    dof_gather_tap(tc, vec2( 0.3536,  0.3536) * rad, dist, coc, focus_dist, blur_range, strength, accum, weight_sum);
-    dof_gather_tap(tc, vec2(-0.3536,  0.3536) * rad, dist, coc, focus_dist, blur_range, strength, accum, weight_sum);
-    dof_gather_tap(tc, vec2(-0.3536, -0.3536) * rad, dist, coc, focus_dist, blur_range, strength, accum, weight_sum);
-    dof_gather_tap(tc, vec2( 0.3536, -0.3536) * rad, dist, coc, focus_dist, blur_range, strength, accum, weight_sum);
-    dof_gather_tap(tc, vec2( 1.0000,  0.0000) * rad, dist, coc, focus_dist, blur_range, strength, accum, weight_sum);
-    dof_gather_tap(tc, vec2( 0.0000,  1.0000) * rad, dist, coc, focus_dist, blur_range, strength, accum, weight_sum);
-    dof_gather_tap(tc, vec2(-1.0000,  0.0000) * rad, dist, coc, focus_dist, blur_range, strength, accum, weight_sum);
-    dof_gather_tap(tc, vec2( 0.0000, -1.0000) * rad, dist, coc, focus_dist, blur_range, strength, accum, weight_sum);
-    vec3 bokeh = accum / max(weight_sum, 1e-5);
-    vec3 wide_blur = texture(blur_sampler, tc).rgb;
-    float bokeh_mix = smoothstep(0.0, 0.45, coc);
-    float wide_mix = smoothstep(0.25, 1.0, coc) * 0.92;
-    vec3 mid = mix(scene.rgb, bokeh, bokeh_mix);
-    out_color = vec4(mix(mid, wide_blur, wide_mix), scene.a);
+    vec4 src = texture(tex0, tc);
+    float coc = texture(tex1, tc).r;
+    vec4 dof = texture(tex2, tc);
+    float s = smoothstep(0.1, 1.0, abs(coc));
+    float blend = clamp(s + dof.a - s * dof.a, 0.0, 1.0);
+    out_color = vec4(mix(src.rgb, dof.rgb, blend), src.a);
 }

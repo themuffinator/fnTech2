@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "gl.h"
 #include "common/prompt.h"
+#include "renderer/dof_params.h"
 
 static int gl_filter_min;
 static int gl_filter_max;
@@ -1492,6 +1493,15 @@ static void GL_InitPostProcTexture(int w, int h)
     GL_InitPostProcTextureEx(w, h, GL_LINEAR, GL_LINEAR);
 }
 
+static void GL_InitFloatTexture(int w, int h, GLenum internal_format, GLenum format, GLenum type)
+{
+    qglTexImage2D(GL_TEXTURE_2D, 0, internal_format, w, h, 0, format, type, NULL);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+
 void GL_EnsureRefractionTexture(int w, int h)
 {
     if (w == refraction_width && h == refraction_height)
@@ -1631,6 +1641,8 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
     int scene_w = 0, scene_h = 0, bloom_w = 0, bloom_h = 0;
     int blur_w = 0, blur_h = 0;
     int bloom_mip_w = 0, bloom_mip_h = 0;
+    int dof_coc_w = 0, dof_coc_h = 0;
+    int dof_down_w = 0, dof_down_h = 0;
     int crt_w = 0, crt_h = 0;
     int post_w = 0, post_h = 0;
     int exposure_w = 0, exposure_h = 0;
@@ -1658,12 +1670,16 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
         blur_h = max(1, render_h / bloom_downscale);
         bloom_mip_w = blur_w;
         bloom_mip_h = blur_h;
-    } else if (dof_active) {
-        blur_w = max(1, render_w / 4);
-        blur_h = max(1, render_h / 4);
     }
 
-    if (dof_active) {
+    if (dof_active && scene_w && scene_h) {
+        uint32_t down_w = 1, down_h = 1;
+        R_CalcDofDownsampleExtent((uint32_t)scene_w, (uint32_t)scene_h,
+                                  NULL, &down_w, &down_h);
+        dof_coc_w = scene_w;
+        dof_coc_h = scene_h;
+        dof_down_w = (int)down_w;
+        dof_down_h = (int)down_h;
         post_w = scene_w;
         post_h = scene_h;
     }
@@ -1789,6 +1805,48 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
                             exposure_w ? TEXNUM_PP_EXPOSURE_0 : GL_NONE, 0);
 
     CHECK_FB(exposure_w, "FBO_EXPOSURE", exposure_w, exposure_h);
+
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_DOF_COC);
+    if (dof_coc_w) {
+        GL_InitFloatTexture(dof_coc_w, dof_coc_h, GL_R16F, GL_RED, GL_HALF_FLOAT);
+        qglBindFramebuffer(GL_FRAMEBUFFER, FBO_DOF_COC);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                TEXNUM_PP_DOF_COC, 0);
+        bool r16f_ok = (qglGetError() == GL_NO_ERROR) &&
+                       (qglCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+        if (!r16f_ok) {
+            GL_ClearErrors();
+            GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_DOF_COC);
+            GL_InitFloatTexture(dof_coc_w, dof_coc_h, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT);
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                    TEXNUM_PP_DOF_COC, 0);
+            if (!GL_CheckFramebufferStatus(true, "FBO_DOF_COC", dof_coc_w, dof_coc_h,
+                                           GL_RGBA, GL_HALF_FLOAT, GL_RGBA16F))
+                return false;
+        }
+    } else {
+        GL_InitFloatTexture(0, 0, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT);
+        qglBindFramebuffer(GL_FRAMEBUFFER, FBO_DOF_COC);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, GL_NONE, 0);
+    }
+
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_DOF_0);
+    GL_InitFloatTexture(dof_down_w, dof_down_h, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT);
+    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_DOF_0);
+    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                            dof_down_w ? TEXNUM_PP_DOF_0 : GL_NONE, 0);
+    if (!GL_CheckFramebufferStatus(dof_down_w, "FBO_DOF_0", dof_down_w, dof_down_h,
+                                   GL_RGBA, GL_HALF_FLOAT, GL_RGBA16F))
+        return false;
+
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_DOF_1);
+    GL_InitFloatTexture(dof_down_w, dof_down_h, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT);
+    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_DOF_1);
+    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                            dof_down_w ? TEXNUM_PP_DOF_1 : GL_NONE, 0);
+    if (!GL_CheckFramebufferStatus(dof_down_w, "FBO_DOF_1", dof_down_w, dof_down_h,
+                                   GL_RGBA, GL_HALF_FLOAT, GL_RGBA16F))
+        return false;
 
     qglBindFramebuffer(GL_FRAMEBUFFER, 0);
 

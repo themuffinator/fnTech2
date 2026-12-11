@@ -76,6 +76,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #ifndef GL_DEBUG_SOURCE_APPLICATION
 #define GL_DEBUG_SOURCE_APPLICATION 0x824A
 #endif
+#ifndef GL_R16F
+#define GL_R16F 0x822D
+#endif
 
 // GL 1.1
 QGLAPI void (APIENTRYP qglBindTexture)(GLenum target, GLuint texture);

@@ -166,8 +166,7 @@ begin effects
     values "ground shadows" gl_shadows no yes fade
     toggle "screen blending" gl_polyblend
     toggle "screen warping" gl_waterwarp
-    values "depth of field" r_dof no contextual always
-    range "menu blur" cl_menu_bokeh_blur 0 1
+    toggle "depth of field" r_dof
     toggle "grenade explosions" cl_disable_explosions ~0
     toggle "rocket explosions" cl_disable_explosions ~1
     blank

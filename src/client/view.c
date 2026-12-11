@@ -33,7 +33,6 @@ static cvar_t   *cl_add_particles;
 static cvar_t   *cl_add_lights;
 static cvar_t   *cl_add_entities;
 static cvar_t   *cl_add_blend;
-static cvar_t   *cl_menu_bokeh_blur;
 static cvar_t   *cl_dlight_shadowlight_priority;
 static cvar_t   *cl_dlight_shadowlight_strict_pvs_priority;
 static cvar_t   *cl_dlight_sticky_ms;
@@ -81,16 +80,10 @@ particle_t  r_particles[MAX_PARTICLES];
 
 lightstyle_t    r_lightstyles[MAX_LIGHTSTYLES];
 
-static float        v_dof_layout_blend;
-static float        v_dof_menu_blend;
-static unsigned int v_dof_last_ms;
-
 void V_ResetDof(void)
 {
-    v_dof_layout_blend = 0.0f;
-    v_dof_menu_blend = 0.0f;
-    v_dof_last_ms = 0;
     cl.refdef.dof_strength = 0.0f;
+    cl.refdef.view_count = 1;
     cl.refdef.dof_rect_enabled = false;
     memset(&cl.refdef.dof_rect, 0, sizeof(cl.refdef.dof_rect));
 }
@@ -856,13 +849,6 @@ V_RenderView
 void V_RenderView(void)
 {
     float dof_strength = 0.0f;
-    unsigned int now_ms = Sys_Milliseconds();
-    float dof_dt = 0.0f;
-
-    if (v_dof_last_ms) {
-        dof_dt = Q_clipf((float)(now_ms - v_dof_last_ms) * 0.001f, 0.0f, 0.1f);
-    }
-    v_dof_last_ms = now_ms;
 
     // an invalid frame will just use the exact previous refdef
     // we can't use the old frame if the video mode has changed, though...
@@ -910,45 +896,7 @@ void V_RenderView(void)
         cl.refdef.frametime = cls.frametime;
         cl.refdef.time = cl.time * 0.001f;
 
-        {
-            const cvar_t *r_dof_var = Cvar_FindVar("r_dof");
-            int dof_mode = r_dof_var ? r_dof_var->integer : 1;
-
-            if (dof_mode > 0) {
-                float wheel_blend = CL_Wheel_DofBlend();
-                float layout_target = (cl.frame.ps.stats[STAT_LAYOUTS] &
-                                       (LAYOUTS_INVENTORY | LAYOUTS_HELP)) ? 1.0f : 0.0f;
-                float menu_target = ((cls.key_dest & KEY_MENU) && UI_IsTransparent()) ? 1.0f : 0.0f;
-                float alpha = (dof_dt > 0.0f) ? (1.0f - expf(-8.0f * dof_dt)) : 0.0f;
-
-                v_dof_layout_blend += (layout_target - v_dof_layout_blend) * alpha;
-                v_dof_menu_blend += (menu_target - v_dof_menu_blend) * alpha;
-
-                if (layout_target == 0.0f && v_dof_layout_blend < 0.001f)
-                    v_dof_layout_blend = 0.0f;
-                else if (layout_target == 1.0f && v_dof_layout_blend > 0.999f)
-                    v_dof_layout_blend = 1.0f;
-
-                if (menu_target == 0.0f && v_dof_menu_blend < 0.001f)
-                    v_dof_menu_blend = 0.0f;
-                else if (menu_target == 1.0f && v_dof_menu_blend > 0.999f)
-                    v_dof_menu_blend = 1.0f;
-
-                float menu_blur_scale = cl_menu_bokeh_blur
-                    ? Q_clipf(cl_menu_bokeh_blur->value, 0.0f, 1.0f)
-                    : 0.85f;
-                float menu_blur_strength = menu_blur_scale * v_dof_menu_blend;
-
-                dof_strength = max(wheel_blend, v_dof_layout_blend);
-                dof_strength = max(dof_strength, menu_blur_strength);
-                if (dof_mode >= 2)
-                    dof_strength = 1.0f;
-            } else {
-                v_dof_layout_blend = 0.0f;
-                v_dof_menu_blend = 0.0f;
-                dof_strength = 0.0f;
-            }
-        }
+        dof_strength = CL_Wheel_DofIntensity();
 
         if (cl.frame.areabytes) {
             cl.refdef.areabits = cl.frame.areabits;
@@ -1014,8 +962,6 @@ void V_RenderView(void)
 #undef Q_FP
         }
     } else {
-        v_dof_layout_blend = 0.0f;
-        v_dof_menu_blend = 0.0f;
         if (cl.fov_x > 0.0f &&
             (cl.refdef.x != scr.vrect.x ||
              cl.refdef.y != scr.vrect.y ||
@@ -1034,6 +980,7 @@ void V_RenderView(void)
         }
     }
 
+    cl.refdef.view_count = 1;
     cl.refdef.dof_rect_enabled = false;
     memset(&cl.refdef.dof_rect, 0, sizeof(cl.refdef.dof_rect));
     cl.refdef.dof_strength = Q_clipf(dof_strength, 0.0f, 1.0f);
@@ -1121,7 +1068,6 @@ void V_Init(void)
     cl_add_entities = Cvar_Get("cl_entities", "1", 0);
     cl_add_blend = Cvar_Get("cl_blend", "1", 0);
     cl_add_blend->changed = cl_add_blend_changed;
-    cl_menu_bokeh_blur = Cvar_Get("cl_menu_bokeh_blur", "0.85", CVAR_ARCHIVE);
 
     cl_dlight_shadowlight_priority = Cvar_Get("cl_dlight_shadowlight_priority", "1.5", CVAR_ARCHIVE);
     cl_dlight_shadowlight_strict_pvs_priority = Cvar_Get("cl_dlight_shadowlight_strict_pvs_priority", "1.25", CVAR_ARCHIVE);

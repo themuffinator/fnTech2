@@ -957,7 +957,7 @@ void CL_Wheel_ClearInput(void);
 bool CL_Wheel_IsOpen(void);
 bool CL_Wheel_AllowAttack(void);
 float CL_Wheel_TimeScale(void);
-float CL_Wheel_DofBlend(void);
+float CL_Wheel_DofIntensity(void);
 
 //
 // tent.c

@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
  */
 
 #include "gl.h"
+#include "renderer/dof_params.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/cvar_sync.h"
 #include "system/system.h"
@@ -248,6 +249,7 @@ cvar_t *r_dof;
 cvar_t *r_dof_allow_stencil;
 cvar_t *r_dofBlurRange;
 cvar_t *r_dofFocusDistance;
+cvar_t *r_dofFocusRange;
 cvar_t *r_crt_brightboost;
 cvar_t *r_crt_hardPix;
 cvar_t *r_crt_hardScan;
@@ -260,6 +262,7 @@ static cvar_t *r_mapOverBrightBits_legacy;
 static cvar_t *r_mapOverBrightCap_legacy;
 static cvar_t *r_dofBlurRange_legacy;
 static cvar_t *r_dofFocusDistance_legacy;
+static cvar_t *r_dofFocusRange_legacy;
 static cvar_t *r_crt_hardPix_legacy;
 static cvar_t *r_crt_hardScan_legacy;
 static cvar_t *r_crt_maskDark_legacy;
@@ -336,6 +339,7 @@ static r_cvar_alias_t r_cvar_aliases[] = {
     {&r_mapOverBrightCap, &r_mapOverBrightCap_legacy},
     {&r_dofBlurRange, &r_dofBlurRange_legacy},
     {&r_dofFocusDistance, &r_dofFocusDistance_legacy},
+    {&r_dofFocusRange, &r_dofFocusRange_legacy},
     {&r_crt_hardPix, &r_crt_hardPix_legacy},
     {&r_crt_hardScan, &r_crt_hardScan_legacy},
     {&r_crt_maskDark, &r_crt_maskDark_legacy},
@@ -1228,74 +1232,75 @@ static void GL_BuildBloom(void) {
   GL_Setup2D();
 }
 
+static r_dof_dispatch_t GL_BuildDofParams(void) {
+  return R_BuildDofDispatchParams(
+      r_dof && r_dof->integer != 0,
+      glr.fd.view_count,
+      glr.fd.dof_strength,
+      r_dofBlurRange ? r_dofBlurRange->value : 0.0f,
+      r_dofFocusDistance ? r_dofFocusDistance->value : 0.0f,
+      r_dofFocusRange ? r_dofFocusRange->value : 0.0f,
+      (uint32_t)max(glr.render_width, 1),
+      (uint32_t)max(glr.render_height, 1));
+}
+
 static void GL_DrawDof(GLuint target_fbo) {
-  const int iterations = 4;
-  int downscale = (gl_bloom && gl_bloom->integer && gl_bloom_downscale)
-                      ? Cvar_ClampInteger(gl_bloom_downscale, 1, 8)
-                      : 4;
-  int w = max(1, glr.render_width / downscale);
-  int h = max(1, glr.render_height / downscale);
+  r_dof_dispatch_t dof = GL_BuildDofParams();
+  if (!dof.active)
+    return;
 
-  qglViewport(0, 0, w, h);
-  GL_Ortho(0, w, h, 0, -1, 1);
+  int scene_w = max(glr.render_width, 1);
+  int scene_h = max(glr.render_height, 1);
+  int down_w = (int)dof.downsample_width;
+  int down_h = (int)dof.downsample_height;
+  float znear = max(gl_znear ? gl_znear->value : 2.0f, 0.01f);
+  float zfar = (glr.fd.rdflags & RDF_NOWORLDMODEL)
+                   ? 2048.0f
+                   : max(gl_static.world.size * 2.0f, znear + 1.0f);
 
-  // downscale
-  gls.u_block.fog_color[0] = 1.0f / w;
-  gls.u_block.fog_color[1] = 1.0f / h;
+  gls.u_block.dof_params[0] = dof.blur_range;
+  gls.u_block.dof_params[1] = dof.focus_distance;
+  gls.u_block.dof_params[2] = dof.focus_range;
+  gls.u_block.dof_params[3] = dof.luma_strength;
+  gls.u_block.dof_screen[0] = (float)down_w;
+  gls.u_block.dof_screen[1] = (float)down_h;
+  gls.u_block.dof_screen[2] = znear;
+  gls.u_block.dof_screen[3] = zfar;
+  gls.u_block_dirty = true;
+
+  // Pass 1: Full-res Circle of Confusion (R16F) from scene depth.
+  qglViewport(0, 0, scene_w, scene_h);
+  GL_Ortho(0, scene_w, scene_h, 0, -1, 1);
+  GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_DEPTH);
+  qglBindFramebuffer(GL_FRAMEBUFFER, FBO_DOF_COC);
+  GL_PostProcess(GLS_DOF_COC, 0, 0, scene_w, scene_h);
+
+  // Pass 2: Downsample scene color + dominant signed CoC (RGBA16F).
+  qglViewport(0, 0, down_w, down_h);
+  GL_Ortho(0, down_w, down_h, 0, -1, 1);
   GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_SCENE);
-  qglBindFramebuffer(GL_FRAMEBUFFER, FBO_BLUR_0);
-  GL_PostProcess(GLS_BLUR_BOX, 0, 0, w, h);
+  GL_ForceTexture(TMU_LIGHTMAP, TEXNUM_PP_DOF_COC);
+  qglBindFramebuffer(GL_FRAMEBUFFER, FBO_DOF_0);
+  GL_PostProcess(GLS_DOF_DOWNSAMPLE, 0, 0, down_w, down_h);
 
-  // blur X/Y
-  for (int i = 0; i < iterations; i++) {
-    int j = i & 1;
+  // Pass 3: 22-tap bokeh disc gather with foreground/background split (RGBA16F).
+  GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_DOF_0);
+  qglBindFramebuffer(GL_FRAMEBUFFER, FBO_DOF_1);
+  GL_PostProcess(GLS_DOF_BOKEH, 0, 0, down_w, down_h);
 
-    gls.u_block.fog_color[0] = 1.0f / w;
-    gls.u_block.fog_color[1] = 1.0f / h;
-    gls.u_block.fog_color[j] = 0;
+  // Pass 4: 4-tap tent filter (RGBA16F).
+  GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_DOF_1);
+  qglBindFramebuffer(GL_FRAMEBUFFER, FBO_DOF_0);
+  GL_PostProcess(GLS_DOF_TENT, 0, 0, down_w, down_h);
 
-    GL_ForceTexture(TMU_TEXTURE, j ? TEXNUM_PP_BLUR_1 : TEXNUM_PP_BLUR_0);
-    qglBindFramebuffer(GL_FRAMEBUFFER, j ? FBO_BLUR_0 : FBO_BLUR_1);
-    GL_PostProcess(GLS_BLUR_GAUSS, 0, 0, w, h);
-  }
-
-  // Composite full render_width x render_height into FBO_POST so resolution
-  // scaling, viewsize < 100, and partial dof_rect updates all map 1:1 in scene
-  // texture space without leaving pixels outside dof_rect uninitialized.
-  qglViewport(0, 0, glr.render_width, glr.render_height);
-  GL_Ortho(0, glr.render_width, glr.render_height, 0, -1, 1);
-
-  gls.u_block.dof_rect[0] = 0.0f;
-  gls.u_block.dof_rect[1] = 0.0f;
-  gls.u_block.dof_rect[2] = 1.0f;
-  gls.u_block.dof_rect[3] = 1.0f;
-
-  if (glr.fd.dof_rect_enabled && glr.fd.width > 0 && glr.fd.height > 0) {
-    float u0 = Q_clipf((float)(glr.fd.dof_rect.left - glr.fd.x) /
-                           (float)glr.fd.width,
-                       0.0f, 1.0f);
-    float u1 = Q_clipf((float)(glr.fd.dof_rect.right - glr.fd.x) /
-                           (float)glr.fd.width,
-                       0.0f, 1.0f);
-    float y0 = Q_clipf((float)(glr.fd.dof_rect.top - glr.fd.y) /
-                           (float)glr.fd.height,
-                       0.0f, 1.0f);
-    float y1 = Q_clipf((float)(glr.fd.dof_rect.bottom - glr.fd.y) /
-                           (float)glr.fd.height,
-                       0.0f, 1.0f);
-    // OpenGL FBO textures are bottom-origin (v = 1 at top, v = 0 at bottom).
-    gls.u_block.dof_rect[0] = u0;
-    gls.u_block.dof_rect[1] = 1.0f - y1;
-    gls.u_block.dof_rect[2] = u1;
-    gls.u_block.dof_rect[3] = 1.0f - y0;
-  }
-
+  // Pass 5: Full-res combine with scene color and CoC before UI compositing.
+  qglViewport(0, 0, scene_w, scene_h);
+  GL_Ortho(0, scene_w, scene_h, 0, -1, 1);
   GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_SCENE);
-  GL_ForceTexture(TMU_LIGHTMAP, TEXNUM_PP_BLUR_0);
-  GL_ForceTexture(TMU_GLOWMAP, TEXNUM_PP_DEPTH);
-
+  GL_ForceTexture(TMU_LIGHTMAP, TEXNUM_PP_DOF_COC);
+  GL_ForceTexture(TMU_GLOWMAP, TEXNUM_PP_DOF_0);
   qglBindFramebuffer(GL_FRAMEBUFFER, target_fbo);
-  GL_PostProcess(GLS_DOF, 0, 0, glr.render_width, glr.render_height);
+  GL_PostProcess(GLS_DOF, 0, 0, scene_w, scene_h);
 
   GL_Setup2D();
 }
@@ -1610,9 +1615,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
     flags |= PP_BLOOM;
 
   bool dof_enabled = (r_dof && r_dof->integer != 0);
-  dof_requested = dof_enabled &&
-                  !(glr.fd.rdflags & RDF_NOWORLDMODEL) &&
-                  (glr.fd.dof_strength > 0.0f);
+  r_dof_dispatch_t dof = GL_BuildDofParams();
+  dof_requested = dof.active && !(glr.fd.rdflags & RDF_NOWORLDMODEL);
   if (dof_requested)
     flags |= PP_DOF;
 
@@ -1699,7 +1703,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
     if (r_crtmode)
       gl_crt_modified = r_crtmode->modified_count;
     gl_static.postfx_dof_allocated = dof_fb_needed;
-    if (gl_bloom->integer || gl_static.postfx_dof)
+    if (gl_bloom->integer)
       gl_backend->update_blur();
   }
 
@@ -1798,12 +1802,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
                                         glr.viewcluster1, glr.viewcluster2,
                                         "opengl");
 
-  gls.u_block.dof_params[0] =
-      r_dofFocusDistance ? r_dofFocusDistance->value : 0.0f;
-  gls.u_block.dof_params[1] = r_dofBlurRange ? r_dofBlurRange->value : 0.0f;
-  gls.u_block.vieworg[3] = (r_dof && r_dof->integer)
-                               ? Q_clipf(glr.fd.dof_strength, 0.0f, 1.0f)
-                               : 0.0f;
+  gls.u_block.vieworg[3] = 0.0f;
   gls.u_block_dirty = true;
 
   GL_Setup3D();
@@ -2663,14 +2662,16 @@ static void GL_Register(void) {
   }
   r_dof = Cvar_Get("r_dof", "1", CVAR_ARCHIVE);
   r_dof_allow_stencil = Cvar_Get("r_dof_allow_stencil", "0", CVAR_ARCHIVE);
-  r_dofBlurRange = Cvar_Get("r_dof_blur_range", "0.0", CVAR_ARCHIVE);
-  r_dofBlurRange_legacy = Cvar_Get("r_dofBlurRange", r_dofBlurRange->string,
+  r_dofBlurRange = Cvar_Get("r_dofBlurRange", "0.0", 0);
+  r_dofBlurRange_legacy = Cvar_Get("r_dof_blur_range", r_dofBlurRange->string,
                                    CVAR_NOARCHIVE);
-  r_dofFocusDistance =
-      Cvar_Get("r_dof_focus_distance", "16.0", CVAR_ARCHIVE);
+  r_dofFocusDistance = Cvar_Get("r_dofFocusDistance", "0.0", 0);
   r_dofFocusDistance_legacy =
-      Cvar_Get("r_dofFocusDistance", r_dofFocusDistance->string,
+      Cvar_Get("r_dof_focus_distance", r_dofFocusDistance->string,
                CVAR_NOARCHIVE);
+  r_dofFocusRange = Cvar_Get("r_dofFocusRange", "0.0", 0);
+  r_dofFocusRange_legacy =
+      Cvar_Get("r_dof_focus_range", r_dofFocusRange->string, CVAR_NOARCHIVE);
   r_crt_brightboost = Cvar_Get("r_crt_brightboost", "1.5", CVAR_SERVERINFO);
   r_crt_hardPix = Cvar_Get("r_crt_hard_pix", "-8.0", CVAR_SERVERINFO);
   r_crt_hardPix_legacy = Cvar_Get("r_crt_hardPix", r_crt_hardPix->string,

@@ -16,6 +16,7 @@ version.
 #include "common/cvar.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/dds.h"
+#include "renderer/dof_params.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/view_setup.h"
 
@@ -753,6 +754,90 @@ static int test_shadow_frontend_per_face_isolation_and_flicker_cache(void)
     return 0;
 }
 
+static int test_dof_dispatch_math(void)
+{
+    // Spec resolution divisor: max(1, (uint32_t)(height / 400.0 + 0.5))
+    CHECK(R_CalcDofResolutionDivisor(0) == 1u);
+    CHECK(R_CalcDofResolutionDivisor(200) == 1u);
+    CHECK(R_CalcDofResolutionDivisor(400) == 1u);
+    CHECK(R_CalcDofResolutionDivisor(720) == 2u);
+    CHECK(R_CalcDofResolutionDivisor(1080) == 3u);
+    CHECK(R_CalcDofResolutionDivisor(1440) == 4u);
+    CHECK(R_CalcDofResolutionDivisor(2160) == 5u);
+
+    // Downsample extent safety at small and standard window dimensions.
+    uint32_t div = 0, dw = 0, dh = 0;
+    R_CalcDofDownsampleExtent(1280, 720, &div, &dw, &dh);
+    CHECK(div == 2u && dw == 640u && dh == 360u);
+    R_CalcDofDownsampleExtent(1920, 1080, &div, &dw, &dh);
+    CHECK(div == 3u && dw == 640u && dh == 360u);
+    R_CalcDofDownsampleExtent(3840, 2160, &div, &dw, &dh);
+    CHECK(div == 5u && dw == 768u && dh == 432u);
+    R_CalcDofDownsampleExtent(1, 1, &div, &dw, &dh);
+    CHECK(div == 1u && dw == 1u && dh == 1u);
+    R_CalcDofDownsampleExtent(0, 0, &div, &dw, &dh);
+    CHECK(div == 1u && dw == 1u && dh == 1u);
+
+    // Master toggle off skips completely even with full wheel intensity.
+    r_dof_dispatch_t d = R_BuildDofDispatchParams(
+        false, 1, 1.0f, 6.0f, 100.0f, 500.0f, 1280, 720);
+    CHECK(!d.active);
+
+    // Split-screen (> 1 view) skips completely.
+    d = R_BuildDofDispatchParams(
+        true, 2, 1.0f, 6.0f, 100.0f, 500.0f, 1280, 720);
+    CHECK(!d.active);
+
+    // Closed wheel with default r_dofBlurRange == 0 skips completely.
+    d = R_BuildDofDispatchParams(
+        true, 1, 0.0f, 0.0f, 0.0f, 0.0f, 1280, 720);
+    CHECK(!d.active);
+
+    // Wheel fully open: blur_range = 1.0 * 4.0 + 2.0 = 6.0 (overrides manual cvar),
+    // focus_distance <= 0 -> 0.0, focus_range <= 0 -> 1000.0, luma_strength = 2.0.
+    d = R_BuildDofDispatchParams(
+        true, 1, 1.0f, 0.5f, -50.0f, 0.0f, 1280, 720);
+    CHECK(d.active);
+    CHECK(fabsf(d.blur_range - 6.0f) < 1e-5f);
+    CHECK(fabsf(d.focus_distance - 0.0f) < 1e-5f);
+    CHECK(fabsf(d.focus_range - 1000.0f) < 1e-5f);
+    CHECK(fabsf(d.luma_strength - 2.0f) < 1e-5f);
+    CHECK(d.resolution_divisor == 2u);
+    CHECK(d.downsample_width == 640u);
+    CHECK(d.downsample_height == 360u);
+
+    // First active wheel frame (intensity ~ 0.0001 -> blur_range ~ 2.0, luma ~ 1.333...).
+    d = R_BuildDofDispatchParams(
+        true, 0, 0.0001f, 0.0f, 0.0f, -10.0f, 1920, 1080);
+    CHECK(d.active);
+    CHECK(fabsf(d.blur_range - 2.0004f) < 1e-4f);
+    CHECK(fabsf(d.focus_range - 1000.0f) < 1e-5f);
+    CHECK(fabsf(d.luma_strength - (2.0004f / 6.0f + 1.0f)) < 1e-4f);
+    CHECK(d.resolution_divisor == 3u);
+
+    // Manual debug tuning when wheels are closed.
+    d = R_BuildDofDispatchParams(
+        true, 1, 0.0f, 3.0f, 250.0f, 400.0f, 2560, 1440);
+    CHECK(d.active);
+    CHECK(fabsf(d.blur_range - 3.0f) < 1e-5f);
+    CHECK(fabsf(d.focus_distance - 250.0f) < 1e-5f);
+    CHECK(fabsf(d.focus_range - 400.0f) < 1e-5f);
+    CHECK(fabsf(d.luma_strength - 1.5f) < 1e-5f);
+    CHECK(d.resolution_divisor == 4u);
+    CHECK(d.downsample_width == 640u);
+    CHECK(d.downsample_height == 360u);
+
+    // Unclamped large manual blur_range clamps luma_strength cleanly to 2.0.
+    d = R_BuildDofDispatchParams(
+        true, 1, 0.0f, 12.0f, 0.0f, 0.0f, 640, 200);
+    CHECK(d.active);
+    CHECK(fabsf(d.blur_range - 12.0f) < 1e-5f);
+    CHECK(fabsf(d.luma_strength - 2.0f) < 1e-5f);
+    CHECK(d.resolution_divisor == 1u);
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -760,6 +845,8 @@ int main(void)
     if (test_view_setup_projection())
         return 1;
     if (test_dds_decoder())
+        return 1;
+    if (test_dof_dispatch_math())
         return 1;
     if (test_shadow_frontend_view_cull())
         return 1;

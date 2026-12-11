@@ -1582,7 +1582,7 @@ bool CL_Wheel_AllowAttack(void)
     return cl.weapon_lock_time <= cl.time;
 }
 
-float CL_Wheel_DofBlend(void)
+static float CL_Wheel_Opacity(void)
 {
     if (cl.wheel.timer <= 0.0f)
         return 0.0f;
@@ -1590,6 +1590,28 @@ float CL_Wheel_DofBlend(void)
     float t = Q_clipf(1.0f - cl.wheel.timer, 0.0f, 1.0f);
     float tween = 0.5f - (cosf((t * t) * M_PIf) * 0.5f);
     return Q_clipf(1.0f - tween, 0.0f, 1.0f);
+}
+
+float CL_Wheel_DofIntensity(void)
+{
+    if (cls.state != ca_active)
+        return 0.0f;
+
+    // Local single-player slow-time (loopback, maxclients == 1) drives full DoF.
+    const cvar_t *ts = Cvar_FindVar("timescale");
+    if (cls.netchan.remote_address.type == NA_LOOPBACK &&
+        cl.maxclients == 1 &&
+        ts && ts->value > 0.0f && ts->value < 1.0f) {
+        return 1.0f;
+    }
+
+    if (cl.wheel.timer > 0.0f)
+        return Q_clipf(cl.wheel.timer, 0.0f, 1.0f);
+
+    if (cl.wheel.state == WHEEL_OPEN)
+        return 0.0001f;
+
+    return 0.0f;
 }
 
 float CL_Wheel_TimeScale(void)
@@ -1695,15 +1717,15 @@ void CL_Wheel_Update(void)
     wheel_last_update_ms = t;
     frac = Q_clipf(frac, 0.0f, 0.1f);
 
-    float timer_speed = ww_timer_speed ? max(0.0f, ww_timer_speed->value) : 3.0f;
+    float timer_speed = ww_timer_speed ? ww_timer_speed->value : 3.0f;
 
     if (cl.wheel.state == WHEEL_OPEN && !wheel_player_can_interact())
         CL_Wheel_Close(false);
 
     if (cl.wheel.state != WHEEL_OPEN) {
         if (cl.wheel.timer > 0.0f) {
-            cl.wheel.timer = max(0.0f, cl.wheel.timer - (frac * timer_speed));
-            if (cl.wheel.timer < 0.001f)
+            cl.wheel.timer = Q_clipf(cl.wheel.timer - (frac * timer_speed), 0.0f, 1.0f);
+            if (cl.wheel.timer < 0.0001f)
                 cl.wheel.timer = 0.0f;
         }
 
@@ -1718,7 +1740,7 @@ void CL_Wheel_Update(void)
     }
 
     if (cl.wheel.timer < 1.0f)
-        cl.wheel.timer = min(1.0f, cl.wheel.timer + (frac * timer_speed));
+        cl.wheel.timer = Q_clipf(cl.wheel.timer + (frac * timer_speed), 0.0f, 1.0f);
 
     cl.wheel.timescale = CL_Wheel_TimeScale();
 
@@ -2005,7 +2027,7 @@ void CL_Wheel_Draw(void)
     float center_x = 0.0f, center_y = 0.0f;
     CL_Wheel_GetCenter(wheel_draw_size, &center_x, &center_y);
 
-    float wheel_alpha = CL_Wheel_DofBlend();
+    float wheel_alpha = CL_Wheel_Opacity();
     color_t base_color = COLOR_SETA_F(COLOR_WHITE, wheel_alpha);
     color_t wheel_color = COLOR_SETA_F(COLOR_WHITE, wheel_alpha * 0.85f);
     int wheel_draw_size_i = max(1, Q_rint(wheel_draw_size));
@@ -2164,7 +2186,7 @@ void CL_Wheel_Init(void)
     ww_screen_frac_x = Cvar_Get("ww_screen_frac_x", "0.76", 0);
     ww_screen_frac_y = Cvar_Get("ww_screen_frac_y", "0.5", 0);
     ww_size = Cvar_Get("ww_size", "95.0", CVAR_ARCHIVE);
-    ww_timer_speed = Cvar_Get("ww_timer_speed", "3.0", 0);
+    ww_timer_speed = Cvar_Get("ww_timer_speed", "3.0", CVAR_ARCHIVE);
     ww_unavailable_shade_value = Cvar_Get("ww_unavailable_shade_value", "80", CVAR_ARCHIVE);
     ww_underpic_nudge_amount = Cvar_Get("ww_underpic_nudge_amount", "4.0", 0);
 

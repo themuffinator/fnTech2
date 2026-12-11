@@ -60,7 +60,7 @@ typedef uint64_t glStateBits_t;
 #define TAB_COS(x)  gl_static.sintab[((x) + 64) & 255]
 
 // auto textures
-#define NUM_AUTO_TEXTURES       20
+#define NUM_AUTO_TEXTURES       23
 #define AUTO_TEX(n)             gl_static.texnums[n]
 
 #define TEXNUM_DEFAULT          AUTO_TEX(0)
@@ -83,15 +83,21 @@ typedef uint64_t glStateBits_t;
 #define TEXNUM_PP_BLOOM_MIP     AUTO_TEX(17)
 #define TEXNUM_PP_EXPOSURE_0    AUTO_TEX(18)
 #define TEXNUM_PP_EXPOSURE_1    AUTO_TEX(19)
+#define TEXNUM_PP_DOF_COC       AUTO_TEX(20)
+#define TEXNUM_PP_DOF_0         AUTO_TEX(21)
+#define TEXNUM_PP_DOF_1         AUTO_TEX(22)
 
 // framebuffers
-#define FBO_COUNT   6
-#define FBO_SCENE   gl_static.framebuffers[0]
-#define FBO_BLUR_0  gl_static.framebuffers[1]
-#define FBO_BLUR_1  gl_static.framebuffers[2]
-#define FBO_CRT     gl_static.framebuffers[3]
-#define FBO_POST    gl_static.framebuffers[4]
+#define FBO_COUNT    9
+#define FBO_SCENE    gl_static.framebuffers[0]
+#define FBO_BLUR_0   gl_static.framebuffers[1]
+#define FBO_BLUR_1   gl_static.framebuffers[2]
+#define FBO_CRT      gl_static.framebuffers[3]
+#define FBO_POST     gl_static.framebuffers[4]
 #define FBO_EXPOSURE gl_static.framebuffers[5]
+#define FBO_DOF_COC  gl_static.framebuffers[6]
+#define FBO_DOF_0    gl_static.framebuffers[7]
+#define FBO_DOF_1    gl_static.framebuffers[8]
 
 typedef struct {
     GLuint query;
@@ -790,6 +796,10 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
 #define GLS_EXPOSURE_UPDATE     BIT_ULL(41)
 #define GLS_ITEM_COLORIZE       BIT_ULL(42)
 #define GLS_ITEM_COLORIZE_BASE  BIT_ULL(43)
+#define GLS_DOF_COC             BIT_ULL(44)
+#define GLS_DOF_DOWNSAMPLE      BIT_ULL(45)
+#define GLS_DOF_BOKEH           BIT_ULL(46)
+#define GLS_DOF_TENT            BIT_ULL(47)
 
 #define GL_DLIGHT_RECEIVER_WEAPON       BIT_ULL(63)
 #define GL_DLIGHT_RECEIVER_OWNER_MASK   0x7fffffffULL
@@ -802,15 +812,16 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
 #define GLS_MESH_MASK           (GLS_MESH_ANY | GLS_MESH_LERP | GLS_MESH_SHELL | GLS_MESH_SHADE)
 #define GLS_BLOOM_MASK          (GLS_BLOOM_GENERATE | GLS_BLOOM_OUTPUT | GLS_BLOOM_SHELL)
 #define GLS_BLUR_MASK           (GLS_BLUR_GAUSS | GLS_BLUR_BOX)
+#define GLS_DOF_MASK            (GLS_DOF | GLS_DOF_COC | GLS_DOF_DOWNSAMPLE | GLS_DOF_BOKEH | GLS_DOF_TENT)
 #define GLS_SHADER_MASK         (GLS_ALPHATEST_ENABLE | GLS_TEXTURE_REPLACE | GLS_SCROLL_ENABLE | \
                                  GLS_LIGHTMAP_ENABLE | GLS_WARP_ENABLE | GLS_REFRACT_ENABLE | GLS_INTENSITY_ENABLE | \
                                  GLS_GLOWMAP_ENABLE | GLS_SKY_MASK | GLS_DEFAULT_FLARE | GLS_MESH_MASK | \
                                  GLS_FOG_MASK | GLS_BLOOM_MASK | GLS_BLUR_MASK | GLS_DYNAMIC_LIGHTS | \
-                                 GLS_RIMLIGHT | GLS_DOF | GLS_CRT | GLS_POSTFX | GLS_BLOOM_PREFILTER | \
+                                 GLS_RIMLIGHT | GLS_DOF_MASK | GLS_CRT | GLS_POSTFX | GLS_BLOOM_PREFILTER | \
                                  GLS_EXPOSURE_UPDATE | GLS_ITEM_COLORIZE | GLS_ITEM_COLORIZE_BASE)
 #define GLS_UNIFORM_MASK        (GLS_WARP_ENABLE | GLS_REFRACT_ENABLE | GLS_LIGHTMAP_ENABLE | GLS_INTENSITY_ENABLE | \
                                  GLS_SKY_MASK | GLS_FOG_MASK | GLS_BLOOM_OUTPUT | GLS_BLOOM_PREFILTER | GLS_BLUR_MASK | \
-                                 GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_DOF | GLS_CRT | GLS_POSTFX | \
+                                 GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_DOF_MASK | GLS_CRT | GLS_POSTFX | \
                                  GLS_EXPOSURE_UPDATE)
 #define GLS_SCROLL_MASK         (GLS_SCROLL_ENABLE | GLS_SCROLL_X | GLS_SCROLL_Y | GLS_SCROLL_FLIP | GLS_SCROLL_SLOW)
 
@@ -960,9 +971,9 @@ typedef struct {
     GLfloat     heightfog_falloff;
     GLfloat     refract_scale;
     GLfloat     refract_pad;
-    vec4_t      dof_params; // x = focus, y = range, z = proj A, w = proj B
-    vec4_t      dof_rect; // xy = min UV, zw = max UV
-    vec4_t      vieworg; // w = dof strength
+    vec4_t      dof_params; // x = uBlurRange, y = uFocusDistance, z = uFocusRange, w = uLumaStrength
+    vec4_t      dof_screen; // x = uScreenWidth, y = uScreenHeight, z = zNear, w = zFar
+    vec4_t      vieworg; // w = pad
     vec4_t      crt_params; // x = hard pix, y = hard scan, z = bright boost, w = linear gamma
     vec4_t      crt_params2; // x = mask dark, y = mask light, z = mask type, w = pad
     vec4_t      crt_texel; // x = inv width, y = inv height, z = width, w = height

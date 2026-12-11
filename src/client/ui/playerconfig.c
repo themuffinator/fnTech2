@@ -420,6 +420,7 @@ void M_Menu_PlayerConfig(void)
     m_player.refdef.entities = m_player.entities;
     m_player.refdef.rdflags = RDF_NOWORLDMODEL;
     m_player.refdef.dof_strength = 0.0f;
+    m_player.refdef.view_count = 1;
     m_player.refdef.dof_rect_enabled = false;
 
     m_player.name.generic.type = MTYPE_FIELD;
