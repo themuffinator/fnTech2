@@ -308,8 +308,8 @@ void R_SetScale(float scale)
 
     GL_Flush2D();
 
-    GL_Ortho(0, Q_rint(r_config.width * scale),
-             Q_rint(r_config.height * scale), 0, -1, 1);
+    GL_Ortho(0, r_config.width * scale,
+             r_config.height * scale, 0, -1, 1);
 
     draw.scale = scale;
 }

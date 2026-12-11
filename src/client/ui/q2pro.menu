@@ -368,6 +368,7 @@ begin input
     toggle "mouse filter" m_filter
     toggle "free look" freelook
     toggle "always run" cl_run
+    toggle "disable view bob" bobskip
 end
 
 begin keys

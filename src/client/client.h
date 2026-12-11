@@ -747,6 +747,7 @@ extern cvar_t   *info_rate;
 extern cvar_t   *info_fov;
 extern cvar_t   *info_msg;
 extern cvar_t   *info_hand;
+extern cvar_t   *info_bobskip;
 extern cvar_t   *info_gender;
 extern cvar_t   *info_uf;
 

@@ -56,7 +56,8 @@ entity_update_new(centity_t *ent, const entity_state_t *state, const vec_t *orig
 // KEX
     ent->current_frame = ent->last_frame = state->frame;
     ent->frame_servertime = cl.servertime;
-    ent->stair_time = cls.realtime;
+    ent->stair_height = 0;
+    ent->stair_time = 0;
 // KEX
 
     if (state->event == EV_PLAYER_TELEPORT ||
@@ -120,7 +121,8 @@ entity_update_old(centity_t *ent, const entity_state_t *state, const vec_t *orig
 #endif
         // no lerping if teleported or morphed
         VectorCopy(origin, ent->lerp_origin);
-        ent->stair_time = cls.realtime;
+        ent->stair_height = 0;
+        ent->stair_time = 0;
         return;
     }
 
@@ -132,29 +134,32 @@ entity_update_old(centity_t *ent, const entity_state_t *state, const vec_t *orig
     }
 #endif
 
+    // shuffle the last state to previous
+    ent->prev = ent->current;
+
     // stair interpolation support; this is only
     // necessary for > 10 fps
-    if (cl.frametime.time != 100) {
-        if (state->renderfx & RF_STAIR_STEP) {
+    if (cl.frametime.time != 100 && (state->renderfx & RF_STAIR_STEP)) {
+        float step = origin[2] - ent->current.origin[2];
+        float abs_step = fabsf(step);
+        if (abs_step > 1.0f && abs_step <= MAX_STEP_CHANGE) {
             // Code below adapted from Q3A.
             // check for stepping up before a previous step is completed
-            float step = origin[2] - ent->current.origin[2];
-            float delta = cls.realtime - ent->stair_time;
+            unsigned delta = cls.realtime - ent->stair_time;
             float old_step;
             if (delta < STEP_TIME) {
-                old_step = ent->stair_height * (STEP_TIME - delta) / STEP_TIME;
+                old_step = ent->stair_height * (STEP_TIME - delta) * (1.f / STEP_TIME);
             } else {
                 old_step = 0;
             }
 
-            // add this amount
-            ent->stair_height = Q_clip(old_step + step, -MAX_STEP_CHANGE, MAX_STEP_CHANGE);
+            // add this amount and pre-advance prev.z so Z interpolation is driven
+            // smoothly by stair_height without double-subtracting or freezing later Z motion
+            ent->stair_height = Q_clipf(old_step + step, -MAX_STEP_CHANGE, MAX_STEP_CHANGE);
             ent->stair_time = cls.realtime;
+            ent->prev.origin[2] = origin[2];
         }
     }
-
-    // shuffle the last state to previous
-    ent->prev = ent->current;
 }
 
 static inline bool entity_is_new(const centity_t *ent)
@@ -383,7 +388,8 @@ check_player_lerp(server_frame_t *oldframe, server_frame_t *frame, int framediv)
     if (!cl.csr.extended && (ops->pmove.pm_flags ^ ps->pmove.pm_flags) & PMF_TELEPORT_BIT)
         goto dup;
 
-    if (cl.csr.extended && (ops->rdflags ^ ps->rdflags) & RDF_TELEPORT_BIT)
+    if (cl.csr.extended && cl.game_api != Q2PROTO_GAME_RERELEASE &&
+        (ops->rdflags ^ ps->rdflags) & RDF_TELEPORT_BIT)
         goto dup;
 
     // no lerping if POV number changed
@@ -684,13 +690,11 @@ static void CL_AddPacketEntities(void)
             ent.oldorigin[2] += autobob;
         }
 
-        // use predicted values
-        unsigned step_delta = cls.realtime - cent->stair_time;
-
         // smooth out stair climbing
+        unsigned step_delta = cls.realtime - cent->stair_time;
         if (step_delta < STEP_TIME && cent->stair_height) {
             float step_change = cent->stair_height * ((STEP_TIME - step_delta) * (1.f / STEP_TIME));
-            ent.origin[2] = cent->current.origin[2] - step_change;
+            ent.origin[2] -= step_change;
             ent.oldorigin[2] = ent.origin[2];
         }
 
@@ -1251,12 +1255,25 @@ static void CL_AddViewWeapon(void)
         return;
     }
 
+    bool skip_bob = info_bobskip && info_bobskip->integer != 0;
+    bool no_weapon_lerp = cl.game_api == Q2PROTO_GAME_RERELEASE && (ps->rdflags & RDF_NO_WEAPON_LERP);
+
     // set up gun position
-    for (i = 0; i < 3; i++) {
-        gun.origin[i] = cl.refdef.vieworg[i] + ops->gunoffset[i] +
-                        CL_KEYLERPFRAC * (ps->gunoffset[i] - ops->gunoffset[i]);
-        gun.angles[i] = cl.refdef.viewangles[i] + LerpAngle(ops->gunangles[i],
-                        ps->gunangles[i], CL_KEYLERPFRAC);
+    if (skip_bob) {
+        VectorCopy(cl.refdef.vieworg, gun.origin);
+        VectorCopy(cl.refdef.viewangles, gun.angles);
+    } else if (no_weapon_lerp) {
+        for (i = 0; i < 3; i++) {
+            gun.origin[i] = cl.refdef.vieworg[i] + ps->gunoffset[i];
+            gun.angles[i] = cl.refdef.viewangles[i] + ps->gunangles[i];
+        }
+    } else {
+        for (i = 0; i < 3; i++) {
+            gun.origin[i] = cl.refdef.vieworg[i] + ops->gunoffset[i] +
+                            CL_KEYLERPFRAC * (ps->gunoffset[i] - ops->gunoffset[i]);
+            gun.angles[i] = cl.refdef.viewangles[i] + LerpAngle(ops->gunangles[i],
+                            ps->gunangles[i], CL_KEYLERPFRAC);
+        }
     }
 
     VectorMA(gun.origin, cl_gun_y->value, cl.v_forward, gun.origin);
@@ -1271,7 +1288,7 @@ static void CL_AddViewWeapon(void)
     } else {
 // KEX
         if (cl.game_api == Q2PROTO_GAME_RERELEASE) {
-            if (ops->gunindex != ps->gunindex) { // just changed weapons, don't lerp from old
+            if (no_weapon_lerp || ops->gunindex != ps->gunindex) { // don't lerp on weapon swap or RDF_NO_WEAPON_LERP
                 cl.weapon.frame = cl.weapon.last_frame = ps->gunframe;
                 cl.weapon.server_time = cl.servertime;
             } else if (cl.weapon.frame == -1 || cl.weapon.frame != ps->gunframe) {
@@ -1280,8 +1297,12 @@ static void CL_AddViewWeapon(void)
                 cl.weapon.server_time = cl.servertime;
             }
 
-            const float gun_ms = 1.f / (!ps->gunrate ? 10 : ps->gunrate) * 1000.f;
-            gun.backlerp = Q_clipf(1.f - ((cl.time - ((float) cl.weapon.server_time - cl.frametime.time)) / gun_ms), 0.0f, 1.f);
+            if (no_weapon_lerp) {
+                gun.backlerp = 0.0f;
+            } else {
+                const float gun_ms = 1.f / (!ps->gunrate ? 10 : ps->gunrate) * 1000.f;
+                gun.backlerp = Q_clipf(1.f - ((cl.time - ((float) cl.weapon.server_time - cl.frametime.time)) / gun_ms), 0.0f, 1.f);
+            }
             gun.frame = cl.weapon.frame;
             gun.oldframe = cl.weapon.last_frame;
         } else {
@@ -1352,7 +1373,7 @@ static void CL_AddViewWeapon(void)
 static void CL_SetupFirstPersonView(void)
 {
     // add kick angles
-    if (cl_kickangles->integer) {
+    if (cl_kickangles->integer && !(info_bobskip && info_bobskip->integer)) {
         vec3_t kickangles;
         LerpAngles(CL_OLDKEYPS->kick_angles, CL_KEYPS->kick_angles, CL_KEYLERPFRAC, kickangles);
         VectorAdd(cl.refdef.viewangles, kickangles, cl.refdef.viewangles);
@@ -1575,6 +1596,11 @@ void CL_CalcViewValues(void)
     }
 
 
+    bool skip_bob = info_bobskip && info_bobskip->integer != 0;
+    if (skip_bob) {
+        Vector4Clear(cl.refdef.damage_blend);
+    }
+
 #if USE_FPS
     ps = &cl.keyframe.ps;
     ops = &cl.oldkeyframe.ps;
@@ -1586,7 +1612,19 @@ void CL_CalcViewValues(void)
     cl.fov_x = lerp_client_fov(ops->fov, ps->fov, lerp);
     cl.fov_y = V_CalcFov(cl.fov_x, 4, 3);
 
-    LerpVector(ops->viewoffset, ps->viewoffset, lerp, viewoffset);
+    if (skip_bob && cl.frame.ps.pmove.pm_type == PM_NORMAL) {
+        if (cl.game_api == Q2PROTO_GAME_RERELEASE) {
+            // Rerelease separates crouch/stand viewheight into pmove.viewheight
+            VectorClear(viewoffset);
+        } else {
+            // Classic Q2 folds standing/crouching eye height into viewoffset[2];
+            // keep clean eye height without walking bob or fall dip
+            VectorClear(viewoffset);
+            viewoffset[2] = (cl.frame.ps.pmove.pm_flags & PMF_DUCKED) ? -2.0f : 22.0f;
+        }
+    } else {
+        LerpVector(ops->viewoffset, ps->viewoffset, lerp, viewoffset);
+    }
 
     AngleVectors(cl.refdef.viewangles, cl.v_forward, cl.v_right, cl.v_up);
 

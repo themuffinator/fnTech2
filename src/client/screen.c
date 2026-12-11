@@ -175,7 +175,7 @@ void SCR_DrawKStringMultiStretch(int x, int y, int scale, int flags, size_t maxl
         last_y = y;
         maxlen -= len;
 
-        y += CONCHAR_HEIGHT * scale;
+        y += (kfont->line_height ? kfont->line_height : CONCHAR_HEIGHT) * scale;
         s = p + 1;
     }
 

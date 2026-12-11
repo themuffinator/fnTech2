@@ -28,6 +28,8 @@ typedef struct {
     AVCodecContext      *dec_ctx;
     int                 stream_index;
     char                autotrack[MAX_QPATH];
+    int                 loops_remaining;
+    bool                playing_ambient;
 } ogg_state_t;
 
 static ogg_state_t          ogg;
@@ -45,6 +47,8 @@ static cvar_t   *ogg_volume;
 static cvar_t   *ogg_shuffle;
 static cvar_t   *ogg_menu_track;
 static cvar_t   *ogg_remap_tracks;
+static cvar_t   *ogg_loop_count;
+static cvar_t   *ogg_ambient_track;
 
 static hash_map_t   *trackmap;
 static const char   **tracklist;
@@ -266,6 +270,18 @@ void OGG_Play(void)
         return;
 
     Q_strlcpy(ogg.autotrack, s, sizeof(ogg.autotrack));
+    ogg.loops_remaining = -1;
+    ogg.playing_ambient = false;
+
+    if (!force && ogg_loop_count && ogg_loop_count->integer &&
+        cl.csr.cdloopcount != (uint16_t)-1) {
+        const char *loop_str = cl.configstrings[cl.csr.cdloopcount];
+        if (loop_str[0] && COM_IsUint(loop_str)) {
+            int count = Q_atoi(loop_str);
+            if (count > 0)
+                ogg.loops_remaining = count;
+        }
+    }
 
     if (!force && ogg_shuffle->integer && trackcount) {
         for (int i = 0; i < trackcount; i++) {
@@ -345,6 +361,12 @@ static bool ogg_rewind(void)
     if (ogg_manual_play || !ogg_enable->integer || ogg_shuffle->integer)
         return false;
 
+    if (ogg.loops_remaining > 0) {
+        ogg.loops_remaining--;
+        if (ogg.loops_remaining == 0)
+            return false;
+    }
+
     int ret = av_seek_frame(ogg.fmt_ctx, ogg.stream_index, 0, AVSEEK_FLAG_BACKWARD);
     if (ret < 0)
         return false;
@@ -375,6 +397,23 @@ static bool decode_next_frame(void)
     // try to rewind if possible
     if (ogg_rewind())
         return true;
+
+    // if loop count finished, switch to optional ambient track or stop cleanly
+    if (ogg.loops_remaining == 0 && !ogg.playing_ambient) {
+        char saved_autotrack[MAX_QPATH];
+        Q_strlcpy(saved_autotrack, ogg.autotrack, sizeof(saved_autotrack));
+        ogg_close();
+        Q_strlcpy(ogg.autotrack, saved_autotrack, sizeof(ogg.autotrack));
+        ogg.loops_remaining = -1;
+        ogg.playing_ambient = true;
+
+        if (ogg_ambient_track && ogg_ambient_track->string[0]) {
+            const char *ambient_path = lookup_track_path(ogg_ambient_track->string);
+            if (ambient_path && ogg_play(ambient_path))
+                return decode_frame() >= 0;
+        }
+        return false;
+    }
 
     // play next file
     ogg_close();
@@ -816,6 +855,8 @@ void OGG_Init(void)
     ogg_menu_track->changed = ogg_menu_track_changed;
     ogg_remap_tracks = Cvar_Get("ogg_remap_tracks", "1", CVAR_ARCHIVE);
     ogg_remap_tracks->changed = ogg_remap_tracks_changed;
+    ogg_loop_count = Cvar_Get("ogg_loop_count", "0", CVAR_ARCHIVE);
+    ogg_ambient_track = Cvar_Get("ogg_ambient_track", "", CVAR_ARCHIVE);
 
     Cmd_Register(c_ogg);
 

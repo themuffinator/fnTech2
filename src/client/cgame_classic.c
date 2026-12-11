@@ -138,8 +138,8 @@ static void CG_DrawStringMulti(int x, int y, int flags, size_t maxlen, const cha
 {
     size_t  len;
 
-    while (*s) {
-        const char* p = strchr(s, '\n');
+    while (*s && maxlen) {
+        const char *p = strchr(s, '\n');
         if (!p) {
             CG_DrawStringEx(x, y, flags, maxlen, s, color);
             break;
@@ -150,6 +150,9 @@ static void CG_DrawStringMulti(int x, int y, int flags, size_t maxlen, const cha
             len = maxlen;
         }
         CG_DrawStringEx(x, y, flags, len, s, color);
+        maxlen -= len;
+        if (maxlen)
+            maxlen--;
 
         y += CONCHAR_HEIGHT;
         s = p + 1;
@@ -157,10 +160,10 @@ static void CG_DrawStringMulti(int x, int y, int flags, size_t maxlen, const cha
 }
 
 #define HUD_DrawString(x, y, string) \
-    CG_DrawString(x, y, 0, MAX_STRING_CHARS, string, ui_color)
+    CG_DrawStringMulti(x, y, 0, MAX_STRING_CHARS, string, ui_color)
 
 #define HUD_DrawAltString(x, y, string) \
-    CG_DrawString(x, y, UI_XORCOLOR, MAX_STRING_CHARS, string, ui_color)
+    CG_DrawStringMulti(x, y, UI_XORCOLOR, MAX_STRING_CHARS, string, ui_color)
 
 #define HUD_DrawCenterString(x, y, string) \
     CG_DrawStringMulti(x, y, UI_CENTER, MAX_STRING_CHARS, string, ui_color)
@@ -169,10 +172,10 @@ static void CG_DrawStringMulti(int x, int y, int flags, size_t maxlen, const cha
     CG_DrawStringMulti(x, y, UI_CENTER | UI_XORCOLOR, MAX_STRING_CHARS, string, ui_color)
 
 #define HUD_DrawRightString(x, y, string) \
-    CG_DrawStringEx(x, y, UI_RIGHT, MAX_STRING_CHARS, string, ui_color)
+    CG_DrawStringMulti(x, y, UI_RIGHT, MAX_STRING_CHARS, string, ui_color)
 
 #define HUD_DrawAltRightString(x, y, string) \
-    CG_DrawStringEx(x, y, UI_RIGHT | UI_XORCOLOR, MAX_STRING_CHARS, string, ui_color)
+    CG_DrawStringMulti(x, y, UI_RIGHT | UI_XORCOLOR, MAX_STRING_CHARS, string, ui_color)
 
 static const char field_pic[] = "field_3";
 static const char inven_pic[] = "inventory";

@@ -96,6 +96,7 @@ cvar_t  *info_rate;
 cvar_t  *info_fov;
 cvar_t  *info_msg;
 cvar_t  *info_hand;
+cvar_t  *info_bobskip;
 cvar_t  *info_gender;
 cvar_t  *info_uf;
 
@@ -2840,6 +2841,7 @@ static void CL_InitLocal(void)
     info_msg = Cvar_Get("msg", "1", CVAR_USERINFO | CVAR_ARCHIVE);
     info_hand = Cvar_Get("hand", "0", CVAR_USERINFO | CVAR_ARCHIVE);
     info_hand->changed = info_hand_changed;
+    info_bobskip = Cvar_Get("bobskip", "0", CVAR_USERINFO | CVAR_ARCHIVE);
     info_fov = Cvar_Get("fov", "90", CVAR_USERINFO | CVAR_ARCHIVE);
     info_gender = Cvar_Get("gender", "male", CVAR_USERINFO | CVAR_ARCHIVE);
     info_gender->modified_count = 0; // clear this so we know when user sets it manually

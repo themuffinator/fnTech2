@@ -64,6 +64,15 @@ typedef struct {
     size_t              num_reverbs;
 } al_reverb_environment_t;
 
+static size_t                   s_num_default_reverb_environments;
+static al_reverb_environment_t  *s_default_reverb_environments;
+static bool                     s_default_reverb_loaded;
+static char                     s_default_reverb_gamedir[MAX_OSPATH];
+
+static size_t                   s_num_map_reverb_environments;
+static al_reverb_environment_t  *s_map_reverb_environments;
+
+// Non-owning active pointer (points to either map override or cached defaults)
 static size_t                   s_num_reverb_environments;
 static al_reverb_environment_t  *s_reverb_environments;
 
@@ -475,33 +484,36 @@ static void AL_SetReverbStepIDs(void)
     }
 }
 
-static void AL_LoadReverbEnvironments(void)
+static bool AL_LoadReverbEnvironmentsFile(const char *path,
+                                          al_reverb_environment_t **out_environments,
+                                          size_t *out_num_environments)
 {
     json_parse_t parser = {0};
     al_reverb_environment_t *environments = NULL;
     size_t n = 0;
 
+    *out_environments = NULL;
+    *out_num_environments = 0;
+
     if (Json_ErrorHandler(parser)) {
-        Com_WPrintf("Couldn't load sound/default.environments[%s]; %s\n", parser.error_loc, parser.error);
+        Com_WPrintf("Couldn't load %s[%s]; %s\n", path, parser.error_loc, parser.error);
         AL_FreeReverbEnvironments(environments, n);
-        return;
+        return false;
     }
 
-    Json_Load("sound/default.environments", &parser);
+    Json_Load(path, &parser);
 
     Json_EnsureNext(&parser, JSMN_OBJECT);
 
-    if (Json_Strcmp(&parser, "environments")) 
+    if (Json_Strcmp(&parser, "environments"))
         Json_Error(&parser, parser.pos, "expected \"environments\" key\n");
 
     Json_Next(&parser);
 
     n = parser.pos->size;
     if (n == 0) {
-        s_reverb_environments = NULL;
-        s_num_reverb_environments = 0;
         Json_Free(&parser);
-        return;
+        return true;
     }
     Json_EnsureNext(&parser, JSMN_ARRAY);
 
@@ -510,10 +522,62 @@ static void AL_LoadReverbEnvironments(void)
     for (size_t i = 0; i < n; i++)
         AL_LoadReverbEnvironment(&parser, &environments[i]);
 
-    s_reverb_environments = environments;
-    s_num_reverb_environments = n;
+    *out_environments = environments;
+    *out_num_environments = n;
 
     Json_Free(&parser);
+    return true;
+}
+
+static void AL_EnsureDefaultReverbEnvironments(void)
+{
+    if (s_default_reverb_loaded && !strcmp(s_default_reverb_gamedir, fs_gamedir))
+        return;
+
+    AL_FreeReverbEnvironments(s_default_reverb_environments, s_num_default_reverb_environments);
+    s_default_reverb_environments = NULL;
+    s_num_default_reverb_environments = 0;
+    Q_strlcpy(s_default_reverb_gamedir, fs_gamedir, sizeof(s_default_reverb_gamedir));
+    s_default_reverb_loaded = true;
+
+    if (!FS_FileExists("sound/default.environments"))
+        return;
+
+    AL_LoadReverbEnvironmentsFile("sound/default.environments",
+                                  &s_default_reverb_environments,
+                                  &s_num_default_reverb_environments);
+}
+
+static void AL_LoadReverbEnvironments(void)
+{
+    AL_FreeReverbEnvironments(s_map_reverb_environments, s_num_map_reverb_environments);
+    s_map_reverb_environments = NULL;
+    s_num_map_reverb_environments = 0;
+
+    AL_EnsureDefaultReverbEnvironments();
+
+    s_reverb_environments = s_default_reverb_environments;
+    s_num_reverb_environments = s_num_default_reverb_environments;
+
+    if (cl.mapname[0]) {
+        static const char *const prefixes[] = { "sound", "maps" };
+        for (size_t i = 0; i < q_countof(prefixes); i++) {
+            char map_env_path[MAX_QPATH];
+            if (Q_snprintf(map_env_path, sizeof(map_env_path), "%s/%s.environments", prefixes[i], cl.mapname) >= sizeof(map_env_path))
+                continue;
+            if (!FS_FileExists(map_env_path))
+                continue;
+            if (AL_LoadReverbEnvironmentsFile(map_env_path,
+                                              &s_map_reverb_environments,
+                                              &s_num_map_reverb_environments) &&
+                s_map_reverb_environments) {
+                s_reverb_environments = s_map_reverb_environments;
+                s_num_reverb_environments = s_num_map_reverb_environments;
+                Com_DPrintf("Loaded map reverb environments from %s\n", map_env_path);
+                break;
+            }
+        }
+    }
 }
 
 static void AL_Reverb_stat(void)
@@ -724,7 +788,14 @@ static void AL_Shutdown(void)
         s_reverb_slot = 0;
     }
 
-    AL_FreeReverbEnvironments(s_reverb_environments, s_num_reverb_environments);
+    AL_FreeReverbEnvironments(s_map_reverb_environments, s_num_map_reverb_environments);
+    s_map_reverb_environments = NULL;
+    s_num_map_reverb_environments = 0;
+    AL_FreeReverbEnvironments(s_default_reverb_environments, s_num_default_reverb_environments);
+    s_default_reverb_environments = NULL;
+    s_num_default_reverb_environments = 0;
+    s_default_reverb_loaded = false;
+    s_default_reverb_gamedir[0] = 0;
     s_reverb_environments = NULL;
     s_num_reverb_environments = 0;
 
@@ -1310,10 +1381,6 @@ static void AL_Update(void)
 
 static void AL_EndRegistration(void)
 {
-    AL_FreeReverbEnvironments(s_reverb_environments, s_num_reverb_environments);
-    s_reverb_environments = NULL;
-    s_num_reverb_environments = 0;
-
     AL_LoadReverbEnvironments();
 
     if (!s_reverb_environments)

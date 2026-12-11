@@ -1257,6 +1257,7 @@ typedef uint32_t renderfx_t;
 //ROGUE
 
 #define RDF_TELEPORT_BIT    BIT(4)      // used by Q2PRO (extended servers)
+#define RDF_NO_WEAPON_LERP  BIT(4)      // used by Rerelease (KEX / Q2REPRO)
 
 //
 // muzzle flashes / player effects
