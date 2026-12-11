@@ -1,4 +1,4 @@
-project('fnTech2', 'c',
+project('fnTech2', 'c', 'cpp',
   license: 'GPL-2.0-or-later',
   version: run_command(find_program('python3', 'python'), 'version.py', check: true).stdout().strip(),
   meson_version: '>= 1.10.0',
@@ -163,12 +163,15 @@ client_src = [
   'src/server/main.c',
   'src/server/send.c',
   'src/server/user.c',
+  'src/server/bot_bridge.c',
   'src/server/nav.c',
   'src/server/world.c',
   'src/server/server.h',
   'src/shared/base85.c',
   'src/shared/m_flash.c',
 
+  'inc/server/bot.h',
+  'inc/server/bot_api.h',
   'inc/server/server.h',
 
   'inc/client/client.h',
@@ -246,12 +249,36 @@ server_src = [
   'src/server/main.c',
   'src/server/send.c',
   'src/server/user.c',
+  'src/server/bot_bridge.c',
   'src/server/nav.c',
   'src/server/world.c',
   'src/server/server.h',
   'src/shared/base85.c',
 
+  'inc/server/bot.h',
+  'inc/server/bot_api.h',
   'inc/server/server.h',
+]
+
+bot_src = [
+  'src/bot/bot_aim.cpp',
+  'src/bot/bot_chat.cpp',
+  'src/bot/bot_combat.cpp',
+  'src/bot/bot_core.cpp',
+  'src/bot/bot_manager.cpp',
+  'src/bot/bot_movement.cpp',
+  'src/bot/bot_objective.cpp',
+  'src/bot/bot_perception.cpp',
+  'src/bot/bot_physics.cpp',
+  'src/bot/bot_tactics.cpp',
+  'src/bot/bot_traits.cpp',
+  'src/bot/bot_weapons.cpp',
+  'src/bot/nav_bsp_extract.cpp',
+  'src/bot/nav_mesh.cpp',
+  'src/bot/nav_volume.cpp',
+  'src/bot/nav_graph.cpp',
+  'src/bot/nav_query.cpp',
+  'src/bot/nav_system.cpp',
 ]
 
 game_src = [
@@ -308,6 +335,7 @@ game_src = [
 ]
 
 cc = meson.get_compiler('c')
+cpp = meson.get_compiler('cpp')
 
 win32 = host_machine.system() == 'windows'
 x86 = host_machine.cpu_family() == 'x86'
@@ -411,6 +439,21 @@ endif
 
 add_project_arguments(common_args, language: 'c')
 add_project_link_arguments(common_link_args, language: 'c')
+
+bot_cpp_args = ['-DHAVE_CONFIG_H']
+if win32
+  bot_cpp_args += '-D_USE_MATH_DEFINES'
+endif
+if cpp.get_id() == 'msvc'
+  bot_cpp_args += ['/wd4244', '/wd4305', '/wd4267', '/wd4018', '/D_CRT_SECURE_NO_WARNINGS', '/GR-']
+else
+  bot_cpp_args += cpp.get_supported_arguments([
+    '-fno-exceptions',
+    '-fno-rtti',
+    '-fno-math-errno',
+    '-fno-trapping-math',
+  ])
+endif
 
 config = configuration_data()
 
@@ -718,9 +761,27 @@ if get_option('game-abi-hack').require(x86 and cc.get_id() == 'gcc' and cc.has_a
   engine_args += '-mstackrealign'
 endif
 
+recast_dep = dependency('recastnavigation',
+  fallback:        ['recastnavigation', 'recastnavigation_dep'],
+  default_options: fallback_opt + [ 'werror=false' ],
+)
+
+bot_lib = static_library('fntech2_bot', bot_src,
+  dependencies:          [recast_dep, zlib],
+  include_directories:   ['inc', 'src/bot', 'version'],
+  gnu_symbol_visibility: 'hidden',
+  cpp_args:              bot_cpp_args,
+  install:               false,
+)
+bot_dep = declare_dependency(
+  link_with:           bot_lib,
+  include_directories: ['inc', 'src/bot'],
+  dependencies:        [recast_dep, zlib],
+)
+
 if get_option('build-client')
   executable('fntech2', common_src, client_src, refresh_src,
-    dependencies:          common_deps + client_deps,
+    dependencies:          common_deps + client_deps + [bot_dep],
     include_directories:   ['inc', 'q2proto/inc', 'version'],
     gnu_symbol_visibility: 'hidden',
     win_subsystem:         'windows,6.0',
@@ -733,7 +794,7 @@ endif
 
 if get_option('build-server')
   executable('fntech2.ded', common_src, server_src,
-    dependencies:          common_deps + server_deps,
+    dependencies:          common_deps + server_deps + [bot_dep],
     include_directories:   ['inc', 'q2proto/inc', 'version'],
     gnu_symbol_visibility: 'hidden',
     win_subsystem:         'console,6.0',
@@ -829,6 +890,33 @@ if get_option('unit-tests')
     install: false,
   )
   test('renderer_tests', renderer_tests)
+
+  bot_core_tests = executable('bot_core_tests',
+    'tests/bot_core_tests.cpp',
+    dependencies: [bot_dep],
+    include_directories: ['inc', 'src/bot', 'version'],
+    cpp_args: bot_cpp_args,
+    install: false,
+  )
+  test('bot_core_tests', bot_core_tests)
+
+  bot_nav_tests = executable('bot_nav_tests',
+    'tests/bot_nav_tests.cpp',
+    dependencies: [bot_dep],
+    include_directories: ['inc', 'src/bot', 'version'],
+    cpp_args: bot_cpp_args,
+    install: false,
+  )
+  test('bot_nav_tests', bot_nav_tests)
+
+  bot_combat_tests = executable('bot_combat_tests',
+    'tests/bot_combat_tests.cpp',
+    dependencies: [bot_dep],
+    include_directories: ['inc', 'src/bot', 'version'],
+    cpp_args: bot_cpp_args,
+    install: false,
+  )
+  test('bot_combat_tests', bot_combat_tests)
 endif
 
 config.set('REVISION',            0)

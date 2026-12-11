@@ -69,6 +69,9 @@ wraps under `subprojects/*.wrap`:
   `VK_NO_PROTOTYPES` dynamic runtime loading (no static `vulkan-1.lib`
   dependency).
 - [jsmn](https://github.com/zserge/jsmn) — minimal JSON tokenizer (`inc/common/jsmn.h`).
+- [RecastNavigation](https://github.com/recastnavigation/recastnavigation)
+  (`Recast` and `Detour`, zlib License) — runtime navigation mesh voxelization
+  and polygon mesh generation.
 - Martin Pool's `strnatcmp` (`src/common/natsort.c`, `inc/common/natsort.h`) —
   natural archive sorting matching Quake II Rerelease.
 

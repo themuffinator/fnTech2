@@ -28,6 +28,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #endif
 
 #include "server/nav.h"
+#include "server/bot.h"
 
 const game_export_t     *ge;
 const game_q2pro_restart_filesystem_t *g_restart_fs;
@@ -119,6 +120,9 @@ static void PF_Unicast(edict_t *ent, bool reliable, uint32_t dupe_key)
     client = svs.client_pool + clientNum;
     if (client->state <= cs_zombie) {
         Com_DWPrintf("%s to a free/zombie client %d\n", __func__, clientNum);
+        goto clear;
+    }
+    if (client->is_bot) {
         goto clear;
     }
 
@@ -249,6 +253,9 @@ static void PF_Client_Print(edict_t *ent, int level, const char *msg)
         Com_DWPrintf("%s to a free/zombie client %d\n", __func__, clientNum);
         return;
     }
+    if (client->is_bot) {
+        return;
+    }
 
     q2proto_svc_message_t message = {.type = Q2P_SVC_PRINT, .print = {0}};
     bool supports_no_notify = client->protocol == PROTOCOL_VERSION_RERELEASE
@@ -291,6 +298,9 @@ static void PF_Center_Print(edict_t *ent, const char *msg)
     client_t* client = svs.client_pool + n - 1;
     if (client->state <= cs_zombie) {
         Com_DWPrintf("%s to a free/zombie client %d\n", __func__, n - 1);
+        return;
+    }
+    if (client->is_bot) {
         return;
     }
 
@@ -549,6 +559,8 @@ static void SV_StartSound(const vec3_t origin, edict_t *edict,
         }
     }
 
+    SV_Bot_OnSound(origin, edict, channel, soundindex, volume, attenuation);
+
     snd.index = soundindex;
     // always send the entity number for channel overrides
     snd.has_entity_channel = true;
@@ -588,8 +600,8 @@ static void SV_StartSound(const vec3_t origin, edict_t *edict,
 
     // decide per client if origin needs to be sent
     FOR_EACH_CLIENT(client) {
-        // do not send sounds to connecting clients
-        if (!CLIENT_ACTIVE(client)) {
+        // do not send sounds to connecting clients or bots
+        if (!CLIENT_ACTIVE(client) || client->is_bot) {
             continue;
         }
 
@@ -671,6 +683,9 @@ static void PF_LocalSound(edict_t *target, const vec3_t origin,
     client_t *client = svs.client_pool + clientNum;
     if (client->state <= cs_zombie) {
         Com_WPrintf("%s to a free/zombie client %d\n", __func__, clientNum);
+        return;
+    }
+    if (client->is_bot) {
         return;
     }
 
@@ -786,35 +801,27 @@ static void *PF_GetExtension(const char *name);
 
 static void PF_Bot_RegisterEdict(const edict_t * edict)
 {
-    Nav_RegisterEdict(edict);
+    SV_Bot_RegisterEdict(edict);
 }
 
 static void PF_Bot_UnRegisterEdict(const edict_t * edict)
 {
-    Nav_UnRegisterEdict(edict);
+    SV_Bot_UnRegisterEdict(edict);
 }
 
 static GoalReturnCode PF_Bot_MoveToPoint(const edict_t * bot, const vec3_t point, const float moveTolerance)
 {
-    return GoalReturnCode_Error;
+    return SV_Bot_MoveToPoint(bot, point, moveTolerance);
 }
 
 static GoalReturnCode PF_Bot_FollowActor(const edict_t * bot, const edict_t * actor)
 {
-    return GoalReturnCode_Error;
+    return SV_Bot_FollowActor(bot, actor);
 }
 
 static bool PF_GetPathToGoal(const PathRequest* request, PathInfo* info)
 {
-    nav_path_t path = { 0 };
-    path.request = request;
-
-    PathInfo result = Nav_Path(&path);
-
-    if (info)
-        *info = result;
-
-    return result.returnCode < PathReturnCode_StartPathErrors;
+    return SV_Bot_GetPathToGoal(request, info);
 }
 
 #define SAY_CMD_RESULT      "invalid game command \"say\"\n"

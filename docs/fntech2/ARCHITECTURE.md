@@ -134,10 +134,50 @@ protocol coverage for all Q2 demo/test versions) is tracked in the roadmap.
   (`al_reverb`), software DMA fallback (`src/client/sound/dma.c`), and
   FFmpeg-backed Ogg Vorbis / PCM music (`src/client/sound/ogg.c`).
 
+### Bots and runtime navigation
+
+- **Facade and profile isolation**: [`inc/server/bot_api.h`](../../inc/server/bot_api.h),
+  [`inc/server/bot.h`](../../inc/server/bot.h), and
+  [`src/server/bot_bridge.c`](../../src/server/bot_bridge.c) define a narrow
+  `extern "C"` server facade keeping all engine-internal bot types isolated from
+  frozen `q2re` (`inc/shared/game.h`) and classic `q2` (`game3_proxy`) POD
+  layouts. Bots occupy real server client slots (`client_t::is_bot`), emit
+  standard `usercmd_t`, and drive both native `q2re` callbacks and classic `q2`
+  `ClientCommand` / model-path classification transparently.
+- **Zero-authoring runtime navigation (`src/bot/nav_*.{hpp,cpp}`)**: builds
+  multi-hull Recast/Detour polygon navmeshes (`subprojects/recastnavigation.wrap`,
+  zlib) directly from live BSP collision brushes (working identically in
+  headless `fntech2.ded` and `fntech2`), layered with sparse 3D `VolumeNav`
+  swimming/flying cells, certified water-jump exits, automatic entity and
+  ballistic portal synthesis (`func_door`, `func_plat`, `trigger_teleport`,
+  `trigger_push`, `CONTENTS_LADDER`, physics-proven drops/jumps), precomputed
+  WCC/SCC directed reachability quick-rejects, single-source Dijkstra cost
+  fields with branch-and-bound early exit, collision-verified safe
+  string-pulling, zlib `.fnnav` disk caching (`navcache/`), and full
+  `GetPathToGoal` routing. Optional `bot_nav_backend legacy` preserves the
+  legacy `.nav` file loader (`src/server/nav.c`).
+- **Bot brain (`src/bot/bot_*.{hpp,cpp}`)**: resolves a 3-layer data-driven
+  trait stack (continuous skill curve `1..5` with reflected variance, orthogonal
+  play styles, and sparse character modifiers with hard bounds) once per spawn
+  into a flat cache-hot POD `BotTraits` struct. Subsystems include budgeted
+  multi-point perception with a 64-slot PVS/PHS row cache and hearing ring
+  buffer, human spring-damper aim physics with bounded under-pressure mistakes,
+  stateless `BotCombat` shot safety and projectile dodging, decoupled movement
+  with fall/hazard guards and air recovery, stateless deterministic
+  `BotObjective` team-role allocation (CTF, Freeze Tag, Horde, Co-op), utility
+  tactics with witnessed item respawn timing, separate `.chat` banks with typing
+  delay and throttling, and a 257-bucket quarter-ms frame profiler
+  (`bot_profile`, `bot_status`, `nav_info`, `nav_build`, `addbot`, `removebot`,
+  `kickbots`).
+
 ## Verification
 
-- `meson test -C <builddir>` runs C unit tests (`game_profile_tests`,
-  `aspect_tests`, `sdl3_tests`, `renderer_tests`, `libpng:pngtest`).
+- `meson test -C <builddir>` runs C/C++ unit tests (`game_profile_tests`,
+  `aspect_tests`, `sdl3_tests`, `renderer_tests`, `bot_core_tests`,
+  `bot_nav_tests`, `bot_combat_tests`, `libpng:pngtest`).
+- `tests/bot_soak_test.py` runs headless multi-bot soak and p95 frame-time
+  verification against user-supplied retail installations with isolated
+  `.tmp/` home directories.
 - `python -m pytest` runs the Python source and documentation contract suite
   (`tests/*_tests.py`).
 - Dated evidence records under `docs/fntech2/` pair human-readable Markdown

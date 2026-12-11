@@ -36,6 +36,7 @@ void SV_ErrorEvent(const netadr_t *from, int ee_errno, int ee_info);
 #endif
 void SV_Init(void);
 void SV_Shutdown(const char *finalmsg, error_type_t type);
+void SV_Bot_Shutdown(void);
 unsigned SV_Frame(unsigned msec);
 #if USE_SYSCON
 void SV_SetConsoleTitle(void);

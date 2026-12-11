@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // sv_user.c -- server code for moving users
 
 #include "server.h"
+#include "server/bot.h"
 
 #define MSG_GAMESTATE   (MSG_RELIABLE | MSG_CLEAR)
 
@@ -945,6 +946,10 @@ static void SV_ExecuteUserCommand(const char *s)
                 svs.scanned_for_say_cmd = true;
             }
         }
+    }
+
+    if (is_say) {
+        SV_Bot_OnChat(sv_client->number, strcmp(c, "say_team") == 0, Cmd_Args());
     }
 
     if (!is_say || !svs.server_supplied_say)

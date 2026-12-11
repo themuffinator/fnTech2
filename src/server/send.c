@@ -126,7 +126,7 @@ void SV_ClientPrintf(client_t *client, int level, const char *fmt, ...)
     char        string[MAX_STRING_CHARS];
     size_t      len;
 
-    if (level < client->messagelevel)
+    if (client->is_bot || level < client->messagelevel)
         return;
 
     va_start(argptr, fmt);
@@ -191,6 +191,9 @@ void SV_ClientCommand(client_t *client, const char *fmt, ...)
     va_list     argptr;
     char        string[MAX_STRING_CHARS];
     size_t      len;
+
+    if (client->is_bot)
+        return;
 
     va_start(argptr, fmt);
     len = Q_vsnprintf(string, sizeof(string), fmt, argptr);
@@ -367,6 +370,13 @@ void SV_ClientAddMessage(client_t *client, int flags)
     int len;
 
     Q_assert(!msg_write.overflowed);
+
+    if (client->is_bot) {
+        if (flags & MSG_CLEAR) {
+            SZ_Clear(&msg_write);
+        }
+        return;
+    }
 
     if (!msg_write.cursize) {
         return;
@@ -853,6 +863,8 @@ void SV_SendClientMessages(void)
 
     // send a message to each connected client
     FOR_EACH_CLIENT(client) {
+        if (client->is_bot)
+            continue;
         if (!CLIENT_ACTIVE(client))
             goto finish;
 
@@ -958,6 +970,9 @@ void SV_SendAsyncPackets(void)
     int         cursize;
 
     FOR_EACH_CLIENT(client) {
+        if (client->is_bot) {
+            continue;
+        }
         // don't overrun bandwidth
         if (svs.realtime - client->send_time < client->send_delta) {
             continue;

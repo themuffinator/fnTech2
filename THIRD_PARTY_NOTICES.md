@@ -67,6 +67,7 @@ in `subprojects/`:
 - `libcurl.wrap` (curl License)
 - `ffmpeg.wrap` (LGPL-2.1-or-later / GPL-2.0-or-later configuration)
 - `khr-headers.wrap` (Apache-2.0 / MIT Khronos registry headers)
+- `recastnavigation.wrap` (zlib License, `Recast` and `Detour` libraries from [recastnavigation/recastnavigation](https://github.com/recastnavigation/recastnavigation))
 - `fmt.wrap` / `jsoncpp.wrap` (used only when optional `build-rerelease-game`
   is explicitly enabled)
 

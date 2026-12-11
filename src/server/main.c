@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "refresh/refresh.h"
 #endif
 #include "server/nav.h"
+#include "server/bot.h"
 #include "q2proto/q2proto.h"
 
 master_t    sv_masters[MAX_MASTERS];   // address of group servers
@@ -240,15 +241,19 @@ void SV_DropClient(client_t *client, const char *reason)
         print_drop_reason(client, reason, oldstate);
 
     // add the disconnect
-    q2proto_svc_message_t message = {.type = Q2P_SVC_DISCONNECT};
-    q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
-    SV_ClientAddMessage(client, MSG_RELIABLE | MSG_CLEAR);
+    if (!client->is_bot) {
+        q2proto_svc_message_t message = {.type = Q2P_SVC_DISCONNECT};
+        q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+        SV_ClientAddMessage(client, MSG_RELIABLE | MSG_CLEAR);
+    }
 
     if (oldstate == cs_spawned || (g_features->integer & GMF_WANT_ALL_DISCONNECTS)) {
         // call the prog function for removing a client
         // this will remove the body, among other things
         ge->ClientDisconnect(client->edict);
     }
+
+    SV_Bot_OnClientDisconnect(client->number);
 
     AC_ClientDisconnect(client);
 
@@ -1368,6 +1373,11 @@ static void SV_CalcPings(void)
     res = sv.framenum % (10 * SV_FRAMERATE);
 
     FOR_EACH_CLIENT(cl) {
+        if (cl->is_bot) {
+            cl->ping = 0;
+            SV_SetClient_Ping(cl, 0);
+            continue;
+        }
         if (cl->state == cs_spawned) {
             cl->ping = calc(cl);
             if (cl->ping) {
@@ -1422,6 +1432,8 @@ static void SV_GiveMsec(void)
     svs.last_timescale_check = svs.realtime;
 
     FOR_EACH_CLIENT(cl) {
+        if (cl->is_bot)
+            continue;
         cl->timescale = cl->cmd_msec_used / d;
         cl->cmd_msec_used = 0;
 
@@ -1465,6 +1477,8 @@ static void SV_PacketEvent(void)
 
     // check for packets from connected clients
     FOR_EACH_CLIENT(client) {
+        if (client->is_bot)
+            continue;
         netchan = &client->netchan;
         if (!NET_IsEqualBaseAdr(&net_from, &netchan->remote_address)) {
             continue;
@@ -1602,6 +1616,12 @@ static void SV_CheckTimeouts(void)
     unsigned    delta;
 
     FOR_EACH_CLIENT(client) {
+        if (client->is_bot) {
+            if (client->state == cs_zombie) {
+                SV_RemoveClient(client);
+            }
+            continue;
+        }
         if (Netchan_SeqTooBig(&client->netchan)) {
             SV_DropClient(client, "outgoing sequence too big");
             continue;
@@ -1679,7 +1699,7 @@ static inline bool check_paused(void)
     if (com_timedemo->integer)
         goto resume;
 
-    if (!LIST_SINGLE(&sv_clientlist))
+    if (SV_Bot_CountHumanClients() > 1)
         goto resume;
 
 #if USE_MVD_CLIENT
@@ -1723,10 +1743,14 @@ static void SV_RunGameFrame(void)
     GL_ExpireDebugObjects();
 #endif
 
-    // run nav stuff before frame runs
-    Nav_Frame();
+    // run nav and bot thinking before world frame runs
+    if (SV_Bot_UseLegacyNav())
+        Nav_Frame();
+    SV_Bot_PreFrame();
 
     ge->RunFrame(true);
+
+    SV_Bot_PostFrame();
 
 #if USE_CLIENT
     if (host_speeds->integer)
@@ -2225,6 +2249,7 @@ void SV_Init(void)
     svs.pmp.extended_server_ver = 1;
 
     Nav_Init();
+    SV_Bot_Init();
 
 #if USE_SYSCON
     SV_SetConsoleTitle();
@@ -2268,7 +2293,7 @@ static void SV_FinalMessage(const char *message, error_type_t type)
     // stagger the packets to crutch operating system limited buffers
     for (i = 0; i < 2; i++) {
         FOR_EACH_CLIENT(client) {
-            if (client->state == cs_zombie) {
+            if (client->state == cs_zombie || client->is_bot) {
                 continue;
             }
             netchan = &client->netchan;
@@ -2327,6 +2352,7 @@ void SV_Shutdown(const char *finalmsg, error_type_t type)
     // free current level
     CM_FreeMap(&sv.cm);
     Nav_Unload();
+    SV_Bot_UnloadMap();
     memset(&sv, 0, sizeof(sv));
 
     // free server static data

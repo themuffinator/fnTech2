@@ -624,7 +624,7 @@ static void dump_clients(void)
             }
             break;
         default:
-            ping = va("%4i", min(client->ping, 9999));
+            ping = client->is_bot ? " BOT" : va("%4i", min(client->ping, 9999));
             break;
         }
 

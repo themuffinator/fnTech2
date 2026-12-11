@@ -530,7 +530,7 @@ static nav_node_t *Nav_ClosestNodeTo(const vec3_t p, const PathRequest *request)
     nav_node_t *c = NULL;
     float minHeight = Nav_ParamSupplied(request->nodeSearch.minHeight, 64.0f);
     float maxHeight = Nav_ParamSupplied(request->nodeSearch.maxHeight, 64.0f);
-    float radius = Nav_ParamSupplied(request->nodeSearch.maxHeight, 512.0f); 
+    float radius = Nav_ParamSupplied(request->nodeSearch.radius, 512.0f);
     bool waterOnly = request->pathFlags == PathFlags_Water;
 
     float bz = p[2] - minHeight;
@@ -1510,15 +1510,11 @@ void Nav_UnRegisterEdict(const edict_t *edict)
         if (nav_data.registered_edicts[i] == edict) {
             nav_data.registered_edicts[i] = NULL;
 
-            for (i = nav_data.num_registered_edicts - 1; i >= 0; --i) {
-                if (nav_data.registered_edicts[i] == NULL) {
-                    nav_data.num_registered_edicts--;
-                    continue;
-                }
-
-                return;
+            while (nav_data.num_registered_edicts > 0 &&
+                   nav_data.registered_edicts[nav_data.num_registered_edicts - 1] == NULL) {
+                nav_data.num_registered_edicts--;
             }
-            break;
+            return;
         }
     }
 }

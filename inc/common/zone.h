@@ -39,6 +39,7 @@ typedef enum {
     TAG_CMODEL,
     TAG_NAV,
     TAG_MAPDB,
+    TAG_BOT,
 
     TAG_MAX
 } memtag_t;

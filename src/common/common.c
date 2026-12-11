@@ -665,6 +665,7 @@ void Com_Quit(const char *reason, error_type_t type)
     }
 
     SV_Shutdown(buffer, type);
+    SV_Bot_Shutdown();
     CL_Shutdown();
     Com_FlushDeferredLibraries();
     NET_Shutdown();

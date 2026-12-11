@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "server.h"
 #include "server/nav.h"
+#include "server/bot.h"
 
 server_static_t svs;                // persistent server info
 server_t        sv;                 // local server
@@ -113,6 +114,8 @@ void SV_SpawnServer(const mapcmd_t *cmd)
 
     // everyone needs to reconnect
     FOR_EACH_CLIENT(client) {
+        if (client->is_bot)
+            continue;
         SV_ClientReset(client);
     }
 
@@ -123,6 +126,7 @@ void SV_SpawnServer(const mapcmd_t *cmd)
     // free current level
     CM_FreeMap(&sv.cm);
     Nav_Unload();
+    SV_Bot_UnloadMap();
 
     // wipe the entire per-level structure
     memset(&sv, 0, sizeof(sv));
@@ -163,7 +167,8 @@ void SV_SpawnServer(const mapcmd_t *cmd)
 
     if (cmd->state == ss_game) {
         sv.cm = cmd->cm;
-        Nav_Load(cmd->server);
+        if (SV_Bot_UseLegacyNav())
+            Nav_Load(cmd->server);
         sprintf(sv.configstrings[svs.csr.mapchecksum], "%d", sv.cm.checksum);
 
         // model indices 0 and 255 are reserved
@@ -211,6 +216,11 @@ void SV_SpawnServer(const mapcmd_t *cmd)
 
     // all precaches are complete
     SV_SetState(cmd->state);
+
+    if (cmd->state == ss_game) {
+        SV_Bot_LoadMap(sv.name);
+        SV_Bot_OnMapChanged();
+    }
 
     // respawn dummy MVD client, set base states, etc
     SV_MvdMapChanged();
@@ -306,6 +316,7 @@ static bool parse_and_check_server(mapcmd_t *cmd, const char *server, bool nexts
         if (ret < 0) {
             CM_FreeMap(&cmd->cm);   // free entstring if overridden
             Nav_Unload();
+            SV_Bot_UnloadMap();
         }
         break;
     }
@@ -406,6 +417,7 @@ void SV_InitGame(unsigned mvd_spawn)
 
         CM_FreeMap(&sv.cm);
         Nav_Unload();
+        SV_Bot_UnloadMap();
         memset(&sv, 0, sizeof(sv));
 
 #if USE_FPS
