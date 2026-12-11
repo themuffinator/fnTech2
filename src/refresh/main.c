@@ -1230,8 +1230,11 @@ static void GL_BuildBloom(void) {
 
 static void GL_DrawDof(GLuint target_fbo) {
   const int iterations = 4;
-  int w = max(1, glr.render_width / 4);
-  int h = max(1, glr.render_height / 4);
+  int downscale = (gl_bloom && gl_bloom->integer && gl_bloom_downscale)
+                      ? Cvar_ClampInteger(gl_bloom_downscale, 1, 8)
+                      : 4;
+  int w = max(1, glr.render_width / downscale);
+  int h = max(1, glr.render_height / downscale);
 
   qglViewport(0, 0, w, h);
   GL_Ortho(0, w, h, 0, -1, 1);
@@ -1256,39 +1259,45 @@ static void GL_DrawDof(GLuint target_fbo) {
     GL_PostProcess(GLS_BLUR_GAUSS, 0, 0, w, h);
   }
 
-  GL_Setup2D();
+  // Composite full render_width x render_height into FBO_POST so resolution
+  // scaling, viewsize < 100, and partial dof_rect updates all map 1:1 in scene
+  // texture space without leaving pixels outside dof_rect uninitialized.
+  qglViewport(0, 0, glr.render_width, glr.render_height);
+  GL_Ortho(0, glr.render_width, glr.render_height, 0, -1, 1);
 
-  glStateBits_t bits = GLS_DOF;
+  gls.u_block.dof_rect[0] = 0.0f;
+  gls.u_block.dof_rect[1] = 0.0f;
+  gls.u_block.dof_rect[2] = 1.0f;
+  gls.u_block.dof_rect[3] = 1.0f;
+
+  if (glr.fd.dof_rect_enabled && glr.fd.width > 0 && glr.fd.height > 0) {
+    float u0 = Q_clipf((float)(glr.fd.dof_rect.left - glr.fd.x) /
+                           (float)glr.fd.width,
+                       0.0f, 1.0f);
+    float u1 = Q_clipf((float)(glr.fd.dof_rect.right - glr.fd.x) /
+                           (float)glr.fd.width,
+                       0.0f, 1.0f);
+    float y0 = Q_clipf((float)(glr.fd.dof_rect.top - glr.fd.y) /
+                           (float)glr.fd.height,
+                       0.0f, 1.0f);
+    float y1 = Q_clipf((float)(glr.fd.dof_rect.bottom - glr.fd.y) /
+                           (float)glr.fd.height,
+                       0.0f, 1.0f);
+    // OpenGL FBO textures are bottom-origin (v = 1 at top, v = 0 at bottom).
+    gls.u_block.dof_rect[0] = u0;
+    gls.u_block.dof_rect[1] = 1.0f - y1;
+    gls.u_block.dof_rect[2] = u1;
+    gls.u_block.dof_rect[3] = 1.0f - y0;
+  }
 
   GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_SCENE);
   GL_ForceTexture(TMU_LIGHTMAP, TEXNUM_PP_BLUR_0);
   GL_ForceTexture(TMU_GLOWMAP, TEXNUM_PP_DEPTH);
 
   qglBindFramebuffer(GL_FRAMEBUFFER, target_fbo);
-  int vx, vy, vw, vh;
-  gl_pixel_rect_to_virtual(glr.fd.x, glr.fd.y, glr.fd.width, glr.fd.height, &vx,
-                           &vy, &vw, &vh);
-  int post_x = vx;
-  int post_y = vy;
-  int post_w = vw;
-  int post_h = vh;
+  GL_PostProcess(GLS_DOF, 0, 0, glr.render_width, glr.render_height);
 
-  if (glr.fd.dof_rect_enabled) {
-    int left = max(vx, glr.fd.dof_rect.left);
-    int top = max(vy, glr.fd.dof_rect.top);
-    int right = min(vx + vw, glr.fd.dof_rect.right);
-    int bottom = min(vy + vh, glr.fd.dof_rect.bottom);
-
-    if (right <= left || bottom <= top)
-      return;
-
-    post_x = left;
-    post_y = top;
-    post_w = right - left;
-    post_h = bottom - top;
-  }
-
-  GL_PostProcess(bits, post_x, post_y, post_w, post_h);
+  GL_Setup2D();
 }
 
 static void GL_UpdatePostFxUniforms(bool bloom_active) {
@@ -1600,7 +1609,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
   if (!(glr.fd.rdflags & RDF_NOWORLDMODEL) && gl_bloom->integer)
     flags |= PP_BLOOM;
 
-  dof_requested = (r_dof && r_dof->integer) &&
+  bool dof_enabled = (r_dof && r_dof->integer != 0);
+  dof_requested = dof_enabled &&
                   !(glr.fd.rdflags & RDF_NOWORLDMODEL) &&
                   (glr.fd.dof_strength > 0.0f);
   if (dof_requested)
@@ -1643,7 +1653,11 @@ static pp_flags_t GL_BindFramebuffer(void) {
     resized = glr.render_width != glr.framebuffer_width ||
               glr.render_height != glr.framebuffer_height;
 
-  static bool gl_dof_active = false;
+  // Keep DOF depth/post attachments allocated across contextual wheel/menu
+  // open-close cycles while r_dof remains enabled so toggling DOF never
+  // reallocates all post-process FBOs or resets HDR auto-exposure.
+  bool dof_fb_needed =
+      dof_enabled && (dof_requested || gl_static.postfx_dof_allocated);
   bool crt_active = (flags & PP_CRT) != 0;
   if (resized || gl_waterwarp->modified_count != gl_waterwarp_modified ||
       gl_bloom->modified_count != gl_bloom_modified ||
@@ -1658,9 +1672,9 @@ static pp_flags_t GL_BindFramebuffer(void) {
        r_dof_allow_stencil->modified_count != r_dof_allow_stencil_modified) ||
       (r_crtmode && r_crtmode->modified_count != gl_crt_modified) ||
       gl_warp_refraction->modified_count != gl_warp_refraction_modified ||
-      dof_requested != gl_dof_active) {
+      dof_fb_needed != gl_static.postfx_dof_allocated) {
     glr.framebuffer_ok =
-        GL_InitFramebuffers(dof_requested, crt_active, refract_active,
+        GL_InitFramebuffers(dof_fb_needed, crt_active, refract_active,
                             postfx_enabled, hdr_requested);
     glr.framebuffer_width = glr.render_width;
     glr.framebuffer_height = glr.render_height;
@@ -1684,7 +1698,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
     gl_warp_refraction_modified = gl_warp_refraction->modified_count;
     if (r_crtmode)
       gl_crt_modified = r_crtmode->modified_count;
-    gl_dof_active = dof_requested;
+    gl_static.postfx_dof_allocated = dof_fb_needed;
     if (gl_bloom->integer || gl_static.postfx_dof)
       gl_backend->update_blur();
   }
@@ -2038,7 +2052,7 @@ static void GL_GfxInfo_f(void) {
   int render_w = glr.render_width ? glr.render_width : glr.fd.width;
   int render_h = glr.render_height ? glr.render_height : glr.fd.height;
   const char *renderer_name = "";
-  const cvar_t *renderer_var = Cvar_FindVar ? Cvar_FindVar("r_renderer") : NULL;
+  const cvar_t *renderer_var = Cvar_FindVar("r_renderer");
   if (renderer_var)
     renderer_name = renderer_var->string;
 
@@ -2647,16 +2661,16 @@ static void GL_Register(void) {
     int legacy_iters = Cvar_ClampInteger(gl_bloom, 1, 8);
     Cvar_SetByVar(gl_bloom_iterations, va("%d", legacy_iters), FROM_CODE);
   }
-  r_dof = Cvar_Get("r_dof", "1", CVAR_ARCHIVE | CVAR_REFRESH);
+  r_dof = Cvar_Get("r_dof", "1", CVAR_ARCHIVE);
   r_dof_allow_stencil = Cvar_Get("r_dof_allow_stencil", "0", CVAR_ARCHIVE);
-  r_dofBlurRange = Cvar_Get("r_dof_blur_range", "0.0", CVAR_SERVERINFO);
+  r_dofBlurRange = Cvar_Get("r_dof_blur_range", "0.0", CVAR_ARCHIVE);
   r_dofBlurRange_legacy = Cvar_Get("r_dofBlurRange", r_dofBlurRange->string,
-                                   CVAR_SERVERINFO | CVAR_NOARCHIVE);
+                                   CVAR_NOARCHIVE);
   r_dofFocusDistance =
-      Cvar_Get("r_dof_focus_distance", "16.0", CVAR_SERVERINFO);
+      Cvar_Get("r_dof_focus_distance", "16.0", CVAR_ARCHIVE);
   r_dofFocusDistance_legacy =
       Cvar_Get("r_dofFocusDistance", r_dofFocusDistance->string,
-               CVAR_SERVERINFO | CVAR_NOARCHIVE);
+               CVAR_NOARCHIVE);
   r_crt_brightboost = Cvar_Get("r_crt_brightboost", "1.5", CVAR_SERVERINFO);
   r_crt_hardPix = Cvar_Get("r_crt_hard_pix", "-8.0", CVAR_SERVERINFO);
   r_crt_hardPix_legacy = Cvar_Get("r_crt_hardPix", r_crt_hardPix->string,

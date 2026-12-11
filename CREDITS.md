@@ -36,11 +36,15 @@ remain authoritative.
   avoiding vendored `stb` headers), logical `.wal`/`.pcx` override dimensions,
   MD3 multi-mesh support, classic planar `gl_shadows` stencil projection,
   `gl_dotshading`, bidirectional `gl_*`/`vk_*` cvar synchronization,
-  inverted-viewport fast-lit culling and MSAA fixes, and `q2re` dynamic
+  inverted-viewport fast-lit culling and MSAA fixes, `q2re` dynamic
   lighting/shadowmapping refinements (2-hop `pvs2_matrix` caster replication,
   torso-mounted `EF_FLASHLIGHT`, stable-key priority/hysteresis dlight
   selection, wide-cone cubemap fallback, BSP+PVS shadow traversal, and
-  depth-scaled FP16 EVSM).
+  depth-scaled FP16 EVSM), and client weapon/inventory wheel, multi-mode weapon
+  bar, and contextual depth-of-field architecture (`src/client/wheel.c`,
+  `src/client/view.c`, and OpenGL/Vulkan optical bokeh DOF pipelines, with
+  clean-room Q2RE layout fixes, `drop_index` localization independence,
+  procedural arrow rendering, and independent Vulkan DOF/bloom blur kernels).
 - [fnTech3](https://github.com/themuffinator/fnTech3) (GPL-2.0-or-later, pinned
   reference
   [`0e007edab1cab21a785e3505b11188ab3641eef3`](https://github.com/themuffinator/fnTech3/commit/0e007edab1cab21a785e3505b11188ab3641eef3))

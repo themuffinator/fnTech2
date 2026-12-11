@@ -2447,12 +2447,18 @@ qhandle_t GL_R_RegisterRawImage(const char *name, int width, int height, byte *p
 {
     image_t *image;
     unsigned hash;
-    size_t len = strlen(name);
+    size_t len;
+    size_t size;
+    byte *copy;
 
-    if (!*name) {
+    if (!name || !*name || !pic || width <= 0 || height <= 0) {
         return 0;
     }
 
+    len = strlen(name);
+    if (len >= sizeof(image->name)) {
+        return 0;
+    }
     hash = FS_HashPathLen(name, len, RIMAGES_HASH);
 
     if ((image = lookup_image(name, type, hash, len)) != NULL) {
@@ -2466,6 +2472,10 @@ qhandle_t GL_R_RegisterRawImage(const char *name, int width, int height, byte *p
         return 0;
     }
 
+    size = (size_t)width * (size_t)height * 4;
+    copy = Z_TagMalloc(size, TAG_RENDERER);
+    memcpy(copy, pic, size);
+
     memcpy(image->name, name, len + 1);
     image->baselen = len;
     image->type = type;
@@ -2476,12 +2486,12 @@ qhandle_t GL_R_RegisterRawImage(const char *name, int width, int height, byte *p
     image->height = height;
     image->upload_width = width;
     image->upload_height = height;
-    image->aspect = height > 0 ? ((float)width / (float)height) : 1.0f;
+    image->aspect = (float)width / (float)height;
 
     List_Append(&r_imageHash[hash], &image->entry);
 
-    IMG_Load(image, pic);
-    Z_Free(pic);
+    IMG_Load(image, copy);
+    Z_Free(copy);
 
     return image - r_images;
 }

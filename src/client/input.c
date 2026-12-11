@@ -385,6 +385,9 @@ static void IN_StrafeUp(void) { KeyUp(&in_strafe); }
 
 static void IN_AttackDown(void)
 {
+    if (CL_Wheel_IsOpen())
+        return;
+
     KeyDown(&in_attack);
     CL_CheckInstantPacket();
 }
@@ -518,8 +521,10 @@ static void CL_MouseMove(void)
     input.old_dx = dx;
     input.old_dy = dy;
 
+    bool wheel_open = CL_Wheel_IsOpen();
+
     // always send input to wheel even if we didn't move
-    if (cl.wheel.state == WHEEL_OPEN) {
+    if (wheel_open) {
         CL_Wheel_Input(dx, dy);
     }
 
@@ -543,12 +548,12 @@ static void CL_MouseMove(void)
 // add mouse X/Y movement
     if ((in_strafe.state & 1) || (lookstrafe->integer && !in_mlooking)) {
         cl.mousemove[1] += m_side->value * mx;
-    } else if (cl.wheel.state != WHEEL_OPEN) {
+    } else if (!wheel_open) {
         cl.viewangles[YAW] -= m_yaw->value * mx;
     }
 
     if ((in_mlooking || freelook->integer) && !(in_strafe.state & 1)) {
-        if (cl.wheel.state != WHEEL_OPEN) {
+        if (!wheel_open) {
             cl.viewangles[PITCH] += m_pitch->value * my;
         }
     } else {
@@ -815,7 +820,7 @@ void CL_FinalizeCmd(void)
 //
 // figure button bits
 //
-    if (in_attack.state & 3 && cl.weapon_lock_time <= cl.time)
+    if ((in_attack.state & 3) && CL_Wheel_AllowAttack())
         cl.cmd.buttons |= BUTTON_ATTACK;
     if (in_use.state & 3)
         cl.cmd.buttons |= BUTTON_USE;
@@ -851,7 +856,8 @@ void CL_FinalizeCmd(void)
     cl.cmd.forwardmove = move[0];
     cl.cmd.sidemove = move[1];
 
-    // update wheels before we save it off
+    // update wheels and weapon bar before we save the cmd
+    CL_Wheel_ApplyButtons();
     CL_Carousel_Input();
 
     // save this command off for prediction

@@ -184,6 +184,14 @@ void SCR_DrawKStringMultiStretch(int x, int y, int scale, int flags, size_t maxl
 }
 
 
+float SCR_GetSafeZoneFrac(void)
+{
+    if (!scr_safe_zone)
+        return 0.02f;
+
+    return Q_clipf(scr_safe_zone->value, 0.0f, 0.25f);
+}
+
 /*
 =================
 SCR_FadeAlpha
@@ -1273,6 +1281,8 @@ void SCR_RegisterMedia(void)
     SCR_LoadKFont(&scr.kfont, "fonts/qconfont.kfont");
 
     scr_font_changed(scr_font);
+
+    CL_Wheel_Precache();
 }
 
 static void scr_scale_changed(cvar_t *self)

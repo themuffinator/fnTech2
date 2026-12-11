@@ -707,6 +707,8 @@ void CL_ClearState(void)
     BSP_Free(cl.bsp);
     memset(&cl, 0, sizeof(cl));
     memset(&cl_entities, 0, sizeof(cl_entities));
+    CL_Wheel_Reset();
+    V_ResetDof();
 
     if (cls.state > ca_connected) {
         cls.state = ca_connected;

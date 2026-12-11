@@ -2132,6 +2132,12 @@ void GL_ShutdownImages(void)
         gl_static.renderbuffer = 0;
     }
 
+    gl_static.postfx_dof = false;
+    gl_static.postfx_dof_allocated = false;
+    glr.framebuffer_width = 0;
+    glr.framebuffer_height = 0;
+    glr.framebuffer_ok = false;
+
 #if USE_DEBUG
     r_charset = 0;
 #endif

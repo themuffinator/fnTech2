@@ -18,6 +18,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_ui.h"
 #include "vk_world.h"
 
+#include "renderer/cvar_sync.h"
 #include "renderer/view_setup.h"
 
 #include <math.h>
@@ -115,6 +116,8 @@ typedef struct {
     VkDescriptorSet auto_exposure_kernel_descriptor_set;
     float blur_kernel_sigma;
     bool blur_kernel_initialized;
+    float dof_blur_kernel_sigma;
+    bool dof_blur_kernel_initialized;
     uint32_t auto_exposure_index;
     bool auto_exposure_valid;
 } vk_postprocess_frame_resources_t;
@@ -131,8 +134,9 @@ enum {
 };
 
 typedef struct {
-    // std140 vec4 array: x is the bilinear sample offset and y is the
-    // pre-normalized paired Gaussian weight. z/w remain padding.
+    // std140 vec4 array: x/y hold bloom's paired bilinear offset/weight and
+    // z/w hold DOF's independent paired offset/weight so both passes can run
+    // in the same command buffer without overwriting each other's UBO data.
     float offset_weight[VK_POSTPROCESS_BLUR_MAX_PAIRS][4];
     // Keep final-pass controls in the existing per-frame UBO rather than
     // expanding the already-full 128-byte push-constant block. The bloom
@@ -163,9 +167,6 @@ typedef struct {
     VkPipeline crt_pipeline;
     VkPipeline auto_exposure_pipeline;
     VkRenderPass bloom_render_pass;
-    // Compatible with bloom_render_pass, but retains the prior colour image
-    // outside of an OpenGL-style menu DOF rectangle.
-    VkRenderPass bloom_load_render_pass;
     VkDescriptorSetLayout blur_kernel_descriptor_set_layout;
     VkDescriptorPool blur_kernel_descriptor_pool;
     VkSampler auto_exposure_sampler;
@@ -211,7 +212,9 @@ typedef struct {
     cvar_t *crt_shadow_mask;
     cvar_t *dof;
     cvar_t *dof_focus_distance;
+    cvar_t *dof_focus_distance_legacy;
     cvar_t *dof_blur_range;
+    cvar_t *dof_blur_range_legacy;
     bool waterwarp_active;
     bool color_active;
     bool split_active;
@@ -224,12 +227,6 @@ typedef struct {
     bool bloom_authored_emission;
     bool dof_requested;
     bool dof_active;
-    // A virtual GL-style DOF quad is active for every 3D view. Its target can
-    // be smaller than the virtual output when resolution scaling is enabled.
-    bool dof_rect_active;
-    // Menu blur rectangles are partial updates, so unlike the normal virtual
-    // view quad they must retain previously composed target pixels.
-    bool dof_preserve_history;
     bool crt_active;
     bool bloom_resources_dirty;
     bool bloom_supported;
@@ -248,7 +245,6 @@ typedef struct {
     uint32_t bloom_active_mip_levels;
     uint32_t dof_width;
     uint32_t dof_height;
-    VkRect2D dof_composite_rect;
     vk_postprocess_frame_resources_t frame_resources[VK_MAX_FRAMES_IN_FLIGHT];
     float tint[4];
     float split_shadow[4];
@@ -360,6 +356,8 @@ static void VK_PostProcess_DestroyBlurKernelResources(void)
         frame->auto_exposure_kernel_descriptor_set = VK_NULL_HANDLE;
         frame->blur_kernel_sigma = 0.0f;
         frame->blur_kernel_initialized = false;
+        frame->dof_blur_kernel_sigma = 0.0f;
+        frame->dof_blur_kernel_initialized = false;
     }
     if (vk_postprocess.blur_kernel_descriptor_pool) {
         vkDestroyDescriptorPool(ctx->device,
@@ -434,6 +432,7 @@ static bool VK_PostProcess_CreateBlurKernelBuffer(
                               "vkMapMemory(blur kernel)")) {
         return false;
     }
+    memset(frame->blur_kernel_mapped, 0, sizeof(vk_postprocess_blur_kernel_t));
     return true;
 }
 
@@ -596,32 +595,9 @@ static void VK_PostProcess_UpdateDirectSceneKernelDescriptors(vk_context_t *ctx)
     }
 }
 
-static void VK_PostProcess_UpdateBlurKernel(float sigma)
+static void VK_PostProcess_FillPairedGaussian(
+    float (*offset_weight)[4], int lane_offset, float sigma)
 {
-    vk_postprocess_frame_resources_t *frame =
-        VK_PostProcess_CurrentFrameResources();
-    if (!frame || !frame->blur_kernel_mapped) {
-        return;
-    }
-
-    // This UBO is host-coherent and per frame-slot. HDR controls therefore
-    // update without a descriptor rewrite or any additional allocation even
-    // while the blur weights themselves stay cached.
-    vk_postprocess_blur_kernel_t *mapped = frame->blur_kernel_mapped;
-    memcpy(mapped->hdr, vk_postprocess.hdr_controls, sizeof(mapped->hdr));
-    memcpy(mapped->auto_exposure, vk_postprocess.auto_exposure_controls,
-           sizeof(mapped->auto_exposure));
-
-    sigma = max(sigma, 0.5f);
-    if (frame->blur_kernel_initialized &&
-        fabsf(frame->blur_kernel_sigma - sigma) <= 0.00001f) {
-        return;
-    }
-
-    vk_postprocess_blur_kernel_t kernel = { 0 };
-    memcpy(kernel.hdr, vk_postprocess.hdr_controls, sizeof(kernel.hdr));
-    memcpy(kernel.auto_exposure, vk_postprocess.auto_exposure_controls,
-           sizeof(kernel.auto_exposure));
     const int radius = min((int)(sigma * 2.0f + 0.5f), 50);
     const float inverse_sigma_squared = 1.0f / (sigma * sigma);
     float normalization = 0.0f;
@@ -645,14 +621,65 @@ static void VK_PostProcess_UpdateBlurKernel(float sigma)
             weight += weight1;
             offset += weight1 / max(weight, 1e-5f);
         }
-        kernel.offset_weight[pair][0] = offset;
+        offset_weight[pair][lane_offset + 0] = offset;
         // GL emits normalized pair constants into its generated blur shader.
         // Store that same form so the fragment loop can accumulate directly.
-        kernel.offset_weight[pair][1] = weight / normalization;
+        offset_weight[pair][lane_offset + 1] = weight / normalization;
     }
-    memcpy(frame->blur_kernel_mapped, &kernel, sizeof(kernel));
+    for (; pair < VK_POSTPROCESS_BLUR_MAX_PAIRS; ++pair) {
+        offset_weight[pair][lane_offset + 0] = 0.0f;
+        offset_weight[pair][lane_offset + 1] = 0.0f;
+    }
+}
+
+static void VK_PostProcess_UpdateBlurKernel(float sigma)
+{
+    vk_postprocess_frame_resources_t *frame =
+        VK_PostProcess_CurrentFrameResources();
+    if (!frame || !frame->blur_kernel_mapped) {
+        return;
+    }
+
+    // This UBO is host-coherent and per frame-slot. HDR controls therefore
+    // update without a descriptor rewrite or any additional allocation even
+    // while the blur weights themselves stay cached.
+    vk_postprocess_blur_kernel_t *mapped = frame->blur_kernel_mapped;
+    memcpy(mapped->hdr, vk_postprocess.hdr_controls, sizeof(mapped->hdr));
+    memcpy(mapped->auto_exposure, vk_postprocess.auto_exposure_controls,
+           sizeof(mapped->auto_exposure));
+
+    sigma = max(sigma, 0.5f);
+    if (frame->blur_kernel_initialized &&
+        fabsf(frame->blur_kernel_sigma - sigma) <= 0.00001f) {
+        return;
+    }
+
+    // Write only bloom's .xy lanes so DOF's cached .zw kernel stays intact.
+    VK_PostProcess_FillPairedGaussian(mapped->offset_weight, 0, sigma);
     frame->blur_kernel_sigma = sigma;
     frame->blur_kernel_initialized = true;
+}
+
+static void VK_PostProcess_UpdateDofBlurKernel(float sigma)
+{
+    vk_postprocess_frame_resources_t *frame =
+        VK_PostProcess_CurrentFrameResources();
+    if (!frame || !frame->blur_kernel_mapped) {
+        return;
+    }
+
+    sigma = max(sigma, 0.5f);
+    if (frame->dof_blur_kernel_initialized &&
+        fabsf(frame->dof_blur_kernel_sigma - sigma) <= 0.00001f) {
+        return;
+    }
+
+    vk_postprocess_blur_kernel_t *mapped = frame->blur_kernel_mapped;
+    // Write only DOF's .zw lanes so bloom's .xy kernel in the same command
+    // buffer is never overwritten.
+    VK_PostProcess_FillPairedGaussian(mapped->offset_weight, 2, sigma);
+    frame->dof_blur_kernel_sigma = sigma;
+    frame->dof_blur_kernel_initialized = true;
 }
 
 static void VK_PostProcess_ParseColor(cvar_t *self, float output[4])
@@ -1420,11 +1447,21 @@ bool VK_PostProcess_Init(vk_context_t *ctx)
         Cvar_Get("vk_bloom_scene_saturation", "1.0", CVAR_ARCHIVE);
     vk_postprocess.show_bloom =
         Cvar_Get("vk_showbloom", "0", CVAR_CHEAT);
-    vk_postprocess.dof = Cvar_Get("r_dof", "1", CVAR_ARCHIVE | CVAR_REFRESH);
+    vk_postprocess.dof = Cvar_Get("r_dof", "1", CVAR_ARCHIVE);
     vk_postprocess.dof_focus_distance =
-        Cvar_Get("r_dof_focus_distance", "16.0", CVAR_SERVERINFO);
+        Cvar_Get("r_dof_focus_distance", "16.0", CVAR_ARCHIVE);
+    vk_postprocess.dof_focus_distance_legacy =
+        Cvar_Get("r_dofFocusDistance",
+                 vk_postprocess.dof_focus_distance->string, CVAR_NOARCHIVE);
     vk_postprocess.dof_blur_range =
-        Cvar_Get("r_dof_blur_range", "0.0", CVAR_SERVERINFO);
+        Cvar_Get("r_dof_blur_range", "0.0", CVAR_ARCHIVE);
+    vk_postprocess.dof_blur_range_legacy =
+        Cvar_Get("r_dofBlurRange", vk_postprocess.dof_blur_range->string,
+                 CVAR_NOARCHIVE);
+    R_CvarSync_Register(vk_postprocess.dof_focus_distance,
+                        vk_postprocess.dof_focus_distance_legacy, NULL);
+    R_CvarSync_Register(vk_postprocess.dof_blur_range,
+                        vk_postprocess.dof_blur_range_legacy, NULL);
     vk_postprocess.crt_mode = Cvar_Get("r_crtmode", "0", CVAR_ARCHIVE);
     vk_postprocess.crt_bright_boost =
         Cvar_Get("r_crt_brightboost", "1.5", CVAR_SERVERINFO);
@@ -1531,11 +1568,6 @@ void VK_PostProcess_DestroySwapchainResources(vk_context_t *ctx)
         vkDestroyRenderPass(vk_postprocess.ctx->device,
                             vk_postprocess.bloom_render_pass, NULL);
         vk_postprocess.bloom_render_pass = VK_NULL_HANDLE;
-    }
-    if (vk_postprocess.bloom_load_render_pass) {
-        vkDestroyRenderPass(vk_postprocess.ctx->device,
-                            vk_postprocess.bloom_load_render_pass, NULL);
-        vk_postprocess.bloom_load_render_pass = VK_NULL_HANDLE;
     }
     vk_postprocess.descriptor_generation++;
     if (!vk_postprocess.descriptor_generation) {
@@ -1658,13 +1690,6 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
         for (uint32_t i = 0; i < VK_BLOOM_SHADER_COUNT; ++i) {
             vkDestroyShaderModule(ctx->device, bloom_frag_shaders[i], NULL);
         }
-        return false;
-    }
-    if (!VK_PostProcess_CreateBloomRenderPass(
-            ctx, VK_ATTACHMENT_LOAD_OP_LOAD,
-            &vk_postprocess.bloom_load_render_pass,
-            "vkCreateRenderPass(bloom load)")) {
-        VK_PostProcess_Shutdown(ctx);
         return false;
     }
     VkShaderModuleCreateInfo dof_frag_info = {
@@ -1915,10 +1940,6 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     memset(&vk_postprocess.dof_push, 0, sizeof(vk_postprocess.dof_push));
     vk_postprocess.dof_push.rect[2] = 1.0f;
     vk_postprocess.dof_push.rect[3] = 1.0f;
-    vk_postprocess.dof_rect_active = false;
-    vk_postprocess.dof_preserve_history = false;
-    memset(&vk_postprocess.dof_composite_rect, 0,
-           sizeof(vk_postprocess.dof_composite_rect));
     vk_postprocess.dof_requested = fd && vk_postprocess.dof &&
         vk_postprocess.dof->integer != 0 &&
         !(fd->rdflags & RDF_NOWORLDMODEL) && fd->dof_strength > 0.0f;
@@ -1942,52 +1963,19 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         vk_postprocess.dof_push.params[3] = view_push.proj[10];
         vk_postprocess.dof_push.projection[0] = view_push.proj[14];
 
-        if (vk_postprocess.ctx) {
-            // fnTech2 uses pixel-space 2D coordinates (base_scale = 1.0f).
-            int left = fd->x;
-            int top = fd->y;
-            int right = fd->x + fd->width;
-            int bottom = fd->y + fd->height;
-            if (fd->dof_rect_enabled) {
-                left = max(left, fd->dof_rect.left);
-                top = max(top, fd->dof_rect.top);
-                right = min(right, fd->dof_rect.right);
-                bottom = min(bottom, fd->dof_rect.bottom);
-                vk_postprocess.dof_preserve_history = true;
-            }
-            if (right > left && bottom > top) {
-                const float scene_width = max(
-                    (float)vk_postprocess.ctx->scene_extent.width, 1.0f);
-                const float scene_height = max(
-                    (float)vk_postprocess.ctx->scene_extent.height, 1.0f);
-                const float output_height = max((float)r_config.height, 1.0f);
-                const float virtual_left = (float)left;
-                const float virtual_right = (float)right;
-                // OpenGL's 2D viewport is bottom-origin while Vulkan's
-                // negative-height scene viewport is top-origin. Rebase the
-                // quad before clipping it to the reduced target.
-                const float virtual_top = (float)top + scene_height -
-                    output_height;
-                const float virtual_bottom = (float)bottom + scene_height -
-                    output_height;
-                vk_postprocess.dof_rect_active = true;
-                vk_postprocess.dof_composite_rect = (VkRect2D) {
-                    .offset = { Q_rint(virtual_left), Q_rint(virtual_top) },
-                    .extent = {
-                        .width = (uint32_t)max(1, Q_rint(virtual_right -
-                                                         virtual_left)),
-                        .height = (uint32_t)max(1, Q_rint(virtual_bottom -
-                                                          virtual_top)),
-                    },
-                };
-                // vk_dof.frag re-establishes the full scene UV range across
-                // this quad. Values may intentionally exceed one when GL's
-                // virtual target is larger than the scaled scene image.
-                vk_postprocess.dof_push.rect[0] = virtual_left / scene_width;
-                vk_postprocess.dof_push.rect[1] = virtual_top / scene_height;
-                vk_postprocess.dof_push.rect[2] = virtual_right / scene_width;
-                vk_postprocess.dof_push.rect[3] = virtual_bottom / scene_height;
-            }
+        if (fd->dof_rect_enabled && fd->width > 0 && fd->height > 0) {
+            vk_postprocess.dof_push.rect[0] = Q_clipf(
+                (float)(fd->dof_rect.left - fd->x) / (float)fd->width,
+                0.0f, 1.0f);
+            vk_postprocess.dof_push.rect[1] = Q_clipf(
+                (float)(fd->dof_rect.top - fd->y) / (float)fd->height,
+                0.0f, 1.0f);
+            vk_postprocess.dof_push.rect[2] = Q_clipf(
+                (float)(fd->dof_rect.right - fd->x) / (float)fd->width,
+                0.0f, 1.0f);
+            vk_postprocess.dof_push.rect[3] = Q_clipf(
+                (float)(fd->dof_rect.bottom - fd->y) / (float)fd->height,
+                0.0f, 1.0f);
         }
     }
 
@@ -2091,6 +2079,7 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         4.0f / (float)bloom_downscale;
     vk_postprocess.bloom_push.params[3] =
         max(vk_postprocess.bloom_push.params[3], 0.5f);
+    vk_postprocess.bloom_push.aux[2] = 0.0f;
     VK_PostProcess_UpdateBlurKernel(vk_postprocess.bloom_push.params[3]);
     vk_postprocess.bloom_requested = fd &&
         !(fd->rdflags & RDF_NOWORLDMODEL) && vk_postprocess.bloom &&
@@ -2655,18 +2644,13 @@ static void VK_PostProcess_RecordDofComposite(
         return;
     }
 
-    const bool preserve_menu_history = vk_postprocess.dof_preserve_history &&
-        target->initialized && vk_postprocess.bloom_load_render_pass;
     VK_PostProcess_ImageBarrier(
         cmd, target->image,
         target->initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                             : VK_IMAGE_LAYOUT_UNDEFINED,
         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         target->initialized ? VK_ACCESS_SHADER_READ_BIT : 0,
-        preserve_menu_history
-            ? (VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT)
-            : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
         target->initialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
                             : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
@@ -2674,9 +2658,7 @@ static void VK_PostProcess_RecordDofComposite(
     const VkExtent2D extent = vk_postprocess.ctx->scene_extent;
     VkRenderPassBeginInfo render_info = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass = preserve_menu_history
-            ? vk_postprocess.bloom_load_render_pass
-            : vk_postprocess.bloom_render_pass,
+        .renderPass = vk_postprocess.bloom_render_pass,
         .framebuffer = target->framebuffer,
         .renderArea = {
             .extent = extent,
@@ -2693,39 +2675,6 @@ static void VK_PostProcess_RecordDofComposite(
     VkRect2D scissor = {
         .extent = extent,
     };
-    if (vk_postprocess.dof_rect_active) {
-        const VkRect2D rect = vk_postprocess.dof_composite_rect;
-        const int64_t rect_left = rect.offset.x;
-        const int64_t rect_top = rect.offset.y;
-        const int64_t rect_right = rect_left + rect.extent.width;
-        const int64_t rect_bottom = rect_top + rect.extent.height;
-        const int64_t left = max(rect_left, 0);
-        const int64_t top = max(rect_top, 0);
-        const int64_t right = min(rect_right, (int64_t)extent.width);
-        const int64_t bottom = min(rect_bottom, (int64_t)extent.height);
-        if (right <= left || bottom <= top) {
-            // GL leaves its post target unchanged when the virtual menu
-            // rectangle does not overlap the scaled image.
-            if (preserve_menu_history) {
-                VK_PostProcess_ImageBarrier(
-                    cmd, target->image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
-                    VK_ACCESS_SHADER_READ_BIT,
-                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-            }
-            return;
-        }
-        viewport.x = (float)rect.offset.x;
-        viewport.y = (float)rect.offset.y + (float)rect.extent.height;
-        viewport.width = (float)rect.extent.width;
-        viewport.height = -(float)rect.extent.height;
-        scissor.offset.x = (int32_t)left;
-        scissor.offset.y = (int32_t)top;
-        scissor.extent.width = (uint32_t)(right - left);
-        scissor.extent.height = (uint32_t)(bottom - top);
-    }
     vkCmdBeginRenderPass(cmd, &render_info, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                       vk_postprocess.dof_pipeline);
@@ -2753,25 +2702,19 @@ static bool VK_PostProcess_RecordDofBlur(
         return false;
     }
 
-    // OpenGL's native path uses a quarter-resolution downsample followed by
-    // four alternating Gaussian passes (two X/Y pairs) before its depth-aware
-    // composite.
+    // Quarter-resolution downsample followed by four alternating Gaussian passes
+    // (two X/Y pairs) before the depth-aware optical bokeh composite.
     vk_postprocess_bloom_push_t blur_push = { 0 };
     const float base_height = vk_postprocess.ctx->scene_extent.height
         ? (float)vk_postprocess.ctx->scene_extent.height : 1.0f;
-    const int blur_downscale = Cvar_ClampInteger(
-        vk_postprocess.bloom_downscale, 1, 8);
-    // GL's shared Gaussian programs scale sigma by output height and its
-    // configured bloom downscale even when they service quarter-res DOF.
+    // DOF ping/pong targets are always quarter-resolution, independent of
+    // vk_bloom_downscale, and read their dedicated .zw kernel lanes.
     blur_push.params[3] = Cvar_ClampValue(vk_postprocess.bloom_sigma,
                                           1.0f, 25.0f) *
-        base_height / 2160.0f * 4.0f / (float)blur_downscale;
+        base_height / 2160.0f;
     blur_push.params[3] = max(blur_push.params[3], 0.5f);
-    // Resolution-scaled DOF uses the scene extent, not presentation extent.
-    // Keep the paired Gaussian coefficients in lockstep with this pass's
-    // sigma; the generic bloom preparation may have updated them for the
-    // full-size presentation target earlier in the frame.
-    VK_PostProcess_UpdateBlurKernel(blur_push.params[3]);
+    blur_push.aux[2] = 1.0f;
+    VK_PostProcess_UpdateDofBlurKernel(blur_push.params[3]);
     VK_PostProcess_RecordBloomPass(
         cmd, &frame->dof_ping, frame->dof_scene_descriptor_set,
         VK_BLOOM_MODE_COPY, vk_postprocess.dof_width,

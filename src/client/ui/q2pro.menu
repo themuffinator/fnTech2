@@ -166,6 +166,8 @@ begin effects
     values "ground shadows" gl_shadows no yes fade
     toggle "screen blending" gl_polyblend
     toggle "screen warping" gl_waterwarp
+    values "depth of field" r_dof no contextual always
+    range "menu blur" cl_menu_bokeh_blur 0 1
     toggle "grenade explosions" cl_disable_explosions ~0
     toggle "rocket explosions" cl_disable_explosions ~1
     blank
@@ -200,6 +202,7 @@ begin screen
     range "HUD opacity" scr_alpha 0 1
     range "console opacity" con_alpha 0 1
     pairs "HUD scale" scr_scale auto 0 1x 1 2x 2 3x 3 4x 4
+    values "weapon bar" cl_weapon_bar disabled "static left" "static right" "static center" "timed Q3" "timed Q2R"
     pairs "console scale" con_scale auto 0 1x 1 2x 2 3x 3 4x 4
     pairs "menu scale" ui_scale auto 0 1x 1 2x 2 3x 3 4x 4
     blank
@@ -395,6 +398,8 @@ begin keys
     bind "chat" messagemode
     bind "weapon wheel" +wheel
     bind "item wheel" +wheel2
+    bind "wheel/bar next" cl_weapnext
+    bind "wheel/bar prev" cl_weapprev
     bind "holster" +holster
     blank
     action --align "legacy keys..." pushmenu legacykeys

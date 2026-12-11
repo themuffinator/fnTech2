@@ -152,6 +152,7 @@ typedef struct {
     bool            hdr_active;
     bool            postfx_bloom_mrt;
     bool            postfx_dof;
+    bool            postfx_dof_allocated;
 } glStatic_t;
 
 typedef struct {
@@ -957,6 +958,7 @@ typedef struct {
     GLfloat     refract_scale;
     GLfloat     refract_pad;
     vec4_t      dof_params; // x = focus, y = range, z = proj A, w = proj B
+    vec4_t      dof_rect; // xy = min UV, zw = max UV
     vec4_t      vieworg; // w = dof strength
     vec4_t      crt_params; // x = hard pix, y = hard scan, z = bright boost, w = linear gamma
     vec4_t      crt_params2; // x = mask dark, y = mask light, z = mask type, w = pad

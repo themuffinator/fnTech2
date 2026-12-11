@@ -435,14 +435,14 @@ static cl_wheel_icon_t CL_LoadWheelIcons(int icon_index)
     char path[MAX_QPATH];
     Q_snprintf(path, sizeof(path), "wheel/%s", cl.configstrings[cl.csr.images + icon_index]);
 
-    icons.wheel = R_RegisterTempPic(path);
+    icons.wheel = R_RegisterImage(path, IT_PIC, IF_OPTIONAL);
 
     if (!icons.wheel) {
         icons.wheel = icons.selected = icons.main;
     } else {
         Q_snprintf(path, sizeof(path), "wheel/%s_selected", cl.configstrings[cl.csr.images + icon_index]);
 
-        icons.selected = R_RegisterTempPic(path);
+        icons.selected = R_RegisterImage(path, IT_PIC, IF_OPTIONAL);
 
         if (!icons.selected) {
             icons.selected = icons.wheel;

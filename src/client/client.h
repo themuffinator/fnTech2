@@ -200,7 +200,9 @@ typedef struct {
     int                   sort_id;
     const cl_wheel_icon_t *icons;
 
-    // cached data
+    // cached & animated data
+    float   popout;
+    float   icon_scale;
     float   angle;
     vec2_t  dir;
     float   dot;
@@ -419,16 +421,17 @@ typedef struct {
         int                num_powerups;
     } wheel_data;
 
-    // carousel state
+    // carousel / weapon bar state
     struct {
         cl_wheel_state_t state;
-        int              close_time; // time when we will close
-        int              selected; // selected item index
+        unsigned         close_time; // time when we will close (com_localTime3)
+        int              selected;   // selected item index
 
         struct {
             bool    has_ammo;
             int     data_id;
             int     item_index;
+            int     sort_id;
         } slots[MAX_WHEEL_ITEMS * 2];
         size_t      num_slots;
     } carousel;
@@ -436,7 +439,7 @@ typedef struct {
     // weapon wheel state
     struct {
         cl_wheel_state_t state;
-        vec2_t           position;
+        vec2_t           position;   // cursor position in canonical 768px wheel units
         float            distance;
         vec2_t           dir;
         bool             is_powerup_wheel;
@@ -448,8 +451,9 @@ typedef struct {
         float       slice_deg;
         float       slice_sin;
 
-        int         selected; // -1 = no selection
-        int         deselect_time; // if non-zero, deselect after < com_localTime
+        int         selected;          // -1 = no selection
+        unsigned    deselect_time;     // if non-zero, deselect after < com_localTime3
+        unsigned    input_block_until; // block wheel motion briefly after exit
     } wheel;
 
     int weapon_lock_time; // don't allow BUTTON_ATTACK within this time
@@ -920,6 +924,7 @@ extern qhandle_t    gun_model;
 
 void V_Init(void);
 void V_Shutdown(void);
+void V_ResetDof(void);
 void V_RenderView(void);
 void V_AddEntity(const entity_t *ent);
 void V_AddParticle(const particle_t *p);
@@ -932,6 +937,8 @@ void CL_UpdateBlendSetting(void);
 void V_FogParamsChanged(unsigned bits, unsigned color_bits, unsigned hf_start_color_bits, unsigned hf_end_color_bits, const cl_fog_params_t *params, int time);
 
 // wheel.c
+extern cvar_t *cl_weapon_bar;
+
 void CL_Wheel_WeapNext(void);
 void CL_Wheel_WeapPrev(void);
 void CL_Carousel_Draw(void);
@@ -939,13 +946,18 @@ void CL_Carousel_Input(void);
 void CL_Carousel_ClearInput(void);
 void CL_Wheel_Precache(void);
 void CL_Wheel_Init(void);
+void CL_Wheel_Reset(void);
 void CL_Wheel_Open(bool powerup);
 void CL_Wheel_Close(bool released);
 void CL_Wheel_Input(int x, int y);
+void CL_Wheel_ApplyButtons(void);
 void CL_Wheel_Draw(void);
 void CL_Wheel_Update(void);
 void CL_Wheel_ClearInput(void);
+bool CL_Wheel_IsOpen(void);
+bool CL_Wheel_AllowAttack(void);
 float CL_Wheel_TimeScale(void);
+float CL_Wheel_DofBlend(void);
 
 //
 // tent.c
@@ -1237,6 +1249,7 @@ typedef struct {
     int         wheel_size;
     qhandle_t   wheel_button;
     int         wheel_button_size;
+    qhandle_t   wheel_arrow;
 } cl_scr_t;
 
 extern cl_scr_t scr;
@@ -1255,6 +1268,7 @@ void    SCR_LagClear(void);
 void    SCR_SetCrosshairColor(void);
 void    SCR_AddNetgraph(void);
 
+float   SCR_GetSafeZoneFrac(void);
 float   SCR_FadeAlpha(unsigned startTime, unsigned visTime, unsigned fadeTime);
 int     SCR_DrawStringStretch(int x, int y, int scale, int flags, size_t maxlen, const char *s, color_t color, qhandle_t font);
 void    SCR_DrawStringMultiStretch(int x, int y, int scale, int flags, size_t maxlen, const char *s, color_t color, qhandle_t font);

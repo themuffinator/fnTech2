@@ -4,7 +4,7 @@ layout(set = 0, binding = 0) uniform sampler2D scene_sampler;
 layout(set = 0, binding = 1) uniform sampler2D emission_sampler;
 
 layout(std140, set = 1, binding = 0) uniform BloomKernel {
-    // x = paired bilinear offset, y = pre-normalized Gaussian pair weight.
+    // xy = bloom paired bilinear offset/weight, zw = DOF paired offset/weight.
     vec4 offset_weight[51];
 } bloom_kernel;
 
@@ -82,10 +82,12 @@ void main() {
         ? vec2(texel.x, 0.0) : vec2(0.0, texel.y);
     float sigma = max(push_data.params.w, 0.5);
     int radius = min(int(sigma * 2.0 + 0.5), 50);
+    bool use_dof_kernel = push_data.aux.z > 0.5;
     vec3 sum = vec3(0.0);
     int pair = 0;
     for (int i = -radius; i <= radius; i += 2, ++pair) {
-        vec2 tap = bloom_kernel.offset_weight[pair].xy;
+        vec4 entry = bloom_kernel.offset_weight[pair];
+        vec2 tap = use_dof_kernel ? entry.zw : entry.xy;
         sum += texture(scene_sampler, tc + direction * tap.x).rgb * tap.y;
     }
     out_color = vec4(sum, 1.0);

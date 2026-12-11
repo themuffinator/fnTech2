@@ -21,9 +21,11 @@ replace, [`LICENSE`](LICENSE) or the licenses shipped with each dependency.
   adapted from [themuffinator/fnTech3](https://github.com/themuffinator/fnTech3)
   (`0e007edab1cab21a785e3505b11188ab3641eef3`), licensed under
   `GPL-2.0-or-later`.
-- **WORR renderer adaptation**: `src/rend_vk/` (Vulkan backend and GLSL
-  shaders), shared `inc/renderer/` + `src/renderer/` front-end helpers, and
-  OpenGL parity updates in `src/refresh/` are adapted from
+- **WORR renderer & client UX adaptation**: `src/rend_vk/` (Vulkan backend and
+  GLSL shaders), shared `inc/renderer/` + `src/renderer/` front-end helpers,
+  OpenGL parity updates in `src/refresh/`, and weapon/inventory wheel,
+  multi-mode weapon bar, and contextual DOF design in `src/client/wheel.c` and
+  `src/client/view.c` are adapted from
   [DarkMatter-Productions/WORR](https://github.com/DarkMatter-Productions/WORR)
   (`cae4f51b8c6a6cda5a18419ac54645c0a767adb9`), licensed under
   `GPL-2.0-or-later`. Vendored `stb_image*` headers from WORR were not

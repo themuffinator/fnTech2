@@ -86,7 +86,7 @@ static void write_block(sizebuf_t *buf, glStateBits_t bits) {
        vec2 u_scroll; vec4 u_fog_color; vec4 u_heightfog_start;
        vec4 u_heightfog_end; float u_heightfog_density;
        float u_heightfog_falloff; float u_refract_scale; float u_refract_pad;
-       vec4 u_dof_params; vec4 u_vieworg;
+       vec4 u_dof_params; vec4 u_dof_rect; vec4 u_vieworg;
        vec4 u_crt_params; vec4 u_crt_params2; vec4 u_crt_texel;
        vec4 u_postfx_bloom; vec4 u_postfx_bloom2; vec4 u_postfx_hdr;
        vec4 u_postfx_color; vec4 u_postfx_tint; vec4 u_postfx_auto;
@@ -822,7 +822,20 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
   if (bits & GLS_DOF) {
     GLSL(float linearize_depth(float depth) {
       float z = depth * 2.0 - 1.0;
-      return abs(u_dof_params.w / (z + u_dof_params.z));
+      return abs(u_dof_params.w) / max(abs(z + u_dof_params.z), 1e-6);
+    })
+    GLSL(void dof_gather_tap(vec2 base_tc, vec2 offset_uv, float center_dist,
+                             float center_coc, float focus_dist,
+                             float blur_range, float strength,
+                             inout vec3 accum, inout float weight_sum) {
+      vec2 sample_tc = clamp(base_tc + offset_uv, vec2(0.001), vec2(0.999));
+      float s_dist = linearize_depth(texture(u_depth, sample_tc).r);
+      float s_coc = clamp(abs(s_dist - focus_dist) / blur_range, 0.0, 1.0);
+      s_coc = smoothstep(0.0, 1.0, s_coc) * strength;
+      float w = (s_dist < center_dist) ? s_coc : center_coc;
+      w = max(w, 0.05 * center_coc);
+      accum += texture(u_texture, sample_tc).rgb * w;
+      weight_sum += w;
     })
   }
 
@@ -1026,19 +1039,54 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
            vec4 diffuse = vec4(color, 1.0);)
     } else if (bits & GLS_DOF) {
       GLSL(vec4 scene = texture(u_texture, tc);
-           vec4 blurred = texture(u_blur, tc);
-           float depth_sample = texture(u_depth, tc).r;
-           float focus_dist = u_dof_params.x; if (focus_dist <= 0.0) {
-             float focus_depth = texture(u_depth, vec2(0.5, 0.5)).r;
-             focus_dist = linearize_depth(focus_depth);
-           } float blur_range = u_dof_params.y;
-           if (blur_range <= 0.0) blur_range = max(64.0, focus_dist * 0.25);
-           float dist = linearize_depth(depth_sample);
-           float blur_factor =
-               clamp(abs(dist - focus_dist) / blur_range, 0.0, 1.0);
-           blur_factor = smoothstep(0.0, 1.0, blur_factor);
-           blur_factor *= clamp(u_vieworg.w, 0.0, 1.0);
-           vec4 diffuse = mix(scene, blurred, blur_factor);)
+           vec4 diffuse = scene;
+           bool in_rect = tc.x >= u_dof_rect.x && tc.x <= u_dof_rect.z &&
+                          tc.y >= u_dof_rect.y && tc.y <= u_dof_rect.w;
+           float strength = clamp(u_vieworg.w, 0.0, 1.0);
+           if (in_rect && strength > 0.001) {
+             float depth_sample = texture(u_depth, tc).r;
+             float focus_dist = u_dof_params.x;
+             if (focus_dist <= 0.0) {
+               float focus_depth = texture(u_depth, vec2(0.5, 0.5)).r;
+               focus_dist = linearize_depth(focus_depth);
+             }
+             float blur_range = u_dof_params.y;
+             if (blur_range <= 0.0)
+               blur_range = max(64.0, focus_dist * 0.25);
+             float dist = linearize_depth(depth_sample);
+             float coc = clamp(abs(dist - focus_dist) / blur_range, 0.0, 1.0);
+             coc = smoothstep(0.0, 1.0, coc) * strength;
+             if (coc > 0.001) {
+               vec2 scene_size = max(vec2(textureSize(u_texture, 0)), vec2(1.0));
+               vec2 texel = vec2(1.0) / scene_size;
+               float res_scale = clamp(scene_size.y / 1080.0, 0.5, 2.5);
+               vec2 rad = (texel * res_scale) * (1.75 + 4.25 * coc);
+               vec3 accum = scene.rgb * 0.5;
+               float weight_sum = 0.5;
+               dof_gather_tap(tc, vec2( 0.3536,  0.3536) * rad, dist, coc,
+                              focus_dist, blur_range, strength, accum, weight_sum);
+               dof_gather_tap(tc, vec2(-0.3536,  0.3536) * rad, dist, coc,
+                              focus_dist, blur_range, strength, accum, weight_sum);
+               dof_gather_tap(tc, vec2(-0.3536, -0.3536) * rad, dist, coc,
+                              focus_dist, blur_range, strength, accum, weight_sum);
+               dof_gather_tap(tc, vec2( 0.3536, -0.3536) * rad, dist, coc,
+                              focus_dist, blur_range, strength, accum, weight_sum);
+               dof_gather_tap(tc, vec2( 1.0000,  0.0000) * rad, dist, coc,
+                              focus_dist, blur_range, strength, accum, weight_sum);
+               dof_gather_tap(tc, vec2( 0.0000,  1.0000) * rad, dist, coc,
+                              focus_dist, blur_range, strength, accum, weight_sum);
+               dof_gather_tap(tc, vec2(-1.0000,  0.0000) * rad, dist, coc,
+                              focus_dist, blur_range, strength, accum, weight_sum);
+               dof_gather_tap(tc, vec2( 0.0000, -1.0000) * rad, dist, coc,
+                              focus_dist, blur_range, strength, accum, weight_sum);
+               vec3 bokeh = accum / max(weight_sum, 1e-5);
+               vec3 wide_blur = texture(u_blur, tc).rgb;
+               float bokeh_mix = smoothstep(0.0, 0.45, coc);
+               float wide_mix = smoothstep(0.25, 1.0, coc) * 0.92;
+               vec3 mid = mix(scene.rgb, bokeh, bokeh_mix);
+               diffuse = vec4(mix(mid, wide_blur, wide_mix), scene.a);
+             }
+           })
     } else if (bits & GLS_BLOOM_PREFILTER) {
       GLSL(
           vec2 texel = u_fog_color.xy; vec2 o = vec2(0.25) * texel;
@@ -1798,7 +1846,9 @@ static void shader_update_blur(void) {
   float base_height =
       glr.render_height ? (float)glr.render_height : (float)glr.fd.height;
   int downscale =
-      gl_bloom_downscale ? Cvar_ClampInteger(gl_bloom_downscale, 1, 8) : 4;
+      (gl_bloom && gl_bloom->integer && gl_bloom_downscale)
+          ? Cvar_ClampInteger(gl_bloom_downscale, 1, 8)
+          : 4;
   float sigma =
       Cvar_ClampValue(gl_bloom_sigma, 1, MAX_SIGMA) * base_height / 2160;
   sigma *= 4.0f / (float)downscale;
