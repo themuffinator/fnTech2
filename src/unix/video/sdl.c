@@ -95,16 +95,22 @@ static void set_gl_attributes(void)
 
 static void *get_proc_addr(const char *sym)
 {
+    if (!sdl.context)
+        return NULL;
     return (void *)(uintptr_t)SDL_GL_GetProcAddress(sym);
 }
 
 static void swap_buffers(void)
 {
+    if (!sdl.context)
+        return;
     SDL_GL_SwapWindow(sdl.window);
 }
 
 static void swap_interval(int val)
 {
+    if (!sdl.context)
+        return;
     if (SDL_GL_SetSwapInterval(val))
         return;
 
@@ -116,6 +122,16 @@ static void swap_interval(int val)
     }
 
     Com_EPrintf("Couldn't set swap interval %d: %s\n", val, SDL_GetError());
+}
+
+static bool get_native_window(vid_native_window_t *out)
+{
+    if (!out || !sdl.window)
+        return false;
+
+    out->platform = VID_NATIVE_SDL;
+    out->handle.sdl.window = sdl.window;
+    return true;
 }
 
 /*
@@ -324,7 +340,7 @@ static void shutdown(void)
     memset(&sdl, 0, sizeof(sdl));
 }
 
-static bool create_window_and_context(const vrect_t *rc)
+static bool create_window_and_context(const vrect_t *rc, bool use_vulkan)
 {
     SDL_PropertiesID props = SDL_CreateProperties();
     if (!props) {
@@ -338,7 +354,10 @@ static bool create_window_and_context(const vrect_t *rc)
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, rc->width);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, rc->height);
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
-    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_OPENGL_BOOLEAN, true);
+    if (use_vulkan)
+        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_VULKAN_BOOLEAN, true);
+    else
+        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_OPENGL_BOOLEAN, true);
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
 
     sdl.window = SDL_CreateWindowWithProperties(props);
@@ -348,6 +367,9 @@ static bool create_window_and_context(const vrect_t *rc)
         Com_EPrintf("Couldn't create SDL window: %s\n", SDL_GetError());
         return false;
     }
+
+    if (use_vulkan)
+        return true;
 
     sdl.context = SDL_GL_CreateContext(sdl.window);
     if (!sdl.context) {
@@ -363,6 +385,7 @@ static bool create_window_and_context(const vrect_t *rc)
 static bool init(void)
 {
     vrect_t rc;
+    bool use_vulkan = VID_IsVulkanRenderer();
 
     SDL_SetAppMetadata(PRODUCT, VERSION, "io.github.themuffinator.fntech2");
 
@@ -371,17 +394,22 @@ static bool init(void)
         return false;
     }
 
-    set_gl_attributes();
+    if (!use_vulkan)
+        set_gl_attributes();
 
     if (!VID_GetGeometry(&rc)) {
         rc.x = SDL_WINDOWPOS_UNDEFINED;
         rc.y = SDL_WINDOWPOS_UNDEFINED;
     }
 
-    if (!create_window_and_context(&rc)) {
+    if (!create_window_and_context(&rc, use_vulkan)) {
+        if (use_vulkan) {
+            shutdown();
+            return false;
+        }
         Com_Printf("Falling back to failsafe config\n");
         SDL_GL_ResetAttributes();
-        if (!create_window_and_context(&rc)) {
+        if (!create_window_and_context(&rc, false)) {
             shutdown();
             return false;
         }
@@ -745,4 +773,5 @@ const vid_driver_t vid_sdl = {
     .grab_mouse = grab_mouse,
     .warp_mouse = warp_mouse,
     .get_mouse_motion = get_mouse_motion,
+    .get_native_window = get_native_window,
 };

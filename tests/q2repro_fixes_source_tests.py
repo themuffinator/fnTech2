@@ -99,8 +99,8 @@ def test_hud_multiline_strings_and_kfont_line_height() -> None:
 
 def test_2d_ortho_avoids_q_rint_rounding() -> None:
     draw_c = _read("src/refresh/draw.c")
-    fn_start = draw_c.index("void R_SetScale")
-    fn_end = draw_c.index("void R_DrawStretchPic")
+    fn_start = draw_c.index("void GL_R_SetScale")
+    fn_end = draw_c.index("void GL_R_DrawStretchPic")
     body = draw_c[fn_start:fn_end]
     assert "Q_rint" not in body
     assert "r_config.width * scale" in body

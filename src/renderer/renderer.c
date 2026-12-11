@@ -1,0 +1,585 @@
+/*
+Copyright (C) 1997-2001 Id Software, Inc.
+Copyright (C) 2026 fnTech2 contributors
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, write to the Free Software Foundation, Inc.,
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+*/
+
+#include "shared/shared.h"
+#include "common/common.h"
+#include "common/cvar.h"
+#include "common/files.h"
+#include "client/video.h"
+#include "refresh/refresh.h"
+#include "refresh/debug.h"
+#include "renderer/cvar_sync.h"
+#include "renderer/renderer_backend.h"
+
+refcfg_t r_config;
+uint32_t d_8to24table[256];
+
+static const refexport_t *r_active_backend;
+
+static const refexport_t *R_EnsureBackend(void)
+{
+    if (!r_active_backend) {
+        r_active_backend = GL_GetRefAPI();
+    }
+    return r_active_backend;
+}
+
+bool R_VulkanCompiledIn(void)
+{
+#if USE_VULKAN
+    return true;
+#else
+    return false;
+#endif
+}
+
+const char *R_NormalizeRendererName(const char *name)
+{
+    if (!name || !name[0]) {
+        return "opengl";
+    }
+
+    if (!Q_strcasecmp(name, "gl") || !Q_strcasecmp(name, "opengl")) {
+        return "opengl";
+    }
+
+    if (!Q_strcasecmp(name, "vk") || !Q_strcasecmp(name, "vulkan")) {
+        return "vulkan";
+    }
+
+    return "opengl";
+}
+
+bool R_SelectRenderer(const char *name)
+{
+    const char *canonical = R_NormalizeRendererName(name);
+
+    if (!Q_strcasecmp(canonical, "vulkan")) {
+#if USE_VULKAN
+        r_active_backend = VK_GetRefAPI();
+        return r_active_backend != NULL;
+#else
+        Com_WPrintf("Vulkan renderer is not compiled into this build; falling back to OpenGL.\n");
+        r_active_backend = GL_GetRefAPI();
+        return false;
+#endif
+    }
+
+    r_active_backend = GL_GetRefAPI();
+    return r_active_backend != NULL;
+}
+
+const char *R_GetRendererName(void)
+{
+    const refexport_t *re = R_EnsureBackend();
+    return (re && re->name) ? re->name : "opengl";
+}
+
+bool R_IsVulkan(void)
+{
+    const refexport_t *re = R_EnsureBackend();
+    return re && re->is_vulkan;
+}
+
+bool VID_IsVulkanRenderer(void)
+{
+    return R_IsVulkan();
+}
+
+bool R_Init(bool total)
+{
+    const refexport_t *re = R_EnsureBackend();
+    return re && re->Init ? re->Init(total) : false;
+}
+
+void R_Shutdown(bool total)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->Shutdown) {
+        re->Shutdown(total);
+    }
+}
+
+void R_BeginRegistration(const char *map)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->BeginRegistration) {
+        re->BeginRegistration(map);
+    }
+}
+
+qhandle_t R_RegisterModel(const char *name)
+{
+    const refexport_t *re = R_EnsureBackend();
+    return (re && re->RegisterModel) ? re->RegisterModel(name) : 0;
+}
+
+qhandle_t R_RegisterImage(const char *name, imagetype_t type, imageflags_t flags)
+{
+    const refexport_t *re = R_EnsureBackend();
+    return (re && re->RegisterImage) ? re->RegisterImage(name, type, flags) : 0;
+}
+
+qhandle_t R_RegisterRawImage(const char *name, int width, int height, byte *pic,
+                             imagetype_t type, imageflags_t flags)
+{
+    const refexport_t *re = R_EnsureBackend();
+    return (re && re->RegisterRawImage) ? re->RegisterRawImage(name, width, height, pic, type, flags) : 0;
+}
+
+void R_UnregisterImage(qhandle_t handle)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->UnregisterImage) {
+        re->UnregisterImage(handle);
+    }
+}
+
+void R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t axis)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->SetSky) {
+        re->SetSky(name, rotate, autorotate, axis);
+    }
+}
+
+void R_EndRegistration(void)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->EndRegistration) {
+        re->EndRegistration();
+    }
+}
+
+void R_RenderFrame(const refdef_t *fd)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->RenderFrame) {
+        re->RenderFrame(fd);
+    }
+}
+
+void R_LightPoint(const vec3_t origin, vec3_t light)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->LightPoint) {
+        re->LightPoint(origin, light);
+    } else if (light) {
+        VectorSet(light, 1.0f, 1.0f, 1.0f);
+    }
+}
+
+void R_SetClipRect(const clipRect_t *clip)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->SetClipRect) {
+        re->SetClipRect(clip);
+    }
+}
+
+float R_ClampScale(cvar_t *var)
+{
+    const refexport_t *re = R_EnsureBackend();
+    return (re && re->ClampScale) ? re->ClampScale(var) : 1.0f;
+}
+
+void R_SetScale(float scale)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->SetScale) {
+        re->SetScale(scale);
+    }
+}
+
+void R_DrawChar(int x, int y, int flags, int ch, color_t color, qhandle_t font)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->DrawChar) {
+        re->DrawChar(x, y, flags, ch, color, font);
+    }
+}
+
+void R_DrawStretchChar(int x, int y, int w, int h, int flags, int ch, color_t color, qhandle_t font)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->DrawStretchChar) {
+        re->DrawStretchChar(x, y, w, h, flags, ch, color, font);
+    }
+}
+
+int R_DrawStringStretch(int x, int y, int scale, int flags, size_t maxChars,
+                        const char *string, color_t color, qhandle_t font)
+{
+    const refexport_t *re = R_EnsureBackend();
+    return (re && re->DrawStringStretch)
+        ? re->DrawStringStretch(x, y, scale, flags, maxChars, string, color, font)
+        : x;
+}
+
+const kfont_char_t *SCR_KFontLookup(const kfont_t *kfont, uint32_t codepoint)
+{
+    if (!kfont) {
+        return NULL;
+    }
+
+    if (codepoint < KFONT_ASCII_MIN || codepoint > KFONT_ASCII_MAX) {
+        return NULL;
+    }
+
+    const kfont_char_t *ch = &kfont->chars[codepoint - KFONT_ASCII_MIN];
+    if (!ch->w) {
+        return NULL;
+    }
+
+    return ch;
+}
+
+void SCR_LoadKFont(kfont_t *font, const char *filename)
+{
+    memset(font, 0, sizeof(*font));
+
+    char *buffer = NULL;
+    if (FS_LoadFile(filename, (void **)&buffer) < 0) {
+        return;
+    }
+
+    const char *data = buffer;
+    while (true) {
+        const char *token = COM_Parse(&data);
+        if (!*token) {
+            break;
+        }
+
+        if (!strcmp(token, "texture")) {
+            token = COM_Parse(&data);
+            font->pic = R_RegisterFont(va("/%s", token));
+        } else if (!strcmp(token, "unicode")) {
+            // ignored
+        } else if (!strcmp(token, "mapchar")) {
+            COM_Parse(&data); // '{'
+            while (true) {
+                token = COM_Parse(&data);
+                if (!*token || !strcmp(token, "}")) {
+                    break;
+                }
+
+                uint32_t codepoint = strtoul(token, NULL, 10);
+                uint32_t x = strtoul(COM_Parse(&data), NULL, 10);
+                uint32_t y = strtoul(COM_Parse(&data), NULL, 10);
+                uint32_t w = strtoul(COM_Parse(&data), NULL, 10);
+                uint32_t h = strtoul(COM_Parse(&data), NULL, 10);
+                COM_Parse(&data); // skip trailing field
+
+                if (codepoint >= KFONT_ASCII_MIN && codepoint <= KFONT_ASCII_MAX) {
+                    size_t idx = (size_t)(codepoint - KFONT_ASCII_MIN);
+                    font->chars[idx].x = (uint16_t)x;
+                    font->chars[idx].y = (uint16_t)y;
+                    font->chars[idx].w = (uint16_t)w;
+                    font->chars[idx].h = (uint16_t)h;
+                    font->line_height = max(font->line_height, (uint16_t)h);
+                }
+            }
+        }
+    }
+
+    int pic_w = 0, pic_h = 0;
+    if (font->pic && R_GetPicSize(&pic_w, &pic_h, font->pic) && pic_w > 0 && pic_h > 0) {
+        font->sw = 1.0f / (float)pic_w;
+        font->sh = 1.0f / (float)pic_h;
+    }
+
+    FS_FreeFile(buffer);
+}
+
+int R_DrawKFontChar(int x, int y, int scale, int flags, uint32_t codepoint, color_t color, const kfont_t *kfont)
+{
+    const refexport_t *re = R_EnsureBackend();
+    return (re && re->DrawKFontChar)
+        ? re->DrawKFontChar(x, y, scale, flags, codepoint, color, kfont)
+        : 0;
+}
+
+bool R_GetPicSize(int *w, int *h, qhandle_t pic)
+{
+    const refexport_t *re = R_EnsureBackend();
+    return (re && re->GetPicSize) ? re->GetPicSize(w, h, pic) : false;
+}
+
+void R_DrawPic(int x, int y, color_t color, qhandle_t pic)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->DrawPic) {
+        re->DrawPic(x, y, color, pic);
+    }
+}
+
+void R_DrawStretchPic(int x, int y, int w, int h, color_t color, qhandle_t pic)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->DrawStretchPic) {
+        re->DrawStretchPic(x, y, w, h, color, pic);
+    }
+}
+
+void R_DrawStretchSubPic(int x, int y, int w, int h,
+                         float s1, float t1, float s2, float t2,
+                         color_t color, qhandle_t pic)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->DrawStretchSubPic) {
+        re->DrawStretchSubPic(x, y, w, h, s1, t1, s2, t2, color, pic);
+    }
+}
+
+void R_DrawStretchRotatePic(int x, int y, int w, int h, color_t color, float angle,
+                            int pivot_x, int pivot_y, qhandle_t pic)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->DrawStretchRotatePic) {
+        re->DrawStretchRotatePic(x, y, w, h, color, angle, pivot_x, pivot_y, pic);
+    }
+}
+
+void R_DrawKeepAspectPic(int x, int y, int w, int h, color_t color, qhandle_t pic)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->DrawKeepAspectPic) {
+        re->DrawKeepAspectPic(x, y, w, h, color, pic);
+    }
+}
+
+void R_DrawStretchRaw(int x, int y, int w, int h)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->DrawStretchRaw) {
+        re->DrawStretchRaw(x, y, w, h);
+    }
+}
+
+void R_UpdateRawPic(int pic_w, int pic_h, const uint32_t *pic)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->UpdateRawPic) {
+        re->UpdateRawPic(pic_w, pic_h, pic);
+    }
+}
+
+bool R_UpdateImageRGBA(qhandle_t handle, int width, int height, const byte *pic)
+{
+    const refexport_t *re = R_EnsureBackend();
+    return (re && re->UpdateImageRGBA) ? re->UpdateImageRGBA(handle, width, height, pic) : false;
+}
+
+void R_TileClear(int x, int y, int w, int h, qhandle_t pic)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->TileClear) {
+        re->TileClear(x, y, w, h, pic);
+    }
+}
+
+void R_DrawFill8(int x, int y, int w, int h, int c)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->DrawFill8) {
+        re->DrawFill8(x, y, w, h, c);
+    }
+}
+
+void R_DrawFill32(int x, int y, int w, int h, color_t color)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->DrawFill32) {
+        re->DrawFill32(x, y, w, h, color);
+    }
+}
+
+void R_BeginFrame(void)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->BeginFrame) {
+        re->BeginFrame();
+    }
+}
+
+void R_EndFrame(void)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->EndFrame) {
+        re->EndFrame();
+    }
+}
+
+void R_ModeChanged(int width, int height, int flags)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->ModeChanged) {
+        re->ModeChanged(width, height, flags);
+    }
+}
+
+bool R_VideoSync(void)
+{
+    const refexport_t *re = R_EnsureBackend();
+    return (re && re->VideoSync) ? re->VideoSync() : false;
+}
+
+void GL_ExpireDebugObjects(void)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->ExpireDebugObjects) {
+        re->ExpireDebugObjects();
+    }
+}
+
+bool R_SupportsPerPixelLighting(void)
+{
+    const refexport_t *re = R_EnsureBackend();
+    return (re && re->SupportsPerPixelLighting) ? re->SupportsPerPixelLighting() : false;
+}
+
+bool R_SupportsDebugLines(void)
+{
+    const refexport_t *re = R_EnsureBackend();
+    return (re && re->SupportsDebugLines) ? re->SupportsDebugLines() : false;
+}
+
+r_opengl_config_t R_GetGLConfig(void)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->GetGLConfig) {
+        return re->GetGLConfig();
+    }
+    return (r_opengl_config_t){ .colorbits = 24, .depthbits = 24 };
+}
+
+void R_AddDebugText_(const vec3_t origin, const vec3_t angles, const char *text,
+                     float size, color_t color, uint32_t time, bool depth_test)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->AddDebugText) {
+        re->AddDebugText(origin, angles, text, size, color, time, depth_test);
+    }
+}
+
+typedef struct {
+    const char *gl_name;
+    const char *vk_name;
+    const char *default_val;
+    int         flags;
+} r_shared_cvar_pair_t;
+
+static const r_shared_cvar_pair_t r_shared_cvar_pairs[] = {
+    /* Bloom */
+    { "gl_bloom",                    "vk_bloom",                    "1",     CVAR_ARCHIVE },
+    { "gl_bloom_iterations",         "vk_bloom_iterations",         "1",     CVAR_ARCHIVE },
+    { "gl_bloom_levels",             "vk_bloom_levels",             "1",     CVAR_ARCHIVE },
+    { "gl_bloom_downscale",          "vk_bloom_downscale",          "4",     CVAR_ARCHIVE },
+    { "gl_bloom_firefly",            "vk_bloom_firefly",            "10.0",  CVAR_ARCHIVE },
+    { "gl_bloom_sigma",              "vk_bloom_sigma",              "8.0",   CVAR_ARCHIVE },
+    { "gl_bloom_threshold",          "vk_bloom_threshold",          "1.0",   CVAR_ARCHIVE },
+    { "gl_bloom_knee",               "vk_bloom_knee",               "0.5",   CVAR_ARCHIVE },
+    { "gl_bloom_intensity",          "vk_bloom_intensity",          "1.0",   CVAR_ARCHIVE },
+    { "gl_bloom_saturation",         "vk_bloom_saturation",         "1.0",   CVAR_ARCHIVE },
+    { "gl_bloom_scene_saturation",   "vk_bloom_scene_saturation",   "1.0",   CVAR_ARCHIVE },
+    { "gl_showbloom",                "vk_showbloom",                "0",     CVAR_CHEAT },
+
+    /* HDR & Auto-Exposure */
+    { "gl_hdr",                      "vk_hdr",                      "0",     CVAR_ARCHIVE | CVAR_REFRESH },
+    { "gl_hdr_exposure",             "vk_hdr_exposure",             "1.0",   CVAR_ARCHIVE },
+    { "gl_hdr_white",                "vk_hdr_white",                "1.0",   CVAR_ARCHIVE },
+    { "gl_hdr_gamma",                "vk_hdr_gamma",                "2.2",   CVAR_ARCHIVE },
+    { "gl_hdr_auto_exposure",        "vk_hdr_auto_exposure",        "0",     CVAR_ARCHIVE | CVAR_REFRESH },
+    { "gl_hdr_auto_min_luma",        "vk_hdr_auto_min_luma",        "0.05",  CVAR_ARCHIVE },
+    { "gl_hdr_auto_max_luma",        "vk_hdr_auto_max_luma",        "4.0",   CVAR_ARCHIVE },
+    { "gl_hdr_auto_speed",           "vk_hdr_auto_speed",           "2.0",   CVAR_ARCHIVE },
+
+    /* Color Correction, Split Toning & LUT */
+    { "gl_color_correction",         "vk_color_correction",         "1",     CVAR_ARCHIVE },
+    { "gl_color_brightness",         "vk_color_brightness",         "0.0",   CVAR_ARCHIVE },
+    { "gl_color_contrast",           "vk_color_contrast",           "1.0",   CVAR_ARCHIVE },
+    { "gl_color_saturation",         "vk_color_saturation",         "1.0",   CVAR_ARCHIVE },
+    { "gl_color_tint",               "vk_color_tint",               "white", CVAR_ARCHIVE },
+    { "gl_color_split_shadows",      "vk_color_split_shadows",      "white", CVAR_ARCHIVE },
+    { "gl_color_split_highlights",   "vk_color_split_highlights",   "white", CVAR_ARCHIVE },
+    { "gl_color_split_strength",     "vk_color_split_strength",     "0.0",   CVAR_ARCHIVE },
+    { "gl_color_split_balance",      "vk_color_split_balance",      "0.0",   CVAR_ARCHIVE },
+    { "gl_color_lut",                "vk_color_lut",                "",      CVAR_ARCHIVE },
+    { "gl_color_lut_intensity",      "vk_color_lut_intensity",      "1.0",   CVAR_ARCHIVE },
+
+    /* Water, Fog, World & Entities */
+    { "gl_waterwarp",                "vk_waterwarp",                "1",     0 },
+    { "gl_warp_refraction",          "vk_warp_refraction",          "0.1",   0 },
+    { "gl_fog",                      "vk_fog",                      "1",     0 },
+    { "gl_drawsky",                  "vk_drawsky",                  "1",     0 },
+    { "gl_drawworld",                "vk_draw_world",               "1",     CVAR_CHEAT },
+    { "gl_drawentities",             "vk_drawentities",             "1",     CVAR_CHEAT },
+    { "vk_drawentities",             "vk_draw_entities",            "1",     CVAR_CHEAT },
+    { "gl_draworder",                "vk_draworder",                "1",     0 },
+    { "gl_cull_models",              "vk_cull_models",              "1",     0 },
+    { "gl_celshading",               "vk_celshading",               "0",     0 },
+    { "gl_partscale",                "vk_partscale",                "2",     0 },
+    { "gl_partstyle",                "vk_particle_style",           "0",     0 },
+    { "gl_partshape",                "vk_particle_shape",           "0",     0 },
+    { "gl_beamstyle",                "vk_beam_style",               "0",     0 },
+    { "gl_flarespeed",               "vk_flare_fade_speed",         "8",     0 },
+    { "gl_md5_load",                 "vk_md5_load",                 "1",     CVAR_FILES },
+    { "gl_md5_use",                  "vk_md5_use",                  "1",     0 },
+    { "gl_md5_distance",             "vk_md5_distance",             "2048",  0 },
+    { "gl_bilerp_chars",             "vk_bilerp_chars",             "0",     0 },
+    { "gl_bilerp_pics",              "vk_bilerp_pics",              "0",     0 },
+    { "gl_bilerp_skies",             "vk_bilerp_skies",             "1",     0 },
+    { "gl_showtris",                 "vk_showtris",                 "0",     CVAR_CHEAT },
+    { "gl_showorigins",              "vk_showorigins",              "0",     CVAR_CHEAT },
+    { "gl_showtearing",              "vk_showtearing",              "0",     CVAR_CHEAT },
+    { "gl_gpulerp",                  "vk_md2_gpu_lerp",             "1",     CVAR_ARCHIVE | CVAR_REFRESH },
+    { "gl_shaders",                  "vk_shaders",                  "1",     0 },
+
+    /* Canonical r_* <-> legacy gl_* pairs for Vulkan compatibility */
+    { "gl_polyblend",                "r_polyblend",                 "1",     0 },
+    { "gl_glowmap_intensity",        "r_glowmap_intensity",         "1",     0 },
+    { "gl_lightmap",                 "r_lightmap",                  "0",     CVAR_CHEAT },
+    { "gl_lightgrid",                "r_lightgrid",                 "1",     0 },
+    { "gl_picmip",                   "r_picmip",                    "0",     CVAR_FILES },
+    { "gl_anisotropy",               "r_anisotropy",                "1",     0 },
+    { "vk_anisotropy",               "r_anisotropy",                "1",     0 },
+    { "gl_screenshot_format",        "r_screenshot_format",         "png",   0 },
+    { "gl_screenshot_quality",       "r_screenshot_quality",        "90",    0 },
+    { "gl_screenshot_compression",   "r_screenshot_compression",    "6",     0 },
+    { "gl_screenshot_template",      "r_screenshot_template",       "quakeXXX", 0 },
+};
+
+void R_RegisterSharedCvarSync(bool vulkan_active)
+{
+    for (size_t i = 0; i < q_countof(r_shared_cvar_pairs); i++) {
+        const r_shared_cvar_pair_t *p = &r_shared_cvar_pairs[i];
+        const char *primary_name = vulkan_active ? p->vk_name : p->gl_name;
+        const char *alias_name = vulkan_active ? p->gl_name : p->vk_name;
+
+        cvar_t *primary = Cvar_FindVar(primary_name);
+        if (!primary) {
+            primary = Cvar_Get(primary_name, p->default_val, p->flags);
+        }
+        cvar_t *alias = Cvar_FindVar(alias_name);
+        if (!alias) {
+            alias = Cvar_Get(alias_name, primary->string, p->flags | CVAR_NOARCHIVE);
+        }
+        R_CvarSync_Register(primary, alias, NULL);
+    }
+}

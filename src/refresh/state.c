@@ -24,6 +24,14 @@ const glbackend_t *gl_backend;
 
 const mat4_t gl_identity = { [0] = 1, [5] = 1, [10] = 1, [15] = 1 };
 
+static inline GLenum GL_TextureTarget(glTmu_t tmu)
+{
+    if (tmu == TMU_SHADOW || tmu == TMU_SHADOW_MOMENT) {
+        return GL_TEXTURE_2D_ARRAY;
+    }
+    return GL_TEXTURE_2D;
+}
+
 // for uploading
 void GL_ForceTexture(glTmu_t tmu, GLuint texnum)
 {
@@ -32,7 +40,7 @@ void GL_ForceTexture(glTmu_t tmu, GLuint texnum)
     if (gls.texnums[tmu] == texnum)
         return;
 
-    qglBindTexture(GL_TEXTURE_2D, texnum);
+    qglBindTexture(GL_TextureTarget(tmu), texnum);
     gls.texnums[tmu] = texnum;
 
     c.texSwitches++;
@@ -53,7 +61,7 @@ void GL_BindTexture(glTmu_t tmu, GLuint texnum)
         qglBindTextureUnit(tmu, texnum);
     } else {
         GL_ActiveTexture(tmu);
-        qglBindTexture(GL_TEXTURE_2D, texnum);
+        qglBindTexture(GL_TextureTarget(tmu), texnum);
     }
     gls.texnums[tmu] = texnum;
 
@@ -75,7 +83,7 @@ void GL_ForceCubemap(GLuint texnum)
 
 void GL_BindCubemap(GLuint texnum)
 {
-    if (!gl_drawsky->integer)
+    if (!gl_drawsky->integer || (r_fastsky && r_fastsky->integer))
         texnum = TEXNUM_CUBEMAP_BLACK;
 
     if (gls.texnumcube == texnum)
@@ -207,11 +215,20 @@ void GL_Ortho(GLfloat xmin, GLfloat xmax, GLfloat ymin, GLfloat ymax, GLfloat zn
     gl_backend->load_matrix(GL_PROJECTION, matrix, gl_identity);
 }
 
+static void GL_Update2DView(void)
+{
+    draw.base_scale = 1.0f;
+    draw.virtual_width = (float)max(r_config.width, 1);
+    draw.virtual_height = (float)max(r_config.height, 1);
+}
+
 void GL_Setup2D(void)
 {
     qglViewport(0, 0, r_config.width, r_config.height);
 
-    GL_Ortho(0, r_config.width, r_config.height, 0, -1, 1);
+    GL_Update2DView();
+
+    GL_Ortho(0, draw.virtual_width, draw.virtual_height, 0, -1, 1);
     draw.scale = 1;
 
     if (draw.scissor) {
@@ -237,6 +254,9 @@ void GL_Frustum(GLfloat fov_x, GLfloat fov_y, GLfloat reflect_x)
         zfar = gl_static.world.size * 2;
 
     Matrix_Frustum(fov_x, fov_y, reflect_x, znear, zfar, matrix);
+    gls.u_block.dof_params[2] = matrix[10];
+    gls.u_block.dof_params[3] = matrix[14];
+    gls.u_block_dirty = true;
     gl_backend->load_matrix(GL_PROJECTION, matrix, gl_identity);
 }
 
@@ -254,7 +274,7 @@ static void GL_RotateForViewer(void)
 void GL_Setup3D(void)
 {
     if (glr.framebuffer_bound)
-        qglViewport(0, 0, glr.fd.width, glr.fd.height);
+        qglViewport(0, 0, glr.render_width, glr.render_height);
     else
         qglViewport(glr.fd.x, r_config.height - (glr.fd.y + glr.fd.height),
                     glr.fd.width, glr.fd.height);
@@ -270,9 +290,35 @@ void GL_Setup3D(void)
     GL_StateBits(GLS_DEFAULT);
 
     // clear both wanted & active dlight bits
-    gls.dlight_bits = glr.ppl_dlight_bits = 0;
+    gls.dlight_bits = GL_Shadow_SunActive() ? UINT64_MAX : 0;
+    gls.dlight_receiver_key = 0;
+    glr.ppl_dlight_bits = 0;
+    glr.ppl_dlight_receiver_key = 0;
 
-    qglClear(GL_DEPTH_BUFFER_BIT | gl_static.stencil_buffer_bit);
+    GLbitfield clear_bits = GL_DEPTH_BUFFER_BIT | gl_static.stencil_buffer_bit;
+    if (glr.fd.rdflags & RDF_NOWORLDMODEL) {
+        clear_bits |= GL_COLOR_BUFFER_BIT;
+        GLint viewport[4] = {0, 0, 0, 0};
+        GLint scissor_box[4] = {0, 0, 0, 0};
+        GLboolean scissor_enabled = qglIsEnabled(GL_SCISSOR_TEST);
+        qglGetIntegerv(GL_VIEWPORT, viewport);
+        if (viewport[2] > 0 && viewport[3] > 0) {
+            if (scissor_enabled)
+                qglGetIntegerv(GL_SCISSOR_BOX, scissor_box);
+            else
+                qglEnable(GL_SCISSOR_TEST);
+            qglScissor(viewport[0], viewport[1], viewport[2], viewport[3]);
+            qglClear(clear_bits);
+            if (scissor_enabled) {
+                qglScissor(scissor_box[0], scissor_box[1], scissor_box[2], scissor_box[3]);
+            } else {
+                qglDisable(GL_SCISSOR_TEST);
+            }
+            return;
+        }
+    }
+
+    qglClear(clear_bits);
 }
 
 void GL_DrawOutlines(GLsizei count, GLenum type, const void *indices)

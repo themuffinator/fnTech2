@@ -770,25 +770,30 @@ static bool init(void)
         goto fail;
     }
 
-    CHECK_UNK(wl.egl_display = eglGetDisplay(wl.display), "eglGetDisplay");
+    bool use_vulkan = VID_IsVulkanRenderer();
+    EGLConfig config = NULL;
+    EGLint egl_major = 0, egl_minor = 0;
+    r_opengl_config_t cfg = { 0 };
 
-    EGLint egl_major, egl_minor;
-    CHECK_EGL(eglInitialize(wl.egl_display, &egl_major, &egl_minor), "eglInitialize");
-    if (egl_major == 1 && egl_minor < 4) {
-        Com_EPrintf("At least EGL 1.4 required\n");
-        goto fail;
-    }
+    if (!use_vulkan) {
+        CHECK_UNK(wl.egl_display = eglGetDisplay(wl.display), "eglGetDisplay");
 
-    CHECK_EGL(eglBindAPI(EGL_OPENGL_API), "eglBindAPI");
-
-    r_opengl_config_t cfg = R_GetGLConfig();
-
-    EGLConfig config;
-    if (!choose_config(cfg, &config)) {
-        Com_Printf("Falling back to failsafe config\n");
-        r_opengl_config_t failsafe = { .depthbits = 24 };
-        if (!choose_config(failsafe, &config))
+        CHECK_EGL(eglInitialize(wl.egl_display, &egl_major, &egl_minor), "eglInitialize");
+        if (egl_major == 1 && egl_minor < 4) {
+            Com_EPrintf("At least EGL 1.4 required\n");
             goto fail;
+        }
+
+        CHECK_EGL(eglBindAPI(EGL_OPENGL_API), "eglBindAPI");
+
+        cfg = R_GetGLConfig();
+
+        if (!choose_config(cfg, &config)) {
+            Com_Printf("Falling back to failsafe config\n");
+            r_opengl_config_t failsafe = { .depthbits = 24 };
+            if (!choose_config(failsafe, &config))
+                goto fail;
+        }
     }
 
     struct output *output;
@@ -808,18 +813,20 @@ static bool init(void)
     CHECK_ERR(wl.cursor_surface = wl_compositor_create_surface(wl.compositor), "wl_compositor_create_surface");
     reload_cursor();
 
-    EGLint ctx_attr[] = {
-        EGL_CONTEXT_OPENGL_DEBUG, cfg.debug,
-        EGL_NONE
-    };
-    if (egl_major == 1 && egl_minor < 5)
-        ctx_attr[0] = EGL_NONE;
+    if (!use_vulkan) {
+        EGLint ctx_attr[] = {
+            EGL_CONTEXT_OPENGL_DEBUG, cfg.debug,
+            EGL_NONE
+        };
+        if (egl_major == 1 && egl_minor < 5)
+            ctx_attr[0] = EGL_NONE;
 
-    CHECK_ERR(wl.egl_window = wl_egl_window_create(wl.surface, wl.width * wl.scale_factor, wl.height * wl.scale_factor), "wl_egl_window_create");
-    CHECK_EGL(wl.egl_surface = eglCreateWindowSurface(wl.egl_display, config, wl.egl_window, NULL), "eglCreateWindowSurface");
-    CHECK_EGL(wl.egl_context = eglCreateContext(wl.egl_display, config, EGL_NO_CONTEXT, ctx_attr), "eglCreateContext");
-    CHECK_EGL(eglMakeCurrent(wl.egl_display, wl.egl_surface, wl.egl_surface, wl.egl_context), "eglMakeCurrent");
-    CHECK_EGL(eglSwapInterval(wl.egl_display, 0), "eglSwapInterval");
+        CHECK_ERR(wl.egl_window = wl_egl_window_create(wl.surface, wl.width * wl.scale_factor, wl.height * wl.scale_factor), "wl_egl_window_create");
+        CHECK_EGL(wl.egl_surface = eglCreateWindowSurface(wl.egl_display, config, wl.egl_window, NULL), "eglCreateWindowSurface");
+        CHECK_EGL(wl.egl_context = eglCreateContext(wl.egl_display, config, EGL_NO_CONTEXT, ctx_attr), "eglCreateContext");
+        CHECK_EGL(eglMakeCurrent(wl.egl_display, wl.egl_surface, wl.egl_surface, wl.egl_context), "eglMakeCurrent");
+        CHECK_EGL(eglSwapInterval(wl.egl_display, 0), "eglSwapInterval");
+    }
 
     init_clipboard();
 
@@ -867,12 +874,27 @@ static void pump_events(void)
 
 static void *get_proc_addr(const char *sym)
 {
+    if (!wl.egl_context)
+        return NULL;
     return eglGetProcAddress(sym);
 }
 
 static void swap_buffers(void)
 {
+    if (!wl.egl_display || !wl.egl_surface)
+        return;
     eglSwapBuffers(wl.egl_display, wl.egl_surface);
+}
+
+static bool get_native_window(vid_native_window_t *out)
+{
+    if (!out || !wl.display || !wl.surface)
+        return false;
+
+    out->platform = VID_NATIVE_WAYLAND;
+    out->handle.wayland.display = wl.display;
+    out->handle.wayland.surface = wl.surface;
+    return true;
 }
 
 
@@ -1210,4 +1232,5 @@ const vid_driver_t vid_wayland = {
     .grab_mouse = grab_mouse,
     .warp_mouse = warp_mouse,
     .get_mouse_motion = get_mouse_motion,
+    .get_native_window = get_native_window,
 };

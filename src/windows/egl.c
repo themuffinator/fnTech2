@@ -174,6 +174,9 @@ static void egl_swap_interval(int val)
 
 static bool egl_probe(void)
 {
+    if (VID_IsVulkanRenderer())
+        return false;
+
     return os_access("libEGL.dll", X_OK) == 0;
 }
 

@@ -21,6 +21,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/cvar.h"
 #include "common/error.h"
 
+#ifndef LUMINANCE
+#define LUMINANCE(r, g, b) ((r) * 0.2126f + (g) * 0.7152f + (b) * 0.0722f)
+#endif
+
 #define MAX_DLIGHTS     64
 #define MAX_ENTITIES    2048
 #define MAX_PARTICLES   8192
@@ -30,11 +34,27 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define WEAPONSHELL_SCALE   0.5f
 
 #define RF_TRACKER          BIT_ULL(32)
+#define RF_RIMLIGHT         BIT_ULL(33)
+#define RF_OUTLINE          BIT_ULL(34)
+#define RF_OUTLINE_NODEPTH  BIT_ULL(35)
+#define RF_BRIGHTSKIN       BIT_ULL(36)
+#define RF_ITEM_COLORIZE    BIT_ULL(37)
 
 #define RF_SHELL_MASK       (RF_SHELL_RED | RF_SHELL_GREEN | RF_SHELL_BLUE | \
                              RF_SHELL_DOUBLE | RF_SHELL_HALF_DAM | RF_SHELL_LITE_GREEN)
 
 #define DLIGHT_CUTOFF       64
+#define DLIGHT_SPHERE       0
+#define DLIGHT_SPOT         1
+
+#define DLIGHT_SPOT_EMISSION_PROFILE_FALLOFF            0
+#define DLIGHT_SPOT_EMISSION_PROFILE_AXIS_ANGLE_TEXTURE 1
+
+typedef enum {
+    DL_SHADOW_NONE = 0,
+    DL_SHADOW_LIGHT = 1,
+    DL_SHADOW_DYNAMIC = 2
+} dlight_shadow_t;
 
 typedef struct entity_s {
     qhandle_t           model;          // opaque type outside refresh
@@ -63,6 +83,8 @@ typedef struct entity_s {
     color_t rgba;
 
     uint64_t    flags;
+    int         id;
+    int         owner_entity;
 
     qhandle_t   skin;           // NULL for inline skin
     vec3_t      scale;
@@ -84,6 +106,33 @@ typedef struct {
     // for culling, calculated at add time
     vec4_t  sphere;
     float   conecos;
+
+    // optional dynamic shadow-map metadata (zero-initialized when unused)
+    uint32_t shadow;
+    int     shadow_resolution;
+    int     shadow_lightstyle;
+    int     shadow_owner_entity;
+    int     shadow_source_index;
+    uint32_t shadow_stable_id;
+    bool    shadow_strict_pvs;
+    bool    shadow_ignore_owner_casters;
+
+    // optional spot-light metadata (zero-initialized for sphere lights)
+    int     light_type;
+    struct {
+        int     emission_profile;
+        vec3_t  direction;
+        union {
+            struct {
+                float   cos_total_width;
+                float   cos_falloff_start;
+            };
+            struct {
+                float   total_width;
+                qhandle_t texture;
+            };
+        };
+    } spot;
 } dlight_t;
 
 typedef struct {
@@ -92,11 +141,16 @@ typedef struct {
     float   scale;
     float   alpha;
     color_t rgba;
+    float   brightness;
 } particle_t;
 
 typedef struct {
     float   white;              // highest of RGB
 } lightstyle_t;
+
+typedef struct {
+    int left, right, top, bottom;
+} clipRect_t;
 
 typedef struct {
     int         x, y, width, height;// in virtual screen coordinates
@@ -109,6 +163,9 @@ typedef struct {
     player_heightfog_t  heightfog;
     float       frametime;          // seconds since last video frame
     float       time;               // time is used to auto animate
+    float       dof_strength;       // depth-of-field transition strength [0..1]
+    bool        dof_rect_enabled;   // restrict DOF to a virtual rect
+    clipRect_t  dof_rect;
     int         rdflags;            // RDF_UNDERWATER, etc
     bool        extended;
 
@@ -157,10 +214,6 @@ typedef struct {
 
 extern refcfg_t r_config;
 
-typedef struct {
-    int left, right, top, bottom;
-} clipRect_t;
-
 typedef enum {
     IF_NONE             = 0,
     IF_PERMANENT        = BIT(0),   // not freed by R_EndRegistration()
@@ -176,11 +229,16 @@ typedef enum {
     IF_CUBEMAP          = BIT(10),  // cubemap (or part of it)
     IF_CLASSIC_SKY      = BIT(11),  // split in two halves
     IF_SPECIAL          = BIT(12),  // 1x1 pixel pure white image
+    IF_SRGB             = BIT(13),  // sRGB texture content
+    IF_FAKE_EMISSIVE    = BIT(14),  // use fake emissive synthesis
+    IF_EXACT            = BIT(15),  // exact sizing (no resample)
 
     // these flags only affect R_RegisterImage() behavior,
     // and are not stored in image
     IF_OPTIONAL         = BIT(16),  // don't warn if not found
     IF_KEEP_EXTENSION   = BIT(17),  // don't override extension
+    IF_NO_COLOR_ADJUST  = BIT(22),  // skip gamma/saturation adjustments
+    IF_NOSCRAP          = BIT(23),  // never place in the scrap atlas
 } imageflags_t;
 
 typedef enum {
@@ -217,6 +275,9 @@ void    R_BeginRegistration(const char *map);
 qhandle_t R_RegisterModel(const char *name);
 qhandle_t R_RegisterImage(const char *name, imagetype_t type,
                           imageflags_t flags);
+qhandle_t R_RegisterRawImage(const char *name, int width, int height, byte *pic,
+                             imagetype_t type, imageflags_t flags);
+void    R_UnregisterImage(qhandle_t handle);
 void    R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t axis);
 void    R_EndRegistration(void);
 
@@ -265,10 +326,14 @@ int     R_DrawKFontChar(int x, int y, int scale, int flags, uint32_t codepoint, 
 bool    R_GetPicSize(int *w, int *h, qhandle_t pic);   // returns transparency bit
 void    R_DrawPic(int x, int y, color_t color, qhandle_t pic);
 void    R_DrawStretchPic(int x, int y, int w, int h, color_t color, qhandle_t pic);
+void    R_DrawStretchSubPic(int x, int y, int w, int h,
+                            float s1, float t1, float s2, float t2,
+                            color_t color, qhandle_t pic);
 void    R_DrawStretchRotatePic(int x, int y, int w, int h, color_t color, float angle, int pivot_x, int pivot_y, qhandle_t pic);
 void    R_DrawKeepAspectPic(int x, int y, int w, int h, color_t color, qhandle_t pic);
 void    R_DrawStretchRaw(int x, int y, int w, int h);
 void    R_UpdateRawPic(int pic_w, int pic_h, const uint32_t *pic);
+bool    R_UpdateImageRGBA(qhandle_t handle, int width, int height, const byte *pic);
 void    R_TileClear(int x, int y, int w, int h, qhandle_t pic);
 void    R_DrawFill8(int x, int y, int w, int h, int c);
 void    R_DrawFill32(int x, int y, int w, int h, color_t color);
@@ -281,5 +346,12 @@ bool    R_VideoSync(void);
 
 void    GL_ExpireDebugObjects(void);
 bool    R_SupportsPerPixelLighting(void);
+bool    R_SupportsDebugLines(void);
 
 r_opengl_config_t R_GetGLConfig(void);
+
+const char *R_NormalizeRendererName(const char *name);
+const char *R_GetRendererName(void);
+bool    R_IsVulkan(void);
+bool    R_SelectRenderer(const char *name);
+bool    R_VulkanCompiledIn(void);

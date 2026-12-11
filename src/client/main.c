@@ -101,9 +101,25 @@ cvar_t  *info_gender;
 cvar_t  *info_uf;
 
 #if USE_REF
-extern cvar_t *gl_modulate_world;
-extern cvar_t *gl_modulate_entities;
-extern cvar_t *gl_brightness;
+static void CL_SetModulateCheatFlags(bool protect)
+{
+    static const char *const names[] = {
+        "gl_modulate_world",
+        "gl_modulate_entities",
+        "gl_brightness",
+        "r_lightmap_brightness",
+    };
+
+    for (size_t i = 0; i < q_countof(names); i++) {
+        cvar_t *var = Cvar_FindVar(names[i]);
+        if (!var)
+            continue;
+        if (protect)
+            var->flags |= CVAR_CHEAT;
+        else
+            var->flags &= ~CVAR_CHEAT;
+    }
+}
 #endif
 
 static cvar_t   *cl_hit_markers; // 1 = sound + pic, 2 = pic
@@ -703,9 +719,7 @@ void CL_ClearState(void)
 
 #if USE_REF
     // unprotect our custom modulate cvars
-    gl_modulate_world->flags &= ~CVAR_CHEAT;
-    gl_modulate_entities->flags &= ~CVAR_CHEAT;
-    gl_brightness->flags &= ~CVAR_CHEAT;
+    CL_SetModulateCheatFlags(false);
 #endif
 }
 
@@ -1689,9 +1703,7 @@ void CL_Begin(void)
 #if USE_REF
     if (!Q_stricmp(cl.gamedir, "gloom")) {
         // cheat protect our custom modulate cvars
-        gl_modulate_world->flags |= CVAR_CHEAT;
-        gl_modulate_entities->flags |= CVAR_CHEAT;
-        gl_brightness->flags |= CVAR_CHEAT;
+        CL_SetModulateCheatFlags(true);
     }
 #endif
 

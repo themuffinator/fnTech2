@@ -49,6 +49,7 @@ static const glsection_t sections[] = {
             QGL_FN(ClearColor),
             QGL_FN(ClearStencil),
             QGL_FN(ColorMask),
+            QGL_FN(CopyTexSubImage2D),
             QGL_FN(CullFace),
             QGL_FN(DeleteTextures),
             QGL_FN(DepthFunc),
@@ -71,12 +72,23 @@ static const glsection_t sections[] = {
             QGL_FN(ReadPixels),
             QGL_FN(Scissor),
             QGL_FN(StencilFunc),
+            QGL_FN(StencilMask),
             QGL_FN(StencilOp),
             QGL_FN(TexImage2D),
             QGL_FN(TexParameterf),
             QGL_FN(TexParameteri),
             QGL_FN(TexSubImage2D),
             QGL_FN(Viewport),
+            { NULL }
+        }
+    },
+
+    // GL 1.1, ES 3.0
+    {
+        .ver_gl = QGL_VER(1, 1),
+        .ver_es = QGL_VER(3, 0),
+        .functions = (const glfunction_t []) {
+            QGL_FN(ReadBuffer),
             { NULL }
         }
     },
@@ -296,9 +308,12 @@ static const glsection_t sections[] = {
             QGL_FN(BindBufferRange),
             QGL_FN(BindVertexArray),
             QGL_FN(ClearBufferfv),
+            QGL_FN(CopyTexSubImage3D),
             QGL_FN(DeleteVertexArrays),
+            QGL_FN(FramebufferTextureLayer),
             QGL_FN(GenVertexArrays),
             QGL_FN(GetStringi),
+            QGL_FN(TexImage3D),
             QGL_FN(VertexAttribIPointer),
             { NULL }
         }
@@ -354,6 +369,19 @@ static const glsection_t sections[] = {
         }
     },
 
+    // GL 3.3
+    // GL_ARB_timer_query
+    {
+        .extension = "GL_ARB_timer_query",
+        .ver_gl = QGL_VER(3, 3),
+        .caps = QGL_CAP_TIMER_QUERY,
+        .functions = (const glfunction_t []) {
+            QGL_FN(GetQueryObjectui64v),
+            QGL_FN(QueryCounter),
+            { NULL }
+        }
+    },
+
     // GL 4.1
     {
         .ver_gl = QGL_VER(4, 1),
@@ -372,9 +400,12 @@ static const glsection_t sections[] = {
         .suffix = "?KHR",
         .ver_gl = QGL_VER(4, 3),
         .ver_es = QGL_VER(3, 2),
+        .caps = QGL_CAP_DEBUG_GROUPS,
         .functions = (const glfunction_t []) {
             QGL_FN(DebugMessageCallback),
             QGL_FN(DebugMessageControl),
+            QGL_FN(PushDebugGroup),
+            QGL_FN(PopDebugGroup),
             { NULL }
         }
     },
@@ -514,7 +545,7 @@ static bool parse_gl_version(void)
     if (gl_es) {
         gl_config.ver_es = ver;
         if (ver >= QGL_VER(3, 0))
-            gl_config.webgl = strstr(s, "WebGL") != NULL;
+            gl_config.webgl = strstr(s, "WebGL");
         return ver;
     }
 

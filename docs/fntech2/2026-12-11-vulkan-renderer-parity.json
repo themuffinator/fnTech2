@@ -1,0 +1,85 @@
+{
+  "date": "2026-12-11",
+  "record": "2026-12-11-vulkan-renderer-parity",
+  "version": "0.1.0",
+  "base_commit": "01faf568be98b01e08e3f0db74cc26495559cefc",
+  "incorporated_sources": {
+    "worr": {
+      "url": "https://github.com/DarkMatter-Productions/WORR",
+      "commit": "cae4f51b8c6a6cda5a18419ac54645c0a767adb9",
+      "license": "GPL-2.0-or-later",
+      "usage": "adapted-implementation",
+      "components": [
+        "src/rend_vk/",
+        "src/rend_vk/shaders/",
+        "inc/renderer/",
+        "src/renderer/",
+        "src/refresh/ parity updates"
+      ]
+    }
+  },
+  "host": {
+    "platform": "Windows",
+    "gpu": "Intel(R) Iris(R) Xe Graphics",
+    "vulkan_sdk": "1.4.313.1"
+  },
+  "builds": [
+    {
+      "build_dir": "meson/build/win64-dev",
+      "arch": "x86_64",
+      "compiler": "MSVC 19.50.35724",
+      "vulkan": true,
+      "targets": ["fntech2.exe", "fntech2.ded.exe", "renderer_tests.exe"],
+      "meson_tests_passed": 5,
+      "meson_tests_failed": 0,
+      "status": "pass"
+    },
+    {
+      "build_dir": "meson/build/win32-dev",
+      "arch": "x86",
+      "compiler": "MSVC 19.44.35222",
+      "werror": true,
+      "vulkan": true,
+      "targets": ["fntech2.exe", "fntech2.ded.exe", "renderer_tests.exe"],
+      "meson_tests_passed": 5,
+      "meson_tests_failed": 0,
+      "status": "pass"
+    }
+  ],
+  "checks": {
+    "spirv_validation": {
+      "command": "python scripts/gen_vk_shaders.py --check",
+      "modules_verified": 48,
+      "headers": 8,
+      "status": "pass"
+    },
+    "pytest": {
+      "passed": 36,
+      "failed": 0
+    },
+    "runtime_probes": {
+      "q2re_base1_gl_win64": { "exit": 0, "leaks": 0, "driver": "win32wgl", "renderer": "opengl", "status": "pass" },
+      "q2re_base1_vk_wgl_win64": { "exit": 0, "leaks": 0, "driver": "win32wgl", "renderer": "vulkan", "status": "pass" },
+      "q2re_base1_vk_sdl_win64": { "exit": 0, "leaks": 0, "driver": "sdl", "renderer": "vulkan", "status": "pass" },
+      "q2re_q2dm1_gl_win64": { "exit": 0, "leaks": 0, "driver": "win32wgl", "renderer": "opengl", "status": "pass" },
+      "q2re_q2dm1_vk_win64": { "exit": 0, "leaks": 0, "driver": "win32wgl", "renderer": "vulkan", "status": "pass" },
+      "q2re_menu_video_vk_win64": { "exit": 0, "leaks": 0, "driver": "win32wgl", "renderer": "vulkan", "status": "pass" },
+      "q2re_live_switch_gl_vk_gl_win64": {
+        "exit": 0,
+        "leaks": 0,
+        "driver": "win32wgl",
+        "renderers": ["opengl", "vulkan", "opengl"],
+        "cvar_sync_verified": ["gl_celshading -> vk_celshading"],
+        "screenshot_formats_verified": ["png", "jpg", "tga", "quakeXXX"],
+        "status": "pass"
+      },
+      "q2_classic_base1_gl_win32": { "exit": 0, "leaks": 0, "driver": "win32wgl", "renderer": "opengl", "status": "pass" },
+      "q2_classic_base1_vk_win32": { "exit": 0, "leaks": 0, "driver": "win32wgl", "renderer": "vulkan", "status": "pass" }
+    }
+  },
+  "gates_updated": [
+    { "profile": "q2", "gate": "Rendering, audio, input & UI", "status": "PARTIAL" },
+    { "profile": "q2re", "gate": "Rendering (MD5, KFont, per-pixel lighting), audio & input", "status": "PARTIAL" }
+  ],
+  "gates_closed": []
+}

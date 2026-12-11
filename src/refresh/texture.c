@@ -25,6 +25,17 @@ static int gl_filter_max;
 static float gl_filter_anisotropy;
 static int gl_tex_alpha_format;
 static int gl_tex_solid_format;
+static int refraction_width;
+static int refraction_height;
+static GLenum gl_post_internal_format = GL_RGBA8;
+static GLenum gl_post_format = GL_RGBA;
+static GLenum gl_post_type = GL_UNSIGNED_BYTE;
+static GLenum gl_post_depth_internal_format;
+static GLenum gl_post_depth_format;
+static GLenum gl_post_depth_type;
+static bool gl_hdr_warned;
+static bool gl_bloom_mrt_warned;
+static bool gl_dof_warned;
 
 static int upload_width;
 static int upload_height;
@@ -34,6 +45,10 @@ static GLenum upload_target;
 static cvar_t *gl_noscrap;
 static cvar_t *gl_round_down;
 static cvar_t *gl_picmip;
+static cvar_t *r_picmip;
+static cvar_t *r_nomip;
+static cvar_t *r_picmip_filter;
+static cvar_t *r_picmip_filter_legacy;
 static cvar_t *gl_downsample_skins;
 static cvar_t *gl_gamma_scale_pics;
 static cvar_t *gl_bilerp_chars;
@@ -41,19 +56,32 @@ static cvar_t *gl_bilerp_pics;
 static cvar_t *gl_bilerp_skies;
 static cvar_t *gl_upscale_pcx;
 static cvar_t *gl_texturemode;
+static cvar_t *r_texture_filter;
 static cvar_t *gl_texturebits;
 static cvar_t *gl_anisotropy;
+static cvar_t *r_anisotropy;
 static cvar_t *gl_saturation;
+static cvar_t *r_texture_saturation;
 static cvar_t *gl_gamma;
+static cvar_t *vid_gamma_legacy;
 static cvar_t *gl_invert;
 static cvar_t *gl_partshape;
 static cvar_t *gl_cubemaps;
+static cvar_t *r_intensity;
 
 cvar_t *gl_intensity;
 
+static bool gl_picmip_syncing;
+static bool gl_intensity_syncing;
+static bool gl_texturemode_syncing;
+static bool gl_anisotropy_syncing;
+static bool r_picmip_filter_syncing;
+static bool gl_gamma_alias_syncing;
+static bool gl_saturation_syncing;
+
 static int GL_UpscaleLevel(int width, int height, imagetype_t type, imageflags_t flags);
-static void GL_Upload32(byte *data, int width, int height, int baselevel, imagetype_t type, imageflags_t flags);
-static void GL_Upscale32(byte *data, int width, int height, int maxlevel, imagetype_t type, imageflags_t flags);
+static void GL_Upload32(byte *data, int width, int height, int baselevel, imagetype_t type, imageflags_t flags, const image_t *image);
+static void GL_Upscale32(byte *data, int width, int height, int maxlevel, imagetype_t type, imageflags_t flags, const image_t *image);
 static void GL_SetFilterAndRepeat(imagetype_t type, imageflags_t flags);
 static void GL_SetCubemapFilterAndRepeat(void);
 static void GL_InitRawTexture(void);
@@ -103,17 +131,185 @@ static void update_image_params(unsigned mask)
     }
 }
 
+static void gl_picmip_sync(cvar_t *self)
+{
+    if (gl_picmip_syncing)
+        return;
+
+    gl_picmip_syncing = true;
+    if (self == r_picmip && gl_picmip)
+        Cvar_SetByVar(gl_picmip, r_picmip->string, FROM_CODE);
+    else if (self == gl_picmip && r_picmip)
+        Cvar_SetByVar(r_picmip, gl_picmip->string, FROM_CODE);
+    gl_picmip_syncing = false;
+}
+
+static void gl_sync_picmip_defaults(void)
+{
+    if (!r_picmip || !gl_picmip)
+        return;
+
+    if (!(r_picmip->flags & CVAR_MODIFIED) && (gl_picmip->flags & CVAR_MODIFIED))
+        Cvar_SetByVar(r_picmip, gl_picmip->string, FROM_CODE);
+    else
+        Cvar_SetByVar(gl_picmip, r_picmip->string, FROM_CODE);
+}
+
+static void r_picmip_filter_changed(cvar_t *self)
+{
+    if (r_picmip_filter_syncing)
+        return;
+
+    r_picmip_filter_syncing = true;
+    if (self == r_picmip_filter && r_picmip_filter_legacy)
+        Cvar_SetByVar(r_picmip_filter_legacy, r_picmip_filter->string, FROM_CODE);
+    else if (self == r_picmip_filter_legacy && r_picmip_filter)
+        Cvar_SetByVar(r_picmip_filter, r_picmip_filter_legacy->string, FROM_CODE);
+    r_picmip_filter_syncing = false;
+}
+
+static void r_sync_picmip_filter_defaults(void)
+{
+    if (!r_picmip_filter || !r_picmip_filter_legacy || r_picmip_filter_syncing)
+        return;
+
+    r_picmip_filter_syncing = true;
+    if (!(r_picmip_filter->flags & CVAR_MODIFIED) && (r_picmip_filter_legacy->flags & CVAR_MODIFIED))
+        Cvar_SetByVar(r_picmip_filter, r_picmip_filter_legacy->string, FROM_CODE);
+    else
+        Cvar_SetByVar(r_picmip_filter_legacy, r_picmip_filter->string, FROM_CODE);
+    r_picmip_filter_syncing = false;
+}
+
+static bool gl_is_player_skin(const image_t *image)
+{
+    if (!image || image->type != IT_SKIN)
+        return false;
+
+    return !Q_stricmpn(image->name, "players/", sizeof("players/") - 1);
+}
+
+static bool gl_should_picmip(imagetype_t type, const image_t *image)
+{
+    int filter = r_picmip_filter ? r_picmip_filter->integer : 0;
+
+    if (r_nomip && r_nomip->integer && type != IT_WALL)
+        return false;
+
+    switch (type) {
+    case IT_WALL:
+        return (filter & 4) == 0;
+    case IT_SKY:
+        return (filter & 8) == 0;
+    case IT_SKIN: {
+        if (!gl_downsample_skins || !gl_downsample_skins->integer)
+            return false;
+
+        bool is_player = gl_is_player_skin(image);
+        if ((filter & 1) && !is_player)
+            return false;
+        if ((filter & 2) && is_player)
+            return false;
+
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+static void gl_intensity_sync(cvar_t *self)
+{
+    if (gl_intensity_syncing)
+        return;
+
+    gl_intensity_syncing = true;
+    if (self == r_intensity && gl_intensity)
+        Cvar_SetByVar(gl_intensity, r_intensity->string, FROM_CODE);
+    else if (self == gl_intensity && r_intensity)
+        Cvar_SetByVar(r_intensity, gl_intensity->string, FROM_CODE);
+    gl_intensity_syncing = false;
+}
+
+static void gl_sync_intensity_defaults(void)
+{
+    if (!r_intensity || !gl_intensity)
+        return;
+
+    if (!(r_intensity->flags & CVAR_MODIFIED) && (gl_intensity->flags & CVAR_MODIFIED))
+        Cvar_SetByVar(r_intensity, gl_intensity->string, FROM_CODE);
+    else
+        Cvar_SetByVar(gl_intensity, r_intensity->string, FROM_CODE);
+}
+
+static void gl_sync_anisotropy_defaults(void)
+{
+    if (!r_anisotropy || !gl_anisotropy)
+        return;
+
+    if (!(r_anisotropy->flags & CVAR_MODIFIED) &&
+        (gl_anisotropy->flags & CVAR_MODIFIED)) {
+        Cvar_SetByVar(r_anisotropy, gl_anisotropy->string, FROM_CODE);
+    } else {
+        Cvar_SetByVar(gl_anisotropy, r_anisotropy->string, FROM_CODE);
+    }
+}
+
+static void gl_sync_texturemode_defaults(void)
+{
+    if (!r_texture_filter || !gl_texturemode)
+        return;
+
+    if (!(r_texture_filter->flags & CVAR_MODIFIED) &&
+        (gl_texturemode->flags & CVAR_MODIFIED)) {
+        Cvar_SetByVar(r_texture_filter, gl_texturemode->string, FROM_CODE);
+    } else {
+        Cvar_SetByVar(gl_texturemode, r_texture_filter->string, FROM_CODE);
+    }
+}
+
+static void gl_sync_texture_saturation_defaults(void)
+{
+    if (!r_texture_saturation || !gl_saturation)
+        return;
+
+    if (!(r_texture_saturation->flags & CVAR_MODIFIED) &&
+        (gl_saturation->flags & CVAR_MODIFIED)) {
+        Cvar_SetByVar(r_texture_saturation, gl_saturation->string, FROM_CODE);
+    } else {
+        Cvar_SetByVar(gl_saturation, r_texture_saturation->string, FROM_CODE);
+    }
+}
+
 static void gl_texturemode_changed(cvar_t *self)
 {
     int i;
 
+    if (gl_texturemode_syncing || !self)
+        return;
+
+    gl_texturemode_syncing = true;
+    if (self == r_texture_filter && gl_texturemode) {
+        Cvar_SetByVar(gl_texturemode, self->string, FROM_CODE);
+    } else if (self == gl_texturemode && r_texture_filter) {
+        Cvar_SetByVar(r_texture_filter, self->string, FROM_CODE);
+    }
+    gl_texturemode_syncing = false;
+
+    const cvar_t *filter = r_texture_filter ? r_texture_filter : self;
+
     for (i = 0; i < numFilterModes; i++)
-        if (!Q_stricmp(filterModes[i].name, self->string))
+        if (!Q_stricmp(filterModes[i].name, filter->string))
             break;
 
     if (i == numFilterModes) {
-        Com_WPrintf("Bad texture mode: %s\n", self->string);
-        Cvar_Reset(self);
+        Com_WPrintf("Bad texture mode: %s\n", filter->string);
+        gl_texturemode_syncing = true;
+        Cvar_Reset(r_texture_filter ? r_texture_filter : self);
+        if (r_texture_filter && gl_texturemode) {
+            Cvar_SetByVar(gl_texturemode, r_texture_filter->string, FROM_CODE);
+        }
+        gl_texturemode_syncing = false;
         gl_filter_min = GL_LINEAR_MIPMAP_LINEAR;
         gl_filter_max = GL_LINEAR;
     } else {
@@ -136,13 +332,25 @@ static void gl_texturemode_g(genctx_t *ctx)
 
 static void gl_anisotropy_changed(cvar_t *self)
 {
+    if (gl_anisotropy_syncing || !self)
+        return;
+
+    gl_anisotropy_syncing = true;
+    if (self == r_anisotropy && gl_anisotropy) {
+        Cvar_SetByVar(gl_anisotropy, self->string, FROM_CODE);
+    } else if (self == gl_anisotropy && r_anisotropy) {
+        Cvar_SetByVar(r_anisotropy, self->string, FROM_CODE);
+    }
+    gl_anisotropy_syncing = false;
+
     GLfloat value = 1;
 
     if (!(gl_config.caps & QGL_CAP_TEXTURE_ANISOTROPY))
         return;
 
     qglGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &value);
-    gl_filter_anisotropy = Cvar_ClampValue(self, 1, value);
+    gl_filter_anisotropy = Cvar_ClampValue(
+        r_anisotropy ? r_anisotropy : self, 1, value);
 
     // change all the existing mipmap texture objects
     update_image_params(BIT(IT_WALL) | BIT(IT_SKIN));
@@ -300,10 +508,10 @@ void Scrap_Upload(void)
 
     maxlevel = GL_UpscaleLevel(SCRAP_BLOCK_WIDTH, SCRAP_BLOCK_HEIGHT, IT_PIC, IF_SCRAP);
     if (maxlevel) {
-        GL_Upscale32(data, SCRAP_BLOCK_WIDTH, SCRAP_BLOCK_HEIGHT, maxlevel, IT_PIC, IF_SCRAP);
+        GL_Upscale32(data, SCRAP_BLOCK_WIDTH, SCRAP_BLOCK_HEIGHT, maxlevel, IT_PIC, IF_SCRAP, NULL);
         GL_SetFilterAndRepeat(IT_PIC, IF_SCRAP | IF_UPSCALED);
     } else {
-        GL_Upload32(data, SCRAP_BLOCK_WIDTH, SCRAP_BLOCK_HEIGHT, maxlevel, IT_PIC, IF_SCRAP);
+        GL_Upload32(data, SCRAP_BLOCK_WIDTH, SCRAP_BLOCK_HEIGHT, maxlevel, IT_PIC, IF_SCRAP, NULL);
         GL_SetFilterAndRepeat(IT_PIC, IF_SCRAP);
     }
 
@@ -319,6 +527,26 @@ static byte intensitytable[256];
 static byte gammaintensitytable[256];
 static float colorscale;
 static bool lightscale;
+
+static void gl_texture_saturation_changed(cvar_t *self)
+{
+    if (gl_saturation_syncing || !self)
+        return;
+
+    gl_saturation_syncing = true;
+    if (self == r_texture_saturation && gl_saturation) {
+        Cvar_SetByVar(gl_saturation, self->string, FROM_CODE);
+    } else if (self == gl_saturation && r_texture_saturation) {
+        Cvar_SetByVar(r_texture_saturation, self->string, FROM_CODE);
+    }
+    gl_saturation_syncing = false;
+
+    // This setting is applied while material pixels are registered. CVAR_FILES
+    // requests the normal image reload; keeping the cached scale in sync also
+    // makes the renderer's current registration state unambiguous.
+    colorscale = Cvar_ClampValue(
+        r_texture_saturation ? r_texture_saturation : self, 0, 1);
+}
 
 /*
 ================
@@ -338,6 +566,8 @@ static int GL_GrayScaleTexture(byte *in, int inwidth, int inheight, imagetype_t 
         return gl_tex_solid_format; // only grayscale world textures
     if (flags & IF_TURBULENT)
         return gl_tex_solid_format; // don't grayscale turbulent surfaces
+    if (flags & IF_NO_COLOR_ADJUST)
+        return gl_tex_solid_format;
     if (colorscale == 1)
         return gl_tex_solid_format;
 
@@ -375,6 +605,8 @@ static void GL_LightScaleTexture(byte *in, int inwidth, int inheight, imagetype_
 
     if (r_config.flags & QVF_GAMMARAMP)
         return;
+    if (flags & IF_NO_COLOR_ADJUST)
+        return;
     if (!lightscale)
         return;
 
@@ -405,6 +637,8 @@ static void GL_ColorInvertTexture(byte *in, int inwidth, int inheight, imagetype
         return; // only invert world textures
     if (flags & IF_TURBULENT)
         return; // don't invert turbulent surfaces
+    if (flags & IF_NO_COLOR_ADJUST)
+        return;
     if (!gl_invert->integer)
         return;
 
@@ -462,7 +696,7 @@ static void GL_ClampTextureSize(int *width, int *height)
 GL_Upload32
 ===============
 */
-static void GL_Upload32(byte *data, int width, int height, int baselevel, imagetype_t type, imageflags_t flags)
+static void GL_Upload32(byte *data, int width, int height, int baselevel, imagetype_t type, imageflags_t flags, const image_t *image)
 {
     byte        *scaled;
     int         scaled_width, scaled_height, comp;
@@ -472,9 +706,9 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
     scaled_height = height;
     power_of_two = GL_MakePowerOfTwo(&scaled_width, &scaled_height);
 
-    if (type == IT_WALL || (type == IT_SKIN && gl_downsample_skins->integer)) {
+    if (gl_should_picmip(type, image)) {
         // round world textures down, if requested
-        if (gl_round_down->integer) {
+        if (type == IT_WALL && gl_round_down->integer) {
             if (scaled_width > width)
                 scaled_width >>= 1;
             if (scaled_height > height)
@@ -482,7 +716,8 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
         }
 
         // let people sample down the world textures for speed
-        int shift = Cvar_ClampInteger(gl_picmip, 0, 31);
+        cvar_t *picmip = r_picmip ? r_picmip : gl_picmip;
+        int shift = Cvar_ClampInteger(picmip, 0, 31);
         scaled_width >>= shift;
         scaled_height >>= shift;
     }
@@ -534,6 +769,7 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
                       scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaled);
 
     c.texUploads++;
+    c.textureUploadBytes += (uint64_t)scaled_width * (uint64_t)scaled_height * 4ULL;
 
     if (type == IT_WALL || type == IT_SKIN) {
         if (qglGenerateMipmap) {
@@ -552,6 +788,8 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
                 miplevel++;
                 qglTexImage2D(GL_TEXTURE_2D, miplevel, comp, scaled_width,
                               scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaled);
+                c.textureUploadBytes += (uint64_t)scaled_width *
+                                        (uint64_t)scaled_height * 4ULL;
             }
         }
     }
@@ -588,7 +826,7 @@ static int GL_UpscaleLevel(int width, int height, imagetype_t type, imageflags_t
     return maxlevel;
 }
 
-static void GL_Upscale32(byte *data, int width, int height, int maxlevel, imagetype_t type, imageflags_t flags)
+static void GL_Upscale32(byte *data, int width, int height, int maxlevel, imagetype_t type, imageflags_t flags, const image_t *image)
 {
     byte    *buffer;
 
@@ -596,17 +834,17 @@ static void GL_Upscale32(byte *data, int width, int height, int maxlevel, imaget
 
     if (maxlevel >= 2) {
         HQ4x_Render((uint32_t *)buffer, (uint32_t *)data, width, height);
-        GL_Upload32(buffer, width * 4, height * 4, maxlevel - 2, type, flags);
+        GL_Upload32(buffer, width * 4, height * 4, maxlevel - 2, type, flags, image);
     }
 
     if (maxlevel >= 1) {
         HQ2x_Render((uint32_t *)buffer, (uint32_t *)data, width, height);
-        GL_Upload32(buffer, width * 2, height * 2, maxlevel - 1, type, flags);
+        GL_Upload32(buffer, width * 2, height * 2, maxlevel - 1, type, flags, image);
     }
 
     FS_FreeTempMem(buffer);
 
-    GL_Upload32(data, width, height, maxlevel, type, flags);
+    GL_Upload32(data, width, height, maxlevel, type, flags, image);
 
     if (gl_config.caps & QGL_CAP_TEXTURE_MAX_LEVEL)
         qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, maxlevel);
@@ -766,7 +1004,7 @@ static bool GL_UploadSkyboxSide(image_t *image, byte *pic)
         GL_RotateImageCCW((uint32_t *)pic, width);
 
     GL_ForceCubemap(TEXNUM_CUBEMAP_DEFAULT);
-    GL_Upload32(pic, width, height, 0, image->type, image->flags);
+    GL_Upload32(pic, width, height, 0, image->type, image->flags, image);
 
     image->upload_width = upload_width;
     image->upload_height = upload_height;
@@ -777,7 +1015,7 @@ static bool GL_UploadCubemap(image_t *image, byte *pic)
 {
     int width = image->upload_width;
     int height = image->upload_height;
-    const byte *ofs = gl_env_ofs[0], *src;
+    const byte *ofs, *src;
     byte *buffer, *dst;
     int i, s, t, size;
 
@@ -813,7 +1051,7 @@ static bool GL_UploadCubemap(image_t *image, byte *pic)
             dst += size  * 4;
         }
         upload_target = GL_TEXTURE_CUBE_MAP_POSITIVE_X + i;
-        GL_Upload32(buffer, size, size, 0, image->type, image->flags);
+        GL_Upload32(buffer, size, size, 0, image->type, image->flags, image);
     }
 
     FS_FreeTempMem(buffer);
@@ -842,7 +1080,7 @@ void IMG_Load(image_t *image, byte *pic)
     height = image->upload_height;
 
     // load small pics onto the scrap
-    if (image->type == IT_PIC && !(image->flags & IF_SPECIAL) && width < 64 && height < 64 &&
+    if (image->type == IT_PIC && !(image->flags & (IF_SPECIAL | IF_NOSCRAP)) && width < 64 && height < 64 &&
         gl_noscrap->integer == 0 && Scrap_AllocBlock(width, height, &s, &t)) {
         src = pic;
         dst = &scrap_data[(t * SCRAP_BLOCK_WIDTH + s) * 4];
@@ -870,10 +1108,10 @@ void IMG_Load(image_t *image, byte *pic)
 
         maxlevel = GL_UpscaleLevel(width, height, image->type, image->flags);
         if (maxlevel) {
-            GL_Upscale32(pic, width, height, maxlevel, image->type, image->flags);
+            GL_Upscale32(pic, width, height, maxlevel, image->type, image->flags, image);
             image->flags |= IF_UPSCALED;
         } else {
-            GL_Upload32(pic, width, height, maxlevel, image->type, image->flags);
+            GL_Upload32(pic, width, height, maxlevel, image->type, image->flags, image);
         }
 
         GL_SetFilterAndRepeat(image->type, image->flags);
@@ -972,17 +1210,25 @@ static void GL_BuildIntensityTable(void)
 static void GL_BuildGammaTables(void)
 {
     int i;
-    float inf, g = gl_gamma->value;
+    float inf, g = Cvar_ClampValue(gl_gamma, 0.3f, 3.0f);
+    int shift = gl_static.overbright_bits;
 
     if (g == 1.0f) {
         for (i = 0; i < 256; i++) {
-            gammatable[i] = i;
-            gammaintensitytable[i] = intensitytable[i];
+            int value = i << shift;
+            if (value > 255)
+                value = 255;
+            gammatable[i] = value;
+            gammaintensitytable[i] = intensitytable[gammatable[i]];
         }
     } else {
         for (i = 0; i < 256; i++) {
             inf = 255 * pow((i + 0.5) / 255.5, g) + 0.5;
-            gammatable[i] = min(inf, 255);
+            int value = (int)inf;
+            value <<= shift;
+            if (value > 255)
+                value = 255;
+            gammatable[i] = value;
             gammaintensitytable[i] = intensitytable[gammatable[i]];
         }
     }
@@ -993,6 +1239,61 @@ static void gl_gamma_changed(cvar_t *self)
     GL_BuildGammaTables();
     if (vid && vid->update_gamma)
         vid->update_gamma(gammatable);
+}
+
+static void gl_gamma_alias_changed(cvar_t *self)
+{
+    if (gl_gamma_alias_syncing)
+        return;
+
+    gl_gamma_alias_syncing = true;
+
+    if (self == gl_gamma && vid_gamma_legacy) {
+        Cvar_SetByVar(vid_gamma_legacy, gl_gamma->string, FROM_CODE);
+        if (r_config.flags & QVF_GAMMARAMP)
+            gl_gamma_changed(gl_gamma);
+    } else if (self == vid_gamma_legacy && gl_gamma) {
+        Cvar_SetByVar(gl_gamma, vid_gamma_legacy->string, FROM_CODE);
+        if (r_config.flags & QVF_GAMMARAMP)
+            gl_gamma_changed(gl_gamma);
+    }
+
+    gl_gamma_alias_syncing = false;
+}
+
+static void gl_gamma_alias_sync_defaults(void)
+{
+    if (gl_gamma_alias_syncing)
+        return;
+
+    gl_gamma_alias_syncing = true;
+
+    if (gl_gamma && vid_gamma_legacy) {
+        if (!(gl_gamma->flags & CVAR_MODIFIED) && (vid_gamma_legacy->flags & CVAR_MODIFIED))
+            Cvar_SetByVar(gl_gamma, vid_gamma_legacy->string, FROM_CODE);
+        else
+            Cvar_SetByVar(vid_gamma_legacy, gl_gamma->string, FROM_CODE);
+    }
+
+    gl_gamma_alias_syncing = false;
+}
+
+static void gl_gamma_alias_register(void)
+{
+    if (gl_gamma)
+        gl_gamma->changed = gl_gamma_alias_changed;
+    if (vid_gamma_legacy)
+        vid_gamma_legacy->changed = gl_gamma_alias_changed;
+
+    gl_gamma_alias_sync_defaults();
+}
+
+void GL_RebuildGammaTables(void)
+{
+    if (!gl_gamma)
+        return;
+
+    gl_gamma_changed(gl_gamma);
 }
 
 static void GL_InitDefaultTexture(void)
@@ -1015,12 +1316,12 @@ static void GL_InitDefaultTexture(void)
     }
 
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_DEFAULT);
-    GL_Upload32(pixels, 32, 32, 0, IT_WALL, IF_TURBULENT);
+    GL_Upload32(pixels, 32, 32, 0, IT_WALL, IF_TURBULENT, NULL);
     GL_SetFilterAndRepeat(IT_WALL, IF_TURBULENT);
 
     // fill in notexture image
     ntx = R_NOTEXTURE;
-    strcpy(ntx->name, "NOTEXTURE");
+    Q_strlcpy(ntx->name, "NOTEXTURE", sizeof(ntx->name));
     ntx->width = ntx->upload_width = 32;
     ntx->height = ntx->upload_height = 32;
     ntx->type = IT_WALL;
@@ -1072,7 +1373,7 @@ static void GL_InitParticleTexture(void)
     }
 
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PARTICLE);
-    GL_Upload32(pixels, 16, 16, 0, IT_SPRITE, flags);
+    GL_Upload32(pixels, 16, 16, 0, IT_SPRITE, flags, NULL);
     GL_SetFilterAndRepeat(IT_SPRITE, flags);
 }
 
@@ -1082,12 +1383,12 @@ static void GL_InitWhiteImage(void)
 
     pixel = COLOR_WHITE.u32;
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_WHITE);
-    GL_Upload32((byte *)&pixel, 1, 1, 0, IT_SPRITE, IF_REPEAT | IF_NEAREST);
+    GL_Upload32((byte *)&pixel, 1, 1, 0, IT_SPRITE, IF_REPEAT | IF_NEAREST, NULL);
     GL_SetFilterAndRepeat(IT_SPRITE, IF_REPEAT | IF_NEAREST);
 
     pixel = COLOR_BLACK.u32;
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_BLACK);
-    GL_Upload32((byte *)&pixel, 1, 1, 0, IT_SPRITE, IF_REPEAT | IF_NEAREST);
+    GL_Upload32((byte *)&pixel, 1, 1, 0, IT_SPRITE, IF_REPEAT | IF_NEAREST, NULL);
     GL_SetFilterAndRepeat(IT_SPRITE, IF_REPEAT | IF_NEAREST);
 
     // init shell texture (don't set name to keep it immutable)
@@ -1115,7 +1416,7 @@ static void GL_InitBeamTexture(void)
     }
 
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_BEAM);
-    GL_Upload32(pixels, 16, 16, 0, IT_SPRITE, IF_NONE);
+    GL_Upload32(pixels, 16, 16, 0, IT_SPRITE, IF_NONE, NULL);
     GL_SetFilterAndRepeat(IT_SPRITE, IF_NONE);
 }
 
@@ -1141,24 +1442,133 @@ static void GL_InitCubemaps(void)
 
     // init default sky texture
     image_t *sky = R_SKYTEXTURE;
-    strcpy(sky->name, "SKYTEXTURE");
+    Q_strlcpy(sky->name, "SKYTEXTURE", sizeof(sky->name));
     sky->type = IT_SKY;
     sky->flags = IF_CUBEMAP;
     sky->texnum = TEXNUM_CUBEMAP_DEFAULT;
 }
 
-static void GL_InitPostProcTexture(int w, int h)
+static void GL_InitPostProcTextureEx(int w, int h, GLenum min_filter, GLenum mag_filter)
 {
-    qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    qglTexImage2D(GL_TEXTURE_2D, 0, gl_post_internal_format, w, h, 0,
+                  gl_post_format, gl_post_type, NULL);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag_filter);
     qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
-static bool GL_CheckFramebufferStatus(bool check, const char *name)
+static void GL_InitExposureTexture(int w, int h)
 {
-    GL_ShowErrors(__func__);
+    GL_InitPostProcTextureEx(w, h, GL_NEAREST, GL_NEAREST);
+
+    Q_assert((w == 0 && h == 0) || (w == 1 && h == 1));
+    if (w == 1 && h == 1) {
+        static const uint16_t half_identity[4] = {
+            0x3c00, 0x3c00, 0x3c00, 0x3c00
+        };
+        static const GLfloat float_identity[4] = {
+            1.0f, 1.0f, 1.0f, 1.0f
+        };
+        static const byte unorm_identity[4] = {255, 255, 255, 255};
+        const void *identity;
+
+        if (gl_post_type == GL_HALF_FLOAT)
+            identity = half_identity;
+        else if (gl_post_type == GL_FLOAT)
+            identity = float_identity;
+        else if (gl_post_type == GL_UNSIGNED_BYTE)
+            identity = unorm_identity;
+        else
+            return;
+
+        qglTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, gl_post_format,
+                         gl_post_type, identity);
+    }
+}
+
+static void GL_InitPostProcTexture(int w, int h)
+{
+    GL_InitPostProcTextureEx(w, h, GL_LINEAR, GL_LINEAR);
+}
+
+void GL_EnsureRefractionTexture(int w, int h)
+{
+    if (w == refraction_width && h == refraction_height)
+        return;
+
+    refraction_width = w;
+    refraction_height = h;
+
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_REFRACT);
+    GL_InitPostProcTexture(w, h);
+}
+
+static void GL_InitDepthTexture(int w, int h, GLenum internal_format, GLenum format, GLenum type)
+{
+    if (w <= 0 || h <= 0) {
+        gl_post_depth_internal_format = 0;
+        gl_post_depth_format = 0;
+        gl_post_depth_type = 0;
+        internal_format = GL_DEPTH_COMPONENT16;
+        format = GL_DEPTH_COMPONENT;
+        type = GL_UNSIGNED_SHORT;
+    } else {
+        gl_post_depth_internal_format = internal_format;
+        gl_post_depth_format = format;
+        gl_post_depth_type = type;
+    }
+
+    qglTexImage2D(GL_TEXTURE_2D, 0, internal_format, w, h, 0, format, type, NULL);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+
+static const char *GL_FramebufferStatusString(GLenum status)
+{
+    switch (status) {
+        case GL_FRAMEBUFFER_COMPLETE:
+            return "GL_FRAMEBUFFER_COMPLETE";
+#ifdef GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT
+        case GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT:
+            return "GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT";
+#endif
+#ifdef GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT
+        case GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT:
+            return "GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT";
+#endif
+#ifdef GL_FRAMEBUFFER_INCOMPLETE_DRAW_BUFFER
+        case GL_FRAMEBUFFER_INCOMPLETE_DRAW_BUFFER:
+            return "GL_FRAMEBUFFER_INCOMPLETE_DRAW_BUFFER";
+#endif
+#ifdef GL_FRAMEBUFFER_INCOMPLETE_READ_BUFFER
+        case GL_FRAMEBUFFER_INCOMPLETE_READ_BUFFER:
+            return "GL_FRAMEBUFFER_INCOMPLETE_READ_BUFFER";
+#endif
+#ifdef GL_FRAMEBUFFER_UNSUPPORTED
+        case GL_FRAMEBUFFER_UNSUPPORTED:
+            return "GL_FRAMEBUFFER_UNSUPPORTED";
+#endif
+#ifdef GL_FRAMEBUFFER_INCOMPLETE_MULTISAMPLE
+        case GL_FRAMEBUFFER_INCOMPLETE_MULTISAMPLE:
+            return "GL_FRAMEBUFFER_INCOMPLETE_MULTISAMPLE";
+#endif
+#ifdef GL_FRAMEBUFFER_INCOMPLETE_LAYER_TARGETS
+        case GL_FRAMEBUFFER_INCOMPLETE_LAYER_TARGETS:
+            return "GL_FRAMEBUFFER_INCOMPLETE_LAYER_TARGETS";
+#endif
+    }
+
+    return "GL_FRAMEBUFFER_UNKNOWN";
+}
+
+static bool GL_CheckFramebufferStatus(bool check, const char *name, int w, int h,
+                                      GLenum format, GLenum type, GLenum internal_format)
+{
+    if (GL_ShowErrors(__func__))
+        return false;
 
     if (!check)
         return true;
@@ -1168,27 +1578,104 @@ static bool GL_CheckFramebufferStatus(bool check, const char *name)
         return true;
 
     qglBindFramebuffer(GL_FRAMEBUFFER, 0);
-    if (gl_showerrors->integer)
-        Com_EPrintf("%s framebuffer status %#x\n", name, status);
+    if (gl_showerrors->integer) {
+        if (format && type && internal_format) {
+            if (gl_post_depth_format) {
+                Com_EPrintf("%s framebuffer status %#x (%s) size %dx%d fmt %#x type %#x internal %#x depthfmt %#x depthtype %#x depthinternal %#x\n",
+                            name, status, GL_FramebufferStatusString(status), w, h,
+                            format, type, internal_format,
+                            gl_post_depth_format, gl_post_depth_type, gl_post_depth_internal_format);
+            } else {
+                Com_EPrintf("%s framebuffer status %#x (%s) size %dx%d fmt %#x type %#x internal %#x\n",
+                            name, status, GL_FramebufferStatusString(status), w, h,
+                            format, type, internal_format);
+            }
+        } else {
+            Com_EPrintf("%s framebuffer status %#x (%s) size %dx%d\n",
+                        name, status, GL_FramebufferStatusString(status), w, h);
+        }
+    }
 
     return false;
 }
 
-#define CHECK_FB(check, name) \
-    if (!GL_CheckFramebufferStatus(check, name)) return false
+#define CHECK_FB(check, name, w, h) \
+    if (!GL_CheckFramebufferStatus(check, name, w, h, gl_post_format, gl_post_type, \
+                                   gl_post_internal_format)) return false
 
-bool GL_InitFramebuffers(void)
+typedef struct {
+    GLenum internal_format;
+    GLenum format;
+    GLenum type;
+    const char *name;
+    bool uses_stencil;
+} gl_depth_format_desc_t;
+
+static bool GL_PostFxSupportsBloomMRT(void)
+{
+    GLint max_draw_buffers = 0;
+
+    if (!qglDrawBuffers)
+        return false;
+
+    qglGetIntegerv(GL_MAX_DRAW_BUFFERS, &max_draw_buffers);
+    return max_draw_buffers >= 2;
+}
+
+static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool refract_active,
+                                          bool postfx_active, bool bloom_mrt,
+                                          GLenum internal_format, GLenum format, GLenum type,
+                                          GLenum depth_internal_format, GLenum depth_format,
+                                          GLenum depth_type)
 {
     int scene_w = 0, scene_h = 0, bloom_w = 0, bloom_h = 0;
+    int blur_w = 0, blur_h = 0;
+    int bloom_mip_w = 0, bloom_mip_h = 0;
+    int crt_w = 0, crt_h = 0;
+    int post_w = 0, post_h = 0;
+    int exposure_w = 0, exposure_h = 0;
+    int render_w = glr.render_width ? glr.render_width : glr.fd.width;
+    int render_h = glr.render_height ? glr.render_height : glr.fd.height;
+    bool bloom_effect = gl_bloom->integer != 0;
+    int bloom_downscale = gl_bloom_downscale ? Cvar_ClampInteger(gl_bloom_downscale, 1, 8) : 4;
 
-    if (gl_waterwarp->integer || gl_bloom->integer) {
-        scene_w = glr.fd.width;
-        scene_h = glr.fd.height;
+    gl_post_internal_format = internal_format;
+    gl_post_format = format;
+    gl_post_type = type;
+
+    if (gl_waterwarp->integer || bloom_effect || dof_active || crt_active || refract_active ||
+        postfx_active || render_w != glr.fd.width || render_h != glr.fd.height) {
+        scene_w = render_w;
+        scene_h = render_h;
     }
 
-    if (gl_bloom->integer) {
-        bloom_w = glr.fd.width;
-        bloom_h = glr.fd.height;
+    if (bloom_effect) {
+        if (bloom_mrt) {
+            bloom_w = render_w;
+            bloom_h = render_h;
+        }
+        blur_w = max(1, render_w / bloom_downscale);
+        blur_h = max(1, render_h / bloom_downscale);
+        bloom_mip_w = blur_w;
+        bloom_mip_h = blur_h;
+    } else if (dof_active) {
+        blur_w = max(1, render_w / 4);
+        blur_h = max(1, render_h / 4);
+    }
+
+    if (dof_active) {
+        post_w = scene_w;
+        post_h = scene_h;
+    }
+
+    if (postfx_active) {
+        exposure_w = 1;
+        exposure_h = 1;
+    }
+
+    if (crt_active) {
+        crt_w = r_config.width;
+        crt_h = r_config.height;
     }
 
     GL_ClearErrors();
@@ -1199,40 +1686,265 @@ bool GL_InitFramebuffers(void)
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLOOM);
     GL_InitPostProcTexture(bloom_w, bloom_h);
 
-    int blur_w = bloom_w ? max(1, bloom_w / 4) : 0;
-    int blur_h = bloom_h ? max(1, bloom_h / 4) : 0;
-
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLUR_0);
     GL_InitPostProcTexture(blur_w, blur_h);
 
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLUR_1);
     GL_InitPostProcTexture(blur_w, blur_h);
 
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLOOM_MIP);
+    GL_InitPostProcTextureEx(bloom_mip_w, bloom_mip_h, GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR);
+
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_EXPOSURE_0);
+    GL_InitExposureTexture(exposure_w, exposure_h);
+
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_EXPOSURE_1);
+    GL_InitExposureTexture(exposure_w, exposure_h);
+
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_POST);
+    GL_InitPostProcTexture(post_w, post_h);
+
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_DEPTH);
+    if (dof_active && scene_w && scene_h)
+        GL_InitDepthTexture(scene_w, scene_h, depth_internal_format, depth_format, depth_type);
+    else
+        GL_InitDepthTexture(0, 0, depth_internal_format, depth_format, depth_type);
+
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_CRT);
+    GL_InitPostProcTexture(crt_w, crt_h);
+
+    GL_EnsureRefractionTexture(scene_w, scene_h);
+
     qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE);
     qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, scene_w ? TEXNUM_PP_SCENE : GL_NONE, 0);
     qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, bloom_w ? TEXNUM_PP_BLOOM : GL_NONE, 0);
 
-    qglBindRenderbuffer(GL_RENDERBUFFER, gl_static.renderbuffer);
-    qglRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, scene_w, scene_h);
-    qglBindRenderbuffer(GL_RENDERBUFFER, 0);
+    if (dof_active) {
+        const bool allow_stencil = r_dof_allow_stencil && r_dof_allow_stencil->integer;
 
-    qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, scene_w ? gl_static.renderbuffer : GL_NONE);
+        qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
+        if (depth_format == GL_DEPTH_STENCIL) {
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
+                                    scene_w ? TEXNUM_PP_DEPTH : GL_NONE, 0);
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, GL_NONE, 0);
+            qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
+        } else {
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
+                                    scene_w ? TEXNUM_PP_DEPTH : GL_NONE, 0);
 
-    CHECK_FB(scene_w, "FBO_SCENE");
+            if (allow_stencil && gl_config.stencilbits) {
+                qglBindRenderbuffer(GL_RENDERBUFFER, gl_static.renderbuffer);
+                qglRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, scene_w, scene_h);
+                qglBindRenderbuffer(GL_RENDERBUFFER, 0);
+                qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
+                                           scene_w ? gl_static.renderbuffer : GL_NONE);
+            } else {
+                qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
+            }
+        }
+    } else {
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, GL_NONE, 0);
+        qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
+        qglBindRenderbuffer(GL_RENDERBUFFER, gl_static.renderbuffer);
+        qglRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, scene_w, scene_h);
+        qglBindRenderbuffer(GL_RENDERBUFFER, 0);
+
+        qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, scene_w ? gl_static.renderbuffer : GL_NONE);
+    }
+
+    if (scene_w) {
+        if (bloom_mrt) {
+            static const GLenum buffers[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+            qglDrawBuffers(2, buffers);
+        } else {
+            static const GLenum buffers[1] = { GL_COLOR_ATTACHMENT0 };
+            qglDrawBuffers(1, buffers);
+        }
+    }
+
+    CHECK_FB(scene_w, "FBO_SCENE", scene_w, scene_h);
 
     qglBindFramebuffer(GL_FRAMEBUFFER, FBO_BLUR_0);
-    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, bloom_w ? TEXNUM_PP_BLUR_0 : GL_NONE, 0);
+    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, blur_w ? TEXNUM_PP_BLUR_0 : GL_NONE, 0);
 
-    CHECK_FB(bloom_w, "FBO_BLUR_0");
+    CHECK_FB(blur_w, "FBO_BLUR_0", blur_w, blur_h);
 
     qglBindFramebuffer(GL_FRAMEBUFFER, FBO_BLUR_1);
-    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, bloom_w ? TEXNUM_PP_BLUR_1 : GL_NONE, 0);
+    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, blur_w ? TEXNUM_PP_BLUR_1 : GL_NONE, 0);
 
-    CHECK_FB(bloom_w, "FBO_BLUR_1");
+    CHECK_FB(blur_w, "FBO_BLUR_1", blur_w, blur_h);
+
+    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_CRT);
+    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, crt_w ? TEXNUM_PP_CRT : GL_NONE, 0);
+
+    CHECK_FB(crt_w, "FBO_CRT", crt_w, crt_h);
+
+    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_POST);
+    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, post_w ? TEXNUM_PP_POST : GL_NONE, 0);
+
+    CHECK_FB(post_w, "FBO_POST", post_w, post_h);
+
+    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_EXPOSURE);
+    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                            exposure_w ? TEXNUM_PP_EXPOSURE_0 : GL_NONE, 0);
+
+    CHECK_FB(exposure_w, "FBO_EXPOSURE", exposure_w, exposure_h);
 
     qglBindFramebuffer(GL_FRAMEBUFFER, 0);
 
     return true;
+}
+
+static bool GL_InitFramebuffersForColorFormat(bool dof_active, bool crt_active,
+                                              bool refract_active,
+                                              bool postfx_active, bool bloom_mrt,
+                                              GLenum internal_format,
+                                              GLenum format, GLenum type)
+{
+    static const gl_depth_format_desc_t depth_formats[] = {
+        { GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, "D24", false },
+        { GL_DEPTH_COMPONENT16, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, "D16", false },
+#ifdef GL_DEPTH_COMPONENT32F
+        { GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT, "D32F", false },
+#endif
+#if defined(GL_DEPTH24_STENCIL8) && defined(GL_UNSIGNED_INT_24_8)
+        { GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, "D24S8", true },
+#endif
+#if defined(GL_DEPTH32F_STENCIL8) && defined(GL_FLOAT_32_UNSIGNED_INT_24_8_REV)
+        { GL_DEPTH32F_STENCIL8, GL_DEPTH_STENCIL,
+          GL_FLOAT_32_UNSIGNED_INT_24_8_REV, "D32FS8", true },
+#endif
+    };
+    const bool allow_stencil = r_dof_allow_stencil && r_dof_allow_stencil->integer;
+    const char *preferred_depth = NULL;
+
+    if (!dof_active) {
+        return GL_InitFramebuffersWithFormat(
+            false, crt_active, refract_active, postfx_active, bloom_mrt,
+            internal_format, format, type, GL_DEPTH_COMPONENT24,
+            GL_DEPTH_COMPONENT, GL_UNSIGNED_INT);
+    }
+
+    for (size_t i = 0; i < q_countof(depth_formats); i++) {
+        const gl_depth_format_desc_t *depth = &depth_formats[i];
+        if (depth->uses_stencil && !allow_stencil)
+            continue;
+        if (!preferred_depth)
+            preferred_depth = depth->name;
+
+        if (GL_InitFramebuffersWithFormat(
+                true, crt_active, refract_active, postfx_active, bloom_mrt,
+                internal_format, format, type, depth->internal_format,
+                depth->format, depth->type)) {
+            if (preferred_depth && strcmp(preferred_depth, depth->name)) {
+                Com_WPrintf("PostFX: depth format %s unsupported, using %s.\n",
+                            preferred_depth, depth->name);
+            }
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool GL_InitFramebuffersVariant(bool dof_active, bool crt_active,
+                                       bool refract_active, bool postfx_active,
+                                       bool bloom_mrt, bool hdr_requested)
+{
+    if (!hdr_requested)
+        gl_hdr_warned = false;
+
+    if (hdr_requested) {
+        if (GL_InitFramebuffersForColorFormat(
+                dof_active, crt_active, refract_active, postfx_active,
+                bloom_mrt, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT)) {
+            gl_static.hdr_active = true;
+            gl_hdr_warned = false;
+            return true;
+        }
+
+        if (!gl_hdr_warned) {
+            Com_WPrintf("HDR framebuffer unsupported, falling back to LDR.\n");
+            gl_hdr_warned = true;
+        }
+    }
+
+    gl_static.hdr_active = false;
+    return GL_InitFramebuffersForColorFormat(
+        dof_active, crt_active, refract_active, postfx_active, bloom_mrt,
+        GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE);
+}
+
+bool GL_InitFramebuffers(bool dof_active, bool crt_active, bool refract_active,
+                         bool postfx_active, bool hdr_requested)
+{
+    bool bloom_mrt = gl_bloom->integer && GL_PostFxSupportsBloomMRT();
+
+    if (!gl_bloom->integer || bloom_mrt)
+        gl_bloom_mrt_warned = false;
+    else if (!gl_bloom_mrt_warned) {
+        Com_WPrintf("PostFX: bloom MRT unsupported, using scene-only bloom.\n");
+        gl_bloom_mrt_warned = true;
+    }
+
+    if (!dof_active)
+        gl_dof_warned = false;
+
+    if (GL_InitFramebuffersVariant(dof_active, crt_active, refract_active,
+                                   postfx_active, bloom_mrt, hdr_requested)) {
+        gl_static.postfx_bloom_mrt = bloom_mrt;
+        gl_static.postfx_dof = dof_active;
+        if (dof_active)
+            gl_dof_warned = false;
+        return true;
+    }
+
+    if (bloom_mrt &&
+        GL_InitFramebuffersVariant(dof_active, crt_active, refract_active,
+                                   postfx_active, false, hdr_requested)) {
+        if (!gl_bloom_mrt_warned) {
+            Com_WPrintf("PostFX: bloom MRT unsupported, using scene-only bloom.\n");
+            gl_bloom_mrt_warned = true;
+        }
+        gl_static.postfx_bloom_mrt = false;
+        gl_static.postfx_dof = dof_active;
+        if (dof_active)
+            gl_dof_warned = false;
+        return true;
+    }
+
+    if (dof_active &&
+        GL_InitFramebuffersVariant(false, crt_active, refract_active,
+                                   postfx_active, bloom_mrt, hdr_requested)) {
+        if (!gl_dof_warned) {
+            Com_WPrintf("PostFX: DOF depth unsupported, disabling DOF.\n");
+            gl_dof_warned = true;
+        }
+        gl_static.postfx_bloom_mrt = bloom_mrt;
+        gl_static.postfx_dof = false;
+        return true;
+    }
+
+    if (bloom_mrt && dof_active &&
+        GL_InitFramebuffersVariant(false, crt_active, refract_active,
+                                   postfx_active, false, hdr_requested)) {
+        if (!gl_bloom_mrt_warned) {
+            Com_WPrintf("PostFX: bloom MRT unsupported, using scene-only bloom.\n");
+            gl_bloom_mrt_warned = true;
+        }
+        if (!gl_dof_warned) {
+            Com_WPrintf("PostFX: DOF depth unsupported, disabling DOF.\n");
+            gl_dof_warned = true;
+        }
+        gl_static.postfx_bloom_mrt = false;
+        gl_static.postfx_dof = false;
+        return true;
+    }
+
+    gl_static.hdr_active = false;
+    gl_static.postfx_bloom_mrt = false;
+    gl_static.postfx_dof = false;
+    return false;
 }
 
 static void gl_partshape_changed(cvar_t *self)
@@ -1247,6 +1959,9 @@ GL_InitImages
 */
 void GL_InitImages(void)
 {
+    refraction_width = 0;
+    refraction_height = 0;
+
     gl_bilerp_chars = Cvar_Get("gl_bilerp_chars", "0", 0);
     gl_bilerp_chars->changed = gl_bilerp_chars_changed;
     gl_bilerp_pics = Cvar_Get("gl_bilerp_pics", "0", 0);
@@ -1254,40 +1969,73 @@ void GL_InitImages(void)
     gl_bilerp_skies = Cvar_Get("gl_bilerp_skies", "1", 0);
     gl_bilerp_skies->changed = gl_bilerp_skies_changed;
     gl_texturemode = Cvar_Get("gl_texturemode", "GL_LINEAR_MIPMAP_LINEAR", CVAR_ARCHIVE);
+    r_texture_filter = Cvar_Get("r_texture_filter", gl_texturemode->string,
+                                CVAR_ARCHIVE);
+    gl_sync_texturemode_defaults();
     gl_texturemode->changed = gl_texturemode_changed;
+    r_texture_filter->changed = gl_texturemode_changed;
     gl_texturemode->generator = gl_texturemode_g;
+    r_texture_filter->generator = gl_texturemode_g;
     gl_texturebits = Cvar_Get("gl_texturebits", "0", CVAR_FILES);
     gl_anisotropy = Cvar_Get("gl_anisotropy", va("%g", gl_config.max_anisotropy), 0);
+    r_anisotropy = Cvar_Get("r_anisotropy", gl_anisotropy->string,
+                            CVAR_ARCHIVE);
+    gl_sync_anisotropy_defaults();
     gl_anisotropy->changed = gl_anisotropy_changed;
+    r_anisotropy->changed = gl_anisotropy_changed;
     gl_noscrap = Cvar_Get("gl_noscrap", "0", CVAR_FILES);
     gl_round_down = Cvar_Get("gl_round_down", "0", CVAR_FILES);
     gl_picmip = Cvar_Get("gl_picmip", "0", CVAR_FILES);
+    r_picmip = Cvar_Get("r_picmip", gl_picmip->string, CVAR_ARCHIVE | CVAR_FILES);
+    r_nomip = Cvar_Get("r_nomip", "0", CVAR_ARCHIVE | CVAR_FILES);
+    r_picmip_filter = Cvar_Get("r_picmip_filter", "3", CVAR_ARCHIVE | CVAR_FILES);
+    r_picmip_filter_legacy = Cvar_Get("r_picmipFilter", r_picmip_filter->string,
+                                      CVAR_ARCHIVE | CVAR_FILES | CVAR_NOARCHIVE);
+    gl_sync_picmip_defaults();
+    gl_picmip->changed = gl_picmip_sync;
+    r_picmip->changed = gl_picmip_sync;
+    r_picmip_filter->changed = r_picmip_filter_changed;
+    r_picmip_filter_legacy->changed = r_picmip_filter_changed;
+    r_sync_picmip_filter_defaults();
     gl_downsample_skins = Cvar_Get("gl_downsample_skins", "1", CVAR_FILES);
     gl_gamma_scale_pics = Cvar_Get("gl_gamma_scale_pics", "0", CVAR_FILES);
     gl_upscale_pcx = Cvar_Get("gl_upscale_pcx", "0", CVAR_FILES);
     gl_saturation = Cvar_Get("gl_saturation", "1", CVAR_FILES);
+    r_texture_saturation = Cvar_Get("r_texture_saturation",
+                                    gl_saturation->string,
+                                    CVAR_ARCHIVE | CVAR_FILES);
+    gl_sync_texture_saturation_defaults();
+    gl_saturation->changed = gl_texture_saturation_changed;
+    r_texture_saturation->changed = gl_texture_saturation_changed;
     gl_intensity = Cvar_Get("intensity", "1", 0);
     gl_invert = Cvar_Get("gl_invert", "0", CVAR_FILES);
-    gl_gamma = Cvar_Get("vid_gamma", "1", CVAR_ARCHIVE);
+    gl_gamma = Cvar_Get("r_gamma", "1", CVAR_ARCHIVE);
+    vid_gamma_legacy = Cvar_Get("vid_gamma", gl_gamma->string, CVAR_ARCHIVE | CVAR_NOARCHIVE);
     gl_partshape = Cvar_Get("gl_partshape", "0", 0);
     gl_partshape->changed = gl_partshape_changed;
     gl_cubemaps = Cvar_Get("gl_cubemaps", "1", CVAR_FILES);
 
-    if (r_config.flags & QVF_GAMMARAMP) {
-        gl_gamma->changed = gl_gamma_changed;
+    if (r_config.flags & QVF_GAMMARAMP)
         gl_gamma->flags &= ~CVAR_FILES;
-    } else {
+    else
         gl_gamma->flags |= CVAR_FILES;
-    }
+
+    gl_gamma_alias_register();
 
     if (gl_static.use_shaders)
         gl_intensity->flags &= ~CVAR_FILES;
     else
         gl_intensity->flags |= CVAR_FILES;
 
-    gl_texturemode_changed(gl_texturemode);
+    r_intensity = Cvar_Get("r_intensity", gl_intensity->string,
+                           gl_intensity->flags | CVAR_ARCHIVE);
+    gl_sync_intensity_defaults();
+    gl_intensity->changed = gl_intensity_sync;
+    r_intensity->changed = gl_intensity_sync;
+
+    gl_texturemode_changed(r_texture_filter);
     gl_texturebits_changed(gl_texturebits);
-    gl_anisotropy_changed(gl_anisotropy);
+    gl_anisotropy_changed(r_anisotropy);
 
     IMG_Init();
 
@@ -1303,8 +2051,8 @@ void GL_InitImages(void)
     else
         GL_BuildGammaTables();
 
-    // FIXME: the name 'saturation' is misleading in this context
-    colorscale = Cvar_ClampValue(gl_saturation, 0, 1);
+    // This is material desaturation, not the full-scene post-process control.
+    colorscale = Cvar_ClampValue(r_texture_saturation, 0, 1);
     lightscale = !(gl_gamma->value == 1.0f && (gl_static.use_shaders || gl_intensity->value == 1.0f));
 
     qglGenTextures(NUM_AUTO_TEXTURES, gl_static.texnums);
@@ -1341,10 +2089,29 @@ void GL_ShutdownImages(void)
     gl_bilerp_chars->changed = NULL;
     gl_bilerp_pics->changed = NULL;
     gl_bilerp_skies->changed = NULL;
-    gl_texturemode->changed = NULL;
-    gl_texturemode->generator = NULL;
-    gl_anisotropy->changed = NULL;
+    if (gl_texturemode && gl_texturemode->changed == gl_texturemode_changed)
+        gl_texturemode->changed = NULL;
+    if (r_texture_filter && r_texture_filter->changed == gl_texturemode_changed)
+        r_texture_filter->changed = NULL;
+    if (gl_texturemode && gl_texturemode->generator == gl_texturemode_g)
+        gl_texturemode->generator = NULL;
+    if (r_texture_filter && r_texture_filter->generator == gl_texturemode_g)
+        r_texture_filter->generator = NULL;
+    gl_texturemode_syncing = false;
+    if (gl_anisotropy && gl_anisotropy->changed == gl_anisotropy_changed)
+        gl_anisotropy->changed = NULL;
+    if (r_anisotropy && r_anisotropy->changed == gl_anisotropy_changed)
+        r_anisotropy->changed = NULL;
+    gl_anisotropy_syncing = false;
+    if (gl_saturation && gl_saturation->changed == gl_texture_saturation_changed)
+        gl_saturation->changed = NULL;
+    if (r_texture_saturation &&
+        r_texture_saturation->changed == gl_texture_saturation_changed)
+        r_texture_saturation->changed = NULL;
+    gl_saturation_syncing = false;
     gl_gamma->changed = NULL;
+    if (vid_gamma_legacy)
+        vid_gamma_legacy->changed = NULL;
     gl_partshape->changed = NULL;
 
     // delete auto textures
@@ -1353,6 +2120,8 @@ void GL_ShutdownImages(void)
 
     memset(gl_static.texnums, 0, sizeof(gl_static.texnums));
     memset(lm.texnums, 0, sizeof(lm.texnums));
+    refraction_width = 0;
+    refraction_height = 0;
 
     // delete framebuffers
     if (gl_static.use_shaders) {

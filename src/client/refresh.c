@@ -22,6 +22,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 
 #include "client.h"
+#include "common/async.h"
+#include "renderer/cvar_sync.h"
 
 // Console variables that we need to access from this module
 cvar_t      *vid_geometry;
@@ -321,39 +323,19 @@ static void vid_driver_g(genctx_t *ctx)
         Prompt_AddMatch(ctx, vid_drivers[i]->name);
 }
 
-/*
-============
-CL_InitRefresh
-============
-*/
-void CL_InitRefresh(void)
+static void r_renderer_g(genctx_t *ctx)
 {
-    char *modelist;
+    Prompt_AddMatch(ctx, "opengl");
+    if (R_VulkanCompiledIn()) {
+        Prompt_AddMatch(ctx, "vulkan");
+    }
+}
+
+static bool CL_TryInitVideoDrivers(cvar_t *vid_driver)
+{
     int i;
-
-    if (cls.ref_initialized) {
-        return;
-    }
-
-    Cvar_Get("vid_ref", "gl", CVAR_ROM);
-
-    // Create the video variables so we know how to start the graphics drivers
-    cvar_t *vid_driver = Cvar_Get("vid_driver", "", CVAR_REFRESH);
-    vid_driver->generator = vid_driver_g;
-    vid_fullscreen = Cvar_Get("vid_fullscreen", "0", CVAR_ARCHIVE);
-    _vid_fullscreen = Cvar_Get("_vid_fullscreen", "1", CVAR_ARCHIVE);
-    vid_geometry = Cvar_Get("vid_geometry", VID_GEOMETRY, CVAR_ARCHIVE);
-
-    if (vid_fullscreen->integer) {
-        Cvar_Set("_vid_fullscreen", vid_fullscreen->string);
-    } else if (!_vid_fullscreen->integer) {
-        Cvar_Set("_vid_fullscreen", "1");
-    }
-
-    Com_SetLastError("No available video driver");
-
-    // Try to initialize selected driver first
     bool ok = false;
+
     for (i = 0; vid_drivers[i]; i++) {
         if (!strcmp(vid_drivers[i]->name, vid_driver->string)) {
             vid = vid_drivers[i];
@@ -373,7 +355,6 @@ void CL_InitRefresh(void)
         Com_Printf(".\n");
     }
 
-    // Fall back to other available drivers
     if (!ok) {
         int tried = i;
         for (i = 0; vid_drivers[i]; i++) {
@@ -383,11 +364,72 @@ void CL_InitRefresh(void)
             if ((ok = R_Init(true)))
                 break;
         }
-        Cvar_Reset(vid_driver);
+        if (ok) {
+            Cvar_Reset(vid_driver);
+        }
+    }
+
+    return ok;
+}
+
+/*
+============
+CL_InitRefresh
+============
+*/
+void CL_InitRefresh(void)
+{
+    char *modelist;
+
+    if (cls.ref_initialized) {
+        return;
+    }
+
+    cvar_t *r_renderer = Cvar_Get("r_renderer", "opengl", CVAR_ARCHIVE | CVAR_REFRESH);
+    r_renderer->generator = r_renderer_g;
+
+    const char *requested = R_NormalizeRendererName(r_renderer->string);
+    if (!R_SelectRenderer(requested) && !Q_strcasecmp(requested, "vulkan")) {
+        Com_WPrintf("Falling back to OpenGL renderer.\n");
+    }
+
+    cvar_t *vid_ref = Cvar_Get("vid_ref", R_GetRendererName(), CVAR_ROM);
+    cvar_t *r_ref = Cvar_Get("r_ref", R_GetRendererName(), CVAR_ROM);
+    Cvar_SetByVar(vid_ref, R_GetRendererName(), FROM_CODE);
+    Cvar_SetByVar(r_ref, R_GetRendererName(), FROM_CODE);
+
+    // Create the video variables so we know how to start the graphics drivers
+    cvar_t *vid_driver = Cvar_Get("vid_driver", "", CVAR_REFRESH);
+    vid_driver->generator = vid_driver_g;
+    vid_fullscreen = Cvar_Get("vid_fullscreen", "0", CVAR_ARCHIVE);
+    _vid_fullscreen = Cvar_Get("_vid_fullscreen", "1", CVAR_ARCHIVE);
+    vid_geometry = Cvar_Get("vid_geometry", VID_GEOMETRY, CVAR_ARCHIVE);
+
+    if (vid_fullscreen->integer) {
+        Cvar_Set("_vid_fullscreen", vid_fullscreen->string);
+    } else if (!_vid_fullscreen->integer) {
+        Cvar_Set("_vid_fullscreen", "1");
+    }
+
+    Com_SetLastError("No available video driver");
+
+    bool ok = CL_TryInitVideoDrivers(vid_driver);
+    if (!ok && R_IsVulkan()) {
+        Com_WPrintf("Vulkan renderer initialization failed (%s); falling back to OpenGL.\n",
+                    Com_GetLastError());
+        R_CvarSync_ClearAll();
+        R_SelectRenderer("opengl");
+        Cvar_SetByVar(vid_ref, R_GetRendererName(), FROM_CODE);
+        Cvar_SetByVar(r_ref, R_GetRendererName(), FROM_CODE);
+        Com_SetLastError("No available video driver");
+        ok = CL_TryInitVideoDrivers(vid_driver);
     }
 
     if (!ok)
         Com_Error(ERR_FATAL, "Couldn't initialize refresh: %s", Com_GetLastError());
+
+    Cvar_SetByVar(vid_ref, R_GetRendererName(), FROM_CODE);
+    Cvar_SetByVar(r_ref, R_GetRendererName(), FROM_CODE);
 
     modelist = vid->get_mode_list();
     vid_modelist = Cvar_Get("vid_modelist", modelist, 0);
@@ -426,6 +468,9 @@ void CL_ShutdownRefresh(void)
         return;
     }
 
+    // Drain any async renderer work (e.g. screenshots) before shutdown
+    Com_ShutdownAsyncWork();
+
     // Shutdown the rest of graphics subsystems
     V_Shutdown();
     SCR_Shutdown();
@@ -436,6 +481,7 @@ void CL_ShutdownRefresh(void)
     vid_modelist->changed = NULL;
 
     R_Shutdown(true);
+    R_CvarSync_ClearAll();
 
     vid = NULL;
 

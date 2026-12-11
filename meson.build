@@ -194,6 +194,13 @@ ui_src = [
 ]
 
 refresh_src = [
+  'src/renderer/cvar_sync.c',
+  'src/renderer/dds.c',
+  'src/renderer/debug_common.c',
+  'src/renderer/image_codec.c',
+  'src/renderer/renderer.c',
+  'src/renderer/shadow_frontend.c',
+  'src/renderer/view_setup.c',
   'src/refresh/draw.c',
   'src/refresh/hq2x.c',
   'src/refresh/images.c',
@@ -201,8 +208,10 @@ refresh_src = [
   'src/refresh/main.c',
   'src/refresh/mesh.c',
   'src/refresh/models.c',
+  'src/refresh/profile.c',
   'src/refresh/qgl.c',
   'src/refresh/shader.c',
+  'src/refresh/shadow.c',
   'src/refresh/sky.c',
   'src/refresh/state.c',
   'src/refresh/surf.c',
@@ -216,7 +225,14 @@ refresh_src = [
   'src/refresh/images.h',
   'src/refresh/qgl.h',
 
+  'inc/refresh/debug.h',
   'inc/refresh/refresh.h',
+  'inc/renderer/cvar_sync.h',
+  'inc/renderer/dds.h',
+  'inc/renderer/image_codec.h',
+  'inc/renderer/renderer_backend.h',
+  'inc/renderer/shadow_frontend.h',
+  'inc/renderer/view_setup.h',
 ]
 
 server_src = [
@@ -474,6 +490,8 @@ if get_option('tga')
   texture_formats += 'tga'
 endif
 
+texture_formats += 'dds'
+
 openal = dependency('openal',
   version:         '>= 1.23.1',
   required:        get_option('openal'),
@@ -564,6 +582,57 @@ if avcodec.found() and avformat.found() and avutil.found() and swresample.found(
   config.set10('USE_AVCODEC', true)
 endif
 
+vulkan_opt = get_option('vulkan')
+vulkan_found = false
+vulkan_dep = disabler()
+if not vulkan_opt.disabled()
+  if cc.has_header('vulkan/vulkan.h')
+    vulkan_dep = declare_dependency()
+    vulkan_found = true
+  else
+    vk_inc_probe = run_command(
+      find_program('python3', 'python'),
+      '-c',
+      'import glob, os; '
+      + 'cands = [os.path.join(os.environ[k], d) for k in ("VULKAN_SDK", "VK_SDK_PATH") if k in os.environ for d in ("Include", "include")] '
+      + '+ sorted(glob.glob(r"C:\\VulkanSDK\\*\\Include"), reverse=True) '
+      + '+ ["/usr/include", "/usr/local/include"]; '
+      + 'print(next((c for c in cands if os.path.isfile(os.path.join(c, "vulkan", "vulkan.h"))), ""), end="")',
+      check: false,
+    )
+    vk_inc_dir = vk_inc_probe.stdout().strip()
+    if vk_inc_dir != '' and cc.has_header('vulkan/vulkan.h', args: ['-I' + vk_inc_dir])
+      vulkan_dep = declare_dependency(compile_args: ['-I' + vk_inc_dir])
+      vulkan_found = true
+    elif vulkan_opt.enabled()
+      error('Vulkan headers (vulkan/vulkan.h) not found; install the Vulkan SDK or set VULKAN_SDK')
+    endif
+  endif
+endif
+
+if vulkan_found
+  refresh_src += [
+    'src/rend_vk/qvk.c',
+    'src/rend_vk/qvk.h',
+    'src/rend_vk/vk_debug.c',
+    'src/rend_vk/vk_debug.h',
+    'src/rend_vk/vk_entity.c',
+    'src/rend_vk/vk_entity.h',
+    'src/rend_vk/vk_local.h',
+    'src/rend_vk/vk_main.c',
+    'src/rend_vk/vk_postprocess.c',
+    'src/rend_vk/vk_postprocess.h',
+    'src/rend_vk/vk_shadow.c',
+    'src/rend_vk/vk_shadow.h',
+    'src/rend_vk/vk_ui.c',
+    'src/rend_vk/vk_ui.h',
+    'src/rend_vk/vk_world.c',
+    'src/rend_vk/vk_world.h',
+  ]
+  client_deps += vulkan_dep
+  config.set10('USE_VULKAN', true)
+endif
+
 if win32
   subdir('src/windows')
 else
@@ -642,9 +711,7 @@ if get_option('tests')
   config.set10('USE_TESTS', true)
 endif
 
-if get_option('debug')
-  refresh_src += 'src/refresh/debug.c'
-endif
+# debug.c is already in refresh_src
 
 if get_option('game-abi-hack').require(x86 and cc.get_id() == 'gcc' and cc.has_argument('-mstackrealign')).allowed()
   config.set10('USE_GAME_ABI_HACK', true)
@@ -738,6 +805,30 @@ if get_option('unit-tests')
     )
     test('sdl3_tests', sdl3_tests)
   endif
+
+  renderer_test_src = [
+    'tests/renderer_tests.c',
+    'src/renderer/cvar_sync.c',
+    'src/renderer/dds.c',
+    'src/renderer/view_setup.c',
+    'src/shared/shared.c',
+  ]
+  renderer_test_deps = [cc.find_library('m', required: false)]
+  if not win32
+    renderer_test_deps += cc.find_library('dl', required: false)
+  endif
+  if vulkan_found
+    renderer_test_src += 'src/rend_vk/qvk.c'
+    renderer_test_deps += vulkan_dep
+  endif
+  renderer_tests = executable('renderer_tests',
+    renderer_test_src,
+    c_args: ['-DUSE_CLIENT=1', '-DUSE_REF=1'],
+    dependencies: renderer_test_deps,
+    include_directories: ['inc', 'version'],
+    install: false,
+  )
+  test('renderer_tests', renderer_tests)
 endif
 
 config.set('REVISION',            0)
@@ -825,6 +916,7 @@ summary({
   'tests'              : config.get('USE_TESTS', 0) != 0,
   'tga'                : config.get('USE_TGA', 0) != 0,
   'variable-fps'       : config.get('USE_FPS', 0) != 0,
+  'vulkan'             : config.get('USE_VULKAN', 0) != 0,
   'wayland'            : config.get('USE_WAYLAND', 0) != 0,
   'windows-crash-dumps': config.get('USE_DBGHELP', 0) != 0,
   'windows-egl'        : config.get('USE_WIN32EGL', 0) != 0,

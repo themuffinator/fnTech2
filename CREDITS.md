@@ -22,8 +22,21 @@ These upstream engine sources use GPL-2.0-or-later headers and are compatible
 with fnTech2's GPLv2 license. Original file headers and provenance comments
 remain authoritative.
 
-## Architectural references and inspiration
+## Incorporated and adapted GPL-2.0-or-later components
 
+- [WORR](https://github.com/DarkMatter-Productions/WORR) (GPL-2.0-or-later,
+  pinned reference
+  [`cae4f51b8c6a6cda5a18419ac54645c0a767adb9`](https://github.com/DarkMatter-Productions/WORR/commit/cae4f51b8c6a6cda5a18419ac54645c0a767adb9)):
+  the Vulkan renderer (`src/rend_vk/` and GLSL shaders under
+  `src/rend_vk/shaders/`), shared renderer front-end modules (`inc/renderer/`
+  and `src/renderer/`), and OpenGL renderer parity improvements
+  (`src/refresh/`) are adapted from WORR's `GPL-2.0-or-later` renderer stack.
+  fnTech2 extends this stack with a dynamic `VK_NO_PROTOTYPES` Vulkan loader
+  (`src/rend_vk/qvk.{h,c}`), engine-codec image I/O (`src/renderer/image_codec.c`,
+  avoiding vendored `stb` headers), logical `.wal`/`.pcx` override dimensions,
+  MD3 multi-mesh support, classic planar `gl_shadows` stencil projection,
+  `gl_dotshading`, bidirectional `gl_*`/`vk_*` cvar synchronization, and
+  inverted-viewport fast-lit culling and MSAA fixes.
 - [fnTech3](https://github.com/themuffinator/fnTech3) (GPL-2.0-or-later, pinned
   reference
   [`0e007edab1cab21a785e3505b11188ab3641eef3`](https://github.com/themuffinator/fnTech3/commit/0e007edab1cab21a785e3505b11188ab3641eef3))
@@ -32,12 +45,6 @@ remain authoritative.
   practices mirrored by fnTech2. `scripts/fntech2_meta.py`,
   `scripts/generate_docs.py`, and the `.install/README.html` template adapt
   fnTech3's GPL-2.0-or-later tooling.
-- [WORR](https://github.com/DarkMatter-Productions/WORR) (GPL-2.0-or-later,
-  pinned reference
-  [`cae4f51b8c6a6cda5a18419ac54645c0a767adb9`](https://github.com/DarkMatter-Productions/WORR/commit/cae4f51b8c6a6cda5a18419ac54645c0a767adb9))
-  serves as an architectural and modernization reference for advancing
-  `q2repro` (modern rendering/Vulkan/RT concepts, rerelease ergonomics, and
-  packaging). No implementation code is incorporated at bootstrap.
 
 ## Third-party libraries and components
 
@@ -57,6 +64,10 @@ wraps under `subprojects/*.wrap`:
 - [FFmpeg](https://ffmpeg.org/) (`libavcodec`, `libavformat`, `libavutil`,
   `libswresample`, `libswscale`) — cinematic (`idcin`, Ogg Theora) and music
   (Ogg Vorbis, PCM) decoding.
+- [Khronos Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers)
+  (Apache-2.0 / MIT) — compile-time Vulkan C API headers used with
+  `VK_NO_PROTOTYPES` dynamic runtime loading (no static `vulkan-1.lib`
+  dependency).
 - [jsmn](https://github.com/zserge/jsmn) — minimal JSON tokenizer (`inc/common/jsmn.h`).
 - Martin Pool's `strnatcmp` (`src/common/natsort.c`, `inc/common/natsort.h`) —
   natural archive sorting matching Quake II Rerelease.

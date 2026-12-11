@@ -118,8 +118,22 @@ The fnTech2-specific options are:
 | `-Dopenal=auto\|enabled\|disabled` | `auto` | OpenAL spatial sound backend (with reverb support). |
 | `-Davcodec=auto\|enabled\|disabled` | `auto` | FFmpeg decoding for `.cin`, Ogg Theora cinematics, and Ogg Vorbis music. |
 | `-Dlibcurl=auto\|enabled\|disabled` | `auto` | Fast HTTP content downloads via libcurl. |
-| `-Dmd3=true\|false` | `true` | MD3 model loading support. |
-| `-Dmd5=true\|false` | `true` | MD5 (Quake II Rerelease) model loading support. |
+| `-Dmd3=true\|false` | `true` | MD3 model loading support (OpenGL and Vulkan). |
+| `-Dmd5=true\|false` | `true` | MD5 (Quake II Rerelease) model loading support (OpenGL and Vulkan). |
+| `-Dvulkan=auto\|enabled\|disabled` | `auto` | Compile in the selectable Vulkan renderer (`r_renderer vulkan`). Uses header-only Vulkan SDK detection (`VULKAN_SDK` or system `vulkan/vulkan.h`) and dynamic runtime loading (`vulkan-1.dll` / `libvulkan.so.1` / `libvulkan.1.dylib`), so both Windows x64 (`win64-dev`) and Windows x86 (`win32-dev`) builds include Vulkan without statically linking `vulkan-1.lib`. |
+
+## Regenerating Vulkan SPIR-V shaders
+
+Pre-compiled SPIR-V bytecode headers (`src/rend_vk/vk_*_spv.h`) are checked into
+the repository so normal builds only require Vulkan C headers and do not need
+`glslangValidator` or `spirv-val` at build time. When editing GLSL sources under
+`src/rend_vk/shaders/`, regenerate and verify the embedded SPIR-V headers with
+the Vulkan SDK shader tools installed:
+
+```sh
+python scripts/gen_vk_shaders.py --write
+python scripts/gen_vk_shaders.py --check
+```
 
 ## Generating landing documentation
 

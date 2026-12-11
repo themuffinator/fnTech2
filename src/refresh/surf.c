@@ -198,6 +198,7 @@ static void add_light_styles(mface_t *surf)
     const byte *src;
     float *bl;
     int i, j, size = surf->lm_width * surf->lm_height;
+    int shift = gl_static.lightmap_shift;
 
     if (!surf->numstyles) {
         // should this ever happen?
@@ -210,12 +211,23 @@ static void add_light_styles(mface_t *surf)
 
     src = surf->lightmap;
     bl = blocklights;
-    if (style->white == 1) {
-        for (j = 0; j < size; j++, bl += 3, src += 3)
-            VectorCopy(src, bl);
+    if (!shift) {
+        if (style->white == 1) {
+            for (j = 0; j < size; j++, bl += 3, src += 3)
+                VectorCopy(src, bl);
+        } else {
+            for (j = 0; j < size; j++, bl += 3, src += 3)
+                VectorScale(src, style->white, bl);
+        }
     } else {
-        for (j = 0; j < size; j++, bl += 3, src += 3)
-            VectorScale(src, style->white, bl);
+        for (j = 0; j < size; j++, bl += 3, src += 3) {
+            vec3_t shifted;
+            GL_ShiftLightmapBytes(src, shifted);
+            if (style->white == 1)
+                VectorCopy(shifted, bl);
+            else
+                VectorScale(shifted, style->white, bl);
+        }
     }
 
     surf->stylecache[0] = style->white;
@@ -225,8 +237,16 @@ static void add_light_styles(mface_t *surf)
         style = LIGHT_STYLE(surf->styles[i]);
 
         bl = blocklights;
-        for (j = 0; j < size; j++, bl += 3, src += 3)
-            VectorMA(bl, style->white, src, bl);
+        if (!shift) {
+            for (j = 0; j < size; j++, bl += 3, src += 3)
+                VectorMA(bl, style->white, src, bl);
+        } else {
+            for (j = 0; j < size; j++, bl += 3, src += 3) {
+                vec3_t shifted;
+                GL_ShiftLightmapBytes(src, shifted);
+                VectorMA(bl, style->white, shifted, bl);
+            }
+        }
 
         surf->stylecache[i] = style->white;
     }
@@ -267,15 +287,19 @@ static void update_dynamic_lightmap(mface_t *surf)
 // updates lightmaps in RAM
 void GL_PushLights(mface_t *surf)
 {
+    glCpuProfileGuard_t cpu = GL_ProfileCpuBegin(GL_CPU_PROFILE_PUSH_LIGHTS);
     const lightstyle_t *style;
     int i;
 
-    if (!surf->light_m)
+    if (!surf->light_m) {
+        GL_ProfileCpuEnd(&cpu);
         return;
+    }
 
     // dynamic this frame or dynamic previously
     if (surf->dlightframe && !gl_backend->use_per_pixel_lighting()) {
         update_dynamic_lightmap(surf);
+        GL_ProfileCpuEnd(&cpu);
         return;
     }
 
@@ -284,9 +308,11 @@ void GL_PushLights(mface_t *surf)
         style = LIGHT_STYLE(surf->styles[i]);
         if (style->white != surf->stylecache[i]) {
             update_dynamic_lightmap(surf);
+            GL_ProfileCpuEnd(&cpu);
             return;
         }
     }
+    GL_ProfileCpuEnd(&cpu);
 }
 
 static void clear_dirty_region(lightmap_t *m)
@@ -300,6 +326,11 @@ static void clear_dirty_region(lightmap_t *m)
 // uploads dirty lightmap regions to GL
 void GL_UploadLightmaps(void)
 {
+    glCpuProfileGuard_t cpu =
+        GL_ProfileCpuBegin(GL_CPU_PROFILE_UPLOAD_LIGHTMAPS);
+    glDebugGroup_t debug_group = GL_DebugGroupBegin("lightmap upload");
+    glGpuProfileGuard_t gpu =
+        GL_ProfileGpuBegin(GL_GPU_PROFILE_LIGHTMAP_UPDATE);
     lightmap_t *m;
     bool set = false;
     int i;
@@ -330,10 +361,15 @@ void GL_UploadLightmaps(void)
         clear_dirty_region(m);
         c.texUploads++;
         c.lightTexels += w * h;
+        c.textureUploadBytes += (uint64_t)w * (uint64_t)h * 4ULL;
     }
 
     if (set)
         qglPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+
+    GL_ProfileGpuEnd(&gpu);
+    GL_DebugGroupEnd(&debug_group);
+    GL_ProfileCpuEnd(&cpu);
 }
 
 /*
@@ -372,6 +408,7 @@ static void LM_UploadBlock(void)
 
     lm.nummaps++;
     lm.dirty = false;
+    c.textureUploadBytes += lm.block_bytes;
 }
 
 static void build_style_map(int dynamic)
@@ -523,9 +560,10 @@ static void LM_RebuildSurfaces(void)
                       lm.block_size, lm.block_size, 0,
                       GL_RGBA, GL_UNSIGNED_BYTE, m->buffer);
         clear_dirty_region(m);
-            c.texUploads++;
-        }
+        c.texUploads++;
+        c.textureUploadBytes += lm.block_bytes;
     }
+}
 
 /*
 =============================================================================
@@ -599,6 +637,8 @@ static glStateBits_t statebits_for_surface(const mface_t *surf)
 
     if (surf->drawflags & SURF_WARP)
         statebits |= GLS_WARP_ENABLE;
+    if ((surf->drawflags & SURF_WARP) && (surf->drawflags & SURF_TRANS_MASK))
+        statebits |= GLS_REFRACT_ENABLE;
 
     if (surf->drawflags & SURF_TRANS_MASK)
         statebits |= GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE;
@@ -821,16 +861,20 @@ static void build_surface_light(mface_t *surf, vec_t *vbo)
 
 static void calc_surface_hash(mface_t *surf)
 {
-    uint32_t args[] = {
-        surf->texinfo->image - r_images,
-        surf->light_m ? surf->light_m - lm.lightmaps : 0,
-        surf->statebits
+    const struct {
+        uint32_t image;
+        uint32_t lightmap;
+        uint64_t statebits;
+    } args = {
+        .image = surf->texinfo->image - r_images,
+        .lightmap = surf->light_m ? surf->light_m - lm.lightmaps : 0,
+        .statebits = surf->statebits,
     };
     struct mdfour md;
     uint8_t out[16];
 
     mdfour_begin(&md);
-    mdfour_update(&md, (uint8_t *)args, sizeof(args));
+    mdfour_update(&md, (const uint8_t *)&args, sizeof(args));
     mdfour_result(&md, out);
 
     surf->hash = 0;
@@ -1153,6 +1197,8 @@ void GL_LoadWorld(const char *name)
         }
     }
 
+    gl_static.world.has_trans_warp = false;
+
     // setup drawflags, etc
     for (i = n64surfs = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
         // hack surface flags into drawflags for faster access
@@ -1179,6 +1225,9 @@ void GL_LoadWorld(const char *name)
 
         if (surf->drawflags & (SURF_N64_UV | SURF_N64_SCROLL_X | SURF_N64_SCROLL_Y))
             n64surfs++;
+
+        if ((surf->drawflags & SURF_WARP) && (surf->drawflags & SURF_TRANS_MASK))
+            gl_static.world.has_trans_warp = true;
     }
 
     // remove fake sky faces in vanilla maps

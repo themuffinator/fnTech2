@@ -21,6 +21,14 @@ replace, [`LICENSE`](LICENSE) or the licenses shipped with each dependency.
   adapted from [themuffinator/fnTech3](https://github.com/themuffinator/fnTech3)
   (`0e007edab1cab21a785e3505b11188ab3641eef3`), licensed under
   `GPL-2.0-or-later`.
+- **WORR renderer adaptation**: `src/rend_vk/` (Vulkan backend and GLSL
+  shaders), shared `inc/renderer/` + `src/renderer/` front-end helpers, and
+  OpenGL parity updates in `src/refresh/` are adapted from
+  [DarkMatter-Productions/WORR](https://github.com/DarkMatter-Productions/WORR)
+  (`cae4f51b8c6a6cda5a18419ac54645c0a767adb9`), licensed under
+  `GPL-2.0-or-later`. Vendored `stb_image*` headers from WORR were not
+  incorporated; image decoding/encoding uses fnTech2's existing
+  `libpng`/`libjpeg-turbo`/TGA/DDS codecs (`src/renderer/image_codec.c`).
 
 ## In-tree permissive components inherited from q2repro
 
@@ -28,11 +36,14 @@ replace, [`LICENSE`](LICENSE) or the licenses shipped with each dependency.
 - **strnatcmp** (`src/common/natsort.c`, `inc/common/natsort.h`): zlib License,
   Martin Pool.
 
-## Reference-only projects (no incorporated code)
+## Compile-time SDK headers (dynamically loaded at runtime)
 
-- **WORR** ([DarkMatter-Productions/WORR](https://github.com/DarkMatter-Productions/WORR),
-  `GPL-2.0-or-later`): architectural reference and inspiration only at
-  bootstrap.
+- **Vulkan-Headers** ([KhronosGroup/Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers),
+  Apache-2.0 / MIT): detected from the system or `VULKAN_SDK` at configure time
+  when `-Dvulkan` is enabled. fnTech2 compiles with `VK_NO_PROTOTYPES` and loads
+  the platform Vulkan loader (`vulkan-1.dll`, `libvulkan.so.1`, or
+  `libvulkan.1.dylib`) dynamically at runtime via `src/rend_vk/qvk.c`, with
+  automatic fallback to OpenGL when Vulkan is unavailable.
 
 ## Licensing and clean-room compliance
 

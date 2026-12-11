@@ -24,16 +24,32 @@ void GL_SampleLightPoint(vec3_t color)
     const byte          *lightmap;
     const byte          *b1, *b2, *b3, *b4;
     const lightstyle_t  *style;
+    float               sample_s, sample_t;
     float               fracu, fracv;
     float               w1, w2, w3, w4;
     vec3_t              temp;
-    int                 s, t, smax, tmax, size;
+    int                 s0, t0, s1, t1, smax, tmax, size;
 
-    s = glr.lightpoint.s;
-    t = glr.lightpoint.t;
+    VectorClear(color);
+    if (!surf || !surf->lightmap || surf->lm_width < 1 || surf->lm_height < 1)
+        return;
 
-    fracu = glr.lightpoint.s - s;
-    fracv = glr.lightpoint.t - t;
+    smax = surf->lm_width;
+    tmax = surf->lm_height;
+    size = smax * tmax * 3;
+
+    sample_s = isfinite(glr.lightpoint.s) ? glr.lightpoint.s : 0.0f;
+    sample_t = isfinite(glr.lightpoint.t) ? glr.lightpoint.t : 0.0f;
+    sample_s = Q_clipf(sample_s, 0.0f, (float)(smax - 1));
+    sample_t = Q_clipf(sample_t, 0.0f, (float)(tmax - 1));
+
+    s0 = (int)floorf(sample_s);
+    t0 = (int)floorf(sample_t);
+    s1 = min(s0 + 1, smax - 1);
+    t1 = min(t0 + 1, tmax - 1);
+
+    fracu = sample_s - (float)s0;
+    fracv = sample_t - (float)t0;
 
     // compute weights of lightmap blocks
     w1 = (1.0f - fracu) * (1.0f - fracv);
@@ -41,23 +57,23 @@ void GL_SampleLightPoint(vec3_t color)
     w3 = fracu * fracv;
     w4 = (1.0f - fracu) * fracv;
 
-    smax = surf->lm_width;
-    tmax = surf->lm_height;
-    size = smax * tmax * 3;
-
-    VectorClear(color);
-
     // add all the lightmaps with bilinear filtering
     lightmap = surf->lightmap;
     for (int i = 0; i < surf->numstyles; i++) {
-        b1 = &lightmap[3 * ((t + 0) * smax + (s + 0))];
-        b2 = &lightmap[3 * ((t + 0) * smax + (s + 1))];
-        b3 = &lightmap[3 * ((t + 1) * smax + (s + 1))];
-        b4 = &lightmap[3 * ((t + 1) * smax + (s + 0))];
+        b1 = &lightmap[3 * (t0 * smax + s0)];
+        b2 = &lightmap[3 * (t0 * smax + s1)];
+        b3 = &lightmap[3 * (t1 * smax + s1)];
+        b4 = &lightmap[3 * (t1 * smax + s0)];
 
-        temp[0] = w1 * b1[0] + w2 * b2[0] + w3 * b3[0] + w4 * b4[0];
-        temp[1] = w1 * b1[1] + w2 * b2[1] + w3 * b3[1] + w4 * b4[1];
-        temp[2] = w1 * b1[2] + w2 * b2[2] + w3 * b3[2] + w4 * b4[2];
+        vec3_t c1, c2, c3, c4;
+        GL_ShiftLightmapBytes(b1, c1);
+        GL_ShiftLightmapBytes(b2, c2);
+        GL_ShiftLightmapBytes(b3, c3);
+        GL_ShiftLightmapBytes(b4, c4);
+
+        temp[0] = w1 * c1[0] + w2 * c2[0] + w3 * c3[0] + w4 * c4[0];
+        temp[1] = w1 * c1[1] + w2 * c2[1] + w3 * c3[1] + w4 * c4[1];
+        temp[2] = w1 * c1[2] + w2 * c2[2] + w3 * c3[2] + w4 * c4[2];
 
         style = LIGHT_STYLE(surf->styles[i]);
         VectorMA(color, style->white, temp, color);
@@ -70,25 +86,33 @@ static bool GL_LightGridPoint(const lightgrid_t *grid, const vec3_t start, vec3_
 {
     vec3_t point, avg;
     uint32_t point_i[3];
+    uint32_t point_next[3];
     vec3_t samples[8];
     int i, j, mask, numsamples;
 
-    if (!grid->numleafs || !gl_lightgrid->integer)
+    if (!grid->numleafs || !r_lightgrid || !r_lightgrid->integer)
         return false;
 
     point[0] = (start[0] - grid->mins[0]) * grid->scale[0];
     point[1] = (start[1] - grid->mins[1]) * grid->scale[1];
     point[2] = (start[2] - grid->mins[2]) * grid->scale[2];
 
-    VectorCopy(point, point_i);
+    for (i = 0; i < 3; i++) {
+        if (!isfinite(point[i]) || !grid->size[i] || point[i] < 0.0f ||
+            point[i] > (float)(grid->size[i] - 1)) {
+            return false;
+        }
+        point_i[i] = (uint32_t)floorf(point[i]);
+        point_next[i] = min(point_i[i] + 1, grid->size[i] - 1);
+    }
     VectorClear(avg);
 
     for (i = mask = numsamples = 0; i < 8; i++) {
         uint32_t tmp[3];
 
-        tmp[0] = point_i[0] + ((i >> 0) & 1);
-        tmp[1] = point_i[1] + ((i >> 1) & 1);
-        tmp[2] = point_i[2] + ((i >> 2) & 1);
+        tmp[0] = (i & BIT(0)) ? point_next[0] : point_i[0];
+        tmp[1] = (i & BIT(1)) ? point_next[1] : point_i[1];
+        tmp[2] = (i & BIT(2)) ? point_next[2] : point_i[2];
 
         const lightgrid_sample_t *s = BSP_LookupLightgrid(grid, tmp);
         if (!s)
@@ -98,7 +122,9 @@ static bool GL_LightGridPoint(const lightgrid_t *grid, const vec3_t start, vec3_
 
         for (j = 0; j < grid->numstyles && s->style != 255; j++, s++) {
             const lightstyle_t *style = LIGHT_STYLE(s->style);
-            VectorMA(samples[i], style->white, s->rgb, samples[i]);
+            vec3_t shifted;
+            GL_ShiftLightmapBytes(s->rgb, shifted);
+            VectorMA(samples[i], style->white, shifted, samples[i]);
         }
 
         // count non-occluded samples
@@ -253,6 +279,7 @@ static void GL_MarkLights_r(const mnode_t *node, const dlight_t *light, uint64_t
 
 static void GL_MarkLights(void)
 {
+    glCpuProfileGuard_t cpu = GL_ProfileCpuBegin(GL_CPU_PROFILE_MARK_LIGHTS);
     int i;
     dlight_t *light;
 
@@ -262,6 +289,7 @@ static void GL_MarkLights(void)
         VectorCopy(light->origin, light->transformed);
         GL_MarkLights_r(gl_static.world.cache->nodes, light, BIT_ULL(i));
     }
+    GL_ProfileCpuEnd(&cpu);
 }
 
 static void GL_TransformLights(const mmodel_t *model)
@@ -310,21 +338,24 @@ void GL_LightPoint(const vec3_t origin, vec3_t color)
         GL_AddLights(origin, color);
 }
 
-void R_LightPoint(const vec3_t origin, vec3_t color)
+void GL_R_LightPoint(const vec3_t origin, vec3_t color)
 {
     GL_LightPoint(origin, color);
 }
 
 static void GL_MarkLeaves(void)
 {
+    glCpuProfileGuard_t cpu = GL_ProfileCpuBegin(GL_CPU_PROFILE_MARK_LEAVES);
     const bsp_t *bsp = gl_static.world.cache;
     const mleaf_t *leaf;
     visrow_t vis1, vis2;
     int i, cluster1, cluster2;
     vec3_t tmp;
 
-    if (gl_lockpvs->integer)
+    if (gl_lockpvs->integer) {
+        GL_ProfileCpuEnd(&cpu);
         return;
+    }
 
     leaf = BSP_PointLeaf(bsp->nodes, glr.fd.vieworg);
     cluster1 = cluster2 = leaf->cluster;
@@ -337,8 +368,10 @@ static void GL_MarkLeaves(void)
     if (!(leaf->contents[0] & CONTENTS_SOLID))
         cluster2 = leaf->cluster;
 
-    if (cluster1 == glr.viewcluster1 && cluster2 == glr.viewcluster2)
+    if (cluster1 == glr.viewcluster1 && cluster2 == glr.viewcluster2) {
+        GL_ProfileCpuEnd(&cpu);
         return;
+    }
 
     glr.visframe++;
     glr.viewcluster1 = cluster1;
@@ -353,6 +386,7 @@ static void GL_MarkLeaves(void)
             bsp->leafs[i].visframe = glr.visframe;
 
         glr.nodes_visible = bsp->numnodes;
+        GL_ProfileCpuEnd(&cpu);
         return;
     }
 
@@ -377,12 +411,48 @@ static void GL_MarkLeaves(void)
             glr.nodes_visible++;
         }
     }
+    GL_ProfileCpuEnd(&cpu);
+}
+
+void GL_UpdateViewPVS(void)
+{
+    if (!gl_static.world.cache)
+        return;
+    if (glr.fd.rdflags & RDF_NOWORLDMODEL)
+        return;
+
+    GL_MarkLeaves();
+}
+
+static q_unused bool GL_BoxIntersectsSphere(const vec3_t mins, const vec3_t maxs, const vec3_t center, float radius)
+{
+    float dist2 = 0.0f;
+
+    for (int i = 0; i < 3; i++) {
+        if (center[i] < mins[i]) {
+            float d = mins[i] - center[i];
+            dist2 += d * d;
+        } else if (center[i] > maxs[i]) {
+            float d = center[i] - maxs[i];
+            dist2 += d * d;
+        }
+    }
+
+    return dist2 <= radius * radius;
+}
+
+static q_unused bool GL_BoxIntersectsBox(const vec3_t mins, const vec3_t maxs, const vec3_t test_mins, const vec3_t test_maxs)
+{
+    return !(maxs[0] < test_mins[0] || mins[0] > test_maxs[0] ||
+             maxs[1] < test_mins[1] || mins[1] > test_maxs[1] ||
+             maxs[2] < test_mins[2] || mins[2] > test_maxs[2]);
 }
 
 #define BACKFACE_EPSILON    0.01f
 
 void GL_DrawBspModel(mmodel_t *model)
 {
+    glDebugGroup_t debug_group = GL_DebugGroupBegin("brush model");
     mface_t *face;
     vec3_t bounds[2];
     vec_t dot;
@@ -392,13 +462,16 @@ void GL_DrawBspModel(mmodel_t *model)
     glStateBits_t skymask;
     int i;
 
-    if (!model->numfaces)
+    if (!model->numfaces) {
+        GL_DebugGroupEnd(&debug_group);
         return;
+    }
 
     if (glr.entrotated) {
         cull = GL_CullSphere(ent->origin, model->radius);
         if (cull == CULL_OUT) {
             c.spheresCulled++;
+            GL_DebugGroupEnd(&debug_group);
             return;
         }
         if (cull == CULL_CLIP) {
@@ -407,6 +480,7 @@ void GL_DrawBspModel(mmodel_t *model)
             cull = GL_CullLocalBox(ent->origin, bounds);
             if (cull == CULL_OUT) {
                 c.rotatedBoxesCulled++;
+                GL_DebugGroupEnd(&debug_group);
                 return;
             }
         }
@@ -418,6 +492,7 @@ void GL_DrawBspModel(mmodel_t *model)
         cull = GL_CullBox(bounds);
         if (cull == CULL_OUT) {
             c.boxesCulled++;
+            GL_DebugGroupEnd(&debug_group);
             return;
         }
         VectorSubtract(glr.fd.vieworg, ent->origin, transformed);
@@ -427,7 +502,7 @@ void GL_DrawBspModel(mmodel_t *model)
 
     GL_RotateForEntity();
 
-    skymask = gl_static.use_bmodel_skies ? GLS_SKY_MASK : 0;
+    skymask = (gl_static.use_bmodel_skies && !(r_fastsky && r_fastsky->integer)) ? GLS_SKY_MASK : 0;
 
     GL_BindArrays(VA_3D);
 
@@ -469,6 +544,7 @@ void GL_DrawBspModel(mmodel_t *model)
     // protect against infinite loop if the same inline model
     // with alpha faces is referenced by multiple entities
     model->drawframe = glr.drawframe;
+    GL_DebugGroupEnd(&debug_group);
 }
 
 #define NODE_CLIPPED    0
@@ -532,9 +608,9 @@ static inline void GL_DrawNode(const mnode_t *node)
         if (gl_dynamic->integer)
             GL_PushLights(face);
 
-        if (face->drawflags & SURF_TRANS_MASK)
+        if (face->drawflags & SURF_TRANS_MASK) {
             GL_AddAlphaFace(face);
-        else
+        } else
             GL_AddSolidFace(face);
     }
 
@@ -570,6 +646,7 @@ static void GL_WorldNode_r(const mnode_t *node, int clipflags)
 
 void GL_DrawWorld(void)
 {
+    glDebugGroup_t debug_group = GL_DebugGroupBegin("world");
     // auto cycle the world frame for texture animation
     gl_world.frame = (int)(glr.fd.time * 2);
 
@@ -578,9 +655,7 @@ void GL_DrawWorld(void)
     tess.dlight_bits = 0;
 
     GL_MarkLeaves();
-
     GL_MarkLights();
-
     R_ClearSkyBox();
 
     GL_LoadMatrix(gl_identity, glr.viewmatrix);
@@ -589,15 +664,22 @@ void GL_DrawWorld(void)
 
     GL_ClearSolidFaces();
 
-    GL_WorldNode_r(gl_static.world.cache->nodes,
-                   gl_cull_nodes->integer ? NODE_CLIPPED : NODE_UNCLIPPED);
+    int clip_mode = gl_cull_nodes->integer ? NODE_CLIPPED : NODE_UNCLIPPED;
+    glCpuProfileGuard_t world_node =
+        GL_ProfileCpuBegin(GL_CPU_PROFILE_WORLD_NODE);
+    GL_WorldNode_r(gl_static.world.cache->nodes, clip_mode);
+    GL_ProfileCpuEnd(&world_node);
 
     if (gl_dynamic->integer)
         GL_UploadLightmaps();
 
+    glGpuProfileGuard_t gpu_world =
+        GL_ProfileGpuBegin(GL_GPU_PROFILE_WORLD_OPAQUE);
     GL_DrawSolidFaces();
+    GL_ProfileGpuEnd(&gpu_world);
 
     GL_Flush3D();
 
     R_DrawSkyBox();
+    GL_DebugGroupEnd(&debug_group);
 }

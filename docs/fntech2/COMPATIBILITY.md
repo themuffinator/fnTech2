@@ -48,7 +48,17 @@ unresolved regressions.
 
 ## Status
 
-- **2026-12-11**: Initial fnTech2 `0.1.0` bootstrap from pinned
+- **2026-12-11 (Vulkan & OpenGL renderer parity)**: Implemented modular
+  in-process `refexport_t` renderer dispatch (`r_renderer` = `opengl` /
+  `vulkan`) with dynamic `VK_NO_PROTOTYPES` Vulkan loading on both Windows x64
+  and Windows x86, adapted WORR (`cae4f51b`, GPL-2.0-or-later) Vulkan and
+  OpenGL parity improvements, added MD3/planar-shadow/cvar-sync/screenshot
+  parity, and verified windowed visual parity and zero-leak live GL ↔ VK
+  switching across `q2re` (Win64) and classic `q2` (Win32)
+  ([record](2026-12-11-vulkan-renderer-parity.md)). Rendering gates for `q2`
+  and `q2re` move to `PARTIAL` (audio/input and full-campaign coverage remain
+  open).
+- **2026-12-11 (Bootstrap)**: Initial fnTech2 `0.1.0` bootstrap from pinned
   `Paril/q2repro` (`d9b75971`) and `res2k/q2proto` (`17cdce41`), adding the
   immutable `com_gameProfile` catalog (`q2`, `q2-demo`, `q2-test`, `q2re`),
   `gameList` command, `homedir` isolation fix, generated docs, and automated
@@ -65,7 +75,7 @@ unresolved regressions.
 | Wire protocol & bidirectional multiplayer interop | Live + Interop | `OPEN` | Retail `3.20` (protocol 34) and earlier point-release interop unverified in fnTech2. |
 | Demo playback & recording (`26`–`34`, Q2PRO) | Fixture + Interop | `OPEN` | Retail demo round-trip and malformed-demo checks open. |
 | Campaign, savegames & load/save round-trip | Live + Interop | `OPEN` | Retail savegame format and campaign transition probes open. |
-| Rendering, audio, input & UI | Live | `OPEN` | Synchronized retail scene checks, OpenAL spatial audio, and HUD/aspect verification open. |
+| Rendering, audio, input & UI | Live | `PARTIAL` | Windowed OpenGL vs. Vulkan visual parity on Windows x86 retail `q2` (`base1` with `gamex86.dll`) verified in [2026-12-11 Vulkan parity](2026-12-11-vulkan-renderer-parity.md). Full campaign/mission-pack rendering, OpenAL spatial audio, and input checks remain open. |
 
 ## Quake II Demo (`q2-demo`) gate matrix
 
@@ -96,5 +106,5 @@ unresolved regressions.
 | Wire protocol & bidirectional KEX / Q2REPRO interop | Live + Interop | `OPEN` | Retail `quake2ex_steam.exe` <-> fnTech2 client/server interop unverified. |
 | Demo playback & recording (`2022`, `1038`) | Fixture + Interop | `OPEN` | Retail KEX demo playback and round-trip probes open. |
 | Campaign, expansions, savegames & weapon wheel | Live | `OPEN` | Base campaign, mission packs, *Call of the Machine*, N64, and save/load verification open. |
-| Rendering (MD5, KFont, per-pixel lighting), audio & input | Live | `OPEN` | Engine `screenshot` validation, OpenAL EFX reverb, and controller/input checks open. |
+| Rendering (MD5, KFont, per-pixel lighting), audio & input | Live | `PARTIAL` | Windowed OpenGL vs. Vulkan visual parity (`base1`, `q2dm1`, Video Setup menu, live GL ↔ VK switching, MD5, KFont, bloom, celshading sync, PNG/JPG/TGA screenshots, `win32wgl` and `sdl`) verified in [2026-12-11 Vulkan parity](2026-12-11-vulkan-renderer-parity.md). Full campaign rendering, OpenAL EFX reverb, and controller/input checks remain open. |
 | Optional online services (Steam / PlayFab) | Unit + Live | `OPEN` | Honest failure when unavailable; no synthesized service success. |

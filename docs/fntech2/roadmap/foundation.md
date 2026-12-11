@@ -76,10 +76,19 @@ packs, all official demos, and `q2test`) and Quake II Rerelease.
 
 ## REND-01 — Modular renderer boundary, Vulkan & path tracing (P2)
 
-- [ ] Introduce a clean pluggable renderer ABI (`gl` + future `vk` with
-  optional path tracing, informed by `fnTech3`'s `code/renderervk` and `WORR`'s
-  renderer experiments).
-- [ ] Add automated screenshot-based renderer parity tests across profiles.
+- [x] Introduce a clean pluggable in-process `refexport_t` renderer ABI
+  (`opengl` + dynamic `VK_NO_PROTOTYPES` `vulkan`, adapted from WORR `cae4f51b`
+  GPL-2.0-or-later) with live `r_renderer` switching, Video Setup selector,
+  bidirectional `gl_*`/`vk_*` cvar synchronization, and automatic OpenGL
+  fallback on Windows x64, Windows x86, and Linux.
+- [x] Bring OpenGL and Vulkan renderers to non-regressive parity (MD2/MD3/MD5,
+  logical `.wal`/`.pcx` override dimensions, classic planar `gl_shadows` +
+  dynamic shadow maps, bloom/HDR/color correction/DOF/CRT, `common/aspect.h`
+  UI/FOV scaling, PNG/JPG/TGA/`quakeXXX` screenshots) with automated C/Python
+  tests and windowed screenshot parity probes across `q2re` and classic `q2`.
+  Evidence: [2026-12-11 Vulkan renderer parity](../2026-12-11-vulkan-renderer-parity.md).
+- [ ] Evaluate optional Vulkan hardware path-tracing backend as a separate
+  future milestone.
 
 ## UXLN-01 — Launcher, demo browser & quality-of-life UX (P2)
 

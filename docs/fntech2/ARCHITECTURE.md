@@ -22,8 +22,9 @@ the unified-engine architecture of
   `17cdce41baa1032dee9e79cfe2f110a90f7b13e8`, supplies the wire and demo
   protocol layer (`q2proto/`).
 - [WORR](https://github.com/DarkMatter-Productions/WORR) (GPL-2.0-or-later,
-  `cae4f51b8c6a6cda5a18419ac54645c0a767adb9`) informs future rendering, UX, and
-  rerelease compatibility tracks.
+  `cae4f51b8c6a6cda5a18419ac54645c0a767adb9`) supplies the Vulkan renderer
+  architecture, GLSL shaders, and shared OpenGL/Vulkan parity front-end
+  adapted into `src/rend_vk/`, `src/renderer/`, and `src/refresh/`.
 
 fnTech2 is engine-only and strictly `GPL-2.0-or-later`. It contains no retail
 game data, maps, models, sounds, `Q2Game.kpf`, proprietary runtimes, or
@@ -110,11 +111,22 @@ protocol coverage for all Q2 demo/test versions) is tracked in the roadmap.
 
 ### Renderer, UI, and audio
 
-- **Renderer**: `src/refresh/` currently provides the inherited Q2PRO/q2repro
-  unified OpenGL renderer (legacy + GLSL shaders, per-pixel lighting, MD3/MD5
-  models, sky, debug overlays). Modern multi-backend rendering (modular
-  renderer boundary, Vulkan, and optional path tracing) is tracked in the
-  roadmap.
+- **Renderer**: `src/renderer/` provides the modular in-process `refexport_t`
+  dispatch layer (`r_renderer` = `opengl` or `vulkan`, selectable from Video
+  Setup or console with live switching and automatic fallback to OpenGL),
+  shared view setup, shadow front-end, DDS/PNG/JPG/TGA image codec helpers, and
+  bidirectional `gl_*`/`vk_*`/`r_*` cvar synchronization.
+  - **OpenGL** (`src/refresh/`): unified GLSL + legacy renderer with per-pixel
+    lighting, shadow maps, bloom, HDR/auto-exposure, color correction/LUT,
+    MD2/MD3/MD5 models, classic planar `gl_shadows`, and `common/aspect.h`
+    FOV/UI scaling.
+  - **Vulkan** (`src/rend_vk/`): dynamic `VK_NO_PROTOTYPES` Vulkan 1.0 backend
+    (`qvk.{h,c}`, loading `vulkan-1.dll` / `libvulkan.so.1` / `libvulkan.1.dylib`
+    on both x64 and x86 without static loader linkage) with embedded SPIR-V
+    shaders, GPU MD2/MD3/MD5/bmodel/particle/beam paths, shadow maps + classic
+    planar `gl_shadows` stencil projection, bloom/DOF/HDR/color correction/CRT
+    post-processing, logical `.wal`/`.pcx` override dimensions, and
+    `common/aspect.h` parity. Optional path tracing remains future roadmap work.
 - **UI**: `src/client/ui/` provides the built-in menu framework (`fntech2.menu`,
   `mapdb.json` episode/level browser, demo/server browsers) alongside
   `src/client/wheel.c` (rerelease weapon wheel and carousel).
@@ -124,8 +136,8 @@ protocol coverage for all Q2 demo/test versions) is tracked in the roadmap.
 
 ## Verification
 
-- `meson test -C <builddir>` runs C unit tests (starting with
-  `game_profile_tests`).
+- `meson test -C <builddir>` runs C unit tests (`game_profile_tests`,
+  `aspect_tests`, `sdl3_tests`, `renderer_tests`, `libpng:pngtest`).
 - `python -m pytest` runs the Python source and documentation contract suite
   (`tests/*_tests.py`).
 - Dated evidence records under `docs/fntech2/` pair human-readable Markdown

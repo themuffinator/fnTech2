@@ -16,8 +16,13 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 */
 
-#include "gl.h"
+#include "shared/shared.h"
+#include "common/common.h"
+#include "common/cvar.h"
+#include "common/math.h"
 #include "common/prompt.h"
+#include "refresh/debug.h"
+#include "refresh/refresh.h"
 #include "debug_fonts/cursive.h"
 #include "debug_fonts/futural.h"
 #include "debug_fonts/futuram.h"
@@ -98,8 +103,11 @@ static cvar_t *gl_debug_font;
 #define GL_DRAWLINEV(s, e) \
     R_AddDebugLine(s, e, color, time, depth_test)
 
-void GL_AddDebugTextLines(const vec3_t origin, const vec3_t angles, const char *text, float size, color_t color, uint32_t time, qboolean depth_test)
+void R_AddDebugText_Lines(const vec3_t vieworg, const vec3_t origin, const vec3_t angles, const char *text, float size, color_t color, uint32_t time, bool depth_test)
 {
+    if (!dbg_font)
+        R_InitDebugText();
+
     int total_lines = 1;
     float scale = (1.0f / dbg_font->height) * (size * 32);
 
@@ -110,14 +118,15 @@ void GL_AddDebugTextLines(const vec3_t origin, const vec3_t angles, const char *
             total_lines++;
     }
 
+    vec3_t bill_angles;
     if (!angles)
     {
         vec3_t d;
-        VectorSubtract(origin, glr.fd.vieworg, d);
+        VectorSubtract(origin, vieworg, d);
         VectorNormalize(d);
         d[2] = 0.0f;
-        vectoangles2(d, d);
-        angles = (const vec_t *) &d;
+        vectoangles2(d, bill_angles);
+        angles = bill_angles;
     }
 
     vec3_t right, up;
@@ -188,7 +197,7 @@ static void gl_debug_font_generator(struct genctx_s *gen)
     }
 }
 
-void GL_InitDebugTextLines(void)
+void R_InitDebugText(void)
 {
     gl_debug_font = Cvar_Get("gl_debug_font", debug_fonts[0].name, 0);
     gl_debug_font->changed = gl_debug_font_changed;

@@ -1,6 +1,9 @@
 # Games Guide
 
-Every build of fnTech2 includes all four initial game profiles. No build flag
+Every build of fnTech2 includes all four initial game profiles and, when
+built with Vulkan headers (`-Dvulkan=auto`, enabled by default when available),
+both the **OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
+`+set r_renderer vulkan`, or via **Video Setup -> renderer**). No build flag
 hides a game. **No profile has full compatibility sign-off yet** — see the
 [compatibility ledger](fntech2/COMPATIBILITY.md) for the exact evidence behind
 each gate.
@@ -18,9 +21,10 @@ each gate.
 - **Protocols (`q2proto`)**: Vanilla `34`, R1Q2 `35`, Q2PRO `36`, and legacy
   demo protocol `26`. Early retail point-release protocols (`26`–`33`) require
   audit and verification.
-- **Current status**: Experimental bootstrap. Profile selection and unit tests
-  pass; retail module, demo, savegame, mission-pack, and bidirectional network
-  gates remain open.
+- **Current status**: Experimental bootstrap. Profile selection, unit tests,
+  and windowed OpenGL/Vulkan parity on Windows x86 (`base1` with retail
+  `gamex86.dll`) are recorded; full mission-pack, demo, savegame, audio, and
+  bidirectional network gates remain open.
 
 ## Quake II Demo (`q2-demo`)
 
@@ -66,6 +70,8 @@ each gate.
 - **Protocols (`q2proto`)**: `Q2REPRO` (`1038`), `KEX_DEMOS` (`2022`), and
   `KEX` (`2023`).
 - **Current status**: Experimental bootstrap on top of `Paril/q2repro`
-  (`d9b75971`). Build and profile tests pass; retail module, campaign/save,
-  demo, rendering, audio, and retail KEX peer interoperability gates remain
-  open in fnTech2's ledger until independently verified here.
+  (`d9b75971`). Build, profile/renderer tests, and windowed OpenGL/Vulkan
+  visual parity (`base1`, `q2dm1`, Video Setup menu, live GL ↔ VK switching)
+  are recorded; full campaign/save, demo, audio, input, and retail KEX peer
+  interoperability gates remain open in fnTech2's ledger until independently
+  verified here.

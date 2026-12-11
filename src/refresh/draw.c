@@ -225,7 +225,7 @@ void GL_Blend(void)
     }
 }
 
-void R_SetClipRect(const clipRect_t *clip)
+void GL_R_SetClipRect(const clipRect_t *clip)
 {
     clipRect_t rc;
     float scale;
@@ -267,7 +267,7 @@ clear:
     draw.scissor = true;
 }
 
-float R_ClampScale(cvar_t *var)
+float GL_R_ClampScale(cvar_t *var)
 {
     if (!var)
         return 1.0f;
@@ -281,7 +281,7 @@ float R_ClampScale(cvar_t *var)
     return Aspect_ClampScale(r_config.width, r_config.height, dpi_scale, requested);
 }
 
-void R_SetScale(float scale)
+void GL_R_SetScale(float scale)
 {
     if (draw.scale == scale)
         return;
@@ -294,7 +294,7 @@ void R_SetScale(float scale)
     draw.scale = scale;
 }
 
-void R_DrawStretchPic(int x, int y, int w, int h, color_t color, qhandle_t pic)
+void GL_R_DrawStretchPic(int x, int y, int w, int h, color_t color, qhandle_t pic)
 {
     const image_t *image = IMG_ForHandle(pic);
 
@@ -302,7 +302,21 @@ void R_DrawStretchPic(int x, int y, int w, int h, color_t color, qhandle_t pic)
                   color, image);
 }
 
-void R_DrawStretchRotatePic(int x, int y, int w, int h, color_t color, float angle, int pivot_x, int pivot_y, qhandle_t pic)
+void GL_R_DrawStretchSubPic(int x, int y, int w, int h,
+                            float s1, float t1, float s2, float t2,
+                            color_t color, qhandle_t pic)
+{
+    const image_t *image = IMG_ForHandle(pic);
+    float ds = image->sh - image->sl;
+    float dt = image->th - image->tl;
+
+    GL_StretchPic(x, y, w, h,
+                  image->sl + (s1 * ds), image->tl + (t1 * dt),
+                  image->sl + (s2 * ds), image->tl + (t2 * dt),
+                  color, image);
+}
+
+void GL_R_DrawStretchRotatePic(int x, int y, int w, int h, color_t color, float angle, int pivot_x, int pivot_y, qhandle_t pic)
 {
     image_t *image = IMG_ForHandle(pic);
 
@@ -310,7 +324,7 @@ void R_DrawStretchRotatePic(int x, int y, int w, int h, color_t color, float ang
                         angle, pivot_x, pivot_y, color, image);
 }
 
-void R_DrawKeepAspectPic(int x, int y, int w, int h, color_t color, qhandle_t pic)
+void GL_R_DrawKeepAspectPic(int x, int y, int w, int h, color_t color, qhandle_t pic)
 {
     const image_t *image = IMG_ForHandle(pic);
 
@@ -340,7 +354,7 @@ void R_DrawKeepAspectPic(int x, int y, int w, int h, color_t color, qhandle_t pi
     GL_StretchPic(x, y, w, h, s1, t1, s2, t2, color, image);
 }
 
-void R_DrawPic(int x, int y, color_t color, qhandle_t pic)
+void GL_R_DrawPic(int x, int y, color_t color, qhandle_t pic)
 {
     const image_t *image = IMG_ForHandle(pic);
 
@@ -348,33 +362,52 @@ void R_DrawPic(int x, int y, color_t color, qhandle_t pic)
                   image->sl, image->tl, image->sh, image->th, color, image);
 }
 
-void R_DrawStretchRaw(int x, int y, int w, int h)
+void GL_R_DrawStretchRaw(int x, int y, int w, int h)
 {
     GL_StretchPic_(x, y, w, h, 0, 0, 1, 1, COLOR_WHITE, TEXNUM_RAW, 0);
 }
 
-void R_UpdateRawPic(int pic_w, int pic_h, const uint32_t *pic)
+void GL_R_UpdateRawPic(int pic_w, int pic_h, const uint32_t *pic)
 {
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_RAW);
     qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pic_w, pic_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pic);
 }
 
+bool GL_R_UpdateImageRGBA(qhandle_t handle, int width, int height, const byte *pic)
+{
+    if (!handle || !pic)
+        return false;
+
+    image_t *image = IMG_ForHandle(handle);
+    if (!image || !image->texnum || (image->flags & IF_SCRAP))
+        return false;
+
+    if (image->upload_width != width || image->upload_height != height)
+        return false;
+
+    GL_ForceTexture(TMU_TEXTURE, image->texnum);
+    qglTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pic);
+    c.texUploads++;
+    c.textureUploadBytes += (uint64_t)width * (uint64_t)height * 4ULL;
+    return true;
+}
+
 #define DIV64 (1.0f / 64.0f)
 
-void R_TileClear(int x, int y, int w, int h, qhandle_t pic)
+void GL_R_TileClear(int x, int y, int w, int h, qhandle_t pic)
 {
     GL_StretchPic(x, y, w, h, x * DIV64, y * DIV64,
                   (x + w) * DIV64, (y + h) * DIV64, COLOR_WHITE, IMG_ForHandle(pic));
 }
 
-void R_DrawFill8(int x, int y, int w, int h, int c)
+void GL_R_DrawFill8(int x, int y, int w, int h, int c)
 {
     if (!w || !h)
         return;
     GL_StretchPic_(x, y, w, h, 0, 0, 1, 1, COLOR_U32(d_8to24table[c & 0xff]), TEXNUM_WHITE, 0);
 }
 
-void R_DrawFill32(int x, int y, int w, int h, color_t color)
+void GL_R_DrawFill32(int x, int y, int w, int h, color_t color)
 {
     if (!w || !h)
         return;
@@ -415,7 +448,7 @@ static inline void draw_char(int x, int y, int w, int h, int flags, int c, color
                   s + 0.0625f, t + 0.0625f, color, image);
 }
 
-void R_DrawChar(int x, int y, int flags, int c, color_t color, qhandle_t font)
+void GL_R_DrawChar(int x, int y, int flags, int c, color_t color, qhandle_t font)
 {
     if (gl_fontshadow->integer > 0)
         flags |= UI_DROPSHADOW;
@@ -423,12 +456,12 @@ void R_DrawChar(int x, int y, int flags, int c, color_t color, qhandle_t font)
     draw_char(x, y, CONCHAR_WIDTH, CONCHAR_HEIGHT, flags, c & 255, color, IMG_ForHandle(font));
 }
 
-void R_DrawStretchChar(int x, int y, int w, int h, int flags, int c, color_t color, qhandle_t font)
+void GL_R_DrawStretchChar(int x, int y, int w, int h, int flags, int c, color_t color, qhandle_t font)
 {
     draw_char(x, y, w, h, flags, c & 255, color, IMG_ForHandle(font));
 }
 
-int R_DrawStringStretch(int x, int y, int scale, int flags, size_t maxlen, const char *s, color_t color, qhandle_t font)
+int GL_R_DrawStringStretch(int x, int y, int scale, int flags, size_t maxlen, const char *s, color_t color, qhandle_t font)
 {
     const image_t *image = IMG_ForHandle(font);
 
@@ -492,81 +525,9 @@ static inline int draw_kfont_char(int x, int y, int scale, int flags, uint32_t c
     return ch->w * scale;
 }
 
-int R_DrawKFontChar(int x, int y, int scale, int flags, uint32_t codepoint, color_t color, const kfont_t *kfont)
+int GL_R_DrawKFontChar(int x, int y, int scale, int flags, uint32_t codepoint, color_t color, const kfont_t *kfont)
 {
     return draw_kfont_char(x, y, scale, flags, codepoint, color, kfont);
-}
-
-const kfont_char_t *SCR_KFontLookup(const kfont_t *kfont, uint32_t codepoint)
-{
-    if (codepoint < KFONT_ASCII_MIN || codepoint > KFONT_ASCII_MAX)
-        return NULL;
-
-    const kfont_char_t *ch = &kfont->chars[codepoint - KFONT_ASCII_MIN];
-
-    if (!ch->w)
-        return NULL;
-
-    return ch;
-}
-
-void SCR_LoadKFont(kfont_t *font, const char *filename)
-{
-    memset(font, 0, sizeof(*font));
-
-    char *buffer;
-
-    if (FS_LoadFile(filename, (void **) &buffer) < 0)
-        return;
-
-    const char *data = buffer;
-
-    while (true) {
-        const char *token = COM_Parse(&data);
-
-        if (!*token)
-            break;
-
-        if (!strcmp(token, "texture")) {
-            token = COM_Parse(&data);
-            font->pic = R_RegisterFont(va("/%s", token));
-        } else if (!strcmp(token, "unicode")) {
-        } else if (!strcmp(token, "mapchar")) {
-            token = COM_Parse(&data);
-
-            while (true) {
-                token = COM_Parse(&data);
-
-                if (!strcmp(token, "}"))
-                    break;
-
-                uint32_t codepoint = strtoul(token, NULL, 10);
-                uint32_t x, y, w, h;
-                
-                x = strtoul(COM_Parse(&data), NULL, 10);
-                y = strtoul(COM_Parse(&data), NULL, 10);
-                w = strtoul(COM_Parse(&data), NULL, 10);
-                h = strtoul(COM_Parse(&data), NULL, 10);
-                COM_Parse(&data);
-
-                codepoint -= KFONT_ASCII_MIN;
-
-                if (codepoint < KFONT_ASCII_MAX) {
-                    font->chars[codepoint].x = x;
-                    font->chars[codepoint].y = y;
-                    font->chars[codepoint].w = w;
-                    font->chars[codepoint].h = h;
-
-                    font->line_height = max(font->line_height, h);
-                }
-            }
-        }
-    }
-    
-    font->sw = 1.0f / IMG_ForHandle(font->pic)->width;
-    font->sh = 1.0f / IMG_ForHandle(font->pic)->height;
-
-    FS_FreeFile(buffer);
 }
 
 qhandle_t r_charset;

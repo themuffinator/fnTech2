@@ -19,8 +19,20 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #pragma once
 
 #if USE_SDL
+#if defined(__has_include)
+#if __has_include(<SDL3/SDL_opengl.h>)
 #include <SDL3/SDL_opengl.h>
+#elif __has_include(<SDL_opengl.h>)
+#include <SDL_opengl.h>
 #else
+#define QGL_FALLBACK_GL_HEADERS 1
+#endif
+#else
+#include <SDL3/SDL_opengl.h>
+#endif
+#endif
+
+#if !USE_SDL || defined(QGL_FALLBACK_GL_HEADERS)
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN 1
 #include <windows.h>
@@ -37,6 +49,33 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define GL_TEXTURE_MAX_ANISOTROPY 0x84FE
 #define GL_MAX_TEXTURE_MAX_ANISOTROPY 0x84FF
 #endif
+#ifndef GL_TEXTURE_2D_ARRAY
+#define GL_TEXTURE_2D_ARRAY 0x8C1A
+#endif
+#ifndef GL_TEXTURE_COMPARE_MODE
+#define GL_TEXTURE_COMPARE_MODE 0x884C
+#endif
+#ifndef GL_TEXTURE_COMPARE_FUNC
+#define GL_TEXTURE_COMPARE_FUNC 0x884D
+#endif
+#ifndef GL_COMPARE_REF_TO_TEXTURE
+#define GL_COMPARE_REF_TO_TEXTURE 0x884E
+#endif
+#ifndef GL_DEPTH_COMPONENT24
+#define GL_DEPTH_COMPONENT24 0x81A6
+#endif
+#ifndef GL_TIME_ELAPSED
+#define GL_TIME_ELAPSED 0x88BF
+#endif
+#ifndef GL_TIMESTAMP
+#define GL_TIMESTAMP 0x8E28
+#endif
+#ifndef GL_QUERY_RESULT_NO_WAIT
+#define GL_QUERY_RESULT_NO_WAIT 0x9194
+#endif
+#ifndef GL_DEBUG_SOURCE_APPLICATION
+#define GL_DEBUG_SOURCE_APPLICATION 0x824A
+#endif
 
 // GL 1.1
 QGLAPI void (APIENTRYP qglBindTexture)(GLenum target, GLuint texture);
@@ -45,6 +84,7 @@ QGLAPI void (APIENTRYP qglClearColor)(GLfloat red, GLfloat green, GLfloat blue, 
 QGLAPI void (APIENTRYP qglClear)(GLbitfield mask);
 QGLAPI void (APIENTRYP qglClearStencil)(GLint s);
 QGLAPI void (APIENTRYP qglColorMask)(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha);
+QGLAPI void (APIENTRYP qglCopyTexSubImage2D)(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height);
 QGLAPI void (APIENTRYP qglCullFace)(GLenum mode);
 QGLAPI void (APIENTRYP qglDeleteTextures)(GLsizei n, const GLuint *textures);
 QGLAPI void (APIENTRYP qglDepthFunc)(GLenum func);
@@ -64,9 +104,11 @@ QGLAPI GLboolean (APIENTRYP qglIsEnabled)(GLenum cap);
 QGLAPI void (APIENTRYP qglLineWidth)(GLfloat width);
 QGLAPI void (APIENTRYP qglPixelStorei)(GLenum pname, GLint param);
 QGLAPI void (APIENTRYP qglPolygonOffset)(GLfloat factor, GLfloat units);
+QGLAPI void (APIENTRYP qglReadBuffer)(GLenum mode);
 QGLAPI void (APIENTRYP qglReadPixels)(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels);
 QGLAPI void (APIENTRYP qglScissor)(GLint x, GLint y, GLsizei width, GLsizei height);
 QGLAPI void (APIENTRYP qglStencilFunc)(GLenum func, GLint ref, GLuint mask);
+QGLAPI void (APIENTRYP qglStencilMask)(GLuint mask);
 QGLAPI void (APIENTRYP qglStencilOp)(GLenum fail, GLenum zfail, GLenum zpass);
 QGLAPI void (APIENTRYP qglTexImage2D)(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void *pixels);
 QGLAPI void (APIENTRYP qglTexParameterf)(GLenum target, GLenum pname, GLfloat param);
@@ -116,6 +158,10 @@ QGLAPI void (APIENTRYP qglEndQuery)(GLenum target);
 QGLAPI void (APIENTRYP qglGenQueries)(GLsizei n, GLuint *ids);
 QGLAPI void (APIENTRYP qglGetQueryObjectuiv)(GLuint id, GLenum pname, GLuint *params);
 
+// GL 3.3 / GL_ARB_timer_query
+QGLAPI void (APIENTRYP qglGetQueryObjectui64v)(GLuint id, GLenum pname, GLuint64 *params);
+QGLAPI void (APIENTRYP qglQueryCounter)(GLuint id, GLenum target);
+
 // GL 2.0
 QGLAPI void (APIENTRYP qglAttachShader)(GLuint program, GLuint shader);
 QGLAPI void (APIENTRYP qglBindAttribLocation)(GLuint program, GLuint index, const GLchar *name);
@@ -152,13 +198,16 @@ QGLAPI void (APIENTRYP qglDeleteRenderbuffers)(GLsizei n, const GLuint *renderbu
 QGLAPI void (APIENTRYP qglDeleteVertexArrays)(GLsizei n, const GLuint *arrays);
 QGLAPI void (APIENTRYP qglFramebufferRenderbuffer)(GLenum target, GLenum attachment, GLenum renderbuffertarget, GLuint renderbuffer);
 QGLAPI void (APIENTRYP qglFramebufferTexture2D)(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level);
+QGLAPI void (APIENTRYP qglFramebufferTextureLayer)(GLenum target, GLenum attachment, GLuint texture, GLint level, GLint layer);
 QGLAPI void (APIENTRYP qglGenFramebuffers)(GLsizei n, GLuint *framebuffers);
 QGLAPI void (APIENTRYP qglGenRenderbuffers)(GLsizei n, GLuint *renderbuffers);
 QGLAPI void (APIENTRYP qglGenVertexArrays)(GLsizei n, GLuint *arrays);
 QGLAPI void (APIENTRYP qglGenerateMipmap)(GLenum target);
 QGLAPI void (APIENTRYP qglGetFramebufferAttachmentParameteriv)(GLenum target, GLenum attachment, GLenum pname, GLint *params);
 QGLAPI const GLubyte *(APIENTRYP qglGetStringi)(GLenum name, GLuint index);
+QGLAPI void (APIENTRYP qglCopyTexSubImage3D)(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLint x, GLint y, GLsizei width, GLsizei height);
 QGLAPI void (APIENTRYP qglRenderbufferStorage)(GLenum target, GLenum internalformat, GLsizei width, GLsizei height);
+QGLAPI void (APIENTRYP qglTexImage3D)(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLsizei depth, GLint border, GLenum format, GLenum type, const void *pixels);
 QGLAPI void (APIENTRYP qglVertexAttribIPointer)(GLuint index, GLint size, GLenum type, GLsizei stride, const void *pointer);
 
 // GL 3.0, not ES
@@ -182,6 +231,8 @@ QGLAPI void (APIENTRYP qglDepthRangef)(GLfloat n, GLfloat f);
 // GL 4.3
 QGLAPI void (APIENTRYP qglDebugMessageCallback)(GLDEBUGPROC callback, const void *userParam);
 QGLAPI void (APIENTRYP qglDebugMessageControl)(GLenum source, GLenum type, GLenum severity, GLsizei count, const GLuint *ids, GLboolean enabled);
+QGLAPI void (APIENTRYP qglPushDebugGroup)(GLenum source, GLuint id, GLsizei length, const GLchar *message);
+QGLAPI void (APIENTRYP qglPopDebugGroup)(void);
 
 // GL 4.4
 QGLAPI void (APIENTRYP qglBindTextures)(GLuint first, GLsizei count, const GLuint *textures);

@@ -46,9 +46,10 @@ typedef enum {
 #if USE_JPG
     IM_JPG,
 #endif
-#if USE_PNG
+#if USE_PNG || USE_STB_PNG
     IM_PNG,
 #endif
+    IM_DDS,
     IM_MAX
 } imageformat_t;
 
@@ -64,6 +65,7 @@ typedef struct image_s {
     unsigned        texnum, texnum2; // gl texture binding
     float           sl, sh, tl, th;
     float           aspect;
+    uint64_t        last_modified;
 } image_t;
 
 #define MAX_RIMAGES     8192

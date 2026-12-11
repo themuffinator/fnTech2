@@ -332,6 +332,8 @@ void BSP_Free(bsp_t *bsp)
     }
     Q_assert(bsp->refcount > 0);
     if (--bsp->refcount == 0) {
+        Z_Free(bsp->pvs_matrix);
+        Z_Free(bsp->pvs2_matrix);
         Hunk_Free(&bsp->hunk);
         List_Remove(&bsp->entry);
 #if USE_REF
@@ -953,6 +955,20 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
 
     Hunk_End(&bsp->hunk);
 
+    if (bsp->vis && bsp->visrowsize > 0 && bsp->vis->numclusters > 0 &&
+        bsp->vis->numclusters <= MAX_MAP_CLUSTERS) {
+        size_t matrix_size = (size_t)bsp->visrowsize * (size_t)bsp->vis->numclusters;
+        byte *pvs_matrix = Z_Mallocz(matrix_size);
+        visrow_t row;
+
+        for (uint32_t cluster = 0; cluster < bsp->vis->numclusters; cluster++) {
+            BSP_ClusterVis(bsp, &row, (int)cluster, DVIS_PVS);
+            memcpy(pvs_matrix + (size_t)bsp->visrowsize * cluster, row.b, bsp->visrowsize);
+        }
+
+        bsp->pvs_matrix = pvs_matrix;
+    }
+
     List_Append(&bsp_cache, &bsp->entry);
 
     FS_FreeFile(buf);
@@ -1100,13 +1116,35 @@ void BSP_TransformedLightPoint(lightpoint_t *point, const vec3_t start, const ve
 
 #endif
 
+byte *BSP_GetPvs(bsp_t *bsp, int cluster)
+{
+    if (!bsp || !bsp->vis || !bsp->pvs_matrix)
+        return NULL;
+
+    if (cluster < 0 || cluster >= (int)bsp->vis->numclusters)
+        return NULL;
+
+    return bsp->pvs_matrix + (size_t)bsp->visrowsize * (size_t)cluster;
+}
+
+byte *BSP_GetPvs2(bsp_t *bsp, int cluster)
+{
+    if (!bsp || !bsp->vis || !bsp->pvs2_matrix)
+        return NULL;
+
+    if (cluster < 0 || cluster >= (int)bsp->vis->numclusters)
+        return NULL;
+
+    return bsp->pvs2_matrix + (size_t)bsp->visrowsize * (size_t)cluster;
+}
+
 void BSP_ClusterVis(const bsp_t *bsp, visrow_t *mask, int cluster, int vis)
 {
     const byte  *in, *in_end;
     byte        *out, *out_end;
     int         c;
 
-    Q_assert(vis == DVIS_PVS || vis == DVIS_PHS);
+    Q_assert(vis == DVIS_PVS || vis == DVIS_PHS || vis == DVIS_PVS2);
 
     if (!bsp || !bsp->vis) {
         memset(mask, 0xff, sizeof(*mask));
@@ -1118,6 +1156,23 @@ void BSP_ClusterVis(const bsp_t *bsp, visrow_t *mask, int cluster, int vis)
     }
     if (cluster < 0 || cluster >= bsp->vis->numclusters) {
         Com_Error(ERR_DROP, "%s: bad cluster", __func__);
+    }
+
+    if (vis == DVIS_PVS2) {
+        const byte *row = BSP_GetPvs2((bsp_t *)bsp, cluster);
+        if (row) {
+            memcpy(mask->b, row, bsp->visrowsize);
+            return;
+        }
+        vis = DVIS_PVS;
+    }
+
+    if (vis == DVIS_PVS) {
+        const byte *row = BSP_GetPvs((bsp_t *)bsp, cluster);
+        if (row) {
+            memcpy(mask->b, row, bsp->visrowsize);
+            return;
+        }
     }
 
     // decompress vis

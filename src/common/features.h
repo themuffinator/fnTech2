@@ -91,6 +91,9 @@ static const char *Com_GetFeatures(void)
 #if USE_FPS
     "variable-fps "
 #endif
+#if USE_VULKAN
+    "vulkan "
+#endif
 #if USE_WAYLAND
     "wayland "
 #endif

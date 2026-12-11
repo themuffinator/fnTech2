@@ -69,10 +69,14 @@ fnTech3 unified feature set:
 - **Modular protocol support (`q2proto`)** — vanilla `34`, legacy `26` demos,
   R1Q2 `35`, Q2PRO `36`, Q2REPRO `1038`, and KEX `2022`/`2023` codecs, to be
   extended cleanly for all official Q2 demo/test protocol variants.
-- **Modern rendering baseline & roadmap** — unified OpenGL renderer with
-  per-pixel lighting, MD3/MD5 models, PNG/JPEG/TGA textures, and high-DPI
-  SDL3/Win32 windowing; roadmap tracks Vulkan and path-traced lighting inspired
-  by fnTech3 and WORR.
+- **Dual OpenGL & Vulkan renderers** — modular in-process renderer dispatch
+  (`r_renderer` = `opengl` or `vulkan`, switchable live from Video Setup or
+  console with automatic OpenGL fallback). Both backends share per-pixel
+  lighting, dynamic shadow maps + classic planar `gl_shadows`, bloom, HDR,
+  color correction/LUT, MD2/MD3/MD5 models, PNG/JPEG/TGA/DDS textures,
+  bidirectional `gl_*`/`vk_*` cvar sync, and high-DPI SDL3/Win32 windowing;
+  Vulkan loads dynamically at runtime (`vulkan-1.dll` / `libvulkan.so.1`) on
+  both x64 and x86 builds without static SDK linkage.
 - **Spatial audio** — OpenAL Soft backend with EFX reverb (`al_reverb`), Ogg
   Vorbis / PCM music playback, and legacy software mixer option.
 - **Rerelease content support** — `.kpf`/`.pak`/`.pkz` natural-sorted
@@ -156,8 +160,9 @@ fnTech2 builds directly on
 [res2k/q2proto](https://github.com/res2k/q2proto),
 [Q2PRO](https://github.com/skullernet/q2pro), and id Software's GPL Quake II
 release, following the unified-engine model of
-[fnTech3](https://github.com/themuffinator/fnTech3) with insight and
-inspiration from [WORR](https://github.com/DarkMatter-Productions/WORR).
+[fnTech3](https://github.com/themuffinator/fnTech3) and adapting GPL-2.0-or-later
+Vulkan/OpenGL renderer components from
+[WORR](https://github.com/DarkMatter-Productions/WORR).
 
 See [CREDITS.md](CREDITS.md) for pinned source lineage and acknowledgements,
 and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party licenses.

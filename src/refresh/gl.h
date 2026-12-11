@@ -30,6 +30,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/video.h"
 #include "client/client.h"
 #include "refresh/refresh.h"
+#include "refresh/debug.h"
+#include "renderer/renderer_backend.h"
+#include "renderer/shadow_frontend.h"
 #include "system/hunk.h"
 #include "images.h"
 #include "qgl.h"
@@ -56,7 +59,7 @@ typedef uint64_t glStateBits_t;
 #define TAB_COS(x)  gl_static.sintab[((x) + 64) & 255]
 
 // auto textures
-#define NUM_AUTO_TEXTURES       13
+#define NUM_AUTO_TEXTURES       20
 #define AUTO_TEX(n)             gl_static.texnums[n]
 
 #define TEXNUM_DEFAULT          AUTO_TEX(0)
@@ -72,12 +75,22 @@ typedef uint64_t glStateBits_t;
 #define TEXNUM_PP_BLOOM         AUTO_TEX(10)
 #define TEXNUM_PP_BLUR_0        AUTO_TEX(11)
 #define TEXNUM_PP_BLUR_1        AUTO_TEX(12)
+#define TEXNUM_PP_DEPTH         AUTO_TEX(13)
+#define TEXNUM_PP_CRT           AUTO_TEX(14)
+#define TEXNUM_PP_REFRACT       AUTO_TEX(15)
+#define TEXNUM_PP_POST          AUTO_TEX(16)
+#define TEXNUM_PP_BLOOM_MIP     AUTO_TEX(17)
+#define TEXNUM_PP_EXPOSURE_0    AUTO_TEX(18)
+#define TEXNUM_PP_EXPOSURE_1    AUTO_TEX(19)
 
 // framebuffers
-#define FBO_COUNT   3
+#define FBO_COUNT   6
 #define FBO_SCENE   gl_static.framebuffers[0]
 #define FBO_BLUR_0  gl_static.framebuffers[1]
 #define FBO_BLUR_1  gl_static.framebuffers[2]
+#define FBO_CRT     gl_static.framebuffers[3]
+#define FBO_POST    gl_static.framebuffers[4]
+#define FBO_EXPOSURE gl_static.framebuffers[5]
 
 typedef struct {
     GLuint query;
@@ -99,11 +112,13 @@ typedef struct {
         GLuint      buffer;
         size_t      buffer_size;
         vec_t       size;
+        bool        has_trans_warp;
     } world;
     GLuint          renderbuffer;
     GLuint          framebuffers[FBO_COUNT];
     GLuint          uniform_buffer;
     GLuint          dlight_buffer;
+    GLuint          shadow_buffer;
 #if USE_MD5
     GLuint          skeleton_buffer;
     GLuint          skeleton_tex[2];
@@ -121,6 +136,11 @@ typedef struct {
     uint32_t        inverse_intensity_33;
     uint32_t        inverse_intensity_66;
     uint32_t        inverse_intensity_100;
+    int             overbright_bits;
+    int             map_overbright_bits;
+    int             map_overbright_cap;
+    int             lightmap_shift;
+    float           identity_light;
     int             nolm_mask;
     int             hunk_align;
     float           sintab[256];
@@ -129,6 +149,9 @@ typedef struct {
     vec4_t          clearcolor;
     hash_map_t      *queries;
     hash_map_t      *programs;
+    bool            hdr_active;
+    bool            postfx_bloom_mrt;
+    bool            postfx_dof;
 } glStatic_t;
 
 typedef struct {
@@ -160,6 +183,11 @@ typedef struct {
     glStateBits_t   fog_bits, fog_bits_sky;
     glStateBits_t   ppl_bits;
     uint64_t        ppl_dlight_bits;
+    uint64_t        ppl_dlight_receiver_key;
+    int             render_width;
+    int             render_height;
+    float           render_scale_w;
+    float           render_scale_h;
     int             framebuffer_width;
     int             framebuffer_height;
     bool            framebuffer_ok;
@@ -182,6 +210,8 @@ typedef enum {
     QGL_CAP_LINE_SMOOTH                 = BIT(12),
     QGL_CAP_BUFFER_TEXTURE              = BIT(13),
     QGL_CAP_SHADER_STORAGE              = BIT(14),
+    QGL_CAP_TIMER_QUERY                 = BIT(15),
+    QGL_CAP_DEBUG_GROUPS                = BIT(16),
     QGL_CAP_SKELETON_MASK               = QGL_CAP_BUFFER_TEXTURE | QGL_CAP_SHADER_STORAGE,
 } glcap_t;
 
@@ -238,9 +268,91 @@ typedef struct {
     int dlightsNotUsed;
     int dlightsUsed;
     int dlightsEntCulled;
+    uint64_t streamedVertexBytes;
+    uint64_t streamedIndexBytes;
+    uint64_t textureUploadBytes;
 } statCounters_t;
 
 extern statCounters_t c;
+
+typedef enum {
+    GL_CPU_PROFILE_FRAME,
+    GL_CPU_PROFILE_MARK_LEAVES,
+    GL_CPU_PROFILE_MARK_LIGHTS,
+    GL_CPU_PROFILE_WORLD_NODE,
+    GL_CPU_PROFILE_DRAW_SOLID_FACES,
+    GL_CPU_PROFILE_PUSH_LIGHTS,
+    GL_CPU_PROFILE_UPLOAD_LIGHTMAPS,
+    GL_CPU_PROFILE_PARTICLES,
+    GL_CPU_PROFILE_BEAMS,
+    GL_CPU_PROFILE_ALIAS_MODELS,
+    GL_CPU_PROFILE_POSTFX,
+    GL_CPU_PROFILE_COUNT
+} glCpuProfileScope_t;
+
+typedef struct {
+    glCpuProfileScope_t scope;
+    uint64_t start_us;
+    bool active;
+} glCpuProfileGuard_t;
+
+typedef enum {
+    GL_GPU_PROFILE_WORLD_OPAQUE,
+    GL_GPU_PROFILE_LIGHTMAP_UPDATE,
+    GL_GPU_PROFILE_EFFECTS,
+    GL_GPU_PROFILE_TRANSPARENT,
+    GL_GPU_PROFILE_POSTFX,
+    GL_GPU_PROFILE_COUNT
+} glGpuProfileScope_t;
+
+typedef struct {
+    glGpuProfileScope_t scope;
+    int slot;
+    bool active;
+} glGpuProfileGuard_t;
+
+typedef struct {
+    bool active;
+} glDebugGroup_t;
+
+typedef struct {
+    statCounters_t counters;
+    unsigned frame_number;
+    int nodes_visible;
+    int total_entities;
+    int total_dlights;
+    int total_particles;
+    bool shaders_used;
+    bool gpu_lerp_used;
+    bool world_static_vbo_used;
+    bool ppl_used;
+    uint64_t cpu_us[GL_CPU_PROFILE_COUNT];
+    uint64_t gpu_ns[GL_GPU_PROFILE_COUNT];
+    uint64_t gpu_frame_ns;
+    uint32_t gpu_available_mask;
+    bool gpu_frame_valid;
+    int gpu_pending;
+    int gpu_missed;
+} glFrameTelemetry_t;
+
+extern glFrameTelemetry_t gl_telemetry;
+
+void GL_ProfileInit(void);
+void GL_ProfileShutdown(void);
+void GL_ProfileBeginFrame(void);
+void GL_ProfileEndFrame(void);
+void GL_ProfileGpuFrameBegin(void);
+void GL_ProfileGpuFrameEnd(void);
+void GL_PrintStats(void);
+glCpuProfileGuard_t GL_ProfileCpuBegin(glCpuProfileScope_t scope);
+void GL_ProfileCpuEnd(glCpuProfileGuard_t *guard);
+glGpuProfileGuard_t GL_ProfileGpuBegin(glGpuProfileScope_t scope);
+void GL_ProfileGpuEnd(glGpuProfileGuard_t *guard);
+glDebugGroup_t GL_DebugGroupBegin(const char *name);
+void GL_DebugGroupEnd(glDebugGroup_t *group);
+float GL_ProfileCpuMilliseconds(glCpuProfileScope_t scope);
+float GL_ProfileGpuMilliseconds(glGpuProfileScope_t scope);
+float GL_ProfileGpuFrameMilliseconds(void);
 
 // regular variables
 extern cvar_t *gl_partscale;
@@ -253,7 +365,11 @@ extern cvar_t *gl_modulate;
 extern cvar_t *gl_modulate_world;
 extern cvar_t *gl_coloredlightmaps;
 extern cvar_t *gl_lightmap_bits;
+extern cvar_t *r_overBrightBits;
+extern cvar_t *r_mapOverBrightBits;
+extern cvar_t *r_mapOverBrightCap;
 extern cvar_t *gl_brightness;
+extern cvar_t *r_lightmap_brightness;
 extern cvar_t *gl_dynamic;
 extern cvar_t *gl_dlight_falloff;
 extern cvar_t *gl_modulate_entities;
@@ -261,6 +377,21 @@ extern cvar_t *gl_glowmap_intensity;
 extern cvar_t *gl_flarespeed;
 extern cvar_t *gl_fontshadow;
 extern cvar_t *gl_shaders;
+
+static inline float GL_DlightInfluenceRadius(const dlight_t *dl);
+
+static inline float GL_DlightCullRadius(const dlight_t *dl, vec3_t out_center)
+{
+    float radius = GL_DlightInfluenceRadius(dl);
+
+    VectorCopy(dl->origin, out_center);
+    if (dl->conecos != 0.0f) {
+        VectorCopy(dl->sphere, out_center);
+        radius = max(radius, dl->sphere[3] + DLIGHT_CUTOFF);
+    }
+
+    return radius;
+}
 #if USE_MD5
 extern cvar_t *gl_md5_load;
 extern cvar_t *gl_md5_use;
@@ -268,12 +399,16 @@ extern cvar_t *gl_md5_distance;
 #endif
 extern cvar_t *gl_damageblend_frac;
 extern cvar_t *gl_waterwarp;
+extern cvar_t *gl_warp_refraction;
 extern cvar_t *gl_bloom;
+extern cvar_t *gl_bloom_downscale;
 extern cvar_t *gl_bloom_height;
+extern cvar_t *r_dof_allow_stencil;
 
 // development variables
 extern cvar_t *gl_znear;
 extern cvar_t *gl_drawsky;
+extern cvar_t *r_fastsky;
 extern cvar_t *gl_showtris;
 #if USE_DEBUG
 extern cvar_t *gl_nobind;
@@ -287,13 +422,18 @@ extern cvar_t *gl_clear;
 extern cvar_t *gl_novis;
 extern cvar_t *gl_lockpvs;
 extern cvar_t *gl_lightmap;
+extern cvar_t *r_lightmap;
 extern cvar_t *gl_fullbright;
 extern cvar_t *gl_vertexlight;
 extern cvar_t *gl_lightgrid;
+extern cvar_t *r_lightgrid;
 extern cvar_t *gl_showerrors;
 extern cvar_t *gl_per_pixel_lighting; // use_shaders only
 
 extern int32_t gl_shaders_modified;
+
+void GL_UpdateOverbright(void);
+void GL_RebuildGammaTables(void);
 
 typedef enum {
     CULL_OUT,
@@ -307,6 +447,54 @@ glCullResult_t GL_CullLocalBox(const vec3_t origin, const vec3_t bounds[2]);
 
 bool GL_AllocBlock(int width, int height, uint16_t *inuse,
                    int w, int h, int *s, int *t);
+
+static inline void GL_ShiftLightmapBytes(const byte in[3], float out[3])
+{
+    int shift = gl_static.lightmap_shift;
+    int cap = gl_static.map_overbright_cap;
+    int r = in[0];
+    int g = in[1];
+    int b = in[2];
+
+    if (shift > 0) {
+        r = in[0] << shift;
+        g = in[1] << shift;
+        b = in[2] << shift;
+
+        if ((r | g | b) > 255) {
+            int max = r > g ? r : g;
+            if (b > max)
+                max = b;
+            r = r * 255 / max;
+            g = g * 255 / max;
+            b = b * 255 / max;
+        }
+    } else if (shift < 0) {
+        r = in[0] >> -shift;
+        g = in[1] >> -shift;
+        b = in[2] >> -shift;
+    }
+
+    if (cap < 255) {
+        if (r > cap)
+            r = cap;
+        if (g > cap)
+            g = cap;
+        if (b > cap)
+            b = cap;
+    }
+
+    out[0] = r;
+    out[1] = g;
+    out[2] = b;
+}
+
+#ifdef __cplusplus
+#ifndef restrict
+#define restrict __restrict
+#define Q_RESTRICT_UNDEF_GL
+#endif
+#endif
 
 void GL_MultMatrix(GLfloat *restrict out, const GLfloat *restrict a, const GLfloat *restrict b);
 void GL_SetEntityAxis(void);
@@ -333,6 +521,13 @@ static inline void GL_AdvanceValue(float *restrict val, float target, float spee
             *val = target;
     }
 }
+
+#ifdef __cplusplus
+#ifdef Q_RESTRICT_UNDEF_GL
+#undef restrict
+#undef Q_RESTRICT_UNDEF_GL
+#endif
+#endif
 
 /*
  * gl_model.c
@@ -475,6 +670,8 @@ typedef struct {
     };
 
     GLuint buffers[2];
+    void *shadow_vertex_data;
+    void *shadow_index_data;
 } model_t;
 
 // 2d:    xy[2]  | st[2]     | color[1]
@@ -488,7 +685,7 @@ void MOD_Init(void);
 void MOD_Shutdown(void);
 
 model_t *MOD_ForHandle(qhandle_t h);
-qhandle_t R_RegisterModel(const char *name);
+qhandle_t GL_R_RegisterModel(const char *name);
 
 /*
  * gl_surf.c
@@ -525,6 +722,12 @@ void GL_UploadLightmaps(void);
 void GL_RebuildLighting(void);
 void GL_FreeWorld(void);
 void GL_LoadWorld(const char *name);
+
+static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
+{
+    float radius = dl->radius + DLIGHT_CUTOFF;
+    return radius > 0.0f ? radius : 0.0f;
+}
 
 /*
  * gl_state.c
@@ -574,6 +777,18 @@ void GL_LoadWorld(const char *name);
 #define GLS_BLUR_BOX            BIT_ULL(33)
 
 #define GLS_DYNAMIC_LIGHTS      BIT_ULL(34)
+#define GLS_RIMLIGHT            BIT_ULL(35)
+#define GLS_DOF                 BIT_ULL(36)
+#define GLS_CRT                 BIT_ULL(37)
+#define GLS_REFRACT_ENABLE      BIT_ULL(38)
+#define GLS_POSTFX              BIT_ULL(39)
+#define GLS_BLOOM_PREFILTER     BIT_ULL(40)
+#define GLS_EXPOSURE_UPDATE     BIT_ULL(41)
+#define GLS_ITEM_COLORIZE       BIT_ULL(42)
+#define GLS_ITEM_COLORIZE_BASE  BIT_ULL(43)
+
+#define GL_DLIGHT_RECEIVER_WEAPON       BIT_ULL(63)
+#define GL_DLIGHT_RECEIVER_OWNER_MASK   0x7fffffffULL
 
 #define GLS_BLEND_MASK          (GLS_BLEND_BLEND | GLS_BLEND_ADD | GLS_BLEND_MODULATE)
 #define GLS_COMMON_MASK         (GLS_DEPTHMASK_FALSE | GLS_DEPTHTEST_DISABLE | GLS_CULL_DISABLE | GLS_BLEND_MASK)
@@ -584,11 +799,15 @@ void GL_LoadWorld(const char *name);
 #define GLS_BLOOM_MASK          (GLS_BLOOM_GENERATE | GLS_BLOOM_OUTPUT | GLS_BLOOM_SHELL)
 #define GLS_BLUR_MASK           (GLS_BLUR_GAUSS | GLS_BLUR_BOX)
 #define GLS_SHADER_MASK         (GLS_ALPHATEST_ENABLE | GLS_TEXTURE_REPLACE | GLS_SCROLL_ENABLE | \
-                                 GLS_LIGHTMAP_ENABLE | GLS_WARP_ENABLE | GLS_INTENSITY_ENABLE | \
+                                 GLS_LIGHTMAP_ENABLE | GLS_WARP_ENABLE | GLS_REFRACT_ENABLE | GLS_INTENSITY_ENABLE | \
                                  GLS_GLOWMAP_ENABLE | GLS_SKY_MASK | GLS_DEFAULT_FLARE | GLS_MESH_MASK | \
-                                 GLS_FOG_MASK | GLS_BLOOM_MASK | GLS_BLUR_MASK | GLS_DYNAMIC_LIGHTS)
-#define GLS_UNIFORM_MASK        (GLS_WARP_ENABLE | GLS_LIGHTMAP_ENABLE | GLS_INTENSITY_ENABLE | \
-                                 GLS_SKY_MASK | GLS_FOG_MASK | GLS_BLUR_MASK | GLS_DYNAMIC_LIGHTS)
+                                 GLS_FOG_MASK | GLS_BLOOM_MASK | GLS_BLUR_MASK | GLS_DYNAMIC_LIGHTS | \
+                                 GLS_RIMLIGHT | GLS_DOF | GLS_CRT | GLS_POSTFX | GLS_BLOOM_PREFILTER | \
+                                 GLS_EXPOSURE_UPDATE | GLS_ITEM_COLORIZE | GLS_ITEM_COLORIZE_BASE)
+#define GLS_UNIFORM_MASK        (GLS_WARP_ENABLE | GLS_REFRACT_ENABLE | GLS_LIGHTMAP_ENABLE | GLS_INTENSITY_ENABLE | \
+                                 GLS_SKY_MASK | GLS_FOG_MASK | GLS_BLOOM_OUTPUT | GLS_BLOOM_PREFILTER | GLS_BLUR_MASK | \
+                                 GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_DOF | GLS_CRT | GLS_POSTFX | \
+                                 GLS_EXPOSURE_UPDATE)
 #define GLS_SCROLL_MASK         (GLS_SCROLL_ENABLE | GLS_SCROLL_X | GLS_SCROLL_Y | GLS_SCROLL_FLIP | GLS_SCROLL_SLOW)
 
 typedef enum {
@@ -627,6 +846,7 @@ typedef enum {
     VA_EFFECT,
     VA_NULLMODEL,
     VA_OCCLUDE,
+    VA_SHADOW_ALPHA,
     VA_POSTPROCESS,
     VA_MESH_SHADE,
     VA_MESH_FLAT,  // also used for per-pixel lighting
@@ -649,6 +869,11 @@ typedef enum {
     TMU_TEXTURE,
     TMU_LIGHTMAP,
     TMU_GLOWMAP,
+    TMU_REFRACT,
+    TMU_EXPOSURE,
+    TMU_LUT,
+    TMU_SHADOW,
+    TMU_SHADOW_MOMENT,
     MAX_TMUS,
 
     // MD5
@@ -664,14 +889,30 @@ typedef enum {
     GLB_COUNT
 } glBufferBinding_t;
 
-enum { UBO_UNIFORMS, UBO_SKELETON, UBO_DLIGHTS };
+enum { UBO_UNIFORMS, UBO_SKELETON, UBO_DLIGHTS, UBO_SHADOWS };
 enum { SSBO_WEIGHTS, SSBO_JOINTNUMS };
+
+#define GL_SHADOW_MAX_PAGES 64
+#define GL_SHADOW_MAX_RESOLUTION 1024
+
+// GL receiver opacity curve for filtered visibility. Values above 1 darken
+// partial PCF/PCSS/VSM/EVSM coverage without changing fully lit or fully
+// blocked samples, bringing filtered local shadows closer to Q2 Rerelease.
+#define GL_SHADOW_VISIBILITY_EXPONENT_GLSL "2.0"
+
+// EVSM warp exponent shared by the moment writer (shadow.c) and the receiver
+// (shader.c). Moments are stored as (w, w*w) in RGBA16F, so exp(2*e) must stay
+// below the fp16 max of 65504, which caps e at ~5.54.
+#define GL_SHADOW_EVSM_EXPONENT 5.4
+#define GL_SHADOW_EVSM_EXPONENT_GLSL STRINGIFY(GL_SHADOW_EVSM_EXPONENT)
 
 typedef struct {
     vec3_t    position;
     float     radius;
     vec4_t    color; // a = intensity
     vec4_t    cone; // a = angle
+    vec4_t    shadow_pages0;
+    vec4_t    shadow_pages1;
 } glDlight_t;
 
 typedef struct {
@@ -713,9 +954,24 @@ typedef struct {
     vec4_t      heightfog_end;
     GLfloat     heightfog_density;
     GLfloat     heightfog_falloff;
-    GLfloat     pad;
-    GLfloat     pad2;
-    vec4_t      vieworg;
+    GLfloat     refract_scale;
+    GLfloat     refract_pad;
+    vec4_t      dof_params; // x = focus, y = range, z = proj A, w = proj B
+    vec4_t      vieworg; // w = dof strength
+    vec4_t      crt_params; // x = hard pix, y = hard scan, z = bright boost, w = linear gamma
+    vec4_t      crt_params2; // x = mask dark, y = mask light, z = mask type, w = pad
+    vec4_t      crt_texel; // x = inv width, y = inv height, z = width, w = height
+    vec4_t      postfx_bloom; // x = threshold, y = knee, z = intensity, w = scene saturation
+    vec4_t      postfx_bloom2; // x = bloom saturation, y = glow enable, z = firefly clamp, w = bloom levels
+    vec4_t      postfx_hdr; // x = exposure, y = white, z = gamma, w = enabled
+    vec4_t      postfx_color; // x = brightness, y = contrast, z = saturation, w = enabled
+    vec4_t      postfx_tint; // rgb = tint, w = pad
+    vec4_t      postfx_auto; // x = enabled, y = min luma, z = max luma, w = adapt alpha
+    vec4_t      postfx_split_shadow; // rgb = shadow tint, w = pad
+    vec4_t      postfx_split_highlight; // rgb = highlight tint, w = pad
+    vec4_t      postfx_split_params; // x = strength, y = balance, zw = pad
+    vec4_t      postfx_lut; // x = intensity, y = size, z = inv width, w = inv height
+    vec4_t      viewdir; // xyz = view forward, w = pad
 } glUniformBlock_t;
 
 typedef struct {
@@ -723,6 +979,17 @@ typedef struct {
     GLint          pad[3];
     glDlight_t     lights[MAX_DLIGHTS];
 } glUniformDlights_t;
+
+typedef struct {
+    mat4_t      matrix;
+    vec4_t      params; // x = resolution, y = inv resolution, z = bias, w = normal offset
+} glShadowPage_t;
+
+typedef struct {
+    vec4_t          params; // x = active pages, y = strength, z = filter softness, w = filter family
+    vec4_t          sun; // x = first page, y = count, z = bias, w = strength
+    glShadowPage_t  pages[GL_SHADOW_MAX_PAGES];
+} glUniformShadowPages_t;
 
 typedef struct {
     glTmu_t             client_tmu;
@@ -740,7 +1007,9 @@ typedef struct {
     glUniformBlock_t    u_block;
     bool                u_block_dirty;
     glUniformDlights_t  u_dlights;
+    glUniformShadowPages_t u_shadows;
     uint64_t            dlight_bits;
+    uint64_t            dlight_receiver_key;
 } glState_t;
 
 extern glState_t gls;
@@ -842,9 +1111,12 @@ static inline void GL_LoadUniforms(void)
 
 static inline void GL_LoadLights(void)
 {
-    if (gls.dlight_bits != glr.ppl_dlight_bits && gl_backend->load_lights) {
+    if ((gls.dlight_bits != glr.ppl_dlight_bits ||
+         gls.dlight_receiver_key != glr.ppl_dlight_receiver_key) &&
+        gl_backend->load_lights) {
         gl_backend->load_lights();
         gls.dlight_bits = glr.ppl_dlight_bits;
+        gls.dlight_receiver_key = glr.ppl_dlight_receiver_key;
     }
 }
 
@@ -927,6 +1199,9 @@ void GL_ShutdownState(void);
 typedef struct {
     bool        scissor;
     float       scale;
+    float       base_scale;
+    float       virtual_width;
+    float       virtual_height;
 } drawStatic_t;
 
 extern drawStatic_t draw;
@@ -951,9 +1226,32 @@ void Scrap_Upload(void);
 void GL_InitImages(void);
 void GL_ShutdownImages(void);
 
-bool GL_InitFramebuffers(void);
+bool GL_InitFramebuffers(bool dof_active, bool crt_active, bool refract_active,
+                         bool postfx_active, bool hdr_requested);
+void GL_EnsureRefractionTexture(int w, int h);
 
 extern cvar_t *gl_intensity;
+
+/*
+ * gl_shadow.c
+ *
+ */
+void GL_Shadow_Init(void);
+void GL_Shadow_Shutdown(void);
+void GL_Shadow_BeginFrame(void *userdata,
+                          const shadow_frontend_policy_t *policy,
+                          uint32_t required_page_count);
+bool GL_Shadow_EnsurePage(void *userdata, const shadow_view_desc_t *view);
+bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
+                          const shadow_caster_t *casters,
+                          const int *caster_indices, int caster_count);
+void GL_Shadow_EndFrame(void *userdata,
+                        const shadow_frontend_stats_t *stats);
+const char *GL_Shadow_DescribeMaterialization(void *userdata);
+void GL_Shadow_FillDlight(int source_index, glDlight_t *out);
+GLuint GL_Shadow_DepthTexture(void);
+GLuint GL_Shadow_MomentTexture(void);
+bool GL_Shadow_SunActive(void);
 
 /*
  * gl_tess.c
@@ -979,7 +1277,7 @@ void GL_DrawParticles(void);
 void GL_DrawBeams(void);
 void GL_DrawFlares(void);
 
-void GL_BindArrays(glVertexArray_t va);
+void GL_BindArrays(glVertexArray_t va_type);
 void GL_LockArrays(GLsizei count);
 void GL_UnlockArrays(void);
 void GL_DrawIndexed(showtris_t showtris);
@@ -1000,6 +1298,7 @@ void GL_ClearSolidFaces(void);
  */
 void GL_DrawBspModel(mmodel_t *model);
 void GL_DrawWorld(void);
+void GL_UpdateViewPVS(void);
 void GL_SampleLightPoint(vec3_t color);
 void GL_LightPoint(const vec3_t origin, vec3_t color);
 
@@ -1012,6 +1311,7 @@ void R_ClearSkyBox(void);
 void R_DrawSkyBox(void);
 void R_RotateForSky(void);
 void R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t axis);
+void GL_R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t axis);
 
 /*
  * gl_mesh.c
@@ -1034,11 +1334,51 @@ void HQ2x_Init(void);
 void GL_InitDebugDraw(void);
 void GL_ShutdownDebugDraw(void);
 void GL_DrawDebugObjects(void);
-void GL_ExpireDebugObjects(void);
+void GL_R_ExpireDebugObjects(void);
+void GL_R_AddDebugText(const vec3_t origin, const vec3_t angles, const char *text,
+                       float size, color_t color, uint32_t time, bool depth_test);
 
 /*
- * debug_text.c
+ * GL refexport entrypoints
  *
  */
-void GL_InitDebugTextLines(void);
-void GL_AddDebugTextLines(const vec3_t origin, const vec3_t angles, const char *text, float size, color_t color, uint32_t time, qboolean depth_test);
+bool GL_R_Init(bool total);
+void GL_R_Shutdown(bool total);
+void GL_R_BeginRegistration(const char *map);
+qhandle_t GL_R_RegisterImage(const char *name, imagetype_t type, imageflags_t flags);
+qhandle_t GL_R_RegisterRawImage(const char *name, int width, int height, byte *pic,
+                                imagetype_t type, imageflags_t flags);
+void GL_R_UnregisterImage(qhandle_t handle);
+void GL_R_EndRegistration(void);
+void GL_R_RenderFrame(const refdef_t *fd);
+void GL_R_LightPoint(const vec3_t origin, vec3_t color);
+void GL_R_SetClipRect(const clipRect_t *clip);
+float GL_R_ClampScale(cvar_t *var);
+void GL_R_SetScale(float scale);
+void GL_R_DrawChar(int x, int y, int flags, int c, color_t color, qhandle_t font);
+void GL_R_DrawStretchChar(int x, int y, int w, int h, int flags, int c, color_t color, qhandle_t font);
+int GL_R_DrawStringStretch(int x, int y, int scale, int flags, size_t maxlen,
+                           const char *s, color_t color, qhandle_t font);
+int GL_R_DrawKFontChar(int x, int y, int scale, int flags, uint32_t codepoint,
+                       color_t color, const kfont_t *kfont);
+bool GL_R_GetPicSize(int *w, int *h, qhandle_t pic);
+void GL_R_DrawPic(int x, int y, color_t color, qhandle_t pic);
+void GL_R_DrawStretchPic(int x, int y, int w, int h, color_t color, qhandle_t pic);
+void GL_R_DrawStretchSubPic(int x, int y, int w, int h,
+                            float s1, float t1, float s2, float t2,
+                            color_t color, qhandle_t pic);
+void GL_R_DrawStretchRotatePic(int x, int y, int w, int h, color_t color, float angle,
+                               int pivot_x, int pivot_y, qhandle_t pic);
+void GL_R_DrawKeepAspectPic(int x, int y, int w, int h, color_t color, qhandle_t pic);
+void GL_R_DrawStretchRaw(int x, int y, int w, int h);
+void GL_R_UpdateRawPic(int pic_w, int pic_h, const uint32_t *pic);
+bool GL_R_UpdateImageRGBA(qhandle_t handle, int width, int height, const byte *pic);
+void GL_R_TileClear(int x, int y, int w, int h, qhandle_t pic);
+void GL_R_DrawFill8(int x, int y, int w, int h, int c);
+void GL_R_DrawFill32(int x, int y, int w, int h, color_t color);
+void GL_R_BeginFrame(void);
+void GL_R_EndFrame(void);
+void GL_R_ModeChanged(int width, int height, int flags);
+bool GL_R_VideoSync(void);
+bool GL_R_SupportsPerPixelLighting(void);
+r_opengl_config_t GL_R_GetGLConfig(void);

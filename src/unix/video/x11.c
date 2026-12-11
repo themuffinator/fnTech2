@@ -103,16 +103,22 @@ static unsigned glx_parse_extension_string(const char *s)
 
 static void *get_proc_addr(const char *sym)
 {
+    if (!x11.ctx)
+        return NULL;
     return glXGetProcAddressARB((const GLubyte *)sym);
 }
 
 static void swap_buffers(void)
 {
+    if (!x11.ctx)
+        return;
     glXSwapBuffers(x11.dpy, x11.win);
 }
 
 static void swap_interval(int val)
 {
+    if (!x11.ctx)
+        return;
     if (val < 0 && !(x11.extensions & GLX_EXT_swap_control_tear)) {
         Com_Printf("Negative swap interval is not supported on this system.\n");
         val = -val;
@@ -122,13 +128,24 @@ static void swap_interval(int val)
         x11.SwapIntervalEXT(x11.dpy, x11.win, val);
 }
 
+static bool get_native_window(vid_native_window_t *out)
+{
+    if (!out || !x11.dpy || !x11.win)
+        return false;
+
+    out->platform = VID_NATIVE_X11;
+    out->handle.x11.display = x11.dpy;
+    out->handle.x11.window = (uintptr_t)x11.win;
+    return true;
+}
+
 static void shutdown(void)
 {
     if (x11.dpy) {
-        glXMakeCurrent(x11.dpy, None, NULL);
-
-        if (x11.ctx)
+        if (x11.ctx) {
+            glXMakeCurrent(x11.dpy, None, NULL);
             glXDestroyContext(x11.dpy, x11.ctx);
+        }
 
         if (x11.mouse.grabbed)
             XUngrabPointer(x11.dpy, CurrentTime);
@@ -284,49 +301,58 @@ static bool init(void)
     x11.screen = DefaultScreen(x11.dpy);
     x11.root = RootWindow(x11.dpy, x11.screen);
 
-    int glx_major, glx_minor;
-    if (!glXQueryVersion(x11.dpy, &glx_major, &glx_minor)) {
-        Com_EPrintf("GLX not available\n");
-        goto fail;
-    }
-    if (glx_major == 1 && glx_minor < 3) {
-        Com_EPrintf("At least GLX 1.3 required\n");
-        goto fail;
-    }
+    bool use_vulkan = VID_IsVulkanRenderer();
+    GLXFBConfig fbc = NULL;
+    r_opengl_config_t cfg = { 0 };
+    XVisualInfo *visinfo = NULL;
 
-    x11.extensions = glx_parse_extension_string(glXQueryExtensionsString(x11.dpy, x11.screen));
-
-    r_opengl_config_t cfg = R_GetGLConfig();
-
-    if (cfg.multisamples && !(x11.extensions & QGLX_ARB_multisample)) {
-        Com_WPrintf("GLX_ARB_multisample not found for %d multisamples\n", cfg.multisamples);
-        cfg.multisamples = 0;
-    }
-
-    GLXFBConfig fbc;
-    if (!choose_fb_config(cfg, &fbc)) {
-        Com_Printf("Falling back to failsafe config\n");
-        r_opengl_config_t failsafe = { .depthbits = 24 };
-        if (!choose_fb_config(failsafe, &fbc))
+    if (!use_vulkan) {
+        int glx_major, glx_minor;
+        if (!glXQueryVersion(x11.dpy, &glx_major, &glx_minor)) {
+            Com_EPrintf("GLX not available\n");
             goto fail;
+        }
+        if (glx_major == 1 && glx_minor < 3) {
+            Com_EPrintf("At least GLX 1.3 required\n");
+            goto fail;
+        }
+
+        x11.extensions = glx_parse_extension_string(glXQueryExtensionsString(x11.dpy, x11.screen));
+
+        cfg = R_GetGLConfig();
+
+        if (cfg.multisamples && !(x11.extensions & QGLX_ARB_multisample)) {
+            Com_WPrintf("GLX_ARB_multisample not found for %d multisamples\n", cfg.multisamples);
+            cfg.multisamples = 0;
+        }
+
+        if (!choose_fb_config(cfg, &fbc)) {
+            Com_Printf("Falling back to failsafe config\n");
+            r_opengl_config_t failsafe = { .depthbits = 24 };
+            if (!choose_fb_config(failsafe, &fbc))
+                goto fail;
+        }
+
+        int fbid = -1;
+        if (!glXGetFBConfigAttrib(x11.dpy, fbc, GLX_FBCONFIG_ID, &fbid))
+            Com_DPrintf("Chosen FB config ID %#x\n", fbid);
+
+        visinfo = glXGetVisualFromFBConfig(x11.dpy, fbc);
+        if (!visinfo) {
+            Com_EPrintf("Failed to get visual\n");
+            goto fail;
+        }
+        Com_DPrintf("Chosen visual ID %#lx\n", visinfo->visualid);
     }
 
-    int fbid = -1;
-    if (!glXGetFBConfigAttrib(x11.dpy, fbc, GLX_FBCONFIG_ID, &fbid))
-        Com_DPrintf("Chosen FB config ID %#x\n", fbid);
-
-    XVisualInfo *visinfo = glXGetVisualFromFBConfig(x11.dpy, fbc);
-    if (!visinfo) {
-        Com_EPrintf("Failed to get visual\n");
-        goto fail;
-    }
-    Com_DPrintf("Chosen visual ID %#lx\n", visinfo->visualid);
+    Visual *visual = visinfo ? visinfo->visual : DefaultVisual(x11.dpy, x11.screen);
+    int depth = visinfo ? visinfo->depth : DefaultDepth(x11.dpy, x11.screen);
 
     unsigned long mask = CWBackPixel | CWBorderPixel | CWColormap | CWEventMask;
     XSetWindowAttributes attr = {
         .background_pixel = BlackPixel(x11.dpy, x11.screen),
         .border_pixel = 0,
-        .colormap = XCreateColormap(x11.dpy, x11.root, visinfo->visual, AllocNone),
+        .colormap = XCreateColormap(x11.dpy, x11.root, visual, AllocNone),
         .event_mask = StructureNotifyMask | FocusChangeMask | KeyPressMask | KeyReleaseMask |
             ButtonPressMask | ButtonReleaseMask | PointerMotionMask | PropertyChangeMask,
     };
@@ -334,8 +360,9 @@ static bool init(void)
     VID_GetGeometry(&x11.rc);
 
     x11.win = XCreateWindow(x11.dpy, x11.root, x11.rc.x, x11.rc.y, x11.rc.width, x11.rc.height,
-                            0, visinfo->depth, InputOutput, visinfo->visual, mask, &attr);
-    XFree(visinfo);
+                            0, depth, InputOutput, visual, mask, &attr);
+    if (visinfo)
+        XFree(visinfo);
     if (!x11.win) {
         Com_EPrintf("Failed to create window\n");
         goto fail;
@@ -383,61 +410,63 @@ static bool init(void)
         XFree(list);
     }
 
-    if (cfg.profile == QGL_PROFILE_ES && !(x11.extensions & QGLX_EXT_create_context_es_profile)) {
-        Com_WPrintf("GLX_EXT_create_context_es_profile not found\n");
-        cfg.profile = QGL_PROFILE_NONE;
-    }
-
-    if (cfg.debug || cfg.profile) {
-        PFNGLXCREATECONTEXTATTRIBSARBPROC glXCreateContextAttribsARB = NULL;
-
-        if (x11.extensions & QGLX_ARB_create_context)
-            glXCreateContextAttribsARB = get_proc_addr("glXCreateContextAttribsARB");
-
-        if (glXCreateContextAttribsARB) {
-            int ctx_attr[9];
-            int i = 0;
-
-            if (cfg.profile) {
-                ctx_attr[i++] = GLX_CONTEXT_MAJOR_VERSION_ARB;
-                ctx_attr[i++] = cfg.major_ver;
-                ctx_attr[i++] = GLX_CONTEXT_MINOR_VERSION_ARB;
-                ctx_attr[i++] = cfg.minor_ver;
-            }
-            if (cfg.profile == QGL_PROFILE_ES) {
-                ctx_attr[i++] = GLX_CONTEXT_PROFILE_MASK_ARB;
-                ctx_attr[i++] = GLX_CONTEXT_ES_PROFILE_BIT_EXT;
-            }
-            if (cfg.debug) {
-                ctx_attr[i++] = GLX_CONTEXT_FLAGS_ARB;
-                ctx_attr[i++] = GLX_CONTEXT_DEBUG_BIT_ARB;
-            }
-            ctx_attr[i] = None;
-
-            if (!(x11.ctx = glXCreateContextAttribsARB(x11.dpy, fbc, NULL, True, ctx_attr)))
-                Com_EPrintf("Failed to create GL context with attributes\n");
-        } else {
-            Com_WPrintf("GLX_ARB_create_context not found\n");
+    if (!use_vulkan) {
+        if (cfg.profile == QGL_PROFILE_ES && !(x11.extensions & QGLX_EXT_create_context_es_profile)) {
+            Com_WPrintf("GLX_EXT_create_context_es_profile not found\n");
+            cfg.profile = QGL_PROFILE_NONE;
         }
+
+        if (cfg.debug || cfg.profile) {
+            PFNGLXCREATECONTEXTATTRIBSARBPROC glXCreateContextAttribsARB = NULL;
+
+            if (x11.extensions & QGLX_ARB_create_context)
+                glXCreateContextAttribsARB = (PFNGLXCREATECONTEXTATTRIBSARBPROC)glXGetProcAddressARB((const GLubyte *)"glXCreateContextAttribsARB");
+
+            if (glXCreateContextAttribsARB) {
+                int ctx_attr[9];
+                int i = 0;
+
+                if (cfg.profile) {
+                    ctx_attr[i++] = GLX_CONTEXT_MAJOR_VERSION_ARB;
+                    ctx_attr[i++] = cfg.major_ver;
+                    ctx_attr[i++] = GLX_CONTEXT_MINOR_VERSION_ARB;
+                    ctx_attr[i++] = cfg.minor_ver;
+                }
+                if (cfg.profile == QGL_PROFILE_ES) {
+                    ctx_attr[i++] = GLX_CONTEXT_PROFILE_MASK_ARB;
+                    ctx_attr[i++] = GLX_CONTEXT_ES_PROFILE_BIT_EXT;
+                }
+                if (cfg.debug) {
+                    ctx_attr[i++] = GLX_CONTEXT_FLAGS_ARB;
+                    ctx_attr[i++] = GLX_CONTEXT_DEBUG_BIT_ARB;
+                }
+                ctx_attr[i] = None;
+
+                if (!(x11.ctx = glXCreateContextAttribsARB(x11.dpy, fbc, NULL, True, ctx_attr)))
+                    Com_EPrintf("Failed to create GL context with attributes\n");
+            } else {
+                Com_WPrintf("GLX_ARB_create_context not found\n");
+            }
+        }
+        if (!x11.ctx && !(x11.ctx = glXCreateNewContext(x11.dpy, fbc, GLX_RGBA_TYPE, NULL, True))) {
+            Com_EPrintf("Failed to create GL context\n");
+            goto fail;
+        }
+
+        if (!glXIsDirect(x11.dpy, x11.ctx))
+            Com_WPrintf("Indirect GL context obtained\n");
+
+        if (!glXMakeCurrent(x11.dpy, x11.win, x11.ctx)) {
+            Com_EPrintf("Failed to make GL context current\n");
+            goto fail;
+        }
+
+        if (x11.extensions & QGLX_EXT_swap_control)
+            x11.SwapIntervalEXT = get_proc_addr("glXSwapIntervalEXT");
+
+        if (!x11.SwapIntervalEXT)
+            Com_WPrintf("GLX_EXT_swap_control not found\n");
     }
-    if (!x11.ctx && !(x11.ctx = glXCreateNewContext(x11.dpy, fbc, GLX_RGBA_TYPE, NULL, True))) {
-        Com_EPrintf("Failed to create GL context\n");
-        goto fail;
-    }
-
-    if (!glXIsDirect(x11.dpy, x11.ctx))
-        Com_WPrintf("Indirect GL context obtained\n");
-
-    if (!glXMakeCurrent(x11.dpy, x11.win, x11.ctx)) {
-        Com_EPrintf("Failed to make GL context current\n");
-        goto fail;
-    }
-
-    if (x11.extensions & QGLX_EXT_swap_control)
-        x11.SwapIntervalEXT = get_proc_addr("glXSwapIntervalEXT");
-
-    if (!x11.SwapIntervalEXT)
-        Com_WPrintf("GLX_EXT_swap_control not found\n");
 
     char data = 0;
     Pixmap pixmap = XCreateBitmapFromData(x11.dpy, x11.win, &data, 1, 1);
@@ -962,4 +991,5 @@ const vid_driver_t vid_x11 = {
     .grab_mouse = grab_mouse,
     .warp_mouse = warp_mouse,
     .get_mouse_motion = get_mouse_motion,
+    .get_native_window = get_native_window,
 };

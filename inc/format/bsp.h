@@ -68,6 +68,7 @@ typedef struct {
 // compressed bit vectors
 #define DVIS_PVS    0
 #define DVIS_PHS    1
+#define DVIS_PVS2   2
 
 typedef struct {
     uint32_t    numclusters;

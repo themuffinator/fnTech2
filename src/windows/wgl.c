@@ -58,9 +58,8 @@ static unsigned wgl_parse_extension_string(const char *s)
 
 static void wgl_shutdown(void)
 {
-    wglMakeCurrent(NULL, NULL);
-
     if (wgl.context) {
+        wglMakeCurrent(NULL, NULL);
         wglDeleteContext(wgl.context);
         wgl.context = NULL;
     }
@@ -291,6 +290,11 @@ static bool wgl_init(void)
     r_opengl_config_t cfg;
     int ret;
 
+    if (VID_IsVulkanRenderer()) {
+        Win_Init();
+        return win.wnd != NULL;
+    }
+
     gl_allow_software = Cvar_Get("gl_allow_software", "0", 0);
 
     wgl.handle = GetModuleHandle("opengl32");
@@ -369,6 +373,9 @@ static bool wgl_init(void)
 
 static void *wgl_get_proc_addr(const char *sym)
 {
+    if (!wgl.context)
+        return NULL;
+
     void *entry = wglGetProcAddress(sym);
 
     if (entry)
@@ -379,11 +386,17 @@ static void *wgl_get_proc_addr(const char *sym)
 
 static void wgl_swap_buffers(void)
 {
+    if (!wgl.context)
+        return;
+
     SwapBuffers(win.dc);
 }
 
 static void wgl_swap_interval(int val)
 {
+    if (!wgl.context)
+        return;
+
     if (val < 0 && !(wgl.extensions & QWGL_EXT_swap_control_tear)) {
         Com_Printf("Negative swap interval is not supported on this system.\n");
         val = -val;
@@ -391,6 +404,18 @@ static void wgl_swap_interval(int val)
 
     if (wgl.SwapIntervalEXT && !wgl.SwapIntervalEXT(val))
         print_error("wglSwapIntervalEXT");
+}
+
+static bool wgl_get_native_window(vid_native_window_t *out)
+{
+    if (!out || !win.wnd)
+        return false;
+
+    out->platform = VID_NATIVE_WIN32;
+    out->handle.win32.hinstance = hGlobalInstance;
+    out->handle.win32.hwnd = win.wnd;
+    out->handle.win32.hdc = win.dc;
+    return true;
 }
 
 static bool wgl_probe(void)
@@ -423,4 +448,5 @@ const vid_driver_t vid_win32wgl = {
     .grab_mouse = Win_GrabMouse,
     .warp_mouse = Win_WarpMouse,
     .get_mouse_motion = Win_GetMouseMotion,
+    .get_native_window = wgl_get_native_window,
 };

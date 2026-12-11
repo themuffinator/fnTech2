@@ -257,7 +257,7 @@
         </article>
         <article class="step">
           <h3>Launch client or server</h3>
-          <p>Run <code>${executable_basename}.exe</code> for the client or <code>${executable_basename}.ded.exe</code> for a dedicated server. Use <code>gameList</code> in the console to inspect profiles.</p>
+          <p>Run <code>${executable_basename}.exe</code> for the client (switch between OpenGL and Vulkan via <strong>Video Setup &rarr; renderer</strong> or <code>+set r_renderer vulkan</code>) or <code>${executable_basename}.ded.exe</code> for a dedicated server. Use <code>gameList</code> in the console to inspect profiles.</p>
         </article>
       </div>
       <p class="note"><strong>Early bootstrap status:</strong> All four initial profiles are selectable in every build, and no profile has full compatibility sign-off yet. Classic retail Q2/demo/test modules are 32-bit x86 (<code>gamex86.dll</code>); Quake II Rerelease ships 64-bit x64 (<code>game_x64.dll</code>).</p>

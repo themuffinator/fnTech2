@@ -58,6 +58,8 @@ void GL_Flush2D(void)
 
 void GL_DrawParticles(void)
 {
+    glCpuProfileGuard_t cpu = GL_ProfileCpuBegin(GL_CPU_PROFILE_PARTICLES);
+    glDebugGroup_t debug_group = GL_DebugGroupBegin("particles");
     const particle_t *p;
     int total, count;
     vec3_t transformed;
@@ -67,8 +69,11 @@ void GL_DrawParticles(void)
     vec_t *dst_vert;
     glStateBits_t bits;
 
-    if (!glr.fd.num_particles)
+    if (!glr.fd.num_particles) {
+        GL_DebugGroupEnd(&debug_group);
+        GL_ProfileCpuEnd(&cpu);
         return;
+    }
 
     GL_LoadMatrix(gl_identity, glr.viewmatrix);
     GL_LoadUniforms();
@@ -129,6 +134,8 @@ void GL_DrawParticles(void)
 
         GL_UnlockArrays();
     } while (total);
+    GL_DebugGroupEnd(&debug_group);
+    GL_ProfileCpuEnd(&cpu);
 }
 
 static void GL_FlushBeamSegments(void)
@@ -145,7 +152,7 @@ static void GL_FlushBeamSegments(void)
     else
         array |= GLA_TC;
 
-    if (glr.framebuffer_bound && gl_bloom->integer)
+    if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt)
         state |= GLS_BLOOM_GENERATE | GLS_BLOOM_SHELL;
 
     GL_BindTexture(TMU_TEXTURE, texnum);
@@ -307,13 +314,18 @@ static void GL_DrawLightningBeam(const vec3_t start, const vec3_t end, color_t c
 
 void GL_DrawBeams(void)
 {
+    glCpuProfileGuard_t cpu = GL_ProfileCpuBegin(GL_CPU_PROFILE_BEAMS);
+    glDebugGroup_t debug_group = GL_DebugGroupBegin("beams");
     vec3_t segs[2];
     color_t color;
     float width, scale;
     const entity_t *ent;
 
-    if (!glr.ents.beams)
+    if (!glr.ents.beams) {
+        GL_DebugGroupEnd(&debug_group);
+        GL_ProfileCpuEnd(&cpu);
         return;
+    }
 
     GL_LoadMatrix(gl_identity, glr.viewmatrix);
 
@@ -346,6 +358,8 @@ void GL_DrawBeams(void)
     }
 
     GL_FlushBeamSegments();
+    GL_DebugGroupEnd(&debug_group);
+    GL_ProfileCpuEnd(&cpu);
 }
 
 static void GL_FlushFlares(void)
@@ -508,6 +522,10 @@ static const glVaDesc_t arraydescs[VA_TOTAL][VERT_ATTR_COUNT] = {
     [VA_OCCLUDE] = {
         [VERT_ATTR_POS] = ATTR_FLOAT(3, 3, 0),
     },
+    [VA_SHADOW_ALPHA] = {
+        [VERT_ATTR_POS] = ATTR_FLOAT(3, 5, 0),
+        [VERT_ATTR_TC] = ATTR_FLOAT(2, 5, 3),
+    },
     [VA_POSTPROCESS] = {
         [VERT_ATTR_POS] = ATTR_FLOAT(2, 4, 0),
         [VERT_ATTR_TC]  = ATTR_FLOAT(2, 4, 2),
@@ -534,16 +552,16 @@ static const glVaDesc_t arraydescs[VA_TOTAL][VERT_ATTR_COUNT] = {
     },
 };
 
-void GL_BindArrays(glVertexArray_t va)
+void GL_BindArrays(glVertexArray_t va_type)
 {
-    if (gls.currentva == va)
+    if (gls.currentva == va_type)
         return;
 
-    if (va != VA_NONE) {
+    if (va_type != VA_NONE) {
         const GLfloat *ptr = tess.vertices;
         GLuint buffer = 0;
 
-        if (va == VA_3D && !gl_static.world.vertices) {
+        if (va_type == VA_3D && !gl_static.world.vertices) {
             buffer = gl_static.world.buffer;
             ptr = NULL;
         } else if (!(gl_config.caps & QGL_CAP_CLIENT_VA)) {
@@ -552,10 +570,10 @@ void GL_BindArrays(glVertexArray_t va)
         }
 
         GL_BindBuffer(GL_ARRAY_BUFFER, buffer);
-        gl_backend->array_pointers(arraydescs[va], ptr);
+        gl_backend->array_pointers(arraydescs[va_type], ptr);
     }
 
-    gls.currentva = va;
+    gls.currentva = va_type;
     c.vertexArrayBinds++;
 }
 
@@ -570,8 +588,10 @@ void GL_LockArrays(GLsizei count)
             qglLockArraysEXT(0, count);
     } else {
         const glVaDesc_t *desc = &arraydescs[gls.currentva][VERT_ATTR_POS];
+        GLsizeiptr bytes = count * desc->stride;
         GL_BindBuffer(GL_ARRAY_BUFFER, gl_static.vertex_buffer);
-        qglBufferData(GL_ARRAY_BUFFER, count * desc->stride, tess.vertices, GL_STREAM_DRAW);
+        qglBufferData(GL_ARRAY_BUFFER, bytes, tess.vertices, GL_STREAM_DRAW);
+        c.streamedVertexBytes += (uint64_t)bytes;
     }
 }
 
@@ -602,7 +622,9 @@ void GL_DrawIndexed(showtris_t showtris)
         GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     } else {
         GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_static.index_buffer);
-        qglBufferData(GL_ELEMENT_ARRAY_BUFFER, tess.numindices * sizeof(indices[0]), indices, GL_STREAM_DRAW);
+        GLsizeiptr bytes = tess.numindices * sizeof(indices[0]);
+        qglBufferData(GL_ELEMENT_ARRAY_BUFFER, bytes, indices, GL_STREAM_DRAW);
+        c.streamedIndexBytes += (uint64_t)bytes;
         indices = NULL;
     }
 
@@ -637,6 +659,21 @@ void GL_ShutdownArrays(void)
     qglDeleteBuffers(1, &gl_static.vertex_buffer);
 }
 
+static bool GL_TexnumsSparse(const GLuint *texnum)
+{
+    bool saw_zero = false;
+
+    for (int i = 0; i < MAX_TMUS; i++) {
+        if (!texnum[i]) {
+            saw_zero = true;
+        } else if (saw_zero) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 void GL_Flush3D(void)
 {
     glStateBits_t state = tess.flags;
@@ -659,14 +696,15 @@ void GL_Flush3D(void)
                 state |= GLS_GLOWMAP_ENABLE;
         }
 
-        if (tess.dlight_bits && glr.ppl_bits) {
+        if ((tess.dlight_bits || GL_Shadow_SunActive()) && glr.ppl_bits) {
             glr.ppl_dlight_bits = tess.dlight_bits;
+            glr.ppl_dlight_receiver_key = 0;
             state |= glr.ppl_bits;
         }
         array |= GLA_NORMAL;
     }
 
-    if (glr.framebuffer_bound && gl_bloom->integer)
+    if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt)
         state |= GLS_BLOOM_GENERATE;
 
     if (!(state & GLS_TEXTURE_REPLACE))
@@ -682,7 +720,7 @@ void GL_Flush3D(void)
 
     if (state & GLS_DEFAULT_SKY) {
         GL_BindCubemap(tess.texnum[TMU_TEXTURE]);
-    } else if (qglBindTextures) {
+    } else if (qglBindTextures && !GL_TexnumsSparse(tess.texnum)) {
 #if USE_DEBUG
         if (q_unlikely(gl_nobind->integer))
             tess.texnum[TMU_TEXTURE] = TEXNUM_DEFAULT;
@@ -698,8 +736,10 @@ void GL_Flush3D(void)
         if (count)
             qglBindTextures(0, count, tess.texnum);
     } else {
-        for (int i = 0; i < MAX_TMUS && tess.texnum[i]; i++)
-            GL_BindTexture(i, tess.texnum[i]);
+        for (int i = 0; i < MAX_TMUS; i++) {
+            if (tess.texnum[i])
+                GL_BindTexture(i, tess.texnum[i]);
+        }
     }
 
     GL_DrawIndexed(SHOWTRIS_WORLD);
@@ -742,15 +782,18 @@ static const image_t *GL_TextureAnimation(const mtexinfo_t *tex)
 
 static void GL_DrawFace(const mface_t *surf)
 {
-    const image_t *image = GL_TextureAnimation(surf->texinfo);
     const int numtris = surf->numsurfedges - 2;
     const int numindices = numtris * 3;
-    glStateBits_t state = surf->statebits;
-    GLuint texnum[MAX_TMUS] = { 0 };
     glIndex_t *dst_indices;
     int i, j;
 
+    const image_t *image = GL_TextureAnimation(surf->texinfo);
+    glStateBits_t state = surf->statebits;
+    GLuint texnum[MAX_TMUS] = { 0 };
+
     texnum[TMU_TEXTURE] = image->texnum;
+    if (gl_static.use_shaders && (state & GLS_REFRACT_ENABLE) && gl_warp_refraction->value > 0.0f)
+        texnum[TMU_REFRACT] = TEXNUM_PP_REFRACT;
     if (q_likely(surf->light_m)) {
         texnum[TMU_LIGHTMAP] = lm.texnums[surf->light_m - lm.lightmaps];
         texnum[TMU_GLOWMAP ] = image->texnum2;
@@ -805,6 +848,8 @@ void GL_ClearSolidFaces(void)
 
 void GL_DrawSolidFaces(void)
 {
+    glCpuProfileGuard_t cpu =
+        GL_ProfileCpuBegin(GL_CPU_PROFILE_DRAW_SOLID_FACES);
     tess.dlight_bits = 0;
 
     for (int i = 0; i < FACE_HASH_SIZE; i++) {
@@ -812,6 +857,31 @@ void GL_DrawSolidFaces(void)
             GL_DrawFace(face);
         faces_head[i] = NULL;
     }
+    GL_ProfileCpuEnd(&cpu);
+}
+
+static bool GL_AlphaFacesNeedRefraction(const mface_t *face)
+{
+    for (; face; face = face->next) {
+        if (face->statebits & GLS_REFRACT_ENABLE)
+            return true;
+    }
+
+    return false;
+}
+
+static void GL_UpdateRefractionTexture(void)
+{
+    int w = glr.framebuffer_bound ? glr.render_width : r_config.width;
+    int h = glr.framebuffer_bound ? glr.render_height : r_config.height;
+
+    if (w <= 0 || h <= 0)
+        return;
+
+    GL_Flush3D();
+    GL_EnsureRefractionTexture(w, h);
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_REFRACT);
+    qglCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
 }
 
 void GL_DrawAlphaFaces(void)
@@ -824,6 +894,11 @@ void GL_DrawAlphaFaces(void)
     glr.ent = NULL;
 
     GL_BindArrays(VA_3D);
+
+    if (gl_static.use_shaders && gl_warp_refraction->value > 0.0f &&
+        GL_AlphaFacesNeedRefraction(faces_alpha)) {
+        GL_UpdateRefractionTexture();
+    }
 
     for (const mface_t *face = faces_alpha; face; face = face->next) {
         if (glr.ent != face->entity) {

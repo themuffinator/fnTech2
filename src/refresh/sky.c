@@ -327,13 +327,16 @@ R_DrawSkyBox
 */
 void R_DrawSkyBox(void)
 {
+    if (r_fastsky && r_fastsky->integer)
+        return;
+
     // check for no sky at all
     if (!skyfaces)
         return; // nothing visible
 
     glStateBits_t bits = GLS_TEXTURE_REPLACE | glr.fog_bits_sky;
 
-    if (glr.framebuffer_bound && gl_bloom->integer)
+    if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt)
         bits |= GLS_BLOOM_GENERATE;
 
     GL_BindArrays(VA_SPRITE);
@@ -441,7 +444,7 @@ static void R_UnsetSky(void)
 R_SetSky
 ============
 */
-void R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t axis)
+void GL_R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t axis)
 {
     int             i;
     char            pathname[MAX_QPATH];

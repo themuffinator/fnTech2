@@ -33,6 +33,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "format/pcx.h"
 #include "format/wal.h"
 #include "images.h"
+#include "renderer/dds.h"
+#include "renderer/renderer_backend.h"
 
 #if USE_PNG
 #define PNG_SKIP_SETJMP_CHECK
@@ -43,6 +45,13 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <jpeglib.h>
 #endif
 
+#include <fcntl.h>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 #include <setjmp.h>
 
 #define R_COLORMAP_PCX    "pics/colormap.pcx"
@@ -51,9 +60,16 @@ with this program; if not, write to the Free Software Foundation, Inc.,
     static int IMG_Load##x(const byte *rawdata, size_t rawlen, \
         image_t *image, byte **pic)
 
+#define USE_DDS 1
+
 static bool check_image_size(unsigned w, unsigned h)
 {
     return (w < 1 || h < 1 || w > MAX_TEXTURE_SIZE || h > MAX_TEXTURE_SIZE);
+}
+
+static void *img_alloc_pixels(size_t size)
+{
+    return IMG_AllocPixels(size);
 }
 
 /*
@@ -363,6 +379,24 @@ IMG_LOAD(WAL)
     image->upload_width = image->width = w;
     image->upload_height = image->height = h;
     image->flags |= IMG_Unpack8((uint32_t *)*pic, rawdata + offset, w, h);
+
+    return Q_ERR_SUCCESS;
+}
+
+IMG_LOAD(DDS)
+{
+    bool has_alpha = false;
+    int width = 0;
+    int height = 0;
+    int ret = R_DecodeDDS(rawdata, rawlen,
+                          &width, &height,
+                          pic, &has_alpha, img_alloc_pixels);
+    if (ret < 0)
+        return ret;
+
+    image->upload_width = image->width = width;
+    image->upload_height = image->height = height;
+    image->flags |= has_alpha ? IF_TRANSPARENT : IF_OPAQUE;
 
     return Q_ERR_SUCCESS;
 }
@@ -1156,17 +1190,122 @@ SCREEN SHOTS
 
 #if USE_JPG || USE_PNG
 static cvar_t *r_screenshot_format;
+static cvar_t *r_screenshot_format_legacy;
 static cvar_t *r_screenshot_async;
+static cvar_t *r_screenshot_async_legacy;
 #endif
 #if USE_JPG
 static cvar_t *r_screenshot_quality;
+static cvar_t *r_screenshot_quality_legacy;
 #endif
 #if USE_PNG
 static cvar_t *r_screenshot_compression;
+static cvar_t *r_screenshot_compression_legacy;
 #endif
 
 #if USE_TGA || USE_JPG || USE_PNG
+static cvar_t *r_screenshot_dir;
 static cvar_t *r_screenshot_template;
+static cvar_t *r_screenshot_template_legacy;
+
+typedef struct {
+    cvar_t **primary;
+    cvar_t **legacy;
+} r_screenshot_alias_t;
+
+static bool r_screenshot_alias_syncing;
+
+static r_screenshot_alias_t r_screenshot_aliases[] = {
+#if USE_JPG || USE_PNG
+    { &r_screenshot_format, &r_screenshot_format_legacy },
+    { &r_screenshot_async, &r_screenshot_async_legacy },
+#endif
+#if USE_JPG
+    { &r_screenshot_quality, &r_screenshot_quality_legacy },
+#endif
+#if USE_PNG
+    { &r_screenshot_compression, &r_screenshot_compression_legacy },
+#endif
+    { &r_screenshot_template, &r_screenshot_template_legacy },
+};
+
+static void r_screenshot_alias_changed(cvar_t *self)
+{
+    if (r_screenshot_alias_syncing)
+        return;
+
+    r_screenshot_alias_syncing = true;
+
+    for (size_t i = 0; i < q_countof(r_screenshot_aliases); i++) {
+        r_screenshot_alias_t *pair = &r_screenshot_aliases[i];
+        cvar_t *primary = *pair->primary;
+        cvar_t *legacy = *pair->legacy;
+
+        if (!primary || !legacy)
+            continue;
+
+        if (self == primary) {
+            Cvar_SetByVar(legacy, primary->string, FROM_CODE);
+            break;
+        }
+
+        if (self == legacy) {
+            Cvar_SetByVar(primary, legacy->string, FROM_CODE);
+            break;
+        }
+    }
+
+    r_screenshot_alias_syncing = false;
+}
+
+static void r_screenshot_alias_sync_defaults(void)
+{
+    if (r_screenshot_alias_syncing)
+        return;
+
+    r_screenshot_alias_syncing = true;
+
+    for (size_t i = 0; i < q_countof(r_screenshot_aliases); i++) {
+        r_screenshot_alias_t *pair = &r_screenshot_aliases[i];
+        cvar_t *primary = *pair->primary;
+        cvar_t *legacy = *pair->legacy;
+
+        if (!primary || !legacy)
+            continue;
+
+        if (!(primary->flags & CVAR_MODIFIED) && (legacy->flags & CVAR_MODIFIED))
+            Cvar_SetByVar(primary, legacy->string, FROM_CODE);
+        else
+            Cvar_SetByVar(legacy, primary->string, FROM_CODE);
+    }
+
+    r_screenshot_alias_syncing = false;
+}
+
+static void r_screenshot_alias_register(void)
+{
+    for (size_t i = 0; i < q_countof(r_screenshot_aliases); i++) {
+        r_screenshot_alias_t *pair = &r_screenshot_aliases[i];
+        if (*pair->primary)
+            (*pair->primary)->changed = r_screenshot_alias_changed;
+        if (*pair->legacy)
+            (*pair->legacy)->changed = r_screenshot_alias_changed;
+    }
+
+    r_screenshot_alias_sync_defaults();
+}
+
+static void r_screenshot_alias_unregister(void)
+{
+    for (size_t i = 0; i < q_countof(r_screenshot_aliases); i++) {
+        r_screenshot_alias_t *pair = &r_screenshot_aliases[i];
+        if (*pair->primary && (*pair->primary)->changed == r_screenshot_alias_changed)
+            (*pair->primary)->changed = NULL;
+        if (*pair->legacy && (*pair->legacy)->changed == r_screenshot_alias_changed)
+            (*pair->legacy)->changed = NULL;
+    }
+    r_screenshot_alias_syncing = false;
+}
 
 static int suffix_pos(const char *s, int ch)
 {
@@ -1194,6 +1333,70 @@ static int parse_template(cvar_t *var, char *buffer, size_t size)
     return 3;
 }
 
+static int copy_screenshot_dir(char *buffer, size_t size)
+{
+    size_t len = Q_strlcpy(buffer, r_screenshot_dir->string, size);
+    if (len >= size)
+        return Q_ERR(ENAMETOOLONG);
+
+    for (char *s = buffer; *s; s++) {
+        if (*s == '\\')
+            *s = '/';
+    }
+
+    while (len > 1 && buffer[len - 1] == '/')
+        buffer[--len] = 0;
+
+    if (!buffer[0])
+        return Q_ERR(EINVAL);
+
+    return Q_ERR_SUCCESS;
+}
+
+static int format_screenshot_path(char *buffer, size_t size, const char *name, const char *ext)
+{
+    if (r_screenshot_dir->string[0]) {
+        char dir[MAX_OSPATH];
+        int ret = copy_screenshot_dir(dir, sizeof(dir));
+        if (ret < 0)
+            return ret;
+
+        if (Q_snprintf(buffer, size, "%s/%s%s", dir, name, ext) >= size)
+            return Q_ERR(ENAMETOOLONG);
+    } else {
+        if (Q_snprintf(buffer, size, "%s/screenshots/%s%s", fs_gamedir, name, ext) >= size)
+            return Q_ERR(ENAMETOOLONG);
+    }
+
+    return Q_ERR_SUCCESS;
+}
+
+static FILE *IMG_OpenExclusive(const char *path)
+{
+#ifdef _WIN32
+    int flags = _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY;
+    int fd = _open(path, flags, _S_IREAD | _S_IWRITE);
+    if (fd == -1)
+        return NULL;
+
+    FILE *fp = _fdopen(fd, "wb");
+    if (!fp)
+        _close(fd);
+
+    return fp;
+#else
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);
+    if (fd == -1)
+        return NULL;
+
+    FILE *fp = fdopen(fd, "wb");
+    if (!fp)
+        close(fd);
+
+    return fp;
+#endif
+}
+
 static int create_screenshot(char *buffer, size_t size, FILE **f,
                              const char *name, const char *ext)
 {
@@ -1207,8 +1410,8 @@ static int create_screenshot(char *buffer, size_t size, FILE **f,
 
         FS_CleanupPath(temp);
 
-        if (Q_snprintf(buffer, size, "%s/screenshots/%s%s", fs_gamedir, temp, ext) >= size)
-            return Q_ERR(ENAMETOOLONG);
+        if ((ret = format_screenshot_path(buffer, size, temp, ext)) < 0)
+            return ret;
 
         if ((ret = FS_CreatePath(buffer)) < 0)
             return ret;
@@ -1222,8 +1425,8 @@ static int create_screenshot(char *buffer, size_t size, FILE **f,
     width = parse_template(r_screenshot_template, temp, sizeof(temp));
 
     // create the directory
-    if (Q_snprintf(buffer, size, "%s/screenshots/%s", fs_gamedir, temp) >= size)
-        return Q_ERR(ENAMETOOLONG);
+    if ((ret = format_screenshot_path(buffer, size, temp, "")) < 0)
+        return ret;
 
     if ((ret = FS_CreatePath(buffer)) < 0)
         return ret;
@@ -1234,10 +1437,15 @@ static int create_screenshot(char *buffer, size_t size, FILE **f,
 
     // find a file name to save it to
     for (i = 0; i < count; i++) {
-        if (Q_snprintf(buffer, size, "%s/screenshots/%s%0*d%s", fs_gamedir, temp, width, i, ext) >= size)
+        char numbered[MAX_OSPATH];
+
+        if (Q_snprintf(numbered, sizeof(numbered), "%s%0*d", temp, width, i) >= sizeof(numbered))
             return Q_ERR(ENAMETOOLONG);
 
-        if ((*f = Q_fopen(buffer, "wxb")))
+        if ((ret = format_screenshot_path(buffer, size, numbered, ext)) < 0)
+            return ret;
+
+        if ((*f = IMG_OpenExclusive(buffer)))
             return Q_ERR_SUCCESS;
 
         ret = Q_ERRNO;
@@ -1453,7 +1661,7 @@ static list_t   r_imageHash[RIMAGES_HASH];
 image_t     r_images[MAX_RIMAGES];
 int         r_numImages;
 
-uint32_t    d_8to24table[256];
+// d_8to24table is defined in src/renderer/renderer.c
 
 static const struct {
     char    ext[4];
@@ -1468,11 +1676,12 @@ static const struct {
     { "jpg", IMG_LoadJPG },
 #endif
 #if USE_PNG
-    { "png", IMG_LoadPNG }
+    { "png", IMG_LoadPNG },
 #endif
+    { "dds", IMG_LoadDDS },
 };
 
-#if USE_PNG || USE_JPG || USE_TGA
+#if USE_PNG || USE_JPG || USE_TGA || USE_DDS
 static imageformat_t    img_search[IM_MAX];
 static int              img_total;
 
@@ -1657,7 +1866,7 @@ static int try_image_format(imageformat_t fmt, image_t *image, byte **pic)
     return ret < 0 ? ret : fmt;
 }
 
-#if USE_PNG || USE_JPG || USE_TGA
+#if USE_PNG || USE_JPG || USE_TGA || USE_DDS
 
 static int try_replace_ext(imageformat_t fmt, image_t *image, byte **pic)
 {
@@ -1752,7 +1961,7 @@ static void r_texture_formats_changed(cvar_t *self)
         char *tok = COM_Parse(&s);
         int i;
 
-        // handle "png jpg tga" format
+        // handle "png jpg tga dds" format
         for (i = IM_WAL + 1; i < IM_MAX; i++) {
             if (!Q_stricmp(tok, img_loaders[i].ext)) {
                 add_texture_format(i);
@@ -1762,7 +1971,7 @@ static void r_texture_formats_changed(cvar_t *self)
         if (i != IM_MAX)
             continue;
 
-        // handle legacy "pjt" format
+        // handle legacy "pjtd" format
         while (*tok) {
             for (i = IM_WAL + 1; i < IM_MAX; i++) {
                 if (Q_tolower(*tok) == img_loaders[i].ext[0]) {
@@ -1784,7 +1993,7 @@ static bool need_override_image(imagetype_t type, imageformat_t fmt)
     return r_texture_overrides->integer & (1 << type);
 }
 
-#endif // USE_PNG || USE_JPG || USE_TGA
+#endif // USE_PNG || USE_JPG || USE_TGA || USE_DDS
 
 static void print_error(const char *name, imageflags_t flags, int err)
 {
@@ -1821,7 +2030,7 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
 {
     int ret;
 
-#if USE_PNG || USE_JPG || USE_TGA
+#if USE_PNG || USE_JPG || USE_TGA || USE_DDS
     if (fmt == IM_MAX) {
         // unknown extension, but give it a chance to load anyway
         ret = try_other_formats(IM_MAX, image, pic);
@@ -1855,6 +2064,31 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
     return ret;
 }
 
+// Glow companions are conventionally named *_glow.pcx. They are separate
+// material data, not a fallback for the base wall, so an absent PCX must not
+// fall through to a same-stem WAL. Preserve the configured truecolour
+// replacement preference, then try the canonical PCX itself.
+static int load_glow_image_data(image_t *image, byte **pic)
+{
+#if USE_PNG || USE_JPG || USE_TGA || USE_DDS
+    if (need_override_image(image->type, IM_PCX)) {
+        char canonical_name[MAX_QPATH];
+        Q_strlcpy(canonical_name, image->name, sizeof(canonical_name));
+
+        for (int i = 0; i < img_total; i++) {
+            int ret = try_replace_ext(img_search[i], image, pic);
+            if (ret != Q_ERR(ENOENT)) {
+                return ret;
+            }
+        }
+
+        Q_strlcpy(image->name, canonical_name, sizeof(image->name));
+    }
+#endif
+
+    return try_image_format(IM_PCX, image, pic);
+}
+
 static void check_for_glow_map(image_t *image)
 {
     extern cvar_t *gl_shaders;
@@ -1884,7 +2118,7 @@ static void check_for_glow_map(image_t *image)
     // load the pic from disk
     glow_pic = NULL;
 
-    ret = load_image_data(&temporary, IM_PCX, false, &glow_pic);
+    ret = load_glow_image_data(&temporary, &glow_pic);
     if (ret < 0) {
         print_error(temporary.name, -1, ret);
         return;
@@ -1917,6 +2151,54 @@ static void load_special_image(image_t *image, byte **pic) {
     p[0] = p[1] = p[2] = p[3] = 0xFF;
 }
 
+static inline bool img_path_char_ok(int c)
+{
+    if (!Q_isprint(c))
+        return false;
+#ifdef _WIN32
+    if (strchr("<>:\"|?*", c))
+        return false;
+#endif
+    return true;
+}
+
+static bool img_path_has_invalid_chars(const char *name, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        int c = (unsigned char)name[i];
+        if (!c)
+            break;
+        if (!img_path_char_ok(c))
+            return true;
+    }
+    return false;
+}
+
+static size_t img_sanitize_path(char *dst, size_t size, const char *src, size_t len)
+{
+    size_t out = 0;
+
+    if (!size)
+        return 0;
+
+    for (size_t i = 0; i < len; i++) {
+        int c = (unsigned char)src[i];
+        if (!c)
+            break;
+        if (!img_path_char_ok(c))
+            continue;
+        if (out + 1 >= size)
+            break;
+        dst[out++] = (char)c;
+    }
+
+    while (out > 0 && (unsigned char)dst[out - 1] <= ' ')
+        out--;
+
+    dst[out] = 0;
+    return out;
+}
+
 // finds or loads the given image, adding it to the hash table.
 static image_t *find_or_load_image(const char *name, size_t len,
                                    imagetype_t type, imageflags_t flags)
@@ -1927,6 +2209,40 @@ static image_t *find_or_load_image(const char *name, size_t len,
     size_t          baselen;
     imageformat_t   fmt;
     int             ret;
+    char            trimmed[MAX_QPATH];
+    size_t          trimmed_len;
+    char            sanitized[MAX_QPATH];
+    size_t          sanitized_len;
+
+    trimmed_len = len;
+    if (trimmed_len >= MAX_QPATH) {
+        ret = Q_ERR(ENAMETOOLONG);
+        goto fail;
+    }
+
+    while (trimmed_len > 0 && (unsigned char)name[trimmed_len - 1] <= ' ')
+        trimmed_len--;
+    if (trimmed_len == 0) {
+        ret = Q_ERR_INVALID_PATH;
+        goto fail;
+    }
+
+    if (trimmed_len != len) {
+        memcpy(trimmed, name, trimmed_len);
+        trimmed[trimmed_len] = 0;
+        name = trimmed;
+        len = trimmed_len;
+    }
+
+    if (img_path_has_invalid_chars(name, len)) {
+        sanitized_len = img_sanitize_path(sanitized, sizeof(sanitized), name, len);
+        if (sanitized_len == 0) {
+            ret = Q_ERR_INVALID_PATH;
+            goto fail;
+        }
+        name = sanitized;
+        len = sanitized_len;
+    }
 
     Q_assert(len < MAX_QPATH);
     baselen = COM_FileExtension(name) - name;
@@ -2082,7 +2398,7 @@ image_t *IMG_ForHandle(qhandle_t h)
 R_RegisterImage
 ===============
 */
-qhandle_t R_RegisterImage(const char *name, imagetype_t type, imageflags_t flags)
+qhandle_t GL_R_RegisterImage(const char *name, imagetype_t type, imageflags_t flags)
 {
     image_t     *image;
     char        fullname[MAX_QPATH];
@@ -2102,6 +2418,11 @@ qhandle_t R_RegisterImage(const char *name, imagetype_t type, imageflags_t flags
         len = FS_NormalizePathBuffer(fullname, name, sizeof(fullname));
     } else if (*name == '/' || *name == '\\') {
         len = FS_NormalizePathBuffer(fullname, name + 1, sizeof(fullname));
+        if (type == IT_PIC && len < sizeof(fullname)) {
+            len = COM_DefaultExtension(fullname, ".pcx", sizeof(fullname));
+        }
+    } else if (type == IT_FONT && (strchr(name, '/') || strchr(name, '\\'))) {
+        len = FS_NormalizePathBuffer(fullname, name, sizeof(fullname));
     } else {
         len = Q_concat(fullname, sizeof(fullname), "pics/", name);
         if (len < sizeof(fullname)) {
@@ -2121,12 +2442,70 @@ qhandle_t R_RegisterImage(const char *name, imagetype_t type, imageflags_t flags
     return 0;
 }
 
+qhandle_t GL_R_RegisterRawImage(const char *name, int width, int height, byte *pic,
+                             imagetype_t type, imageflags_t flags)
+{
+    image_t *image;
+    unsigned hash;
+    size_t len = strlen(name);
+
+    if (!*name) {
+        return 0;
+    }
+
+    hash = FS_HashPathLen(name, len, RIMAGES_HASH);
+
+    if ((image = lookup_image(name, type, hash, len)) != NULL) {
+        image->flags |= flags & IF_PERMANENT;
+        image->registration_sequence = r_registration_sequence;
+        return image - r_images;
+    }
+
+    image = alloc_image();
+    if (!image) {
+        return 0;
+    }
+
+    memcpy(image->name, name, len + 1);
+    image->baselen = len;
+    image->type = type;
+    image->flags = flags;
+    image->registration_sequence = r_registration_sequence;
+    image->last_modified = 0;
+    image->width = width;
+    image->height = height;
+    image->upload_width = width;
+    image->upload_height = height;
+    image->aspect = height > 0 ? ((float)width / (float)height) : 1.0f;
+
+    List_Append(&r_imageHash[hash], &image->entry);
+
+    IMG_Load(image, pic);
+    Z_Free(pic);
+
+    return image - r_images;
+}
+
+void GL_R_UnregisterImage(qhandle_t handle)
+{
+    if (!handle)
+        return;
+
+    image_t *image = r_images + handle;
+
+    if (image->name[0]) {
+        image->flags &= ~IF_PERMANENT;
+        image->registration_sequence = -1;
+        IMG_FreeUnused();
+    }
+}
+
 /*
 =============
 R_GetPicSize
 =============
 */
-bool R_GetPicSize(int *w, int *h, qhandle_t pic)
+bool GL_R_GetPicSize(int *w, int *h, qhandle_t pic)
 {
     const image_t *image = IMG_ForHandle(pic);
 
@@ -2265,28 +2644,44 @@ void IMG_Init(void)
 
     Q_assert(!r_numImages);
 
-#if USE_PNG || USE_JPG || USE_TGA
+#if USE_PNG || USE_JPG || USE_TGA || USE_DDS
     r_override_textures = Cvar_Get("r_override_textures", "1", CVAR_FILES);
     r_texture_formats = Cvar_Get("r_texture_formats", R_TEXTURE_FORMATS, 0);
     r_texture_formats->changed = r_texture_formats_changed;
     r_texture_formats_changed(r_texture_formats);
     r_texture_overrides = Cvar_Get("r_texture_overrides", "-1", CVAR_FILES);
+#endif
 
-#if USE_JPG
-    r_screenshot_format = Cvar_Get("gl_screenshot_format", "jpg", 0);
-#elif USE_PNG
-    r_screenshot_format = Cvar_Get("gl_screenshot_format", "png", 0);
+#if USE_PNG || USE_JPG || USE_TGA
+#if USE_PNG
+    r_screenshot_format = Cvar_Get("r_screenshot_format", "png", 0);
+    r_screenshot_format_legacy = Cvar_Get("gl_screenshot_format", r_screenshot_format->string,
+                                          CVAR_NOARCHIVE);
+#elif USE_JPG
+    r_screenshot_format = Cvar_Get("r_screenshot_format", "jpg", 0);
+    r_screenshot_format_legacy = Cvar_Get("gl_screenshot_format", r_screenshot_format->string,
+                                          CVAR_NOARCHIVE);
 #endif
 #if USE_JPG || USE_PNG
-    r_screenshot_async = Cvar_Get("gl_screenshot_async", "1", 0);
+    r_screenshot_async = Cvar_Get("r_screenshot_async", "1", 0);
+    r_screenshot_async_legacy = Cvar_Get("gl_screenshot_async", r_screenshot_async->string,
+                                         CVAR_NOARCHIVE);
 #endif
 #if USE_JPG
-    r_screenshot_quality = Cvar_Get("gl_screenshot_quality", "90", 0);
+    r_screenshot_quality = Cvar_Get("r_screenshot_quality", "90", 0);
+    r_screenshot_quality_legacy = Cvar_Get("gl_screenshot_quality", r_screenshot_quality->string,
+                                           CVAR_NOARCHIVE);
 #endif
 #if USE_PNG
-    r_screenshot_compression = Cvar_Get("gl_screenshot_compression", "6", 0);
+    r_screenshot_compression = Cvar_Get("r_screenshot_compression", "6", 0);
+    r_screenshot_compression_legacy = Cvar_Get("gl_screenshot_compression",
+                                               r_screenshot_compression->string, CVAR_NOARCHIVE);
 #endif
-    r_screenshot_template = Cvar_Get("gl_screenshot_template", "quakeXXX", 0);
+    r_screenshot_dir = Cvar_Get("r_screenshot_dir", "", CVAR_NOARCHIVE);
+    r_screenshot_template = Cvar_Get("r_screenshot_template", "quakeXXX", 0);
+    r_screenshot_template_legacy = Cvar_Get("gl_screenshot_template", r_screenshot_template->string,
+                                            CVAR_NOARCHIVE);
+    r_screenshot_alias_register();
 #endif // USE_PNG || USE_JPG || USE_TGA
 
     r_glowmaps = Cvar_Get("r_glowmaps", "1", CVAR_FILES);
@@ -2300,11 +2695,18 @@ void IMG_Init(void)
     r_numImages = R_NUM_AUTO_IMG;
     
     // &r_images[R_NUM_AUTO_IMG] == white pic
-    R_RegisterImage("_white", IT_PIC, IF_PERMANENT | IF_REPEAT | IF_SPECIAL);
+    GL_R_RegisterImage("_white", IT_PIC, IF_PERMANENT | IF_REPEAT | IF_SPECIAL);
 }
 
 void IMG_Shutdown(void)
 {
+#if USE_PNG || USE_JPG || USE_TGA || USE_DDS
+    if (r_texture_formats && r_texture_formats->changed == r_texture_formats_changed)
+        r_texture_formats->changed = NULL;
+#endif
+#if USE_PNG || USE_JPG || USE_TGA
+    r_screenshot_alias_unregister();
+#endif
     Cmd_Deregister(img_cmd);
     memset(r_images, 0, R_NUM_AUTO_IMG * sizeof(r_images[0]));   // clear R_NOTEXTURE
     r_numImages = 0;
