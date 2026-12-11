@@ -1632,22 +1632,25 @@ static pp_flags_t GL_BindFramebuffer(void) {
   if (glr.render_width != glr.fd.width || glr.render_height != glr.fd.height)
     flags |= PP_RESCALE;
 
-  if (gl_bloom->integer)
-    postfx_enabled = true;
-  if (gl_color_correction && gl_color_correction->integer)
-    postfx_enabled = true;
-  // Split toning and LUT grading are independent final-shader stages. They
-  // must allocate the post target even when the broader colour-correction
-  // stage is disabled; otherwise their uniforms are populated but no final
-  // pass ever executes.
-  if (gl_color_split_strength && gl_color_split_strength->value > 0.0f)
-    postfx_enabled = true;
-  if (gl_color_lut_valid && gl_color_lut_intensity &&
-      gl_color_lut_intensity->value > 0.0f)
-    postfx_enabled = true;
-  if (gl_hdr && gl_hdr->integer) {
-    postfx_enabled = true;
-    hdr_requested = true;
+  const bool allow_world_postfx = !(glr.fd.rdflags & RDF_NOWORLDMODEL);
+  if (allow_world_postfx) {
+    if (gl_bloom->integer)
+      postfx_enabled = true;
+    if (gl_color_correction && gl_color_correction->integer)
+      postfx_enabled = true;
+    // Split toning and LUT grading are independent final-shader stages. They
+    // must allocate the post target even when the broader colour-correction
+    // stage is disabled; otherwise their uniforms are populated but no final
+    // pass ever executes.
+    if (gl_color_split_strength && gl_color_split_strength->value > 0.0f)
+      postfx_enabled = true;
+    if (gl_color_lut_valid && gl_color_lut_intensity &&
+        gl_color_lut_intensity->value > 0.0f)
+      postfx_enabled = true;
+    if (gl_hdr && gl_hdr->integer) {
+      postfx_enabled = true;
+      hdr_requested = true;
+    }
   }
 
   if (postfx_enabled)
@@ -1793,14 +1796,22 @@ void GL_R_RenderFrame(const refdef_t *fd) {
 
   GL_ClassifyEntities();
 
-  ShadowFrontend_BeginMainVisibilityGuard(&gl_shadow_frontend, glr.visframe,
-                                          glr.viewcluster1, glr.viewcluster2);
-  ShadowFrontend_BuildFrame(&gl_shadow_frontend, &glr.fd,
-                            gl_static.world.cache, &shadow_policy,
-                            &gl_shadow_backend_ops);
-  ShadowFrontend_EndMainVisibilityGuard(&gl_shadow_frontend, glr.visframe,
-                                        glr.viewcluster1, glr.viewcluster2,
-                                        "opengl");
+  {
+    glCpuProfileGuard_t cpu_shadows = GL_ProfileCpuBegin(GL_CPU_PROFILE_SHADOWS);
+    glDebugGroup_t shadow_group = GL_DebugGroupBegin("shadows");
+    glGpuProfileGuard_t gpu_shadows = GL_ProfileGpuBegin(GL_GPU_PROFILE_SHADOWS);
+    ShadowFrontend_BeginMainVisibilityGuard(&gl_shadow_frontend, glr.visframe,
+                                            glr.viewcluster1, glr.viewcluster2);
+    ShadowFrontend_BuildFrame(&gl_shadow_frontend, &glr.fd,
+                              gl_static.world.cache, &shadow_policy,
+                              &gl_shadow_backend_ops);
+    ShadowFrontend_EndMainVisibilityGuard(&gl_shadow_frontend, glr.visframe,
+                                          glr.viewcluster1, glr.viewcluster2,
+                                          "opengl");
+    GL_ProfileGpuEnd(&gpu_shadows);
+    GL_DebugGroupEnd(&shadow_group);
+    GL_ProfileCpuEnd(&cpu_shadows);
+  }
 
   gls.u_block.vieworg[3] = 0.0f;
   gls.u_block_dirty = true;
@@ -1813,14 +1824,11 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     GL_DrawWorld();
 
   {
-    glDebugGroup_t group = GL_DebugGroupBegin("brush model entities");
-    GL_DrawEntities(glr.ents.bmodels);
-    GL_DebugGroupEnd(&group);
-  }
-
-  {
     glDebugGroup_t group = GL_DebugGroupBegin("opaque entities");
+    glGpuProfileGuard_t gpu_ents = GL_ProfileGpuBegin(GL_GPU_PROFILE_ENTITIES);
+    GL_DrawEntities(glr.ents.bmodels);
     GL_DrawEntities(glr.ents.opaque);
+    GL_ProfileGpuEnd(&gpu_ents);
     GL_DebugGroupEnd(&group);
   }
 
@@ -2661,7 +2669,7 @@ static void GL_Register(void) {
     Cvar_SetByVar(gl_bloom_iterations, va("%d", legacy_iters), FROM_CODE);
   }
   r_dof = Cvar_Get("r_dof", "1", CVAR_ARCHIVE);
-  r_dof_allow_stencil = Cvar_Get("r_dof_allow_stencil", "0", CVAR_ARCHIVE);
+  r_dof_allow_stencil = Cvar_Get("r_dof_allow_stencil", "1", CVAR_ARCHIVE);
   r_dofBlurRange = Cvar_Get("r_dofBlurRange", "0.0", 0);
   r_dofBlurRange_legacy = Cvar_Get("r_dof_blur_range", r_dofBlurRange->string,
                                    CVAR_NOARCHIVE);

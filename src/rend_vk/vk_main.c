@@ -1078,6 +1078,18 @@ static bool VK_SelectPhysicalDevice(void)
 
     VkPhysicalDevice picked = VK_NULL_HANDLE;
     uint32_t queue_family = 0;
+    int64_t best_score = -1;
+    cvar_t *vk_device_cvar = Cvar_Get("r_vk_device", "", CVAR_ARCHIVE | CVAR_REFRESH);
+    const char *requested = (vk_device_cvar && vk_device_cvar->string[0])
+        ? vk_device_cvar->string : NULL;
+    char *endptr = NULL;
+    long requested_index = -1;
+    if (requested) {
+        long parsed = strtol(requested, &endptr, 10);
+        if (endptr && endptr != requested && *endptr == '\0' && parsed >= 0) {
+            requested_index = parsed;
+        }
+    }
 
     for (uint32_t i = 0; i < count; ++i) {
         VkPhysicalDevice device = devices[i];
@@ -1088,9 +1100,63 @@ static bool VK_SelectPhysicalDevice(void)
         if (!VK_FindQueueFamily(device, &family))
             continue;
 
-        picked = device;
-        queue_family = family;
-        break;
+        VkPhysicalDeviceProperties cand_props;
+        vkGetPhysicalDeviceProperties(device, &cand_props);
+        VkPhysicalDeviceMemoryProperties cand_mem;
+        vkGetPhysicalDeviceMemoryProperties(device, &cand_mem);
+
+        uint64_t local_vram_mib = 0;
+        for (uint32_t h = 0; h < cand_mem.memoryHeapCount; ++h) {
+            if (cand_mem.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+                local_vram_mib += cand_mem.memoryHeaps[h].size / (1024ULL * 1024ULL);
+            }
+        }
+
+        if (requested) {
+            bool matches = false;
+            if (requested_index >= 0) {
+                matches = ((long)i == requested_index);
+            } else {
+                matches = Q_stristr(cand_props.deviceName, requested) != NULL;
+            }
+            if (matches) {
+                picked = device;
+                queue_family = family;
+                break;
+            }
+            continue;
+        }
+
+        int64_t type_score = 0;
+        switch (cand_props.deviceType) {
+        case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:   type_score = 4000000; break;
+        case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: type_score = 2000000; break;
+        case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:    type_score = 1000000; break;
+        case VK_PHYSICAL_DEVICE_TYPE_CPU:            type_score = 100000;  break;
+        default:                                     type_score = 500000;  break;
+        }
+        int64_t score = type_score + (int64_t)min(local_vram_mib, (uint64_t)500000);
+        if (score > best_score) {
+            best_score = score;
+            picked = device;
+            queue_family = family;
+        }
+    }
+
+    if (picked == VK_NULL_HANDLE && requested) {
+        Com_WPrintf("Vulkan: r_vk_device='%s' matched no compatible GPU; falling back to automatic selection\n",
+                    requested);
+        for (uint32_t i = 0; i < count; ++i) {
+            VkPhysicalDevice device = devices[i];
+            if (!VK_DeviceHasExtension(device, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
+                continue;
+            uint32_t family = 0;
+            if (!VK_FindQueueFamily(device, &family))
+                continue;
+            picked = device;
+            queue_family = family;
+            break;
+        }
     }
 
     if (picked == VK_NULL_HANDLE) {
@@ -1104,6 +1170,9 @@ static bool VK_SelectPhysicalDevice(void)
 
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(picked, &props);
+    Q_strlcpy(vk_state.ctx.device_name, props.deviceName,
+              sizeof(vk_state.ctx.device_name));
+    vk_state.ctx.device_type = props.deviceType;
     VkPhysicalDeviceFeatures features;
     vkGetPhysicalDeviceFeatures(picked, &features);
     vk_state.ctx.sampler_anisotropy_supported =
@@ -3498,7 +3567,6 @@ static bool VK_RecreateSwapchain(uint32_t width, uint32_t height)
         return false;
 
     vkDeviceWaitIdle(ctx->device);
-    VK_PostProcess_DestroySwapchainResources(ctx);
     VK_DestroySwapchain(ctx);
 
     if (!VK_CreateSwapchain(width, height)) {
@@ -4113,7 +4181,7 @@ static bool VK_BlitScaledSceneToPresentation(VkCommandBuffer cmd,
     VK_ImageBarrier(cmd, presentation_image, presentation_layout,
                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
                     VK_ACCESS_TRANSFER_WRITE_BIT,
-                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
                     VK_PIPELINE_STAGE_TRANSFER_BIT);
 
     VkImageBlit blit = {
@@ -5194,10 +5262,17 @@ static bool VK_DrawFrame(void)
     VkCommandBuffer cmd = frame->command_buffer;
     VkSemaphore render_finished = ctx->swapchain.render_finished[image_index];
     vkResetCommandBuffer(cmd, 0);
+    const uint64_t rec_start = VK_HighResMicroseconds();
     if (!VK_RecordCommandBuffer(cmd, image_index))
         return false;
+    const uint64_t rec_end = VK_HighResMicroseconds();
+    VK_Debug_AddCpuPhaseMs(0.0f, 0.0f, 0.0f,
+                           (float)(rec_end >= rec_start ? rec_end - rec_start : 0) / 1000.0f);
 
-    VkPipelineStageFlags wait_stages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
+    VkPipelineStageFlags wait_stages[] = {
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+            VK_PIPELINE_STAGE_TRANSFER_BIT
+    };
     VkSubmitInfo submit_info = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .waitSemaphoreCount = 1,
@@ -5617,6 +5692,10 @@ static void VK_R_SetSky(const char *name, float rotate, bool autorotate, const v
 
 static void VK_R_EndRegistration(void)
 {
+    if (vk_state.initialized && vk_state.ctx.device) {
+        (void)VK_WaitForSubmittedFrames(&vk_state.ctx,
+                                        "vkWaitForFences(end registration)");
+    }
     VK_World_EndRegistration();
     VK_Entity_EndRegistration();
 }
@@ -5641,15 +5720,26 @@ static void VK_R_RenderFrame(const refdef_t *fd)
     if (gl_dynamic_var && !gl_dynamic_var->integer) {
         shadow_fd.num_dlights = 0;
     }
+    const uint64_t t0 = VK_HighResMicroseconds();
     VK_Shadow_SetRefdef(&shadow_fd);
     ShadowFrontend_BuildFrame(&vk_shadow_frontend, &shadow_fd,
                               VK_World_GetBsp(), &shadow_policy,
                               &vk_shadow_backend_ops);
     VK_Shadow_UpdateDlights(&shadow_fd);
+    const uint64_t t1 = VK_HighResMicroseconds();
 
     VK_World_RenderFrame(fd);
+    const uint64_t t2 = VK_HighResMicroseconds();
+
     VK_PostProcess_RenderFrame(fd);
     VK_Entity_RenderFrame(fd);
+    const uint64_t t3 = VK_HighResMicroseconds();
+
+    VK_Debug_AddCpuPhaseMs(
+        (float)(t1 >= t0 ? t1 - t0 : 0) / 1000.0f,
+        (float)(t2 >= t1 ? t2 - t1 : 0) / 1000.0f,
+        (float)(t3 >= t2 ? t3 - t2 : 0) / 1000.0f,
+        0.0f);
     VK_PostProcess_SetBloomAuthoredEmission(
         VK_World_HasBloomEmission() || VK_Entity_HasBloomEmission());
 
@@ -5880,14 +5970,22 @@ static void VK_R_BeginFrame(void)
         return;
     }
 
-    if (!ctx->frame_count ||
-        !VK_WaitForFrame(ctx, ctx->current_frame,
+    vk_frame_begin_us = VK_HighResMicroseconds();
+    vk_frame_sync_wait_us = 0;
+
+    if (!ctx->frame_count) {
+        return;
+    }
+    const uint64_t wait_begin_us = VK_HighResMicroseconds();
+    if (!VK_WaitForFrame(ctx, ctx->current_frame,
                          "vkWaitForFences(begin frame)")) {
         return;
     }
+    const uint64_t wait_end_us = VK_HighResMicroseconds();
+    if (wait_end_us > wait_begin_us) {
+        vk_frame_sync_wait_us += wait_end_us - wait_begin_us;
+    }
 
-    vk_frame_begin_us = VK_HighResMicroseconds();
-    vk_frame_sync_wait_us = 0;
     VK_Debug_BeginFrame();
     VK_UI_BeginFrame();
 }
@@ -5933,7 +6031,6 @@ static void VK_R_ModeChanged(int width, int height, int flags)
         vkDeviceWaitIdle(vk_state.ctx.device);
     }
 
-    VK_PostProcess_DestroySwapchainResources(&vk_state.ctx);
     VK_DestroySwapchain(&vk_state.ctx);
 
     VK_DestroySurfaceHandle(&vk_state.ctx);

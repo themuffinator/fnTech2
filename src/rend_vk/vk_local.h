@@ -131,6 +131,8 @@ typedef struct vk_context_s {
     VkInstance instance;
     VkPhysicalDevice physical_device;
     VkDevice device;
+    char device_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+    VkPhysicalDeviceType device_type;
     // Device-level sampler capability is selected once with the logical
     // device and then consumed by native material sampler creation.
     bool sampler_anisotropy_supported;

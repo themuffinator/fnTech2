@@ -287,19 +287,16 @@ static void update_dynamic_lightmap(mface_t *surf)
 // updates lightmaps in RAM
 void GL_PushLights(mface_t *surf)
 {
-    glCpuProfileGuard_t cpu = GL_ProfileCpuBegin(GL_CPU_PROFILE_PUSH_LIGHTS);
     const lightstyle_t *style;
     int i;
 
     if (!surf->light_m) {
-        GL_ProfileCpuEnd(&cpu);
         return;
     }
 
     // dynamic this frame or dynamic previously
     if (surf->dlightframe && !gl_backend->use_per_pixel_lighting()) {
         update_dynamic_lightmap(surf);
-        GL_ProfileCpuEnd(&cpu);
         return;
     }
 
@@ -308,11 +305,9 @@ void GL_PushLights(mface_t *surf)
         style = LIGHT_STYLE(surf->styles[i]);
         if (style->white != surf->stylecache[i]) {
             update_dynamic_lightmap(surf);
-            GL_ProfileCpuEnd(&cpu);
             return;
         }
     }
-    GL_ProfileCpuEnd(&cpu);
 }
 
 static void clear_dirty_region(lightmap_t *m)
@@ -326,14 +321,25 @@ static void clear_dirty_region(lightmap_t *m)
 // uploads dirty lightmap regions to GL
 void GL_UploadLightmaps(void)
 {
+    lightmap_t *m;
+    bool any_dirty = false;
+    int i;
+
+    for (i = 0, m = lm.lightmaps; i < lm.nummaps; i++, m++) {
+        if (m->mins[0] < m->maxs[0] && m->mins[1] < m->maxs[1]) {
+            any_dirty = true;
+            break;
+        }
+    }
+    if (!any_dirty)
+        return;
+
     glCpuProfileGuard_t cpu =
         GL_ProfileCpuBegin(GL_CPU_PROFILE_UPLOAD_LIGHTMAPS);
     glDebugGroup_t debug_group = GL_DebugGroupBegin("lightmap upload");
     glGpuProfileGuard_t gpu =
         GL_ProfileGpuBegin(GL_GPU_PROFILE_LIGHTMAP_UPDATE);
-    lightmap_t *m;
     bool set = false;
-    int i;
 
     for (i = 0, m = lm.lightmaps; i < lm.nummaps; i++, m++) {
         int x, y, w, h;

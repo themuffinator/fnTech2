@@ -96,3 +96,8 @@ void VK_Debug_SetSceneCounts(uint32_t entities, uint32_t dlights,
                              uint32_t particles);
 void VK_Debug_UpdateCapabilities(bool screenshot, bool stencil,
                                  bool depth_dof);
+void VK_Debug_RecordWaitIdle(bool is_device_wait);
+void VK_Debug_RecordAllocation(VkDeviceSize bytes);
+void VK_Debug_RecordBind(bool is_pipeline);
+void VK_Debug_AddCpuPhaseMs(float shadow_ms, float world_ms,
+                            float entity_ms, float record_ms);

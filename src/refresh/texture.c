@@ -1860,11 +1860,6 @@ static bool GL_InitFramebuffersForColorFormat(bool dof_active, bool crt_active,
                                               GLenum format, GLenum type)
 {
     static const gl_depth_format_desc_t depth_formats[] = {
-        { GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, "D24", false },
-        { GL_DEPTH_COMPONENT16, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, "D16", false },
-#ifdef GL_DEPTH_COMPONENT32F
-        { GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT, "D32F", false },
-#endif
 #if defined(GL_DEPTH24_STENCIL8) && defined(GL_UNSIGNED_INT_24_8)
         { GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, "D24S8", true },
 #endif
@@ -1872,8 +1867,13 @@ static bool GL_InitFramebuffersForColorFormat(bool dof_active, bool crt_active,
         { GL_DEPTH32F_STENCIL8, GL_DEPTH_STENCIL,
           GL_FLOAT_32_UNSIGNED_INT_24_8_REV, "D32FS8", true },
 #endif
+        { GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, "D24", false },
+        { GL_DEPTH_COMPONENT16, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, "D16", false },
+#ifdef GL_DEPTH_COMPONENT32F
+        { GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT, "D32F", false },
+#endif
     };
-    const bool allow_stencil = r_dof_allow_stencil && r_dof_allow_stencil->integer;
+    const bool allow_stencil = !r_dof_allow_stencil || r_dof_allow_stencil->integer;
     const char *preferred_depth = NULL;
 
     if (!dof_active) {

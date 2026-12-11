@@ -1114,6 +1114,7 @@ static bool VK_UI_EndImmediate(VkCommandBuffer cmd)
         return false;
     }
 
+    VK_Debug_RecordWaitIdle(false);
     if (!VK_UI_Check(vkQueueWaitIdle(vk_ui.ctx->graphics_queue), "vkQueueWaitIdle")) {
         vkFreeCommandBuffers(vk_ui.ctx->device, vk_ui.ctx->command_pool, 1, &cmd);
         return false;

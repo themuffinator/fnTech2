@@ -1,0 +1,42 @@
+{
+  "record": "2026-12-11-renderer-performance-baseline",
+  "schema_version": 1,
+  "date": "2026-12-11",
+  "tasks_closed": ["PERF-01"],
+  "tasks_advanced": ["REND-05"],
+  "host": {
+    "os": "Windows 11",
+    "gpus": [
+      "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "Intel(R) Iris(R) Xe Graphics"
+    ]
+  },
+  "vulkan_validation": {
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "scene": "q2re mine1 r_shadowmaps 1 1280x720",
+    "vuids": 0,
+    "exit_code": 0
+  },
+  "baseline_medians_1280x720": [
+    { "profile": "q2re", "map": "base1", "backend": "opengl", "device": "Intel(R) Iris(R) Xe Graphics", "cpu_ms": 5.994, "cpu_p95_ms": 8.843, "gpu_ms": 2.808, "draws": 61, "qwi_sum": 0 },
+    { "profile": "q2re", "map": "base1", "backend": "vulkan", "device": "NVIDIA GeForce RTX 4060 Laptop GPU", "cpu_ms": 13.774, "cpu_p95_ms": 17.795, "gpu_ms": 1.364, "draws": 5376, "qwi_sum": 87 },
+    { "profile": "q2re", "map": "base1", "backend": "vulkan", "device": "Intel(R) Iris(R) Xe Graphics", "cpu_ms": 15.273, "cpu_p95_ms": 21.335, "gpu_ms": 7.298, "draws": 5376, "qwi_sum": 87 },
+    { "profile": "q2re", "map": "mine1", "backend": "opengl", "device": "Intel(R) Iris(R) Xe Graphics", "cpu_ms": 2.896, "cpu_p95_ms": 4.870, "gpu_ms": 1.628, "draws": 42, "qwi_sum": 0 },
+    { "profile": "q2re", "map": "mine1", "backend": "vulkan", "device": "NVIDIA GeForce RTX 4060 Laptop GPU", "cpu_ms": 3.826, "cpu_p95_ms": 5.538, "gpu_ms": 0.742, "draws": 4641, "qwi_sum": 0 },
+    { "profile": "q2re", "map": "mine1", "backend": "vulkan", "device": "Intel(R) Iris(R) Xe Graphics", "cpu_ms": 5.485, "cpu_p95_ms": 7.500, "gpu_ms": 3.980, "draws": 4641, "qwi_sum": 0 },
+    { "profile": "q2re", "map": "mgu2m2", "backend": "opengl", "device": "Intel(R) Iris(R) Xe Graphics", "cpu_ms": 3.905, "cpu_p95_ms": 7.547, "gpu_ms": 1.180, "draws": 176, "qwi_sum": 0 },
+    { "profile": "q2re", "map": "mgu2m2", "backend": "vulkan", "device": "NVIDIA GeForce RTX 4060 Laptop GPU", "cpu_ms": 3.265, "cpu_p95_ms": 5.982, "gpu_ms": 0.545, "draws": 9637, "qwi_sum": 0 },
+    { "profile": "q2re", "map": "mgu2m2", "backend": "vulkan", "device": "Intel(R) Iris(R) Xe Graphics", "cpu_ms": 5.136, "cpu_p95_ms": 8.255, "gpu_ms": 2.515, "draws": 9636, "qwi_sum": 0 },
+    { "profile": "q2", "map": "base1", "backend": "opengl", "device": "Intel(R) Iris(R) Xe Graphics", "cpu_ms": 0.700, "cpu_p95_ms": 1.823, "gpu_ms": 0.466, "draws": 68, "qwi_sum": 0 },
+    { "profile": "q2", "map": "base1", "backend": "vulkan", "device": "NVIDIA GeForce RTX 4060 Laptop GPU", "cpu_ms": 3.042, "cpu_p95_ms": 4.283, "gpu_ms": 0.160, "draws": 2952, "qwi_sum": 354 },
+    { "profile": "q2", "map": "base1", "backend": "vulkan", "device": "Intel(R) Iris(R) Xe Graphics", "cpu_ms": 4.482, "cpu_p95_ms": 6.915, "gpu_ms": 1.111, "draws": 2952, "qwi_sum": 280 }
+  ],
+  "budgets": {
+    "mid_frame_wait_idles": 0,
+    "vk_world_draw_reduction_pct_min": 80,
+    "q2re_cpu_median_ms_max": 3.0,
+    "q2_cpu_median_ms_max": 1.0,
+    "q2re_gpu_rtx4060_ms_max": 1.0,
+    "q2re_gpu_irisxe_ms_max": 3.0
+  }
+}

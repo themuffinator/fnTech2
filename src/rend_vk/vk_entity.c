@@ -363,6 +363,7 @@ typedef struct {
 typedef struct {
     float fraction;
     uint32_t timestamp;
+    uint32_t query_frame_slot;
     bool pending;
     bool visible;
 } vk_flare_state_t;
@@ -508,7 +509,7 @@ typedef struct {
     VkPipeline pipeline_outline_shell_no_depth_alpha;
     VkPipeline pipeline_outline_clear;
     VkPipeline pipeline_planar_shadow;
-    VkQueryPool flare_query_pool;
+    VkQueryPool flare_query_pools[VK_MAX_FRAMES_IN_FLIGHT];
     bool stencil_available;
     bool gpu_md2_available;
     bool gpu_bmodel_available;
@@ -5058,17 +5059,32 @@ static bool VK_Entity_AddBeam(const entity_t *ent, const refdef_t *fd)
                                    color, width, depth_hack);
 }
 
+static VkQueryPool VK_Entity_CurrentFlareQueryPool(uint32_t *out_slot)
+{
+    uint32_t slot = (vk_entity.ctx && vk_entity.ctx->frame_count)
+        ? (vk_entity.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT)
+        : 0u;
+    if (out_slot) {
+        *out_slot = slot;
+    }
+    return vk_entity.flare_query_pools[slot];
+}
+
 static void VK_Entity_PollFlareQuery(uint32_t query_index,
                                      vk_flare_state_t *state)
 {
-    if (!state || !state->pending || !vk_entity.flare_query_pool ||
-        !vk_entity.ctx || !vk_entity.ctx->device) {
+    if (!state || !state->pending || !vk_entity.ctx || !vk_entity.ctx->device) {
+        return;
+    }
+    const uint32_t slot = state->query_frame_slot % VK_MAX_FRAMES_IN_FLIGHT;
+    VkQueryPool pool = vk_entity.flare_query_pools[slot];
+    if (!pool) {
         return;
     }
 
     uint64_t result[2] = { 0, 0 };
     VkResult status = vkGetQueryPoolResults(
-        vk_entity.ctx->device, vk_entity.flare_query_pool, query_index, 1,
+        vk_entity.ctx->device, pool, query_index, 1,
         sizeof(result), result, sizeof(result),
         VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
     if (status == VK_SUCCESS && result[1]) {
@@ -5270,7 +5286,8 @@ static bool VK_Entity_AddFlareVisual(const entity_t *ent, const refdef_t *fd,
 static bool VK_Entity_AddFlares(const refdef_t *fd, const vec3_t view_axis[3],
                                 const bsp_t *bsp)
 {
-    if (!vk_entity.flare_query_pool) {
+    uint32_t current_slot = 0;
+    if (!VK_Entity_CurrentFlareQueryPool(&current_slot)) {
         return true;
     }
 
@@ -5301,6 +5318,7 @@ static bool VK_Entity_AddFlares(const refdef_t *fd, const vec3_t view_axis[3],
                 return false;
             }
             state->timestamp = now;
+            state->query_frame_slot = current_slot;
             state->pending = true;
             vk_entity.flare_queries_scheduled[query_index] = true;
         }
@@ -8619,10 +8637,13 @@ bool VK_Entity_Init(vk_context_t *ctx)
         .queryType = VK_QUERY_TYPE_OCCLUSION,
         .queryCount = MAX_EDICTS,
     };
-    if (!VK_Entity_Check(vkCreateQueryPool(ctx->device, &query_info, NULL,
-                                           &vk_entity.flare_query_pool),
-                         "vkCreateQueryPool(flares)")) {
-        return false;
+    for (uint32_t slot = 0; slot < VK_MAX_FRAMES_IN_FLIGHT; ++slot) {
+        if (!VK_Entity_Check(vkCreateQueryPool(ctx->device, &query_info, NULL,
+                                               &vk_entity.flare_query_pools[slot]),
+                             "vkCreateQueryPool(flares)")) {
+            VK_Entity_Shutdown(ctx);
+            return false;
+        }
     }
 
     vk_entity.initialized = true;
@@ -9387,8 +9408,12 @@ void VK_Entity_Shutdown(vk_context_t *ctx)
                                      NULL);
     }
 #endif
-    if (ctx && ctx->device && vk_entity.flare_query_pool) {
-        vkDestroyQueryPool(ctx->device, vk_entity.flare_query_pool, NULL);
+    if (ctx && ctx->device) {
+        for (uint32_t slot = 0; slot < VK_MAX_FRAMES_IN_FLIGHT; ++slot) {
+            if (vk_entity.flare_query_pools[slot]) {
+                vkDestroyQueryPool(ctx->device, vk_entity.flare_query_pools[slot], NULL);
+            }
+        }
     }
 
     free(vk_entity.vertices);
@@ -10081,8 +10106,9 @@ void VK_Entity_RecordUploads(VkCommandBuffer cmd)
 
 void VK_Entity_ResetFlareQueries(VkCommandBuffer cmd)
 {
+    VkQueryPool pool = VK_Entity_CurrentFlareQueryPool(NULL);
     if (!cmd || !vk_entity.initialized || !vk_entity.frame_active ||
-        !vk_entity.frame_has_flare_queries || !vk_entity.flare_query_pool) {
+        !vk_entity.frame_has_flare_queries || !pool) {
         return;
     }
 
@@ -10101,7 +10127,7 @@ void VK_Entity_ResetFlareQueries(VkCommandBuffer cmd)
                vk_entity.flare_queries_scheduled[end]) {
             end++;
         }
-        vkCmdResetQueryPool(cmd, vk_entity.flare_query_pool, first, end - first);
+        vkCmdResetQueryPool(cmd, pool, first, end - first);
         first = end;
     }
 }
@@ -10477,7 +10503,7 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
         !vk_entity.pipeline_opaque || !vk_entity.pipeline_opaque_no_depth_write ||
         !vk_entity.pipeline_alpha ||
         !vk_entity.pipeline_additive || !vk_entity.pipeline_flare ||
-        !vk_entity.pipeline_occlusion || !vk_entity.flare_query_pool ||
+        !vk_entity.pipeline_occlusion || !VK_Entity_CurrentFlareQueryPool(NULL) ||
         !vk_entity.pipeline_depthhack_opaque ||
         !vk_entity.pipeline_depthhack_opaque_no_depth_write ||
         !vk_entity.pipeline_depthhack_alpha ||
@@ -10978,7 +11004,8 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
         }
     }
 
-    if (vk_entity.frame_has_flare_queries) {
+    VkQueryPool flare_pool = VK_Entity_CurrentFlareQueryPool(NULL);
+    if (vk_entity.frame_has_flare_queries && flare_pool) {
         VkDescriptorSet last_set = VK_NULL_HANDLE;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                           VK_SelectScenePipeline(vk_entity.ctx,
@@ -10996,11 +11023,10 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                                         0, 1, &batch->set, 0, NULL);
                 last_set = batch->set;
             }
-            vkCmdBeginQuery(cmd, vk_entity.flare_query_pool,
-                            batch->query_index, 0);
+            vkCmdBeginQuery(cmd, flare_pool, batch->query_index, 0);
             VK_Entity_DrawBatch(cmd, batch);
             VK_Debug_RecordQuery(1);
-            vkCmdEndQuery(cmd, vk_entity.flare_query_pool, batch->query_index);
+            vkCmdEndQuery(cmd, flare_pool, batch->query_index);
         }
     }
 

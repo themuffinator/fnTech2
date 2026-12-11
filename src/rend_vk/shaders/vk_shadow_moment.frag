@@ -1,8 +1,7 @@
 #version 450
 
 layout(push_constant) uniform Push {
-    mat4 proj;
-    mat4 view;
+    mat4 view_proj;
     float filter_mode;
     float evsm_exponent;
     vec2 pad;

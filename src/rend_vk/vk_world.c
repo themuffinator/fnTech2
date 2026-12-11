@@ -2871,11 +2871,15 @@ static bool VK_World_UpdateAnimationFrame(const refdef_t *fd)
     const bool effects_enabled = !vk_shaders || vk_shaders->integer != 0;
     const float refraction_scale = vk_warp_refraction
         ? Q_clipf(vk_warp_refraction->value, 0.0f, 2.0f) : 0.0f;
+    const vk_frame_context_t *vk_frame =
+        (vk_world.ctx && vk_world.ctx->frame_count)
+            ? &vk_world.ctx->frames[vk_world.ctx->current_frame]
+            : NULL;
+    const bool has_refract_source = vk_frame && (
+        (vk_frame->liquid_scene_image && vk_frame->liquid_scene_descriptor_set) ||
+        (vk_frame->linear_scene_copy_image && vk_frame->linear_scene_copy_descriptor_set));
     const bool refraction_enabled = effects_enabled && refraction_scale > 0.0f &&
-        vk_world.has_trans_warp && vk_world.ctx &&
-        vk_world.ctx->frame_count &&
-        vk_world.ctx->frames[vk_world.ctx->current_frame].liquid_scene_image &&
-        vk_world.ctx->frames[vk_world.ctx->current_frame].liquid_scene_descriptor_set;
+        vk_world.has_trans_warp && has_refract_source;
     vk_world_frame_vertex_t frame = {
         .time = effects_enabled ? fd->time : 0.0f,
         .refraction_scale = refraction_enabled ? refraction_scale : 0.0f,
@@ -4434,12 +4438,16 @@ void VK_World_RecordAlpha(VkCommandBuffer cmd, const VkExtent2D *extent,
 
 bool VK_World_UsesRefraction(void)
 {
-    return vk_world.frame_active && vk_world.has_trans_warp &&
-        (!vk_shaders || vk_shaders->integer != 0) && vk_warp_refraction &&
-        vk_warp_refraction->value > 0.0f && vk_world.ctx &&
-        vk_world.ctx->frame_count &&
-        vk_world.ctx->frames[vk_world.ctx->current_frame].liquid_scene_image &&
-        vk_world.ctx->frames[vk_world.ctx->current_frame].liquid_scene_descriptor_set;
+    if (!vk_world.frame_active || !vk_world.has_trans_warp ||
+        (vk_shaders && vk_shaders->integer == 0) || !vk_warp_refraction ||
+        vk_warp_refraction->value <= 0.0f || !vk_world.ctx ||
+        !vk_world.ctx->frame_count) {
+        return false;
+    }
+    const vk_frame_context_t *frame =
+        &vk_world.ctx->frames[vk_world.ctx->current_frame];
+    return (frame->liquid_scene_image && frame->liquid_scene_descriptor_set) ||
+           (frame->linear_scene_copy_image && frame->linear_scene_copy_descriptor_set);
 }
 
 void VK_World_Record(VkCommandBuffer cmd, const VkExtent2D *extent)

@@ -200,6 +200,7 @@ typedef struct {
     int             framebuffer_height;
     bool            framebuffer_ok;
     bool            framebuffer_bound;
+    bool            shadow_pass_active;
 } glRefdef_t;
 
 typedef enum {
@@ -287,6 +288,7 @@ typedef enum {
     GL_CPU_PROFILE_FRAME,
     GL_CPU_PROFILE_MARK_LEAVES,
     GL_CPU_PROFILE_MARK_LIGHTS,
+    GL_CPU_PROFILE_SHADOWS,
     GL_CPU_PROFILE_WORLD_NODE,
     GL_CPU_PROFILE_DRAW_SOLID_FACES,
     GL_CPU_PROFILE_PUSH_LIGHTS,
@@ -295,6 +297,7 @@ typedef enum {
     GL_CPU_PROFILE_BEAMS,
     GL_CPU_PROFILE_ALIAS_MODELS,
     GL_CPU_PROFILE_POSTFX,
+    GL_CPU_PROFILE_UI,
     GL_CPU_PROFILE_COUNT
 } glCpuProfileScope_t;
 
@@ -306,10 +309,13 @@ typedef struct {
 
 typedef enum {
     GL_GPU_PROFILE_WORLD_OPAQUE,
+    GL_GPU_PROFILE_SHADOWS,
+    GL_GPU_PROFILE_ENTITIES,
     GL_GPU_PROFILE_LIGHTMAP_UPDATE,
     GL_GPU_PROFILE_EFFECTS,
     GL_GPU_PROFILE_TRANSPARENT,
     GL_GPU_PROFILE_POSTFX,
+    GL_GPU_PROFILE_UI,
     GL_GPU_PROFILE_COUNT
 } glGpuProfileScope_t;
 

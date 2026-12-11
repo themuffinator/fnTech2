@@ -63,11 +63,14 @@ typedef struct {
 } vk_shadow_vertex_t;
 
 typedef struct {
-    renderer_view_push_t view;
+    float view_proj[16];
     float filter;
     float evsm_exponent;
     float pad[2];
 } vk_shadow_push_t;
+
+_Static_assert(sizeof(vk_shadow_push_t) <= 128,
+               "Vulkan 1.0 guarantees a 128-byte minimum push constant budget");
 
 typedef struct {
     uint32_t first_vertex;
@@ -823,23 +826,22 @@ static void VK_Shadow_Ortho(float xmin, float xmax, float ymin, float ymax,
 }
 
 static void VK_Shadow_BuildPush(const shadow_view_desc_t *view,
-                                renderer_view_push_t *push)
+                                float out_view_proj[16])
 {
-    memset(push, 0, sizeof(*push));
-    Matrix_FromOriginAxis(view->origin, view->axis, push->view);
+    mat4_t view_mat, proj_mat;
+    Matrix_FromOriginAxis(view->origin, view->axis, view_mat);
 
     if (view->view_type == SHADOW_VIEW_SUN_CASCADE) {
         float half = max(view->ortho_size * 0.5f, 64.0f);
         float near_z = max(view->near_z, 0.0f);
         float far_z = max(view->far_z, near_z + 1.0f);
-        VK_Shadow_Ortho(-half, half, -half, half, -far_z, -near_z,
-                        push->proj);
+        VK_Shadow_Ortho(-half, half, -half, half, -far_z, -near_z, proj_mat);
     } else {
         float near_z = max(view->near_z, 1.0f);
         float far_z = max(view->far_z, near_z + 1.0f);
-        Matrix_Frustum(view->fov_x, view->fov_y, 1.0f, near_z, far_z,
-                       push->proj);
+        Matrix_Frustum(view->fov_x, view->fov_y, 1.0f, near_z, far_z, proj_mat);
     }
+    Matrix_Multiply(proj_mat, view_mat, out_view_proj);
 }
 
 static void VK_Shadow_DestroyVertexBuffer(vk_shadow_frame_resources_t *frame)
@@ -2779,13 +2781,6 @@ static void VK_Shadow_RegisterView(const shadow_view_desc_t *view)
         return;
     }
 
-    mat4_t view_matrix;
-    mat4_t proj_matrix;
-    renderer_view_push_t push;
-    VK_Shadow_BuildPush(view, &push);
-    memcpy(view_matrix, push.view, sizeof(view_matrix));
-    memcpy(proj_matrix, push.proj, sizeof(proj_matrix));
-
     vk_shadow_uniform_page_t *page =
         &vk_shadow.uniform.pages[view->page.index];
     const vk_shadow_page_mapping_t *mapping =
@@ -2794,7 +2789,7 @@ static void VK_Shadow_RegisterView(const shadow_view_desc_t *view)
         mapping->pool_index != vk_shadow_active_resolution_pool) {
         return;
     }
-    VK_Shadow_MultiplyMatrix(proj_matrix, view_matrix, page->matrix);
+    VK_Shadow_BuildPush(view, page->matrix);
     page->params[0] = (float)view->filter_family;
     page->params[1] = 1.0f / (float)max(vk_shadow.resolution, 1);
     page->params[2] = VK_Shadow_ViewReceiverBias(view);
@@ -3305,9 +3300,11 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
     job->slope_bias = VK_Shadow_ViewSlopeBias(view);
     job->bias_scale = VK_Shadow_ViewConstantBias(view);
     job->storage_family = view->storage_family;
-    VK_Shadow_BuildPush(view, &job->push.view);
+    VK_Shadow_BuildPush(view, job->push.view_proj);
     job->push.filter = (float)view->filter_family;
     job->push.evsm_exponent = VK_SHADOW_EVSM_EXPONENT;
+    job->push.pad[0] = 0.0f;
+    job->push.pad[1] = 0.0f;
 
     shadow_view_cull_t view_cull;
     ShadowFrontend_InitViewCull(view, &view_cull);

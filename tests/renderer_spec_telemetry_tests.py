@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_bsp_mface_statebits_is_64bit() -> None:
+    bsp_h = (ROOT / "inc" / "common" / "bsp.h").read_text(encoding="utf-8")
+    assert "uint64_t        statebits;" in bsp_h
+
+
+def test_gl_shadow_fbo_draw_buffer_guard_and_dof_stencil() -> None:
+    shader_c = (ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    assert "!glr.shadow_pass_active" in shader_c
+
+    shadow_c = (ROOT / "src" / "refresh" / "shadow.c").read_text(encoding="utf-8")
+    assert "glr.shadow_pass_active = true;" in shadow_c
+    assert "glr.shadow_pass_active = false;" in shadow_c
+
+    main_c = (ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    assert 'Cvar_Get("r_dof_allow_stencil", "1"' in main_c
+    assert "const bool allow_world_postfx = !(glr.fd.rdflags & RDF_NOWORLDMODEL);" in main_c
+
+    tex_c = (ROOT / "src" / "refresh" / "texture.c").read_text(encoding="utf-8")
+    assert tex_c.index("GL_DEPTH24_STENCIL8") < tex_c.index("GL_DEPTH_COMPONENT24")
+
+
+def test_vk_shadow_push_constants_within_128_bytes() -> None:
+    vk_shadow_c = (ROOT / "src" / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
+    assert "_Static_assert(sizeof(vk_shadow_push_t) <= 128" in vk_shadow_c
+    assert "Matrix_Multiply(proj_mat, view_mat, out_view_proj);" in vk_shadow_c
+
+    vk_shadow_vert = (ROOT / "src" / "rend_vk" / "shaders" / "vk_shadow.vert").read_text(encoding="utf-8")
+    assert "mat4 view_proj;" in vk_shadow_vert
+    assert "push_data.view_proj * vec4(in_pos, 1.0)" in vk_shadow_vert
+
+
+def test_vk_spec_sync_and_discrete_gpu_selection() -> None:
+    vk_main_c = (ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    assert "VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU" in vk_main_c
+    assert 'Cvar_Get("r_vk_device"' in vk_main_c
+    assert "VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |" in vk_main_c
+    assert "VK_PIPELINE_STAGE_TRANSFER_BIT" in vk_main_c
+    assert 'vkWaitForFences(end registration)' in vk_main_c
+
+    vk_entity_c = (ROOT / "src" / "rend_vk" / "vk_entity.c").read_text(encoding="utf-8")
+    assert "flare_query_pools[VK_MAX_FRAMES_IN_FLIGHT]" in vk_entity_c
+
+    vk_world_c = (ROOT / "src" / "rend_vk" / "vk_world.c").read_text(encoding="utf-8")
+    assert "linear_scene_copy_descriptor_set" in vk_world_c
+
+
+def test_unified_perf_telemetry_schema_and_gl_fixes() -> None:
+    profile_c = (ROOT / "src" / "refresh" / "profile.c").read_text(encoding="utf-8")
+    assert "Sys_Microseconds()" in profile_c
+    assert 'Cvar_Get("gl_debug_markers", "0"' in profile_c
+    assert 'FNTECH2_PERF_JSON ' in profile_c
+    assert "used_this_frame" in profile_c
+
+    surf_c = (ROOT / "src" / "refresh" / "surf.c").read_text(encoding="utf-8")
+    push_idx = surf_c.index("void GL_PushLights(mface_t *surf)")
+    clear_idx = surf_c.index("static void clear_dirty_region")
+    assert "GL_ProfileCpuBegin" not in surf_c[push_idx:clear_idx]
+    assert "any_dirty" in surf_c[clear_idx:clear_idx + 1200]
+
+    vk_debug_c = (ROOT / "src" / "rend_vk" / "vk_debug.c").read_text(encoding="utf-8")
+    assert 'FNTECH2_PERF_JSON ' in vk_debug_c
+    assert 'Cvar_Get("r_perf_log"' in vk_debug_c

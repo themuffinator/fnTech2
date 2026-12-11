@@ -64,6 +64,10 @@ typedef struct {
     float cpu_frame_ms;
     float cpu_render_ms;
     float cpu_sync_wait_ms;
+    float cpu_shadow_ms;
+    float cpu_world_ms;
+    float cpu_entity_ms;
+    float cpu_record_ms;
     float gpu_frame_ms;
     float gpu_upload_ms;
     float gpu_shadow_ms;
@@ -71,6 +75,12 @@ typedef struct {
     float gpu_opaque_entity_ms;
     float gpu_scene_ms;
     float gpu_postprocess_ms;
+    uint32_t queue_wait_idles;
+    uint32_t device_wait_idles;
+    uint32_t pipeline_binds;
+    uint32_t descriptor_binds;
+    uint64_t total_vk_allocs;
+    uint64_t total_vk_alloc_bytes;
     bool gpu_frame_valid;
 } vk_debug_frame_stats_t;
 
@@ -135,6 +145,9 @@ typedef struct {
     cvar_t *draw;
     cvar_t *showtris;
     cvar_t *stats_log;
+    cvar_t *perf_log;
+    uint64_t lifetime_vk_allocs;
+    uint64_t lifetime_vk_alloc_bytes;
 
     vk_debug_vertex_t *showtris_vertices;
     uint32_t showtris_vertex_count;
@@ -804,6 +817,7 @@ bool VK_Debug_Init(vk_context_t *ctx)
     vk_debug.draw = Cvar_Get("vk_debug_draw", "1", 0);
     vk_debug.showtris = Cvar_Get("vk_showtris", "0", CVAR_CHEAT);
     vk_debug.stats_log = Cvar_Get("vk_stats_log", "0", CVAR_NOARCHIVE);
+    vk_debug.perf_log = Cvar_Get("r_perf_log", "0", CVAR_NOARCHIVE);
     Cmd_AddCommand("cleardebuglines", R_ClearDebugLines);
     Cmd_AddCommand("vk_stats", VK_Debug_Stats_f);
     Cmd_AddCommand("vk_debug_test", VK_Debug_Test_f);
@@ -925,13 +939,89 @@ void VK_Debug_BeginFrame(void)
     vk_debug.current.gpu_frame_valid = vk_debug.gpu_frame_valid;
 }
 
+static void VK_Debug_EmitPerfJson(void)
+{
+    const vk_debug_frame_stats_t *stats = &vk_debug.last;
+    uint64_t draws = 0;
+    uint64_t vertices = 0;
+    uint64_t indices = 0;
+    uint64_t uploads = 0;
+    for (int i = 0; i < VK_DEBUG_DOMAIN_COUNT; i++) {
+        draws += stats->domains[i].draws;
+        vertices += stats->domains[i].vertices;
+        indices += stats->domains[i].indices;
+        uploads += stats->domains[i].upload_bytes;
+    }
+    const uint64_t tris = indices ? (indices / 3) : (vertices / 3);
+    const char *dev = (vk_debug.ctx && vk_debug.ctx->device_name[0])
+        ? vk_debug.ctx->device_name : "unknown";
+    const uint32_t w = vk_debug.ctx ? vk_debug.ctx->scene_extent.width : (uint32_t)r_config.width;
+    const uint32_t h = vk_debug.ctx ? vk_debug.ctx->scene_extent.height : (uint32_t)r_config.height;
+
+    Com_Printf(
+        "FNTECH2_PERF_JSON {\"backend\":\"vulkan\",\"device\":\"%s\",\"frame\":%llu,"
+        "\"width\":%u,\"height\":%u,"
+        "\"cpu_ms\":{\"frame\":%.3f,\"shadows\":%.3f,\"world\":%.3f,\"entities\":%.3f,"
+        "\"record\":%.3f,\"render\":%.3f,\"sync_wait\":%.3f},"
+        "\"gpu_ms\":{\"valid\":%s,\"frame\":%.3f,\"uploads\":%.3f,\"shadows\":%.3f,"
+        "\"world_opaque\":%.3f,\"entities\":%.3f,\"scene\":%.3f,\"postfx\":%.3f},"
+        "\"counts\":{\"draws\":%llu,\"world_draws\":%llu,\"entity_draws\":%llu,"
+        "\"shadow_draws\":%llu,\"post_draws\":%llu,\"ui_draws\":%llu,\"tris\":%llu,"
+        "\"entities\":%u,\"dlights\":%u,\"particles\":%u,\"upload_bytes\":%llu,"
+        "\"queue_wait_idles\":%u,\"device_wait_idles\":%u,\"vk_allocs\":%llu,"
+        "\"vk_alloc_bytes\":%llu}}\n",
+        dev,
+        (unsigned long long)stats->frame_number,
+        w, h,
+        stats->cpu_frame_ms,
+        stats->cpu_shadow_ms,
+        stats->cpu_world_ms,
+        stats->cpu_entity_ms,
+        stats->cpu_record_ms,
+        stats->cpu_render_ms,
+        stats->cpu_sync_wait_ms,
+        stats->gpu_frame_valid ? "true" : "false",
+        stats->gpu_frame_ms,
+        stats->gpu_upload_ms,
+        stats->gpu_shadow_ms,
+        stats->gpu_opaque_world_ms,
+        stats->gpu_opaque_entity_ms,
+        stats->gpu_scene_ms,
+        stats->gpu_postprocess_ms,
+        (unsigned long long)draws,
+        (unsigned long long)stats->domains[VK_DEBUG_DOMAIN_WORLD].draws,
+        (unsigned long long)stats->domains[VK_DEBUG_DOMAIN_ENTITY].draws,
+        (unsigned long long)stats->domains[VK_DEBUG_DOMAIN_SHADOW].draws,
+        (unsigned long long)stats->domains[VK_DEBUG_DOMAIN_POSTPROCESS].draws,
+        (unsigned long long)stats->domains[VK_DEBUG_DOMAIN_UI].draws,
+        (unsigned long long)tris,
+        stats->entities,
+        stats->dlights,
+        stats->particles,
+        (unsigned long long)uploads,
+        stats->queue_wait_idles,
+        stats->device_wait_idles,
+        (unsigned long long)vk_debug.lifetime_vk_allocs,
+        (unsigned long long)vk_debug.lifetime_vk_alloc_bytes);
+}
+
 void VK_Debug_EndFrame(float cpu_frame_ms, float cpu_render_ms,
                        float cpu_sync_wait_ms)
 {
     vk_debug.current.cpu_frame_ms = max(cpu_frame_ms, 0.0f);
     vk_debug.current.cpu_render_ms = max(cpu_render_ms, 0.0f);
     vk_debug.current.cpu_sync_wait_ms = max(cpu_sync_wait_ms, 0.0f);
+    vk_debug.current.total_vk_allocs = vk_debug.lifetime_vk_allocs;
+    vk_debug.current.total_vk_alloc_bytes = vk_debug.lifetime_vk_alloc_bytes;
     vk_debug.last = vk_debug.current;
+
+    int perf_interval = vk_debug.perf_log
+        ? Cvar_ClampInteger(vk_debug.perf_log, 0, 1000000)
+        : 0;
+    if (perf_interval > 0 &&
+        vk_debug.last.frame_number % (uint64_t)perf_interval == 0) {
+        VK_Debug_EmitPerfJson();
+    }
 
     int interval = vk_debug.stats_log
         ? Cvar_ClampInteger(vk_debug.stats_log, 0, 1000000)
@@ -940,6 +1030,39 @@ void VK_Debug_EndFrame(float cpu_frame_ms, float cpu_render_ms,
         vk_debug.last.frame_number % (uint64_t)interval == 0) {
         VK_Debug_Stats_f();
     }
+}
+
+void VK_Debug_RecordWaitIdle(bool is_device_wait)
+{
+    if (is_device_wait) {
+        vk_debug.current.device_wait_idles++;
+    } else {
+        vk_debug.current.queue_wait_idles++;
+    }
+}
+
+void VK_Debug_RecordAllocation(VkDeviceSize bytes)
+{
+    vk_debug.lifetime_vk_allocs++;
+    vk_debug.lifetime_vk_alloc_bytes += (uint64_t)bytes;
+}
+
+void VK_Debug_RecordBind(bool is_pipeline)
+{
+    if (is_pipeline) {
+        vk_debug.current.pipeline_binds++;
+    } else {
+        vk_debug.current.descriptor_binds++;
+    }
+}
+
+void VK_Debug_AddCpuPhaseMs(float shadow_ms, float world_ms,
+                            float entity_ms, float record_ms)
+{
+    vk_debug.current.cpu_shadow_ms += max(shadow_ms, 0.0f);
+    vk_debug.current.cpu_world_ms += max(world_ms, 0.0f);
+    vk_debug.current.cpu_entity_ms += max(entity_ms, 0.0f);
+    vk_debug.current.cpu_record_ms += max(record_ms, 0.0f);
 }
 
 void VK_Debug_BeginGpuFrame(VkCommandBuffer cmd, uint32_t frame_index)

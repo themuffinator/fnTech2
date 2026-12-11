@@ -8,12 +8,7 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "gl.h"
-
-#if defined(_WIN32)
-#include <windows.h>
-#else
-#include <time.h>
-#endif
+#include "system/system.h"
 
 #define GL_GPU_TIMER_LATENCY 4
 
@@ -22,6 +17,7 @@ typedef struct {
     bool pending[GL_GPU_PROFILE_COUNT][GL_GPU_TIMER_LATENCY];
     unsigned frame[GL_GPU_PROFILE_COUNT][GL_GPU_TIMER_LATENCY];
     uint64_t last_ns[GL_GPU_PROFILE_COUNT];
+    bool used_this_frame[GL_GPU_PROFILE_COUNT];
     GLuint frame_queries[GL_GPU_TIMER_LATENCY][2];
     bool frame_pending[GL_GPU_TIMER_LATENCY];
     bool frame_started[GL_GPU_TIMER_LATENCY];
@@ -38,6 +34,7 @@ static cvar_t *gl_cpu_timers;
 static cvar_t *gl_gpu_timers;
 static cvar_t *gl_debug_markers;
 static cvar_t *gl_profile_log;
+static cvar_t *r_perf_log;
 
 static uint64_t gl_profile_cpu_us[GL_CPU_PROFILE_COUNT];
 static uint32_t gl_profile_gpu_available_mask;
@@ -48,30 +45,20 @@ static glGpuProfileState_t gl_gpu_profile;
 
 static uint64_t GL_ProfileNowUsec(void)
 {
-#if defined(_WIN32)
-    static LARGE_INTEGER freq;
-    LARGE_INTEGER now;
-    if (!freq.QuadPart)
-        QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&now);
-    return (uint64_t)now.QuadPart * 1000000ULL / (uint64_t)freq.QuadPart;
-#else
-    struct timespec ts;
-    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
-#endif
+    return Sys_Microseconds();
 }
 
 static bool GL_ProfileCpuEnabled(void)
 {
-    return gl_cpu_timers &&
-           (gl_cpu_timers->integer ||
-            (gl_profile_log && gl_profile_log->integer > 0));
+    return (gl_cpu_timers && gl_cpu_timers->integer) ||
+           (gl_profile_log && gl_profile_log->integer > 0) ||
+           (r_perf_log && r_perf_log->integer > 0);
 }
 
 static bool GL_ProfileGpuEnabled(void)
 {
-    return gl_gpu_timers && gl_gpu_timers->integer &&
+    return ((gl_gpu_timers && gl_gpu_timers->integer) ||
+            (r_perf_log && r_perf_log->integer > 0)) &&
            gl_gpu_profile.initialized &&
            (gl_config.caps & QGL_CAP_TIMER_QUERY) &&
            qglBeginQuery && qglGetQueryObjectuiv && qglGetQueryObjectui64v;
@@ -86,8 +73,9 @@ void GL_ProfileInit(void)
 {
     gl_cpu_timers = Cvar_Get("gl_cpu_timers", "0", 0);
     gl_gpu_timers = Cvar_Get("gl_gpu_timers", "0", 0);
-    gl_debug_markers = Cvar_Get("gl_debug_markers", "1", 0);
+    gl_debug_markers = Cvar_Get("gl_debug_markers", "0", 0);
     gl_profile_log = Cvar_Get("gl_profile_log", "0", CVAR_NOARCHIVE);
+    r_perf_log = Cvar_Get("r_perf_log", "0", CVAR_NOARCHIVE);
 
     if (gl_gpu_profile.initialized)
         return;
@@ -182,6 +170,7 @@ void GL_ProfileBeginFrame(void)
 {
     gl_profile_frame_number++;
     memset(gl_profile_cpu_us, 0, sizeof(gl_profile_cpu_us));
+    memset(gl_gpu_profile.used_this_frame, 0, sizeof(gl_gpu_profile.used_this_frame));
     gl_profile_gpu_available_mask = 0;
     gl_profile_gpu_frame_available = false;
     gl_profile_gpu_missed = 0;
@@ -239,25 +228,84 @@ static float GL_ProfileNsToMs(uint64_t ns)
     return (float)((double)ns / 1000000.0);
 }
 
+static void GL_ProfileEmitJson(void)
+{
+    const char *renderer_str = (const char *)qglGetString(GL_RENDERER);
+    if (!renderer_str)
+        renderer_str = "unknown";
+
+    Com_Printf(
+        "FNTECH2_PERF_JSON {\"backend\":\"opengl\",\"device\":\"%s\",\"frame\":%u,"
+        "\"width\":%d,\"height\":%d,"
+        "\"cpu_ms\":{\"frame\":%.3f,\"shadows\":%.3f,\"world\":%.3f,\"entities\":%.3f,"
+        "\"uploads\":%.3f,\"postfx\":%.3f,\"sync_wait\":0.000},"
+        "\"gpu_ms\":{\"valid\":%s,\"frame\":%.3f,\"uploads\":%.3f,\"shadows\":%.3f,"
+        "\"world_opaque\":%.3f,\"entities\":%.3f,\"transparent\":%.3f,\"effects\":%.3f,"
+        "\"postfx\":%.3f},"
+        "\"counts\":{\"draws\":%d,\"draws_2d\":%d,\"tris\":%d,\"faces\":%d,\"entities\":%d,"
+        "\"dlights\":%d,\"particles\":%d,\"tex_switches\":%d,\"tex_uploads\":%d,"
+        "\"upload_bytes\":%llu,\"gpu_missed\":%d}}\n",
+        renderer_str,
+        gl_telemetry.frame_number,
+        glr.render_width ? glr.render_width : r_config.width,
+        glr.render_height ? glr.render_height : r_config.height,
+        GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_FRAME),
+        GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_SHADOWS),
+        GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_WORLD_NODE) +
+            GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_DRAW_SOLID_FACES),
+        GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_ALIAS_MODELS),
+        GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_UPLOAD_LIGHTMAPS),
+        GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_POSTFX),
+        gl_telemetry.gpu_frame_valid ? "true" : "false",
+        GL_ProfileGpuFrameMilliseconds(),
+        GL_ProfileGpuMilliseconds(GL_GPU_PROFILE_LIGHTMAP_UPDATE),
+        GL_ProfileGpuMilliseconds(GL_GPU_PROFILE_SHADOWS),
+        GL_ProfileGpuMilliseconds(GL_GPU_PROFILE_WORLD_OPAQUE),
+        GL_ProfileGpuMilliseconds(GL_GPU_PROFILE_ENTITIES),
+        GL_ProfileGpuMilliseconds(GL_GPU_PROFILE_TRANSPARENT),
+        GL_ProfileGpuMilliseconds(GL_GPU_PROFILE_EFFECTS),
+        GL_ProfileGpuMilliseconds(GL_GPU_PROFILE_POSTFX),
+        gl_telemetry.counters.batchesDrawn,
+        gl_telemetry.counters.batchesDrawn2D,
+        gl_telemetry.counters.trisDrawn,
+        gl_telemetry.counters.facesDrawn,
+        gl_telemetry.total_entities,
+        gl_telemetry.total_dlights,
+        gl_telemetry.total_particles,
+        gl_telemetry.counters.texSwitches,
+        gl_telemetry.counters.texUploads,
+        (unsigned long long)(gl_telemetry.counters.streamedVertexBytes +
+                             gl_telemetry.counters.streamedIndexBytes +
+                             gl_telemetry.counters.textureUploadBytes),
+        gl_telemetry.gpu_missed);
+}
+
 static void GL_ProfileLogTelemetry(void)
 {
-    int interval;
+    int interval = 0;
+    int perf_interval = 0;
 
-    if (!gl_profile_log)
-        return;
+    if (gl_profile_log)
+        interval = Cvar_ClampInteger(gl_profile_log, 0, 1000000);
+    if (r_perf_log)
+        perf_interval = Cvar_ClampInteger(r_perf_log, 0, 1000000);
 
-    interval = Cvar_ClampInteger(gl_profile_log, 0, 1000000);
+    if (perf_interval > 0 && (gl_telemetry.frame_number % (unsigned)perf_interval) == 0) {
+        GL_ProfileEmitJson();
+    }
+
     if (interval <= 0)
         return;
     if (gl_telemetry.frame_number % (unsigned)interval)
         return;
 
-    Com_Printf("GL profile frame %u: cpu_ms frame=%.3f mark_leaves=%.3f "
+    Com_Printf("GL profile frame %u: cpu_ms frame=%.3f shadows=%.3f mark_leaves=%.3f "
                "mark_lights=%.3f world_node=%.3f solid=%.3f push_lights=%.3f "
                "upload_lm=%.3f particles=%.3f beams=%.3f alias=%.3f "
                "postfx=%.3f\n",
                gl_telemetry.frame_number,
                GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_FRAME),
+               GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_SHADOWS),
                GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_MARK_LEAVES),
                GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_MARK_LIGHTS),
                GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_WORLD_NODE),
@@ -390,6 +438,10 @@ glGpuProfileGuard_t GL_ProfileGpuBegin(glGpuProfileScope_t scope)
         return guard;
     }
 
+    if (gl_gpu_profile.used_this_frame[scope]) {
+        return guard;
+    }
+
     int slot = gl_profile_frame_number % GL_GPU_TIMER_LATENCY;
     if (gl_gpu_profile.pending[scope][slot]) {
         gl_profile_gpu_missed++;
@@ -399,6 +451,7 @@ glGpuProfileGuard_t GL_ProfileGpuBegin(glGpuProfileScope_t scope)
     qglBeginQuery(GL_TIME_ELAPSED, gl_gpu_profile.queries[scope][slot]);
     gl_gpu_profile.active = true;
     gl_gpu_profile.active_scope = scope;
+    gl_gpu_profile.used_this_frame[scope] = true;
     guard.slot = slot;
     guard.active = true;
     return guard;

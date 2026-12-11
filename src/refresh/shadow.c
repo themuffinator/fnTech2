@@ -638,6 +638,7 @@ static bool GL_Shadow_EnsureResources(int resolution,
   }
 
   GLenum status = qglCheckFramebufferStatus(GL_FRAMEBUFFER);
+  glr.shadow_pass_active = false;
   qglBindFramebuffer(GL_FRAMEBUFFER, glr.framebuffer_bound ? FBO_SCENE : 0);
   if (status != GL_FRAMEBUFFER_COMPLETE) {
     Com_EPrintf("OpenGL shadow framebuffer incomplete: 0x%x\n", status);
@@ -1703,6 +1704,7 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
     qglClearBufferfv(GL_COLOR, 0, clear_color);
   }
   qglClear(GL_DEPTH_BUFFER_BIT);
+  glr.shadow_pass_active = true;
   GL_StateBits(GLS_CULL_DISABLE);
   qglEnable(GL_POLYGON_OFFSET_FILL);
   qglPolygonOffset(GL_Shadow_ViewSlopeBias(view),
@@ -1742,6 +1744,7 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
   if (scissor_enabled) {
     qglEnable(GL_SCISSOR_TEST);
   }
+  glr.shadow_pass_active = false;
   qglBindFramebuffer(GL_FRAMEBUFFER, glr.framebuffer_bound ? FBO_SCENE : 0);
   GL_Shadow_InvalidateState();
   if (view->storage_family == SHADOW_STORAGE_MOMENT) {
