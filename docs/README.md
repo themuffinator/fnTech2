@@ -29,8 +29,8 @@ observed evidence and open gates.
   module boundaries, `q2proto`, filesystem, renderer, and audio fit together.
 - [Compatibility Ledger](fntech2/COMPATIBILITY.md) — unified goal, evidence
   levels, per-profile gate matrices, and release sign-off rules.
-- [Development Roadmap](fntech2/ROADMAP.md) — active engineering tracks and
-  checkpoints under [`docs/fntech2/roadmap/`](fntech2/roadmap/foundation.md).
+- [Development Roadmap](fntech2/ROADMAP.md) — active development index, 1.0
+  gate, and category checklists under [`docs/fntech2/roadmap/`](fntech2/roadmap/maintaining.md).
 - [Releasing Guide](fntech2/RELEASING.md) — versioning, changelog rules, and
   ordinary draft releases.
 - [Changelog](../CHANGELOG.md) — reviewed user-visible history.
@@ -40,6 +40,18 @@ observed evidence and open gates.
 
 ## Dated evidence records
 
+- [2026-12-11 Renderer performance audit](fntech2/2026-12-11-renderer-performance-audit.md)
+  ([JSON](fntech2/2026-12-11-renderer-performance-audit.json)) — static GPU
+  utilization, CPU bottleneck, and Ironwail-style modernization audit across
+  OpenGL, Vulkan, shaders, shared frontend, and presentation drivers.
+- [2026-12-11 `q2re` dynamic lighting & shadowmapping](fntech2/2026-12-11-q2re-dlight-shadowmapping.md)
+  ([JSON](fntech2/2026-12-11-q2re-dlight-shadowmapping.json)) — end-to-end BSP
+  `pvs2`, server replication, flashlight/dlight hardening, and GL/VK
+  shadowmapping verification.
+- [2026-12-11 Vulkan renderer parity](fntech2/2026-12-11-vulkan-renderer-parity.md)
+  ([JSON](fntech2/2026-12-11-vulkan-renderer-parity.json)) — modular
+  `refexport_t` dispatch, dynamic `VK_NO_PROTOTYPES` Vulkan backend, and
+  OpenGL/Vulkan visual parity across `q2re` and `q2`.
 - [2026-12-11 Bootstrap baseline](fntech2/2026-12-11-bootstrap-baseline.md)
   ([JSON](fntech2/2026-12-11-bootstrap-baseline.json)) — pinned `q2repro` /
   `q2proto` / `WORR` / `fnTech3` baseline, initial profile scaffold,

@@ -1,0 +1,21 @@
+# Deferred design decisions
+
+> **Development status:** This document describes the current source tree (`0.1.0` development) and its recorded evidence, not a finished compatibility release. See the [compatibility ledger](../COMPATIBILITY.md).
+
+Part of the [fnTech2 development roadmap](../ROADMAP.md), which carries the summary and the open-task list. This document records deferred ambitions without presenting them as promised features, release commitments, or compatibility defects. Promote a decision into a scored task with explicit scope, clean-room provenance, hardware targets, rollback, and acceptance conditions before implementation.
+
+## OPT decision checkpoints
+
+**Not scored: five deferred decisions.** Existing prototypes, third-party ports, or related renderer subsystems do not establish an accepted delivery scope for these ambitions. To promote any `OPT` item:
+
+1. **Establish the need and architectural boundary**: define target profiles, hardware/API requirements, exact rollback to the default path, and clean-room `GPL-2.0-or-later` provenance.
+2. **Prove prerequisites**: verify that the relevant `PERF`, `REND`, or `PROF` foundations are closed and measured so new complexity does not regress default play.
+3. **Move into a scored category**: assign a stable category task ID and place it in [`version-1.md`](version-1.md#after-10) before landing code.
+
+| ID | Deferred scope and prerequisites |
+| --- | --- |
+| **OPT-01** | **Optional Vulkan hardware path-tracing / ray-tracing backend**: originally sketched inside `REND-01` and moved here so raster parity and performance stay focused. Requires `PERF-01`–`PERF-07`, Vulkan 1.1+ / `VK_KHR_ray_tracing_pipeline` or `VK_KHR_ray_query` dynamic capability admission, explicit hardware/budget targets, clean-room shaders/denoiser licensing review, and zero regression when disabled (`r_renderer vulkan` raster and `opengl` remain unchanged). |
+| **OPT-02** | **Additional id Tech 2 titles beyond the initial four profiles** (for example *Heretic II*, *SiN*, *Kingpin*, *Daikatana*, *Anachronox*): fnTech2's immutable profile architecture is designed to host future id Tech 2 games, but no fifth profile enters scope until `q2`, `q2-demo`, `q2-test`, and `q2re` close their 1.0 compatibility gates and each additional title receives an explicit retail-contract, module-ABI, and maintenance decision. |
+| **OPT-03** | **Optional online services (Steam, PlayFab, GOG Galaxy)**: per `AGENTS.md` invariant 10, unavailable services must always fail honestly and never synthesize auth, lobbies, Workshop, or stats. Any future opt-in integration requires an explicit SDK/license compliance review, privacy policy, and clean offline/non-store fallback. |
+| **OPT-04** | **Higher-than-stock server simulation tick rates or modified game physics**: high-refresh rendering (`CORE-02`) decouples visual frame rate from network/game ticks without altering retail 10 Hz / 40 Hz simulation timing. Any future higher-tick option requires a separate protocol, demo, and mod-compatibility design that never breaks retail peer interoperability. |
+| **OPT-05** | **Weighted Blended Order-Independent Transparency (WBOIT) / advanced transparency pipelines**: evaluate only after `PERF-04` and `PERF-05` establish baseline sorting, refraction, and fill-rate budgets across classic and `q2re` maps, preserving classic sorted alpha blending as an exact default rollback. |

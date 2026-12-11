@@ -1,100 +1,38 @@
-# Foundation, profiles, and initial games
+# Profiles and core runtime
 
-Detailed tasks for fnTech2's initial milestone: turning the `q2repro` baseline
-into a profile-driven id Tech 2 engine supporting Quake II (retail, mission
-packs, all official demos, and `q2test`) and Quake II Rerelease.
+> **Development status:** This document describes the current source tree (`0.1.0` development) and its recorded evidence, not a finished compatibility release. See the [compatibility ledger](../COMPATIBILITY.md).
 
-## PROF-01 — Bootstrap, rebrand, version SSOT, and profile catalog (P0)
+Part of the [fnTech2 development roadmap](../ROADMAP.md), which carries the summary and the open-task list. This document holds the full checkpoints, acceptance conditions, and evidence; update both together, as [maintaining the roadmap](maintaining.md) describes.
 
-- [x] Clone `Paril/q2repro` (`d9b75971`) with `q2proto` (`17cdce41`), configure
-  `origin` (`themuffinator/fnTech2`) and read-only `upstream` remote.
-- [x] Establish `version/fntech2_version.h`, `scripts/fntech2_meta.py`,
-  `scripts/generate_docs.py`, generated `README.md` and `.install/README.html`.
-- [x] Add `AGENTS.md`, `BUILD.md`, `CHANGELOG.md`, `CREDITS.md`,
-  `THIRD_PARTY_NOTICES.md`, `docs/`, compatibility ledger, and roadmap.
-- [x] Add immutable `com_gameProfile` catalog (`q2`, `q2-demo`, `q2-test`,
-  `q2re`), `gameList`, `homedir` isolation fix, and automated C/Python tests.
-- Evidence: [2026-12-11 bootstrap baseline](../2026-12-11-bootstrap-baseline.md).
+Sources: [`inc/common/game_profile.h`](../../../inc/common/game_profile.h), [`src/common/game_profile.c`](../../../src/common/game_profile.c), [`src/common/common.c`](../../../src/common/common.c), [`src/common/files.c`](../../../src/common/files.c), [`src/common/gamedll.c`](../../../src/common/gamedll.c), [`src/server/game.c`](../../../src/server/game.c), [`src/client/main.c`](../../../src/client/main.c), [`src/client/entities.c`](../../../src/client/entities.c), [`src/client/screen.c`](../../../src/client/screen.c), [`src/unix/video/sdl.c`](../../../src/unix/video/sdl.c), [`src/unix/video/x11.c`](../../../src/unix/video/x11.c), [`src/unix/video/wayland.c`](../../../src/unix/video/wayland.c), [`src/windows/wgl.c`](../../../src/windows/wgl.c), and [2026-12-11 bootstrap baseline](../2026-12-11-bootstrap-baseline.md).
 
-## PROF-02 — Installation marker probing & `auto` profile detection (P0)
+## PROF and CORE completion checkpoints
 
-- [ ] Measure deterministic pak/KPF markers (entry sizes and CRCs) across
-  legitimate retail Q2 (`3.05`–`3.20`), official Q2 demos (`3.05`–`3.20`),
-  `q2test`, and `q2re` (`Q2Game.kpf`).
-- [ ] Implement `Com_ProbeGameProfileMarkers` so `+set com_gameProfile auto`
-  resolves unambiguous installations and rejects mixed/contradictory folders
-  with an actionable error.
-- [ ] Add unit tests over synthetic `.pak`/`.kpf` fixtures covering valid,
-  ambiguous, and corrupted archives.
+**Estimate: 38% (PROF) / 60% (CORE); 1 / 4 PROF and 0 / 2 CORE tasks closed.** Bootstrap, immutable startup profile selection, SDL3 `3.4.22`, unified wide/tall aspect handling, portable mode, classic `mapdb` fallback, and 16 upstream stability/parity issues (`#1`–`#19`, `#21`) are committed with automated C/Python unit tests. Open: deterministic installation marker probing, strict ABI/arch & protocol isolation, `#20` freeze-frame lerp, audit-discovered client/cvar hazards, and high-refresh frame pacing / vsync fixes.
 
-## PROF-03 — Profile-scoped module ABI & architecture boundary checks (P0)
+| Task / state | Completed points and evidence | Remaining completion subpoints |
+| --- | --- | --- |
+| PROF-01 — Closed | Repository bootstrap from `Paril/q2repro` (`d9b75971`) + `q2proto` (`17cdce41`), version SSOT (`version/fntech2_version.h`), generated docs, immutable `com_gameProfile` catalog (`q2`, `q2-demo`, `q2-test`, `q2re`), `gameList`, `homedir` isolation fix, and `game_profile_tests` ([2026-12-11 bootstrap](../2026-12-11-bootstrap-baseline.md)). | Preserve startup ordering and immutability invariants. |
+| PROF-02 — Not started | Static catalog and explicit `com_gameProfile` / legacy `com_rerelease` bridge exist. | Measure retail/demo/test/rerelease `.pak`/`.kpf` markers, implement `Com_ProbeGameProfileMarkers`, reject mixed/contradictory folders cleanly, add synthetic archive unit tests. |
+| PROF-03 — Partial | Commit `54e36278` scoped `SV_InitGameProgs()` by active profile so classic profiles invoke `GetGame3Proxy()` directly (`#1`) and deferred DLL unload past `longjmp` (`#2`). | Add strict arch/PE/ELF boundary diagnostics (`gamex86.dll` on x64 vs. `game_x64.dll` on x86), prevent cross-profile `cgame`/server DLL fallback in `GameDll_Load`, and record x86/x64 mismatch tests. |
+| PROF-04 — Not started | `q2proto` codecs exist for vanilla `34`, legacy `26`, R1Q2 `35`, Q2PRO `36`, `Q2REPRO` `1038`, and `KEX` `2022`/`2023`. | Bind client and server accepted `q2proto` sets strictly to the active profile, block cross-profile demo playback and network handshakes, and add boundary unit tests. |
+| CORE-01 — Partial | Commits `54e36278`, `0f2e0eb1`, `c588572d`, `df658279`, and `01faf568` landed `#1`–`#19` and `#21`, SDL3 `3.4.22` video/audio/input modernization (`sdl3_tests`), and `common/aspect.h` (`aspect_tests`). | Fix `#20` freeze-frame view/fade lerp (`src/client/entities.c:482-541, 1733-1785`), fix `SCR_AddPOI` NULL deref (`src/client/screen.c:1838-1842`), strip `CVAR_USERINFO`/`CVAR_SERVERINFO` from local renderer cvars (`src/refresh/main.c:2652-2702`, `src/rend_vk/vk_main.c:5369-5388`), and record Linux SDL3 qualification. |
+| CORE-02 — Not started | `cl_async` and WGL/SDL/X11 tear-control hooks exist in source. | Eliminate `CL_Frame` 100% CPU busy-spin (`src/common/common.c:1134-1155`, `src/client/main.c:3447`), replace integer `1000 / fps` `r_maxfps` with microsecond pacing, restore adaptive vsync (`-1`) & `VK_PRESENT_MODE_FIFO_RELAXED_KHR`, fix X11 `QGLX_EXT_swap_control_tear` bitmask (`src/unix/video/x11.c:122`), and wire Wayland `swap_interval` (`src/unix/video/wayland.c:828`). |
 
-- [ ] Scope `GameDll_Load`, `game3_proxy`, and `cgame` loading strictly to the
-  active profile's allowed ABI (`q2` / `q2-demo` / `q2-test` vs `q2re`).
-- [ ] Emit clear diagnostics when host CPU architecture mismatches a retail
-  installation's DLL (e.g. `gamex86.dll` on x64 or `game_x64.dll` on x86).
-- [ ] Ensure `q2re` never silently falls back to classic `game` DLLs and `q2`
-  never silently loads `game_x64.dll`.
+## PROF and CORE task evidence and acceptance
 
-## PROF-04 — Profile-scoped `q2proto` admission & handshake separation (P0)
-
-- [ ] Bind client and server accepted `q2proto` protocol sets directly to the
-  active profile (`q2`: `34`/`35`/`36`/legacy demos; `q2re`: `1038`/`2022`/`2023`;
-  `q2-demo` and `q2-test`: their measured protocols).
-- [ ] Prevent cross-profile demo playback and network admission; add unit tests.
-
-## Q2DT-01 — Quake II Test (`q2-test`) retail contract audit & support (P1)
-
-- [ ] Measure `E:\Games\Q2TEST` (`q2test.exe`, `gamex86.dll`, `baseq2/pak0.pak`):
-  `GetGameAPI` version/table layout, entity/player state sizes, BSP/MD2/WAL/PCX
-  format details, and sound/configstring layout.
-- [ ] Implement isolated `q2-test` boundary adapter without altering `q2` or
-  `q2re` contracts.
-- [ ] Verify Windows x86 `q2-test` gameplay, saves, demos, and screenshots.
-
-## Q2DT-02 — Quake II Demo (`q2-demo`, all versions) support (P1)
-
-- [ ] Catalog official Quake II demo/shareware versions (`3.05`, `3.12`, `3.14`,
-  `3.19`, `3.20`), protocols (`26`–`34`), `pak0.pak` markers, and `gamex86.dll`
-  ABIs.
-- [ ] Extend protocol and demo playback coverage across every demo version and
-  verify malformed-input handling.
-
-## Q2CL-01 — Classic Quake II (`q2`) & mission pack compatibility (P1)
-
-- [ ] Verify Windows x86 retail `gamex86.dll` across `baseq2`, `xatrix`,
-  `rogue`, and `ctf`.
-- [ ] Verify retail `3.20` savegame round-trip, demo playback/recording, and
-  bidirectional client/server network play against retail `quake2.exe`.
-
-## Q2RE-01 — Quake II Rerelease (`q2re`) compatibility verification (P1)
-
-- [ ] Verify Windows x64 retail `game_x64.dll` (`GetGameAPI` + `GetCGameAPI`),
-  `Q2Game.kpf`, `mapdb.json`, `.nav`, MD5 models, KFont, and weapon wheel.
-- [ ] Verify campaign play, saves, KEX demos (`2022`), and bidirectional
-  multiplayer interoperability with retail `quake2ex_steam.exe`.
-
-## REND-01 — Modular renderer boundary, Vulkan & path tracing (P2)
-
-- [x] Introduce a clean pluggable in-process `refexport_t` renderer ABI
-  (`opengl` + dynamic `VK_NO_PROTOTYPES` `vulkan`, adapted from WORR `cae4f51b`
-  GPL-2.0-or-later) with live `r_renderer` switching, Video Setup selector,
-  bidirectional `gl_*`/`vk_*` cvar synchronization, and automatic OpenGL
-  fallback on Windows x64, Windows x86, and Linux.
-- [x] Bring OpenGL and Vulkan renderers to non-regressive parity (MD2/MD3/MD5,
-  logical `.wal`/`.pcx` override dimensions, classic planar `gl_shadows` +
-  dynamic shadow maps, bloom/HDR/color correction/DOF/CRT, `common/aspect.h`
-  UI/FOV scaling, PNG/JPG/TGA/`quakeXXX` screenshots) with automated C/Python
-  tests and windowed screenshot parity probes across `q2re` and classic `q2`.
-  Evidence: [2026-12-11 Vulkan renderer parity](../2026-12-11-vulkan-renderer-parity.md).
-- [ ] Evaluate optional Vulkan hardware path-tracing backend as a separate
-  future milestone.
-
-## UXLN-01 — Launcher, demo browser & quality-of-life UX (P2)
-
-- [ ] Add an optional SDL3 + Dear ImGui game discovery launcher mirroring
-  `fnTech3-launcher` (Steam, GOG, Microsoft Store, and local folders validated
-  through `Com_ProbeGameProfileMarkers`).
-- [ ] Design independently authored quality-of-life improvements inspired by
-  `fnTech3` and modern id Tech UX best practices (demo playback controls,
-  chat/accessibility wrapping, widescreen/HUD polish, entity editor).
+- [x] **PROF-01 — P0, implementation: bootstrap, rebrand, version SSOT, and immutable startup profile catalog.**
+  Clone `Paril/q2repro` (`d9b75971`) with `res2k/q2proto` (`17cdce41`), establish `version/fntech2_version.h`, `scripts/fntech2_meta.py`, `scripts/generate_docs.py`, generated `README.md` and `.install/README.html`, engine-only default Meson builds, immutable `com_gameProfile` catalog (`q2`, `q2-demo`, `q2-test`, `q2re`), `gameList`, `homedir` isolation fix, and automated C/Python unit tests.
+  Completed, 11 December 2026: committed in `9dfedd9d`, `db97b660`, and `b4675207` (`#3`); verified in [2026-12-11 bootstrap baseline](../2026-12-11-bootstrap-baseline.md).
+- [ ] **PROF-02 — P0, implementation: installation marker probing and unambiguous `auto` profile detection.**
+  Measure deterministic archive markers (entry names, sizes, CRCs) across legitimate retail Quake II (`3.05`–`3.20`), official demos (`3.05`–`3.20`), `q2test`, and `q2re` (`Q2Game.kpf`). Implement `Com_ProbeGameProfileMarkers` in `src/common/game_profile.c` so `+set com_gameProfile auto` resolves unambiguous folders and rejects missing, mixed, or contradictory installs with an actionable error. Add C unit tests over synthetic valid, ambiguous, and corrupted `.pak`/`.kpf` fixtures.
+- [ ] **PROF-03 — P0, implementation: strict per-profile module ABI and architecture boundary checks.**
+  Scope `GameDll_Load` (`src/common/gamedll.c`), `SV_InitGameProgs` (`src/server/game.c`), `game3_proxy`, and `cgame` loading strictly to the active profile's allowed ABI. Inspect PE/ELF machine headers before load to emit clear actionable diagnostics when host CPU architecture mismatches a retail module (`gamex86.dll` on x64 or `game_x64.dll` on x86). Ensure `q2re` never silently falls back to classic DLLs and classic profiles never load `game_x64.dll`.
+  Progress, 11 December 2026: commit `54e36278` scoped `SV_InitGameProgs()` by active profile (`#1`) and deferred library unload past `longjmp` (`#2`). Architecture diagnostics and strict cross-profile rejection tests remain open.
+- [ ] **PROF-04 — P0, implementation: profile-scoped `q2proto` protocol admission and handshake separation.**
+  Bind client and server accepted `q2proto` protocol sets strictly to the active profile (`q2`: `34`/`35`/`36`/legacy demos; `q2re`: `1038`/`2022`/`2023`; `q2-demo` and `q2-test`: measured protocols from `Q2DT-01`/`Q2DT-02`). Prevent cross-profile network handshakes, server protocol advertisement, and demo playback; cover valid and cross-profile rejection paths in unit tests.
+- [ ] **CORE-01 — P1, implementation and qualification: core client/server parity, SDL3 runtime, and stability fixes.**
+  Close remaining core stability and parity defects surfaced by upstream issue triage and the 11 December audit: (1) fix `#20` level-exit freeze-frame view angle, origin, and color-fade lerp (`src/client/entities.c:482-541, 1733-1785`); (2) add the missing `return;` in `SCR_AddPOI` (`src/client/screen.c:1838-1842`) preventing a NULL dereference when the POI table fills; (3) strip `CVAR_USERINFO` and `CVAR_SERVERINFO` from local renderer cvars (`r_resolutionscale*`, `r_dof*`, `r_crt*` in `src/refresh/main.c:2652-2702` and `src/rend_vk/vk_main.c:5369-5388`) and clean up `CVAR_ARCHIVE | CVAR_NOARCHIVE` contradictions so classic `MAX_INFO_STRING = 512` infostrings are never polluted; (4) record Linux x64 SDL3 runtime qualification alongside existing Windows unit/runtime checks.
+  Progress, 11 December 2026: commits `54e36278`, `0f2e0eb1`, `c588572d`, `df658279`, and `01faf568` landed `#1`–`#19` and `#21`, SDL3 `3.4.22`, and `common/aspect.h`, verified by `sdl3_tests`, `aspect_tests`, and `q2repro_fixes_source_tests.py`.
+- [ ] **CORE-02 — P1, implementation: high-refresh frame pacing, sub-millisecond frame cap, and vsync/present fixes.**
+  Eliminate client 100% CPU busy-spinning in `Qcommon_Frame` (`src/common/common.c:1134-1155`, `src/client/main.c:3447`) via sub-millisecond hybrid sleep + short spin, replace coarse integer `1000 / fps` `r_maxfps` division (`src/client/main.c:3166`) with microsecond target intervals (accurate 144/165/240/360 Hz caps), lift the `0..1` swap-interval clamp (`src/refresh/main.c:2368`, `src/rend_vk/vk_main.c:1283`) to allow adaptive vsync (`-1`) and `VK_PRESENT_MODE_FIFO_RELAXED_KHR`, fix the X11 `QGLX_EXT_swap_control_tear` bitmask bug (`src/unix/video/x11.c:122`), wire `.swap_interval` on Wayland (`src/unix/video/wayland.c:828, 1210-1236`), and verify smooth frame pacing without input latency regression on Windows and Linux.

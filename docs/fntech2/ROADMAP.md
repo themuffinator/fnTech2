@@ -1,43 +1,142 @@
 # fnTech2 development roadmap
 
-This is fnTech2's brief active development index: where each engineering track
-stands and what is still open. Detailed checkpoints, acceptance conditions, and
-evidence live under [`roadmap/`](roadmap/foundation.md).
+> **Development status:** This document describes the current source tree (`0.1.0` development) and its recorded evidence, not a finished compatibility release. No game profile has completed full compatibility sign-off yet. See the [compatibility ledger](COMPATIBILITY.md).
 
-- [Maintaining the roadmap](roadmap/maintaining.md): layout rules, stable task
-  IDs, priority definitions, and how to add, update, and close items.
-- [Baseline and dependencies](roadmap/baseline.md): behavior and invariants to
-  preserve, delivery stages, and upstream/reference pins.
-- [Compatibility ledger](COMPATIBILITY.md): authoritative per-profile gate
-  matrix, evidence levels, and release sign-off for `q2`, `q2-demo`, `q2-test`,
-  and `q2re`.
+This is fnTech2's single active development plan: where each engineering track stands and what is still open. Each category's full checkpoints, acceptance conditions, and dated evidence live in its own document under [`roadmap/`](roadmap/maintaining.md), linked from its section below.
 
-Status reconciled on 11 December 2026 at initial repository bootstrap.
+- [Maintaining the roadmap](roadmap/maintaining.md): layout rules, stable task IDs, completion estimates, and how to add, update, and close work items.
+- [Baseline and dependencies](roadmap/baseline.md): pinned upstream/reference commits, behavior to preserve, and what depends on what.
+- [Report and issue traceability](roadmap/traceability.md): GitHub issues and dated engineering records mapped to work items.
+- [Compatibility ledger](COMPATIBILITY.md): authoritative per-profile gate matrix, evidence levels, and release sign-off for `q2`, `q2-demo`, `q2-test`, and `q2re`.
+
+Status reconciled on 11 December 2026 against the task checkboxes, dated evidence records, and committed source through `4f837f73`. Uncommitted work and other branches are not credited.
 
 ## Progress overview
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **1 / 10** (9 open) |
-| Categories | 1: 0 complete, 1 partial, 0 not started |
-| Profile compatibility gates | Tracked separately in [COMPATIBILITY.md](COMPATIBILITY.md) (no profile has full sign-off) |
+| Roadmap tasks closed | **3 / 33** (30 open) |
+| Categories | 7: 0 complete, 6 partial, 1 not started; the five OPT decisions are not scored |
+| Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (no profile has full sign-off; `q2` and `q2re` rendering gates `PARTIAL`) |
+| Renderer performance audit | Completed 11 December 2026 ([audit](2026-12-11-renderer-performance-audit.md)); live OpenGL/Vulkan frame-time budgets open (`PERF-01`) |
+| [1.0 gate](roadmap/version-1.md#the-10-gate) | 2 / 24 gate tasks closed (proposed, not yet approved) |
+
+Completion estimates are engineering judgments, accurate to about ±10 points, not measured effort; do not average them. See [completion estimates](roadmap/maintaining.md#completion-estimates).
 
 | Category | Estimate | Closed | Main remaining work |
 | --- | ---: | ---: | --- |
-| [Foundation, profiles, and initial games (PROF/COMPAT/MOD)](#foundation-profiles-and-initial-games) | 10% | 1 / 10 | Installation marker probing, strict per-profile protocol & module boundaries, Q2 retail/demo/test ABI & protocol coverage, Q2RE retail verification, modern renderer/Vulkan/RT architecture, launcher & UX |
+| [Profiles (PROF) and core runtime (CORE)](#profiles-and-core-runtime) | 38% / 60% | 1 / 4, 0 / 2 | Installation marker probing, strict ABI/arch & protocol isolation, `#20` freeze-frame lerp, POI crash & infostring fixes, high-refresh pacing and vsync |
+| [Initial game profiles (Q2CL/Q2DT/Q2RE)](#initial-game-profiles-and-compatibility) | 20% | 0 / 1, 0 / 2, 0 / 1 | Classic `q2` mission packs/saves/3.20 interop, `q2-test` contract audit, `q2-demo` 3.05–3.20 matrix, `q2re` campaigns/saves/KEX demos (`#22`) & peer interop |
+| [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 55% | 2 / 5 | MSAA with GLSL post-processing (`#25`), supersampling & `gl_resolution_scale` (`#26`), audit spec/correctness fixes, Linux & multi-vendor Vulkan breadth |
+| [Renderer performance and optimization (PERF)](#renderer-performance-and-optimization) | 0% | 0 / 10 | Telemetry/budgets, removing mid-frame `vkQueueWaitIdle` & GL stale `dlightbits`, ring buffers, VRAM/pipeline caches, VK world culling, Early-Z, GPU shadow casting, Ironwail-style clustered lighting, GPU lightstyles/BCn DDS, MDI/bindless/instancing |
+| [Bots and runtime navigation (BOT)](#bots-and-runtime-navigation) | 65% | 0 / 2 | Dated `q2re`/`q2` soak & p95 qualification records, gametype breadth (CTF, Horde, Co-op, mission packs) |
+| [Audio (AUD), input (INP) and UX (UXLN)](#audio-input-ui-and-launcher) | 40% / 0% / 15% | 0 / 1, 0 / 1, 0 / 2 | OpenAL listening & device lifecycle, SDL3 gamepad/controller (`#27`), full KFont expansion (`#23`), cvar/menu docs (`#24`), standalone discovery launcher |
+| [Platforms (PLAT) and release (REL)](#platforms-packaging-and-release-qualification) | 35% / 15% | 0 / 1, 0 / 1 | Windows x64/x86 & Linux x64 CI/runtime sign-off, engine-only final packages, compatibility ledger closure |
+| [Deferred decisions (OPT)](#deferred-design-decisions) | Not scored | 5 decisions | Choose scope and budgets before any implementation |
 
-## Foundation, profiles, and initial games
+## Priorities and sequence
 
-- **PROF-01** Repository bootstrap, rebrand, version SSOT, and immutable startup profile catalog (`q2`, `q2-demo`, `q2-test`, `q2re`). *P0, done.*
-- **PROF-02** Filesystem marker probing and unambiguous `auto` profile detection (classic `pak0.pak`, demo/test signatures, `Q2Game.kpf`). *P0, not started.*
-- **PROF-03** Strict per-profile module ABI & architecture boundary checks (`gamex86.dll` vs `game_x64.dll`, `game3_proxy` isolation). *P0, not started.*
+**P0** establishes safety, profile isolation, and baseline measurement, **P1** closes functional, performance, and compatibility gaps in the initial product, **P2** adds broader modernization and measured quality improvements, and **P3** is optional. Each delivery increment passes through the same stages; independent workstreams run in parallel.
+
+1. **Bootstrap and baseline**, complete: version SSOT, immutable profile catalog, dual GL/VK boundary, and static renderer audit exist.
+2. **Isolation, correctness, and measurement**, in progress: installation markers, strict module/protocol walls, audit spec fixes, and repeatable renderer telemetry (`PROF-02..04`, `CORE-01..02`, `REND-05`, `PERF-01..02`).
+3. **Core game compatibility and frame-time budgets**: end-to-end retail `q2`/`q2-demo`/`q2-test`/`q2re` verification, MSAA/post-process parity, and structural GPU/CPU bottlenecks (`Q2CL-01`, `Q2DT-01..02`, `Q2RE-01`, `REND-03`, `PERF-03..07`, `AUD-01`, `INP-01`).
+4. **Ironwail-style GPU modernization and player UX**: GPU lightstyles/BCn DDS, MDI/bindless/instanced submission, compute culling, render-thread evaluation, bots qualification, KFont/docs, and standalone launcher (`PERF-08..10`, `REND-04`, `BOT-01..02`, `UXLN-01..02`).
+5. **Platform and release qualification**: exact engine-only packages pass Windows x64, Windows x86, and Linux x64 compatibility gates (`PLAT-01`, `REL-01`).
+
+Dependencies between workstreams are recorded in [delivery sequence and dependencies](roadmap/baseline.md#delivery-sequence-and-dependencies).
+
+## The road to 1.0
+
+Proposed 11 December 2026, awaiting project-owner approval. fnTech2 1.0 is a complete, engine-only, high-performance replacement for classic Quake II (`q2` + mission packs), Quake II Demo (`q2-demo`), Quake II Test (`q2-test`), and Quake II Rerelease (`q2re`) on Windows (x64 + x86) and Linux x64, meeting every applicable gate in [`COMPATIBILITY.md`](COMPATIBILITY.md) on both OpenGL and Vulkan. 24 tasks form the 1.0 gate (2 already closed); every other open task continues cleanly after 1.0. Releases keep `0.x` numbering and publish as ordinary releases (never GitHub prereleases).
+
+Gate, open decisions, and version-number policy: [roadmap/version-1.md](roadmap/version-1.md).
+
+## Profiles and core runtime
+
+Bootstrap (`PROF-01`) is closed, and major core fixes landed across commits `54e36278`, `0f2e0eb1`, `c588572d`, `df658279`, and `01faf568` (classic API v3 dispatch, deferred DLL unload, portable mode, classic `mapdb` fallback, SDL3 `3.4.22`, unified `common/aspect.h`). Open: installation marker probing, strict ABI/arch and protocol isolation, `#20` freeze-frame lerp, audit client/cvar fixes, and high-refresh pacing.
+
+- **PROF-02** Installation marker probing and unambiguous `auto` profile detection. *P0, not started.*
+- **PROF-03** Strict per-profile module ABI and architecture boundary checks. *P0, partial.*
 - **PROF-04** Profile-scoped `q2proto` protocol admission and handshake separation. *P0, not started.*
-- **Q2DT-01** Quake II Test (`q2-test`) retail contract audit and adapter foundation (pre-retail `gamex86.dll`, BSP/MD2/WAL/sound/configstring differences). *P1, not started.*
-- **Q2DT-02** Quake II official demo/shareware (`q2-demo`, `3.05`–`3.20`) protocol, archive, and module coverage. *P1, not started.*
-- **Q2CL-01** Classic Quake II retail (`q2`) + mission packs (`xatrix`, `rogue`, `ctf`) end-to-end compatibility and bidirectional `3.20` interop. *P1, not started.*
-- **Q2RE-01** Quake II Rerelease (`q2re`) retail `game_x64.dll`, campaign/save, demo, and bidirectional KEX interop verification. *P1, not started.*
-- **REND-01** Modular renderer boundary and modern rendering/Vulkan/path-tracing track (informed by fnTech3 and WORR). *P2, not started.*
-- **UXLN-01** Standalone game discovery launcher, demo browser/overlay, and accessibility UX (informed by fnTech3 and modern id Tech UX best practices). *P2, not started.*
+- **CORE-01** Core client/server parity, SDL3 runtime, and stability fixes. *P1, partial.*
+- **CORE-02** High-refresh frame pacing, sub-millisecond frame cap, and vsync/present fixes. *P1, not started.*
 
-Checkpoints, acceptance criteria, and evidence:
-[roadmap/foundation.md](roadmap/foundation.md).
+Closed: PROF-01.
+
+Checkpoints, acceptance and evidence: [roadmap/foundation.md](roadmap/foundation.md).
+
+## Initial game profiles and compatibility
+
+All four profiles are selectable in every build, with Windows OpenGL/Vulkan rendering parity recorded for `q2` (`base1`, Win32) and `q2re` (`base1`/`q2dm1`/`mine1`/`mgu2m2`, Win64). No profile has full compatibility sign-off yet; module ABI sweeps, mission packs, demo/test contracts, saves, demos (`#22`), audio, and bidirectional retail peer interoperability remain open.
+
+- **Q2CL-01** Classic Quake II (`q2`) and mission packs (`xatrix`, `rogue`, `ctf`) compatibility and 3.20 interop. *P1, partial.*
+- **Q2DT-01** Quake II Test (`q2-test`) October 1997 pre-release contract audit and runtime support. *P1, not started.*
+- **Q2DT-02** Quake II official demo/shareware (`q2-demo`, `3.05`–`3.20`) protocol, archive, and module coverage. *P1, not started.*
+- **Q2RE-01** Quake II Rerelease (`q2re`) retail `game_x64.dll`, campaigns, saves, KEX demos (`#22`), and peer interop. *P1, partial.*
+
+Checkpoints, acceptance and evidence: [roadmap/games.md](roadmap/games.md).
+
+## Rendering architecture and feature parity
+
+The pluggable OpenGL/Vulkan boundary (`REND-01`) and end-to-end `q2re` dynamic lighting and shadowmapping pipeline (`REND-02`, `#28` core) are closed on Windows x64 and x86. Open: true MSAA under GLSL post-processing (`#25`), supersampling and `gl_resolution_scale` (`#26`), correctness and Vulkan 1.0 spec defects surfaced by the 11 December audit, and Linux/multi-vendor driver breadth.
+
+- **REND-03** True MSAA anti-aliasing with GLSL post-processing (`#25`) and Vulkan MSAA continuity. *P1, not started.*
+- **REND-04** Unified render scaling, supersampling (`gl_resolution_scale`, `#26`), and upscale filtering. *P2, partial.*
+- **REND-05** Renderer correctness, Vulkan 1.0 spec compliance, and cross-platform driver breadth. *P1, not started.*
+
+Closed: REND-01, REND-02.
+
+Checkpoints, acceptance and evidence: [roadmap/rendering.md](roadmap/rendering.md).
+
+## Renderer performance and optimization
+
+Not started in code; the 11 December 2026 static audit ([audit](2026-12-11-renderer-performance-audit.md)) cataloged critical GPU utilization, sync-stall, and CPU bottlenecks across both backends and mapped Ironwail-inspired GPU-driven upgrades. Every optimization requires a `PERF-01` measurement baseline, pixel-parity checks across GL and Vulkan, and an explicit rollback path for older hardware.
+
+- **PERF-01** Unified cross-backend GPU/CPU telemetry, profiling fixes, and repeatable benchmark harness. *P0, not started.*
+- **PERF-02** Eliminate mid-frame GPU stalls, GL stale `dlightbits`, and per-draw upload churn with persistent ring buffers. *P0, not started.*
+- **PERF-03** Vulkan VRAM suballocation, persisted `VkPipelineCache`, GL shader binary/parallel compile, and load-time batching. *P1, not started.*
+- **PERF-04** World BSP PVS/areabits/frustum culling, indexed static geometry, material sorting, and per-batch dlights. *P1, not started.*
+- **PERF-05** Hardware Early-Z restoration, backface culling, depth pre-pass evaluation, and bloom/post-process bandwidth cuts. *P1, not started.*
+- **PERF-06** GPU-resident shadow casting, shadow frontend CPU/memory pruning, static/dynamic split, and planar-shadow dedup. *P1, not started.*
+- **PERF-07** Vertex/fragment shader ALU cuts, hardware GL PCF, and Ironwail-style compute clustered dynamic lighting. *P1, not started.*
+- **PERF-08** Ironwail-style GPU lightstyles / compute lightmaps, native GPU BC1–BC7 DDS passthrough, and async decode. *P2, not started.*
+- **PERF-09** Ironwail-style GPU-driven submission: cross-entity instancing, bindless textures, Multi-Draw Indirect, and compute culling. *P2, not started.*
+- **PERF-10** Render-thread decoupling feasibility and immutable frame-snapshot command queue. *P2, not started.*
+
+Checkpoints, acceptance and evidence: [roadmap/renderer-performance.md](roadmap/renderer-performance.md).
+
+## Bots and runtime navigation
+
+The clean-room runtime Recast/Detour navmesh, 3D `VolumeNav`, portal synthesis, and bot brain landed in `ff4d0fb6` with three C++ unit test suites (`bot_core_tests`, `bot_nav_tests`, `bot_combat_tests`). Open: dated multi-bot soak and p95 qualification records and full gametype/classic-profile breadth.
+
+- **BOT-01** Runtime Recast/Detour navigation and bot core soak qualification. *P2, partial.*
+- **BOT-02** Bot combat, gametype breadth (CTF, Horde, Co-op, mission packs), and classic profile qualification. *P2, not started.*
+
+Checkpoints, acceptance and evidence: [roadmap/bots-and-nav.md](roadmap/bots-and-nav.md).
+
+## Audio input UI and launcher
+
+OpenAL Soft EFX reverb caching, per-map `.environments` overrides (`#9`, `#19`), and `ogg_loop_count`/`ogg_ambient_track` (`#21`) are landed; KFont multiline line-height and HUD `\n` newlines (`#11`) are partially landed. Open: physical listening and device-loss qualification, SDL3 gamepad/controller support (`#27`), full KFont UI/console expansion (`#23`), cvar/menu documentation (`#24`), and the standalone discovery launcher.
+
+- **AUD-01** OpenAL Soft spatial audio, EFX reverb, music, and device lifecycle qualification. *P1, partial.*
+- **INP-01** SDL3 gamepad and controller input support (`#27`) across gameplay and menus. *P1, not started.*
+- **UXLN-01** Standalone SDL3 + Dear ImGui game discovery launcher, demo browser, and QoL UX. *P2, not started.*
+- **UXLN-02** Full KFont UI/HUD/console expansion (`#23`) and engine cvar/menu documentation (`#24`). *P2, partial.*
+
+Checkpoints, acceptance and evidence: [roadmap/ux-audio-input.md](roadmap/ux-audio-input.md).
+
+## Platforms packaging and release qualification
+
+Windows x64 and x86 Meson presets build and pass C/Python unit tests locally; CI workflow builds Linux and Windows. Open: full Linux x64 OpenGL/Vulkan runtime sign-off, cross-platform regression breadth, engine-only package verification, and compatibility-ledger closure for releases.
+
+- **PLAT-01** Windows x64, Windows x86, and Linux x64 CI and runtime qualification. *P1, partial.*
+- **REL-01** Engine-only release packaging, compatibility-gate sign-off, and ordinary release verification. *P1, not started.*
+
+Checkpoints, acceptance and evidence: [roadmap/release.md](roadmap/release.md).
+
+## Deferred design decisions
+
+Five deferred ambitions, not promised features: Vulkan hardware path tracing, additional id Tech 2 titles beyond the initial four profiles, optional online services (Steam/PlayFab/GOG), higher-than-stock server tick rates, and Weighted Blended OIT transparency. Promote one into a scored task with scope, rollback, and acceptance before implementing it.
+
+Checkpoints, acceptance and evidence: [roadmap/deferred-decisions.md](roadmap/deferred-decisions.md).

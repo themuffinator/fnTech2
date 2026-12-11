@@ -1,4 +1,26 @@
-# Baseline and dependencies
+# Roadmap baseline and dependencies
+
+> **Development status:** This document describes the current source tree (`0.1.0` development) and its recorded evidence, not a finished compatibility release. See the [compatibility ledger](../COMPATIBILITY.md).
+
+Part of the [fnTech2 development roadmap](../ROADMAP.md): review provenance, pinned upstream lineage, behavior every change must preserve, and the dependency order between workstreams.
+
+## Review provenance
+
+Reconciled 11 December 2026 against committed source through `4f837f738e36bf7a6c86552c63ca2e57c3f92c64` and the four dated engineering records in `docs/fntech2/`:
+
+- [2026-12-11 bootstrap baseline](../2026-12-11-bootstrap-baseline.md) (`9dfedd9d`)
+- [2026-12-11 Vulkan renderer parity](../2026-12-11-vulkan-renderer-parity.md) (`b1c3041c`)
+- [2026-12-11 `q2re` dlight & shadowmapping](../2026-12-11-q2re-dlight-shadowmapping.md) (`4f837f73`)
+- [2026-12-11 renderer performance audit](../2026-12-11-renderer-performance-audit.md) (`4f837f73`, static `Source` audit)
+
+Uncommitted changes and other branches are not credited. This roadmap reorganization and renderer audit did not rerun gameplay benchmarks or qualify a release package; each dated record keeps its own tested commit, architecture, host GPU, and limits.
+
+## Status reconciliation in this review
+
+- **Profiles and core runtime**: Since bootstrap (`9dfedd9d`), commits `54e36278`, `0f2e0eb1`, `c588572d`, `df658279`, and `01faf568` landed classic API v3 dispatch (`#1`), deferred DLL unload (`#2`), portable mode (`#16`), local-first `basedir` diagnostics (`#15`), classic `mapdb` fallback (`#14`), `restart_level` (`#17`), `SVF_INSTANCED` (`#18`), `bobskip` (`#5`), `RDF_NO_WEAPON_LERP` (`#6`), `PRINT_NO_NOTIFY` (`#7`), `PF_LocalSound` (`#8`), EFX reverb caching/overrides (`#9`, `#19`), Ogg loop/ambient music (`#21`), SDL3 `3.4.22`, and unified wide/tall `common/aspect.h` scaling. Installation marker probing (`PROF-02`), strict arch/ABI boundaries (`PROF-03`), protocol isolation (`PROF-04`), `#20`, and audit-discovered client/vsync defects remain open.
+- **Rendering architecture**: `REND-01` (modular GL/VK boundary + Windows x64/x86 parity) and `REND-02` (`q2re` dlight/shadowmapping pipeline) are closed on Windows x64/x86 with dated records. Linux/macOS driver breadth, MSAA with GLSL post-processing (`#25`), supersampling (`#26`), and audit-discovered spec/correctness defects are split cleanly into `REND-03`, `REND-04`, and `REND-05`, while optional hardware path tracing is deferred to `OPT-01`.
+- **Renderer performance**: Static inspection at `4f837f73` identified critical structural bottlenecks under default settings (Vulkan full-map unculled world rendering, mid-frame 10 Hz lightmap `vkQueueWaitIdle` stalls, OpenGL stale `surf->dlightbits`, disabled Early-Z/backface culling, double planar+mapped shadow rendering, per-view CPU shadow rebuilding, monolithic 64-dlight shader loops, and zero `VkPipelineCache` / VRAM suballocator). These are planned systematically into `PERF-01` through `PERF-10`, incorporating Ironwail-style GPU-driven techniques where measurements justify them.
+- **Bots and navigation**: Clean-room Recast/Detour navmesh + 3D `VolumeNav` + bot brain landed in `ff4d0fb6` with unit tests; dated soak/p95 records and gametype/classic-profile breadth are tracked under `BOT-01` and `BOT-02`.
 
 ## Pinned upstream and reference baseline
 
@@ -6,33 +28,43 @@
 | --- | --- | --- | --- |
 | [Paril/q2repro](https://github.com/Paril/q2repro) (`rerelease-game`) | Direct engine baseline | GPL-2.0-or-later | `d9b759715e798cdba37200998607152480231850` |
 | [res2k/q2proto](https://github.com/res2k/q2proto) | Wire/demo protocol submodule | GPL-2.0-or-later | `17cdce41baa1032dee9e79cfe2f110a90f7b13e8` |
-| [themuffinator/fnTech3](https://github.com/themuffinator/fnTech3) | Architecture, docs & tooling model | GPL-2.0-or-later | `0e007edab1cab21a785e3505b11188ab3641eef3` |
-| [DarkMatter-Productions/WORR](https://github.com/DarkMatter-Productions/WORR) | Modernization & rendering inspiration | GPL-2.0-or-later | `cae4f51b8c6a6cda5a18419ac54645c0a767adb9` |
+| [themuffinator/fnTech3](https://github.com/themuffinator/fnTech3) | Unified profile & docs model | GPL-2.0-or-later | `0e007edab1cab21a785e3505b11188ab3641eef3` |
+| [DarkMatter-Productions/WORR](https://github.com/DarkMatter-Productions/WORR) | Vulkan/GL parity & renderer adaptation | GPL-2.0-or-later | `cae4f51b8c6a6cda5a18419ac54645c0a767adb9` |
+| [andrei-drexler/ironwail](https://github.com/andrei-drexler/ironwail) | GPU-driven rendering architectural reference | GPL-2.0-or-later (reference only) | Architectural patterns only (no code imported) |
 
-## Invariants to preserve
+## Current baseline to preserve
 
-All twelve invariants in [`AGENTS.md`](../../../AGENTS.md) apply across every
-roadmap track, especially:
+All twelve architecture invariants in [`AGENTS.md`](../../../AGENTS.md) remain binding across every track:
 
-- Immutable startup profile selection before filesystem, network, or module
-  initialization.
-- Engine-only packaging (never redistribute retail data, modules, or
-  proprietary runtimes) and strict clean-room `GPL-2.0-or-later` compliance
-  (never incorporate proprietary, private, or reverse-engineered engine code,
-  including the KEX engine).
-- Honest separation of 32-bit x86 (`gamex86.dll` for classic `q2`, `q2-demo`,
-  `q2-test`) and 64-bit x64 (`game_x64.dll` for `q2re`) native module
-  boundaries.
-- Isolated `homedir` handling so runtime probes never mutate retail
-  installations or the user's `Saved Games` directory.
+| Area | Current implementation and boundary |
+| --- | --- |
+| Startup profiles | `com_gameProfile` (`q2`, `q2-demo`, `q2-test`, `q2re`, `auto`) initializes before `FS_Init`, network setup, or module loading and locks `CVAR_ROM` for the process lifetime. All four profiles stay accessible in every build. |
+| Native module boundaries | Retail `q2`, `q2-demo`, and `q2-test` ship 32-bit x86 `gamex86.dll` (`win32-dev`), while retail `q2re` ships 64-bit x64 `game_x64.dll` (`win64-dev`). Never mix structures across frozen classic API v3 (`game3_proxy`) and `q2re` (`GetGameAPI`/`GetCGameAPI`) boundaries. |
+| Clean-room & packaging | Strictly engine-only `GPL-2.0-or-later`. Never redistribute retail assets, retail DLLs, `Q2Game.kpf`, or proprietary runtimes; never use proprietary or reverse-engineered engine code (including KEX). Isolated `+set homedir` never writes to retail folders or `Saved Games`. |
+| Dual renderers | Modular in-process `refexport_t` dispatch (`r_renderer` = `opengl` or `vulkan`, live switching via `CL_RestartRefresh`, automatic OpenGL fallback, dynamic `VK_NO_PROTOTYPES` loader on x64 and x86). Every optimization must preserve GL/VK visual parity and classic-hardware fallback. |
+| Aspect ratio & SDL3 | Shared `common/aspect.h` Hor+/Vert+ FOV and rotationally symmetric UI scaling (`320x240` floor), bundled SDL3 `3.4.22` video/audio/input drivers, and `win32wgl` desktop fallback. |
+| Bots & navigation | Narrow `extern "C"` server facade (`inc/server/bot_api.h`) keeping Recast/Detour and bot brain isolated from frozen `game.h` / `game3_proxy` POD layouts; `bot_nav_backend legacy` preserves `.nav` loading. |
 
 ## Delivery sequence and dependencies
 
-1. **Stage 1 — Profile & boundary hardening**: `PROF-01` -> `PROF-02` ->
-   `PROF-03` + `PROF-04`.
-2. **Stage 2 — Initial game compatibility**: `Q2RE-01` (x64) and `Q2CL-01` /
-   `Q2DT-01` / `Q2DT-02` (x86) run in parallel once `PROF-02..04` establish
-   strict profile boundaries.
-3. **Stage 3 — Modernization & expansion**: `REND-01` and `UXLN-01` build on
-   the stabilized profile engine, preparing fnTech2 for additional id Tech 2
-   titles in future milestones.
+| Stage | Work to conduct | Exit condition |
+| --- | --- | --- |
+| 1. Bootstrap and baseline — complete | `PROF-01`, `REND-01`, `REND-02`, and the 11 December renderer performance audit | Immutable profile catalog, dual GL/VK parity on Windows, `q2re` dlight/shadowmapping pipeline, and line-pinned static audit exist. |
+| 2. Isolation, correctness, and measurement — in progress | `PROF-02` through `PROF-04`, `CORE-01`, `CORE-02`, `REND-05`, `PERF-01`, `PERF-02` | Profiles self-detect and isolate cleanly, audit crash/spec/sync hazards are fixed, and repeatable OpenGL/Vulkan frame-time telemetry and budgets are live. |
+| 3. Core game compatibility and renderer budgets | `Q2CL-01`, `Q2DT-01`, `Q2DT-02`, `Q2RE-01`, `REND-03`, `PERF-03` through `PERF-07`, `AUD-01`, `INP-01` | All four initial profiles pass applicable runtime/interop gates in `COMPATIBILITY.md`, MSAA works with post-processing, and structural GPU/CPU bottlenecks meet declared budgets. |
+| 4. Ironwail-style GPU modernization and UX | `PERF-08` through `PERF-10`, `REND-04`, `BOT-01`, `BOT-02`, `UXLN-01`, `UXLN-02` | GPU-driven lighting/lightstyles/indirect/bindless paths, supersampling, bots soak, full KFont/docs, and standalone launcher meet their acceptance gates with classic fallback intact. |
+| 5. Platform and release qualification | `PLAT-01`, `REL-01` | Exact engine-only packages pass Windows x64, Windows x86, and Linux x64 automated, visual, and compatibility-ledger release gates. |
+
+Independent workstreams may run in parallel once their predecessors close. Key dependencies:
+
+| Work | Required predecessor or boundary |
+| --- | --- |
+| Game-profile retail sign-off (`Q2CL-01`, `Q2DT-01..02`, `Q2RE-01`) | `PROF-02` marker probing, `PROF-03` strict ABI/arch checks, and `PROF-04` protocol admission isolation should close first so profile tests never cross-contaminate. |
+| Every renderer optimization (`PERF-02` through `PERF-10`) | `PERF-01` unified telemetry, benchmark scenes, and declared budgets first so every optimization proves real frame-time / tail improvement and pixel parity on both OpenGL and Vulkan. |
+| Vulkan world MDI/bindless & compute culling (`PERF-09`) | Requires `PERF-03` (`VkPipelineCache` + VRAM suballocator), `PERF-04` (indexed, material-sorted PVS/frustum world batches), and `PERF-05` (Early-Z / discard-free opaque pipelines). Classic non-bindless / non-MDI fallback must remain functional. |
+| Clustered dynamic lighting (`PERF-07`) & GPU lightstyles (`PERF-08`) | Builds on `PERF-02` persistent ring/async uploads and `PERF-04` per-batch lighting admission. Classic UBO dlight loops and CPU lightmap fallback stay selectable for GL < 4.3 / constrained Vulkan 1.0 hardware. |
+| GPU-resident shadow casting (`PERF-06`) | Coordinates with `REND-05` (64-bit `statebits`, shadow FBO draw-buffer fix, 128 B push-constant fix) and `PERF-05` (Early-Z / culling). Keeps exact pixel parity against `2026-12-11-q2re-dlight-shadowmapping.md` captures. |
+| MSAA + post-processing (`REND-03`) & supersampling (`REND-04`) | Coordinate with `PERF-05` (MSAA `STORE_OP_DONT_CARE` / transient attachments, merged post+UI pass) and `REND-05` (fixing `VK_RecreateSceneTargets` attachment resize and `renderArea` scaling). |
+| Render-thread decoupling (`PERF-10`) | Gated by `PERF-01` through `PERF-07` measurements showing main-thread submission remains a real bottleneck after CPU waste is removed; must keep single-threaded deterministic fallback. |
+| Standalone launcher (`UXLN-01`) | Reuses `PROF-02` (`Com_ProbeGameProfileMarkers`) so launcher detection never diverges from engine profile validation. |
+| Deferred ambitions (`OPT-01` through `OPT-05`) | Require an explicit scope, clean-room license, target hardware, and rollback decision before entering a scored roadmap category; never block `1.0`. |

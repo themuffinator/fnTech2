@@ -1,0 +1,138 @@
+{
+  "date": "2026-12-11",
+  "record": "2026-12-11-renderer-performance-audit",
+  "version": "0.1.0",
+  "audited_commit": "4f837f738e36bf7a6c86552c63ca2e57c3f92c64",
+  "evidence_level": "Source",
+  "architectural_references": [
+    {
+      "name": "Ironwail",
+      "url": "https://github.com/andrei-drexler/ironwail",
+      "license": "GPL-2.0-or-later",
+      "usage": "architectural-reference-only",
+      "patterns": [
+        "persistent-coherent-ring-buffers",
+        "clustered-dynamic-lighting-compute",
+        "gpu-lightstyles-compute-lightmaps",
+        "multi-draw-indirect-and-bindless-textures",
+        "gpu-instancing-and-compute-culling",
+        "decoupled-high-refresh-pacing"
+      ]
+    }
+  ],
+  "scope": [
+    "src/refresh/",
+    "src/rend_vk/",
+    "src/rend_vk/shaders/",
+    "src/renderer/",
+    "inc/renderer/",
+    "src/client/view.c",
+    "src/client/entities.c",
+    "src/client/effects.c",
+    "src/client/screen.c",
+    "src/windows/wgl.c",
+    "src/unix/video/sdl.c",
+    "src/unix/video/x11.c",
+    "src/unix/video/wayland.c"
+  ],
+  "critical_bottlenecks": [
+    {
+      "id": "VK-WORLD-NOCULL",
+      "severity": "critical",
+      "subsystem": "vulkan-world",
+      "files": ["src/rend_vk/vk_world.c"],
+      "summary": "No PVS, areabits, frustum culling, or material sorting; entire map drawn non-indexed every frame; any active dlight/sun drops all opaque walls off fast_lit.",
+      "roadmap_tasks": ["PERF-04", "PERF-09"]
+    },
+    {
+      "id": "VK-MIDFRAME-WAITIDLE",
+      "severity": "critical",
+      "subsystem": "vulkan-sync",
+      "files": ["src/rend_vk/vk_world.c", "src/rend_vk/vk_ui.c"],
+      "summary": "10 Hz flickering lightmaps and raw cinematics allocate staging/command buffers and call vkQueueWaitIdle mid-frame.",
+      "roadmap_tasks": ["PERF-02", "PERF-08"]
+    },
+    {
+      "id": "GL-STALE-DLIGHTBITS",
+      "severity": "critical",
+      "subsystem": "opengl-lighting",
+      "files": ["src/refresh/tess.c", "src/refresh/world.c", "src/refresh/surf.c"],
+      "summary": "GL_DrawFace ORs surf->dlightbits without verifying surf->dlightframe == glr.dlightframe in PPL mode, permanently accumulating stale dlight bits.",
+      "roadmap_tasks": ["PERF-02"]
+    },
+    {
+      "id": "EARLYZ-CULL-DISABLED",
+      "severity": "critical",
+      "subsystem": "cross-backend-raster",
+      "files": [
+        "src/rend_vk/shaders/vk_world_shadow.frag",
+        "src/rend_vk/shaders/vk_entity.frag",
+        "src/rend_vk/vk_world.c",
+        "src/rend_vk/vk_entity.c",
+        "src/refresh/tess.c"
+      ],
+      "summary": "Vulkan opaque entity and dynamically lit world shaders emit discard with VK_CULL_MODE_NONE and no depth pre-pass; OpenGL 256-bucket MD4 hash scrambles front-to-back order.",
+      "roadmap_tasks": ["PERF-04", "PERF-05"]
+    },
+    {
+      "id": "DEFAULT-PLANAR-SHADOW-DUPLICATION",
+      "severity": "critical",
+      "subsystem": "cross-backend-entities",
+      "files": ["src/refresh/mesh.c", "src/rend_vk/vk_entity.c"],
+      "summary": "Default gl_shadows 2 runs CPU ground/lightpoint traces before frustum culling and CPU-skins/lerps planar shadows even when r_shadowmaps 1 is active.",
+      "roadmap_tasks": ["PERF-06"]
+    },
+    {
+      "id": "CPU-SHADOW-REBUILD",
+      "severity": "critical",
+      "subsystem": "cross-backend-shadows",
+      "files": ["src/refresh/shadow.c", "src/rend_vk/vk_shadow.c", "src/refresh/models.c"],
+      "summary": "Static BSP and MD2/MD3/MD5 meshes are CPU-tessellated and CPU-skinned into unindexed triangle soup per dirty shadow view with backface culling disabled.",
+      "roadmap_tasks": ["PERF-06"]
+    },
+    {
+      "id": "SHADER-DLIGHT-SHADOW-ALU",
+      "severity": "critical",
+      "subsystem": "cross-backend-shaders",
+      "files": [
+        "src/refresh/shader.c",
+        "src/rend_vk/shaders/vk_world_shadow.frag",
+        "src/rend_vk/shaders/vk_entity.frag"
+      ],
+      "summary": "Brute-force 64-dlight fragment loop without clustering, manual GL depth compare without sampler2DArrayShadow, unhoisted 5-way VK pool switch in 12/24-tap PCF/PCSS, and left-associative proj*view*pos vertex math.",
+      "roadmap_tasks": ["PERF-07"]
+    },
+    {
+      "id": "MSAA-BLOOM-BANDWIDTH",
+      "severity": "critical",
+      "subsystem": "cross-backend-postprocess",
+      "files": [
+        "src/refresh/main.c",
+        "src/refresh/texture.c",
+        "src/rend_vk/vk_main.c",
+        "src/rend_vk/vk_postprocess.c"
+      ],
+      "summary": "OpenGL binds single-sampled FBO_SCENE under default bloom/color-correction (disabling 3D MSAA, #25); Vulkan default bloom executes 7-10+ passes including full-res 2nd geometry replay and full-res scene copy.",
+      "roadmap_tasks": ["REND-03", "PERF-05"]
+    },
+    {
+      "id": "UPLOAD-ALLOC-PIPELINE-CHURN",
+      "severity": "high",
+      "subsystem": "cross-backend-resources",
+      "files": ["src/refresh/tess.c", "src/refresh/shader.c", "src/rend_vk/vk_main.c", "src/rend_vk/vk_entity.c", "src/rend_vk/vk_ui.c"],
+      "summary": "OpenGL variable-size glBufferData per draw and non-orphaned UBO subdata; Vulkan 1 vkAllocateMemory per object, zero VkPipelineCache (~88-147 uncached pipelines), and shadow pool auto-shrink vkDeviceWaitIdle.",
+      "roadmap_tasks": ["PERF-02", "PERF-03"]
+    },
+    {
+      "id": "SHADOW-FRONTEND-AND-DDS",
+      "severity": "high",
+      "subsystem": "shared-frontend",
+      "files": ["src/renderer/shadow_frontend.c", "src/renderer/dds.c", "src/rend_vk/vk_ui.c"],
+      "summary": "~42 MiB dual static BSS shadow state, 8.4 KiB/view stack copy, order-dependent caster_hash churn, no static/dynamic caster split or cube-face culling, and CPU-only BC1-BC3 DDS decoding with mip discard.",
+      "roadmap_tasks": ["PERF-06", "PERF-08"]
+    }
+  ],
+  "unrelated_defects_count": 17,
+  "gates_updated": [],
+  "gates_closed": []
+}
