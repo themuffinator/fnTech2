@@ -24,6 +24,139 @@ extern qhandle_t cl_mod_laser;
 extern qhandle_t cl_mod_dmspot;
 extern qhandle_t cl_img_flare;
 
+#define FLASHLIGHT_CLASSIC_DISTANCE         256.0f
+#define FLASHLIGHT_SHADOW_DISTANCE          1024.0f
+#define FLASHLIGHT_SHADOW_RADIUS            1024.0f
+#define FLASHLIGHT_SHADOW_INTENSITY         6.0f
+#define FLASHLIGHT_SHADOW_RESOLUTION        512
+#define FLASHLIGHT_SHADOW_CONE_ANGLE        24.0f
+#define FLASHLIGHT_TORSO_FORWARD_OFFSET     4.0f
+#define FLASHLIGHT_TORSO_DOWN_OFFSET        18.0f
+#define FLASHLIGHT_TORSO_IDLE_BREATH_SPEED  0.0017f
+#define FLASHLIGHT_TORSO_IDLE_RIGHT         0.10f
+#define FLASHLIGHT_TORSO_IDLE_UP            0.30f
+#define FLASHLIGHT_TORSO_IDLE_FORWARD       0.48f
+#define FLASHLIGHT_TORSO_IDLE_AIM_RIGHT     0.0020f
+#define FLASHLIGHT_TORSO_IDLE_AIM_UP        0.0060f
+#define FLASHLIGHT_TORSO_BOB_RIGHT          1.45f
+#define FLASHLIGHT_TORSO_BOB_UP             1.10f
+#define FLASHLIGHT_TORSO_BOB_FORWARD        0.65f
+#define FLASHLIGHT_TORSO_BOB_SPEED          0.0080f
+#define FLASHLIGHT_TORSO_BOB_SPEED_RUN      0.0060f
+#define FLASHLIGHT_TORSO_DAMAGE_BOB_SPEED   0.026f
+#define FLASHLIGHT_TORSO_DAMAGE_BOB_SCALE   0.45f
+#define FLASHLIGHT_TORSO_DAMAGE_SHARPEN_SCALE 0.60f
+#define FLASHLIGHT_TORSO_DAMAGE_AIM_RIGHT   0.0060f
+#define FLASHLIGHT_TORSO_DAMAGE_AIM_UP      0.0080f
+#define FLASHLIGHT_TORSO_AIM_RIGHT          0.0100f
+#define FLASHLIGHT_TORSO_AIM_UP             0.0080f
+
+static bool CL_FlashlightTorsoMotionAllowed(void)
+{
+    if (info_bobskip && info_bobskip->integer)
+        return false;
+
+    pmtype_t pm_type = cl.frame.ps.pmove.pm_type;
+    if (pm_type == PM_SPECTATOR || pm_type == PM_FREEZE)
+        return false;
+
+    return pm_type < PM_DEAD;
+}
+
+static float CL_FlashlightTorsoSwayScale(void)
+{
+    if (!cl_flashlight_torso_sway)
+        return 1.0f;
+
+    return Q_clipf(cl_flashlight_torso_sway->value, 0.0f, 2.0f);
+}
+
+static float CL_FlashlightMovementScale(void)
+{
+    vec3_t velocity;
+
+    if (!CL_FlashlightTorsoMotionAllowed())
+        return 0.0f;
+
+    if (!cls.demo.playback && cl_predict && cl_predict->integer &&
+        !(cl.frame.ps.pmove.pm_flags & PMF_NO_PREDICTION)) {
+        VectorCopy(cl.predicted_velocity, velocity);
+    } else {
+        VectorCopy(cl.frame.ps.pmove.velocity, velocity);
+    }
+
+    velocity[2] = 0.0f;
+    float scale = Q_clipf(VectorLength(velocity) / 320.0f, 0.0f, 1.0f);
+    if (!(cl.frame.ps.pmove.pm_flags & PMF_ON_GROUND))
+        scale *= 0.35f;
+
+    return scale;
+}
+
+static float CL_FlashlightDamageScale(void)
+{
+    if (!CL_FlashlightTorsoMotionAllowed())
+        return 0.0f;
+
+    float damage = Q_clipf(cl.refdef.damage_blend[3] * 1.75f, 0.0f, 1.0f);
+    int health = cl.frame.ps.stats[STAT_HEALTH];
+
+    if (health > 0 && health < 60) {
+        float low_health = ((60.0f - (float)health) / 60.0f) * 0.35f;
+        if (low_health > damage)
+            damage = low_health;
+    }
+
+    return damage;
+}
+
+static void CL_ApplyFlashlightTorsoMotion(vec3_t origin, vec3_t direction)
+{
+    float sway_scale = CL_FlashlightTorsoSwayScale();
+    float movement = CL_FlashlightMovementScale();
+    float damage = CL_FlashlightDamageScale();
+
+    if (sway_scale <= 0.0f || !CL_FlashlightTorsoMotionAllowed())
+        return;
+
+    float breath_phase = (float)cl.time * FLASHLIGHT_TORSO_IDLE_BREATH_SPEED;
+    float breath = sinf(breath_phase);
+    float breath_side = sinf(breath_phase * 0.50f + 0.85f);
+    float bob_phase = (float)cl.time *
+        (FLASHLIGHT_TORSO_BOB_SPEED + FLASHLIGHT_TORSO_BOB_SPEED_RUN * movement);
+    float damage_phase = (float)cl.time * FLASHLIGHT_TORSO_DAMAGE_BOB_SPEED;
+    float stride = movement * (1.0f + damage * FLASHLIGHT_TORSO_DAMAGE_BOB_SCALE);
+    float sharp = damage * (0.40f + movement * FLASHLIGHT_TORSO_DAMAGE_SHARPEN_SCALE);
+    float side_wave = sinf(bob_phase);
+    float lift_wave = 0.5f - 0.5f * cosf(bob_phase * 2.0f);
+
+    float right = breath_side * FLASHLIGHT_TORSO_IDLE_RIGHT +
+        side_wave * FLASHLIGHT_TORSO_BOB_RIGHT * stride +
+        sinf(damage_phase + 0.65f) * FLASHLIGHT_TORSO_BOB_RIGHT * 0.40f * sharp;
+    float up = breath * FLASHLIGHT_TORSO_IDLE_UP +
+        (lift_wave - 0.45f) * FLASHLIGHT_TORSO_BOB_UP * stride +
+        sinf(damage_phase) * FLASHLIGHT_TORSO_BOB_UP * 0.65f * sharp;
+    float forward = breath * FLASHLIGHT_TORSO_IDLE_FORWARD +
+        cosf(bob_phase) * FLASHLIGHT_TORSO_BOB_FORWARD * stride +
+        cosf(damage_phase * 0.70f) * FLASHLIGHT_TORSO_BOB_FORWARD * 0.50f * sharp -
+        damage * 0.25f;
+    float aim_right = breath_side * FLASHLIGHT_TORSO_IDLE_AIM_RIGHT +
+        right * FLASHLIGHT_TORSO_AIM_RIGHT +
+        sinf(damage_phase + 1.15f) * sharp * FLASHLIGHT_TORSO_DAMAGE_AIM_RIGHT;
+    float aim_up = breath * FLASHLIGHT_TORSO_IDLE_AIM_UP +
+        up * FLASHLIGHT_TORSO_AIM_UP +
+        sinf(damage_phase) * sharp * FLASHLIGHT_TORSO_DAMAGE_AIM_UP;
+
+    VectorMA(origin, right * sway_scale, cl.v_right, origin);
+    VectorMA(origin, up * sway_scale, cl.v_up, origin);
+    VectorMA(origin, forward * sway_scale, cl.v_forward, origin);
+
+    VectorMA(direction, aim_right * sway_scale, cl.v_right, direction);
+    VectorMA(direction, aim_up * sway_scale, cl.v_up, direction);
+    if (VectorNormalize(direction) <= 0.0f)
+        VectorCopy(cl.v_forward, direction);
+}
+
 /*
 =========================================================================
 
@@ -539,6 +672,34 @@ static float lerp_entity_alpha(const centity_t *ent)
     return curr ? curr : 1.0f;
 }
 
+static uint32_t CL_EntityLightKey(const entity_state_t *state, effects_t effects,
+                                  uint32_t source)
+{
+    uint32_t hash = 2166136261u;
+    hash = (hash ^ 0x45464c54u) * 16777619u;
+    hash = (hash ^ (state ? (uint32_t)state->number : 0u)) * 16777619u;
+    hash = (hash ^ source) * 16777619u;
+    hash = (hash ^ (uint32_t)effects) * 16777619u;
+    hash = (hash ^ (uint32_t)(effects >> 32)) * 16777619u;
+    return hash ? hash : 1u;
+}
+
+static void CL_AddEntityLightWithSource(const entity_state_t *state,
+                                        effects_t effects,
+                                        uint32_t source,
+                                        const vec3_t org,
+                                        float intensity,
+                                        float r,
+                                        float g,
+                                        float b)
+{
+    V_AddLightWithKey(org, intensity, r, g, b,
+                      CL_EntityLightKey(state, effects, source));
+}
+
+#define CL_AddEntityLight(state, effects, org, intensity, r, g, b) \
+    CL_AddEntityLightWithSource(state, effects, __LINE__, org, intensity, r, g, b)
+
 /*
 ===============
 CL_AddPacketEntities
@@ -581,6 +742,8 @@ static void CL_AddPacketEntities(void)
         }
 
         cent = &cl_entities[s1->number];
+        ent.id = s1->number;
+        ent.owner_entity = s1->number;
 
         has_trail = false;
 
@@ -746,10 +909,10 @@ static void CL_AddPacketEntities(void)
                     color = COLOR_WHITE;
                 else
                     color.u32 = BigLong(s1->skinnum);
-                V_AddLight(ent.origin, DLIGHT_CUTOFF + s1->frame,
-                           color.r / 255.0f,
-                           color.g / 255.0f,
-                           color.b / 255.0f);
+                CL_AddEntityLight(s1, effects, ent.origin, DLIGHT_CUTOFF + s1->frame,
+                                  color.r / 255.0f,
+                                  color.g / 255.0f,
+                                  color.b / 255.0f);
                 goto skip;
             }
 
@@ -808,6 +971,15 @@ static void CL_AddPacketEntities(void)
             ent.flags = 0;  // renderfx go on color shell entity
         else
             ent.flags = renderfx;
+        {
+            const effects_t shadow_skip_effects =
+                EF_ROCKET | EF_BLASTER | EF_HYPERBLASTER | EF_GRENADE |
+                EF_BFG | EF_TRAP | EF_TRACKERTRAIL | EF_TRACKER |
+                EF_IONRIPPER | EF_PLASMA | EF_BLUEHYPERBLASTER |
+                EF_GRENADE_LIGHT;
+            if (effects & shadow_skip_effects)
+                ent.flags |= RF_NOSHADOW;
+        }
 
         // calculate angles
         if (effects & EF_ROTATE) {  // some bonus items auto-rotate
@@ -824,7 +996,7 @@ static void CL_AddPacketEntities(void)
 
             AngleVectors(ent.angles, forward, NULL, NULL);
             VectorMA(ent.origin, 64, forward, start);
-            V_AddLight(start, 100, 1, 0, 0);
+            CL_AddEntityLight(s1, effects, start, 100, 1, 0, 0);
         } else if (s1->number == cl.frame.clientNum + 1) {
             VectorCopy(cl.playerEntityAngles, ent.angles);      // use predicted angles
         } else { // interpolate angles
@@ -839,18 +1011,32 @@ static void CL_AddPacketEntities(void)
             vec3_t forward, start, end;
             trace_t trace;
             contents_t mask = CONTENTS_SOLID;
-            bool is_per_pixel = cl_shadowlights->integer && R_SupportsPerPixelLighting();
-            
+            bool is_per_pixel =
+                cl_shadowlights && cl_shadowlights->integer && R_SupportsPerPixelLighting();
+
             if (!is_per_pixel)
                 mask |= CONTENTS_MONSTER | CONTENTS_PLAYER;
 
             if (s1->number == cl.frame.clientNum + 1) {
-                VectorMA(cl.refdef.vieworg, 256, cl.v_forward, end);
+                float dist = is_per_pixel ? FLASHLIGHT_SHADOW_DISTANCE : FLASHLIGHT_CLASSIC_DISTANCE;
                 VectorCopy(cl.refdef.vieworg, start);
                 VectorCopy(cl.v_forward, forward);
+                if (is_per_pixel) {
+                    trace_t offset_trace;
+                    VectorMA(start, FLASHLIGHT_TORSO_FORWARD_OFFSET, cl.v_forward, start);
+                    VectorMA(start, -FLASHLIGHT_TORSO_DOWN_OFFSET, cl.v_up, start);
+                    CL_ApplyFlashlightTorsoMotion(start, forward);
+                    // Prevent torso mount offset from clipping into floors or walls
+                    // when crouched or pressed against geometry.
+                    CL_Trace(&offset_trace, cl.refdef.vieworg, start, vec3_origin, vec3_origin, NULL, CONTENTS_SOLID);
+                    if (offset_trace.fraction < 1.0f) {
+                        VectorMA(offset_trace.endpos, 2.0f, offset_trace.plane.normal, start);
+                    }
+                }
+                VectorMA(start, dist, forward, end);
             } else {
                 AngleVectors(ent.angles, forward, NULL, NULL);
-                float dist = is_per_pixel ? 1024 : 256;
+                float dist = is_per_pixel ? FLASHLIGHT_SHADOW_DISTANCE : FLASHLIGHT_CLASSIC_DISTANCE;
                 VectorMA(ent.origin, dist, forward, end);
                 VectorCopy(ent.origin, start);
             }
@@ -859,39 +1045,54 @@ static void CL_AddPacketEntities(void)
 
             if (is_per_pixel) {
                 cl_shadow_light_t light;
-                light.fade_end = light.fade_start = 0;
+                memset(&light, 0, sizeof(light));
+                light.fade_end = light.fade_start = 0.0f;
                 light.lightstyle = -1;
-                light.resolution = 512.0f;
-                light.intensity = 2.0f;
-                light.radius = 512.0f;
-                light.coneangle = 22.0f;
+                light.resolution = FLASHLIGHT_SHADOW_RESOLUTION;
+                light.intensity = FLASHLIGHT_SHADOW_INTENSITY;
+                light.radius = FLASHLIGHT_SHADOW_RADIUS;
+                light.coneangle = FLASHLIGHT_SHADOW_CONE_ANGLE;
                 VectorCopy(forward, light.conedirection);
                 light.color = COLOR_WHITE;
+                light.owner_entity = s1->number;
+                light.source_index = -1;
+                light.strict_pvs = true;
+                light.ignore_owner_casters = true;
+                light.dynamic_shadow = true;
                 VectorCopy(start, light.origin);
-                if (s1->number == cl.frame.clientNum + 1 && info_hand->integer != 2) {
-                    VectorMA(light.origin, info_hand->integer ? -7 : 7, cl.v_right, light.origin);
-                }
                 V_AddLightEx(&light);
             } else {
                 // smooth out distance "jumps"
                 LerpVector(start, end, cent->flashlightfrac, end);
-                V_AddLight(end, 256, 1, 1, 1);
+                CL_AddEntityLight(s1, effects, end, 256, 1, 1, 1);
                 CL_AdvanceValue(&cent->flashlightfrac, trace.fraction, 1);
             }
         }
 
         if (effects & EF_GRENADE_LIGHT)
-            V_AddLight(ent.origin, 100, 1, 1, 0);
+            CL_AddEntityLight(s1, effects, ent.origin, 100, 1, 1, 0);
 
         if (s1->number == cl.frame.clientNum + 1 && !cl.thirdPersonView) {
             if (effects & EF_FLAG1)
-                V_AddLight(ent.origin, 225, 1.0f, 0.1f, 0.1f);
+                CL_AddEntityLight(s1, effects, ent.origin, 225, 1.0f, 0.1f, 0.1f);
             else if (effects & EF_FLAG2)
-                V_AddLight(ent.origin, 225, 0.1f, 0.1f, 1.0f);
+                CL_AddEntityLight(s1, effects, ent.origin, 225, 0.1f, 0.1f, 1.0f);
             else if (effects & EF_TAGTRAIL)
-                V_AddLight(ent.origin, 225, 1.0f, 1.0f, 0.0f);
+                CL_AddEntityLight(s1, effects, ent.origin, 225, 1.0f, 1.0f, 0.0f);
             else if (effects & EF_TRACKERTRAIL)
-                V_AddLight(ent.origin, 225, -1.0f, -1.0f, -1.0f);
+                CL_AddEntityLight(s1, effects, ent.origin, 225, -1.0f, -1.0f, -1.0f);
+            if (s1->modelindex && ent.model) {
+                const effects_t shadow_skip_effects =
+                    EF_ROCKET | EF_BLASTER | EF_HYPERBLASTER | EF_GRENADE |
+                    EF_BFG | EF_TRAP | EF_TRACKERTRAIL | EF_TRACKER |
+                    EF_IONRIPPER | EF_PLASMA | EF_BLUEHYPERBLASTER |
+                    EF_GRENADE_LIGHT;
+                entity_t shadow_ent = ent;
+                shadow_ent.flags = renderfx | RF_VIEWERMODEL | RF_CASTSHADOW;
+                if (effects & shadow_skip_effects)
+                    shadow_ent.flags |= RF_NOSHADOW;
+                V_AddEntity(&shadow_ent);
+            }
             goto skip;
         }
 
@@ -1082,26 +1283,26 @@ static void CL_AddPacketEntities(void)
                 has_trail = true;
             }
             if (cl_dlight_hacks->integer & DLHACK_ROCKET_COLOR)
-                V_AddLight(ent.origin, 200, 1, 0.23f, 0);
+                CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 0.23f, 0);
             else
-                V_AddLight(ent.origin, 200, 1, 1, 0);
+                CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 1, 0);
         } else if (effects & EF_BLASTER) {
             if (effects & EF_TRACKER) {
                 CL_BlasterTrail2(cent, ent.origin);
-                V_AddLight(ent.origin, 200, 0, 1, 0);
+                CL_AddEntityLight(s1, effects, ent.origin, 200, 0, 1, 0);
                 has_trail = true;
             } else {
                 if (!(cl_disable_particles->integer & NOPART_BLASTER_TRAIL)) {
                     CL_BlasterTrail(cent, ent.origin);
                     has_trail = true;
                 }
-                V_AddLight(ent.origin, 200, 1, 1, 0);
+                CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 1, 0);
             }
         } else if (effects & EF_HYPERBLASTER) {
             if (effects & EF_TRACKER)
-                V_AddLight(ent.origin, 200, 0, 1, 0);
+                CL_AddEntityLight(s1, effects, ent.origin, 200, 0, 1, 0);
             else
-                V_AddLight(ent.origin, 200, 1, 1, 0);
+                CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 1, 0);
         } else if (effects & EF_GIB) {
             CL_DiminishingTrail(cent, ent.origin, DT_GIB);
             has_trail = true;
@@ -1123,51 +1324,51 @@ static void CL_AddPacketEntities(void)
             } else {
                 i = bfg_lightramp[Q_clip(s1->frame, 0, 5)];
             }
-            V_AddLight(ent.origin, i, 0, 1, 0);
+            CL_AddEntityLight(s1, effects, ent.origin, i, 0, 1, 0);
         } else if (effects & EF_TRAP) {
             ent.origin[2] += 32;
             CL_TrapParticles(cent, ent.origin);
             i = (Com_SlowRand() % 100) + 100;
-            V_AddLight(ent.origin, i, 1, 0.8f, 0.1f);
+            CL_AddEntityLight(s1, effects, ent.origin, i, 1, 0.8f, 0.1f);
         } else if (effects & EF_FLAG1) {
             CL_FlagTrail(cent, ent.origin, 242);
-            V_AddLight(ent.origin, 225, 1, 0.1f, 0.1f);
+            CL_AddEntityLight(s1, effects, ent.origin, 225, 1, 0.1f, 0.1f);
             has_trail = true;
         } else if (effects & EF_FLAG2) {
             CL_FlagTrail(cent, ent.origin, 115);
-            V_AddLight(ent.origin, 225, 0.1f, 0.1f, 1);
+            CL_AddEntityLight(s1, effects, ent.origin, 225, 0.1f, 0.1f, 1);
             has_trail = true;
         } else if (effects & EF_TAGTRAIL) {
             CL_TagTrail(cent, ent.origin, 220);
-            V_AddLight(ent.origin, 225, 1.0f, 1.0f, 0.0f);
+            CL_AddEntityLight(s1, effects, ent.origin, 225, 1.0f, 1.0f, 0.0f);
             has_trail = true;
         } else if (effects & EF_TRACKERTRAIL) {
             if (effects & EF_TRACKER) {
                 float intensity = 50 + (500 * (sinf(cl.time / 500.0f) + 1.0f));
-                V_AddLight(ent.origin, intensity, -1.0f, -1.0f, -1.0f);
+                CL_AddEntityLight(s1, effects, ent.origin, intensity, -1.0f, -1.0f, -1.0f);
             } else {
                 CL_Tracker_Shell(cent, ent.origin);
-                V_AddLight(ent.origin, 155, -1.0f, -1.0f, -1.0f);
+                CL_AddEntityLight(s1, effects, ent.origin, 155, -1.0f, -1.0f, -1.0f);
             }
         } else if (effects & EF_TRACKER) {
             CL_TrackerTrail(cent, ent.origin);
-            V_AddLight(ent.origin, 200, -1, -1, -1);
+            CL_AddEntityLight(s1, effects, ent.origin, 200, -1, -1, -1);
             has_trail = true;
         } else if (effects & EF_GREENGIB) {
             CL_DiminishingTrail(cent, ent.origin, DT_GREENGIB);
             has_trail = true;
         } else if (effects & EF_IONRIPPER) {
             CL_IonripperTrail(cent, ent.origin);
-            V_AddLight(ent.origin, 100, 1, 0.5f, 0.5f);
+            CL_AddEntityLight(s1, effects, ent.origin, 100, 1, 0.5f, 0.5f);
             has_trail = true;
         } else if (effects & EF_BLUEHYPERBLASTER) {
-            V_AddLight(ent.origin, 200, 0, 0, 1);
+            CL_AddEntityLight(s1, effects, ent.origin, 200, 0, 0, 1);
         } else if (effects & EF_PLASMA) {
             if (effects & EF_ANIM_ALLFAST) {
                 CL_BlasterTrail(cent, ent.origin);
                 has_trail = true;
             }
-            V_AddLight(ent.origin, 130, 1, 0.5f, 0.5f);
+            CL_AddEntityLight(s1, effects, ent.origin, 130, 1, 0.5f, 0.5f);
         }
 
 skip:
@@ -1318,6 +1519,7 @@ static void CL_AddViewWeapon(void)
     }
 
     gun.flags = RF_MINLIGHT | RF_DEPTHHACK | RF_WEAPONMODEL;
+    gun.owner_entity = cl.frame.clientNum + 1;
     gun.alpha = Cvar_ClampValue(cl_gunalpha, 0.1f, 1.0f);
 
     ent = get_player_entity();

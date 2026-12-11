@@ -140,34 +140,53 @@ static void write_dynamic_lights(sizebuf_t *buf) {
     return depth <= shadow_raw_depth(page, uv) ? 1.0 : 0.0;
   })
 
+  GLSL(mat2 shadow_disk_rotation() {
+    float angle = fract(52.9829189 *
+                        fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) *
+                  6.28318530718;
+    float s = sin(angle);
+    float c = cos(angle);
+    return mat2(c, -s, s, c);
+  })
+
   GLSL(float shadow_pcf_depth(int page, vec3 tc, float bias, float radius_texels) {
+    const vec2 poisson[12] = vec2[12](
+        vec2(-0.326212, -0.405810), vec2(-0.840144, -0.073580),
+        vec2(-0.695914,  0.457137), vec2(-0.203345,  0.620716),
+        vec2( 0.962340, -0.194983), vec2( 0.473434, -0.480026),
+        vec2( 0.519456,  0.767022), vec2( 0.185461, -0.893124),
+        vec2( 0.507431,  0.064425), vec2( 0.896420,  0.412458),
+        vec2(-0.321940, -0.932615), vec2(-0.791559, -0.597710));
     float depth = tc.z - bias;
-    float inv_res = shadow_pages[page].params.y;
+    float scale = shadow_pages[page].params.y * radius_texels * 1.75;
+    mat2 rot = shadow_disk_rotation();
     float result = 0.0;
-    float count = 0.0;
-    for (int y = -2; y <= 2; y++) {
-      for (int x = -2; x <= 2; x++) {
-        vec2 ofs = vec2(float(x), float(y)) * inv_res * radius_texels;
-        result += shadow_compare_depth(page, tc.xy + ofs, depth);
-        count += 1.0;
-      }
+    for (int i = 0; i < 12; i++) {
+      vec2 ofs = (rot * poisson[i]) * scale;
+      result += shadow_compare_depth(page, tc.xy + ofs, depth);
     }
-    return result / max(count, 1.0);
+    return result * (1.0 / 12.0);
   })
 
   GLSL(float shadow_pcss_depth(int page, vec3 tc, float bias) {
+    const vec2 poisson[12] = vec2[12](
+        vec2(-0.326212, -0.405810), vec2(-0.840144, -0.073580),
+        vec2(-0.695914,  0.457137), vec2(-0.203345,  0.620716),
+        vec2( 0.962340, -0.194983), vec2( 0.473434, -0.480026),
+        vec2( 0.519456,  0.767022), vec2( 0.185461, -0.893124),
+        vec2( 0.507431,  0.064425), vec2( 0.896420,  0.412458),
+        vec2(-0.321940, -0.932615), vec2(-0.791559, -0.597710));
     float receiver = tc.z - bias;
-    float inv_res = shadow_pages[page].params.y;
+    float search_scale = shadow_pages[page].params.y * 5.0;
+    mat2 rot = shadow_disk_rotation();
     float blockers = 0.0;
     float blocker_depth = 0.0;
-    for (int y = -2; y <= 2; y++) {
-      for (int x = -2; x <= 2; x++) {
-        vec2 ofs = vec2(float(x), float(y)) * inv_res * 3.0;
-        float sample_depth = shadow_raw_depth(page, tc.xy + ofs);
-        if (sample_depth + bias < receiver) {
-          blocker_depth += sample_depth;
-          blockers += 1.0;
-        }
+    for (int i = 0; i < 12; i++) {
+      vec2 ofs = (rot * poisson[i]) * search_scale;
+      float sample_depth = shadow_raw_depth(page, tc.xy + ofs);
+      if (sample_depth + bias < receiver) {
+        blocker_depth += sample_depth;
+        blockers += 1.0;
       }
     }
     if (blockers <= 0.0)
@@ -183,17 +202,20 @@ static void write_dynamic_lights(sizebuf_t *buf) {
   GLSF("#define EVSM_EXPONENT " GL_SHADOW_EVSM_EXPONENT_GLSL "\n");
   GLSL(float shadow_moment_factor(int page, vec3 tc, float bias, float filter_mode) {
     float depth = clamp(tc.z - bias, 0.0, 1.0);
-    vec2 moments;
+    float lod = clamp(log2(max(shadow_global.z, 1.0)), 0.0, 2.0);
+    vec2 moments = textureLod(u_shadowmoments, vec3(tc.xy, float(page)), lod).xy;
+    float min_var = 0.00002;
     if (filter_mode > 2.5) {
       const float evsm_exponent = EVSM_EXPONENT;
       depth = exp(min(evsm_exponent * depth, evsm_exponent));
-      moments = texture(u_shadowmoments, vec3(tc.xy, float(page))).xy;
-    } else {
-      moments = texture(u_shadowmoments, vec3(tc.xy, float(page))).xy;
+      // Scale minimum variance with warped depth so FP16 quantization at large
+      // exp(e * d) cannot collapse variance to zero on lit surfaces.
+      float depth_scale = 0.001 * evsm_exponent * depth;
+      min_var = max(min_var, depth_scale * depth_scale);
     }
     if (depth <= moments.x)
       return 1.0;
-    float variance = max(moments.y - moments.x * moments.x, 0.00002);
+    float variance = max(moments.y - moments.x * moments.x, min_var);
     float d = depth - moments.x;
     float p = variance / (variance + d * d);
     return clamp((p - 0.18) / 0.82, 0.0, 1.0);
@@ -299,9 +321,13 @@ static void write_dynamic_lights(sizebuf_t *buf) {
 
     for (int i = 0; i < num_dlights; i++) {
       vec3 light_dir = dlights[i].position - v_world_pos;
-      float dist = length(light_dir);
-      float radius = dlights[i].radius + DLIGHT_CUTOFF;
-      float len = max(radius - dist - DLIGHT_CUTOFF, 0.0) / radius;
+      float light_radius = dlights[i].radius;
+      float dist2 = dot(light_dir, light_dir);
+      if (dist2 >= light_radius * light_radius)
+        continue;
+      float dist = sqrt(dist2);
+      float radius = light_radius + DLIGHT_CUTOFF;
+      float len = max(light_radius - dist, 0.0) / radius;
       if (len <= 0.0)
         continue;
 
@@ -1613,11 +1639,16 @@ static void shader_load_lights(void) {
         weapon_receiver && receiver_owner > 0 &&
         dl->light_type == DLIGHT_SPOT &&
         dl->shadow_owner_entity == receiver_owner;
-    if (dl->conecos) {
+    if (dl->light_type == DLIGHT_SPOT) {
       VectorCopy(dl->cone, gls.u_dlights.lights[i].cone);
+      float cone_cos = dl->conecos;
+      if (!owner_weapon_spot && fabsf(cone_cos) < 1e-4f) {
+        cone_cos = 1e-4f;
+      }
+      gls.u_dlights.lights[i].cone[3] = owner_weapon_spot ? 0.0f : cone_cos;
+    } else {
+      gls.u_dlights.lights[i].cone[3] = 0.0f;
     }
-    gls.u_dlights.lights[i].cone[3] =
-        owner_weapon_spot ? 0.0f : dl->conecos;
     GL_Shadow_FillDlight(n, &gls.u_dlights.lights[i]);
 
     i++;

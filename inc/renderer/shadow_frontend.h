@@ -363,8 +363,24 @@ typedef struct {
     shadow_frontend_stats_t stats;
 } shadow_frontend_state_t;
 
+typedef struct {
+    bool is_sun;
+    vec3_t origin;
+    vec3_t axis[3];
+    float near_z;
+    float far_z;
+    float half_ortho;
+    vec3_t frustum_normals[4];
+} shadow_view_cull_t;
+
 void ShadowFrontend_Init(shadow_frontend_state_t *state);
 void ShadowFrontend_Shutdown(shadow_frontend_state_t *state);
+
+void ShadowFrontend_InitViewCull(const shadow_view_desc_t *view,
+                                 shadow_view_cull_t *out);
+bool ShadowFrontend_ViewCullTouchesBounds(const shadow_view_cull_t *cull,
+                                          const vec3_t mins,
+                                          const vec3_t maxs);
 
 void ShadowFrontend_RegisterCvars(shadow_frontend_cvars_t *vars,
                                   const char *backend_prefix);

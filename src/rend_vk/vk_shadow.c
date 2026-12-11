@@ -60,13 +60,6 @@ typedef struct {
 typedef struct {
     float pos[3];
     float uv[2];
-    float lm_uv[2];
-    uint32_t color;
-    float base_uv[2];
-    uint8_t base_alpha;
-    uint8_t flags;
-    uint16_t reserved;
-    float normal[3];
 } vk_shadow_vertex_t;
 
 typedef struct {
@@ -144,6 +137,7 @@ typedef struct {
 
 typedef struct {
     vk_context_t *ctx;
+    const refdef_t *current_fd;
     shadow_frontend_policy_t policy;
     bool initialized;
     bool frame_active;
@@ -289,6 +283,12 @@ typedef struct {
     uint32_t checksum;
     int numfaces;
     vk_shadow_face_bounds_t *bounds;
+    uint32_t *face_marks;
+    uint32_t face_mark_stamp;
+    int *alpha_faces;
+    int alpha_face_count;
+    int alpha_face_capacity;
+    bool has_alpha_faces;
 } vk_shadow_world_cache_t;
 
 static vk_shadow_world_cache_t vk_shadow_world_cache;
@@ -305,6 +305,8 @@ static vk_shadow_frame_resources_t *VK_Shadow_CurrentFrameResources(void)
 static void VK_Shadow_FreeWorldCache(void)
 {
     free(vk_shadow_world_cache.bounds);
+    free(vk_shadow_world_cache.face_marks);
+    free(vk_shadow_world_cache.alpha_faces);
     memset(&vk_shadow_world_cache, 0, sizeof(vk_shadow_world_cache));
 }
 
@@ -529,6 +531,18 @@ static bool VK_Shadow_EnsurePageMapping(const shadow_view_desc_t *view,
     Com_EPrintf("Vulkan shadow: no free layer in resolution pool %u\n",
                 pool_index);
     return false;
+}
+
+static void VK_Shadow_InvalidatePoolMappings(uint32_t pool_index,
+                                             uint32_t max_valid_layers)
+{
+    for (uint32_t i = 0; i < VK_SHADOW_MAX_PAGES; i++) {
+        vk_shadow_page_mapping_t *mapping = &vk_shadow_page_mappings[i];
+        if (mapping->valid && mapping->pool_index == pool_index &&
+            mapping->pool_layer >= max_valid_layers) {
+            memset(mapping, 0, sizeof(*mapping));
+        }
+    }
 }
 
 static bool VK_Shadow_SelectResolutionPool(uint32_t pool_index)
@@ -1612,8 +1626,8 @@ static bool VK_Shadow_CreatePipeline(VkDevice device)
     VkShaderModule vert = VK_NULL_HANDLE;
     VkShaderModuleCreateInfo vert_info = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = vk_world_vert_spv_size,
-        .pCode = vk_world_vert_spv,
+        .codeSize = vk_shadow_vert_spv_size,
+        .pCode = vk_shadow_vert_spv,
     };
     if (!VK_Shadow_Check(vkCreateShaderModule(device, &vert_info, NULL, &vert),
                          "vkCreateShaderModule(shadow vert)")) {
@@ -1655,13 +1669,9 @@ static bool VK_Shadow_CreatePipeline(VkDevice device)
         .stride = sizeof(vk_shadow_vertex_t),
         .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
     };
-    VkVertexInputAttributeDescription attrs[6] = {
+    VkVertexInputAttributeDescription attrs[2] = {
         { .location = 0, .binding = 0, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = offsetof(vk_shadow_vertex_t, pos) },
         { .location = 1, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = offsetof(vk_shadow_vertex_t, uv) },
-        { .location = 2, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = offsetof(vk_shadow_vertex_t, lm_uv) },
-        { .location = 3, .binding = 0, .format = VK_FORMAT_R8G8B8A8_UNORM, .offset = offsetof(vk_shadow_vertex_t, color) },
-        { .location = 4, .binding = 0, .format = VK_FORMAT_R8_UINT, .offset = offsetof(vk_shadow_vertex_t, flags) },
-        { .location = 5, .binding = 0, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = offsetof(vk_shadow_vertex_t, normal) },
     };
     VkPipelineVertexInputStateCreateInfo vertex_input = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
@@ -2261,18 +2271,6 @@ static bool VK_Shadow_AddTriangle(const vec3_t a, const vec3_t b,
     VectorCopy(a, v[0].pos);
     VectorCopy(b, v[1].pos);
     VectorCopy(c, v[2].pos);
-    vec3_t ab, ac, normal;
-    VectorSubtract(b, a, ab);
-    VectorSubtract(c, a, ac);
-    CrossProduct(ab, ac, normal);
-    if (VectorNormalize(normal) <= 0.0f) {
-        VectorSet(normal, 0.0f, 0.0f, 1.0f);
-    }
-    VectorCopy(normal, v[0].normal);
-    VectorCopy(normal, v[1].normal);
-    VectorCopy(normal, v[2].normal);
-    v[0].color = v[1].color = v[2].color = 0xffffffffu;
-    v[0].base_alpha = v[1].base_alpha = v[2].base_alpha = 255;
     vk_shadow.vertex_count = needed_vertices;
     return true;
 }
@@ -2332,48 +2330,41 @@ static void VK_Shadow_AddPointToBounds(const vec3_t point,
     }
 }
 
-static bool VK_Shadow_ViewTouchesBounds(const shadow_view_desc_t *view,
-                                        const vec3_t mins,
-                                        const vec3_t maxs)
+static bool VK_Shadow_AppendAlphaFace(int face_index)
 {
-    vec3_t center, extents;
-    VectorAvg(mins, maxs, center);
-    VectorSubtract(maxs, mins, extents);
-    float radius = VectorLength(extents) * 0.5f;
-
-    if (view->view_type == SHADOW_VIEW_SUN_CASCADE) {
-        float half = max(view->ortho_size * 0.5f, 64.0f);
-        vec3_t delta;
-        VectorSubtract(center, view->origin, delta);
-        float side = fabsf(DotProduct(delta, view->axis[1]));
-        float up = fabsf(DotProduct(delta, view->axis[2]));
-        float forward = -DotProduct(delta, view->axis[0]);
-        return side <= half + radius && up <= half + radius &&
-               forward <= view->far_z + radius;
+    if (vk_shadow_world_cache.alpha_face_count >=
+        vk_shadow_world_cache.alpha_face_capacity) {
+        int new_cap = max(vk_shadow_world_cache.alpha_face_capacity, 64);
+        while (new_cap <= vk_shadow_world_cache.alpha_face_count) {
+            if (new_cap > INT_MAX / 2) {
+                new_cap = vk_shadow_world_cache.alpha_face_count + 1;
+                break;
+            }
+            new_cap <<= 1;
+        }
+        size_t bytes = 0;
+        if (!VK_Shadow_ArrayBytes((size_t)new_cap,
+                                  sizeof(*vk_shadow_world_cache.alpha_faces),
+                                  &bytes, "alpha face list")) {
+            return false;
+        }
+        int *grown = realloc(vk_shadow_world_cache.alpha_faces, bytes);
+        if (!grown) {
+            Com_EPrintf("Vulkan shadow: out of memory for alpha face list\n");
+            return false;
+        }
+        vk_shadow_world_cache.alpha_faces = grown;
+        vk_shadow_world_cache.alpha_face_capacity = new_cap;
     }
-
-    vec3_t delta;
-    VectorSubtract(center, view->origin, delta);
-    float dist = VectorLength(delta);
-    if (dist - radius > view->far_z || dist + radius < view->near_z) {
-        return false;
-    }
-
-    float forward = DotProduct(delta, view->axis[0]);
-    if (forward + radius < view->near_z || forward - radius > view->far_z) {
-        return false;
-    }
-    float side = fabsf(DotProduct(delta, view->axis[1]));
-    float up = fabsf(DotProduct(delta, view->axis[2]));
-    float tan_x = tanf(DEG2RAD(max(view->fov_x, 1.0f)) * 0.5f);
-    float tan_y = tanf(DEG2RAD(max(view->fov_y, 1.0f)) * 0.5f);
-    return side <= forward * tan_x + radius &&
-           up <= forward * tan_y + radius;
+    vk_shadow_world_cache.alpha_faces[vk_shadow_world_cache.alpha_face_count++] =
+        face_index;
+    return true;
 }
 
 static const vk_shadow_face_bounds_t *VK_Shadow_WorldFaceBounds(const bsp_t *bsp)
 {
-    if (vk_shadow_world_cache.bounds && vk_shadow_world_cache.bsp == bsp &&
+    if (vk_shadow_world_cache.bounds && vk_shadow_world_cache.face_marks &&
+        vk_shadow_world_cache.bsp == bsp &&
         vk_shadow_world_cache.checksum == bsp->checksum &&
         vk_shadow_world_cache.numfaces == bsp->numfaces) {
         return vk_shadow_world_cache.bounds;
@@ -2385,16 +2376,23 @@ static const vk_shadow_face_bounds_t *VK_Shadow_WorldFaceBounds(const bsp_t *bsp
     }
 
     size_t bounds_bytes;
+    size_t marks_bytes;
     if (!VK_Shadow_ArrayBytes((size_t)bsp->numfaces, sizeof(vk_shadow_face_bounds_t),
-                              &bounds_bytes, "world face bounds")) {
+                              &bounds_bytes, "world face bounds") ||
+        !VK_Shadow_ArrayBytes((size_t)bsp->numfaces, sizeof(uint32_t),
+                              &marks_bytes, "world face marks")) {
         return NULL;
     }
 
     vk_shadow_face_bounds_t *bounds = calloc(1, bounds_bytes);
-    if (!bounds) {
+    uint32_t *face_marks = calloc(1, marks_bytes);
+    if (!bounds || !face_marks) {
+        free(bounds);
+        free(face_marks);
         Com_EPrintf("Vulkan shadow: out of memory for world face bounds\n");
         return NULL;
     }
+    bool has_alpha_faces = false;
     for (int i = 0; i < bsp->numfaces; i++) {
         const mface_t *face = &bsp->faces[i];
         ClearBounds(bounds[i].mins, bounds[i].maxs);
@@ -2403,6 +2401,9 @@ static const vk_shadow_face_bounds_t *VK_Shadow_WorldFaceBounds(const bsp_t *bsp
             bounds[i].alpha_test = VK_World_GetFaceShadowMaterial(
                 face, &bounds[i].alpha_descriptor_set,
                 bounds[i].alpha_inv_size);
+            if (bounds[i].alpha_test) {
+                has_alpha_faces = true;
+            }
         }
         if (!face->firstsurfedge) {
             continue;
@@ -2421,11 +2422,60 @@ static const vk_shadow_face_bounds_t *VK_Shadow_WorldFaceBounds(const bsp_t *bsp
     vk_shadow_world_cache.checksum = bsp->checksum;
     vk_shadow_world_cache.numfaces = bsp->numfaces;
     vk_shadow_world_cache.bounds = bounds;
+    vk_shadow_world_cache.face_marks = face_marks;
+    vk_shadow_world_cache.face_mark_stamp = 0;
+    vk_shadow_world_cache.has_alpha_faces = has_alpha_faces;
     return bounds;
 }
 
-static bool VK_Shadow_AddWorldOpaqueDepth(const shadow_view_desc_t *view)
+static bool VK_Shadow_ConsiderWorldFace(const bsp_t *bsp,
+                                        const mface_t *face,
+                                        int face_index,
+                                        const vk_shadow_face_bounds_t *bounds,
+                                        const shadow_view_cull_t *cull)
 {
+    if (!face || !face->firstsurfedge || face->numsurfedges < 3) {
+        return true;
+    }
+    int flags = face->drawflags;
+    if (flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK)) {
+        return true;
+    }
+    const mvertex_t *v0 = VK_Shadow_SurfEdgeVertex(bsp,
+                                                   &face->firstsurfedge[0]);
+    if (!v0) {
+        return true;
+    }
+    vk_shadow.world_faces_considered++;
+    if (cull && !ShadowFrontend_ViewCullTouchesBounds(cull,
+                                                      bounds[face_index].mins,
+                                                      bounds[face_index].maxs)) {
+        return true;
+    }
+    if (bounds[face_index].alpha_test) {
+        return VK_Shadow_AppendAlphaFace(face_index);
+    }
+    vk_shadow.world_faces_submitted++;
+    for (int j = 1; j < face->numsurfedges - 1; j++) {
+        const mvertex_t *v1 = VK_Shadow_SurfEdgeVertex(bsp,
+                                                       &face->firstsurfedge[j]);
+        const mvertex_t *v2 = VK_Shadow_SurfEdgeVertex(bsp,
+                                                       &face->firstsurfedge[j + 1]);
+        if (!v1 || !v2) {
+            continue;
+        }
+        if (!VK_Shadow_AddTriangle(v0->point, v1->point, v2->point)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool VK_Shadow_AddWorldOpaqueDepth(const shadow_view_desc_t *view,
+                                          const shadow_view_cull_t *cull)
+{
+    vk_shadow_world_cache.alpha_face_count = 0;
+
     const bsp_t *bsp = VK_World_GetBsp();
     if (!bsp || !bsp->faces || !bsp->edges || !bsp->vertices) {
         return true;
@@ -2436,50 +2486,112 @@ static bool VK_Shadow_AddWorldOpaqueDepth(const shadow_view_desc_t *view)
         return true;
     }
 
-    for (int i = 0; i < bsp->numfaces; i++) {
-        const mface_t *face = &bsp->faces[i];
-        if (!face->firstsurfedge || face->numsurfedges < 3) {
-            continue;
+    const mnode_t *headnode = NULL;
+    if (bsp->models && bsp->nummodels > 0 && bsp->models[0].headnode) {
+        headnode = bsp->models[0].headnode;
+    } else if (bsp->nodes && bsp->numnodes > 0) {
+        headnode = bsp->nodes;
+    }
+
+    if (headnode && vk_shadow_world_cache.face_marks) {
+        visrow_t light_pvs;
+        bool light_pvs_valid = false;
+        if (view && view->view_type != SHADOW_VIEW_SUN_CASCADE && bsp->vis) {
+            const mleaf_t *light_leaf = BSP_PointLeaf(headnode, view->origin);
+            if (light_leaf && light_leaf->cluster >= 0) {
+                BSP_ClusterVis(bsp, &light_pvs, light_leaf->cluster, DVIS_PVS);
+                light_pvs_valid = true;
+            }
         }
-        int flags = face->drawflags;
-        if (flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK)) {
-            continue;
+
+        uint32_t stamp = ++vk_shadow_world_cache.face_mark_stamp;
+        if (stamp == 0) {
+            memset(vk_shadow_world_cache.face_marks, 0,
+                   sizeof(*vk_shadow_world_cache.face_marks) *
+                       (size_t)bsp->numfaces);
+            stamp = ++vk_shadow_world_cache.face_mark_stamp;
         }
-        const mvertex_t *v0 = VK_Shadow_SurfEdgeVertex(bsp,
-                                                       &face->firstsurfedge[0]);
-        if (!v0) {
-            continue;
-        }
-        vk_shadow.world_faces_considered++;
-        if (view && !VK_Shadow_ViewTouchesBounds(view, bounds[i].mins,
-                                                 bounds[i].maxs)) {
-            continue;
-        }
-        if (bounds[i].alpha_test) {
-            continue;
-        }
-        vk_shadow.world_faces_submitted++;
-        for (int j = 1; j < face->numsurfedges - 1; j++) {
-            const mvertex_t *v1 = VK_Shadow_SurfEdgeVertex(bsp,
-                                                           &face->firstsurfedge[j]);
-            const mvertex_t *v2 = VK_Shadow_SurfEdgeVertex(bsp,
-                                                           &face->firstsurfedge[j + 1]);
-            if (!v1 || !v2) {
+
+        const mnode_t *stack[512];
+        int sp = 0;
+        bool stack_overflow = false;
+        stack[sp++] = headnode;
+        while (sp > 0) {
+            const mnode_t *node = stack[--sp];
+            if (!node) {
                 continue;
             }
-            if (!VK_Shadow_AddTriangle(v0->point, v1->point, v2->point)) {
-                return false;
+            if (cull &&
+                !ShadowFrontend_ViewCullTouchesBounds(cull, node->mins,
+                                                      node->maxs)) {
+                continue;
             }
+            if (!node->plane) {
+                const mleaf_t *leaf = (const mleaf_t *)node;
+                if (leaf->contents[0] == CONTENTS_SOLID) {
+                    continue;
+                }
+                if (light_pvs_valid && leaf->cluster >= 0 &&
+                    !Q_IsBitSet(light_pvs.b, leaf->cluster)) {
+                    continue;
+                }
+                for (int k = 0; k < leaf->numleaffaces; k++) {
+                    const mface_t *face = leaf->firstleafface[k];
+                    if (!face) {
+                        continue;
+                    }
+                    ptrdiff_t face_idx = face - bsp->faces;
+                    if (face_idx < 0 || face_idx >= bsp->numfaces) {
+                        continue;
+                    }
+                    if (vk_shadow_world_cache.face_marks[face_idx] == stamp) {
+                        continue;
+                    }
+                    vk_shadow_world_cache.face_marks[face_idx] = stamp;
+                    if (!VK_Shadow_ConsiderWorldFace(bsp, face, (int)face_idx,
+                                                     bounds, cull)) {
+                        return false;
+                    }
+                }
+                continue;
+            }
+            if (sp + 2 > (int)q_countof(stack)) {
+                stack_overflow = true;
+                break;
+            }
+            stack[sp++] = node->children[0];
+            stack[sp++] = node->children[1];
+        }
+
+        if (!stack_overflow) {
+            return true;
+        }
+        vk_shadow_world_cache.alpha_face_count = 0;
+    }
+
+    int face_count = (bsp->models && bsp->nummodels > 0 &&
+                      bsp->models[0].firstface == bsp->faces &&
+                      bsp->models[0].numfaces > 0 &&
+                      bsp->models[0].numfaces <= bsp->numfaces)
+        ? bsp->models[0].numfaces
+        : bsp->numfaces;
+    for (int i = 0; i < face_count; i++) {
+        if (!VK_Shadow_ConsiderWorldFace(bsp, &bsp->faces[i], i, bounds, cull)) {
+            return false;
         }
     }
     return true;
 }
 
-static bool VK_Shadow_AddWorldAlphaDepth(const shadow_view_desc_t *view,
-                                         vk_shadow_job_t *job)
+static bool VK_Shadow_AddWorldAlphaDepth(vk_shadow_job_t *job)
 {
+    if (!vk_shadow_world_cache.has_alpha_faces ||
+        vk_shadow_world_cache.alpha_face_count <= 0 || !job) {
+        return true;
+    }
+
     const bsp_t *bsp = VK_World_GetBsp();
-    if (!bsp || !bsp->faces || !bsp->edges || !bsp->vertices || !job) {
+    if (!bsp || !bsp->faces || !bsp->edges || !bsp->vertices) {
         return true;
     }
 
@@ -2488,17 +2600,15 @@ static bool VK_Shadow_AddWorldAlphaDepth(const shadow_view_desc_t *view,
         return true;
     }
 
-    for (int i = 0; i < bsp->numfaces; i++) {
+    for (int idx = 0; idx < vk_shadow_world_cache.alpha_face_count; idx++) {
+        int i = vk_shadow_world_cache.alpha_faces[idx];
+        if (i < 0 || i >= bsp->numfaces) {
+            continue;
+        }
         const mface_t *face = &bsp->faces[i];
         const vk_shadow_face_bounds_t *info = &bounds[i];
         if (!info->alpha_test || !face->firstsurfedge ||
             face->numsurfedges < 3) {
-            continue;
-        }
-        int flags = face->drawflags;
-        if (flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK) ||
-            (view && !VK_Shadow_ViewTouchesBounds(view, info->mins,
-                                                   info->maxs))) {
             continue;
         }
 
@@ -2919,6 +3029,11 @@ static void VK_Shadow_UpdateFog(const refdef_t *fd)
     vk_shadow.uniform.fog_params[3] = (float)flags;
 }
 
+void VK_Shadow_SetRefdef(const refdef_t *fd)
+{
+    vk_shadow.current_fd = fd;
+}
+
 void VK_Shadow_UpdateDlights(const refdef_t *fd)
 {
     for (int i = 0; i < MAX_DLIGHTS; i++) {
@@ -2944,6 +3059,17 @@ void VK_Shadow_UpdateDlights(const refdef_t *fd)
         return;
     }
 
+    int local_weapon_owner = 0;
+    if (fd->entities && fd->num_entities > 0) {
+        for (int e = 0; e < fd->num_entities; e++) {
+            const entity_t *ent = &fd->entities[e];
+            if ((ent->flags & RF_WEAPONMODEL) && ent->owner_entity > 0) {
+                local_weapon_owner = ent->owner_entity;
+                break;
+            }
+        }
+    }
+
     int count = min(max(fd->num_dlights, 0), MAX_DLIGHTS);
     for (int i = 0; i < count; i++) {
         const dlight_t *dl = &fd->dlights[i];
@@ -2953,9 +3079,18 @@ void VK_Shadow_UpdateDlights(const refdef_t *fd)
                    dl->origin[0], dl->origin[1], dl->origin[2], dl->radius);
         Vector4Set(out->color_intensity,
                    dl->color[0], dl->color[1], dl->color[2], dl->intensity);
+        float cone_cos = dl->conecos;
+        if (dl->light_type == DLIGHT_SPOT && fabsf(cone_cos) < 1e-4f) {
+            cone_cos = 1e-4f;
+        }
         Vector4Set(out->cone,
-                   dl->cone[0], dl->cone[1], dl->cone[2], dl->conecos);
+                   dl->cone[0], dl->cone[1], dl->cone[2],
+                   dl->light_type == DLIGHT_SPOT ? cone_cos : 0.0f);
         VK_Shadow_FillDlightPages(i, out);
+        bool owner_weapon_spot =
+            local_weapon_owner > 0 && dl->light_type == DLIGHT_SPOT &&
+            dl->shadow_owner_entity == local_weapon_owner;
+        out->shadow_pages1[3] = owner_weapon_spot ? 1.0f : 0.0f;
     }
     vk_shadow.uniform.dlight_count[0] = (float)count;
     VK_Shadow_UploadUniform();
@@ -3031,6 +3166,7 @@ void VK_Shadow_BeginFrame(void *userdata,
                         vk_shadow.storage_family, 1, true,
                         &reallocated)) {
                     if (reallocated) {
+                        VK_Shadow_InvalidatePoolMappings(pool_index, 1);
                         vk_shadow.last_shrink_from_capacity = previous_capacity;
                         vk_shadow.last_shrink_to_capacity = 1;
                         if (vk_shadow.shrink_count < UINT32_MAX) {
@@ -3044,6 +3180,7 @@ void VK_Shadow_BeginFrame(void *userdata,
             }
             vkDeviceWaitIdle(vk_shadow.ctx->device);
             VK_Shadow_DestroyResources();
+            VK_Shadow_InvalidatePoolMappings(pool_index, 0);
             VK_Shadow_UpdateDescriptorSet();
             vk_shadow.last_shrink_from_capacity = previous_capacity;
             vk_shadow.last_shrink_to_capacity = 0;
@@ -3059,6 +3196,7 @@ void VK_Shadow_BeginFrame(void *userdata,
                                       target_capacity,
                                       true,
                                       &reallocated) && reallocated) {
+            VK_Shadow_InvalidatePoolMappings(pool_index, target_capacity);
             vk_shadow.last_shrink_from_capacity = previous_capacity;
             vk_shadow.last_shrink_to_capacity = target_capacity;
             if (vk_shadow.shrink_count < UINT32_MAX) {
@@ -3171,28 +3309,29 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
     job->push.filter = (float)view->filter_family;
     job->push.evsm_exponent = VK_SHADOW_EVSM_EXPONENT;
 
+    shadow_view_cull_t view_cull;
+    ShadowFrontend_InitViewCull(view, &view_cull);
+
     vk_shadow_caster_emit_t opaque_emit = {
         .job = job,
         .pass = VK_SHADOW_CASTER_OPAQUE,
     };
-    if (!VK_Shadow_AddWorldOpaqueDepth(view)) {
+    if (!VK_Shadow_AddWorldOpaqueDepth(view, &view_cull)) {
         goto fail;
     }
+    const bsp_t *world_bsp = VK_World_GetBsp();
     for (int i = 0; i < caster_count; i++) {
         int caster_index = caster_indices ? caster_indices[i] : -1;
         if (caster_index < 0 || !casters) {
             continue;
         }
         const shadow_caster_t *caster = &casters[caster_index];
-        // The frontend culls casters per light; cube faces of a point light
-        // would otherwise re-skin and re-submit every caster six times.
-        if (!VK_Shadow_ViewTouchesBounds(view, caster->bounds[0],
-                                         caster->bounds[1])) {
+        if (!ShadowFrontend_ViewCullTouchesBounds(&view_cull, caster->bounds[0],
+                                                  caster->bounds[1])) {
             continue;
         }
-        const bsp_t *world_bsp = VK_World_GetBsp();
         uint32_t caster_first_vertex = vk_shadow.vertex_count;
-        if (!VK_Entity_EmitShadowCaster(&caster->entity, NULL,
+        if (!VK_Entity_EmitShadowCaster(&caster->entity, vk_shadow.current_fd,
                                         world_bsp,
                                         VK_Shadow_EmitCasterTriangle,
                                         &opaque_emit)) {
@@ -3211,7 +3350,7 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
         goto fail;
     }
 
-    if (!VK_Shadow_AddWorldAlphaDepth(view, job)) {
+    if (!VK_Shadow_AddWorldAlphaDepth(job)) {
         goto fail;
     }
     vk_shadow_caster_emit_t alpha_emit = {
@@ -3225,22 +3364,22 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
         }
         const shadow_caster_t *caster = &casters[caster_index];
         if (!(caster->entity.model & BIT(31)) ||
-            !VK_Shadow_ViewTouchesBounds(view, caster->bounds[0],
-                                          caster->bounds[1])) {
+            !ShadowFrontend_ViewCullTouchesBounds(&view_cull, caster->bounds[0],
+                                                  caster->bounds[1])) {
             continue;
         }
-        if (!VK_Entity_EmitShadowCaster(&caster->entity, NULL,
-                                        VK_World_GetBsp(),
+        if (!VK_Entity_EmitShadowCaster(&caster->entity, vk_shadow.current_fd,
+                                        world_bsp,
                                         VK_Shadow_EmitCasterTriangle,
                                         &alpha_emit)) {
             goto fail;
         }
     }
     job->vertex_count = vk_shadow.vertex_count - job->first_vertex;
-    if (!job->vertex_count || !job->draw_count) {
-        goto fail;
-    }
 
+    // Even an empty shadow view (zero geometry in frustum) must execute its
+    // render-pass clear so stale depth/moments from an evicted light are wiped
+    // and the frontend caches the clean page instead of thrashing every frame.
     vk_shadow.job_count++;
     return true;
 
@@ -3260,8 +3399,10 @@ void VK_Shadow_EndFrame(void *userdata,
     memcpy(vk_shadow_pool_completed_required_pages,
            vk_shadow_pool_frame_required_pages,
            sizeof(vk_shadow_pool_completed_required_pages));
+    vk_shadow.current_fd = NULL;
 
-    if (vk_shadow.max_active_page >= 0 && vk_shadow.resources_ok) {
+    if (vk_shadow.max_active_page >= 0 &&
+        VK_Shadow_AnyResolutionPoolResources()) {
         vk_shadow.uniform.global[0] = (float)(vk_shadow.max_active_page + 1);
         vk_shadow.uniform.global[1] = VK_SHADOW_DEFAULT_STRENGTH;
         vk_shadow.uniform.global[2] =
@@ -3418,7 +3559,7 @@ static uint32_t VK_Shadow_CollectMomentPages(
 
     for (uint32_t i = 0; i < vk_shadow.job_count; i++) {
         const vk_shadow_job_t *job = &vk_shadow.jobs[i];
-        if (job->pool_index != pool_index || !job->vertex_count ||
+        if (job->pool_index != pool_index ||
             job->pool_layer >= vk_shadow.page_capacity ||
             !vk_shadow.framebuffers[job->pool_layer] ||
             seen[job->pool_layer]) {
@@ -3434,7 +3575,9 @@ static bool VK_Shadow_PoolHasJobs(uint32_t pool_index)
 {
     for (uint32_t i = 0; i < vk_shadow.job_count; i++) {
         const vk_shadow_job_t *job = &vk_shadow.jobs[i];
-        if (job->pool_index == pool_index && job->vertex_count) {
+        if (job->pool_index == pool_index &&
+            job->pool_layer < vk_shadow.page_capacity &&
+            vk_shadow.framebuffers[job->pool_layer]) {
             return true;
         }
     }
@@ -3613,8 +3756,7 @@ static void VK_Shadow_RecordResolutionPool(
     uint32_t pool_index)
 {
     const bool has_jobs = VK_Shadow_PoolHasJobs(pool_index);
-    if (!frame || !frame->vertex_buffer || !frame->vertex_upload_recorded ||
-        !has_jobs) {
+    if (!has_jobs) {
         // Descriptor arrays expose every materialized pool to receiver
         // pipelines. Even an idle moment pool therefore needs its complete
         // view range transitioned before the first receiver draw can legally
@@ -3673,8 +3815,12 @@ static void VK_Shadow_RecordResolutionPool(
         .extent = { (uint32_t)vk_shadow.resolution,
                     (uint32_t)vk_shadow.resolution },
     };
-    VkDeviceSize offset = 0;
-    vkCmdBindVertexBuffers(cmd, 0, 1, &frame->vertex_buffer, &offset);
+    const bool can_draw_vertices =
+        frame && frame->vertex_buffer && frame->vertex_upload_recorded;
+    if (can_draw_vertices) {
+        VkDeviceSize offset = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &frame->vertex_buffer, &offset);
+    }
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
@@ -3686,7 +3832,7 @@ static void VK_Shadow_RecordResolutionPool(
     VkClearValue clear = { .depthStencil = { 1.0f, 0 } };
     for (uint32_t i = 0; i < vk_shadow.job_count; i++) {
         const vk_shadow_job_t *job = &vk_shadow.jobs[i];
-        if (job->pool_index != pool_index || !job->vertex_count ||
+        if (job->pool_index != pool_index ||
             job->pool_layer >= vk_shadow.page_capacity ||
             !vk_shadow.framebuffers[job->pool_layer]) {
             continue;
@@ -3714,13 +3860,14 @@ static void VK_Shadow_RecordResolutionPool(
                 ? clear_values : &clear,
         };
         vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
-        vkCmdSetDepthBias(cmd, job->bias_scale, 0.0f, job->slope_bias);
-        vkCmdPushConstants(cmd, vk_shadow.pipeline_layout,
-                           VK_SHADER_STAGE_VERTEX_BIT |
-                               VK_SHADER_STAGE_FRAGMENT_BIT,
-                           0, sizeof(job->push), &job->push);
-        if (job->first_draw < vk_shadow.draw_count &&
+        if (can_draw_vertices && job->vertex_count > 0 &&
+            job->first_draw < vk_shadow.draw_count &&
             job->draw_count <= vk_shadow.draw_count - job->first_draw) {
+            vkCmdSetDepthBias(cmd, job->bias_scale, 0.0f, job->slope_bias);
+            vkCmdPushConstants(cmd, vk_shadow.pipeline_layout,
+                               VK_SHADER_STAGE_VERTEX_BIT |
+                                   VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0, sizeof(job->push), &job->push);
             VkPipeline bound_pipeline = VK_NULL_HANDLE;
             for (uint32_t draw_index = job->first_draw;
                  draw_index < job->first_draw + job->draw_count;

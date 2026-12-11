@@ -82,3 +82,57 @@ def test_renderer_menu_and_dispatch_contracts():
     assert ".is_vulkan = true" in vk_main
     assert "R_RegisterSharedCvarSync(true)" in vk_main
     assert "R_RegisterSharedCvarSync(false)" in gl_main
+
+
+def test_q2re_dlight_and_shadowmapping_contracts():
+    bsp_c = (REPO_ROOT / "src" / "common" / "bsp.c").read_text(encoding="utf-8")
+    sv_ents = (REPO_ROOT / "src" / "server" / "entities.c").read_text(encoding="utf-8")
+    cl_precache = (REPO_ROOT / "src" / "client" / "precache.c").read_text(encoding="utf-8")
+    cl_effects = (REPO_ROOT / "src" / "client" / "effects.c").read_text(encoding="utf-8")
+    cl_entities = (REPO_ROOT / "src" / "client" / "entities.c").read_text(encoding="utf-8")
+    cl_tent = (REPO_ROOT / "src" / "client" / "tent.c").read_text(encoding="utf-8")
+    cl_view = (REPO_ROOT / "src" / "client" / "view.c").read_text(encoding="utf-8")
+    frontend_c = (REPO_ROOT / "src" / "renderer" / "shadow_frontend.c").read_text(encoding="utf-8")
+    gl_shadow = (REPO_ROOT / "src" / "refresh" / "shadow.c").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    vk_shadow = (REPO_ROOT / "src" / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
+    vk_entity = (REPO_ROOT / "src" / "rend_vk" / "vk_entity.c").read_text(encoding="utf-8")
+    vk_entity_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_entity.frag").read_text(encoding="utf-8")
+    vk_world_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_world_shadow.frag").read_text(encoding="utf-8")
+
+    # True 2-hop PVS2 matrix and server PVS2 replication for q2re shadow casters.
+    assert "bsp->pvs2_matrix" in bsp_c
+    assert "DVIS_PVS2" in sv_ents
+    assert "sv_shadow_strict_replication" in sv_ents
+
+    # Strict configstring parsing without off-by-one CS_ITEMS overlap.
+    assert "index < cl.csr.shadowlights + cl.csr.max_shadowlights" in cl_precache
+    assert "V_AddLightExVis(" in cl_effects
+    assert "V_AddLightWithKey(" in cl_effects
+    assert "V_AddLightWithKey(" in cl_tent
+    assert "RF_FULLBRIGHT | RF_NOSHADOW" in cl_tent
+    assert "shadow_skip_effects" in cl_entities
+    assert "CL_ApplyFlashlightTorsoMotion" in cl_entities
+    assert "DL_SHADOW_LIGHT" in cl_view
+    assert "DL_SHADOW_DYNAMIC" in cl_view
+
+    # Shared frontend exact frustum culling, page budgeting, and wide-cone cubemap fallback.
+    assert "ShadowFrontend_InitViewCull" in frontend_c
+    assert "ShadowFrontend_LightPageCost" in frontend_c
+    assert "DEG2RAD(85.0f)" in frontend_c
+
+    # OpenGL and Vulkan parity: BSP tree traversal, IGN Poisson PCF, dist2 early-out,
+    # lean shadow vertex shader, multi-pool EndFrame guard, and viewweapon spotlight bypass.
+    assert "ShadowFrontend_InitViewCull" in gl_shadow
+    assert "GL_Shadow_CapacityBucket" in gl_shadow
+    assert "shadow_disk_rotation" in gl_shader
+    assert "dist2 >= light_radius * light_radius" in gl_shader
+    assert "vk_shadow_vert_spv" in vk_shadow
+    assert "VK_Shadow_AnyResolutionPoolResources()" in vk_shadow
+    assert "VK_Shadow_InvalidatePoolMappings" in vk_shadow
+    assert "ShadowFrontend_InitViewCull" in vk_shadow
+    assert "VK_ENTITY_VERTEX_WEAPON" in vk_entity
+    assert "VK_ENTITY_VERTEX_WEAPON" in vk_entity_frag
+    assert "owner_weapon_spot" in vk_entity_frag
+    assert "shadow_disk_rotation" in vk_world_frag
+    assert "dist2 >= light_radius * light_radius" in vk_world_frag

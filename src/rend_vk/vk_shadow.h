@@ -17,6 +17,7 @@ VkDescriptorSet VK_Shadow_GetDescriptorSet(void);
 bool VK_Shadow_HasActiveReceiverLighting(void);
 bool VK_Shadow_HasActiveSurfaceFog(void);
 bool VK_Shadow_GetSkyFogClearColor(vec3_t out_color);
+void VK_Shadow_SetRefdef(const refdef_t *fd);
 void VK_Shadow_UpdateDlights(const refdef_t *fd);
 
 void VK_Shadow_BeginFrame(void *userdata,

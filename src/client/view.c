@@ -33,6 +33,16 @@ static cvar_t   *cl_add_particles;
 static cvar_t   *cl_add_lights;
 static cvar_t   *cl_add_entities;
 static cvar_t   *cl_add_blend;
+static cvar_t   *cl_dlight_shadowlight_priority;
+static cvar_t   *cl_dlight_shadowlight_strict_pvs_priority;
+static cvar_t   *cl_dlight_sticky_ms;
+static cvar_t   *cl_dlight_sticky_boost;
+static cvar_t   *cl_dlight_debug_requested;
+static cvar_t   *cl_dlight_debug_selected;
+static cvar_t   *cl_dlight_debug_cap;
+static cvar_t   *cl_dlight_debug_dropped;
+static cvar_t   *cl_dlight_debug_shadow_requested;
+static cvar_t   *cl_dlight_debug_shadow_strict_requested;
 
 #if USE_DEBUG
 static cvar_t   *cl_testparticles;
@@ -47,9 +57,23 @@ cvar_t   *cl_adjustfov;
 
 int         r_numdlights;
 dlight_t    r_dlights[MAX_DLIGHTS];
+static float    r_dlight_scores[MAX_DLIGHTS];
+static uint32_t r_dlight_keys[MAX_DLIGHTS];
+static int      r_dlight_requested;
+static int      r_dlight_dropped;
+static int      r_dlight_shadow_requested;
+static int      r_dlight_shadow_strict_requested;
+
+#define DLIGHT_STICKY_CACHE_SIZE 256
+typedef struct {
+    uint32_t key;
+    uint32_t last_seen_ms;
+} dlight_sticky_entry_t;
+static dlight_sticky_entry_t r_dlight_sticky[DLIGHT_STICKY_CACHE_SIZE];
 
 int         r_numentities;
 entity_t    r_entities[MAX_ENTITIES];
+static int  r_next_entity_id;
 
 int         r_numparticles;
 particle_t  r_particles[MAX_PARTICLES];
@@ -68,6 +92,146 @@ static void V_ClearScene(void)
     r_numdlights = 0;
     r_numentities = 0;
     r_numparticles = 0;
+    r_next_entity_id = 0;
+    memset(r_dlight_scores, 0, sizeof(r_dlight_scores));
+    memset(r_dlight_keys, 0, sizeof(r_dlight_keys));
+    r_dlight_requested = 0;
+    r_dlight_dropped = 0;
+    r_dlight_shadow_requested = 0;
+    r_dlight_shadow_strict_requested = 0;
+}
+
+static inline uint32_t V_DlightHashStep(uint32_t hash, uint32_t value)
+{
+    hash ^= value;
+    hash *= 16777619u;
+    return hash;
+}
+
+static uint32_t V_DlightBuildStableKey(uint32_t domain, uint32_t a,
+                                       uint32_t b, uint32_t c)
+{
+    uint32_t hash = 2166136261u;
+    hash = V_DlightHashStep(hash, domain);
+    hash = V_DlightHashStep(hash, a);
+    hash = V_DlightHashStep(hash, b);
+    hash = V_DlightHashStep(hash, c);
+    return hash ? hash : 1u;
+}
+
+static uint32_t V_DlightBuildKey(const vec3_t origin, float radius, float intensity,
+                                 int32_t color0, int32_t color1, int32_t color2,
+                                 bool shadowlight, bool strict_pvs)
+{
+    uint32_t hash = 2166136261u;
+    hash = V_DlightHashStep(hash, (uint32_t)Q_rint(origin[0] * 0.25f));
+    hash = V_DlightHashStep(hash, (uint32_t)Q_rint(origin[1] * 0.25f));
+    hash = V_DlightHashStep(hash, (uint32_t)Q_rint(origin[2] * 0.25f));
+    hash = V_DlightHashStep(hash, (uint32_t)Q_rint(radius * 0.5f));
+    hash = V_DlightHashStep(hash, (uint32_t)Q_rint(intensity * 16.0f));
+    hash = V_DlightHashStep(hash, (uint32_t)color0);
+    hash = V_DlightHashStep(hash, (uint32_t)color1);
+    hash = V_DlightHashStep(hash, (uint32_t)color2);
+    hash = V_DlightHashStep(hash, shadowlight ? 1u : 0u);
+    hash = V_DlightHashStep(hash, strict_pvs ? 1u : 0u);
+    return hash ? hash : 1u;
+}
+
+static float V_DlightStickyMultiplier(uint32_t key, uint32_t now_ms)
+{
+    if (!key || !cl_dlight_sticky_ms || !cl_dlight_sticky_boost) {
+        return 1.0f;
+    }
+
+    const int sticky_ms = max(0, cl_dlight_sticky_ms->integer);
+    const float sticky_boost = max(1.0f, cl_dlight_sticky_boost->value);
+    if (sticky_ms <= 0 || sticky_boost <= 1.0f) {
+        return 1.0f;
+    }
+
+    for (int i = 0; i < DLIGHT_STICKY_CACHE_SIZE; i++) {
+        const dlight_sticky_entry_t *entry = &r_dlight_sticky[i];
+        if (entry->key != key) {
+            continue;
+        }
+        if ((uint32_t)(now_ms - entry->last_seen_ms) <= (uint32_t)sticky_ms) {
+            return sticky_boost;
+        }
+        return 1.0f;
+    }
+
+    return 1.0f;
+}
+
+static void V_DlightStickyTouch(uint32_t key, uint32_t now_ms)
+{
+    if (!key) {
+        return;
+    }
+
+    int empty = -1;
+    int oldest = 0;
+    uint32_t oldest_age = 0;
+    for (int i = 0; i < DLIGHT_STICKY_CACHE_SIZE; i++) {
+        dlight_sticky_entry_t *entry = &r_dlight_sticky[i];
+        if (entry->key == key) {
+            entry->last_seen_ms = now_ms;
+            return;
+        }
+        if (!entry->key && empty < 0) {
+            empty = i;
+            continue;
+        }
+        uint32_t age = now_ms - entry->last_seen_ms;
+        if (age > oldest_age) {
+            oldest_age = age;
+            oldest = i;
+        }
+    }
+
+    int slot = (empty >= 0) ? empty : oldest;
+    r_dlight_sticky[slot].key = key;
+    r_dlight_sticky[slot].last_seen_ms = now_ms;
+}
+
+static float V_WeightedDlightScore(const vec3_t origin, float radius, float intensity,
+                                   bool shadowlight, bool strict_pvs, uint32_t key,
+                                   uint32_t now_ms)
+{
+    float dist2 = DistanceSquared(origin, cl.refdef.vieworg);
+    float score = (max(fabsf(intensity), 0.05f) * max(radius, 1.0f)) / (dist2 + 1.0f);
+
+    if (shadowlight) {
+        if (cl_dlight_shadowlight_priority) {
+            score *= max(0.01f, cl_dlight_shadowlight_priority->value);
+        }
+        if (strict_pvs && cl_dlight_shadowlight_strict_pvs_priority) {
+            score *= max(0.01f, cl_dlight_shadowlight_strict_pvs_priority->value);
+        }
+    }
+
+    score *= V_DlightStickyMultiplier(key, now_ms);
+    return score;
+}
+
+static int V_ReserveDlightSlot(float score)
+{
+    if (r_numdlights < MAX_DLIGHTS) {
+        return r_numdlights++;
+    }
+
+    int worst = 0;
+    for (int i = 1; i < r_numdlights; i++) {
+        if (r_dlight_scores[i] < r_dlight_scores[worst]) {
+            worst = i;
+        }
+    }
+
+    if (score <= r_dlight_scores[worst]) {
+        return -1;
+    }
+
+    return worst;
 }
 
 /*
@@ -78,14 +242,19 @@ V_AddEntity
 */
 void V_AddEntity(const entity_t *ent)
 {
+    entity_t *dst;
+
     if (r_numentities >= MAX_ENTITIES)
     {
         if (ent->flags & RF_LOW_PRIORITY)
             return;
 
-        for (size_t i = 0; i < r_numentities; i++) {
+        for (int i = 0; i < r_numentities; i++) {
             if (r_entities[i].flags & RF_LOW_PRIORITY) {
-                r_entities[i] = *ent;
+                dst = &r_entities[i];
+                *dst = *ent;
+                if (dst->id == 0)
+                    dst->id = --r_next_entity_id;
                 return;
             }
         }
@@ -93,7 +262,10 @@ void V_AddEntity(const entity_t *ent)
         return;
     }
 
-    r_entities[r_numentities++] = *ent;
+    dst = &r_entities[r_numentities++];
+    *dst = *ent;
+    if (dst->id == 0)
+        dst->id = --r_next_entity_id;
 }
 
 /*
@@ -111,16 +283,29 @@ void V_AddParticle(const particle_t *p)
 
 static void cone_to_bounding_sphere(const vec3_t origin, const vec3_t forward, float size, float angle_radians, float c, float s, vec4_t out)
 {
-    if(angle_radians > M_PI/4.0f)
-    {
+    // Q2RE spotlight attenuation is bounded by a spherical cap of radius `size`
+    // and half-angle `angle_radians`. Wide cones (>= 90 deg) cover a full
+    // hemisphere or more, so their minimal bounding sphere stays centered at
+    // the light origin.
+    if (angle_radians >= (float)(M_PI * 0.5)) {
+        VectorCopy(origin, out);
+        out[3] = size;
+    } else if (angle_radians > (float)(M_PI * 0.25)) {
         VectorMA(origin, c * size, forward, out);
-        out[3]   = s * size;
+        out[3] = s * size;
+    } else {
+        float dist = size / max(2.0f * c, 1e-4f);
+        VectorMA(origin, dist, forward, out);
+        out[3] = dist;
     }
-    else
-    {
-        VectorMA(origin, size / (2.0f * c), forward, out);
-        out[3]   = size / (2.0f * c);
+}
+
+static float V_LightstyleScale(int lightstyle)
+{
+    if (lightstyle < 0 || lightstyle >= MAX_LIGHTSTYLES) {
+        return 1.0f;
     }
+    return r_lightstyles[lightstyle].white;
 }
 
 // calculate the fade distance from screen to light
@@ -132,13 +317,18 @@ static inline float fade_distance_to_light(const vec2_t fade, const vec3_t light
         return 1.0f;
 
     float dist_to_light = VectorDistance(org, light_origin);
+    if (fade[1] <= 0.0f)
+        return 1.0f;
+    if (fade[0] >= fade[1])
+        return dist_to_light < fade[1] ? 1.0f : 0.0f;
+
     float frac_to_end = Q_clipf(dist_to_light / fade[1], 0.0f, 1.0f);
     float min_frag_dist = fade[0] / fade[1];
-    
-    if (min_frag_dist > 1.0f)
-        return 1.0f;
-    else if (min_frag_dist <= 0)
-        return frac_to_end;
+
+    if (min_frag_dist >= 1.0f)
+        return dist_to_light < fade[1] ? 1.0f : 0.0f;
+    if (min_frag_dist <= 0.0f)
+        return 1.0f - frac_to_end;
 
     return 1.0f - smoothstep(min_frag_dist, 1.0f, frac_to_end);
 }
@@ -149,39 +339,116 @@ V_AddLightEx
 
 =====================
 */
-void V_AddLightEx(cl_shadow_light_t *light)
+void V_AddLightExVis(cl_shadow_light_t *light, bool strict_pvs)
 {
     dlight_t    *dl;
 
-    if (r_numdlights >= MAX_DLIGHTS)
+    if (!light || light->radius <= 0.0f || !isfinite(light->radius))
         return;
-    
+
+    if (!isfinite(light->intensity) || light->intensity <= 1e-4f)
+        return;
+
     float fade = fade_distance_to_light((const vec2_t) { light->fade_start, light->fade_end }, light->origin, cl.refdef.vieworg);
 
     if (fade <= 0.0f)
         return;
 
-    dl = &r_dlights[r_numdlights++];
+    float intensity = light->intensity * V_LightstyleScale(light->lightstyle) * fade;
+    if (!isfinite(intensity) || intensity < 0.0f)
+        intensity = 0.0f;
+
+    const bool shadowlight =
+        light->radius > 0.0f && cl_shadowlights && cl_shadowlights->integer;
+    const uint32_t now_ms = Sys_Milliseconds();
+    const bool has_stable_shadow_source =
+        shadowlight && light->dynamic_shadow &&
+        (light->owner_entity > 0 || light->source_index >= 0);
+    const uint32_t stable_shadow_id = has_stable_shadow_source
+        ? V_DlightBuildStableKey(0x45584c54u, (uint32_t)light->owner_entity,
+                                 (uint32_t)light->source_index,
+                                 (uint32_t)light->resolution)
+        : 0u;
+    uint32_t key = has_stable_shadow_source
+        ? stable_shadow_id
+        : (light->source_index >= 0
+            ? V_DlightBuildStableKey(0x43534c54u, (uint32_t)light->source_index,
+                                     (uint32_t)light->owner_entity, 0u)
+            : V_DlightBuildKey(light->origin, light->radius, light->intensity,
+                               (int32_t)light->color.r, (int32_t)light->color.g,
+                               (int32_t)light->color.b, shadowlight, strict_pvs));
+    float score = V_WeightedDlightScore(light->origin, light->radius, intensity,
+                                        shadowlight, strict_pvs, key, now_ms);
+
+    r_dlight_requested++;
+    if (shadowlight) {
+        r_dlight_shadow_requested++;
+        if (strict_pvs)
+            r_dlight_shadow_strict_requested++;
+    }
+
+    int slot = V_ReserveDlightSlot(score);
+    if (slot < 0) {
+        r_dlight_dropped++;
+        return;
+    }
+
+    dl = &r_dlights[slot];
+    memset(dl, 0, sizeof(*dl));
+    r_dlight_scores[slot] = score;
+    r_dlight_keys[slot] = key;
+
     VectorCopy(light->origin, dl->origin);
     dl->radius = light->radius;
-    dl->intensity = light->intensity * (light->lightstyle == -1 ? 1.0f : r_lightstyles[light->lightstyle].white) * fade;
+    dl->intensity = intensity;
     dl->color[0] = light->color.r / 255.f;
     dl->color[1] = light->color.g / 255.f;
     dl->color[2] = light->color.b / 255.f;
 
-    if (light->coneangle) {
+    if (light->coneangle > 0.0f) {
+        float cone_deg = Q_clipf(light->coneangle, 1.0f, 179.0f);
+        float cone_rad = DEG2RAD(cone_deg);
+        dl->light_type = DLIGHT_SPOT;
         VectorCopy(light->conedirection, dl->cone);
-        dl->cone[3] = DEG2RAD(light->coneangle);
-        dl->conecos = cosf(dl->cone[3]);
-        cone_to_bounding_sphere(dl->origin, dl->cone, dl->radius, dl->cone[3], dl->conecos, sinf(dl->cone[3]), dl->sphere);
+        if (VectorLengthSquared(dl->cone) < 1e-6f)
+            VectorSet(dl->cone, 0.0f, 0.0f, -1.0f);
+        else
+            VectorNormalize(dl->cone);
+        dl->cone[3] = cone_rad;
+        dl->conecos = cosf(cone_rad);
+        cone_to_bounding_sphere(dl->origin, dl->cone, dl->radius, cone_rad, dl->conecos, sinf(cone_rad), dl->sphere);
+
+        dl->spot.emission_profile = DLIGHT_SPOT_EMISSION_PROFILE_FALLOFF;
+        VectorCopy(dl->cone, dl->spot.direction);
+        dl->spot.cos_total_width = dl->conecos;
+        dl->spot.cos_falloff_start = cosf(cone_rad * 0.8f);
     } else {
-        dl->conecos = 0;
+        dl->light_type = DLIGHT_SPHERE;
+        dl->conecos = 0.0f;
         VectorCopy(dl->origin, dl->sphere);
         dl->sphere[3] = dl->radius;
     }
 
     dl->fade[0] = light->fade_start;
     dl->fade[1] = light->fade_end;
+    dl->shadow_resolution = light->resolution;
+    dl->shadow_lightstyle = light->lightstyle;
+    dl->shadow_owner_entity = light->owner_entity;
+    dl->shadow_source_index = light->source_index;
+    dl->shadow_stable_id = stable_shadow_id;
+    dl->shadow_strict_pvs = strict_pvs;
+    dl->shadow_ignore_owner_casters = light->ignore_owner_casters;
+    dl->shadow = DL_SHADOW_NONE;
+    if (shadowlight) {
+        dl->shadow = light->dynamic_shadow ? DL_SHADOW_DYNAMIC : DL_SHADOW_LIGHT;
+    }
+
+    V_DlightStickyTouch(key, now_ms);
+}
+
+void V_AddLightEx(cl_shadow_light_t *light)
+{
+    V_AddLightExVis(light, true);
 }
 
 /*
@@ -190,23 +457,59 @@ V_AddLight
 
 =====================
 */
-void V_AddLight(const vec3_t org, float intensity, float r, float g, float b)
+void V_AddLightWithKey(const vec3_t org, float intensity, float r, float g, float b, uint32_t stable_key)
 {
     dlight_t    *dl;
 
-    if (r_numdlights >= MAX_DLIGHTS)
+    if (!isfinite(intensity) || intensity <= 0.0f)
         return;
-    dl = &r_dlights[r_numdlights++];
+
+    const uint32_t now_ms = Sys_Milliseconds();
+    const uint32_t key = stable_key
+        ? V_DlightBuildStableKey(0x53494d50u, stable_key, 0u, 0u)
+        : V_DlightBuildKey(org, intensity, 1.0f,
+                           Q_rint(r * 255.0f), Q_rint(g * 255.0f),
+                           Q_rint(b * 255.0f), false, true);
+    float score = V_WeightedDlightScore(org, intensity, 1.0f, false, true, key,
+                                        now_ms);
+    r_dlight_requested++;
+    int slot = V_ReserveDlightSlot(score);
+    if (slot < 0) {
+        r_dlight_dropped++;
+        return;
+    }
+
+    dl = &r_dlights[slot];
+    memset(dl, 0, sizeof(*dl));
+    r_dlight_scores[slot] = score;
+    r_dlight_keys[slot] = key;
+
     VectorCopy(org, dl->origin);
     dl->radius = intensity;
     dl->intensity = 1.0f;
     dl->color[0] = r;
     dl->color[1] = g;
     dl->color[2] = b;
-    dl->conecos = 0;
+    dl->conecos = 0.0f;
     dl->fade[0] = dl->fade[1] = 0.0f;
+    dl->shadow_resolution = 0;
+    dl->shadow_lightstyle = -1;
+    dl->shadow_owner_entity = 0;
+    dl->shadow_source_index = -1;
+    dl->shadow_stable_id = stable_key;
+    dl->shadow_strict_pvs = true;
+    dl->shadow_ignore_owner_casters = false;
     VectorCopy(dl->origin, dl->sphere);
     dl->sphere[3] = dl->radius;
+    dl->shadow = DL_SHADOW_DYNAMIC;
+    dl->light_type = DLIGHT_SPHERE;
+
+    V_DlightStickyTouch(key, now_ms);
+}
+
+void V_AddLight(const vec3_t org, float intensity, float r, float g, float b)
+{
+    V_AddLightWithKey(org, intensity, r, g, b, 0);
 }
 
 /*
@@ -301,6 +604,7 @@ static void V_TestLights(void)
 
     if (cl_testlights->integer != 1) {
         dl = &r_dlights[0];
+        memset(dl, 0, sizeof(*dl));
         r_numdlights = 1;
 
         VectorMA(cl.refdef.vieworg, 256, cl.v_forward, dl->origin);
@@ -310,6 +614,13 @@ static void V_TestLights(void)
             VectorSet(dl->color, 1, 1, 1);
         dl->radius = 256;
         dl->intensity = 1.0f;
+        VectorCopy(dl->origin, dl->sphere);
+        dl->sphere[3] = dl->radius;
+        dl->shadow = DL_SHADOW_DYNAMIC;
+        dl->shadow_lightstyle = -1;
+        dl->shadow_source_index = -1;
+        dl->shadow_stable_id = 0x54455354u;
+        dl->light_type = DLIGHT_SPHERE;
         return;
     }
 
@@ -330,6 +641,13 @@ static void V_TestLights(void)
         dl->color[2] = (((i % 6) + 1) & 4) >> 2;
         dl->radius = 200;
         dl->intensity = 1.0f;
+        VectorCopy(dl->origin, dl->sphere);
+        dl->sphere[3] = dl->radius;
+        dl->shadow = DL_SHADOW_DYNAMIC;
+        dl->shadow_lightstyle = -1;
+        dl->shadow_source_index = -1;
+        dl->shadow_stable_id = 0x54455300u + (uint32_t)i;
+        dl->light_type = DLIGHT_SPHERE;
     }
 }
 
@@ -428,19 +746,12 @@ static void V_SetLightLevel(void)
 
     // pick the greatest component, which should be the same
     // as the mono value returned by software
-    if (shadelight[0] > shadelight[1]) {
-        if (shadelight[0] > shadelight[2]) {
-            cl.lightlevel = 150.0f * shadelight[0];
-        } else {
-            cl.lightlevel = 150.0f * shadelight[2];
-        }
-    } else {
-        if (shadelight[1] > shadelight[2]) {
-            cl.lightlevel = 150.0f * shadelight[1];
-        } else {
-            cl.lightlevel = 150.0f * shadelight[2];
-        }
+    float max_component = 0.0f;
+    for (int i = 0; i < 3; i++) {
+        if (isfinite(shadelight[i]) && shadelight[i] > max_component)
+            max_component = shadelight[i];
     }
+    cl.lightlevel = (byte)Q_clipf(150.0f * max_component, 0.0f, 255.0f);
 }
 
 /*
@@ -655,6 +966,19 @@ void V_RenderView(void)
                                &cl.refdef.fov_y);
     }
 
+    if (cl_dlight_debug_requested)
+        Cvar_SetInteger(cl_dlight_debug_requested, r_dlight_requested, FROM_CODE);
+    if (cl_dlight_debug_selected)
+        Cvar_SetInteger(cl_dlight_debug_selected, r_numdlights, FROM_CODE);
+    if (cl_dlight_debug_cap)
+        Cvar_SetInteger(cl_dlight_debug_cap, MAX_DLIGHTS, FROM_CODE);
+    if (cl_dlight_debug_dropped)
+        Cvar_SetInteger(cl_dlight_debug_dropped, r_dlight_dropped, FROM_CODE);
+    if (cl_dlight_debug_shadow_requested)
+        Cvar_SetInteger(cl_dlight_debug_shadow_requested, r_dlight_shadow_requested, FROM_CODE);
+    if (cl_dlight_debug_shadow_strict_requested)
+        Cvar_SetInteger(cl_dlight_debug_shadow_strict_requested, r_dlight_shadow_strict_requested, FROM_CODE);
+
     R_RenderFrame(&cl.refdef);
 #if USE_DEBUG
     if (cl_stats->integer)
@@ -725,6 +1049,17 @@ void V_Init(void)
     cl_add_entities = Cvar_Get("cl_entities", "1", 0);
     cl_add_blend = Cvar_Get("cl_blend", "1", 0);
     cl_add_blend->changed = cl_add_blend_changed;
+
+    cl_dlight_shadowlight_priority = Cvar_Get("cl_dlight_shadowlight_priority", "1.5", CVAR_ARCHIVE);
+    cl_dlight_shadowlight_strict_pvs_priority = Cvar_Get("cl_dlight_shadowlight_strict_pvs_priority", "1.25", CVAR_ARCHIVE);
+    cl_dlight_sticky_ms = Cvar_Get("cl_dlight_sticky_ms", "350", CVAR_ARCHIVE);
+    cl_dlight_sticky_boost = Cvar_Get("cl_dlight_sticky_boost", "1.25", CVAR_ARCHIVE);
+    cl_dlight_debug_requested = Cvar_Get("cl_dlight_debug_requested", "0", CVAR_NOARCHIVE);
+    cl_dlight_debug_selected = Cvar_Get("cl_dlight_debug_selected", "0", CVAR_NOARCHIVE);
+    cl_dlight_debug_cap = Cvar_Get("cl_dlight_debug_cap", "0", CVAR_NOARCHIVE);
+    cl_dlight_debug_dropped = Cvar_Get("cl_dlight_debug_dropped", "0", CVAR_NOARCHIVE);
+    cl_dlight_debug_shadow_requested = Cvar_Get("cl_dlight_debug_shadow_requested", "0", CVAR_NOARCHIVE);
+    cl_dlight_debug_shadow_strict_requested = Cvar_Get("cl_dlight_debug_shadow_strict_requested", "0", CVAR_NOARCHIVE);
 
     cl_adjustfov = Cvar_Get("cl_adjustfov", "1", CVAR_ARCHIVE);
 }

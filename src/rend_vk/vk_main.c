@@ -5631,16 +5631,16 @@ static void VK_R_RenderFrame(const refdef_t *fd)
         min(shadow_policy.default_resolution, VK_SHADOW_MAX_RESOLUTION);
     shadow_policy.sun_resolution =
         min(shadow_policy.sun_resolution, VK_SHADOW_MAX_RESOLUTION);
-    int shadow_sun_pages = shadow_policy.sun_enabled
-        ? shadow_policy.sun_cascades
-        : 0;
-    int shadow_local_pages = max(0, VK_SHADOW_MAX_PAGES - shadow_sun_pages);
-    shadow_policy.max_lights =
-        min(shadow_policy.max_lights,
-            shadow_local_pages / SHADOW_FRONTEND_POINT_FACES);
-    ShadowFrontend_BuildFrame(&vk_shadow_frontend, fd, VK_World_GetBsp(),
-                              &shadow_policy, &vk_shadow_backend_ops);
-    VK_Shadow_UpdateDlights(fd);
+    refdef_t shadow_fd = *fd;
+    cvar_t *gl_dynamic_var = Cvar_FindVar("gl_dynamic");
+    if (gl_dynamic_var && !gl_dynamic_var->integer) {
+        shadow_fd.num_dlights = 0;
+    }
+    VK_Shadow_SetRefdef(&shadow_fd);
+    ShadowFrontend_BuildFrame(&vk_shadow_frontend, &shadow_fd,
+                              VK_World_GetBsp(), &shadow_policy,
+                              &vk_shadow_backend_ops);
+    VK_Shadow_UpdateDlights(&shadow_fd);
 
     VK_World_RenderFrame(fd);
     VK_PostProcess_RenderFrame(fd);

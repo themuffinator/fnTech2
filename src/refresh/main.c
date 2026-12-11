@@ -78,10 +78,19 @@ static bool GL_ShadowResolveCasterBounds(void *userdata, const entity_t *ent,
     return false;
   }
 
-  unsigned frame = ent->frame < (unsigned)model->numframes ? ent->frame : 0;
-  unsigned oldframe = ent->oldframe < (unsigned)model->numframes
-                          ? ent->oldframe
-                          : frame;
+  unsigned frame = ent->frame;
+  unsigned oldframe = ent->oldframe;
+  if (glr.fd.extended) {
+    frame %= (unsigned)model->numframes;
+    oldframe %= (unsigned)model->numframes;
+  } else {
+    if (frame >= (unsigned)model->numframes) {
+      frame = 0;
+    }
+    if (oldframe >= (unsigned)model->numframes) {
+      oldframe = frame;
+    }
+  }
 
   ClearBounds(local_mins, local_maxs);
   GL_ShadowAddPointToBounds(model->frames[frame].bounds[0], local_mins,
@@ -1733,8 +1742,9 @@ void GL_R_RenderFrame(const refdef_t *fd) {
       min(shadow_policy.sun_resolution, GL_SHADOW_MAX_RESOLUTION);
   const bool shadowmaps_active = shadow_policy.enabled;
 
-  if ((gl_dynamic->integer != 1 || gl_vertexlight->integer) &&
-      !shadowmaps_active) {
+  if (!gl_dynamic->integer ||
+      ((gl_dynamic->integer != 1 || gl_vertexlight->integer) &&
+       !shadowmaps_active)) {
     glr.fd.num_dlights = 0;
   }
 
@@ -1765,13 +1775,6 @@ void GL_R_RenderFrame(const refdef_t *fd) {
 
   GL_ClassifyEntities();
 
-  int shadow_sun_pages = shadow_policy.sun_enabled
-      ? shadow_policy.sun_cascades
-      : 0;
-  int shadow_local_pages = max(0, GL_SHADOW_MAX_PAGES - shadow_sun_pages);
-  shadow_policy.max_lights =
-      min(shadow_policy.max_lights,
-          shadow_local_pages / SHADOW_FRONTEND_POINT_FACES);
   ShadowFrontend_BeginMainVisibilityGuard(&gl_shadow_frontend, glr.visframe,
                                           glr.viewcluster1, glr.viewcluster2);
   ShadowFrontend_BuildFrame(&gl_shadow_frontend, &glr.fd,

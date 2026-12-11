@@ -614,6 +614,8 @@ typedef struct {
     vk_vertex_t *temp_md5_vertices;
     uint32_t temp_md5_vertex_capacity;
 #endif
+    vec3_t *temp_shadow_vertices;
+    uint32_t temp_shadow_vertex_capacity;
 } vk_entity_state_t;
 
 static vk_entity_state_t vk_entity;
@@ -880,6 +882,10 @@ enum {
     // including gl_modulate_entities. Keep that exceptional source contract
     // explicit for CPU-lit model vertices without weakening normal samples.
     VK_ENTITY_VERTEX_NO_ENTITY_MODULATE = BIT(19),
+    // Marks first-person view-weapon receivers so the owner's torso-mounted
+    // flashlight bypasses spotlight cone clipping on the held weapon, matching
+    // OpenGL's owner_weapon_spot handling.
+    VK_ENTITY_VERTEX_WEAPON = BIT(20),
 };
 
 static void VK_Entity_MarkCurrentSubmitPass(bool alpha, uint32_t vertex_flags)
@@ -4258,6 +4264,9 @@ static uint32_t VK_Entity_LightingFlags(const entity_t *ent, bool fullbright)
                  VK_ENTITY_VERTEX_NO_SHADOW |
                  VK_ENTITY_VERTEX_NO_DLIGHT;
     }
+    if (ent && (ent->flags & RF_WEAPONMODEL) && ent->owner_entity > 0) {
+        flags |= VK_ENTITY_VERTEX_WEAPON;
+    }
     return flags;
 }
 
@@ -6605,12 +6614,31 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
     return true;
 }
 
+static bool VK_Entity_EnsureTempShadowVertices(uint32_t num_vertices)
+{
+    if (num_vertices <= vk_entity.temp_shadow_vertex_capacity &&
+        vk_entity.temp_shadow_vertices) {
+        return true;
+    }
+
+    vec3_t *new_vertices = VK_Entity_ReallocArray(
+        vk_entity.temp_shadow_vertices, num_vertices, sizeof(*new_vertices),
+        "temporary shadow vertices");
+    if (!new_vertices) {
+        return false;
+    }
+    vk_entity.temp_shadow_vertices = new_vertices;
+    vk_entity.temp_shadow_vertex_capacity = num_vertices;
+    return true;
+}
+
 static bool VK_Entity_EmitShadowAliasMesh(const entity_t *ent, const refdef_t *fd,
                                           const vk_md2_t *md2,
                                           vk_entity_shadow_emit_triangle_fn emit,
                                           void *userdata)
 {
-    if (!md2 || !md2->positions || !md2->indices || !md2->num_frames) {
+    if (!md2 || !md2->positions || !md2->indices || !md2->num_frames ||
+        !md2->num_vertices) {
         return true;
     }
 
@@ -6626,6 +6654,52 @@ static bool VK_Entity_EmitShadowAliasMesh(const entity_t *ent, const refdef_t *f
 
     vk_entity_transform_t transform;
     VK_Entity_BuildTransform(ent, &transform);
+
+    if (VK_Entity_EnsureTempShadowVertices(md2->num_vertices)) {
+        size_t frame_base = 0;
+        size_t oldframe_base = 0;
+        if (VK_Entity_MD2VectorOffset(md2, frame, 0, &frame_base) &&
+            VK_Entity_MD2VectorOffset(md2, oldframe, 0, &oldframe_base)) {
+            const float *frame_pos = &md2->positions[frame_base];
+            const float *oldframe_pos = &md2->positions[oldframe_base];
+            if (frame == oldframe) {
+                for (uint32_t v = 0; v < md2->num_vertices; v++) {
+                    const float *p = &frame_pos[(size_t)v * 3u];
+                    VK_Entity_TransformPointWithTransform(
+                        &transform, p, vk_entity.temp_shadow_vertices[v]);
+                }
+            } else {
+                for (uint32_t v = 0; v < md2->num_vertices; v++) {
+                    const float *p0 = &frame_pos[(size_t)v * 3u];
+                    const float *p1 = &oldframe_pos[(size_t)v * 3u];
+                    vec3_t local = {
+                        p0[0] * frontlerp + p1[0] * backlerp,
+                        p0[1] * frontlerp + p1[1] * backlerp,
+                        p0[2] * frontlerp + p1[2] * backlerp,
+                    };
+                    VK_Entity_TransformPointWithTransform(
+                        &transform, local, vk_entity.temp_shadow_vertices[v]);
+                }
+            }
+
+            for (uint32_t i = 0; i + 2 < md2->num_indices; i += 3) {
+                uint32_t i0 = md2->indices[i + 0];
+                uint32_t i1 = md2->indices[i + 1];
+                uint32_t i2 = md2->indices[i + 2];
+                if (i0 >= md2->num_vertices || i1 >= md2->num_vertices ||
+                    i2 >= md2->num_vertices) {
+                    continue;
+                }
+                if (!emit(vk_entity.temp_shadow_vertices[i0],
+                          vk_entity.temp_shadow_vertices[i1],
+                          vk_entity.temp_shadow_vertices[i2],
+                          NULL, NULL, userdata)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
 
     for (uint32_t i = 0; i + 2 < md2->num_indices; i += 3) {
         vec3_t tri[3];
@@ -9212,6 +9286,7 @@ void VK_Entity_Shutdown(vk_context_t *ctx)
     free(vk_entity.temp_skeleton);
     free(vk_entity.temp_md5_vertices);
 #endif
+    free(vk_entity.temp_shadow_vertices);
     memset(&vk_entity, 0, sizeof(vk_entity));
 }
 

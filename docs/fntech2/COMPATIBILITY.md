@@ -48,6 +48,18 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-11 (`q2re` dynamic lighting & shadowmapping)**: Completed and
+  hardened the end-to-end `q2re` dlight/shadowmapping pipeline across BSP
+  2-hop `pvs2_matrix` server shadow-caster replication, client shadowlight
+  parsing (`CS_SHADOWLIGHTS` bounds + retail `pak0.pak` ranges), torso-mounted
+  `EF_FLASHLIGHT` with `owner_weapon_spot` parity, stable-key priority/sticky
+  hysteresis dlight allocation, shared 6-plane frustum culling and wide-cone
+  (`>= 85°`) cubemap promotion, top-down BSP+PVS shadow traversal, lean
+  20-byte Vulkan shadow vertices (`vk_shadow.vert`), Vulkan active-pool fix,
+  12-tap IGN PCF/PCSS, and depth-scaled FP16 EVSM variance across OpenGL and
+  Vulkan, verified on retail `q2re` (`base1`, `mine1`, `mgu2m2`, `0` Vulkan
+  validation VUIDs) with classic `q2` Win32 non-regression
+  ([record](2026-12-11-q2re-dlight-shadowmapping.md)).
 - **2026-12-11 (Vulkan & OpenGL renderer parity)**: Implemented modular
   in-process `refexport_t` renderer dispatch (`r_renderer` = `opengl` /
   `vulkan`) with dynamic `VK_NO_PROTOTYPES` Vulkan loading on both Windows x64
@@ -106,5 +118,5 @@ unresolved regressions.
 | Wire protocol & bidirectional KEX / Q2REPRO interop | Live + Interop | `OPEN` | Retail `quake2ex_steam.exe` <-> fnTech2 client/server interop unverified. |
 | Demo playback & recording (`2022`, `1038`) | Fixture + Interop | `OPEN` | Retail KEX demo playback and round-trip probes open. |
 | Campaign, expansions, savegames & weapon wheel | Live | `OPEN` | Base campaign, mission packs, *Call of the Machine*, N64, and save/load verification open. |
-| Rendering (MD5, KFont, per-pixel lighting), audio & input | Live | `PARTIAL` | Windowed OpenGL vs. Vulkan visual parity (`base1`, `q2dm1`, Video Setup menu, live GL ↔ VK switching, MD5, KFont, bloom, celshading sync, PNG/JPG/TGA screenshots, `win32wgl` and `sdl`) verified in [2026-12-11 Vulkan parity](2026-12-11-vulkan-renderer-parity.md). Full campaign rendering, OpenAL EFX reverb, and controller/input checks remain open. |
+| Rendering (MD5, KFont, per-pixel lighting), audio & input | Live | `PARTIAL` | Windowed OpenGL vs. Vulkan visual parity (`base1`, `q2dm1`, Video Setup menu, live GL ↔ VK switching, MD5, KFont, bloom, celshading sync, PNG/JPG/TGA screenshots, `win32wgl` and `sdl`) verified in [2026-12-11 Vulkan parity](2026-12-11-vulkan-renderer-parity.md); end-to-end `q2re` dynamic lighting & shadowmapping (PCF/VSM/EVSM/PCSS, torso flashlight, 12-light `mine1`, 120° `1024px` `mgu2m2` cubemap, `gl_dynamic 0`, `0` Vulkan VUIDs) verified in [2026-12-11 q2re shadowmapping](2026-12-11-q2re-dlight-shadowmapping.md). Full campaign rendering, OpenAL EFX reverb, and controller/input checks remain open. |
 | Optional online services (Steam / PlayFab) | Unit + Live | `OPEN` | Honest failure when unavailable; no synthesized service success. |

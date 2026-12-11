@@ -584,6 +584,8 @@ void SV_BuildClientFrame(client_t *client)
     int         clientarea, clientcluster;
     visrow_t    clientphs;
     visrow_t    clientpvs;
+    visrow_t    clientpvs2;
+    bool        use_shadow_pvs2;
     int         max_packet_entities;
     edict_t     *edicts[MAX_EDICTS];
     int         num_edicts;
@@ -649,6 +651,11 @@ void SV_BuildClientFrame(client_t *client)
 
     CM_FatPVS(client->cm, &clientpvs, org);
     BSP_ClusterVis(client->cm->cache, &clientphs, clientcluster, DVIS_PHS);
+    use_shadow_pvs2 = client->csr->extended &&
+        !(sv_shadow_strict_replication && sv_shadow_strict_replication->integer);
+    if (use_shadow_pvs2) {
+        BSP_ClusterVis(client->cm->cache, &clientpvs2, clientcluster, DVIS_PVS2);
+    }
 
     // build up the list of visible entities
     frame->num_entities = 0;
@@ -703,8 +710,17 @@ void SV_BuildClientFrame(client_t *client)
             bool beam_cull = ent->s.renderfx & RF_BEAM;
             // remaster uses different sound culling rules
             bool sound_cull = ent->s.sound;
+            // For q2re, expand shadow-casting model visibility to 2-hop PVS2 so
+            // casters just outside 1-hop PVS still cast shadows into view.
+            bool shadow_affecting = use_shadow_pvs2 &&
+                ((ent->s.renderfx & RF_CASTSHADOW) ||
+                 (ent->s.modelindex && !(ent->s.renderfx & RF_NOSHADOW)));
+            const visrow_t *entity_vis =
+                (beam_cull || sound_cull || (ent->s.renderfx & RF_CASTSHADOW))
+                    ? &clientphs
+                    : (shadow_affecting ? &clientpvs2 : &clientpvs);
 
-            if (!SV_EntityVisible(client, svent, (beam_cull || sound_cull || (ent->s.renderfx & RF_CASTSHADOW)) ? &clientphs : &clientpvs))
+            if (!SV_EntityVisible(client, svent, entity_vis))
                 continue;
 
             // don't send sounds if they will be attenuated away
@@ -712,7 +728,8 @@ void SV_BuildClientFrame(client_t *client)
                 if (SV_EntityAttenuatedAway(org, ent)) {
                     if (!ent->s.modelindex)
                         continue;
-                    if (!beam_cull && !SV_EntityVisible(client, svent, &clientpvs))
+                    const visrow_t *sound_vis = shadow_affecting ? &clientpvs2 : &clientpvs;
+                    if (!beam_cull && !SV_EntityVisible(client, svent, sound_vis))
                         continue;
                 }
             } else if (!ent->s.modelindex && !(ent->s.renderfx & RF_CASTSHADOW)) {

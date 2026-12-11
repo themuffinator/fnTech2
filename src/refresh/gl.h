@@ -385,9 +385,9 @@ static inline float GL_DlightCullRadius(const dlight_t *dl, vec3_t out_center)
     float radius = GL_DlightInfluenceRadius(dl);
 
     VectorCopy(dl->origin, out_center);
-    if (dl->conecos != 0.0f) {
+    if (dl->light_type == DLIGHT_SPOT && dl->sphere[3] > 0.0f) {
         VectorCopy(dl->sphere, out_center);
-        radius = max(radius, dl->sphere[3] + DLIGHT_CUTOFF);
+        radius = min(radius, dl->sphere[3] + DLIGHT_CUTOFF);
     }
 
     return radius;

@@ -16,6 +16,7 @@ version.
 #include "common/cvar.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/dds.h"
+#include "renderer/shadow_frontend.h"
 #include "renderer/view_setup.h"
 
 #if USE_VULKAN
@@ -94,6 +95,72 @@ void Cvar_SetByVar(cvar_t *var, const char *value, from_t from)
     var->flags |= CVAR_MODIFIED;
     if (var->changed)
         var->changed(var);
+}
+
+static cvar_t stub_cvars[64];
+static int stub_cvar_count;
+
+cvar_t *Cvar_Get(const char *name, const char *value, int flags)
+{
+    for (int i = 0; i < stub_cvar_count; i++) {
+        if (stub_cvars[i].name && strcmp(stub_cvars[i].name, name) == 0) {
+            return &stub_cvars[i];
+        }
+    }
+    if (stub_cvar_count >= (int)q_countof(stub_cvars)) {
+        abort();
+    }
+    cvar_t *v = &stub_cvars[stub_cvar_count++];
+    memset(v, 0, sizeof(*v));
+    v->name = (char *)name;
+    v->string = strdup(value ? value : "");
+    v->value = (float)atof(v->string);
+    v->integer = atoi(v->string);
+    v->flags = flags;
+    return v;
+}
+
+const mleaf_t *BSP_PointLeaf(const mnode_t *node, const vec3_t p)
+{
+    (void)node;
+    (void)p;
+    return NULL;
+}
+
+void BSP_ClusterVis(const bsp_t *bsp, visrow_t *mask, int cluster, int vis)
+{
+    (void)bsp;
+    (void)cluster;
+    (void)vis;
+    if (mask) {
+        memset(mask->b, 0xff, sizeof(mask->b));
+    }
+}
+
+void R_AddDebugLine(const vec3_t start, const vec3_t end, color_t color,
+                    uint32_t time, qboolean depth_test)
+{
+    (void)start; (void)end; (void)color; (void)time; (void)depth_test;
+}
+
+void R_AddDebugBounds(const vec3_t mins, const vec3_t maxs, color_t color,
+                      uint32_t time, qboolean depth_test)
+{
+    (void)mins; (void)maxs; (void)color; (void)time; (void)depth_test;
+}
+
+void R_AddDebugSphere(const vec3_t origin, float radius, color_t color,
+                      uint32_t time, qboolean depth_test)
+{
+    (void)origin; (void)radius; (void)color; (void)time; (void)depth_test;
+}
+
+void R_AddDebugText(const vec3_t origin, const vec3_t angles,
+                    const char *text, float size, color_t color,
+                    uint32_t time, qboolean depth_test)
+{
+    (void)origin; (void)angles; (void)text; (void)size; (void)color;
+    (void)time; (void)depth_test;
 }
 
 #if USE_VULKAN
@@ -338,6 +405,354 @@ static int test_qvk_loader_lifecycle(void)
 }
 #endif
 
+typedef struct {
+    int rendered_views;
+    int rendered_faces_mask;
+    int rendered_view_types[SHADOW_FRONTEND_MAX_VIEWS];
+    int rendered_count;
+} mock_shadow_backend_t;
+
+static void mock_shadow_begin_frame(void *userdata,
+                                    const shadow_frontend_policy_t *policy,
+                                    uint32_t required_page_count)
+{
+    mock_shadow_backend_t *mock = userdata;
+    (void)policy;
+    (void)required_page_count;
+    mock->rendered_views = 0;
+    mock->rendered_faces_mask = 0;
+    mock->rendered_count = 0;
+}
+
+static bool mock_shadow_resolve_bounds(void *userdata, const entity_t *ent,
+                                       const bsp_t *world_bsp,
+                                       vec3_t local_mins, vec3_t local_maxs)
+{
+    (void)userdata;
+    (void)world_bsp;
+    if (!ent || !ent->model) {
+        return false;
+    }
+    VectorSet(local_mins, -16.0f, -16.0f, -24.0f);
+    VectorSet(local_maxs, 16.0f, 16.0f, 32.0f);
+    return true;
+}
+
+static const char *mock_shadow_model_name(void *userdata, qhandle_t model,
+                                          const bsp_t *world_bsp)
+{
+    (void)userdata;
+    (void)model;
+    (void)world_bsp;
+    return "models/monsters/soldier/tris.md2";
+}
+
+static bool mock_shadow_ensure_page(void *userdata, const shadow_view_desc_t *view)
+{
+    (void)userdata;
+    (void)view;
+    return false;
+}
+
+static bool mock_shadow_render_view(void *userdata, const shadow_view_desc_t *view,
+                                    const shadow_caster_t *casters,
+                                    const int *caster_indices, int caster_count)
+{
+    mock_shadow_backend_t *mock = userdata;
+    (void)casters;
+    (void)caster_indices;
+    (void)caster_count;
+    mock->rendered_views++;
+    if (view->view_type == SHADOW_VIEW_POINT_FACE &&
+        view->face >= 0 && view->face < SHADOW_FRONTEND_POINT_FACES) {
+        mock->rendered_faces_mask |= (1 << view->face);
+    }
+    if (mock->rendered_count < SHADOW_FRONTEND_MAX_VIEWS) {
+        mock->rendered_view_types[mock->rendered_count++] = (int)view->view_type;
+    }
+    return true;
+}
+
+static void mock_shadow_end_frame(void *userdata,
+                                  const shadow_frontend_stats_t *stats)
+{
+    (void)userdata;
+    (void)stats;
+}
+
+static const char *mock_shadow_describe(void *userdata)
+{
+    (void)userdata;
+    return "mock";
+}
+
+static shadow_frontend_policy_t make_shadow_policy(int max_lights)
+{
+    shadow_frontend_policy_t policy;
+    memset(&policy, 0, sizeof(policy));
+    policy.enabled = true;
+    policy.dynamic_lights = true;
+    policy.min_resolution = 64;
+    policy.default_resolution = 512;
+    policy.max_resolution = 1024;
+    policy.max_lights = max_lights;
+    policy.cache_mode = SHADOW_CACHE_STATIC_REUSE;
+    policy.filter_family = SHADOW_FILTER_PCF;
+    policy.pcss_max_lights = 1;
+    policy.slope_bias = 1.0f;
+    policy.normal_offset = 0.5f;
+    policy.bias_scale = 1.0f;
+    policy.softness = 1.0f;
+    policy.debug_light = -1;
+    policy.sun_enabled = false;
+    policy.sun_cascades = 3;
+    policy.sun_resolution = 1024;
+    VectorSet(policy.sun_direction, 0.3f, 0.5f, -1.0f);
+    policy.sun_distance = 4096.0f;
+    policy.sun_size = 4096.0f;
+    return policy;
+}
+
+static dlight_t make_spot_dlight(int source_index, float x, float y, float z,
+                                 float cone_deg, float intensity)
+{
+    dlight_t dl;
+    memset(&dl, 0, sizeof(dl));
+    VectorSet(dl.origin, x, y, z);
+    dl.radius = 512.0f;
+    dl.intensity = intensity;
+    VectorSet(dl.color, 1.0f, 1.0f, 1.0f);
+    dl.light_type = DLIGHT_SPOT;
+    VectorSet(dl.cone, 1.0f, 0.0f, 0.0f);
+    dl.cone[3] = DEG2RAD(cone_deg);
+    dl.conecos = cosf(dl.cone[3]);
+    VectorCopy(dl.origin, dl.sphere);
+    dl.sphere[3] = dl.radius;
+    dl.shadow = DL_SHADOW_LIGHT;
+    dl.shadow_resolution = 512;
+    dl.shadow_lightstyle = -1;
+    dl.shadow_owner_entity = source_index + 10;
+    dl.shadow_source_index = source_index;
+    dl.shadow_strict_pvs = true;
+    return dl;
+}
+
+static dlight_t make_point_dlight(int source_index, float x, float y, float z,
+                                  float intensity)
+{
+    dlight_t dl;
+    memset(&dl, 0, sizeof(dl));
+    VectorSet(dl.origin, x, y, z);
+    dl.radius = 512.0f;
+    dl.intensity = intensity;
+    VectorSet(dl.color, 1.0f, 1.0f, 1.0f);
+    dl.light_type = DLIGHT_SPHERE;
+    VectorCopy(dl.origin, dl.sphere);
+    dl.sphere[3] = dl.radius;
+    dl.shadow = DL_SHADOW_LIGHT;
+    dl.shadow_resolution = 512;
+    dl.shadow_lightstyle = -1;
+    dl.shadow_owner_entity = source_index + 100;
+    dl.shadow_source_index = source_index;
+    dl.shadow_strict_pvs = true;
+    return dl;
+}
+
+static int test_shadow_frontend_view_cull(void)
+{
+    shadow_view_desc_t view;
+    memset(&view, 0, sizeof(view));
+    view.view_type = SHADOW_VIEW_CONE;
+    VectorSet(view.origin, 0.0f, 0.0f, 0.0f);
+    VectorSet(view.axis[0], 1.0f, 0.0f, 0.0f);
+    VectorSet(view.axis[1], 0.0f, 1.0f, 0.0f);
+    VectorSet(view.axis[2], 0.0f, 0.0f, 1.0f);
+    view.fov_x = 90.0f;
+    view.fov_y = 90.0f;
+    view.near_z = 2.0f;
+    view.far_z = 256.0f;
+
+    shadow_view_cull_t cull;
+    ShadowFrontend_InitViewCull(&view, &cull);
+
+    // Box centered directly ahead inside the frustum.
+    vec3_t mins = { 90.0f, -10.0f, -10.0f };
+    vec3_t maxs = { 110.0f, 10.0f, 10.0f };
+    CHECK(ShadowFrontend_ViewCullTouchesBounds(&cull, mins, maxs));
+
+    // Box behind the light must be culled.
+    vec3_t back_mins = { -64.0f, -10.0f, -10.0f };
+    vec3_t back_maxs = { -16.0f, 10.0f, 10.0f };
+    CHECK(!ShadowFrontend_ViewCullTouchesBounds(&cull, back_mins, back_maxs));
+
+    // Box beyond far plane must be culled.
+    vec3_t far_mins = { 270.0f, -10.0f, -10.0f };
+    vec3_t far_maxs = { 300.0f, 10.0f, 10.0f };
+    CHECK(!ShadowFrontend_ViewCullTouchesBounds(&cull, far_mins, far_maxs));
+
+    // At x = 100 with 90 deg FOV, frustum edge is y = 100.
+    // A box at y in [95, 115] grazes inside and must NOT be culled.
+    vec3_t edge_in_mins = { 95.0f, 95.0f, -5.0f };
+    vec3_t edge_in_maxs = { 105.0f, 115.0f, 5.0f };
+    CHECK(ShadowFrontend_ViewCullTouchesBounds(&cull, edge_in_mins, edge_in_maxs));
+
+    // A box at y in [120, 140] at x in [95, 105] is strictly outside y <= x.
+    vec3_t edge_out_mins = { 95.0f, 120.0f, -5.0f };
+    vec3_t edge_out_maxs = { 105.0f, 140.0f, 5.0f };
+    CHECK(!ShadowFrontend_ViewCullTouchesBounds(&cull, edge_out_mins, edge_out_maxs));
+
+    return 0;
+}
+
+static int test_shadow_frontend_page_budget_and_wide_cone(void)
+{
+    shadow_frontend_state_t *state = calloc(1, sizeof(*state));
+    CHECK(state != NULL);
+    ShadowFrontend_Init(state);
+
+    mock_shadow_backend_t mock;
+    memset(&mock, 0, sizeof(mock));
+    shadow_backend_ops_t ops = {
+        .backend_name = "mock",
+        .supports_depth_compare_pages = true,
+        .supports_moment_pages = true,
+        .supports_array_2d_pages = true,
+        .max_pages = 16,
+        .max_resolution = 1024,
+        .userdata = &mock,
+        .begin_frame = mock_shadow_begin_frame,
+        .resolve_caster_bounds = mock_shadow_resolve_bounds,
+        .model_name = mock_shadow_model_name,
+        .ensure_page = mock_shadow_ensure_page,
+        .render_view = mock_shadow_render_view,
+        .end_frame = mock_shadow_end_frame,
+        .describe_materialization = mock_shadow_describe,
+    };
+
+    // 10 narrow cone lights (1 page each) + 1 wide 120 deg cone light (6 pages
+    // cubemap fallback like retail q2re mgu2m2.bsp) = 16 pages total.
+    dlight_t dlights[11];
+    dlights[0] = make_spot_dlight(0, 32.0f, 0.0f, 0.0f, 120.0f, 20.0f);
+    for (int i = 1; i < 11; i++) {
+        dlights[i] = make_spot_dlight(i, 64.0f + (float)i * 8.0f, 0.0f, 0.0f,
+                                      45.0f, 5.0f);
+    }
+
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 0.0f, 0.0f, 0.0f);
+    fd.dlights = dlights;
+    fd.num_dlights = 11;
+
+    shadow_frontend_policy_t policy = make_shadow_policy(16);
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+
+    // Must select all 11 lights using all 16 pages (not capped to 16/6 = 2!).
+    CHECK(state->selected_light_count == 11);
+    CHECK(state->view_count == 16);
+    CHECK(mock.rendered_views == 16);
+
+    int point_views = 0;
+    int cone_views = 0;
+    for (int i = 0; i < mock.rendered_count; i++) {
+        if (mock.rendered_view_types[i] == SHADOW_VIEW_POINT_FACE)
+            point_views++;
+        else if (mock.rendered_view_types[i] == SHADOW_VIEW_CONE)
+            cone_views++;
+    }
+    CHECK(point_views == 6);
+    CHECK(cone_views == 10);
+
+    ShadowFrontend_Shutdown(state);
+    free(state);
+    return 0;
+}
+
+static int test_shadow_frontend_per_face_isolation_and_flicker_cache(void)
+{
+    shadow_frontend_state_t *state = calloc(1, sizeof(*state));
+    CHECK(state != NULL);
+    ShadowFrontend_Init(state);
+
+    mock_shadow_backend_t mock;
+    memset(&mock, 0, sizeof(mock));
+    shadow_backend_ops_t ops = {
+        .backend_name = "mock",
+        .supports_depth_compare_pages = true,
+        .supports_moment_pages = true,
+        .supports_array_2d_pages = true,
+        .max_pages = 16,
+        .max_resolution = 1024,
+        .userdata = &mock,
+        .begin_frame = mock_shadow_begin_frame,
+        .resolve_caster_bounds = mock_shadow_resolve_bounds,
+        .model_name = mock_shadow_model_name,
+        .ensure_page = mock_shadow_ensure_page,
+        .render_view = mock_shadow_render_view,
+        .end_frame = mock_shadow_end_frame,
+        .describe_materialization = mock_shadow_describe,
+    };
+
+    dlight_t dlights[2];
+    dlights[0] = make_point_dlight(0, 0.0f, 0.0f, 0.0f, 10.0f);
+
+    entity_t entities[2];
+    memset(entities, 0, sizeof(entities));
+    entities[0].id = 42;
+    entities[0].model = 1;
+    VectorSet(entities[0].origin, 128.0f, 0.0f, 0.0f); // strictly on +X face
+
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 0.0f, 0.0f, 0.0f);
+    fd.dlights = dlights;
+    fd.num_dlights = 1;
+    fd.entities = entities;
+    fd.num_entities = 1;
+
+    shadow_frontend_policy_t policy = make_shadow_policy(6);
+
+    // Frame 1: initial build renders all 6 point faces.
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->view_count == 6);
+    CHECK(mock.rendered_views == 6);
+
+    // Frame 2: light flickers intensity (lightstyle/fade) AND an unrelated
+    // non-casting entity is inserted at slot 0 (shifting caster's source_index
+    // from 0 to 1) AND light moves to dlight slot 1. Zero faces should re-render!
+    dlights[0] = make_spot_dlight(99, 5000.0f, 5000.0f, 5000.0f, 30.0f, 0.01f);
+    dlights[1] = make_point_dlight(0, 0.0f, 0.0f, 0.0f, 4.5f); // flickered!
+    policy.max_lights = 1; // keep only the primary point light selected
+    fd.num_dlights = 2;
+
+    memset(&entities[0], 0, sizeof(entities[0]));
+    entities[0].id = 99;
+    entities[0].model = 2;
+    entities[0].flags = RF_NOSHADOW;
+    VectorSet(entities[0].origin, 2000.0f, 0.0f, 0.0f);
+    entities[1].id = 42;
+    entities[1].model = 1;
+    VectorSet(entities[1].origin, 128.0f, 0.0f, 0.0f);
+    fd.num_entities = 2;
+
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->view_count == 6);
+    CHECK(mock.rendered_views == 0);
+    CHECK(state->stats.reused_views == 6);
+
+    // Frame 3: move the +X caster slightly; ONLY face 0 (+X) should dirty & render!
+    VectorSet(entities[1].origin, 132.0f, 0.0f, 0.0f);
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->view_count == 6);
+    CHECK(mock.rendered_views == 1);
+    CHECK(mock.rendered_faces_mask == (1 << 0));
+    CHECK(state->stats.reused_views == 5);
+
+    ShadowFrontend_Shutdown(state);
+    free(state);
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -345,6 +760,12 @@ int main(void)
     if (test_view_setup_projection())
         return 1;
     if (test_dds_decoder())
+        return 1;
+    if (test_shadow_frontend_view_cull())
+        return 1;
+    if (test_shadow_frontend_page_budget_and_wide_cone())
+        return 1;
+    if (test_shadow_frontend_per_face_isolation_and_flicker_cache())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

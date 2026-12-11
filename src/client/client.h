@@ -217,10 +217,16 @@ typedef struct {
     int         resolution;
     float       intensity;
     float       fade_start, fade_end;
+    float       max_fade_dist;
     int         lightstyle;
     float       coneangle; // spot if non-zero
     vec3_t      conedirection;
     color_t     color;
+    int         owner_entity;
+    int         source_index;
+    bool        strict_pvs;
+    bool        ignore_owner_casters;
+    bool        dynamic_shadow;
 } cl_shadow_light_t;
 
 //
@@ -691,6 +697,7 @@ extern cvar_t   *cl_noglow;
 extern cvar_t   *cl_nobob;
 extern cvar_t   *cl_nolerp;
 extern cvar_t   *cl_shadowlights;
+extern cvar_t   *cl_flashlight_torso_sway;
 
 #if USE_DEBUG
 #define SHOWNET(level, ...) \
@@ -917,7 +924,9 @@ void V_RenderView(void);
 void V_AddEntity(const entity_t *ent);
 void V_AddParticle(const particle_t *p);
 void V_AddLightEx(cl_shadow_light_t *light);
+void V_AddLightExVis(cl_shadow_light_t *light, bool strict_pvs);
 void V_AddLight(const vec3_t org, float intensity, float r, float g, float b);
+void V_AddLightWithKey(const vec3_t org, float intensity, float r, float g, float b, uint32_t stable_key);
 void V_AddLightStyle(int style, float value);
 void CL_UpdateBlendSetting(void);
 void V_FogParamsChanged(unsigned bits, unsigned color_bits, unsigned hf_start_color_bits, unsigned hf_end_color_bits, const cl_fog_params_t *params, int time);

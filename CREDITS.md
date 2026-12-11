@@ -35,8 +35,12 @@ remain authoritative.
   (`src/rend_vk/qvk.{h,c}`), engine-codec image I/O (`src/renderer/image_codec.c`,
   avoiding vendored `stb` headers), logical `.wal`/`.pcx` override dimensions,
   MD3 multi-mesh support, classic planar `gl_shadows` stencil projection,
-  `gl_dotshading`, bidirectional `gl_*`/`vk_*` cvar synchronization, and
-  inverted-viewport fast-lit culling and MSAA fixes.
+  `gl_dotshading`, bidirectional `gl_*`/`vk_*` cvar synchronization,
+  inverted-viewport fast-lit culling and MSAA fixes, and `q2re` dynamic
+  lighting/shadowmapping refinements (2-hop `pvs2_matrix` caster replication,
+  torso-mounted `EF_FLASHLIGHT`, stable-key priority/hysteresis dlight
+  selection, wide-cone cubemap fallback, BSP+PVS shadow traversal, and
+  depth-scaled FP16 EVSM).
 - [fnTech3](https://github.com/themuffinator/fnTech3) (GPL-2.0-or-later, pinned
   reference
   [`0e007edab1cab21a785e3505b11188ab3641eef3`](https://github.com/themuffinator/fnTech3/commit/0e007edab1cab21a785e3505b11188ab3641eef3))

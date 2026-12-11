@@ -67,6 +67,7 @@ SHADER_GROUPS = (
             ("vk_world_texture_replace.frag", "vk_world_texture_replace_specialized_no_fog_frag_spv",
              ("VK_WORLD_TEXTURE_REPLACE_NO_FOG=1",)),
             ("vk_world_shadow.vert", "vk_world_vert_spv"),
+            ("vk_shadow.vert", "vk_shadow_vert_spv"),
             ("vk_world_shadow.frag", "vk_world_frag_spv"),
             ("vk_world_sky.frag", "vk_world_sky_frag_spv"),
             ("vk_shadow_moment.frag", "vk_shadow_moment_frag_spv"),

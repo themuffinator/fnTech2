@@ -22,6 +22,11 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 
+#include <errno.h>
+#include <limits.h>
+#include <math.h>
+#include <stdlib.h>
+
 #if 0
 // Testing for CL_ParsePlayerSkin()
 static void test_parse_player_skin(const char* string, bool parse_dogtag, const char* expect_name, const char* expect_model, const char* expect_skin, const char* expect_dogtag)
@@ -530,6 +535,42 @@ these parameters, but the shadow lights were done very
 early on in KexQ2's development and I have to live with it.
 =================
 */
+static bool CS_ParseShadowInt(const char *text, int *out_value)
+{
+    char *end = NULL;
+    errno = 0;
+    long parsed = strtol(text, &end, 10);
+    if (end == text) {
+        return false;
+    }
+    while (end && Q_isspace((unsigned char)*end)) {
+        end++;
+    }
+    if (errno == ERANGE || !end || *end || parsed < INT_MIN || parsed > INT_MAX) {
+        return false;
+    }
+    *out_value = (int)parsed;
+    return true;
+}
+
+static bool CS_ParseShadowFloat(const char *text, float *out_value)
+{
+    char *end = NULL;
+    errno = 0;
+    float parsed = strtof(text, &end);
+    if (end == text) {
+        return false;
+    }
+    while (end && Q_isspace((unsigned char)*end)) {
+        end++;
+    }
+    if (errno == ERANGE || !end || *end || !isfinite(parsed)) {
+        return false;
+    }
+    *out_value = parsed;
+    return true;
+}
+
 static void CS_LoadShadowLight(int index, const char *s)
 {
 /*
@@ -547,44 +588,121 @@ static void CS_LoadShadowLight(int index, const char *s)
 			shadowlightinfo[i].shadowlight.conedirection[1],
 			shadowlightinfo[i].shadowlight.conedirection[2]).data());
 */
-    char buf[CS_MAX_STRING_LENGTH];
-    int n = 0;
-
-    for (size_t i = 0; i < CS_MAX_STRING_LENGTH; i++, s++) {
-        if (!*s) {
-            buf[i] = '\0';
-            break;
-        } else if (*s == ';') {
-            buf[i] = ' ';
-            n++;
-        } else {
-            buf[i] = *s;
-        }
-    }
-
-    // bad shadow light
-    if (n != 11) {
+    int shadow_index = index - cl.csr.shadowlights;
+    if (shadow_index < 0 || shadow_index >= (int)cl.csr.max_shadowlights ||
+        shadow_index >= MAX_SHADOW_LIGHTS) {
         return;
     }
 
-    cl_shadow_light_t *light = &cl.shadowdefs[index - cl.csr.shadowlights].light;
+    int parsed_number = 0;
+    cl_shadow_light_t parsed_light;
+    memset(&parsed_light, 0, sizeof(parsed_light));
+    bool valid = false;
 
-    const char *p = buf;
-    cl.shadowdefs[index - cl.csr.shadowlights].number = Q_atoi(COM_Parse(&p));
-    bool is_cone = !!Q_atoi(COM_Parse(&p));
-    light->radius = Q_atof(COM_Parse(&p));
-    light->resolution = Q_atoi(COM_Parse(&p));
-    light->intensity = Q_atof(COM_Parse(&p));
-    light->fade_start = Q_atof(COM_Parse(&p));
-    light->fade_end = Q_atof(COM_Parse(&p));
-    light->lightstyle = Q_atoi(COM_Parse(&p));
-    light->coneangle = Q_atof(COM_Parse(&p));
-    light->conedirection[0] = Q_atof(COM_Parse(&p));
-    light->conedirection[1] = Q_atof(COM_Parse(&p));
-    light->conedirection[2] = Q_atof(COM_Parse(&p));
+    // Parse and validate every field before touching the live slot so a
+    // cleared or malformed configstring never leaves stale or partial state.
+    do {
+        enum { LEGACY_FIELD_COUNT = 12, EXTENDED_FIELD_COUNT = 13 };
+        char fields[EXTENDED_FIELD_COUNT][CS_MAX_STRING_LENGTH];
+        int field_count = 0;
+        const char *field_start = s;
 
-    if (!is_cone) {
-        light->coneangle = 0.0f;
+        if (!s || !*s || Q_strnlen(s, CS_MAX_STRING_LENGTH) >= CS_MAX_STRING_LENGTH) {
+            break;
+        }
+
+        while (field_count < EXTENDED_FIELD_COUNT) {
+            const char *sep = strchr(field_start, ';');
+            size_t len = sep ? (size_t)(sep - field_start) : strlen(field_start);
+            if (!len || len >= sizeof(fields[0])) {
+                field_start = ""; // force rejection
+                break;
+            }
+            memcpy(fields[field_count], field_start, len);
+            fields[field_count][len] = '\0';
+            field_count++;
+            if (!sep) {
+                field_start = NULL;
+                break;
+            }
+            field_start = sep + 1;
+        }
+
+        if (field_start ||
+            (field_count != LEGACY_FIELD_COUNT && field_count != EXTENDED_FIELD_COUNT)) {
+            break;
+        }
+
+        int light_type = 0;
+        int field = 0;
+        if (!CS_ParseShadowInt(fields[field++], &parsed_number) ||
+            !CS_ParseShadowInt(fields[field++], &light_type) ||
+            !CS_ParseShadowFloat(fields[field++], &parsed_light.radius) ||
+            !CS_ParseShadowInt(fields[field++], &parsed_light.resolution) ||
+            !CS_ParseShadowFloat(fields[field++], &parsed_light.intensity) ||
+            !CS_ParseShadowFloat(fields[field++], &parsed_light.fade_start) ||
+            !CS_ParseShadowFloat(fields[field++], &parsed_light.fade_end)) {
+            break;
+        }
+        if (field_count == EXTENDED_FIELD_COUNT) {
+            if (!CS_ParseShadowFloat(fields[field++], &parsed_light.max_fade_dist)) {
+                break;
+            }
+        }
+        if (!CS_ParseShadowInt(fields[field++], &parsed_light.lightstyle) ||
+            !CS_ParseShadowFloat(fields[field++], &parsed_light.coneangle) ||
+            !CS_ParseShadowFloat(fields[field++], &parsed_light.conedirection[0]) ||
+            !CS_ParseShadowFloat(fields[field++], &parsed_light.conedirection[1]) ||
+            !CS_ParseShadowFloat(fields[field++], &parsed_light.conedirection[2]) ||
+            field != field_count) {
+            break;
+        }
+
+        // Accept real retail q2re map ranges:
+        // - fade_start > 0 with fade_end == 0 occurs in retail maps (biggun, mgu1trial)
+        // - coneangle up to 120 deg occurs in retail maps (mgu2m2)
+        // - non-POT and 2048px resolutions occur in retail maps (rmine1, rbase1, rhangar1)
+        const float max_dist = 1048576.0f;
+        const float max_intensity = 65536.0f;
+        const int max_resolution = 4096;
+        if (parsed_number <= 0 || parsed_number >= (int)cl.csr.max_edicts ||
+            parsed_number >= MAX_EDICTS ||
+            (light_type != 0 && light_type != 1) ||
+            parsed_light.radius <= 0.0f || parsed_light.radius > max_dist ||
+            parsed_light.resolution < 0 || parsed_light.resolution > max_resolution ||
+            parsed_light.intensity < 0.0f || parsed_light.intensity > max_intensity ||
+            parsed_light.fade_start < 0.0f || parsed_light.fade_start > max_dist ||
+            parsed_light.fade_end < 0.0f || parsed_light.fade_end > max_dist ||
+            parsed_light.max_fade_dist < 0.0f || parsed_light.max_fade_dist > max_dist ||
+            parsed_light.lightstyle < -1 || parsed_light.lightstyle >= MAX_LIGHTSTYLES ||
+            parsed_light.coneangle < 0.0f || parsed_light.coneangle > 180.0f) {
+            break;
+        }
+
+        if (!light_type) {
+            parsed_light.coneangle = 0.0f;
+        } else {
+            if (parsed_light.coneangle < 1.0f ||
+                VectorLengthSquared(parsed_light.conedirection) < 1e-6f) {
+                break;
+            }
+            VectorNormalize(parsed_light.conedirection);
+        }
+
+        parsed_light.owner_entity = parsed_number;
+        parsed_light.source_index = shadow_index;
+        parsed_light.strict_pvs = true;
+        parsed_light.ignore_owner_casters = false;
+        parsed_light.dynamic_shadow = false;
+        valid = true;
+    } while (false);
+
+    memset(&cl.shadowdefs[shadow_index], 0, sizeof(cl.shadowdefs[shadow_index]));
+    if (valid) {
+        cl.shadowdefs[shadow_index].number = parsed_number;
+        cl.shadowdefs[shadow_index].light = parsed_light;
+    } else if (s && *s) {
+        Com_WPrintf("Ignoring malformed shadow light configstring %d\n", index);
     }
 }
 
@@ -661,10 +779,8 @@ void CL_PrepRefresh(void)
         }
 
         // load shadow lights
-        for (n = cl.csr.shadowlights, i = 0; i < MAX_SHADOW_LIGHTS; i++, n++) {
-            if (*cl.configstrings[n]) {
-                CS_LoadShadowLight(n, cl.configstrings[n]);
-            }
+        for (n = cl.csr.shadowlights, i = 0; i < cl.csr.max_shadowlights && i < MAX_SHADOW_LIGHTS; i++, n++) {
+            CS_LoadShadowLight(n, cl.configstrings[n]);
         }
     }
 
@@ -751,7 +867,7 @@ static void update_configstring(int index)
         return;
     }
 
-    if (index >= cl.csr.shadowlights && index <= cl.csr.shadowlights + cl.csr.max_shadowlights) {
+    if (index >= cl.csr.shadowlights && index < cl.csr.shadowlights + cl.csr.max_shadowlights) {
         CS_LoadShadowLight(index, s);
         return;
     }

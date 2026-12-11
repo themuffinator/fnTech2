@@ -28,6 +28,7 @@ static cvar_t *cl_lerp_lightstyles;
 static cvar_t *cl_rerelease_effects;
 static cvar_t *cl_muzzlelight_time;
 cvar_t *cl_shadowlights;
+cvar_t *cl_flashlight_torso_sway;
 
 /*
 ==============================================================
@@ -199,8 +200,15 @@ void CL_AddDLights(void)
     for (i = 0; i < MAX_DLIGHTS; i++, dl++) {
         if (dl->die < cl.time)
             continue;
-        V_AddLight(dl->origin, dl->die ? (dl->radius * (1.0f - ((float) (cl.time - dl->start) / (dl->die - dl->start)))) : dl->radius,
-                   dl->color[0], dl->color[1], dl->color[2]);
+        float radius = dl->radius;
+        if (dl->die > dl->start) {
+            float frac = Q_clipf((float)(cl.time - dl->start) / (float)(dl->die - dl->start), 0.0f, 1.0f);
+            radius *= (1.0f - frac);
+        }
+        if (radius <= 0.0f)
+            continue;
+        uint32_t key = 0x43444c54u ^ (uint32_t)(dl->key ? dl->key : (i + 1));
+        V_AddLightWithKey(dl->origin, radius, dl->color[0], dl->color[1], dl->color[2], key);
     }
 }
 
@@ -1854,15 +1862,24 @@ CL_AddShadowLights
 */
 void CL_AddShadowLights(void)
 {
-    if (!cl_shadowlights->integer || !R_SupportsPerPixelLighting())
+    if (!cl.csr.extended || !cl.csr.max_shadowlights ||
+        !cl_shadowlights->integer || !R_SupportsPerPixelLighting())
         return;
 
-    for (size_t i = 0; i < cl.csr.max_shadowlights; i++) {
+    size_t max_lights = min((size_t)cl.csr.max_shadowlights, (size_t)MAX_SHADOW_LIGHTS);
+    for (size_t i = 0; i < max_lights; i++) {
         if (!*cl.configstrings[cl.csr.shadowlights + i])
             continue;
 
-        centity_t *ent = &cl_entities[cl.shadowdefs[i].number];
+        int entnum = cl.shadowdefs[i].number;
+        if (entnum <= 0 || entnum >= (int)cl.csr.max_edicts || entnum >= MAX_EDICTS)
+            continue;
 
+        centity_t *ent = &cl_entities[entnum];
+
+        // Server removes toggled-off dynamic_light entities via SVF_NOCLIENT
+        // and replicates active RF_CASTSHADOW entities over PHS, so presence
+        // in the current snapshot is authoritative for enabled state.
         if (ent->serverframe != cl.frame.number)
             continue;
 
@@ -1871,13 +1888,29 @@ void CL_AddShadowLights(void)
             color = COLOR_WHITE;
         else
             color.u32 = BigLong(ent->current.skinnum);
-        // technically we should be lerping but
-        // these lights never move in the game
-        // (even though they can)
-        VectorCopy(ent->current.origin, cl.shadowdefs[i].light.origin);
-        cl.shadowdefs[i].light.color = color;
 
-        V_AddLightEx(&cl.shadowdefs[i].light);
+        cl_shadow_light_t *light = &cl.shadowdefs[i].light;
+        if (ent->current.event == EV_PLAYER_TELEPORT ||
+            ent->current.event == EV_OTHER_TELEPORT ||
+            VectorCompare(ent->prev.origin, ent->current.origin)) {
+            VectorCopy(ent->current.origin, light->origin);
+        } else {
+            LerpVector(ent->prev.origin, ent->current.origin, cl.lerpfrac, light->origin);
+        }
+        light->color = color;
+        light->owner_entity = entnum;
+        light->source_index = (int)i;
+        light->strict_pvs = true;
+        light->ignore_owner_casters = false;
+        light->dynamic_shadow = false;
+
+        if (light->max_fade_dist > 0.0f) {
+            float max_dist = light->max_fade_dist;
+            if (DistanceSquared(cl.refdef.vieworg, light->origin) > (max_dist * max_dist))
+                continue;
+        }
+
+        V_AddLightExVis(light, true);
     }
 }
 
@@ -1906,4 +1939,5 @@ void CL_InitEffects(void)
     cl_rerelease_effects = Cvar_Get("cl_rerelease_effects", "1", 0);
     cl_muzzlelight_time = Cvar_Get("cl_muzzlelight_time", "100", 0);
     cl_shadowlights = Cvar_Get("cl_shadowlights", "1", 0);
+    cl_flashlight_torso_sway = Cvar_Get("cl_flashlight_torso_sway", "1", CVAR_ARCHIVE);
 }

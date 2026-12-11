@@ -1,0 +1,77 @@
+{
+  "date": "2026-12-11",
+  "record": "2026-12-11-q2re-dlight-shadowmapping",
+  "version": "0.1.0",
+  "base_commit": "ff4d0fb6bb359afb3941b1f1d30ace103d5fffb4",
+  "incorporated_sources": {
+    "worr": {
+      "url": "https://github.com/DarkMatter-Productions/WORR",
+      "commit": "cae4f51b8c6a6cda5a18419ac54645c0a767adb9",
+      "license": "GPL-2.0-or-later",
+      "usage": "reference-and-adapted-implementation",
+      "components": [
+        "src/common/bsp.c (2-hop pvs2_matrix)",
+        "src/server/entities.c (extended PVS2 shadow-caster replication)",
+        "src/client/ (flashlight, dlight priority/hysteresis, shadowlight parsing)",
+        "src/renderer/shadow_frontend.c",
+        "src/refresh/ and src/rend_vk/ shadowmapping parity"
+      ]
+    }
+  },
+  "host": {
+    "platform": "Windows",
+    "gpu": "Intel(R) Iris(R) Xe Graphics",
+    "vulkan_sdk": "1.4.313.1"
+  },
+  "builds": [
+    {
+      "build_dir": "meson/build/win64-dev",
+      "arch": "x86_64",
+      "vulkan": true,
+      "targets": ["fntech2.exe", "fntech2.ded.exe", "renderer_tests.exe"],
+      "meson_tests_passed": 8,
+      "meson_tests_failed": 0,
+      "status": "pass"
+    },
+    {
+      "build_dir": "meson/build/win32-dev",
+      "arch": "x86",
+      "vulkan": true,
+      "targets": ["fntech2.exe", "fntech2.ded.exe", "renderer_tests.exe"],
+      "meson_tests_passed": 8,
+      "meson_tests_failed": 0,
+      "status": "pass"
+    }
+  ],
+  "checks": {
+    "spirv_validation": {
+      "command": "python scripts/gen_vk_shaders.py --check",
+      "modules_verified": 49,
+      "headers": 8,
+      "status": "pass"
+    },
+    "pytest": {
+      "passed": 37,
+      "failed": 0
+    },
+    "runtime_probes": {
+      "q2re_base1_pcf_gl_win64": { "exit": 0, "renderer": "opengl", "filter": "pcf", "selected": 8, "status": "pass" },
+      "q2re_base1_pcf_vk_win64": { "exit": 0, "renderer": "vulkan", "filter": "pcf", "selected": 8, "status": "pass" },
+      "q2re_base1_evsm_gl_win64": { "exit": 0, "renderer": "opengl", "filter": "evsm", "status": "pass" },
+      "q2re_base1_evsm_vk_val_win64": { "exit": 0, "renderer": "vulkan", "filter": "evsm", "validation_vuids": 0, "status": "pass" },
+      "q2re_base1_vsm_pcss_gl_vk_win64": { "exit": 0, "renderers": ["opengl", "vulkan"], "filters": ["vsm", "pcss"], "status": "pass" },
+      "q2re_base1_flashlight_gl_win64": { "exit": 0, "renderer": "opengl", "status": "pass" },
+      "q2re_base1_flashlight_vk_val_win64": { "exit": 0, "renderer": "vulkan", "validation_vuids": 0, "status": "pass" },
+      "q2re_mine1_12lights_gl_win64": { "exit": 0, "renderer": "opengl", "selected": 12, "capacity": 16, "status": "pass" },
+      "q2re_mine1_12lights_vk_win64": { "exit": 0, "renderer": "vulkan", "selected": 12, "capacity": 16, "status": "pass" },
+      "q2re_mgu2m2_120deg_gl_win64": { "exit": 0, "renderer": "opengl", "pages": 6, "size": 1024, "status": "pass" },
+      "q2re_mgu2m2_120deg_vk_val_win64": { "exit": 0, "renderer": "vulkan", "pages": 6, "size": 1024, "validation_vuids": 0, "status": "pass" },
+      "q2re_base1_gl_dynamic_0_gl_vk_win64": { "exit": 0, "renderers": ["opengl", "vulkan"], "candidates": 0, "validation_vuids": 0, "status": "pass" },
+      "q2_classic_base1_gl_vk_win32": { "exit": 0, "renderers": ["opengl", "vulkan"], "arch": "x86", "status": "pass" }
+    }
+  },
+  "gates_updated": [
+    { "profile": "q2re", "gate": "Rendering (MD5, KFont, per-pixel lighting), audio & input", "status": "PARTIAL" }
+  ],
+  "gates_closed": []
+}

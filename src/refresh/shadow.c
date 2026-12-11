@@ -43,8 +43,14 @@ typedef struct {
   GLuint moment_program;
   GLuint alpha_program;
   GLuint alpha_moment_program;
+  GLint moment_filter_loc;
+  GLint alpha_diffuse_loc;
+  GLint alpha_moment_diffuse_loc;
+  GLint alpha_moment_filter_loc;
   int resolution;
   int mip_levels;
+  int page_capacity;
+  uint32_t pending_required_pages;
   int max_active_page;
   bool resources_ok;
   bool frame_active;
@@ -55,6 +61,8 @@ typedef struct {
   shadow_storage_family_t storage_family;
   int world_faces_considered;
   int world_faces_submitted;
+  vec3_t *caster_verts;
+  int caster_verts_capacity;
   shadow_frontend_policy_t policy;
   glShadowLightPages_t lights[MAX_DLIGHTS];
 } glShadowState_t;
@@ -73,13 +81,41 @@ typedef struct {
   uint32_t checksum;
   int numfaces;
   glShadowFaceBounds_t *bounds;
+  uint32_t *face_marks;
+  uint32_t face_mark_stamp;
 } glShadowWorldCache_t;
 
 static glShadowWorldCache_t gl_shadow_world_cache;
 
 static void GL_Shadow_FreeWorldCache(void) {
   Z_Free(gl_shadow_world_cache.bounds);
+  Z_Free(gl_shadow_world_cache.face_marks);
   memset(&gl_shadow_world_cache, 0, sizeof(gl_shadow_world_cache));
+}
+
+static vec3_t *GL_Shadow_EnsureCasterVerts(int count) {
+  if (count <= 0) {
+    return NULL;
+  }
+  if (count <= gl_shadow.caster_verts_capacity && gl_shadow.caster_verts) {
+    return gl_shadow.caster_verts;
+  }
+  int new_cap = max(gl_shadow.caster_verts_capacity, 256);
+  while (new_cap < count) {
+    if (new_cap > INT_MAX / 2) {
+      new_cap = count;
+      break;
+    }
+    new_cap <<= 1;
+  }
+  vec3_t *grown = Z_ReallocArray(gl_shadow.caster_verts, (size_t)new_cap,
+                                 sizeof(*grown), TAG_RENDERER);
+  if (!grown) {
+    return NULL;
+  }
+  gl_shadow.caster_verts = grown;
+  gl_shadow.caster_verts_capacity = new_cap;
+  return gl_shadow.caster_verts;
 }
 
 static float GL_Shadow_ViewReceiverBias(const shadow_view_desc_t *view) {
@@ -353,6 +389,7 @@ static bool GL_Shadow_CreateMomentProgram(void) {
   }
 
   gl_shadow.moment_program = program;
+  gl_shadow.moment_filter_loc = qglGetUniformLocation(program, "u_shadow_filter");
   return true;
 }
 
@@ -451,6 +488,14 @@ static bool GL_Shadow_CreateAlphaProgram(bool moment) {
   }
 
   *output = program;
+  if (moment) {
+    gl_shadow.alpha_moment_diffuse_loc =
+        qglGetUniformLocation(program, "u_diffuse");
+    gl_shadow.alpha_moment_filter_loc =
+        qglGetUniformLocation(program, "u_shadow_filter");
+  } else {
+    gl_shadow.alpha_diffuse_loc = qglGetUniformLocation(program, "u_diffuse");
+  }
   return true;
 }
 
@@ -462,6 +507,15 @@ static int GL_Shadow_ClampResolution(int requested) {
     resolution <<= 1;
   }
   return min(resolution, GL_SHADOW_MAX_RESOLUTION);
+}
+
+static int GL_Shadow_CapacityBucket(uint32_t required) {
+  uint32_t clamped = min(max(required, 1u), (uint32_t)GL_SHADOW_MAX_PAGES);
+  int capacity = 1;
+  while (capacity < (int)clamped && capacity < GL_SHADOW_MAX_PAGES) {
+    capacity <<= 1;
+  }
+  return min(capacity, GL_SHADOW_MAX_PAGES);
 }
 
 static void GL_Shadow_DestroyResources(void) {
@@ -479,6 +533,7 @@ static void GL_Shadow_DestroyResources(void) {
   }
   gl_shadow.resolution = 0;
   gl_shadow.mip_levels = 1;
+  gl_shadow.page_capacity = 0;
   gl_shadow.resources_ok = false;
 }
 
@@ -493,6 +548,7 @@ static int GL_Shadow_MipLevels(int resolution) {
 
 static bool GL_Shadow_EnsureResources(int resolution,
                                       shadow_storage_family_t storage,
+                                      uint32_t required_pages,
                                       bool *allocated) {
   if (allocated) {
     *allocated = false;
@@ -515,18 +571,28 @@ static bool GL_Shadow_EnsureResources(int resolution,
   }
 
   resolution = GL_Shadow_ClampResolution(resolution);
+  int needed_capacity = GL_Shadow_CapacityBucket(
+      max(required_pages, gl_shadow.pending_required_pages));
   if (gl_shadow.resources_ok && gl_shadow.resolution >= resolution &&
+      gl_shadow.page_capacity >= needed_capacity &&
       gl_shadow.storage_family == storage) {
     return true;
   }
+
+  int target_resolution = gl_shadow.resources_ok && gl_shadow.storage_family == storage
+      ? max(gl_shadow.resolution, resolution)
+      : resolution;
+  int target_capacity = gl_shadow.resources_ok && gl_shadow.storage_family == storage
+      ? max(gl_shadow.page_capacity, needed_capacity)
+      : needed_capacity;
 
   GL_Shadow_DestroyResources();
   gl_shadow.storage_family = storage;
 
   qglGenTextures(1, &gl_shadow.depth_array);
   qglBindTexture(GL_TEXTURE_2D_ARRAY, gl_shadow.depth_array);
-  qglTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT24, resolution,
-                resolution, GL_SHADOW_MAX_PAGES, 0, GL_DEPTH_COMPONENT,
+  qglTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT24, target_resolution,
+                target_resolution, target_capacity, 0, GL_DEPTH_COMPONENT,
                 GL_UNSIGNED_INT, NULL);
   // Receiver shaders fetch raw depth and perform their own hard, PCF, and
   // PCSS comparisons. Interpolating depth before those comparisons produces
@@ -538,13 +604,13 @@ static bool GL_Shadow_EnsureResources(int resolution,
   qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_COMPARE_MODE, GL_NONE);
 
   if (storage == SHADOW_STORAGE_MOMENT) {
-    gl_shadow.mip_levels = GL_Shadow_MipLevels(resolution);
+    gl_shadow.mip_levels = GL_Shadow_MipLevels(target_resolution);
     qglGenTextures(1, &gl_shadow.moment_array);
     qglBindTexture(GL_TEXTURE_2D_ARRAY, gl_shadow.moment_array);
-    int level_resolution = resolution;
+    int level_resolution = target_resolution;
     for (int level = 0; level < gl_shadow.mip_levels; level++) {
       qglTexImage3D(GL_TEXTURE_2D_ARRAY, level, GL_RGBA16F,
-                    level_resolution, level_resolution, GL_SHADOW_MAX_PAGES,
+                    level_resolution, level_resolution, target_capacity,
                     0, GL_RGBA, GL_HALF_FLOAT, NULL);
       level_resolution = max(level_resolution >> 1, 1);
     }
@@ -580,7 +646,8 @@ static bool GL_Shadow_EnsureResources(int resolution,
     return false;
   }
 
-  gl_shadow.resolution = resolution;
+  gl_shadow.resolution = target_resolution;
+  gl_shadow.page_capacity = target_capacity;
   gl_shadow.resources_ok = true;
   gl_shadow.reallocated_this_frame = true;
   if (allocated) {
@@ -719,23 +786,21 @@ static void GL_Shadow_AddTriangle(const vec3_t a, const vec3_t b,
   GL_Shadow_AddPosition(cpos);
 }
 
-static void GL_Shadow_SetMomentFilter(GLuint program,
+static void GL_Shadow_SetMomentFilter(GLint loc,
                                       const shadow_view_desc_t *view) {
-  if (!program || !view || view->storage_family != SHADOW_STORAGE_MOMENT) {
+  if (loc < 0 || !view || view->storage_family != SHADOW_STORAGE_MOMENT) {
     return;
   }
-  GLint loc = qglGetUniformLocation(program, "u_shadow_filter");
-  if (loc >= 0) {
-    qglUniform1i(loc, (GLint)view->filter_family);
-  }
+  qglUniform1i(loc, (GLint)view->filter_family);
 }
 
 static void GL_Shadow_UseOpaqueProgram(const shadow_view_desc_t *view) {
-  GLuint program = view->storage_family == SHADOW_STORAGE_MOMENT
-      ? gl_shadow.moment_program
-      : gl_shadow.program;
+  bool moment = view->storage_family == SHADOW_STORAGE_MOMENT;
+  GLuint program = moment ? gl_shadow.moment_program : gl_shadow.program;
   qglUseProgram(program);
-  GL_Shadow_SetMomentFilter(program, view);
+  if (moment) {
+    GL_Shadow_SetMomentFilter(gl_shadow.moment_filter_loc, view);
+  }
 }
 
 static void GL_Shadow_FlushAlpha(void) {
@@ -795,17 +860,20 @@ static bool GL_Shadow_BeginAlphaFace(const mface_t *face,
   }
 
   GL_Shadow_FlushPositions();
-  GLuint program = view->storage_family == SHADOW_STORAGE_MOMENT
-      ? gl_shadow.alpha_moment_program
-      : gl_shadow.alpha_program;
+  bool moment = view->storage_family == SHADOW_STORAGE_MOMENT;
+  GLuint program = moment ? gl_shadow.alpha_moment_program
+                          : gl_shadow.alpha_program;
   if (!program) {
     return false;
   }
   qglUseProgram(program);
-  GL_Shadow_SetMomentFilter(program, view);
-  GLint loc = qglGetUniformLocation(program, "u_diffuse");
-  if (loc >= 0) {
-    qglUniform1i(loc, TMU_TEXTURE);
+  if (moment) {
+    GL_Shadow_SetMomentFilter(gl_shadow.alpha_moment_filter_loc, view);
+  }
+  GLint diffuse_loc = moment ? gl_shadow.alpha_moment_diffuse_loc
+                             : gl_shadow.alpha_diffuse_loc;
+  if (diffuse_loc >= 0) {
+    qglUniform1i(diffuse_loc, TMU_TEXTURE);
   }
   GL_BindTexture(TMU_TEXTURE, face->texinfo->image->texnum);
   tess.numverts = 0;
@@ -1025,22 +1093,44 @@ static bool GL_Shadow_DrawSkeletalCaster(const entity_t *ent,
         GL_Shadow_ModelVertexData(alias_model, mesh->jointnums);
     const uint16_t *indices =
         GL_Shadow_ModelIndexData(alias_model, mesh->indices);
-    for (int tri = 0; tri + 2 < mesh->num_indices; tri += 3) {
-      vec3_t world[3];
-      bool valid = true;
-      for (int corner = 0; corner < 3; corner++) {
-        int vertex_index = indices[tri + corner];
-        if (vertex_index < 0 || vertex_index >= mesh->num_verts) {
-          valid = false;
-          break;
-        }
+    vec3_t *skinned = GL_Shadow_EnsureCasterVerts(mesh->num_verts);
+    if (skinned) {
+      // Skin and transform each shared vertex once per mesh instead of once per
+      // triangle corner.
+      for (int v = 0; v < mesh->num_verts; v++) {
         vec3_t local;
-        GL_Shadow_MD5VertexLocal(&vertices[vertex_index], weights, jointnums,
-                                 skeleton, local);
-        GL_Shadow_TransformCasterPoint(transform, local, world[corner]);
+        GL_Shadow_MD5VertexLocal(&vertices[v], weights, jointnums, skeleton,
+                                 local);
+        GL_Shadow_TransformCasterPoint(transform, local, skinned[v]);
       }
-      if (valid) {
-        GL_Shadow_AddTriangle(world[0], world[1], world[2]);
+      for (int tri = 0; tri + 2 < mesh->num_indices; tri += 3) {
+        int i0 = indices[tri + 0];
+        int i1 = indices[tri + 1];
+        int i2 = indices[tri + 2];
+        if (i0 < 0 || i0 >= mesh->num_verts || i1 < 0 ||
+            i1 >= mesh->num_verts || i2 < 0 || i2 >= mesh->num_verts) {
+          continue;
+        }
+        GL_Shadow_AddTriangle(skinned[i0], skinned[i1], skinned[i2]);
+      }
+    } else {
+      for (int tri = 0; tri + 2 < mesh->num_indices; tri += 3) {
+        vec3_t world[3];
+        bool valid = true;
+        for (int corner = 0; corner < 3; corner++) {
+          int vertex_index = indices[tri + corner];
+          if (vertex_index < 0 || vertex_index >= mesh->num_verts) {
+            valid = false;
+            break;
+          }
+          vec3_t local;
+          GL_Shadow_MD5VertexLocal(&vertices[vertex_index], weights, jointnums,
+                                   skeleton, local);
+          GL_Shadow_TransformCasterPoint(transform, local, world[corner]);
+        }
+        if (valid) {
+          GL_Shadow_AddTriangle(world[0], world[1], world[2]);
+        }
       }
     }
   }
@@ -1086,23 +1176,43 @@ static bool GL_Shadow_DrawAliasCaster(const shadow_caster_t *caster) {
         GL_Shadow_ModelVertexData(model, mesh->verts);
     const uint16_t *indices =
         GL_Shadow_ModelIndexData(model, mesh->indices);
-    for (int tri = 0; tri + 2 < mesh->numindices; tri += 3) {
-      vec3_t world[3];
-      bool valid = true;
-      for (int corner = 0; corner < 3; corner++) {
-        int vertex_index = indices[tri + corner];
-        if (vertex_index < 0 || vertex_index >= mesh->numverts) {
-          valid = false;
-          break;
-        }
+    vec3_t *transformed = GL_Shadow_EnsureCasterVerts(mesh->numverts);
+    if (transformed) {
+      for (int v = 0; v < mesh->numverts; v++) {
         vec3_t local;
-        GL_Shadow_AliasVertexLocal(model, verts, mesh->numverts, vertex_index,
-                                   frame, oldframe, backlerp, frontlerp,
-                                   local);
-        GL_Shadow_TransformCasterPoint(&transform, local, world[corner]);
+        GL_Shadow_AliasVertexLocal(model, verts, mesh->numverts, v, frame,
+                                   oldframe, backlerp, frontlerp, local);
+        GL_Shadow_TransformCasterPoint(&transform, local, transformed[v]);
       }
-      if (valid) {
-        GL_Shadow_AddTriangle(world[0], world[1], world[2]);
+      for (int tri = 0; tri + 2 < mesh->numindices; tri += 3) {
+        int i0 = indices[tri + 0];
+        int i1 = indices[tri + 1];
+        int i2 = indices[tri + 2];
+        if (i0 < 0 || i0 >= mesh->numverts || i1 < 0 || i1 >= mesh->numverts ||
+            i2 < 0 || i2 >= mesh->numverts) {
+          continue;
+        }
+        GL_Shadow_AddTriangle(transformed[i0], transformed[i1], transformed[i2]);
+      }
+    } else {
+      for (int tri = 0; tri + 2 < mesh->numindices; tri += 3) {
+        vec3_t world[3];
+        bool valid = true;
+        for (int corner = 0; corner < 3; corner++) {
+          int vertex_index = indices[tri + corner];
+          if (vertex_index < 0 || vertex_index >= mesh->numverts) {
+            valid = false;
+            break;
+          }
+          vec3_t local;
+          GL_Shadow_AliasVertexLocal(model, verts, mesh->numverts, vertex_index,
+                                     frame, oldframe, backlerp, frontlerp,
+                                     local);
+          GL_Shadow_TransformCasterPoint(&transform, local, world[corner]);
+        }
+        if (valid) {
+          GL_Shadow_AddTriangle(world[0], world[1], world[2]);
+        }
       }
     }
   }
@@ -1235,46 +1345,9 @@ static bool GL_Shadow_DrawCasterGeometry(const shadow_caster_t *caster,
   return submitted || GL_Shadow_DrawBoundsCaster(caster);
 }
 
-static bool GL_Shadow_ViewTouchesBounds(const shadow_view_desc_t *view,
-                                        const vec3_t mins,
-                                        const vec3_t maxs) {
-  vec3_t center, extents;
-  VectorAvg(mins, maxs, center);
-  VectorSubtract(maxs, mins, extents);
-  float radius = VectorLength(extents) * 0.5f;
-
-  if (view->view_type == SHADOW_VIEW_SUN_CASCADE) {
-    float half = max(view->ortho_size * 0.5f, 64.0f);
-    vec3_t delta;
-    VectorSubtract(center, view->origin, delta);
-    float side = fabsf(DotProduct(delta, view->axis[1]));
-    float up = fabsf(DotProduct(delta, view->axis[2]));
-    float forward = -DotProduct(delta, view->axis[0]);
-    return side <= half + radius && up <= half + radius &&
-           forward <= view->far_z + radius;
-  }
-
-  vec3_t delta;
-  VectorSubtract(center, view->origin, delta);
-  float dist = VectorLength(delta);
-  if (dist - radius > view->far_z || dist + radius < view->near_z) {
-    return false;
-  }
-
-  float forward = DotProduct(delta, view->axis[0]);
-  if (forward + radius < view->near_z || forward - radius > view->far_z) {
-    return false;
-  }
-  float side = fabsf(DotProduct(delta, view->axis[1]));
-  float up = fabsf(DotProduct(delta, view->axis[2]));
-  float tan_x = tanf(DEG2RAD(max(view->fov_x, 1.0f)) * 0.5f);
-  float tan_y = tanf(DEG2RAD(max(view->fov_y, 1.0f)) * 0.5f);
-  return side <= forward * tan_x + radius &&
-         up <= forward * tan_y + radius;
-}
-
 static const glShadowFaceBounds_t *GL_Shadow_WorldFaceBounds(const bsp_t *bsp) {
-  if (gl_shadow_world_cache.bounds && gl_shadow_world_cache.bsp == bsp &&
+  if (gl_shadow_world_cache.bounds && gl_shadow_world_cache.face_marks &&
+      gl_shadow_world_cache.bsp == bsp &&
       gl_shadow_world_cache.checksum == bsp->checksum &&
       gl_shadow_world_cache.numfaces == bsp->numfaces) {
     return gl_shadow_world_cache.bounds;
@@ -1287,6 +1360,8 @@ static const glShadowFaceBounds_t *GL_Shadow_WorldFaceBounds(const bsp_t *bsp) {
 
   glShadowFaceBounds_t *bounds =
       R_Malloc(sizeof(*bounds) * bsp->numfaces);
+  uint32_t *face_marks =
+      R_Mallocz(sizeof(*face_marks) * bsp->numfaces);
   for (int i = 0; i < bsp->numfaces; i++) {
     const mface_t *face = &bsp->faces[i];
     ClearBounds(bounds[i].mins, bounds[i].maxs);
@@ -1305,10 +1380,69 @@ static const glShadowFaceBounds_t *GL_Shadow_WorldFaceBounds(const bsp_t *bsp) {
   gl_shadow_world_cache.checksum = bsp->checksum;
   gl_shadow_world_cache.numfaces = bsp->numfaces;
   gl_shadow_world_cache.bounds = bounds;
+  gl_shadow_world_cache.face_marks = face_marks;
+  gl_shadow_world_cache.face_mark_stamp = 0;
   return bounds;
 }
 
-static void GL_Shadow_DrawWorldDepth(const shadow_view_desc_t *view) {
+static void GL_Shadow_EmitWorldFace(const bsp_t *bsp,
+                                    const mface_t *face,
+                                    int face_index,
+                                    const glShadowFaceBounds_t *bounds,
+                                    const shadow_view_desc_t *view,
+                                    const shadow_view_cull_t *cull) {
+  if (!face || !face->firstsurfedge || face->numsurfedges < 3) {
+    return;
+  }
+  int flags = face->drawflags;
+  if (flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK)) {
+    return;
+  }
+
+  const mvertex_t *v0 = GL_Shadow_SurfEdgeVertex(bsp, &face->firstsurfedge[0]);
+  if (!v0) {
+    return;
+  }
+  gl_shadow.world_faces_considered++;
+  if (cull && !ShadowFrontend_ViewCullTouchesBounds(cull, bounds[face_index].mins,
+                                                    bounds[face_index].maxs)) {
+    return;
+  }
+  gl_shadow.world_faces_submitted++;
+  const bool alpha_test = (flags & SURF_ALPHATEST) != 0;
+  if (alpha_test && GL_Shadow_BeginAlphaFace(face, view)) {
+    for (int j = 1; j < face->numsurfedges - 1; j++) {
+      const mvertex_t *v1 = GL_Shadow_SurfEdgeVertex(bsp,
+                                                     &face->firstsurfedge[j]);
+      const mvertex_t *v2 = GL_Shadow_SurfEdgeVertex(bsp,
+                                                     &face->firstsurfedge[j + 1]);
+      if (!v1 || !v2) {
+        continue;
+      }
+      vec3_t texture_points[3];
+      VectorCopy(v0->point, texture_points[0]);
+      VectorCopy(v1->point, texture_points[1]);
+      VectorCopy(v2->point, texture_points[2]);
+      GL_Shadow_AddAlphaTriangle(v0->point, v1->point, v2->point, face,
+                                 texture_points);
+    }
+    GL_Shadow_EndAlphaFace(view);
+    return;
+  }
+  for (int j = 1; j < face->numsurfedges - 1; j++) {
+    const mvertex_t *v1 = GL_Shadow_SurfEdgeVertex(bsp,
+                                                   &face->firstsurfedge[j]);
+    const mvertex_t *v2 = GL_Shadow_SurfEdgeVertex(bsp,
+                                                   &face->firstsurfedge[j + 1]);
+    if (!v1 || !v2) {
+      continue;
+    }
+    GL_Shadow_AddTriangle(v0->point, v1->point, v2->point);
+  }
+}
+
+static void GL_Shadow_DrawWorldDepth(const shadow_view_desc_t *view,
+                                     const shadow_view_cull_t *cull) {
   const bsp_t *bsp = gl_static.world.cache;
   if (!bsp || !bsp->faces || !bsp->edges || !bsp->vertices) {
     return;
@@ -1319,56 +1453,94 @@ static void GL_Shadow_DrawWorldDepth(const shadow_view_desc_t *view) {
     return;
   }
 
-  for (int i = 0; i < bsp->numfaces; i++) {
-    const mface_t *face = &bsp->faces[i];
-    if (!face->firstsurfedge || face->numsurfedges < 3) {
-      continue;
-    }
-    int flags = face->drawflags;
-    if (flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK)) {
-      continue;
+  const mnode_t *headnode = NULL;
+  if (bsp->models && bsp->nummodels > 0 && bsp->models[0].headnode) {
+    headnode = bsp->models[0].headnode;
+  } else if (bsp->nodes && bsp->numnodes > 0) {
+    headnode = bsp->nodes;
+  }
+
+  if (headnode && gl_shadow_world_cache.face_marks) {
+    visrow_t light_pvs;
+    bool light_pvs_valid = false;
+    if (view && view->view_type != SHADOW_VIEW_SUN_CASCADE && bsp->vis) {
+      const mleaf_t *light_leaf = BSP_PointLeaf(headnode, view->origin);
+      if (light_leaf && light_leaf->cluster >= 0) {
+        BSP_ClusterVis(bsp, &light_pvs, light_leaf->cluster, DVIS_PVS);
+        light_pvs_valid = true;
+      }
     }
 
-    const mvertex_t *v0 = GL_Shadow_SurfEdgeVertex(bsp, &face->firstsurfedge[0]);
-    if (!v0) {
-      continue;
+    uint32_t stamp = ++gl_shadow_world_cache.face_mark_stamp;
+    if (stamp == 0) {
+      memset(gl_shadow_world_cache.face_marks, 0,
+             sizeof(*gl_shadow_world_cache.face_marks) * (size_t)bsp->numfaces);
+      stamp = ++gl_shadow_world_cache.face_mark_stamp;
     }
-    gl_shadow.world_faces_considered++;
-    if (view && !GL_Shadow_ViewTouchesBounds(view, bounds[i].mins,
-                                             bounds[i].maxs)) {
-      continue;
-    }
-    gl_shadow.world_faces_submitted++;
-    const bool alpha_test = (flags & SURF_ALPHATEST) != 0;
-    if (alpha_test && GL_Shadow_BeginAlphaFace(face, view)) {
-      for (int j = 1; j < face->numsurfedges - 1; j++) {
-        const mvertex_t *v1 = GL_Shadow_SurfEdgeVertex(bsp,
-                                                       &face->firstsurfedge[j]);
-        const mvertex_t *v2 = GL_Shadow_SurfEdgeVertex(bsp,
-                                                       &face->firstsurfedge[j + 1]);
-        if (!v1 || !v2) {
-          continue;
-        }
-        vec3_t texture_points[3];
-        VectorCopy(v0->point, texture_points[0]);
-        VectorCopy(v1->point, texture_points[1]);
-        VectorCopy(v2->point, texture_points[2]);
-        GL_Shadow_AddAlphaTriangle(v0->point, v1->point, v2->point, face,
-                                   texture_points);
-      }
-      GL_Shadow_EndAlphaFace(view);
-      continue;
-    }
-    for (int j = 1; j < face->numsurfedges - 1; j++) {
-      const mvertex_t *v1 = GL_Shadow_SurfEdgeVertex(bsp,
-                                                     &face->firstsurfedge[j]);
-      const mvertex_t *v2 = GL_Shadow_SurfEdgeVertex(bsp,
-                                                     &face->firstsurfedge[j + 1]);
-      if (!v1 || !v2) {
+
+    // Iterative top-down BSP traversal prunes whole subtrees against the shadow
+    // frustum and light PVS without mutating main-view node/face drawframes,
+    // and avoids drawing inline brush models at their map rest pose.
+    const mnode_t *stack[512];
+    int sp = 0;
+    bool stack_overflow = false;
+    stack[sp++] = headnode;
+    while (sp > 0) {
+      const mnode_t *node = stack[--sp];
+      if (!node) {
         continue;
       }
-      GL_Shadow_AddTriangle(v0->point, v1->point, v2->point);
+      if (cull &&
+          !ShadowFrontend_ViewCullTouchesBounds(cull, node->mins, node->maxs)) {
+        continue;
+      }
+      if (!node->plane) {
+        const mleaf_t *leaf = (const mleaf_t *)node;
+        if (leaf->contents[0] == CONTENTS_SOLID) {
+          continue;
+        }
+        if (light_pvs_valid && leaf->cluster >= 0 &&
+            !Q_IsBitSet(light_pvs.b, leaf->cluster)) {
+          continue;
+        }
+        for (int k = 0; k < leaf->numleaffaces; k++) {
+          const mface_t *face = leaf->firstleafface[k];
+          if (!face) {
+            continue;
+          }
+          ptrdiff_t face_idx = face - bsp->faces;
+          if (face_idx < 0 || face_idx >= bsp->numfaces) {
+            continue;
+          }
+          if (gl_shadow_world_cache.face_marks[face_idx] == stamp) {
+            continue;
+          }
+          gl_shadow_world_cache.face_marks[face_idx] = stamp;
+          GL_Shadow_EmitWorldFace(bsp, face, (int)face_idx, bounds, view, cull);
+        }
+        continue;
+      }
+      if (sp + 2 > (int)q_countof(stack)) {
+        stack_overflow = true;
+        break;
+      }
+      stack[sp++] = node->children[0];
+      stack[sp++] = node->children[1];
     }
+
+    if (!stack_overflow) {
+      return;
+    }
+  }
+
+  int face_count = (bsp->models && bsp->nummodels > 0 &&
+                    bsp->models[0].firstface == bsp->faces &&
+                    bsp->models[0].numfaces > 0 &&
+                    bsp->models[0].numfaces <= bsp->numfaces)
+      ? bsp->models[0].numfaces
+      : bsp->numfaces;
+  for (int i = 0; i < face_count; i++) {
+    GL_Shadow_EmitWorldFace(bsp, &bsp->faces[i], i, bounds, view, cull);
   }
 }
 
@@ -1393,10 +1565,15 @@ static void GL_Shadow_SetupViewMatrices(const shadow_view_desc_t *view,
 
 void GL_Shadow_Init(void) {
   memset(&gl_shadow, 0, sizeof(gl_shadow));
+  gl_shadow.moment_filter_loc = -1;
+  gl_shadow.alpha_diffuse_loc = -1;
+  gl_shadow.alpha_moment_diffuse_loc = -1;
+  gl_shadow.alpha_moment_filter_loc = -1;
 }
 
 void GL_Shadow_Shutdown(void) {
   GL_Shadow_FreeWorldCache();
+  Z_Free(gl_shadow.caster_verts);
   GL_Shadow_DestroyResources();
   if (gl_shadow.program) {
     qglDeleteProgram(gl_shadow.program);
@@ -1415,15 +1592,20 @@ void GL_Shadow_Shutdown(void) {
     gl_shadow.alpha_moment_program = 0;
   }
   memset(&gl_shadow, 0, sizeof(gl_shadow));
+  gl_shadow.moment_filter_loc = -1;
+  gl_shadow.alpha_diffuse_loc = -1;
+  gl_shadow.alpha_moment_diffuse_loc = -1;
+  gl_shadow.alpha_moment_filter_loc = -1;
 }
 
 void GL_Shadow_BeginFrame(void *userdata,
                           const shadow_frontend_policy_t *policy,
                           uint32_t required_page_count) {
   (void)userdata;
-  (void)required_page_count;
   gl_shadow.frame_active = policy && policy->enabled;
   gl_shadow.policy = policy ? *policy : (shadow_frontend_policy_t){0};
+  gl_shadow.pending_required_pages = min(required_page_count,
+                                         (uint32_t)GL_SHADOW_MAX_PAGES);
   gl_shadow.max_active_page = -1;
   gl_shadow.sun_active = false;
   // Pages rendered before a mid-frame reallocation were destroyed with the
@@ -1457,7 +1639,10 @@ bool GL_Shadow_EnsurePage(void *userdata, const shadow_view_desc_t *view) {
 
   bool allocated = false;
   if (!GL_Shadow_EnsureResources(view->resolution, view->storage_family,
-                                 &allocated)) {
+                                 view->page.index + 1u, &allocated)) {
+    return false;
+  }
+  if (view->page.index >= (uint32_t)gl_shadow.page_capacity) {
     return false;
   }
 
@@ -1471,7 +1656,8 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
                           const int *caster_indices, int caster_count) {
   (void)userdata;
   if (!gl_shadow.frame_active || !gl_shadow.resources_ok || !view ||
-      view->page.index >= GL_SHADOW_MAX_PAGES) {
+      view->page.index >= GL_SHADOW_MAX_PAGES ||
+      view->page.index >= (uint32_t)gl_shadow.page_capacity) {
     return false;
   }
 
@@ -1533,17 +1719,18 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
   tess.dlight_bits = 0;
   memset(tess.texnum, 0, sizeof(tess.texnum));
 
-  GL_Shadow_DrawWorldDepth(view);
+  shadow_view_cull_t view_cull;
+  ShadowFrontend_InitViewCull(view, &view_cull);
+
+  GL_Shadow_DrawWorldDepth(view, &view_cull);
   for (int i = 0; i < caster_count; i++) {
     int caster_index = caster_indices ? caster_indices[i] : -1;
     if (caster_index < 0 || !casters) {
       continue;
     }
     const shadow_caster_t *caster = &casters[caster_index];
-    // The frontend culls casters per light; cube faces of a point light
-    // would otherwise re-skin and re-submit every caster six times.
-    if (!GL_Shadow_ViewTouchesBounds(view, caster->bounds[0],
-                                     caster->bounds[1])) {
+    if (!ShadowFrontend_ViewCullTouchesBounds(&view_cull, caster->bounds[0],
+                                              caster->bounds[1])) {
       continue;
     }
     GL_Shadow_DrawCasterGeometry(caster, view);
@@ -1601,14 +1788,15 @@ void GL_Shadow_EndFrame(void *userdata,
 const char *GL_Shadow_DescribeMaterialization(void *userdata) {
   (void)userdata;
   return gl_shadow.resources_ok
-      ? va("%s 2d-array %s pages=%d size=%d mips=%d world=%d/%d",
+      ? va("%s 2d-array %s pages=%d capacity=%d size=%d mips=%d world=%d/%d",
            gl_shadow.storage_family == SHADOW_STORAGE_MOMENT
                ? "moment"
                : "depth-compare",
            gl_shadow.storage_family == SHADOW_STORAGE_MOMENT
                ? "RGBA16F"
                : "D24",
-           gl_shadow.max_active_page + 1, gl_shadow.resolution,
+           gl_shadow.max_active_page + 1, gl_shadow.page_capacity,
+           gl_shadow.resolution,
            gl_shadow.storage_family == SHADOW_STORAGE_MOMENT
                ? gl_shadow.mip_levels
                : 1,

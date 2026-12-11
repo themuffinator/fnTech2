@@ -103,46 +103,60 @@ float shadow_compare_depth(int page, vec2 uv, float depth) {
     }
 }
 
-vec2 shadow_moment_lookup(int page, vec2 uv) {
+vec2 shadow_moment_lookup(int page, vec2 uv, float lod) {
     int pool = shadow_page_pool(page);
     float layer = float(shadow_page_layer(page));
     switch (pool) {
-        case 0: return texture(shadow_moments[0], vec3(uv, layer)).xy;
-        case 1: return texture(shadow_moments[1], vec3(uv, layer)).xy;
-        case 2: return texture(shadow_moments[2], vec3(uv, layer)).xy;
-        case 3: return texture(shadow_moments[3], vec3(uv, layer)).xy;
-        default: return texture(shadow_moments[4], vec3(uv, layer)).xy;
+        case 0: return textureLod(shadow_moments[0], vec3(uv, layer), lod).xy;
+        case 1: return textureLod(shadow_moments[1], vec3(uv, layer), lod).xy;
+        case 2: return textureLod(shadow_moments[2], vec3(uv, layer), lod).xy;
+        case 3: return textureLod(shadow_moments[3], vec3(uv, layer), lod).xy;
+        default: return textureLod(shadow_moments[4], vec3(uv, layer), lod).xy;
     }
+}
+
+const vec2 k_shadow_poisson[12] = vec2[12](
+    vec2(-0.326212, -0.405810), vec2(-0.840144, -0.073580),
+    vec2(-0.695914,  0.457137), vec2(-0.203345,  0.620716),
+    vec2( 0.962340, -0.194983), vec2( 0.473434, -0.480026),
+    vec2( 0.519456,  0.767022), vec2( 0.185461, -0.893124),
+    vec2( 0.507431,  0.064425), vec2( 0.896420,  0.412458),
+    vec2(-0.321940, -0.932615), vec2(-0.791559, -0.597710)
+);
+
+mat2 shadow_disk_rotation() {
+    float angle = fract(52.9829189 *
+                        fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) *
+                  6.28318530718;
+    float s = sin(angle);
+    float c = cos(angle);
+    return mat2(c, -s, s, c);
 }
 
 float shadow_pcf_depth(int page, vec3 tc, float bias, float radius_texels) {
     float depth = tc.z - bias;
-    float inv_res = shadow_pages[page].params.y;
+    float scale = shadow_pages[page].params.y * radius_texels * 1.75;
+    mat2 rot = shadow_disk_rotation();
     float result = 0.0;
-    float count = 0.0;
-    for (int y = -2; y <= 2; y++) {
-        for (int x = -2; x <= 2; x++) {
-            vec2 ofs = vec2(float(x), float(y)) * inv_res * radius_texels;
-            result += shadow_compare_depth(page, tc.xy + ofs, depth);
-            count += 1.0;
-        }
+    for (int i = 0; i < 12; i++) {
+        vec2 ofs = (rot * k_shadow_poisson[i]) * scale;
+        result += shadow_compare_depth(page, tc.xy + ofs, depth);
     }
-    return result / max(count, 1.0);
+    return result * (1.0 / 12.0);
 }
 
 float shadow_pcss_depth(int page, vec3 tc, float bias) {
     float receiver = tc.z - bias;
-    float inv_res = shadow_pages[page].params.y;
+    float search_scale = shadow_pages[page].params.y * 5.0;
+    mat2 rot = shadow_disk_rotation();
     float blockers = 0.0;
     float blocker_depth = 0.0;
-    for (int y = -2; y <= 2; y++) {
-        for (int x = -2; x <= 2; x++) {
-            vec2 ofs = vec2(float(x), float(y)) * inv_res * 3.0;
-            float sample_depth = shadow_raw_depth(page, tc.xy + ofs);
-            if (sample_depth + bias < receiver) {
-                blocker_depth += sample_depth;
-                blockers += 1.0;
-            }
+    for (int i = 0; i < 12; i++) {
+        vec2 ofs = (rot * k_shadow_poisson[i]) * search_scale;
+        float sample_depth = shadow_raw_depth(page, tc.xy + ofs);
+        if (sample_depth + bias < receiver) {
+            blocker_depth += sample_depth;
+            blockers += 1.0;
         }
     }
     if (blockers <= 0.0) {
@@ -158,18 +172,18 @@ float shadow_pcss_depth(int page, vec3 tc, float bias) {
 
 float shadow_moment_factor(int page, vec3 tc, float bias, float filter_mode) {
     float depth = clamp(tc.z - bias, 0.0, 1.0);
-    vec2 moments;
+    float lod = clamp(log2(max(shadow_global.z, 1.0)), 0.0, 2.0);
+    vec2 moments = shadow_moment_lookup(page, tc.xy, lod);
     float evsm_exponent = max(shadow_moment_tuning.y, 0.0001);
+    float min_variance = max(shadow_moment_tuning.x, 0.0);
     if (filter_mode > 2.5) {
         depth = exp(min(evsm_exponent * depth, evsm_exponent));
-        moments = shadow_moment_lookup(page, tc.xy);
-    } else {
-        moments = shadow_moment_lookup(page, tc.xy);
+        float depth_scale = 0.001 * evsm_exponent * depth;
+        min_variance = max(min_variance, depth_scale * depth_scale);
     }
     if (depth <= moments.x) {
         return 1.0;
     }
-    float min_variance = max(shadow_moment_tuning.x, 0.0);
     float variance = max(moments.y - moments.x * moments.x, min_variance);
     float d = depth - moments.x;
     float p = variance / (variance + d * d);
@@ -285,9 +299,14 @@ vec3 calc_dynamic_lights(vec3 world_pos, vec3 normal) {
 
         shadow_dlight_t light = shadow_dlights[i];
         vec3 light_dir = light.position_radius.xyz - world_pos;
-        float dist = length(light_dir);
-        float radius = light.position_radius.w + DLIGHT_CUTOFF;
-        float atten = max(radius - dist - DLIGHT_CUTOFF, 0.0) / radius;
+        float light_radius = light.position_radius.w;
+        float dist2 = dot(light_dir, light_dir);
+        if (dist2 >= light_radius * light_radius) {
+            continue;
+        }
+        float dist = sqrt(dist2);
+        float radius = light_radius + DLIGHT_CUTOFF;
+        float atten = max(light_radius - dist, 0.0) / radius;
         if (atten <= 0.0) {
             continue;
         }

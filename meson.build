@@ -869,8 +869,10 @@ if get_option('unit-tests')
 
   renderer_test_src = [
     'tests/renderer_tests.c',
+    'src/common/math.c',
     'src/renderer/cvar_sync.c',
     'src/renderer/dds.c',
+    'src/renderer/shadow_frontend.c',
     'src/renderer/view_setup.c',
     'src/shared/shared.c',
   ]

@@ -957,16 +957,56 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
 
     if (bsp->vis && bsp->visrowsize > 0 && bsp->vis->numclusters > 0 &&
         bsp->vis->numclusters <= MAX_MAP_CLUSTERS) {
-        size_t matrix_size = (size_t)bsp->visrowsize * (size_t)bsp->vis->numclusters;
-        byte *pvs_matrix = Z_Mallocz(matrix_size);
-        visrow_t row;
+        size_t rowsize = (size_t)bsp->visrowsize;
+        size_t numclusters = (size_t)bsp->vis->numclusters;
+        if (rowsize <= SIZE_MAX / numclusters) {
+            size_t matrix_size = rowsize * numclusters;
+            byte *pvs_matrix = Z_Mallocz(matrix_size);
+            byte *pvs2_matrix = Z_Mallocz(matrix_size);
+            visrow_t row;
 
-        for (uint32_t cluster = 0; cluster < bsp->vis->numclusters; cluster++) {
-            BSP_ClusterVis(bsp, &row, (int)cluster, DVIS_PVS);
-            memcpy(pvs_matrix + (size_t)bsp->visrowsize * cluster, row.b, bsp->visrowsize);
+            for (uint32_t cluster = 0; cluster < bsp->vis->numclusters; cluster++) {
+                BSP_ClusterVis(bsp, &row, (int)cluster, DVIS_PVS);
+                memcpy(pvs_matrix + rowsize * cluster, row.b, rowsize);
+            }
+
+            // Build 2-hop PVS (PVS2): union of PVS(k) for every cluster k in PVS(c).
+            // Used by the shadow frontend so local lights around doorways and corners
+            // stay active while their influence sphere touches the viewer's PVS.
+            for (uint32_t cluster = 0; cluster < bsp->vis->numclusters; cluster++) {
+                const byte *src = pvs_matrix + rowsize * cluster;
+                byte *dst = pvs2_matrix + rowsize * cluster;
+                memcpy(dst, src, rowsize);
+
+                for (size_t byte_idx = 0; byte_idx < rowsize; byte_idx++) {
+                    byte bits = src[byte_idx];
+                    if (!bits)
+                        continue;
+
+                    for (int bit = 0; bit < 8; bit++) {
+                        if (!(bits & (1u << bit)))
+                            continue;
+                        uint32_t other = (uint32_t)(byte_idx * 8 + (size_t)bit);
+                        if (other >= bsp->vis->numclusters || other == cluster)
+                            continue;
+                        const byte *other_row = pvs_matrix + rowsize * other;
+                        size_t j = 0;
+                        for (; j + sizeof(uint64_t) <= rowsize; j += sizeof(uint64_t)) {
+                            uint64_t a, b;
+                            memcpy(&a, dst + j, sizeof(a));
+                            memcpy(&b, other_row + j, sizeof(b));
+                            a |= b;
+                            memcpy(dst + j, &a, sizeof(a));
+                        }
+                        for (; j < rowsize; j++)
+                            dst[j] |= other_row[j];
+                    }
+                }
+            }
+
+            bsp->pvs_matrix = pvs_matrix;
+            bsp->pvs2_matrix = pvs2_matrix;
         }
-
-        bsp->pvs_matrix = pvs_matrix;
     }
 
     List_Append(&bsp_cache, &bsp->entry);
