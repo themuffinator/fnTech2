@@ -403,7 +403,7 @@ fallback_opt = ['default_library=static']
 zlib = dependency('zlib',
   fallback:        'zlib-ng',
   required:        get_option('zlib'),
-  default_options: fallback_opt + [ 'tests=disabled', 'zlib-compat=true', 'force-sse2=true' ],
+  default_options: fallback_opt + [ 'tests=disabled', 'zlib-compat=true' ],
 )
 
 if not zlib.found()
@@ -446,7 +446,7 @@ game_deps = [zlib]
 
 jpeg = dependency('libjpeg',
   required:        get_option('libjpeg'),
-  default_options: fallback_opt + [ 'jpeg-turbo=disabled', 'tests=disabled' ]
+  default_options: fallback_opt + [ 'turbojpeg=disabled', 'tests=disabled' ]
 )
 if jpeg.found()
   if jpeg.type_name() == 'internal'
