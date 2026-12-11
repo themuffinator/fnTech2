@@ -14,6 +14,28 @@ not establish any game's compatibility. Check each profile's runtime and
 interoperability gates in
 [`docs/fntech2/COMPATIBILITY.md`](docs/fntech2/COMPATIBILITY.md).
 
+## Cloning the repository
+
+fnTech2 uses the [`q2proto`](https://github.com/res2k/q2proto) git submodule for
+wire and demo protocol codecs. Clone with submodules included:
+
+```sh
+git clone --recurse-submodules https://github.com/themuffinator/fnTech2.git
+cd fnTech2
+```
+
+If you already cloned without `--recurse-submodules`, initialize the required
+protocol submodule before running `meson setup`:
+
+```sh
+git submodule update --init q2proto
+```
+
+> [!NOTE]
+> The optional `subprojects/rerelease-game` submodule is only needed if you
+> explicitly pass `-Dbuild-rerelease-game=true`. Standard engine-only builds
+> only require `q2proto`.
+
 ## Architecture and native module boundaries
 
 Native Quake II game libraries must match the engine's CPU architecture:

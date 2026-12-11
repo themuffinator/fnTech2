@@ -84,6 +84,12 @@ fnTech3 unified feature set:
 
 ## 3. Getting Started
 
+Clone the repository with its required `q2proto` submodule:
+
+```sh
+git clone --recurse-submodules https://github.com/themuffinator/fnTech2.git
+```
+
 Build `fntech2` and `fntech2.ded` using the
 [Build Guide](BUILD.md), then launch with an explicit profile, read-only game
 folder (`basedir`), and isolated writable folder (`homedir`).
