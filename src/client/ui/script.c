@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "ui.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 
 static menuSound_t Activate(menuCommon_t *self)
 {
@@ -391,15 +392,44 @@ static void Parse_Bitmap(menuFrameWork_t *menu)
         return;
     }
 
+    const char *pic_name = Cmd_Argv(cmd_optind);
+    const char *cmd_str = Cmd_ArgsFrom(cmd_optind + 1);
+    if (Com_ActiveGameProfile()->single_player_only &&
+        (!Q_stricmp(pic_name, "m_main_multiplayer") ||
+         !Q_stricmp(cmd_str, "pushmenu multiplayer"))) {
+        return;
+    }
+    qhandle_t pic0 = R_RegisterPic(pic_name);
+    if (!pic0) {
+        /* Graceful text fallback for games (such as Gravity Bone / TFoL)
+         * that omit optional Quake II bitmap menu entries like video. */
+        const char *label = pic_name;
+        if (!Q_strncasecmp(label, "m_main_", 7))
+            label += 7;
+        else if (!Q_strncasecmp(label, "m_", 2))
+            label += 2;
+        menuAction_t *a = UI_Mallocz(sizeof(*a));
+        a->generic.type = MTYPE_ACTION;
+        a->generic.name = UI_CopyString(label);
+        a->generic.activate = Activate;
+        a->generic.uiFlags = UI_LEFT;
+        a->generic.status = UI_CopyString(status);
+        a->cmd = UI_CopyString(cmd_str);
+        Menu_AddItem(menu, a);
+        return;
+    }
+
     b = UI_Mallocz(sizeof(*b));
     b->generic.type = MTYPE_BITMAP;
     b->generic.activate = Activate;
     b->generic.status = UI_CopyString(status);
     b->cmd = UI_CopyString(Cmd_ArgsFrom(cmd_optind + 1));
-    b->pics[0] = R_RegisterPic(Cmd_Argv(cmd_optind));
+    b->pics[0] = pic0;
     if (!altname)
-        altname = va("%s_sel", Cmd_Argv(cmd_optind));
+        altname = va("%s_sel", pic_name);
     b->pics[1] = R_RegisterPic(altname);
+    if (!b->pics[1])
+        b->pics[1] = b->pics[0];
     R_GetPicSize(&b->generic.width, &b->generic.height, b->pics[0]);
 
     Menu_AddItem(menu, b);
@@ -828,7 +858,11 @@ static bool Parse_File(const char *path, int depth)
                         uis.transparent = R_GetPicSize(NULL, NULL, uis.backgroundHandle);
                     }
                 } else if (!strcmp(cmd, "font")) {
-                    uis.fontHandle = R_RegisterFont(Cmd_Argv(1));
+                    qhandle_t font = R_RegisterFont(Cmd_Argv(1));
+                    if (!font)
+                        font = R_RegisterFont("/fonts/default.tga");
+                    if (font)
+                        uis.fontHandle = font;
                 } else if (!strcmp(cmd, "cursor")) {
                     uis.cursorHandle = R_RegisterPic(Cmd_Argv(1));
                     R_GetPicSize(&uis.cursorWidth,

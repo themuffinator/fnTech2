@@ -16,11 +16,23 @@ replace, [`LICENSE`](LICENSE) or the licenses shipped with each dependency.
 - **q2proto** (`q2proto/` submodule): Copyright (C) Frank Richter and
   contributors, pinned at `17cdce41baa1032dee9e79cfe2f110a90f7b13e8`, licensed
   under `GPL-2.0-or-later`.
-- **fnTech3 tooling adaptation**: `scripts/fntech2_meta.py`,
-  `scripts/generate_docs.py`, and `docs/templates/install-readme.html.in` are
-  adapted from [themuffinator/fnTech3](https://github.com/themuffinator/fnTech3)
+- **fnTech3 tooling & launcher adaptation**: `scripts/fntech2_meta.py`,
+  `scripts/generate_docs.py`, `docs/templates/install-readme.html.in`, the
+  unified game manager / profile prober (`inc/common/game_manager.h`,
+  `src/common/game_profile.cpp`), and the native SDL3 + Dear ImGui launcher
+  (`src/launcher/`) are adapted from
+  [themuffinator/fnTech3](https://github.com/themuffinator/fnTech3)
   (`0e007edab1cab21a785e3505b11188ab3641eef3`), licensed under
   `GPL-2.0-or-later`.
+- **KMQuake2 / Blendo Games reference contracts**: `inc/shared/kmq2_game.h`,
+  `src/server/kmq2_proxy/`, `inc/common/kmq2_script.h`,
+  `src/common/kmq2_script.c`, and Blendo client/HUD/renderer extensions are
+  implemented cleanly in fnTech2 using the GPL-2.0-or-later
+  [KMQuake2](https://www.markshan.com/knightmare/),
+  [Blendo Games Gravity Bone](https://github.com/blendogames/gravitybone), and
+  [Blendo Games Thirty Flights of Loving](https://github.com/blendogames/thirtyflightsofloving)
+  source releases as ABI and behavior references. No retail Blendo game data,
+  archives, or native DLLs are redistributed.
 - **WORR renderer & client UX adaptation**: `src/rend_vk/` (Vulkan backend and
   GLSL shaders), shared `inc/renderer/` + `src/renderer/` front-end helpers,
   OpenGL parity updates in `src/refresh/`, and weapon/inventory wheel,
@@ -69,6 +81,7 @@ in `subprojects/`:
 - `libcurl.wrap` (curl License)
 - `ffmpeg.wrap` (LGPL-2.1-or-later / GPL-2.0-or-later configuration)
 - `khr-headers.wrap` (Apache-2.0 / MIT Khronos registry headers)
+- `imgui.wrap` (MIT License, Dear ImGui `v1.92.9b` from [ocornut/imgui](https://github.com/ocornut/imgui), used by `fntech2-launcher`)
 - `recastnavigation.wrap` (zlib License, `Recast` and `Detour` libraries from [recastnavigation/recastnavigation](https://github.com/recastnavigation/recastnavigation))
 - `fmt.wrap` / `jsoncpp.wrap` (used only when optional `build-rerelease-game`
   is explicitly enabled)

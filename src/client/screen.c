@@ -18,6 +18,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_scrn.c -- master for refresh, status bar, console, chat, notify, etc
 
 #include "client.h"
+#include "common/game_profile.h"
+#include "shared/kmq2_game.h"
 
 static cvar_t   *scr_viewsize;
 static cvar_t   *scr_showpause;
@@ -1172,6 +1174,8 @@ static void scr_crosshair_changed(cvar_t *self)
 {
     if (self->integer > 0) {
         scr.crosshair_pic = R_RegisterPic(va("ch%i", self->integer));
+        if (!scr.crosshair_pic && Com_GameIsBlendo() && self->integer != 1)
+            scr.crosshair_pic = R_RegisterPic("ch1");
         ch_scale_changed(ch_scale);
     } else {
         scr.crosshair_pic = 0;
@@ -1230,6 +1234,9 @@ static void scr_font_changed(cvar_t *self)
     if (!scr.font_pic && strcmp(self->string, self->default_string)) {
         Cvar_Reset(self);
         scr.font_pic = R_RegisterFont(self->default_string);
+    }
+    if (!scr.font_pic) {
+        scr.font_pic = R_RegisterFont("/fonts/default.tga");
     }
 }
 
@@ -1459,7 +1466,7 @@ void SCR_Init(void)
     scr_font->changed = scr_font_changed;
     scr_scale = Cvar_Get("scr_scale", "0", CVAR_ARCHIVE);
     scr_scale->changed = scr_scale_changed;
-    scr_crosshair = Cvar_Get("crosshair", "3", CVAR_ARCHIVE);
+    scr_crosshair = Cvar_Get("crosshair", Com_GameIsBlendo() ? "1" : "3", CVAR_ARCHIVE);
     scr_crosshair->changed = scr_crosshair_changed;
 
     scr_netgraph = Cvar_Get("netgraph", "0", 0);
@@ -1632,6 +1639,51 @@ static void SCR_DrawPause(color_t base_color)
     R_DrawPic(x, y, base_color, scr.pause_pic);
 }
 
+static void SCR_DrawBlendoLoading(void)
+{
+    char mapfile[MAX_QPATH];
+    mapfile[0] = '\0';
+
+    if (cl.configstrings[cl.csr.models + 1][0]) {
+        const char *m = cl.configstrings[cl.csr.models + 1];
+        if (!Q_strncasecmp(m, "maps/", 5))
+            m += 5;
+        COM_StripExtension(mapfile, m, sizeof(mapfile));
+    }
+
+    qhandle_t load_pic = 0;
+    const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+    bool is_tfol = prof && !Q_stricmp(prof->key, "tfol");
+    bool is_gb_map = !is_tfol || !Q_stricmp(mapfile, "parlo1") || !Q_stricmp(mapfile, "hof1");
+    if (is_tfol && is_gb_map) {
+        load_pic = R_RegisterPic("/gfx/loadscreen_gb.pcx");
+        if (!load_pic)
+            load_pic = R_RegisterPic("/gfx/loadscreen_gb.jpg");
+    }
+    if (!load_pic)
+        load_pic = R_RegisterPic("/gfx/loadscreen.jpg");
+    if (!load_pic)
+        load_pic = R_RegisterPic("/gfx/loadscreen.pcx");
+
+    if (load_pic) {
+        R_DrawFill32(0, 0, r_config.width, r_config.height,
+                     is_gb_map ? COLOR_BLACK : COLOR_WHITE);
+        int sq = r_config.height;
+        int sx = (r_config.width - sq) / 2;
+        R_DrawStretchPic(sx, 0, sq, sq, COLOR_WHITE, load_pic);
+
+        if (!is_gb_map) {
+            qhandle_t vig = R_RegisterPic("/pics/vignette.tga");
+            if (!vig)
+                vig = R_RegisterPic("/pics/vignette.pcx");
+            if (vig)
+                R_DrawStretchPic(0, 0, r_config.width, r_config.height, COLOR_WHITE, vig);
+        }
+    } else {
+        R_DrawFill32(0, 0, r_config.width, r_config.height, COLOR_BLACK);
+    }
+}
+
 static void SCR_DrawLoading(void)
 {
     int x, y, w, h;
@@ -1640,6 +1692,11 @@ static void SCR_DrawLoading(void)
         return;
 
     scr.draw_loading = false;
+
+    if (Com_GameIsBlendo()) {
+        SCR_DrawBlendoLoading();
+        return;
+    }
 
     R_SetScale(scr.hud_scale);
 
@@ -1971,6 +2028,184 @@ static void SCR_DrawPOIs(color_t base_color)
     }
 }
 
+static void SCR_DrawBlendoScaledPic(int x, int y, float scale, float alpha, const char *name)
+{
+    qhandle_t pic = R_RegisterPic(name);
+    if (!pic)
+        return;
+    int pw = 0, ph = 0;
+    R_GetPicSize(&pw, &ph, pic);
+    if (pw <= 0 || ph <= 0)
+        return;
+    int w = Q_rint((float)pw * scale);
+    int h = Q_rint((float)ph * scale);
+    color_t col = COLOR_SETA_F(COLOR_WHITE, Q_clipf(alpha, 0.0f, 1.0f));
+    R_DrawStretchPic(x, y, w, h, col, pic);
+}
+
+static void SCR_DrawBlendoHUD(color_t base_color)
+{
+    const player_state_t *ps = &cl.frame.ps;
+    const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+    bool is_tfol = prof && !Q_stricmp(prof->key, "tfol");
+    float base_a = (float)base_color.a / 255.0f;
+
+    /* 1. Letterbox (TFoL RDF_LETTERBOX) & Camera Effect (RDF_CAMERAEFFECT) */
+    if (ps->rdflags & KMQ2_RDF_LETTERBOX) {
+        const float letterbox_ratio = 0.5625f; /* 16:9 */
+        float frac = (1.0f - min(1.0f, ((float)scr.hud_width * letterbox_ratio) / (float)max(scr.hud_height, 1))) * 0.5f;
+        int bar_h = Q_rint((float)scr.hud_height * frac);
+        if (bar_h < scr.hud_height / 12)
+            bar_h = scr.hud_height / 12;
+        R_DrawFill32(0, 0, scr.hud_width, bar_h, COLOR_BLACK);
+        R_DrawFill32(0, scr.hud_height - bar_h, scr.hud_width, bar_h, COLOR_BLACK);
+        return;
+    }
+
+    if (is_tfol && (ps->rdflags & KMQ2_RDF_CAMERAEFFECT)) {
+        qhandle_t cam = R_RegisterPic("/gfx/2d/cameraeffect.tga");
+        if (cam)
+            R_DrawStretchPic(0, 0, scr.hud_width, scr.hud_height, COLOR_WHITE, cam);
+        return;
+    }
+
+    /* 2. Fullscreen vignette */
+    qhandle_t vig = is_tfol ? R_RegisterPic("/pics/vignette.pcx") : R_RegisterPic("/pics/vignette.tga");
+    if (!vig)
+        vig = is_tfol ? R_RegisterPic("/pics/vignette.tga") : R_RegisterPic("/pics/vignette.pcx");
+    if (vig) {
+        float vig_a = (is_tfol ? 0.8f : 0.7f) * base_a;
+        R_DrawStretchPic(0, 0, scr.hud_width, scr.hud_height, COLOR_SETA_F(COLOR_WHITE, vig_a), vig);
+    }
+
+    /* Unit scale relative to a 480px tall virtual HUD */
+    float unit = (float)scr.hud_height / 480.0f;
+
+    /* 3. Opening title card (STAT_HINTTITLE) */
+    int hint = ps->stats[KMQ2_STAT_HINTTITLE];
+    if (hint > 0) {
+        float alpha = Q_clipf((float)hint * 0.01f, 0.0f, 1.0f) * base_a;
+        char mapfile[MAX_QPATH];
+        mapfile[0] = '\0';
+        if (cl.configstrings[cl.csr.models + 1][0]) {
+            const char *m = cl.configstrings[cl.csr.models + 1];
+            if (!Q_strncasecmp(m, "maps/", 5))
+                m += 5;
+            COM_StripExtension(mapfile, m, sizeof(mapfile));
+        }
+
+        if (!is_tfol || !Q_stricmp(mapfile, "parlo1")) {
+            qhandle_t pic = R_RegisterPic("hint_title");
+            if (pic) {
+                int pw = 0, ph = 0;
+                R_GetPicSize(&pw, &ph, pic);
+                if (pw > 0 && ph > 0) {
+                    int w = Q_rint((float)pw * unit * 0.7f);
+                    int h = Q_rint((float)ph * unit * 0.7f);
+                    R_DrawStretchPic((scr.hud_width - w) / 2, (scr.hud_height - h) / 2,
+                                     w, h, COLOR_SETA_F(COLOR_WHITE, alpha), pic);
+                }
+            }
+        } else {
+            qhandle_t title = R_RegisterPic("title");
+            if (title) {
+                int pw = 0, ph = 0;
+                R_GetPicSize(&pw, &ph, title);
+                int w = Q_rint((float)pw * unit * 0.65f);
+                int h = Q_rint((float)ph * unit * 0.65f);
+                R_DrawStretchPic(scr.hud_width - w - Q_rint(40.0f * unit),
+                                 (scr.hud_height - h) / 2,
+                                 w, h, COLOR_SETA_F(COLOR_WHITE, alpha), title);
+            }
+            qhandle_t copy = R_RegisterPic("copyright");
+            if (copy) {
+                int pw = 0, ph = 0;
+                R_GetPicSize(&pw, &ph, copy);
+                int w = Q_rint((float)pw * unit * 0.65f);
+                int h = Q_rint((float)ph * unit * 0.65f);
+                R_DrawStretchPic((scr.hud_width - w) / 2,
+                                 scr.hud_height - h - Q_rint(24.0f * unit),
+                                 w, h, COLOR_SETA_F(COLOR_WHITE, alpha), copy);
+            }
+        }
+    }
+
+    /* 4. Status overlays (STAT_HUDMSG) */
+    int hudmsg = ps->stats[KMQ2_STAT_HUDMSG];
+    if (hudmsg == 1) {
+        qhandle_t pic = R_RegisterPic("contractcomplete");
+        if (pic) {
+            int pw = 0, ph = 0;
+            R_GetPicSize(&pw, &ph, pic);
+            int w = Q_rint((float)pw * unit * 0.5f);
+            int h = Q_rint((float)ph * unit * 0.5f);
+            R_DrawStretchPic((scr.hud_width - w) / 2, (scr.hud_height - h) / 2,
+                             w, h, COLOR_SETA_F(COLOR_WHITE, base_a), pic);
+        }
+    } else if (hudmsg == 2) {
+        SCR_DrawBlendoScaledPic(Q_rint(4.0f * unit), scr.hud_height - Q_rint(64.0f * unit),
+                                unit * 0.35f, base_a, "find_exit");
+    } else if (hudmsg == 3) {
+        SCR_DrawBlendoScaledPic(scr.hud_width - Q_rint(128.0f * unit),
+                                scr.hud_height - Q_rint(128.0f * unit),
+                                unit * 0.8f, base_a, "drunk");
+    }
+
+    /* 5. Camera viewfinder (STAT_SELECTED_ITEM == 12) */
+    if (ps->stats[STAT_SELECTED_ITEM] == 12) {
+        qhandle_t vf = R_RegisterPic("/pics/viewfinder.tga");
+        if (vf)
+            R_DrawStretchPic(0, 0, scr.hud_width, scr.hud_height, COLOR_WHITE, vf);
+        if (ps->stats[KMQ2_STAT_PHOTOCOUNT] > 0) {
+            char pcount[48];
+            Q_snprintf(pcount, sizeof(pcount), "%d of %d Photos",
+                       ps->stats[KMQ2_STAT_PHOTOCOUNT], ps->stats[KMQ2_STAT_MAXPHOTOS]);
+            SCR_DrawString(scr.hud_width / 2, scr.hud_height - Q_rint(24.0f * unit),
+                           UI_CENTER | UI_DROPSHADOW, COLOR_WHITE, pcount);
+        }
+    }
+
+    /* 6. Weapon inventory selector box (STAT_WEAPBOX > 0) */
+    int weapbox = ps->stats[KMQ2_STAT_WEAPBOX];
+    if (weapbox > 0) {
+        float adj = (weapbox < 20) ? (0.05f * (float)weapbox) : 1.0f;
+        int selected = ps->stats[STAT_SELECTED_ITEM];
+        int box_x = scr.hud_width - Q_rint(80.0f * unit);
+        int name_x = scr.hud_width - Q_rint(140.0f * unit);
+        int num_x = scr.hud_width - Q_rint(33.0f * unit);
+
+        for (int i = 0; i < MAX_ITEMS; i++) {
+            if (!cl.cgame_data.inventory[i])
+                continue;
+
+            bool is_sel = (i == selected);
+            float alpha = (is_sel ? 1.0f : 0.55f) * adj * base_a;
+            float boxalpha = (is_sel ? 1.0f : 0.4f) * adj * base_a;
+            int box_y = Q_rint((-560.0f + 64.0f * (float)i) * unit);
+
+            const char *picname = "w_camera";
+            if (i == 9)       picname = "w_freon";
+            else if (i == 10) picname = "w_hammer";
+            else if (i == 11) picname = "w_drill";
+
+            SCR_DrawBlendoScaledPic(box_x, box_y, unit * 0.45f, boxalpha,
+                                    is_sel ? "w_box_sel" : "w_box");
+            SCR_DrawBlendoScaledPic(box_x, box_y, unit * 0.45f, alpha, picname);
+
+            char num[8];
+            Q_snprintf(num, sizeof(num), "%i", i - 8);
+            SCR_DrawString(num_x, Q_rint((-535.0f + 64.0f * (float)i) * unit),
+                           UI_DROPSHADOW, COLOR_SETA_F(COLOR_WHITE, alpha), num);
+
+            if (is_sel) {
+                char label_pic[32];
+                Q_snprintf(label_pic, sizeof(label_pic), "%s_name", picname);
+                SCR_DrawBlendoScaledPic(name_x, box_y, unit * 0.45f, alpha, label_pic);
+            }
+        }
+    }
+}
+
 static void SCR_DrawCrosshair(color_t base_color)
 {
     int x, y;
@@ -1980,6 +2215,41 @@ static void SCR_DrawCrosshair(color_t base_color)
     if (cl.frame.ps.stats[STAT_LAYOUTS] & (LAYOUTS_HIDE_HUD | LAYOUTS_HIDE_CROSSHAIR))
         return;
 
+    if (Com_GameIsBlendo()) {
+        const player_state_t *ps = &cl.frame.ps;
+        if (ps->stats[STAT_HEALTH] <= 0 ||
+            ps->stats[KMQ2_STAT_HUDMSG] == 1 ||
+            ps->stats[STAT_SELECTED_ITEM] == 12 ||
+            ps->stats[KMQ2_STAT_HINTTITLE] > 0 ||
+            (ps->rdflags & (KMQ2_RDF_LETTERBOX | KMQ2_RDF_CAMERAEFFECT))) {
+            return;
+        }
+
+        if (ps->stats[KMQ2_STAT_USEABLE] >= 1) {
+            qhandle_t finger = R_RegisterPic("/gfx/m_cur_hover.tga");
+            int fw = max(16, Q_rint((float)scr.hud_width * 0.035f));
+            int fh = max(24, Q_rint((float)scr.hud_height * 0.10f));
+            if (finger) {
+                R_DrawStretchPic((scr.hud_width - fw) / 2, (scr.hud_height - fh) / 2,
+                                 fw, fh, COLOR_WHITE, finger);
+            }
+
+            const char *key = Key_GetBinding("+use");
+            char keybuf[32];
+            if (key && key[0]) {
+                Q_strlcpy(keybuf, key, sizeof(keybuf));
+                if (!keybuf[1] && keybuf[0] >= 'a' && keybuf[0] <= 'z')
+                    keybuf[0] = (char)(keybuf[0] - 'a' + 'A');
+            } else {
+                Q_strlcpy(keybuf, "???", sizeof(keybuf));
+            }
+
+            SCR_DrawString(scr.hud_width / 2, (scr.hud_height / 2) + (fh / 2) + 4,
+                           UI_CENTER | UI_DROPSHADOW, COLOR_WHITE, keybuf);
+            return;
+        }
+    }
+
     SCR_DrawPOIs(base_color);
 
     x = (scr.hud_width - scr.crosshair_width) / 2;
@@ -1988,12 +2258,14 @@ static void SCR_DrawCrosshair(color_t base_color)
     color_t crosshair_color = scr.crosshair_color;
     crosshair_color.a = (crosshair_color.a * base_color.a) / 255;
 
-    R_DrawStretchPic(x + ch_x->integer,
-                     y + ch_y->integer,
-                     scr.crosshair_width,
-                     scr.crosshair_height,
-                     crosshair_color,
-                     scr.crosshair_pic);
+    if (scr.crosshair_pic) {
+        R_DrawStretchPic(x + ch_x->integer,
+                         y + ch_y->integer,
+                         scr.crosshair_width,
+                         scr.crosshair_height,
+                         crosshair_color,
+                         scr.crosshair_pic);
+    }
 
     SCR_DrawHitMarker(crosshair_color);
 
@@ -2015,6 +2287,10 @@ static void SCR_Draw2D(void)
     
     // the rest of 2D elements share common alpha
     color_t color = COLOR_SETA_F(COLOR_WHITE, Cvar_ClampValue(scr_alpha, 0, 1));
+
+    // Blendo Games vignette / title cards / viewfinder / weapon box / letterbox
+    if (Com_GameIsBlendo())
+        SCR_DrawBlendoHUD(color);
 
     // crosshair has its own color and alpha
     SCR_DrawCrosshair(color);

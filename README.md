@@ -12,7 +12,7 @@
   <a href="LICENSE"><img alt="GPL-2.0 License" src="https://img.shields.io/badge/License-GPL--2.0-c2410c?style=for-the-badge"></a>
 </p>
 
-*Initial targets: Quake II (retail, mission packs, demos, and Q2Test) and Quake II Rerelease · Base version: `0.1.0` · Current build: `0.1.0`*
+*Initial targets: Quake II (retail, mission packs, demos, and Q2Test), Quake II Rerelease, Gravity Bone, and Thirty Flights of Loving · Base version: `0.1.0` · Current build: `0.1.0`*
 
 </div>
 
@@ -46,6 +46,8 @@ release) and draws architectural and UX inspiration from
 | Quake II Demo (all official shareware / demo releases, `3.05`–`3.20`) | `q2-demo` (`q2demo`) | **Experimental** — profile registered and selectable in every build; demo-version protocol, archive, and module gates remain open ([Games Guide](docs/GAMES.md#quake-ii-demo-q2-demo)). |
 | Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`) | **Experimental** — profile registered and selectable in every build; pre-release contract audit and all runtime gates remain open ([Games Guide](docs/GAMES.md#quake-ii-test-q2-test)). |
 | Quake II Rerelease (2023 Nightdive / id Software) | `q2re` (`quake2re`) | **Experimental** — inherited `q2repro` baseline; profile registered and selectable in every build; full compatibility and interop gates remain open ([Games Guide](docs/GAMES.md#quake-ii-rerelease-q2re)). |
+| Gravity Bone (2008 Blendo Games / KMQuake2) | `gravitybone` (`gb`) | **Playable (Win32 x86)** — live-verified on OpenGL & Vulkan with retail `kmq2gamex86.dll` (`parlo1`, `hof1`, `b01.roq+hof1`, VFS OGG music, `.script` materials, in-session save/load); full playthrough sign-off open ([Games Guide](docs/GAMES.md#gravity-bone-gravitybone)). |
+| Thirty Flights of Loving (2012 Blendo Games / KMQuake2) | `tfol` (`thirtyflightsofloving`) | **ABI-verified (Win32 x86 / Win64 & Linux x64)** — 59-import KMQuake2 0.20 proxy, HUD, commentary, and `.script` GL/VK parity implemented and ABI-probed; retail TFoL asset verification awaits a user-supplied install ([Games Guide](docs/GAMES.md#thirty-flights-of-loving-tfol)). |
 
 **No game is finished yet.** The [Games Guide](docs/GAMES.md) states plainly
 what each profile expects and what is currently verified, and the
@@ -61,11 +63,12 @@ reads them without modifying them.
 Inherited from `q2repro` / `Q2PRO` / `q2proto` and expanding toward the
 fnTech3 unified feature set:
 
-- **Immutable startup game profiles** — one engine for multiple id Tech 2
-  editions (`q2`, `q2-demo`, `q2-test`, `q2re`, and future id Tech 2 titles).
-  Select a profile once at startup via `+set com_gameProfile <key>` before the
-  filesystem, network, or game modules initialize, preventing cross-profile
-  contamination.
+- **Immutable startup game profiles & native launcher** — one engine for
+  multiple id Tech 2 titles (`q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`,
+  `tfol`), plus the standalone SDL3 + Dear ImGui `fntech2-launcher` for
+  read-only Steam/GOG/Xbox/local installation discovery. Select a profile once
+  at startup via `+set com_gameProfile <key>` (or deterministic archive-marker
+  auto-detection) before the filesystem, network, or game modules initialize.
 - **Modular protocol support (`q2proto`)** — vanilla `34`, legacy `26` demos,
   R1Q2 `35`, Q2PRO `36`, Q2REPRO `1038`, and KEX `2022`/`2023` codecs, to be
   extended cleanly for all official Q2 demo/test protocol variants.
@@ -110,6 +113,15 @@ folder (`basedir`), and isolated writable folder (`homedir`).
 # Quake II Demo / Q2Test (Windows x86 build for retail gamex86.dll)
 .\fntech2.exe +set com_gameProfile q2-demo +set basedir "<Quake II Demo folder>" +set homedir ".\.tmp\q2demo-home" +set vid_fullscreen 0
 .\fntech2.exe +set com_gameProfile q2-test +set basedir "<Q2Test folder>" +set homedir ".\.tmp\q2test-home" +set vid_fullscreen 0
+
+# Gravity Bone (Windows x86 build for retail kmq2gamex86.dll)
+.\fntech2.exe +set com_gameProfile gravitybone +set basedir "<Gravity Bone folder>" +set homedir ".\.tmp\gb-home" +set vid_fullscreen 0
+
+# Thirty Flights of Loving (Windows x64 or x86 build matching kmq2gamex64/x86.dll)
+.\fntech2.exe +set com_gameProfile tfol +set basedir "<Thirty Flights of Loving folder>" +set homedir ".\.tmp\tfol-home" +set vid_fullscreen 0
+
+# Or launch the native desktop game manager
+.\fntech2-launcher.exe
 ```
 
 Run `gameList` in the console to inspect every registered profile, its aliases,
@@ -131,10 +143,13 @@ record.
 
 ### Player guides
 
+- [Launcher Guide](docs/LAUNCHER.md) — discovering installed games and
+  launching profiles with `fntech2-launcher`.
 - [Getting Started](docs/GETTING_STARTED.md) — launching profiles, home
   folders, console basics, and dedicated servers.
-- [Games Guide](docs/GAMES.md) — `q2`, `q2-demo`, `q2-test`, and `q2re`
-  requirements, architecture boundaries, and current status.
+- [Games Guide](docs/GAMES.md) — `q2`, `q2-demo`, `q2-test`, `q2re`,
+  `gravitybone`, and `tfol` requirements, architecture boundaries, and current
+  status.
 
 ### Technical and maintainer docs
 

@@ -31,7 +31,9 @@ static void skip_vdf_value(const char **file_contents)
 
     if (!strcmp(value, "{")) {
         while (true) {
-            COM_Parse(file_contents);
+            char *key = COM_Parse(file_contents);
+            if (!*key || !strcmp(key, "}"))
+                return;
             skip_vdf_value(file_contents);
         }
     }
@@ -137,14 +139,19 @@ static bool find_steam_app_path(const char *app_id, char *out_dir, size_t out_di
     long len = ftell(libraryfolders);
     fseek(libraryfolders, 0, SEEK_SET);
 
-    char *file_contents = Z_Malloc(len + 1);
+    if (len <= 0) {
+        fclose(libraryfolders);
+        return false;
+    }
+
+    char *file_contents = Z_Malloc((size_t)len + 1);
     file_contents[len] = '\0';
 
-    size_t file_read = fread((void *) file_contents, 1, len, libraryfolders);
+    size_t file_read = fread((void *) file_contents, 1, (size_t)len, libraryfolders);
 
     fclose(libraryfolders);
 
-    if (file_read != len) {
+    if (file_read != (size_t)len) {
         Com_EPrintf("Error reading libraryfolders.vdf.\n");
         result = false;
         goto exit;
@@ -160,6 +167,92 @@ exit:
 }
 
 #define QUAKE_II_STEAM_APP_ID           "2320"
+
+static bool parse_appmanifest_installdir(const char *library_dir, const char *app_id, char *out_installdir, size_t out_size)
+{
+    char acf_path[MAX_OSPATH];
+    if (Q_snprintf(acf_path, sizeof(acf_path), "%s/steamapps/appmanifest_%s.acf", library_dir, app_id) >= sizeof(acf_path))
+        return false;
+
+    FILE *fp = fopen(acf_path, "rb");
+    if (!fp)
+        return false;
+
+    fseek(fp, 0, SEEK_END);
+    long len = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (len <= 0 || len > 1024 * 1024) {
+        fclose(fp);
+        return false;
+    }
+
+    char *buf = Z_Malloc((size_t)len + 1);
+    size_t nread = fread(buf, 1, (size_t)len, fp);
+    fclose(fp);
+    if (nread != (size_t)len) {
+        Z_Free(buf);
+        return false;
+    }
+    buf[len] = '\0';
+
+    bool found = false;
+    const char *p = buf;
+    while (true) {
+        char *tok = COM_Parse(&p);
+        if (!*tok)
+            break;
+        if (!Q_stricmp(tok, "installdir")) {
+            COM_ParseToken(&p, out_installdir, out_size, PARSE_FLAG_ESCAPE);
+            found = out_installdir[0] != '\0';
+            break;
+        }
+    }
+
+    Z_Free(buf);
+    return found;
+}
+
+bool Steam_FindAppPath(const char *app_id, const char *install_dir, char *out_dir, size_t out_dir_length)
+{
+    char library_dir[MAX_OSPATH];
+    if (!app_id || !app_id[0] || !out_dir || out_dir_length == 0)
+        return false;
+
+    if (!find_steam_app_path(app_id, library_dir, sizeof(library_dir)))
+        return false;
+
+    char manifest_dir[MAX_OSPATH] = { 0 };
+    const char *folder = install_dir;
+    if (parse_appmanifest_installdir(library_dir, app_id, manifest_dir, sizeof(manifest_dir)))
+        folder = manifest_dir;
+    if (!folder || !folder[0])
+        return false;
+
+    if (Q_snprintf(out_dir, out_dir_length, "%s/steamapps/common/%s", library_dir, folder) >= out_dir_length)
+        return false;
+
+    return os_access(out_dir, F_OK) == 0;
+}
+
+bool Steam_FindProfilePath(const fntech2_game_profile_t *profile, char *out_dir, size_t out_dir_length)
+{
+    if (!profile || !profile->steam_app_id || !out_dir || out_dir_length == 0)
+        return false;
+
+    if (!Steam_FindAppPath(profile->steam_app_id, profile->steam_install_dir, out_dir, out_dir_length))
+        return false;
+
+    if (profile->steam_subdir && profile->steam_subdir[0]) {
+        char sub[MAX_OSPATH];
+        if (Q_snprintf(sub, sizeof(sub), "%s" PATH_SEP_STRING "%s", out_dir, profile->steam_subdir) >= sizeof(sub))
+            return false;
+        if (os_access(sub, F_OK) != 0)
+            return false;
+        Q_strlcpy(out_dir, sub, out_dir_length);
+    }
+
+    return true;
+}
 
 bool Steam_FindQuake2Path(rerelease_mode_t rr_mode, char *out_dir, size_t out_dir_length)
 {

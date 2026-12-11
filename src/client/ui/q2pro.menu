@@ -378,6 +378,8 @@ end
 begin keys
     title "Key Bindings"
     bind "attack" +attack
+    bind "secondary attack" +attack2
+    bind "use / interact" +use
     bind "next weapon" weapnext
     bind "previous weapon" weapprev
     bind "walk forward" +forward

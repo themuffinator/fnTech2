@@ -575,10 +575,32 @@ static void UI_PopMenu_f(void)
 }
 
 
+static void UI_OpenNamedMenu(const char *name)
+{
+    menuFrameWork_t *menu = UI_FindMenu(name);
+    if (menu)
+        UI_PushMenu(menu);
+}
+
+static void UI_MenuMain_f(void)     { UI_OpenNamedMenu("main"); }
+static void UI_MenuGame_f(void)     { UI_OpenNamedMenu(UI_FindMenu("singleplayer") ? "singleplayer" : "game"); }
+static void UI_MenuLoadGame_f(void) { UI_OpenNamedMenu("loadgame"); }
+static void UI_MenuSaveGame_f(void) { UI_OpenNamedMenu("savegame"); }
+static void UI_MenuOptions_f(void)  { UI_OpenNamedMenu("options"); }
+static void UI_MenuVideo_f(void)    { UI_OpenNamedMenu("video"); }
+static void UI_MenuQuit_f(void)     { Cbuf_AddText(&cmd_buffer, "quit\n"); }
+
 static const cmdreg_t c_ui[] = {
     { "forcemenuoff", UI_ForceMenuOff },
     { "pushmenu", UI_PushMenu_f, UI_PushMenu_c },
     { "popmenu", UI_PopMenu_f },
+    { "menu_main", UI_MenuMain_f },
+    { "menu_game", UI_MenuGame_f },
+    { "menu_loadgame", UI_MenuLoadGame_f },
+    { "menu_savegame", UI_MenuSaveGame_f },
+    { "menu_options", UI_MenuOptions_f },
+    { "menu_video", UI_MenuVideo_f },
+    { "menu_quit", UI_MenuQuit_f },
 
     { NULL, NULL }
 };
@@ -623,6 +645,9 @@ void UI_Init(void)
     UI_ModeChanged();
 
     uis.fontHandle = R_RegisterFont("conchars");
+    if (!uis.fontHandle) {
+        uis.fontHandle = R_RegisterFont("/fonts/default.tga");
+    }
     uis.cursorHandle = R_RegisterPic("ch1");
     R_GetPicSize(&uis.cursorWidth, &uis.cursorHeight, uis.cursorHandle);
 

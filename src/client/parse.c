@@ -101,7 +101,7 @@ CL_Configstrings_init
 precondition: csr has been set. Initializes the array of configstrings so that they point to the right place in memory.
 */
 static void CL_Configstrings_init(void) {
-    for (size_t i = 0; i < MAX_CONFIGSTRINGS; i++) {
+    for (size_t i = 0; i < MAX_MAX_CONFIGSTRINGS; i++) {
         cl.configstrings[i] = cl.configstring_mem + i * cl.csr.configstring_size;
     }
 }

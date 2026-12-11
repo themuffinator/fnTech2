@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_main.c  -- client main loop
 
 #include "client.h"
+#include "common/game_manager.h"
 
 #include "q2proto/q2proto.h"
 
@@ -2355,11 +2356,14 @@ static void CL_WriteConfig(void)
 {
     qhandle_t f;
     int ret;
+    const char *cfg_name = Com_GameConfigFile();
+    if (!cfg_name || !cfg_name[0])
+        cfg_name = COM_CONFIG_CFG;
 
-    ret = FS_OpenFile(COM_CONFIG_CFG, &f, FS_MODE_WRITE | FS_FLAG_TEXT);
+    ret = FS_OpenFile(cfg_name, &f, FS_MODE_WRITE | FS_FLAG_TEXT);
     if (!f) {
         Com_EPrintf("Couldn't open %s for writing: %s\n",
-                    COM_CONFIG_CFG, Q_ErrorString(ret));
+                    cfg_name, Q_ErrorString(ret));
         return;
     }
 
@@ -2369,7 +2373,7 @@ static void CL_WriteConfig(void)
     Cvar_WriteVariables(f, CVAR_ARCHIVE, false);
 
     if (FS_CloseFile(f))
-        Com_EPrintf("Error writing %s\n", COM_CONFIG_CFG);
+        Com_EPrintf("Error writing %s\n", cfg_name);
 }
 
 /*

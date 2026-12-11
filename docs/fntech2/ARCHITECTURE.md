@@ -36,23 +36,30 @@ and black-box interoperability against user-supplied legitimate installations.
 
 ### The catalog
 
-[`inc/common/game_profile.h`](../../inc/common/game_profile.h) and
-[`src/common/game_profile.c`](../../src/common/game_profile.c) define the
-static profile catalog and immutable startup selector. Each catalog entry owns
-its compatibility-sensitive identity: canonical key and aliases, display title,
-base directory, store auto-discovery policy (`rerelease_mode_t`), expected
-retail game-module ABI and architecture, and supported protocol families.
+[`inc/common/game_manager.h`](../../inc/common/game_manager.h),
+[`inc/common/game_profile.h`](../../inc/common/game_profile.h),
+[`src/common/game_profile.cpp`](../../src/common/game_profile.cpp), and
+[`src/common/game_profile_engine.c`](../../src/common/game_profile_engine.c)
+define the static profile catalog, deterministic archive-marker probing
+(`Com_ProbeGameProfileMarkers`), archive/module precedence rules, and immutable
+startup selector. Each catalog entry owns its compatibility-sensitive identity:
+canonical key and aliases, display title, base directory, profile-scoped config
+names, archive flags (`.pak`, `.pkz`, `.pk3`, `.kpf`), store auto-discovery
+policy, expected retail game-module ABI and architecture, single-player
+enforcement (`single_player_only`), and supported protocol families.
 
-| Profile | Aliases | Base directory | Rerelease discovery | Primary protocols (`q2proto`) | Retail module ABI / arch |
+| Profile | Aliases | Base directory | Discovery mode | Primary protocols (`q2proto`) | Retail module ABI / arch |
 | --- | --- | --- | --- | --- | --- |
-| `q2` | `quake2`, `q2-retail` | `baseq2` | Classic (`0`) | Vanilla `34` (R1Q2 `35`, Q2PRO `36`, legacy `26` demos) | Classic `GetGameAPI` v3 (`gamex86.dll`, Windows x86) |
+| `q2` | `quake2`, `q2-retail` | `baseq2` | Classic Steam/GOG/local | Vanilla `34` (R1Q2 `35`, Q2PRO `36`, legacy `26` demos) | Classic `GetGameAPI` v3 (`gamex86.dll`, Windows x86) |
 | `q2-demo` | `q2demo`, `quake2-demo` | `baseq2` | Explicit (`-1`) | Legacy demo `26`–`34` (audit open) | Classic demo `GetGameAPI` v3 (`gamex86.dll`, Windows x86) |
 | `q2-test` | `q2test`, `quake2-test` | `baseq2` | Explicit (`-1`) | Pre-release `q2test` (audit open) | Pre-release `GetGameAPI` (`gamex86.dll`, Windows x86) |
-| `q2re` | `quake2re`, `q2-rerelease`, `rerelease` | `baseq2` | Rerelease (`1`) | `Q2REPRO` (`1038`), `KEX` (`2023`), `KEX_DEMOS` (`2022`) | Rerelease `GetGameAPI` + `GetCGameAPI` (`game_x64.dll`, Windows x64) |
+| `q2re` | `quake2re`, `q2-rerelease`, `rerelease` | `baseq2` | Rerelease Steam/GOG/Xbox | `Q2REPRO` (`1038`), `KEX` (`2023`), `KEX_DEMOS` (`2022`) | Rerelease `GetGameAPI` + `GetCGameAPI` (`game_x64.dll`, Windows x64) |
+| `gravitybone` | `gb`, `gravity-bone` | `baseq2` | Steam App `974090` / local | KMQuake2 ABI (loopback `1038`, SP-only) | KMQuake2 `GetGameAPI` v3, 47 imports (`kmq2gamex86.dll`, Windows x86) |
+| `tfol` | `thirtyflightsofloving`, `thirty-flights-of-loving`, `thirtyflights` | `baseq2` | Steam App `214700` / local | KMQuake2 ABI (loopback `1038`, SP-only) | KMQuake2 0.20 `GetGameAPI` v3, 59 imports (`kmq2gamex86.dll` x86 / `kmq2gamex64.{dll,so,dylib}` x64) |
 
-### Selection and immutability
+### Selection, launcher, and immutability
 
-`Com_InitGameProfile` in [`src/common/game_profile.c`](../../src/common/game_profile.c)
+`Com_InitGameProfile` in [`src/common/game_profile_engine.c`](../../src/common/game_profile_engine.c)
 runs from `Qcommon_Init` ([`src/common/common.c`](../../src/common/common.c))
 after early command-line `+set` parsing and `Sys_Init`, and strictly before
 `FS_Init`, network initialization, or module loading:
@@ -60,11 +67,11 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
 1. `com_gameProfile` is registered `CVAR_NOSET` with default `"auto"`.
    An explicit canonical key or alias wins. An unknown value terminates
    immediately with `ERR_FATAL` listing valid profiles.
-2. With `"auto"`, legacy `+set com_rerelease 0` resolves to `q2`, and
-   `+set com_rerelease 1` (or default) resolves to `q2re`. Explicit
-   `+set com_rerelease -1` keeps the resolved profile while disabling store
-   auto-detection. Full installation-marker probing is planned in
-   [Roadmap Track PROF-02](roadmap/foundation.md).
+2. With `"auto"`, fnTech2 probes archive markers (`pak0.pak`, `pak0.pk3`,
+   `Q2Game.kpf`) in `basedir`, application directories, and store paths via
+   `Com_DetectGameProfile`, rejecting mixed or contradictory installations
+   explicitly. Legacy `+set com_rerelease` is bridged into startup selection
+   and locked read-only once activated.
 3. Activation locks the internal active-profile pointer permanently for the
    process lifetime; any second activation attempt targeting a different
    profile triggers `ERR_FATAL`. After `Com_AddEarlyCommands(true)` finishes,
@@ -72,6 +79,10 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
    `com_rerelease`.
 4. `gameList` prints the catalog, aliases, architecture boundaries, and active
    selection in the console.
+5. The standalone SDL3 + Dear ImGui launcher (`src/launcher/`, built as
+   `fntech2-launcher`) shares the exact same `game_profile.cpp` marker prober
+   to discover Steam/GOG/Xbox/local/manual installs read-only and launch
+   `fntech2` with explicit `+set com_gameProfile` and `+set basedir`.
 
 ## Boundaries and subsystems
 
@@ -87,18 +98,27 @@ Windows `Saved Games` rerelease path.
 
 ### Game modules (`sgame` and `cgame`)
 
-- [`src/common/gamedll.c`](../../src/common/gamedll.c) resolves game DLLs/SOs.
+- [`src/common/gamedll.c`](../../src/common/gamedll.c) resolves profile-scoped
+  game DLLs/SOs (`gamex86`, `game_x64`, `kmq2gamex86`, `kmq2gamex64`) with
+  explicit architecture diagnostics.
 - [`src/server/game.c`](../../src/server/game.c) hosts the server game
   boundary, delegating classic API v3 modules through
   [`src/server/game3_proxy/game3_proxy.c`](../../src/server/game3_proxy/game3_proxy.c)
-  and [`src/common/game3_convert.c`](../../src/common/game3_convert.c).
+  and [`src/common/game3_convert.c`](../../src/common/game3_convert.c), and
+  delegating Blendo / KMQuake2 modules (`gravitybone`, `tfol`) through the
+  isolated proxy in [`inc/shared/kmq2_game.h`](../../inc/shared/kmq2_game.h)
+  and [`src/server/kmq2_proxy/`](../../src/server/kmq2_proxy/kmq2_proxy.c)
+  (handling 59 `game_import_t` entries, shadow `kmq2_cvar_t`, `LARGE_MAP_SIZE`
+  `Kmq2_Pmove` + TFoL 4× fly speed, `svc_fog (21 → 27)` translation, custom
+  Blendo TE tunneling, `renderfx` bit remapping, and save/load bridging).
+- [`inc/common/kmq2_script.h`](../../inc/common/kmq2_script.h) and
+  [`src/common/kmq2_script.c`](../../src/common/kmq2_script.c) parse KMQuake2
+  model `.script` files shared across both OpenGL (`src/refresh/mesh.c`) and
+  Vulkan (`src/rend_vk/vk_entity.c`).
 - [`src/client/cgame.c`](../../src/client/cgame.c) and
   [`src/client/cgame_classic.c`](../../src/client/cgame_classic.c) host
-  rerelease `GetCGameAPI` and classic client-side presentation respectively.
-- Because classic retail Q2/demo/test modules are 32-bit Windows x86 while
-  retail Q2RE modules are 64-bit Windows x64, profile-scoped module probing and
-  clear architecture diagnostics are tracked in
-  [Roadmap Track PROF-03](roadmap/foundation.md).
+  rerelease `GetCGameAPI` and classic/Blendo client-side presentation
+  respectively.
 
 ### Protocols and demos (`q2proto`)
 

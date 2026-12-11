@@ -613,6 +613,22 @@ static void SCR_ExecuteLayoutString(vrect_t hud_vrect, const char *s, int32_t pl
             continue;
         }
 
+        if (!strcmp(token, "picn2")) {
+            // Blendo Games fullscreen letterboxed card overlay
+            token = COM_Parse(&s);
+            const rgba_t backdrop = { .r = 0, .g = 0, .b = 0, .a = 180 };
+            cgi.SCR_DrawColorPic(hud_vrect.x, hud_vrect.y, hud_vrect.width, hud_vrect.height, "_white", &backdrop);
+            int pw = 0, ph = 0;
+            cgi.Draw_GetPicSize(&pw, &ph, token);
+            if (pw > 0 && ph > 0) {
+                int draw_h = hud_vrect.height;
+                int draw_w = (int)((float)pw * ((float)draw_h / (float)ph));
+                int draw_x = hud_vrect.x + (hud_vrect.width - draw_w) / 2;
+                cgi.SCR_DrawPic(draw_x, hud_vrect.y, draw_w, draw_h, token);
+            }
+            continue;
+        }
+
         if (!strcmp(token, "num")) {
             layout_num(hud_vrect, &s, ps, x, y);
             continue;

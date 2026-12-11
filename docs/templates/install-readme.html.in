@@ -248,8 +248,8 @@
       <p class="lead">${project_name_short} contains no game files or retail game modules. Supply your own legitimate installation and select its profile at startup.</p>
       <div class="steps">
         <article class="step">
-          <h3>Choose a profile</h3>
-          <p>Pass <code>+set com_gameProfile q2re</code> for Quake II Rerelease, <code>q2</code> for classic retail Quake II, <code>q2-demo</code> for official Q2 demos, or <code>q2-test</code> for pre-release Q2Test.</p>
+          <h3>Choose a profile (or run the launcher)</h3>
+          <p>Run <code>${executable_basename}-launcher.exe</code> to auto-discover installed titles, or pass <code>+set com_gameProfile</code> with <code>q2re</code>, <code>q2</code>, <code>q2-demo</code>, <code>q2-test</code>, <code>gravitybone</code>, or <code>tfol</code>.</p>
         </article>
         <article class="step">
           <h3>Point to your game folder</h3>
@@ -260,14 +260,15 @@
           <p>Run <code>${executable_basename}.exe</code> for the client (switch between OpenGL and Vulkan via <strong>Video Setup &rarr; renderer</strong> or <code>+set r_renderer vulkan</code>) or <code>${executable_basename}.ded.exe</code> for a dedicated server. Use <code>gameList</code> in the console to inspect profiles.</p>
         </article>
       </div>
-      <p class="note"><strong>Early bootstrap status:</strong> All four initial profiles are selectable in every build, and no profile has full compatibility sign-off yet. Classic retail Q2/demo/test modules are 32-bit x86 (<code>gamex86.dll</code>); Quake II Rerelease ships 64-bit x64 (<code>game_x64.dll</code>).</p>
+      <p class="note"><strong>Compatibility status:</strong> All six profiles are selectable in every build, and no profile has full compatibility sign-off yet. Classic retail Q2/demo/test (<code>gamex86.dll</code>) and Gravity Bone (<code>kmq2gamex86.dll</code>) modules are 32-bit x86; Quake II Rerelease (<code>game_x64.dll</code>) and 64-bit Thirty Flights of Loving (<code>kmq2gamex64.dll</code>) are 64-bit x64.</p>
     </section>
 
     <section class="section" id="documentation">
       <h2><span>2.</span> Documentation</h2>
       <ul>
+        <li><a href="../docs/LAUNCHER.md">Launcher Guide</a> &mdash; discovering installations with <code>fntech2-launcher</code>.</li>
         <li><a href="../docs/GETTING_STARTED.md">Getting Started</a> &mdash; startup profiles, paths, and console basics.</li>
-        <li><a href="../docs/GAMES.md">Games Guide</a> &mdash; requirements and status for <code>q2</code>, <code>q2-demo</code>, <code>q2-test</code>, and <code>q2re</code>.</li>
+        <li><a href="../docs/GAMES.md">Games Guide</a> &mdash; requirements and status for <code>q2</code>, <code>q2-demo</code>, <code>q2-test</code>, <code>q2re</code>, <code>gravitybone</code>, and <code>tfol</code>.</li>
         <li><a href="../docs/fntech2/COMPATIBILITY.md">Compatibility Ledger</a> &mdash; verified evidence and open gates.</li>
         <li><a href="../docs/fntech2/ARCHITECTURE.md">Architecture Overview</a> &mdash; how profiles, boundaries, and subsystems fit together.</li>
         <li><a href="../BUILD.md">Build Guide</a> &mdash; compiling with Meson and Ninja.</li>

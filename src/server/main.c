@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "server.h"
+#include "common/game_profile.h"
 #include "client/input.h"
 #if USE_CLIENT
 #include "refresh/refresh.h"
@@ -664,6 +665,10 @@ static bool parse_basic_params(const q2proto_connect_t *parsed_connect, conn_par
     p->protocol = q2proto_get_protocol_netver(parsed_connect->protocol);
     p->qport = parsed_connect->qport;
     p->challenge = parsed_connect->challenge;
+
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    if (profile && !Com_GameProfileAllowsProtocol(profile, p->protocol))
+        return reject("Protocol %d is not supported by active game profile '%s'.\n", p->protocol, profile->key);
 
     /* Reject any client that doesn't support the rerelease features -
      * Old clients can't support certain things, particularly
@@ -2131,7 +2136,9 @@ void SV_Init(void)
     Cvar_Get("protocol", STRINGIFY(PROTOCOL_VERSION_DEFAULT), CVAR_SERVERINFO | CVAR_ROM);
 
     Cvar_Get("skill", "1", CVAR_LATCH);
-    Cvar_Get("deathmatch", COM_DEDICATED ? "1" : "0", CVAR_SERVERINFO | CVAR_LATCH);
+    Cvar_Get("deathmatch",
+             (COM_DEDICATED && !Com_ActiveGameProfile()->single_player_only) ? "1" : "0",
+             CVAR_SERVERINFO | CVAR_LATCH);
     Cvar_Get("coop", "0", /*CVAR_SERVERINFO|*/CVAR_LATCH);
     Cvar_Get("cheats", "0", CVAR_SERVERINFO | CVAR_LATCH);
     Cvar_Get("dmflags", va("%i", DF_INSTANT_ITEMS), CVAR_SERVERINFO);

@@ -1,0 +1,470 @@
+/*
+===========================================================================
+Copyright (C) 2026 fnTech2 contributors
+
+This file is part of fnTech2.
+
+fnTech2 is free software; you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2 of the License, or (at your option) any later
+version.
+===========================================================================
+*/
+
+#include "common/game_manager.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace stdfs = std::filesystem;
+
+#define CHECK(cond)                                                               \
+    do {                                                                          \
+        if (!(cond)) {                                                            \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);  \
+            return 1;                                                             \
+        }                                                                         \
+    } while (0)
+
+namespace {
+
+void WriteLE16(std::vector<unsigned char> &buf, uint16_t v)
+{
+    buf.push_back(static_cast<unsigned char>(v & 0xFFu));
+    buf.push_back(static_cast<unsigned char>((v >> 8) & 0xFFu));
+}
+
+void WriteLE32(std::vector<unsigned char> &buf, uint32_t v)
+{
+    WriteLE16(buf, static_cast<uint16_t>(v & 0xFFFFu));
+    WriteLE16(buf, static_cast<uint16_t>((v >> 16) & 0xFFFFu));
+}
+
+bool WritePakFile(const stdfs::path &path, const std::vector<std::pair<std::string, std::string>> &entries)
+{
+    std::error_code ec;
+    stdfs::create_directories(path.parent_path(), ec);
+
+    std::vector<unsigned char> data;
+    data.insert(data.end(), { 'P', 'A', 'C', 'K' });
+    WriteLE32(data, 0); // placeholder dirofs
+    WriteLE32(data, 0); // placeholder dirlen
+
+    struct DirRec {
+        std::string name;
+        uint32_t ofs;
+        uint32_t len;
+    };
+    std::vector<DirRec> recs;
+    for (const auto &kv : entries) {
+        const uint32_t ofs = static_cast<uint32_t>(data.size());
+        data.insert(data.end(), kv.second.begin(), kv.second.end());
+        recs.push_back({ kv.first, ofs, static_cast<uint32_t>(kv.second.size()) });
+    }
+
+    const uint32_t dir_ofs = static_cast<uint32_t>(data.size());
+    const uint32_t dir_len = static_cast<uint32_t>(recs.size() * 64u);
+    for (const auto &r : recs) {
+        unsigned char entry[64] = {};
+        const size_t nlen = r.name.size() < 55u ? r.name.size() : 55u;
+        std::memcpy(entry, r.name.data(), nlen);
+        entry[56] = static_cast<unsigned char>(r.ofs & 0xFFu);
+        entry[57] = static_cast<unsigned char>((r.ofs >> 8) & 0xFFu);
+        entry[58] = static_cast<unsigned char>((r.ofs >> 16) & 0xFFu);
+        entry[59] = static_cast<unsigned char>((r.ofs >> 24) & 0xFFu);
+        entry[60] = static_cast<unsigned char>(r.len & 0xFFu);
+        entry[61] = static_cast<unsigned char>((r.len >> 8) & 0xFFu);
+        entry[62] = static_cast<unsigned char>((r.len >> 16) & 0xFFu);
+        entry[63] = static_cast<unsigned char>((r.len >> 24) & 0xFFu);
+        data.insert(data.end(), entry, entry + 64);
+    }
+
+    data[4] = static_cast<unsigned char>(dir_ofs & 0xFFu);
+    data[5] = static_cast<unsigned char>((dir_ofs >> 8) & 0xFFu);
+    data[6] = static_cast<unsigned char>((dir_ofs >> 16) & 0xFFu);
+    data[7] = static_cast<unsigned char>((dir_ofs >> 24) & 0xFFu);
+    data[8] = static_cast<unsigned char>(dir_len & 0xFFu);
+    data[9] = static_cast<unsigned char>((dir_len >> 8) & 0xFFu);
+    data[10] = static_cast<unsigned char>((dir_len >> 16) & 0xFFu);
+    data[11] = static_cast<unsigned char>((dir_len >> 24) & 0xFFu);
+
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
+    return out.good();
+}
+
+bool WriteZipFile(const stdfs::path &path, const std::vector<std::pair<std::string, std::string>> &entries)
+{
+    std::error_code ec;
+    stdfs::create_directories(path.parent_path(), ec);
+
+    std::vector<unsigned char> data;
+    struct CentralRec {
+        std::string name;
+        uint32_t offset;
+        uint32_t size;
+    };
+    std::vector<CentralRec> recs;
+
+    for (const auto &kv : entries) {
+        const uint32_t offset = static_cast<uint32_t>(data.size());
+        const uint32_t sz = static_cast<uint32_t>(kv.second.size());
+        WriteLE32(data, 0x04034b50u); // local file header
+        WriteLE16(data, 20u);         // version
+        WriteLE16(data, 0u);          // flags
+        WriteLE16(data, 0u);          // store
+        WriteLE16(data, 0u);          // time
+        WriteLE16(data, 0u);          // date
+        WriteLE32(data, 0u);          // crc
+        WriteLE32(data, sz);          // comp size
+        WriteLE32(data, sz);          // uncomp size
+        WriteLE16(data, static_cast<uint16_t>(kv.first.size()));
+        WriteLE16(data, 0u);          // extra len
+        data.insert(data.end(), kv.first.begin(), kv.first.end());
+        data.insert(data.end(), kv.second.begin(), kv.second.end());
+        recs.push_back({ kv.first, offset, sz });
+    }
+
+    const uint32_t cd_offset = static_cast<uint32_t>(data.size());
+    for (const auto &r : recs) {
+        WriteLE32(data, 0x02014b50u); // central dir header
+        WriteLE16(data, 20u);
+        WriteLE16(data, 20u);
+        WriteLE16(data, 0u);
+        WriteLE16(data, 0u);
+        WriteLE16(data, 0u);
+        WriteLE16(data, 0u);
+        WriteLE32(data, 0u);
+        WriteLE32(data, r.size);
+        WriteLE32(data, r.size);
+        WriteLE16(data, static_cast<uint16_t>(r.name.size()));
+        WriteLE16(data, 0u);
+        WriteLE16(data, 0u);
+        WriteLE16(data, 0u);
+        WriteLE16(data, 0u);
+        WriteLE32(data, 0u);
+        WriteLE32(data, r.offset);
+        data.insert(data.end(), r.name.begin(), r.name.end());
+    }
+    const uint32_t cd_size = static_cast<uint32_t>(data.size()) - cd_offset;
+
+    WriteLE32(data, 0x06054b50u); // EOCD
+    WriteLE16(data, 0u);
+    WriteLE16(data, 0u);
+    WriteLE16(data, static_cast<uint16_t>(recs.size()));
+    WriteLE16(data, static_cast<uint16_t>(recs.size()));
+    WriteLE32(data, cd_size);
+    WriteLE32(data, cd_offset);
+    WriteLE16(data, 0u);
+
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
+    return out.good();
+}
+
+int test_catalog_and_titles()
+{
+    CHECK(Com_GameProfileCount() == 6);
+    CHECK(Com_GameManagerProfileCount() == 6);
+    CHECK(Com_GameManagerTitleCount() == 4);
+    CHECK(Com_GameProfileByIndex(6) == nullptr);
+    CHECK(Com_GameProfileById(FNTECH2_PROFILE_INVALID) == nullptr);
+    CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE2) != nullptr);
+    CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2) == 3);
+    CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2_RERELEASE) == 1);
+    CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_GRAVITYBONE) == 1);
+    CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_TFOL) == 1);
+
+    const fntech2_game_profile_t *q2 = Com_FindGameProfile("q2");
+    CHECK(q2 != nullptr && q2->id == FNTECH2_PROFILE_Q2);
+    CHECK(Com_FindGameProfile("Quake2") == q2);
+    CHECK(Com_FindGameProfile("Q2-RETAIL") == q2);
+    CHECK(Com_GameManagerCanActivate(q2));
+
+    const fntech2_game_profile_t *q2_demo = Com_FindGameProfile("q2-demo");
+    CHECK(q2_demo != nullptr && q2_demo->id == FNTECH2_PROFILE_Q2_DEMO);
+    CHECK(Com_FindGameProfile("q2demo") == q2_demo);
+
+    const fntech2_game_profile_t *q2_test = Com_FindGameProfile("q2-test");
+    CHECK(q2_test != nullptr && q2_test->id == FNTECH2_PROFILE_Q2_TEST);
+    CHECK(q2_test->module_abi == FNTECH2_MODULE_ABI_Q2TEST);
+
+    const fntech2_game_profile_t *q2re = Com_FindGameProfile("q2re");
+    CHECK(q2re != nullptr && q2re->id == FNTECH2_PROFILE_Q2RE);
+    CHECK(q2re->module_abi == FNTECH2_MODULE_ABI_RERELEASE);
+    CHECK(std::strcmp(q2re->retail_win_module, "game_x64.dll") == 0);
+
+    const fntech2_game_profile_t *gb = Com_FindGameProfile("gravitybone");
+    CHECK(gb != nullptr && gb->id == FNTECH2_PROFILE_GRAVITYBONE);
+    CHECK(gb->module_abi == FNTECH2_MODULE_ABI_KMQ2_GB);
+    CHECK(std::strcmp(gb->steam_app_id, "974090") == 0);
+    CHECK(std::strcmp(gb->retail_win_module, "kmq2gamex86.dll") == 0);
+    CHECK(Com_FindGameProfile("gb") == gb);
+    CHECK(Com_FindGameProfile("gravity-bone") == gb);
+
+    const fntech2_game_profile_t *tfol = Com_FindGameProfile("tfol");
+    CHECK(tfol != nullptr && tfol->id == FNTECH2_PROFILE_TFOL);
+    CHECK(tfol->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL);
+    CHECK(std::strcmp(tfol->steam_app_id, "214700") == 0);
+    CHECK(std::strcmp(tfol->retail_win_module, "kmq2gamex64.dll") == 0);
+    CHECK(Com_FindGameProfile("ThirtyFlightsOfLoving") == tfol);
+    CHECK(Com_FindGameProfile("thirty-flights-of-loving") == tfol);
+
+    CHECK(Com_FindGameProfile(nullptr) == nullptr);
+    CHECK(Com_FindGameProfile("") == nullptr);
+    CHECK(Com_FindGameProfile("q3") == nullptr);
+    return 0;
+}
+
+int test_module_and_archive_policies()
+{
+    char name[64] = {};
+
+    const fntech2_game_profile_t *q2 = Com_FindGameProfile("q2");
+    const fntech2_game_profile_t *q2re = Com_FindGameProfile("q2re");
+    const fntech2_game_profile_t *gb = Com_FindGameProfile("gravitybone");
+    const fntech2_game_profile_t *tfol = Com_FindGameProfile("tfol");
+
+    // Native module naming strictly per profile & host architecture
+    CHECK(Com_GameManagerNativeModuleFilename(q2, "x86", ".dll", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "gamex86.dll") == 0);
+    CHECK(!Com_GameManagerNativeModuleFilename(q2, "x86", ".dll", 1, name, sizeof(name)));
+
+    CHECK(Com_GameManagerNativeModuleFilename(q2re, "x86_64", ".dll", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "game_x64.dll") == 0);
+
+    CHECK(Com_GameManagerNativeModuleFilename(gb, "x86", ".dll", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "kmq2gamex86.dll") == 0);
+    CHECK(Com_GameManagerSupportsRetailNativeModule(gb, "x86", ".dll"));
+    CHECK(!Com_GameManagerSupportsRetailNativeModule(gb, "x86_64", ".dll"));
+
+    CHECK(Com_GameManagerNativeModuleFilename(tfol, "x86", ".dll", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "kmq2gamex86.dll") == 0);
+    CHECK(Com_GameManagerNativeModuleFilename(tfol, "x86_64", ".dll", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "kmq2gamex64.dll") == 0);
+    CHECK(Com_GameManagerNativeModuleFilename(tfol, "x86_64", ".so", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "kmq2gamex64.so") == 0);
+    CHECK(Com_GameManagerSupportsRetailNativeModule(tfol, "x86", ".dll"));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(tfol, "x86_64", ".dll"));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(tfol, "x86_64", ".so"));
+
+    // Archive admission and ordering
+    CHECK(Com_GameManagerAllowsPak(q2, "pak0.pak"));
+    CHECK(Com_GameManagerAllowsPak(q2, "extras.pkz"));
+    CHECK(!Com_GameManagerAllowsPak(q2, "pak0.pk3"));
+    CHECK(!Com_GameManagerAllowsPak(q2, "Q2Game.kpf"));
+    CHECK(!Com_GameManagerAllowsPak(q2, "../pak0.pak"));
+
+    CHECK(Com_GameManagerAllowsPak(q2re, "Q2Game.kpf"));
+    CHECK(Com_GameManagerAllowsPak(q2re, "pak0.pak"));
+    CHECK(!Com_GameManagerAllowsPak(q2re, "pak0.pk3"));
+
+    CHECK(Com_GameManagerAllowsPak(gb, "pak0.pk3"));
+    CHECK(Com_GameManagerAllowsPak(gb, "pak0.pak"));
+    CHECK(!Com_GameManagerAllowsPak(gb, "Q2Game.kpf"));
+
+    // KMQuake2 archive precedence: pak0.pak < pak0.pk3 < pak1.pk3 < custom.pak < pak3_deck.pk3
+    CHECK(Com_GameManagerComparePaks(tfol, "pak0.pak", "pak0.pk3") < 0);
+    CHECK(Com_GameManagerComparePaks(tfol, "pak0.pk3", "pak1.pk3") < 0);
+    CHECK(Com_GameManagerComparePaks(tfol, "pak1.pk3", "pak10.pk3") < 0);
+    CHECK(Com_GameManagerComparePaks(tfol, "pak10.pk3", "custom.pak") < 0);
+    CHECK(Com_GameManagerComparePaks(tfol, "custom.pak", "pak3_deck.pk3") < 0);
+
+    // Protocol admission
+    CHECK(Com_GameProfileAllowsProtocol(q2, 34));
+    CHECK(Com_GameProfileAllowsProtocol(q2, 36));
+    CHECK(!Com_GameProfileAllowsProtocol(q2, 2023));
+    CHECK(Com_GameProfileAllowsProtocol(q2re, 1038));
+    CHECK(Com_GameProfileAllowsProtocol(q2re, 2023));
+    CHECK(!Com_GameProfileAllowsProtocol(q2re, 34));
+    CHECK(Com_GameProfileAllowsProtocol(gb, 1038));
+    CHECK(Com_GameProfileAllowsProtocol(gb, 35));
+    CHECK(Com_GameProfileAllowsProtocol(tfol, 57));
+    CHECK(Com_GameProfileAllowsProtocol(tfol, 1038));
+    return 0;
+}
+
+int test_marker_probing_and_detection()
+{
+    const stdfs::path tmp_root = stdfs::temp_directory_path() / "fntech2_profile_probe_tests";
+    std::error_code ec;
+    stdfs::remove_all(tmp_root, ec);
+
+    // 1. Classic Quake II retail
+    const stdfs::path dir_q2 = tmp_root / "q2";
+    CHECK(WritePakFile(dir_q2 / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/base1.bsp", "IBSP" },
+        { "maps/boss1.bsp", "IBSP" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_q2.u8string().c_str()) == FNTECH2_MARKER_Q2);
+
+    // 2. Quake II Demo
+    const stdfs::path dir_demo = tmp_root / "q2demo";
+    CHECK(WritePakFile(dir_demo / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/base1.bsp", "IBSP" },
+        { "maps/base2.bsp", "IBSP" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_demo.u8string().c_str()) == FNTECH2_MARKER_Q2_DEMO);
+
+    // 3. Quake II Test
+    const stdfs::path dir_test = tmp_root / "q2test";
+    CHECK(WritePakFile(dir_test / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/demo1.bsp", "IBSP" },
+        { "maps/demo2.bsp", "IBSP" },
+        { "maps/demo3.bsp", "IBSP" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_test.u8string().c_str()) == FNTECH2_MARKER_Q2_TEST);
+
+    // 4. Quake II Rerelease
+    const stdfs::path dir_q2re = tmp_root / "q2re";
+    CHECK(WritePakFile(dir_q2re / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/base1.bsp", "IBSP" },
+        { "maps/boss1.bsp", "IBSP" },
+    }));
+    CHECK(WriteZipFile(dir_q2re / "Q2Game.kpf", {
+        { "localization/loc_english.txt", "hello" },
+        { "progs/default.shader", "shader" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_q2re.u8string().c_str()) == FNTECH2_MARKER_Q2RE);
+
+    // 5. Gravity Bone
+    const stdfs::path dir_gb = tmp_root / "gravitybone";
+    CHECK(WriteZipFile(dir_gb / "baseq2" / "pak0.pk3", {
+        { "default.cfg", "alias newgame \"map parlo1\"\n" },
+        { "maps/parlo1.bsp", "IBSP" },
+        { "maps/hof1.bsp", "IBSP" },
+        { "pics/hint_title.tga", "TGA" },
+        { "pics/viewfinder.tga", "TGA" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_gb.u8string().c_str()) == FNTECH2_MARKER_GRAVITYBONE);
+
+    // 6. Thirty Flights of Loving (even though it ALSO bundles parlo1/hof1!)
+    const stdfs::path dir_tfol = tmp_root / "tfol";
+    CHECK(WriteZipFile(dir_tfol / "baseq2" / "pak0.pk3", {
+        { "default.cfg", "alias gravitybonegame \"map parlo1\"\n" },
+        { "maps/parlo1.bsp", "IBSP" },
+        { "maps/hof1.bsp", "IBSP" },
+        { "pics/hint_title.tga", "TGA" },
+        { "music/barsong.ogg", "OggS" },
+        { "pics/title.tga", "TGA" },
+        { "pics/copyright.tga", "TGA" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_tfol.u8string().c_str()) == FNTECH2_MARKER_TFOL);
+
+    // 7. Mixed directory (Q2 + Gravity Bone) must report BOTH markers -> AMBIGUOUS
+    const stdfs::path dir_mixed = tmp_root / "mixed";
+    CHECK(WritePakFile(dir_mixed / "baseq2" / "pak0.pak", {
+        { "default.cfg", "x" },
+        { "maps/base1.bsp", "IBSP" },
+        { "maps/boss1.bsp", "IBSP" },
+    }));
+    CHECK(WriteZipFile(dir_mixed / "baseq2" / "pak0.pk3", {
+        { "default.cfg", "x" },
+        { "maps/parlo1.bsp", "IBSP" },
+        { "maps/hof1.bsp", "IBSP" },
+        { "pics/hint_title.tga", "TGA" },
+    }));
+    const unsigned mixed_markers = Com_ProbeGameProfileMarkers(dir_mixed.u8string().c_str());
+    CHECK(mixed_markers == (FNTECH2_MARKER_Q2 | FNTECH2_MARKER_GRAVITYBONE));
+
+    fntech2_detection_inputs_t det_in = {};
+    det_in.requested_profile = "auto";
+    std::string mixed_str = dir_mixed.u8string();
+    det_in.base_path = mixed_str.c_str();
+    const fntech2_detection_result_t det_mixed = Com_DetectGameProfile(&det_in);
+    CHECK(det_mixed.status == FNTECH2_DETECTION_AMBIGUOUS);
+    CHECK(det_mixed.profile == nullptr);
+
+    // 8. Corrupted / unrecognized pak0.pk3
+    const stdfs::path dir_bad = tmp_root / "corrupt";
+    stdfs::create_directories(dir_bad / "baseq2", ec);
+    {
+        std::ofstream bad(dir_bad / "baseq2" / "pak0.pk3", std::ios::binary);
+        bad << "not a zip archive at all";
+    }
+    CHECK(Com_ProbeGameProfileMarkers(dir_bad.u8string().c_str()) == FNTECH2_MARKER_UNRECOGNIZED_PAK);
+    std::string bad_str = dir_bad.u8string();
+    det_in.base_path = bad_str.c_str();
+    const fntech2_detection_result_t det_bad = Com_DetectGameProfile(&det_in);
+    CHECK(det_bad.status == FNTECH2_DETECTION_UNRECOGNIZED_PAK);
+
+    // 9. Clean auto-detection of Gravity Bone via base_path
+    std::string gb_str = dir_gb.u8string();
+    det_in.base_path = gb_str.c_str();
+    const fntech2_detection_result_t det_gb = Com_DetectGameProfile(&det_in);
+    CHECK(det_gb.status == FNTECH2_DETECTION_OK);
+    CHECK(det_gb.evidence == FNTECH2_EVIDENCE_BASE_PATH);
+    CHECK(det_gb.profile != nullptr && det_gb.profile->id == FNTECH2_PROFILE_GRAVITYBONE);
+
+    stdfs::remove_all(tmp_root, ec);
+    return 0;
+}
+
+int test_resolution_and_immutability()
+{
+    const fntech2_game_profile_t *resolved = nullptr;
+    char err[256] = {};
+
+    CHECK(Com_ResolveGameProfileRequest("auto", 1, false, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_Q2RE);
+
+    CHECK(Com_ResolveGameProfileRequest("auto", 0, true, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_Q2);
+
+    CHECK(Com_ResolveGameProfileRequest("gravitybone", 1, true, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_GRAVITYBONE);
+
+    CHECK(Com_ResolveGameProfileRequest("thirtyflightsofloving", 1, true, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_TFOL);
+
+    CHECK(!Com_ResolveGameProfileRequest("invalid-game", 1, false, &resolved, err, sizeof(err)));
+    CHECK(resolved == nullptr);
+    CHECK(std::strstr(err, "Unknown com_gameProfile") != nullptr);
+    CHECK(std::strstr(err, "gravitybone") != nullptr);
+    CHECK(std::strstr(err, "tfol") != nullptr);
+
+    Com_ResetGameProfileForTests();
+    CHECK(!Com_GameProfileIsActivated());
+    CHECK(!Com_GameIsBlendo());
+
+    CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_GRAVITYBONE, err, sizeof(err)));
+    CHECK(Com_GameProfileIsActivated());
+    CHECK(Com_GameIsGravityBone());
+    CHECK(Com_GameIsBlendo());
+    CHECK(Com_GameIsKMQ2());
+    CHECK(!Com_GameIsTFOL());
+    CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_gravitybone.cfg") == 0);
+
+    // Idempotent reactivation
+    CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_GRAVITYBONE, err, sizeof(err)));
+    // Switching profiles must fail
+    CHECK(!Com_ActivateGameProfileId(FNTECH2_PROFILE_TFOL, err, sizeof(err)));
+    CHECK(std::strstr(err, "immutable") != nullptr);
+    CHECK(Com_ActiveGameProfileId() == FNTECH2_PROFILE_GRAVITYBONE);
+
+    Com_ResetGameProfileForTests();
+    return 0;
+}
+
+} // namespace
+
+int main()
+{
+    if (test_catalog_and_titles() != 0) return 1;
+    if (test_module_and_archive_policies() != 0) return 1;
+    if (test_marker_probing_and_detection() != 0) return 1;
+    if (test_resolution_and_immutability() != 0) return 1;
+
+    std::printf("game_profile_tests: PASS (6 profiles, 4 titles, marker probe & policies verified)\n");
+    return 0;
+}

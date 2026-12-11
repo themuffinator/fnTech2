@@ -21,10 +21,12 @@ common_src = [
   'src/common/field.c',
   'src/common/fifo.c',
   'src/common/files.c',
-  'src/common/game_profile.c',
+  'src/common/game_profile.cpp',
+  'src/common/game_profile_engine.c',
   'src/common/game3_convert.c',
   'src/common/game3_pmove/new.c',
   'src/common/game3_pmove/old.c',
+  'src/common/kmq2_script.c',
   'src/common/natsort.c',
   'src/common/hash_map.c',
   'src/common/loc.c',
@@ -92,6 +94,7 @@ common_src = [
   'inc/common/field.h',
   'inc/common/fifo.h',
   'inc/common/files.h',
+  'inc/common/game_manager.h',
   'inc/common/game_profile.h',
   'inc/common/gamedll.h',
   'inc/common/hash_map.h',
@@ -159,6 +162,8 @@ client_src = [
   'src/server/entities.c',
   'src/server/game.c',
   'src/server/game3_proxy/game3_proxy.c',
+  'src/server/kmq2_proxy/kmq2_pmove.c',
+  'src/server/kmq2_proxy/kmq2_proxy.c',
   'src/server/init.c',
   'src/server/main.c',
   'src/server/send.c',
@@ -245,6 +250,8 @@ server_src = [
   'src/server/entities.c',
   'src/server/game.c',
   'src/server/game3_proxy/game3_proxy.c',
+  'src/server/kmq2_proxy/kmq2_pmove.c',
+  'src/server/kmq2_proxy/kmq2_proxy.c',
   'src/server/init.c',
   'src/server/main.c',
   'src/server/send.c',
@@ -571,6 +578,8 @@ ffmpeg_defaults = [
 
   'decoders=disabled',
   'idcin_decoder=enabled',
+  'roq_decoder=enabled',
+  'roq_dpcm_decoder=enabled',
   'theora_decoder=enabled',
   'vorbis_decoder=enabled',
   'pcm_f16le_decoder=enabled',
@@ -608,6 +617,7 @@ ffmpeg_defaults = [
 
   'demuxers=disabled',
   'idcin_demuxer=enabled',
+  'roq_demuxer=enabled',
   'ogg_demuxer=enabled',
   'wav_demuxer=enabled',
 
@@ -812,6 +822,57 @@ if get_option('build-server')
   )
 endif
 
+launcher_core_src = [
+  'src/common/game_profile.cpp',
+  'src/launcher/launcher_catalog.cpp',
+  'src/launcher/launcher_discovery.cpp',
+  'src/launcher/launcher_fs.cpp',
+  'src/launcher/launcher_json.cpp',
+  'src/launcher/launcher_launch.cpp',
+  'src/launcher/launcher_settings.cpp',
+  'src/launcher/launcher_vdf.cpp',
+]
+
+launcher_opt = get_option('launcher')
+launcher_built = false
+if not launcher_opt.disabled() and sdl3.found()
+  imgui_dep = dependency('imgui',
+    fallback:        ['imgui', 'imgui_dep'],
+    default_options: fallback_opt,
+    required:        launcher_opt,
+  )
+  if imgui_dep.found()
+    launcher_src = launcher_core_src + [
+      'src/launcher/launcher_app.cpp',
+      'src/launcher/launcher_fonts.cpp',
+      'src/launcher/launcher_icons.cpp',
+      'src/launcher/launcher_imgui_sdl.cpp',
+      'src/launcher/launcher_main.cpp',
+      'src/launcher/launcher_widgets.cpp',
+    ]
+    launcher_deps = [sdl3, imgui_dep]
+    if win32
+      launcher_src += windows.compile_resources('src/launcher/launcher.rc',
+        include_directories: ['version', 'src/windows/res'],
+      )
+      launcher_deps += cc.find_library('advapi32')
+    else
+      launcher_deps += dependency('threads')
+    endif
+    executable('fntech2-launcher', launcher_src,
+      dependencies:          launcher_deps,
+      include_directories:   ['inc', 'src/launcher', 'version'],
+      gnu_symbol_visibility: 'hidden',
+      win_subsystem:         'windows,6.0',
+      install:               true,
+      install_dir:           bindir,
+    )
+    launcher_built = true
+  endif
+elif launcher_opt.enabled()
+  error('fntech2-launcher requires SDL3 (-Dsdl3=enabled)')
+endif
+
 if get_option('build-game')
   shared_library('game' + cpu, game_src,
     name_prefix:           '',
@@ -855,13 +916,40 @@ if get_option('unit-tests')
   test('aspect_tests', aspect_tests)
 
   game_profile_tests = executable('game_profile_tests',
-    'tests/game_profile_tests.c',
-    'src/common/game_profile.c',
+    'tests/game_profile_tests.cpp',
+    'src/common/game_profile.cpp',
     include_directories: ['inc', 'version'],
-    c_args: ['-DFNTECH2_GAME_PROFILE_TEST_ONLY=1'],
+    cpp_args: ['-DFNTECH2_GAME_PROFILE_TEST_ONLY=1'],
     install: false,
   )
   test('game_profile_tests', game_profile_tests)
+
+  launcher_test_deps = []
+  if win32
+    launcher_test_deps += cc.find_library('advapi32')
+  else
+    launcher_test_deps += dependency('threads')
+  endif
+  launcher_core_tests = executable('launcher_core_tests',
+    'tests/launcher_core_tests.cpp',
+    launcher_core_src,
+    dependencies: launcher_test_deps,
+    include_directories: ['inc', 'src/launcher', 'version'],
+    cpp_args: ['-DFNTECH2_GAME_PROFILE_TEST_ONLY=1'],
+    install: false,
+  )
+  test('launcher_core_tests', launcher_core_tests)
+
+  kmq2_abi_tests = executable('kmq2_abi_tests',
+    'tests/kmq2_abi_tests.c',
+    'src/server/kmq2_proxy/kmq2_pmove.c',
+    'src/common/kmq2_script.c',
+    'src/shared/shared.c',
+    include_directories: ['inc', 'src'],
+    c_args: ['-DKMQ2_SCRIPT_NO_FS=1'],
+    install: false,
+  )
+  test('kmq2_abi_tests', kmq2_abi_tests)
 
   if sdl3.found()
     sdl3_test_args = sdl3.type_name() == 'internal' ? ['-DFNTECH2_SDL3_INTERNAL=1'] : []
@@ -996,6 +1084,7 @@ summary({
   'game-abi-hack'      : config.get('USE_GAME_ABI_HACK', 0) != 0,
   'game-new-api'       : config.get('USE_NEW_GAME_API', 0) != 0,
   'icmp-errors'        : config.get('USE_ICMP', 0) != 0,
+  'launcher'           : launcher_built,
   'libcurl'            : config.get('USE_CURL', 0) != 0,
   'libjpeg'            : config.get('USE_JPG', 0) != 0,
   'libpng'             : config.get('USE_PNG', 0) != 0,

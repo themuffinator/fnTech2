@@ -772,15 +772,19 @@ void CL_PrepRefresh(void)
     // az: doesn't make sense to access configstrings that don't exist
     if (cl.csr.extended) {
         int n;
-        for (n = cl.csr.wheelweapons, i = 0; i < MAX_WHEEL_ITEMS * 3; i++, n++) {
-            if (*cl.configstrings[n]) {
-                CL_LoadWheelEntry(n, cl.configstrings[n]);
+        if (cl.csr.max_wheelitems > 0 && cl.csr.wheelweapons < cl.csr.end) {
+            for (n = cl.csr.wheelweapons, i = 0; i < cl.csr.max_wheelitems * 3; i++, n++) {
+                if (*cl.configstrings[n]) {
+                    CL_LoadWheelEntry(n, cl.configstrings[n]);
+                }
             }
         }
 
         // load shadow lights
-        for (n = cl.csr.shadowlights, i = 0; i < cl.csr.max_shadowlights && i < MAX_SHADOW_LIGHTS; i++, n++) {
-            CS_LoadShadowLight(n, cl.configstrings[n]);
+        if (cl.csr.max_shadowlights > 0 && cl.csr.shadowlights < cl.csr.end) {
+            for (n = cl.csr.shadowlights, i = 0; i < cl.csr.max_shadowlights && i < MAX_SHADOW_LIGHTS; i++, n++) {
+                CS_LoadShadowLight(n, cl.configstrings[n]);
+            }
         }
     }
 
@@ -862,12 +866,14 @@ static void update_configstring(int index)
         return;
     }
 
-    if (index >= cl.csr.wheelweapons && index < cl.csr.wheelpowerups + cl.csr.max_wheelitems) {
+    if (cl.csr.max_wheelitems > 0 &&
+        index >= cl.csr.wheelweapons && index < cl.csr.wheelpowerups + cl.csr.max_wheelitems) {
         CL_LoadWheelEntry(index, s);
         return;
     }
 
-    if (index >= cl.csr.shadowlights && index < cl.csr.shadowlights + cl.csr.max_shadowlights) {
+    if (cl.csr.max_shadowlights > 0 &&
+        index >= cl.csr.shadowlights && index < cl.csr.shadowlights + cl.csr.max_shadowlights) {
         CS_LoadShadowLight(index, s);
         return;
     }

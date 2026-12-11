@@ -79,6 +79,11 @@ option('icmp-errors',
   value: 'auto',
   description: 'Handle ICMP errors on UDP sockets')
 
+option('launcher',
+  type: 'feature',
+  value: 'auto',
+  description: 'Build the SDL3 + Dear ImGui fntech2-launcher application')
+
 option('libcurl',
   type: 'feature',
   value: 'auto',

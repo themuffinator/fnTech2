@@ -47,7 +47,9 @@ static float    shadowalpha;
 static drawshadow_t drawshadow;
 static mat4_t       m_shadow_model;     // fog hack
 
-static const model_t *m_model;
+static const model_t            *m_model;
+static const kmq2_skin_script_t *m_script;
+static const image_t            *m_script_glow;
 
 #define OUTLINE_SCALE 1.02f
 #define OUTLINE_WIDTH_DEFAULT 2.0f
@@ -573,6 +575,12 @@ static drawshadow_t cull_shadow(const model_t *model)
     if (glr.ent->flags & (RF_WEAPONMODEL | RF_NOSHADOW))
         return SHADOW_NO;
 
+    if (model->nummeshes > 0 && model->meshes) {
+        const kmq2_skin_script_t *sc = Kmq2Script_ForSkin(&model->meshes[0].script, glr.ent->skinnum);
+        if (sc && (sc->noshadow || sc->nodraw))
+            return SHADOW_NO;
+    }
+
     setup_color();
 
     if (!glr.lightpoint.surf)
@@ -766,10 +774,25 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
         return;
     }
 
+    if (m_script && m_script->nodraw)
+        return;
+
     // fall back to entity matrix
     GL_LoadMatrix(glr.entmatrix, glr.viewmatrix);
 
-    uniform_mesh_color(color[0], color[1], color[2], color[3]);
+    vec4_t draw_color;
+    Vector4Copy(color, draw_color);
+    if (m_script) {
+        if (m_script->fullbright) {
+            draw_color[0] = 1.0f;
+            draw_color[1] = 1.0f;
+            draw_color[2] = 1.0f;
+        }
+        if (m_script->alpha < 1.0f)
+            draw_color[3] *= m_script->alpha;
+    }
+
+    uniform_mesh_color(draw_color[0], draw_color[1], draw_color[2], draw_color[3]);
     GL_LoadUniforms();
     GL_LoadLights();
 
@@ -796,8 +819,10 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     }
 
     // avoid drawing hidden faces by pre-filling depth buffer, but not for
-    // explosions and muzzleflashes
-    if ((glr.ent->flags & (RF_FULLBRIGHT | RF_TRANSLUCENT)) == RF_TRANSLUCENT) {
+    // explosions, muzzleflashes, or scripted transparent/two-sided materials
+    if ((glr.ent->flags & (RF_FULLBRIGHT | RF_TRANSLUCENT)) == RF_TRANSLUCENT &&
+        !(glr.ent->flags & RF_TRANS_ADDITIVE) &&
+        !(m_script && (m_script->blend_add || m_script->blend_alpha || m_script->twosided))) {
         if (gls.currentva) {
             GL_StateBits(GLS_DEFAULT);
             GL_ArrayBits(GLA_VERTEX);
@@ -820,16 +845,33 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     else if (dotshading)
         state |= GLS_SHADE_SMOOTH;
 
-    if (glr.ent->flags & RF_TRANSLUCENT) {
+    if ((glr.ent->flags & RF_TRANS_ADDITIVE) || (m_script && m_script->blend_add)) {
+        state |= GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
+    } else if ((glr.ent->flags & RF_TRANSLUCENT) ||
+               (m_script && (m_script->blend_alpha || m_script->alpha < 1.0f))) {
         if (glr.ent->flags & (RF_RIMLIGHT | RF_BRIGHTSKIN))
             state |= GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
         else
             state |= GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE;
     }
 
+    if (m_script) {
+        if (m_script->twosided)
+            state |= GLS_CULL_DISABLE;
+        if (m_script->alphatest)
+            state |= GLS_ALPHATEST_ENABLE;
+        if (m_script->has_tcmod_scroll)
+            state |= GLS_SCROLL_ENABLE;
+        if (m_script->has_tcmod_turb)
+            state |= GLS_WARP_ENABLE;
+    }
 
     skin = skin_for_mesh(skins, num_skins);
-    if (skin->texnum2)
+    const bool use_script_glow_pass = m_script && m_script_glow && m_script->glow_wave.type != KMQ2_WAVE_NONE;
+    GLuint glow_texnum = skin->texnum2;
+    if (!glow_texnum && m_script_glow && !use_script_glow_pass)
+        glow_texnum = m_script_glow->texnum;
+    if (glow_texnum)
         state |= GLS_GLOWMAP_ENABLE;
 
     if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt) {
@@ -849,10 +891,17 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
 
     GL_StateBits(state);
 
+    if (m_script && m_script->has_tcmod_scroll) {
+        gls.u_block.scroll[0] = fmodf(glr.fd.time * m_script->tcmod_scroll[0], 1.0f);
+        gls.u_block.scroll[1] = fmodf(glr.fd.time * m_script->tcmod_scroll[1], 1.0f);
+        gls.u_block_dirty = true;
+        GL_LoadUniforms();
+    }
+
     GL_BindTexture(TMU_TEXTURE, skin->texnum);
 
-    if (skin->texnum2)
-        GL_BindTexture(TMU_GLOWMAP, skin->texnum2);
+    if (glow_texnum)
+        GL_BindTexture(TMU_GLOWMAP, glow_texnum);
 
     if (gls.currentva) {
         if (dotshading)
@@ -864,7 +913,42 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
 
     GL_LockArrays(num_verts);
 
-    qglDrawElements(GL_TRIANGLES, num_indices, GL_UNSIGNED_SHORT, indices);
+    if (!(m_script && m_script->nodiffuse))
+        qglDrawElements(GL_TRIANGLES, num_indices, GL_UNSIGNED_SHORT, indices);
+
+    /* KMQuake2 / Blendo animated .script glow pass */
+    if (use_script_glow_pass && m_script_glow) {
+        float wave = Kmq2Script_EvalWave(&m_script->glow_wave, glr.fd.time);
+        if (wave > 0.005f) {
+            glStateBits_t glow_bits = (state & ~(GLS_BLEND_MASK | GLS_GLOWMAP_ENABLE | GLS_DYNAMIC_LIGHTS | GLS_MESH_SHADE)) |
+                                      GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
+            GL_StateBits(glow_bits);
+            GL_BindTexture(TMU_TEXTURE, m_script_glow->texnum);
+            uniform_mesh_color(wave, wave, wave, draw_color[3]);
+            GL_LoadUniforms();
+            qglDrawElements(GL_TRIANGLES, num_indices, GL_UNSIGNED_SHORT, indices);
+            uniform_mesh_color(draw_color[0], draw_color[1], draw_color[2], draw_color[3]);
+            GL_LoadUniforms();
+        }
+    }
+
+    /* KMQuake2 / Blendo .script envmap sheen pass */
+    if ((m_script && m_script->envmap > 0.0f) || (glr.ent->flags & RF_ENVMAP)) {
+        image_t *env_img = IMG_Find("gfx/envmap.tga", IT_SKIN, IF_TURBULENT);
+        if (env_img && env_img != R_NOTEXTURE) {
+            float env_a = (m_script && m_script->envmap > 0.0f) ? m_script->envmap : 0.35f;
+            float env_strength = Q_clipf(env_a * 0.45f * draw_color[3], 0.0f, 1.0f);
+            glStateBits_t env_bits = (state & ~(GLS_BLEND_MASK | GLS_GLOWMAP_ENABLE | GLS_DYNAMIC_LIGHTS)) |
+                                     GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
+            GL_StateBits(env_bits);
+            GL_BindTexture(TMU_TEXTURE, env_img->texnum);
+            uniform_mesh_color(env_strength, env_strength, env_strength, env_strength);
+            GL_LoadUniforms();
+            qglDrawElements(GL_TRIANGLES, num_indices, GL_UNSIGNED_SHORT, indices);
+            uniform_mesh_color(draw_color[0], draw_color[1], draw_color[2], draw_color[3]);
+            GL_LoadUniforms();
+        }
+    }
 
     if (glr.ent->flags & RF_ITEM_COLORIZE) {
         const float strength = glr.ent->rgba.a * (1.0f / 255.0f);
@@ -1372,10 +1456,17 @@ void GL_DrawAliasModel(const model_t *model)
 #endif
     for (int i = 0; i < model->nummeshes; i++) {
         const maliasmesh_t *mesh = &model->meshes[i];
-        tessfunc(mesh);
-        draw_alias_mesh(mesh->indices, mesh->numindices,
-                        mesh->tcoords, mesh->numverts,
-                        mesh->skins, mesh->numskins);
+        m_script = Kmq2Script_ForSkin(&mesh->script, ent->skinnum);
+        m_script_glow = (m_script && ent->skinnum >= 0 && ent->skinnum < KMQ2_MAX_SCRIPT_SKINS)
+            ? mesh->glow_skins[ent->skinnum] : NULL;
+        if (!m_script || !m_script->nodraw) {
+            tessfunc(mesh);
+            draw_alias_mesh(mesh->indices, mesh->numindices,
+                            mesh->tcoords, mesh->numverts,
+                            mesh->skins, mesh->numskins);
+        }
+        m_script = NULL;
+        m_script_glow = NULL;
     }
 
     if (ent->flags & RF_DEPTHHACK)

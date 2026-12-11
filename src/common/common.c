@@ -1069,9 +1069,21 @@ void Qcommon_Init(int argc, char **argv)
     if (!Com_AddLateCommands()) {
         // if the user didn't give any commands, run default action
         const char *cmd = COM_DEDICATED ? "dedicated_start" : "client_start";
+        const char *alias = Cmd_AliasCommand(cmd);
 
-        if ((cmd = Cmd_AliasCommand(cmd)) != NULL) {
-            Cbuf_AddText(&cmd_buffer, cmd);
+        if (!alias && !COM_DEDICATED && Com_GameIsBlendo()) {
+            const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+            const char *cfg = profile ? profile->config_file : NULL;
+            if (cfg && !FS_FileExistsEx(cfg, FS_TYPE_REAL))
+                alias = Cmd_AliasCommand("firstgame");
+            if (!alias)
+                alias = Cmd_AliasCommand("d1");
+            if (!alias)
+                alias = "menu_main";
+        }
+
+        if (alias != NULL) {
+            Cbuf_AddText(&cmd_buffer, alias);
             Cbuf_Execute(&cmd_buffer);
         }
     } else {

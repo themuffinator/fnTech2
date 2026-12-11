@@ -18,6 +18,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl.input.c  -- builds an intended movement command to send to the server
 
 #include "client.h"
+#include "common/game_profile.h"
+#include "shared/kmq2_game.h"
 #include "common/crc.h"
 
 static cvar_t    *cl_nodelta;
@@ -600,21 +602,34 @@ Build the intended movement vector
 */
 static void CL_BaseMove(vec2_t move)
 {
-    if (in_strafe.state & 1) {
-        move[1] += cl_sidespeed->value * CL_KeyState(&in_right);
-        move[1] -= cl_sidespeed->value * CL_KeyState(&in_left);
+    float sidespeed = cl_sidespeed->value;
+    float forwardspeed = cl_forwardspeed->value;
+    bool blendo = Com_GameIsBlendo();
+
+    if (blendo) {
+        if (cl.frame.ps.stats[KMQ2_STAT_FREEZE] > 0)
+            return;
+        if (cl.frame.ps.stats[KMQ2_STAT_MOVESLOW] > 0) {
+            sidespeed = 0.0f;
+            forwardspeed *= 0.5f;
+        }
     }
 
-    move[1] += cl_sidespeed->value * CL_KeyState(&in_moveright);
-    move[1] -= cl_sidespeed->value * CL_KeyState(&in_moveleft);
+    if (in_strafe.state & 1) {
+        move[1] += sidespeed * CL_KeyState(&in_right);
+        move[1] -= sidespeed * CL_KeyState(&in_left);
+    }
+
+    move[1] += sidespeed * CL_KeyState(&in_moveright);
+    move[1] -= sidespeed * CL_KeyState(&in_moveleft);
 
     if (!(in_klook.state & 1)) {
-        move[0] += cl_forwardspeed->value * CL_KeyState(&in_forward);
-        move[0] -= cl_forwardspeed->value * CL_KeyState(&in_back);
+        move[0] += forwardspeed * CL_KeyState(&in_forward);
+        move[0] -= forwardspeed * CL_KeyState(&in_back);
     }
 
-// adjust for speed key / running
-    if ((in_speed.state & 1) ^ cl_run->integer) {
+    // adjust for speed key / running (disabled on Blendo Games profiles)
+    if (!blendo && ((in_speed.state & 1) ^ cl_run->integer)) {
         Vector2Scale(move, 2, move);
     }
 }
@@ -641,6 +656,22 @@ static void CL_ClampPitch(void)
 
     angle = Q_clipf(angle, -89, 89);
     cl.viewangles[PITCH] = angle - pitch;
+
+    if (Com_GameIsBlendo() && cl.frame.ps.stats[KMQ2_STAT_VL_ON] > 0) {
+        float yaw = cl.frame.ps.pmove.delta_angles[YAW];
+        while (yaw >= 360.0f)
+            yaw -= 360.0f;
+        while (yaw < 0.0f)
+            yaw += 360.0f;
+
+        float ymin = (float)(cl.frame.ps.stats[KMQ2_STAT_VL_BASE] - cl.frame.ps.stats[KMQ2_STAT_VL_RANGE]);
+        float ymax = (float)(cl.frame.ps.stats[KMQ2_STAT_VL_BASE] + cl.frame.ps.stats[KMQ2_STAT_VL_RANGE]);
+
+        if (cl.viewangles[YAW] + yaw > ymax)
+            cl.viewangles[YAW] = ymax - yaw;
+        else if (cl.viewangles[YAW] + yaw < ymin)
+            cl.viewangles[YAW] = ymin - yaw;
+    }
 }
 
 /*
@@ -730,6 +761,8 @@ static const cmdreg_t c_input[] = {
     { "-speed", IN_SpeedUp },
     { "+attack", IN_AttackDown },
     { "-attack", IN_AttackUp },
+    { "+attack2", IN_HolsterDown },
+    { "-attack2", IN_HolsterUp },
     { "+use", IN_UseDown },
     { "-use", IN_UseUp },
     { "impulse", IN_Impulse },
@@ -769,9 +802,11 @@ void CL_RegisterInput(void)
     cl_instantpacket = Cvar_Get("cl_instantpacket", "1", 0);
     cl_batchcmds = Cvar_Get("cl_batchcmds", "1", 0);
 
+    const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+    const char *default_move_speed = (prof && !Q_stricmp(prof->key, "tfol")) ? "150" : "200";
     cl_upspeed = Cvar_Get("cl_upspeed", "200", 0);
-    cl_forwardspeed = Cvar_Get("cl_forwardspeed", "200", 0);
-    cl_sidespeed = Cvar_Get("cl_sidespeed", "200", 0);
+    cl_forwardspeed = Cvar_Get("cl_forwardspeed", default_move_speed, 0);
+    cl_sidespeed = Cvar_Get("cl_sidespeed", default_move_speed, 0);
     cl_yawspeed = Cvar_Get("cl_yawspeed", "140", 0);
     cl_pitchspeed = Cvar_Get("cl_pitchspeed", "150", CVAR_CHEAT);
     cl_anglespeedkey = Cvar_Get("cl_anglespeedkey", "1.5", CVAR_CHEAT);

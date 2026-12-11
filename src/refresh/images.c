@@ -2620,6 +2620,14 @@ void IMG_GetPalette(void)
 fail:
     {
         const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+        if (Com_GameIsBlendo()) {
+            Com_WPrintf("Couldn't load %s (%s); using built-in fallback palette for profile '%s'.\n",
+                        R_COLORMAP_PCX, Q_ErrorString(ret), profile ? profile->key : "blendo");
+            for (i = 0; i < 255; i++)
+                d_8to24table[i] = COLOR_RGB((byte)i, (byte)i, (byte)i).u32;
+            d_8to24table[255] = COLOR_RGBA(0, 0, 0, 0).u32;
+            return;
+        }
         Com_Error(ERR_FATAL,
                   "Couldn't load %s: %s\n"
                   "Active profile: %s | basedir: '%s' | homedir: '%s'\n"

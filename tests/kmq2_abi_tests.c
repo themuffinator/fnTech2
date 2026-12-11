@@ -1,0 +1,217 @@
+/*
+===========================================================================
+Copyright (C) 2026 fnTech2 contributors
+
+This file is part of fnTech2.
+
+fnTech2 is free software; you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2 of the License, or (at your option) any later
+version.
+===========================================================================
+*/
+
+#include "server/kmq2_proxy/kmq2_proxy.h"
+#include "common/kmq2_script.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void Com_LPrintf(print_type_t type, const char *fmt, ...)
+{
+    (void)type;
+    (void)fmt;
+}
+
+q_noreturn void Com_Error(error_type_t code, const char *fmt, ...)
+{
+    va_list args;
+    fprintf(stderr, "Com_Error(%d): ", (int)code);
+    va_start(args, fmt);
+    vfprintf(stderr, fmt, args);
+    va_end(args);
+    fputc('\n', stderr);
+    exit(1);
+}
+
+#define CHECK(expr) do { \
+    if (!(expr)) { \
+        fprintf(stderr, "FAILED (%s:%d): %s\n", __FILE__, __LINE__, #expr); \
+        exit(1); \
+    } \
+} while (0)
+
+static csurface_v3_t stub_surface = { "floor", 0, 0 };
+
+static q_gameabi kmq2_trace_t stub_open_trace(vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end)
+{
+    (void)start;
+    (void)mins;
+    (void)maxs;
+    kmq2_trace_t tr;
+    memset(&tr, 0, sizeof(tr));
+    tr.fraction = 1.0f;
+    VectorCopy(end, tr.endpos);
+    tr.surface = &stub_surface;
+    return tr;
+}
+
+static int stub_pointcontents(vec3_t point)
+{
+    (void)point;
+    return 0;
+}
+
+static void test_abi_layouts(void)
+{
+    CHECK(sizeof(kmq2_pmove_state_t) == 32);
+    CHECK(sizeof(kmq2_usercmd_t) == 16);
+    CHECK(sizeof(kmq2_entity_state_t) == 104);
+    CHECK(sizeof(kmq2_player_state_t) == 672);
+    CHECK(offsetof(kmq2_entity_state_t, alpha) == 80);
+    CHECK(offsetof(kmq2_entity_state_t, effects) == 84);
+    CHECK(offsetof(kmq2_player_state_t, gunskin) == 100);
+    CHECK(offsetof(kmq2_player_state_t, maxspeed) == 116);
+    CHECK(offsetof(kmq2_player_state_t, stats) == 160);
+    CHECK(sizeof(kmq2_game_import_t) == 59 * sizeof(void *));
+    CHECK(offsetof(kmq2_cvar_t, default_string) == offsetof(kmq2_cvar_t, next) + sizeof(void *));
+    CHECK(offsetof(kmq2_cvar_t, integer) == offsetof(kmq2_cvar_t, default_string) + sizeof(void *));
+    CHECK(KMQ2_FS_SEEK_CUR == 0 && KMQ2_FS_SEEK_SET == 1 && KMQ2_FS_SEEK_END == 2);
+}
+
+static void test_configstring_remap(void)
+{
+    const cs_remap_t *csr = &cs_remap_q2pro_new;
+
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_NAME, csr) == CS_NAME);
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_CDTRACK, csr) == CS_CDTRACK);
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_STATUSBAR, csr) == CS_STATUSBAR);
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_AIRACCEL, csr) == csr->airaccel);
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_MAXCLIENTS, csr) == csr->maxclients);
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_MAPCHECKSUM, csr) == csr->mapchecksum);
+
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_MODELS + 0, csr) == csr->models);
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_MODELS + 100, csr) == csr->models + 100);
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_MODELS + 8191, csr) == csr->models + 8191);
+
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_SOUNDS + 0, csr) == csr->sounds);
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_SOUNDS + 2047, csr) == csr->sounds + 2047);
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_SOUNDS + 2048, csr) == -1);
+
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_IMAGES + 0, csr) == csr->images);
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_IMAGES + 2047, csr) == csr->images + 2047);
+
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_LIGHTS + 5, csr) == csr->lights + 5);
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_ITEMS + 12, csr) == csr->items + 12);
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_PLAYERSKINS + 0, csr) == csr->playerskins);
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_GENERAL + 3, csr) == csr->general + 3);
+
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_HUDVARIANT, csr) == -1);
+    CHECK(Kmq2_RemapConfigstring(KMQ2_CS_PAKFILE, csr) == -1);
+    CHECK(Kmq2_RemapConfigstring(-1, csr) == -1);
+    CHECK(Kmq2_RemapConfigstring(KMQ2_MAX_CONFIGSTRINGS, csr) == -1);
+}
+
+static void test_kmq2_pmove_large_coords_and_fly_mult(void)
+{
+    kmq2_pmove_t pm;
+    memset(&pm, 0, sizeof(pm));
+    pm.s.pm_type = PM_SPECTATOR;
+    /* 10000 units * 8 = 80000 (overflows classic 16-bit short!) */
+    pm.s.origin[0] = 80000;
+    pm.s.origin[1] = -96000;
+    pm.s.origin[2] = 0;
+    pm.cmd.msec = 100;
+    pm.cmd.forwardmove = 200;
+    pm.trace = stub_open_trace;
+    pm.pointcontents = stub_pointcontents;
+
+    kmq2_pmove_params_t gb_params = {
+        .maxspeed = 200.0f,
+        .duckspeed = 100.0f,
+        .waterspeed = 400.0f,
+        .accelerate = 10.0f,
+        .stopspeed = 100.0f,
+        .fly_speed_mult = 1.0f,
+        .airaccelerate = 0.0f,
+    };
+
+    Kmq2_Pmove(&pm, &gb_params);
+    int gb_delta = pm.s.origin[0] - 80000;
+    CHECK(gb_delta > 0);
+    CHECK(pm.s.origin[1] == -96000);
+
+    /* TFoL spectator/noclip moves 4x faster */
+    memset(&pm, 0, sizeof(pm));
+    pm.s.pm_type = PM_SPECTATOR;
+    pm.s.origin[0] = 80000;
+    pm.cmd.msec = 100;
+    pm.cmd.forwardmove = 200;
+    pm.trace = stub_open_trace;
+    pm.pointcontents = stub_pointcontents;
+
+    kmq2_pmove_params_t tfol_params = gb_params;
+    tfol_params.fly_speed_mult = 4.0f;
+
+    Kmq2_Pmove(&pm, &tfol_params);
+    int tfol_delta = pm.s.origin[0] - 80000;
+    CHECK(tfol_delta >= gb_delta * 3);
+}
+
+static void test_kmq2_script_parser(void)
+{
+    const char *sample =
+        "md2mesh.0\n"
+        "{\n"
+        "    envmap 0.45\n"
+        "    blendfunc blend\n"
+        "    noshadow\n"
+        "    twosided\n"
+        "    tcmod scroll 0.0 0.6\n"
+        "    tcmod turb 0 0.1 0.4 0.25\n"
+        "}\n"
+        "md2mesh.1\n"
+        "{\n"
+        "    trans 0.9\n"
+        "    blendfunc add\n"
+        "    fullbright\n"
+        "    glow models/padlock2_glow.jpg wave sin 0.8 0.2 0 0.1\n"
+        "}\n";
+
+    kmq2_model_script_t script;
+    Kmq2Script_ParseBuffer(sample, "md2mesh", &script);
+    CHECK(script.loaded);
+
+    const kmq2_skin_script_t *s0 = Kmq2Script_ForSkin(&script, 0);
+    CHECK(s0 != NULL);
+    CHECK(fabsf(s0->envmap - 0.45f) < 0.001f);
+    CHECK(s0->blend_alpha && !s0->blend_add);
+    CHECK(s0->noshadow && s0->twosided);
+    CHECK(s0->has_tcmod_scroll && fabsf(s0->tcmod_scroll[1] - 0.6f) < 0.001f);
+    CHECK(s0->has_tcmod_turb && fabsf(s0->tcmod_turb[1] - 0.1f) < 0.001f);
+
+    const kmq2_skin_script_t *s1 = Kmq2Script_ForSkin(&script, 1);
+    CHECK(s1 != NULL);
+    CHECK(fabsf(s1->alpha - 0.9f) < 0.001f);
+    CHECK(s1->blend_add && !s1->blend_alpha);
+    CHECK(s1->fullbright);
+    CHECK(!strcmp(s1->glow_image, "models/padlock2_glow.jpg"));
+    CHECK(s1->glow_wave.type == KMQ2_WAVE_SIN);
+    CHECK(fabsf(Kmq2Script_EvalWave(&s1->glow_wave, 0.0f) - 0.8f) < 0.001f);
+    CHECK(fabsf(Kmq2Script_EvalWave(&s1->glow_wave, 2.5f) - 1.0f) < 0.001f);
+
+    CHECK(Kmq2Script_ForSkin(&script, 2) == NULL);
+}
+
+int main(void)
+{
+    test_abi_layouts();
+    test_configstring_remap();
+    test_kmq2_pmove_large_coords_and_fly_mult();
+    test_kmq2_script_parser();
+    printf("kmq2_abi_tests: ALL PASSED\n");
+    return 0;
+}

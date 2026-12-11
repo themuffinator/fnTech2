@@ -5,13 +5,15 @@ fnTech2 builds one unified id Tech 2 engine distribution using **Meson** and
 
 - the shared client executable: `fntech2` (`fntech2.exe` on Windows);
 - the dedicated server executable: `fntech2.ded` (`fntech2.ded.exe` on
-  Windows); and
-- the Meson C unit test binaries (run via `meson test`).
+  Windows);
+- the native SDL3 + Dear ImGui launcher: `fntech2-launcher`
+  (`fntech2-launcher.exe` on Windows, controlled by `-Dbuild-launcher`); and
+- the Meson C/C++ unit test binaries (run via `meson test`).
 
-Every build includes all registered game profiles (`q2`, `q2-demo`, `q2-test`,
-`q2re`). A successful build proves that the engine compiles and links; it does
-not establish any game's compatibility. Check each profile's runtime and
-interoperability gates in
+Every build includes all six registered game profiles (`q2`, `q2-demo`,
+`q2-test`, `q2re`, `gravitybone`, `tfol`). A successful build proves that the
+engine compiles and links; it does not establish any game's compatibility.
+Check each profile's runtime and interoperability gates in
 [`docs/fntech2/COMPATIBILITY.md`](docs/fntech2/COMPATIBILITY.md).
 
 ## Cloning the repository
@@ -41,12 +43,14 @@ git submodule update --init q2proto
 Native Quake II game libraries must match the engine's CPU architecture:
 
 - **Windows x64 (`win64-dev`)** — matches retail Quake II Rerelease
-  (`game_x64.dll`) and 64-bit source-port mods.
+  (`game_x64.dll`), 64-bit Thirty Flights of Loving (`kmq2gamex64.dll`), and
+  64-bit source-port mods.
 - **Windows x86 (`win32-dev`)** — matches original retail Quake II (`3.05`–
-  `3.20`), mission packs (`xatrix`, `rogue`, `ctf`), official Q2 demos, and
-  pre-release `q2test` (`gamex86.dll`).
-- **Linux (`x86_64` / `i686`)** — dedicated server and native client targets
-  for matching Linux game libraries.
+  `3.20`), mission packs (`xatrix`, `rogue`, `ctf`), official Q2 demos,
+  pre-release `q2test` (`gamex86.dll`), Gravity Bone (`kmq2gamex86.dll`), and
+  32-bit Thirty Flights of Loving (`kmq2gamex86.dll`).
+- **Linux (`x86_64` / `i686`)** — dedicated server, launcher, and native client
+  targets for matching Linux game libraries (including 64-bit `kmq2gamex64.so`).
 
 Because retail classic Q2 modules are 32-bit and retail Q2RE modules are
 64-bit, fnTech2 explicitly documents which build architecture loads which
@@ -110,13 +114,14 @@ The fnTech2-specific options are:
 | --- | --- | --- |
 | `-Dbuild-client=true\|false` | `true` | Build the `fntech2` client executable. |
 | `-Dbuild-server=true\|false` | `true` | Build the `fntech2.ded` dedicated server executable. |
+| `-Dbuild-launcher=true\|false` | `true` | Build the native SDL3 + Dear ImGui `fntech2-launcher` executable (uses `subprojects/imgui.wrap` fallback). |
 | `-Dbuild-game=true\|false` | `false` | Opt-in build of the bundled classic reference `game<cpu>` shared library (`src/game/`). Off by default so builds stay engine-only. |
 | `-Dbuild-rerelease-game=true\|false` | `false` | Opt-in build of the `subprojects/rerelease-game` submodule (requires `git submodule update --init subprojects/rerelease-game`). Off by default so builds stay engine-only. |
-| `-Dunit-tests=true\|false` | `true` | Build and register Meson C unit tests (such as `game_profile_tests`). |
+| `-Dunit-tests=true\|false` | `true` | Build and register Meson C/C++ unit tests (`game_profile_tests`, `launcher_core_tests`, `kmq2_abi_tests`, `renderer_tests`, `bot_*_tests`, etc.). |
 | `-Dbase-game=baseq2` | `baseq2` | Default base game directory name. |
-| `-Dsdl3=auto\|enabled\|disabled` | `auto` | SDL3 video, input, and audio backend. |
+| `-Dsdl3=auto\|enabled\|disabled` | `auto` | SDL3 video, input, launcher, and audio backend. |
 | `-Dopenal=auto\|enabled\|disabled` | `auto` | OpenAL spatial sound backend (with reverb support). |
-| `-Davcodec=auto\|enabled\|disabled` | `auto` | FFmpeg decoding for `.cin`, Ogg Theora cinematics, and Ogg Vorbis music. |
+| `-Davcodec=auto\|enabled\|disabled` | `auto` | FFmpeg decoding for `.cin`, `.roq` (Blendo cinematics), Ogg Theora cinematics, and Ogg Vorbis music. |
 | `-Dlibcurl=auto\|enabled\|disabled` | `auto` | Fast HTTP content downloads via libcurl. |
 | `-Dmd3=true\|false` | `true` | MD3 model loading support (OpenGL and Vulkan). |
 | `-Dmd5=true\|false` | `true` | MD5 (Quake II Rerelease) model loading support (OpenGL and Vulkan). |

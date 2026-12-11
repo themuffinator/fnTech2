@@ -51,8 +51,19 @@ remain authoritative.
   defines the unified profile-driven architecture, compatibility gate ledger,
   evidence discipline, version/documentation generation workflow, and release
   practices mirrored by fnTech2. `scripts/fntech2_meta.py`,
-  `scripts/generate_docs.py`, and the `.install/README.html` template adapt
-  fnTech3's GPL-2.0-or-later tooling.
+  `scripts/generate_docs.py`, the `.install/README.html` template, the unified
+  game management system (`inc/common/game_manager.h`,
+  `src/common/game_profile.cpp`), and the native SDL3 + Dear ImGui launcher
+  (`src/launcher/`) adapt fnTech3's GPL-2.0-or-later architecture and tooling.
+- [KMQuake2](https://www.markshan.com/knightmare/) (by Knightmare,
+  GPL-2.0-or-later) and Blendo Games' open-source
+  [Gravity Bone](https://github.com/blendogames/gravitybone) and
+  [Thirty Flights of Loving](https://github.com/blendogames/thirtyflightsofloving)
+  releases (by Brendon Chung / Blendo Games, GPL-2.0-or-later): used as
+  reference specifications for the frozen KMQuake2 game ABI
+  (`inc/shared/kmq2_game.h`), isolated server proxy (`src/server/kmq2_proxy/`),
+  `.script` material parser (`inc/common/kmq2_script.h`,
+  `src/common/kmq2_script.c`), and Blendo client/HUD/cinematic/audio contracts.
 
 ## Third-party libraries and components
 
@@ -70,8 +81,11 @@ wraps under `subprojects/*.wrap`:
   screenshot codecs.
 - [libcurl](https://curl.se/libcurl/) — HTTP content downloads.
 - [FFmpeg](https://ffmpeg.org/) (`libavcodec`, `libavformat`, `libavutil`,
-  `libswresample`, `libswscale`) — cinematic (`idcin`, Ogg Theora) and music
-  (Ogg Vorbis, PCM) decoding.
+  `libswresample`, `libswscale`) — cinematic (`idcin`, `roq`/`roq_dpcm`, Ogg
+  Theora) and music (Ogg Vorbis, PCM) decoding.
+- [Dear ImGui](https://github.com/ocornut/imgui) (`v1.92.9b`, MIT License) —
+  immediate-mode GUI toolkit powering the standalone `fntech2-launcher`
+  (`subprojects/imgui.wrap`).
 - [Khronos Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers)
   (Apache-2.0 / MIT) — compile-time Vulkan C API headers used with
   `VK_NO_PROTOTYPES` dynamic runtime loading (no static `vulkan-1.lib`
@@ -89,5 +103,6 @@ provenance summaries.
 ## Trademarks
 
 Quake, Quake II, Quake II: The Reckoning, Quake II: Ground Zero, Quake II
-Rerelease, id Tech, Steam, and GOG are trademarks of their respective owners.
-fnTech2 is an independent, non-affiliated open-source engine project.
+Rerelease, Gravity Bone, Thirty Flights of Loving, id Tech, Steam, and GOG are
+trademarks of their respective owners. fnTech2 is an independent,
+non-affiliated open-source engine project.

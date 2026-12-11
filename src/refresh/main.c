@@ -1011,7 +1011,17 @@ static void GL_ClassifyEntities(void) {
       continue;
     }
 
-    if (!(ent->flags & RF_TRANSLUCENT)) {
+    bool scripted_trans = false;
+    if (ent->model > 0 && ent->model < MAX_MODELS) {
+      const model_t *m = MOD_ForHandle(ent->model);
+      if (m && m->type == MOD_ALIAS && m->nummeshes > 0 && m->meshes) {
+        const kmq2_skin_script_t *sc = Kmq2Script_ForSkin(&m->meshes[0].script, ent->skinnum);
+        if (sc && (sc->blend_alpha || sc->blend_add || sc->alpha < 1.0f))
+          scripted_trans = true;
+      }
+    }
+
+    if (!(ent->flags & RF_TRANSLUCENT) && !scripted_trans) {
       ent->next = glr.ents.opaque;
       glr.ents.opaque = ent;
       continue;

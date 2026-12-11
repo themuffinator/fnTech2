@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #pragma once
 
 #include "shared/shared.h"
+#include "common/game_profile.h"
 #include "system/system.h"
 
 #include <stdbool.h>
@@ -27,5 +28,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 // Locate path of Steam installation (platform-specific)
 bool Steam_GetInstallationPath(char *out_dir, size_t out_dir_length);
+// Locate Steam install for a specific AppID + default common folder name
+bool Steam_FindAppPath(const char *app_id, const char *install_dir, char *out_dir, size_t out_dir_length);
+// Locate Steam install for a registered fnTech2 game profile
+bool Steam_FindProfilePath(const fntech2_game_profile_t *profile, char *out_dir, size_t out_dir_length);
 // Locate Quake 2 Steam install
 bool Steam_FindQuake2Path(rerelease_mode_t rr_mode, char *out_dir, size_t out_dir_length);

@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "server.h"
 #include "server/nav.h"
 #include "server/bot.h"
+#include "common/game_profile.h"
 
 server_static_t svs;                // persistent server info
 server_t        sv;                 // local server
@@ -252,10 +253,11 @@ static server_state_t get_server_state(const char *s)
 {
     s = COM_FileExtension(s);
 
-    if (!Q_stricmp(s, ".pcx") || !Q_stricmp(s, ".png"))
+    if (!Q_stricmp(s, ".pcx") || !Q_stricmp(s, ".png") ||
+        !Q_stricmp(s, ".tga") || !Q_stricmp(s, ".jpg"))
         return ss_pic;
 
-    if (!Q_stricmp(s, ".cin"))
+    if (!Q_stricmp(s, ".cin") || !Q_stricmp(s, ".roq"))
         return ss_cinematic;
 
     if (!Q_stricmp(s, ".dm2"))
@@ -446,9 +448,15 @@ void SV_InitGame(unsigned mvd_spawn)
             Cvar_Set("coop", "0");
         }
 
-        // dedicated servers can't be single player and are usually DM
-        // so unless they explicitly set coop, force it to deathmatch
-        if (COM_DEDICATED) {
+        // single-player-only profiles (such as Blendo Games titles) must never
+        // force deathmatch mode; their Lazarus-derived game DLLs loop forever
+        // trying to spawn CTF techs on maps without info_player_deathmatch.
+        if (Com_ActiveGameProfile()->single_player_only) {
+            Cvar_Set("deathmatch", "0");
+            Cvar_Set("coop", "0");
+        } else if (COM_DEDICATED) {
+            // dedicated servers can't be single player and are usually DM
+            // so unless they explicitly set coop, force it to deathmatch
             if (!Cvar_VariableInteger("coop"))
                 Cvar_Set("deathmatch", "1");
         }

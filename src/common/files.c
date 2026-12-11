@@ -22,9 +22,11 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/cvar.h"
 #include "common/error.h"
 #include "common/files.h"
+#include "common/game_manager.h"
 #include "common/prompt.h"
 #include "common/intreadwrite.h"
 #include "common/mapdb.h"
+#include "common/steam.h"
 #include "system/system.h"
 #include "client/client.h"
 #include "server/server.h"
@@ -2661,34 +2663,14 @@ fail2:
 }
 #endif
 
-// this is complicated as we need pakXX.pak loaded first,
-// sorted in numerical order, then the rest of the paks in
-// alphabetical order, e.g. pak0.pak, pak2.pak, pak17.pak, abc.pak...
+// Sort archive files according to the active game profile's mount order.
+// Entries sorted later are prepended later and therefore take higher priority.
 static int pakcmp(const void *p1, const void *p2)
 {
-    char *s1 = *(char **)p1;
-    char *s2 = *(char **)p2;
+    const char *s1 = *(const char *const *)p1;
+    const char *s2 = *(const char *const *)p2;
 
-    if (!Q_stricmpn(s1, "pak", 3)) {
-        if (!Q_stricmpn(s2, "pak", 3)) {
-            unsigned long n1 = strtoul(s1 + 3, &s1, 10);
-            unsigned long n2 = strtoul(s2 + 3, &s2, 10);
-            if (n1 > n2) {
-                return 1;
-            }
-            if (n1 < n2) {
-                return -1;
-            }
-            goto alphacmp;
-        }
-        return -1;
-    }
-    if (!Q_stricmpn(s2, "pak", 3)) {
-        return 1;
-    }
-
-alphacmp:
-    return Q_stricmp(s1, s2);
+    return Com_GameManagerComparePaks(Com_ActiveGameProfile(), s1, s2);
 }
 
 // sets fs_gamedir, adds the directory to the head of the path,
@@ -2725,10 +2707,14 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
     search->next = fs_searchpaths;
     fs_searchpaths = search;
 
-    // add any pack files
+    // add any pack files allowed by the active game profile
     memset(&list, 0, sizeof(list));
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
 #if USE_ZLIB
-    list.filter = ".pak;.pkz";
+    if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_PK3))
+        list.filter = ".pak;.pk3";
+    else
+        list.filter = ".pak;.pkz";
 #else
     list.filter = ".pak";
 #endif
@@ -2741,14 +2727,15 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
     qsort(list.files, list.count, sizeof(list.files[0]), pakcmp);
 
     for (i = 0; i < list.count; i++) {
+        if (profile && !Com_GameManagerAllowsPak(profile, list.files[i]))
+            continue;
         len = Q_concat(path, sizeof(path), fs_gamedir, "/", list.files[i]);
         if (len >= sizeof(path)) {
             Com_EPrintf("%s: refusing oversize path\n", __func__);
             continue;
         }
 #if USE_ZLIB
-        // FIXME: guess packfile type by contents instead?
-        if (len > 4 && !Q_stricmp(path + len - 4, ".pkz"))
+        if (len > 4 && (!Q_stricmp(path + len - 4, ".pkz") || !Q_stricmp(path + len - 4, ".pk3")))
             pack = load_zip_file(path);
         else
 #endif
@@ -3702,14 +3689,19 @@ static void setup_base_paths(void)
 {
     const char *base = sys_basedir->string;
     const char *home = sys_homedir->string;
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    const char *base_game = (profile && profile->base_game) ? profile->base_game : BASEGAME;
+    const bool mount_kpf = !profile || (profile->archive_flags & FNTECH2_ARCHIVE_KPF) != 0u;
 
     add_builtin_content();
-    add_game_kpf(FS_PATH_BASE | FS_DIR_BASE, base);
-    add_game_dir(FS_PATH_BASE | FS_DIR_BASE, base, BASEGAME, *home);
+    if (mount_kpf)
+        add_game_kpf(FS_PATH_BASE | FS_DIR_BASE, base);
+    add_game_dir(FS_PATH_BASE | FS_DIR_BASE, base, base_game, *home);
 
     if (*home) {
-        add_game_kpf(FS_PATH_BASE | FS_DIR_HOME, home);
-        add_game_dir(FS_PATH_BASE | FS_DIR_HOME, home, BASEGAME, false);
+        if (mount_kpf)
+            add_game_kpf(FS_PATH_BASE | FS_DIR_HOME, home);
+        add_game_dir(FS_PATH_BASE | FS_DIR_HOME, home, base_game, false);
     }
 
     fs_base_searchpaths = fs_searchpaths;
@@ -3864,10 +3856,11 @@ void FS_AddConfigFiles(bool init)
     if (!init && !fs_autoexec->integer)
         return;
 
-    // default.cfg may come from packfile, but config.cfg and autoexec.cfg
+    // default.cfg may come from packfile, but profile config and autoexec.cfg
     // must be real files within the game directory.
+    const char *config_file = Com_GameConfigFile();
     Com_AddConfigFile(COM_DEFAULT_CFG, flag);
-    Com_AddConfigFile(COM_CONFIG_CFG, FS_TYPE_REAL | flag);
+    Com_AddConfigFile(config_file ? config_file : COM_CONFIG_CFG, FS_TYPE_REAL | flag);
 
     // autoexec.cfg is executed twice, first from basedir and then from
     // gamedir. This ensures user settings configured in baseq2/autoexec.cfg
@@ -3964,9 +3957,23 @@ static bool fs_real_path_exists(const char *path)
 static bool fs_dir_has_profile_data(const char *dir, int rerelease_mode)
 {
     char probe[MAX_OSPATH];
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
 
     if (!dir || !dir[0])
         return false;
+
+    if (profile) {
+        unsigned markers = Com_ProbeGameProfileMarkers(dir);
+        if (markers & profile->install_marker)
+            return true;
+        if (profile->archive_flags & FNTECH2_ARCHIVE_PK3) {
+            if (Q_snprintf(probe, sizeof(probe), "%s/%s/pak0.pk3", dir, profile->base_game) < sizeof(probe) &&
+                fs_real_path_exists(probe)) {
+                return true;
+            }
+            return false;
+        }
+    }
 
     if (rerelease_mode == RERELEASE_MODE_YES) {
         if (Q_snprintf(probe, sizeof(probe), "%s/Q2Game.kpf", dir) < sizeof(probe) &&
@@ -4021,13 +4028,18 @@ static void FS_FindBaseDir(void)
     }
 
     if (detect_base_dir) {
-        // find Steam installation dir first
+        // find Steam / store installation dir for the active profile
         char client_dir[MAX_OSPATH] = { 0 };
+        const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
 
-        const sys_getinstalledgamepath_func_t *gamepath_func = gamepath_funcs;
-        while (*gamepath_func && !(*gamepath_func)(com_rerelease->integer, client_dir, sizeof(client_dir)))
-        {
-            gamepath_func++;
+        if (profile && profile->discovery_mode == FNTECH2_DISCOVERY_STEAM_APP) {
+            Steam_FindProfilePath(profile, client_dir, sizeof(client_dir));
+        } else {
+            const sys_getinstalledgamepath_func_t *gamepath_func = gamepath_funcs;
+            while (*gamepath_func && !(*gamepath_func)(com_rerelease->integer, client_dir, sizeof(client_dir)))
+            {
+                gamepath_func++;
+            }
         }
 
         // Don't set an "empty" base dir, use defaults instead

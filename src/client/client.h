@@ -294,7 +294,7 @@ typedef struct {
     int             keyservertime;
 #endif
 
-    size_t          dcs[BC_COUNT(MAX_CONFIGSTRINGS)];
+    size_t          dcs[BC_COUNT(MAX_MAX_CONFIGSTRINGS)];
 
     // the client maintains its own idea of view angles, which are
     // sent to the server each frame.  It is cleared to 0 upon entering each level.
@@ -353,9 +353,9 @@ typedef struct {
     frametime_t frametime;
     float       frametime_inv;  // 1/frametime
 
-    configstring_t      baseconfigstrings[MAX_CONFIGSTRINGS];
-    configstring_ptr_t  configstrings[MAX_CONFIGSTRINGS];
-    char                configstring_mem[MAX_CONFIGSTRINGS * sizeof(configstring_t)];
+    configstring_t      baseconfigstrings[MAX_MAX_CONFIGSTRINGS];
+    configstring_ptr_t  configstrings[MAX_MAX_CONFIGSTRINGS];
+    char                configstring_mem[MAX_MAX_CONFIGSTRINGS * sizeof(configstring_t)];
 
     cs_remap_t      csr;
     q2proto_game_api_t game_api;
@@ -376,7 +376,7 @@ typedef struct {
     const mmodel_t *model_clip[MAX_MODELS];
 
     qhandle_t sound_precache[MAX_SOUNDS];
-    qhandle_t image_precache[MAX_IMAGES];
+    qhandle_t image_precache[MAX_IMAGES_EX];
     qhandle_t sfx_hit_marker;
 
     clientinfo_t    clientinfo[MAX_CLIENTS];
@@ -1117,6 +1117,16 @@ void CL_PowerSplash(void);
 void CL_TeleporterParticles2(const vec3_t org);
 void CL_HologramParticles(const vec3_t org);
 void CL_BarrelExplodingParticles(const vec3_t org);
+void CL_BlendoFreonParticles(const vec3_t org, const vec3_t dir);
+void CL_BlendoFreonTrail(const vec3_t start, const vec3_t end);
+void CL_BlendoSmokeParticles(const vec3_t org, const vec3_t dir, bool big, bool green_tint);
+void CL_BlendoGlassParticles(const vec3_t org, const vec3_t dir, int count);
+void CL_BlendoBloodCough(const vec3_t org, const vec3_t dir);
+void CL_BlendoShredParticles(const vec3_t org, const vec3_t dir);
+void CL_BlendoMusicParticles(const vec3_t org);
+void CL_BlendoHeartParticles(const vec3_t org, const vec3_t dir);
+void CL_BlendoWaterfallParticles(const vec3_t org);
+void CL_BlendoShockSplash(const vec3_t org, const vec3_t dir);
 
 
 //

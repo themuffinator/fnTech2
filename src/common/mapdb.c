@@ -171,8 +171,105 @@ typedef struct {
 	uint8_t     unit;
 } classic_mapdb_entry_t;
 
+static bool MapDB_PopulateBlendoFallback(fntech2_profile_id_t profile_id)
+{
+	const bool is_tfol = (profile_id == FNTECH2_PROFILE_TFOL);
+	const char *ep_id = is_tfol ? "tfol" : "gravitybone";
+	const char *short_name = is_tfol ? "TFOL" : "GB";
+
+	/* Parse maps.lst (format: <bsp> "<Title>") if shipped in pak0.pk3 */
+	typedef struct {
+		char bsp[MAX_QPATH];
+		char title[MAX_QPATH];
+	} lst_entry_t;
+
+	lst_entry_t parsed[64];
+	size_t num_parsed = 0;
+
+	void *raw = NULL;
+	int len = FS_LoadFile("maps.lst", &raw);
+	if (len > 0 && raw) {
+		const char *p = (const char *)raw;
+		while (p && *p && num_parsed < q_countof(parsed)) {
+			const char *bsp = COM_Parse(&p);
+			if (!bsp || !bsp[0])
+				break;
+			const char *title = COM_Parse(&p);
+			Q_strlcpy(parsed[num_parsed].bsp, bsp, sizeof(parsed[num_parsed].bsp));
+			Q_strlcpy(parsed[num_parsed].title,
+			          (title && title[0]) ? title : bsp,
+			          sizeof(parsed[num_parsed].title));
+			num_parsed++;
+		}
+		FS_FreeFile(raw);
+	}
+
+	if (num_parsed == 0) {
+		if (!is_tfol) {
+			Q_strlcpy(parsed[0].bsp, "parlo1", sizeof(parsed[0].bsp));
+			Q_strlcpy(parsed[0].title, "Friendly Mutton Chops", sizeof(parsed[0].title));
+			Q_strlcpy(parsed[1].bsp, "hof1", sizeof(parsed[1].bsp));
+			Q_strlcpy(parsed[1].title, "Bad Finger Boogie", sizeof(parsed[1].title));
+			num_parsed = 2;
+		} else {
+			Q_strlcpy(parsed[0].bsp, "b01", sizeof(parsed[0].bsp));
+			Q_strlcpy(parsed[0].title, "Thirty Flights of Loving", sizeof(parsed[0].title));
+			num_parsed = 1;
+		}
+	}
+
+	bool has_embedded_gb = is_tfol && FS_FileExists("maps/parlo1.bsp");
+	mapdb.num_episodes = is_tfol ? (has_embedded_gb ? 3 : 2) : 1;
+	mapdb.episodes = Z_TagMallocz(sizeof(mapdb_episode_t) * mapdb.num_episodes, TAG_MAPDB);
+
+	Q_strlcpy(mapdb.episodes[0].id, ep_id, sizeof(mapdb.episodes[0].id));
+	Q_strlcpy(mapdb.episodes[0].command,
+	          is_tfol ? "commentary 0 ; newgame" : "newgame",
+	          sizeof(mapdb.episodes[0].command));
+	Q_strlcpy(mapdb.episodes[0].name,
+	          is_tfol ? "Thirty Flights of Loving" : "Gravity Bone",
+	          sizeof(mapdb.episodes[0].name));
+	mapdb.episodes[0].needsSkillSelect = false;
+
+	if (is_tfol) {
+		Q_strlcpy(mapdb.episodes[1].id, "tfol_commentary", sizeof(mapdb.episodes[1].id));
+		Q_strlcpy(mapdb.episodes[1].command, "commentary 1 ; newgame", sizeof(mapdb.episodes[1].command));
+		Q_strlcpy(mapdb.episodes[1].name, "Developer Commentary", sizeof(mapdb.episodes[1].name));
+		mapdb.episodes[1].needsSkillSelect = false;
+
+		if (has_embedded_gb) {
+			Q_strlcpy(mapdb.episodes[2].id, "gravitybone", sizeof(mapdb.episodes[2].id));
+			Q_strlcpy(mapdb.episodes[2].command, "commentary 0 ; maxclients 1 ; deathmatch 0 ; map parlo1",
+			          sizeof(mapdb.episodes[2].command));
+			Q_strlcpy(mapdb.episodes[2].name, "Gravity Bone", sizeof(mapdb.episodes[2].name));
+			mapdb.episodes[2].needsSkillSelect = false;
+		}
+	}
+
+	mapdb.num_maps = num_parsed;
+	mapdb.maps = Z_TagMallocz(sizeof(mapdb_map_t) * num_parsed, TAG_MAPDB);
+	for (size_t i = 0; i < num_parsed; i++) {
+		mapdb_map_t *m = &mapdb.maps[i];
+		Q_strlcpy(m->bsp, parsed[i].bsp, sizeof(m->bsp));
+		Q_strlcpy(m->title, parsed[i].title, sizeof(m->title));
+		Q_strlcpy(m->episode, ep_id, sizeof(m->episode));
+		Q_strlcpy(m->short_name, short_name, sizeof(m->short_name));
+		m->unit = (uint8_t)(i + 1);
+		m->sp = true;
+	}
+
+	Com_DPrintf("Loaded Blendo campaign mapdb (%s, %zu maps)\n", ep_id, mapdb.num_maps);
+	return true;
+}
+
 static void MapDB_PopulateClassicFallback(void)
 {
+	const fntech2_profile_id_t profile_id = Com_ActiveGameProfileId();
+	if (profile_id == FNTECH2_PROFILE_GRAVITYBONE || profile_id == FNTECH2_PROFILE_TFOL) {
+		MapDB_PopulateBlendoFallback(profile_id);
+		return;
+	}
+
 	static const classic_mapdb_entry_t q2_units[] = {
 		{ "base1",   "Unit 1: Base",            1 },
 		{ "bunk1",   "Unit 2: Warehouse",       2 },
@@ -205,7 +302,6 @@ static void MapDB_PopulateClassicFallback(void)
 		{ "base3", "Comm Center",   3 },
 	};
 
-	const fntech2_profile_id_t profile_id = Com_ActiveGameProfileId();
 	const char *ep_id = "baseq2";
 	const char *ep_cmd = "newgame";
 	const char *ep_name = "Quake II";

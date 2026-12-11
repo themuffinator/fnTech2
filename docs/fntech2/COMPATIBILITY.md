@@ -1,23 +1,25 @@
 # fnTech2 compatibility ledger
 
-All four initial profiles (`q2`, `q2-demo`, `q2-test`, `q2re`) are accessible
-in every build from bootstrap. Experimental status describes incomplete
-compatibility evidence, not a startup restriction. Native-module architecture
-requirements (32-bit x86 vs 64-bit x64) and every open compatibility gate
-remain in force.
+All six registered profiles (`q2`, `q2-demo`, `q2-test`, `q2re`,
+`gravitybone`, `tfol`) are accessible in every build. Experimental status
+describes incomplete compatibility evidence, not a startup restriction.
+Native-module architecture requirements (32-bit x86 vs 64-bit x64) and every
+open compatibility gate remain in force.
 
 ## Unified goal and supported-game scope
 
-fnTech2's initial unified goal is one modern id Tech 2 engine distribution and
-shared executable set (`fntech2` and `fntech2.ded`) supporting four immutable
-startup profiles:
+fnTech2's unified goal is one modern id Tech 2 engine distribution and shared
+executable set (`fntech2`, `fntech2.ded`, and `fntech2-launcher`) supporting
+immutable startup profiles:
 
 | Game / edition | Startup profile | Current availability & status |
 | --- | --- | --- |
-| Quake II (retail `3.05`–`3.20`/`3.21` + mission packs) | `q2` (`quake2`) | Experimental; selectable in every build. Bootstrap build & profile unit tests recorded; all retail module, protocol, demo, savegame, renderer, audio, and interop gates remain **OPEN**. |
-| Quake II Demo (all official shareware/demo versions) | `q2-demo` (`q2demo`) | Experimental; selectable in every build. Bootstrap build & profile unit tests recorded; all demo-version contract, archive, module, demo, and runtime gates remain **OPEN**. |
-| Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`) | Experimental; selectable in every build. Bootstrap build & profile unit tests recorded; pre-release contract audit and all runtime gates remain **OPEN**. |
-| Quake II Rerelease (2023 Nightdive / id Software) | `q2re` (`quake2re`) | Experimental; selectable in every build. Inherited `q2repro` baseline compiles and passes profile unit tests; retail module, campaign/save, demo, renderer, audio, and retail KEX peer interop gates remain **OPEN**. |
+| Quake II (retail `3.05`–`3.20`/`3.21` + mission packs) | `q2` (`quake2`) | Experimental; selectable in every build. Build, profile tests, and windowed OpenGL/Vulkan `base1` checks recorded; full retail module, protocol, demo, savegame, audio, and interop gates remain **OPEN**. |
+| Quake II Demo (all official shareware/demo versions) | `q2-demo` (`q2demo`) | Experimental; selectable in every build. Build & profile unit tests recorded; all demo-version contract, archive, module, demo, and runtime gates remain **OPEN**. |
+| Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`) | Experimental; selectable in every build. Build & profile unit tests recorded; pre-release contract audit and all runtime gates remain **OPEN**. |
+| Quake II Rerelease (2023 Nightdive / id Software) | `q2re` (`quake2re`) | Experimental; selectable in every build. Inherited `q2repro` baseline, profile/launcher tests, and windowed OpenGL/Vulkan + dynamic lighting checks recorded; campaign/save, demo, audio, and retail KEX peer interop gates remain **OPEN**. |
+| Gravity Bone (2008 Blendo Games / KMQuake2) | `gravitybone` (`gb`) | Playable (Win32 x86 native retail `kmq2gamex86.dll`). Live-verified on OpenGL & Vulkan (`parlo1`, `hof1`, `b01.roq+hof1`, `music/elena.ogg`, `menu_main`, HUD, `.script` materials, in-session save/load); full end-to-end playthrough & audio balance gates remain `PARTIAL`. |
+| Thirty Flights of Loving (2012 Blendo Games / KMQuake2) | `tfol` (`thirtyflightsofloving`) | ABI-verified (Win64 x64 59-import probe DLL + unit tests + launcher discovery). Awaiting live retail TFoL asset & campaign verification against a user-supplied installation. |
 
 **Full compatibility is not yet established for any profile.** Inheriting code
 from `q2repro` or compiling cleanly does not close any runtime or
@@ -48,6 +50,25 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-11 (Game management system, native launcher & Blendo Games support)**:
+  Implemented the unified game management system (`inc/common/game_manager.h`,
+  `src/common/game_profile.cpp` deterministic marker prober, profile-scoped
+  archive/module/config/protocol contracts), built the native SDL3 + Dear ImGui
+  `fntech2-launcher` (Steam/GOG/Xbox/local/manual discovery, dark & light
+  themes, architecture badges, `launcher_core_tests`), and implemented full
+  support for Blendo Games' **Gravity Bone** (`gravitybone`) and **Thirty
+  Flights of Loving** (`tfol`) via an isolated KMQuake2 server proxy
+  (`src/server/kmq2_proxy/`, 59 `game_import_t` entries, `LARGE_MAP_SIZE`
+  `Kmq2_Pmove`), `.pk3` mounting, VFS-backed OGG music + `.roq`/`.cin`
+  cinematics, Blendo HUD/menus/effects, and shared KMQuake2 `.script` material
+  rendering across both OpenGL and Vulkan. Fixed two upstream `q2repro`
+  extended-configstring client crashes (`MAX_MAX_CONFIGSTRINGS`/`MAX_IMAGES_EX`
+  sizing and `cl.csr.max_wheelitems` guard). Verified clean `win64-dev` and
+  `win32-dev` (`-Dwerror=true`) builds (10/10 Meson tests on each), live
+  windowed Gravity Bone on OpenGL and Vulkan (`parlo1`, `hof1`, `b01.roq+hof1`,
+  `music/elena.ogg`, `menu_main`, in-session save/load), live 64-bit TFoL
+  59-import ABI probe, and `q2`/`q2re` non-regression
+  ([record](2026-12-11-game-management-and-blendo-verification.md)).
 - **2026-12-11 (`q2re` dynamic lighting & shadowmapping)**: Completed and
   hardened the end-to-end `q2re` dlight/shadowmapping pipeline across BSP
   2-hop `pvs2_matrix` server shadow-caster replication, client shadowlight
@@ -120,3 +141,22 @@ unresolved regressions.
 | Campaign, expansions, savegames & weapon wheel | Live | `OPEN` | Base campaign, mission packs, *Call of the Machine*, N64, and save/load verification open. |
 | Rendering (MD5, KFont, per-pixel lighting), audio & input | Live | `PARTIAL` | Windowed OpenGL vs. Vulkan visual parity (`base1`, `q2dm1`, Video Setup menu, live GL ↔ VK switching, MD5, KFont, bloom, celshading sync, PNG/JPG/TGA screenshots, `win32wgl` and `sdl`) verified in [2026-12-11 Vulkan parity](2026-12-11-vulkan-renderer-parity.md); end-to-end `q2re` dynamic lighting & shadowmapping (PCF/VSM/EVSM/PCSS, torso flashlight, 12-light `mine1`, 120° `1024px` `mgu2m2` cubemap, `gl_dynamic 0`, `0` Vulkan VUIDs) verified in [2026-12-11 q2re shadowmapping](2026-12-11-q2re-dlight-shadowmapping.md). Full campaign rendering, OpenAL EFX reverb, and controller/input checks remain open. |
 | Optional online services (Steam / PlayFab) | Unit + Live | `OPEN` | Honest failure when unavailable; no synthesized service success. |
+
+## Gravity Bone (`gravitybone`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, marker probing & startup profile isolation | Unit + Fixture + Live | `PASS` | Deterministic `pak0.pk3` marker probing, `com_gameProfile=gravitybone`/auto selection, `single_player_only` enforcement, and `fntech2-launcher` Steam discovery verified in [2026-12-11 Blendo verification](2026-12-11-game-management-and-blendo-verification.md). |
+| Filesystem & `.pk3` archive precedence | Fixture + Live | `PASS` | Retail `baseq2/pak0.pk3` (544 files), `default.cfg`, `maps.lst`, VFS music (`music/elena.ogg`), and VFS cinematics (`video/b01.roq`) mounted and verified read-only. |
+| Native module ABI (`kmq2gamex86.dll`, 47 imports, `LARGE_MAP_SIZE`) | Build (x86) + Unit + Live | `PASS` | `kmq2_abi_tests` (`win32-dev` & `win64-dev`) + retail `kmq2gamex86.dll` live execution across headless `fntech2.ded.exe` and windowed `fntech2.exe` (`parlo1`, `hof1`, `b01.roq+hof1`). |
+| Savegames & load/save round-trip | Live | `PARTIAL` | In-session `save`/`load` round-trip verified on both OpenGL and Vulkan (`gb_gl_load.png`, `gb_vk_load.png`); cross-process OpenGL load verified. Retail 2008 `kmq2gamex86.dll` stores raw callback pointers in some fields, so cross-process restart fails if Windows relocates the DLL (e.g. under Vulkan ICD address layout). |
+| Rendering (OpenGL & Vulkan `.script` materials), HUD, menus, cinematics & audio | Live | `PARTIAL` | OpenGL and Vulkan parity verified across `parlo1`, `hof1`, `menu_main`, `b01.roq+hof1`, `STAT_HINTTITLE`, `STAT_WEAPBOX`, `ch1.tga` crosshair, vignette, and VFS `music/elena.ogg`. Complete end-to-end interactive playthrough (camera viewfinder photos, freon/wineglass TEs, audio mix) remains open. |
+
+## Thirty Flights of Loving (`tfol`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, marker probing & startup profile isolation | Unit + Fixture | `PASS` | Deterministic TFoL `.pk3` exclusive-marker probing (`music/barsong.ogg`, `models/objects/commentary/tris.md2`, etc.), `com_gameProfile=auto` selection, `fntech2_tfol.cfg` isolation, and launcher Steam App `214700` discovery verified in `game_profile_tests`, `launcher_core_tests`, and live 64-bit probe. |
+| Filesystem & `.pk3` archive precedence | Unit + Fixture | `PARTIAL` | `.pk3` VFS reading, `ListPak`, `LoadFile`, `OpenFile`, `FRead`/`FWrite`, `FSeek(CUR/SET/END)`, and `FTell` verified via live 64-bit probe; retail Steam/itch.io archive check awaiting user-supplied installation. |
+| Native module ABI (`kmq2gamex86.dll` / `kmq2gamex64.{dll,so}`, 59 imports) | Build (x86/x64) + Unit + Live | `PARTIAL` | `kmq2_abi_tests` + live Win64 `fntech2.ded.exe` execution against a 59-import `kmq2gamex64.dll` compiled directly against upstream GPL TFoL headers (`commentary 1`, `cvar_t` tail, `LARGE_MAP_SIZE` + 4× fly `Pmove`, `svc_fog`, custom TEs). Live verification with retail Steam TFoL DLL remains open. |
+| Campaign, commentary mode, rendering, cinematics, audio & saves | Live | `OPEN` | Client HUD, 45 RPM LP loading screen, `_intro.ogg` music looping, `STAT_ATTACHMENT1/2`, `STAT_GUNARMS`, TFoL TEs, and `.script` GL/VK rendering implemented and compiled; live retail TFoL asset verification awaits a legitimate retail TFoL installation. |

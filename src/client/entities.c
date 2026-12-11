@@ -18,6 +18,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_ents.c -- entity parsing and management
 
 #include "client.h"
+#include "common/game_profile.h"
+#include "shared/kmq2_game.h"
 
 extern qhandle_t cl_mod_powerscreen;
 extern qhandle_t cl_mod_laser;
@@ -395,8 +397,11 @@ static void parse_entity_event(int number)
             CL_PlayFootstepSfx(-1, number, 1.0f, ATTN_NORM);
         break;
     case EV_OTHER_FOOTSTEP:
-        if (cl.csr.extended && cl_footsteps->integer)
+        if (Com_ActiveGameProfile() && !Q_stricmp(Com_ActiveGameProfile()->key, "tfol")) {
+            S_StartSound(NULL, number, CHAN_BODY, S_RegisterSound("player/land0.wav"), 1.0f, ATTN_NORM, 0);
+        } else if (cl.csr.extended && cl_footsteps->integer) {
             CL_PlayFootstepSfx(-1, number, 0.5f, ATTN_IDLE);
+        }
         break;
     case EV_LADDER_STEP:
         if (cl.csr.extended && cl_footsteps->integer)
@@ -521,7 +526,7 @@ check_player_lerp(server_frame_t *oldframe, server_frame_t *frame, int framediv)
     if (!cl.csr.extended && (ops->pmove.pm_flags ^ ps->pmove.pm_flags) & PMF_TELEPORT_BIT)
         goto dup;
 
-    if (cl.csr.extended && cl.game_api != Q2PROTO_GAME_RERELEASE &&
+    if (cl.csr.extended && cl.game_api != Q2PROTO_GAME_RERELEASE && !Com_GameIsBlendo() &&
         (ops->rdflags ^ ps->rdflags) & RDF_TELEPORT_BIT)
         goto dup;
 
@@ -1100,6 +1105,17 @@ static void CL_AddPacketEntities(void)
         if (!s1->modelindex)
             goto skip;
 
+        if (Com_GameIsBlendo() && (unsigned)s1->modelindex < cl.csr.max_models) {
+            const char *mname = cl.configstrings[cl.csr.models + s1->modelindex];
+            if (!Q_strcasecmp(mname, "sprites/freonparticle.sp2")) {
+                CL_BlendoFreonTrail(cent->lerp_origin, ent.origin);
+                goto skip;
+            }
+        }
+
+        if (ent.flags & RF_TRANS_ADDITIVE)
+            ent.flags |= RF_TRANSLUCENT;
+
         if (effects & EF_BFG) {
             ent.flags |= RF_TRANSLUCENT;
             ent.alpha = 0.30f;
@@ -1572,6 +1588,79 @@ static void CL_AddViewWeapon(void)
     V_AddEntity(&gun);
 }
 
+static void CL_AddBlendoPlayerAttachment(const player_state_t *ps, const player_state_t *ops,
+                                         int modelIndex, int skin, int frame, int offset_z)
+{
+    if (cl_gun->integer < 1 || ps->fov > 180.0f)
+        return;
+    if (modelIndex <= 0 || (unsigned)modelIndex >= cl.csr.max_models)
+        return;
+
+    qhandle_t model = cl.model_draw[modelIndex];
+    if (!model)
+        return;
+
+    entity_t gun;
+    memset(&gun, 0, sizeof(gun));
+    gun.model = model;
+    for (int i = 0; i < 3; i++) {
+        gun.origin[i] = cl.refdef.vieworg[i] + ops->gunoffset[i] +
+                        CL_KEYLERPFRAC * (ps->gunoffset[i] - ops->gunoffset[i]);
+        if (i != 0)
+            gun.angles[i] = cl.refdef.viewangles[i] +
+                            LerpAngle(ops->gunangles[i], ps->gunangles[i], CL_KEYLERPFRAC);
+    }
+    gun.origin[2] += (float)offset_z;
+    gun.frame = frame;
+    gun.oldframe = frame;
+    gun.skinnum = skin;
+    gun.flags = RF_MINLIGHT | RF_DEPTHHACK;
+    gun.alpha = 1.0f;
+    gun.backlerp = 1.0f - CL_KEYLERPFRAC;
+    VectorCopy(gun.origin, gun.oldorigin);
+    V_AddEntity(&gun);
+}
+
+static void CL_AddBlendoGunArms(const player_state_t *ps, const player_state_t *ops,
+                                int modelIndex, float yaw, float pitch)
+{
+    if (cl_gun->integer < 1 || ps->fov > 180.0f)
+        return;
+    if (modelIndex <= 0 || (unsigned)modelIndex >= cl.csr.max_models)
+        return;
+
+    qhandle_t model = cl.model_draw[modelIndex];
+    if (!model)
+        return;
+
+    vec3_t viewang, forward, right;
+    VectorCopy(cl.refdef.viewangles, viewang);
+    viewang[PITCH] = 0.0f;
+    AngleVectors(viewang, forward, right, NULL);
+
+    for (int k = 0; k < 2; k++) {
+        entity_t gun;
+        memset(&gun, 0, sizeof(gun));
+        gun.model = model;
+        for (int i = 0; i < 3; i++) {
+            gun.origin[i] = cl.refdef.vieworg[i] + ops->gunoffset[i] +
+                            CL_KEYLERPFRAC * (ps->gunoffset[i] - ops->gunoffset[i]);
+            if (i != 0)
+                gun.angles[i] = cl.refdef.viewangles[i] +
+                                LerpAngle(ops->gunangles[i], ps->gunangles[i], CL_KEYLERPFRAC);
+        }
+        gun.angles[YAW] += yaw;
+        gun.angles[PITCH] += pitch;
+        VectorMA(gun.origin, (k == 0) ? 4.6f : -9.2f, right, gun.origin);
+        VectorMA(gun.origin, 23.0f, forward, gun.origin);
+        gun.origin[2] -= 20.0f;
+        gun.alpha = 1.0f;
+        gun.backlerp = 1.0f - CL_KEYLERPFRAC;
+        VectorCopy(gun.origin, gun.oldorigin);
+        V_AddEntity(&gun);
+    }
+}
+
 static void CL_SetupFirstPersonView(void)
 {
     // add kick angles
@@ -1583,6 +1672,33 @@ static void CL_SetupFirstPersonView(void)
 
     // add the weapon
     CL_AddViewWeapon();
+
+    // Thirty Flights of Loving first-person attachments and dual gun arms
+    if (Com_GameIsBlendo()) {
+        const player_state_t *ps = CL_KEYPS;
+        const player_state_t *ops = CL_OLDKEYPS;
+
+        if (ps->stats[KMQ2_STAT_ATTACHMENT1] > 0) {
+            CL_AddBlendoPlayerAttachment(ps, ops,
+                ps->stats[KMQ2_STAT_ATTACHMENT1],
+                ps->stats[KMQ2_STAT_ATTACHMENT1SKIN],
+                ps->stats[KMQ2_STAT_ATTACHMENT1FRAME],
+                ps->stats[KMQ2_STAT_ATTACHMENT1HEIGHT]);
+        }
+        if (ps->stats[KMQ2_STAT_ATTACHMENT2] > 0) {
+            CL_AddBlendoPlayerAttachment(ps, ops,
+                ps->stats[KMQ2_STAT_ATTACHMENT2],
+                ps->stats[KMQ2_STAT_ATTACHMENT2SKIN],
+                ps->stats[KMQ2_STAT_ATTACHMENT2FRAME],
+                ps->stats[KMQ2_STAT_ATTACHMENT2HEIGHT]);
+        }
+        if (ps->stats[KMQ2_STAT_GUNARMS] > 0) {
+            CL_AddBlendoGunArms(ps, ops,
+                ps->stats[KMQ2_STAT_GUNARMS],
+                (float)ps->stats[KMQ2_STAT_GUNARM_YAW],
+                (float)ps->stats[KMQ2_STAT_GUNARM_PITCH]);
+        }
+    }
 
     cl.thirdPersonView = false;
 }

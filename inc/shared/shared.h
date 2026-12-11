@@ -1239,6 +1239,9 @@ typedef uint64_t effects_t;
 #define RF_LOW_PRIORITY     BIT(24)
 #define RF_NO_LOD           BIT(25)
 #define RF_STAIR_STEP       BIT(26)
+#define RF_TRANS_ADDITIVE   BIT(27)     // KMQuake2 / Blendo additive translucency
+#define RF_ENVMAP           BIT(28)     // KMQuake2 / Blendo environment map
+#define RF_MIRRORMODEL      BIT(29)     // KMQuake2 / Blendo mirrored model
 
 #define RF_NO_STEREO        RF_WEAPONMODEL
 #define RF_FLARE_LOCK_ANGLE RF_MINLIGHT

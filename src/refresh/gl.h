@@ -27,6 +27,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/hash_map.h"
 #include "common/intreadwrite.h"
 #include "common/math.h"
+#include "common/kmq2_script.h"
 #include "client/video.h"
 #include "client/client.h"
 #include "refresh/refresh.h"
@@ -572,7 +573,9 @@ typedef struct {
 #if USE_MD5
     maliasskinname_t *skinnames;
 #endif
-    image_t         **skins;
+    image_t             **skins;
+    kmq2_model_script_t script;
+    image_t             *glow_skins[KMQ2_MAX_SCRIPT_SKINS];
 } maliasmesh_t;
 
 typedef struct {

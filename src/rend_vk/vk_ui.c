@@ -4060,8 +4060,9 @@ qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t f
     VK_UI_EnsureDefaultImages();
 
     char normalized[MAX_QPATH];
+    const bool optional_or_2d = (flags & IF_OPTIONAL) || type == IT_PIC || type == IT_FONT;
     if (!VK_UI_NormalizeImagePath(normalized, sizeof(normalized), name, type)) {
-        return (flags & IF_OPTIONAL) ? 0 : vk_ui.missing_image;
+        return optional_or_2d ? 0 : vk_ui.missing_image;
     }
 
     vk_ui_image_t *existing = VK_UI_FindImageByName(normalized, type);
@@ -4080,7 +4081,7 @@ qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t f
     if (!VK_UI_LoadImageData(normalized, &width, &height,
                              &logical_width, &logical_height,
                              &rgba, &loaded_flags)) {
-        if (flags & IF_OPTIONAL) {
+        if (optional_or_2d) {
             return 0;
         }
         return vk_ui.missing_image;

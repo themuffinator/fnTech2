@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "sound.h"
 #include "common/hash_map.h"
+#include "common/game_profile.h"
 
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -25,9 +26,14 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 typedef struct {
     AVFormatContext     *fmt_ctx;
+    AVIOContext         *avio_ctx;
+    byte                *vfs_data;
+    int64_t             vfs_size;
+    int64_t             vfs_pos;
     AVCodecContext      *dec_ctx;
     int                 stream_index;
     char                autotrack[MAX_QPATH];
+    char                pending_loop_vfs[MAX_QPATH];
     int                 loops_remaining;
     bool                playing_ambient;
 } ogg_state_t;
@@ -90,12 +96,246 @@ static const avformat_t *find_format(const char *ext)
     return NULL;
 }
 
+static int ogg_vfs_read(void *opaque, uint8_t *buf, int buf_size)
+{
+    ogg_state_t *s = opaque;
+    if (!s || !s->vfs_data || s->vfs_pos >= s->vfs_size)
+        return AVERROR_EOF;
+
+    int64_t remain = s->vfs_size - s->vfs_pos;
+    int to_read = (remain < buf_size) ? (int)remain : buf_size;
+    if (to_read <= 0)
+        return AVERROR_EOF;
+
+    memcpy(buf, s->vfs_data + s->vfs_pos, (size_t)to_read);
+    s->vfs_pos += to_read;
+    return to_read;
+}
+
+static int64_t ogg_vfs_seek(void *opaque, int64_t offset, int whence)
+{
+    ogg_state_t *s = opaque;
+    if (!s || !s->vfs_data)
+        return AVERROR(EINVAL);
+
+    if (whence == AVSEEK_SIZE)
+        return s->vfs_size;
+
+    int64_t target = 0;
+    switch (whence & ~AVSEEK_FORCE) {
+    case SEEK_SET: target = offset; break;
+    case SEEK_CUR: target = s->vfs_pos + offset; break;
+    case SEEK_END: target = s->vfs_size + offset; break;
+    default: return AVERROR(EINVAL);
+    }
+
+    if (target < 0 || target > s->vfs_size)
+        return AVERROR(EINVAL);
+
+    s->vfs_pos = target;
+    return target;
+}
+
 static void ogg_close(void)
 {
     avcodec_free_context(&ogg.dec_ctx);
     avformat_close_input(&ogg.fmt_ctx);
+    if (ogg.avio_ctx) {
+        av_freep(&ogg.avio_ctx->buffer);
+        avio_context_free(&ogg.avio_ctx);
+    }
+    if (ogg.vfs_data) {
+        FS_FreeFile(ogg.vfs_data);
+        ogg.vfs_data = NULL;
+    }
 
     memset(&ogg, 0, sizeof(ogg));
+}
+
+static bool ogg_open_decoder_from_fmt_ctx(const char *label)
+{
+    const AVStream  *st;
+    const AVCodec   *dec;
+    int             ret;
+
+    ret = avformat_find_stream_info(ogg.fmt_ctx, NULL);
+    if (ret < 0) {
+        Com_EPrintf("Couldn't find stream info: %s\n", av_err2str(ret));
+        return false;
+    }
+
+#if USE_DEBUG
+    if (developer->integer)
+        av_dump_format(ogg.fmt_ctx, 0, label, 0);
+#endif
+
+    ret = av_find_best_stream(ogg.fmt_ctx, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+    if (ret < 0) {
+        Com_EPrintf("Couldn't find audio stream\n");
+        return false;
+    }
+
+    ogg.stream_index = ret;
+    st = ogg.fmt_ctx->streams[ogg.stream_index];
+
+    dec = avcodec_find_decoder(st->codecpar->codec_id);
+    if (!dec) {
+        Com_EPrintf("Failed to find audio codec %s\n", avcodec_get_name(st->codecpar->codec_id));
+        return false;
+    }
+
+    ogg.dec_ctx = avcodec_alloc_context3(dec);
+    if (!ogg.dec_ctx) {
+        Com_EPrintf("Failed to allocate audio codec context\n");
+        return false;
+    }
+
+    ret = avcodec_parameters_to_context(ogg.dec_ctx, st->codecpar);
+    if (ret < 0) {
+        Com_EPrintf("Failed to copy audio codec parameters to decoder context\n");
+        avcodec_free_context(&ogg.dec_ctx);
+        return false;
+    }
+
+    ret = avcodec_open2(ogg.dec_ctx, dec, NULL);
+    if (ret < 0) {
+        Com_EPrintf("Failed to open audio codec\n");
+        avcodec_free_context(&ogg.dec_ctx);
+        return false;
+    }
+
+    ogg.dec_ctx->pkt_timebase = st->time_base;
+
+    Com_DPrintf("Playing %s\n", label);
+    return true;
+}
+
+static bool ogg_play_vfs(const char *vfs_path)
+{
+    const avformat_t    *avf;
+    const AVInputFormat *fmt;
+    void                *file_data = NULL;
+    int                 file_len;
+    int                 ret;
+
+    Q_assert(!ogg.fmt_ctx);
+    Q_assert(!ogg.dec_ctx);
+
+    avf = find_format(COM_FileExtension(vfs_path));
+    if (!avf)
+        return false;
+
+    fmt = av_find_input_format(avf->fmt);
+    if (!fmt)
+        return false;
+
+    file_len = FS_LoadFile(vfs_path, &file_data);
+    if (file_len <= 0 || !file_data) {
+        if (file_data)
+            FS_FreeFile(file_data);
+        return false;
+    }
+
+    unsigned char *avio_buf = av_malloc(32768);
+    if (!avio_buf) {
+        FS_FreeFile(file_data);
+        return false;
+    }
+
+    ogg.vfs_data = file_data;
+    ogg.vfs_size = file_len;
+    ogg.vfs_pos  = 0;
+
+    ogg.avio_ctx = avio_alloc_context(avio_buf, 32768, 0, &ogg, ogg_vfs_read, NULL, ogg_vfs_seek);
+    if (!ogg.avio_ctx) {
+        av_free(avio_buf);
+        FS_FreeFile(ogg.vfs_data);
+        ogg.vfs_data = NULL;
+        return false;
+    }
+
+    ogg.fmt_ctx = avformat_alloc_context();
+    if (!ogg.fmt_ctx) {
+        av_freep(&ogg.avio_ctx->buffer);
+        avio_context_free(&ogg.avio_ctx);
+        FS_FreeFile(ogg.vfs_data);
+        ogg.vfs_data = NULL;
+        return false;
+    }
+
+    ogg.fmt_ctx->pb = ogg.avio_ctx;
+    ogg.fmt_ctx->flags |= AVFMT_FLAG_CUSTOM_IO;
+
+    ret = avformat_open_input(&ogg.fmt_ctx, vfs_path, fmt, NULL);
+    if (ret < 0) {
+        Com_EPrintf("Couldn't open VFS track %s: %s\n", vfs_path, av_err2str(ret));
+        goto fail;
+    }
+
+    if (!ogg_open_decoder_from_fmt_ctx(vfs_path))
+        goto fail;
+
+    return true;
+
+fail:
+    avcodec_free_context(&ogg.dec_ctx);
+    avformat_close_input(&ogg.fmt_ctx);
+    if (ogg.avio_ctx) {
+        av_freep(&ogg.avio_ctx->buffer);
+        avio_context_free(&ogg.avio_ctx);
+    }
+    if (ogg.vfs_data) {
+        FS_FreeFile(ogg.vfs_data);
+        ogg.vfs_data = NULL;
+    }
+    return false;
+}
+
+static bool ogg_play_blendo_track(const char *name)
+{
+    char base[MAX_QPATH];
+    char intro_path[MAX_QPATH];
+    char main_path[MAX_QPATH];
+
+    if (!name || !name[0])
+        return false;
+
+    if (COM_IsUint(name)) {
+        int track = Q_atoi(name);
+        if (track <= 0)
+            return false;
+        if (Q_snprintf(main_path, sizeof(main_path), "music/track%02d.ogg", track) < sizeof(main_path) &&
+            FS_FileExists(main_path))
+            return ogg_play_vfs(main_path);
+        if (Q_snprintf(main_path, sizeof(main_path), "music/%02d.ogg", track) < sizeof(main_path) &&
+            FS_FileExists(main_path))
+            return ogg_play_vfs(main_path);
+        return false;
+    }
+
+    if (FS_NormalizePathBuffer(base, name, sizeof(base)) >= sizeof(base))
+        return false;
+    char *ext = COM_FileExtension(base);
+    if (find_format(ext))
+        *ext = '\0';
+
+    if (Q_snprintf(main_path, sizeof(main_path), "music/%s.ogg", base) >= sizeof(main_path))
+        return false;
+    if (Q_snprintf(intro_path, sizeof(intro_path), "music/%s_intro.ogg", base) < sizeof(intro_path) &&
+        FS_FileExists(intro_path)) {
+        if (ogg_play_vfs(intro_path)) {
+            if (FS_FileExists(main_path)) {
+                Q_strlcpy(ogg.pending_loop_vfs, main_path, sizeof(ogg.pending_loop_vfs));
+                ogg.loops_remaining = 1;
+            }
+            return true;
+        }
+    }
+
+    if (FS_FileExists(main_path))
+        return ogg_play_vfs(main_path);
+
+    return false;
 }
 
 // open from filesystem only. since packfiles are downloadable, music from
@@ -104,8 +344,6 @@ static bool ogg_play(const char *path)
 {
     const avformat_t    *avf;
     const AVInputFormat *fmt;
-    const AVStream      *st;
-    const AVCodec       *dec;
     int                 ret;
 
     Q_assert(!ogg.fmt_ctx);
@@ -129,60 +367,12 @@ static bool ogg_play(const char *path)
         return false;
     }
 
-    ret = avformat_find_stream_info(ogg.fmt_ctx, NULL);
-    if (ret < 0) {
-        Com_EPrintf("Couldn't find stream info: %s\n", av_err2str(ret));
-        goto fail0;
+    if (!ogg_open_decoder_from_fmt_ctx(path)) {
+        avformat_close_input(&ogg.fmt_ctx);
+        return false;
     }
 
-#if USE_DEBUG
-    if (developer->integer)
-        av_dump_format(ogg.fmt_ctx, 0, ogg.fmt_ctx->url, 0);
-#endif
-
-    ret = av_find_best_stream(ogg.fmt_ctx, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
-    if (ret < 0) {
-        Com_EPrintf("Couldn't find audio stream\n");
-        goto fail0;
-    }
-
-    ogg.stream_index = ret;
-    st = ogg.fmt_ctx->streams[ogg.stream_index];
-
-    dec = avcodec_find_decoder(st->codecpar->codec_id);
-    if (!dec) {
-        Com_EPrintf("Failed to find audio codec %s\n", avcodec_get_name(st->codecpar->codec_id));
-        goto fail0;
-    }
-
-    ogg.dec_ctx = avcodec_alloc_context3(dec);
-    if (!ogg.dec_ctx) {
-        Com_EPrintf("Failed to allocate audio codec context\n");
-        goto fail0;
-    }
-
-    ret = avcodec_parameters_to_context(ogg.dec_ctx, st->codecpar);
-    if (ret < 0) {
-        Com_EPrintf("Failed to copy audio codec parameters to decoder context\n");
-        goto fail1;
-    }
-
-    ret = avcodec_open2(ogg.dec_ctx, dec, NULL);
-    if (ret < 0) {
-        Com_EPrintf("Failed to open audio codec\n");
-        goto fail1;
-    }
-
-    ogg.dec_ctx->pkt_timebase = st->time_base;
-
-    Com_DPrintf("Playing %s\n", path);
     return true;
-
-fail1:
-    avcodec_free_context(&ogg.dec_ctx);
-fail0:
-    avformat_close_input(&ogg.fmt_ctx);
-    return false;
 }
 
 static void shuffle(void)
@@ -247,10 +437,16 @@ void OGG_Play(void)
     if (!s_started || cls.state == ca_cinematic || ogg_manual_play)
         return;
 
-    if (cls.state >= ca_connected)
+    if (cls.state >= ca_connected) {
         s = cl.configstrings[CS_CDTRACK];
-    else
+    } else {
         s = ogg_menu_track->string;
+        const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+        if (prof && !Q_stricmp(prof->key, "tfol") && (!s[0] || !strcmp(s, "77"))) {
+            if (FS_FileExists("music/barsong.ogg") || FS_FileExists("music/barsong_intro.ogg"))
+                s = "barsong";
+        }
+    }
 
     if (!*s || !strcmp(s, "0")) {
         OGG_Stop();
@@ -294,10 +490,13 @@ void OGG_Play(void)
         }
     } else {
         path = lookup_track_path(s);
-        if (path)
+        if (path) {
             ogg_play(path);
-        else
+        } else if (Com_GameIsBlendo() && ogg_play_blendo_track(s)) {
+            /* opened directly from .pk3 archive */
+        } else {
             Com_DPrintf("No such track: %s\n", s);
+        }
     }
 
     if (s_api)
@@ -393,6 +592,20 @@ static bool decode_next_frame(void)
         Com_DPrintf("%s decoding audio\n", av_err2str(ret));
     else
         Com_EPrintf("Error decoding audio: %s\n", av_err2str(ret));
+
+    // Blendo Games: after playing <track>_intro.ogg once, seamlessly loop <track>.ogg
+    if (ogg.pending_loop_vfs[0]) {
+        char saved_autotrack[MAX_QPATH];
+        char loop_path[MAX_QPATH];
+        Q_strlcpy(saved_autotrack, ogg.autotrack, sizeof(saved_autotrack));
+        Q_strlcpy(loop_path, ogg.pending_loop_vfs, sizeof(loop_path));
+        ogg_close();
+        Q_strlcpy(ogg.autotrack, saved_autotrack, sizeof(ogg.autotrack));
+        ogg.loops_remaining = -1;
+        if (ogg_play_vfs(loop_path))
+            return decode_frame() >= 0;
+        return false;
+    }
 
     // try to rewind if possible
     if (ogg_rewind())
@@ -713,7 +926,7 @@ static void OGG_Play_f(void)
     }
 
     const char *path = lookup_track_path(Cmd_Argv(2));
-    if (!path) {
+    if (!path && !Com_GameIsBlendo()) {
         Com_Printf("No such track: %s\n", Cmd_Argv(2));
         return;
     }
@@ -723,8 +936,10 @@ static void OGG_Play_f(void)
     else
         OGG_Stop();
 
-    if (ogg_play(path))
+    if (path ? ogg_play(path) : ogg_play_blendo_track(Cmd_Argv(2)))
         ogg_manual_play = true;
+    else if (!path)
+        Com_Printf("No such track: %s\n", Cmd_Argv(2));
 }
 
 static void OGG_Info_f(void)
@@ -839,8 +1054,31 @@ static void ogg_remap_tracks_changed(cvar_t *self)
         OGG_Play();
 }
 
+static void OGG_VolumeStep(cvar_t *var, const char *label, float delta)
+{
+    if (!var)
+        return;
+    float next = Q_clipf(var->value + delta, 0.0f, 1.0f);
+    /* Avoid floating-point drift like 0.30000001 */
+    next = floorf(next * 10.0f + 0.5f) * 0.1f;
+    Cvar_SetValue(var, next, FROM_CONSOLE);
+    if (var->value > 0.0f)
+        Com_Printf("%s: %i%%\n", label, (int)Q_rint(var->value * 100.0f));
+    else
+        Com_Printf("%s: muted\n", label);
+}
+
+static void OGG_VolumeLower_f(void)      { OGG_VolumeStep(s_volume, "Volume", -0.1f); }
+static void OGG_VolumeRaise_f(void)      { OGG_VolumeStep(s_volume, "Volume", +0.1f); }
+static void OGG_MusicVolumeLower_f(void) { OGG_VolumeStep(ogg_volume, "Music Volume", -0.1f); }
+static void OGG_MusicVolumeRaise_f(void) { OGG_VolumeStep(ogg_volume, "Music Volume", +0.1f); }
+
 static const cmdreg_t c_ogg[] = {
     { "ogg", OGG_Cmd_f, OGG_Cmd_c },
+    { "volume_lower", OGG_VolumeLower_f },
+    { "volume_raise", OGG_VolumeRaise_f },
+    { "musicvolume_lower", OGG_MusicVolumeLower_f },
+    { "musicvolume_raise", OGG_MusicVolumeRaise_f },
     { NULL }
 };
 

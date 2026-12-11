@@ -17,7 +17,7 @@ version.
 #define FNTECH2_PROJECT_NAME "fnTech2"
 #define FNTECH2_PROJECT_NAME_SHORT "fnTech2"
 #define FNTECH2_DISPLAY_NAME "fnTech2"
-#define FNTECH2_COMPATIBILITY_TARGET "Quake II (retail, mission packs, demos, and Q2Test) and Quake II Rerelease"
+#define FNTECH2_COMPATIBILITY_TARGET "Quake II (retail, mission packs, demos, and Q2Test), Quake II Rerelease, Gravity Bone, and Thirty Flights of Loving"
 
 /* Canonical release version. Published versions use MAJOR.MINOR.PATCH;
  * TWEAK stays zero and CI run/commit identity lives in the release manifest. */

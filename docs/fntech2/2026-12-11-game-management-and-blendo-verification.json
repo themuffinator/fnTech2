@@ -1,0 +1,173 @@
+{
+  "date": "2026-12-11",
+  "record": "2026-12-11-game-management-and-blendo-verification",
+  "version": "0.1.0",
+  "base_commit": "84cda9417962c2e216170d7e89990390a0a5292e",
+  "incorporated_sources": {
+    "fntech3": {
+      "url": "https://github.com/themuffinator/fnTech3",
+      "commit": "0e007edab1cab21a785e3505b11188ab3641eef3",
+      "license": "GPL-2.0-or-later",
+      "usage": "adapted-implementation",
+      "components": [
+        "inc/common/game_manager.h",
+        "src/common/game_profile.cpp",
+        "src/launcher/"
+      ]
+    },
+    "imgui": {
+      "url": "https://github.com/ocornut/imgui",
+      "version": "1.92.9b",
+      "license": "MIT",
+      "usage": "subproject-wrap",
+      "components": [
+        "subprojects/imgui.wrap",
+        "subprojects/packagefiles/imgui/meson.build"
+      ]
+    },
+    "blendo_kmq2": {
+      "urls": [
+        "https://github.com/blendogames/gravitybone",
+        "https://github.com/blendogames/thirtyflightsofloving"
+      ],
+      "license": "GPL-2.0-or-later",
+      "usage": "reference-and-abi-contract",
+      "components": [
+        "inc/shared/kmq2_game.h",
+        "src/server/kmq2_proxy/",
+        "inc/common/kmq2_script.h",
+        "src/common/kmq2_script.c",
+        "src/client/ Blendo HUD/effects/cinematics/music/menus"
+      ]
+    }
+  },
+  "host": {
+    "platform": "Windows",
+    "gpu": "Intel(R) Iris(R) Xe Graphics"
+  },
+  "builds": [
+    {
+      "build_dir": "meson/build/win64-dev",
+      "arch": "x86_64",
+      "compiler": "MSVC 19.50.35724",
+      "vulkan": true,
+      "launcher": true,
+      "roq_ffmpeg": true,
+      "targets": [
+        "fntech2.exe",
+        "fntech2.ded.exe",
+        "fntech2-launcher.exe"
+      ],
+      "meson_tests_passed": 10,
+      "meson_tests_failed": 0,
+      "status": "pass"
+    },
+    {
+      "build_dir": "meson/build/win32-dev",
+      "arch": "x86",
+      "compiler": "MSVC 19.44.35222",
+      "werror": true,
+      "vulkan": true,
+      "launcher": true,
+      "roq_ffmpeg": true,
+      "targets": [
+        "fntech2.exe",
+        "fntech2.ded.exe",
+        "fntech2-launcher.exe"
+      ],
+      "meson_tests_passed": 10,
+      "meson_tests_failed": 0,
+      "status": "pass"
+    }
+  ],
+  "checks": {
+    "pytest": {
+      "passed": 44,
+      "failed": 0
+    },
+    "launcher_visual_probes": {
+      "win64_dark_1280x820": { "exit": 0, "status": "pass" },
+      "win64_light_1280x820": { "exit": 0, "status": "pass" },
+      "win64_dark_1280x1200_arch_badges": { "exit": 0, "status": "pass" },
+      "win32_dark_1280x820_gb_ready": { "exit": 0, "status": "pass" }
+    },
+    "runtime_probes": {
+      "gravitybone_ded_parlo1_hof1_win32": {
+        "exit": 0,
+        "arch": "x86",
+        "module": "kmq2gamex86.dll (retail)",
+        "pak_files": 544,
+        "status": "pass"
+      },
+      "gravitybone_gl_parlo1_hof1_menu_roq_saveload_win32": {
+        "exit": 0,
+        "arch": "x86",
+        "renderer": "opengl",
+        "verified": [
+          "parlo1",
+          "hof1",
+          "menu_main",
+          "b01.roq+hof1",
+          "music/elena.ogg",
+          "cross-process save/load",
+          "STAT_HINTTITLE",
+          "STAT_WEAPBOX",
+          "ch1.tga crosshair"
+        ],
+        "status": "pass"
+      },
+      "gravitybone_vk_parlo1_hof1_menu_saveload_win32": {
+        "exit": 0,
+        "arch": "x86",
+        "renderer": "vulkan",
+        "verified": [
+          "parlo1",
+          "hof1",
+          "menu_main",
+          "in-session save/load",
+          "STAT_HINTTITLE",
+          "ch1.tga crosshair",
+          "kmq2 .script materials"
+        ],
+        "notes": "Cross-process load of retail 2008 kmq2gamex86.dll fails when DLL base shifts across runs due to un-relocated callback pointers in retail g_save.c.",
+        "status": "pass"
+      },
+      "tfol_ded_64bit_abi_probe_win64": {
+        "exit": 0,
+        "arch": "x86_64",
+        "module": "kmq2gamex64.dll (compiled against upstream GPL TFoL headers)",
+        "imports_verified": 59,
+        "verified": [
+          "com_gameProfile=auto -> tfol",
+          "sizeof(entity_state_t)==104",
+          "sizeof(player_state_t)==672",
+          "cvar_t tail (commentary->integer==1)",
+          "LoadFile/ListPak/OpenFile/FRead/FWrite/FSeek(CUR=0,SET=1,END=2)/FTell",
+          "LARGE_MAP_SIZE + 4x fly Pmove",
+          "svc_fog 21->27",
+          "TE_BLOODCOUGH/TE_SHRED/TE_HEATBEAM"
+        ],
+        "notes": "Retail TFoL asset & campaign verification awaits a user-supplied retail installation.",
+        "status": "pass"
+      },
+      "nonreg_q2re_base1_gl_win64": { "exit": 0, "renderer": "opengl", "status": "pass" },
+      "nonreg_q2_base1_gl_win32": { "exit": 0, "renderer": "opengl", "status": "pass" }
+    }
+  },
+  "gates_updated": [
+    { "profile": "gravitybone", "gate": "Identity, marker probing & startup profile isolation", "status": "PASS" },
+    { "profile": "gravitybone", "gate": "Filesystem & .pk3 archive precedence", "status": "PASS" },
+    { "profile": "gravitybone", "gate": "Native module ABI (kmq2gamex86.dll, 47 imports, LARGE_MAP_SIZE)", "status": "PASS" },
+    { "profile": "gravitybone", "gate": "Savegames & load/save round-trip", "status": "PARTIAL" },
+    { "profile": "gravitybone", "gate": "Rendering (OpenGL & Vulkan .script materials), HUD, menus, cinematics & audio", "status": "PARTIAL" },
+    { "profile": "tfol", "gate": "Identity, marker probing & startup profile isolation", "status": "PASS" },
+    { "profile": "tfol", "gate": "Filesystem & .pk3 archive precedence", "status": "PARTIAL" },
+    { "profile": "tfol", "gate": "Native module ABI (kmq2gamex86.dll / kmq2gamex64.{dll,so}, 59 imports)", "status": "PARTIAL" }
+  ],
+  "gates_closed": [
+    { "profile": "gravitybone", "gate": "Identity, marker probing & startup profile isolation" },
+    { "profile": "gravitybone", "gate": "Filesystem & .pk3 archive precedence" },
+    { "profile": "gravitybone", "gate": "Native module ABI (kmq2gamex86.dll, 47 imports, LARGE_MAP_SIZE)" },
+    { "profile": "tfol", "gate": "Identity, marker probing & startup profile isolation" }
+  ]
+}

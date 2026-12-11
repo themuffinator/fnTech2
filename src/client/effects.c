@@ -1915,6 +1915,246 @@ void CL_AddShadowLights(void)
 }
 
 /*
+ * Blendo Games (Gravity Bone / Thirty Flights of Loving) custom particle effects
+ */
+
+void CL_BlendoFreonParticles(const vec3_t org, const vec3_t dir)
+{
+    for (int i = 0; i < 20; i++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            return;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = COLOR_RGBA(110 + (Q_rand() & 31), 220 + (Q_rand() & 31), 250, 220);
+        p->scale = 2.0f + frand() * 2.0f;
+        for (int j = 0; j < 3; j++) {
+            p->org[j] = org[j] + crand() * 4.0f + dir[j] * (frand() * 8.0f);
+            p->vel[j] = dir[j] * 40.0f + crand() * 24.0f;
+        }
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -20.0f;
+        p->alpha = 0.85f;
+        p->alphavel = -0.9f / (0.6f + frand() * 0.4f);
+    }
+}
+
+void CL_BlendoFreonTrail(const vec3_t start, const vec3_t end)
+{
+    vec3_t move, vec;
+    VectorCopy(start, move);
+    VectorSubtract(end, start, vec);
+    float len = VectorNormalize(vec);
+    float dec = 6.0f;
+    VectorScale(vec, dec, vec);
+
+    for (int steps = 0; len > 0.0f && steps < 16; len -= dec, steps++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            return;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = COLOR_RGBA(160, 235, 255, 210);
+        p->scale = 2.5f + frand() * 1.5f;
+        for (int j = 0; j < 3; j++) {
+            p->org[j] = move[j] + crand() * 3.0f;
+            p->vel[j] = crand() * 14.0f;
+        }
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = 8.0f;
+        p->alpha = 0.75f;
+        p->alphavel = -1.4f / (0.4f + frand() * 0.3f);
+        VectorAdd(move, vec, move);
+    }
+}
+
+void CL_BlendoSmokeParticles(const vec3_t org, const vec3_t dir, bool big, bool green_tint)
+{
+    int count = big ? 12 : 5;
+    for (int i = 0; i < count; i++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            return;
+        p->time = cl.time;
+        p->color = -1;
+        if (green_tint)
+            p->rgba = COLOR_RGBA(120, 200, 140, 180);
+        else
+            p->rgba = COLOR_RGBA(190, 190, 190, 170);
+        p->scale = big ? (3.5f + frand() * 2.5f) : (1.5f + frand() * 1.5f);
+        for (int j = 0; j < 3; j++) {
+            p->org[j] = org[j] + crand() * (big ? 5.0f : 2.0f);
+            p->vel[j] = dir[j] * (big ? 16.0f : 8.0f) + crand() * 8.0f;
+        }
+        p->vel[2] += big ? 22.0f : 14.0f;
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = 6.0f;
+        p->alpha = 0.7f;
+        p->alphavel = -0.45f / (0.8f + frand() * 0.6f);
+    }
+}
+
+void CL_BlendoGlassParticles(const vec3_t org, const vec3_t dir, int count)
+{
+    for (int i = 0; i < count; i++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            return;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = COLOR_RGBA(230 + (Q_rand() & 15), 242 + (Q_rand() & 12), 255, 230);
+        p->scale = 1.2f + frand() * 1.4f;
+        for (int j = 0; j < 3; j++) {
+            p->org[j] = org[j] + crand() * 6.0f;
+            p->vel[j] = dir[j] * 45.0f + crand() * 80.0f;
+        }
+        p->vel[2] += 40.0f + frand() * 40.0f;
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -PARTICLE_GRAVITY * 1.4f;
+        p->alpha = 1.0f;
+        p->alphavel = -0.6f / (0.7f + frand() * 0.5f);
+    }
+}
+
+void CL_BlendoBloodCough(const vec3_t org, const vec3_t dir)
+{
+    for (int i = 0; i < 24; i++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            return;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = COLOR_RGBA(180 + (Q_rand() & 47), 18, 22, 235);
+        p->scale = 1.4f + frand() * 1.2f;
+        for (int j = 0; j < 3; j++) {
+            p->org[j] = org[j] + crand() * 4.0f;
+            p->vel[j] = dir[j] * 60.0f + crand() * 45.0f;
+        }
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -PARTICLE_GRAVITY * 0.9f;
+        p->alpha = 1.0f;
+        p->alphavel = -0.8f / (0.6f + frand() * 0.4f);
+    }
+}
+
+void CL_BlendoShredParticles(const vec3_t org, const vec3_t dir)
+{
+    const color_t palette[4] = {
+        COLOR_RGBA(250, 248, 240, 240),
+        COLOR_RGBA(240, 225, 195, 240),
+        COLOR_RGBA(230, 235, 245, 240),
+        COLOR_RGBA(255, 215, 140, 240),
+    };
+    for (int i = 0; i < 28; i++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            return;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = palette[i & 3];
+        p->scale = 1.6f + frand() * 1.4f;
+        for (int j = 0; j < 3; j++) {
+            p->org[j] = org[j] + crand() * 8.0f;
+            p->vel[j] = dir[j] * 40.0f + crand() * 55.0f;
+        }
+        p->vel[2] += 35.0f + frand() * 35.0f;
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -PARTICLE_GRAVITY * 0.35f;
+        p->alpha = 1.0f;
+        p->alphavel = -0.4f / (0.8f + frand() * 0.7f);
+    }
+}
+
+void CL_BlendoMusicParticles(const vec3_t org)
+{
+    for (int i = 0; i < 6; i++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            return;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = COLOR_RGBA(255, 230, 120, 245);
+        p->scale = 2.6f + frand() * 1.2f;
+        p->org[0] = org[0] + crand() * 10.0f;
+        p->org[1] = org[1] + crand() * 10.0f;
+        p->org[2] = org[2] + frand() * 8.0f;
+        p->vel[0] = crand() * 16.0f;
+        p->vel[1] = crand() * 16.0f;
+        p->vel[2] = 28.0f + frand() * 24.0f;
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = 6.0f;
+        p->alpha = 1.0f;
+        p->alphavel = -0.55f / (0.8f + frand() * 0.5f);
+    }
+}
+
+void CL_BlendoHeartParticles(const vec3_t org, const vec3_t dir)
+{
+    for (int i = 0; i < 8; i++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            return;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = COLOR_RGBA(255, 90 + (Q_rand() & 63), 130 + (Q_rand() & 63), 245);
+        p->scale = 2.8f + frand() * 1.2f;
+        for (int j = 0; j < 3; j++) {
+            p->org[j] = org[j] + crand() * 8.0f;
+            p->vel[j] = dir[j] * 18.0f + crand() * 14.0f;
+        }
+        p->vel[2] += 26.0f + frand() * 18.0f;
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = 8.0f;
+        p->alpha = 1.0f;
+        p->alphavel = -0.5f / (0.8f + frand() * 0.6f);
+    }
+}
+
+void CL_BlendoWaterfallParticles(const vec3_t org)
+{
+    for (int i = 0; i < 16; i++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            return;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = COLOR_RGBA(190, 215, 255, 200);
+        p->scale = 2.4f + frand() * 1.8f;
+        p->org[0] = org[0] + crand() * 14.0f;
+        p->org[1] = org[1] + crand() * 14.0f;
+        p->org[2] = org[2] + crand() * 8.0f;
+        p->vel[0] = crand() * 24.0f;
+        p->vel[1] = crand() * 24.0f;
+        p->vel[2] = 16.0f + frand() * 26.0f;
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -PARTICLE_GRAVITY * 0.4f;
+        p->alpha = 0.85f;
+        p->alphavel = -0.65f / (0.7f + frand() * 0.5f);
+    }
+}
+
+void CL_BlendoShockSplash(const vec3_t org, const vec3_t dir)
+{
+    for (int i = 0; i < 32; i++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            return;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = COLOR_RGBA(140, 220, 255, 235);
+        p->scale = 1.8f + frand() * 1.4f;
+        for (int j = 0; j < 3; j++) {
+            p->org[j] = org[j] + dir[j] * (float)(i & 7) * 4.0f + crand() * 8.0f;
+            p->vel[j] = dir[j] * 60.0f + crand() * 70.0f;
+        }
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -PARTICLE_GRAVITY * 0.3f;
+        p->alpha = 1.0f;
+        p->alphavel = -1.2f / (0.4f + frand() * 0.3f);
+    }
+}
+
+/*
 ==============
 CL_ClearEffects
 

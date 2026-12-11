@@ -1,0 +1,1437 @@
+/*
+===========================================================================
+Copyright (C) 2026 fnTech2 contributors
+
+This file is part of fnTech2.
+
+fnTech2 is free software; you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2 of the License, or (at your option) any later
+version.
+===========================================================================
+*/
+
+#include "common/game_manager.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <system_error>
+#include <vector>
+
+namespace {
+
+namespace stdfs = std::filesystem;
+
+const fntech2_game_title_t g_titles[] = {
+    { FNTECH2_TITLE_QUAKE2,           "quake2",      "Quake II" },
+    { FNTECH2_TITLE_QUAKE2_RERELEASE, "q2re",        "Quake II Rerelease" },
+    { FNTECH2_TITLE_GRAVITYBONE,      "gravitybone", "Gravity Bone" },
+    { FNTECH2_TITLE_TFOL,             "tfol",        "Thirty Flights of Loving" },
+};
+
+const fntech2_game_profile_t g_profiles[] = {
+    {
+        /* id                        */ FNTECH2_PROFILE_Q2,
+        /* title_id                  */ FNTECH2_TITLE_QUAKE2,
+        /* key                       */ "q2",
+        /* aliases                   */ { "quake2", "q2-retail", nullptr, nullptr },
+        /* title                     */ "Quake II",
+        /* base_game                 */ "baseq2",
+        /* config_file               */ "fntech2config.cfg",
+        /* server_config_file        */ "fntech2config_server.cfg",
+        /* steam_app_id              */ "2320",
+        /* steam_install_dir         */ "Quake 2",
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_CLASSIC,
+        /* module_abi                */ FNTECH2_MODULE_ABI_CLASSIC_V3,
+        /* install_marker            */ FNTECH2_MARKER_Q2,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PKZ,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_Q2_CLASSIC,
+        /* preferred_protocol        */ 34,
+        /* max_clients               */ 256,
+        /* max_edicts                */ 1024,
+        /* max_models                */ 256,
+        /* max_sounds                */ 256,
+        /* max_images                */ 256,
+        /* max_stats                 */ 32,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "gamex86.dll",
+        /* retail_win_arch           */ "x86",
+        /* protocols_summary         */ "34 (vanilla), 35 (R1Q2), 36 (Q2PRO), 26 (legacy demos)",
+        /* status_summary            */ "Experimental; classic retail & mission pack compatibility gates open",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_Q2_DEMO,
+        /* title_id                  */ FNTECH2_TITLE_QUAKE2,
+        /* key                       */ "q2-demo",
+        /* aliases                   */ { "q2demo", "quake2-demo", nullptr, nullptr },
+        /* title                     */ "Quake II Demo",
+        /* base_game                 */ "baseq2",
+        /* config_file               */ "fntech2config.cfg",
+        /* server_config_file        */ "fntech2config_server.cfg",
+        /* steam_app_id              */ nullptr,
+        /* steam_install_dir         */ nullptr,
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_EXPLICIT,
+        /* module_abi                */ FNTECH2_MODULE_ABI_CLASSIC_V3,
+        /* install_marker            */ FNTECH2_MARKER_Q2_DEMO,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PKZ,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_Q2_DEMO | FNTECH2_PROTO_FAMILY_Q2_CLASSIC,
+        /* preferred_protocol        */ 34,
+        /* max_clients               */ 256,
+        /* max_edicts                */ 1024,
+        /* max_models                */ 256,
+        /* max_sounds                */ 256,
+        /* max_images                */ 256,
+        /* max_stats                 */ 32,
+        /* single_player_only        */ false,
+        /* supports_mods             */ false,
+        /* retail_win_module         */ "gamex86.dll",
+        /* retail_win_arch           */ "x86",
+        /* protocols_summary         */ "26-34 (official demo/shareware releases)",
+        /* status_summary            */ "Experimental; official demo/shareware protocol & module gates open",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_Q2_TEST,
+        /* title_id                  */ FNTECH2_TITLE_QUAKE2,
+        /* key                       */ "q2-test",
+        /* aliases                   */ { "q2test", "quake2-test", nullptr, nullptr },
+        /* title                     */ "Quake II Test",
+        /* base_game                 */ "baseq2",
+        /* config_file               */ "fntech2config.cfg",
+        /* server_config_file        */ "fntech2config_server.cfg",
+        /* steam_app_id              */ nullptr,
+        /* steam_install_dir         */ nullptr,
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_EXPLICIT,
+        /* module_abi                */ FNTECH2_MODULE_ABI_Q2TEST,
+        /* install_marker            */ FNTECH2_MARKER_Q2_TEST,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_Q2_TEST | FNTECH2_PROTO_FAMILY_Q2_CLASSIC,
+        /* preferred_protocol        */ 26,
+        /* max_clients               */ 32,
+        /* max_edicts                */ 1024,
+        /* max_models                */ 256,
+        /* max_sounds                */ 256,
+        /* max_images                */ 256,
+        /* max_stats                 */ 32,
+        /* single_player_only        */ true,
+        /* supports_mods             */ false,
+        /* retail_win_module         */ "gamex86.dll",
+        /* retail_win_arch           */ "x86",
+        /* protocols_summary         */ "pre-release q2test (offline SP test; contract audit open)",
+        /* status_summary            */ "Experimental; 1997 pre-release q2test contract audit & gates open",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_Q2RE,
+        /* title_id                  */ FNTECH2_TITLE_QUAKE2_RERELEASE,
+        /* key                       */ "q2re",
+        /* aliases                   */ { "quake2re", "q2-rerelease", "rerelease", nullptr },
+        /* title                     */ "Quake II Rerelease",
+        /* base_game                 */ "baseq2",
+        /* config_file               */ "fntech2config.cfg",
+        /* server_config_file        */ "fntech2config_server.cfg",
+        /* steam_app_id              */ "2320",
+        /* steam_install_dir         */ "Quake 2",
+        /* steam_subdir              */ "rerelease",
+        /* discovery_mode            */ FNTECH2_DISCOVERY_RERELEASE,
+        /* module_abi                */ FNTECH2_MODULE_ABI_RERELEASE,
+        /* install_marker            */ FNTECH2_MARKER_Q2RE,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PKZ | FNTECH2_ARCHIVE_KPF,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_Q2RE,
+        /* preferred_protocol        */ 1038,
+        /* max_clients               */ 256,
+        /* max_edicts                */ 8192,
+        /* max_models                */ 8192,
+        /* max_sounds                */ 2048,
+        /* max_images                */ 512,
+        /* max_stats                 */ 64,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "game_x64.dll",
+        /* retail_win_arch           */ "x64",
+        /* protocols_summary         */ "1038 (Q2REPRO), 2023 (KEX), 2022 (KEX demos)",
+        /* status_summary            */ "Experimental; inherited q2repro baseline; compatibility gates open",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_GRAVITYBONE,
+        /* title_id                  */ FNTECH2_TITLE_GRAVITYBONE,
+        /* key                       */ "gravitybone",
+        /* aliases                   */ { "gb", "gravity-bone", "gravity_bone", nullptr },
+        /* title                     */ "Gravity Bone",
+        /* base_game                 */ "baseq2",
+        /* config_file               */ "fntech2_gravitybone.cfg",
+        /* server_config_file        */ "fntech2_gravitybone_server.cfg",
+        /* steam_app_id              */ "974090",
+        /* steam_install_dir         */ "gravitybone",
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_STEAM_APP,
+        /* module_abi                */ FNTECH2_MODULE_ABI_KMQ2_GB,
+        /* install_marker            */ FNTECH2_MARKER_GRAVITYBONE,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PK3,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_KMQ2_GB,
+        /* preferred_protocol        */ 1038,
+        /* max_clients               */ 256,
+        /* max_edicts                */ 8192,
+        /* max_models                */ 8192,
+        /* max_sounds                */ 2048,
+        /* max_images                */ 2048,
+        /* max_stats                 */ 64,
+        /* single_player_only        */ true,
+        /* supports_mods             */ false,
+        /* retail_win_module         */ "kmq2gamex86.dll",
+        /* retail_win_arch           */ "x86",
+        /* protocols_summary         */ "KMQuake2 ABI (loopback 1038 / Blendo Gravity Bone SP)",
+        /* status_summary            */ "Playable (Win32 x86 native retail kmq2gamex86.dll); full OpenGL & Vulkan support",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_TFOL,
+        /* title_id                  */ FNTECH2_TITLE_TFOL,
+        /* key                       */ "tfol",
+        /* aliases                   */ { "thirtyflightsofloving", "thirty-flights-of-loving", "thirtyflights", nullptr },
+        /* title                     */ "Thirty Flights of Loving",
+        /* base_game                 */ "baseq2",
+        /* config_file               */ "fntech2_tfol.cfg",
+        /* server_config_file        */ "fntech2_tfol_server.cfg",
+        /* steam_app_id              */ "214700",
+        /* steam_install_dir         */ "Thirty Flights of Loving",
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_STEAM_APP,
+        /* module_abi                */ FNTECH2_MODULE_ABI_KMQ2_TFOL,
+        /* install_marker            */ FNTECH2_MARKER_TFOL,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PK3,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_KMQ2_TFOL,
+        /* preferred_protocol        */ 1038,
+        /* max_clients               */ 256,
+        /* max_edicts                */ 8192,
+        /* max_models                */ 8192,
+        /* max_sounds                */ 2048,
+        /* max_images                */ 2048,
+        /* max_stats                 */ 64,
+        /* single_player_only        */ true,
+        /* supports_mods             */ false,
+        /* retail_win_module         */ "kmq2gamex64.dll",
+        /* retail_win_arch           */ "x86/x64",
+        /* protocols_summary         */ "KMQuake2 ABI (loopback 1038 / Blendo TFoL + bundled GB SP)",
+        /* status_summary            */ "Supported (Win32 kmq2gamex86.dll & Win64/Linux kmq2gamex64); awaiting retail TFoL asset verification",
+    },
+};
+
+constexpr size_t g_title_count = sizeof(g_titles) / sizeof(g_titles[0]);
+constexpr size_t g_profile_count = sizeof(g_profiles) / sizeof(g_profiles[0]);
+const fntech2_game_profile_t *g_active_profile = nullptr;
+
+int AsciiLower(int c)
+{
+    if (c >= 'A' && c <= 'Z') {
+        return c + ('a' - 'A');
+    }
+    return c;
+}
+
+bool EqualsIgnoreCase(const char *a, const char *b)
+{
+    if (!a || !b) {
+        return false;
+    }
+    while (*a && *b) {
+        if (AsciiLower(static_cast<unsigned char>(*a)) !=
+            AsciiLower(static_cast<unsigned char>(*b))) {
+            return false;
+        }
+        ++a;
+        ++b;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+bool EndsWithIgnoreCase(const char *text, const char *suffix)
+{
+    if (!text || !suffix) {
+        return false;
+    }
+    const size_t tlen = std::strlen(text);
+    const size_t slen = std::strlen(suffix);
+    if (slen > tlen) {
+        return false;
+    }
+    return EqualsIgnoreCase(text + (tlen - slen), suffix);
+}
+
+std::string NormalizeLowerAscii(const std::string &in)
+{
+    std::string out;
+    out.reserve(in.size());
+    for (unsigned char ch : in) {
+        if (ch == '\\') {
+            out.push_back('/');
+        } else {
+            out.push_back(static_cast<char>(AsciiLower(ch)));
+        }
+    }
+    return out;
+}
+
+void WriteError(char *err_buf, size_t err_size, const char *msg)
+{
+    if (!err_buf || err_size == 0) {
+        return;
+    }
+    std::snprintf(err_buf, err_size, "%s", msg ? msg : "");
+}
+
+stdfs::path PathFromUtf8(const char *utf8)
+{
+    if (!utf8 || !utf8[0]) {
+        return {};
+    }
+    return stdfs::u8path(utf8);
+}
+
+bool IsRegularFile(const stdfs::path &path)
+{
+    std::error_code ec;
+    const bool ok = stdfs::is_regular_file(path, ec);
+    return ok && !ec;
+}
+
+bool IsDirectory(const stdfs::path &path)
+{
+    std::error_code ec;
+    const bool ok = stdfs::is_directory(path, ec);
+    return ok && !ec;
+}
+
+stdfs::path ResolveCaseInsensitiveEntry(const stdfs::path &parent, const char *name, bool want_dir)
+{
+    if (!name || !name[0]) {
+        return {};
+    }
+    const stdfs::path exact = parent / name;
+    if (want_dir ? IsDirectory(exact) : IsRegularFile(exact)) {
+        return exact;
+    }
+    if (!IsDirectory(parent)) {
+        return {};
+    }
+    std::error_code ec;
+    stdfs::path matched;
+    for (const auto &entry : stdfs::directory_iterator(parent, ec)) {
+        if (ec) {
+            break;
+        }
+        const std::string entry_name = entry.path().filename().u8string();
+        if (!EqualsIgnoreCase(entry_name.c_str(), name)) {
+            continue;
+        }
+        if (!(want_dir ? IsDirectory(entry.path()) : IsRegularFile(entry.path()))) {
+            continue;
+        }
+        if (!matched.empty()) {
+            return {};
+        }
+        matched = entry.path();
+    }
+    return matched;
+}
+
+uint16_t LE16(const unsigned char *p)
+{
+    return static_cast<uint16_t>(p[0]) |
+           static_cast<uint16_t>(static_cast<uint16_t>(p[1]) << 8);
+}
+
+uint32_t LE32(const unsigned char *p)
+{
+    return static_cast<uint32_t>(LE16(p)) |
+           (static_cast<uint32_t>(LE16(p + 2)) << 16);
+}
+
+struct ArchiveEntryInfo {
+    std::string name; // lowercase forward-slash normalized
+    uint32_t size = 0;
+    uint32_t crc = 0;
+};
+
+/*
+ * Bounded PACK (Quake II .pak) directory reader.
+ * Layout: 12-byte header ("PACK", uint32 dirofs, uint32 dirlen) followed by
+ * 64-byte entries (char name[56], uint32 filepos, uint32 filelen).
+ */
+bool ReadPakDirectory(const stdfs::path &path, std::vector<ArchiveEntryInfo> &out)
+{
+    out.clear();
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const std::streamoff end = file.tellg();
+    if (!file || end < 12 || end > static_cast<std::streamoff>(UINT32_MAX)) {
+        return false;
+    }
+    const uint32_t file_size = static_cast<uint32_t>(end);
+    unsigned char header[12];
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char *>(header), sizeof(header))) {
+        return false;
+    }
+    if (header[0] != 'P' || header[1] != 'A' || header[2] != 'C' || header[3] != 'K') {
+        return false;
+    }
+    const uint32_t dir_ofs = LE32(header + 4);
+    const uint32_t dir_len = LE32(header + 8);
+    if (dir_len == 0 || (dir_len % 64u) != 0 || dir_len > 8u * 1024u * 1024u) {
+        return false;
+    }
+    if (static_cast<uint64_t>(dir_ofs) + dir_len > file_size) {
+        return false;
+    }
+    const uint32_t count = dir_len / 64u;
+    if (count == 0 || count > 65535u) {
+        return false;
+    }
+    std::vector<unsigned char> dir(dir_len);
+    file.seekg(static_cast<std::streamoff>(dir_ofs));
+    if (!file.read(reinterpret_cast<char *>(dir.data()), static_cast<std::streamsize>(dir_len))) {
+        return false;
+    }
+    out.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        const unsigned char *rec = dir.data() + static_cast<size_t>(i) * 64u;
+        const uint32_t entry_ofs = LE32(rec + 56);
+        const uint32_t entry_len = LE32(rec + 60);
+        if (static_cast<uint64_t>(entry_ofs) + entry_len > file_size) {
+            return false;
+        }
+        size_t nlen = 0;
+        while (nlen < 56u && rec[nlen] != '\0') {
+            ++nlen;
+        }
+        if (nlen == 0) {
+            continue;
+        }
+        std::string raw(reinterpret_cast<const char *>(rec), nlen);
+        out.push_back({ NormalizeLowerAscii(raw), entry_len, 0u });
+    }
+    return !out.empty();
+}
+
+/*
+ * Bounded ZIP (.pk3 / .kpf) central-directory reader.
+ * Layout: PKWARE APPNOTE 6.3.10 sections 4.3.12 and 4.3.16.
+ * Mirrors fnTech3's startup archive identity reader without unpacking payloads.
+ */
+bool ReadZipDirectory(const stdfs::path &path, std::vector<ArchiveEntryInfo> &out)
+{
+    out.clear();
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const std::streamoff end = file.tellg();
+    if (!file || end < 22 || end > static_cast<std::streamoff>(UINT32_MAX)) {
+        return false;
+    }
+    const uint32_t size = static_cast<uint32_t>(end);
+    const uint32_t tail_size = size < 65557u ? size : 65557u;
+    std::vector<unsigned char> tail(tail_size);
+    file.seekg(static_cast<std::streamoff>(size - tail_size));
+    if (!file.read(reinterpret_cast<char *>(tail.data()), static_cast<std::streamsize>(tail_size))) {
+        return false;
+    }
+    size_t eocd = tail_size;
+    for (size_t pos = tail_size - 22u; ; --pos) {
+        if (LE32(&tail[pos]) == 0x06054b50u &&
+            pos + 22u + LE16(&tail[pos + 20]) == tail_size) {
+            eocd = pos;
+            break;
+        }
+        if (pos == 0) {
+            break;
+        }
+    }
+    if (eocd == tail_size) {
+        return false;
+    }
+    const unsigned char *e = &tail[eocd];
+    const uint16_t count = LE16(e + 10);
+    const uint32_t bytes = LE32(e + 12);
+    const uint32_t offset = LE32(e + 16);
+    if (LE16(e + 4) != 0 || LE16(e + 6) != 0 || LE16(e + 8) != count ||
+        count == 0 || count == 65535u || bytes > 8u * 1024u * 1024u ||
+        static_cast<uint64_t>(offset) + bytes != static_cast<uint64_t>(size - tail_size + eocd)) {
+        return false;
+    }
+    std::vector<unsigned char> directory(bytes);
+    file.seekg(static_cast<std::streamoff>(offset));
+    if (!file.read(reinterpret_cast<char *>(directory.data()), static_cast<std::streamsize>(bytes))) {
+        return false;
+    }
+    out.reserve(count);
+    size_t pos = 0;
+    for (uint16_t i = 0; i < count; ++i) {
+        if (bytes - pos < 46u) {
+            return false;
+        }
+        const unsigned char *h = directory.data() + pos;
+        const uint16_t name_len = LE16(h + 28);
+        const size_t record_size = 46u + name_len + LE16(h + 30) + LE16(h + 32);
+        const uint16_t method = LE16(h + 10);
+        if (LE32(h) != 0x02014b50u || record_size > bytes - pos ||
+            name_len == 0 || LE16(h + 34) != 0 || (LE16(h + 8) & 1u) != 0 ||
+            (method != 0 && method != 8) ||
+            static_cast<uint64_t>(LE32(h + 42)) + 30u + LE32(h + 20) > offset) {
+            return false;
+        }
+        std::string raw(reinterpret_cast<const char *>(h + 46), name_len);
+        out.push_back({ NormalizeLowerAscii(raw), LE32(h + 24), LE32(h + 16) });
+        pos += record_size;
+    }
+    return pos == bytes && !out.empty();
+}
+
+bool HasEntry(const std::vector<ArchiveEntryInfo> &entries, const char *name)
+{
+    for (const auto &e : entries) {
+        if (e.name == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool HasAnyPrefix(const std::vector<ArchiveEntryInfo> &entries, const char *prefix)
+{
+    const size_t plen = std::strlen(prefix);
+    for (const auto &e : entries) {
+        if (e.name.size() >= plen && e.name.compare(0, plen, prefix) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool IsRecognizedQ2REKpf(const stdfs::path &kpf_path)
+{
+    std::vector<ArchiveEntryInfo> entries;
+    if (!ReadZipDirectory(kpf_path, entries)) {
+        return false;
+    }
+    return HasEntry(entries, "localization/loc_english.txt") ||
+           HasEntry(entries, "progs/default.shader") ||
+           HasEntry(entries, "gamecontrollerdb.txt");
+}
+
+/*
+ * Classify a Quake II family baseq2/pak0.pak archive.
+ * Observed retail structures:
+ *   - Q2 Retail (3.05..3.20): default.cfg + maps/base1.bsp + late-campaign
+ *     maps (maps/boss1.bsp, maps/boss2.bsp, maps/biggun.bsp, maps/fact1.bsp).
+ *   - Q2 Demo (3.05..3.20 shareware): default.cfg + maps/base1.bsp (without
+ *     late-campaign maps boss1/boss2/biggun/fact1).
+ *   - Q2 Test (Oct 1997): default.cfg + maps/demo1.bsp + maps/demo2.bsp +
+ *     maps/demo3.bsp without maps/base1.bsp.
+ *   - Q2RE: root carries Q2Game.kpf alongside baseq2/pak0.pak (with base1.bsp
+ *     or base64.bsp).
+ */
+unsigned ClassifyQ2Pak0(const stdfs::path &pak0_path, bool has_valid_q2re_kpf)
+{
+    std::vector<ArchiveEntryInfo> entries;
+    if (!ReadPakDirectory(pak0_path, entries)) {
+        return FNTECH2_MARKER_UNRECOGNIZED_PAK;
+    }
+
+    const bool has_default_cfg = HasEntry(entries, "default.cfg");
+    const bool has_base1 = HasEntry(entries, "maps/base1.bsp");
+    const bool has_retail_late_map =
+        HasEntry(entries, "maps/boss1.bsp") ||
+        HasEntry(entries, "maps/boss2.bsp") ||
+        HasEntry(entries, "maps/biggun.bsp") ||
+        HasEntry(entries, "maps/fact1.bsp");
+    const bool has_demo1 = HasEntry(entries, "maps/demo1.bsp");
+    const bool has_demo2 = HasEntry(entries, "maps/demo2.bsp");
+    const bool has_demo3 = HasEntry(entries, "maps/demo3.bsp");
+
+    if (has_valid_q2re_kpf && has_default_cfg && has_base1) {
+        return FNTECH2_MARKER_Q2RE;
+    }
+    if (has_default_cfg && has_base1 && has_retail_late_map) {
+        return FNTECH2_MARKER_Q2;
+    }
+    if (has_default_cfg && has_demo1 && has_demo2 && has_demo3 && !has_base1) {
+        return FNTECH2_MARKER_Q2_TEST;
+    }
+    if (has_default_cfg && has_base1 && !has_retail_late_map) {
+        return FNTECH2_MARKER_Q2_DEMO;
+    }
+    return FNTECH2_MARKER_UNRECOGNIZED_PAK;
+}
+
+bool ZipEntriesHaveTfolExclusiveMarkers(const std::vector<ArchiveEntryInfo> &entries)
+{
+    if (HasEntry(entries, "music/barsong.ogg") ||
+        HasEntry(entries, "models/objects/commentary/tris.md2") ||
+        HasEntry(entries, "models/objects/bulletbox/tris.md2") ||
+        HasEntry(entries, "models/objects/deck/tris.md2") ||
+        HasEntry(entries, "gfx/particles/music1.tga") ||
+        HasEntry(entries, "gfx/particles/heart.tga")) {
+        return true;
+    }
+    if (HasAnyPrefix(entries, "gfx/loadscreen_gb.") ||
+        HasAnyPrefix(entries, "pics/drunk.") ||
+        HasAnyPrefix(entries, "pics/drunk_deck.")) {
+        return true;
+    }
+    if (HasAnyPrefix(entries, "pics/title.") && HasAnyPrefix(entries, "pics/copyright.")) {
+        return true;
+    }
+    return false;
+}
+
+/*
+ * Classify Blendo Games KMQuake2 baseq2/pak0.pk3 (and any companion pak*.pk3
+ * in baseq2/, such as TFoL's pak3_deck.pk3 or split paks).
+ * Because TFoL bundles Gravity Bone's parlo1/hof1 maps inside its own release,
+ * TFoL-exclusive markers take precedence so a TFoL install never collides with
+ * standalone Gravity Bone.
+ */
+unsigned ClassifyBlendoPk3s(const stdfs::path &base_dir, const stdfs::path &pak0_pk3)
+{
+    std::vector<ArchiveEntryInfo> pak0_entries;
+    if (!ReadZipDirectory(pak0_pk3, pak0_entries)) {
+        return FNTECH2_MARKER_UNRECOGNIZED_PAK;
+    }
+
+    bool tfol_exclusive = ZipEntriesHaveTfolExclusiveMarkers(pak0_entries);
+    if (!tfol_exclusive) {
+        // Check companion pak*.pk3 archives in baseq2/ for TFoL markers (e.g. split paks / deck pak).
+        std::error_code ec;
+        stdfs::directory_iterator it(base_dir, stdfs::directory_options::skip_permission_denied, ec);
+        const stdfs::directory_iterator end;
+        for (unsigned seen = 0; !ec && it != end && seen < 128u; it.increment(ec), ++seen) {
+            if (!IsRegularFile(it->path())) {
+                continue;
+            }
+            const std::string leaf = it->path().filename().u8string();
+            if (EqualsIgnoreCase(leaf.c_str(), "pak0.pk3") ||
+                !EndsWithIgnoreCase(leaf.c_str(), ".pk3")) {
+                continue;
+            }
+            std::vector<ArchiveEntryInfo> extra_entries;
+            if (ReadZipDirectory(it->path(), extra_entries) &&
+                ZipEntriesHaveTfolExclusiveMarkers(extra_entries)) {
+                tfol_exclusive = true;
+                break;
+            }
+        }
+    }
+
+    if (tfol_exclusive) {
+        return FNTECH2_MARKER_TFOL;
+    }
+
+    const bool has_default_cfg = HasEntry(pak0_entries, "default.cfg");
+    const bool has_parlo1 = HasEntry(pak0_entries, "maps/parlo1.bsp");
+    const bool has_hof1 = HasEntry(pak0_entries, "maps/hof1.bsp");
+    const bool has_gb_pics =
+        HasAnyPrefix(pak0_entries, "pics/hint_title.") ||
+        HasAnyPrefix(pak0_entries, "pics/viewfinder.") ||
+        HasAnyPrefix(pak0_entries, "pics/contractcomplete.");
+
+    if (has_default_cfg && has_parlo1 && has_hof1 && has_gb_pics) {
+        return FNTECH2_MARKER_GRAVITYBONE;
+    }
+
+    return FNTECH2_MARKER_UNRECOGNIZED_PAK;
+}
+
+fntech2_detection_result_t MakeDetectionResult(fntech2_detection_status_t status,
+                                               fntech2_detection_evidence_t evidence,
+                                               const fntech2_game_profile_t *profile,
+                                               unsigned matched_markers)
+{
+    fntech2_detection_result_t res;
+    res.status = status;
+    res.evidence = evidence;
+    res.profile = profile;
+    res.matched_markers = matched_markers;
+    return res;
+}
+
+fntech2_detection_result_t DetectFromMarkerMask(unsigned markers,
+                                                fntech2_detection_evidence_t evidence)
+{
+    if (markers == FNTECH2_MARKER_NONE) {
+        return MakeDetectionResult(FNTECH2_DETECTION_NOT_FOUND, FNTECH2_EVIDENCE_NONE, nullptr, 0u);
+    }
+
+    const unsigned recognized = markers & ~static_cast<unsigned>(FNTECH2_MARKER_UNRECOGNIZED_PAK);
+    if (recognized == 0u) {
+        return MakeDetectionResult(FNTECH2_DETECTION_UNRECOGNIZED_PAK, evidence, nullptr, markers);
+    }
+
+    const fntech2_game_profile_t *matched = nullptr;
+    unsigned count = 0;
+    for (size_t i = 0; i < g_profile_count; ++i) {
+        if ((recognized & g_profiles[i].install_marker) != 0u) {
+            matched = &g_profiles[i];
+            ++count;
+        }
+    }
+
+    if (count == 1u && (markers & FNTECH2_MARKER_UNRECOGNIZED_PAK) == 0u) {
+        return MakeDetectionResult(FNTECH2_DETECTION_OK, evidence, matched, markers);
+    }
+
+    return MakeDetectionResult(FNTECH2_DETECTION_AMBIGUOUS, evidence, nullptr, markers);
+}
+
+bool ParseNumberedPak(const char *filename, const char *ext, unsigned long &out_num)
+{
+    if (!filename || !ext) {
+        return false;
+    }
+    if (AsciiLower(static_cast<unsigned char>(filename[0])) != 'p' ||
+        AsciiLower(static_cast<unsigned char>(filename[1])) != 'a' ||
+        AsciiLower(static_cast<unsigned char>(filename[2])) != 'k') {
+        return false;
+    }
+    const char *p = filename + 3;
+    if (!std::isdigit(static_cast<unsigned char>(*p))) {
+        return false;
+    }
+    char *endptr = nullptr;
+    const unsigned long value = std::strtoul(p, &endptr, 10);
+    if (!endptr || !EqualsIgnoreCase(endptr, ext)) {
+        return false;
+    }
+    out_num = value;
+    return true;
+}
+
+int CompareStringsIgnoreCase(const char *a, const char *b)
+{
+    while (*a && *b) {
+        const int ca = AsciiLower(static_cast<unsigned char>(*a));
+        const int cb = AsciiLower(static_cast<unsigned char>(*b));
+        if (ca != cb) {
+            return ca < cb ? -1 : 1;
+        }
+        ++a;
+        ++b;
+    }
+    if (*a == *b) {
+        return 0;
+    }
+    return *a ? 1 : -1;
+}
+
+int Kmq2ArchiveGroup(const char *filename, unsigned long &out_num)
+{
+    out_num = 0;
+    if (ParseNumberedPak(filename, ".pak", out_num)) {
+        return 0; // pak0..99.pak (lowest priority)
+    }
+    if (ParseNumberedPak(filename, ".pk3", out_num)) {
+        return 1; // pak0..99.pk3
+    }
+    if (EndsWithIgnoreCase(filename, ".pak")) {
+        return 2; // non-numbered *.pak
+    }
+    return 3; // non-numbered *.pk3 (highest priority, e.g. pak3_deck.pk3)
+}
+
+bool CopyName(const std::string &src, char *dst, size_t capacity)
+{
+    if (!dst || capacity == 0 || src.size() >= capacity) {
+        return false;
+    }
+    std::memcpy(dst, src.c_str(), src.size() + 1);
+    return true;
+}
+
+} // namespace
+
+extern "C" {
+
+size_t Com_GameProfileCount(void)
+{
+    return g_profile_count;
+}
+
+const fntech2_game_profile_t *Com_GameProfileByIndex(size_t index)
+{
+    return index < g_profile_count ? &g_profiles[index] : nullptr;
+}
+
+const fntech2_game_profile_t *Com_GameProfileById(fntech2_profile_id_t id)
+{
+    for (size_t i = 0; i < g_profile_count; ++i) {
+        if (g_profiles[i].id == id) {
+            return &g_profiles[i];
+        }
+    }
+    return nullptr;
+}
+
+const fntech2_game_profile_t *Com_FindGameProfile(const char *name)
+{
+    if (!name || !name[0]) {
+        return nullptr;
+    }
+    for (size_t i = 0; i < g_profile_count; ++i) {
+        const fntech2_game_profile_t *p = &g_profiles[i];
+        if (EqualsIgnoreCase(name, p->key)) {
+            return p;
+        }
+        for (size_t a = 0; a < FNTECH2_MAX_PROFILE_ALIASES && p->aliases[a]; ++a) {
+            if (EqualsIgnoreCase(name, p->aliases[a])) {
+                return p;
+            }
+        }
+    }
+    return nullptr;
+}
+
+unsigned Com_GameManagerTitleCount(void)
+{
+    return static_cast<unsigned>(g_title_count);
+}
+
+const fntech2_game_title_t *Com_GameManagerTitleAt(unsigned index)
+{
+    return index < g_title_count ? &g_titles[index] : nullptr;
+}
+
+const fntech2_game_title_t *Com_GameManagerTitleById(fntech2_title_id_t id)
+{
+    for (size_t i = 0; i < g_title_count; ++i) {
+        if (g_titles[i].id == id) {
+            return &g_titles[i];
+        }
+    }
+    return nullptr;
+}
+
+unsigned Com_GameManagerProfileCount(void)
+{
+    return static_cast<unsigned>(g_profile_count);
+}
+
+const fntech2_game_profile_t *Com_GameManagerProfileAt(unsigned index)
+{
+    return index < g_profile_count ? &g_profiles[index] : nullptr;
+}
+
+const fntech2_game_profile_t *Com_GameManagerFindProfile(const char *key)
+{
+    return Com_FindGameProfile(key);
+}
+
+unsigned Com_GameManagerTitleProfileCount(fntech2_title_id_t title)
+{
+    unsigned count = 0;
+    for (size_t i = 0; i < g_profile_count; ++i) {
+        if (g_profiles[i].title_id == title) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+const fntech2_game_profile_t *Com_GameManagerTitleProfileAt(fntech2_title_id_t title, unsigned index)
+{
+    for (size_t i = 0; i < g_profile_count; ++i) {
+        if (g_profiles[i].title_id == title) {
+            if (index == 0) {
+                return &g_profiles[i];
+            }
+            --index;
+        }
+    }
+    return nullptr;
+}
+
+bool Com_GameManagerCanActivate(const fntech2_game_profile_t *profile)
+{
+    return profile && Com_GameProfileById(profile->id) == profile;
+}
+
+const char *Com_GameManagerConfigFile(const fntech2_game_profile_t *profile, bool dedicated)
+{
+    if (!profile) {
+        return "fntech2config.cfg";
+    }
+    if (dedicated && profile->server_config_file && profile->server_config_file[0]) {
+        return profile->server_config_file;
+    }
+    return (profile->config_file && profile->config_file[0]) ? profile->config_file : "fntech2config.cfg";
+}
+
+const char *Com_GameConfigFile(void)
+{
+    return Com_GameManagerConfigFile(g_active_profile, false);
+}
+
+bool Com_GameManagerAllowsPak(const fntech2_game_profile_t *profile, const char *filename)
+{
+    if (!profile || !filename || !filename[0] || std::strpbrk(filename, "/\\:")) {
+        return false;
+    }
+    if (EndsWithIgnoreCase(filename, ".pak")) {
+        return (profile->archive_flags & FNTECH2_ARCHIVE_PAK) != 0u;
+    }
+    if (EndsWithIgnoreCase(filename, ".pkz")) {
+        return (profile->archive_flags & FNTECH2_ARCHIVE_PKZ) != 0u;
+    }
+    if (EndsWithIgnoreCase(filename, ".pk3")) {
+        return (profile->archive_flags & FNTECH2_ARCHIVE_PK3) != 0u;
+    }
+    if (EndsWithIgnoreCase(filename, ".kpf")) {
+        return (profile->archive_flags & FNTECH2_ARCHIVE_KPF) != 0u;
+    }
+    return false;
+}
+
+int Com_GameManagerComparePaks(const fntech2_game_profile_t *profile,
+                               const char *left, const char *right)
+{
+    if (!left || !right) {
+        return left ? 1 : (right ? -1 : 0);
+    }
+
+    if (profile && (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_GB ||
+                    profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL)) {
+        unsigned long lnum = 0, rnum = 0;
+        const int lgrp = Kmq2ArchiveGroup(left, lnum);
+        const int rgrp = Kmq2ArchiveGroup(right, rnum);
+        if (lgrp != rgrp) {
+            return lgrp < rgrp ? -1 : 1;
+        }
+        if ((lgrp == 0 || lgrp == 1) && lnum != rnum) {
+            return lnum < rnum ? -1 : 1;
+        }
+        return CompareStringsIgnoreCase(left, right);
+    }
+
+    const bool lpak = (std::strlen(left) > 3 &&
+                       AsciiLower(static_cast<unsigned char>(left[0])) == 'p' &&
+                       AsciiLower(static_cast<unsigned char>(left[1])) == 'a' &&
+                       AsciiLower(static_cast<unsigned char>(left[2])) == 'k');
+    const bool rpak = (std::strlen(right) > 3 &&
+                       AsciiLower(static_cast<unsigned char>(right[0])) == 'p' &&
+                       AsciiLower(static_cast<unsigned char>(right[1])) == 'a' &&
+                       AsciiLower(static_cast<unsigned char>(right[2])) == 'k');
+    if (lpak && rpak) {
+        char *lend = nullptr;
+        char *rend = nullptr;
+        const unsigned long n1 = std::strtoul(left + 3, &lend, 10);
+        const unsigned long n2 = std::strtoul(right + 3, &rend, 10);
+        if (n1 != n2) {
+            return n1 < n2 ? -1 : 1;
+        }
+        return CompareStringsIgnoreCase(lend ? lend : left, rend ? rend : right);
+    }
+    if (lpak != rpak) {
+        return lpak ? -1 : 1;
+    }
+    return CompareStringsIgnoreCase(left, right);
+}
+
+bool Com_GameManagerInstallationMatches(const fntech2_game_profile_t *profile, unsigned markers)
+{
+    if (!profile || (markers & profile->install_marker) == 0u) {
+        return false;
+    }
+    return (markers & ~profile->install_marker) == 0u;
+}
+
+bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
+                                         const char *architecture,
+                                         const char *extension,
+                                         unsigned candidate,
+                                         char *destination,
+                                         size_t capacity)
+{
+    if (!profile || Com_GameProfileById(profile->id) != profile ||
+        !architecture || !architecture[0] || !extension || !destination || capacity == 0) {
+        return false;
+    }
+
+    const bool is_dll = std::strcmp(extension, ".dll") == 0;
+    const bool is_so = std::strcmp(extension, ".so") == 0;
+    const bool is_dylib = std::strcmp(extension, ".dylib") == 0;
+    if (!is_dll && !is_so && !is_dylib) {
+        return false;
+    }
+
+    const bool is_x86 = EqualsIgnoreCase(architecture, "x86") || EqualsIgnoreCase(architecture, "i386");
+    const bool is_x64 = EqualsIgnoreCase(architecture, "x86_64") || EqualsIgnoreCase(architecture, "x64") ||
+                        EqualsIgnoreCase(architecture, "amd64");
+
+    switch (profile->module_abi) {
+    case FNTECH2_MODULE_ABI_RERELEASE: {
+        if (is_dll) {
+            if (is_x64) {
+                if (candidate == 0) return CopyName("game_x64.dll", destination, capacity);
+                if (candidate == 1) return CopyName("game_x86_64.dll", destination, capacity);
+                return false;
+            }
+            if (is_x86) {
+                if (candidate == 0) return CopyName("game_x86.dll", destination, capacity);
+                return false;
+            }
+            if (candidate == 0) {
+                return CopyName(std::string("game_") + architecture + extension, destination, capacity);
+            }
+            return false;
+        }
+        if (candidate == 0) {
+            return CopyName(std::string("game_") + architecture + extension, destination, capacity);
+        }
+        if (candidate == 1 && is_x64) {
+            return CopyName(std::string("game_x64") + extension, destination, capacity);
+        }
+        return false;
+    }
+
+    case FNTECH2_MODULE_ABI_KMQ2_GB:
+    case FNTECH2_MODULE_ABI_KMQ2_TFOL: {
+        if (is_dll) {
+            if (is_x86) {
+                if (candidate == 0) return CopyName("kmq2gamex86.dll", destination, capacity);
+                return false;
+            }
+            if (is_x64) {
+                if (candidate == 0) return CopyName("kmq2gamex64.dll", destination, capacity);
+                if (candidate == 1) return CopyName("kmq2gamex86_64.dll", destination, capacity);
+                return false;
+            }
+            if (candidate == 0) {
+                return CopyName(std::string("kmq2game") + architecture + extension, destination, capacity);
+            }
+            return false;
+        }
+        if (is_x64) {
+            if (candidate == 0) return CopyName(std::string("kmq2gamex64") + extension, destination, capacity);
+            if (candidate == 1) return CopyName(std::string("kmq2gamex86_64") + extension, destination, capacity);
+            return false;
+        }
+        if (is_x86) {
+            if (candidate == 0) return CopyName(std::string("kmq2gamei386") + extension, destination, capacity);
+            if (candidate == 1) return CopyName(std::string("kmq2gamex86") + extension, destination, capacity);
+            return false;
+        }
+        if (candidate == 0) {
+            return CopyName(std::string("kmq2game") + architecture + extension, destination, capacity);
+        }
+        return false;
+    }
+
+    case FNTECH2_MODULE_ABI_CLASSIC_V3:
+    case FNTECH2_MODULE_ABI_Q2TEST:
+    default: {
+        if (is_dll) {
+            if (is_x86) {
+                if (candidate == 0) return CopyName("gamex86.dll", destination, capacity);
+                return false;
+            }
+            if (is_x64) {
+                if (candidate == 0) return CopyName("gamex86_64.dll", destination, capacity);
+                if (candidate == 1) return CopyName("gamex64.dll", destination, capacity);
+                return false;
+            }
+            if (candidate == 0) {
+                return CopyName(std::string("game") + architecture + extension, destination, capacity);
+            }
+            return false;
+        }
+        if (candidate == 0) {
+            return CopyName(std::string("game") + architecture + extension, destination, capacity);
+        }
+        if (candidate == 1 && is_x64) {
+            return CopyName(std::string("gamex64") + extension, destination, capacity);
+        }
+        if (candidate == 1 && is_x86) {
+            return CopyName(std::string("gamei386") + extension, destination, capacity);
+        }
+        return false;
+    }
+    }
+}
+
+bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *profile,
+                                               const char *architecture,
+                                               const char *extension)
+{
+    if (!profile || !architecture || !extension) {
+        return false;
+    }
+    const bool is_dll = std::strcmp(extension, ".dll") == 0;
+    const bool is_so = std::strcmp(extension, ".so") == 0;
+    const bool is_dylib = std::strcmp(extension, ".dylib") == 0;
+    const bool is_x86 = EqualsIgnoreCase(architecture, "x86") || EqualsIgnoreCase(architecture, "i386");
+    const bool is_x64 = EqualsIgnoreCase(architecture, "x86_64") || EqualsIgnoreCase(architecture, "x64") ||
+                        EqualsIgnoreCase(architecture, "amd64");
+
+    switch (profile->module_abi) {
+    case FNTECH2_MODULE_ABI_RERELEASE:
+        return is_dll && is_x64;
+    case FNTECH2_MODULE_ABI_CLASSIC_V3:
+    case FNTECH2_MODULE_ABI_Q2TEST:
+    case FNTECH2_MODULE_ABI_KMQ2_GB:
+        return is_dll && is_x86;
+    case FNTECH2_MODULE_ABI_KMQ2_TFOL:
+        return (is_dll && (is_x86 || is_x64)) || ((is_so || is_dylib) && is_x64);
+    default:
+        return false;
+    }
+}
+
+void Com_GameManagerFormatMarkerProfiles(unsigned markers, char *destination, size_t capacity)
+{
+    if (!destination || capacity == 0) {
+        return;
+    }
+    std::string out;
+    for (size_t i = 0; i < g_profile_count; ++i) {
+        if ((markers & g_profiles[i].install_marker) != 0u) {
+            if (!out.empty()) {
+                out += ", ";
+            }
+            out += g_profiles[i].key;
+        }
+    }
+    if ((markers & FNTECH2_MARKER_UNRECOGNIZED_PAK) != 0u) {
+        if (!out.empty()) {
+            out += ", ";
+        }
+        out += "unrecognized-pak";
+    }
+    std::snprintf(destination, capacity, "%s", out.c_str());
+}
+
+fntech2_detection_result_t Com_DetectGameProfileMarkers(const fntech2_marker_inputs_t *inputs)
+{
+    if (!inputs) {
+        return MakeDetectionResult(FNTECH2_DETECTION_NOT_FOUND, FNTECH2_EVIDENCE_NONE, nullptr, 0u);
+    }
+
+    const char *req = inputs->requested_profile;
+    if (req && req[0] && !EqualsIgnoreCase(req, "auto")) {
+        const fntech2_game_profile_t *found = Com_FindGameProfile(req);
+        if (found) {
+            return MakeDetectionResult(FNTECH2_DETECTION_OK, FNTECH2_EVIDENCE_EXPLICIT,
+                                       found, found->install_marker);
+        }
+        return MakeDetectionResult(FNTECH2_DETECTION_UNKNOWN_REQUEST,
+                                   FNTECH2_EVIDENCE_EXPLICIT, nullptr, 0u);
+    }
+
+    fntech2_detection_result_t res = DetectFromMarkerMask(inputs->base_path_markers, FNTECH2_EVIDENCE_BASE_PATH);
+    if (res.status != FNTECH2_DETECTION_NOT_FOUND) {
+        return res;
+    }
+
+    res = DetectFromMarkerMask(inputs->app_path_markers, FNTECH2_EVIDENCE_APP_PATH);
+    if (res.status != FNTECH2_DETECTION_NOT_FOUND) {
+        return res;
+    }
+
+    res = DetectFromMarkerMask(inputs->store_path_markers, FNTECH2_EVIDENCE_STORE_PATH);
+    if (res.status != FNTECH2_DETECTION_NOT_FOUND) {
+        return res;
+    }
+
+    return MakeDetectionResult(FNTECH2_DETECTION_NOT_FOUND, FNTECH2_EVIDENCE_NONE, nullptr, 0u);
+}
+
+unsigned Com_ProbeGameProfileMarkers(const char *root_path)
+{
+    unsigned markers = FNTECH2_MARKER_NONE;
+    if (!root_path || !root_path[0]) {
+        return markers;
+    }
+
+    try {
+        const stdfs::path root = PathFromUtf8(root_path);
+        if (!IsDirectory(root)) {
+            return markers;
+        }
+
+        const stdfs::path baseq2 = ResolveCaseInsensitiveEntry(root, "baseq2", true);
+        if (baseq2.empty()) {
+            return markers;
+        }
+
+        const stdfs::path kpf_path = ResolveCaseInsensitiveEntry(root, "Q2Game.kpf", false);
+        const bool has_valid_kpf = !kpf_path.empty() && IsRecognizedQ2REKpf(kpf_path);
+        if (!kpf_path.empty() && !has_valid_kpf) {
+            markers |= FNTECH2_MARKER_UNRECOGNIZED_PAK;
+        }
+
+        const stdfs::path pak0_pak = ResolveCaseInsensitiveEntry(baseq2, "pak0.pak", false);
+        if (!pak0_pak.empty()) {
+            markers |= ClassifyQ2Pak0(pak0_pak, has_valid_kpf);
+        }
+
+        const stdfs::path pak0_pk3 = ResolveCaseInsensitiveEntry(baseq2, "pak0.pk3", false);
+        if (!pak0_pk3.empty()) {
+            markers |= ClassifyBlendoPk3s(baseq2, pak0_pk3);
+        }
+    } catch (const std::exception &) {
+        return markers;
+    }
+
+    return markers;
+}
+
+fntech2_detection_result_t Com_DetectGameProfile(const fntech2_detection_inputs_t *inputs)
+{
+    fntech2_marker_inputs_t mi = {};
+    if (!inputs) {
+        return MakeDetectionResult(FNTECH2_DETECTION_NOT_FOUND, FNTECH2_EVIDENCE_NONE, nullptr, 0u);
+    }
+
+    mi.requested_profile = inputs->requested_profile;
+    if (inputs->requested_profile && inputs->requested_profile[0] &&
+        !EqualsIgnoreCase(inputs->requested_profile, "auto")) {
+        return Com_DetectGameProfileMarkers(&mi);
+    }
+
+    if (inputs->base_path && inputs->base_path[0]) {
+        mi.base_path_markers = Com_ProbeGameProfileMarkers(inputs->base_path);
+        if (mi.base_path_markers != FNTECH2_MARKER_NONE) {
+            return Com_DetectGameProfileMarkers(&mi);
+        }
+    }
+
+    if (inputs->app_path && inputs->app_path[0]) {
+        mi.app_path_markers = Com_ProbeGameProfileMarkers(inputs->app_path);
+        if (mi.app_path_markers != FNTECH2_MARKER_NONE) {
+            return Com_DetectGameProfileMarkers(&mi);
+        }
+    }
+
+    for (size_t i = 0; i < g_profile_count; ++i) {
+        const fntech2_profile_id_t pid = g_profiles[i].id;
+        const char *path = inputs->store_paths[pid];
+        if (!path || !path[0]) {
+            continue;
+        }
+        bool duplicate = false;
+        for (size_t j = 0; j < i; ++j) {
+            const char *earlier = inputs->store_paths[g_profiles[j].id];
+            if (earlier && EqualsIgnoreCase(earlier, path)) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) {
+            mi.store_path_markers |= Com_ProbeGameProfileMarkers(path);
+        }
+    }
+
+    return Com_DetectGameProfileMarkers(&mi);
+}
+
+bool Com_ResolveGameProfileRequest(const char *requested,
+                                   int legacy_rerelease_mode,
+                                   bool legacy_rerelease_explicit,
+                                   const fntech2_game_profile_t **out_profile,
+                                   char *err_buf,
+                                   size_t err_size)
+{
+    if (!out_profile) {
+        WriteError(err_buf, err_size, "Internal error: out_profile is NULL");
+        return false;
+    }
+
+    *out_profile = nullptr;
+
+    if (!requested || !requested[0] || EqualsIgnoreCase(requested, "auto")) {
+        if (legacy_rerelease_explicit && legacy_rerelease_mode == FNTECH2_DISCOVERY_CLASSIC) {
+            *out_profile = Com_GameProfileById(FNTECH2_PROFILE_Q2);
+        } else {
+            *out_profile = Com_GameProfileById(FNTECH2_PROFILE_Q2RE);
+        }
+        return *out_profile != nullptr;
+    }
+
+    const fntech2_game_profile_t *found = Com_FindGameProfile(requested);
+    if (!found) {
+        if (err_buf && err_size > 0) {
+            std::snprintf(err_buf, err_size,
+                          "Unknown com_gameProfile '%s'. Valid profiles: q2, q2-demo, q2-test, q2re, gravitybone, tfol (or auto).",
+                          requested);
+        }
+        return false;
+    }
+
+    *out_profile = found;
+    return true;
+}
+
+bool Com_ActivateGameProfileId(fntech2_profile_id_t id,
+                               char *err_buf,
+                               size_t err_size)
+{
+    const fntech2_game_profile_t *profile = Com_GameProfileById(id);
+    if (!profile) {
+        WriteError(err_buf, err_size, "Cannot activate unknown game profile id.");
+        return false;
+    }
+
+    if (g_active_profile) {
+        if (g_active_profile->id == id) {
+            return true;
+        }
+        if (err_buf && err_size > 0) {
+            std::snprintf(err_buf, err_size,
+                          "Cannot switch active game profile from '%s' to '%s': profile selection is immutable for the process lifetime.",
+                          g_active_profile->key, profile->key);
+        }
+        return false;
+    }
+
+    g_active_profile = profile;
+    return true;
+}
+
+bool Com_GameProfileIsActivated(void)
+{
+    return g_active_profile != nullptr;
+}
+
+const fntech2_game_profile_t *Com_ActiveGameProfile(void)
+{
+    return g_active_profile;
+}
+
+fntech2_profile_id_t Com_ActiveGameProfileId(void)
+{
+    return g_active_profile ? g_active_profile->id : FNTECH2_PROFILE_INVALID;
+}
+
+bool Com_GameIsQ2(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_Q2;
+}
+
+bool Com_GameIsQ2Demo(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_Q2_DEMO;
+}
+
+bool Com_GameIsQ2Test(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_Q2_TEST;
+}
+
+bool Com_GameIsQ2RE(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_Q2RE;
+}
+
+bool Com_GameIsGravityBone(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_GRAVITYBONE;
+}
+
+bool Com_GameIsTFOL(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_TFOL;
+}
+
+bool Com_GameIsBlendo(void)
+{
+    return g_active_profile &&
+           (g_active_profile->id == FNTECH2_PROFILE_GRAVITYBONE ||
+            g_active_profile->id == FNTECH2_PROFILE_TFOL);
+}
+
+bool Com_GameIsKMQ2(void)
+{
+    return g_active_profile &&
+           (g_active_profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_GB ||
+            g_active_profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL);
+}
+
+unsigned Com_ProtocolFamilyForVersion(int protocol)
+{
+    unsigned families = 0u;
+    switch (protocol) {
+    case 26:
+        families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO |
+                    FNTECH2_PROTO_FAMILY_Q2_TEST;
+        break;
+    case 34:
+        families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO;
+        break;
+    case 35:
+        families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_KMQ2_GB;
+        break;
+    case 36:
+    case 37:
+        families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC;
+        break;
+    case 57:
+        families |= FNTECH2_PROTO_FAMILY_KMQ2_TFOL;
+        break;
+    case 1038:
+        families |= FNTECH2_PROTO_FAMILY_Q2RE | FNTECH2_PROTO_FAMILY_KMQ2_GB |
+                    FNTECH2_PROTO_FAMILY_KMQ2_TFOL | FNTECH2_PROTO_FAMILY_Q2_CLASSIC |
+                    FNTECH2_PROTO_FAMILY_Q2_DEMO | FNTECH2_PROTO_FAMILY_Q2_TEST;
+        break;
+    case 2022:
+    case 2023:
+        families |= FNTECH2_PROTO_FAMILY_Q2RE;
+        break;
+    default:
+        break;
+    }
+    return families;
+}
+
+bool Com_GameProfileAllowsProtocol(const fntech2_game_profile_t *profile, int protocol)
+{
+    if (!profile) {
+        return false;
+    }
+    return (profile->allowed_protocol_families & Com_ProtocolFamilyForVersion(protocol)) != 0u;
+}
+
+const char *Com_GameDetectionStatusName(fntech2_detection_status_t status)
+{
+    switch (status) {
+    case FNTECH2_DETECTION_OK:               return "ok";
+    case FNTECH2_DETECTION_NOT_FOUND:        return "not_found";
+    case FNTECH2_DETECTION_AMBIGUOUS:        return "ambiguous";
+    case FNTECH2_DETECTION_UNKNOWN_REQUEST:  return "unknown_request";
+    case FNTECH2_DETECTION_UNRECOGNIZED_PAK: return "unrecognized_pak";
+    default:                                 return "invalid";
+    }
+}
+
+const char *Com_GameDetectionEvidenceName(fntech2_detection_evidence_t evidence)
+{
+    switch (evidence) {
+    case FNTECH2_EVIDENCE_NONE:       return "none";
+    case FNTECH2_EVIDENCE_EXPLICIT:   return "explicit";
+    case FNTECH2_EVIDENCE_BASE_PATH:  return "base_path";
+    case FNTECH2_EVIDENCE_APP_PATH:   return "app_path";
+    case FNTECH2_EVIDENCE_STORE_PATH: return "store_path";
+    default:                          return "invalid";
+    }
+}
+
+#ifdef FNTECH2_GAME_PROFILE_TEST_ONLY
+void Com_ResetGameProfileForTests(void)
+{
+    g_active_profile = nullptr;
+}
+#endif
+
+} // extern "C"

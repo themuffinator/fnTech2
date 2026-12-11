@@ -16,49 +16,158 @@ version.
 #include <stdbool.h>
 #include <stddef.h>
 
-typedef enum {
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum fntech2_profile_id_e {
     FNTECH2_PROFILE_INVALID = 0,
     FNTECH2_PROFILE_Q2,
     FNTECH2_PROFILE_Q2_DEMO,
     FNTECH2_PROFILE_Q2_TEST,
     FNTECH2_PROFILE_Q2RE,
+    FNTECH2_PROFILE_GRAVITYBONE,
+    FNTECH2_PROFILE_TFOL,
     FNTECH2_PROFILE_COUNT
 } fntech2_profile_id_t;
 
-typedef enum {
+typedef enum fntech2_title_id_e {
+    FNTECH2_TITLE_INVALID = 0,
+    FNTECH2_TITLE_QUAKE2 = 1,
+    FNTECH2_TITLE_QUAKE2_RERELEASE,
+    FNTECH2_TITLE_GRAVITYBONE,
+    FNTECH2_TITLE_TFOL
+} fntech2_title_id_t;
+
+typedef enum fntech2_module_abi_e {
     FNTECH2_MODULE_ABI_CLASSIC_V3 = 0,
     FNTECH2_MODULE_ABI_Q2TEST,
-    FNTECH2_MODULE_ABI_RERELEASE
+    FNTECH2_MODULE_ABI_RERELEASE,
+    FNTECH2_MODULE_ABI_KMQ2_GB,
+    FNTECH2_MODULE_ABI_KMQ2_TFOL
 } fntech2_module_abi_t;
 
-typedef enum {
+typedef enum fntech2_discovery_mode_e {
     FNTECH2_DISCOVERY_EXPLICIT = -1,
     FNTECH2_DISCOVERY_CLASSIC = 0,
-    FNTECH2_DISCOVERY_RERELEASE = 1
+    FNTECH2_DISCOVERY_RERELEASE = 1,
+    FNTECH2_DISCOVERY_STEAM_APP = 2
 } fntech2_discovery_mode_t;
+
+typedef enum fntech2_detection_status_e {
+    FNTECH2_DETECTION_OK = 0,
+    FNTECH2_DETECTION_NOT_FOUND,
+    FNTECH2_DETECTION_AMBIGUOUS,
+    FNTECH2_DETECTION_UNKNOWN_REQUEST,
+    FNTECH2_DETECTION_UNRECOGNIZED_PAK
+} fntech2_detection_status_t;
+
+typedef enum fntech2_detection_evidence_e {
+    FNTECH2_EVIDENCE_NONE = 0,
+    FNTECH2_EVIDENCE_EXPLICIT,
+    FNTECH2_EVIDENCE_BASE_PATH,
+    FNTECH2_EVIDENCE_APP_PATH,
+    FNTECH2_EVIDENCE_STORE_PATH
+} fntech2_detection_evidence_t;
+
+enum {
+    FNTECH2_MARKER_NONE             = 0u,
+    FNTECH2_MARKER_Q2               = 1u << 0,
+    FNTECH2_MARKER_Q2_DEMO          = 1u << 1,
+    FNTECH2_MARKER_Q2_TEST          = 1u << 2,
+    FNTECH2_MARKER_Q2RE             = 1u << 3,
+    FNTECH2_MARKER_GRAVITYBONE      = 1u << 4,
+    FNTECH2_MARKER_TFOL             = 1u << 5,
+    FNTECH2_MARKER_UNRECOGNIZED_PAK = 1u << 6
+};
+
+enum {
+    FNTECH2_ARCHIVE_PAK = 1u << 0,
+    FNTECH2_ARCHIVE_PKZ = 1u << 1,
+    FNTECH2_ARCHIVE_PK3 = 1u << 2,
+    FNTECH2_ARCHIVE_KPF = 1u << 3
+};
+
+enum {
+    FNTECH2_PROTO_FAMILY_Q2_CLASSIC = 1u << 0,
+    FNTECH2_PROTO_FAMILY_Q2_DEMO    = 1u << 1,
+    FNTECH2_PROTO_FAMILY_Q2_TEST    = 1u << 2,
+    FNTECH2_PROTO_FAMILY_Q2RE       = 1u << 3,
+    FNTECH2_PROTO_FAMILY_KMQ2_GB    = 1u << 4,
+    FNTECH2_PROTO_FAMILY_KMQ2_TFOL  = 1u << 5
+};
 
 #define FNTECH2_MAX_PROFILE_ALIASES 4
 
-typedef struct {
+typedef struct fntech2_game_profile_s {
     fntech2_profile_id_t        id;
+    fntech2_title_id_t          title_id;
     const char                  *key;
     const char                  *aliases[FNTECH2_MAX_PROFILE_ALIASES];
     const char                  *title;
     const char                  *base_game;
     const char                  *config_file;
+    const char                  *server_config_file;
     const char                  *steam_app_id;
+    const char                  *steam_install_dir;
+    const char                  *steam_subdir;
     fntech2_discovery_mode_t    discovery_mode;
     fntech2_module_abi_t        module_abi;
+    unsigned                    install_marker;
+    unsigned                    archive_flags;
+    unsigned                    allowed_protocol_families;
+    int                         preferred_protocol;
+    int                         max_clients;
+    int                         max_edicts;
+    int                         max_models;
+    int                         max_sounds;
+    int                         max_images;
+    int                         max_stats;
+    bool                        single_player_only;
+    bool                        supports_mods;
     const char                  *retail_win_module;
     const char                  *retail_win_arch;
     const char                  *protocols_summary;
     const char                  *status_summary;
 } fntech2_game_profile_t;
 
+typedef struct fntech2_marker_inputs_s {
+    const char  *requested_profile;
+    unsigned    base_path_markers;
+    unsigned    app_path_markers;
+    unsigned    store_path_markers;
+} fntech2_marker_inputs_t;
+
+typedef struct fntech2_detection_inputs_s {
+    const char  *requested_profile;
+    const char  *base_path;
+    const char  *app_path;
+    /* Indexed by fntech2_profile_id_t; initialize unused entries to NULL. */
+    const char  *store_paths[FNTECH2_PROFILE_COUNT];
+} fntech2_detection_inputs_t;
+
+typedef struct fntech2_detection_result_s {
+    fntech2_detection_status_t      status;
+    fntech2_detection_evidence_t    evidence;
+    const fntech2_game_profile_t    *profile;
+    unsigned                        matched_markers;
+} fntech2_detection_result_t;
+
 size_t Com_GameProfileCount(void);
 const fntech2_game_profile_t *Com_GameProfileByIndex(size_t index);
 const fntech2_game_profile_t *Com_GameProfileById(fntech2_profile_id_t id);
 const fntech2_game_profile_t *Com_FindGameProfile(const char *name);
+
+/* Pure decision layer used by unit tests and startup probing. */
+fntech2_detection_result_t Com_DetectGameProfileMarkers(
+    const fntech2_marker_inputs_t *inputs);
+
+/* Probe retail installation archive markers below the supplied root directory. */
+unsigned Com_ProbeGameProfileMarkers(const char *root_path);
+
+/* Detect without mutating the process-wide active profile. */
+fntech2_detection_result_t Com_DetectGameProfile(
+    const fntech2_detection_inputs_t *inputs);
 
 bool Com_ResolveGameProfileRequest(const char *requested,
                                    int legacy_rerelease_mode,
@@ -75,9 +184,28 @@ bool Com_GameProfileIsActivated(void);
 const fntech2_game_profile_t *Com_ActiveGameProfile(void);
 fntech2_profile_id_t Com_ActiveGameProfileId(void);
 
+bool Com_GameIsQ2(void);
+bool Com_GameIsQ2Demo(void);
+bool Com_GameIsQ2Test(void);
+bool Com_GameIsQ2RE(void);
+bool Com_GameIsGravityBone(void);
+bool Com_GameIsTFOL(void);
+bool Com_GameIsBlendo(void);
+bool Com_GameIsKMQ2(void);
+
+unsigned Com_ProtocolFamilyForVersion(int protocol);
+bool Com_GameProfileAllowsProtocol(const fntech2_game_profile_t *profile, int protocol);
+
+const char *Com_GameDetectionStatusName(fntech2_detection_status_t status);
+const char *Com_GameDetectionEvidenceName(fntech2_detection_evidence_t evidence);
+
 #ifdef FNTECH2_GAME_PROFILE_TEST_ONLY
 void Com_ResetGameProfileForTests(void);
 #else
 void Com_InitGameProfile(void);
 void Com_LockGameProfileCvars(void);
+#endif
+
+#ifdef __cplusplus
+}
 #endif

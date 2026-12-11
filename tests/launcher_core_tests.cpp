@@ -1,0 +1,310 @@
+/*
+===========================================================================
+Copyright (C) 2026 fnTech3 contributors
+Copyright (C) 2026 fnTech2 contributors
+
+Adapted from fnTech3 (https://github.com/themuffinator/fnTech3).
+This file is part of fnTech2 and is distributed under the terms of the GNU
+General Public License, version 2 or (at your option) any later version.
+===========================================================================
+*/
+#include "launcher_catalog.hpp"
+#include "launcher_discovery.hpp"
+#include "launcher_fs.hpp"
+#include "launcher_json.hpp"
+#include "launcher_launch.hpp"
+#include "launcher_settings.hpp"
+#include "launcher_vdf.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#define CHECK(expression) do { if (!(expression)) { \
+    std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expression); std::exit(1); \
+} } while (0)
+
+namespace stdfs = std::filesystem;
+using namespace fntech2::launcher;
+
+namespace {
+
+void Put16(std::string &out, unsigned value)
+{
+    out += char(value & 0xffu);
+    out += char((value >> 8) & 0xffu);
+}
+
+void Put32(std::string &out, std::uint32_t value)
+{
+    Put16(out, value & 0xffffu);
+    Put16(out, value >> 16);
+}
+
+void WriteText(const stdfs::path &path, const std::string &text)
+{
+    stdfs::create_directories(path.parent_path());
+    std::ofstream file(path, std::ios::binary);
+    file << text;
+}
+
+void WritePak(const stdfs::path &path, const std::vector<std::pair<std::string, std::string>> &entries)
+{
+    std::string data = "PACK";
+    Put32(data, 0);
+    Put32(data, 0);
+    struct Rec { std::string name; std::uint32_t ofs; std::uint32_t len; };
+    std::vector<Rec> recs;
+    for (const auto &kv : entries) {
+        const std::uint32_t ofs = std::uint32_t(data.size());
+        data += kv.second;
+        recs.push_back({ kv.first, ofs, std::uint32_t(kv.second.size()) });
+    }
+    const std::uint32_t dirOfs = std::uint32_t(data.size());
+    const std::uint32_t dirLen = std::uint32_t(recs.size() * 64u);
+    for (const Rec &r : recs) {
+        char block[64] = {};
+        std::memcpy(block, r.name.data(), std::min<std::size_t>(r.name.size(), 55u));
+        block[56] = char(r.ofs & 0xffu);
+        block[57] = char((r.ofs >> 8) & 0xffu);
+        block[58] = char((r.ofs >> 16) & 0xffu);
+        block[59] = char((r.ofs >> 24) & 0xffu);
+        block[60] = char(r.len & 0xffu);
+        block[61] = char((r.len >> 8) & 0xffu);
+        block[62] = char((r.len >> 16) & 0xffu);
+        block[63] = char((r.len >> 24) & 0xffu);
+        data.append(block, 64);
+    }
+    data[4] = char(dirOfs & 0xffu);
+    data[5] = char((dirOfs >> 8) & 0xffu);
+    data[6] = char((dirOfs >> 16) & 0xffu);
+    data[7] = char((dirOfs >> 24) & 0xffu);
+    data[8] = char(dirLen & 0xffu);
+    data[9] = char((dirLen >> 8) & 0xffu);
+    data[10] = char((dirLen >> 16) & 0xffu);
+    data[11] = char((dirLen >> 24) & 0xffu);
+    stdfs::create_directories(path.parent_path());
+    std::ofstream file(path, std::ios::binary);
+    file.write(data.data(), std::streamsize(data.size()));
+}
+
+void WriteZip(const stdfs::path &path, const std::vector<std::pair<std::string, std::string>> &entries)
+{
+    std::string local, directory;
+    for (const auto &kv : entries) {
+        const std::uint32_t offset = std::uint32_t(local.size());
+        const unsigned nameLen = unsigned(kv.first.size());
+        const std::uint32_t sz = std::uint32_t(kv.second.size());
+        Put32(local, 0x04034b50u);
+        Put16(local, 20); Put16(local, 0); Put16(local, 0); Put16(local, 0); Put16(local, 0);
+        Put32(local, 0); Put32(local, sz); Put32(local, sz);
+        Put16(local, nameLen); Put16(local, 0);
+        local += kv.first;
+        local += kv.second;
+
+        Put32(directory, 0x02014b50u);
+        Put16(directory, 20); Put16(directory, 20); Put16(directory, 0); Put16(directory, 0);
+        Put16(directory, 0); Put16(directory, 0);
+        Put32(directory, 0); Put32(directory, sz); Put32(directory, sz);
+        Put16(directory, nameLen); Put16(directory, 0); Put16(directory, 0); Put16(directory, 0);
+        Put16(directory, 0); Put32(directory, 0); Put32(directory, offset);
+        directory += kv.first;
+    }
+    std::string eocd;
+    Put32(eocd, 0x06054b50u);
+    Put16(eocd, 0); Put16(eocd, 0);
+    Put16(eocd, unsigned(entries.size())); Put16(eocd, unsigned(entries.size()));
+    Put32(eocd, std::uint32_t(directory.size())); Put32(eocd, std::uint32_t(local.size()));
+    Put16(eocd, 0);
+    stdfs::create_directories(path.parent_path());
+    std::ofstream file(path, std::ios::binary);
+    file << local << directory << eocd;
+}
+
+void MakeQuake2(const stdfs::path &root)
+{
+    WritePak(root / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/base1.bsp", "IBSP" },
+        { "maps/boss1.bsp", "IBSP" },
+    });
+}
+
+void MakeQuake2RE(const stdfs::path &root)
+{
+    MakeQuake2(root);
+    WriteZip(root / "Q2Game.kpf", {
+        { "localization/loc_english.txt", "en" },
+        { "progs/default.shader", "shader" },
+    });
+}
+
+void MakeQuake2Test(const stdfs::path &root)
+{
+    WritePak(root / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/demo1.bsp", "IBSP" },
+        { "maps/demo2.bsp", "IBSP" },
+        { "maps/demo3.bsp", "IBSP" },
+    });
+}
+
+void MakeGravityBone(const stdfs::path &root)
+{
+    WriteZip(root / "baseq2" / "pak0.pk3", {
+        { "default.cfg", "alias newgame \"map parlo1\"\n" },
+        { "maps/parlo1.bsp", "IBSP" },
+        { "maps/hof1.bsp", "IBSP" },
+        { "pics/hint_title.tga", "TGA" },
+        { "pics/viewfinder.tga", "TGA" },
+    });
+}
+
+void MakeTfol(const stdfs::path &root)
+{
+    WriteZip(root / "baseq2" / "pak0.pk3", {
+        { "default.cfg", "alias gravitybonegame \"map parlo1\"\n" },
+        { "maps/parlo1.bsp", "IBSP" },
+        { "maps/hof1.bsp", "IBSP" },
+        { "pics/hint_title.tga", "TGA" },
+        { "music/barsong.ogg", "OggS" },
+        { "pics/title.tga", "TGA" },
+        { "pics/copyright.tga", "TGA" },
+    });
+}
+
+const Installation *FindGroup(const std::vector<Installation> &list, const char *group)
+{
+    for (const Installation &installation : list) {
+        if (installation.group == group) return &installation;
+    }
+    return nullptr;
+}
+
+void TestJsonAndVdf()
+{
+    json::Value value;
+    std::string error;
+    CHECK(json::Parse("{\"a\": [1, 2.5, true, null], \"b\": \"hi\"}", value, &error));
+    CHECK(value.IsObject() && value.Find("a")->Items().size() == 4);
+    CHECK(!json::Parse("{ bad", value, &error) && !error.empty());
+
+    vdf::Node root;
+    CHECK(vdf::Parse("\"libraryfolders\"\n{\n \"0\" { \"path\" \"E:\\\\SteamLibrary\" \"apps\" { \"974090\" \"1\" } }\n}\n", root));
+    const vdf::Node *folders = root.Find("libraryfolders");
+    CHECK(folders && folders->block && folders->children.size() == 1);
+    CHECK(folders->children[0].Get("path") == "E:\\SteamLibrary");
+}
+
+void TestCatalogAndProbing(const stdfs::path &scratch)
+{
+    CHECK(Com_GameManagerProfileCount() == 6);
+    CHECK(ModDisplayName("xatrix") == "The Reckoning (xatrix)");
+    CHECK(ModDisplayName("rogue") == "Ground Zero (rogue)");
+    CHECK(ModDisplayName("ctf") == "Threewave CTF (ctf)");
+    CHECK(ModDisplayName("custom") == "custom");
+
+    // Steam Quake 2 layout: classic Q2 at root + Q2RE in rerelease/ child
+    const stdfs::path q2Steam = scratch / "Quake 2";
+    MakeQuake2(q2Steam);
+    MakeQuake2RE(q2Steam / "rerelease");
+    WriteText(q2Steam / "xatrix" / "pak0.pak", "PACK");
+    WriteText(q2Steam / "rogue" / "pak0.pak", "PACK");
+
+    const auto q2Probes = ProbeFolder(q2Steam);
+    CHECK(q2Probes.size() == 2);
+
+    const stdfs::path gbDir = scratch / "gravitybone";
+    MakeGravityBone(gbDir);
+    const auto gbProbes = ProbeFolder(gbDir);
+    CHECK(gbProbes.size() == 1 && gbProbes[0].markers == FNTECH2_MARKER_GRAVITYBONE);
+
+    const stdfs::path tfolDir = scratch / "Thirty Flights of Loving";
+    MakeTfol(tfolDir);
+    const auto tfolProbes = ProbeFolder(tfolDir);
+    CHECK(tfolProbes.size() == 1 && tfolProbes[0].markers == FNTECH2_MARKER_TFOL);
+
+    const stdfs::path q2testDir = scratch / "Q2TEST";
+    MakeQuake2Test(q2testDir);
+
+    DiscoveryOptions opts;
+    opts.scanStores = false;
+    opts.scanCommonFolders = false;
+    opts.searchFolders = { scratch };
+    const DiscoveryResult res = Discover(opts);
+    CHECK(!res.cancelled);
+    CHECK(FindGroup(res.installations, "q2") != nullptr);
+    CHECK(FindGroup(res.installations, "q2re") != nullptr);
+    CHECK(FindGroup(res.installations, "q2-test") != nullptr);
+    CHECK(FindGroup(res.installations, "gravitybone") != nullptr);
+    CHECK(FindGroup(res.installations, "tfol") != nullptr);
+
+    const Installation *q2Inst = FindGroup(res.installations, "q2");
+    const auto mods = FindMods(*q2Inst, Com_GameManagerFindProfile("q2"));
+    CHECK(mods.size() == 2);
+    CHECK(std::find(mods.begin(), mods.end(), "xatrix") != mods.end());
+    CHECK(std::find(mods.begin(), mods.end(), "rogue") != mods.end());
+}
+
+void TestLaunchAndSettings(const stdfs::path &scratch)
+{
+    LaunchRequest req;
+    req.profile = Com_GameManagerFindProfile("gravitybone");
+    req.basePath = "E:\\SteamLibrary\\steamapps\\common\\gravitybone\\";
+    req.arguments = "+set vid_fullscreen 0";
+    std::vector<std::string> args;
+    std::string error;
+    CHECK(BuildArguments(req, args, &error));
+    CHECK(JoinCommandLine(args) ==
+          "+set com_gameProfile gravitybone +set basedir E:\\SteamLibrary\\steamapps\\common\\gravitybone +set vid_fullscreen 0");
+
+    req.profile = Com_GameManagerFindProfile("q2");
+    req.basePath = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Quake 2";
+    req.mod = "xatrix";
+    req.arguments.clear();
+    CHECK(BuildArguments(req, args, &error));
+    CHECK(JoinCommandLine(args) ==
+          "+set com_gameProfile q2 +set basedir \"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Quake 2\" +set game xatrix");
+
+    Settings s;
+    s.theme = Theme::Dark;
+    s.afterLaunch = AfterLaunch::Minimize;
+    s.searchFolders = { "E:\\Games" };
+    const stdfs::path cfg = scratch / "launcher.json";
+    CHECK(SaveSettings(cfg, s, &error));
+    Settings loaded;
+    CHECK(LoadSettings(cfg, loaded, &error) && error.empty());
+    CHECK(loaded.theme == Theme::Dark && loaded.afterLaunch == AfterLaunch::Minimize);
+    CHECK(loaded.searchFolders.size() == 1 && loaded.searchFolders[0] == "E:\\Games");
+
+    WriteText(cfg, "{ broken");
+    CHECK(!LoadSettings(cfg, loaded, &error) && !error.empty());
+    stdfs::path backup = cfg;
+    backup += ".bad";
+    CHECK(fs::IsRegularFile(backup));
+}
+
+} // namespace
+
+int main()
+{
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const stdfs::path scratch = stdfs::temp_directory_path() / ("fntech2-launcher-tests-" + std::to_string(stamp));
+    std::error_code ec;
+    stdfs::create_directories(scratch, ec);
+
+    TestJsonAndVdf();
+    TestCatalogAndProbing(scratch);
+    TestLaunchAndSettings(scratch);
+
+    stdfs::remove_all(scratch, ec);
+    std::printf("launcher_core_tests: PASS (JSON, VDF, discovery, Q2/Q2RE/Q2Test/GB/TFoL probing, args, settings)\n");
+    return 0;
+}

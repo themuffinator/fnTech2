@@ -159,10 +159,15 @@ static void Bitmap_Draw(menuBitmap_t *b)
 
     if (b->generic.flags & QMF_HASFOCUS) {
         unsigned frame = (uis.realtime / 100) % NUM_CURSOR_FRAMES;
-        R_DrawPic(b->generic.x - CURSOR_OFFSET, b->generic.y, color, uis.bitmapCursors[frame]);
-        R_DrawPic(b->generic.x, b->generic.y, color, b->pics[1]);
+        if (uis.bitmapCursors[frame])
+            R_DrawPic(b->generic.x - CURSOR_OFFSET, b->generic.y, color, uis.bitmapCursors[frame]);
+        else
+            UI_DrawChar(b->generic.x - CONCHAR_WIDTH * 2, b->generic.y + max(0, (b->generic.height - CONCHAR_HEIGHT) / 2), 0, COLOR_RGBA(255, 200, 96, 255), 13);
+        color_t focus_color = (b->pics[1] == b->pics[0]) ? COLOR_RGBA(255, 224, 150, 255) : color;
+        R_DrawPic(b->generic.x, b->generic.y, focus_color, b->pics[1]);
     } else {
-        R_DrawPic(b->generic.x, b->generic.y, color, b->pics[0]);
+        color_t idle_color = (b->pics[1] == b->pics[0]) ? COLOR_RGBA(210, 210, 210, 255) : color;
+        R_DrawPic(b->generic.x, b->generic.y, idle_color, b->pics[0]);
     }
 }
 
@@ -2255,6 +2260,19 @@ void Menu_Size(menuFrameWork_t *menu)
     } else {
         // if menu has bitmaps, it is expected to have plaque and logo
         // align them horizontally to avoid going off screen on small resolution
+        if (menu->plaque) {
+            int pw = 0, ph = 0;
+            R_GetPicSize(&pw, &ph, menu->plaque);
+            if (pw > 0 && ph > 0) {
+                int max_pw = uis.width - widest - CURSOR_WIDTH - 24;
+                if (max_pw >= 64 && pw > max_pw) {
+                    ph = (int)(((int64_t)ph * max_pw) / pw);
+                    pw = max_pw;
+                }
+                menu->plaque_rc.width = pw;
+                menu->plaque_rc.height = ph;
+            }
+        }
         w = widest + CURSOR_WIDTH;
         if (menu->plaque_rc.width > menu->logo_rc.width) {
             w += menu->plaque_rc.width;
@@ -2523,7 +2541,9 @@ void Menu_Draw(menuFrameWork_t *menu)
         R_DrawPic(menu->banner_rc.x, menu->banner_rc.y, color, menu->banner);
     }
     if (menu->plaque) {
-        R_DrawPic(menu->plaque_rc.x, menu->plaque_rc.y, color, menu->plaque);
+        R_DrawStretchPic(menu->plaque_rc.x, menu->plaque_rc.y,
+                         menu->plaque_rc.width, menu->plaque_rc.height,
+                         color, menu->plaque);
     }
     if (menu->logo) {
         R_DrawPic(menu->logo_rc.x, menu->logo_rc.y, color, menu->logo);

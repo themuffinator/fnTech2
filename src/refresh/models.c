@@ -527,6 +527,17 @@ static int MOD_LoadMD2(model_t *model, const void *rawdata, size_t length)
         dst_frame++;
     }
 
+    if (Kmq2Script_LoadForModel(model->name, "md2mesh", &mesh->script)) {
+        for (int s = 0; s < KMQ2_MAX_SCRIPT_SKINS; s++) {
+            const kmq2_skin_script_t *sc = &mesh->script.skins[s];
+            if (sc->has_script && sc->glow_image[0]) {
+                image_t *glow = IMG_Find(sc->glow_image, IT_SKIN, IF_TURBULENT);
+                if (glow && glow != R_NOTEXTURE)
+                    mesh->glow_skins[s] = glow;
+            }
+        }
+    }
+
     return Q_ERR_SUCCESS;
 }
 

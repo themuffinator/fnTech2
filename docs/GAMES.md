@@ -1,10 +1,13 @@
 # Games Guide
 
-Every build of fnTech2 includes all four initial game profiles and, when
-built with Vulkan headers (`-Dvulkan=auto`, enabled by default when available),
-both the **OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
-`+set r_renderer vulkan`, or via **Video Setup -> renderer**). No build flag
-hides a game. **No profile has full compatibility sign-off yet** — see the
+Every build of fnTech2 includes all six registered game profiles (`q2`,
+`q2-demo`, `q2-test`, `q2re`, `gravitybone`, and `tfol`) and, when built with
+Vulkan headers (`-Dvulkan=auto`, enabled by default when available), both the
+**OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
+`+set r_renderer vulkan`, or via **Video Setup -> renderer**). You can also
+discover and launch installed copies through the standalone
+[fnTech2 Launcher](LAUNCHER.md) (`fntech2-launcher`). No build flag hides a
+game. **No profile has full compatibility sign-off yet** — see the
 [compatibility ledger](fntech2/COMPATIBILITY.md) for the exact evidence behind
 each gate.
 
@@ -75,3 +78,58 @@ each gate.
   are recorded; full campaign/save, demo, audio, input, and retail KEX peer
   interoperability gates remain open in fnTech2's ledger until independently
   verified here.
+
+## Gravity Bone (`gravitybone`)
+
+- **Canonical key**: `gravitybone` (aliases: `gb`, `gravity-bone`)
+- **Base directory**: `baseq2` (single-player only; mounts `.pk3` and `.pak`
+  archives in KMQuake2 precedence order)
+- **Scope**: Blendo Games' *Gravity Bone* (2008 / Steam App `974090`),
+  including `parlo1` (*Friendly Mutton Chops*), `hof1` (*Bad Finger Boogie*),
+  `video/b01.roq` and `video/blank.cin` cinematics, archive-backed Ogg Vorbis
+  music (`music/*.ogg`), KMQuake2 `.script` materials (`envmap`, `trans`,
+  `blendfunc`, `twosided`, `noshadow`, `fullbright`, `glow`, `tcmod`), Blendo
+  HUD (`STAT_HINTTITLE`, `STAT_HUDMSG`, `STAT_USEABLE`, `STAT_WEAPBOX`,
+  viewfinder/photo counter, `picn2`, vignette), and Blendo temp entities.
+- **Native module boundary**: Retail Windows Gravity Bone ships 32-bit x86
+  `kmq2gamex86.dll` (KMQuake2 API v3 with 47 `game_import_t` entries,
+  `LARGE_MAP_SIZE`, `NEW_ENTITY_STATE_MEMBERS`, `NEW_PLAYER_STATE_MEMBERS`,
+  isolated through `src/server/kmq2_proxy/`). Loading retail `kmq2gamex86.dll`
+  requires a 32-bit Windows x86 build (`win32-dev`).
+- **Known retail module note**: Retail 2008 `kmq2gamex86.dll` serializes some
+  callback pointers without a relocation table; in-session save/load works
+  across both OpenGL and Vulkan, while cross-process load requires the DLL to
+  load at the same base address (if Windows relocates it under a different
+  address layout such as the Vulkan ICD, retail `ReadLevel` fails on restart).
+- **Current status**: Live-verified on Windows x86 (`win32-dev`) across both
+  OpenGL and Vulkan (`parlo1`, `hof1`, `b01.roq+hof1`, `music/elena.ogg`,
+  `menu_main`, `STAT_HINTTITLE`, `STAT_WEAPBOX`, `ch1.tga` crosshair, `.script`
+  materials, and in-session save/load). Full end-to-end playthrough and audio
+  balance sign-off remain open in the ledger.
+
+## Thirty Flights of Loving (`tfol`)
+
+- **Canonical key**: `tfol` (aliases: `thirtyflightsofloving`,
+  `thirty-flights-of-loving`, `thirtyflights`)
+- **Base directory**: `baseq2` (single-player only; mounts `.pk3` and `.pak`
+  archives in KMQuake2 precedence order, supporting the main campaign,
+  developer commentary mode `commentary 1`, and bundled Gravity Bone levels)
+- **Scope**: Blendo Games' *Thirty Flights of Loving* (2012 / Steam App
+  `214700`), extending Gravity Bone with 59 KMQuake2 `game_import_t` entries
+  (full VFS file/seek/tell API), `cvar_t` `integer`/`description` tail,
+  `commentary` mode, 4× fly speed multiplier, `_intro.ogg` → loop `.ogg` music
+  transitions, `barsong` menu soundtrack, 45 RPM LP loading screen
+  (`loadscreen.pcx` / `loadscreen_gb`), `RDF_LETTERBOX`/`RDF_CAMERAEFFECT`,
+  `STAT_ATTACHMENT1/2`, `STAT_GUNARMS`, `STAT_MOVESLOW`, `EV_LOUDSTEP`,
+  `TE_BLOODCOUGH`/`TE_LOBBYGLASS`/`TE_SHRED`, and TFoL `TE_HEATBEAM` (music
+  notes), `TE_HEATBEAM_SPARKS` (hearts), and `TE_EXPLOSION1_NP` (waterfall)
+  effects.
+- **Native module boundary**: Ships 32-bit `kmq2gamex86.dll` and 64-bit
+  `kmq2gamex64.dll` / `kmq2gamex64.so` / `kmq2gamex64.dylib` (KMQuake2 0.20 ABI
+  with 59 `game_import_t` entries and `SAVEGAME_USE_FUNCTION_TABLE`), isolated
+  through `src/server/kmq2_proxy/`.
+- **Current status**: Build, unit tests, and live 64-bit ABI verification
+  against an upstream-header 59-import probe DLL (`com_gameProfile=auto`,
+  `commentary 1`, all 59 imports, `FSeek`/`FTell`, `LARGE_MAP_SIZE` + 4× fly
+  `Pmove`, `svc_fog`, custom TEs) are recorded; live verification against a
+  user-supplied retail Steam/itch.io TFoL installation remains open.

@@ -20,6 +20,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client.h"
 #include "common/aspect.h"
 #include "common/mdfour.h"
+#include "common/game_profile.h"
+#include "shared/kmq2_game.h"
 
 static cvar_t *cl_compass_time;
 
@@ -302,9 +304,15 @@ void CL_RegisterTEntModels(void)
     int len;
 
     cl_mod_explode = R_RegisterModel("models/objects/explode/tris.md2");
+    if (Com_ActiveGameProfile() && !Q_stricmp(Com_ActiveGameProfile()->key, "tfol") &&
+        FS_FileExists("models/objects/fan/tris.md2"))
+        cl_mod_explode = R_RegisterModel("models/objects/fan/tris.md2");
     cl_mod_smoke = R_RegisterModel("models/objects/smoke/tris.md2");
     cl_mod_flash = R_RegisterModel("models/objects/flash/tris.md2");
-    cl_mod_parasite_segment = R_RegisterModel("models/monsters/parasite/segment/tris.md2");
+    if (Com_GameIsBlendo() && FS_FileExists("models/objects/chain/tris.md2"))
+        cl_mod_parasite_segment = R_RegisterModel("models/objects/chain/tris.md2");
+    else
+        cl_mod_parasite_segment = R_RegisterModel("models/monsters/parasite/segment/tris.md2");
     cl_mod_grapple_cable = R_RegisterModel("models/ctf/segment/tris.md2");
     cl_mod_explo4 = R_RegisterModel("models/objects/r_explode/tris.md2");
     cl_mod_bfg_explo = R_RegisterModel("sprites/s_bfg2.sp2");
@@ -1387,6 +1395,47 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_SPLASH:         // bullet hitting water
+        if (Com_GameIsBlendo() && te.color == KMQ2_TE_SPLASH_MAGIC) {
+            switch (te.count) {
+            case TE_HEATBEAM:
+                CL_BlendoMusicParticles(te.pos1);
+                break;
+            case KMQ2_TE_FREONHIT:
+                CL_BlendoFreonParticles(te.pos1, te.dir);
+                break;
+            case KMQ2_TE_CIGSMOKE:
+                CL_BlendoSmokeParticles(te.pos1, te.dir, false, false);
+                break;
+            case KMQ2_TE_CIGBIGSMOKE:
+                CL_BlendoSmokeParticles(te.pos1, te.dir, true, false);
+                break;
+            case KMQ2_TE_BURPGAS:
+                CL_BlendoSmokeParticles(te.pos1, te.dir, false, true);
+                break;
+            case KMQ2_TE_WINEGLASSBREAK:
+                CL_BlendoGlassParticles(te.pos1, te.dir, 32);
+                break;
+            case KMQ2_TE_BLOODCOUGH:
+                CL_BlendoBloodCough(te.pos1, te.dir);
+                break;
+            case KMQ2_TE_LOBBYGLASS:
+                CL_BlendoGlassParticles(te.pos1, te.dir, 48);
+                break;
+            case KMQ2_TE_SHRED:
+                CL_BlendoShredParticles(te.pos1, te.dir);
+                break;
+            case KMQ2_TE_SHOCKSPLASH:
+                CL_BlendoShockSplash(te.pos1, te.dir);
+                break;
+            case KMQ2_TE_REDBLASTER:
+                CL_BlasterParticles2(te.pos1, te.dir, 0xe8);
+                S_StartSound(te.pos1, 0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
+                break;
+            default:
+                break;
+            }
+            break;
+        }
         if (cl.csr.extended && te.color == SPLASH_ELECTRIC_N64) {
             CL_ParticleEffect(te.pos1, te.dir, 0x6c, te.count / 2);
             CL_ParticleEffect(te.pos1, te.dir, 0xb0, (te.count + 1) / 2);
@@ -1523,6 +1572,10 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_EXPLOSION1_NP:
+        if (Com_ActiveGameProfile() && !Q_stricmp(Com_ActiveGameProfile()->key, "tfol")) {
+            CL_BlendoWaterfallParticles(te.pos1);
+            break;
+        }
         CL_PlainExplosion();
         S_StartSound(te.pos1, 0, 0, cl_sfx_rockexp, 1, ATTN_NORM, 0);
         break;
@@ -1628,6 +1681,10 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_HEATBEAM_SPARKS:
+        if (Com_ActiveGameProfile() && !Q_stricmp(Com_ActiveGameProfile()->key, "tfol")) {
+            CL_BlendoHeartParticles(te.pos1, te.dir);
+            break;
+        }
         CL_ParticleSteamEffect(te.pos1, te.dir, 0x8, 50, 60);
         S_StartSound(te.pos1,  0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
         break;

@@ -668,6 +668,9 @@ void Con_RegisterMedia(void)
             con.charsetImage = R_RegisterFont(con_font->default_string);
         }
         if (!con.charsetImage) {
+            con.charsetImage = R_RegisterFont("/fonts/default.tga");
+        }
+        if (!con.charsetImage) {
             Com_Error(ERR_FATAL, "%s", Com_GetLastError());
         }
     }
