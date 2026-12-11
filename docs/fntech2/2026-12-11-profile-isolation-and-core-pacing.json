@@ -1,0 +1,71 @@
+{
+  "record": "2026-12-11-profile-isolation-and-core-pacing",
+  "schema_version": 1,
+  "date": "2026-12-11",
+  "title": "Profile isolation (PROF-02..04), core stability (CORE-01), and frame pacing (CORE-02)",
+  "tasks_closed": ["PROF-02", "PROF-03", "PROF-04"],
+  "tasks_advanced": ["CORE-01", "CORE-02"],
+  "host": {
+    "os": "Windows 11",
+    "architectures_built": ["x86_64", "x86"]
+  },
+  "automated_tests": {
+    "win64_meson_passed": 10,
+    "win64_meson_total": 10,
+    "win32_meson_passed": 10,
+    "win32_meson_total": 10,
+    "pytest_passed": 49,
+    "pytest_total": 49
+  },
+  "live_probes": [
+    {
+      "name": "auto_detect_q2re",
+      "arch": "x86_64",
+      "profile": "q2re",
+      "result": "pass"
+    },
+    {
+      "name": "auto_detect_q2",
+      "arch": "x86",
+      "profile": "q2",
+      "result": "pass"
+    },
+    {
+      "name": "auto_detect_q2_test",
+      "arch": "x86",
+      "profile": "q2-test",
+      "result": "pass"
+    },
+    {
+      "name": "arch_mismatch_x64_on_gamex86",
+      "arch": "x86_64",
+      "detected_binary_arch": "x86 (32-bit)",
+      "result": "pass_rejected_with_diagnostic"
+    },
+    {
+      "name": "arch_mismatch_x86_on_game_x64",
+      "arch": "x86",
+      "detected_binary_arch": "x86_64 (64-bit)",
+      "result": "pass_rejected_with_diagnostic"
+    },
+    {
+      "name": "client_q2_classic_proto36_pacing",
+      "arch": "x86",
+      "renderer": "opengl",
+      "protocol": 36,
+      "exit_code": 0,
+      "userinfo_clean": true
+    },
+    {
+      "name": "client_q2re_proto1038_vulkan_pacing",
+      "arch": "x86_64",
+      "renderer": "vulkan",
+      "protocol": 1038,
+      "exit_code": 0,
+      "userinfo_clean": true
+    }
+  ],
+  "open_limits": [
+    "Linux x64 runtime verification of SDL3 (CORE-01) and X11/Wayland swap-interval pacing (CORE-02) requires a Linux host."
+  ]
+}

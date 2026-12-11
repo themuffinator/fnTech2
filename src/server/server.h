@@ -591,6 +591,9 @@ void SV_RateInit(ratelimit_t *r, const char *s);
 addrmatch_t *SV_MatchAddress(const list_t *list, const netadr_t *address);
 
 int SV_CountClients(void);
+size_t SV_GetAcceptedProtocols(q2proto_protocol_t *out, size_t max_count);
+q2proto_multicast_protocol_t SV_GetMulticastProtocol(void);
+int SV_GetAdvertisedProtocol(void);
 
 #if USE_ZLIB
 voidpf SV_zalloc(voidpf opaque, uInt items, uInt size);

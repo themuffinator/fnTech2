@@ -1367,6 +1367,13 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO |
                     FNTECH2_PROTO_FAMILY_Q2_TEST;
         break;
+    case 27:
+    case 28:
+    case 29:
+    case 30:
+    case 31:
+    case 32:
+    case 33:
     case 34:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO;
         break;
@@ -1375,6 +1382,9 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
         break;
     case 36:
     case 37:
+    case 3434:
+    case 3435:
+    case 3436:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC;
         break;
     case 57:
@@ -1382,8 +1392,7 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
         break;
     case 1038:
         families |= FNTECH2_PROTO_FAMILY_Q2RE | FNTECH2_PROTO_FAMILY_KMQ2_GB |
-                    FNTECH2_PROTO_FAMILY_KMQ2_TFOL | FNTECH2_PROTO_FAMILY_Q2_CLASSIC |
-                    FNTECH2_PROTO_FAMILY_Q2_DEMO | FNTECH2_PROTO_FAMILY_Q2_TEST;
+                    FNTECH2_PROTO_FAMILY_KMQ2_TFOL;
         break;
     case 2022:
     case 2023:
@@ -1401,6 +1410,98 @@ bool Com_GameProfileAllowsProtocol(const fntech2_game_profile_t *profile, int pr
         return false;
     }
     return (profile->allowed_protocol_families & Com_ProtocolFamilyForVersion(protocol)) != 0u;
+}
+
+fntech2_binary_arch_t Com_ProbeBinaryArchitecture(const char *path)
+{
+    if (!path || !path[0]) {
+        return FNTECH2_ARCH_UNKNOWN;
+    }
+
+    try {
+        const stdfs::path fpath = PathFromUtf8(path);
+        std::ifstream file(fpath, std::ios::binary | std::ios::ate);
+        const std::streamoff end = file.tellg();
+        if (!file || end < 20) {
+            return FNTECH2_ARCH_UNKNOWN;
+        }
+        const uint64_t file_size = static_cast<uint64_t>(end);
+        unsigned char head[64] = {};
+        const size_t read_len = file_size < sizeof(head) ? static_cast<size_t>(file_size) : sizeof(head);
+        file.seekg(0);
+        if (!file.read(reinterpret_cast<char *>(head), static_cast<std::streamsize>(read_len))) {
+            return FNTECH2_ARCH_UNKNOWN;
+        }
+
+        // PE/COFF (Windows DLL / EXE): "MZ" + e_lfanew -> "PE\0\0" + uint16 Machine
+        if (read_len >= 64 && head[0] == 'M' && head[1] == 'Z') {
+            const uint32_t pe_ofs = LE32(head + 60);
+            if (static_cast<uint64_t>(pe_ofs) + 6u <= file_size) {
+                unsigned char pe_hdr[6] = {};
+                file.seekg(static_cast<std::streamoff>(pe_ofs));
+                if (file.read(reinterpret_cast<char *>(pe_hdr), sizeof(pe_hdr)) &&
+                    pe_hdr[0] == 'P' && pe_hdr[1] == 'E' && pe_hdr[2] == 0 && pe_hdr[3] == 0) {
+                    const uint16_t machine = LE16(pe_hdr + 4);
+                    if (machine == 0x014cu) return FNTECH2_ARCH_X86;
+                    if (machine == 0x8664u) return FNTECH2_ARCH_X64;
+                    if (machine == 0xAA64u) return FNTECH2_ARCH_ARM64;
+                    return FNTECH2_ARCH_OTHER;
+                }
+            }
+            return FNTECH2_ARCH_UNKNOWN;
+        }
+
+        // ELF (Linux / BSD shared object): 0x7F "ELF" + EI_DATA + uint16 e_machine at offset 18
+        if (read_len >= 20 &&
+            head[0] == 0x7Fu && head[1] == 'E' && head[2] == 'L' && head[3] == 'F') {
+            const unsigned char ei_data = head[5];
+            uint16_t e_machine = 0;
+            if (ei_data == 1u) { // little-endian
+                e_machine = LE16(head + 18);
+            } else if (ei_data == 2u) { // big-endian
+                e_machine = static_cast<uint16_t>((static_cast<uint16_t>(head[18]) << 8) | head[19]);
+            } else {
+                return FNTECH2_ARCH_UNKNOWN;
+            }
+            if (e_machine == 3u)   return FNTECH2_ARCH_X86;   // EM_386
+            if (e_machine == 62u)  return FNTECH2_ARCH_X64;   // EM_X86_64
+            if (e_machine == 183u) return FNTECH2_ARCH_ARM64; // EM_AARCH64
+            return FNTECH2_ARCH_OTHER;
+        }
+    } catch (const std::exception &) {
+        return FNTECH2_ARCH_UNKNOWN;
+    }
+
+    return FNTECH2_ARCH_UNKNOWN;
+}
+
+const char *Com_BinaryArchName(fntech2_binary_arch_t arch)
+{
+    switch (arch) {
+    case FNTECH2_ARCH_X86:   return "x86 (32-bit)";
+    case FNTECH2_ARCH_X64:   return "x86_64 (64-bit)";
+    case FNTECH2_ARCH_ARM64: return "arm64 (64-bit)";
+    case FNTECH2_ARCH_OTHER: return "unsupported architecture";
+    default:                 return "unknown";
+    }
+}
+
+bool Com_BinaryArchMatchesHost(fntech2_binary_arch_t arch, const char *host_architecture)
+{
+    if (!host_architecture || !host_architecture[0]) {
+        return false;
+    }
+    if (EqualsIgnoreCase(host_architecture, "x86") || EqualsIgnoreCase(host_architecture, "i386")) {
+        return arch == FNTECH2_ARCH_X86;
+    }
+    if (EqualsIgnoreCase(host_architecture, "x86_64") || EqualsIgnoreCase(host_architecture, "x64") ||
+        EqualsIgnoreCase(host_architecture, "amd64")) {
+        return arch == FNTECH2_ARCH_X64;
+    }
+    if (EqualsIgnoreCase(host_architecture, "arm64") || EqualsIgnoreCase(host_architecture, "aarch64")) {
+        return arch == FNTECH2_ARCH_ARM64;
+    }
+    return false;
 }
 
 const char *Com_GameDetectionStatusName(fntech2_detection_status_t status)

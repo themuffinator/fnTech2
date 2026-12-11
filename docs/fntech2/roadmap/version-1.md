@@ -17,13 +17,13 @@ Part of the [fnTech2 development roadmap](../ROADMAP.md). It defines what fnTech
 
 ## The 1.0 gate
 
-**2 / 24 gate tasks closed.** A gate task closes 1.0 to the scope stated in its row; any broader ambition inside the task continues after 1.0.
+**5 / 24 gate tasks closed.** A gate task closes 1.0 to the scope stated in its row; any broader ambition inside the task continues after 1.0.
 
 | Task | Area | Scope for 1.0 |
 | --- | --- | --- |
-| **PROF-02** | Profiles | Deterministic marker probing and unambiguous `auto` detection across `q2`, `q2-demo`, `q2-test`, and `q2re`, rejecting mixed installs cleanly. |
-| **PROF-03** | Profiles | Strict per-profile module ABI isolation and clear x86/x64 mismatch diagnostics (`gamex86.dll` vs. `game_x64.dll`). |
-| **PROF-04** | Profiles | Profile-scoped `q2proto` handshake, server advertisement, and demo admission with zero cross-profile leakage. |
+| **PROF-02** | Profiles | Deterministic marker probing and unambiguous `auto` detection across `q2`, `q2-demo`, `q2-test`, and `q2re`, rejecting mixed installs cleanly. *(Closed.)* |
+| **PROF-03** | Profiles | Strict per-profile module ABI isolation and clear x86/x64 mismatch diagnostics (`gamex86.dll` vs. `game_x64.dll`). *(Closed.)* |
+| **PROF-04** | Profiles | Profile-scoped `q2proto` handshake, server advertisement, and demo admission with zero cross-profile leakage. *(Closed.)* |
 | **CORE-01** | Core | Core stability parity (`#20` freeze-frame lerp, `SCR_AddPOI` NULL guard, removal of renderer `CVAR_USERINFO`/`CVAR_SERVERINFO` pollution, Linux SDL3 check). |
 | **CORE-02** | Core | High-refresh frame pacing without client 100% CPU busy-spin, accurate `r_maxfps`, adaptive vsync / `FIFO_RELAXED`, and X11/Wayland vsync fixes. |
 | **Q2CL-01** | Games | Classic `q2` (`baseq2`, `xatrix`, `rogue`, `ctf`) retail `gamex86.dll` play, retail `3.20` saves, demos, and bidirectional peer interop. |

@@ -530,6 +530,10 @@ check_player_lerp(server_frame_t *oldframe, server_frame_t *frame, int framediv)
         (ops->rdflags ^ ps->rdflags) & RDF_TELEPORT_BIT)
         goto dup;
 
+    // no lerping when entering or leaving PM_FREEZE (intermission / level-exit camera jump)
+    if ((ops->pmove.pm_type == PM_FREEZE) != (ps->pmove.pm_type == PM_FREEZE))
+        goto dup;
+
     // no lerping if POV number changed
     if (oldframe->clientNum != frame->clientNum)
         goto dup;
@@ -1818,6 +1822,23 @@ static inline float lerp_client_fov(float ofov, float nfov, float lerp)
     return ofov + lerp * (nfov - ofov);
 }
 
+static void lerp_screen_blend(const vec4_t from, const vec4_t to, float lerp, vec4_t out)
+{
+    if (from[3] <= 0.0f && to[3] <= 0.0f) {
+        Vector4Clear(out);
+    } else if (from[3] <= 0.0f) {
+        // fade-in from clear: hold target RGB and interpolate alpha from 0
+        VectorCopy(to, out);
+        out[3] = lerp * to[3];
+    } else if (to[3] <= 0.0f) {
+        // fade-out to clear: hold source RGB and interpolate alpha toward 0
+        VectorCopy(from, out);
+        out[3] = (1.0f - lerp) * from[3];
+    } else {
+        Vector4Lerp(from, to, lerp, out);
+    }
+}
+
 /*
 ===============
 CL_CalcViewValues
@@ -1846,7 +1867,9 @@ void CL_CalcViewValues(void)
     float viewheight;
 
     // calculate the origin
-    if (!cls.demo.playback && cl_predict->integer && !(ps->pmove.pm_flags & PMF_NO_PREDICTION)) {
+    if (!cls.demo.playback && cl_predict->integer &&
+        ps->pmove.pm_type < PM_DEAD &&
+        !(ps->pmove.pm_flags & PMF_NO_PREDICTION)) {
         // use predicted values
         unsigned delta = cls.realtime - cl.predicted_step_time;
         float backlerp = lerp - 1.0f;
@@ -1893,12 +1916,8 @@ void CL_CalcViewValues(void)
     }
 
     if (cl.csr.extended) {
-        // interpolate blend colors if the last frame wasn't clear
-        float blendfrac = ops->screen_blend[3] ? cl.lerpfrac : 1;
-        float damageblendfrac = ops->damage_blend[3] ? cl.lerpfrac : 1;
-        
-        Vector4Lerp(ops->screen_blend, ps->screen_blend, blendfrac, cl.refdef.screen_blend);
-        Vector4Lerp(ops->damage_blend, ps->damage_blend, damageblendfrac, cl.refdef.damage_blend);
+        lerp_screen_blend(ops->screen_blend, ps->screen_blend, cl.lerpfrac, cl.refdef.screen_blend);
+        lerp_screen_blend(ops->damage_blend, ps->damage_blend, cl.lerpfrac, cl.refdef.damage_blend);
     } else {
         Vector4Copy(ps->screen_blend, cl.refdef.screen_blend);
         Vector4Copy(ps->damage_blend, cl.refdef.damage_blend);

@@ -9,28 +9,28 @@ This is fnTech2's single active development plan: where each engineering track s
 - [Report and issue traceability](roadmap/traceability.md): GitHub issues and dated engineering records mapped to work items.
 - [Compatibility ledger](COMPATIBILITY.md): authoritative per-profile gate matrix, evidence levels, and release sign-off for `q2`, `q2-demo`, `q2-test`, and `q2re`.
 
-Status reconciled on 11 December 2026 against the task checkboxes, dated evidence records, and committed source through `4f837f73`. Uncommitted work and other branches are not credited.
+Status reconciled on 11 December 2026 against the task checkboxes, dated evidence records, and committed source (including `f7ae7bc2`, `84cda941`, `a0b6112b`, and Slice 1 profile/core/pacing work). Uncommitted work and other branches are not credited.
 
 ## Progress overview
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **3 / 33** (30 open) |
+| Roadmap tasks closed | **6 / 33** (27 open) |
 | Categories | 7: 0 complete, 6 partial, 1 not started; the five OPT decisions are not scored |
-| Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (no profile has full sign-off; `q2` and `q2re` rendering gates `PARTIAL`) |
+| Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2`/`q2-test`/`q2re` identity & isolation `PASS`; `q2` and `q2re` rendering gates `PARTIAL`; `gravitybone` playable) |
 | Renderer performance audit | Completed 11 December 2026 ([audit](2026-12-11-renderer-performance-audit.md)); live OpenGL/Vulkan frame-time budgets open (`PERF-01`) |
-| [1.0 gate](roadmap/version-1.md#the-10-gate) | 2 / 24 gate tasks closed (proposed, not yet approved) |
+| [1.0 gate](roadmap/version-1.md#the-10-gate) | 5 / 24 gate tasks closed (proposed, not yet approved) |
 
 Completion estimates are engineering judgments, accurate to about ±10 points, not measured effort; do not average them. See [completion estimates](roadmap/maintaining.md#completion-estimates).
 
 | Category | Estimate | Closed | Main remaining work |
 | --- | ---: | ---: | --- |
-| [Profiles (PROF) and core runtime (CORE)](#profiles-and-core-runtime) | 38% / 60% | 1 / 4, 0 / 2 | Installation marker probing, strict ABI/arch & protocol isolation, `#20` freeze-frame lerp, POI crash & infostring fixes, high-refresh pacing and vsync |
+| [Profiles (PROF) and core runtime (CORE)](#profiles-and-core-runtime) | 100% / 90% | 4 / 4, 0 / 2 | Linux x64 SDL3 (`CORE-01`) and X11/Wayland vsync/pacing (`CORE-02`) runtime qualification |
 | [Initial game profiles (Q2CL/Q2DT/Q2RE)](#initial-game-profiles-and-compatibility) | 20% | 0 / 1, 0 / 2, 0 / 1 | Classic `q2` mission packs/saves/3.20 interop, `q2-test` contract audit, `q2-demo` 3.05–3.20 matrix, `q2re` campaigns/saves/KEX demos (`#22`) & peer interop |
-| [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 55% | 2 / 5 | MSAA with GLSL post-processing (`#25`), supersampling & `gl_resolution_scale` (`#26`), audit spec/correctness fixes, Linux & multi-vendor Vulkan breadth |
+| [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 58% | 2 / 5 | MSAA with GLSL post-processing (`#25`), supersampling & `gl_resolution_scale` (`#26`), audit spec/correctness fixes, Linux & multi-vendor Vulkan breadth |
 | [Renderer performance and optimization (PERF)](#renderer-performance-and-optimization) | 0% | 0 / 10 | Telemetry/budgets, removing mid-frame `vkQueueWaitIdle` & GL stale `dlightbits`, ring buffers, VRAM/pipeline caches, VK world culling, Early-Z, GPU shadow casting, Ironwail-style clustered lighting, GPU lightstyles/BCn DDS, MDI/bindless/instancing |
 | [Bots and runtime navigation (BOT)](#bots-and-runtime-navigation) | 65% | 0 / 2 | Dated `q2re`/`q2` soak & p95 qualification records, gametype breadth (CTF, Horde, Co-op, mission packs) |
-| [Audio (AUD), input (INP) and UX (UXLN)](#audio-input-ui-and-launcher) | 40% / 0% / 15% | 0 / 1, 0 / 1, 0 / 2 | OpenAL listening & device lifecycle, SDL3 gamepad/controller (`#27`), full KFont expansion (`#23`), cvar/menu docs (`#24`), standalone discovery launcher |
+| [Audio (AUD), input (INP) and UX (UXLN)](#audio-input-ui-and-launcher) | 40% / 0% / 55% | 0 / 1, 0 / 1, 0 / 2 | OpenAL listening & device lifecycle, SDL3 gamepad/controller (`#27`), launcher demo browser/QoL, full KFont expansion (`#23`), cvar/menu docs (`#24`) |
 | [Platforms (PLAT) and release (REL)](#platforms-packaging-and-release-qualification) | 35% / 15% | 0 / 1, 0 / 1 | Windows x64/x86 & Linux x64 CI/runtime sign-off, engine-only final packages, compatibility ledger closure |
 | [Deferred decisions (OPT)](#deferred-design-decisions) | Not scored | 5 decisions | Choose scope and budgets before any implementation |
 
@@ -48,21 +48,18 @@ Dependencies between workstreams are recorded in [delivery sequence and dependen
 
 ## The road to 1.0
 
-Proposed 11 December 2026, awaiting project-owner approval. fnTech2 1.0 is a complete, engine-only, high-performance replacement for classic Quake II (`q2` + mission packs), Quake II Demo (`q2-demo`), Quake II Test (`q2-test`), and Quake II Rerelease (`q2re`) on Windows (x64 + x86) and Linux x64, meeting every applicable gate in [`COMPATIBILITY.md`](COMPATIBILITY.md) on both OpenGL and Vulkan. 24 tasks form the 1.0 gate (2 already closed); every other open task continues cleanly after 1.0. Releases keep `0.x` numbering and publish as ordinary releases (never GitHub prereleases).
+Proposed 11 December 2026, awaiting project-owner approval. fnTech2 1.0 is a complete, engine-only, high-performance replacement for classic Quake II (`q2` + mission packs), Quake II Demo (`q2-demo`), Quake II Test (`q2-test`), and Quake II Rerelease (`q2re`) on Windows (x64 + x86) and Linux x64, meeting every applicable gate in [`COMPATIBILITY.md`](COMPATIBILITY.md) on both OpenGL and Vulkan. 24 tasks form the 1.0 gate (5 already closed); every other open task continues cleanly after 1.0. Releases keep `0.x` numbering and publish as ordinary releases (never GitHub prereleases).
 
 Gate, open decisions, and version-number policy: [roadmap/version-1.md](roadmap/version-1.md).
 
 ## Profiles and core runtime
 
-Bootstrap (`PROF-01`) is closed, and major core fixes landed across commits `54e36278`, `0f2e0eb1`, `c588572d`, `df658279`, and `01faf568` (classic API v3 dispatch, deferred DLL unload, portable mode, classic `mapdb` fallback, SDL3 `3.4.22`, unified `common/aspect.h`). Open: installation marker probing, strict ABI/arch and protocol isolation, `#20` freeze-frame lerp, audit client/cvar fixes, and high-refresh pacing.
+All four profile foundation tasks (`PROF-01`–`PROF-04`) are closed: immutable 6-profile catalog, deterministic archive marker probing, PE/ELF architecture & cross-profile ABI boundary checks, and strict per-profile `q2proto` admission. Windows core stability (`#20`, `SCR_AddPOI`, renderer cvar hygiene) and sub-millisecond hybrid pacing / adaptive vsync (`CORE-01`, `CORE-02`) are landed and verified; only Linux x64 runtime qualification remains open.
 
-- **PROF-02** Installation marker probing and unambiguous `auto` profile detection. *P0, not started.*
-- **PROF-03** Strict per-profile module ABI and architecture boundary checks. *P0, partial.*
-- **PROF-04** Profile-scoped `q2proto` protocol admission and handshake separation. *P0, not started.*
 - **CORE-01** Core client/server parity, SDL3 runtime, and stability fixes. *P1, partial.*
-- **CORE-02** High-refresh frame pacing, sub-millisecond frame cap, and vsync/present fixes. *P1, not started.*
+- **CORE-02** High-refresh frame pacing, sub-millisecond frame cap, and vsync/present fixes. *P1, partial.*
 
-Closed: PROF-01.
+Closed: PROF-01, PROF-02, PROF-03, PROF-04.
 
 Checkpoints, acceptance and evidence: [roadmap/foundation.md](roadmap/foundation.md).
 
@@ -83,7 +80,7 @@ The pluggable OpenGL/Vulkan boundary (`REND-01`) and end-to-end `q2re` dynamic l
 
 - **REND-03** True MSAA anti-aliasing with GLSL post-processing (`#25`) and Vulkan MSAA continuity. *P1, not started.*
 - **REND-04** Unified render scaling, supersampling (`gl_resolution_scale`, `#26`), and upscale filtering. *P2, partial.*
-- **REND-05** Renderer correctness, Vulkan 1.0 spec compliance, and cross-platform driver breadth. *P1, not started.*
+- **REND-05** Renderer correctness, Vulkan 1.0 spec compliance, and cross-platform driver breadth. *P1, partial.*
 
 Closed: REND-01, REND-02.
 
@@ -121,7 +118,7 @@ OpenAL Soft EFX reverb caching, per-map `.environments` overrides (`#9`, `#19`),
 
 - **AUD-01** OpenAL Soft spatial audio, EFX reverb, music, and device lifecycle qualification. *P1, partial.*
 - **INP-01** SDL3 gamepad and controller input support (`#27`) across gameplay and menus. *P1, not started.*
-- **UXLN-01** Standalone SDL3 + Dear ImGui game discovery launcher, demo browser, and QoL UX. *P2, not started.*
+- **UXLN-01** Standalone SDL3 + Dear ImGui game discovery launcher, demo browser, and QoL UX. *P2, partial.*
 - **UXLN-02** Full KFont UI/HUD/console expansion (`#23`) and engine cvar/menu documentation (`#24`). *P2, partial.*
 
 Checkpoints, acceptance and evidence: [roadmap/ux-audio-input.md](roadmap/ux-audio-input.md).

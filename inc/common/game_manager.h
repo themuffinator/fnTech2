@@ -85,6 +85,23 @@ void Com_GameManagerFormatMarkerProfiles(unsigned markers,
                                          char *destination,
                                          size_t capacity);
 
+typedef enum fntech2_binary_arch_e {
+    FNTECH2_ARCH_UNKNOWN = 0,
+    FNTECH2_ARCH_X86,
+    FNTECH2_ARCH_X64,
+    FNTECH2_ARCH_ARM64,
+    FNTECH2_ARCH_OTHER
+} fntech2_binary_arch_t;
+
+/*
+ * Inspect a PE (Windows DLL/EXE) or ELF (Linux/BSD shared object) binary
+ * header on disk to report its target CPU architecture without loading it.
+ */
+fntech2_binary_arch_t Com_ProbeBinaryArchitecture(const char *path);
+const char *Com_BinaryArchName(fntech2_binary_arch_t arch);
+bool Com_BinaryArchMatchesHost(fntech2_binary_arch_t arch,
+                               const char *host_architecture);
+
 #ifdef __cplusplus
 }
 #endif

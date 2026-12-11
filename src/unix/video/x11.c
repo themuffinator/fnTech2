@@ -119,7 +119,7 @@ static void swap_interval(int val)
 {
     if (!x11.ctx)
         return;
-    if (val < 0 && !(x11.extensions & GLX_EXT_swap_control_tear)) {
+    if (val < 0 && !(x11.extensions & QGLX_EXT_swap_control_tear)) {
         Com_Printf("Negative swap interval is not supported on this system.\n");
         val = -val;
     }

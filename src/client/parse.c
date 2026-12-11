@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q2proto/q2proto.h"
 #include "shared/m_flash.h"
 #include "shared/game3_shared.h"
+#include "common/game_profile.h"
 #include "common/loc.h"
 
 /*
@@ -596,6 +597,13 @@ static void CL_ParseServerData(const q2proto_svc_serverdata_t *serverdata)
         } else {
             cls.serverProtocol = protocol;
         }
+    }
+
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    if (profile && !Com_GameProfileAllowsProtocol(profile, protocol)) {
+        Com_Error(ERR_DROP,
+                  "%s protocol %d is not permitted by active game profile '%s'.",
+                  cls.demo.playback ? "Demo" : "Server", protocol, profile->key);
     }
 
     // game directory

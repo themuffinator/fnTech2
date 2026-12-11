@@ -229,7 +229,7 @@ void SV_SpawnServer(const mapcmd_t *cmd)
     // set serverinfo variable
     SV_InfoSet("mapname", sv.name);
     SV_InfoSet("port", net_port->string);
-    SV_InfoSet("protocol", STRINGIFY(PROTOCOL_VERSION_RERELEASE));
+    SV_InfoSet("protocol", va("%d", SV_GetAdvertisedProtocol()));
 
     Cvar_Set("sv_paused", "0");
     Cvar_Set("timedemo", "0");

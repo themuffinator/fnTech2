@@ -119,7 +119,73 @@ cvar_t  *g_features;
 
 static bool     sv_registered;
 
-static const q2proto_protocol_t q2repro_accepted_protocols[] = {Q2P_PROTOCOL_Q2REPRO};
+static const q2proto_protocol_t q2repro_accepted_protocols[] = { Q2P_PROTOCOL_Q2REPRO };
+static const q2proto_protocol_t classic_accepted_protocols[] = {
+    Q2P_PROTOCOL_Q2PRO,
+    Q2P_PROTOCOL_R1Q2,
+    Q2P_PROTOCOL_VANILLA,
+};
+static const q2proto_protocol_t classic_extended_protocols[] = { Q2P_PROTOCOL_Q2PRO };
+
+size_t SV_GetAcceptedProtocols(q2proto_protocol_t *out, size_t max_count)
+{
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    const q2proto_protocol_t *src = q2repro_accepted_protocols;
+    size_t src_count = q_countof(q2repro_accepted_protocols);
+
+    if (profile &&
+        profile->module_abi != FNTECH2_MODULE_ABI_RERELEASE &&
+        !Com_GameIsKMQ2()) {
+        if (svs.game_api == Q2PROTO_GAME_Q2PRO_EXTENDED ||
+            svs.game_api == Q2PROTO_GAME_Q2PRO_EXTENDED_V2) {
+            src = classic_extended_protocols;
+            src_count = q_countof(classic_extended_protocols);
+        } else {
+            src = classic_accepted_protocols;
+            src_count = q_countof(classic_accepted_protocols);
+        }
+    }
+
+    size_t count = 0;
+    for (size_t i = 0; i < src_count && count < max_count; i++) {
+        int netver = q2proto_get_protocol_netver(src[i]);
+        if (profile && !Com_GameProfileAllowsProtocol(profile, netver)) {
+            continue;
+        }
+        out[count++] = src[i];
+    }
+    return count;
+}
+
+q2proto_multicast_protocol_t SV_GetMulticastProtocol(void)
+{
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    if (!profile || profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE || Com_GameIsKMQ2()) {
+        return Q2P_PROTOCOL_MULTICAST_FLOAT;
+    }
+    if (svs.game_api == Q2PROTO_GAME_Q2PRO_EXTENDED_V2) {
+        return Q2P_PROTOCOL_MULTICAST_Q2PRO_EXT;
+    }
+    return Q2P_PROTOCOL_MULTICAST_SHORT;
+}
+
+int SV_GetAdvertisedProtocol(void)
+{
+    q2proto_protocol_t accepted[Q2P_NUM_PROTOCOLS];
+    size_t count = SV_GetAcceptedProtocols(accepted, q_countof(accepted));
+    if (count > 0) {
+        const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+        if (profile && Com_GameProfileAllowsProtocol(profile, profile->preferred_protocol)) {
+            for (size_t i = 0; i < count; i++) {
+                if (q2proto_get_protocol_netver(accepted[i]) == profile->preferred_protocol) {
+                    return profile->preferred_protocol;
+                }
+            }
+        }
+        return q2proto_get_protocol_netver(accepted[0]);
+    }
+    return PROTOCOL_VERSION_RERELEASE;
+}
 
 //============================================================================
 
@@ -555,8 +621,13 @@ static void SVC_Info(void)
         return; // ignore in single player
 
     version = Q_atoi(Cmd_Argv(1));
-    if (version < PROTOCOL_VERSION_DEFAULT || version > PROTOCOL_VERSION_Q2PRO)
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    if (profile) {
+        if (!Com_GameProfileAllowsProtocol(profile, version))
+            return;
+    } else if (version < PROTOCOL_VERSION_DEFAULT || version > PROTOCOL_VERSION_Q2PRO) {
         return; // ignore invalid versions
+    }
 
     len = Q_scnprintf(buffer, sizeof(buffer),
                       "\xff\xff\xff\xffinfo\n%16s %8s %2i/%2i\n",
@@ -622,8 +693,10 @@ static void SVC_GetChallenge(void)
         svs.challenges[i].time = com_eventTime;
     }
 
+    q2proto_protocol_t accepted[Q2P_NUM_PROTOCOLS];
+    size_t num_accepted = SV_GetAcceptedProtocols(accepted, q_countof(accepted));
     char challenge_extra[64];
-    q2proto_get_challenge_extras(challenge_extra, sizeof(challenge_extra), q2repro_accepted_protocols, q_countof(q2repro_accepted_protocols));
+    q2proto_get_challenge_extras(challenge_extra, sizeof(challenge_extra), accepted, num_accepted);
 
     // send it back
     Netchan_OutOfBand(NS_SERVER, &net_from,
@@ -670,10 +743,8 @@ static bool parse_basic_params(const q2proto_connect_t *parsed_connect, conn_par
     if (profile && !Com_GameProfileAllowsProtocol(profile, p->protocol))
         return reject("Protocol %d is not supported by active game profile '%s'.\n", p->protocol, profile->key);
 
-    /* Reject any client that doesn't support the rerelease features -
-     * Old clients can't support certain things, particularly
-     * game-controlled pmove. */
-    if (p->protocol != PROTOCOL_VERSION_RERELEASE)
+    if ((!profile || profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE || Com_GameIsKMQ2()) &&
+        p->protocol != PROTOCOL_VERSION_RERELEASE)
         return reject("You need a 'rerelease' capable client to connect to this server.\n");
 
     return true;
@@ -783,8 +854,12 @@ static bool parse_enhanced_params(const q2proto_connect_t *parsed_connect, conn_
     p->has_zlib = parsed_connect->has_zlib;
     p->nctype = parsed_connect->q2pro_nctype;
 
-    if (p->nctype != NETCHAN_NEW)
-        return reject("Invalid netchan type.\n");
+    if (p->protocol == PROTOCOL_VERSION_Q2PRO || p->protocol == PROTOCOL_VERSION_RERELEASE) {
+        if (p->nctype != NETCHAN_NEW)
+            return reject("Invalid netchan type.\n");
+    } else {
+        p->nctype = NETCHAN_OLD;
+    }
 
     return true;
 }
@@ -953,19 +1028,42 @@ static void init_pmove_and_es_flags(client_t *newcl)
     newcl->pmp.speedmult = 2;
     newcl->pmp.strafehack = sv_strafejump_hack->integer >= 1;
 
-    // Q2PRO extensions
-    if (sv_qwmod->integer) {
-        PmoveEnableQW(&newcl->pmp);
+    // Q2PRO / Rerelease extensions scoped strictly to negotiated protocol
+    if (newcl->protocol == PROTOCOL_VERSION_RERELEASE) {
+        if (sv_qwmod->integer) {
+            PmoveEnableQW(&newcl->pmp);
+        }
+        newcl->pmp.flyhack = true;
+        newcl->pmp.flyfriction = 4;
+        newcl->esFlags |= MSG_ES_UMASK | MSG_ES_LONGSOLID;
+        newcl->esFlags |= MSG_ES_BEAMORIGIN;
+        newcl->esFlags |= MSG_ES_SHORTANGLES;
+        newcl->esFlags |= MSG_ES_EXTENSIONS;
+        newcl->esFlags |= MSG_ES_RERELEASE;
+        newcl->psFlags = MSG_PS_RERELEASE | MSG_PS_EXTENSIONS;
+        newcl->pmp.waterhack = sv_waterjump_hack->integer >= 1;
+    } else if (newcl->protocol == PROTOCOL_VERSION_Q2PRO) {
+        if (sv_qwmod->integer) {
+            PmoveEnableQW(&newcl->pmp);
+        }
+        newcl->pmp.flyhack = true;
+        newcl->pmp.flyfriction = 4;
+        newcl->esFlags |= MSG_ES_UMASK | MSG_ES_LONGSOLID;
+        if (newcl->version >= PROTOCOL_VERSION_Q2PRO_BEAM_ORIGIN)
+            newcl->esFlags |= MSG_ES_BEAMORIGIN;
+        if (newcl->version >= PROTOCOL_VERSION_Q2PRO_SHORT_ANGLES)
+            newcl->esFlags |= MSG_ES_SHORTANGLES;
+        if (svs.csr.extended) {
+            newcl->esFlags |= MSG_ES_EXTENSIONS;
+            newcl->psFlags |= MSG_PS_EXTENSIONS;
+        }
+        newcl->pmp.waterhack = sv_waterjump_hack->integer >= 1;
+    } else if (newcl->protocol == PROTOCOL_VERSION_R1Q2) {
+        if (newcl->version >= PROTOCOL_VERSION_R1Q2_UCMD)
+            newcl->esFlags |= MSG_ES_UMASK;
+        if (newcl->version >= PROTOCOL_VERSION_R1Q2_LONG_SOLID)
+            newcl->esFlags |= MSG_ES_LONGSOLID;
     }
-    newcl->pmp.flyhack = true;
-    newcl->pmp.flyfriction = 4;
-    newcl->esFlags |= MSG_ES_UMASK | MSG_ES_LONGSOLID;
-    newcl->esFlags |= MSG_ES_BEAMORIGIN;
-    newcl->esFlags |= MSG_ES_SHORTANGLES;
-    newcl->esFlags |= MSG_ES_EXTENSIONS;
-    newcl->esFlags |= MSG_ES_RERELEASE;
-    newcl->psFlags = MSG_PS_RERELEASE | MSG_PS_EXTENSIONS;
-    newcl->pmp.waterhack = sv_waterjump_hack->integer >= 1;
 }
 
 static void send_connect_packet(client_t *newcl, int nctype)
@@ -1020,8 +1118,10 @@ static void SVC_DirectConnect(void)
     qboolean        allow;
     char            *reason;
 
+    q2proto_protocol_t accepted[Q2P_NUM_PROTOCOLS];
+    size_t num_accepted = SV_GetAcceptedProtocols(accepted, q_countof(accepted));
     q2proto_connect_t parsed_connect;
-    q2proto_error_t parse_err = q2proto_parse_connect(Cmd_Args(), q2repro_accepted_protocols, q_countof(q2repro_accepted_protocols), &svs.server_info, &parsed_connect);
+    q2proto_error_t parse_err = q2proto_parse_connect(Cmd_Args(), accepted, num_accepted, &svs.server_info, &parsed_connect);
     if (parse_err != Q2P_ERR_SUCCESS) {
         if (parse_err == Q2P_ERR_PROTOCOL_NOT_SUPPORTED) {
             reject_printf("Unsupported protocol %d.\n", parsed_connect.protocol);
@@ -2292,11 +2392,11 @@ static void SV_FinalMessage(const char *message, error_type_t type)
         q2proto_svc_message_t print_msg = {.type = Q2P_SVC_PRINT, .print = {0}};
         print_msg.print.level = PRINT_HIGH;
         print_msg.print.string = q2proto_make_string(message);
-        q2proto_server_multicast_write(Q2P_PROTOCOL_MULTICAST_FLOAT, Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &print_msg);
+        q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &print_msg);
     }
 
     q2proto_svc_message_t goodbye_msg = {.type = type == ERR_RECONNECT ? Q2P_SVC_RECONNECT : Q2P_SVC_DISCONNECT};
-    q2proto_server_multicast_write(Q2P_PROTOCOL_MULTICAST_FLOAT, Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &goodbye_msg);
+    q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &goodbye_msg);
 
     // send it twice
     // stagger the packets to crutch operating system limited buffers

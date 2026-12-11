@@ -438,7 +438,7 @@ static cvar_t *ShadowFrontend_RegisterAlias(const char *prefix,
     char name[64];
     Q_snprintf(name, sizeof(name), "%s_%s", prefix, suffix);
     cvar_t *alias = Cvar_Get(name, primary->string,
-                             primary->flags | CVAR_NOARCHIVE);
+                             (primary->flags & ~CVAR_ARCHIVE) | CVAR_NOARCHIVE);
     ShadowFrontend_RegisterCvarAliasPair(primary, alias);
     return alias;
 }

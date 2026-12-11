@@ -66,6 +66,8 @@ void CL_Init(void);
 void CL_Disconnect(error_type_t type);
 void CL_Shutdown(void);
 unsigned CL_Frame(unsigned msec);
+void CL_SetFrameDeltaUsec(uint64_t usec);
+uint64_t CL_NextWakeupUsec(void);
 void CL_RestartFilesystem(bool total);
 void CL_Activate(active_t active);
 void CL_UpdateUserinfo(cvar_t *var, from_t from);

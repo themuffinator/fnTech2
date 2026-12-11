@@ -276,17 +276,40 @@ int test_module_and_archive_policies()
     CHECK(Com_GameManagerComparePaks(tfol, "pak10.pk3", "custom.pak") < 0);
     CHECK(Com_GameManagerComparePaks(tfol, "custom.pak", "pak3_deck.pk3") < 0);
 
-    // Protocol admission
+    // Protocol admission — strict cross-profile isolation
+    CHECK(Com_GameProfileAllowsProtocol(q2, 26));
     CHECK(Com_GameProfileAllowsProtocol(q2, 34));
+    CHECK(Com_GameProfileAllowsProtocol(q2, 35));
     CHECK(Com_GameProfileAllowsProtocol(q2, 36));
+    CHECK(Com_GameProfileAllowsProtocol(q2, 3436));
+    CHECK(!Com_GameProfileAllowsProtocol(q2, 1038));
+    CHECK(!Com_GameProfileAllowsProtocol(q2, 2022));
     CHECK(!Com_GameProfileAllowsProtocol(q2, 2023));
+
+    const fntech2_game_profile_t *q2_demo = Com_FindGameProfile("q2-demo");
+    const fntech2_game_profile_t *q2_test = Com_FindGameProfile("q2-test");
+    CHECK(Com_GameProfileAllowsProtocol(q2_demo, 26));
+    CHECK(Com_GameProfileAllowsProtocol(q2_demo, 31));
+    CHECK(Com_GameProfileAllowsProtocol(q2_demo, 34));
+    CHECK(!Com_GameProfileAllowsProtocol(q2_demo, 1038));
+    CHECK(!Com_GameProfileAllowsProtocol(q2_demo, 2023));
+    CHECK(Com_GameProfileAllowsProtocol(q2_test, 26));
+    CHECK(!Com_GameProfileAllowsProtocol(q2_test, 1038));
+    CHECK(!Com_GameProfileAllowsProtocol(q2_test, 2023));
+
     CHECK(Com_GameProfileAllowsProtocol(q2re, 1038));
+    CHECK(Com_GameProfileAllowsProtocol(q2re, 2022));
     CHECK(Com_GameProfileAllowsProtocol(q2re, 2023));
+    CHECK(!Com_GameProfileAllowsProtocol(q2re, 26));
     CHECK(!Com_GameProfileAllowsProtocol(q2re, 34));
+    CHECK(!Com_GameProfileAllowsProtocol(q2re, 36));
+
     CHECK(Com_GameProfileAllowsProtocol(gb, 1038));
     CHECK(Com_GameProfileAllowsProtocol(gb, 35));
+    CHECK(!Com_GameProfileAllowsProtocol(gb, 2023));
     CHECK(Com_GameProfileAllowsProtocol(tfol, 57));
     CHECK(Com_GameProfileAllowsProtocol(tfol, 1038));
+    CHECK(!Com_GameProfileAllowsProtocol(tfol, 2023));
     return 0;
 }
 
@@ -398,6 +421,31 @@ int test_marker_probing_and_detection()
     const fntech2_detection_result_t det_bad = Com_DetectGameProfile(&det_in);
     CHECK(det_bad.status == FNTECH2_DETECTION_UNRECOGNIZED_PAK);
 
+    // 8b. Corrupted pak0.pak and corrupted Q2Game.kpf
+    const stdfs::path dir_bad_pak = tmp_root / "corrupt_pak";
+    stdfs::create_directories(dir_bad_pak / "baseq2", ec);
+    {
+        std::ofstream bad(dir_bad_pak / "baseq2" / "pak0.pak", std::ios::binary);
+        bad << "PACK" << std::string(16, '\xFF');
+    }
+    CHECK(Com_ProbeGameProfileMarkers(dir_bad_pak.u8string().c_str()) == FNTECH2_MARKER_UNRECOGNIZED_PAK);
+
+    const stdfs::path dir_bad_kpf = tmp_root / "corrupt_kpf";
+    CHECK(WritePakFile(dir_bad_kpf / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/base1.bsp", "IBSP" },
+        { "maps/boss1.bsp", "IBSP" },
+    }));
+    {
+        std::ofstream bad(dir_bad_kpf / "Q2Game.kpf", std::ios::binary);
+        bad << "corrupt zip header";
+    }
+    const unsigned bad_kpf_markers = Com_ProbeGameProfileMarkers(dir_bad_kpf.u8string().c_str());
+    CHECK((bad_kpf_markers & FNTECH2_MARKER_UNRECOGNIZED_PAK) != 0u);
+    std::string bad_kpf_str = dir_bad_kpf.u8string();
+    det_in.base_path = bad_kpf_str.c_str();
+    CHECK(Com_DetectGameProfile(&det_in).status == FNTECH2_DETECTION_AMBIGUOUS);
+
     // 9. Clean auto-detection of Gravity Bone via base_path
     std::string gb_str = dir_gb.u8string();
     det_in.base_path = gb_str.c_str();
@@ -456,6 +504,77 @@ int test_resolution_and_immutability()
     return 0;
 }
 
+int test_binary_arch_probing()
+{
+    const stdfs::path tmp_root = stdfs::temp_directory_path() / "fntech2_binarch_tests";
+    std::error_code ec;
+    stdfs::remove_all(tmp_root, ec);
+    stdfs::create_directories(tmp_root, ec);
+
+    auto write_pe = [&](const char *name, uint16_t machine) {
+        std::vector<unsigned char> buf(0x88, 0);
+        buf[0] = 'M'; buf[1] = 'Z';
+        buf[60] = 0x80; // e_lfanew = 0x80
+        buf[0x80] = 'P'; buf[0x81] = 'E'; buf[0x82] = 0; buf[0x83] = 0;
+        buf[0x84] = static_cast<unsigned char>(machine & 0xFFu);
+        buf[0x85] = static_cast<unsigned char>((machine >> 8) & 0xFFu);
+        stdfs::path p = tmp_root / name;
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
+        return p;
+    };
+
+    auto write_elf = [&](const char *name, unsigned char ei_data, uint16_t e_machine) {
+        std::vector<unsigned char> buf(64, 0);
+        buf[0] = 0x7Fu; buf[1] = 'E'; buf[2] = 'L'; buf[3] = 'F';
+        buf[4] = (e_machine == 3u) ? 1u : 2u;
+        buf[5] = ei_data;
+        if (ei_data == 1u) {
+            buf[18] = static_cast<unsigned char>(e_machine & 0xFFu);
+            buf[19] = static_cast<unsigned char>((e_machine >> 8) & 0xFFu);
+        } else {
+            buf[18] = static_cast<unsigned char>((e_machine >> 8) & 0xFFu);
+            buf[19] = static_cast<unsigned char>(e_machine & 0xFFu);
+        }
+        stdfs::path p = tmp_root / name;
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
+        return p;
+    };
+
+    const stdfs::path pe32 = write_pe("gamex86.dll", 0x014cu);
+    const stdfs::path pe64 = write_pe("game_x64.dll", 0x8664u);
+    const stdfs::path pe_arm = write_pe("game_arm64.dll", 0xAA64u);
+    const stdfs::path elf32 = write_elf("gamei386.so", 1u, 3u);
+    const stdfs::path elf64 = write_elf("gamex86_64.so", 1u, 62u);
+    const stdfs::path elf_arm = write_elf("gameaarch64.so", 1u, 183u);
+    const stdfs::path elf_be = write_elf("game_be.so", 2u, 62u);
+    const stdfs::path junk = tmp_root / "junk.dll";
+    {
+        std::ofstream out(junk, std::ios::binary);
+        out << "not a binary";
+    }
+
+    CHECK(Com_ProbeBinaryArchitecture(pe32.u8string().c_str()) == FNTECH2_ARCH_X86);
+    CHECK(Com_ProbeBinaryArchitecture(pe64.u8string().c_str()) == FNTECH2_ARCH_X64);
+    CHECK(Com_ProbeBinaryArchitecture(pe_arm.u8string().c_str()) == FNTECH2_ARCH_ARM64);
+    CHECK(Com_ProbeBinaryArchitecture(elf32.u8string().c_str()) == FNTECH2_ARCH_X86);
+    CHECK(Com_ProbeBinaryArchitecture(elf64.u8string().c_str()) == FNTECH2_ARCH_X64);
+    CHECK(Com_ProbeBinaryArchitecture(elf_arm.u8string().c_str()) == FNTECH2_ARCH_ARM64);
+    CHECK(Com_ProbeBinaryArchitecture(elf_be.u8string().c_str()) == FNTECH2_ARCH_X64);
+    CHECK(Com_ProbeBinaryArchitecture(junk.u8string().c_str()) == FNTECH2_ARCH_UNKNOWN);
+    CHECK(Com_ProbeBinaryArchitecture(nullptr) == FNTECH2_ARCH_UNKNOWN);
+
+    CHECK(Com_BinaryArchMatchesHost(FNTECH2_ARCH_X86, "x86"));
+    CHECK(!Com_BinaryArchMatchesHost(FNTECH2_ARCH_X86, "x86_64"));
+    CHECK(Com_BinaryArchMatchesHost(FNTECH2_ARCH_X64, "x86_64"));
+    CHECK(!Com_BinaryArchMatchesHost(FNTECH2_ARCH_X64, "x86"));
+    CHECK(Com_BinaryArchMatchesHost(FNTECH2_ARCH_ARM64, "aarch64"));
+
+    stdfs::remove_all(tmp_root, ec);
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -464,7 +583,8 @@ int main()
     if (test_module_and_archive_policies() != 0) return 1;
     if (test_marker_probing_and_detection() != 0) return 1;
     if (test_resolution_and_immutability() != 0) return 1;
+    if (test_binary_arch_probing() != 0) return 1;
 
-    std::printf("game_profile_tests: PASS (6 profiles, 4 titles, marker probe & policies verified)\n");
+    std::printf("game_profile_tests: PASS (6 profiles, 4 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
     return 0;
 }

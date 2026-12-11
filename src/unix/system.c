@@ -90,6 +90,13 @@ unsigned Sys_Milliseconds(void)
     return ts.tv_sec * 1000UL + ts.tv_nsec / 1000000UL;
 }
 
+uint64_t Sys_Microseconds(void)
+{
+    struct timespec ts;
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+}
+
 /*
 =================
 Sys_Quit
@@ -136,6 +143,28 @@ void Sys_Sleep(int msec)
         .tv_nsec = (msec % 1000) * 1000000
     };
     nanosleep(&req, NULL);
+}
+
+void Sys_SleepMicroseconds(uint64_t usec)
+{
+    if (usec == 0)
+        return;
+
+    const uint64_t deadline = Sys_Microseconds() + usec;
+    const uint64_t spin_margin_usec = 250ULL;
+    uint64_t now = Sys_Microseconds();
+    if (deadline > now + spin_margin_usec) {
+        const uint64_t sleep_usec = deadline - now - spin_margin_usec;
+        struct timespec req = {
+            .tv_sec = (time_t)(sleep_usec / 1000000ULL),
+            .tv_nsec = (long)((sleep_usec % 1000000ULL) * 1000ULL)
+        };
+        nanosleep(&req, NULL);
+    }
+
+    while (Sys_Microseconds() < deadline) {
+        /* brief precision tail */
+    }
 }
 
 const char *Sys_ErrorString(int err)

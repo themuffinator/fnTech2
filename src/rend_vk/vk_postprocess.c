@@ -1527,15 +1527,15 @@ bool VK_PostProcess_Init(vk_context_t *ctx)
                         vk_postprocess.dof_focus_range_legacy, NULL);
     vk_postprocess.crt_mode = Cvar_Get("r_crtmode", "0", CVAR_ARCHIVE);
     vk_postprocess.crt_bright_boost =
-        Cvar_Get("r_crt_brightboost", "1.5", CVAR_SERVERINFO);
+        Cvar_Get("r_crt_brightboost", "1.5", CVAR_ARCHIVE);
     vk_postprocess.crt_hard_pix =
-        Cvar_Get("r_crt_hard_pix", "-8.0", CVAR_SERVERINFO);
+        Cvar_Get("r_crt_hard_pix", "-8.0", CVAR_ARCHIVE);
     vk_postprocess.crt_hard_scan =
-        Cvar_Get("r_crt_hard_scan", "-8.0", CVAR_SERVERINFO);
+        Cvar_Get("r_crt_hard_scan", "-8.0", CVAR_ARCHIVE);
     vk_postprocess.crt_mask_dark =
-        Cvar_Get("r_crt_mask_dark", "0.5", CVAR_SERVERINFO);
+        Cvar_Get("r_crt_mask_dark", "0.5", CVAR_ARCHIVE);
     vk_postprocess.crt_mask_light =
-        Cvar_Get("r_crt_mask_light", "1.5", CVAR_SERVERINFO);
+        Cvar_Get("r_crt_mask_light", "1.5", CVAR_ARCHIVE);
     vk_postprocess.crt_scale_in_linear_gamma =
         Cvar_Get("r_crt_scale_in_linear_gamma", "1.0", CVAR_ARCHIVE);
     vk_postprocess.crt_shadow_mask =

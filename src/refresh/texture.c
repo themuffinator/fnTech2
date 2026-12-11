@@ -2048,7 +2048,7 @@ void GL_InitImages(void)
     r_nomip = Cvar_Get("r_nomip", "0", CVAR_ARCHIVE | CVAR_FILES);
     r_picmip_filter = Cvar_Get("r_picmip_filter", "3", CVAR_ARCHIVE | CVAR_FILES);
     r_picmip_filter_legacy = Cvar_Get("r_picmipFilter", r_picmip_filter->string,
-                                      CVAR_ARCHIVE | CVAR_FILES | CVAR_NOARCHIVE);
+                                      CVAR_FILES | CVAR_NOARCHIVE);
     gl_sync_picmip_defaults();
     gl_picmip->changed = gl_picmip_sync;
     r_picmip->changed = gl_picmip_sync;
@@ -2068,7 +2068,7 @@ void GL_InitImages(void)
     gl_intensity = Cvar_Get("intensity", "1", 0);
     gl_invert = Cvar_Get("gl_invert", "0", CVAR_FILES);
     gl_gamma = Cvar_Get("r_gamma", "1", CVAR_ARCHIVE);
-    vid_gamma_legacy = Cvar_Get("vid_gamma", gl_gamma->string, CVAR_ARCHIVE | CVAR_NOARCHIVE);
+    vid_gamma_legacy = Cvar_Get("vid_gamma", gl_gamma->string, CVAR_NOARCHIVE);
     gl_partshape = Cvar_Get("gl_partshape", "0", 0);
     gl_partshape->changed = gl_partshape_changed;
     gl_cubemaps = Cvar_Get("gl_cubemaps", "1", CVAR_FILES);

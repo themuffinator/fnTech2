@@ -102,7 +102,7 @@ unresolved regressions.
 
 | Gate | Required level | Status | Evidence / blockers |
 | --- | --- | --- | --- |
-| Identity & startup profile isolation | Unit + Fixture | `PARTIAL` | Catalog selection, aliases, immutability, and `gameList` verified in [2026-12-11 bootstrap](2026-12-11-bootstrap-baseline.md). Installation marker detection open. |
+| Identity & startup profile isolation | Unit + Fixture | `PASS` | Catalog selection, aliases, immutability, `gameList`, deterministic `pak0.pak` marker probing, PE/ELF architecture diagnostics, and strict `34`/`35`/`36` protocol isolation verified in [bootstrap](2026-12-11-bootstrap-baseline.md) and [profile isolation & pacing](2026-12-11-profile-isolation-and-core-pacing.md). |
 | Filesystem & archive precedence (`.pak`, `.pkz`, mission packs) | Fixture + Live | `OPEN` | Retail `baseq2`, `xatrix`, `rogue`, and `ctf` archive/override verification open. |
 | Native module ABI (`gamex86.dll`, API v3 / `game3_proxy`) | Build (x86) + Live | `OPEN` | Requires Windows x86 build and retail `3.05`–`3.20` + mission-pack `gamex86.dll` probes. |
 | Wire protocol & bidirectional multiplayer interop | Live + Interop | `OPEN` | Retail `3.20` (protocol 34) and earlier point-release interop unverified in fnTech2. |
@@ -124,7 +124,7 @@ unresolved regressions.
 
 | Gate | Required level | Status | Evidence / blockers |
 | --- | --- | --- | --- |
-| Identity & startup profile isolation | Unit + Fixture | `PARTIAL` | Profile catalog verified in [2026-12-11 bootstrap](2026-12-11-bootstrap-baseline.md). `q2test` pak/executable marker probing open. |
+| Identity & startup profile isolation | Unit + Fixture | `PASS` | Profile catalog, deterministic `demo1..3.bsp` `pak0.pak` marker probing on `E:\Games\Q2TEST`, and protocol/ABI isolation verified in [bootstrap](2026-12-11-bootstrap-baseline.md) and [profile isolation & pacing](2026-12-11-profile-isolation-and-core-pacing.md). |
 | Pre-release contract audit (`q2test.exe`, `gamex86.dll`, `pak0.pak`) | Source + Fixture | `OPEN` | Exact pre-retail `GetGameAPI` layout, BSP/MD2/WAL/sound/configstring differences to be measured from legitimate installation (`E:\Games\Q2TEST`). |
 | Native module boundary & single-player runtime | Build (x86) + Live | `OPEN` | Windows x86 `q2test` module loading, level play, and save/load probes open. |
 | Rendering, audio, input & demos | Live | `OPEN` | Pre-release asset rendering and demo playback checks open (networking was disabled in retail `q2test`). |
@@ -133,7 +133,7 @@ unresolved regressions.
 
 | Gate | Required level | Status | Evidence / blockers |
 | --- | --- | --- | --- |
-| Identity & startup profile isolation | Unit + Fixture | `PARTIAL` | Profile catalog, `com_rerelease` bridge, `homedir` isolation, and `gameList` verified in [2026-12-11 bootstrap](2026-12-11-bootstrap-baseline.md). `Q2Game.kpf` marker verification open. |
+| Identity & startup profile isolation | Unit + Fixture | `PASS` | Profile catalog, `com_rerelease` bridge, `homedir` isolation, `Q2Game.kpf` + `pak0.pak` marker probing on retail Steam install, PE/ELF diagnostics, and `1038`/`2022`/`2023` protocol isolation verified in [bootstrap](2026-12-11-bootstrap-baseline.md) and [profile isolation & pacing](2026-12-11-profile-isolation-and-core-pacing.md). |
 | Filesystem, `Q2Game.kpf`, `mapdb.json` & `.nav` | Fixture + Live | `OPEN` | Retail Steam/GOG/Xbox layout probes and natural-sorted archive precedence tests open. |
 | Native module ABI (`game_x64.dll` `GetGameAPI` + `GetCGameAPI`) | Build (x64) + Live | `OPEN` | Retail Windows x64 `game_x64.dll` server + cgame probes open. |
 | Wire protocol & bidirectional KEX / Q2REPRO interop | Live + Interop | `OPEN` | Retail `quake2ex_steam.exe` <-> fnTech2 client/server interop unverified. |

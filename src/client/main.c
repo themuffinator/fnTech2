@@ -430,10 +430,20 @@ void CL_CheckForResend(void)
     // if the local server is running and we aren't
     // then connect
     if (cls.state < ca_connecting && sv_running->integer > ss_loading) {
+        const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
         strcpy(cls.servername, "localhost");
         cls.serverAddress.type = NA_LOOPBACK;
         cls.serverProtocol = cl_protocol->integer;
-        if (cls.serverProtocol != PROTOCOL_VERSION_RERELEASE) {
+        if (profile && profile->module_abi != FNTECH2_MODULE_ABI_RERELEASE && !Com_GameIsKMQ2()) {
+            if (!Com_GameProfileAllowsProtocol(profile, cls.serverProtocol) ||
+                cls.serverProtocol == PROTOCOL_VERSION_OLD ||
+                cls.serverProtocol == PROTOCOL_VERSION_MVD) {
+                cls.serverProtocol = PROTOCOL_VERSION_Q2PRO;
+                if (!Com_GameProfileAllowsProtocol(profile, cls.serverProtocol)) {
+                    cls.serverProtocol = profile->preferred_protocol;
+                }
+            }
+        } else if (cls.serverProtocol != PROTOCOL_VERSION_RERELEASE) {
             cls.serverProtocol = PROTOCOL_VERSION_RERELEASE;
         }
 
@@ -1299,6 +1309,7 @@ static void CL_ConnectionlessPacket(void)
 
         q2proto_protocol_t accepted_protocols[Q2P_NUM_PROTOCOLS];
         size_t num_accepted_protocols = 0;
+        const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
 
         if (cls.serverProtocol != 0) {
             // Restrict accepted protocols if one was explicitly specified
@@ -1307,11 +1318,24 @@ static void CL_ConnectionlessPacket(void)
                 Com_EPrintf("Invalid protocol %d\n", cls.serverProtocol);
                 return;
             }
+            if (profile && !Com_GameProfileAllowsProtocol(profile, cls.serverProtocol)) {
+                Com_EPrintf("Protocol %d is not permitted by active game profile '%s'.\n",
+                            cls.serverProtocol, profile->key);
+                CL_Disconnect(ERR_DISCONNECT);
+                return;
+            }
             accepted_protocols[0] = user_protocol;
             num_accepted_protocols = 1;
         } else {
             const q2proto_game_api_t supported_game_apis[] = {Q2PROTO_GAME_VANILLA, Q2PROTO_GAME_Q2PRO_EXTENDED, Q2PROTO_GAME_Q2PRO_EXTENDED_V2, Q2PROTO_GAME_RERELEASE};
-            num_accepted_protocols = q2proto_get_protocols_for_gametypes(accepted_protocols, q_countof(accepted_protocols), supported_game_apis, q_countof(supported_game_apis));
+            q2proto_protocol_t raw_protocols[Q2P_NUM_PROTOCOLS];
+            size_t num_raw = q2proto_get_protocols_for_gametypes(raw_protocols, q_countof(raw_protocols), supported_game_apis, q_countof(supported_game_apis));
+            for (size_t pi = 0; pi < num_raw; pi++) {
+                int netver = q2proto_get_protocol_netver(raw_protocols[pi]);
+                if (profile && !Com_GameProfileAllowsProtocol(profile, netver))
+                    continue;
+                accepted_protocols[num_accepted_protocols++] = raw_protocols[pi];
+            }
         }
 
         q2proto_challenge_t challenge;
@@ -1324,6 +1348,12 @@ static void CL_ConnectionlessPacket(void)
 
         cls.challenge = challenge.challenge;
         cls.serverProtocol = q2proto_get_protocol_netver(challenge.server_protocol);
+        if (profile && !Com_GameProfileAllowsProtocol(profile, cls.serverProtocol)) {
+            Com_EPrintf("Server negotiated protocol %d, which is not permitted by active game profile '%s'.\n",
+                        cls.serverProtocol, profile->key);
+            CL_Disconnect(ERR_DISCONNECT);
+            return;
+        }
 
         Com_DPrintf("Selected protocol %d\n", cls.serverProtocol);
 
@@ -3158,8 +3188,11 @@ static const char *const sync_names[] = {
 };
 #endif
 
-static int ref_msec, phys_msec, main_msec;
-static int ref_extra, phys_extra, main_extra;
+static int phys_msec, main_msec;
+static int phys_extra, main_extra;
+static uint64_t ref_usec, main_usec, phys_usec;
+static uint64_t ref_extra_usec, main_extra_usec, phys_extra_usec;
+static uint64_t cl_frame_delta_usec;
 static sync_mode_t sync_mode;
 
 #define MIN_PHYS_HZ 10
@@ -3170,6 +3203,13 @@ static sync_mode_t sync_mode;
 static inline int fps_to_msec(int fps)
 {
     return 1000 / fps;
+}
+
+static inline uint64_t fps_to_usec(int fps)
+{
+    if (fps <= 0)
+        return 0;
+    return (1000000ULL + (uint64_t)(fps / 2)) / (uint64_t)fps;
 }
 
 static void warn_on_fps_rounding(const cvar_t *cvar, int msec)
@@ -3213,8 +3253,54 @@ static int fps_to_clamped_msec(cvar_t *cvar, int min, int max, int32_t* modified
     return msec;
 }
 
+static uint64_t fps_to_clamped_usec(cvar_t *cvar, int min, int max, int32_t *modified_count)
+{
+    if (cvar->integer == 0) {
+        *modified_count = cvar->modified_count;
+        return 0; // uncapped
+    }
+    int fps = Cvar_ClampInteger(cvar, min, max);
+    *modified_count = cvar->modified_count;
+    return fps_to_usec(fps);
+}
+
 static int32_t cl_maxfps_modified;
 static int32_t r_maxfps_modified;
+
+void CL_SetFrameDeltaUsec(uint64_t usec)
+{
+    cl_frame_delta_usec = usec;
+}
+
+uint64_t CL_NextWakeupUsec(void)
+{
+    if (!cl_running || !cl_running->integer)
+        return 10000ULL;
+
+    switch (sync_mode) {
+    case SYNC_TIMEDEMO:
+        return 0;
+    case SYNC_SLEEP_10:
+    case SYNC_SLEEP_60:
+        return (main_extra_usec < main_usec) ? (main_usec - main_extra_usec) : 0;
+    case SYNC_MAXFPS:
+        if (cl.sendPacketNow)
+            return 0;
+        return (main_extra_usec < main_usec) ? (main_usec - main_extra_usec) : 0;
+    case ASYNC_VIDEO:
+        if (cl.sendPacketNow)
+            return 0;
+        return (phys_extra_usec < phys_usec) ? (phys_usec - phys_extra_usec) : 0;
+    case ASYNC_FULL: {
+        if (cl.sendPacketNow)
+            return 0;
+        uint64_t rem_ref = (ref_usec == 0 || ref_extra_usec >= ref_usec) ? 0 : (ref_usec - ref_extra_usec);
+        uint64_t rem_phys = (phys_usec == 0 || phys_extra_usec >= phys_usec) ? 0 : (phys_usec - phys_extra_usec);
+        return rem_ref < rem_phys ? rem_ref : rem_phys;
+    }
+    }
+    return 0;
+}
 
 /*
 ==================
@@ -3229,8 +3315,10 @@ void CL_UpdateFrameTimes(void)
         return; // not yet fully initialized
     }
 
-    phys_msec = ref_msec = main_msec = 0;
-    ref_extra = phys_extra = main_extra = 0;
+    phys_msec = main_msec = 0;
+    phys_extra = main_extra = 0;
+    ref_usec = main_usec = phys_usec = 0;
+    ref_extra_usec = main_extra_usec = phys_extra_usec = 0;
     cls.frametime = 0.0f;
 
     if (com_timedemo->integer) {
@@ -3239,28 +3327,33 @@ void CL_UpdateFrameTimes(void)
     } else if (cls.active == ACT_MINIMIZED) {
         // run at 10 fps if minimized
         main_msec = fps_to_msec(10);
+        main_usec = fps_to_usec(10);
         sync_mode = SYNC_SLEEP_10;
     } else if (cls.active == ACT_RESTORED || cls.state != ca_active) {
         // run at 60 fps if not active
         main_msec = fps_to_msec(60);
+        main_usec = fps_to_usec(60);
         sync_mode = SYNC_SLEEP_60;
     } else if (cl_async->integer > 0) {
         // run physics and refresh separately
         phys_msec = fps_to_clamped_msec(cl_maxfps, MIN_PHYS_HZ, MAX_PHYS_HZ, &cl_maxfps_modified);
+        phys_usec = (uint64_t)phys_msec * 1000ULL;
         if (cl_async->integer > 1 && r_config.flags & QVF_VIDEOSYNC) {
             sync_mode = ASYNC_VIDEO;
         } else {
-            ref_msec = fps_to_clamped_msec(r_maxfps, MIN_REF_HZ, MAX_REF_HZ, &r_maxfps_modified);
+            ref_usec = fps_to_clamped_usec(r_maxfps, MIN_REF_HZ, MAX_REF_HZ, &r_maxfps_modified);
             sync_mode = ASYNC_FULL;
         }
     } else {
         // everything ticks in sync with refresh
         main_msec = fps_to_clamped_msec(cl_maxfps, MIN_PHYS_HZ, MAX_PHYS_HZ, &cl_maxfps_modified);
+        main_usec = (uint64_t)main_msec * 1000ULL;
         sync_mode = SYNC_MAXFPS;
     }
 
-    Com_DDPrintf("%s: mode=%s main_msec=%d ref_msec=%d, phys_msec=%d\n",
-                 __func__, sync_names[sync_mode], main_msec, ref_msec, phys_msec);
+    Com_DDPrintf("%s: mode=%s main_msec=%d ref_usec=%llu, phys_msec=%d\n",
+                 __func__, sync_names[sync_mode], main_msec,
+                 (unsigned long long)ref_usec, phys_msec);
 }
 
 void CL_AddHitMarker(void)
@@ -3300,7 +3393,10 @@ unsigned CL_Frame(unsigned msec)
         return UINT_MAX;
     }
 
+    uint64_t delta_usec = cl_frame_delta_usec ? cl_frame_delta_usec : ((uint64_t)msec * 1000ULL);
+    cl_frame_delta_usec = 0;
     main_extra += msec;
+    main_extra_usec += delta_usec;
     cls.realtime += msec;
 
     CL_ProcessEvents();
@@ -3315,50 +3411,52 @@ unsigned CL_Frame(unsigned msec)
         // fall through
     case SYNC_SLEEP_60:
         // run at limited fps if not active
-        if (main_extra < main_msec) {
-            return main_msec - main_extra;
+        if (main_extra_usec < main_usec) {
+            return (unsigned)((main_usec - main_extra_usec) / 1000ULL);
         }
         break;
     case ASYNC_VIDEO:
     case ASYNC_FULL:
         // run physics and refresh separately
         phys_extra += main_extra;
+        phys_extra_usec += delta_usec;
 
         if (phys_extra < phys_msec) {
             phys_frame = false;
         } else if (phys_extra > phys_msec * 4) {
             phys_extra = phys_msec;
+            phys_extra_usec = phys_usec;
         }
 
         if (sync_mode == ASYNC_VIDEO) {
             ref_frame = R_VideoSync();
-        } else {
-            ref_extra += main_extra;
-            if (ref_extra < ref_msec) {
+        } else if (ref_usec > 0) {
+            ref_extra_usec += delta_usec;
+            if (ref_extra_usec < ref_usec) {
                 ref_frame = false;
-            } else if (ref_extra > ref_msec * 4) {
-                ref_extra = ref_msec;
+            } else if (ref_extra_usec > ref_usec * 4ULL) {
+                ref_extra_usec = ref_usec;
             }
         }
         break;
     case SYNC_MAXFPS:
         // everything ticks in sync with refresh
-        if (main_extra < main_msec) {
+        if (main_extra_usec < main_usec) {
             if (!cl.sendPacketNow) {
-                return 0;
+                return (unsigned)((main_usec - main_extra_usec) / 1000ULL);
             }
             ref_frame = false;
         }
         break;
     }
 
-    Com_DDDDPrintf("main_extra=%d ref_frame=%d ref_extra=%d "
+    Com_DDDDPrintf("main_extra=%d ref_frame=%d ref_extra_usec=%llu "
                    "phys_frame=%d phys_extra=%d\n",
-                   main_extra, ref_frame, ref_extra,
+                   main_extra, ref_frame, (unsigned long long)ref_extra_usec,
                    phys_frame, phys_extra);
 
     // decide the simulation time
-    cls.frametime += main_extra * 0.001f;
+    cls.frametime += (float)delta_usec * 1e-6f;
 
     if (cls.frametime > 1.0f / 5)
         cls.frametime = 1.0f / 5;
@@ -3392,12 +3490,14 @@ unsigned CL_Frame(unsigned msec)
     if (phys_frame) {
         CL_FinalizeCmd();
         phys_extra -= phys_msec;
+        phys_extra_usec = (phys_extra_usec >= phys_usec) ? (phys_extra_usec - phys_usec) : 0;
         M_FRAMES++;
 
         // don't let the time go too far off
         // this can happen due to cl.sendPacketNow
         if (phys_extra < -phys_msec * 4) {
             phys_extra = 0;
+            phys_extra_usec = 0;
         }
     }
 
@@ -3431,7 +3531,9 @@ unsigned CL_Frame(unsigned msec)
 
         cls.frametime = 0.0f;
 
-        ref_extra -= ref_msec;
+        if (ref_usec > 0) {
+            ref_extra_usec = (ref_extra_usec >= ref_usec) ? (ref_extra_usec - ref_usec) : 0;
+        }
         R_FRAMES++;
 
         // update audio after the 3D view was drawn
@@ -3450,7 +3552,8 @@ unsigned CL_Frame(unsigned msec)
     CL_MeasureStats();
 
     main_extra = 0;
-    return 0;
+    main_extra_usec = 0;
+    return (unsigned)(CL_NextWakeupUsec() / 1000ULL);
 }
 
 /*

@@ -578,7 +578,8 @@ void R_RegisterSharedCvarSync(bool vulkan_active)
         }
         cvar_t *alias = Cvar_FindVar(alias_name);
         if (!alias) {
-            alias = Cvar_Get(alias_name, primary->string, p->flags | CVAR_NOARCHIVE);
+            alias = Cvar_Get(alias_name, primary->string,
+                             (p->flags & ~CVAR_ARCHIVE) | CVAR_NOARCHIVE);
         }
         R_CvarSync_Register(primary, alias, NULL);
     }

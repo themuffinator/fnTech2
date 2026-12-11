@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 //
 
 #include "client.h"
+#include "common/game_profile.h"
 
 static byte     demo_buffer[MAX_MSGLEN];
 
@@ -1405,6 +1406,10 @@ bool CL_GetDemoInfo(const char *path, demoInfo_t *info)
         if (message.type != Q2P_SVC_SERVERDATA) {
             goto fail;
         }
+        const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+        if (profile && !Com_GameProfileAllowsProtocol(profile, message.serverdata.protocol)) {
+            goto fail;
+        }
         switch(demo_context.features.server_game_api)
         {
         case Q2PROTO_GAME_VANILLA:
@@ -1447,6 +1452,14 @@ bool CL_GetDemoInfo(const char *path, demoInfo_t *info)
         int protocol_version = MSG_ReadWord();
         if (!MVD_SUPPORTED(protocol_version)) {
             goto fail;
+        }
+        const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+        if (profile) {
+            const bool is_rr_mvd = (protocol_version == PROTOCOL_VERSION_MVD_RERELEASE);
+            const bool profile_is_rr = (profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE);
+            if (is_rr_mvd != profile_is_rr) {
+                goto fail;
+            }
         }
         if (protocol_version >= PROTOCOL_VERSION_MVD_EXTENDED_LIMITS_2) {
             flags = MSG_ReadWord();

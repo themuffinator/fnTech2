@@ -1904,6 +1904,7 @@ void SCR_AddPOI(int id, int time, const vec3_t p, int image, int color, int flag
 
     if (!poi) {
         Com_WPrintf("couldn't add a POI\n");
+        return;
     }
 
     poi->id = id;

@@ -1126,6 +1126,8 @@ void Qcommon_Frame(void)
     unsigned oldtime, msec;
     static unsigned remaining;
     static float frac;
+    static uint64_t last_usec;
+    static uint64_t usec_rem;
 
     if (setjmp(com_abortframe)) {
         Com_FlushDeferredLibraries();
@@ -1141,34 +1143,73 @@ void Qcommon_Frame(void)
         time_before = Sys_Milliseconds();
 #endif
 
-    // sleep on network sockets when running a dedicated server
-    // still do a select(), but don't sleep when running a client!
-    NET_Sleep(remaining);
-
-    // calculate time spent running last frame and sleeping
-    oldtime = com_eventTime;
-    com_eventTime = Sys_Milliseconds();
-    if (oldtime > com_eventTime) {
-        oldtime = com_eventTime;
+    if (last_usec == 0) {
+        last_usec = Sys_Microseconds();
     }
-    msec = com_eventTime - oldtime;
 
 #if USE_CLIENT
-    // spin until msec is non-zero if running a client
     if (!dedicated->integer && !com_timedemo->integer) {
-        while (msec < 1) {
-            bool break_now = CL_ProcessEvents();
-            com_eventTime = Sys_Milliseconds();
-            msec = com_eventTime - oldtime;
-            if (break_now)
-                break;
+        // Hybrid sub-millisecond wait: poll network/events and sleep in <=2 ms
+        // chunks instead of busy-spinning 100% CPU until the next millisecond.
+        uint64_t wait_usec = CL_NextWakeupUsec();
+        if (remaining < UINT_MAX / 1000U) {
+            uint64_t sv_wait_usec = (uint64_t)remaining * 1000ULL;
+            if (sv_wait_usec < wait_usec)
+                wait_usec = sv_wait_usec;
         }
+        if (wait_usec > 250000ULL)
+            wait_usec = 250000ULL;
+
+        NET_Sleep(0);
+        if (wait_usec > 0) {
+            const uint64_t target_usec = last_usec + wait_usec;
+            for (;;) {
+                if (CL_ProcessEvents())
+                    break;
+                uint64_t now = Sys_Microseconds();
+                if (now >= target_usec)
+                    break;
+                uint64_t rem = target_usec - now;
+                if (rem > 2000ULL)
+                    rem = 2000ULL;
+                Sys_SleepMicroseconds(rem);
+            }
+        }
+    } else
+#endif
+    {
+        // sleep on network sockets when running a dedicated server or timedemo
+        NET_Sleep(remaining);
     }
+
+    uint64_t now_usec = Sys_Microseconds();
+    uint64_t delta_usec = (now_usec >= last_usec) ? (now_usec - last_usec) : 0;
+    last_usec = now_usec;
+
+    // calculate integer millisecond delta carrying sub-ms remainder cleanly
+    oldtime = com_eventTime;
+    if (delta_usec > 0) {
+        uint64_t total_usec = usec_rem + delta_usec;
+        msec = (unsigned)(total_usec / 1000ULL);
+        usec_rem = total_usec % 1000ULL;
+        com_eventTime = Sys_Milliseconds();
+    } else {
+        com_eventTime = Sys_Milliseconds();
+        if (oldtime > com_eventTime) {
+            oldtime = com_eventTime;
+        }
+        msec = com_eventTime - oldtime;
+        delta_usec = (uint64_t)msec * 1000ULL;
+    }
+
+#if USE_CLIENT
+    // (delta_usec finalized below after hitch clamp and timescale)
 #endif
 
     if (msec > 250) {
         Com_DPrintf("Hitch warning: %u msec frame time\n", msec);
         msec = 100; // time was unreasonable
+        delta_usec = 100000ULL;
     }
 
 #if USE_CLIENT
@@ -1180,13 +1221,21 @@ void Qcommon_Frame(void)
     if (fixedtime->integer) {
         Cvar_ClampInteger(fixedtime, 1, 1000);
         msec = fixedtime->integer;
+        delta_usec = (uint64_t)msec * 1000ULL;
         com_localTime3 += msec;
     } else if (ts > 0) {
         com_localTime3 += msec;
         frac += msec * ts;
         msec = frac;
         frac -= msec;
+        if (ts != 1.0f) {
+            delta_usec = (uint64_t)((double)delta_usec * (double)ts);
+        }
     }
+
+#if USE_CLIENT
+    CL_SetFrameDeltaUsec(delta_usec);
+#endif
 
     // run local time
     com_localTime += msec;

@@ -31,6 +31,13 @@ static void *LoadGameLibraryFrom(const char *path)
 {
     void *gamelib;
 
+    fntech2_binary_arch_t bin_arch = Com_ProbeBinaryArchitecture(path);
+    if (bin_arch != FNTECH2_ARCH_UNKNOWN && !Com_BinaryArchMatchesHost(bin_arch, CPUSTRING)) {
+        Com_EPrintf("Cannot load game library '%s': binary targets %s, which is incompatible with this %s (%s) build of " PRODUCT ".\n",
+                    path, Com_BinaryArchName(bin_arch), CPUSTRING, BUILDSTRING);
+        return NULL;
+    }
+
     Sys_LoadLibrary(path, NULL, &gamelib);
     if (!gamelib)
         Com_EPrintf("Failed to load game library: %s\n", Com_GetLastError());
@@ -40,23 +47,36 @@ static void *LoadGameLibraryFrom(const char *path)
     return gamelib;
 }
 
-static void *TryLoadGameLibraryFile(const char *libdir, const char *gamedir, const char *filename)
+static void *TryLoadGameLibraryPath(const char *path)
 {
-    char path[MAX_OSPATH];
-
-    if (Q_concat(path, sizeof(path), libdir,
-                 PATH_SEP_STRING, gamedir, PATH_SEP_STRING,
-                 filename) >= sizeof(path)) {
-        Com_EPrintf("Game library path length exceeded\n");
-        return NULL;
-    }
-
     if (os_access(path, X_OK)) {
         Com_DPrintf("Can't access %s: %s\n", path, strerror(errno));
         return NULL;
     }
 
     return LoadGameLibraryFrom(path);
+}
+
+static void *TryLoadGameLibraryFile(const char *libdir, const char *gamedir, const char *filename)
+{
+    char path[MAX_OSPATH];
+
+    if (gamedir && gamedir[0]) {
+        if (Q_concat(path, sizeof(path), libdir,
+                     PATH_SEP_STRING, gamedir, PATH_SEP_STRING,
+                     filename) >= sizeof(path)) {
+            Com_EPrintf("Game library path length exceeded\n");
+            return NULL;
+        }
+    } else {
+        if (Q_concat(path, sizeof(path), libdir,
+                     PATH_SEP_STRING, filename) >= sizeof(path)) {
+            Com_EPrintf("Game library path length exceeded\n");
+            return NULL;
+        }
+    }
+
+    return TryLoadGameLibraryPath(path);
 }
 
 static void *LoadGameLibraryForProfile(const fntech2_game_profile_t *profile,
@@ -76,23 +96,71 @@ static void *LoadGameLibraryForProfile(const fntech2_game_profile_t *profile,
     return NULL;
 }
 
+static void ReportMismatchForFile(const fntech2_game_profile_t *active_profile,
+                                  const fntech2_game_profile_t *candidate_profile,
+                                  const char *path)
+{
+    if (os_access(path, F_OK) != 0)
+        return;
+
+    fntech2_binary_arch_t bin_arch = Com_ProbeBinaryArchitecture(path);
+    if (bin_arch != FNTECH2_ARCH_UNKNOWN && !Com_BinaryArchMatchesHost(bin_arch, CPUSTRING)) {
+        Com_EPrintf("Found module '%s' (%s), which cannot be loaded directly in this %s (%s) build of " PRODUCT ".\n",
+                    path, Com_BinaryArchName(bin_arch), CPUSTRING, BUILDSTRING);
+        return;
+    }
+
+    if (candidate_profile && active_profile && candidate_profile->module_abi != active_profile->module_abi) {
+        Com_EPrintf("Found module '%s' belonging to profile '%s' while active profile is '%s'; cross-profile module fallback is disabled.\n",
+                    path, candidate_profile->key, active_profile->key);
+    } else if (active_profile &&
+               !Com_GameManagerSupportsRetailNativeModule(active_profile, CPUSTRING, LIBSUFFIX)) {
+        Com_EPrintf("Found retail module '%s' (%s), which cannot be loaded directly in this %s (%s) build of " PRODUCT ".\n",
+                    path, active_profile->retail_win_arch, CPUSTRING, BUILDSTRING);
+    }
+}
+
 static void ReportArchitectureMismatchHint(const fntech2_game_profile_t *profile,
                                            const char *libdir,
                                            const char *gamedir)
 {
-    if (!profile || !profile->retail_win_module || !libdir || !libdir[0] || !gamedir || !gamedir[0])
+    if (!profile || !libdir || !libdir[0])
         return;
 
     char retail_path[MAX_OSPATH];
-    if (Q_concat(retail_path, sizeof(retail_path), libdir,
-                 PATH_SEP_STRING, gamedir, PATH_SEP_STRING,
-                 profile->retail_win_module) >= sizeof(retail_path))
-        return;
+    const size_t count = Com_GameProfileCount();
 
-    if (os_access(retail_path, F_OK) == 0 &&
-        !Com_GameManagerSupportsRetailNativeModule(profile, CPUSTRING, LIBSUFFIX)) {
-        Com_EPrintf("Found retail module '%s' (%s), which cannot be loaded directly in this %s (%s) build of " PRODUCT ".\n",
-                    retail_path, profile->retail_win_arch, CPUSTRING, BUILDSTRING);
+    for (size_t i = 0; i < count; i++) {
+        const fntech2_game_profile_t *cand = Com_GameProfileByIndex(i);
+        if (!cand || !cand->retail_win_module || !cand->retail_win_module[0])
+            continue;
+
+        // Avoid reporting duplicates for profiles that share the same retail filename
+        bool seen = false;
+        for (size_t j = 0; j < i; j++) {
+            const fntech2_game_profile_t *prev = Com_GameProfileByIndex(j);
+            if (prev && prev->retail_win_module &&
+                !Q_stricmp(prev->retail_win_module, cand->retail_win_module)) {
+                seen = true;
+                break;
+            }
+        }
+        if (seen)
+            continue;
+
+        if (gamedir && gamedir[0]) {
+            if (Q_concat(retail_path, sizeof(retail_path), libdir,
+                         PATH_SEP_STRING, gamedir, PATH_SEP_STRING,
+                         cand->retail_win_module) < sizeof(retail_path)) {
+                ReportMismatchForFile(profile, cand, retail_path);
+            }
+        }
+        if (profile->id == FNTECH2_PROFILE_Q2_TEST) {
+            if (Q_concat(retail_path, sizeof(retail_path), libdir,
+                         PATH_SEP_STRING, cand->retail_win_module) < sizeof(retail_path)) {
+                ReportMismatchForFile(profile, cand, retail_path);
+            }
+        }
     }
 }
 
@@ -111,7 +179,7 @@ void *GameDll_Load(void)
     }
 
     // try active mod dir first (when profile permits mods)
-    if (fs_game->string[0]) {
+    if (fs_game->string[0] && profile->supports_mods) {
         if (sys_homedir->string[0])
             gamelib = LoadGameLibraryForProfile(profile, sys_homedir->string, fs_game->string);
         if (!gamelib)
@@ -130,8 +198,18 @@ void *GameDll_Load(void)
             gamelib = LoadGameLibraryForProfile(profile, sys_basedir->string, base_game);
     }
 
+    // October 1997 pre-release q2test ships gamex86.dll in the root directory.
+    if (!gamelib && profile->id == FNTECH2_PROFILE_Q2_TEST) {
+        if (sys_homedir->string[0])
+            gamelib = LoadGameLibraryForProfile(profile, sys_homedir->string, NULL);
+        if (!gamelib)
+            gamelib = LoadGameLibraryForProfile(profile, sys_libdir->string, NULL);
+        if (!gamelib && strcmp(sys_basedir->string, sys_libdir->string) != 0)
+            gamelib = LoadGameLibraryForProfile(profile, sys_basedir->string, NULL);
+    }
+
     if (!gamelib) {
-        const char *search_dir = fs_game->string[0] ? fs_game->string : base_game;
+        const char *search_dir = (fs_game->string[0] && profile->supports_mods) ? fs_game->string : base_game;
         ReportArchitectureMismatchHint(profile, sys_libdir->string, search_dir);
         if (strcmp(sys_basedir->string, sys_libdir->string) != 0)
             ReportArchitectureMismatchHint(profile, sys_basedir->string, search_dir);

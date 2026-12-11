@@ -915,7 +915,18 @@ unsigned Sys_Milliseconds(void)
 {
     LARGE_INTEGER tm;
     QueryPerformanceCounter(&tm);
-    return tm.QuadPart * 1000ULL / timer_freq.QuadPart;
+    return (unsigned)(tm.QuadPart * 1000ULL / timer_freq.QuadPart);
+}
+
+uint64_t Sys_Microseconds(void)
+{
+    LARGE_INTEGER tm;
+    QueryPerformanceCounter(&tm);
+    const uint64_t q = (uint64_t)tm.QuadPart;
+    const uint64_t f = (uint64_t)timer_freq.QuadPart;
+    if (!f)
+        return 0;
+    return (q / f) * 1000000ULL + ((q % f) * 1000000ULL) / f;
 }
 
 void Sys_AddDefaultConfig(void)
@@ -925,6 +936,51 @@ void Sys_AddDefaultConfig(void)
 void Sys_Sleep(int msec)
 {
     Sleep(msec);
+}
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+void Sys_SleepMicroseconds(uint64_t usec)
+{
+    if (usec == 0)
+        return;
+
+    const uint64_t deadline = Sys_Microseconds() + usec;
+
+    /* Use a reusable high-resolution waitable timer (Windows 10 1803+) for the
+     * bulk of the wait, leaving a short spin margin for sub-millisecond pacing
+     * without burning 100% CPU. */
+    static HANDLE hires_timer = NULL;
+    static bool hires_timer_init = false;
+    if (!hires_timer_init) {
+        hires_timer_init = true;
+        hires_timer = CreateWaitableTimerExW(NULL, NULL,
+                                             CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                             TIMER_ALL_ACCESS);
+    }
+
+    const uint64_t spin_margin_usec = hires_timer ? 400ULL : 1500ULL;
+    uint64_t now = Sys_Microseconds();
+    if (deadline > now + spin_margin_usec) {
+        const uint64_t sleep_usec = deadline - now - spin_margin_usec;
+        if (hires_timer) {
+            LARGE_INTEGER due;
+            due.QuadPart = -(LONGLONG)(sleep_usec * 10ULL);
+            if (SetWaitableTimer(hires_timer, &due, 0, NULL, NULL, FALSE)) {
+                WaitForSingleObject(hires_timer, INFINITE);
+            }
+        } else {
+            DWORD sleep_ms = (DWORD)(sleep_usec / 1000ULL);
+            if (sleep_ms > 0)
+                Sleep(sleep_ms);
+        }
+    }
+
+    while (Sys_Microseconds() < deadline) {
+        YieldProcessor();
+    }
 }
 
 const char *Sys_ErrorString(int err)

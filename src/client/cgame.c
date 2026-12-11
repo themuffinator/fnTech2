@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "cgame_classic.h"
 #include "common/loc.h"
 #include "common/gamedll.h"
+#include "common/game_manager.h"
 
 static cvar_t   *scr_alpha;
 static cvar_t   *scr_font;
@@ -422,7 +423,21 @@ void CG_Load(const char* new_game, bool is_rerelease_server)
             .CL_InAutoDemoLoop = CG_CL_InAutoDemoLoop,
         };
 
+        const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+        const bool profile_is_rerelease = !profile || profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE;
         cgame_entry_t entry = NULL;
+
+        if (is_rerelease_server && !profile_is_rerelease) {
+            Com_Error(ERR_DROP,
+                      "Active game profile '%s' cannot load rerelease cgame module (launch with +set com_gameProfile q2re)",
+                      profile->key);
+        }
+        if (!is_rerelease_server && profile && profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE) {
+            Com_Error(ERR_DROP,
+                      "Active game profile '%s' requires a rerelease server/demo and cannot fall back to classic cgame",
+                      profile->key);
+        }
+
         if (is_rerelease_server) {
             if (cgame_library) {
                 Com_FreeLibraryDeferred(cgame_library);
@@ -432,7 +447,7 @@ void CG_Load(const char* new_game, bool is_rerelease_server)
             if (cgame_library)
                 entry = Sys_GetProcAddress(cgame_library, "GetCGameAPI");
         } else {
-            // if we're connected to a "classic" Q2PRO server, always use builtin cgame
+            // classic and KMQuake2 profiles always use the built-in cgame
             entry = GetClassicCGameAPI;
         }
 

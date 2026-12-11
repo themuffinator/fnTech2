@@ -841,6 +841,22 @@ fail:
     return false;
 }
 
+static void swap_interval(int val)
+{
+    if (!wl.egl_display || !wl.egl_context)
+        return;
+
+    // EGL does not standardize negative swap intervals across all Wayland drivers;
+    // clamp adaptive requests cleanly to interval 1 if negative fails.
+    if (eglSwapInterval(wl.egl_display, val))
+        return;
+
+    if (val < 0 && eglSwapInterval(wl.egl_display, -val))
+        return;
+
+    Com_EPrintf("eglSwapInterval(%d) failed: %s\n", val, get_egl_error());
+}
+
 static void set_mode(void)
 {
     if (vid_fullscreen->integer)
@@ -1222,6 +1238,7 @@ const vid_driver_t vid_wayland = {
 
     .get_proc_addr = get_proc_addr,
     .swap_buffers = swap_buffers,
+    .swap_interval = swap_interval,
 
     .get_selection_data = get_selection_data,
     .get_clipboard_data = get_clipboard_data,

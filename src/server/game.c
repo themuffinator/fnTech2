@@ -184,7 +184,7 @@ void PF_Broadcast_Print(int level, const char *msg)
     message.print.level = level;
     message.print.string.str = string;
     message.print.string.len = len;
-    q2proto_server_multicast_write(Q2P_PROTOCOL_MULTICAST_FLOAT, Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &message);
+    q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &message);
 
     // echo to console
     if (COM_DEDICATED) {
@@ -415,7 +415,7 @@ static void PF_configstring(int index, const char *val)
     message.configstring.index = index;
     message.configstring.value.str = val;
     message.configstring.value.len = len;
-    q2proto_server_multicast_write(Q2P_PROTOCOL_MULTICAST_FLOAT, Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &message);
+    q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &message);
 
     FOR_EACH_CLIENT(client) {
         if (client->state < cs_primed) {
@@ -448,7 +448,7 @@ typedef enum {
 
 static void PF_WritePos(const vec3_t pos)
 {
-    q2proto_server_write_pos(Q2P_PROTOCOL_MULTICAST_FLOAT, Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, pos);
+    q2proto_server_write_pos(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, pos);
 }
 
 static qboolean PF_inVIS(const vec3_t p1, const vec3_t p2, vis_t vis)
@@ -577,7 +577,7 @@ static void SV_StartSound(const vec3_t origin, edict_t *edict,
     q2proto_svc_message_t sound_msg = {.type = Q2P_SVC_SOUND, .sound = {0}};
     q2proto_sound_encode_message(&snd, &sound_msg.sound);
 
-    q2proto_server_multicast_write(Q2P_PROTOCOL_MULTICAST_FLOAT, Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &sound_msg);
+    q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &sound_msg);
 
     // if the sound doesn't attenuate, send it to everyone
     // (global radio chatter, voiceovers, etc)

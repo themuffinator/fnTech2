@@ -2378,8 +2378,8 @@ static void gl_swapinterval_changed(cvar_t *self) {
     return;
 
   gl_vsync_syncing = true;
-  int value = Cvar_ClampInteger(self, 0, 1);
-  const char *string = value ? "1" : "0";
+  int value = Cvar_ClampInteger(self, -1, 1);
+  const char *string = value < 0 ? "-1" : (value > 0 ? "1" : "0");
   if (self == r_vsync && gl_swapinterval) {
     Cvar_SetByVar(gl_swapinterval, string, FROM_CODE);
   } else if (self == gl_swapinterval && r_vsync) {
@@ -2574,17 +2574,17 @@ static void GL_Register(void) {
       Cvar_Get("r_overbright_bits", "1", CVAR_ARCHIVE | CVAR_FILES);
   r_overBrightBits_legacy =
       Cvar_Get("r_overBrightBits", r_overBrightBits->string,
-               CVAR_ARCHIVE | CVAR_FILES | CVAR_NOARCHIVE);
+               CVAR_FILES | CVAR_NOARCHIVE);
   r_mapOverBrightBits =
       Cvar_Get("r_map_overbright_bits", "0", CVAR_ARCHIVE | CVAR_FILES);
   r_mapOverBrightBits_legacy =
       Cvar_Get("r_mapOverBrightBits", r_mapOverBrightBits->string,
-               CVAR_ARCHIVE | CVAR_FILES | CVAR_NOARCHIVE);
+               CVAR_FILES | CVAR_NOARCHIVE);
   r_mapOverBrightCap =
       Cvar_Get("r_map_overbright_cap", "255", CVAR_ARCHIVE | CVAR_FILES);
   r_mapOverBrightCap_legacy =
       Cvar_Get("r_mapOverBrightCap", r_mapOverBrightCap->string,
-               CVAR_ARCHIVE | CVAR_FILES | CVAR_NOARCHIVE);
+               CVAR_FILES | CVAR_NOARCHIVE);
   gl_brightness = Cvar_Get("gl_brightness", "0", 0);
   r_lightmap_brightness =
       Cvar_Get("r_lightmap_brightness", gl_brightness->string, CVAR_ARCHIVE);
@@ -2672,51 +2672,50 @@ static void GL_Register(void) {
   r_dofFocusRange = Cvar_Get("r_dofFocusRange", "0.0", 0);
   r_dofFocusRange_legacy =
       Cvar_Get("r_dof_focus_range", r_dofFocusRange->string, CVAR_NOARCHIVE);
-  r_crt_brightboost = Cvar_Get("r_crt_brightboost", "1.5", CVAR_SERVERINFO);
-  r_crt_hardPix = Cvar_Get("r_crt_hard_pix", "-8.0", CVAR_SERVERINFO);
+  r_crt_brightboost = Cvar_Get("r_crt_brightboost", "1.5", CVAR_ARCHIVE);
+  r_crt_hardPix = Cvar_Get("r_crt_hard_pix", "-8.0", CVAR_ARCHIVE);
   r_crt_hardPix_legacy = Cvar_Get("r_crt_hardPix", r_crt_hardPix->string,
-                                  CVAR_SERVERINFO | CVAR_NOARCHIVE);
-  r_crt_hardScan = Cvar_Get("r_crt_hard_scan", "-8.0", CVAR_SERVERINFO);
+                                  CVAR_NOARCHIVE);
+  r_crt_hardScan = Cvar_Get("r_crt_hard_scan", "-8.0", CVAR_ARCHIVE);
   r_crt_hardScan_legacy = Cvar_Get("r_crt_hardScan", r_crt_hardScan->string,
-                                   CVAR_SERVERINFO | CVAR_NOARCHIVE);
-  r_crt_maskDark = Cvar_Get("r_crt_mask_dark", "0.5", CVAR_SERVERINFO);
+                                   CVAR_NOARCHIVE);
+  r_crt_maskDark = Cvar_Get("r_crt_mask_dark", "0.5", CVAR_ARCHIVE);
   r_crt_maskDark_legacy = Cvar_Get("r_crt_maskDark", r_crt_maskDark->string,
-                                   CVAR_SERVERINFO | CVAR_NOARCHIVE);
-  r_crt_maskLight = Cvar_Get("r_crt_mask_light", "1.5", CVAR_SERVERINFO);
+                                   CVAR_NOARCHIVE);
+  r_crt_maskLight = Cvar_Get("r_crt_mask_light", "1.5", CVAR_ARCHIVE);
   r_crt_maskLight_legacy = Cvar_Get("r_crt_maskLight", r_crt_maskLight->string,
-                                    CVAR_SERVERINFO | CVAR_NOARCHIVE);
+                                    CVAR_NOARCHIVE);
   r_crt_scaleInLinearGamma =
       Cvar_Get("r_crt_scale_in_linear_gamma", "1.0", CVAR_ARCHIVE);
   r_crt_scaleInLinearGamma_legacy =
       Cvar_Get("r_crt_scaleInLinearGamma", r_crt_scaleInLinearGamma->string,
-               CVAR_ARCHIVE | CVAR_NOARCHIVE);
+               CVAR_NOARCHIVE);
   r_crt_shadowMask = Cvar_Get("r_crt_shadow_mask", "0.0", CVAR_ARCHIVE);
   r_crt_shadowMask_legacy =
       Cvar_Get("r_crt_shadowMask", r_crt_shadowMask->string,
-               CVAR_ARCHIVE | CVAR_NOARCHIVE);
+               CVAR_NOARCHIVE);
   r_cvar_alias_register();
   r_crtmode = Cvar_Get("r_crtmode", "0", CVAR_ARCHIVE);
-  r_resolutionscale = Cvar_Get("r_resolutionscale", "0", CVAR_USERINFO);
+  r_resolutionscale = Cvar_Get("r_resolutionscale", "0", CVAR_ARCHIVE);
   r_resolutionscale_aggressive =
       Cvar_Get("r_resolutionscale_aggressive", "0", CVAR_ARCHIVE);
   r_resolutionscale_fixedscale_h =
-      Cvar_Get("r_resolutionscale_fixedscale_h", "1.0", CVAR_SERVERINFO);
+      Cvar_Get("r_resolutionscale_fixedscale_h", "1.0", CVAR_ARCHIVE);
   r_resolutionscale_fixedscale_w =
-      Cvar_Get("r_resolutionscale_fixedscale_w", "1.0", CVAR_SERVERINFO);
+      Cvar_Get("r_resolutionscale_fixedscale_w", "1.0", CVAR_ARCHIVE);
   r_resolutionscale_gooddrawtime =
-      Cvar_Get("r_resolutionscale_gooddrawtime", "0.9", CVAR_SERVERINFO);
+      Cvar_Get("r_resolutionscale_gooddrawtime", "0.9", CVAR_ARCHIVE);
   r_resolutionscale_increasespeed =
-      Cvar_Get("r_resolutionscale_increasespeed", "0.1", CVAR_SERVERINFO);
+      Cvar_Get("r_resolutionscale_increasespeed", "0.1", CVAR_ARCHIVE);
   r_resolutionscale_lowerspeed =
-      Cvar_Get("r_resolutionscale_lowerspeed", "0.1", CVAR_SERVERINFO);
+      Cvar_Get("r_resolutionscale_lowerspeed", "0.1", CVAR_ARCHIVE);
   r_resolutionscale_numframesbeforelowering = Cvar_Get(
-      "r_resolutionscale_numframesbeforelowering", "20", CVAR_USERINFO);
+      "r_resolutionscale_numframesbeforelowering", "20", CVAR_ARCHIVE);
   r_resolutionscale_numframesbeforeraising = Cvar_Get(
-      "r_resolutionscale_numframesbeforeraising", "200", CVAR_USERINFO);
+      "r_resolutionscale_numframesbeforeraising", "200", CVAR_ARCHIVE);
   r_resolutionscale_targetdrawtime =
-      Cvar_Get("r_resolutionscale_targetdrawtime", "1.125", CVAR_SERVERINFO);
-  gl_swapinterval = Cvar_Get("gl_swapinterval", "1",
-                             CVAR_ARCHIVE | CVAR_NOARCHIVE);
+      Cvar_Get("r_resolutionscale_targetdrawtime", "1.125", CVAR_ARCHIVE);
+  gl_swapinterval = Cvar_Get("gl_swapinterval", "1", CVAR_NOARCHIVE);
   r_vsync = Cvar_Get("r_vsync", gl_swapinterval->string, CVAR_ARCHIVE);
   gl_sync_vsync_defaults();
   gl_swapinterval->changed = gl_swapinterval_changed;

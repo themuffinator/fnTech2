@@ -1872,7 +1872,7 @@ static void VK_UI_RegisterGammaCvars(void)
 {
     vk_r_gamma = Cvar_Get("r_gamma", "1", CVAR_ARCHIVE);
     vk_vid_gamma_legacy = Cvar_Get("vid_gamma", vk_r_gamma->string,
-                                   CVAR_ARCHIVE | CVAR_NOARCHIVE);
+                                   CVAR_NOARCHIVE);
 
     if (r_config.flags & QVF_GAMMARAMP) {
         vk_r_gamma->flags &= ~CVAR_FILES;

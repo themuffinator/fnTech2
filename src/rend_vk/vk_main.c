@@ -1280,8 +1280,8 @@ static void VK_VSyncChanged(cvar_t *self)
     }
 
     vk_vsync_syncing = true;
-    int value = Cvar_ClampInteger(self, 0, 1);
-    const char *string = value ? "1" : "0";
+    int value = Cvar_ClampInteger(self, -1, 1);
+    const char *string = value < 0 ? "-1" : (value > 0 ? "1" : "0");
     if (self == vk_r_vsync && vk_gl_swapinterval) {
         Cvar_SetByVar(vk_gl_swapinterval, string, FROM_CODE);
     } else if (self == vk_gl_swapinterval && vk_r_vsync) {
@@ -1299,8 +1299,7 @@ static void VK_VSyncChanged(cvar_t *self)
 
 static void VK_RegisterVSyncCvars(void)
 {
-    vk_gl_swapinterval = Cvar_Get("gl_swapinterval", "1",
-                                  CVAR_ARCHIVE | CVAR_NOARCHIVE);
+    vk_gl_swapinterval = Cvar_Get("gl_swapinterval", "1", CVAR_NOARCHIVE);
     vk_r_vsync = Cvar_Get("r_vsync", vk_gl_swapinterval->string,
                           CVAR_ARCHIVE);
 
@@ -1387,9 +1386,9 @@ static void VK_UnregisterMultisampleCvars(void)
 }
 
 static VkPresentModeKHR VK_ChoosePresentMode(const VkPresentModeKHR *modes,
-                                              uint32_t count, bool vsync)
+                                              uint32_t count, int vsync_mode)
 {
-    if (!vsync) {
+    if (vsync_mode == 0) {
         for (uint32_t i = 0; i < count; ++i) {
             if (modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) {
                 return modes[i];
@@ -1397,6 +1396,13 @@ static VkPresentModeKHR VK_ChoosePresentMode(const VkPresentModeKHR *modes,
         }
         for (uint32_t i = 0; i < count; ++i) {
             if (modes[i] == VK_PRESENT_MODE_MAILBOX_KHR) {
+                return modes[i];
+            }
+        }
+    } else if (vsync_mode < 0) {
+        // Adaptive vsync: present immediately if late, otherwise sync to vblank
+        for (uint32_t i = 0; i < count; ++i) {
+            if (modes[i] == VK_PRESENT_MODE_FIFO_RELAXED_KHR) {
                 return modes[i];
             }
         }
@@ -2694,10 +2700,9 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
         return false;
     }
 
-    const bool vsync = !vk_r_vsync ||
-        Cvar_ClampInteger(vk_r_vsync, 0, 1) != 0;
+    const int vsync_mode = vk_r_vsync ? Cvar_ClampInteger(vk_r_vsync, -1, 1) : 1;
     VkPresentModeKHR present_mode =
-        VK_ChoosePresentMode(present_modes, present_count, vsync);
+        VK_ChoosePresentMode(present_modes, present_count, vsync_mode);
     Z_Free(present_modes);
 
     VkExtent2D extent = VK_ChooseSwapExtent(&caps, width, height);
@@ -5366,25 +5371,25 @@ static bool VK_R_Init(bool total)
         vk_screenshot_template = Cvar_Get("r_screenshot_template", "quakeXXX", 0);
     }
     if (!vk_resolutionscale) {
-        vk_resolutionscale = Cvar_Get("r_resolutionscale", "0", CVAR_USERINFO);
+        vk_resolutionscale = Cvar_Get("r_resolutionscale", "0", CVAR_ARCHIVE);
         vk_resolutionscale_aggressive = Cvar_Get(
             "r_resolutionscale_aggressive", "0", CVAR_ARCHIVE);
         vk_resolutionscale_fixedscale_h = Cvar_Get(
-            "r_resolutionscale_fixedscale_h", "1.0", CVAR_SERVERINFO);
+            "r_resolutionscale_fixedscale_h", "1.0", CVAR_ARCHIVE);
         vk_resolutionscale_fixedscale_w = Cvar_Get(
-            "r_resolutionscale_fixedscale_w", "1.0", CVAR_SERVERINFO);
+            "r_resolutionscale_fixedscale_w", "1.0", CVAR_ARCHIVE);
         vk_resolutionscale_gooddrawtime = Cvar_Get(
-            "r_resolutionscale_gooddrawtime", "0.9", CVAR_SERVERINFO);
+            "r_resolutionscale_gooddrawtime", "0.9", CVAR_ARCHIVE);
         vk_resolutionscale_increasespeed = Cvar_Get(
-            "r_resolutionscale_increasespeed", "0.1", CVAR_SERVERINFO);
+            "r_resolutionscale_increasespeed", "0.1", CVAR_ARCHIVE);
         vk_resolutionscale_lowerspeed = Cvar_Get(
-            "r_resolutionscale_lowerspeed", "0.1", CVAR_SERVERINFO);
+            "r_resolutionscale_lowerspeed", "0.1", CVAR_ARCHIVE);
         vk_resolutionscale_numframesbeforelowering = Cvar_Get(
-            "r_resolutionscale_numframesbeforelowering", "20", CVAR_USERINFO);
+            "r_resolutionscale_numframesbeforelowering", "20", CVAR_ARCHIVE);
         vk_resolutionscale_numframesbeforeraising = Cvar_Get(
-            "r_resolutionscale_numframesbeforeraising", "200", CVAR_USERINFO);
+            "r_resolutionscale_numframesbeforeraising", "200", CVAR_ARCHIVE);
         vk_resolutionscale_targetdrawtime = Cvar_Get(
-            "r_resolutionscale_targetdrawtime", "1.125", CVAR_SERVERINFO);
+            "r_resolutionscale_targetdrawtime", "1.125", CVAR_ARCHIVE);
     }
     if (!vk_shadow_frontend_cvars_registered) {
         ShadowFrontend_RegisterCvars(&vk_shadow_frontend_cvars, "vk");
