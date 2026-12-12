@@ -103,6 +103,18 @@ wraps under `subprojects/*.wrap`:
 - [Dear ImGui](https://github.com/ocornut/imgui) (`v1.92.9b`, MIT License) —
   immediate-mode GUI toolkit powering the standalone `fntech2-launcher`
   (`subprojects/imgui.wrap`).
+- [RmlUi](https://github.com/mikke89/RmlUi) (`6.3`, MIT License) — HTML/CSS-like
+  retained UI library powering fnTech2's optional modern client UI
+  (`ui_backend modern`, `subprojects/rmlui.wrap` + clean-room
+  `subprojects/packagefiles/rmlui/meson.build`, client-only, never linked into
+  `fntech2.ded`). Architectural and UX concepts for the preset ladder,
+  transactional settings engine, and retained UI optimization pillars draw
+  clean-room inspiration from
+  [openQ4](https://github.com/themuffinator/openQ4) without copying code or
+  assets.
+- [FreeType 2](https://freetype.org/) (`2.15.0`, FreeType License /
+  GPL-2.0-or-later) — vector glyph rasterization for HiDPI RmlUi typography
+  (`subprojects/freetype2.wrap`, client-only).
 - [Khronos Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers)
   (Apache-2.0 / MIT) — compile-time Vulkan C API headers used with
   `VK_NO_PROTOTYPES` dynamic runtime loading (no static `vulkan-1.lib`

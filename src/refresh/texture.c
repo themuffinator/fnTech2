@@ -870,7 +870,9 @@ static void GL_SetFilterAndRepeat(imagetype_t type, imageflags_t flags)
     } else {
         bool    nearest;
 
-        if (flags & IF_NEAREST) {
+        if (flags & IF_LINEAR) {
+            nearest = false;
+        } else if (flags & IF_NEAREST) {
             nearest = true;
         } else if (type == IT_FONT) {
             nearest = (gl_bilerp_chars->integer == 0);

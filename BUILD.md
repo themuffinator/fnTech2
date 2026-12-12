@@ -120,9 +120,10 @@ The fnTech2-specific options are:
 | `-Dbuild-client=true\|false` | `true` | Build the `fntech2` client executable. |
 | `-Dbuild-server=true\|false` | `true` | Build the `fntech2.ded` dedicated server executable. |
 | `-Dlauncher=auto\|enabled\|disabled` | `auto` | Build the native SDL3 + Dear ImGui `fntech2-launcher` executable (uses `subprojects/imgui.wrap` fallback). |
+| `-Drmlui=auto\|enabled\|disabled` | `auto` | Compile in the optional RmlUi `6.3` + FreeType 2 modern client UI (`ui_backend modern`, `USE_RMLUI`, client-only, never linked into `fntech2.ded`; uses `subprojects/rmlui.wrap` and `subprojects/freetype2.wrap` fallbacks). |
 | `-Dbuild-game=true\|false` | `false` | Opt-in build of the bundled classic reference `game<cpu>` shared library (`src/game/`). Off by default so builds stay engine-only. |
 | `-Dbuild-rerelease-game=true\|false` | `false` | Opt-in build of the `subprojects/rerelease-game` submodule (requires `git submodule update --init subprojects/rerelease-game`). Off by default so builds stay engine-only. |
-| `-Dunit-tests=true\|false` | `true` | Build and register Meson C/C++ unit tests (`game_profile_tests`, `q1_compat_tests`, `q2_classic_compat_tests`, `kmq2_abi_tests`, `skm_tests`, `input_policy_tests`, `aspect_tests`, `sdl3_tests`, `renderer_tests`, `launcher_core_tests`, `bot_*_tests`, etc.). |
+| `-Dunit-tests=true\|false` | `true` | Build and register Meson C/C++ unit tests (`game_profile_tests`, `q1_compat_tests`, `q2_classic_compat_tests`, `kmq2_abi_tests`, `skm_tests`, `input_policy_tests`, `presets_tests`, `rmlui_core_tests`, `aspect_tests`, `sdl3_tests`, `renderer_tests`, `launcher_core_tests`, `bot_*_tests`, etc.) plus the standalone `rmlui_bench` microbenchmark when `-Drmlui` is enabled. |
 | `-Dbase-game=baseq2` | `baseq2` | Default base game directory name. |
 | `-Dsdl3=auto\|enabled\|disabled` | `auto` | SDL3 video, input, launcher, and audio backend. |
 | `-Dopenal=auto\|enabled\|disabled` | `auto` | OpenAL spatial sound backend (with reverb support). |

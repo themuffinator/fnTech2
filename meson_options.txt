@@ -141,6 +141,11 @@ option('packetdup-hack',
   value: false,
   description: 'Server side packet duplication hack')
 
+option('rmlui',
+  type: 'feature',
+  value: 'auto',
+  description: 'Build optional RmlUi 6.3 modern UI alternative (client only)')
+
 option('save-games',
   type: 'boolean',
   value: true,

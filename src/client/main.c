@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_main.c  -- client main loop
 
 #include "client.h"
+#include "client/presets.h"
 #include "common/game_manager.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
@@ -2806,6 +2807,7 @@ static void CL_InitLocal(void)
     CL_InitDownloads();
     CL_Wheel_Init();
     CL_GTV_Init();
+    Presets_Init();
 
     if (Com_GameIsQ1()) {
         for (const cmdreg_t *reg = c_client; reg->name; reg++) {
@@ -3535,6 +3537,8 @@ unsigned CL_Frame(unsigned msec)
         }
 
         Q1_CL_Frame((double)main_extra * 0.001);
+        Presets_Frame(cls.realtime);
+        UI_Frame(main_extra);
 
         if (ref_frame) {
             Con_RunConsole();
@@ -3605,6 +3609,7 @@ unsigned CL_Frame(unsigned msec)
     // Update hit marker status from cgame
     CL_UpdateHitMarkers();
 
+    Presets_Frame(cls.realtime);
     UI_Frame(main_extra);
 
     if (ref_frame) {
@@ -3823,6 +3828,7 @@ void CL_Shutdown(void)
     S_Shutdown();
     IN_Shutdown();
     Con_Shutdown();
+    Presets_Shutdown();
     CL_ShutdownRefresh();
     CL_WriteConfig();
     CG_Unload();

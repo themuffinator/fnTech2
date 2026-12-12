@@ -63,9 +63,21 @@ typedef struct refexport_s {
     void (*DrawStretchRaw)(int x, int y, int w, int h);
     void (*UpdateRawPic)(int pic_w, int pic_h, const uint32_t *pic);
     bool (*UpdateImageRGBA)(qhandle_t handle, int width, int height, const byte *pic);
+    bool (*UpdateImageRGBASubRect)(qhandle_t handle, int x, int y, int width, int height, const byte *pic);
     void (*TileClear)(int x, int y, int w, int h, qhandle_t pic);
     void (*DrawFill8)(int x, int y, int w, int h, int c);
     void (*DrawFill32)(int x, int y, int w, int h, color_t color);
+    r_ui_geom_t (*UI_CompileGeometry)(const r_ui_vertex_t *verts, uint32_t num_verts,
+                                      const uint32_t *indices, uint32_t num_indices);
+    void (*UI_RenderGeometry)(r_ui_geom_t geom, float tx, float ty,
+                              const float *transform_4x4, qhandle_t texture,
+                              r_ui_blend_t blend, const clipRect_t *scissor_px);
+    void (*UI_ReleaseGeometry)(r_ui_geom_t geom);
+    void (*UI_DrawGeometry)(const r_ui_vertex_t *verts, uint32_t num_verts,
+                            const uint32_t *indices, uint32_t num_indices,
+                            float tx, float ty, const float *transform_4x4,
+                            qhandle_t texture, r_ui_blend_t blend,
+                            const clipRect_t *scissor_px);
 
     void (*BeginFrame)(void);
     void (*EndFrame)(void);

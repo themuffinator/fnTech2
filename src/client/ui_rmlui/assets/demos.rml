@@ -1,0 +1,53 @@
+<rml>
+<head>
+    <title>Demos</title>
+    <link type="text/rcss" href="base.rcss" />
+    <link type="text/rcss" href="theme.rcss" />
+</head>
+<body data-model="ui">
+<div class="backdrop" data-class-opaque-backing="opaque_backing" data-class-high-contrast="high_contrast" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+    <div class="shell">
+        <div class="header">
+            <div class="brand-group">
+                <div class="screen-title">DEMOS &amp; REPLAYS</div>
+                <div class="pill pill-accent">{{demos_total_label}}</div>
+            </div>
+            <div class="toolbar">
+                <input type="text" class="text-input" data-value="demos_filter" placeholder="Filter demos..." />
+                <div class="btn btn-sm" data-event-click="action('back')">Back</div>
+            </div>
+        </div>
+
+        <div class="content-pane">
+            <div class="table-header">
+                <div class="col-grow">DEMO FILE</div>
+                <div class="col-md">FORMAT</div>
+                <div class="col-sm">PLAY</div>
+            </div>
+            <div class="table-row" data-for="d : vis_demos" data-event-click="play_demo(d.name)">
+                <div class="col-grow">{{d.name}}</div>
+                <div class="col-md">{{d.ext}}</div>
+                <div class="col-sm">PLAY &gt;</div>
+            </div>
+            <div class="card" data-if="vis_demos.size == 0">
+                <div class="card-title">No demos found</div>
+                <div class="card-meta">Record a demo with `record &lt;name&gt;` or place `.dm2`/`.dem` files under `demos/`.</div>
+            </div>
+            <div class="toolbar">
+                <div class="btn btn-sm" data-event-click="scroll_list('demos', -10)">Page Up</div>
+                <div class="btn btn-sm" data-event-click="scroll_list('demos', 10)">Page Down</div>
+                <div class="subtitle">{{demos_window_label}}</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="prompt-bar">
+        <div class="prompt-items">
+            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Play Demo</span></div>
+            <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back</span></div>
+        </div>
+        <div>{{demos_window_label}}</div>
+    </div>
+</div>
+</body>
+</rml>

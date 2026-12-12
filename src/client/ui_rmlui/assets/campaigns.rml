@@ -1,0 +1,62 @@
+<rml>
+<head>
+    <title>Campaigns &amp; Maps</title>
+    <link type="text/rcss" href="base.rcss" />
+    <link type="text/rcss" href="theme.rcss" />
+</head>
+<body data-model="ui">
+<div class="backdrop" data-class-opaque-backing="opaque_backing" data-class-high-contrast="high_contrast" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+    <div class="shell">
+        <div class="header">
+            <div class="brand-group">
+                <div class="screen-title">CAMPAIGNS &amp; MAPS</div>
+                <div class="pill pill-accent">{{profile_title}}</div>
+                <div class="pill">{{maps_total_label}}</div>
+            </div>
+            <div class="toolbar">
+                <input type="text" class="text-input" data-value="maps_filter" placeholder="Filter maps..." />
+                <div class="btn btn-sm" data-event-click="action('back')">Back</div>
+            </div>
+        </div>
+
+        <div class="split-main">
+            <div class="tab-rail">
+                <div class="section-label">DIFFICULTY</div>
+                <div class="tab-btn" data-class-active="skill_level == 0" data-event-click="set_skill(0)"><span>Easy</span><span>0</span></div>
+                <div class="tab-btn" data-class-active="skill_level == 1" data-event-click="set_skill(1)"><span>Medium</span><span>1</span></div>
+                <div class="tab-btn" data-class-active="skill_level == 2" data-event-click="set_skill(2)"><span>Hard</span><span>2</span></div>
+                <div class="tab-btn" data-class-active="skill_level == 3" data-event-click="set_skill(3)"><span>Nightmare</span><span>3</span></div>
+                <div class="section-label">SCROLL</div>
+                <div class="btn btn-sm" data-event-click="scroll_list('maps', -8)">Page Up</div>
+                <div class="btn btn-sm" data-event-click="scroll_list('maps', 8)">Page Down</div>
+            </div>
+
+            <div class="content-pane">
+                <div class="table-header">
+                    <div class="col-grow">MAP / EPISODE</div>
+                    <div class="col-md">BSP NAME</div>
+                    <div class="col-sm">ACTION</div>
+                </div>
+                <div class="table-row" data-for="m : vis_maps" data-event-click="launch_map(m.bsp)">
+                    <div class="col-grow">{{m.title}}</div>
+                    <div class="col-md">{{m.bsp}}</div>
+                    <div class="col-sm">PLAY &gt;</div>
+                </div>
+                <div class="card" data-if="vis_maps.size == 0">
+                    <div class="card-title">No maps match your filter</div>
+                    <div class="card-meta">Verify that your profile basedir contains game archives or clear the search filter.</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="prompt-bar">
+        <div class="prompt-items">
+            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Start Map</span></div>
+            <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back</span></div>
+        </div>
+        <div>Skill: {{skill_label}}  |  {{maps_window_label}}</div>
+    </div>
+</div>
+</body>
+</rml>

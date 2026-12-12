@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_scrn.c -- master for refresh, status bar, console, chat, notify, etc
 
 #include "client.h"
+#include "client/ui_modern.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
 #include "shared/kmq2_game.h"
@@ -2313,13 +2314,17 @@ static void SCR_Draw2D(void)
     if (scr_debuggraph->integer || scr_timegraph->integer || scr_netgraph->integer)
         SCR_DrawDebugGraph();
 
-    /* Draw cgame HUD elements
+    /* Draw optional modern RmlUi HUD or classic cgame HUD elements
      * Note: a scaling factor of 1 is fine, we're passing a "pre-scale" HUD rect
      * and the drawing functions do the scaling */
-    float safe_zone = Q_clipf(scr_safe_zone->value, 0.0f, 0.25f);
-    vrect_t hud_rect = {0, 0, scr.hud_width, scr.hud_height};
-    vrect_t hud_safe = {Q_rint(scr.hud_width * safe_zone), Q_rint(scr.hud_height * safe_zone)};
-    cgame->DrawHUD(0, &cl.cgame_data, hud_rect, hud_safe, 1, 0, &cl.frame.ps);
+    bool modern_hud = UI_Modern_DrawHud(cls.realtime);
+    R_SetScale(scr.hud_scale);
+    if (!modern_hud) {
+        float safe_zone = Q_clipf(scr_safe_zone->value, 0.0f, 0.25f);
+        vrect_t hud_rect = {0, 0, scr.hud_width, scr.hud_height};
+        vrect_t hud_safe = {Q_rint(scr.hud_width * safe_zone), Q_rint(scr.hud_height * safe_zone)};
+        cgame->DrawHUD(0, &cl.cgame_data, hud_rect, hud_safe, 1, 0, &cl.frame.ps);
+    }
 
     CL_Carousel_Draw();
 
@@ -2350,7 +2355,9 @@ static void SCR_DrawActive(void)
     if (Com_GameIsQ1()) {
         Q1_CL_RenderScene();
         if (scr_draw2d->integer > 0) {
-            Q1_CL_Draw2D();
+            if ((cls.key_dest & KEY_MENU) || !UI_Modern_DrawHud(cls.realtime)) {
+                Q1_CL_Draw2D();
+            }
         }
         return;
     }
@@ -2361,7 +2368,9 @@ static void SCR_DrawActive(void)
 
     // draw black background if not active
     if (cls.state < ca_active) {
-        R_DrawFill8(0, 0, r_config.width, r_config.height, 0);
+        if (!(R_IsVulkan() && UI_Modern_IsActive())) {
+            R_DrawFill8(0, 0, r_config.width, r_config.height, 0);
+        }
         return;
     }
 

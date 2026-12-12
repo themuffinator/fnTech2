@@ -89,6 +89,8 @@ in `subprojects/`:
 - `ffmpeg.wrap` (LGPL-2.1-or-later / GPL-2.0-or-later configuration)
 - `khr-headers.wrap` (Apache-2.0 / MIT Khronos registry headers)
 - `imgui.wrap` (MIT License, Dear ImGui `v1.92.9b` from [ocornut/imgui](https://github.com/ocornut/imgui), used by `fntech2-launcher`)
+- `rmlui.wrap` (MIT License, RmlUi `6.3` from [mikke89/RmlUi](https://github.com/mikke89/RmlUi), with clean-room Meson build definition in `subprojects/packagefiles/rmlui/meson.build`; used exclusively by the optional `fntech2` modern UI when `-Drmlui` is enabled and never linked into `fntech2.ded`; openQ4 is referenced solely for architectural/UX inspiration with zero copied code or assets)
+- `freetype2.wrap` (FreeType License / GPL-2.0-or-later, FreeType `2.15.0` from [freetype.org](https://freetype.org/) via Meson WrapDB; used exclusively by the optional `fntech2` RmlUi font engine and never linked into `fntech2.ded`)
 - `recastnavigation.wrap` (zlib License, `Recast` and `Detour` libraries from [recastnavigation/recastnavigation](https://github.com/recastnavigation/recastnavigation))
 - `fmt.wrap` / `jsoncpp.wrap` (used only when optional `build-rerelease-game`
   is explicitly enabled)

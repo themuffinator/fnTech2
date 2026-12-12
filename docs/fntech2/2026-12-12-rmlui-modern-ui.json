@@ -1,0 +1,145 @@
+{
+  "date": "2026-12-12",
+  "record": "2026-12-12-rmlui-modern-ui",
+  "version": "0.1.0",
+  "branch": "feat/rmlui-modern-ui",
+  "base_commit": "f608448369d056b6d671c82a212728c1c497c4da",
+  "third_party_dependencies": {
+    "rmlui": {
+      "version": "6.3",
+      "license": "MIT",
+      "wrap": "subprojects/rmlui.wrap",
+      "build_overlay": "subprojects/packagefiles/rmlui/meson.build",
+      "linked_targets": ["fntech2.exe", "rmlui_core_tests.exe", "rmlui_bench.exe"],
+      "excluded_targets": ["fntech2.ded.exe"]
+    },
+    "freetype2": {
+      "version": "2.15.0",
+      "license": "FTL OR GPL-2.0-or-later",
+      "wrap": "subprojects/freetype2.wrap",
+      "excluded_targets": ["fntech2.ded.exe"]
+    },
+    "openq4_inspiration": {
+      "url": "https://github.com/themuffinator/openQ4",
+      "usage": "architectural-and-ux-inspiration-only",
+      "copied_code_or_assets": false
+    }
+  },
+  "host": {
+    "platform": "Windows",
+    "arch": "x86_64",
+    "compiler": "MSVC 19.50.35724",
+    "gpus": {
+      "opengl": "Intel(R) Iris(R) Xe Graphics",
+      "vulkan": "NVIDIA GeForce RTX 4060 Laptop GPU"
+    }
+  },
+  "builds": [
+    {
+      "build_dir": "meson/build/win64-dev",
+      "arch": "x86_64",
+      "rmlui_option": "enabled",
+      "meson_tests_passed": 16,
+      "meson_tests_failed": 0,
+      "fntech2_ded_contains_rmlui": false,
+      "fntech2_ded_contains_freetype": false,
+      "status": "pass"
+    },
+    {
+      "build_dir": "meson/build/win64-normlui",
+      "arch": "x86_64",
+      "rmlui_option": "disabled",
+      "targets": ["fntech2.exe", "presets_tests.exe"],
+      "presets_tests_status": "pass",
+      "fntech2_contains_rmlui": false,
+      "fntech2_contains_freetype": false,
+      "status": "pass"
+    }
+  ],
+  "pytest": {
+    "passed": 71,
+    "failed": 0
+  },
+  "benchmarks": {
+    "rmlui_bench": {
+      "resolutions": ["1280x720", "1920x1080", "2560x1440", "3840x2160"],
+      "screens_measured": 32,
+      "hud_runs_measured": 4,
+      "rest_layout_passes_total": 0,
+      "max_rest_p50_ms": 0.067,
+      "max_rest_p95_ms": 0.1620,
+      "max_warm_open_ms": 3.338,
+      "max_subsequent_cold_open_ms": 11.96,
+      "first_font_title_cold_open_ms_range": [28.46, 47.77],
+      "max_coalesced_draws": 64,
+      "hud_coalesced_draws": 13,
+      "max_vertices": 5512,
+      "hud_vertices_range": [396, 492],
+      "active_data_for_p95_ms_range_settings": [18.459, 23.900],
+      "active_data_for_p95_ms_range_multiplayer": [3.751, 19.978],
+      "budgets_ok": true
+    }
+  },
+  "runtime_probes": {
+    "classic_zero_cost_q2re_gl": {
+      "profile": "q2re",
+      "renderer": "opengl",
+      "backend": "classic",
+      "initialized": false,
+      "status": "pass"
+    },
+    "modern_q2re_opengl": {
+      "profile": "q2re",
+      "renderer": "opengl",
+      "gpu": "Intel(R) Iris(R) Xe Graphics",
+      "geometry": "1280x720",
+      "rest_cpu_update_ms": 0.0,
+      "rest_cpu_render_ms": 0.9440,
+      "rest_layout_passes": 0,
+      "raw_draws": 80,
+      "coalesced_draws": 64,
+      "vertices": 4560,
+      "live_backend_toggle_modern_classic_modern": "pass",
+      "live_3d_player_preview": "pass",
+      "modern_hud_base1": "pass",
+      "status": "pass"
+    },
+    "modern_q2re_vulkan_validation": {
+      "profile": "q2re",
+      "renderer": "vulkan",
+      "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "validation_layers": "VK_LAYER_KHRONOS_validation",
+      "vuid_errors": 0,
+      "geometry": "1280x720",
+      "rest_cpu_update_ms": 0.0,
+      "rest_cpu_render_ms": 0.1130,
+      "post_switch_rest_cpu_render_ms": 0.1590,
+      "rest_layout_passes": 0,
+      "raw_draws": 80,
+      "coalesced_draws": 64,
+      "vertices": 4560,
+      "live_renderer_switch_vk_gl_vk": "pass",
+      "live_3d_player_preview": "pass",
+      "modern_hud_base1": "pass",
+      "status": "pass"
+    },
+    "modern_q1_gl_and_vk": {
+      "profile": "q1",
+      "theme": "theme_q1.rcss",
+      "renderers_verified": ["opengl", "vulkan"],
+      "status": "pass"
+    }
+  },
+  "roadmap_updates": [
+    { "task": "UXLN-04", "status": "Closed" },
+    { "task": "UXLN-05", "status": "Closed" },
+    { "task": "UXLN-06", "status": "Partial" },
+    { "task": "UXLN-07", "status": "Partial" }
+  ],
+  "open_items": [
+    "Replace data-for DOM rebuilds on settings tabs and virtualized lists with fixed-slot row mutations to bring active p95 <= 2.0 ms (UXLN-06)",
+    "Pre-warm or stagger initial FreeType font atlas rasterization so first cold screen open <= 16 ms (UXLN-06)",
+    "Implement GPU 2D SDF rounded-rect/border shader decorator, bounded offscreen layer/blur pool, and Com_QueueAsyncWork off-thread RML/RCSS parsing (UXLN-06)",
+    "Savegame screenshot thumbnails, physical gamepad hardware verification, Win32 x86 & Linux x64 builds/runs, mod overlay breadth (q2/dday/aqtion/paintball2), and ui_backend modern default graduation (UXLN-07)"
+  ]
+}

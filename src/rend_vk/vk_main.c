@@ -6312,6 +6312,39 @@ static bool VK_R_UpdateImageRGBA(qhandle_t handle, int width, int height, const 
     return VK_UI_UpdateImageRGBA(handle, width, height, pic);
 }
 
+static bool VK_R_UpdateImageRGBASubRect(qhandle_t handle, int x, int y, int width, int height, const byte *pic)
+{
+    return VK_UI_UpdateImageRGBASubRect(handle, x, y, width, height, pic);
+}
+
+static r_ui_geom_t VK_R_UI_CompileGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
+                                           const uint32_t *indices, uint32_t num_indices)
+{
+    return VK_UI_CompileGeometry(verts, num_verts, indices, num_indices);
+}
+
+static void VK_R_UI_RenderGeometry(r_ui_geom_t geom, float tx, float ty,
+                                   const float *transform_4x4, qhandle_t texture,
+                                   r_ui_blend_t blend, const clipRect_t *scissor_px)
+{
+    VK_UI_RenderGeometry(geom, tx, ty, transform_4x4, texture, blend, scissor_px);
+}
+
+static void VK_R_UI_ReleaseGeometry(r_ui_geom_t geom)
+{
+    VK_UI_ReleaseGeometry(geom);
+}
+
+static void VK_R_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
+                                 const uint32_t *indices, uint32_t num_indices,
+                                 float tx, float ty, const float *transform_4x4,
+                                 qhandle_t texture, r_ui_blend_t blend,
+                                 const clipRect_t *scissor_px)
+{
+    VK_UI_DrawGeometry(verts, num_verts, indices, num_indices,
+                       tx, ty, transform_4x4, texture, blend, scissor_px);
+}
+
 static void VK_R_TileClear(int x, int y, int w, int h, qhandle_t pic)
 {
     VK_UI_TileClear(x, y, w, h, pic);
@@ -6543,9 +6576,14 @@ static const refexport_t vk_ref_export = {
     .DrawStretchRaw = VK_R_DrawStretchRaw,
     .UpdateRawPic = VK_R_UpdateRawPic,
     .UpdateImageRGBA = VK_R_UpdateImageRGBA,
+    .UpdateImageRGBASubRect = VK_R_UpdateImageRGBASubRect,
     .TileClear = VK_R_TileClear,
     .DrawFill8 = VK_R_DrawFill8,
     .DrawFill32 = VK_R_DrawFill32,
+    .UI_CompileGeometry = VK_R_UI_CompileGeometry,
+    .UI_RenderGeometry = VK_R_UI_RenderGeometry,
+    .UI_ReleaseGeometry = VK_R_UI_ReleaseGeometry,
+    .UI_DrawGeometry = VK_R_UI_DrawGeometry,
     .BeginFrame = VK_R_BeginFrame,
     .EndFrame = VK_R_EndFrame,
     .ModeChanged = VK_R_ModeChanged,

@@ -189,15 +189,22 @@ upstream-clean.
     planar `gl_shadows` stencil projection, bloom/DOF/HDR/color correction/CRT
     post-processing, logical `.wal`/`.pcx` override dimensions, and
     `common/aspect.h` parity. Optional path tracing remains future roadmap work.
-- **UI**: `src/client/ui/` provides the classic built-in menu framework
-  (`fntech2.menu`, `mapdb.json` episode/level browser, demo/server browsers)
-  alongside `src/client/wheel.c` (rerelease weapon wheel and carousel) and
-  `src/q1/q1_menu.c` (`q1` retail `gfx/*.lmp` menus). Planned modern UI work
-  ([`RMLUI_MODERN_UI.md`](RMLUI_MODERN_UI.md), `UXLN-04`–`UXLN-07`) adds a
-  shared vanilla-to-modern experience preset & transactional settings engine
-  plus an openQ4-inspired, MIT-licensed RmlUi 6.3 modern UI alternative behind
-  a narrow `extern "C"` client facade (`ui_backend classic|modern`) with zero
-  overhead when disabled and automatic per-screen fallback to classic menus.
+- **UI & Presets**: `src/client/presets.c` (`inc/client/presets.h`) owns the
+  shared 7-tier vanilla-to-modern experience preset ladder (`Vanilla / Purist`
+  through `Ultra`), truthful live hardware auto-detect, 15-second Keep-or-Revert
+  transactional display guard, per-row reset marks, and dependent-row
+  capability gates across console, classic UI, and modern UI. `src/client/ui/`
+  provides the classic built-in menu framework (`fntech2.menu`, `mapdb.json`
+  episode/level browser, demo/server browsers) alongside `src/client/wheel.c`
+  (rerelease weapon wheel and carousel) and `src/q1/q1_menu.c` (`q1` retail
+  `gfx/*.lmp` menus). When built with `-Drmlui`, `src/client/ui_rmlui/`
+  exposes an opt-in MIT `RmlUi 6.3` + FreeType 2 modern UI alternative behind a
+  narrow `extern "C"` client facade (`inc/client/ui_modern.h`, `ui_backend
+  classic|modern`, defaulting to `classic` with zero overhead when inactive)
+  driven by symmetric OpenGL (`src/refresh/draw.c`) and Vulkan
+  (`src/rend_vk/vk_ui.c`) `refexport_t` 2D geometry and sub-rect upload hooks
+  ([`RMLUI_MODERN_UI.md`](RMLUI_MODERN_UI.md),
+  [2026-12-12 record](2026-12-12-rmlui-modern-ui.md)).
 - **Audio**: `src/client/sound/` provides OpenAL Soft with EFX reverb
   (`al_reverb`), software DMA fallback (`src/client/sound/dma.c`), and
   FFmpeg-backed Ogg Vorbis / PCM music (`src/client/sound/ogg.c`).
@@ -242,9 +249,10 @@ upstream-clean.
 
 - `meson test -C <builddir>` runs C/C++ unit tests (`game_profile_tests`,
   `q2_classic_compat_tests`, `kmq2_abi_tests`, `skm_tests`, `q1_compat_tests`,
-  `input_policy_tests`, `aspect_tests`, `sdl3_tests`, `renderer_tests`,
-  `launcher_core_tests`, `bot_core_tests`, `bot_nav_tests`, `bot_combat_tests`,
-  `libpng:pngtest`).
+  `input_policy_tests`, `presets_tests`, `rmlui_core_tests`, `aspect_tests`,
+  `sdl3_tests`, `renderer_tests`, `launcher_core_tests`, `bot_core_tests`,
+  `bot_nav_tests`, `bot_combat_tests`, `libpng:pngtest`); `rmlui_bench`
+  benchmarks RmlUi frame and layout budgets across 720p–4K.
 - `tests/bot_soak_test.py` runs headless multi-bot soak and p95 frame-time
   verification against user-supplied retail installations with isolated
   `.tmp/` home directories.

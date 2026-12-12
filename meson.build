@@ -172,6 +172,7 @@ client_src = [
   'src/client/parse.c',
   'src/client/precache.c',
   'src/client/predict.c',
+  'src/client/presets.c',
   'src/client/refresh.c',
   'src/client/screen.c',
   'src/client/sound/main.c',
@@ -216,7 +217,9 @@ client_src = [
   'inc/client/input.h',
   'inc/client/input_policy.h',
   'inc/client/keys.h',
+  'inc/client/presets.h',
   'inc/client/ui.h',
+  'inc/client/ui_modern.h',
   'inc/client/video.h',
 
   'inc/client/sound/dma.h',
@@ -759,6 +762,70 @@ if get_option('client-ui')
   config.set10('USE_UI', true)
 endif
 
+rmlui_opt = get_option('rmlui')
+rmlui_built = false
+rmlui_runtime_dep = disabler()
+if not rmlui_opt.disabled() and get_option('client-ui')
+  rmlui_dep = dependency('rmlui',
+    fallback:        ['rmlui', 'rmlui_dep'],
+    default_options: fallback_opt,
+    required:        rmlui_opt,
+  )
+  if rmlui_dep.found()
+    prog_pack_rmlui = find_program('python3', 'python')
+    rmlui_asset_files = files(
+      'src/client/ui_rmlui/assets/base.rcss',
+      'src/client/ui_rmlui/assets/theme_q2.rcss',
+      'src/client/ui_rmlui/assets/theme_q1.rcss',
+      'src/client/ui_rmlui/assets/theme_tactical.rcss',
+      'src/client/ui_rmlui/assets/title.rml',
+      'src/client/ui_rmlui/assets/settings.rml',
+      'src/client/ui_rmlui/assets/campaigns.rml',
+      'src/client/ui_rmlui/assets/multiplayer.rml',
+      'src/client/ui_rmlui/assets/saves.rml',
+      'src/client/ui_rmlui/assets/demos.rml',
+      'src/client/ui_rmlui/assets/mods.rml',
+      'src/client/ui_rmlui/assets/player.rml',
+      'src/client/ui_rmlui/assets/hud.rml',
+    )
+    rmlui_assets_h = custom_target(
+      'rml_assets_embed.h',
+      output:  'rml_assets_embed.h',
+      input:   rmlui_asset_files,
+      command: [prog_pack_rmlui, meson.current_source_dir() / 'scripts/pack_rmlui_assets.py', '@OUTPUT@', '@INPUT@'],
+    )
+    rmlui_cpp_args = ['-DHAVE_CONFIG_H']
+    if win32
+      rmlui_cpp_args += '-D_USE_MATH_DEFINES'
+    endif
+    if cpp.get_id() == 'msvc'
+      rmlui_cpp_args += ['/wd4244', '/wd4305', '/wd4267', '/wd4018', '/D_CRT_SECURE_NO_WARNINGS']
+    endif
+    rmlui_runtime_lib = static_library('fntech2_rmlui',
+      ['src/client/ui_rmlui/rml_runtime.cpp', rmlui_assets_h],
+      dependencies:          [rmlui_dep],
+      include_directories:   ['inc', 'src/client/ui_rmlui', 'version'],
+      gnu_symbol_visibility: 'hidden',
+      cpp_args:              rmlui_cpp_args,
+      install:               false,
+    )
+    rmlui_runtime_dep = declare_dependency(
+      link_with:           rmlui_runtime_lib,
+      include_directories: ['inc', 'src/client/ui_rmlui'],
+      dependencies:        [rmlui_dep],
+    )
+    client_src += [
+      'src/client/ui_rmlui/rml_bridge.cpp',
+      'src/client/ui_rmlui/rml_host.c',
+    ]
+    client_deps += [rmlui_runtime_dep]
+    config.set10('USE_RMLUI', true)
+    rmlui_built = true
+  endif
+elif rmlui_opt.enabled()
+  error('RmlUi modern UI requires -Dclient-ui=true')
+endif
+
 if get_option('software-sound').require(win32 or sdl3.found()).allowed()
   client_src += 'src/client/sound/dma.c'
   if sdl3.found()
@@ -1133,6 +1200,38 @@ if get_option('unit-tests')
     install: false,
   )
   test('bot_combat_tests', bot_combat_tests)
+
+  presets_tests = executable('presets_tests',
+    'tests/presets_tests.c',
+    'src/client/presets.c',
+    include_directories: ['inc', 'version'],
+    c_args: ['-DFNTECH2_PRESETS_TEST_ONLY=1'],
+    install: false,
+  )
+  test('presets_tests', presets_tests)
+
+  if rmlui_built
+    rmlui_core_tests = executable('rmlui_core_tests',
+      'tests/rmlui_core_tests.cpp',
+      'src/client/presets.c',
+      dependencies: [rmlui_runtime_dep],
+      include_directories: ['inc', 'src/client/ui_rmlui', 'version'],
+      c_args: ['-DFNTECH2_PRESETS_TEST_ONLY=1'],
+      cpp_args: rmlui_cpp_args,
+      install: false,
+    )
+    test('rmlui_core_tests', rmlui_core_tests)
+
+    rmlui_bench = executable('rmlui_bench',
+      'tests/rmlui_bench.cpp',
+      'src/client/presets.c',
+      dependencies: [rmlui_runtime_dep],
+      include_directories: ['inc', 'src/client/ui_rmlui', 'version'],
+      c_args: ['-DFNTECH2_PRESETS_TEST_ONLY=1'],
+      cpp_args: rmlui_cpp_args,
+      install: false,
+    )
+  endif
 endif
 
 config.set('REVISION',            0)
@@ -1214,6 +1313,7 @@ summary({
   'mvd-server'         : config.get('USE_MVD_SERVER', 0) != 0,
   'openal'             : config.get('USE_OPENAL', 0) != 0,
   'packetdup-hack'     : config.get('USE_PACKETDUP', 0) != 0,
+  'rmlui'              : config.get('USE_RMLUI', 0) != 0,
   'save-games'         : config.get('USE_SAVEGAMES', 0) != 0,
   'sdl3'               : config.get('USE_SDL', '') != '',
   'software-sound'     : config.get('USE_SNDDMA', 0) != 0,

@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "ui.h"
+#include "client/ui_modern.h"
 #include "common/files.h"
 #include "common/net/net.h"
 #include "client/video.h"
@@ -212,6 +213,8 @@ A server status response has been received, validated and parsed.
 */
 void UI_StatusEvent(const serverStatus_t *status)
 {
+    UI_Modern_StatusEvent(status);
+
     serverslot_t *slot;
     char *hostname;
     const char *host, *mod, *map, *maxclients;
@@ -326,6 +329,8 @@ An ICMP destination-unreachable error has been received.
 */
 void UI_ErrorEvent(const netadr_t *from)
 {
+    UI_Modern_ErrorEvent(from);
+
     serverslot_t *slot;
     netadr_t address;
     char *hostname;
@@ -688,6 +693,8 @@ UI_Frame
 */
 void UI_Frame(int msec)
 {
+    UI_Modern_Frame(msec);
+
     serverslot_t *slot;
 
     if (!m_servers.pingstage)

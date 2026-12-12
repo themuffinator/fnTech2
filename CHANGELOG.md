@@ -81,3 +81,13 @@ rules.
   cross-backend SDL3 gamepad subsystem** ([input rework](docs/fntech2/2026-12-12-input-system-rework.md)),
   upgraded Q2RE weapon/inventory wheels & optical bokeh DOF, and OpenAL Soft
   WASAPI / EFX reverb / Ogg music fixes.
+- Add the shared **vanilla-to-modern experience preset & transactional settings
+  engine** (`UXLN-04`: `Vanilla / Purist` through `Ultra`, hardware auto-detect,
+  15 s Keep-or-Revert display guard, reset marks, capability gates) and an
+  opt-in MIT **`RmlUi 6.3` + FreeType 2 modern client UI** (`UXLN-05`, initial
+  `UXLN-06`/`UXLN-07`, `-Drmlui=auto|enabled|disabled`, `ui_backend
+  classic|modern` defaulting to `classic` with zero classic overhead and zero
+  dedicated-server linkage, symmetric OpenGL & Vulkan `refexport_t` 2D geometry
+  bridge, 9 screens, 3 profile themes, live 3D Player Setup, optional Modern
+  HUD, `presets_tests`, `rmlui_core_tests`, and `rmlui_bench`;
+  [record](docs/fntech2/2026-12-12-rmlui-modern-ui.md)).

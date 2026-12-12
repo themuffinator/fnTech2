@@ -97,12 +97,15 @@ fnTech3 unified feature set:
 - **Diagnostics, demos & security** — persistent autocompleting console, HTTP
   downloads via libcurl, demo seeking and multiview demos (MVD/GTV), and strict
   untrusted-input hardening.
-- **Vanilla-to-modern presets & RmlUi modern UI *(planned)*** — catering for
-  every player from purist retail/retro configurations up to competitive and
-  modern remastered play, with a planned transactional preset/settings engine
-  and an openQ4-inspired, MIT-licensed RmlUi 6.3 modern UI alternative
-  (`ui_backend classic|modern`) coexisting alongside classic `fntech2.menu` and
-  Quake 1 `.lmp` menus ([RmlUi Modern UI Plan](docs/fntech2/RMLUI_MODERN_UI.md)).
+- **Vanilla-to-modern presets & RmlUi modern UI *(opt-in `ui_backend modern`)*** —
+  catering for every player from purist retail/retro configurations up to
+  competitive and modern remastered play via a shared 7-tier preset &
+  transactional settings engine (`Vanilla / Purist` through `Ultra`, 15 s
+  Keep-or-Revert guard) and an opt-in, MIT-licensed RmlUi 6.3 + FreeType 2
+  modern UI (`ui_backend classic|modern`, defaulting to `classic` with zero
+  overhead) coexisting alongside classic `fntech2.menu` and Quake 1 `.lmp`
+  menus on OpenGL and Vulkan ([RmlUi Modern UI](docs/fntech2/RMLUI_MODERN_UI.md),
+  [2026-12-12 record](docs/fntech2/2026-12-12-rmlui-modern-ui.md)).
 
 ## 3. Getting Started
 
@@ -184,10 +187,10 @@ record.
   Ninja on Windows and Linux.
 - [Architecture Overview](docs/fntech2/ARCHITECTURE.md) — profiles, boundaries,
   `q2proto`, filesystem, renderers, and verification.
-- [Vanilla-to-Modern Presets & RmlUi Modern UI Plan](docs/fntech2/RMLUI_MODERN_UI.md) —
-  planned experience preset spectrum (`Vanilla / Purist` through `Ultra`),
-  transactional settings engine, and openQ4-inspired RmlUi 6.3 architecture and
-  optimization budgets.
+- [Vanilla-to-Modern Presets & RmlUi Modern UI](docs/fntech2/RMLUI_MODERN_UI.md) —
+  experience preset spectrum (`Vanilla / Purist` through `Ultra`),
+  transactional settings engine (`UXLN-04`), and opt-in MIT RmlUi 6.3
+  architecture and optimization budgets (`UXLN-05`–`UXLN-07`).
 - [Compatibility Ledger](docs/fntech2/COMPATIBILITY.md) — unified goal,
   evidence levels, gate matrices, and release sign-off rules.
 - [Development Roadmap](docs/fntech2/ROADMAP.md) — active engineering tracks

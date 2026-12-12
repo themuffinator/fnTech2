@@ -127,7 +127,9 @@ void GL_CommonStateBits(glStateBits_t bits)
     if (diff & GLS_BLEND_MASK) {
         if (bits & GLS_BLEND_MASK) {
             qglEnable(GL_BLEND);
-            if (bits & GLS_BLEND_BLEND)
+            if (bits & GLS_BLEND_PREMUL)
+                qglBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            else if (bits & GLS_BLEND_BLEND)
                 qglBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             else if (bits & GLS_BLEND_ADD)
                 qglBlendFunc(GL_SRC_ALPHA, GL_ONE);
