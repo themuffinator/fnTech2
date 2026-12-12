@@ -370,7 +370,7 @@ static void setup_frame_scale(const model_t *model)
     }
 }
 
-static void setup_color(void)
+static void setup_color(bool need_ground_point)
 {
     uint64_t flags = glr.ent->flags;
     float f, m;
@@ -411,7 +411,8 @@ static void setup_color(void)
     } else if (flags & RF_TRACKER) {
         VectorClear(color);
     } else {
-        const bool need_shadow_ground = gl_shadows->integer > 0 &&
+        const bool need_shadow_ground = need_ground_point &&
+            gl_shadows->integer > 0 &&
             !(flags & (RF_TRANSLUCENT | RF_WEAPONMODEL | RF_NOSHADOW));
         GL_LightPointEx(origin, color, need_shadow_ground);
 
@@ -566,7 +567,7 @@ static void draw_celshading(const uint16_t *indices, int num_indices)
     qglLineWidth(1);
 }
 
-static drawshadow_t cull_shadow(const model_t *model)
+static drawshadow_t cull_shadow(const model_t *model, bool *out_color_ready)
 {
     const cplane_t *plane;
     float radius, w;
@@ -583,7 +584,9 @@ static drawshadow_t cull_shadow(const model_t *model)
             return SHADOW_NO;
     }
 
-    setup_color();
+    setup_color(true);
+    if (out_color_ready)
+        *out_color_ready = true;
 
     if (!glr.lightpoint.surf)
         return SHADOW_NO;
@@ -1361,26 +1364,51 @@ void GL_DrawAliasModel(const model_t *model)
 
     VectorCopy(ent->origin, origin);
 
-    // cull the shadow
-    drawshadow = cull_shadow(model);
+    const float ent_radius =
+        (model->frames[newframenum].radius * frontlerp +
+         model->frames[oldframenum].radius * backlerp) * glr.entscale;
+    const bool planar_suppressed = GL_Shadow_SuppressPlanar(origin, ent_radius);
 
-    // cull the model
+    // Frustum-cull the model BEFORE any GL_LightPointEx / planar-shadow work.
     if (newframenum == oldframenum)
         cull = cull_static_model(model);
     else
         cull = cull_lerped_model(model);
+
+    bool color_ready = false;
+    drawshadow = SHADOW_NO;
     if (cull == CULL_OUT) {
+        if (planar_suppressed || !gl_shadows->integer ||
+            (ent->flags & (RF_WEAPONMODEL | RF_NOSHADOW))) {
+            GL_DebugGroupEnd(&debug_group);
+            GL_ProfileCpuEnd(&cpu);
+            return;
+        }
+        if (gl_cull_models->integer) {
+            float col_margin = max(ent_radius * 4.0f, 128.0f);
+            for (int i = 0; i < 4; i++) {
+                if (PlaneDiff(origin, &glr.frustumPlanes[i]) < -col_margin) {
+                    c.shadowsCulled++;
+                    GL_DebugGroupEnd(&debug_group);
+                    GL_ProfileCpuEnd(&cpu);
+                    return;
+                }
+            }
+        }
+        drawshadow = cull_shadow(model, &color_ready);
         if (!drawshadow) {
             GL_DebugGroupEnd(&debug_group);
             GL_ProfileCpuEnd(&cpu);
             return;
         }
         drawshadow = SHADOW_ONLY;   // still need to draw the shadow
+    } else if (!planar_suppressed) {
+        drawshadow = cull_shadow(model, &color_ready);
     }
 
-    // setup parameters common for all meshes
-    if (!drawshadow)
-        setup_color();
+    // setup parameters common for all meshes (never double-trace setup_color)
+    if (!color_ready)
+        setup_color(!planar_suppressed);
     setup_celshading();
     setup_dotshading();
     setup_shadow();

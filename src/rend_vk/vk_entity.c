@@ -7048,6 +7048,277 @@ bool VK_Entity_EmitShadowCaster(const entity_t *ent, const refdef_t *fd,
     return true;
 }
 
+bool VK_Entity_GetGpuBmodelShadowBuffer(const bsp_t *bsp,
+                                        VkBuffer *out_buffer,
+                                        uint32_t *out_stride)
+{
+    if (out_buffer) {
+        *out_buffer = VK_NULL_HANDLE;
+    }
+    if (out_stride) {
+        *out_stride = (uint32_t)sizeof(vk_bmodel_gpu_vertex_t);
+    }
+    if (!vk_entity.initialized || !bsp || !VK_Entity_EnsureBspGpuGeometry(bsp) ||
+        !vk_entity.bmodel_gpu_ready || vk_entity.bmodel_gpu_bsp != bsp ||
+        !vk_entity.bmodel_gpu_vertex_buffer) {
+        return false;
+    }
+    if (out_buffer) {
+        *out_buffer = vk_entity.bmodel_gpu_vertex_buffer;
+    }
+    return true;
+}
+
+bool VK_Entity_GetGpuBmodelShadowFace(const bsp_t *bsp, int face_index,
+                                      uint32_t *out_first_vertex,
+                                      uint32_t *out_vertex_count)
+{
+    if (!vk_entity.initialized || !bsp || !vk_entity.bmodel_gpu_ready ||
+        vk_entity.bmodel_gpu_bsp != bsp || !vk_entity.bmodel_gpu_faces ||
+        face_index < 0 || face_index >= vk_entity.bmodel_gpu_face_count) {
+        return false;
+    }
+    const vk_bmodel_gpu_face_t *face = &vk_entity.bmodel_gpu_faces[face_index];
+    if (!face->vertex_count) {
+        return false;
+    }
+    if (out_first_vertex) {
+        *out_first_vertex = face->first_vertex;
+    }
+    if (out_vertex_count) {
+        *out_vertex_count = face->vertex_count;
+    }
+    return true;
+}
+
+bool VK_Entity_GetGpuMd5WeightBuffer(VkBuffer *out_buffer, size_t *out_bytes)
+{
+    if (out_buffer) {
+        *out_buffer = VK_NULL_HANDLE;
+    }
+    if (out_bytes) {
+        *out_bytes = 0;
+    }
+#if USE_MD5
+    if (!vk_entity.initialized || !vk_entity.gpu_md5_available ||
+        !vk_entity.gpu_md5_weight_buffer ||
+        !vk_entity.gpu_md5_weight_buffer_bytes) {
+        return false;
+    }
+    if (out_buffer) {
+        *out_buffer = vk_entity.gpu_md5_weight_buffer;
+    }
+    if (out_bytes) {
+        *out_bytes = vk_entity.gpu_md5_weight_buffer_bytes;
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+static bool VK_Entity_ResolveGpuMd2Mesh(const entity_t *ent, const refdef_t *fd,
+                                        const vk_md2_t *md2,
+                                        vk_shadow_gpu_mesh_t *out_mesh,
+                                        float *out_frontlerp)
+{
+    if (!ent || !md2 || !out_mesh || !md2->gpu_ready || !md2->gpu_frame_buffer ||
+        !md2->gpu_index_buffer || !md2->num_frames || !md2->num_vertices ||
+        md2->num_indices < 3) {
+        return false;
+    }
+
+    uint32_t frame = 0;
+    uint32_t oldframe = 0;
+    float backlerp = 0.0f;
+    float frontlerp = 1.0f;
+    if (!VK_Entity_ResolveAnimationFrames(fd, md2->num_frames, ent->frame,
+                                          ent->oldframe, ent->backlerp,
+                                          &frame, &oldframe,
+                                          &backlerp, &frontlerp)) {
+        return false;
+    }
+
+    size_t frame_bytes = 0;
+    size_t new_ofs = 0;
+    size_t old_ofs = 0;
+    if (!VK_Entity_ArrayBytes(md2->num_vertices,
+                              sizeof(vk_md2_gpu_frame_vertex_t),
+                              &frame_bytes, "GPU MD2 shadow frame stride") ||
+        !VK_Entity_ArrayBytes(frame, frame_bytes, &new_ofs,
+                              "GPU MD2 shadow frame offset") ||
+        !VK_Entity_ArrayBytes(oldframe, frame_bytes, &old_ofs,
+                              "GPU MD2 shadow old-frame offset")) {
+        return false;
+    }
+
+    out_mesh->vertex_buffer = md2->gpu_frame_buffer;
+    out_mesh->index_buffer = md2->gpu_index_buffer;
+    out_mesh->new_frame_offset = (VkDeviceSize)new_ofs;
+    out_mesh->old_frame_offset = (VkDeviceSize)old_ofs;
+    out_mesh->index_count = md2->num_indices;
+    if (out_frontlerp) {
+        *out_frontlerp = frontlerp;
+    }
+    return true;
+}
+
+bool VK_Entity_ResolveGpuShadowCaster(const entity_t *ent, const refdef_t *fd,
+                                      const bsp_t *world_bsp,
+                                      vk_shadow_gpu_caster_desc_t *out_desc,
+                                      vk_shadow_gpu_joint_t *out_joints,
+                                      uint32_t max_joints,
+                                      uint32_t *out_joint_count)
+{
+    if (out_joint_count) {
+        *out_joint_count = 0;
+    }
+    if (!vk_entity.initialized || !ent || !out_desc) {
+        return false;
+    }
+    memset(out_desc, 0, sizeof(*out_desc));
+
+    vk_entity_transform_t transform;
+    VK_Entity_BuildTransform(ent, &transform);
+    VectorCopy(transform.origin, out_desc->origin);
+    VectorCopy(transform.scaled_axis[0], out_desc->scaled_axis[0]);
+    VectorCopy(transform.scaled_axis[1], out_desc->scaled_axis[1]);
+    VectorCopy(transform.scaled_axis[2], out_desc->scaled_axis[2]);
+    float sx = ent->scale[0] ? ent->scale[0] : 1.0f;
+    float sy = ent->scale[1] ? ent->scale[1] : 1.0f;
+    float sz = ent->scale[2] ? ent->scale[2] : 1.0f;
+    out_desc->reflected = (sx * sy * sz) < 0.0f;
+
+    if (ent->model & BIT(31)) {
+        int model_index = ~ent->model;
+        if (!world_bsp || !world_bsp->models || model_index < 1 ||
+            model_index >= world_bsp->nummodels) {
+            return false;
+        }
+        if (!VK_Entity_EnsureBspGpuGeometry(world_bsp) ||
+            !vk_entity.bmodel_gpu_ready ||
+            vk_entity.bmodel_gpu_bsp != world_bsp ||
+            !vk_entity.bmodel_gpu_vertex_buffer) {
+            return false;
+        }
+        out_desc->kind = VK_SHADOW_GPU_CASTER_BMODEL;
+        out_desc->bmodel_index = model_index;
+        return true;
+    }
+
+    if (ent->model <= 0 || ent->model > vk_entity.num_models) {
+        return false;
+    }
+    const vk_model_t *model = &vk_entity.models[ent->model - 1];
+    if (!model->type) {
+        return false;
+    }
+
+    if (model->type == VK_MODEL_MD2) {
+#if USE_MD5
+        if (VK_Entity_ShouldUseMD5(ent, fd, model)) {
+            const vk_md5_t *md5 = &model->md5;
+            if (!vk_entity.gpu_md5_available || !vk_entity.gpu_md5_weight_buffer ||
+                !md5->loaded || !md5->num_meshes ||
+                md5->num_meshes > VK_SHADOW_MAX_ENTITY_MESHES ||
+                !md5->num_joints || md5->num_joints > max_joints ||
+                !md5->num_frames || !md5->meshes || !md5->skeleton_frames ||
+                !out_joints || !out_joint_count) {
+                return false;
+            }
+            for (uint32_t m = 0; m < md5->num_meshes; m++) {
+                if (!md5->meshes[m].gpu_ready ||
+                    !md5->meshes[m].gpu_vertex_buffer ||
+                    !md5->meshes[m].gpu_index_buffer) {
+                    return false;
+                }
+            }
+            uint32_t frame = 0;
+            uint32_t oldframe = 0;
+            float backlerp = 0.0f;
+            float frontlerp = 1.0f;
+            uint32_t frame_count = model->md2.num_frames
+                ? model->md2.num_frames : md5->num_frames;
+            if (!VK_Entity_ResolveAnimationFrames(fd, frame_count, ent->frame,
+                                                  ent->oldframe, ent->backlerp,
+                                                  &frame, &oldframe,
+                                                  &backlerp, &frontlerp)) {
+                return false;
+            }
+            const vk_md5_joint_t *skeleton = VK_Entity_LerpMD5Skeleton(
+                md5, oldframe, frame, backlerp, frontlerp);
+            if (!skeleton) {
+                return false;
+            }
+            for (uint32_t j = 0; j < md5->num_joints; j++) {
+                vk_shadow_gpu_joint_t *dst = &out_joints[j];
+                dst->pos_scale[0] = skeleton[j].pos[0];
+                dst->pos_scale[1] = skeleton[j].pos[1];
+                dst->pos_scale[2] = skeleton[j].pos[2];
+                dst->pos_scale[3] = skeleton[j].scale;
+                for (int r = 0; r < 3; r++) {
+                    dst->axis[r][0] = skeleton[j].axis[r][0];
+                    dst->axis[r][1] = skeleton[j].axis[r][1];
+                    dst->axis[r][2] = skeleton[j].axis[r][2];
+                    dst->axis[r][3] = 0.0f;
+                }
+            }
+            *out_joint_count = md5->num_joints;
+            uint32_t count = 0;
+            for (uint32_t m = 0; m < md5->num_meshes; m++) {
+                const vk_md5_mesh_t *mesh = &md5->meshes[m];
+                if (mesh->num_indices < 3) {
+                    continue;
+                }
+                vk_shadow_gpu_mesh_t *gm = &out_desc->meshes[count++];
+                gm->vertex_buffer = mesh->gpu_vertex_buffer;
+                gm->index_buffer = mesh->gpu_index_buffer;
+                gm->index_count = mesh->num_indices;
+            }
+            out_desc->kind = VK_SHADOW_GPU_CASTER_MD5;
+            out_desc->mesh_count = count;
+            return true;
+        }
+#endif
+        vk_shadow_gpu_mesh_t gm = {0};
+        if (!VK_Entity_ResolveGpuMd2Mesh(ent, fd, &model->md2, &gm,
+                                         &out_desc->frontlerp)) {
+            return false;
+        }
+        out_desc->kind = VK_SHADOW_GPU_CASTER_MD2;
+        out_desc->mesh_count = 1;
+        out_desc->meshes[0] = gm;
+        return true;
+    }
+
+#if USE_MD3
+    if (model->type == VK_MODEL_MD3) {
+        if (!model->md3.num_meshes ||
+            model->md3.num_meshes > VK_SHADOW_MAX_ENTITY_MESHES) {
+            return false;
+        }
+        uint32_t count = 0;
+        for (uint32_t m = 0; m < model->md3.num_meshes; m++) {
+            const vk_md2_t *sub = &model->md3.meshes[m];
+            if (sub->num_indices < 3) {
+                continue;
+            }
+            vk_shadow_gpu_mesh_t gm = {0};
+            if (!VK_Entity_ResolveGpuMd2Mesh(ent, fd, sub, &gm,
+                                             &out_desc->frontlerp)) {
+                return false;
+            }
+            out_desc->meshes[count++] = gm;
+        }
+        out_desc->kind = VK_SHADOW_GPU_CASTER_MD2;
+        out_desc->mesh_count = count;
+        return true;
+    }
+#endif
+
+    return false;
+}
+
 typedef struct {
     cplane_t plane;
     uint32_t color;
@@ -7135,19 +7406,6 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
         }
     }
 
-    lightpoint_t ground;
-    if (!VK_World_GroundPoint(ent->origin, &ground) || !ground.surf) {
-        return true;
-    }
-
-    float w = ground.plane.normal[2];
-    if (ground.surf->drawflags & DSURF_PLANEBACK) {
-        w = -w;
-    }
-    if (w < 0.5f) {
-        return true;
-    }
-
     vec3_t mins, maxs;
     float radius = 32.0f;
     if (VK_Entity_ModelBoundsForRefdef(model, ent, fd, mins, maxs)) {
@@ -7164,6 +7422,34 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
         max_scale = 1.0f;
     }
     radius *= max_scale;
+
+    if (VK_Shadow_SuppressPlanar(ent->origin, radius)) {
+        return true;
+    }
+
+    // Frustum-cull the entity's shadow column BEFORE paying a full BSP+bmodel
+    // downward VK_World_GroundPoint raytrace.
+    if (cull_frustum) {
+        float col_margin = max(radius * 4.0f, 128.0f);
+        for (int p = 0; p < 4; p++) {
+            if (PlaneDiff(ent->origin, &cull_frustum->planes[p]) < -col_margin) {
+                return true;
+            }
+        }
+    }
+
+    lightpoint_t ground;
+    if (!VK_World_GroundPoint(ent->origin, &ground) || !ground.surf) {
+        return true;
+    }
+
+    float w = ground.plane.normal[2];
+    if (ground.surf->drawflags & DSURF_PLANEBACK) {
+        w = -w;
+    }
+    if (w < 0.5f) {
+        return true;
+    }
 
     float shadowalpha = 0.5f;
     if (vk_shadows->integer >= 2 && ent->bottom_z) {
@@ -9801,7 +10087,9 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
                 VK_Entity_CullModelBounds(active_cull_frustum, ent, local_mins,
                                           local_maxs)) {
                 VK_Debug_RecordEntityModelCull();
-                if (!VK_Entity_AddPlanarShadow(ent, fd, model, active_cull_frustum)) {
+                if (vk_shadows && vk_shadows->integer &&
+                    !(ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK | RF_NOSHADOW)) &&
+                    !VK_Entity_AddPlanarShadow(ent, fd, model, active_cull_frustum)) {
                     return;
                 }
                 continue;

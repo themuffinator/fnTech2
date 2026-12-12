@@ -238,4 +238,78 @@ def test_perf05_earlyz_culling_mrt_and_gl_postfx_contract() -> None:
     assert "has_sky_buckets" in gl_tess_c
 
 
+def test_perf06_shadow_gpu_and_frontend_contract() -> None:
+    # Planar shadow deduplication & early culling before ground traces.
+    gl_shadow_c = (ROOT / "src" / "refresh" / "shadow.c").read_text(encoding="utf-8")
+    assert 'Cvar_Get("r_shadowmaps_skip_planar", "1"' in gl_shadow_c
+    assert 'Cvar_Get("r_shadow_cull", "1"' in gl_shadow_c
+    assert 'Cvar_Get("r_shadow_gpu_casters", "1"' in gl_shadow_c
+    assert "GL_Shadow_SuppressPlanar" in gl_shadow_c
+    assert "GL_RG16F" in gl_shadow_c
+    assert "GL_SHADOW_MAX_MOMENT_MIPS" in gl_shadow_c
+    assert "GL_Shadow_CreateMd2Program" in gl_shadow_c
+    assert "GL_Shadow_CreateMd5Program" in gl_shadow_c
+    assert "GL_Shadow_FlushWorldGpuBatches" in gl_shadow_c
+    assert "GL_Shadow_BlitStaticLayer" in gl_shadow_c
+    assert "qglIsEnabled(GL_SCISSOR_TEST)" not in gl_shadow_c
+
+    gl_mesh_c = (ROOT / "src" / "refresh" / "mesh.c").read_text(encoding="utf-8")
+    assert "GL_Shadow_SuppressPlanar" in gl_mesh_c
+    assert "bool color_ready = false;" in gl_mesh_c
+
+    gl_h = (ROOT / "src" / "refresh" / "gl.h").read_text(encoding="utf-8")
+    assert "shadow_vertex_data" not in gl_h
+    assert "shadow_index_data" not in gl_h
+
+    gl_models_c = (ROOT / "src" / "refresh" / "models.c").read_text(encoding="utf-8")
+    assert "shadow_vertex_data" not in gl_models_c
+    assert "shadow_index_data" not in gl_models_c
+
+    gl_main_c = (ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    assert "static shadow_frontend_state_t *gl_shadow_frontend;" in gl_main_c
+    assert "ShadowFrontend_Reset(gl_shadow_frontend);" in gl_main_c
+
+    # Shared frontend compaction, caching, face culling, LOD, and budgeting.
+    frontend_c = (ROOT / "src" / "renderer" / "shadow_frontend.c").read_text(encoding="utf-8")
+    assert "ShadowFrontend_Reset(" in frontend_c
+    assert "ShadowFrontend_ProbeLightSphere(" in frontend_c
+    assert "ShadowFrontend_PrepareLightWorldPvs(" in frontend_c
+    assert "ShadowFrontend_CameraFrustumTouchesCubeFace(" in frontend_c
+    assert "ShadowFrontend_ApplyDistanceLod(" in frontend_c
+    assert "r_shadow_cull_faces" in frontend_c
+    assert "r_shadow_lod" in frontend_c
+    assert "r_shadow_update_budget" in frontend_c
+
+    # Vulkan GPU-resident shadows, double-buffering, R16G16F, mip cap, and wait-idle removal.
+    vk_main_c = (ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    assert "static shadow_frontend_state_t *vk_shadow_frontend;" in vk_main_c
+    assert "ShadowFrontend_Reset(vk_shadow_frontend);" in vk_main_c
+
+    vk_entity_c = (ROOT / "src" / "rend_vk" / "vk_entity.c").read_text(encoding="utf-8")
+    assert "VK_Shadow_SuppressPlanar" in vk_entity_c
+    assert "VK_Entity_ResolveGpuShadowCaster" in vk_entity_c
+
+    vk_world_c = (ROOT / "src" / "rend_vk" / "vk_world.c").read_text(encoding="utf-8")
+    assert "VK_World_GetStaticVertexBuffer" in vk_world_c
+    assert "VK_World_GetFaceShadowGeometry" in vk_world_c
+
+    vk_shadow_c = (ROOT / "src" / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
+    assert 'Cvar_Get("r_shadowmaps_skip_planar", "1"' in vk_shadow_c
+    assert 'Cvar_Get("r_shadow_cull", "1"' in vk_shadow_c
+    assert 'Cvar_Get("r_shadow_gpu_casters", "1"' in vk_shadow_c
+    assert 'Cvar_Get("r_vk_shadow_double_buffer", "1"' in vk_shadow_c
+    assert "VK_FORMAT_R16G16_SFLOAT" in vk_shadow_c
+    assert "VK_SHADOW_MAX_MOMENT_MIPS" in vk_shadow_c
+    assert "VK_Shadow_CopyStaticLayer" in vk_shadow_c
+    assert "vk_shadow_gpu_bmodel_vert_spv" in vk_shadow_c
+    assert "vk_shadow_gpu_md2_vert_spv" in vk_shadow_c
+    assert "vk_shadow_gpu_md5_vert_spv" in vk_shadow_c
+    assert "VK_Shadow_RetireResourceBundle" in vk_shadow_c
+
+    ensure_idx = vk_shadow_c.index("static bool VK_Shadow_EnsureResources(")
+    ensure_end = vk_shadow_c.index("static bool VK_Shadow_EnsureCpuCapacity(", ensure_idx)
+    assert "vkDeviceWaitIdle(" not in vk_shadow_c[ensure_idx:ensure_end]
+
+
+
 

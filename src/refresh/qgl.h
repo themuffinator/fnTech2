@@ -94,6 +94,21 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #ifndef GL_R16F
 #define GL_R16F 0x822D
 #endif
+#ifndef GL_RG
+#define GL_RG 0x8227
+#endif
+#ifndef GL_RG16F
+#define GL_RG16F 0x822F
+#endif
+#ifndef GL_READ_FRAMEBUFFER
+#define GL_READ_FRAMEBUFFER 0x8CA8
+#endif
+#ifndef GL_DRAW_FRAMEBUFFER
+#define GL_DRAW_FRAMEBUFFER 0x8CA9
+#endif
+#ifndef GL_TEXTURE_MAX_LEVEL
+#define GL_TEXTURE_MAX_LEVEL 0x813D
+#endif
 #ifndef GL_PROGRAM_BINARY_RETRIEVABLE_HINT
 #define GL_PROGRAM_BINARY_RETRIEVABLE_HINT 0x8257
 #endif
@@ -221,6 +236,7 @@ QGLAPI void (APIENTRYP qglBindBufferRange)(GLenum target, GLuint index, GLuint b
 QGLAPI void (APIENTRYP qglBindFramebuffer)(GLenum target, GLuint framebuffer);
 QGLAPI void (APIENTRYP qglBindRenderbuffer)(GLenum target, GLuint renderbuffer);
 QGLAPI void (APIENTRYP qglBindVertexArray)(GLuint array);
+QGLAPI void (APIENTRYP qglBlitFramebuffer)(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1, GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1, GLbitfield mask, GLenum filter);
 QGLAPI GLenum (APIENTRYP qglCheckFramebufferStatus)(GLenum target);
 QGLAPI void (APIENTRYP qglClearBufferfv)(GLenum buffer, GLint drawbuffer, const GLfloat *value);
 QGLAPI void (APIENTRYP qglDeleteFramebuffers)(GLsizei n, const GLuint *framebuffers);

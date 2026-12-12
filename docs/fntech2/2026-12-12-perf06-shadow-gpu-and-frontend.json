@@ -1,0 +1,211 @@
+{
+  "record": "2026-12-12-perf06-shadow-gpu-and-frontend",
+  "date": "2026-12-12",
+  "task_id": "PERF-06",
+  "status": "closed",
+  "platform": "windows",
+  "architectures": ["x64", "x86"],
+  "gpus": [
+    "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "Intel(R) Iris(R) Xe Graphics"
+  ],
+  "builds": {
+    "win64_dev": {"meson_tests": "11/11"},
+    "win32_dev_werror": {"meson_tests": "11/11"}
+  },
+  "shader_verification": {
+    "spirv_modules_validated": 71,
+    "spirv_headers": 8,
+    "new_gpu_shadow_vertex_shaders": [
+      "src/rend_vk/shaders/vk_shadow_gpu_bmodel.vert",
+      "src/rend_vk/shaders/vk_shadow_gpu_md2.vert",
+      "src/rend_vk/shaders/vk_shadow_gpu_md5.vert"
+    ]
+  },
+  "validation": {
+    "vk_layer_khronos_validation_configs": 14,
+    "vuids_total": 0,
+    "gl_showerrors_2_configs": 8,
+    "gl_showerrors_2_errors": 0,
+    "steady_state_queue_wait_idles": 0,
+    "steady_state_device_wait_idles": 0,
+    "vk_moment_format": "VK_FORMAT_R16G16_SFLOAT",
+    "gl_moment_format": "GL_RG16F",
+    "moment_mip_cap": 3,
+    "vk_double_buffer_slots": 2,
+    "steady_state_static_world_faces_rebuilt": 0
+  },
+  "decisions": {
+    "r_shadowmaps_skip_planar_default": 1,
+    "r_shadow_gpu_casters_default": 1,
+    "r_shadow_cull_default": 1,
+    "r_shadow_cull_faces_default": 1,
+    "r_shadow_lod_default": 1,
+    "r_shadow_update_budget_default": 0,
+    "r_vk_shadow_double_buffer_default": 1,
+    "layered_multiview_cubemaps": "deferred",
+    "layered_multiview_cubemaps_rationale": "Q2RE scenes are dominated by single-face spotlights and camera-frustum-culled point faces that cache, evict, and LOD independently per (light, face) page across resolution pools. VK_KHR_multiview requires Vulkan 1.1+ and geometry-shader gl_Layer amplification degrades desktop vertex throughput while forfeiting per-face culling and per-face static reuse; with GPU-resident indexed draws and static layer reuse holding RTX 4060 shadow GPU time to 0.034-0.046 ms, layered/multiview passes are intentionally deferred."
+  },
+  "measurements": {
+    "perf01_harness": {
+      "vk_rtx_q2re_base1_x64": {
+        "perf05_gpu_median_ms": 1.378,
+        "perf05_draws": 106,
+        "cpu_median_ms": 3.393,
+        "cpu_shadows_ms": 0.509,
+        "gpu_median_ms": 0.634,
+        "gpu_p95_ms": 0.697,
+        "gpu_shadows_ms": 0.046,
+        "gpu_world_opaque_ms": 0.433,
+        "gpu_entities_ms": 0.049,
+        "gpu_postfx_ms": 0.039,
+        "draws": 76,
+        "vk_allocs": 11,
+        "queue_wait_idles": 0,
+        "device_wait_idles": 0
+      },
+      "vk_iris_q2re_base1_x64": {
+        "perf05_entities_ms": 2.395,
+        "perf05_draws": 107,
+        "cpu_median_ms": 7.294,
+        "cpu_shadows_ms": 0.619,
+        "gpu_median_ms": 6.190,
+        "gpu_shadows_ms": 0.182,
+        "gpu_world_opaque_ms": 3.970,
+        "gpu_entities_ms": 0.584,
+        "gpu_postfx_ms": 0.356,
+        "draws": 77,
+        "vk_allocs": 12
+      },
+      "vk_rtx_q2re_mine1_x64": {
+        "cpu_median_ms": 0.669,
+        "cpu_shadows_ms": 0.159,
+        "gpu_median_ms": 0.381,
+        "gpu_p95_ms": 0.446,
+        "gpu_shadows_ms": 0.034,
+        "draws": 91,
+        "vk_allocs": 11
+      },
+      "vk_iris_q2re_mine1_x64": {
+        "cpu_median_ms": 4.765,
+        "cpu_shadows_ms": 0.330,
+        "gpu_median_ms": 3.149,
+        "gpu_shadows_ms": 0.131,
+        "draws": 91,
+        "vk_allocs": 11
+      },
+      "vk_rtx_q2re_mgu2m2_x64": {
+        "cpu_median_ms": 2.570,
+        "cpu_shadows_ms": 0.014,
+        "gpu_median_ms": 0.278,
+        "gpu_shadows_ms": 0.001,
+        "draws": 603,
+        "vk_allocs": 13
+      },
+      "gl_iris_q2re_base1_x64": {
+        "perf05_draws": 58,
+        "cpu_median_ms": 3.924,
+        "cpu_shadows_ms": 0.849,
+        "gpu_median_ms": 2.647,
+        "gpu_shadows_ms": 0.185,
+        "draws": 46
+      },
+      "gl_iris_q2re_mine1_x64": {
+        "cpu_median_ms": 1.425,
+        "cpu_shadows_ms": 0.455,
+        "gpu_median_ms": 1.248,
+        "gpu_shadows_ms": 0.118,
+        "draws": 38
+      },
+      "vk_rtx_q2_base1_x86": {
+        "cpu_median_ms": 1.075,
+        "cpu_shadows_ms": 0.015,
+        "gpu_median_ms": 0.163,
+        "draws": 67,
+        "vk_allocs": 3
+      },
+      "gl_iris_q2_base1_x86": {
+        "cpu_median_ms": 0.847,
+        "gpu_median_ms": 0.443,
+        "draws": 65
+      }
+    },
+    "ablation_default_vs_rollback": {
+      "vk_rtx_base1_pcf_uncached": {
+        "rollback_cpu_ms": 5.182,
+        "default_cpu_ms": 3.313,
+        "rollback_cpu_shadows_ms": 0.846,
+        "default_cpu_shadows_ms": 0.562,
+        "rollback_gpu_ms": 0.940,
+        "default_gpu_ms": 0.629,
+        "rollback_draws": 103,
+        "default_draws": 77
+      },
+      "vk_rtx_base1_vsm_uncached": {
+        "rollback_cpu_ms": 4.028,
+        "default_cpu_ms": 3.383,
+        "rollback_gpu_ms": 0.833,
+        "default_gpu_ms": 0.573,
+        "rollback_draws": 103,
+        "default_draws": 77
+      },
+      "vk_rtx_mine1_pcf_cached": {
+        "rollback_cpu_ms": 0.950,
+        "default_cpu_ms": 0.577,
+        "rollback_cpu_shadows_ms": 0.309,
+        "default_cpu_shadows_ms": 0.138,
+        "rollback_gpu_ms": 0.504,
+        "default_gpu_ms": 0.374,
+        "rollback_draws": 96,
+        "default_draws": 91
+      },
+      "vk_rtx_mine1_pcf_uncached": {
+        "rollback_cpu_ms": 1.627,
+        "default_cpu_ms": 0.885,
+        "rollback_cpu_shadows_ms": 0.390,
+        "default_cpu_shadows_ms": 0.192,
+        "rollback_gpu_ms": 0.561,
+        "default_gpu_ms": 0.383
+      },
+      "vk_iris_base1_pcf_cached": {
+        "rollback_cpu_shadows_ms": 0.805,
+        "default_cpu_shadows_ms": 0.543,
+        "rollback_gpu_ms": 5.927,
+        "default_gpu_ms": 5.729,
+        "rollback_draws": 103,
+        "default_draws": 77
+      },
+      "vk_iris_mine1_pcf_cached": {
+        "rollback_cpu_shadows_ms": 0.493,
+        "default_cpu_shadows_ms": 0.187,
+        "rollback_gpu_ms": 3.172,
+        "default_gpu_ms": 3.111
+      },
+      "gl_iris_base1_pcf_cached": {
+        "rollback_cpu_ms": 3.789,
+        "default_cpu_ms": 3.069,
+        "rollback_gpu_ms": 2.450,
+        "default_gpu_ms": 2.402
+      },
+      "gl_iris_base1_pcf_uncached": {
+        "rollback_cpu_ms": 4.205,
+        "default_cpu_ms": 3.519,
+        "rollback_gpu_ms": 2.694,
+        "default_gpu_ms": 2.508
+      },
+      "gl_iris_base1_vsm_uncached": {
+        "rollback_cpu_ms": 4.123,
+        "default_cpu_ms": 3.010,
+        "rollback_gpu_ms": 2.747,
+        "default_gpu_ms": 2.425,
+        "rollback_gpu_shadows_ms": 0.511,
+        "default_gpu_shadows_ms": 0.457
+      }
+    }
+  },
+  "screenshot_parity": {
+    "vk_q2re_base1_default_vs_rollback": {"mae": 1.523, "p99": 15.0},
+    "vk_vs_gl_q2re_base1_pcf": {"mae": 3.947, "p99": 91.0},
+    "vk_vs_gl_q2re_base1_vsm": {"mae": 4.003, "p99": 92.0}
+  }
+}

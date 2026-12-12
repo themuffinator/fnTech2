@@ -411,6 +411,11 @@ typedef struct {
     int rendered_faces_mask;
     int rendered_view_types[SHADOW_FRONTEND_MAX_VIEWS];
     int rendered_count;
+    int last_resolution;
+    int last_static_caster_count;
+    int last_dynamic_caster_count;
+    bool last_static_dirty;
+    bool last_dynamic_only;
 } mock_shadow_backend_t;
 
 static void mock_shadow_begin_frame(void *userdata,
@@ -423,6 +428,11 @@ static void mock_shadow_begin_frame(void *userdata,
     mock->rendered_views = 0;
     mock->rendered_faces_mask = 0;
     mock->rendered_count = 0;
+    mock->last_resolution = 0;
+    mock->last_static_caster_count = 0;
+    mock->last_dynamic_caster_count = 0;
+    mock->last_static_dirty = false;
+    mock->last_dynamic_only = false;
 }
 
 static bool mock_shadow_resolve_bounds(void *userdata, const entity_t *ent,
@@ -464,6 +474,11 @@ static bool mock_shadow_render_view(void *userdata, const shadow_view_desc_t *vi
     (void)caster_indices;
     (void)caster_count;
     mock->rendered_views++;
+    mock->last_resolution = view->resolution;
+    mock->last_static_caster_count = view->static_caster_count;
+    mock->last_dynamic_caster_count = view->dynamic_caster_count;
+    mock->last_static_dirty = view->static_dirty;
+    mock->last_dynamic_only = view->dynamic_only;
     if (view->view_type == SHADOW_VIEW_POINT_FACE &&
         view->face >= 0 && view->face < SHADOW_FRONTEND_POINT_FACES) {
         mock->rendered_faces_mask |= (1 << view->face);
@@ -754,6 +769,235 @@ static int test_shadow_frontend_per_face_isolation_and_flicker_cache(void)
     return 0;
 }
 
+static int test_shadow_frontend_perf06_memory_and_hash_invariance(void)
+{
+    // Dynamic visrow slabs + caster pools keep shadow_frontend_state_t compact
+    // (previously ~21 MiB static BSS per backend).
+    CHECK(sizeof(shadow_frontend_state_t) < 512u * 1024u);
+
+    shadow_frontend_state_t *state = calloc(1, sizeof(*state));
+    CHECK(state != NULL);
+    ShadowFrontend_Init(state);
+
+    mock_shadow_backend_t mock;
+    memset(&mock, 0, sizeof(mock));
+    shadow_backend_ops_t ops = {
+        .backend_name = "mock",
+        .supports_depth_compare_pages = true,
+        .supports_moment_pages = true,
+        .supports_array_2d_pages = true,
+        .max_pages = 16,
+        .max_resolution = 1024,
+        .userdata = &mock,
+        .begin_frame = mock_shadow_begin_frame,
+        .resolve_caster_bounds = mock_shadow_resolve_bounds,
+        .model_name = mock_shadow_model_name,
+        .ensure_page = mock_shadow_ensure_page,
+        .render_view = mock_shadow_render_view,
+        .end_frame = mock_shadow_end_frame,
+        .describe_materialization = mock_shadow_describe,
+    };
+
+    dlight_t dl = make_point_dlight(0, 0.0f, 0.0f, 0.0f, 10.0f);
+    entity_t entities[3];
+    memset(entities, 0, sizeof(entities));
+    entities[0].id = 10;
+    entities[0].model = 1;
+    VectorSet(entities[0].origin, 100.0f, -16.0f, 0.0f);
+    VectorCopy(entities[0].origin, entities[0].oldorigin);
+    entities[1].id = 20;
+    entities[1].model = 1;
+    VectorSet(entities[1].origin, 140.0f, 16.0f, 0.0f);
+    VectorCopy(entities[1].origin, entities[1].oldorigin);
+
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 0.0f, 0.0f, 0.0f);
+    fd.dlights = &dl;
+    fd.num_dlights = 1;
+    fd.entities = entities;
+    fd.num_entities = 2;
+
+    shadow_frontend_policy_t policy = make_shadow_policy(6);
+
+    // Frame 1: initial render builds all 6 faces with 2 static casters on +X.
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 6);
+
+    // Frame 2: reverse entity array order [20, 10]. Order-independent hashes
+    // must keep all 6 pages clean (0 re-renders).
+    entity_t swapped = entities[0];
+    entities[0] = entities[1];
+    entities[1] = swapped;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 0);
+    CHECK(state->stats.reused_views == 6);
+
+    // Frame 3: add a moving dynamic caster on +X (origin != oldorigin).
+    // Only face 0 (+X) renders, reusing static layer (dynamic_only == true)
+    // with 2 static casters partitioned before 1 dynamic caster.
+    memset(&entities[2], 0, sizeof(entities[2]));
+    entities[2].id = 30;
+    entities[2].model = 1;
+    VectorSet(entities[2].origin, 120.0f, 0.0f, 0.0f);
+    VectorSet(entities[2].oldorigin, 112.0f, 0.0f, 0.0f);
+    fd.num_entities = 3;
+
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 1);
+    CHECK(mock.rendered_faces_mask == (1 << 0));
+    CHECK(mock.last_static_caster_count == 2);
+    CHECK(mock.last_dynamic_caster_count == 1);
+    CHECK(!mock.last_static_dirty);
+    CHECK(mock.last_dynamic_only);
+
+    // Frame 4: move the dynamic caster again; static layer stays reusable.
+    VectorSet(entities[2].oldorigin, 120.0f, 0.0f, 0.0f);
+    VectorSet(entities[2].origin, 128.0f, 4.0f, 0.0f);
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 1);
+    CHECK(mock.rendered_faces_mask == (1 << 0));
+    CHECK(mock.last_static_caster_count == 2);
+    CHECK(mock.last_dynamic_caster_count == 1);
+    CHECK(!mock.last_static_dirty);
+    CHECK(mock.last_dynamic_only);
+
+    // Reset clears resident pages cleanly so next frame rebuilds all 6 faces.
+    ShadowFrontend_Reset(state);
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 6);
+
+    ShadowFrontend_Shutdown(state);
+    free(state);
+    return 0;
+}
+
+static int test_shadow_frontend_perf06_frustum_cull_lod_and_budget(void)
+{
+    shadow_frontend_state_t *state = calloc(1, sizeof(*state));
+    CHECK(state != NULL);
+    ShadowFrontend_Init(state);
+
+    mock_shadow_backend_t mock;
+    memset(&mock, 0, sizeof(mock));
+    shadow_backend_ops_t ops = {
+        .backend_name = "mock",
+        .supports_depth_compare_pages = true,
+        .supports_moment_pages = true,
+        .supports_array_2d_pages = true,
+        .max_pages = 32,
+        .max_resolution = 1024,
+        .userdata = &mock,
+        .begin_frame = mock_shadow_begin_frame,
+        .resolve_caster_bounds = mock_shadow_resolve_bounds,
+        .model_name = mock_shadow_model_name,
+        .ensure_page = mock_shadow_ensure_page,
+        .render_view = mock_shadow_render_view,
+        .end_frame = mock_shadow_end_frame,
+        .describe_materialization = mock_shadow_describe,
+    };
+
+    // 1. Camera-frustum cube-face culling: camera at origin looking +X, light
+    // at (-100, 0, 0) with radius 250 -> -X face is strictly behind camera.
+    dlight_t dl = make_point_dlight(0, -100.0f, 0.0f, 0.0f, 10.0f);
+    dl.radius = 250.0f;
+    dl.sphere[3] = 250.0f;
+
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 0.0f, 0.0f, 0.0f);
+    VectorSet(fd.viewangles, 0.0f, 0.0f, 0.0f);
+    fd.fov_x = 90.0f;
+    fd.fov_y = 60.0f;
+    fd.dlights = &dl;
+    fd.num_dlights = 1;
+
+    shadow_frontend_policy_t policy = make_shadow_policy(16);
+    policy.cull_cube_faces = true;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->view_count < 6);
+    CHECK(state->stats.culled_cube_faces >= 1);
+
+    policy.cull_cube_faces = false;
+    ShadowFrontend_Reset(state);
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->view_count == 6);
+    CHECK(state->stats.culled_cube_faces == 0);
+
+    // 2. Distance-based resolution LOD: distant light (> 5 * r) quarters
+    // resolution (512 -> 128) when distance_lod is enabled.
+    dlight_t far_dl = make_spot_dlight(1, 1600.0f, 0.0f, 0.0f, 45.0f, 10.0f);
+    far_dl.radius = 256.0f;
+    far_dl.sphere[3] = 256.0f;
+    far_dl.shadow_resolution = 512;
+    fd.dlights = &far_dl;
+    fd.num_dlights = 1;
+
+    policy.distance_lod = true;
+    ShadowFrontend_Reset(state);
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 1);
+    CHECK(mock.last_resolution == 128);
+
+    policy.distance_lod = false;
+    ShadowFrontend_Reset(state);
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 1);
+    CHECK(mock.last_resolution == 512);
+
+    // 3. Per-frame dynamic update budgeting: 8 resident spot lights all dirtied
+    // simultaneously by a moving caster with update_budget = 3 must render 3
+    // views and defer 5, then drain over subsequent frames via rotating cursor.
+    dlight_t spots[8];
+    for (int i = 0; i < 8; i++) {
+        spots[i] = make_spot_dlight(i, 100.0f, (float)(i - 4) * 4.0f, 0.0f,
+                                    45.0f, 10.0f);
+    }
+    entity_t mover;
+    memset(&mover, 0, sizeof(mover));
+    mover.id = 77;
+    mover.model = 1;
+    VectorSet(mover.origin, 220.0f, 0.0f, 0.0f);
+    VectorSet(mover.oldorigin, 216.0f, 0.0f, 0.0f);
+
+    fd.dlights = spots;
+    fd.num_dlights = 8;
+    fd.entities = &mover;
+    fd.num_entities = 1;
+    policy.update_budget = 3;
+
+    // Frame 1: new pages are critical and bypass the budget (all 8 render).
+    ShadowFrontend_Reset(state);
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 8);
+    CHECK(state->stats.deferred_budget_views == 0);
+
+    // Frame 2: mover shifts; all 8 views dirty dynamically -> 3 render, 5 defer.
+    VectorSet(mover.oldorigin, 220.0f, 0.0f, 0.0f);
+    VectorSet(mover.origin, 228.0f, 0.0f, 0.0f);
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 3);
+    CHECK(state->stats.deferred_budget_views == 5);
+
+    // Frame 3 (mover now stationary at 228): next 3 deferred views render, 2 left.
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 3);
+    CHECK(state->stats.deferred_budget_views == 2);
+
+    // Frame 4: final 2 deferred views finish; 0 left.
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 2);
+    CHECK(state->stats.deferred_budget_views == 0);
+
+    // Frame 5: steady state, 0 renders.
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 0);
+
+    ShadowFrontend_Shutdown(state);
+    free(state);
+    return 0;
+}
+
 static int test_dof_dispatch_math(void)
 {
     // Spec resolution divisor: max(1, (uint32_t)(height / 400.0 + 0.5))
@@ -853,6 +1097,10 @@ int main(void)
     if (test_shadow_frontend_page_budget_and_wide_cone())
         return 1;
     if (test_shadow_frontend_per_face_isolation_and_flicker_cache())
+        return 1;
+    if (test_shadow_frontend_perf06_memory_and_hash_invariance())
+        return 1;
+    if (test_shadow_frontend_perf06_frustum_cull_lod_and_budget())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

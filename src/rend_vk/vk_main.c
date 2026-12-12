@@ -96,7 +96,7 @@ static cvar_t *vk_r_cull_opaque;
 static bool vk_vsync_syncing;
 static bool vk_multisample_syncing;
 static uint32_t vk_showtearing_frame;
-static shadow_frontend_state_t vk_shadow_frontend;
+static shadow_frontend_state_t *vk_shadow_frontend;
 static shadow_frontend_cvars_t vk_shadow_frontend_cvars;
 static bool vk_shadow_frontend_cvars_registered;
 static bool vk_commands_registered;
@@ -5701,7 +5701,7 @@ static void VK_ShadowDump_f(void)
     shadow_frontend_policy_t policy;
     ShadowFrontend_PolicyFromCvars(&vk_shadow_frontend_cvars, &policy);
     int focus = Cmd_Argc() > 1 ? Q_atoi(Cmd_Argv(1)) : -1;
-    ShadowFrontend_Dump(&vk_shadow_frontend, &policy, &vk_shadow_backend_ops,
+    ShadowFrontend_Dump(vk_shadow_frontend, &policy, &vk_shadow_backend_ops,
                         focus);
 }
 
@@ -5809,7 +5809,10 @@ static bool VK_R_Init(bool total)
 
     if (total && !vk_state.initialized) {
         VK_InitPalette();
-        ShadowFrontend_Init(&vk_shadow_frontend);
+        if (!vk_shadow_frontend) {
+            vk_shadow_frontend = calloc(1, sizeof(*vk_shadow_frontend));
+        }
+        ShadowFrontend_Init(vk_shadow_frontend);
     }
 
     Com_Printf("------- VK_Init -------\n");
@@ -5960,7 +5963,11 @@ static void VK_R_Shutdown(bool total)
         vk_clearcolor->changed = NULL;
     R_CvarSync_ClearAll();
     VK_DestroyContext();
-    ShadowFrontend_Shutdown(&vk_shadow_frontend);
+    if (vk_shadow_frontend) {
+        ShadowFrontend_Shutdown(vk_shadow_frontend);
+        free(vk_shadow_frontend);
+        vk_shadow_frontend = NULL;
+    }
     if (vk_commands_registered) {
         Cmd_RemoveCommand("r_shadow_dump");
         Cmd_RemoveCommand("vk_shadow_dump");
@@ -5979,6 +5986,7 @@ static void VK_R_Shutdown(bool total)
 
 static void VK_R_BeginRegistration(const char *map)
 {
+    ShadowFrontend_Reset(vk_shadow_frontend);
     VK_UI_BeginUploadBatch();
     VK_Entity_BeginRegistration();
     VK_World_BeginRegistration(map);
@@ -6059,7 +6067,7 @@ static void VK_R_RenderFrame(const refdef_t *fd)
     }
     const uint64_t t0 = VK_HighResMicroseconds();
     VK_Shadow_SetRefdef(&shadow_fd);
-    ShadowFrontend_BuildFrame(&vk_shadow_frontend, &shadow_fd,
+    ShadowFrontend_BuildFrame(vk_shadow_frontend, &shadow_fd,
                               VK_World_GetBsp(), &shadow_policy,
                               &vk_shadow_backend_ops);
     VK_Shadow_UpdateDlights(&shadow_fd);

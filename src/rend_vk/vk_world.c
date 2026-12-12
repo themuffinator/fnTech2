@@ -5547,3 +5547,32 @@ const bsp_t *VK_World_GetBsp(void)
 {
     return vk_world.bsp;
 }
+
+VkBuffer VK_World_GetStaticVertexBuffer(uint32_t *out_stride)
+{
+    if (out_stride) {
+        *out_stride = (uint32_t)sizeof(vk_world_vertex_t);
+    }
+    return vk_world.vertex_buffer;
+}
+
+bool VK_World_GetFaceShadowGeometry(int face_index,
+                                    uint32_t *out_first_vertex,
+                                    uint32_t *out_num_verts)
+{
+    if (!vk_world.vertex_buffer || !vk_world.face_infos ||
+        face_index < 0 || (uint32_t)face_index >= vk_world.face_info_count) {
+        return false;
+    }
+    const vk_world_face_info_t *info = &vk_world.face_infos[face_index];
+    if (info->material_id == UINT32_MAX || info->num_verts < 3) {
+        return false;
+    }
+    if (out_first_vertex) {
+        *out_first_vertex = info->first_vertex;
+    }
+    if (out_num_verts) {
+        *out_num_verts = info->num_verts;
+    }
+    return true;
+}

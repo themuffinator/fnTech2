@@ -32,6 +32,11 @@ extern "C" {
 #define SHADOW_FRONTEND_MAX_RESIDENT_PAGES SHADOW_FRONTEND_MAX_VIEWS
 #define SHADOW_FRONTEND_MAX_VIEW_CASTERS \
     (SHADOW_FRONTEND_MAX_VIEWS * SHADOW_FRONTEND_MAX_CASTERS)
+#define SHADOW_FRONTEND_MODEL_CACHE_MAX 4096
+
+typedef struct {
+    uint8_t flags; // BIT(0)=known, BIT(1)=excluded, BIT(2)=transient_noshadow
+} shadow_model_cache_entry_t;
 
 typedef enum {
     SHADOW_LIGHT_CLASS_POINT,
@@ -130,7 +135,8 @@ typedef struct {
     bool influence_clusters_valid;
     bool selected;
     float score;
-    visrow_t influence_clusters;
+    int world_pvs_cluster;
+    bool world_pvs_valid;
 } shadow_light_desc_t;
 
 typedef struct {
@@ -149,7 +155,6 @@ typedef struct {
     bool shadow_only;
     int owner_entity;
     bool touched_clusters_valid;
-    visrow_t touched_clusters;
 } shadow_caster_t;
 
 typedef struct {
@@ -172,9 +177,16 @@ typedef struct {
     uint32_t dirty_reasons;
     int caster_first;
     int caster_count;
+    int static_caster_count;
     int dynamic_caster_count;
     uint32_t caster_hash;
+    uint64_t static_caster_hash;
+    uint64_t dynamic_caster_hash;
     uint32_t content_hash;
+    bool static_dirty;
+    bool dynamic_only;
+    const uint8_t *light_pvs;
+    int light_pvs_bytes;
 } shadow_view_desc_t;
 
 typedef struct {
@@ -183,6 +195,8 @@ typedef struct {
     bool freeze_selection;
     bool freeze_dirtying;
     bool sun_enabled;
+    bool cull_cube_faces;
+    bool distance_lod;
     int max_lights;
     int default_resolution;
     int min_resolution;
@@ -190,6 +204,7 @@ typedef struct {
     int pcss_max_lights;
     int sun_cascades;
     int sun_resolution;
+    int update_budget;
     int debug_light;
     int debug_draw;
     int alpha_mode;
@@ -202,6 +217,7 @@ typedef struct {
     vec3_t sun_direction;
     shadow_filter_family_t filter_family;
     shadow_cache_mode_t cache_mode;
+    uint32_t exclusion_generation;
     char model_exclusion_list[MAX_STRING_CHARS];
 } shadow_frontend_policy_t;
 
@@ -229,6 +245,9 @@ typedef struct {
     cvar_t *sun_direction;
     cvar_t *sun_distance;
     cvar_t *sun_size;
+    cvar_t *cull_faces;
+    cvar_t *lod;
+    cvar_t *update_budget;
 
     cvar_t *alias_enabled;
     cvar_t *alias_size;
@@ -253,6 +272,13 @@ typedef struct {
     cvar_t *alias_sun_direction;
     cvar_t *alias_sun_distance;
     cvar_t *alias_sun_size;
+
+    // Cached parsed cvar state to avoid per-frame sscanf & 1 KiB string copies.
+    int cached_sun_dir_modified;
+    vec3_t cached_sun_direction;
+    int cached_exclusion_modified;
+    uint32_t cached_exclusion_generation;
+    char cached_exclusion_list[MAX_STRING_CHARS];
 } shadow_frontend_cvars_t;
 
 typedef struct {
@@ -278,6 +304,9 @@ typedef struct {
     int configstring_lights;
     int model_excluded_casters;
     int owner_excluded_casters;
+    int culled_cube_faces;
+    int deferred_budget_views;
+    int dynamic_only_views;
 } shadow_frontend_stats_t;
 
 typedef struct {
@@ -315,26 +344,48 @@ typedef struct {
     uint32_t last_used_frame;
     uint32_t dirty_reasons;
     uint32_t caster_hash;
+    uint64_t static_caster_hash;
+    uint64_t dynamic_caster_hash;
     uint32_t content_hash;
+    bool has_static_layer;
 } shadow_resident_view_t;
 
 typedef struct {
     uint32_t frame_number;
     const bsp_t *world_bsp;
     uint32_t world_revision;
+    uint32_t budget_cursor;
 
     shadow_light_desc_t lights[SHADOW_FRONTEND_MAX_LIGHTS];
     int light_count;
     int selected_light_indices[SHADOW_FRONTEND_MAX_LIGHTS];
     int selected_light_count;
 
-    shadow_caster_t casters[SHADOW_FRONTEND_MAX_CASTERS];
+    // Dynamically allocated caster, index, and visrow slabs sized to actual
+    // map visrowsize rather than embedding ~21 MiB of static BSS per backend.
+    shadow_caster_t *casters;
     int caster_count;
+    int caster_capacity;
 
     shadow_view_desc_t views[SHADOW_FRONTEND_MAX_VIEWS];
     int view_count;
-    int view_caster_indices[SHADOW_FRONTEND_MAX_VIEW_CASTERS];
+    int *view_caster_indices;
     int view_caster_index_count;
+    int view_caster_index_capacity;
+
+    size_t visrow_bytes;
+    uint8_t *light_vis_slab;         // SHADOW_FRONTEND_MAX_LIGHTS * visrow_bytes
+    uint8_t *light_world_pvs_slab;   // SHADOW_FRONTEND_MAX_LIGHTS * visrow_bytes
+    uint8_t *caster_vis_slab;        // caster_vis_capacity * visrow_bytes
+    int caster_vis_capacity;
+    uint8_t *cached_pvs2_mask;       // visrow_bytes
+
+    // Per-handle model exclusion / transient-noshadow cache.
+    shadow_model_cache_entry_t *model_cache;
+    uint32_t model_cache_capacity;
+    const bsp_t *model_cache_bsp;
+    uint32_t model_cache_world_rev;
+    uint32_t model_cache_exclusion_gen;
 
     uint32_t frozen_owner_ids[SHADOW_FRONTEND_MAX_LIGHTS];
     int frozen_selected_light_count;
@@ -352,7 +403,6 @@ typedef struct {
     const bsp_t *cached_pvs2_bsp;
     int cached_pvs2_cluster1;
     int cached_pvs2_cluster2;
-    visrow_t cached_pvs2_mask;
     bool cached_pvs2_valid;
 
     unsigned guard_visframe;
@@ -374,6 +424,7 @@ typedef struct {
 } shadow_view_cull_t;
 
 void ShadowFrontend_Init(shadow_frontend_state_t *state);
+void ShadowFrontend_Reset(shadow_frontend_state_t *state);
 void ShadowFrontend_Shutdown(shadow_frontend_state_t *state);
 
 void ShadowFrontend_InitViewCull(const shadow_view_desc_t *view,
@@ -384,7 +435,7 @@ bool ShadowFrontend_ViewCullTouchesBounds(const shadow_view_cull_t *cull,
 
 void ShadowFrontend_RegisterCvars(shadow_frontend_cvars_t *vars,
                                   const char *backend_prefix);
-void ShadowFrontend_PolicyFromCvars(const shadow_frontend_cvars_t *vars,
+void ShadowFrontend_PolicyFromCvars(shadow_frontend_cvars_t *vars,
                                     shadow_frontend_policy_t *policy);
 void ShadowFrontend_DefaultPolicy(shadow_frontend_policy_t *policy);
 

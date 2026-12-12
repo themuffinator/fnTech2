@@ -27,6 +27,7 @@ GNU General Public License for more details.
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 void R_AddDebugLine(const vec3_t start, const vec3_t end, color_t color,
@@ -240,36 +241,239 @@ static size_t ShadowFrontend_MaskBytes(const bsp_t *bsp)
 {
     if (bsp && bsp->visrowsize > 0 &&
         (size_t)bsp->visrowsize <= sizeof(((visrow_t *)0)->b)) {
-        // Round up to whole longs; overlap tests only read this many.
+        // Round up to whole unsigned longs; overlap tests read word-wise.
         size_t longs = VIS_FAST_LONGS(bsp->visrowsize);
-        return longs * sizeof(((visrow_t *)0)->l[0]);
+        return longs * sizeof(unsigned long);
     }
-    return sizeof(visrow_t);
+    return 64u;
 }
 
-static void ShadowFrontend_MaskClear(const bsp_t *bsp, visrow_t *mask)
+static void ShadowFrontend_MaskClearBytes(uint8_t *mask, size_t bytes)
 {
-    memset(mask, 0, ShadowFrontend_MaskBytes(bsp));
-}
-
-static void ShadowFrontend_MaskSet(visrow_t *mask, int cluster)
-{
-    if (cluster >= 0 && cluster < MAX_MAP_CLUSTERS) {
-        mask->b[cluster >> 3] |= (byte)(1u << (cluster & 7));
+    if (mask && bytes > 0) {
+        memset(mask, 0, bytes);
     }
 }
 
-static bool ShadowFrontend_MaskOverlap(const bsp_t *bsp,
-                                       const visrow_t *a,
-                                       const visrow_t *b)
+static void ShadowFrontend_MaskSetByte(uint8_t *mask, size_t bytes, int cluster)
 {
-    int longs = VIS_FAST_LONGS(bsp && bsp->visrowsize > 0 ? bsp->visrowsize : VIS_MAX_BYTES);
-    for (int i = 0; i < longs; i++) {
-        if (a->l[i] & b->l[i]) {
+    if (!mask || cluster < 0) {
+        return;
+    }
+    size_t byte_index = (size_t)(cluster >> 3);
+    if (byte_index < bytes) {
+        mask[byte_index] |= (uint8_t)(1u << (cluster & 7));
+    }
+}
+
+static bool ShadowFrontend_MaskOverlapBytes(const uint8_t *a,
+                                            const uint8_t *b,
+                                            size_t bytes)
+{
+    if (!a || !b || bytes == 0) {
+        return false;
+    }
+    size_t longs = bytes / sizeof(unsigned long);
+    const unsigned long *la = (const unsigned long *)a;
+    const unsigned long *lb = (const unsigned long *)b;
+    for (size_t i = 0; i < longs; i++) {
+        if (la[i] & lb[i]) {
+            return true;
+        }
+    }
+    for (size_t i = longs * sizeof(unsigned long); i < bytes; i++) {
+        if (a[i] & b[i]) {
             return true;
         }
     }
     return false;
+}
+
+static uint64_t ShadowFrontend_Mix64(uint64_t z)
+{
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+static uint64_t ShadowFrontend_Hash64U32(uint64_t hash, uint32_t value)
+{
+    return (hash ^ (uint64_t)value) * 1099511628211ULL;
+}
+
+static uint64_t ShadowFrontend_Hash64FloatBits(uint64_t hash, float value)
+{
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return ShadowFrontend_Hash64U32(hash, bits);
+}
+
+static uint8_t *ShadowFrontend_LightVisRow(shadow_frontend_state_t *state,
+                                           int light_index)
+{
+    if (!state || !state->light_vis_slab || state->visrow_bytes == 0 ||
+        light_index < 0 || light_index >= SHADOW_FRONTEND_MAX_LIGHTS) {
+        return NULL;
+    }
+    return state->light_vis_slab + (size_t)light_index * state->visrow_bytes;
+}
+
+static const uint8_t *ShadowFrontend_LightVisRowConst(
+    const shadow_frontend_state_t *state, int light_index)
+{
+    if (!state || !state->light_vis_slab || state->visrow_bytes == 0 ||
+        light_index < 0 || light_index >= SHADOW_FRONTEND_MAX_LIGHTS) {
+        return NULL;
+    }
+    return state->light_vis_slab + (size_t)light_index * state->visrow_bytes;
+}
+
+static uint8_t *ShadowFrontend_LightWorldPvsRow(shadow_frontend_state_t *state,
+                                                int light_index)
+{
+    if (!state || !state->light_world_pvs_slab || state->visrow_bytes == 0 ||
+        light_index < 0 || light_index >= SHADOW_FRONTEND_MAX_LIGHTS) {
+        return NULL;
+    }
+    return state->light_world_pvs_slab + (size_t)light_index * state->visrow_bytes;
+}
+
+static uint8_t *ShadowFrontend_CasterVisRow(shadow_frontend_state_t *state,
+                                            int caster_index)
+{
+    if (!state || !state->caster_vis_slab || state->visrow_bytes == 0 ||
+        caster_index < 0 || caster_index >= state->caster_vis_capacity) {
+        return NULL;
+    }
+    return state->caster_vis_slab + (size_t)caster_index * state->visrow_bytes;
+}
+
+static const uint8_t *ShadowFrontend_CasterVisRowConst(
+    const shadow_frontend_state_t *state, int caster_index)
+{
+    if (!state || !state->caster_vis_slab || state->visrow_bytes == 0 ||
+        caster_index < 0 || caster_index >= state->caster_vis_capacity) {
+        return NULL;
+    }
+    return state->caster_vis_slab + (size_t)caster_index * state->visrow_bytes;
+}
+
+static bool ShadowFrontend_EnsureVisSlabs(shadow_frontend_state_t *state,
+                                          const bsp_t *bsp)
+{
+    if (!state) {
+        return false;
+    }
+    size_t needed = ShadowFrontend_MaskBytes(bsp);
+    if (state->visrow_bytes == needed && state->light_vis_slab &&
+        state->light_world_pvs_slab && state->cached_pvs2_mask) {
+        return true;
+    }
+
+    free(state->light_vis_slab);
+    free(state->light_world_pvs_slab);
+    free(state->caster_vis_slab);
+    free(state->cached_pvs2_mask);
+    state->light_vis_slab = NULL;
+    state->light_world_pvs_slab = NULL;
+    state->caster_vis_slab = NULL;
+    state->caster_vis_capacity = 0;
+    state->cached_pvs2_mask = NULL;
+    state->visrow_bytes = 0;
+    state->cached_pvs2_valid = false;
+    state->cached_pvs2_bsp = NULL;
+    state->cached_pvs2_cluster1 = -2;
+    state->cached_pvs2_cluster2 = -2;
+
+    uint8_t *light_slab = calloc(SHADOW_FRONTEND_MAX_LIGHTS, needed);
+    uint8_t *pvs_slab = calloc(SHADOW_FRONTEND_MAX_LIGHTS, needed);
+    uint8_t *pvs2_mask = calloc(1, needed);
+    if (!light_slab || !pvs_slab || !pvs2_mask) {
+        free(light_slab);
+        free(pvs_slab);
+        free(pvs2_mask);
+        return false;
+    }
+
+    state->light_vis_slab = light_slab;
+    state->light_world_pvs_slab = pvs_slab;
+    state->cached_pvs2_mask = pvs2_mask;
+    state->visrow_bytes = needed;
+    return true;
+}
+
+static bool ShadowFrontend_EnsureCasterCapacity(shadow_frontend_state_t *state,
+                                                int needed)
+{
+    if (!state || needed <= 0) {
+        return true;
+    }
+    if (needed > SHADOW_FRONTEND_MAX_CASTERS) {
+        needed = SHADOW_FRONTEND_MAX_CASTERS;
+    }
+    if (needed <= state->caster_capacity && state->casters &&
+        (state->visrow_bytes == 0 ||
+         (needed <= state->caster_vis_capacity && state->caster_vis_slab))) {
+        return true;
+    }
+
+    int new_cap = max(state->caster_capacity, 64);
+    while (new_cap < needed) {
+        new_cap = min(new_cap * 2, SHADOW_FRONTEND_MAX_CASTERS);
+    }
+
+    if (new_cap > state->caster_capacity || !state->casters) {
+        shadow_caster_t *grown = realloc(state->casters,
+                                         (size_t)new_cap * sizeof(*grown));
+        if (!grown) {
+            return false;
+        }
+        state->casters = grown;
+        state->caster_capacity = new_cap;
+    }
+
+    if (state->visrow_bytes > 0 &&
+        (new_cap > state->caster_vis_capacity || !state->caster_vis_slab)) {
+        uint8_t *grown_vis = realloc(state->caster_vis_slab,
+                                     (size_t)new_cap * state->visrow_bytes);
+        if (!grown_vis) {
+            return false;
+        }
+        state->caster_vis_slab = grown_vis;
+        state->caster_vis_capacity = new_cap;
+    }
+    return true;
+}
+
+static bool ShadowFrontend_EnsureViewCasterCapacity(shadow_frontend_state_t *state,
+                                                    int needed)
+{
+    if (!state || needed <= 0) {
+        return true;
+    }
+    if (needed > SHADOW_FRONTEND_MAX_VIEW_CASTERS) {
+        return false;
+    }
+    if (needed <= state->view_caster_index_capacity &&
+        state->view_caster_indices) {
+        return true;
+    }
+    int new_cap = max(state->view_caster_index_capacity, 1024);
+    while (new_cap < needed) {
+        if (new_cap >= SHADOW_FRONTEND_MAX_VIEW_CASTERS / 2) {
+            new_cap = SHADOW_FRONTEND_MAX_VIEW_CASTERS;
+            break;
+        }
+        new_cap *= 2;
+    }
+    int *grown = realloc(state->view_caster_indices,
+                         (size_t)new_cap * sizeof(*grown));
+    if (!grown) {
+        return false;
+    }
+    state->view_caster_indices = grown;
+    state->view_caster_index_capacity = new_cap;
+    return true;
 }
 
 static uint32_t ShadowFrontend_HashU32(uint32_t hash, uint32_t value)
@@ -454,12 +658,48 @@ void ShadowFrontend_Init(shadow_frontend_state_t *state)
     state->next_page_generation = 1;
 }
 
+void ShadowFrontend_Reset(shadow_frontend_state_t *state)
+{
+    if (!state) {
+        return;
+    }
+    state->world_bsp = NULL;
+    state->world_revision = 0;
+    state->light_count = 0;
+    state->selected_light_count = 0;
+    state->caster_count = 0;
+    state->view_count = 0;
+    state->view_caster_index_count = 0;
+    state->frozen_selected_light_count = 0;
+    state->frozen_selection_valid = false;
+    state->prev_selected_id_count = 0;
+    memset(state->resident, 0, sizeof(state->resident));
+    state->cached_pvs2_bsp = NULL;
+    state->cached_pvs2_cluster1 = -2;
+    state->cached_pvs2_cluster2 = -2;
+    state->cached_pvs2_valid = false;
+    state->model_cache_bsp = NULL;
+    state->model_cache_world_rev = 0;
+    if (state->model_cache && state->model_cache_capacity > 0) {
+        memset(state->model_cache, 0,
+               (size_t)state->model_cache_capacity * sizeof(*state->model_cache));
+    }
+    memset(&state->stats, 0, sizeof(state->stats));
+}
+
 void ShadowFrontend_Shutdown(shadow_frontend_state_t *state)
 {
     if (!state) {
         return;
     }
     ShadowFrontend_UnregisterCvarAliases();
+    free(state->casters);
+    free(state->view_caster_indices);
+    free(state->light_vis_slab);
+    free(state->light_world_pvs_slab);
+    free(state->caster_vis_slab);
+    free(state->cached_pvs2_mask);
+    free(state->model_cache);
     ShadowFrontend_Init(state);
 }
 
@@ -501,6 +741,12 @@ void ShadowFrontend_RegisterCvars(shadow_frontend_cvars_t *vars,
     vars->sun_direction = Cvar_Get("r_shadow_sun_direction", "0.3 0.5 -1", CVAR_ARCHIVE);
     vars->sun_distance = Cvar_Get("r_shadow_sun_distance", "4096", CVAR_ARCHIVE);
     vars->sun_size = Cvar_Get("r_shadow_sun_size", "4096", CVAR_ARCHIVE);
+    vars->cull_faces = Cvar_Get("r_shadow_cull_faces", "1", CVAR_ARCHIVE);
+    vars->lod = Cvar_Get("r_shadow_lod", "1", CVAR_ARCHIVE);
+    vars->update_budget = Cvar_Get("r_shadow_update_budget", "12", CVAR_ARCHIVE);
+    vars->cached_sun_dir_modified = -1;
+    vars->cached_exclusion_modified = -1;
+    vars->cached_exclusion_generation = 1;
 
     vars->alias_enabled = ShadowFrontend_RegisterAlias(backend_prefix, "shadowmaps", vars->enabled);
     vars->alias_size = ShadowFrontend_RegisterAlias(backend_prefix, "shadowmap_size", vars->size);
@@ -536,6 +782,8 @@ void ShadowFrontend_DefaultPolicy(shadow_frontend_policy_t *policy)
     memset(policy, 0, sizeof(*policy));
     policy->enabled = true;
     policy->dynamic_lights = true;
+    policy->cull_cube_faces = true;
+    policy->distance_lod = true;
     policy->max_lights = 6;
     policy->default_resolution = 512;
     policy->min_resolution = 64;
@@ -543,6 +791,7 @@ void ShadowFrontend_DefaultPolicy(shadow_frontend_policy_t *policy)
     policy->pcss_max_lights = 1;
     policy->sun_cascades = 3;
     policy->sun_resolution = 1024;
+    policy->update_budget = 12;
     policy->debug_light = -1;
     policy->slope_bias = 1.0f;
     policy->normal_offset = 0.5f;
@@ -554,10 +803,11 @@ void ShadowFrontend_DefaultPolicy(shadow_frontend_policy_t *policy)
     VectorNormalize(policy->sun_direction);
     policy->filter_family = SHADOW_FILTER_PCF;
     policy->cache_mode = SHADOW_CACHE_STATIC_REUSE;
+    policy->exclusion_generation = 1;
     policy->model_exclusion_list[0] = '\0';
 }
 
-void ShadowFrontend_PolicyFromCvars(const shadow_frontend_cvars_t *vars,
+void ShadowFrontend_PolicyFromCvars(shadow_frontend_cvars_t *vars,
                                     shadow_frontend_policy_t *policy)
 {
     ShadowFrontend_DefaultPolicy(policy);
@@ -573,30 +823,52 @@ void ShadowFrontend_PolicyFromCvars(const shadow_frontend_cvars_t *vars,
         ShadowFrontend_CvarInteger(vars->freeze_dirtying, vars->alias_freeze_dirtying) != 0;
     policy->sun_enabled =
         ShadowFrontend_CvarInteger(vars->sun_enabled, vars->alias_sun_enabled) != 0;
+    policy->cull_cube_faces = !vars->cull_faces || vars->cull_faces->integer != 0;
+    policy->distance_lod = !vars->lod || vars->lod->integer != 0;
     policy->max_lights =
-        Q_clipf((float)ShadowFrontend_CvarInteger(vars->lights, vars->alias_lights),
-                0.0f, (float)SHADOW_FRONTEND_MAX_LIGHTS);
+        Q_clip(ShadowFrontend_CvarInteger(vars->lights, vars->alias_lights),
+               0, SHADOW_FRONTEND_MAX_LIGHTS);
     policy->default_resolution =
-        Q_clipf((float)ShadowFrontend_CvarInteger(vars->size, vars->alias_size),
-                64.0f, 4096.0f);
+        Q_clip(ShadowFrontend_CvarInteger(vars->size, vars->alias_size),
+               64, 4096);
     policy->pcss_max_lights =
-        Q_clipf((float)ShadowFrontend_CvarInteger(vars->pcss_max_lights, vars->alias_pcss_max_lights),
-                0.0f, (float)SHADOW_FRONTEND_MAX_LIGHTS);
+        Q_clip(ShadowFrontend_CvarInteger(vars->pcss_max_lights, vars->alias_pcss_max_lights),
+               0, SHADOW_FRONTEND_MAX_LIGHTS);
     policy->sun_cascades =
-        Q_clipf((float)ShadowFrontend_CvarInteger(vars->sun_cascades, vars->alias_sun_cascades),
-                1.0f, (float)SHADOW_FRONTEND_MAX_SUN_CASCADES);
+        Q_clip(ShadowFrontend_CvarInteger(vars->sun_cascades, vars->alias_sun_cascades),
+               1, SHADOW_FRONTEND_MAX_SUN_CASCADES);
     policy->sun_resolution =
-        Q_clipf((float)ShadowFrontend_CvarInteger(vars->sun_resolution, vars->alias_sun_resolution),
-                64.0f, 4096.0f);
+        Q_clip(ShadowFrontend_CvarInteger(vars->sun_resolution, vars->alias_sun_resolution),
+               64, 4096);
+    policy->update_budget = vars->update_budget
+        ? Q_clip(vars->update_budget->integer, 0, SHADOW_FRONTEND_MAX_VIEWS)
+        : 12;
     policy->debug_light = ShadowFrontend_CvarInteger(vars->debug_light, vars->alias_debug_light);
     policy->debug_draw = ShadowFrontend_CvarInteger(vars->debug_draw, vars->alias_debug_draw);
     policy->alpha_mode = Q_clip(
         ShadowFrontend_CvarInteger(vars->alpha_mode, vars->alias_alpha_mode),
         0, 1);
-    Q_strlcpy(policy->model_exclusion_list,
-              ShadowFrontend_CvarString(vars->model_exclusion_list,
-                                         vars->alias_model_exclusion_list),
-              sizeof(policy->model_exclusion_list));
+
+    cvar_t *excl_var = ShadowFrontend_CvarAlias(vars->model_exclusion_list,
+                                                vars->alias_model_exclusion_list);
+    int excl_mod = excl_var ? excl_var->modified_count : 0;
+    if (vars->cached_exclusion_modified != excl_mod) {
+        Q_strlcpy(vars->cached_exclusion_list, excl_var ? excl_var->string : "",
+                  sizeof(vars->cached_exclusion_list));
+        vars->cached_exclusion_modified = excl_mod;
+        vars->cached_exclusion_generation++;
+        if (vars->cached_exclusion_generation == 0) {
+            vars->cached_exclusion_generation = 1;
+        }
+    }
+    policy->exclusion_generation = vars->cached_exclusion_generation;
+    if (vars->cached_exclusion_list[0]) {
+        Q_strlcpy(policy->model_exclusion_list, vars->cached_exclusion_list,
+                  sizeof(policy->model_exclusion_list));
+    } else {
+        policy->model_exclusion_list[0] = '\0';
+    }
+
     policy->slope_bias = Q_clipf(ShadowFrontend_CvarFiniteValue(
                                      vars->bias_slope, vars->alias_bias_slope, 1.0f),
                                  0.0f, 16.0f);
@@ -618,21 +890,28 @@ void ShadowFrontend_PolicyFromCvars(const shadow_frontend_cvars_t *vars,
                     vars->sun_size, vars->alias_sun_size, 4096.0f),
                 128.0f, 65536.0f);
 
-    const vec3_t fallback_sun = {0.3f, 0.5f, -1.0f};
-    ShadowFrontend_ParseVec3(ShadowFrontend_CvarString(vars->sun_direction, vars->alias_sun_direction),
-                             fallback_sun, policy->sun_direction);
-    if (VectorNormalize(policy->sun_direction) <= 0.0f) {
-        VectorCopy(fallback_sun, policy->sun_direction);
-        VectorNormalize(policy->sun_direction);
+    cvar_t *sun_var = ShadowFrontend_CvarAlias(vars->sun_direction,
+                                               vars->alias_sun_direction);
+    int sun_mod = sun_var ? sun_var->modified_count : 0;
+    if (vars->cached_sun_dir_modified != sun_mod) {
+        const vec3_t fallback_sun = {0.3f, 0.5f, -1.0f};
+        ShadowFrontend_ParseVec3(sun_var ? sun_var->string : NULL,
+                                 fallback_sun, vars->cached_sun_direction);
+        if (VectorNormalize(vars->cached_sun_direction) <= 0.0f) {
+            VectorCopy(fallback_sun, vars->cached_sun_direction);
+            VectorNormalize(vars->cached_sun_direction);
+        }
+        vars->cached_sun_dir_modified = sun_mod;
     }
+    VectorCopy(vars->cached_sun_direction, policy->sun_direction);
 
     int filter = ShadowFrontend_CvarInteger(vars->filter, vars->alias_filter);
-    filter = (int)Q_clipf((float)filter, (float)SHADOW_FILTER_HARD, (float)SHADOW_FILTER_PCSS);
+    filter = Q_clip(filter, (int)SHADOW_FILTER_HARD, (int)SHADOW_FILTER_PCSS);
     policy->filter_family = (shadow_filter_family_t)filter;
 
     int cache_mode = ShadowFrontend_CvarInteger(vars->cache_mode, vars->alias_cache_mode);
-    cache_mode = (int)Q_clipf((float)cache_mode, (float)SHADOW_CACHE_NONE,
-                              (float)SHADOW_CACHE_WORLD_ONLY);
+    cache_mode = Q_clip(cache_mode, (int)SHADOW_CACHE_NONE,
+                        (int)SHADOW_CACHE_WORLD_ONLY);
     policy->cache_mode = (shadow_cache_mode_t)cache_mode;
 }
 
@@ -692,21 +971,6 @@ static int ShadowFrontend_LeafClusterAtPoint(const bsp_t *bsp, const vec3_t poin
     return leaf ? leaf->cluster : -1;
 }
 
-static bool ShadowFrontend_AreaAllowsPoint(const refdef_t *fd,
-                                           const bsp_t *bsp,
-                                           const vec3_t point)
-{
-    if (!fd || !fd->areabits || !bsp || !bsp->nodes) {
-        return true;
-    }
-
-    const mleaf_t *leaf = BSP_PointLeaf(bsp->nodes, point);
-    if (!leaf || leaf->area < 0 || leaf->area >= MAX_MAP_AREAS) {
-        return true;
-    }
-    return Q_IsBitSet(fd->areabits, leaf->area) != 0;
-}
-
 static bool ShadowFrontend_AreaAllowsLeaf(const refdef_t *fd,
                                           const mleaf_t *leaf)
 {
@@ -717,74 +981,14 @@ static bool ShadowFrontend_AreaAllowsLeaf(const refdef_t *fd,
     return Q_IsBitSet(fd->areabits, leaf->area) != 0;
 }
 
-static bool ShadowFrontend_AreaAllowsBounds(const refdef_t *fd,
-                                            const bsp_t *bsp,
-                                            const vec3_t mins,
-                                            const vec3_t maxs)
-{
-    if (!fd || !fd->areabits || !bsp || !bsp->nodes) {
-        return true;
-    }
-
-    const mleaf_t *leafs[256];
-    bool overflow = false;
-    int count = ShadowFrontend_BoxLeafs(bsp, mins, maxs, leafs,
-                                        q_countof(leafs), &overflow);
-    if (overflow) {
-        return true;
-    }
-
-    bool any = false;
-    for (int i = 0; i < count; i++) {
-        any = true;
-        if (ShadowFrontend_AreaAllowsLeaf(fd, leafs[i])) {
-            return true;
-        }
-    }
-
-    if (!any) {
-        vec3_t center;
-        VectorAvg(mins, maxs, center);
-        return ShadowFrontend_AreaAllowsPoint(fd, bsp, center);
-    }
-    return false;
-}
-
-static bool ShadowFrontend_AreaAllowsSphere(const refdef_t *fd,
-                                            const bsp_t *bsp,
-                                            const vec3_t center,
-                                            float radius)
-{
-    vec3_t mins, maxs;
-    radius = max(radius, 0.0f);
-    for (int i = 0; i < 3; i++) {
-        mins[i] = center[i] - radius;
-        maxs[i] = center[i] + radius;
-    }
-    return ShadowFrontend_AreaAllowsBounds(fd, bsp, mins, maxs);
-}
-
-static bool ShadowFrontend_AreaAllowsLight(const refdef_t *fd,
-                                           const bsp_t *bsp,
-                                           const dlight_t *dl)
-{
-    if (!dl) {
-        return true;
-    }
-    if (ShadowFrontend_AreaAllowsSphere(fd, bsp, dl->origin, dl->radius)) {
-        return true;
-    }
-    return ShadowFrontend_AreaAllowsSphere(fd, bsp, dl->sphere,
-                                           max(dl->sphere[3], dl->radius));
-}
-
 static bool ShadowFrontend_BoxClusters(const bsp_t *bsp,
                                        const vec3_t mins,
                                        const vec3_t maxs,
-                                       visrow_t *mask)
+                                       uint8_t *mask,
+                                       size_t mask_bytes)
 {
-    ShadowFrontend_MaskClear(bsp, mask);
-    if (!bsp || !bsp->nodes) {
+    ShadowFrontend_MaskClearBytes(mask, mask_bytes);
+    if (!bsp || !bsp->nodes || !mask || mask_bytes == 0) {
         return false;
     }
 
@@ -793,7 +997,7 @@ static bool ShadowFrontend_BoxClusters(const bsp_t *bsp,
     int count = ShadowFrontend_BoxLeafs(bsp, mins, maxs, leafs,
                                         q_countof(leafs), &overflow);
     if (overflow) {
-        ShadowFrontend_MaskClear(bsp, mask);
+        ShadowFrontend_MaskClearBytes(mask, mask_bytes);
         return false;
     }
     bool any = false;
@@ -801,7 +1005,7 @@ static bool ShadowFrontend_BoxClusters(const bsp_t *bsp,
         if (!leafs[i]) {
             continue;
         }
-        ShadowFrontend_MaskSet(mask, leafs[i]->cluster);
+        ShadowFrontend_MaskSetByte(mask, mask_bytes, leafs[i]->cluster);
         any = any || leafs[i]->cluster >= 0;
     }
 
@@ -809,52 +1013,218 @@ static bool ShadowFrontend_BoxClusters(const bsp_t *bsp,
         vec3_t center;
         VectorAvg(mins, maxs, center);
         int cluster = ShadowFrontend_LeafClusterAtPoint(bsp, center);
-        ShadowFrontend_MaskSet(mask, cluster);
+        ShadowFrontend_MaskSetByte(mask, mask_bytes, cluster);
         any = cluster >= 0;
     }
     return any;
 }
 
-static bool ShadowFrontend_SphereClusters(const bsp_t *bsp,
-                                          const vec3_t origin,
-                                          float radius,
-                                          visrow_t *mask)
+typedef struct {
+    bool valid;
+    vec3_t origin;
+    vec3_t forward;
+    vec3_t normals[4]; // inward unit normals of the 4 camera frustum side planes
+} shadow_cam_frustum_t;
+
+static void ShadowFrontend_BuildCameraFrustum(const refdef_t *fd,
+                                              shadow_cam_frustum_t *out)
 {
-    vec3_t mins, maxs;
-    for (int i = 0; i < 3; i++) {
-        mins[i] = origin[i] - radius;
-        maxs[i] = origin[i] + radius;
+    memset(out, 0, sizeof(*out));
+    if (!fd || fd->fov_x <= 1.0f || fd->fov_y <= 1.0f ||
+        fd->fov_x >= 178.0f || fd->fov_y >= 178.0f) {
+        return;
     }
-    return ShadowFrontend_BoxClusters(bsp, mins, maxs, mask);
+
+    vec3_t axis[3];
+    AnglesToAxis(fd->viewangles, axis);
+    float half_x = DEG2RAD(fd->fov_x) * 0.5f;
+    float half_y = DEG2RAD(fd->fov_y) * 0.5f;
+    float sx = sinf(half_x), cx = cosf(half_x);
+    float sy = sinf(half_y), cy = cosf(half_y);
+
+    VectorCopy(fd->vieworg, out->origin);
+    VectorCopy(axis[0], out->forward);
+    for (int i = 0; i < 3; i++) {
+        out->normals[0][i] = sx * axis[0][i] - cx * axis[1][i];
+        out->normals[1][i] = sx * axis[0][i] + cx * axis[1][i];
+        out->normals[2][i] = sy * axis[0][i] - cy * axis[2][i];
+        out->normals[3][i] = sy * axis[0][i] + cy * axis[2][i];
+    }
+    out->valid = true;
 }
 
-static void ShadowFrontend_UpdateLightInfluenceClusters(const bsp_t *bsp,
-                                                        shadow_light_desc_t *light)
+static bool ShadowFrontend_CameraFrustumTouchesSphere(
+    const shadow_cam_frustum_t *cam,
+    const vec3_t center,
+    float radius)
 {
-    if (!light) {
-        return;
+    if (!cam || !cam->valid) {
+        return true;
+    }
+    vec3_t delta;
+    VectorSubtract(center, cam->origin, delta);
+    if (DotProduct(delta, cam->forward) < -radius) {
+        return false;
+    }
+    for (int p = 0; p < 4; p++) {
+        if (DotProduct(delta, cam->normals[p]) < -radius) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool ShadowFrontend_CameraFrustumTouchesCubeFace(
+    const shadow_cam_frustum_t *cam,
+    const vec3_t light_origin,
+    float light_radius,
+    const vec3_t face_axis[3],
+    float fov_deg)
+{
+    if (!cam || !cam->valid) {
+        return true;
+    }
+    // 5-vertex convex pyramid of the cube face: apex at light_origin + 4 far
+    // corners at distance light_radius (with 5% safety pad on tan_half).
+    float tan_half = tanf(DEG2RAD(Q_clipf(fov_deg, 1.0f, 176.0f)) * 0.5f) * 1.05f;
+    float far_r = max(light_radius, 1.0f);
+    vec3_t verts[5];
+    VectorCopy(light_origin, verts[0]);
+    for (int c = 0; c < 4; c++) {
+        float sx = (c & 1) ? 1.0f : -1.0f;
+        float sy = (c & 2) ? 1.0f : -1.0f;
+        vec3_t p;
+        VectorMA(light_origin, far_r, face_axis[0], p);
+        VectorMA(p, sx * far_r * tan_half, face_axis[1], p);
+        VectorMA(p, sy * far_r * tan_half, face_axis[2], p);
+        VectorCopy(p, verts[1 + c]);
     }
 
-    light->influence_clusters_valid = false;
-    ShadowFrontend_MaskClear(bsp, &light->influence_clusters);
-
-    if (light->light_class == SHADOW_LIGHT_CLASS_SUN) {
-        return;
+    // Check forward (camera near) plane: if all 5 vertices are behind the camera.
+    bool any_in_front = false;
+    for (int v = 0; v < 5; v++) {
+        vec3_t d;
+        VectorSubtract(verts[v], cam->origin, d);
+        if (DotProduct(d, cam->forward) >= -4.0f) {
+            any_in_front = true;
+            break;
+        }
+    }
+    if (!any_in_front) {
+        return false;
     }
 
-    if (light->light_class == SHADOW_LIGHT_CLASS_CONE) {
-        vec3_t center;
-        VectorCopy(light->influence_sphere, center);
-        light->influence_clusters_valid =
-            ShadowFrontend_SphereClusters(bsp, center,
-                                          max(light->influence_sphere[3], 1.0f),
-                                          &light->influence_clusters);
-        return;
+    // Check each of the 4 camera frustum side planes.
+    for (int p = 0; p < 4; p++) {
+        bool any_inside = false;
+        for (int v = 0; v < 5; v++) {
+            vec3_t d;
+            VectorSubtract(verts[v], cam->origin, d);
+            if (DotProduct(d, cam->normals[p]) >= -4.0f) {
+                any_inside = true;
+                break;
+            }
+        }
+        if (!any_inside) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Single-pass light sphere probe: deduplicates AreaAllowsLight, LightTouchesPVS2,
+// and UpdateLightInfluenceClusters into one ShadowFrontend_BoxLeafs traversal.
+static bool ShadowFrontend_ProbeLightSphere(const shadow_frontend_state_t *state,
+                                            const refdef_t *fd,
+                                            const bsp_t *bsp,
+                                            const vec3_t center,
+                                            float radius,
+                                            bool *out_area_ok,
+                                            bool *out_pvs2_ok,
+                                            uint8_t *out_clusters,
+                                            size_t mask_bytes,
+                                            bool *out_clusters_valid)
+{
+    bool area_needed = (fd && fd->areabits && bsp && bsp->nodes);
+    bool pvs2_needed = (state && state->cached_pvs2_valid &&
+                        state->cached_pvs2_mask && bsp && bsp->nodes);
+    if (out_clusters && mask_bytes > 0) {
+        ShadowFrontend_MaskClearBytes(out_clusters, mask_bytes);
+    }
+    if (!bsp || !bsp->nodes) {
+        if (out_area_ok) *out_area_ok = true;
+        if (out_pvs2_ok) *out_pvs2_ok = true;
+        if (out_clusters_valid) *out_clusters_valid = false;
+        return true;
     }
 
-    light->influence_clusters_valid =
-        ShadowFrontend_SphereClusters(bsp, light->origin, max(light->radius, 1.0f),
-                                      &light->influence_clusters);
+    vec3_t mins, maxs;
+    float r = max(radius, 0.0f);
+    for (int i = 0; i < 3; i++) {
+        mins[i] = center[i] - r;
+        maxs[i] = center[i] + r;
+    }
+
+    const mleaf_t *leafs[256];
+    bool overflow = false;
+    int count = ShadowFrontend_BoxLeafs(bsp, mins, maxs, leafs,
+                                        q_countof(leafs), &overflow);
+    if (overflow) {
+        if (out_area_ok) *out_area_ok = true;
+        if (out_pvs2_ok) *out_pvs2_ok = true;
+        if (out_clusters_valid) *out_clusters_valid = false;
+        return true;
+    }
+
+    bool area_ok = !area_needed;
+    bool pvs2_ok = !pvs2_needed;
+    bool any_leaf = false;
+    bool any_cluster = false;
+    for (int i = 0; i < count; i++) {
+        const mleaf_t *leaf = leafs[i];
+        if (!leaf) {
+            continue;
+        }
+        any_leaf = true;
+        if (!area_ok && ShadowFrontend_AreaAllowsLeaf(fd, leaf)) {
+            area_ok = true;
+        }
+        if (leaf->cluster >= 0) {
+            any_cluster = true;
+            if (!pvs2_ok) {
+                size_t bi = (size_t)(leaf->cluster >> 3);
+                if (bi < state->visrow_bytes &&
+                    (state->cached_pvs2_mask[bi] & (uint8_t)(1u << (leaf->cluster & 7)))) {
+                    pvs2_ok = true;
+                }
+            }
+            if (out_clusters) {
+                ShadowFrontend_MaskSetByte(out_clusters, mask_bytes, leaf->cluster);
+            }
+        }
+    }
+
+    if (!any_leaf) {
+        const mleaf_t *pt = BSP_PointLeaf(bsp->nodes, center);
+        if (!area_ok) {
+            area_ok = ShadowFrontend_AreaAllowsLeaf(fd, pt);
+        }
+        int c = pt ? pt->cluster : -1;
+        if (!pvs2_ok) {
+            pvs2_ok = (c < 0) ||
+                ((size_t)(c >> 3) < state->visrow_bytes &&
+                 (state->cached_pvs2_mask[c >> 3] & (uint8_t)(1u << (c & 7))) != 0);
+        }
+        if (out_clusters && c >= 0) {
+            ShadowFrontend_MaskSetByte(out_clusters, mask_bytes, c);
+            any_cluster = true;
+        }
+    }
+
+    if (out_area_ok) *out_area_ok = area_ok;
+    if (out_pvs2_ok) *out_pvs2_ok = pvs2_ok;
+    if (out_clusters_valid) *out_clusters_valid = any_cluster;
+    return area_ok && pvs2_ok;
 }
 
 static void ShadowFrontend_UpdatePVS2(shadow_frontend_state_t *state,
@@ -866,6 +1236,9 @@ static void ShadowFrontend_UpdatePVS2(shadow_frontend_state_t *state,
     }
     state->cached_pvs2_valid = false;
     if (!fd || !bsp || !bsp->vis || !bsp->nodes) {
+        return;
+    }
+    if (!ShadowFrontend_EnsureVisSlabs(state, bsp)) {
         return;
     }
 
@@ -896,13 +1269,15 @@ static void ShadowFrontend_UpdatePVS2(shadow_frontend_state_t *state,
         return;
     }
 
-    BSP_ClusterVis(bsp, &state->cached_pvs2_mask, cluster1, DVIS_PVS2);
+    visrow_t vis1;
+    BSP_ClusterVis(bsp, &vis1, cluster1, DVIS_PVS2);
+    size_t copy_bytes = min(state->visrow_bytes, sizeof(vis1.b));
+    memcpy(state->cached_pvs2_mask, vis1.b, copy_bytes);
     if (cluster1 != cluster2 && cluster2 >= 0) {
         visrow_t vis2;
         BSP_ClusterVis(bsp, &vis2, cluster2, DVIS_PVS2);
-        int longs = VIS_FAST_LONGS(bsp->visrowsize);
-        for (int i = 0; i < longs; i++) {
-            state->cached_pvs2_mask.l[i] |= vis2.l[i];
+        for (size_t i = 0; i < copy_bytes; i++) {
+            state->cached_pvs2_mask[i] |= vis2.b[i];
         }
     }
 
@@ -910,46 +1285,6 @@ static void ShadowFrontend_UpdatePVS2(shadow_frontend_state_t *state,
     state->cached_pvs2_cluster1 = cluster1;
     state->cached_pvs2_cluster2 = cluster2;
     state->cached_pvs2_valid = true;
-}
-
-static bool ShadowFrontend_PointTouchesPVS2(shadow_frontend_state_t *state,
-                                            const bsp_t *bsp,
-                                            const vec3_t point)
-{
-    int cluster = ShadowFrontend_LeafClusterAtPoint(bsp, point);
-    return cluster < 0 || Q_IsBitSet(state->cached_pvs2_mask.b, cluster) != 0;
-}
-
-static bool ShadowFrontend_SphereTouchesPVS2(shadow_frontend_state_t *state,
-                                             const bsp_t *bsp,
-                                             const vec3_t center,
-                                             float radius)
-{
-    if (ShadowFrontend_PointTouchesPVS2(state, bsp, center)) {
-        return true;
-    }
-
-    visrow_t mask;
-    if (!ShadowFrontend_SphereClusters(bsp, center, max(radius, 0.0f), &mask)) {
-        return true;
-    }
-    return ShadowFrontend_MaskOverlap(bsp, &mask, &state->cached_pvs2_mask);
-}
-
-static bool ShadowFrontend_LightTouchesPVS2(shadow_frontend_state_t *state,
-                                            const bsp_t *bsp,
-                                            const dlight_t *dl)
-{
-    if (!state->cached_pvs2_valid || !bsp || !dl) {
-        return true;
-    }
-
-    if (ShadowFrontend_SphereTouchesPVS2(state, bsp, dl->origin,
-                                         max(dl->radius, 0.0f))) {
-        return true;
-    }
-    return ShadowFrontend_SphereTouchesPVS2(state, bsp, dl->sphere,
-                                            max(dl->sphere[3], dl->radius));
 }
 
 static uint32_t ShadowFrontend_LightOwnerId(const dlight_t *dl, int index)
@@ -1037,6 +1372,7 @@ static void ShadowFrontend_RecordSelectedIds(shadow_frontend_state_t *state)
 }
 
 static float ShadowFrontend_LightScore(const refdef_t *fd,
+                                       const shadow_cam_frustum_t *cam,
                                        const dlight_t *dl,
                                        dlight_shadow_t source_shadow)
 {
@@ -1053,7 +1389,44 @@ static float ShadowFrontend_LightScore(const refdef_t *fd,
         score *= 1.05f;
     }
 
+    // Bias selection toward lights whose influence sphere intersects the active
+    // camera frustum so visible lights outrank behind-the-back lights.
+    if (cam && cam->valid) {
+        if (ShadowFrontend_CameraFrustumTouchesSphere(cam, dl->sphere, radius)) {
+            score *= 1.35f;
+        } else {
+            score *= 0.65f;
+        }
+    }
+
     return score;
+}
+
+static int ShadowFrontend_ApplyDistanceLod(const refdef_t *fd,
+                                           const shadow_frontend_policy_t *policy,
+                                           const vec3_t light_origin,
+                                           float light_radius,
+                                           int base_resolution)
+{
+    int res = base_resolution;
+    if (!policy || !policy->distance_lod || !fd ||
+        fd->fov_x <= 1.0f || fd->fov_y <= 1.0f) {
+        return res;
+    }
+    float dist = VectorDistance(light_origin, fd->vieworg);
+    float r = max(light_radius, 32.0f);
+    if (dist > r * 5.0f) {
+        res >>= 2;
+    } else if (dist > r * 2.5f) {
+        res >>= 1;
+    }
+    // Snap down to power of two within [min_resolution, max_resolution].
+    int clamped = Q_clip(res, policy->min_resolution, policy->max_resolution);
+    int pot = 64;
+    while ((pot << 1) <= clamped && pot < 4096) {
+        pot <<= 1;
+    }
+    return Q_clip(pot, policy->min_resolution, policy->max_resolution);
 }
 
 static void ShadowFrontend_InsertSelected(shadow_frontend_state_t *state,
@@ -1080,7 +1453,8 @@ static void ShadowFrontend_InsertSelected(shadow_frontend_state_t *state,
 static void ShadowFrontend_CollectLights(shadow_frontend_state_t *state,
                                          const refdef_t *fd,
                                          const bsp_t *bsp,
-                                         const shadow_frontend_policy_t *policy)
+                                         const shadow_frontend_policy_t *policy,
+                                         const shadow_cam_frustum_t *cam)
 {
     if (!fd || !fd->dlights || fd->num_dlights <= 0 || policy->max_lights <= 0) {
         return;
@@ -1099,20 +1473,51 @@ static void ShadowFrontend_CollectLights(shadow_frontend_state_t *state,
 
         state->stats.candidate_lights++;
 
-        if (!ShadowFrontend_AreaAllowsLight(fd, bsp, dl)) {
+        uint8_t *vis_row = ShadowFrontend_LightVisRow(state, state->light_count);
+        bool area_ok = true;
+        bool pvs2_ok = true;
+        bool clusters_valid = false;
+
+        // Single-pass BSP leaf probe merges area test, PVS2 test, and influence
+        // cluster collection into one BoxLeafs call (falling back to dl->sphere
+        // only when dl->sphere differs significantly from dl->origin/radius).
+        bool is_narrow_cone = false;
+        float cone_angle = dl->conecos != 0.0f
+            ? acosf(Q_clipf(dl->conecos, -1.0f, 1.0f))
+            : 0.0f;
+        if ((dl->conecos != 0.0f || dl->light_type == DLIGHT_SPOT) &&
+            cone_angle > 0.0f && cone_angle < DEG2RAD(85.0f)) {
+            is_narrow_cone = true;
+        }
+
+        const vec_t *probe_center = is_narrow_cone ? dl->sphere : dl->origin;
+        float probe_radius = is_narrow_cone
+            ? max(dl->sphere[3], 1.0f)
+            : max(dl->radius, 1.0f);
+        ShadowFrontend_ProbeLightSphere(state, fd, bsp, probe_center, probe_radius,
+                                        &area_ok, &pvs2_ok, vis_row,
+                                        state->visrow_bytes, &clusters_valid);
+        if ((!area_ok || !pvs2_ok) &&
+            (!VectorCompare(probe_center, dl->sphere) ||
+             max(dl->sphere[3], dl->radius) > probe_radius + 0.5f)) {
+            bool a2 = area_ok, p2 = pvs2_ok;
+            ShadowFrontend_ProbeLightSphere(state, fd, bsp, dl->sphere,
+                                            max(dl->sphere[3], dl->radius),
+                                            &a2, &p2, NULL, 0, NULL);
+            area_ok = area_ok || a2;
+            pvs2_ok = pvs2_ok || p2;
+        }
+        if (!area_ok) {
             state->stats.area_rejects++;
             continue;
         }
-        if (!ShadowFrontend_LightTouchesPVS2(state, bsp, dl)) {
+        if (!pvs2_ok) {
             state->stats.pvs2_rejects++;
             continue;
         }
 
         shadow_light_desc_t *desc = &state->lights[state->light_count];
-        // The trailing cluster mask is 8K and is (re)initialized by
-        // ShadowFrontend_UpdateLightInfluenceClusters below; zeroing it here
-        // for every candidate is pure memory traffic.
-        memset(desc, 0, offsetof(shadow_light_desc_t, influence_clusters));
+        memset(desc, 0, sizeof(*desc));
         desc->source_index = (uint32_t)i;
         desc->owner_id = ShadowFrontend_LightOwnerId(dl, i);
         desc->source_shadow = (dlight_shadow_t)dl->shadow;
@@ -1120,13 +1525,12 @@ static void ShadowFrontend_CollectLights(shadow_frontend_state_t *state,
         desc->source_configstring = dl->shadow_source_index;
         desc->ignore_owner_casters = dl->shadow_ignore_owner_casters;
         desc->tracked_entity = dl->shadow_owner_entity > 0;
-        desc->cone_angle = dl->conecos != 0.0f ? acosf(Q_clipf(dl->conecos, -1.0f, 1.0f)) : 0.0f;
+        desc->cone_angle = cone_angle;
         // Single perspective shadow maps can cover spotlight half-angles up to
         // 85 degrees cleanly; wider cones (e.g., 120-degree retail map lights)
         // use 6-face cubemap shadow pages while preserving exact spotlight
         // cone shading in the receiver shader.
-        if ((dl->conecos != 0.0f || dl->light_type == DLIGHT_SPOT) &&
-            desc->cone_angle > 0.0f && desc->cone_angle < DEG2RAD(85.0f)) {
+        if (is_narrow_cone) {
             desc->light_class = SHADOW_LIGHT_CLASS_CONE;
         } else if (desc->tracked_entity) {
             desc->light_class = SHADOW_LIGHT_CLASS_TRACKED_ENTITY;
@@ -1147,17 +1551,21 @@ static void ShadowFrontend_CollectLights(shadow_frontend_state_t *state,
         desc->intensity = dl->intensity;
         desc->fade_start = dl->fade[0];
         desc->fade_end = dl->fade[1];
-        desc->resolution = dl->shadow_resolution > 0
+        int base_res = dl->shadow_resolution > 0
             ? dl->shadow_resolution
             : policy->default_resolution;
+        desc->resolution = ShadowFrontend_ApplyDistanceLod(
+            fd, policy, desc->origin, desc->radius, base_res);
         desc->lightstyle = dl->shadow_lightstyle;
         desc->strict_pvs2 = dl->shadow_strict_pvs;
-        desc->score = ShadowFrontend_LightScore(fd, dl, (dlight_shadow_t)dl->shadow);
+        desc->influence_clusters_valid = clusters_valid;
+        desc->world_pvs_cluster = -1;
+        desc->world_pvs_valid = false;
+        desc->score = ShadowFrontend_LightScore(fd, cam, dl, (dlight_shadow_t)dl->shadow);
         if (ShadowFrontend_WasSelectedLastFrame(state,
                                                 ShadowFrontend_LightStableId(desc))) {
             desc->score *= SHADOW_SELECT_HYSTERESIS;
         }
-        ShadowFrontend_UpdateLightInfluenceClusters(bsp, desc);
         if (desc->tracked_entity) {
             state->stats.tracked_entity_lights++;
         }
@@ -1440,12 +1848,77 @@ static bool ShadowFrontend_ModelIsTransientNoShadow(
     return false;
 }
 
-static void ShadowFrontend_CasterTouchedClusters(shadow_caster_t *caster,
+static bool ShadowFrontend_CheckModelExcludedCached(
+    shadow_frontend_state_t *state,
+    const shadow_backend_ops_t *backend,
+    const entity_t *ent,
+    const bsp_t *bsp,
+    const shadow_frontend_policy_t *policy)
+{
+    if (!ent || !ent->model || !backend || !backend->model_name) {
+        return false;
+    }
+
+    // Invalidate per-handle cache when map or exclusion list changes.
+    uint32_t excl_gen = policy ? policy->exclusion_generation : 0u;
+    if (state->model_cache_bsp != bsp ||
+        state->model_cache_world_rev != state->world_revision ||
+        state->model_cache_exclusion_gen != excl_gen) {
+        if (state->model_cache && state->model_cache_capacity > 0) {
+            memset(state->model_cache, 0,
+                   (size_t)state->model_cache_capacity * sizeof(*state->model_cache));
+        }
+        state->model_cache_bsp = bsp;
+        state->model_cache_world_rev = state->world_revision;
+        state->model_cache_exclusion_gen = excl_gen;
+    }
+
+    uint32_t h = (uint32_t)ent->model;
+    if (h < SHADOW_FRONTEND_MODEL_CACHE_MAX) {
+        if (h >= state->model_cache_capacity) {
+            uint32_t new_cap = max(state->model_cache_capacity, 256u);
+            while (new_cap <= h && new_cap < SHADOW_FRONTEND_MODEL_CACHE_MAX) {
+                new_cap *= 2u;
+            }
+            new_cap = min(new_cap, (uint32_t)SHADOW_FRONTEND_MODEL_CACHE_MAX);
+            shadow_model_cache_entry_t *grown = realloc(
+                state->model_cache, (size_t)new_cap * sizeof(*grown));
+            if (grown) {
+                memset(grown + state->model_cache_capacity, 0,
+                       (size_t)(new_cap - state->model_cache_capacity) * sizeof(*grown));
+                state->model_cache = grown;
+                state->model_cache_capacity = new_cap;
+            }
+        }
+        if (state->model_cache && h < state->model_cache_capacity) {
+            uint8_t flags = state->model_cache[h].flags;
+            if (flags & BIT(0)) {
+                return (flags & (BIT(1) | BIT(2))) != 0;
+            }
+            uint8_t computed = BIT(0);
+            if (ShadowFrontend_ModelExcluded(backend, ent, bsp, policy)) {
+                computed |= BIT(1);
+            } else if (ShadowFrontend_ModelIsTransientNoShadow(backend, ent, bsp)) {
+                computed |= BIT(2);
+            }
+            state->model_cache[h].flags = computed;
+            return (computed & (BIT(1) | BIT(2))) != 0;
+        }
+    }
+
+    return ShadowFrontend_ModelExcluded(backend, ent, bsp, policy) ||
+           ShadowFrontend_ModelIsTransientNoShadow(backend, ent, bsp);
+}
+
+static void ShadowFrontend_CasterTouchedClusters(shadow_frontend_state_t *state,
+                                                 int caster_index,
+                                                 shadow_caster_t *caster,
                                                  const bsp_t *bsp)
 {
+    uint8_t *row = ShadowFrontend_CasterVisRow(state, caster_index);
     caster->touched_clusters_valid =
         ShadowFrontend_BoxClusters(bsp, caster->bounds[0], caster->bounds[1],
-                                   &caster->touched_clusters);
+                                   row, state->visrow_bytes);
 }
 
 static void ShadowFrontend_TransformEntityBounds(const entity_t *ent,
@@ -1526,17 +1999,17 @@ static void ShadowFrontend_CollectCasters(shadow_frontend_state_t *state,
     if (!fd || !fd->entities || fd->num_entities <= 0) {
         return;
     }
+    if (state->selected_light_count <= 0 ||
+        policy->cache_mode == SHADOW_CACHE_WORLD_ONLY) {
+        return;
+    }
 
     for (int i = 0; i < fd->num_entities && state->caster_count < SHADOW_FRONTEND_MAX_CASTERS; i++) {
         const entity_t *ent = &fd->entities[i];
         if (!ShadowFrontend_EntityCasts(ent, policy)) {
             continue;
         }
-        if (ShadowFrontend_ModelExcluded(backend, ent, bsp, policy)) {
-            state->stats.model_excluded_casters++;
-            continue;
-        }
-        if (ShadowFrontend_ModelIsTransientNoShadow(backend, ent, bsp)) {
+        if (ShadowFrontend_CheckModelExcludedCached(state, backend, ent, bsp, policy)) {
             state->stats.model_excluded_casters++;
             continue;
         }
@@ -1548,10 +2021,13 @@ static void ShadowFrontend_CollectCasters(shadow_frontend_state_t *state,
             continue;
         }
 
-        shadow_caster_t *caster = &state->casters[state->caster_count];
-        // Same as the light path: the trailing cluster mask is initialized
-        // by ShadowFrontend_CasterTouchedClusters below.
-        memset(caster, 0, offsetof(shadow_caster_t, touched_clusters));
+        if (!ShadowFrontend_EnsureCasterCapacity(state, state->caster_count + 1)) {
+            break;
+        }
+
+        int caster_idx = state->caster_count;
+        shadow_caster_t *caster = &state->casters[caster_idx];
+        memset(caster, 0, sizeof(*caster));
         caster->source_index = (uint32_t)i;
         caster->entity_id = ent->id ? (uint32_t)ent->id : (uint32_t)(i + 1);
         caster->model = ent->model;
@@ -1562,14 +2038,14 @@ static void ShadowFrontend_CollectCasters(shadow_frontend_state_t *state,
         VectorCopy(ent->oldorigin, caster->oldorigin);
         VectorAvg(bounds[0], bounds[1], caster->center);
         caster->dynamic = !VectorCompare(ent->origin, ent->oldorigin);
-        caster->animated = ent->frame != ent->oldframe || ent->backlerp > 0.0f;
+        caster->animated = ent->frame != ent->oldframe;
         caster->shadow_only = (ent->flags & RF_CASTSHADOW) && (ent->flags & RF_VIEWERMODEL);
         caster->owner_entity = ent->owner_entity;
         caster->radius = max(radius, 1.0f);
         VectorCopy(bounds[0], caster->bounds[0]);
         VectorCopy(bounds[1], caster->bounds[1]);
 
-        ShadowFrontend_CasterTouchedClusters(caster, bsp);
+        ShadowFrontend_CasterTouchedClusters(state, caster_idx, caster, bsp);
 
         if (caster->dynamic || caster->animated) {
             state->stats.dynamic_casters++;
@@ -1628,11 +2104,11 @@ static bool ShadowFrontend_ConeIntersectsCaster(const shadow_light_desc_t *light
 
 static bool ShadowFrontend_LightTouchesCasterClusters(const shadow_frontend_state_t *state,
                                                       const bsp_t *bsp,
+                                                      int light_slot,
                                                       const shadow_light_desc_t *light,
+                                                      int caster_index,
                                                       const shadow_caster_t *caster)
 {
-    (void)state;
-
     if (!bsp || !light || !caster ||
         light->light_class == SHADOW_LIGHT_CLASS_SUN ||
         !light->influence_clusters_valid ||
@@ -1640,12 +2116,12 @@ static bool ShadowFrontend_LightTouchesCasterClusters(const shadow_frontend_stat
         return true;
     }
 
-    if (!ShadowFrontend_MaskOverlap(bsp, &light->influence_clusters,
-                                    &caster->touched_clusters)) {
-        return false;
+    const uint8_t *light_vis = ShadowFrontend_LightVisRowConst(state, light_slot);
+    const uint8_t *caster_vis = ShadowFrontend_CasterVisRowConst(state, caster_index);
+    if (!light_vis || !caster_vis) {
+        return true;
     }
-
-    return true;
+    return ShadowFrontend_MaskOverlapBytes(light_vis, caster_vis, state->visrow_bytes);
 }
 
 static bool ShadowFrontend_LightIntersectsCaster(const shadow_light_desc_t *light,
@@ -1673,6 +2149,7 @@ static bool ShadowFrontend_LightIgnoresOwnerCaster(const shadow_light_desc_t *li
 
 static int ShadowFrontend_CollectLightCasters(shadow_frontend_state_t *state,
                                               const bsp_t *bsp,
+                                              int light_slot,
                                               const shadow_light_desc_t *light,
                                               int *out_indices,
                                               int max_indices)
@@ -1687,7 +2164,8 @@ static int ShadowFrontend_CollectLightCasters(shadow_frontend_state_t *state,
         }
 
         state->stats.overlap_checks++;
-        if (!ShadowFrontend_LightTouchesCasterClusters(state, bsp, light, caster)) {
+        if (!ShadowFrontend_LightTouchesCasterClusters(state, bsp, light_slot,
+                                                       light, i, caster)) {
             continue;
         }
 
@@ -1700,22 +2178,68 @@ static int ShadowFrontend_CollectLightCasters(shadow_frontend_state_t *state,
     return count;
 }
 
+static uint64_t ShadowFrontend_HashCaster64(const shadow_caster_t *caster)
+{
+    uint64_t h = 14695981039346656037ULL;
+    h = ShadowFrontend_Hash64U32(h, caster->entity_id);
+    h = ShadowFrontend_Hash64U32(h, (uint32_t)caster->model);
+    h = ShadowFrontend_Hash64U32(h, (uint32_t)caster->flags);
+    h = ShadowFrontend_Hash64U32(h, (uint32_t)(caster->flags >> 32));
+    h = ShadowFrontend_Hash64U32(h, caster->dynamic ? 1u : 0u);
+    h = ShadowFrontend_Hash64U32(h, caster->animated ? 1u : 0u);
+    h = ShadowFrontend_Hash64U32(h, caster->shadow_only ? 1u : 0u);
+    h = ShadowFrontend_Hash64U32(h, (uint32_t)caster->owner_entity);
+    h = ShadowFrontend_Hash64U32(h, caster->entity.frame);
+    if (caster->entity.frame != caster->entity.oldframe) {
+        h = ShadowFrontend_Hash64U32(h, caster->entity.oldframe);
+        h = ShadowFrontend_Hash64FloatBits(h, caster->entity.backlerp);
+    }
+    h = ShadowFrontend_Hash64U32(h, (uint32_t)caster->entity.skinnum);
+    for (int j = 0; j < 3; j++) {
+        h = ShadowFrontend_Hash64FloatBits(h, caster->entity.origin[j]);
+        h = ShadowFrontend_Hash64FloatBits(h, caster->entity.oldorigin[j]);
+        h = ShadowFrontend_Hash64FloatBits(h, caster->entity.angles[j]);
+        h = ShadowFrontend_Hash64FloatBits(h, caster->entity.scale[j]);
+        h = ShadowFrontend_Hash64FloatBits(h, caster->bounds[0][j]);
+        h = ShadowFrontend_Hash64FloatBits(h, caster->bounds[1][j]);
+    }
+    return ShadowFrontend_Mix64(h);
+}
+
+static uint64_t ShadowFrontend_CombineOrderIndependentHash(uint64_t acc_xor,
+                                                           uint64_t acc_sum,
+                                                           uint32_t count)
+{
+    if (count == 0) {
+        return 0;
+    }
+    uint64_t combined = ShadowFrontend_Mix64(acc_xor ^ (uint64_t)count * 0x9e3779b97f4a7c15ULL) ^
+                        ShadowFrontend_Mix64(acc_sum + 0x517cc1b727220a95ULL);
+    return combined ? combined : 1ULL;
+}
+
 static int ShadowFrontend_SelectViewCasters(shadow_frontend_state_t *state,
                                             const shadow_view_cull_t *view_cull,
                                             const int *light_casters,
                                             int light_caster_count,
-                                            int *dynamic_count,
-                                            uint32_t *caster_hash)
+                                            int *out_static_count,
+                                            int *out_dynamic_count,
+                                            uint32_t *out_caster_hash,
+                                            uint64_t *out_static_hash,
+                                            uint64_t *out_dynamic_hash,
+                                            bool *out_has_animated)
 {
-    int count = 0;
     int first = state->view_caster_index_count;
-    if (dynamic_count) {
-        *dynamic_count = 0;
-    }
-    if (caster_hash) {
-        *caster_hash = 2166136261u;
-    }
+    int static_count = 0;
+    int dynamic_count = 0;
+    bool has_animated = false;
+    uint64_t static_xor = 0, static_sum = 0;
+    uint64_t dyn_xor = 0, dyn_sum = 0;
 
+    // Partition touching casters into [static][dynamic] so backends can draw
+    // static casters into the cached static depth layer and overlay dynamic
+    // casters separately.
+    int dyn_scratch[SHADOW_FRONTEND_MAX_CASTERS];
     for (int k = 0; k < light_caster_count; k++) {
         int i = light_casters[k];
         const shadow_caster_t *caster = &state->casters[i];
@@ -1730,48 +2254,62 @@ static int ShadowFrontend_SelectViewCasters(shadow_frontend_state_t *state,
             continue;
         }
 
-        if (state->view_caster_index_count >= SHADOW_FRONTEND_MAX_VIEW_CASTERS) {
-            break;
-        }
-        state->view_caster_indices[state->view_caster_index_count++] = i;
-        count++;
-        if (caster_hash) {
-            uint32_t hash = *caster_hash;
-            hash = ShadowFrontend_HashU32(hash, caster->entity_id);
-            hash = ShadowFrontend_HashU32(hash, (uint32_t)caster->model);
-            hash = ShadowFrontend_HashU32(hash, (uint32_t)caster->flags);
-            hash = ShadowFrontend_HashU32(hash, (uint32_t)(caster->flags >> 32));
-            hash = ShadowFrontend_HashU32(hash, caster->dynamic ? 1u : 0u);
-            hash = ShadowFrontend_HashU32(hash, caster->animated ? 1u : 0u);
-            hash = ShadowFrontend_HashU32(hash, caster->shadow_only ? 1u : 0u);
-            hash = ShadowFrontend_HashU32(hash, (uint32_t)caster->owner_entity);
-            hash = ShadowFrontend_HashU32(hash, caster->entity.frame);
-            hash = ShadowFrontend_HashU32(hash, caster->entity.oldframe);
-            hash = ShadowFrontend_HashFloatBits(hash, caster->entity.backlerp);
-            hash = ShadowFrontend_HashU32(hash, (uint32_t)caster->entity.skinnum);
-            for (int j = 0; j < 3; j++) {
-                hash = ShadowFrontend_HashFloatBits(hash, caster->entity.origin[j]);
-                hash = ShadowFrontend_HashFloatBits(hash, caster->entity.oldorigin[j]);
-                hash = ShadowFrontend_HashFloatBits(hash, caster->entity.angles[j]);
-                hash = ShadowFrontend_HashFloatBits(hash, caster->entity.scale[j]);
-                hash = ShadowFrontend_HashFloatBits(hash, caster->bounds[0][j]);
-                hash = ShadowFrontend_HashFloatBits(hash, caster->bounds[1][j]);
-            }
-            *caster_hash = hash;
-        }
+        uint64_t ch = ShadowFrontend_HashCaster64(caster);
         if (caster->dynamic || caster->animated) {
-            if (dynamic_count) {
-                (*dynamic_count)++;
+            if (dynamic_count < (int)q_countof(dyn_scratch)) {
+                dyn_scratch[dynamic_count++] = i;
+                dyn_xor ^= ch;
+                dyn_sum += ch;
+                if (caster->animated) {
+                    has_animated = true;
+                }
             }
+        } else {
+            if (!ShadowFrontend_EnsureViewCasterCapacity(
+                    state, state->view_caster_index_count + 1)) {
+                break;
+            }
+            state->view_caster_indices[state->view_caster_index_count++] = i;
+            static_count++;
+            static_xor ^= ch;
+            static_sum += ch;
         }
     }
 
+    if (dynamic_count > 0 &&
+        ShadowFrontend_EnsureViewCasterCapacity(
+            state, state->view_caster_index_count + dynamic_count)) {
+        memcpy(&state->view_caster_indices[state->view_caster_index_count],
+               dyn_scratch, (size_t)dynamic_count * sizeof(int));
+        state->view_caster_index_count += dynamic_count;
+    } else if (dynamic_count > 0) {
+        dynamic_count = 0;
+        dyn_xor = 0;
+        dyn_sum = 0;
+    }
+
+    int count = static_count + dynamic_count;
+    uint64_t s_hash = ShadowFrontend_CombineOrderIndependentHash(
+        static_xor, static_sum, (uint32_t)static_count);
+    uint64_t d_hash = ShadowFrontend_CombineOrderIndependentHash(
+        dyn_xor, dyn_sum, (uint32_t)dynamic_count);
+    uint64_t total_hash = count
+        ? ShadowFrontend_CombineOrderIndependentHash(
+              static_xor ^ dyn_xor, static_sum + dyn_sum, (uint32_t)count)
+        : 0ULL;
+
     if (!count) {
         state->view_caster_index_count = first;
-        if (caster_hash) {
-            *caster_hash = 0;
-        }
     }
+    if (out_static_count) *out_static_count = static_count;
+    if (out_dynamic_count) *out_dynamic_count = dynamic_count;
+    if (out_static_hash) *out_static_hash = s_hash;
+    if (out_dynamic_hash) *out_dynamic_hash = d_hash;
+    if (out_caster_hash) {
+        uint32_t folded = (uint32_t)(total_hash ^ (total_hash >> 32));
+        *out_caster_hash = count ? (folded ? folded : 1u) : 0u;
+    }
+    if (out_has_animated) *out_has_animated = has_animated;
     return count;
 }
 
@@ -1783,6 +2321,8 @@ static shadow_storage_family_t ShadowFrontend_StorageForFilter(shadow_filter_fam
 }
 
 static uint32_t ShadowFrontend_ProjectionHash(const shadow_light_desc_t *light,
+                                              float key_radius,
+                                              float key_cone_angle,
                                               int resolution,
                                               shadow_filter_family_t filter,
                                               shadow_view_type_t view_type,
@@ -1790,8 +2330,8 @@ static uint32_t ShadowFrontend_ProjectionHash(const shadow_light_desc_t *light,
 {
     uint32_t hash = 2166136261u;
     if (light->source_shadow != DL_SHADOW_DYNAMIC) {
-        hash = ShadowFrontend_HashFloatQ(hash, light->radius, 8.0f);
-        hash = ShadowFrontend_HashFloatQ(hash, light->cone_angle, 4096.0f);
+        hash = ShadowFrontend_HashFloatQ(hash, key_radius, 8.0f);
+        hash = ShadowFrontend_HashFloatQ(hash, key_cone_angle, 4096.0f);
     }
     hash = ShadowFrontend_HashU32(hash, (uint32_t)resolution);
     hash = ShadowFrontend_HashU32(hash, (uint32_t)filter);
@@ -1813,6 +2353,9 @@ static uint32_t ShadowFrontend_ProjectionHash(const shadow_light_desc_t *light,
 static void ShadowFrontend_FillCacheKey(shadow_cache_key_t *key,
                                         const shadow_frontend_state_t *state,
                                         const shadow_light_desc_t *light,
+                                        const vec3_t key_origin,
+                                        float key_radius,
+                                        float key_cone_angle,
                                         shadow_view_type_t view_type,
                                         int face,
                                         int cascade,
@@ -1826,7 +2369,7 @@ static void ShadowFrontend_FillCacheKey(shadow_cache_key_t *key,
     key->owner_id = light->owner_id;
     key->world_revision = state->world_revision;
     key->projection_hash = ShadowFrontend_ProjectionHash(
-        light, resolution, filter, view_type, policy);
+        light, key_radius, key_cone_angle, resolution, filter, view_type, policy);
     if (light->source_shadow == DL_SHADOW_DYNAMIC) {
         // Dynamic effect lights are re-rendered every frame; including their
         // moving origin/direction in the residency key only churns pages and
@@ -1838,7 +2381,7 @@ static void ShadowFrontend_FillCacheKey(shadow_cache_key_t *key,
         }
     } else {
         for (int i = 0; i < 3; i++) {
-            key->origin_q[i] = ShadowFrontend_Quantize(light->origin[i], 8.0f);
+            key->origin_q[i] = ShadowFrontend_Quantize(key_origin[i], 8.0f);
             key->direction_q[i] = ShadowFrontend_Quantize(direction[i], 32767.0f);
         }
     }
@@ -1926,7 +2469,10 @@ static int ShadowFrontend_AllocResident(shadow_frontend_state_t *state,
             state->resident[i].page.generation = state->next_page_generation++;
             state->resident[i].dirty_reasons = SHADOW_DIRTY_NEW_PAGE;
             state->resident[i].caster_hash = 0;
+            state->resident[i].static_caster_hash = 0;
+            state->resident[i].dynamic_caster_hash = 0;
             state->resident[i].content_hash = 0;
+            state->resident[i].has_static_layer = false;
             *dirty_reasons |= SHADOW_DIRTY_NEW_PAGE;
             return i;
         }
@@ -1945,7 +2491,10 @@ static int ShadowFrontend_AllocResident(shadow_frontend_state_t *state,
     state->resident[victim].page.generation = state->next_page_generation++;
     state->resident[victim].dirty_reasons = SHADOW_DIRTY_EVICTION;
     state->resident[victim].caster_hash = 0;
+    state->resident[victim].static_caster_hash = 0;
+    state->resident[victim].dynamic_caster_hash = 0;
     state->resident[victim].content_hash = 0;
+    state->resident[victim].has_static_layer = false;
     state->stats.evictions++;
     *dirty_reasons |= SHADOW_DIRTY_EVICTION;
     return victim;
@@ -2070,6 +2619,7 @@ static void ShadowFrontend_FitSunCascade(shadow_view_desc_t *view,
 
 static void ShadowFrontend_AssignPage(shadow_frontend_state_t *state,
                                       shadow_view_desc_t *view,
+                                      bool has_animated_caster,
                                       const shadow_frontend_policy_t *policy,
                                       const shadow_backend_ops_t *backend)
 {
@@ -2083,32 +2633,55 @@ static void ShadowFrontend_AssignPage(shadow_frontend_state_t *state,
     view->page = slot->page;
     slot->last_used_frame = state->frame_number;
 
+    bool static_changed = (view->dirty_reasons != SHADOW_DIRTY_NONE);
     if (policy->cache_mode == SHADOW_CACHE_NONE) {
         view->dirty_reasons |= SHADOW_DIRTY_LIGHT_PARAMS;
+        static_changed = true;
     }
     if (!policy->freeze_dirtying &&
-        policy->cache_mode == SHADOW_CACHE_STATIC_REUSE &&
-        slot->caster_hash != view->caster_hash) {
-        view->dirty_reasons |= SHADOW_DIRTY_MOVED_CASTER;
-    }
-    if (!policy->freeze_dirtying &&
-        policy->cache_mode == SHADOW_CACHE_STATIC_REUSE &&
-        slot->content_hash != view->content_hash) {
-        view->dirty_reasons |= SHADOW_DIRTY_LIGHT_PARAMS;
+        policy->cache_mode == SHADOW_CACHE_STATIC_REUSE) {
+        if (slot->content_hash != view->content_hash) {
+            view->dirty_reasons |= SHADOW_DIRTY_LIGHT_PARAMS;
+            static_changed = true;
+        }
+        if (slot->static_caster_hash != view->static_caster_hash) {
+            view->dirty_reasons |= SHADOW_DIRTY_MOVED_CASTER;
+            static_changed = true;
+        }
+        if (slot->dynamic_caster_hash != view->dynamic_caster_hash) {
+            view->dirty_reasons |= has_animated_caster
+                ? SHADOW_DIRTY_ANIMATED_CASTER
+                : SHADOW_DIRTY_MOVED_CASTER;
+        }
     }
     if (slot->dirty_reasons) {
         view->dirty_reasons |= slot->dirty_reasons;
+        if (slot->dirty_reasons & (SHADOW_DIRTY_NEW_PAGE | SHADOW_DIRTY_EVICTION |
+                                   SHADOW_DIRTY_LIGHT_PARAMS | SHADOW_DIRTY_WORLD_BSP |
+                                   SHADOW_DIRTY_FILTER_FAMILY)) {
+            static_changed = true;
+        }
     }
     if (view->dirty_reasons) {
         slot->dirty_reasons = view->dirty_reasons;
+    }
+
+    view->static_dirty = static_changed || !slot->has_static_layer;
+    view->dynamic_only = (view->dirty_reasons != SHADOW_DIRTY_NONE) &&
+                         !view->static_dirty;
+    if (view->dynamic_only) {
+        state->stats.dynamic_only_views++;
     }
 }
 
 static void ShadowFrontend_AddView(shadow_frontend_state_t *state,
                                    const refdef_t *fd,
                                    const shadow_frontend_policy_t *policy,
+                                   shadow_filter_family_t filter_family,
                                    const shadow_backend_ops_t *backend,
                                    const shadow_light_desc_t *light,
+                                   const uint8_t *light_world_pvs,
+                                   int light_world_pvs_bytes,
                                    const int *light_casters,
                                    int light_caster_count,
                                    shadow_view_type_t view_type,
@@ -2128,14 +2701,16 @@ static void ShadowFrontend_AddView(shadow_frontend_state_t *state,
     view->cascade = cascade;
     view->caster_first = state->view_caster_index_count;
     view->resolution = view_type == SHADOW_VIEW_SUN_CASCADE
-        ? (int)Q_clipf((float)policy->sun_resolution,
-                       (float)policy->min_resolution,
-                       (float)policy->max_resolution)
-        : (int)Q_clipf((float)light->resolution,
-                       (float)policy->min_resolution,
-                       (float)policy->max_resolution);
-    view->filter_family = policy->filter_family;
-    view->storage_family = ShadowFrontend_StorageForFilter(policy->filter_family);
+        ? Q_clip(policy->sun_resolution,
+                 policy->min_resolution,
+                 policy->max_resolution)
+        : Q_clip(light->resolution,
+                 policy->min_resolution,
+                 policy->max_resolution);
+    view->filter_family = filter_family;
+    view->storage_family = ShadowFrontend_StorageForFilter(filter_family);
+    view->light_pvs = light_world_pvs;
+    view->light_pvs_bytes = light_world_pvs_bytes;
     if (view->storage_family == SHADOW_STORAGE_MOMENT) {
         state->stats.moment_views++;
     } else {
@@ -2178,34 +2753,39 @@ static void ShadowFrontend_AddView(shadow_frontend_state_t *state,
         ShadowFrontend_FitSunCascade(view, fd, policy, axis);
     }
 
-    shadow_light_desc_t key_light = *light;
-    if (view_type == SHADOW_VIEW_SUN_CASCADE) {
-        VectorCopy(view->origin, key_light.origin);
-        key_light.radius = view->far_z;
-        key_light.cone_angle = view->ortho_size;
-    }
+    const vec_t *key_origin = (view_type == SHADOW_VIEW_SUN_CASCADE)
+        ? view->origin : light->origin;
+    float key_radius = (view_type == SHADOW_VIEW_SUN_CASCADE)
+        ? view->far_z : light->radius;
+    float key_cone_angle = (view_type == SHADOW_VIEW_SUN_CASCADE)
+        ? view->ortho_size : light->cone_angle;
 
-    ShadowFrontend_FillCacheKey(&view->cache_key, state, &key_light, view_type, face,
-                                cascade,
+    ShadowFrontend_FillCacheKey(&view->cache_key, state, light,
+                                key_origin, key_radius, key_cone_angle,
+                                view_type, face, cascade,
                                 view->resolution, view->filter_family,
                                 view->storage_family, policy, axis[0]);
 
+    bool has_animated_caster = false;
     if (policy->cache_mode == SHADOW_CACHE_WORLD_ONLY) {
         view->caster_count = 0;
+        view->static_caster_count = 0;
         view->dynamic_caster_count = 0;
         view->caster_hash = 0;
+        view->static_caster_hash = 0;
+        view->dynamic_caster_hash = 0;
     } else {
         shadow_view_cull_t view_cull;
         ShadowFrontend_InitViewCull(view, &view_cull);
-        view->caster_count = ShadowFrontend_SelectViewCasters(state, &view_cull,
-                                                              light_casters,
-                                                              light_caster_count,
-                                                              &view->dynamic_caster_count,
-                                                              &view->caster_hash);
+        view->caster_count = ShadowFrontend_SelectViewCasters(
+            state, &view_cull, light_casters, light_caster_count,
+            &view->static_caster_count, &view->dynamic_caster_count,
+            &view->caster_hash, &view->static_caster_hash,
+            &view->dynamic_caster_hash, &has_animated_caster);
     }
     view->content_hash = ShadowFrontend_ViewContentHash(view);
 
-    ShadowFrontend_AssignPage(state, view, policy, backend);
+    ShadowFrontend_AssignPage(state, view, has_animated_caster, policy, backend);
     if (view->dirty_reasons) {
         state->stats.dirtied_views++;
     } else {
@@ -2215,11 +2795,44 @@ static void ShadowFrontend_AddView(shadow_frontend_state_t *state,
     state->view_count++;
 }
 
+static void ShadowFrontend_PrepareLightWorldPvs(shadow_frontend_state_t *state,
+                                                const bsp_t *bsp,
+                                                int light_slot,
+                                                shadow_light_desc_t *light,
+                                                const uint8_t **out_pvs,
+                                                int *out_pvs_bytes)
+{
+    *out_pvs = NULL;
+    *out_pvs_bytes = 0;
+    if (!state || !bsp || !bsp->vis || !bsp->nodes || !light ||
+        light->light_class == SHADOW_LIGHT_CLASS_SUN ||
+        !state->light_world_pvs_slab || state->visrow_bytes == 0) {
+        return;
+    }
+    const mleaf_t *leaf = BSP_PointLeaf(bsp->nodes, light->origin);
+    if (!leaf || leaf->cluster < 0) {
+        return;
+    }
+    uint8_t *dst = ShadowFrontend_LightWorldPvsRow(state, light_slot);
+    if (!dst) {
+        return;
+    }
+    visrow_t pvs;
+    BSP_ClusterVis(bsp, &pvs, leaf->cluster, DVIS_PVS);
+    size_t bytes = min(state->visrow_bytes, sizeof(pvs.b));
+    memcpy(dst, pvs.b, bytes);
+    light->world_pvs_cluster = leaf->cluster;
+    light->world_pvs_valid = true;
+    *out_pvs = dst;
+    *out_pvs_bytes = (int)bytes;
+}
+
 static void ShadowFrontend_BuildViews(shadow_frontend_state_t *state,
                                       const refdef_t *fd,
                                       const bsp_t *bsp,
                                       const shadow_frontend_policy_t *policy,
-                                      const shadow_backend_ops_t *backend)
+                                      const shadow_backend_ops_t *backend,
+                                      const shadow_cam_frustum_t *cam)
 {
     int pcss_remaining = policy->filter_family == SHADOW_FILTER_PCSS
         ? policy->pcss_max_lights
@@ -2227,13 +2840,14 @@ static void ShadowFrontend_BuildViews(shadow_frontend_state_t *state,
     int light_casters[SHADOW_FRONTEND_MAX_CASTERS];
 
     for (int i = 0; i < state->selected_light_count; i++) {
-        shadow_light_desc_t *light = &state->lights[state->selected_light_indices[i]];
-        shadow_frontend_policy_t view_policy = *policy;
+        int light_slot = state->selected_light_indices[i];
+        shadow_light_desc_t *light = &state->lights[light_slot];
+        shadow_filter_family_t filter_family = policy->filter_family;
         if (policy->filter_family == SHADOW_FILTER_PCSS) {
             if (pcss_remaining > 0) {
                 pcss_remaining--;
             } else {
-                view_policy.filter_family = SHADOW_FILTER_PCF;
+                filter_family = SHADOW_FILTER_PCF;
                 state->stats.pcss_fallback_views++;
             }
         }
@@ -2241,15 +2855,22 @@ static void ShadowFrontend_BuildViews(shadow_frontend_state_t *state,
         int light_caster_count = 0;
         if (policy->cache_mode != SHADOW_CACHE_WORLD_ONLY) {
             light_caster_count = ShadowFrontend_CollectLightCasters(
-                state, bsp, light, light_casters, q_countof(light_casters));
+                state, bsp, light_slot, light, light_casters,
+                q_countof(light_casters));
         }
+
+        const uint8_t *light_pvs = NULL;
+        int light_pvs_bytes = 0;
+        ShadowFrontend_PrepareLightWorldPvs(state, bsp, light_slot, light,
+                                            &light_pvs, &light_pvs_bytes);
 
         if (light->light_class == SHADOW_LIGHT_CLASS_SUN) {
             vec3_t axis[3];
             VectorCopy(light->direction, axis[0]);
             MakeNormalVectors(axis[0], axis[1], axis[2]);
             for (int cascade = 0; cascade < policy->sun_cascades; cascade++) {
-                ShadowFrontend_AddView(state, fd, &view_policy, backend, light,
+                ShadowFrontend_AddView(state, fd, policy, filter_family, backend,
+                                       light, NULL, 0,
                                        light_casters, light_caster_count,
                                        SHADOW_VIEW_SUN_CASCADE, -1, cascade,
                                        (const vec3_t *)axis);
@@ -2258,12 +2879,25 @@ static void ShadowFrontend_BuildViews(shadow_frontend_state_t *state,
             vec3_t axis[3];
             VectorCopy(light->direction, axis[0]);
             MakeNormalVectors(axis[0], axis[1], axis[2]);
-            ShadowFrontend_AddView(state, fd, &view_policy, backend, light,
+            ShadowFrontend_AddView(state, fd, policy, filter_family, backend,
+                                   light, light_pvs, light_pvs_bytes,
                                    light_casters, light_caster_count,
                                    SHADOW_VIEW_CONE, 0, -1, (const vec3_t *)axis);
         } else {
+            float texel_deg = 90.0f / (float)max(light->resolution, 64);
+            float guard = Q_clipf(texel_deg * (2.0f * policy->softness + 2.0f),
+                                  0.5f, 3.0f);
+            float face_fov = 90.0f + 2.0f * guard;
             for (int face = 0; face < SHADOW_FRONTEND_POINT_FACES; face++) {
-                ShadowFrontend_AddView(state, fd, &view_policy, backend, light,
+                if (policy->cull_cube_faces && cam && cam->valid &&
+                    !ShadowFrontend_CameraFrustumTouchesCubeFace(
+                        cam, light->origin, light->radius,
+                        shadow_point_face_axis[face], face_fov)) {
+                    state->stats.culled_cube_faces++;
+                    continue;
+                }
+                ShadowFrontend_AddView(state, fd, policy, filter_family, backend,
+                                       light, light_pvs, light_pvs_bytes,
                                        light_casters, light_caster_count,
                                        SHADOW_VIEW_POINT_FACE, face, -1,
                                        shadow_point_face_axis[face]);
@@ -2321,7 +2955,16 @@ static void ShadowFrontend_RunBackend(shadow_frontend_state_t *state,
         backend->begin_frame(backend->userdata, policy, required_page_count);
     }
 
-    for (int i = 0; i < state->view_count; i++) {
+    int dynamic_updates = 0;
+    const int budget = (policy && policy->cache_mode != SHADOW_CACHE_NONE)
+        ? policy->update_budget
+        : 0;
+    const int start_offset = (state->view_count > 0 && budget > 0)
+        ? (int)(state->budget_cursor % (uint32_t)state->view_count)
+        : 0;
+
+    for (int k = 0; k < state->view_count; k++) {
+        int i = (start_offset + k) % state->view_count;
         shadow_view_desc_t *view = &state->views[i];
         if (!ShadowFrontend_BackendSupportsView(backend, view)) {
             state->stats.unsupported_views++;
@@ -2331,26 +2974,58 @@ static void ShadowFrontend_RunBackend(shadow_frontend_state_t *state,
         if (backend->ensure_page && backend->ensure_page(backend->userdata, view)) {
             state->stats.backend_allocations++;
             backend_allocated = true;
+            // A freshly allocated backend layer cannot reuse a prior static copy.
+            view->static_dirty = true;
+            view->dynamic_only = false;
         }
         if (policy->cache_mode != SHADOW_CACHE_NONE && !view->dirty_reasons &&
             !backend_allocated) {
             continue;
         }
+
+        // Critical views (new/evicted/reallocated pages, world/filter changes,
+        // and sun cascades) always render immediately; only steady-state dynamic
+        // refreshes stagger once the per-frame budget is saturated.
+        const bool critical = backend_allocated ||
+            view->view_type == SHADOW_VIEW_SUN_CASCADE ||
+            policy->cache_mode == SHADOW_CACHE_NONE ||
+            (view->dirty_reasons & (SHADOW_DIRTY_NEW_PAGE | SHADOW_DIRTY_EVICTION |
+                                    SHADOW_DIRTY_WORLD_BSP | SHADOW_DIRTY_FILTER_FAMILY)) != 0;
+        if (!critical && budget > 0 && dynamic_updates >= budget) {
+            state->stats.deferred_budget_views++;
+            continue;
+        }
+
+        const int *view_casters = (view->caster_count > 0 && state->view_caster_indices)
+            ? &state->view_caster_indices[view->caster_first]
+            : NULL;
         if (backend->render_view &&
             backend->render_view(backend->userdata, view,
                                  state->casters,
-                                 &state->view_caster_indices[view->caster_first],
+                                 view_casters,
                                  view->caster_count)) {
             state->stats.backend_rendered_views++;
+            if (!critical) {
+                dynamic_updates++;
+            }
             if (!policy->freeze_dirtying) {
-                int resident = ShadowFrontend_FindResident(state, &view->cache_key);
-                if (resident >= 0) {
-                    state->resident[resident].dirty_reasons = SHADOW_DIRTY_NONE;
-                    state->resident[resident].caster_hash = view->caster_hash;
-                    state->resident[resident].content_hash = view->content_hash;
+                uint32_t idx = view->page.index;
+                if (idx < SHADOW_FRONTEND_MAX_RESIDENT_PAGES &&
+                    state->resident[idx].valid &&
+                    ShadowFrontend_CacheKeyEqual(&state->resident[idx].key,
+                                                 &view->cache_key)) {
+                    state->resident[idx].dirty_reasons = SHADOW_DIRTY_NONE;
+                    state->resident[idx].caster_hash = view->caster_hash;
+                    state->resident[idx].static_caster_hash = view->static_caster_hash;
+                    state->resident[idx].dynamic_caster_hash = view->dynamic_caster_hash;
+                    state->resident[idx].content_hash = view->content_hash;
+                    state->resident[idx].has_static_layer = true;
                 }
             }
         }
+    }
+    if (state->stats.deferred_budget_views > 0) {
+        state->budget_cursor += (uint32_t)max(dynamic_updates, 1);
     }
 
     if (backend->end_frame) {
@@ -2384,8 +3059,15 @@ void ShadowFrontend_BuildFrame(shadow_frontend_state_t *state,
         return;
     }
 
+    if (world_bsp) {
+        (void)ShadowFrontend_EnsureVisSlabs(state, world_bsp);
+    }
+
+    shadow_cam_frustum_t cam_frustum;
+    ShadowFrontend_BuildCameraFrustum(fd, &cam_frustum);
+
     ShadowFrontend_UpdatePVS2(state, fd, world_bsp);
-    ShadowFrontend_CollectLights(state, fd, world_bsp, policy);
+    ShadowFrontend_CollectLights(state, fd, world_bsp, policy, &cam_frustum);
     ShadowFrontend_CollectSunLight(state, fd, policy);
     ShadowFrontend_FinalizeLightSelection(state, policy, backend);
     if (policy->freeze_selection) {
@@ -2395,7 +3077,7 @@ void ShadowFrontend_BuildFrame(shadow_frontend_state_t *state,
     }
     ShadowFrontend_RecordSelectedIds(state);
     ShadowFrontend_CollectCasters(state, fd, world_bsp, policy, backend);
-    ShadowFrontend_BuildViews(state, fd, world_bsp, policy, backend);
+    ShadowFrontend_BuildViews(state, fd, world_bsp, policy, backend, &cam_frustum);
     ShadowFrontend_DebugDraw(state, policy);
     ShadowFrontend_RunBackend(state, policy, backend);
 }

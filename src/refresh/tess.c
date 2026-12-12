@@ -856,6 +856,35 @@ void GL_DrawIndexed(showtris_t showtris)
     GL_UnlockArrays();
 }
 
+void GL_DrawWorldIndexSlice(const glIndex_t *indices, GLsizei num_indices)
+{
+    if (!indices || num_indices <= 0)
+        return;
+
+    const glIndex_t *draw_ptr = indices;
+    if (gl_config.caps & QGL_CAP_CLIENT_VA) {
+        GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    } else {
+        GLsizeiptr bytes = (GLsizeiptr)num_indices * (GLsizeiptr)sizeof(glIndex_t);
+        GLintptr offset = 0;
+        if (GL_RingUpload(&gl_static.index_ring, indices, bytes, bytes,
+                          sizeof(glIndex_t), &offset)) {
+            GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_static.index_ring.buffer);
+            draw_ptr = (const glIndex_t *)(uintptr_t)offset;
+        } else {
+            GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_static.index_buffer);
+            qglBufferData(GL_ELEMENT_ARRAY_BUFFER, bytes, NULL, GL_STREAM_DRAW);
+            qglBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, bytes, indices);
+            draw_ptr = NULL;
+        }
+        c.streamedIndexBytes += (uint64_t)bytes;
+    }
+
+    qglDrawElements(GL_TRIANGLES, num_indices, QGL_INDEX_TYPE, draw_ptr);
+    c.trisDrawn += num_indices / 3;
+    c.batchesDrawn++;
+}
+
 void GL_InitArrays(void)
 {
     if (gl_config.caps & QGL_CAP_CLIENT_VA)

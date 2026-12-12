@@ -52,4 +52,8 @@ bool VK_World_GetFaceLightmapUV(const mface_t *face, const vec3_t point,
 bool VK_World_GetFaceShadowMaterial(const mface_t *face,
                                     VkDescriptorSet *out_descriptor_set,
                                     vec2_t out_inv_size);
+VkBuffer VK_World_GetStaticVertexBuffer(uint32_t *out_stride);
+bool VK_World_GetFaceShadowGeometry(int face_index,
+                                    uint32_t *out_first_vertex,
+                                    uint32_t *out_num_verts);
 const bsp_t *VK_World_GetBsp(void);

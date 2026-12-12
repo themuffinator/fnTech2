@@ -34,7 +34,7 @@ statCounters_t c;
 
 entity_t gl_world;
 
-static shadow_frontend_state_t gl_shadow_frontend;
+static shadow_frontend_state_t *gl_shadow_frontend;
 static shadow_frontend_cvars_t gl_shadow_frontend_cvars;
 static bool gl_shadow_frontend_cvars_registered;
 static glDebugGroup_t gl_frame_debug_group;
@@ -1804,12 +1804,12 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     glCpuProfileGuard_t cpu_shadows = GL_ProfileCpuBegin(GL_CPU_PROFILE_SHADOWS);
     glDebugGroup_t shadow_group = GL_DebugGroupBegin("shadows");
     glGpuProfileGuard_t gpu_shadows = GL_ProfileGpuBegin(GL_GPU_PROFILE_SHADOWS);
-    ShadowFrontend_BeginMainVisibilityGuard(&gl_shadow_frontend, glr.visframe,
+    ShadowFrontend_BeginMainVisibilityGuard(gl_shadow_frontend, glr.visframe,
                                             glr.viewcluster1, glr.viewcluster2);
-    ShadowFrontend_BuildFrame(&gl_shadow_frontend, &glr.fd,
+    ShadowFrontend_BuildFrame(gl_shadow_frontend, &glr.fd,
                               gl_static.world.cache, &shadow_policy,
                               &gl_shadow_backend_ops);
-    ShadowFrontend_EndMainVisibilityGuard(&gl_shadow_frontend, glr.visframe,
+    ShadowFrontend_EndMainVisibilityGuard(gl_shadow_frontend, glr.visframe,
                                           glr.viewcluster1, glr.viewcluster2,
                                           "opengl");
     GL_ProfileGpuEnd(&gpu_shadows);
@@ -2143,7 +2143,7 @@ static void GL_ShadowDump_f(void) {
   shadow_frontend_policy_t policy;
   ShadowFrontend_PolicyFromCvars(&gl_shadow_frontend_cvars, &policy);
   int focus = Cmd_Argc() > 1 ? Q_atoi(Cmd_Argv(1)) : -1;
-  ShadowFrontend_Dump(&gl_shadow_frontend, &policy, &gl_shadow_backend_ops,
+  ShadowFrontend_Dump(gl_shadow_frontend, &policy, &gl_shadow_backend_ops,
                       focus);
 }
 
@@ -2855,6 +2855,7 @@ static void GL_Unregister(void) {
   Cmd_RemoveCommand("gfxinfo");
   Cmd_RemoveCommand("r_shadow_dump");
   Cmd_RemoveCommand("gl_shadow_dump");
+  gl_shadow_frontend_cvars_registered = false;
 }
 
 static void APIENTRY myDebugProc(GLenum source, GLenum type, GLuint id,
@@ -3185,7 +3186,10 @@ bool GL_R_Init(bool total) {
   GL_InitDebugDraw();
 
   GL_Shadow_Init();
-  ShadowFrontend_Init(&gl_shadow_frontend);
+  if (!gl_shadow_frontend) {
+    gl_shadow_frontend = calloc(1, sizeof(*gl_shadow_frontend));
+  }
+  ShadowFrontend_Init(gl_shadow_frontend);
 
   GL_PostInit();
 
@@ -3232,7 +3236,11 @@ void GL_R_Shutdown(bool total) {
 
   GL_ShutdownDebugDraw();
 
-  ShadowFrontend_Shutdown(&gl_shadow_frontend);
+  if (gl_shadow_frontend) {
+    ShadowFrontend_Shutdown(gl_shadow_frontend);
+    free(gl_shadow_frontend);
+    gl_shadow_frontend = NULL;
+  }
   GL_Shadow_Shutdown();
 
   GL_ShutdownState();
@@ -3324,6 +3332,7 @@ void GL_R_BeginRegistration(const char *name) {
   memset(&glr, 0, sizeof(glr));
   glr.viewcluster1 = glr.viewcluster2 = -2;
 
+  ShadowFrontend_Reset(gl_shadow_frontend);
   GL_LoadWorld(name);
 
   R_ClearDebugLines();

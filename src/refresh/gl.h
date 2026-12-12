@@ -719,8 +719,6 @@ typedef struct {
     };
 
     GLuint buffers[2];
-    void *shadow_vertex_data;
-    void *shadow_index_data;
 } model_t;
 
 // 2d:         xy[2]  | st[2]    | color[1]
@@ -1327,6 +1325,7 @@ void GL_Shadow_FillDlight(int source_index, glDlight_t *out);
 GLuint GL_Shadow_DepthTexture(void);
 GLuint GL_Shadow_MomentTexture(void);
 bool GL_Shadow_SunActive(void);
+bool GL_Shadow_SuppressPlanar(const vec3_t origin, float radius);
 
 /*
  * gl_tess.c
@@ -1362,6 +1361,7 @@ void GL_RingUploadUniform(GLuint binding_slot, GLuint fallback_buffer,
                           GLsizeiptr block_size);
 extern cvar_t *gl_persistent_buffers;
 void GL_DrawIndexed(showtris_t showtris);
+void GL_DrawWorldIndexSlice(const glIndex_t *indices, GLsizei num_indices);
 void GL_InitArrays(void);
 void GL_ShutdownArrays(void);
 
