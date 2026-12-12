@@ -92,6 +92,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
     X(vkCmdCopyBufferToImage) \
     X(vkCmdCopyImage) \
     X(vkCmdCopyImageToBuffer) \
+    X(vkCmdDispatch) \
     X(vkCmdDraw) \
     X(vkCmdDrawIndexed) \
     X(vkCmdEndQuery) \
@@ -106,6 +107,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
     X(vkCmdWriteTimestamp) \
     X(vkCreateBuffer) \
     X(vkCreateCommandPool) \
+    X(vkCreateComputePipelines) \
     X(vkCreateDescriptorPool) \
     X(vkCreateDescriptorSetLayout) \
     X(vkCreateFence) \
@@ -236,6 +238,7 @@ bool QVK_IsLoaded(void);
 #define vkCmdCopyBufferToImage                    qvkCmdCopyBufferToImage
 #define vkCmdCopyImage                            qvkCmdCopyImage
 #define vkCmdCopyImageToBuffer                    qvkCmdCopyImageToBuffer
+#define vkCmdDispatch                             qvkCmdDispatch
 #define vkCmdDraw                                 qvkCmdDraw
 #define vkCmdDrawIndexed                          qvkCmdDrawIndexed
 #define vkCmdEndQuery                             qvkCmdEndQuery
@@ -250,6 +253,7 @@ bool QVK_IsLoaded(void);
 #define vkCmdWriteTimestamp                       qvkCmdWriteTimestamp
 #define vkCreateBuffer                            qvkCreateBuffer
 #define vkCreateCommandPool                       qvkCreateCommandPool
+#define vkCreateComputePipelines                  qvkCreateComputePipelines
 #define vkCreateDescriptorPool                    qvkCreateDescriptorPool
 #define vkCreateDescriptorSetLayout               qvkCreateDescriptorSetLayout
 #define vkCreateFence                             qvkCreateFence

@@ -311,5 +311,96 @@ def test_perf06_shadow_gpu_and_frontend_contract() -> None:
     assert "vkDeviceWaitIdle(" not in vk_shadow_c[ensure_idx:ensure_end]
 
 
+def test_perf07_shader_alu_and_clustered_lights_contract() -> None:
+    # 1. Pre-multiplied view_proj across all Vulkan 3D vertex shaders & OpenGL UBO.
+    view_setup_h = (ROOT / "inc" / "renderer" / "view_setup.h").read_text(encoding="utf-8")
+    assert "R_BuildWorldPush" in view_setup_h
+    assert "R_BuildParticlePush" in view_setup_h
+    assert "R_Mat4Mul" in view_setup_h
+
+    vk_3d_verts = [
+        "vk_debug.vert",
+        "vk_world.vert",
+        "vk_world_shadow.vert",
+        "vk_world_texture_replace.vert",
+        "vk_entity.vert",
+        "vk_entity_gpu_beam.vert",
+        "vk_entity_gpu_bmodel.vert",
+        "vk_entity_gpu_bmodel_texture_replace.vert",
+        "vk_entity_gpu_md2.vert",
+        "vk_entity_gpu_md5.vert",
+        "vk_entity_gpu_particle.vert",
+    ]
+    for name in vk_3d_verts:
+        src = (ROOT / "src" / "rend_vk" / "shaders" / name).read_text(encoding="utf-8")
+        assert "push_data.view_proj" in src, f"{name} must use pre-multiplied view_proj"
+        assert "push_data.proj * push_data.view" not in src, f"{name} still multiplies proj * view"
+
+    # 2. Vulkan shadow loop hoisting, filter specialization, sun cascade fix, UB fixes, clustered lights.
+    for frag_name in ("vk_world_shadow.frag", "vk_entity.frag"):
+        frag = (ROOT / "src" / "rend_vk" / "shaders" / frag_name).read_text(encoding="utf-8")
+        assert "layout(constant_id = 0) const int SHADOW_FILTER_SPEC = -1;" in frag
+        assert "VK_SHADOW_PCF_12" in frag
+        assert "VK_SHADOW_PCSS_BLOCKERS_12" in frag
+        assert "if (covered <= 0.0)" in frag
+        assert "pow(clamp(result" not in frag
+        assert "light_clusters.masks[" in frag
+        assert "findLSB(" in frag
+
+    vk_world_frag = (ROOT / "src" / "rend_vk" / "shaders" / "vk_world_shadow.frag").read_text(encoding="utf-8")
+    assert "if (!fullbright && lightmapped)" in vk_world_frag
+
+    vk_post_frag = (ROOT / "src" / "rend_vk" / "shaders" / "vk_postprocess.frag").read_text(encoding="utf-8")
+    assert "post_controls.hdr_precomputed.x" in vk_post_frag
+    assert "vec3(1e-12)" in vk_post_frag
+
+    vk_crt_frag = (ROOT / "src" / "rend_vk" / "shaders" / "vk_crt.frag").read_text(encoding="utf-8")
+    assert "pow(abs(" not in vk_crt_frag
+    assert "push_data.precomputed.x" in vk_crt_frag
+
+    vk_cluster_comp = (ROOT / "src" / "rend_vk" / "shaders" / "vk_light_cluster.comp").read_text(encoding="utf-8")
+    assert "layout(local_size_x = 8, local_size_y = 4, local_size_z = 2) in;" in vk_cluster_comp
+    assert "shared vec4 s_light_view" in vk_cluster_comp
+
+    vk_shadow_c = (ROOT / "src" / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
+    assert 'Cvar_Get("r_vk_shadow_filter_spec", "1"' in vk_shadow_c
+    assert 'Cvar_Get("r_clustered_lights", "1"' in vk_shadow_c
+    assert 'Cvar_Get("r_dlight_stress", "0"' in vk_shadow_c
+    assert "VK_Shadow_RecordClusterCompute" in vk_shadow_c
+    assert "vk_light_cluster_comp_spv" in vk_shadow_c
+
+    vk_world_c = (ROOT / "src" / "rend_vk" / "vk_world.c").read_text(encoding="utf-8")
+    assert "VK_World_EnsureShadowSpecPipelines" in vk_world_c
+    assert "pipeline_opaque_spec" in vk_world_c
+
+    vk_entity_c = (ROOT / "src" / "rend_vk" / "vk_entity.c").read_text(encoding="utf-8")
+    assert "VK_Entity_EnsureShadowSpecPipelines" in vk_entity_c
+    assert "pipeline_gpu_md2_opaque_spec" in vk_entity_c
+
+    # 3. OpenGL hardware sampler2DArrayShadow, filter specialization, ALU/UB fixes, clustered compute.
+    gl_h = (ROOT / "src" / "refresh" / "gl.h").read_text(encoding="utf-8")
+    assert "QGL_CAP_SAMPLER_OBJECTS" in gl_h
+    assert "QGL_CAP_COMPUTE_SHADER" in gl_h
+    assert "GLS_SHADOW_FILTER_MASK" in gl_h
+    assert "GLS_CLUSTERED_LIGHTS" in gl_h
+    assert "TMU_SHADOW_CMP" in gl_h
+    assert "SSBO_LIGHT_CLUSTERS" in gl_h
+
+    gl_shader_c = (ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    assert "sampler2DArrayShadow u_shadowmap_cmp" in gl_shader_c
+    assert "GLS_SHADOW_FILTER_MASK" in gl_shader_c
+    assert "b_light_clusters[" in gl_shader_c
+    assert "qglDispatchCompute(" in gl_shader_c
+    assert "GL_ClusteredLights_BeginFrame" in gl_shader_c
+    assert "pow(abs(" not in gl_shader_c
+    assert "pow(clamp(result" not in gl_shader_c
+
+    gl_shadow_c = (ROOT / "src" / "refresh" / "shadow.c").read_text(encoding="utf-8")
+    assert "GL_Shadow_CompareSampler" in gl_shadow_c
+    assert "GL_COMPARE_REF_TO_TEXTURE" in gl_shadow_c
+    assert "dummy_depth_array" in gl_shadow_c
+
+
+
 
 

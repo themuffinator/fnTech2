@@ -1353,8 +1353,15 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
                       : (1.0f - expf(-hdr_auto_speed * glr.fd.frametime)))
                : 0.0f;
 
+  float hdr_white_in = max(hdr_white, 1e-4f);
+  float hdr_white_aces =
+      Q_clipf((hdr_white_in * (2.51f * hdr_white_in + 0.03f)) /
+                  (hdr_white_in * (2.43f * hdr_white_in + 0.59f) + 0.14f),
+              0.0f, 1.0f);
+  float hdr_inv_white = 1.0f / max(hdr_white_aces, 1e-4f);
+
   gls.u_block.postfx_hdr[0] = hdr_enabled ? hdr_exposure : 1.0f;
-  gls.u_block.postfx_hdr[1] = hdr_enabled ? hdr_white : 1.0f;
+  gls.u_block.postfx_hdr[1] = hdr_enabled ? hdr_inv_white : 1.0f;
   gls.u_block.postfx_hdr[2] = hdr_enabled ? hdr_gamma : 1.0f;
   gls.u_block.postfx_hdr[3] = hdr_enabled ? 1.0f : 0.0f;
 
@@ -1386,7 +1393,8 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
   gls.u_block.postfx_tint[0] = cc_enabled ? gl_color_tint_value[0] : 1.0f;
   gls.u_block.postfx_tint[1] = cc_enabled ? gl_color_tint_value[1] : 1.0f;
   gls.u_block.postfx_tint[2] = cc_enabled ? gl_color_tint_value[2] : 1.0f;
-  gls.u_block.postfx_tint[3] = 0.0f;
+  gls.u_block.postfx_tint[3] =
+      (hdr_enabled && hdr_gamma > 1.0f) ? (1.0f / hdr_gamma) : 1.0f;
 
   gls.u_block.postfx_auto[0] = hdr_auto ? 1.0f : 0.0f;
   gls.u_block.postfx_auto[1] = hdr_auto_min;
@@ -1563,6 +1571,7 @@ static void GL_SetCrtUniforms(int width, int height) {
   gls.u_block.crt_params[1] = hard_scan;
   gls.u_block.crt_params[2] = bright_boost;
   gls.u_block.crt_params[3] = linear_gamma;
+  gls.u_block.viewdir[3] = exp2f(hard_scan * 0.25f);
 
   gls.u_block.crt_params2[0] = mask_dark;
   gls.u_block.crt_params2[1] = mask_light;
@@ -1788,7 +1797,8 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     bool use_ppl = gl_per_pixel_lighting->integer > 0 ||
                    shadowmaps_active;
     if (use_ppl)
-      glr.ppl_bits |= GLS_DYNAMIC_LIGHTS;
+      glr.ppl_bits |= GLS_DYNAMIC_LIGHTS |
+                      GL_Shadow_FilterStateBitsForPolicy(&shadow_policy);
   }
 
   if (lm.dirty) {
@@ -1821,6 +1831,21 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   gls.u_block_dirty = true;
 
   GL_Setup3D();
+
+  const int orig_dlights = glr.fd.num_dlights;
+  static dlight_t gl_stress_dlights[MAX_DLIGHTS];
+  cvar_t *dlight_stress = Cvar_Get("r_dlight_stress", "0", CVAR_NOARCHIVE);
+  if (dlight_stress && dlight_stress->integer > 0 &&
+      !(glr.fd.rdflags & RDF_NOWORLDMODEL) && gl_dynamic &&
+      gl_dynamic->integer) {
+    const int stress_count = R_BuildStressDlights(
+        &glr.fd, dlight_stress->integer, gl_stress_dlights, MAX_DLIGHTS);
+    if (stress_count > orig_dlights) {
+      glr.fd.dlights = gl_stress_dlights;
+      glr.fd.num_dlights = stress_count;
+    }
+  }
+  GL_ClusteredLights_BeginFrame(orig_dlights);
 
   GL_SetupFrustum();
 

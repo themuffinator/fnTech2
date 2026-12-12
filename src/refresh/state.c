@@ -26,7 +26,7 @@ const mat4_t gl_identity = { [0] = 1, [5] = 1, [10] = 1, [15] = 1 };
 
 static inline GLenum GL_TextureTarget(glTmu_t tmu)
 {
-    if (tmu == TMU_SHADOW || tmu == TMU_SHADOW_MOMENT) {
+    if (tmu == TMU_SHADOW || tmu == TMU_SHADOW_MOMENT || tmu == TMU_SHADOW_CMP) {
         return GL_TEXTURE_2D_ARRAY;
     }
     return GL_TEXTURE_2D;
@@ -386,6 +386,11 @@ void GL_ClearState(void)
     qglClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | gl_static.stencil_buffer_bit);
 
     memset(&gls, 0, sizeof(gls));
+    memcpy(gls.view_matrix, gl_identity, sizeof(gls.view_matrix));
+    memcpy(gls.proj_matrix, gl_identity, sizeof(gls.proj_matrix));
+    memcpy(gls.u_block.m_model, gl_identity, sizeof(gls.u_block.m_model));
+    memcpy(gls.u_block.m_view_proj, gl_identity, sizeof(gls.u_block.m_view_proj));
+    memcpy(gls.u_block.m_mvp, gl_identity, sizeof(gls.u_block.m_mvp));
     GL_ShowErrors(__func__);
 }
 

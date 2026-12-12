@@ -1,8 +1,7 @@
 #version 450
 
 layout(push_constant) uniform Push {
-    mat4 proj;
-    mat4 view;
+    mat4 view_proj;
 } push_data;
 
 // Two offsets into the immutable per-model frame stream provide native MD2
@@ -49,7 +48,7 @@ void main() {
         local_normal.z * in_normal_axis2.xyz;
     world_normal = normalize(world_normal);
 
-    vec4 clip = push_data.proj * push_data.view * vec4(world_pos, 1.0);
+    vec4 clip = push_data.view_proj * vec4(world_pos, 1.0);
     clip.z = (clip.z + clip.w) * 0.5;
     gl_Position = clip;
     out_uv = in_uv;

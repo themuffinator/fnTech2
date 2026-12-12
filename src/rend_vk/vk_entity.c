@@ -449,6 +449,15 @@ typedef struct {
 
     VkPipelineLayout pipeline_layout;
     VkPipeline pipeline_opaque;
+    VkPipeline pipeline_opaque_spec[VK_SHADOW_FILTER_SPEC_COUNT];
+    VkPipeline pipeline_gpu_bmodel_opaque_spec[VK_SHADOW_FILTER_SPEC_COUNT];
+    VkPipeline pipeline_gpu_md2_opaque_spec[VK_SHADOW_FILTER_SPEC_COUNT];
+    VkPipeline pipeline_gpu_md2_depthhack_opaque_spec[VK_SHADOW_FILTER_SPEC_COUNT];
+#if USE_MD5
+    VkPipeline pipeline_gpu_md5_opaque_spec[VK_SHADOW_FILTER_SPEC_COUNT];
+    VkPipeline pipeline_gpu_md5_depthhack_opaque_spec[VK_SHADOW_FILTER_SPEC_COUNT];
+#endif
+    bool shadow_spec_attempted[VK_SHADOW_FILTER_SPEC_COUNT];
     VkPipeline pipeline_opaque_alphatest;
     VkPipeline pipeline_opaque_no_depth_write;
     VkPipeline pipeline_bloom_extract;
@@ -577,8 +586,8 @@ typedef struct {
     vk_flare_state_t flare_states[MAX_EDICTS];
     bool flare_queries_scheduled[MAX_EDICTS];
 
-    renderer_view_push_t frame_push;
-    renderer_view_push_t frame_push_weapon;
+    renderer_particle_push_t frame_push;
+    renderer_particle_push_t frame_push_weapon;
     VkRect2D frame_view_rect;
     bool frame_uses_view_rect;
     bool frame_active;
@@ -827,9 +836,9 @@ static bool VK_Entity_EnsureBspTextureCache(const bsp_t *bsp);
 static void VK_Entity_DestroyBspGpuGeometry(void);
 static bool VK_Entity_EnsureBspGpuGeometry(const bsp_t *bsp);
 static void VK_Entity_BuildFramePush(const refdef_t *fd, const bsp_t *world_bsp,
-                                     renderer_view_push_t *out_push);
+                                     renderer_particle_push_t *out_push);
 static void VK_Entity_BuildWeaponFramePush(const refdef_t *fd, const bsp_t *world_bsp,
-                                           renderer_view_push_t *out_push);
+                                           renderer_particle_push_t *out_push);
 static bool VK_Entity_ResolveAnimationFrames(const refdef_t *fd, uint32_t num_frames,
                                              unsigned frame_in, unsigned oldframe_in,
                                              float backlerp_in,
@@ -4496,7 +4505,7 @@ static bool VK_Entity_EnsureBspTextureCache(const bsp_t *bsp)
 }
 
 static void VK_Entity_BuildFramePush(const refdef_t *fd, const bsp_t *world_bsp,
-                                     renderer_view_push_t *out_push)
+                                     renderer_particle_push_t *out_push)
 {
     if (!fd || !out_push) {
         return;
@@ -4513,11 +4522,13 @@ static void VK_Entity_BuildFramePush(const refdef_t *fd, const bsp_t *world_bsp,
         zfar = max(2048.0f, radius * 8.0f);
     }
 
-    R_BuildViewPush(fd, znear, zfar, out_push);
+    renderer_view_push_t view_push;
+    R_BuildViewPush(fd, znear, zfar, &view_push);
+    R_BuildParticlePush(&view_push, out_push);
 }
 
 static void VK_Entity_BuildWeaponFramePush(const refdef_t *fd, const bsp_t *world_bsp,
-                                           renderer_view_push_t *out_push)
+                                           renderer_particle_push_t *out_push)
 {
     if (!fd || !out_push) {
         return;
@@ -4554,7 +4565,9 @@ static void VK_Entity_BuildWeaponFramePush(const refdef_t *fd, const bsp_t *worl
         reflect_x = -1.0f;
     }
 
-    R_BuildViewPushEx(fd, fov_x, fov_y, reflect_x, znear, zfar, out_push);
+    renderer_view_push_t view_push;
+    R_BuildViewPushEx(fd, fov_x, fov_y, reflect_x, znear, zfar, &view_push);
+    R_BuildParticlePush(&view_push, out_push);
 }
 
 static bool VK_Entity_ResolveAnimationFrames(const refdef_t *fd, uint32_t num_frames,
@@ -8105,13 +8118,14 @@ typedef enum {
 #endif
 } vk_entity_vertex_layout_t;
 
-static bool VK_Entity_CreatePipelineEx(vk_context_t *ctx, vk_entity_blend_t blend_mode,
-                                       bool depth_hack,
-                                       vk_entity_stencil_t stencil_mode,
-                                       vk_entity_vertex_layout_t vertex_layout,
-                                       bool bloom_extract,
-                                       bool bloom_depth_sample,
-                                       VkPipeline *out_pipeline)
+static bool VK_Entity_CreatePipelineSpec(vk_context_t *ctx, vk_entity_blend_t blend_mode,
+                                         bool depth_hack,
+                                         vk_entity_stencil_t stencil_mode,
+                                         vk_entity_vertex_layout_t vertex_layout,
+                                         bool bloom_extract,
+                                         bool bloom_depth_sample,
+                                         int shadow_filter_spec,
+                                         VkPipeline *out_pipeline)
 {
     bool gpu_bmodel_fast_lit_no_fog =
         blend_mode == VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_FAST_LIT_NO_FOG;
@@ -8252,9 +8266,22 @@ static bool VK_Entity_CreatePipelineEx(vk_context_t *ctx, vk_entity_blend_t blen
         return false;
     }
 
+    const int32_t spec_filter_val = shadow_filter_spec;
+    const VkSpecializationMapEntry spec_entry = {
+        .constantID = 0,
+        .offset = 0,
+        .size = sizeof(spec_filter_val),
+    };
+    const VkSpecializationInfo spec_info = {
+        .mapEntryCount = 1,
+        .pMapEntries = &spec_entry,
+        .dataSize = sizeof(spec_filter_val),
+        .pData = &spec_filter_val,
+    };
+
     VkPipelineShaderStageCreateInfo stages[2] = {
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vert, .pName = "main" },
-        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = frag, .pName = "main" },
+        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = frag, .pName = "main", .pSpecializationInfo = shadow_filter_spec >= 0 ? &spec_info : NULL },
     };
 
     VkVertexInputBindingDescription bindings[4] = { 0 };
@@ -8711,6 +8738,64 @@ static bool VK_Entity_CreatePipelineEx(vk_context_t *ctx, vk_entity_blend_t blen
     return ok;
 }
 
+static bool VK_Entity_CreatePipelineEx(vk_context_t *ctx, vk_entity_blend_t blend_mode,
+                                       bool depth_hack,
+                                       vk_entity_stencil_t stencil_mode,
+                                       vk_entity_vertex_layout_t vertex_layout,
+                                       bool bloom_extract,
+                                       bool bloom_depth_sample,
+                                       VkPipeline *out_pipeline)
+{
+    return VK_Entity_CreatePipelineSpec(ctx, blend_mode, depth_hack, stencil_mode,
+                                        vertex_layout, bloom_extract,
+                                        bloom_depth_sample, -1, out_pipeline);
+}
+
+void VK_Entity_EnsureShadowSpecPipelines(int filter_spec)
+{
+    if (!vk_entity.initialized || !vk_entity.swapchain_ready || !vk_entity.ctx ||
+        filter_spec < 0 || filter_spec >= VK_SHADOW_FILTER_SPEC_COUNT ||
+        vk_entity.shadow_spec_attempted[filter_spec]) {
+        return;
+    }
+
+    vk_entity.shadow_spec_attempted[filter_spec] = true;
+    vk_context_t *ctx = vk_entity.ctx;
+
+    VK_Entity_CreatePipelineSpec(
+        ctx, VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE,
+        VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, filter_spec,
+        &vk_entity.pipeline_opaque_spec[filter_spec]);
+    if (vk_entity.gpu_bmodel_available) {
+        VK_Entity_CreatePipelineSpec(
+            ctx, VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE,
+            VK_ENTITY_VERTEX_LAYOUT_GPU_BMODEL, false, false, filter_spec,
+            &vk_entity.pipeline_gpu_bmodel_opaque_spec[filter_spec]);
+    }
+    if (vk_entity.gpu_md2_available) {
+        VK_Entity_CreatePipelineSpec(
+            ctx, VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE,
+            VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, filter_spec,
+            &vk_entity.pipeline_gpu_md2_opaque_spec[filter_spec]);
+        VK_Entity_CreatePipelineSpec(
+            ctx, VK_ENTITY_BLEND_OPAQUE, true, VK_ENTITY_STENCIL_NONE,
+            VK_ENTITY_VERTEX_LAYOUT_GPU_MD2, false, false, filter_spec,
+            &vk_entity.pipeline_gpu_md2_depthhack_opaque_spec[filter_spec]);
+    }
+#if USE_MD5
+    if (vk_entity.gpu_md5_available) {
+        VK_Entity_CreatePipelineSpec(
+            ctx, VK_ENTITY_BLEND_OPAQUE, false, VK_ENTITY_STENCIL_NONE,
+            VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, filter_spec,
+            &vk_entity.pipeline_gpu_md5_opaque_spec[filter_spec]);
+        VK_Entity_CreatePipelineSpec(
+            ctx, VK_ENTITY_BLEND_OPAQUE, true, VK_ENTITY_STENCIL_NONE,
+            VK_ENTITY_VERTEX_LAYOUT_GPU_MD5, false, false, filter_spec,
+            &vk_entity.pipeline_gpu_md5_depthhack_opaque_spec[filter_spec]);
+    }
+#endif
+}
+
 static bool VK_Entity_CreatePipeline(vk_context_t *ctx, vk_entity_blend_t blend_mode,
                                      bool depth_hack,
                                      vk_entity_stencil_t stencil_mode,
@@ -8922,7 +9007,7 @@ bool VK_Entity_Init(vk_context_t *ctx)
     VkPushConstantRange push = {
         .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
         .offset = 0,
-        .size = sizeof(renderer_view_push_t),
+        .size = sizeof(renderer_particle_push_t),
     };
     VkDescriptorSetLayout set_layouts[] = {
         ui_set_layout,
@@ -9266,6 +9351,45 @@ void VK_Entity_DestroySwapchainResources(vk_context_t *ctx)
                           NULL);
         vk_entity.pipeline_depthhack_opaque_no_depth_write = VK_NULL_HANDLE;
     }
+    for (int s = 0; s < VK_SHADOW_FILTER_SPEC_COUNT; ++s) {
+        if (vk_entity.pipeline_opaque_spec[s]) {
+            vkDestroyPipeline(vk_entity.ctx->device,
+                              vk_entity.pipeline_opaque_spec[s], NULL);
+            vk_entity.pipeline_opaque_spec[s] = VK_NULL_HANDLE;
+        }
+        if (vk_entity.pipeline_gpu_bmodel_opaque_spec[s]) {
+            vkDestroyPipeline(vk_entity.ctx->device,
+                              vk_entity.pipeline_gpu_bmodel_opaque_spec[s],
+                              NULL);
+            vk_entity.pipeline_gpu_bmodel_opaque_spec[s] = VK_NULL_HANDLE;
+        }
+        if (vk_entity.pipeline_gpu_md2_opaque_spec[s]) {
+            vkDestroyPipeline(vk_entity.ctx->device,
+                              vk_entity.pipeline_gpu_md2_opaque_spec[s], NULL);
+            vk_entity.pipeline_gpu_md2_opaque_spec[s] = VK_NULL_HANDLE;
+        }
+        if (vk_entity.pipeline_gpu_md2_depthhack_opaque_spec[s]) {
+            vkDestroyPipeline(vk_entity.ctx->device,
+                              vk_entity.pipeline_gpu_md2_depthhack_opaque_spec[s],
+                              NULL);
+            vk_entity.pipeline_gpu_md2_depthhack_opaque_spec[s] = VK_NULL_HANDLE;
+        }
+#if USE_MD5
+        if (vk_entity.pipeline_gpu_md5_opaque_spec[s]) {
+            vkDestroyPipeline(vk_entity.ctx->device,
+                              vk_entity.pipeline_gpu_md5_opaque_spec[s], NULL);
+            vk_entity.pipeline_gpu_md5_opaque_spec[s] = VK_NULL_HANDLE;
+        }
+        if (vk_entity.pipeline_gpu_md5_depthhack_opaque_spec[s]) {
+            vkDestroyPipeline(vk_entity.ctx->device,
+                              vk_entity.pipeline_gpu_md5_depthhack_opaque_spec[s],
+                              NULL);
+            vk_entity.pipeline_gpu_md5_depthhack_opaque_spec[s] = VK_NULL_HANDLE;
+        }
+#endif
+        vk_entity.shadow_spec_attempted[s] = false;
+    }
+
     if (vk_entity.pipeline_opaque) {
         vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_opaque, NULL);
         vk_entity.pipeline_opaque = VK_NULL_HANDLE;
@@ -10835,7 +10959,7 @@ static void VK_Entity_RecordCelShadingPass(
         const bool use_weapon_push =
             batch->weapon_model && vk_entity.frame_weapon_active;
         if (use_weapon_push != using_weapon_push) {
-            const renderer_view_push_t *push = use_weapon_push
+            const renderer_particle_push_t *push = use_weapon_push
                 ? &vk_entity.frame_push_weapon : &vk_entity.frame_push;
             vkCmdPushConstants(cmd, vk_entity.pipeline_layout,
                                VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(*push),
@@ -11077,13 +11201,24 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                 bmodel_buffers_bound = false;
             }
 
+            const int shadow_spec = VK_Shadow_ActiveFilterSpec();
             VkPipeline target_pipeline;
             if (batch->gpu_md2) {
+                const VkPipeline md2_opaque =
+                    (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
+                     vk_entity.pipeline_gpu_md2_opaque_spec[shadow_spec])
+                    ? vk_entity.pipeline_gpu_md2_opaque_spec[shadow_spec]
+                    : vk_entity.pipeline_gpu_md2_opaque;
                 target_pipeline = batch->additive
                     ? vk_entity.pipeline_gpu_md2_additive
                     : alpha ? vk_entity.pipeline_gpu_md2_alpha
-                            : vk_entity.pipeline_gpu_md2_opaque;
+                            : md2_opaque;
             } else if (batch->gpu_bmodel) {
+                const VkPipeline bmodel_opaque =
+                    (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
+                     vk_entity.pipeline_gpu_bmodel_opaque_spec[shadow_spec])
+                    ? vk_entity.pipeline_gpu_bmodel_opaque_spec[shadow_spec]
+                    : vk_entity.pipeline_gpu_bmodel_opaque;
                 const bool fast_lit =
                     (vertex_flags & VK_ENTITY_VERTEX_GPU_BMODEL_FAST_LIT) != 0 &&
                     vk_entity.pipeline_gpu_bmodel_fast_lit_opaque;
@@ -11112,7 +11247,7 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                     ? vk_entity.pipeline_gpu_bmodel_texture_replace_opaque
                     : batch->additive ? vk_entity.pipeline_gpu_bmodel_additive
                     : alpha ? vk_entity.pipeline_gpu_bmodel_alpha
-                            : vk_entity.pipeline_gpu_bmodel_opaque;
+                            : bmodel_opaque;
                 if (fast_lit) {
                     VK_Debug_RecordFastLitDraw(VK_DEBUG_DOMAIN_ENTITY);
                 }
@@ -11131,12 +11266,22 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                 target_pipeline = vk_entity.pipeline_gpu_beam_alpha;
 #if USE_MD5
             } else if (batch->gpu_md5) {
+                const VkPipeline md5_opaque =
+                    (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
+                     vk_entity.pipeline_gpu_md5_opaque_spec[shadow_spec])
+                    ? vk_entity.pipeline_gpu_md5_opaque_spec[shadow_spec]
+                    : vk_entity.pipeline_gpu_md5_opaque;
                 target_pipeline = batch->additive
                     ? vk_entity.pipeline_gpu_md5_additive
                     : alpha ? vk_entity.pipeline_gpu_md5_alpha
-                            : vk_entity.pipeline_gpu_md5_opaque;
+                            : md5_opaque;
 #endif
             } else {
+                const VkPipeline dyn_opaque =
+                    (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
+                     vk_entity.pipeline_opaque_spec[shadow_spec])
+                    ? vk_entity.pipeline_opaque_spec[shadow_spec]
+                    : vk_entity.pipeline_opaque;
                 target_pipeline = (batch->planar_shadow &&
                                    vk_entity.stencil_available &&
                                    vk_entity.pipeline_planar_shadow)
@@ -11149,7 +11294,7 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                     : ((vertex_flags & VK_ENTITY_VERTEX_ALPHATEST) != 0 &&
                        vk_entity.pipeline_opaque_alphatest)
                         ? vk_entity.pipeline_opaque_alphatest
-                            : vk_entity.pipeline_opaque;
+                            : dyn_opaque;
             }
             target_pipeline = VK_SelectScenePipeline(vk_entity.ctx,
                                                      target_pipeline);
@@ -11237,7 +11382,7 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
 
                 bool use_weapon_push = batch->weapon_model && vk_entity.frame_weapon_active;
                 if (use_weapon_push != using_weapon_push) {
-                    const renderer_view_push_t *push = use_weapon_push
+                    const renderer_particle_push_t *push = use_weapon_push
                         ? &vk_entity.frame_push_weapon
                         : &vk_entity.frame_push;
                     vkCmdPushConstants(cmd, vk_entity.pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT,
@@ -11245,22 +11390,35 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                     using_weapon_push = use_weapon_push;
                 }
 
+                const int shadow_spec = VK_Shadow_ActiveFilterSpec();
                 VkPipeline target_pipeline;
                 if (batch->gpu_md2) {
+                    const VkPipeline md2_dh_opaque =
+                        (shadow_spec >= 0 &&
+                         shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
+                         vk_entity.pipeline_gpu_md2_depthhack_opaque_spec[shadow_spec])
+                        ? vk_entity.pipeline_gpu_md2_depthhack_opaque_spec[shadow_spec]
+                        : vk_entity.pipeline_gpu_md2_depthhack_opaque;
                     target_pipeline = batch->additive
                         ? vk_entity.pipeline_gpu_md2_depthhack_additive
                         : batch->alpha
                             ? vk_entity.pipeline_gpu_md2_depthhack_alpha
-                            : vk_entity.pipeline_gpu_md2_depthhack_opaque;
+                            : md2_dh_opaque;
                 } else if (batch->gpu_beam) {
                     target_pipeline = vk_entity.pipeline_gpu_beam_depthhack_alpha;
 #if USE_MD5
                 } else if (batch->gpu_md5) {
+                    const VkPipeline md5_dh_opaque =
+                        (shadow_spec >= 0 &&
+                         shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
+                         vk_entity.pipeline_gpu_md5_depthhack_opaque_spec[shadow_spec])
+                        ? vk_entity.pipeline_gpu_md5_depthhack_opaque_spec[shadow_spec]
+                        : vk_entity.pipeline_gpu_md5_depthhack_opaque;
                     target_pipeline = batch->additive
                         ? vk_entity.pipeline_gpu_md5_depthhack_additive
                         : batch->alpha
                             ? vk_entity.pipeline_gpu_md5_depthhack_alpha
-                            : vk_entity.pipeline_gpu_md5_depthhack_opaque;
+                            : md5_dh_opaque;
 #endif
                 } else {
                     target_pipeline = batch->additive
@@ -11346,7 +11504,7 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
             bool use_weapon_push =
                 batch->weapon_model && vk_entity.frame_weapon_active;
             if (use_weapon_push != using_weapon_push) {
-                const renderer_view_push_t *push = use_weapon_push
+                const renderer_particle_push_t *push = use_weapon_push
                     ? &vk_entity.frame_push_weapon
                     : &vk_entity.frame_push;
                 vkCmdPushConstants(cmd, vk_entity.pipeline_layout,
@@ -11630,7 +11788,7 @@ static void VK_Entity_RecordDepthHackBloomEmissionPhase(
         const bool use_weapon_push =
             batch->weapon_model && vk_entity.frame_weapon_active;
         if (use_weapon_push != using_weapon_push) {
-            const renderer_view_push_t *push = use_weapon_push
+            const renderer_particle_push_t *push = use_weapon_push
                 ? &vk_entity.frame_push_weapon : &vk_entity.frame_push;
             vkCmdPushConstants(cmd, vk_entity.pipeline_layout,
                                VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(*push),

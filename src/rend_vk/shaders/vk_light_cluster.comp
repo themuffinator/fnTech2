@@ -1,0 +1,134 @@
+#version 450
+
+#define VK_SHADOW_MAX_PAGES 64
+#define VK_SHADOW_MAX_DLIGHTS 64
+#define R_LIGHT_CLUSTER_X 16u
+#define R_LIGHT_CLUSTER_Y 8u
+#define R_LIGHT_CLUSTER_Z 24u
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 2) in;
+
+struct shadow_page_t {
+    mat4 matrix;
+    vec4 params;
+    vec4 location;
+};
+
+struct shadow_dlight_t {
+    vec4 position_radius;
+    vec4 color_intensity;
+    vec4 cone;
+    vec4 shadow_pages0;
+    vec4 shadow_pages1;
+};
+
+layout(std140, set = 0, binding = 1) uniform ShadowPages {
+    vec4 shadow_global;
+    vec4 shadow_sun;
+    vec4 shadow_moment_tuning;
+    vec4 shadow_glowmap_tuning;
+    vec4 shadow_dlight_count;
+    vec4 view_origin;
+    vec4 shadow_fog_color_density;
+    vec4 shadow_heightfog_start;
+    vec4 shadow_heightfog_end;
+    vec4 shadow_fog_params;
+    vec4 cluster_view_right;
+    vec4 cluster_view_up;
+    vec4 cluster_view_forward;
+    vec4 cluster_view_origin;
+    vec4 cluster_viewport;
+    vec4 cluster_depth;
+    shadow_page_t shadow_pages[VK_SHADOW_MAX_PAGES];
+    shadow_dlight_t shadow_dlights[VK_SHADOW_MAX_DLIGHTS];
+};
+
+layout(std430, set = 0, binding = 4) writeonly buffer LightClusters {
+    uvec2 masks[];
+} light_clusters;
+
+shared vec4 s_light_view[VK_SHADOW_MAX_DLIGHTS];
+
+void main() {
+    int count = clamp(int(shadow_dlight_count.x + 0.5), 0, VK_SHADOW_MAX_DLIGHTS);
+    uint lid = gl_LocalInvocationIndex;
+    if (int(lid) < count) {
+        vec4 pr = shadow_dlights[lid].position_radius;
+        vec3 delta = pr.xyz - cluster_view_origin.xyz;
+        s_light_view[lid] = vec4(
+            dot(cluster_view_right.xyz, delta),
+            dot(cluster_view_up.xyz, delta),
+            dot(cluster_view_forward.xyz, delta),
+            pr.w);
+    }
+    barrier();
+
+    uvec3 gid = gl_GlobalInvocationID;
+    if (gid.x >= R_LIGHT_CLUSTER_X || gid.y >= R_LIGHT_CLUSTER_Y ||
+        gid.z >= R_LIGHT_CLUSTER_Z) {
+        return;
+    }
+
+    uint cluster_idx = gid.x + gid.y * R_LIGHT_CLUSTER_X +
+                       gid.z * (R_LIGHT_CLUSTER_X * R_LIGHT_CLUSTER_Y);
+    if (count <= 0) {
+        light_clusters.masks[cluster_idx] = uvec2(0u, 0u);
+        return;
+    }
+
+    float z_near = cluster_depth.x;
+    float z_far = cluster_depth.y;
+    float ratio = z_far / max(z_near, 1e-4);
+    float d_min = (gid.z == 0u)
+        ? 0.0
+        : z_near * pow(ratio, float(gid.z) / float(R_LIGHT_CLUSTER_Z));
+    float d_max = (gid.z == R_LIGHT_CLUSTER_Z - 1u)
+        ? max(z_far * 4.0, 65536.0)
+        : z_near * pow(ratio, float(gid.z + 1u) / float(R_LIGHT_CLUSTER_Z));
+
+    float ndc_x0 = (float(gid.x) / float(R_LIGHT_CLUSTER_X)) * 2.0 - 1.0;
+    float ndc_x1 = (float(gid.x + 1u) / float(R_LIGHT_CLUSTER_X)) * 2.0 - 1.0;
+    float ndc_y0;
+    float ndc_y1;
+    if (cluster_view_forward.w > 0.5) {
+        ndc_y0 = 1.0 - (float(gid.y + 1u) / float(R_LIGHT_CLUSTER_Y)) * 2.0;
+        ndc_y1 = 1.0 - (float(gid.y) / float(R_LIGHT_CLUSTER_Y)) * 2.0;
+    } else {
+        ndc_y0 = (float(gid.y) / float(R_LIGHT_CLUSTER_Y)) * 2.0 - 1.0;
+        ndc_y1 = (float(gid.y + 1u) / float(R_LIGHT_CLUSTER_Y)) * 2.0 - 1.0;
+    }
+
+    float tan_x = cluster_view_right.w;
+    float tan_y = cluster_view_up.w;
+    float x0_near = ndc_x0 * tan_x * d_min;
+    float x0_far = ndc_x0 * tan_x * d_max;
+    float x1_near = ndc_x1 * tan_x * d_min;
+    float x1_far = ndc_x1 * tan_x * d_max;
+    float y0_near = ndc_y0 * tan_y * d_min;
+    float y0_far = ndc_y0 * tan_y * d_max;
+    float y1_near = ndc_y1 * tan_y * d_min;
+    float y1_far = ndc_y1 * tan_y * d_max;
+
+    vec3 box_min = vec3(min(x0_near, x0_far), min(y0_near, y0_far), d_min) - vec3(1.0);
+    vec3 box_max = vec3(max(x1_near, x1_far), max(y1_near, y1_far), d_max) + vec3(1.0);
+
+    uvec2 mask = uvec2(0u, 0u);
+    for (int i = 0; i < count; i++) {
+        vec4 lv = s_light_view[i];
+        float r = lv.w;
+        if (r <= 0.0) {
+            continue;
+        }
+        vec3 closest = clamp(lv.xyz, box_min, box_max);
+        vec3 diff = lv.xyz - closest;
+        if (dot(diff, diff) <= r * r) {
+            if (i < 32) {
+                mask.x |= (1u << uint(i));
+            } else {
+                mask.y |= (1u << uint(i - 32));
+            }
+        }
+    }
+
+    light_clusters.masks[cluster_idx] = mask;
+}

@@ -1,8 +1,9 @@
 #version 450
 
 layout(push_constant) uniform Push {
-    mat4 proj;
-    mat4 view;
+    mat4 view_proj;
+    vec4 right;
+    vec4 up;
 } push_data;
 
 // A single instance supplies the particle origin, final world-space scale,
@@ -26,12 +27,9 @@ const uint VK_ENTITY_VERTEX_NO_SHADOW = 8u;
 const uint VK_ENTITY_VERTEX_NO_DLIGHT = 16u;
 
 void main() {
-    // renderer/view_setup.c writes the world-to-view basis with right
-    // negated. Recover the two axes used by the CPU VectorMA expansion.
-    vec3 right = -vec3(push_data.view[0].x, push_data.view[1].x,
-                       push_data.view[2].x);
-    vec3 up = vec3(push_data.view[0].y, push_data.view[1].y,
-                  push_data.view[2].y);
+    // CPU pre-extracted world-space billboard axes from the view basis.
+    vec3 right = push_data.right.xyz;
+    vec3 up = push_data.up.xyz;
 
     vec2 corner;
     vec2 uv;
@@ -51,7 +49,7 @@ void main() {
 
     vec3 world_pos = in_origin_scale.xyz + in_origin_scale.w *
         (corner.x * right + corner.y * up);
-    vec4 clip = push_data.proj * push_data.view * vec4(world_pos, 1.0);
+    vec4 clip = push_data.view_proj * vec4(world_pos, 1.0);
     clip.z = (clip.z + clip.w) * 0.5;
     gl_Position = clip;
     out_uv = uv;

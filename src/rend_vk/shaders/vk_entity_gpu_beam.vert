@@ -1,8 +1,7 @@
 #version 450
 
 layout(push_constant) uniform Push {
-    mat4 proj;
-    mat4 view;
+    mat4 view_proj;
 } push_data;
 
 // Simple and lightning beam segments preserve their CPU-selected facing
@@ -40,7 +39,7 @@ void main() {
         world_pos = in_start - in_right;
         uv = vec2(1.0, 0.0);
     }
-    vec4 clip = push_data.proj * push_data.view * vec4(world_pos, 1.0);
+    vec4 clip = push_data.view_proj * vec4(world_pos, 1.0);
     clip.z = (clip.z + clip.w) * 0.5;
     gl_Position = clip;
     out_uv = uv;

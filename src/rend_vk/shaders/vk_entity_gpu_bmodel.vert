@@ -1,8 +1,7 @@
 #version 450
 
 layout(push_constant) uniform Push {
-    mat4 proj;
-    mat4 view;
+    mat4 view_proj;
 } push_data;
 
 // Device-local inline-BSP geometry remains in model space. The current frame
@@ -43,7 +42,7 @@ void main() {
         in_normal.y * in_normal_axis1.xyz +
         in_normal.z * in_normal_axis2.xyz);
 
-    vec4 clip = push_data.proj * push_data.view * vec4(world_pos, 1.0);
+    vec4 clip = push_data.view_proj * vec4(world_pos, 1.0);
     clip.z = (clip.z + clip.w) * 0.5;
     gl_Position = clip;
     out_uv = in_uv;

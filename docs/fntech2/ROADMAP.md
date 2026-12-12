@@ -9,17 +9,17 @@ This is fnTech2's single active development plan: where each engineering track s
 - [Report and issue traceability](roadmap/traceability.md): GitHub issues and dated engineering records mapped to work items.
 - [Compatibility ledger](COMPATIBILITY.md): authoritative per-profile gate matrix, evidence levels, and release sign-off for `q2`, `q2-demo`, `q2-test`, and `q2re`.
 
-Status reconciled on 12 December 2026 against the task checkboxes, dated evidence records, and committed source (including `f7ae7bc2`, `84cda941`, `a0b6112b`, `24c16048`, `282f07b8`, `PERF-06` GPU shadow casting / frontend pruning / planar dedup work, and classic `q2`/`q2-demo`/`q2-test` compatibility closing `Q2DT-01`). Uncommitted work and other branches are not credited.
+Status reconciled on 12 December 2026 against the task checkboxes, dated evidence records, and committed source (including `f7ae7bc2`, `84cda941`, `a0b6112b`, `24c16048`, `282f07b8`, `PERF-06` GPU shadow casting / frontend pruning / planar dedup work, `PERF-07` shader ALU / hardware GL PCF / shadow specialization / clustered dynamic lighting work, and classic `q2`/`q2-demo`/`q2-test` compatibility closing `Q2DT-01`). Uncommitted work and other branches are not credited.
 
 ## Progress overview
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **13 / 33** (20 open) |
+| Roadmap tasks closed | **14 / 33** (19 open) |
 | Categories | 7: 0 complete, 7 partial, 0 not started; the five OPT decisions are not scored |
 | Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2-test` 4/4 `PASS` on Win32 x86; `q2` & `q2-demo` playable on Win32 x86 with proto 34 retail interop & demos `26`–`34`; `q2re` rendering `PARTIAL`; `gravitybone` playable) |
 | Renderer performance audit | Completed 11 December 2026 ([audit](2026-12-11-renderer-performance-audit.md)); `PERF-01` baseline recorded ([baseline](2026-12-11-renderer-performance-baseline.md)) |
-| [1.0 gate](roadmap/version-1.md#the-10-gate) | 12 / 24 gate tasks closed (proposed, not yet approved) |
+| [1.0 gate](roadmap/version-1.md#the-10-gate) | 13 / 24 gate tasks closed (proposed, not yet approved) |
 
 Completion estimates are engineering judgments, accurate to about ±10 points, not measured effort; do not average them. See [completion estimates](roadmap/maintaining.md#completion-estimates).
 
@@ -28,7 +28,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | [Profiles (PROF) and core runtime (CORE)](#profiles-and-core-runtime) | 100% / 90% | 4 / 4, 0 / 2 | Linux x64 SDL3 (`CORE-01`) and X11/Wayland vsync/pacing (`CORE-02`) runtime qualification |
 | [Initial game profiles (Q2CL/Q2DT/Q2RE)](#initial-game-profiles-and-compatibility) | 65% | 0 / 1, 1 / 2, 0 / 1 | Standalone `3.05`–`3.19` retail/shareware DLL installers, full retail campaigns, `q2re` campaigns/saves/KEX demos (`#22`) & peer interop |
 | [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 68% | 2 / 5 | MSAA with GLSL post-processing (`#25`), supersampling & `gl_resolution_scale` (`#26`), AMD & Linux X11/Wayland driver qualification |
-| [Renderer performance and optimization (PERF)](#renderer-performance-and-optimization) | 65% | 6 / 10 | Shader ALU / hardware GL PCF & Ironwail-style clustered lighting, GPU lightstyles/BCn DDS, MDI/bindless/instancing |
+| [Renderer performance and optimization (PERF)](#renderer-performance-and-optimization) | 75% | 7 / 10 | Ironwail-style GPU lightstyles/BCn DDS, MDI/bindless/instancing/compute culling, render-thread feasibility |
 | [Bots and runtime navigation (BOT)](#bots-and-runtime-navigation) | 65% | 0 / 2 | Dated `q2re`/`q2` soak & p95 qualification records, gametype breadth (CTF, Horde, Co-op, mission packs) |
 | [Audio (AUD), input (INP) and UX (UXLN)](#audio-input-ui-and-launcher) | 40% / 65% / 55% | 0 / 1, 0 / 1, 0 / 2 | OpenAL listening & device lifecycle, physical SDL3 gamepad hardware sign-off (`#27`), launcher demo browser/QoL, full KFont expansion (`#23`), cvar/menu docs (`#24`) |
 | [Platforms (PLAT) and release (REL)](#platforms-packaging-and-release-qualification) | 35% / 15% | 0 / 1, 0 / 1 | Windows x64/x86 & Linux x64 CI/runtime sign-off, engine-only final packages, compatibility ledger closure |
@@ -48,7 +48,7 @@ Dependencies between workstreams are recorded in [delivery sequence and dependen
 
 ## The road to 1.0
 
-Proposed 11 December 2026, awaiting project-owner approval. fnTech2 1.0 is a complete, engine-only, high-performance replacement for classic Quake II (`q2` + mission packs), Quake II Demo (`q2-demo`), Quake II Test (`q2-test`), and Quake II Rerelease (`q2re`) on Windows (x64 + x86) and Linux x64, meeting every applicable gate in [`COMPATIBILITY.md`](COMPATIBILITY.md) on both OpenGL and Vulkan. 24 tasks form the 1.0 gate (12 already closed); every other open task continues cleanly after 1.0. Releases keep `0.x` numbering and publish as ordinary releases (never GitHub prereleases).
+Proposed 11 December 2026, awaiting project-owner approval. fnTech2 1.0 is a complete, engine-only, high-performance replacement for classic Quake II (`q2` + mission packs), Quake II Demo (`q2-demo`), Quake II Test (`q2-test`), and Quake II Rerelease (`q2re`) on Windows (x64 + x86) and Linux x64, meeting every applicable gate in [`COMPATIBILITY.md`](COMPATIBILITY.md) on both OpenGL and Vulkan. 24 tasks form the 1.0 gate (13 already closed); every other open task continues cleanly after 1.0. Releases keep `0.x` numbering and publish as ordinary releases (never GitHub prereleases).
 
 Gate, open decisions, and version-number policy: [roadmap/version-1.md](roadmap/version-1.md).
 
@@ -89,14 +89,13 @@ Checkpoints, acceptance and evidence: [roadmap/rendering.md](roadmap/rendering.m
 
 ## Renderer performance and optimization
 
-`PERF-01`–`PERF-06` are closed: unified OpenGL/Vulkan `FNTECH2_PERF_JSON` telemetry ([baseline](2026-12-11-renderer-performance-baseline.md)), zero mid-frame stalls and GL persistent rings ([PERF-02](2026-12-11-perf02-stalls-and-streaming.md)), Vulkan VRAM suballocator + `VkPipelineCache` + GL binary cache + uniform blur ([PERF-03](2026-12-11-perf03-vram-caches-and-loading.md)), Vulkan PVS/areabits/frustum culling + indexed material-sorted world batching + collision-free GL buckets/static indices ([PERF-04](2026-12-11-perf04-world-culling-and-batching.md)), discard-free Early-Z + backface culling + opt-in depth pre-pass + VK MRT bloom / direct scene sampling / merged postprocess+UI / transient MSAA + lazy GL postfx / packed strides ([PERF-05](2026-12-12-perf05-earlyz-culling-and-postfx.md)), and GPU-resident GL/VK shadow casting + compacted shadow frontend / static-dynamic layer reuse + double-buffered VK shadow arrays / `RG16F` 3-mip moments + planar-shadow dedup ([PERF-06](2026-12-12-perf06-shadow-gpu-and-frontend.md)). Next: shader ALU / hardware GL PCF + Ironwail-style clustered lighting, GPU lightstyles/BCn DDS, and MDI/bindless/instancing.
+`PERF-01`–`PERF-07` are closed (every 1.0 performance gate task complete): unified OpenGL/Vulkan `FNTECH2_PERF_JSON` telemetry ([baseline](2026-12-11-renderer-performance-baseline.md)), zero mid-frame stalls and GL persistent rings ([PERF-02](2026-12-11-perf02-stalls-and-streaming.md)), Vulkan VRAM suballocator + `VkPipelineCache` + GL binary cache + uniform blur ([PERF-03](2026-12-11-perf03-vram-caches-and-loading.md)), Vulkan PVS/areabits/frustum culling + indexed material-sorted world batching + collision-free GL buckets/static indices ([PERF-04](2026-12-11-perf04-world-culling-and-batching.md)), discard-free Early-Z + backface culling + opt-in depth pre-pass + VK MRT bloom / direct scene sampling / merged postprocess+UI / transient MSAA + lazy GL postfx / packed strides ([PERF-05](2026-12-12-perf05-earlyz-culling-and-postfx.md)), GPU-resident GL/VK shadow casting + compacted shadow frontend / static-dynamic layer reuse + double-buffered VK shadow arrays / `RG16F` 3-mip moments + planar-shadow dedup ([PERF-06](2026-12-12-perf06-shadow-gpu-and-frontend.md)), and pre-multiplied `view_proj` + hardware GL `sampler2DArrayShadow` PCF + hoisted/specialized VK shadow filters + ALU/UB fixes + Ironwail-style `16×8×24` compute clustered dynamic lighting ([PERF-07](2026-12-12-perf07-shader-alu-and-clustered-lights.md)). Next (post-1.0 P2): GPU lightstyles/BCn DDS, MDI/bindless/instancing/compute culling, and render-thread feasibility.
 
-- **PERF-07** Vertex/fragment shader ALU cuts, hardware GL PCF, and Ironwail-style compute clustered dynamic lighting. *P1, not started.*
 - **PERF-08** Ironwail-style GPU lightstyles / compute lightmaps, native GPU BC1–BC7 DDS passthrough, and async decode. *P2, not started.*
 - **PERF-09** Ironwail-style GPU-driven submission: cross-entity instancing, bindless textures, Multi-Draw Indirect, and compute culling. *P2, not started.*
 - **PERF-10** Render-thread decoupling feasibility and immutable frame-snapshot command queue. *P2, not started.*
 
-Closed: PERF-01, PERF-02, PERF-03, PERF-04, PERF-05, PERF-06.
+Closed: PERF-01, PERF-02, PERF-03, PERF-04, PERF-05, PERF-06, PERF-07.
 
 Checkpoints, acceptance and evidence: [roadmap/renderer-performance.md](roadmap/renderer-performance.md).
 

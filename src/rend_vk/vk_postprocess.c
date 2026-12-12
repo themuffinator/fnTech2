@@ -52,6 +52,7 @@ typedef struct {
     float params[4];
     float params2[4];
     float texel[4];
+    float precomputed[4];
 } vk_postprocess_crt_push_t;
 
 typedef struct {
@@ -64,7 +65,7 @@ _Static_assert(sizeof(vk_postprocess_push_t) == 128,
                "final post-process push constants must match vk_postprocess.frag");
 _Static_assert(sizeof(vk_postprocess_bloom_push_t) == 48,
                "bloom push constants must match vk_bloom.frag");
-_Static_assert(sizeof(vk_postprocess_crt_push_t) == 48,
+_Static_assert(sizeof(vk_postprocess_crt_push_t) == 64,
                "CRT push constants must match vk_crt.frag");
 _Static_assert(sizeof(vk_postprocess_dof_push_t) == 48,
                "DOF push constants must match vk_dof.frag");
@@ -146,10 +147,12 @@ typedef struct {
     float hdr[4];
     // x = enabled, y/z = clamped scene-luma range, w = adaptation alpha.
     float auto_exposure[4];
+    // x = precomputed 1 / hdr_gamma; y/z/w reserved.
+    float hdr_precomputed[4];
 } vk_postprocess_blur_kernel_t;
 
 _Static_assert(sizeof(vk_postprocess_blur_kernel_t) ==
-                   (VK_POSTPROCESS_BLUR_MAX_PAIRS + 2) * 4 * sizeof(float),
+                   (VK_POSTPROCESS_BLUR_MAX_PAIRS + 3) * 4 * sizeof(float),
                "post-process uniform layout must match Vulkan shaders");
 
 typedef struct {
@@ -263,6 +266,7 @@ typedef struct {
     float split_highlight[4];
     float hdr_controls[4];
     float auto_exposure_controls[4];
+    float hdr_precomputed_controls[4];
     vk_postprocess_push_t push;
     vk_postprocess_bloom_push_t bloom_push;
     vk_postprocess_crt_push_t crt_push;
@@ -630,6 +634,8 @@ static void VK_PostProcess_UpdateBlurKernel(float sigma)
     memcpy(mapped->hdr, vk_postprocess.hdr_controls, sizeof(mapped->hdr));
     memcpy(mapped->auto_exposure, vk_postprocess.auto_exposure_controls,
            sizeof(mapped->auto_exposure));
+    memcpy(mapped->hdr_precomputed, vk_postprocess.hdr_precomputed_controls,
+           sizeof(mapped->hdr_precomputed));
 
     sigma = max(sigma, 0.5f);
     if (frame->blur_kernel_initialized &&
@@ -2093,13 +2099,23 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     // fully available for this frame slot.
     vk_postprocess.hdr_active = vk_postprocess.hdr &&
         vk_postprocess.hdr->integer != 0;
+    const float hdr_white = vk_postprocess.hdr_active
+        ? Cvar_ClampValue(vk_postprocess.hdr_white, 0.1f, 20.0f) : 1.0f;
+    const float hdr_gamma = vk_postprocess.hdr_active
+        ? Cvar_ClampValue(vk_postprocess.hdr_gamma, 1.0f, 3.0f) : 1.0f;
+    const float white_in = max(hdr_white, 1e-4f);
+    const float white_mapped = Q_clipf(
+        (white_in * (2.51f * white_in + 0.03f)) /
+        (white_in * (2.43f * white_in + 0.59f) + 0.14f), 0.0f, 1.0f);
     vk_postprocess.hdr_controls[0] = vk_postprocess.hdr_active
         ? Cvar_ClampValue(vk_postprocess.hdr_exposure, 0.0f, 10.0f) : 1.0f;
-    vk_postprocess.hdr_controls[1] = vk_postprocess.hdr_active
-        ? Cvar_ClampValue(vk_postprocess.hdr_white, 0.1f, 20.0f) : 1.0f;
-    vk_postprocess.hdr_controls[2] = vk_postprocess.hdr_active
-        ? Cvar_ClampValue(vk_postprocess.hdr_gamma, 1.0f, 3.0f) : 1.0f;
+    vk_postprocess.hdr_controls[1] = 1.0f / max(white_mapped, 1e-4f);
+    vk_postprocess.hdr_controls[2] = hdr_gamma;
     vk_postprocess.hdr_controls[3] = vk_postprocess.hdr_active ? 1.0f : 0.0f;
+    vk_postprocess.hdr_precomputed_controls[0] = 1.0f / max(hdr_gamma, 1.0f);
+    vk_postprocess.hdr_precomputed_controls[1] = 0.0f;
+    vk_postprocess.hdr_precomputed_controls[2] = 0.0f;
+    vk_postprocess.hdr_precomputed_controls[3] = 0.0f;
     vk_postprocess.hdr_auto_active = vk_postprocess.hdr_active &&
         vk_postprocess.hdr_auto && vk_postprocess.hdr_auto->integer != 0 &&
         vk_postprocess.ctx && vk_postprocess.ctx->linear_scene_mip_levels > 1 &&
@@ -2181,6 +2197,11 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         max(vk_postprocess.push.output_size[1], 1.0f);
     vk_postprocess.crt_push.texel[2] = vk_postprocess.push.output_size[0];
     vk_postprocess.crt_push.texel[3] = vk_postprocess.push.output_size[1];
+    vk_postprocess.crt_push.precomputed[0] =
+        exp2f(vk_postprocess.crt_push.params[1] * 0.25f);
+    vk_postprocess.crt_push.precomputed[1] = 0.0f;
+    vk_postprocess.crt_push.precomputed[2] = 0.0f;
+    vk_postprocess.crt_push.precomputed[3] = 0.0f;
 }
 
 void VK_PostProcess_SetBloomAuthoredEmission(bool active)

@@ -72,6 +72,25 @@ void R_BuildViewPushEx(const refdef_t *fd,
     out_push->view[15] = 1.0f;
 }
 
+void R_Mat4Mul(mat4_t out, const mat4_t a, const mat4_t b)
+{
+    mat4_t tmp;
+    for (int col = 0; col < 4; ++col) {
+        const float b0 = b[col * 4 + 0];
+        const float b1 = b[col * 4 + 1];
+        const float b2 = b[col * 4 + 2];
+        const float b3 = b[col * 4 + 3];
+        for (int row = 0; row < 4; ++row) {
+            tmp[col * 4 + row] =
+                a[0 * 4 + row] * b0 +
+                a[1 * 4 + row] * b1 +
+                a[2 * 4 + row] * b2 +
+                a[3 * 4 + row] * b3;
+        }
+    }
+    memcpy(out, tmp, sizeof(mat4_t));
+}
+
 void R_BuildViewPush(const refdef_t *fd, float znear, float zfar,
                      renderer_view_push_t *out_push)
 {
@@ -80,4 +99,46 @@ void R_BuildViewPush(const refdef_t *fd, float znear, float zfar,
     }
 
     R_BuildViewPushEx(fd, fd->fov_x, fd->fov_y, 1.0f, znear, zfar, out_push);
+}
+
+void R_BuildViewProjPush(const renderer_view_push_t *vp,
+                         renderer_view_proj_push_t *out_push)
+{
+    if (!vp || !out_push) {
+        return;
+    }
+    R_Mat4Mul(out_push->view_proj, vp->proj, vp->view);
+}
+
+void R_BuildWorldPush(const renderer_view_push_t *vp,
+                      renderer_world_push_t *out_push)
+{
+    if (!vp || !out_push) {
+        return;
+    }
+    R_Mat4Mul(out_push->view_proj, vp->proj, vp->view);
+    mat4_t view_rot;
+    memcpy(view_rot, vp->view, sizeof(view_rot));
+    view_rot[12] = 0.0f;
+    view_rot[13] = 0.0f;
+    view_rot[14] = 0.0f;
+    view_rot[15] = 1.0f;
+    R_Mat4Mul(out_push->sky_view_proj, vp->proj, view_rot);
+}
+
+void R_BuildParticlePush(const renderer_view_push_t *vp,
+                         renderer_particle_push_t *out_push)
+{
+    if (!vp || !out_push) {
+        return;
+    }
+    R_Mat4Mul(out_push->view_proj, vp->proj, vp->view);
+    out_push->right[0] = -vp->view[0];
+    out_push->right[1] = -vp->view[4];
+    out_push->right[2] = -vp->view[8];
+    out_push->right[3] = 0.0f;
+    out_push->up[0] = vp->view[1];
+    out_push->up[1] = vp->view[5];
+    out_push->up[2] = vp->view[9];
+    out_push->up[3] = 0.0f;
 }

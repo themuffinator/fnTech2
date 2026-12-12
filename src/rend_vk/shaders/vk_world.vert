@@ -1,8 +1,8 @@
 #version 450
 
 layout(push_constant) uniform Push {
-    mat4 proj;
-    mat4 view;
+    mat4 view_proj;
+    mat4 sky_view_proj;
 } push_data;
 
 layout(location = 0) in vec3 in_pos;
@@ -44,11 +44,10 @@ void main() {
         vec3 sky_pos = vec3(dot(in_sky_axis0.xyz, in_pos),
                             dot(in_sky_axis1.xyz, in_pos),
                             dot(in_sky_axis2.xyz, in_pos));
-        vec3 view_direction = (push_data.view * vec4(sky_pos, 0.0)).xyz;
-        clip = push_data.proj * vec4(view_direction, 1.0);
+        clip = push_data.sky_view_proj * vec4(sky_pos, 1.0);
         world_pos = sky_pos;
     } else {
-        clip = push_data.proj * push_data.view * vec4(in_pos, 1.0);
+        clip = push_data.view_proj * vec4(in_pos, 1.0);
     }
     clip.z = (clip.z + clip.w) * 0.5;
     gl_Position = clip;

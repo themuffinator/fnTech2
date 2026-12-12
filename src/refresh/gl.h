@@ -32,6 +32,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/client.h"
 #include "refresh/refresh.h"
 #include "refresh/debug.h"
+#include "renderer/light_cluster.h"
 #include "renderer/renderer_backend.h"
 #include "renderer/shadow_frontend.h"
 #include "system/hunk.h"
@@ -146,6 +147,8 @@ typedef struct {
     GLuint          dlight_buffer;
     GLuint          shadow_buffer;
     GLuint          blur_buffer;
+    GLuint          cluster_buffer;
+    GLuint          cluster_program;
 #if USE_MD5
     GLuint          skeleton_buffer;
     GLuint          skeleton_tex[2];
@@ -228,6 +231,7 @@ typedef struct {
     bool            framebuffer_ok;
     bool            framebuffer_bound;
     bool            shadow_pass_active;
+    bool            clustered_lights_active;
 } glRefdef_t;
 
 typedef enum {
@@ -252,6 +256,8 @@ typedef enum {
     QGL_CAP_BUFFER_STORAGE              = BIT(18),
     QGL_CAP_PROGRAM_BINARY              = BIT(19),
     QGL_CAP_PARALLEL_SHADER_COMPILE     = BIT(20),
+    QGL_CAP_SAMPLER_OBJECTS             = BIT(21),
+    QGL_CAP_COMPUTE_SHADER              = BIT(22),
     QGL_CAP_SKELETON_MASK               = QGL_CAP_BUFFER_TEXTURE | QGL_CAP_SHADER_STORAGE,
 } glcap_t;
 
@@ -840,6 +846,16 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
 #define GLS_DOF_DOWNSAMPLE      BIT_ULL(45)
 #define GLS_DOF_BOKEH           BIT_ULL(46)
 #define GLS_DOF_TENT            BIT_ULL(47)
+#define GLS_SHADOW_FILTER_BIT0  BIT_ULL(48)
+#define GLS_SHADOW_FILTER_BIT1  BIT_ULL(49)
+#define GLS_CLUSTERED_LIGHTS    BIT_ULL(50)
+
+#define GLS_SHADOW_FILTER_HARD   0ULL
+#define GLS_SHADOW_FILTER_PCF    GLS_SHADOW_FILTER_BIT0
+#define GLS_SHADOW_FILTER_MOMENT GLS_SHADOW_FILTER_BIT1
+#define GLS_SHADOW_FILTER_PCSS   (GLS_SHADOW_FILTER_BIT0 | GLS_SHADOW_FILTER_BIT1)
+#define GLS_SHADOW_FILTER_MASK   (GLS_SHADOW_FILTER_BIT0 | GLS_SHADOW_FILTER_BIT1)
+#define GLS_DYNAMIC_LIGHT_MASK   (GLS_DYNAMIC_LIGHTS | GLS_SHADOW_FILTER_MASK | GLS_CLUSTERED_LIGHTS)
 
 #define GL_DLIGHT_RECEIVER_WEAPON       BIT_ULL(63)
 #define GL_DLIGHT_RECEIVER_OWNER_MASK   0x7fffffffULL
@@ -856,7 +872,7 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
 #define GLS_SHADER_MASK         (GLS_ALPHATEST_ENABLE | GLS_TEXTURE_REPLACE | GLS_SCROLL_ENABLE | \
                                  GLS_LIGHTMAP_ENABLE | GLS_WARP_ENABLE | GLS_REFRACT_ENABLE | GLS_INTENSITY_ENABLE | \
                                  GLS_GLOWMAP_ENABLE | GLS_SKY_MASK | GLS_DEFAULT_FLARE | GLS_MESH_MASK | \
-                                 GLS_FOG_MASK | GLS_BLOOM_MASK | GLS_BLUR_MASK | GLS_DYNAMIC_LIGHTS | \
+                                 GLS_FOG_MASK | GLS_BLOOM_MASK | GLS_BLUR_MASK | GLS_DYNAMIC_LIGHT_MASK | \
                                  GLS_RIMLIGHT | GLS_DOF_MASK | GLS_CRT | GLS_POSTFX | GLS_BLOOM_PREFILTER | \
                                  GLS_EXPOSURE_UPDATE | GLS_ITEM_COLORIZE | GLS_ITEM_COLORIZE_BASE)
 #define GLS_UNIFORM_MASK        (GLS_WARP_ENABLE | GLS_REFRACT_ENABLE | GLS_LIGHTMAP_ENABLE | GLS_INTENSITY_ENABLE | \
@@ -929,6 +945,7 @@ typedef enum {
     TMU_LUT,
     TMU_SHADOW,
     TMU_SHADOW_MOMENT,
+    TMU_SHADOW_CMP,
     MAX_TMUS,
 
     // MD5
@@ -945,7 +962,7 @@ typedef enum {
 } glBufferBinding_t;
 
 enum { UBO_UNIFORMS, UBO_SKELETON, UBO_DLIGHTS, UBO_SHADOWS, UBO_BLUR };
-enum { SSBO_WEIGHTS, SSBO_JOINTNUMS };
+enum { SSBO_WEIGHTS, SSBO_JOINTNUMS, SSBO_LIGHT_CLUSTERS };
 
 #define GL_SHADOW_MAX_PAGES 64
 #define GL_SHADOW_MAX_RESOLUTION 1024
@@ -989,8 +1006,8 @@ typedef struct {
 
 typedef struct {
     mat4_t     m_model;
-    mat4_t     m_view;
-    mat4_t     m_proj;
+    mat4_t     m_view_proj;
+    mat4_t     m_mvp;
     union {
         mat4_t          m_sky[2];
         glMeshBlock_t   mesh;
@@ -1033,6 +1050,7 @@ typedef struct {
 typedef struct {
     GLint          num_dlights;
     GLint          pad[3];
+    renderer_light_cluster_uniform_t cluster;
     glDlight_t     lights[MAX_DLIGHTS];
 } glUniformDlights_t;
 
@@ -1176,6 +1194,18 @@ static inline void GL_LoadUniforms(void)
 
 static inline void GL_LoadLights(void)
 {
+    if (glr.clustered_lights_active &&
+        !(glr.ppl_dlight_receiver_key & GL_DLIGHT_RECEIVER_WEAPON)) {
+        if (gls.dlight_bits != UINT64_MAX || gls.dlight_receiver_key != 0) {
+            if (gl_backend->load_lights) {
+                gl_backend->load_lights();
+            }
+            gls.dlight_bits = UINT64_MAX;
+            gls.dlight_receiver_key = 0;
+        }
+        return;
+    }
+
     if ((gls.dlight_bits != glr.ppl_dlight_bits ||
          gls.dlight_receiver_key != glr.ppl_dlight_receiver_key) &&
         gl_backend->load_lights) {
@@ -1324,6 +1354,11 @@ const char *GL_Shadow_DescribeMaterialization(void *userdata);
 void GL_Shadow_FillDlight(int source_index, glDlight_t *out);
 GLuint GL_Shadow_DepthTexture(void);
 GLuint GL_Shadow_MomentTexture(void);
+GLuint GL_Shadow_CompareSampler(void);
+bool GL_Shadow_HasHardwareCompare(void);
+glStateBits_t GL_Shadow_FilterStateBitsForPolicy(const shadow_frontend_policy_t *policy);
+void GL_ClusteredLights_BeginFrame(int orig_dlights);
+bool GL_ClusteredLights_Active(void);
 bool GL_Shadow_SunActive(void);
 bool GL_Shadow_SuppressPlanar(const vec3_t origin, float radius);
 

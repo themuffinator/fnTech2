@@ -386,6 +386,22 @@ static const glsection_t sections[] = {
         }
     },
 
+    // GL 3.3, ES 3.0
+    // GL_ARB_sampler_objects
+    {
+        .extension = "GL_ARB_sampler_objects",
+        .ver_gl = QGL_VER(3, 3),
+        .ver_es = QGL_VER(3, 0),
+        .caps = QGL_CAP_SAMPLER_OBJECTS,
+        .functions = (const glfunction_t []) {
+            QGL_FN(GenSamplers),
+            QGL_FN(DeleteSamplers),
+            QGL_FN(BindSampler),
+            QGL_FN(SamplerParameteri),
+            { NULL }
+        }
+    },
+
     // GL 4.1
     {
         .ver_gl = QGL_VER(4, 1),
@@ -445,6 +461,20 @@ static const glsection_t sections[] = {
         .ver_gl = QGL_VER(4, 3),
         .ver_es = QGL_VER(3, 1),
         .caps = QGL_CAP_SHADER_STORAGE,
+    },
+
+    // GL 4.3, ES 3.1
+    // ARB_compute_shader
+    {
+        .extension = "GL_ARB_compute_shader",
+        .ver_gl = QGL_VER(4, 3),
+        .ver_es = QGL_VER(3, 1),
+        .caps = QGL_CAP_COMPUTE_SHADER,
+        .functions = (const glfunction_t []) {
+            QGL_FN(DispatchCompute),
+            QGL_FN(MemoryBarrier),
+            { NULL }
+        }
     },
 
     // GL 4.4

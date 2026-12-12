@@ -726,7 +726,7 @@ bool VK_Debug_Init(vk_context_t *ctx)
     VkPushConstantRange push_range = {
         .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
         .offset = 0,
-        .size = sizeof(renderer_view_push_t),
+        .size = sizeof(renderer_view_proj_push_t),
     };
     VkPipelineLayoutCreateInfo layout_info = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
@@ -1411,8 +1411,10 @@ void VK_Debug_RecordShowTris(VkCommandBuffer cmd, const VkExtent2D *extent)
     VK_Debug_RecordUpload(VK_DEBUG_DOMAIN_DEBUG,
                           (size_t)count * sizeof(*vk_debug.showtris_vertices));
 
-    renderer_view_push_t push;
-    R_BuildViewPush(&vk_debug.fd, VK_GetZNear(), 8192.0f, &push);
+    renderer_view_push_t view_push;
+    renderer_view_proj_push_t push;
+    R_BuildViewPush(&vk_debug.fd, VK_GetZNear(), 8192.0f, &view_push);
+    R_BuildViewProjPush(&view_push, &push);
     VkViewport viewport = {
         .x = 0.0f,
         .y = (float)extent->height,
@@ -1503,8 +1505,10 @@ void VK_Debug_Record(VkCommandBuffer cmd, const VkExtent2D *extent)
     VK_Debug_RecordUpload(VK_DEBUG_DOMAIN_DEBUG,
                           sizeof(vk_debug_vertex_t) * total_vertices);
 
-    renderer_view_push_t push;
-    R_BuildViewPush(&vk_debug.fd, VK_GetZNear(), 8192.0f, &push);
+    renderer_view_push_t view_push;
+    renderer_view_proj_push_t push;
+    R_BuildViewPush(&vk_debug.fd, VK_GetZNear(), 8192.0f, &view_push);
+    R_BuildViewProjPush(&view_push, &push);
     VkViewport viewport = {
         .x = 0.0f,
         .y = (float)extent->height,

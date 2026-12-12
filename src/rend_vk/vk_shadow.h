@@ -9,6 +9,7 @@ Copyright (C) 2026
 
 #define VK_SHADOW_MAX_PAGES 64
 #define VK_SHADOW_MAX_RESOLUTION 1024
+#define VK_SHADOW_FILTER_SPEC_COUNT 4
 
 bool VK_Shadow_Init(vk_context_t *ctx);
 void VK_Shadow_Shutdown(vk_context_t *ctx);
@@ -16,6 +17,8 @@ VkDescriptorSetLayout VK_Shadow_GetDescriptorSetLayout(void);
 VkDescriptorSet VK_Shadow_GetDescriptorSet(void);
 bool VK_Shadow_HasActiveReceiverLighting(void);
 bool VK_Shadow_HasActiveSunLighting(void);
+int VK_Shadow_ActiveFilterSpec(void);
+bool VK_Shadow_ClusteredLightsActive(void);
 bool VK_Shadow_SuppressPlanar(const vec3_t origin, float radius);
 bool VK_Shadow_HasActiveSurfaceFog(void);
 bool VK_Shadow_GetSkyFogClearColor(vec3_t out_color);
@@ -35,3 +38,4 @@ const char *VK_Shadow_DescribeMaterialization(void *userdata);
 
 void VK_Shadow_RecordUploads(VkCommandBuffer cmd);
 void VK_Shadow_Record(VkCommandBuffer cmd);
+void VK_Shadow_RecordClusterCompute(VkCommandBuffer cmd);

@@ -1171,6 +1171,21 @@ static bool VK_SelectPhysicalDevice(void)
 
     vk_state.ctx.physical_device = picked;
     vk_state.ctx.graphics_queue_family = queue_family;
+    vk_state.ctx.compute_supported = false;
+    {
+        uint32_t qf_count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(picked, &qf_count, NULL);
+        if (qf_count > queue_family) {
+            VkQueueFamilyProperties *qf_props =
+                VK_AllocArray(qf_count, sizeof(*qf_props), "selected queue flags");
+            if (qf_props) {
+                vkGetPhysicalDeviceQueueFamilyProperties(picked, &qf_count, qf_props);
+                vk_state.ctx.compute_supported =
+                    (qf_props[queue_family].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0;
+                Z_Free(qf_props);
+            }
+        }
+    }
 
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(picked, &props);
@@ -5022,6 +5037,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     VK_UI_RecordUploads(cmd);
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_UPLOAD);
     VK_Shadow_Record(cmd);
+    VK_Shadow_RecordClusterCompute(cmd);
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_SHADOW);
     VK_Entity_ResetFlareQueries(cmd);
 
@@ -6071,6 +6087,11 @@ static void VK_R_RenderFrame(const refdef_t *fd)
                               VK_World_GetBsp(), &shadow_policy,
                               &vk_shadow_backend_ops);
     VK_Shadow_UpdateDlights(&shadow_fd);
+    const int active_shadow_spec = VK_Shadow_ActiveFilterSpec();
+    if (active_shadow_spec >= 0) {
+        VK_World_EnsureShadowSpecPipelines(active_shadow_spec);
+        VK_Entity_EnsureShadowSpecPipelines(active_shadow_spec);
+    }
     const uint64_t t1 = VK_HighResMicroseconds();
 
     VK_World_RenderFrame(fd);

@@ -109,6 +109,7 @@ SHADER_GROUPS = (
             ("vk_shadow_alpha.frag", "vk_shadow_alpha_frag_spv"),
             ("vk_shadow_alpha.frag", "vk_shadow_alpha_moment_frag_spv",
              ("VK_SHADOW_MOMENT=1",)),
+            ("vk_light_cluster.comp", "vk_light_cluster_comp_spv"),
         ),
     ),
     (
@@ -474,7 +475,7 @@ def validate_inventory() -> None:
     actual_sources = frozenset(
         path.name
         for path in SHADER_DIR.iterdir()
-        if path.is_file() and path.suffix in {".vert", ".frag"}
+        if path.is_file() and path.suffix in {".vert", ".frag", ".comp"}
     )
     missing_sources = sorted(expected_sources - actual_sources)
     extra_sources = sorted(actual_sources - expected_sources)

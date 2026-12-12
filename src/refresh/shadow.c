@@ -46,7 +46,9 @@ typedef struct {
 typedef struct {
   GLuint fbo;
   GLuint depth_array;
+  GLuint dummy_depth_array;
   GLuint moment_array;
+  GLuint compare_sampler;
   GLuint static_fbo;
   GLuint static_depth_array;
   GLuint static_moment_array;
@@ -403,11 +405,11 @@ static bool GL_Shadow_CreateProgram(void) {
   Q_snprintf(vertex_source, sizeof(vertex_source),
              "%s"
              "layout(std140) uniform Uniforms {\n"
-             "mat4 m_model; mat4 m_view; mat4 m_proj;\n"
+             "mat4 m_model; mat4 m_view_proj; mat4 m_mvp;\n"
              "};\n"
              "in vec3 a_pos;\n"
              "void main() {\n"
-             "  gl_Position = m_proj * m_view * m_model * vec4(a_pos, 1.0);\n"
+             "  gl_Position = m_mvp * vec4(a_pos, 1.0);\n"
              "}\n",
              GL_Shadow_Header());
 
@@ -467,11 +469,11 @@ static bool GL_Shadow_CreateMomentProgram(void) {
   Q_snprintf(vertex_source, sizeof(vertex_source),
              "%s"
              "layout(std140) uniform Uniforms {\n"
-             "mat4 m_model; mat4 m_view; mat4 m_proj;\n"
+             "mat4 m_model; mat4 m_view_proj; mat4 m_mvp;\n"
              "};\n"
              "in vec3 a_pos;\n"
              "void main() {\n"
-             "  gl_Position = m_proj * m_view * m_model * vec4(a_pos, 1.0);\n"
+             "  gl_Position = m_mvp * vec4(a_pos, 1.0);\n"
              "}\n",
              GL_Shadow_Header());
 
@@ -535,13 +537,13 @@ static bool GL_Shadow_CreateAlphaProgram(bool moment) {
   Q_snprintf(vertex_source, sizeof(vertex_source),
              "%s"
              "layout(std140) uniform Uniforms {\n"
-             "mat4 m_model; mat4 m_view; mat4 m_proj;\n"
+             "mat4 m_model; mat4 m_view_proj; mat4 m_mvp;\n"
              "};\n"
              "in vec3 a_pos;\n"
              "in vec2 a_tc;\n"
              "out vec2 v_tc;\n"
              "void main() {\n"
-             "  gl_Position = m_proj * m_view * m_model * vec4(a_pos, 1.0);\n"
+             "  gl_Position = m_mvp * vec4(a_pos, 1.0);\n"
              "  v_tc = a_tc;\n"
              "}\n",
              GL_Shadow_Header());
@@ -641,7 +643,7 @@ static bool GL_Shadow_CreateMd2Program(bool moment) {
   Q_snprintf(vertex_source, sizeof(vertex_source),
              "%s"
              "layout(std140) uniform Uniforms {\n"
-             "mat4 m_model; mat4 m_view; mat4 m_proj;\n"
+             "mat4 m_model; mat4 m_view_proj; mat4 m_mvp;\n"
              "vec3 u_old_scale; vec3 u_new_scale; vec3 u_translate;\n"
              "};\n"
              "in ivec4 a_new_pos;\n"
@@ -649,7 +651,7 @@ static bool GL_Shadow_CreateMd2Program(bool moment) {
              "void main() {\n"
              "  vec3 pos = vec3(a_old_pos.xyz) * u_old_scale +\n"
              "             vec3(a_new_pos.xyz) * u_new_scale + u_translate;\n"
-             "  gl_Position = m_proj * m_view * m_model * vec4(pos, 1.0);\n"
+             "  gl_Position = m_mvp * vec4(pos, 1.0);\n"
              "}\n",
              GL_Shadow_MeshHeader(false));
 
@@ -730,7 +732,7 @@ static bool GL_Shadow_CreateMd5Program(bool moment) {
     Q_snprintf(vertex_source, sizeof(vertex_source),
                "%s"
                "layout(std140) uniform Uniforms {\n"
-               "mat4 m_model; mat4 m_view; mat4 m_proj;\n"
+               "mat4 m_model; mat4 m_view_proj; mat4 m_mvp;\n"
                "};\n"
                "struct Joint { vec4 pos; mat3x3 axis; };\n"
                "layout(std140) uniform Skeleton { Joint u_joints[256]; };\n"
@@ -748,14 +750,14 @@ static bool GL_Shadow_CreateMd5Program(bool moment) {
                "    vec3 wv = joint.pos.xyz + (weight.xyz * joint.axis) * joint.pos.w;\n"
                "    out_pos += wv * weight.w;\n"
                "  }\n"
-               "  gl_Position = m_proj * m_view * m_model * vec4(out_pos, 1.0);\n"
+               "  gl_Position = m_mvp * vec4(out_pos, 1.0);\n"
                "}\n",
                header);
   } else {
     Q_snprintf(vertex_source, sizeof(vertex_source),
                "%s"
                "layout(std140) uniform Uniforms {\n"
-               "mat4 m_model; mat4 m_view; mat4 m_proj;\n"
+               "mat4 m_model; mat4 m_view_proj; mat4 m_mvp;\n"
                "vec3 u_old_scale; vec3 u_new_scale; vec3 u_translate; vec3 u_shadedir;\n"
                "vec4 u_color; vec4 pad_0; float pad_1; float pad_2; float pad_3;\n"
                "uint u_weight_ofs; uint u_jointnum_ofs;\n"
@@ -776,7 +778,7 @@ static bool GL_Shadow_CreateMd5Program(bool moment) {
                "    vec3 wv = joint.pos.xyz + (weight.xyz * joint.axis) * joint.pos.w;\n"
                "    out_pos += wv * weight.w;\n"
                "  }\n"
-               "  gl_Position = m_proj * m_view * m_model * vec4(out_pos, 1.0);\n"
+               "  gl_Position = m_mvp * vec4(out_pos, 1.0);\n"
                "}\n",
                header);
   }
@@ -2491,6 +2493,19 @@ void GL_Shadow_Shutdown(void) {
   Z_Free(gl_shadow.alpha_indices);
   Z_Free(gl_shadow.alpha_faces);
   GL_Shadow_DestroyResources();
+  if (gl_shadow.compare_sampler) {
+    if (qglBindSampler) {
+      qglBindSampler(TMU_SHADOW_CMP, 0);
+    }
+    if (qglDeleteSamplers) {
+      qglDeleteSamplers(1, &gl_shadow.compare_sampler);
+    }
+    gl_shadow.compare_sampler = 0;
+  }
+  if (gl_shadow.dummy_depth_array) {
+    qglDeleteTextures(1, &gl_shadow.dummy_depth_array);
+    gl_shadow.dummy_depth_array = 0;
+  }
   if (gl_shadow.program) {
     qglDeleteProgram(gl_shadow.program);
     gl_shadow.program = 0;
@@ -2792,7 +2807,7 @@ void GL_Shadow_EndFrame(void *userdata,
 const char *GL_Shadow_DescribeMaterialization(void *userdata) {
   (void)userdata;
   return gl_shadow.resources_ok
-      ? va("%s 2d-array %s pages=%d capacity=%d size=%d mips=%d world=%d/%d",
+      ? va("%s 2d-array %s pages=%d capacity=%d size=%d mips=%d hw-pcf=%d clustered=%d world=%d/%d",
            gl_shadow.storage_family == SHADOW_STORAGE_MOMENT
                ? "moment"
                : "depth-compare",
@@ -2804,6 +2819,8 @@ const char *GL_Shadow_DescribeMaterialization(void *userdata) {
            gl_shadow.storage_family == SHADOW_STORAGE_MOMENT
                ? gl_shadow.mip_levels
                : 1,
+           GL_Shadow_HasHardwareCompare() ? 1 : 0,
+           GL_ClusteredLights_Active() ? 1 : 0,
            gl_shadow.world_faces_submitted,
            gl_shadow.world_faces_considered)
       : "unallocated";
@@ -2836,11 +2853,77 @@ void GL_Shadow_FillDlight(int source_index, glDlight_t *out) {
 }
 
 GLuint GL_Shadow_DepthTexture(void) {
-  return gl_shadow.resources_ok ? gl_shadow.depth_array : 0;
+  if (gl_shadow.resources_ok && gl_shadow.depth_array) {
+    return gl_shadow.depth_array;
+  }
+  if (!gl_shadow.dummy_depth_array && gl_static.use_shaders && qglTexImage3D) {
+    static const GLuint one_depth = 0xffffffffu;
+    qglGenTextures(1, &gl_shadow.dummy_depth_array);
+    if (gl_shadow.dummy_depth_array) {
+      GL_ForceTexture(TMU_SHADOW, gl_shadow.dummy_depth_array);
+      qglTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT24, 1, 1, 1, 0,
+                    GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, &one_depth);
+      qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      qglTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+    }
+  }
+  return gl_shadow.dummy_depth_array;
 }
 
 GLuint GL_Shadow_MomentTexture(void) {
   return gl_shadow.resources_ok ? gl_shadow.moment_array : 0;
+}
+
+bool GL_Shadow_HasHardwareCompare(void) {
+  return (gl_config.caps & QGL_CAP_SAMPLER_OBJECTS) != 0 &&
+         qglGenSamplers && qglDeleteSamplers &&
+         qglBindSampler && qglSamplerParameteri;
+}
+
+GLuint GL_Shadow_CompareSampler(void) {
+  if (!GL_Shadow_HasHardwareCompare()) {
+    return 0;
+  }
+  if (!gl_shadow.compare_sampler) {
+    qglGenSamplers(1, &gl_shadow.compare_sampler);
+    if (gl_shadow.compare_sampler) {
+      qglSamplerParameteri(gl_shadow.compare_sampler, GL_TEXTURE_MIN_FILTER,
+                           GL_LINEAR);
+      qglSamplerParameteri(gl_shadow.compare_sampler, GL_TEXTURE_MAG_FILTER,
+                           GL_LINEAR);
+      qglSamplerParameteri(gl_shadow.compare_sampler, GL_TEXTURE_WRAP_S,
+                           GL_CLAMP_TO_EDGE);
+      qglSamplerParameteri(gl_shadow.compare_sampler, GL_TEXTURE_WRAP_T,
+                           GL_CLAMP_TO_EDGE);
+      qglSamplerParameteri(gl_shadow.compare_sampler, GL_TEXTURE_COMPARE_MODE,
+                           GL_COMPARE_REF_TO_TEXTURE);
+      qglSamplerParameteri(gl_shadow.compare_sampler, GL_TEXTURE_COMPARE_FUNC,
+                           GL_LEQUAL);
+    }
+  }
+  return gl_shadow.compare_sampler;
+}
+
+glStateBits_t GL_Shadow_FilterStateBitsForPolicy(
+    const shadow_frontend_policy_t *policy) {
+  if (!policy || !policy->enabled) {
+    return GLS_SHADOW_FILTER_HARD;
+  }
+  switch (policy->filter_family) {
+  case SHADOW_FILTER_HARD:
+    return GLS_SHADOW_FILTER_HARD;
+  case SHADOW_FILTER_VSM:
+  case SHADOW_FILTER_EVSM:
+    return GLS_SHADOW_FILTER_MOMENT;
+  case SHADOW_FILTER_PCSS:
+    return GLS_SHADOW_FILTER_PCSS;
+  case SHADOW_FILTER_PCF:
+  default:
+    return GLS_SHADOW_FILTER_PCF;
+  }
 }
 
 bool GL_Shadow_SunActive(void) {

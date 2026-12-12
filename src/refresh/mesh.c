@@ -891,8 +891,11 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
 
     if (!(state & (GLS_MESH_SHELL | GLS_RIMLIGHT)) &&
         !(glr.ent->flags & RF_BRIGHTSKIN) &&
-        (glr.ppl_dlight_bits || GL_Shadow_SunActive()))
+        (glr.ppl_dlight_bits || GL_Shadow_SunActive())) {
         state |= glr.ppl_bits;
+        if (glr.ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK))
+            state &= ~GLS_CLUSTERED_LIGHTS;
+    }
 
     GL_StateBits(state);
 
@@ -925,7 +928,7 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     if (use_script_glow_pass && m_script_glow) {
         float wave = Kmq2Script_EvalWave(&m_script->glow_wave, glr.fd.time);
         if (wave > 0.005f) {
-            glStateBits_t glow_bits = (state & ~(GLS_BLEND_MASK | GLS_GLOWMAP_ENABLE | GLS_DYNAMIC_LIGHTS | GLS_MESH_SHADE)) |
+            glStateBits_t glow_bits = (state & ~(GLS_BLEND_MASK | GLS_GLOWMAP_ENABLE | GLS_DYNAMIC_LIGHT_MASK | GLS_MESH_SHADE)) |
                                       GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
             GL_StateBits(glow_bits);
             GL_BindTexture(TMU_TEXTURE, m_script_glow->texnum);
@@ -943,7 +946,7 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
         if (env_img && env_img != R_NOTEXTURE) {
             float env_a = (m_script && m_script->envmap > 0.0f) ? m_script->envmap : 0.35f;
             float env_strength = Q_clipf(env_a * 0.45f * draw_color[3], 0.0f, 1.0f);
-            glStateBits_t env_bits = (state & ~(GLS_BLEND_MASK | GLS_GLOWMAP_ENABLE | GLS_DYNAMIC_LIGHTS)) |
+            glStateBits_t env_bits = (state & ~(GLS_BLEND_MASK | GLS_GLOWMAP_ENABLE | GLS_DYNAMIC_LIGHT_MASK)) |
                                      GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
             GL_StateBits(env_bits);
             GL_BindTexture(TMU_TEXTURE, env_img->texnum);
@@ -968,7 +971,7 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
 
             if (overlay_a > 0.0f) {
                 glStateBits_t overlay_bits = state;
-                overlay_bits &= ~(GLS_BLEND_MASK | GLS_BLOOM_MASK | GLS_DYNAMIC_LIGHTS);
+                overlay_bits &= ~(GLS_BLEND_MASK | GLS_BLOOM_MASK | GLS_DYNAMIC_LIGHT_MASK);
                 overlay_bits |= GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE | GLS_ITEM_COLORIZE;
 
                 GL_StateBits(overlay_bits);
@@ -1298,9 +1301,10 @@ static void setup_lights(void)
 
     const bool weapon_receiver =
         (glr.ent->flags & RF_WEAPONMODEL) && glr.ent->owner_entity > 0;
-    if (weapon_receiver) {
+    if (glr.ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK)) {
         glr.ppl_dlight_receiver_key = GL_DLIGHT_RECEIVER_WEAPON |
-            ((uint64_t)glr.ent->owner_entity & GL_DLIGHT_RECEIVER_OWNER_MASK);
+            ((uint64_t)(glr.ent->owner_entity > 0 ? glr.ent->owner_entity : 0) &
+             GL_DLIGHT_RECEIVER_OWNER_MASK);
     }
 
     const vec4_t ent_sphere = { glr.ent->origin[0], glr.ent->origin[1], glr.ent->origin[2], m_model->frames[newframenum].radius };

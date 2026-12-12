@@ -17,7 +17,7 @@ Part of the [fnTech2 development roadmap](../ROADMAP.md). It defines what fnTech
 
 ## The 1.0 gate
 
-**12 / 24 gate tasks closed.** A gate task closes 1.0 to the scope stated in its row; any broader ambition inside the task continues after 1.0.
+**13 / 24 gate tasks closed.** A gate task closes 1.0 to the scope stated in its row; any broader ambition inside the task continues after 1.0.
 
 | Task | Area | Scope for 1.0 |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ Part of the [fnTech2 development roadmap](../ROADMAP.md). It defines what fnTech
 | **PERF-04** | Performance | Vulkan world PVS/areabits/frustum culling, indexed material-sorted world batches, OpenGL hash-collision fix, and per-batch dlight admission. *(Closed.)* |
 | **PERF-05** | Performance | Hardware Early-Z restoration (discard-free opaque shaders), backface culling, and elimination of default Vulkan bloom extra geometry passes/copies. *(Closed.)* |
 | **PERF-06** | Performance | GPU-resident shadow casting, shadow frontend CPU/memory pruning, static/dynamic caster split, and stopping redundant `gl_shadows 2` CPU planar shadows under shadowmaps. *(Closed.)* |
-| **PERF-07** | Performance | Pre-multiplied `view_proj`, hardware GL PCF, hoisted VK pool switch, and clustered dynamic lighting meeting multi-dlight frame budgets. |
+| **PERF-07** | Performance | Pre-multiplied `view_proj`, hardware GL PCF, hoisted VK pool switch, and clustered dynamic lighting meeting multi-dlight frame budgets. *(Closed.)* |
 | **AUD-01** | Audio | OpenAL Soft spatial audio, EFX reverb, music, and physical listening/device-lifecycle verification on `q2` and `q2re`. |
 | **INP-01** | Input | SDL3 gamepad and controller input (`#27`) verified for `q2re` and classic gameplay and menus. |
 | **PLAT-01** | Platforms | Windows x64, Windows x86, and Linux x64 clean builds, CI suites, and runtime smoke/parity sign-off. |

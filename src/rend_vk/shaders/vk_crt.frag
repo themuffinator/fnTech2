@@ -5,9 +5,10 @@
 layout(set = 0, binding = 0) uniform sampler2D scene_sampler;
 
 layout(push_constant) uniform CrtPush {
-    vec4 params;  // hard pixels, hard scanlines, brightness boost, linear gamma
-    vec4 params2; // mask dark, mask light, shadow-mask type, scanline scale
-    vec4 texel;   // inverse scene width/height, scene width/height
+    vec4 params;      // hard pixels, hard scanlines, brightness boost, linear gamma
+    vec4 params2;     // mask dark, mask light, shadow-mask type, scanline scale
+    vec4 texel;       // inverse scene width/height, scene width/height
+    vec4 precomputed; // x = exp2(hard_scan * 0.25)
 } push_data;
 
 layout(location = 0) out vec4 out_color;
@@ -39,7 +40,7 @@ vec3 crt_to_srgb(vec3 c)
 
 float crt_gauss(float x, float scale)
 {
-    return exp2(scale * pow(abs(x), 2.0));
+    return exp2(scale * (x * x));
 }
 
 vec2 crt_dist(vec2 pos)
@@ -55,26 +56,24 @@ vec3 crt_fetch(vec2 pos, vec2 offset)
     return crt_to_linear(texture(scene_sampler, tc).rgb * push_data.params.z);
 }
 
-vec3 crt_horz3(vec2 pos, float offset, float hard_pix)
+vec3 crt_horz3(vec2 pos, float offset, float hard_pix, float distance)
 {
     vec3 b = crt_fetch(pos, vec2(-1.0, offset));
     vec3 c = crt_fetch(pos, vec2(0.0, offset));
     vec3 d = crt_fetch(pos, vec2(1.0, offset));
-    float distance = crt_dist(pos).x;
     float wb = crt_gauss(distance - 1.0, hard_pix);
     float wc = crt_gauss(distance, hard_pix);
     float wd = crt_gauss(distance + 1.0, hard_pix);
     return (b * wb + c * wc + d * wd) / (wb + wc + wd);
 }
 
-vec3 crt_horz5(vec2 pos, float offset, float hard_pix)
+vec3 crt_horz5(vec2 pos, float offset, float hard_pix, float distance)
 {
     vec3 a = crt_fetch(pos, vec2(-2.0, offset));
     vec3 b = crt_fetch(pos, vec2(-1.0, offset));
     vec3 c = crt_fetch(pos, vec2(0.0, offset));
     vec3 d = crt_fetch(pos, vec2(1.0, offset));
     vec3 e = crt_fetch(pos, vec2(2.0, offset));
-    float distance = crt_dist(pos).x;
     float wa = crt_gauss(distance - 2.0, hard_pix);
     float wb = crt_gauss(distance - 1.0, hard_pix);
     float wc = crt_gauss(distance, hard_pix);
@@ -84,19 +83,15 @@ vec3 crt_horz5(vec2 pos, float offset, float hard_pix)
         (wa + wb + wc + wd + we);
 }
 
-float crt_scan(vec2 pos, float offset, float hard_scan)
-{
-    return crt_gauss(crt_dist(pos).y + offset, hard_scan);
-}
-
 vec3 crt_tri(vec2 pos, float hard_pix, float hard_scan)
 {
-    vec3 a = crt_horz3(pos, -1.0, hard_pix);
-    vec3 b = crt_horz5(pos, 0.0, hard_pix);
-    vec3 c = crt_horz3(pos, 1.0, hard_pix);
-    float wa = crt_scan(pos, -1.0, hard_scan);
-    float wb = crt_scan(pos, 0.0, hard_scan);
-    float wc = crt_scan(pos, 1.0, hard_scan);
+    vec2 dist = crt_dist(pos);
+    vec3 a = crt_horz3(pos, -1.0, hard_pix, dist.x);
+    vec3 b = crt_horz5(pos, 0.0, hard_pix, dist.x);
+    vec3 c = crt_horz3(pos, 1.0, hard_pix, dist.x);
+    float wa = crt_gauss(dist.y - 1.0, hard_scan);
+    float wb = crt_gauss(dist.y, hard_scan);
+    float wc = crt_gauss(dist.y + 1.0, hard_scan);
     return a * wa + b * wb + c * wc;
 }
 
@@ -142,9 +137,9 @@ vec3 crt_mask(vec2 pos)
     return output_mask;
 }
 
-float crt_scanline_mod(float hard_scan)
+float crt_scanline_mod()
 {
-    float scan_dark = exp2(hard_scan * 0.25);
+    float scan_dark = push_data.precomputed.x;
     float scale = max(push_data.params2.w, 1.0);
     // The final Vulkan pass uses a negative-height viewport to preserve the
     // engine's top-left presentation convention. Offset by one complete
@@ -160,7 +155,7 @@ void main()
 {
     vec2 tc = gl_FragCoord.xy * push_data.texel.xy;
     vec3 color = crt_tri(tc, push_data.params.x, push_data.params.y);
-    color *= crt_scanline_mod(push_data.params.y);
+    color *= crt_scanline_mod();
     if (push_data.params2.z > 0.0)
         color *= crt_mask(gl_FragCoord.xy * 1.000001);
     out_color = vec4(crt_to_srgb(min(color, vec3(1.0))), 1.0);

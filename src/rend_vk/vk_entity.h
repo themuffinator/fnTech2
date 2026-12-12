@@ -84,6 +84,7 @@ bool VK_Entity_ResolveGpuShadowCaster(const entity_t *ent, const refdef_t *fd,
                                       uint32_t *out_joint_count);
 
 void VK_Entity_RenderFrame(const refdef_t *fd);
+void VK_Entity_EnsureShadowSpecPipelines(int filter_spec);
 bool VK_Entity_IsNoWorldSubview(void);
 void VK_Entity_RecordUploads(VkCommandBuffer cmd);
 void VK_Entity_ResetFlareQueries(VkCommandBuffer cmd);

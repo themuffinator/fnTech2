@@ -17,6 +17,7 @@ version.
 #include "renderer/cvar_sync.h"
 #include "renderer/dds.h"
 #include "renderer/dof_params.h"
+#include "renderer/light_cluster.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/view_setup.h"
 
@@ -1082,6 +1083,170 @@ static int test_dof_dispatch_math(void)
     return 0;
 }
 
+static void mat4_mul_vec4(const mat4_t m, const float v[4], float out[4])
+{
+    for (int r = 0; r < 4; ++r) {
+        out[r] = m[0 * 4 + r] * v[0] + m[1 * 4 + r] * v[1] +
+                 m[2 * 4 + r] * v[2] + m[3 * 4 + r] * v[3];
+    }
+}
+
+static int test_perf07_view_proj_and_push_equivalence(void)
+{
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 128.0f, -256.0f, 64.0f);
+    VectorSet(fd.viewangles, -15.0f, 37.0f, 5.0f);
+    fd.fov_x = 95.0f;
+    fd.fov_y = 63.0f;
+
+    renderer_view_push_t vp;
+    R_BuildViewPush(&fd, 4.0f, 8192.0f, &vp);
+
+    renderer_view_proj_push_t vpp;
+    R_BuildViewProjPush(&vp, &vpp);
+
+    renderer_world_push_t wp;
+    R_BuildWorldPush(&vp, &wp);
+
+    renderer_particle_push_t pp;
+    R_BuildParticlePush(&vp, &pp);
+
+    const float pts[3][4] = {
+        { 320.0f, -100.0f, 96.0f, 1.0f },
+        { -42.0f, 512.0f, -30.0f, 1.0f },
+        { 128.0f, -256.0f, 200.0f, 1.0f },
+    };
+    for (int i = 0; i < 3; ++i) {
+        float vspace[4], expected[4], actual[4];
+        mat4_mul_vec4(vp.view, pts[i], vspace);
+        mat4_mul_vec4(vp.proj, vspace, expected);
+        mat4_mul_vec4(vpp.view_proj, pts[i], actual);
+        for (int c = 0; c < 4; ++c) {
+            CHECK(fabsf(expected[c] - actual[c]) < 1e-3f);
+            CHECK(fabsf(wp.view_proj[c] - vpp.view_proj[c]) < 1e-6f);
+            CHECK(fabsf(pp.view_proj[c] - vpp.view_proj[c]) < 1e-6f);
+        }
+    }
+
+    // Verify sky_view_proj strips camera translation.
+    const float sky_dir[4] = { 0.6f, -0.5f, 0.6245f, 1.0f };
+    float sky_view[4] = {
+        vp.view[0] * sky_dir[0] + vp.view[4] * sky_dir[1] + vp.view[8] * sky_dir[2],
+        vp.view[1] * sky_dir[0] + vp.view[5] * sky_dir[1] + vp.view[9] * sky_dir[2],
+        vp.view[2] * sky_dir[0] + vp.view[6] * sky_dir[1] + vp.view[10] * sky_dir[2],
+        1.0f,
+    };
+    float sky_expected[4], sky_actual[4];
+    mat4_mul_vec4(vp.proj, sky_view, sky_expected);
+    mat4_mul_vec4(wp.sky_view_proj, sky_dir, sky_actual);
+    for (int c = 0; c < 4; ++c) {
+        CHECK(fabsf(sky_expected[c] - sky_actual[c]) < 1e-4f);
+    }
+
+    // Verify particle billboard basis matches view matrix rows.
+    CHECK(fabsf(pp.right[0] + vp.view[0]) < 1e-6f);
+    CHECK(fabsf(pp.right[1] + vp.view[4]) < 1e-6f);
+    CHECK(fabsf(pp.right[2] + vp.view[8]) < 1e-6f);
+    CHECK(fabsf(pp.up[0] - vp.view[1]) < 1e-6f);
+    CHECK(fabsf(pp.up[1] - vp.view[5]) < 1e-6f);
+    CHECK(fabsf(pp.up[2] - vp.view[9]) < 1e-6f);
+    return 0;
+}
+
+static int test_perf07_light_cluster_frustum_and_stress(void)
+{
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 0.0f, 0.0f, 0.0f);
+    VectorSet(fd.viewangles, 0.0f, 0.0f, 0.0f); // forward=+X, left=+Y, up=+Z
+    fd.fov_x = 90.0f;
+    fd.fov_y = 90.0f;
+
+    renderer_light_cluster_uniform_t u_gl, u_vk;
+    R_BuildLightClusterUniform(&fd, 4.0f, 4096.0f, 0.0f, 0.0f,
+                               1280.0f, 720.0f, 1.0f, false, true, &u_gl);
+    R_BuildLightClusterUniform(&fd, 4.0f, 4096.0f, 0.0f, 0.0f,
+                               1280.0f, 720.0f, 1.0f, true, true, &u_vk);
+
+    CHECK(u_gl.view_origin[3] > 0.5f);
+    CHECK(u_gl.view_forward[3] < 0.5f);
+    CHECK(u_vk.view_forward[3] > 0.5f);
+    CHECK(fabsf(u_gl.view_right[3] - 1.0f) < 1e-4f);
+    CHECK(fabsf(u_gl.view_up[3] - 1.0f) < 1e-4f);
+
+    // 48 lights:
+    //  0: center at depth 200, radius 32
+    //  1: upper-left (+Z, +Y in Quake = -right, +up) at depth 200, radius 24
+    //  2: ultra-near depth 0.5 (< znear), radius 16
+    //  3: far depth 9000 (> zfar), radius 64
+    //  4: behind camera depth -500, radius 32 (must cull everywhere)
+    // 45: high-word bit test at center depth 200, radius 32
+    float lights[48][4];
+    memset(lights, 0, sizeof(lights));
+    lights[0][0] = 200.0f; lights[0][1] = 0.0f;   lights[0][2] = 0.0f;   lights[0][3] = 32.0f;
+    lights[1][0] = 200.0f; lights[1][1] = 150.0f; lights[1][2] = 150.0f; lights[1][3] = 24.0f;
+    lights[2][0] = 0.5f;   lights[2][1] = 0.0f;   lights[2][2] = 0.0f;   lights[2][3] = 16.0f;
+    lights[3][0] = 9000.0f;lights[3][1] = 0.0f;   lights[3][2] = 0.0f;   lights[3][3] = 64.0f;
+    lights[4][0] = -500.0f;lights[4][1] = 0.0f;   lights[4][2] = 0.0f;   lights[4][3] = 32.0f;
+    lights[45][0]= 200.0f; lights[45][1]= 0.0f;   lights[45][2]= 0.0f;   lights[45][3]= 32.0f;
+
+    uint32_t masks_gl[R_LIGHT_CLUSTER_COUNT][2];
+    uint32_t masks_vk[R_LIGHT_CLUSTER_COUNT][2];
+    R_LightClusterComputeCpu(&u_gl, lights, 48, masks_gl);
+    R_LightClusterComputeCpu(&u_vk, lights, 48, masks_vk);
+
+    const int slice_200 = Q_clip(
+        (int)floorf(log2f(200.0f) * u_gl.depth_params[2] + u_gl.depth_params[3]),
+        0, (int)R_LIGHT_CLUSTER_Z - 1);
+    const uint32_t center_idx = 8u + 4u * 16u + (uint32_t)slice_200 * 128u;
+    CHECK((masks_gl[center_idx][0] & 1u) != 0u);
+    CHECK((masks_vk[center_idx][0] & 1u) != 0u);
+    CHECK((masks_gl[center_idx][1] & (1u << (45u - 32u))) != 0u);
+    CHECK((masks_vk[center_idx][1] & (1u << (45u - 32u))) != 0u);
+
+    // Light 1 (upper-left: x_v=-150, y_v=+150, d=200 => ndc_x=-0.75, ndc_y=+0.75):
+    // GL bottom-up: tile_x=2, tile_y=7; VK top-down: tile_x=2, tile_y=0.
+    const uint32_t ul_gl_idx = 2u + 7u * 16u + (uint32_t)slice_200 * 128u;
+    const uint32_t ul_vk_idx = 2u + 0u * 16u + (uint32_t)slice_200 * 128u;
+    CHECK((masks_gl[ul_gl_idx][0] & (1u << 1)) != 0u);
+    CHECK((masks_gl[ul_vk_idx][0] & (1u << 1)) == 0u);
+    CHECK((masks_vk[ul_vk_idx][0] & (1u << 1)) != 0u);
+    CHECK((masks_vk[ul_gl_idx][0] & (1u << 1)) == 0u);
+
+    // Ultra-near light 2 hits slice 0; far light 3 hits slice 23.
+    CHECK((masks_gl[8u + 4u * 16u + 0u * 128u][0] & (1u << 2)) != 0u);
+    CHECK((masks_gl[8u + 4u * 16u + 23u * 128u][0] & (1u << 3)) != 0u);
+
+    // Behind-camera light 4 hits zero clusters, and light 0 stays tightly culled.
+    uint32_t light0_hits = 0u;
+    for (uint32_t idx = 0; idx < R_LIGHT_CLUSTER_COUNT; ++idx) {
+        CHECK((masks_gl[idx][0] & (1u << 4)) == 0u);
+        CHECK((masks_vk[idx][0] & (1u << 4)) == 0u);
+        if (masks_gl[idx][0] & 1u) {
+            light0_hits++;
+        }
+    }
+    CHECK(light0_hits > 0u && light0_hits < 200u);
+
+    // Stress dlight generator: preserves existing lights, clamps, deterministic.
+    dlight_t existing[2];
+    memset(existing, 0, sizeof(existing));
+    VectorSet(existing[0].origin, 10.0f, 20.0f, 30.0f);
+    existing[0].radius = 123.0f;
+    fd.dlights = existing;
+    fd.num_dlights = 1;
+
+    dlight_t out_a[MAX_DLIGHTS], out_b[MAX_DLIGHTS];
+    int count_a = R_BuildStressDlights(&fd, 64, out_a, MAX_DLIGHTS);
+    int count_b = R_BuildStressDlights(&fd, 128, out_b, MAX_DLIGHTS);
+    CHECK(count_a == MAX_DLIGHTS);
+    CHECK(count_b == MAX_DLIGHTS);
+    CHECK(fabsf(out_a[0].radius - 123.0f) < 1e-6f);
+    CHECK(memcmp(out_a, out_b, sizeof(out_a)) == 0);
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -1101,6 +1266,10 @@ int main(void)
     if (test_shadow_frontend_perf06_memory_and_hash_invariance())
         return 1;
     if (test_shadow_frontend_perf06_frustum_cull_lod_and_budget())
+        return 1;
+    if (test_perf07_view_proj_and_push_equivalence())
+        return 1;
+    if (test_perf07_light_cluster_frustum_and_stress())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

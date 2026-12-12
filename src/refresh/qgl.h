@@ -121,6 +121,15 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #ifndef GL_PROGRAM_BINARY_FORMATS
 #define GL_PROGRAM_BINARY_FORMATS 0x87FF
 #endif
+#ifndef GL_COMPUTE_SHADER
+#define GL_COMPUTE_SHADER 0x91B9
+#endif
+#ifndef GL_SHADER_STORAGE_BUFFER
+#define GL_SHADER_STORAGE_BUFFER 0x90D2
+#endif
+#ifndef GL_SHADER_STORAGE_BARRIER_BIT
+#define GL_SHADER_STORAGE_BARRIER_BIT 0x00002000
+#endif
 
 // GL 1.1
 QGLAPI void (APIENTRYP qglBindTexture)(GLenum target, GLuint texture);
@@ -207,6 +216,12 @@ QGLAPI void (APIENTRYP qglGetQueryObjectuiv)(GLuint id, GLenum pname, GLuint *pa
 QGLAPI void (APIENTRYP qglGetQueryObjectui64v)(GLuint id, GLenum pname, GLuint64 *params);
 QGLAPI void (APIENTRYP qglQueryCounter)(GLuint id, GLenum target);
 
+// GL 3.3 / GL_ARB_sampler_objects
+QGLAPI void (APIENTRYP qglGenSamplers)(GLsizei count, GLuint *samplers);
+QGLAPI void (APIENTRYP qglDeleteSamplers)(GLsizei count, const GLuint *samplers);
+QGLAPI void (APIENTRYP qglBindSampler)(GLuint unit, GLuint sampler);
+QGLAPI void (APIENTRYP qglSamplerParameteri)(GLuint sampler, GLenum pname, GLint param);
+
 // GL 2.0
 QGLAPI void (APIENTRYP qglAttachShader)(GLuint program, GLuint shader);
 QGLAPI void (APIENTRYP qglBindAttribLocation)(GLuint program, GLuint index, const GLchar *name);
@@ -287,6 +302,8 @@ QGLAPI void (APIENTRYP qglDebugMessageCallback)(GLDEBUGPROC callback, const void
 QGLAPI void (APIENTRYP qglDebugMessageControl)(GLenum source, GLenum type, GLenum severity, GLsizei count, const GLuint *ids, GLboolean enabled);
 QGLAPI void (APIENTRYP qglPushDebugGroup)(GLenum source, GLuint id, GLsizei length, const GLchar *message);
 QGLAPI void (APIENTRYP qglPopDebugGroup)(void);
+QGLAPI void (APIENTRYP qglDispatchCompute)(GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z);
+QGLAPI void (APIENTRYP qglMemoryBarrier)(GLbitfield barriers);
 
 // GL 4.4
 QGLAPI void (APIENTRYP qglBindTextures)(GLuint first, GLsizei count, const GLuint *textures);

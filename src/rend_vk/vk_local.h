@@ -125,7 +125,7 @@ typedef struct vk_scene_pipeline_variant_s {
     VkPipeline single_sample_pipeline;
 } vk_scene_pipeline_variant_t;
 
-#define VK_MAX_SCENE_PIPELINE_VARIANTS 128
+#define VK_MAX_SCENE_PIPELINE_VARIANTS 256
 
 typedef struct vk_allocator_s vk_allocator_t;
 
@@ -167,6 +167,7 @@ typedef struct vk_context_s {
     PFN_vkCreateRenderPass2KHR create_render_pass2;
     VkQueue graphics_queue;
     uint32_t graphics_queue_family;
+    bool compute_supported;
     VkSurfaceKHR surface;
     // Keep 3D scene and swapchain presentation compatibility explicit. They
     // currently share LDR attachments, but must diverge when the frame-slot

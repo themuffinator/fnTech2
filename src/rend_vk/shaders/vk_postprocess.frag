@@ -11,6 +11,7 @@ layout(std140, set = 1, binding = 0) uniform PostControls {
     vec4 offset_weight[51];
     vec4 hdr;
     vec4 auto_exposure;
+    vec4 hdr_precomputed;
 } post_controls;
 
 layout(push_constant) uniform Push {
@@ -104,8 +105,10 @@ void main() {
     if (post_controls.hdr.w > 0.5) {
         // Preserve OpenGL's order exactly: input gamma, exposure, ACES
         // curve/white normalization, then output gamma.
+        // hdr.y stores precomputed 1 / ACES(white_point) and
+        // hdr_precomputed.x stores precomputed 1 / hdr_gamma.
         if (post_controls.hdr.z > 1.0) {
-            color.rgb = pow(max(color.rgb, vec3(0.0)),
+            color.rgb = pow(max(color.rgb, vec3(1e-12)),
                             vec3(post_controls.hdr.z));
         }
         float exposure = post_controls.hdr.x;
@@ -121,14 +124,10 @@ void main() {
         vec3 mapped = clamp((color.rgb * (a * color.rgb + b)) /
                             (color.rgb * (c * color.rgb + d) + e),
                             0.0, 1.0);
-        vec3 white_input = vec3(max(post_controls.hdr.y, 1e-4));
-        vec3 white = clamp((white_input * (a * white_input + b)) /
-                           (white_input * (c * white_input + d) + e),
-                           0.0, 1.0);
-        color.rgb = mapped / max(white, vec3(1e-4));
+        color.rgb = mapped * post_controls.hdr.y;
         if (post_controls.hdr.z > 1.0) {
-            color.rgb = pow(max(color.rgb, vec3(0.0)),
-                            vec3(1.0 / post_controls.hdr.z));
+            color.rgb = pow(max(color.rgb, vec3(1e-12)),
+                            vec3(post_controls.hdr_precomputed.x));
         }
     }
     if (push_data.color_enabled > 0.5) {
