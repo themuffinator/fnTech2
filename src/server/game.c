@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // sv_game.c -- interface to the game dll
 
 #include "server.h"
+#include "common/online.h"
 #include "game3_proxy/game3_proxy.h"
 #include "kmq2_proxy/kmq2_proxy.h"
 #include "q2test_proxy/q2test_proxy.h"
@@ -936,10 +937,12 @@ static void PF_Draw_Arrow(const vec3_t start, const vec3_t end, const float size
 
 static void PF_ReportMatchDetails_Multicast(bool is_end)
 {
-    /* "This function is solely for platforms that need match result data." -
-     * somewhat unclear...
-     * Anyhow, rerelease game writes some message data prior to calling this,
-     * at least discard that data ... */
+    /* Forward raw rerelease match details to an optional online bridge when
+     * present and capable; always drain msg_write unconditionally. */
+    if (Com_GameIsQ2RE() && msg_write.cursize > 0 &&
+        Online_HasServiceCapability(FNTECH2_ONLINE_CAP_MATCH_REPORT)) {
+        Online_ReportMatchDetails(is_end, msg_write.data, (uint32_t)msg_write.cursize);
+    }
     SZ_Clear(&msg_write);
 }
 

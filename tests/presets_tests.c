@@ -1,0 +1,252 @@
+/*
+Copyright (C) 2026 fnTech2 contributors
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+*/
+
+#include "client/presets.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(cond) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        return 1; \
+    } \
+} while (0)
+
+typedef struct {
+    char key[64];
+    char val[128];
+} mock_cvar_t;
+
+typedef struct {
+    mock_cvar_t vars[64];
+    size_t count;
+    char profile[32];
+    bool vk_compiled;
+    int vid_restarts;
+    int snd_restarts;
+} mock_env_t;
+
+static const char *mock_get(const char *name, void *user)
+{
+    mock_env_t *e = (mock_env_t *)user;
+    for (size_t i = 0; i < e->count; i++) {
+        if (strcmp(e->vars[i].key, name) == 0)
+            return e->vars[i].val;
+    }
+    return "";
+}
+
+static void mock_set(const char *name, const char *val, void *user)
+{
+    mock_env_t *e = (mock_env_t *)user;
+    for (size_t i = 0; i < e->count; i++) {
+        if (strcmp(e->vars[i].key, name) == 0) {
+            snprintf(e->vars[i].val, sizeof(e->vars[i].val), "%s", val);
+            return;
+        }
+    }
+    if (e->count < 64) {
+        snprintf(e->vars[e->count].key, sizeof(e->vars[e->count].key), "%s", name);
+        snprintf(e->vars[e->count].val, sizeof(e->vars[e->count].val), "%s", val);
+        e->count++;
+    }
+}
+
+static void mock_exec(const char *cmd, void *user)
+{
+    mock_env_t *e = (mock_env_t *)user;
+    if (strstr(cmd, "vid_restart")) e->vid_restarts++;
+    if (strstr(cmd, "snd_restart")) e->snd_restarts++;
+}
+
+static const char *mock_profile(void *user)
+{
+    return ((mock_env_t *)user)->profile;
+}
+
+static bool mock_vk(void *user)
+{
+    return ((mock_env_t *)user)->vk_compiled;
+}
+
+static presets_host_t make_host(mock_env_t *e)
+{
+    presets_host_t h = {
+        .get_cvar = mock_get,
+        .set_cvar = mock_set,
+        .exec_cmd = mock_exec,
+        .get_profile_key = mock_profile,
+        .vulkan_compiled = mock_vk,
+        .user = e,
+    };
+    return h;
+}
+
+static int test_preset_catalog_and_apply(void)
+{
+    mock_env_t env;
+    memset(&env, 0, sizeof(env));
+    strcpy(env.profile, "q2re");
+    env.vk_compiled = true;
+    presets_host_t h = make_host(&env);
+
+    /* Unrelated user preferences must never be touched by presets. */
+    mock_set("vid_fullscreen", "1", &env);
+    mock_set("sensitivity", "3.5", &env);
+
+    CHECK(Presets_FindByKey("vanilla") == PRESET_VANILLA);
+    CHECK(Presets_FindByKey("purist") == PRESET_VANILLA);
+    CHECK(Presets_FindByKey("retro_crt") == PRESET_RETRO_CRT);
+    CHECK(Presets_FindByKey("low_power") == PRESET_LOW_POWER);
+    CHECK(Presets_FindByKey("competitive") == PRESET_COMPETITIVE);
+    CHECK(Presets_FindByKey("balanced") == PRESET_BALANCED);
+    CHECK(Presets_FindByKey("quality") == PRESET_QUALITY);
+    CHECK(Presets_FindByKey("ultra") == PRESET_ULTRA);
+    CHECK(Presets_FindByKey("nonexistent") == PRESET_INVALID);
+
+    CHECK(Presets_ApplyWithHost(PRESET_VANILLA, &h));
+    CHECK(strcmp(mock_get("r_shadowmaps", &env), "0") == 0);
+    CHECK(strcmp(mock_get("gl_bloom", &env), "0") == 0);
+    CHECK(strcmp(mock_get("gl_texturemode", &env), "GL_NEAREST_MIPMAP_LINEAR") == 0);
+    CHECK(strcmp(mock_get("ui_hud_mode", &env), "classic") == 0);
+    CHECK(strcmp(mock_get("vid_fullscreen", &env), "1") == 0);
+    CHECK(strcmp(mock_get("sensitivity", &env), "3.5") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_VANILLA, &h));
+
+    /* Modifying a row triggers Custom / reset mark, resetting clears it. */
+    mock_set("gl_bloom", "1", &env);
+    CHECK(Presets_IsRowModifiedWithHost(PRESET_VANILLA, "gl_bloom", &h));
+    CHECK(Presets_AnyRowModifiedWithHost(PRESET_VANILLA, &h));
+    CHECK(Presets_ResetRowWithHost(PRESET_VANILLA, "gl_bloom", &h));
+    CHECK(!Presets_IsRowModifiedWithHost(PRESET_VANILLA, "gl_bloom", &h));
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_VANILLA, &h));
+
+    /* Profile-aware override: q1 keeps nearest-mipmap on Balanced. */
+    strcpy(env.profile, "q1");
+    CHECK(Presets_ApplyWithHost(PRESET_BALANCED, &h));
+    CHECK(strcmp(mock_get("gl_texturemode", &env), "GL_NEAREST_MIPMAP_LINEAR") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_BALANCED, &h));
+
+    /* Ultra turns on DOF & PCSS shadows. */
+    strcpy(env.profile, "q2re");
+    CHECK(Presets_ApplyWithHost(PRESET_ULTRA, &h));
+    CHECK(strcmp(mock_get("r_dof", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_shadow_filter", &env), "3") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_ULTRA, &h));
+
+    return 0;
+}
+
+static int test_hardware_autodetect(void)
+{
+    preset_hw_caps_t caps;
+    memset(&caps, 0, sizeof(caps));
+
+    /* Invalid observation refuses mutation. */
+    CHECK(Presets_AutoDetect(&caps) == PRESET_INVALID);
+
+    /* Software / unknown -> Low Power. */
+    caps.observation_valid = true;
+    caps.is_software_or_unknown = true;
+    CHECK(Presets_AutoDetect(&caps) == PRESET_LOW_POWER);
+
+    /* Integrated at 1080p with compute -> Balanced; at 4K -> Low Power. */
+    memset(&caps, 0, sizeof(caps));
+    caps.observation_valid = true;
+    caps.is_integrated_gpu = true;
+    caps.has_shadowmaps = true;
+    caps.has_compute_shaders = true;
+    caps.drawable_width = 1920;
+    caps.drawable_height = 1080;
+    CHECK(Presets_AutoDetect(&caps) == PRESET_BALANCED);
+    caps.drawable_width = 3840;
+    CHECK(Presets_AutoDetect(&caps) == PRESET_LOW_POWER);
+
+    /* Discrete 8 GiB GPU conservatively caps auto-detect at Balanced. */
+    memset(&caps, 0, sizeof(caps));
+    caps.observation_valid = true;
+    caps.is_discrete_gpu = true;
+    caps.has_shadowmaps = true;
+    caps.has_compute_shaders = true;
+    caps.dedicated_vram_mib = 8192;
+    caps.drawable_width = 2560;
+    CHECK(Presets_AutoDetect(&caps) == PRESET_BALANCED);
+
+    return 0;
+}
+
+static int test_dependencies_and_transaction_revert(void)
+{
+    mock_env_t env;
+    memset(&env, 0, sizeof(env));
+    strcpy(env.profile, "q2re");
+    env.vk_compiled = false;
+    presets_host_t h = make_host(&env);
+
+    mock_set("r_shadowmaps", "0", &env);
+    mock_set("s_enable", "1", &env);
+    mock_set("r_renderer", "opengl", &env);
+    mock_set("gl_multisamples", "0", &env);
+
+    const char *reason = NULL;
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_SHADOWMAPS, &h, &reason));
+    CHECK(reason && reason[0] != '\0');
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_OPENAL, &h, &reason));
+    CHECK(!Settings_EvaluateDependencyWithHost(SETTINGS_DEP_VULKAN_COMPILED, &h, &reason));
+
+    mock_set("r_shadowmaps", "1", &env);
+    mock_set("s_enable", "2", &env);
+    env.vk_compiled = true;
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_SHADOWMAPS, &h, &reason));
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_OPENAL, &h, &reason));
+    CHECK(Settings_EvaluateDependencyWithHost(SETTINGS_DEP_VULKAN_COMPILED, &h, &reason));
+
+    /* Transactional apply + timeout auto-revert */
+    settings_tx_t tx;
+    SettingsTx_Init(&tx);
+    CHECK(SettingsTx_Stage(&tx, "r_renderer", "vulkan", true, false, &h));
+    CHECK(SettingsTx_Stage(&tx, "gl_multisamples", "4", true, false, &h));
+    CHECK(SettingsTx_Apply(&tx, 1000, &h));
+    CHECK(tx.awaiting_confirm);
+    CHECK(env.vid_restarts == 1);
+    CHECK(strcmp(mock_get("r_renderer", &env), "vulkan") == 0);
+    CHECK(strcmp(mock_get("gl_multisamples", &env), "4") == 0);
+    CHECK(SettingsTx_RemainingSeconds(&tx, 6000) == 10);
+
+    /* Reject further staging while awaiting confirmation */
+    CHECK(!SettingsTx_Stage(&tx, "gl_multisamples", "2", true, false, &h));
+
+    /* Timeout at 1000 + 15000 triggers automatic revert */
+    CHECK(!SettingsTx_Tick(&tx, 15999, &h));
+    CHECK(SettingsTx_Tick(&tx, 16000, &h));
+    CHECK(!tx.awaiting_confirm);
+    CHECK(env.vid_restarts == 2);
+    CHECK(strcmp(mock_get("r_renderer", &env), "opengl") == 0);
+    CHECK(strcmp(mock_get("gl_multisamples", &env), "0") == 0);
+
+    /* Confirm path clears without reverting */
+    CHECK(SettingsTx_Stage(&tx, "gl_multisamples", "2", true, false, &h));
+    CHECK(SettingsTx_Apply(&tx, 20000, &h));
+    SettingsTx_Confirm(&tx);
+    CHECK(!tx.awaiting_confirm);
+    CHECK(strcmp(mock_get("gl_multisamples", &env), "2") == 0);
+
+    return 0;
+}
+
+int main(void)
+{
+    if (test_preset_catalog_and_apply() != 0) return 1;
+    if (test_hardware_autodetect() != 0) return 1;
+    if (test_dependencies_and_transaction_revert() != 0) return 1;
+    printf("presets_tests: all passed\n");
+    return 0;
+}

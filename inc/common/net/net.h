@@ -56,7 +56,8 @@ typedef enum {
     NA_BROADCAST,
 #endif
     NA_IP,
-    NA_IP6
+    NA_IP6,
+    NA_RELAY
 } netadrtype_t;
 
 typedef enum {
@@ -122,6 +123,8 @@ static inline bool NET_IsEqualAdr(const netadr_t *a, const netadr_t *b)
         return a->ip.u32[0] == b->ip.u32[0] && a->port == b->port;
     case NA_IP6:
         return !memcmp(a->ip.u8, b->ip.u8, 16) && a->port == b->port;
+    case NA_RELAY:
+        return a->ip.u64[0] == b->ip.u64[0] && a->port == b->port;
     default:
         return false;
     }
@@ -142,6 +145,8 @@ static inline bool NET_IsEqualBaseAdr(const netadr_t *a, const netadr_t *b)
         return a->ip.u32[0] == b->ip.u32[0];
     case NA_IP6:
         return !memcmp(a->ip.u8, b->ip.u8, 16);
+    case NA_RELAY:
+        return a->ip.u64[0] == b->ip.u64[0];
     default:
         return false;
     }

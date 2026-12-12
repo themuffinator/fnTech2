@@ -14,12 +14,16 @@ version.
 
 #include "q1/q1_server.h"
 #include "q1/q1_client.h"
+#include "q1/q1_effectinfo.h"
+#include "q1/q1_loc.h"
 #include "common/cmd.h"
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
 #include "common/game_profile.h"
+#include "common/intreadwrite.h"
 #include "common/math.h"
+#include "common/prompt.h"
 #include "common/zone.h"
 
 #include <math.h>
@@ -65,6 +69,8 @@ cvar_t *q1_sv_idealpitchscale;
 cvar_t *q1_sv_aim;
 cvar_t *q1_sv_nostep;
 cvar_t *q1_sv_protocol;
+cvar_t *q1_sv_ticrate;
+cvar_t *q1_max_edicts;
 cvar_t *q1_hostname;
 cvar_t *q1_pausable;
 cvar_t *q1_hipnotic;
@@ -74,6 +80,118 @@ static int     q1_requested_maxplayers = 1;
 static cvar_t *q1_port_cvar;
 static bool    q1_sv_initialized;
 static double  q1_sv_accum;
+
+void Q1_SV_ResetSignon(void)
+{
+    if (q1_sv.signon_chunks) {
+        for (int i = 0; i < q1_sv.num_signon_chunks; i++) {
+            Z_Free(q1_sv.signon_chunks[i]);
+        }
+        Z_Freep(&q1_sv.signon_chunks);
+    }
+    q1_sv.num_signon_chunks = 0;
+    q1_sv.max_signon_chunks = 0;
+}
+
+sizebuf_t *Q1_SV_SignonWriteBuf(size_t needed_bytes)
+{
+    if (needed_bytes > Q1_SIGNON_CHUNK_SIZE) {
+        needed_bytes = Q1_SIGNON_CHUNK_SIZE;
+    }
+    if (q1_sv.num_signon_chunks == 0 ||
+        q1_sv.signon_chunks[q1_sv.num_signon_chunks - 1]->msg.cursize + needed_bytes > Q1_SIGNON_CHUNK_SIZE) {
+        if (q1_sv.num_signon_chunks >= q1_sv.max_signon_chunks) {
+            int new_cap = q1_sv.max_signon_chunks ? (q1_sv.max_signon_chunks * 2) : 4;
+            q1_sv.signon_chunks = Z_Realloc(q1_sv.signon_chunks,
+                                            sizeof(*q1_sv.signon_chunks) * (size_t)new_cap);
+            q1_sv.max_signon_chunks = new_cap;
+        }
+        q1_signon_chunk_t *chunk = Z_Mallocz(sizeof(*chunk));
+        SZ_InitWrite(&chunk->msg, chunk->data, sizeof(chunk->data));
+        q1_sv.signon_chunks[q1_sv.num_signon_chunks++] = chunk;
+    }
+    return &q1_sv.signon_chunks[q1_sv.num_signon_chunks - 1]->msg;
+}
+
+int Q1_SV_ChooseProtocol(const bsp_t *world, int requested_proto, int entity_blocks,
+                         bool has_alpha_field, bool has_scale_field, uint32_t *out_flags)
+{
+    uint32_t flags = 0;
+    if (requested_proto == Q1_PROTOCOL_NETQUAKE) {
+        if (out_flags) *out_flags = 0;
+        return Q1_PROTOCOL_NETQUAKE;
+    }
+    if (requested_proto == Q1_PROTOCOL_FITZQUAKE) {
+        if (out_flags) *out_flags = 0;
+        return Q1_PROTOCOL_FITZQUAKE;
+    }
+    if (requested_proto == Q1_PROTOCOL_RMQ) {
+        flags = Q1_PRFL_24BITCOORD | Q1_PRFL_SHORTANGLE | Q1_PRFL_EDICTSCALE;
+        if (world && world->nummodels > 0) {
+            float max_abs = 0.0f;
+            for (int i = 0; i < 3; i++) {
+                float a = fabsf(world->models[0].mins[i]);
+                float b = fabsf(world->models[0].maxs[i]);
+                if (a > max_abs) max_abs = a;
+                if (b > max_abs) max_abs = b;
+            }
+            if (max_abs > 32700.0f) {
+                flags = Q1_PRFL_FLOATCOORD | Q1_PRFL_SHORTANGLE | Q1_PRFL_EDICTSCALE;
+            }
+        }
+        if (out_flags) *out_flags = flags;
+        return Q1_PROTOCOL_RMQ;
+    }
+
+    // Auto-promoting selection (requested_proto == 0 or unrecognized):
+    // Keep retail-sized BSP29 maps on NetQuake 15 for effortless WinQuake LAN interop;
+    // promote automatically to FitzQuake 666 or RMQ 999 for mega-maps and extended mods.
+    float max_abs = 0.0f;
+    bool is_bsp2 = false;
+    int num_sub = 0;
+    if (world && world->nummodels > 0) {
+        for (int i = 0; i < 3; i++) {
+            float a = fabsf(world->models[0].mins[i]);
+            float b = fabsf(world->models[0].maxs[i]);
+            if (a > max_abs) max_abs = a;
+            if (b > max_abs) max_abs = b;
+        }
+    }
+    if (world && world->q1_data) {
+        is_bsp2 = (world->q1_data->version != 0);
+        num_sub = world->q1_data->num_submodels;
+    }
+
+    if (max_abs > 32700.0f) {
+        if (out_flags) *out_flags = Q1_PRFL_FLOATCOORD | Q1_PRFL_SHORTANGLE | Q1_PRFL_EDICTSCALE;
+        return Q1_PROTOCOL_RMQ;
+    }
+    if (max_abs > 4000.0f || has_scale_field) {
+        if (out_flags) *out_flags = Q1_PRFL_24BITCOORD | Q1_PRFL_SHORTANGLE | Q1_PRFL_EDICTSCALE;
+        return Q1_PROTOCOL_RMQ;
+    }
+    if (is_bsp2 || num_sub >= 200 || entity_blocks >= 500 || has_alpha_field) {
+        if (out_flags) *out_flags = 0;
+        return Q1_PROTOCOL_FITZQUAKE;
+    }
+    if (out_flags) *out_flags = 0;
+    return Q1_PROTOCOL_NETQUAKE;
+}
+
+static int Q1_SV_CountEntityBlocks(const char *entitystring)
+{
+    if (!entitystring) return 0;
+    int count = 0;
+    bool in_quote = false;
+    for (const char *p = entitystring; *p; p++) {
+        if (*p == '"') {
+            in_quote = !in_quote;
+        } else if (!in_quote && *p == '{') {
+            count++;
+        }
+    }
+    return count;
+}
 
 bool Q1_IsHipnotic(void)
 {
@@ -423,39 +541,63 @@ static void Q1_SV_CreateBaseline(void)
             svent->baseline.colormap = 0;
             svent->baseline.modelindex = (uint16_t)Q1_SV_ModelIndex(Q1_PR_GetString(svent->v.model));
         }
-        svent->baseline.alpha = svent->alpha;
-        svent->baseline.scale = svent->scale;
+
+        byte alpha = svent->alpha;
+        if (q1_pr.ofs_alpha >= 0) {
+            q1_eval_t *va = Q1_GetEdictFieldValue(svent, q1_pr.ofs_alpha);
+            if (va && va->_float > 0.0f && va->_float < 1.0f) {
+                alpha = (byte)Q_clip((int)(va->_float * 254.0f + 1.0f), 1, 255);
+            }
+        }
+        byte scale = svent->scale;
+        if (q1_pr.ofs_scale >= 0) {
+            q1_eval_t *vs = Q1_GetEdictFieldValue(svent, q1_pr.ofs_scale);
+            if (vs && vs->_float > 0.0f && fabsf(vs->_float - 1.0f) > 0.01f) {
+                scale = (byte)Q_clip((int)roundf(vs->_float * 16.0f), 1, 255);
+            }
+        }
+        svent->baseline.alpha = alpha;
+        svent->baseline.scale = scale;
 
         uint32_t bits = 0;
         if (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE) {
             if (svent->baseline.modelindex & 0xff00) bits |= Q1_B_LARGEMODEL;
             if (svent->baseline.frame & 0xff00)      bits |= Q1_B_LARGEFRAME;
-            if (svent->baseline.alpha)               bits |= Q1_B_ALPHA;
+            if (svent->baseline.alpha && svent->baseline.alpha != Q1_ENTALPHA_OPAQUE) bits |= Q1_B_ALPHA;
+            if (q1_sv.protocol == Q1_PROTOCOL_RMQ &&
+                (q1_sv.protocol_flags & Q1_PRFL_EDICTSCALE) &&
+                svent->baseline.scale && svent->baseline.scale != Q1_ENTSCALE_DEFAULT) {
+                bits |= Q1_B_SCALE;
+            }
         }
 
+        sizebuf_t *sb = Q1_SV_SignonWriteBuf(48);
         if (bits) {
-            SZ_WriteByte(&q1_sv.signon, Q1_SVC_SPAWNBASELINE2);
-            SZ_WriteShort(&q1_sv.signon, entnum);
-            SZ_WriteByte(&q1_sv.signon, (int)bits);
+            SZ_WriteByte(sb, Q1_SVC_SPAWNBASELINE2);
+            SZ_WriteShort(sb, entnum);
+            SZ_WriteByte(sb, (int)bits);
         } else {
-            SZ_WriteByte(&q1_sv.signon, Q1_SVC_SPAWNBASELINE);
-            SZ_WriteShort(&q1_sv.signon, entnum);
+            SZ_WriteByte(sb, Q1_SVC_SPAWNBASELINE);
+            SZ_WriteShort(sb, entnum);
         }
 
-        if (bits & Q1_B_LARGEMODEL) SZ_WriteShort(&q1_sv.signon, svent->baseline.modelindex);
-        else                        SZ_WriteByte(&q1_sv.signon, svent->baseline.modelindex & 255);
+        if (bits & Q1_B_LARGEMODEL) SZ_WriteShort(sb, svent->baseline.modelindex);
+        else                        SZ_WriteByte(sb, svent->baseline.modelindex & 255);
 
-        if (bits & Q1_B_LARGEFRAME) SZ_WriteShort(&q1_sv.signon, svent->baseline.frame);
-        else                        SZ_WriteByte(&q1_sv.signon, svent->baseline.frame & 255);
+        if (bits & Q1_B_LARGEFRAME) SZ_WriteShort(sb, svent->baseline.frame);
+        else                        SZ_WriteByte(sb, svent->baseline.frame & 255);
 
-        SZ_WriteByte(&q1_sv.signon, svent->baseline.colormap);
-        SZ_WriteByte(&q1_sv.signon, svent->baseline.skin);
+        SZ_WriteByte(sb, svent->baseline.colormap);
+        SZ_WriteByte(sb, svent->baseline.skin);
         for (int i = 0; i < 3; i++) {
-            Q1_MSG_WriteCoord(&q1_sv.signon, svent->baseline.origin[i], q1_sv.protocol_flags);
-            Q1_MSG_WriteAngle(&q1_sv.signon, svent->baseline.angles[i], q1_sv.protocol_flags);
+            Q1_MSG_WriteCoord(sb, svent->baseline.origin[i], q1_sv.protocol_flags);
+            Q1_MSG_WriteAngle(sb, svent->baseline.angles[i], q1_sv.protocol_flags);
         }
         if (bits & Q1_B_ALPHA) {
-            SZ_WriteByte(&q1_sv.signon, svent->baseline.alpha);
+            SZ_WriteByte(sb, svent->baseline.alpha);
+        }
+        if (bits & Q1_B_SCALE) {
+            SZ_WriteByte(sb, svent->baseline.scale);
         }
     }
 }
@@ -517,9 +659,19 @@ static void Q1_SV_WriteClientdataToMessage(q1_edict_t *ent, sizebuf_t *msg)
     if (armorvalue)  bits |= Q1_SU_ARMOR;
     bits |= Q1_SU_WEAPON;
 
+    byte weaponalpha = Q1_ENTALPHA_DEFAULT;
     if (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE) {
+        if (q1_pr.ofs_alpha >= 0) {
+            q1_eval_t *va = Q1_GetEdictFieldValue(ent, q1_pr.ofs_alpha);
+            if (va && va->_float > 0.0f && va->_float < 1.0f) {
+                weaponalpha = (byte)Q_clip((int)(va->_float * 254.0f + 1.0f), 1, 255);
+            }
+        }
         if (weaponmodel & 0xff00) bits |= Q1_SU_WEAPON2;
         if (weaponframe & 0xff00) bits |= Q1_SU_WEAPONFRAME2;
+        if (weaponalpha != Q1_ENTALPHA_DEFAULT && weaponalpha != Q1_ENTALPHA_OPAQUE) {
+            bits |= Q1_SU_WEAPONALPHA;
+        }
         if (bits >= 65536u)       bits |= Q1_SU_EXTEND1;
         if (bits >= 16777216u)    bits |= Q1_SU_EXTEND2;
     }
@@ -565,6 +717,7 @@ static void Q1_SV_WriteClientdataToMessage(q1_edict_t *ent, sizebuf_t *msg)
 
     if (bits & Q1_SU_WEAPON2)      SZ_WriteByte(msg, (weaponmodel >> 8) & 0xff);
     if (bits & Q1_SU_WEAPONFRAME2) SZ_WriteByte(msg, (weaponframe >> 8) & 0xff);
+    if (bits & Q1_SU_WEAPONALPHA)  SZ_WriteByte(msg, weaponalpha);
 }
 
 static void Q1_SV_WriteEntitiesToClient(q1_edict_t *clent, sizebuf_t *msg)
@@ -621,8 +774,11 @@ static void Q1_SV_WriteEntitiesToClient(q1_edict_t *clent, sizebuf_t *msg)
         int colormap = (int)ent->v.colormap;
         int skin     = (int)ent->v.skin;
         int effects  = (int)ent->v.effects;
+        if (effects & Q1_EF_NODRAW) {
+            continue;
+        }
 
-        // Check optional progs.dat alpha field
+        // Check optional progs.dat alpha, scale, colormod, and glow fields
         byte alpha = ent->alpha;
         if (q1_pr.ofs_alpha >= 0) {
             q1_eval_t *va = Q1_GetEdictFieldValue(ent, q1_pr.ofs_alpha);
@@ -630,19 +786,62 @@ static void Q1_SV_WriteEntitiesToClient(q1_edict_t *clent, sizebuf_t *msg)
                 alpha = (byte)Q_clip((int)(va->_float * 254.0f + 1.0f), 1, 255);
             }
         }
+        byte scale = ent->scale;
+        if (q1_pr.ofs_scale >= 0) {
+            q1_eval_t *vs = Q1_GetEdictFieldValue(ent, q1_pr.ofs_scale);
+            if (vs && vs->_float > 0.0f && fabsf(vs->_float - 1.0f) > 0.01f) {
+                scale = (byte)Q_clip((int)roundf(vs->_float * 16.0f), 1, 255);
+            }
+        }
+        byte colormod[3] = { 0, 0, 0 };
+        if (q1_pr.ofs_colormod >= 0 && q1_pr.ofs_colormod + 2 < q1_pr.progs->entityfields) {
+            q1_eval_t *vc = Q1_GetEdictFieldValue(ent, q1_pr.ofs_colormod);
+            if (vc && (vc->vector[0] > 0.0f || vc->vector[1] > 0.0f || vc->vector[2] > 0.0f)) {
+                for (int k = 0; k < 3; k++) {
+                    colormod[k] = (byte)Q_clip((int)roundf(vc->vector[k] * 128.0f), 1, 255);
+                }
+            }
+        }
+        byte glow_size = 0, glow_color = 0;
+        if (q1_pr.ofs_glow_size >= 0) {
+            q1_eval_t *vg = Q1_GetEdictFieldValue(ent, q1_pr.ofs_glow_size);
+            if (vg && vg->_float > 0.0f) {
+                glow_size = (byte)Q_clip((int)roundf(vg->_float * 0.25f), 1, 255);
+                if (q1_pr.ofs_glow_color >= 0) {
+                    q1_eval_t *vgc = Q1_GetEdictFieldValue(ent, q1_pr.ofs_glow_color);
+                    if (vgc) glow_color = (byte)Q_clip((int)vgc->_float, 0, 255);
+                }
+            }
+        }
 
         if (ent->baseline.colormap != colormap)   bits |= Q1_U_COLORMAP;
         if (ent->baseline.skin != skin)           bits |= Q1_U_SKIN;
         if (ent->baseline.frame != frame)         bits |= Q1_U_FRAME;
-        if (ent->baseline.effects != effects)     bits |= Q1_U_EFFECTS;
+        if ((ent->baseline.effects & 0xff) != (effects & 0xff)) bits |= Q1_U_EFFECTS;
         if (ent->baseline.modelindex != modelidx) bits |= Q1_U_MODEL;
 
         if (e >= 256) bits |= Q1_U_LONGENTITY;
 
         if (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE) {
             if (ent->baseline.alpha != alpha) bits |= Q1_U_ALPHA;
+            if (q1_sv.protocol == Q1_PROTOCOL_RMQ) {
+                if ((q1_sv.protocol_flags & Q1_PRFL_EDICTSCALE) &&
+                    ent->baseline.scale != scale) {
+                    bits |= Q1_U_SCALE;
+                }
+                if ((effects >> 8) & 0xff) {
+                    bits |= Q1_U_EFFECTS2;
+                }
+                if (colormod[0] || colormod[1] || colormod[2]) {
+                    bits |= Q1_U_COLORMOD;
+                }
+                if (glow_size) {
+                    bits |= Q1_U_GLOW;
+                }
+            }
             if ((bits & Q1_U_FRAME) && (frame & 0xff00)) bits |= Q1_U_FRAME2;
             if ((bits & Q1_U_MODEL) && (modelidx & 0xff00)) bits |= Q1_U_MODEL2;
+            if (bits >= (1u << 24)) bits |= Q1_U_EXTEND2;
             if (bits >= 65536u) bits |= Q1_U_EXTEND1;
         }
 
@@ -651,6 +850,7 @@ static void Q1_SV_WriteEntitiesToClient(q1_edict_t *clent, sizebuf_t *msg)
         SZ_WriteByte(msg, (int)(bits | Q1_U_SIGNAL));
         if (bits & Q1_U_MOREBITS) SZ_WriteByte(msg, (int)((bits >> 8) & 0xffu));
         if (bits & Q1_U_EXTEND1)  SZ_WriteByte(msg, (int)((bits >> 16) & 0xffu));
+        if (bits & Q1_U_EXTEND2)  SZ_WriteByte(msg, (int)((bits >> 24) & 0xffu));
 
         if (bits & Q1_U_LONGENTITY) SZ_WriteShort(msg, e);
         else                        SZ_WriteByte(msg, e & 0xff);
@@ -668,9 +868,20 @@ static void Q1_SV_WriteEntitiesToClient(q1_edict_t *clent, sizebuf_t *msg)
         if (bits & Q1_U_ORIGIN3) Q1_MSG_WriteCoord(msg, ent->v.origin[2], q1_sv.protocol_flags);
         if (bits & Q1_U_ANGLE3)  Q1_MSG_WriteAngle(msg, ent->v.angles[2], q1_sv.protocol_flags);
 
-        if (bits & Q1_U_ALPHA)  SZ_WriteByte(msg, alpha);
-        if (bits & Q1_U_FRAME2) SZ_WriteByte(msg, (frame >> 8) & 0xff);
-        if (bits & Q1_U_MODEL2) SZ_WriteByte(msg, (modelidx >> 8) & 0xff);
+        if (bits & Q1_U_ALPHA)    SZ_WriteByte(msg, alpha);
+        if (bits & Q1_U_SCALE)    SZ_WriteByte(msg, scale);
+        if (bits & Q1_U_FRAME2)   SZ_WriteByte(msg, (frame >> 8) & 0xff);
+        if (bits & Q1_U_MODEL2)   SZ_WriteByte(msg, (modelidx >> 8) & 0xff);
+        if (bits & Q1_U_EFFECTS2) SZ_WriteByte(msg, (effects >> 8) & 0xff);
+        if (bits & Q1_U_COLORMOD) {
+            SZ_WriteByte(msg, colormod[0]);
+            SZ_WriteByte(msg, colormod[1]);
+            SZ_WriteByte(msg, colormod[2]);
+        }
+        if (bits & Q1_U_GLOW) {
+            SZ_WriteByte(msg, glow_size);
+            SZ_WriteByte(msg, glow_color);
+        }
     }
 }
 
@@ -685,6 +896,27 @@ static bool Q1_SV_SendClientDatagram(q1_client_t *client)
     Q1_MSG_WriteFloat(&msg, (float)q1_sv.time);
 
     Q1_SV_WriteClientdataToMessage(client->edict, &msg);
+
+    /* Emit custom CSQC stats (addstat #232) on FitzQuake 666 / RMQ 999 */
+    if (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE && client->edict && q1_pr.progs) {
+        const float *ef = (const float *)&client->edict->v;
+        for (int s = 32; s < Q1_MAX_CL_STATS; s++) {
+            const q1_custom_stat_t *cs = &q1_sv.custom_stats[s];
+            if (cs->type != 2 && cs->type != 8) continue;
+            if (cs->field_ofs < 0 || cs->field_ofs >= q1_pr.progs->entityfields) continue;
+            int val = (int)ef[cs->field_ofs];
+            if (!client->custom_stats_init || client->last_custom_stats[s] != val) {
+                if (msg.cursize + 6 < msg.maxsize) {
+                    SZ_WriteByte(&msg, Q1_SVC_UPDATESTAT);
+                    SZ_WriteByte(&msg, s);
+                    SZ_WriteLong(&msg, val);
+                    client->last_custom_stats[s] = val;
+                }
+            }
+        }
+        client->custom_stats_init = true;
+    }
+
     Q1_SV_WriteEntitiesToClient(client->edict, &msg);
 
     if (msg.cursize + q1_sv.datagram.cursize < msg.maxsize) {
@@ -751,6 +983,19 @@ void Q1_SV_SendClientMessages(void)
             continue;
         }
 
+        if (q1_host_client->sending_signon && q1_host_client->message.cursize == 0) {
+            if (q1_host_client->signon_chunk < q1_sv.num_signon_chunks) {
+                const q1_signon_chunk_t *ch = q1_sv.signon_chunks[q1_host_client->signon_chunk++];
+                SZ_Write(&q1_host_client->message, ch->data, ch->msg.cursize);
+            }
+            if (q1_host_client->signon_chunk >= q1_sv.num_signon_chunks) {
+                SZ_WriteByte(&q1_host_client->message, Q1_SVC_SIGNONNUM);
+                SZ_WriteByte(&q1_host_client->message, 2);
+                q1_host_client->sending_signon = false;
+            }
+            q1_host_client->sendsignon = true;
+        }
+
         if (q1_host_client->message.cursize > 0 || q1_host_client->sendsignon) {
             if (!Q1_NET_CanSendMessage(q1_host_client->netconnection)) {
                 continue;
@@ -762,7 +1007,7 @@ void Q1_SV_SendClientMessages(void)
                 }
                 SZ_Clear(&q1_host_client->message);
             }
-            q1_host_client->sendsignon = false;
+            q1_host_client->sendsignon = q1_host_client->sending_signon;
         }
     }
 
@@ -784,7 +1029,37 @@ void Q1_SV_ClearDatagram(void)
  * Client -> Server command execution
  * ========================================================================= */
 
-static void Q1_SV_ExecuteClientStringCmd(const char *s)
+const bsp_t *Q1_SV_GetEntityBspModel(const q1_edict_t *ent, int *out_submodel)
+{
+    if (out_submodel) *out_submodel = 0;
+    if (!ent) return NULL;
+    int m_idx = (int)ent->v.modelindex;
+    if (m_idx <= 0) {
+        if (ent == Q1_EDICT_NUM(0) && q1_sv.worldmodel) {
+            return q1_sv.worldmodel;
+        }
+        return NULL;
+    }
+    if (m_idx >= Q1_MAX_MODELS) return NULL;
+    const char *mname = q1_sv.model_precache[m_idx];
+    if (mname[0] == '*' && q1_sv.worldmodel) {
+        int sub = atoi(mname + 1);
+        if (sub >= 0 && sub < q1_sv.worldmodel->nummodels) {
+            if (out_submodel) *out_submodel = sub;
+            return q1_sv.worldmodel;
+        }
+        return NULL;
+    }
+    if (m_idx == 1 && q1_sv.worldmodel) {
+        return q1_sv.worldmodel;
+    }
+    if (q1_sv.models[m_idx]) {
+        return q1_sv.models[m_idx];
+    }
+    return NULL;
+}
+
+void Q1_SV_ExecuteClientStringCmdDefault(const char *s)
 {
     if (!s || !s[0] || !q1_host_client) return;
 
@@ -793,10 +1068,23 @@ static void Q1_SV_ExecuteClientStringCmd(const char *s)
 
     if (!Q_stricmp(cmd, "prespawn")) {
         if (q1_host_client->spawned) return;
-        SZ_Write(&q1_host_client->message, q1_sv.signon.data, q1_sv.signon.cursize);
-        SZ_WriteByte(&q1_host_client->message, Q1_SVC_SIGNONNUM);
-        SZ_WriteByte(&q1_host_client->message, 2);
-        q1_host_client->sendsignon = true;
+        if (q1_sv.num_signon_chunks <= 0) {
+            SZ_WriteByte(&q1_host_client->message, Q1_SVC_SIGNONNUM);
+            SZ_WriteByte(&q1_host_client->message, 2);
+            q1_host_client->sending_signon = false;
+            q1_host_client->sendsignon = true;
+        } else if (q1_sv.num_signon_chunks == 1) {
+            const q1_signon_chunk_t *ch = q1_sv.signon_chunks[0];
+            SZ_Write(&q1_host_client->message, ch->data, ch->msg.cursize);
+            SZ_WriteByte(&q1_host_client->message, Q1_SVC_SIGNONNUM);
+            SZ_WriteByte(&q1_host_client->message, 2);
+            q1_host_client->sending_signon = false;
+            q1_host_client->sendsignon = true;
+        } else {
+            q1_host_client->signon_chunk = 0;
+            q1_host_client->sending_signon = true;
+            q1_host_client->sendsignon = true;
+        }
         return;
     }
 
@@ -1059,6 +1347,24 @@ static void Q1_SV_ExecuteClientStringCmd(const char *s)
     }
 }
 
+static void Q1_SV_ExecuteClientStringCmd(const char *s)
+{
+    if (!s || !s[0] || !q1_host_client) return;
+
+    /* KRIMZON_SV_PARSECLIENTCOMMAND: let QuakeC intercept spawned client commands */
+    if (q1_host_client->spawned && q1_pr.progs && q1_pr.fn_SV_ParseClientCommand > 0 && q1_sv_player) {
+        int32_t save_self = q1_pr.global_struct->self;
+        q1_pr.global_struct->time = (float)q1_sv.time;
+        q1_pr.global_struct->self = Q1_EDICT_TO_PROG(q1_sv_player);
+        Q1_G_INT(Q1_OFS_PARM0) = Q1_PR_TempString(s);
+        Q1_PR_ExecuteProgram(q1_pr.fn_SV_ParseClientCommand);
+        q1_pr.global_struct->self = save_self;
+        return;
+    }
+
+    Q1_SV_ExecuteClientStringCmdDefault(s);
+}
+
 static bool Q1_SV_ReadClientMessage(void)
 {
     byte msg_buf[Q1_MAX_MSGLEN];
@@ -1211,8 +1517,9 @@ bool Q1_SV_SpawnServer(const char *mapname)
         q1_svs.clients = Z_Mallocz(sizeof(q1_client_t) * (size_t)q1_svs.maxclientslimit);
     }
 
-    // Free previous map & edicts
+    // Free previous map, edicts & chunked signon buffers
     Q1_SV_FreeModels();
+    Q1_SV_ResetSignon();
     Z_Freep(&q1_sv.edicts);
 
     char bsp_path[MAX_QPATH];
@@ -1239,20 +1546,24 @@ bool Q1_SV_SpawnServer(const char *mapname)
     q1_sv.state = Q1_SS_LOADING;
     q1_sv.time = 1.0;
 
-    // Protocol selection (default 15 for retail WinQuake interop; 666 if requested)
-    int req_proto = q1_sv_protocol ? q1_sv_protocol->integer : Q1_PROTOCOL_NETQUAKE;
-    if (req_proto != Q1_PROTOCOL_NETQUAKE && req_proto != Q1_PROTOCOL_FITZQUAKE) {
-        req_proto = Q1_PROTOCOL_NETQUAKE;
-    }
-    q1_sv.protocol = req_proto;
-    q1_sv.protocol_flags = 0;
+    // Count map entity blocks to size edict pool dynamically & choose protocol before spawn
+    int entity_blocks = Q1_SV_CountEntityBlocks(world->entitystring);
+    int req_proto = q1_sv_protocol ? q1_sv_protocol->integer : 0;
+    q1_sv.protocol = Q1_SV_ChooseProtocol(world, req_proto, entity_blocks,
+                                          q1_pr.ofs_alpha >= 0, q1_pr.ofs_scale >= 0,
+                                          &q1_sv.protocol_flags);
 
     SZ_InitWrite(&q1_sv.datagram, q1_sv.datagram_buf, sizeof(q1_sv.datagram_buf));
     SZ_InitWrite(&q1_sv.reliable_datagram, q1_sv.reliable_datagram_buf, sizeof(q1_sv.reliable_datagram_buf));
-    SZ_InitWrite(&q1_sv.signon, q1_sv.signon_buf, sizeof(q1_sv.signon_buf));
 
-    // Allocate edict table
-    q1_sv.max_edicts = Q1_DEFAULT_EDICTS;
+    // Allocate edict table (honoring max_edicts cvar and auto-scaling up for mega-maps)
+    int want_edicts = q1_max_edicts ? Q_clip(q1_max_edicts->integer, Q1_MIN_EDICTS, Q1_MAX_EDICTS)
+                                    : Q1_DEFAULT_EDICTS;
+    int min_needed = entity_blocks * 2 + 1024;
+    if (min_needed > want_edicts) {
+        want_edicts = min(min_needed, Q1_MAX_EDICTS);
+    }
+    q1_sv.max_edicts = want_edicts;
     q1_sv.edicts = Z_Mallocz((size_t)q1_sv.max_edicts * (size_t)q1_pr.edict_size);
     q1_sv.num_edicts = q1_svs.maxclients + 1;
 
@@ -1261,6 +1572,8 @@ bool Q1_SV_SpawnServer(const char *mapname)
     }
 
     // Clear collision world and set world precache slots
+    Q1_EffectInfo_LoadFromVFS();
+    Q1_Loc_LoadFromVFS();
     Q1_SV_ClearWorld();
     Q_strlcpy(q1_sv.model_precache[0], "", sizeof(q1_sv.model_precache[0]));
     Q_strlcpy(q1_sv.sound_precache[0], "", sizeof(q1_sv.sound_precache[0]));
@@ -1292,11 +1605,11 @@ bool Q1_SV_SpawnServer(const char *mapname)
     // Spawn all map entities via progs.dat
     Q1_ED_LoadFromFile(world->entitystring);
 
-    // Auto-upgrade to FitzQuake 666 if map/mod exceeds Protocol 15 limits
+    // Auto-upgrade to FitzQuake 666 if an auto-selected Protocol 15 map exceeded NQ limits during spawn
     int model_count = 0, sound_count = 0;
     for (int i = 1; i < Q1_MAX_MODELS && q1_sv.model_precache[i][0]; i++) model_count = i;
     for (int i = 1; i < Q1_MAX_SOUNDS && q1_sv.sound_precache[i][0]; i++) sound_count = i;
-    if (q1_sv.protocol == Q1_PROTOCOL_NETQUAKE &&
+    if (req_proto == 0 && q1_sv.protocol == Q1_PROTOCOL_NETQUAKE &&
         (model_count >= Q1_MAX_MODELS_NQ || sound_count >= Q1_MAX_SOUNDS_NQ || q1_sv.num_edicts >= 600)) {
         Com_Printf("Q1_SV_SpawnServer: map requires >255 precaches or >=600 edicts; upgrading to protocol 666\n");
         q1_sv.protocol = Q1_PROTOCOL_FITZQUAKE;
@@ -1332,8 +1645,9 @@ bool Q1_SV_SpawnServer(const char *mapname)
         }
     }
 
-    Com_Printf("Quake 1 server spawned '%s' (protocol %d, %d edicts, %d models, %d sounds).\n",
-               q1_sv.name, q1_sv.protocol, q1_sv.num_edicts, model_count, sound_count);
+    Com_Printf("Quake 1 server spawned '%s' (protocol %d, flags 0x%x, %d/%d edicts, %d models, %d sounds, %d signon chunks).\n",
+               q1_sv.name, q1_sv.protocol, q1_sv.protocol_flags,
+               q1_sv.num_edicts, q1_sv.max_edicts, model_count, sound_count, q1_sv.num_signon_chunks);
     return true;
 }
 
@@ -1351,8 +1665,11 @@ void Q1_SV_Shutdown(bool crash)
     }
 
     Q1_SV_FreeModels();
+    Q1_SV_ResetSignon();
     Z_Freep(&q1_sv.edicts);
     Q1_PR_Shutdown();
+    Q1_EffectInfo_Clear();
+    Q1_Loc_Clear();
     memset(&q1_sv, 0, sizeof(q1_sv));
 
     if (q1_svs.clients) {
@@ -1372,35 +1689,46 @@ unsigned Q1_SV_Frame(unsigned msec)
         return 100;
     }
 
-    // Clamp and run Quake 1 server tick at <= 72 Hz (0.013888s) for authentic Q1 physics
+    // Decoupled fixed-step QuakeC physics (default exact 72 Hz = 1/72s) while client
+    // rendering interpolates smoothly at arbitrary refresh rates (30..360+ Hz).
+    double fixed_step = (q1_sv_ticrate && q1_sv_ticrate->value > 0.001f)
+                            ? Q_clipf(q1_sv_ticrate->value, 1.0f / 144.0f, 0.05f)
+                            : (1.0 / 72.0);
     double dt = (double)msec * 0.001;
     if (dt > 0.1) dt = 0.1;
+    if (dt < 0.0) dt = 0.0;
     q1_sv_accum += dt;
 
-    const double min_step = 1.0 / 72.0;
-    if (q1_sv_accum < min_step) {
-        Q1_SV_CheckForNewClients();
-        Q1_SV_RunClients();
-        return (unsigned)((min_step - q1_sv_accum) * 1000.0) + 1;
+    // Cap accumulator to avoid spiral-of-death on low-spec CPUs
+    if (q1_sv_accum > fixed_step * 4.0) {
+        q1_sv_accum = fixed_step * 4.0;
     }
 
-    double step = q1_sv_accum;
-    if (step > 0.05) step = 0.05;
-    q1_sv_accum = 0.0;
-    q1_host_frametime = step;
+    if (q1_sv_accum < fixed_step) {
+        Q1_SV_CheckForNewClients();
+        Q1_SV_RunClients();
+        unsigned wait_ms = (unsigned)((fixed_step - q1_sv_accum) * 1000.0);
+        return wait_ms > 0 ? wait_ms : 1;
+    }
 
-    q1_pr.global_struct->frametime = (float)step;
+    int steps = 0;
+    while (q1_sv_accum >= fixed_step && steps < 3) {
+        q1_sv_accum -= fixed_step;
+        q1_host_frametime = fixed_step;
+        q1_pr.global_struct->frametime = (float)fixed_step;
 
-    Q1_SV_CheckForNewClients();
-    Q1_SV_RunClients();
+        Q1_SV_CheckForNewClients();
+        Q1_SV_RunClients();
 
-    if (!q1_sv.paused && (q1_svs.maxclients > 1 || !q1_sv.paused)) {
-        Q1_SV_Physics();
+        if (!q1_sv.paused) {
+            Q1_SV_Physics();
+        }
+        steps++;
     }
 
     Q1_SV_SendClientMessages();
 
-    return 14;
+    return (unsigned)(fixed_step * 1000.0);
 }
 
 /* =========================================================================
@@ -1615,9 +1943,159 @@ static void Q1_Cmd_EdictCount_f(void)
                q1_sv.num_edicts, active, models, solid, step);
 }
 
+bool Q1_BSP_ReadTitleFromVFS(const char *map_bare, char *out_title, size_t out_sz)
+{
+    if (!out_title || !out_sz) return false;
+    out_title[0] = '\0';
+    if (!map_bare || !map_bare[0]) return false;
+
+    char path[MAX_QPATH];
+    Q_snprintf(path, sizeof(path), "maps/%s.bsp", map_bare);
+    qhandle_t f = 0;
+    int64_t flen = FS_OpenFile(path, &f, FS_MODE_READ);
+    if (flen < 12 || !f) {
+        if (f) FS_CloseFile(f);
+        return false;
+    }
+
+    byte hdr[12];
+    if (FS_Read(hdr, sizeof(hdr), f) != (int)sizeof(hdr)) {
+        FS_CloseFile(f);
+        return false;
+    }
+    uint32_t ver = RL32(hdr + 0);
+    uint32_t ent_ofs = RL32(hdr + 4);
+    uint32_t ent_len = RL32(hdr + 8);
+    if ((ver != Q1_BSPVERSION && ver != Q1_BSP2VERSION_2PSB && ver != Q1_BSP2VERSION_BSP2) ||
+        ent_len == 0 || (int64_t)ent_ofs + (int64_t)ent_len > flen) {
+        FS_CloseFile(f);
+        return false;
+    }
+
+    size_t read_sz = min((size_t)ent_len, (size_t)4095);
+    char *ebuf = Z_Malloc(read_sz + 1);
+    if (FS_Seek(f, (int64_t)ent_ofs, SEEK_SET) != 0 || FS_Read(ebuf, read_sz, f) != (int)read_sz) {
+        Z_Free(ebuf);
+        FS_CloseFile(f);
+        return false;
+    }
+    ebuf[read_sz] = '\0';
+    FS_CloseFile(f);
+
+    /* Extract "message" value from first (worldspawn) entity block */
+    char *end_brace = strchr(ebuf, '}');
+    if (end_brace) *end_brace = '\0';
+    const char *p = ebuf;
+    bool found = false;
+    while (*p) {
+        while (*p && *p != '"') p++;
+        if (!*p) break;
+        p++;
+        const char *ks = p;
+        while (*p && *p != '"') p++;
+        size_t kl = (size_t)(p - ks);
+        if (*p == '"') p++;
+        while (*p && *p != '"') p++;
+        if (!*p) break;
+        p++;
+        const char *vs = p;
+        while (*p && *p != '"') p++;
+        size_t vl = (size_t)(p - vs);
+        if (*p == '"') p++;
+
+        if (kl == 7 && !Q_strncasecmp(ks, "message", 7)) {
+            char raw[256];
+            size_t copy_n = min(vl, sizeof(raw) - 1);
+            memcpy(raw, vs, copy_n);
+            raw[copy_n] = '\0';
+            Q1_Loc_Expand(raw, out_title, out_sz);
+            /* Trim trailing newlines/spaces */
+            size_t ol = strlen(out_title);
+            while (ol > 0 && (out_title[ol - 1] == '\n' || out_title[ol - 1] == '\r' || out_title[ol - 1] == ' ')) {
+                out_title[--ol] = '\0';
+            }
+            found = (ol > 0);
+            break;
+        }
+    }
+
+    Z_Free(ebuf);
+    return found;
+}
+
+void Q1_SV_PrepareGameSwitch(void)
+{
+#if USE_CLIENT
+    if (!COM_DEDICATED) {
+        Q1_CL_Disconnect();
+        Q1_Wad_ShutdownDefault();
+    }
+#endif
+    Q1_SV_Shutdown(false);
+    Q1_EffectInfo_Clear();
+    Q1_Loc_Clear();
+}
+
+void Q1_SV_FinishGameSwitch(const char *mod_name)
+{
+    const char *m = (mod_name && mod_name[0]) ? mod_name : "id1";
+    if (q1_hipnotic) {
+        Cvar_SetByVar(q1_hipnotic, !Q_stricmp(m, "hipnotic") ? "1" : "0", FROM_CODE);
+    }
+    if (q1_rogue) {
+        Cvar_SetByVar(q1_rogue, !Q_stricmp(m, "rogue") ? "1" : "0", FROM_CODE);
+    }
+    Q1_EffectInfo_LoadFromVFS();
+    Q1_Loc_LoadFromVFS();
+#if USE_CLIENT
+    if (!COM_DEDICATED) {
+        Q1_CL_OnGameChanged();
+    }
+#endif
+    Com_Printf("Quake 1 active mod switched to '%s'.\n", m);
+}
+
+static void Q1_Map_c(genctx_t *ctx, int argnum)
+{
+    if (argnum == 1) {
+        FS_File_g("maps", ".bsp", FS_SEARCH_STRIPEXT, ctx);
+    }
+}
+
+static void Q1_Cmd_Maps_f(void)
+{
+    int count = 0;
+    void **list = FS_ListFiles("maps", ".bsp", FS_SEARCH_STRIPEXT, &count);
+    if (!list || count <= 0) {
+        Com_Printf("No maps found in mounted search paths.\n");
+        if (list) FS_FreeList(list);
+        return;
+    }
+
+    const char *filter = (Cmd_Argc() >= 2) ? Cmd_Argv(1) : NULL;
+    int shown = 0;
+    Com_Printf("Mounted Quake 1 maps (active mod: %s):\n",
+               (fs_game && fs_game->string[0]) ? fs_game->string : "id1");
+    for (int i = 0; i < count; i++) {
+        const char *name = (const char *)list[i];
+        if (!name || !Q_strncasecmp(name, "b_", 2)) continue;
+        if (filter && filter[0] && !Q_stristr(name, filter)) continue;
+        char title[128];
+        if (Q1_BSP_ReadTitleFromVFS(name, title, sizeof(title))) {
+            Com_Printf("  %-24s %s\n", name, title);
+        } else {
+            Com_Printf("  %s\n", name);
+        }
+        shown++;
+    }
+    Com_Printf("(%d maps listed)\n", shown);
+    FS_FreeList(list);
+}
+
 static const cmdreg_t q1_sv_cmds[] = {
-    { "map",        Q1_Cmd_Map_f },
-    { "changelevel", Q1_Cmd_Changelevel_f },
+    { "map",        Q1_Cmd_Map_f,         Q1_Map_c },
+    { "changelevel", Q1_Cmd_Changelevel_f, Q1_Map_c },
+    { "maps",       Q1_Cmd_Maps_f },
     { "restart",    Q1_Cmd_Restart_f },
     { "save",       Q1_Cmd_Save_f },
     { "load",       Q1_Cmd_Load_f },
@@ -1673,12 +2151,15 @@ void Q1_SV_Init(void)
     q1_sv_idealpitchscale = Cvar_Get("sv_idealpitchscale", "0.8", 0);
     q1_sv_aim           = Cvar_Get("sv_aim", "0.93", CVAR_ARCHIVE);
     q1_sv_nostep        = Cvar_Get("sv_nostep", "0", 0);
-    q1_sv_protocol      = Cvar_Get("sv_protocol", "15", 0);
+    q1_sv_protocol      = Cvar_Get("sv_protocol", "0", 0);
+    q1_sv_ticrate       = Cvar_Get("sv_ticrate", "0.0138889", CVAR_ARCHIVE);
+    q1_max_edicts       = Cvar_Get("max_edicts", "8192", CVAR_ARCHIVE);
     q1_hostname         = Cvar_Get("hostname", "fnTech2 Quake", CVAR_ARCHIVE);
     q1_pausable         = Cvar_Get("pausable", "1", 0);
     q1_hipnotic         = Cvar_Get("q1_hipnotic", "0", 0);
     q1_rogue            = Cvar_Get("q1_rogue", "0", 0);
     q1_port_cvar        = Cvar_Get("port", "26000", 0);
+    Cvar_Get("pr_checkextension", "1", CVAR_ROM);
     q1_requested_maxplayers = COM_DEDICATED ? 8 : 1;
     cvar_t *cmdline_mp  = Cvar_FindVar("maxplayers");
     if (cmdline_mp && cmdline_mp->integer >= 1) {

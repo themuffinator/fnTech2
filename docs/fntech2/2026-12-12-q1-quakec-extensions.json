@@ -1,0 +1,104 @@
+{
+  "record": "2026-12-12-q1-quakec-extensions",
+  "schema_version": 1,
+  "date": "2026-12-12",
+  "title": "Quake 1 (q1) extended QuakeC VM, community builtins (Q1-04), and shared WAV/GL fixes",
+  "tasks_closed": ["Q1-04"],
+  "base_commit": "8680b2ed",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "toolchain": "MSVC 19.50 (x64) / MSVC 19.44 (x86)",
+    "gpu_opengl": "Intel(R) Iris(R) Xe Graphics",
+    "gpu_vulkan": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "audio": "OpenAL Soft WASAPI",
+    "architectures_built": ["x86", "x86_64"]
+  },
+  "shared_fixes": [
+    "Raised WAV/OGG sample-rate bounds to 4000..192000 Hz in src/client/sound/mem.c and upgraded DMA_UploadSfx resampling to 64-bit fixed-point in src/client/sound/dma.c",
+    "Added shader_normalize_bits() in src/refresh/shader.c to strip GLS_DYNAMIC_LIGHT_MASK from non-lightmapped texture-replace/postfx shaders, eliminating Texture u_shadowmap_cmp not found warnings"
+  ],
+  "automated_tests": {
+    "win64_in_scope_meson_passed": 13,
+    "win64_in_scope_meson_total": 13,
+    "win32_in_scope_meson_passed": 13,
+    "win32_in_scope_meson_total": 13,
+    "q1_compat_tests_win64": "pass",
+    "q1_compat_tests_win32": "pass",
+    "python_pytest_passed": 71,
+    "python_pytest_total": 71
+  },
+  "live_probes": [
+    {
+      "name": "id1_scale2_gl",
+      "arch": "x86_64",
+      "profile": "q1",
+      "game": "id1",
+      "renderer": "opengl",
+      "map": "start",
+      "u_shadowmap_cmp_warnings": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "ad_sepulcher_gl_vk",
+      "arch": "x86_64",
+      "profile": "q1",
+      "game": "ad",
+      "renderers": ["opengl", "vulkan"],
+      "map": "ad_sepulcher",
+      "unsupported_sample_rate_warnings": 0,
+      "quakec_errors": 0,
+      "advanced_engine_detected": true,
+      "weather_system_enabled": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "ad_azad_gl_vk_and_win32",
+      "architectures": ["x86_64", "x86"],
+      "profile": "q1",
+      "game": "ad",
+      "renderers": ["opengl", "vulkan"],
+      "map": "ad_azad",
+      "leafs": 35172,
+      "quakec_errors": 0,
+      "advanced_engine_detected": true,
+      "weather_system_enabled": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "ad_tears_vk_and_start_gl",
+      "arch": "x86_64",
+      "profile": "q1",
+      "game": "ad",
+      "maps": ["ad_tears", "start"],
+      "quakec_errors": 0,
+      "advanced_engine_detected": true,
+      "weather_system_enabled": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "ded_ad_sepulcher_and_azad",
+      "arch": "x86_64",
+      "profile": "q1",
+      "game": "ad",
+      "maps": ["ad_sepulcher", "ad_azad"],
+      "ad_sepulcher_ms": 2428,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "nonreg_q1_q2_q2test_q2re_ded",
+      "architectures": ["x86_64", "x86"],
+      "profiles": ["q1", "q2", "q2-test", "q2re"],
+      "exit_code": 0,
+      "result": "pass"
+    }
+  ],
+  "unrelated_issues_observed": [
+    "Concurrent unrelated working-tree edits to game_profile.cpp/game_profile.h caused launcher_core_tests to fail at tests/launcher_core_tests.cpp:241 (Com_GameManagerProfileCount() == 10)"
+  ]
+}

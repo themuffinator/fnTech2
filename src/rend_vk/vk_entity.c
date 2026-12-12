@@ -24,7 +24,9 @@ Copyright (C) 2026
 #include "format/skm.h"
 #include "format/sp2.h"
 #include "q1/q1_bsp.h"
+#include "q1/q1_client.h"
 #include "q1/q1_model.h"
+#include "q1/q1_wad.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -1746,6 +1748,7 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
     char base_path[MAX_QPATH];
     char mesh_path[MAX_QPATH];
     char anim_path[MAX_QPATH];
+    bool q1_adjacent = false;
 
     COM_SplitPath(model->name, model_name, sizeof(model_name), base_path, sizeof(base_path), true);
     if (Q_concat(mesh_path, sizeof(mesh_path), base_path, "md5/", model_name, ".md5mesh") >= sizeof(mesh_path) ||
@@ -1754,7 +1757,17 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
     }
 
     if (!FS_FileExists(mesh_path) || !FS_FileExists(anim_path)) {
-        return false;
+        if (!Com_GameIsQ1()) {
+            return false;
+        }
+        if (Q_concat(mesh_path, sizeof(mesh_path), base_path, model_name, ".md5mesh") >= sizeof(mesh_path) ||
+            Q_concat(anim_path, sizeof(anim_path), base_path, model_name, ".md5anim") >= sizeof(anim_path)) {
+            return false;
+        }
+        if (!FS_FileExists(mesh_path) || !FS_FileExists(anim_path)) {
+            return false;
+        }
+        q1_adjacent = true;
     }
 
     char *mesh_data = NULL;
@@ -1795,8 +1808,47 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
     uint32_t replacement_skin_count = 0;
 
     // Mirrors the GL renderer's MD5_LoadSkins: replacement skins live in an
-    // "md5/" subdirectory next to the MD2 skin files they replace.
-    if (model->md2.num_skins && model->md2.skin_names) {
+    // "md5/" subdirectory next to the MD2 skin files they replace, or as
+    // adjacent "<model>_<skin:02d>_00.lmp" files for Quake 1 Remaster MD5s.
+    if (q1_adjacent && model->md2.num_skins) {
+        replacement_skins = VK_Entity_CallocArray(model->md2.num_skins,
+                                                  sizeof(*replacement_skins),
+                                                  "Q1 MD5 replacement skins");
+        if (!replacement_skins) {
+            VK_MD5_Free(&parsed);
+            return false;
+        }
+
+        replacement_skin_count = model->md2.num_skins;
+        for (uint32_t i = 0; i < replacement_skin_count; i++) {
+            char lmp_path[MAX_QPATH];
+            Q_snprintf(lmp_path, sizeof(lmp_path), "%s%s_%02u_00.lmp", base_path, model_name, i);
+            byte *raw_lmp = NULL;
+            int raw_len = FS_LoadFile(lmp_path, (void **)&raw_lmp);
+            qhandle_t hnd = 0;
+            if (raw_lmp && raw_len >= 8) {
+                int w = 0, h = 0;
+                byte *rgba = NULL;
+                byte *glow_rgba = NULL;
+                if (Q1_DecodeLmpSkin(raw_lmp, (size_t)raw_len, &w, &h, &rgba, &glow_rgba) == Q_ERR_SUCCESS && rgba) {
+                    char regname[MAX_QPATH];
+                    Q_snprintf(regname, sizeof(regname), "*q1md5_%s_s%u", model->name, i);
+                    hnd = VK_UI_RegisterRawImage(regname, w, h, rgba, IT_SKIN, IF_REPEAT);
+                    if (hnd && glow_rgba) {
+                        VK_UI_AttachRawGlowmap(hnd, w, h, glow_rgba);
+                    }
+                    Z_Free(rgba);
+                    if (glow_rgba) {
+                        Z_Free(glow_rgba);
+                    }
+                }
+            }
+            if (raw_lmp) {
+                FS_FreeFile(raw_lmp);
+            }
+            replacement_skins[i] = hnd ? hnd : (model->md2.skins ? model->md2.skins[i] : 0);
+        }
+    } else if (model->md2.num_skins && model->md2.skin_names) {
         replacement_skins = VK_Entity_CallocArray(model->md2.num_skins,
                                                   sizeof(*replacement_skins),
                                                   "MD5 replacement skins");
@@ -5411,12 +5463,58 @@ static bool VK_Entity_GetBspFaceTexture(const bsp_t *bsp, const mface_t *face,
         flags |= IF_TURBULENT;
     }
 
-    char path[MAX_QPATH];
-    if (Q_concat(path, sizeof(path), "textures/", face->texinfo->name, ".wal") >= sizeof(path)) {
-        return false;
-    }
+    qhandle_t handle = 0;
+    int tex_w = 0;
+    int tex_h = 0;
+    bool q1_is_fence = false;
 
-    qhandle_t handle = VK_UI_RegisterImage(path, IT_WALL, flags);
+    if (bsp->q1_data) {
+        const q1_bsp_data_t *q1 = bsp->q1_data;
+        int mt_idx = q1->texinfo_miptex ? q1->texinfo_miptex[tex_index] : -1;
+        const q1_miptex_t *mt = (mt_idx >= 0 && mt_idx < q1->num_miptex)
+                                    ? &q1->miptex[mt_idx] : NULL;
+        if (!mt || !mt->rgba) {
+            return false;
+        }
+        q1_is_fence = mt->is_fence;
+        if (mt->is_fence) {
+            flags &= ~IF_OPAQUE;
+            flags |= IF_TRANSPARENT;
+        }
+        if (mt->is_warp) {
+            flags |= IF_TURBULENT;
+        }
+        char path[MAX_QPATH];
+        Q_snprintf(path, sizeof(path), "*q1tex_%08x_%d_%s",
+                   bsp->checksum, mt_idx, mt->name);
+        int reg_w = (mt->is_sky && mt->width == 256 && mt->height == 128) ? 128 : mt->width;
+        int reg_h = (mt->is_sky && mt->width == 256 && mt->height == 128) ? 128 : mt->height;
+        byte *reg_px = (mt->is_sky && mt->width == 256 && mt->height == 128)
+                           ? (mt->rgba + 128 * 128 * 4) : mt->rgba;
+        if (!mt->is_sky && mt->ext_path[0]) {
+            handle = VK_UI_RegisterImage(mt->ext_path, IT_WALL,
+                                         flags | IF_KEEP_EXTENSION | IF_OPTIONAL);
+        }
+        if (!handle) {
+            handle = VK_UI_RegisterRawImage(path, reg_w, reg_h, reg_px, IT_WALL, flags);
+        }
+        if (handle) {
+            if (mt->ext_glow_path[0]) {
+                VK_UI_AttachGlowmapPath(handle, mt->ext_glow_path);
+            } else if (mt->glow_rgba) {
+                VK_UI_AttachRawGlowmap(handle, mt->width, mt->height, mt->glow_rgba);
+            }
+        }
+        tex_w = mt->width;
+        tex_h = mt->height;
+    } else {
+        char path[MAX_QPATH];
+        if (Q_concat(path, sizeof(path), "textures/", face->texinfo->name, ".wal") >= sizeof(path)) {
+            return false;
+        }
+
+        handle = VK_UI_RegisterImage(path, IT_WALL, flags);
+    }
     if (!handle) {
         return false;
     }
@@ -5426,11 +5524,11 @@ static bool VK_Entity_GetBspFaceTexture(const bsp_t *bsp, const mface_t *face,
         return false;
     }
 
-    int tex_w = 0;
-    int tex_h = 0;
-    if (!VK_UI_GetPicSize(&tex_w, &tex_h, handle) || tex_w <= 0 || tex_h <= 0) {
-        tex_w = 64;
-        tex_h = 64;
+    if (tex_w <= 0 || tex_h <= 0) {
+        if (!VK_UI_GetPicSize(&tex_w, &tex_h, handle) || tex_w <= 0 || tex_h <= 0) {
+            tex_w = 64;
+            tex_h = 64;
+        }
     }
 
     if (out_inv_w) {
@@ -5444,7 +5542,8 @@ static bool VK_Entity_GetBspFaceTexture(const bsp_t *bsp, const mface_t *face,
     vk_entity.bmodel_texture_sets[tex_index] = set;
     vk_entity.bmodel_texture_inv_sizes[tex_index][0] = 1.0f / (float)tex_w;
     vk_entity.bmodel_texture_inv_sizes[tex_index][1] = 1.0f / (float)tex_h;
-    vk_entity.bmodel_texture_transparent[tex_index] = VK_UI_IsImageTransparent(handle);
+    vk_entity.bmodel_texture_transparent[tex_index] =
+        q1_is_fence || VK_UI_IsImageTransparent(handle);
     if (out_is_transparent) {
         *out_is_transparent = vk_entity.bmodel_texture_transparent[tex_index];
     }
@@ -5610,9 +5709,21 @@ static bool VK_Entity_EnsureBspGpuGeometry(const bsp_t *bsp)
         if (face->drawflags & DSURF_PLANEBACK) {
             VectorInverse(face_normal);
         }
-        const float face_alpha = (surf_flags & SURF_TRANS33)
+        float face_alpha = (surf_flags & SURF_TRANS33)
             ? (84.0f / 255.0f)
             : (surf_flags & SURF_TRANS66) ? (168.0f / 255.0f) : 1.0f;
+        if (bsp->q1_data && (surf_flags & SURF_WARP) && !(surf_flags & SURF_TRANS_MASK)) {
+            int ti = (int)(face->texinfo - bsp->texinfo);
+            int mt_idx = (ti >= 0 && ti < bsp->numtexinfo && bsp->q1_data->texinfo_miptex)
+                             ? bsp->q1_data->texinfo_miptex[ti] : -1;
+            q1_liquid_type_t lt = (mt_idx >= 0 && mt_idx < bsp->q1_data->num_miptex)
+                                      ? bsp->q1_data->miptex[mt_idx].liquid_type
+                                      : Q1_LIQUID_WATER;
+            float la = Q1_CL_LiquidAlpha(lt);
+            if (la < 0.99f) {
+                face_alpha = min(face_alpha, la);
+            }
+        }
 
         for (int j = 1; j < face->numsurfedges - 1; j++) {
             if (surfedges[j].edge >= (uint32_t)bsp->numedges ||
@@ -5783,7 +5894,18 @@ static bool VK_Entity_AddGpuBspModel(const entity_t *ent, const refdef_t *fd,
             continue;
         }
         float face_alpha = entity_alpha;
-        if (surf_flags & SURF_TRANS33) {
+        if (bsp->q1_data && (surf_flags & SURF_WARP) && !(surf_flags & SURF_TRANS_MASK)) {
+            int ti = (int)(face->texinfo - bsp->texinfo);
+            int mt_idx = (ti >= 0 && ti < bsp->numtexinfo && bsp->q1_data->texinfo_miptex)
+                             ? bsp->q1_data->texinfo_miptex[ti] : -1;
+            q1_liquid_type_t lt = (mt_idx >= 0 && mt_idx < bsp->q1_data->num_miptex)
+                                      ? bsp->q1_data->miptex[mt_idx].liquid_type
+                                      : Q1_LIQUID_WATER;
+            float la = Q1_CL_LiquidAlpha(lt);
+            if (la < 0.99f) {
+                face_alpha = min(face_alpha, la);
+            }
+        } else if (surf_flags & SURF_TRANS33) {
             face_alpha = min(face_alpha, 0.33f);
         } else if (surf_flags & SURF_TRANS66) {
             face_alpha = min(face_alpha, 0.66f);
@@ -5936,7 +6058,18 @@ static bool VK_Entity_AddBspModel(const entity_t *ent, const refdef_t *fd, const
         }
 
         float alpha_f = VK_Entity_Alpha(ent);
-        if (surf_flags & SURF_TRANS33) {
+        if (bsp->q1_data && (surf_flags & SURF_WARP) && !(surf_flags & SURF_TRANS_MASK)) {
+            int ti = (int)(face->texinfo - bsp->texinfo);
+            int mt_idx = (ti >= 0 && ti < bsp->numtexinfo && bsp->q1_data->texinfo_miptex)
+                             ? bsp->q1_data->texinfo_miptex[ti] : -1;
+            q1_liquid_type_t lt = (mt_idx >= 0 && mt_idx < bsp->q1_data->num_miptex)
+                                      ? bsp->q1_data->miptex[mt_idx].liquid_type
+                                      : Q1_LIQUID_WATER;
+            float la = Q1_CL_LiquidAlpha(lt);
+            if (la < 0.99f) {
+                alpha_f = min(alpha_f, la);
+            }
+        } else if (surf_flags & SURF_TRANS33) {
             alpha_f = min(alpha_f, 0.33f);
         } else if (surf_flags & SURF_TRANS66) {
             alpha_f = min(alpha_f, 0.66f);
@@ -8294,6 +8427,14 @@ static bool VK_Entity_BuildQ1Alias(vk_model_t *model, q1_baked_alias_t *baked)
             VectorCopy(mins, mesh->frame_bounds[f].mins);
             VectorCopy(maxs, mesh->frame_bounds[f].maxs);
         }
+    }
+
+    if (num_meshes == 1) {
+        model->type = VK_MODEL_MD2;
+        model->md2 = meshes[0];
+        free(meshes);
+        free(model_bounds);
+        return true;
     }
 
     model->type = VK_MODEL_MD3;

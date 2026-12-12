@@ -188,6 +188,7 @@ typedef struct {
     bool            postfx_bloom_mrt;
     bool            postfx_dof;
     bool            postfx_dof_allocated;
+    bool            q1_custom_skybox;
 } glStatic_t;
 
 typedef struct {
@@ -849,6 +850,7 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
 #define GLS_SHADOW_FILTER_BIT0  BIT_ULL(48)
 #define GLS_SHADOW_FILTER_BIT1  BIT_ULL(49)
 #define GLS_CLUSTERED_LIGHTS    BIT_ULL(50)
+#define GLS_BLEND_PREMUL        BIT_ULL(51)
 
 #define GLS_SHADOW_FILTER_HARD   0ULL
 #define GLS_SHADOW_FILTER_PCF    GLS_SHADOW_FILTER_BIT0
@@ -860,7 +862,7 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
 #define GL_DLIGHT_RECEIVER_WEAPON       BIT_ULL(63)
 #define GL_DLIGHT_RECEIVER_OWNER_MASK   0x7fffffffULL
 
-#define GLS_BLEND_MASK          (GLS_BLEND_BLEND | GLS_BLEND_ADD | GLS_BLEND_MODULATE)
+#define GLS_BLEND_MASK          (GLS_BLEND_BLEND | GLS_BLEND_ADD | GLS_BLEND_MODULATE | GLS_BLEND_PREMUL)
 #define GLS_COMMON_MASK         (GLS_DEPTHMASK_FALSE | GLS_DEPTHTEST_DISABLE | GLS_CULL_DISABLE | GLS_BLEND_MASK)
 #define GLS_SKY_MASK            (GLS_CLASSIC_SKY | GLS_DEFAULT_SKY)
 #define GLS_FOG_MASK            (GLS_FOG_GLOBAL | GLS_FOG_HEIGHT | GLS_FOG_SKY)
@@ -1491,6 +1493,19 @@ void GL_R_DrawKeepAspectPic(int x, int y, int w, int h, color_t color, qhandle_t
 void GL_R_DrawStretchRaw(int x, int y, int w, int h);
 void GL_R_UpdateRawPic(int pic_w, int pic_h, const uint32_t *pic);
 bool GL_R_UpdateImageRGBA(qhandle_t handle, int width, int height, const byte *pic);
+bool GL_R_UpdateImageRGBASubRect(qhandle_t handle, int x, int y, int width, int height, const byte *pic);
+r_ui_geom_t GL_R_UI_CompileGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
+                                    const uint32_t *indices, uint32_t num_indices);
+void GL_R_UI_RenderGeometry(r_ui_geom_t geom, float tx, float ty,
+                            const float *transform_4x4, qhandle_t texture,
+                            r_ui_blend_t blend, const clipRect_t *scissor_px);
+void GL_R_UI_ReleaseGeometry(r_ui_geom_t geom);
+void GL_R_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
+                          const uint32_t *indices, uint32_t num_indices,
+                          float tx, float ty, const float *transform_4x4,
+                          qhandle_t texture, r_ui_blend_t blend,
+                          const clipRect_t *scissor_px);
+void GL_UI_ShutdownGeometry(void);
 void GL_R_TileClear(int x, int y, int w, int h, qhandle_t pic);
 void GL_R_DrawFill8(int x, int y, int w, int h, int c);
 void GL_R_DrawFill32(int x, int y, int w, int h, color_t color);

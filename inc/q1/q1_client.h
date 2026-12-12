@@ -15,6 +15,7 @@ version.
 #pragma once
 
 #include "q1/q1_defs.h"
+#include "q1/q1_bsp.h"
 #include "q1/q1_net.h"
 #include "q1/q1_wad.h"
 #include "common/bsp.h"
@@ -55,6 +56,11 @@ typedef struct {
     int                 skinnum;
     int                 effects;
     byte                alpha;
+    byte                scale;
+    byte                colormod[3];
+    byte                glow_size;
+    byte                glow_color;
+    int                 leaf_cluster;
     bool                forcelink;
     bool                nolerp;
     vec3_t              trail_origin;
@@ -121,6 +127,10 @@ typedef struct {
     float               ramp;
     double              die;
     q1_ptype_t          type;
+    bool                use_rgba;
+    uint32_t            rgba;
+    float               alpha;
+    float               scale;
 } q1_particle_t;
 
 typedef struct {
@@ -131,7 +141,21 @@ typedef struct {
     double              next_time;
 } q1_static_sound_t;
 
-#define Q1_MAX_STATIC_SOUNDS 128
+#define Q1_MAX_STATIC_SOUNDS 1024
+
+typedef struct {
+    float               density;
+    vec3_t              color;
+    float               old_density;
+    vec3_t              old_color;
+    double              fade_time;
+    double              fade_done;
+} q1_fog_state_t;
+
+typedef struct {
+    int64_t             file_offset;
+    double              time;
+} q1_demo_frame_index_t;
 
 typedef struct {
     q1_cactive_t        state;
@@ -147,6 +171,16 @@ typedef struct {
     int                 td_lastframe;
     int                 td_startframe;
     double              td_starttime;
+
+    /* Speedrun demo playback tooling (Q1-07) */
+    double              demo_speed;
+    bool                demo_paused;
+    int64_t             demo_data_offset;
+    double              demo_start_time;
+    double              demo_end_time;
+    q1_demo_frame_index_t *demo_frames;
+    int                 demo_frame_count;
+    int                 demo_frame_cap;
 
     int                 signon;
     q1_qsocket_t        *netcon;
@@ -210,9 +244,11 @@ typedef struct {
 
     q1_scoreboard_t     scores[Q1_MAX_SCOREBOARD];
 
-    q1_cl_entity_t      entities[Q1_MAX_EDICTS];
+    q1_cl_entity_t      *entities;
+    int                 entities_cap;
     int                 num_entities;
-    q1_cl_entity_t      static_entities[Q1_MAX_STATIC_ENTITIES];
+    q1_cl_entity_t      *static_entities;
+    int                 static_entities_cap;
     int                 num_static_entities;
 
     char                lightstyles[Q1_MAX_LIGHTSTYLES][64];
@@ -220,14 +256,26 @@ typedef struct {
     q1_dlight_t         dlights[Q1_MAX_DLIGHTS];
     q1_beam_t           beams[Q1_MAX_BEAMS];
     q1_particle_t       particles[Q1_MAX_PARTICLES];
-    q1_static_sound_t   static_sounds[Q1_MAX_STATIC_SOUNDS];
+    q1_static_sound_t   *static_sounds;
+    int                 static_sounds_cap;
     int                 num_static_sounds;
+
+    /* Global fog & custom skybox state */
+    q1_fog_state_t      fog;
+    char                skybox_name[64];
+    bool                skybox_active;
+
+    /* Leaf ambient loop channels (water, sky/wind, slime, lava) */
+    qhandle_t           ambient_sfx[Q1_NUM_AMBIENTS];
+    float               ambient_vol[Q1_NUM_AMBIENTS];
+    double              ambient_next_time[Q1_NUM_AMBIENTS];
 
     /* Viewmodel state */
     int                 viewmodel_index;
     int                 viewmodel_frame;
     int                 viewmodel_oldframe;
     double              viewmodel_frame_time;
+    byte                viewmodel_alpha;
 
     /* HUD / centerprint / finale state */
     char                centerstring[1024];
@@ -270,6 +318,7 @@ void Q1_CL_Init(void);
 void Q1_CL_Shutdown(void);
 void Q1_CL_Frame(double frametime);
 void Q1_CL_RegisterMedia(void);
+void Q1_CL_OnGameChanged(void);
 void Q1_CL_Disconnect(void);
 void Q1_CL_EstablishConnection(const char *host);
 bool Q1_CL_IsConnected(void);
@@ -291,9 +340,23 @@ void Q1_CL_RecordDemo(const char *name, const char *mapname, int track);
 void Q1_CL_StopDemo(void);
 void Q1_CL_WriteDemoMessage(const sizebuf_t *msg);
 void Q1_CL_FinishTimeDemo(void);
+bool Q1_CL_DemoSeek(double target_time);
+bool Q1_CL_DemoRewind(double delta_seconds);
 void Q1_CL_CenterPrint(const char *str);
 void Q1_CL_AddStuffText(const char *text);
 void Q1_CL_ReloadMapMedia(void);
+q1_cl_entity_t *Q1_CL_EnsureEntity(int num);
+q1_cl_entity_t *Q1_CL_AllocStaticEntity(void);
+q1_static_sound_t *Q1_CL_AllocStaticSound(void);
+void Q1_CL_SetFog(float density, float r, float g, float b, float fade_time);
+void Q1_CL_SetSkybox(const char *name);
+void Q1_CL_PlayCDTrack(int track, bool looping);
+void Q1_CL_StopCDTrack(void);
+float Q1_CL_LiquidAlpha(q1_liquid_type_t type);
+bool Q1_CL_OverbrightEnabled(void);
+bool Q1_CL_PixelArtEnabled(void);
+bool Q1_CL_DitherEnabled(void);
+float Q1_CL_RenderScale(void);
 
 /* Effects (q1_cl_main.c) */
 q1_dlight_t *Q1_CL_AllocDlight(int key);
@@ -305,6 +368,14 @@ void Q1_CL_LavaSplash(const vec3_t org);
 void Q1_CL_TeleportSplash(const vec3_t org);
 void Q1_CL_RocketTrail(const vec3_t start, const vec3_t end, int type);
 void Q1_CL_EntityParticles(const vec3_t org);
+void Q1_CL_ParticleRain(const vec3_t mins, const vec3_t maxs, const vec3_t dir, int count, int colorbase, bool snow);
+void Q1_CL_ParticleCube(const vec3_t mins, const vec3_t maxs, const vec3_t dir, int count, int colorbase, bool gravity, float jitter);
+void Q1_CL_BloodEffect(const vec3_t org, const vec3_t dir, int count);
+void Q1_CL_SparkEffect(const vec3_t org, const vec3_t dir, int count);
+void Q1_CL_ExplosionRGB(const vec3_t org, const vec3_t color);
+void Q1_CL_CustomFlash(const vec3_t org, float radius, float lifetime, const vec3_t color);
+void Q1_CL_PointParticles(int effectnum, const vec3_t org, const vec3_t vel, int count);
+void Q1_CL_TrailParticles(int effectnum, const vec3_t start, const vec3_t end);
 void Q1_CL_ParseBeam(int model_slot, sizebuf_t *msg);
 void Q1_CL_AddBonusFlash(void);
 void Q1_CL_ParseDamage(int armor, int blood, const vec3_t from);
@@ -314,6 +385,7 @@ void Q1_CL_InvalidatePlayerSkin(int slot);
 void Q1_Sbar_Init(void);
 void Q1_Sbar_RegisterMedia(void);
 void Q1_Sbar_Draw(void);
+void Q1_Sbar_DrawSpeedrunOverlays(void);
 void Q1_Sbar_DrawCenterPrint(void);
 void Q1_Sbar_DrawIntermission(void);
 void Q1_Sbar_DrawFinale(void);
@@ -342,6 +414,7 @@ void CL_Q1_SampleInput(vec3_t out_viewangles, float *out_forward, float *out_sid
                        float *out_up, int *out_buttons, int *out_impulse);
 void CL_Q1_SetViewAngles(const vec3_t angles);
 void CL_Q1_SyncState(bool active, bool demo_playback, int client_num);
+void CL_Q1_SetUnderwater(bool underwater);
 
 #ifdef __cplusplus
 }

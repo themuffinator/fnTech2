@@ -13,6 +13,9 @@ version.
 */
 
 #include "q1/q1_client.h"
+#include "q1/q1_csqc.h"
+#include "q1/q1_loc.h"
+#include "q1/q1_online.h"
 #include "q1/q1_server.h"
 #include "client/client.h"
 #include "client/sound/sound.h"
@@ -22,6 +25,7 @@ version.
 #include "common/files.h"
 #include "common/intreadwrite.h"
 #include "common/math.h"
+#include "common/zone.h"
 #include "system/system.h"
 
 #include <ctype.h>
@@ -29,6 +33,8 @@ version.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static bool q1_demo_seeking = false;
 
 static void Q1_ExtractBareMapName(const char *model_path, char *out, size_t out_size)
 {
@@ -71,12 +77,13 @@ void Q1_CL_ReloadMapMedia(void)
 
     R_EndRegistration();
 
-    /* Invalidate cached player translated skins so they re-upload on the active renderer */
+    /* Invalidate cached player translated skins & CSQC pics so they re-upload on the active renderer */
     for (int i = 0; i < Q1_MAX_SCOREBOARD; i++) {
         q1_cl.scores[i].translated_skin = 0;
         q1_cl.scores[i].translated_colors = -1;
         q1_cl.scores[i].translated_skin_index = -1;
     }
+    Q1_CSQC_InvalidatePics();
 
     /* Re-register sounds */
     S_BeginRegistration();
@@ -90,15 +97,45 @@ void Q1_CL_ReloadMapMedia(void)
     q1_cl.sfx_ric2      = S_RegisterSound("weapons/ric2.wav");
     q1_cl.sfx_ric3      = S_RegisterSound("weapons/ric3.wav");
     q1_cl.sfx_r_exp3    = S_RegisterSound("weapons/r_exp3.wav");
+    q1_cl.ambient_sfx[0] = S_RegisterSound("ambience/water1.wav");
+    q1_cl.ambient_sfx[1] = S_RegisterSound("ambience/wind2.wav");
+    q1_cl.ambient_sfx[2] = S_RegisterSound("ambience/water1.wav");
+    q1_cl.ambient_sfx[3] = S_RegisterSound("ambience/hum1.wav");
     S_EndRegistration();
+
+    /* Refresh static entity leaf clusters against the active worldmodel */
+    if (q1_cl.worldmodel && q1_cl.worldmodel->nodes && q1_cl.static_entities) {
+        for (int i = 0; i < q1_cl.num_static_entities; i++) {
+            const mleaf_t *lf = BSP_PointLeaf(q1_cl.worldmodel->nodes, q1_cl.static_entities[i].origin);
+            q1_cl.static_entities[i].leaf_cluster = lf ? lf->cluster : -1;
+        }
+    }
+
+    /* Apply custom skybox and worldspawn fog (and re-apply after live GL <-> VK switch) */
+    if (q1_cl.skybox_active && q1_cl.skybox_name[0]) {
+        Q1_CL_SetSkybox(q1_cl.skybox_name);
+    } else if (q1_cl.worldmodel && q1_cl.worldmodel->q1_data) {
+        const q1_worldspawn_meta_t *ws = &q1_cl.worldmodel->q1_data->worldspawn;
+        if (ws->sky[0]) {
+            Q1_CL_SetSkybox(ws->sky);
+        }
+        if (ws->has_fog && q1_cl.fog.density <= 0.0f) {
+            Q1_CL_SetFog(ws->fog_density, ws->fog_color[0], ws->fog_color[1], ws->fog_color[2], 0.0f);
+        }
+    }
 }
 
 void Q1_CL_ClearState(void)
 {
+    Q1_CSQC_Shutdown();
     if (q1_cl.worldmodel) {
         BSP_Free(q1_cl.worldmodel);
         q1_cl.worldmodel = NULL;
     }
+
+    Z_Freep(&q1_cl.entities);
+    Z_Freep(&q1_cl.static_entities);
+    Z_Freep(&q1_cl.static_sounds);
 
     qhandle_t saved_conchars = q1_cl.conchars_pic;
     qhandle_t saved_conback  = q1_cl.conback_pic;
@@ -107,6 +144,7 @@ void Q1_CL_ClearState(void)
     q1_cl.conchars_pic = saved_conchars;
     q1_cl.conback_pic  = saved_conback;
     q1_cl.viewheight = Q1_DEFAULT_VIEWHEIGHT;
+    q1_cl.viewmodel_alpha = Q1_ENTALPHA_DEFAULT;
     q1_cl.protocol = Q1_PROTOCOL_NETQUAKE;
 
     for (int i = 0; i < Q1_MAX_SCOREBOARD; i++) {
@@ -120,6 +158,8 @@ void Q1_CL_ClearState(void)
 
     SZ_Clear(&q1_cls.message);
     S_StopAllSounds();
+    Q1_CL_StopCDTrack();
+    CL_Q1_SetUnderwater(false);
 }
 
 void Q1_CL_CenterPrint(const char *str)
@@ -157,6 +197,11 @@ void Q1_CL_StopPlayback(void)
         FS_CloseFile(q1_cls.demofile);
         q1_cls.demofile = 0;
     }
+    Z_Freep(&q1_cls.demo_frames);
+    q1_cls.demo_frame_count = 0;
+    q1_cls.demo_frame_cap = 0;
+    q1_cls.demo_speed = 1.0;
+    q1_cls.demo_paused = false;
     q1_cls.demoplayback = false;
     q1_cls.state = Q1_CA_DISCONNECTED;
     q1_cls.signon = 0;
@@ -238,6 +283,50 @@ void Q1_CL_PlayDemo(const char *name, bool timedemo)
     q1_cls.demofile = f;
     q1_cls.demoplayback = true;
     q1_cls.forcetrack = track;
+    q1_cls.demo_speed = 1.0;
+    q1_cls.demo_paused = false;
+    q1_cls.demo_data_offset = FS_Tell(f);
+    q1_cls.demo_start_time = 0.0;
+    q1_cls.demo_end_time = 0.0;
+    Z_Freep(&q1_cls.demo_frames);
+    q1_cls.demo_frame_count = 0;
+    q1_cls.demo_frame_cap = 0;
+
+    /* Index demo block offsets for instant demo_seek / demo_rewind */
+    double last_t = 0.0;
+    bool got_start = false;
+    for (;;) {
+        int64_t ofs = FS_Tell(f);
+        byte hdr[16];
+        if (FS_Read(hdr, sizeof(hdr), f) != (int)sizeof(hdr)) break;
+        uint32_t blen = RL32(hdr);
+        if (blen == 0 || blen > Q1_MAX_MSGLEN) break;
+        byte peek[8];
+        size_t to_read = min((size_t)blen, sizeof(peek));
+        if (FS_Read(peek, to_read, f) != (int)to_read) break;
+        if (blen > to_read) {
+            if (FS_Seek(f, (int64_t)(blen - to_read), SEEK_CUR) < 0) break;
+        }
+        if (to_read >= 5 && peek[0] == Q1_SVC_TIME) {
+            double t = (double)LongToFloat(RL32(peek + 1));
+            if (!got_start) {
+                q1_cls.demo_start_time = t;
+                got_start = true;
+            }
+            last_t = t;
+            q1_cls.demo_end_time = t;
+        }
+        if (q1_cls.demo_frame_count >= q1_cls.demo_frame_cap) {
+            int ncap = q1_cls.demo_frame_cap ? q1_cls.demo_frame_cap * 2 : 256;
+            q1_cls.demo_frames = Z_Realloc(q1_cls.demo_frames, (size_t)ncap * sizeof(*q1_cls.demo_frames));
+            q1_cls.demo_frame_cap = ncap;
+        }
+        q1_cls.demo_frames[q1_cls.demo_frame_count].file_offset = ofs;
+        q1_cls.demo_frames[q1_cls.demo_frame_count].time = last_t;
+        q1_cls.demo_frame_count++;
+    }
+    FS_Seek(f, q1_cls.demo_data_offset, SEEK_SET);
+
     q1_cls.state = Q1_CA_CONNECTED;
     q1_cls.signon = 0;
     q1_cls.timedemo = timedemo;
@@ -342,14 +431,14 @@ static int Q1_CL_GetDemoMessage(sizebuf_t *out_msg)
 {
     if (!q1_cls.demoplayback || !q1_cls.demofile) return 0;
 
-    if (q1_cls.signon == Q1_SIGNONS) {
+    if (q1_cls.signon == Q1_SIGNONS && !q1_demo_seeking) {
         if (q1_cls.timedemo) {
             if (q1_cls.td_lastframe == (int)com_framenum) return 0;
             q1_cls.td_lastframe = (int)com_framenum;
             if ((int)com_framenum == q1_cls.td_startframe + 1) {
                 q1_cls.td_starttime = Sys_Milliseconds() * 0.001;
             }
-        } else if (q1_cl.time <= q1_cl.mtime[0]) {
+        } else if (q1_cls.demo_paused || q1_cl.time <= q1_cl.mtime[0]) {
             return 0;
         }
     }
@@ -384,6 +473,62 @@ static int Q1_CL_GetDemoMessage(sizebuf_t *out_msg)
     return 1;
 }
 
+bool Q1_CL_DemoSeek(double target_time)
+{
+    if (!q1_cls.demoplayback || !q1_cls.demofile) {
+        Com_Printf("Not playing a demo.\n");
+        return false;
+    }
+    if (target_time < 0.0) target_time = 0.0;
+    if (q1_cls.demo_end_time > 0.0 && target_time > q1_cls.demo_end_time) {
+        target_time = q1_cls.demo_end_time;
+    }
+
+    if (target_time < q1_cl.mtime[0] || q1_cls.signon < Q1_SIGNONS) {
+        if (FS_Seek(q1_cls.demofile, q1_cls.demo_data_offset, SEEK_SET) < 0) {
+            return false;
+        }
+        q1_cls.signon = 0;
+        Q1_CL_ClearState();
+    }
+
+    static byte seek_buf[Q1_MAX_MSGLEN];
+    sizebuf_t msg;
+    SZ_InitWrite(&msg, seek_buf, sizeof(seek_buf));
+
+    q1_demo_seeking = true;
+    int safety = 0;
+    while (q1_cls.demoplayback && safety++ < 200000) {
+        int r = Q1_CL_GetDemoMessage(&msg);
+        if (r <= 0) break;
+        Q1_CL_ParseServerMessage(&msg);
+        if (q1_cls.signon == Q1_SIGNONS && q1_cl.mtime[0] >= target_time) {
+            break;
+        }
+    }
+    q1_demo_seeking = false;
+
+    if (q1_cls.demoplayback) {
+        q1_cl.time = q1_cl.mtime[0];
+        q1_cl.oldtime = q1_cl.time;
+        S_StopAllSounds();
+        return true;
+    }
+    return false;
+}
+
+bool Q1_CL_DemoRewind(double delta_seconds)
+{
+    if (!q1_cls.demoplayback) {
+        Com_Printf("Not playing a demo.\n");
+        return false;
+    }
+    if (delta_seconds <= 0.0) delta_seconds = 5.0;
+    double target = q1_cl.time - delta_seconds;
+    if (target < q1_cls.demo_start_time) target = q1_cls.demo_start_time;
+    return Q1_CL_DemoSeek(target);
+}
+
 /* =========================================================================
  * Protocol 15 / 666 / 999 server message parser
  * ========================================================================= */
@@ -410,7 +555,9 @@ static void Q1_CL_ParseServerInfo(sizebuf_t *msg)
         return;
     }
     q1_cl.gametype = SZ_ReadByte(msg);
-    Q1_MSG_ReadString(msg, q1_cl.levelname, sizeof(q1_cl.levelname));
+    char raw_levelname[128];
+    Q1_MSG_ReadString(msg, raw_levelname, sizeof(raw_levelname));
+    Q1_Loc_Expand(raw_levelname, q1_cl.levelname, sizeof(q1_cl.levelname));
 
     Com_Printf("\n%s\n", q1_cl.levelname);
 
@@ -439,6 +586,13 @@ static void Q1_CL_ParseServerInfo(sizebuf_t *msg)
     q1_cl.loading = true;
     Q1_CL_ReloadMapMedia();
     q1_cl.loading = false;
+    Q1_CSQC_Init();
+    {
+        char bare_map[64];
+        Q1_ExtractBareMapName(q1_cl.model_names[1], bare_map, sizeof(bare_map));
+        Q1_Online_UpdatePresence(bare_map, q1_cl.gametype ? "deathmatch" : "coop",
+                                 1, q1_cl.maxclients, NULL);
+    }
 }
 
 static void Q1_CL_ParseBaseline(sizebuf_t *msg, q1_entity_state_t *out, int version)
@@ -457,9 +611,7 @@ static void Q1_CL_ParseBaseline(sizebuf_t *msg, q1_entity_state_t *out, int vers
     }
 
     out->alpha = (bits & Q1_B_ALPHA) ? (byte)SZ_ReadByte(msg) : Q1_ENTALPHA_DEFAULT;
-    if (bits & Q1_B_SCALE) {
-        (void)SZ_ReadByte(msg);
-    }
+    out->scale = (bits & Q1_B_SCALE) ? (byte)SZ_ReadByte(msg) : Q1_ENTSCALE_DEFAULT;
 }
 
 static void Q1_CL_ParseClientdata(sizebuf_t *msg)
@@ -527,7 +679,7 @@ static void Q1_CL_ParseClientdata(sizebuf_t *msg)
     if (bits & Q1_SU_ROCKETS2)     rockets|= (SZ_ReadByte(msg) << 8);
     if (bits & Q1_SU_CELLS2)       cells  |= (SZ_ReadByte(msg) << 8);
     if (bits & Q1_SU_WEAPONFRAME2) weaponframe |= (SZ_ReadByte(msg) << 8);
-    if (bits & Q1_SU_WEAPONALPHA)  (void)SZ_ReadByte(msg);
+    q1_cl.viewmodel_alpha = (bits & Q1_SU_WEAPONALPHA) ? (byte)SZ_ReadByte(msg) : Q1_ENTALPHA_DEFAULT;
 
     q1_cl.stats[Q1_STAT_WEAPONFRAME]  = weaponframe;
     q1_cl.stats[Q1_STAT_ARMOR]        = armor;
@@ -578,6 +730,7 @@ static void Q1_CL_ParseStartSoundPacket(sizebuf_t *msg)
     }
 
     if (sound_num <= 0 || sound_num >= Q1_MAX_SOUNDS) return;
+    if (q1_demo_seeking) return;
     qhandle_t sfx = q1_cl.sound_precache[sound_num];
     if (!sfx) return;
 
@@ -595,9 +748,9 @@ static void Q1_CL_ParseStaticSound(sizebuf_t *msg, int version)
     float atten = (float)SZ_ReadByte(msg) / 64.0f;
 
     if (sound_num <= 0 || sound_num >= Q1_MAX_SOUNDS) return;
-    if (q1_cl.num_static_sounds >= Q1_MAX_STATIC_SOUNDS) return;
+    q1_static_sound_t *ss = Q1_CL_AllocStaticSound();
+    if (!ss) return;
 
-    q1_static_sound_t *ss = &q1_cl.static_sounds[q1_cl.num_static_sounds++];
     VectorCopy(org, ss->origin);
     ss->sfx = q1_cl.sound_precache[sound_num];
     ss->vol = vol;
@@ -628,7 +781,8 @@ static void Q1_CL_ParseUpdate(sizebuf_t *msg, uint32_t bits)
     }
 
     int num = (bits & Q1_U_LONGENTITY) ? SZ_ReadWord(msg) : SZ_ReadByte(msg);
-    if (num < 0 || num >= Q1_MAX_EDICTS) {
+    q1_cl_entity_t *ent = Q1_CL_EnsureEntity(num);
+    if (!ent) {
         Com_WPrintf("Q1_CL_ParseUpdate: bad entity number %d\n", num);
         return;
     }
@@ -636,7 +790,6 @@ static void Q1_CL_ParseUpdate(sizebuf_t *msg, uint32_t bits)
         q1_cl.num_entities = num + 1;
     }
 
-    q1_cl_entity_t *ent = &q1_cl.entities[num];
     bool forcelink = (ent->msgtime != q1_cl.mtime[1]);
     ent->msgtime = q1_cl.mtime[0];
 
@@ -657,12 +810,27 @@ static void Q1_CL_ParseUpdate(sizebuf_t *msg, uint32_t bits)
     ent->msg_angles[0][2]  = (bits & Q1_U_ANGLE3)  ? Q1_MSG_ReadAngle(msg, q1_cl.protocol_flags) : ent->baseline.angles[2];
 
     byte alpha = ent->baseline.alpha;
+    byte scale = ent->baseline.scale ? ent->baseline.scale : Q1_ENTSCALE_DEFAULT;
+    byte colormod[3] = { 0, 0, 0 };
+    byte glow_size = 0, glow_color = 0;
     if (q1_cl.protocol != Q1_PROTOCOL_NETQUAKE) {
         if (bits & Q1_U_ALPHA)      alpha = (byte)SZ_ReadByte(msg);
-        if (bits & Q1_U_SCALE)      (void)SZ_ReadByte(msg);
+        if (bits & Q1_U_SCALE)      scale = (byte)SZ_ReadByte(msg);
         if (bits & Q1_U_FRAME2)     frame |= (SZ_ReadByte(msg) << 8);
         if (bits & Q1_U_MODEL2)     modelidx |= (SZ_ReadByte(msg) << 8);
         if (bits & Q1_U_LERPFINISH) (void)SZ_ReadByte(msg);
+        if (q1_cl.protocol == Q1_PROTOCOL_RMQ) {
+            if (bits & Q1_U_EFFECTS2) effects |= (SZ_ReadByte(msg) << 8);
+            if (bits & Q1_U_COLORMOD) {
+                colormod[0] = (byte)SZ_ReadByte(msg);
+                colormod[1] = (byte)SZ_ReadByte(msg);
+                colormod[2] = (byte)SZ_ReadByte(msg);
+            }
+            if (bits & Q1_U_GLOW) {
+                glow_size  = (byte)SZ_ReadByte(msg);
+                glow_color = (byte)SZ_ReadByte(msg);
+            }
+        }
     }
 
     if (modelidx != ent->modelindex) {
@@ -678,12 +846,18 @@ static void Q1_CL_ParseUpdate(sizebuf_t *msg, uint32_t bits)
         ent->frame_interval = 0.1f;
     }
 
-    ent->modelindex = modelidx;
-    ent->colormap   = colormap;
-    ent->skinnum    = skin;
-    ent->effects    = effects;
-    ent->alpha      = alpha;
-    ent->nolerp     = (bits & Q1_U_NOLERP) != 0;
+    ent->modelindex  = modelidx;
+    ent->colormap    = colormap;
+    ent->skinnum     = skin;
+    ent->effects     = effects;
+    ent->alpha       = alpha;
+    ent->scale       = scale;
+    ent->colormod[0] = colormod[0];
+    ent->colormod[1] = colormod[1];
+    ent->colormod[2] = colormod[2];
+    ent->glow_size   = glow_size;
+    ent->glow_color  = glow_color;
+    ent->nolerp      = (bits & Q1_U_NOLERP) != 0;
 
     if (forcelink) {
         VectorCopy(ent->msg_origins[0], ent->msg_origins[1]);
@@ -812,6 +986,142 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         break;
     }
 
+    case Q1_TE_BLOOD: {
+        vec3_t dir;
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) dir[i] = (float)(signed char)SZ_ReadByte(msg);
+        int count = SZ_ReadByte(msg);
+        Q1_CL_BloodEffect(pos, dir, count);
+        break;
+    }
+
+    case Q1_TE_SPARK: {
+        vec3_t dir;
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) dir[i] = (float)(signed char)SZ_ReadByte(msg);
+        int count = SZ_ReadByte(msg);
+        Q1_CL_SparkEffect(pos, dir, count);
+        break;
+    }
+
+    case Q1_TE_BLOODSHOWER: {
+        vec3_t bmins, bmaxs;
+        for (int i = 0; i < 3; i++) bmins[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) bmaxs[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        float speed = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        int count = SZ_ReadWord(msg);
+        vec3_t vel = { 0.0f, 0.0f, speed * 0.25f };
+        Q1_CL_ParticleCube(bmins, bmaxs, vel, count, 67, true, speed * 0.5f);
+        break;
+    }
+
+    case Q1_TE_EXPLOSIONRGB: {
+        vec3_t rgb;
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        rgb[0] = (float)SZ_ReadByte(msg) / 255.0f;
+        rgb[1] = (float)SZ_ReadByte(msg) / 255.0f;
+        rgb[2] = (float)SZ_ReadByte(msg) / 255.0f;
+        Q1_CL_ExplosionRGB(pos, rgb);
+        if (q1_cl.sfx_r_exp3) S_StartSound(pos, -1, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
+        break;
+    }
+
+    case Q1_TE_PARTICLECUBE: {
+        vec3_t bmins, bmaxs, dir;
+        for (int i = 0; i < 3; i++) bmins[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) bmaxs[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) dir[i]   = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        int count = SZ_ReadWord(msg);
+        int color = SZ_ReadByte(msg);
+        bool grav = SZ_ReadByte(msg) != 0;
+        float jit = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_ParticleCube(bmins, bmaxs, dir, count, color, grav, jit);
+        break;
+    }
+
+    case Q1_TE_PARTICLERAIN:
+    case Q1_TE_PARTICLESNOW: {
+        vec3_t bmins, bmaxs, dir;
+        for (int i = 0; i < 3; i++) bmins[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) bmaxs[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) dir[i]   = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        int count = SZ_ReadWord(msg);
+        int color = SZ_ReadByte(msg);
+        Q1_CL_ParticleRain(bmins, bmaxs, dir, count, color, (type == Q1_TE_PARTICLESNOW));
+        break;
+    }
+
+    case Q1_TE_GUNSHOTQUAD:
+    case Q1_TE_SPIKEQUAD:
+    case Q1_TE_SUPERSPIKEQUAD: {
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_RunParticleEffect(pos, vec3_origin, 208, (type == Q1_TE_SPIKEQUAD) ? 14 : 24);
+        break;
+    }
+
+    case Q1_TE_EXPLOSIONQUAD: {
+        vec3_t blue = { 0.35f, 0.55f, 1.0f };
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_ExplosionRGB(pos, blue);
+        if (q1_cl.sfx_r_exp3) S_StartSound(pos, -1, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
+        break;
+    }
+
+    case Q1_TE_SMALLFLASH: {
+        vec3_t white = { 1.0f, 0.95f, 0.85f };
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_CustomFlash(pos, 200.0f, 0.2f, white);
+        break;
+    }
+
+    case Q1_TE_CUSTOMFLASH: {
+        vec3_t rgb;
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        float radius = (float)(SZ_ReadByte(msg) + 1) * 8.0f;
+        float life   = (float)(SZ_ReadByte(msg) + 1) / 256.0f;
+        rgb[0] = (float)SZ_ReadByte(msg) / 255.0f;
+        rgb[1] = (float)SZ_ReadByte(msg) / 255.0f;
+        rgb[2] = (float)SZ_ReadByte(msg) / 255.0f;
+        Q1_CL_CustomFlash(pos, radius, life, rgb);
+        break;
+    }
+
+    case Q1_TE_FLAMEJET: {
+        vec3_t dir;
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) dir[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        int count = SZ_ReadByte(msg);
+        Q1_CL_RunParticleEffect(pos, dir, 232, count);
+        break;
+    }
+
+    case Q1_TE_PLASMABURN: {
+        vec3_t cyan = { 0.4f, 0.7f, 1.0f };
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_CustomFlash(pos, 180.0f, 0.25f, cyan);
+        Q1_CL_RunParticleEffect(pos, vec3_origin, 208, 24);
+        break;
+    }
+
+    case Q1_TE_POINTPARTICLES: {
+        int eff = SZ_ReadWord(msg);
+        vec3_t vel;
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) vel[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        int count = SZ_ReadWord(msg);
+        Q1_CL_PointParticles(eff, pos, vel, count);
+        break;
+    }
+
+    case Q1_TE_TRAILPARTICLES: {
+        int eff = SZ_ReadWord(msg);
+        vec3_t end;
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) end[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_TrailParticles(eff, pos, end);
+        break;
+    }
+
     default:
         Com_DPrintf("Q1_CL_ParseTempEntity: unknown type %d\n", type);
         break;
@@ -872,23 +1182,29 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
 
         case Q1_SVC_PRINT: {
             char text[1024];
+            char expanded[1536];
             Q1_MSG_ReadString(msg, text, sizeof(text));
             if (text[0] == 1) {
                 /* Talk message prefix */
                 S_StartLocalSound("misc/talk.wav");
-                Com_Printf("%s", text + 1);
+                Q1_Loc_Expand(text + 1, expanded, sizeof(expanded));
+                Com_Printf("%s", expanded);
             } else if (text[0] == 2) {
-                Com_Printf("%s", text + 1);
+                Q1_Loc_Expand(text + 1, expanded, sizeof(expanded));
+                Com_Printf("%s", expanded);
             } else {
-                Com_Printf("%s", text);
+                Q1_Loc_Expand(text, expanded, sizeof(expanded));
+                Com_Printf("%s", expanded);
             }
             break;
         }
 
         case Q1_SVC_CENTERPRINT: {
             char text[1024];
+            char expanded[1536];
             Q1_MSG_ReadString(msg, text, sizeof(text));
-            Q1_CL_CenterPrint(text);
+            Q1_Loc_Expand(text, expanded, sizeof(expanded));
+            Q1_CL_CenterPrint(expanded);
             break;
         }
 
@@ -907,6 +1223,7 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
                 from[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
             }
             Q1_CL_ParseDamage(armor, blood, from);
+            Q1_CSQC_ParseDamage(armor, blood, from);
             break;
         }
 
@@ -994,8 +1311,9 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
             q1_entity_state_t tmp;
             memset(&tmp, 0, sizeof(tmp));
             Q1_CL_ParseBaseline(msg, &tmp, (cmd == Q1_SVC_SPAWNBASELINE2) ? 2 : 1);
-            if (idx >= 0 && idx < Q1_MAX_EDICTS) {
-                q1_cl.entities[idx].baseline = tmp;
+            q1_cl_entity_t *ent = Q1_CL_EnsureEntity(idx);
+            if (ent) {
+                ent->baseline = tmp;
             }
             break;
         }
@@ -1005,8 +1323,8 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
             q1_entity_state_t st;
             memset(&st, 0, sizeof(st));
             Q1_CL_ParseBaseline(msg, &st, (cmd == Q1_SVC_SPAWNSTATIC2) ? 2 : 1);
-            if (q1_cl.num_static_entities < Q1_MAX_STATIC_ENTITIES) {
-                q1_cl_entity_t *se = &q1_cl.static_entities[q1_cl.num_static_entities++];
+            q1_cl_entity_t *se = Q1_CL_AllocStaticEntity();
+            if (se) {
                 memset(se, 0, sizeof(*se));
                 se->baseline = st;
                 VectorCopy(st.origin, se->origin);
@@ -1017,6 +1335,12 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
                 se->colormap = st.colormap;
                 se->skinnum = st.skin;
                 se->alpha = st.alpha;
+                se->scale = st.scale ? st.scale : Q1_ENTSCALE_DEFAULT;
+                se->leaf_cluster = -1;
+                if (q1_cl.worldmodel && q1_cl.worldmodel->nodes) {
+                    const mleaf_t *lf = BSP_PointLeaf(q1_cl.worldmodel->nodes, se->origin);
+                    if (lf) se->leaf_cluster = lf->cluster;
+                }
             }
             break;
         }
@@ -1090,10 +1414,19 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
             Q1_CL_ParseStaticSound(msg, 2);
             break;
 
-        case Q1_SVC_CDTRACK:
+        case Q1_SVC_CDTRACK: {
             q1_cl.cdtrack = SZ_ReadByte(msg);
             q1_cl.looptrack = SZ_ReadByte(msg);
+            int track = (q1_cls.demoplayback && q1_cls.forcetrack != -1)
+                            ? q1_cls.forcetrack
+                            : q1_cl.cdtrack;
+            if (track > 0) {
+                Q1_CL_PlayCDTrack(track, true);
+            } else {
+                Q1_CL_StopCDTrack();
+            }
             break;
+        }
 
         case Q1_SVC_INTERMISSION:
             q1_cl.intermission = 1;
@@ -1104,8 +1437,10 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
             q1_cl.intermission = 2;
             q1_cl.completed_time = q1_cl.time;
             char text[1024];
+            char expanded[1536];
             Q1_MSG_ReadString(msg, text, sizeof(text));
-            Q1_CL_CenterPrint(text);
+            Q1_Loc_Expand(text, expanded, sizeof(expanded));
+            Q1_CL_CenterPrint(expanded);
             break;
         }
 
@@ -1113,8 +1448,10 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
             q1_cl.intermission = 3;
             q1_cl.completed_time = q1_cl.time;
             char text[1024];
+            char expanded[1536];
             Q1_MSG_ReadString(msg, text, sizeof(text));
-            Q1_CL_CenterPrint(text);
+            Q1_Loc_Expand(text, expanded, sizeof(expanded));
+            Q1_CL_CenterPrint(expanded);
             break;
         }
 
@@ -1129,19 +1466,28 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
         case Q1_SVC_SKYBOX: {
             char skyname[64];
             Q1_MSG_ReadString(msg, skyname, sizeof(skyname));
-            if (skyname[0]) {
-                R_SetSky(skyname, 0.0f, false, vec3_origin);
-            }
+            Q1_CL_SetSkybox(skyname);
             break;
         }
 
-        case Q1_SVC_FOG:
-            (void)SZ_ReadByte(msg);
-            (void)SZ_ReadByte(msg);
-            (void)SZ_ReadByte(msg);
-            (void)SZ_ReadByte(msg);
-            (void)SZ_ReadShort(msg);
+        case Q1_SVC_FOG: {
+            float density = (float)SZ_ReadByte(msg) / 255.0f;
+            float r       = (float)SZ_ReadByte(msg) / 255.0f;
+            float g       = (float)SZ_ReadByte(msg) / 255.0f;
+            float b       = (float)SZ_ReadByte(msg) / 255.0f;
+            float time    = (float)SZ_ReadShort(msg) / 100.0f;
+            Q1_CL_SetFog(density, r, g, b, time);
             break;
+        }
+
+        case Q1_SVC_ACHIEVEMENT: {
+            char ach_id[128];
+            Q1_MSG_ReadString(msg, ach_id, sizeof(ach_id));
+            if (ach_id[0]) {
+                Q1_Online_NotifyAchievement(ach_id);
+            }
+            break;
+        }
 
         default:
             Com_WPrintf("Q1_CL_ParseServerMessage: illegible server message %d at %u/%u\n",

@@ -34,16 +34,21 @@ in **Name, mod and options…**.
 
 ## Unified multi-architecture dispatch
 
-Retail id Tech 2 games ship platform-specific native game modules:
+Retail id Tech 2 games ship platform-specific native game modules (while
+Quake 1 uses an architecture-neutral QuakeC bytecode VM):
 
+- **Both Windows x64 (`win64/`) and Windows x86 (`win32/`)** run retail Quake 1
+  (`q1`) and Quake Rerelease (`q1re`, `progs.dat` QuakeC VM, labeled `QuakeC`),
+  as well as dual-arch standalone titles when their matching native DLL is
+  present (Thirty Flights of Loving `kmq2gamex64`/`x86.dll`, AQtion
+  `gamex86_64`/`gamex86.dll`, D-Day: Normandy `gamex86_64`/`gamex86.dll`).
 - **Windows x86 (`win32/`)** loads 32-bit `gamex86.dll` (classic Quake II,
-  mission packs, demos, `q2test`, Paintball 2 Build 48) and 32-bit
-  `kmq2gamex86.dll` (Gravity Bone, 32-bit Thirty Flights of Loving).
-- **Windows x64 (`win64/`)** loads 64-bit `game_x64.dll` (Quake II Rerelease),
-  64-bit `kmq2gamex64.dll` (64-bit Thirty Flights of Loving), and 64-bit AQtion
-  / D-Day: Normandy modules.
-- **Quake 1 (`q1`)** executes architecture-neutral QuakeC bytecode (`progs.dat`)
-  and runs on both x64 and x86 builds (labeled `QuakeC`).
+  mission packs, demos, `q2test`, Digital Paint: Paintball 2
+  `pball/gamex86.dll`) and 32-bit `kmq2gamex86.dll` (Gravity Bone, 32-bit
+  Thirty Flights of Loving).
+- **Windows x64 (`win64/`)** loads 64-bit `game_x64.dll` (Quake II Rerelease)
+  and 64-bit `kmq2gamex64.dll` / `gamex86_64.dll` (64-bit Thirty Flights of
+  Loving, AQtion, D-Day: Normandy).
 
 In a **unified Windows package**, `fntech2-launcher` sits beside `win64/` and
 `win32/` engine folders (or `fntech2-x64.exe` / `fntech2-x86.exe`), inspects

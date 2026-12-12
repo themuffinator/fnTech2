@@ -31,6 +31,7 @@ version.
 
 #define Q1_BSP_ALIGN    64
 #define Q1_QLIT_IDENT   MakeLittleLong('Q', 'L', 'I', 'T')
+#define Q1_LIT2_VERSION 0x00010002u
 
 #define Q1_ALLOC(size)  Hunk_Alloc(&bsp->hunk, (size), Q1_BSP_ALIGN)
 
@@ -42,6 +43,441 @@ typedef enum {
     Q1_FMT_2PSB  = 1,
     Q1_FMT_BSP2  = 2,
 } q1_bsp_fmt_t;
+
+typedef struct {
+    uint32_t ofs;
+    uint32_t len;
+} q1_bspx_slice_t;
+
+typedef struct {
+    bool            found_header;
+    q1_bspx_slice_t rgblighting;
+    q1_bspx_slice_t lighting_e5bgr9;
+    q1_bspx_slice_t decoupled_lm;
+    q1_bspx_slice_t lmshift;
+    q1_bspx_slice_t lightgrid;
+    q1_bspx_slice_t brushlist;
+} q1_bspx_dir_t;
+
+q1_liquid_type_t Q1_BSP_ClassifyLiquid(const char *texname)
+{
+    if (!texname || (texname[0] != '*' && texname[0] != '!')) {
+        return Q1_LIQUID_NONE;
+    }
+    const char *n = texname + 1;
+    if (Q_stristr(n, "lava")) {
+        return Q1_LIQUID_LAVA;
+    }
+    if (Q_stristr(n, "slime")) {
+        return Q1_LIQUID_SLIME;
+    }
+    if (Q_stristr(n, "tele")) {
+        return Q1_LIQUID_TELE;
+    }
+    return Q1_LIQUID_WATER;
+}
+
+void Q1_BSP_DecodeRGB9E5(uint32_t packed, byte out_rgb[3])
+{
+    const uint32_t rm = packed & 0x1ffu;
+    const uint32_t gm = (packed >> 9) & 0x1ffu;
+    const uint32_t bm = (packed >> 18) & 0x1ffu;
+    const int exp = (int)((packed >> 27) & 0x1fu) - 15 - 9;
+    const float scale = ldexpf(1.0f, exp) * 255.0f;
+
+    float r = (float)rm * scale;
+    float g = (float)gm * scale;
+    float b = (float)bm * scale;
+
+    float max_c = r;
+    if (g > max_c) max_c = g;
+    if (b > max_c) max_c = b;
+    if (max_c > 255.0f) {
+        float inv = 255.0f / max_c;
+        r *= inv;
+        g *= inv;
+        b *= inv;
+    }
+
+    out_rgb[0] = (byte)Q_clip((int)(r + 0.5f), 0, 255);
+    out_rgb[1] = (byte)Q_clip((int)(g + 0.5f), 0, 255);
+    out_rgb[2] = (byte)Q_clip((int)(b + 0.5f), 0, 255);
+}
+
+static const char *Q1_WS_NextToken(const char *p, char *out, size_t out_sz)
+{
+    size_t len = 0;
+    out[0] = '\0';
+    if (!p) return NULL;
+
+skip:
+    while ((unsigned char)*p <= ' ') {
+        if (!*p) return NULL;
+        p++;
+    }
+    if (p[0] == '/' && p[1] == '/') {
+        while (*p && *p != '\n') p++;
+        goto skip;
+    }
+    if (*p == '"') {
+        p++;
+        while (*p && *p != '"') {
+            if (len + 1 < out_sz) out[len++] = *p;
+            p++;
+        }
+        if (*p == '"') p++;
+        out[len] = '\0';
+        return p;
+    }
+    if (*p == '{' || *p == '}') {
+        if (out_sz > 1) {
+            out[0] = *p;
+            out[1] = '\0';
+        }
+        return p + 1;
+    }
+    while ((unsigned char)*p > ' ' && *p != '{' && *p != '}') {
+        if (len + 1 < out_sz) out[len++] = *p;
+        p++;
+    }
+    out[len] = '\0';
+    return p;
+}
+
+void Q1_BSP_ParseWorldspawnMeta(const char *entitystring, q1_worldspawn_meta_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->wateralpha = 1.0f;
+    out->lavaalpha = 1.0f;
+    out->slimealpha = 1.0f;
+    out->telealpha = 1.0f;
+    out->skyfog = 0.5f;
+
+    if (!entitystring || !entitystring[0]) return;
+
+    char tok[256];
+    const char *p = Q1_WS_NextToken(entitystring, tok, sizeof(tok));
+    if (!p || tok[0] != '{') return;
+
+    bool have_fog_key = false;
+    bool have_fog_density = false;
+    bool have_fog_colour = false;
+    float ad_fog_density = 0.0f;
+    vec3_t ad_fog_colour = { 0.3f, 0.3f, 0.3f };
+
+    while ((p = Q1_WS_NextToken(p, tok, sizeof(tok))) != NULL) {
+        if (tok[0] == '}') break;
+
+        char key[128];
+        Q_strlcpy(key, tok, sizeof(key));
+        size_t klen = strlen(key);
+        while (klen > 0 && key[klen - 1] == ' ') key[--klen] = '\0';
+
+        char val[256];
+        p = Q1_WS_NextToken(p, val, sizeof(val));
+        if (!p || val[0] == '}') break;
+
+        if (!Q_stricmp(key, "sky") || !Q_stricmp(key, "skyname")) {
+            Q_strlcpy(out->sky, val, sizeof(out->sky));
+        } else if (!Q_stricmp(key, "fog")) {
+            float d = 0.0f, r = 0.3f, g = 0.3f, b = 0.3f;
+            int n = sscanf(val, "%f %f %f %f", &d, &r, &g, &b);
+            if (n >= 1 && d >= 0.0f) {
+                out->has_fog = true;
+                have_fog_key = true;
+                out->fog_density = d;
+                if (n >= 4) {
+                    out->fog_color[0] = Q_clipf(r, 0.0f, 1.0f);
+                    out->fog_color[1] = Q_clipf(g, 0.0f, 1.0f);
+                    out->fog_color[2] = Q_clipf(b, 0.0f, 1.0f);
+                } else {
+                    VectorSet(out->fog_color, 0.3f, 0.3f, 0.3f);
+                }
+            }
+        } else if (!Q_stricmp(key, "fog_density")) {
+            float d = (float)atof(val);
+            if (d >= 0.0f) {
+                ad_fog_density = d;
+                have_fog_density = true;
+            }
+        } else if (!Q_stricmp(key, "fog_colour") || !Q_stricmp(key, "fog_color")) {
+            float r = 0.3f, g = 0.3f, b = 0.3f;
+            if (sscanf(val, "%f %f %f", &r, &g, &b) == 3) {
+                ad_fog_colour[0] = Q_clipf(r, 0.0f, 1.0f);
+                ad_fog_colour[1] = Q_clipf(g, 0.0f, 1.0f);
+                ad_fog_colour[2] = Q_clipf(b, 0.0f, 1.0f);
+                have_fog_colour = true;
+            }
+        } else if (!Q_stricmp(key, "skyfog") || !Q_stricmp(key, "skyfog_density")) {
+            out->has_skyfog = true;
+            out->skyfog = Q_clipf((float)atof(val), 0.0f, 1.0f);
+        } else if (!Q_stricmp(key, "wateralpha") || !Q_stricmp(key, "water_alpha")) {
+            out->has_wateralpha = true;
+            out->wateralpha = Q_clipf((float)atof(val), 0.0f, 1.0f);
+        } else if (!Q_stricmp(key, "lavaalpha") || !Q_stricmp(key, "lava_alpha")) {
+            out->has_lavaalpha = true;
+            out->lavaalpha = Q_clipf((float)atof(val), 0.0f, 1.0f);
+        } else if (!Q_stricmp(key, "slimealpha") || !Q_stricmp(key, "slime_alpha")) {
+            out->has_slimealpha = true;
+            out->slimealpha = Q_clipf((float)atof(val), 0.0f, 1.0f);
+        } else if (!Q_stricmp(key, "telealpha") || !Q_stricmp(key, "tele_alpha")) {
+            out->has_telealpha = true;
+            out->telealpha = Q_clipf((float)atof(val), 0.0f, 1.0f);
+        }
+    }
+
+    if (!have_fog_key && have_fog_density) {
+        out->has_fog = true;
+        out->fog_density = ad_fog_density;
+        if (have_fog_colour) {
+            VectorCopy(ad_fog_colour, out->fog_color);
+        } else {
+            VectorSet(out->fog_color, 0.3f, 0.3f, 0.3f);
+        }
+    }
+}
+
+static void Q1_ScanBSPX(const byte *buf, size_t filelen, uint64_t max_lump_end, q1_bspx_dir_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    uint64_t pos = (max_lump_end + 3ULL) & ~3ULL;
+    if (pos >= filelen || filelen - pos < 8ULL) {
+        return;
+    }
+    if (RL32(buf + pos) != BSPXHEADER) {
+        return;
+    }
+    uint32_t num_lumps = RL32(buf + pos + 4);
+    pos += 8;
+    if (num_lumps == 0 || (uint64_t)num_lumps > (filelen - pos) / 32ULL) {
+        Com_WPrintf("BSP_LoadQ1: malformed BSPX header (%u lumps)\n", num_lumps);
+        return;
+    }
+
+    out->found_header = true;
+    for (uint32_t i = 0; i < num_lumps; i++) {
+        const byte *e = buf + pos + (size_t)i * 32;
+        char lname[25];
+        memcpy(lname, e, 24);
+        lname[24] = '\0';
+        uint32_t lofs = RL32(e + 24);
+        uint32_t llen = RL32(e + 28);
+
+        if (llen == 0 || (uint64_t)lofs + (uint64_t)llen > (uint64_t)filelen) {
+            Com_DPrintf("BSP_LoadQ1: ignoring invalid/OOB BSPX lump '%s'\n", lname);
+            continue;
+        }
+
+        q1_bspx_slice_t *dst = NULL;
+        if (!strcmp(lname, "RGBLIGHTING"))          dst = &out->rgblighting;
+        else if (!strcmp(lname, "LIGHTING_E5BGR9")) dst = &out->lighting_e5bgr9;
+        else if (!strcmp(lname, "DECOUPLED_LM"))    dst = &out->decoupled_lm;
+        else if (!strcmp(lname, "LMSHIFT"))         dst = &out->lmshift;
+        else if (!strcmp(lname, "LIGHTGRID_OCTREE")) dst = &out->lightgrid;
+        else if (!strcmp(lname, "BRUSHLIST"))       dst = &out->brushlist;
+
+        if (dst && dst->len == 0) {
+            dst->ofs = lofs;
+            dst->len = llen;
+        }
+    }
+}
+
+#if USE_REF
+static size_t Q1_LightgridHunkBytes(const byte *in, size_t len)
+{
+    if (!in || len < 44) return 0;
+    const uint32_t numnodes = RL32(in + 40);
+    if (numnodes == 0 || numnodes > (len - 44) / 44) return 0;
+    size_t pos = 44 + (size_t)numnodes * 44;
+    if (pos + 4 > len) return 0;
+    const uint32_t numleafs = RL32(in + pos);
+    pos += 4;
+    if (numleafs == 0 || numleafs > 1u << 20) return 0;
+
+    size_t total_samples = 0;
+    for (uint32_t i = 0; i < numleafs; i++) {
+        if (pos + 24 > len) return 0;
+        uint32_t sx = RL32(in + pos + 12);
+        uint32_t sy = RL32(in + pos + 16);
+        uint32_t sz = RL32(in + pos + 20);
+        pos += 24;
+        if (sx > 1024 || sy > 1024 || sz > 1024) return 0;
+        uint64_t cells = (uint64_t)sx * (uint64_t)sy * (uint64_t)sz;
+        if (cells > 1ULL << 22) return 0;
+        for (uint64_t c = 0; c < cells; c++) {
+            if (pos >= len) return 0;
+            byte cnt = in[pos++];
+            if (cnt == 255) continue;
+            if ((uint64_t)cnt * 4ULL > len - pos) return 0;
+            pos += (size_t)cnt * 4;
+            total_samples += 4; /* fixed 4-style stride matching BSP_LookupLightgrid */
+        }
+    }
+
+    return Q_ALIGN((size_t)numnodes * sizeof(lightgrid_node_t), Q1_BSP_ALIGN) +
+           Q_ALIGN((size_t)numleafs * sizeof(lightgrid_leaf_t), Q1_BSP_ALIGN) +
+           Q_ALIGN(total_samples * sizeof(lightgrid_sample_t), Q1_BSP_ALIGN) + 256;
+}
+
+static bool Q1_ParseLightgridOctree(bsp_t *bsp, const byte *in, size_t len)
+{
+    if (!in || len < 44) return false;
+    lightgrid_t *grid = &bsp->lightgrid;
+    memset(grid, 0, sizeof(*grid));
+
+    for (int i = 0; i < 3; i++) grid->scale[i] = 1.0f / LongToFloat(RL32(in + i * 4));
+    for (int i = 0; i < 3; i++) grid->size[i]  = RL32(in + 12 + i * 4);
+    for (int i = 0; i < 3; i++) grid->mins[i]  = LongToFloat(RL32(in + 24 + i * 4));
+    grid->numstyles = 4;
+    grid->rootnode  = RL32(in + 36);
+    grid->numnodes  = RL32(in + 40);
+    if (grid->numnodes == 0 || grid->numnodes > (len - 44) / 44) {
+        memset(grid, 0, sizeof(*grid));
+        return false;
+    }
+
+    size_t pos = 44;
+    grid->nodes = Q1_ALLOC((size_t)grid->numnodes * sizeof(lightgrid_node_t));
+    for (uint32_t i = 0; i < grid->numnodes; i++) {
+        for (int k = 0; k < 3; k++) grid->nodes[i].point[k] = RL32(in + pos + k * 4);
+        for (int k = 0; k < 8; k++) grid->nodes[i].children[k] = RL32(in + pos + 12 + k * 4);
+        pos += 44;
+    }
+
+    if (pos + 4 > len) {
+        memset(grid, 0, sizeof(*grid));
+        return false;
+    }
+    grid->numleafs = RL32(in + pos);
+    pos += 4;
+    if (grid->numleafs == 0 || grid->numleafs > 1u << 20) {
+        memset(grid, 0, sizeof(*grid));
+        return false;
+    }
+
+    // Count total samples first
+    size_t scan = pos;
+    uint64_t total_cells = 0;
+    for (uint32_t i = 0; i < grid->numleafs; i++) {
+        if (scan + 24 > len) { memset(grid, 0, sizeof(*grid)); return false; }
+        uint32_t sx = RL32(in + scan + 12);
+        uint32_t sy = RL32(in + scan + 16);
+        uint32_t sz = RL32(in + scan + 20);
+        scan += 24;
+        uint64_t cells = (uint64_t)sx * (uint64_t)sy * (uint64_t)sz;
+        total_cells += cells;
+        for (uint64_t c = 0; c < cells; c++) {
+            if (scan >= len) { memset(grid, 0, sizeof(*grid)); return false; }
+            byte cnt = in[scan++];
+            if (cnt == 255) continue;
+            if ((uint64_t)cnt * 4ULL > len - scan) { memset(grid, 0, sizeof(*grid)); return false; }
+            scan += (size_t)cnt * 4;
+        }
+    }
+
+    grid->numsamples = (uint32_t)(total_cells * 4ULL);
+    grid->leafs = Q1_ALLOC((size_t)grid->numleafs * sizeof(lightgrid_leaf_t));
+    grid->samples = Q1_ALLOC((size_t)grid->numsamples * sizeof(lightgrid_sample_t));
+
+    uint32_t sample_cursor = 0;
+    for (uint32_t i = 0; i < grid->numleafs; i++) {
+        lightgrid_leaf_t *lf = &grid->leafs[i];
+        for (int k = 0; k < 3; k++) lf->mins[k] = RL32(in + pos + k * 4);
+        for (int k = 0; k < 3; k++) lf->size[k] = RL32(in + pos + 12 + k * 4);
+        pos += 24;
+        uint32_t cells = lf->size[0] * lf->size[1] * lf->size[2];
+        lf->numsamples = cells;
+        lf->firstsample = sample_cursor;
+
+        for (uint32_t c = 0; c < cells; c++) {
+            byte cnt = in[pos++];
+            lightgrid_sample_t *dst = &grid->samples[sample_cursor];
+            for (int s = 0; s < 4; s++) {
+                dst[s].style = 255;
+                dst[s].rgb[0] = dst[s].rgb[1] = dst[s].rgb[2] = 0;
+            }
+            if (cnt != 255) {
+                for (byte s = 0; s < cnt; s++) {
+                    byte st = in[pos + 0];
+                    byte r  = in[pos + 1];
+                    byte g  = in[pos + 2];
+                    byte b  = in[pos + 3];
+                    pos += 4;
+                    if (s < 4) {
+                        dst[s].style = st;
+                        dst[s].rgb[0] = r;
+                        dst[s].rgb[1] = g;
+                        dst[s].rgb[2] = b;
+                    }
+                }
+            }
+            sample_cursor += 4;
+        }
+    }
+
+    return true;
+}
+
+static bool Q1_ProbeImageFile(const char *stem, char *out_path, size_t out_sz)
+{
+    static const char *const exts[] = { ".png", ".tga", ".jpg", ".dds" };
+    for (size_t i = 0; i < q_countof(exts); i++) {
+        char cand[MAX_QPATH];
+        if (Q_snprintf(cand, sizeof(cand), "%s%s", stem, exts[i]) < sizeof(cand) &&
+            FS_FileExists(cand)) {
+            Q_strlcpy(out_path, cand, out_sz);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void Q1_ProbeExternalTexture(const char *map_bare, q1_miptex_t *mt)
+{
+    if (!fs_gamedir[0] || !mt || !mt->name[0] || mt->is_sky) {
+        return;
+    }
+
+    char safe[32];
+    size_t j = 0;
+    for (size_t i = 0; mt->name[i] && j + 1 < sizeof(safe); i++) {
+        char c = mt->name[i];
+        if (c == '*') c = '#';
+        else if (c == '/' || c == '\\' || c == ':') continue;
+        safe[j++] = c;
+    }
+    safe[j] = '\0';
+    if (!safe[0]) return;
+
+    char stem[MAX_QPATH];
+    if (map_bare && map_bare[0]) {
+        if (Q_snprintf(stem, sizeof(stem), "textures/%s/%s", map_bare, safe) < sizeof(stem)) {
+            Q1_ProbeImageFile(stem, mt->ext_path, sizeof(mt->ext_path));
+        }
+    }
+    if (!mt->ext_path[0]) {
+        if (Q_snprintf(stem, sizeof(stem), "textures/%s", safe) < sizeof(stem)) {
+            Q1_ProbeImageFile(stem, mt->ext_path, sizeof(mt->ext_path));
+        }
+    }
+
+    // Probe optional _glow / _luma fullbright override
+    static const char *const glow_sufs[] = { "_glow", "_luma" };
+    for (int pass = 0; pass < 2 && !mt->ext_glow_path[0]; pass++) {
+        if (pass == 0 && (!map_bare || !map_bare[0])) continue;
+        for (size_t s = 0; s < q_countof(glow_sufs) && !mt->ext_glow_path[0]; s++) {
+            int n = (pass == 0)
+                        ? Q_snprintf(stem, sizeof(stem), "textures/%s/%s%s", map_bare, safe, glow_sufs[s])
+                        : Q_snprintf(stem, sizeof(stem), "textures/%s%s", safe, glow_sufs[s]);
+            if (n > 0 && (size_t)n < sizeof(stem)) {
+                Q1_ProbeImageFile(stem, mt->ext_glow_path, sizeof(mt->ext_glow_path));
+            }
+        }
+    }
+}
+#endif
 
 bool BSP_IsQ1Header(const byte *buf, size_t len)
 {
@@ -92,6 +528,11 @@ void Q1_BSP_FreeData(q1_bsp_data_t *data)
     Z_Freep(&data->submodels);
     Z_Freep(&data->leaf_contents);
     Z_Freep(&data->leaf_ambients);
+#if !USE_REF
+    Z_Freep(&data->ded_surfaces);
+    Z_Freep(&data->ded_verts);
+    Z_Freep(&data->ded_nodes);
+#endif
     Z_Free(data);
 }
 
@@ -107,7 +548,7 @@ static void Q1_MakeCheckerboardRGBA(byte *dst, int w, int h)
     }
 }
 
-static void Q1_LoadMiptex(q1_bsp_data_t *q1, const byte *lump, uint32_t lumplen)
+static void Q1_LoadMiptex(q1_bsp_data_t *q1, const char *map_bare, const byte *lump, uint32_t lumplen)
 {
     if (!lump || lumplen < 4) {
         return;
@@ -166,6 +607,13 @@ static void Q1_LoadMiptex(q1_bsp_data_t *q1, const byte *lump, uint32_t lumplen)
         mt->is_sky = (Q_stricmpn(mt->name, "sky", 3) == 0);
         mt->is_warp = (mt->name[0] == '*' || mt->name[0] == '!');
         mt->is_fence = (mt->name[0] == '{');
+        mt->liquid_type = mt->is_warp ? Q1_BSP_ClassifyLiquid(mt->name) : Q1_LIQUID_NONE;
+
+#if USE_REF
+        Q1_ProbeExternalTexture(map_bare, mt);
+#else
+        (void)map_bare;
+#endif
 
         const uint64_t pix_count = (uint64_t)w * (uint64_t)h;
         const bool have_pixels = (mip0_ofs >= 40 && (uint64_t)ofs + (uint64_t)mip0_ofs + pix_count <= lumplen);
@@ -387,6 +835,7 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
 
     uint32_t lump_ofs[Q1_HEADER_LUMPS];
     uint32_t lump_len[Q1_HEADER_LUMPS];
+    uint64_t max_lump_end = 4 + Q1_HEADER_LUMPS * 8;
     for (int i = 0; i < Q1_HEADER_LUMPS; i++) {
         lump_ofs[i] = RL32(buf + 4 + i * 8);
         lump_len[i] = RL32(buf + 4 + i * 8 + 4);
@@ -398,7 +847,14 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
                 return Q_ERR_INVALID_FORMAT;
             }
         }
+        uint64_t end = (uint64_t)lump_ofs[i] + (uint64_t)lump_len[i];
+        if (end > max_lump_end) {
+            max_lump_end = end;
+        }
     }
+
+    q1_bspx_dir_t bspx;
+    Q1_ScanBSPX(buf, filelen, max_lump_end, &bspx);
 
     const size_t node_disk_sz     = (fmt == Q1_FMT_BSP29) ? 24 : (fmt == Q1_FMT_2PSB ? 32 : 44);
     const size_t clipnode_disk_sz = (fmt == Q1_FMT_BSP29) ? 8 : 12;
@@ -429,12 +885,12 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     const uint32_t num_leafs     = (uint32_t)(lump_len[Q1_LUMP_LEAFS] / leaf_disk_sz);
     const uint32_t num_models    = lump_len[Q1_LUMP_MODELS] / 64;
     const uint32_t num_entchars  = lump_len[Q1_LUMP_ENTITIES];
-#if USE_REF
     const uint32_t num_verts     = lump_len[Q1_LUMP_VERTEXES] / 12;
     const uint32_t num_faces     = (uint32_t)(lump_len[Q1_LUMP_FACES] / face_disk_sz);
-    const uint32_t num_marks     = (uint32_t)(lump_len[Q1_LUMP_MARKSURFACES] / mark_disk_sz);
     const uint32_t num_edges     = (uint32_t)(lump_len[Q1_LUMP_EDGES] / edge_disk_sz);
     const uint32_t num_surfedges = lump_len[Q1_LUMP_SURFEDGES] / 4;
+#if USE_REF
+    const uint32_t num_marks     = (uint32_t)(lump_len[Q1_LUMP_MARKSURFACES] / mark_disk_sz);
     const uint32_t raw_light_len = lump_len[Q1_LUMP_LIGHTING];
 #endif
 
@@ -442,30 +898,75 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
         Com_SetLastError("BSP_LoadQ1: empty geometry or models");
         return Q_ERR_INVALID_FORMAT;
     }
-    if (num_models > MAX_MODELS - 2) {
+    if (num_models > 8190) {
         Com_SetLastError("BSP_LoadQ1: too many submodels");
         return Q_ERR_INVALID_FORMAT;
     }
 
-    // Optional external .lit RGB lightmap
+    // Bare map name (without maps/ prefix or .bsp suffix) for external texture overrides
+    char map_bare[MAX_QPATH];
+    {
+        const char *p = name;
+        if (!Q_strncasecmp(p, "maps/", 5) || !Q_strncasecmp(p, "maps\\", 5)) {
+            p += 5;
+        }
+        COM_StripExtension(map_bare, p, sizeof(map_bare));
+    }
+
+    // Optional external maps/<map>.ent entity override
+    char *ext_ent_data = NULL;
+    uint32_t ext_ent_len = 0;
+    if (fs_gamedir[0]) {
+        char ent_path[MAX_QPATH];
+        COM_StripExtension(ent_path, name, sizeof(ent_path));
+        if (Q_strlcat(ent_path, ".ent", sizeof(ent_path)) < sizeof(ent_path)) {
+            int elen = FS_LoadFile(ent_path, (void **)&ext_ent_data);
+            if (ext_ent_data && elen > 0 && elen <= 16 * 1024 * 1024) {
+                ext_ent_len = (uint32_t)elen;
+                Com_DPrintf("BSP_LoadQ1: loaded external entities %s (%u bytes)\n", ent_path, ext_ent_len);
+            } else if (ext_ent_data) {
+                FS_FreeFile(ext_ent_data);
+                ext_ent_data = NULL;
+            }
+        }
+    }
+    const uint32_t final_entchars = ext_ent_data ? ext_ent_len : num_entchars;
+
+    // Optional external .lit2 / .lit RGB or HDR RGB9E5 lightmap
     byte *lit_data = NULL;
+    bool lit_is_hdr = false;
 #if USE_REF
     int lit_len = 0;
-    if (raw_light_len > 0) {
-        char lit_path[MAX_QPATH];
-        COM_StripExtension(lit_path, name, sizeof(lit_path));
-        if (Q_strlcat(lit_path, ".lit", sizeof(lit_path)) < sizeof(lit_path)) {
+    uint32_t num_luxels = raw_light_len;
+    if (num_luxels == 0 && bspx.rgblighting.len > 0 && (bspx.rgblighting.len % 3) == 0) {
+        num_luxels = bspx.rgblighting.len / 3;
+    } else if (num_luxels == 0 && bspx.lighting_e5bgr9.len > 0 && (bspx.lighting_e5bgr9.len % 4) == 0) {
+        num_luxels = bspx.lighting_e5bgr9.len / 4;
+    }
+    if (num_luxels > 0 && fs_gamedir[0]) {
+        static const char *const lit_exts[] = { ".lit2", ".lit" };
+        for (size_t li = 0; li < q_countof(lit_exts) && !lit_data; li++) {
+            char lit_path[MAX_QPATH];
+            COM_StripExtension(lit_path, name, sizeof(lit_path));
+            if (Q_strlcat(lit_path, lit_exts[li], sizeof(lit_path)) >= sizeof(lit_path)) {
+                continue;
+            }
             lit_len = FS_LoadFile(lit_path, (void **)&lit_data);
-            if (!lit_data || lit_len < 8 ||
-                RL32(lit_data) != Q1_QLIT_IDENT ||
-                RL32(lit_data + 4) != 1 ||
-                (uint64_t)lit_len != 8ULL + (uint64_t)raw_light_len * 3ULL) {
-                if (lit_data) {
-                    FS_FreeFile(lit_data);
-                    lit_data = NULL;
-                }
-            } else {
+            if (!lit_data || lit_len < 8 || RL32(lit_data) != Q1_QLIT_IDENT) {
+                if (lit_data) { FS_FreeFile(lit_data); lit_data = NULL; }
+                continue;
+            }
+            const uint32_t lit_ver = RL32(lit_data + 4);
+            if (lit_ver == 1 && (uint64_t)lit_len == 8ULL + (uint64_t)num_luxels * 3ULL) {
+                lit_is_hdr = false;
                 Com_DPrintf("BSP_LoadQ1: loaded RGB lightmap %s\n", lit_path);
+            } else if ((lit_ver == Q1_LIT2_VERSION || lit_ver == 2u) &&
+                       (uint64_t)lit_len == 8ULL + (uint64_t)num_luxels * 4ULL) {
+                lit_is_hdr = true;
+                Com_DPrintf("BSP_LoadQ1: loaded HDR LIT2 lightmap %s\n", lit_path);
+            } else {
+                FS_FreeFile(lit_data);
+                lit_data = NULL;
             }
         }
     }
@@ -475,9 +976,14 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     const uint32_t num_clusters = (num_leafs > 1) ? (num_leafs - 1) : 1;
     const uint32_t vis_row_size = (num_clusters + 7) >> 3;
 #if USE_REF
-    const size_t rgb_light_bytes = (size_t)raw_light_len * 3;
+    const size_t rgb_light_bytes = (size_t)num_luxels * 3;
 #endif
     const size_t synth_vis_bytes = sizeof(dvis_t) + (size_t)num_clusters * 8 + (size_t)lump_len[Q1_LUMP_VISIBILITY] + 64;
+#if USE_REF
+    const size_t lightgrid_bytes = bspx.lightgrid.len
+                                       ? Q1_LightgridHunkBytes(buf + bspx.lightgrid.ofs, bspx.lightgrid.len)
+                                       : 0;
+#endif
 
     size_t memsize = 0;
     memsize += Q_ALIGN((size_t)num_planes * sizeof(cplane_t), Q1_BSP_ALIGN);
@@ -485,11 +991,12 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     memsize += Q_ALIGN((size_t)num_nodes * sizeof(mnode_t), Q1_BSP_ALIGN);
     memsize += Q_ALIGN((size_t)num_leafs * sizeof(mleaf_t), Q1_BSP_ALIGN);
     memsize += Q_ALIGN((size_t)num_models * sizeof(mmodel_t), Q1_BSP_ALIGN);
-    memsize += Q_ALIGN((size_t)num_entchars + 1, Q1_BSP_ALIGN);
+    memsize += Q_ALIGN((size_t)final_entchars + 1, Q1_BSP_ALIGN);
     memsize += Q_ALIGN(2 * sizeof(marea_t), Q1_BSP_ALIGN);
     memsize += Q_ALIGN(synth_vis_bytes, Q1_BSP_ALIGN);
 #if USE_REF
     memsize += Q_ALIGN(rgb_light_bytes + 16, Q1_BSP_ALIGN);
+    memsize += Q_ALIGN(lightgrid_bytes, Q1_BSP_ALIGN);
     memsize += Q_ALIGN((size_t)max(num_verts, 1u) * sizeof(mvertex_t), Q1_BSP_ALIGN);
     memsize += Q_ALIGN((size_t)max(num_edges, 1u) * sizeof(medge_t), Q1_BSP_ALIGN);
     memsize += Q_ALIGN((size_t)max(num_surfedges, 1u) * sizeof(msurfedge_t), Q1_BSP_ALIGN);
@@ -503,22 +1010,31 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     memcpy(bsp->name, name, namelen + 1);
     bsp->refcount = 1;
     bsp->checksum = Com_BlockChecksum(buf, filelen);
+    if (bspx.found_header) {
+        bsp->has_bspx = true;
+    }
 
     q1 = Z_Mallocz(sizeof(*q1));
     q1->version = (int)fmt;
     q1->bsp_version_raw = ver;
     q1->sky_miptex_index = -1;
+    q1->has_external_ent = (ext_ent_data != NULL);
+    q1->has_lit2 = lit_is_hdr;
+    q1->has_bspx_brushlist = (bspx.brushlist.len > 0);
     bsp->q1_data = q1;
 
     Hunk_Begin(&bsp->hunk, memsize);
 
-    // 1. Entities
-    bsp->numentitychars = (int)num_entchars;
-    bsp->entitystring = Q1_ALLOC(num_entchars + 1);
-    if (num_entchars > 0) {
-        memcpy(bsp->entitystring, buf + lump_ofs[Q1_LUMP_ENTITIES], num_entchars);
+    // 1. Entities (external .ent override takes precedence over embedded lump)
+    bsp->numentitychars = (int)final_entchars;
+    bsp->entitystring = Q1_ALLOC(final_entchars + 1);
+    if (ext_ent_data) {
+        memcpy(bsp->entitystring, ext_ent_data, final_entchars);
+    } else if (final_entchars > 0) {
+        memcpy(bsp->entitystring, buf + lump_ofs[Q1_LUMP_ENTITIES], final_entchars);
     }
-    bsp->entitystring[num_entchars] = '\0';
+    bsp->entitystring[final_entchars] = '\0';
+    Q1_BSP_ParseWorldspawnMeta(bsp->entitystring, &q1->worldspawn);
 
     // 2. Planes
     bsp->numplanes = (int)num_planes;
@@ -536,8 +1052,8 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
         }
     }
 
-    // 3. Embedded MIPTEX textures
-    Q1_LoadMiptex(q1, buf + lump_ofs[Q1_LUMP_TEXTURES], lump_len[Q1_LUMP_TEXTURES]);
+    // 3. Embedded MIPTEX textures (+ external override probes)
+    Q1_LoadMiptex(q1, map_bare, buf + lump_ofs[Q1_LUMP_TEXTURES], lump_len[Q1_LUMP_TEXTURES]);
 
     // 4. Texinfo
     bsp->numtexinfo = (int)num_texinfo;
@@ -594,22 +1110,41 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     bsp->areas = Q1_ALLOC(sizeof(marea_t) * 2);
 
 #if USE_REF
-    // 6. Lightmaps (expand 1-byte monochrome to 3-byte RGB, or copy external .lit RGB)
-    if (raw_light_len > 0) {
+    // 6. Lightmaps (external .lit2/.lit > BSPX LIGHTING_E5BGR9 > BSPX RGBLIGHTING > monochrome)
+    if (num_luxels > 0) {
         bsp->numlightmapbytes = (int)rgb_light_bytes;
         bsp->lightmap = Q1_ALLOC(rgb_light_bytes);
-        if (lit_data) {
+        if (lit_data && lit_is_hdr) {
+            const byte *src = lit_data + 8;
+            byte *dst = bsp->lightmap;
+            for (uint32_t i = 0; i < num_luxels; i++, src += 4, dst += 3) {
+                Q1_BSP_DecodeRGB9E5(RL32(src), dst);
+            }
+        } else if (lit_data) {
             memcpy(bsp->lightmap, lit_data + 8, rgb_light_bytes);
-        } else {
+        } else if (bspx.lighting_e5bgr9.len == (uint64_t)num_luxels * 4ULL) {
+            const byte *src = buf + bspx.lighting_e5bgr9.ofs;
+            byte *dst = bsp->lightmap;
+            for (uint32_t i = 0; i < num_luxels; i++, src += 4, dst += 3) {
+                Q1_BSP_DecodeRGB9E5(RL32(src), dst);
+            }
+            q1->has_lit2 = true;
+            q1->has_bspx_rgblighting = true;
+        } else if (bspx.rgblighting.len == rgb_light_bytes) {
+            memcpy(bsp->lightmap, buf + bspx.rgblighting.ofs, rgb_light_bytes);
+            q1->has_bspx_rgblighting = true;
+        } else if (raw_light_len == num_luxels) {
             const byte *src = buf + lump_ofs[Q1_LUMP_LIGHTING];
             byte *dst = bsp->lightmap;
-            for (uint32_t i = 0; i < raw_light_len; i++) {
+            for (uint32_t i = 0; i < num_luxels; i++) {
                 const byte v = src[i];
                 dst[0] = v;
                 dst[1] = v;
                 dst[2] = v;
                 dst += 3;
             }
+        } else {
+            memset(bsp->lightmap, 255, rgb_light_bytes);
         }
     }
 
@@ -727,6 +1262,82 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
         }
     }
 
+    // 10b. BSPX DECOUPLED_LM / LMSHIFT / LIGHTGRID_OCTREE
+    if (bspx.decoupled_lm.len > 0 && (bspx.decoupled_lm.len % 40u) == 0 &&
+        bspx.decoupled_lm.len / 40u >= num_faces) {
+        const byte *in = buf + bspx.decoupled_lm.ofs;
+        bool valid_dlm = true;
+        for (uint32_t i = 0; i < num_faces; i++, in += 40) {
+            mface_t *out = &bsp->faces[i];
+            const uint16_t lm_w = RL16(in + 0);
+            const uint16_t lm_h = RL16(in + 2);
+            const int32_t lm_ofs = (int32_t)RL32(in + 4);
+
+            out->lm_width = lm_w;
+            out->lm_height = lm_h;
+            for (int j = 0; j < 2; j++) {
+                out->lm_axis[j][0] = LongToFloat(RL32(in + 8 + j * 16 + 0));
+                out->lm_axis[j][1] = LongToFloat(RL32(in + 8 + j * 16 + 4));
+                out->lm_axis[j][2] = LongToFloat(RL32(in + 8 + j * 16 + 8));
+                out->lm_offset[j]  = LongToFloat(RL32(in + 8 + j * 16 + 12));
+            }
+
+            if (lm_ofs < 0 || lm_w == 0 || lm_h == 0 || !bsp->lightmap ||
+                (out->texinfo->c.flags & SURF_SKY)) {
+                out->lightmap = NULL;
+            } else if ((uint64_t)lm_ofs * 3ULL < (uint64_t)bsp->numlightmapbytes) {
+                out->lightmap = bsp->lightmap + (size_t)lm_ofs * 3;
+            } else {
+                out->lightmap = NULL;
+                valid_dlm = false;
+            }
+        }
+        if (!valid_dlm) {
+            Com_WPrintf("BSP_LoadQ1: DECOUPLED_LM had out-of-range offsets in %s\n", name);
+        }
+        bsp->lm_decoupled = true;
+        q1->has_bspx_decoupled_lm = true;
+    } else if (bspx.lmshift.len >= num_faces) {
+        const byte *shifts = buf + bspx.lmshift.ofs;
+        for (uint32_t i = 0; i < num_faces; i++) {
+            mface_t *out = &bsp->faces[i];
+            const mtexinfo_t *ti = out->texinfo;
+            const int sh = Q_clip((int)shifts[i], 0, 7);
+            const float inv_step = 1.0f / (float)(1 << sh);
+
+            float mins[2] = { 999999.0f, 999999.0f };
+            float maxs[2] = { -999999.0f, -999999.0f };
+            for (uint16_t e = 0; e < out->numsurfedges; e++) {
+                const msurfedge_t *se = &out->firstsurfedge[e];
+                const vec_t *pt = bsp->vertices[bsp->edges[se->edge].v[se->vert]].point;
+                for (int a = 0; a < 2; a++) {
+                    float val = DotProduct(pt, ti->axis[a]) + ti->offset[a];
+                    if (val < mins[a]) mins[a] = val;
+                    if (val > maxs[a]) maxs[a] = val;
+                }
+            }
+            int bmin0 = (int)floorf(mins[0] * inv_step);
+            int bmax0 = (int)ceilf(maxs[0] * inv_step);
+            int bmin1 = (int)floorf(mins[1] * inv_step);
+            int bmax1 = (int)ceilf(maxs[1] * inv_step);
+
+            VectorScale(ti->axis[0], inv_step, out->lm_axis[0]);
+            VectorScale(ti->axis[1], inv_step, out->lm_axis[1]);
+            out->lm_offset[0] = ti->offset[0] * inv_step - (float)bmin0;
+            out->lm_offset[1] = ti->offset[1] * inv_step - (float)bmin1;
+            out->lm_width  = (uint16_t)Q_clip(bmax0 - bmin0 + 1, 1, 256);
+            out->lm_height = (uint16_t)Q_clip(bmax1 - bmin1 + 1, 1, 256);
+        }
+        bsp->lm_decoupled = true;
+        q1->has_bspx_lmshift = true;
+    }
+
+    if (bspx.lightgrid.len > 0 && lightgrid_bytes > 0) {
+        if (Q1_ParseLightgridOctree(bsp, buf + bspx.lightgrid.ofs, bspx.lightgrid.len)) {
+            q1->has_bspx_lightgrid = true;
+        }
+    }
+
     // 11. Marksurfaces -> LeafFaces
     bsp->numleaffaces = (int)num_marks;
     bsp->leaffaces = Q1_ALLOC(sizeof(mface_t *) * max(num_marks, 1u));
@@ -737,6 +1348,98 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             in += mark_disk_sz;
             Q1_ENSURE(facenum < num_faces, "Bad marksurface facenum");
             bsp->leaffaces[i] = bsp->faces + facenum;
+        }
+    }
+#else
+    if (bspx.rgblighting.len > 0 && (bspx.rgblighting.len % 3u) == 0) {
+        q1->has_bspx_rgblighting = true;
+    }
+    if (bspx.lighting_e5bgr9.len > 0 && (bspx.lighting_e5bgr9.len % 4u) == 0) {
+        q1->has_lit2 = true;
+        q1->has_bspx_rgblighting = true;
+    }
+    if (bspx.decoupled_lm.len > 0 && (bspx.decoupled_lm.len % 40u) == 0 &&
+        bspx.decoupled_lm.len / 40u >= num_faces) {
+        q1->has_bspx_decoupled_lm = true;
+    }
+    if (bspx.lmshift.len >= num_faces) {
+        q1->has_bspx_lmshift = true;
+    }
+    if (bspx.lightgrid.len >= 44) {
+        q1->has_bspx_lightgrid = true;
+    }
+
+    // Build lightweight headless surface geometry so dedicated servers support DP_QC_GETSURFACE
+    if (num_faces > 0 && num_verts > 0 && num_edges > 0 && num_surfedges > 0) {
+        q1->num_ded_surfaces = (int)num_faces;
+        q1->ded_surfaces = Z_Mallocz(sizeof(*q1->ded_surfaces) * num_faces);
+        q1->num_ded_verts = (int)num_surfedges;
+        q1->ded_verts = Z_Mallocz(sizeof(*q1->ded_verts) * num_surfedges);
+
+        const byte *v_base  = buf + lump_ofs[Q1_LUMP_VERTEXES];
+        const byte *e_base  = buf + lump_ofs[Q1_LUMP_EDGES];
+        const byte *se_base = buf + lump_ofs[Q1_LUMP_SURFEDGES];
+        const byte *f_in    = buf + lump_ofs[Q1_LUMP_FACES];
+        uint32_t v_cursor   = 0;
+
+        for (uint32_t i = 0; i < num_faces; i++) {
+            uint32_t planenum, side, firstedge, numedges, texinfo;
+            if (fmt == Q1_FMT_BSP29) {
+                planenum  = RL16(f_in + 0);
+                side      = RL16(f_in + 2);
+                firstedge = RL32(f_in + 4);
+                numedges  = RL16(f_in + 8);
+                texinfo   = RL16(f_in + 10);
+                f_in += 20;
+            } else {
+                planenum  = RL32(f_in + 0);
+                side      = RL32(f_in + 4);
+                firstedge = RL32(f_in + 8);
+                numedges  = RL32(f_in + 12);
+                texinfo   = RL32(f_in + 16);
+                f_in += 28;
+            }
+            if (planenum >= num_planes || texinfo >= num_texinfo ||
+                numedges < 3 || numedges > 4096 ||
+                (uint64_t)firstedge + (uint64_t)numedges > num_surfedges ||
+                v_cursor + numedges > num_surfedges) {
+                continue;
+            }
+            q1_ded_surface_t *ds = &q1->ded_surfaces[i];
+            VectorCopy(bsp->planes[planenum].normal, ds->normal);
+            ds->dist = bsp->planes[planenum].dist;
+            if (side) {
+                VectorNegate(ds->normal, ds->normal);
+                ds->dist = -ds->dist;
+            }
+            ds->miptex_index = (q1->texinfo_miptex && texinfo < num_texinfo)
+                                   ? q1->texinfo_miptex[texinfo] : -1;
+            ds->first_vert = v_cursor;
+            ds->num_verts = (uint16_t)numedges;
+            for (uint32_t k = 0; k < numedges; k++) {
+                int32_t se_idx = (int32_t)RL32(se_base + (firstedge + k) * 4);
+                uint32_t edge_i = (se_idx < 0) ? (uint32_t)(-se_idx) : (uint32_t)se_idx;
+                uint32_t v_which = (se_idx < 0) ? 1u : 0u;
+                if (edge_i >= num_edges) {
+                    VectorClear(q1->ded_verts[v_cursor++]);
+                    continue;
+                }
+                uint32_t vi;
+                if (fmt == Q1_FMT_BSP29) {
+                    vi = RL16(e_base + edge_i * 4 + v_which * 2);
+                } else {
+                    vi = RL32(e_base + edge_i * 8 + v_which * 4);
+                }
+                if (vi >= num_verts) {
+                    VectorClear(q1->ded_verts[v_cursor++]);
+                    continue;
+                }
+                const byte *vp = v_base + vi * 12;
+                q1->ded_verts[v_cursor][0] = LongToFloat(RL32(vp + 0));
+                q1->ded_verts[v_cursor][1] = LongToFloat(RL32(vp + 4));
+                q1->ded_verts[v_cursor][2] = LongToFloat(RL32(vp + 8));
+                v_cursor++;
+            }
         }
     }
 #endif
@@ -811,6 +1514,10 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     bsp->nodes = Q1_ALLOC(sizeof(mnode_t) * num_nodes);
     q1->num_hull0_nodes = (int)num_nodes;
     q1->hull0_nodes = Z_Mallocz(sizeof(q1_clipnode_t) * num_nodes);
+#if !USE_REF
+    q1->num_ded_nodes = (int)num_nodes;
+    q1->ded_nodes = Z_Mallocz(sizeof(q1_ded_node_t) * num_nodes);
+#endif
     {
         const byte *in = buf + lump_ofs[Q1_LUMP_NODES];
         for (uint32_t i = 0; i < num_nodes; i++) {
@@ -873,10 +1580,11 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             out->numfaces = (int)numface;
             out->visframe = -1;
 #else
-            (void)mins;
-            (void)maxs;
-            (void)firstface;
-            (void)numface;
+            Q1_ENSURE((uint64_t)firstface + (uint64_t)numface <= num_faces, "Bad node faces");
+            VectorCopy(mins, q1->ded_nodes[i].mins);
+            VectorCopy(maxs, q1->ded_nodes[i].maxs);
+            q1->ded_nodes[i].firstface = firstface;
+            q1->ded_nodes[i].numfaces = numface;
 #endif
         }
     }
@@ -919,11 +1627,19 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             q1_submodel_t *sm = &q1->submodels[i];
 
             for (int k = 0; k < 3; k++) {
-                sm->mins[k] = LongToFloat(RL32(in + k * 4));
-                sm->maxs[k] = LongToFloat(RL32(in + 12 + k * 4));
+                // Match retail Quake Mod_LoadSubmodels: spread disk mins/maxs by 1 unit
+                // so thin planar brush entities (e.g. func_illusionary) never invert bounds.
+                float lo = LongToFloat(RL32(in + k * 4)) - 1.0f;
+                float hi = LongToFloat(RL32(in + 12 + k * 4)) + 1.0f;
+                if (lo > hi) {
+                    float mid = 0.5f * (lo + hi);
+                    lo = hi = mid;
+                }
+                sm->mins[k] = lo;
+                sm->maxs[k] = hi;
                 sm->origin[k] = LongToFloat(RL32(in + 24 + k * 4));
-                m->mins[k] = sm->mins[k] - 1.0f;
-                m->maxs[k] = sm->maxs[k] + 1.0f;
+                m->mins[k] = lo;
+                m->maxs[k] = hi;
                 m->origin[k] = sm->origin[k];
             }
             for (int h = 0; h < Q1_MAX_MAP_HULLS; h++) {
@@ -1014,10 +1730,14 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             bsp->vis->bitofs[c][DVIS_PHS] = mapped;
         }
 
-        if (rowsize <= SIZE_MAX / num_clusters) {
+        /* Keep dense PVS/PVS2 tables bounded for mega-maps (e.g. ad_azad's 35k clusters)
+         * and 32-bit/low-RAM systems: BSP_ClusterVis decompresses bsp->vis RLE on demand
+         * in microseconds whenever pvs_matrix or pvs2_matrix is omitted. */
+        const size_t max_dense_pvs_bytes = 16u * 1024u * 1024u;
+        if (rowsize <= SIZE_MAX / num_clusters &&
+            rowsize * num_clusters <= max_dense_pvs_bytes) {
             const size_t matrix_size = rowsize * num_clusters;
             byte *pvs_matrix = Z_Mallocz(matrix_size);
-            byte *pvs2_matrix = Z_Mallocz(matrix_size);
             const byte *raw_vis = raw_vis_len ? (buf + lump_ofs[Q1_LUMP_VISIBILITY]) : NULL;
 
             for (uint32_t c = 0; c < num_clusters; c++) {
@@ -1026,34 +1746,39 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
                 // Always ensure a leaf sees itself
                 Q_SetBit(row, c);
             }
+            bsp->pvs_matrix = pvs_matrix;
 
-            // 2-hop PVS2 union for dynamic shadow casters around doorways/corners
-            for (uint32_t c = 0; c < num_clusters; c++) {
-                const byte *src = pvs_matrix + rowsize * c;
-                byte *dst = pvs2_matrix + rowsize * c;
-                memcpy(dst, src, rowsize);
+            // 2-hop PVS2 union only when cluster count is modest (avoids O(N^2 * rowsize) stalls on mega-maps)
+            if (num_clusters <= 4096) {
+                byte *pvs2_matrix = Z_Mallocz(matrix_size);
+                for (uint32_t c = 0; c < num_clusters; c++) {
+                    const byte *src = pvs_matrix + rowsize * c;
+                    byte *dst = pvs2_matrix + rowsize * c;
+                    memcpy(dst, src, rowsize);
 
-                for (size_t byte_idx = 0; byte_idx < rowsize; byte_idx++) {
-                    byte bits = src[byte_idx];
-                    if (!bits) continue;
-                    for (int bit = 0; bit < 8; bit++) {
-                        if (!(bits & (1u << bit))) continue;
-                        uint32_t other = (uint32_t)(byte_idx * 8 + (size_t)bit);
-                        if (other >= num_clusters || other == c) continue;
-                        const byte *other_row = pvs_matrix + rowsize * other;
-                        for (size_t j = 0; j < rowsize; j++) {
-                            dst[j] |= other_row[j];
+                    for (size_t byte_idx = 0; byte_idx < rowsize; byte_idx++) {
+                        byte bits = src[byte_idx];
+                        if (!bits) continue;
+                        for (int bit = 0; bit < 8; bit++) {
+                            if (!(bits & (1u << bit))) continue;
+                            uint32_t other = (uint32_t)(byte_idx * 8 + (size_t)bit);
+                            if (other >= num_clusters || other == c) continue;
+                            const byte *other_row = pvs_matrix + rowsize * other;
+                            for (size_t j = 0; j < rowsize; j++) {
+                                dst[j] |= other_row[j];
+                            }
                         }
                     }
                 }
+                bsp->pvs2_matrix = pvs2_matrix;
             }
-
-            bsp->pvs_matrix = pvs_matrix;
-            bsp->pvs2_matrix = pvs2_matrix;
         }
     }
 
     Z_Free(leaf_visofs);
+    if (ext_ent_data) {
+        FS_FreeFile(ext_ent_data);
+    }
     if (lit_data) {
         FS_FreeFile(lit_data);
     }
@@ -1064,6 +1789,9 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
 
 fail:
     Z_Free(leaf_visofs);
+    if (ext_ent_data) {
+        FS_FreeFile(ext_ent_data);
+    }
     if (lit_data) {
         FS_FreeFile(lit_data);
     }

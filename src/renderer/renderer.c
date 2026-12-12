@@ -386,6 +386,55 @@ bool R_UpdateImageRGBA(qhandle_t handle, int width, int height, const byte *pic)
     return (re && re->UpdateImageRGBA) ? re->UpdateImageRGBA(handle, width, height, pic) : false;
 }
 
+bool R_UpdateImageRGBASubRect(qhandle_t handle, int x, int y, int width, int height, const byte *pic)
+{
+    const refexport_t *re = R_EnsureBackend();
+    return (re && re->UpdateImageRGBASubRect)
+        ? re->UpdateImageRGBASubRect(handle, x, y, width, height, pic)
+        : false;
+}
+
+r_ui_geom_t R_UI_CompileGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
+                                 const uint32_t *indices, uint32_t num_indices)
+{
+    const refexport_t *re = R_EnsureBackend();
+    r_ui_geom_t empty = { 0 };
+    return (re && re->UI_CompileGeometry)
+        ? re->UI_CompileGeometry(verts, num_verts, indices, num_indices)
+        : empty;
+}
+
+void R_UI_RenderGeometry(r_ui_geom_t geom, float tx, float ty,
+                         const float *transform_4x4, qhandle_t texture,
+                         r_ui_blend_t blend, const clipRect_t *scissor_px)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->UI_RenderGeometry) {
+        re->UI_RenderGeometry(geom, tx, ty, transform_4x4, texture, blend, scissor_px);
+    }
+}
+
+void R_UI_ReleaseGeometry(r_ui_geom_t geom)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->UI_ReleaseGeometry) {
+        re->UI_ReleaseGeometry(geom);
+    }
+}
+
+void R_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
+                       const uint32_t *indices, uint32_t num_indices,
+                       float tx, float ty, const float *transform_4x4,
+                       qhandle_t texture, r_ui_blend_t blend,
+                       const clipRect_t *scissor_px)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->UI_DrawGeometry) {
+        re->UI_DrawGeometry(verts, num_verts, indices, num_indices,
+                            tx, ty, transform_4x4, texture, blend, scissor_px);
+    }
+}
+
 void R_TileClear(int x, int y, int w, int h, qhandle_t pic)
 {
     const refexport_t *re = R_EnsureBackend();

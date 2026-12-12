@@ -434,7 +434,7 @@ void OGG_Play(void)
     const char *s, *path;
     bool force = cls.state < ca_connected;
 
-    if (!s_started || cls.state == ca_cinematic || ogg_manual_play)
+    if (!s_started || cls.state == ca_cinematic || ogg_manual_play || Com_GameIsQ1())
         return;
 
     if (cls.state >= ca_connected) {
@@ -501,6 +501,106 @@ void OGG_Play(void)
 
     if (s_api)
         s_api->drop_raw_samples();
+}
+
+static bool ogg_play_q1_vfs(const char *name)
+{
+    static const char *const exts[] = { ".ogg", ".opus", ".flac", ".mp3", ".wav" };
+    char path[MAX_QPATH];
+
+    if (!name || !name[0])
+        return false;
+
+    if (COM_IsUint(name)) {
+        int track = Q_atoi(name);
+        if (track <= 0)
+            return false;
+        static const char *const prefixes[] = {
+            "music/track", "music/", "sound/cdtracks/track"
+        };
+        for (size_t p = 0; p < q_countof(prefixes); p++) {
+            for (size_t e = 0; e < q_countof(exts); e++) {
+                if (Q_snprintf(path, sizeof(path), "%s%02d%s", prefixes[p], track, exts[e]) < sizeof(path) &&
+                    FS_FileExists(path)) {
+                    return ogg_play_vfs(path);
+                }
+                if (track >= 100 &&
+                    Q_snprintf(path, sizeof(path), "%s%d%s", prefixes[p], track, exts[e]) < sizeof(path) &&
+                    FS_FileExists(path)) {
+                    return ogg_play_vfs(path);
+                }
+            }
+        }
+        return false;
+    }
+
+    char base[MAX_QPATH];
+    if (FS_NormalizePathBuffer(base, name, sizeof(base)) >= sizeof(base))
+        return false;
+
+    if (FS_FileExists(base))
+        return ogg_play_vfs(base);
+
+    char *ext = COM_FileExtension(base);
+    if (find_format(ext))
+        *ext = '\0';
+
+    for (size_t e = 0; e < q_countof(exts); e++) {
+        if (Q_snprintf(path, sizeof(path), "music/%s%s", base, exts[e]) < sizeof(path) &&
+            FS_FileExists(path)) {
+            return ogg_play_vfs(path);
+        }
+        if (Q_snprintf(path, sizeof(path), "sound/cdtracks/%s%s", base, exts[e]) < sizeof(path) &&
+            FS_FileExists(path)) {
+            return ogg_play_vfs(path);
+        }
+    }
+    return false;
+}
+
+bool OGG_PlayTrackByName(const char *track_name, bool loop)
+{
+    if (!s_started || !ogg_enable || !ogg_enable->integer)
+        return false;
+
+    if (!track_name || !track_name[0] || !strcmp(track_name, "0")) {
+        OGG_Stop();
+        return false;
+    }
+
+    if (!Q_stricmp(ogg.autotrack, track_name) && ogg.fmt_ctx)
+        return true;
+
+    if (ogg.fmt_ctx)
+        OGG_Stop();
+
+    Q_strlcpy(ogg.autotrack, track_name, sizeof(ogg.autotrack));
+    ogg.loops_remaining = loop ? -1 : 1;
+    ogg.playing_ambient = false;
+    ogg_manual_play = !loop;
+    ogg_paused = false;
+
+    const char *path = lookup_track_path(track_name);
+    bool ok = path ? ogg_play(path) : ogg_play_q1_vfs(track_name);
+    if (!ok) {
+        ogg.autotrack[0] = '\0';
+        ogg_manual_play = false;
+        Com_DPrintf("OGG_PlayTrackByName: track '%s' not found\n", track_name);
+        return false;
+    }
+
+    if (s_api)
+        s_api->drop_raw_samples();
+    Com_DPrintf("OGG_PlayTrackByName: playing '%s' (loop=%d)\n", track_name, loop ? 1 : 0);
+    return true;
+}
+
+void OGG_SetPaused(bool paused)
+{
+    if (!ogg.dec_ctx)
+        return;
+    ogg_paused = paused;
+    S_PauseRawSamples(ogg_paused);
 }
 
 void OGG_Stop(void)

@@ -1,0 +1,116 @@
+<rml>
+<head>
+    <title>Multiplayer &amp; Bots</title>
+    <link type="text/rcss" href="base.rcss" />
+    <link type="text/rcss" href="theme.rcss" />
+</head>
+<body data-model="ui">
+<div class="backdrop" data-class-opaque-backing="opaque_backing" data-class-high-contrast="high_contrast" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+    <div class="shell">
+        <div class="header">
+            <div class="brand-group">
+                <div class="screen-title">MULTIPLAYER &amp; BOTS</div>
+                <div class="pill pill-accent">{{servers_total_label}}</div>
+            </div>
+            <div class="toolbar">
+                <div class="chip" data-class-active="mp_tab == 0" data-event-click="set_mp_tab(0)">Server Browser</div>
+                <div class="chip" data-class-active="mp_tab == 1" data-event-click="set_mp_tab(1)">Create Server &amp; Bots</div>
+                <div class="btn btn-sm" data-event-click="action('back')">Back</div>
+            </div>
+        </div>
+
+        <!-- TAB 0: SERVER BROWSER -->
+        <div class="content-pane" data-if="mp_tab == 0">
+            <div class="toolbar">
+                <input type="text" class="text-input" data-value="servers_filter" placeholder="Filter servers or map..." />
+                <div class="chip" data-class-active="srv_non_empty" data-event-click="action('toggle_srv_non_empty')">Non-Empty</div>
+                <div class="chip" data-class-active="srv_not_full" data-event-click="action('toggle_srv_not_full')">Not Full</div>
+                <div class="btn btn-sm" data-event-click="action('refresh_servers')">Refresh</div>
+                <input type="text" class="text-input" data-value="direct_connect_addr" placeholder="host:port" />
+                <div class="btn btn-primary btn-sm" data-event-click="action('direct_connect')">Connect</div>
+            </div>
+            <div class="table-header">
+                <div class="col-grow">SERVER NAME</div>
+                <div class="col-md">MAP</div>
+                <div class="col-sm">PLAYERS</div>
+                <div class="col-sm">PING</div>
+            </div>
+            <div class="table-row" data-for="s : vis_servers" data-event-click="connect_server(s.address)">
+                <div class="col-grow">{{s.name}}</div>
+                <div class="col-md">{{s.map}}</div>
+                <div class="col-sm">{{s.players}}</div>
+                <div class="col-sm">{{s.ping}} ms</div>
+            </div>
+            <div class="toolbar">
+                <div class="btn btn-sm" data-event-click="scroll_list('servers', -10)">Page Up</div>
+                <div class="btn btn-sm" data-event-click="scroll_list('servers', 10)">Page Down</div>
+                <div class="subtitle">{{servers_window_label}}</div>
+            </div>
+        </div>
+
+        <!-- TAB 1: CREATE SERVER & BOTS -->
+        <div class="content-pane" data-if="mp_tab == 1">
+            <div class="card">
+                <div class="card-title">Host Match with Zero-Authoring Recast/Detour Bots</div>
+                <div class="card-meta">Configure match rules and runtime bot count/skill without console commands.</div>
+                <div class="settings-list">
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <div class="setting-label">Map</div>
+                            <div class="setting-desc">Starting map for the hosted match</div>
+                        </div>
+                        <div class="setting-controls">
+                            <input type="text" class="text-input" data-value="host_map" />
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <div class="setting-label">Max Players</div>
+                            <div class="setting-desc">Total client slots (humans + bots)</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_host('maxclients', -2)">-</div>
+                            <div class="setting-val">{{host_maxclients}}</div>
+                            <div class="btn btn-sm" data-event-click="step_host('maxclients', 2)">+</div>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <div class="setting-label">Bot Count</div>
+                            <div class="setting-desc">Number of Recast/Detour bots added on map start</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_host('bots', -1)">-</div>
+                            <div class="setting-val">{{host_bots}}</div>
+                            <div class="btn btn-sm" data-event-click="step_host('bots', 1)">+</div>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <div class="setting-label">Bot Skill</div>
+                            <div class="setting-desc">Continuous skill tier (1 = Easy .. 5 = Nightmare)</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_host('bot_skill', -1)">-</div>
+                            <div class="setting-val">{{host_bot_skill}}</div>
+                            <div class="btn btn-sm" data-event-click="step_host('bot_skill', 1)">+</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="toolbar">
+                    <div class="btn btn-primary" data-event-click="action('start_server')">Start Server</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="prompt-bar">
+        <div class="prompt-items">
+            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Join / Host</span></div>
+            <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back</span></div>
+        </div>
+        <div>Profile: {{profile_key}}  |  {{status_notice}}</div>
+    </div>
+</div>
+</body>
+</rml>

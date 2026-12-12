@@ -35,6 +35,7 @@ common_src = [
   'src/common/msg.c',
   'src/common/net/chan.c',
   'src/common/net/net.c',
+  'src/common/online.c',
   'src/common/pmove.c',
   'src/common/prompt.c',
   'src/common/q2proto_shared.c',
@@ -77,6 +78,7 @@ common_src = [
   'src/q1/q1_bsp.c',
   'src/q1/q1_model.c',
   'src/q1/q1_net.c',
+  'src/q1/q1_online.c',
   'src/q1/q1_progs.c',
   'src/q1/q1_pr_cmds.c',
   'src/q1/q1_world.c',
@@ -84,16 +86,23 @@ common_src = [
   'src/q1/q1_sv_phys.c',
   'src/q1/q1_save.c',
   'src/q1/q1_sv_main.c',
+  'src/q1/q1_effectinfo.c',
+  'src/q1/q1_loc.c',
 
   'inc/q1/q1_bsp.h',
   'inc/q1/q1_client.h',
   'inc/q1/q1_defs.h',
   'inc/q1/q1_model.h',
   'inc/q1/q1_net.h',
+  'inc/q1/q1_online.h',
   'inc/q1/q1_progs.h',
   'inc/q1/q1_server.h',
   'inc/q1/q1_wad.h',
   'inc/q1/q1_world.h',
+  'inc/q1/q1_effectinfo.h',
+  'inc/q1/q1_loc.h',
+  'inc/q1/q1_csqc.h',
+  'inc/q1/q1_slist.h',
 
   'inc/shared/atomic.h',
   'inc/shared/base85.h',
@@ -126,6 +135,8 @@ common_src = [
   'inc/common/math.h',
   'inc/common/mdfour.h',
   'inc/common/msg.h',
+  'inc/common/online.h',
+  'inc/common/online_provider_api.h',
   'inc/common/pmove.h',
   'inc/common/prompt.h',
   'inc/common/protocol.h',
@@ -172,6 +183,7 @@ client_src = [
   'src/client/parse.c',
   'src/client/precache.c',
   'src/client/predict.c',
+  'src/client/presets.c',
   'src/client/refresh.c',
   'src/client/screen.c',
   'src/client/sound/main.c',
@@ -183,8 +195,10 @@ client_src = [
   'src/client/wheel.c',
   'src/q1/q1_cl_main.c',
   'src/q1/q1_cl_parse.c',
+  'src/q1/q1_csqc.c',
   'src/q1/q1_menu.c',
   'src/q1/q1_sbar.c',
+  'src/q1/q1_slist.c',
   'src/client/client.h',
   'src/client/cgame_classic.h',
   'src/common/async.c',
@@ -216,7 +230,9 @@ client_src = [
   'inc/client/input.h',
   'inc/client/input_policy.h',
   'inc/client/keys.h',
+  'inc/client/presets.h',
   'inc/client/ui.h',
+  'inc/client/ui_modern.h',
   'inc/client/video.h',
 
   'inc/client/sound/dma.h',
@@ -767,6 +783,70 @@ if get_option('client-ui')
   config.set10('USE_UI', true)
 endif
 
+rmlui_opt = get_option('rmlui')
+rmlui_built = false
+rmlui_runtime_dep = disabler()
+if not rmlui_opt.disabled() and get_option('client-ui')
+  rmlui_dep = dependency('rmlui',
+    fallback:        ['rmlui', 'rmlui_dep'],
+    default_options: fallback_opt,
+    required:        rmlui_opt,
+  )
+  if rmlui_dep.found()
+    prog_pack_rmlui = find_program('python3', 'python')
+    rmlui_asset_files = files(
+      'src/client/ui_rmlui/assets/base.rcss',
+      'src/client/ui_rmlui/assets/theme_q2.rcss',
+      'src/client/ui_rmlui/assets/theme_q1.rcss',
+      'src/client/ui_rmlui/assets/theme_tactical.rcss',
+      'src/client/ui_rmlui/assets/title.rml',
+      'src/client/ui_rmlui/assets/settings.rml',
+      'src/client/ui_rmlui/assets/campaigns.rml',
+      'src/client/ui_rmlui/assets/multiplayer.rml',
+      'src/client/ui_rmlui/assets/saves.rml',
+      'src/client/ui_rmlui/assets/demos.rml',
+      'src/client/ui_rmlui/assets/mods.rml',
+      'src/client/ui_rmlui/assets/player.rml',
+      'src/client/ui_rmlui/assets/hud.rml',
+    )
+    rmlui_assets_h = custom_target(
+      'rml_assets_embed.h',
+      output:  'rml_assets_embed.h',
+      input:   rmlui_asset_files,
+      command: [prog_pack_rmlui, meson.current_source_dir() / 'scripts/pack_rmlui_assets.py', '@OUTPUT@', '@INPUT@'],
+    )
+    rmlui_cpp_args = ['-DHAVE_CONFIG_H']
+    if win32
+      rmlui_cpp_args += '-D_USE_MATH_DEFINES'
+    endif
+    if cpp.get_id() == 'msvc'
+      rmlui_cpp_args += ['/wd4244', '/wd4305', '/wd4267', '/wd4018', '/D_CRT_SECURE_NO_WARNINGS']
+    endif
+    rmlui_runtime_lib = static_library('fntech2_rmlui',
+      ['src/client/ui_rmlui/rml_runtime.cpp', rmlui_assets_h],
+      dependencies:          [rmlui_dep],
+      include_directories:   ['inc', 'src/client/ui_rmlui', 'version'],
+      gnu_symbol_visibility: 'hidden',
+      cpp_args:              rmlui_cpp_args,
+      install:               false,
+    )
+    rmlui_runtime_dep = declare_dependency(
+      link_with:           rmlui_runtime_lib,
+      include_directories: ['inc', 'src/client/ui_rmlui'],
+      dependencies:        [rmlui_dep],
+    )
+    client_src += [
+      'src/client/ui_rmlui/rml_bridge.cpp',
+      'src/client/ui_rmlui/rml_host.c',
+    ]
+    client_deps += [rmlui_runtime_dep]
+    config.set10('USE_RMLUI', true)
+    rmlui_built = true
+  endif
+elif rmlui_opt.enabled()
+  error('RmlUi modern UI requires -Dclient-ui=true')
+endif
+
 if get_option('software-sound').require(win32 or sdl3.found()).allowed()
   client_src += 'src/client/sound/dma.c'
   if sdl3.found()
@@ -1063,10 +1143,19 @@ if get_option('unit-tests')
   endif
   q1_compat_tests = executable('q1_compat_tests',
     'tests/q1_compat_tests.c',
+    'src/q1/q1_bsp.c',
     'src/q1/q1_wad.c',
     'src/q1/q1_model.c',
     'src/q1/q1_net.c',
     'src/q1/q1_progs.c',
+    'src/q1/q1_pr_cmds.c',
+    'src/q1/q1_world.c',
+    'src/q1/q1_sv_phys.c',
+    'src/q1/q1_sv_move.c',
+    'src/q1/q1_effectinfo.c',
+    'src/q1/q1_loc.c',
+    'src/q1/q1_csqc.c',
+    'src/q1/q1_slist.c',
     'src/common/crc.c',
     'src/common/math.c',
     'src/common/sizebuf.c',
@@ -1142,6 +1231,83 @@ if get_option('unit-tests')
     install: false,
   )
   test('bot_combat_tests', bot_combat_tests)
+
+  test_platform_provider = shared_module('fntech2_test_platform_provider',
+    'tests/online_fake_providers.c',
+    include_directories: ['inc', 'version'],
+    c_args: common_args + ['-DFNTECH2_TEST_PROVIDER_KIND=1'],
+    install: false,
+  )
+  test_online_provider = shared_module('fntech2_test_online_provider',
+    'tests/online_fake_providers.c',
+    include_directories: ['inc', 'version'],
+    c_args: common_args + ['-DFNTECH2_TEST_PROVIDER_KIND=2'],
+    install: false,
+  )
+  test_bad_provider = shared_module('fntech2_test_bad_provider',
+    'tests/online_fake_providers.c',
+    include_directories: ['inc', 'version'],
+    c_args: common_args + ['-DFNTECH2_TEST_PROVIDER_KIND=3'],
+    install: false,
+  )
+  online_test_deps = [cc.find_library('m', required: false)]
+  if win32
+    online_test_deps += cc.find_library('ws2_32')
+  else
+    online_test_deps += cc.find_library('dl', required: false)
+  endif
+  online_provider_tests = executable('online_provider_tests',
+    'tests/online_provider_tests.c',
+    'src/common/online.c',
+    'src/q1/q1_net.c',
+    'src/q1/q1_online.c',
+    'src/common/sizebuf.c',
+    'src/shared/shared.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + ['-DFNTECH2_ONLINE_TEST_ONLY=1', '-DUSE_SERVER=1'],
+    dependencies: online_test_deps,
+    install: false,
+  )
+  test('online_provider_tests', online_provider_tests,
+    args: [
+      test_platform_provider.full_path(),
+      test_online_provider.full_path(),
+      test_bad_provider.full_path(),
+    ],
+    depends: [test_platform_provider, test_online_provider, test_bad_provider],
+  )
+
+  presets_tests = executable('presets_tests',
+    'tests/presets_tests.c',
+    'src/client/presets.c',
+    include_directories: ['inc', 'version'],
+    c_args: ['-DFNTECH2_PRESETS_TEST_ONLY=1'],
+    install: false,
+  )
+  test('presets_tests', presets_tests)
+
+  if rmlui_built
+    rmlui_core_tests = executable('rmlui_core_tests',
+      'tests/rmlui_core_tests.cpp',
+      'src/client/presets.c',
+      dependencies: [rmlui_runtime_dep],
+      include_directories: ['inc', 'src/client/ui_rmlui', 'version'],
+      c_args: ['-DFNTECH2_PRESETS_TEST_ONLY=1'],
+      cpp_args: rmlui_cpp_args,
+      install: false,
+    )
+    test('rmlui_core_tests', rmlui_core_tests)
+
+    rmlui_bench = executable('rmlui_bench',
+      'tests/rmlui_bench.cpp',
+      'src/client/presets.c',
+      dependencies: [rmlui_runtime_dep],
+      include_directories: ['inc', 'src/client/ui_rmlui', 'version'],
+      c_args: ['-DFNTECH2_PRESETS_TEST_ONLY=1'],
+      cpp_args: rmlui_cpp_args,
+      install: false,
+    )
+  endif
 endif
 
 config.set('REVISION',            0)
@@ -1223,6 +1389,7 @@ summary({
   'mvd-server'         : config.get('USE_MVD_SERVER', 0) != 0,
   'openal'             : config.get('USE_OPENAL', 0) != 0,
   'packetdup-hack'     : config.get('USE_PACKETDUP', 0) != 0,
+  'rmlui'              : config.get('USE_RMLUI', 0) != 0,
   'save-games'         : config.get('USE_SAVEGAMES', 0) != 0,
   'sdl3'               : config.get('USE_SDL', '') != '',
   'software-sound'     : config.get('USE_SNDDMA', 0) != 0,

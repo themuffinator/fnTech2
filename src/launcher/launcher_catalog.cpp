@@ -604,9 +604,9 @@ std::vector<std::string> FindMods(const Installation &installation,
                 const stdfs::path &p = it->path();
                 const std::string leaf = fs::Lower(fs::ToUtf8(p.filename()));
                 if (HasExtension(p, ".pak") || HasExtension(p, ".pkz") || HasExtension(p, ".pk3") ||
-                    HasExtension(p, ".kpf") || HasExtension(p, ".dll") || HasExtension(p, ".so") ||
-                    HasExtension(p, ".dylib") || leaf == "progs.dat" || leaf == "mapdb.json" ||
-                    (leaf == "maps" && fs::IsDirectory(p))) {
+                    HasExtension(p, ".kpf") || HasExtension(p, ".zip") || HasExtension(p, ".dll") ||
+                    HasExtension(p, ".so") || HasExtension(p, ".dylib") || leaf == "progs.dat" ||
+                    leaf == "mapdb.json" || (leaf == "maps" && fs::IsDirectory(p))) {
                     hasContent = true;
                 }
             }
@@ -673,6 +673,8 @@ std::string ModDisplayName(const std::string &folder, const fntech2_game_profile
     if (fs::EqualsNoCase(folder, "dwell")) return "Dwell (dwell)";
     if (fs::EqualsNoCase(folder, "quoth")) return "Quoth (quoth)";
     if (fs::EqualsNoCase(folder, "honey")) return "Honey (honey)";
+    if (fs::EqualsNoCase(folder, "mg3")) return "Dimension of the Machine Extras (mg3)";
+    if (fs::EqualsNoCase(folder, "slayers")) return "Slayers Testaments (slayers)";
     return folder;
 }
 

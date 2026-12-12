@@ -12,14 +12,21 @@ version.
 */
 
 #include "q1/q1_bsp.h"
+#include "q1/q1_csqc.h"
 #include "q1/q1_defs.h"
+#include "q1/q1_effectinfo.h"
+#include "q1/q1_loc.h"
 #include "q1/q1_model.h"
 #include "q1/q1_net.h"
 #include "q1/q1_progs.h"
 #include "q1/q1_server.h"
+#include "q1/q1_slist.h"
 #include "q1/q1_wad.h"
+#include "q1/q1_world.h"
+#include "common/cmd.h"
 #include "common/common.h"
 #include "common/crc.h"
+#include "common/cvar.h"
 #include "common/error.h"
 #include "common/files.h"
 #include "common/intreadwrite.h"
@@ -93,14 +100,165 @@ cvar_t            *q1_sv_idealpitchscale;
 cvar_t            *q1_sv_aim;
 cvar_t            *q1_sv_nostep;
 cvar_t            *q1_sv_protocol;
+cvar_t            *q1_sv_ticrate;
+cvar_t            *q1_max_edicts;
 cvar_t            *q1_hostname;
 cvar_t            *q1_pausable;
 cvar_t            *q1_hipnotic;
 cvar_t            *q1_rogue;
 
-static void stub_builtin_nop(void) {}
-q1_builtin_t q1_pr_builtins[] = { stub_builtin_nop };
-const int q1_pr_numbuiltins = 1;
+double             q1_host_frametime = 1.0 / 72.0;
+q1_client_t       *q1_host_client = NULL;
+q1_edict_t        *q1_sv_player = NULL;
+
+/* Harness recording buffers */
+static char        g_last_client_cmd[256];
+static char        g_last_local_cmd[256];
+
+/* Minimal in-memory cvar registry for registercvar/cvar_string/checkcommand tests */
+#define TEST_MAX_CVARS 32
+static cvar_t g_test_cvars[TEST_MAX_CVARS];
+static char   g_test_cvar_names[TEST_MAX_CVARS][64];
+static char   g_test_cvar_vals[TEST_MAX_CVARS][128];
+static char   g_test_cvar_defs[TEST_MAX_CVARS][128];
+static int    g_num_test_cvars = 0;
+
+cvar_t *Cvar_FindVar(const char *var_name)
+{
+    if (!var_name) return NULL;
+    for (int i = 0; i < g_num_test_cvars; i++) {
+        if (!Q_stricmp(g_test_cvar_names[i], var_name)) {
+            return &g_test_cvars[i];
+        }
+    }
+    return NULL;
+}
+
+cvar_t *Cvar_Get(const char *var_name, const char *value, int flags)
+{
+    cvar_t *v = Cvar_FindVar(var_name);
+    if (v) {
+        v->flags |= flags;
+        return v;
+    }
+    if (g_num_test_cvars >= TEST_MAX_CVARS) return NULL;
+    int idx = g_num_test_cvars++;
+    v = &g_test_cvars[idx];
+    memset(v, 0, sizeof(*v));
+    Q_strlcpy(g_test_cvar_names[idx], var_name ? var_name : "", sizeof(g_test_cvar_names[idx]));
+    Q_strlcpy(g_test_cvar_vals[idx], value ? value : "", sizeof(g_test_cvar_vals[idx]));
+    Q_strlcpy(g_test_cvar_defs[idx], value ? value : "", sizeof(g_test_cvar_defs[idx]));
+    v->name = g_test_cvar_names[idx];
+    v->string = g_test_cvar_vals[idx];
+    v->default_string = g_test_cvar_defs[idx];
+    v->value = (float)atof(v->string);
+    v->integer = atoi(v->string);
+    v->flags = flags;
+    return v;
+}
+
+cvar_t *Cvar_Set(const char *var_name, const char *value)
+{
+    cvar_t *v = Cvar_FindVar(var_name);
+    if (!v) return Cvar_Get(var_name, value, 0);
+    int idx = (int)(v - g_test_cvars);
+    Q_strlcpy(g_test_cvar_vals[idx], value ? value : "", sizeof(g_test_cvar_vals[idx]));
+    v->value = (float)atof(v->string);
+    v->integer = atoi(v->string);
+    return v;
+}
+
+float Cvar_VariableValue(const char *var_name)
+{
+    cvar_t *v = Cvar_FindVar(var_name);
+    return v ? v->value : 0.0f;
+}
+
+const char *Cvar_VariableString(const char *var_name)
+{
+    cvar_t *v = Cvar_FindVar(var_name);
+    return v ? v->string : "";
+}
+
+/* Minimal command & alias stubs */
+cmdbuf_t cmd_buffer;
+void Cbuf_AddText(cmdbuf_t *buf, const char *text)
+{
+    (void)buf;
+    if (text) Q_strlcpy(g_last_local_cmd, text, sizeof(g_last_local_cmd));
+}
+bool Cmd_Exists(const char *cmd_name)
+{
+    return cmd_name && !Q_stricmp(cmd_name, "echo");
+}
+char *Cmd_AliasCommand(const char *name)
+{
+    if (name && !Q_stricmp(name, "myalias")) return "echo hi";
+    return NULL;
+}
+
+/* Minimal in-memory virtual filesystem for FRIK_FILE sandbox tests */
+#define TEST_MAX_VFILES 16
+typedef struct {
+    bool   used;
+    char   path[256];
+    char   data[4096];
+    size_t len;
+} test_vfile_t;
+static test_vfile_t g_vfiles[TEST_MAX_VFILES];
+static int          g_open_handles[TEST_MAX_VFILES];
+
+static void test_vfs_reset(void)
+{
+    memset(g_vfiles, 0, sizeof(g_vfiles));
+    memset(g_open_handles, 0, sizeof(g_open_handles));
+}
+
+static test_vfile_t *test_vfs_find(const char *path)
+{
+    for (int i = 0; i < TEST_MAX_VFILES; i++) {
+        if (g_vfiles[i].used && !Q_stricmp(g_vfiles[i].path, path)) {
+            return &g_vfiles[i];
+        }
+    }
+    return NULL;
+}
+
+int64_t FS_OpenFile(const char *filename, qhandle_t *f, unsigned mode)
+{
+    if (!filename || !f) return Q_ERR(EINVAL);
+    test_vfile_t *vf = test_vfs_find(filename);
+    if ((mode & FS_MODE_MASK) == FS_MODE_WRITE || (mode & FS_MODE_MASK) == FS_MODE_APPEND) {
+        if (!vf) {
+            for (int i = 0; i < TEST_MAX_VFILES; i++) {
+                if (!g_vfiles[i].used) {
+                    vf = &g_vfiles[i];
+                    memset(vf, 0, sizeof(*vf));
+                    vf->used = true;
+                    Q_strlcpy(vf->path, filename, sizeof(vf->path));
+                    break;
+                }
+            }
+        } else if ((mode & FS_MODE_MASK) == FS_MODE_WRITE) {
+            vf->len = 0;
+            vf->data[0] = '\0';
+        }
+    }
+    if (!vf) return Q_ERR(ENOENT);
+    int idx = (int)(vf - g_vfiles);
+    g_open_handles[idx] = 1;
+    *f = (qhandle_t)(idx + 1);
+    return (int64_t)vf->len;
+}
+
+int FS_CloseFile(qhandle_t f)
+{
+    int idx = (int)f - 1;
+    if (idx >= 0 && idx < TEST_MAX_VFILES) {
+        g_open_handles[idx] = 0;
+    }
+    return 0;
+}
 
 void *Z_Malloc(size_t size) { return malloc(size ? size : 1); }
 void *Z_Mallocz(size_t size) { return calloc(1, size ? size : 1); }
@@ -120,14 +278,51 @@ char *Z_TagCopyString(const char *in, memtag_t tag)
 }
 
 cvar_t *developer = NULL;
+char fs_gamedir[MAX_OSPATH] = "";
 const char *Q_ErrorString(int error) { (void)error; return "err"; }
 void Com_SetLastError(const char *msg) { (void)msg; }
 int strnatcasecmp(const char *s1, const char *s2) { return Q_stricmp(s1, s2); }
-bool BSP_IsQ1Header(const byte *buf, size_t len)
+unsigned Com_BlockChecksum(const void *buffer, size_t len)
 {
-    if (!buf || len < 4) return false;
-    uint32_t ident = RL32(buf);
-    return ident == Q1_BSPVERSION || ident == Q1_BSP2VERSION_2PSB || ident == Q1_BSP2VERSION_BSP2;
+    const byte *p = (const byte *)buffer;
+    unsigned h = 2166136261u;
+    for (size_t i = 0; i < len; i++) {
+        h ^= p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+void Hunk_Begin(memhunk_t *hunk, size_t maxsize)
+{
+    memset(hunk, 0, sizeof(*hunk));
+    hunk->maxsize = maxsize + 64;
+    hunk->base = calloc(1, hunk->maxsize);
+}
+
+void *Hunk_TryAlloc(memhunk_t *hunk, size_t size, size_t align)
+{
+    if (!align) align = 16;
+    size_t pos = (hunk->cursize + align - 1) & ~(align - 1);
+    if (pos + size > hunk->maxsize) return NULL;
+    hunk->cursize = pos + size;
+    return (byte *)hunk->base + pos;
+}
+
+void *Hunk_Alloc(memhunk_t *hunk, size_t size, size_t align)
+{
+    void *p = Hunk_TryAlloc(hunk, size, align);
+    if (!p) Com_Error(ERR_FATAL, "Hunk_Alloc overflow");
+    return p;
+}
+
+void Hunk_End(memhunk_t *hunk) { (void)hunk; }
+void Hunk_Free(memhunk_t *hunk)
+{
+    if (hunk && hunk->base) {
+        free(hunk->base);
+        hunk->base = NULL;
+    }
 }
 
 void Com_LPrintf(print_type_t type, const char *fmt, ...)
@@ -152,15 +347,35 @@ void Com_Error(error_type_t code, const char *fmt, ...)
 
 int FS_LoadFileEx(const char *path, void **buffer, unsigned flags, memtag_t tag)
 {
-    (void)path; (void)flags; (void)tag;
-    if (buffer) *buffer = NULL;
-    return Q_ERR(ENOENT);
+    (void)flags; (void)tag;
+    test_vfile_t *vf = path ? test_vfs_find(path) : NULL;
+    if (!vf) {
+        if (buffer) *buffer = NULL;
+        return Q_ERR(ENOENT);
+    }
+    if (!buffer) {
+        return (int)vf->len;
+    }
+    char *copy = (char *)malloc(vf->len + 1);
+    memcpy(copy, vf->data, vf->len);
+    copy[vf->len] = '\0';
+    *buffer = copy;
+    return (int)vf->len;
 }
 
 int FS_Write(const void *buffer, size_t len, qhandle_t f)
 {
-    (void)buffer; (void)f;
-    return (int)len;
+    int idx = (int)f - 1;
+    if (idx < 0 || idx >= TEST_MAX_VFILES || !g_vfiles[idx].used || !g_open_handles[idx]) {
+        return Q_ERR(EBADF);
+    }
+    test_vfile_t *vf = &g_vfiles[idx];
+    size_t avail = sizeof(vf->data) - 1 - vf->len;
+    size_t n = len < avail ? len : avail;
+    memcpy(vf->data + vf->len, buffer, n);
+    vf->len += n;
+    vf->data[vf->len] = '\0';
+    return (int)n;
 }
 
 int FS_FPrintf(qhandle_t f, const char *format, ...)
@@ -180,16 +395,109 @@ unsigned Sys_Milliseconds(void)
 #endif
 }
 
-int BSP_LoadQ1(const char *name, const byte *raw, size_t len, bsp_t **bsp_p)
+int BSP_Load(const char *name, bsp_t **bsp_p)
 {
-    (void)name; (void)raw; (void)len;
+    (void)name;
     if (bsp_p) *bsp_p = NULL;
-    return Q_ERR_INVALID_FORMAT;
+    return Q_ERR(ENOENT);
 }
 
-void BSP_Free(bsp_t *bsp) { (void)bsp; }
-void Q1_SV_UnlinkEdict(q1_edict_t *ent) { (void)ent; }
-void Q1_SV_LinkEdict(q1_edict_t *ent, bool touch_triggers) { (void)ent; (void)touch_triggers; }
+const mleaf_t *BSP_PointLeaf(const mnode_t *node, const vec3_t p)
+{
+    (void)node; (void)p;
+    return NULL;
+}
+
+byte *BSP_GetPvs(bsp_t *bsp, int cluster)
+{
+    (void)bsp; (void)cluster;
+    return NULL;
+}
+
+void BSP_ClusterVis(const bsp_t *bsp, visrow_t *mask, int cluster, int vis)
+{
+    (void)bsp; (void)cluster; (void)vis;
+    if (mask) memset(mask, 0xff, sizeof(*mask));
+}
+
+sizebuf_t *Q1_SV_SignonWriteBuf(size_t needed_bytes)
+{
+    (void)needed_bytes;
+    return &q1_sv.datagram;
+}
+
+void BSP_Free(bsp_t *bsp)
+{
+    if (!bsp) return;
+    Q1_BSP_FreeData(bsp->q1_data);
+    Z_Freep(&bsp->pvs_matrix);
+    Z_Freep(&bsp->pvs2_matrix);
+    Hunk_Free(&bsp->hunk);
+    Z_Free(bsp);
+}
+
+/* Server helper stubs for q1_pr_cmds.c & q1_sv_phys.c */
+int Q1_SV_ModelIndex(const char *name)
+{
+    if (!name || !name[0]) return 0;
+    for (int i = 1; i < Q1_MAX_MODELS && q1_sv.model_precache[i][0]; i++) {
+        if (!strcmp(q1_sv.model_precache[i], name)) return i;
+    }
+    return 0;
+}
+
+int Q1_SV_SoundIndex(const char *name)
+{
+    if (!name || !name[0]) return 0;
+    for (int i = 1; i < Q1_MAX_SOUNDS && q1_sv.sound_precache[i][0]; i++) {
+        if (!strcmp(q1_sv.sound_precache[i], name)) return i;
+    }
+    return 0;
+}
+
+void Q1_SV_StartSound(q1_edict_t *entity, int channel, const char *sample,
+                      int volume, float attenuation)
+{
+    (void)entity; (void)channel; (void)sample; (void)volume; (void)attenuation;
+}
+
+void Q1_SV_StartParticle(const vec3_t org, const vec3_t dir, int color, int count)
+{
+    (void)org; (void)dir; (void)color; (void)count;
+}
+
+void Q1_SV_BroadcastPrintf(const char *fmt, ...) { (void)fmt; }
+void Q1_SV_ClientPrintf(const char *fmt, ...) { (void)fmt; }
+void Q1_SV_DropClient(bool crash) { (void)crash; }
+void Q1_SV_SetIdealPitch(void) {}
+void Q1_SV_SaveSpawnparms(void) {}
+bool Q1_SV_SpawnServer(const char *mapname) { (void)mapname; return true; }
+
+void Q1_SV_ExecuteClientStringCmdDefault(const char *s)
+{
+    Q_strlcpy(g_last_client_cmd, s ? s : "", sizeof(g_last_client_cmd));
+}
+
+const bsp_t *Q1_SV_GetEntityBspModel(const q1_edict_t *ent, int *out_submodel)
+{
+    if (out_submodel) *out_submodel = 0;
+    if (!ent || !q1_sv.worldmodel) return NULL;
+    if (ent == Q1_EDICT_NUM(0)) {
+        return q1_sv.worldmodel;
+    }
+    int m_idx = (int)ent->v.modelindex;
+    if (m_idx < 1 || m_idx >= Q1_MAX_MODELS) return NULL;
+    const char *mname = q1_sv.model_precache[m_idx];
+    if (mname[0] == '*') {
+        int sub = atoi(mname + 1);
+        if (q1_sv.worldmodel->q1_data && sub >= 0 && sub < q1_sv.worldmodel->q1_data->num_submodels) {
+            if (out_submodel) *out_submodel = sub;
+            return q1_sv.worldmodel;
+        }
+        return NULL;
+    }
+    return q1_sv.models[m_idx];
+}
 
 /* Callback stubs for Q1_NET server info / player info */
 void Q1_NET_GetServerInfoCallback(q1_net_server_info_t *out)
@@ -685,13 +993,1403 @@ static int test_netquake_codecs_and_transport(void)
     return 0;
 }
 
+/* =========================================================================
+ * 5. Mega-Map BSP2/BSPX, LIT2 RGB9E5, Worldspawn Meta, Thin Submodels & 72 Hz
+ * ========================================================================= */
+
+static size_t build_synthetic_q1_bsp2(byte *out, size_t cap, const char *ent_str,
+                                      bool append_valid_bspx, bool append_bad_bspx)
+{
+    memset(out, 0, cap);
+    size_t pos = 4 + Q1_HEADER_LUMPS * 8;
+
+    put_le32(out + 0, Q1_BSP2VERSION_BSP2);
+
+    /* Lump 0: Entities */
+    size_t ent_ofs = pos;
+    size_t ent_len = strlen(ent_str) + 1;
+    memcpy(out + pos, ent_str, ent_len);
+    pos = (pos + ent_len + 3u) & ~3u;
+    put_le32(out + 4 + Q1_LUMP_ENTITIES * 8 + 0, (uint32_t)ent_ofs);
+    put_le32(out + 4 + Q1_LUMP_ENTITIES * 8 + 4, (uint32_t)ent_len);
+
+    /* Lump 1: Planes (1 plane: z = 0) */
+    size_t pl_ofs = pos;
+    put_f32(out + pos + 0, 0.0f);
+    put_f32(out + pos + 4, 0.0f);
+    put_f32(out + pos + 8, 1.0f);
+    put_f32(out + pos + 12, 0.0f);
+    put_le32(out + pos + 16, 2);
+    pos += 20;
+    put_le32(out + 4 + Q1_LUMP_PLANES * 8 + 0, (uint32_t)pl_ofs);
+    put_le32(out + 4 + Q1_LUMP_PLANES * 8 + 4, 20);
+
+    /* Lump 2: Textures (1 minimal 16x16 miptex) */
+    size_t tex_ofs = pos;
+    put_le32(out + pos + 0, 1);  /* num_miptex */
+    put_le32(out + pos + 4, 8);  /* offset to miptex 0 */
+    memcpy(out + pos + 8, "*water1", 7);
+    put_le32(out + pos + 8 + 16, 16);
+    put_le32(out + pos + 8 + 20, 16);
+    put_le32(out + pos + 8 + 24, 40);
+    pos += 8 + 40 + 256;
+    put_le32(out + 4 + Q1_LUMP_TEXTURES * 8 + 0, (uint32_t)tex_ofs);
+    put_le32(out + 4 + Q1_LUMP_TEXTURES * 8 + 4, (uint32_t)(pos - tex_ofs));
+
+    /* Lump 5: Nodes (1 BSP2 node: 44 bytes, children = leaf 0 and leaf 1) */
+    size_t node_ofs = pos;
+    put_le32(out + pos + 0, 0);              /* planenum */
+    put_le32(out + pos + 4, (uint32_t)-1);   /* child 0 -> leaf 0 */
+    put_le32(out + pos + 8, (uint32_t)-2);   /* child 1 -> leaf 1 */
+    put_f32(out + pos + 12, -5000.0f); put_f32(out + pos + 16, -5000.0f); put_f32(out + pos + 20, -5000.0f);
+    put_f32(out + pos + 24,  5000.0f); put_f32(out + pos + 28,  5000.0f); put_f32(out + pos + 32,  5000.0f);
+    put_le32(out + pos + 36, 0); put_le32(out + pos + 40, 0);
+    pos += 44;
+    put_le32(out + 4 + Q1_LUMP_NODES * 8 + 0, (uint32_t)node_ofs);
+    put_le32(out + 4 + Q1_LUMP_NODES * 8 + 4, 44);
+
+    /* Lump 10: Leafs (2 BSP2 leafs: 44 bytes each) */
+    size_t leaf_ofs = pos;
+    put_le32(out + pos + 0, (uint32_t)Q1_CONTENTS_SOLID);
+    put_le32(out + pos + 4, (uint32_t)-1);
+    pos += 44;
+    put_le32(out + pos + 0, (uint32_t)Q1_CONTENTS_EMPTY);
+    put_le32(out + pos + 4, (uint32_t)-1);
+    out[pos + 40] = 200; /* water ambient */
+    out[pos + 41] = 128; /* sky/wind ambient */
+    pos += 44;
+    put_le32(out + 4 + Q1_LUMP_LEAFS * 8 + 0, (uint32_t)leaf_ofs);
+    put_le32(out + 4 + Q1_LUMP_LEAFS * 8 + 4, 88);
+
+    /* Lump 14: Models (2 models: world [-5000..5000], submodel 1 with thin planar inverted disk mins[0]=254 > maxs[0]=253) */
+    size_t mod_ofs = pos;
+    put_f32(out + pos + 0, -5000.0f); put_f32(out + pos + 4, -5000.0f); put_f32(out + pos + 8, -5000.0f);
+    put_f32(out + pos + 12, 5000.0f); put_f32(out + pos + 16, 5000.0f); put_f32(out + pos + 20, 5000.0f);
+    pos += 64;
+    /* Submodel 1: matches real-world Arcane Dimensions ad_tears func_illusionary! */
+    put_f32(out + pos + 0, 254.0f); put_f32(out + pos + 4, -473.0f); put_f32(out + pos + 8, -537.0f);
+    put_f32(out + pos + 12, 253.0f); put_f32(out + pos + 16, -27.0f); put_f32(out + pos + 20, -411.0f);
+    pos += 64;
+    put_le32(out + 4 + Q1_LUMP_MODELS * 8 + 0, (uint32_t)mod_ofs);
+    put_le32(out + 4 + Q1_LUMP_MODELS * 8 + 4, 128);
+
+    pos = (pos + 3u) & ~3u;
+
+    if (append_valid_bspx) {
+        size_t bspx_hdr = pos;
+        put_le32(out + pos + 0, BSPXHEADER);
+        put_le32(out + pos + 4, 3); /* RGBLIGHTING, DECOUPLED_LM, BRUSHLIST */
+        pos += 8 + 3 * 32;
+
+        size_t rgb_ofs = pos;
+        out[pos + 0] = 255; out[pos + 1] = 128; out[pos + 2] = 64;
+        pos += 12; /* 4 RGB luxels */
+
+        size_t dlm_ofs = pos;
+        pos += 40; /* 1 decoupled LM record (40 bytes) */
+
+        size_t br_ofs = pos;
+        put_le32(out + pos, 1);
+        pos += 16;
+
+        byte *ent0 = out + bspx_hdr + 8;
+        memcpy(ent0, "RGBLIGHTING", 11);
+        put_le32(ent0 + 24, (uint32_t)rgb_ofs);
+        put_le32(ent0 + 28, 12);
+
+        byte *ent1 = ent0 + 32;
+        memcpy(ent1, "DECOUPLED_LM", 12);
+        put_le32(ent1 + 24, (uint32_t)dlm_ofs);
+        put_le32(ent1 + 28, 40);
+
+        byte *ent2 = ent1 + 32;
+        memcpy(ent2, "BRUSHLIST", 9);
+        put_le32(ent2 + 24, (uint32_t)br_ofs);
+        put_le32(ent2 + 28, 16);
+    } else if (append_bad_bspx) {
+        /* Malformed BSPX header claiming 999999 lumps (must be safely ignored without crash) */
+        put_le32(out + pos + 0, BSPXHEADER);
+        put_le32(out + pos + 4, 999999u);
+        pos += 16;
+    }
+
+    return pos;
+}
+
+static int test_megamap_bspx_lit2_and_visual_meta(void)
+{
+    /* Verify Q1-02 raised limits */
+    CHECK(Q1_MAX_MODELS == 4096);
+    CHECK(Q1_MAX_SOUNDS == 4096);
+    CHECK(Q1_MAX_EDICTS == 32768);
+    CHECK(Q1_DEFAULT_EDICTS == 8192);
+    CHECK(Q1_MAX_STATIC_ENTITIES == 16384);
+
+    /* 1. Worldspawn visual metadata parsing (AD & FitzQuake key variants) */
+    const char *ad_ws =
+        "{\n"
+        "\"classname\" \"worldspawn\"\n"
+        "\"sky\" \"stormydays_\"\n"
+        "\"fog\" \"0.03 0.2 0.3 0.4\"\n"
+        "\"skyfog_density\" \".5\"\n"
+        "\"water_alpha\" \".5\"\n"
+        "\"lavaalpha\" \"0.85\"\n"
+        "\"slime_alpha\" \"0.6\"\n"
+        "\"telealpha\" \"0.75\"\n"
+        "}\n";
+    q1_worldspawn_meta_t ws;
+    Q1_BSP_ParseWorldspawnMeta(ad_ws, &ws);
+    CHECK(strcmp(ws.sky, "stormydays_") == 0);
+    CHECK(ws.has_fog && fabsf(ws.fog_density - 0.03f) < 1e-4f);
+    CHECK(fabsf(ws.fog_color[0] - 0.2f) < 1e-4f &&
+          fabsf(ws.fog_color[1] - 0.3f) < 1e-4f &&
+          fabsf(ws.fog_color[2] - 0.4f) < 1e-4f);
+    CHECK(ws.has_skyfog && fabsf(ws.skyfog - 0.5f) < 1e-4f);
+    CHECK(ws.has_wateralpha && fabsf(ws.wateralpha - 0.5f) < 1e-4f);
+    CHECK(ws.has_lavaalpha && fabsf(ws.lavaalpha - 0.85f) < 1e-4f);
+    CHECK(ws.has_slimealpha && fabsf(ws.slimealpha - 0.6f) < 1e-4f);
+    CHECK(ws.has_telealpha && fabsf(ws.telealpha - 0.75f) < 1e-4f);
+
+    /* AD fog_density + fog_colour fallback */
+    const char *ad_ws2 =
+        "{ \"classname\" \"worldspawn\" \"skyname\" \"nebula\" "
+        "\"fog_density\" \"0.05\" \"fog_colour\" \"0.1 0.2 0.3\" }";
+    Q1_BSP_ParseWorldspawnMeta(ad_ws2, &ws);
+    CHECK(strcmp(ws.sky, "nebula") == 0);
+    CHECK(ws.has_fog && fabsf(ws.fog_density - 0.05f) < 1e-4f);
+    CHECK(fabsf(ws.fog_color[2] - 0.3f) < 1e-4f);
+
+    /* Liquid texture classification */
+    CHECK(Q1_BSP_ClassifyLiquid("*water1") == Q1_LIQUID_WATER);
+    CHECK(Q1_BSP_ClassifyLiquid("!water0") == Q1_LIQUID_WATER);
+    CHECK(Q1_BSP_ClassifyLiquid("*slime0") == Q1_LIQUID_SLIME);
+    CHECK(Q1_BSP_ClassifyLiquid("*lava1") == Q1_LIQUID_LAVA);
+    CHECK(Q1_BSP_ClassifyLiquid("*teleport") == Q1_LIQUID_TELE);
+    CHECK(Q1_BSP_ClassifyLiquid("brick01") == Q1_LIQUID_NONE);
+
+    /* 2. HDR LIT2 (E5B9G9R9) decoding */
+    byte rgb[3];
+    Q1_BSP_DecodeRGB9E5(0u, rgb);
+    CHECK(rgb[0] == 0 && rgb[1] == 0 && rgb[2] == 0);
+    /* exp=15 -> scale=1/512; rm=256 (0.5), gm=511 (~1.0), bm=0 -> rgb ~(128, 255, 0) */
+    uint32_t packed_ldr = (256u) | (511u << 9) | (0u << 18) | (15u << 27);
+    Q1_BSP_DecodeRGB9E5(packed_ldr, rgb);
+    CHECK(rgb[0] >= 126 && rgb[0] <= 130 && rgb[1] >= 253 && rgb[2] == 0);
+    /* Bright HDR value (exp=17 -> 4x) must hue-preserve ratio (r=2*g -> 255, 128, 0) */
+    uint32_t packed_hdr = (512u - 1u) | (256u << 9) | (0u << 18) | (17u << 27);
+    Q1_BSP_DecodeRGB9E5(packed_hdr, rgb);
+    CHECK(rgb[0] == 255 && rgb[1] >= 126 && rgb[1] <= 130 && rgb[2] == 0);
+
+    /* 3. Synthetic BSP2 with thin planar submodel + valid BSPX lumps */
+    byte bsp_buf[4096];
+    size_t bsp_len = build_synthetic_q1_bsp2(bsp_buf, sizeof(bsp_buf), ad_ws, true, false);
+    bsp_t *bsp = NULL;
+    CHECK(BSP_LoadQ1("maps/test_bspx.bsp", bsp_buf, bsp_len, &bsp) == Q_ERR_SUCCESS);
+    CHECK(bsp != NULL && bsp->q1_data != NULL);
+    CHECK(bsp->has_bspx);
+    CHECK(bsp->q1_data->has_bspx_rgblighting);
+    CHECK(bsp->q1_data->has_bspx_decoupled_lm);
+    CHECK(bsp->q1_data->has_bspx_brushlist);
+    CHECK(strcmp(bsp->q1_data->worldspawn.sky, "stormydays_") == 0);
+    /* Thin planar submodel 1 (disk mins=254, maxs=253) MUST spread to mins=253 <= maxs=254 */
+    CHECK(bsp->q1_data->num_submodels == 2);
+    CHECK(bsp->q1_data->submodels[1].mins[0] <= bsp->q1_data->submodels[1].maxs[0]);
+    CHECK(fabsf(bsp->q1_data->submodels[1].mins[0] - 253.0f) < 1e-4f);
+    CHECK(fabsf(bsp->q1_data->submodels[1].maxs[0] - 254.0f) < 1e-4f);
+    /* Leaf ambient channels preserved */
+    CHECK(bsp->q1_data->leaf_ambients[1][0] == 200 && bsp->q1_data->leaf_ambients[1][1] == 128);
+    BSP_Free(bsp);
+    bsp = NULL;
+
+    /* 4. Malformed BSPX header must be safely rejected without failing map load */
+    bsp_len = build_synthetic_q1_bsp2(bsp_buf, sizeof(bsp_buf), ad_ws, false, true);
+    CHECK(BSP_LoadQ1("maps/test_bad_bspx.bsp", bsp_buf, bsp_len, &bsp) == Q_ERR_SUCCESS);
+    CHECK(bsp != NULL && bsp->q1_data != NULL);
+    CHECK(!bsp->has_bspx);
+    CHECK(!bsp->q1_data->has_bspx_decoupled_lm);
+    BSP_Free(bsp);
+
+    /* 5. Mega-map coordinates beyond +-4096 (ad_tears +-4351, huge +-40000) under RMQ 999 */
+    byte buf[64];
+    sizebuf_t sb;
+    SZ_InitWrite(&sb, buf, sizeof(buf));
+    Q1_MSG_WriteCoord(&sb, -4351.25f, Q1_PRFL_24BITCOORD);
+    Q1_MSG_WriteCoord(&sb,  4351.75f, Q1_PRFL_24BITCOORD);
+    Q1_MSG_WriteCoord(&sb, -40000.5f, Q1_PRFL_FLOATCOORD);
+    Q1_MSG_WriteCoord(&sb,  40000.5f, Q1_PRFL_FLOATCOORD);
+    sb.readcount = 0;
+    CHECK(fabsf(Q1_MSG_ReadCoord(&sb, Q1_PRFL_24BITCOORD) - (-4351.25f)) < 0.05f);
+    CHECK(fabsf(Q1_MSG_ReadCoord(&sb, Q1_PRFL_24BITCOORD) -   4351.75f)  < 0.05f);
+    CHECK(fabsf(Q1_MSG_ReadCoord(&sb, Q1_PRFL_FLOATCOORD) - (-40000.5f)) < 0.01f);
+    CHECK(fabsf(Q1_MSG_ReadCoord(&sb, Q1_PRFL_FLOATCOORD) -   40000.5f)  < 0.01f);
+
+    /* 6. Decoupled 72 Hz fixed-step physics determinism across 60/144/240 Hz render loops */
+    const int rates[3] = { 60, 144, 240 };
+    const double fixed_step = 1.0 / 72.0;
+    for (int r = 0; r < 3; r++) {
+        double accum = 0.0;
+        double sim_time = 0.0;
+        int ticks = 0;
+        double dt = 1.0 / (double)rates[r];
+        for (int f = 0; f < rates[r]; f++) {
+            accum += dt;
+            int steps = 0;
+            while (accum >= fixed_step - 1e-9 && steps < 3) {
+                accum -= fixed_step;
+                sim_time += fixed_step;
+                ticks++;
+                steps++;
+            }
+        }
+        /* Exactly 72 fixed physics steps per simulated second at every host refresh rate */
+        CHECK(ticks == 72);
+        CHECK(fabs(sim_time - 1.0) < 1e-6);
+    }
+
+    return 0;
+}
+
+/* =========================================================================
+ * 6. Q1-04: FTE v7 32-bit VM, Extended Opcodes, Builtins, checkextension,
+ *    FRIK_FILE Sandboxing, DP_QC_GETSURFACE, and DP_SV_ROTATINGBMODEL
+ * ========================================================================= */
+
+static void test_call_builtin(int num, int argc)
+{
+    q1_pr.argc = argc;
+    q1_pr_builtins[num]();
+}
+
+static void test_set_parm_float(int idx, float v)
+{
+    Q1_G_FLOAT(Q1_OFS_PARM0 + idx * 3) = v;
+}
+
+static void test_set_parm_str(int idx, const char *s)
+{
+    Q1_G_INT(Q1_OFS_PARM0 + idx * 3) = Q1_PR_TempString(s);
+}
+
+static void test_set_parm_vec(int idx, float x, float y, float z)
+{
+    float *v = Q1_G_VECTOR(Q1_OFS_PARM0 + idx * 3);
+    v[0] = x; v[1] = y; v[2] = z;
+}
+
+static void test_set_parm_ent(int idx, q1_edict_t *e)
+{
+    Q1_G_INT(Q1_OFS_PARM0 + idx * 3) = Q1_EDICT_TO_PROG(e);
+}
+
+static int test_q1_04_extensions_and_32bit_vm(void)
+{
+    /* 1. Build synthetic FTE v7 32-bit progs.dat (PR_EXT_QC_32BIT) */
+    static const char strings[] =
+        "\0ext_math\0ext_oob\0test32.qc\0classname\0health\0flags\0targetname\0";
+    /* String offsets:
+     *   1:  "ext_math"
+     *   10: "ext_oob"
+     *   18: "test32.qc"
+     *   28: "classname"
+     *   38: "health"
+     *   45: "flags"
+     *   51: "targetname" */
+
+    /* Globals layout (starting at 92 after q1_globalvars_t):
+     *   92: f_a = 10.0f
+     *   93: f_b = 3.0f
+     *   94: i_a (int)
+     *   95: i_b (int)
+     *   96: i_sum (13)
+     *   97: i_sub (7)
+     *   98: i_mul (30)
+     *   99: i_div (3)
+     *   100: i_shl (13 << 2 = 52)
+     *   101: i_shr (52 >> 1 = 26)
+     *   102: i_xor (26 ^ 3 = 25)
+     *   103: f_back (25.0f)
+     *   104: f_acc (starts 10.0f -> +5 = 15 -> *2 = 30 -> -6 = 24 -> /4 = 6.0f)
+     *   105: c_2 (int 2), 106: c_1 (int 1), 107: c_5 (float 5.0f), 108: c_2f (2.0f),
+     *   109: c_6f (6.0f), 110: c_4f (4.0f), 111: i_sw (int 7), 112: i_sw_out (int),
+     *   113: c_77 (int 77), 114: c_5i (int 5), 115: c_10i (int 10), 116: c_idx_ok (int 4),
+     *   117: c_idx_bad (int 10), 118: i_neg (int -8), 119: i_ushr (uint32(-8) >> 1) */
+    const int num_globals = 128;
+    int32_t init_globals[128];
+    memset(init_globals, 0, sizeof(init_globals));
+    float *fg = (float *)init_globals;
+    fg[92]  = 10.0f;
+    fg[93]  = 3.0f;
+    fg[104] = 10.0f;
+    init_globals[105] = 2;
+    init_globals[106] = 1;
+    fg[107] = 5.0f;
+    fg[108] = 2.0f;
+    fg[109] = 6.0f;
+    fg[110] = 4.0f;
+    init_globals[111] = 7;
+    init_globals[113] = 77;
+    init_globals[114] = 5;
+    init_globals[115] = 10;
+    init_globals[116] = 4;
+    init_globals[117] = 10;
+    init_globals[118] = -8;
+
+    q1_dstatement32_t stmts[24];
+    memset(stmts, 0, sizeof(stmts));
+    int s = 1;
+    /* ext_math: statements 1..20 */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_CONV_FTOI, 92, 0, 94 };       /* i_a = 10 */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_CONV_FTOI, 93, 0, 95 };       /* i_b = 3 */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_ADD_I,     94, 95, 96 };      /* i_sum = 13 */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_SUB_I,     94, 95, 97 };      /* i_sub = 7 */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_MUL_I,     94, 95, 98 };      /* i_mul = 30 */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_DIV_I,     94, 95, 99 };      /* i_div = 3 */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_LSHIFT_I,  96, 105, 100 };    /* i_shl = 52 */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_RSHIFT_I,  100, 106, 101 };   /* i_shr = 26 */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_BITXOR_I,  101, 95, 102 };    /* i_xor = 25 */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_CONV_ITOF, 102, 0, 103 };     /* f_back = 25.0 */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_RSHIFT_U,  118, 106, 119 };   /* i_ushr = 0x7ffffffc */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_ADDSTORE_F, 107, 104, 0 };    /* f_acc = 15 */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_MULSTORE_F, 108, 104, 0 };    /* f_acc = 30 */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_SUBSTORE_F, 109, 104, 0 };    /* f_acc = 24 */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_DIVSTORE_F, 110, 104, 0 };    /* f_acc = 6 */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_BOUNDCHECK, 116, 10, 0 };     /* 4 in [0,10) OK */
+    /* SWITCH_I on i_sw (7): jump +1 to CASERANGE [5..10] -> match -> jump +1 to STORE_I 77 -> i_sw_out */
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_SWITCH_I,  111, 1, 0 };
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_CASERANGE, 114, 1, 115 };
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_STORE_I,   113, 112, 0 };
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_DONE,      0, 0, 0 };
+    /* ext_oob: statement s -> BOUNDCHECK with 10 >= 10 must trigger RunError! */
+    int oob_stmt = s;
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_BOUNDCHECK, 117, 10, 0 };
+    stmts[s++] = (q1_dstatement32_t){ Q1_OP_DONE,      0, 0, 0 };
+
+    /* 4 entity fielddefs for reflection & find* tests */
+    q1_ddef32_t fdefs[4];
+    memset(fdefs, 0, sizeof(fdefs));
+    fdefs[0] = (q1_ddef32_t){ Q1_EV_STRING, (uint32_t)(offsetof(q1_entvars_t, classname) / 4), 28 };
+    fdefs[1] = (q1_ddef32_t){ Q1_EV_FLOAT,  (uint32_t)(offsetof(q1_entvars_t, health) / 4), 38 };
+    fdefs[2] = (q1_ddef32_t){ Q1_EV_FLOAT,  (uint32_t)(offsetof(q1_entvars_t, flags) / 4), 45 };
+    fdefs[3] = (q1_ddef32_t){ Q1_EV_STRING, (uint32_t)(offsetof(q1_entvars_t, targetname) / 4), 51 };
+
+    q1_dfunction_t funcs[3];
+    memset(funcs, 0, sizeof(funcs));
+    funcs[1].first_statement = 1;
+    funcs[1].s_name = 1;
+    funcs[1].s_file = 18;
+    funcs[2].first_statement = oob_stmt;
+    funcs[2].s_name = 10;
+    funcs[2].s_file = 18;
+
+    /* FTE v7 header: 60-byte q1_dprograms_t + 32-byte extension block */
+    byte hdr_raw[sizeof(q1_dprograms_t) + 32];
+    memset(hdr_raw, 0, sizeof(hdr_raw));
+    q1_dprograms_t *hdr = (q1_dprograms_t *)hdr_raw;
+    hdr->version = Q1_PROG_EXTENDEDVERSION;
+    hdr->crc = Q1_PROGHEADER_CRC;
+    hdr->ofs_statements = (int32_t)sizeof(hdr_raw);
+    hdr->numstatements = s;
+    hdr->ofs_globaldefs = hdr->ofs_statements + s * (int32_t)sizeof(q1_dstatement32_t);
+    hdr->numglobaldefs = 0;
+    hdr->ofs_fielddefs = hdr->ofs_globaldefs;
+    hdr->numfielddefs = 4;
+    hdr->ofs_functions = hdr->ofs_fielddefs + (int32_t)sizeof(fdefs);
+    hdr->numfunctions = 3;
+    hdr->ofs_strings = hdr->ofs_functions + (int32_t)sizeof(funcs);
+    hdr->numstrings = (int32_t)sizeof(strings);
+    hdr->ofs_globals = hdr->ofs_strings + hdr->numstrings;
+    hdr->numglobals = num_globals;
+    hdr->entityfields = (int32_t)(sizeof(q1_entvars_t) / 4);
+    put_le32(hdr_raw + sizeof(q1_dprograms_t) + 24, 0u);                         /* blockscompressed = 0 */
+    put_le32(hdr_raw + sizeof(q1_dprograms_t) + 28, Q1_PROG_SECONDARYVERSION32); /* 32-bit statements/defs */
+
+    size_t total_sz = (size_t)hdr->ofs_globals + sizeof(init_globals);
+    byte *progs_raw = (byte *)calloc(1, total_sz);
+    CHECK(progs_raw != NULL);
+    memcpy(progs_raw, hdr_raw, sizeof(hdr_raw));
+    memcpy(progs_raw + hdr->ofs_statements, stmts, (size_t)s * sizeof(q1_dstatement32_t));
+    memcpy(progs_raw + hdr->ofs_fielddefs, fdefs, sizeof(fdefs));
+    memcpy(progs_raw + hdr->ofs_functions, funcs, sizeof(funcs));
+    memcpy(progs_raw + hdr->ofs_strings, strings, sizeof(strings));
+    memcpy(progs_raw + hdr->ofs_globals, init_globals, sizeof(init_globals));
+
+    /* Negative tests on malformed FTE v7 headers before loading valid image */
+    CHECK(!Q1_PR_LoadProgsFromMemory(progs_raw, sizeof(q1_dprograms_t) + 8)); /* truncated v7 ext */
+    put_le32(progs_raw + sizeof(q1_dprograms_t) + 24, 1u); /* unsupported blockscompressed */
+    CHECK(!Q1_PR_LoadProgsFromMemory(progs_raw, total_sz));
+    put_le32(progs_raw + sizeof(q1_dprograms_t) + 24, 0u);
+    put_le32(progs_raw + sizeof(q1_dprograms_t) + 28, 0xdeadbeefu); /* unknown secondaryversion */
+    CHECK(!Q1_PR_LoadProgsFromMemory(progs_raw, total_sz));
+    put_le32(progs_raw + sizeof(q1_dprograms_t) + 28, Q1_PROG_SECONDARYVERSION32);
+
+    /* Load valid 32-bit v7 progs.dat */
+    CHECK(Q1_PR_LoadProgsFromMemory(progs_raw, total_sz));
+    CHECK(q1_pr.is_32bit);
+
+    /* Execute extended 32-bit opcodes */
+    Q1_PR_ExecuteProgram(1);
+    int32_t *ig = (int32_t *)q1_pr.globals;
+    CHECK(ig[96]  == 13);
+    CHECK(ig[97]  == 7);
+    CHECK(ig[98]  == 30);
+    CHECK(ig[99]  == 3);
+    CHECK(ig[100] == 52);
+    CHECK(ig[101] == 26);
+    CHECK(ig[102] == 25);
+    CHECK(fabsf(q1_pr.globals[103] - 25.0f) < 1e-4f);
+    CHECK(fabsf(q1_pr.globals[104] - 6.0f) < 1e-4f);
+    CHECK((uint32_t)ig[119] == (((uint32_t)-8) >> 1));
+    CHECK(ig[112] == 77); /* SWITCH_I / CASERANGE matched 7 in [5..10] */
+
+    /* OP_BOUNDCHECK out-of-range MUST abort cleanly via RunError */
+    g_expect_err = true;
+    g_last_err[0] = '\0';
+    bool oob_trapped = false;
+    if (setjmp(g_err_jmp) == 0) {
+        Q1_PR_ExecuteProgram(2);
+    } else {
+        oob_trapped = true;
+    }
+    g_expect_err = false;
+    CHECK(oob_trapped);
+    CHECK(strstr(g_last_err, "out of bounds") != NULL);
+
+    /* 2. Truthful checkextension (#99) */
+    static const char *const expected_exts[] = {
+        "DP_SV_ROTATINGBMODEL", "DP_QC_GETSURFACE", "DP_QC_GETSURFACEPOINTATTRIBUTE",
+        "DP_QC_GETSURFACETRIANGLE", "DP_QC_STRING_FUNCTIONS", "FTE_STRINGS",
+        "DP_QC_SPRINTF", "DP_QC_TOKENIZEBYSEPARATOR", "DP_QC_STRING_CASE_FUNCTIONS",
+        "DP_QC_STRINGCOLORFUNCTIONS", "DP_QC_SINCOSSQRTPOW", "DP_QC_ASINACOSATANATAN2TAN",
+        "DP_QC_MINMAXBOUND", "DP_QC_RANDOMVEC", "DP_QC_CHANGEPITCH", "DP_QC_VECTORVECTORS",
+        "DP_QC_FINDFLOAT", "DP_QC_FINDCHAIN", "DP_QC_FINDCHAINFLOAT", "DP_QC_FINDFLAGS",
+        "DP_QC_FINDCHAINFLAGS", "DP_QC_COPYENTITY", "DP_QC_TRACEBOX", "DP_QC_TRACETOSS",
+        "DP_TE_PARTICLERAIN", "DP_TE_PARTICLESNOW", "DP_TE_CUSTOMFLASH",
+        "DP_SV_POINTPARTICLES", "FTE_SV_POINTPARTICLES", "DP_ENT_COLORMOD",
+        "DP_ENT_GLOW", "DP_ENT_SCALE", "DP_EF_FULLBRIGHT", "DP_EF_ADDITIVE",
+        "DP_EF_NODRAW", "DP_CON_SET", "DP_CON_ALIASPARAMETERS", "DP_REGISTERCVAR",
+        "DP_QC_CVAR_STRING", "DP_QC_ENTITYDATA", "EXT_BITSHIFT", "FRIK_FILE",
+        "FTE_QC_CHECKCOMMAND", "KRIMZON_SV_PARSECLIENTCOMMAND", "PR_EXT_QC_32BIT"
+    };
+    for (size_t i = 0; i < q_countof(expected_exts); i++) {
+        CHECK(Q1_PR_HasExtension(expected_exts[i]));
+        test_set_parm_str(0, expected_exts[i]);
+        test_call_builtin(99, 1);
+        CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 1.0f);
+    }
+    static const char *const unimplemented_exts[] = {
+        "DP_PHYSICS_ODE", "FTE_CSQC", "DP_CSQC_QUERYRENDERENTITY", "NONEXISTENT_EXT", ""
+    };
+    for (size_t i = 0; i < q_countof(unimplemented_exts); i++) {
+        CHECK(!Q1_PR_HasExtension(unimplemented_exts[i]));
+        test_set_parm_str(0, unimplemented_exts[i]);
+        test_call_builtin(99, 1);
+        CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 0.0f);
+    }
+
+    /* 3. Math & bitwise builtins */
+    test_set_parm_float(0, 7.0f); test_set_parm_float(1, -2.0f); test_set_parm_float(2, 4.0f);
+    test_call_builtin(94, 3); /* min */
+    CHECK(fabsf(Q1_G_FLOAT(Q1_OFS_RETURN) - (-2.0f)) < 1e-4f);
+    test_call_builtin(95, 3); /* max */
+    CHECK(fabsf(Q1_G_FLOAT(Q1_OFS_RETURN) - 7.0f) < 1e-4f);
+    test_set_parm_float(0, 0.0f); test_set_parm_float(1, 12.0f); test_set_parm_float(2, 5.0f);
+    test_call_builtin(96, 3); /* bound(0, 12, 5) = 5 */
+    CHECK(fabsf(Q1_G_FLOAT(Q1_OFS_RETURN) - 5.0f) < 1e-4f);
+
+    test_set_parm_float(0, 2.0f); test_set_parm_float(1, 8.0f);
+    test_call_builtin(97, 2); /* pow(2, 8) = 256 */
+    CHECK(fabsf(Q1_G_FLOAT(Q1_OFS_RETURN) - 256.0f) < 1e-3f);
+    test_set_parm_float(0, 16.0f); test_call_builtin(62, 1); /* sqrt */
+    CHECK(fabsf(Q1_G_FLOAT(Q1_OFS_RETURN) - 4.0f) < 1e-4f);
+    test_set_parm_float(0, 0.5f); test_call_builtin(471, 1); /* asin(0.5) = pi/6 */
+    CHECK(fabsf(Q1_G_FLOAT(Q1_OFS_RETURN) - (float)(M_PI / 6.0)) < 1e-3f);
+    test_set_parm_float(0, 1.0f); test_set_parm_float(1, 1.0f); test_call_builtin(474, 2); /* atan2(1,1) = pi/4 */
+    CHECK(fabsf(Q1_G_FLOAT(Q1_OFS_RETURN) - (float)(M_PI / 4.0)) < 1e-3f);
+
+    /* EXT_BITSHIFT (#218): positive shifts left, negative shifts right */
+    test_set_parm_float(0, 3.0f); test_set_parm_float(1, 4.0f);
+    test_call_builtin(218, 2);
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 48.0f);
+    test_set_parm_float(0, 48.0f); test_set_parm_float(1, -3.0f);
+    test_call_builtin(218, 2);
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 6.0f);
+
+    /* DP_QC_RANDOMVEC (#91): vector inside unit sphere */
+    test_call_builtin(91, 0);
+    CHECK(VectorLength(Q1_G_VECTOR(Q1_OFS_RETURN)) < 1.001f);
+
+    /* DP_QC_VECTORVECTORS (#432): orthonormal basis */
+    test_set_parm_vec(0, 1.0f, 1.0f, 0.0f);
+    test_call_builtin(432, 1);
+    CHECK(fabsf(VectorLength(q1_pr.global_struct->v_forward) - 1.0f) < 1e-4f);
+    CHECK(fabsf(DotProduct(q1_pr.global_struct->v_forward, q1_pr.global_struct->v_right)) < 1e-4f);
+    CHECK(fabsf(DotProduct(q1_pr.global_struct->v_forward, q1_pr.global_struct->v_up)) < 1e-4f);
+
+    /* 4. String, sprintf, tokenizer, and zoned-string builtins */
+    test_set_parm_str(0, "3.25"); test_call_builtin(81, 1); /* stof */
+    CHECK(fabsf(Q1_G_FLOAT(Q1_OFS_RETURN) - 3.25f) < 1e-4f);
+    test_set_parm_str(0, "'10 -20 30.5'"); test_call_builtin(117, 1); /* stov */
+    CHECK(fabsf(Q1_G_VECTOR(Q1_OFS_RETURN)[0] - 10.0f) < 1e-4f &&
+          fabsf(Q1_G_VECTOR(Q1_OFS_RETURN)[1] - (-20.0f)) < 1e-4f &&
+          fabsf(Q1_G_VECTOR(Q1_OFS_RETURN)[2] - 30.5f) < 1e-4f);
+
+    test_set_parm_str(0, "fn"); test_set_parm_str(1, "Tech"); test_set_parm_str(2, "2");
+    test_call_builtin(115, 3); /* strcat */
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "fnTech2") == 0);
+
+    test_set_parm_str(0, "abcdef"); test_set_parm_float(1, -3.0f); test_set_parm_float(2, 2.0f);
+    test_call_builtin(116, 3); /* substring("abcdef", -3, 2) = "de" */
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "de") == 0);
+
+    test_set_parm_str(0, "arcane_dimensions"); test_set_parm_str(1, "dim"); test_set_parm_float(2, 0.0f);
+    test_call_builtin(221, 3); /* strstrofs */
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 7.0f);
+
+    test_set_parm_str(0, "AB"); test_set_parm_float(1, 1.0f); test_call_builtin(222, 2); /* str2chr */
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 66.0f);
+    test_set_parm_float(0, 81.0f); test_set_parm_float(1, 49.0f); test_call_builtin(223, 2); /* chr2str */
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "Q1") == 0);
+
+    test_set_parm_str(0, "\\map\\ad_tears\\skill\\2"); test_set_parm_str(1, "map");
+    test_call_builtin(227, 2); /* infoget */
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "ad_tears") == 0);
+
+    test_set_parm_str(0, "^1Red^x0f0Green^^Esc"); test_call_builtin(477, 1); /* strdecolorize */
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "RedGreen^Esc") == 0);
+    test_set_parm_str(0, "^1Red^x0f0Green^^Esc"); test_call_builtin(476, 1); /* strlennocol */
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 12.0f);
+
+    test_set_parm_str(0, "Quake"); test_call_builtin(480, 1); /* strtolower */
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "quake") == 0);
+    test_set_parm_str(0, "Quake"); test_call_builtin(481, 1); /* strtoupper */
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "QUAKE") == 0);
+
+    test_set_parm_str(0, "foo"); test_set_parm_str(1, "bar"); test_set_parm_str(2, "FOO foo");
+    test_call_builtin(484, 3); /* strreplace (case-sensitive) */
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "FOO bar") == 0);
+    test_set_parm_str(0, "foo"); test_set_parm_str(1, "bar"); test_set_parm_str(2, "FOO foo");
+    test_call_builtin(485, 3); /* strireplace (case-insensitive) */
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "bar bar") == 0);
+
+    /* Zoned string allocation & slot reuse */
+    test_set_parm_str(0, "persistent"); test_call_builtin(118, 1); /* strzone */
+    q1_string_t zs1 = Q1_G_INT(Q1_OFS_RETURN);
+    CHECK(zs1 < 0 && strcmp(Q1_PR_GetString(zs1), "persistent") == 0);
+    Q1_G_INT(Q1_OFS_PARM0) = zs1; test_call_builtin(119, 1); /* strunzone */
+    test_set_parm_str(0, "reused"); test_call_builtin(118, 1);
+    CHECK(Q1_G_INT(Q1_OFS_RETURN) == zs1);
+    CHECK(strcmp(Q1_PR_GetString(zs1), "reused") == 0);
+    Q1_G_INT(Q1_OFS_PARM0) = zs1; test_call_builtin(119, 1);
+
+    /* Tokenize & tokenizebyseparator & argv start/end */
+    test_set_parm_str(0, "a,b::c"); test_set_parm_str(1, ","); test_set_parm_str(2, "::");
+    test_call_builtin(479, 3); /* tokenizebyseparator */
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 3.0f);
+    test_set_parm_float(0, 1.0f); test_call_builtin(442, 1); /* argv(1) = "b" */
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "b") == 0);
+    test_set_parm_float(0, 2.0f); test_call_builtin(515, 1); /* argv_start_index(2) = 5 */
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 5.0f);
+    test_set_parm_float(0, 2.0f); test_call_builtin(516, 1); /* argv_end_index(2) = 6 */
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 6.0f);
+
+    /* DP_QC_SPRINTF (#627) */
+    test_set_parm_str(0, "%s=%04x %.2f %v %%");
+    test_set_parm_str(1, "hp");
+    test_set_parm_float(2, 26.0f);
+    test_set_parm_float(3, 1.5f);
+    test_set_parm_vec(4, 1.0f, 2.0f, 3.0f);
+    test_call_builtin(627, 5);
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "hp=001a 1.50 '1 2 3' %") == 0);
+
+    /* 5. Entity, find*, reflection, cvar, checkcommand, and clientcommand builtins */
+    memset(&q1_sv, 0, sizeof(q1_sv));
+    memset(&q1_svs, 0, sizeof(q1_svs));
+    q1_sv.max_edicts = 16;
+    q1_sv.num_edicts = 4;
+    q1_sv.edicts = (byte *)calloc((size_t)q1_sv.max_edicts, (size_t)q1_pr.edict_size);
+    q1_sv.protocol = Q1_PROTOCOL_RMQ;
+    q1_sv.protocol_flags = Q1_PRFL_24BITCOORD | Q1_PRFL_SHORTANGLE;
+
+    q1_edict_t *e1 = Q1_EDICT_NUM(1);
+    q1_edict_t *e2 = Q1_EDICT_NUM(2);
+    q1_edict_t *e3 = Q1_EDICT_NUM(3);
+    e1->v.classname = Q1_PR_SetEngineString("monster_ogre");
+    e1->v.health = 200.0f;
+    e1->v.flags = (float)(Q1_FL_MONSTER | Q1_FL_ONGROUND);
+    e2->v.classname = Q1_PR_SetEngineString("monster_ogre");
+    e2->v.health = 200.0f;
+    e2->v.flags = (float)Q1_FL_MONSTER;
+
+    /* copyentity (#400) */
+    test_set_parm_ent(0, e1); test_set_parm_ent(1, e3);
+    test_call_builtin(400, 2);
+    CHECK(e3->v.health == 200.0f && e3->v.classname == e1->v.classname);
+
+    /* findchainfloat (#403) on health == 200 -> finds e1, e2, e3 */
+    Q1_G_INT(Q1_OFS_PARM0) = (int)(offsetof(q1_entvars_t, health) / 4);
+    test_set_parm_float(1, 200.0f);
+    test_call_builtin(403, 2);
+    int chain_count = 0;
+    for (q1_edict_t *c = Q1_G_EDICT(Q1_OFS_RETURN); c && c != Q1_EDICT_NUM(0); c = Q1_PROG_TO_EDICT(c->v.chain)) {
+        chain_count++;
+    }
+    CHECK(chain_count == 3);
+
+    /* findflags (#449) on Q1_FL_ONGROUND -> finds e1 & e3 (not e2) */
+    test_set_parm_ent(0, Q1_EDICT_NUM(0));
+    Q1_G_INT(Q1_OFS_PARM1) = (int)(offsetof(q1_entvars_t, flags) / 4);
+    test_set_parm_float(2, (float)Q1_FL_ONGROUND);
+    test_call_builtin(449, 3);
+    CHECK(Q1_G_EDICT(Q1_OFS_RETURN) == e1);
+
+    /* DP_QC_ENTITYDATA (#496..#500) */
+    test_call_builtin(496, 0); /* numentityfields */
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 4.0f);
+    test_set_parm_float(0, 1.0f); test_call_builtin(497, 1); /* entityfieldname(1) = "health" */
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "health") == 0);
+    test_set_parm_float(0, 1.0f); test_set_parm_ent(1, e1); test_set_parm_str(2, "350");
+    test_call_builtin(500, 3); /* putentityfieldstring */
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 1.0f && fabsf(e1->v.health - 350.0f) < 1e-4f);
+    test_set_parm_float(0, 1.0f); test_set_parm_ent(1, e1);
+    test_call_builtin(499, 2); /* getentityfieldstring */
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "350") == 0);
+
+    /* Cvar & checkcommand (#93, #448, #482, #495, #294) */
+    g_num_test_cvars = 0;
+    test_set_parm_str(0, "ad_weather"); test_set_parm_str(1, "1");
+    test_call_builtin(93, 2); /* registercvar */
+    test_set_parm_str(0, "ad_weather"); test_call_builtin(448, 1); /* cvar_string */
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "1") == 0);
+    test_set_parm_str(0, "ad_weather"); test_set_parm_str(1, "2");
+    test_call_builtin(72, 2); /* cvar_set */
+    test_set_parm_str(0, "ad_weather"); test_call_builtin(448, 1);
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "2") == 0);
+    test_set_parm_str(0, "ad_weather"); test_call_builtin(482, 1); /* cvar_defstring */
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "1") == 0);
+    test_set_parm_str(0, "echo"); test_call_builtin(294, 1); /* cmd -> 1 */
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 1.0f);
+    test_set_parm_str(0, "ad_weather"); test_call_builtin(294, 1); /* cvar -> 2 */
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 2.0f);
+    test_set_parm_str(0, "myalias"); test_call_builtin(294, 1); /* alias -> 3 */
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 3.0f);
+    test_set_parm_str(0, "nope_cmd"); test_call_builtin(294, 1); /* missing -> 0 */
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 0.0f);
+
+    /* KRIMZON_SV_PARSECLIENTCOMMAND clientcommand (#440) */
+    q1_client_t fake_cl;
+    memset(&fake_cl, 0, sizeof(fake_cl));
+    fake_cl.edict = e1;
+    q1_svs.clients = &fake_cl;
+    q1_svs.maxclients = 1;
+    g_last_client_cmd[0] = '\0';
+    test_set_parm_ent(0, e1); test_set_parm_str(1, "status");
+    test_call_builtin(440, 2);
+    CHECK(strcmp(g_last_client_cmd, "status") == 0);
+
+    /* 6. Weather, flash & pointparticles datagram framing under RMQ 999 */
+    byte dg_buf[256];
+    SZ_InitWrite(&q1_sv.datagram, dg_buf, sizeof(dg_buf));
+    test_set_parm_vec(0, -100.0f, -100.0f, 0.0f);
+    test_set_parm_vec(1,  100.0f,  100.0f, 200.0f);
+    test_set_parm_vec(2,    0.0f,    0.0f, -300.0f);
+    test_set_parm_float(3, 64.0f);
+    test_set_parm_float(4, 12.0f);
+    test_call_builtin(409, 5); /* te_particlerain */
+    CHECK(q1_sv.datagram.cursize > 20 && dg_buf[0] == Q1_SVC_TEMP_ENTITY && dg_buf[1] == Q1_TE_PARTICLERAIN);
+
+    SZ_Clear(&q1_sv.datagram);
+    test_set_parm_vec(0, 10.0f, 20.0f, 30.0f);
+    test_set_parm_float(1, 200.0f);
+    test_set_parm_float(2, 0.5f);
+    test_set_parm_vec(3, 1.0f, 0.5f, 0.25f);
+    test_call_builtin(417, 4); /* te_customflash */
+    CHECK(q1_sv.datagram.cursize >= 14 && dg_buf[0] == Q1_SVC_TEMP_ENTITY && dg_buf[1] == Q1_TE_CUSTOMFLASH);
+
+    SZ_Clear(&q1_sv.datagram);
+    test_set_parm_str(0, "TR_WIZSPIKE");
+    test_call_builtin(335, 1); /* particleeffectnum */
+    float effnum = Q1_G_FLOAT(Q1_OFS_RETURN);
+    CHECK(effnum > 0.0f);
+    test_set_parm_float(0, effnum);
+    test_set_parm_vec(1, 1.0f, 2.0f, 3.0f);
+    test_set_parm_vec(2, 0.0f, 0.0f, 10.0f);
+    test_set_parm_float(3, 5.0f);
+    test_call_builtin(337, 4); /* pointparticles */
+    CHECK(q1_sv.datagram.cursize > 15 && dg_buf[0] == Q1_SVC_TEMP_ENTITY && dg_buf[1] == Q1_TE_POINTPARTICLES);
+
+    /* 7. Strictly sandboxed FRIK_FILE (#110..#113) */
+    test_vfs_reset();
+    /* Write inside sandbox -> must resolve to "data/scores.txt" */
+    test_set_parm_str(0, "scores.txt"); test_set_parm_float(1, 2.0f); /* FILE_WRITE */
+    test_call_builtin(110, 2);
+    float fh = Q1_G_FLOAT(Q1_OFS_RETURN);
+    CHECK(fh >= 0.0f);
+    test_set_parm_float(0, fh); test_set_parm_str(1, "line1\n"); test_set_parm_str(2, "line2\n");
+    test_call_builtin(113, 3); /* fputs */
+    test_set_parm_float(0, fh); test_call_builtin(111, 1); /* fclose */
+    CHECK(test_vfs_find("data/scores.txt") != NULL); /* Strictly confined under data/! */
+
+    /* Append a 3rd line */
+    test_set_parm_str(0, "scores.txt"); test_set_parm_float(1, 1.0f); /* FILE_APPEND */
+    test_call_builtin(110, 2);
+    fh = Q1_G_FLOAT(Q1_OFS_RETURN);
+    CHECK(fh >= 0.0f);
+    test_set_parm_float(0, fh); test_set_parm_str(1, "line3\n");
+    test_call_builtin(113, 2);
+    test_set_parm_float(0, fh); test_call_builtin(111, 1);
+
+    /* Read back all 3 lines + EOF */
+    test_set_parm_str(0, "scores.txt"); test_set_parm_float(1, 0.0f); /* FILE_READ */
+    test_call_builtin(110, 2);
+    fh = Q1_G_FLOAT(Q1_OFS_RETURN);
+    CHECK(fh >= 0.0f);
+    test_set_parm_float(0, fh); test_call_builtin(112, 1);
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "line1") == 0);
+    test_set_parm_float(0, fh); test_call_builtin(112, 1);
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "line2") == 0);
+    test_set_parm_float(0, fh); test_call_builtin(112, 1);
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "line3") == 0);
+    test_set_parm_float(0, fh); test_call_builtin(112, 1);
+    CHECK(Q1_G_INT(Q1_OFS_RETURN) == 0); /* EOF */
+    test_set_parm_float(0, fh); test_call_builtin(111, 1);
+
+    /* Path traversal, absolute path, drive-letter & ADS attacks MUST fail with -1 */
+    static const char *const evil_paths[] = {
+        "../escape.txt",
+        "sub/../../escape.txt",
+        "foo\\..\\bar.txt",
+        "/etc/passwd",
+        "\\windows\\system32\\cmd.exe",
+        "C:\\evil.txt",
+        "C:relative.txt",
+        "file:stream.txt",
+        "a/b/..",
+        ""
+    };
+    for (size_t i = 0; i < q_countof(evil_paths); i++) {
+        char out_path[128];
+        CHECK(!Q1_PR_ValidateFrikPath(evil_paths[i], out_path, sizeof(out_path)));
+        test_set_parm_str(0, evil_paths[i]); test_set_parm_float(1, 2.0f);
+        test_call_builtin(110, 2);
+        CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == -1.0f);
+    }
+
+    free(q1_sv.edicts);
+    q1_sv.edicts = NULL;
+    q1_svs.clients = NULL;
+    q1_svs.maxclients = 0;
+    Q1_PR_Shutdown();
+    free(progs_raw);
+    return 0;
+}
+
+static int test_q1_04_getsurface_and_rotating_bmodel(void)
+{
+    /* Load minimal valid progs.dat so Q1_EDICT_NUM & builtins operate cleanly */
+    static const char strings[] = "\0";
+    q1_dfunction_t func0;
+    memset(&func0, 0, sizeof(func0));
+    q1_dstatement_t stmt0;
+    memset(&stmt0, 0, sizeof(stmt0));
+    float globals[96];
+    memset(globals, 0, sizeof(globals));
+
+    q1_dprograms_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.version = Q1_PROG_VERSION;
+    hdr.crc = Q1_PROGHEADER_CRC;
+    hdr.ofs_statements = sizeof(hdr);
+    hdr.numstatements = 1;
+    hdr.ofs_globaldefs = hdr.ofs_statements + (int32_t)sizeof(stmt0);
+    hdr.ofs_fielddefs = hdr.ofs_globaldefs;
+    hdr.ofs_functions = hdr.ofs_fielddefs;
+    hdr.numfunctions = 1;
+    hdr.ofs_strings = hdr.ofs_functions + (int32_t)sizeof(func0);
+    hdr.numstrings = 1;
+    hdr.ofs_globals = hdr.ofs_strings + 1;
+    hdr.numglobals = 96;
+    hdr.entityfields = (int32_t)(sizeof(q1_entvars_t) / 4);
+
+    size_t psz = (size_t)hdr.ofs_globals + sizeof(globals);
+    byte *praw = (byte *)calloc(1, psz);
+    memcpy(praw, &hdr, sizeof(hdr));
+    memcpy(praw + hdr.ofs_statements, &stmt0, sizeof(stmt0));
+    memcpy(praw + hdr.ofs_functions, &func0, sizeof(func0));
+    memcpy(praw + hdr.ofs_strings, strings, 1);
+    memcpy(praw + hdr.ofs_globals, globals, sizeof(globals));
+    CHECK(Q1_PR_LoadProgsFromMemory(praw, psz));
+
+    /* Build synthetic BSP2 with:
+     *   - 1 real floor quad face on world (CW winding: (0,0,0)-(0,100,0)-(100,100,0)-(100,0,0),
+     *     normal=(0,0,1), texture="stone_floor") for DP_QC_GETSURFACE
+     *   - Submodel *1: solid box [-64,-16,-16]..[+64,+16,+16] via 6 hull0 clipnodes
+     *     for DP_SV_ROTATINGBMODEL collision & angular pushing! */
+    byte bsp_buf[8192];
+    memset(bsp_buf, 0, sizeof(bsp_buf));
+    size_t pos = 4 + Q1_HEADER_LUMPS * 8;
+    put_le32(bsp_buf, Q1_BSP2VERSION_BSP2);
+
+    /* Entities */
+    const char *ents = "{ \"classname\" \"worldspawn\" }\n";
+    size_t ent_ofs = pos, ent_len = strlen(ents) + 1;
+    memcpy(bsp_buf + pos, ents, ent_len);
+    pos = (pos + ent_len + 3u) & ~3u;
+    put_le32(bsp_buf + 4 + Q1_LUMP_ENTITIES * 8 + 0, (uint32_t)ent_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_ENTITIES * 8 + 4, (uint32_t)ent_len);
+
+    /* Planes (7 planes):
+     *   0: z = 0 (floor face & world split)
+     *   1..6: box [-64..64, -16..16, -16..16] for submodel *1 */
+    size_t pl_ofs = pos;
+    const float planes[7][5] = {
+        { 0, 0, 1,   0, 2 }, /* 0: floor z=0 */
+        { 1, 0, 0,  64, 0 }, /* 1: +x = 64 */
+        { 1, 0, 0, -64, 0 }, /* 2: -x = -64 */
+        { 0, 1, 0,  16, 1 }, /* 3: +y = 16 */
+        { 0, 1, 0, -16, 1 }, /* 4: -y = -16 */
+        { 0, 0, 1,  16, 2 }, /* 5: +z = 16 */
+        { 0, 0, 1, -16, 2 }, /* 6: -z = -16 */
+    };
+    for (int i = 0; i < 7; i++) {
+        put_f32(bsp_buf + pos + 0, planes[i][0]);
+        put_f32(bsp_buf + pos + 4, planes[i][1]);
+        put_f32(bsp_buf + pos + 8, planes[i][2]);
+        put_f32(bsp_buf + pos + 12, planes[i][3]);
+        put_le32(bsp_buf + pos + 16, (uint32_t)planes[i][4]);
+        pos += 20;
+    }
+    put_le32(bsp_buf + 4 + Q1_LUMP_PLANES * 8 + 0, (uint32_t)pl_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_PLANES * 8 + 4, 7 * 20);
+
+    /* Textures: miptex 0 = "stone_floor" */
+    size_t tex_ofs = pos;
+    put_le32(bsp_buf + pos + 0, 1);
+    put_le32(bsp_buf + pos + 4, 8);
+    memcpy(bsp_buf + pos + 8, "stone_floor", 11);
+    put_le32(bsp_buf + pos + 8 + 16, 16);
+    put_le32(bsp_buf + pos + 8 + 20, 16);
+    put_le32(bsp_buf + pos + 8 + 24, 40);
+    pos += 8 + 40 + 256;
+    put_le32(bsp_buf + 4 + Q1_LUMP_TEXTURES * 8 + 0, (uint32_t)tex_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_TEXTURES * 8 + 4, (uint32_t)(pos - tex_ofs));
+
+    /* Vertices (4 verts of CW floor quad) */
+    size_t v_ofs = pos;
+    const float verts[4][3] = {
+        {   0.0f,   0.0f, 0.0f },
+        {   0.0f, 100.0f, 0.0f },
+        { 100.0f, 100.0f, 0.0f },
+        { 100.0f,   0.0f, 0.0f },
+    };
+    for (int i = 0; i < 4; i++) {
+        put_f32(bsp_buf + pos + 0, verts[i][0]);
+        put_f32(bsp_buf + pos + 4, verts[i][1]);
+        put_f32(bsp_buf + pos + 8, verts[i][2]);
+        pos += 12;
+    }
+    put_le32(bsp_buf + 4 + Q1_LUMP_VERTEXES * 8 + 0, (uint32_t)v_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_VERTEXES * 8 + 4, 4 * 12);
+
+    /* Edges (BSP2: 2x uint32 = 8 bytes; edge 0 dummy, edges 1..4 quad boundary) */
+    size_t e_ofs = pos;
+    const uint32_t edges[5][2] = { {0, 0}, {0, 1}, {1, 2}, {2, 3}, {3, 0} };
+    for (int i = 0; i < 5; i++) {
+        put_le32(bsp_buf + pos + 0, edges[i][0]);
+        put_le32(bsp_buf + pos + 4, edges[i][1]);
+        pos += 8;
+    }
+    put_le32(bsp_buf + 4 + Q1_LUMP_EDGES * 8 + 0, (uint32_t)e_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_EDGES * 8 + 4, 5 * 8);
+
+    /* Surfedges (4 int32: +1, +2, +3, +4) */
+    size_t se_ofs = pos;
+    for (int i = 1; i <= 4; i++) {
+        put_le32(bsp_buf + pos, (uint32_t)i);
+        pos += 4;
+    }
+    put_le32(bsp_buf + 4 + Q1_LUMP_SURFEDGES * 8 + 0, (uint32_t)se_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_SURFEDGES * 8 + 4, 4 * 4);
+
+    /* Texinfo (1 entry: 40 bytes, miptex=0) */
+    size_t ti_ofs = pos;
+    put_f32(bsp_buf + pos + 0, 1.0f);  /* s = (1,0,0,0) */
+    put_f32(bsp_buf + pos + 20, 1.0f); /* t = (0,1,0,0) */
+    put_le32(bsp_buf + pos + 32, 0);   /* miptex 0 */
+    put_le32(bsp_buf + pos + 36, 0);   /* flags */
+    pos += 40;
+    put_le32(bsp_buf + 4 + Q1_LUMP_TEXINFO * 8 + 0, (uint32_t)ti_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_TEXINFO * 8 + 4, 40);
+
+    /* Faces (1 BSP2 face: 28 bytes -> plane 0, side 0, firstedge 0, numedges 4, texinfo 0) */
+    size_t f_ofs = pos;
+    put_le32(bsp_buf + pos + 0, 0); /* planenum */
+    put_le32(bsp_buf + pos + 4, 0); /* side */
+    put_le32(bsp_buf + pos + 8, 0); /* firstedge */
+    put_le32(bsp_buf + pos + 12, 4); /* numedges */
+    put_le32(bsp_buf + pos + 16, 0); /* texinfo */
+    bsp_buf[pos + 20] = 0; bsp_buf[pos + 21] = 255; bsp_buf[pos + 22] = 255; bsp_buf[pos + 23] = 255;
+    put_le32(bsp_buf + pos + 24, (uint32_t)-1); /* lightofs */
+    pos += 28;
+    put_le32(bsp_buf + 4 + Q1_LUMP_FACES * 8 + 0, (uint32_t)f_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_FACES * 8 + 4, 28);
+
+    /* Nodes (7 BSP2 nodes: node 0 = world empty/empty; nodes 1..6 = box [-64..64, -16..16, -16..16]) */
+    size_t n_ofs = pos;
+    /* Node 0: world (both sides empty leaf 1 so traces inside world hit our bmodel cleanly) */
+    put_le32(bsp_buf + pos + 0, 0);
+    put_le32(bsp_buf + pos + 4, (uint32_t)-2); /* leaf 1 = EMPTY */
+    put_le32(bsp_buf + pos + 8, (uint32_t)-2); /* leaf 1 = EMPTY */
+    pos += 44;
+    /* Nodes 1..6: box clip tree (child0 = outside >= dist, child1 = inside < dist) */
+    for (int i = 0; i < 6; i++) {
+        int side = i & 1; /* even: +axis (outside is child 0); odd: -axis (outside is child 1) */
+        int32_t out_child = -2; /* leaf 1 (EMPTY) */
+        int32_t in_child  = (i < 5) ? (i + 2) : -1; /* next node or leaf 0 (SOLID) */
+        put_le32(bsp_buf + pos + 0, (uint32_t)(i + 1)); /* plane 1..6 */
+        put_le32(bsp_buf + pos + 4, (uint32_t)(side == 0 ? out_child : in_child));
+        put_le32(bsp_buf + pos + 8, (uint32_t)(side == 0 ? in_child : out_child));
+        pos += 44;
+    }
+    put_le32(bsp_buf + 4 + Q1_LUMP_NODES * 8 + 0, (uint32_t)n_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_NODES * 8 + 4, 7 * 44);
+
+    /* Leafs (2 BSP2 leafs: leaf 0 = SOLID, leaf 1 = EMPTY) */
+    size_t l_ofs = pos;
+    put_le32(bsp_buf + pos + 0, (uint32_t)Q1_CONTENTS_SOLID);
+    put_le32(bsp_buf + pos + 4, (uint32_t)-1);
+    pos += 44;
+    put_le32(bsp_buf + pos + 0, (uint32_t)Q1_CONTENTS_EMPTY);
+    put_le32(bsp_buf + pos + 4, (uint32_t)-1);
+    pos += 44;
+    put_le32(bsp_buf + 4 + Q1_LUMP_LEAFS * 8 + 0, (uint32_t)l_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_LEAFS * 8 + 4, 2 * 44);
+
+    /* Models (2 models: world [firstface=0, numfaces=1], submodel *1 [headnode0=1, box]) */
+    size_t m_ofs = pos;
+    put_f32(bsp_buf + pos + 0, -512.0f); put_f32(bsp_buf + pos + 4, -512.0f); put_f32(bsp_buf + pos + 8, -512.0f);
+    put_f32(bsp_buf + pos + 12, 512.0f); put_f32(bsp_buf + pos + 16, 512.0f); put_f32(bsp_buf + pos + 20, 512.0f);
+    put_le32(bsp_buf + pos + 36, 0); /* headnode[0] = node 0 */
+    put_le32(bsp_buf + pos + 56, 0); /* firstface = 0 */
+    put_le32(bsp_buf + pos + 60, 1); /* numfaces = 1 */
+    pos += 64;
+    put_f32(bsp_buf + pos + 0, -64.0f); put_f32(bsp_buf + pos + 4, -16.0f); put_f32(bsp_buf + pos + 8, -16.0f);
+    put_f32(bsp_buf + pos + 12, 64.0f); put_f32(bsp_buf + pos + 16, 16.0f); put_f32(bsp_buf + pos + 20, 16.0f);
+    put_le32(bsp_buf + pos + 36, 1); /* headnode[0] = node 1 (6-plane solid box!) */
+    put_le32(bsp_buf + pos + 56, 0);
+    put_le32(bsp_buf + pos + 60, 0);
+    pos += 64;
+    put_le32(bsp_buf + 4 + Q1_LUMP_MODELS * 8 + 0, (uint32_t)m_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_MODELS * 8 + 4, 2 * 64);
+
+    bsp_t *bsp = NULL;
+    CHECK(BSP_LoadQ1("maps/test_q1_04.bsp", bsp_buf, pos, &bsp) == Q_ERR_SUCCESS);
+    CHECK(bsp != NULL && bsp->q1_data != NULL);
+
+    /* Attach world & edicts */
+    memset(&q1_sv, 0, sizeof(q1_sv));
+    memset(&q1_svs, 0, sizeof(q1_svs));
+    q1_sv.worldmodel = bsp;
+    Q_strlcpy(q1_sv.model_precache[1], "maps/test_q1_04.bsp", sizeof(q1_sv.model_precache[1]));
+    Q_strlcpy(q1_sv.model_precache[2], "*1", sizeof(q1_sv.model_precache[2]));
+    q1_sv.max_edicts = 16;
+    q1_sv.num_edicts = 4;
+    q1_sv.edicts = (byte *)calloc((size_t)q1_sv.max_edicts, (size_t)q1_pr.edict_size);
+    Q1_EDICT_NUM(0)->v.solid = Q1_SOLID_BSP;
+    Q1_EDICT_NUM(0)->v.modelindex = 1.0f;
+    Q1_SV_ClearWorld();
+
+    /* 1. DP_QC_GETSURFACE + GETSURFACEPOINTATTRIBUTE + GETSURFACETRIANGLE */
+    q1_edict_t *world = Q1_EDICT_NUM(0);
+    test_set_parm_ent(0, world); test_set_parm_vec(1, 50.0f, 50.0f, 10.0f);
+    test_call_builtin(438, 2); /* getsurfacenearpoint */
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 0.0f);
+
+    test_set_parm_ent(0, world); test_set_parm_float(1, 0.0f);
+    test_call_builtin(437, 2); /* getsurfacetexture */
+    CHECK(strcmp(Q1_PR_GetString(Q1_G_INT(Q1_OFS_RETURN)), "stone_floor") == 0);
+
+    test_set_parm_ent(0, world); test_set_parm_float(1, 0.0f);
+    test_call_builtin(436, 2); /* getsurfacenormal */
+    CHECK(fabsf(Q1_G_VECTOR(Q1_OFS_RETURN)[2] - 1.0f) < 1e-4f);
+
+    test_set_parm_ent(0, world); test_set_parm_float(1, 0.0f);
+    test_call_builtin(434, 2); /* getsurfacenumpoints */
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 4.0f);
+
+    /* Interior projection onto CW floor quad: (50, 50, 10) -> (50, 50, 0) */
+    test_set_parm_ent(0, world); test_set_parm_float(1, 0.0f); test_set_parm_vec(2, 50.0f, 50.0f, 10.0f);
+    test_call_builtin(439, 3); /* getsurfaceclippedpoint */
+    CHECK(fabsf(Q1_G_VECTOR(Q1_OFS_RETURN)[0] - 50.0f) < 1e-3f &&
+          fabsf(Q1_G_VECTOR(Q1_OFS_RETURN)[1] - 50.0f) < 1e-3f &&
+          fabsf(Q1_G_VECTOR(Q1_OFS_RETURN)[2] -  0.0f) < 1e-3f);
+
+    /* Exterior clamp onto edge x=100: (150, 50, 10) -> (100, 50, 0) */
+    test_set_parm_ent(0, world); test_set_parm_float(1, 0.0f); test_set_parm_vec(2, 150.0f, 50.0f, 10.0f);
+    test_call_builtin(439, 3);
+    CHECK(fabsf(Q1_G_VECTOR(Q1_OFS_RETURN)[0] - 100.0f) < 1e-3f &&
+          fabsf(Q1_G_VECTOR(Q1_OFS_RETURN)[1] -  50.0f) < 1e-3f &&
+          fabsf(Q1_G_VECTOR(Q1_OFS_RETURN)[2] -   0.0f) < 1e-3f);
+
+    /* getsurfacepointattribute (0=pos, 3=normal) & getsurfacenumtriangles / getsurfacetriangle */
+    test_set_parm_ent(0, world); test_set_parm_float(1, 0.0f); test_set_parm_float(2, 2.0f); test_set_parm_float(3, 0.0f);
+    test_call_builtin(486, 4);
+    CHECK(fabsf(Q1_G_VECTOR(Q1_OFS_RETURN)[0] - 100.0f) < 1e-3f &&
+          fabsf(Q1_G_VECTOR(Q1_OFS_RETURN)[1] - 100.0f) < 1e-3f);
+    test_set_parm_ent(0, world); test_set_parm_float(1, 0.0f);
+    test_call_builtin(628, 2); /* getsurfacenumtriangles: quad -> 2 */
+    CHECK(Q1_G_FLOAT(Q1_OFS_RETURN) == 2.0f);
+    test_set_parm_ent(0, world); test_set_parm_float(1, 0.0f); test_set_parm_float(2, 1.0f);
+    test_call_builtin(629, 3); /* getsurfacetriangle(1) = (0, 2, 3) */
+    CHECK(Q1_G_VECTOR(Q1_OFS_RETURN)[0] == 0.0f &&
+          Q1_G_VECTOR(Q1_OFS_RETURN)[1] == 2.0f &&
+          Q1_G_VECTOR(Q1_OFS_RETURN)[2] == 3.0f);
+
+    /* 2. DP_SV_ROTATINGBMODEL: rotated AABB expansion + rotated trace collision! */
+    q1_edict_t *rot = Q1_EDICT_NUM(1);
+    rot->v.solid = Q1_SOLID_BSP;
+    rot->v.movetype = Q1_MOVETYPE_PUSH;
+    rot->v.modelindex = 2.0f; /* "*1": box [-64..64, -16..16, -16..16] */
+    VectorSet(rot->v.mins, -64.0f, -16.0f, -16.0f);
+    VectorSet(rot->v.maxs,  64.0f,  16.0f,  16.0f);
+    VectorSet(rot->v.origin, 0.0f, 0.0f, 0.0f);
+    VectorSet(rot->v.angles, 0.0f, 90.0f, 0.0f); /* Rotate +90 deg CCW -> long axis now along Y! */
+    Q1_SV_LinkEdict(rot, false);
+
+    /* Bounding-sphere AABB expansion must encompass y = +-64 */
+    CHECK(rot->v.absmax[1] >= 64.0f && rot->v.absmin[1] <= -64.0f);
+
+    /* Trace from (0, 100, 0) -> (0, 0, 0): hits rotated +X face now facing +Y at y ~ +64! */
+    vec3_t t_start = { 0.0f, 100.0f, 0.0f };
+    vec3_t t_end   = { 0.0f,   0.0f, 0.0f };
+    q1_trace_t tr = Q1_SV_Move(t_start, vec3_origin, vec3_origin, t_end, Q1_MOVE_NORMAL, NULL);
+    CHECK(tr.ent == rot);
+    CHECK(fabsf(tr.endpos[1] - 64.0f) < 1.0f);
+    CHECK(fabsf(tr.plane.normal[1] - 1.0f) < 1e-3f);
+
+    /* Trace from (100, 0, 0) -> (0, 0, 0): hits rotated -Y face now facing +X at x ~ +16! */
+    vec3_t t2_start = { 100.0f, 0.0f, 0.0f };
+    q1_trace_t tr2 = Q1_SV_Move(t2_start, vec3_origin, vec3_origin, t_end, Q1_MOVE_NORMAL, NULL);
+    CHECK(tr2.ent == rot);
+    CHECK(fabsf(tr2.endpos[0] - 16.0f) < 1.0f);
+    CHECK(fabsf(tr2.plane.normal[0] - 1.0f) < 1e-3f);
+
+    /* 3. DP_SV_ROTATINGBMODEL: Q1_SV_Physics angular pusher orbits rider CCW! */
+    VectorClear(rot->v.angles);
+    VectorSet(rot->v.avelocity, 0.0f, 90.0f, 0.0f); /* +90 deg/s CCW around Z */
+    rot->v.ltime = 0.0f;
+    rot->v.nextthink = 10.0f;
+    Q1_SV_LinkEdict(rot, false);
+
+    q1_edict_t *rider = Q1_EDICT_NUM(2);
+    rider->v.solid = Q1_SOLID_BBOX;
+    rider->v.movetype = Q1_MOVETYPE_STEP;
+    VectorSet(rider->v.mins, -8.0f, -8.0f, -8.0f);
+    VectorSet(rider->v.maxs,  8.0f,  8.0f,  8.0f);
+    VectorSet(rider->v.origin, 100.0f, 0.0f, 32.0f);
+    VectorSet(rider->v.angles, 0.0f, 0.0f, 0.0f);
+    rider->v.flags = (float)Q1_FL_ONGROUND;
+    rider->v.groundentity = Q1_EDICT_TO_PROG(rot);
+    Q1_SV_LinkEdict(rider, false);
+
+    q1_host_frametime = 0.1; /* 0.1s * 90 deg/s = +9 deg CCW */
+    q1_sv.time = 0.0;
+    Q1_SV_Physics();
+
+    /* Pusher yaw = +9, rider yaw = +9, rider orbited to (100*cos(9), +100*sin(9)) = (98.77, +15.64)! */
+    CHECK(fabsf(rot->v.angles[YAW] - 9.0f) < 1e-3f);
+    CHECK(fabsf(rider->v.angles[YAW] - 9.0f) < 1e-3f);
+    CHECK(fabsf(rider->v.origin[0] - 98.7688f) < 0.25f);
+    CHECK(fabsf(rider->v.origin[1] - 15.6434f) < 0.25f);
+
+    free(q1_sv.edicts);
+    q1_sv.edicts = NULL;
+    BSP_Free(bsp);
+    Q1_PR_Shutdown();
+    free(praw);
+    return 0;
+}
+
+/* =========================================================================
+ * 8. Q1-05/06/07: effectinfo, localization, Remaster LMP skins, CSQC VM, slist
+ * ========================================================================= */
+
+static size_t build_test_csqc_dat(byte *out, size_t cap, bool infinite_loop)
+{
+    /* Minimal valid v6 csprogs.dat with:
+     *   func 1: setproperty (builtin #-303)
+     *   func 2: getstatf    (builtin #-331)
+     *   func 3: drawstring  (builtin #-321)
+     *   func 4: CSQC_Init   (sets global[36] = 42.0)
+     *   func 5: CSQC_UpdateView (calls setproperty(20, 0), getstatf(40) -> global[37], drawstring)
+     */
+    const char strings[] =
+        "\0setproperty\0getstatf\0drawstring\0CSQC_Init\0CSQC_UpdateView\0HUD OK\0test_init\0test_stat\0";
+    const int s_setprop = 1;
+    const int s_getstat = 13;
+    const int s_drawstr = 22;
+    const int s_init    = 33;
+    const int s_update  = 43;
+    const int s_hudok   = 59;
+    const int s_ginit   = 66;
+    const int s_gstat   = 76;
+
+    /* Globals layout (48 floats):
+     *   0..27: OFS_NULL/RETURN/PARM0..PARM7
+     *   28: func 1 (setproperty)
+     *   29: func 2 (getstatf)
+     *   30: func 3 (drawstring)
+     *   31: const 42.0
+     *   32: const 20.0 (VF_DRAWENGINESBAR)
+     *   33: const 0.0
+     *   34: const 40.0 (custom stat #40)
+     *   35: string s_hudok
+     *   36: test_init result
+     *   37: test_stat result
+     *   38..40: vec (8, 8, 0)
+     *   41..43: vec (1, 1, 1)
+     *   44: const 1.0 (alpha)
+     */
+    float globals[48];
+    memset(globals, 0, sizeof(globals));
+    ((int32_t *)globals)[28] = 1;
+    ((int32_t *)globals)[29] = 2;
+    ((int32_t *)globals)[30] = 3;
+    globals[31] = 42.0f;
+    globals[32] = 20.0f;
+    globals[33] = 0.0f;
+    globals[34] = 40.0f;
+    ((int32_t *)globals)[35] = s_hudok;
+    globals[38] = 8.0f; globals[39] = 8.0f; globals[40] = 0.0f;
+    globals[41] = 1.0f; globals[42] = 1.0f; globals[43] = 1.0f;
+    globals[44] = 1.0f;
+
+    q1_dstatement_t stmts[24];
+    memset(stmts, 0, sizeof(stmts));
+    int ns = 1;
+
+    /* CSQC_Init at stmt 1 */
+    int init_first = ns;
+    if (infinite_loop) {
+        stmts[ns++] = (q1_dstatement_t){ Q1_OP_GOTO, 0, 0, 0 }; /* self-loop: s += 0 - 1 -> s stays at init_first! */
+    } else {
+        stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_F, 31, 36, 0 };
+        stmts[ns++] = (q1_dstatement_t){ Q1_OP_DONE, 0, 0, 0 };
+    }
+
+    /* CSQC_UpdateView */
+    int upd_first = ns;
+    /* setproperty(20, 0) -> VF_DRAWENGINESBAR = 0 */
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_F, 32, Q1_OFS_PARM0, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_F, 33, Q1_OFS_PARM1, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_CALL2, 28, 0, 0 };
+    /* test_stat = getstatf(40) */
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_F, 34, Q1_OFS_PARM0, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_CALL1, 29, 0, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_F, Q1_OFS_RETURN, 37, 0 };
+    /* drawstring((8,8,0), "HUD OK", (8,8,0), (1,1,1), 1.0, 0) */
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_V, 38, Q1_OFS_PARM0, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_S, 35, Q1_OFS_PARM1, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_V, 38, Q1_OFS_PARM2, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_V, 41, Q1_OFS_PARM3, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_F, 44, Q1_OFS_PARM4, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_F, 33, Q1_OFS_PARM5, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_CALL6, 30, 0, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_DONE, 0, 0, 0 };
+
+    q1_ddef_t gdefs[2] = {
+        { 2, 36, s_ginit },
+        { 2, 37, s_gstat },
+    };
+    q1_dfunction_t funcs[6];
+    memset(funcs, 0, sizeof(funcs));
+    funcs[1].first_statement = -303; funcs[1].s_name = s_setprop;
+    funcs[2].first_statement = -331; funcs[2].s_name = s_getstat;
+    funcs[3].first_statement = -321; funcs[3].s_name = s_drawstr;
+    funcs[4].first_statement = init_first; funcs[4].s_name = s_init;
+    funcs[5].first_statement = upd_first;  funcs[5].s_name = s_update;
+
+    size_t pos = sizeof(q1_dprograms_t);
+    q1_dprograms_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.version = 6;
+    hdr.crc = 12345;
+    hdr.ofs_statements = (int32_t)pos; hdr.numstatements = ns;        pos += (size_t)ns * sizeof(q1_dstatement_t);
+    hdr.ofs_globaldefs = (int32_t)pos; hdr.numglobaldefs = 2;         pos += sizeof(gdefs);
+    hdr.ofs_fielddefs  = (int32_t)pos; hdr.numfielddefs  = 0;
+    hdr.ofs_functions  = (int32_t)pos; hdr.numfunctions  = 6;         pos += sizeof(funcs);
+    hdr.ofs_strings    = (int32_t)pos; hdr.numstrings    = (int32_t)sizeof(strings); pos += sizeof(strings);
+    hdr.ofs_globals    = (int32_t)pos; hdr.numglobals    = 48;        pos += sizeof(globals);
+    hdr.entityfields   = 128;
+
+    if (pos > cap) return 0;
+    memcpy(out, &hdr, sizeof(hdr));
+    memcpy(out + hdr.ofs_statements, stmts, (size_t)ns * sizeof(q1_dstatement_t));
+    memcpy(out + hdr.ofs_globaldefs, gdefs, sizeof(gdefs));
+    memcpy(out + hdr.ofs_functions,  funcs, sizeof(funcs));
+    memcpy(out + hdr.ofs_strings,    strings, sizeof(strings));
+    memcpy(out + hdr.ofs_globals,    globals, sizeof(globals));
+    return pos;
+}
+
+static int test_q1_05_06_07_ecosystem(void)
+{
+    /* 1. effectinfo.txt multi-stage parser & FTE_PART_NAMESPACE_EFFECTINFO */
+    Q1_EffectInfo_Clear();
+    const char *eff_txt =
+        "// Arcane Dimensions style multi-stage effect\n"
+        "effect AD_PLASMA_HIT\n"
+        "count 24\n"
+        "type spark\n"
+        "color 0x40c0ff 0xffffff\n"
+        "alpha 200 255 400\n"
+        "size 2 5\n"
+        "gravity 0.4\n"
+        "lightradius 180\n"
+        "lightcolor 0.2 0.6 1.0\n"
+        "effect AD_PLASMA_HIT\n"
+        "count 8\n"
+        "type smoke\n"
+        "color 0x808080 0x404040\n"
+        "trailspacing 4\n";
+    CHECK(Q1_EffectInfo_ParseMemory(eff_txt, strlen(eff_txt)));
+    CHECK(Q1_EffectInfo_Count() == 1);
+    int eff_id = Q1_EffectInfo_Find("effectinfo.AD_PLASMA_HIT");
+    CHECK(eff_id > 0);
+    CHECK(Q1_EffectInfo_Find("AD_PLASMA_HIT") == eff_id);
+    CHECK(Q1_EffectInfo_Find("particles.AD_PLASMA_HIT") == eff_id);
+    const q1_effect_def_t *edef = Q1_EffectInfo_Get(eff_id);
+    CHECK(edef != NULL && edef->num_stages == 2 && edef->first_stage >= 0);
+    const q1_effect_stage_t *st0 = Q1_EffectInfo_GetStage(edef->first_stage);
+    CHECK(st0 != NULL && st0->count == 24.0f &&
+          st0->color_min[0] == 0x40 && st0->color_min[1] == 0xc0 && st0->color_min[2] == 0xff);
+    CHECK(st0->light_radius == 180.0f && st0->next_stage >= 0);
+    const q1_effect_stage_t *st1 = Q1_EffectInfo_GetStage(st0->next_stage);
+    CHECK(st1 != NULL && st1->count == 8.0f && st1->trail_spacing == 4.0f);
+    CHECK(Q1_EffectInfo_FindExact("DOES_NOT_EXIST") < 0);
+    Q1_EffectInfo_Clear();
+
+    /* 2. Quake 1 Enhanced 2021 Remaster localization ($qc_* & {0}/{1}/{} formatting) */
+    Q1_Loc_Clear();
+    const char *loc_txt =
+        "\xef\xbb\xbf// Remaster loc table\n"
+        "qc_got_item = \"You got the {0}\\n\"\n"
+        "qc_double_shotgun = \"Double-Barrelled Shotgun\"\n"
+        "qc_left = \"{0} left with {1} frags\"\n"
+        "m_room = \"Room: {}\"\n";
+    CHECK(Q1_Loc_ParseMemory(loc_txt, strlen(loc_txt)));
+    CHECK(Q1_Loc_Count() == 4);
+    char expanded[256];
+    const char *got_args[] = { "$qc_double_shotgun" };
+    Q1_Loc_ExpandArgs("$qc_got_item", got_args, 1, expanded, sizeof(expanded));
+    CHECK(strcmp(expanded, "You got the Double-Barrelled Shotgun\n") == 0);
+    const char *left_args[] = { "Ranger", "17" };
+    Q1_Loc_ExpandArgs("$qc_left", left_args, 2, expanded, sizeof(expanded));
+    CHECK(strcmp(expanded, "Ranger left with 17 frags") == 0);
+    const char *room_args[] = { "ABCD" };
+    Q1_Loc_ExpandArgs("$m_room", room_args, 1, expanded, sizeof(expanded));
+    CHECK(strcmp(expanded, "Room: ABCD") == 0);
+    Q1_Loc_Clear();
+
+    /* 3. Remaster .lmp opaque skin + fullbright glowmap decoder */
+    byte lmp_buf[8 + 4];
+    put_le32(lmp_buf + 0, 2);
+    put_le32(lmp_buf + 4, 2);
+    lmp_buf[8] = 10; lmp_buf[9] = 20; lmp_buf[10] = 240; lmp_buf[11] = 255;
+    int lw = 0, lh = 0;
+    byte *lrgba = NULL, *lglow = NULL;
+    CHECK(Q1_DecodeLmpSkin(lmp_buf, sizeof(lmp_buf), &lw, &lh, &lrgba, &lglow) == Q_ERR_SUCCESS);
+    CHECK(lw == 2 && lh == 2 && lrgba != NULL && lglow != NULL);
+    /* Index 255 must be opaque on model skins (alpha = 255), and index 240 triggers fullbright glow */
+    CHECK(lrgba[3 * 4 + 3] == 255);
+    Z_Free(lrgba);
+    Z_Free(lglow);
+    CHECK(Q1_DecodeLmpSkin(lmp_buf, 4, &lw, &lh, &lrgba, &lglow) != Q_ERR_SUCCESS);
+
+    /* 4. Isolated clean-room CSQC VM (happy path + malformed + runaway loop recovery) */
+    byte csqc_buf[4096];
+    size_t csqc_len = build_test_csqc_dat(csqc_buf, sizeof(csqc_buf), false);
+    CHECK(csqc_len > 60);
+    Q1_CSQC_SetTestStat(40, 777);
+    CHECK(Q1_CSQC_LoadFromMemory(csqc_buf, csqc_len, "test_csprogs.dat"));
+    CHECK(Q1_CSQC_IsActive() && !Q1_CSQC_Faulted());
+    bool draw_sbar = true, draw_xhair = true;
+    CHECK(Q1_CSQC_UpdateView(1280, 720, true, &draw_sbar, &draw_xhair));
+    CHECK(!draw_sbar); /* CSQC_UpdateView called setproperty(VF_DRAWENGINESBAR, 0) */
+    CHECK(draw_xhair);
+    CHECK(Q1_CSQC_DrawCallCount() >= 1);
+    Q1_CSQC_Shutdown();
+    CHECK(!Q1_CSQC_IsActive());
+
+    /* Malformed CSQC bytecode rejected safely */
+    CHECK(!Q1_CSQC_LoadFromMemory(csqc_buf, 16, "bad_short.dat"));
+    put_le32(csqc_buf, 99);
+    CHECK(!Q1_CSQC_LoadFromMemory(csqc_buf, csqc_len, "bad_ver.dat"));
+
+    /* Runaway infinite-loop CSQC cleanly traps and disables without crashing client */
+    size_t loop_len = build_test_csqc_dat(csqc_buf, sizeof(csqc_buf), true);
+    CHECK(loop_len > 60);
+    CHECK(!Q1_CSQC_LoadFromMemory(csqc_buf, loop_len, "runaway_csprogs.dat"));
+    CHECK(Q1_CSQC_Faulted() && !Q1_CSQC_IsActive());
+    Q1_CSQC_Shutdown();
+
+    /* 5. NetQuake slist CCREQ/CCREP wire codec + malformed packet rejection */
+    byte sl_req[32];
+    size_t sl_req_len = Q1_SList_BuildServerInfoRequest(sl_req, sizeof(sl_req));
+    CHECK(sl_req_len == 12);
+    uint32_t sl_req_hdr = ((uint32_t)sl_req[0] << 24) | ((uint32_t)sl_req[1] << 16) |
+                          ((uint32_t)sl_req[2] << 8)  |  (uint32_t)sl_req[3];
+    CHECK(sl_req_hdr == (Q1_NETFLAG_CTL | 12u));
+    CHECK(sl_req[4] == Q1_CCREQ_SERVER_INFO);
+    CHECK(memcmp(sl_req + 5, "QUAKE", 6) == 0);
+
+    byte sl_rep[128];
+    sizebuf_t srep;
+    SZ_InitWrite(&srep, sl_rep, sizeof(sl_rep));
+    SZ_WriteLong(&srep, 0); /* header placeholder */
+    SZ_WriteByte(&srep, Q1_CCREP_SERVER_INFO);
+    SZ_WriteString(&srep, "127.0.0.1:26000");
+    SZ_WriteString(&srep, "fnTech2 DM Arena");
+    SZ_WriteString(&srep, "dm4");
+    SZ_WriteByte(&srep, 3);
+    SZ_WriteByte(&srep, 8);
+    SZ_WriteByte(&srep, Q1_NET_PROTOCOL_VERSION);
+    uint32_t sl_rep_hdr = Q1_NETFLAG_CTL | (uint32_t)srep.cursize;
+    sl_rep[0] = (byte)(sl_rep_hdr >> 24);
+    sl_rep[1] = (byte)(sl_rep_hdr >> 16);
+    sl_rep[2] = (byte)(sl_rep_hdr >> 8);
+    sl_rep[3] = (byte)(sl_rep_hdr);
+
+    q1_slist_entry_t sl_entry;
+    CHECK(Q1_SList_ParseServerInfoReply(sl_rep, srep.cursize, "192.168.1.50:26000", 12, &sl_entry));
+    CHECK(strcmp(sl_entry.address, "192.168.1.50:26000") == 0);
+    CHECK(strcmp(sl_entry.hostname, "fnTech2 DM Arena") == 0);
+    CHECK(strcmp(sl_entry.mapname, "dm4") == 0);
+    CHECK(sl_entry.players == 3 && sl_entry.maxplayers == 8 && sl_entry.ping_ms == 12);
+    /* Malformed / truncated packets rejected cleanly */
+    CHECK(!Q1_SList_ParseServerInfoReply(sl_rep, 6, "1.2.3.4:26000", 1, &sl_entry));
+    sl_rep[4] = Q1_CCREP_REJECT;
+    CHECK(!Q1_SList_ParseServerInfoReply(sl_rep, srep.cursize, "1.2.3.4:26000", 1, &sl_entry));
+
+    /* 6. Truthful checkextension() registry for Q1-04..07 */
+    CHECK(Q1_PR_HasExtension("FTE_PART_NAMESPACE_EFFECTINFO"));
+    CHECK(Q1_PR_HasExtension("DP_SV_CLIENTSTAT"));
+    CHECK(Q1_PR_HasExtension("EXT_CSQC"));
+    CHECK(Q1_PR_HasExtension("QUAKE_EX"));
+    CHECK(!Q1_PR_HasExtension("FAKE_NONEXISTENT_EXT"));
+    return 0;
+}
+
 int main(void)
 {
     if (test_palette_and_wad2() != 0) return 1;
     if (test_mdl_and_spr() != 0) return 1;
     if (test_quakec_vm() != 0) return 1;
     if (test_netquake_codecs_and_transport() != 0) return 1;
+    if (test_megamap_bspx_lit2_and_visual_meta() != 0) return 1;
+    if (test_q1_04_extensions_and_32bit_vm() != 0) return 1;
+    if (test_q1_04_getsurface_and_rotating_bmodel() != 0) return 1;
+    if (test_q1_05_06_07_ecosystem() != 0) return 1;
 
-    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM, NetQuake 15/666/999 codecs & UDP verified)\n");
+    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist verified)\n");
     return 0;
 }

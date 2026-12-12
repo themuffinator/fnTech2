@@ -22,6 +22,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
  */
 
 #include "gl.h"
+#include "common/game_profile.h"
+#include "q1/q1_client.h"
 #include "renderer/dof_params.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/cvar_sync.h"
@@ -1413,7 +1415,8 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
 
   gls.u_block.postfx_split_params[0] = split_strength;
   gls.u_block.postfx_split_params[1] = split_balance;
-  gls.u_block.postfx_split_params[2] = 0.0f;
+  gls.u_block.postfx_split_params[2] =
+      (Com_GameIsQ1() && Q1_CL_DitherEnabled()) ? 1.0f : 0.0f;
   gls.u_block.postfx_split_params[3] = 0.0f;
 
   gls.u_block.postfx_lut[0] = lut_intensity;
@@ -1655,6 +1658,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
       postfx_enabled = true;
     if (gl_color_lut_valid && gl_color_lut_intensity &&
         gl_color_lut_intensity->value > 0.0f)
+      postfx_enabled = true;
+    if (Com_GameIsQ1() && Q1_CL_DitherEnabled())
       postfx_enabled = true;
     if (gl_hdr && gl_hdr->integer) {
       postfx_enabled = true;
@@ -2205,6 +2210,9 @@ static void gl_lightmap_changed(cvar_t *self) {
   lm.modulate = Cvar_ClampValue(gl_modulate, 0, 1e6f);
   lm.modulate *= Cvar_ClampValue(gl_modulate_world, 0, 1e6f);
   lm.modulate *= gl_static.identity_light;
+  if (Com_GameIsQ1() && !Q1_CL_OverbrightEnabled()) {
+    lm.modulate *= 0.5f;
+  }
   if (gl_static.use_shaders &&
       (self == gl_brightness || self == r_lightmap_brightness ||
        self == gl_modulate ||
@@ -2270,6 +2278,9 @@ static void gl_modulate_entities_changed(cvar_t *self) {
   gl_static.entity_modulate = Cvar_ClampValue(gl_modulate, 0, 1e6f);
   gl_static.entity_modulate *= Cvar_ClampValue(gl_modulate_entities, 0, 1e6f);
   gl_static.entity_modulate *= gl_static.identity_light;
+  if (Com_GameIsQ1() && !Q1_CL_OverbrightEnabled()) {
+    gl_static.entity_modulate *= 0.5f;
+  }
 }
 
 static void gl_modulate_changed(cvar_t *self) {
@@ -3246,6 +3257,7 @@ void GL_R_Shutdown(bool total) {
 
   GL_FreeWorld();
   GL_DeleteQueries();
+  GL_UI_ShutdownGeometry();
   GL_ShutdownImages();
   MOD_Shutdown();
 
@@ -3430,9 +3442,14 @@ static const refexport_t gl_ref_export = {
   .DrawStretchRaw           = GL_R_DrawStretchRaw,
   .UpdateRawPic             = GL_R_UpdateRawPic,
   .UpdateImageRGBA          = GL_R_UpdateImageRGBA,
+  .UpdateImageRGBASubRect   = GL_R_UpdateImageRGBASubRect,
   .TileClear                = GL_R_TileClear,
   .DrawFill8                = GL_R_DrawFill8,
   .DrawFill32               = GL_R_DrawFill32,
+  .UI_CompileGeometry       = GL_R_UI_CompileGeometry,
+  .UI_RenderGeometry        = GL_R_UI_RenderGeometry,
+  .UI_ReleaseGeometry       = GL_R_UI_ReleaseGeometry,
+  .UI_DrawGeometry          = GL_R_UI_DrawGeometry,
   .BeginFrame               = GL_R_BeginFrame,
   .EndFrame                 = GL_R_EndFrame,
   .ModeChanged              = GL_R_ModeChanged,

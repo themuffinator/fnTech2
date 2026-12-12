@@ -83,6 +83,13 @@ int Q1_DecodeQPic(const byte *raw, size_t len,
                   int *out_w, int *out_h,
                   byte **out_rgba, bool *out_has_alpha);
 
+/* Decode an opaque Quake 1 Remaster .lmp model skin (width, height, 8-bit
+ * paletted pixels) into RGBA32 + optional fullbright glowmap (indices 224..254).
+ * Caller owns *out_rgba and (if non-NULL) *out_glow_rgba (allocated via Z_Malloc). */
+int Q1_DecodeLmpSkin(const byte *raw, size_t len,
+                     int *out_w, int *out_h,
+                     byte **out_rgba, byte **out_glow_rgba);
+
 /* Decode raw 128x128 CONCHARS (index 0 = transparent) into RGBA32. */
 int Q1_DecodeConchars(const byte *raw, size_t len, byte **out_rgba);
 

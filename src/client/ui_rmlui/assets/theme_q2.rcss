@@ -1,0 +1,9 @@
+/* Quake II / Stroggos Industrial theme (q2, q2-demo, q2-test, q2re) */
+.backdrop { background-color: rgba(10, 14, 17, 214); }
+.card { background-color: rgba(17, 24, 30, 234); border: 1dp rgba(148, 163, 184, 42); }
+.card-hero { border-left: 4dp #f59e0b; }
+.pill-accent { background-color: rgba(245, 158, 11, 42); border: 1dp #f59e0b; color: #fde68a; }
+.nav-btn:hover, .nav-btn:focus { border: 1dp #f59e0b; border-left: 3dp #fb923c; }
+.btn-primary { background-color: #d97706; border: 1dp #fbbf24; color: #111827; }
+.btn-primary:hover, .btn-primary:focus { background-color: #f59e0b; border: 1dp #fef08a; }
+.hud-stat { border-bottom: 3dp #f59e0b; }

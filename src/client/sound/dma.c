@@ -49,16 +49,21 @@ SOUND LOADING
 */
 
 #define RESAMPLE \
-    for (i = frac = 0; j = frac >> 8, i < outcount; i++, frac += fracstep)
+    for (i = 0, frac = 0; i < outcount; i++, frac += fracstep) { \
+        j = (int)(frac >> 8); \
+        if (j >= s_info.samples) j = s_info.samples - 1;
 
 static sfxcache_t *DMA_UploadSfx(sfx_t *sfx)
 {
-    float stepscale = (float)s_info.rate / dma.speed;   // this is usually 0.5, 1, or 2
-    int i, j, frac, fracstep = stepscale * 256;
+    double stepscale = (double)s_info.rate / (double)dma.speed;
+    int i, j;
+    int64_t frac, fracstep = (int64_t)(stepscale * 256.0);
+    if (fracstep < 1)
+        fracstep = 1;
 
-    int outcount = s_info.samples / stepscale;
-    if (!outcount) {
-        Com_SetLastError("Resampled to zero length");
+    int outcount = (int)(s_info.samples / stepscale);
+    if (outcount < 1 || outcount > MAX_SFX_SAMPLES) {
+        Com_SetLastError("Resampled to invalid length");
         sfx->error = Q_ERR_INVALID_FORMAT;
         return NULL;
     }
@@ -67,22 +72,23 @@ static sfxcache_t *DMA_UploadSfx(sfx_t *sfx)
     sfxcache_t *sc = sfx->cache = S_Malloc(sizeof(*sc) + size - 1);
 
     sc->length = outcount;
-    sc->loopstart = s_info.loopstart == -1 ? -1 : s_info.loopstart / stepscale;
+    sc->loopstart = s_info.loopstart == -1 ? -1 : (int)(s_info.loopstart / stepscale);
     sc->width = s_info.width;
     sc->channels = s_info.channels;
     sc->size = size;
 
-    Q_assert(stepscale == 1 || s_info.samples <= MAX_SFX_SAMPLES);
+    Q_assert(stepscale == 1.0 || s_info.samples <= MAX_SFX_SAMPLES);
 
 // resample / decimate to the current source rate
-    if (stepscale == 1) // fast special case
+    if (s_info.rate == dma.speed) // fast special case
         memcpy(sc->data, s_info.data, size);
-    else if (sc->width == 1 && sc->channels == 1)
-        RESAMPLE sc->data[i] = s_info.data[j];
-    else if (sc->width == 2 && sc->channels == 2)
-        RESAMPLE memcpy(sc->data + i * 4, s_info.data + j * 4, 4);
-    else
-        RESAMPLE ((uint16_t *)sc->data)[i] = ((uint16_t *)s_info.data)[j];
+    else if (sc->width == 1 && sc->channels == 1) {
+        RESAMPLE sc->data[i] = s_info.data[j]; }
+    } else if (sc->width == 2 && sc->channels == 2) {
+        RESAMPLE memcpy(sc->data + i * 4, s_info.data + j * 4, 4); }
+    } else {
+        RESAMPLE ((uint16_t *)sc->data)[i] = ((uint16_t *)s_info.data)[j]; }
+    }
 
     return sc;
 }

@@ -148,7 +148,7 @@ static bool OGG_Load(sizebuf_t *sz)
         goto fail;
     }
 
-    if (st->codecpar->sample_rate < 6000 || st->codecpar->sample_rate > 48000) {
+    if (st->codecpar->sample_rate < 4000 || st->codecpar->sample_rate > 192000) {
         Com_SetLastError("Unsupported sample rate");
         goto fail;
     }
@@ -361,7 +361,7 @@ static bool GetWavinfo(sizebuf_t *sz)
     }
 
     s_info.rate = SZ_ReadLong(sz);
-    if (s_info.rate < 6000 || s_info.rate > 48000) {
+    if (s_info.rate < 4000 || s_info.rate > 192000) {
         Com_SetLastError("Unsupported sample rate");
         return false;
     }

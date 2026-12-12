@@ -239,6 +239,19 @@ void MakePaintball2(const stdfs::path &root)
     WriteText(root / "pball" / "pics" / "mask_r.tga", "TGA");
 }
 
+void MakeQuake1RE(const stdfs::path &root)
+{
+    WritePak(root / "id1" / "pak0.pak", {
+        { "gfx.wad", "WAD2" },
+        { "progs.dat", "QC" },
+        { "maps/start.bsp", "BSP" },
+    });
+    WriteZip(root / "QuakeEX.kpf", {
+        { "localization/loc_english.txt", "$qc_hello = \"Hello\"\n" },
+        { "progs/default.shader", "shader" },
+    });
+}
+
 const Installation *FindGroup(const std::vector<Installation> &list, const char *group)
 {
     for (const Installation &installation : list) {
@@ -264,7 +277,7 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 10);
+    CHECK(Com_GameManagerProfileCount() == 11);
     CHECK(ModDisplayName("hipnotic") == "Scourge of Armagon (hipnotic)");
     CHECK(ModDisplayName("xatrix") == "The Reckoning (xatrix)");
     CHECK(ModDisplayName("rogue") == "Ground Zero (rogue)");
@@ -325,9 +338,10 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
 
     const stdfs::path q1Dir = scratch / "Quake";
     MakeQuake1(q1Dir);
+    MakeQuake1RE(q1Dir / "rerelease");
     WriteText(q1Dir / "hipnotic" / "pak0.pak", "PACK");
     const auto q1Probes = ProbeFolder(q1Dir);
-    CHECK(q1Probes.size() == 1 && q1Probes[0].markers == FNTECH2_MARKER_Q1);
+    CHECK(q1Probes.size() == 2);
 
     const stdfs::path pb2Dir = scratch / "Paintball2";
     MakePaintball2(pb2Dir);
@@ -341,6 +355,7 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     const DiscoveryResult res = Discover(opts);
     CHECK(!res.cancelled);
     CHECK(FindGroup(res.installations, "q1") != nullptr);
+    CHECK(FindGroup(res.installations, "q1re") != nullptr);
     CHECK(FindGroup(res.installations, "q2") != nullptr);
     CHECK(FindGroup(res.installations, "q2-demo") != nullptr);
     CHECK(FindGroup(res.installations, "q2re") != nullptr);

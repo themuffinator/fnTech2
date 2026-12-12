@@ -31,6 +31,7 @@ qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t f
 qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *pic,
                                  imagetype_t type, imageflags_t flags);
 void VK_UI_AttachRawGlowmap(qhandle_t base_handle, int width, int height, const byte *glow_rgba);
+void VK_UI_AttachGlowmapPath(qhandle_t base_handle, const char *glow_path);
 void VK_UI_UnregisterImage(qhandle_t handle);
 bool VK_UI_GetPicSize(int *w, int *h, qhandle_t pic);
 bool VK_UI_GetUploadSize(int *w, int *h, qhandle_t pic);
@@ -69,3 +70,15 @@ void VK_UI_TileClear(int x, int y, int w, int h, qhandle_t pic);
 void VK_UI_DrawFill32(int x, int y, int w, int h, color_t color);
 void VK_UI_DrawFill8(int x, int y, int w, int h, int c);
 void VK_UI_DrawScreenBlend(const refdef_t *fd, float vignette_frac);
+
+r_ui_geom_t VK_UI_CompileGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
+                                  const uint32_t *indices, uint32_t num_indices);
+void VK_UI_RenderGeometry(r_ui_geom_t geom, float tx, float ty,
+                          const float *transform_4x4, qhandle_t texture,
+                          r_ui_blend_t blend, const clipRect_t *scissor_px);
+void VK_UI_ReleaseGeometry(r_ui_geom_t geom);
+void VK_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
+                        const uint32_t *indices, uint32_t num_indices,
+                        float tx, float ty, const float *transform_4x4,
+                        qhandle_t texture, r_ui_blend_t blend,
+                        const clipRect_t *scissor_px);

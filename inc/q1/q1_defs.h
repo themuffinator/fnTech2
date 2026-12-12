@@ -33,13 +33,14 @@ extern "C" {
 #define Q1_MAX_SCOREBOARD           16
 #define Q1_MAX_SCOREBOARDNAME       32
 #define Q1_MAX_LIGHTSTYLES          64
-#define Q1_MAX_MODELS               2048
-#define Q1_MAX_SOUNDS               2048
+#define Q1_MAX_MODELS               4096
+#define Q1_MAX_SOUNDS               4096
 #define Q1_MAX_MODELS_NQ            256
 #define Q1_MAX_SOUNDS_NQ            256
-#define Q1_MAX_EDICTS               8192
-#define Q1_DEFAULT_EDICTS           2048
-#define Q1_MAX_STATIC_ENTITIES      1024
+#define Q1_MAX_EDICTS               32768
+#define Q1_MIN_EDICTS               512
+#define Q1_DEFAULT_EDICTS           8192
+#define Q1_MAX_STATIC_ENTITIES      16384
 #define Q1_MAX_TEMP_ENTITIES        256
 #define Q1_MAX_DLIGHTS              64
 #define Q1_MAX_BEAMS                32
@@ -47,8 +48,10 @@ extern "C" {
 #define Q1_NQ_MAX_DATAGRAM          1024
 #define Q1_MAX_MSGLEN               65536
 #define Q1_NQ_MAX_MSGLEN            8000
+#define Q1_SIGNON_CHUNK_SIZE        32000
 #define Q1_NUM_SPAWN_PARMS          16
 #define Q1_DEFAULT_VIEWHEIGHT       22
+#define Q1_ENTSCALE_DEFAULT         16
 
 #define Q1_GAME_COOP                0
 #define Q1_GAME_DEATHMATCH          1
@@ -84,6 +87,10 @@ extern "C" {
 #define Q1_U_LERPFINISH             (1u << 19)
 #define Q1_U_SCALE                  (1u << 20)
 #define Q1_U_EXTEND2                (1u << 23)
+/* Extended RMQ/DP entity bits (only emitted on Q1_PROTOCOL_RMQ) */
+#define Q1_U_EFFECTS2               (1u << 24)
+#define Q1_U_COLORMOD               (1u << 25)
+#define Q1_U_GLOW                   (1u << 26)
 
 /* Baseline2/Static2 flags (FitzQuake 666) */
 #define Q1_B_LARGEMODEL             (1u << 0)
@@ -180,6 +187,8 @@ enum {
     Q1_SVC_SPAWNBASELINE2   = 42,
     Q1_SVC_SPAWNSTATIC2     = 43,
     Q1_SVC_SPAWNSTATICSOUND2 = 44,
+    /* Quake 2021 Remaster / Ironwail achievement message */
+    Q1_SVC_ACHIEVEMENT      = 52,
 };
 
 /* Client -> server messages */
@@ -207,6 +216,24 @@ enum {
     Q1_TE_TELEPORT          = 11,
     Q1_TE_EXPLOSION2        = 12,
     Q1_TE_BEAM              = 13,
+    /* DarkPlaces / FTE extended temp entities (emitted on protocol != 15) */
+    Q1_TE_BLOOD             = 50,
+    Q1_TE_SPARK             = 51,
+    Q1_TE_BLOODSHOWER       = 52,
+    Q1_TE_EXPLOSIONRGB      = 53,
+    Q1_TE_PARTICLECUBE      = 54,
+    Q1_TE_PARTICLERAIN      = 55,
+    Q1_TE_PARTICLESNOW      = 56,
+    Q1_TE_GUNSHOTQUAD       = 57,
+    Q1_TE_SPIKEQUAD         = 58,
+    Q1_TE_SUPERSPIKEQUAD    = 59,
+    Q1_TE_EXPLOSIONQUAD     = 70,
+    Q1_TE_SMALLFLASH        = 72,
+    Q1_TE_CUSTOMFLASH       = 73,
+    Q1_TE_FLAMEJET          = 74,
+    Q1_TE_PLASMABURN        = 75,
+    Q1_TE_POINTPARTICLES    = 76,
+    Q1_TE_TRAILPARTICLES    = 77,
 };
 
 /* =========================================================================
@@ -230,7 +257,7 @@ enum {
     Q1_STAT_TOTALMONSTERS   = 12,
     Q1_STAT_SECRETS         = 13,
     Q1_STAT_MONSTERS        = 14,
-    Q1_MAX_CL_STATS         = 32,
+    Q1_MAX_CL_STATS         = 256,
 };
 
 /* Stock Quake 1 item bitmask */
@@ -303,11 +330,18 @@ enum {
 #define Q1_BUTTON_JUMP          2
 #define Q1_BUTTON_USE           4
 
-/* Entity effects */
+/* Entity effects (stock NetQuake + DarkPlaces DP_EF_*) */
 #define Q1_EF_BRIGHTFIELD           1
 #define Q1_EF_MUZZLEFLASH           2
 #define Q1_EF_BRIGHTLIGHT           4
 #define Q1_EF_DIMLIGHT              8
+#define Q1_EF_NODRAW                16
+#define Q1_EF_ADDITIVE              32
+#define Q1_EF_BLUE                  64
+#define Q1_EF_RED                   128
+#define Q1_EF_FULLBRIGHT            512
+#define Q1_EF_NOSHADOW              4096
+#define Q1_EF_NODEPTHTEST           8192
 
 /* Entity movetypes */
 enum {
@@ -378,6 +412,7 @@ typedef enum {
     Q1_EV_FIELD     = 5,
     Q1_EV_FUNCTION  = 6,
     Q1_EV_POINTER   = 7,
+    Q1_EV_INTEGER   = 8,
     Q1_EV_BAD       = -1,
 } q1_etype_t;
 
@@ -394,6 +429,9 @@ typedef enum {
 #define Q1_RESERVED_OFS         28
 #define Q1_DEF_SAVEGLOBAL       (1u << 15)
 #define Q1_PROG_VERSION         6
+#define Q1_PROG_EXTENDEDVERSION 7
+#define Q1_PROG_SECONDARYVERSION16 ((('1'<<0)|('F'<<8)|('T'<<16)|('E'<<24))^(('P'<<0)|('R'<<8)|('O'<<16)|('G'<<24)))
+#define Q1_PROG_SECONDARYVERSION32 ((('1'<<0)|('F'<<8)|('T'<<16)|('E'<<24))^(('3'<<0)|('2'<<8)|('B'<<16)|(' '<<24)))
 #define Q1_PROGHEADER_CRC       5927
 #define Q1_MAX_PARMS            8
 
@@ -472,7 +510,109 @@ enum {
     Q1_OP_OR,
 
     Q1_OP_BITAND,
-    Q1_OP_BITOR
+    Q1_OP_BITOR,
+
+    /* Extended Hexen II / FTEQCC / PR_EXT_QC_32BIT opcodes (canonical FTE numbering) */
+    Q1_OP_MULSTORE_F    = 66,
+    Q1_OP_MULSTORE_VF   = 67,
+    Q1_OP_MULSTOREP_F   = 68,
+    Q1_OP_MULSTOREP_VF  = 69,
+    Q1_OP_DIVSTORE_F    = 70,
+    Q1_OP_DIVSTOREP_F   = 71,
+    Q1_OP_ADDSTORE_F    = 72,
+    Q1_OP_ADDSTORE_V    = 73,
+    Q1_OP_ADDSTOREP_F   = 74,
+    Q1_OP_ADDSTOREP_V   = 75,
+    Q1_OP_SUBSTORE_F    = 76,
+    Q1_OP_SUBSTORE_V    = 77,
+    Q1_OP_SUBSTOREP_F   = 78,
+    Q1_OP_SUBSTOREP_V   = 79,
+    Q1_OP_THINKTIME     = 87,
+    Q1_OP_BITSETSTORE_F = 88,
+    Q1_OP_BITSETSTOREP_F = 89,
+    Q1_OP_BITCLRSTORE_F = 90,
+    Q1_OP_BITCLRSTOREP_F = 91,
+    Q1_OP_RAND0         = 92,
+    Q1_OP_RAND1         = 93,
+    Q1_OP_RAND2         = 94,
+    Q1_OP_RANDV0        = 95,
+    Q1_OP_RANDV1        = 96,
+    Q1_OP_RANDV2        = 97,
+    Q1_OP_SWITCH_F      = 98,
+    Q1_OP_SWITCH_V      = 99,
+    Q1_OP_SWITCH_S      = 100,
+    Q1_OP_SWITCH_E      = 101,
+    Q1_OP_SWITCH_FNC    = 102,
+    Q1_OP_CASE          = 103,
+    Q1_OP_CASERANGE     = 104,
+    Q1_OP_STORE_I       = 113,
+    Q1_OP_STORE_IF      = 114,
+    Q1_OP_STORE_FI      = 115,
+    Q1_OP_ADD_I         = 116,
+    Q1_OP_ADD_FI        = 117,
+    Q1_OP_ADD_IF        = 118,
+    Q1_OP_SUB_I         = 119,
+    Q1_OP_SUB_FI        = 120,
+    Q1_OP_SUB_IF        = 121,
+    Q1_OP_CONV_ITOF     = 122,
+    Q1_OP_CONV_FTOI     = 123,
+    Q1_OP_LOAD_I        = 126,
+    Q1_OP_STOREP_I      = 127,
+    Q1_OP_STOREP_IF     = 128,
+    Q1_OP_STOREP_FI     = 129,
+    Q1_OP_BITAND_I      = 130,
+    Q1_OP_BITOR_I       = 131,
+    Q1_OP_MUL_I         = 132,
+    Q1_OP_DIV_I         = 133,
+    Q1_OP_EQ_I          = 134,
+    Q1_OP_NE_I          = 135,
+    Q1_OP_IFNOT_S       = 136,
+    Q1_OP_IF_S          = 137,
+    Q1_OP_NOT_I         = 138,
+    Q1_OP_DIV_VF        = 139,
+    Q1_OP_BITXOR_I      = 140,
+    Q1_OP_RSHIFT_I      = 141,
+    Q1_OP_LSHIFT_I      = 142,
+    Q1_OP_LE_I          = 161,
+    Q1_OP_GE_I          = 162,
+    Q1_OP_LT_I          = 163,
+    Q1_OP_GT_I          = 164,
+    Q1_OP_LE_IF         = 165,
+    Q1_OP_GE_IF         = 166,
+    Q1_OP_LT_IF         = 167,
+    Q1_OP_GT_IF         = 168,
+    Q1_OP_LE_FI         = 169,
+    Q1_OP_GE_FI         = 170,
+    Q1_OP_LT_FI         = 171,
+    Q1_OP_GT_FI         = 172,
+    Q1_OP_EQ_IF         = 173,
+    Q1_OP_EQ_FI         = 174,
+    Q1_OP_MUL_IF        = 179,
+    Q1_OP_MUL_FI        = 180,
+    Q1_OP_MUL_VI        = 181,
+    Q1_OP_MUL_IV        = 182,
+    Q1_OP_DIV_IF        = 183,
+    Q1_OP_DIV_FI        = 184,
+    Q1_OP_BITAND_IF     = 185,
+    Q1_OP_BITOR_IF      = 186,
+    Q1_OP_BITAND_FI     = 187,
+    Q1_OP_BITOR_FI      = 188,
+    Q1_OP_AND_I         = 189,
+    Q1_OP_OR_I          = 190,
+    Q1_OP_AND_IF        = 191,
+    Q1_OP_OR_IF         = 192,
+    Q1_OP_AND_FI        = 193,
+    Q1_OP_OR_FI         = 194,
+    Q1_OP_NE_IF         = 195,
+    Q1_OP_NE_FI         = 196,
+    Q1_OP_BOUNDCHECK    = 211,
+    Q1_OP_SWITCH_I      = 215,
+    Q1_OP_IF_F          = 217,
+    Q1_OP_IFNOT_F       = 218,
+    Q1_OP_LE_U          = 225,
+    Q1_OP_LT_U          = 226,
+    Q1_OP_DIV_U         = 227,
+    Q1_OP_RSHIFT_U      = 228
 };
 
 typedef struct {
@@ -481,10 +621,21 @@ typedef struct {
 } q1_dstatement_t;
 
 typedef struct {
+    uint32_t    op;
+    int32_t     a, b, c;
+} q1_dstatement32_t;
+
+typedef struct {
     uint16_t    type;
     uint16_t    ofs;
     int32_t     s_name;
 } q1_ddef_t;
+
+typedef struct {
+    uint32_t    type;
+    uint32_t    ofs;
+    int32_t     s_name;
+} q1_ddef32_t;
 
 typedef struct {
     int32_t     first_statement;
@@ -675,6 +826,9 @@ typedef struct {
     byte        alpha;
     byte        scale;
     int         effects;
+    byte        colormod[3];
+    byte        glow_size;
+    byte        glow_color;
 } q1_entity_state_t;
 
 typedef struct q1_link_s {

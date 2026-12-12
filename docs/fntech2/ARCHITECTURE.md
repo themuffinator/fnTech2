@@ -51,6 +51,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | Profile | Aliases | Base directory | Discovery mode | Primary protocols | Retail module ABI / arch |
 | --- | --- | --- | --- | --- | --- |
 | `q1` | `quake`, `quake1`, `id1` | `id1` | Steam App `2310` / local | NetQuake `15`, FitzQuake `666`, RMQ `999`, `.dem` demos | QuakeC v6 bytecode VM (`progs.dat`, architecture-neutral x64/x86/Linux/macOS) |
+| `q1re` | `quake1re`, `q1-rerelease`, `quake-rerelease` | `id1` | Steam App `2310` (`rerelease/`) / local | NetQuake `15`, FitzQuake `666`, RMQ `999`, `.dem` demos | QuakeC bytecode VM (`progs.dat`) + `QuakeEX.kpf` + optional online boundary |
 | `q2` | `quake2`, `q2-retail` | `baseq2` | Classic Steam/GOG/local | Vanilla `34` (R1Q2 `35`, Q2PRO `36`, classic `26`–`34` demos) | Classic `GetGameAPI` v1/v2/v3 (`gamex86.dll`, Windows x86) |
 | `q2-demo` | `q2demo`, `quake2-demo` | `baseq2` | Explicit (`-1`) | Legacy demo `26`–`34` | Classic demo `GetGameAPI` v1/v2/v3 + root-dir fallback (`gamex86.dll`, Windows x86) |
 | `q2-test` | `q2test`, `quake2-test` | `baseq2` | Explicit (`-1`) | Protocol `25` demos, loopback `34` SP | Pre-release `GetGameAPI` v1, 42 imports (`gamex86.dll`, Windows x86) |
@@ -160,7 +161,7 @@ without overwriting it with the Windows `Saved Games` rerelease path.
   rerelease `GetCGameAPI` and classic/Blendo client-side presentation
   respectively.
 
-### Protocols and demos (`q2proto`)
+### Protocols and demos (`q2proto`) and optional online boundary
 
 `q2proto/` (`q2proto_proto_vanilla.c`, `q2proto_proto_r1q2.c`,
 `q2proto_proto_q2pro.c`, `q2proto_proto_q2repro.c`, `q2proto_proto_kex.c`)
@@ -170,6 +171,14 @@ challenge fallback), and [`src/client/demo_q2test.c`](../../src/client/demo_q2te
 (bounds-checked Protocol `25` demo decoder) provides the wire and demo codec
 layer with profile-strict protocol admission while keeping `q2proto/`
 upstream-clean.
+
+For `q1re` and `q2re`, [`inc/common/online_provider_api.h`](../../inc/common/online_provider_api.h),
+[`src/common/online.c`](../../src/common/online.c), and
+[`src/q1/q1_online.c`](../../src/q1/q1_online.c) define an optional, clean-room
+C provider boundary and virtual relay transport (`NA_RELAY` / `q1_net_relay_ops_t`)
+that stays quietly unavailable with zero console noise or synthesized state in
+engine-only distributions (maintainer details in
+[`ONLINE_SERVICES_ABI.md`](ONLINE_SERVICES_ABI.md)).
 
 ### Renderer, UI, and audio
 
@@ -189,9 +198,22 @@ upstream-clean.
     planar `gl_shadows` stencil projection, bloom/DOF/HDR/color correction/CRT
     post-processing, logical `.wal`/`.pcx` override dimensions, and
     `common/aspect.h` parity. Optional path tracing remains future roadmap work.
-- **UI**: `src/client/ui/` provides the built-in menu framework (`fntech2.menu`,
-  `mapdb.json` episode/level browser, demo/server browsers) alongside
-  `src/client/wheel.c` (rerelease weapon wheel and carousel).
+- **UI & Presets**: `src/client/presets.c` (`inc/client/presets.h`) owns the
+  shared 7-tier vanilla-to-modern experience preset ladder (`Vanilla / Purist`
+  through `Ultra`), truthful live hardware auto-detect, 15-second Keep-or-Revert
+  transactional display guard, per-row reset marks, and dependent-row
+  capability gates across console, classic UI, and modern UI. `src/client/ui/`
+  provides the classic built-in menu framework (`fntech2.menu`, `mapdb.json`
+  episode/level browser, demo/server browsers) alongside `src/client/wheel.c`
+  (rerelease weapon wheel and carousel) and `src/q1/q1_menu.c` (`q1` retail
+  `gfx/*.lmp` menus). When built with `-Drmlui`, `src/client/ui_rmlui/`
+  exposes an opt-in MIT `RmlUi 6.3` + FreeType 2 modern UI alternative behind a
+  narrow `extern "C"` client facade (`inc/client/ui_modern.h`, `ui_backend
+  classic|modern`, defaulting to `classic` with zero overhead when inactive)
+  driven by symmetric OpenGL (`src/refresh/draw.c`) and Vulkan
+  (`src/rend_vk/vk_ui.c`) `refexport_t` 2D geometry and sub-rect upload hooks
+  ([`RMLUI_MODERN_UI.md`](RMLUI_MODERN_UI.md),
+  [2026-12-12 record](2026-12-12-rmlui-modern-ui.md)).
 - **Audio**: `src/client/sound/` provides OpenAL Soft with EFX reverb
   (`al_reverb`), software DMA fallback (`src/client/sound/dma.c`), and
   FFmpeg-backed Ogg Vorbis / PCM music (`src/client/sound/ogg.c`).
@@ -236,9 +258,10 @@ upstream-clean.
 
 - `meson test -C <builddir>` runs C/C++ unit tests (`game_profile_tests`,
   `q2_classic_compat_tests`, `kmq2_abi_tests`, `skm_tests`, `q1_compat_tests`,
-  `input_policy_tests`, `aspect_tests`, `sdl3_tests`, `renderer_tests`,
-  `launcher_core_tests`, `bot_core_tests`, `bot_nav_tests`, `bot_combat_tests`,
-  `libpng:pngtest`).
+  `input_policy_tests`, `presets_tests`, `rmlui_core_tests`, `aspect_tests`,
+  `sdl3_tests`, `renderer_tests`, `launcher_core_tests`, `bot_core_tests`,
+  `bot_nav_tests`, `bot_combat_tests`, `libpng:pngtest`); `rmlui_bench`
+  benchmarks RmlUi frame and layout budgets across 720p–4K.
 - `tests/bot_soak_test.py` runs headless multi-bot soak and p95 frame-time
   verification against user-supplied retail installations with isolated
   `.tmp/` home directories.

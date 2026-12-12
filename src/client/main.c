@@ -18,6 +18,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_main.c  -- client main loop
 
 #include "client.h"
+#include "client/presets.h"
+#include "common/online.h"
 #include "common/game_manager.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
@@ -851,6 +853,10 @@ void CL_Disconnect(error_type_t type)
 
     // stop download
     CL_CleanupDownloads();
+
+    if (Com_GameIsQ2RE()) {
+        Online_UpdateSessionPresence(NULL, NULL, 0, 0, NULL);
+    }
 
     CL_ClearState();
 
@@ -2908,6 +2914,27 @@ static const cmdreg_t c_pb2_client[] = {
     { NULL }
 };
 
+static void CL_Q2RE_OnlineEventObserver(const fntech2_online_event_t *event, void *user_data)
+{
+    (void)user_data;
+    if (!event || !Com_GameIsQ2RE()) {
+        return;
+    }
+    if (event->type == FNTECH2_ONLINE_EVENT_JOIN_CONNECT_REQUESTED && event->text[0]) {
+        if (!strpbrk(event->text, ";\n\r\"")) {
+            Cbuf_AddText(&cmd_buffer, va("connect \"%s\"\n", event->text));
+        }
+    } else if (event->type == FNTECH2_ONLINE_EVENT_JOIN_LOBBY_REQUESTED && event->text[0]) {
+        (void)Online_JoinLobbyById(event->text);
+    } else if (event->type == FNTECH2_ONLINE_EVENT_LOBBY_CHAT_MESSAGE && event->text[0]) {
+        if (event->detail[0]) {
+            Com_Printf("%s: %s\n", event->detail, event->text);
+        } else {
+            Com_Printf("%s\n", event->text);
+        }
+    }
+}
+
 /*
 =================
 CL_InitLocal
@@ -2930,6 +2957,10 @@ static void CL_InitLocal(void)
     CL_InitDownloads();
     CL_Wheel_Init();
     CL_GTV_Init();
+    if (Com_GameIsQ2RE()) {
+        Online_AddEventObserver(CL_Q2RE_OnlineEventObserver, NULL);
+    }
+    Presets_Init();
 
     if (Com_GameIsQ1()) {
         for (const cmdreg_t *reg = c_client; reg->name; reg++) {
@@ -3661,6 +3692,8 @@ unsigned CL_Frame(unsigned msec)
         }
 
         Q1_CL_Frame((double)main_extra * 0.001);
+        Presets_Frame(cls.realtime);
+        UI_Frame(main_extra);
 
         if (ref_frame) {
             Con_RunConsole();
@@ -3731,6 +3764,7 @@ unsigned CL_Frame(unsigned msec)
     // Update hit marker status from cgame
     CL_UpdateHitMarkers();
 
+    Presets_Frame(cls.realtime);
     UI_Frame(main_extra);
 
     if (ref_frame) {
@@ -3815,11 +3849,26 @@ void CL_Q1_SyncState(bool active, bool demo_playback, int client_num)
     if (client_num >= 0) {
         cl.frame.clientNum = client_num;
     }
+    if (!active) {
+        cl.frame.ps.rdflags &= ~RDF_UNDERWATER;
+        cl.predicted_rdflags &= ~RDF_UNDERWATER;
+    }
     if (state_changed) {
         if (active) {
             Con_Close(true);
         }
         CL_UpdateFrameTimes();
+    }
+}
+
+void CL_Q1_SetUnderwater(bool underwater)
+{
+    if (underwater) {
+        cl.frame.ps.rdflags |= RDF_UNDERWATER;
+        cl.predicted_rdflags |= RDF_UNDERWATER;
+    } else {
+        cl.frame.ps.rdflags &= ~RDF_UNDERWATER;
+        cl.predicted_rdflags &= ~RDF_UNDERWATER;
     }
 }
 
@@ -3932,6 +3981,9 @@ void CL_Shutdown(void)
     }
 
     CL_GTV_Shutdown();
+    if (Com_GameIsQ2RE()) {
+        Online_RemoveEventObserver(CL_Q2RE_OnlineEventObserver, NULL);
+    }
 
     if (Com_GameIsQ1()) {
         Q1_CL_Shutdown();
@@ -3949,6 +4001,7 @@ void CL_Shutdown(void)
     S_Shutdown();
     IN_Shutdown();
     Con_Shutdown();
+    Presets_Shutdown();
     CL_ShutdownRefresh();
     CL_WriteConfig();
     CG_Unload();

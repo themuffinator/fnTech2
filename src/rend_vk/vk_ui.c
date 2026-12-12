@@ -70,7 +70,16 @@ typedef struct {
     VkRect2D scissor;
     uint32_t showtris_first_vertex;
     uint32_t showtris_vertex_count;
+    uint8_t blend_mode;
 } vk_ui_draw_t;
+
+typedef struct {
+    bool in_use;
+    r_ui_vertex_t *verts;
+    uint32_t num_verts;
+    uint32_t *indices;
+    uint32_t num_indices;
+} vk_ui_geom_slot_t;
 
 typedef struct {
     VkImage image;
@@ -165,9 +174,16 @@ typedef struct {
     VkDescriptorPool descriptor_pool;
     VkPipelineLayout pipeline_layout;
     VkPipeline pipeline;
+    VkPipeline premul_pipeline;
+    VkPipeline add_pipeline;
     VkPipeline showtris_pipeline;
     VkPipeline scene_pipeline;
+    VkPipeline scene_premul_pipeline;
+    VkPipeline scene_add_pipeline;
     VkPipeline scene_showtris_pipeline;
+
+    vk_ui_geom_slot_t *geoms;
+    uint32_t geom_capacity;
 
     vk_ui_frame_buffers_t frame_buffers[VK_MAX_FRAMES_IN_FLIGHT];
 
@@ -1482,7 +1498,9 @@ static void VK_UI_UpdateDescriptorSet(vk_ui_image_t *image)
     bool repeat = image->type == IT_WALL || image->type == IT_SKIN ||
                   (image->flags & IF_REPEAT);
     bool nearest = (image->flags & IF_NEAREST) != 0;
-    if (!nearest && image->type == IT_FONT) {
+    if (image->flags & IF_LINEAR) {
+        nearest = false;
+    } else if (!nearest && image->type == IT_FONT) {
         nearest = !vk_bilerp_chars || vk_bilerp_chars->integer == 0;
     } else if (!nearest && image->type == IT_PIC) {
         int bilerp_pics = vk_bilerp_pics ? vk_bilerp_pics->integer : 0;
@@ -1861,8 +1879,9 @@ static void VK_UI_UnregisterAnisotropyCvars(void)
 
 static void VK_UI_RegisterTextureFilterCvars(void)
 {
+    const char *default_filter = Com_GameIsQ1() ? "GL_NEAREST_MIPMAP_LINEAR" : "GL_LINEAR_MIPMAP_LINEAR";
     vk_gl_texturemode_legacy = Cvar_Get("gl_texturemode",
-                                        "GL_LINEAR_MIPMAP_LINEAR",
+                                        default_filter,
                                         CVAR_ARCHIVE);
     r_texture_filter = Cvar_Get("r_texture_filter",
                                 vk_gl_texturemode_legacy->string,
@@ -3597,6 +3616,7 @@ static bool VK_UI_EnqueueQuad(float x, float y, float w, float h,
     if (vk_ui.draw_count > 0) {
         vk_ui_draw_t *prev = &vk_ui.draws[vk_ui.draw_count - 1];
         if (prev->descriptor_set == image->descriptor_set &&
+            prev->blend_mode == R_UI_BLEND_ALPHA &&
             prev->scissor.offset.x == scissor.offset.x &&
             prev->scissor.offset.y == scissor.offset.y &&
             prev->scissor.extent.width == scissor.extent.width &&
@@ -3612,6 +3632,9 @@ static bool VK_UI_EnqueueQuad(float x, float y, float w, float h,
     draw->index_count = 6;
     draw->descriptor_set = image->descriptor_set;
     draw->scissor = scissor;
+    draw->showtris_first_vertex = 0;
+    draw->showtris_vertex_count = 0;
+    draw->blend_mode = R_UI_BLEND_ALPHA;
 
     return true;
 }
@@ -3683,6 +3706,9 @@ static bool VK_UI_EnqueueVignette(float x, float y, float w, float h,
     draw->index_count = 24;
     draw->descriptor_set = image->descriptor_set;
     draw->scissor = VK_UI_CurrentScissor();
+    draw->showtris_first_vertex = 0;
+    draw->showtris_vertex_count = 0;
+    draw->blend_mode = R_UI_BLEND_ALPHA;
 
     return true;
 }
@@ -3809,6 +3835,7 @@ static bool VK_UI_EnqueueRotatedQuad(float x, float y, float w, float h,
     if (vk_ui.draw_count > 0) {
         vk_ui_draw_t *prev = &vk_ui.draws[vk_ui.draw_count - 1];
         if (prev->descriptor_set == image->descriptor_set &&
+            prev->blend_mode == R_UI_BLEND_ALPHA &&
             prev->scissor.offset.x == scissor.offset.x &&
             prev->scissor.offset.y == scissor.offset.y &&
             prev->scissor.extent.width == scissor.extent.width &&
@@ -3824,6 +3851,9 @@ static bool VK_UI_EnqueueRotatedQuad(float x, float y, float w, float h,
     draw->index_count = 6;
     draw->descriptor_set = image->descriptor_set;
     draw->scissor = scissor;
+    draw->showtris_first_vertex = 0;
+    draw->showtris_vertex_count = 0;
+    draw->blend_mode = R_UI_BLEND_ALPHA;
 
     return true;
 }
@@ -3965,6 +3995,14 @@ void VK_UI_DestroySwapchainResources(vk_context_t *ctx)
         vkDestroyPipeline(vk_ui.ctx->device, vk_ui.pipeline, NULL);
         vk_ui.pipeline = VK_NULL_HANDLE;
     }
+    if (vk_ui.premul_pipeline) {
+        vkDestroyPipeline(vk_ui.ctx->device, vk_ui.premul_pipeline, NULL);
+        vk_ui.premul_pipeline = VK_NULL_HANDLE;
+    }
+    if (vk_ui.add_pipeline) {
+        vkDestroyPipeline(vk_ui.ctx->device, vk_ui.add_pipeline, NULL);
+        vk_ui.add_pipeline = VK_NULL_HANDLE;
+    }
     if (vk_ui.showtris_pipeline) {
         vkDestroyPipeline(vk_ui.ctx->device, vk_ui.showtris_pipeline, NULL);
         vk_ui.showtris_pipeline = VK_NULL_HANDLE;
@@ -3972,6 +4010,14 @@ void VK_UI_DestroySwapchainResources(vk_context_t *ctx)
     if (vk_ui.scene_pipeline) {
         vkDestroyPipeline(vk_ui.ctx->device, vk_ui.scene_pipeline, NULL);
         vk_ui.scene_pipeline = VK_NULL_HANDLE;
+    }
+    if (vk_ui.scene_premul_pipeline) {
+        vkDestroyPipeline(vk_ui.ctx->device, vk_ui.scene_premul_pipeline, NULL);
+        vk_ui.scene_premul_pipeline = VK_NULL_HANDLE;
+    }
+    if (vk_ui.scene_add_pipeline) {
+        vkDestroyPipeline(vk_ui.ctx->device, vk_ui.scene_add_pipeline, NULL);
+        vk_ui.scene_add_pipeline = VK_NULL_HANDLE;
     }
     if (vk_ui.scene_showtris_pipeline) {
         vkDestroyPipeline(vk_ui.ctx->device, vk_ui.scene_showtris_pipeline, NULL);
@@ -4156,6 +4202,22 @@ bool VK_UI_CreateSwapchainResources(vk_context_t *ctx)
                                                     &pipeline_info, NULL, &vk_ui.pipeline),
                           "vkCreateGraphicsPipelines");
     if (ok) {
+        blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+                                                   &pipeline_info, NULL, &vk_ui.premul_pipeline),
+                         "vkCreateGraphicsPipelines(premul)");
+    }
+    if (ok) {
+        blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+                                                   &pipeline_info, NULL, &vk_ui.add_pipeline),
+                         "vkCreateGraphicsPipelines(add)");
+    }
+    if (ok) {
+        blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
         ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
                                                     1, &pipeline_info, NULL,
@@ -4171,11 +4233,31 @@ bool VK_UI_CreateSwapchainResources(vk_context_t *ctx)
         multisample.rasterizationSamples = ctx->scene_samples;
         pipeline_info.renderPass = ctx->scene_render_pass;
         input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
                                                     1, &pipeline_info, NULL,
                                                     &vk_ui.scene_pipeline),
                          "vkCreateGraphicsPipelines(scene)");
         if (ok) {
+            blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
+                                                       1, &pipeline_info, NULL,
+                                                       &vk_ui.scene_premul_pipeline),
+                             "vkCreateGraphicsPipelines(scene premul)");
+        }
+        if (ok) {
+            blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
+                                                       1, &pipeline_info, NULL,
+                                                       &vk_ui.scene_add_pipeline),
+                             "vkCreateGraphicsPipelines(scene add)");
+        }
+        if (ok) {
+            blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+            blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
             input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
             ok = VK_UI_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache,
                                                         1, &pipeline_info, NULL,
@@ -4216,6 +4298,18 @@ void VK_UI_Shutdown(vk_context_t *ctx)
     }
 
     VK_UI_DestroySwapchainResources(ctx);
+
+    if (vk_ui.geoms) {
+        for (uint32_t i = 1; i < vk_ui.geom_capacity; ++i) {
+            if (vk_ui.geoms[i].in_use) {
+                free(vk_ui.geoms[i].verts);
+                free(vk_ui.geoms[i].indices);
+            }
+        }
+        free(vk_ui.geoms);
+        vk_ui.geoms = NULL;
+        vk_ui.geom_capacity = 0;
+    }
 
     for (uint32_t i = 1; i < vk_ui.image_capacity; ++i) {
         if (!vk_ui.images[i].in_use) {
@@ -4436,6 +4530,8 @@ void VK_UI_RecordUploads(VkCommandBuffer cmd)
 static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
                                       const VkExtent2D *extent,
                                       VkPipeline pipeline,
+                                      VkPipeline premul_pipeline,
+                                      VkPipeline add_pipeline,
                                       VkPipeline showtris_pipeline)
 {
     vk_ui_frame_buffers_t *frame = VK_UI_CurrentFrameBuffers();
@@ -4455,7 +4551,8 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
         .maxDepth = 1.0f,
     };
 
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    VkPipeline bound_pipeline = pipeline;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_pipeline);
     vkCmdSetViewport(cmd, 0, 1, &viewport);
 
     VkDeviceSize offset = 0;
@@ -4474,6 +4571,17 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
             Com_WPrintf("Vulkan UI: skipping invalid draw range first=%u count=%u total=%u\n",
                         draw->first_index, draw->index_count, vk_ui.index_count);
             continue;
+        }
+
+        VkPipeline wanted = pipeline;
+        if (draw->blend_mode == R_UI_BLEND_PREMUL && premul_pipeline) {
+            wanted = premul_pipeline;
+        } else if (draw->blend_mode == R_UI_BLEND_ADD && add_pipeline) {
+            wanted = add_pipeline;
+        }
+        if (wanted != bound_pipeline) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wanted);
+            bound_pipeline = wanted;
         }
 
         vkCmdSetScissor(cmd, 0, 1, &draw->scissor);
@@ -4523,7 +4631,10 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
 
 void VK_UI_Record(VkCommandBuffer cmd, const VkExtent2D *extent)
 {
-    VK_UI_RecordWithPipelines(cmd, extent, vk_ui.pipeline,
+    VK_UI_RecordWithPipelines(cmd, extent,
+                              vk_ui.pipeline,
+                              vk_ui.premul_pipeline,
+                              vk_ui.add_pipeline,
                               vk_ui.showtris_pipeline);
 }
 
@@ -4534,6 +4645,8 @@ void VK_UI_RecordScene(VkCommandBuffer cmd, const VkExtent2D *extent)
         !vk_ui.ctx->scene_single_sample_active;
     VK_UI_RecordWithPipelines(cmd, extent,
                               multisampled_scene ? vk_ui.scene_pipeline : vk_ui.pipeline,
+                              multisampled_scene ? vk_ui.scene_premul_pipeline : vk_ui.premul_pipeline,
+                              multisampled_scene ? vk_ui.scene_add_pipeline : vk_ui.add_pipeline,
                               multisampled_scene ? vk_ui.scene_showtris_pipeline :
                                                    vk_ui.showtris_pipeline);
 }
@@ -4678,6 +4791,31 @@ qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *
     }
 
     return VK_UI_CreateImage(resolved_name, type, flags, width, height, pic);
+}
+
+void VK_UI_AttachGlowmapPath(qhandle_t base_handle, const char *glow_path)
+{
+    vk_ui_image_t *base = VK_UI_ImageForHandle(base_handle);
+    if (!base || base->internal_glowmap || base->glow_image ||
+        !glow_path || !glow_path[0] ||
+        !vk_r_glowmaps || !vk_r_glowmaps->integer ||
+        base->type == IT_PIC || base->type == IT_FONT) {
+        return;
+    }
+
+    qhandle_t glow_handle = VK_UI_RegisterImage(glow_path, base->type,
+                                                (base->flags & IF_REPEAT) | IF_KEEP_EXTENSION | IF_OPTIONAL);
+    if (!glow_handle || glow_handle == base_handle) {
+        return;
+    }
+
+    base = VK_UI_ImageForHandle(base_handle);
+    if (!base) {
+        return;
+    }
+    base->glow_image = glow_handle;
+    vkDeviceWaitIdle(vk_ui.ctx->device);
+    VK_UI_UpdateDescriptorSet(base);
 }
 
 void VK_UI_AttachRawGlowmap(qhandle_t base_handle, int width, int height, const byte *glow_rgba)
@@ -5098,4 +5236,190 @@ void VK_UI_DrawFill8(int x, int y, int w, int h, int c)
     }
 
     VK_UI_DrawFill32(x, y, w, h, COLOR_U32(d_8to24table[c & 0xff]));
+}
+
+static inline void VK_UI_TransformPoint(float x, float y, float tx, float ty,
+                                        const float *m, float *ox, float *oy)
+{
+    float lx = x + tx;
+    float ly = y + ty;
+    if (!m) {
+        *ox = lx;
+        *oy = ly;
+        return;
+    }
+    float px = m[0] * lx + m[4] * ly + m[12];
+    float py = m[1] * lx + m[5] * ly + m[13];
+    float pw = m[3] * lx + m[7] * ly + m[15];
+    if (pw != 0.0f && pw != 1.0f) {
+        float inv_w = 1.0f / pw;
+        px *= inv_w;
+        py *= inv_w;
+    }
+    *ox = px;
+    *oy = py;
+}
+
+r_ui_geom_t VK_UI_CompileGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
+                                  const uint32_t *indices, uint32_t num_indices)
+{
+    r_ui_geom_t out = { 0 };
+    if (!vk_ui.initialized || !verts || !indices || !num_verts || !num_indices || (num_indices % 3) != 0)
+        return out;
+
+    uint32_t slot_idx = 0;
+    for (uint32_t i = 1; i < vk_ui.geom_capacity; ++i) {
+        if (!vk_ui.geoms[i].in_use) {
+            slot_idx = i;
+            break;
+        }
+    }
+    if (!slot_idx) {
+        uint32_t new_cap = vk_ui.geom_capacity ? vk_ui.geom_capacity * 2 : 256;
+        vk_ui_geom_slot_t *grown = realloc(vk_ui.geoms, new_cap * sizeof(*grown));
+        if (!grown)
+            return out;
+        memset(grown + vk_ui.geom_capacity, 0,
+               (new_cap - vk_ui.geom_capacity) * sizeof(*grown));
+        slot_idx = vk_ui.geom_capacity ? vk_ui.geom_capacity : 1;
+        vk_ui.geoms = grown;
+        vk_ui.geom_capacity = new_cap;
+    }
+
+    r_ui_vertex_t *vcopy = malloc((size_t)num_verts * sizeof(*vcopy));
+    uint32_t *icopy = malloc((size_t)num_indices * sizeof(*icopy));
+    if (!vcopy || !icopy) {
+        free(vcopy);
+        free(icopy);
+        return out;
+    }
+    memcpy(vcopy, verts, (size_t)num_verts * sizeof(*vcopy));
+    memcpy(icopy, indices, (size_t)num_indices * sizeof(*icopy));
+
+    vk_ui.geoms[slot_idx].in_use = true;
+    vk_ui.geoms[slot_idx].verts = vcopy;
+    vk_ui.geoms[slot_idx].num_verts = num_verts;
+    vk_ui.geoms[slot_idx].indices = icopy;
+    vk_ui.geoms[slot_idx].num_indices = num_indices;
+    out.handle = slot_idx;
+    return out;
+}
+
+void VK_UI_ReleaseGeometry(r_ui_geom_t geom)
+{
+    if (!geom.handle || geom.handle >= vk_ui.geom_capacity)
+        return;
+    vk_ui_geom_slot_t *slot = &vk_ui.geoms[geom.handle];
+    if (!slot->in_use)
+        return;
+    free(slot->verts);
+    free(slot->indices);
+    memset(slot, 0, sizeof(*slot));
+}
+
+void VK_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
+                        const uint32_t *indices, uint32_t num_indices,
+                        float tx, float ty, const float *transform_4x4,
+                        qhandle_t texture, r_ui_blend_t blend,
+                        const clipRect_t *scissor_px)
+{
+    if (!vk_ui.initialized || !verts || !indices || !num_verts || !num_indices || (num_indices % 3) != 0)
+        return;
+
+    VkRect2D scissor;
+    if (scissor_px) {
+        int left = max(0, scissor_px->left);
+        int top = max(0, scissor_px->top);
+        int right = min(r_config.width, scissor_px->right);
+        int bottom = min(r_config.height, scissor_px->bottom);
+        if (right <= left || bottom <= top)
+            return;
+        scissor.offset.x = left;
+        scissor.offset.y = top;
+        scissor.extent.width = (uint32_t)(right - left);
+        scissor.extent.height = (uint32_t)(bottom - top);
+    } else {
+        scissor = VK_UI_DefaultScissor();
+    }
+    if (scissor.extent.width == 0 || scissor.extent.height == 0)
+        return;
+
+    VK_UI_EnsureDefaultImages();
+    qhandle_t pic = texture;
+    VK_UI_ResolvePic(&pic);
+    vk_ui_image_t *image = VK_UI_ImageForHandle(pic);
+    if (!image || !image->descriptor_set)
+        return;
+
+    uint32_t needed_vertices = 0;
+    uint32_t needed_indices = 0;
+    uint32_t needed_draws = 0;
+    if (!VK_UI_AddCount(vk_ui.vertex_count, num_verts, &needed_vertices, "vertex") ||
+        !VK_UI_AddCount(vk_ui.index_count, num_indices, &needed_indices, "index") ||
+        !VK_UI_AddCount(vk_ui.draw_count, 1, &needed_draws, "draw") ||
+        !VK_UI_EnsureDrawCapacity(needed_vertices, needed_indices, needed_draws)) {
+        return;
+    }
+
+    uint32_t base_vertex = vk_ui.vertex_count;
+    uint32_t base_index = vk_ui.index_count;
+    float inv_w = r_config.width > 0 ? (2.0f / (float)r_config.width) : 0.0f;
+    float inv_h = r_config.height > 0 ? (2.0f / (float)r_config.height) : 0.0f;
+
+    for (uint32_t i = 0; i < num_verts; ++i) {
+        float px, py;
+        VK_UI_TransformPoint(verts[i].pos[0], verts[i].pos[1], tx, ty,
+                             transform_4x4, &px, &py);
+        vk_ui.vertices[base_vertex + i] = (vk_ui_vertex_t){
+            .pos = { px * inv_w - 1.0f, 1.0f - py * inv_h },
+            .uv = { verts[i].uv[0], verts[i].uv[1] },
+            .color = verts[i].rgba,
+        };
+    }
+
+    for (uint32_t i = 0; i < num_indices; ++i) {
+        uint32_t idx = indices[i] < num_verts ? indices[i] : 0;
+        vk_ui.indices[base_index + i] = base_vertex + idx;
+    }
+
+    vk_ui.vertex_count = needed_vertices;
+    vk_ui.index_count = needed_indices;
+
+    uint8_t blend_mode = (uint8_t)blend;
+    if (vk_ui.draw_count > 0) {
+        vk_ui_draw_t *prev = &vk_ui.draws[vk_ui.draw_count - 1];
+        if (prev->descriptor_set == image->descriptor_set &&
+            prev->blend_mode == blend_mode &&
+            prev->scissor.offset.x == scissor.offset.x &&
+            prev->scissor.offset.y == scissor.offset.y &&
+            prev->scissor.extent.width == scissor.extent.width &&
+            prev->scissor.extent.height == scissor.extent.height &&
+            prev->first_index + prev->index_count == base_index) {
+            prev->index_count += num_indices;
+            return;
+        }
+    }
+
+    vk_ui_draw_t *draw = &vk_ui.draws[vk_ui.draw_count++];
+    draw->first_index = base_index;
+    draw->index_count = num_indices;
+    draw->descriptor_set = image->descriptor_set;
+    draw->scissor = scissor;
+    draw->showtris_first_vertex = 0;
+    draw->showtris_vertex_count = 0;
+    draw->blend_mode = blend_mode;
+}
+
+void VK_UI_RenderGeometry(r_ui_geom_t geom, float tx, float ty,
+                          const float *transform_4x4, qhandle_t texture,
+                          r_ui_blend_t blend, const clipRect_t *scissor_px)
+{
+    if (!geom.handle || geom.handle >= vk_ui.geom_capacity)
+        return;
+    const vk_ui_geom_slot_t *slot = &vk_ui.geoms[geom.handle];
+    if (!slot->in_use)
+        return;
+    VK_UI_DrawGeometry(slot->verts, slot->num_verts,
+                       slot->indices, slot->num_indices,
+                       tx, ty, transform_4x4, texture, blend, scissor_px);
 }

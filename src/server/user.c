@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // sv_user.c -- server code for moving users
 
 #include "server.h"
+#include "common/online.h"
 #include "server/bot.h"
 
 #define MSG_GAMESTATE   (MSG_RELIABLE | MSG_CLEAR)
@@ -957,10 +958,14 @@ static void SV_ExecuteUserCommand(const char *s)
 
     svs.scan_for_say_cmd = false;
     
-    if (is_say && svs.server_supplied_say)
+    if (is_say && svs.server_supplied_say) {
         // `say`/`say_team` isn't handled by the game code
         // so we have to basically make our own version of it.
         SV_StubbedSayCommand(sv_client, strcmp(c, "say_team") == 0);
+        if (Com_GameIsQ2RE() && Online_HasServiceCapability(FNTECH2_ONLINE_CAP_TEXT_CHAT)) {
+            Online_SendLobbyChat(Cmd_Args(), strcmp(c, "say_team") == 0);
+        }
+    }
 }
 
 /*

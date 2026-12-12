@@ -290,6 +290,57 @@ int Q1_DecodeQPic(const byte *raw, size_t len,
     return Q_ERR_SUCCESS;
 }
 
+int Q1_DecodeLmpSkin(const byte *raw, size_t len,
+                     int *out_w, int *out_h,
+                     byte **out_rgba, byte **out_glow_rgba)
+{
+    if (!raw || !out_w || !out_h || !out_rgba) {
+        return Q_ERR_INVALID_FORMAT;
+    }
+    *out_w = 0;
+    *out_h = 0;
+    *out_rgba = NULL;
+    if (out_glow_rgba) {
+        *out_glow_rgba = NULL;
+    }
+
+    if (len < 8) {
+        return Q_ERR_FILE_TOO_SMALL;
+    }
+
+    const uint32_t w = RL32(raw);
+    const uint32_t h = RL32(raw + 4);
+    if (w == 0 || h == 0 || w > Q1_MAX_PIC_DIM || h > Q1_MAX_PIC_DIM) {
+        return Q_ERR_INVALID_FORMAT;
+    }
+
+    const uint64_t expected = 8ULL + (uint64_t)w * (uint64_t)h;
+    if (expected > (uint64_t)len) {
+        return Q_ERR_FILE_TOO_SMALL;
+    }
+
+    const size_t rgba_bytes = (size_t)w * (size_t)h * 4;
+    byte *rgba = Z_Malloc(rgba_bytes);
+    if (!Q1_UnpackIndexedRGBA(raw + 8, (int)w, (int)h, false, false, rgba, NULL)) {
+        Z_Free(rgba);
+        return Q_ERR_INVALID_FORMAT;
+    }
+
+    if (out_glow_rgba) {
+        byte *glow = Z_Malloc(rgba_bytes);
+        if (Q1_ExtractFullbrightRGBA(raw + 8, (int)w, (int)h, false, glow)) {
+            *out_glow_rgba = glow;
+        } else {
+            Z_Free(glow);
+        }
+    }
+
+    *out_w = (int)w;
+    *out_h = (int)h;
+    *out_rgba = rgba;
+    return Q_ERR_SUCCESS;
+}
+
 int Q1_DecodeConchars(const byte *raw, size_t len, byte **out_rgba)
 {
     if (!raw || !out_rgba) {

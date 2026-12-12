@@ -29,6 +29,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #endif
 #include "common/msg.h"
 #include "common/net/net.h"
+#include "common/online.h"
 #include "common/protocol.h"
 #include "common/zone.h"
 #include "client/client.h"
@@ -238,6 +239,9 @@ const char *NET_BaseAdrToString(const netadr_t *a)
             return s;
         else
             return "<invalid>";
+    case NA_RELAY:
+        Q_snprintf(s, sizeof(s), "relay:%016" PRIx64, a->ip.u64[0]);
+        return s;
     default:
         Q_assert(!"bad address type");
     }
@@ -261,6 +265,10 @@ const char *NET_AdrToString(const netadr_t *a)
     case NA_LOOPBACK:
         return "loopback";
 #endif
+    case NA_RELAY:
+        Q_snprintf(s, sizeof(s), "relay:%016" PRIx64 ":%u",
+                   a->ip.u64[0], (unsigned)a->port);
+        return s;
     default:
         Q_snprintf(s, sizeof(s), (a->type == NA_IP6) ? "[%s]:%u" : "%s:%u",
                    NET_BaseAdrToString(a), BigShort(a->port));
@@ -333,6 +341,31 @@ bool NET_StringToAdr(const char *s, netadr_t *a, int default_port)
 
     if (Q_strlcpy(copy, s, sizeof(copy)) >= sizeof(copy))
         return false;
+
+    if (!Q_strncasecmp(copy, "relay:", 6)) {
+        if (!Online_HasRelayTransport())
+            return false;
+        const char *peer_str = copy + 6;
+        char *endptr = NULL;
+        uint64_t peer_id = strtoull(peer_str, &endptr, 16);
+        if (!endptr || endptr == peer_str || peer_id == 0ull)
+            return false;
+        uint16_t channel = 0u;
+        if (*endptr == ':') {
+            char *cend = NULL;
+            unsigned long ch = strtoul(endptr + 1, &cend, 10);
+            if (!cend || *cend != '\0' || ch > 65535ul)
+                return false;
+            channel = (uint16_t)ch;
+        } else if (*endptr != '\0') {
+            return false;
+        }
+        memset(a, 0, sizeof(*a));
+        a->type = NA_RELAY;
+        a->ip.u64[0] = peer_id;
+        a->port = channel;
+        return true;
+    }
 
     // parse IPv6 address in square brackets
     h = p = copy;
@@ -809,6 +842,32 @@ void NET_GetPackets(netsrc_t sock, void (*packet_cb)(void))
 
     // process UDP6 packets
     NET_GetUdpPackets(udp6_sockets[sock], packet_cb);
+
+    // process virtual relay packets when an optional online bridge provides relay transport
+    if (Online_HasRelayTransport()) {
+        for (int iter = 0; iter < 64; iter++) {
+            uint64_t peer_id = 0ull;
+            uint32_t channel = 0u;
+            uint32_t pkt_len = 0u;
+            fntech2_online_result_t rc = Online_PollRelayPacket(
+                &peer_id, &channel, msg_read_buffer, MAX_PACKETLEN, &pkt_len);
+            if (rc != FNTECH2_ONLINE_RESULT_OK || pkt_len == 0u || peer_id == 0ull) {
+                break;
+            }
+            memset(&net_from, 0, sizeof(net_from));
+            net_from.type = NA_RELAY;
+            net_from.ip.u64[0] = peer_id;
+            net_from.port = (uint16_t)(channel & 0xffffu);
+
+            NET_LogPacket(&net_from, "RELAY recv", msg_read_buffer, (size_t)pkt_len);
+            net_rate_rcvd += pkt_len;
+            net_bytes_rcvd += pkt_len;
+            net_packets_rcvd++;
+
+            SZ_InitRead(&msg_read, msg_read_buffer, pkt_len);
+            (*packet_cb)();
+        }
+    }
 }
 
 /*
@@ -840,6 +899,20 @@ bool NET_SendPacket(netsrc_t sock, const void *data,
         return NET_SendLoopPacket(sock, data, len, to);
     case NA_BROADCAST:
 #endif
+    case NA_RELAY: {
+        if (!Online_HasRelayTransport())
+            return false;
+        uint32_t ch = to->port ? (uint32_t)to->port : (uint32_t)sock;
+        if (Online_SendRelayPacket(to->ip.u64[0], ch, false, data, (uint32_t)len)
+                != FNTECH2_ONLINE_RESULT_OK) {
+            return false;
+        }
+        NET_LogPacket(to, "RELAY send", data, len);
+        net_rate_sent += len;
+        net_bytes_sent += len;
+        net_packets_sent++;
+        return true;
+    }
     case NA_IP:
         s = udp_sockets[sock];
         break;

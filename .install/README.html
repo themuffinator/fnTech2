@@ -249,7 +249,7 @@
       <div class="steps">
         <article class="step">
           <h3>Choose a profile (or run the launcher)</h3>
-          <p>Run <code>fntech2-launcher.exe</code> to auto-discover installed titles, or pass <code>+set com_gameProfile</code> with <code>q1</code>, <code>q2re</code>, <code>q2</code>, <code>q2-demo</code>, <code>q2-test</code>, <code>gravitybone</code>, <code>tfol</code>, <code>aqtion</code>, <code>dday</code>, or <code>paintball2</code>.</p>
+          <p>Run <code>fntech2-launcher.exe</code> to auto-discover installed titles, or pass <code>+set com_gameProfile</code> with <code>q1</code>, <code>q1re</code>, <code>q2re</code>, <code>q2</code>, <code>q2-demo</code>, <code>q2-test</code>, <code>gravitybone</code>, <code>tfol</code>, <code>aqtion</code>, <code>dday</code>, or <code>paintball2</code>.</p>
         </article>
         <article class="step">
           <h3>Point to your game folder</h3>
@@ -260,7 +260,7 @@
           <p>Run <code>fntech2.exe</code> for the client (switch between OpenGL and Vulkan via <strong>Video Setup &rarr; renderer</strong> or <code>+set r_renderer vulkan</code>) or <code>fntech2.ded.exe</code> for a dedicated server. Use <code>gameList</code> in the console to inspect profiles.</p>
         </article>
       </div>
-      <p class="note"><strong>Compatibility status:</strong> All ten profiles are selectable in every build. Retail Quake 1 (<code>q1</code>, QuakeC VM <code>progs.dat</code>) is playable on both Windows x64 and Windows x86 across OpenGL and Vulkan, and Quake II Rerelease (<code>q2re</code>, <code>game_x64.dll</code>) has passed <code>7 / 8</code> compatibility gates on Windows x64 across all five retail campaigns, weapon wheel, saves, and KEX/Q2REPRO/MVD demos. On Windows x86, <code>q2-test</code> has closed all four of its compatibility gates and <code>q2</code>, <code>q2-demo</code>, <code>gravitybone</code>, <code>aqtion</code>, <code>dday</code>, and <code>paintball2</code> are playable (with <code>aqtion</code> and <code>dday</code> also playable on Windows x64); full unified compatibility across all profiles is still in progress. Classic retail Q2/demo/test (<code>gamex86.dll</code>), Paintball 2 Build 48 (<code>pball/gamex86.dll</code>), and Gravity Bone (<code>kmq2gamex86.dll</code>) modules are 32-bit x86; Quake II Rerelease (<code>game_x64.dll</code>) is 64-bit x64; Thirty Flights of Loving (<code>kmq2gamex64</code>/<code>x86</code>), AQtion (<code>gamex86_64</code>/<code>gamex86</code>), and D-Day: Normandy (<code>gamex86_64</code>/<code>gamex86</code>) support both x64 and x86.</p>
+      <p class="note"><strong>Compatibility status:</strong> All eleven profiles are selectable in every build. Retail Quake 1 (<code>q1</code>) and Quake Rerelease (<code>q1re</code>, <code>QuakeEX.kpf</code>, QuakeC VM <code>progs.dat</code>) run on both Windows x64 and Windows x86 across OpenGL and Vulkan, and Quake II Rerelease (<code>q2re</code>, <code>game_x64.dll</code>) has passed <code>6 / 8</code> compatibility gates on Windows x64 across all five retail campaigns, weapon wheel, saves, and KEX/Q2REPRO/MVD demos. On Windows x86, <code>q2-test</code> has closed all four of its compatibility gates and <code>q2</code>, <code>q2-demo</code>, <code>gravitybone</code>, <code>aqtion</code>, <code>dday</code>, and <code>paintball2</code> are playable (with <code>aqtion</code> and <code>dday</code> also playable on Windows x64); full unified compatibility across all profiles is still in progress. Classic retail Q2/demo/test (<code>gamex86.dll</code>), Paintball 2 Build 48 (<code>pball/gamex86.dll</code>), and Gravity Bone (<code>kmq2gamex86.dll</code>) modules are 32-bit x86; Quake II Rerelease (<code>game_x64.dll</code>) is 64-bit x64; Thirty Flights of Loving (<code>kmq2gamex64</code>/<code>x86</code>), AQtion (<code>gamex86_64</code>/<code>gamex86</code>), and D-Day: Normandy (<code>gamex86_64</code>/<code>gamex86</code>) support both x64 and x86.</p>
     </section>
 
     <section class="section" id="documentation">
@@ -269,9 +269,11 @@
         <li><a href="../docs/LAUNCHER.md">Launcher Guide</a> &mdash; discovering installations with <code>fntech2-launcher</code>.</li>
         <li><a href="../docs/MIGRATION.md">Migration Guide</a> &mdash; switching from Steam KEX, Yamagi Quake II, or Q2PRO.</li>
         <li><a href="../docs/GETTING_STARTED.md">Getting Started</a> &mdash; startup profiles, paths, and console basics.</li>
-        <li><a href="../docs/GAMES.md">Games Guide</a> &mdash; requirements and status for <code>q1</code>, <code>q2</code>, <code>q2-demo</code>, <code>q2-test</code>, <code>q2re</code>, <code>gravitybone</code>, <code>tfol</code>, <code>aqtion</code>, <code>dday</code>, and <code>paintball2</code>.</li>
+        <li><a href="../docs/GAMES.md">Games Guide</a> &mdash; requirements and status for <code>q1</code>, <code>q1re</code>, <code>q2</code>, <code>q2-demo</code>, <code>q2-test</code>, <code>q2re</code>, <code>gravitybone</code>, <code>tfol</code>, <code>aqtion</code>, <code>dday</code>, and <code>paintball2</code>.</li>
         <li><a href="../docs/fntech2/COMPATIBILITY.md">Compatibility Ledger</a> &mdash; verified evidence and open gates.</li>
         <li><a href="../docs/fntech2/ARCHITECTURE.md">Architecture Overview</a> &mdash; how profiles, boundaries, and subsystems fit together.</li>
+        <li><a href="../docs/fntech2/ROADMAP.md">Development Roadmap</a> &mdash; active engineering tracks and 1.0 gate.</li>
+        <li><a href="../docs/fntech2/RMLUI_MODERN_UI.md">RmlUi Modern UI Plan</a> &mdash; planned vanilla-to-modern presets and RmlUi modern UI architecture.</li>
         <li><a href="../BUILD.md">Build Guide</a> &mdash; compiling with Meson and Ninja.</li>
         <li><a href="../CREDITS.md">Credits</a> and <a href="../THIRD_PARTY_NOTICES.md">Third-party notices</a>.</li>
       </ul>

@@ -1,0 +1,33 @@
+{
+  "record": "2026-12-12-online-services-provider-boundary",
+  "date": "2026-12-12",
+  "tasks": {
+    "closed": ["ONL-01"],
+    "open": ["ONL-02"]
+  },
+  "profiles": ["q1re", "q2re", "q1"],
+  "builds": [
+    {
+      "preset": "win64-dev",
+      "arch": "x86_64",
+      "compiler": "MSVC 19.50.35724",
+      "meson_tests": "15/15 PASS"
+    },
+    {
+      "preset": "win32-dev",
+      "arch": "x86",
+      "compiler": "MSVC 19.44.35222",
+      "meson_tests": "15/15 PASS"
+    }
+  ],
+  "python_tests": "75/75 PASS",
+  "live_probes": {
+    "q2re_ded_quiet": "PASS (retail Steam q2re, zero online console noise)",
+    "q2re_ded_bridge": "PASS (synthetic platform + online test DLLs loaded/unloaded cleanly)",
+    "q2re_client_windowed": "PASS (base1 OpenGL 960x540, 670853 B PNG, zero online console noise)",
+    "q1re_ded_quiet": "PASS (auto-detected q1re via QuakeEX.kpf + id1/, zero online console noise)",
+    "q1re_ded_bridge": "PASS (synthetic platform + online test DLLs loaded/unloaded cleanly)",
+    "q1re_client_windowed": "PASS (start OpenGL 960x540, 504298 B PNG, QuakeEX.kpf mounted, zero online console noise)",
+    "q1_classic_nonregression": "PASS (auto-detected classic q1, ignored online overrides)"
+  }
+}

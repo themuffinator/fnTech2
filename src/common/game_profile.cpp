@@ -38,6 +38,7 @@ const fntech2_game_title_t g_titles[] = {
     { FNTECH2_TITLE_DDAY,             "dday",        "D-Day: Normandy" },
     { FNTECH2_TITLE_PAINTBALL2,       "paintball2",  "Digital Paint: Paintball 2" },
     { FNTECH2_TITLE_QUAKE1,           "q1",          "Quake" },
+    { FNTECH2_TITLE_QUAKE1_RERELEASE, "q1re",        "Quake Rerelease" },
 };
 
 const fntech2_game_profile_t g_profiles[] = {
@@ -351,6 +352,37 @@ const fntech2_game_profile_t g_profiles[] = {
         /* protocols_summary         */ "15 (NetQuake), 666 (FitzQuake), 999 (RMQ), .dem demos",
         /* status_summary            */ "Playable (QuakeC progs.dat VM on x64/x86, BSP29/BSP2, MDL, SPR, WAD2/LMP, NetQuake proto 15/666, retail .sav & .dem)",
     },
+    {
+        /* id                        */ FNTECH2_PROFILE_Q1RE,
+        /* title_id                  */ FNTECH2_TITLE_QUAKE1_RERELEASE,
+        /* key                       */ "q1re",
+        /* aliases                   */ { "quake1re", "q1-rerelease", "quake-rerelease", nullptr },
+        /* title                     */ "Quake Rerelease",
+        /* base_game                 */ "id1",
+        /* config_file               */ "fntech2_q1re.cfg",
+        /* server_config_file        */ "fntech2_q1re_server.cfg",
+        /* steam_app_id              */ "2310",
+        /* steam_install_dir         */ "Quake",
+        /* steam_subdir              */ "rerelease",
+        /* discovery_mode            */ FNTECH2_DISCOVERY_STEAM_APP,
+        /* module_abi                */ FNTECH2_MODULE_ABI_QUAKEC,
+        /* install_marker            */ FNTECH2_MARKER_Q1RE,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PK3 | FNTECH2_ARCHIVE_KPF,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_Q1,
+        /* preferred_protocol        */ 15,
+        /* max_clients               */ 16,
+        /* max_edicts                */ 8192,
+        /* max_models                */ 2048,
+        /* max_sounds                */ 2048,
+        /* max_images                */ 256,
+        /* max_stats                 */ 32,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "progs.dat",
+        /* retail_win_arch           */ "any",
+        /* protocols_summary         */ "15 (NetQuake), 666 (FitzQuake), 999 (RMQ), .dem demos",
+        /* status_summary            */ "Experimental (2021 Quake Rerelease rerelease/ + QuakeEX.kpf profile; full Q1-06 content parity open)",
+    },
 };
 
 constexpr size_t g_title_count = sizeof(g_titles) / sizeof(g_titles[0]);
@@ -650,6 +682,20 @@ bool IsRecognizedQ2REKpf(const stdfs::path &kpf_path)
     return HasEntry(entries, "localization/loc_english.txt") ||
            HasEntry(entries, "progs/default.shader") ||
            HasEntry(entries, "gamecontrollerdb.txt");
+}
+
+bool IsRecognizedQ1REKpf(const stdfs::path &kpf_path)
+{
+    std::vector<ArchiveEntryInfo> entries;
+    if (!ReadZipDirectory(kpf_path, entries)) {
+        return false;
+    }
+    return HasEntry(entries, "localization/loc_english.txt") ||
+           HasEntry(entries, "progs/default.shader") ||
+           HasEntry(entries, "gamecontrollerdb.txt") ||
+           HasAnyPrefix(entries, "localization/") ||
+           HasAnyPrefix(entries, "shaders/") ||
+           HasAnyPrefix(entries, "fonts/");
 }
 
 /*
@@ -1823,11 +1869,21 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
             }
         }
 
-        // Quake 1 uses id1/, which never collides with Quake II mods; probe
-        // unconditionally so mixed id1/ + baseq2/ roots report AMBIGUOUS.
+        // Quake 1 / Quake Rerelease uses id1/, which never collides with Quake II mods;
+        // probe unconditionally so mixed id1/ + baseq2/ roots report AMBIGUOUS.
         const stdfs::path id1_dir = ResolveCaseInsensitiveEntry(root, "id1", true);
         if (!id1_dir.empty()) {
-            markers |= ClassifyQ1Dir(id1_dir);
+            const stdfs::path q1re_kpf = ResolveCaseInsensitiveEntry(root, "QuakeEX.kpf", false);
+            const bool has_valid_q1re_kpf = !q1re_kpf.empty() && IsRecognizedQ1REKpf(q1re_kpf);
+            if (!q1re_kpf.empty() && !has_valid_q1re_kpf) {
+                markers |= FNTECH2_MARKER_UNRECOGNIZED_PAK;
+            }
+            const unsigned q1_marker = ClassifyQ1Dir(id1_dir);
+            if (q1_marker == FNTECH2_MARKER_Q1 && has_valid_q1re_kpf) {
+                markers |= FNTECH2_MARKER_Q1RE;
+            } else {
+                markers |= q1_marker;
+            }
         }
 
         // Only probe standalone non-baseq2 titles when baseq2/ did not yield a
@@ -2042,7 +2098,14 @@ bool Com_GameIsPaintball2(void)
 
 bool Com_GameIsQ1(void)
 {
-    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_Q1;
+    return g_active_profile &&
+           (g_active_profile->id == FNTECH2_PROFILE_Q1 ||
+            g_active_profile->id == FNTECH2_PROFILE_Q1RE);
+}
+
+bool Com_GameIsQ1RE(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_Q1RE;
 }
 
 unsigned Com_ProtocolFamilyForVersion(int protocol)

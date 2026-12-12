@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "server.h"
+#include "common/online.h"
 #include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "q1/q1_server.h"
@@ -195,6 +196,11 @@ void SV_RemoveClient(client_t *client)
 {
     if (client->msg_pool) {
         SV_ShutdownClientSend(client);
+    }
+
+    if (client->netchan.remote_address.type == NA_RELAY &&
+        client->netchan.remote_address.ip.u64[0] != 0ull) {
+        Online_CloseRelayPeer(client->netchan.remote_address.ip.u64[0]);
     }
 
     Netchan_Close(&client->netchan);
@@ -1148,8 +1154,33 @@ static void SVC_DirectConnect(void)
     if (!parse_userinfo(&parsed_connect, &params, userinfo))
         return;
 
-    // find a free client slot
-    newcl = find_client_slot(&params);
+    // Resolve verified online identity strictly from an active relay bridge (never fabricated).
+    char verified_social_id[FNTECH2_ONLINE_SOCIAL_ID_CAPACITY];
+    int32_t verified_lobby_usernum = -1;
+    verified_social_id[0] = '\0';
+    if (Com_GameIsQ2RE() && net_from.type == NA_RELAY && net_from.ip.u64[0] != 0ull) {
+        fntech2_online_lobby_member_t member;
+        if (Online_GetRelayPeerIdentity(net_from.ip.u64[0], &member) == FNTECH2_ONLINE_RESULT_OK) {
+            Q_strlcpy(verified_social_id, member.social_id, sizeof(verified_social_id));
+            verified_lobby_usernum = member.lobby_usernum;
+        }
+    }
+
+    // find a free client slot (prefer game ClientChooseSlot when a verified social_id is present)
+    newcl = NULL;
+    if (verified_social_id[0] && ge && ge->ClientChooseSlot) {
+        edict_t *chosen = ge->ClientChooseSlot(userinfo, verified_social_id, false, NULL, 0, false);
+        if (chosen) {
+            int chosen_num = NUM_FOR_EDICT(chosen) - 1;
+            if (chosen_num >= 0 && chosen_num < params.maxclients &&
+                svs.client_pool[chosen_num].state == cs_free) {
+                newcl = &svs.client_pool[chosen_num];
+            }
+        }
+    }
+    if (!newcl) {
+        newcl = find_client_slot(&params);
+    }
     if (!newcl)
         return;
 
@@ -1160,6 +1191,8 @@ static void SVC_DirectConnect(void)
     // this is the only place a client_t is ever initialized
     memset(newcl, 0, sizeof(*newcl));
     newcl->number = newcl->infonum = number;
+    Q_strlcpy(newcl->social_id, verified_social_id, sizeof(newcl->social_id));
+    newcl->lobby_usernum = verified_lobby_usernum;
     newcl->challenge = params.challenge; // save challenge for checksumming
     newcl->protocol = params.protocol;
     newcl->version = params.version;
@@ -1196,7 +1229,8 @@ static void SVC_DirectConnect(void)
     // get the game a chance to reject this connection or modify the userinfo
     sv_client = newcl;
     sv_player = newcl->edict;
-    allow = ge->ClientConnect(newcl->edict, userinfo, "", false);
+    newcl->edict->sv.lobby_usernum = newcl->lobby_usernum;
+    allow = ge->ClientConnect(newcl->edict, userinfo, newcl->social_id, false);
     sv_client = NULL;
     sv_player = NULL;
     if (!allow) {

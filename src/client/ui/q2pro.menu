@@ -130,6 +130,9 @@ begin options
     action "screen setup" pushmenu screen
     action "download options" pushmenu downloads
     action "address book" pushmenu addressbook
+    blank
+    pairs "menu style" ui_backend Classic classic Modern modern
+    pairs "experience preset" ui_experience_preset Vanilla vanilla "Retro CRT" retro_crt "Low Power" low_power Competitive competitive Balanced balanced Quality quality Ultra ultra
 end
 
 begin sound
@@ -204,6 +207,8 @@ begin screen
     values "weapon bar" cl_weapon_bar disabled "static left" "static right" "static center" "timed Q3" "timed Q2R"
     pairs "console scale" con_scale auto 0 1x 1 2x 2 3x 3 4x 4
     pairs "menu scale" ui_scale auto 0 1x 1 2x 2 3x 3 4x 4
+    pairs "menu style" ui_backend Classic classic Modern modern
+    pairs "HUD style" ui_hud_mode Classic classic Modern modern Minimal minimal Competitive competitive
     blank
     action --align "crosshair setup..." pushmenu crosshair
     action --align "chat hud..." pushmenu chathud

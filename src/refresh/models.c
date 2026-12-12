@@ -27,6 +27,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "format/sp2.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_model.h"
+#include "q1/q1_wad.h"
 
 #define MOD_GpuMalloc(size) \
     Hunk_TryAlloc(gl_static.use_gpu_lerp ? &temp_hunk[0] : &model->hunk, size, gl_static.hunk_align)
@@ -1665,7 +1666,8 @@ static bool MD5_LoadFile(model_t *model, const char *path, bool (*parse)(model_t
     return true;
 }
 
-static bool MD5_LoadSkins(model_t *model)
+static bool MD5_LoadSkins(model_t *model, bool q1_adjacent,
+                          const char *base_path, const char *model_name)
 {
     md5_model_t *mdl = model->skeleton;
     const maliasmesh_t *mesh = &model->meshes[0];
@@ -1681,6 +1683,37 @@ static bool MD5_LoadSkins(model_t *model)
     }
 
     for (int i = 0; i < mesh->numskins; i++) {
+        if (q1_adjacent) {
+            char lmp_path[MAX_QPATH];
+            Q_snprintf(lmp_path, sizeof(lmp_path), "%s%s_%02d_00.lmp", base_path, model_name, i);
+            byte *raw = NULL;
+            int len = FS_LoadFile(lmp_path, (void **)&raw);
+            image_t *loaded_img = NULL;
+            if (raw && len >= 8) {
+                int w = 0, h = 0;
+                byte *rgba = NULL;
+                byte *glow_rgba = NULL;
+                if (Q1_DecodeLmpSkin(raw, (size_t)len, &w, &h, &rgba, &glow_rgba) == Q_ERR_SUCCESS && rgba) {
+                    char regname[MAX_QPATH];
+                    Q_snprintf(regname, sizeof(regname), "*q1md5_%s_s%d", model->name, i);
+                    qhandle_t hnd = GL_R_RegisterRawImage(regname, w, h, rgba, IT_SKIN, IF_REPEAT);
+                    if (hnd) {
+                        loaded_img = IMG_ForHandle(hnd);
+                        if (loaded_img && glow_rgba) {
+                            GL_R_AttachRawGlowmap(loaded_img, w, h, glow_rgba);
+                        }
+                    }
+                    Z_Free(rgba);
+                    if (glow_rgba)
+                        Z_Free(glow_rgba);
+                }
+            }
+            if (raw)
+                FS_FreeFile(raw);
+            mdl->skins[i] = loaded_img ? loaded_img : mesh->skins[i];
+            continue;
+        }
+
         // because skins are actually absolute and not always relative to the
         // model being used, we have to stick to the same behavior.
         char skin_name[MAX_QPATH], skin_path[MAX_QPATH];
@@ -1714,6 +1747,7 @@ static void MOD_LoadMD5(model_t *model)
 {
     char model_name[MAX_QPATH], base_path[MAX_QPATH];
     char mesh_path[MAX_QPATH], anim_path[MAX_QPATH];
+    bool q1_adjacent = false;
 
     COM_SplitPath(model->name, model_name, sizeof(model_name), base_path, sizeof(base_path), true);
 
@@ -1722,8 +1756,16 @@ static void MOD_LoadMD5(model_t *model)
         return;
 
     // don't bother if we don't have both
-    if (!FS_FileExists(mesh_path) || !FS_FileExists(anim_path))
-        return;
+    if (!FS_FileExists(mesh_path) || !FS_FileExists(anim_path)) {
+        if (!Com_GameIsQ1())
+            return;
+        if (Q_concat(mesh_path, sizeof(mesh_path), base_path, model_name, ".md5mesh") >= sizeof(mesh_path) ||
+            Q_concat(anim_path, sizeof(anim_path), base_path, model_name, ".md5anim") >= sizeof(anim_path))
+            return;
+        if (!FS_FileExists(mesh_path) || !FS_FileExists(anim_path))
+            return;
+        q1_adjacent = true;
+    }
 
     size_t watermark = model->hunk.cursize;
 
@@ -1731,7 +1773,7 @@ static void MOD_LoadMD5(model_t *model)
         goto fail;
     if (!MD5_LoadFile(model, anim_path, MD5_ParseAnim))
         goto fail;
-    if (!MD5_LoadSkins(model))
+    if (!MD5_LoadSkins(model, q1_adjacent, base_path, model_name))
         goto fail;
 
     return;

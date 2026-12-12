@@ -15,6 +15,7 @@ version.
 #include "q1/q1_server.h"
 #include "common/common.h"
 #include "common/math.h"
+#include "common/zone.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -196,8 +197,15 @@ static int Q1_SV_FlyMove(q1_edict_t *ent, float time, q1_trace_t *steptrace)
 
 static void Q1_SV_AddGravity(q1_edict_t *ent)
 {
+    float ent_grav = 1.0f;
+    if (q1_pr.ofs_gravity >= 0) {
+        q1_eval_t *vg = Q1_GetEdictFieldValue(ent, q1_pr.ofs_gravity);
+        if (vg && vg->_float != 0.0f) {
+            ent_grav = vg->_float;
+        }
+    }
     float grav = q1_sv_gravity ? q1_sv_gravity->value : 800.0f;
-    ent->v.velocity[2] -= grav * (float)q1_host_frametime;
+    ent->v.velocity[2] -= ent_grav * grav * (float)q1_host_frametime;
 }
 
 static q1_trace_t Q1_SV_PushEntity(q1_edict_t *ent, const vec3_t push)
@@ -226,27 +234,41 @@ static q1_trace_t Q1_SV_PushEntity(q1_edict_t *ent, const vec3_t push)
 
 static void Q1_SV_PushMove(q1_edict_t *pusher, float movetime)
 {
-    if (!pusher->v.velocity[0] && !pusher->v.velocity[1] && !pusher->v.velocity[2]) {
+    const bool has_vel = (pusher->v.velocity[0] != 0.0f || pusher->v.velocity[1] != 0.0f || pusher->v.velocity[2] != 0.0f);
+    const bool has_avel = (pusher->v.avelocity[0] != 0.0f || pusher->v.avelocity[1] != 0.0f || pusher->v.avelocity[2] != 0.0f);
+
+    if (!has_vel && !has_avel) {
         pusher->v.ltime += movetime;
         return;
     }
 
-    vec3_t move, mins, maxs;
+    vec3_t move, amove, mins, maxs;
     for (int i = 0; i < 3; i++) {
         move[i] = pusher->v.velocity[i] * movetime;
-        mins[i] = pusher->v.absmin[i] + move[i];
-        maxs[i] = pusher->v.absmax[i] + move[i];
+        amove[i] = pusher->v.avelocity[i] * movetime;
     }
 
-    vec3_t pushorig;
+    vec3_t pushorig, pushangles;
     VectorCopy(pusher->v.origin, pushorig);
+    VectorCopy(pusher->v.angles, pushangles);
 
     VectorAdd(pusher->v.origin, move, pusher->v.origin);
+    VectorAdd(pusher->v.angles, amove, pusher->v.angles);
     pusher->v.ltime += movetime;
     Q1_SV_LinkEdict(pusher, false);
 
-    q1_edict_t *moved_edict[Q1_MAX_EDICTS];
-    vec3_t moved_from[Q1_MAX_EDICTS];
+    VectorCopy(pusher->v.absmin, mins);
+    VectorCopy(pusher->v.absmax, maxs);
+
+    vec3_t forward, right, up;
+    if (has_avel) {
+        AngleVectors(amove, forward, right, up);
+    }
+
+    int max_moved = q1_sv.num_edicts > 0 ? q1_sv.num_edicts : 1;
+    q1_edict_t **moved_edict = Z_Malloc(sizeof(*moved_edict) * (size_t)max_moved);
+    vec3_t *moved_from = Z_Malloc(sizeof(*moved_from) * (size_t)max_moved);
+    vec3_t *moved_angles = Z_Malloc(sizeof(*moved_angles) * (size_t)max_moved);
     int num_moved = 0;
 
     for (int e = 1; e < q1_sv.num_edicts; e++) {
@@ -275,16 +297,30 @@ static void Q1_SV_PushMove(q1_edict_t *pusher, float movetime)
             check->v.flags = (float)((int)check->v.flags & ~Q1_FL_ONGROUND);
         }
 
-        vec3_t entorig;
+        vec3_t entorig, entangles;
         VectorCopy(check->v.origin, entorig);
-        if (num_moved < Q1_MAX_EDICTS) {
+        VectorCopy(check->v.angles, entangles);
+        if (num_moved < max_moved) {
             VectorCopy(check->v.origin, moved_from[num_moved]);
+            VectorCopy(check->v.angles, moved_angles[num_moved]);
             moved_edict[num_moved++] = check;
+        }
+
+        vec3_t delta;
+        VectorCopy(move, delta);
+        if (has_avel) {
+            vec3_t rel, rotated;
+            VectorSubtract(check->v.origin, pushorig, rel);
+            for (int k = 0; k < 3; k++) {
+                rotated[k] = rel[0] * forward[k] - rel[1] * right[k] + rel[2] * up[k];
+                delta[k] += rotated[k] - rel[k];
+            }
+            check->v.angles[YAW] += amove[YAW];
         }
 
         // Temporarily make pusher non-solid so pushed entity can slide cleanly
         pusher->v.solid = Q1_SOLID_NOT;
-        Q1_SV_PushEntity(check, move);
+        Q1_SV_PushEntity(check, delta);
         pusher->v.solid = Q1_SOLID_BSP;
 
         q1_edict_t *block = Q1_SV_TestEntityPosition(check);
@@ -297,9 +333,11 @@ static void Q1_SV_PushMove(q1_edict_t *pusher, float movetime)
             }
 
             VectorCopy(entorig, check->v.origin);
+            VectorCopy(entangles, check->v.angles);
             Q1_SV_LinkEdict(check, true);
 
             VectorCopy(pushorig, pusher->v.origin);
+            VectorCopy(pushangles, pusher->v.angles);
             Q1_SV_LinkEdict(pusher, false);
             pusher->v.ltime -= movetime;
 
@@ -311,11 +349,19 @@ static void Q1_SV_PushMove(q1_edict_t *pusher, float movetime)
 
             for (int i = 0; i < num_moved; i++) {
                 VectorCopy(moved_from[i], moved_edict[i]->v.origin);
+                VectorCopy(moved_angles[i], moved_edict[i]->v.angles);
                 Q1_SV_LinkEdict(moved_edict[i], false);
             }
+            Z_Free(moved_edict);
+            Z_Free(moved_from);
+            Z_Free(moved_angles);
             return;
         }
     }
+
+    Z_Free(moved_edict);
+    Z_Free(moved_from);
+    Z_Free(moved_angles);
 }
 
 static void Q1_SV_Physics_Pusher(q1_edict_t *ent)
@@ -844,7 +890,9 @@ void Q1_SV_Physics(void)
     q1_pr.global_struct->self = Q1_EDICT_TO_PROG(Q1_EDICT_NUM(0));
     q1_pr.global_struct->other = Q1_EDICT_TO_PROG(Q1_EDICT_NUM(0));
     q1_pr.global_struct->time = (float)q1_sv.time;
-    Q1_PR_ExecuteProgram(q1_pr.global_struct->StartFrame);
+    if (q1_pr.global_struct->StartFrame) {
+        Q1_PR_ExecuteProgram(q1_pr.global_struct->StartFrame);
+    }
 
     for (int i = 0; i < q1_sv.num_edicts; i++) {
         q1_edict_t *ent = Q1_EDICT_NUM(i);

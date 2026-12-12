@@ -2,7 +2,8 @@
 
 fnTech2 is an engine-only source port. It includes no game data, maps, models,
 sounds, or retail game libraries — point it at your own legitimate installation
-of Quake II or Quake II Rerelease.
+(or use [`fntech2-launcher`](LAUNCHER.md) to discover installed games
+automatically).
 
 ## 1. Choose a profile at startup
 
@@ -12,14 +13,22 @@ command line:
 
 | Profile | Aliases | Target game |
 | --- | --- | --- |
+| `q1` | `quake`, `quake1`, `id1` | Retail Quake (`id1`), official mission packs (`hipnotic`, `rogue`), and QuakeC mods |
 | `q2` | `quake2`, `q2-retail` | Classic retail Quake II (`3.05`–`3.20`/`3.21`) and official mission packs (`xatrix`, `rogue`, `ctf`) |
 | `q2-demo` | `q2demo`, `quake2-demo` | Official Quake II shareware / demo releases (`3.05`–`3.20`) |
 | `q2-test` | `q2test`, `quake2-test` | October 1997 pre-release `q2test` |
 | `q2re` | `quake2re`, `q2-rerelease`, `rerelease` | 2023 Quake II Rerelease |
+| `gravitybone` | `gb`, `gravity-bone` | Gravity Bone (2008 Blendo Games / KMQuake2) |
+| `tfol` | `thirtyflightsofloving`, `thirty-flights-of-loving`, `thirtyflights` | Thirty Flights of Loving (2012 Blendo Games / KMQuake2) |
+| `aqtion` | `aq2`, `action`, `actionquake2` | AQtion / Action Quake 2 Standalone |
+| `dday` | `dday-normandy`, `ddaynormandy`, `normandy` | D-Day: Normandy Standalone |
+| `paintball2` | `pb2`, `pball`, `dpball` | Digital Paint: Paintball 2 |
 
-If you omit `com_gameProfile` (or pass `auto`), fnTech2 currently bridges
-legacy `+set com_rerelease 0` to `q2` and defaults to `q2re`, matching the
-inherited `q2repro` default until full installation-marker probing lands.
+If you omit `com_gameProfile` (or pass `auto`), fnTech2 probes deterministic
+archive markers (`pak0.pak`, `pak0.pk3`, `Q2Game.kpf`) via
+`Com_ProbeGameProfileMarkers` in `basedir`, application directories, and store
+paths, rejecting missing or mixed-game folders with an actionable error. Legacy
+`+set com_rerelease` is bridged into startup selection and locked read-only.
 
 Run `gameList` in the console at any time to see every profile and which one is
 active.
@@ -30,15 +39,21 @@ Always keep your writable configs, saves, logs, and screenshots separate from
 the read-only game installation using `basedir` and `homedir`:
 
 ```powershell
-# Quake II Rerelease (windowed)
+# Quake 1 retail (Windows x64 or x86 build; add -hipnotic or -rogue for mission packs)
+.\fntech2.exe +set com_gameProfile q1 +set basedir "<Quake 1 folder>" +set homedir ".\.tmp\q1-home" +set vid_fullscreen 0
+
+# Quake II Rerelease (Windows x64 build; add +set r_renderer vulkan to start on Vulkan)
 .\fntech2.exe +set com_gameProfile q2re +set basedir "C:\Program Files (x86)\Steam\steamapps\common\Quake 2\rerelease" +set homedir ".\.tmp\q2re-home" +set vid_fullscreen 0
 
-# Classic Quake II retail with mission pack (example: The Reckoning)
+# Classic Quake II retail with mission pack (Windows x86 build; example: The Reckoning)
 .\fntech2.exe +set com_gameProfile q2 +set basedir "<Quake II folder>" +set homedir ".\.tmp\q2-home" +set game xatrix +set vid_fullscreen 0
 
-# Quake II Demo or Q2Test
+# Quake II Demo or Q2Test (Windows x86 build)
 .\fntech2.exe +set com_gameProfile q2-demo +set basedir "<Quake II Demo folder>" +set homedir ".\.tmp\q2demo-home" +set vid_fullscreen 0
 .\fntech2.exe +set com_gameProfile q2-test +set basedir "<Q2Test folder>" +set homedir ".\.tmp\q2test-home" +set vid_fullscreen 0
+
+# Standalone titles (Gravity Bone, TFoL, AQtion, D-Day, Paintball 2) — or use the desktop launcher
+.\fntech2-launcher.exe
 ```
 
 Passing an explicit `+set homedir <path>` prevents fnTech2 from writing into

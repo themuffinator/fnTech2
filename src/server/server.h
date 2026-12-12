@@ -273,6 +273,8 @@ typedef struct client_s {
     // userinfo
     char            userinfo[MAX_INFO_STRING];  // name, etc
     char            name[MAX_CLIENT_NAME];      // extracted from userinfo, high bits masked
+    char            social_id[128];             // verified external social ID (empty when absent)
+    int32_t         lobby_usernum;              // verified lobby slot (-1 when absent)
     int             messagelevel;               // for filtering printed messages
     unsigned        rate;
     ratelimit_t     ratelimit_namechange;       // for suppressing "foo changed name" flood

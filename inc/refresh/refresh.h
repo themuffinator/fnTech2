@@ -240,6 +240,7 @@ typedef enum {
     IF_KEEP_EXTENSION   = BIT(17),  // don't override extension
     IF_NO_COLOR_ADJUST  = BIT(22),  // skip gamma/saturation adjustments
     IF_NOSCRAP          = BIT(23),  // never place in the scrap atlas
+    IF_LINEAR           = BIT(24),  // force bilinear sampling (modern UI/fonts)
 } imageflags_t;
 
 typedef enum {
@@ -335,9 +336,39 @@ void    R_DrawKeepAspectPic(int x, int y, int w, int h, color_t color, qhandle_t
 void    R_DrawStretchRaw(int x, int y, int w, int h);
 void    R_UpdateRawPic(int pic_w, int pic_h, const uint32_t *pic);
 bool    R_UpdateImageRGBA(qhandle_t handle, int width, int height, const byte *pic);
+bool    R_UpdateImageRGBASubRect(qhandle_t handle, int x, int y, int width, int height, const byte *pic);
 void    R_TileClear(int x, int y, int w, int h, qhandle_t pic);
 void    R_DrawFill8(int x, int y, int w, int h, int c);
 void    R_DrawFill32(int x, int y, int w, int h, color_t color);
+
+// Retained & batched 2D triangle geometry for modern UI backends (RmlUi)
+typedef struct {
+    float       pos[2];
+    float       uv[2];
+    uint32_t    rgba;
+} r_ui_vertex_t;
+
+typedef enum {
+    R_UI_BLEND_ALPHA  = 0,  // SRC_ALPHA, ONE_MINUS_SRC_ALPHA
+    R_UI_BLEND_PREMUL = 1,  // ONE, ONE_MINUS_SRC_ALPHA
+    R_UI_BLEND_ADD    = 2,  // ONE, ONE
+} r_ui_blend_t;
+
+typedef struct {
+    uint32_t    handle;
+} r_ui_geom_t;
+
+r_ui_geom_t R_UI_CompileGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
+                                 const uint32_t *indices, uint32_t num_indices);
+void        R_UI_RenderGeometry(r_ui_geom_t geom, float tx, float ty,
+                                const float *transform_4x4, qhandle_t texture,
+                                r_ui_blend_t blend, const clipRect_t *scissor_px);
+void        R_UI_ReleaseGeometry(r_ui_geom_t geom);
+void        R_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
+                              const uint32_t *indices, uint32_t num_indices,
+                              float tx, float ty, const float *transform_4x4,
+                              qhandle_t texture, r_ui_blend_t blend,
+                              const clipRect_t *scissor_px);
 
 // video mode and refresh state management entry points
 void    R_BeginFrame(void);

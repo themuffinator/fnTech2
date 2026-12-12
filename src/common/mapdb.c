@@ -407,7 +407,7 @@ static void MapDB_PopulateClassicFallback(void)
 		MapDB_PopulatePaintball2Fallback();
 		return;
 	}
-	if (profile_id == FNTECH2_PROFILE_Q1) {
+	if (profile_id == FNTECH2_PROFILE_Q1 || profile_id == FNTECH2_PROFILE_Q1RE) {
 		MapDB_PopulateQ1Fallback();
 		return;
 	}
