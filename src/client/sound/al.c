@@ -619,6 +619,13 @@ static void AL_StopChannel(channel_t *ch);
 
 static void AL_SoundInfo(void)
 {
+    const char *device_name = QAL_GetDeviceName();
+    int sample_rate = QAL_GetSampleRate();
+
+    if (device_name && *device_name)
+        Com_Printf("AL_DEVICE: %s\n", device_name);
+    if (sample_rate > 0)
+        Com_Printf("AL_SAMPLE_RATE: %d\n", sample_rate);
     Com_Printf("AL_VENDOR: %s\n", qalGetString(AL_VENDOR));
     Com_Printf("AL_RENDERER: %s\n", qalGetString(AL_RENDERER));
     Com_Printf("AL_VERSION: %s\n", qalGetString(AL_VERSION));
@@ -667,6 +674,7 @@ static bool AL_Init(void)
         goto fail0;
     s_merge_looping_minval = i + 1;
 
+    Com_DPrintf("AL_DEVICE: %s\n", QAL_GetDeviceName() ? QAL_GetDeviceName() : "(unknown)");
     Com_DPrintf("AL_VENDOR: %s\n", qalGetString(AL_VENDOR));
     Com_DPrintf("AL_RENDERER: %s\n", qalGetString(AL_RENDERER));
     Com_DPrintf("AL_VERSION: %s\n", qalGetString(AL_VERSION));

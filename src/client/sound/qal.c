@@ -118,6 +118,7 @@ static const alsection_t sections[] = {
     },
 };
 
+static cvar_t   *al_driver;
 static cvar_t   *al_device;
 static cvar_t   *al_hrtf;
 
@@ -150,6 +151,8 @@ void QAL_Shutdown(void)
         handle = NULL;
     }
 
+    if (al_driver)
+        al_driver->flags &= ~CVAR_SOUND;
     if (al_device)
         al_device->flags &= ~CVAR_SOUND;
     if (al_hrtf)
@@ -196,19 +199,25 @@ int QAL_Init(void)
     ALCint major, minor;
     int i;
 
+    al_driver = Cvar_Get("al_driver", "", 0);
     al_device = Cvar_Get("al_device", "", 0);
     al_hrtf = Cvar_Get("al_hrtf", "0", 0);
 
-    if (!*al_device->string) {
+    if (!*al_driver->string) {
         for (i = 0, sec = sections; i < q_countof(sections); i++, sec++)
             for (func = sec->functions; func->name; func++)
                 *(void **)func->dest = func->builtin;
     } else {
-        for (i = 0; i < q_countof(al_drivers); i++) {
-            Com_DPrintf("Trying %s\n", al_drivers[i]);
-            Sys_LoadLibrary(al_drivers[i], NULL, &handle);
-            if (handle)
-                break;
+        if (!Q_stricmp(al_driver->string, "auto")) {
+            for (i = 0; i < q_countof(al_drivers); i++) {
+                Com_DPrintf("Trying %s\n", al_drivers[i]);
+                Sys_LoadLibrary(al_drivers[i], NULL, &handle);
+                if (handle)
+                    break;
+            }
+        } else {
+            Com_DPrintf("Trying %s\n", al_driver->string);
+            Sys_LoadLibrary(al_driver->string, NULL, &handle);
         }
         if (!handle)
             return -1;
@@ -266,7 +275,7 @@ int QAL_Init(void)
         goto fail;
     }
     
-    if (*al_device->string) {
+    if (handle) {
         for (i = 0, sec = sections; i < q_countof(sections); i++, sec++) {
             if (!sec->extension)
                 continue;
@@ -290,8 +299,19 @@ int QAL_Init(void)
 
             Com_DPrintf("Loaded extension %s\n", sec->extension);
         }
+    } else {
+        for (i = 0, sec = sections; i < q_countof(sections); i++, sec++) {
+            if (!sec->extension)
+                continue;
+            if (qalcIsExtensionPresent(device, sec->extension))
+                continue;
+
+            for (func = sec->functions; func->name; func++)
+                *(void **)func->dest = NULL;
+        }
     }
 
+    al_driver->flags |= CVAR_SOUND;
     al_device->flags |= CVAR_SOUND;
     if (qalcIsExtensionPresent(device, "ALC_SOFT_HRTF"))
         al_hrtf->flags |= CVAR_SOUND;
@@ -321,4 +341,18 @@ int QAL_GetSampleRate(void)
         return 0;
 
     return freq;
+}
+
+const char *QAL_GetDeviceName(void)
+{
+    if (!device || !qalcGetString)
+        return NULL;
+
+    if (qalcIsExtensionPresent && qalcIsExtensionPresent(device, "ALC_ENUMERATE_ALL_EXT")) {
+        const char *name = qalcGetString(device, ALC_ALL_DEVICES_SPECIFIER);
+        if (name && *name)
+            return name;
+    }
+
+    return qalcGetString(device, ALC_DEVICE_SPECIFIER);
 }

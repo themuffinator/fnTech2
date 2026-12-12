@@ -345,6 +345,12 @@ s_driver::
       - wave — Windows waveform audio
       - sdl — SDL3 audio
 
+al_driver::
+    Specifies an external OpenAL shared library to load dynamically. Empty
+    value (default) uses the built-in/linked OpenAL implementation. Set to
+    "auto" to search platform default library names (such as soft_oal or
+    openal32 on Windows), or specify an explicit library name/path.
+
 al_device::
     Specifies the name of OpenAL device to use. Format of this value depends on
     OpenAL implementation. Empty value means default sound output device. Can

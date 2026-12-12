@@ -157,7 +157,7 @@ void S_Init(void)
     s_num_channels = Cvar_Get("s_num_channels", "64", CVAR_SOUND);
 
     s_maxchannels = Cvar_ClampInteger(s_num_channels, 16, 256);
-    s_channels = Z_TagMalloc(sizeof(*s_channels) * s_maxchannels, TAG_SOUND);
+    s_channels = Z_TagMallocz(sizeof(*s_channels) * s_maxchannels, TAG_SOUND);
 
     // start one of available sound engines
     s_started = SS_NOT;
@@ -177,6 +177,9 @@ void S_Init(void)
 #endif
 
     if (s_started == SS_NOT) {
+        Z_Free(s_channels);
+        s_channels = NULL;
+        s_maxchannels = 0;
         Com_EPrintf("Sound failed to initialize.\n");
         goto fail;
     }
