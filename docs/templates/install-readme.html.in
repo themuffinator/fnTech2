@@ -271,6 +271,8 @@
         <li><a href="../docs/GAMES.md">Games Guide</a> &mdash; requirements and status for <code>q1</code>, <code>q2</code>, <code>q2-demo</code>, <code>q2-test</code>, <code>q2re</code>, <code>gravitybone</code>, <code>tfol</code>, <code>aqtion</code>, <code>dday</code>, and <code>paintball2</code>.</li>
         <li><a href="../docs/fntech2/COMPATIBILITY.md">Compatibility Ledger</a> &mdash; verified evidence and open gates.</li>
         <li><a href="../docs/fntech2/ARCHITECTURE.md">Architecture Overview</a> &mdash; how profiles, boundaries, and subsystems fit together.</li>
+        <li><a href="../docs/fntech2/ROADMAP.md">Development Roadmap</a> &mdash; active engineering tracks and 1.0 gate.</li>
+        <li><a href="../docs/fntech2/RMLUI_MODERN_UI.md">RmlUi Modern UI Plan</a> &mdash; planned vanilla-to-modern presets and RmlUi modern UI architecture.</li>
         <li><a href="../BUILD.md">Build Guide</a> &mdash; compiling with Meson and Ninja.</li>
         <li><a href="../CREDITS.md">Credits</a> and <a href="../THIRD_PARTY_NOTICES.md">Third-party notices</a>.</li>
       </ul>

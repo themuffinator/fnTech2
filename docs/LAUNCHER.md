@@ -12,9 +12,9 @@ honestly, and launches `fntech2` with an explicit, immutable
 On startup (and whenever you click **Rescan**), `fntech2-launcher` probes
 read-only archive markers (`pak0.pak`, `pak0.pk3`, `Q2Game.kpf`) across:
 
-- **Steam** libraries (`libraryfolders.vdf` + `appmanifest_*.acf` for Quake II
-  `2320`, Quake II RTX `1089130`, Gravity Bone `974090`, and Thirty Flights of
-  Loving `214700`);
+- **Steam** libraries (`libraryfolders.vdf` + `appmanifest_*.acf` for Quake
+  `2310`, Quake II `2320`, Quake II RTX `1089130`, Gravity Bone `974090`,
+  Thirty Flights of Loving `214700`, and AQtion `1978800`);
 - **GOG Galaxy** installations (Windows registry and common GOG paths);
 - **Xbox / Microsoft Store** installations;
 - **Common local retail folders** (`C:\Games`, `E:\Games`, `Program Files`,
@@ -28,13 +28,21 @@ prober (`Com_ProbeGameProfileMarkers` in `src/common/game_profile.cpp`) that
 
 ## Native module architecture awareness
 
-Retail id Tech 2 games ship platform-specific native game modules:
+Retail id Tech 2 games ship platform-specific native game modules (while
+Quake 1 uses an architecture-neutral QuakeC bytecode VM):
 
+- **Both Windows x64 (`win64-dev`) and Windows x86 (`win32-dev`)** can run
+  retail Quake 1 (`q1`, `progs.dat` QuakeC VM) as well as dual-arch standalone
+  titles when their matching native DLL is present (Thirty Flights of Loving
+  `kmq2gamex64`/`x86.dll`, AQtion `gamex86_64`/`gamex86.dll`, D-Day: Normandy
+  `gamex86_64`/`gamex86.dll`).
 - **Windows x86 (`win32-dev`)** can directly load 32-bit `gamex86.dll` (classic
-  Quake II, mission packs, demos, `q2test`) and 32-bit `kmq2gamex86.dll`
-  (Gravity Bone, 32-bit Thirty Flights of Loving).
+  Quake II, mission packs, demos, `q2test`, Digital Paint: Paintball 2
+  `pball/gamex86.dll`) and 32-bit `kmq2gamex86.dll` (Gravity Bone, 32-bit
+  Thirty Flights of Loving).
 - **Windows x64 (`win64-dev`)** can directly load 64-bit `game_x64.dll` (Quake
-  II Rerelease) and 64-bit `kmq2gamex64.dll` (64-bit Thirty Flights of Loving).
+  II Rerelease) and 64-bit `kmq2gamex64.dll` / `gamex86_64.dll` (64-bit Thirty
+  Flights of Loving, AQtion, D-Day: Normandy).
 
 When a discovered installation requires the opposite CPU architecture from the
 companion `fntech2` executable beside `fntech2-launcher`, it is still shown

@@ -7,11 +7,12 @@ fnTech2 builds one unified id Tech 2 engine distribution using **Meson** and
 - the dedicated server executable: `fntech2.ded` (`fntech2.ded.exe` on
   Windows);
 - the native SDL3 + Dear ImGui launcher: `fntech2-launcher`
-  (`fntech2-launcher.exe` on Windows, controlled by `-Dbuild-launcher`); and
+  (`fntech2-launcher.exe` on Windows, controlled by `-Dlauncher`); and
 - the Meson C/C++ unit test binaries (run via `meson test`).
 
-Every build includes all registered game profiles (`q1`, `q2`, `q2-demo`,
-`q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`). A successful build
+Every build includes all ten registered game profiles (`q1`, `q2`, `q2-demo`,
+`q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`). A
+successful build
 proves that the
 engine compiles and links; it does not establish any game's compatibility.
 Check each profile's runtime and interoperability gates in
@@ -50,8 +51,9 @@ Native Quake II game libraries must match the engine's CPU architecture:
 - **Windows x86 (`win32-dev`)** — matches retail Quake 1 (`progs.dat` QuakeC
   VM), original retail Quake II (`3.05`–`3.20`), mission packs (`xatrix`,
   `rogue`, `ctf`), official Q2 demos, pre-release `q2test` (`gamex86.dll`),
-  Gravity Bone (`kmq2gamex86.dll`), and 32-bit Thirty Flights of Loving
-  (`kmq2gamex86.dll`).
+  Gravity Bone (`kmq2gamex86.dll`), 32-bit Thirty Flights of Loving
+  (`kmq2gamex86.dll`), 32-bit AQtion / D-Day, and Digital Paint: Paintball 2
+  Build 48 (`pball/gamex86.dll`).
 - **Linux (`x86_64` / `i686`)** — dedicated server, launcher, and native client
   targets for matching Linux game libraries (including 64-bit `kmq2gamex64.so`).
 
@@ -117,10 +119,10 @@ The fnTech2-specific options are:
 | --- | --- | --- |
 | `-Dbuild-client=true\|false` | `true` | Build the `fntech2` client executable. |
 | `-Dbuild-server=true\|false` | `true` | Build the `fntech2.ded` dedicated server executable. |
-| `-Dbuild-launcher=true\|false` | `true` | Build the native SDL3 + Dear ImGui `fntech2-launcher` executable (uses `subprojects/imgui.wrap` fallback). |
+| `-Dlauncher=auto\|enabled\|disabled` | `auto` | Build the native SDL3 + Dear ImGui `fntech2-launcher` executable (uses `subprojects/imgui.wrap` fallback). |
 | `-Dbuild-game=true\|false` | `false` | Opt-in build of the bundled classic reference `game<cpu>` shared library (`src/game/`). Off by default so builds stay engine-only. |
 | `-Dbuild-rerelease-game=true\|false` | `false` | Opt-in build of the `subprojects/rerelease-game` submodule (requires `git submodule update --init subprojects/rerelease-game`). Off by default so builds stay engine-only. |
-| `-Dunit-tests=true\|false` | `true` | Build and register Meson C/C++ unit tests (`game_profile_tests`, `launcher_core_tests`, `kmq2_abi_tests`, `renderer_tests`, `bot_*_tests`, etc.). |
+| `-Dunit-tests=true\|false` | `true` | Build and register Meson C/C++ unit tests (`game_profile_tests`, `q1_compat_tests`, `q2_classic_compat_tests`, `kmq2_abi_tests`, `skm_tests`, `input_policy_tests`, `aspect_tests`, `sdl3_tests`, `renderer_tests`, `launcher_core_tests`, `bot_*_tests`, etc.). |
 | `-Dbase-game=baseq2` | `baseq2` | Default base game directory name. |
 | `-Dsdl3=auto\|enabled\|disabled` | `auto` | SDL3 video, input, launcher, and audio backend. |
 | `-Dopenal=auto\|enabled\|disabled` | `auto` | OpenAL spatial sound backend (with reverb support). |

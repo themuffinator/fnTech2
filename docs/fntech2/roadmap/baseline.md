@@ -41,7 +41,7 @@ All twelve architecture invariants in [`AGENTS.md`](../../../AGENTS.md) remain b
 
 | Area | Current implementation and boundary |
 | --- | --- |
-| Startup profiles | `com_gameProfile` (`q2`, `q2-demo`, `q2-test`, `q2re`, `auto`) initializes before `FS_Init`, network setup, or module loading and locks `CVAR_ROM` for the process lifetime. All four profiles stay accessible in every build. |
+| Startup profiles | `com_gameProfile` (`q1`, `q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `auto`) initializes before `FS_Init`, network setup, or module loading and locks `CVAR_ROM` for the process lifetime. All ten registered profiles stay accessible in every build. |
 | Native module boundaries | Retail `q2`, `q2-demo`, and `q2-test` ship 32-bit x86 `gamex86.dll` (`win32-dev`), while retail `q2re` ships 64-bit x64 `game_x64.dll` (`win64-dev`). Never mix structures across frozen classic API v3 (`game3_proxy`) and `q2re` (`GetGameAPI`/`GetCGameAPI`) boundaries. |
 | Clean-room & packaging | Strictly engine-only `GPL-2.0-or-later`. Never redistribute retail assets, retail DLLs, `Q2Game.kpf`, or proprietary runtimes; never use proprietary or reverse-engineered engine code (including KEX). Isolated `+set homedir` never writes to retail folders or `Saved Games`. |
 | Dual renderers | Modular in-process `refexport_t` dispatch (`r_renderer` = `opengl` or `vulkan`, live switching via `CL_RestartRefresh`, automatic OpenGL fallback, dynamic `VK_NO_PROTOTYPES` loader on x64 and x86). Every optimization must preserve GL/VK visual parity and classic-hardware fallback. |
