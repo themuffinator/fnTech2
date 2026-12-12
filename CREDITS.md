@@ -53,8 +53,14 @@ remain authoritative.
   practices mirrored by fnTech2. `scripts/fntech2_meta.py`,
   `scripts/generate_docs.py`, the `.install/README.html` template, the unified
   game management system (`inc/common/game_manager.h`,
-  `src/common/game_profile.cpp`), and the native SDL3 + Dear ImGui launcher
-  (`src/launcher/`) adapt fnTech3's GPL-2.0-or-later architecture and tooling.
+  `src/common/game_profile.cpp`), the native SDL3 + Dear ImGui launcher
+  (`src/launcher/`), and the reworked client input architecture (pure shared
+  policy/math/filter/Unicode helpers in `inc/client/input_policy.h` and
+  `src/client/input_policy.c`, reserved command-buffer headroom and generation
+  tags, modifier-pair aggregation, multi-style mouse acceleration/CPI/view
+  filtering, pointer presentation/projection alignment across Win32/SDL3/X11/
+  Wayland, and SDL3 gamepad lifecycle handling in `src/client/gamepad.c`) adapt
+  fnTech3's GPL-2.0-or-later architecture and tooling.
 - [KMQuake2](https://www.markshan.com/knightmare/) (by Knightmare,
   GPL-2.0-or-later) and Blendo Games' open-source
   [Gravity Bone](https://github.com/blendogames/gravitybone) and

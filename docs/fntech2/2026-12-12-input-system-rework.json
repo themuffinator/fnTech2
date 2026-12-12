@@ -1,0 +1,93 @@
+{
+  "date": "2026-12-12",
+  "record": "2026-12-12-input-system-rework",
+  "version": "0.1.0",
+  "base_commit": "57e3d64f3fe998d17090ccf09605b3fe577b72ab",
+  "incorporated_sources": {
+    "fntech3": {
+      "url": "https://github.com/themuffinator/fnTech3",
+      "commit": "0e007edab1cab21a785e3505b11188ab3641eef3",
+      "license": "GPL-2.0-or-later",
+      "usage": "adapted-design-and-policy",
+      "components": [
+        "inc/client/input_policy.h",
+        "src/client/input_policy.c",
+        "src/client/gamepad.c",
+        "src/client/keys.c hardening",
+        "src/client/input.c pipeline and diagnostics",
+        "platform pointer/text/wheel alignment"
+      ]
+    }
+  },
+  "host": {
+    "platform": "Windows",
+    "gpu": "Intel(R) Iris(R) Xe Graphics"
+  },
+  "builds": [
+    {
+      "build_dir": "meson/build/win64-dev",
+      "arch": "x86_64",
+      "compiler": "MSVC 19.50.35724",
+      "targets": ["fntech2.exe", "fntech2.ded.exe", "fntech2-launcher.exe", "input_policy_tests.exe"],
+      "meson_tests_passed": 11,
+      "meson_tests_failed": 0,
+      "status": "pass"
+    },
+    {
+      "build_dir": "meson/build/win32-dev",
+      "arch": "x86",
+      "compiler": "MSVC 19.44.35222",
+      "werror": true,
+      "targets": ["fntech2.exe", "fntech2.ded.exe", "input_policy_tests.exe"],
+      "meson_tests_passed": 11,
+      "meson_tests_failed": 0,
+      "status": "pass"
+    }
+  ],
+  "checks": {
+    "pytest": {
+      "passed": 64,
+      "failed": 0
+    },
+    "runtime_probes": {
+      "q2re_win32wgl_win64": {
+        "exit": 0,
+        "driver": "win32wgl",
+        "default_cfg_invalid_keys": 0,
+        "narrow_mouse_reset_verified": true,
+        "cpi_filtered_mouse_verified": true,
+        "menu_screenshots": ["Input Setup", "Gamepad Setup"],
+        "status": "pass"
+      },
+      "q2re_sdl_win64": {
+        "exit": 0,
+        "driver": "sdl",
+        "default_cfg_invalid_keys": 0,
+        "unfocused_no_hijack_verified": true,
+        "narrow_mouse_reset_verified": true,
+        "cpi_filtered_mouse_verified": true,
+        "status": "pass"
+      },
+      "q2_win32wgl_win32": {
+        "exit": 0,
+        "driver": "win32wgl",
+        "narrow_mouse_reset_verified": true,
+        "status": "pass"
+      },
+      "q2_sdl_win32": {
+        "exit": 0,
+        "driver": "sdl",
+        "narrow_mouse_reset_verified": true,
+        "status": "pass"
+      }
+    }
+  },
+  "roadmap_updates": [
+    { "task": "INP-01", "status": "Partial", "estimate_percent": 65 }
+  ],
+  "gates_closed": [],
+  "open_hardware_or_platform_items": [
+    "Physical SDL3 gamepad/controller hardware verification (Xbox/PlayStation/Switch) on Windows and Linux",
+    "Linux x64 runtime verification of X11, Wayland, and SDL3 input paths"
+  ]
+}

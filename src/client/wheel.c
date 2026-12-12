@@ -1708,6 +1708,30 @@ void CL_Wheel_Input(int x, int y)
     }
 }
 
+void CL_Wheel_GamepadInput(float stick_x, float stick_y)
+{
+    if (cl.wheel.state != WHEEL_OPEN)
+        return;
+
+    if (cl.wheel.input_block_until && com_localTime3 < cl.wheel.input_block_until)
+        return;
+
+    float mag = hypotf(stick_x, stick_y);
+    if (!isfinite(mag) || mag < 0.20f)
+        return;
+
+    if (mag > 1.0f) {
+        stick_x /= mag;
+        stick_y /= mag;
+        mag = 1.0f;
+    }
+
+    cl.wheel.position[0] = stick_x * WHEEL_CURSOR_RADIUS;
+    cl.wheel.position[1] = stick_y * WHEEL_CURSOR_RADIUS;
+    cl.wheel.distance = mag * WHEEL_CURSOR_RADIUS;
+    Vector2Set(cl.wheel.dir, stick_x / mag, stick_y / mag);
+}
+
 void CL_Wheel_Update(void)
 {
     unsigned int t = Sys_Milliseconds();

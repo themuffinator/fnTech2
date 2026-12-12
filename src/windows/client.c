@@ -30,8 +30,6 @@ static cvar_t   *win_notitle;
 static cvar_t   *win_alwaysontop;
 static cvar_t   *win_noborder;
 
-static void     Win_ClipCursor(void);
-
 /*
 ===============================================================================
 
@@ -109,8 +107,8 @@ static void Win_SetPosition(void)
     SetForegroundWindow(win.wnd);
     SetFocus(win.wnd);
 
-    if (win.mouse.grabbed) {
-        Win_ClipCursor();
+    if (win.mouse.mode.confine_to_window) {
+        ClipCursor(&win.screen_rc);
     }
 }
 
@@ -462,6 +460,7 @@ static void Win_Activate(WPARAM wParam)
         active = ACT_RESTORED;
     }
 
+    win.active = active;
     CL_Activate(active);
 
     if (win_noalttab->integer) {
@@ -500,6 +499,23 @@ static void Win_Activate(WPARAM wParam)
 
     if (active == ACT_ACTIVATED) {
         SetForegroundWindow(win.wnd);
+        IN_Utf16Decoder_Reset(&win.mouse.utf16);
+        win.mouse.wheel_v_rem = 0;
+        win.mouse.wheel_h_rem = 0;
+        Key_SyncModifiers(
+            (GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0,
+            (GetAsyncKeyState(VK_RSHIFT) & 0x8000) != 0,
+            (GetAsyncKeyState(VK_LCONTROL) & 0x8000) != 0,
+            (GetAsyncKeyState(VK_RCONTROL) & 0x8000) != 0,
+            (GetAsyncKeyState(VK_LMENU) & 0x8000) != 0,
+            (GetAsyncKeyState(VK_RMENU) & 0x8000) != 0,
+            win.lastMsgTime);
+    } else {
+        IN_Utf16Decoder_Reset(&win.mouse.utf16);
+        win.mouse.wheel_v_rem = 0;
+        win.mouse.wheel_h_rem = 0;
+        win.mouse.has_last_abs = false;
+        win.mouse.temp_capture = false;
     }
 }
 
@@ -587,9 +603,33 @@ static const byte scantokey[2][96] = {
     }
 };
 
-// Map from windows to quake keynums
-static void legacy_key_event(WPARAM wParam, LPARAM lParam, bool down)
+// Suppress Windows' synthetic Left-Control message paired with AltGr (Right Alt).
+static bool Win_SkipAltGrLeftControl(WPARAM wParam, LPARAM lParam, UINT uMsg)
 {
+    if (wParam != VK_CONTROL || (lParam & (1 << 24)))
+        return false;
+
+    DWORD msg_time = GetMessageTime();
+    MSG next;
+    if (PeekMessage(&next, NULL, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE)) {
+        UINT expected_msg = (uMsg == WM_KEYUP || uMsg == WM_SYSKEYUP) ? WM_KEYUP : WM_KEYDOWN;
+        UINT expected_sys = (uMsg == WM_KEYUP || uMsg == WM_SYSKEYUP) ? WM_SYSKEYUP : WM_SYSKEYDOWN;
+        if ((next.message == expected_msg || next.message == expected_sys) &&
+            next.wParam == VK_MENU &&
+            (next.lParam & (1 << 24)) &&
+            next.time == msg_time) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Map from windows to quake keynums
+static void legacy_key_event(WPARAM wParam, LPARAM lParam, UINT uMsg, bool down)
+{
+    if (Win_SkipAltGrLeftControl(wParam, lParam, uMsg))
+        return;
+
     int scancode = (lParam >> 16) & 255;
     int extended = (lParam >> 24) & 1;
     int result = 0;
@@ -608,59 +648,132 @@ static void legacy_key_event(WPARAM wParam, LPARAM lParam, bool down)
 
 static void mouse_wheel_event(int delta)
 {
-    UINT lines, key;
-
-    // FIXME: handle WHEEL_DELTA and partial scrolls...
-    if (delta > 0) {
-        key = K_MWHEELUP;
-    } else if (delta < 0) {
-        key = K_MWHEELDOWN;
-    } else {
+    if (!delta)
         return;
+
+    // Reset accumulated remainder on direction reversal for crisp wheel feel.
+    if ((delta > 0 && win.mouse.wheel_v_rem < 0) ||
+        (delta < 0 && win.mouse.wheel_v_rem > 0)) {
+        win.mouse.wheel_v_rem = 0;
     }
 
+    win.mouse.wheel_v_rem = IN_SaturatingAddInt(win.mouse.wheel_v_rem, delta);
+
+    int detents = win.mouse.wheel_v_rem / WHEEL_DELTA;
+    if (!detents)
+        return;
+
+    win.mouse.wheel_v_rem -= detents * WHEEL_DELTA;
+
+    UINT key = (detents > 0) ? K_MWHEELUP : K_MWHEELDOWN;
+    int count = (detents > 0) ? detents : -detents;
+    if (count > 16)
+        count = 16;
+
+    UINT lines = 1;
     if (Key_GetDest() & KEY_CONSOLE) {
         SystemParametersInfo(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
         lines = Q_clip(lines, 1, 9);
-    } else {
-        lines = 1;
     }
 
-    do {
+    int total = min(count * (int)lines, 32);
+    for (int i = 0; i < total; i++) {
         Key_Event(key, true, win.lastMsgTime);
         Key_Event(key, false, win.lastMsgTime);
-    } while (--lines);
+    }
 }
 
 static void mouse_hwheel_event(int delta)
 {
-    UINT key;
+    if (!delta)
+        return;
 
-    // FIXME: handle WHEEL_DELTA and partial scrolls...
-    if (delta > 0) {
-        key = K_MWHEELRIGHT;
-    } else if (delta < 0) {
-        key = K_MWHEELLEFT;
-    } else {
+    if ((delta > 0 && win.mouse.wheel_h_rem < 0) ||
+        (delta < 0 && win.mouse.wheel_h_rem > 0)) {
+        win.mouse.wheel_h_rem = 0;
+    }
+
+    win.mouse.wheel_h_rem = IN_SaturatingAddInt(win.mouse.wheel_h_rem, delta);
+
+    int detents = win.mouse.wheel_h_rem / WHEEL_DELTA;
+    if (!detents)
+        return;
+
+    win.mouse.wheel_h_rem -= detents * WHEEL_DELTA;
+
+    UINT key = (detents > 0) ? K_MWHEELRIGHT : K_MWHEELLEFT;
+    int count = (detents > 0) ? detents : -detents;
+    if (count > 16)
+        count = 16;
+
+    for (int i = 0; i < count; i++) {
+        Key_Event(key, true, win.lastMsgTime);
+        Key_Event(key, false, win.lastMsgTime);
+    }
+}
+
+static void Win_UpdateTemporaryMouseCapture(HWND hWnd, WPARAM wParam)
+{
+    if (win.mouse.mode.relative_motion)
+        return;
+
+    bool any_down = (wParam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2)) != 0;
+    if (any_down && !win.mouse.temp_capture) {
+        SetCapture(hWnd);
+        win.mouse.temp_capture = true;
+    } else if (!any_down && win.mouse.temp_capture) {
+        win.mouse.temp_capture = false;
+        if (GetCapture() == hWnd)
+            ReleaseCapture();
+    }
+}
+
+static void Win_DispatchAbsolutePointer(LPARAM lParam)
+{
+    in_pointer_pos_t pos = IN_ProjectPointerToDrawable(
+        (short)LOWORD(lParam), (short)HIWORD(lParam),
+        win.rc.width, win.rc.height,
+        r_config.width, r_config.height);
+    UI_MouseEvent(pos.x, pos.y);
+}
+
+static void Win_HandleLegacyMouseButton(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    if (win.mouse.raw_registered && win.mouse.raw_no_legacy)
+        return;
+
+    in_pointer_mode_t mode = IN_GetPointerMode();
+    if (!mode.drive_input && win.active != ACT_ACTIVATED)
+        return;
+
+    unsigned key = 0;
+    bool down = false;
+    switch (uMsg) {
+    case WM_LBUTTONDOWN: key = K_MOUSE1; down = true;  break;
+    case WM_LBUTTONUP:   key = K_MOUSE1; down = false; break;
+    case WM_RBUTTONDOWN: key = K_MOUSE2; down = true;  break;
+    case WM_RBUTTONUP:   key = K_MOUSE2; down = false; break;
+    case WM_MBUTTONDOWN: key = K_MOUSE3; down = true;  break;
+    case WM_MBUTTONUP:   key = K_MOUSE3; down = false; break;
+    case WM_XBUTTONDOWN:
+        key = (GET_XBUTTON_WPARAM(wParam) == XBUTTON1) ? K_MOUSE4 : K_MOUSE5;
+        down = true;
+        break;
+    case WM_XBUTTONUP:
+        key = (GET_XBUTTON_WPARAM(wParam) == XBUTTON1) ? K_MOUSE4 : K_MOUSE5;
+        down = false;
+        break;
+    default:
         return;
     }
 
-    Key_Event(key, true, win.lastMsgTime);
-    Key_Event(key, false, win.lastMsgTime);
-}
+    if (mode.report_absolute) {
+        // Maintain position-before-click ordering even without a prior WM_MOUSEMOVE.
+        Win_DispatchAbsolutePointer(lParam);
+        Win_UpdateTemporaryMouseCapture(hWnd, wParam);
+    }
 
-// returns TRUE if mouse cursor inside client area
-static BOOL check_cursor_pos(void)
-{
-    POINT pt;
-
-    if (win.mouse.grabbed)
-        return TRUE;
-
-    if (!GetCursorPos(&pt))
-        return FALSE;
-
-    return PtInRect(&win.screen_rc, pt);
+    Key_Event(key, down, win.lastMsgTime);
 }
 
 #define BTN_DN(i)   BIT((i) * 2 + 0)
@@ -670,9 +783,8 @@ static void raw_mouse_event(const RAWMOUSE *rm)
 {
     int i;
 
-    if (!check_cursor_pos()) {
-        // cursor is over non-client area
-        // perform just button up actions
+    if (!win.mouse.mode.relative_motion) {
+        // Release any stuck mouse button if raw packet arrives during transition.
         for (i = 0; i < MOUSE_BUTTONS; i++) {
             if (rm->usButtonFlags & BTN_UP(i)) {
                 Key_Event(K_MOUSE1 + i, false, win.lastMsgTime);
@@ -682,7 +794,6 @@ static void raw_mouse_event(const RAWMOUSE *rm)
     }
 
     if (rm->usButtonFlags) {
-        // perform button actions
         for (i = 0; i < MOUSE_BUTTONS; i++) {
             if (rm->usButtonFlags & BTN_DN(i)) {
                 Key_Event(K_MOUSE1 + i, true, win.lastMsgTime);
@@ -701,9 +812,25 @@ static void raw_mouse_event(const RAWMOUSE *rm)
         }
     }
 
-    if ((rm->usFlags & (MOUSE_MOVE_RELATIVE | MOUSE_MOVE_ABSOLUTE)) == MOUSE_MOVE_RELATIVE) {
-        win.mouse.mx += rm->lLastX;
-        win.mouse.my += rm->lLastY;
+    if (rm->usFlags & MOUSE_MOVE_ABSOLUTE) {
+        // Support absolute raw mouse streams (RDP, VMs, tablets) by converting
+        // normalized 0..65535 desktop coordinates into relative pixel deltas.
+        bool virt = (rm->usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
+        int screen_w = GetSystemMetrics(virt ? SM_CXVIRTUALSCREEN : SM_CXSCREEN);
+        int screen_h = GetSystemMetrics(virt ? SM_CYVIRTUALSCREEN : SM_CYSCREEN);
+        LONG px = (screen_w > 0) ? (LONG)(((int64_t)rm->lLastX * screen_w) / 65535) : rm->lLastX;
+        LONG py = (screen_h > 0) ? (LONG)(((int64_t)rm->lLastY * screen_h) / 65535) : rm->lLastY;
+        if (win.mouse.has_last_abs) {
+            win.mouse.mx = IN_SaturatingAddInt(win.mouse.mx, (int)(px - win.mouse.last_abs_x));
+            win.mouse.my = IN_SaturatingAddInt(win.mouse.my, (int)(py - win.mouse.last_abs_y));
+        }
+        win.mouse.last_abs_x = px;
+        win.mouse.last_abs_y = py;
+        win.mouse.has_last_abs = true;
+    } else {
+        win.mouse.has_last_abs = false;
+        win.mouse.mx = IN_SaturatingAddInt(win.mouse.mx, (int)rm->lLastX);
+        win.mouse.my = IN_SaturatingAddInt(win.mouse.my, (int)rm->lLastY);
     }
 }
 
@@ -805,16 +932,63 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
 {
     switch (uMsg) {
     case WM_MOUSEMOVE:
-        if (win.mouse.initialized)
-            UI_MouseEvent((short)LOWORD(lParam), (short)HIWORD(lParam));
+        if (win.mouse.initialized && IN_GetPointerMode().report_absolute) {
+            Win_DispatchAbsolutePointer(lParam);
+        }
         break;
+
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONUP:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP:
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONUP:
+        if (win.mouse.initialized) {
+            Win_HandleLegacyMouseButton(hWnd, uMsg, wParam, lParam);
+            if (uMsg == WM_XBUTTONDOWN || uMsg == WM_XBUTTONUP)
+                return TRUE;
+            return 0;
+        }
+        break;
+
+    case WM_MOUSEWHEEL:
+        if (win.mouse.initialized && !(win.mouse.raw_registered && win.mouse.raw_no_legacy)) {
+            mouse_wheel_event(GET_WHEEL_DELTA_WPARAM(wParam));
+            return 0;
+        }
+        break;
+
+    case WM_MOUSEHWHEEL:
+        if (win.mouse.initialized && !(win.mouse.raw_registered && win.mouse.raw_no_legacy)) {
+            mouse_hwheel_event(GET_WHEEL_DELTA_WPARAM(wParam));
+            return 0;
+        }
+        break;
+
+    case WM_CAPTURECHANGED:
+    case WM_CANCELMODE:
+        if (win.mouse.temp_capture) {
+            win.mouse.temp_capture = false;
+            CL_ResetMouseInputState(0);
+        }
+        break;
+
+    case WM_INPUT_DEVICE_CHANGE:
+        if (wParam == GIDC_REMOVAL) {
+            CL_ResetMouseInputState(0);
+        }
+        return 0;
 
     case WM_HOTKEY:
         return FALSE;
 
     case WM_INPUT:
-        if (wParam == RIM_INPUT && win.mouse.initialized)
+        if (wParam == RIM_INPUT && win.mouse.initialized && win.mouse.raw_registered) {
             raw_input_event((HRAWINPUT)lParam);
+            return DefWindowProc(hWnd, uMsg, wParam, lParam);
+        }
         break;
 
     case WM_CLOSE:
@@ -823,6 +997,11 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
 
     case WM_ACTIVATE:
         Win_Activate(wParam);
+        break;
+
+    case WM_KILLFOCUS:
+        CL_ResetInputState();
+        IN_Activate();
         break;
 
     case WM_WINDOWPOSCHANGING:
@@ -840,7 +1019,10 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
 
     case WM_SYSCOMMAND:
         switch (wParam & 0xFFF0) {
+        case SC_KEYMENU:
+            return FALSE;
         case SC_SCREENSAVE:
+        case SC_MONITORPOWER:
             return FALSE;
         case SC_MAXIMIZE:
             if (win_noborder->integer)
@@ -853,16 +1035,34 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
 
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
-        legacy_key_event(wParam, lParam, true);
+        legacy_key_event(wParam, lParam, uMsg, true);
         return FALSE;
 
     case WM_KEYUP:
     case WM_SYSKEYUP:
-        legacy_key_event(wParam, lParam, false);
+        legacy_key_event(wParam, lParam, uMsg, false);
         return FALSE;
 
     case WM_SYSCHAR:
-    case WM_CHAR:
+        if (wParam == VK_RETURN)
+            return FALSE;
+        return FALSE;
+
+    case WM_CHAR: {
+        uint32_t codepoint = 0;
+        if (IN_Utf16Decoder_Consume(&win.mouse.utf16, (uint16_t)wParam, &codepoint) &&
+            codepoint >= 32u && codepoint < 127u) {
+            Key_CharEvent((int)codepoint);
+        }
+        return FALSE;
+    }
+
+    case WM_UNICHAR:
+        if (wParam == UNICODE_NOCHAR)
+            return TRUE;
+        if (wParam >= 32u && wParam < 127u) {
+            Key_CharEvent((int)wParam);
+        }
         return FALSE;
 
     case WM_ERASEBKGND:
@@ -907,8 +1107,8 @@ void Win_PumpEvents(void)
         }
         if (win.mode_changed & (MODE_SIZE | MODE_POS | MODE_STYLE)) {
             VID_SetGeometry(&win.rc);
-            if (win.mouse.grabbed) {
-                Win_ClipCursor();
+            if (win.mouse.mode.confine_to_window) {
+                ClipCursor(&win.screen_rc);
             }
         }
         if (win.mode_changed & MODE_SIZE) {
@@ -1036,38 +1236,78 @@ MOUSE
 ===============================================================================
 */
 
-// Called when the window gains focus or changes in some way
-static void Win_ClipCursor(void)
+static void Win_SetSystemCursorVisible(bool visible)
 {
-    SetCursorPos(win.center_x, win.center_y);
-    ClipCursor(&win.screen_rc);
+    if (visible) {
+        if (win.mouse.cursor_hidden) {
+            while (ShowCursor(TRUE) < 0)
+                ;
+            win.mouse.cursor_hidden = false;
+        }
+    } else {
+        if (!win.mouse.cursor_hidden) {
+            while (ShowCursor(FALSE) >= 0)
+                ;
+            win.mouse.cursor_hidden = true;
+        }
+    }
 }
 
-// Called when the window gains focus
-static void Win_AcquireMouse(void)
+static BOOL register_raw_mouse(bool enable, bool no_legacy)
 {
-    Win_ClipCursor();
-    SetCapture(win.wnd);
+    RAWINPUTDEVICE rid = {
+        .usUsagePage = HID_USAGE_PAGE_GENERIC,
+        .usUsage = HID_USAGE_GENERIC_MOUSE,
+    };
 
-    while (ShowCursor(FALSE) >= 0)
-        ;
-}
+    if (!enable) {
+        rid.dwFlags = RIDEV_REMOVE;
+        BOOL ok = RegisterRawInputDevices(&rid, 1, sizeof(rid));
+        win.mouse.raw_registered = false;
+        win.mouse.raw_no_legacy = false;
+        return ok;
+    }
 
-// Called when the window loses focus
-static void Win_DeAcquireMouse(void)
-{
-    SetCursorPos(win.center_x, win.center_y);
+    rid.hwndTarget = win.wnd;
+    if (no_legacy) {
+        rid.dwFlags = RIDEV_NOLEGACY | RIDEV_DEVNOTIFY;
+        if (RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
+            win.mouse.raw_registered = true;
+            win.mouse.raw_no_legacy = true;
+            return TRUE;
+        }
+        rid.dwFlags = RIDEV_NOLEGACY;
+        if (RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
+            win.mouse.raw_registered = true;
+            win.mouse.raw_no_legacy = true;
+            return TRUE;
+        }
+    }
 
-    ClipCursor(NULL);
-    ReleaseCapture();
+    rid.dwFlags = RIDEV_DEVNOTIFY;
+    if (RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
+        win.mouse.raw_registered = true;
+        win.mouse.raw_no_legacy = false;
+        return TRUE;
+    }
 
-    while (ShowCursor(TRUE) < 0)
-        ;
+    rid.dwFlags = 0;
+    if (RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
+        win.mouse.raw_registered = true;
+        win.mouse.raw_no_legacy = false;
+        return TRUE;
+    }
+
+    win.mouse.raw_registered = false;
+    win.mouse.raw_no_legacy = false;
+    return FALSE;
 }
 
 bool Win_GetMouseMotion(int *dx, int *dy)
 {
-    if (!win.mouse.grabbed) {
+    if (!win.mouse.initialized || !win.mouse.mode.relative_motion) {
+        win.mouse.mx = 0;
+        win.mouse.my = 0;
         return false;
     }
 
@@ -1078,19 +1318,64 @@ bool Win_GetMouseMotion(int *dx, int *dy)
     return true;
 }
 
-static BOOL register_raw_mouse(bool enable)
+void Win_ApplyPointerMode(const in_pointer_mode_t *mode)
 {
-    RAWINPUTDEVICE rid = {
-        .usUsagePage = HID_USAGE_PAGE_GENERIC,
-        .usUsage = HID_USAGE_GENERIC_MOUSE,
-    };
+    if (!win.mouse.initialized || !mode)
+        return;
 
-    if (enable)
-        rid.hwndTarget = win.wnd;
-    else
-        rid.dwFlags = RIDEV_REMOVE;
+    bool prev_relative = win.mouse.mode.relative_motion;
+    bool prev_confine = win.mouse.mode.confine_to_window;
 
-    return RegisterRawInputDevices(&rid, 1, sizeof(rid));
+    if (mode->relative_motion) {
+        if (!win.mouse.raw_registered || !win.mouse.raw_no_legacy) {
+            register_raw_mouse(true, true);
+        }
+        if (mode->recenter_pointer && !prev_relative) {
+            SetCursorPos(win.center_x, win.center_y);
+        }
+        SetCapture(win.wnd);
+        win.mouse.temp_capture = false;
+    } else {
+        if (win.mouse.raw_registered) {
+            register_raw_mouse(false, false);
+        }
+        if (prev_relative && GetCapture() == win.wnd) {
+            ReleaseCapture();
+        }
+        if (prev_relative && !mode->confine_to_window) {
+            SetCursorPos(win.center_x, win.center_y);
+        }
+    }
+
+    if (mode->confine_to_window) {
+        ClipCursor(&win.screen_rc);
+    } else if (prev_confine) {
+        ClipCursor(NULL);
+    }
+
+    Win_SetSystemCursorVisible(mode->show_system_cursor);
+
+    win.mouse.mode = *mode;
+    win.mouse.grabbed = mode->relative_motion;
+    win.mouse.mx = 0;
+    win.mouse.my = 0;
+    win.mouse.has_last_abs = false;
+    win.mouse.wheel_v_rem = 0;
+    win.mouse.wheel_h_rem = 0;
+}
+
+void Win_SetTextInput(bool active)
+{
+    (void)active;
+}
+
+const char *Win_GetMouseMode(void)
+{
+    if (!win.mouse.initialized)
+        return "disabled";
+    if (win.mouse.raw_registered)
+        return win.mouse.raw_no_legacy ? "win32-raw-nolegacy" : "win32-raw";
+    return "win32-absolute";
 }
 
 void Win_ShutdownMouse(void)
@@ -1099,11 +1384,12 @@ void Win_ShutdownMouse(void)
         return;
     }
 
-    if (win.mouse.grabbed) {
-        Win_DeAcquireMouse();
+    ClipCursor(NULL);
+    if (GetCapture() == win.wnd) {
+        ReleaseCapture();
     }
-
-    register_raw_mouse(false);
+    Win_SetSystemCursorVisible(true);
+    register_raw_mouse(false, false);
 
     memset(&win.mouse, 0, sizeof(win.mouse));
 }
@@ -1114,38 +1400,29 @@ bool Win_InitMouse(void)
         return false;
     }
 
-    if (!register_raw_mouse(true)) {
+    // Probe Raw Input availability once on startup, then unregister until
+    // gameplay enters relative mode so desktop/menu clicks stay native.
+    if (!register_raw_mouse(true, false)) {
         Com_EPrintf("RegisterRawInputDevices failed with error %#lx\n", GetLastError());
         return false;
     }
+    register_raw_mouse(false, false);
 
-    Com_Printf("Raw mouse initialized.\n");
+    Com_Printf("Win32 raw mouse initialized.\n");
     win.mouse.initialized = true;
     return true;
 }
 
-// Called when the main window gains or loses focus.
 void Win_GrabMouse(bool grab)
 {
-    if (!win.mouse.initialized) {
-        return;
+    in_pointer_mode_t mode = IN_GetPointerMode();
+    if (!grab) {
+        mode.relative_motion = false;
+        mode.confine_to_window = false;
+        mode.show_system_cursor = true;
+        mode.recenter_pointer = false;
     }
-
-    if (win.mouse.grabbed == grab) {
-        win.mouse.mx = 0;
-        win.mouse.my = 0;
-        return;
-    }
-
-    if (grab) {
-        Win_AcquireMouse();
-    } else {
-        Win_DeAcquireMouse();
-    }
-
-    win.mouse.grabbed = grab;
-    win.mouse.mx = 0;
-    win.mouse.my = 0;
+    Win_ApplyPointerMode(&mode);
 }
 
 void Win_WarpMouse(int x, int y)
@@ -1197,26 +1474,36 @@ Win_SetClipboardData
 void Win_SetClipboardData(const char *data)
 {
     HANDLE clipdata;
-    char *cliptext;
-    size_t length;
 
     if (!data || !*data) {
         return;
     }
 
-    if (!OpenClipboard(NULL)) {
+    if (!OpenClipboard(win.wnd)) {
         Com_DPrintf("Couldn't open clipboard.\n");
         return;
     }
 
     EmptyClipboard();
 
-    length = strlen(data) + 1;
-    if ((clipdata = GlobalAlloc(GMEM_MOVEABLE | GMEM_DDESHARE, length)) != NULL) {
-        if ((cliptext = GlobalLock(clipdata)) != NULL) {
-            memcpy(cliptext, data, length);
-            GlobalUnlock(clipdata);
-            SetClipboardData(CF_TEXT, clipdata);
+    int wide_len = MultiByteToWideChar(CP_UTF8, 0, data, -1, NULL, 0);
+    if (wide_len > 0) {
+        clipdata = GlobalAlloc(GMEM_MOVEABLE, (size_t)wide_len * sizeof(WCHAR));
+        if (clipdata) {
+            WCHAR *cliptext = (WCHAR *)GlobalLock(clipdata);
+            if (cliptext) {
+                if (MultiByteToWideChar(CP_UTF8, 0, data, -1, cliptext, wide_len) == wide_len) {
+                    GlobalUnlock(clipdata);
+                    if (!SetClipboardData(CF_UNICODETEXT, clipdata)) {
+                        GlobalFree(clipdata);
+                    }
+                } else {
+                    GlobalUnlock(clipdata);
+                    GlobalFree(clipdata);
+                }
+            } else {
+                GlobalFree(clipdata);
+            }
         }
     }
 

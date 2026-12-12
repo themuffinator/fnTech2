@@ -18,6 +18,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl.input.c  -- builds an intended movement command to send to the server
 
 #include "client.h"
+#include "client/gamepad.h"
+#include "client/input_policy.h"
 #include "common/game_profile.h"
 #include "shared/kmq2_game.h"
 #include "common/crc.h"
@@ -35,6 +37,15 @@ static cvar_t    *cl_batchcmds;
 static cvar_t    *m_filter;
 static cvar_t    *m_accel;
 static cvar_t    *m_autosens;
+static cvar_t    *m_cpi;
+
+static cvar_t    *cl_mouseAccelStyle;
+static cvar_t    *cl_mouseAccel;
+static cvar_t    *cl_mouseAccelOffset;
+static cvar_t    *cl_mouseAccelPower;
+static cvar_t    *cl_mouseSensCap;
+static cvar_t    *cl_mouseAccelDebug;
+static cvar_t    *cl_showMouseRate;
 
 static cvar_t    *cl_upspeed;
 static cvar_t    *cl_forwardspeed;
@@ -63,34 +74,72 @@ INPUT SUBSYSTEM
 */
 
 typedef struct {
-    bool        modified;
-    int         old_dx;
-    int         old_dy;
+    bool                    modified;
+    bool                    mouse_initialized;
+    bool                    pointer_mode_valid;
+    in_pointer_mode_t       pointer_mode;
+    in_view_angle_filter_t  view_filter;
+    int                     synth_dx;
+    int                     synth_dy;
+    bool                    synth_mouse_pending;
 } in_state_t;
 
 static in_state_t   input;
 
 static cvar_t    *in_enable;
 static cvar_t    *in_grab;
+static cvar_t    *in_nograb;
+static cvar_t    *in_mouseMode;
+static cvar_t    *in_synthetic;
 
-static bool IN_GetCurrentGrab(void)
+static void IN_DrainRawMouseMotion(void)
 {
+    int dx = 0, dy = 0;
+
+    if (vid && vid->get_mouse_motion) {
+        vid->get_mouse_motion(&dx, &dy);
+    }
+    input.synth_dx = 0;
+    input.synth_dy = 0;
+    input.synth_mouse_pending = false;
+}
+
+static void IN_UpdateMouseModeCvar(void)
+{
+    if (!in_mouseMode)
+        return;
+
+    const char *mode = "disabled";
+    if (input.mouse_initialized && in_enable && in_enable->integer) {
+        if (vid && vid->get_mouse_mode) {
+            const char *driver_mode = vid->get_mouse_mode();
+            if (driver_mode && driver_mode[0])
+                mode = driver_mode;
+        } else if (vid && vid->name) {
+            mode = vid->name;
+        } else {
+            mode = "active";
+        }
+    }
+
+    Cvar_SetByVar(in_mouseMode, mode, FROM_CODE);
+}
+
+static bool IN_GameplayAllowsRelativeMouse(void)
+{
+    if (!input.mouse_initialized || !in_enable || !in_enable->integer)
+        return false;
+
     if (cls.active != ACT_ACTIVATED)
-        return false;   // main window doesn't have focus
+        return false;
 
-    if (r_config.flags & QVF_FULLSCREEN)
-        return true;    // full screen
-
-    if (cls.key_dest & (KEY_MENU | KEY_CONSOLE))
-        return false;   // menu or console is up
-
-    if (sv_paused->integer)
-        return false;   // game paused
+    if (sv_paused && sv_paused->integer)
+        return false;
 
     if (cls.state != ca_active)
-        return false;   // not connected
+        return false;
 
-    if (in_grab->integer >= 2) {
+    if (in_grab && in_grab->integer >= 2) {
         if (cls.demo.playback && !Key_IsDown(K_SHIFT))
             return false;   // playing a demo (and not using freelook)
 
@@ -98,10 +147,40 @@ static bool IN_GetCurrentGrab(void)
             return false;   // spectator mode
     }
 
-    if (in_grab->integer >= 1)
-        return true;    // regular playing mode
+    return true;
+}
 
-    return false;
+in_pointer_owner_t IN_GetPointerOwner(void)
+{
+    in_pointer_owner_inputs_t inputs = {
+        .key_dest = (unsigned)cls.key_dest,
+        .console_mask = KEY_CONSOLE,
+        .menu_mask = KEY_MENU,
+        .console_uses_absolute_pointer = true,
+    };
+
+    return IN_ResolvePointerOwner(inputs);
+}
+
+in_pointer_mode_t IN_GetPointerMode(void)
+{
+    bool fullscreen = (r_config.flags & QVF_FULLSCREEN) != 0;
+    bool focused = (cls.active == ACT_ACTIVATED);
+    bool minimized = (cls.active == ACT_MINIMIZED);
+    bool nograb = (in_nograb && in_nograb->integer != 0) ||
+                  (in_grab && in_grab->integer <= 0);
+
+    in_pointer_mode_inputs_t inputs = {
+        .owner = IN_GetPointerOwner(),
+        .fullscreen = fullscreen,
+        .focused = focused,
+        .minimized = minimized,
+        .nograb = nograb,
+        .relative_available = IN_GameplayAllowsRelativeMouse(),
+        .menu_hides_system_cursor = fullscreen,
+    };
+
+    return IN_ResolvePointerMode(inputs);
 }
 
 /*
@@ -111,9 +190,28 @@ IN_Activate
 */
 void IN_Activate(void)
 {
-    if (vid && vid->grab_mouse) {
-        vid->grab_mouse(IN_GetCurrentGrab());
+    in_pointer_mode_t mode = IN_GetPointerMode();
+    bool was_relative = input.pointer_mode_valid && input.pointer_mode.relative_motion;
+
+    if (vid) {
+        if (vid->apply_pointer_mode) {
+            vid->apply_pointer_mode(&mode);
+        } else if (vid->grab_mouse) {
+            vid->grab_mouse(mode.relative_motion || (mode.confine_to_window && !mode.show_system_cursor));
+        }
+
+        if (vid->set_text_input) {
+            vid->set_text_input(cls.active == ACT_ACTIVATED && Key_WantsTextInput());
+        }
     }
+
+    if (was_relative && !mode.relative_motion) {
+        IN_DrainRawMouseMotion();
+    }
+
+    input.pointer_mode = mode;
+    input.pointer_mode_valid = true;
+    IN_UpdateMouseModeCvar();
 }
 
 /*
@@ -137,6 +235,8 @@ void IN_Frame(void)
     if (input.modified) {
         IN_Restart_f();
     }
+
+    IN_Gamepad_Frame();
 }
 
 /*
@@ -161,12 +261,19 @@ void IN_Shutdown(void)
     if (in_grab) {
         in_grab->changed = NULL;
     }
+    if (in_nograb) {
+        in_nograb->changed = NULL;
+    }
+
+    IN_Gamepad_Shutdown();
 
     if (vid && vid->shutdown_mouse) {
         vid->shutdown_mouse();
     }
 
     memset(&input, 0, sizeof(input));
+    IN_ViewFilter_Init(&input.view_filter);
+    IN_UpdateMouseModeCvar();
 }
 
 static void in_changed_hard(cvar_t *self)
@@ -186,21 +293,30 @@ IN_Init
 */
 void IN_Init(void)
 {
-    in_enable = Cvar_Get("in_enable", "1", 0);
+    IN_ViewFilter_Init(&input.view_filter);
+
+    in_enable = Cvar_Get("in_enable", "1", CVAR_ARCHIVE);
     in_enable->changed = in_changed_hard;
-    if (!in_enable->integer) {
-        Com_Printf("Mouse input disabled.\n");
-        return;
-    }
 
-    if (!vid || !vid->init_mouse || !vid->init_mouse()) {
-        Cvar_Set("in_enable", "0");
-        return;
-    }
-
-    in_grab = Cvar_Get("in_grab", "1", 0);
+    in_grab = Cvar_Get("in_grab", "1", CVAR_ARCHIVE);
     in_grab->changed = in_changed_soft;
 
+    in_nograb = Cvar_Get("in_nograb", "0", 0);
+    in_nograb->changed = in_changed_soft;
+
+    in_mouseMode = Cvar_Get("in_mouseMode", "disabled", CVAR_ROM);
+
+    if (!in_enable->integer) {
+        Com_Printf("Mouse input disabled.\n");
+        input.mouse_initialized = false;
+    } else if (!vid || !vid->init_mouse || !vid->init_mouse()) {
+        Cvar_Set("in_enable", "0");
+        input.mouse_initialized = false;
+    } else {
+        input.mouse_initialized = true;
+    }
+
+    IN_Gamepad_Init();
     IN_Activate();
 }
 
@@ -213,32 +329,28 @@ KEY BUTTONS
 Continuous button event tracking is complicated by the fact that two different
 input sources (say, mouse button 1 and the control key) can both press the
 same button, but the button should only be released when both of the
-pressing key have been released.
+pressing keys have been released.
 
 When a key event issues a button command (+forward, +attack, etc), it appends
-its key number as a parameter to the command so it can be matched up with
-the release.
+its key number, timestamp, and generation tag so stale queued events cannot
+re-arm or stick actions across focus loss or key rebinds.
 
 state bit 0 is the current state of the key
 state bit 1 is edge triggered on the up to down transition
 state bit 2 is edge triggered on the down to up transition
-
-
-Key_Event (int key, bool down, unsigned time);
-
-  +mlook src time
 
 ===============================================================================
 */
 
 typedef struct {
     int         down[2];        // key nums holding it down
-    unsigned    downtime;        // msec timestamp
-    unsigned    msec;            // msec down this frame
+    unsigned    downtime;       // msec timestamp
+    unsigned    msec;           // msec down this frame
     int         state;
 } kbutton_t;
 
 static kbutton_t    in_klook;
+static kbutton_t    in_mlook;
 static kbutton_t    in_left, in_right, in_forward, in_back;
 static kbutton_t    in_lookup, in_lookdown, in_moveleft, in_moveright;
 static kbutton_t    in_strafe, in_speed, in_use, in_attack;
@@ -246,19 +358,55 @@ static kbutton_t    in_up, in_down;
 // Kex stuff
 static kbutton_t    in_holster;
 
+static kbutton_t *const in_all_buttons[] = {
+    &in_klook, &in_mlook,
+    &in_left, &in_right, &in_forward, &in_back,
+    &in_lookup, &in_lookdown, &in_moveleft, &in_moveright,
+    &in_strafe, &in_speed, &in_use, &in_attack,
+    &in_up, &in_down, &in_holster,
+};
+
 static int          in_impulse;
-static bool         in_mlooking;
+
+static bool CL_ValidateInputCommandSource(int *out_key, bool *out_console_manual)
+{
+    const char *key_arg = Cmd_Argv(1);
+    if (!key_arg[0]) {
+        *out_key = -1;
+        *out_console_manual = true;
+        return true;
+    }
+
+    int parsed_key = 0;
+    if (!IN_ParseSignedInputArg(key_arg, &parsed_key)) {
+        return false;
+    }
+
+    const char *gen_arg = Cmd_Argv(3);
+    if (gen_arg[0]) {
+        in_generation_tag_t tag = IN_ParseGenerationTag(gen_arg);
+        if (tag.tagged) {
+            if (!tag.valid)
+                return false;
+            if (parsed_key > 0 && parsed_key < K_MAX_KEYS &&
+                tag.value != Key_GetBindingGeneration(parsed_key)) {
+                return false;
+            }
+        }
+    }
+
+    *out_key = parsed_key;
+    *out_console_manual = false;
+    return true;
+}
 
 static void KeyDown(kbutton_t *b)
 {
-    int k;
-    char *c;
+    int k = 0;
+    bool manual = false;
 
-    c = Cmd_Argv(1);
-    if (c[0])
-        k = Q_atoi(c);
-    else
-        k = -1;        // typed manually at the console for continuous down
+    if (!CL_ValidateInputCommandSource(&k, &manual))
+        return;
 
     if (k == b->down[0] || k == b->down[1])
         return;        // repeating key
@@ -276,10 +424,12 @@ static void KeyDown(kbutton_t *b)
         return;        // still down
 
     // save timestamp
-    c = Cmd_Argv(2);
-    b->downtime = Q_atoi(c);
-    if (!b->downtime) {
-        b->downtime = com_eventTime - 100;
+    unsigned parsed_time = 0;
+    const char *time_arg = Cmd_Argv(2);
+    if (time_arg[0] && IN_ParseUnsignedInputArg(time_arg, &parsed_time) && parsed_time != 0) {
+        b->downtime = parsed_time;
+    } else {
+        b->downtime = com_eventTime - 100u;
     }
 
     b->state |= 1 + 2;    // down + impulse down
@@ -287,39 +437,36 @@ static void KeyDown(kbutton_t *b)
 
 static void KeyUp(kbutton_t *b)
 {
-    int k;
-    char *c;
-    unsigned uptime;
+    int k = 0;
+    bool manual = false;
 
-    c = Cmd_Argv(1);
-    if (c[0])
-        k = Q_atoi(c);
-    else {
+    if (!CL_ValidateInputCommandSource(&k, &manual))
+        return;
+
+    if (manual) {
         // typed manually at the console, assume for unsticking, so clear all
         b->down[0] = b->down[1] = 0;
         b->state = 0;    // impulse up
         return;
     }
 
-    if (b->down[0] == k)
-        b->down[0] = 0;
-    else if (b->down[1] == k)
-        b->down[1] = 0;
-    else
+    if (!IN_RemoveHeldInputSource(b->down, k))
         return;        // key up without corresponding down (menu pass through)
+
     if (b->down[0] || b->down[1])
         return;        // some other key is still holding it down
 
     if (!(b->state & 1))
         return;        // still up (this should not happen)
 
-    // save timestamp
-    c = Cmd_Argv(2);
-    uptime = Q_atoi(c);
-    if (!uptime) {
-        b->msec += 10;
-    } else if (uptime > b->downtime) {
-        b->msec += uptime - b->downtime;
+    // save timestamp with wrap-safe bounded elapsed duration
+    unsigned uptime = 0;
+    const char *time_arg = Cmd_Argv(2);
+    if (!time_arg[0] || !IN_ParseUnsignedInputArg(time_arg, &uptime) || uptime == 0) {
+        b->msec = IN_SaturatingAddUnsigned(b->msec, 10u);
+    } else {
+        unsigned elapsed = IN_BoundedElapsedMs(b->downtime, uptime, 500u);
+        b->msec = IN_SaturatingAddUnsigned(b->msec, elapsed);
     }
 
     b->state &= ~1;        // now up
@@ -332,6 +479,64 @@ static void KeyClear(kbutton_t *b)
     if (b->state & 1) {
         b->downtime = com_eventTime; // still down
     }
+}
+
+void CL_ClearKeyCommandInputState(void)
+{
+    for (size_t i = 0; i < q_countof(in_all_buttons); i++) {
+        memset(in_all_buttons[i], 0, sizeof(*in_all_buttons[i]));
+    }
+    in_impulse = 0;
+
+    if (CL_Wheel_IsOpen()) {
+        CL_Wheel_Close(false);
+    }
+}
+
+void CL_RemoveKeyCommandInputSource(int key)
+{
+    if (key == 0)
+        return;
+
+    for (size_t i = 0; i < q_countof(in_all_buttons); i++) {
+        kbutton_t *b = in_all_buttons[i];
+        if (IN_RemoveHeldInputSource(b->down, key) && !b->down[0] && !b->down[1]) {
+            b->state &= ~1;
+        }
+    }
+}
+
+void CL_ResetMouseInputState(uint32_t aux_mask)
+{
+    Key_ClearMouseStates(aux_mask);
+    IN_DrainRawMouseMotion();
+    Vector2Clear(cl.mousemove);
+    IN_ViewFilter_Reset(&input.view_filter, (in_view_angles_t){
+        .pitch = cl.viewangles[PITCH],
+        .yaw = cl.viewangles[YAW],
+    });
+}
+
+void CL_ResetInputState(void)
+{
+    Key_ClearStates();
+    IN_DrainRawMouseMotion();
+    Vector2Clear(cl.mousemove);
+    IN_ViewFilter_Reset(&input.view_filter, (in_view_angles_t){
+        .pitch = cl.viewangles[PITCH],
+        .yaw = cl.viewangles[YAW],
+    });
+    IN_Gamepad_ResetState();
+}
+
+void CL_SuspendUsercmdInputSampling(void)
+{
+    IN_DrainRawMouseMotion();
+    Vector2Clear(cl.mousemove);
+    IN_ViewFilter_Synchronize(&input.view_filter, (in_view_angles_t){
+        .pitch = cl.viewangles[PITCH],
+        .yaw = cl.viewangles[YAW],
+    });
 }
 
 static void IN_KLookDown(void) { KeyDown(&in_klook); }
@@ -412,33 +617,73 @@ static void IN_UseUp(void)
 
 static void IN_Impulse(void)
 {
-    in_impulse = Q_atoi(Cmd_Argv(1));
+    int parsed = 0;
+    if (IN_ParseSignedInputArg(Cmd_Argv(1), &parsed))
+        in_impulse = parsed;
+    else
+        in_impulse = Q_atoi(Cmd_Argv(1));
 }
 
 static void IN_CenterView(void)
 {
     cl.viewangles[PITCH] = -cl.frame.ps.pmove.delta_angles[PITCH];
+    IN_ViewFilter_Synchronize(&input.view_filter, (in_view_angles_t){
+        .pitch = cl.viewangles[PITCH],
+        .yaw = cl.viewangles[YAW],
+    });
 }
 
 static void IN_MLookDown(void)
 {
-    in_mlooking = true;
+    KeyDown(&in_mlook);
 }
 
 static void IN_MLookUp(void)
 {
-    in_mlooking = false;
+    KeyUp(&in_mlook);
 
-    if (!freelook->integer && lookspring->integer)
+    if (!(in_mlook.state & 1) && !freelook->integer && lookspring->integer)
         IN_CenterView();
 }
 
 static void IN_HolsterDown(void) { KeyDown(&in_holster); }
 static void IN_HolsterUp(void) { KeyUp(&in_holster); }
-static void IN_WheelDown(void) { CL_Wheel_Open(false); }
-static void IN_WheelUp(void) { CL_Wheel_Close(true); }
-static void IN_Wheel2Down(void) { CL_Wheel_Open(true); }
-static void IN_Wheel2Up(void) { CL_Wheel_Close(true); }
+
+static void IN_WheelDown(void)
+{
+    int k = 0;
+    bool manual = false;
+    if (!CL_ValidateInputCommandSource(&k, &manual))
+        return;
+    CL_Wheel_Open(false);
+}
+
+static void IN_WheelUp(void)
+{
+    int k = 0;
+    bool manual = false;
+    if (!CL_ValidateInputCommandSource(&k, &manual))
+        return;
+    CL_Wheel_Close(true);
+}
+
+static void IN_Wheel2Down(void)
+{
+    int k = 0;
+    bool manual = false;
+    if (!CL_ValidateInputCommandSource(&k, &manual))
+        return;
+    CL_Wheel_Open(true);
+}
+
+static void IN_Wheel2Up(void)
+{
+    int k = 0;
+    bool manual = false;
+    if (!CL_ValidateInputCommandSource(&k, &manual))
+        return;
+    CL_Wheel_Close(true);
+}
 
 static void IN_WeapNext(void)
 {
@@ -472,10 +717,9 @@ static float CL_KeyState(const kbutton_t *key)
     unsigned msec = key->msec;
 
     if (key->state & 1) {
-        // still down
-        if (com_eventTime > key->downtime) {
-            msec += com_eventTime - key->downtime;
-        }
+        // still down (wrap-safe bounded elapsed duration)
+        unsigned elapsed = IN_BoundedElapsedMs(key->downtime, com_eventTime, 500u);
+        msec = IN_SaturatingAddUnsigned(msec, elapsed);
     }
 
     // special case for instant packet
@@ -483,7 +727,7 @@ static float CL_KeyState(const kbutton_t *key)
         return (float)(key->state & 1);
     }
 
-    return Q_clipf((float)msec / cl.cmd.msec, 0, 1);
+    return Q_clipf((float)msec / cl.cmd.msec, 0.0f, 1.0f);
 }
 
 //==========================================================================
@@ -496,32 +740,32 @@ static float autosens_y;
 CL_MouseMove
 ================
 */
-static void CL_MouseMove(void)
+static void CL_MouseMove(int msec)
 {
-    int dx, dy;
-    float mx, my;
-    float speed;
+    int dx = 0, dy = 0;
+    bool got_motion = false;
 
-    if (!vid || !vid->get_mouse_motion) {
-        return;
-    }
     if (cls.key_dest & (KEY_MENU | KEY_CONSOLE)) {
-        return;
-    }
-    if (!vid->get_mouse_motion(&dx, &dy)) {
+        IN_DrainRawMouseMotion();
         return;
     }
 
-    if (m_filter->integer) {
-        mx = (dx + input.old_dx) * 0.5f;
-        my = (dy + input.old_dy) * 0.5f;
-    } else {
-        mx = dx;
-        my = dy;
+    if (vid && vid->get_mouse_motion && vid->get_mouse_motion(&dx, &dy)) {
+        got_motion = true;
     }
 
-    input.old_dx = dx;
-    input.old_dy = dy;
+    if (input.synth_mouse_pending) {
+        dx = IN_SaturatingAddInt(dx, input.synth_dx);
+        dy = IN_SaturatingAddInt(dy, input.synth_dy);
+        input.synth_dx = 0;
+        input.synth_dy = 0;
+        input.synth_mouse_pending = false;
+        got_motion = true;
+    }
+
+    if (!got_motion) {
+        return;
+    }
 
     bool wheel_open = CL_Wheel_IsOpen();
 
@@ -530,39 +774,155 @@ static void CL_MouseMove(void)
         CL_Wheel_Input(dx, dy);
     }
 
-    if (!mx && !my) {
+    int filter_samples = 1;
+    if (m_filter && m_filter->integer >= 1) {
+        filter_samples = (m_filter->integer == 1)
+            ? 2
+            : Q_clip(m_filter->integer, 2, IN_VIEW_FILTER_MAX_SAMPLES);
+    }
+
+    in_view_angles_t current_angles = {
+        .pitch = cl.viewangles[PITCH],
+        .yaw = cl.viewangles[YAW],
+    };
+    in_view_angles_t work_angles = IN_ViewFilter_Begin(&input.view_filter, current_angles, filter_samples);
+
+    if (dx || dy) {
+        int style = cl_mouseAccelStyle ? Q_clip(cl_mouseAccelStyle->integer, 0, 2) : 0;
+        float accel_val = (style == IN_ACCEL_STYLE_CLASSIC)
+            ? (m_accel ? m_accel->value : 0.0f)
+            : (cl_mouseAccel ? cl_mouseAccel->value : 0.0f);
+
+        if (style == IN_ACCEL_STYLE_CLASSIC && m_accel) {
+            Cvar_ClampValue(m_accel, 0.0f, 1.0f);
+            accel_val = m_accel->value;
+        }
+
+        in_mouse_params_t params = {
+            .style = style,
+            .sensitivity = sensitivity ? sensitivity->value : 3.0f,
+            .acceleration = accel_val,
+            .accel_offset = cl_mouseAccelOffset ? cl_mouseAccelOffset->value : 0.0f,
+            .accel_power = cl_mouseAccelPower ? cl_mouseAccelPower->value : 2.0f,
+            .sensitivity_cap = cl_mouseSensCap ? cl_mouseSensCap->value : 0.0f,
+            .counts_per_inch = m_cpi ? m_cpi->value : 0.0f,
+            .fov_scale = 1.0f,
+            .frame_msec = msec > 0 ? msec : 1,
+        };
+
+        in_mouse_result_t transformed = IN_TransformMouseMotion((float)dx, (float)dy, &params);
+
+        float mx = transformed.x;
+        float my = transformed.y;
+
+        if (m_autosens && m_autosens->integer) {
+            mx = IN_FiniteOr(mx * cl.fov_x * autosens_x, 0.0f);
+            my = IN_FiniteOr(my * cl.fov_y * autosens_y, 0.0f);
+        }
+
+        if (cl_showMouseRate && cl_showMouseRate->integer) {
+            Com_Printf("mouse rate: %.4f (dx=%d dy=%d msec=%d)\n",
+                       transformed.rate, dx, dy, params.frame_msec);
+        }
+        if (cl_mouseAccelDebug && cl_mouseAccelDebug->integer) {
+            Com_Printf("mouse accel: style=%d rate=%.4f sens=%.4f cpi=%d out=(%.3f, %.3f)\n",
+                       style, transformed.rate, transformed.effective_sensitivity,
+                       transformed.cpi_enabled ? 1 : 0, mx, my);
+        }
+
+        float axis_mult = transformed.cpi_enabled
+            ? IN_MouseCpiAxisMultiplier(params.counts_per_inch)
+            : 1.0f;
+        float yaw_scale = IN_FiniteOr(m_yaw->value * axis_mult, 0.022f);
+        float pitch_scale = IN_FiniteOr(m_pitch->value * axis_mult, 0.022f);
+        float side_scale = IN_FiniteOr(m_side->value, 1.0f);
+        float forward_scale = IN_FiniteOr(m_forward->value, 1.0f);
+
+        bool mlooking = (in_mlook.state & 1) != 0;
+
+        // add mouse X/Y movement
+        if ((in_strafe.state & 1) || (lookstrafe->integer && !mlooking)) {
+            cl.mousemove[1] = IN_FiniteOr(cl.mousemove[1] + side_scale * mx, 0.0f);
+        } else if (!wheel_open) {
+            work_angles.yaw = IN_FiniteOr(work_angles.yaw - yaw_scale * mx, work_angles.yaw);
+        }
+
+        if ((mlooking || freelook->integer) && !(in_strafe.state & 1)) {
+            if (!wheel_open) {
+                work_angles.pitch = IN_FiniteOr(work_angles.pitch + pitch_scale * my, work_angles.pitch);
+            }
+        } else {
+            cl.mousemove[0] = IN_FiniteOr(cl.mousemove[0] - forward_scale * my, 0.0f);
+        }
+    }
+
+    in_view_angles_t visible_angles = IN_ViewFilter_End(&input.view_filter, work_angles);
+    cl.viewangles[PITCH] = visible_angles.pitch;
+    cl.viewangles[YAW] = visible_angles.yaw;
+}
+
+static void CL_GamepadMove(vec2_t move)
+{
+    in_gamepad_sample_t pad;
+    IN_Gamepad_Sample(&pad);
+    if (!pad.active)
+        return;
+
+    if (cls.key_dest & (KEY_MENU | KEY_CONSOLE))
+        return;
+
+    float sidespeed = cl_sidespeed->value;
+    float forwardspeed = cl_forwardspeed->value;
+    bool blendo = Com_GameIsBlendo();
+
+    if (blendo) {
+        if (cl.frame.ps.stats[KMQ2_STAT_FREEZE] > 0)
+            return;
+        if (cl.frame.ps.stats[KMQ2_STAT_MOVESLOW] > 0) {
+            sidespeed = 0.0f;
+            forwardspeed *= 0.5f;
+        }
+    }
+
+    float scale = (!blendo && ((in_speed.state & 1) ^ cl_run->integer)) ? 2.0f : 1.0f;
+    move[0] = IN_FiniteOr(move[0] + pad.move_forward * forwardspeed * scale, move[0]);
+    move[1] = IN_FiniteOr(move[1] + pad.move_side * sidespeed * scale, move[1]);
+}
+
+static void CL_GamepadLook(int msec)
+{
+    in_gamepad_sample_t pad;
+    IN_Gamepad_Sample(&pad);
+    if (!pad.active)
+        return;
+
+    if (cls.key_dest & (KEY_MENU | KEY_CONSOLE))
+        return;
+
+    if (CL_Wheel_IsOpen()) {
+        if (pad.wheel_active) {
+            CL_Wheel_GamepadInput(pad.wheel_x, pad.wheel_y);
+        }
         return;
     }
 
-    Cvar_ClampValue(m_accel, 0, 1);
+    float dt = (msec > 0 ? (float)msec : 0.0f) * 0.001f;
+    if (dt <= 0.0f)
+        return;
 
-    speed = sqrtf(mx * mx + my * my);
-    speed = sensitivity->value + speed * m_accel->value;
+    float yaw_delta = pad.look_yaw * pad.yaw_speed * dt;
+    float pitch_delta = pad.look_pitch * pad.pitch_speed * dt;
+    if (pad.invert_pitch)
+        pitch_delta = -pitch_delta;
 
-    mx *= speed;
-    my *= speed;
-
-    if (m_autosens->integer) {
-        mx *= cl.fov_x * autosens_x;
-        my *= cl.fov_y * autosens_y;
+    if (m_autosens && m_autosens->integer) {
+        yaw_delta *= cl.fov_x * autosens_x;
+        pitch_delta *= cl.fov_y * autosens_y;
     }
 
-// add mouse X/Y movement
-    if ((in_strafe.state & 1) || (lookstrafe->integer && !in_mlooking)) {
-        cl.mousemove[1] += m_side->value * mx;
-    } else if (!wheel_open) {
-        cl.viewangles[YAW] -= m_yaw->value * mx;
-    }
-
-    if ((in_mlooking || freelook->integer) && !(in_strafe.state & 1)) {
-        if (!wheel_open) {
-            cl.viewangles[PITCH] += m_pitch->value * my;
-        }
-    } else {
-        cl.mousemove[0] -= m_forward->value * my;
-    }
+    cl.viewangles[YAW] = IN_FiniteOr(cl.viewangles[YAW] - yaw_delta, cl.viewangles[YAW]);
+    cl.viewangles[PITCH] = IN_FiniteOr(cl.viewangles[PITCH] + pitch_delta, cl.viewangles[PITCH]);
 }
-
 
 /*
 ================
@@ -632,29 +992,36 @@ static void CL_BaseMove(vec2_t move)
     if (!blendo && ((in_speed.state & 1) ^ cl_run->integer)) {
         Vector2Scale(move, 2, move);
     }
+
+    CL_GamepadMove(move);
 }
 
 static void CL_ClampSpeed(vec2_t move)
 {
     const float speed = 400;    // default (maximum) running speed
 
-    move[0] = Q_clipf(move[0], -speed, speed);
-    move[1] = Q_clipf(move[1], -speed, speed);
+    move[0] = Q_clipf(IN_FiniteOr(move[0], 0.0f), -speed, speed);
+    move[1] = Q_clipf(IN_FiniteOr(move[1], 0.0f), -speed, speed);
 }
 
 static void CL_ClampPitch(void)
 {
     float pitch, angle;
 
-    pitch = cl.frame.ps.pmove.delta_angles[PITCH];
+    cl.viewangles[PITCH] = IN_FiniteOr(cl.viewangles[PITCH], 0.0f);
+    cl.viewangles[YAW] = IN_FiniteOr(cl.viewangles[YAW], 0.0f);
+    cl.viewangles[ROLL] = IN_FiniteOr(cl.viewangles[ROLL], 0.0f);
+
+    pitch = IN_FiniteOr(cl.frame.ps.pmove.delta_angles[PITCH], 0.0f);
     angle = cl.viewangles[PITCH] + pitch;
 
-    if (angle < -180)
-        angle += 360; // wrapped
-    if (angle > 180)
-        angle -= 360; // wrapped
+    angle = fmodf(angle, 360.0f);
+    if (angle < -180.0f)
+        angle += 360.0f;
+    if (angle > 180.0f)
+        angle -= 360.0f;
 
-    angle = Q_clipf(angle, -89, 89);
+    angle = Q_clipf(angle, -89.0f, 89.0f);
     cl.viewangles[PITCH] = angle - pitch;
 
     if (Com_GameIsBlendo() && cl.frame.ps.stats[KMQ2_STAT_VL_ON] > 0) {
@@ -686,7 +1053,8 @@ void CL_UpdateCmd(int msec)
 {
     Vector2Clear(cl.localmove);
 
-    if (sv_paused->integer) {
+    if (cls.state != ca_active || sv_paused->integer) {
+        CL_SuspendUsercmdInputSampling();
         return;
     }
 
@@ -695,8 +1063,9 @@ void CL_UpdateCmd(int msec)
 
     // adjust viewangles
     CL_AdjustAngles(msec);
+    CL_GamepadLook(msec);
 
-    // get basic movement from keyboard, including jump/crouch
+    // get basic movement from keyboard + gamepad, including jump/crouch
     CL_BaseMove(cl.localmove);
     if (in_up.state & 3)
         cl.cmd.buttons |= BUTTON_JUMP;
@@ -704,7 +1073,7 @@ void CL_UpdateCmd(int msec)
         cl.cmd.buttons |= BUTTON_CROUCH;
 
     // allow mice to add to the move
-    CL_MouseMove();
+    CL_MouseMove(msec);
 
     // add accumulated mouse forward/side movement
     cl.localmove[0] += cl.mousemove[0];
@@ -715,9 +1084,9 @@ void CL_UpdateCmd(int msec)
 
     CL_ClampPitch();
 
-    cl.cmd.angles[0] = cl.viewangles[0];
-    cl.cmd.angles[1] = cl.viewangles[1];
-    cl.cmd.angles[2] = cl.viewangles[2];
+    cl.cmd.angles[0] = IN_FiniteAngleForShort(cl.viewangles[0]);
+    cl.cmd.angles[1] = IN_FiniteAngleForShort(cl.viewangles[1]);
+    cl.cmd.angles[2] = IN_FiniteAngleForShort(cl.viewangles[2]);
 }
 
 static void m_autosens_changed(cvar_t *self)
@@ -731,6 +1100,152 @@ static void m_autosens_changed(cvar_t *self)
 
     autosens_x = 1.0f / fov;
     autosens_y = 1.0f / V_CalcFov(fov, 4, 3);
+}
+
+static const char *IN_PointerOwnerName(in_pointer_owner_t owner)
+{
+    switch (owner) {
+    case IN_POINTER_CONSOLE: return "console";
+    case IN_POINTER_MENU:    return "menu";
+    case IN_POINTER_GAMEPLAY:
+    default:                 return "gameplay";
+    }
+}
+
+static void IN_InputStatus_f(void)
+{
+    const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+    in_pointer_owner_t owner = IN_GetPointerOwner();
+    in_pointer_mode_t mode = IN_GetPointerMode();
+
+    Com_Printf("fnTech2 input status:\n");
+    Com_Printf("  profile=%s state=%d active=%d key_dest=%u fullscreen=%d\n",
+               prof ? prof->key : "unknown",
+               (int)cls.state, (int)cls.active, (unsigned)cls.key_dest,
+               (r_config.flags & QVF_FULLSCREEN) ? 1 : 0);
+    Com_Printf("  video=%s mouse_mode=%s native_text=%d text_input=%d\n",
+               (vid && vid->name) ? vid->name : "none",
+               in_mouseMode ? in_mouseMode->string : "uninitialized",
+               (vid && vid->native_text_input) ? 1 : 0,
+               (cls.active == ACT_ACTIVATED && Key_WantsTextInput()) ? 1 : 0);
+    Com_Printf("  pointer owner=%s drive=%d abs=%d rel=%d confine=%d cursor=%d recenter=%d\n",
+               IN_PointerOwnerName(owner),
+               mode.drive_input ? 1 : 0,
+               mode.report_absolute ? 1 : 0,
+               mode.relative_motion ? 1 : 0,
+               mode.confine_to_window ? 1 : 0,
+               mode.show_system_cursor ? 1 : 0,
+               mode.recenter_pointer ? 1 : 0);
+    Com_Printf("  cvars in_enable=%d in_grab=%d in_nograb=%d sens=%.3f style=%d m_accel=%.3f cl_mouseAccel=%.3f m_cpi=%.1f m_filter=%d m_autosens=%d\n",
+               in_enable ? in_enable->integer : 0,
+               in_grab ? in_grab->integer : 0,
+               in_nograb ? in_nograb->integer : 0,
+               sensitivity ? sensitivity->value : 0.0f,
+               cl_mouseAccelStyle ? cl_mouseAccelStyle->integer : 0,
+               m_accel ? m_accel->value : 0.0f,
+               cl_mouseAccel ? cl_mouseAccel->value : 0.0f,
+               m_cpi ? m_cpi->value : 0.0f,
+               m_filter ? m_filter->integer : 0,
+               m_autosens ? m_autosens->integer : 0);
+    Com_Printf("  keys anykeydown=%d forward=%d back=%d left=%d right=%d attack=%d jump=%d crouch=%d mlook=%d\n",
+               Key_AnyKeyDown(),
+               in_forward.state & 1, in_back.state & 1,
+               in_moveleft.state & 1, in_moveright.state & 1,
+               in_attack.state & 1, in_up.state & 1, in_down.state & 1,
+               in_mlook.state & 1);
+    Com_Printf("  viewangles=(%.2f, %.2f, %.2f) last_cmd=(msec=%u buttons=%u fwd=%.1f side=%.1f)\n",
+               cl.viewangles[0], cl.viewangles[1], cl.viewangles[2],
+               (unsigned)cl.cmds[cl.cmdNumber & CMD_MASK].msec,
+               (unsigned)cl.cmds[cl.cmdNumber & CMD_MASK].buttons,
+               (double)cl.cmds[cl.cmdNumber & CMD_MASK].forwardmove,
+               (double)cl.cmds[cl.cmdNumber & CMD_MASK].sidemove);
+    IN_Gamepad_PrintStatus();
+}
+
+static void IN_Synthesize_f(void)
+{
+    if (!in_synthetic || !in_synthetic->integer) {
+        Com_Printf("in_synthesize requires +set in_synthetic 1 on the command line.\n");
+        return;
+    }
+
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Usage: in_synthesize <key|char|mouse|abs|reset|reset_mouse> ...\n");
+        return;
+    }
+
+    const char *sub = Cmd_Argv(1);
+    if (!Q_stricmp(sub, "key")) {
+        if (Cmd_Argc() < 4) {
+            Com_Printf("Usage: in_synthesize key <keyname> <down|up>\n");
+            return;
+        }
+        int keynum = Key_StringToKeynum(Cmd_Argv(2));
+        if (keynum < 0) {
+            Com_Printf("in_synthesize: unknown key \"%s\"\n", Cmd_Argv(2));
+            return;
+        }
+        const char *state = Cmd_Argv(3);
+        bool down = (!Q_stricmp(state, "down") || !Q_stricmp(state, "1"));
+        Key_SyntheticEvent2((unsigned)keynum, down, com_eventTime);
+        return;
+    }
+
+    if (!Q_stricmp(sub, "char")) {
+        if (Cmd_Argc() < 3) {
+            Com_Printf("Usage: in_synthesize char <text>\n");
+            return;
+        }
+        const char *text = Cmd_ArgsFrom(2);
+        for (const char *p = text; *p; p++) {
+            Key_CharEvent((unsigned char)*p);
+        }
+        return;
+    }
+
+    if (!Q_stricmp(sub, "mouse")) {
+        int dx = 0, dy = 0;
+        if (Cmd_Argc() < 4 ||
+            !IN_ParseSignedInputArg(Cmd_Argv(2), &dx) ||
+            !IN_ParseSignedInputArg(Cmd_Argv(3), &dy)) {
+            Com_Printf("Usage: in_synthesize mouse <dx> <dy>\n");
+            return;
+        }
+        input.synth_dx = IN_SaturatingAddInt(input.synth_dx, dx);
+        input.synth_dy = IN_SaturatingAddInt(input.synth_dy, dy);
+        input.synth_mouse_pending = true;
+        return;
+    }
+
+    if (!Q_stricmp(sub, "abs")) {
+        int x = 0, y = 0;
+        if (Cmd_Argc() < 4 ||
+            !IN_ParseSignedInputArg(Cmd_Argv(2), &x) ||
+            !IN_ParseSignedInputArg(Cmd_Argv(3), &y)) {
+            Com_Printf("Usage: in_synthesize abs <x> <y>\n");
+            return;
+        }
+        in_pointer_pos_t pos = IN_ProjectPointerToDrawable(
+            x, y, r_config.width, r_config.height, r_config.width, r_config.height);
+        UI_MouseEvent(pos.x, pos.y);
+        return;
+    }
+
+    if (!Q_stricmp(sub, "reset")) {
+        CL_ResetInputState();
+        return;
+    }
+
+    if (!Q_stricmp(sub, "reset_mouse")) {
+        unsigned mask = 0;
+        if (Cmd_Argc() >= 3) {
+            IN_ParseUnsignedInputArg(Cmd_Argv(2), &mask);
+        }
+        CL_ResetMouseInputState((uint32_t)mask);
+        return;
+    }
+
+    Com_Printf("in_synthesize: unknown action \"%s\"\n", sub);
 }
 
 static const cmdreg_t c_input[] = {
@@ -771,6 +1286,8 @@ static const cmdreg_t c_input[] = {
     { "+mlook", IN_MLookDown },
     { "-mlook", IN_MLookUp },
     { "in_restart", IN_Restart_f },
+    { "inputstatus", IN_InputStatus_f },
+    { "in_synthesize", IN_Synthesize_f },
     // Kex stuff
     { "+holster", IN_HolsterDown },
     { "-holster", IN_HolsterUp },
@@ -802,6 +1319,10 @@ void CL_RegisterInput(void)
     cl_instantpacket = Cvar_Get("cl_instantpacket", "1", 0);
     cl_batchcmds = Cvar_Get("cl_batchcmds", "1", 0);
 
+    in_synthetic = Cvar_FindVar("in_synthetic");
+    if (!in_synthetic)
+        in_synthetic = Cvar_Get("in_synthetic", "0", CVAR_ROM);
+
     const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
     const char *default_move_speed = (prof && !Q_stricmp(prof->key, "tfol")) ? "150" : "200";
     cl_upspeed = Cvar_Get("cl_upspeed", "200", 0);
@@ -818,14 +1339,23 @@ void CL_RegisterInput(void)
     sensitivity = Cvar_Get("sensitivity", "3", CVAR_ARCHIVE);
 
     m_pitch = Cvar_Get("m_pitch", "0.022", CVAR_ARCHIVE);
-    m_yaw = Cvar_Get("m_yaw", "0.022", 0);
+    m_yaw = Cvar_Get("m_yaw", "0.022", CVAR_ARCHIVE);
     m_forward = Cvar_Get("m_forward", "1", 0);
     m_side = Cvar_Get("m_side", "1", 0);
-    m_filter = Cvar_Get("m_filter", "0", 0);
-    m_accel = Cvar_Get("m_accel", "0", 0);
-    m_autosens = Cvar_Get("m_autosens", "0", 0);
+    m_filter = Cvar_Get("m_filter", "0", CVAR_ARCHIVE);
+    m_accel = Cvar_Get("m_accel", "0", CVAR_ARCHIVE);
+    m_autosens = Cvar_Get("m_autosens", "0", CVAR_ARCHIVE);
     m_autosens->changed = m_autosens_changed;
     m_autosens_changed(m_autosens);
+
+    m_cpi = Cvar_Get("m_cpi", "0", CVAR_ARCHIVE);
+    cl_mouseAccelStyle = Cvar_Get("cl_mouseAccelStyle", "0", CVAR_ARCHIVE);
+    cl_mouseAccel = Cvar_Get("cl_mouseAccel", "0", CVAR_ARCHIVE);
+    cl_mouseAccelOffset = Cvar_Get("cl_mouseAccelOffset", "0", CVAR_ARCHIVE);
+    cl_mouseAccelPower = Cvar_Get("cl_mouseAccelPower", "2", CVAR_ARCHIVE);
+    cl_mouseSensCap = Cvar_Get("cl_mouseSensCap", "0", CVAR_ARCHIVE);
+    cl_mouseAccelDebug = Cvar_Get("cl_mouseAccelDebug", "0", 0);
+    cl_showMouseRate = Cvar_Get("cl_showMouseRate", "0", 0);
 }
 
 /*
@@ -877,7 +1407,7 @@ void CL_FinalizeCmd(void)
     // rebuild the movement vector
     Vector2Clear(move);
 
-    // get basic movement from keyboard
+    // get basic movement from keyboard + gamepad
     CL_BaseMove(move);
 
     // add mouse forward/side movement

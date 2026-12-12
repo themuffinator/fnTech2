@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #pragma once
 
 #include <stdint.h>
+#include "client/input_policy.h"
 
 typedef enum {
     VID_NATIVE_NONE = 0,
@@ -75,9 +76,14 @@ typedef struct {
     bool (*init_mouse)(void);
     void (*shutdown_mouse)(void);
     void (*grab_mouse)(bool grab);
+    void (*apply_pointer_mode)(const in_pointer_mode_t *mode);
+    void (*set_text_input)(bool active);
+    const char *(*get_mouse_mode)(void);
     void (*warp_mouse)(int x, int y);
     bool (*get_mouse_motion)(int *dx, int *dy);
     bool (*get_native_window)(vid_native_window_t *out);
+
+    bool native_text_input;
 } vid_driver_t;
 
 extern cvar_t       *vid_geometry;

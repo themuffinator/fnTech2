@@ -80,6 +80,13 @@ void Cbuf_Init(void)
     cmd_buffer.exec = Cmd_ExecuteString;
 }
 
+static size_t Cbuf_NormalLimit(const cmdbuf_t *buf)
+{
+    if (buf == &cmd_buffer && buf->maxsize > CMD_INPUT_RESERVE)
+        return buf->maxsize - CMD_INPUT_RESERVE;
+    return buf->maxsize;
+}
+
 /*
 ============
 Cbuf_AddText
@@ -90,14 +97,75 @@ Adds command text at the end of the buffer
 void Cbuf_AddText(cmdbuf_t *buf, const char *text)
 {
     size_t l = strlen(text);
+    size_t limit = Cbuf_NormalLimit(buf);
 
     Q_assert(buf->cursize <= buf->maxsize);
-    if (l > buf->maxsize - buf->cursize) {
+    if (buf->cursize > limit || l > limit - buf->cursize) {
         Com_WPrintf("%s: overflow\n", __func__);
         return;
     }
     memcpy(buf->text + buf->cursize, text, l);
     buf->cursize += l;
+}
+
+/*
+============
+Cbuf_AddInputText
+
+Adds stateful input commands using reserved headroom on cmd_buffer, ensuring
+a newline separator if existing text in the buffer is not newline-terminated.
+============
+*/
+bool Cbuf_AddInputText(cmdbuf_t *buf, const char *text)
+{
+    size_t l = strlen(text);
+    bool need_nl = (buf->cursize > 0 &&
+                    buf->text[buf->cursize - 1] != '\n' &&
+                    buf->text[buf->cursize - 1] != ';');
+    size_t total = l + (need_nl ? 1 : 0);
+
+    Q_assert(buf->cursize <= buf->maxsize);
+    if (total > buf->maxsize - buf->cursize) {
+        Com_WPrintf("%s: overflow\n", __func__);
+        return false;
+    }
+    if (need_nl) {
+        buf->text[buf->cursize++] = '\n';
+    }
+    memcpy(buf->text + buf->cursize, text, l);
+    buf->cursize += l;
+    return true;
+}
+
+/*
+============
+Cbuf_InsertInputText
+
+Inserts stateful input commands at the head of the command buffer using
+reserved headroom.
+============
+*/
+bool Cbuf_InsertInputText(cmdbuf_t *buf, const char *text)
+{
+    size_t l = strlen(text);
+    if (!l)
+        return true;
+
+    bool need_nl = (text[l - 1] != '\n');
+    size_t total = l + (need_nl ? 1 : 0);
+
+    Q_assert(buf->cursize <= buf->maxsize);
+    if (total > buf->maxsize - buf->cursize) {
+        Com_WPrintf("%s: overflow\n", __func__);
+        return false;
+    }
+
+    memmove(buf->text + total, buf->text, buf->cursize);
+    memcpy(buf->text, text, l);
+    if (need_nl)
+        buf->text[l] = '\n';
+    buf->cursize += total;
+    return true;
 }
 
 /*
@@ -111,13 +179,14 @@ Adds a \n to the text.
 void Cbuf_InsertText(cmdbuf_t *buf, const char *text)
 {
     size_t l = strlen(text);
+    size_t limit = Cbuf_NormalLimit(buf);
 
 // add the entire text of the file
     if (!l) {
         return;
     }
     Q_assert(buf->cursize <= buf->maxsize);
-    if (l >= buf->maxsize - buf->cursize) {
+    if (buf->cursize >= limit || l >= limit - buf->cursize) {
         Com_WPrintf("%s: overflow\n", __func__);
         return;
     }

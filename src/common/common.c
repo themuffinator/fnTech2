@@ -979,6 +979,9 @@ void Qcommon_Init(int argc, char **argv)
     com_fatal_error = Cvar_Get("com_fatal_error", "0", 0);
     com_gameProfile = Cvar_Get("com_gameProfile", "auto", CVAR_NOSET);
     com_rerelease = Cvar_Get("com_rerelease", "auto", CVAR_NOSET);
+#if USE_CLIENT
+    Cvar_Get("in_synthetic", "0", CVAR_NOSET);
+#endif
     com_version = Cvar_Get("version", com_version_string, CVAR_SERVERINFO | CVAR_ROM);
 
     allow_download = Cvar_Get("allow_download", COM_DEDICATED ? "0" : "1", CVAR_ARCHIVE);

@@ -368,10 +368,34 @@ begin input
     title "Input Setup"
     field --numeric --width 8 "mouse sens" sensitivity
     toggle "auto sens" m_autosens
-    toggle "mouse filter" m_filter
+    pairs "mouse filter" m_filter off 0 "2-sample" 1 "3-sample" 3 "4-sample" 4
+    values "accel style" cl_mouseAccelStyle classic "rate power" "CPI / QL"
+    field --numeric --width 8 "classic accel" m_accel
+    field --numeric --width 8 "rate accel" cl_mouseAccel
+    field --numeric --width 8 "mouse CPI" m_cpi
+    field --numeric --width 8 "sens cap" cl_mouseSensCap
+    values "mouse grab" in_grab never gameplay "smart demo"
     toggle "free look" freelook
     toggle "always run" cl_run
     toggle "disable view bob" bobskip
+    blank
+    action --align "gamepad setup..." pushmenu gamepad
+end
+
+begin gamepad
+    title "Gamepad Setup"
+    toggle "enable gamepad" in_gamepad
+    range "left deadzone" joy_deadzone_left 0.05 0.50 0.05
+    range "right deadzone" joy_deadzone_right 0.05 0.50 0.05
+    range "response curve" joy_response_curve 1.0 3.0 0.1
+    range "look yaw speed" joy_yawspeed 60 400 20
+    range "look pitch speed" joy_pitchspeed 60 320 20
+    toggle "invert look pitch" joy_invert_pitch
+    range "trigger threshold" joy_trigger_threshold 0.10 0.80 0.05
+    toggle "rumble / haptics" joy_rumble
+    blank
+    action --align "apply default pad binds" joy_bind_defaults
+    action --align "test rumble" joy_rumble_test
 end
 
 begin keys

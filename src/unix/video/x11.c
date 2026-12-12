@@ -65,13 +65,14 @@ static struct {
     } atom;
 
     struct {
-        bool    initialized;
-        bool    grabbed;
-        bool    grab_pending;
-        bool    warp_pending;
-        int     warp_x, warp_y;
-        int     xi_opcode;
-        double  x, y;
+        bool                initialized;
+        bool                grabbed;
+        bool                grab_pending;
+        bool                warp_pending;
+        int                 warp_x, warp_y;
+        int                 xi_opcode;
+        double              x, y;
+        in_pointer_mode_t   mode;
     } mouse;
 
     GLXContext                  ctx;
@@ -593,6 +594,13 @@ static void button_event(XButtonEvent *event)
     }
 
     int key = buttontab[event->button - 1];
+    if (IN_GetPointerMode().report_absolute) {
+        in_pointer_pos_t pos = IN_ProjectPointerToDrawable(
+            event->x, event->y,
+            x11.rc.width, x11.rc.height,
+            r_config.width, r_config.height);
+        UI_MouseEvent(pos.x, pos.y);
+    }
     Key_Event(key, event->type == ButtonPress, com_eventTime);
 }
 
@@ -644,11 +652,14 @@ static void property_event(XPropertyEvent *event)
 
 static void raw_motion_event(XIRawEvent *event)
 {
+    if (!x11.mouse.mode.relative_motion)
+        return;
+
     double *v = event->raw_values;
     if (XIMaskIsSet(event->valuators.mask, 0))
-        x11.mouse.x += *v++;
+        x11.mouse.x = IN_FiniteOrDouble(x11.mouse.x + IN_FiniteOrDouble(*v++, 0.0), 0.0);
     if (XIMaskIsSet(event->valuators.mask, 1))
-        x11.mouse.y += *v++;
+        x11.mouse.y = IN_FiniteOrDouble(x11.mouse.y + IN_FiniteOrDouble(*v++, 0.0), 0.0);
 }
 
 static void generic_event(XGenericEventCookie *event)
@@ -665,10 +676,11 @@ static void generic_event(XGenericEventCookie *event)
     XFreeEventData(x11.dpy, event);
 }
 
-static int grab_pointer(void)
+static int grab_pointer(bool hide_cursor)
 {
+    Cursor cursor = hide_cursor ? x11.empty_cursor : None;
     return XGrabPointer(x11.dpy, x11.win, True, 0, GrabModeAsync, GrabModeAsync,
-                        x11.win, x11.empty_cursor, CurrentTime);
+                        x11.win, cursor, CurrentTime);
 }
 
 static void focus_event(XFocusChangeEvent *event)
@@ -685,7 +697,7 @@ static void focus_event(XFocusChangeEvent *event)
     if (!x11.mouse.grab_pending)
         return;
 
-    int ret = grab_pointer();
+    int ret = grab_pointer(!x11.mouse.mode.show_system_cursor);
     if (ret != GrabSuccess) {
         Com_EPrintf("Mouse grab failed with error %d\n", ret);
         return;
@@ -764,7 +776,13 @@ static void pump_events(void)
             button_event(&event.xbutton);
             break;
         case MotionNotify:
-            UI_MouseEvent(event.xmotion.x, event.xmotion.y);
+            if (IN_GetPointerMode().report_absolute) {
+                in_pointer_pos_t pos = IN_ProjectPointerToDrawable(
+                    event.xmotion.x, event.xmotion.y,
+                    x11.rc.width, x11.rc.height,
+                    r_config.width, r_config.height);
+                UI_MouseEvent(pos.x, pos.y);
+            }
             break;
         case UnmapNotify:
             CL_Activate(ACT_MINIMIZED);
@@ -833,27 +851,55 @@ static void shutdown_mouse(void)
     memset(&x11.mouse, 0, sizeof(x11.mouse));
 }
 
-static void grab_mouse(bool grab)
+static void apply_pointer_mode(const in_pointer_mode_t *mode)
 {
-    if (!x11.mouse.initialized)
+    if (!x11.mouse.initialized || !mode)
         return;
+
+    bool want_grab = mode->relative_motion || mode->confine_to_window;
+    bool cursor_changed = (x11.mouse.mode.show_system_cursor != mode->show_system_cursor);
 
     x11.mouse.x = 0;
     x11.mouse.y = 0;
     x11.mouse.grab_pending = false;
-    if (x11.mouse.grabbed == grab)
-        return;
+    x11.mouse.mode = *mode;
 
-    if (grab) {
-        if (grab_pointer() != GrabSuccess) {
-            x11.mouse.grab_pending = true;  // wait for other client grab to be released
-            return;
+    if (want_grab) {
+        if (!x11.mouse.grabbed || cursor_changed) {
+            if (grab_pointer(!mode->show_system_cursor) != GrabSuccess) {
+                x11.mouse.grab_pending = true;  // wait for other client grab to be released
+                x11.mouse.grabbed = false;
+                return;
+            }
+            x11.mouse.grabbed = true;
         }
-    } else {
+    } else if (x11.mouse.grabbed) {
         XUngrabPointer(x11.dpy, CurrentTime);
+        x11.mouse.grabbed = false;
     }
+}
 
-    x11.mouse.grabbed = grab;
+static void grab_mouse(bool grab)
+{
+    in_pointer_mode_t mode = IN_GetPointerMode();
+    if (!grab) {
+        mode.relative_motion = false;
+        mode.confine_to_window = false;
+        mode.show_system_cursor = true;
+        mode.recenter_pointer = false;
+    }
+    apply_pointer_mode(&mode);
+}
+
+static const char *get_mouse_mode(void)
+{
+    if (!x11.mouse.initialized)
+        return "disabled";
+    if (x11.mouse.mode.relative_motion)
+        return "x11-xi2-relative";
+    if (x11.mouse.mode.report_absolute)
+        return "x11-absolute";
+    return "x11-idle";
 }
 
 static void warp_mouse(int x, int y)
@@ -869,12 +915,16 @@ static void warp_mouse(int x, int y)
 
 static bool get_mouse_motion(int *dx, int *dy)
 {
-    if (!x11.mouse.grabbed)
+    if (!x11.mouse.initialized || !x11.mouse.mode.relative_motion || !x11.mouse.grabbed) {
+        x11.mouse.x = 0;
+        x11.mouse.y = 0;
         return false;
-    *dx = x11.mouse.x;
-    *dy = x11.mouse.y;
-    x11.mouse.x = 0;
-    x11.mouse.y = 0;
+    }
+
+    *dx = IN_TruncateFiniteFloatToInt((float)x11.mouse.x);
+    *dy = IN_TruncateFiniteFloatToInt((float)x11.mouse.y);
+    x11.mouse.x -= (double)*dx;
+    x11.mouse.y -= (double)*dy;
     return true;
 }
 
@@ -989,6 +1039,8 @@ const vid_driver_t vid_x11 = {
     .init_mouse = init_mouse,
     .shutdown_mouse = shutdown_mouse,
     .grab_mouse = grab_mouse,
+    .apply_pointer_mode = apply_pointer_mode,
+    .get_mouse_mode = get_mouse_mode,
     .warp_mouse = warp_mouse,
     .get_mouse_motion = get_mouse_motion,
     .get_native_window = get_native_window,

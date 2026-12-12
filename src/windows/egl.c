@@ -203,6 +203,11 @@ const vid_driver_t vid_win32egl = {
     .init_mouse = Win_InitMouse,
     .shutdown_mouse = Win_ShutdownMouse,
     .grab_mouse = Win_GrabMouse,
+    .apply_pointer_mode = Win_ApplyPointerMode,
+    .set_text_input = Win_SetTextInput,
+    .get_mouse_mode = Win_GetMouseMode,
     .warp_mouse = Win_WarpMouse,
     .get_mouse_motion = Win_GetMouseMotion,
+
+    .native_text_input = true,
 };

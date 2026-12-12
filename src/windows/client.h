@@ -51,8 +51,23 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #ifndef WM_MOUSEHWHEEL
 #define WM_MOUSEHWHEEL  0x020E
 #endif
+#ifndef WM_INPUT_DEVICE_CHANGE
+#define WM_INPUT_DEVICE_CHANGE 0x00FE
+#endif
+#ifndef GIDC_REMOVAL
+#define GIDC_REMOVAL    2
+#endif
+#ifndef RIDEV_DEVNOTIFY
+#define RIDEV_DEVNOTIFY 0x00002000
+#endif
 #ifndef RI_MOUSE_HWHEEL
 #define RI_MOUSE_HWHEEL 0x0800
+#endif
+#ifndef WM_UNICHAR
+#define WM_UNICHAR      0x0109
+#endif
+#ifndef UNICODE_NOCHAR
+#define UNICODE_NOCHAR  0xFFFF
 #endif
 
 #ifndef WM_DPICHANGED
@@ -101,6 +116,7 @@ typedef struct {
     int     center_x, center_y;
 
     bool    alttab_disabled;
+    active_t active;
 
     enum {
         MODE_SIZE       = BIT(0),
@@ -110,9 +126,20 @@ typedef struct {
     } mode_changed;
 
     struct {
-        bool        initialized;
-        bool        grabbed;
-        int         mx, my;
+        bool                initialized;
+        bool                grabbed;
+        bool                raw_registered;
+        bool                raw_no_legacy;
+        bool                cursor_hidden;
+        bool                temp_capture;
+        bool                has_last_abs;
+        LONG                last_abs_x;
+        LONG                last_abs_y;
+        int                 mx, my;
+        int                 wheel_v_rem;
+        int                 wheel_h_rem;
+        in_pointer_mode_t   mode;
+        in_utf16_decoder_t  utf16;
     } mouse;
 
     UINT (WINAPI *GetDpiForWindow)(HWND hwnd);
@@ -132,6 +159,9 @@ void Win_SetClipboardData(const char *data);
 bool Win_InitMouse(void);
 void Win_ShutdownMouse(void);
 void Win_GrabMouse(bool grab);
+void Win_ApplyPointerMode(const in_pointer_mode_t *mode);
+void Win_SetTextInput(bool active);
+const char *Win_GetMouseMode(void);
 void Win_WarpMouse(int x, int y);
 bool Win_GetMouseMotion(int *dx, int *dy);
 

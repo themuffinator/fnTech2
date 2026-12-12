@@ -1302,15 +1302,21 @@ static menuSound_t MenuList_Key(menuList_t *l, int key)
 
     switch (key) {
     case K_LEFTARROW:
+    case K_PAD0_DPAD_LEFT:
+    case K_PAD0_LEFTSTICK_LEFT:
     case 'h':
         return MenuList_PrevColumn(l);
 
     case K_RIGHTARROW:
+    case K_PAD0_DPAD_RIGHT:
+    case K_PAD0_LEFTSTICK_RIGHT:
     case 'l':
         return MenuList_NextColumn(l);
 
     case K_UPARROW:
     case K_KP_UPARROW:
+    case K_PAD0_DPAD_UP:
+    case K_PAD0_LEFTSTICK_UP:
     case 'k':
         if (l->curvalue < 0) {
             goto home;
@@ -1327,6 +1333,8 @@ static menuSound_t MenuList_Key(menuList_t *l, int key)
 
     case K_DOWNARROW:
     case K_KP_DOWNARROW:
+    case K_PAD0_DPAD_DOWN:
+    case K_PAD0_LEFTSTICK_DOWN:
     case 'j':
         if (l->curvalue < 0) {
             goto home;
@@ -2738,28 +2746,38 @@ static menuSound_t Menu_DefaultKey(menuFrameWork_t *m, int key)
     switch (key) {
     case K_ESCAPE:
     case K_MOUSE2:
+    case K_PAD0_EAST:
+    case K_PAD0_BACK:
         UI_PopMenu();
         return QMS_OUT;
 
     case K_KP_UPARROW:
     case K_UPARROW:
+    case K_PAD0_DPAD_UP:
+    case K_PAD0_LEFTSTICK_UP:
     case 'k':
         return Menu_AdjustCursor(m, -1);
 
     case K_KP_DOWNARROW:
     case K_DOWNARROW:
+    case K_PAD0_DPAD_DOWN:
+    case K_PAD0_LEFTSTICK_DOWN:
     case K_TAB:
     case 'j':
         return Menu_AdjustCursor(m, 1);
 
     case K_KP_LEFTARROW:
     case K_LEFTARROW:
+    case K_PAD0_DPAD_LEFT:
+    case K_PAD0_LEFTSTICK_LEFT:
     case K_MWHEELDOWN:
     case 'h':
         return Menu_SlideItem(m, -1);
 
     case K_KP_RIGHTARROW:
     case K_RIGHTARROW:
+    case K_PAD0_DPAD_RIGHT:
+    case K_PAD0_LEFTSTICK_RIGHT:
     case K_MWHEELUP:
     case 'l':
         return Menu_SlideItem(m, 1);
@@ -2779,6 +2797,8 @@ static menuSound_t Menu_DefaultKey(menuFrameWork_t *m, int key)
 
     case K_KP_ENTER:
     case K_ENTER:
+    case K_PAD0_SOUTH:
+    case K_PAD0_START:
         return Menu_SelectItem(m);
     }
 

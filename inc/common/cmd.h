@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 //
 
 #define CMD_BUFFER_SIZE     (1 << 16) // bumped max config size up to 64K
+#define CMD_INPUT_RESERVE   2048      // headroom reserved for key +/- commands
 
 #define ALIAS_LOOP_COUNT    16
 
@@ -65,6 +66,14 @@ void Cbuf_Init(void);
 void Cbuf_AddText(cmdbuf_t *buf, const char *text);
 // as new commands are generated from the console or keybindings,
 // the text is added to the end of the command buffer.
+
+bool Cbuf_AddInputText(cmdbuf_t *buf, const char *text);
+// appends stateful input (+/-) commands using reserved headroom so
+// command-buffer bursts cannot drop key releases.
+
+bool Cbuf_InsertInputText(cmdbuf_t *buf, const char *text);
+// inserts stateful input commands at the head of the buffer using reserved
+// headroom (used by deterministic synthetic input probes).
 
 void Cbuf_InsertText(cmdbuf_t *buf, const char *text);
 // when a command wants to issue other commands immediately, the text is

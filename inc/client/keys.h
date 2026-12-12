@@ -104,6 +104,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define K_MOUSE6        205
 #define K_MOUSE7        206
 #define K_MOUSE8        207
+#define K_MOUSE9        208
 
 // mouse wheel generates virtual keys
 #define K_MWHEELDOWN    210
@@ -111,6 +112,103 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define K_MWHEELRIGHT   212
 #define K_MWHEELLEFT    213
 #define K_MOUSELAST     213
+
+// auxiliary mouse/extra buttons
+#define K_AUXFIRST      220
+#define K_AUX1          220
+#define K_AUX2          221
+#define K_AUX3          222
+#define K_AUX4          223
+#define K_AUX5          224
+#define K_AUX6          225
+#define K_AUX7          226
+#define K_AUX8          227
+#define K_AUX9          228
+#define K_AUX10         229
+#define K_AUX11         230
+#define K_AUX12         231
+#define K_AUX13         232
+#define K_AUX14         233
+#define K_AUX15         234
+#define K_AUX16         235
+#define K_AUXLAST       235
+
+// raw joystick buttons (unmapped controllers / flight sticks)
+#define K_JOYFIRST      256
+#define K_JOY1          256
+#define K_JOY2          257
+#define K_JOY3          258
+#define K_JOY4          259
+#define K_JOY5          260
+#define K_JOY6          261
+#define K_JOY7          262
+#define K_JOY8          263
+#define K_JOY9          264
+#define K_JOY10         265
+#define K_JOY11         266
+#define K_JOY12         267
+#define K_JOY13         268
+#define K_JOY14         269
+#define K_JOY15         270
+#define K_JOY16         271
+#define K_JOY17         272
+#define K_JOY18         273
+#define K_JOY19         274
+#define K_JOY20         275
+#define K_JOY21         276
+#define K_JOY22         277
+#define K_JOY23         278
+#define K_JOY24         279
+#define K_JOY25         280
+#define K_JOY26         281
+#define K_JOY27         282
+#define K_JOY28         283
+#define K_JOY29         284
+#define K_JOY30         285
+#define K_JOY31         286
+#define K_JOY32         287
+#define K_JOYLAST       287
+
+// standardized SDL3 gamepad virtual keys
+#define K_PAD0_FIRST            300
+#define K_PAD0_SOUTH            300
+#define K_PAD0_A                K_PAD0_SOUTH
+#define K_PAD0_EAST             301
+#define K_PAD0_B                K_PAD0_EAST
+#define K_PAD0_WEST             302
+#define K_PAD0_X                K_PAD0_WEST
+#define K_PAD0_NORTH            303
+#define K_PAD0_Y                K_PAD0_NORTH
+#define K_PAD0_BACK             304
+#define K_PAD0_GUIDE            305
+#define K_PAD0_START            306
+#define K_PAD0_LEFTSTICK_CLICK  307
+#define K_PAD0_RIGHTSTICK_CLICK 308
+#define K_PAD0_LEFTSHOULDER     309
+#define K_PAD0_RIGHTSHOULDER    310
+#define K_PAD0_DPAD_UP          311
+#define K_PAD0_DPAD_DOWN        312
+#define K_PAD0_DPAD_LEFT        313
+#define K_PAD0_DPAD_RIGHT       314
+#define K_PAD0_LEFTTRIGGER      315
+#define K_PAD0_RIGHTTRIGGER     316
+#define K_PAD0_LEFTSTICK_UP     317
+#define K_PAD0_LEFTSTICK_DOWN   318
+#define K_PAD0_LEFTSTICK_LEFT   319
+#define K_PAD0_LEFTSTICK_RIGHT  320
+#define K_PAD0_RIGHTSTICK_UP    321
+#define K_PAD0_RIGHTSTICK_DOWN  322
+#define K_PAD0_RIGHTSTICK_LEFT  323
+#define K_PAD0_RIGHTSTICK_RIGHT 324
+#define K_PAD0_MISC1            325
+#define K_PAD0_PADDLE1          326
+#define K_PAD0_PADDLE2          327
+#define K_PAD0_PADDLE3          328
+#define K_PAD0_PADDLE4          329
+#define K_PAD0_TOUCHPAD         330
+#define K_PAD0_LAST             330
+
+#define K_MAX_KEYS              512
 
 typedef enum {
     KEY_GAME    = 0,
@@ -125,16 +223,26 @@ void    Key_Init(void);
 
 void    Key_Event(unsigned key, bool down, unsigned time);
 void    Key_Event2(unsigned key, bool down, unsigned time);
+void    Key_SyntheticEvent2(unsigned key, bool down, unsigned time);
 void    Key_CharEvent(int key);
+void    Key_SyncModifiers(bool lshift, bool rshift, bool lctrl, bool rctrl,
+                          bool lalt, bool ralt, unsigned time);
 
 bool        Key_GetOverstrikeMode(void);
 void        Key_SetOverstrikeMode(bool overstrike);
 keydest_t   Key_GetDest(void);
 void        Key_SetDest(keydest_t dest);
+bool        Key_WantsTextInput(void);
 
 int         Key_IsDown(int key);
 int         Key_AnyKeyDown(void);
 void        Key_ClearStates(void);
+void        Key_ClearMouseStates(uint32_t aux_mask);
+void        Key_ClearGamepadStates(void);
+
+unsigned    Key_GetBindingGeneration(int key);
+void        Key_AdvanceBindingGeneration(int key);
+void        Key_AdvanceAllBindingGenerations(void);
 
 const char  *Key_KeynumToString(int keynum);
 int     Key_StringToKeynum(const char *str);

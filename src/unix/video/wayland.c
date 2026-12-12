@@ -92,6 +92,7 @@ static struct {
     vidFlags_t flags;
 
     bool mouse_grabbed;
+    in_pointer_mode_t pointer_mode;
     wl_fixed_t rel_mouse_x;
     wl_fixed_t rel_mouse_y;
     wl_fixed_t abs_mouse_x;
@@ -130,12 +131,30 @@ SEAT
 
 static void set_cursor(void)
 {
-    if (wl.mouse_grabbed) {
+    if (!wl.pointer)
+        return;
+
+    if (!wl.pointer_mode.show_system_cursor) {
         wl_pointer_set_cursor(wl.pointer, wl.pointer_enter_serial, NULL, 0, 0);
     } else if (wl.cursor_surface) {
         wl_pointer_set_cursor(wl.pointer, wl.pointer_enter_serial, wl.cursor_surface,
                               wl.cursor_hotspot_x, wl.cursor_hotspot_y);
     }
+}
+
+static void pointer_dispatch_absolute(wl_fixed_t sx, wl_fixed_t sy)
+{
+    if (!IN_GetPointerMode().report_absolute)
+        return;
+
+    int host_w = wl.width * wl.scale_factor;
+    int host_h = wl.height * wl.scale_factor;
+    in_pointer_pos_t pos = IN_ProjectPointerToDrawable(
+        wl_fixed_to_int(sx * wl.scale_factor),
+        wl_fixed_to_int(sy * wl.scale_factor),
+        host_w, host_h,
+        r_config.width, r_config.height);
+    UI_MouseEvent(pos.x, pos.y);
 }
 
 static void pointer_handle_enter(void *data, struct wl_pointer *pointer,
@@ -146,8 +165,7 @@ static void pointer_handle_enter(void *data, struct wl_pointer *pointer,
         wl.pointer_enter_serial = serial;
         wl.pointer_focus = true;
         set_cursor();
-        UI_MouseEvent(wl_fixed_to_int(sx * wl.scale_factor),
-                      wl_fixed_to_int(sy * wl.scale_factor));
+        pointer_dispatch_absolute(sx, sy);
     }
 }
 
@@ -162,8 +180,7 @@ static void pointer_handle_motion(void *data, struct wl_pointer *pointer,
                                   uint32_t time, wl_fixed_t sx, wl_fixed_t sy)
 {
     if (wl.pointer_focus) {
-        UI_MouseEvent(wl_fixed_to_int(sx * wl.scale_factor),
-                      wl_fixed_to_int(sy * wl.scale_factor));
+        pointer_dispatch_absolute(sx, sy);
     }
 }
 
@@ -929,14 +946,21 @@ static void handle_relative_motion(void *data, struct zwp_relative_pointer_v1 *z
                                    uint32_t utime_hi, uint32_t utime_lo, wl_fixed_t dx, wl_fixed_t dy,
                                    wl_fixed_t dx_unaccel, wl_fixed_t dy_unaccel)
 {
-    if (Key_GetDest() & KEY_MENU) {
+    if (IN_GetPointerMode().report_absolute) {
         wl.abs_mouse_x = Q_clip(wl.abs_mouse_x + dx, 0, wl_fixed_from_int(wl.width * wl.scale_factor) - 1);
         wl.abs_mouse_y = Q_clip(wl.abs_mouse_y + dy, 0, wl_fixed_from_int(wl.height * wl.scale_factor) - 1);
-        UI_MouseEvent(wl_fixed_to_int(wl.abs_mouse_x), wl_fixed_to_int(wl.abs_mouse_y));
+        in_pointer_pos_t pos = IN_ProjectPointerToDrawable(
+            wl_fixed_to_int(wl.abs_mouse_x), wl_fixed_to_int(wl.abs_mouse_y),
+            wl.width * wl.scale_factor, wl.height * wl.scale_factor,
+            r_config.width, r_config.height);
+        UI_MouseEvent(pos.x, pos.y);
+        return;
     }
 
-    wl.rel_mouse_x += dx_unaccel;
-    wl.rel_mouse_y += dy_unaccel;
+    if (wl.pointer_mode.relative_motion) {
+        wl.rel_mouse_x += dx_unaccel;
+        wl.rel_mouse_y += dy_unaccel;
+    }
 }
 
 static const struct zwp_relative_pointer_v1_listener rel_pointer_listener = {
@@ -950,37 +974,76 @@ static bool init_mouse(void)
 
 static void shutdown_mouse(void)
 {
+    if (wl.rel_pointer) {
+        zwp_relative_pointer_v1_destroy(wl.rel_pointer);
+        wl.rel_pointer = NULL;
+    }
+    if (wl.locked_pointer) {
+        zwp_locked_pointer_v1_destroy(wl.locked_pointer);
+        wl.locked_pointer = NULL;
+    }
+    wl.mouse_grabbed = false;
+    memset(&wl.pointer_mode, 0, sizeof(wl.pointer_mode));
+    wl.pointer_mode.show_system_cursor = true;
+    set_cursor();
+}
+
+static void apply_pointer_mode(const in_pointer_mode_t *mode)
+{
+    if (!mode)
+        return;
+
+    bool want_lock = mode->relative_motion || (mode->confine_to_window && !mode->show_system_cursor);
+    wl.rel_mouse_x = 0;
+    wl.rel_mouse_y = 0;
+    wl.pointer_mode = *mode;
+
+    if (want_lock != wl.mouse_grabbed) {
+        if (want_lock) {
+            if (wl.pointer && wl.rel_pointer_manager && wl.pointer_constraints) {
+                wl.locked_pointer = zwp_pointer_constraints_v1_lock_pointer(
+                    wl.pointer_constraints, wl.surface, wl.pointer, NULL,
+                    ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
+                wl.rel_pointer = zwp_relative_pointer_manager_v1_get_relative_pointer(wl.rel_pointer_manager, wl.pointer);
+                if (wl.rel_pointer)
+                    zwp_relative_pointer_v1_add_listener(wl.rel_pointer, &rel_pointer_listener, NULL);
+                wl.mouse_grabbed = true;
+            }
+        } else {
+            if (wl.rel_pointer) {
+                zwp_relative_pointer_v1_destroy(wl.rel_pointer);
+                wl.rel_pointer = NULL;
+            }
+            if (wl.locked_pointer) {
+                zwp_locked_pointer_v1_destroy(wl.locked_pointer);
+                wl.locked_pointer = NULL;
+            }
+            wl.mouse_grabbed = false;
+        }
+    }
+
+    set_cursor();
 }
 
 static void grab_mouse(bool grab)
 {
-    wl.rel_mouse_x = 0;
-    wl.rel_mouse_y = 0;
-    if (wl.mouse_grabbed == grab)
-        return;
-
-    if (grab) {
-        if (!wl.pointer || !wl.rel_pointer_manager || !wl.pointer_constraints)
-            return;
-        wl.locked_pointer = zwp_pointer_constraints_v1_lock_pointer(
-            wl.pointer_constraints, wl.surface, wl.pointer, NULL,
-            ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
-        wl.rel_pointer = zwp_relative_pointer_manager_v1_get_relative_pointer(wl.rel_pointer_manager, wl.pointer);
-        if (wl.rel_pointer)
-            zwp_relative_pointer_v1_add_listener(wl.rel_pointer, &rel_pointer_listener, NULL);
-    } else {
-        if (wl.rel_pointer) {
-            zwp_relative_pointer_v1_destroy(wl.rel_pointer);
-            wl.rel_pointer = NULL;
-        }
-        if (wl.locked_pointer) {
-            zwp_locked_pointer_v1_destroy(wl.locked_pointer);
-            wl.locked_pointer = NULL;
-        }
+    in_pointer_mode_t mode = IN_GetPointerMode();
+    if (!grab) {
+        mode.relative_motion = false;
+        mode.confine_to_window = false;
+        mode.show_system_cursor = true;
+        mode.recenter_pointer = false;
     }
+    apply_pointer_mode(&mode);
+}
 
-    wl.mouse_grabbed = grab;
-    set_cursor();
+static const char *get_mouse_mode(void)
+{
+    if (wl.pointer_mode.relative_motion && wl.mouse_grabbed)
+        return "wayland-relative";
+    if (wl.pointer_mode.report_absolute)
+        return "wayland-absolute";
+    return "wayland-idle";
 }
 
 static void warp_mouse(int x, int y)
@@ -991,12 +1054,15 @@ static void warp_mouse(int x, int y)
 
 static bool get_mouse_motion(int *dx, int *dy)
 {
-    if (!wl.mouse_grabbed)
+    if (!wl.mouse_grabbed || !wl.pointer_mode.relative_motion) {
+        wl.rel_mouse_x = 0;
+        wl.rel_mouse_y = 0;
         return false;
+    }
     *dx = wl_fixed_to_int(wl.rel_mouse_x);
     *dy = wl_fixed_to_int(wl.rel_mouse_y);
-    wl.rel_mouse_x = 0;
-    wl.rel_mouse_y = 0;
+    wl.rel_mouse_x -= wl_fixed_from_int(*dx);
+    wl.rel_mouse_y -= wl_fixed_from_int(*dy);
     return true;
 }
 
@@ -1247,6 +1313,8 @@ const vid_driver_t vid_wayland = {
     .init_mouse = init_mouse,
     .shutdown_mouse = shutdown_mouse,
     .grab_mouse = grab_mouse,
+    .apply_pointer_mode = apply_pointer_mode,
+    .get_mouse_mode = get_mouse_mode,
     .warp_mouse = warp_mouse,
     .get_mouse_motion = get_mouse_motion,
     .get_native_window = get_native_window,

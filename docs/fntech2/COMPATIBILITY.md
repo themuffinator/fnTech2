@@ -50,6 +50,20 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-12 (fnTech3-aligned input system rework & SDL3 gamepad framework)**:
+  Centralized pointer ownership, presentation, overflow-safe pointer projection,
+  multi-style mouse acceleration/CPI/view-angle filtering, checked command
+  parsing, modifier-pair aggregation, and UTF-8/UTF-16 decoding in
+  `inc/client/input_policy.h` / `src/client/input_policy.c`; added reserved
+  `cmd_buffer` input headroom (`Cbuf_AddInputText`), per-key binding
+  generations, `cl_consoleKeys`, layout-aware `Key_CharEvent`, retail `q2re`
+  `default.cfg` controller key aliases, cross-backend SDL3 gamepad support
+  (`src/client/gamepad.c`), menu/weapon-wheel gamepad controls, `inputstatus`
+  and gated `in_synthesize`, and aligned Win32/SDL3/X11/Wayland backends.
+  Verified clean `win64-dev` and `win32-dev` builds (`11/11` Meson tests each,
+  `64/64` Python tests) and windowed `q2`/`q2re` probes on `win32wgl` and `sdl`
+  ([record](2026-12-12-input-system-rework.md)). Physical controller hardware
+  and Linux X11/Wayland runtime verification remain open.
 - **2026-12-11 (Game management system, native launcher & Blendo Games support)**:
   Implemented the unified game management system (`inc/common/game_manager.h`,
   `src/common/game_profile.cpp` deterministic marker prober, profile-scoped

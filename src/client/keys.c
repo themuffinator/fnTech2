@@ -17,28 +17,41 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "client.h"
+#include "client/input_policy.h"
 
 static keywaitcb_t  key_wait_cb;
 static void         *key_wait_arg;
 
-static char     *keybindings[256];
+static char         *keybindings[K_MAX_KEYS];
 
 // bitmap of keys not passed to interpreter while in console
-static byte     consolekeys[256 / 8];
+static byte         consolekeys[K_MAX_KEYS / 8];
 
-// key to map to if shift held down in console
-static byte     keyshift[256];
+// key to map to if shift held down in console (fallback for backends without native text input)
+static byte         keyshift[256];
 
 // key down status: if > 1, it is auto-repeating
-static byte     keydown[256];
+static byte         keydown[K_MAX_KEYS];
+
+// per-key binding generation counter (invalidates stale queued +/- commands)
+static unsigned     key_generations[K_MAX_KEYS];
 
 // number of keys down for BUTTON_ANY
-static int      anykeydown;
+static int          anykeydown;
 
 // bitmap for generating button up commands
-static byte     buttondown[256 / 8];
+static byte         buttondown[K_MAX_KEYS / 8];
 
-static bool     key_overstrike;
+static bool         key_overstrike;
+static bool         key_suppress_next_char;
+static bool         key_insert_commands;
+
+static in_modifier_pair_t   mod_alt;
+static in_modifier_pair_t   mod_ctrl;
+static in_modifier_pair_t   mod_shift;
+
+static cvar_t       *cl_consoleKeys;
+static cvar_t       *in_keyboardDebug;
 
 typedef struct {
     const char  *name;
@@ -125,11 +138,118 @@ static const keyname_t keynames[] = {
     K(MOUSE6),
     K(MOUSE7),
     K(MOUSE8),
+    K(MOUSE9),
 
     K(MWHEELUP),
     K(MWHEELDOWN),
     K(MWHEELRIGHT),
     K(MWHEELLEFT),
+
+    K(AUX1),
+    K(AUX2),
+    K(AUX3),
+    K(AUX4),
+    K(AUX5),
+    K(AUX6),
+    K(AUX7),
+    K(AUX8),
+    K(AUX9),
+    K(AUX10),
+    K(AUX11),
+    K(AUX12),
+    K(AUX13),
+    K(AUX14),
+    K(AUX15),
+    K(AUX16),
+
+    K(JOY1),
+    K(JOY2),
+    K(JOY3),
+    K(JOY4),
+    K(JOY5),
+    K(JOY6),
+    K(JOY7),
+    K(JOY8),
+    K(JOY9),
+    K(JOY10),
+    K(JOY11),
+    K(JOY12),
+    K(JOY13),
+    K(JOY14),
+    K(JOY15),
+    K(JOY16),
+    K(JOY17),
+    K(JOY18),
+    K(JOY19),
+    K(JOY20),
+    K(JOY21),
+    K(JOY22),
+    K(JOY23),
+    K(JOY24),
+    K(JOY25),
+    K(JOY26),
+    K(JOY27),
+    K(JOY28),
+    K(JOY29),
+    K(JOY30),
+    K(JOY31),
+    K(JOY32),
+
+    K(PAD0_SOUTH),
+    K(PAD0_EAST),
+    K(PAD0_WEST),
+    K(PAD0_NORTH),
+    K(PAD0_BACK),
+    K(PAD0_GUIDE),
+    K(PAD0_START),
+    K(PAD0_LEFTSTICK_CLICK),
+    K(PAD0_RIGHTSTICK_CLICK),
+    K(PAD0_LEFTSHOULDER),
+    K(PAD0_RIGHTSHOULDER),
+    K(PAD0_DPAD_UP),
+    K(PAD0_DPAD_DOWN),
+    K(PAD0_DPAD_LEFT),
+    K(PAD0_DPAD_RIGHT),
+    K(PAD0_LEFTTRIGGER),
+    K(PAD0_RIGHTTRIGGER),
+    K(PAD0_LEFTSTICK_UP),
+    K(PAD0_LEFTSTICK_DOWN),
+    K(PAD0_LEFTSTICK_LEFT),
+    K(PAD0_LEFTSTICK_RIGHT),
+    K(PAD0_RIGHTSTICK_UP),
+    K(PAD0_RIGHTSTICK_DOWN),
+    K(PAD0_RIGHTSTICK_LEFT),
+    K(PAD0_RIGHTSTICK_RIGHT),
+    K(PAD0_MISC1),
+    K(PAD0_PADDLE1),
+    K(PAD0_PADDLE2),
+    K(PAD0_PADDLE3),
+    K(PAD0_PADDLE4),
+    K(PAD0_TOUCHPAD),
+
+    // Friendly Xbox/SDL aliases resolved by Key_StringToKeynum
+    {"PAD0_A", K_PAD0_SOUTH},
+    {"PAD0_B", K_PAD0_EAST},
+    {"PAD0_X", K_PAD0_WEST},
+    {"PAD0_Y", K_PAD0_NORTH},
+
+    // Retail Quake II Rerelease (KEX default.cfg) gamepad key aliases
+    {"A_BUTTON", K_PAD0_SOUTH},
+    {"B_BUTTON", K_PAD0_EAST},
+    {"X_BUTTON", K_PAD0_WEST},
+    {"Y_BUTTON", K_PAD0_NORTH},
+    {"BACK_BUTTON", K_PAD0_BACK},
+    {"START_BUTTON", K_PAD0_START},
+    {"LEFT_STICK", K_PAD0_LEFTSTICK_CLICK},
+    {"RIGHT_STICK", K_PAD0_RIGHTSTICK_CLICK},
+    {"LEFT_SHOULDER", K_PAD0_LEFTSHOULDER},
+    {"RIGHT_SHOULDER", K_PAD0_RIGHTSHOULDER},
+    {"LEFT_TRIGGER", K_PAD0_LEFTTRIGGER},
+    {"RIGHT_TRIGGER", K_PAD0_RIGHTTRIGGER},
+    {"DPAD_UP", K_PAD0_DPAD_UP},
+    {"DPAD_DOWN", K_PAD0_DPAD_DOWN},
+    {"DPAD_LEFT", K_PAD0_DPAD_LEFT},
+    {"DPAD_RIGHT", K_PAD0_DPAD_RIGHT},
 
     {"SEMICOLON", ';'}, // because a raw semicolon separates commands
 
@@ -170,6 +290,37 @@ keydest_t Key_GetDest(void)
     return cls.key_dest;
 }
 
+bool Key_WantsTextInput(void)
+{
+    if (key_wait_cb)
+        return false;
+
+    return (cls.key_dest & (KEY_CONSOLE | KEY_MESSAGE | KEY_MENU)) != 0;
+}
+
+unsigned Key_GetBindingGeneration(int key)
+{
+    if (key < 0 || key >= K_MAX_KEYS)
+        return 0;
+    return key_generations[key];
+}
+
+void Key_AdvanceBindingGeneration(int key)
+{
+    if (key < 0 || key >= K_MAX_KEYS)
+        return;
+
+    key_generations[key]++;
+    if (key_generations[key] == 0)
+        key_generations[key] = 1;
+}
+
+void Key_AdvanceAllBindingGenerations(void)
+{
+    for (int i = 0; i < K_MAX_KEYS; i++)
+        Key_AdvanceBindingGeneration(i);
+}
+
 /*
 ===================
 Key_SetDest
@@ -187,10 +338,12 @@ void Key_SetDest(keydest_t dest)
     diff = cls.key_dest ^ dest;
     cls.key_dest = dest;
 
-// activate or deactivate mouse
-    if (diff & (KEY_CONSOLE | KEY_MENU)) {
+// activate or deactivate mouse and text input
+    if (diff & (KEY_CONSOLE | KEY_MENU | KEY_MESSAGE)) {
         IN_Activate();
-        CL_CheckForPause();
+        if (diff & (KEY_CONSOLE | KEY_MENU)) {
+            CL_CheckForPause();
+        }
     }
 
     if (dest == KEY_GAME) {
@@ -207,7 +360,7 @@ Returns key down status: if > 1, it is auto-repeating
 */
 int Key_IsDown(int key)
 {
-    if (key < 0 || key > 255) {
+    if (key < 0 || key >= K_MAX_KEYS) {
         return 0;
     }
 
@@ -242,7 +395,35 @@ int Key_StringToKeynum(const char *str)
     if (!str || !str[0])
         return -1;
     if (!str[1])
-        return Q_tolower(str[0]);
+        return Q_tolower((unsigned char)str[0]);
+
+    // Hex keynum notation (e.g. 0x7e / 0x60 for cl_consoleKeys)
+    if (str[0] == '0' && (str[1] == 'x' || str[1] == 'X') && str[2]) {
+        unsigned val = 0;
+        const char *p = str + 2;
+        bool ok = true;
+        while (*p) {
+            unsigned digit;
+            if (*p >= '0' && *p <= '9')
+                digit = (unsigned)(*p - '0');
+            else if (*p >= 'a' && *p <= 'f')
+                digit = (unsigned)(*p - 'a' + 10);
+            else if (*p >= 'A' && *p <= 'F')
+                digit = (unsigned)(*p - 'A' + 10);
+            else {
+                ok = false;
+                break;
+            }
+            if (val > ((unsigned)(K_MAX_KEYS - 1) >> 4)) {
+                ok = false;
+                break;
+            }
+            val = (val << 4) | digit;
+            p++;
+        }
+        if (ok && val > 0 && val < K_MAX_KEYS)
+            return (int)val;
+    }
 
     for (kn = keynames; kn->name; kn++) {
         if (!Q_stricmp(str, kn->name))
@@ -293,7 +474,7 @@ const char *Key_GetBinding(const char *binding)
 {
     int key;
 
-    for (key = 0; key < 256; key++) {
+    for (key = 0; key < K_MAX_KEYS; key++) {
         if (keybindings[key]) {
             if (!Q_stricmp(keybindings[key], binding)) {
                 return Key_KeynumToString(key);
@@ -314,7 +495,7 @@ int Key_EnumBindings(int key, const char *binding)
     if (key < 0) {
         key = 0;
     }
-    for (; key < 256; key++) {
+    for (; key < K_MAX_KEYS; key++) {
         if (keybindings[key]) {
             if (!Q_stricmp(keybindings[key], binding)) {
                 return key;
@@ -332,8 +513,16 @@ Key_SetBinding
 */
 void Key_SetBinding(int keynum, const char *binding)
 {
-    if (keynum < 0 || keynum > 255)
+    if (keynum < 0 || keynum >= K_MAX_KEYS)
         return;
+
+    // If rebinding a key currently holding a +command, release its action
+    // synchronously and bump generation so queued commands cannot stick.
+    if (Q_IsBitSet(buttondown, keynum)) {
+        Q_ClearBit(buttondown, keynum);
+        CL_RemoveKeyCommandInputSource(keynum);
+    }
+    Key_AdvanceBindingGeneration(keynum);
 
 // free old binding
     Z_Free(keybindings[keynum]);
@@ -356,7 +545,7 @@ static void Key_Bound_g(genctx_t *ctx)
     int i;
 
     ctx->ignorecase = true;
-    for (i = 0; i < 256; i++)
+    for (i = 0; i < K_MAX_KEYS; i++)
         if (keybindings[i])
             Prompt_AddMatch(ctx, Key_KeynumToString(i));
 }
@@ -409,7 +598,7 @@ static void Key_Unbindall_f(void)
 {
     int     i;
 
-    for (i = 0; i < 256; i++)
+    for (i = 0; i < K_MAX_KEYS; i++)
         if (keybindings[i])
             Key_SetBinding(i, NULL);
 }
@@ -459,7 +648,7 @@ void Key_WriteBindings(qhandle_t f)
 {
     int     i;
 
-    for (i = 0; i < 256; i++) {
+    for (i = 0; i < K_MAX_KEYS; i++) {
         if (keybindings[i] && keybindings[i][0]) {
             FS_FPrintf(f, "bind %s \"%s\"\n", Key_KeynumToString(i),
                        keybindings[i]);
@@ -478,7 +667,7 @@ static void Key_Bindlist_f(void)
 {
     int     i;
 
-    for (i = 0; i < 256; i++) {
+    for (i = 0; i < K_MAX_KEYS; i++) {
         if (keybindings[i] && keybindings[i][0]) {
             Com_Printf("%s \"%s\"\n", Key_KeynumToString(i),
                        keybindings[i]);
@@ -594,9 +783,124 @@ void Key_Init(void)
     keyshift['\\'] = '|';
 
 //
-// register our functions
+// initialize per-key binding generations
 //
+    for (i = 0; i < K_MAX_KEYS; i++)
+        key_generations[i] = 1;
+
+    IN_ModifierPair_Reset(&mod_alt);
+    IN_ModifierPair_Reset(&mod_ctrl);
+    IN_ModifierPair_Reset(&mod_shift);
+
+//
+// register our cvars and functions
+//
+    cl_consoleKeys = Cvar_Get("cl_consoleKeys", "~ ` 0x7e 0x60", CVAR_ARCHIVE);
+    in_keyboardDebug = Cvar_Get("in_keyboardDebug", "0", 0);
+
     Cmd_Register(c_keys);
+}
+
+static bool Key_IsConsoleToggleKey(unsigned key)
+{
+    const char *keys = (cl_consoleKeys && cl_consoleKeys->string[0])
+        ? cl_consoleKeys->string
+        : "~ ` 0x7e 0x60";
+
+    const char *p = keys;
+    while (*p) {
+        char token[64];
+        size_t len = 0;
+
+        while (*p && (*p == ' ' || *p == '\t'))
+            p++;
+        if (!*p)
+            break;
+
+        while (*p && *p != ' ' && *p != '\t') {
+            if (len + 1 < sizeof(token))
+                token[len++] = *p;
+            p++;
+        }
+        token[len] = '\0';
+
+        int parsed = Key_StringToKeynum(token);
+        if (parsed > 0 && (unsigned)parsed == key) {
+            // Preserve Shift+` / Shift+~ for typing literal tilde in console/chat.
+            if ((key == '`' || key == '~') && Key_IsDown(K_SHIFT))
+                return false;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static void Key_EnqueueButtonCommand(const char *kb, unsigned key, bool down, unsigned time)
+{
+    char cmd[MAX_STRING_CHARS];
+    unsigned gen = key_generations[key];
+    bool simple = (strchr(kb, ';') == NULL);
+
+    if (down) {
+        if (simple) {
+            Q_snprintf(cmd, sizeof(cmd), "%s %u %u %s%u\n",
+                       kb, key, time, IN_COMMAND_GEN_PREFIX, gen);
+        } else {
+            Q_snprintf(cmd, sizeof(cmd), "%s %u %u\n", kb, key, time);
+        }
+    } else {
+        if (simple) {
+            Q_snprintf(cmd, sizeof(cmd), "-%s %u %u %s%u\n",
+                       kb + 1, key, time, IN_COMMAND_GEN_PREFIX, gen);
+        } else {
+            Q_snprintf(cmd, sizeof(cmd), "-%s %u %u\n", kb + 1, key, time);
+        }
+    }
+
+    bool queued = key_insert_commands
+        ? Cbuf_InsertInputText(&cmd_buffer, cmd)
+        : Cbuf_AddInputText(&cmd_buffer, cmd);
+    if (!queued) {
+        // If even reserved headroom is exhausted on key-up, clear synchronously
+        // so the bound action can never stick.
+        if (!down)
+            CL_RemoveKeyCommandInputSource((int)key);
+    }
+}
+
+/*
+===================
+Key_CharEvent
+
+Delivers layout-aware printable text input from native platform backends
+(Win32 WM_CHAR/WM_UNICHAR, SDL3 SDL_EVENT_TEXT_INPUT) or synthetic probes.
+===================
+*/
+void Key_CharEvent(int key)
+{
+    if (key_suppress_next_char) {
+        key_suppress_next_char = false;
+        return;
+    }
+
+    if (in_keyboardDebug && in_keyboardDebug->integer) {
+        Com_Printf("Key_CharEvent: U+%04X ('%c') dest=%u\n",
+                   (unsigned)key,
+                   (key >= 32 && key < 127) ? (char)key : '?',
+                   (unsigned)cls.key_dest);
+    }
+
+    if (key < 32 || key >= 127)
+        return;
+
+    if (cls.key_dest & KEY_CONSOLE) {
+        Char_Console(key);
+    } else if (cls.key_dest & KEY_MENU) {
+        UI_CharEvent(key);
+    } else if (cls.key_dest & KEY_MESSAGE) {
+        Char_Message(key);
+    }
 }
 
 /*
@@ -610,17 +914,32 @@ Should NOT be called during an interrupt!
 void Key_Event(unsigned key, bool down, unsigned time)
 {
     char    *kb;
-    char    cmd[MAX_STRING_CHARS];
 
-    Q_assert(key < 256);
+    if (key >= K_MAX_KEYS) {
+        Com_DPrintf("%s: out-of-range key %u\n", __func__, key);
+        return;
+    }
 
     Com_DDDPrintf("%u: %c%s\n", time,
                   down ? '+' : '-', Key_KeynumToString(key));
+
+    if (in_keyboardDebug && in_keyboardDebug->integer) {
+        Com_Printf("Key_Event: key=%u (%s) %s time=%u dest=%u\n",
+                   key, Key_KeynumToString(key),
+                   down ? "DOWN" : "UP", time, (unsigned)cls.key_dest);
+    }
 
     // hack for menu key binding
     if (key_wait_cb && down && !key_wait_cb(key_wait_arg, key)) {
         return;
     }
+
+    // Ignore duplicate key-up events so anykeydown cannot underflow or drift.
+    if (!down && !keydown[key] && !Q_IsBitSet(buttondown, key)) {
+        return;
+    }
+
+    bool was_down = (keydown[key] != 0);
 
     // update key down and auto-repeat status
     if (down) {
@@ -630,12 +949,17 @@ void Key_Event(unsigned key, bool down, unsigned time)
         keydown[key] = 0;
     }
 
-    // console key is hardcoded, so the user can never unbind it
-    if (!Key_IsDown(K_SHIFT) && (key == '`' || key == '~')) {
+    // console key is configured by cl_consoleKeys so it cannot be accidentally lost
+    if (Key_IsConsoleToggleKey(key)) {
         if (keydown[key] == 1) {
+            key_suppress_next_char = true;
             Con_ToggleConsole_f();
         }
         return;
+    }
+
+    if (down) {
+        key_suppress_next_char = false;
     }
 
     // Alt+Enter is hardcoded for all systems
@@ -690,9 +1014,9 @@ void Key_Event(unsigned key, bool down, unsigned time)
 
     // track if any key is down for BUTTON_ANY
     if (down) {
-        if (keydown[key] == 1)
+        if (!was_down)
             anykeydown++;
-    } else {
+    } else if (was_down) {
         anykeydown--;
         if (anykeydown < 0)
             anykeydown = 0;
@@ -714,15 +1038,13 @@ void Key_Event(unsigned key, bool down, unsigned time)
 // Key up events only generate commands if the game key binding is a button
 // command (leading + sign). These will occur even in console mode, to keep the
 // character from continuing an action started before a console switch. Button
-// commands include the kenum as a parameter, so multiple downs can be matched
-// with ups.
+// commands include the keynum, timestamp, and generation tag so stale queued
+// events cannot stick actions across focus loss or rebinds.
 //
         if (!down) {
             kb = keybindings[key];
             if (kb && kb[0] == '+') {
-                Q_snprintf(cmd, sizeof(cmd), "-%s %i %i\n",
-                           kb + 1, key, time);
-                Cbuf_AddText(&cmd_buffer, cmd);
+                Key_EnqueueButtonCommand(kb, key, false, time);
             }
             Q_ClearBit(buttondown, key);
             return;
@@ -739,9 +1061,7 @@ void Key_Event(unsigned key, bool down, unsigned time)
         kb = keybindings[key];
         if (kb) {
             if (kb[0] == '+') {
-                // button commands add keynum and time as a param
-                Q_snprintf(cmd, sizeof(cmd), "%s %i %i\n", kb, key, time);
-                Cbuf_AddText(&cmd_buffer, cmd);
+                Key_EnqueueButtonCommand(kb, key, true, time);
 
                 // skip the rest of the cinematic
                 if (cls.state == ca_cinematic) {
@@ -767,6 +1087,11 @@ void Key_Event(unsigned key, bool down, unsigned time)
         UI_KeyEvent(key, down);
     } else if (cls.key_dest & KEY_MESSAGE) {
         Key_Message(key);
+    }
+
+    // Backends with native_text_input deliver layout-aware text through Key_CharEvent.
+    if (vid && vid->native_text_input) {
+        return;
     }
 
     if (Key_IsDown(K_CTRL) || Key_IsDown(K_ALT)) {
@@ -821,7 +1146,7 @@ void Key_Event(unsigned key, bool down, unsigned time)
         break;
     }
 
-    // if key is printable, generate char events
+    // if key is printable, generate fallback char events
     if (key < 32 || key >= 127) {
         return;
     }
@@ -830,40 +1155,152 @@ void Key_Event(unsigned key, bool down, unsigned time)
         key = keyshift[key];
     }
 
-    if (cls.key_dest & KEY_CONSOLE) {
-        Char_Console(key);
-    } else if (cls.key_dest & KEY_MENU) {
-        UI_CharEvent(key);
-    } else if (cls.key_dest & KEY_MESSAGE) {
-        Char_Message(key);
-    }
+    Key_CharEvent((int)key);
 }
 
 /*
 ===================
 Key_Event2
 
-Hack to emulate legacy modifier key presses.
+Aggregates left/right physical modifiers into logical K_ALT/K_CTRL/K_SHIFT
+transitions so releasing one side while the other remains held does not
+prematurely release the logical modifier.
 ===================
 */
 void Key_Event2(unsigned key, bool down, unsigned time)
 {
+    int logical_delta = 0;
+    unsigned logical_key = 0;
+
     switch (key) {
     case K_LALT:
+        logical_delta = IN_ModifierPair_Update(&mod_alt, false, down);
+        logical_key = K_ALT;
+        break;
     case K_RALT:
-        Key_Event(K_ALT, down, time);
+        logical_delta = IN_ModifierPair_Update(&mod_alt, true, down);
+        logical_key = K_ALT;
         break;
     case K_LCTRL:
+        logical_delta = IN_ModifierPair_Update(&mod_ctrl, false, down);
+        logical_key = K_CTRL;
+        break;
     case K_RCTRL:
-        Key_Event(K_CTRL, down, time);
+        logical_delta = IN_ModifierPair_Update(&mod_ctrl, true, down);
+        logical_key = K_CTRL;
         break;
     case K_LSHIFT:
+        logical_delta = IN_ModifierPair_Update(&mod_shift, false, down);
+        logical_key = K_SHIFT;
+        break;
     case K_RSHIFT:
-        Key_Event(K_SHIFT, down, time);
+        logical_delta = IN_ModifierPair_Update(&mod_shift, true, down);
+        logical_key = K_SHIFT;
         break;
     }
 
+    if (logical_key && logical_delta != 0) {
+        Key_Event(logical_key, logical_delta > 0, time);
+    }
+
     Key_Event(key, down, time);
+}
+
+void Key_SyntheticEvent2(unsigned key, bool down, unsigned time)
+{
+    bool prev = key_insert_commands;
+    key_insert_commands = true;
+    Key_Event2(key, down, time);
+    key_insert_commands = prev;
+}
+
+/*
+===================
+Key_SyncModifiers
+
+Reconstructs physically held modifier keys (e.g. after focus regain) without
+synthesizing spurious releases or drifting pair state.
+===================
+*/
+void Key_SyncModifiers(bool lshift, bool rshift, bool lctrl, bool rctrl,
+                       bool lalt, bool ralt, unsigned time)
+{
+    if (lshift != (mod_shift.left_down != 0))
+        Key_Event2(K_LSHIFT, lshift, time);
+    if (rshift != (mod_shift.right_down != 0))
+        Key_Event2(K_RSHIFT, rshift, time);
+    if (lctrl != (mod_ctrl.left_down != 0))
+        Key_Event2(K_LCTRL, lctrl, time);
+    if (rctrl != (mod_ctrl.right_down != 0))
+        Key_Event2(K_RCTRL, rctrl, time);
+    if (lalt != (mod_alt.left_down != 0))
+        Key_Event2(K_LALT, lalt, time);
+    if (ralt != (mod_alt.right_down != 0))
+        Key_Event2(K_RALT, ralt, time);
+}
+
+static void Key_ClearSingleKey(int key)
+{
+    if (key < 0 || key >= K_MAX_KEYS)
+        return;
+
+    Key_AdvanceBindingGeneration(key);
+
+    if (keydown[key]) {
+        keydown[key] = 0;
+        if (anykeydown > 0)
+            anykeydown--;
+    }
+
+    if (Q_IsBitSet(buttondown, key)) {
+        Q_ClearBit(buttondown, key);
+        CL_RemoveKeyCommandInputSource(key);
+    }
+}
+
+/*
+===================
+Key_ClearMouseStates
+
+Narrow reset for mouse device removal or capture loss: releases held mouse
+buttons and auxiliary mouse sources without disturbing held keyboard keys.
+===================
+*/
+void Key_ClearMouseStates(uint32_t aux_mask)
+{
+    bool mouse1_was_down = (keydown[K_MOUSE1] != 0);
+
+    for (int key = K_MOUSEFIRST; key <= K_MOUSELAST; key++) {
+        Key_ClearSingleKey(key);
+    }
+
+    for (int i = 0; i < 16; i++) {
+        if (aux_mask & (1u << i)) {
+            Key_ClearSingleKey(K_AUXFIRST + i);
+        }
+    }
+
+    if (mouse1_was_down && (cls.key_dest & KEY_MENU)) {
+        UI_KeyEvent(K_MOUSE1, false);
+    }
+}
+
+/*
+===================
+Key_ClearGamepadStates
+
+Narrow reset for gamepad disconnect or disable: releases held gamepad and
+raw joystick keys without disturbing keyboard or mouse state.
+===================
+*/
+void Key_ClearGamepadStates(void)
+{
+    for (int key = K_JOYFIRST; key <= K_JOYLAST; key++) {
+        Key_ClearSingleKey(key);
+    }
+    for (int key = K_PAD0_FIRST; key <= K_PAD0_LAST; key++) {
+        Key_ClearSingleKey(key);
+    }
 }
 
 /*
@@ -873,21 +1310,31 @@ Key_ClearStates
 */
 void Key_ClearStates(void)
 {
-    int     i;
-
     // hack for menu key binding
     if (key_wait_cb) {
         key_wait_cb(key_wait_arg, K_ESCAPE);
         key_wait_cb = NULL;
+        IN_Activate();
     }
 
-    for (i = 0; i < 256; i++) {
-        if (keydown[i])
-            Key_Event(i, false, com_eventTime);
-    }
+    Key_AdvanceAllBindingGenerations();
 
+    bool mouse1_was_down = (keydown[K_MOUSE1] != 0);
+
+    memset(keydown, 0, sizeof(keydown));
     memset(buttondown, 0, sizeof(buttondown));
     anykeydown = 0;
+    key_suppress_next_char = false;
+
+    IN_ModifierPair_Reset(&mod_alt);
+    IN_ModifierPair_Reset(&mod_ctrl);
+    IN_ModifierPair_Reset(&mod_shift);
+
+    CL_ClearKeyCommandInputState();
+
+    if (mouse1_was_down && (cls.key_dest & KEY_MENU)) {
+        UI_KeyEvent(K_MOUSE1, false);
+    }
 }
 
 /*
@@ -899,4 +1346,5 @@ void Key_WaitKey(keywaitcb_t wait, void *arg)
 {
     key_wait_cb = wait;
     key_wait_arg = arg;
+    IN_Activate();
 }

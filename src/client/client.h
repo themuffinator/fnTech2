@@ -950,6 +950,7 @@ void CL_Wheel_Reset(void);
 void CL_Wheel_Open(bool powerup);
 void CL_Wheel_Close(bool released);
 void CL_Wheel_Input(int x, int y);
+void CL_Wheel_GamepadInput(float stick_x, float stick_y);
 void CL_Wheel_ApplyButtons(void);
 void CL_Wheel_Draw(void);
 void CL_Wheel_Update(void);

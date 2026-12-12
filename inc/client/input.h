@@ -18,10 +18,21 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #pragma once
 
+#include "client/input_policy.h"
+
 //
-// input.h -- external (non-keyboard) input devices
+// input.h -- external (non-keyboard) input devices and shared pointer policy
 //
 
 void IN_Frame(void);
 void IN_Activate(void);
 void IN_WarpMouse(int x, int y);
+
+in_pointer_owner_t IN_GetPointerOwner(void);
+in_pointer_mode_t  IN_GetPointerMode(void);
+
+void CL_ResetInputState(void);
+void CL_ResetMouseInputState(uint32_t aux_mask);
+void CL_ClearKeyCommandInputState(void);
+void CL_RemoveKeyCommandInputSource(int key);
+void CL_SuspendUsercmdInputSampling(void);

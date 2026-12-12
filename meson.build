@@ -137,7 +137,9 @@ client_src = [
   'src/client/download.c',
   'src/client/effects.c',
   'src/client/entities.c',
+  'src/client/gamepad.c',
   'src/client/input.c',
+  'src/client/input_policy.c',
   'src/client/keys.c',
   'src/client/locs.c',
   'src/client/main.c',
@@ -180,7 +182,9 @@ client_src = [
   'inc/server/server.h',
 
   'inc/client/client.h',
+  'inc/client/gamepad.h',
   'inc/client/input.h',
+  'inc/client/input_policy.h',
   'inc/client/keys.h',
   'inc/client/ui.h',
   'inc/client/video.h',
@@ -916,6 +920,15 @@ if get_option('unit-tests')
     install: false,
   )
   test('aspect_tests', aspect_tests)
+
+  input_policy_tests = executable('input_policy_tests',
+    'tests/input_policy_tests.c',
+    'src/client/input_policy.c',
+    dependencies: [cc.find_library('m', required: false)],
+    include_directories: ['inc', 'version'],
+    install: false,
+  )
+  test('input_policy_tests', input_policy_tests)
 
   game_profile_tests = executable('game_profile_tests',
     'tests/game_profile_tests.cpp',
