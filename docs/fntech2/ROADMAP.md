@@ -9,15 +9,15 @@ This is fnTech2's single active development plan: where each engineering track s
 - [Report and issue traceability](roadmap/traceability.md): GitHub issues and dated engineering records mapped to work items.
 - [Compatibility ledger](COMPATIBILITY.md): authoritative per-profile gate matrix, evidence levels, and release sign-off for `q2`, `q2-demo`, `q2-test`, and `q2re`.
 
-Status reconciled on 12 December 2026 against the task checkboxes, dated evidence records, and committed source (including `f7ae7bc2`, `84cda941`, `a0b6112b`, `24c16048`, `282f07b8`, `PERF-06` GPU shadow casting / frontend pruning / planar dedup work, `PERF-07` shader ALU / hardware GL PCF / shadow specialization / clustered dynamic lighting work, and classic `q2`/`q2-demo`/`q2-test` compatibility closing `Q2DT-01`). Uncommitted work and other branches are not credited.
+Status reconciled on 12 December 2026 against the task checkboxes, dated evidence records, and committed source (including `f7ae7bc2`, `84cda941`, `a0b6112b`, `24c16048`, `282f07b8`, `PERF-06` GPU shadow casting / frontend pruning / planar dedup work, `PERF-07` shader ALU / hardware GL PCF / shadow specialization / clustered dynamic lighting work, classic `q2`/`q2-demo`/`q2-test` compatibility closing `Q2DT-01`, and retail Quake 1 `q1` baseline `b53505f9` plus the `Q1-01`–`Q1-07` community-ecosystem roadmap track). Uncommitted work and other branches are not credited.
 
 ## Progress overview
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **14 / 33** (19 open) |
-| Categories | 7: 0 complete, 7 partial, 0 not started; the five OPT decisions are not scored |
-| Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2-test` 4/4 `PASS` on Win32 x86; `q2` & `q2-demo` playable on Win32 x86 with proto 34 retail interop & demos `26`–`34`; `q2re` rendering `PARTIAL`; `gravitybone` playable) |
+| Roadmap tasks closed | **14 / 40** (26 open) |
+| Categories | 8: 0 complete, 8 partial, 0 not started; the five OPT decisions are not scored |
+| Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2-test` 4/4 `PASS` on Win32 x86; `q1` playable on Win64/Win32 OpenGL & Vulkan with `id1`/`hipnotic`/`rogue` & `QuakeSpasm-Spiked` proto `15`/`.sav` interop; `q2` & `q2-demo` playable on Win32 x86 with proto 34 retail interop & demos `26`–`34`; `q2re` rendering `PARTIAL`; `gravitybone`, `aqtion`, `dday` playable) |
 | Renderer performance audit | Completed 11 December 2026 ([audit](2026-12-11-renderer-performance-audit.md)); `PERF-01` baseline recorded ([baseline](2026-12-11-renderer-performance-baseline.md)) |
 | [1.0 gate](roadmap/version-1.md#the-10-gate) | 13 / 24 gate tasks closed (proposed, not yet approved) |
 
@@ -27,6 +27,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | --- | ---: | ---: | --- |
 | [Profiles (PROF) and core runtime (CORE)](#profiles-and-core-runtime) | 100% / 90% | 4 / 4, 0 / 2 | Linux x64 SDL3 (`CORE-01`) and X11/Wayland vsync/pacing (`CORE-02`) runtime qualification |
 | [Initial game profiles (Q2CL/Q2DT/Q2RE)](#initial-game-profiles-and-compatibility) | 65% | 0 / 1, 1 / 2, 0 / 1 | Standalone `3.05`–`3.19` retail/shareware DLL installers, full retail campaigns, `q2re` campaigns/saves/KEX demos (`#22`) & peer interop |
+| [Quake 1 and community ecosystem (Q1)](#quake-1-and-community-ecosystem) | 25% | 0 / 7 | Mega-map limits & Protocol `666`/`999`/`BSPX`, fog/skyboxes/`2x` overbright/music/`72 Hz` physics, AD/Copper/Alkaline QuakeC extensions, live mod switcher, 2021 Remaster, CSQC & server browser |
 | [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 68% | 2 / 5 | MSAA with GLSL post-processing (`#25`), supersampling & `gl_resolution_scale` (`#26`), AMD & Linux X11/Wayland driver qualification |
 | [Renderer performance and optimization (PERF)](#renderer-performance-and-optimization) | 75% | 7 / 10 | Ironwail-style GPU lightstyles/BCn DDS, MDI/bindless/instancing/compute culling, render-thread feasibility |
 | [Bots and runtime navigation (BOT)](#bots-and-runtime-navigation) | 65% | 0 / 2 | Dated `q2re`/`q2` soak & p95 qualification records, gametype breadth (CTF, Horde, Co-op, mission packs) |
@@ -74,6 +75,20 @@ Checkpoints, acceptance and evidence: [roadmap/foundation.md](roadmap/foundation
 Closed: Q2DT-01.
 
 Checkpoints, acceptance and evidence: [roadmap/games.md](roadmap/games.md).
+
+## Quake 1 and community ecosystem
+
+Retail Quake 1 (`q1`: `id1`, `hipnotic`, `rogue`, WAD2/BSP29/`2PSB`/`BSP2`/MDL/SPR/item-BSP on OpenGL & Vulkan with live switching, 64-bit-safe QuakeC v6 VM, `.dem` record/playback, retail `.sav`, and bidirectional Protocol `15`/`.sav` interop with `QuakeSpasm-Spiked` 0.93.2) landed in `b53505f9`. Open: 1997 `Winquake.exe` interactive interop & full campaign sign-off, mega-map limits & `BSPX`/`LIT2`/`.ent` mapper pipeline, visual/audio/`72 Hz` physics parity, community QuakeC extensions (`DP_*`/`FTE_*`/`FRIK_FILE`/weather/rotating bmodels), live `game <mod>` switching & Mods/Maps Browser, 2021 Remaster (`dopa`/`mg1`/MD5), and CSQC (`csprogs.dat`) + speedrun/multiplayer browser tooling.
+
+- **Q1-01** Retail Quake 1 (`id1`, `hipnotic`, `rogue`) baseline sign-off and 1997 WinQuake interop. *P1, partial.*
+- **Q1-02** Mega-map limits, auto-promoting Protocol `666`/`999`, and `BSPX` / `LIT2` / `.ent` mapper pipeline. *P1, not started.*
+- **Q1-03** Q1 visual, audio, and `72 Hz` decoupled physics parity (`2x` overbright, fog, skyboxes, liquid alpha, music, ambient/EFX). *P1, not started.*
+- **Q1-04** Extended QuakeC VM & community builtins (`DP_*`, `FTE_*`, `FRIK_FILE`, `EXT_BITSHIFT`, rotating bmodels, weather/particles). *P1, not started.*
+- **Q1-05** Live `game <mod>` switching, mod stacking, `.pk3`/`.zip` archives, in-game Mods/Maps Browser, and launcher catalog polish. *P2, not started.*
+- **Q1-06** Quake 1 Enhanced (2021 Remaster) content, `$qc_*` localization, `dopa`/`mg1`/Add-Ons, and optional MD5 model parity. *P2, not started.*
+- **Q1-07** Client-Side QuakeC (`csprogs.dat` / `EXT_CSQC`), speedrun demo tooling, and NetQuake multiplayer browser. *P2, not started.*
+
+Checkpoints, acceptance and evidence: [roadmap/quake1.md](roadmap/quake1.md).
 
 ## Rendering architecture and feature parity
 

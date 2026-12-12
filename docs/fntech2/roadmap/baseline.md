@@ -31,6 +31,7 @@ Uncommitted changes and other branches are not credited. This roadmap reorganiza
 | [themuffinator/fnTech3](https://github.com/themuffinator/fnTech3) | Unified profile & docs model | GPL-2.0-or-later | `0e007edab1cab21a785e3505b11188ab3641eef3` |
 | [DarkMatter-Productions/WORR](https://github.com/DarkMatter-Productions/WORR) | Vulkan/GL parity & renderer adaptation | GPL-2.0-or-later | `cae4f51b8c6a6cda5a18419ac54645c0a767adb9` |
 | [andrei-drexler/ironwail](https://github.com/andrei-drexler/ironwail) | GPU-driven rendering architectural reference | GPL-2.0-or-later (reference only) | Architectural patterns only (no code imported) |
+| [id-Software/Quake](https://github.com/id-Software/Quake) | Quake 1 (`q1`) engine, QuakeC VM & NetQuake reference specification | GPL-2.0-or-later (reference specification) | Retail `1.09` / WinQuake baseline |
 
 ## Current baseline to preserve
 
@@ -67,4 +68,5 @@ Independent workstreams may run in parallel once their predecessors close. Key d
 | MSAA + post-processing (`REND-03`) & supersampling (`REND-04`) | Coordinate with `PERF-05` (MSAA `STORE_OP_DONT_CARE` / transient attachments, merged post+UI pass) and `REND-05` (fixing `VK_RecreateSceneTargets` attachment resize and `renderArea` scaling). |
 | Render-thread decoupling (`PERF-10`) | Gated by `PERF-01` through `PERF-07` measurements showing main-thread submission remains a real bottleneck after CPU waste is removed; must keep single-threaded deterministic fallback. |
 | Standalone launcher (`UXLN-01`) | Reuses `PROF-02` (`Com_ProbeGameProfileMarkers`) so launcher detection never diverges from engine profile validation. |
+| Quake 1 mega-map & community track (`Q1-02`–`Q1-07`) | Builds on the `Q1-01` retail baseline (`b53505f9`), shares the dual OpenGL/Vulkan renderer (`REND-01`/`PERF-04`–`PERF-09` benefit massive `BSP2`/`BSPX` maps like *Arcane Dimensions*), reuses `src/common/md5.c` for optional 2021 Remaster models (`Q1-06`), and reuses `PROF-02` / `UXLN-01` for launcher mod discovery (`Q1-05`). |
 | Deferred ambitions (`OPT-01` through `OPT-05`) | Require an explicit scope, clean-room license, target hardware, and rollback decision before entering a scored roadmap category; never block `1.0`. |
