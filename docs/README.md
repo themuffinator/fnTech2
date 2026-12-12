@@ -30,6 +30,10 @@ observed evidence and open gates.
   Linux builds, and testing.
 - [Architecture Overview](fntech2/ARCHITECTURE.md) — how immutable profiles,
   module boundaries, `q2proto`, filesystem, renderer, and audio fit together.
+- [Vanilla-to-Modern Presets & RmlUi Modern UI Plan](fntech2/RMLUI_MODERN_UI.md) —
+  planned experience preset ladder (`Vanilla / Purist` through `Ultra`),
+  transactional settings engine, and openQ4-inspired RmlUi 6.3 modern UI
+  architecture and optimization budgets (`UXLN-04`–`UXLN-07`).
 - [Compatibility Ledger](fntech2/COMPATIBILITY.md) — unified goal, evidence
   levels, per-profile gate matrices, and release sign-off rules.
 - [Development Roadmap](fntech2/ROADMAP.md) — active development index, 1.0

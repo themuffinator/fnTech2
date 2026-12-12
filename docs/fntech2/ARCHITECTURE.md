@@ -189,9 +189,15 @@ upstream-clean.
     planar `gl_shadows` stencil projection, bloom/DOF/HDR/color correction/CRT
     post-processing, logical `.wal`/`.pcx` override dimensions, and
     `common/aspect.h` parity. Optional path tracing remains future roadmap work.
-- **UI**: `src/client/ui/` provides the built-in menu framework (`fntech2.menu`,
-  `mapdb.json` episode/level browser, demo/server browsers) alongside
-  `src/client/wheel.c` (rerelease weapon wheel and carousel).
+- **UI**: `src/client/ui/` provides the classic built-in menu framework
+  (`fntech2.menu`, `mapdb.json` episode/level browser, demo/server browsers)
+  alongside `src/client/wheel.c` (rerelease weapon wheel and carousel) and
+  `src/q1/q1_menu.c` (`q1` retail `gfx/*.lmp` menus). Planned modern UI work
+  ([`RMLUI_MODERN_UI.md`](RMLUI_MODERN_UI.md), `UXLN-04`–`UXLN-07`) adds a
+  shared vanilla-to-modern experience preset & transactional settings engine
+  plus an openQ4-inspired, MIT-licensed RmlUi 6.3 modern UI alternative behind
+  a narrow `extern "C"` client facade (`ui_backend classic|modern`) with zero
+  overhead when disabled and automatic per-screen fallback to classic menus.
 - **Audio**: `src/client/sound/` provides OpenAL Soft with EFX reverb
   (`al_reverb`), software DMA fallback (`src/client/sound/dma.c`), and
   FFmpeg-backed Ogg Vorbis / PCM music (`src/client/sound/ogg.c`).
