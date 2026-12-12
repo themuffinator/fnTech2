@@ -189,7 +189,12 @@ static void Q1_DrawScaledPic(int base_x, int base_y, int x, int y, int scale, qh
     int w = 0, h = 0;
     R_GetPicSize(&w, &h, pic);
     if (w <= 0 || h <= 0) return;
-    R_DrawStretchPic(base_x + x * scale, base_y + y * scale, w * scale, h * scale, COLOR_WHITE, pic);
+    color_t col = COLOR_WHITE;
+    cvar_t *sba = Cvar_FindVar("scr_sbaralpha");
+    if (sba && sba->value < 0.999f) {
+        col.a = (byte)Q_clipf(sba->value * 255.0f + 0.5f, 0.0f, 255.0f);
+    }
+    R_DrawStretchPic(base_x + x * scale, base_y + y * scale, w * scale, h * scale, col, pic);
 }
 
 static void Q1_DrawScaledString(int base_x, int base_y, int x, int y, int scale, const char *s, bool alt)

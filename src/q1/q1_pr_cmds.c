@@ -238,18 +238,19 @@ static void Q1_PF_ambientsound(void)
         return;
     }
 
+    sizebuf_t *sb = Q1_SV_SignonWriteBuf(32);
     bool large = (soundnum > 255) && (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE);
-    SZ_WriteByte(&q1_sv.signon, large ? Q1_SVC_SPAWNSTATICSOUND2 : Q1_SVC_SPAWNSTATICSOUND);
+    SZ_WriteByte(sb, large ? Q1_SVC_SPAWNSTATICSOUND2 : Q1_SVC_SPAWNSTATICSOUND);
     for (int i = 0; i < 3; i++) {
-        Q1_MSG_WriteCoord(&q1_sv.signon, pos[i], q1_sv.protocol_flags);
+        Q1_MSG_WriteCoord(sb, pos[i], q1_sv.protocol_flags);
     }
     if (large) {
-        SZ_WriteShort(&q1_sv.signon, soundnum);
+        SZ_WriteShort(sb, soundnum);
     } else {
-        SZ_WriteByte(&q1_sv.signon, soundnum & 255);
+        SZ_WriteByte(sb, soundnum & 255);
     }
-    SZ_WriteByte(&q1_sv.signon, Q_clip((int)(vol * 255.0f), 0, 255));
-    SZ_WriteByte(&q1_sv.signon, Q_clip((int)(atten * 64.0f), 0, 255));
+    SZ_WriteByte(sb, Q_clip((int)(vol * 255.0f), 0, 255));
+    SZ_WriteByte(sb, Q_clip((int)(atten * 64.0f), 0, 255));
 }
 
 static void Q1_PF_sound(void)
@@ -750,7 +751,7 @@ static sizebuf_t *Q1_WriteDest(void)
     case Q1_MSG_ALL:
         return &q1_sv.reliable_datagram;
     case Q1_MSG_INIT:
-        return &q1_sv.signon;
+        return Q1_SV_SignonWriteBuf(64);
     default:
         Q1_PR_RunError("WriteDest: bad destination %d", dest);
         return &q1_sv.datagram;
@@ -772,34 +773,58 @@ static void Q1_PF_makestatic(void)
     int modelidx = Q1_SV_ModelIndex(Q1_PR_GetString(ent->v.model));
     int frame = (int)ent->v.frame;
 
+    byte alpha = ent->alpha;
+    if (q1_pr.ofs_alpha >= 0) {
+        q1_eval_t *va = Q1_GetEdictFieldValue(ent, q1_pr.ofs_alpha);
+        if (va && va->_float > 0.0f && va->_float < 1.0f) {
+            alpha = (byte)Q_clip((int)(va->_float * 254.0f + 1.0f), 1, 255);
+        }
+    }
+    byte scale = ent->scale;
+    if (q1_pr.ofs_scale >= 0) {
+        q1_eval_t *vs = Q1_GetEdictFieldValue(ent, q1_pr.ofs_scale);
+        if (vs && vs->_float > 0.0f && fabsf(vs->_float - 1.0f) > 0.01f) {
+            scale = (byte)Q_clip((int)roundf(vs->_float * 16.0f), 1, 255);
+        }
+    }
+
     uint32_t bits = 0;
     if (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE) {
         if (modelidx & 0xff00) bits |= Q1_B_LARGEMODEL;
         if (frame & 0xff00)    bits |= Q1_B_LARGEFRAME;
-        if (ent->alpha && ent->alpha != 255) bits |= Q1_B_ALPHA;
+        if (alpha && alpha != Q1_ENTALPHA_OPAQUE) bits |= Q1_B_ALPHA;
+        if (q1_sv.protocol == Q1_PROTOCOL_RMQ &&
+            (q1_sv.protocol_flags & Q1_PRFL_EDICTSCALE) &&
+            scale && scale != Q1_ENTSCALE_DEFAULT) {
+            bits |= Q1_B_SCALE;
+        }
     }
 
+    sizebuf_t *sb = Q1_SV_SignonWriteBuf(48);
     if (bits) {
-        SZ_WriteByte(&q1_sv.signon, Q1_SVC_SPAWNSTATIC2);
-        SZ_WriteByte(&q1_sv.signon, (int)bits);
+        SZ_WriteByte(sb, Q1_SVC_SPAWNSTATIC2);
+        SZ_WriteByte(sb, (int)bits);
     } else {
-        SZ_WriteByte(&q1_sv.signon, Q1_SVC_SPAWNSTATIC);
+        SZ_WriteByte(sb, Q1_SVC_SPAWNSTATIC);
     }
 
-    if (bits & Q1_B_LARGEMODEL) SZ_WriteShort(&q1_sv.signon, modelidx);
-    else                        SZ_WriteByte(&q1_sv.signon, modelidx & 255);
+    if (bits & Q1_B_LARGEMODEL) SZ_WriteShort(sb, modelidx);
+    else                        SZ_WriteByte(sb, modelidx & 255);
 
-    if (bits & Q1_B_LARGEFRAME) SZ_WriteShort(&q1_sv.signon, frame);
-    else                        SZ_WriteByte(&q1_sv.signon, frame & 255);
+    if (bits & Q1_B_LARGEFRAME) SZ_WriteShort(sb, frame);
+    else                        SZ_WriteByte(sb, frame & 255);
 
-    SZ_WriteByte(&q1_sv.signon, (int)ent->v.colormap & 255);
-    SZ_WriteByte(&q1_sv.signon, (int)ent->v.skin & 255);
+    SZ_WriteByte(sb, (int)ent->v.colormap & 255);
+    SZ_WriteByte(sb, (int)ent->v.skin & 255);
     for (int i = 0; i < 3; i++) {
-        Q1_MSG_WriteCoord(&q1_sv.signon, ent->v.origin[i], q1_sv.protocol_flags);
-        Q1_MSG_WriteAngle(&q1_sv.signon, ent->v.angles[i], q1_sv.protocol_flags);
+        Q1_MSG_WriteCoord(sb, ent->v.origin[i], q1_sv.protocol_flags);
+        Q1_MSG_WriteAngle(sb, ent->v.angles[i], q1_sv.protocol_flags);
     }
     if (bits & Q1_B_ALPHA) {
-        SZ_WriteByte(&q1_sv.signon, ent->alpha);
+        SZ_WriteByte(sb, alpha);
+    }
+    if (bits & Q1_B_SCALE) {
+        SZ_WriteByte(sb, scale);
     }
 
     Q1_ED_Free(ent);
@@ -835,7 +860,9 @@ static void Q1_PF_sqrt(void) { float v = Q1_G_FLOAT(Q1_OFS_PARM0); Q1_G_FLOAT(Q1
 static void Q1_PF_checkextension(void)
 {
     const char *ext = Q1_G_STRING(Q1_OFS_PARM0);
-    if (ext && (!Q_stricmp(ext, "DP_ENT_ALPHA") || !Q_stricmp(ext, "QUAKE_EX"))) {
+    if (ext && (!Q_stricmp(ext, "DP_ENT_ALPHA") ||
+                !Q_stricmp(ext, "DP_ENT_SCALE") ||
+                !Q_stricmp(ext, "QUAKE_EX"))) {
         Q1_G_FLOAT(Q1_OFS_RETURN) = 1.0f;
         return;
     }

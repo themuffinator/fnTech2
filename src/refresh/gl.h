@@ -188,6 +188,7 @@ typedef struct {
     bool            postfx_bloom_mrt;
     bool            postfx_dof;
     bool            postfx_dof_allocated;
+    bool            q1_custom_skybox;
 } glStatic_t;
 
 typedef struct {

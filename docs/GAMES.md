@@ -23,25 +23,32 @@ behind each gate.
 - **Scope**: Original retail Quake 1 (`1.06`–`1.09` shareware and registered
   `id1/pak0.pak` + `pak1.pak` or unpacked trees), official mission packs
   (*Scourge of Armagon* `hipnotic`, *Dissolution of Eternity* `rogue`), and
-  standard QuakeC mods, including WAD2 (`gfx.wad`), `.lmp`, BSP29 / `2PSB` /
-  `BSP2`, `.lit` RGB lightmaps, MDL (`IDPO` v6), SPR (`IDSP` v1), standalone
-  `maps/b_*.bsp` items, authentic `gfx.wad` Status Bar (stock / `hipnotic` /
-  `rogue`), retail `gfx/*.lmp` Menus, `.dem` demos, and retail
-  `SAVEGAME_VERSION = 5` `.sav` savegames.
+  community mega-maps/mods (including *Arcane Dimensions* 1.80), with WAD2
+  (`gfx.wad`), `.lmp`, BSP29 / `2PSB` / `BSP2`, `BSPX`, `.lit` / HDR `LIT2`
+  lightmaps, external `.ent` and `textures/` (`_glow`/`_luma`), MDL (`IDPO`
+  v6), SPR (`IDSP` v1), standalone `maps/b_*.bsp` items, EXP2 fog, 6-face
+  `gfx/env/*` skyboxes, `2x` `gl_overbright`, liquid alpha, OGG/VFS soundtrack
+  streaming, BSP `leaf_ambients` + underwater EFX, fixed `72 Hz` physics,
+  authentic `gfx.wad` Status Bar (stock / `hipnotic` / `rogue`), retail
+  `gfx/*.lmp` Menus, `.dem` demos, and retail `SAVEGAME_VERSION = 5` `.sav`
+  savegames.
 - **Module boundary**: Architecture-neutral 64-bit-safe QuakeC v6 bytecode VM
-  (`progs.dat`, all 67 opcodes, all 78 standard builtins + `checkextension`),
-  supported identically on both Windows x64 (`win64-dev`), Windows x86
-  (`win32-dev`), Linux, and macOS builds without native DLL architecture
-  constraints.
-- **Protocols**: NetQuake Protocol `15`, FitzQuake `666`, and RMQ `999` over
-  loopback and UDP (default port `26000`).
+  (`progs.dat`, all 67 opcodes, all 78 standard builtins + `checkextension`,
+  dynamic up to `32768` edicts and `4096` model/sound precaches), supported
+  identically on both Windows x64 (`win64-dev`), Windows x86 (`win32-dev`),
+  Linux, and macOS builds without native DLL architecture constraints.
+- **Protocols**: NetQuake Protocol `15`, FitzQuake `666`, and RMQ `999`
+  (auto-promoting `15 → 666 → 999` by default, or locked with `sv_protocol 15`)
+  over loopback and UDP (default port `26000`).
 - **Current status**: Playable on both Windows x64 (`win64-dev`) and Windows
-  x86 (`win32-dev`). Retail `id1`, `hipnotic`, `rogue`, and `PAK0.PAK`/`PAK1.PAK`
-  auto-detection on OpenGL & Vulkan, live GL ↔ VK switching, `.dem` playback &
+  x86 (`win32-dev`). Retail `id1`, `hipnotic`, `rogue`, `PAK0.PAK`/`PAK1.PAK`
+  auto-detection, and Arcane Dimensions 1.80 (`start`, `ad_sepulcher`,
+  `ad_tears`) on OpenGL & Vulkan, live GL ↔ VK switching, `.dem` playback &
   recording, cross-process `.sav`, UDP Protocol `15` multiplayer, and
   bidirectional Protocol `15` + `.sav` interoperability with `QuakeSpasm-Spiked`
   0.93.2 are live-verified. Direct interactive desktop interop with 1997
-  `Winquake.exe` and full campaign playthroughs remain open in the ledger.
+  `Winquake.exe`, extended community QuakeC builtins (`Q1-04`), and full
+  campaign playthroughs remain open in the ledger.
 
 ## Quake II (`q2`)
 

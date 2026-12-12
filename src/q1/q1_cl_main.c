@@ -56,6 +56,213 @@ static cvar_t      *q1_v_bonusflash;
 static cvar_t      *q1_chase_active;
 static cvar_t      *q1_chase_back;
 static cvar_t      *q1_chase_up;
+static cvar_t      *q1_gl_overbright;
+static cvar_t      *q1_r_wateralpha;
+static cvar_t      *q1_r_lavaalpha;
+static cvar_t      *q1_r_slimealpha;
+static cvar_t      *q1_r_telealpha;
+static cvar_t      *q1_r_skyfog;
+static cvar_t      *q1_r_waterwarp;
+static cvar_t      *q1_r_pixelart;
+static cvar_t      *q1_r_dither;
+static cvar_t      *q1_r_scale;
+static cvar_t      *q1_r_dlight_shadows;
+static cvar_t      *q1_ambient_level;
+static cvar_t      *q1_ambient_fade;
+static cvar_t      *q1_bgmvolume;
+static cvar_t      *q1_scr_sbaralpha;
+static bool         q1_cd_enabled = true;
+static bool         q1_viewer_underwater = false;
+
+q1_cl_entity_t *Q1_CL_EnsureEntity(int num)
+{
+    if (num < 0 || num >= Q1_MAX_EDICTS) {
+        return NULL;
+    }
+    if (num >= q1_cl.entities_cap) {
+        int new_cap = q1_cl.entities_cap ? q1_cl.entities_cap : 256;
+        while (new_cap <= num) {
+            new_cap *= 2;
+        }
+        if (new_cap > Q1_MAX_EDICTS) {
+            new_cap = Q1_MAX_EDICTS;
+        }
+        q1_cl_entity_t *grown = Z_Realloc(q1_cl.entities, sizeof(*grown) * (size_t)new_cap);
+        memset(grown + q1_cl.entities_cap, 0,
+               sizeof(*grown) * (size_t)(new_cap - q1_cl.entities_cap));
+        q1_cl.entities = grown;
+        q1_cl.entities_cap = new_cap;
+    }
+    return &q1_cl.entities[num];
+}
+
+q1_cl_entity_t *Q1_CL_AllocStaticEntity(void)
+{
+    if (q1_cl.num_static_entities >= Q1_MAX_STATIC_ENTITIES) {
+        return NULL;
+    }
+    if (q1_cl.num_static_entities >= q1_cl.static_entities_cap) {
+        int new_cap = q1_cl.static_entities_cap ? (q1_cl.static_entities_cap * 2) : 128;
+        if (new_cap > Q1_MAX_STATIC_ENTITIES) {
+            new_cap = Q1_MAX_STATIC_ENTITIES;
+        }
+        q1_cl_entity_t *grown = Z_Realloc(q1_cl.static_entities, sizeof(*grown) * (size_t)new_cap);
+        memset(grown + q1_cl.static_entities_cap, 0,
+               sizeof(*grown) * (size_t)(new_cap - q1_cl.static_entities_cap));
+        q1_cl.static_entities = grown;
+        q1_cl.static_entities_cap = new_cap;
+    }
+    return &q1_cl.static_entities[q1_cl.num_static_entities++];
+}
+
+q1_static_sound_t *Q1_CL_AllocStaticSound(void)
+{
+    if (q1_cl.num_static_sounds >= Q1_MAX_STATIC_SOUNDS) {
+        return NULL;
+    }
+    if (q1_cl.num_static_sounds >= q1_cl.static_sounds_cap) {
+        int new_cap = q1_cl.static_sounds_cap ? (q1_cl.static_sounds_cap * 2) : 64;
+        if (new_cap > Q1_MAX_STATIC_SOUNDS) {
+            new_cap = Q1_MAX_STATIC_SOUNDS;
+        }
+        q1_static_sound_t *grown = Z_Realloc(q1_cl.static_sounds, sizeof(*grown) * (size_t)new_cap);
+        memset(grown + q1_cl.static_sounds_cap, 0,
+               sizeof(*grown) * (size_t)(new_cap - q1_cl.static_sounds_cap));
+        q1_cl.static_sounds = grown;
+        q1_cl.static_sounds_cap = new_cap;
+    }
+    return &q1_cl.static_sounds[q1_cl.num_static_sounds++];
+}
+
+void Q1_CL_SetFog(float density, float r, float g, float b, float fade_time)
+{
+    q1_cl.fog.old_density = q1_cl.fog.density;
+    VectorCopy(q1_cl.fog.color, q1_cl.fog.old_color);
+    q1_cl.fog.density = max(density, 0.0f);
+    q1_cl.fog.color[0] = Q_clipf(r, 0.0f, 1.0f);
+    q1_cl.fog.color[1] = Q_clipf(g, 0.0f, 1.0f);
+    q1_cl.fog.color[2] = Q_clipf(b, 0.0f, 1.0f);
+    if (fade_time > 0.0f) {
+        q1_cl.fog.fade_time = (double)fade_time;
+        q1_cl.fog.fade_done = q1_cl.time + (double)fade_time;
+    } else {
+        q1_cl.fog.fade_time = 0.0;
+        q1_cl.fog.fade_done = 0.0;
+    }
+}
+
+static void Q1_CL_EvalFog(float *out_density, vec3_t out_color, float *out_skyfog)
+{
+    float d = q1_cl.fog.density;
+    VectorCopy(q1_cl.fog.color, out_color);
+
+    if (q1_cl.fog.fade_time > 0.0 && q1_cl.fog.fade_done > q1_cl.time) {
+        float frac = (float)((q1_cl.fog.fade_done - q1_cl.time) / q1_cl.fog.fade_time);
+        frac = Q_clipf(frac, 0.0f, 1.0f);
+        d = q1_cl.fog.density * (1.0f - frac) + q1_cl.fog.old_density * frac;
+        for (int i = 0; i < 3; i++) {
+            out_color[i] = q1_cl.fog.color[i] * (1.0f - frac) + q1_cl.fog.old_color[i] * frac;
+        }
+    }
+
+    float sf = q1_r_skyfog ? Q_clipf(q1_r_skyfog->value, 0.0f, 1.0f) : 0.5f;
+    if (q1_cl.worldmodel && q1_cl.worldmodel->q1_data &&
+        q1_cl.worldmodel->q1_data->worldspawn.has_skyfog &&
+        (!q1_r_skyfog || !(q1_r_skyfog->flags & CVAR_MODIFIED))) {
+        sf = q1_cl.worldmodel->q1_data->worldspawn.skyfog;
+    }
+
+    *out_density = d;
+    *out_skyfog = (d > 0.0f) ? sf : 0.0f;
+}
+
+void Q1_CL_SetSkybox(const char *name)
+{
+    if (!name || !name[0]) {
+        q1_cl.skybox_name[0] = '\0';
+        q1_cl.skybox_active = false;
+        R_SetSky("", 0.0f, false, vec3_origin);
+        return;
+    }
+    Q_strlcpy(q1_cl.skybox_name, name, sizeof(q1_cl.skybox_name));
+    q1_cl.skybox_active = true;
+    R_SetSky(q1_cl.skybox_name, 0.0f, false, vec3_origin);
+}
+
+void Q1_CL_PlayCDTrack(int track, bool looping)
+{
+    if (!q1_cd_enabled || track <= 0 || (q1_bgmvolume && q1_bgmvolume->value <= 0.0f)) {
+        OGG_Stop();
+        return;
+    }
+    char name[32];
+    Q_snprintf(name, sizeof(name), "%d", track);
+    OGG_PlayTrackByName(name, looping);
+}
+
+void Q1_CL_StopCDTrack(void)
+{
+    OGG_Stop();
+}
+
+float Q1_CL_LiquidAlpha(q1_liquid_type_t type)
+{
+    cvar_t *cv = NULL;
+    bool has_ws = false;
+    float ws_val = 1.0f;
+    const q1_worldspawn_meta_t *ws = (q1_cl.worldmodel && q1_cl.worldmodel->q1_data)
+                                         ? &q1_cl.worldmodel->q1_data->worldspawn
+                                         : NULL;
+
+    switch (type) {
+    case Q1_LIQUID_WATER:
+        cv = q1_r_wateralpha;
+        if (ws && ws->has_wateralpha) { has_ws = true; ws_val = ws->wateralpha; }
+        break;
+    case Q1_LIQUID_LAVA:
+        cv = q1_r_lavaalpha;
+        if (ws && ws->has_lavaalpha) { has_ws = true; ws_val = ws->lavaalpha; }
+        break;
+    case Q1_LIQUID_SLIME:
+        cv = q1_r_slimealpha;
+        if (ws && ws->has_slimealpha) { has_ws = true; ws_val = ws->slimealpha; }
+        break;
+    case Q1_LIQUID_TELE:
+        cv = q1_r_telealpha;
+        if (ws && ws->has_telealpha) { has_ws = true; ws_val = ws->telealpha; }
+        break;
+    default:
+        return 1.0f;
+    }
+
+    if (cv && (cv->flags & CVAR_MODIFIED)) {
+        return Q_clipf(cv->value, 0.0f, 1.0f);
+    }
+    if (has_ws) {
+        return Q_clipf(ws_val, 0.0f, 1.0f);
+    }
+    return cv ? Q_clipf(cv->value, 0.0f, 1.0f) : 1.0f;
+}
+
+bool Q1_CL_OverbrightEnabled(void)
+{
+    return !q1_gl_overbright || q1_gl_overbright->integer != 0;
+}
+
+bool Q1_CL_PixelArtEnabled(void)
+{
+    return !q1_r_pixelart || q1_r_pixelart->integer != 0;
+}
+
+bool Q1_CL_DitherEnabled(void)
+{
+    return q1_r_dither && q1_r_dither->integer != 0;
+}
+
+float Q1_CL_RenderScale(void)
+{
+    return q1_r_scale ? Q_clipf(q1_r_scale->value, 1.0f, 8.0f) : 1.0f;
+}
 
 static cmdbuf_t     q1_stuff_cmdbuf;
 static char         q1_stuff_cmdbuf_text[4096];
@@ -535,7 +742,7 @@ void Q1_CL_ParseDamage(int armor, int blood, const vec3_t from)
 
     vec3_t forward, right, up, delta;
     AngleVectors(q1_cl.viewangles, forward, right, up);
-    q1_cl_entity_t *viewer = (q1_cl.viewentity >= 0 && q1_cl.viewentity < Q1_MAX_EDICTS)
+    q1_cl_entity_t *viewer = (q1_cl.viewentity >= 0 && q1_cl.viewentity < q1_cl.entities_cap)
                                  ? &q1_cl.entities[q1_cl.viewentity]
                                  : NULL;
     if (viewer) {
@@ -588,7 +795,7 @@ static void Q1_CL_RelinkEntities(float frac)
         }
     }
 
-    for (int i = 1; i < q1_cl.num_entities; i++) {
+    for (int i = 1; i < q1_cl.num_entities && i < q1_cl.entities_cap; i++) {
         q1_cl_entity_t *ent = &q1_cl.entities[i];
         if (ent->msgtime != q1_cl.mtime[0]) continue;
         if (!ent->modelindex) continue;
@@ -797,7 +1004,7 @@ static void Q1_CL_UpdateParticlesAndEffects(double dt)
     }
 
     /* Update static ambient sounds periodically when player is within audible range */
-    for (int i = 0; i < q1_cl.num_static_sounds; i++) {
+    for (int i = 0; i < q1_cl.num_static_sounds && q1_cl.static_sounds; i++) {
         q1_static_sound_t *ss = &q1_cl.static_sounds[i];
         if (!ss->sfx) continue;
         if (q1_cl.time >= ss->next_time) {
@@ -808,15 +1015,47 @@ static void Q1_CL_UpdateParticlesAndEffects(double dt)
             ss->next_time = q1_cl.time + 2.5;
         }
     }
+
+    /* Update BSP leaf ambient sounds (water, wind/sky, slime, lava) */
+    if (q1_cl.worldmodel && q1_cl.worldmodel->nodes && q1_cl.worldmodel->q1_data &&
+        q1_cl.worldmodel->q1_data->leaf_ambients) {
+        const mleaf_t *leaf = BSP_PointLeaf(q1_cl.worldmodel->nodes, q1_cl.refdef_vieworg);
+        int lidx = leaf ? (int)(leaf - q1_cl.worldmodel->leafs) : -1;
+        float amb_level = q1_ambient_level ? Q_clipf(q1_ambient_level->value, 0.0f, 1.0f) : 0.3f;
+        float amb_fade  = q1_ambient_fade  ? max(q1_ambient_fade->value, 1.0f) : 100.0f;
+        float max_delta = (float)dt * (amb_fade / 255.0f);
+
+        for (int i = 0; i < Q1_NUM_AMBIENTS; i++) {
+            float target = 0.0f;
+            if (lidx >= 0 && lidx < q1_cl.worldmodel->numleafs) {
+                target = ((float)q1_cl.worldmodel->q1_data->leaf_ambients[lidx][i] / 255.0f) * amb_level;
+            }
+            if (q1_cl.ambient_vol[i] < target) {
+                q1_cl.ambient_vol[i] = min(q1_cl.ambient_vol[i] + max_delta, target);
+            } else if (q1_cl.ambient_vol[i] > target) {
+                q1_cl.ambient_vol[i] = max(q1_cl.ambient_vol[i] - max_delta, target);
+            }
+            if (q1_cl.ambient_vol[i] > 0.02f && q1_cl.ambient_sfx[i] &&
+                q1_cl.time >= q1_cl.ambient_next_time[i]) {
+                S_StartSound(q1_cl.refdef_vieworg, -(Q1_MAX_STATIC_SOUNDS + 16 + i),
+                             0, q1_cl.ambient_sfx[i], q1_cl.ambient_vol[i], 0.0f, 0.0f);
+                q1_cl.ambient_next_time[i] = q1_cl.time + 1.8;
+            }
+        }
+    }
 }
 
 static void Q1_CL_CalcViewValues(void)
 {
-    q1_cl_entity_t *ent = (q1_cl.viewentity >= 0 && q1_cl.viewentity < Q1_MAX_EDICTS)
+    q1_cl_entity_t *ent = (q1_cl.viewentity >= 0 && q1_cl.viewentity < q1_cl.entities_cap)
                               ? &q1_cl.entities[q1_cl.viewentity]
-                              : &q1_cl.entities[1];
+                              : ((q1_cl.entities_cap > 1) ? &q1_cl.entities[1] : NULL);
 
-    VectorCopy(ent->origin, q1_cl.refdef_vieworg);
+    if (ent) {
+        VectorCopy(ent->origin, q1_cl.refdef_vieworg);
+    } else {
+        VectorClear(q1_cl.refdef_vieworg);
+    }
     VectorCopy(q1_cl.viewangles, q1_cl.refdef_viewangles);
 
     if (!q1_cl.intermission) {
@@ -884,7 +1123,7 @@ static void Q1_CL_CalcViewValues(void)
         q1_cl.refdef_viewangles[1] += sinf((float)q1_cl.time * 1.5f) * 1.0f;
     }
 
-    /* Set underwater contents cshift */
+    /* Set underwater contents cshift & spatial audio EFX underwater flag */
     int contents = Q1_CONTENTS_EMPTY;
     if (q1_cl.worldmodel && q1_cl.worldmodel->q1_data) {
         const mleaf_t *leaf = BSP_PointLeaf(q1_cl.worldmodel->nodes, q1_cl.refdef_vieworg);
@@ -895,6 +1134,11 @@ static void Q1_CL_CalcViewValues(void)
             }
         }
     }
+
+    q1_viewer_underwater = (contents == Q1_CONTENTS_WATER ||
+                            contents == Q1_CONTENTS_SLIME ||
+                            contents == Q1_CONTENTS_LAVA);
+    CL_Q1_SetUnderwater(q1_viewer_underwater);
 
     if (contents == Q1_CONTENTS_WATER) {
         q1_cl.cshifts[Q1_CSHIFT_CONTENTS].destcolor[0] = 130;
@@ -1015,7 +1259,11 @@ static void Q1_AddRenderEntity(entity_t *out_list, int *out_count, int max_ents,
     VectorCopy(src->origin, re->origin);
     VectorCopy(src->origin, re->oldorigin);
     VectorCopy(src->angles, re->angles);
-    VectorSet(re->scale, 1.0f, 1.0f, 1.0f);
+    /* Entity scale (RMQ U_SCALE / B_SCALE: 16 == 1.0f) */
+    float ent_scale = (src->scale && src->scale != Q1_ENTSCALE_DEFAULT)
+                          ? ((float)src->scale / 16.0f)
+                          : 1.0f;
+    VectorSet(re->scale, ent_scale, ent_scale, ent_scale);
     re->rgba = COLOR_WHITE;
     re->alpha = 1.0f;
 
@@ -1090,19 +1338,13 @@ void Q1_CL_RenderScene(void)
         r_styles[i].white = val;
     }
 
-    /* Static world entities (torches, flames, decorative models) */
-    for (int i = 0; i < q1_cl.num_static_entities; i++) {
-        Q1_AddRenderEntity(r_ents, &num_ents, MAX_ENTITIES,
-                           &q1_cl.static_entities[i], 10000 + i, true);
-    }
-
-    /* Dynamic packet entities */
+    /* Dynamic packet entities (submitted before static props so monsters/items are never starved) */
     bool thirdperson = (q1_chase_active && q1_chase_active->integer != 0);
-    for (int i = 1; i < q1_cl.num_entities; i++) {
+    for (int i = 1; i < q1_cl.num_entities && i < q1_cl.entities_cap; i++) {
         q1_cl_entity_t *ent = &q1_cl.entities[i];
         if (ent->msgtime != q1_cl.mtime[0]) continue;
         if (i == q1_cl.viewentity && !thirdperson) continue;
-        Q1_AddRenderEntity(r_ents, &num_ents, MAX_ENTITIES, ent, i, false);
+        Q1_AddRenderEntity(r_ents, &num_ents, MAX_ENTITIES - 1, ent, i, false);
     }
 
     /* Lightning beams */
@@ -1111,7 +1353,7 @@ void Q1_CL_RenderScene(void)
         if (!b->model || b->endtime < q1_cl.time) continue;
 
         vec3_t start;
-        if (b->entity == q1_cl.viewentity && q1_cl.viewentity > 0 && q1_cl.viewentity < Q1_MAX_EDICTS) {
+        if (b->entity == q1_cl.viewentity && q1_cl.viewentity > 0 && q1_cl.viewentity < q1_cl.entities_cap) {
             VectorCopy(q1_cl.entities[q1_cl.viewentity].origin, start);
         } else {
             VectorCopy(b->start, start);
@@ -1133,7 +1375,7 @@ void Q1_CL_RenderScene(void)
 
         vec3_t org;
         VectorCopy(start, org);
-        while (len > 0.0f && num_ents < MAX_ENTITIES) {
+        while (len > 0.0f && num_ents < MAX_ENTITIES - 1) {
             entity_t *re = &r_ents[num_ents++];
             memset(re, 0, sizeof(*re));
             re->model = b->model;
@@ -1150,7 +1392,23 @@ void Q1_CL_RenderScene(void)
         }
     }
 
-    /* First-person viewmodel */
+    /* Static world entities (PVS-culled so mega-maps like ad_sepulcher stay fast on all GPUs) */
+    const byte *view_pvs = NULL;
+    if (q1_cl.worldmodel && q1_cl.worldmodel->nodes) {
+        const mleaf_t *vleaf = BSP_PointLeaf(q1_cl.worldmodel->nodes, q1_cl.refdef_vieworg);
+        if (vleaf && vleaf->cluster >= 0) {
+            view_pvs = BSP_GetPvs(q1_cl.worldmodel, vleaf->cluster);
+        }
+    }
+    for (int i = 0; i < q1_cl.num_static_entities && q1_cl.static_entities; i++) {
+        const q1_cl_entity_t *se = &q1_cl.static_entities[i];
+        if (view_pvs && se->leaf_cluster >= 0 && !Q_IsBitSet(view_pvs, se->leaf_cluster)) {
+            continue;
+        }
+        Q1_AddRenderEntity(r_ents, &num_ents, MAX_ENTITIES - 1, se, 10000 + i, true);
+    }
+
+    /* First-person viewmodel (always reserved a slot; supports Q1_SU_WEAPONALPHA) */
     if (!q1_cl.intermission && !thirdperson &&
         (!q1_r_drawviewmodel || q1_r_drawviewmodel->integer) &&
         !(q1_cl.items & Q1_IT_INVISIBILITY) &&
@@ -1185,9 +1443,17 @@ void Q1_CL_RenderScene(void)
         vm->flags = RF_WEAPONMODEL | RF_DEPTHHACK | RF_MINLIGHT;
         vm->rgba = COLOR_WHITE;
         vm->alpha = 1.0f;
+        if (q1_cl.viewmodel_alpha != Q1_ENTALPHA_DEFAULT &&
+            q1_cl.viewmodel_alpha != Q1_ENTALPHA_OPAQUE) {
+            vm->flags |= RF_TRANSLUCENT;
+            vm->alpha = (q1_cl.viewmodel_alpha == Q1_ENTALPHA_ZERO)
+                            ? 0.0f
+                            : ((float)(q1_cl.viewmodel_alpha - 1) / 254.0f);
+        }
     }
 
-    /* Dynamic lights */
+    /* Dynamic lights (with opt-in dynamic shadowmaps on OpenGL and Vulkan) */
+    const bool use_dlight_shadows = (q1_r_dlight_shadows && q1_r_dlight_shadows->integer != 0);
     for (int i = 0; i < Q1_MAX_DLIGHTS && num_dlights < MAX_DLIGHTS; i++) {
         const q1_dlight_t *dl = &q1_cl.dlights[i];
         if (dl->die < q1_cl.time || dl->radius <= 1.0f) continue;
@@ -1197,6 +1463,11 @@ void Q1_CL_RenderScene(void)
         VectorCopy(dl->color, rdl->color);
         rdl->radius = dl->radius;
         rdl->intensity = 1.0f;
+        if (use_dlight_shadows) {
+            rdl->shadow = DL_SHADOW_DYNAMIC;
+            rdl->shadow_resolution = 512;
+            rdl->shadow_stable_id = (uint32_t)(dl->key ? dl->key : (i + 1));
+        }
     }
 
     /* Particles */
@@ -1257,7 +1528,11 @@ void Q1_CL_RenderScene(void)
     fd.num_particles = num_parts;
     fd.particles = r_parts;
     fd.extended = true;
-    if (q1_cl.cshifts[Q1_CSHIFT_CONTENTS].percent > 0) {
+
+    /* Global exponential fog (FitzQuake/QuakeSpasm/Ironwail EXP2 fog on OpenGL & Vulkan) */
+    Q1_CL_EvalFog(&fd.fog.density, fd.fog.color, &fd.fog.sky_factor);
+
+    if (q1_viewer_underwater && (!q1_r_waterwarp || q1_r_waterwarp->integer)) {
         fd.rdflags |= RDF_UNDERWATER;
     }
 
@@ -1560,6 +1835,128 @@ static void Q1_StuffCmds_f(void)
     /* Command-line commands are already handled by Com_AddEarlyCommands / Com_AddLateCommands. */
 }
 
+static void Q1_Fog_f(void)
+{
+    int argc = Cmd_Argc();
+    if (argc == 1) {
+        Com_Printf("fog: density=%.4f rgb=(%.3f %.3f %.3f)\n",
+                   q1_cl.fog.density, q1_cl.fog.color[0], q1_cl.fog.color[1], q1_cl.fog.color[2]);
+        return;
+    }
+    float d = (float)atof(Cmd_Argv(1));
+    float r = q1_cl.fog.color[0];
+    float g = q1_cl.fog.color[1];
+    float b = q1_cl.fog.color[2];
+    float fade = 0.0f;
+    if (argc >= 5) {
+        r = (float)atof(Cmd_Argv(2));
+        g = (float)atof(Cmd_Argv(3));
+        b = (float)atof(Cmd_Argv(4));
+        if (argc >= 6) fade = (float)atof(Cmd_Argv(5));
+    } else if (argc == 3) {
+        fade = (float)atof(Cmd_Argv(2));
+    }
+    Q1_CL_SetFog(d, r, g, b, fade);
+}
+
+static void Q1_Sky_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Com_Printf("sky: %s\n", q1_cl.skybox_active ? q1_cl.skybox_name : "<classic>");
+        return;
+    }
+    Q1_CL_SetSkybox(Cmd_Argv(1));
+}
+
+static void Q1_CD_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Usage: cd <play|loop|stop|pause|resume|on|off> [track]\n");
+        return;
+    }
+    const char *sub = Cmd_Argv(1);
+    if (!Q_stricmp(sub, "on")) {
+        q1_cd_enabled = true;
+    } else if (!Q_stricmp(sub, "off")) {
+        q1_cd_enabled = false;
+        Q1_CL_StopCDTrack();
+    } else if (!Q_stricmp(sub, "stop")) {
+        Q1_CL_StopCDTrack();
+    } else if (!Q_stricmp(sub, "pause")) {
+        OGG_SetPaused(true);
+    } else if (!Q_stricmp(sub, "resume")) {
+        OGG_SetPaused(false);
+    } else if (!Q_stricmp(sub, "loop") && Cmd_Argc() >= 3) {
+        Q1_CL_PlayCDTrack(atoi(Cmd_Argv(2)), true);
+    } else if (!Q_stricmp(sub, "play") && Cmd_Argc() >= 3) {
+        Q1_CL_PlayCDTrack(atoi(Cmd_Argv(2)), false);
+    }
+}
+
+static void Q1_Music_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Usage: music <trackname|number|stop>\n");
+        return;
+    }
+    const char *arg = Cmd_Argv(1);
+    if (!Q_stricmp(arg, "stop") || !Q_stricmp(arg, "off") || !strcmp(arg, "0")) {
+        Q1_CL_StopCDTrack();
+        return;
+    }
+    OGG_PlayTrackByName(arg, true);
+}
+
+static void Q1_BgmVolume_Changed(cvar_t *self)
+{
+    if (!self) return;
+    float v = Q_clipf(self->value, 0.0f, 1.0f);
+    Cvar_Set("ogg_volume", va("%.3f", v));
+    if (v <= 0.0f) {
+        Q1_CL_StopCDTrack();
+    }
+}
+
+static void Q1_LiquidAlpha_Changed(cvar_t *self)
+{
+    (void)self;
+    if (q1_cls.state == Q1_CA_CONNECTED && q1_cl.model_names[1][0]) {
+        Q1_CL_ReloadMapMedia();
+    }
+}
+
+static void Q1_Overbright_Changed(cvar_t *self)
+{
+    (void)self;
+    cvar_t *mw = Cvar_FindVar("gl_modulate_world");
+    if (mw && mw->changed) mw->changed(mw);
+    cvar_t *me = Cvar_FindVar("gl_modulate_entities");
+    if (me && me->changed) me->changed(me);
+}
+
+static void Q1_PixelArt_Changed(cvar_t *self)
+{
+    if (!self) return;
+    Cvar_Set("r_texture_filter",
+             self->integer ? "GL_NEAREST_MIPMAP_LINEAR" : "GL_LINEAR_MIPMAP_LINEAR");
+}
+
+static void Q1_RenderScale_Changed(cvar_t *self)
+{
+    if (!self) return;
+    float sc = Q_clipf(self->value, 1.0f, 8.0f);
+    if (sc <= 1.01f) {
+        Cvar_Set("r_resolutionscale", "0");
+        Cvar_Set("r_resolutionscale_fixedscale_w", "1.0");
+        Cvar_Set("r_resolutionscale_fixedscale_h", "1.0");
+    } else {
+        float inv = Q_clipf(1.0f / sc, 0.125f, 1.0f);
+        Cvar_Set("r_resolutionscale_fixedscale_w", va("%.4f", inv));
+        Cvar_Set("r_resolutionscale_fixedscale_h", va("%.4f", inv));
+        Cvar_Set("r_resolutionscale", "1");
+    }
+}
+
 static void Q1_MenuMain_f(void)         { Q1_Menu_Open(0); }
 static void Q1_MenuSinglePlayer_f(void) { Q1_Menu_Open(1); }
 static void Q1_MenuLoad_f(void)         { Q1_Menu_Open(2); }
@@ -1609,10 +2006,11 @@ void Q1_CL_Init(void)
     q1_chase_back     = Cvar_Get("chase_back", "100", 0);
     q1_chase_up       = Cvar_Get("chase_up", "16", 0);
 
-    /* Ensure standard Q1 config cvars exist so retail default.cfg/config.cfg run cleanly */
+    /* Ensure standard Q1 & community mod cvars exist so retail/AD configs run cleanly */
     Cvar_Get("gamma", "1", CVAR_ARCHIVE);
     Cvar_Get("volume", "0.7", CVAR_ARCHIVE);
-    Cvar_Get("bgmvolume", "1", CVAR_ARCHIVE);
+    q1_bgmvolume       = Cvar_Get("bgmvolume", "1", CVAR_ARCHIVE);
+    q1_bgmvolume->changed = Q1_BgmVolume_Changed;
     Cvar_Get("cl_backspeed", "200", CVAR_ARCHIVE);
     Cvar_Get("showram", "1", 0);
     Cvar_Get("showturtle", "0", 0);
@@ -1622,8 +2020,31 @@ void Q1_CL_Init(void)
     Cvar_Get("scr_conscale", "1", 0);
     Cvar_Get("scr_menuscale", "1", 0);
     Cvar_Get("scr_sbarscale", "1", 0);
-    Cvar_Get("r_wateralpha", "1", CVAR_ARCHIVE);
+    q1_scr_sbaralpha   = Cvar_Get("scr_sbaralpha", "1", CVAR_ARCHIVE);
+    q1_gl_overbright   = Cvar_Get("gl_overbright", "1", CVAR_ARCHIVE);
+    q1_gl_overbright->changed = Q1_Overbright_Changed;
+    q1_r_wateralpha    = Cvar_Get("r_wateralpha", "1", CVAR_ARCHIVE);
+    q1_r_lavaalpha     = Cvar_Get("r_lavaalpha", "1", CVAR_ARCHIVE);
+    q1_r_slimealpha    = Cvar_Get("r_slimealpha", "1", CVAR_ARCHIVE);
+    q1_r_telealpha     = Cvar_Get("r_telealpha", "1", CVAR_ARCHIVE);
+    q1_r_wateralpha->changed = Q1_LiquidAlpha_Changed;
+    q1_r_lavaalpha->changed  = Q1_LiquidAlpha_Changed;
+    q1_r_slimealpha->changed = Q1_LiquidAlpha_Changed;
+    q1_r_telealpha->changed  = Q1_LiquidAlpha_Changed;
+    q1_r_skyfog        = Cvar_Get("r_skyfog", "0.5", CVAR_ARCHIVE);
+    q1_r_waterwarp     = Cvar_Get("r_waterwarp", "1", CVAR_ARCHIVE);
+    q1_r_pixelart      = Cvar_Get("r_q1_pixelart", "1", CVAR_ARCHIVE);
+    q1_r_pixelart->changed = Q1_PixelArt_Changed;
+    q1_r_dither        = Cvar_Get("r_dither", "0", CVAR_ARCHIVE);
+    q1_r_scale         = Cvar_Get("r_scale", "1", CVAR_ARCHIVE);
+    q1_r_scale->changed = Q1_RenderScale_Changed;
+    q1_r_dlight_shadows = Cvar_Get("q1_r_dlight_shadows", "0", CVAR_ARCHIVE);
+    q1_ambient_level   = Cvar_Get("ambient_level", "0.3", CVAR_ARCHIVE);
+    q1_ambient_fade    = Cvar_Get("ambient_fade", "100", CVAR_ARCHIVE);
     Cvar_Get("gl_flashblend", "0", CVAR_ARCHIVE);
+    Cvar_Get("r_useportalculling", "0", 0);
+    Cvar_Get("cl_beams_polygons", "0", 0);
+    Cvar_Get("r_noshadow_list", "", 0);
 
     cvar_t *name_cvar = Cvar_FindVar("name");
     if (name_cvar) {
@@ -1659,8 +2080,16 @@ void Q1_CL_Init(void)
     Cmd_AddCommand("v_cshift", Q1_VCshift_f);
     Cmd_AddCommand("+showscores", Q1_ShowScoresDown_f);
     Cmd_AddCommand("-showscores", Q1_ShowScoresUp_f);
+    Cmd_RemoveCommand("fog");
+    Cmd_RemoveCommand("sky");
+    Cmd_RemoveCommand("cd");
+    Cmd_RemoveCommand("music");
     Cmd_AddCommand("entities", Q1_Entities_f);
     Cmd_AddCommand("stuffcmds", Q1_StuffCmds_f);
+    Cmd_AddCommand("fog", Q1_Fog_f);
+    Cmd_AddCommand("sky", Q1_Sky_f);
+    Cmd_AddCommand("cd", Q1_CD_f);
+    Cmd_AddCommand("music", Q1_Music_f);
     Cmd_AddCommand("help", Q1_MenuHelp_f);
     Cmd_AddCommand("menu_main", Q1_MenuMain_f);
     Cmd_AddCommand("menu_singleplayer", Q1_MenuSinglePlayer_f);

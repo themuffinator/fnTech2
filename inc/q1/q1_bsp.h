@@ -70,16 +70,44 @@ typedef struct {
     vec3_t              clip_maxs;
 } q1_hull_t;
 
+typedef enum {
+    Q1_LIQUID_NONE  = 0,
+    Q1_LIQUID_WATER = 1,
+    Q1_LIQUID_SLIME = 2,
+    Q1_LIQUID_LAVA  = 3,
+    Q1_LIQUID_TELE  = 4,
+} q1_liquid_type_t;
+
+typedef struct {
+    char        sky[64];
+    bool        has_fog;
+    float       fog_density;
+    vec3_t      fog_color;
+    bool        has_skyfog;
+    float       skyfog;
+    bool        has_wateralpha;
+    float       wateralpha;
+    bool        has_lavaalpha;
+    float       lavaalpha;
+    bool        has_slimealpha;
+    float       slimealpha;
+    bool        has_telealpha;
+    float       telealpha;
+} q1_worldspawn_meta_t;
+
 typedef struct {
     char        name[16];
     int         width;
     int         height;
     byte        *rgba;          // RGBA32 base pixels (for sky: 128x256 vertical [alpha; solid])
     byte        *glow_rgba;     // RGBA32 fullbright glow pixels (NULL if none)
+    char        ext_path[MAX_QPATH];       // Optional external texture override path
+    char        ext_glow_path[MAX_QPATH];  // Optional external _glow/_luma override path
     bool        is_sky;
     bool        is_warp;
     bool        is_fence;
     bool        has_fullbright;
+    q1_liquid_type_t liquid_type;
 } q1_miptex_t;
 
 typedef struct {
@@ -119,11 +147,32 @@ typedef struct q1_bsp_data_s {
 
     // World BSP checksum (for Q1 serverinfo/client matching)
     uint32_t        bsp_version_raw;
+
+    // Worldspawn visual metadata (sky, fog, liquid alphas)
+    q1_worldspawn_meta_t worldspawn;
+
+    // Extension provenance flags (for diagnostics and automated tests)
+    bool            has_external_ent;
+    bool            has_lit2;
+    bool            has_bspx_rgblighting;
+    bool            has_bspx_decoupled_lm;
+    bool            has_bspx_lmshift;
+    bool            has_bspx_lightgrid;
+    bool            has_bspx_brushlist;
 } q1_bsp_data_t;
 
 bool BSP_IsQ1Header(const byte *buf, size_t len);
 int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p);
 void Q1_BSP_FreeData(q1_bsp_data_t *data);
+
+/* Extract worldspawn keys (sky/skyname, fog, skyfog, liquid alphas) from entity text. */
+void Q1_BSP_ParseWorldspawnMeta(const char *entitystring, q1_worldspawn_meta_t *out);
+
+/* Decode a single HDR E5B9G9R9 (LIT2 / LIGHTING_E5BGR9) luxel to hue-preserved 8-bit RGB. */
+void Q1_BSP_DecodeRGB9E5(uint32_t packed, byte out_rgb[3]);
+
+/* Classify a Quake 1 warp texture name into water/slime/lava/tele liquid type. */
+q1_liquid_type_t Q1_BSP_ClassifyLiquid(const char *texname);
 
 /* Synthesize 6 RGBA32 cubemap faces (face_size x face_size) from a Q1 sky miptex
  * (mt->rgba is 128x256 vertical [alpha clouds; solid sky]) for Vulkan skybox parity. */

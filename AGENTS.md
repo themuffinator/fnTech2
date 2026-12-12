@@ -116,6 +116,16 @@ evidence.
     rounding, debug or never-read cvars) unless a module, peer, file, or player
     depends on it; record accepted differences once with their rationale rather
     than keeping them as open gaps.
+13. Cater seamlessly to all systems and never lock any user out. Keep every
+    engine feature portable across operating systems (Windows, Linux, macOS),
+    architectures (32-bit and 64-bit, x86/x64/ARM), GPU vendors and tiers
+    (integrated to discrete, OpenGL and optional Vulkan), audio backends,
+    memory footprints, display aspect ratios, and refresh rates. Grow buffers
+    and pools dynamically on demand rather than demanding excessive fixed RAM,
+    avoid mandatory bleeding-edge GPU or audio extensions, and ensure every
+    optional enhancement (Vulkan, shadowmaps, EFX reverb, external codecs,
+    overbright, fog, dithering, high-refresh interpolation) degrades cleanly
+    without breaking gameplay or excluding lower-spec or older systems.
 
 ## Evidence and non-regression
 

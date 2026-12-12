@@ -15,6 +15,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_ui.h"
 #include "vk_world_spv.h"
 #include "q1/q1_bsp.h"
+#include "q1/q1_client.h"
+#include "common/game_profile.h"
 #include "renderer/view_setup.h"
 
 #include <math.h>
@@ -1481,8 +1483,12 @@ float VK_World_LightmapModulate(void)
     if (!vk_gl_modulate || !vk_gl_modulate_world) {
         return 1.0f;
     }
-    return Cvar_ClampValue(vk_gl_modulate, 0, 1e6f) *
-           Cvar_ClampValue(vk_gl_modulate_world, 0, 1e6f);
+    float mod = Cvar_ClampValue(vk_gl_modulate, 0, 1e6f) *
+                Cvar_ClampValue(vk_gl_modulate_world, 0, 1e6f);
+    if (Com_GameIsQ1() && !Q1_CL_OverbrightEnabled()) {
+        mod *= 0.5f;
+    }
+    return mod;
 }
 
 float VK_World_LightmapAdd(void)
@@ -1498,8 +1504,12 @@ float VK_World_EntityModulate(void)
     if (!vk_gl_modulate || !vk_gl_modulate_entities) {
         return 1.0f;
     }
-    return Cvar_ClampValue(vk_gl_modulate, 0, 1e6f) *
-           Cvar_ClampValue(vk_gl_modulate_entities, 0, 1e6f);
+    float mod = Cvar_ClampValue(vk_gl_modulate, 0, 1e6f) *
+                Cvar_ClampValue(vk_gl_modulate_entities, 0, 1e6f);
+    if (Com_GameIsQ1() && !Q1_CL_OverbrightEnabled()) {
+        mod *= 0.5f;
+    }
+    return mod;
 }
 
 static float VK_World_LightmapSaturation(void)
@@ -2360,9 +2370,18 @@ static qhandle_t VK_World_GetFaceTexture(const bsp_t *bsp, const mface_t *face,
             if (mt->is_fence) {
                 flags |= IF_TRANSPARENT;
             }
-            handle = VK_UI_RegisterRawImage(path, reg_w, reg_h, reg_px, IT_WALL, flags);
-            if (handle && mt->glow_rgba) {
-                VK_UI_AttachRawGlowmap(handle, mt->width, mt->height, mt->glow_rgba);
+            if (!mt->is_sky && mt->ext_path[0]) {
+                handle = VK_UI_RegisterImage(mt->ext_path, IT_WALL, flags | IF_KEEP_EXTENSION | IF_OPTIONAL);
+            }
+            if (!handle) {
+                handle = VK_UI_RegisterRawImage(path, reg_w, reg_h, reg_px, IT_WALL, flags);
+            }
+            if (handle) {
+                if (mt->ext_glow_path[0]) {
+                    VK_UI_AttachGlowmapPath(handle, mt->ext_glow_path);
+                } else if (mt->glow_rgba) {
+                    VK_UI_AttachRawGlowmap(handle, mt->width, mt->height, mt->glow_rgba);
+                }
             }
             tex_w = mt->width;
             tex_h = mt->height;
@@ -2614,7 +2633,19 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         }
 
         float alpha = 1.0f;
-        if (surf_flags & SURF_TRANS33) {
+        if (bsp->q1_data && (surf_flags & SURF_WARP)) {
+            int mt_idx = (tex_index >= 0 && tex_index < bsp->numtexinfo && bsp->q1_data->texinfo_miptex)
+                             ? bsp->q1_data->texinfo_miptex[tex_index] : -1;
+            q1_liquid_type_t lt = (mt_idx >= 0 && mt_idx < bsp->q1_data->num_miptex)
+                                      ? bsp->q1_data->miptex[mt_idx].liquid_type
+                                      : Q1_LIQUID_WATER;
+            float la = Q1_CL_LiquidAlpha(lt);
+            if (la < 0.99f) {
+                alpha = la;
+                batch_flags |= VK_WORLD_BATCH_ALPHA;
+                has_trans_warp = true;
+            }
+        } else if (surf_flags & SURF_TRANS33) {
             alpha = 0.33f;
             batch_flags |= VK_WORLD_BATCH_ALPHA;
         } else if (surf_flags & SURF_TRANS66) {
@@ -4251,6 +4282,78 @@ void VK_World_BeginRegistration(const char *map)
                 map, vertex_count, total_indices, material_count);
 }
 
+static void VK_World_SetupQ1ClassicSky(void)
+{
+    if (!vk_world.bsp || !vk_world.bsp->q1_data ||
+        vk_world.bsp->q1_data->sky_miptex_index < 0 ||
+        vk_world.bsp->q1_data->sky_miptex_index >= vk_world.bsp->q1_data->num_miptex) {
+        return;
+    }
+
+    const q1_miptex_t *sky_mt = &vk_world.bsp->q1_data->miptex[vk_world.bsp->q1_data->sky_miptex_index];
+    const int face_sz = 128;
+    byte *faces[VK_WORLD_SKY_FACE_COUNT] = { 0 };
+    bool alloc_ok = true;
+    for (int s = 0; s < VK_WORLD_SKY_FACE_COUNT; s++) {
+        faces[s] = malloc((size_t)face_sz * (size_t)face_sz * 4);
+        if (!faces[s]) alloc_ok = false;
+    }
+    if (alloc_ok && Q1_BSP_SynthesizeSkyCubemap(sky_mt, face_sz, faces)) {
+        VK_World_UnsetSky();
+        VectorSet(vk_world.sky_axis, 0.0f, 0.0f, 1.0f);
+        bool all_ok = true;
+        for (int s = 0; s < VK_WORLD_SKY_FACE_COUNT; s++) {
+            char sky_key[MAX_QPATH];
+            Q_snprintf(sky_key, sizeof(sky_key), "*q1sky_%08x_%d",
+                       vk_world.bsp->checksum, s);
+            vk_world.sky_images[s] = VK_UI_RegisterRawImage(sky_key, face_sz, face_sz,
+                                                            faces[s], IT_SKY, IF_NONE);
+            vk_world.sky_descriptor_sets[s] = VK_UI_GetDescriptorSetForImage(vk_world.sky_images[s]);
+            vk_world.sky_uv_inset[s][0] = 0.5f / (float)face_sz;
+            vk_world.sky_uv_inset[s][1] = 0.5f / (float)face_sz;
+            if (!vk_world.sky_images[s] || !vk_world.sky_descriptor_sets[s]) {
+                all_ok = false;
+            }
+        }
+        if (all_ok) {
+            VK_World_CreateSkyTextureArray();
+            vk_world.sky_rotate = 3.0f;
+            vk_world.sky_autorotate = true;
+            vk_world.sky_enabled = true;
+            vk_world.sky_geometry_dirty = true;
+        } else {
+            VK_World_UnsetSky();
+        }
+    }
+    for (int s = 0; s < VK_WORLD_SKY_FACE_COUNT; s++) {
+        free(faces[s]);
+    }
+}
+
+static bool VK_World_ResolveQ1SkyFace(const char *name, const char *suf, char *out, size_t out_sz)
+{
+    static const char *const prefixes[] = { "gfx/env/", "env/" };
+    static const char *const exts[] = { ".tga", ".png", ".jpg", ".pcx" };
+    const size_t nlen = strlen(name);
+    const bool has_us = (nlen > 0 && name[nlen - 1] == '_');
+
+    for (size_t p = 0; p < q_countof(prefixes); p++) {
+        for (int sep = 0; sep < (has_us ? 1 : 2); sep++) {
+            const char *mid = sep ? "_" : "";
+            for (size_t e = 0; e < q_countof(exts); e++) {
+                char cand[MAX_QPATH];
+                if (Q_snprintf(cand, sizeof(cand), "%s%s%s%s%s",
+                               prefixes[p], name, mid, suf, exts[e]) < sizeof(cand) &&
+                    FS_FileExists(cand)) {
+                    Q_strlcpy(out, cand, out_sz);
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 void VK_World_EndRegistration(void)
 {
 }
@@ -4274,6 +4377,9 @@ void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3
             vkDeviceWaitIdle(vk_world.ctx->device);
         }
         VK_World_UnsetSky();
+        if (Com_GameIsQ1() && (!vk_drawsky || vk_drawsky->integer)) {
+            VK_World_SetupQ1ClassicSky();
+        }
         return;
     }
 
@@ -4284,6 +4390,17 @@ void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3
 
     if (!rotate) {
         autorotate = false;
+    }
+
+    char q1_face_paths[VK_WORLD_SKY_FACE_COUNT][MAX_QPATH];
+    const bool is_q1 = Com_GameIsQ1();
+    if (is_q1) {
+        for (int i = 0; i < VK_WORLD_SKY_FACE_COUNT; i++) {
+            if (!VK_World_ResolveQ1SkyFace(name, com_env_suf[i], q1_face_paths[i], sizeof(q1_face_paths[i]))) {
+                Com_DPrintf("Vulkan Q1 sky '%s' missing face '%s'; keeping classic sky\n", name, com_env_suf[i]);
+                return;
+            }
+        }
     }
 
     if (had_sky_images && vk_world.ctx && vk_world.ctx->device) {
@@ -4298,7 +4415,11 @@ void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3
 
     for (int i = 0; i < VK_WORLD_SKY_FACE_COUNT; i++) {
         char pathname[MAX_QPATH];
-        if (Q_concat(pathname, sizeof(pathname), "env/", name, com_env_suf[i], ".tga") >= sizeof(pathname)) {
+        imageflags_t sky_flags = IF_NONE;
+        if (is_q1) {
+            Q_strlcpy(pathname, q1_face_paths[i], sizeof(pathname));
+            sky_flags = IF_KEEP_EXTENSION;
+        } else if (Q_concat(pathname, sizeof(pathname), "env/", name, com_env_suf[i], ".tga") >= sizeof(pathname)) {
             for (int k = 0; k < i; k++) {
                 if (new_images[k]) {
                     VK_UI_UnregisterImage(new_images[k]);
@@ -4308,7 +4429,7 @@ void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3
             return;
         }
 
-        new_images[i] = VK_UI_RegisterImage(pathname, IT_SKY, IF_NONE);
+        new_images[i] = VK_UI_RegisterImage(pathname, IT_SKY, sky_flags);
         if (!new_images[i]) {
             for (int k = 0; k <= i; k++) {
                 if (new_images[k]) {

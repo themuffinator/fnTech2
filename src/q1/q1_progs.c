@@ -600,11 +600,16 @@ const char *Q1_ED_ParseEdict(const char *data, q1_edict_t *ent)
 
         q1_ddef_t *key = Q1_ED_FindField(keyname);
         if (!key) {
-            // Optional FitzQuake/mod map fields (sky, fog, alpha)
+            // Optional FitzQuake/RMQ/mod map fields (alpha, scale)
             if (!strcmp(keyname, "alpha")) {
                 float a = (float)atof(token);
                 if (a > 0.0f && a < 1.0f) {
                     ent->alpha = (byte)Q_clip((int)(a * 254.0f + 1.0f), 1, 255);
+                }
+            } else if (!strcmp(keyname, "scale")) {
+                float s = (float)atof(token);
+                if (s > 0.0f && fabsf(s - 1.0f) > 0.01f) {
+                    ent->scale = (byte)Q_clip((int)roundf(s * 16.0f), 1, 255);
                 }
             }
             continue;

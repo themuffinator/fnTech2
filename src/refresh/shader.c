@@ -17,6 +17,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "common/game_profile.h"
+#include "q1/q1_client.h"
 #include "common/sizebuf.h"
 
 #define MAX_SHADER_CHARS 65536
@@ -1721,6 +1723,12 @@ if (bits & GLS_POSTFX) {
         }
         vec3 graded = mix(texture(u_lut, uv0).rgb, texture(u_lut, uv1).rgb, t);
         postfx_color = mix(postfx_color, graded, u_postfx_lut.x);
+      } if (u_postfx_split_params.z > 0.5) {
+        vec2 bp = floor(mod(gl_FragCoord.xy, 4.0));
+        float b2 = mod(bp.x, 2.0) * 2.0 + mod(bp.y, 2.0);
+        float b4 = floor(bp.x * 0.5) * 2.0 + floor(bp.y * 0.5);
+        float d = (mod(b2 * 3.0, 4.0) * 4.0 + mod(b4 * 3.0, 4.0) + 0.5) / 16.0 - 0.5;
+        postfx_color = floor(clamp(postfx_color, 0.0, 1.0) * 31.0 + d + 0.5) / 31.0;
       } diffuse.rgb = clamp(postfx_color, 0.0, 1.0);)
 }
 
@@ -2472,6 +2480,9 @@ static void shader_setup_fog(void) {
 static void shader_setup_3d(void) {
   float modulate = Cvar_ClampValue(gl_modulate, 0.0f, 1e6f);
   float world_modulate = Cvar_ClampValue(gl_modulate_world, 0.0f, 1e6f);
+  if (Com_GameIsQ1() && !Q1_CL_OverbrightEnabled()) {
+    world_modulate *= 0.5f;
+  }
   float intensity = Cvar_ClampValue(gl_intensity, 1.0f, 5.0f);
   float glow_intensity =
       Cvar_ClampValue(gl_glowmap_intensity, 0.0f, 10.0f);

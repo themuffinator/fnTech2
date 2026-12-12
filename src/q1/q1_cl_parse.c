@@ -22,6 +22,7 @@ version.
 #include "common/files.h"
 #include "common/intreadwrite.h"
 #include "common/math.h"
+#include "common/zone.h"
 #include "system/system.h"
 
 #include <ctype.h>
@@ -90,7 +91,32 @@ void Q1_CL_ReloadMapMedia(void)
     q1_cl.sfx_ric2      = S_RegisterSound("weapons/ric2.wav");
     q1_cl.sfx_ric3      = S_RegisterSound("weapons/ric3.wav");
     q1_cl.sfx_r_exp3    = S_RegisterSound("weapons/r_exp3.wav");
+    q1_cl.ambient_sfx[0] = S_RegisterSound("ambience/water1.wav");
+    q1_cl.ambient_sfx[1] = S_RegisterSound("ambience/wind2.wav");
+    q1_cl.ambient_sfx[2] = S_RegisterSound("ambience/water1.wav");
+    q1_cl.ambient_sfx[3] = S_RegisterSound("ambience/hum1.wav");
     S_EndRegistration();
+
+    /* Refresh static entity leaf clusters against the active worldmodel */
+    if (q1_cl.worldmodel && q1_cl.worldmodel->nodes && q1_cl.static_entities) {
+        for (int i = 0; i < q1_cl.num_static_entities; i++) {
+            const mleaf_t *lf = BSP_PointLeaf(q1_cl.worldmodel->nodes, q1_cl.static_entities[i].origin);
+            q1_cl.static_entities[i].leaf_cluster = lf ? lf->cluster : -1;
+        }
+    }
+
+    /* Apply custom skybox and worldspawn fog (and re-apply after live GL <-> VK switch) */
+    if (q1_cl.skybox_active && q1_cl.skybox_name[0]) {
+        Q1_CL_SetSkybox(q1_cl.skybox_name);
+    } else if (q1_cl.worldmodel && q1_cl.worldmodel->q1_data) {
+        const q1_worldspawn_meta_t *ws = &q1_cl.worldmodel->q1_data->worldspawn;
+        if (ws->sky[0]) {
+            Q1_CL_SetSkybox(ws->sky);
+        }
+        if (ws->has_fog && q1_cl.fog.density <= 0.0f) {
+            Q1_CL_SetFog(ws->fog_density, ws->fog_color[0], ws->fog_color[1], ws->fog_color[2], 0.0f);
+        }
+    }
 }
 
 void Q1_CL_ClearState(void)
@@ -100,6 +126,10 @@ void Q1_CL_ClearState(void)
         q1_cl.worldmodel = NULL;
     }
 
+    Z_Freep(&q1_cl.entities);
+    Z_Freep(&q1_cl.static_entities);
+    Z_Freep(&q1_cl.static_sounds);
+
     qhandle_t saved_conchars = q1_cl.conchars_pic;
     qhandle_t saved_conback  = q1_cl.conback_pic;
 
@@ -107,6 +137,7 @@ void Q1_CL_ClearState(void)
     q1_cl.conchars_pic = saved_conchars;
     q1_cl.conback_pic  = saved_conback;
     q1_cl.viewheight = Q1_DEFAULT_VIEWHEIGHT;
+    q1_cl.viewmodel_alpha = Q1_ENTALPHA_DEFAULT;
     q1_cl.protocol = Q1_PROTOCOL_NETQUAKE;
 
     for (int i = 0; i < Q1_MAX_SCOREBOARD; i++) {
@@ -120,6 +151,8 @@ void Q1_CL_ClearState(void)
 
     SZ_Clear(&q1_cls.message);
     S_StopAllSounds();
+    Q1_CL_StopCDTrack();
+    CL_Q1_SetUnderwater(false);
 }
 
 void Q1_CL_CenterPrint(const char *str)
@@ -457,9 +490,7 @@ static void Q1_CL_ParseBaseline(sizebuf_t *msg, q1_entity_state_t *out, int vers
     }
 
     out->alpha = (bits & Q1_B_ALPHA) ? (byte)SZ_ReadByte(msg) : Q1_ENTALPHA_DEFAULT;
-    if (bits & Q1_B_SCALE) {
-        (void)SZ_ReadByte(msg);
-    }
+    out->scale = (bits & Q1_B_SCALE) ? (byte)SZ_ReadByte(msg) : Q1_ENTSCALE_DEFAULT;
 }
 
 static void Q1_CL_ParseClientdata(sizebuf_t *msg)
@@ -527,7 +558,7 @@ static void Q1_CL_ParseClientdata(sizebuf_t *msg)
     if (bits & Q1_SU_ROCKETS2)     rockets|= (SZ_ReadByte(msg) << 8);
     if (bits & Q1_SU_CELLS2)       cells  |= (SZ_ReadByte(msg) << 8);
     if (bits & Q1_SU_WEAPONFRAME2) weaponframe |= (SZ_ReadByte(msg) << 8);
-    if (bits & Q1_SU_WEAPONALPHA)  (void)SZ_ReadByte(msg);
+    q1_cl.viewmodel_alpha = (bits & Q1_SU_WEAPONALPHA) ? (byte)SZ_ReadByte(msg) : Q1_ENTALPHA_DEFAULT;
 
     q1_cl.stats[Q1_STAT_WEAPONFRAME]  = weaponframe;
     q1_cl.stats[Q1_STAT_ARMOR]        = armor;
@@ -595,9 +626,9 @@ static void Q1_CL_ParseStaticSound(sizebuf_t *msg, int version)
     float atten = (float)SZ_ReadByte(msg) / 64.0f;
 
     if (sound_num <= 0 || sound_num >= Q1_MAX_SOUNDS) return;
-    if (q1_cl.num_static_sounds >= Q1_MAX_STATIC_SOUNDS) return;
+    q1_static_sound_t *ss = Q1_CL_AllocStaticSound();
+    if (!ss) return;
 
-    q1_static_sound_t *ss = &q1_cl.static_sounds[q1_cl.num_static_sounds++];
     VectorCopy(org, ss->origin);
     ss->sfx = q1_cl.sound_precache[sound_num];
     ss->vol = vol;
@@ -628,7 +659,8 @@ static void Q1_CL_ParseUpdate(sizebuf_t *msg, uint32_t bits)
     }
 
     int num = (bits & Q1_U_LONGENTITY) ? SZ_ReadWord(msg) : SZ_ReadByte(msg);
-    if (num < 0 || num >= Q1_MAX_EDICTS) {
+    q1_cl_entity_t *ent = Q1_CL_EnsureEntity(num);
+    if (!ent) {
         Com_WPrintf("Q1_CL_ParseUpdate: bad entity number %d\n", num);
         return;
     }
@@ -636,7 +668,6 @@ static void Q1_CL_ParseUpdate(sizebuf_t *msg, uint32_t bits)
         q1_cl.num_entities = num + 1;
     }
 
-    q1_cl_entity_t *ent = &q1_cl.entities[num];
     bool forcelink = (ent->msgtime != q1_cl.mtime[1]);
     ent->msgtime = q1_cl.mtime[0];
 
@@ -657,9 +688,10 @@ static void Q1_CL_ParseUpdate(sizebuf_t *msg, uint32_t bits)
     ent->msg_angles[0][2]  = (bits & Q1_U_ANGLE3)  ? Q1_MSG_ReadAngle(msg, q1_cl.protocol_flags) : ent->baseline.angles[2];
 
     byte alpha = ent->baseline.alpha;
+    byte scale = ent->baseline.scale ? ent->baseline.scale : Q1_ENTSCALE_DEFAULT;
     if (q1_cl.protocol != Q1_PROTOCOL_NETQUAKE) {
         if (bits & Q1_U_ALPHA)      alpha = (byte)SZ_ReadByte(msg);
-        if (bits & Q1_U_SCALE)      (void)SZ_ReadByte(msg);
+        if (bits & Q1_U_SCALE)      scale = (byte)SZ_ReadByte(msg);
         if (bits & Q1_U_FRAME2)     frame |= (SZ_ReadByte(msg) << 8);
         if (bits & Q1_U_MODEL2)     modelidx |= (SZ_ReadByte(msg) << 8);
         if (bits & Q1_U_LERPFINISH) (void)SZ_ReadByte(msg);
@@ -683,6 +715,7 @@ static void Q1_CL_ParseUpdate(sizebuf_t *msg, uint32_t bits)
     ent->skinnum    = skin;
     ent->effects    = effects;
     ent->alpha      = alpha;
+    ent->scale      = scale;
     ent->nolerp     = (bits & Q1_U_NOLERP) != 0;
 
     if (forcelink) {
@@ -994,8 +1027,9 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
             q1_entity_state_t tmp;
             memset(&tmp, 0, sizeof(tmp));
             Q1_CL_ParseBaseline(msg, &tmp, (cmd == Q1_SVC_SPAWNBASELINE2) ? 2 : 1);
-            if (idx >= 0 && idx < Q1_MAX_EDICTS) {
-                q1_cl.entities[idx].baseline = tmp;
+            q1_cl_entity_t *ent = Q1_CL_EnsureEntity(idx);
+            if (ent) {
+                ent->baseline = tmp;
             }
             break;
         }
@@ -1005,8 +1039,8 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
             q1_entity_state_t st;
             memset(&st, 0, sizeof(st));
             Q1_CL_ParseBaseline(msg, &st, (cmd == Q1_SVC_SPAWNSTATIC2) ? 2 : 1);
-            if (q1_cl.num_static_entities < Q1_MAX_STATIC_ENTITIES) {
-                q1_cl_entity_t *se = &q1_cl.static_entities[q1_cl.num_static_entities++];
+            q1_cl_entity_t *se = Q1_CL_AllocStaticEntity();
+            if (se) {
                 memset(se, 0, sizeof(*se));
                 se->baseline = st;
                 VectorCopy(st.origin, se->origin);
@@ -1017,6 +1051,12 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
                 se->colormap = st.colormap;
                 se->skinnum = st.skin;
                 se->alpha = st.alpha;
+                se->scale = st.scale ? st.scale : Q1_ENTSCALE_DEFAULT;
+                se->leaf_cluster = -1;
+                if (q1_cl.worldmodel && q1_cl.worldmodel->nodes) {
+                    const mleaf_t *lf = BSP_PointLeaf(q1_cl.worldmodel->nodes, se->origin);
+                    if (lf) se->leaf_cluster = lf->cluster;
+                }
             }
             break;
         }
@@ -1090,10 +1130,19 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
             Q1_CL_ParseStaticSound(msg, 2);
             break;
 
-        case Q1_SVC_CDTRACK:
+        case Q1_SVC_CDTRACK: {
             q1_cl.cdtrack = SZ_ReadByte(msg);
             q1_cl.looptrack = SZ_ReadByte(msg);
+            int track = (q1_cls.demoplayback && q1_cls.forcetrack != -1)
+                            ? q1_cls.forcetrack
+                            : q1_cl.cdtrack;
+            if (track > 0) {
+                Q1_CL_PlayCDTrack(track, true);
+            } else {
+                Q1_CL_StopCDTrack();
+            }
             break;
+        }
 
         case Q1_SVC_INTERMISSION:
             q1_cl.intermission = 1;
@@ -1129,19 +1178,19 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
         case Q1_SVC_SKYBOX: {
             char skyname[64];
             Q1_MSG_ReadString(msg, skyname, sizeof(skyname));
-            if (skyname[0]) {
-                R_SetSky(skyname, 0.0f, false, vec3_origin);
-            }
+            Q1_CL_SetSkybox(skyname);
             break;
         }
 
-        case Q1_SVC_FOG:
-            (void)SZ_ReadByte(msg);
-            (void)SZ_ReadByte(msg);
-            (void)SZ_ReadByte(msg);
-            (void)SZ_ReadByte(msg);
-            (void)SZ_ReadShort(msg);
+        case Q1_SVC_FOG: {
+            float density = (float)SZ_ReadByte(msg) / 255.0f;
+            float r       = (float)SZ_ReadByte(msg) / 255.0f;
+            float g       = (float)SZ_ReadByte(msg) / 255.0f;
+            float b       = (float)SZ_ReadByte(msg) / 255.0f;
+            float time    = (float)SZ_ReadShort(msg) / 100.0f;
+            Q1_CL_SetFog(density, r, g, b, time);
             break;
+        }
 
         default:
             Com_WPrintf("Q1_CL_ParseServerMessage: illegible server message %d at %u/%u\n",

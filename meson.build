@@ -1054,6 +1054,7 @@ if get_option('unit-tests')
   endif
   q1_compat_tests = executable('q1_compat_tests',
     'tests/q1_compat_tests.c',
+    'src/q1/q1_bsp.c',
     'src/q1/q1_wad.c',
     'src/q1/q1_model.c',
     'src/q1/q1_net.c',

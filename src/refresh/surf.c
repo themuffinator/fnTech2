@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
  */
 #include "gl.h"
 #include "q1/q1_bsp.h"
+#include "q1/q1_client.h"
 
 lightmap_builder_t lm;
 static byte lm_buffer[0x4000000];
@@ -590,6 +591,19 @@ static int32_t lightmap_bits_modified;
 
 static uint32_t color_for_surface(const mface_t *surf)
 {
+    const bsp_t *bsp = gl_static.world.cache;
+    if (bsp && bsp->q1_data && (surf->drawflags & SURF_WARP) && (surf->drawflags & SURF_TRANS_MASK)) {
+        const q1_bsp_data_t *q1 = bsp->q1_data;
+        int ti = (int)(surf->texinfo - bsp->texinfo);
+        int mt_idx = (ti >= 0 && ti < bsp->numtexinfo && q1->texinfo_miptex) ? q1->texinfo_miptex[ti] : -1;
+        q1_liquid_type_t lt = (mt_idx >= 0 && mt_idx < q1->num_miptex)
+                                  ? q1->miptex[mt_idx].liquid_type
+                                  : Q1_LIQUID_WATER;
+        float la = Q1_CL_LiquidAlpha(lt);
+        byte a = (byte)Q_clipf(la * 255.0f + 0.5f, 1.0f, 255.0f);
+        return COLOR_RGBA(255, 255, 255, a).u32;
+    }
+
     if (surf->drawflags & SURF_TRANS33)
         return gl_static.inverse_intensity_33;
 
@@ -683,9 +697,21 @@ static void build_surface_poly(mface_t *surf, vec_t *vbo, size_t normal_index)
     // convert surface flags to state bits
     surf->statebits = statebits_for_surface(surf);
 
-    // normalize texture coordinates
-    scale[0] = 1.0f / texinfo->image->width;
-    scale[1] = 1.0f / texinfo->image->height;
+    // normalize texture coordinates (preserve original Q1 miptex dimensions even for HD overrides)
+    int base_w = texinfo->image->width;
+    int base_h = texinfo->image->height;
+    if (bsp->q1_data && bsp->q1_data->texinfo_miptex) {
+        int ti = (int)(texinfo - bsp->texinfo);
+        if (ti >= 0 && ti < bsp->numtexinfo) {
+            int mt_idx = bsp->q1_data->texinfo_miptex[ti];
+            if (mt_idx >= 0 && mt_idx < bsp->q1_data->num_miptex) {
+                if (bsp->q1_data->miptex[mt_idx].width > 0)  base_w = bsp->q1_data->miptex[mt_idx].width;
+                if (bsp->q1_data->miptex[mt_idx].height > 0) base_h = bsp->q1_data->miptex[mt_idx].height;
+            }
+        }
+    }
+    scale[0] = 1.0f / (float)max(base_w, 1);
+    scale[1] = 1.0f / (float)max(base_h, 1);
 
     if (surf->drawflags & SURF_N64_UV) {
         scale[0] *= 0.5f;
@@ -1264,11 +1290,26 @@ void GL_LoadWorld(const char *name)
                 if (mt->is_fence) {
                     flags |= IF_TRANSPARENT;
                 }
-                qhandle_t h = GL_R_RegisterRawImage(buffer, mt->width, mt->height, mt->rgba,
-                                                    IT_WALL, flags);
-                info->image = h ? IMG_ForHandle(h) : R_NOTEXTURE;
-                if (h && mt->glow_rgba) {
-                    GL_R_AttachRawGlowmap(info->image, mt->width, mt->height, mt->glow_rgba);
+                if (mt->ext_path[0]) {
+                    image_t *ext_img = IMG_Find(mt->ext_path, IT_WALL, flags | IF_KEEP_EXTENSION | IF_OPTIONAL);
+                    info->image = (ext_img && ext_img != R_NOTEXTURE) ? ext_img : NULL;
+                } else {
+                    info->image = NULL;
+                }
+                if (!info->image) {
+                    qhandle_t h = GL_R_RegisterRawImage(buffer, mt->width, mt->height, mt->rgba,
+                                                        IT_WALL, flags);
+                    info->image = h ? IMG_ForHandle(h) : R_NOTEXTURE;
+                }
+                if (info->image != R_NOTEXTURE) {
+                    if (mt->ext_glow_path[0]) {
+                        image_t *gimg = IMG_Find(mt->ext_glow_path, IT_WALL, IF_REPEAT | IF_KEEP_EXTENSION | IF_OPTIONAL);
+                        if (gimg && gimg != R_NOTEXTURE) {
+                            info->image->texnum2 = gimg->texnum;
+                        }
+                    } else if (mt->glow_rgba) {
+                        GL_R_AttachRawGlowmap(info->image, mt->width, mt->height, mt->glow_rgba);
+                    }
                 }
             }
         }
@@ -1302,6 +1343,19 @@ void GL_LoadWorld(const char *name)
     for (i = n64surfs = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
         // hack surface flags into drawflags for faster access
         surf->drawflags |= surf->texinfo->c.flags & ~DSURF_PLANEBACK;
+
+        // Apply per-map/cvar Quake 1 liquid translucency (wateralpha/lavaalpha/slimealpha/telealpha)
+        if (bsp->q1_data && (surf->drawflags & SURF_WARP) && !(surf->drawflags & SURF_TRANS_MASK)) {
+            int ti = (int)(surf->texinfo - bsp->texinfo);
+            int mt_idx = (ti >= 0 && ti < bsp->numtexinfo && bsp->q1_data->texinfo_miptex)
+                             ? bsp->q1_data->texinfo_miptex[ti] : -1;
+            if (mt_idx >= 0 && mt_idx < bsp->q1_data->num_miptex) {
+                float la = Q1_CL_LiquidAlpha(bsp->q1_data->miptex[mt_idx].liquid_type);
+                if (la < 0.99f) {
+                    surf->drawflags |= (la <= 0.45f) ? SURF_TRANS33 : SURF_TRANS66;
+                }
+            }
+        }
 
         // clear statebits from previous load
         surf->statebits = GLS_DEFAULT;

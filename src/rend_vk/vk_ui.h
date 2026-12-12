@@ -31,6 +31,7 @@ qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t f
 qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *pic,
                                  imagetype_t type, imageflags_t flags);
 void VK_UI_AttachRawGlowmap(qhandle_t base_handle, int width, int height, const byte *glow_rgba);
+void VK_UI_AttachGlowmapPath(qhandle_t base_handle, const char *glow_path);
 void VK_UI_UnregisterImage(qhandle_t handle);
 bool VK_UI_GetPicSize(int *w, int *h, qhandle_t pic);
 bool VK_UI_GetUploadSize(int *w, int *h, qhandle_t pic);

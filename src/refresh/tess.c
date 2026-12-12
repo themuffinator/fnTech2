@@ -1071,7 +1071,12 @@ static void GL_DrawFace(const mface_t *surf)
     glStateBits_t state = surf->statebits;
     GLuint texnum[MAX_TMUS] = { 0 };
 
-    texnum[TMU_TEXTURE] = image->texnum;
+    if ((state & GLS_CLASSIC_SKY) && gl_static.q1_custom_skybox) {
+        state = (state & ~GLS_CLASSIC_SKY) | GLS_DEFAULT_SKY;
+        texnum[TMU_TEXTURE] = R_SKYTEXTURE->texnum;
+    } else {
+        texnum[TMU_TEXTURE] = image->texnum;
+    }
     if (gl_static.use_shaders && (state & GLS_REFRACT_ENABLE) && gl_warp_refraction->value > 0.0f)
         texnum[TMU_REFRACT] = TEXNUM_PP_REFRACT;
     if (q_likely(surf->light_m)) {

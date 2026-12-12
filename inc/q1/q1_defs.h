@@ -33,13 +33,14 @@ extern "C" {
 #define Q1_MAX_SCOREBOARD           16
 #define Q1_MAX_SCOREBOARDNAME       32
 #define Q1_MAX_LIGHTSTYLES          64
-#define Q1_MAX_MODELS               2048
-#define Q1_MAX_SOUNDS               2048
+#define Q1_MAX_MODELS               4096
+#define Q1_MAX_SOUNDS               4096
 #define Q1_MAX_MODELS_NQ            256
 #define Q1_MAX_SOUNDS_NQ            256
-#define Q1_MAX_EDICTS               8192
-#define Q1_DEFAULT_EDICTS           2048
-#define Q1_MAX_STATIC_ENTITIES      1024
+#define Q1_MAX_EDICTS               32768
+#define Q1_MIN_EDICTS               512
+#define Q1_DEFAULT_EDICTS           8192
+#define Q1_MAX_STATIC_ENTITIES      16384
 #define Q1_MAX_TEMP_ENTITIES        256
 #define Q1_MAX_DLIGHTS              64
 #define Q1_MAX_BEAMS                32
@@ -47,8 +48,10 @@ extern "C" {
 #define Q1_NQ_MAX_DATAGRAM          1024
 #define Q1_MAX_MSGLEN               65536
 #define Q1_NQ_MAX_MSGLEN            8000
+#define Q1_SIGNON_CHUNK_SIZE        32000
 #define Q1_NUM_SPAWN_PARMS          16
 #define Q1_DEFAULT_VIEWHEIGHT       22
+#define Q1_ENTSCALE_DEFAULT         16
 
 #define Q1_GAME_COOP                0
 #define Q1_GAME_DEATHMATCH          1

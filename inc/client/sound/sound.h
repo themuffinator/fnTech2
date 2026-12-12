@@ -48,19 +48,23 @@ void S_PauseRawSamples(bool paused);
 #if USE_AVCODEC
 void OGG_Play(void);
 void OGG_Stop(void);
+bool OGG_PlayTrackByName(const char *track_name, bool loop);
+void OGG_SetPaused(bool paused);
 void OGG_Update(void);
 void OGG_LoadTrackList(void);
 void OGG_Init(void);
 void OGG_Shutdown(void);
 void OGG_Restart(void);
 #else
-#define OGG_Play()          (void)0
-#define OGG_Stop()          (void)0
-#define OGG_Update()        (void)0
-#define OGG_LoadTrackList() (void)0
-#define OGG_Init()          (void)0
-#define OGG_Shutdown()      (void)0
-#define OGG_Restart()       (void)0
+#define OGG_Play()                      (void)0
+#define OGG_Stop()                      (void)0
+#define OGG_PlayTrackByName(name, loop) (false)
+#define OGG_SetPaused(paused)           (void)0
+#define OGG_Update()                    (void)0
+#define OGG_LoadTrackList()             (void)0
+#define OGG_Init()                      (void)0
+#define OGG_Shutdown()                  (void)0
+#define OGG_Restart()                   (void)0
 #endif
 
 extern vec3_t   listener_origin;

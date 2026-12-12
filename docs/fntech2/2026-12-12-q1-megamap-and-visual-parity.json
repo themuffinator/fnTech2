@@ -1,0 +1,103 @@
+{
+  "record": "2026-12-12-q1-megamap-and-visual-parity",
+  "schema_version": 1,
+  "date": "2026-12-12",
+  "title": "Quake 1 (q1) mega-map limits, BSPX/LIT2/.ent pipeline, and OpenGL/Vulkan visual, audio & 72 Hz physics parity (Q1-02, Q1-03)",
+  "tasks_closed": ["Q1-02", "Q1-03"],
+  "base_commit": "f608448369d056b6d671c82a212728c1c497c4da",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "toolchain": "MSVC 19.50 (x64) / MSVC 19.44 (x86)",
+    "gpu_opengl": "Intel(R) Iris(R) Xe Graphics",
+    "gpu_vulkan": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "audio": "OpenAL Soft WASAPI",
+    "architectures_built": ["x86", "x86_64"]
+  },
+  "automated_tests": {
+    "win64_meson_passed": 14,
+    "win64_meson_total": 14,
+    "win32_meson_passed": 14,
+    "win32_meson_total": 14,
+    "python_pytest_passed": 71,
+    "python_pytest_total": 71,
+    "vk_shader_modules_validated": 72
+  },
+  "live_probes": [
+    {
+      "name": "q1_ad180_opengl_megamaps",
+      "arch": "x86_64",
+      "profile": "q1",
+      "game": "ad",
+      "renderer": "opengl",
+      "maps": ["start", "ad_sepulcher", "ad_tears"],
+      "protocol": 999,
+      "protocol_flags": "0x2a",
+      "max_edicts_observed": 18574,
+      "max_models_observed": 1358,
+      "max_sounds_observed": 441,
+      "max_signon_chunks": 2,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "q1_ad180_vulkan_megamaps_and_live_switch",
+      "arch": "x86_64",
+      "profile": "q1",
+      "game": "ad",
+      "renderer": "vulkan",
+      "maps": ["start", "ad_sepulcher", "ad_tears"],
+      "live_switch_map": "ad_tears",
+      "live_switch_sequence": ["vulkan", "opengl", "vulkan"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "q1_id1_visual_features_and_demo1",
+      "arch": "x86_64",
+      "profile": "q1",
+      "game": "id1",
+      "features_verified": ["gl_overbright_1_vs_0", "r_dither_1_r_scale_2_gl", "r_dither_1_r_scale_2_vk", "playdemo_demo1_vk"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "q1_win32_x86_opengl_id1",
+      "arch": "x86",
+      "profile": "q1",
+      "game": "id1",
+      "renderer": "opengl",
+      "maps": ["start"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "nonreg_q2_win32_retail_gamex86",
+      "arch": "x86",
+      "profile": "q2",
+      "map": "base1",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "nonreg_q2test_win32_retail_gamex86",
+      "arch": "x86",
+      "profile": "q2-test",
+      "map": "demo1",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "nonreg_q2re_win64_retail_game_x64",
+      "arch": "x86_64",
+      "profile": "q2re",
+      "map": "base1",
+      "exit_code": 0,
+      "result": "pass"
+    }
+  ],
+  "unrelated_issues_observed": [
+    "Arcane Dimensions ad_sepulcher: sound/swampling/pain3.wav and sound/swampling/spit4.wav rejected with 'Unsupported sample rate' in src/client/sound/mem.c",
+    "Intel Iris Xe OpenGL: 'Texture u_shadowmap_cmp not found' logged on dynamic resolution-scale shader reload"
+  ]
+}

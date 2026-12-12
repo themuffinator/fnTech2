@@ -32,10 +32,17 @@ typedef enum {
 } q1_server_state_t;
 
 typedef struct {
+    sizebuf_t       msg;
+    byte            data[Q1_SIGNON_CHUNK_SIZE];
+} q1_signon_chunk_t;
+
+typedef struct {
     bool            active;
     bool            spawned;
     bool            dropasap;
     bool            sendsignon;
+    bool            sending_signon;
+    int             signon_chunk;
 
     double          last_message;
     q1_qsocket_t    *netconnection;
@@ -85,8 +92,9 @@ typedef struct {
     byte                datagram_buf[Q1_MAX_DATAGRAM];
     sizebuf_t           reliable_datagram;
     byte                reliable_datagram_buf[Q1_MAX_DATAGRAM];
-    sizebuf_t           signon;
-    byte                signon_buf[Q1_MAX_MSGLEN];
+    q1_signon_chunk_t   **signon_chunks;
+    int                 num_signon_chunks;
+    int                 max_signon_chunks;
 } q1_server_t;
 
 typedef struct {
@@ -135,10 +143,18 @@ extern cvar_t *q1_sv_idealpitchscale;
 extern cvar_t *q1_sv_aim;
 extern cvar_t *q1_sv_nostep;
 extern cvar_t *q1_sv_protocol;
+extern cvar_t *q1_sv_ticrate;
+extern cvar_t *q1_max_edicts;
 extern cvar_t *q1_hostname;
 extern cvar_t *q1_pausable;
 extern cvar_t *q1_hipnotic;
 extern cvar_t *q1_rogue;
+
+/* Protocol auto-promotion & chunked signon helpers */
+int        Q1_SV_ChooseProtocol(const bsp_t *world, int requested_proto, int entity_blocks,
+                                bool has_alpha_field, bool has_scale_field, uint32_t *out_flags);
+sizebuf_t *Q1_SV_SignonWriteBuf(size_t needed_bytes);
+void       Q1_SV_ResetSignon(void);
 
 /* Server lifecycle */
 void Q1_SV_Init(void);

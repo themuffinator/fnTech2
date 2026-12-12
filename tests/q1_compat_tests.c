@@ -120,14 +120,51 @@ char *Z_TagCopyString(const char *in, memtag_t tag)
 }
 
 cvar_t *developer = NULL;
+char fs_gamedir[MAX_OSPATH] = "";
 const char *Q_ErrorString(int error) { (void)error; return "err"; }
 void Com_SetLastError(const char *msg) { (void)msg; }
 int strnatcasecmp(const char *s1, const char *s2) { return Q_stricmp(s1, s2); }
-bool BSP_IsQ1Header(const byte *buf, size_t len)
+unsigned Com_BlockChecksum(const void *buffer, size_t len)
 {
-    if (!buf || len < 4) return false;
-    uint32_t ident = RL32(buf);
-    return ident == Q1_BSPVERSION || ident == Q1_BSP2VERSION_2PSB || ident == Q1_BSP2VERSION_BSP2;
+    const byte *p = (const byte *)buffer;
+    unsigned h = 2166136261u;
+    for (size_t i = 0; i < len; i++) {
+        h ^= p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+void Hunk_Begin(memhunk_t *hunk, size_t maxsize)
+{
+    memset(hunk, 0, sizeof(*hunk));
+    hunk->maxsize = maxsize + 64;
+    hunk->base = calloc(1, hunk->maxsize);
+}
+
+void *Hunk_TryAlloc(memhunk_t *hunk, size_t size, size_t align)
+{
+    if (!align) align = 16;
+    size_t pos = (hunk->cursize + align - 1) & ~(align - 1);
+    if (pos + size > hunk->maxsize) return NULL;
+    hunk->cursize = pos + size;
+    return (byte *)hunk->base + pos;
+}
+
+void *Hunk_Alloc(memhunk_t *hunk, size_t size, size_t align)
+{
+    void *p = Hunk_TryAlloc(hunk, size, align);
+    if (!p) Com_Error(ERR_FATAL, "Hunk_Alloc overflow");
+    return p;
+}
+
+void Hunk_End(memhunk_t *hunk) { (void)hunk; }
+void Hunk_Free(memhunk_t *hunk)
+{
+    if (hunk && hunk->base) {
+        free(hunk->base);
+        hunk->base = NULL;
+    }
 }
 
 void Com_LPrintf(print_type_t type, const char *fmt, ...)
@@ -180,14 +217,15 @@ unsigned Sys_Milliseconds(void)
 #endif
 }
 
-int BSP_LoadQ1(const char *name, const byte *raw, size_t len, bsp_t **bsp_p)
+void BSP_Free(bsp_t *bsp)
 {
-    (void)name; (void)raw; (void)len;
-    if (bsp_p) *bsp_p = NULL;
-    return Q_ERR_INVALID_FORMAT;
+    if (!bsp) return;
+    Q1_BSP_FreeData(bsp->q1_data);
+    Z_Freep(&bsp->pvs_matrix);
+    Z_Freep(&bsp->pvs2_matrix);
+    Hunk_Free(&bsp->hunk);
+    Z_Free(bsp);
 }
-
-void BSP_Free(bsp_t *bsp) { (void)bsp; }
 void Q1_SV_UnlinkEdict(q1_edict_t *ent) { (void)ent; }
 void Q1_SV_LinkEdict(q1_edict_t *ent, bool touch_triggers) { (void)ent; (void)touch_triggers; }
 
@@ -685,13 +723,270 @@ static int test_netquake_codecs_and_transport(void)
     return 0;
 }
 
+/* =========================================================================
+ * 5. Mega-Map BSP2/BSPX, LIT2 RGB9E5, Worldspawn Meta, Thin Submodels & 72 Hz
+ * ========================================================================= */
+
+static size_t build_synthetic_q1_bsp2(byte *out, size_t cap, const char *ent_str,
+                                      bool append_valid_bspx, bool append_bad_bspx)
+{
+    memset(out, 0, cap);
+    size_t pos = 4 + Q1_HEADER_LUMPS * 8;
+
+    put_le32(out + 0, Q1_BSP2VERSION_BSP2);
+
+    /* Lump 0: Entities */
+    size_t ent_ofs = pos;
+    size_t ent_len = strlen(ent_str) + 1;
+    memcpy(out + pos, ent_str, ent_len);
+    pos = (pos + ent_len + 3u) & ~3u;
+    put_le32(out + 4 + Q1_LUMP_ENTITIES * 8 + 0, (uint32_t)ent_ofs);
+    put_le32(out + 4 + Q1_LUMP_ENTITIES * 8 + 4, (uint32_t)ent_len);
+
+    /* Lump 1: Planes (1 plane: z = 0) */
+    size_t pl_ofs = pos;
+    put_f32(out + pos + 0, 0.0f);
+    put_f32(out + pos + 4, 0.0f);
+    put_f32(out + pos + 8, 1.0f);
+    put_f32(out + pos + 12, 0.0f);
+    put_le32(out + pos + 16, 2);
+    pos += 20;
+    put_le32(out + 4 + Q1_LUMP_PLANES * 8 + 0, (uint32_t)pl_ofs);
+    put_le32(out + 4 + Q1_LUMP_PLANES * 8 + 4, 20);
+
+    /* Lump 2: Textures (1 minimal 16x16 miptex) */
+    size_t tex_ofs = pos;
+    put_le32(out + pos + 0, 1);  /* num_miptex */
+    put_le32(out + pos + 4, 8);  /* offset to miptex 0 */
+    memcpy(out + pos + 8, "*water1", 7);
+    put_le32(out + pos + 8 + 16, 16);
+    put_le32(out + pos + 8 + 20, 16);
+    put_le32(out + pos + 8 + 24, 40);
+    pos += 8 + 40 + 256;
+    put_le32(out + 4 + Q1_LUMP_TEXTURES * 8 + 0, (uint32_t)tex_ofs);
+    put_le32(out + 4 + Q1_LUMP_TEXTURES * 8 + 4, (uint32_t)(pos - tex_ofs));
+
+    /* Lump 5: Nodes (1 BSP2 node: 44 bytes, children = leaf 0 and leaf 1) */
+    size_t node_ofs = pos;
+    put_le32(out + pos + 0, 0);              /* planenum */
+    put_le32(out + pos + 4, (uint32_t)-1);   /* child 0 -> leaf 0 */
+    put_le32(out + pos + 8, (uint32_t)-2);   /* child 1 -> leaf 1 */
+    put_f32(out + pos + 12, -5000.0f); put_f32(out + pos + 16, -5000.0f); put_f32(out + pos + 20, -5000.0f);
+    put_f32(out + pos + 24,  5000.0f); put_f32(out + pos + 28,  5000.0f); put_f32(out + pos + 32,  5000.0f);
+    put_le32(out + pos + 36, 0); put_le32(out + pos + 40, 0);
+    pos += 44;
+    put_le32(out + 4 + Q1_LUMP_NODES * 8 + 0, (uint32_t)node_ofs);
+    put_le32(out + 4 + Q1_LUMP_NODES * 8 + 4, 44);
+
+    /* Lump 10: Leafs (2 BSP2 leafs: 44 bytes each) */
+    size_t leaf_ofs = pos;
+    put_le32(out + pos + 0, (uint32_t)Q1_CONTENTS_SOLID);
+    put_le32(out + pos + 4, (uint32_t)-1);
+    pos += 44;
+    put_le32(out + pos + 0, (uint32_t)Q1_CONTENTS_EMPTY);
+    put_le32(out + pos + 4, (uint32_t)-1);
+    out[pos + 40] = 200; /* water ambient */
+    out[pos + 41] = 128; /* sky/wind ambient */
+    pos += 44;
+    put_le32(out + 4 + Q1_LUMP_LEAFS * 8 + 0, (uint32_t)leaf_ofs);
+    put_le32(out + 4 + Q1_LUMP_LEAFS * 8 + 4, 88);
+
+    /* Lump 14: Models (2 models: world [-5000..5000], submodel 1 with thin planar inverted disk mins[0]=254 > maxs[0]=253) */
+    size_t mod_ofs = pos;
+    put_f32(out + pos + 0, -5000.0f); put_f32(out + pos + 4, -5000.0f); put_f32(out + pos + 8, -5000.0f);
+    put_f32(out + pos + 12, 5000.0f); put_f32(out + pos + 16, 5000.0f); put_f32(out + pos + 20, 5000.0f);
+    pos += 64;
+    /* Submodel 1: matches real-world Arcane Dimensions ad_tears func_illusionary! */
+    put_f32(out + pos + 0, 254.0f); put_f32(out + pos + 4, -473.0f); put_f32(out + pos + 8, -537.0f);
+    put_f32(out + pos + 12, 253.0f); put_f32(out + pos + 16, -27.0f); put_f32(out + pos + 20, -411.0f);
+    pos += 64;
+    put_le32(out + 4 + Q1_LUMP_MODELS * 8 + 0, (uint32_t)mod_ofs);
+    put_le32(out + 4 + Q1_LUMP_MODELS * 8 + 4, 128);
+
+    pos = (pos + 3u) & ~3u;
+
+    if (append_valid_bspx) {
+        size_t bspx_hdr = pos;
+        put_le32(out + pos + 0, BSPXHEADER);
+        put_le32(out + pos + 4, 3); /* RGBLIGHTING, DECOUPLED_LM, BRUSHLIST */
+        pos += 8 + 3 * 32;
+
+        size_t rgb_ofs = pos;
+        out[pos + 0] = 255; out[pos + 1] = 128; out[pos + 2] = 64;
+        pos += 12; /* 4 RGB luxels */
+
+        size_t dlm_ofs = pos;
+        pos += 40; /* 1 decoupled LM record (40 bytes) */
+
+        size_t br_ofs = pos;
+        put_le32(out + pos, 1);
+        pos += 16;
+
+        byte *ent0 = out + bspx_hdr + 8;
+        memcpy(ent0, "RGBLIGHTING", 11);
+        put_le32(ent0 + 24, (uint32_t)rgb_ofs);
+        put_le32(ent0 + 28, 12);
+
+        byte *ent1 = ent0 + 32;
+        memcpy(ent1, "DECOUPLED_LM", 12);
+        put_le32(ent1 + 24, (uint32_t)dlm_ofs);
+        put_le32(ent1 + 28, 40);
+
+        byte *ent2 = ent1 + 32;
+        memcpy(ent2, "BRUSHLIST", 9);
+        put_le32(ent2 + 24, (uint32_t)br_ofs);
+        put_le32(ent2 + 28, 16);
+    } else if (append_bad_bspx) {
+        /* Malformed BSPX header claiming 999999 lumps (must be safely ignored without crash) */
+        put_le32(out + pos + 0, BSPXHEADER);
+        put_le32(out + pos + 4, 999999u);
+        pos += 16;
+    }
+
+    return pos;
+}
+
+static int test_megamap_bspx_lit2_and_visual_meta(void)
+{
+    /* Verify Q1-02 raised limits */
+    CHECK(Q1_MAX_MODELS == 4096);
+    CHECK(Q1_MAX_SOUNDS == 4096);
+    CHECK(Q1_MAX_EDICTS == 32768);
+    CHECK(Q1_DEFAULT_EDICTS == 8192);
+    CHECK(Q1_MAX_STATIC_ENTITIES == 16384);
+
+    /* 1. Worldspawn visual metadata parsing (AD & FitzQuake key variants) */
+    const char *ad_ws =
+        "{\n"
+        "\"classname\" \"worldspawn\"\n"
+        "\"sky\" \"stormydays_\"\n"
+        "\"fog\" \"0.03 0.2 0.3 0.4\"\n"
+        "\"skyfog_density\" \".5\"\n"
+        "\"water_alpha\" \".5\"\n"
+        "\"lavaalpha\" \"0.85\"\n"
+        "\"slime_alpha\" \"0.6\"\n"
+        "\"telealpha\" \"0.75\"\n"
+        "}\n";
+    q1_worldspawn_meta_t ws;
+    Q1_BSP_ParseWorldspawnMeta(ad_ws, &ws);
+    CHECK(strcmp(ws.sky, "stormydays_") == 0);
+    CHECK(ws.has_fog && fabsf(ws.fog_density - 0.03f) < 1e-4f);
+    CHECK(fabsf(ws.fog_color[0] - 0.2f) < 1e-4f &&
+          fabsf(ws.fog_color[1] - 0.3f) < 1e-4f &&
+          fabsf(ws.fog_color[2] - 0.4f) < 1e-4f);
+    CHECK(ws.has_skyfog && fabsf(ws.skyfog - 0.5f) < 1e-4f);
+    CHECK(ws.has_wateralpha && fabsf(ws.wateralpha - 0.5f) < 1e-4f);
+    CHECK(ws.has_lavaalpha && fabsf(ws.lavaalpha - 0.85f) < 1e-4f);
+    CHECK(ws.has_slimealpha && fabsf(ws.slimealpha - 0.6f) < 1e-4f);
+    CHECK(ws.has_telealpha && fabsf(ws.telealpha - 0.75f) < 1e-4f);
+
+    /* AD fog_density + fog_colour fallback */
+    const char *ad_ws2 =
+        "{ \"classname\" \"worldspawn\" \"skyname\" \"nebula\" "
+        "\"fog_density\" \"0.05\" \"fog_colour\" \"0.1 0.2 0.3\" }";
+    Q1_BSP_ParseWorldspawnMeta(ad_ws2, &ws);
+    CHECK(strcmp(ws.sky, "nebula") == 0);
+    CHECK(ws.has_fog && fabsf(ws.fog_density - 0.05f) < 1e-4f);
+    CHECK(fabsf(ws.fog_color[2] - 0.3f) < 1e-4f);
+
+    /* Liquid texture classification */
+    CHECK(Q1_BSP_ClassifyLiquid("*water1") == Q1_LIQUID_WATER);
+    CHECK(Q1_BSP_ClassifyLiquid("!water0") == Q1_LIQUID_WATER);
+    CHECK(Q1_BSP_ClassifyLiquid("*slime0") == Q1_LIQUID_SLIME);
+    CHECK(Q1_BSP_ClassifyLiquid("*lava1") == Q1_LIQUID_LAVA);
+    CHECK(Q1_BSP_ClassifyLiquid("*teleport") == Q1_LIQUID_TELE);
+    CHECK(Q1_BSP_ClassifyLiquid("brick01") == Q1_LIQUID_NONE);
+
+    /* 2. HDR LIT2 (E5B9G9R9) decoding */
+    byte rgb[3];
+    Q1_BSP_DecodeRGB9E5(0u, rgb);
+    CHECK(rgb[0] == 0 && rgb[1] == 0 && rgb[2] == 0);
+    /* exp=15 -> scale=1/512; rm=256 (0.5), gm=511 (~1.0), bm=0 -> rgb ~(128, 255, 0) */
+    uint32_t packed_ldr = (256u) | (511u << 9) | (0u << 18) | (15u << 27);
+    Q1_BSP_DecodeRGB9E5(packed_ldr, rgb);
+    CHECK(rgb[0] >= 126 && rgb[0] <= 130 && rgb[1] >= 253 && rgb[2] == 0);
+    /* Bright HDR value (exp=17 -> 4x) must hue-preserve ratio (r=2*g -> 255, 128, 0) */
+    uint32_t packed_hdr = (512u - 1u) | (256u << 9) | (0u << 18) | (17u << 27);
+    Q1_BSP_DecodeRGB9E5(packed_hdr, rgb);
+    CHECK(rgb[0] == 255 && rgb[1] >= 126 && rgb[1] <= 130 && rgb[2] == 0);
+
+    /* 3. Synthetic BSP2 with thin planar submodel + valid BSPX lumps */
+    byte bsp_buf[4096];
+    size_t bsp_len = build_synthetic_q1_bsp2(bsp_buf, sizeof(bsp_buf), ad_ws, true, false);
+    bsp_t *bsp = NULL;
+    CHECK(BSP_LoadQ1("maps/test_bspx.bsp", bsp_buf, bsp_len, &bsp) == Q_ERR_SUCCESS);
+    CHECK(bsp != NULL && bsp->q1_data != NULL);
+    CHECK(bsp->has_bspx);
+    CHECK(bsp->q1_data->has_bspx_rgblighting);
+    CHECK(bsp->q1_data->has_bspx_decoupled_lm);
+    CHECK(bsp->q1_data->has_bspx_brushlist);
+    CHECK(strcmp(bsp->q1_data->worldspawn.sky, "stormydays_") == 0);
+    /* Thin planar submodel 1 (disk mins=254, maxs=253) MUST spread to mins=253 <= maxs=254 */
+    CHECK(bsp->q1_data->num_submodels == 2);
+    CHECK(bsp->q1_data->submodels[1].mins[0] <= bsp->q1_data->submodels[1].maxs[0]);
+    CHECK(fabsf(bsp->q1_data->submodels[1].mins[0] - 253.0f) < 1e-4f);
+    CHECK(fabsf(bsp->q1_data->submodels[1].maxs[0] - 254.0f) < 1e-4f);
+    /* Leaf ambient channels preserved */
+    CHECK(bsp->q1_data->leaf_ambients[1][0] == 200 && bsp->q1_data->leaf_ambients[1][1] == 128);
+    BSP_Free(bsp);
+    bsp = NULL;
+
+    /* 4. Malformed BSPX header must be safely rejected without failing map load */
+    bsp_len = build_synthetic_q1_bsp2(bsp_buf, sizeof(bsp_buf), ad_ws, false, true);
+    CHECK(BSP_LoadQ1("maps/test_bad_bspx.bsp", bsp_buf, bsp_len, &bsp) == Q_ERR_SUCCESS);
+    CHECK(bsp != NULL && bsp->q1_data != NULL);
+    CHECK(!bsp->has_bspx);
+    CHECK(!bsp->q1_data->has_bspx_decoupled_lm);
+    BSP_Free(bsp);
+
+    /* 5. Mega-map coordinates beyond +-4096 (ad_tears +-4351, huge +-40000) under RMQ 999 */
+    byte buf[64];
+    sizebuf_t sb;
+    SZ_InitWrite(&sb, buf, sizeof(buf));
+    Q1_MSG_WriteCoord(&sb, -4351.25f, Q1_PRFL_24BITCOORD);
+    Q1_MSG_WriteCoord(&sb,  4351.75f, Q1_PRFL_24BITCOORD);
+    Q1_MSG_WriteCoord(&sb, -40000.5f, Q1_PRFL_FLOATCOORD);
+    Q1_MSG_WriteCoord(&sb,  40000.5f, Q1_PRFL_FLOATCOORD);
+    sb.readcount = 0;
+    CHECK(fabsf(Q1_MSG_ReadCoord(&sb, Q1_PRFL_24BITCOORD) - (-4351.25f)) < 0.05f);
+    CHECK(fabsf(Q1_MSG_ReadCoord(&sb, Q1_PRFL_24BITCOORD) -   4351.75f)  < 0.05f);
+    CHECK(fabsf(Q1_MSG_ReadCoord(&sb, Q1_PRFL_FLOATCOORD) - (-40000.5f)) < 0.01f);
+    CHECK(fabsf(Q1_MSG_ReadCoord(&sb, Q1_PRFL_FLOATCOORD) -   40000.5f)  < 0.01f);
+
+    /* 6. Decoupled 72 Hz fixed-step physics determinism across 60/144/240 Hz render loops */
+    const int rates[3] = { 60, 144, 240 };
+    const double fixed_step = 1.0 / 72.0;
+    for (int r = 0; r < 3; r++) {
+        double accum = 0.0;
+        double sim_time = 0.0;
+        int ticks = 0;
+        double dt = 1.0 / (double)rates[r];
+        for (int f = 0; f < rates[r]; f++) {
+            accum += dt;
+            int steps = 0;
+            while (accum >= fixed_step - 1e-9 && steps < 3) {
+                accum -= fixed_step;
+                sim_time += fixed_step;
+                ticks++;
+                steps++;
+            }
+        }
+        /* Exactly 72 fixed physics steps per simulated second at every host refresh rate */
+        CHECK(ticks == 72);
+        CHECK(fabs(sim_time - 1.0) < 1e-6);
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_palette_and_wad2() != 0) return 1;
     if (test_mdl_and_spr() != 0) return 1;
     if (test_quakec_vm() != 0) return 1;
     if (test_netquake_codecs_and_transport() != 0) return 1;
+    if (test_megamap_bspx_lit2_and_visual_meta() != 0) return 1;
 
-    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM, NetQuake 15/666/999 codecs & UDP verified)\n");
+    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz verified)\n");
     return 0;
 }

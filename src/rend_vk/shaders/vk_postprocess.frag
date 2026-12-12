@@ -179,5 +179,12 @@ void main() {
                            texture(lut_sampler, uv1).rgb, t);
         color.rgb = mix(color.rgb, graded, push_data.lut_params.x);
     }
+    if (push_data.split_params.z > 0.5) {
+        vec2 bp = floor(mod(gl_FragCoord.xy, 4.0));
+        float b2 = mod(bp.x, 2.0) * 2.0 + mod(bp.y, 2.0);
+        float b4 = floor(bp.x * 0.5) * 2.0 + floor(bp.y * 0.5);
+        float d = (mod(b2 * 3.0, 4.0) * 4.0 + mod(b4 * 3.0, 4.0) + 0.5) / 16.0 - 0.5;
+        color.rgb = floor(clamp(color.rgb, 0.0, 1.0) * 31.0 + d + 0.5) / 31.0;
+    }
     out_color = color;
 }

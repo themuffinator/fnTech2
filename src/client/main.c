@@ -3689,11 +3689,26 @@ void CL_Q1_SyncState(bool active, bool demo_playback, int client_num)
     if (client_num >= 0) {
         cl.frame.clientNum = client_num;
     }
+    if (!active) {
+        cl.frame.ps.rdflags &= ~RDF_UNDERWATER;
+        cl.predicted_rdflags &= ~RDF_UNDERWATER;
+    }
     if (state_changed) {
         if (active) {
             Con_Close(true);
         }
         CL_UpdateFrameTimes();
+    }
+}
+
+void CL_Q1_SetUnderwater(bool underwater)
+{
+    if (underwater) {
+        cl.frame.ps.rdflags |= RDF_UNDERWATER;
+        cl.predicted_rdflags |= RDF_UNDERWATER;
+    } else {
+        cl.frame.ps.rdflags &= ~RDF_UNDERWATER;
+        cl.predicted_rdflags &= ~RDF_UNDERWATER;
     }
 }
 

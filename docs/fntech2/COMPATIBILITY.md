@@ -82,6 +82,28 @@ unresolved regressions.
   ([record](2026-12-12-paintball2-support.md)). Interop Direction B (retail
   graphical `paintball2.exe` client blocked on this host inside `ref_pbgl.dll`)
   and Paintball 2 custom `.txt` menus/scoreboard UI remain open.
+- **2026-12-12 (Quake 1 `q1` mega-map limits, `BSPX`/`LIT2`/`.ent`, and visual/audio/`72 Hz` parity — `Q1-02`, `Q1-03`)**:
+  Lifted Q1 mega-map caps with on-demand dynamic allocation (`max_edicts` up to
+  `32768`, PVS-culled static entities up to `16384`, `4096` model/sound
+  precaches, chunked 32 KB signon buffers), added auto-promoting `sv_protocol`
+  (`15 → 666 → 999` RMQ while keeping strict `15` for retail BSP29/explicit
+  `sv_protocol 15`), `scale`/`weaponalpha` wire + render plumbing, thin-submodel
+  `-1/+1` bounds spread (`ad_tears`), bounds-checked `BSPX` (`RGBLIGHTING`,
+  `LIGHTING_E5BGR9`, `DECOUPLED_LM`, `LMSHIFT`, `LIGHTGRID_OCTREE`, `BRUSHLIST`),
+  HDR `LIT2` (`E5B9G9R9`), external `.ent` and `textures/` (+ `_glow`/`_luma`)
+  overrides. Added OpenGL & Vulkan parity for `gl_overbright` (`2x` default /
+  `1x` toggle), pixel-art filtering default, EXP2 fog (`worldspawn`,
+  `Q1_SVC_FOG`, `fog`, `r_skyfog`), 6-face custom skyboxes (`gfx/env/*`),
+  per-map/cvar liquid translucency, Vulkan Q1 inline-bmodel miptex/glowmap/
+  `SURF_ALPHATEST`, portable `r_dither`/`r_scale`, `r_waterwarp`,
+  `q1_r_dlight_shadows`, `scr_sbaralpha`, VFS/loose OGG soundtrack
+  (`OGG_PlayTrackByName`, `cd`/`music`), BSP `leaf_ambients[4]` + underwater
+  OpenAL EFX low-pass, and decoupled fixed `72 Hz` (`sv_ticrate`) physics.
+  Verified on Win64 & Win32 (`14/14` Meson tests each, `71/71` Python tests),
+  live Arcane Dimensions 1.80 (`start`, `ad_sepulcher`, `ad_tears`) on OpenGL &
+  Vulkan with live VK ↔ GL ↔ VK switching, retail `id1` visual features &
+  `demo1`, and `q2`/`q2-test`/`q2re` non-regression
+  ([record](2026-12-12-q1-megamap-and-visual-parity.md)).
 - **2026-12-12 (Retail Quake 1 `q1` full support & OpenGL/Vulkan parity)**:
   Registered the `q1` profile (`base_game = "id1"`, aliases
   `quake`/`quake1`/`id1`, Steam App `2310`, `fntech2_q1.cfg`, QuakeC v6
@@ -233,12 +255,12 @@ unresolved regressions.
 | Gate | Required level | Status | Evidence / blockers |
 | --- | --- | --- | --- |
 | Identity, `id1/` marker probing & startup profile isolation | Unit + Fixture + Live | `PASS` | `q1` profile catalog, aliases, immutability, `id1/pak0.pak` and loose `id1/gfx.wad`+`progs.dat` marker probing, mixed `id1/`+`baseq2/` ambiguity rejection, `fntech2_q1.cfg` isolation, and `fntech2-launcher` Steam App `2310` discovery + emblem verified in `game_profile_tests`, `launcher_core_tests`, and [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md). |
-| Filesystem, `.pak` & WAD2/BSP29/MDL/SPR assets | Unit + Fixture + Live | `PASS` | Retail `id1`, `hipnotic`, `rogue`, and `E:\Games\Quake` `PAK0.PAK`/`PAK1.PAK` mounting, `gfx/palette.lmp`, `gfx.wad`, `.lmp`, BSP29/`2PSB`/`BSP2`, MDL `IDPO` v6, SPR `IDSP` v1, and standalone `maps/b_*.bsp` items (plus malformed input rejection) verified in `q1_compat_tests` and [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md). |
-| QuakeC v6 VM (`progs.dat`) & mission packs (`hipnotic`, `rogue`) | Build (x64/x86) + Unit + Live | `PASS` | 64-bit-safe QuakeC v6 VM (`67` opcodes, `78` builtins, runaway-loop abort) verified on both `win64-dev` and `win32-dev` in `q1_compat_tests` and live against retail `id1/progs.dat`, `hipnotic/progs.dat` (`hip1m1`, `353` edicts), and `rogue/progs.dat` (`r1m1`, `290` edicts) in [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md). |
-| Wire protocol (`15`/`666`/`999`) & multiplayer interop | Unit + Live + Interop | `PARTIAL` | NetQuake `15`/`666`/`999` codecs, loopback, `fntech2.ded` ↔ `fntech2` UDP `26015`, and bidirectional Protocol `15` live interop with `QuakeSpasm-Spiked` 0.93.2 verified in [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md). Interactive desktop interop directly against 1997 `Winquake.exe` remains open. |
+| Filesystem, `.pak` & WAD2/BSP29/MDL/SPR assets | Unit + Fixture + Live | `PASS` | Retail `id1`, `hipnotic`, `rogue`, `E:\Games\Quake` `PAK0.PAK`/`PAK1.PAK`, and Arcane Dimensions 1.80 (`ad/pak0..2.pak`) mounting; `gfx/palette.lmp`, `gfx.wad`, `.lmp`, BSP29/`2PSB`/`BSP2`, bounds-checked `BSPX`, `.lit` & HDR `LIT2`, external `.ent` and `textures/` (`_glow`/`_luma`), MDL `IDPO` v6, SPR `IDSP` v1, and standalone `maps/b_*.bsp` items (plus malformed input rejection) verified in `q1_compat_tests`, [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md), and [2026-12-12 Q1 mega-map & visual parity](2026-12-12-q1-megamap-and-visual-parity.md). |
+| QuakeC v6 VM (`progs.dat`) & mission packs (`hipnotic`, `rogue`) | Build (x64/x86) + Unit + Live | `PASS` | 64-bit-safe QuakeC v6 VM (`67` opcodes, `78` builtins, runaway-loop abort, fixed `72 Hz` physics) verified on both `win64-dev` and `win32-dev` in `q1_compat_tests` and live against retail `id1/progs.dat`, `hipnotic/progs.dat` (`hip1m1`, `353` edicts), `rogue/progs.dat` (`r1m1`, `290` edicts), and Arcane Dimensions 1.80 (`ad_sepulcher` `3727/18574` edicts, `ad_tears` `3466/8956` edicts) in [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md) and [2026-12-12 Q1 mega-map & visual parity](2026-12-12-q1-megamap-and-visual-parity.md). |
+| Wire protocol (`15`/`666`/`999`) & multiplayer interop | Unit + Live + Interop | `PARTIAL` | NetQuake `15`/`666`/`999` codecs, auto-promoting local `15 → 666 → 999` (RMQ) with chunked signon buffers & `scale`/`weaponalpha`, loopback, `fntech2.ded` ↔ `fntech2` UDP `26015`, and bidirectional Protocol `15` live interop with `QuakeSpasm-Spiked` 0.93.2 verified in [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md) and [2026-12-12 Q1 mega-map & visual parity](2026-12-12-q1-megamap-and-visual-parity.md). Interactive desktop interop directly against 1997 `Winquake.exe` remains open. |
 | Demo playback & recording (`.dem`) | Fixture + Live | `PASS` | Retail `demo1.dem` (`the Necropolis`) on OpenGL & Vulkan and `record` → `stop` → `playdemo` round-trip (`testrec.dem`) verified in [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md). |
 | Savegames (`.sav`, `SAVEGAME_VERSION = 5`) & campaign | Live + Interop | `PARTIAL` | Cross-process `save`/`load` round-trip and bidirectional `.sav` exchange with `QuakeSpasm-Spiked` 0.93.2 verified in [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md). Full 4-episode + mission-pack playthroughs remain open. |
-| Rendering (OpenGL & Vulkan), HUD, menus & audio | Live | `PARTIAL` | Visual OpenGL & Vulkan parity (`start`, `e1m1`, `dm1`, `demo1`, `hipnotic`, `rogue`, fullbright glowmaps, 2-layer sky, `gfx.wad` Status Bar, retail `gfx/*.lmp` Menus), live GL ↔ VK ↔ GL switching, and OpenAL Soft WASAPI init verified in [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md). Subjective physical audio listening and controller checks remain open. |
+| Rendering (OpenGL & Vulkan), HUD, menus & audio | Live | `PARTIAL` | Visual OpenGL & Vulkan parity on retail `id1`/`hipnotic`/`rogue` and Arcane Dimensions 1.80 (`start`, `ad_sepulcher`, `ad_tears`), `2x` `gl_overbright`, pixel-art preset, EXP2 fog, 6-face custom skyboxes, liquid alpha, Vulkan Q1 inline-bmodel miptex/glowmap/`SURF_ALPHATEST`, portable `r_dither`/`r_scale`, live GL ↔ VK ↔ GL switching, VFS/loose OGG music, `leaf_ambients`, and underwater EFX verified in [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md) and [2026-12-12 Q1 mega-map & visual parity](2026-12-12-q1-megamap-and-visual-parity.md). Subjective physical audio listening and controller checks remain open. |
 
 ## Quake II (`q2`) gate matrix
 

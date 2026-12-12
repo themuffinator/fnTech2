@@ -1861,8 +1861,9 @@ static void VK_UI_UnregisterAnisotropyCvars(void)
 
 static void VK_UI_RegisterTextureFilterCvars(void)
 {
+    const char *default_filter = Com_GameIsQ1() ? "GL_NEAREST_MIPMAP_LINEAR" : "GL_LINEAR_MIPMAP_LINEAR";
     vk_gl_texturemode_legacy = Cvar_Get("gl_texturemode",
-                                        "GL_LINEAR_MIPMAP_LINEAR",
+                                        default_filter,
                                         CVAR_ARCHIVE);
     r_texture_filter = Cvar_Get("r_texture_filter",
                                 vk_gl_texturemode_legacy->string,
@@ -4678,6 +4679,31 @@ qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *
     }
 
     return VK_UI_CreateImage(resolved_name, type, flags, width, height, pic);
+}
+
+void VK_UI_AttachGlowmapPath(qhandle_t base_handle, const char *glow_path)
+{
+    vk_ui_image_t *base = VK_UI_ImageForHandle(base_handle);
+    if (!base || base->internal_glowmap || base->glow_image ||
+        !glow_path || !glow_path[0] ||
+        !vk_r_glowmaps || !vk_r_glowmaps->integer ||
+        base->type == IT_PIC || base->type == IT_FONT) {
+        return;
+    }
+
+    qhandle_t glow_handle = VK_UI_RegisterImage(glow_path, base->type,
+                                                (base->flags & IF_REPEAT) | IF_KEEP_EXTENSION | IF_OPTIONAL);
+    if (!glow_handle || glow_handle == base_handle) {
+        return;
+    }
+
+    base = VK_UI_ImageForHandle(base_handle);
+    if (!base) {
+        return;
+    }
+    base->glow_image = glow_handle;
+    vkDeviceWaitIdle(vk_ui.ctx->device);
+    VK_UI_UpdateDescriptorSet(base);
 }
 
 void VK_UI_AttachRawGlowmap(qhandle_t base_handle, int width, int height, const byte *glow_rgba)

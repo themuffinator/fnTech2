@@ -24,6 +24,7 @@ Copyright (C) 2026
 #include "format/skm.h"
 #include "format/sp2.h"
 #include "q1/q1_bsp.h"
+#include "q1/q1_client.h"
 #include "q1/q1_model.h"
 
 #include <math.h>
@@ -5411,12 +5412,58 @@ static bool VK_Entity_GetBspFaceTexture(const bsp_t *bsp, const mface_t *face,
         flags |= IF_TURBULENT;
     }
 
-    char path[MAX_QPATH];
-    if (Q_concat(path, sizeof(path), "textures/", face->texinfo->name, ".wal") >= sizeof(path)) {
-        return false;
-    }
+    qhandle_t handle = 0;
+    int tex_w = 0;
+    int tex_h = 0;
+    bool q1_is_fence = false;
 
-    qhandle_t handle = VK_UI_RegisterImage(path, IT_WALL, flags);
+    if (bsp->q1_data) {
+        const q1_bsp_data_t *q1 = bsp->q1_data;
+        int mt_idx = q1->texinfo_miptex ? q1->texinfo_miptex[tex_index] : -1;
+        const q1_miptex_t *mt = (mt_idx >= 0 && mt_idx < q1->num_miptex)
+                                    ? &q1->miptex[mt_idx] : NULL;
+        if (!mt || !mt->rgba) {
+            return false;
+        }
+        q1_is_fence = mt->is_fence;
+        if (mt->is_fence) {
+            flags &= ~IF_OPAQUE;
+            flags |= IF_TRANSPARENT;
+        }
+        if (mt->is_warp) {
+            flags |= IF_TURBULENT;
+        }
+        char path[MAX_QPATH];
+        Q_snprintf(path, sizeof(path), "*q1tex_%08x_%d_%s",
+                   bsp->checksum, mt_idx, mt->name);
+        int reg_w = (mt->is_sky && mt->width == 256 && mt->height == 128) ? 128 : mt->width;
+        int reg_h = (mt->is_sky && mt->width == 256 && mt->height == 128) ? 128 : mt->height;
+        byte *reg_px = (mt->is_sky && mt->width == 256 && mt->height == 128)
+                           ? (mt->rgba + 128 * 128 * 4) : mt->rgba;
+        if (!mt->is_sky && mt->ext_path[0]) {
+            handle = VK_UI_RegisterImage(mt->ext_path, IT_WALL,
+                                         flags | IF_KEEP_EXTENSION | IF_OPTIONAL);
+        }
+        if (!handle) {
+            handle = VK_UI_RegisterRawImage(path, reg_w, reg_h, reg_px, IT_WALL, flags);
+        }
+        if (handle) {
+            if (mt->ext_glow_path[0]) {
+                VK_UI_AttachGlowmapPath(handle, mt->ext_glow_path);
+            } else if (mt->glow_rgba) {
+                VK_UI_AttachRawGlowmap(handle, mt->width, mt->height, mt->glow_rgba);
+            }
+        }
+        tex_w = mt->width;
+        tex_h = mt->height;
+    } else {
+        char path[MAX_QPATH];
+        if (Q_concat(path, sizeof(path), "textures/", face->texinfo->name, ".wal") >= sizeof(path)) {
+            return false;
+        }
+
+        handle = VK_UI_RegisterImage(path, IT_WALL, flags);
+    }
     if (!handle) {
         return false;
     }
@@ -5426,11 +5473,11 @@ static bool VK_Entity_GetBspFaceTexture(const bsp_t *bsp, const mface_t *face,
         return false;
     }
 
-    int tex_w = 0;
-    int tex_h = 0;
-    if (!VK_UI_GetPicSize(&tex_w, &tex_h, handle) || tex_w <= 0 || tex_h <= 0) {
-        tex_w = 64;
-        tex_h = 64;
+    if (tex_w <= 0 || tex_h <= 0) {
+        if (!VK_UI_GetPicSize(&tex_w, &tex_h, handle) || tex_w <= 0 || tex_h <= 0) {
+            tex_w = 64;
+            tex_h = 64;
+        }
     }
 
     if (out_inv_w) {
@@ -5444,7 +5491,8 @@ static bool VK_Entity_GetBspFaceTexture(const bsp_t *bsp, const mface_t *face,
     vk_entity.bmodel_texture_sets[tex_index] = set;
     vk_entity.bmodel_texture_inv_sizes[tex_index][0] = 1.0f / (float)tex_w;
     vk_entity.bmodel_texture_inv_sizes[tex_index][1] = 1.0f / (float)tex_h;
-    vk_entity.bmodel_texture_transparent[tex_index] = VK_UI_IsImageTransparent(handle);
+    vk_entity.bmodel_texture_transparent[tex_index] =
+        q1_is_fence || VK_UI_IsImageTransparent(handle);
     if (out_is_transparent) {
         *out_is_transparent = vk_entity.bmodel_texture_transparent[tex_index];
     }
@@ -5610,9 +5658,21 @@ static bool VK_Entity_EnsureBspGpuGeometry(const bsp_t *bsp)
         if (face->drawflags & DSURF_PLANEBACK) {
             VectorInverse(face_normal);
         }
-        const float face_alpha = (surf_flags & SURF_TRANS33)
+        float face_alpha = (surf_flags & SURF_TRANS33)
             ? (84.0f / 255.0f)
             : (surf_flags & SURF_TRANS66) ? (168.0f / 255.0f) : 1.0f;
+        if (bsp->q1_data && (surf_flags & SURF_WARP) && !(surf_flags & SURF_TRANS_MASK)) {
+            int ti = (int)(face->texinfo - bsp->texinfo);
+            int mt_idx = (ti >= 0 && ti < bsp->numtexinfo && bsp->q1_data->texinfo_miptex)
+                             ? bsp->q1_data->texinfo_miptex[ti] : -1;
+            q1_liquid_type_t lt = (mt_idx >= 0 && mt_idx < bsp->q1_data->num_miptex)
+                                      ? bsp->q1_data->miptex[mt_idx].liquid_type
+                                      : Q1_LIQUID_WATER;
+            float la = Q1_CL_LiquidAlpha(lt);
+            if (la < 0.99f) {
+                face_alpha = min(face_alpha, la);
+            }
+        }
 
         for (int j = 1; j < face->numsurfedges - 1; j++) {
             if (surfedges[j].edge >= (uint32_t)bsp->numedges ||
@@ -5783,7 +5843,18 @@ static bool VK_Entity_AddGpuBspModel(const entity_t *ent, const refdef_t *fd,
             continue;
         }
         float face_alpha = entity_alpha;
-        if (surf_flags & SURF_TRANS33) {
+        if (bsp->q1_data && (surf_flags & SURF_WARP) && !(surf_flags & SURF_TRANS_MASK)) {
+            int ti = (int)(face->texinfo - bsp->texinfo);
+            int mt_idx = (ti >= 0 && ti < bsp->numtexinfo && bsp->q1_data->texinfo_miptex)
+                             ? bsp->q1_data->texinfo_miptex[ti] : -1;
+            q1_liquid_type_t lt = (mt_idx >= 0 && mt_idx < bsp->q1_data->num_miptex)
+                                      ? bsp->q1_data->miptex[mt_idx].liquid_type
+                                      : Q1_LIQUID_WATER;
+            float la = Q1_CL_LiquidAlpha(lt);
+            if (la < 0.99f) {
+                face_alpha = min(face_alpha, la);
+            }
+        } else if (surf_flags & SURF_TRANS33) {
             face_alpha = min(face_alpha, 0.33f);
         } else if (surf_flags & SURF_TRANS66) {
             face_alpha = min(face_alpha, 0.66f);
@@ -5936,7 +6007,18 @@ static bool VK_Entity_AddBspModel(const entity_t *ent, const refdef_t *fd, const
         }
 
         float alpha_f = VK_Entity_Alpha(ent);
-        if (surf_flags & SURF_TRANS33) {
+        if (bsp->q1_data && (surf_flags & SURF_WARP) && !(surf_flags & SURF_TRANS_MASK)) {
+            int ti = (int)(face->texinfo - bsp->texinfo);
+            int mt_idx = (ti >= 0 && ti < bsp->numtexinfo && bsp->q1_data->texinfo_miptex)
+                             ? bsp->q1_data->texinfo_miptex[ti] : -1;
+            q1_liquid_type_t lt = (mt_idx >= 0 && mt_idx < bsp->q1_data->num_miptex)
+                                      ? bsp->q1_data->miptex[mt_idx].liquid_type
+                                      : Q1_LIQUID_WATER;
+            float la = Q1_CL_LiquidAlpha(lt);
+            if (la < 0.99f) {
+                alpha_f = min(alpha_f, la);
+            }
+        } else if (surf_flags & SURF_TRANS33) {
             alpha_f = min(alpha_f, 0.33f);
         } else if (surf_flags & SURF_TRANS66) {
             alpha_f = min(alpha_f, 0.66f);
