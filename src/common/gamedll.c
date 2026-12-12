@@ -112,9 +112,12 @@ static void *LoadGameLibraryForProfile(const fntech2_game_profile_t *profile,
             return lib;
     }
 
-    // Standalone AQtion multi-platform distributions may place game binaries
-    // under action/<platform>/ (e.g. action/win64/gamex86_64.dll).
-    if (profile && profile->module_abi == FNTECH2_MODULE_ABI_AQTION && gamedir && gamedir[0]) {
+    // Standalone AQtion and D-Day multi-platform distributions may place game
+    // binaries under <base_game>/<platform>/ (e.g. action/win64/gamex86_64.dll).
+    if (profile &&
+        (profile->module_abi == FNTECH2_MODULE_ABI_AQTION ||
+         profile->module_abi == FNTECH2_MODULE_ABI_DDAY) &&
+        gamedir && gamedir[0]) {
         const char *plat = AqtionPlatformSubdir();
         if (plat) {
             char sub[MAX_OSPATH];
@@ -202,16 +205,19 @@ static void ReportArchitectureMismatchHint(const fntech2_game_profile_t *profile
         }
     }
 
-    if (profile->id == FNTECH2_PROFILE_AQTION && gamedir && gamedir[0]) {
-        const char *const aqtion_bins[] = {
+    if ((profile->id == FNTECH2_PROFILE_AQTION || profile->id == FNTECH2_PROFILE_DDAY) &&
+        gamedir && gamedir[0]) {
+        const char *const multi_bins[] = {
             "gamex64.dll",
+            "gamex86_64.real.dll",
+            "gamex86.real.dll",
             "win64" PATH_SEP_STRING "gamex86_64.dll",
             "win32" PATH_SEP_STRING "gamex86.dll"
         };
-        for (size_t k = 0; k < q_countof(aqtion_bins); k++) {
+        for (size_t k = 0; k < q_countof(multi_bins); k++) {
             if (Q_concat(retail_path, sizeof(retail_path), libdir,
                          PATH_SEP_STRING, gamedir, PATH_SEP_STRING,
-                         aqtion_bins[k]) < sizeof(retail_path)) {
+                         multi_bins[k]) < sizeof(retail_path)) {
                 ReportMismatchForFile(profile, profile, retail_path);
             }
         }

@@ -1,8 +1,9 @@
 # fnTech2 compatibility ledger
 
-All seven registered profiles (`q2`, `q2-demo`, `q2-test`, `q2re`,
-`gravitybone`, `tfol`, `aqtion`) are accessible in every build. Experimental
-status describes incomplete compatibility evidence, not a startup restriction.
+All eight registered profiles (`q2`, `q2-demo`, `q2-test`, `q2re`,
+`gravitybone`, `tfol`, `aqtion`, `dday`) are accessible in every build.
+Experimental status describes incomplete compatibility evidence, not a startup
+restriction.
 Native-module architecture requirements (32-bit x86 vs 64-bit x64) and every
 open compatibility gate remain in force.
 
@@ -21,6 +22,7 @@ immutable startup profiles:
 | Gravity Bone (2008 Blendo Games / KMQuake2) | `gravitybone` (`gb`) | Playable (Win32 x86 native retail `kmq2gamex86.dll`). Live-verified on OpenGL & Vulkan (`parlo1`, `hof1`, `b01.roq+hof1`, `music/elena.ogg`, `menu_main`, HUD, `.script` materials, in-session save/load); full end-to-end playthrough & audio balance gates remain `PARTIAL`. |
 | Thirty Flights of Loving (2012 Blendo Games / KMQuake2) | `tfol` (`thirtyflightsofloving`) | ABI-verified (Win64 x64 59-import probe DLL + unit tests + launcher discovery). Awaiting live retail TFoL asset & campaign verification against a user-supplied installation. |
 | AQtion (Action Quake 2 Standalone / Steam App `1978800`) | `aqtion` (`aq2`, `action`) | Playable (Win64 `gamex86_64.dll` & Win32 `gamex86.dll` via AQ2-TNG ABI). Live-verified standalone `action/` `base_game` on Win64 & Win32 OpenGL, `action/win64/` subfolder lookup, `teamplay 1` menu, `aq2rtx.pkz` MD3 viewmodels, and Win64 Protocol `36` MP; Steam AQtion content pack & Vulkan re-check remain `PARTIAL`. |
+| D-Day: Normandy (Standalone WWII Q2PRO FPS) | `dday` (`dday-normandy`, `normandy`) | Playable (Win64 `gamex86_64.dll` / `.real.dll` & Win32 `gamex86.dll` via `InFerYes/dday` ABI). Live-verified standalone `dday/` `base_game` on Win64 OpenGL & native Vulkan and Win32 OpenGL, `dday/ents/*.ent` & `dday/motd.txt` scoped CWD loading, Team & Class menus, and Win64 Protocol `36` MP; full upstream `DDaynormandyFPS` asset pack & public servers remain `PARTIAL`. |
 
 **Full unified compatibility across all four initial profiles is not yet
 complete** (`q2-test` has closed its profile gates on Windows x86, while `q2`,
@@ -53,6 +55,23 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-12 (D-Day: Normandy standalone support)**: Registered the `dday`
+  profile (`base_game = "dday"`, aliases `dday-normandy`/`ddaynormandy`/
+  `normandy`, x64/x86/Linux/macOS classic API v3 modules with upstream
+  `game<arch>.real.<ext>` and `dday/<platform>/` fallback, Protocol `36` Q2PRO),
+  added `ClassifyDDayDir()` standalone probing (preserving classic Q2+`dday/`
+  installs as `q2` and flagging mixed `action/`+`dday/` as ambiguous),
+  extended `game3_proxy` `longjmp`-safe scoped `basedir` CWD handling across
+  all D-Day lifecycle hooks (`dday/motd.txt`, `dday/ents/*.ent`, `campaigns/`,
+  `navigation/`), generalized dynamic `maps/*.bsp` `mapdb` fallback, and added
+  the WWII Allied star launcher emblem (`EmblemKind::DDay`). Verified clean
+  `win32-dev` (`-Dwerror=true`) and `win64-dev` builds (`12/12` Meson tests
+  each + `71/71` Python tests), live Win64 & Win32 dedicated (`gamex86_64.dll`,
+  `gamex86_64.real.dll`, `gamex86.dll`), Win64 OpenGL & native Vulkan Team/Class
+  menus and `dday/motd.txt`, Win32 OpenGL `base1` + bots, live Win64 Protocol
+  `36` client/server play (`0` redundant `FS_Restart`), and `aqtion`/`q2`/`q2re`
+  non-regression ([record](2026-12-12-dday-support.md)). Full upstream
+  `DDaynormandyFPS` asset pack and public D-Day server interop remain open.
 - **2026-12-12 (AQtion / Action Quake 2 standalone support & generalized
   non-`baseq2` base-game architecture)**: Registered the `aqtion` profile
   (`base_game = "action"`, aliases `aq2`/`action`/`actionquake2`, Steam App
@@ -227,3 +246,13 @@ unresolved regressions.
 | Native module ABI (`gamex86_64.dll` / `gamex86.dll` via `game3_proxy`) | Build (x64/x86) + Live | `PASS` | Real compiled GPL `aq2-tng` v2.81 `gamex86_64.dll` (Win64), `action/win64/gamex86_64.dll`, and `gamex86.dll` (Win32) executed cleanly with `GMF_CLIENTNUM`, `10 Hz` default `sv_fps`, and scoped `basedir` CWD for `action/action.ini` in [2026-12-12 AQtion support](2026-12-12-aqtion-support.md). |
 | Wire protocol (`36` Q2PRO / `35` / `34`) & multiplayer interop | Live + Interop | `PARTIAL` | Live Win64 dedicated server (`UDP 27996`, `gamedir = action`, Protocol `36`) ↔ Win64 client connection, live chat, and zero redundant `FS_Restart` verified in [2026-12-12 AQtion support](2026-12-12-aqtion-support.md). Public Steam AQtion server interop remains open. |
 | Rendering, HUD, menus & audio | Live | `PARTIAL` | Win64 & Win32 OpenGL (`base1`, `q2dm1`, AQ2-TNG v2.81 Team Selection Menu, `aq2rtx.pkz` MD3 viewmodels, AQ2 HUD, OpenAL Soft WASAPI) verified in [2026-12-12 AQtion support](2026-12-12-aqtion-support.md). Official Steam AQtion asset pack and Vulkan screenshot verification remain open. |
+
+## D-Day: Normandy (`dday`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, `dday/` marker probing & startup profile isolation | Unit + Fixture + Live | `PASS` | `dday` profile catalog, `dday/` loose & `.pak`/`.pkz` probing without colliding with classic Q2+`dday/` installs, `action/`+`dday/` ambiguity rejection, `fntech2_dday.cfg` isolation, and `fntech2-launcher` local discovery & WWII star emblem verified in `game_profile_tests`, `launcher_core_tests`, and [2026-12-12 D-Day support](2026-12-12-dday-support.md). |
+| Standalone `dday/` filesystem & archive precedence (`.pak`, `.pkz`) | Fixture + Live | `PASS` | `FS_BaseGame()` / `FS_ServerGameDir()` mounting standalone `dday/` (zero `baseq2/` folder), `.pak`/`.pkz` admission, corrupt `.pak` rejection, and dynamic `maps/*.bsp` `mapdb` fallback verified on Win64 & Win32 in [2026-12-12 D-Day support](2026-12-12-dday-support.md). |
+| Native module ABI (`gamex86_64.dll` / `.real.dll` / `gamex86.dll` via `game3_proxy`) | Build (x64/x86) + Live | `PASS` | Real compiled GPL `InFerYes/dday` `gamex86_64.dll` (Win64), `gamex86_64.real.dll` fallback, and `gamex86.dll` (Win32) executed cleanly with `10 Hz` default `sv_fps` and scoped `basedir` CWD (`dday/ents/*.ent`, `dday/motd.txt`) in [2026-12-12 D-Day support](2026-12-12-dday-support.md). |
+| Wire protocol (`36` Q2PRO / `35` / `34`) & multiplayer interop | Live + Interop | `PARTIAL` | Live Win64 dedicated server (`UDP 27988`, `gamedir = dday`, Protocol `36`) ↔ Win64 client connection, Axis Infantry join, live chat, and `0` redundant `FS_Restart` verified in [2026-12-12 D-Day support](2026-12-12-dday-support.md). Public D-Day server interop remains open. |
+| Rendering (OpenGL & Vulkan), HUD, menus & audio | Live | `PARTIAL` | Win64 OpenGL & native Vulkan parity (`q2dm1`, `D-DAY: NORMANDY` Team & Class menus, `dday/motd.txt`, live HUD), Win32 OpenGL (`base1` + `bots 2`), and OpenAL Soft WASAPI verified in [2026-12-12 D-Day support](2026-12-12-dday-support.md). Full upstream standalone `DDaynormandyFPS` WWII asset pack verification remains open. |

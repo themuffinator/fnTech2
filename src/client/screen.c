@@ -1173,9 +1173,9 @@ static void ch_color_changed(cvar_t *self)
 static void scr_crosshair_changed(cvar_t *self)
 {
     if (self->integer > 0) {
-        int flags = IF_PERMANENT | ((Com_GameIsQ2Test() || Com_GameIsAQtion()) ? IF_OPTIONAL : 0);
+        int flags = IF_PERMANENT | ((Com_GameIsQ2Test() || Com_GameIsAQtion() || Com_GameIsDDay()) ? IF_OPTIONAL : 0);
         scr.crosshair_pic = R_RegisterImage(va("ch%i", self->integer), IT_PIC, flags);
-        if (!scr.crosshair_pic && (Com_GameIsBlendo() || Com_GameIsAQtion()) && self->integer != 1)
+        if (!scr.crosshair_pic && (Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay()) && self->integer != 1)
             scr.crosshair_pic = R_RegisterImage("ch1", IT_PIC, flags);
         ch_scale_changed(ch_scale);
     } else {

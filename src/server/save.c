@@ -54,7 +54,8 @@ static bool is_classic_retail_profile(void)
     return profile && (profile->id == FNTECH2_PROFILE_Q2 ||
                        profile->id == FNTECH2_PROFILE_Q2_DEMO ||
                        profile->id == FNTECH2_PROFILE_Q2_TEST ||
-                       profile->id == FNTECH2_PROFILE_AQTION);
+                       profile->id == FNTECH2_PROFILE_AQTION ||
+           profile->id == FNTECH2_PROFILE_DDAY);
 }
 
 static bool use_classic_retail_savegames(void)

@@ -262,27 +262,17 @@ static bool MapDB_PopulateBlendoFallback(fntech2_profile_id_t profile_id)
 	return true;
 }
 
-static bool MapDB_PopulateAqtionFallback(void)
+static bool MapDB_PopulateStandaloneMapsFallback(const char *ep_id,
+                                                 const char *ep_name,
+                                                 const char *short_name,
+                                                 const classic_mapdb_entry_t *default_maps,
+                                                 size_t num_default_maps,
+                                                 const char *default_cmd)
 {
-	static const classic_mapdb_entry_t default_maps[] = {
-		{ "urban",      "Urban",          1 },
-		{ "jungle1",    "Jungle",         2 },
-		{ "actcity2",   "Action City 2",  3 },
-		{ "teamjungle", "Team Jungle",    4 },
-		{ "cliff",      "Cliff",          5 },
-		{ "tjt",        "Tokyo Jungle",   6 },
-		{ "urban2",     "Urban 2",        7 },
-		{ "city",       "City",           8 },
-	};
-
-	const char *ep_id = "action";
-	const char *ep_name = "AQtion";
-	const char *short_name = "AQ2";
-
 	int fs_count = 0;
 	void **bsp_files = FS_ListFiles("maps", ".bsp", 0, &fs_count);
 
-	size_t out_count = (bsp_files && fs_count > 0) ? (size_t)fs_count : q_countof(default_maps);
+	size_t out_count = (bsp_files && fs_count > 0) ? (size_t)fs_count : num_default_maps;
 	if (out_count > 128)
 		out_count = 128;
 
@@ -316,7 +306,7 @@ static bool MapDB_PopulateAqtionFallback(void)
 	} else {
 		if (bsp_files)
 			FS_FreeList(bsp_files);
-		Q_strlcpy(mapdb.episodes[0].command, "map urban", sizeof(mapdb.episodes[0].command));
+		Q_strlcpy(mapdb.episodes[0].command, default_cmd, sizeof(mapdb.episodes[0].command));
 		for (size_t i = 0; i < out_count; i++) {
 			mapdb_map_t *m = &mapdb.maps[i];
 			Q_strlcpy(m->bsp, default_maps[i].bsp, sizeof(m->bsp));
@@ -330,8 +320,40 @@ static bool MapDB_PopulateAqtionFallback(void)
 		}
 	}
 
-	Com_DPrintf("Loaded AQtion mapdb fallback (%zu maps)\n", mapdb.num_maps);
+	Com_DPrintf("Loaded %s mapdb fallback (%zu maps)\n", ep_name, mapdb.num_maps);
 	return true;
+}
+
+static bool MapDB_PopulateAqtionFallback(void)
+{
+	static const classic_mapdb_entry_t default_maps[] = {
+		{ "urban",      "Urban",          1 },
+		{ "jungle1",    "Jungle",         2 },
+		{ "actcity2",   "Action City 2",  3 },
+		{ "teamjungle", "Team Jungle",    4 },
+		{ "cliff",      "Cliff",          5 },
+		{ "tjt",        "Tokyo Jungle",   6 },
+		{ "urban2",     "Urban 2",        7 },
+		{ "city",       "City",           8 },
+	};
+	return MapDB_PopulateStandaloneMapsFallback("action", "AQtion", "AQ2",
+	                                            default_maps, q_countof(default_maps), "map urban");
+}
+
+static bool MapDB_PopulateDDayFallback(void)
+{
+	static const classic_mapdb_entry_t default_maps[] = {
+		{ "dday1",   "Omaha Beach (DDay 1)", 1 },
+		{ "dday2",   "DDay 2",               2 },
+		{ "dday3",   "DDay 3",               3 },
+		{ "dday4",   "DDay 4",               4 },
+		{ "dday5",   "DDay 5",               5 },
+		{ "inland1", "Inland 1",             6 },
+		{ "invade1", "Invade 1",             7 },
+		{ "soviet1", "Soviet 1",             8 },
+	};
+	return MapDB_PopulateStandaloneMapsFallback("dday", "D-Day: Normandy", "DDAY",
+	                                            default_maps, q_countof(default_maps), "map dday1");
 }
 
 static void MapDB_PopulateClassicFallback(void)
@@ -343,6 +365,10 @@ static void MapDB_PopulateClassicFallback(void)
 	}
 	if (profile_id == FNTECH2_PROFILE_AQTION || (fs_game && !Q_stricmp(fs_game->string, "action"))) {
 		MapDB_PopulateAqtionFallback();
+		return;
+	}
+	if (profile_id == FNTECH2_PROFILE_DDAY || (fs_game && !Q_stricmp(fs_game->string, "dday"))) {
+		MapDB_PopulateDDayFallback();
 		return;
 	}
 

@@ -188,6 +188,14 @@ void MakeAqtion(const stdfs::path &root)
     });
 }
 
+void MakeDDay(const stdfs::path &root)
+{
+    WritePak(root / "dday" / "pak0.pak", {
+        { "maps/dday1.bsp", "IBSP" },
+        { "pics/a_m1.pcx", "PCX" },
+    });
+}
+
 const Installation *FindGroup(const std::vector<Installation> &list, const char *group)
 {
     for (const Installation &installation : list) {
@@ -213,11 +221,12 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 7);
+    CHECK(Com_GameManagerProfileCount() == 8);
     CHECK(ModDisplayName("xatrix") == "The Reckoning (xatrix)");
     CHECK(ModDisplayName("rogue") == "Ground Zero (rogue)");
     CHECK(ModDisplayName("ctf") == "Threewave CTF (ctf)");
     CHECK(ModDisplayName("action") == "Action Quake 2 (action)");
+    CHECK(ModDisplayName("dday") == "D-Day: Normandy (dday)");
     CHECK(ModDisplayName("custom") == "custom");
 
     // Steam Quake 2 layout: classic Q2 at root + Q2RE in rerelease/ child
@@ -248,6 +257,11 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     const auto aqProbes = ProbeFolder(aqtionDir);
     CHECK(aqProbes.size() == 1 && aqProbes[0].markers == FNTECH2_MARKER_AQTION);
 
+    const stdfs::path ddayDir = scratch / "DDayNormandy";
+    MakeDDay(ddayDir);
+    const auto ddayProbes = ProbeFolder(ddayDir);
+    CHECK(ddayProbes.size() == 1 && ddayProbes[0].markers == FNTECH2_MARKER_DDAY);
+
     DiscoveryOptions opts;
     opts.scanStores = false;
     opts.scanCommonFolders = false;
@@ -260,6 +274,7 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(FindGroup(res.installations, "gravitybone") != nullptr);
     CHECK(FindGroup(res.installations, "tfol") != nullptr);
     CHECK(FindGroup(res.installations, "aqtion") != nullptr);
+    CHECK(FindGroup(res.installations, "dday") != nullptr);
 
     const Installation *q2Inst = FindGroup(res.installations, "q2");
     const auto mods = FindMods(*q2Inst, Com_GameManagerFindProfile("q2"));
@@ -320,6 +335,6 @@ int main()
     TestLaunchAndSettings(scratch);
 
     stdfs::remove_all(scratch, ec);
-    std::printf("launcher_core_tests: PASS (JSON, VDF, discovery, Q2/Q2RE/Q2Test/GB/TFoL/AQtion probing, args, settings)\n");
+    std::printf("launcher_core_tests: PASS (JSON, VDF, discovery, Q2/Q2RE/Q2Test/GB/TFoL/AQtion/DDay probing, args, settings)\n");
     return 0;
 }

@@ -102,7 +102,8 @@ bool InstallationHasHostNativeModule(const Installation &installation, const fnt
     if (baseDir.empty() || !fs::IsDirectory(baseDir)) return false;
 
     std::vector<stdfs::path> dirs = { baseDir };
-    if (profile->module_abi == FNTECH2_MODULE_ABI_AQTION) {
+    if (profile->module_abi == FNTECH2_MODULE_ABI_AQTION ||
+        profile->module_abi == FNTECH2_MODULE_ABI_DDAY) {
 #if defined(_WIN32)
 #if defined(_M_AMD64) || defined(__x86_64__)
         const stdfs::path platDir = fs::FindChild(baseDir, "win64");
@@ -443,6 +444,7 @@ std::string ModDisplayName(const std::string &folder)
     if (fs::EqualsNoCase(folder, "ctf")) return "Threewave CTF (ctf)";
     if (fs::EqualsNoCase(folder, "zaero")) return "Zaero (zaero)";
     if (fs::EqualsNoCase(folder, "action")) return "Action Quake 2 (action)";
+    if (fs::EqualsNoCase(folder, "dday")) return "D-Day: Normandy (dday)";
     return folder;
 }
 
@@ -475,6 +477,9 @@ std::string ProfileUnavailableReason(const fntech2_game_profile_t *profile, cons
     }
     if (profile->module_abi == FNTECH2_MODULE_ABI_AQTION) {
         return "AQtion ships x64/x86 Action Quake 2 game modules (gamex86_64 / gamex86), which do not match this host architecture.";
+    }
+    if (profile->module_abi == FNTECH2_MODULE_ABI_DDAY) {
+        return "D-Day: Normandy ships x64/x86 game modules (gamex86_64 / gamex86), which do not match this host architecture.";
     }
     return std::string("Retail ") + (profile->title ? profile->title : profile->key) +
            " ships 32-bit Windows game code (" + (profile->retail_win_module ? profile->retail_win_module : "gamex86.dll") +

@@ -35,6 +35,7 @@ const fntech2_game_title_t g_titles[] = {
     { FNTECH2_TITLE_GRAVITYBONE,      "gravitybone", "Gravity Bone" },
     { FNTECH2_TITLE_TFOL,             "tfol",        "Thirty Flights of Loving" },
     { FNTECH2_TITLE_AQTION,           "aqtion",      "AQtion" },
+    { FNTECH2_TITLE_DDAY,             "dday",        "D-Day: Normandy" },
 };
 
 const fntech2_game_profile_t g_profiles[] = {
@@ -254,6 +255,37 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_arch           */ "x64/x86",
         /* protocols_summary         */ "36 (Q2PRO), 35 (R1Q2), 34 (vanilla), 26-34 (classic demos)",
         /* status_summary            */ "Playable (Win64 gamex86_64.dll & Win32 gamex86.dll via AQ2-TNG ABI); Steam AQtion asset check open",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_DDAY,
+        /* title_id                  */ FNTECH2_TITLE_DDAY,
+        /* key                       */ "dday",
+        /* aliases                   */ { "dday-normandy", "ddaynormandy", "normandy", nullptr },
+        /* title                     */ "D-Day: Normandy",
+        /* base_game                 */ "dday",
+        /* config_file               */ "fntech2_dday.cfg",
+        /* server_config_file        */ "fntech2_dday_server.cfg",
+        /* steam_app_id              */ nullptr,
+        /* steam_install_dir         */ nullptr,
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_EXPLICIT,
+        /* module_abi                */ FNTECH2_MODULE_ABI_DDAY,
+        /* install_marker            */ FNTECH2_MARKER_DDAY,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PKZ,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_Q2_CLASSIC,
+        /* preferred_protocol        */ 36,
+        /* max_clients               */ 256,
+        /* max_edicts                */ 1024,
+        /* max_models                */ 256,
+        /* max_sounds                */ 256,
+        /* max_images                */ 256,
+        /* max_stats                 */ 32,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "gamex86_64.dll",
+        /* retail_win_arch           */ "x64/x86",
+        /* protocols_summary         */ "36 (Q2PRO), 35 (R1Q2), 34 (vanilla), 26-34 (classic demos)",
+        /* status_summary            */ "Playable (Win64 gamex86_64.dll & Win32 gamex86.dll via D-Day: Normandy ABI); full standalone asset pack check open",
     },
 };
 
@@ -773,6 +805,115 @@ unsigned ClassifyAqtionDir(const stdfs::path &action_dir)
     return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
 }
 
+bool EntriesHaveDDayMarkers(const std::vector<ArchiveEntryInfo> &entries)
+{
+    if (HasEntry(entries, "maps/dday1.bsp") ||
+        HasEntry(entries, "maps/dday2.bsp") ||
+        HasEntry(entries, "maps/inland1.bsp") ||
+        HasEntry(entries, "maps/invade1.bsp") ||
+        HasEntry(entries, "maps/soviet1.bsp") ||
+        HasEntry(entries, "ents/dday1.ent") ||
+        HasEntry(entries, "cfg/dday1.cfg") ||
+        HasEntry(entries, "pics/a_m1.pcx") ||
+        HasEntry(entries, "pics/a_m98k.pcx") ||
+        HasEntry(entries, "pics/a_bar.pcx") ||
+        HasEntry(entries, "pics/a_mp40.pcx") ||
+        HasAnyPrefix(entries, "models/weapons/usa/") ||
+        HasAnyPrefix(entries, "models/weapons/grm/") ||
+        HasAnyPrefix(entries, "models/weapons/v_binoculars/") ||
+        HasAnyPrefix(entries, "players/usa/") ||
+        HasAnyPrefix(entries, "players/grm/")) {
+        return true;
+    }
+    return false;
+}
+
+/*
+ * Classify a standalone D-Day: Normandy `dday/` directory.
+ * Checks loose D-Day config/map/faction asset markers and `.pak`/`.pkz` archives.
+ */
+unsigned ClassifyDDayDir(const stdfs::path &dday_dir)
+{
+    if (dday_dir.empty() || !IsDirectory(dday_dir)) {
+        return FNTECH2_MARKER_NONE;
+    }
+
+    const stdfs::path maps_dir = ResolveCaseInsensitiveEntry(dday_dir, "maps", true);
+    if (!maps_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(maps_dir, "dday1.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "dday2.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "inland1.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "invade1.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "soviet1.bsp", false).empty())) {
+        return FNTECH2_MARKER_DDAY;
+    }
+
+    const stdfs::path ents_dir = ResolveCaseInsensitiveEntry(dday_dir, "ents", true);
+    if (!ents_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(ents_dir, "dday1.ent", false).empty() ||
+         !ResolveCaseInsensitiveEntry(ents_dir, "dday2.ent", false).empty())) {
+        return FNTECH2_MARKER_DDAY;
+    }
+
+    const stdfs::path cfg_dir = ResolveCaseInsensitiveEntry(dday_dir, "cfg", true);
+    if (!cfg_dir.empty() && !ResolveCaseInsensitiveEntry(cfg_dir, "dday1.cfg", false).empty()) {
+        return FNTECH2_MARKER_DDAY;
+    }
+
+    const stdfs::path players_dir = ResolveCaseInsensitiveEntry(dday_dir, "players", true);
+    if (!players_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(players_dir, "usa", true).empty() ||
+         !ResolveCaseInsensitiveEntry(players_dir, "grm", true).empty())) {
+        return FNTECH2_MARKER_DDAY;
+    }
+
+    const stdfs::path models_dir = ResolveCaseInsensitiveEntry(dday_dir, "models", true);
+    if (!models_dir.empty()) {
+        const stdfs::path weapons_dir = ResolveCaseInsensitiveEntry(models_dir, "weapons", true);
+        if (!weapons_dir.empty() &&
+            (!ResolveCaseInsensitiveEntry(weapons_dir, "usa", true).empty() ||
+             !ResolveCaseInsensitiveEntry(weapons_dir, "grm", true).empty() ||
+             !ResolveCaseInsensitiveEntry(weapons_dir, "v_binoculars", true).empty())) {
+            return FNTECH2_MARKER_DDAY;
+        }
+    }
+
+    const stdfs::path pics_dir = ResolveCaseInsensitiveEntry(dday_dir, "pics", true);
+    if (!pics_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(pics_dir, "a_m1.pcx", false).empty() ||
+         !ResolveCaseInsensitiveEntry(pics_dir, "a_m98k.pcx", false).empty() ||
+         !ResolveCaseInsensitiveEntry(pics_dir, "a_bar.pcx", false).empty() ||
+         !ResolveCaseInsensitiveEntry(pics_dir, "a_mp40.pcx", false).empty())) {
+        return FNTECH2_MARKER_DDAY;
+    }
+
+    // Inspect .pak and .pkz archives inside dday/
+    bool saw_archive = false;
+    std::error_code ec;
+    stdfs::directory_iterator it(dday_dir, stdfs::directory_options::skip_permission_denied, ec);
+    const stdfs::directory_iterator end;
+    for (unsigned seen = 0; !ec && it != end && seen < 64u; it.increment(ec), ++seen) {
+        if (!IsRegularFile(it->path())) {
+            continue;
+        }
+        const std::string leaf = it->path().filename().u8string();
+        std::vector<ArchiveEntryInfo> entries;
+        if (EndsWithIgnoreCase(leaf.c_str(), ".pak")) {
+            saw_archive = true;
+            if (ReadPakDirectory(it->path(), entries) && EntriesHaveDDayMarkers(entries)) {
+                return FNTECH2_MARKER_DDAY;
+            }
+        } else if (EndsWithIgnoreCase(leaf.c_str(), ".pkz")) {
+            saw_archive = true;
+            if (ReadZipDirectory(it->path(), entries) && EntriesHaveDDayMarkers(entries)) {
+                return FNTECH2_MARKER_DDAY;
+            }
+        }
+    }
+
+    return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
+}
+
 fntech2_detection_result_t MakeDetectionResult(fntech2_detection_status_t status,
                                                fntech2_detection_evidence_t evidence,
                                                const fntech2_game_profile_t *profile,
@@ -1156,6 +1297,49 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
         return false;
     }
 
+    case FNTECH2_MODULE_ABI_DDAY: {
+        if (is_dll) {
+            if (is_x86) {
+                if (candidate == 0) return CopyName("gamex86.dll", destination, capacity);
+                if (candidate == 1) return CopyName("gamex86.real.dll", destination, capacity);
+                return false;
+            }
+            if (is_x64) {
+                if (candidate == 0) return CopyName("gamex86_64.dll", destination, capacity);
+                if (candidate == 1) return CopyName("gamex64.dll", destination, capacity);
+                if (candidate == 2) return CopyName("gamex86_64.real.dll", destination, capacity);
+                if (candidate == 3) return CopyName("gamex64.real.dll", destination, capacity);
+                return false;
+            }
+            if (candidate == 0) {
+                return CopyName(std::string("game") + architecture + extension, destination, capacity);
+            }
+            if (candidate == 1) {
+                return CopyName(std::string("game") + architecture + ".real" + extension, destination, capacity);
+            }
+            return false;
+        }
+        if (is_x64) {
+            if (candidate == 0) return CopyName(std::string("gamex86_64") + extension, destination, capacity);
+            if (candidate == 1) return CopyName(std::string("gamex86_64.real") + extension, destination, capacity);
+            if (candidate == 2) return CopyName(std::string("gamex64") + extension, destination, capacity);
+            return false;
+        }
+        if (is_x86) {
+            if (candidate == 0) return CopyName(std::string("gamei386") + extension, destination, capacity);
+            if (candidate == 1) return CopyName(std::string("gamei386.real") + extension, destination, capacity);
+            if (candidate == 2) return CopyName(std::string("gamex86") + extension, destination, capacity);
+            return false;
+        }
+        if (candidate == 0) {
+            return CopyName(std::string("game") + architecture + extension, destination, capacity);
+        }
+        if (candidate == 1) {
+            return CopyName(std::string("game") + architecture + ".real" + extension, destination, capacity);
+        }
+        return false;
+    }
+
     case FNTECH2_MODULE_ABI_CLASSIC_V3:
     case FNTECH2_MODULE_ABI_Q2TEST:
     case FNTECH2_MODULE_ABI_AQTION:
@@ -1214,6 +1398,7 @@ bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *pro
     case FNTECH2_MODULE_ABI_KMQ2_TFOL:
         return (is_dll && (is_x86 || is_x64)) || ((is_so || is_dylib) && is_x64);
     case FNTECH2_MODULE_ABI_AQTION:
+    case FNTECH2_MODULE_ABI_DDAY:
         return (is_dll && (is_x64 || is_x86)) ||
                ((is_so || is_dylib) && (is_x64 || is_arm64 || is_x86));
     default:
@@ -1311,12 +1496,17 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
             }
         }
 
-        // Only probe standalone action/ when baseq2/ did not yield a recognized
-        // installation so classic Quake II installs containing an AQ2 mod stay q2.
+        // Only probe standalone non-baseq2 titles when baseq2/ did not yield a
+        // recognized installation so classic Quake II installs containing an
+        // AQ2 or D-Day mod subfolder stay q2.
         if (markers == FNTECH2_MARKER_NONE) {
             const stdfs::path action_dir = ResolveCaseInsensitiveEntry(root, "action", true);
             if (!action_dir.empty()) {
                 markers |= ClassifyAqtionDir(action_dir);
+            }
+            const stdfs::path dday_dir = ResolveCaseInsensitiveEntry(root, "dday", true);
+            if (!dday_dir.empty()) {
+                markers |= ClassifyDDayDir(dday_dir);
             }
         }
     } catch (const std::exception &) {
@@ -1402,7 +1592,7 @@ bool Com_ResolveGameProfileRequest(const char *requested,
     if (!found) {
         if (err_buf && err_size > 0) {
             std::snprintf(err_buf, err_size,
-                          "Unknown com_gameProfile '%s'. Valid profiles: q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion (or auto).",
+                          "Unknown com_gameProfile '%s'. Valid profiles: q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday (or auto).",
                           requested);
         }
         return false;
@@ -1502,6 +1692,11 @@ bool Com_GameIsAQtion(void)
     return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_AQTION;
 }
 
+bool Com_GameIsDDay(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_DDAY;
+}
+
 unsigned Com_ProtocolFamilyForVersion(int protocol)
 {
     unsigned families = 0u;
@@ -1511,7 +1706,8 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
         break;
     case 26:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO |
-                    FNTECH2_PROTO_FAMILY_Q2_TEST | FNTECH2_PROTO_FAMILY_AQTION;
+                    FNTECH2_PROTO_FAMILY_Q2_TEST | FNTECH2_PROTO_FAMILY_AQTION |
+                    FNTECH2_PROTO_FAMILY_DDAY;
         break;
     case 27:
     case 28:
@@ -1522,18 +1718,19 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
     case 33:
     case 34:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO |
-                    FNTECH2_PROTO_FAMILY_AQTION;
+                    FNTECH2_PROTO_FAMILY_AQTION | FNTECH2_PROTO_FAMILY_DDAY;
         break;
     case 35:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_KMQ2_GB |
-                    FNTECH2_PROTO_FAMILY_AQTION;
+                    FNTECH2_PROTO_FAMILY_AQTION | FNTECH2_PROTO_FAMILY_DDAY;
         break;
     case 36:
     case 37:
     case 3434:
     case 3435:
     case 3436:
-        families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_AQTION;
+        families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_AQTION |
+                    FNTECH2_PROTO_FAMILY_DDAY;
         break;
     case 57:
         families |= FNTECH2_PROTO_FAMILY_KMQ2_TFOL;

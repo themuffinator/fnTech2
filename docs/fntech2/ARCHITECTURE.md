@@ -57,6 +57,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | `gravitybone` | `gb`, `gravity-bone` | `baseq2` | Steam App `974090` / local | KMQuake2 ABI (loopback `1038`, SP-only) | KMQuake2 `GetGameAPI` v3, 47 imports (`kmq2gamex86.dll`, Windows x86) |
 | `tfol` | `thirtyflightsofloving`, `thirty-flights-of-loving`, `thirtyflights` | `baseq2` | Steam App `214700` / local | KMQuake2 ABI (loopback `1038`, SP-only) | KMQuake2 0.20 `GetGameAPI` v3, 59 imports (`kmq2gamex86.dll` x86 / `kmq2gamex64.{dll,so,dylib}` x64) |
 | `aqtion` | `aq2`, `action`, `actionquake2` | `action` | Steam App `1978800` / local | Q2PRO `36`, R1Q2 `35`, Vanilla `34`, `26`–`34` demos | Classic `GetGameAPI` v3 (`gamex86_64`/`gamex64`/`gamex86` in `action/` or `action/<platform>/`, x64/x86) |
+| `dday` | `dday-normandy`, `ddaynormandy`, `normandy` | `dday` | Explicit (`-1`) / local | Q2PRO `36`, R1Q2 `35`, Vanilla `34`, `26`–`34` demos | Classic `GetGameAPI` v3 (`gamex86_64`/`gamex86` + `.real` fallback in `dday/` or `dday/<platform>/`, x64/x86) |
 
 ### Selection, launcher, and immutability
 
@@ -90,8 +91,9 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
 ### Filesystem and archives
 
 [`src/common/files.c`](../../src/common/files.c) mounts `.pak`, `.pkz`, and
-`.kpf` archives under the active profile's `FS_BaseGame()` directory (`baseq2`
-or `action`, exposing `FS_ServerGameDir()` for server info and downloads) using
+`.kpf` archives under the active profile's `FS_BaseGame()` directory (`baseq2`,
+`action`, or `dday`, exposing `FS_ServerGameDir()` for server info and
+downloads) using
 natural sorting (`src/common/natsort.c`, matching Rerelease precedence) and
 embeds `fntech2.menu` (with a `q2repro.menu` compatibility alias). `FS_FindBaseDir`
 queries Steam (`src/common/steam.c`), GOG, and Xbox/MS Store paths according to
@@ -101,15 +103,17 @@ without overwriting it with the Windows `Saved Games` rerelease path.
 ### Game modules (`sgame` and `cgame`)
 
 - [`src/common/gamedll.c`](../../src/common/gamedll.c) resolves profile-scoped
-  game DLLs/SOs (`gamex86`, `gamex86_64`, `gamex64`, `game_x64`, `kmq2gamex86`,
-  `kmq2gamex64`) with explicit PE/ELF architecture diagnostics, AQtion
-  `action/<platform>/` subfolder lookup, and pre-3.20 root-directory
-  `gamex86.dll` fallback (after mod dir and `baseq2/`) for `q2` and `q2-demo`.
+  game DLLs/SOs (`gamex86`, `gamex86_64`, `gamex64`, `gamex86_64.real`,
+  `gamex86.real`, `game_x64`, `kmq2gamex86`, `kmq2gamex64`) with explicit
+  PE/ELF architecture diagnostics, AQtion/D-Day `<base_game>/<platform>/`
+  subfolder lookup, and pre-3.20 root-directory `gamex86.dll` fallback (after
+  mod dir and `baseq2/`) for `q2` and `q2-demo`.
 - [`src/server/game.c`](../../src/server/game.c) hosts the server game
-  boundary, delegating classic API v1/v2/v3 and AQtion modules through
-  [`src/server/game3_proxy/game3_proxy.c`](../../src/server/game3_proxy/game3_proxy.c)
+  boundary, delegating classic API v1/v2/v3, AQtion, and D-Day: Normandy modules
+  through [`src/server/game3_proxy/game3_proxy.c`](../../src/server/game3_proxy/game3_proxy.c)
   (including `longjmp`-safe scoped `basedir` CWD handling for `aq2-tng`'s
-  `action/action.ini`) and [`src/common/game3_convert.c`](../../src/common/game3_convert.c),
+  `action/action.ini` and `dday`'s `dday/motd.txt`, `dday/ents/*.ent`,
+  `dday/campaigns/`, and `dday/navigation/`) and [`src/common/game3_convert.c`](../../src/common/game3_convert.c),
   delegating October 1997 `q2-test` modules through the isolated boundary in
   [`inc/shared/q2test_game.h`](../../inc/shared/q2test_game.h) and
   [`src/server/q2test_proxy/q2test_proxy.c`](../../src/server/q2test_proxy/q2test_proxy.c)

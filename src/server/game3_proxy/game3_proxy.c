@@ -58,8 +58,10 @@ static char game3_saved_cwd[MAX_OSPATH];
 static int game3_cwd_depth;
 
 /*
- * Action Quake 2 / AQ2-TNG game modules open config files via stdio relative
- * to the working directory (e.g. fopen("action/action.ini", "r")). When
+ * Action Quake 2 / AQ2-TNG and D-Day: Normandy game modules open data/config
+ * files (and legacy D-Day faction DLLs) via stdio/OS paths relative to the
+ * working directory (e.g. fopen("action/action.ini", "r"),
+ * fopen("dday/motd.txt", "r"), fopen("dday/ents/<map>.ent", "r")). When
  * fnTech2 runs from a separate engine directory with +set basedir <install>,
  * temporarily switch CWD to sys_basedir around game entry points and always
  * restore it (including before Com_Error longjmp).
@@ -68,7 +70,9 @@ static bool game3_needs_basedir_cwd(void)
 {
     if (!sys_basedir || !sys_basedir->string[0])
         return false;
-    return Com_GameIsAQtion() || (fs_game && !Q_stricmp(fs_game->string, "action"));
+    return Com_GameIsAQtion() || Com_GameIsDDay() ||
+           (fs_game && (!Q_stricmp(fs_game->string, "action") ||
+                        !Q_stricmp(fs_game->string, "dday")));
 }
 
 static bool game3_push_basedir_cwd(void)
@@ -865,7 +869,9 @@ static void wrap_Shutdown(void)
     int max_ed = game3_max_edicts_val();
     game3_loadgame_pending = false;
     game3_in_read_level = false;
+    bool pushed_cwd = game3_push_basedir_cwd();
     game3_export->Shutdown();
+    game3_pop_basedir_cwd(pushed_cwd);
 
     if (server_edicts) {
         for (int i = 0; i < max_ed; i++) {
@@ -1121,11 +1127,13 @@ static bool wrap_ClientConnect(edict_t *ent, char *userinfo, const char *social_
 {
     int ent_idx = NUM_FOR_EDICT(ent);
     sync_single_edict_server_to_game(ent_idx);
+    bool pushed_cwd = game3_push_basedir_cwd();
     bool result;
     if (game3_is_legacy_api)
         result = game3_legacy()->ClientConnect(translate_edict_to_game(ent), userinfo, game3_loadgame_pending ? 1 : 0);
     else
         result = game3_export->ClientConnect(translate_edict_to_game(ent), userinfo);
+    game3_pop_basedir_cwd(pushed_cwd);
     sync_single_edict_game_to_server(ent_idx);
     game_export.num_edicts = game3_num_edicts_val();
     return result;
@@ -1135,10 +1143,12 @@ static void wrap_ClientBegin(edict_t *ent)
 {
     int ent_idx = NUM_FOR_EDICT(ent);
     sync_single_edict_server_to_game(ent_idx);
+    bool pushed_cwd = game3_push_basedir_cwd();
     if (game3_is_legacy_api)
         game3_legacy()->ClientBegin(translate_edict_to_game(ent), game3_loadgame_pending ? 1 : 0);
     else
         game3_export->ClientBegin(translate_edict_to_game(ent));
+    game3_pop_basedir_cwd(pushed_cwd);
     game3_loadgame_pending = false;
     sync_single_edict_game_to_server(ent_idx);
     game_export.num_edicts = game3_num_edicts_val();
@@ -1157,7 +1167,9 @@ static void wrap_ClientDisconnect(edict_t *ent)
 {
     int ent_idx = NUM_FOR_EDICT(ent);
     sync_single_edict_server_to_game(ent_idx);
+    bool pushed_cwd = game3_push_basedir_cwd();
     game3_export->ClientDisconnect(translate_edict_to_game(ent));
+    game3_pop_basedir_cwd(pushed_cwd);
     sync_single_edict_game_to_server(ent_idx);
     game_export.num_edicts = game3_num_edicts_val();
 }
@@ -1185,7 +1197,9 @@ static void wrap_ClientThink(edict_t *ent, usercmd_t *cmd)
 static void wrap_RunFrame(bool main_loop)
 {
     sync_edicts_server_to_game();
+    bool pushed_cwd = game3_push_basedir_cwd();
     game3_export->RunFrame();
+    game3_pop_basedir_cwd(pushed_cwd);
     sync_edicts_game_to_server();
 }
 

@@ -1,0 +1,102 @@
+{
+  "record": "2026-12-12-dday-support",
+  "schema_version": 1,
+  "date": "2026-12-12",
+  "title": "D-Day: Normandy standalone profile, .real.dll fallback, scoped basedir CWD, launcher emblem, and Win64/Win32 GL/VK/MP verification",
+  "base_commit": "a4259c1facfd7904d1e6cb290093f9de045f1d3a",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "toolchain": "MSVC 19.50.35724 (VS 18 Insiders)",
+    "audio": "OpenAL Soft WASAPI",
+    "architectures_built": ["x86", "x86_64"]
+  },
+  "automated_tests": {
+    "win32_meson_passed": 12,
+    "win32_meson_total": 12,
+    "win32_werror": true,
+    "win64_meson_passed": 12,
+    "win64_meson_total": 12,
+    "python_suites_all_passed": true
+  },
+  "live_probes": [
+    {
+      "name": "dday_win64_dedicated_auto",
+      "arch": "x86_64",
+      "profile": "dday",
+      "module": "dday/gamex86_64.dll",
+      "protocol": 36,
+      "gamedir": "dday",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "dday_win64_real_dll_fallback",
+      "arch": "x86_64",
+      "profile": "dday",
+      "module": "dday/gamex86_64.real.dll",
+      "protocol": 36,
+      "gamedir": "dday",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "dday_win32_dedicated_auto",
+      "arch": "x86",
+      "profile": "dday",
+      "module": "dday/gamex86.dll",
+      "protocol": 36,
+      "gamedir": "dday",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "dday_win64_opengl_menus_and_motd",
+      "arch": "x86_64",
+      "profile": "dday",
+      "renderer": "opengl",
+      "module": "dday/gamex86_64.dll",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "dday_win64_vulkan_teammenu",
+      "arch": "x86_64",
+      "profile": "dday",
+      "renderer": "vulkan",
+      "module": "dday/gamex86_64.dll",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "dday_win32_opengl_base1_bots",
+      "arch": "x86",
+      "profile": "dday",
+      "renderer": "opengl",
+      "module": "dday/gamex86.dll",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "dday_win64_mp_proto36_live_chat",
+      "arch": "x86_64",
+      "profile": "dday",
+      "renderer": "opengl",
+      "protocol": 36,
+      "udp_port": 27988,
+      "chat_exchanged": true,
+      "redundant_fs_restart": false,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "aqtion_q2_q2re_non_regression",
+      "profiles": ["aqtion", "q2", "q2re"],
+      "exit_code": 0,
+      "result": "pass"
+    }
+  ],
+  "open_limits": [
+    "Full upstream standalone DDaynormandyFPS WWII asset pack (maps, weapon/player MD2s, scopes, campaigns) and public D-Day server interoperability remain to be verified against a user-supplied full installation."
+  ]
+}

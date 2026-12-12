@@ -1,8 +1,8 @@
 # Games Guide
 
-Every build of fnTech2 includes all seven registered game profiles (`q2`,
-`q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, and `aqtion`) and, when
-built with
+Every build of fnTech2 includes all eight registered game profiles (`q2`,
+`q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, and `dday`) and,
+when built with
 Vulkan headers (`-Dvulkan=auto`, enabled by default when available), both the
 **OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
 `+set r_renderer vulkan`, or via **Video Setup -> renderer**). You can also
@@ -177,3 +177,33 @@ behind each gate.
   Win64 Protocol `36` client/server play are verified against compiled GPL
   `aq2-tng` modules. Live verification against the official Steam AQtion asset
   pack, public AQtion servers, and Vulkan rendering remains open.
+
+## D-Day: Normandy (`dday`)
+
+- **Canonical key**: `dday` (aliases: `dday-normandy`, `ddaynormandy`, `normandy`)
+- **Base directory**: `dday` (standalone — does not require `baseq2/`; mounts
+  `.pak` and `.pkz` archives plus loose `dday/` content, with classic Quake II
+  installs containing a `dday/` mod subfolder remaining `q2` under `auto`
+  detection)
+- **Scope**: Standalone GPL *D-Day: Normandy* WWII tactical multiplayer/bot FPS
+  (`PowaBanga/DDaynormandyFPS`, `coringao/dday-normandy`, `InFerYes/dday`),
+  including Allied/Axis faction & MOS class selection (`usa`, `grm`, `gbr`,
+  `rus`, `pol`, `ita`, `jpn`, `usm`), `.ent` map overrides, campaigns, MOTD,
+  built-in AI bots, and Q2PRO Protocol `36` / R1Q2 `35` / Vanilla `34`
+  networking.
+- **Native module boundary**: Ships cross-platform classic API v3 modules
+  (`gamex86_64.dll` / `gamex64.dll` / `gamex86_64.real.dll` on Win64,
+  `gamex86.dll` / `gamex86.real.dll` on Win32, `gamex86_64.so` /
+  `gamex86_64.real.so` / `gamei386.so` / `gamei386.real.so` on Linux, and
+  `.dylib` on macOS) either directly inside `dday/` or under `dday/<platform>/`,
+  bridged through `game3_proxy` with `longjmp`-safe scoped `basedir` CWD
+  support for `dday/motd.txt`, `dday/ents/*.ent`, `dday/campaigns/`,
+  `dday/navigation/`, and legacy faction DLLs, plus `10 Hz` stock `sv_fps`.
+- **Current status**: Playable on Windows x64 (`win64-dev`) and Windows x86
+  (`win32-dev`). Standalone `dday/` mounting, `auto` detection, `.real.dll`
+  fallback, `dday/ents/*.ent` and `dday/motd.txt` loading via scoped `basedir`
+  CWD, OpenGL/Vulkan rendering, team/class menus, OpenAL Soft audio, and live
+  Win64 Protocol `36` client/server play are verified against compiled GPL
+  `InFerYes/dday` modules. Live verification against the full upstream
+  standalone `DDaynormandyFPS` asset pack and public D-Day servers remains
+  open.
