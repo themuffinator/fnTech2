@@ -88,16 +88,17 @@ typedef uint64_t glStateBits_t;
 #define TEXNUM_PP_DOF_1         AUTO_TEX(22)
 
 // framebuffers
-#define FBO_COUNT    9
-#define FBO_SCENE    gl_static.framebuffers[0]
-#define FBO_BLUR_0   gl_static.framebuffers[1]
-#define FBO_BLUR_1   gl_static.framebuffers[2]
-#define FBO_CRT      gl_static.framebuffers[3]
-#define FBO_POST     gl_static.framebuffers[4]
-#define FBO_EXPOSURE gl_static.framebuffers[5]
-#define FBO_DOF_COC  gl_static.framebuffers[6]
-#define FBO_DOF_0    gl_static.framebuffers[7]
-#define FBO_DOF_1    gl_static.framebuffers[8]
+#define FBO_COUNT       10
+#define FBO_SCENE       gl_static.framebuffers[0]
+#define FBO_BLUR_0      gl_static.framebuffers[1]
+#define FBO_BLUR_1      gl_static.framebuffers[2]
+#define FBO_CRT         gl_static.framebuffers[3]
+#define FBO_POST        gl_static.framebuffers[4]
+#define FBO_EXPOSURE_0  gl_static.framebuffers[5]
+#define FBO_EXPOSURE_1  gl_static.framebuffers[6]
+#define FBO_DOF_COC     gl_static.framebuffers[7]
+#define FBO_DOF_0       gl_static.framebuffers[8]
+#define FBO_DOF_1       gl_static.framebuffers[9]
 
 typedef struct {
     GLuint query;
@@ -446,6 +447,7 @@ extern cvar_t *gl_damageblend_frac;
 extern cvar_t *gl_waterwarp;
 extern cvar_t *gl_warp_refraction;
 extern cvar_t *gl_bloom;
+extern cvar_t *gl_bloom_levels;
 extern cvar_t *gl_bloom_downscale;
 extern cvar_t *gl_bloom_height;
 extern cvar_t *r_dof_allow_stencil;
@@ -721,10 +723,13 @@ typedef struct {
     void *shadow_index_data;
 } model_t;
 
-// 2d:    xy[2]  | st[2]     | color[1]
-// world: xyz[3] | color[1]  | st[2]    | lmst[2]   | normal[3] | unused[1]
-// model: xyz[3] | unused[1] | color[4]             | normal[3] | unused[1]
-#define VERTEX_SIZE 12
+// 2d:         xy[2]  | st[2]    | color[1]
+// world:      xyz[3] | color[1] | st[2]    | lmst[2] | normal[3]
+// mesh_shade: xyz[3] | color[4]
+// mesh_flat:  xyz[3] | normal[3]
+#define VERTEX_SIZE             11
+#define MESH_SHADE_VERTEX_SIZE  7
+#define MESH_FLAT_VERTEX_SIZE   6
 
 void MOD_FreeUnused(void);
 void MOD_FreeAll(void);

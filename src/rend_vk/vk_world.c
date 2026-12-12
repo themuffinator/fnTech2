@@ -130,6 +130,8 @@ typedef struct {
 
     VkPipelineLayout pipeline_layout;
     VkPipeline pipeline_opaque;
+    VkPipeline pipeline_cutout;
+    VkPipeline pipeline_depth_prepass;
     VkPipeline pipeline_lightmap_debug_opaque;
     VkPipeline pipeline_fast_lit_opaque;
     VkPipeline pipeline_fast_lit_no_fog_opaque;
@@ -242,6 +244,7 @@ static cvar_t *vk_warp_refraction;
 static cvar_t *vk_world_fast_lit;
 static cvar_t *vk_world_fast_lit_no_fog;
 static cvar_t *vk_world_texture_replace_specialization;
+static cvar_t *vk_r_depth_prepass;
 
 // Lighting gain cvars shared with the OpenGL renderer so both backends read
 // the same archived configuration. The native Vulkan swapchain has no
@@ -2907,7 +2910,8 @@ static void VK_World_ClearFrame(void)
 }
 
 static bool VK_World_CreatePipelineVariant(vk_context_t *ctx, bool alpha_blend,
-                                           bool depth_test, VkCullModeFlags cull_mode,
+                                           bool cutout, bool depth_test,
+                                           VkCullModeFlags cull_mode,
                                            bool sky_array, bool bloom_extract,
                                            bool fast_lit, bool fast_lit_glowmap,
                                            bool fast_lit_no_fog,
@@ -2919,6 +2923,7 @@ static bool VK_World_CreatePipelineVariant(vk_context_t *ctx, bool alpha_blend,
 {
     VkShaderModule vert_shader = VK_NULL_HANDLE;
     VkShaderModule frag_shader = VK_NULL_HANDLE;
+    const bool mrt = !bloom_extract && ctx->scene_bloom_mrt_active;
     const bool texture_replace_specialized =
         (texture_replace || texture_replace_no_fog) &&
         (!vk_world_texture_replace_specialization ||
@@ -2943,24 +2948,62 @@ static bool VK_World_CreatePipelineVariant(vk_context_t *ctx, bool alpha_blend,
         return false;
     }
 
-    const uint32_t *fragment_spv = lightmap_debug ? vk_world_lightmap_debug_frag_spv
-        : fast_lit_no_fog ? vk_world_fast_lit_no_fog_frag_spv
-        : fast_lit_glowmap_no_fog ? vk_world_fast_lit_glowmap_no_fog_frag_spv
-        : fast_lit ? vk_world_fast_lit_frag_spv
-        : fast_lit_glowmap ? vk_world_fast_lit_glowmap_frag_spv
-        : texture_replace_no_fog ? vk_world_texture_replace_specialized_no_fog_frag_spv
-        : texture_replace ? vk_world_texture_replace_specialized_frag_spv
+    const bool pure_opaque = !alpha_blend && !cutout;
+    const uint32_t *fragment_spv = lightmap_debug
+        ? (mrt ? vk_world_lightmap_debug_mrt_frag_spv
+               : vk_world_lightmap_debug_frag_spv)
+        : fast_lit_no_fog
+        ? (mrt ? vk_world_fast_lit_no_fog_mrt_frag_spv
+               : vk_world_fast_lit_no_fog_frag_spv)
+        : fast_lit_glowmap_no_fog
+        ? (mrt ? vk_world_fast_lit_glowmap_no_fog_mrt_frag_spv
+               : vk_world_fast_lit_glowmap_no_fog_frag_spv)
+        : fast_lit
+        ? (mrt ? vk_world_fast_lit_mrt_frag_spv : vk_world_fast_lit_frag_spv)
+        : fast_lit_glowmap
+        ? (mrt ? vk_world_fast_lit_glowmap_mrt_frag_spv
+               : vk_world_fast_lit_glowmap_frag_spv)
+        : texture_replace_no_fog
+        ? (mrt ? vk_world_texture_replace_specialized_no_fog_mrt_frag_spv
+               : vk_world_texture_replace_specialized_no_fog_frag_spv)
+        : texture_replace
+        ? (mrt ? vk_world_texture_replace_specialized_mrt_frag_spv
+               : vk_world_texture_replace_specialized_frag_spv)
         : bloom_extract ? vk_world_bloom_extract_frag_spv
-        : sky_array ? vk_world_sky_frag_spv : vk_world_animated_frag_spv;
-    const size_t fragment_spv_size = lightmap_debug ? vk_world_lightmap_debug_frag_spv_size
-        : fast_lit_no_fog ? vk_world_fast_lit_no_fog_frag_spv_size
-        : fast_lit_glowmap_no_fog ? vk_world_fast_lit_glowmap_no_fog_frag_spv_size
-        : fast_lit ? vk_world_fast_lit_frag_spv_size
-        : fast_lit_glowmap ? vk_world_fast_lit_glowmap_frag_spv_size
-        : texture_replace_no_fog ? vk_world_texture_replace_specialized_no_fog_frag_spv_size
-        : texture_replace ? vk_world_texture_replace_specialized_frag_spv_size
+        : sky_array
+        ? (mrt ? vk_world_sky_mrt_frag_spv : vk_world_sky_frag_spv)
+        : pure_opaque
+        ? (mrt ? vk_world_opaque_mrt_frag_spv : vk_world_opaque_frag_spv)
+        : (mrt ? vk_world_animated_mrt_frag_spv : vk_world_animated_frag_spv);
+    const size_t fragment_spv_size = lightmap_debug
+        ? (mrt ? vk_world_lightmap_debug_mrt_frag_spv_size
+               : vk_world_lightmap_debug_frag_spv_size)
+        : fast_lit_no_fog
+        ? (mrt ? vk_world_fast_lit_no_fog_mrt_frag_spv_size
+               : vk_world_fast_lit_no_fog_frag_spv_size)
+        : fast_lit_glowmap_no_fog
+        ? (mrt ? vk_world_fast_lit_glowmap_no_fog_mrt_frag_spv_size
+               : vk_world_fast_lit_glowmap_no_fog_frag_spv_size)
+        : fast_lit
+        ? (mrt ? vk_world_fast_lit_mrt_frag_spv_size
+               : vk_world_fast_lit_frag_spv_size)
+        : fast_lit_glowmap
+        ? (mrt ? vk_world_fast_lit_glowmap_mrt_frag_spv_size
+               : vk_world_fast_lit_glowmap_frag_spv_size)
+        : texture_replace_no_fog
+        ? (mrt ? vk_world_texture_replace_specialized_no_fog_mrt_frag_spv_size
+               : vk_world_texture_replace_specialized_no_fog_frag_spv_size)
+        : texture_replace
+        ? (mrt ? vk_world_texture_replace_specialized_mrt_frag_spv_size
+               : vk_world_texture_replace_specialized_frag_spv_size)
         : bloom_extract ? vk_world_bloom_extract_frag_spv_size
-        : sky_array ? vk_world_sky_frag_spv_size : vk_world_animated_frag_spv_size;
+        : sky_array
+        ? (mrt ? vk_world_sky_mrt_frag_spv_size : vk_world_sky_frag_spv_size)
+        : pure_opaque
+        ? (mrt ? vk_world_opaque_mrt_frag_spv_size
+               : vk_world_opaque_frag_spv_size)
+        : (mrt ? vk_world_animated_mrt_frag_spv_size
+               : vk_world_animated_frag_spv_size);
     VkShaderModuleCreateInfo frag_info = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = fragment_spv_size,
@@ -3144,11 +3187,16 @@ static bool VK_World_CreatePipelineVariant(vk_context_t *ctx, bool alpha_blend,
                           VK_COLOR_COMPONENT_A_BIT,
     };
 
+    VkPipelineColorBlendAttachmentState blend_attachments[2] = {
+        blend_attachment,
+        blend_attachment,
+    };
+
     VkPipelineColorBlendStateCreateInfo blend = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
         .logicOpEnable = VK_FALSE,
-        .attachmentCount = 1,
-        .pAttachments = &blend_attachment,
+        .attachmentCount = mrt ? 2u : 1u,
+        .pAttachments = blend_attachments,
     };
 
     VkDynamicState dynamic_states[] = {
@@ -3193,6 +3241,7 @@ static bool VK_World_CreatePipelineVariant(vk_context_t *ctx, bool alpha_blend,
         bloom_extract ? "vkCreateGraphicsPipelines(world bloom extract)" :
         sky_array ? "vkCreateGraphicsPipelines(world sky array)" :
         alpha_blend ? "vkCreateGraphicsPipelines(world alpha)" :
+        cutout ? "vkCreateGraphicsPipelines(world cutout)" :
         "vkCreateGraphicsPipelines(world opaque)";
     bool ok = VK_World_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
                                                        &info, NULL, out_pipeline),
@@ -3226,6 +3275,142 @@ static bool VK_World_CreatePipelineVariant(vk_context_t *ctx, bool alpha_blend,
     vkDestroyShaderModule(ctx->device, vert_shader, NULL);
     vkDestroyShaderModule(ctx->device, frag_shader, NULL);
 
+    return ok;
+}
+
+static bool VK_World_CreateDepthPrepassPipeline(vk_context_t *ctx,
+                                                VkCullModeFlags cull_mode,
+                                                VkPipeline *out_pipeline)
+{
+    VkShaderModule vert_shader = VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo vert_info = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = vk_world_animated_vert_spv_size,
+        .pCode = vk_world_animated_vert_spv,
+    };
+    if (!VK_World_Check(vkCreateShaderModule(ctx->device, &vert_info, NULL, &vert_shader),
+                        "vkCreateShaderModule(world depth prepass vert)")) {
+        return false;
+    }
+
+    VkPipelineShaderStageCreateInfo shader_stage = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        .stage = VK_SHADER_STAGE_VERTEX_BIT,
+        .module = vert_shader,
+        .pName = "main",
+    };
+    VkVertexInputBindingDescription bindings[2] = {
+        { .binding = 0, .stride = sizeof(vk_world_vertex_t), .inputRate = VK_VERTEX_INPUT_RATE_VERTEX },
+        { .binding = 1, .stride = sizeof(vk_world_frame_vertex_t), .inputRate = VK_VERTEX_INPUT_RATE_INSTANCE },
+    };
+    VkVertexInputAttributeDescription attrs[13] = {
+        { .location = 0, .binding = 0, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = offsetof(vk_world_vertex_t, pos) },
+        { .location = 1, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = offsetof(vk_world_vertex_t, uv) },
+        { .location = 2, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = offsetof(vk_world_vertex_t, lm_uv) },
+        { .location = 3, .binding = 0, .format = VK_FORMAT_R8G8B8A8_UNORM, .offset = offsetof(vk_world_vertex_t, color) },
+        { .location = 4, .binding = 0, .format = VK_FORMAT_R8_UINT, .offset = offsetof(vk_world_vertex_t, flags) },
+        { .location = 5, .binding = 0, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = offsetof(vk_world_vertex_t, normal) },
+        { .location = 6, .binding = 1, .format = VK_FORMAT_R32_SFLOAT, .offset = offsetof(vk_world_frame_vertex_t, time) },
+        { .location = 7, .binding = 1, .format = VK_FORMAT_R32_SFLOAT, .offset = offsetof(vk_world_frame_vertex_t, refraction_scale) },
+        { .location = 8, .binding = 1, .format = VK_FORMAT_R32_UINT, .offset = offsetof(vk_world_frame_vertex_t, effects_enabled) },
+        { .location = 9, .binding = 1, .format = VK_FORMAT_R32_UINT, .offset = offsetof(vk_world_frame_vertex_t, refraction_enabled) },
+        { .location = 10, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = offsetof(vk_world_frame_vertex_t, sky_axis[0]) },
+        { .location = 11, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = offsetof(vk_world_frame_vertex_t, sky_axis[1]) },
+        { .location = 12, .binding = 1, .format = VK_FORMAT_R32G32B32A32_SFLOAT, .offset = offsetof(vk_world_frame_vertex_t, sky_axis[2]) },
+    };
+    VkPipelineVertexInputStateCreateInfo vertex_input = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .vertexBindingDescriptionCount = q_countof(bindings),
+        .pVertexBindingDescriptions = bindings,
+        .vertexAttributeDescriptionCount = q_countof(attrs),
+        .pVertexAttributeDescriptions = attrs,
+    };
+    VkPipelineInputAssemblyStateCreateInfo input_assembly = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+    };
+    VkPipelineViewportStateCreateInfo viewport_state = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        .viewportCount = 1,
+        .scissorCount = 1,
+    };
+    VkPipelineRasterizationStateCreateInfo raster = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .polygonMode = VK_POLYGON_MODE_FILL,
+        .cullMode = cull_mode,
+        .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+        .lineWidth = 1.0f,
+    };
+    VkPipelineMultisampleStateCreateInfo multisample = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .rasterizationSamples = ctx->scene_samples,
+    };
+    VkPipelineDepthStencilStateCreateInfo depth_stencil = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = VK_TRUE,
+        .depthWriteEnable = VK_TRUE,
+        .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+    };
+    VkPipelineColorBlendAttachmentState blend_attachments[2] = {
+        { .blendEnable = VK_FALSE, .colorWriteMask = 0 },
+        { .blendEnable = VK_FALSE, .colorWriteMask = 0 },
+    };
+    VkPipelineColorBlendStateCreateInfo blend = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .attachmentCount = ctx->scene_bloom_mrt_active ? 2u : 1u,
+        .pAttachments = blend_attachments,
+    };
+    VkDynamicState dynamic_states[] = {
+        VK_DYNAMIC_STATE_VIEWPORT,
+        VK_DYNAMIC_STATE_SCISSOR,
+    };
+    VkPipelineDynamicStateCreateInfo dynamic = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .dynamicStateCount = q_countof(dynamic_states),
+        .pDynamicStates = dynamic_states,
+    };
+    VkGraphicsPipelineCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .stageCount = 1,
+        .pStages = &shader_stage,
+        .pVertexInputState = &vertex_input,
+        .pInputAssemblyState = &input_assembly,
+        .pViewportState = &viewport_state,
+        .pRasterizationState = &raster,
+        .pMultisampleState = &multisample,
+        .pDepthStencilState = &depth_stencil,
+        .pColorBlendState = &blend,
+        .pDynamicState = &dynamic,
+        .layout = vk_world.pipeline_layout,
+        .renderPass = ctx->scene_render_pass,
+        .subpass = 0,
+    };
+
+    bool ok = VK_World_Check(
+        vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1, &info,
+                                  NULL, out_pipeline),
+        "vkCreateGraphicsPipelines(world depth prepass)");
+    if (ok && ctx->scene_single_sample_render_pass) {
+        VkPipeline single_sample_pipeline = VK_NULL_HANDLE;
+        multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        info.renderPass = ctx->scene_single_sample_render_pass;
+        ok = VK_World_Check(
+            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1, &info,
+                                      NULL, &single_sample_pipeline),
+            "vkCreateGraphicsPipelines(world depth prepass single sample)");
+        if (ok) {
+            ok = VK_RegisterScenePipelineVariant(ctx, *out_pipeline,
+                                                 single_sample_pipeline);
+        }
+        if (!ok) {
+            if (single_sample_pipeline) {
+                vkDestroyPipeline(ctx->device, single_sample_pipeline, NULL);
+            }
+            vkDestroyPipeline(ctx->device, *out_pipeline, NULL);
+            *out_pipeline = VK_NULL_HANDLE;
+        }
+    }
+    vkDestroyShaderModule(ctx->device, vert_shader, NULL);
     return ok;
 }
 
@@ -3282,6 +3467,9 @@ bool VK_World_Init(vk_context_t *ctx)
     if (!vk_world_texture_replace_specialization) {
         vk_world_texture_replace_specialization = Cvar_Get(
             "vk_world_texture_replace_specialization", "1", CVAR_ARCHIVE);
+    }
+    if (!vk_r_depth_prepass) {
+        vk_r_depth_prepass = Cvar_Get("r_depth_prepass", "0", CVAR_ARCHIVE);
     }
     if (!vk_gl_modulate) {
         vk_gl_modulate = Cvar_Get("gl_modulate", "2", CVAR_ARCHIVE);
@@ -3418,6 +3606,16 @@ void VK_World_DestroySwapchainResources(vk_context_t *ctx)
         vk_world.pipeline_opaque = VK_NULL_HANDLE;
     }
 
+    if (vk_world.pipeline_cutout) {
+        vkDestroyPipeline(vk_world.ctx->device, vk_world.pipeline_cutout, NULL);
+        vk_world.pipeline_cutout = VK_NULL_HANDLE;
+    }
+
+    if (vk_world.pipeline_depth_prepass) {
+        vkDestroyPipeline(vk_world.ctx->device, vk_world.pipeline_depth_prepass, NULL);
+        vk_world.pipeline_depth_prepass = VK_NULL_HANDLE;
+    }
+
     if (vk_world.pipeline_lightmap_debug_opaque) {
         vkDestroyPipeline(vk_world.ctx->device,
                           vk_world.pipeline_lightmap_debug_opaque, NULL);
@@ -3482,16 +3680,36 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
 
     VK_World_DestroySwapchainResources(ctx);
 
-    if (!VK_World_CreatePipelineVariant(ctx, false, true, VK_CULL_MODE_NONE, false, false,
+    const VkCullModeFlags opaque_cull = ctx->opaque_cull_enabled
+        ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
+
+    // Pure opaque world pipeline: discard-free fragment shader + backface
+    // culling (VK_CULL_MODE_FRONT_BIT under negative-Y viewport) so hardware
+    // Early-Z / Hi-Z stays enabled even under dynamic lights and shadows.
+    if (!VK_World_CreatePipelineVariant(ctx, false, false, true, opaque_cull, false, false,
                                         false, false, false, false, false, false, false,
                                         &vk_world.pipeline_opaque)) {
         return false;
     }
 
+    // Alpha-tested cutout materials (fences, grates, foliage) stay on a
+    // dedicated two-sided discard pipeline so opaque walls never pay for OpKill.
+    if (!VK_World_CreatePipelineVariant(ctx, false, true, true, VK_CULL_MODE_NONE, false, false,
+                                        false, false, false, false, false, false, false,
+                                        &vk_world.pipeline_cutout)) {
+        VK_World_DestroySwapchainResources(ctx);
+        return false;
+    }
+
+    if (!VK_World_CreateDepthPrepassPipeline(ctx, opaque_cull,
+                                             &vk_world.pipeline_depth_prepass)) {
+        Com_WPrintf("Vulkan: optional world depth pre-pass pipeline unavailable\n");
+    }
+
     // Match OpenGL's shared r_lightmap diagnostic path natively: retain the
     // authored receiver lightmap while replacing only the base material with
     // white and suppressing intensity/glow contributions.
-    if (!VK_World_CreatePipelineVariant(ctx, false, true, VK_CULL_MODE_NONE, false, false,
+    if (!VK_World_CreatePipelineVariant(ctx, false, true, true, VK_CULL_MODE_NONE, false, false,
                                         false, false, false, false, false, false, true,
                                         &vk_world.pipeline_lightmap_debug_opaque)) {
         Com_WPrintf("Vulkan: native r_lightmap opaque pipeline unavailable; "
@@ -3504,7 +3722,7 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
     // (clockwise) framebuffer area. With frontFace = COUNTER_CLOCKWISE, front
     // faces are CW (Vulkan back) and true back faces are CCW (Vulkan front), so
     // FRONT culling matches OpenGL's CW/BACK world state.
-    if (!VK_World_CreatePipelineVariant(ctx, false, true, VK_CULL_MODE_FRONT_BIT, false, false,
+    if (!VK_World_CreatePipelineVariant(ctx, false, false, true, opaque_cull, false, false,
                                         true, false, false, false, false, false, false,
                                         &vk_world.pipeline_fast_lit_opaque)) {
         // The general opaque pipeline remains a complete native fallback if a
@@ -3516,72 +3734,63 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
     // Opaque receivers with no global or height fog select this companion
     // every frame.  Keep the fog-aware fast pipeline above as a native
     // fallback if a driver rejects the optional specialization.
-    if (!VK_World_CreatePipelineVariant(ctx, false, true, VK_CULL_MODE_FRONT_BIT, false, false,
+    if (!VK_World_CreatePipelineVariant(ctx, false, false, true, opaque_cull, false, false,
                                         false, false, true, false, false, false, false,
                                         &vk_world.pipeline_fast_lit_no_fog_opaque)) {
         Com_WPrintf("Vulkan: static world no-fog fast-light pipeline unavailable; "
                     "using the fog-aware static pipeline\n");
     }
 
-    // The general world path is double-sided because legacy BSPs may carry
-    // winding inconsistent with their plane flag. Preserve that visual
-    // contract for the glow-map variant; its fragment specialization is the
-    // performance win, while culling remains only for the proven one-sided
-    // non-glow receiver path above.
-    if (!VK_World_CreatePipelineVariant(ctx, false, true, VK_CULL_MODE_NONE, false, false,
+    if (!VK_World_CreatePipelineVariant(ctx, false, false, true, opaque_cull, false, false,
                                         false, true, false, false, false, false, false,
                                         &vk_world.pipeline_fast_lit_glowmap_opaque)) {
         Com_WPrintf("Vulkan: static world fast-light glow-map pipeline unavailable; "
                     "using the general opaque pipeline\n");
     }
 
-    if (!VK_World_CreatePipelineVariant(ctx, false, true, VK_CULL_MODE_NONE, false, false,
+    if (!VK_World_CreatePipelineVariant(ctx, false, false, true, opaque_cull, false, false,
                                         false, false, false, true, false, false, false,
                                         &vk_world.pipeline_fast_lit_glowmap_no_fog_opaque)) {
         Com_WPrintf("Vulkan: static world no-fog glow-map pipeline unavailable; "
                     "using the fog-aware static pipeline\n");
     }
 
-    // OpenGL compiles ordinary opaque faces with GLS_TEXTURE_REPLACE even
-    // when they have no lightmap.  Preserve the general world's double-sided
-    // raster state here: legacy BSP face winding is not sufficiently reliable
-    // to apply the one-sided lightmapped fast-receiver optimization.
-    if (!VK_World_CreatePipelineVariant(ctx, false, true, VK_CULL_MODE_NONE, false, false,
+    if (!VK_World_CreatePipelineVariant(ctx, false, false, true, opaque_cull, false, false,
                                         false, false, false, false, true, false, false,
                                         &vk_world.pipeline_texture_replace_opaque)) {
         Com_WPrintf("Vulkan: texture-replace world pipeline unavailable; "
                     "using the general opaque pipeline\n");
     }
 
-    if (!VK_World_CreatePipelineVariant(ctx, false, true, VK_CULL_MODE_NONE, false, false,
+    if (!VK_World_CreatePipelineVariant(ctx, false, false, true, opaque_cull, false, false,
                                         false, false, false, false, false, true, false,
                                         &vk_world.pipeline_texture_replace_no_fog_opaque)) {
         Com_WPrintf("Vulkan: no-fog texture-replace world pipeline unavailable; "
                     "using the fog-aware texture-replace pipeline\n");
     }
 
-    if (!VK_World_CreatePipelineVariant(ctx, true, true, VK_CULL_MODE_NONE, false, false,
+    if (!VK_World_CreatePipelineVariant(ctx, true, true, true, VK_CULL_MODE_NONE, false, false,
                                         false, false, false, false, false, false, false,
                                         &vk_world.pipeline_alpha)) {
         VK_World_DestroySwapchainResources(ctx);
         return false;
     }
 
-    if (!VK_World_CreatePipelineVariant(ctx, true, true, VK_CULL_MODE_NONE, false, false,
+    if (!VK_World_CreatePipelineVariant(ctx, true, true, true, VK_CULL_MODE_NONE, false, false,
                                         false, false, false, false, false, false, true,
                                         &vk_world.pipeline_lightmap_debug_alpha)) {
         Com_WPrintf("Vulkan: native r_lightmap alpha pipeline unavailable; "
                     "using the regular alpha pipeline\n");
     }
 
-    if (!VK_World_CreatePipelineVariant(ctx, false, false, VK_CULL_MODE_FRONT_BIT, false, false,
+    if (!VK_World_CreatePipelineVariant(ctx, false, false, false, VK_CULL_MODE_FRONT_BIT, false, false,
                                         false, false, false, false, false, false, false,
                                         &vk_world.pipeline_sky)) {
         VK_World_DestroySwapchainResources(ctx);
         return false;
     }
 
-    if (!VK_World_CreatePipelineVariant(ctx, false, false, VK_CULL_MODE_FRONT_BIT, true, false,
+    if (!VK_World_CreatePipelineVariant(ctx, false, false, false, VK_CULL_MODE_FRONT_BIT, true, false,
                                         false, false, false, false, false, false, false,
                                         &vk_world.pipeline_sky_array)) {
         VK_World_DestroySwapchainResources(ctx);
@@ -3589,9 +3798,9 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
     }
 
     // Match OpenGL's normal cubemap route: render the visible BSP sky portal
-    // itself, with depth, rather than filling the full background cube. The
-    // latter remains the native fallback for incompatible legacy face sets.
-    if (!VK_World_CreatePipelineVariant(ctx, false, true, VK_CULL_MODE_NONE, true, false,
+    // itself, with depth, after opaque world geometry so occluded sky pixels
+    // fail hardware Early-Z before sampling the sky cubemap array.
+    if (!VK_World_CreatePipelineVariant(ctx, false, false, true, opaque_cull, true, false,
                                         false, false, false, false, false, false, false,
                                         &vk_world.pipeline_sky_portal)) {
         VK_World_DestroySwapchainResources(ctx);
@@ -3599,7 +3808,7 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
     }
 
     if (ctx->bloom_extract_render_pass &&
-        !VK_World_CreatePipelineVariant(ctx, false, true, VK_CULL_MODE_NONE, false, true,
+        !VK_World_CreatePipelineVariant(ctx, false, true, true, VK_CULL_MODE_NONE, false, true,
                                         false, false, false, false, false, false, false,
                                         &vk_world.pipeline_bloom_extract)) {
         Com_WPrintf("Vulkan: authored bloom emission extraction unavailable; using scene fallback.\n");
@@ -4640,24 +4849,27 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent)
 
     const bool render_sky_portals = draw_sky && vk_world.sky_enabled &&
         use_sky_array && vk_world.pipeline_sky_portal;
-    if (render_sky_portals) {
-        VkDescriptorSet sky_lightmap_set = vk_world.sky_lightmap_white_set
-            ? vk_world.sky_lightmap_white_set : vk_world.lightmap_descriptor_set;
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                          VK_SelectScenePipeline(vk_world.ctx,
-                                                 vk_world.pipeline_sky_portal));
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                vk_world.pipeline_layout, 0, 1,
-                                &vk_world.sky_array_descriptor_set, 0, NULL);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                vk_world.pipeline_layout, 1, 1,
-                                &sky_lightmap_set, 0, NULL);
-        vkCmdDrawIndexed(cmd, vk_world.sky_index_count, 1,
-                         vk_world.sky_first_index, 0, 0);
-        VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_WORLD, 0, vk_world.sky_index_count);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                vk_world.pipeline_layout, 1, 1,
-                                &vk_world.lightmap_descriptor_set, 0, NULL);
+
+    // Optional opaque depth pre-pass (r_depth_prepass 1): populate Z-buffer
+    // with a vertex-only pass before lighting/shadow fragment shading.
+    if (vk_r_depth_prepass && vk_r_depth_prepass->integer &&
+        vk_world.pipeline_depth_prepass && vk_world.opaque_run_count > 0) {
+        VkPipeline prepass_pipeline = VK_SelectScenePipeline(
+            vk_world.ctx, vk_world.pipeline_depth_prepass);
+        if (prepass_pipeline) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              prepass_pipeline);
+            for (uint32_t i = 0; i < vk_world.opaque_run_count; ++i) {
+                const vk_world_draw_run_t *run = &vk_world.opaque_runs[i];
+                if (!run->index_count ||
+                    (run->vertex_flags & VK_WORLD_VERTEX_ALPHATEST) != 0) {
+                    continue;
+                }
+                vkCmdDrawIndexed(cmd, run->index_count, 1, run->first_index,
+                                 0, 0);
+                VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_WORLD, 0, run->index_count);
+            }
+        }
     }
 
     const bool fast_lit_enabled = !vk_world_fast_lit || vk_world_fast_lit->integer;
@@ -4744,8 +4956,12 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent)
         const bool texture_replace_no_fog = texture_replace &&
             fast_lit_no_fog_enabled && !surface_fog_active &&
             vk_world.pipeline_texture_replace_no_fog_opaque;
+        const bool is_cutout =
+            (run->vertex_flags & VK_WORLD_VERTEX_ALPHATEST) != 0;
         const VkPipeline selected_pipeline = lightmap_debug && lightmapped
             ? vk_world.pipeline_lightmap_debug_opaque
+            : is_cutout && vk_world.pipeline_cutout
+            ? vk_world.pipeline_cutout
             : fast_lit_glowmap_no_fog
             ? vk_world.pipeline_fast_lit_glowmap_no_fog_opaque
             : fast_lit_glowmap
@@ -4787,6 +5003,28 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent)
                                      fast_lit_receiver_lighting,
                                      fast_lit_pipeline_unavailable,
                                      fast_lit_material_ineligible);
+
+    // Draw depth-tested sky portals AFTER opaque world geometry so occluded sky
+    // fragments fail hardware Early-Z instead of sampling the sky cubemap array.
+    if (render_sky_portals) {
+        VkDescriptorSet sky_lightmap_set = vk_world.sky_lightmap_white_set
+            ? vk_world.sky_lightmap_white_set : vk_world.lightmap_descriptor_set;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          VK_SelectScenePipeline(vk_world.ctx,
+                                                 vk_world.pipeline_sky_portal));
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                vk_world.pipeline_layout, 0, 1,
+                                &vk_world.sky_array_descriptor_set, 0, NULL);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                vk_world.pipeline_layout, 1, 1,
+                                &sky_lightmap_set, 0, NULL);
+        vkCmdDrawIndexed(cmd, vk_world.sky_index_count, 1,
+                         vk_world.sky_first_index, 0, 0);
+        VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_WORLD, 0, vk_world.sky_index_count);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                vk_world.pipeline_layout, 1, 1,
+                                &vk_world.lightmap_descriptor_set, 0, NULL);
+    }
 
     if (!vk_world.first_draw_logged) {
         vk_world.first_draw_logged = true;

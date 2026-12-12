@@ -1668,8 +1668,10 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
         }
         blur_w = max(1, render_w / bloom_downscale);
         blur_h = max(1, render_h / bloom_downscale);
-        bloom_mip_w = blur_w;
-        bloom_mip_h = blur_h;
+        if (gl_bloom_levels && gl_bloom_levels->integer > 1) {
+            bloom_mip_w = blur_w;
+            bloom_mip_h = blur_h;
+        }
     }
 
     if (dof_active && scene_w && scene_h) {
@@ -1729,7 +1731,11 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_CRT);
     GL_InitPostProcTexture(crt_w, crt_h);
 
-    GL_EnsureRefractionTexture(scene_w, scene_h);
+    // Allocate the refraction copy lazily only when transparent warp faces and
+    // refraction are both active; GL_UpdateRefractionTexture still ensures it
+    // on demand if enabled mid-frame.
+    GL_EnsureRefractionTexture(refract_active ? scene_w : 0,
+                               refract_active ? scene_h : 0);
 
     qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE);
     qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, scene_w ? TEXNUM_PP_SCENE : GL_NONE, 0);
@@ -1800,11 +1806,17 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
 
     CHECK_FB(post_w, "FBO_POST", post_w, post_h);
 
-    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_EXPOSURE);
+    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_EXPOSURE_0);
     qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
                             exposure_w ? TEXNUM_PP_EXPOSURE_0 : GL_NONE, 0);
 
-    CHECK_FB(exposure_w, "FBO_EXPOSURE", exposure_w, exposure_h);
+    CHECK_FB(exposure_w, "FBO_EXPOSURE_0", exposure_w, exposure_h);
+
+    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_EXPOSURE_1);
+    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                            exposure_w ? TEXNUM_PP_EXPOSURE_1 : GL_NONE, 0);
+
+    CHECK_FB(exposure_w, "FBO_EXPOSURE_1", exposure_w, exposure_h);
 
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_DOF_COC);
     if (dof_coc_w) {

@@ -130,8 +130,8 @@ static void tess_static_shell(const maliasmesh_t *mesh)
                       src_vert->pos[1] * newscale[1] + translate[1];
         dst_vert[2] = normal[2] * shellscale +
                       src_vert->pos[2] * newscale[2] + translate[2];
-        VectorCopy(normal, dst_vert + 4);
-        dst_vert += 8;
+        VectorCopy(normal, dst_vert + 3);
+        dst_vert += MESH_FLAT_VERTEX_SIZE;
 
         src_vert++;
     }
@@ -150,11 +150,11 @@ static void tess_static_shade(const maliasmesh_t *mesh)
         dst_vert[0] = src_vert->pos[0] * newscale[0] + translate[0];
         dst_vert[1] = src_vert->pos[1] * newscale[1] + translate[1];
         dst_vert[2] = src_vert->pos[2] * newscale[2] + translate[2];
-        dst_vert[4] = color[0] * d;
-        dst_vert[5] = color[1] * d;
-        dst_vert[6] = color[2] * d;
-        dst_vert[7] = color[3];
-        dst_vert += VERTEX_SIZE;
+        dst_vert[3] = color[0] * d;
+        dst_vert[4] = color[1] * d;
+        dst_vert[5] = color[2] * d;
+        dst_vert[6] = color[3];
+        dst_vert += MESH_SHADE_VERTEX_SIZE;
 
         src_vert++;
     }
@@ -170,8 +170,8 @@ static void tess_static_plain(const maliasmesh_t *mesh)
         dst_vert[0] = src_vert->pos[0] * newscale[0] + translate[0];
         dst_vert[1] = src_vert->pos[1] * newscale[1] + translate[1];
         dst_vert[2] = src_vert->pos[2] * newscale[2] + translate[2];
-        get_static_normal(dst_vert + 4, src_vert);
-        dst_vert += 8;
+        get_static_normal(dst_vert + 3, src_vert);
+        dst_vert += MESH_FLAT_VERTEX_SIZE;
 
         src_vert++;
     }
@@ -216,8 +216,8 @@ static void tess_lerped_shell(const maliasmesh_t *mesh)
         dst_vert[2] = normal[2] * shellscale +
                       src_oldvert->pos[2] * oldscale[2] +
                       src_newvert->pos[2] * newscale[2] + translate[2];
-        VectorCopy(normal, dst_vert + 4);
-        dst_vert += 8;
+        VectorCopy(normal, dst_vert + 3);
+        dst_vert += MESH_FLAT_VERTEX_SIZE;
 
         src_oldvert++;
         src_newvert++;
@@ -246,11 +246,11 @@ static void tess_lerped_shade(const maliasmesh_t *mesh)
         dst_vert[2] =
             src_oldvert->pos[2] * oldscale[2] +
             src_newvert->pos[2] * newscale[2] + translate[2];
-        dst_vert[4] = color[0] * d;
-        dst_vert[5] = color[1] * d;
-        dst_vert[6] = color[2] * d;
-        dst_vert[7] = color[3];
-        dst_vert += VERTEX_SIZE;
+        dst_vert[3] = color[0] * d;
+        dst_vert[4] = color[1] * d;
+        dst_vert[5] = color[2] * d;
+        dst_vert[6] = color[3];
+        dst_vert += MESH_SHADE_VERTEX_SIZE;
 
         src_oldvert++;
         src_newvert++;
@@ -274,8 +274,8 @@ static void tess_lerped_plain(const maliasmesh_t *mesh)
         dst_vert[2] =
             src_oldvert->pos[2] * oldscale[2] +
             src_newvert->pos[2] * newscale[2] + translate[2];
-        get_lerped_normal(dst_vert + 4, src_oldvert, src_newvert);
-        dst_vert += 8;
+        get_lerped_normal(dst_vert + 3, src_oldvert, src_newvert);
+        dst_vert += MESH_FLAT_VERTEX_SIZE;
 
         src_oldvert++;
         src_newvert++;
@@ -1107,7 +1107,9 @@ static q_forceinline void calc_skel_vert(const md5_vertex_t *vert,
 static void tess_plain_skel(const md5_mesh_t *mesh, const md5_joint_t *skeleton)
 {
     for (int i = 0; i < mesh->num_verts; i++)
-        calc_skel_vert(&mesh->vertices[i], mesh, skeleton, &tess.vertices[i * 8], &tess.vertices[(i * 8) + 4]);
+        calc_skel_vert(&mesh->vertices[i], mesh, skeleton,
+                       &tess.vertices[i * MESH_FLAT_VERTEX_SIZE],
+                       &tess.vertices[(i * MESH_FLAT_VERTEX_SIZE) + 3]);
 }
 
 static void tess_shade_skel(const md5_mesh_t *mesh, const md5_joint_t *skeleton)
@@ -1119,12 +1121,12 @@ static void tess_shade_skel(const md5_mesh_t *mesh, const md5_joint_t *skeleton)
         calc_skel_vert(&mesh->vertices[i], mesh, skeleton, dst_vert, normal);
 
         vec_t d = shadedot(normal);
-        dst_vert[4] = color[0] * d;
-        dst_vert[5] = color[1] * d;
-        dst_vert[6] = color[2] * d;
-        dst_vert[7] = color[3];
+        dst_vert[3] = color[0] * d;
+        dst_vert[4] = color[1] * d;
+        dst_vert[5] = color[2] * d;
+        dst_vert[6] = color[3];
 
-        dst_vert += VERTEX_SIZE;
+        dst_vert += MESH_SHADE_VERTEX_SIZE;
     }
 }
 
@@ -1134,8 +1136,9 @@ static void tess_shell_skel(const md5_mesh_t *mesh, const md5_joint_t *skeleton)
         vec3_t position, normal;
         calc_skel_vert(&mesh->vertices[i], mesh, skeleton, position, normal);
         
-        VectorMA(position, shellscale, normal, &tess.vertices[i * 8]);
-        VectorCopy(normal, &tess.vertices[(i * 8) + 4]);
+        VectorMA(position, shellscale, normal,
+                 &tess.vertices[i * MESH_FLAT_VERTEX_SIZE]);
+        VectorCopy(normal, &tess.vertices[(i * MESH_FLAT_VERTEX_SIZE) + 3]);
     }
 }
 

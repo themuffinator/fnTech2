@@ -162,3 +162,80 @@ def test_perf04_world_culling_indexed_batching_and_gl_buckets_contract() -> None
     assert "GL_BoxIntersectsSphere" in world_c
 
 
+def test_perf05_earlyz_culling_mrt_and_gl_postfx_contract() -> None:
+    import re
+
+    def count_spirv_discards(header_path: Path, symbol: str) -> int:
+        text = header_path.read_text(encoding="utf-8")
+        m = re.search(rf"static const uint32_t {symbol}\[\] = \{{(.*?)\}};", text, re.S)
+        assert m is not None, f"missing SPIR-V symbol {symbol}"
+        words = [int(x, 16) for x in re.findall(r"0x([0-9a-fA-F]{8})u", m.group(1))]
+        idx = 5
+        discards = 0
+        while idx < len(words):
+            wc = words[idx] >> 16
+            op = words[idx] & 0xFFFF
+            if op in (252, 4416, 5338):  # OpKill, OpTerminateInvocation, OpDemoteToHelperInvocation
+                discards += 1
+            idx += max(wc, 1)
+        return discards
+
+    vk_world_spv = ROOT / "src" / "rend_vk" / "vk_world_spv.h"
+    for sym in (
+        "vk_world_opaque_frag_spv",
+        "vk_world_opaque_mrt_frag_spv",
+        "vk_world_fast_lit_frag_spv",
+        "vk_world_fast_lit_mrt_frag_spv",
+        "vk_world_fast_lit_glowmap_frag_spv",
+        "vk_world_fast_lit_glowmap_mrt_frag_spv",
+    ):
+        assert count_spirv_discards(vk_world_spv, sym) == 0, f"{sym} contains discard/OpKill"
+
+    vk_entity_spv = ROOT / "src" / "rend_vk" / "vk_entity_spv.h"
+    for sym in (
+        "vk_entity_opaque_frag_spv",
+        "vk_entity_opaque_mrt_frag_spv",
+        "vk_entity_gpu_bmodel_fast_lit_frag_spv",
+        "vk_entity_gpu_bmodel_fast_lit_mrt_frag_spv",
+    ):
+        assert count_spirv_discards(vk_entity_spv, sym) == 0, f"{sym} contains discard/OpKill"
+
+    vk_main_c = (ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    assert 'Cvar_Get("r_vk_bloom_mrt"' in vk_main_c
+    assert 'Cvar_Get("r_vk_direct_scene_sample"' in vk_main_c
+    assert 'Cvar_Get("r_vk_cull_opaque"' in vk_main_c
+    assert "VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT" in vk_main_c
+    assert "VK_ATTACHMENT_STORE_OP_DONT_CARE" in vk_main_c
+    assert "VK_MakeColorImageBarrier" in vk_main_c
+    assert "bool ui_recorded = false;" in vk_main_c
+
+    vk_world_c = (ROOT / "src" / "rend_vk" / "vk_world.c").read_text(encoding="utf-8")
+    assert "pipeline_cutout" in vk_world_c
+    assert "pipeline_depth_prepass" in vk_world_c
+    assert 'Cvar_Get("r_depth_prepass"' in vk_world_c
+    assert "opaque_cull" in vk_world_c
+
+    vk_entity_c = (ROOT / "src" / "rend_vk" / "vk_entity.c").read_text(encoding="utf-8")
+    assert "VK_ENTITY_BLEND_OPAQUE_ALPHATEST" in vk_entity_c
+    assert "opaque_cullable" in vk_entity_c
+    assert "VK_CULL_MODE_FRONT_BIT" in vk_entity_c
+
+    vk_post_frag = (ROOT / "src" / "rend_vk" / "shaders" / "vk_postprocess.frag").read_text(encoding="utf-8")
+    assert "vec3 bloom = texture(bloom_sampler, tc).rgb;" not in vk_post_frag
+
+    gl_h = (ROOT / "src" / "refresh" / "gl.h").read_text(encoding="utf-8")
+    assert "FBO_EXPOSURE_0" in gl_h and "FBO_EXPOSURE_1" in gl_h
+    assert "#define VERTEX_SIZE             11" in gl_h
+    assert "#define MESH_SHADE_VERTEX_SIZE  7" in gl_h
+    assert "#define MESH_FLAT_VERTEX_SIZE   6" in gl_h
+
+    gl_main_c = (ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    exp_idx = gl_main_c.index("static void GL_UpdateAutoExposure")
+    exp_end = gl_main_c.index("static void GL_DrawPostProcess", exp_idx)
+    assert "qglFramebufferTexture2D" not in gl_main_c[exp_idx:exp_end]
+
+    gl_tess_c = (ROOT / "src" / "refresh" / "tess.c").read_text(encoding="utf-8")
+    assert "has_sky_buckets" in gl_tess_c
+
+
+

@@ -77,7 +77,7 @@ void main() {
         float scene_luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
         color.rgb = mix(vec3(scene_luma), color.rgb,
                         push_data.bloom_final.y);
-        vec3 bloom = texture(bloom_sampler, tc).rgb;
+        vec3 bloom;
         // Keep the OpenGL multi-level bloom contract: each coarser mip adds
         // a wider halo at half the previous weight. The push value is zero
         // when bloom is inactive, otherwise it is the active mip count.
@@ -94,6 +94,8 @@ void main() {
                 weight *= 0.5;
             }
             bloom = accum / max(weight_sum, 1e-5);
+        } else {
+            bloom = texture(bloom_sampler, tc).rgb;
         }
         float bloom_luma = dot(bloom, vec3(0.2126, 0.7152, 0.0722));
         bloom = mix(vec3(bloom_luma), bloom, push_data.bloom_final.z);

@@ -72,6 +72,9 @@ layout(location = 4) in vec3 in_world_pos;
 layout(location = 5) in vec3 in_normal;
 
 layout(location = 0) out vec4 out_color;
+#ifdef VK_ENTITY_BLOOM_MRT
+layout(location = 1) out vec4 out_bloom;
+#endif
 
 int shadow_page_pool(int page) {
     return clamp(int(shadow_pages[page].location.y + 0.5), 0,
@@ -348,16 +351,22 @@ vec3 calc_dynamic_lights(vec3 world_pos, vec3 normal) {
     return shade;
 }
 
-void apply_fog(inout vec3 diffuse, bool no_fog) {
+float apply_fog(inout vec3 diffuse, bool no_fog) {
     if (no_fog) {
-        return;
+        return 1.0;
     }
     uint fog_flags = uint(shadow_fog_params.w + 0.5);
+    if ((fog_flags & (VK_FOG_GLOBAL | VK_FOG_HEIGHT)) == 0u) {
+        return 1.0;
+    }
+    float fog_atten = 1.0;
     float frag_depth = gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);
     if ((fog_flags & VK_FOG_GLOBAL) != 0u) {
         float d = shadow_fog_color_density.a * frag_depth;
-        float fog = 1.0 - exp(-(d * d));
+        float exp_d2 = exp(-(d * d));
+        float fog = 1.0 - exp_d2;
         diffuse = mix(diffuse, shadow_fog_color_density.rgb, fog);
+        fog_atten *= exp_d2;
     }
     if ((fog_flags & VK_FOG_HEIGHT) != 0u) {
         float dir_z = normalize(in_world_pos - view_origin.xyz).z;
@@ -378,7 +387,9 @@ void apply_fog(inout vec3 diffuse, bool no_fog) {
                              shadow_heightfog_end.rgb, fraction) * extinction;
         float fog = (1.0 - exp(-(shadow_fog_params.x * frag_depth))) * extinction;
         diffuse = mix(diffuse, fog_color, fog);
+        fog_atten *= 1.0 - fog;
     }
+    return fog_atten;
 }
 
 vec3 safe_normal(vec3 normal) {
@@ -396,6 +407,9 @@ void main() {
     float fade = clamp(1.0 - length(in_world_pos - view_origin.xyz) / 700.0,
                        0.0, 1.0);
     out_color = vec4(0.0, 0.0, 0.0, in_color.a * fade);
+#ifdef VK_ENTITY_BLOOM_MRT
+    out_bloom = vec4(0.0, 0.0, 0.0, out_color.a);
+#endif
 }
 #elif defined(VK_ENTITY_GPU_BMODEL_FAST_LIT)
 // This native specialization is selected only for opaque lightmapped inline
@@ -421,6 +435,9 @@ void main() {
 #ifndef VK_ENTITY_GPU_BMODEL_FAST_LIT_NO_FOG
     apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
 #endif
+#ifdef VK_ENTITY_BLOOM_MRT
+    out_bloom = vec4(0.0, 0.0, 0.0, 1.0);
+#endif
 }
 #elif defined(VK_ENTITY_GPU_BMODEL_TEXTURE_REPLACE)
 // Selected only for opaque inline-BSP faces whose OpenGL-equivalent material
@@ -435,10 +452,14 @@ void main() {
 #ifndef VK_ENTITY_GPU_BMODEL_TEXTURE_REPLACE_NO_FOG
     apply_fog(out_color.rgb, false);
 #endif
+#ifdef VK_ENTITY_BLOOM_MRT
+    out_bloom = vec4(0.0, 0.0, 0.0, 1.0);
+#endif
 }
 #else
 void main() {
     vec4 base = texture(tex_sampler, in_uv);
+#ifndef VK_ENTITY_OPAQUE_NO_DISCARD
     if (base.a < 0.01 ||
         ((in_flags & VK_ENTITY_VERTEX_ALPHATEST) != 0u && base.a < 0.666)) {
         discard;
@@ -453,6 +474,7 @@ void main() {
                      VK_ENTITY_VERTEX_BLOOM_RIM)) != 0u && !gl_FrontFacing) {
         discard;
     }
+#endif
 
     if ((in_flags & VK_ENTITY_VERTEX_DEFAULT_FLARE) != 0u) {
         base.rgb *= (base.r + base.g + base.b) / 3.0;
@@ -558,6 +580,9 @@ void main() {
             out_color.rgb *= texture_intensity;
         }
         apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
+#ifdef VK_ENTITY_BLOOM_MRT
+        out_bloom = vec4(0.0, 0.0, 0.0, out_color.a);
+#endif
         return;
     }
 
@@ -583,7 +608,10 @@ void main() {
             out_color = base;
         }
         out_color.rgb += glow_emission;
-        apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
+        float fog_atten = apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
+#ifdef VK_ENTITY_BLOOM_MRT
+        out_bloom = vec4(glow_emission * fog_atten, out_color.a);
+#endif
         return;
     }
 
@@ -592,7 +620,16 @@ void main() {
         float rim = 1.0 - max(dot(safe_normal(in_normal), view_dir), 0.0);
         rim *= rim;
         out_color = vec4(in_color.rgb * rim, in_color.a * rim);
-        apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
+        float fog_atten = apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
+#ifdef VK_ENTITY_BLOOM_MRT
+        vec3 rim_bloom = vec3(0.0);
+        float rim_alpha = 0.0;
+        if ((in_flags & VK_ENTITY_VERTEX_BLOOM_RIM) != 0u) {
+            rim_bloom = in_color.rgb * rim * 0.70 * fog_atten;
+            rim_alpha = in_color.a * rim;
+        }
+        out_bloom = vec4(rim_bloom, rim_alpha);
+#endif
         return;
     }
 
@@ -606,18 +643,22 @@ void main() {
     float entity_modulate = max(shadow_dlight_count.w, 0.0);
     vec3 lighting = in_color.rgb;
     vec3 modulation = vec3(1.0);
+    float lm_glow_sample = 0.0;
+    bool lm_has_glowmap = false;
     if (!fullbright) {
         if (lightmapped) {
             // Inline BSP faces follow the world formula:
             // (lm * sun + dlights + add) * modulate.
             lighting = texture(lm_sampler, in_lm_uv).rgb;
             if ((in_flags & VK_ENTITY_VERTEX_GLOWMAP) != 0u) {
+                lm_glow_sample = texture(glow_sampler, in_uv).a;
+                lm_has_glowmap = true;
                 float glow_scale = shadow_glowmap_tuning.x;
                 if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
                     glow_scale *= texture_intensity;
                 }
                 lighting = mix(lighting, vec3(1.0),
-                               texture(glow_sampler, in_uv).a * glow_scale);
+                               lm_glow_sample * glow_scale);
             }
             modulation = in_color.rgb;
             if ((in_flags & VK_ENTITY_VERTEX_NO_SHADOW) == 0u) {
@@ -655,6 +696,32 @@ void main() {
     // Skin glow maps are premultiplied during registration and are added
     // after the lit base, just as the OpenGL GLS_GLOWMAP_ENABLE path does.
     out_color.rgb += glow_emission;
-    apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
+    float fog_atten = apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
+#ifdef VK_ENTITY_BLOOM_MRT
+    vec3 mrt_emission = vec3(0.0);
+    if ((in_flags & VK_ENTITY_VERTEX_BLOOM_SHELL) != 0u) {
+        mrt_emission = base.rgb * in_color.rgb;
+        if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
+            mrt_emission *= texture_intensity;
+        }
+        if ((in_flags & VK_ENTITY_VERTEX_BLOOM_DEPTHHACK) != 0u) {
+            mrt_emission *= 0.10;
+        }
+        mrt_emission *= fog_atten;
+    } else if ((in_flags & VK_ENTITY_VERTEX_GLOWMAP) != 0u) {
+        if (lightmapped) {
+            float glow_alpha = lm_has_glowmap ? lm_glow_sample
+                                              : texture(glow_sampler, in_uv).a;
+            if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
+                glow_alpha *= texture_intensity * shadow_glowmap_tuning.x;
+            }
+            mrt_emission = base.rgb * glow_alpha;
+        } else {
+            mrt_emission = glow_emission;
+        }
+        mrt_emission *= fog_atten;
+    }
+    out_bloom = vec4(mrt_emission, out_color.a);
+#endif
 }
 #endif

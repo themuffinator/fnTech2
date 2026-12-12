@@ -1,0 +1,141 @@
+{
+  "record": "2026-12-12-perf05-earlyz-culling-and-postfx",
+  "date": "2026-12-12",
+  "task_id": "PERF-05",
+  "status": "closed",
+  "platform": "windows",
+  "architectures": ["x64", "x86"],
+  "gpus": [
+    "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "Intel(R) Iris(R) Xe Graphics"
+  ],
+  "builds": {
+    "win64_dev": {"meson_tests": "10/10"},
+    "win32_dev_werror": {"meson_tests": "10/10"}
+  },
+  "shader_verification": {
+    "spirv_modules_validated": 68,
+    "spirv_headers": 8,
+    "opaque_world_and_entity_discard_ops": 0
+  },
+  "validation": {
+    "vk_layer_khronos_validation_configs": 12,
+    "vuids_total": 0,
+    "gl_showerrors_2_errors": 0,
+    "steady_state_queue_wait_idles": 0,
+    "steady_state_device_wait_idles": 0
+  },
+  "decisions": {
+    "r_vk_cull_opaque_default": 1,
+    "r_vk_direct_scene_sample_default": 1,
+    "r_vk_bloom_mrt_default": 1,
+    "r_depth_prepass_default": 0,
+    "r_depth_prepass_rationale": "Opt-in default 0: saves 7-14% world/scene GPU time on fragment-bound Intel Iris Xe and heavy RTX base1, but adds 32-67 world draws that slightly regress lighter draw-bound maps on RTX 4060.",
+    "reverse_z": "deferred",
+    "reverse_z_rationale": "Standard D32F/D24S8 already provides sub-millimeter precision at Q2 znear=2..4 zfar=4096..8192 without Z-fighting; inverting depth contracts across GL/VK depth-hack, DOF, bias, and legacy GL fallbacks yields no measurable FPS gain."
+  },
+  "measurements": {
+    "vk_rtx_q2re_base1_x64": {
+      "perf04_gpu_median_ms": 1.813,
+      "perf04_world_opaque_ms": 0.919,
+      "perf04_draws": 129,
+      "perf04_world_draws": 40,
+      "perf05_gpu_median_ms": 1.378,
+      "perf05_gpu_p25_ms": 1.029,
+      "perf05_world_opaque_ms": 0.441,
+      "perf05_entities_ms": 0.058,
+      "perf05_scene_ms": 0.504,
+      "perf05_postfx_ms": 0.041,
+      "legacy_postfx_ms": 0.052,
+      "perf05_draws": 106,
+      "perf05_world_draws": 36,
+      "prepass_gpu_median_ms": 1.250,
+      "prepass_gpu_p25_ms": 0.972,
+      "prepass_world_opaque_ms": 0.384,
+      "prepass_scene_ms": 0.447,
+      "prepass_draws": 142
+    },
+    "vk_rtx_q2re_mgu2m2_x64": {
+      "all_off_cpu_ms": 3.003,
+      "all_off_gpu_ms": 0.304,
+      "all_off_scene_ms": 0.097,
+      "all_off_postfx_ms": 0.050,
+      "all_off_draws": 689,
+      "perf05_cpu_ms": 2.076,
+      "perf05_gpu_ms": 0.282,
+      "perf05_gpu_p25_ms": 0.257,
+      "perf05_scene_ms": 0.088,
+      "perf05_postfx_ms": 0.041,
+      "perf05_draws": 603,
+      "perf05_world_draws": 69,
+      "prepass_gpu_ms": 0.276
+    },
+    "vk_iris_q2re_mgu2m2_x64": {
+      "all_off_cpu_ms": 4.539,
+      "all_off_gpu_ms": 1.510,
+      "all_off_scene_ms": 1.127,
+      "all_off_postfx_ms": 0.265,
+      "all_off_draws": 690,
+      "perf05_cpu_ms": 2.752,
+      "perf05_gpu_ms": 1.311,
+      "perf05_scene_ms": 0.989,
+      "perf05_postfx_ms": 0.228,
+      "perf05_draws": 604,
+      "prepass_gpu_ms": 1.260,
+      "prepass_world_opaque_ms": 0.312,
+      "prepass_scene_ms": 0.953
+    },
+    "vk_iris_q2re_base1_x64": {
+      "all_off_world_opaque_ms": 4.029,
+      "all_off_entities_ms": 2.921,
+      "all_off_scene_ms": 7.295,
+      "all_off_draws": 130,
+      "perf05_entities_ms": 2.395,
+      "perf05_scene_ms": 7.273,
+      "perf05_draws": 107,
+      "prepass_world_opaque_ms": 3.585,
+      "prepass_scene_ms": 6.752,
+      "prepass_gpu_p25_ms": 8.015
+    },
+    "vk_rtx_q2_base1_x86": {
+      "all_off_gpu_ms": 0.175,
+      "all_off_postfx_ms": 0.051,
+      "cull_direct_gpu_ms": 0.149,
+      "cull_direct_gpu_p25_ms": 0.122,
+      "cull_direct_postfx_ms": 0.039,
+      "perf05_postfx_ms": 0.041,
+      "perf05_draws": 67,
+      "prepass_gpu_ms": 0.153,
+      "prepass_draws": 99
+    },
+    "gl_iris_q2re_base1_x64": {
+      "perf04_gpu_median_ms": 2.441,
+      "perf05_gpu_median_ms": 2.280,
+      "perf05_gpu_p10_ms": 2.094,
+      "draws": 58,
+      "gl_errors": 0
+    },
+    "gl_iris_q2re_mgu2m2_x64": {
+      "perf05_gpu_median_ms": 0.885,
+      "perf05_gpu_p25_ms": 0.826,
+      "perf05_world_opaque_ms": 0.176,
+      "perf05_postfx_ms": 0.165,
+      "draws": 169,
+      "gl_errors": 0
+    },
+    "gl_iris_q2_base1_x86": {
+      "perf05_gpu_median_ms": 0.444,
+      "perf05_gpu_p25_ms": 0.406,
+      "dotshade0_gpu_median_ms": 0.462,
+      "draws": 65,
+      "gl_errors": 0
+    }
+  },
+  "screenshot_parity": {
+    "vk_q2_base1_vs_legacy": {"mae": 0.0681, "p99": 1.0},
+    "vk_q2_base1_vs_gl_q2_base1": {"mae": 0.3448, "p99": 8.0},
+    "vk_q2re_mgu2m2_vs_legacy": {"mae": 0.6387, "p99": 14.0},
+    "vk_q2re_base1_vs_prepass": {"mae": 1.1726, "p99": 31.0},
+    "vk_q2re_base1_vs_legacy": {"mae": 2.4424, "p99": 80.0}
+  }
+}

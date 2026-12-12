@@ -1455,7 +1455,7 @@ static void GL_UpdateAutoExposure(void) {
   int src = gl_auto_exposure_index;
   int dst = 1 - src;
   GLuint src_tex = src ? TEXNUM_PP_EXPOSURE_1 : TEXNUM_PP_EXPOSURE_0;
-  GLuint dst_tex = dst ? TEXNUM_PP_EXPOSURE_1 : TEXNUM_PP_EXPOSURE_0;
+  GLuint dst_fbo = dst ? FBO_EXPOSURE_1 : FBO_EXPOSURE_0;
   const bool first_update = !gl_auto_exposure_valid;
   const float adaptation_alpha = gls.u_block.postfx_auto[3];
 
@@ -1467,9 +1467,7 @@ static void GL_UpdateAutoExposure(void) {
     gls.u_block_dirty = true;
   }
 
-  qglBindFramebuffer(GL_FRAMEBUFFER, FBO_EXPOSURE);
-  qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                          dst_tex, 0);
+  qglBindFramebuffer(GL_FRAMEBUFFER, dst_fbo);
 
   qglViewport(0, 0, 1, 1);
   GL_Ortho(0, 1, 1, 0, -1, 1);
@@ -1534,6 +1532,7 @@ static void GL_DrawPostProcess(pp_flags_t flags, GLuint base_tex,
 
 static int32_t gl_waterwarp_modified = 0;
 static int32_t gl_bloom_modified = 0;
+static int32_t gl_bloom_levels_modified = 0;
 static int32_t gl_bloom_downscale_modified = 0;
 static int32_t gl_hdr_modified = 0;
 static int32_t gl_color_split_strength_modified = 0;
@@ -1669,6 +1668,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
   bool crt_active = (flags & PP_CRT) != 0;
   if (resized || gl_waterwarp->modified_count != gl_waterwarp_modified ||
       gl_bloom->modified_count != gl_bloom_modified ||
+      (gl_bloom_levels &&
+       gl_bloom_levels->modified_count != gl_bloom_levels_modified) ||
       gl_bloom_downscale->modified_count != gl_bloom_downscale_modified ||
       (gl_hdr && gl_hdr->modified_count != gl_hdr_modified) ||
       (gl_color_split_strength && gl_color_split_strength->modified_count !=
@@ -1688,6 +1689,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
     glr.framebuffer_height = glr.render_height;
     gl_waterwarp_modified = gl_waterwarp->modified_count;
     gl_bloom_modified = gl_bloom->modified_count;
+    if (gl_bloom_levels)
+      gl_bloom_levels_modified = gl_bloom_levels->modified_count;
     gl_bloom_downscale_modified = gl_bloom_downscale->modified_count;
     gl_scene_mips_enabled = false;
     gl_auto_exposure_valid = false;

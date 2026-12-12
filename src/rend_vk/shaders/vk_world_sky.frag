@@ -31,6 +31,9 @@ layout(location = 11) flat in vec3 in_sky_axis1;
 layout(location = 12) flat in vec3 in_sky_axis2;
 
 layout(location = 0) out vec4 out_color;
+#ifdef VK_WORLD_BLOOM_MRT
+layout(location = 1) out vec4 out_bloom;
+#endif
 
 vec4 sample_portal_sky(vec3 world_pos) {
     // Apply the inverse of the static fallback cube rotation, then reproduce
@@ -98,4 +101,7 @@ void main() {
                         shadow_fog_params.z);
     }
     out_color = color;
+#ifdef VK_WORLD_BLOOM_MRT
+    out_bloom = vec4(0.0, 0.0, 0.0, 1.0);
+#endif
 }

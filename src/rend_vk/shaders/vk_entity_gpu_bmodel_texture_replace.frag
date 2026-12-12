@@ -31,6 +31,9 @@ layout(location = 4) in vec3 in_world_pos;
 #endif
 
 layout(location = 0) out vec4 out_color;
+#ifdef VK_ENTITY_BLOOM_MRT
+layout(location = 1) out vec4 out_bloom;
+#endif
 
 #ifndef VK_ENTITY_GPU_BMODEL_TEXTURE_REPLACE_NO_FOG
 void apply_fog(inout vec3 diffuse) {
@@ -71,5 +74,8 @@ void main() {
     }
 #ifndef VK_ENTITY_GPU_BMODEL_TEXTURE_REPLACE_NO_FOG
     apply_fog(out_color.rgb);
+#endif
+#ifdef VK_ENTITY_BLOOM_MRT
+    out_bloom = vec4(0.0, 0.0, 0.0, 1.0);
 #endif
 }

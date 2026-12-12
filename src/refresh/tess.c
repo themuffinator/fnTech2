@@ -565,12 +565,12 @@ static const glVaDesc_t arraydescs[VA_TOTAL][VERT_ATTR_COUNT] = {
         [VERT_ATTR_TC]  = ATTR_FLOAT(2, 4, 2),
     },
     [VA_MESH_SHADE] = {
-        [VERT_ATTR_POS]   = ATTR_FLOAT(3, VERTEX_SIZE, 0),
-        [VERT_ATTR_COLOR] = ATTR_FLOAT(4, VERTEX_SIZE, 4),
+        [VERT_ATTR_POS]   = ATTR_FLOAT(3, MESH_SHADE_VERTEX_SIZE, 0),
+        [VERT_ATTR_COLOR] = ATTR_FLOAT(4, MESH_SHADE_VERTEX_SIZE, 3),
     },
     [VA_MESH_FLAT] = {
-        [VERT_ATTR_POS]    = ATTR_FLOAT(3, 8, 0),
-        [VERT_ATTR_NORMAL] = ATTR_FLOAT(3, 8, 4),
+        [VERT_ATTR_POS]    = ATTR_FLOAT(3, MESH_FLAT_VERTEX_SIZE, 0),
+        [VERT_ATTR_NORMAL] = ATTR_FLOAT(3, MESH_FLAT_VERTEX_SIZE, 3),
     },
     [VA_2D] = {
         [VERT_ATTR_POS]   = ATTR_FLOAT(2, 5, 0),
@@ -1115,12 +1115,57 @@ void GL_DrawSolidFaces(void)
     tess.dlight_bits = 0;
     glr.active_dlightframe = glr.dlightframe;
 
+    // Pass 1: draw pure opaque non-sky, non-alphatest buckets in front-to-back
+    // first-seen BSP order (preserving front-to-back face order inside each
+    // collision-free bucket) so hardware Early-Z rejects occluded walls,
+    // alpha-tested cutouts, and sky portals.
+    bool has_cutout_buckets = false;
+    bool has_sky_buckets = false;
     for (uint32_t i = 0; i < faces_active_count; i++) {
         uint32_t b = faces_active[i];
-        for (const mface_t *face = faces_head[b]; face; face = face->next)
+        const mface_t *head = faces_head[b];
+        if (!head)
+            continue;
+        if (q_unlikely(head->statebits & GLS_SKY_MASK)) {
+            has_sky_buckets = true;
+            continue;
+        }
+        if (q_unlikely(head->statebits & GLS_ALPHATEST_ENABLE)) {
+            has_cutout_buckets = true;
+            continue;
+        }
+        for (const mface_t *face = head; face; face = face->next)
             GL_DrawFace(face);
         faces_head[b] = NULL;
         faces_next[b] = &faces_head[b];
+    }
+
+    // Pass 2: draw alpha-tested cutout buckets after solid opaque walls fill Z.
+    if (has_cutout_buckets) {
+        for (uint32_t i = 0; i < faces_active_count; i++) {
+            uint32_t b = faces_active[i];
+            const mface_t *head = faces_head[b];
+            if (!head || (head->statebits & GLS_SKY_MASK))
+                continue;
+            for (const mface_t *face = head; face; face = face->next)
+                GL_DrawFace(face);
+            faces_head[b] = NULL;
+            faces_next[b] = &faces_head[b];
+        }
+    }
+
+    // Pass 3: draw deferred sky buckets after opaque walls and cutouts fill Z.
+    if (has_sky_buckets) {
+        for (uint32_t i = 0; i < faces_active_count; i++) {
+            uint32_t b = faces_active[i];
+            const mface_t *head = faces_head[b];
+            if (!head)
+                continue;
+            for (const mface_t *face = head; face; face = face->next)
+                GL_DrawFace(face);
+            faces_head[b] = NULL;
+            faces_next[b] = &faces_head[b];
+        }
     }
     faces_active_count = 0;
     GL_ProfileCpuEnd(&cpu);

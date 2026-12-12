@@ -155,6 +155,7 @@ typedef struct vk_context_s {
     // non-solid fill or wide lines unless they were requested at device
     // creation time.
     bool celshading_supported;
+    bool independent_blend_supported;
     float min_line_width;
     float max_line_width;
     // Scene MSAA is enabled only when the device can natively resolve both
@@ -203,6 +204,16 @@ typedef struct vk_context_s {
     VkExtent2D scene_extent;
     bool scene_is_float;
     bool scene_offscreen_supported;
+    // PERF-05: Direct sampling of offscreen linear_scene_image avoids the
+    // full-resolution VK_SceneCopy_Record / VK_LinearSceneCopy_Record copy
+    // whenever auto-exposure mip reduction is inactive.
+    bool direct_scene_sample_active;
+    // PERF-05: Optional MRT bloom emission attachment on the single-sample
+    // scene pass eliminates the 2nd full-res bloom_extract geometry pass.
+    bool scene_bloom_mrt_active;
+    // PERF-05: Backface culling (VK_CULL_MODE_FRONT_BIT under negative-Y
+    // viewport) for opaque world and non-depthhack opaque entity pipelines.
+    bool opaque_cull_enabled;
     // LDR resolution scaling can bypass the sampled fullscreen compositor
     // only when the presentation surface supports a filtered native blit.
     bool scaled_scene_blit_supported;

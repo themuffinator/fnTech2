@@ -67,6 +67,9 @@ layout(location = 9) flat in uint in_refraction_enabled;
 #endif
 
 layout(location = 0) out vec4 out_color;
+#ifdef VK_WORLD_BLOOM_MRT
+layout(location = 1) out vec4 out_bloom;
+#endif
 
 int shadow_page_pool(int page) {
     return clamp(int(shadow_pages[page].location.y + 0.5), 0,
@@ -343,21 +346,27 @@ vec3 calc_dynamic_lights(vec3 world_pos, vec3 normal) {
     return shade;
 }
 
-void apply_fog(inout vec3 diffuse, bool sky) {
+float apply_fog(inout vec3 diffuse, bool sky) {
     uint fog_flags = uint(shadow_fog_params.w + 0.5);
     if (sky) {
         if ((fog_flags & VK_FOG_SKY) != 0u) {
             diffuse = mix(diffuse, shadow_fog_color_density.rgb,
                           shadow_fog_params.z);
         }
-        return;
+        return 1.0;
     }
 
+    if ((fog_flags & (VK_FOG_GLOBAL | VK_FOG_HEIGHT)) == 0u) {
+        return 1.0;
+    }
+    float fog_atten = 1.0;
     float frag_depth = gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);
     if ((fog_flags & VK_FOG_GLOBAL) != 0u) {
         float d = shadow_fog_color_density.a * frag_depth;
-        float fog = 1.0 - exp(-(d * d));
+        float exp_d2 = exp(-(d * d));
+        float fog = 1.0 - exp_d2;
         diffuse = mix(diffuse, shadow_fog_color_density.rgb, fog);
+        fog_atten *= exp_d2;
     }
     if ((fog_flags & VK_FOG_HEIGHT) != 0u) {
         // Preserve the rerelease height-fog equation, including its
@@ -380,6 +389,31 @@ void apply_fog(inout vec3 diffuse, bool sky) {
                              shadow_heightfog_end.rgb, fraction) * extinction;
         float fog = (1.0 - exp(-(shadow_fog_params.x * frag_depth))) * extinction;
         diffuse = mix(diffuse, fog_color, fog);
+        fog_atten *= 1.0 - fog;
+    }
+    return fog_atten;
+}
+
+void apply_fog_attenuation(inout vec3 emission) {
+    uint fog_flags = uint(shadow_fog_params.w + 0.5);
+    float frag_depth = gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);
+    if ((fog_flags & VK_FOG_GLOBAL) != 0u) {
+        float d = shadow_fog_color_density.a * frag_depth;
+        emission *= exp(-(d * d));
+    }
+    if ((fog_flags & VK_FOG_HEIGHT) != 0u) {
+        float dir_z = normalize(in_world_pos - view_origin.xyz).z;
+        float s = sign(dir_z);
+        dir_z += 0.00001 * (1.0 - s * s);
+        float eye = view_origin.z - shadow_heightfog_start.w;
+        float pos = in_world_pos.z - shadow_heightfog_start.w;
+        float density =
+            (exp(-shadow_fog_params.y * eye) -
+             exp(-shadow_fog_params.y * pos)) /
+            (shadow_fog_params.y * dir_z);
+        float extinction = 1.0 - clamp(exp(-density), 0.0, 1.0);
+        float fog = (1.0 - exp(-(shadow_fog_params.x * frag_depth))) * extinction;
+        emission *= 1.0 - fog;
     }
 }
 
@@ -401,6 +435,9 @@ void main() {
     apply_fog(color.rgb, false);
 #endif
     out_color = color;
+#ifdef VK_WORLD_BLOOM_MRT
+    out_bloom = vec4(0.0, 0.0, 0.0, 1.0);
+#endif
 }
 #elif defined(VK_WORLD_STATIC_FAST_LIT_GLOWMAP)
 // The glow-map companion for the static-light receiver.  Authored glow maps
@@ -411,11 +448,12 @@ void main() {
 void main() {
     vec4 base = texture(tex_sampler, in_uv);
     vec4 lm = texture(lm_sampler, in_lm_uv);
+    float glow_sample = texture(glow_sampler, in_uv).a;
     float glow_scale = shadow_glowmap_tuning.x;
     if ((in_flags & VK_WORLD_VERTEX_INTENSITY) != 0u) {
         glow_scale *= max(shadow_moment_tuning.z, 1.0);
     }
-    lm.rgb = mix(lm.rgb, vec3(1.0), texture(glow_sampler, in_uv).a * glow_scale);
+    lm.rgb = mix(lm.rgb, vec3(1.0), glow_sample * glow_scale);
     vec3 lighting = max((lm.rgb + vec3(shadow_dlight_count.z)) *
                         max(shadow_dlight_count.y, 0.0), vec3(0.0));
     vec4 color = base * vec4(lighting, lm.a) * in_color;
@@ -423,9 +461,18 @@ void main() {
         color.rgb *= max(shadow_moment_tuning.z, 1.0);
     }
 #ifndef VK_WORLD_STATIC_FAST_LIT_GLOWMAP_NO_FOG
-    apply_fog(color.rgb, false);
+    float fog_atten = apply_fog(color.rgb, false);
+#else
+    float fog_atten = 1.0;
 #endif
     out_color = color;
+#ifdef VK_WORLD_BLOOM_MRT
+    float glow_alpha = glow_sample;
+    if ((in_flags & VK_WORLD_VERTEX_INTENSITY) != 0u) {
+        glow_alpha *= max(shadow_moment_tuning.z, 1.0);
+    }
+    out_bloom = vec4(base.rgb * glow_alpha * fog_atten, base.a);
+#endif
 }
 #elif defined(VK_WORLD_TEXTURE_REPLACE)
 // Mirrors the OpenGL GLS_TEXTURE_REPLACE opaque-wall path.  Non-lightmapped
@@ -442,6 +489,9 @@ void main() {
     apply_fog(color.rgb, false);
 #endif
     out_color = color;
+#ifdef VK_WORLD_BLOOM_MRT
+    out_bloom = vec4(0.0, 0.0, 0.0, 1.0);
+#endif
 }
 #else
 void main() {
@@ -462,9 +512,11 @@ void main() {
     // intensity changing the sampled values.
     base = vec4(1.0);
 #endif
+#ifndef VK_WORLD_NO_DISCARD
     if ((in_flags & VK_WORLD_VERTEX_ALPHATEST) != 0u && base.a <= 0.666) {
         discard;
     }
+#endif
 
 #ifdef VK_WORLD_BLOOM_EXTRACT
     // OpenGL's bloom MRT stores authored wall emission separately from the
@@ -480,42 +532,27 @@ void main() {
         }
     }
     vec3 emission = base.rgb * glow_alpha;
-    uint fog_flags = uint(shadow_fog_params.w + 0.5);
-    float frag_depth = gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);
-    if ((fog_flags & VK_FOG_GLOBAL) != 0u) {
-        float d = shadow_fog_color_density.a * frag_depth;
-        emission *= exp(-(d * d));
-    }
-    if ((fog_flags & VK_FOG_HEIGHT) != 0u) {
-        float dir_z = normalize(in_world_pos - view_origin.xyz).z;
-        float s = sign(dir_z);
-        dir_z += 0.00001 * (1.0 - s * s);
-        float eye = view_origin.z - shadow_heightfog_start.w;
-        float pos = in_world_pos.z - shadow_heightfog_start.w;
-        float density =
-            (exp(-shadow_fog_params.y * eye) -
-             exp(-shadow_fog_params.y * pos)) /
-            (shadow_fog_params.y * dir_z);
-        float extinction = 1.0 - clamp(exp(-density), 0.0, 1.0);
-        float fog = (1.0 - exp(-(shadow_fog_params.x * frag_depth))) * extinction;
-        emission *= 1.0 - fog;
-    }
+    apply_fog_attenuation(emission);
     out_color = vec4(emission, base.a);
     return;
 #endif
 
     vec4 lm = texture(lm_sampler, in_lm_uv);
+    float glow_sample = 0.0;
+    bool has_glowmap = false;
     if ((in_flags & (VK_WORLD_VERTEX_LIGHTMAPPED |
                      VK_WORLD_VERTEX_GLOWMAP)) ==
         (VK_WORLD_VERTEX_LIGHTMAPPED | VK_WORLD_VERTEX_GLOWMAP)) {
 #ifndef VK_WORLD_LIGHTMAP_DEBUG
         // GL's wall glow map uses alpha, not RGB, to raise the authored
         // lightmap toward white before dynamic lighting/modulate is applied.
+        glow_sample = texture(glow_sampler, uv).a;
+        has_glowmap = true;
         float glow_scale = shadow_glowmap_tuning.x;
         if ((in_flags & VK_WORLD_VERTEX_INTENSITY) != 0u) {
             glow_scale *= max(shadow_moment_tuning.z, 1.0);
         }
-        lm.rgb = mix(lm.rgb, vec3(1.0), texture(glow_sampler, uv).a * glow_scale);
+        lm.rgb = mix(lm.rgb, vec3(1.0), glow_sample * glow_scale);
 #endif
     }
     vec3 normal = normalize(in_normal);
@@ -541,7 +578,7 @@ void main() {
         color.rgb *= max(shadow_moment_tuning.z, 1.0);
     }
 #endif
-    apply_fog(color.rgb, (in_flags & VK_WORLD_VERTEX_SKY) != 0u);
+    float fog_atten = apply_fog(color.rgb, (in_flags & VK_WORLD_VERTEX_SKY) != 0u);
 #ifdef VK_WORLD_ANIMATED
     // Match the OpenGL refract path: sample the completed opaque scene using
     // the turbulent offset in screen pixels, then compensate for the regular
@@ -571,5 +608,26 @@ void main() {
     }
 #endif
     out_color = color;
+#ifdef VK_WORLD_BLOOM_MRT
+#ifndef VK_WORLD_LIGHTMAP_DEBUG
+    vec3 mrt_emission = vec3(0.0);
+    if (has_glowmap) {
+        float glow_alpha = glow_sample;
+        if ((in_flags & VK_WORLD_VERTEX_INTENSITY) != 0u) {
+            glow_alpha *= max(shadow_moment_tuning.z, 1.0);
+        }
+        mrt_emission = base.rgb * (glow_alpha * fog_atten);
+    } else if ((in_flags & VK_WORLD_VERTEX_GLOWMAP) != 0u) {
+        float glow_alpha = texture(glow_sampler, uv).a;
+        if ((in_flags & VK_WORLD_VERTEX_INTENSITY) != 0u) {
+            glow_alpha *= max(shadow_moment_tuning.z, 1.0);
+        }
+        mrt_emission = base.rgb * (glow_alpha * fog_atten);
+    }
+    out_bloom = vec4(mrt_emission, color.a);
+#else
+    out_bloom = vec4(0.0, 0.0, 0.0, color.a);
+#endif
+#endif
 }
 #endif

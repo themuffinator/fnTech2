@@ -17,6 +17,9 @@ layout(location = 3) flat in uint in_flags;
 layout(location = 4) in vec3 in_world_pos;
 #endif
 layout(location = 0) out vec4 out_color;
+#ifdef VK_WORLD_BLOOM_MRT
+layout(location = 1) out vec4 out_bloom;
+#endif
 #ifndef VK_WORLD_TEXTURE_REPLACE_NO_FOG
 void apply_fog(inout vec3 diffuse) {
     uint flags = uint(shadow_fog_params.w + 0.5);
@@ -46,5 +49,8 @@ void main() {
         out_color.rgb *= max(shadow_moment_tuning.z, 1.0);
 #ifndef VK_WORLD_TEXTURE_REPLACE_NO_FOG
     apply_fog(out_color.rgb);
+#endif
+#ifdef VK_WORLD_BLOOM_MRT
+    out_bloom = vec4(0.0, 0.0, 0.0, 1.0);
 #endif
 }

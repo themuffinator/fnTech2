@@ -90,6 +90,9 @@ static cvar_t *vk_r_vsync;
 static cvar_t *vk_gl_swapinterval;
 static cvar_t *vk_r_multisamples;
 static cvar_t *vk_gl_multisamples;
+static cvar_t *vk_r_bloom_mrt;
+static cvar_t *vk_r_direct_scene_sample;
+static cvar_t *vk_r_cull_opaque;
 static bool vk_vsync_syncing;
 static bool vk_multisample_syncing;
 static uint32_t vk_showtearing_frame;
@@ -1187,6 +1190,8 @@ static bool VK_SelectPhysicalDevice(void)
     // clamp the dynamic state before recording a draw.
     vk_state.ctx.celshading_supported =
         features.fillModeNonSolid == VK_TRUE && features.wideLines == VK_TRUE;
+    vk_state.ctx.independent_blend_supported =
+        features.independentBlend == VK_TRUE;
     vk_state.ctx.min_line_width = props.limits.lineWidthRange[0];
     vk_state.ctx.max_line_width = props.limits.lineWidthRange[1];
     vk_state.ctx.scene_sample_counts =
@@ -1242,6 +1247,9 @@ static bool VK_CreateDevice(void)
     if (vk_state.ctx.celshading_supported) {
         enabled_features.fillModeNonSolid = VK_TRUE;
         enabled_features.wideLines = VK_TRUE;
+    }
+    if (vk_state.ctx.independent_blend_supported) {
+        enabled_features.independentBlend = VK_TRUE;
     }
 
     VkDeviceCreateInfo create_info = {
@@ -1735,7 +1743,7 @@ static bool VK_CreateMSAASceneRenderPass(
     vk_context_t *ctx, VkFormat color_format, VkFormat depth_format,
     VkAttachmentLoadOp color_load, VkImageLayout color_initial,
     VkImageLayout color_final, VkAttachmentLoadOp depth_load,
-    bool resolve_depth,
+    bool resolve_depth, bool discard_msaa_store,
     VkRenderPass *out_render_pass, const char *what)
 {
     if (!ctx || !ctx->create_render_pass2 ||
@@ -1744,13 +1752,18 @@ static bool VK_CreateMSAASceneRenderPass(
         return false;
     }
 
+    const VkAttachmentStoreOp msaa_store = discard_msaa_store
+        ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+    const VkAttachmentStoreOp resolved_depth_store = resolve_depth
+        ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+
     VkAttachmentDescription2 attachments[4] = {
         {
             .sType = VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2,
             .format = color_format,
             .samples = ctx->scene_samples,
             .loadOp = color_load,
-            .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+            .storeOp = msaa_store,
             .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
             .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
             .initialLayout = color_initial,
@@ -1761,10 +1774,11 @@ static bool VK_CreateMSAASceneRenderPass(
             .format = depth_format,
             .samples = ctx->scene_samples,
             .loadOp = depth_load,
-            .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+            .storeOp = msaa_store,
             .stencilLoadOp = VK_DepthFormatHasStencil(depth_format)
                 ? depth_load : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-            .stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE,
+            .stencilStoreOp = VK_DepthFormatHasStencil(depth_format)
+                ? msaa_store : VK_ATTACHMENT_STORE_OP_DONT_CARE,
             .initialLayout = depth_load == VK_ATTACHMENT_LOAD_OP_LOAD
                 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
                 : VK_IMAGE_LAYOUT_UNDEFINED,
@@ -1786,9 +1800,10 @@ static bool VK_CreateMSAASceneRenderPass(
             .format = depth_format,
             .samples = VK_SAMPLE_COUNT_1_BIT,
             .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-            .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+            .storeOp = resolved_depth_store,
             .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-            .stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE,
+            .stencilStoreOp = VK_DepthFormatHasStencil(depth_format)
+                ? resolved_depth_store : VK_ATTACHMENT_STORE_OP_DONT_CARE,
             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
             .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
         },
@@ -2077,6 +2092,7 @@ static bool VK_CreateLinearSceneFramebuffers(vk_context_t *ctx)
          ++frame_index) {
         vk_frame_context_t *frame = &ctx->frames[frame_index];
         if (!frame->linear_scene_view || !frame->depth_view ||
+            (ctx->scene_bloom_mrt_active && !frame->bloom_emission_view) ||
             (ctx->scene_samples != VK_SAMPLE_COUNT_1_BIT &&
              (!frame->msaa_color_view || !frame->msaa_depth_view))) {
             Com_SetLastError("Vulkan: scaled scene framebuffer attachment unavailable");
@@ -2106,6 +2122,11 @@ static bool VK_CreateLinearSceneFramebuffers(vk_context_t *ctx)
             attachments[2] = frame->linear_scene_view;
             attachments[3] = frame->depth_view;
             attachment_count = 4;
+        } else if (ctx->scene_bloom_mrt_active) {
+            attachments[0] = frame->linear_scene_view;
+            attachments[1] = frame->bloom_emission_view;
+            attachments[2] = frame->depth_view;
+            attachment_count = 3;
         }
         VkFramebufferCreateInfo framebuffer_info = {
             .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
@@ -2219,8 +2240,9 @@ static bool VK_CreateBloomEmissionResources(vk_context_t *ctx)
     // Render-pass compatibility is defined by formats and subpasses, not
     // framebuffer extent. Retain these passes on a scaled-scene resize so
     // world/entity bloom pipelines remain valid and avoid needless pipeline
-    // cache churn.
-    if (!ctx->bloom_extract_render_pass) {
+    // cache churn. When MRT bloom emission is active on the single-sample
+    // scene pass, only the bloom_emission images/views are required.
+    if (!ctx->scene_bloom_mrt_active && !ctx->bloom_extract_render_pass) {
       VkAttachmentDescription attachments[2] = {
           {
               .format = bloom_format,
@@ -2409,6 +2431,9 @@ static bool VK_CreateBloomEmissionResources(vk_context_t *ctx)
         if (result != VK_SUCCESS) {
             goto unavailable;
         }
+        if (ctx->scene_bloom_mrt_active) {
+            continue;
+        }
         VkImageView framebuffer_attachments[] = {
             frame->bloom_emission_view,
             frame->depth_view,
@@ -2540,6 +2565,8 @@ static void VK_DestroySwapchain(vk_context_t *ctx)
     VK_DestroyScenePipelineVariants(ctx);
     VK_DestroyBloomEmissionResources(ctx);
     VK_DestroyLinearSceneResources(ctx);
+    ctx->scene_bloom_mrt_active = false;
+    ctx->direct_scene_sample_active = false;
 
     for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
         vk_frame_context_t *frame = &ctx->frames[i];
@@ -2942,6 +2969,13 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
                                       CVAR_ARCHIVE | CVAR_REFRESH);
     cvar_t *vk_hdr_auto_startup = Cvar_Get("vk_hdr_auto_exposure", "0",
                                            CVAR_ARCHIVE | CVAR_REFRESH);
+    cvar_t *vk_bloom_startup = Cvar_Get("vk_bloom", "1", CVAR_ARCHIVE);
+    const bool allow_direct_scene = !vk_r_direct_scene_sample ||
+        vk_r_direct_scene_sample->integer != 0;
+    ctx->opaque_cull_enabled = !vk_r_cull_opaque ||
+        vk_r_cull_opaque->integer != 0;
+    ctx->scene_bloom_mrt_active = false;
+    ctx->direct_scene_sample_active = false;
     ctx->scene_extent = extent;
     ctx->scene_format = chosen_format.format;
     ctx->scene_is_float = false;
@@ -2964,9 +2998,13 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
     } else if (ctx->scene_is_float) {
         ctx->scene_extent = scaled_extent;
     }
+    const bool bloom_offscreen = allow_direct_scene &&
+        ctx->scene_offscreen_supported &&
+        vk_bloom_startup && vk_bloom_startup->integer != 0;
     const bool offscreen_scene = ctx->scene_is_float ||
         ctx->scene_extent.width != extent.width ||
-        ctx->scene_extent.height != extent.height;
+        ctx->scene_extent.height != extent.height ||
+        bloom_offscreen;
     if (ctx->scene_is_float && vk_hdr_auto_startup &&
         vk_hdr_auto_startup->integer && ctx->linear_scene_mips_supported) {
         uint32_t max_dimension = max(ctx->scene_extent.width,
@@ -3077,13 +3115,15 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
         .arrayLayers = 1,
         .samples = ctx->scene_samples,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                 VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
     VkImageCreateInfo msaa_depth_image_info = depth_image_info;
     msaa_depth_image_info.samples = ctx->scene_samples;
-    msaa_depth_image_info.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    msaa_depth_image_info.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                                  VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
 
     VkImageAspectFlags depth_aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
     if (ctx->swapchain.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
@@ -3208,6 +3248,17 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
 
     const bool linear_scene =
         ctx->frames[0].linear_scene_image != VK_NULL_HANDLE;
+    ctx->direct_scene_sample_active = linear_scene && allow_direct_scene;
+    const bool want_bloom_mrt = linear_scene && !scene_multisampled &&
+        ctx->independent_blend_supported &&
+        vk_bloom_startup && vk_bloom_startup->integer != 0 &&
+        (!vk_r_bloom_mrt || vk_r_bloom_mrt->integer != 0);
+    if (want_bloom_mrt) {
+        ctx->scene_bloom_mrt_active = true;
+        if (!VK_CreateBloomEmissionResources(ctx)) {
+            ctx->scene_bloom_mrt_active = false;
+        }
+    }
     VkAttachmentDescription scene_attachments[2] = {
         {
             .format = linear_scene ? ctx->scene_format : ctx->swapchain.format,
@@ -3294,22 +3345,24 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
                 VK_IMAGE_LAYOUT_UNDEFINED,
                 linear_scene ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
                              : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                VK_ATTACHMENT_LOAD_OP_CLEAR, true, &ctx->scene_render_pass,
+                VK_ATTACHMENT_LOAD_OP_CLEAR, true, false,
+                &ctx->scene_render_pass,
                 "vkCreateRenderPass2(scene MSAA)")) {
             VK_DestroySwapchain(ctx);
             return false;
         }
         // Keep the same attachment set and sample counts as scene_render_pass
         // so ordinary native scene pipelines and framebuffers remain usable.
-        // The only difference is the depth/stencil resolve mode, which is
-        // selected per frame after all depth consumers are known.
+        // The only difference is the depth/stencil resolve mode and MSAA
+        // transient store ops, which are selected per frame after all depth
+        // and liquid consumers are known.
         if (!VK_CreateMSAASceneRenderPass(
                 ctx, linear_scene ? ctx->scene_format : ctx->swapchain.format,
                 ctx->swapchain.depth_format, VK_ATTACHMENT_LOAD_OP_CLEAR,
                 VK_IMAGE_LAYOUT_UNDEFINED,
                 linear_scene ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
                              : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                VK_ATTACHMENT_LOAD_OP_CLEAR, false,
+                VK_ATTACHMENT_LOAD_OP_CLEAR, false, true,
                 &ctx->scene_no_depth_resolve_render_pass,
                 "vkCreateRenderPass2(scene MSAA no depth resolve)")) {
             // Resolving depth is always correct and remains the native
@@ -3329,6 +3382,46 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
             return VK_Check(result,
                             "vkCreateRenderPass(scene single sample)");
         }
+    } else if (ctx->scene_bloom_mrt_active) {
+        VkAttachmentDescription mrt_attachments[3] = {
+            scene_attachments[0],
+            {
+                .format = ctx->scene_format,
+                .samples = VK_SAMPLE_COUNT_1_BIT,
+                .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+                .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            },
+            scene_attachments[1],
+        };
+        VkAttachmentReference mrt_color_refs[2] = {
+            { .attachment = 0, .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL },
+            { .attachment = 1, .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL },
+        };
+        VkAttachmentReference mrt_depth_ref = {
+            .attachment = 2,
+            .layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        };
+        VkSubpassDescription mrt_subpass = {
+            .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+            .colorAttachmentCount = q_countof(mrt_color_refs),
+            .pColorAttachments = mrt_color_refs,
+            .pDepthStencilAttachment = &mrt_depth_ref,
+        };
+        VkRenderPassCreateInfo mrt_pass_info = {
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+            .attachmentCount = q_countof(mrt_attachments),
+            .pAttachments = mrt_attachments,
+            .subpassCount = 1,
+            .pSubpasses = &mrt_subpass,
+            .dependencyCount = q_countof(dependencies),
+            .pDependencies = dependencies,
+        };
+        result = vkCreateRenderPass(ctx->device, &mrt_pass_info, NULL,
+                                    &ctx->scene_render_pass);
     } else {
         result = vkCreateRenderPass(ctx->device, &render_pass_info, NULL,
                                     &ctx->scene_render_pass);
@@ -3352,7 +3445,8 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
 
     // A compatible load pass lets native no-world entity previews overlay
     // the completed RmlUi shell without clearing its color attachment. Depth
-    // is cleared because the menu preview is an independent scene.
+    // is cleared because the menu preview is an independent scene, and never
+    // needs to be stored afterward.
     VkAttachmentDescription overlay_attachments[2] = {
         presentation_attachments[0],
         presentation_attachments[1],
@@ -3360,6 +3454,8 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
     overlay_attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
     overlay_attachments[0].initialLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     overlay_attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    overlay_attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    overlay_attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     overlay_attachments[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
     VkRenderPassCreateInfo overlay_render_pass_info = render_pass_info;
@@ -3396,7 +3492,8 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                 linear_scene ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
                              : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                VK_ATTACHMENT_LOAD_OP_LOAD, true, &ctx->scene_load_render_pass,
+                VK_ATTACHMENT_LOAD_OP_LOAD, true, false,
+                &ctx->scene_load_render_pass,
                 "vkCreateRenderPass2(scene load MSAA)")) {
             VK_DestroySwapchain(ctx);
             return false;
@@ -3409,6 +3506,46 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
             return VK_Check(result,
                             "vkCreateRenderPass(scene single sample load)");
         }
+    } else if (ctx->scene_bloom_mrt_active) {
+        VkAttachmentDescription mrt_liquid_attachments[3] = {
+            liquid_attachments[0],
+            {
+                .format = ctx->scene_format,
+                .samples = VK_SAMPLE_COUNT_1_BIT,
+                .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+                .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                .initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            },
+            liquid_attachments[1],
+        };
+        VkAttachmentReference mrt_color_refs[2] = {
+            { .attachment = 0, .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL },
+            { .attachment = 1, .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL },
+        };
+        VkAttachmentReference mrt_depth_ref = {
+            .attachment = 2,
+            .layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        };
+        VkSubpassDescription mrt_subpass = {
+            .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+            .colorAttachmentCount = q_countof(mrt_color_refs),
+            .pColorAttachments = mrt_color_refs,
+            .pDepthStencilAttachment = &mrt_depth_ref,
+        };
+        VkRenderPassCreateInfo mrt_liquid_info = {
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+            .attachmentCount = q_countof(mrt_liquid_attachments),
+            .pAttachments = mrt_liquid_attachments,
+            .subpassCount = 1,
+            .pSubpasses = &mrt_subpass,
+            .dependencyCount = q_countof(dependencies),
+            .pDependencies = dependencies,
+        };
+        result = vkCreateRenderPass(ctx->device, &mrt_liquid_info, NULL,
+                                    &ctx->scene_load_render_pass);
     } else {
         result = vkCreateRenderPass(ctx->device, &liquid_render_pass_info,
                                     NULL, &ctx->scene_load_render_pass);
@@ -3420,14 +3557,15 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
     VkAttachmentDescription presentation_load_attachments[2] = {
         presentation_attachments[0], presentation_attachments[1],
     };
-    presentation_load_attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    presentation_load_attachments[0].initialLayout =
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    // Final fullscreen composition never depth-tests. A scaled scene uses a
-    // smaller resolved depth image, so its full-size presentation attachment
-    // deliberately starts undefined and is cleared only by the later UI/
-    // preview overlay when that pass needs depth.
+    // Final fullscreen composition (and CRT) overwrites every swapchain pixel
+    // with an opaque fullscreen triangle and merges 2D UI in the same pass,
+    // never reading the previous swapchain color or reading/writing depth.
+    presentation_load_attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    presentation_load_attachments[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     presentation_load_attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    presentation_load_attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    presentation_load_attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    presentation_load_attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     presentation_load_attachments[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkRenderPassCreateInfo presentation_load_render_pass_info = render_pass_info;
     presentation_load_render_pass_info.pAttachments = presentation_load_attachments;
@@ -3440,10 +3578,11 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
         return VK_Check(result, "vkCreateRenderPass(presentation load)");
     }
 
-    // Optional accelerated bloom source. Failure is non-fatal: the
-    // post-process module retains its scene-only fallback on constrained
-    // implementations.
-    VK_CreateBloomEmissionResources(ctx);
+    // Optional accelerated bloom source. When MRT bloom is active, images were
+    // already allocated above; otherwise create the fallback replay pass here.
+    if (!ctx->scene_bloom_mrt_active) {
+        VK_CreateBloomEmissionResources(ctx);
+    }
 
     if (linear_scene && !VK_CreateLinearSceneFramebuffers(ctx)) {
         VK_DestroySwapchain(ctx);
@@ -4167,31 +4306,33 @@ static void VK_ImageBarrierRange(VkCommandBuffer cmd, VkImage image,
                          0, NULL, 0, NULL, 1, &barrier);
 }
 
-// The linear scene path never touches the acquired presentation image until
-// the final composite. Transition it explicitly: the legacy scene-copy path
-// used to leave the image in this layout as a side effect.
-static void VK_PresentationImageToColorAttachment(VkCommandBuffer cmd,
-                                                   uint32_t image_index)
+static VkImageMemoryBarrier VK_MakeColorImageBarrier(
+    VkImage image, VkImageLayout old_layout, VkImageLayout new_layout,
+    VkAccessFlags src_access, VkAccessFlags dst_access)
 {
-    vk_context_t *ctx = &vk_state.ctx;
-    if (!cmd || image_index >= ctx->swapchain.image_count) {
-        return;
-    }
-    const VkImageLayout old_layout = ctx->swapchain.image_presented &&
-        ctx->swapchain.image_presented[image_index]
-        ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_UNDEFINED;
-    VK_ImageBarrier(cmd, ctx->swapchain.images[image_index], old_layout,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    0, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                           VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    return (VkImageMemoryBarrier) {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = src_access,
+        .dstAccessMask = dst_access,
+        .oldLayout = old_layout,
+        .newLayout = new_layout,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = image,
+        .subresourceRange = {
+            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        },
+    };
 }
 
-// In the common fixed/adaptive LDR scaling case, the final shader composite
-// would only linearly scale the native offscreen scene. A native image blit
-// avoids the scene-copy allocation traffic and fullscreen draw while leaving
-// every colour, HDR, liquid, and CRT path on its exact shader implementation.
+// In the common fixed/adaptive LDR scaling case (or when bloom is toggled off
+// on an offscreen LDR target), a native transfer copy/blit avoids the sampled
+// fullscreen compositor while leaving every colour, HDR, liquid, and CRT path
+// on its exact shader implementation.
 static bool VK_BlitScaledSceneToPresentation(VkCommandBuffer cmd,
                                              uint32_t image_index)
 {
@@ -4207,59 +4348,89 @@ static bool VK_BlitScaledSceneToPresentation(VkCommandBuffer cmd,
     const VkImageLayout presentation_layout = ctx->swapchain.image_presented &&
         ctx->swapchain.image_presented[image_index]
         ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_UNDEFINED;
-    VK_ImageBarrier(cmd, frame->linear_scene_image,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                    VK_ACCESS_TRANSFER_READ_BIT,
-                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT);
-    VK_ImageBarrier(cmd, presentation_image, presentation_layout,
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
-                    VK_ACCESS_TRANSFER_WRITE_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT);
-
-    VkImageBlit blit = {
-        .srcSubresource = {
-            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-            .layerCount = 1,
-        },
-        .srcOffsets = {
-            { 0, 0, 0 },
-            { (int32_t)ctx->scene_extent.width,
-              (int32_t)ctx->scene_extent.height, 1 },
-        },
-        .dstSubresource = {
-            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-            .layerCount = 1,
-        },
-        .dstOffsets = {
-            { 0, 0, 0 },
-            { (int32_t)ctx->swapchain.extent.width,
-              (int32_t)ctx->swapchain.extent.height, 1 },
-        },
+    VkImageMemoryBarrier pre_barriers[2] = {
+        VK_MakeColorImageBarrier(frame->linear_scene_image,
+                                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                                 VK_ACCESS_TRANSFER_READ_BIT),
+        VK_MakeColorImageBarrier(presentation_image, presentation_layout,
+                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 0, VK_ACCESS_TRANSFER_WRITE_BIT),
     };
-    vkCmdBlitImage(cmd, frame->linear_scene_image,
-                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                   presentation_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                   1, &blit, VK_FILTER_LINEAR);
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                             VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         0, NULL, 0, NULL, q_countof(pre_barriers),
+                         pre_barriers);
+
+    if (ctx->scene_extent.width == ctx->swapchain.extent.width &&
+        ctx->scene_extent.height == ctx->swapchain.extent.height) {
+        VkImageCopy copy = {
+            .srcSubresource = {
+                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                .layerCount = 1,
+            },
+            .dstSubresource = {
+                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                .layerCount = 1,
+            },
+            .extent = {
+                .width = ctx->scene_extent.width,
+                .height = ctx->scene_extent.height,
+                .depth = 1,
+            },
+        };
+        vkCmdCopyImage(cmd, frame->linear_scene_image,
+                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       presentation_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       1, &copy);
+    } else {
+        VkImageBlit blit = {
+            .srcSubresource = {
+                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                .layerCount = 1,
+            },
+            .srcOffsets = {
+                { 0, 0, 0 },
+                { (int32_t)ctx->scene_extent.width,
+                  (int32_t)ctx->scene_extent.height, 1 },
+            },
+            .dstSubresource = {
+                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                .layerCount = 1,
+            },
+            .dstOffsets = {
+                { 0, 0, 0 },
+                { (int32_t)ctx->swapchain.extent.width,
+                  (int32_t)ctx->swapchain.extent.height, 1 },
+            },
+        };
+        vkCmdBlitImage(cmd, frame->linear_scene_image,
+                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       presentation_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       1, &blit, VK_FILTER_LINEAR);
+    }
 
     // Restore the frame-slot target for a later reuse. The presentation image
     // returns to PRESENT so the existing UI overlay pass remains compatible.
-    VK_ImageBarrier(cmd, frame->linear_scene_image,
-                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    VK_ACCESS_TRANSFER_READ_BIT,
-                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-    VK_ImageBarrier(cmd, presentation_image,
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                    VK_ACCESS_TRANSFER_WRITE_BIT, 0,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+    VkImageMemoryBarrier post_barriers[2] = {
+        VK_MakeColorImageBarrier(frame->linear_scene_image,
+                                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                 VK_ACCESS_TRANSFER_READ_BIT,
+                                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT),
+        VK_MakeColorImageBarrier(presentation_image,
+                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                                 VK_ACCESS_TRANSFER_WRITE_BIT, 0),
+    };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                             VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0,
+                         0, NULL, 0, NULL, q_countof(post_barriers),
+                         post_barriers);
     return true;
 }
 
@@ -4451,27 +4622,29 @@ static void VK_SceneCopy_Record(VkCommandBuffer cmd, uint32_t image_index)
 
     VkImage swap_image = ctx->swapchain.images[image_index];
     VkImage scene_image = frame->liquid_scene_image;
-    VK_ImageBarrier(
-        cmd, swap_image,
-        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-        VK_ACCESS_TRANSFER_READ_BIT,
-        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_PIPELINE_STAGE_TRANSFER_BIT);
-    VK_ImageBarrier(
-        cmd, scene_image,
-        frame->liquid_scene_initialized
-            ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-            : VK_IMAGE_LAYOUT_UNDEFINED,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        frame->liquid_scene_initialized
-            ? VK_ACCESS_SHADER_READ_BIT : 0,
-        VK_ACCESS_TRANSFER_WRITE_BIT,
-        frame->liquid_scene_initialized
-            ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-            : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-        VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkImageMemoryBarrier pre_barriers[2] = {
+        VK_MakeColorImageBarrier(swap_image,
+                                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                                 VK_ACCESS_TRANSFER_READ_BIT),
+        VK_MakeColorImageBarrier(scene_image,
+                                 frame->liquid_scene_initialized
+                                     ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                     : VK_IMAGE_LAYOUT_UNDEFINED,
+                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 frame->liquid_scene_initialized
+                                     ? VK_ACCESS_SHADER_READ_BIT : 0,
+                                 VK_ACCESS_TRANSFER_WRITE_BIT),
+    };
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                             (frame->liquid_scene_initialized
+                                  ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                  : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT),
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         0, NULL, 0, NULL, q_countof(pre_barriers),
+                         pre_barriers);
 
     VkImageCopy copy = {
         .srcSubresource = {
@@ -4495,23 +4668,24 @@ static void VK_SceneCopy_Record(VkCommandBuffer cmd, uint32_t image_index)
     vkCmdCopyImage(cmd, swap_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                    scene_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
 
-    VK_ImageBarrier(
-        cmd, scene_image,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_ACCESS_SHADER_READ_BIT,
-        VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    VK_ImageBarrier(
-        cmd, swap_image,
-        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        VK_ACCESS_TRANSFER_READ_BIT,
-        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-        VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    VkImageMemoryBarrier post_barriers[2] = {
+        VK_MakeColorImageBarrier(scene_image,
+                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                 VK_ACCESS_TRANSFER_WRITE_BIT,
+                                 VK_ACCESS_SHADER_READ_BIT),
+        VK_MakeColorImageBarrier(swap_image,
+                                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                 VK_ACCESS_TRANSFER_READ_BIT,
+                                 VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT),
+    };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+                         0, NULL, 0, NULL, q_countof(post_barriers),
+                         post_barriers);
     frame->liquid_scene_initialized = true;
 }
 
@@ -4523,27 +4697,31 @@ static void VK_LinearSceneCopy_Record(VkCommandBuffer cmd,
     if (!frame->linear_scene_image || !frame->linear_scene_copy_image) {
         return;
     }
-    VK_ImageBarrier(cmd, frame->linear_scene_image,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                    VK_ACCESS_TRANSFER_READ_BIT,
-                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT);
     const uint32_t mip_levels = generate_exposure_mips
         ? max(ctx->linear_scene_mip_levels, 1u) : 1u;
-    VK_ImageBarrier(cmd, frame->linear_scene_copy_image,
-                    frame->linear_scene_copy_initialized
-                        ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                        : VK_IMAGE_LAYOUT_UNDEFINED,
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    frame->linear_scene_copy_initialized
-                        ? VK_ACCESS_SHADER_READ_BIT : 0,
-                    VK_ACCESS_TRANSFER_WRITE_BIT,
-                    frame->linear_scene_copy_initialized
-                        ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                        : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkImageMemoryBarrier pre_barriers[2] = {
+        VK_MakeColorImageBarrier(frame->linear_scene_image,
+                                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                                 VK_ACCESS_TRANSFER_READ_BIT),
+        VK_MakeColorImageBarrier(frame->linear_scene_copy_image,
+                                 frame->linear_scene_copy_initialized
+                                     ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                     : VK_IMAGE_LAYOUT_UNDEFINED,
+                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 frame->linear_scene_copy_initialized
+                                     ? VK_ACCESS_SHADER_READ_BIT : 0,
+                                 VK_ACCESS_TRANSFER_WRITE_BIT),
+    };
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                             (frame->linear_scene_copy_initialized
+                                  ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                  : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT),
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         0, NULL, 0, NULL, q_countof(pre_barriers),
+                         pre_barriers);
     VkImageCopy copy = {
         .srcSubresource = { .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
                             .layerCount = 1 },
@@ -4622,12 +4800,23 @@ static void VK_LinearSceneCopy_Record(VkCommandBuffer cmd,
             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, mip_levels);
         frame->linear_scene_copy_mips_initialized = true;
     } else {
-        VK_ImageBarrier(cmd, frame->linear_scene_copy_image,
-                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                        VK_PIPELINE_STAGE_TRANSFER_BIT,
-                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        VkImageMemoryBarrier post_barriers[2] = {
+            VK_MakeColorImageBarrier(frame->linear_scene_copy_image,
+                                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                     VK_ACCESS_TRANSFER_WRITE_BIT,
+                                     VK_ACCESS_SHADER_READ_BIT),
+            VK_MakeColorImageBarrier(frame->linear_scene_image,
+                                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                     VK_ACCESS_TRANSFER_READ_BIT,
+                                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT),
+        };
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             0, 0, NULL, 0, NULL, q_countof(post_barriers),
+                             post_barriers);
         // Level-zero-only liquid sampling deliberately skips reduction. Keep
         // the unused levels in a valid layout nevertheless: descriptor
         // validation covers every level exposed by the post-process view.
@@ -4642,6 +4831,8 @@ static void VK_LinearSceneCopy_Record(VkCommandBuffer cmd,
                 ctx->linear_scene_mip_levels - 1);
             frame->linear_scene_copy_mips_initialized = true;
         }
+        frame->linear_scene_copy_initialized = true;
+        return;
     }
     VK_ImageBarrier(cmd, frame->linear_scene_image,
                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -4653,20 +4844,34 @@ static void VK_LinearSceneCopy_Record(VkCommandBuffer cmd,
     frame->linear_scene_copy_initialized = true;
 }
 
-static void VK_LinearSceneDirectToShaderRead(VkCommandBuffer cmd)
+static void VK_LinearSceneDirectToShaderRead(VkCommandBuffer cmd,
+                                             bool include_bloom_mrt)
 {
     vk_context_t *ctx = &vk_state.ctx;
     vk_frame_context_t *frame = &ctx->frames[ctx->current_frame];
     if (!frame->linear_scene_image || !frame->linear_scene_descriptor_set) {
         return;
     }
-    VK_ImageBarrier(cmd, frame->linear_scene_image,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                    VK_ACCESS_SHADER_READ_BIT,
-                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    VkImageMemoryBarrier barriers[2];
+    uint32_t count = 0;
+    barriers[count++] = VK_MakeColorImageBarrier(
+        frame->linear_scene_image,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        VK_ACCESS_SHADER_READ_BIT);
+    if (include_bloom_mrt && frame->bloom_emission_image) {
+        barriers[count++] = VK_MakeColorImageBarrier(
+            frame->bloom_emission_image,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT);
+        frame->bloom_emission_initialized = true;
+    }
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                         0, NULL, 0, NULL, count, barriers);
     frame->linear_scene_direct_sampled = true;
 }
 
@@ -4768,7 +4973,25 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     } else {
         VK_Shadow_GetSkyFogClearColor(scene_clear_color);
     }
-    VkClearValue clear_values[2] = {
+    VkClearValue clear_values[3] = {
+        {
+            .color = { { scene_clear_color[0], scene_clear_color[1],
+                         scene_clear_color[2], 1.0f } },
+        },
+        {
+            .depthStencil = { 1.0f, 0 },
+        },
+        {
+            .depthStencil = { 1.0f, 0 },
+        },
+    };
+    uint32_t clear_value_count = 2;
+    if (ctx->scene_bloom_mrt_active) {
+        clear_values[1].color = (VkClearColorValue){ { 0.0f, 0.0f, 0.0f, 1.0f } };
+        clear_values[2].depthStencil = (VkClearDepthStencilValue){ 1.0f, 0 };
+        clear_value_count = 3;
+    }
+    VkClearValue overlay_clear_values[2] = {
         {
             .color = { { scene_clear_color[0], scene_clear_color[1],
                          scene_clear_color[2], 1.0f } },
@@ -4788,7 +5011,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             .offset = { 0, 0 },
             .extent = linear_scene ? ctx->scene_extent : ctx->swapchain.extent,
         },
-        .clearValueCount = q_countof(clear_values),
+        .clearValueCount = clear_value_count,
         .pClearValues = clear_values,
     };
 
@@ -4851,7 +5074,9 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         ctx->scene_load_render_pass && liquid_scene_descriptor_set &&
         VK_World_UsesRefraction();
     const bool direct_linear_presentation = linear_scene &&
-        !liquid_refraction && !VK_PostProcess_RequiresSceneCopy();
+        (ctx->direct_scene_sample_active
+             ? !VK_PostProcess_UsesAutoExposure()
+             : (!liquid_refraction && !VK_PostProcess_RequiresSceneCopy()));
     const bool postprocess_composite = VK_PostProcess_UsesCompositePass();
     // CRT always samples the full-resolution presentation composite. A
     // scaled or float scene allocates that copy lazily, so only record the
@@ -4863,9 +5088,9 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         (postprocess_composite || crt_postprocess);
     const bool scaled_scene_blit = linear_scene &&
         !ctx->scene_is_float && ctx->scaled_scene_blit_supported &&
-        scene_scaled &&
         !liquid_refraction && VK_PostProcess_AllowsScaledSceneBlit();
-    const bool bloom_emission = final_postprocess &&
+    const bool bloom_emission = !ctx->scene_bloom_mrt_active &&
+        final_postprocess &&
         VK_PostProcess_UsesBloomEmission() &&
         ctx->bloom_extract_render_pass && frame->bloom_emission_image &&
         frame->bloom_emission_framebuffer;
@@ -4971,20 +5196,35 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_SCENE);
     ctx->scene_single_sample_active = false;
 
+    bool ui_recorded = false;
     if (scaled_scene_blit && VK_BlitScaledSceneToPresentation(cmd, image_index)) {
         // The native transfer path already prepared presentation for the
         // standard UI overlay render pass below.
     } else if (final_postprocess) {
-        // Copy the completed 3D scene (including any native liquid pass) and
-        // overwrite the swapchain through native Vulkan composition. UI is
-        // recorded only after the scene passes, so HUD/menu text remains sharp.
+        // Sample the completed 3D scene directly when possible (avoiding a
+        // full-res copy), run bloom/DOF, and overwrite the swapchain through
+        // native Vulkan composition with UI merged into the final pass.
+        const bool bloom_mrt_read = ctx->scene_bloom_mrt_active &&
+            VK_PostProcess_UsesBloom() && frame->bloom_emission_image != VK_NULL_HANDLE;
         if (direct_linear_presentation) {
-            VK_LinearSceneDirectToShaderRead(cmd);
-        } else if (linear_scene) {
-            VK_LinearSceneCopy_Record(cmd,
-                                      VK_PostProcess_UsesAutoExposure());
+            VK_LinearSceneDirectToShaderRead(cmd, bloom_mrt_read);
         } else {
-            VK_SceneCopy_Record(cmd, image_index);
+            if (linear_scene) {
+                VK_LinearSceneCopy_Record(cmd,
+                                          VK_PostProcess_UsesAutoExposure());
+            } else {
+                VK_SceneCopy_Record(cmd, image_index);
+            }
+            if (bloom_mrt_read) {
+                VK_ImageBarrier(cmd, frame->bloom_emission_image,
+                                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                                VK_ACCESS_SHADER_READ_BIT,
+                                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                frame->bloom_emission_initialized = true;
+            }
         }
         if (linear_scene && VK_PostProcess_UsesAutoExposure()) {
             VK_PostProcess_RecordAutoExposure(cmd);
@@ -4997,12 +5237,15 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         VK_PostProcess_RecordBloom(cmd);
 
         if (postprocess_composite) {
-            if (linear_scene) {
-                VK_PresentationImageToColorAttachment(cmd, image_index);
-            }
-            VkRenderPassBeginInfo final_info = render_info;
-            final_info.renderPass = ctx->presentation_load_render_pass;
-            final_info.framebuffer = frame->framebuffers[image_index];
+            VkRenderPassBeginInfo final_info = {
+                .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                .renderPass = ctx->presentation_load_render_pass,
+                .framebuffer = frame->framebuffers[image_index],
+                .renderArea = {
+                    .offset = { 0, 0 },
+                    .extent = ctx->swapchain.extent,
+                },
+            };
             vkCmdBeginRenderPass(cmd, &final_info, VK_SUBPASS_CONTENTS_INLINE);
             VK_PostProcess_RecordFinal(
                 cmd, &ctx->swapchain.extent,
@@ -5010,6 +5253,12 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                     ? frame->linear_scene_descriptor_set
                     : scene_descriptor_set,
                 direct_linear_presentation);
+            if (!crt_postprocess) {
+                if (!vk_draw_ui || vk_draw_ui->integer) {
+                    VK_UI_Record(cmd, &ctx->swapchain.extent);
+                }
+                ui_recorded = true;
+            }
             vkCmdEndRenderPass(cmd);
         }
 
@@ -5019,21 +5268,39 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             if (postprocess_composite) {
                 VK_SceneCopy_Record(cmd, image_index);
             }
-            VkRenderPassBeginInfo crt_info = render_info;
-            crt_info.renderPass = ctx->presentation_load_render_pass;
-            crt_info.framebuffer = frame->framebuffers[image_index];
+            VkRenderPassBeginInfo crt_info = {
+                .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                .renderPass = ctx->presentation_load_render_pass,
+                .framebuffer = frame->framebuffers[image_index],
+                .renderArea = {
+                    .offset = { 0, 0 },
+                    .extent = ctx->swapchain.extent,
+                },
+            };
             vkCmdBeginRenderPass(cmd, &crt_info, VK_SUBPASS_CONTENTS_INLINE);
             VK_PostProcess_RecordCrt(
                 cmd, &ctx->swapchain.extent,
                 frame->liquid_scene_descriptor_set);
+            if (!vk_draw_ui || vk_draw_ui->integer) {
+                VK_UI_Record(cmd, &ctx->swapchain.extent);
+            }
+            ui_recorded = true;
             vkCmdEndRenderPass(cmd);
         }
     }
 
-    if (final_postprocess) {
-        VkRenderPassBeginInfo ui_overlay_info = render_info;
-        ui_overlay_info.renderPass = ctx->presentation_overlay_render_pass;
-        ui_overlay_info.framebuffer = frame->framebuffers[image_index];
+    if (final_postprocess && !ui_recorded) {
+        VkRenderPassBeginInfo ui_overlay_info = {
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            .renderPass = ctx->presentation_overlay_render_pass,
+            .framebuffer = frame->framebuffers[image_index],
+            .renderArea = {
+                .offset = { 0, 0 },
+                .extent = ctx->swapchain.extent,
+            },
+            .clearValueCount = q_countof(overlay_clear_values),
+            .pClearValues = overlay_clear_values,
+        };
         vkCmdBeginRenderPass(cmd, &ui_overlay_info, VK_SUBPASS_CONTENTS_INLINE);
         if (!vk_draw_ui || vk_draw_ui->integer) {
             VK_UI_Record(cmd, &ctx->swapchain.extent);
@@ -5043,9 +5310,17 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
 
     if (entity_overlay && !linear_scene && !scene_multisampled &&
         (!vk_draw_entities || vk_draw_entities->integer)) {
-        VkRenderPassBeginInfo overlay_info = render_info;
-        overlay_info.renderPass = ctx->presentation_overlay_render_pass;
-        overlay_info.framebuffer = frame->framebuffers[image_index];
+        VkRenderPassBeginInfo overlay_info = {
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            .renderPass = ctx->presentation_overlay_render_pass,
+            .framebuffer = frame->framebuffers[image_index],
+            .renderArea = {
+                .offset = { 0, 0 },
+                .extent = ctx->swapchain.extent,
+            },
+            .clearValueCount = q_countof(overlay_clear_values),
+            .pClearValues = overlay_clear_values,
+        };
         vkCmdBeginRenderPass(cmd, &overlay_info, VK_SUBPASS_CONTENTS_INLINE);
         VK_Entity_Record(cmd, &ctx->swapchain.extent);
         vkCmdEndRenderPass(cmd);
@@ -5167,7 +5442,10 @@ static bool VK_RecreateSceneTargets(void)
     ctx->scene_extent = requested_extent;
     VK_UpdateLinearSceneMipLevels(ctx);
 
+    // Recreate bloom emission images before linear scene framebuffers when
+    // MRT bloom is attached directly to the scene framebuffer.
     if (!VK_CreateLinearSceneResources(ctx) ||
+        (ctx->scene_bloom_mrt_active && !VK_CreateBloomEmissionResources(ctx)) ||
         !VK_CreateLinearSceneFramebuffers(ctx)) {
         Com_WPrintf("Vulkan: scaled scene target refresh failed; rebuilding the full swapchain.\n");
         vk_state.swapchain_dirty = true;
@@ -5176,7 +5454,9 @@ static bool VK_RecreateSceneTargets(void)
 
     // Authored bloom remains optional, but when supported its extent follows
     // the refreshed native scene target without replacing swapchain state.
-    VK_CreateBloomEmissionResources(ctx);
+    if (!ctx->scene_bloom_mrt_active) {
+        VK_CreateBloomEmissionResources(ctx);
+    }
     VK_PostProcess_RefreshSceneResources(ctx);
     return true;
 }
@@ -5468,6 +5748,18 @@ static bool VK_R_Init(bool total)
     }
     if (!vk_fastsky) {
         vk_fastsky = Cvar_Get("r_fastsky", "0", 0);
+    }
+    if (!vk_r_bloom_mrt) {
+        vk_r_bloom_mrt = Cvar_Get("r_vk_bloom_mrt", "1",
+                                  CVAR_ARCHIVE | CVAR_REFRESH);
+    }
+    if (!vk_r_direct_scene_sample) {
+        vk_r_direct_scene_sample = Cvar_Get("r_vk_direct_scene_sample", "1",
+                                            CVAR_ARCHIVE | CVAR_REFRESH);
+    }
+    if (!vk_r_cull_opaque) {
+        vk_r_cull_opaque = Cvar_Get("r_vk_cull_opaque", "1",
+                                    CVAR_ARCHIVE | CVAR_REFRESH);
     }
     if (!vk_screenshot_dir) {
         vk_screenshot_dir = Cvar_Get("r_screenshot_dir", "", CVAR_NOARCHIVE);
@@ -5786,6 +6078,7 @@ static void VK_R_RenderFrame(const refdef_t *fd)
         (float)(t3 >= t2 ? t3 - t2 : 0) / 1000.0f,
         0.0f);
     VK_PostProcess_SetBloomAuthoredEmission(
+        vk_state.ctx.scene_bloom_mrt_active ||
         VK_World_HasBloomEmission() || VK_Entity_HasBloomEmission());
 
     // Full-screen liquid/powerup and damage blends layer between the 3D view

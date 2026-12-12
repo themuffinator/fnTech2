@@ -291,6 +291,11 @@ static VkImageView VK_PostProcess_CurrentSceneView(void)
     }
     vk_frame_context_t *frame =
         &vk_postprocess.ctx->frames[vk_postprocess.ctx->current_frame];
+    if (frame->linear_scene_view &&
+        vk_postprocess.ctx->direct_scene_sample_active &&
+        !vk_postprocess.hdr_auto_active) {
+        return frame->linear_scene_view;
+    }
     return frame->linear_scene_copy_view
         ? frame->linear_scene_copy_view : frame->liquid_scene_view;
 }
@@ -2858,9 +2863,14 @@ bool VK_PostProcess_UsesAutoExposure(void)
 
 bool VK_PostProcess_RequiresSceneCopy(void)
 {
-    return vk_postprocess.initialized && vk_postprocess.swapchain_ready &&
-        (VK_PostProcess_UsesAutoExposure() || vk_postprocess.bloom_active ||
-         vk_postprocess.dof_active || vk_postprocess.lut_active);
+    if (!vk_postprocess.initialized || !vk_postprocess.swapchain_ready) {
+        return false;
+    }
+    if (vk_postprocess.ctx && vk_postprocess.ctx->direct_scene_sample_active) {
+        return VK_PostProcess_UsesAutoExposure();
+    }
+    return VK_PostProcess_UsesAutoExposure() || vk_postprocess.bloom_active ||
+        vk_postprocess.dof_active || vk_postprocess.lut_active;
 }
 
 bool VK_PostProcess_UsesCrtPass(void)
