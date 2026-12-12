@@ -79,6 +79,25 @@ static void *TryLoadGameLibraryFile(const char *libdir, const char *gamedir, con
     return TryLoadGameLibraryPath(path);
 }
 
+static const char *AqtionPlatformSubdir(void)
+{
+#if defined(_WIN32)
+#if defined(_M_AMD64) || defined(__x86_64__)
+    return "win64";
+#elif defined(_M_IX86) || defined(__i386__)
+    return "win32";
+#else
+    return NULL;
+#endif
+#elif defined(__APPLE__)
+    return "macos";
+#elif defined(__linux__)
+    return "linux";
+#else
+    return NULL;
+#endif
+}
+
 static void *LoadGameLibraryForProfile(const fntech2_game_profile_t *profile,
                                        const char *libdir,
                                        const char *gamedir)
@@ -91,6 +110,24 @@ static void *LoadGameLibraryForProfile(const fntech2_game_profile_t *profile,
         void *lib = TryLoadGameLibraryFile(libdir, gamedir, filename);
         if (lib)
             return lib;
+    }
+
+    // Standalone AQtion multi-platform distributions may place game binaries
+    // under action/<platform>/ (e.g. action/win64/gamex86_64.dll).
+    if (profile && profile->module_abi == FNTECH2_MODULE_ABI_AQTION && gamedir && gamedir[0]) {
+        const char *plat = AqtionPlatformSubdir();
+        if (plat) {
+            char sub[MAX_OSPATH];
+            if (Q_concat(sub, sizeof(sub), gamedir, PATH_SEP_STRING, plat) < sizeof(sub)) {
+                for (unsigned i = 0;
+                     Com_GameManagerNativeModuleFilename(profile, CPUSTRING, LIBSUFFIX, i, filename, sizeof(filename));
+                     i++) {
+                    void *lib = TryLoadGameLibraryFile(libdir, sub, filename);
+                    if (lib)
+                        return lib;
+                }
+            }
+        }
     }
 
     return NULL;
@@ -161,6 +198,21 @@ static void ReportArchitectureMismatchHint(const fntech2_game_profile_t *profile
             if (Q_concat(retail_path, sizeof(retail_path), libdir,
                          PATH_SEP_STRING, cand->retail_win_module) < sizeof(retail_path)) {
                 ReportMismatchForFile(profile, cand, retail_path);
+            }
+        }
+    }
+
+    if (profile->id == FNTECH2_PROFILE_AQTION && gamedir && gamedir[0]) {
+        const char *const aqtion_bins[] = {
+            "gamex64.dll",
+            "win64" PATH_SEP_STRING "gamex86_64.dll",
+            "win32" PATH_SEP_STRING "gamex86.dll"
+        };
+        for (size_t k = 0; k < q_countof(aqtion_bins); k++) {
+            if (Q_concat(retail_path, sizeof(retail_path), libdir,
+                         PATH_SEP_STRING, gamedir, PATH_SEP_STRING,
+                         aqtion_bins[k]) < sizeof(retail_path)) {
+                ReportMismatchForFile(profile, profile, retail_path);
             }
         }
     }

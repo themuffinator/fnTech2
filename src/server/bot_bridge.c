@@ -862,7 +862,7 @@ static int32_t bridge_alloc_bot_slot(void *ud, const char *name, const char *ski
     newcl->number = newcl->infonum = slot;
     newcl->protocol = (svs.game_api == Q2PROTO_GAME_RERELEASE) ? PROTOCOL_VERSION_RERELEASE : PROTOCOL_VERSION_DEFAULT;
     newcl->edict = EDICT_NUM(slot + 1);
-    newcl->gamedir = fs_game->string;
+    newcl->gamedir = FS_ServerGameDir();
     newcl->mapname = sv.name;
     newcl->configstrings = sv.configstrings;
     newcl->csr = &svs.csr;

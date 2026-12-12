@@ -49,6 +49,7 @@ release) and draws architectural and UX inspiration from
 | Quake II Rerelease (2023 Nightdive / id Software) | `q2re` (`quake2re`) | **Experimental** — inherited `q2repro` baseline; profile registered and selectable in every build; full compatibility and interop gates remain open ([Games Guide](docs/GAMES.md#quake-ii-rerelease-q2re)). |
 | Gravity Bone (2008 Blendo Games / KMQuake2) | `gravitybone` (`gb`) | **Playable (Win32 x86)** — live-verified on OpenGL & Vulkan with retail `kmq2gamex86.dll` (`parlo1`, `hof1`, `b01.roq+hof1`, VFS OGG music, `.script` materials, in-session save/load); full playthrough sign-off open ([Games Guide](docs/GAMES.md#gravity-bone-gravitybone)). |
 | Thirty Flights of Loving (2012 Blendo Games / KMQuake2) | `tfol` (`thirtyflightsofloving`) | **ABI-verified (Win32 x86 / Win64 & Linux x64)** — 59-import KMQuake2 0.20 proxy, HUD, commentary, and `.script` GL/VK parity implemented and ABI-probed; retail TFoL asset verification awaits a user-supplied install ([Games Guide](docs/GAMES.md#thirty-flights-of-loving-tfol)). |
+| AQtion (Action Quake 2 Standalone / Steam App `1978800`) | `aqtion` (`aq2`, `action`) | **Playable (Win64 x64 / Win32 x86)** — standalone `action/` `base_game`, x64/x86 `aq2-tng` ABI, `action/<platform>/` search, OpenGL HUD/teamplay menu, and Protocol `36` MP live-verified; Steam AQtion content pack & Vulkan re-check open ([Games Guide](docs/GAMES.md#aqtion-aqtion)). |
 
 **Unified compatibility across all profiles is still in progress.** The
 [Games Guide](docs/GAMES.md) states plainly what each profile expects and what
@@ -67,10 +68,11 @@ fnTech3 unified feature set:
 
 - **Immutable startup game profiles & native launcher** — one engine for
   multiple id Tech 2 titles (`q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`,
-  `tfol`), plus the standalone SDL3 + Dear ImGui `fntech2-launcher` for
-  read-only Steam/GOG/Xbox/local installation discovery. Select a profile once
-  at startup via `+set com_gameProfile <key>` (or deterministic archive-marker
-  auto-detection) before the filesystem, network, or game modules initialize.
+  `tfol`, `aqtion`), plus the standalone SDL3 + Dear ImGui `fntech2-launcher`
+  for read-only Steam/GOG/Xbox/local installation discovery. Select a profile
+  once at startup via `+set com_gameProfile <key>` (or deterministic
+  archive-marker auto-detection) before the filesystem, network, or game
+  modules initialize.
 - **Modular protocol support (`q2proto` + Protocol `25` decoder)** — vanilla
   `34` (with retail `3.20` interop), classic demos `25`–`34`, R1Q2 `35`, Q2PRO
   `36`, Q2REPRO `1038`, and KEX `2022`/`2023` codecs under strict per-profile
@@ -123,6 +125,9 @@ folder (`basedir`), and isolated writable folder (`homedir`).
 # Thirty Flights of Loving (Windows x64 or x86 build matching kmq2gamex64/x86.dll)
 .\fntech2.exe +set com_gameProfile tfol +set basedir "<Thirty Flights of Loving folder>" +set homedir ".\.tmp\tfol-home" +set vid_fullscreen 0
 
+# AQtion / Action Quake 2 Standalone (Windows x64 or x86 build matching action/gamex86_64.dll or gamex86.dll)
+.\fntech2.exe +set com_gameProfile aqtion +set basedir "<AQtion folder>" +set homedir ".\.tmp\aqtion-home" +set vid_fullscreen 0
+
 # Or launch the native desktop game manager
 .\fntech2-launcher.exe
 ```
@@ -151,8 +156,8 @@ record.
 - [Getting Started](docs/GETTING_STARTED.md) — launching profiles, home
   folders, console basics, and dedicated servers.
 - [Games Guide](docs/GAMES.md) — `q2`, `q2-demo`, `q2-test`, `q2re`,
-  `gravitybone`, and `tfol` requirements, architecture boundaries, and current
-  status.
+  `gravitybone`, `tfol`, and `aqtion` requirements, architecture boundaries,
+  and current status.
 
 ### Technical and maintainer docs
 

@@ -1,0 +1,90 @@
+{
+  "record": "2026-12-12-aqtion-support",
+  "schema_version": 1,
+  "date": "2026-12-12",
+  "title": "AQtion (Action Quake 2 standalone) profile, non-baseq2 filesystem generalization, launcher integration, and x64/x86 AQ2-TNG verification",
+  "base_commit": "7e91e1249f412b70900736022381b0bc41b66a88",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "toolchain": "MSVC 19.50.35724 (VS 18 Insiders)",
+    "audio": "OpenAL Soft WASAPI",
+    "architectures_built": ["x86", "x86_64"]
+  },
+  "automated_tests": {
+    "win32_meson_passed": 12,
+    "win32_meson_total": 12,
+    "win32_werror": true,
+    "win64_meson_passed": 12,
+    "win64_meson_total": 12,
+    "python_suites_all_passed": true
+  },
+  "live_probes": [
+    {
+      "name": "aqtion_win64_dedicated_auto_teamplay",
+      "arch": "x86_64",
+      "profile": "aqtion",
+      "module": "action/gamex86_64.dll",
+      "protocol": 36,
+      "gamedir": "action",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "aqtion_win64_platform_subfolder_dll",
+      "arch": "x86_64",
+      "profile": "aqtion",
+      "module": "action/win64/gamex86_64.dll",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "aqtion_win32_dedicated_auto",
+      "arch": "x86",
+      "profile": "aqtion",
+      "module": "action/gamex86.dll",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "aqtion_win64_opengl_base1_dm",
+      "arch": "x86_64",
+      "profile": "aqtion",
+      "renderer": "opengl",
+      "module": "action/gamex86_64.dll",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "aqtion_win32_opengl_teamplay_menu",
+      "arch": "x86",
+      "profile": "aqtion",
+      "renderer": "opengl",
+      "module": "action/gamex86.dll",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "aqtion_win64_mp_proto36_live_chat",
+      "arch": "x86_64",
+      "profile": "aqtion",
+      "renderer": "opengl",
+      "protocol": 36,
+      "udp_port": 27996,
+      "chat_exchanged": true,
+      "redundant_fs_restart": false,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "q2_win32_and_q2re_win64_non_regression",
+      "profiles": ["q2", "q2re"],
+      "exit_code": 0,
+      "result": "pass"
+    }
+  ],
+  "open_limits": [
+    "Official Steam AQtion (Steam App 1978800) content pack and public AQtion server interop remain to be verified against a user-supplied Steam installation.",
+    "AQtion native Vulkan screenshot verification remains open after unrelated working-tree PERF-07 Vulkan renderer changes finish."
+  ]
+}

@@ -1163,7 +1163,7 @@ static void SVC_DirectConnect(void)
     newcl->protocol = params.protocol;
     newcl->version = params.version;
     newcl->edict = EDICT_NUM(number + 1);
-    newcl->gamedir = fs_game->string;
+    newcl->gamedir = FS_ServerGameDir();
     newcl->mapname = sv.name;
     newcl->configstrings = sv.configstrings;
     newcl->csr = &svs.csr;
@@ -2281,7 +2281,7 @@ void SV_Init(void)
     sv_timescale_warn = Cvar_Get("sv_timescale_warn", "0", 0);
     sv_timescale_kick = Cvar_Get("sv_timescale_kick", "0", 0);
     sv_allow_nodelta = Cvar_Get("sv_allow_nodelta", "1", 0);
-    sv_fps = Cvar_Get("sv_fps", "40", CVAR_LATCH);
+    sv_fps = Cvar_Get("sv_fps", Com_GameIsAQtion() ? "10" : "40", CVAR_LATCH);
     sv_force_reconnect = Cvar_Get("sv_force_reconnect", "", CVAR_LATCH);
     sv_show_name_changes = Cvar_Get("sv_show_name_changes", "0", 0);
 

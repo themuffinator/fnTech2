@@ -101,12 +101,32 @@ bool InstallationHasHostNativeModule(const Installation &installation, const fnt
     const stdfs::path baseDir = fs::FindChild(installation.root, profile->base_game);
     if (baseDir.empty() || !fs::IsDirectory(baseDir)) return false;
 
+    std::vector<stdfs::path> dirs = { baseDir };
+    if (profile->module_abi == FNTECH2_MODULE_ABI_AQTION) {
+#if defined(_WIN32)
+#if defined(_M_AMD64) || defined(__x86_64__)
+        const stdfs::path platDir = fs::FindChild(baseDir, "win64");
+#elif defined(_M_IX86) || defined(__i386__)
+        const stdfs::path platDir = fs::FindChild(baseDir, "win32");
+#else
+        const stdfs::path platDir;
+#endif
+#elif defined(__APPLE__)
+        const stdfs::path platDir = fs::FindChild(baseDir, "macos");
+#else
+        const stdfs::path platDir = fs::FindChild(baseDir, "linux");
+#endif
+        if (!platDir.empty() && fs::IsDirectory(platDir)) dirs.push_back(platDir);
+    }
+
     char filename[64];
-    for (unsigned i = 0;
-         Com_GameManagerNativeModuleFilename(profile, kHostArchitecture, kHostExtension, i, filename, sizeof(filename));
-         ++i) {
-        const stdfs::path found = fs::FindChild(baseDir, filename);
-        if (!found.empty() && fs::IsRegularFile(found)) return true;
+    for (const stdfs::path &dir : dirs) {
+        for (unsigned i = 0;
+             Com_GameManagerNativeModuleFilename(profile, kHostArchitecture, kHostExtension, i, filename, sizeof(filename));
+             ++i) {
+            const stdfs::path found = fs::FindChild(dir, filename);
+            if (!found.empty() && fs::IsRegularFile(found)) return true;
+        }
     }
     return false;
 }
@@ -422,6 +442,7 @@ std::string ModDisplayName(const std::string &folder)
     if (fs::EqualsNoCase(folder, "rogue")) return "Ground Zero (rogue)";
     if (fs::EqualsNoCase(folder, "ctf")) return "Threewave CTF (ctf)";
     if (fs::EqualsNoCase(folder, "zaero")) return "Zaero (zaero)";
+    if (fs::EqualsNoCase(folder, "action")) return "Action Quake 2 (action)";
     return folder;
 }
 
@@ -451,6 +472,9 @@ std::string ProfileUnavailableReason(const fntech2_game_profile_t *profile, cons
     }
     if (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL) {
         return "Thirty Flights of Loving ships x86/x64 game modules (kmq2gamex86.dll / kmq2gamex64), which do not match this host architecture.";
+    }
+    if (profile->module_abi == FNTECH2_MODULE_ABI_AQTION) {
+        return "AQtion ships x64/x86 Action Quake 2 game modules (gamex86_64 / gamex86), which do not match this host architecture.";
     }
     return std::string("Retail ") + (profile->title ? profile->title : profile->key) +
            " ships 32-bit Windows game code (" + (profile->retail_win_module ? profile->retail_win_module : "gamex86.dll") +

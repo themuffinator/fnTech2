@@ -1,7 +1,8 @@
 # Games Guide
 
-Every build of fnTech2 includes all six registered game profiles (`q2`,
-`q2-demo`, `q2-test`, `q2re`, `gravitybone`, and `tfol`) and, when built with
+Every build of fnTech2 includes all seven registered game profiles (`q2`,
+`q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, and `aqtion`) and, when
+built with
 Vulkan headers (`-Dvulkan=auto`, enabled by default when available), both the
 **OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
 `+set r_renderer vulkan`, or via **Video Setup -> renderer**). You can also
@@ -150,3 +151,29 @@ behind each gate.
   `commentary 1`, all 59 imports, `FSeek`/`FTell`, `LARGE_MAP_SIZE` + 4× fly
   `Pmove`, `svc_fog`, custom TEs) are recorded; live verification against a
   user-supplied retail Steam/itch.io TFoL installation remains open.
+
+## AQtion (`aqtion`)
+
+- **Canonical key**: `aqtion` (aliases: `aq2`, `action`, `actionquake2`)
+- **Base directory**: `action` (standalone — does not require `baseq2/`; mounts
+  `.pak` and `.pkz` archives, with classic Quake II installs containing an
+  `action/` mod subfolder remaining `q2` under `auto` detection)
+- **Scope**: Standalone *AQtion* / *Action Quake 2: The Next Generation*
+  (Steam App `1978800`), including teamplay (`action/action.ini`), deathmatch,
+  CTF, domination, jump mode, `aq2rtx.pkz` MD3 models, `.loc` locations,
+  sniper scope zoom, IR vision goggles (`RDF_IRGOGGLES`), and Q2PRO Protocol
+  `36` / R1Q2 `35` / Vanilla `34` networking.
+- **Native module boundary**: Ships cross-platform classic API v3 modules
+  (`gamex86_64.dll` / `gamex64.dll` on Win64, `gamex86.dll` on Win32,
+  `gamex86_64.so` / `gamei386.so` on Linux, `gamex86_64.dylib` /
+  `gamearm64.dylib` on macOS) either directly inside `action/` or under
+  multi-platform `action/<platform>/` subfolders (`win64`, `win32`, `linux`,
+  `macos`), bridged through `game3_proxy` with scoped `basedir` CWD support for
+  `action/action.ini` and `10 Hz` stock `sv_fps` (`GMF_VARIABLE_FPS` supported).
+- **Current status**: Playable on Windows x64 (`win64-dev`) and Windows x86
+  (`win32-dev`). Standalone `action/` mounting, `auto` detection, `action/win64/`
+  lookup, OpenGL rendering (`base1`, `q2dm1`, AQ2-TNG v2.81 Team Selection
+  Menu, `aq2rtx.pkz` MD3 viewmodels, AQ2 HUD), OpenAL Soft audio, and live
+  Win64 Protocol `36` client/server play are verified against compiled GPL
+  `aq2-tng` modules. Live verification against the official Steam AQtion asset
+  pack, public AQtion servers, and Vulkan rendering remains open.

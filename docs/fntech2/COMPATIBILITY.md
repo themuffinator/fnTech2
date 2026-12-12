@@ -1,8 +1,8 @@
 # fnTech2 compatibility ledger
 
-All six registered profiles (`q2`, `q2-demo`, `q2-test`, `q2re`,
-`gravitybone`, `tfol`) are accessible in every build. Experimental status
-describes incomplete compatibility evidence, not a startup restriction.
+All seven registered profiles (`q2`, `q2-demo`, `q2-test`, `q2re`,
+`gravitybone`, `tfol`, `aqtion`) are accessible in every build. Experimental
+status describes incomplete compatibility evidence, not a startup restriction.
 Native-module architecture requirements (32-bit x86 vs 64-bit x64) and every
 open compatibility gate remain in force.
 
@@ -20,6 +20,7 @@ immutable startup profiles:
 | Quake II Rerelease (2023 Nightdive / id Software) | `q2re` (`quake2re`) | Experimental; selectable in every build. Inherited `q2repro` baseline, profile/launcher tests, and windowed OpenGL/Vulkan + dynamic lighting checks recorded; campaign/save, demo, audio, and retail KEX peer interop gates remain **OPEN**. |
 | Gravity Bone (2008 Blendo Games / KMQuake2) | `gravitybone` (`gb`) | Playable (Win32 x86 native retail `kmq2gamex86.dll`). Live-verified on OpenGL & Vulkan (`parlo1`, `hof1`, `b01.roq+hof1`, `music/elena.ogg`, `menu_main`, HUD, `.script` materials, in-session save/load); full end-to-end playthrough & audio balance gates remain `PARTIAL`. |
 | Thirty Flights of Loving (2012 Blendo Games / KMQuake2) | `tfol` (`thirtyflightsofloving`) | ABI-verified (Win64 x64 59-import probe DLL + unit tests + launcher discovery). Awaiting live retail TFoL asset & campaign verification against a user-supplied installation. |
+| AQtion (Action Quake 2 Standalone / Steam App `1978800`) | `aqtion` (`aq2`, `action`) | Playable (Win64 `gamex86_64.dll` & Win32 `gamex86.dll` via AQ2-TNG ABI). Live-verified standalone `action/` `base_game` on Win64 & Win32 OpenGL, `action/win64/` subfolder lookup, `teamplay 1` menu, `aq2rtx.pkz` MD3 viewmodels, and Win64 Protocol `36` MP; Steam AQtion content pack & Vulkan re-check remain `PARTIAL`. |
 
 **Full unified compatibility across all four initial profiles is not yet
 complete** (`q2-test` has closed its profile gates on Windows x86, while `q2`,
@@ -52,6 +53,24 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-12 (AQtion / Action Quake 2 standalone support & generalized
+  non-`baseq2` base-game architecture)**: Registered the `aqtion` profile
+  (`base_game = "action"`, aliases `aq2`/`action`/`actionquake2`, Steam App
+  `1978800`, x64/x86/Linux/macOS native classic API v3 modules, Protocol `36`
+  Q2PRO), generalized hardcoded `BASEGAME` / `"baseq2"` assumptions across
+  `files.c`, `http.c`, `ui/servers.c`, `refresh/images.c`, `client/parse.c`,
+  `server/main.c`, and `server/bot_bridge.c` via `FS_BaseGame()` /
+  `FS_ServerGameDir()`, added `action/<platform>/` module search in
+  `gamedll.c`, dynamic `maps/*.bsp` `mapdb` fallback, `10 Hz` default `sv_fps`,
+  `longjmp`-safe scoped `basedir` CWD handling in `game3_proxy.c` for
+  `aq2-tng`'s `fopen("action/action.ini")`, and launcher emblem/discovery
+  support. Verified clean `win32-dev` (`-Dwerror=true`) and `win64-dev` builds
+  (`12/12` Meson tests each), live Win64 & Win32 dedicated + OpenGL runs
+  against compiled GPL `aq2-tng` `gamex86_64.dll` / `gamex86.dll` (`teamplay 1`
+  menu, `base1`/`q2dm1`, `aq2rtx.pkz` MD3 viewmodels, `action/win64/` lookup,
+  Win64 Protocol `36` client/server live chat), and `q2`/`q2re` non-regression
+  ([record](2026-12-12-aqtion-support.md)). Steam AQtion asset pack and Vulkan
+  visual verification remain open.
 - **2026-12-12 (Classic Quake II `q2`, `q2-demo`, and October 1997 `q2-test`
   compatibility)**: Implemented the isolated `q2-test` pre-retail API v1 server
   proxy (`inc/shared/q2test_game.h`, `src/server/q2test_proxy/`), bounds-checked
@@ -198,3 +217,13 @@ unresolved regressions.
 | Filesystem & `.pk3` archive precedence | Unit + Fixture | `PARTIAL` | `.pk3` VFS reading, `ListPak`, `LoadFile`, `OpenFile`, `FRead`/`FWrite`, `FSeek(CUR/SET/END)`, and `FTell` verified via live 64-bit probe; retail Steam/itch.io archive check awaiting user-supplied installation. |
 | Native module ABI (`kmq2gamex86.dll` / `kmq2gamex64.{dll,so}`, 59 imports) | Build (x86/x64) + Unit + Live | `PARTIAL` | `kmq2_abi_tests` + live Win64 `fntech2.ded.exe` execution against a 59-import `kmq2gamex64.dll` compiled directly against upstream GPL TFoL headers (`commentary 1`, `cvar_t` tail, `LARGE_MAP_SIZE` + 4× fly `Pmove`, `svc_fog`, custom TEs). Live verification with retail Steam TFoL DLL remains open. |
 | Campaign, commentary mode, rendering, cinematics, audio & saves | Live | `OPEN` | Client HUD, 45 RPM LP loading screen, `_intro.ogg` music looping, `STAT_ATTACHMENT1/2`, `STAT_GUNARMS`, TFoL TEs, and `.script` GL/VK rendering implemented and compiled; live retail TFoL asset verification awaits a legitimate retail TFoL installation. |
+
+## AQtion (`aqtion`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, `action/` marker probing & startup profile isolation | Unit + Fixture + Live | `PASS` | `aqtion` profile catalog, `action/` loose & `.pak`/`.pkz` probing without colliding with classic Q2+`action/` installs, `fntech2_aqtion.cfg` isolation, `fntech2-launcher` Steam App `1978800` discovery & emblem verified in `game_profile_tests`, `launcher_core_tests`, and [2026-12-12 AQtion support](2026-12-12-aqtion-support.md). |
+| Standalone `action/` filesystem & archive precedence (`.pak`, `.pkz`) | Fixture + Live | `PASS` | `FS_BaseGame()` / `FS_ServerGameDir()` mounting standalone `action/` (zero `baseq2/` folder), `pak0.pak`/`pak1.pak`/`aq2rtx.pkz`, and dynamic `maps/*.bsp` `mapdb` fallback verified on Win64 & Win32 in [2026-12-12 AQtion support](2026-12-12-aqtion-support.md). |
+| Native module ABI (`gamex86_64.dll` / `gamex86.dll` via `game3_proxy`) | Build (x64/x86) + Live | `PASS` | Real compiled GPL `aq2-tng` v2.81 `gamex86_64.dll` (Win64), `action/win64/gamex86_64.dll`, and `gamex86.dll` (Win32) executed cleanly with `GMF_CLIENTNUM`, `10 Hz` default `sv_fps`, and scoped `basedir` CWD for `action/action.ini` in [2026-12-12 AQtion support](2026-12-12-aqtion-support.md). |
+| Wire protocol (`36` Q2PRO / `35` / `34`) & multiplayer interop | Live + Interop | `PARTIAL` | Live Win64 dedicated server (`UDP 27996`, `gamedir = action`, Protocol `36`) ↔ Win64 client connection, live chat, and zero redundant `FS_Restart` verified in [2026-12-12 AQtion support](2026-12-12-aqtion-support.md). Public Steam AQtion server interop remains open. |
+| Rendering, HUD, menus & audio | Live | `PARTIAL` | Win64 & Win32 OpenGL (`base1`, `q2dm1`, AQ2-TNG v2.81 Team Selection Menu, `aq2rtx.pkz` MD3 viewmodels, AQ2 HUD, OpenAL Soft WASAPI) verified in [2026-12-12 AQtion support](2026-12-12-aqtion-support.md). Official Steam AQtion asset pack and Vulkan screenshot verification remain open. |

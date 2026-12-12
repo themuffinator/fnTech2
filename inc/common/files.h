@@ -131,3 +131,6 @@ FILE *Q_fopen(const char *path, const char *mode);
 extern cvar_t   *fs_game;
 
 extern char     fs_gamedir[];
+
+const char      *FS_BaseGame(void);
+const char      *FS_ServerGameDir(void);

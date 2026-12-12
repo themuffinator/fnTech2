@@ -262,11 +262,87 @@ static bool MapDB_PopulateBlendoFallback(fntech2_profile_id_t profile_id)
 	return true;
 }
 
+static bool MapDB_PopulateAqtionFallback(void)
+{
+	static const classic_mapdb_entry_t default_maps[] = {
+		{ "urban",      "Urban",          1 },
+		{ "jungle1",    "Jungle",         2 },
+		{ "actcity2",   "Action City 2",  3 },
+		{ "teamjungle", "Team Jungle",    4 },
+		{ "cliff",      "Cliff",          5 },
+		{ "tjt",        "Tokyo Jungle",   6 },
+		{ "urban2",     "Urban 2",        7 },
+		{ "city",       "City",           8 },
+	};
+
+	const char *ep_id = "action";
+	const char *ep_name = "AQtion";
+	const char *short_name = "AQ2";
+
+	int fs_count = 0;
+	void **bsp_files = FS_ListFiles("maps", ".bsp", 0, &fs_count);
+
+	size_t out_count = (bsp_files && fs_count > 0) ? (size_t)fs_count : q_countof(default_maps);
+	if (out_count > 128)
+		out_count = 128;
+
+	mapdb.num_episodes = 1;
+	mapdb.episodes = Z_TagMallocz(sizeof(mapdb_episode_t), TAG_MAPDB);
+	Q_strlcpy(mapdb.episodes[0].id, ep_id, sizeof(mapdb.episodes[0].id));
+	Q_strlcpy(mapdb.episodes[0].name, ep_name, sizeof(mapdb.episodes[0].name));
+	mapdb.episodes[0].needsSkillSelect = false;
+
+	mapdb.num_maps = out_count;
+	mapdb.maps = Z_TagMallocz(sizeof(mapdb_map_t) * out_count, TAG_MAPDB);
+
+	if (bsp_files && fs_count > 0) {
+		for (size_t i = 0; i < out_count; i++) {
+			const char *raw = (const char *)bsp_files[i];
+			char stem[MAX_QPATH];
+			COM_StripExtension(stem, raw, sizeof(stem));
+			mapdb_map_t *m = &mapdb.maps[i];
+			Q_strlcpy(m->bsp, stem, sizeof(m->bsp));
+			Q_strlcpy(m->title, stem, sizeof(m->title));
+			Q_strlcpy(m->episode, ep_id, sizeof(m->episode));
+			Q_strlcpy(m->short_name, short_name, sizeof(m->short_name));
+			m->unit = (uint8_t)((i < 255) ? (i + 1) : 255);
+			m->dm = true;
+			m->tdm = true;
+			m->ctf = true;
+		}
+		Q_snprintf(mapdb.episodes[0].command, sizeof(mapdb.episodes[0].command),
+		           "map %s", mapdb.maps[0].bsp);
+		FS_FreeList(bsp_files);
+	} else {
+		if (bsp_files)
+			FS_FreeList(bsp_files);
+		Q_strlcpy(mapdb.episodes[0].command, "map urban", sizeof(mapdb.episodes[0].command));
+		for (size_t i = 0; i < out_count; i++) {
+			mapdb_map_t *m = &mapdb.maps[i];
+			Q_strlcpy(m->bsp, default_maps[i].bsp, sizeof(m->bsp));
+			Q_strlcpy(m->title, default_maps[i].title, sizeof(m->title));
+			Q_strlcpy(m->episode, ep_id, sizeof(m->episode));
+			Q_strlcpy(m->short_name, short_name, sizeof(m->short_name));
+			m->unit = default_maps[i].unit;
+			m->dm = true;
+			m->tdm = true;
+			m->ctf = true;
+		}
+	}
+
+	Com_DPrintf("Loaded AQtion mapdb fallback (%zu maps)\n", mapdb.num_maps);
+	return true;
+}
+
 static void MapDB_PopulateClassicFallback(void)
 {
 	const fntech2_profile_id_t profile_id = Com_ActiveGameProfileId();
 	if (profile_id == FNTECH2_PROFILE_GRAVITYBONE || profile_id == FNTECH2_PROFILE_TFOL) {
 		MapDB_PopulateBlendoFallback(profile_id);
+		return;
+	}
+	if (profile_id == FNTECH2_PROFILE_AQTION || (fs_game && !Q_stricmp(fs_game->string, "action"))) {
+		MapDB_PopulateAqtionFallback();
 		return;
 	}
 

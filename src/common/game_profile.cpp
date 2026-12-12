@@ -34,6 +34,7 @@ const fntech2_game_title_t g_titles[] = {
     { FNTECH2_TITLE_QUAKE2_RERELEASE, "q2re",        "Quake II Rerelease" },
     { FNTECH2_TITLE_GRAVITYBONE,      "gravitybone", "Gravity Bone" },
     { FNTECH2_TITLE_TFOL,             "tfol",        "Thirty Flights of Loving" },
+    { FNTECH2_TITLE_AQTION,           "aqtion",      "AQtion" },
 };
 
 const fntech2_game_profile_t g_profiles[] = {
@@ -222,6 +223,37 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_arch           */ "x86/x64",
         /* protocols_summary         */ "KMQuake2 ABI (loopback 1038 / Blendo TFoL + bundled GB SP)",
         /* status_summary            */ "Supported (Win32 kmq2gamex86.dll & Win64/Linux kmq2gamex64); awaiting retail TFoL asset verification",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_AQTION,
+        /* title_id                  */ FNTECH2_TITLE_AQTION,
+        /* key                       */ "aqtion",
+        /* aliases                   */ { "aq2", "action", "actionquake2", nullptr },
+        /* title                     */ "AQtion",
+        /* base_game                 */ "action",
+        /* config_file               */ "fntech2_aqtion.cfg",
+        /* server_config_file        */ "fntech2_aqtion_server.cfg",
+        /* steam_app_id              */ "1978800",
+        /* steam_install_dir         */ "AQtion",
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_STEAM_APP,
+        /* module_abi                */ FNTECH2_MODULE_ABI_AQTION,
+        /* install_marker            */ FNTECH2_MARKER_AQTION,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PKZ,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_AQTION | FNTECH2_PROTO_FAMILY_Q2_CLASSIC,
+        /* preferred_protocol        */ 36,
+        /* max_clients               */ 256,
+        /* max_edicts                */ 1024,
+        /* max_models                */ 256,
+        /* max_sounds                */ 256,
+        /* max_images                */ 256,
+        /* max_stats                 */ 32,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "gamex86_64.dll",
+        /* retail_win_arch           */ "x64/x86",
+        /* protocols_summary         */ "36 (Q2PRO), 35 (R1Q2), 34 (vanilla), 26-34 (classic demos)",
+        /* status_summary            */ "Playable (Win64 gamex86_64.dll & Win32 gamex86.dll via AQ2-TNG ABI); Steam AQtion asset check open",
     },
 };
 
@@ -647,6 +679,100 @@ unsigned ClassifyBlendoPk3s(const stdfs::path &base_dir, const stdfs::path &pak0
     return FNTECH2_MARKER_UNRECOGNIZED_PAK;
 }
 
+bool EntriesHaveAqtionMarkers(const std::vector<ArchiveEntryInfo> &entries)
+{
+    if (HasAnyPrefix(entries, "models/weapons/v_mp5/") ||
+        HasAnyPrefix(entries, "models/weapons/v_mk23/") ||
+        HasAnyPrefix(entries, "models/weapons/v_m4/") ||
+        HasAnyPrefix(entries, "models/weapons/v_sniper/") ||
+        HasAnyPrefix(entries, "models/weapons/v_handc/") ||
+        HasAnyPrefix(entries, "models/weapons/v_dual/") ||
+        HasAnyPrefix(entries, "models/weapons/v_knife/") ||
+        HasAnyPrefix(entries, "models/items/kevlar/") ||
+        HasAnyPrefix(entries, "models/items/laser/") ||
+        HasAnyPrefix(entries, "models/items/silencer/") ||
+        HasAnyPrefix(entries, "models/items/slippers/") ||
+        HasAnyPrefix(entries, "pics/a_m_") ||
+        HasAnyPrefix(entries, "pics/w_mp5") ||
+        HasAnyPrefix(entries, "pics/w_mk23") ||
+        HasAnyPrefix(entries, "pics/i_kevlar") ||
+        HasAnyPrefix(entries, "pics/i_laser") ||
+        HasAnyPrefix(entries, "pics/i_silencer") ||
+        HasAnyPrefix(entries, "pics/i_slippers") ||
+        HasAnyPrefix(entries, "pics/scope") ||
+        HasAnyPrefix(entries, "sound/radio/") ||
+        HasEntry(entries, "action.ini") ||
+        HasEntry(entries, "config/action.ini") ||
+        HasEntry(entries, "aqtion.cfg") ||
+        HasEntry(entries, "action.cfg")) {
+        return true;
+    }
+    return false;
+}
+
+/*
+ * Classify a standalone AQtion / Action Quake 2 `action/` directory.
+ * Checks loose AQtion/AQ2-TNG config/asset markers and `.pak`/`.pkz` archives.
+ */
+unsigned ClassifyAqtionDir(const stdfs::path &action_dir)
+{
+    if (action_dir.empty() || !IsDirectory(action_dir)) {
+        return FNTECH2_MARKER_NONE;
+    }
+
+    // Loose standalone AQtion / AQ2-TNG markers
+    if (!ResolveCaseInsensitiveEntry(action_dir, "action.ini", false).empty() ||
+        !ResolveCaseInsensitiveEntry(action_dir, "aqtion.cfg", false).empty() ||
+        !ResolveCaseInsensitiveEntry(action_dir, "action.cfg", false).empty() ||
+        !ResolveCaseInsensitiveEntry(action_dir, "prules.ini", false).empty() ||
+        !ResolveCaseInsensitiveEntry(action_dir, "aq2rtx.pkz", false).empty()) {
+        return FNTECH2_MARKER_AQTION;
+    }
+    const stdfs::path cfg_dir = ResolveCaseInsensitiveEntry(action_dir, "config", true);
+    if (!cfg_dir.empty() && !ResolveCaseInsensitiveEntry(cfg_dir, "action.ini", false).empty()) {
+        return FNTECH2_MARKER_AQTION;
+    }
+    const stdfs::path players_dir = ResolveCaseInsensitiveEntry(action_dir, "players", true);
+    if (!players_dir.empty() && !ResolveCaseInsensitiveEntry(players_dir, "actionmale", true).empty()) {
+        return FNTECH2_MARKER_AQTION;
+    }
+    const stdfs::path models_dir = ResolveCaseInsensitiveEntry(action_dir, "models", true);
+    if (!models_dir.empty()) {
+        const stdfs::path weapons_dir = ResolveCaseInsensitiveEntry(models_dir, "weapons", true);
+        if (!weapons_dir.empty() &&
+            (!ResolveCaseInsensitiveEntry(weapons_dir, "v_mp5", true).empty() ||
+             !ResolveCaseInsensitiveEntry(weapons_dir, "v_mk23", true).empty())) {
+            return FNTECH2_MARKER_AQTION;
+        }
+    }
+
+    // Inspect .pak and .pkz archives inside action/
+    bool saw_archive = false;
+    std::error_code ec;
+    stdfs::directory_iterator it(action_dir, stdfs::directory_options::skip_permission_denied, ec);
+    const stdfs::directory_iterator end;
+    for (unsigned seen = 0; !ec && it != end && seen < 64u; it.increment(ec), ++seen) {
+        if (!IsRegularFile(it->path())) {
+            continue;
+        }
+        const std::string leaf = it->path().filename().u8string();
+        std::vector<ArchiveEntryInfo> entries;
+        if (EndsWithIgnoreCase(leaf.c_str(), ".pak")) {
+            saw_archive = true;
+            if (ReadPakDirectory(it->path(), entries) && EntriesHaveAqtionMarkers(entries)) {
+                return FNTECH2_MARKER_AQTION;
+            }
+        } else if (EndsWithIgnoreCase(leaf.c_str(), ".pkz")) {
+            saw_archive = true;
+            if (ReadZipDirectory(it->path(), entries) && EntriesHaveAqtionMarkers(entries)) {
+                return FNTECH2_MARKER_AQTION;
+            }
+        }
+    }
+
+    return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
+}
+
 fntech2_detection_result_t MakeDetectionResult(fntech2_detection_status_t status,
                                                fntech2_detection_evidence_t evidence,
                                                const fntech2_game_profile_t *profile,
@@ -1032,6 +1158,7 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
 
     case FNTECH2_MODULE_ABI_CLASSIC_V3:
     case FNTECH2_MODULE_ABI_Q2TEST:
+    case FNTECH2_MODULE_ABI_AQTION:
     default: {
         if (is_dll) {
             if (is_x86) {
@@ -1075,6 +1202,7 @@ bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *pro
     const bool is_x86 = EqualsIgnoreCase(architecture, "x86") || EqualsIgnoreCase(architecture, "i386");
     const bool is_x64 = EqualsIgnoreCase(architecture, "x86_64") || EqualsIgnoreCase(architecture, "x64") ||
                         EqualsIgnoreCase(architecture, "amd64");
+    const bool is_arm64 = EqualsIgnoreCase(architecture, "arm64") || EqualsIgnoreCase(architecture, "aarch64");
 
     switch (profile->module_abi) {
     case FNTECH2_MODULE_ABI_RERELEASE:
@@ -1085,6 +1213,9 @@ bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *pro
         return is_dll && is_x86;
     case FNTECH2_MODULE_ABI_KMQ2_TFOL:
         return (is_dll && (is_x86 || is_x64)) || ((is_so || is_dylib) && is_x64);
+    case FNTECH2_MODULE_ABI_AQTION:
+        return (is_dll && (is_x64 || is_x86)) ||
+               ((is_so || is_dylib) && (is_x64 || is_arm64 || is_x86));
     default:
         return false;
     }
@@ -1162,24 +1293,31 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
         }
 
         const stdfs::path baseq2 = ResolveCaseInsensitiveEntry(root, "baseq2", true);
-        if (baseq2.empty()) {
-            return markers;
+        if (!baseq2.empty()) {
+            const stdfs::path kpf_path = ResolveCaseInsensitiveEntry(root, "Q2Game.kpf", false);
+            const bool has_valid_kpf = !kpf_path.empty() && IsRecognizedQ2REKpf(kpf_path);
+            if (!kpf_path.empty() && !has_valid_kpf) {
+                markers |= FNTECH2_MARKER_UNRECOGNIZED_PAK;
+            }
+
+            const stdfs::path pak0_pak = ResolveCaseInsensitiveEntry(baseq2, "pak0.pak", false);
+            if (!pak0_pak.empty()) {
+                markers |= ClassifyQ2Pak0(pak0_pak, has_valid_kpf);
+            }
+
+            const stdfs::path pak0_pk3 = ResolveCaseInsensitiveEntry(baseq2, "pak0.pk3", false);
+            if (!pak0_pk3.empty()) {
+                markers |= ClassifyBlendoPk3s(baseq2, pak0_pk3);
+            }
         }
 
-        const stdfs::path kpf_path = ResolveCaseInsensitiveEntry(root, "Q2Game.kpf", false);
-        const bool has_valid_kpf = !kpf_path.empty() && IsRecognizedQ2REKpf(kpf_path);
-        if (!kpf_path.empty() && !has_valid_kpf) {
-            markers |= FNTECH2_MARKER_UNRECOGNIZED_PAK;
-        }
-
-        const stdfs::path pak0_pak = ResolveCaseInsensitiveEntry(baseq2, "pak0.pak", false);
-        if (!pak0_pak.empty()) {
-            markers |= ClassifyQ2Pak0(pak0_pak, has_valid_kpf);
-        }
-
-        const stdfs::path pak0_pk3 = ResolveCaseInsensitiveEntry(baseq2, "pak0.pk3", false);
-        if (!pak0_pk3.empty()) {
-            markers |= ClassifyBlendoPk3s(baseq2, pak0_pk3);
+        // Only probe standalone action/ when baseq2/ did not yield a recognized
+        // installation so classic Quake II installs containing an AQ2 mod stay q2.
+        if (markers == FNTECH2_MARKER_NONE) {
+            const stdfs::path action_dir = ResolveCaseInsensitiveEntry(root, "action", true);
+            if (!action_dir.empty()) {
+                markers |= ClassifyAqtionDir(action_dir);
+            }
         }
     } catch (const std::exception &) {
         return markers;
@@ -1264,7 +1402,7 @@ bool Com_ResolveGameProfileRequest(const char *requested,
     if (!found) {
         if (err_buf && err_size > 0) {
             std::snprintf(err_buf, err_size,
-                          "Unknown com_gameProfile '%s'. Valid profiles: q2, q2-demo, q2-test, q2re, gravitybone, tfol (or auto).",
+                          "Unknown com_gameProfile '%s'. Valid profiles: q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion (or auto).",
                           requested);
         }
         return false;
@@ -1359,6 +1497,11 @@ bool Com_GameIsKMQ2(void)
             g_active_profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL);
 }
 
+bool Com_GameIsAQtion(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_AQTION;
+}
+
 unsigned Com_ProtocolFamilyForVersion(int protocol)
 {
     unsigned families = 0u;
@@ -1368,7 +1511,7 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
         break;
     case 26:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO |
-                    FNTECH2_PROTO_FAMILY_Q2_TEST;
+                    FNTECH2_PROTO_FAMILY_Q2_TEST | FNTECH2_PROTO_FAMILY_AQTION;
         break;
     case 27:
     case 28:
@@ -1378,17 +1521,19 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
     case 32:
     case 33:
     case 34:
-        families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO;
+        families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO |
+                    FNTECH2_PROTO_FAMILY_AQTION;
         break;
     case 35:
-        families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_KMQ2_GB;
+        families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_KMQ2_GB |
+                    FNTECH2_PROTO_FAMILY_AQTION;
         break;
     case 36:
     case 37:
     case 3434:
     case 3435:
     case 3436:
-        families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC;
+        families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_AQTION;
         break;
     case 57:
         families |= FNTECH2_PROTO_FAMILY_KMQ2_TFOL;

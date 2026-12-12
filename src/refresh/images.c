@@ -2620,9 +2620,10 @@ void IMG_GetPalette(void)
 fail:
     {
         const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
-        if (Com_GameIsBlendo()) {
+        const char *base_game = FS_BaseGame();
+        if (Com_GameIsBlendo() || Com_GameIsAQtion()) {
             Com_WPrintf("Couldn't load %s (%s); using built-in fallback palette for profile '%s'.\n",
-                        R_COLORMAP_PCX, Q_ErrorString(ret), profile ? profile->key : "blendo");
+                        R_COLORMAP_PCX, Q_ErrorString(ret), profile ? profile->key : base_game);
             for (i = 0; i < 255; i++)
                 d_8to24table[i] = COLOR_RGB((byte)i, (byte)i, (byte)i).u32;
             d_8to24table[255] = COLOR_RGBA(0, 0, 0, 0).u32;
@@ -2636,7 +2637,7 @@ fail:
                   profile ? profile->key : "unknown",
                   sys_basedir ? sys_basedir->string : "",
                   sys_homedir ? sys_homedir->string : "",
-                  BASEGAME, BASEGAME);
+                  base_game, base_game);
     }
 }
 

@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "../server.h"
+#include "common/game_profile.h"
 #include "shared/game3_shared.h"
 #include "shared/game3.h"
 #include "game3_proxy.h"
@@ -29,6 +30,11 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <malloc.h>
 #endif
 #include <stdlib.h>
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <unistd.h>
+#endif
 
 static const cs_remap_t *game_csr;
 
@@ -48,6 +54,75 @@ static game_export_t game_export;
 static bool game3_is_legacy_api;
 static bool game3_loadgame_pending;
 static bool game3_in_read_level;
+static char game3_saved_cwd[MAX_OSPATH];
+static int game3_cwd_depth;
+
+/*
+ * Action Quake 2 / AQ2-TNG game modules open config files via stdio relative
+ * to the working directory (e.g. fopen("action/action.ini", "r")). When
+ * fnTech2 runs from a separate engine directory with +set basedir <install>,
+ * temporarily switch CWD to sys_basedir around game entry points and always
+ * restore it (including before Com_Error longjmp).
+ */
+static bool game3_needs_basedir_cwd(void)
+{
+    if (!sys_basedir || !sys_basedir->string[0])
+        return false;
+    return Com_GameIsAQtion() || (fs_game && !Q_stricmp(fs_game->string, "action"));
+}
+
+static bool game3_push_basedir_cwd(void)
+{
+    if (!game3_needs_basedir_cwd())
+        return false;
+    if (game3_cwd_depth == 0) {
+#ifdef _WIN32
+        if (!_getcwd(game3_saved_cwd, (int)sizeof(game3_saved_cwd)))
+            return false;
+        if (_chdir(sys_basedir->string) != 0) {
+            game3_saved_cwd[0] = '\0';
+            return false;
+        }
+#else
+        if (!getcwd(game3_saved_cwd, sizeof(game3_saved_cwd)))
+            return false;
+        if (chdir(sys_basedir->string) != 0) {
+            game3_saved_cwd[0] = '\0';
+            return false;
+        }
+#endif
+    }
+    game3_cwd_depth++;
+    return true;
+}
+
+static void game3_pop_basedir_cwd(bool pushed)
+{
+    if (!pushed || game3_cwd_depth <= 0)
+        return;
+    game3_cwd_depth--;
+    if (game3_cwd_depth == 0 && game3_saved_cwd[0]) {
+#ifdef _WIN32
+        (void)_chdir(game3_saved_cwd);
+#else
+        (void)chdir(game3_saved_cwd);
+#endif
+        game3_saved_cwd[0] = '\0';
+    }
+}
+
+static void game3_restore_cwd_all(void)
+{
+    if (game3_cwd_depth > 0 && game3_saved_cwd[0]) {
+#ifdef _WIN32
+        (void)_chdir(game3_saved_cwd);
+#else
+        (void)chdir(game3_saved_cwd);
+#endif
+        game3_saved_cwd[0] = '\0';
+    }
+    game3_cwd_depth = 0;
+}
 
 static inline game3_export_legacy_t *game3_legacy(void)
 {
@@ -247,6 +322,7 @@ static q_noreturn void wrap_error(const char *fmt, ...)
     if (len >= sizeof(msg)) {
         Com_WPrintf("%s: overflow\n", __func__);
     }
+    game3_restore_cwd_all();
     game_import.Com_Error(msg);
 }
 
@@ -748,7 +824,9 @@ static void wrap_Init(void)
 {
     game3_loadgame_pending = false;
     game3_in_read_level = false;
+    bool pushed_cwd = game3_push_basedir_cwd();
     game3_export->Init();
+    game3_pop_basedir_cwd(pushed_cwd);
 
     // Games with Q2PRO extensions use different limits/configstring IDs
     if (g_features->integer & GMF_PROTOCOL_EXTENSIONS) {
@@ -801,7 +879,9 @@ static void wrap_Shutdown(void)
 static void wrap_SpawnEntities(const char *mapname, const char *entstring, const char *spawnpoint)
 {
     sync_edicts_server_to_game();
+    bool pushed_cwd = game3_push_basedir_cwd();
     game3_export->SpawnEntities(mapname, entstring, spawnpoint);
+    game3_pop_basedir_cwd(pushed_cwd);
     sync_edicts_game_to_server();
 }
 
@@ -1086,7 +1166,9 @@ static void wrap_ClientCommand(edict_t *ent)
 {
     // ClientCommand() may spawn new entitities, so sync them all
     sync_edicts_server_to_game();
+    bool pushed_cwd = game3_push_basedir_cwd();
     game3_export->ClientCommand(translate_edict_to_game(ent));
+    game3_pop_basedir_cwd(pushed_cwd);
     sync_edicts_game_to_server();
 }
 
@@ -1125,7 +1207,9 @@ static void wrap_ServerCommand(void)
     if (game3_is_legacy_api || !game3_export->ServerCommand)
         return;
     sync_edicts_server_to_game();
+    bool pushed_cwd = game3_push_basedir_cwd();
     game3_export->ServerCommand();
+    game3_pop_basedir_cwd(pushed_cwd);
     sync_edicts_game_to_server();
 }
 

@@ -180,6 +180,14 @@ void MakeTfol(const stdfs::path &root)
     });
 }
 
+void MakeAqtion(const stdfs::path &root)
+{
+    WritePak(root / "action" / "pak0.pak", {
+        { "action.ini", "[team1]\n" },
+        { "models/weapons/v_mp5/tris.md2", "IDP2" },
+    });
+}
+
 const Installation *FindGroup(const std::vector<Installation> &list, const char *group)
 {
     for (const Installation &installation : list) {
@@ -205,10 +213,11 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 6);
+    CHECK(Com_GameManagerProfileCount() == 7);
     CHECK(ModDisplayName("xatrix") == "The Reckoning (xatrix)");
     CHECK(ModDisplayName("rogue") == "Ground Zero (rogue)");
     CHECK(ModDisplayName("ctf") == "Threewave CTF (ctf)");
+    CHECK(ModDisplayName("action") == "Action Quake 2 (action)");
     CHECK(ModDisplayName("custom") == "custom");
 
     // Steam Quake 2 layout: classic Q2 at root + Q2RE in rerelease/ child
@@ -234,6 +243,11 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     const stdfs::path q2testDir = scratch / "Q2TEST";
     MakeQuake2Test(q2testDir);
 
+    const stdfs::path aqtionDir = scratch / "AQtion";
+    MakeAqtion(aqtionDir);
+    const auto aqProbes = ProbeFolder(aqtionDir);
+    CHECK(aqProbes.size() == 1 && aqProbes[0].markers == FNTECH2_MARKER_AQTION);
+
     DiscoveryOptions opts;
     opts.scanStores = false;
     opts.scanCommonFolders = false;
@@ -245,6 +259,7 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(FindGroup(res.installations, "q2-test") != nullptr);
     CHECK(FindGroup(res.installations, "gravitybone") != nullptr);
     CHECK(FindGroup(res.installations, "tfol") != nullptr);
+    CHECK(FindGroup(res.installations, "aqtion") != nullptr);
 
     const Installation *q2Inst = FindGroup(res.installations, "q2");
     const auto mods = FindMods(*q2Inst, Com_GameManagerFindProfile("q2"));
@@ -305,6 +320,6 @@ int main()
     TestLaunchAndSettings(scratch);
 
     stdfs::remove_all(scratch, ec);
-    std::printf("launcher_core_tests: PASS (JSON, VDF, discovery, Q2/Q2RE/Q2Test/GB/TFoL probing, args, settings)\n");
+    std::printf("launcher_core_tests: PASS (JSON, VDF, discovery, Q2/Q2RE/Q2Test/GB/TFoL/AQtion probing, args, settings)\n");
     return 0;
 }

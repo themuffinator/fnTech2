@@ -28,6 +28,7 @@ typedef enum fntech2_profile_id_e {
     FNTECH2_PROFILE_Q2RE,
     FNTECH2_PROFILE_GRAVITYBONE,
     FNTECH2_PROFILE_TFOL,
+    FNTECH2_PROFILE_AQTION,
     FNTECH2_PROFILE_COUNT
 } fntech2_profile_id_t;
 
@@ -36,7 +37,8 @@ typedef enum fntech2_title_id_e {
     FNTECH2_TITLE_QUAKE2 = 1,
     FNTECH2_TITLE_QUAKE2_RERELEASE,
     FNTECH2_TITLE_GRAVITYBONE,
-    FNTECH2_TITLE_TFOL
+    FNTECH2_TITLE_TFOL,
+    FNTECH2_TITLE_AQTION
 } fntech2_title_id_t;
 
 typedef enum fntech2_module_abi_e {
@@ -44,7 +46,8 @@ typedef enum fntech2_module_abi_e {
     FNTECH2_MODULE_ABI_Q2TEST,
     FNTECH2_MODULE_ABI_RERELEASE,
     FNTECH2_MODULE_ABI_KMQ2_GB,
-    FNTECH2_MODULE_ABI_KMQ2_TFOL
+    FNTECH2_MODULE_ABI_KMQ2_TFOL,
+    FNTECH2_MODULE_ABI_AQTION
 } fntech2_module_abi_t;
 
 typedef enum fntech2_discovery_mode_e {
@@ -78,7 +81,8 @@ enum {
     FNTECH2_MARKER_Q2RE             = 1u << 3,
     FNTECH2_MARKER_GRAVITYBONE      = 1u << 4,
     FNTECH2_MARKER_TFOL             = 1u << 5,
-    FNTECH2_MARKER_UNRECOGNIZED_PAK = 1u << 6
+    FNTECH2_MARKER_AQTION           = 1u << 6,
+    FNTECH2_MARKER_UNRECOGNIZED_PAK = 1u << 7
 };
 
 enum {
@@ -94,7 +98,8 @@ enum {
     FNTECH2_PROTO_FAMILY_Q2_TEST    = 1u << 2,
     FNTECH2_PROTO_FAMILY_Q2RE       = 1u << 3,
     FNTECH2_PROTO_FAMILY_KMQ2_GB    = 1u << 4,
-    FNTECH2_PROTO_FAMILY_KMQ2_TFOL  = 1u << 5
+    FNTECH2_PROTO_FAMILY_KMQ2_TFOL  = 1u << 5,
+    FNTECH2_PROTO_FAMILY_AQTION     = 1u << 6
 };
 
 #define FNTECH2_MAX_PROFILE_ALIASES 4
@@ -192,6 +197,7 @@ bool Com_GameIsGravityBone(void);
 bool Com_GameIsTFOL(void);
 bool Com_GameIsBlendo(void);
 bool Com_GameIsKMQ2(void);
+bool Com_GameIsAQtion(void);
 
 unsigned Com_ProtocolFamilyForVersion(int protocol);
 bool Com_GameProfileAllowsProtocol(const fntech2_game_profile_t *profile, int protocol);

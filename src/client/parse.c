@@ -647,8 +647,10 @@ static void CL_ParseServerData(const q2proto_svc_serverdata_t *serverdata)
     // here will not work since server is now running
     if (!cls.demo.playback && !sv_running->integer) {
         // pretend it has been set by user, so that 'changed' hook
-        // gets called and filesystem is restarted
-        Cvar_UserSet("game", cl.gamedir);
+        // gets called and filesystem is restarted (avoid redundant restart when
+        // server sends the active profile's own base_game, e.g. "action" for AQtion)
+        const char *effective_game = !Q_stricmp(cl.gamedir, FS_BaseGame()) ? "" : cl.gamedir;
+        Cvar_UserSet("game", effective_game);
 
         // protect it from modifications while we are connected
         fs_game->flags |= CVAR_ROM;

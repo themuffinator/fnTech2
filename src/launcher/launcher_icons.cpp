@@ -82,7 +82,8 @@ enum class EmblemKind {
     Q2Test,
     Q2RE,
     GravityBone,
-    TFOL
+    TFOL,
+    AQtion
 };
 
 Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
@@ -139,6 +140,13 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         accent2 = { 0.96f, 0.42f, 0.48f, 1.0f };
         rim = { 0.96f, 0.72f, 0.26f, 0.55f };
         break;
+    case EmblemKind::AQtion:
+        bgTop = { 0.16f, 0.14f, 0.16f, 1.0f };
+        bgBot = { 0.06f, 0.06f, 0.08f, 1.0f };
+        accent = { 0.90f, 0.20f, 0.18f, 1.0f };
+        accent2 = { 0.86f, 0.90f, 0.94f, 1.0f };
+        rim = { 0.90f, 0.20f, 0.18f, 0.58f };
+        break;
     }
 
     const float plate = SdRoundedBox(u, v, 0.92f, 0.92f, 0.24f);
@@ -189,6 +197,20 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         // Diagonal vinyl sheen
         const float sheen = SdSegment(u, v, -0.45f, -0.45f, -0.24f, -0.24f, 0.025f);
         out = Blend(out, { 1.0f, 0.96f, 0.88f, 0.45f * SmoothAlpha(sheen, aa) });
+    } else if (kind == EmblemKind::AQtion) {
+        // Tactical sniper scope ring + steel crosshairs + crimson laser sight dot
+        const float outerRing = std::fabs(SdCircle(u, v, 0.0f, 0.0f, 0.54f)) - 0.055f;
+        out = Blend(out, { accent2.r, accent2.g, accent2.b, SmoothAlpha(outerRing, aa) });
+        float cross = 1.0f;
+        cross = std::min(cross, SdSegment(u, v, -0.66f,  0.00f, -0.22f,  0.00f, 0.036f));
+        cross = std::min(cross, SdSegment(u, v,  0.22f,  0.00f,  0.66f,  0.00f, 0.036f));
+        cross = std::min(cross, SdSegment(u, v,  0.00f, -0.66f,  0.00f, -0.22f, 0.036f));
+        cross = std::min(cross, SdSegment(u, v,  0.00f,  0.22f,  0.00f,  0.66f, 0.036f));
+        out = Blend(out, { accent2.r, accent2.g, accent2.b, 0.94f * SmoothAlpha(cross, aa) });
+        const float laserGlow = SdCircle(u, v, 0.0f, 0.0f, 0.16f);
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.42f * SmoothAlpha(laserGlow, aa) });
+        const float laserDot = SdCircle(u, v, 0.0f, 0.0f, 0.085f);
+        out = Blend(out, { accent.r, accent.g, accent.b, SmoothAlpha(laserDot, aa) });
     } else {
         // Industrial id Tech 2 emblem: forged crescent arc + twin vertical pillars ("II")
         const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.06f, 0.52f)) - 0.085f;
@@ -275,6 +297,7 @@ IconImage RenderProfileIcon(const fntech2_game_profile_t *profile, int size)
     case FNTECH2_PROFILE_Q2RE:        return RenderEmblem(EmblemKind::Q2RE, size);
     case FNTECH2_PROFILE_GRAVITYBONE: return RenderEmblem(EmblemKind::GravityBone, size);
     case FNTECH2_PROFILE_TFOL:        return RenderEmblem(EmblemKind::TFOL, size);
+    case FNTECH2_PROFILE_AQTION:      return RenderEmblem(EmblemKind::AQtion, size);
     default:                          return RenderEmblem(EmblemKind::App, size);
     }
 }

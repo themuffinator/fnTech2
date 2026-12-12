@@ -194,13 +194,13 @@ static const char *http_strerror(long response)
     return buffer;
 }
 
-// Use "baseq2" instead of empty gamedir consistently for all kinds of downloads.
+// Use the active profile's base game directory instead of empty gamedir consistently for downloads.
 static const char *http_gamedir(void)
 {
     if (*fs_game->string)
         return fs_game->string;
 
-    return BASEGAME;
+    return FS_BaseGame();
 }
 
 static const char *http_proxy(void)

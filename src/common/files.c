@@ -907,12 +907,13 @@ static int64_t open_file_write(file_t *file, const char *name)
 
     // expand the path
     if ((file->mode & FS_PATH_MASK) == FS_PATH_BASE) {
+        const char *base_game = FS_BaseGame();
         if (sys_homedir->string[0]) {
             len = Q_concat(fullpath, sizeof(fullpath),
-                           sys_homedir->string, "/" BASEGAME "/", normalized);
+                           sys_homedir->string, "/", base_game, "/", normalized);
         } else {
             len = Q_concat(fullpath, sizeof(fullpath),
-                           sys_basedir->string, "/" BASEGAME "/", normalized);
+                           sys_basedir->string, "/", base_game, "/", normalized);
         }
     } else {
         len = Q_concat(fullpath, sizeof(fullpath), fs_gamedir, "/", normalized);
@@ -3685,12 +3686,27 @@ static void add_game_kpf(unsigned mode, const char *dir)
 #endif
 }
 
+const char *FS_BaseGame(void)
+{
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    return (profile && profile->base_game && profile->base_game[0]) ? profile->base_game : BASEGAME;
+}
+
+const char *FS_ServerGameDir(void)
+{
+    if (fs_game && fs_game->string[0])
+        return fs_game->string;
+
+    const char *base_game = FS_BaseGame();
+    return Q_stricmp(base_game, BASEGAME) != 0 ? base_game : "";
+}
+
 static void setup_base_paths(void)
 {
     const char *base = sys_basedir->string;
     const char *home = sys_homedir->string;
     const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
-    const char *base_game = (profile && profile->base_game) ? profile->base_game : BASEGAME;
+    const char *base_game = FS_BaseGame();
     const bool mount_kpf = !profile || (profile->archive_flags & FNTECH2_ARCHIVE_KPF) != 0u;
 
     add_builtin_content();
@@ -3724,7 +3740,7 @@ static void setup_game_paths(void)
     }
 
     // this var is set for compatibility with server browsers, etc
-    Cvar_FullSet("gamedir", fs_game->string, CVAR_ROM | CVAR_SERVERINFO, FROM_CODE);
+    Cvar_FullSet("gamedir", FS_ServerGameDir(), CVAR_ROM | CVAR_SERVERINFO, FROM_CODE);
 
     // this var is used by the game library to find it's home directory
     Cvar_FullSet("fs_gamedir", fs_gamedir, CVAR_ROM, FROM_CODE);
@@ -3732,10 +3748,11 @@ static void setup_game_paths(void)
 
 static void setup_base_gamedir(void)
 {
+    const char *base_game = FS_BaseGame();
     if (sys_homedir->string[0]) {
-        Q_snprintf(fs_gamedir, sizeof(fs_gamedir), "%s/"BASEGAME, sys_homedir->string);
+        Q_snprintf(fs_gamedir, sizeof(fs_gamedir), "%s/%s", sys_homedir->string, base_game);
     } else {
-        Q_snprintf(fs_gamedir, sizeof(fs_gamedir), "%s/"BASEGAME, sys_basedir->string);
+        Q_snprintf(fs_gamedir, sizeof(fs_gamedir), "%s/%s", sys_basedir->string, base_game);
     }
 #ifdef _WIN32
     FS_ReplaceSeparators(fs_gamedir, '/');
@@ -3881,7 +3898,7 @@ static void fs_game_changed(cvar_t *self)
 
     // validate it
     if (*s) {
-        if (!Q_stricmp(s, BASEGAME)) {
+        if (!Q_stricmp(s, FS_BaseGame())) {
             Cvar_SetByVar(self, "", FROM_CODE);
         } else if (!COM_IsPath(s)) {
             Com_Printf("'%s' should contain characters [A-Za-z0-9_-] only.\n", self->name);
@@ -3982,7 +3999,7 @@ static bool fs_dir_has_profile_data(const char *dir, int rerelease_mode)
         }
     }
 
-    if (Q_snprintf(probe, sizeof(probe), "%s/" BASEGAME "/pak0.pak", dir) < sizeof(probe) &&
+    if (Q_snprintf(probe, sizeof(probe), "%s/%s/pak0.pak", dir, FS_BaseGame()) < sizeof(probe) &&
         fs_real_path_exists(probe)) {
         return true;
     }
@@ -4104,14 +4121,15 @@ void FS_Init(void)
         Com_Printf("Portable mode enabled: using '%s' as homedir\n", sys_homedir->string);
     }
 
-    // Warn on a common misconfiguration: pointing basedir directly at baseq2/
+    // Warn on a common misconfiguration: pointing basedir directly at the base game dir
     {
+        const char *base_game = FS_BaseGame();
         char direct_pak[MAX_OSPATH], nested_pak[MAX_OSPATH];
         if (Q_snprintf(direct_pak, sizeof(direct_pak), "%s/pak0.pak", sys_basedir->string) < sizeof(direct_pak) &&
-            Q_snprintf(nested_pak, sizeof(nested_pak), "%s/" BASEGAME "/pak0.pak", sys_basedir->string) < sizeof(nested_pak) &&
+            Q_snprintf(nested_pak, sizeof(nested_pak), "%s/%s/pak0.pak", sys_basedir->string, base_game) < sizeof(nested_pak) &&
             fs_real_path_exists(direct_pak) && !fs_real_path_exists(nested_pak)) {
-            Com_WPrintf("basedir '%s' contains pak0.pak directly; pass the parent directory containing '" BASEGAME "/' instead.\n",
-                        sys_basedir->string);
+            Com_WPrintf("basedir '%s' contains pak0.pak directly; pass the parent directory containing '%s/' instead.\n",
+                        sys_basedir->string, base_game);
         }
     }
 

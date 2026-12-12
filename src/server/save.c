@@ -53,7 +53,8 @@ static bool is_classic_retail_profile(void)
     const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
     return profile && (profile->id == FNTECH2_PROFILE_Q2 ||
                        profile->id == FNTECH2_PROFILE_Q2_DEMO ||
-                       profile->id == FNTECH2_PROFILE_Q2_TEST);
+                       profile->id == FNTECH2_PROFILE_Q2_TEST ||
+                       profile->id == FNTECH2_PROFILE_AQTION);
 }
 
 static bool use_classic_retail_savegames(void)
