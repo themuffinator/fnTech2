@@ -1458,7 +1458,7 @@ void SCR_RegisterMedia(void)
 
     scr_crosshair_changed(scr_crosshair);
 
-    if (cgame)
+    if (cgame && cgame->TouchPics)
         cgame->TouchPics();
 
     SCR_LoadKFont(&scr.kfont, "fonts/qconfont.kfont");
@@ -2484,7 +2484,8 @@ static void SCR_Draw2D(void)
     float safe_zone = Q_clipf(scr_safe_zone->value, 0.0f, 0.25f);
     vrect_t hud_rect = {0, 0, scr.hud_width, scr.hud_height};
     vrect_t hud_safe = {Q_rint(scr.hud_width * safe_zone), Q_rint(scr.hud_height * safe_zone)};
-    cgame->DrawHUD(0, &cl.cgame_data, hud_rect, hud_safe, 1, 0, &cl.frame.ps);
+    if (cgame && cgame->DrawHUD)
+        cgame->DrawHUD(0, &cl.cgame_data, hud_rect, hud_safe, 1, 0, &cl.frame.ps);
 
     CL_Carousel_Draw();
 

@@ -18,8 +18,9 @@
 
 > [!IMPORTANT]
 > **fnTech2 is in active development.** `q2-test` has met its Windows x86
-> compatibility gates and `q2`, `q2-demo`, and `gravitybone` are playable on
-> Windows x86, but full unified sign-off across all initial profiles is not yet
+> compatibility gates, `q2re` has passed `7 / 8` gates on Windows x64, and
+> `q1`, `q2`, `q2-demo`, `gravitybone`, `aqtion`, `dday`, and `paintball2` are
+> playable, but full unified sign-off across all initial profiles is not yet
 > complete. Check the [compatibility ledger](docs/fntech2/COMPATIBILITY.md) for
 > verified evidence and open gates before relying on any profile.
 
@@ -44,10 +45,10 @@ release) and draws architectural and UX inspiration from
 | Game / edition | Startup profile | Status |
 | --- | --- | --- |
 | Quake (retail `id1` + mission packs `hipnotic`, `rogue` & QuakeC mods) | `q1` (`quake`, `quake1`, `id1`) | **Playable (Win64 x64 / Win32 x86)** — 64-bit-safe QuakeC v6 VM (`progs.dat`), `id1`/`hipnotic`/`rogue` on OpenGL & Vulkan, live GL ↔ VK switching, `.dem` playback/recording, `.sav`, UDP Protocol `15`, and bidirectional Protocol `15` + `.sav` interop with `QuakeSpasm-Spiked` live-verified; direct 1997 `Winquake.exe` desktop interop & full campaign playthroughs open ([Games Guide](docs/GAMES.md#quake-q1)). |
-| Quake II (retail `3.05`–`3.20` / `3.21` + mission packs `xatrix`, `rogue`, `ctf`) | `q2` (`quake2`) | **Playable (Win32 x86)** — retail `3.20` `baseq2`, `xatrix`, `rogue`, `ctf` on OpenGL & Vulkan, retail classic saves, demos `26`–`34`, and bidirectional Protocol `34` interop with retail `quake2.exe` live-verified; standalone `3.05`–`3.19` DLLs & full campaign playthroughs open ([Games Guide](docs/GAMES.md#quake-ii-q2)). |
+| Quake II (retail `3.05`–`3.20` / `3.21` + mission packs `xatrix`, `rogue`, `ctf`) | `q2` (`quake2`) | **Playable (Win32 x86)** — retail `3.20` `baseq2`, `xatrix`, `rogue`, `ctf` on OpenGL & Vulkan (17-map sweep + 8 classic mods), bidirectional 1998 retail `quake2.exe` saves & Protocol `34` interop, demos `26`–`34` + MVD/GTV, and Linux `libcurl` HTTP downloads live-verified; standalone `3.05`–`3.19` DLLs & full manual campaign playthroughs open ([Games Guide](docs/GAMES.md#quake-ii-q2)). |
 | Quake II Demo (all official shareware / demo releases, `3.05`–`3.20`) | `q2-demo` (`q2demo`) | **Playable on `3.20` demo subset (Win32 x86)** — `auto` marker detection, OpenGL & Vulkan, classic saves, protocols `26`–`34` demos, and pre-3.20 root-dir `gamex86.dll` fallback verified; standalone `3.05`–`3.20` shareware installer probes open ([Games Guide](docs/GAMES.md#quake-ii-demo-q2-demo)). |
 | Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`) | **Supported (Win32 x86)** — all four `q2-test` gates `PASS` against October 1997 `E:\Games\Q2TEST` (`demo1`–`demo3` on OpenGL & Vulkan, isolated API v1 proxy, classic saves + Oct 1997 `save0`, Protocol `25` demo) ([Games Guide](docs/GAMES.md#quake-ii-test-q2-test)). |
-| Quake II Rerelease (2023 Nightdive / id Software) | `q2re` (`quake2re`) | **Experimental** — inherited `q2repro` baseline; profile registered and selectable in every build; full compatibility and interop gates remain open ([Games Guide](docs/GAMES.md#quake-ii-rerelease-q2re)). |
+| Quake II Rerelease (2023 Nightdive / id Software) | `q2re` (`quake2re`) | **Playable (Win64 x64, 7 / 8 gates `PASS`)** — stock retail `game_x64.dll`, `Q2Game.kpf`/`mapdb.json`/`.nav`, all 5 campaigns (including *Call of the Machine* `35.6 MB` `QBSP` & N64), 20-weapon wheel + DOF, `SSV2` saves, KEX `2022`/`2023` + `1038` + `.mvd2` demos, bidirectional `Q2REPRO` interop, and honest offline service failure verified; physical audio & controller sign-off open ([Games Guide](docs/GAMES.md#quake-ii-rerelease-q2re)). |
 | Gravity Bone (2008 Blendo Games / KMQuake2) | `gravitybone` (`gb`) | **Playable (Win32 x86)** — live-verified on OpenGL & Vulkan with retail `kmq2gamex86.dll` (`parlo1`, `hof1`, `b01.roq+hof1`, VFS OGG music, `.script` materials, in-session save/load); full playthrough sign-off open ([Games Guide](docs/GAMES.md#gravity-bone-gravitybone)). |
 | Thirty Flights of Loving (2012 Blendo Games / KMQuake2) | `tfol` (`thirtyflightsofloving`) | **ABI-verified (Win32 x86 / Win64 & Linux x64)** — 59-import KMQuake2 0.20 proxy, HUD, commentary, and `.script` GL/VK parity implemented and ABI-probed; retail TFoL asset verification awaits a user-supplied install ([Games Guide](docs/GAMES.md#thirty-flights-of-loving-tfol)). |
 | AQtion (Action Quake 2 Standalone / Steam App `1978800`) | `aqtion` (`aq2`, `action`) | **Playable (Win64 x64 / Win32 x86)** — standalone `action/` `base_game`, x64/x86 `aq2-tng` ABI, `action/<platform>/` search, OpenGL HUD/teamplay menu, and Protocol `36` MP live-verified; Steam AQtion content pack & Vulkan re-check open ([Games Guide](docs/GAMES.md#aqtion-aqtion)). |

@@ -194,3 +194,55 @@ def test_source_contracts_for_q2cl02_q2mp01_plat02() -> None:
     mods_c = (ROOT / "src" / "client" / "ui" / "mods.c").read_text(encoding="utf-8")
     assert "M_Menu_Mods" in mods_c
     assert "M_Menu_Maps" in mods_c
+
+
+def test_cgame_lifecycle_kfont_scaling_and_demo_cleanup() -> None:
+    cgame_c = (ROOT / "src" / "client" / "cgame.c").read_text(encoding="utf-8")
+    assert "static bool cgame_initialized;" in cgame_c
+    assert "void CG_InitSession(void)" in cgame_c
+    assert "void CG_ShutdownSession(void)" in cgame_c
+    assert "CG_ShutdownSession();" in cgame_c
+    assert "scr.kfont.line_height : CONCHAR_HEIGHT) * draw_scale" in cgame_c
+    assert "ch->w * draw_scale" in cgame_c
+    assert "cls.demo.playback && cl.attractloop" in cgame_c
+
+    parse_c = (ROOT / "src" / "client" / "parse.c").read_text(encoding="utf-8")
+    assert "CG_InitSession();" in parse_c
+    assert "cl.attractloop = serverdata->attractloop != 0;" in parse_c
+
+    main_c = (ROOT / "src" / "client" / "main.c").read_text(encoding="utf-8")
+    assert "CG_ShutdownSession();" in main_c
+
+    demo_c = (ROOT / "src" / "client" / "demo.c").read_text(encoding="utf-8")
+    assert "Q2PROTO_deflate_args_destroy(&cls.demo.q2proto_deflate);" in demo_c
+    assert "Z_Freep(&cls.demo.z_buffer);" in demo_c
+    assert "features.playerstate_clientnum" in demo_c
+    assert "!snap_ok || cls.demo.buffer.overflowed" in demo_c
+
+
+def test_mvd_wire_codec_and_header_contracts() -> None:
+    msg_c = (ROOT / "src" / "common" / "msg.c").read_text(encoding="utf-8")
+    assert "MSG_WriteCoordP(" in msg_c
+    assert "MSG_WriteCoordE(" in msg_c
+    assert "MSG_WriteDeltaCoord(" in msg_c
+    assert "void MSG_WritePos(const vec3_t pos, msgEsFlags_t flags)" in msg_c
+    assert "pflags |= PPS_MOREBITS; // MOREBITS == REMOVE for old demos" in msg_c
+    assert "if ((flags & MSG_PS_MOREBITS) && (pflags & PPS_MOREBITS))" in msg_c
+
+    mvd_c = (ROOT / "src" / "server" / "mvd.c").read_text(encoding="utf-8")
+    assert "SZ_WriteByte(buf, op | (bits << SVCMD_BITS));" in mvd_c
+    assert "SZ_WriteByte(&mvd.datagram, mvd_sound | (extrabits << SVCMD_BITS));" in mvd_c
+    assert "bits ? 128 : 0" not in mvd_c
+
+    mvd_parse_c = (ROOT / "src" / "server" / "mvd" / "parse.c").read_text(encoding="utf-8")
+    assert "MSG_WritePos(origin, mvd->esFlags);" in mvd_parse_c
+    assert "mvd->version <= PROTOCOL_VERSION_MVD_CURRENT" in mvd_parse_c
+    assert "svs.server_info.game_api = svs.game_api;" in mvd_parse_c
+
+    mvd_client_c = (ROOT / "src" / "server" / "mvd" / "client.c").read_text(encoding="utf-8")
+    assert "MSG_WriteShort(mvd->version);" in mvd_client_c
+    assert "MSG_WriteLong(mvd->version);" not in mvd_client_c
+
+    mvd_game_c = (ROOT / "src" / "server" / "mvd" / "game.c").read_text(encoding="utf-8")
+    assert "client->ps.viewangles[i] - client->lastcmd.angles[i]" in mvd_game_c
+    assert "ANGLE2SHORT(client->ps.viewangles[i])" not in mvd_game_c

@@ -710,6 +710,7 @@ static void CL_ParseServerData(const q2proto_svc_serverdata_t *serverdata)
     protocol = serverdata->protocol;
     cl.servercount = serverdata->servercount;
     attractloop = serverdata->attractloop;
+    cl.attractloop = serverdata->attractloop != 0;
 
     Com_DPrintf("Serverdata packet received "
                 "(protocol=%d, servercount=%d, attractloop=%d)\n",
@@ -933,9 +934,9 @@ static void CL_ParseServerData(const q2proto_svc_serverdata_t *serverdata)
 
     CL_Configstrings_init();
 
-    // Load cgame (after we know all the timings)
+    // Load and initialize cgame cleanly (shuts down any prior session first)
     CG_Load(cl.gamedir, cl.game_api == Q2PROTO_GAME_RERELEASE);
-    cgame->Init();
+    CG_InitSession();
 
     if (cinematic) {
         SCR_PlayCinematic(levelname);
@@ -1152,7 +1153,8 @@ static void CL_HandlePrint(int level, char *s)
         } else {
             CL_StripPaintball2Format(s);
             if (level == PB2_PRINT_POPUP || level == PB2_PRINT_POPUP_NOCON) {
-                cgame->ParseCenterPrint(s, 0, false);
+                if (cgame && cgame->ParseCenterPrint)
+                    cgame->ParseCenterPrint(s, 0, false);
                 if (level == PB2_PRINT_POPUP_NOCON)
                     return;
                 level = PRINT_HIGH;
@@ -1168,10 +1170,11 @@ static void CL_HandlePrint(int level, char *s)
         } else if (cl.csr.extended) {
             if (level == PRINT_TYPEWRITER || level == PRINT_CENTER) {
                 Con_SkipNotify(true);
-                cgame->ParseCenterPrint(s, 0, level == PRINT_CENTER);
+                if (cgame && cgame->ParseCenterPrint)
+                    cgame->ParseCenterPrint(s, 0, level == PRINT_CENTER);
                 Con_SkipNotify(false);
             } else {
-                if (cl_cgame_notify->integer) {
+                if (cl_cgame_notify->integer && cgame && cgame->NotifyMessage) {
                     Con_SkipNotify(true);
                     cgame->NotifyMessage(0, s, level == PRINT_CHAT);
                 }
@@ -1217,7 +1220,7 @@ static void CL_HandlePrint(int level, char *s)
 
     Com_LPrintf(PRINT_TALK, fmt, s);
 
-    if (use_cgame_notify) {
+    if (use_cgame_notify && cgame && cgame->NotifyMessage) {
         cgame->NotifyMessage(0, s, level == PRINT_CHAT);
     }
 
@@ -1257,7 +1260,8 @@ static void CL_ParseCenterPrint(const q2proto_svc_centerprint_t *centerprint)
     }
 
     SHOWNET(3, "    \"%s\"\n", Com_MakePrintable(s));
-    cgame->ParseCenterPrint(s, 0, false);
+    if (cgame && cgame->ParseCenterPrint)
+        cgame->ParseCenterPrint(s, 0, false);
 
     if (!cls.demo.playback && cl.serverstate != ss_broadcast) {
         COM_strclr(s);

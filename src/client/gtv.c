@@ -38,6 +38,17 @@ static void build_gamestate(void)
 
     memset(cls.gtv.entities, 0, sizeof(cls.gtv.entities));
 
+    // set protocol flags
+    cls.gtv.esFlags = MSG_ES_UMASK | MSG_ES_BEAMORIGIN | (cl.esFlags & CL_ES_EXTENDED_MASK_2);
+    cls.gtv.psFlags = MSG_PS_FORCE | (cl.psFlags & CL_PS_EXTENDED_MASK_2);
+    if (cl.is_rerelease_game) {
+        cls.gtv.esFlags |= MSG_ES_RERELEASE;
+        cls.gtv.psFlags |= MSG_PS_RERELEASE;
+    }
+
+    if (cls.gtv.psFlags & MSG_PS_EXTENSIONS_2)
+        cls.gtv.psFlags |= MSG_PS_MOREBITS;
+
     // set base player states
     MSG_PackPlayer(&cls.gtv.ps, &cl.frame.ps, cls.gtv.psFlags);
 
@@ -51,13 +62,6 @@ static void build_gamestate(void)
 
         CL_PackEntity(&cls.gtv.entities[i], &ent->current);
     }
-
-    // set protocol flags
-    cls.gtv.esFlags = MSG_ES_UMASK | MSG_ES_BEAMORIGIN | (cl.esFlags & CL_ES_EXTENDED_MASK_2);
-    cls.gtv.psFlags = MSG_PS_FORCE | MSG_PS_RERELEASE | (cl.psFlags & CL_PS_EXTENDED_MASK_2);
-
-    if (cls.gtv.psFlags & MSG_PS_EXTENSIONS_2)
-        cls.gtv.psFlags |= MSG_PS_MOREBITS;
 }
 
 static void emit_gamestate(void)
@@ -69,15 +73,12 @@ static void emit_gamestate(void)
 
     // send the serverdata
     flags = MVF_SINGLEPOV;
-    if (cl.csr.extended) {
-        flags |= MVF_EXTLIMITS;
-    MSG_WriteByte(mvd_serverdata | (flags << SVCMD_BITS));
-    MSG_WriteLong(PROTOCOL_VERSION_MVD);
     if (cl.is_rerelease_game) {
         MSG_WriteByte(mvd_serverdata | (flags << SVCMD_BITS));
         MSG_WriteLong(PROTOCOL_VERSION_MVD);
         MSG_WriteShort(PROTOCOL_VERSION_MVD_RERELEASE);
     } else if (cl.csr.extended) {
+        flags |= MVF_EXTLIMITS;
         if (cl.esFlags & MSG_ES_EXTENSIONS_2)
             flags |= MVF_EXTLIMITS_2;
         MSG_WriteByte(mvd_serverdata);

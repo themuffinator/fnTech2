@@ -346,6 +346,7 @@ typedef struct {
     //
     int         serverstate;    // ss_* constants
     int         servercount;    // server identification for prespawns
+    bool        attractloop;    // demo/attract loop flag from serverdata
     char        gamedir[MAX_QPATH];
     int         clientNum;            // never changed during gameplay, set by serverdata packet
     int         maxclients;
@@ -1394,6 +1395,8 @@ extern const cgame_export_t *cgame;
 
 void CG_Init(void);
 void CG_Load(const char* new_game, bool is_rerelease_server);
+void CG_InitSession(void);
+void CG_ShutdownSession(void);
 void CG_Unload(void);
 
 //

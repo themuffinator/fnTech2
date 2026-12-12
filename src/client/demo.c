@@ -100,27 +100,27 @@ static void CL_PackEntity_q2proto(q2proto_packed_entity_state_t *out, const enti
     }
 }
 
-static void write_delta_entity(const q2proto_packed_entity_state_t *oldpack, const q2proto_packed_entity_state_t *newpack, int newnum, msgEsFlags_t flags)
+static bool write_delta_entity(const q2proto_packed_entity_state_t *oldpack, const q2proto_packed_entity_state_t *newpack, int newnum, msgEsFlags_t flags)
 {
     q2proto_svc_message_t message_entity_delta = {.type = Q2P_SVC_FRAME_ENTITY_DELTA, .frame_entity_delta = {0}};
     bool entity_differs = Q2PROTO_MakeEntityDelta(&cls.demo.q2proto_context, &message_entity_delta.frame_entity_delta.entity_delta, oldpack, newpack, flags);
     message_entity_delta.frame_entity_delta.newnum = newnum;
 
     if (!(flags & MSG_ES_FORCE) && !entity_differs)
-        return;
-    q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message_entity_delta);
+        return true;
+    return q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message_entity_delta) == Q2P_ERR_SUCCESS;
 }
 
-static void write_entity_remove(int num)
+static bool write_entity_remove(int num)
 {
     q2proto_svc_message_t message_entity_delta = {.type = Q2P_SVC_FRAME_ENTITY_DELTA, .frame_entity_delta = {0}};
     message_entity_delta.frame_entity_delta.remove = true;
     message_entity_delta.frame_entity_delta.newnum = num;
-    q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message_entity_delta);
+    return q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message_entity_delta) == Q2P_ERR_SUCCESS;
 }
 
 // writes a delta update of an entity_state_t list to the message.
-static void emit_packet_entities(const server_frame_t *from, const server_frame_t *to)
+static bool emit_packet_entities(const server_frame_t *from, const server_frame_t *to)
 {
     q2proto_packed_entity_state_t oldpack, newpack;
     entity_state_t *oldent, *newent;
@@ -164,7 +164,8 @@ static void emit_packet_entities(const server_frame_t *from, const server_frame_
                 flags |= MSG_ES_NEWENTITY;
             CL_PackEntity_q2proto(&oldpack, oldent);
             CL_PackEntity_q2proto(&newpack, newent);
-            write_delta_entity(&oldpack, &newpack, newnum, flags);
+            if (!write_delta_entity(&oldpack, &newpack, newnum, flags))
+                return false;
             oldindex++;
             newindex++;
             continue;
@@ -174,14 +175,16 @@ static void emit_packet_entities(const server_frame_t *from, const server_frame_
             // this is a new entity, send it from the baseline
             CL_PackEntity_q2proto(&oldpack, &cl.baselines[newnum]);
             CL_PackEntity_q2proto(&newpack, newent);
-            write_delta_entity(&oldpack, &newpack, newnum, MSG_ES_FORCE | MSG_ES_NEWENTITY);
+            if (!write_delta_entity(&oldpack, &newpack, newnum, MSG_ES_FORCE | MSG_ES_NEWENTITY))
+                return false;
             newindex++;
             continue;
         }
 
         if (newnum > oldnum) {
             // the old entity isn't present in the new message
-            write_entity_remove(oldnum);
+            if (!write_entity_remove(oldnum))
+                return false;
             oldindex++;
             continue;
         }
@@ -189,10 +192,10 @@ static void emit_packet_entities(const server_frame_t *from, const server_frame_
 
     // end of packetentities
     q2proto_svc_message_t message = {.type = Q2P_SVC_FRAME_ENTITY_DELTA, .frame_entity_delta = {0}};
-    q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message);
+    return q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message) == Q2P_ERR_SUCCESS;
 }
 
-static void emit_delta_frame(const server_frame_t *from, const server_frame_t *to,
+static bool emit_delta_frame(const server_frame_t *from, const server_frame_t *to,
                              int fromnum, int tonum)
 {
     q2proto_svc_message_t message = {.type = Q2P_SVC_FRAME, .frame = {0}};
@@ -212,14 +215,20 @@ static void emit_delta_frame(const server_frame_t *from, const server_frame_t *t
         q2proto_server_make_player_state_delta(&cls.demo.q2proto_context, &oldpack, &newpack, &message.frame.playerstate);
     } else
         q2proto_server_make_player_state_delta(&cls.demo.q2proto_context, NULL, &newpack, &message.frame.playerstate);
-    if ((from ? from->clientNum : 0) != to->clientNum) {
+
+    // Only emit Q2P_PSD_CLIENTNUM when the target protocol supports it
+    // (KEX / KEX_DEMOS do not encode clientnum in svc_playerinfo and reject it
+    // with Q2P_ERR_BAD_DATA for any multiplayer demo with clientNum != 0).
+    if (cls.demo.q2proto_context.features.playerstate_clientnum &&
+        (from ? from->clientNum : 0) != to->clientNum) {
         message.frame.playerstate.clientnum = to->clientNum;
         message.frame.playerstate.delta_bits |= Q2P_PSD_CLIENTNUM;
     }
 
-    q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message);
+    if (q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message) != Q2P_ERR_SUCCESS)
+        return false;
 
-    emit_packet_entities(from, to);
+    return emit_packet_entities(from, to);
 }
 
 // frames_written counter starts at 0, but we add 1 to every frame number
@@ -1050,13 +1059,16 @@ void CL_EmitDemoSnapshot(void)
 #if USE_ZLIB
     deflate_args = &cls.demo.q2proto_deflate;
 #endif
-    q2proto_server_write_gamestate(&cls.demo.q2proto_context, deflate_args, Q2PROTO_IOARG_DEMO_WRITE, &gamestate);;
+    bool snap_ok = true;
+    q2proto_error_t gs_err = q2proto_server_write_gamestate(&cls.demo.q2proto_context, deflate_args, Q2PROTO_IOARG_DEMO_WRITE, &gamestate);
+    if (gs_err != Q2P_ERR_SUCCESS)
+        snap_ok = false;
 
     // write all the backups, since we can't predict what frame the next
     // delta will come from
     lastframe = NULL;
     lastnum = -1;
-    for (i = 0; i < UPDATE_BACKUP; i++) {
+    for (i = 0; snap_ok && i < UPDATE_BACKUP; i++) {
         j = cl.frame.number - (UPDATE_BACKUP - 1) + i;
         frame = &cl.frames[j & UPDATE_MASK];
         if (frame->number != j || !frame->valid ||
@@ -1064,21 +1076,28 @@ void CL_EmitDemoSnapshot(void)
             continue;
         }
 
-        emit_delta_frame(lastframe, frame, lastnum, j);
+        if (!emit_delta_frame(lastframe, frame, lastnum, j)) {
+            snap_ok = false;
+            break;
+        }
         lastframe = frame;
         lastnum = frame->number;
     }
 
     // write layout
-    q2proto_svc_message_t message = {.type = Q2P_SVC_LAYOUT};
-    message.layout.layout_str = q2proto_make_string(cl.cgame_data.layout);
-    q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message);
+    if (snap_ok) {
+        q2proto_svc_message_t message = {.type = Q2P_SVC_LAYOUT};
+        message.layout.layout_str = q2proto_make_string(cl.cgame_data.layout);
+        if (q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message) != Q2P_ERR_SUCCESS)
+            snap_ok = false;
+    }
 
     // write fog
-    write_current_fog();
+    if (snap_ok)
+        write_current_fog();
 
-    if (cls.demo.buffer.overflowed) {
-        Com_DWPrintf("%s: message buffer overflowed\n", __func__);
+    if (!snap_ok || cls.demo.buffer.overflowed) {
+        Com_DWPrintf("%s: snapshot write failed or message buffer overflowed\n", __func__);
     } else {
         snap = Z_Malloc(sizeof(*snap) + cls.demo.buffer.cursize - 1);
         snap->framenum = cls.demo.frames_read;
@@ -1726,6 +1745,11 @@ void CL_CleanupDemos(void)
     }
 
     CL_FreeDemoSnapshots();
+
+#if USE_ZLIB
+    Q2PROTO_deflate_args_destroy(&cls.demo.q2proto_deflate);
+    Z_Freep(&cls.demo.z_buffer);
+#endif
 
     memset(&cls.demo, 0, sizeof(cls.demo));
 }

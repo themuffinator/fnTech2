@@ -59,12 +59,16 @@ behind each gate.
   `server.ssv` savegames are enabled by default for `q2` (auto-detecting
   `SSV2`/`SAV2` vs retail binary on load).
 - **Current status**: Playable on Windows x86 (`win32-dev`). Retail `3.20`
-  `baseq2`, `xatrix`, `rogue`, and `ctf` (`gamex86.dll`) on OpenGL & Vulkan,
-  archive precedence & corrupt `.pak` rejection, cross-process classic
-  save/load, multi-protocol demos (`26`, `32`, `33`, `34` + `record`), and
-  bidirectional Protocol `34` multiplayer interop against retail `quake2.exe`
-  are live-verified. Standalone `3.05`–`3.19` retail DLL probes, full campaign
-  playthroughs, and physical audio/controller sign-off remain open.
+  `baseq2`, `xatrix`, `rogue`, and `ctf` (`gamex86.dll`) on OpenGL & Vulkan
+  (17-map multi-unit sweep + late-game Vulkan captures), 8 classic community
+  mods (`oblivion`, `lithium`, `3tctf`, `opentdm`, `coopordie`, `stroggdm`,
+  `gladiator`, `tourney`), archive precedence & corrupt `.pak` rejection,
+  bidirectional retail 1998 `quake2.exe` ↔ `fnTech2` OpenGL classic saves,
+  multi-protocol demos (`26`, `32`, `33`, `34` + `record` + `.mvd2`/GTV),
+  bidirectional Protocol `34` multiplayer interop against retail `quake2.exe`,
+  and Linux `libcurl` HTTP asset downloads are live-verified. Standalone
+  `3.05`–`3.19` retail DLL probes, full manual campaign playthroughs, and
+  physical audio/controller sign-off remain open.
 
 ## Quake II Demo (`q2-demo`)
 
@@ -119,12 +123,18 @@ behind each gate.
   `game_x64.dll` requires a 64-bit Windows x64 build (`win64-dev`).
 - **Protocols (`q2proto`)**: `Q2REPRO` (`1038`), `KEX_DEMOS` (`2022`), and
   `KEX` (`2023`).
-- **Current status**: Experimental bootstrap on top of `Paril/q2repro`
-  (`d9b75971`). Build, profile/renderer tests, and windowed OpenGL/Vulkan
-  visual parity (`base1`, `q2dm1`, Video Setup menu, live GL ↔ VK switching)
-  are recorded; full campaign/save, demo, audio, input, and retail KEX peer
-  interoperability gates remain open in fnTech2's ledger until independently
-  verified here.
+- **Current status**: **Playable on Windows x64 (`win64-dev`, `7 / 8` ledger
+  gates `PASS`)**. Stock retail Nightdive `game_x64.dll` (`GetGameAPI` +
+  `GetCGameAPI`), `Q2Game.kpf`/`mapdb.json`/`.nav`/natural-sorted archive
+  precedence, all 5 retail campaigns (Base, *The Reckoning*, *Ground Zero*,
+  *Call of the Machine* up to `35.6 MB` `QBSP`, *Quake II 64*), 20-weapon radial
+  weapon wheel + DOF bokeh, dynamic lighting/shadowmapping (`0` Vulkan VUIDs),
+  cross-process `SSV2` savegames (`VK -> GL -> VK`), KEX `2022`/`2023` +
+  Q2REPRO `1038` + `.mvd2` demos, bidirectional Protocol `1038` `Q2REPRO`
+  interop (proprietary PlayFab/Steam transport in `quake2ex_steam.exe` is an
+  accepted non-goal), and honest offline service failure are live-verified.
+  Subjective physical OpenAL listening/HRTF (`AUD-01`) and physical controller
+  hardware sign-off (`INP-01`) remain open in the ledger.
 
 ## Gravity Bone (`gravitybone`)
 

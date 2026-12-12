@@ -48,6 +48,14 @@ gates.
 
 ## Dated evidence records
 
+- [2026-12-12 Quake II Rerelease (`q2re`), classic `q2`, community mods & MVD/HTTP verification](fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.md)
+  ([JSON](fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.json)) —
+  `cgame` lifecycle, KFont scaling (`#23` partial), KEX `2023` demo seek (`#22`),
+  MVD `.mvd2` wire-codec & spectator-angle fixes, stock retail `game_x64.dll`
+  across all 5 `q2re` campaigns/wheel/`SSV2`/demos/`Q2REPRO` interop (`7 / 8`
+  `q2re` gates `PASS`), classic `q2` 17-map sweep + bidirectional 1998
+  `quake2.exe` saves, 8/8 classic mods + `BSPX`/`35.6 MB` `QBSP`, live GTV &
+  `.mvd2` round-trips, and live Linux `libcurl 8.5.0` HTTP asset downloads.
 - [2026-12-12 Quake II de facto ecosystem, multi-arch launcher, cross-platform & distribution](fntech2/2026-12-12-q2-defacto-ecosystem-and-distribution.md)
   ([JSON](fntech2/2026-12-12-q2-defacto-ecosystem-and-distribution.json)) —
   unified `win64`+`win32` launcher auto-dispatch & inline Mod/Map/Skill pickers

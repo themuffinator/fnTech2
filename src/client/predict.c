@@ -223,7 +223,7 @@ void CL_PredictMovement(void)
     pmove_t     pm;
     float       step;
 
-    if (cls.state != ca_active) {
+    if (cls.state != ca_active || !cgame || !cgame->Pmove) {
         return;
     }
 

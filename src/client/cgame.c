@@ -238,20 +238,22 @@ static void CG_SCR_SetAltTypeface(bool enabled)
 
 static float CG_SCR_FontLineHeight(int scale)
 {
+    int draw_scale = max(scale, 1);
     if (!scr.kfont.pic)
-        return CONCHAR_HEIGHT * scale;
+        return (float)(CONCHAR_HEIGHT * draw_scale);
 
-    return scr.kfont.line_height;
+    return (float)((scr.kfont.line_height ? scr.kfont.line_height : CONCHAR_HEIGHT) * draw_scale);
 }
 
-static int CG_MeasureKFontWidth(const char *str, size_t maxlen)
+static int CG_MeasureKFontWidth(const char *str, size_t maxlen, int scale)
 {
+    int draw_scale = max(scale, 1);
     int x = 0;
     for (const char *r = str; *r && maxlen > 0; r++, maxlen--) {
         const kfont_char_t *ch = SCR_KFontLookup(&scr.kfont, *r);
 
         if (ch)
-            x += ch->w;
+            x += ch->w * draw_scale;
     }
     return x;
 }
@@ -259,6 +261,7 @@ static int CG_MeasureKFontWidth(const char *str, size_t maxlen)
 static cg_vec2_t CG_SCR_MeasureFontString(const char *str, int scale)
 {
     // TODO: 'str' may contain UTF-8, handle that.
+    int draw_scale = max(scale, 1);
     size_t maxlen = strlen(str);
     int num_lines = 1;
     int max_width = 0;
@@ -266,23 +269,25 @@ static cg_vec2_t CG_SCR_MeasureFontString(const char *str, int scale)
     while (*str) {
         const char *p = strchr(str, '\n');
         if (!p) {
-            int line_width = scr.kfont.pic ? CG_MeasureKFontWidth(str, maxlen) : maxlen * CONCHAR_WIDTH * scale;
+            int line_width = scr.kfont.pic ? CG_MeasureKFontWidth(str, maxlen, draw_scale) : (int)(maxlen * CONCHAR_WIDTH * draw_scale);
             if (line_width > max_width)
                 max_width = line_width;
             break;
         }
 
-        size_t len = min(p - str, maxlen);
-        int line_width = scr.kfont.pic ? CG_MeasureKFontWidth(str, len) : len * CONCHAR_WIDTH * scale;
+        size_t len = min((size_t)(p - str), maxlen);
+        int line_width = scr.kfont.pic ? CG_MeasureKFontWidth(str, len, draw_scale) : (int)(len * CONCHAR_WIDTH * draw_scale);
         if (line_width > max_width)
             max_width = line_width;
         maxlen -= len;
+        if (maxlen > 0)
+            maxlen--; // consume '\n'
 
         ++num_lines;
         str = p + 1;
     }
 
-    return (cg_vec2_t) { max_width, num_lines * CG_SCR_FontLineHeight(scale) };
+    return (cg_vec2_t) { max_width, num_lines * CG_SCR_FontLineHeight(draw_scale) };
 }
 
 static void CG_SCR_DrawFontString(const char *str, int x, int y, int scale, const rgba_t *color, bool shadow, text_align_t align)
@@ -347,18 +352,18 @@ static int32_t CG_SCR_DrawBind(int32_t isplit, const char *binding, const char *
     else
         Q_snprintf(str, sizeof(str), "[%s] %s", key, CG_Localize(purpose, NULL, 0));
     CG_SCR_DrawFontString(str, x, y, scale, &rgba_white, false, CENTER);
-    return CONCHAR_HEIGHT;
+    return (int32_t)CG_SCR_FontLineHeight(scale);
 }
 
 static bool CG_CL_InAutoDemoLoop(void)
 {
-    // FIXME: implement
-    return false;
+    return cls.demo.playback && cl.attractloop;
 }
 
 const cgame_export_t *cgame = NULL;
 static char *current_game = NULL;
 static bool current_rerelease_server;
+static bool cgame_initialized;
 static void *cgame_library;
 
 typedef cgame_export_t *(*cgame_entry_t)(cgame_import_t *);
@@ -439,35 +444,74 @@ void CG_Load(const char* new_game, bool is_rerelease_server)
         }
 
         if (is_rerelease_server) {
+            CG_ShutdownSession();
             if (cgame_library) {
                 Com_FreeLibraryDeferred(cgame_library);
                 cgame_library = NULL;
             }
+            cgame = NULL;
             cgame_library = GameDll_Load();
             if (cgame_library)
                 entry = Sys_GetProcAddress(cgame_library, "GetCGameAPI");
         } else {
+            CG_ShutdownSession();
+            if (cgame_library) {
+                Com_FreeLibraryDeferred(cgame_library);
+                cgame_library = NULL;
+            }
+            cgame = NULL;
             // classic and KMQuake2 profiles always use the built-in cgame
             entry = GetClassicCGameAPI;
         }
 
-        if(!entry) {
-            Com_Error(ERR_DROP, "cgame functions not available");
+        if (!entry) {
             cgame = NULL;
+            cgame_initialized = false;
             Z_Freep(&current_game);
             current_rerelease_server = false;
+            Com_Error(ERR_DROP, "cgame functions not available");
         }
 
         cgame = entry(&cgame_imports);
+        if (!cgame) {
+            cgame_initialized = false;
+            Z_Freep(&current_game);
+            current_rerelease_server = false;
+            Com_Error(ERR_DROP, "cgame module returned NULL export table");
+        }
         Z_Freep(&current_game);
         current_game = Z_CopyString(new_game);
         current_rerelease_server = is_rerelease_server;
     }
 }
 
+void CG_InitSession(void)
+{
+    if (!cgame)
+        return;
+
+    if (cgame_initialized)
+        CG_ShutdownSession();
+
+    if (cgame->Init)
+        cgame->Init();
+    cgame_initialized = true;
+}
+
+void CG_ShutdownSession(void)
+{
+    if (cgame && cgame_initialized) {
+        cgame_initialized = false;
+        if (cgame->Shutdown)
+            cgame->Shutdown();
+    }
+}
+
 void CG_Unload(void)
 {
+    CG_ShutdownSession();
     cgame = NULL;
+    current_rerelease_server = false;
     Z_Freep(&current_game);
 
     Com_FreeLibraryDeferred(cgame_library);

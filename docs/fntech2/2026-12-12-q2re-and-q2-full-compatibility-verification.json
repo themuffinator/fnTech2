@@ -1,0 +1,148 @@
+{
+  "date": "2026-12-12",
+  "record": "2026-12-12-q2re-and-q2-full-compatibility-verification",
+  "version": "0.1.0",
+  "branch": "feat/q2-defacto-gates",
+  "base_commit": "6d86d26009b6d1401ac33a45806d8ea93b21a8f6",
+  "host": {
+    "platform": "Windows 11 + WSL2 Ubuntu 24.04",
+    "arch": "x86_64",
+    "gpus": ["NVIDIA GeForce RTX 4060 Laptop GPU", "Intel(R) Iris(R) Xe Graphics"]
+  },
+  "builds": [
+    {
+      "build_dir": "meson/build/win64-dev",
+      "platform": "windows",
+      "arch": "x86_64",
+      "compiler": "MSVC 19.44.35222",
+      "werror": true,
+      "targets": ["fntech2.exe", "fntech2.ded.exe"],
+      "meson_tests_passed": 14,
+      "meson_tests_failed": 0,
+      "status": "pass"
+    },
+    {
+      "build_dir": "meson/build/win32-dev",
+      "platform": "windows",
+      "arch": "x86",
+      "compiler": "MSVC 19.44.35222",
+      "werror": true,
+      "targets": ["fntech2.exe", "fntech2.ded.exe"],
+      "meson_tests_passed": 14,
+      "meson_tests_failed": 0,
+      "status": "pass"
+    },
+    {
+      "build_dir": "/var/tmp/fntech2-linux-build",
+      "platform": "linux-wsl2",
+      "arch": "x86_64",
+      "compiler": "GCC 13.3.0",
+      "werror": true,
+      "targets": ["fntech2", "fntech2.ded", "baseq2/gamex86_64.so"],
+      "libcurl_version": "8.5.0",
+      "meson_tests_passed": 12,
+      "meson_tests_failed": 0,
+      "status": "pass"
+    }
+  ],
+  "checks": {
+    "q2re": {
+      "retail_dll": {
+        "file": "game_x64.dll",
+        "bytes": 6896128,
+        "sha256_prefix": "EC0C576BFC3AB070",
+        "x86_mismatch_rejected": true
+      },
+      "filesystem": {
+        "q2game_kpf_files": 534,
+        "pak0_files": 14663,
+        "bsps": 222,
+        "qbsps": 12,
+        "bspxs": 179,
+        "navs": 174,
+        "localization_strings": 2308,
+        "mapdb_episodes": 5,
+        "mapdb_maps": 258,
+        "natural_sort_pak10_gt_pak2": true,
+        "corrupt_archive_rejected": true
+      },
+      "campaigns_and_wheel": {
+        "base1_wheel_dof_vk": true,
+        "base1_wheel_dof_gl": true,
+        "xatrix_xswamp_vk": true,
+        "rogue_rmine1_vk": true,
+        "cotm_mguhub_33mb_vk_gl": true,
+        "cotm_mgu1m1_23mb_vk": true,
+        "cotm_mgu4m2_35mb_vk_gl": true,
+        "n64_outpost_vk_gl": true
+      },
+      "saves": {
+        "cross_process_vk_to_gl": true,
+        "live_gl_to_vk_after_load": true,
+        "corrupt_ssv2_rejected": true
+      },
+      "demos_issue_22": {
+        "kex_2022_demo1_vk_scrub": true,
+        "kex_2022_xdemo1_gl_scrub": true,
+        "kex_2022_rdemo1_vk_scrub": true,
+        "kex_2023_dm1_vk_scrub_zero_errors": true,
+        "roundtrip_kex_2023_bytes": 7961,
+        "roundtrip_q2repro_1038_bytes": 7242,
+        "corrupt_dm2_rejected": true
+      },
+      "multiplayer_interop": {
+        "fntech2_loopback_udp_1038": true,
+        "q2repro_dir_a_fntech2_to_q2reproded": true,
+        "q2repro_dir_b_q2repro_to_fntech2ded": true,
+        "playfab_steam_non_goal_honest_failure": true
+      }
+    },
+    "q2_classic": {
+      "multi_unit_sweep": {
+        "baseq2": "9/9",
+        "xatrix": "3/3",
+        "rogue": "3/3",
+        "ctf": "2/2"
+      },
+      "late_game_vk_captures": ["city1", "xmoon1", "rhangar1"],
+      "bidirectional_retail_1998_saves": {
+        "dir_a_fntech2_gl_to_quake2_exe": true,
+        "dir_b_quake2_exe_to_fntech2_gl": true,
+        "sv2_bytes": 137216,
+        "server_ssv_bytes": 3232
+      }
+    },
+    "q2cl02_ecosystem": {
+      "classic_mods_passed": ["oblivion", "lithium", "3tctf", "opentdm", "coopordie", "stroggdm", "gladiator", "tourney"],
+      "bspx_community_maps": ["mm-admortem-rc1", "mm-aerowalk-rc1"],
+      "qbsp_mega_map": "mgu4m2 (35.6 MB)"
+    },
+    "q2mp01_tooling": {
+      "live_gtv_relay": true,
+      "mvd2_roundtrip_q2_classic_bytes": 7072,
+      "mvd2_roundtrip_q2re_bytes": 13222,
+      "classic_proto_scrub": [26, 32, 34, 36],
+      "linux_libcurl_http_download": {
+        "file": "baseq2/maps/http_test_base1.bsp",
+        "bytes": 1991536,
+        "sha256": "14a77bafa8da58e8aad91f57feb5adbac4c4ed8168b5c251b778793b3b515eef",
+        "sha_match": true,
+        "filelist_404_fallback": true,
+        "exit": 0
+      }
+    }
+  },
+  "gates_updated": {
+    "q2re": {
+      "filesystem_kpf_mapdb_nav": "PASS",
+      "native_module_abi": "PASS",
+      "wire_protocol_and_interop": "PASS",
+      "demo_playback_and_recording": "PASS",
+      "campaign_expansions_saves_wheel": "PASS",
+      "rendering_audio_input": "PARTIAL",
+      "optional_online_services": "PASS"
+    }
+  },
+  "issues_resolved_for_triage": ["#22"],
+  "issues_partially_advanced": ["#23"]
+}

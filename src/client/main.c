@@ -856,9 +856,8 @@ void CL_Disconnect(error_type_t type)
 
     CL_GTV_Suspend();
 
-    // Shutdown client game
-    if (cgame)
-        cgame->Shutdown();
+    // Shutdown client game session cleanly (no-op if not initialized)
+    CG_ShutdownSession();
 
     cls.state = ca_disconnected;
     cls.userinfo_modified = 0;
@@ -3549,7 +3548,7 @@ static void CL_UpdateHitMarkers(void)
     if (cl.game_api != Q2PROTO_GAME_RERELEASE || !cl_hit_markers->integer)
         return;
 
-    if (cgame->GetHitMarkerDamage(&cl.frame.ps))
+    if (cgame && cgame->GetHitMarkerDamage && cgame->GetHitMarkerDamage(&cl.frame.ps))
         CL_AddHitMarker();
 }
 
@@ -3942,7 +3941,7 @@ void CL_Shutdown(void)
 
 #if USE_ZLIB
     Q2PROTO_deflate_args_destroy(&cls.demo.q2proto_deflate);
-    Z_Free(cls.demo.z_buffer);
+    Z_Freep(&cls.demo.z_buffer);
 #endif
 
     HTTP_Shutdown();

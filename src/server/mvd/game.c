@@ -450,7 +450,7 @@ static void MVD_FollowStop(mvd_client_t *client)
     client->ps.viewangles[ROLL] = 0;
 
     for (i = 0; i < 3; i++) {
-        client->ps.pmove.delta_angles[i] = ANGLE2SHORT(client->ps.viewangles[i]) - client->lastcmd.angles[i];
+        client->ps.pmove.delta_angles[i] = client->ps.viewangles[i] - client->lastcmd.angles[i];
     }
 
     VectorClear(client->ps.kick_angles);
@@ -775,8 +775,8 @@ void MVD_BroadcastPrintf(mvd_t *mvd, int level, int mask, const char *fmt, ...)
     SZ_Clear(&msg_write);
 }
 
-#define ES_MASK     (MSG_ES_SHORTANGLES | MSG_ES_EXTENSIONS | MSG_ES_EXTENSIONS_2)
-#define PS_MASK     (MSG_PS_EXTENSIONS | MSG_PS_EXTENSIONS_2 | MSG_PS_MOREBITS)
+#define ES_MASK     (MSG_ES_SHORTANGLES | MSG_ES_EXTENSIONS | MSG_ES_EXTENSIONS_2 | MSG_ES_RERELEASE)
+#define PS_MASK     (MSG_PS_EXTENSIONS | MSG_PS_EXTENSIONS_2 | MSG_PS_MOREBITS | MSG_PS_RERELEASE)
 
 static void MVD_SetServerState(client_t *cl, mvd_t *mvd)
 {
@@ -1803,17 +1803,17 @@ static void MVD_GameInit(void)
     Q_strlcpy(mvd->mapname, mvd_default_map->string, sizeof(mvd->mapname));
     List_Init(&mvd->clients);
 
-    strcpy(mvd->configstrings[CS_NAME], "Waiting Room");
-    strcpy(mvd->configstrings[CS_SKY], "unit1_");
-    strcpy(mvd->configstrings[CS_MAXCLIENTS_OLD], "8");
-    sprintf(mvd->configstrings[CS_MAPCHECKSUM_OLD], "%d", checksum);
-    strcpy(mvd->configstrings[CS_MODELS_OLD + 1], buffer);
-    strcpy(mvd->configstrings[CS_LIGHTS_OLD], "m");
-
     mvd->dummy = &mvd_dummy;
     mvd->pm_type = PM_FREEZE;
     mvd->servercount = sv.spawncount;
-    mvd->csr = &cs_remap_old;
+    mvd->csr = (svs.game_api == Q2PROTO_GAME_RERELEASE) ? &cs_remap_rerelease : &cs_remap_old;
+
+    strcpy(mvd->configstrings[CS_NAME], "Waiting Room");
+    strcpy(mvd->configstrings[CS_SKY], "unit1_");
+    strcpy(mvd->configstrings[mvd->csr->maxclients], "8");
+    sprintf(mvd->configstrings[mvd->csr->mapchecksum], "%d", checksum);
+    strcpy(mvd->configstrings[mvd->csr->models + 1], buffer);
+    strcpy(mvd->configstrings[mvd->csr->lights], "m");
 
     // set serverinfo variables
     SV_InfoSet("mapname", mvd->mapname);
