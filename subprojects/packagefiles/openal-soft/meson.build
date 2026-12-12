@@ -21,7 +21,13 @@ else
   )
 endif
 
-fmt_dep = dependency('fmt')
+fmt_dep = dependency(
+  'fmt',
+  default_options: [
+    'default_library=' + get_option('default_library'),
+    'werror=false',
+  ],
+)
 
 if host_machine.system() != 'windows'
   thread_dep = dependency('threads')
