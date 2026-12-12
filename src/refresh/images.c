@@ -31,6 +31,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/sizebuf.h"
 #include "system/system.h"
 #include "format/pcx.h"
+#include "format/skm.h"
 #include "format/wal.h"
 #include "q1/q1_wad.h"
 #include "images.h"
@@ -343,14 +344,6 @@ IMG_LOAD(PCX)
 {
     return load_pcx(rawdata, rawlen, image, NULL, pic);
 }
-
-/*
-=================================================================
-
-WAL LOADING
-
-=================================================================
-*/
 
 IMG_LOAD(LMP)
 {
@@ -2062,6 +2055,41 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
     int ret;
 
 #if USE_PNG || USE_JPG || USE_TGA || USE_DDS
+    if (Com_GameIsPaintball2()) {
+        char hr4_path[MAX_QPATH];
+        if (Paintball2_BuildHr4Path(image->name, hr4_path, sizeof(hr4_path))) {
+            image_t hr4_img;
+            memset(&hr4_img, 0, sizeof(hr4_img));
+            Q_strlcpy(hr4_img.name, hr4_path, sizeof(hr4_img.name));
+            hr4_img.baselen = (size_t)(COM_FileExtension(hr4_img.name) - hr4_img.name);
+            hr4_img.type = image->type;
+            hr4_img.flags = image->flags;
+
+            int hr4_ret = Q_ERR(ENOENT);
+            for (int i = 0; i < img_total; i++) {
+                hr4_ret = try_replace_ext(img_search[i], &hr4_img, pic);
+                if (hr4_ret != Q_ERR(ENOENT))
+                    break;
+            }
+            if (hr4_ret >= 0) {
+                image->upload_width = hr4_img.upload_width;
+                image->upload_height = hr4_img.upload_height;
+                image->flags = hr4_img.flags;
+                image->width = (uint16_t)max(1, (int)hr4_img.upload_width / 4);
+                image->height = (uint16_t)max(1, (int)hr4_img.upload_height / 4);
+                if (need_dimensions) {
+                    int lw = image->width;
+                    int lh = image->height;
+                    if (Paintball2_OverrideLogicalDimensions(image->name, &lw, &lh)) {
+                        image->width = (uint16_t)lw;
+                        image->height = (uint16_t)lh;
+                    }
+                }
+                return hr4_ret;
+            }
+        }
+    }
+
     if (fmt == IM_MAX) {
         // unknown extension, but give it a chance to load anyway
         ret = try_other_formats(IM_MAX, image, pic);
@@ -2091,6 +2119,15 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
     else
         ret = try_image_format(fmt, image, pic);
 #endif
+
+    if (ret >= 0 && need_dimensions && Com_GameIsPaintball2()) {
+        int lw = image->width;
+        int lh = image->height;
+        if (Paintball2_OverrideLogicalDimensions(image->name, &lw, &lh)) {
+            image->width = (uint16_t)lw;
+            image->height = (uint16_t)lh;
+        }
+    }
 
     return ret;
 }
@@ -2709,7 +2746,7 @@ fail:
     {
         const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
         const char *base_game = FS_BaseGame();
-        if (Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay()) {
+        if (Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2()) {
             Com_WPrintf("Couldn't load %s (%s); using built-in fallback palette for profile '%s'.\n",
                         R_COLORMAP_PCX, Q_ErrorString(ret), profile ? profile->key : base_game);
             for (i = 0; i < 255; i++)

@@ -3874,8 +3874,11 @@ void FS_AddConfigFiles(bool init)
         return;
 
     // default.cfg may come from packfile, but profile config and autoexec.cfg
-    // must be real files within the game directory.
+    // must be real files within the game directory. Paintball 2 places its
+    // default bindings under configs/default.cfg.
     const char *config_file = Com_GameConfigFile();
+    if (Com_GameIsPaintball2())
+        Com_AddConfigFile("configs/" COM_DEFAULT_CFG, flag);
     Com_AddConfigFile(COM_DEFAULT_CFG, flag);
     Com_AddConfigFile(config_file ? config_file : COM_CONFIG_CFG, FS_TYPE_REAL | flag);
 

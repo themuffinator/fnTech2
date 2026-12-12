@@ -70,9 +70,10 @@ static bool game3_needs_basedir_cwd(void)
 {
     if (!sys_basedir || !sys_basedir->string[0])
         return false;
-    return Com_GameIsAQtion() || Com_GameIsDDay() ||
+    return Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2() ||
            (fs_game && (!Q_stricmp(fs_game->string, "action") ||
-                        !Q_stricmp(fs_game->string, "dday")));
+                        !Q_stricmp(fs_game->string, "dday") ||
+                        !Q_stricmp(fs_game->string, "pball")));
 }
 
 static bool game3_push_basedir_cwd(void)

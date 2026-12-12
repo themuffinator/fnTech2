@@ -446,6 +446,7 @@ std::string ModDisplayName(const std::string &folder)
     if (fs::EqualsNoCase(folder, "zaero")) return "Zaero (zaero)";
     if (fs::EqualsNoCase(folder, "action")) return "Action Quake 2 (action)";
     if (fs::EqualsNoCase(folder, "dday")) return "D-Day: Normandy (dday)";
+    if (fs::EqualsNoCase(folder, "pball")) return "Digital Paint: Paintball 2 (pball)";
     if (fs::EqualsNoCase(folder, "hipnotic")) return "Scourge of Armagon (hipnotic)";
     if (fs::EqualsNoCase(folder, "ad")) return "Arcane Dimensions (ad)";
     return folder;

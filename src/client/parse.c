@@ -26,6 +26,114 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/intreadwrite.h"
 #include "common/loc.h"
 
+/* Paintball 2 protocol 34 print levels and text formatting control bytes. */
+enum {
+    PB2_PRINT_POPUP        = 11,
+    PB2_PRINT_ITEM         = 12,
+    PB2_PRINT_EVENT        = 13,
+    PB2_PRINT_SCOREDATA    = 14,
+    PB2_PRINT_PINGDATA     = 15,
+    PB2_PRINT_MAPLISTDATA  = 16,
+    PB2_PRINT_POPUP_NOCON  = 17,
+    PB2_PRINT_CHATN        = 20,
+    PB2_PRINT_CHATN_TEAM   = 21,
+    PB2_PRINT_CHATN_PRIVATE = 22,
+    PB2_PRINT_CHATN_ACTION = 23,
+    PB2_PRINT_CHATN_MAX    = 25,
+    PB2_PRINT_HUD_INFO     = 30,
+};
+
+enum {
+    PB2_UCHAR_ENDFORMAT = 133,
+    PB2_UCHAR_UNDERLINE = 134,
+    PB2_UCHAR_ITALICS   = 135,
+    PB2_UCHAR_COLOR     = 136,
+};
+
+enum {
+    PB2_TE_PAINT_GRENADE = 123,
+    PB2_TE_DEBUG_LINE    = 124,
+};
+
+static void CL_StripPaintball2Format(char *s)
+{
+    char *dst = s;
+    const unsigned char *src = (const unsigned char *)s;
+
+    while (*src) {
+        if (*src == PB2_UCHAR_COLOR) {
+            src++;
+            if (*src)
+                src++;
+            continue;
+        }
+        if (*src == PB2_UCHAR_ENDFORMAT ||
+            *src == PB2_UCHAR_UNDERLINE ||
+            *src == PB2_UCHAR_ITALICS) {
+            src++;
+            continue;
+        }
+        *dst++ = (char)*src++;
+    }
+    *dst = '\0';
+}
+
+/* Intercept Paintball 2 wire-extension temp entities (TE_PAINT_GRENADE=123,
+ * TE_DEBUG_LINE=124) on standard Protocol 34 streams so q2proto remains
+ * upstream-clean and never drops the connection with bad data. */
+static bool CL_TryReadPaintball2TempEntity(q2proto_svc_message_t *svc_msg)
+{
+    if (!Com_GameIsPaintball2())
+        return false;
+    if (msg_read.readcount + 2 > msg_read.cursize)
+        return false;
+    if (msg_read.data[msg_read.readcount] != svc_temp_entity)
+        return false;
+
+    uint8_t te_type = msg_read.data[msg_read.readcount + 1];
+    if (te_type != PB2_TE_PAINT_GRENADE && te_type != PB2_TE_DEBUG_LINE)
+        return false;
+
+    MSG_ReadByte(); // svc_temp_entity
+    MSG_ReadByte(); // te_type
+    memset(svc_msg, 0, sizeof(*svc_msg));
+
+    if (te_type == PB2_TE_PAINT_GRENADE) {
+        int flags = MSG_ReadByte();
+        vec3_t pos, vel, dir = { 0, 0, 1 };
+        MSG_ReadPos(pos, 0);
+        int cnt = MSG_ReadByte();
+        (void)MSG_ReadShort(); // base_speed
+        int color = MSG_ReadByte();
+        (void)MSG_ReadShort(); // seed
+        MSG_ReadPos(vel, 0);
+        if (flags & 1) {
+            MSG_ReadDir(dir);
+        } else {
+            VectorScale(vel, 1.0f / 300.0f, dir);
+        }
+
+        svc_msg->type = Q2P_SVC_TEMP_ENTITY;
+        svc_msg->temp_entity.type = TE_LASER_SPARKS;
+        VectorCopy(pos, svc_msg->temp_entity.position1);
+        VectorCopy(dir, svc_msg->temp_entity.direction);
+        svc_msg->temp_entity.color = (uint8_t)color;
+        svc_msg->temp_entity.count = (uint8_t)(cnt > 0 ? cnt : 40);
+        return true;
+    }
+
+    // PB2_TE_DEBUG_LINE: start(pos), end(pos), time(float), r, g, b
+    vec3_t start, end;
+    MSG_ReadPos(start, 0);
+    MSG_ReadPos(end, 0);
+    (void)MSG_ReadLong(); // float time
+    (void)MSG_ReadByte(); // r
+    (void)MSG_ReadByte(); // g
+    (void)MSG_ReadByte(); // b
+    svc_msg->type = Q2P_SVC_NOP;
+    return true;
+}
+
 /*
 =====================================================================
 
@@ -1016,6 +1124,42 @@ static void CL_HandlePrint(int level, char *s)
      * arrive via svc_print broadcast messages, not localized prints. */
     CL_TranslatePlayerNameTokens(s, MAX_STRING_CHARS);
 
+    if (Com_GameIsPaintball2()) {
+        if (level == PB2_PRINT_ITEM || level == PB2_PRINT_EVENT ||
+            level == PB2_PRINT_SCOREDATA || level == PB2_PRINT_PINGDATA ||
+            level == PB2_PRINT_MAPLISTDATA || level == PB2_PRINT_HUD_INFO) {
+            return;
+        }
+        if (level >= PB2_PRINT_CHATN && level <= PB2_PRINT_CHATN_MAX) {
+            unsigned char first = (unsigned char)s[0];
+            size_t skip = first == 255 ? 5 : (first == 254 ? 2 : (first ? 1 : 0));
+            char formatted[MAX_STRING_CHARS];
+            const char *body = strlen(s) >= skip ? s + skip : "";
+            const char *sender = (first < MAX_CLIENTS && cl.clientinfo[first].name[0])
+                ? cl.clientinfo[first].name : "";
+            if (sender[0]) {
+                Q_snprintf(formatted, sizeof(formatted), "%s%s%s: %s",
+                           level == PB2_PRINT_CHATN_TEAM ? "(" : "",
+                           sender,
+                           level == PB2_PRINT_CHATN_TEAM ? ")" : "",
+                           body);
+            } else {
+                Q_strlcpy(formatted, body, sizeof(formatted));
+            }
+            Q_strlcpy(s, formatted, MAX_STRING_CHARS);
+            CL_StripPaintball2Format(s);
+            level = PRINT_CHAT;
+        } else {
+            CL_StripPaintball2Format(s);
+            if (level == PB2_PRINT_POPUP || level == PB2_PRINT_POPUP_NOCON) {
+                cgame->ParseCenterPrint(s, 0, false);
+                if (level == PB2_PRINT_POPUP_NOCON)
+                    return;
+                level = PRINT_HIGH;
+            }
+        }
+    }
+
     if (level != PRINT_CHAT) {
         if (no_notify) {
             Con_SkipNotify(true);
@@ -1107,6 +1251,10 @@ static void CL_ParseCenterPrint(const q2proto_svc_centerprint_t *centerprint)
     char s[MAX_STRING_CHARS];
 
     q2pslcpy(s, sizeof(s), &centerprint->message);
+
+    if (Com_GameIsPaintball2()) {
+        CL_StripPaintball2Format(s);
+    }
 
     SHOWNET(3, "    \"%s\"\n", Com_MakePrintable(s));
     cgame->ParseCenterPrint(s, 0, false);
@@ -1319,10 +1467,12 @@ void CL_ParseServerMessage(void)
         readcount = msg_read.readcount;
 
         q2proto_svc_message_t svc_msg;
-        q2proto_error_t err = CL_ReadClientMessage(&svc_msg);
-        if (err == Q2P_ERR_NO_MORE_INPUT) {
-            SHOWNET(2, "%3u:END OF MESSAGE\n", readcount);
-            break;
+        if (!CL_TryReadPaintball2TempEntity(&svc_msg)) {
+            q2proto_error_t err = CL_ReadClientMessage(&svc_msg);
+            if (err == Q2P_ERR_NO_MORE_INPUT) {
+                SHOWNET(2, "%3u:END OF MESSAGE\n", readcount);
+                break;
+            }
         }
 
         switch(svc_msg.type)
@@ -1490,10 +1640,12 @@ bool CL_SeekDemoMessage(void)
 //
     while (1) {
         q2proto_svc_message_t svc_msg;
-        q2proto_error_t err = CL_ReadClientMessage(&svc_msg);
-        if (err == Q2P_ERR_NO_MORE_INPUT) {
-            SHOWNET(2, "%3u:END OF MESSAGE\n", msg_read.readcount);
-            break;
+        if (!CL_TryReadPaintball2TempEntity(&svc_msg)) {
+            q2proto_error_t err = CL_ReadClientMessage(&svc_msg);
+            if (err == Q2P_ERR_NO_MORE_INPUT) {
+                SHOWNET(2, "%3u:END OF MESSAGE\n", msg_read.readcount);
+                break;
+            }
         }
         switch(svc_msg.type)
         {

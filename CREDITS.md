@@ -75,6 +75,12 @@ remain authoritative.
   (`inc/shared/kmq2_game.h`), isolated server proxy (`src/server/kmq2_proxy/`),
   `.script` material parser (`inc/common/kmq2_script.h`,
   `src/common/kmq2_script.c`), and Blendo client/HUD/cinematic/audio contracts.
+- [Digital Paint: Paintball 2](https://github.com/rorgoroth/DigitalPaintball2)
+  (by Nathan "jitspoe" Wulf / Digital Paint, GPL-2.0-or-later) and Victor
+  Luchits' QFusion SKM1 skeletal format (GPL-2.0-or-later): used as format and
+  protocol reference specifications for fnTech2's SKM1+SKP skeletal baker
+  (`inc/format/skm.h`, `src/common/skm.c`), Paintball 2 `hr4/` texture scaling,
+  Protocol 34 print/temp-entity extensions, and client HUD layout.
 
 ## Third-party libraries and components
 

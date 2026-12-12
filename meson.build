@@ -71,6 +71,7 @@ common_src = [
 
   'src/common/q2proto-glue.c',
   'src/common/q2proto-packing.c',
+  'src/common/skm.c',
 
   'src/q1/q1_wad.c',
   'src/q1/q1_bsp.c',
@@ -142,6 +143,7 @@ common_src = [
   'inc/format/md3.h',
   'inc/format/pak.h',
   'inc/format/pcx.h',
+  'inc/format/skm.h',
   'inc/format/sp2.h',
   'inc/format/wal.h',
 
@@ -1033,6 +1035,18 @@ if get_option('unit-tests')
     install: false,
   )
   test('q2_classic_compat_tests', q2_classic_compat_tests)
+
+  skm_tests = executable('skm_tests',
+    'tests/skm_tests.c',
+    'src/common/skm.c',
+    'src/common/math.c',
+    'src/shared/shared.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + ['-DFNTECH2_SKM_NO_VFS=1'],
+    dependencies: [cc.find_library('m', required: false)],
+    install: false,
+  )
+  test('skm_tests', skm_tests)
 
   q1_compat_deps = [cc.find_library('m', required: false)]
   if win32

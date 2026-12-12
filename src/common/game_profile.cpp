@@ -36,6 +36,7 @@ const fntech2_game_title_t g_titles[] = {
     { FNTECH2_TITLE_TFOL,             "tfol",        "Thirty Flights of Loving" },
     { FNTECH2_TITLE_AQTION,           "aqtion",      "AQtion" },
     { FNTECH2_TITLE_DDAY,             "dday",        "D-Day: Normandy" },
+    { FNTECH2_TITLE_PAINTBALL2,       "paintball2",  "Digital Paint: Paintball 2" },
     { FNTECH2_TITLE_QUAKE1,           "q1",          "Quake" },
 };
 
@@ -287,6 +288,37 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_arch           */ "x64/x86",
         /* protocols_summary         */ "36 (Q2PRO), 35 (R1Q2), 34 (vanilla), 26-34 (classic demos)",
         /* status_summary            */ "Playable (Win64 gamex86_64.dll & Win32 gamex86.dll via D-Day: Normandy ABI); full standalone asset pack check open",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_PAINTBALL2,
+        /* title_id                  */ FNTECH2_TITLE_PAINTBALL2,
+        /* key                       */ "paintball2",
+        /* aliases                   */ { "pb2", "pball", "dpball", nullptr },
+        /* title                     */ "Digital Paint: Paintball 2",
+        /* base_game                 */ "pball",
+        /* config_file               */ "fntech2_paintball2.cfg",
+        /* server_config_file        */ "fntech2_paintball2_server.cfg",
+        /* steam_app_id              */ nullptr,
+        /* steam_install_dir         */ nullptr,
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_EXPLICIT,
+        /* module_abi                */ FNTECH2_MODULE_ABI_PAINTBALL2,
+        /* install_marker            */ FNTECH2_MARKER_PAINTBALL2,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PKZ,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_PAINTBALL2 | FNTECH2_PROTO_FAMILY_Q2_CLASSIC,
+        /* preferred_protocol        */ 34,
+        /* max_clients               */ 256,
+        /* max_edicts                */ 1024,
+        /* max_models                */ 256,
+        /* max_sounds                */ 256,
+        /* max_images                */ 256,
+        /* max_stats                 */ 32,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "gamex86.dll",
+        /* retail_win_arch           */ "x86",
+        /* protocols_summary         */ "34 (Paintball 2 / vanilla Q2), 35 (R1Q2), 36 (Q2PRO), 26-34 (classic demos)",
+        /* status_summary            */ "Playable (Win32 x86 official pball/gamex86.dll, SKM models, hr4 textures, Paintball 2 HUD, proto 34 interop)",
     },
     {
         /* id                        */ FNTECH2_PROFILE_Q1,
@@ -1015,6 +1047,126 @@ unsigned ClassifyDDayDir(const stdfs::path &dday_dir)
     return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
 }
 
+bool EntriesHavePaintball2Markers(const std::vector<ArchiveEntryInfo> &entries)
+{
+    if (HasEntry(entries, "maps/pb2dm1.bsp") ||
+        HasEntry(entries, "maps/arenaball.bsp") ||
+        HasEntry(entries, "maps/midnight2.bsp") ||
+        HasEntry(entries, "maps/hca_fort.bsp") ||
+        HasEntry(entries, "maps/siegecastle.bsp") ||
+        HasEntry(entries, "maps/pball_shreds1.bsp") ||
+        HasEntry(entries, "pics/mask_r.tga") ||
+        HasEntry(entries, "pics/mask_b.tga") ||
+        HasEntry(entries, "pics/aliveb0.pcx") ||
+        HasEntry(entries, "pics/co2bar1.pcx") ||
+        HasEntry(entries, "pics/pbscores.tga") ||
+        HasEntry(entries, "players/male/pb2r.skin") ||
+        HasEntry(entries, "players/male/pb2b.skin") ||
+        HasEntry(entries, "scripts/hr4.txt") ||
+        HasEntry(entries, "configs/rotation.txt") ||
+        HasAnyPrefix(entries, "models/weapons/v_pgp/") ||
+        HasAnyPrefix(entries, "models/weapons/v_68carbine/") ||
+        HasAnyPrefix(entries, "models/weapons/g_68carbine/")) {
+        return true;
+    }
+    return false;
+}
+
+/*
+ * Classify a standalone Digital Paint: Paintball 2 `pball/` directory.
+ * Official Paintball 2 ships loose files under `pball/` (no `.pak` files),
+ * so check distinctive loose maps/pics/players/weapons/scripts/configs as
+ * well as `.pak`/`.pkz` archives if present.
+ */
+unsigned ClassifyPaintball2Dir(const stdfs::path &pball_dir)
+{
+    if (pball_dir.empty() || !IsDirectory(pball_dir)) {
+        return FNTECH2_MARKER_NONE;
+    }
+
+    const stdfs::path maps_dir = ResolveCaseInsensitiveEntry(pball_dir, "maps", true);
+    if (!maps_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(maps_dir, "pb2dm1.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "arenaball.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "midnight2.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "hca_fort.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "siegecastle.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "pball_shreds1.bsp", false).empty())) {
+        return FNTECH2_MARKER_PAINTBALL2;
+    }
+
+    const stdfs::path pics_dir = ResolveCaseInsensitiveEntry(pball_dir, "pics", true);
+    if (!pics_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(pics_dir, "mask_r.tga", false).empty() ||
+         !ResolveCaseInsensitiveEntry(pics_dir, "mask_b.tga", false).empty() ||
+         !ResolveCaseInsensitiveEntry(pics_dir, "aliveb0.pcx", false).empty() ||
+         !ResolveCaseInsensitiveEntry(pics_dir, "co2bar1.pcx", false).empty() ||
+         !ResolveCaseInsensitiveEntry(pics_dir, "pbscores.tga", false).empty())) {
+        return FNTECH2_MARKER_PAINTBALL2;
+    }
+
+    const stdfs::path players_dir = ResolveCaseInsensitiveEntry(pball_dir, "players", true);
+    if (!players_dir.empty()) {
+        const stdfs::path male_dir = ResolveCaseInsensitiveEntry(players_dir, "male", true);
+        if (!male_dir.empty() &&
+            (!ResolveCaseInsensitiveEntry(male_dir, "pb2r.skin", false).empty() ||
+             !ResolveCaseInsensitiveEntry(male_dir, "pb2b.skin", false).empty())) {
+            return FNTECH2_MARKER_PAINTBALL2;
+        }
+    }
+
+    const stdfs::path models_dir = ResolveCaseInsensitiveEntry(pball_dir, "models", true);
+    if (!models_dir.empty()) {
+        const stdfs::path weapons_dir = ResolveCaseInsensitiveEntry(models_dir, "weapons", true);
+        if (!weapons_dir.empty() &&
+            (!ResolveCaseInsensitiveEntry(weapons_dir, "v_pgp", true).empty() ||
+             !ResolveCaseInsensitiveEntry(weapons_dir, "v_68carbine", true).empty() ||
+             !ResolveCaseInsensitiveEntry(weapons_dir, "g_68carbine", true).empty())) {
+            return FNTECH2_MARKER_PAINTBALL2;
+        }
+    }
+
+    const stdfs::path scripts_dir = ResolveCaseInsensitiveEntry(pball_dir, "scripts", true);
+    if (!scripts_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(scripts_dir, "hr4.txt", false).empty() ||
+         !ResolveCaseInsensitiveEntry(scripts_dir, "hud.txt", false).empty())) {
+        return FNTECH2_MARKER_PAINTBALL2;
+    }
+
+    const stdfs::path configs_dir = ResolveCaseInsensitiveEntry(pball_dir, "configs", true);
+    if (!configs_dir.empty() &&
+        !ResolveCaseInsensitiveEntry(configs_dir, "default.cfg", false).empty() &&
+        !ResolveCaseInsensitiveEntry(configs_dir, "rotation.txt", false).empty()) {
+        return FNTECH2_MARKER_PAINTBALL2;
+    }
+
+    // Inspect .pak and .pkz archives inside pball/
+    bool saw_archive = false;
+    std::error_code ec;
+    stdfs::directory_iterator it(pball_dir, stdfs::directory_options::skip_permission_denied, ec);
+    const stdfs::directory_iterator end;
+    for (unsigned seen = 0; !ec && it != end && seen < 64u; it.increment(ec), ++seen) {
+        if (!IsRegularFile(it->path())) {
+            continue;
+        }
+        const std::string leaf = it->path().filename().u8string();
+        std::vector<ArchiveEntryInfo> entries;
+        if (EndsWithIgnoreCase(leaf.c_str(), ".pak")) {
+            saw_archive = true;
+            if (ReadPakDirectory(it->path(), entries) && EntriesHavePaintball2Markers(entries)) {
+                return FNTECH2_MARKER_PAINTBALL2;
+            }
+        } else if (EndsWithIgnoreCase(leaf.c_str(), ".pkz")) {
+            saw_archive = true;
+            if (ReadZipDirectory(it->path(), entries) && EntriesHavePaintball2Markers(entries)) {
+                return FNTECH2_MARKER_PAINTBALL2;
+            }
+        }
+    }
+
+    return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
+}
+
 fntech2_detection_result_t MakeDetectionResult(fntech2_detection_status_t status,
                                                fntech2_detection_evidence_t evidence,
                                                const fntech2_game_profile_t *profile,
@@ -1449,6 +1601,7 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
     case FNTECH2_MODULE_ABI_CLASSIC_V3:
     case FNTECH2_MODULE_ABI_Q2TEST:
     case FNTECH2_MODULE_ABI_AQTION:
+    case FNTECH2_MODULE_ABI_PAINTBALL2:
     default: {
         if (is_dll) {
             if (is_x86) {
@@ -1500,6 +1653,7 @@ bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *pro
     case FNTECH2_MODULE_ABI_CLASSIC_V3:
     case FNTECH2_MODULE_ABI_Q2TEST:
     case FNTECH2_MODULE_ABI_KMQ2_GB:
+    case FNTECH2_MODULE_ABI_PAINTBALL2:
         return is_dll && is_x86;
     case FNTECH2_MODULE_ABI_KMQ2_TFOL:
         return (is_dll && (is_x86 || is_x64)) || ((is_so || is_dylib) && is_x64);
@@ -1613,7 +1767,7 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
 
         // Only probe standalone non-baseq2 titles when baseq2/ did not yield a
         // recognized installation so classic Quake II installs containing an
-        // AQ2 or D-Day mod subfolder stay q2.
+        // AQ2, D-Day, or Paintball 2 mod subfolder stay q2.
         if (markers == FNTECH2_MARKER_NONE) {
             const stdfs::path action_dir = ResolveCaseInsensitiveEntry(root, "action", true);
             if (!action_dir.empty()) {
@@ -1622,6 +1776,10 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
             const stdfs::path dday_dir = ResolveCaseInsensitiveEntry(root, "dday", true);
             if (!dday_dir.empty()) {
                 markers |= ClassifyDDayDir(dday_dir);
+            }
+            const stdfs::path pball_dir = ResolveCaseInsensitiveEntry(root, "pball", true);
+            if (!pball_dir.empty()) {
+                markers |= ClassifyPaintball2Dir(pball_dir);
             }
         }
     } catch (const std::exception &) {
@@ -1707,7 +1865,7 @@ bool Com_ResolveGameProfileRequest(const char *requested,
     if (!found) {
         if (err_buf && err_size > 0) {
             std::snprintf(err_buf, err_size,
-                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday (or auto).",
+                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2 (or auto).",
                           requested);
         }
         return false;
@@ -1812,6 +1970,11 @@ bool Com_GameIsDDay(void)
     return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_DDAY;
 }
 
+bool Com_GameIsPaintball2(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_PAINTBALL2;
+}
+
 bool Com_GameIsQ1(void)
 {
     return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_Q1;
@@ -1832,7 +1995,7 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
     case 26:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO |
                     FNTECH2_PROTO_FAMILY_Q2_TEST | FNTECH2_PROTO_FAMILY_AQTION |
-                    FNTECH2_PROTO_FAMILY_DDAY;
+                    FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2;
         break;
     case 27:
     case 28:
@@ -1843,11 +2006,13 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
     case 33:
     case 34:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO |
-                    FNTECH2_PROTO_FAMILY_AQTION | FNTECH2_PROTO_FAMILY_DDAY;
+                    FNTECH2_PROTO_FAMILY_AQTION | FNTECH2_PROTO_FAMILY_DDAY |
+                    FNTECH2_PROTO_FAMILY_PAINTBALL2;
         break;
     case 35:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_KMQ2_GB |
-                    FNTECH2_PROTO_FAMILY_AQTION | FNTECH2_PROTO_FAMILY_DDAY;
+                    FNTECH2_PROTO_FAMILY_AQTION | FNTECH2_PROTO_FAMILY_DDAY |
+                    FNTECH2_PROTO_FAMILY_PAINTBALL2;
         break;
     case 36:
     case 37:
@@ -1855,7 +2020,7 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
     case 3435:
     case 3436:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_AQTION |
-                    FNTECH2_PROTO_FAMILY_DDAY;
+                    FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2;
         break;
     case 57:
         families |= FNTECH2_PROTO_FAMILY_KMQ2_TFOL;

@@ -1,7 +1,8 @@
 # Games Guide
 
-Every build of fnTech2 includes all nine registered game profiles (`q1`, `q2`,
-`q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, and `dday`) and,
+Every build of fnTech2 includes all ten registered game profiles (`q1`, `q2`,
+`q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`, and
+`paintball2`) and,
 when built with
 Vulkan headers (`-Dvulkan=auto`, enabled by default when available), both the
 **OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
@@ -235,3 +236,34 @@ behind each gate.
   `InFerYes/dday` modules. Live verification against the full upstream
   standalone `DDaynormandyFPS` asset pack and public D-Day servers remains
   open.
+
+## Digital Paint: Paintball 2 (`paintball2`)
+
+- **Canonical key**: `paintball2` (aliases: `pb2`, `pball`, `dpball`)
+- **Base directory**: `pball` (standalone — does not require `baseq2/`; mounts
+  `.pak` and `.pkz` archives plus loose `pball/` content, executes
+  `configs/default.cfg`, with classic Quake II installs containing a `pball/`
+  mod subfolder remaining `q2` under `auto` detection)
+- **Scope**: Standalone GPL *Digital Paint: Paintball 2* (official Build 48),
+  including CTF/elimination/siege paintball gameplay, built-in `dp_botlib.dll`
+  bots, hierarchical `SKM1`+`SKP` skeletal player and weapon models with
+  multi-mesh `pb2{r,b,p,y}.skin` team skins, `hr4/` 4× high-resolution world
+  textures and skyboxes (`CS_SKY` fog-suffix stripping), Paintball 2 Protocol
+  `34` extensions (`TE_PAINT_GRENADE`, `TE_DEBUG_LINE`, `build=48` userinfo),
+  and the native Paintball 2 HUD (`cl_hudstyle 1`).
+- **Native module boundary**: Official Paintball 2 Build 48 ships 32-bit x86
+  `pball\gamex86.dll` (classic API v3) alongside `dp_botlib.dll`, bridged
+  through `game3_proxy` with `longjmp`-safe scoped `basedir` CWD support for
+  `pball/configs/rotation.txt`, `pball/maps/ent/*.ent`, `botnav/*.botnav`, and
+  `dp_botlib.dll`, plus `10 Hz` stock `sv_fps`. Loading official Build 48
+  `pball\gamex86.dll` requires a 32-bit Windows x86 build (`win32-dev`).
+- **Current status**: Playable on Windows x86 (`win32-dev`). Standalone
+  `pball/` mounting, `auto` detection, 6-map dedicated sweep, OpenGL and native
+  Vulkan parity (`arenaball`, `castle1`, `pb2dm1`, `1024×1024` `env/hr4/*.jpg`
+  skyboxes, 7-mesh SKM1+SKP team players and world weapons, native Paintball 2
+  HUD), Protocol `34` `.dm2` demo record/playback, live Protocol `34` interop
+  against the official retail `paintball2.exe` Build 48 dedicated server
+  (Direction A, `0` spurious downloads), and `fntech2.exe` ↔ `fntech2.ded.exe`
+  UDP Protocol `34` are live-verified. Interop Direction B (retail graphical
+  `paintball2.exe` client → `fntech2.ded`), custom Paintball 2 `.txt` menus,
+  client-side scoreboard/vote UI, and 3D world flag indicators remain open.

@@ -437,7 +437,9 @@ void CL_CheckForResend(void)
         cls.serverAddress.type = NA_LOOPBACK;
         cls.serverProtocol = cl_protocol->integer;
         if (profile && profile->module_abi != FNTECH2_MODULE_ABI_RERELEASE && !Com_GameIsKMQ2()) {
-            if (!Com_GameProfileAllowsProtocol(profile, cls.serverProtocol) ||
+            if (Com_GameIsPaintball2() && !cls.serverProtocol) {
+                cls.serverProtocol = profile->preferred_protocol;
+            } else if (!Com_GameProfileAllowsProtocol(profile, cls.serverProtocol) ||
                 cls.serverProtocol == PROTOCOL_VERSION_OLD ||
                 cls.serverProtocol == PROTOCOL_VERSION_MVD) {
                 cls.serverProtocol = PROTOCOL_VERSION_Q2PRO;
@@ -2771,6 +2773,17 @@ static const cmdreg_t c_client[] = {
     { NULL }
 };
 
+static void CL_PB2SvExtensions_f(void)
+{
+    /* Retail Paintball 2 servers advertise optional server extension strings
+     * via stufftext "svextensions ..."; accept cleanly without console spam. */
+}
+
+static const cmdreg_t c_pb2_client[] = {
+    { "svextensions", CL_PB2SvExtensions_f },
+    { NULL }
+};
+
 /*
 =================
 CL_InitLocal
@@ -2807,6 +2820,9 @@ static void CL_InitLocal(void)
         }
     } else {
         Cmd_Register(c_client);
+        if (Com_GameIsPaintball2()) {
+            Cmd_Register(c_pb2_client);
+        }
     }
 
     for (i = 0; i < MAX_LOCAL_SERVERS; i++) {
@@ -2914,7 +2930,10 @@ static void CL_InitLocal(void)
     info_spectator = Cvar_Get("spectator", "0", CVAR_USERINFO);
     info_name = Cvar_Get("name", "unnamed", CVAR_USERINFO | CVAR_ARCHIVE);
     info_dogtag = Cvar_Get("dogtag", "default", CVAR_USERINFO | CVAR_ARCHIVE);
-    info_skin = Cvar_Get("skin", "male/grunt", CVAR_USERINFO | CVAR_ARCHIVE);
+    info_skin = Cvar_Get("skin", Com_GameIsPaintball2() ? "male/pb2b" : "male/grunt", CVAR_USERINFO | CVAR_ARCHIVE);
+    if (Com_GameIsPaintball2()) {
+        Cvar_Get("build", "48", CVAR_USERINFO | CVAR_SERVERINFO | CVAR_ROM);
+    }
     info_rate = Cvar_Get("rate", "15000", CVAR_USERINFO | CVAR_ARCHIVE);
     info_msg = Cvar_Get("msg", "1", CVAR_USERINFO | CVAR_ARCHIVE);
     info_hand = Cvar_Get("hand", "0", CVAR_USERINFO | CVAR_ARCHIVE);

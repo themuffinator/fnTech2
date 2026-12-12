@@ -105,6 +105,7 @@ typedef struct {
     char dogtag_name[MAX_QPATH];
     qhandle_t model;
     qhandle_t weaponmodel[MAX_CLIENTWEAPONMODELS];
+    int skm_skinnum;
 } clientinfo_t;
 
 typedef struct {

@@ -21,7 +21,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 //
 
 #include "client.h"
+#include "common/game_profile.h"
 #include "format/md2.h"
+#include "format/skm.h"
 #include "format/sp2.h"
 
 typedef enum {
@@ -379,12 +381,63 @@ bool CL_CheckDownloadExtension(const char *ext)
 {
     static const char allowed[][4] = {
         "bsp", "dm2", "ent", "jpg", "loc", "md2", "md3", "ogg", "pcx", "png",
-        "sp2", "tga", "txt", "wal", "wav",
+        "skm", "skp", "sp2", "tga", "txt", "wal", "wav",
     };
 
     for (int i = 0; i < q_countof(allowed); i++)
         if (!Q_stricmp(ext, allowed[i]))
             return true;
+
+    return false;
+}
+
+static bool pb2_asset_exists_locally(const char *buffer, const char *ext)
+{
+    char stem[MAX_QPATH];
+    char alt[MAX_QPATH];
+
+    COM_StripExtension(stem, buffer, sizeof(stem));
+
+    if (!Q_stricmp(ext, ".md2")) {
+        if (Q_concat(alt, sizeof(alt), stem, ".skm") < sizeof(alt) && FS_FileExists(alt))
+            return true;
+        return false;
+    }
+
+    if (!Q_stricmp(ext, ".pcx") || !Q_stricmp(ext, ".tga") ||
+        !Q_stricmp(ext, ".wal") || !Q_stricmp(ext, ".jpg") ||
+        !Q_stricmp(ext, ".png")) {
+        static const char *const img_exts[] = { ".png", ".tga", ".jpg", ".dds", ".pcx", ".wal" };
+        for (size_t i = 0; i < q_countof(img_exts); i++) {
+            if (Q_concat(alt, sizeof(alt), stem, img_exts[i]) < sizeof(alt) &&
+                FS_FileExists(alt))
+                return true;
+        }
+
+        char hr4_base[MAX_QPATH];
+        if (Paintball2_BuildHr4Path(buffer, hr4_base, sizeof(hr4_base))) {
+            char hr4_stem[MAX_QPATH];
+            COM_StripExtension(hr4_stem, hr4_base, sizeof(hr4_stem));
+            static const char *const hr4_exts[] = { ".png", ".tga", ".jpg", ".dds" };
+            for (size_t i = 0; i < q_countof(hr4_exts); i++) {
+                if (Q_concat(alt, sizeof(alt), hr4_stem, hr4_exts[i]) < sizeof(alt) &&
+                    FS_FileExists(alt))
+                    return true;
+            }
+        }
+
+        if (!Q_strncasecmp(buffer, "players/", 8) && !Q_stricmp(ext, ".pcx")) {
+            if ((Q_concat(alt, sizeof(alt), stem, ".skin") < sizeof(alt) && FS_FileExists(alt)) ||
+                (Q_concat(alt, sizeof(alt), stem, ".skinlist") < sizeof(alt) && FS_FileExists(alt)))
+                return true;
+            size_t slen = strlen(stem);
+            if (slen > 2 && !Q_stricmp(stem + slen - 2, "_i")) {
+                stem[slen - 2] = '\0';
+                if (Q_concat(alt, sizeof(alt), stem, ".skin") < sizeof(alt) && FS_FileExists(alt))
+                    return true;
+            }
+        }
+    }
 
     return false;
 }
@@ -422,7 +475,8 @@ static int check_file_len(const char *path, size_t len, dltype_t type)
     if (*ext != '.' || !CL_CheckDownloadExtension(ext + 1))
         return Q_ERR_INVALID_PATH;
 
-    if (FS_FileExists(buffer))
+    if (FS_FileExists(buffer) ||
+        (Com_GameIsPaintball2() && pb2_asset_exists_locally(buffer, ext)))
         // it exists, no need to download
         return Q_ERR(EEXIST);
 
@@ -572,18 +626,22 @@ static void check_player(const char *name)
     len = Q_concat(fn, sizeof(fn), "players/", model, "/", skin, "_i.pcx");
     check_file_len(fn, len, DL_OTHER);
 
-    // dogtag
-    len = Q_concat(fn, sizeof(fn), "tags/", dogtag, ".pcx");
-    check_file_len(fn, len, DL_OTHER);
+    // dogtag (Quake II Rerelease only)
+    if (parse_dogtag && dogtag[0]) {
+        len = Q_concat(fn, sizeof(fn), "tags/", dogtag, ".pcx");
+        check_file_len(fn, len, DL_OTHER);
+    }
 
-    // sexed sounds
-    for (i = 0; i < precache_sexed_total; i++) {
-        j = precache_sexed_sounds[i];
-        p = cl.configstrings[cl.csr.sounds + j];
+    // sexed sounds (Paintball 2 ships a reduced non-lethal players/male/ sound set)
+    if (!Com_GameIsPaintball2()) {
+        for (i = 0; i < precache_sexed_total; i++) {
+            j = precache_sexed_sounds[i];
+            p = cl.configstrings[cl.csr.sounds + j];
 
-        if (*p == '*') {
-            len = Q_concat(fn, sizeof(fn), "players/", model, "/", p + 1);
-            check_file_len(fn, len, DL_OTHER);
+            if (*p == '*') {
+                len = Q_concat(fn, sizeof(fn), "players/", model, "/", p + 1);
+                check_file_len(fn, len, DL_OTHER);
+            }
         }
     }
 }
@@ -747,9 +805,24 @@ void CL_RequestNextDownload(void)
         }
 
         if (allow_download_textures->integer) {
-            for (i = 0; i < 6; i++) {
-                len = Q_concat(fn, sizeof(fn), "env/", cl.configstrings[CS_SKY], com_env_suf[i], ".tga");
-                check_file_len(fn, len, DL_OTHER);
+            char skyname[MAX_QPATH];
+            const char *raw_sky = cl.configstrings[CS_SKY];
+            if (Com_GameIsPaintball2()) {
+                Q_strlcpy(skyname, raw_sky, sizeof(skyname));
+                if (!Q_strncasecmp(skyname, "fog ", 4) || !Q_strncasecmp(skyname, "fogd ", 5)) {
+                    skyname[0] = '\0';
+                } else {
+                    char *sep = strpbrk(skyname, " \t");
+                    if (sep)
+                        *sep = '\0';
+                }
+                raw_sky = skyname;
+            }
+            if (raw_sky[0]) {
+                for (i = 0; i < 6; i++) {
+                    len = Q_concat(fn, sizeof(fn), "env/", raw_sky, com_env_suf[i], ".tga");
+                    check_file_len(fn, len, DL_OTHER);
+                }
             }
         }
 

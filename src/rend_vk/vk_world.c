@@ -1700,7 +1700,7 @@ static bool VK_World_DrawableFace(const mface_t *face)
         return false;
 
     surfflags_t flags = face->texinfo->c.flags;
-    if (flags & SURF_NODRAW)
+    if ((flags & SURF_NODRAW) && !(flags & SURF_SKY))
         return false;
 
     return true;

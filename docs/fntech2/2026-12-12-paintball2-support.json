@@ -1,0 +1,118 @@
+{
+  "record": "2026-12-12-paintball2-support",
+  "schema_version": 1,
+  "date": "2026-12-12",
+  "title": "Digital Paint: Paintball 2 standalone profile, SKM1+SKP skeletal baker, hr4/ texture pipeline, native HUD, OpenGL/Vulkan parity, and Build 48 verification",
+  "base_commit": "b53505f9",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "toolchain": "MSVC 19.50.35724 (VS 18 Insiders)",
+    "opengl_device": "Intel(R) Iris(R) Xe Graphics",
+    "vulkan_device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "audio": "OpenAL Soft WASAPI",
+    "architectures_built": ["x86", "x86_64"]
+  },
+  "retail_install": {
+    "edition": "Digital Paint: Paintball 2.0 Alpha Build 48 (paintball2_build048_full.exe, 2026-04-03)",
+    "base_game": "pball",
+    "native_module": "pball/gamex86.dll (Win32 x86, API v3) + dp_botlib.dll",
+    "file_count": 1929
+  },
+  "automated_tests": {
+    "win32_meson_passed": 14,
+    "win32_meson_total": 14,
+    "win32_werror": true,
+    "win64_meson_passed": 14,
+    "win64_meson_total": 14,
+    "python_suites_all_passed": true
+  },
+  "live_probes": [
+    {
+      "name": "paintball2_win32_dedicated_6map_sweep",
+      "arch": "x86",
+      "profile": "paintball2",
+      "module": "pball/gamex86.dll",
+      "maps": ["pb2dm1", "arenaball", "midnight2", "castle1", "hca_fort", "siegecastle"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "paintball2_win32_opengl_visual_and_skm",
+      "arch": "x86",
+      "profile": "paintball2",
+      "renderer": "opengl",
+      "protocol": 34,
+      "maps": ["arenaball", "castle1", "pb2dm1"],
+      "skm_player_verified": true,
+      "hr4_skybox_verified": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "paintball2_win32_vulkan_visual_and_skm",
+      "arch": "x86",
+      "profile": "paintball2",
+      "renderer": "vulkan",
+      "protocol": 34,
+      "maps": ["arenaball", "castle1"],
+      "surf_sky_nodraw_fix_verified": true,
+      "hr4_skybox_verified": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "paintball2_win32_proto34_demo_roundtrip",
+      "arch": "x86",
+      "profile": "paintball2",
+      "protocol": 34,
+      "demo_bytes": 8727,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "paintball2_interop_dirA_fntech2_vk_to_retail_paintball2_srv",
+      "arch": "x86",
+      "profile": "paintball2",
+      "renderer": "vulkan",
+      "protocol": 34,
+      "udp_port": 27922,
+      "peer": "E:\\Games\\Paintball2\\paintball2.exe (Build 48 dedicated)",
+      "spurious_downloads": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "paintball2_udp_proto34_fntech2_cli_to_fntech2_ded",
+      "arch": "x86",
+      "profile": "paintball2",
+      "renderer": "opengl",
+      "protocol": 34,
+      "udp_port": 27923,
+      "map": "castle1",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "paintball2_interop_dirB_retail_client_to_fntech2_ded",
+      "arch": "x86",
+      "profile": "paintball2",
+      "protocol": 34,
+      "udp_port": 27923,
+      "peer": "E:\\Games\\Paintball2\\paintball2.exe (Build 48 graphical client)",
+      "result": "blocked_on_host",
+      "reason": "Retail paintball2.exe spins inside Loading ref_pbgl.dll on this Windows 11 host without creating a window or reaching network initialization."
+    },
+    {
+      "name": "multi_profile_non_regression",
+      "profiles": ["q2", "q2-test", "q2re", "q1"],
+      "exit_code": 0,
+      "result": "pass"
+    }
+  ],
+  "open_limits": [
+    "Official Paintball 2 Build 48 ships 32-bit x86 pball/gamex86.dll (requires win32-dev on Windows; x64 builds require a 64-bit game module).",
+    "Interop Direction B (retail graphical paintball2.exe client -> fntech2.ded server) blocked on this Windows 11 host by retail ref_pbgl.dll startup spin; needs verification on a host where ref_pbgl.dll initializes cleanly.",
+    "Custom Paintball 2 .txt menus, client-side scoreboard/maplist/vote UI (PRINT_SCOREDATA/PINGDATA/MAPLISTDATA), 3D world flag indicators (PRINT_HUD_INFO), char_colors.tga color text rendering, and CS_SKY fog activation remain open."
+  ]
+}

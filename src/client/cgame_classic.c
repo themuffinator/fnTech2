@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/client.h"
 
 #include "common/cvar.h"
+#include "common/game_profile.h"
 #include "common/game3_convert.h"
 #include "common/game3_pmove.h"
 #include "common/utils.h"
@@ -53,6 +54,7 @@ static int max_stats;
 
 static cvar_t   *scr_centertime;
 static cvar_t   *scr_draw2d;
+static cvar_t   *cl_hudstyle;
 
 static cvar_t   *ch_scale;
 static cvar_t   *ch_x;
@@ -73,6 +75,7 @@ static void CGC_Init(void)
 
     scr_centertime = cgi.cvar("scr_centertime", "2.5", 0);
     scr_draw2d = cgi.cvar("scr_draw2d", "2", 0);
+    cl_hudstyle = cgi.cvar("cl_hudstyle", Com_GameIsPaintball2() ? "1" : "0", CVAR_ARCHIVE);
 
     ch_scale = cgi.cvar("ch_scale", "1", 0);
     ch_x = cgi.cvar("ch_x", "0", 0);
@@ -84,6 +87,7 @@ static void CGC_Init(void)
 static void CGC_Shutdown(void)
 {
     scr_draw2d = NULL;
+    cl_hudstyle = NULL;
     ch_scale = NULL;
     ch_x = NULL;
     ch_y = NULL;
@@ -209,6 +213,8 @@ static void HUD_DrawNumber(int x, int y, int color, int width, int value)
         width = 5;
 
     color &= 1;
+    if (Com_GameIsPaintball2())
+        color = 1; // Paintball 2 ships anum_0..9 / anum_minus only
 
     l = Q_scnprintf(num, sizeof(num), "%i", value);
     if (l > width)
@@ -751,6 +757,222 @@ static void SCR_ExecuteLayoutString(vrect_t hud_vrect, const char *s, int32_t pl
     ui_color = COLOR_WHITE;
 }
 
+/* Paintball 2 native HUD stat slots (from GPL Paintball 2 game/q_shared.h & client/cl_hud.c). */
+enum {
+    PB2_STAT_CO2_12G          = 1,
+    PB2_STAT_CO2_7OZ          = 2,
+    PB2_STAT_CO2_12OZ         = 3,
+    PB2_STAT_CO2_20OZ         = 4,
+    PB2_STAT_CO2BAR           = 5,
+    PB2_STAT_PB_MASK          = 6,
+    PB2_STAT_PB_HOPPER        = 7,
+    PB2_STAT_PB_BARREL        = 8,
+    PB2_STAT_PB_PAINTCOUNT    = 9,
+    PB2_STAT_PB_GRENADE       = 10,
+    PB2_STAT_OLD_PB_SMOKEGREN = 11,
+    PB2_STAT_GUNTEMP          = 12,
+    PB2_STAT_ALIVE_TEAM3      = 16,
+    PB2_STAT_ALIVE_TEAM4      = 17,
+    PB2_STAT_PB_TEAM1         = 18,
+    PB2_STAT_PB_TEAM2         = 19,
+    PB2_STAT_PB_TEAM3         = 20,
+    PB2_STAT_PB_TEAM4         = 21,
+    PB2_STAT_SCORE_TEAM1      = 22,
+    PB2_STAT_SCORE_TEAM2      = 23,
+    PB2_STAT_SCORE_TEAM3      = 24,
+    PB2_STAT_SCORE_TEAM4      = 25,
+    PB2_STAT_TIMELEFT         = 26,
+    PB2_STAT_ALIVE_TEAM1      = 27,
+    PB2_STAT_ALIVE_TEAM2      = 28,
+    PB2_STAT_STREAK           = 29,
+    PB2_STAT_ID               = 30,
+};
+
+static void PB2_SanitizeHudText(char *dst, size_t dst_size, const char *src, bool stop_at_backslash)
+{
+    size_t out = 0;
+    if (!dst_size)
+        return;
+    for (const unsigned char *p = (const unsigned char *)src; p && *p && out + 1 < dst_size; ) {
+        if (stop_at_backslash && *p == '\\')
+            break;
+        if (*p == 136) { // PB2 UCHAR_COLOR + 1 byte
+            p++;
+            if (*p) p++;
+            continue;
+        }
+        if (*p == 133 || *p == 134 || *p == 135) {
+            p++;
+            continue;
+        }
+        dst[out++] = (char)*p++;
+    }
+    dst[out] = '\0';
+}
+
+static const char *PB2_StatPic(const player_state_t *ps, int stat_idx)
+{
+    int pic = ps->stats[stat_idx];
+    if (pic <= 0 || pic >= csr->max_images)
+        return NULL;
+    const char *name = cgi.get_configstring(csr->images + pic);
+    return (name && name[0]) ? name : NULL;
+}
+
+static void HUD_DrawPaintball2(vrect_t hud_vrect, const player_state_t *ps)
+{
+    static int teamcount = 2;
+    static int old_guntemp = 0;
+    const int cx = hud_vrect.x + hud_vrect.width / 2;
+    const int cy = hud_vrect.y + hud_vrect.height / 2;
+    const int bottom = hud_vrect.y + hud_vrect.height;
+    const int right = hud_vrect.x + hud_vrect.width;
+    const int top = hud_vrect.y;
+    const char *picname;
+    char teamcolor = 'w';
+    bool has_co2 = false;
+
+    ui_color = COLOR_WHITE;
+
+    if ((picname = PB2_StatPic(ps, PB2_STAT_PB_MASK)) != NULL) {
+        DrawPic(cx - 44, bottom - 25, picname);
+
+        if (strlen(picname) > 5 && picname[5] != 'w') {
+            teamcolor = picname[5];
+            int x = cx - 159;
+            int y = bottom - 32;
+
+            if ((picname = PB2_StatPic(ps, PB2_STAT_CO2_12G)) != NULL) {
+                has_co2 = true;
+                DrawPic(x, y, picname);
+                x += 11;
+            }
+            if ((picname = PB2_StatPic(ps, PB2_STAT_CO2_7OZ)) != NULL) {
+                has_co2 = true;
+                DrawPic(x, y, picname);
+                x += 13;
+            }
+            if ((picname = PB2_StatPic(ps, PB2_STAT_CO2_12OZ)) != NULL) {
+                has_co2 = true;
+                DrawPic(x, y, picname);
+                x += 13;
+            }
+            if ((picname = PB2_StatPic(ps, PB2_STAT_CO2_20OZ)) != NULL) {
+                has_co2 = true;
+                DrawPic(x, y, picname);
+                x += 13;
+            }
+
+            x = cx - 160;
+            if ((picname = PB2_StatPic(ps, PB2_STAT_CO2BAR)) != NULL) {
+                DrawPic(x, bottom - 10, picname);
+            }
+
+            int guntemp = ps->stats[PB2_STAT_GUNTEMP];
+            if (guntemp > 0) {
+                int val = (guntemp + old_guntemp) / 2;
+                if (val > 100)
+                    val = 100;
+                int gy = bottom - 5;
+                int gx = x - 1;
+                cgi.SCR_DrawPic(gx + 2, gy + 1, (val * 110) / 100, 2,
+                                val > 98 ? "guntemp_flash" : "guntemp_fill");
+                cgi.SCR_DrawPic(gx, gy, 128, 4, "guntemp_border");
+                old_guntemp = val;
+            }
+
+            x = cx - 20;
+            y = bottom - 25;
+            if ((picname = PB2_StatPic(ps, PB2_STAT_PB_BARREL)) != NULL) {
+                DrawPic(x, y, picname);
+            }
+            if ((picname = PB2_StatPic(ps, PB2_STAT_PB_HOPPER)) != NULL) {
+                DrawPic(x, y, picname);
+            }
+
+            x += 22;
+            int paint = ps->stats[PB2_STAT_PB_PAINTCOUNT];
+            if (paint || has_co2) {
+                HUD_DrawNumber(x, y, 1, 3, paint);
+            }
+
+            if ((picname = PB2_StatPic(ps, PB2_STAT_PB_GRENADE)) != NULL) {
+                x += 54;
+                DrawPic(x, y, picname);
+            }
+            if ((picname = PB2_StatPic(ps, PB2_STAT_OLD_PB_SMOKEGREN)) != NULL) {
+                x += 54;
+                DrawPic(x, y, picname);
+            }
+        }
+    }
+
+    // Alive team counters
+    static const int alive_stats[4] = {
+        PB2_STAT_ALIVE_TEAM4, PB2_STAT_ALIVE_TEAM3,
+        PB2_STAT_ALIVE_TEAM2, PB2_STAT_ALIVE_TEAM1
+    };
+    int newcount = 0;
+    int ay = bottom - (8 * teamcount + 4 * (2 / max(1, teamcount)));
+    int ax = cx + 86;
+    for (int i = 0; i < 4; i++) {
+        if ((picname = PB2_StatPic(ps, alive_stats[i])) != NULL) {
+            DrawPic(ax, ay, picname);
+            ay += 8;
+            newcount++;
+        }
+    }
+    if (newcount > 0)
+        teamcount = newcount;
+
+    // Team scores
+    static const int team_icon_stats[4] = {
+        PB2_STAT_PB_TEAM1, PB2_STAT_PB_TEAM2, PB2_STAT_PB_TEAM3, PB2_STAT_PB_TEAM4
+    };
+    static const int team_score_stats[4] = {
+        PB2_STAT_SCORE_TEAM1, PB2_STAT_SCORE_TEAM2, PB2_STAT_SCORE_TEAM3, PB2_STAT_SCORE_TEAM4
+    };
+    int ty = bottom - 60;
+    for (int i = 0; i < 4; i++) {
+        if ((picname = PB2_StatPic(ps, team_icon_stats[i])) != NULL) {
+            DrawPic(right - 25, ty, picname);
+            HUD_DrawNumber(right - 80, ty, 1, 3, ps->stats[team_score_stats[i]]);
+            ty -= 30;
+        }
+    }
+
+    // Kills and streak
+    if (ps->stats[STAT_FRAGS] || teamcolor != 'w') {
+        int kx = right - 50;
+        int ky = top + 1;
+        HUD_DrawString(kx, ky, "Kills");
+        HUD_DrawNumber(kx - 11, ky + 8, 1, 3, ps->stats[STAT_FRAGS]);
+        HUD_DrawString(kx, ky + 30, "Streak");
+        HUD_DrawNumber(kx - 11, ky + 38, 1, 3, ps->stats[PB2_STAT_STREAK]);
+    }
+
+    // Crosshair target player ID
+    int id_cs = ps->stats[PB2_STAT_ID];
+    if (id_cs > 0 && id_cs < csr->end) {
+        char id_name[64];
+        PB2_SanitizeHudText(id_name, sizeof(id_name), cgi.get_configstring(id_cs), true);
+        if (id_name[0]) {
+            HUD_DrawCenterString(cx, cy - 32, id_name);
+        }
+    }
+
+    // Round / map time left
+    int time_cs = ps->stats[PB2_STAT_TIMELEFT];
+    if (time_cs > 0 && time_cs < csr->end) {
+        char timestr[64];
+        PB2_SanitizeHudText(timestr, sizeof(timestr), cgi.get_configstring(time_cs), false);
+        HUD_DrawString(right - 43, bottom - 28, "Time:");
+        if (timestr[0]) {
+            HUD_DrawString(right - 43, bottom - 20, timestr);
+        }
+    }
+}
+
 // The status bar is a small layout program that is based on the stats array
 static void draw_stats(vrect_t hud_vrect, int32_t playernum, const player_state_t *ps)
 {
@@ -758,6 +980,11 @@ static void draw_stats(vrect_t hud_vrect, int32_t playernum, const player_state_
         return;
     if (ps->stats[STAT_LAYOUTS] & LAYOUTS_HIDE_HUD)
         return;
+
+    if (Com_GameIsPaintball2() && (!cl_hudstyle || cl_hudstyle->integer != 0)) {
+        HUD_DrawPaintball2(hud_vrect, ps);
+        return;
+    }
 
     SCR_ExecuteLayoutString(hud_vrect, cgi.get_configstring(CS_STATUSBAR), playernum, ps);
 }
@@ -889,6 +1116,15 @@ static void CGC_DrawHUD (int32_t isplit, const cg_server_data_t *data, vrect_t h
 
 static void CGC_TouchPics(void)
 {
+    if (Com_GameIsPaintball2()) {
+        for (int j = 0; j < STAT_PICS; j++)
+            cgi.Draw_RegisterPic(sb_nums[1][j]);
+        cgi.Draw_RegisterPic("guntemp_fill");
+        cgi.Draw_RegisterPic("guntemp_flash");
+        cgi.Draw_RegisterPic("guntemp_border");
+        return;
+    }
+
     for (int i = 0; i < 2; i++) {
         for (int j = 0; j < STAT_PICS; j++)
             cgi.Draw_RegisterPic(sb_nums[i][j]);

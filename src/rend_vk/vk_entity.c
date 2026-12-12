@@ -11,6 +11,7 @@ Copyright (C) 2026
 #include "vk_ui.h"
 #include "vk_world.h"
 #include "common/aspect.h"
+#include "common/game_profile.h"
 #include "common/hash_map.h"
 #include "common/kmq2_script.h"
 #define JSMN_HEADER
@@ -20,6 +21,7 @@ Copyright (C) 2026
 #if USE_MD3
 #include "format/md3.h"
 #endif
+#include "format/skm.h"
 #include "format/sp2.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_model.h"
@@ -8079,6 +8081,125 @@ fail:
 }
 #endif
 
+static bool VK_Entity_LoadSKM(vk_model_t *model, const char *skm_path,
+                              const byte *raw, size_t len)
+{
+    skm_baked_t baked;
+    if (SKM_LoadBaked(skm_path, raw, len, &baked) < 0) {
+        return false;
+    }
+
+    const uint32_t num_frames = baked.num_frames;
+    const uint32_t num_meshes = baked.num_meshes;
+    if (!num_frames || !num_meshes) {
+        SKM_FreeBaked(&baked);
+        return false;
+    }
+
+#if USE_MD3
+    vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "SKM meshes");
+    vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
+        num_frames, sizeof(*model_bounds), "SKM model bounds");
+    if (!meshes || !model_bounds) {
+        free(meshes);
+        free(model_bounds);
+        SKM_FreeBaked(&baked);
+        return false;
+    }
+
+    for (uint32_t f = 0; f < num_frames; f++) {
+        VectorCopy(baked.frame_mins[f], model_bounds[f].mins);
+        VectorCopy(baked.frame_maxs[f], model_bounds[f].maxs);
+    }
+
+    for (uint32_t m = 0; m < num_meshes; m++) {
+        const skm_baked_mesh_t *sm = &baked.meshes[m];
+        vk_md2_t *mesh = &meshes[m];
+        const uint32_t num_verts = sm->num_verts;
+        const uint32_t num_indices = sm->num_tris * 3u;
+        size_t frame_vertices = 0;
+        size_t vector_components = 0;
+        size_t uv_components = 0;
+
+        if (!VK_Entity_ArrayBytes(num_frames, num_verts, &frame_vertices, "SKM frame vertices") ||
+            !VK_Entity_ArrayBytes(frame_vertices, 3, &vector_components, "SKM vectors") ||
+            !VK_Entity_ArrayBytes(num_verts, 2, &uv_components, "SKM UVs") ||
+            num_verts > UINT16_MAX) {
+            goto fail;
+        }
+
+        mesh->positions = VK_Entity_CallocArray(vector_components, sizeof(float), "SKM positions");
+        mesh->normals = VK_Entity_CallocArray(vector_components, sizeof(float), "SKM normals");
+        mesh->frame_radii = VK_Entity_CallocArray(num_frames, sizeof(float), "SKM frame radii");
+        mesh->frame_bounds = VK_Entity_CallocArray(num_frames, sizeof(*mesh->frame_bounds), "SKM mesh bounds");
+        mesh->uv = VK_Entity_CallocArray(uv_components, sizeof(float), "SKM UVs");
+        mesh->indices = VK_Entity_CallocArray(num_indices, sizeof(uint16_t), "SKM indices");
+        mesh->skins = sm->num_skins
+            ? VK_Entity_CallocArray(sm->num_skins, sizeof(qhandle_t), "SKM skins")
+            : NULL;
+        if (!mesh->positions || !mesh->normals || !mesh->frame_radii ||
+            !mesh->frame_bounds || !mesh->uv || !mesh->indices ||
+            (sm->num_skins && !mesh->skins)) {
+            goto fail;
+        }
+
+        mesh->num_frames = num_frames;
+        mesh->num_vertices = num_verts;
+        mesh->num_indices = num_indices;
+        mesh->num_skins = sm->num_skins;
+
+        for (uint32_t s = 0; s < sm->num_skins; s++) {
+            mesh->skins[s] = VK_UI_RegisterImage(sm->skin_names[s], IT_SKIN, IF_NONE);
+        }
+
+        for (uint32_t v = 0; v < num_verts; v++) {
+            mesh->uv[v * 2 + 0] = sm->tcoords[v][0];
+            mesh->uv[v * 2 + 1] = sm->tcoords[v][1];
+        }
+
+        for (uint32_t i = 0; i < num_indices; i++) {
+            mesh->indices[i] = (uint16_t)sm->indices[i];
+        }
+
+        for (uint32_t f = 0; f < num_frames; f++) {
+            vec3_t mins, maxs;
+            ClearBounds(mins, maxs);
+            size_t base = (size_t)f * (size_t)num_verts;
+            for (uint32_t v = 0; v < num_verts; v++) {
+                float *dst_pos = &mesh->positions[(base + v) * 3u];
+                float *dst_nrm = &mesh->normals[(base + v) * 3u];
+                VectorCopy(sm->positions[base + v], dst_pos);
+                VectorCopy(sm->normals[base + v], dst_nrm);
+                AddPointToBounds(dst_pos, mins, maxs);
+            }
+            mesh->frame_radii[f] = RadiusFromBounds(mins, maxs);
+            VectorCopy(mins, mesh->frame_bounds[f].mins);
+            VectorCopy(maxs, mesh->frame_bounds[f].maxs);
+        }
+    }
+
+    SKM_FreeBaked(&baked);
+    model->type = VK_MODEL_MD3;
+    model->md3.meshes = meshes;
+    model->md3.num_meshes = num_meshes;
+    model->md3.num_frames = num_frames;
+    model->md3.frame_bounds = model_bounds;
+    return true;
+
+fail:
+    for (uint32_t m = 0; m < num_meshes; m++) {
+        VK_Entity_FreeMd2Mesh(&meshes[m]);
+    }
+    free(meshes);
+    free(model_bounds);
+    SKM_FreeBaked(&baked);
+    return false;
+#else
+    SKM_FreeBaked(&baked);
+    return false;
+#endif
+}
+
 static bool VK_Entity_BuildQ1Alias(vk_model_t *model, q1_baked_alias_t *baked)
 {
     const uint32_t num_frames = baked->num_frames;
@@ -10165,8 +10286,26 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
         }
     }
 
+    char load_path[MAX_QPATH];
+    Q_strlcpy(load_path, normalized, sizeof(load_path));
     byte *raw = NULL;
-    int filelen = FS_LoadFile(normalized, (void **)&raw);
+    int filelen = Q_ERR(ENOENT);
+    if (Com_GameIsPaintball2()) {
+        const char *ext = COM_FileExtension(normalized);
+        if (ext && !Q_stricmp(ext, ".md2")) {
+            char skm_candidate[MAX_QPATH];
+            COM_StripExtension(skm_candidate, normalized, sizeof(skm_candidate));
+            if (Q_strlcat(skm_candidate, ".skm", sizeof(skm_candidate)) < sizeof(skm_candidate)) {
+                filelen = FS_LoadFile(skm_candidate, (void **)&raw);
+                if (raw) {
+                    Q_strlcpy(load_path, skm_candidate, sizeof(load_path));
+                }
+            }
+        }
+    }
+    if (!raw) {
+        filelen = FS_LoadFile(normalized, (void **)&raw);
+    }
     if (!raw) {
         if (filelen != Q_ERR(ENOENT)) {
             Com_EPrintf("Couldn't load %s: %s\n", normalized, Q_ErrorString(filelen));
@@ -10204,6 +10343,8 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
         } else if (ident == MD3_IDENT) {
             loaded = VK_Entity_LoadMD3(slot, raw, (size_t)filelen);
 #endif
+        } else if (ident == SKM_IDENT) {
+            loaded = VK_Entity_LoadSKM(slot, load_path, raw, (size_t)filelen);
         } else if (ident == Q1_MDL_IDENT) {
             loaded = VK_Entity_LoadQ1MDL(slot, raw, (size_t)filelen);
         } else if (ident == Q1_SPR_IDENT) {

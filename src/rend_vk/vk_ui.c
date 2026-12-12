@@ -12,9 +12,11 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_debug.h"
 
 #include "common/aspect.h"
+#include "common/game_profile.h"
 #include "renderer/dds.h"
 #include "renderer/image_codec.h"
 #include "format/pcx.h"
+#include "format/skm.h"
 #include "format/wal.h"
 #include "q1/q1_wad.h"
 #include "vk_ui2d_spv.h"
@@ -3166,6 +3168,29 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
     bool paletted = is_wal || is_pcx;
     char candidate[MAX_QPATH];
 
+    if (Com_GameIsPaintball2()) {
+        char hr4_base[MAX_QPATH];
+        if (Paintball2_BuildHr4Path(normalized_name, hr4_base, sizeof(hr4_base))) {
+            static const char *const hr4_exts[] = { ".png", ".tga", ".jpg", ".dds" };
+            for (size_t i = 0; i < q_countof(hr4_exts); ++i) {
+                Q_strlcpy(candidate, hr4_base, sizeof(candidate));
+                if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), hr4_exts[i])) {
+                    continue;
+                }
+                if (VK_UI_LoadRgbaFromFile(candidate, out_w, out_h, out_rgba, out_flags)) {
+                    int lw = max(1, *out_w / 4);
+                    int lh = max(1, *out_h / 4);
+                    Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);
+                    if (out_logical_w)
+                        *out_logical_w = lw;
+                    if (out_logical_h)
+                        *out_logical_h = lh;
+                    return true;
+                }
+            }
+        }
+    }
+
     // Match the GL renderer's default r_override_textures behavior: paletted
     // formats prefer 32-bit overrides in "png jpg tga dds" order before the
     // original file, and recover the original .wal/.pcx logical dimensions so
@@ -3183,6 +3208,8 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
                 int lw = *out_w;
                 int lh = *out_h;
                 VK_UI_ReadPalettedDimensions(normalized_name, is_wal, &lw, &lh);
+                if (Com_GameIsPaintball2())
+                    Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);
                 if (out_logical_w)
                     *out_logical_w = lw;
                 if (out_logical_h)
@@ -3194,10 +3221,14 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
 
     if (VK_UI_LoadRgbaFromFile(normalized_name, out_w, out_h, out_rgba,
                                out_flags)) {
+        int lw = *out_w;
+        int lh = *out_h;
+        if (Com_GameIsPaintball2())
+            Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);
         if (out_logical_w)
-            *out_logical_w = *out_w;
+            *out_logical_w = lw;
         if (out_logical_h)
-            *out_logical_h = *out_h;
+            *out_logical_h = lh;
         return true;
     }
 
@@ -3219,6 +3250,8 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
                 Q_stricmp(fallback_exts[i], ".pcx")) {
                 VK_UI_ReadPalettedDimensions(normalized_name, is_wal, &lw, &lh);
             }
+            if (Com_GameIsPaintball2())
+                Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);
             if (out_logical_w)
                 *out_logical_w = lw;
             if (out_logical_h)

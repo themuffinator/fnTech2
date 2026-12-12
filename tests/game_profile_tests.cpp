@@ -170,15 +170,16 @@ bool WriteZipFile(const stdfs::path &path, const std::vector<std::pair<std::stri
 
 int test_catalog_and_titles()
 {
-    CHECK(Com_GameProfileCount() == 9);
-    CHECK(Com_GameManagerProfileCount() == 9);
-    CHECK(Com_GameManagerTitleCount() == 7);
-    CHECK(Com_GameProfileByIndex(9) == nullptr);
+    CHECK(Com_GameProfileCount() == 10);
+    CHECK(Com_GameManagerProfileCount() == 10);
+    CHECK(Com_GameManagerTitleCount() == 8);
+    CHECK(Com_GameProfileByIndex(10) == nullptr);
     CHECK(Com_GameProfileById(FNTECH2_PROFILE_INVALID) == nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE2) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_AQTION) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_DDAY) != nullptr);
+    CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_PAINTBALL2) != nullptr);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2) == 3);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2_RERELEASE) == 1);
@@ -186,6 +187,7 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_TFOL) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_AQTION) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_DDAY) == 1);
+    CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_PAINTBALL2) == 1);
 
     const fntech2_game_profile_t *q1 = Com_FindGameProfile("q1");
     CHECK(q1 != nullptr && q1->id == FNTECH2_PROFILE_Q1);
@@ -254,6 +256,16 @@ int test_catalog_and_titles()
     CHECK(Com_FindGameProfile("DDayNormandy") == dday);
     CHECK(Com_FindGameProfile("normandy") == dday);
 
+    const fntech2_game_profile_t *pb2 = Com_FindGameProfile("paintball2");
+    CHECK(pb2 != nullptr && pb2->id == FNTECH2_PROFILE_PAINTBALL2);
+    CHECK(pb2->module_abi == FNTECH2_MODULE_ABI_PAINTBALL2);
+    CHECK(std::strcmp(pb2->base_game, "pball") == 0);
+    CHECK(pb2->discovery_mode == FNTECH2_DISCOVERY_EXPLICIT);
+    CHECK(std::strcmp(pb2->retail_win_module, "gamex86.dll") == 0);
+    CHECK(Com_FindGameProfile("pb2") == pb2);
+    CHECK(Com_FindGameProfile("pball") == pb2);
+    CHECK(Com_FindGameProfile("DPBall") == pb2);
+
     CHECK(Com_FindGameProfile(nullptr) == nullptr);
     CHECK(Com_FindGameProfile("") == nullptr);
     CHECK(Com_FindGameProfile("q3") == nullptr);
@@ -271,6 +283,7 @@ int test_module_and_archive_policies()
     const fntech2_game_profile_t *tfol = Com_FindGameProfile("tfol");
     const fntech2_game_profile_t *aqtion = Com_FindGameProfile("aqtion");
     const fntech2_game_profile_t *dday = Com_FindGameProfile("dday");
+    const fntech2_game_profile_t *pb2 = Com_FindGameProfile("paintball2");
 
     // Native module naming strictly per profile & host architecture
     CHECK(Com_GameManagerNativeModuleFilename(q2, "x86", ".dll", 0, name, sizeof(name)));
@@ -327,6 +340,13 @@ int test_module_and_archive_policies()
     CHECK(Com_GameManagerSupportsRetailNativeModule(dday, "x86_64", ".so"));
     CHECK(Com_GameManagerSupportsRetailNativeModule(dday, "aarch64", ".dylib"));
 
+    CHECK(Com_GameManagerNativeModuleFilename(pb2, "x86", ".dll", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "gamex86.dll") == 0);
+    CHECK(Com_GameManagerNativeModuleFilename(pb2, "x86_64", ".dll", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "gamex86_64.dll") == 0);
+    CHECK(Com_GameManagerSupportsRetailNativeModule(pb2, "x86", ".dll"));
+    CHECK(!Com_GameManagerSupportsRetailNativeModule(pb2, "x86_64", ".dll"));
+
     CHECK(Com_GameManagerSupportsRetailNativeModule(q1, "x86", ".dll"));
     CHECK(Com_GameManagerSupportsRetailNativeModule(q1, "x86_64", ".dll"));
     CHECK(Com_GameManagerSupportsRetailNativeModule(q1, "x86_64", ".so"));
@@ -358,6 +378,11 @@ int test_module_and_archive_policies()
     CHECK(Com_GameManagerAllowsPak(dday, "dday.pkz"));
     CHECK(!Com_GameManagerAllowsPak(dday, "pak0.pk3"));
     CHECK(!Com_GameManagerAllowsPak(dday, "Q2Game.kpf"));
+
+    CHECK(Com_GameManagerAllowsPak(pb2, "pak0.pak"));
+    CHECK(Com_GameManagerAllowsPak(pb2, "pball.pkz"));
+    CHECK(!Com_GameManagerAllowsPak(pb2, "pak0.pk3"));
+    CHECK(!Com_GameManagerAllowsPak(pb2, "Q2Game.kpf"));
 
     // KMQuake2 archive precedence: pak0.pak < pak0.pk3 < pak1.pk3 < custom.pak < pak3_deck.pk3
     CHECK(Com_GameManagerComparePaks(tfol, "pak0.pak", "pak0.pk3") < 0);
@@ -432,6 +457,17 @@ int test_module_and_archive_policies()
     CHECK(!Com_GameProfileAllowsProtocol(dday, 1038));
     CHECK(!Com_GameProfileAllowsProtocol(dday, 2022));
     CHECK(!Com_GameProfileAllowsProtocol(dday, 2023));
+
+    CHECK(pb2->preferred_protocol == 34);
+    CHECK(Com_GameProfileAllowsProtocol(pb2, 26));
+    CHECK(Com_GameProfileAllowsProtocol(pb2, 34));
+    CHECK(Com_GameProfileAllowsProtocol(pb2, 35));
+    CHECK(Com_GameProfileAllowsProtocol(pb2, 36));
+    CHECK(!Com_GameProfileAllowsProtocol(pb2, 25));
+    CHECK(!Com_GameProfileAllowsProtocol(pb2, 57));
+    CHECK(!Com_GameProfileAllowsProtocol(pb2, 1038));
+    CHECK(!Com_GameProfileAllowsProtocol(pb2, 2022));
+    CHECK(!Com_GameProfileAllowsProtocol(pb2, 2023));
     return 0;
 }
 
@@ -685,6 +721,59 @@ int test_marker_probing_and_detection()
     }
     CHECK(Com_ProbeGameProfileMarkers(dir_bad_dday.u8string().c_str()) == FNTECH2_MARKER_UNRECOGNIZED_PAK);
 
+    // 19. Standalone Paintball 2 via loose pball/ layout (matching official Build 48 + empty baseq2/)
+    const stdfs::path dir_pb2_loose = tmp_root / "pb2_loose";
+    stdfs::create_directories(dir_pb2_loose / "baseq2", ec);
+    stdfs::create_directories(dir_pb2_loose / "pball" / "maps", ec);
+    {
+        std::ofstream gs(dir_pb2_loose / "baseq2" / "gamespy.txt", std::ios::binary);
+        gs << "gamespy\n";
+        std::ofstream bsp(dir_pb2_loose / "pball" / "maps" / "pb2dm1.bsp", std::ios::binary);
+        bsp << "IBSP";
+    }
+    CHECK(Com_ProbeGameProfileMarkers(dir_pb2_loose.u8string().c_str()) == FNTECH2_MARKER_PAINTBALL2);
+    std::string pb2_str = dir_pb2_loose.u8string();
+    det_in.base_path = pb2_str.c_str();
+    const fntech2_detection_result_t det_pb2 = Com_DetectGameProfile(&det_in);
+    CHECK(det_pb2.status == FNTECH2_DETECTION_OK);
+    CHECK(det_pb2.evidence == FNTECH2_EVIDENCE_BASE_PATH);
+    CHECK(det_pb2.profile != nullptr && det_pb2.profile->id == FNTECH2_PROFILE_PAINTBALL2);
+
+    // 20. Standalone Paintball 2 via pball/pak0.pak
+    const stdfs::path dir_pb2_pak = tmp_root / "pb2_pak";
+    CHECK(WritePakFile(dir_pb2_pak / "pball" / "pak0.pak", {
+        { "maps/arenaball.bsp", "IBSP" },
+        { "pics/mask_r.tga", "TGA" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_pb2_pak.u8string().c_str()) == FNTECH2_MARKER_PAINTBALL2);
+
+    // 21. Classic Quake II retail + pball/ mod folder must remain q2 (not ambiguous)
+    const stdfs::path dir_q2_with_pb2_mod = tmp_root / "q2_with_pb2_mod";
+    CHECK(WritePakFile(dir_q2_with_pb2_mod / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/base1.bsp", "IBSP" },
+        { "maps/boss1.bsp", "IBSP" },
+    }));
+    stdfs::create_directories(dir_q2_with_pb2_mod / "pball" / "maps", ec);
+    {
+        std::ofstream bsp(dir_q2_with_pb2_mod / "pball" / "maps" / "pb2dm1.bsp", std::ios::binary);
+        bsp << "IBSP";
+    }
+    CHECK(Com_ProbeGameProfileMarkers(dir_q2_with_pb2_mod.u8string().c_str()) == FNTECH2_MARKER_Q2);
+
+    // 22. Mixed standalone dday/ + pball/ (no baseq2/) must report BOTH -> AMBIGUOUS
+    const stdfs::path dir_dday_pb2 = tmp_root / "dday_and_pb2";
+    CHECK(WritePakFile(dir_dday_pb2 / "dday" / "pak0.pak", {
+        { "maps/dday1.bsp", "IBSP" },
+    }));
+    stdfs::create_directories(dir_dday_pb2 / "pball" / "pics", ec);
+    {
+        std::ofstream pic(dir_dday_pb2 / "pball" / "pics" / "mask_r.tga", std::ios::binary);
+        pic << "TGA";
+    }
+    CHECK(Com_ProbeGameProfileMarkers(dir_dday_pb2.u8string().c_str()) ==
+          (FNTECH2_MARKER_DDAY | FNTECH2_MARKER_PAINTBALL2));
+
     // 23. Retail Quake 1 via id1/pak0.pak (with gfx.wad + progs.dat)
     const stdfs::path dir_q1_pak = tmp_root / "q1_pak";
     CHECK(WritePakFile(dir_q1_pak / "id1" / "pak0.pak", {
@@ -759,6 +848,12 @@ int test_resolution_and_immutability()
     CHECK(Com_ResolveGameProfileRequest("dday-normandy", 0, false, &resolved, err, sizeof(err)));
     CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_DDAY);
 
+    CHECK(Com_ResolveGameProfileRequest("paintball2", 1, true, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_PAINTBALL2);
+
+    CHECK(Com_ResolveGameProfileRequest("pb2", 0, false, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_PAINTBALL2);
+
     CHECK(Com_ResolveGameProfileRequest("q1", 1, true, &resolved, err, sizeof(err)));
     CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_Q1);
 
@@ -773,6 +868,7 @@ int test_resolution_and_immutability()
     CHECK(std::strstr(err, "tfol") != nullptr);
     CHECK(std::strstr(err, "aqtion") != nullptr);
     CHECK(std::strstr(err, "dday") != nullptr);
+    CHECK(std::strstr(err, "paintball2") != nullptr);
 
     Com_ResetGameProfileForTests();
     CHECK(!Com_GameProfileIsActivated());
@@ -809,9 +905,18 @@ int test_resolution_and_immutability()
     CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_dday.cfg") == 0);
     Com_ResetGameProfileForTests();
 
+    CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_PAINTBALL2, err, sizeof(err)));
+    CHECK(Com_GameIsPaintball2());
+    CHECK(!Com_GameIsQ2());
+    CHECK(!Com_GameIsDDay());
+    CHECK(!Com_GameIsBlendo());
+    CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_paintball2.cfg") == 0);
+    Com_ResetGameProfileForTests();
+
     CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_Q1, err, sizeof(err)));
     CHECK(Com_GameIsQ1());
     CHECK(!Com_GameIsQ2());
+    CHECK(!Com_GameIsPaintball2());
     CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_q1.cfg") == 0);
     Com_ResetGameProfileForTests();
     return 0;
@@ -898,6 +1003,6 @@ int main()
     if (test_resolution_and_immutability() != 0) return 1;
     if (test_binary_arch_probing() != 0) return 1;
 
-    std::printf("game_profile_tests: PASS (9 profiles, 7 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
+    std::printf("game_profile_tests: PASS (10 profiles, 8 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
     return 0;
 }

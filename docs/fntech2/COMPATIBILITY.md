@@ -1,7 +1,7 @@
 # fnTech2 compatibility ledger
 
-All nine registered profiles (`q1`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-`gravitybone`, `tfol`, `aqtion`, `dday`) are accessible in every build.
+All ten registered profiles (`q1`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`) are accessible in every build.
 Experimental status describes incomplete compatibility evidence, not a startup
 restriction.
 Native-module architecture requirements (32-bit x86 vs 64-bit x64) and every
@@ -24,6 +24,7 @@ immutable startup profiles:
 | Thirty Flights of Loving (2012 Blendo Games / KMQuake2) | `tfol` (`thirtyflightsofloving`) | ABI-verified (Win64 x64 59-import probe DLL + unit tests + launcher discovery). Awaiting live retail TFoL asset & campaign verification against a user-supplied installation. |
 | AQtion (Action Quake 2 Standalone / Steam App `1978800`) | `aqtion` (`aq2`, `action`) | Playable (Win64 `gamex86_64.dll` & Win32 `gamex86.dll` via AQ2-TNG ABI). Live-verified standalone `action/` `base_game` on Win64 & Win32 OpenGL, `action/win64/` subfolder lookup, `teamplay 1` menu, `aq2rtx.pkz` MD3 viewmodels, and Win64 Protocol `36` MP; Steam AQtion content pack & Vulkan re-check remain `PARTIAL`. |
 | D-Day: Normandy (Standalone WWII Q2PRO FPS) | `dday` (`dday-normandy`, `normandy`) | Playable (Win64 `gamex86_64.dll` / `.real.dll` & Win32 `gamex86.dll` via `InFerYes/dday` ABI). Live-verified standalone `dday/` `base_game` on Win64 OpenGL & native Vulkan and Win32 OpenGL, `dday/ents/*.ent` & `dday/motd.txt` scoped CWD loading, Team & Class menus, and Win64 Protocol `36` MP; full upstream `DDaynormandyFPS` asset pack & public servers remain `PARTIAL`. |
+| Digital Paint: Paintball 2 (Standalone Q2 FPS) | `paintball2` (`pb2`, `pball`, `dpball`) | Playable (Win32 x86 official Build 48 `pball\gamex86.dll` + `dp_botlib.dll`). Live-verified standalone `pball/` `base_game` on OpenGL & native Vulkan (`arenaball`, `castle1`, `pb2dm1`, 6-map ded sweep), SKM1+SKP multi-mesh skeletal players & weapons, `hr4/` textures & HD skyboxes, native Paintball 2 HUD, Protocol `34` `.dm2` demos, and live Protocol `34` retail server interop (Direction A); retail graphical client Direction B & custom `.txt` menus/scoreboard UI remain `PARTIAL`. |
 
 **Full unified compatibility across all four initial profiles is not yet
 complete** (`q2-test` has closed its profile gates on Windows x86, while `q2`,
@@ -56,6 +57,31 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-12 (Digital Paint: Paintball 2 `paintball2` standalone support)**:
+  Registered the `paintball2` profile (`base_game = "pball"`, aliases
+  `pb2`/`pball`/`dpball`, Win32 x86 official Build 48 `pball\gamex86.dll` +
+  `dp_botlib.dll`, Protocol `34` preferred with `36` supported, `10 Hz`
+  default `sv_fps`, `configs/default.cfg`, `fntech2_paintball2.cfg`, and
+  launcher discovery + paintball splat emblem). Implemented the shared
+  bounds-checked SKM1+SKP skeletal model baker (`inc/format/skm.h`,
+  `src/common/skm.c`, `tests/skm_tests.c`) with multi-mesh `pb2{r,b,p,y}.skin`
+  team skins and `.skinlist` support, Paintball 2 `hr4/` 4× texture lookup and
+  logical dimension overrides, OpenGL + Vulkan SKM & skybox parity (including
+  stripping Paintball 2's `CS_SKY` fog suffix and honoring `SURF_SKY | SURF_NODRAW`
+  sky portals in Vulkan `vk_world.c`), `game3_proxy` scoped `basedir` CWD
+  guard, `build = "48"` userinfo, upstream-clean `TE_PAINT_GRENADE` (`123`) /
+  `TE_DEBUG_LINE` (`124`) interception, Paintball 2 format-code stripping &
+  binary print handling, zero-spurious-download remote asset checks, and the
+  native Paintball 2 HUD (`HUD_DrawPaintball2()`). Verified clean `win32-dev`
+  (`-Dwerror=true`) and `win64-dev` builds (`14/14` Meson tests each), 6-map
+  Win32 dedicated sweep, OpenGL & Vulkan parity against official Build 48
+  `E:\Games\Paintball2`, Protocol `34` `.dm2` demo round-trip, live Interop
+  Direction A (fnTech2 Vulkan → retail `paintball2.exe` Build 48 dedicated
+  server, `0` spurious downloads), `fntech2.exe` ↔ `fntech2.ded.exe` UDP
+  Protocol `34`, and `q2`/`q2-test`/`q2re`/`q1` non-regression
+  ([record](2026-12-12-paintball2-support.md)). Interop Direction B (retail
+  graphical `paintball2.exe` client blocked on this host inside `ref_pbgl.dll`)
+  and Paintball 2 custom `.txt` menus/scoreboard UI remain open.
 - **2026-12-12 (Retail Quake 1 `q1` full support & OpenGL/Vulkan parity)**:
   Registered the `q1` profile (`base_game = "id1"`, aliases
   `quake`/`quake1`/`id1`, Steam App `2310`, `fntech2_q1.cfg`, QuakeC v6
@@ -296,3 +322,14 @@ unresolved regressions.
 | Native module ABI (`gamex86_64.dll` / `.real.dll` / `gamex86.dll` via `game3_proxy`) | Build (x64/x86) + Live | `PASS` | Real compiled GPL `InFerYes/dday` `gamex86_64.dll` (Win64), `gamex86_64.real.dll` fallback, and `gamex86.dll` (Win32) executed cleanly with `10 Hz` default `sv_fps` and scoped `basedir` CWD (`dday/ents/*.ent`, `dday/motd.txt`) in [2026-12-12 D-Day support](2026-12-12-dday-support.md). |
 | Wire protocol (`36` Q2PRO / `35` / `34`) & multiplayer interop | Live + Interop | `PARTIAL` | Live Win64 dedicated server (`UDP 27988`, `gamedir = dday`, Protocol `36`) ↔ Win64 client connection, Axis Infantry join, live chat, and `0` redundant `FS_Restart` verified in [2026-12-12 D-Day support](2026-12-12-dday-support.md). Public D-Day server interop remains open. |
 | Rendering (OpenGL & Vulkan), HUD, menus & audio | Live | `PARTIAL` | Win64 OpenGL & native Vulkan parity (`q2dm1`, `D-DAY: NORMANDY` Team & Class menus, `dday/motd.txt`, live HUD), Win32 OpenGL (`base1` + `bots 2`), and OpenAL Soft WASAPI verified in [2026-12-12 D-Day support](2026-12-12-dday-support.md). Full upstream standalone `DDaynormandyFPS` WWII asset pack verification remains open. |
+
+## Digital Paint: Paintball 2 (`paintball2`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, `pball/` marker probing & startup profile isolation | Unit + Fixture + Live | `PASS` | `paintball2` profile catalog, loose & `.pak`/`.pkz` `pball/` probing without colliding with classic Q2+`pball/` installs, mixed standalone ambiguity rejection, `fntech2_paintball2.cfg` isolation, and `fntech2-launcher` discovery & emblem verified in `game_profile_tests`, `launcher_core_tests`, and [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). |
+| Standalone `pball/` filesystem, `hr4/` textures & SKM1+SKP assets | Unit + Fixture + Live | `PASS` | `configs/default.cfg`, dynamic `maps/*.bsp` `mapdb` fallback, bounds-checked SKM1+SKP baker (`skm_tests` including truncated/cyclic/bad-magic rejection), `pb2{r,b,p,y}.skin`, `.skinlist`, and `hr4/` 4× logical dimension scaling verified on official Build 48 `E:\Games\Paintball2` in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). |
+| Native module ABI (`pball\gamex86.dll` + `dp_botlib.dll` via `game3_proxy`) | Build (x86) + Live | `PASS` | Official Build 48 32-bit x86 `gamex86.dll` + `dp_botlib.dll` (`54` CMDlist entries, `13` rotation maps, `.ent` overrides, scoped `basedir` CWD, `10 Hz` default `sv_fps`, `build=48`) verified across a 6-map dedicated sweep and live play with `DPBot01..04` in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). |
+| Wire protocol (`34` PB2 extensions) & retail multiplayer interop | Live + Interop | `PARTIAL` | Interop Direction A (fnTech2 Win32 Vulkan → retail `paintball2.exe` Build 48 dedicated server on UDP `27922`, Protocol `34`, `0` spurious downloads) and `fntech2.exe` ↔ `fntech2.ded.exe` UDP `27923` Protocol `34` verified in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). Interop Direction B (retail graphical `paintball2.exe` client → `fntech2.ded`) blocked on this host inside retail `ref_pbgl.dll` startup. |
+| Demo playback & recording (`.dm2`, Protocol `34`) | Fixture + Live | `PASS` | Protocol `34` `record` → `stop` → `demo` round-trip (`8,727 B` `pb2_test.dm2`) verified on `arenaball` in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). |
+| Rendering (OpenGL & Vulkan SKM/skybox parity), HUD, menus & audio | Live | `PARTIAL` | OpenGL & native Vulkan visual parity (`arenaball`, `castle1`, `pb2dm1`, `1024×1024` `env/hr4/*.jpg` skyboxes with `CS_SKY` fog-suffix stripping and Vulkan `SURF_SKY \| SURF_NODRAW` portal fix, 7-mesh SKM1+SKP team players & weapons, native Paintball 2 HUD, OpenAL Soft WASAPI) verified in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). Custom Paintball 2 `.txt` menus, scoreboard/vote UI, 3D world flag indicators, `char_colors.tga` colored text, and `CS_SKY` fog activation remain open. |

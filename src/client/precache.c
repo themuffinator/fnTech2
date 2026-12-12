@@ -21,6 +21,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 //
 
 #include "client.h"
+#include "common/game_profile.h"
+#include "format/skm.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -182,6 +184,7 @@ void CL_LoadClientinfo(clientinfo_t *ci, const char *s)
     bool        parse_dogtag = cls.serverProtocol == PROTOCOL_VERSION_RERELEASE;
 
     CL_ParsePlayerSkin(ci->name, model_name, skin_name, dogtag_name, parse_dogtag, s);
+    ci->skm_skinnum = -1;
 
     // model file
     Q_concat(model_filename, sizeof(model_filename),
@@ -193,40 +196,65 @@ void CL_LoadClientinfo(clientinfo_t *ci, const char *s)
         ci->model = R_RegisterModel(model_filename);
     }
 
+    if (Com_GameIsPaintball2()) {
+        char skm_skinfile[MAX_QPATH];
+        Q_concat(skm_skinfile, sizeof(skm_skinfile),
+                 "players/", model_name, "/", skin_name, ".skin");
+        if (!FS_FileExists(skm_skinfile) && Q_stricmp(model_name, "male")) {
+            strcpy(model_name, "male");
+            strcpy(model_filename, "players/male/tris.md2");
+            ci->model = R_RegisterModel(model_filename);
+            Q_concat(skm_skinfile, sizeof(skm_skinfile),
+                     "players/male/", skin_name, ".skin");
+        }
+        if (!FS_FileExists(skm_skinfile)) {
+            strcpy(skin_name, "pb2b");
+            Q_concat(skm_skinfile, sizeof(skm_skinfile),
+                     "players/", model_name, "/pb2b.skin");
+        }
+        if (FS_FileExists(skm_skinfile)) {
+            int slot = SKM_Paintball2TeamSkinIndex(skin_name);
+            ci->skm_skinnum = slot >= 0 ? slot : 0;
+            ci->skin = 0;
+        }
+    }
+
     // skin file
-    Q_concat(skin_filename, sizeof(skin_filename),
-             "players/", model_name, "/", skin_name, ".pcx");
-    ci->skin = R_RegisterSkin(skin_filename);
-
-    // if we don't have the skin and the model was female,
-    // see if athena skin exists
-    if (!ci->skin && !Q_stricmp(model_name, "female")) {
-        strcpy(skin_name, "athena");
-        strcpy(skin_filename, "players/female/athena.pcx");
-        ci->skin = R_RegisterSkin(skin_filename);
-    }
-
-    // if we don't have the skin and the model wasn't male,
-    // see if the male has it (this is for CTF's skins)
-    if (!ci->skin && Q_stricmp(model_name, "male")) {
-        // change model to male
-        strcpy(model_name, "male");
-        strcpy(model_filename, "players/male/tris.md2");
-        ci->model = R_RegisterModel(model_filename);
-
-        // see if the skin exists for the male model
+    if (ci->skm_skinnum < 0) {
         Q_concat(skin_filename, sizeof(skin_filename),
-                 "players/male/", skin_name, ".pcx");
+                 "players/", model_name, "/", skin_name, ".pcx");
         ci->skin = R_RegisterSkin(skin_filename);
-    }
 
-    // if we still don't have a skin, it means that the male model
-    // didn't have it, so default to grunt
-    if (!ci->skin) {
-        // see if the skin exists for the male model
-        strcpy(skin_name, "grunt");
-        strcpy(skin_filename, "players/male/grunt.pcx");
-        ci->skin = R_RegisterSkin(skin_filename);
+        // if we don't have the skin and the model was female,
+        // see if athena skin exists
+        if (!ci->skin && !Q_stricmp(model_name, "female")) {
+            strcpy(skin_name, "athena");
+            strcpy(skin_filename, "players/female/athena.pcx");
+            ci->skin = R_RegisterSkin(skin_filename);
+        }
+
+        // if we don't have the skin and the model wasn't male,
+        // see if the male has it (this is for CTF's skins)
+        if (!ci->skin && Q_stricmp(model_name, "male")) {
+            // change model to male
+            strcpy(model_name, "male");
+            strcpy(model_filename, "players/male/tris.md2");
+            ci->model = R_RegisterModel(model_filename);
+
+            // see if the skin exists for the male model
+            Q_concat(skin_filename, sizeof(skin_filename),
+                     "players/male/", skin_name, ".pcx");
+            ci->skin = R_RegisterSkin(skin_filename);
+        }
+
+        // if we still don't have a skin, it means that the male model
+        // didn't have it, so default to grunt
+        if (!ci->skin) {
+            // see if the skin exists for the male model
+            strcpy(skin_name, "grunt");
+            strcpy(skin_filename, "players/male/grunt.pcx");
+            ci->skin = R_RegisterSkin(skin_filename);
+        }
     }
 
     // weapon file
@@ -257,8 +285,9 @@ void CL_LoadClientinfo(clientinfo_t *ci, const char *s)
         return;
 
     // must have loaded all data types to be valid
-    if (!ci->skin || !ci->model || !ci->weaponmodel[0]) {
+    if ((!ci->skin && ci->skm_skinnum < 0) || !ci->model || !ci->weaponmodel[0]) {
         ci->skin = 0;
+        ci->skm_skinnum = -1;
         ci->icon_name[0] = 0;
         ci->model = 0;
         ci->weaponmodel[0] = 0;
@@ -381,6 +410,8 @@ void CL_SetSky(void)
     float       rotate = 0;
     int         autorotate = 1;
     vec3_t      axis;
+    char        skyname[MAX_QPATH];
+    const char  *raw_sky = cl.configstrings[CS_SKY];
 
     if (cl.csr.extended)
         sscanf(cl.configstrings[CS_SKYROTATE], "%f %d", &rotate, &autorotate);
@@ -393,7 +424,24 @@ void CL_SetSky(void)
         VectorClear(axis);
     }
 
-    R_SetSky(cl.configstrings[CS_SKY], rotate, autorotate, axis);
+    if (Com_GameIsPaintball2()) {
+        /* Paintball 2 packs fog parameters after the skybox name in CS_SKY
+         * (e.g. "pbsky4 fogd 0 0 0 0" or "fogd 0.5 0.5 0.5 0.002"). Strip
+         * the fog suffix so OpenGL and Vulkan load env/<sky><suf>.{jpg,tga,png}. */
+        Q_strlcpy(skyname, raw_sky, sizeof(skyname));
+        if (!Q_strncasecmp(skyname, "fog ", 4) || !Q_strncasecmp(skyname, "fogd ", 5)) {
+            Q_strlcpy(skyname, "unit1_", sizeof(skyname));
+        } else {
+            char *sep = strpbrk(skyname, " \t");
+            if (sep)
+                *sep = '\0';
+            if (!skyname[0])
+                Q_strlcpy(skyname, "unit1_", sizeof(skyname));
+        }
+        raw_sky = skyname;
+    }
+
+    R_SetSky(raw_sky, rotate, autorotate, axis);
 }
 
 /*
@@ -763,7 +811,8 @@ void CL_PrepRefresh(void)
         CL_LoadClientinfo(&cl.clientinfo[i], name);
     }
 
-    CL_LoadClientinfo(&cl.baseclientinfo, "unnamed\\male/grunt\\default");
+    CL_LoadClientinfo(&cl.baseclientinfo,
+                      Com_GameIsPaintball2() ? "unnamed\\male/pb2b\\default" : "unnamed\\male/grunt\\default");
 
     // set sky textures and speed
     CL_SetSky();
@@ -861,7 +910,7 @@ static void update_configstring(int index)
         return;
     }
 
-    if (index == CS_SKYROTATE || index == CS_SKYAXIS) {
+    if (index == CS_SKY || index == CS_SKYROTATE || index == CS_SKYAXIS) {
         CL_SetSky();
         return;
     }

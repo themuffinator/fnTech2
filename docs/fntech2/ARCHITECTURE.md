@@ -59,6 +59,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | `tfol` | `thirtyflightsofloving`, `thirty-flights-of-loving`, `thirtyflights` | `baseq2` | Steam App `214700` / local | KMQuake2 ABI (loopback `1038`, SP-only) | KMQuake2 0.20 `GetGameAPI` v3, 59 imports (`kmq2gamex86.dll` x86 / `kmq2gamex64.{dll,so,dylib}` x64) |
 | `aqtion` | `aq2`, `action`, `actionquake2` | `action` | Steam App `1978800` / local | Q2PRO `36`, R1Q2 `35`, Vanilla `34`, `26`–`34` demos | Classic `GetGameAPI` v3 (`gamex86_64`/`gamex64`/`gamex86` in `action/` or `action/<platform>/`, x64/x86) |
 | `dday` | `dday-normandy`, `ddaynormandy`, `normandy` | `dday` | Explicit (`-1`) / local | Q2PRO `36`, R1Q2 `35`, Vanilla `34`, `26`–`34` demos | Classic `GetGameAPI` v3 (`gamex86_64`/`gamex86` + `.real` fallback in `dday/` or `dday/<platform>/`, x64/x86) |
+| `paintball2` | `pb2`, `pball`, `dpball` | `pball` | Explicit (`-1`) / local | Vanilla `34` (PB2 extensions), Q2PRO `36`, `26`–`34` demos | Classic `GetGameAPI` v3 (`pball/gamex86.dll` + `dp_botlib.dll`, Windows x86) |
 
 ### Selection, launcher, and immutability
 
@@ -93,8 +94,8 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
 
 [`src/common/files.c`](../../src/common/files.c) mounts `.pak`, `.pkz`, and
 `.kpf` archives under the active profile's `FS_BaseGame()` directory (`id1`,
-`baseq2`, `action`, or `dday`, exposing `FS_ServerGameDir()` for server info
-and downloads) using
+`baseq2`, `action`, `dday`, or `pball`, exposing `FS_ServerGameDir()` for
+server info and downloads) using
 natural sorting (`src/common/natsort.c`, matching Rerelease precedence) and
 embeds `fntech2.menu` (with a `q2repro.menu` compatibility alias). `FS_FindBaseDir`
 queries Steam (`src/common/steam.c`), GOG, and Xbox/MS Store paths according to
@@ -135,6 +136,13 @@ without overwriting it with the Windows `Saved Games` rerelease path.
   [`src/common/kmq2_script.c`](../../src/common/kmq2_script.c) parse KMQuake2
   model `.script` files shared across both OpenGL (`src/refresh/mesh.c`) and
   Vulkan (`src/rend_vk/vk_entity.c`).
+- [`inc/format/skm.h`](../../inc/format/skm.h) and
+  [`src/common/skm.c`](../../src/common/skm.c) implement the bounds-checked
+  hierarchical `SKM1`+`SKP` skeletal model baker (multi-mesh `pb2{r,b,p,y}.skin`
+  team skins, `.skinlist` lookup) and Paintball 2 `hr4/` 4× texture & logical
+  dimension helpers shared across OpenGL (`src/refresh/models.c`,
+  `src/refresh/images.c`) and Vulkan (`src/rend_vk/vk_entity.c`,
+  `src/rend_vk/vk_ui.c`).
 - [`inc/q1/`](../../inc/q1/q1_defs.h) and [`src/q1/`](../../src/q1/q1_progs.c)
   implement the self-contained Quake 1 (`q1`) runtime when the `q1` startup
   profile is selected: WAD2/`palette.lmp`/`QPIC`/`CONCHARS` decoding
@@ -227,9 +235,10 @@ upstream-clean.
 ## Verification
 
 - `meson test -C <builddir>` runs C/C++ unit tests (`game_profile_tests`,
-  `q2_classic_compat_tests`, `kmq2_abi_tests`, `input_policy_tests`,
-  `aspect_tests`, `sdl3_tests`, `renderer_tests`, `launcher_core_tests`,
-  `bot_core_tests`, `bot_nav_tests`, `bot_combat_tests`, `libpng:pngtest`).
+  `q2_classic_compat_tests`, `kmq2_abi_tests`, `skm_tests`, `q1_compat_tests`,
+  `input_policy_tests`, `aspect_tests`, `sdl3_tests`, `renderer_tests`,
+  `launcher_core_tests`, `bot_core_tests`, `bot_nav_tests`, `bot_combat_tests`,
+  `libpng:pngtest`).
 - `tests/bot_soak_test.py` runs headless multi-bot soak and p95 frame-time
   verification against user-supplied retail installations with isolated
   `.tmp/` home directories.

@@ -39,6 +39,9 @@ qhandle_t   cl_sfx_watrexp;
 
 qhandle_t   cl_sfx_lightning;
 qhandle_t   cl_sfx_disrexp;
+static qhandle_t cl_sfx_pb2_splat[2];
+static qhandle_t cl_sfx_pb2_grensplat[3];
+static qhandle_t cl_mod_pb2_splat;
 
 qhandle_t   cl_mod_explode;
 qhandle_t   cl_mod_smoke;
@@ -256,6 +259,17 @@ CL_RegisterTEntSounds
 */
 void CL_RegisterTEntSounds(void)
 {
+    if (Com_GameIsPaintball2()) {
+        cl_sfx_pb2_splat[0] = S_RegisterSound("splat/splat1.wav");
+        cl_sfx_pb2_splat[1] = S_RegisterSound("splat/splat2.wav");
+        cl_sfx_pb2_grensplat[0] = S_RegisterSound("splat/grensplat1.wav");
+        cl_sfx_pb2_grensplat[1] = S_RegisterSound("splat/grensplat2.wav");
+        cl_sfx_pb2_grensplat[2] = S_RegisterSound("splat/grensplat3.wav");
+        S_RegisterSound("player/land1.wav");
+        CL_RegisterFootsteps();
+        return;
+    }
+
     cl_sfx_ric1 = S_RegisterSound("world/ric1.wav");
     cl_sfx_ric2 = S_RegisterSound("world/ric2.wav");
     cl_sfx_ric3 = S_RegisterSound("world/ric3.wav");
@@ -302,6 +316,15 @@ void CL_RegisterTEntModels(void)
 {
     void *data;
     int len;
+
+    if (Com_GameIsPaintball2()) {
+        cl_mod_smoke = R_RegisterModel("sprites/smoke.sp2");
+        cl_mod_pb2_splat = R_RegisterModel("models/paint/splat2.md2");
+        R_RegisterModel("models/paint/ball.md2");
+        cl_img_flare = R_RegisterImage("misc/flare.tga", IT_SPRITE, IF_DEFAULT_FLARE);
+        cl.need_powerscreen_scale = false;
+        return;
+    }
 
     cl_mod_explode = R_RegisterModel("models/objects/explode/tris.md2");
     if (Com_ActiveGameProfile() && !Q_stricmp(Com_ActiveGameProfile()->key, "tfol") &&
@@ -1461,6 +1484,36 @@ void CL_ParseTEnt(void)
 
     case TE_LASER_SPARKS:
         CL_ParticleEffect2(te.pos1, te.dir, te.color, te.count);
+        if (Com_GameIsPaintball2()) {
+            if (te.count == 16 || te.count == 15) {
+                int texnum = 1; // blue default
+                if (te.color > 63 && te.color < 80)
+                    texnum = 0; // red
+                else if (te.color > 143 && te.color < 160)
+                    texnum = 2; // purple
+                else if (te.color > 191 && te.color < 208)
+                    texnum = 3; // yellow
+
+                if (te.count == 16 && cl_mod_pb2_splat) {
+                    ex = CL_AllocExplosion();
+                    VectorCopy(te.pos1, ex->ent.origin);
+                    dirtoangles(ex->ent.angles);
+                    ex->type = ex_misc;
+                    ex->ent.model = cl_mod_pb2_splat;
+                    ex->ent.skinnum = texnum;
+                    ex->ent.flags = RF_TRANSLUCENT | RF_NOSHADOW;
+                    ex->start = cl.servertime - CL_FRAMETIME;
+                    ex->frames = 18;
+                }
+                qhandle_t sfx = cl_sfx_pb2_splat[Q_rand() & 1];
+                if (sfx)
+                    S_StartSound(te.pos1, 0, 0, sfx, 1, ATTN_NORM, 0);
+            } else {
+                int r2 = Q_rand() & 7;
+                if (r2 < 3 && cl_sfx_pb2_grensplat[r2])
+                    S_StartSound(te.pos1, 0, 0, cl_sfx_pb2_grensplat[r2], 1, ATTN_IDLE, 0);
+            }
+        }
         break;
 
     case TE_BLUEHYPERBLASTER:   // broken version

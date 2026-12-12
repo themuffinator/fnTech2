@@ -206,6 +206,13 @@ void MakeDDay(const stdfs::path &root)
     });
 }
 
+void MakePaintball2(const stdfs::path &root)
+{
+    WriteText(root / "baseq2" / "gamespy.txt", "gamespy\n");
+    WriteText(root / "pball" / "maps" / "pb2dm1.bsp", "IBSP");
+    WriteText(root / "pball" / "pics" / "mask_r.tga", "TGA");
+}
+
 const Installation *FindGroup(const std::vector<Installation> &list, const char *group)
 {
     for (const Installation &installation : list) {
@@ -231,13 +238,14 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 9);
+    CHECK(Com_GameManagerProfileCount() == 10);
     CHECK(ModDisplayName("hipnotic") == "Scourge of Armagon (hipnotic)");
     CHECK(ModDisplayName("xatrix") == "The Reckoning (xatrix)");
     CHECK(ModDisplayName("rogue") == "Ground Zero (rogue)");
     CHECK(ModDisplayName("ctf") == "Threewave CTF (ctf)");
     CHECK(ModDisplayName("action") == "Action Quake 2 (action)");
     CHECK(ModDisplayName("dday") == "D-Day: Normandy (dday)");
+    CHECK(ModDisplayName("pball") == "Digital Paint: Paintball 2 (pball)");
     CHECK(ModDisplayName("custom") == "custom");
 
     // Steam Quake 2 layout: classic Q2 at root + Q2RE in rerelease/ child
@@ -279,6 +287,11 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     const auto q1Probes = ProbeFolder(q1Dir);
     CHECK(q1Probes.size() == 1 && q1Probes[0].markers == FNTECH2_MARKER_Q1);
 
+    const stdfs::path pb2Dir = scratch / "Paintball2";
+    MakePaintball2(pb2Dir);
+    const auto pb2Probes = ProbeFolder(pb2Dir);
+    CHECK(pb2Probes.size() == 1 && pb2Probes[0].markers == FNTECH2_MARKER_PAINTBALL2);
+
     DiscoveryOptions opts;
     opts.scanStores = false;
     opts.scanCommonFolders = false;
@@ -293,6 +306,7 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(FindGroup(res.installations, "tfol") != nullptr);
     CHECK(FindGroup(res.installations, "aqtion") != nullptr);
     CHECK(FindGroup(res.installations, "dday") != nullptr);
+    CHECK(FindGroup(res.installations, "paintball2") != nullptr);
 
     const Installation *q1Inst = FindGroup(res.installations, "q1");
     const auto q1Mods = FindMods(*q1Inst, Com_GameManagerFindProfile("q1"));
@@ -357,6 +371,6 @@ int main()
     TestLaunchAndSettings(scratch);
 
     stdfs::remove_all(scratch, ec);
-    std::printf("launcher_core_tests: PASS (JSON, VDF, discovery, Q2/Q2RE/Q2Test/GB/TFoL/AQtion/DDay probing, args, settings)\n");
+    std::printf("launcher_core_tests: PASS (JSON, VDF, discovery, Q2/Q2RE/Q2Test/GB/TFoL/AQtion/DDay/Paintball2 probing, args, settings)\n");
     return 0;
 }

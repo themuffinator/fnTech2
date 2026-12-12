@@ -18,10 +18,12 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "common/game_profile.h"
 #include "format/md2.h"
 #if USE_MD3
 #include "format/md3.h"
 #endif
+#include "format/skm.h"
 #include "format/sp2.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_model.h"
@@ -45,6 +47,7 @@ static model_t      r_models[MAX_RMODELS];
 static int          r_numModels;
 
 static memhunk_t    temp_hunk[2];
+static char         s_skm_load_path[MAX_QPATH];
 
 static model_t *MOD_Alloc(void)
 {
@@ -775,6 +778,109 @@ static int MOD_LoadMD3(model_t *model, const void *rawdata, size_t length)
     return Q_ERR_SUCCESS;
 }
 #endif
+
+static int MOD_LoadSKM(model_t *model, const void *rawdata, size_t length)
+{
+    skm_baked_t baked;
+    int ret = SKM_LoadBaked(s_skm_load_path[0] ? s_skm_load_path : model->name,
+                            rawdata, length, &baked);
+    if (ret < 0)
+        return ret;
+
+    MOD_HunkBegin(model);
+
+    model->type = MOD_ALIAS;
+    model->numframes = (int)baked.num_frames;
+    model->nummeshes = (int)baked.num_meshes;
+    model->meshes = MOD_CpuMalloc(sizeof(model->meshes[0]) * baked.num_meshes);
+    model->frames = MOD_CpuMalloc(sizeof(model->frames[0]) * baked.num_frames);
+    if (!model->meshes || !model->frames) {
+        SKM_FreeBaked(&baked);
+        return Q_ERR(ENOMEM);
+    }
+
+    for (uint32_t f = 0; f < baked.num_frames; f++) {
+        maliasframe_t *df = &model->frames[f];
+        for (int k = 0; k < 3; k++) {
+            float lo = baked.frame_mins[f][k];
+            float hi = baked.frame_maxs[f][k];
+            float mid = 0.5f * (lo + hi);
+            float span = hi - lo;
+            float sc = span / 65530.0f;
+            if (sc < (1.0f / 64.0f))
+                sc = 1.0f / 64.0f;
+            df->translate[k] = mid;
+            df->scale[k] = sc;
+            df->bounds[0][k] = lo;
+            df->bounds[1][k] = hi;
+        }
+        df->radius = baked.frame_radius[f];
+    }
+
+    for (uint32_t m = 0; m < baked.num_meshes; m++) {
+        const skm_baked_mesh_t *sm = &baked.meshes[m];
+        maliasmesh_t *dm = &model->meshes[m];
+
+        if (sm->num_verts > TESS_MAX_VERTICES || sm->num_tris > TESS_MAX_INDICES / 3) {
+            Com_SetLastError("SKM mesh exceeds renderer tessellation limits");
+            SKM_FreeBaked(&baked);
+            return Q_ERR_INVALID_FORMAT;
+        }
+
+        dm->numtris = (int)sm->num_tris;
+        dm->numindices = (int)(sm->num_tris * 3u);
+        dm->numverts = (int)sm->num_verts;
+        dm->numskins = (int)sm->num_skins;
+        if (!MOD_AllocMesh(model, dm)) {
+            SKM_FreeBaked(&baked);
+            return Q_ERR(ENOMEM);
+        }
+
+        for (uint32_t s = 0; s < sm->num_skins; s++) {
+#if USE_MD5
+            Q_strlcpy(dm->skinnames[s], sm->skin_names[s], sizeof(dm->skinnames[s]));
+#endif
+            dm->skins[s] = IMG_Find(sm->skin_names[s], IT_SKIN, IF_NONE);
+        }
+
+        for (uint32_t v = 0; v < sm->num_verts; v++) {
+            dm->tcoords[v].st[0] = sm->tcoords[v][0];
+            dm->tcoords[v].st[1] = sm->tcoords[v][1];
+        }
+
+        for (uint32_t i = 0; i < sm->num_tris * 3u; i++) {
+            dm->indices[i] = (uint16_t)sm->indices[i];
+        }
+
+        for (uint32_t f = 0; f < baked.num_frames; f++) {
+            const maliasframe_t *df = &model->frames[f];
+            float inv_scale[3] = {
+                1.0f / df->scale[0],
+                1.0f / df->scale[1],
+                1.0f / df->scale[2]
+            };
+            size_t base = (size_t)f * (size_t)sm->num_verts;
+            for (uint32_t v = 0; v < sm->num_verts; v++) {
+                maliasvert_t *dv = &dm->verts[base + v];
+                const float *p = sm->positions[base + v];
+                const float *n = sm->normals[base + v];
+                for (int k = 0; k < 3; k++) {
+                    float q = (p[k] - df->translate[k]) * inv_scale[k];
+                    if (q < -32767.0f) q = -32767.0f;
+                    if (q >  32767.0f) q =  32767.0f;
+                    dv->pos[k] = (int16_t)lroundf(q);
+                }
+                float lat = acosf(Q_clipf(n[2], -1.0f, 1.0f));
+                float lng = atan2f(n[1], n[0]);
+                dv->norm[0] = (uint8_t)((int)(lat * (255.0f / (2.0f * M_PIf))) & 255);
+                dv->norm[1] = (uint8_t)((int)(lng * (255.0f / (2.0f * M_PIf))) & 255);
+            }
+        }
+    }
+
+    SKM_FreeBaked(&baked);
+    return Q_ERR_SUCCESS;
+}
 
 static int MOD_BuildQ1Alias(model_t *model, q1_baked_alias_t *baked)
 {
@@ -1777,7 +1883,24 @@ qhandle_t GL_R_RegisterModel(const char *name)
         goto done;
     }
 
-    ret = FS_LoadFile(normalized, (void **)&rawdata);
+    Q_strlcpy(s_skm_load_path, normalized, sizeof(s_skm_load_path));
+    rawdata = NULL;
+    if (Com_GameIsPaintball2()) {
+        const char *ext = COM_FileExtension(normalized);
+        if (ext && !Q_stricmp(ext, ".md2")) {
+            char skm_candidate[MAX_QPATH];
+            COM_StripExtension(skm_candidate, normalized, sizeof(skm_candidate));
+            if (Q_strlcat(skm_candidate, ".skm", sizeof(skm_candidate)) < sizeof(skm_candidate)) {
+                ret = FS_LoadFile(skm_candidate, (void **)&rawdata);
+                if (rawdata) {
+                    Q_strlcpy(s_skm_load_path, skm_candidate, sizeof(s_skm_load_path));
+                }
+            }
+        }
+    }
+    if (!rawdata) {
+        ret = FS_LoadFile(normalized, (void **)&rawdata);
+    }
     if (!rawdata)
         goto fail1;
 
@@ -1796,6 +1919,9 @@ qhandle_t GL_R_RegisterModel(const char *name)
         load = MOD_LoadMD3;
         break;
 #endif
+    case SKM_IDENT:
+        load = MOD_LoadSKM;
+        break;
     case SP2_IDENT:
         load = MOD_LoadSP2;
         break;

@@ -940,15 +940,20 @@ static void CL_AddPacketEntities(void)
         } else {
             // set skin
             if (s1->modelindex == MODELINDEX_PLAYER) {
-                // use custom player skin
+                // use custom player skin (or multi-mesh SKM team skin slot)
                 ent.skinnum = 0;
                 ci = &cl.clientinfo[s1->skinnum & 0xff];
                 ent.skin = ci->skin;
                 ent.model = ci->model;
-                if (!ent.skin || !ent.model) {
-                    ent.skin = cl.baseclientinfo.skin;
-                    ent.model = cl.baseclientinfo.model;
+                if (ci->skm_skinnum >= 0) {
+                    ent.skin = 0;
+                    ent.skinnum = ci->skm_skinnum;
+                }
+                if ((!ent.skin && ci->skm_skinnum < 0) || !ent.model) {
                     ci = &cl.baseclientinfo;
+                    ent.skin = ci->skin;
+                    ent.model = ci->model;
+                    ent.skinnum = ci->skm_skinnum >= 0 ? ci->skm_skinnum : 0;
                 }
                 if (renderfx & RF_USE_DISGUISE) {
                     char buffer[MAX_QPATH];

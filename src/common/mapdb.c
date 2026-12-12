@@ -356,6 +356,22 @@ static bool MapDB_PopulateDDayFallback(void)
 	                                            default_maps, q_countof(default_maps), "map dday1");
 }
 
+static void MapDB_PopulatePaintball2Fallback(void)
+{
+	static const classic_mapdb_entry_t default_maps[] = {
+		{ "pb2dm1",        "PB2DM1",        1 },
+		{ "arenaball",     "Arenaball",     2 },
+		{ "midnight2",     "Midnight 2",    3 },
+		{ "castle1",       "Castle 1",      4 },
+		{ "hca_fort",      "HCA Fort",      5 },
+		{ "siegecastle",   "Siege Castle",  6 },
+		{ "bombsaway",     "Bombs Away",    7 },
+		{ "pball_shreds1", "Shreds 1",      8 },
+	};
+	MapDB_PopulateStandaloneMapsFallback("pball", "Digital Paint: Paintball 2", "PB2",
+	                                     default_maps, q_countof(default_maps), "map pb2dm1");
+}
+
 static void MapDB_PopulateQ1Fallback(void)
 {
 	static const classic_mapdb_entry_t default_maps[] = {
@@ -385,6 +401,10 @@ static void MapDB_PopulateClassicFallback(void)
 	}
 	if (profile_id == FNTECH2_PROFILE_DDAY || (fs_game && !Q_stricmp(fs_game->string, "dday"))) {
 		MapDB_PopulateDDayFallback();
+		return;
+	}
+	if (profile_id == FNTECH2_PROFILE_PAINTBALL2 || (fs_game && !Q_stricmp(fs_game->string, "pball"))) {
+		MapDB_PopulatePaintball2Fallback();
 		return;
 	}
 	if (profile_id == FNTECH2_PROFILE_Q1) {

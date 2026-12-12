@@ -85,6 +85,7 @@ enum class EmblemKind {
     TFOL,
     AQtion,
     DDay,
+    Paintball2,
     Q1
 };
 
@@ -155,6 +156,13 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         accent = { 0.93f, 0.91f, 0.82f, 1.0f };
         accent2 = { 0.84f, 0.70f, 0.34f, 1.0f };
         rim = { 0.84f, 0.70f, 0.34f, 0.55f };
+        break;
+    case EmblemKind::Paintball2:
+        bgTop = { 0.10f, 0.16f, 0.26f, 1.0f };
+        bgBot = { 0.05f, 0.07f, 0.13f, 1.0f };
+        accent = { 0.18f, 0.82f, 0.98f, 1.0f };
+        accent2 = { 0.98f, 0.78f, 0.16f, 1.0f };
+        rim = { 0.18f, 0.82f, 0.98f, 0.58f };
         break;
     case EmblemKind::Q1:
         bgTop = { 0.26f, 0.16f, 0.10f, 1.0f };
@@ -249,6 +257,27 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         const float starDist = (qx - ax) * nx + (qy - ay) * ny;
         const Color starCol = Lerp(accent, accent2, grad * 0.35f);
         out = Blend(out, { starCol.r, starCol.g, starCol.b, SmoothAlpha(starDist, aa) });
+    } else if (kind == EmblemKind::Paintball2) {
+        // Multi-team paintball splat + crisp central paintball sphere highlight
+        const Color redPaint = { 0.96f, 0.22f, 0.28f, 1.0f };
+        const float splatCore = SdCircle(u, v, 0.0f, 0.02f, 0.34f);
+        float droplets = 1.0f;
+        droplets = std::min(droplets, SdCircle(u, v, -0.44f, -0.34f, 0.11f));
+        droplets = std::min(droplets, SdCircle(u, v,  0.46f, -0.28f, 0.09f));
+        droplets = std::min(droplets, SdCircle(u, v,  0.40f,  0.38f, 0.12f));
+        droplets = std::min(droplets, SdCircle(u, v, -0.40f,  0.36f, 0.08f));
+        droplets = std::min(droplets, SdCircle(u, v,  0.04f, -0.52f, 0.08f));
+        droplets = std::min(droplets, SdSegment(u, v, -0.22f, -0.16f, -0.40f, -0.30f, 0.045f));
+        droplets = std::min(droplets, SdSegment(u, v,  0.22f,  0.18f,  0.38f,  0.34f, 0.050f));
+        droplets = std::min(droplets, SdSegment(u, v,  0.22f, -0.14f,  0.42f, -0.25f, 0.038f));
+        const float splat = std::min(splatCore, droplets);
+        const Color splatCol = (u + v > 0.0f) ? accent : redPaint;
+        out = Blend(out, { splatCol.r, splatCol.g, splatCol.b, 0.92f * SmoothAlpha(splat, aa) });
+        const float ball = SdCircle(u, v, 0.0f, 0.02f, 0.22f);
+        const Color ballCol = Lerp(accent2, { 1.0f, 0.96f, 0.65f, 1.0f }, std::clamp(0.5f - (u + v) * 0.6f, 0.0f, 1.0f));
+        out = Blend(out, { ballCol.r, ballCol.g, ballCol.b, SmoothAlpha(ball, aa) });
+        const float spec = SdCircle(u, v, -0.07f, -0.05f, 0.055f);
+        out = Blend(out, { 1.0f, 1.0f, 1.0f, 0.72f * SmoothAlpha(spec, aa) });
     } else if (kind == EmblemKind::Q1) {
         // Iconic Quake (1996) forged bronze crescent + single tapered iron nail
         const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.05f, 0.52f)) - 0.095f;
@@ -352,6 +381,7 @@ IconImage RenderProfileIcon(const fntech2_game_profile_t *profile, int size)
     case FNTECH2_PROFILE_TFOL:        return RenderEmblem(EmblemKind::TFOL, size);
     case FNTECH2_PROFILE_AQTION:      return RenderEmblem(EmblemKind::AQtion, size);
     case FNTECH2_PROFILE_DDAY:        return RenderEmblem(EmblemKind::DDay, size);
+    case FNTECH2_PROFILE_PAINTBALL2:  return RenderEmblem(EmblemKind::Paintball2, size);
     case FNTECH2_PROFILE_Q1:          return RenderEmblem(EmblemKind::Q1, size);
     default:                          return RenderEmblem(EmblemKind::App, size);
     }
