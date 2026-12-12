@@ -155,7 +155,9 @@ static void ReportArchitectureMismatchHint(const fntech2_game_profile_t *profile
                 ReportMismatchForFile(profile, cand, retail_path);
             }
         }
-        if (profile->id == FNTECH2_PROFILE_Q2_TEST) {
+        if (profile->id == FNTECH2_PROFILE_Q2 ||
+            profile->id == FNTECH2_PROFILE_Q2_DEMO ||
+            profile->id == FNTECH2_PROFILE_Q2_TEST) {
             if (Q_concat(retail_path, sizeof(retail_path), libdir,
                          PATH_SEP_STRING, cand->retail_win_module) < sizeof(retail_path)) {
                 ReportMismatchForFile(profile, cand, retail_path);
@@ -198,8 +200,12 @@ void *GameDll_Load(void)
             gamelib = LoadGameLibraryForProfile(profile, sys_basedir->string, base_game);
     }
 
-    // October 1997 pre-release q2test ships gamex86.dll in the root directory.
-    if (!gamelib && profile->id == FNTECH2_PROFILE_Q2_TEST) {
+    // Pre-3.20 Quake II releases (3.05..3.19 retail and demos) and the October
+    // 1997 pre-release q2test ship gamex86.dll in the root install directory.
+    // Check root strictly after mod dir and baseq2/ so 3.20 precedence wins.
+    if (!gamelib && (profile->id == FNTECH2_PROFILE_Q2 ||
+                     profile->id == FNTECH2_PROFILE_Q2_DEMO ||
+                     profile->id == FNTECH2_PROFILE_Q2_TEST)) {
         if (sys_homedir->string[0])
             gamelib = LoadGameLibraryForProfile(profile, sys_homedir->string, NULL);
         if (!gamelib)

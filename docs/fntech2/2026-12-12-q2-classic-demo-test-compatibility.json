@@ -1,0 +1,127 @@
+{
+  "record": "2026-12-12-q2-classic-demo-test-compatibility",
+  "schema_version": 1,
+  "date": "2026-12-12",
+  "title": "Classic Quake II (q2), Quake II Demo (q2-demo), and Quake II Test (q2-test) compatibility implementation and verification",
+  "base_commit": "67310b7fe92d860f45083a4c6ce53d2d30b377bb",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "tasks_closed": ["Q2DT-01"],
+  "tasks_advanced": ["Q2CL-01", "Q2DT-02"],
+  "host": {
+    "os": "Windows 11",
+    "toolchain": "MSVC 19.50.35724 (VS 18 Insiders)",
+    "gpu": "NVIDIA GeForce RTX 4060",
+    "audio": "OpenAL Soft WASAPI",
+    "architectures_built": ["x86", "x86_64"]
+  },
+  "automated_tests": {
+    "win32_meson_passed": 12,
+    "win32_meson_total": 12,
+    "win32_werror": true,
+    "win64_meson_passed": 12,
+    "win64_meson_total": 12,
+    "pytest_passed": 70,
+    "pytest_total": 70,
+    "python_suites_all_passed": true
+  },
+  "live_probes": [
+    {
+      "name": "q2test_auto_detect_and_levels_gl_vk",
+      "arch": "x86",
+      "profile": "q2-test",
+      "renderers": ["opengl", "vulkan"],
+      "maps": ["demo1", "demo2", "demo3"],
+      "result": "pass"
+    },
+    {
+      "name": "q2test_cross_process_save_and_retail_save0",
+      "arch": "x86",
+      "profile": "q2-test",
+      "saves_verified": ["test1", "E:\\Games\\Q2TEST\\baseq2\\save\\save0"],
+      "result": "pass"
+    },
+    {
+      "name": "q2test_protocol_25_demo",
+      "arch": "x86",
+      "profile": "q2-test",
+      "protocol": 25,
+      "demo": "demos/demo1.dm2",
+      "frames_decoded": 582,
+      "result": "pass"
+    },
+    {
+      "name": "q2_retail_320_and_mission_packs_gl_vk",
+      "arch": "x86",
+      "profile": "q2",
+      "mods": ["baseq2", "xatrix", "rogue", "ctf"],
+      "maps": ["base1", "xswamp", "rmine1", "q2ctf1"],
+      "renderers": ["opengl", "vulkan"],
+      "result": "pass"
+    },
+    {
+      "name": "q2_classic_savegames_and_malformed_rejection",
+      "arch": "x86",
+      "profile": "q2",
+      "sv2_bytes": 137216,
+      "cross_process_load": true,
+      "malformed_rejected": true,
+      "result": "pass"
+    },
+    {
+      "name": "q2_multi_protocol_demos_and_record_roundtrip",
+      "arch": "x86",
+      "profile": "q2",
+      "protocols_verified": [26, 32, 33, 34],
+      "record_roundtrip_frames": 11,
+      "malformed_rejected": true,
+      "result": "pass"
+    },
+    {
+      "name": "q2_archive_precedence_and_corrupt_pak",
+      "arch": "x86",
+      "profile": "q2",
+      "result": "pass"
+    },
+    {
+      "name": "q2_interop_dirA_fntech2_client_to_retail_server",
+      "arch": "x86",
+      "profile": "q2",
+      "protocol": 34,
+      "udp_port": 27991,
+      "chat_exchanged": true,
+      "result": "pass"
+    },
+    {
+      "name": "q2_interop_dirB_retail_client_to_fntech2_ded",
+      "arch": "x86",
+      "profile": "q2",
+      "protocol": 34,
+      "udp_port": 27992,
+      "qport_16bit_verified": true,
+      "result": "pass"
+    },
+    {
+      "name": "q2demo_subset_fixture_and_root_dir_dll_fallback",
+      "arch": "x86",
+      "profile": "q2-demo",
+      "renderers": ["opengl", "vulkan"],
+      "root_dir_dll_fallback": true,
+      "cross_process_save_load": true,
+      "protocol_26_demo_frames": 687,
+      "result": "pass"
+    },
+    {
+      "name": "q2re_win64_non_regression",
+      "arch": "x86_64",
+      "profile": "q2re",
+      "ssv2_magic_preserved": true,
+      "exit_code": 0,
+      "result": "pass"
+    }
+  ],
+  "open_limits": [
+    "Standalone retail Quake II 3.05-3.19 DLLs and original standalone shareware/demo installers (3.05, 3.12, 3.14, 3.19, 3.20) are not present on the local host and remain open for live binary probes under Q2CL-01 and Q2DT-02.",
+    "Full end-to-end retail multi-map campaign playthroughs (baseq2, xatrix, rogue) and physical audio/controller listening remain open under Q2CL-01, AUD-01, and INP-01.",
+    "Linux x64 / Windows x86 CI sign-off remains tracked under PLAT-01."
+  ]
+}

@@ -907,6 +907,9 @@ static void CL_PlayDemo_f(void)
 
     cls.demo.playback = f;
     cls.demo.compat = !strcmp(Cmd_Argv(2), "compat");
+    cls.demo.q2test_proto25 = Q2TestDemo_IsProtocol25Packet(msg_read.data, msg_read.cursize);
+    if (cls.demo.q2test_proto25)
+        Q2TestDemo_Init(&cls.demo.q2test_ctx);
     cls.state = ca_connected;
     Q_strlcpy(cls.servername, COM_SkipPath(name), sizeof(cls.servername));
     cls.serverAddress.type = NA_LOOPBACK;
@@ -921,12 +924,19 @@ static void CL_PlayDemo_f(void)
     // parse the first message just read
     CL_ParseServerMessage();
 
-    // Set up cls.demo.q2proto_context for demo snaps, with same protocol as server
+    // Set up cls.demo.q2proto_context for demo snaps, with same protocol as server.
+    // Legacy classic demo protocols 25..33 map to vanilla protocol 34 for the
+    // server-side snapshot/re-recording writer since q2proto only encodes >= 34.
     memset(&cls.demo.server_info, 0, sizeof(cls.demo.server_info));
-    cls.demo.server_info.game_api = cls.q2proto_ctx.features.server_game_api;
+    cls.demo.server_info.game_api = cls.demo.q2test_proto25
+        ? Q2PROTO_GAME_VANILLA
+        : cls.q2proto_ctx.features.server_game_api;
     q2proto_connect_t connect_info;
     memset(&connect_info, 0, sizeof(connect_info));
-    connect_info.protocol = q2proto_protocol_from_netver(cls.serverProtocol);
+    if (cls.serverProtocol >= Q2TEST_PROTOCOL_VERSION && cls.serverProtocol <= PROTOCOL_VERSION_DEFAULT)
+        connect_info.protocol = Q2P_PROTOCOL_VANILLA;
+    else
+        connect_info.protocol = q2proto_protocol_from_netver(cls.serverProtocol);
     connect_info.version = cls.protocolVersion;
     connect_info.q2pro_nctype = cls.netchan.type;
     q2proto_error_t err = q2proto_init_servercontext(&cls.demo.q2proto_context, &cls.demo.server_info, &connect_info);
@@ -980,6 +990,9 @@ void CL_EmitDemoSnapshot(void)
     int i, j, lastnum;
 
     if (cl_demosnaps->integer <= 0)
+        return;
+
+    if (cls.demo.q2test_proto25)
         return;
 
     if (cls.demo.frames_read < cls.demo.last_snapshot + cl_demosnaps->integer * BASE_FRAMERATE)
@@ -1396,11 +1409,19 @@ bool CL_GetDemoInfo(const char *path, demoInfo_t *info)
     info->mvd = type;
 
     if (type == 0) {
+        const bool is_q2test = Q2TestDemo_IsProtocol25Packet(msg_read.data, msg_read.cursize);
+        q2test_demo_ctx_t q2test_ctx;
         q2proto_clientcontext_t demo_context;
-        q2proto_init_clientcontext(&demo_context);
+        if (is_q2test)
+            Q2TestDemo_Init(&q2test_ctx);
+        else
+            q2proto_init_clientcontext(&demo_context);
 
         q2proto_svc_message_t message;
-        if (q2proto_client_read(&demo_context, Q2PROTO_IOARG_CLIENT_READ, &message) != Q2P_ERR_SUCCESS)
+        q2proto_error_t init_err = is_q2test
+            ? Q2TestDemo_ReadMessage(&q2test_ctx, &msg_read, &message)
+            : q2proto_client_read(&demo_context, Q2PROTO_IOARG_CLIENT_READ, &message);
+        if (init_err != Q2P_ERR_SUCCESS)
             goto fail;
 
         if (message.type != Q2P_SVC_SERVERDATA) {
@@ -1410,27 +1431,34 @@ bool CL_GetDemoInfo(const char *path, demoInfo_t *info)
         if (profile && !Com_GameProfileAllowsProtocol(profile, message.serverdata.protocol)) {
             goto fail;
         }
-        switch(demo_context.features.server_game_api)
-        {
-        case Q2PROTO_GAME_VANILLA:
-            break;
-        case Q2PROTO_GAME_Q2PRO_EXTENDED:
-        case Q2PROTO_GAME_Q2PRO_EXTENDED_V2:
-            csr = &cs_remap_q2pro_new;
-            break;
-        case Q2PROTO_GAME_RERELEASE:
-            csr = &cs_remap_rerelease;
-            break;
+        if (!is_q2test) {
+            switch(demo_context.features.server_game_api)
+            {
+            case Q2PROTO_GAME_VANILLA:
+                break;
+            case Q2PROTO_GAME_Q2PRO_EXTENDED:
+            case Q2PROTO_GAME_Q2PRO_EXTENDED_V2:
+                csr = &cs_remap_q2pro_new;
+                break;
+            case Q2PROTO_GAME_RERELEASE:
+                csr = &cs_remap_rerelease;
+                break;
+            }
         }
         clientNum = message.serverdata.clientnum;
 
         while (1) {
-            q2proto_error_t err = q2proto_client_read(&demo_context, Q2PROTO_IOARG_CLIENT_READ, &message);
+            q2proto_error_t err = is_q2test
+                ? Q2TestDemo_ReadMessage(&q2test_ctx, &msg_read, &message)
+                : q2proto_client_read(&demo_context, Q2PROTO_IOARG_CLIENT_READ, &message);
             if (err == Q2P_ERR_NO_MORE_INPUT) {
                 if (read_next_message(f) <= 0) {
                     break;
                 }
                 continue; // parse new message
+            }
+            if (err != Q2P_ERR_SUCCESS) {
+                goto fail;
             }
             if (message.type != Q2P_SVC_CONFIGSTRING) {
                 break;

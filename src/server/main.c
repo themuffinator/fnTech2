@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "server.h"
 #include "common/game_profile.h"
+#include "common/intreadwrite.h"
 #include "client/input.h"
 #if USE_CLIENT
 #include "refresh/refresh.h"
@@ -1591,13 +1592,23 @@ static void SV_PacketEvent(void)
         }
 
         // read the qport out of the message so we can fix up
-        // stupid address translating routers
-        if (netchan->qport) {
+        // stupid address translating routers.
+        // Vanilla protocol <= 34 always writes a 16-bit little-endian qport,
+        // whereas R1Q2/Q2PRO/Q2RE protocols write an optional 8-bit qport.
+        if (netchan->protocol < PROTOCOL_VERSION_R1Q2) {
+            if (msg_read.cursize < PACKET_HEADER) {
+                continue;
+            }
+            qport = RL16(msg_read.data + 8);
+            if ((netchan->qport & 0xffff) != qport) {
+                continue;
+            }
+        } else if (netchan->qport) {
             if (msg_read.cursize < PACKET_HEADER - 1) {
                 continue;
             }
             qport = msg_read.data[8];
-            if (netchan->qport != qport) {
+            if ((netchan->qport & 0xff) != qport) {
                 continue;
             }
         } else {

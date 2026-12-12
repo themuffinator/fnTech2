@@ -17,10 +17,11 @@
 </div>
 
 > [!IMPORTANT]
-> **fnTech2 is in early bootstrap.** No game profile has completed full
-> compatibility sign-off yet. Check the
-> [compatibility ledger](docs/fntech2/COMPATIBILITY.md) for verified evidence
-> and open gates before relying on any profile.
+> **fnTech2 is in active development.** `q2-test` has met its Windows x86
+> compatibility gates and `q2`, `q2-demo`, and `gravitybone` are playable on
+> Windows x86, but full unified sign-off across all initial profiles is not yet
+> complete. Check the [compatibility ledger](docs/fntech2/COMPATIBILITY.md) for
+> verified evidence and open gates before relying on any profile.
 
 ## 1. Introduction
 
@@ -42,15 +43,16 @@ release) and draws architectural and UX inspiration from
 
 | Game / edition | Startup profile | Status |
 | --- | --- | --- |
-| Quake II (retail `3.05`–`3.20` / `3.21` + mission packs `xatrix`, `rogue`, `ctf`) | `q2` (`quake2`) | **Experimental** — profile registered and selectable in every build; retail module ABI, protocol, demo, savegame, and interop gates remain open ([Games Guide](docs/GAMES.md#quake-ii-q2)). |
-| Quake II Demo (all official shareware / demo releases, `3.05`–`3.20`) | `q2-demo` (`q2demo`) | **Experimental** — profile registered and selectable in every build; demo-version protocol, archive, and module gates remain open ([Games Guide](docs/GAMES.md#quake-ii-demo-q2-demo)). |
-| Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`) | **Experimental** — profile registered and selectable in every build; pre-release contract audit and all runtime gates remain open ([Games Guide](docs/GAMES.md#quake-ii-test-q2-test)). |
+| Quake II (retail `3.05`–`3.20` / `3.21` + mission packs `xatrix`, `rogue`, `ctf`) | `q2` (`quake2`) | **Playable (Win32 x86)** — retail `3.20` `baseq2`, `xatrix`, `rogue`, `ctf` on OpenGL & Vulkan, retail classic saves, demos `26`–`34`, and bidirectional Protocol `34` interop with retail `quake2.exe` live-verified; standalone `3.05`–`3.19` DLLs & full campaign playthroughs open ([Games Guide](docs/GAMES.md#quake-ii-q2)). |
+| Quake II Demo (all official shareware / demo releases, `3.05`–`3.20`) | `q2-demo` (`q2demo`) | **Playable on `3.20` demo subset (Win32 x86)** — `auto` marker detection, OpenGL & Vulkan, classic saves, protocols `26`–`34` demos, and pre-3.20 root-dir `gamex86.dll` fallback verified; standalone `3.05`–`3.20` shareware installer probes open ([Games Guide](docs/GAMES.md#quake-ii-demo-q2-demo)). |
+| Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`) | **Supported (Win32 x86)** — all four `q2-test` gates `PASS` against October 1997 `E:\Games\Q2TEST` (`demo1`–`demo3` on OpenGL & Vulkan, isolated API v1 proxy, classic saves + Oct 1997 `save0`, Protocol `25` demo) ([Games Guide](docs/GAMES.md#quake-ii-test-q2-test)). |
 | Quake II Rerelease (2023 Nightdive / id Software) | `q2re` (`quake2re`) | **Experimental** — inherited `q2repro` baseline; profile registered and selectable in every build; full compatibility and interop gates remain open ([Games Guide](docs/GAMES.md#quake-ii-rerelease-q2re)). |
 | Gravity Bone (2008 Blendo Games / KMQuake2) | `gravitybone` (`gb`) | **Playable (Win32 x86)** — live-verified on OpenGL & Vulkan with retail `kmq2gamex86.dll` (`parlo1`, `hof1`, `b01.roq+hof1`, VFS OGG music, `.script` materials, in-session save/load); full playthrough sign-off open ([Games Guide](docs/GAMES.md#gravity-bone-gravitybone)). |
 | Thirty Flights of Loving (2012 Blendo Games / KMQuake2) | `tfol` (`thirtyflightsofloving`) | **ABI-verified (Win32 x86 / Win64 & Linux x64)** — 59-import KMQuake2 0.20 proxy, HUD, commentary, and `.script` GL/VK parity implemented and ABI-probed; retail TFoL asset verification awaits a user-supplied install ([Games Guide](docs/GAMES.md#thirty-flights-of-loving-tfol)). |
 
-**No game is finished yet.** The [Games Guide](docs/GAMES.md) states plainly
-what each profile expects and what is currently verified, and the
+**Unified compatibility across all profiles is still in progress.** The
+[Games Guide](docs/GAMES.md) states plainly what each profile expects and what
+is currently verified, and the
 [compatibility ledger](docs/fntech2/COMPATIBILITY.md) records every measured
 test behind it.
 
@@ -69,9 +71,10 @@ fnTech3 unified feature set:
   read-only Steam/GOG/Xbox/local installation discovery. Select a profile once
   at startup via `+set com_gameProfile <key>` (or deterministic archive-marker
   auto-detection) before the filesystem, network, or game modules initialize.
-- **Modular protocol support (`q2proto`)** — vanilla `34`, legacy `26` demos,
-  R1Q2 `35`, Q2PRO `36`, Q2REPRO `1038`, and KEX `2022`/`2023` codecs, to be
-  extended cleanly for all official Q2 demo/test protocol variants.
+- **Modular protocol support (`q2proto` + Protocol `25` decoder)** — vanilla
+  `34` (with retail `3.20` interop), classic demos `25`–`34`, R1Q2 `35`, Q2PRO
+  `36`, Q2REPRO `1038`, and KEX `2022`/`2023` codecs under strict per-profile
+  admission.
 - **Dual OpenGL & Vulkan renderers** — modular in-process renderer dispatch
   (`r_renderer` = `opengl` or `vulkan`, switchable live from Video Setup or
   console with automatic OpenGL fallback). Both backends share per-pixel

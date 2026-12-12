@@ -134,6 +134,7 @@ client_src = [
   'src/client/cgame_classic.c',
   'src/client/console.c',
   'src/client/demo.c',
+  'src/client/demo_q2test.c',
   'src/client/download.c',
   'src/client/effects.c',
   'src/client/entities.c',
@@ -166,6 +167,7 @@ client_src = [
   'src/server/game3_proxy/game3_proxy.c',
   'src/server/kmq2_proxy/kmq2_pmove.c',
   'src/server/kmq2_proxy/kmq2_proxy.c',
+  'src/server/q2test_proxy/q2test_proxy.c',
   'src/server/init.c',
   'src/server/main.c',
   'src/server/send.c',
@@ -256,6 +258,7 @@ server_src = [
   'src/server/game3_proxy/game3_proxy.c',
   'src/server/kmq2_proxy/kmq2_pmove.c',
   'src/server/kmq2_proxy/kmq2_proxy.c',
+  'src/server/q2test_proxy/q2test_proxy.c',
   'src/server/init.c',
   'src/server/main.c',
   'src/server/send.c',
@@ -762,6 +765,7 @@ endif
 
 if get_option('save-games')
   common_src += 'src/server/save.c'
+  common_src += 'src/server/save_classic.c'
   config.set10('USE_SAVEGAMES', true)
 endif
 
@@ -965,6 +969,43 @@ if get_option('unit-tests')
     install: false,
   )
   test('kmq2_abi_tests', kmq2_abi_tests)
+
+  q2_classic_compat_tests = executable('q2_classic_compat_tests',
+    'tests/q2_classic_compat_tests.c',
+    'src/client/demo_q2test.c',
+    'src/server/save_classic.c',
+    'src/common/math.c',
+    'src/common/sizebuf.c',
+    'src/common/q2proto_shared.c',
+    'src/shared/shared.c',
+    'q2proto/src/q2proto_client.c',
+    'q2proto/src/q2proto_coords.c',
+    'q2proto/src/q2proto_crc.c',
+    'q2proto/src/q2proto_error.c',
+    'q2proto/src/q2proto_internal_common.c',
+    'q2proto/src/q2proto_internal_debug.c',
+    'q2proto/src/q2proto_internal_download.c',
+    'q2proto/src/q2proto_internal_fmt.c',
+    'q2proto/src/q2proto_internal_maybe_zpacket.c',
+    'q2proto/src/q2proto_internal_packing.c',
+    'q2proto/src/q2proto_multicast.c',
+    'q2proto/src/q2proto_proto_kex.c',
+    'q2proto/src/q2proto_proto_q2pro_extdemo.c',
+    'q2proto/src/q2proto_proto_q2pro.c',
+    'q2proto/src/q2proto_proto_q2repro.c',
+    'q2proto/src/q2proto_proto_r1q2.c',
+    'q2proto/src/q2proto_proto_vanilla.c',
+    'q2proto/src/q2proto_protocol.c',
+    'q2proto/src/q2proto_server.c',
+    'q2proto/src/q2proto_solid.c',
+    'q2proto/src/q2proto_sound.c',
+    'q2proto/src/q2proto_string.c',
+    dependencies: [zlib],
+    include_directories: ['inc', 'src', 'q2proto/inc', 'version'],
+    c_args: common_args,
+    install: false,
+  )
+  test('q2_classic_compat_tests', q2_classic_compat_tests)
 
   if sdl3.found()
     sdl3_test_args = sdl3.type_name() == 'internal' ? ['-DFNTECH2_SDL3_INTERNAL=1'] : []

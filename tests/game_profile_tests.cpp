@@ -288,18 +288,24 @@ int test_module_and_archive_policies()
 
     const fntech2_game_profile_t *q2_demo = Com_FindGameProfile("q2-demo");
     const fntech2_game_profile_t *q2_test = Com_FindGameProfile("q2-test");
+    CHECK(!Com_GameProfileAllowsProtocol(q2, 25));
+    CHECK(!Com_GameProfileAllowsProtocol(q2_demo, 25));
     CHECK(Com_GameProfileAllowsProtocol(q2_demo, 26));
     CHECK(Com_GameProfileAllowsProtocol(q2_demo, 31));
     CHECK(Com_GameProfileAllowsProtocol(q2_demo, 34));
     CHECK(!Com_GameProfileAllowsProtocol(q2_demo, 1038));
     CHECK(!Com_GameProfileAllowsProtocol(q2_demo, 2023));
+    CHECK(Com_GameProfileAllowsProtocol(q2_test, 25));
     CHECK(Com_GameProfileAllowsProtocol(q2_test, 26));
+    CHECK(Com_GameProfileAllowsProtocol(q2_test, 34));
+    CHECK(q2_test->preferred_protocol == 34);
     CHECK(!Com_GameProfileAllowsProtocol(q2_test, 1038));
     CHECK(!Com_GameProfileAllowsProtocol(q2_test, 2023));
 
     CHECK(Com_GameProfileAllowsProtocol(q2re, 1038));
     CHECK(Com_GameProfileAllowsProtocol(q2re, 2022));
     CHECK(Com_GameProfileAllowsProtocol(q2re, 2023));
+    CHECK(!Com_GameProfileAllowsProtocol(q2re, 25));
     CHECK(!Com_GameProfileAllowsProtocol(q2re, 26));
     CHECK(!Com_GameProfileAllowsProtocol(q2re, 34));
     CHECK(!Com_GameProfileAllowsProtocol(q2re, 36));
@@ -328,7 +334,7 @@ int test_marker_probing_and_detection()
     }));
     CHECK(Com_ProbeGameProfileMarkers(dir_q2.u8string().c_str()) == FNTECH2_MARKER_Q2);
 
-    // 2. Quake II Demo
+    // 2. Quake II Demo (both 3.05..3.12 without q2dm1 and 3.14..3.20 with q2dm1)
     const stdfs::path dir_demo = tmp_root / "q2demo";
     CHECK(WritePakFile(dir_demo / "baseq2" / "pak0.pak", {
         { "default.cfg", "bind w +forward\n" },
@@ -336,6 +342,16 @@ int test_marker_probing_and_detection()
         { "maps/base2.bsp", "IBSP" },
     }));
     CHECK(Com_ProbeGameProfileMarkers(dir_demo.u8string().c_str()) == FNTECH2_MARKER_Q2_DEMO);
+
+    const stdfs::path dir_demo_320 = tmp_root / "q2demo320";
+    CHECK(WritePakFile(dir_demo_320 / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/base1.bsp", "IBSP" },
+        { "maps/base2.bsp", "IBSP" },
+        { "maps/base3.bsp", "IBSP" },
+        { "maps/q2dm1.bsp", "IBSP" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_demo_320.u8string().c_str()) == FNTECH2_MARKER_Q2_DEMO);
 
     // 3. Quake II Test
     const stdfs::path dir_test = tmp_root / "q2test";

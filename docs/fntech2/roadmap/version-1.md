@@ -17,7 +17,7 @@ Part of the [fnTech2 development roadmap](../ROADMAP.md). It defines what fnTech
 
 ## The 1.0 gate
 
-**11 / 24 gate tasks closed.** A gate task closes 1.0 to the scope stated in its row; any broader ambition inside the task continues after 1.0.
+**12 / 24 gate tasks closed.** A gate task closes 1.0 to the scope stated in its row; any broader ambition inside the task continues after 1.0.
 
 | Task | Area | Scope for 1.0 |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ Part of the [fnTech2 development roadmap](../ROADMAP.md). It defines what fnTech
 | **CORE-01** | Core | Core stability parity (`#20` freeze-frame lerp, `SCR_AddPOI` NULL guard, removal of renderer `CVAR_USERINFO`/`CVAR_SERVERINFO` pollution, Linux SDL3 check). |
 | **CORE-02** | Core | High-refresh frame pacing without client 100% CPU busy-spin, accurate `r_maxfps`, adaptive vsync / `FIFO_RELAXED`, and X11/Wayland vsync fixes. |
 | **Q2CL-01** | Games | Classic `q2` (`baseq2`, `xatrix`, `rogue`, `ctf`) retail `gamex86.dll` play, retail `3.20` saves, demos, and bidirectional peer interop. |
-| **Q2DT-01** | Games | `q2-test` October 1997 pre-release retail contract audit, isolated x86 boundary adapter, single-player play, saves, and demos. |
+| **Q2DT-01** | Games | `q2-test` October 1997 pre-release retail contract audit, isolated x86 boundary adapter, single-player play, saves, and demos. *(Closed.)* |
 | **Q2DT-02** | Games | `q2-demo` official shareware/demo (`3.05`–`3.20`, protocols `26`–`34`) archive, module, and demo-loop coverage. |
 | **Q2RE-01** | Games | `q2re` retail `game_x64.dll`, campaigns, expansions, saves, KEX demos (`#22`), and bidirectional `quake2ex_steam.exe` interop. |
 | **REND-01** | Rendering | Modular in-process `refexport_t` boundary, dynamic `VK_NO_PROTOTYPES` Vulkan backend, and Windows x64/x86 GL/VK parity. *(Closed.)* |

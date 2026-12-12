@@ -775,9 +775,18 @@ bool SV_WriteFrameToClient_Enhanced(client_t *client, unsigned maxsize);
 //
 // sv_game.c
 //
+typedef struct {
+    void (*WriteGameFile)(const char *filename, bool autosave);
+    void (*ReadGameFile)(const char *filename);
+    void (*WriteLevelFile)(const char *filename);
+    void (*ReadLevelFile)(const char *filename);
+} game_classic_save_t;
+
+extern const char game_classic_save_ext[];
 extern const game_export_t      *ge;
 extern const game_q2pro_restart_filesystem_t *g_restart_fs;
 extern const game_q2pro_customize_entity_t   *g_customize_entity;
+extern const game_classic_save_t             *g_classic_save;
 
 void SV_InitGameProgs(void);
 void SV_ShutdownGameProgs(void);
@@ -825,7 +834,8 @@ static inline int SV_GetClient_Stat(const client_t *client, int stat)
 
 static inline void SV_SetClient_Ping(const client_t *client, int ping)
 {
-    ((gclient_t *)client->edict->client)->ping = ping;
+    if (client && client->edict && client->edict->client)
+        ((gclient_t *)client->edict->client)->ping = ping;
 }
 
 //============================================================

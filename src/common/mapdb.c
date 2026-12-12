@@ -300,6 +300,22 @@ static void MapDB_PopulateClassicFallback(void)
 		{ "base1", "Outer Base",    1 },
 		{ "base2", "Installation",  2 },
 		{ "base3", "Comm Center",   3 },
+		{ "q2dm1", "The Edge",      4 },
+	};
+	static const classic_mapdb_entry_t q2test_units[] = {
+		{ "demo1", "Outer Base",    1 },
+		{ "demo2", "Installation",  2 },
+		{ "demo3", "Comm Center",   3 },
+	};
+	static const classic_mapdb_entry_t ctf_maps[] = {
+		{ "q2ctf1", "McKinley Revival", 1 },
+		{ "q2ctf2", "Stronghold Opposition", 2 },
+		{ "q2ctf3", "The Smelter", 3 },
+		{ "q2ctf4", "Outlands", 4 },
+		{ "q2ctf5", "Capture Showdown", 5 },
+		{ "q2ctf6", "Frontier", 6 },
+		{ "q2ctf7", "The Frag Pipe", 7 },
+		{ "q2ctf8", "Strike", 8 },
 	};
 
 	const char *ep_id = "baseq2";
@@ -308,14 +324,15 @@ static void MapDB_PopulateClassicFallback(void)
 	const char *short_name = "Q2";
 	const classic_mapdb_entry_t *entries = q2_units;
 	size_t num_entries = q_countof(q2_units);
+	bool is_dm_episode = false;
 
 	if (profile_id == FNTECH2_PROFILE_Q2_TEST) {
 		ep_id = "q2test";
-		ep_cmd = "map base1";
+		ep_cmd = "newgame";
 		ep_name = "Quake II Test";
 		short_name = "Q2T";
-		entries = demo_units;
-		num_entries = q_countof(demo_units);
+		entries = q2test_units;
+		num_entries = q_countof(q2test_units);
 	} else if (profile_id == FNTECH2_PROFILE_Q2_DEMO) {
 		ep_id = "q2demo";
 		ep_cmd = "newgame";
@@ -337,6 +354,14 @@ static void MapDB_PopulateClassicFallback(void)
 		short_name = "ROG";
 		entries = rogue_units;
 		num_entries = q_countof(rogue_units);
+	} else if (fs_game && !Q_stricmp(fs_game->string, "ctf")) {
+		ep_id = "ctf";
+		ep_cmd = "map q2ctf1";
+		ep_name = "Threewave CTF";
+		short_name = "CTF";
+		entries = ctf_maps;
+		num_entries = q_countof(ctf_maps);
+		is_dm_episode = true;
 	}
 
 	// Keep only maps that actually exist in mounted archives (or all if none detected yet)
@@ -353,7 +378,7 @@ static void MapDB_PopulateClassicFallback(void)
 	Q_strlcpy(mapdb.episodes[0].id, ep_id, sizeof(mapdb.episodes[0].id));
 	Q_strlcpy(mapdb.episodes[0].command, ep_cmd, sizeof(mapdb.episodes[0].command));
 	Q_strlcpy(mapdb.episodes[0].name, ep_name, sizeof(mapdb.episodes[0].name));
-	mapdb.episodes[0].needsSkillSelect = true;
+	mapdb.episodes[0].needsSkillSelect = !is_dm_episode;
 
 	mapdb.num_maps = out_count;
 	mapdb.maps = Z_TagMallocz(sizeof(mapdb_map_t) * out_count, TAG_MAPDB);
@@ -367,8 +392,11 @@ static void MapDB_PopulateClassicFallback(void)
 		Q_strlcpy(m->episode, ep_id, sizeof(m->episode));
 		Q_strlcpy(m->short_name, short_name, sizeof(m->short_name));
 		m->unit = entries[i].unit;
-		m->sp = true;
-		m->coop = true;
+		bool dm_only = is_dm_episode || !Q_stricmp(entries[i].bsp, "q2dm1");
+		m->sp = !dm_only;
+		m->coop = !dm_only;
+		m->dm = dm_only;
+		m->ctf = is_dm_episode;
 	}
 
 	Com_DPrintf("mapdb.json not found; using built-in %s campaign fallback (%zu units)\n",

@@ -65,8 +65,8 @@ const fntech2_game_profile_t g_profiles[] = {
         /* supports_mods             */ true,
         /* retail_win_module         */ "gamex86.dll",
         /* retail_win_arch           */ "x86",
-        /* protocols_summary         */ "34 (vanilla), 35 (R1Q2), 36 (Q2PRO), 26 (legacy demos)",
-        /* status_summary            */ "Experimental; classic retail & mission pack compatibility gates open",
+        /* protocols_summary         */ "34 (vanilla), 35 (R1Q2), 36 (Q2PRO), 26-34 (classic demos)",
+        /* status_summary            */ "Playable (Win32 x86 retail 3.20 baseq2/xatrix/rogue/ctf, saves, demos 26-34, proto 34 interop); standalone 3.05-3.19 DLLs open",
     },
     {
         /* id                        */ FNTECH2_PROFILE_Q2_DEMO,
@@ -97,7 +97,7 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_module         */ "gamex86.dll",
         /* retail_win_arch           */ "x86",
         /* protocols_summary         */ "26-34 (official demo/shareware releases)",
-        /* status_summary            */ "Experimental; official demo/shareware protocol & module gates open",
+        /* status_summary            */ "Playable on 3.20 demo subset (Win32 x86, proto 26-34 demos, root-dir DLL fallback); standalone 3.05-3.20 shareware installers open",
     },
     {
         /* id                        */ FNTECH2_PROFILE_Q2_TEST,
@@ -116,7 +116,7 @@ const fntech2_game_profile_t g_profiles[] = {
         /* install_marker            */ FNTECH2_MARKER_Q2_TEST,
         /* archive_flags             */ FNTECH2_ARCHIVE_PAK,
         /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_Q2_TEST | FNTECH2_PROTO_FAMILY_Q2_CLASSIC,
-        /* preferred_protocol        */ 26,
+        /* preferred_protocol        */ 34,
         /* max_clients               */ 32,
         /* max_edicts                */ 1024,
         /* max_models                */ 256,
@@ -127,8 +127,8 @@ const fntech2_game_profile_t g_profiles[] = {
         /* supports_mods             */ false,
         /* retail_win_module         */ "gamex86.dll",
         /* retail_win_arch           */ "x86",
-        /* protocols_summary         */ "pre-release q2test (offline SP test; contract audit open)",
-        /* status_summary            */ "Experimental; 1997 pre-release q2test contract audit & gates open",
+        /* protocols_summary         */ "25 (Oct 1997 q2test demos), 34 (local loopback SP)",
+        /* status_summary            */ "Supported (Win32 x86 Oct 1997 retail q2test gamex86.dll, demo1..3, classic saves, proto 25 demos)",
     },
     {
         /* id                        */ FNTECH2_PROFILE_Q2RE,
@@ -1363,6 +1363,9 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
 {
     unsigned families = 0u;
     switch (protocol) {
+    case 25:
+        families |= FNTECH2_PROTO_FAMILY_Q2_TEST;
+        break;
     case 26:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO |
                     FNTECH2_PROTO_FAMILY_Q2_TEST;

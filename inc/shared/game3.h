@@ -255,6 +255,42 @@ typedef struct {
 } game3_import_t;
 
 //
+// Legacy Quake II game_export_t for API versions 1 (3.05..3.09, Dec 11 1997
+// public SDK) and 2 (3.10..3.13): identical 44-slot game3_import_t, but omits
+// ServerCommand() so edicts/edict_size/num_edicts/max_edicts sit one slot
+// earlier, and passes an optional loadgame argument to ClientConnect/ClientBegin.
+//
+#define GAME3_API_VERSION_V1    1
+#define GAME3_API_VERSION_V2    2
+
+typedef struct {
+    int         apiversion;
+
+    void (*Init)(void);
+    void (*Shutdown)(void);
+    void (*SpawnEntities)(const char *mapname, const char *entstring, const char *spawnpoint);
+
+    void (*WriteGame)(const char *filename, qboolean autosave);
+    void (*ReadGame)(const char *filename);
+    void (*WriteLevel)(const char *filename);
+    void (*ReadLevel)(const char *filename);
+
+    qboolean (*ClientConnect)(game3_edict_t *ent, char *userinfo, qboolean loadgame);
+    void (*ClientBegin)(game3_edict_t *ent, qboolean loadgame);
+    void (*ClientUserinfoChanged)(game3_edict_t *ent, char *userinfo);
+    void (*ClientDisconnect)(game3_edict_t *ent);
+    void (*ClientCommand)(game3_edict_t *ent);
+    void (*ClientThink)(game3_edict_t *ent, game3_usercmd_t *cmd);
+
+    void (*RunFrame)(void);
+
+    game3_edict_t *edicts;
+    int         edict_size;
+    int         num_edicts;
+    int         max_edicts;
+} game3_export_legacy_t;
+
+//
 // functions exported by the game subsystem
 //
 typedef struct {

@@ -1340,7 +1340,7 @@ static void CL_ConnectionlessPacket(void)
 
         q2proto_challenge_t challenge;
         q2proto_error_t parse_err;
-        parse_err = q2proto_parse_challenge(Cmd_Args(), accepted_protocols, num_accepted_protocols, &challenge);
+        parse_err = Q2PROTO_ParseChallenge(Cmd_Args(), accepted_protocols, num_accepted_protocols, &challenge);
         if (parse_err != Q2P_ERR_SUCCESS) {
             Com_DPrintf("Challenge parse error %s.  Ignored.\n", q2proto_error_string(parse_err));
             return;

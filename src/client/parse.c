@@ -21,7 +21,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q2proto/q2proto.h"
 #include "shared/m_flash.h"
 #include "shared/game3_shared.h"
+#include "shared/q2test_game.h"
 #include "common/game_profile.h"
+#include "common/intreadwrite.h"
 #include "common/loc.h"
 
 /*
@@ -148,6 +150,30 @@ static void CL_ParseDeltaEntity(server_frame_t           *frame,
     }
 }
 
+static q2proto_error_t CL_ReadClientMessage(q2proto_svc_message_t *svc_msg)
+{
+    if (cls.demo.playback && cls.demo.q2test_proto25) {
+        q2proto_error_t err = Q2TestDemo_ReadMessage(&cls.demo.q2test_ctx, &msg_read, svc_msg);
+        if (err != Q2P_ERR_SUCCESS && err != Q2P_ERR_NO_MORE_INPUT) {
+            Com_Error(ERR_DROP, "Couldn't read protocol 25 demo message: %s",
+                      q2proto_error_string(err));
+        }
+        return err;
+    }
+    /* Work around q2proto vanilla_client_read_serverdata() rejecting mid-demo
+     * map changes for legacy protocols 27..33: reset the client context so
+     * q2proto_client_read() re-dispatches the new serverdata cleanly. */
+    if (cls.demo.playback && !cls.demo.q2test_proto25 &&
+        msg_read.readcount + 5 <= msg_read.cursize &&
+        msg_read.data[msg_read.readcount] == svc_serverdata) {
+        int32_t next_proto = (int32_t)RL32(msg_read.data + msg_read.readcount + 1);
+        if (next_proto >= PROTOCOL_VERSION_OLD && next_proto < PROTOCOL_VERSION_DEFAULT) {
+            q2proto_init_clientcontext(&cls.q2proto_ctx);
+        }
+    }
+    return q2proto_client_read(&cls.q2proto_ctx, Q2PROTO_IOARG_CLIENT_READ, svc_msg);
+}
+
 static void CL_ParsePacketEntities(const server_frame_t *oldframe, server_frame_t *frame)
 {
     const entity_state_t  *oldstate;
@@ -173,7 +199,9 @@ static void CL_ParsePacketEntities(const server_frame_t *oldframe, server_frame_
 
     while (1) {
         q2proto_svc_message_t svc_message;
-        q2proto_client_read(&cls.q2proto_ctx, Q2PROTO_IOARG_CLIENT_READ, &svc_message);
+        q2proto_error_t read_err = CL_ReadClientMessage(&svc_message);
+        if (read_err != Q2P_ERR_SUCCESS)
+            Com_Error(ERR_DROP, "%s: unexpected end of entity list (%s)", __func__, q2proto_error_string(read_err));
         if (svc_message.type != Q2P_SVC_FRAME_ENTITY_DELTA)
             Com_Error(ERR_DROP, "%s: unexpected packet type %d", __func__, svc_message.type);
 
@@ -587,11 +615,12 @@ static void CL_ParseServerData(const q2proto_svc_serverdata_t *serverdata)
             Com_Error(ERR_DROP, "Requested protocol version %d, but server returned %d.",
                       cls.serverProtocol, protocol);
         }
-        // BIG HACK to let demos from release work with the 3.0x patch!!!
+        // BIG HACK to let demos from release work with the 3.0x patch (and Q2Test proto 25)!!!
         if (!EXTENDED_SUPPORTED(protocol)
             && (protocol != PROTOCOL_VERSION_RERELEASE)
             && (protocol != PROTOCOL_VERSION_KEX_DEMOS)
             && (protocol != PROTOCOL_VERSION_KEX)
+            && (protocol != Q2TEST_PROTOCOL_VERSION)
             && (protocol < PROTOCOL_VERSION_OLD || protocol > PROTOCOL_VERSION_DEFAULT)) {
             Com_Error(ERR_DROP, "Demo uses unsupported protocol version %d.", protocol);
         } else {
@@ -1288,7 +1317,7 @@ void CL_ParseServerMessage(void)
         readcount = msg_read.readcount;
 
         q2proto_svc_message_t svc_msg;
-        q2proto_error_t err = q2proto_client_read(&cls.q2proto_ctx, Q2PROTO_IOARG_CLIENT_READ, &svc_msg);
+        q2proto_error_t err = CL_ReadClientMessage(&svc_msg);
         if (err == Q2P_ERR_NO_MORE_INPUT) {
             SHOWNET(2, "%3u:END OF MESSAGE\n", readcount);
             break;
@@ -1459,7 +1488,7 @@ bool CL_SeekDemoMessage(void)
 //
     while (1) {
         q2proto_svc_message_t svc_msg;
-        q2proto_error_t err = q2proto_client_read(&cls.q2proto_ctx, Q2PROTO_IOARG_CLIENT_READ, &svc_msg);
+        q2proto_error_t err = CL_ReadClientMessage(&svc_msg);
         if (err == Q2P_ERR_NO_MORE_INPUT) {
             SHOWNET(2, "%3u:END OF MESSAGE\n", msg_read.readcount);
             break;

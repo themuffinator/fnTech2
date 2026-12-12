@@ -68,3 +68,14 @@ Q2PROTO_DECLARE_ENTITY_PACKING_FUNCTION(PackEntity, entity_state_t *);
 Q2PROTO_DECLARE_PLAYER_PACKING_FUNCTION(PackPlayerstate, player_state_t *);
 
 bool Q2PROTO_MakeEntityDelta(q2proto_servercontext_t *context, q2proto_entity_state_delta_t *delta, const q2proto_packed_entity_state_t *from, const q2proto_packed_entity_state_t *to, msgEsFlags_t flags);
+
+/*
+ * Wrapper around q2proto_parse_challenge() that also accepts plain retail
+ * Quake II 3.20 vanilla challenges ("<num>" with no "p=" protocol list) when
+ * Q2P_PROTOCOL_VANILLA is in accepted_protocols, working around an upstream
+ * q2proto bug without mutating the q2proto submodule.
+ */
+q2proto_error_t Q2PROTO_ParseChallenge(const char *challenge_args,
+                                       const q2proto_protocol_t *accepted_protocols,
+                                       size_t num_accepted_protocols,
+                                       q2proto_challenge_t *out_challenge);

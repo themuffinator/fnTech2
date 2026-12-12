@@ -52,6 +52,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/sound/sound.h"
 #include "client/ui.h"
 #include "client/video.h"
+#include "demo_q2test.h"
 
 #include "q2proto/q2proto.h"
 
@@ -630,6 +631,8 @@ typedef struct {
         bool        seeking;
         bool        eof;
         bool        compat;             // demomap compatibility mode
+        bool        q2test_proto25;     // Oct 1997 Q2Test protocol 25 demo stream
+        q2test_demo_ctx_t q2test_ctx;
         msgEsFlags_t    esFlags;        // for snapshots/recording
         msgPsFlags_t    psFlags;
 

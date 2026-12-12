@@ -675,7 +675,7 @@ static void SCR_ExecuteLayoutString(vrect_t hud_vrect, const char *s, int32_t pl
             continue;
         }
 
-        if (!strcmp(token, "string2") || !strcmp(token, "string2")) {
+        if (!strcmp(token, "string2") || !strcmp(token, "loc_string2")) {
             bool localize = !strncmp(token, "loc_", 4);
             const char* str = localize ? parse_loc_string(&s) : COM_Parse(&s);
             HUD_DrawAltString(x, y, str);

@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "server.h"
 #include "game3_proxy/game3_proxy.h"
 #include "kmq2_proxy/kmq2_proxy.h"
+#include "q2test_proxy/q2test_proxy.h"
 #include "common/loc.h"
 #include "common/gamedll.h"
 #include "common/game_profile.h"
@@ -31,9 +32,11 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "server/nav.h"
 #include "server/bot.h"
 
+const char game_classic_save_ext[] = "fntech2:classic_save";
 const game_export_t     *ge;
 const game_q2pro_restart_filesystem_t *g_restart_fs;
 const game_q2pro_customize_entity_t   *g_customize_entity;
+const game_classic_save_t             *g_classic_save;
 
 static void PF_configstring(int index, const char *val);
 
@@ -1108,6 +1111,8 @@ it is changing to a different game directory.
 void SV_ShutdownGameProgs(void)
 {
     g_restart_fs = NULL;
+    g_customize_entity = NULL;
+    g_classic_save = NULL;
     if (ge) {
         ge->Shutdown();
         ge = NULL;
@@ -1155,6 +1160,8 @@ void SV_InitGameProgs(void)
     bool use_kmq2_abi = profile &&
         (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_GB ||
          profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL);
+    bool use_q2test_abi = profile &&
+        profile->module_abi == FNTECH2_MODULE_ABI_Q2TEST;
     bool use_rerelease_abi = !profile || profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE;
 
     if (use_kmq2_abi) {
@@ -1170,8 +1177,19 @@ void SV_InitGameProgs(void)
         Com_DPrintf("... using kmq2 proxy game\n");
         svs.game_api = Q2PROTO_GAME_Q2PRO_EXTENDED_V2;
         Cvar_SetInteger(g_features, GMF_PROTOCOL_EXTENSIONS | GMF_ENHANCED_SAVEGAMES, FROM_CODE);
+    } else if (use_q2test_abi) {
+        int q2test_apiversion = 0;
+        ge = GetQ2TestProxy(&import, entry, &q2test_apiversion);
+        Com_DPrintf("Q2Test game API version: %d (profile %s)\n", q2test_apiversion, profile->key);
+        if (!ge) {
+            Com_Error(ERR_DROP,
+                      "Active profile '%s' expects Q2Test Game API %d, but loaded module exported API %d",
+                      profile->key, Q2TEST_GAME_API_VERSION, q2test_apiversion);
+        }
+        Com_DPrintf("... using q2test proxy game\n");
+        svs.game_api = Q2PROTO_GAME_VANILLA;
     } else if (!use_rerelease_abi) {
-        /* Classic profiles (q2, q2-demo, q2-test) invoke GetGameAPI directly
+        /* Classic profiles (q2, q2-demo) invoke GetGameAPI directly
          * with a classic game3_import_t so modules calling gi.* inside
          * GetGameAPI() never receive an incompatible rerelease import table. */
         int classic_apiversion = 0;
@@ -1180,11 +1198,11 @@ void SV_InitGameProgs(void)
         if (!ge) {
             if (classic_apiversion == GAME_API_VERSION) {
                 Com_Error(ERR_DROP,
-                          "Active profile '%s' expects classic Game API (%d/%d), but loaded module exported rerelease API %d (launch with +set com_gameProfile q2re)",
+                          "Active profile '%s' expects classic Game API (1, 2, %d, or %d), but loaded module exported rerelease API %d (launch with +set com_gameProfile q2re)",
                           profile->key, GAME3_API_VERSION_OLD, GAME3_API_VERSION_NEW, classic_apiversion);
             }
             Com_Error(ERR_DROP,
-                      "Game library exported unsupported classic API version %d (expected %d or %d)",
+                      "Game library exported unsupported classic API version %d (expected 1, 2, %d, or %d)",
                       classic_apiversion, GAME3_API_VERSION_OLD, GAME3_API_VERSION_NEW);
         }
 
@@ -1227,9 +1245,11 @@ void SV_InitGameProgs(void)
     if (ge->GetExtension) {
         g_restart_fs = (game_q2pro_restart_filesystem_t *)ge->GetExtension(game_q2pro_restart_filesystem_ext);
         g_customize_entity = (game_q2pro_customize_entity_t *)ge->GetExtension(game_q2pro_customize_entity_ext);
+        g_classic_save = (const game_classic_save_t *)ge->GetExtension(game_classic_save_ext);
     } else {
         g_restart_fs = NULL;
         g_customize_entity = NULL;
+        g_classic_save = NULL;
     }
 
     if (svs.game_api == Q2PROTO_GAME_VANILLA) {

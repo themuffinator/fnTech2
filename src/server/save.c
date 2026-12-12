@@ -17,6 +17,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "server.h"
+#include "save_classic.h"
+#include "common/game_profile.h"
 #include "common/mapdb.h"
 
 #define SAVE_MAGIC1     MakeLittleLong('S','S','V','2')
@@ -46,8 +48,114 @@ static cvar_t   *sv_noreload;
 
 static bool have_enhanced_savegames(void);
 
+static bool is_classic_retail_profile(void)
+{
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    return profile && (profile->id == FNTECH2_PROFILE_Q2 ||
+                       profile->id == FNTECH2_PROFILE_Q2_DEMO ||
+                       profile->id == FNTECH2_PROFILE_Q2_TEST);
+}
+
+static bool use_classic_retail_savegames(void)
+{
+    if (!g_classic_save)
+        return false;
+    if ((g_features->integer & GMF_ENHANCED_SAVEGAMES) || svs.gamedetecthack == 4)
+        return false;
+    return is_classic_retail_profile();
+}
+
+static int write_classic_server_file(savetype_t autosave)
+{
+    classic_server_save_t *save = Z_TagMallocz(sizeof(*save), TAG_SERVER);
+    if (autosave == SAVE_LEVEL_START) {
+        Q_snprintf(save->comment, sizeof(save->comment), "ENTERING %s", sv.configstrings[CS_NAME]);
+    } else {
+        time_t aclock = time(NULL);
+        struct tm *newtime = localtime(&aclock);
+        if (newtime) {
+            Q_snprintf(save->comment, sizeof(save->comment), "%2i:%i%i %2i/%2i  %s",
+                       newtime->tm_hour, newtime->tm_min / 10, newtime->tm_min % 10,
+                       newtime->tm_mon + 1, newtime->tm_mday, sv.configstrings[CS_NAME]);
+        } else {
+            Q_strlcpy(save->comment, sv.configstrings[CS_NAME], sizeof(save->comment));
+        }
+    }
+    Q_strlcpy(save->mapcmd, sv.mapcmd, sizeof(save->mapcmd));
+
+    for (cvar_t *var = cvar_vars; var && save->num_cvars < CLASSIC_SAVE_MAX_CVARS; var = var->next) {
+        if (!(var->flags & CVAR_LATCH) || (var->flags & CVAR_PRIVATE))
+            continue;
+        if (strlen(var->name) >= CLASSIC_SAVE_CVAR_NAME_SIZE ||
+            strlen(var->string) >= CLASSIC_SAVE_CVAR_VAL_SIZE)
+            continue;
+        Q_strlcpy(save->cvars[save->num_cvars].name, var->name, CLASSIC_SAVE_CVAR_NAME_SIZE);
+        Q_strlcpy(save->cvars[save->num_cvars].value, var->string, CLASSIC_SAVE_CVAR_VAL_SIZE);
+        save->num_cvars++;
+    }
+
+    size_t max_bytes = CLASSIC_SAVE_HEADER_SIZE + save->num_cvars * CLASSIC_SAVE_CVAR_PAIR_SIZE;
+    byte *raw = Z_TagMalloc(max_bytes, TAG_SERVER);
+    size_t written = SV_ClassicSave_WriteServer(save, raw, max_bytes);
+    Z_Free(save);
+    if (!written) {
+        Z_Free(raw);
+        return -1;
+    }
+
+    int ret = FS_WriteFile("save/" SAVE_CURRENT "/server.ssv", raw, written);
+    Z_Free(raw);
+    if (ret < 0)
+        return -1;
+
+    char game_path[MAX_OSPATH];
+    if (Q_snprintf(game_path, sizeof(game_path), "%s/save/" SAVE_CURRENT "/game.ssv", fs_gamedir) >= sizeof(game_path))
+        return -1;
+    if (FS_CreatePath(game_path))
+        return -1;
+    g_classic_save->WriteGameFile(game_path, autosave == SAVE_LEVEL_START);
+    return 0;
+}
+
+static int write_classic_level_file(void)
+{
+    char name[MAX_OSPATH];
+    byte portalbits[MAX_MAP_PORTAL_BYTES];
+    int portal_bytes = CM_WritePortalBits(&sv.cm, portalbits);
+
+    byte *sv2_buf = Z_TagMalloc(CLASSIC_SAVE_SV2_SIZE, TAG_SERVER);
+    bool ok = SV_ClassicSave_WriteLevelHeader((const char *)sv.configstrings,
+                                              (size_t)svs.csr.end,
+                                              sizeof(sv.configstrings[0]),
+                                              portalbits, (size_t)portal_bytes,
+                                              sv2_buf, CLASSIC_SAVE_SV2_SIZE);
+    if (!ok) {
+        Z_Free(sv2_buf);
+        return -1;
+    }
+
+    if (Q_snprintf(name, MAX_QPATH, "save/" SAVE_CURRENT "/%s.sv2", sv.name) >= MAX_QPATH) {
+        Z_Free(sv2_buf);
+        return -1;
+    }
+    int ret = FS_WriteFile(name, sv2_buf, CLASSIC_SAVE_SV2_SIZE);
+    Z_Free(sv2_buf);
+    if (ret < 0)
+        return -1;
+
+    char sav_path[MAX_OSPATH];
+    if (Q_snprintf(sav_path, sizeof(sav_path), "%s/save/" SAVE_CURRENT "/%s.sav", fs_gamedir, sv.name) >= sizeof(sav_path))
+        return -1;
+    if (FS_CreatePath(sav_path))
+        return -1;
+    g_classic_save->WriteLevelFile(sav_path);
+    return 0;
+}
+
 static int write_server_file(savetype_t autosave)
 {
+    if (use_classic_retail_savegames())
+        return write_classic_server_file(autosave);
     cvar_t      *var;
     int         ret;
 
@@ -107,6 +215,8 @@ static int write_server_file(savetype_t autosave)
 
 static int write_level_file(bool transition)
 {
+    if (use_classic_retail_savegames())
+        return write_classic_level_file();
     char        name[MAX_OSPATH];
     int         i, ret;
     char        *s;
@@ -415,6 +525,27 @@ char *SV_GetSaveInfo(const char *dir)
     if (read_binary_file(name))
         return NULL;
 
+    if (msg_read.cursize < 4 || RL32(msg_read.data) != SAVE_MAGIC1) {
+        if (!is_classic_retail_profile())
+            return NULL;
+        classic_server_save_t *csave = Z_TagMalloc(sizeof(*csave), TAG_GENERAL);
+        bool ok = SV_ClassicSave_ParseServer(msg_read.data, msg_read.cursize, csave);
+        if (!ok) {
+            Z_Free(csave);
+            return NULL;
+        }
+        char *res = NULL;
+        if (csave->comment[0]) {
+            res = Z_CopyString(csave->comment);
+        } else {
+            Q_strlcpy(name, csave->mapcmd, sizeof(name));
+            SV_GetFriendlyMapDBTitle(name, sizeof(name), csave->comment);
+            res = Z_CopyString(name);
+        }
+        Z_Free(csave);
+        return res;
+    }
+
     if (MSG_ReadLong() != SAVE_MAGIC1)
         return NULL;
 
@@ -470,6 +601,50 @@ static int read_server_file(void)
     // non-fatal and just return to the command handler
     if (read_binary_file("save/" SAVE_CURRENT "/server.ssv"))
         return -1;
+
+    if (msg_read.cursize < 4 || RL32(msg_read.data) != SAVE_MAGIC1) {
+        if (!is_classic_retail_profile())
+            return -1;
+
+        classic_server_save_t *csave = Z_TagMalloc(sizeof(*csave), TAG_GENERAL);
+        if (!SV_ClassicSave_ParseServer(msg_read.data, msg_read.cursize, csave)) {
+            Z_Free(csave);
+            return -1;
+        }
+
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.loadgame = csave->is_autosave ? LOAD_LEVEL_START : LOAD_NORMAL;
+        Q_strlcpy(cmd.buffer, csave->mapcmd, sizeof(cmd.buffer));
+
+        if (!SV_ParseMapCmd(&cmd)) {
+            Z_Free(csave);
+            return -1;
+        }
+
+        Com_AbortFunc(abort_func, &cmd.cm);
+        SV_Shutdown("Server restarted\n", ERR_RECONNECT);
+
+        for (size_t i = 0; i < csave->num_cvars; i++) {
+            cvar_t *cvar = Cvar_FindVar(csave->cvars[i].name);
+            if (!cvar || (cvar->flags & CVAR_LATCH))
+                Cvar_UserSet(csave->cvars[i].name, csave->cvars[i].value);
+        }
+        Z_Free(csave);
+
+        SV_InitGame(MVD_SPAWN_DISABLED);
+
+        if (!g_classic_save)
+            Com_Error(ERR_DROP, "Active game module does not support classic retail savegames");
+
+        char game_path[MAX_OSPATH];
+        if (Q_snprintf(game_path, sizeof(game_path), "%s/save/" SAVE_CURRENT "/game.ssv", fs_gamedir) >= sizeof(game_path))
+            Com_Error(ERR_DROP, "Savegame path too long");
+        g_classic_save->ReadGameFile(game_path);
+
+        Com_AbortFunc(NULL, NULL);
+        SV_SpawnServer(&cmd);
+        return 0;
+    }
 
     if (MSG_ReadLong() != SAVE_MAGIC1)
         return -1;
@@ -559,6 +734,32 @@ static int read_level_file(void)
         return -1;
 
     SZ_InitRead(&msg_read, data, len);
+
+    if (len < 4 || RL32((const byte *)data) != SAVE_MAGIC2) {
+        if (!is_classic_retail_profile() || !g_classic_save) {
+            FS_FreeFile(data);
+            return -1;
+        }
+
+        byte portalbits[CLASSIC_SAVE_PORTAL_BYTES];
+        if (!SV_ClassicSave_ParseLevelHeader((const byte *)data, len,
+                                             (char *)sv.configstrings, (size_t)svs.csr.end,
+                                             sizeof(sv.configstrings[0]),
+                                             portalbits, sizeof(portalbits))) {
+            FS_FreeFile(data);
+            return -1;
+        }
+
+        SV_ClearWorld();
+        CM_SetPortalStates(&sv.cm, portalbits, sizeof(portalbits));
+        FS_FreeFile(data);
+
+        char sav_path[MAX_OSPATH];
+        if (Q_snprintf(sav_path, sizeof(sav_path), "%s/save/" SAVE_CURRENT "/%s.sav", fs_gamedir, sv.name) >= sizeof(sav_path))
+            Com_Error(ERR_DROP, "Savegame path too long");
+        g_classic_save->ReadLevelFile(sav_path);
+        return 0;
+    }
 
     if (MSG_ReadLong() != SAVE_MAGIC2) {
         FS_FreeFile(data);
@@ -726,7 +927,8 @@ void SV_CheckForSavegame(const mapcmd_t *cmd)
 static bool have_enhanced_savegames(void)
 {
     return (g_features->integer & GMF_ENHANCED_SAVEGAMES)
-        || (svs.gamedetecthack == 4) || sys_allow_unsafe_savegames->integer;
+        || (svs.gamedetecthack == 4) || use_classic_retail_savegames()
+        || sys_allow_unsafe_savegames->integer;
 }
 
 void SV_CheckForEnhancedSavegames(void)
@@ -738,6 +940,8 @@ void SV_CheckForEnhancedSavegames(void)
         Com_Printf("Game supports Q2PRO enhanced savegames.\n");
     else if (svs.gamedetecthack == 4)
         Com_Printf("Game supports YQ2 enhanced savegames.\n");
+    else if (use_classic_retail_savegames())
+        Com_Printf("Game supports classic retail Quake II savegames.\n");
     else if (sys_allow_unsafe_savegames->integer)
         Com_WPrintf("Use of unsafe savegames forced from command line.\n");
     else

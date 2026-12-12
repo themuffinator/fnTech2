@@ -9,24 +9,24 @@ This is fnTech2's single active development plan: where each engineering track s
 - [Report and issue traceability](roadmap/traceability.md): GitHub issues and dated engineering records mapped to work items.
 - [Compatibility ledger](COMPATIBILITY.md): authoritative per-profile gate matrix, evidence levels, and release sign-off for `q2`, `q2-demo`, `q2-test`, and `q2re`.
 
-Status reconciled on 12 December 2026 against the task checkboxes, dated evidence records, and committed source (including `f7ae7bc2`, `84cda941`, `a0b6112b`, `24c16048`, `282f07b8`, and `PERF-06` GPU shadow casting / frontend pruning / planar dedup work). Uncommitted work and other branches are not credited.
+Status reconciled on 12 December 2026 against the task checkboxes, dated evidence records, and committed source (including `f7ae7bc2`, `84cda941`, `a0b6112b`, `24c16048`, `282f07b8`, `PERF-06` GPU shadow casting / frontend pruning / planar dedup work, and classic `q2`/`q2-demo`/`q2-test` compatibility closing `Q2DT-01`). Uncommitted work and other branches are not credited.
 
 ## Progress overview
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **12 / 33** (21 open) |
+| Roadmap tasks closed | **13 / 33** (20 open) |
 | Categories | 7: 0 complete, 7 partial, 0 not started; the five OPT decisions are not scored |
-| Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2`/`q2-test`/`q2re` identity & isolation `PASS`; `q2` and `q2re` rendering gates `PARTIAL`; `gravitybone` playable) |
+| Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2-test` 4/4 `PASS` on Win32 x86; `q2` & `q2-demo` playable on Win32 x86 with proto 34 retail interop & demos `26`–`34`; `q2re` rendering `PARTIAL`; `gravitybone` playable) |
 | Renderer performance audit | Completed 11 December 2026 ([audit](2026-12-11-renderer-performance-audit.md)); `PERF-01` baseline recorded ([baseline](2026-12-11-renderer-performance-baseline.md)) |
-| [1.0 gate](roadmap/version-1.md#the-10-gate) | 11 / 24 gate tasks closed (proposed, not yet approved) |
+| [1.0 gate](roadmap/version-1.md#the-10-gate) | 12 / 24 gate tasks closed (proposed, not yet approved) |
 
 Completion estimates are engineering judgments, accurate to about ±10 points, not measured effort; do not average them. See [completion estimates](roadmap/maintaining.md#completion-estimates).
 
 | Category | Estimate | Closed | Main remaining work |
 | --- | ---: | ---: | --- |
 | [Profiles (PROF) and core runtime (CORE)](#profiles-and-core-runtime) | 100% / 90% | 4 / 4, 0 / 2 | Linux x64 SDL3 (`CORE-01`) and X11/Wayland vsync/pacing (`CORE-02`) runtime qualification |
-| [Initial game profiles (Q2CL/Q2DT/Q2RE)](#initial-game-profiles-and-compatibility) | 20% | 0 / 1, 0 / 2, 0 / 1 | Classic `q2` mission packs/saves/3.20 interop, `q2-test` contract audit, `q2-demo` 3.05–3.20 matrix, `q2re` campaigns/saves/KEX demos (`#22`) & peer interop |
+| [Initial game profiles (Q2CL/Q2DT/Q2RE)](#initial-game-profiles-and-compatibility) | 65% | 0 / 1, 1 / 2, 0 / 1 | Standalone `3.05`–`3.19` retail/shareware DLL installers, full retail campaigns, `q2re` campaigns/saves/KEX demos (`#22`) & peer interop |
 | [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 68% | 2 / 5 | MSAA with GLSL post-processing (`#25`), supersampling & `gl_resolution_scale` (`#26`), AMD & Linux X11/Wayland driver qualification |
 | [Renderer performance and optimization (PERF)](#renderer-performance-and-optimization) | 65% | 6 / 10 | Shader ALU / hardware GL PCF & Ironwail-style clustered lighting, GPU lightstyles/BCn DDS, MDI/bindless/instancing |
 | [Bots and runtime navigation (BOT)](#bots-and-runtime-navigation) | 65% | 0 / 2 | Dated `q2re`/`q2` soak & p95 qualification records, gametype breadth (CTF, Horde, Co-op, mission packs) |
@@ -48,7 +48,7 @@ Dependencies between workstreams are recorded in [delivery sequence and dependen
 
 ## The road to 1.0
 
-Proposed 11 December 2026, awaiting project-owner approval. fnTech2 1.0 is a complete, engine-only, high-performance replacement for classic Quake II (`q2` + mission packs), Quake II Demo (`q2-demo`), Quake II Test (`q2-test`), and Quake II Rerelease (`q2re`) on Windows (x64 + x86) and Linux x64, meeting every applicable gate in [`COMPATIBILITY.md`](COMPATIBILITY.md) on both OpenGL and Vulkan. 24 tasks form the 1.0 gate (11 already closed); every other open task continues cleanly after 1.0. Releases keep `0.x` numbering and publish as ordinary releases (never GitHub prereleases).
+Proposed 11 December 2026, awaiting project-owner approval. fnTech2 1.0 is a complete, engine-only, high-performance replacement for classic Quake II (`q2` + mission packs), Quake II Demo (`q2-demo`), Quake II Test (`q2-test`), and Quake II Rerelease (`q2re`) on Windows (x64 + x86) and Linux x64, meeting every applicable gate in [`COMPATIBILITY.md`](COMPATIBILITY.md) on both OpenGL and Vulkan. 24 tasks form the 1.0 gate (12 already closed); every other open task continues cleanly after 1.0. Releases keep `0.x` numbering and publish as ordinary releases (never GitHub prereleases).
 
 Gate, open decisions, and version-number policy: [roadmap/version-1.md](roadmap/version-1.md).
 
@@ -65,12 +65,13 @@ Checkpoints, acceptance and evidence: [roadmap/foundation.md](roadmap/foundation
 
 ## Initial game profiles and compatibility
 
-All four profiles are selectable in every build, with Windows OpenGL/Vulkan rendering parity recorded for `q2` (`base1`, Win32) and `q2re` (`base1`/`q2dm1`/`mine1`/`mgu2m2`, Win64). No profile has full compatibility sign-off yet; module ABI sweeps, mission packs, demo/test contracts, saves, demos (`#22`), audio, and bidirectional retail peer interoperability remain open.
+`Q2DT-01` (`q2-test`) is closed on Windows x86 with all four compatibility gates `PASS` (Oct 1997 `gamex86.dll` proxy, `demo1`–`demo3` on OpenGL & Vulkan, classic saves + Oct 1997 `save0`, Protocol `25` demo). Classic `q2` (`baseq2`, `xatrix`, `rogue`, `ctf`, classic saves, protocols `26`–`34` demos, bidirectional Protocol `34` interop with retail `quake2.exe`) and `q2-demo` (3.20 demo subset, root-dir DLL fallback, protocols `26`–`34` demos) are playable on Windows x86. Open: standalone `3.05`–`3.19` retail/shareware binary installers, full retail campaign playthroughs, and `q2re` campaigns/saves/KEX demos (`#22`) and retail KEX peer interoperability.
 
 - **Q2CL-01** Classic Quake II (`q2`) and mission packs (`xatrix`, `rogue`, `ctf`) compatibility and 3.20 interop. *P1, partial.*
-- **Q2DT-01** Quake II Test (`q2-test`) October 1997 pre-release contract audit and runtime support. *P1, not started.*
-- **Q2DT-02** Quake II official demo/shareware (`q2-demo`, `3.05`–`3.20`) protocol, archive, and module coverage. *P1, not started.*
+- **Q2DT-02** Quake II official demo/shareware (`q2-demo`, `3.05`–`3.20`) protocol, archive, and module coverage. *P1, partial.*
 - **Q2RE-01** Quake II Rerelease (`q2re`) retail `game_x64.dll`, campaigns, saves, KEX demos (`#22`), and peer interop. *P1, partial.*
+
+Closed: Q2DT-01.
 
 Checkpoints, acceptance and evidence: [roadmap/games.md](roadmap/games.md).
 

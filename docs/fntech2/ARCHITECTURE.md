@@ -50,9 +50,9 @@ enforcement (`single_player_only`), and supported protocol families.
 
 | Profile | Aliases | Base directory | Discovery mode | Primary protocols (`q2proto`) | Retail module ABI / arch |
 | --- | --- | --- | --- | --- | --- |
-| `q2` | `quake2`, `q2-retail` | `baseq2` | Classic Steam/GOG/local | Vanilla `34` (R1Q2 `35`, Q2PRO `36`, legacy `26` demos) | Classic `GetGameAPI` v3 (`gamex86.dll`, Windows x86) |
-| `q2-demo` | `q2demo`, `quake2-demo` | `baseq2` | Explicit (`-1`) | Legacy demo `26`–`34` (audit open) | Classic demo `GetGameAPI` v3 (`gamex86.dll`, Windows x86) |
-| `q2-test` | `q2test`, `quake2-test` | `baseq2` | Explicit (`-1`) | Pre-release `q2test` (audit open) | Pre-release `GetGameAPI` (`gamex86.dll`, Windows x86) |
+| `q2` | `quake2`, `q2-retail` | `baseq2` | Classic Steam/GOG/local | Vanilla `34` (R1Q2 `35`, Q2PRO `36`, classic `26`–`34` demos) | Classic `GetGameAPI` v1/v2/v3 (`gamex86.dll`, Windows x86) |
+| `q2-demo` | `q2demo`, `quake2-demo` | `baseq2` | Explicit (`-1`) | Legacy demo `26`–`34` | Classic demo `GetGameAPI` v1/v2/v3 + root-dir fallback (`gamex86.dll`, Windows x86) |
+| `q2-test` | `q2test`, `quake2-test` | `baseq2` | Explicit (`-1`) | Protocol `25` demos, loopback `34` SP | Pre-release `GetGameAPI` v1, 42 imports (`gamex86.dll`, Windows x86) |
 | `q2re` | `quake2re`, `q2-rerelease`, `rerelease` | `baseq2` | Rerelease Steam/GOG/Xbox | `Q2REPRO` (`1038`), `KEX` (`2023`), `KEX_DEMOS` (`2022`) | Rerelease `GetGameAPI` + `GetCGameAPI` (`game_x64.dll`, Windows x64) |
 | `gravitybone` | `gb`, `gravity-bone` | `baseq2` | Steam App `974090` / local | KMQuake2 ABI (loopback `1038`, SP-only) | KMQuake2 `GetGameAPI` v3, 47 imports (`kmq2gamex86.dll`, Windows x86) |
 | `tfol` | `thirtyflightsofloving`, `thirty-flights-of-loving`, `thirtyflights` | `baseq2` | Steam App `214700` / local | KMQuake2 ABI (loopback `1038`, SP-only) | KMQuake2 0.20 `GetGameAPI` v3, 59 imports (`kmq2gamex86.dll` x86 / `kmq2gamex64.{dll,so,dylib}` x64) |
@@ -100,17 +100,28 @@ Windows `Saved Games` rerelease path.
 
 - [`src/common/gamedll.c`](../../src/common/gamedll.c) resolves profile-scoped
   game DLLs/SOs (`gamex86`, `game_x64`, `kmq2gamex86`, `kmq2gamex64`) with
-  explicit architecture diagnostics.
+  explicit PE/ELF architecture diagnostics and pre-3.20 root-directory
+  `gamex86.dll` fallback (after mod dir and `baseq2/`) for `q2` and `q2-demo`.
 - [`src/server/game.c`](../../src/server/game.c) hosts the server game
-  boundary, delegating classic API v3 modules through
+  boundary, delegating classic API v1/v2/v3 modules through
   [`src/server/game3_proxy/game3_proxy.c`](../../src/server/game3_proxy/game3_proxy.c)
-  and [`src/common/game3_convert.c`](../../src/common/game3_convert.c), and
+  and [`src/common/game3_convert.c`](../../src/common/game3_convert.c),
+  delegating October 1997 `q2-test` modules through the isolated boundary in
+  [`inc/shared/q2test_game.h`](../../inc/shared/q2test_game.h) and
+  [`src/server/q2test_proxy/q2test_proxy.c`](../../src/server/q2test_proxy/q2test_proxy.c)
+  (42 `game_import_t` entries, merged `FL_*`/`SVF_*` `svflags` translation,
+  shape-validated `Q2T_SVC_TEMP_ENTITY`, and `Q2T_SVC_INVENTORY` padding), and
   delegating Blendo / KMQuake2 modules (`gravitybone`, `tfol`) through the
   isolated proxy in [`inc/shared/kmq2_game.h`](../../inc/shared/kmq2_game.h)
   and [`src/server/kmq2_proxy/`](../../src/server/kmq2_proxy/kmq2_proxy.c)
   (handling 59 `game_import_t` entries, shadow `kmq2_cvar_t`, `LARGE_MAP_SIZE`
   `Kmq2_Pmove` + TFoL 4× fly speed, `svc_fog (21 → 27)` translation, custom
   Blendo TE tunneling, `renderfx` bit remapping, and save/load bridging).
+- [`src/server/save_classic.c`](../../src/server/save_classic.c) and
+  [`src/server/save.c`](../../src/server/save.c) implement the pure
+  bounds-checked retail classic savegame codec (`server.ssv` and `137,216 B`
+  `<map>.sv2`, default for `q2`, `q2-demo`, and `q2-test` while preserving
+  `SSV2` for `q2re`).
 - [`inc/common/kmq2_script.h`](../../inc/common/kmq2_script.h) and
   [`src/common/kmq2_script.c`](../../src/common/kmq2_script.c) parse KMQuake2
   model `.script` files shared across both OpenGL (`src/refresh/mesh.c`) and
@@ -124,10 +135,12 @@ Windows `Saved Games` rerelease path.
 
 `q2proto/` (`q2proto_proto_vanilla.c`, `q2proto_proto_r1q2.c`,
 `q2proto_proto_q2pro.c`, `q2proto_proto_q2repro.c`, `q2proto_proto_kex.c`)
-combined with `src/common/q2proto-glue.c` and `src/common/q2proto-packing.c`
-provides the codec layer. Profile-strict protocol admission (preventing a `q2`
-server from advertising `q2re` protocols or vice versa, and extending demo/test
-protocol coverage for all Q2 demo/test versions) is tracked in the roadmap.
+combined with `src/common/q2proto-glue.c`, `src/common/q2proto-packing.c`,
+`src/common/q2proto_shared.c` (`Q2PROTO_ParseChallenge` plain retail `3.20`
+challenge fallback), and [`src/client/demo_q2test.c`](../../src/client/demo_q2test.c)
+(bounds-checked Protocol `25` demo decoder) provides the wire and demo codec
+layer with profile-strict protocol admission while keeping `q2proto/`
+upstream-clean.
 
 ### Renderer, UI, and audio
 
@@ -193,8 +206,9 @@ protocol coverage for all Q2 demo/test versions) is tracked in the roadmap.
 ## Verification
 
 - `meson test -C <builddir>` runs C/C++ unit tests (`game_profile_tests`,
-  `aspect_tests`, `sdl3_tests`, `renderer_tests`, `bot_core_tests`,
-  `bot_nav_tests`, `bot_combat_tests`, `libpng:pngtest`).
+  `q2_classic_compat_tests`, `kmq2_abi_tests`, `input_policy_tests`,
+  `aspect_tests`, `sdl3_tests`, `renderer_tests`, `launcher_core_tests`,
+  `bot_core_tests`, `bot_nav_tests`, `bot_combat_tests`, `libpng:pngtest`).
 - `tests/bot_soak_test.py` runs headless multi-bot soak and p95 frame-time
   verification against user-supplied retail installations with isolated
   `.tmp/` home directories.

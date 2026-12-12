@@ -45,6 +45,42 @@ static game_import_t game_import;
 static game3_export_t *game3_export;
 static const game3_export_ex_t *game3_export_ex;
 static game_export_t game_export;
+static bool game3_is_legacy_api;
+static bool game3_loadgame_pending;
+static bool game3_in_read_level;
+
+static inline game3_export_legacy_t *game3_legacy(void)
+{
+    return (game3_export_legacy_t *)game3_export;
+}
+
+static inline game3_edict_t *game3_edicts_ptr(void)
+{
+    return game3_is_legacy_api ? game3_legacy()->edicts : game3_export->edicts;
+}
+
+static inline int game3_edict_size_val(void)
+{
+    return game3_is_legacy_api ? game3_legacy()->edict_size : game3_export->edict_size;
+}
+
+static inline int game3_num_edicts_val(void)
+{
+    return game3_is_legacy_api ? game3_legacy()->num_edicts : game3_export->num_edicts;
+}
+
+static inline void game3_set_num_edicts_val(int n)
+{
+    if (game3_is_legacy_api)
+        game3_legacy()->num_edicts = n;
+    else
+        game3_export->num_edicts = n;
+}
+
+static inline int game3_max_edicts_val(void)
+{
+    return game3_is_legacy_api ? game3_legacy()->max_edicts : game3_export->max_edicts;
+}
 
 static void wrap_RestartFilesystem(void)
 {
@@ -88,8 +124,8 @@ static const game_q2pro_customize_entity_t game_q2pro_customize_entity = {
 // doesn't enable protocol extensions by itself.
 #define IS_NEW_GAME_API    (game3_export->apiversion == GAME3_API_VERSION_NEW)
 
-#define GAME_EDICT_NUM(n) ((game3_edict_t *)((byte *)game3_export->edicts + game3_export->edict_size*(n)))
-#define NUM_FOR_GAME_EDICT(e) ((int)(((byte *)(e) - (byte *)game3_export->edicts) / game3_export->edict_size))
+#define GAME_EDICT_NUM(n) ((game3_edict_t *)((byte *)game3_edicts_ptr() + game3_edict_size_val()*(n)))
+#define NUM_FOR_GAME_EDICT(e) ((int)(((byte *)(e) - (byte *)game3_edicts_ptr()) / game3_edict_size_val()))
 
 typedef struct {
     edict_t edict;
@@ -105,7 +141,7 @@ static game3_proxy_edict_t *server_edicts;
 
 static edict_t *translate_edict_from_game(game3_edict_t *ent)
 {
-    assert(!ent || (ent >= GAME_EDICT_NUM(0) && ent < GAME_EDICT_NUM(game3_export->num_edicts)));
+    assert(!ent || (ent >= GAME_EDICT_NUM(0) && ent < GAME_EDICT_NUM(game3_num_edicts_val())));
     return ent ? &server_edicts[NUM_FOR_GAME_EDICT(ent)].edict : NULL;
 }
 
@@ -217,7 +253,7 @@ static q_noreturn void wrap_error(const char *fmt, ...)
 
 static void wrap_setmodel(game3_edict_t *gent, const char *name)
 {
-    game_export.num_edicts = game3_export->num_edicts;
+    game_export.num_edicts = game3_num_edicts_val();
 
     int ent_idx = NUM_FOR_GAME_EDICT(gent);
     sync_single_edict_game_to_server(ent_idx);
@@ -271,7 +307,7 @@ static void wrap_unlinkentity(game3_edict_t *ent)
 
 static void wrap_linkentity(game3_edict_t *ent)
 {
-    game_export.num_edicts = game3_export->num_edicts;
+    game_export.num_edicts = game3_num_edicts_val();
 
     int ent_idx = NUM_FOR_GAME_EDICT(ent);
     sync_single_edict_game_to_server(ent_idx);
@@ -434,12 +470,14 @@ static void sync_single_edict_server_to_game(int index)
     game_edict->s.solid = server_edict->s.solid;
     game_edict->s.event = server_edict->s.event;
 
-    assert((game_edict->client && server_edict->client) || (!game_edict->client && !server_edict->client));
-    if(game_edict->client) {
-        if (IS_NEW_GAME_API)
-            ((struct game3_gclient_new_s*)game_edict->client)->ping = server_edict->client->ping;
-        else
-            ((struct game3_gclient_old_s*)game_edict->client)->ping = server_edict->client->ping;
+    if (!game3_in_read_level) {
+        assert((game_edict->client && server_edict->client) || (!game_edict->client && !server_edict->client));
+        if(game_edict->client) {
+            if (IS_NEW_GAME_API)
+                ((struct game3_gclient_new_s*)game_edict->client)->ping = server_edict->client->ping;
+            else
+                ((struct game3_gclient_old_s*)game_edict->client)->ping = server_edict->client->ping;
+        }
     }
     game_edict->linkcount = server_edict->linkcount;
     game_edict->area.next = game_edict->area.prev = server_edict->linked ? &game_edict->area : NULL; // emulate entity being linked
@@ -477,10 +515,10 @@ static void sync_edicts_server_to_game(void)
         sync_single_edict_server_to_game(i);
     }
 
-    game3_export->num_edicts = game_export.num_edicts;
+    game3_set_num_edicts_val(game_export.num_edicts);
 }
 
-static void game_client_old_to_server(struct gclient_s *server_client, const struct game3_gclient_old_s *game_client)
+static void game_client_old_to_server(struct gclient_s *server_client, const struct game3_gclient_old_s *game_client, int default_client_num)
 {
     ConvertFromGame3_pmove_state_old(&server_client->ps.pmove, &game_client->ps.pmove, game_csr->extended);
 
@@ -499,11 +537,13 @@ static void game_client_old_to_server(struct gclient_s *server_client, const str
     memcpy(&server_client->ps.stats, &game_client->ps.stats, sizeof(game_client->ps.stats));
 
     server_client->ping = game_client->ping;
-    // FIXME: Only copy if GMF_CLIENTNUM feature is set
-    server_client->clientNum = game_client->clientNum;
+    if (g_features->integer & GMF_CLIENTNUM)
+        server_client->clientNum = game_client->clientNum;
+    else
+        server_client->clientNum = default_client_num;
 }
 
-static void game_client_new_to_server(struct gclient_s *server_client, const struct game3_gclient_new_s *game_client)
+static void game_client_new_to_server(struct gclient_s *server_client, const struct game3_gclient_new_s *game_client, int default_client_num)
 {
     ConvertFromGame3_pmove_state_new(&server_client->ps.pmove, &game_client->ps.pmove, game_csr->extended);
 
@@ -521,8 +561,10 @@ static void game_client_new_to_server(struct gclient_s *server_client, const str
     memcpy(&server_client->ps.stats, &game_client->ps.stats, sizeof(game_client->ps.stats));
 
     server_client->ping = game_client->ping;
-    // FIXME: Only copy if GMF_CLIENTNUM feature is set
-    server_client->clientNum = game_client->clientNum;
+    if (g_features->integer & GMF_CLIENTNUM)
+        server_client->clientNum = game_client->clientNum;
+    else
+        server_client->clientNum = default_client_num;
 }
 
 static void game_entity_state_to_server(entity_state_t* server_state, const game3_entity_state_t* game_state)
@@ -640,20 +682,22 @@ static void sync_single_edict_game_to_server(int index)
     server_entity_t *sent = &sv.entities[index];
     game3_edict_t *game_edict = GAME_EDICT_NUM(index);
 
-    if (game_edict->client) {
-        if(!server_edict->client) {
-            server_edict->client = Z_Mallocz(sizeof(struct gclient_s));
+    if (!game3_in_read_level) {
+        if (game_edict->client) {
+            if(!server_edict->client) {
+                server_edict->client = Z_Mallocz(sizeof(struct gclient_s));
+            }
+            if (IS_NEW_GAME_API) {
+                game_client_new_to_server(server_edict->client, game_edict->client, index > 0 ? index - 1 : 0);
+                // deal with fog
+                sync_fog(server_edict, &((const struct game3_gclient_new_s *)game_edict->client)->ps);
+            }
+            else
+                game_client_old_to_server(server_edict->client, game_edict->client, index > 0 ? index - 1 : 0);
+        } else if (server_edict->client) {
+            Z_Free(server_edict->client);
+            server_edict->client = NULL;
         }
-        if (IS_NEW_GAME_API) {
-            game_client_new_to_server(server_edict->client, game_edict->client);
-            // deal with fog
-            sync_fog(server_edict, &((const struct game3_gclient_new_s *)game_edict->client)->ps);
-        }
-        else
-            game_client_old_to_server(server_edict->client, game_edict->client);
-    } else if (server_edict->client) {
-        Z_Free(server_edict->client);
-        server_edict->client = NULL;
     }
 
     // Skip unused entities
@@ -681,23 +725,29 @@ static void sync_single_edict_game_to_server(int index)
     server_edict->solid = game_edict->solid;
     server_edict->clipmask = game_edict->clipmask;
 
-    server_edict->owner = game_edict->owner ? &server_edicts[NUM_FOR_GAME_EDICT(game_edict->owner)].edict : NULL;
+    if (!game3_in_read_level)
+        server_edict->owner = game_edict->owner ? &server_edicts[NUM_FOR_GAME_EDICT(game_edict->owner)].edict : NULL;
+    else
+        server_edict->owner = NULL;
 }
 
 // Sync edicts from game to server
 static void sync_edicts_game_to_server(void)
 {
-    for (int i = 0; i < game3_export->num_edicts; i++) {
+    int num = game3_num_edicts_val();
+    for (int i = 0; i < num; i++) {
         sync_single_edict_game_to_server(i);
     }
 
-    game_export.num_edicts = game3_export->num_edicts;
+    game_export.num_edicts = num;
 }
 
 static void wrap_PreInit(void) { }
 
 static void wrap_Init(void)
 {
+    game3_loadgame_pending = false;
+    game3_in_read_level = false;
     game3_export->Init();
 
     // Games with Q2PRO extensions use different limits/configstring IDs
@@ -716,24 +766,36 @@ static void wrap_Init(void)
         svs.pmp.extended_server_ver = 0;
     }
 
-    server_edicts = Z_Mallocz(sizeof(game3_proxy_edict_t) * game3_export->max_edicts);
+    int max_ed = game3_max_edicts_val();
+    if (!game3_edicts_ptr() || game3_edict_size_val() < (int)sizeof(game3_edict_t) ||
+        max_ed <= 0 || max_ed > MAX_EDICTS) {
+        Com_Error(ERR_DROP, "Classic game library returned invalid edicts table (size=%d, max=%d)",
+                  game3_edict_size_val(), max_ed);
+    }
+
+    server_edicts = Z_Mallocz(sizeof(game3_proxy_edict_t) * max_ed);
     game_export.edicts = (edict_t*)server_edicts;
     game_export.edict_size = sizeof(game3_proxy_edict_t);
-    game_export.max_edicts = game3_export->max_edicts;
-    game_export.num_edicts = game3_export->num_edicts;
+    game_export.max_edicts = max_ed;
+    game_export.num_edicts = game3_num_edicts_val();
 
     sync_edicts_game_to_server();
 }
 
 static void wrap_Shutdown(void)
 {
+    int max_ed = game3_max_edicts_val();
+    game3_loadgame_pending = false;
+    game3_in_read_level = false;
     game3_export->Shutdown();
 
-    for (int i = 0; i < game3_export->max_edicts; i++) {
-        Z_Free(server_edicts[i].edict.client);
+    if (server_edicts) {
+        for (int i = 0; i < max_ed; i++) {
+            Z_Free(server_edicts[i].edict.client);
+        }
+        Z_Free(server_edicts);
+        server_edicts = NULL;
     }
-    Z_Free(server_edicts);
-    server_edicts = NULL;
 }
 
 static void wrap_SpawnEntities(const char *mapname, const char *entstring, const char *spawnpoint)
@@ -814,6 +876,41 @@ static void write_as_base85(const char* filename, const char* base85)
     ascii85_context_destroy(&ctx);
 }
 
+static void wrap_WriteGameFile(const char *filename, bool autosave)
+{
+    sync_edicts_server_to_game();
+    game3_export->WriteGame(filename, autosave ? 1 : 0);
+}
+
+static void wrap_ReadGameFile(const char *filename)
+{
+    game3_export->ReadGame(filename);
+    game3_loadgame_pending = true;
+    sync_edicts_game_to_server();
+}
+
+static void wrap_WriteLevelFile(const char *filename)
+{
+    sync_edicts_server_to_game();
+    game3_export->WriteLevel(filename);
+}
+
+static void wrap_ReadLevelFile(const char *filename)
+{
+    game3_in_read_level = true;
+    game3_export->ReadLevel(filename);
+    game3_in_read_level = false;
+    game3_loadgame_pending = true;
+    sync_edicts_game_to_server();
+}
+
+static const game_classic_save_t game3_classic_save = {
+    .WriteGameFile  = wrap_WriteGameFile,
+    .ReadGameFile   = wrap_ReadGameFile,
+    .WriteLevelFile = wrap_WriteLevelFile,
+    .ReadLevelFile  = wrap_ReadLevelFile,
+};
+
 static char* wrap_WriteGameJson(bool autosave, size_t* json_size)
 {
     sync_edicts_server_to_game();
@@ -852,6 +949,7 @@ static void wrap_ReadGameJson(const char *json)
     write_as_base85(game_fn, json);
 
     game3_export->ReadGame(game_fn);
+    game3_loadgame_pending = true;
 
     os_unlink(game_fn);
     os_rmdir(save_dir);
@@ -894,7 +992,9 @@ static void wrap_ReadLevelJson(const char *json)
     Q_snprintf(level_fn, sizeof(level_fn), "%s/level.sav", save_dir);
     write_as_base85(level_fn, json);
 
+    game3_in_read_level = true;
     game3_export->ReadLevel(level_fn);
+    game3_in_read_level = false;
 
     os_unlink(level_fn);
     os_rmdir(save_dir);
@@ -941,9 +1041,13 @@ static bool wrap_ClientConnect(edict_t *ent, char *userinfo, const char *social_
 {
     int ent_idx = NUM_FOR_EDICT(ent);
     sync_single_edict_server_to_game(ent_idx);
-    bool result = game3_export->ClientConnect(translate_edict_to_game(ent), userinfo);
+    bool result;
+    if (game3_is_legacy_api)
+        result = game3_legacy()->ClientConnect(translate_edict_to_game(ent), userinfo, game3_loadgame_pending ? 1 : 0);
+    else
+        result = game3_export->ClientConnect(translate_edict_to_game(ent), userinfo);
     sync_single_edict_game_to_server(ent_idx);
-    game_export.num_edicts = game3_export->num_edicts;
+    game_export.num_edicts = game3_num_edicts_val();
     return result;
 }
 
@@ -951,9 +1055,13 @@ static void wrap_ClientBegin(edict_t *ent)
 {
     int ent_idx = NUM_FOR_EDICT(ent);
     sync_single_edict_server_to_game(ent_idx);
-    game3_export->ClientBegin(translate_edict_to_game(ent));
+    if (game3_is_legacy_api)
+        game3_legacy()->ClientBegin(translate_edict_to_game(ent), game3_loadgame_pending ? 1 : 0);
+    else
+        game3_export->ClientBegin(translate_edict_to_game(ent));
+    game3_loadgame_pending = false;
     sync_single_edict_game_to_server(ent_idx);
-    game_export.num_edicts = game3_export->num_edicts;
+    game_export.num_edicts = game3_num_edicts_val();
 }
 
 static void wrap_ClientUserinfoChanged(edict_t *ent, const char *userinfo)
@@ -962,7 +1070,7 @@ static void wrap_ClientUserinfoChanged(edict_t *ent, const char *userinfo)
     sync_single_edict_server_to_game(ent_idx);
     game3_export->ClientUserinfoChanged(translate_edict_to_game(ent), (char*)userinfo);
     sync_single_edict_game_to_server(ent_idx);
-    game_export.num_edicts = game3_export->num_edicts;
+    game_export.num_edicts = game3_num_edicts_val();
 }
 
 static void wrap_ClientDisconnect(edict_t *ent)
@@ -971,7 +1079,7 @@ static void wrap_ClientDisconnect(edict_t *ent)
     sync_single_edict_server_to_game(ent_idx);
     game3_export->ClientDisconnect(translate_edict_to_game(ent));
     sync_single_edict_game_to_server(ent_idx);
-    game_export.num_edicts = game3_export->num_edicts;
+    game_export.num_edicts = game3_num_edicts_val();
 }
 
 static void wrap_ClientCommand(edict_t *ent)
@@ -1001,7 +1109,8 @@ static void wrap_RunFrame(bool main_loop)
 
 static void wrap_PrepFrame(void)
 {
-    for (int i = 1; i < game3_export->num_edicts; i++) {
+    int num = game3_num_edicts_val();
+    for (int i = 1; i < num; i++) {
         game3_edict_t *gent = GAME_EDICT_NUM(i);
         edict_t *sent = EDICT_NUM(i);
 
@@ -1013,6 +1122,8 @@ static void wrap_PrepFrame(void)
 
 static void wrap_ServerCommand(void)
 {
+    if (game3_is_legacy_api || !game3_export->ServerCommand)
+        return;
     sync_edicts_server_to_game();
     game3_export->ServerCommand();
     sync_edicts_game_to_server();
@@ -1020,6 +1131,9 @@ static void wrap_ServerCommand(void)
 
 static void *wrap_GetExtension_export(const char *name)
 {
+    if (name && strcmp(name, game_classic_save_ext) == 0) {
+        return (void*)&game3_classic_save;
+    }
     if (game3_export_ex && strcmp(name, game_q2pro_restart_filesystem_ext) == 0) {
         return (void*)&game_q2pro_restart_filesystem;
     }
@@ -1142,12 +1256,17 @@ game_export_t *GetGame3Proxy(game_import_t *import, void *game3_entry, void *gam
     if (out_apiversion) {
         *out_apiversion = game3_export->apiversion;
     }
-    if (game3_export->apiversion != GAME3_API_VERSION_OLD &&
+    if (game3_export->apiversion != GAME3_API_VERSION_V1 &&
+        game3_export->apiversion != GAME3_API_VERSION_V2 &&
+        game3_export->apiversion != GAME3_API_VERSION_OLD &&
         game3_export->apiversion != GAME3_API_VERSION_NEW) {
         game3_export = NULL;
         game3_export_ex = NULL;
+        game3_is_legacy_api = false;
         return NULL;
     }
+    game3_is_legacy_api = (game3_export->apiversion == GAME3_API_VERSION_V1 ||
+                           game3_export->apiversion == GAME3_API_VERSION_V2);
     if (game3_ex_entry)
     {
         game3_export_ex = entry_ex(&game3_import_ex);

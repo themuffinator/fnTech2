@@ -14,16 +14,18 @@ immutable startup profiles:
 
 | Game / edition | Startup profile | Current availability & status |
 | --- | --- | --- |
-| Quake II (retail `3.05`–`3.20`/`3.21` + mission packs) | `q2` (`quake2`) | Experimental; selectable in every build. Build, profile tests, and windowed OpenGL/Vulkan `base1` checks recorded; full retail module, protocol, demo, savegame, audio, and interop gates remain **OPEN**. |
-| Quake II Demo (all official shareware/demo versions) | `q2-demo` (`q2demo`) | Experimental; selectable in every build. Build & profile unit tests recorded; all demo-version contract, archive, module, demo, and runtime gates remain **OPEN**. |
-| Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`) | Experimental; selectable in every build. Build & profile unit tests recorded; pre-release contract audit and all runtime gates remain **OPEN**. |
+| Quake II (retail `3.05`–`3.20`/`3.21` + mission packs) | `q2` (`quake2`) | Playable (Win32 x86 retail `3.20` `baseq2`, `xatrix`, `rogue`, `ctf` on OpenGL & Vulkan, classic saves, demos `26`–`34`, bidirectional proto `34` interop with retail `quake2.exe`); standalone `3.05`–`3.19` DLL probes, full campaign playthroughs, and physical audio/input checks remain `PARTIAL`. |
+| Quake II Demo (all official shareware/demo versions) | `q2-demo` (`q2demo`) | Playable on `3.20` demo subset (Win32 x86, `auto` marker detection, OpenGL & Vulkan, classic saves, proto `26`–`34` demos, pre-3.20 root-dir `gamex86.dll` fallback); standalone `3.05`–`3.20` shareware installer probes remain `PARTIAL`. |
+| Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`) | **Supported (Win32 x86)** — all four `q2-test` gates `PASS` against October 1997 `E:\Games\Q2TEST` (root-dir `gamex86.dll`, `demo1`–`demo3`, classic saves + Oct 1997 `save0`, Protocol `25` `demos/demo1.dm2`, OpenGL & Vulkan). |
 | Quake II Rerelease (2023 Nightdive / id Software) | `q2re` (`quake2re`) | Experimental; selectable in every build. Inherited `q2repro` baseline, profile/launcher tests, and windowed OpenGL/Vulkan + dynamic lighting checks recorded; campaign/save, demo, audio, and retail KEX peer interop gates remain **OPEN**. |
 | Gravity Bone (2008 Blendo Games / KMQuake2) | `gravitybone` (`gb`) | Playable (Win32 x86 native retail `kmq2gamex86.dll`). Live-verified on OpenGL & Vulkan (`parlo1`, `hof1`, `b01.roq+hof1`, `music/elena.ogg`, `menu_main`, HUD, `.script` materials, in-session save/load); full end-to-end playthrough & audio balance gates remain `PARTIAL`. |
 | Thirty Flights of Loving (2012 Blendo Games / KMQuake2) | `tfol` (`thirtyflightsofloving`) | ABI-verified (Win64 x64 59-import probe DLL + unit tests + launcher discovery). Awaiting live retail TFoL asset & campaign verification against a user-supplied installation. |
 
-**Full compatibility is not yet established for any profile.** Inheriting code
-from `q2repro` or compiling cleanly does not close any runtime or
-interoperability gate.
+**Full unified compatibility across all four initial profiles is not yet
+complete** (`q2-test` has closed its profile gates on Windows x86, while `q2`,
+`q2-demo`, and `q2re` still carry open or partial gates). Inheriting code from
+`q2repro` or compiling cleanly does not close any runtime or interoperability
+gate.
 
 ## Evidence levels and gate sign-off
 
@@ -50,6 +52,28 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-12 (Classic Quake II `q2`, `q2-demo`, and October 1997 `q2-test`
+  compatibility)**: Implemented the isolated `q2-test` pre-retail API v1 server
+  proxy (`inc/shared/q2test_game.h`, `src/server/q2test_proxy/`), bounds-checked
+  Protocol `25` demo decoder (`src/client/demo_q2test.{h,c}`), pure retail
+  classic savegame codec (`src/server/save_classic.{h,c}`, `137,216 B` `.sv2` &
+  `server.ssv`, keeping `q2re` `SSV2` untouched), classic API v1/v2/v3 dispatch
+  with upstream `ReadLevel -> linkentity` crash fix and pre-3.20 root-dir
+  `gamex86.dll` fallback, `Q2PROTO_ParseChallenge` plain retail `3.20`
+  challenge fallback (keeping `q2proto/` upstream-clean), upstream protocol `34`
+  16-bit `qport` server fix (`src/server/main.c`), protocol `26`–`33` mid-demo
+  context reset, classic `mapdb` fallbacks, and `cgame_classic.c` `string2`
+  fix. Verified clean `win32-dev` (`-Dwerror=true`) and `win64-dev` builds
+  (`12/12` Meson tests each + Python suites), live Win32 x86 `q2-test` across
+  `demo1`–`demo3`, Oct 1997 `save0`, and 582-frame Protocol `25` demo (closing
+  all four `q2-test` gates and `Q2DT-01`), live Win32 x86 `q2` across `baseq2`,
+  `xatrix`, `rogue`, and `ctf` on OpenGL & Vulkan, multi-protocol demos
+  (`26`, `32`, `33`, `34` + record + malformed), bidirectional Protocol `34`
+  multiplayer interop against retail `quake2.exe`, `q2-demo` 3.20 subset +
+  root-dir DLL fallback, and `q2re` Win64 non-regression
+  ([record](2026-12-12-q2-classic-demo-test-compatibility.md)). Standalone
+  `3.05`–`3.19` retail/shareware binary installers and full retail campaign
+  playthroughs remain open.
 - **2026-12-12 (fnTech3-aligned input system rework & SDL3 gamepad framework)**:
   Centralized pointer ownership, presentation, overflow-safe pointer projection,
   multi-style mouse acceleration/CPI/view-angle filtering, checked command
@@ -117,31 +141,31 @@ unresolved regressions.
 | Gate | Required level | Status | Evidence / blockers |
 | --- | --- | --- | --- |
 | Identity & startup profile isolation | Unit + Fixture | `PASS` | Catalog selection, aliases, immutability, `gameList`, deterministic `pak0.pak` marker probing, PE/ELF architecture diagnostics, and strict `34`/`35`/`36` protocol isolation verified in [bootstrap](2026-12-11-bootstrap-baseline.md) and [profile isolation & pacing](2026-12-11-profile-isolation-and-core-pacing.md). |
-| Filesystem & archive precedence (`.pak`, `.pkz`, mission packs) | Fixture + Live | `OPEN` | Retail `baseq2`, `xatrix`, `rogue`, and `ctf` archive/override verification open. |
-| Native module ABI (`gamex86.dll`, API v3 / `game3_proxy`) | Build (x86) + Live | `OPEN` | Requires Windows x86 build and retail `3.05`–`3.20` + mission-pack `gamex86.dll` probes. |
-| Wire protocol & bidirectional multiplayer interop | Live + Interop | `OPEN` | Retail `3.20` (protocol 34) and earlier point-release interop unverified in fnTech2. |
-| Demo playback & recording (`26`–`34`, Q2PRO) | Fixture + Interop | `OPEN` | Retail demo round-trip and malformed-demo checks open. |
-| Campaign, savegames & load/save round-trip | Live + Interop | `OPEN` | Retail savegame format and campaign transition probes open. |
-| Rendering, audio, input & UI | Live | `PARTIAL` | Windowed OpenGL vs. Vulkan visual parity on Windows x86 retail `q2` (`base1` with `gamex86.dll`) verified in [2026-12-11 Vulkan parity](2026-12-11-vulkan-renderer-parity.md). Full campaign/mission-pack rendering, OpenAL spatial audio, and input checks remain open. |
+| Filesystem & archive precedence (`.pak`, `.pkz`, mission packs) | Fixture + Live | `PASS` | Retail `baseq2`, `xatrix`, `rogue`, and `ctf` mounting, `.pak` numeric precedence (`pak6 > pak5`), `.pkz > .pak`, and corrupt `.pak` rejection verified in [2026-12-12 classic/demo/test](2026-12-12-q2-classic-demo-test-compatibility.md). |
+| Native module ABI (`gamex86.dll`, API v3 / `game3_proxy`) | Build (x86) + Live | `PARTIAL` | Win32 x86 retail `3.20` `baseq2`, `xatrix`, `rogue`, and `ctf` `gamex86.dll` (plus API v1/v2 dispatch, `ReadLevel -> linkentity` crash fix, and pre-3.20 root-dir DLL fallback) verified in [2026-12-12 classic/demo/test](2026-12-12-q2-classic-demo-test-compatibility.md). Standalone retail `3.05`–`3.19` DLL binaries not locally present. |
+| Wire protocol & bidirectional multiplayer interop | Live + Interop | `PASS` | Bidirectional Protocol `34` client/server interop against retail `quake2.exe` + Steam Oct 1998 `gamex86.dll` (plain `challenge <num>` fallback, live chat exchange, 16-bit `qport` server fix) verified in [2026-12-12 classic/demo/test](2026-12-12-q2-classic-demo-test-compatibility.md). |
+| Demo playback & recording (`26`–`34`, Q2PRO) | Fixture + Interop | `PASS` | Retail demos across protocols `26` (`baseq2` `demo1`/`demo2`), `32` (`xatrix` `xdemo1`), `33` (`mkuh-dm5tricks`), and `34` (`rogue` `demo1`), `record` → `demo` round-trip, and malformed-demo rejection verified in [2026-12-12 classic/demo/test](2026-12-12-q2-classic-demo-test-compatibility.md). |
+| Campaign, savegames & load/save round-trip | Live + Interop | `PARTIAL` | Retail classic savegame codec (`137,216 B` `.sv2`, retail `server.ssv`), cross-process `save`/`load` round-trip, and malformed save rejection verified in [2026-12-12 classic/demo/test](2026-12-12-q2-classic-demo-test-compatibility.md). Full end-to-end retail campaign playthroughs remain open. |
+| Rendering, audio, input & UI | Live | `PARTIAL` | Windowed OpenGL & Vulkan parity verified across `baseq2` (`base1`), `xatrix` (`xswamp`), `rogue` (`rmine1`), and `ctf` (`q2ctf1` with green `string2` team menu fix) plus OpenAL Soft WASAPI init in [2026-12-11 Vulkan parity](2026-12-11-vulkan-renderer-parity.md) and [2026-12-12 classic/demo/test](2026-12-12-q2-classic-demo-test-compatibility.md). Full campaign rendering, subjective OpenAL audio listening, and physical controller checks remain open. |
 
 ## Quake II Demo (`q2-demo`) gate matrix
 
 | Gate | Required level | Status | Evidence / blockers |
 | --- | --- | --- | --- |
-| Identity & startup profile isolation | Unit + Fixture | `PARTIAL` | Profile catalog and explicit `basedir` policy verified in [2026-12-11 bootstrap](2026-12-11-bootstrap-baseline.md). Demo-version marker matrix (`3.05`–`3.20` demos) open. |
-| Demo archives & asset formats | Fixture + Live | `OPEN` | Official shareware/demo `pak0.pak` catalog and malformed-pak checks open. |
-| Native demo module ABI (`gamex86.dll`) | Build (x86) + Live | `OPEN` | Per-version demo `gamex86.dll` ABI audit and Windows x86 probes open. |
-| Demo protocols (`26`–`34`) & demo playback | Fixture + Live | `OPEN` | Coverage across all official demo protocol versions and bundled demo loops open. |
-| Campaign, saves, rendering & audio | Live | `OPEN` | End-to-end demo playthrough and rendering/audio verification open. |
+| Identity & startup profile isolation | Unit + Fixture | `PASS` | Profile catalog, explicit `basedir` policy, `auto` demo-subset marker probing (with/without `q2dm1`), and `q2-demo` `mapdb` fallback verified in [bootstrap](2026-12-11-bootstrap-baseline.md), `game_profile_tests`, and [2026-12-12 classic/demo/test](2026-12-12-q2-classic-demo-test-compatibility.md). |
+| Demo archives & asset formats | Fixture + Live | `PARTIAL` | 3.20 demo-subset fixture (`base1`–`base3`, `q2dm1`, `demo1.dm2`) and corrupt `.pak` rejection verified in [2026-12-12 classic/demo/test](2026-12-12-q2-classic-demo-test-compatibility.md). Standalone official `3.05`–`3.20` shareware `pak0.pak` installers not locally present. |
+| Native demo module ABI (`gamex86.dll`) | Build (x86) + Live | `PARTIAL` | Win32 x86 API v1/v2/v3 dispatch and pre-3.20 root-dir `<basedir>/gamex86.dll` fallback verified on 3.20 demo subset in [2026-12-12 classic/demo/test](2026-12-12-q2-classic-demo-test-compatibility.md). Standalone `3.05`–`3.19` shareware DLL binaries not locally present. |
+| Demo protocols (`26`–`34`) & demo playback | Fixture + Live | `PASS` | Protocol `26`–`34` demo context init and mid-demo map-change resets, real retail demos across `26`/`32`/`33`/`34` (including proto `26` `demo1.dm2` 687 frames), and malformed-demo rejection verified in [2026-12-12 classic/demo/test](2026-12-12-q2-classic-demo-test-compatibility.md). |
+| Campaign, saves, rendering & audio | Live | `PARTIAL` | Windowed OpenGL & Vulkan (`base1`/`base2`), cross-process classic save/load, and OpenAL Soft init verified on 3.20 demo subset in [2026-12-12 classic/demo/test](2026-12-12-q2-classic-demo-test-compatibility.md). End-to-end playthrough on standalone shareware installers remains open. |
 
 ## Quake II Test (`q2-test`) gate matrix
 
 | Gate | Required level | Status | Evidence / blockers |
 | --- | --- | --- | --- |
-| Identity & startup profile isolation | Unit + Fixture | `PASS` | Profile catalog, deterministic `demo1..3.bsp` `pak0.pak` marker probing on `E:\Games\Q2TEST`, and protocol/ABI isolation verified in [bootstrap](2026-12-11-bootstrap-baseline.md) and [profile isolation & pacing](2026-12-11-profile-isolation-and-core-pacing.md). |
-| Pre-release contract audit (`q2test.exe`, `gamex86.dll`, `pak0.pak`) | Source + Fixture | `OPEN` | Exact pre-retail `GetGameAPI` layout, BSP/MD2/WAL/sound/configstring differences to be measured from legitimate installation (`E:\Games\Q2TEST`). |
-| Native module boundary & single-player runtime | Build (x86) + Live | `OPEN` | Windows x86 `q2test` module loading, level play, and save/load probes open. |
-| Rendering, audio, input & demos | Live | `OPEN` | Pre-release asset rendering and demo playback checks open (networking was disabled in retail `q2test`). |
+| Identity & startup profile isolation | Unit + Fixture | `PASS` | Profile catalog, deterministic `demo1..3.bsp` `pak0.pak` marker probing on `E:\Games\Q2TEST`, `com_gameProfile auto`, and protocol/ABI isolation verified in [bootstrap](2026-12-11-bootstrap-baseline.md), [profile isolation & pacing](2026-12-11-profile-isolation-and-core-pacing.md), and [2026-12-12 classic/demo/test](2026-12-12-q2-classic-demo-test-compatibility.md). |
+| Pre-release contract audit (`q2test.exe`, `gamex86.dll`, `pak0.pak`) | Source + Fixture | `PASS` | Black-box measurements of October 1997 `E:\Games\Q2TEST` frozen in `inc/shared/q2test_game.h` (42-slot `game_import_t`, 20-field `game_export_t`, `80 B` `entity_state_t`, `168 B` `player_state_t`, `24 B` `usercmd_t`, `256 B` `edict_t`, merged `FL_*`/`SVF_*` `svflags`, `Q2T_TE_SPLASH = 22`, Protocol `25` wire format, `1440 B` `save0/server.ssv`) and covered by `q2_classic_compat_tests` ([record](2026-12-12-q2-classic-demo-test-compatibility.md)). |
+| Native module boundary & single-player runtime | Build (x86) + Live | `PASS` | Win32 x86 `q2test_proxy` loading real October 1997 `E:\Games\Q2TEST\gamex86.dll`, playing `demo1`–`demo3` (client & `fntech2.ded`), weapons/inventory, cross-process classic `save`/`load`, and direct loading of Oct 1997 `save0` verified in [2026-12-12 classic/demo/test](2026-12-12-q2-classic-demo-test-compatibility.md). |
+| Rendering, audio, input & demos | Live | `PASS` | Windowed OpenGL (`demo1`–`demo3`, zero visible orange `Trigger` brushes) and native Vulkan (`demo1`) screenshots, OpenAL Soft WASAPI audio init, and 582-frame Protocol `25` `demos/demo1.dm2` playback verified in [2026-12-12 classic/demo/test](2026-12-12-q2-classic-demo-test-compatibility.md) (networking was disabled in retail `q2test`). |
 
 ## Quake II Rerelease (`q2re`) gate matrix
 

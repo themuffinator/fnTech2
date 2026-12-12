@@ -7,9 +7,11 @@ Vulkan headers (`-Dvulkan=auto`, enabled by default when available), both the
 `+set r_renderer vulkan`, or via **Video Setup -> renderer**). You can also
 discover and launch installed copies through the standalone
 [fnTech2 Launcher](LAUNCHER.md) (`fntech2-launcher`). No build flag hides a
-game. **No profile has full compatibility sign-off yet** — see the
-[compatibility ledger](fntech2/COMPATIBILITY.md) for the exact evidence behind
-each gate.
+game. **Full unified compatibility across all initial profiles is not yet
+complete** (`q2-test` has met all four of its compatibility gates on Windows
+x86, while `q2`, `q2-demo`, and `q2re` still carry open or partial gates) — see
+the [compatibility ledger](fntech2/COMPATIBILITY.md) for the exact evidence
+behind each gate.
 
 ## Quake II (`q2`)
 
@@ -18,16 +20,21 @@ each gate.
 - **Scope**: Original retail Quake II (`3.05` through `3.20` and `3.21` GPL),
   plus official expansions (*The Reckoning*, *Ground Zero*, *Threewave CTF*).
 - **Native module boundary**: Retail Windows game modules are 32-bit x86
-  (`gamex86.dll`, API version 3, adapted via `game3_proxy` and
-  `game3_convert`). Loading retail `gamex86.dll` requires a 32-bit Windows x86
-  build (`win32-dev`).
-- **Protocols (`q2proto`)**: Vanilla `34`, R1Q2 `35`, Q2PRO `36`, and legacy
-  demo protocol `26`. Early retail point-release protocols (`26`–`33`) require
-  audit and verification.
-- **Current status**: Experimental bootstrap. Profile selection, unit tests,
-  and windowed OpenGL/Vulkan parity on Windows x86 (`base1` with retail
-  `gamex86.dll`) are recorded; full mission-pack, demo, savegame, audio, and
-  bidirectional network gates remain open.
+  (`gamex86.dll`, API v1/v2/v3 adapted via `game3_proxy` and `game3_convert`,
+  including pre-3.20 root-directory `gamex86.dll` fallback after mod dir and
+  `baseq2/`). Loading retail `gamex86.dll` requires a 32-bit Windows x86 build
+  (`win32-dev`).
+- **Protocols (`q2proto`)**: Vanilla `34`, R1Q2 `35`, Q2PRO `36`, and classic
+  demos across protocols `26`–`34`. Retail classic `137,216 B` `.sv2` /
+  `server.ssv` savegames are enabled by default for `q2` (auto-detecting
+  `SSV2`/`SAV2` vs retail binary on load).
+- **Current status**: Playable on Windows x86 (`win32-dev`). Retail `3.20`
+  `baseq2`, `xatrix`, `rogue`, and `ctf` (`gamex86.dll`) on OpenGL & Vulkan,
+  archive precedence & corrupt `.pak` rejection, cross-process classic
+  save/load, multi-protocol demos (`26`, `32`, `33`, `34` + `record`), and
+  bidirectional Protocol `34` multiplayer interop against retail `quake2.exe`
+  are live-verified. Standalone `3.05`–`3.19` retail DLL probes, full campaign
+  playthroughs, and physical audio/controller sign-off remain open.
 
 ## Quake II Demo (`q2-demo`)
 
@@ -35,29 +42,39 @@ each gate.
 - **Base directory**: `baseq2`
 - **Scope**: All official Quake II shareware and demo releases (`3.05` through
   `3.20` demos, including the `3.05`, `3.12`, `3.14`, `3.19`, and `3.20` demo
-  packages and demos).
+  packages and demos, with or without `q2dm1`).
 - **Native module boundary**: Retail Windows demo modules are 32-bit x86
-  (`gamex86.dll`). Store auto-discovery is disabled for this profile so it
-  never silently mounts a retail Steam Rerelease folder; supply `+set basedir`
-  pointing at your demo installation.
-- **Current status**: Experimental bootstrap. Early demo protocol versions,
-  demo `pak0.pak` markers, and demo module ABI verification remain open.
+  (`gamex86.dll`, supporting both `baseq2/gamex86.dll` and pre-3.20 root-dir
+  `<basedir>/gamex86.dll` fallback, API v1/v2/v3). Store auto-discovery is
+  disabled for this profile so it never silently mounts a retail Steam
+  Rerelease folder; supply `+set basedir` pointing at your demo installation.
+- **Current status**: Playable on a `3.20` demo subset on Windows x86
+  (`auto` marker detection, `mapdb` fallback, OpenGL & Vulkan, cross-process
+  classic save/load, protocol `26`–`34` demo playback, and pre-3.20 root-dir
+  `gamex86.dll` fallback verified). Live probes against original standalone
+  `3.05`–`3.20` shareware installers remain open.
 
 ## Quake II Test (`q2-test`)
 
 - **Canonical key**: `q2-test` (aliases: `q2test`, `quake2-test`)
 - **Base directory**: `baseq2`
 - **Scope**: The October 1997 pre-release Quake II technology test
-  (`q2test.exe`, `baseq2/pak0.pak`, pre-retail `gamex86.dll`). As noted in id
-  Software's original `readme.txt`, `q2test` is a pre-release single-player
-  test build with pre-retail data, 10 Hz input sampling, and networking
-  disabled.
+  (`q2test.exe`, `baseq2/pak0.pak` with `demo1`–`demo3` and `demos/demo1.dm2`,
+  root-directory pre-retail `gamex86.dll`, and retail classic `save0`). As
+  noted in id Software's original `readme.txt`, `q2test` is a pre-release
+  single-player test build with pre-retail data, 10 Hz input sampling, and
+  networking disabled.
 - **Native module boundary**: Pre-release Windows module is 32-bit x86
-  (`gamex86.dll`) whose exact `game_import_t`/`game_export_t` layout and asset
-  format differences from retail `3.20` must be measured from a legitimate
-  `q2test` installation.
-- **Current status**: Experimental bootstrap. Pre-release contract audit and
-  all runtime gates remain open.
+  (`gamex86.dll`, 42-slot pre-retail `game_import_t` / 20-field
+  `game_export_t`), isolated through `inc/shared/q2test_game.h` and
+  `src/server/q2test_proxy/` alongside the bounds-checked Protocol `25` demo
+  decoder (`src/client/demo_q2test.{h,c}`) and pure retail classic save codec
+  (`src/server/save_classic.{h,c}`).
+- **Current status**: **Supported (Windows x86)** — all four `q2-test` gates
+  in the compatibility ledger are `PASS`, live-verified against October 1997
+  `E:\Games\Q2TEST` (`demo1`–`demo3` on OpenGL & Vulkan, weapons/inventory,
+  cross-process classic save/load + Oct 1997 `save0`, and 582-frame Protocol
+  `25` `demos/demo1.dm2`).
 
 ## Quake II Rerelease (`q2re`)
 
