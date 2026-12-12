@@ -177,6 +177,7 @@ cvar_t  *allow_download_others;
 cvar_t  *rcon_password;
 
 cvar_t  *sys_forcegamelib;
+cvar_t  *sys_gamelibpath;
 
 #if USE_SAVEGAMES
 cvar_t  *sys_allow_unsafe_savegames;
@@ -1121,6 +1122,7 @@ void Qcommon_Init(int argc, char **argv)
     rcon_password = Cvar_Get("rcon_password", "", CVAR_PRIVATE);
 
     sys_forcegamelib = Cvar_Get("sys_forcegamelib", "", CVAR_NOSET);
+    sys_gamelibpath = Cvar_Get("sys_gamelibpath", "", CVAR_NOSET);
 
 #if USE_SAVEGAMES
     sys_allow_unsafe_savegames = Cvar_Get("sys_allow_unsafe_savegames", "0", CVAR_NOSET);

@@ -877,7 +877,7 @@ static void swap_interval(int val)
     if (val < 0 && eglSwapInterval(wl.egl_display, -val))
         return;
 
-    Com_EPrintf("eglSwapInterval(%d) failed: %s\n", val, get_egl_error());
+    Com_EPrintf("eglSwapInterval(%d) failed with error %#x\n", val, eglGetError());
 }
 
 static void set_mode(void)

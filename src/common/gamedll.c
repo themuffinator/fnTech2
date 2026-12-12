@@ -49,10 +49,25 @@ static void *LoadGameLibraryFrom(const char *path)
 
 static void *TryLoadGameLibraryPath(const char *path)
 {
-    if (os_access(path, X_OK)) {
+    Q_STATBUF st;
+    if (os_stat(path, &st) != 0 || !Q_ISREG(st.st_mode)) {
         Com_DPrintf("Can't access %s: %s\n", path, strerror(errno));
         return NULL;
     }
+
+#ifdef _WIN32
+    if (os_access(path, R_OK)) {
+        Com_DPrintf("Can't access %s: %s\n", path, strerror(errno));
+        return NULL;
+    }
+#else
+    // Distro-installed .so/.dylib game modules (e.g. /usr/lib/yamagi-quake2/)
+    // are commonly 0644 (readable, not +x), so check R_OK rather than X_OK.
+    if (os_access(path, R_OK)) {
+        Com_DPrintf("Can't access %s: %s\n", path, strerror(errno));
+        return NULL;
+    }
+#endif
 
     return LoadGameLibraryFrom(path);
 }
@@ -224,6 +239,165 @@ static void ReportArchitectureMismatchHint(const fntech2_game_profile_t *profile
     }
 }
 
+#define MAX_GAMELIB_ROOTS 32
+
+typedef struct {
+    char paths[MAX_GAMELIB_ROOTS][MAX_OSPATH];
+    size_t count;
+} gamelib_roots_t;
+
+static void AddGameLibRoot(gamelib_roots_t *roots, const char *dir)
+{
+    if (!roots || !dir || !dir[0] || roots->count >= MAX_GAMELIB_ROOTS)
+        return;
+
+    char clean[MAX_OSPATH];
+    if (Q_strlcpy(clean, dir, sizeof(clean)) >= sizeof(clean))
+        return;
+
+    size_t len = strlen(clean);
+    while (len > 1 && (clean[len - 1] == '/' || clean[len - 1] == '\\')) {
+#ifdef _WIN32
+        if (len == 3 && clean[1] == ':')
+            break;
+#endif
+        clean[--len] = '\0';
+    }
+
+    for (size_t i = 0; i < roots->count; i++) {
+#ifdef _WIN32
+        if (!Q_stricmp(roots->paths[i], clean))
+            return;
+#else
+        if (!strcmp(roots->paths[i], clean))
+            return;
+#endif
+    }
+
+    Q_strlcpy(roots->paths[roots->count], clean, sizeof(roots->paths[roots->count]));
+    roots->count++;
+}
+
+static void AddGameLibPathList(gamelib_roots_t *roots, const char *path_list, const char *suffix)
+{
+    if (!roots || !path_list || !path_list[0])
+        return;
+
+#ifdef _WIN32
+    const char sep = ';';
+#else
+    const char sep = ':';
+#endif
+
+    const char *p = path_list;
+    while (*p) {
+        const char *end = strchr(p, sep);
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if (len > 0 && len < MAX_OSPATH) {
+            char entry[MAX_OSPATH];
+            memcpy(entry, p, len);
+            entry[len] = '\0';
+            if (suffix && suffix[0]) {
+                char joined[MAX_OSPATH];
+                if (Q_concat(joined, sizeof(joined), entry, PATH_SEP_STRING, suffix) < sizeof(joined))
+                    AddGameLibRoot(roots, joined);
+            } else {
+                AddGameLibRoot(roots, entry);
+            }
+        }
+        if (!end)
+            break;
+        p = end + 1;
+    }
+}
+
+static void CollectGameLibRoots(const fntech2_game_profile_t *profile, gamelib_roots_t *roots)
+{
+    memset(roots, 0, sizeof(*roots));
+
+    if (sys_homedir && sys_homedir->string[0])
+        AddGameLibRoot(roots, sys_homedir->string);
+
+    if (sys_gamelibpath && sys_gamelibpath->string[0])
+        AddGameLibPathList(roots, sys_gamelibpath->string, NULL);
+
+    AddGameLibPathList(roots, getenv("FNTECH2_GAMELIB_DIR"), NULL);
+
+    if (sys_libdir && sys_libdir->string[0])
+        AddGameLibRoot(roots, sys_libdir->string);
+
+    char exe_dir[MAX_OSPATH];
+    if (Sys_GetExecutableDir(exe_dir, sizeof(exe_dir))) {
+        AddGameLibRoot(roots, exe_dir);
+#if defined(__APPLE__)
+        static const char *const bundle_subdirs[] = {
+            "../Frameworks",
+            "../PlugIns",
+            "../Resources",
+        };
+        for (size_t i = 0; i < q_countof(bundle_subdirs); i++) {
+            char joined[MAX_OSPATH];
+            if (Q_concat(joined, sizeof(joined), exe_dir, "/", bundle_subdirs[i]) < sizeof(joined))
+                AddGameLibRoot(roots, joined);
+        }
+#endif
+    }
+
+    if (sys_basedir && sys_basedir->string[0])
+        AddGameLibRoot(roots, sys_basedir->string);
+
+#ifndef _WIN32
+    const char *xdg_data_home = getenv("XDG_DATA_HOME");
+    if (xdg_data_home && xdg_data_home[0]) {
+        char joined[MAX_OSPATH];
+        if (Q_concat(joined, sizeof(joined), xdg_data_home, "/fntech2") < sizeof(joined))
+            AddGameLibRoot(roots, joined);
+    } else {
+        const char *home = getenv("HOME");
+        if (home && home[0]) {
+            char joined[MAX_OSPATH];
+            if (Q_concat(joined, sizeof(joined), home, "/.local/share/fntech2") < sizeof(joined))
+                AddGameLibRoot(roots, joined);
+        }
+    }
+
+    AddGameLibPathList(roots, getenv("XDG_DATA_DIRS"), "fntech2");
+
+#if defined(__APPLE__)
+    AddGameLibRoot(roots, "/opt/homebrew/lib/fntech2");
+    AddGameLibRoot(roots, "/usr/local/lib/fntech2");
+#else
+    AddGameLibRoot(roots, "/usr/local/lib/fntech2");
+    AddGameLibRoot(roots, "/usr/lib/fntech2");
+    AddGameLibRoot(roots, "/usr/lib64/fntech2");
+#if defined(__x86_64__)
+    AddGameLibRoot(roots, "/usr/lib/x86_64-linux-gnu/fntech2");
+#elif defined(__aarch64__)
+    AddGameLibRoot(roots, "/usr/lib/aarch64-linux-gnu/fntech2");
+#elif defined(__i386__)
+    AddGameLibRoot(roots, "/usr/lib/i386-linux-gnu/fntech2");
+#endif
+
+    // Classic Quake II distro packages (e.g. Debian/Ubuntu/Arch yamagi-quake2)
+    // install ABI-v3 classic game.so modules under /usr/lib/**/yamagi-quake2/.
+    // Limit this fallback strictly to classic Q2 profiles so cross-profile
+    // module confusion cannot occur.
+    if (profile && profile->module_abi == FNTECH2_MODULE_ABI_CLASSIC_V3) {
+#if defined(__x86_64__)
+        AddGameLibRoot(roots, "/usr/lib/x86_64-linux-gnu/yamagi-quake2");
+#elif defined(__aarch64__)
+        AddGameLibRoot(roots, "/usr/lib/aarch64-linux-gnu/yamagi-quake2");
+#elif defined(__i386__)
+        AddGameLibRoot(roots, "/usr/lib/i386-linux-gnu/yamagi-quake2");
+#endif
+        AddGameLibRoot(roots, "/usr/lib/yamagi-quake2");
+        AddGameLibRoot(roots, "/usr/lib64/yamagi-quake2");
+        AddGameLibRoot(roots, "/usr/local/lib/yamagi-quake2");
+    }
+#endif
+#endif
+}
+
 void *GameDll_Load(void)
 {
     void *gamelib = NULL;
@@ -238,25 +412,18 @@ void *GameDll_Load(void)
         profile = Com_GameProfileById(FNTECH2_PROFILE_Q2RE);
     }
 
+    gamelib_roots_t roots;
+    CollectGameLibRoots(profile, &roots);
+
     // try active mod dir first (when profile permits mods)
     if (fs_game->string[0] && profile->supports_mods) {
-        if (sys_homedir->string[0])
-            gamelib = LoadGameLibraryForProfile(profile, sys_homedir->string, fs_game->string);
-        if (!gamelib)
-            gamelib = LoadGameLibraryForProfile(profile, sys_libdir->string, fs_game->string);
-        if (!gamelib && strcmp(sys_basedir->string, sys_libdir->string) != 0)
-            gamelib = LoadGameLibraryForProfile(profile, sys_basedir->string, fs_game->string);
+        for (size_t i = 0; i < roots.count && !gamelib; i++)
+            gamelib = LoadGameLibraryForProfile(profile, roots.paths[i], fs_game->string);
     }
 
     // then try base game directory
-    if (!gamelib) {
-        if (sys_homedir->string[0])
-            gamelib = LoadGameLibraryForProfile(profile, sys_homedir->string, base_game);
-        if (!gamelib)
-            gamelib = LoadGameLibraryForProfile(profile, sys_libdir->string, base_game);
-        if (!gamelib && strcmp(sys_basedir->string, sys_libdir->string) != 0)
-            gamelib = LoadGameLibraryForProfile(profile, sys_basedir->string, base_game);
-    }
+    for (size_t i = 0; i < roots.count && !gamelib; i++)
+        gamelib = LoadGameLibraryForProfile(profile, roots.paths[i], base_game);
 
     // Pre-3.20 Quake II releases (3.05..3.19 retail and demos) and the October
     // 1997 pre-release q2test ship gamex86.dll in the root install directory.
@@ -264,19 +431,22 @@ void *GameDll_Load(void)
     if (!gamelib && (profile->id == FNTECH2_PROFILE_Q2 ||
                      profile->id == FNTECH2_PROFILE_Q2_DEMO ||
                      profile->id == FNTECH2_PROFILE_Q2_TEST)) {
-        if (sys_homedir->string[0])
-            gamelib = LoadGameLibraryForProfile(profile, sys_homedir->string, NULL);
-        if (!gamelib)
-            gamelib = LoadGameLibraryForProfile(profile, sys_libdir->string, NULL);
-        if (!gamelib && strcmp(sys_basedir->string, sys_libdir->string) != 0)
-            gamelib = LoadGameLibraryForProfile(profile, sys_basedir->string, NULL);
+        for (size_t i = 0; i < roots.count && !gamelib; i++)
+            gamelib = LoadGameLibraryForProfile(profile, roots.paths[i], NULL);
     }
 
     if (!gamelib) {
         const char *search_dir = (fs_game->string[0] && profile->supports_mods) ? fs_game->string : base_game;
-        ReportArchitectureMismatchHint(profile, sys_libdir->string, search_dir);
-        if (strcmp(sys_basedir->string, sys_libdir->string) != 0)
-            ReportArchitectureMismatchHint(profile, sys_basedir->string, search_dir);
+        for (size_t i = 0; i < roots.count; i++)
+            ReportArchitectureMismatchHint(profile, roots.paths[i], search_dir);
+#ifndef _WIN32
+        if (profile->id == FNTECH2_PROFILE_Q2 || profile->id == FNTECH2_PROFILE_Q2RE) {
+            Com_Printf("Hint: Install or build a native %s (%s) companion game library for '%s' "
+                       "(see BUILD.md) and place it in homedir, libdir, or set +set sys_gamelibpath / "
+                       "FNTECH2_GAMELIB_DIR.\n",
+                       CPUSTRING, LIBSUFFIX, search_dir);
+        }
+#endif
     }
 
     return gamelib;

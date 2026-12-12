@@ -504,6 +504,46 @@ static void MapDB_PopulateClassicFallback(void)
 		entries = ctf_maps;
 		num_entries = q_countof(ctf_maps);
 		is_dm_episode = true;
+	} else if (fs_game && fs_game->string[0]) {
+		// Community mod without mapdb.json: populate its own maps/*.bsp dynamically
+		// instead of silently falling back to stock base1..boss1.
+		int mod_count = 0;
+		void **mod_bsps = FS_ListFiles("maps", ".bsp", FS_PATH_GAME, &mod_count);
+		if (mod_bsps && mod_count > 0) {
+			size_t out_n = (size_t)mod_count;
+			if (out_n > 128)
+				out_n = 128;
+			mapdb.num_episodes = 1;
+			mapdb.episodes = Z_TagMallocz(sizeof(mapdb_episode_t), TAG_MAPDB);
+			Q_strlcpy(mapdb.episodes[0].id, fs_game->string, sizeof(mapdb.episodes[0].id));
+			Q_strlcpy(mapdb.episodes[0].name, fs_game->string, sizeof(mapdb.episodes[0].name));
+			mapdb.episodes[0].needsSkillSelect = true;
+
+			mapdb.num_maps = out_n;
+			mapdb.maps = Z_TagMallocz(sizeof(mapdb_map_t) * out_n, TAG_MAPDB);
+			for (size_t i = 0; i < out_n; i++) {
+				char stem[MAX_QPATH];
+				COM_StripExtension(stem, (const char *)mod_bsps[i], sizeof(stem));
+				mapdb_map_t *m = &mapdb.maps[i];
+				Q_strlcpy(m->bsp, stem, sizeof(m->bsp));
+				Q_strlcpy(m->title, stem, sizeof(m->title));
+				Q_strlcpy(m->episode, fs_game->string, sizeof(m->episode));
+				Q_strlcpy(m->short_name, "MOD", sizeof(m->short_name));
+				m->unit = (uint8_t)((i < 255) ? (i + 1) : 255);
+				m->sp = true;
+				m->coop = true;
+				m->dm = true;
+				m->ctf = true;
+			}
+			Q_snprintf(mapdb.episodes[0].command, sizeof(mapdb.episodes[0].command),
+			           "map %s", mapdb.maps[0].bsp);
+			FS_FreeList(mod_bsps);
+			Com_DPrintf("mapdb.json not found; populated dynamic mod fallback for '%s' (%zu maps)\n",
+			            fs_game->string, mapdb.num_maps);
+			return;
+		}
+		if (mod_bsps)
+			FS_FreeList(mod_bsps);
 	}
 
 	// Keep only maps that actually exist in mounted archives (or all if none detected yet)

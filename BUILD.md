@@ -10,10 +10,9 @@ fnTech2 builds one unified id Tech 2 engine distribution using **Meson** and
   (`fntech2-launcher.exe` on Windows, controlled by `-Dlauncher`); and
 - the Meson C/C++ unit test binaries (run via `meson test`).
 
-Every build includes all ten registered game profiles (`q1`, `q2`, `q2-demo`,
-`q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`). A
-successful build
-proves that the
+Every build includes all eleven registered game profiles (`q1`, `q1re`, `q2`,
+`q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`,
+`paintball2`). A successful build proves that the
 engine compiles and links; it does not establish any game's compatibility.
 Check each profile's runtime and interoperability gates in
 [`docs/fntech2/COMPATIBILITY.md`](docs/fntech2/COMPATIBILITY.md).
@@ -54,12 +53,72 @@ Native Quake II game libraries must match the engine's CPU architecture:
   Gravity Bone (`kmq2gamex86.dll`), 32-bit Thirty Flights of Loving
   (`kmq2gamex86.dll`), 32-bit AQtion / D-Day, and Digital Paint: Paintball 2
   Build 48 (`pball/gamex86.dll`).
-- **Linux (`x86_64` / `i686`)** — dedicated server, launcher, and native client
-  targets for matching Linux game libraries (including 64-bit `kmq2gamex64.so`).
+- **Linux (`x86_64` / `aarch64` / `i686`)** — dedicated server, launcher, and
+  native client targets for matching Linux game libraries (including 64-bit
+  `kmq2gamex64.so`, `gamex86_64.so`, `gameaarch64.so`, and distro `game.so`).
+- **macOS (`arm64` Apple Silicon / `x86_64`)** — native SDL3 client, dedicated
+  server, launcher, OpenGL, and MoltenVK Vulkan support for matching Mach-O
+  (`.dylib` / Universal) game libraries.
 
-Because retail classic Q2 modules are 32-bit and retail Q2RE modules are
-64-bit, fnTech2 explicitly documents which build architecture loads which
-retail modules rather than hiding the boundary.
+Because retail classic Q2 modules are 32-bit Windows DLLs and retail Q2RE
+modules are 64-bit Windows DLLs, fnTech2 explicitly documents which build
+architecture loads which retail modules rather than hiding the boundary.
+
+## POSIX companion native game libraries (Linux, Steam Deck & macOS)
+
+Core fnTech2 builds and releases remain strictly **engine-only**
+(`-Dbuild-game=false -Dbuild-rerelease-game=false`). On Linux, Steam Deck, and
+macOS, supply a matching native `.so` / `.dylib` game library alongside your
+legitimate retail assets:
+
+- **Auto-discovered library roots**: `GameDll_Load()` checks `homedir`,
+  `+set sys_gamelibpath <dirs>`, `FNTECH2_GAMELIB_DIR` (`:`-separated on POSIX,
+  `;`-separated on Windows), `libdir`, the executable directory (plus macOS
+  `.app` `../Frameworks`, `../PlugIns`, `../Resources`), `basedir`, XDG data
+  dirs (`$XDG_DATA_HOME/fntech2`, `$XDG_DATA_DIRS/fntech2`),
+  `/usr/local/lib/fntech2`, `/usr/lib/fntech2`, `/opt/homebrew/lib/fntech2`,
+  and — for classic `q2` (`FNTECH2_MODULE_ABI_CLASSIC_V3`) only — distribution
+  Yamagi Quake II directories (`/usr/lib/<multiarch>/yamagi-quake2`,
+  `/usr/lib/yamagi-quake2`, `/usr/lib64/yamagi-quake2`).
+- **Readable `0644` permissions & suffixless fallback**: fnTech2 checks `R_OK`
+  (not `X_OK`) on POSIX and supports both arch-tagged names (`gamex86_64.so`,
+  `gameaarch64.so`, `game_arm64.dylib`) and Yamagi/macOS suffixless
+  `game.so`/`game.dylib` with ELF/Mach-O architecture validation before
+  `dlopen`.
+- **Building optional companion libraries locally**:
+  - Classic Q2 (`q2`): `meson configure <builddir> -Dbuild-game=true && meson compile -C <builddir>`
+  - Quake II Rerelease (`q2re`): `git submodule update --init subprojects/rerelease-game`, then `meson configure <builddir> -Dbuild-rerelease-game=true && meson compile -C <builddir>`
+
+## Quick start on macOS (Apple Silicon)
+
+Install Xcode Command Line Tools and Homebrew dependencies (`ninja`,
+`pkg-config`, `openal-soft`, `libpng`, `jpeg-turbo`, `curl`, `molten-vk`,
+`vulkan-headers`, `spirv-tools`, `meson>=1.10`):
+
+```sh
+PKG_CONFIG_PATH="/opt/homebrew/opt/openal-soft/lib/pkgconfig:/opt/homebrew/opt/curl/lib/pkgconfig:/opt/homebrew/lib/pkgconfig" \
+  meson setup meson/build/macos-arm64 --buildtype=debugoptimized \
+  --force-fallback-for=ffmpeg,sdl3,recastnavigation,imgui \
+  -Dlauncher=enabled -Dsdl3=enabled -Dwayland=disabled -Dx11=disabled
+meson compile -C meson/build/macos-arm64
+meson test -C meson/build/macos-arm64
+```
+
+Package a `.app` bundle with `./packaging/macos/build-app-bundle.sh`.
+
+## Release packaging & engine-only audit
+
+Use [`scripts/package_release.py`](scripts/package_release.py) to bundle and
+audit release archives (including the unified Windows x64 + x86 package and
+`SHA256SUMS.txt`):
+
+```sh
+python scripts/package_release.py unified-windows \
+  --win64-dir meson/build/win64-dev \
+  --win32-dir meson/build/win32-dev \
+  --output dist/fntech2-0.1.0-windows-unified.zip \
+  --checksums dist/SHA256SUMS.txt
+```
 
 ## Quick start on Windows (Visual Studio 2022)
 

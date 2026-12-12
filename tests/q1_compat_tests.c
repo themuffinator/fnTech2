@@ -523,7 +523,7 @@ void Q1_NET_GetPlayerInfoCallback(int player_num, char *name_out, size_t name_si
  * Helper writers
  * ========================================================================= */
 
-static void put_le16(byte *p, uint16_t v)
+q_unused static void put_le16(byte *p, uint16_t v)
 {
     p[0] = (byte)(v & 0xffu);
     p[1] = (byte)((v >> 8) & 0xffu);

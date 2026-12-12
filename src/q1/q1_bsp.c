@@ -814,6 +814,7 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
 {
     bsp_t *bsp = NULL;
     q1_bsp_data_t *q1 = NULL;
+    int32_t *leaf_visofs = NULL;
     int ret = Q_ERR_INVALID_FORMAT;
 
     if (!name || !buf || !bsp_p || filelen < 4 + Q1_HEADER_LUMPS * 8) {
@@ -878,18 +879,20 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     }
 
     const uint32_t num_planes    = lump_len[Q1_LUMP_PLANES] / 20;
-    const uint32_t num_verts     = lump_len[Q1_LUMP_VERTEXES] / 12;
     const uint32_t num_nodes     = (uint32_t)(lump_len[Q1_LUMP_NODES] / node_disk_sz);
     const uint32_t num_texinfo   = lump_len[Q1_LUMP_TEXINFO] / 40;
-    const uint32_t num_faces     = (uint32_t)(lump_len[Q1_LUMP_FACES] / face_disk_sz);
     const uint32_t num_clipnodes = (uint32_t)(lump_len[Q1_LUMP_CLIPNODES] / clipnode_disk_sz);
     const uint32_t num_leafs     = (uint32_t)(lump_len[Q1_LUMP_LEAFS] / leaf_disk_sz);
-    const uint32_t num_marks     = (uint32_t)(lump_len[Q1_LUMP_MARKSURFACES] / mark_disk_sz);
-    const uint32_t num_edges     = (uint32_t)(lump_len[Q1_LUMP_EDGES] / edge_disk_sz);
-    const uint32_t num_surfedges = lump_len[Q1_LUMP_SURFEDGES] / 4;
     const uint32_t num_models    = lump_len[Q1_LUMP_MODELS] / 64;
     const uint32_t num_entchars  = lump_len[Q1_LUMP_ENTITIES];
+    const uint32_t num_verts     = lump_len[Q1_LUMP_VERTEXES] / 12;
+    const uint32_t num_faces     = (uint32_t)(lump_len[Q1_LUMP_FACES] / face_disk_sz);
+    const uint32_t num_edges     = (uint32_t)(lump_len[Q1_LUMP_EDGES] / edge_disk_sz);
+    const uint32_t num_surfedges = lump_len[Q1_LUMP_SURFEDGES] / 4;
+#if USE_REF
+    const uint32_t num_marks     = (uint32_t)(lump_len[Q1_LUMP_MARKSURFACES] / mark_disk_sz);
     const uint32_t raw_light_len = lump_len[Q1_LUMP_LIGHTING];
+#endif
 
     if (num_planes == 0 || num_nodes == 0 || num_leafs == 0 || num_models == 0) {
         Com_SetLastError("BSP_LoadQ1: empty geometry or models");
@@ -931,15 +934,15 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
 
     // Optional external .lit2 / .lit RGB or HDR RGB9E5 lightmap
     byte *lit_data = NULL;
-    int lit_len = 0;
     bool lit_is_hdr = false;
+#if USE_REF
+    int lit_len = 0;
     uint32_t num_luxels = raw_light_len;
     if (num_luxels == 0 && bspx.rgblighting.len > 0 && (bspx.rgblighting.len % 3) == 0) {
         num_luxels = bspx.rgblighting.len / 3;
     } else if (num_luxels == 0 && bspx.lighting_e5bgr9.len > 0 && (bspx.lighting_e5bgr9.len % 4) == 0) {
         num_luxels = bspx.lighting_e5bgr9.len / 4;
     }
-#if USE_REF
     if (num_luxels > 0 && fs_gamedir[0]) {
         static const char *const lit_exts[] = { ".lit2", ".lit" };
         for (size_t li = 0; li < q_countof(lit_exts) && !lit_data; li++) {
@@ -972,7 +975,9 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     // Compute exact hunk requirement
     const uint32_t num_clusters = (num_leafs > 1) ? (num_leafs - 1) : 1;
     const uint32_t vis_row_size = (num_clusters + 7) >> 3;
+#if USE_REF
     const size_t rgb_light_bytes = (size_t)num_luxels * 3;
+#endif
     const size_t synth_vis_bytes = sizeof(dvis_t) + (size_t)num_clusters * 8 + (size_t)lump_len[Q1_LUMP_VISIBILITY] + 64;
 #if USE_REF
     const size_t lightgrid_bytes = bspx.lightgrid.len
@@ -1445,7 +1450,7 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     q1->leaf_contents = Z_Mallocz(sizeof(int) * num_leafs);
     q1->leaf_ambients = Z_Mallocz(sizeof(*q1->leaf_ambients) * num_leafs);
 
-    int32_t *leaf_visofs = Z_Malloc(sizeof(int32_t) * num_leafs);
+    leaf_visofs = Z_Malloc(sizeof(int32_t) * num_leafs);
     {
         const byte *in = buf + lump_ofs[Q1_LUMP_LEAFS];
         for (uint32_t i = 0; i < num_leafs; i++) {
@@ -1495,6 +1500,11 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             out->firstleafface = bsp->leaffaces + firstmark;
             out->numleaffaces = (int)nummark;
             out->visframe = -1;
+#else
+            (void)mins;
+            (void)maxs;
+            (void)firstmark;
+            (void)nummark;
 #endif
         }
     }

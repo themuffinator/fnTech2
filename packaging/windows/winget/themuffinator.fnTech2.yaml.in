@@ -1,0 +1,25 @@
+PackageIdentifier: themuffinator.fnTech2
+PackageVersion: @VERSION@
+PackageLocale: en-US
+Publisher: fnTech2 contributors
+PublisherUrl: https://github.com/themuffinator/fnTech2
+PackageName: fnTech2
+PackageUrl: https://github.com/themuffinator/fnTech2
+License: GPL-2.0-or-later
+LicenseUrl: https://github.com/themuffinator/fnTech2/blob/main/LICENSE
+ShortDescription: Unified modern engine-only source port for Quake II, Quake II Rerelease, and id Tech 2 games.
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: fntech2-launcher.exe
+    PortableCommandAlias: fntech2-launcher
+  - RelativeFilePath: win64\fntech2.exe
+    PortableCommandAlias: fntech2
+  - RelativeFilePath: win64\fntech2.ded.exe
+    PortableCommandAlias: fntech2-ded
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/themuffinator/fnTech2/releases/download/v@VERSION@/fntech2-@VERSION@-windows-unified.zip
+    InstallerSha256: @SHA256@
+ManifestType: singleton
+ManifestVersion: 1.6.0

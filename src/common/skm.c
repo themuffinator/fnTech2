@@ -22,6 +22,8 @@ version.
 #ifndef FNTECH2_SKM_NO_VFS
 #include "common/common.h"
 #include "common/files.h"
+#else
+void Com_SetLastError(const char *msg);
 #endif
 
 #include <ctype.h>

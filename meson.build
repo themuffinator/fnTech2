@@ -242,6 +242,7 @@ client_src = [
 ui_src = [
   'src/client/ui/demos.c',
   'src/client/ui/menu.c',
+  'src/client/ui/mods.c',
   'src/client/ui/playerconfig.c',
   'src/client/ui/playermodels.c',
   'src/client/ui/script.c',
@@ -494,6 +495,11 @@ if host_machine.system() in ['darwin', 'ios']
   # "reducing alignment of section __DATA,__common from 0x8000 to 0x4000
   # because it exceeds segment maximum alignment".
   common_args += cc.get_supported_arguments('-fno-common')
+  add_project_arguments(cpp.get_supported_arguments('-fno-common'), language: 'cpp')
+endif
+
+if cpp.get_argument_syntax() == 'gcc'
+  add_project_arguments(cpp.get_supported_arguments('-fsigned-char'), language: 'cpp')
 endif
 
 add_project_arguments(common_args, language: 'c')
@@ -698,6 +704,8 @@ if not vulkan_opt.disabled()
   else
     if win32
       vk_probe_extra = '+ sorted(glob.glob(r"C:\\VulkanSDK\\*\\Include"), reverse=True); '
+    elif host_machine.system() == 'darwin' and not meson.is_cross_build()
+      vk_probe_extra = '+ ["/opt/homebrew/include", "/usr/local/include", "/usr/include"] + sorted(glob.glob(os.path.expanduser("~/VulkanSDK/*/macOS/include")), reverse=True); '
     elif not meson.is_cross_build()
       vk_probe_extra = '+ ["/usr/include", "/usr/local/include"]; '
     else
@@ -1073,6 +1081,7 @@ if get_option('unit-tests')
     'src/server/kmq2_proxy/kmq2_pmove.c',
     'src/common/kmq2_script.c',
     'src/shared/shared.c',
+    dependencies: [cc.find_library('m', required: false)],
     include_directories: ['inc', 'src'],
     c_args: ['-DKMQ2_SCRIPT_NO_FS=1'],
     install: false,
@@ -1109,7 +1118,7 @@ if get_option('unit-tests')
     'q2proto/src/q2proto_solid.c',
     'q2proto/src/q2proto_sound.c',
     'q2proto/src/q2proto_string.c',
-    dependencies: [zlib],
+    dependencies: [zlib, cc.find_library('m', required: false)],
     include_directories: ['inc', 'src', 'q2proto/inc', 'version'],
     c_args: common_args,
     install: false,

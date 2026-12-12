@@ -391,39 +391,203 @@ DEMO BAR
 ===============================================================================
 */
 
+typedef struct {
+    bool    active;
+    bool    dragging;
+    int     mouse_x;
+    int     mouse_y;
+    int     bar_y;
+    int     bar_h;
+    int     track_x;
+    int     track_w;
+    int     btn_rw_x, btn_rw_w;
+    int     btn_pause_x, btn_pause_w;
+    int     btn_step_x, btn_step_w;
+    int     btn_ff_x, btn_ff_w;
+    int     btn_speed_x, btn_speed_w;
+} scr_demobar_ui_t;
+
+static scr_demobar_ui_t scr_demobar_ui;
+
+void SCR_DemoBar_MouseMove(int x, int y)
+{
+    scr_demobar_ui.mouse_x = x;
+    scr_demobar_ui.mouse_y = y;
+
+    if (scr_demobar_ui.dragging && scr_demobar_ui.active && scr_demobar_ui.track_w > 0) {
+        float pct = ((float)(x - scr_demobar_ui.track_x) / (float)scr_demobar_ui.track_w) * 100.0f;
+        CL_DemoSeekPercent(pct);
+    }
+}
+
+bool SCR_DemoBar_KeyEvent(int key, bool down)
+{
+    if (!scr_demobar_ui.active || !scr_demobar || !scr_demobar->integer) {
+        scr_demobar_ui.dragging = false;
+        return false;
+    }
+
+    if (key == K_MOUSE1 && !down) {
+        if (scr_demobar_ui.dragging) {
+            scr_demobar_ui.dragging = false;
+            return true;
+        }
+        return false;
+    }
+
+    int mx = scr_demobar_ui.mouse_x;
+    int my = scr_demobar_ui.mouse_y;
+    bool in_bar = (my >= scr_demobar_ui.bar_y && my < scr_demobar_ui.bar_y + scr_demobar_ui.bar_h);
+    if (!in_bar)
+        return false;
+
+    if (!down)
+        return true;
+
+    if (key == K_MWHEELUP) {
+        Cbuf_AddText(&cmd_buffer, "demo_ff 5\n");
+        return true;
+    }
+    if (key == K_MWHEELDOWN) {
+        Cbuf_AddText(&cmd_buffer, "demo_rewind 5\n");
+        return true;
+    }
+    if (key != K_MOUSE1)
+        return false;
+
+    if (mx >= scr_demobar_ui.btn_rw_x && mx < scr_demobar_ui.btn_rw_x + scr_demobar_ui.btn_rw_w) {
+        Cbuf_AddText(&cmd_buffer, "demo_rewind 5\n");
+        return true;
+    }
+    if (mx >= scr_demobar_ui.btn_pause_x && mx < scr_demobar_ui.btn_pause_x + scr_demobar_ui.btn_pause_w) {
+        Cbuf_AddText(&cmd_buffer, "demo_pause\n");
+        return true;
+    }
+    if (mx >= scr_demobar_ui.btn_step_x && mx < scr_demobar_ui.btn_step_x + scr_demobar_ui.btn_step_w) {
+        Cbuf_AddText(&cmd_buffer, "demo_step 1\n");
+        return true;
+    }
+    if (mx >= scr_demobar_ui.btn_ff_x && mx < scr_demobar_ui.btn_ff_x + scr_demobar_ui.btn_ff_w) {
+        Cbuf_AddText(&cmd_buffer, "demo_ff 5\n");
+        return true;
+    }
+    if (mx >= scr_demobar_ui.btn_speed_x && mx < scr_demobar_ui.btn_speed_x + scr_demobar_ui.btn_speed_w) {
+        Cbuf_AddText(&cmd_buffer, "demo_speed faster\n");
+        return true;
+    }
+    if (scr_demobar_ui.track_w > 0 &&
+        mx >= scr_demobar_ui.track_x && mx < scr_demobar_ui.track_x + scr_demobar_ui.track_w) {
+        float pct = ((float)(mx - scr_demobar_ui.track_x) / (float)scr_demobar_ui.track_w) * 100.0f;
+        scr_demobar_ui.dragging = true;
+        CL_DemoSeekPercent(pct);
+        return true;
+    }
+    return false;
+}
+
 static void draw_progress_bar(float progress, bool paused, int framenum)
 {
-    char buffer[16];
+    char buffer[64];
+    char speed_buf[16];
     int x, w, h;
+    int bar_y, bar_h;
+    int scaled_w, scaled_y;
+    int fps = BASE_FRAMERATE;
+    cvar_t *ts = Cvar_FindVar("timescale");
+    float speed = (ts && isfinite(ts->value) && ts->value > 0.0f) ? ts->value : 1.0f;
+    float inv_scale = scr.hud_scale > 0.0f ? (1.0f / scr.hud_scale) : 1.0f;
     size_t len;
 
+    if (cl.frametime.time > 0) {
+        int hz = 1000 / cl.frametime.time;
+        if (hz >= 1 && hz <= 1000)
+            fps = hz;
+    }
+
+    progress = Q_clipf(progress, 0.0f, 1.0f);
+    bar_h = Q_rint(CONCHAR_HEIGHT / scr.hud_scale);
+    scr.hud_height -= bar_h;
+    bar_y = scr.hud_height;
+
     w = Q_rint(scr.hud_width * progress);
-    h = Q_rint(CONCHAR_HEIGHT / scr.hud_scale);
-
-    scr.hud_height -= h;
-
-    R_DrawFill8(0, scr.hud_height, w, h, 4);
-    R_DrawFill8(w, scr.hud_height, scr.hud_width - w, h, 0);
+    R_DrawFill8(0, bar_y, w, bar_h, 4);
+    R_DrawFill8(w, bar_y, scr.hud_width - w, bar_h, 0);
 
     R_SetScale(scr.hud_scale);
 
-    w = Q_rint(scr.hud_width * scr.hud_scale);
-    h = Q_rint(scr.hud_height * scr.hud_scale);
+    scaled_w = Q_rint(scr.hud_width * scr.hud_scale);
+    scaled_y = Q_rint(bar_y * scr.hud_scale);
+    h = scaled_y;
 
-    len = Q_scnprintf(buffer, sizeof(buffer), "%.f%%", progress * 100);
-    x = (w - len * CONCHAR_WIDTH) / 2;
-    R_DrawString(x, h, 0, MAX_STRING_CHARS, buffer, COLOR_WHITE, scr.font_pic);
+    // Transport buttons on the left (scaled coordinates): [<<][||][>|][>>][1.0x]
+    const char *btn_rw = "<< ";
+    const char *btn_pp = paused ? "> " : "|| ";
+    const char *btn_st = ">| ";
+    const char *btn_ff = ">> ";
+    Q_scnprintf(speed_buf, sizeof(speed_buf), "%.2gx", speed);
 
-    if (scr_demobar->integer > 1) {
-        int sec = framenum / BASE_FRAMERATE;
-        int min = sec / 60; sec %= 60;
+    int cx = 2;
+    scr_demobar_ui.active = true;
+    scr_demobar_ui.bar_y = bar_y;
+    scr_demobar_ui.bar_h = bar_h;
 
-        Q_scnprintf(buffer, sizeof(buffer), "%d:%02d.%d", min, sec, framenum % BASE_FRAMERATE);
-        R_DrawString(0, h, 0, MAX_STRING_CHARS, buffer, COLOR_WHITE, scr.font_pic);
+    scr_demobar_ui.btn_rw_x = Q_rint(cx * inv_scale);
+    scr_demobar_ui.btn_rw_w = Q_rint((int)strlen(btn_rw) * CONCHAR_WIDTH * inv_scale);
+    R_DrawString(cx, h, 0, MAX_STRING_CHARS, btn_rw, COLOR_WHITE, scr.font_pic);
+    cx += (int)strlen(btn_rw) * CONCHAR_WIDTH;
+
+    scr_demobar_ui.btn_pause_x = Q_rint(cx * inv_scale);
+    scr_demobar_ui.btn_pause_w = Q_rint((int)strlen(btn_pp) * CONCHAR_WIDTH * inv_scale);
+    R_DrawString(cx, h, 0, MAX_STRING_CHARS, btn_pp, paused ? COLOR_YELLOW : COLOR_WHITE, scr.font_pic);
+    cx += (int)strlen(btn_pp) * CONCHAR_WIDTH;
+
+    scr_demobar_ui.btn_step_x = Q_rint(cx * inv_scale);
+    scr_demobar_ui.btn_step_w = Q_rint((int)strlen(btn_st) * CONCHAR_WIDTH * inv_scale);
+    R_DrawString(cx, h, 0, MAX_STRING_CHARS, btn_st, COLOR_WHITE, scr.font_pic);
+    cx += (int)strlen(btn_st) * CONCHAR_WIDTH;
+
+    scr_demobar_ui.btn_ff_x = Q_rint(cx * inv_scale);
+    scr_demobar_ui.btn_ff_w = Q_rint((int)strlen(btn_ff) * CONCHAR_WIDTH * inv_scale);
+    R_DrawString(cx, h, 0, MAX_STRING_CHARS, btn_ff, COLOR_WHITE, scr.font_pic);
+    cx += (int)strlen(btn_ff) * CONCHAR_WIDTH;
+
+    scr_demobar_ui.btn_speed_x = Q_rint(cx * inv_scale);
+    scr_demobar_ui.btn_speed_w = Q_rint((int)strlen(speed_buf) * CONCHAR_WIDTH * inv_scale);
+    R_DrawString(cx, h, 0, MAX_STRING_CHARS, speed_buf,
+                 fabsf(speed - 1.0f) > 0.01f ? COLOR_CYAN : COLOR_WHITE, scr.font_pic);
+    cx += ((int)strlen(speed_buf) + 1) * CONCHAR_WIDTH;
+
+    scr_demobar_ui.track_x = Q_rint(cx * inv_scale);
+    scr_demobar_ui.track_w = scr.hud_width - scr_demobar_ui.track_x;
+    if (scr_demobar_ui.track_w < 16) {
+        scr_demobar_ui.track_x = 0;
+        scr_demobar_ui.track_w = scr.hud_width;
     }
 
+    if (scr_demobar->integer > 1) {
+        int sec = framenum / fps;
+        int min = sec / 60;
+        sec %= 60;
+        if (progress > 0.02f && framenum > 0) {
+            int est_total = (int)Q_rint((float)framenum / progress) / fps;
+            len = Q_scnprintf(buffer, sizeof(buffer), "%d:%02d.%d / ~%d:%02d (%.0f%%)",
+                              min, sec, (framenum % fps) * 10 / fps,
+                              est_total / 60, est_total % 60, progress * 100.0f);
+        } else {
+            len = Q_scnprintf(buffer, sizeof(buffer), "%d:%02d.%d (%.0f%%)",
+                              min, sec, (framenum % fps) * 10 / fps, progress * 100.0f);
+        }
+    } else {
+        len = Q_scnprintf(buffer, sizeof(buffer), "%.0f%%", progress * 100.0f);
+    }
+
+    x = (scaled_w - (int)len * CONCHAR_WIDTH) / 2;
+    if (x < cx)
+        x = cx;
+    R_DrawString(x, h, 0, MAX_STRING_CHARS, buffer, COLOR_WHITE, scr.font_pic);
+
     if (paused) {
-        SCR_DrawString(w, h, UI_RIGHT, COLOR_WHITE, "[PAUSED]");
+        SCR_DrawString(scaled_w, h, UI_RIGHT, COLOR_YELLOW, "[PAUSED]");
     }
 
     R_SetScale(1.0f);
@@ -437,7 +601,10 @@ static void SCR_DrawDemo(void)
     int framenum;
 #endif
 
+    scr_demobar_ui.active = false;
+
     if (!scr_demobar->integer) {
+        scr_demobar_ui.dragging = false;
         return;
     }
 
@@ -445,9 +612,7 @@ static void SCR_DrawDemo(void)
         if (cls.demo.file_size && !cls.demo.compat) {
             draw_progress_bar(
                 cls.demo.file_progress,
-                sv_paused->integer &&
-                cl_paused->integer &&
-                scr_showpause->integer == 2,
+                (sv_paused && sv_paused->integer) || (cl_paused && cl_paused->integer),
                 cls.demo.frames_read);
         }
         return;
@@ -462,7 +627,7 @@ static void SCR_DrawDemo(void)
         return;
     }
 
-    if (sv_paused->integer && cl_paused->integer && scr_showpause->integer == 2) {
+    if ((sv_paused && sv_paused->integer) || (cl_paused && cl_paused->integer)) {
         paused = true;
     }
 
@@ -1294,7 +1459,7 @@ void SCR_RegisterMedia(void)
 
     scr_crosshair_changed(scr_crosshair);
 
-    if (cgame)
+    if (cgame && cgame->TouchPics)
         cgame->TouchPics();
 
     SCR_LoadKFont(&scr.kfont, "fonts/qconfont.kfont");
@@ -2323,7 +2488,8 @@ static void SCR_Draw2D(void)
         float safe_zone = Q_clipf(scr_safe_zone->value, 0.0f, 0.25f);
         vrect_t hud_rect = {0, 0, scr.hud_width, scr.hud_height};
         vrect_t hud_safe = {Q_rint(scr.hud_width * safe_zone), Q_rint(scr.hud_height * safe_zone)};
-        cgame->DrawHUD(0, &cl.cgame_data, hud_rect, hud_safe, 1, 0, &cl.frame.ps);
+        if (cgame && cgame->DrawHUD)
+            cgame->DrawHUD(0, &cl.cgame_data, hud_rect, hud_safe, 1, 0, &cl.frame.ps);
     }
 
     CL_Carousel_Draw();

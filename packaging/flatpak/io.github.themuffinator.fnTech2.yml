@@ -1,0 +1,43 @@
+app-id: io.github.themuffinator.fnTech2
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: fntech2-launcher
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=all
+  # Read-only access to user-supplied Steam and GOG game installations
+  - --filesystem=~/.local/share/Steam:ro
+  - --filesystem=~/.steam:ro
+  - --filesystem=~/.var/app/com.valvesoftware.Steam/data/Steam:ro
+  - --filesystem=xdg-data/fntech2:create
+  - --filesystem=xdg-config/fntech2:create
+  - --filesystem=/run/media:ro
+  - --persist=.fntech2
+
+modules:
+  - name: fntech2
+    buildsystem: meson
+    config-opts:
+      - -Dbuildtype=release
+      - -Dlauncher=enabled
+      - -Dsdl3=enabled
+      - -Dopenal=enabled
+      - -Dvulkan=enabled
+      - -Dwayland=enabled
+      - -Dx11=enabled
+      - -Dlibcurl=enabled
+      - -Davcodec=enabled
+      - -Dbuild-game=false
+      - -Dbuild-rerelease-game=false
+    sources:
+      - type: git
+        url: https://github.com/themuffinator/fnTech2.git
+        tag: v0.1.0
+    post-install:
+      - install -Dm644 packaging/flatpak/io.github.themuffinator.fnTech2.desktop /app/share/applications/io.github.themuffinator.fnTech2.desktop
+      - install -Dm644 packaging/flatpak/io.github.themuffinator.fnTech2.metainfo.xml /app/share/metainfo/io.github.themuffinator.fnTech2.metainfo.xml

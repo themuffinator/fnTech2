@@ -1133,9 +1133,7 @@ void SV_MvdMulticast(const mleaf_t *leaf, multicast_t to, bool reliable)
     }
     bits = (msg_write.cursize >> 8) & 7;
 
-    SZ_WriteByte(buf, op | (bits ? 128 : 0));
-    if (bits)
-        SZ_WriteByte(buf, bits);
+    SZ_WriteByte(buf, op | (bits << SVCMD_BITS));
     SZ_WriteByte(buf, msg_write.cursize & 255);
 
     if (to) {
@@ -1218,9 +1216,7 @@ void SV_MvdUnicast(const edict_t *ent, int clientNum, bool reliable)
 
     // write it
     bits = (msg_write.cursize >> 8) & 7;
-    SZ_WriteByte(buf, op | (bits ? 128 : 0));
-    if (bits)
-        SZ_WriteByte(buf, bits);
+    SZ_WriteByte(buf, op | (bits << SVCMD_BITS));
     SZ_WriteByte(buf, msg_write.cursize & 255);
     SZ_WriteByte(buf, clientNum);
     SZ_Write(buf, msg_write.data, msg_write.cursize);
@@ -1282,7 +1278,7 @@ void SV_MvdStartSound(int entnum, int channel, int flags,
         extrabits |= 2;
     }
 
-    SZ_WriteByte(&mvd.datagram, mvd_sound | extrabits);
+    SZ_WriteByte(&mvd.datagram, mvd_sound | (extrabits << SVCMD_BITS));
     SZ_WriteByte(&mvd.datagram, flags);
     if (flags & SND_INDEX16)
         SZ_WriteShort(&mvd.datagram, soundindex);

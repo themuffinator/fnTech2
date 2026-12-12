@@ -170,15 +170,69 @@ void MSG_WriteString(const char *string)
     SZ_WriteString(&msg_write, string);
 }
 
-/*
-=============
-MSG_WriteDeltaInt23
-=============
-*/
-
-static inline void MSG_WriteCoord(float to)
+static void MSG_WriteDeltaCoord(float from, float to)
 {
-    MSG_WriteFloat(to);
+    int32_t from_i = COORD2SHORT(from);
+    int32_t to_i = COORD2SHORT(to);
+    int32_t d = to_i - from_i;
+
+    if (d >= -16384 && d <= 16383) {
+        MSG_WriteShort((int16_t)(d << 1));
+    } else {
+        uint32_t v = ((uint32_t)to_i << 1) | 1;
+        MSG_WriteShort((int16_t)(v & 0xffff));
+        MSG_WriteByte((v >> 16) & 0xff);
+    }
+}
+
+static void MSG_WriteExtCoord(float to)
+{
+    int32_t to_i = COORD2SHORT(to);
+
+    if (to_i >= -16384 && to_i <= 16383) {
+        MSG_WriteShort((int16_t)(to_i << 1));
+    } else {
+        uint32_t v = ((uint32_t)to_i << 1) | 1;
+        MSG_WriteShort((int16_t)(v & 0xffff));
+        MSG_WriteByte((v >> 16) & 0xff);
+    }
+}
+
+static inline void MSG_WriteCoordP(float from, float to, msgPsFlags_t flags)
+{
+    if (flags & MSG_PS_RERELEASE)
+        MSG_WriteFloat(to);
+    else if (flags & MSG_PS_EXTENSIONS_2)
+        MSG_WriteDeltaCoord(from, to);
+    else
+        MSG_WriteShort(COORD2SHORT(to));
+}
+
+static inline void MSG_WriteCoordE(float from, float to, msgEsFlags_t flags)
+{
+    if (flags & MSG_ES_RERELEASE)
+        MSG_WriteFloat(to);
+    else if (flags & MSG_ES_EXTENSIONS_2)
+        MSG_WriteDeltaCoord(from, to);
+    else
+        MSG_WriteShort(COORD2SHORT(to));
+}
+
+static inline void MSG_WritePosP(const vec3_t pos, msgPsFlags_t flags)
+{
+    if (flags & MSG_PS_RERELEASE) {
+        MSG_WriteFloat(pos[0]);
+        MSG_WriteFloat(pos[1]);
+        MSG_WriteFloat(pos[2]);
+    } else if (flags & MSG_PS_EXTENSIONS_2) {
+        MSG_WriteDeltaCoord(0.0f, pos[0]);
+        MSG_WriteDeltaCoord(0.0f, pos[1]);
+        MSG_WriteDeltaCoord(0.0f, pos[2]);
+    } else {
+        MSG_WriteShort(COORD2SHORT(pos[0]));
+        MSG_WriteShort(COORD2SHORT(pos[1]));
+        MSG_WriteShort(COORD2SHORT(pos[2]));
+    }
 }
 
 /*
@@ -186,11 +240,21 @@ static inline void MSG_WriteCoord(float to)
 MSG_WritePos
 =============
 */
-void MSG_WritePos(const vec3_t pos)
+void MSG_WritePos(const vec3_t pos, msgEsFlags_t flags)
 {
-    MSG_WriteFloat(pos[0]);
-    MSG_WriteFloat(pos[1]);
-    MSG_WriteFloat(pos[2]);
+    if (flags & MSG_ES_RERELEASE) {
+        MSG_WriteFloat(pos[0]);
+        MSG_WriteFloat(pos[1]);
+        MSG_WriteFloat(pos[2]);
+    } else if (flags & MSG_ES_EXTENSIONS_2) {
+        MSG_WriteExtCoord(pos[0]);
+        MSG_WriteExtCoord(pos[1]);
+        MSG_WriteExtCoord(pos[2]);
+    } else {
+        MSG_WriteShort(COORD2SHORT(pos[0]));
+        MSG_WriteShort(COORD2SHORT(pos[1]));
+        MSG_WriteShort(COORD2SHORT(pos[2]));
+    }
 }
 
 /*
@@ -791,9 +855,9 @@ void MSG_WriteDeltaEntity(const entity_packed_t *from,
     else if (bits & U_RENDERFX16)
         MSG_WriteShort(to->renderfx);
 
-    if (bits & U_ORIGIN1) MSG_WriteCoord(to->origin[0]);
-    if (bits & U_ORIGIN2) MSG_WriteCoord(to->origin[1]);
-    if (bits & U_ORIGIN3) MSG_WriteCoord(to->origin[2]);
+    if (bits & U_ORIGIN1) MSG_WriteCoordE(from->origin[0], to->origin[0], flags);
+    if (bits & U_ORIGIN2) MSG_WriteCoordE(from->origin[1], to->origin[1], flags);
+    if (bits & U_ORIGIN3) MSG_WriteCoordE(from->origin[2], to->origin[2], flags);
 
     if (bits & U_ANGLE16) {
         if (bits & U_ANGLE1) MSG_WriteShort(to->angles[0]);
@@ -806,9 +870,7 @@ void MSG_WriteDeltaEntity(const entity_packed_t *from,
     }
 
     if (bits & U_OLDORIGIN) {
-        MSG_WriteCoord(to->old_origin[0]);
-        MSG_WriteCoord(to->old_origin[1]);
-        MSG_WriteCoord(to->old_origin[2]);
+        MSG_WritePos(to->old_origin, flags);
     }
 
     if (bits & U_SOUND) {
@@ -893,6 +955,11 @@ void MSG_PackPlayer(player_packed_t *out, const player_state_t *in, msgPsFlags_t
         for (int i = 0; i < 3; i++) out->kick_angles[i] = scaled_short(in->kick_angles[i], 1024);
         for (int i = 0; i < 3; i++) out->gunoffset[i] = scaled_short(in->gunoffset[i], 512);
         for (int i = 0; i < 3; i++) out->gunangles[i] = scaled_short(in->gunangles[i], 4096);
+    } else if (flags & MSG_PS_EXTENSIONS) {
+        PACK_OFFSET(out->viewoffset, in->viewoffset);
+        PACK_OFFSET(out->kick_angles, in->kick_angles);
+        PACK_COORDS(out->gunoffset, in->gunoffset);
+        PACK_ANGLES(out->gunangles, in->gunangles);
     } else {
         PACK_OFFSET(out->viewoffset, in->viewoffset);
         PACK_OFFSET(out->kick_angles, in->kick_angles);
@@ -1059,15 +1126,11 @@ void MSG_WriteDeltaPlayerstate_Default(const player_packed_t *from, const player
     }
 
     if (pflags & PS_M_ORIGIN) {
-        MSG_WriteCoord(to->pmove.origin[0]);
-        MSG_WriteCoord(to->pmove.origin[1]);
-        MSG_WriteCoord(to->pmove.origin[2]);
+        MSG_WritePosP(to->pmove.origin, flags);
     }
 
     if (pflags & PS_M_VELOCITY) {
-        MSG_WriteCoord(to->pmove.velocity[0]);
-        MSG_WriteCoord(to->pmove.velocity[1]);
-        MSG_WriteCoord(to->pmove.velocity[2]);
+        MSG_WritePosP(to->pmove.velocity, flags);
     }
 
     if (pflags & PS_M_TIME) {
@@ -1325,20 +1388,20 @@ int MSG_WriteDeltaPlayerstate_Enhanced(const player_packed_t    *from,
     }
 
     if (pflags & PS_M_ORIGIN) {
-        MSG_WriteCoord(to->pmove.origin[0]);
-        MSG_WriteCoord(to->pmove.origin[1]);
+        MSG_WriteCoordP(from->pmove.origin[0], to->pmove.origin[0], flags);
+        MSG_WriteCoordP(from->pmove.origin[1], to->pmove.origin[1], flags);
     }
 
     if (eflags & EPS_M_ORIGIN2)
-        MSG_WriteCoord(to->pmove.origin[2]);
+        MSG_WriteCoordP(from->pmove.origin[2], to->pmove.origin[2], flags);
 
     if (pflags & PS_M_VELOCITY) {
-        MSG_WriteCoord(to->pmove.velocity[0]);
-        MSG_WriteCoord(to->pmove.velocity[1]);
+        MSG_WriteCoordP(from->pmove.velocity[0], to->pmove.velocity[0], flags);
+        MSG_WriteCoordP(from->pmove.velocity[1], to->pmove.velocity[1], flags);
     }
 
     if (eflags & EPS_M_VELOCITY2)
-        MSG_WriteCoord(to->pmove.velocity[2]);
+        MSG_WriteCoordP(from->pmove.velocity[2], to->pmove.velocity[2], flags);
 
     if (pflags & PS_M_TIME) {
         if(flags & (MSG_PS_RERELEASE | MSG_PS_EXTENSIONS_2))
@@ -1369,7 +1432,7 @@ int MSG_WriteDeltaPlayerstate_Enhanced(const player_packed_t    *from,
     // write the rest of the player_state_t
     //
     if (pflags & PS_VIEWOFFSET) {
-        if (flags & MSG_PS_EXTENSIONS) {
+        if (flags & MSG_PS_RERELEASE) {
             MSG_WriteShort(to->viewoffset[0]);
             MSG_WriteShort(to->viewoffset[1]);
             MSG_WriteShort(to->viewoffset[2]);
@@ -1389,7 +1452,7 @@ int MSG_WriteDeltaPlayerstate_Enhanced(const player_packed_t    *from,
         MSG_WriteShort(to->viewangles[2]);
 
     if (pflags & PS_KICKANGLES) {
-        if (flags & MSG_PS_EXTENSIONS) {
+        if (flags & MSG_PS_RERELEASE) {
             MSG_WriteShort(to->kick_angles[0]);
             MSG_WriteShort(to->kick_angles[1]);
             MSG_WriteShort(to->kick_angles[2]);
@@ -1563,14 +1626,22 @@ void MSG_WriteDeltaPlayerstate_Packet(const player_packed_t *from,
     if (!pflags && !(flags & MSG_PS_FORCE))
         return;
 
-    if (flags & MSG_PS_REMOVE)
-        pflags |= PPS_REMOVE; // used for MVD stream only
+    if (flags & MSG_PS_REMOVE) {
+        pflags |= PPS_MOREBITS; // MOREBITS == REMOVE for old demos
+        if (flags & MSG_PS_MOREBITS)
+            pflags |= PPS_REMOVE;
+    }
+
+    if ((flags & MSG_PS_MOREBITS) && (pflags & 0xff0000))
+        pflags |= PPS_MOREBITS;
 
     //
     // write it
     //
     MSG_WriteByte(number);
     MSG_WriteShort(pflags & 0xffff);
+    if ((flags & MSG_PS_MOREBITS) && (pflags & PPS_MOREBITS))
+        MSG_WriteByte((pflags >> 16) & 0xff);
     //
     // write some part of the pmove_state_t
     //
@@ -1582,18 +1653,18 @@ void MSG_WriteDeltaPlayerstate_Packet(const player_packed_t *from,
     }
 
     if (pflags & PPS_M_ORIGIN) {
-        MSG_WriteCoord(to->pmove.origin[0]);
-        MSG_WriteCoord(to->pmove.origin[1]);
+        MSG_WriteCoordP(from->pmove.origin[0], to->pmove.origin[0], flags);
+        MSG_WriteCoordP(from->pmove.origin[1], to->pmove.origin[1], flags);
     }
 
     if (pflags & PPS_M_ORIGIN2)
-        MSG_WriteCoord(to->pmove.origin[2]);
+        MSG_WriteCoordP(from->pmove.origin[2], to->pmove.origin[2], flags);
 
     //
     // write the rest of the player_state_t
     //
     if (pflags & PPS_VIEWOFFSET) {
-        if (flags & MSG_PS_EXTENSIONS) {
+        if (flags & MSG_PS_RERELEASE) {
             MSG_WriteShort(to->viewoffset[0]);
             MSG_WriteShort(to->viewoffset[1]);
             MSG_WriteShort(to->viewoffset[2]);
@@ -1613,7 +1684,7 @@ void MSG_WriteDeltaPlayerstate_Packet(const player_packed_t *from,
         MSG_WriteShort(to->viewangles[2]);
 
     if (pflags & PPS_KICKANGLES) {
-        if (flags & MSG_PS_EXTENSIONS) {
+        if (flags & MSG_PS_RERELEASE) {
             MSG_WriteShort(to->kick_angles[0]);
             MSG_WriteShort(to->kick_angles[1]);
             MSG_WriteShort(to->kick_angles[2]);
@@ -1632,7 +1703,7 @@ void MSG_WriteDeltaPlayerstate_Packet(const player_packed_t *from,
     }
 
     if (pflags & PPS_WEAPONFRAME) {
-        if(flags & MSG_PS_RERELEASE) {
+        if (flags & MSG_PS_RERELEASE) {
             MSG_WriteShort(to->gunframe);
         } else {
             MSG_WriteByte(to->gunframe);
@@ -1640,7 +1711,7 @@ void MSG_WriteDeltaPlayerstate_Packet(const player_packed_t *from,
     }
 
     if (pflags & PPS_GUNOFFSET) {
-        if(flags & MSG_PS_RERELEASE) {
+        if (flags & (MSG_PS_RERELEASE | MSG_PS_EXTENSIONS)) {
             MSG_WriteShort(to->gunoffset[0]);
             MSG_WriteShort(to->gunoffset[1]);
             MSG_WriteShort(to->gunoffset[2]);
@@ -1652,7 +1723,7 @@ void MSG_WriteDeltaPlayerstate_Packet(const player_packed_t *from,
     }
 
     if (pflags & PPS_GUNANGLES) {
-        if(flags & MSG_PS_RERELEASE) {
+        if (flags & (MSG_PS_RERELEASE | MSG_PS_EXTENSIONS)) {
             MSG_WriteShort(to->gunangles[0]);
             MSG_WriteShort(to->gunangles[1]);
             MSG_WriteShort(to->gunangles[2]);

@@ -84,6 +84,7 @@ cvar_t  *cl_updaterate;
 #endif
 
 cvar_t  *cl_protocol;
+static cvar_t   *cl_anticheat_allow_unverified;
 
 cvar_t  *gender_auto;
 
@@ -543,6 +544,60 @@ static void CL_Connect_c(genctx_t *ctx, int argnum)
     }
 }
 
+#define MAX_RECENT_SERVER_HISTORY 32
+
+void CL_RecordRecentServer(const char *address)
+{
+    char entries[MAX_RECENT_SERVER_HISTORY][MAX_QPATH];
+    int count = 0;
+    void *data = NULL;
+    char out[MAX_RECENT_SERVER_HISTORY * (MAX_QPATH + 2)];
+    size_t out_len = 0;
+
+    if (!address || !address[0] || !strcmp(address, "localhost"))
+        return;
+
+    Q_strlcpy(entries[count++], address, sizeof(entries[0]));
+
+    int len = FS_LoadFileEx("recent_servers.lst", &data, FS_TYPE_REAL | FS_PATH_GAME, TAG_GENERAL);
+    if (len > 0 && data) {
+        const char *p = (const char *)data;
+        while (*p && count < MAX_RECENT_SERVER_HISTORY) {
+            char line[MAX_QPATH];
+            size_t n = 0;
+            while (*p && *p != '\r' && *p != '\n') {
+                if (n + 1 < sizeof(line))
+                    line[n++] = *p;
+                p++;
+            }
+            line[n] = '\0';
+            while (*p == '\r' || *p == '\n')
+                p++;
+            if (!line[0])
+                continue;
+            bool dup = false;
+            for (int i = 0; i < count; i++) {
+                if (!Q_stricmp(entries[i], line)) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup)
+                Q_strlcpy(entries[count++], line, sizeof(entries[0]));
+        }
+        FS_FreeFile(data);
+    }
+
+    for (int i = 0; i < count; i++) {
+        size_t wrote = Q_scnprintf(out + out_len, sizeof(out) - out_len, "%s\n", entries[i]);
+        out_len += wrote;
+        if (out_len + 2 >= sizeof(out))
+            break;
+    }
+
+    FS_WriteFile("recent_servers.lst", out, out_len);
+}
+
 /*
 ================
 CL_Connect_f
@@ -581,6 +636,9 @@ static void CL_Connect_f(void)
 
     // copy early to avoid potential cmd_argv[1] clobbering
     Q_strlcpy(cls.servername, server, sizeof(cls.servername));
+    if (address.type != NA_LOOPBACK) {
+        CL_RecordRecentServer(cls.servername);
+    }
 
     // if running a local server, kill it and reissue
     SV_Shutdown("Server was killed.\n", ERR_DISCONNECT);
@@ -804,9 +862,8 @@ void CL_Disconnect(error_type_t type)
 
     CL_GTV_Suspend();
 
-    // Shutdown client game
-    if (cgame)
-        cgame->Shutdown();
+    // Shutdown client game session cleanly (no-op if not initialized)
+    CG_ShutdownSession();
 
     cls.state = ca_disconnected;
     cls.userinfo_modified = 0;
@@ -1464,8 +1521,18 @@ static void CL_ConnectionlessPacket(void)
         }
 #else
         if (anticheat >= 2) {
-            Com_Printf("Anticheat required by server, "
-                       "but no anticheat support linked in.\n");
+            Com_WPrintf("Server %s requires the legacy proprietary Windows-only r1ch.net anticheat client, "
+                        "which fnTech2 does not ship or synthesize.\n",
+                        NET_AdrToString(&cls.serverAddress));
+            if (!cl_anticheat_allow_unverified || !cl_anticheat_allow_unverified->integer) {
+                Com_Error(ERR_DISCONNECT,
+                          "Server requires legacy r1ch.net anticheat (unsupported by fnTech2). "
+                          "Set cl_anticheat_allow_unverified 1 only if you hold a server bypass token.");
+                return;
+            }
+            Com_Printf("Proceeding without anticheat because cl_anticheat_allow_unverified is enabled.\n");
+        } else if (anticheat == 1) {
+            Com_Printf("Server advertises optional legacy r1ch.net anticheat (inactive in fnTech2).\n");
         }
 #endif
 
@@ -2451,9 +2518,16 @@ void CL_RestartFilesystem(bool total)
 
     S_StopAllSounds();
     S_FreeAllSounds();
+    OGG_Stop();
 
     // write current config before changing game directory
     CL_WriteConfig();
+
+    // Release stale client-game DLL when disconnected (e.g. during mod switching)
+    // so the next connect/map loads the active mod's cgame module cleanly.
+    if (cls_state == ca_disconnected) {
+        CG_Unload();
+    }
 
     if (cls.ref_initialized) {
         R_Shutdown(false);
@@ -2739,8 +2813,58 @@ void cl_timeout_changed(cvar_t *self)
     self->integer = 1000 * Cvar_ClampValue(self, 0, 24 * 24 * 60 * 60);
 }
 
+static void CL_ModSwitch_f(void)
+{
+    char target_buf[MAX_QPATH] = { 0 };
+    char map_buf[MAX_QPATH] = { 0 };
+    char reason[256];
+
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Usage: %s <mod|base> [map]\n", Cmd_Argv(0));
+        Com_Printf("Current profile: %s  base: %s  active mod: %s\n",
+                   Com_ActiveGameProfile() ? Com_ActiveGameProfile()->key : "unknown",
+                   FS_BaseGame(),
+                   (fs_game && fs_game->string[0]) ? fs_game->string : "(base)");
+        return;
+    }
+
+    // Copy Cmd_Argv strings locally before FS_Restart/config execution overwrites cmd_argv[].
+    Q_strlcpy(target_buf, Cmd_Argv(1), sizeof(target_buf));
+    if (!Q_stricmp(target_buf, "base") || !Q_stricmp(target_buf, "none") || !Q_stricmp(target_buf, FS_BaseGame())) {
+        target_buf[0] = '\0';
+    }
+
+    if (!FS_ValidateModDirectory(target_buf, reason, sizeof(reason))) {
+        Com_WPrintf("Cannot switch to mod '%s': %s\n", target_buf, reason[0] ? reason : "invalid mod");
+        return;
+    }
+
+    if (Cmd_Argc() >= 3 && Cmd_Argv(2)[0]) {
+        Q_strlcpy(map_buf, Cmd_Argv(2), sizeof(map_buf));
+    }
+
+    // Stop active local server and disconnect client cleanly before changing fs_game
+    // so CVAR_ROM / CVAR_LATCH are cleared and no old-mod handles remain open.
+    if (sv_running && sv_running->integer) {
+        SV_Shutdown("Switching mod.\n", ERR_DISCONNECT);
+    }
+    if (cls.state != ca_disconnected) {
+        CL_Disconnect(ERR_DISCONNECT);
+    }
+
+    Cvar_FullSet("game", target_buf, CVAR_LATCH | CVAR_SERVERINFO | CVAR_NOARCHIVE, FROM_CONSOLE);
+    Com_Printf("Active mod switched to: %s (profile '%s' unchanged)\n",
+               target_buf[0] ? target_buf : FS_BaseGame(),
+               Com_ActiveGameProfile() ? Com_ActiveGameProfile()->key : "unknown");
+
+    if (map_buf[0]) {
+        Cbuf_InsertText(&cmd_buffer, va("map \"%s\" force\n", map_buf));
+    }
+}
+
 static const cmdreg_t c_client[] = {
     { "cmd", CL_ForwardToServer_f },
+    { "mod_switch", CL_ModSwitch_f },
     { "pause", CL_Pause_f },
     { "pingservers", CL_PingServers_f },
     { "skins", CL_Skins_f },
@@ -2860,6 +2984,8 @@ static void CL_InitLocal(void)
         var = Cvar_Get(va("adr%i", i), "", CVAR_ARCHIVE);
         var->generator = Com_Address_g;
     }
+    Cvar_Get("ui_connect_addr", "", CVAR_ARCHIVE);
+    cl_anticheat_allow_unverified = Cvar_Get("cl_anticheat_allow_unverified", "0", CVAR_ARCHIVE);
 
     //
     // register our variables
@@ -3453,7 +3579,7 @@ static void CL_UpdateHitMarkers(void)
     if (cl.game_api != Q2PROTO_GAME_RERELEASE || !cl_hit_markers->integer)
         return;
 
-    if (cgame->GetHitMarkerDamage(&cl.frame.ps))
+    if (cgame && cgame->GetHitMarkerDamage && cgame->GetHitMarkerDamage(&cl.frame.ps))
         CL_AddHitMarker();
 }
 
@@ -3867,7 +3993,7 @@ void CL_Shutdown(void)
 
 #if USE_ZLIB
     Q2PROTO_deflate_args_destroy(&cls.demo.q2proto_deflate);
-    Z_Free(cls.demo.z_buffer);
+    Z_Freep(&cls.demo.z_buffer);
 #endif
 
     HTTP_Shutdown();

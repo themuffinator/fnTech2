@@ -798,7 +798,8 @@ void CL_PrepRefresh(void)
         cl.image_precache[i] = CL_RegisterImage(name);
     }
     
-    cgame->TouchPics();
+    if (cgame && cgame->TouchPics)
+        cgame->TouchPics();
 
     CL_Wheel_Precache();
 
@@ -939,5 +940,6 @@ void CL_UpdateConfigstring(int index)
 {
     update_configstring(index);
 
-    cgame->ParseConfigString(index, cl.configstrings[index]);
+    if (cgame && cgame->ParseConfigString)
+        cgame->ParseConfigString(index, cl.configstrings[index]);
 }

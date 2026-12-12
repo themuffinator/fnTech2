@@ -63,7 +63,9 @@ typedef struct {
     int             year;
     int             widest_map, widest_pov;
     uint64_t        total_bytes;
-    char            status[32];
+    char            filter[64];
+    bool            filter_active;
+    char            status[96];
 } m_demos_t;
 
 static m_demos_t    m_demos;
@@ -352,6 +354,24 @@ static void BuildList(void)
     m_demos.menu.size(&m_demos.menu);
 
     // format our extra status line
+    if (m_demos.filter[0]) {
+        // filter non-directory demo entries in place
+        int dst = m_demos.numDirs;
+        for (int j = m_demos.numDirs; j < m_demos.list.numItems; j++) {
+            demoEntry_t *e = m_demos.list.items[j];
+            const char *map_col = UI_GetColumn(e->name, COL_MAP);
+            const char *pov_col = UI_GetColumn(e->name, COL_POV);
+            if (Q_stristr(e->name, m_demos.filter) ||
+                (map_col && Q_stristr(map_col, m_demos.filter)) ||
+                (pov_col && Q_stristr(pov_col, m_demos.filter))) {
+                m_demos.list.items[dst++] = e;
+            } else {
+                Z_Free(e);
+            }
+        }
+        m_demos.list.numItems = dst;
+    }
+
     i = m_demos.list.numItems - m_demos.numDirs;
     len = Q_scnprintf(m_demos.status, sizeof(m_demos.status),
                       "%d demo%s, ", i, i == 1 ? "" : "s");
@@ -577,6 +597,58 @@ static void Size(menuFrameWork_t *self)
 
 static menuSound_t Keydown(menuFrameWork_t *self, int key)
 {
+    if (m_demos.filter_active) {
+        if (key == K_ESCAPE) {
+            m_demos.filter[0] = '\0';
+            m_demos.filter_active = false;
+            FreeList();
+            BuildList();
+            MenuList_Init(&m_demos.list);
+            return QMS_OUT;
+        }
+        if (key == K_ENTER || key == K_KP_ENTER) {
+            m_demos.filter_active = false;
+            FreeList();
+            BuildList();
+            MenuList_Init(&m_demos.list);
+            return QMS_IN;
+        }
+        if (key == K_BACKSPACE) {
+            size_t len = strlen(m_demos.filter);
+            if (len > 0) {
+                m_demos.filter[len - 1] = '\0';
+                FreeList();
+                BuildList();
+                MenuList_Init(&m_demos.list);
+            }
+            return QMS_MOVE;
+        }
+        if (key >= 32 && key < 127) {
+            size_t len = strlen(m_demos.filter);
+            if (len + 1 < sizeof(m_demos.filter)) {
+                m_demos.filter[len] = (char)key;
+                m_demos.filter[len + 1] = '\0';
+                FreeList();
+                BuildList();
+                MenuList_Init(&m_demos.list);
+            }
+            return QMS_MOVE;
+        }
+        return QMS_SILENT;
+    }
+
+    if (key == '/') {
+        m_demos.filter_active = true;
+        return QMS_MOVE;
+    }
+
+    if (key == K_F5) {
+        FreeList();
+        BuildList();
+        MenuList_Init(&m_demos.list);
+        return QMS_IN;
+    }
+
     if (key == K_BACKSPACE) {
         LeaveDirectory();
         return QMS_OUT;
@@ -589,6 +661,16 @@ static void Draw(menuFrameWork_t *self)
 {
     Menu_Draw(self);
     if (uis.width >= 640) {
+        char left_hint[64];
+        if (m_demos.filter_active) {
+            Q_snprintf(left_hint, sizeof(left_hint), "Filter: %s_", m_demos.filter);
+        } else if (m_demos.filter[0]) {
+            Q_snprintf(left_hint, sizeof(left_hint), "Filter: %s (/:edit)", m_demos.filter);
+        } else {
+            Q_strlcpy(left_hint, "/:find  F5:rescan", sizeof(left_hint));
+        }
+        UI_DrawString(0, uis.height - CONCHAR_HEIGHT,
+                      UI_LEFT, m_demos.filter_active ? COLOR_YELLOW : COLOR_WHITE, left_hint);
         UI_DrawString(uis.width, uis.height - CONCHAR_HEIGHT,
                       UI_RIGHT, COLOR_WHITE, m_demos.status);
     }

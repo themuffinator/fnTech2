@@ -100,27 +100,27 @@ static void CL_PackEntity_q2proto(q2proto_packed_entity_state_t *out, const enti
     }
 }
 
-static void write_delta_entity(const q2proto_packed_entity_state_t *oldpack, const q2proto_packed_entity_state_t *newpack, int newnum, msgEsFlags_t flags)
+static bool write_delta_entity(const q2proto_packed_entity_state_t *oldpack, const q2proto_packed_entity_state_t *newpack, int newnum, msgEsFlags_t flags)
 {
     q2proto_svc_message_t message_entity_delta = {.type = Q2P_SVC_FRAME_ENTITY_DELTA, .frame_entity_delta = {0}};
     bool entity_differs = Q2PROTO_MakeEntityDelta(&cls.demo.q2proto_context, &message_entity_delta.frame_entity_delta.entity_delta, oldpack, newpack, flags);
     message_entity_delta.frame_entity_delta.newnum = newnum;
 
     if (!(flags & MSG_ES_FORCE) && !entity_differs)
-        return;
-    q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message_entity_delta);
+        return true;
+    return q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message_entity_delta) == Q2P_ERR_SUCCESS;
 }
 
-static void write_entity_remove(int num)
+static bool write_entity_remove(int num)
 {
     q2proto_svc_message_t message_entity_delta = {.type = Q2P_SVC_FRAME_ENTITY_DELTA, .frame_entity_delta = {0}};
     message_entity_delta.frame_entity_delta.remove = true;
     message_entity_delta.frame_entity_delta.newnum = num;
-    q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message_entity_delta);
+    return q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message_entity_delta) == Q2P_ERR_SUCCESS;
 }
 
 // writes a delta update of an entity_state_t list to the message.
-static void emit_packet_entities(const server_frame_t *from, const server_frame_t *to)
+static bool emit_packet_entities(const server_frame_t *from, const server_frame_t *to)
 {
     q2proto_packed_entity_state_t oldpack, newpack;
     entity_state_t *oldent, *newent;
@@ -164,7 +164,8 @@ static void emit_packet_entities(const server_frame_t *from, const server_frame_
                 flags |= MSG_ES_NEWENTITY;
             CL_PackEntity_q2proto(&oldpack, oldent);
             CL_PackEntity_q2proto(&newpack, newent);
-            write_delta_entity(&oldpack, &newpack, newnum, flags);
+            if (!write_delta_entity(&oldpack, &newpack, newnum, flags))
+                return false;
             oldindex++;
             newindex++;
             continue;
@@ -174,14 +175,16 @@ static void emit_packet_entities(const server_frame_t *from, const server_frame_
             // this is a new entity, send it from the baseline
             CL_PackEntity_q2proto(&oldpack, &cl.baselines[newnum]);
             CL_PackEntity_q2proto(&newpack, newent);
-            write_delta_entity(&oldpack, &newpack, newnum, MSG_ES_FORCE | MSG_ES_NEWENTITY);
+            if (!write_delta_entity(&oldpack, &newpack, newnum, MSG_ES_FORCE | MSG_ES_NEWENTITY))
+                return false;
             newindex++;
             continue;
         }
 
         if (newnum > oldnum) {
             // the old entity isn't present in the new message
-            write_entity_remove(oldnum);
+            if (!write_entity_remove(oldnum))
+                return false;
             oldindex++;
             continue;
         }
@@ -189,10 +192,10 @@ static void emit_packet_entities(const server_frame_t *from, const server_frame_
 
     // end of packetentities
     q2proto_svc_message_t message = {.type = Q2P_SVC_FRAME_ENTITY_DELTA, .frame_entity_delta = {0}};
-    q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message);
+    return q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message) == Q2P_ERR_SUCCESS;
 }
 
-static void emit_delta_frame(const server_frame_t *from, const server_frame_t *to,
+static bool emit_delta_frame(const server_frame_t *from, const server_frame_t *to,
                              int fromnum, int tonum)
 {
     q2proto_svc_message_t message = {.type = Q2P_SVC_FRAME, .frame = {0}};
@@ -212,14 +215,20 @@ static void emit_delta_frame(const server_frame_t *from, const server_frame_t *t
         q2proto_server_make_player_state_delta(&cls.demo.q2proto_context, &oldpack, &newpack, &message.frame.playerstate);
     } else
         q2proto_server_make_player_state_delta(&cls.demo.q2proto_context, NULL, &newpack, &message.frame.playerstate);
-    if ((from ? from->clientNum : 0) != to->clientNum) {
+
+    // Only emit Q2P_PSD_CLIENTNUM when the target protocol supports it
+    // (KEX / KEX_DEMOS do not encode clientnum in svc_playerinfo and reject it
+    // with Q2P_ERR_BAD_DATA for any multiplayer demo with clientNum != 0).
+    if (cls.demo.q2proto_context.features.playerstate_clientnum &&
+        (from ? from->clientNum : 0) != to->clientNum) {
         message.frame.playerstate.clientnum = to->clientNum;
         message.frame.playerstate.delta_bits |= Q2P_PSD_CLIENTNUM;
     }
 
-    q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message);
+    if (q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message) != Q2P_ERR_SUCCESS)
+        return false;
 
-    emit_packet_entities(from, to);
+    return emit_packet_entities(from, to);
 }
 
 // frames_written counter starts at 0, but we add 1 to every frame number
@@ -989,13 +998,14 @@ void CL_EmitDemoSnapshot(void)
     server_frame_t *lastframe, *frame;
     int i, j, lastnum;
 
-    if (cl_demosnaps->integer <= 0)
+    if (cl_demosnaps->integer <= 0 && cls.demo.numsnapshots > 0)
         return;
 
     if (cls.demo.q2test_proto25)
         return;
 
-    if (cls.demo.frames_read < cls.demo.last_snapshot + cl_demosnaps->integer * BASE_FRAMERATE)
+    if (cls.demo.numsnapshots > 0 &&
+        cls.demo.frames_read < cls.demo.last_snapshot + cl_demosnaps->integer * BASE_FRAMERATE)
         return;
 
     if (cls.demo.numsnapshots >= MAX_SNAPSHOTS)
@@ -1049,13 +1059,16 @@ void CL_EmitDemoSnapshot(void)
 #if USE_ZLIB
     deflate_args = &cls.demo.q2proto_deflate;
 #endif
-    q2proto_server_write_gamestate(&cls.demo.q2proto_context, deflate_args, Q2PROTO_IOARG_DEMO_WRITE, &gamestate);;
+    bool snap_ok = true;
+    q2proto_error_t gs_err = q2proto_server_write_gamestate(&cls.demo.q2proto_context, deflate_args, Q2PROTO_IOARG_DEMO_WRITE, &gamestate);
+    if (gs_err != Q2P_ERR_SUCCESS)
+        snap_ok = false;
 
     // write all the backups, since we can't predict what frame the next
     // delta will come from
     lastframe = NULL;
     lastnum = -1;
-    for (i = 0; i < UPDATE_BACKUP; i++) {
+    for (i = 0; snap_ok && i < UPDATE_BACKUP; i++) {
         j = cl.frame.number - (UPDATE_BACKUP - 1) + i;
         frame = &cl.frames[j & UPDATE_MASK];
         if (frame->number != j || !frame->valid ||
@@ -1063,21 +1076,28 @@ void CL_EmitDemoSnapshot(void)
             continue;
         }
 
-        emit_delta_frame(lastframe, frame, lastnum, j);
+        if (!emit_delta_frame(lastframe, frame, lastnum, j)) {
+            snap_ok = false;
+            break;
+        }
         lastframe = frame;
         lastnum = frame->number;
     }
 
     // write layout
-    q2proto_svc_message_t message = {.type = Q2P_SVC_LAYOUT};
-    message.layout.layout_str = q2proto_make_string(cl.cgame_data.layout);
-    q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message);
+    if (snap_ok) {
+        q2proto_svc_message_t message = {.type = Q2P_SVC_LAYOUT};
+        message.layout.layout_str = q2proto_make_string(cl.cgame_data.layout);
+        if (q2proto_server_write(&cls.demo.q2proto_context, Q2PROTO_IOARG_DEMO_WRITE, &message) != Q2P_ERR_SUCCESS)
+            snap_ok = false;
+    }
 
     // write fog
-    write_current_fog();
+    if (snap_ok)
+        write_current_fog();
 
-    if (cls.demo.buffer.overflowed) {
-        Com_DWPrintf("%s: message buffer overflowed\n", __func__);
+    if (!snap_ok || cls.demo.buffer.overflowed) {
+        Com_DWPrintf("%s: snapshot write failed or message buffer overflowed\n", __func__);
     } else {
         snap = Z_Malloc(sizeof(*snap) + cls.demo.buffer.cursize - 1);
         snap->framenum = cls.demo.frames_read;
@@ -1167,6 +1187,292 @@ void CL_FreeDemoSnapshots(void)
     Z_Freep(&cls.demo.snapshots);
 }
 
+static bool demo_speed_modified;
+
+static const float demo_speed_presets[] = {
+    0.1f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f
+};
+
+static int CL_DemoTickRate(void)
+{
+    if (cl.frametime.time > 0) {
+        int hz = 1000 / cl.frametime.time;
+        if (hz >= 1 && hz <= 1000)
+            return hz;
+    }
+    return BASE_FRAMERATE;
+}
+
+static bool CL_DemoSeekTarget(int64_t dest, bool byte_seek, bool back_seek)
+{
+    demosnap_t *snap;
+    int i, j, ret, index, prev;
+    char *from, *to;
+    size_t maxlen;
+
+    if (!cls.demo.playback)
+        return false;
+
+    if (!back_seek && cls.demo.eof && cl_demowait->integer)
+        return true;
+
+    // disable effects processing
+    cls.demo.seeking = true;
+
+    // clear dirty configstrings
+    memset(cl.dcs, 0, sizeof(cl.dcs));
+
+    // stop sounds
+    S_StopAllSounds();
+
+    // save previous server frame number
+    prev = cl.frame.number;
+
+    Com_DPrintf("[%d] seeking to %"PRId64"\n", cls.demo.frames_read, dest);
+
+    // seek to the previous most recent snapshot
+    if (back_seek || cls.demo.last_snapshot > cls.demo.frames_read) {
+        snap = find_snapshot(dest, byte_seek);
+
+        if (snap) {
+            Com_DPrintf("found snap at %d\n", snap->framenum);
+            ret = FS_Seek(cls.demo.playback, snap->filepos, SEEK_SET);
+            if (ret < 0) {
+                Com_EPrintf("Couldn't seek demo: %s\n", Q_ErrorString(ret));
+                goto done;
+            }
+
+            // clear end-of-file flag
+            cls.demo.eof = false;
+
+            // reset configstrings
+            for (i = 0; i < cl.csr.end; i++) {
+                from = (char*)cl.baseconfigstrings + i * cl.csr.configstring_size;
+                to = cl.configstrings[i];
+
+                if (!strncmp(from, to, cl.csr.configstring_size))
+                    continue;
+
+                Q_SetBit(cl.dcs, i);
+
+                maxlen = Com_ConfigstringSize(&cl.csr, i);
+                Q_strlcpy(to, from, maxlen);
+            }
+
+            SZ_InitRead(&msg_read, snap->data, snap->msglen);
+
+            CL_SeekDemoMessage();
+            cls.demo.frames_read = snap->framenum;
+            Com_DPrintf("[%d] after snap parse %d\n", cls.demo.frames_read, cl.frame.number);
+        } else if (back_seek) {
+            Com_Printf("Couldn't seek backwards without snapshots!\n");
+            goto done;
+        }
+    }
+
+    // skip forward to destination frame/position
+    while (1) {
+        int64_t pos = byte_seek ? FS_Tell(cls.demo.playback) : cls.demo.frames_read;
+        if (pos >= dest)
+            break;
+
+        ret = read_next_message(cls.demo.playback);
+        if (ret == 0 && cl_demowait->integer) {
+            cls.demo.eof = true;
+            break;
+        }
+        if (ret <= 0) {
+            finish_demo(ret);
+            return false;
+        }
+
+        if (CL_SeekDemoMessage())
+            goto done;
+        CL_EmitDemoSnapshot();
+    }
+
+    Com_DPrintf("[%d] after skip %d\n", cls.demo.frames_read, cl.frame.number);
+
+    // update dirty configstrings
+    for (i = 0; i < q_countof(cl.dcs); i++) {
+        if (cl.dcs[i] == 0)
+            continue;
+
+        index = i * BC_BITS;
+        for (j = 0; j < BC_BITS; j++, index++) {
+            if (Q_IsBitSet(cl.dcs, index))
+                CL_UpdateConfigstring(index);
+        }
+    }
+
+    // don't lerp to old
+    memset(&cl.oldframe, 0, sizeof(cl.oldframe));
+#if USE_FPS
+    memset(&cl.oldkeyframe, 0, sizeof(cl.oldkeyframe));
+#endif
+
+    // clear old effects
+    CL_ClearEffects();
+    CL_ClearTEnts();
+
+    // fix time delta
+    cl.serverdelta += cl.frame.number - prev;
+
+    // fire up destination frame
+    CL_DeltaFrame();
+
+    // Snap client time & lerp so the viewport refreshes immediately even while paused.
+    cl.time = cl.servertime;
+    cl.lerpfrac = 1.0f;
+
+    if (cls.demo.recording && !cls.demo.paused)
+        resume_record();
+
+    update_status();
+
+    cl.frameflags = 0;
+
+done:
+    cls.demo.seeking = false;
+    return true;
+}
+
+void CL_DemoSeekPercent(float percent)
+{
+#if USE_MVD_CLIENT
+    if (sv_running->integer == ss_broadcast) {
+        percent = Q_clipf(percent, 0.0f, 99.5f);
+        Cbuf_AddText(&cmd_buffer, va("mvdseek \"%.2f%%\" @@\n", percent));
+        return;
+    }
+#endif
+    if (!cls.demo.playback || !cls.demo.file_size)
+        return;
+
+    percent = Q_clipf(percent, 0.0f, 99.5f);
+    int64_t dest = cls.demo.file_offset + (int64_t)(cls.demo.file_size * (percent / 100.0f));
+    bool back_seek = dest < FS_Tell(cls.demo.playback);
+    CL_DemoSeekTarget(dest, true, back_seek);
+}
+
+void CL_DemoStep(int delta_frames)
+{
+    if (!delta_frames)
+        return;
+
+#if USE_MVD_CLIENT
+    if (sv_running->integer == ss_broadcast) {
+        float sec = (float)delta_frames / (float)BASE_FRAMERATE;
+        Cbuf_AddText(&cmd_buffer, va("mvdseek \"%+.2f\" @@\n", sec));
+        return;
+    }
+#endif
+    if (!cls.demo.playback)
+        return;
+
+    int64_t dest = (int64_t)cls.demo.frames_read + delta_frames;
+    if (dest < 0)
+        dest = 0;
+    CL_DemoSeekTarget(dest, false, dest < cls.demo.frames_read);
+}
+
+static void CL_DemoPause_f(void)
+{
+    if (!cls.demo.playback
+#if USE_MVD_CLIENT
+        && sv_running->integer != ss_broadcast
+#endif
+    ) {
+        Com_Printf("Not playing a demo.\n");
+        return;
+    }
+    Cbuf_InsertText(&cmd_buffer, "pause\n");
+}
+
+static void CL_DemoStep_f(void)
+{
+    int delta = 1;
+    if (Cmd_Argc() >= 2)
+        delta = Q_atoi(Cmd_Argv(1));
+    if (!delta)
+        delta = 1;
+    CL_DemoStep(delta);
+}
+
+static void CL_DemoSpeed_f(void)
+{
+    if (!cls.demo.playback
+#if USE_MVD_CLIENT
+        && sv_running->integer != ss_broadcast
+#endif
+    ) {
+        Com_Printf("Not playing a demo.\n");
+        return;
+    }
+
+    cvar_t *ts = Cvar_FindVar("timescale");
+    float cur = ts ? ts->value : 1.0f;
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Demo playback speed: %.2fx (usage: demo_speed <value|faster|slower|reset>)\n", cur);
+        return;
+    }
+
+    const char *arg = Cmd_Argv(1);
+    float next = cur;
+    if (!Q_stricmp(arg, "reset") || !Q_stricmp(arg, "normal")) {
+        next = 1.0f;
+    } else if (!Q_stricmp(arg, "faster") || !Q_stricmp(arg, "up") || !strcmp(arg, "+")) {
+        next = demo_speed_presets[q_countof(demo_speed_presets) - 1];
+        for (size_t i = 0; i < q_countof(demo_speed_presets); i++) {
+            if (demo_speed_presets[i] > cur + 0.01f) {
+                next = demo_speed_presets[i];
+                break;
+            }
+        }
+    } else if (!Q_stricmp(arg, "slower") || !Q_stricmp(arg, "down") || !strcmp(arg, "-")) {
+        next = demo_speed_presets[0];
+        for (int i = (int)q_countof(demo_speed_presets) - 1; i >= 0; i--) {
+            if (demo_speed_presets[i] < cur - 0.01f) {
+                next = demo_speed_presets[i];
+                break;
+            }
+        }
+    } else {
+        next = Q_atof(arg);
+        if (!isfinite(next) || next <= 0.0f) {
+            Com_Printf("Invalid demo speed '%s'.\n", arg);
+            return;
+        }
+        next = Q_clipf(next, 0.05f, 16.0f);
+    }
+
+    Cvar_Set("timescale", va("%.2f", next));
+    demo_speed_modified = (fabsf(next - 1.0f) > 0.001f);
+    Com_Printf("Demo playback speed set to %.2fx\n", next);
+}
+
+static void CL_DemoRewind_f(void)
+{
+    float sec = Cmd_Argc() >= 2 ? Q_atof(Cmd_Argv(1)) : 5.0f;
+    if (!isfinite(sec) || sec <= 0.0f)
+        sec = 5.0f;
+    int delta = -(int)Q_rint(sec * (float)CL_DemoTickRate());
+    if (delta == 0)
+        delta = -1;
+    CL_DemoStep(delta);
+}
+
+static void CL_DemoFF_f(void)
+{
+    float sec = Cmd_Argc() >= 2 ? Q_atof(Cmd_Argv(1)) : 5.0f;
+    if (!isfinite(sec) || sec <= 0.0f)
+        sec = 5.0f;
+    int delta = (int)Q_rint(sec * (float)CL_DemoTickRate());
+    if (delta == 0)
+        delta = 1;
+    CL_DemoStep(delta);
+}
+
 /*
 ====================
 CL_Seek_f
@@ -1174,12 +1480,10 @@ CL_Seek_f
 */
 static void CL_Seek_f(void)
 {
-    demosnap_t *snap;
-    int i, j, ret, index, frames, prev;
+    int i, frames;
     int64_t dest;
     bool byte_seek, back_seek;
-    char *from, *to;
-    size_t maxlen;
+    char *to;
 
     if (Cmd_Argc() < 2) {
         Com_Printf("Usage: %s [+-]<timespec|percent>[%%]\n", Cmd_Argv(0));
@@ -1245,124 +1549,7 @@ static void CL_Seek_f(void)
         back_seek = frames < 0;
     }
 
-    if (!back_seek && cls.demo.eof && cl_demowait->integer)
-        return; // already at end
-
-    // disable effects processing
-    cls.demo.seeking = true;
-
-    // clear dirty configstrings
-    memset(cl.dcs, 0, sizeof(cl.dcs));
-
-    // stop sounds
-    S_StopAllSounds();
-
-    // save previous server frame number
-    prev = cl.frame.number;
-
-    Com_DPrintf("[%d] seeking to %"PRId64"\n", cls.demo.frames_read, dest);
-
-    // seek to the previous most recent snapshot
-    if (back_seek || cls.demo.last_snapshot > cls.demo.frames_read) {
-        snap = find_snapshot(dest, byte_seek);
-
-        if (snap) {
-            Com_DPrintf("found snap at %d\n", snap->framenum);
-            ret = FS_Seek(cls.demo.playback, snap->filepos, SEEK_SET);
-            if (ret < 0) {
-                Com_EPrintf("Couldn't seek demo: %s\n", Q_ErrorString(ret));
-                goto done;
-            }
-
-            // clear end-of-file flag
-            cls.demo.eof = false;
-
-            // reset configstrings
-            for (i = 0; i < cl.csr.end; i++) {
-                from = (char*)cl.baseconfigstrings + i * cl.csr.configstring_size;
-                to = cl.configstrings[i];
-
-                if (!strncmp(from, to, cl.csr.configstring_size))
-                    continue;
-
-                Q_SetBit(cl.dcs, i);
-
-
-                maxlen = Com_ConfigstringSize(&cl.csr, i);
-                Q_strlcpy(to, from, maxlen);
-            }
-
-            SZ_InitRead(&msg_read, snap->data, snap->msglen);
-
-            CL_SeekDemoMessage();
-            cls.demo.frames_read = snap->framenum;
-            Com_DPrintf("[%d] after snap parse %d\n", cls.demo.frames_read, cl.frame.number);
-        } else if (back_seek) {
-            Com_Printf("Couldn't seek backwards without snapshots!\n");
-            goto done;
-        }
-    }
-
-    // skip forward to destination frame/position
-    while (1) {
-        int64_t pos = byte_seek ? FS_Tell(cls.demo.playback) : cls.demo.frames_read;
-        if (pos >= dest)
-            break;
-
-        ret = read_next_message(cls.demo.playback);
-        if (ret == 0 && cl_demowait->integer) {
-            cls.demo.eof = true;
-            break;
-        }
-        if (ret <= 0) {
-            finish_demo(ret);
-            return;
-        }
-
-        if (CL_SeekDemoMessage())
-            goto done;
-        CL_EmitDemoSnapshot();
-    }
-
-    Com_DPrintf("[%d] after skip %d\n", cls.demo.frames_read, cl.frame.number);
-
-    // update dirty configstrings
-    for (i = 0; i < q_countof(cl.dcs); i++) {
-        if (cl.dcs[i] == 0)
-            continue;
-
-        index = i * BC_BITS;
-        for (j = 0; j < BC_BITS; j++, index++) {
-            if (Q_IsBitSet(cl.dcs, index))
-                CL_UpdateConfigstring(index);
-        }
-    }
-
-    // don't lerp to old
-    memset(&cl.oldframe, 0, sizeof(cl.oldframe));
-#if USE_FPS
-    memset(&cl.oldkeyframe, 0, sizeof(cl.oldkeyframe));
-#endif
-
-    // clear old effects
-    CL_ClearEffects();
-    CL_ClearTEnts();
-
-    // fix time delta
-    cl.serverdelta += cl.frame.number - prev;
-
-    // fire up destination frame
-    CL_DeltaFrame();
-
-    if (cls.demo.recording && !cls.demo.paused)
-        resume_record();
-
-    update_status();
-
-    cl.frameflags = 0;
-
-done:
-    cls.demo.seeking = false;
+    CL_DemoSeekTarget(dest, byte_seek, back_seek);
 }
 
 static void parse_info_string(demoInfo_t *info, int clientNum, int index, const char* string, const cs_remap_t *csr)
@@ -1550,9 +1737,19 @@ void CL_CleanupDemos(void)
         // clear whatever stufftext remains
         if (!cls.demo.compat)
             Cbuf_Clear(&cl_cmdbuf);
+
+        if (demo_speed_modified) {
+            Cvar_Set("timescale", "1");
+            demo_speed_modified = false;
+        }
     }
 
     CL_FreeDemoSnapshots();
+
+#if USE_ZLIB
+    Q2PROTO_deflate_args_destroy(&cls.demo.q2proto_deflate);
+    Z_Freep(&cls.demo.z_buffer);
+#endif
 
     memset(&cls.demo, 0, sizeof(cls.demo));
 }
@@ -1604,6 +1801,11 @@ static const cmdreg_t c_demo[] = {
     { "suspend", CL_Suspend_f },
     { "resume", CL_Resume_f },
     { "seek", CL_Seek_f },
+    { "demo_pause", CL_DemoPause_f },
+    { "demo_step", CL_DemoStep_f },
+    { "demo_speed", CL_DemoSpeed_f },
+    { "demo_rewind", CL_DemoRewind_f },
+    { "demo_ff", CL_DemoFF_f },
 
     { NULL }
 };

@@ -481,7 +481,7 @@ static void MVD_ParseSound(mvd_t *mvd, int extrabits)
         MSG_WriteByte(offset);
 
     MSG_WriteShort(sendchan);
-    MSG_WritePos(origin/*, mvd->esFlags*/);
+    MSG_WritePos(origin, mvd->esFlags);
 
     leaf1 = NULL;
     if (!(extrabits & 1)) {
@@ -835,6 +835,27 @@ void MVD_ClearState(mvd_t *mvd, bool full)
     // intermission flag will be cleared in MVD_ChangeLevel
 }
 
+static void MVD_SyncServerGameApi(const mvd_t *mvd)
+{
+    /* Ensure svs.game_api, svs.server_info.game_api, and svs.csr match
+     * the stream protocol before clients connect or reconnect. */
+    if (mvd->version == PROTOCOL_VERSION_MVD_RERELEASE)
+        svs.game_api = Q2PROTO_GAME_RERELEASE;
+    else if (mvd->version >= PROTOCOL_VERSION_MVD_EXTENDED_LIMITS_2 &&
+             mvd->version <= PROTOCOL_VERSION_MVD_CURRENT &&
+             mvd->flags & MVF_EXTLIMITS_2)
+        svs.game_api = Q2PROTO_GAME_Q2PRO_EXTENDED_V2;
+    else if (mvd->version >= PROTOCOL_VERSION_MVD_EXTENDED_LIMITS &&
+             mvd->flags & MVF_EXTLIMITS)
+        svs.game_api = Q2PROTO_GAME_Q2PRO_EXTENDED;
+    else
+        svs.game_api = Q2PROTO_GAME_VANILLA;
+
+    svs.server_info.game_api = svs.game_api;
+    if (mvd->csr)
+        svs.csr = *mvd->csr;
+}
+
 static void MVD_ChangeLevel(mvd_t *mvd)
 {
     mvd_client_t *client;
@@ -842,6 +863,7 @@ static void MVD_ChangeLevel(mvd_t *mvd)
     if (sv.state != ss_broadcast) {
         // the game is just starting
         SV_InitGame(MVD_SPAWN_INTERNAL);
+        MVD_SyncServerGameApi(mvd);
         MVD_Spawn();
         return;
     }
@@ -896,7 +918,8 @@ static void MVD_ParseServerData(mvd_t *mvd, int extrabits)
     }
 
     // parse MVD stream flags
-    if (mvd->version >= PROTOCOL_VERSION_MVD_EXTENDED_LIMITS_2) {
+    if (mvd->version >= PROTOCOL_VERSION_MVD_EXTENDED_LIMITS_2 &&
+        mvd->version <= PROTOCOL_VERSION_MVD_CURRENT) {
         mvd->flags = MSG_ReadWord();
     } else {
         mvd->flags = extrabits;
@@ -920,7 +943,9 @@ static void MVD_ParseServerData(mvd_t *mvd, int extrabits)
         mvd->psFlags |= MSG_PS_EXTENSIONS;
         mvd->csr = &cs_remap_q2pro_new;
     }
-    if (mvd->version >= PROTOCOL_VERSION_MVD_EXTENDED_LIMITS_2 && mvd->flags & MVF_EXTLIMITS_2) {
+    if (mvd->version >= PROTOCOL_VERSION_MVD_EXTENDED_LIMITS_2 &&
+        mvd->version <= PROTOCOL_VERSION_MVD_CURRENT &&
+        mvd->flags & MVF_EXTLIMITS_2) {
         mvd->esFlags |= MSG_ES_EXTENSIONS_2;
         mvd->psFlags |= MSG_PS_EXTENSIONS_2;
         if (!(mvd->flags & MVF_EXTLIMITS)) {
@@ -930,16 +955,7 @@ static void MVD_ParseServerData(mvd_t *mvd, int extrabits)
             mvd->psFlags |= MSG_PS_MOREBITS;
     }
 
-    /* HACKY: is_game_rerelease must match the value that was used on the server
-     * so matching CS limits are used */
-    if (mvd->version == PROTOCOL_VERSION_MVD_RERELEASE)
-        svs.game_api = Q2PROTO_GAME_RERELEASE;
-    else if (mvd->version >= PROTOCOL_VERSION_MVD_EXTENDED_LIMITS_2 && mvd->flags & MVF_EXTLIMITS_2) {
-        svs.game_api = Q2PROTO_GAME_Q2PRO_EXTENDED_V2;
-    } else if (mvd->version >= PROTOCOL_VERSION_MVD_EXTENDED_LIMITS && mvd->flags & MVF_EXTLIMITS) {
-        svs.game_api = Q2PROTO_GAME_Q2PRO_EXTENDED;
-    } else
-        svs.game_api = Q2PROTO_GAME_VANILLA;
+    MVD_SyncServerGameApi(mvd);
 
 #if 0
     // change gamedir unless playing a demo

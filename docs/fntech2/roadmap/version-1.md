@@ -75,7 +75,7 @@ Every other open task, keeping its assigned priority. These remain scheduled on 
 - **Rendering:** `REND-04`.
 - **Renderer performance (Ironwail-style GPU-driven tier & threading):** `PERF-08`, `PERF-09`, `PERF-10`.
 - **Bots and navigation:** `BOT-01`, `BOT-02`.
-- **UX, KFont, presets, RmlUi modern UI, docs, and launcher:** `UXLN-01`, `UXLN-02`, `UXLN-03`, `UXLN-06`, `UXLN-07`.
+- **UX, KFont, presets, RmlUi modern UI, docs, and launcher:** `UXLN-01`, `UXLN-02`, `UXLN-06`, `UXLN-07`.
 - **Optional online services (`q1re` / `q2re`):** `ONL-02`.
 - **Platforms and turnkey distribution:** `PLAT-02`, `REL-02`.
 

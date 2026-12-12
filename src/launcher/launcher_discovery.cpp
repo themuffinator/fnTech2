@@ -307,14 +307,20 @@ void GatherWindows( CandidateList &list, std::set<std::string> &libraries, const
 				auto getPath = reinterpret_cast<GetPackagePathFn>(
 					GetProcAddress( kernel, "GetPackagePathByFullName" ) );
 				if ( getPackages && getPath ) {
-					UINT32 count = 1, bufLen = 1024;
-					PWSTR names[1] = {};
-					WCHAR buf[1024] = {};
-					if ( getPackages( L"BethesdaSoftworks.Quake2_3275kfvn8vcwc", &count, names, &bufLen, buf ) == ERROR_SUCCESS && count > 0 ) {
-						UINT32 pathLen = 1024;
-						WCHAR pkgPath[1024] = {};
-						if ( getPath( names[0], &pathLen, pkgPath ) == ERROR_SUCCESS && pkgPath[0] ) {
-							list.Add( stdfs::path( pkgPath ), Store::Xbox, "Installed from Microsoft Store / Xbox", "Quake II" );
+					static const wchar_t *const kXboxFamilies[] = {
+						L"BethesdaSoftworks.Quake2_3275kfvn8vcwc",
+						L"BethesdaSoftworks.ProjAthena_3275kfvn8vcwc",
+					};
+					for ( const wchar_t *family : kXboxFamilies ) {
+						UINT32 count = 1, bufLen = 1024;
+						PWSTR names[1] = {};
+						WCHAR buf[1024] = {};
+						if ( getPackages( family, &count, names, &bufLen, buf ) == ERROR_SUCCESS && count > 0 ) {
+							UINT32 pathLen = 1024;
+							WCHAR pkgPath[1024] = {};
+							if ( getPath( names[0], &pathLen, pkgPath ) == ERROR_SUCCESS && pkgPath[0] ) {
+								list.Add( stdfs::path( pkgPath ), Store::Xbox, "Installed from Microsoft Store / Xbox", "Quake II" );
+							}
 						}
 					}
 				}

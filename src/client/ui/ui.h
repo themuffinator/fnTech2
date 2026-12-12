@@ -380,6 +380,8 @@ void        Menu_Free(menuFrameWork_t *menu);
 void M_Menu_PlayerConfig(void);
 void M_Menu_Demos(void);
 void M_Menu_Servers(void);
+void M_Menu_Mods(void);
+void M_Menu_Maps(void);
 
 void UI_MapDB_FetchEpisodes(char ***items, int *num_items);
 void UI_MapDB_FetchUnits(char ***items, int **item_indices, int *num_items);

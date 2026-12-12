@@ -9,15 +9,15 @@ This is fnTech2's single active development plan: where each engineering track s
 - [Report and issue traceability](roadmap/traceability.md): GitHub issues and dated engineering records mapped to work items.
 - [Compatibility ledger](COMPATIBILITY.md): authoritative per-profile gate matrix, evidence levels, and release sign-off for `q2`, `q2-demo`, `q2-test`, and `q2re`.
 
-Status reconciled on 12 December 2026 against the task checkboxes, dated evidence records, and committed source (including `f7ae7bc2`, `84cda941`, `a0b6112b`, `24c16048`, `282f07b8`, `PERF-06` GPU shadow casting / frontend pruning / planar dedup work, `PERF-07` shader ALU / hardware GL PCF / shadow specialization / clustered dynamic lighting work, classic `q2`/`q2-demo`/`q2-test` compatibility closing `Q2DT-01`, retail Quake 1 `q1` baseline `b53505f9` plus the `Q1-01`–`Q1-07` community-ecosystem track, the de facto Quake II ecosystem, multi-arch launcher dispatch, POSIX/Steam Deck/macOS, and turnkey distribution additions `Q2CL-02`, `Q2MP-01`, `UXLN-03`, `PLAT-02`, and `REL-02`, and the vanilla-to-modern experience presets + RmlUi 6.3 modern UI implementation closing `UXLN-04` and `UXLN-05` with initial `UXLN-06`/`UXLN-07` verification in [`2026-12-12-rmlui-modern-ui.md`](2026-12-12-rmlui-modern-ui.md)). Uncommitted work and other branches are not credited.
+Status reconciled on 12 December 2026 against the task checkboxes, dated evidence records, and committed source (including `f7ae7bc2`, `84cda941`, `a0b6112b`, `24c16048`, `282f07b8`, `PERF-06`–`PERF-07`, classic `q2`/`q2-demo`/`q2-test` closing `Q2DT-01`, Quake 1 `Q1-02`–`Q1-07` & `q1re`/`ONL-01`, vanilla-to-modern presets + RmlUi 6.3 modern UI closing `UXLN-04`/`UXLN-05`, de facto Quake II ecosystem + multi-arch launcher dispatch closing `UXLN-03`, and full `q2re`/`q2` compatibility verification in [`2026-12-12-q2re-and-q2-full-compatibility-verification.md`](2026-12-12-q2re-and-q2-full-compatibility-verification.md)). Uncommitted work and other branches are not credited.
 
 ## Progress overview
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **23 / 51** (28 open) |
+| Roadmap tasks closed | **24 / 51** (27 open) |
 | Categories | 9: 0 complete, 9 partial, 0 not started; the remaining OPT decisions are not scored |
-| Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2-test` 4/4 `PASS` on Win32 x86; `q1` playable on Win64/Win32 OpenGL & Vulkan with `id1`/`hipnotic`/`rogue` & `QuakeSpasm-Spiked` proto `15`/`.sav` interop; `q2` & `q2-demo` playable on Win32 x86 with proto 34 retail interop & demos `26`–`34`; `q2re` rendering `PARTIAL`; `gravitybone`, `aqtion`, `dday`, `paintball2` playable) |
+| Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2-test` 4/4 `PASS` on Win32 x86; `q2re` 6/8 `PASS` on Win64 x64 across all 5 campaigns, weapon wheel, `SSV2` saves, KEX `2022`/`2023` + `1038` + `.mvd2` demos, and bidirectional `Q2REPRO` interop; `q1` & `q1re` playable on Win64/Win32 OpenGL & Vulkan with `id1`/`hipnotic`/`rogue`/AD 1.80/`QuakeEX.kpf`/CSQC & `QuakeSpasm-Spiked` proto `15`/`.sav` interop; `q2` & `q2-demo` playable on Win32 x86 with bidirectional retail `quake2.exe` saves & proto 34 interop, demos `26`–`34`, 8 classic mods, MVD/GTV, and Linux `libcurl` HTTP downloads; `gravitybone`, `aqtion`, `dday`, `paintball2` playable) |
 | Renderer performance audit | Completed 11 December 2026 ([audit](2026-12-11-renderer-performance-audit.md)); `PERF-01` baseline recorded ([baseline](2026-12-11-renderer-performance-baseline.md)) |
 | [1.0 gate](roadmap/version-1.md#the-10-gate) | 13 / 24 gate tasks closed (proposed, not yet approved) |
 
@@ -26,14 +26,14 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | Category | Estimate | Closed | Main remaining work |
 | --- | ---: | ---: | --- |
 | [Profiles (PROF) and core runtime (CORE)](#profiles-and-core-runtime) | 100% / 90% | 4 / 4, 0 / 2 | Linux x64 SDL3 (`CORE-01`) and X11/Wayland vsync/pacing (`CORE-02`) runtime qualification |
-| [Initial game profiles (Q2CL/Q2DT/Q2RE/Q2MP)](#initial-game-profiles-and-compatibility) | 45% | 0 / 2, 1 / 2, 0 / 1, 0 / 1 | `q2re` campaigns/saves/KEX demos (`#22`) & peer interop, classic `3.05`–`3.19` & full campaigns, community mods/mega-maps (`Q2CL-02`), Q2PRO multiplayer/server browser/demo scrubbing (`Q2MP-01`) |
+| [Initial game profiles (Q2CL/Q2DT/Q2RE/Q2MP)](#initial-game-profiles-and-compatibility) | 85% | 0 / 2, 1 / 2, 0 / 1, 0 / 1 | `q2re` physical audio/controller sign-off (`AUD-01`/`INP-01`), classic `3.05`–`3.19` installers & full manual campaigns, remaining external classic mods (`Q2CL-02`), and live public internet MP servers (`Q2MP-01`) |
 | [Quake 1 and community ecosystem (Q1)](#quake-1-and-community-ecosystem) | 92% | 6 / 7 | 1997 WinQuake interactive interop, full retail campaign playthroughs & physical audio/controller checks (`Q1-01`) |
 | [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 68% | 2 / 5 | MSAA with GLSL post-processing (`#25`), supersampling & `gl_resolution_scale` (`#26`), AMD & Linux X11/Wayland driver qualification |
 | [Renderer performance and optimization (PERF)](#renderer-performance-and-optimization) | 75% | 7 / 10 | Ironwail-style GPU lightstyles/BCn DDS, MDI/bindless/instancing/compute culling, render-thread feasibility |
 | [Bots and runtime navigation (BOT)](#bots-and-runtime-navigation) | 65% | 0 / 2 | Dated `q2re`/`q2` soak & p95 qualification records, gametype breadth (CTF, Horde, Co-op, mission packs) & Start Server bot UI |
-| [Audio (AUD), input (INP) and UX (UXLN)](#audio-input-ui-and-launcher) | 40% / 65% / 55% | 0 / 1, 0 / 1, 2 / 7 | OpenAL listening/HRTF/device hotplug, physical SDL3 gamepad hardware sign-off (`#27`), KFont & classic menu controls (`#23`/`#24`), unified multi-arch launcher dispatch (`UXLN-03`), remaining RmlUi active/SDF/worker optimizations (`UXLN-06`), and save thumbnails / gamepad / Win32-Linux / mod breadth (`UXLN-07`) |
+| [Audio (AUD), input (INP) and UX (UXLN)](#audio-input-ui-and-launcher) | 40% / 65% / 65% | 0 / 1, 0 / 1, 3 / 7 | OpenAL listening/HRTF/device hotplug, physical SDL3 gamepad hardware sign-off (`#27`), KFont & classic menu controls (`#23`/`#24`), remaining RmlUi active/SDF/worker optimizations (`UXLN-06`), and save thumbnails / gamepad / Win32-Linux / mod breadth (`UXLN-07`) |
 | [Optional online services (ONL)](#optional-online-services) | 50% | 1 / 2 | Live `q1re` (`Q1-06` alignment) and `q2re` (`Q2RE-01`) cross-platform online-services qualification (`ONL-02`) |
-| [Platforms (PLAT) and release (REL)](#platforms-packaging-and-release-qualification) | 20% / 10% | 0 / 2, 0 / 2 | Windows x64/x86 & Linux x64 CI/runtime sign-off, 1.0 engine-only packages, native POSIX 64-bit modules & Steam Deck/macOS/ARM64 (`PLAT-02`), turnkey distribution & migration guides (`REL-02`) |
+| [Platforms (PLAT) and release (REL)](#platforms-packaging-and-release-qualification) | 45% / 45% | 0 / 2, 0 / 2 | Linux x64 graphical OpenGL/Vulkan runtime sign-off (`PLAT-01`), 1.0 compatibility sign-off (`REL-01`), physical Steam Deck/macOS/ARM64 hardware runs (`PLAT-02`), target-host Flatpak/macOS `.app` & first tagged release (`REL-02`) |
 | [Deferred decisions (OPT)](#deferred-design-decisions) | Not scored | 4 open (OPT-03 promoted to ONL) | Choose scope and budgets before any implementation |
 
 ## Priorities and sequence
@@ -68,13 +68,13 @@ Checkpoints, acceptance and evidence: [roadmap/foundation.md](roadmap/foundation
 
 ## Initial game profiles and compatibility
 
-`Q2DT-01` (`q2-test`) is closed on Windows x86 with all four compatibility gates `PASS` (Oct 1997 `gamex86.dll` proxy, `demo1`–`demo3` on OpenGL & Vulkan, classic saves + Oct 1997 `save0`, Protocol `25` demo). Classic `q2` (`baseq2`, `xatrix`, `rogue`, `ctf`, classic saves, protocols `26`–`34` demos, bidirectional Protocol `34` interop with retail `quake2.exe`) and `q2-demo` (3.20 demo subset, root-dir DLL fallback, protocols `26`–`34` demos) are playable on Windows x86. Closing `Q2RE-01` and `Q2CL-01` is the top compatibility priority before further profile expansion; post-1.0 community ecosystem breadth covers classic/Rerelease mods & `QBSP`/`BSPX` mega-maps (`Q2CL-02`) and Q2PRO competitive multiplayer, modernized server browser, and demo/MVD scrubbing (`Q2MP-01`).
+`Q2DT-01` (`q2-test`) is closed on Windows x86 with all four compatibility gates `PASS` (Oct 1997 `gamex86.dll` proxy, `demo1`–`demo3` on OpenGL & Vulkan, classic saves + Oct 1997 `save0`, Protocol `25` demo). `q2re` now has `6 / 8` compatibility gates `PASS` on Windows x64 (stock retail `game_x64.dll`, all 5 campaigns up to `35.6 MB` `QBSP`, weapon wheel + DOF, `SSV2` saves, KEX `2022`/`2023` + `1038` + `.mvd2` demos resolving `#22`, and bidirectional Protocol `1038` `Q2REPRO` interop; `Optional online services` remains `PARTIAL` pending `ONL-02`). Classic `q2` (17-map multi-unit sweep, bidirectional retail `quake2.exe` saves & Protocol `34` interop, 8 classic community mods, `BSPX`/`QBSP` maps, live GTV/`.mvd2` round-trips, multi-protocol demo scrubbing, and Linux `libcurl` HTTP downloads) and `q2-demo` (3.20 demo subset, root-dir DLL fallback, protocols `26`–`34` demos) are playable on Windows x86.
 
 - **Q2CL-01** Classic Quake II (`q2`) and mission packs (`xatrix`, `rogue`, `ctf`) compatibility and 3.20 interop. *P1, partial.*
-- **Q2CL-02** Classic & Rerelease community mod, mega-map (`QBSP`/`BSPX`), and HD asset pack ecosystem. *P2, not started.*
+- **Q2CL-02** Classic & Rerelease community mod, mega-map (`QBSP`/`BSPX`), and HD asset pack ecosystem. *P2, partial.*
 - **Q2DT-02** Quake II official demo/shareware (`q2-demo`, `3.05`–`3.20`) protocol, archive, and module coverage. *P1, partial.*
 - **Q2RE-01** Quake II Rerelease (`q2re`) retail `game_x64.dll`, campaigns, saves, KEX demos (`#22`), and peer interop. *P1, partial.*
-- **Q2MP-01** Competitive Q2PRO multiplayer parity, modernized server browser, and demo/MVD tooling. *P2, not started.*
+- **Q2MP-01** Competitive Q2PRO multiplayer parity, modernized server browser, and demo/MVD tooling. *P2, partial.*
 
 Closed: Q2DT-01.
 
@@ -125,17 +125,16 @@ Checkpoints, acceptance and evidence: [roadmap/bots-and-nav.md](roadmap/bots-and
 
 ## Audio input UI and launcher
 
-OpenAL Soft EFX reverb caching, per-map `.environments` overrides (`#9`, `#19`), `ogg_loop_count`/`ogg_ambient_track` (`#21`), the reworked input pipeline + SDL3 gamepad subsystem (`2026-12-12`), the native SDL3 + Dear ImGui `fntech2-launcher`, the vanilla-to-modern experience preset & transactional settings engine (`UXLN-04`), and the pinned MIT `RmlUi 6.3` + FreeType 2 runtime & symmetric OpenGL/Vulkan 2D geometry bridge (`UXLN-05`, plus initial `UXLN-06`/`UXLN-07` 9-screen/3-theme/Modern-HUD suite, [record](2026-12-12-rmlui-modern-ui.md)) are landed; KFont multiline line-height and HUD `\n` newlines (`#11`) are partially landed. Open: physical listening/HRTF/device-hotplug qualification, physical SDL3 gamepad hardware sign-off (`#27`), launcher QoL, full KFont UI/console expansion (`#23`) & classic menu exposure (`#24`), unified multi-arch (`win64` + `win32`) launcher dispatch (`UXLN-03`), remaining RmlUi active tab/scroll & GPU SDF/worker prefetch budgets (`UXLN-06`), and save thumbnails / physical gamepad / Win32-Linux / mod overlay breadth (`UXLN-07`) before `ui_backend modern` graduates from opt-in.
+OpenAL Soft EFX reverb caching, per-map `.environments` overrides (`#9`, `#19`), `ogg_loop_count`/`ogg_ambient_track` (`#21`), the reworked input pipeline + SDL3 gamepad subsystem (`2026-12-12`), the native SDL3 + Dear ImGui `fntech2-launcher`, unified multi-arch (`win64` + `win32`) launcher dispatch with per-install Mod/Map/Skill pickers (`UXLN-03`), the vanilla-to-modern experience preset & transactional settings engine (`UXLN-04`), and the pinned MIT `RmlUi 6.3` + FreeType 2 runtime & symmetric OpenGL/Vulkan 2D geometry bridge (`UXLN-05`, plus initial `UXLN-06`/`UXLN-07` 9-screen/3-theme/Modern-HUD suite, [record](2026-12-12-rmlui-modern-ui.md)) are landed; KFont multiline line-height, `cgame.c` KFont `scale` metrics, and HUD `\n` newlines (`#11`, `#23` partial) are partially landed. Open: physical listening/HRTF/device-hotplug qualification, physical SDL3 gamepad hardware sign-off (`#27`), launcher QoL, full KFont UI/console expansion (`#23`) & classic menu exposure (`#24`), remaining RmlUi active tab/scroll & GPU SDF/worker prefetch budgets (`UXLN-06`), and save thumbnails / physical gamepad / Win32-Linux / mod overlay breadth (`UXLN-07`) before `ui_backend modern` graduates from opt-in.
 
 - **AUD-01** OpenAL Soft spatial audio, EFX reverb, music, and device lifecycle qualification. *P1, partial.*
 - **INP-01** SDL3 gamepad and controller input support (`#27`) across gameplay and menus. *P1, partial.*
 - **UXLN-01** Standalone SDL3 + Dear ImGui game discovery launcher, demo browser, and QoL UX. *P2, partial.*
 - **UXLN-02** Full KFont UI/HUD/console expansion (`#23`) and engine cvar/menu documentation (`#24`). *P2, partial.*
-- **UXLN-03** Unified multi-arch launcher dispatch (`win64` + `win32`) and per-install mod/map launch UX. *P1, not started.*
 - **UXLN-06** RmlUi optimization architecture (fixed-slot active row updates, initial font warm-up, GPU SDF styling, `Com_QueueAsyncWork` prefetch, declared budgets). *P2, partial.*
 - **UXLN-07** Modern RmlUi menu suite, save thumbnails, physical controller/Win32-Linux/mod overlay qualification, and optional modern HUD graduation. *P2, partial.*
 
-Closed: UXLN-04, UXLN-05.
+Closed: UXLN-03, UXLN-04, UXLN-05.
 
 Checkpoints, acceptance and evidence: [roadmap/ux-audio-input.md](roadmap/ux-audio-input.md).
 
@@ -151,12 +150,12 @@ Checkpoints, acceptance and evidence: [roadmap/online-services.md](roadmap/onlin
 
 ## Platforms packaging and release qualification
 
-Windows x64 and x86 Meson presets build and pass C/Python unit tests locally; CI workflow builds Linux and Windows. Open for 1.0: full Linux x64 OpenGL/Vulkan runtime sign-off, cross-platform regression breadth, engine-only package verification, and compatibility-ledger closure (`PLAT-01`, `REL-01`). Post-1.0: native POSIX 64-bit game-module integration + Steam Deck/macOS/Linux ARM64 (`PLAT-02`) and turnkey distribution channels + Yamagi/Q2PRO/KEX migration guides (`REL-02`).
+Windows x64, Windows x86, and WSL2 Linux x64 (`-Dwerror=true`) builds and C/C++/Python automated test suites pass, alongside verified POSIX `0644` `game.so` discovery, audited unified Windows x64+x86 ZIP (live-booted), audited Linux x64 tarball, packaging recipes (`Flatpak`, `AppImage`, `AUR`, `Winget`, `Scoop`, macOS `.app`, `Homebrew`), ordinary draft `release.yml`, and `docs/MIGRATION.md`. Open for 1.0: full Linux x64 graphical OpenGL/Vulkan runtime sign-off, cross-platform regression breadth, and compatibility-ledger closure (`PLAT-01`, `REL-01`). Post-1.0 remaining: physical Steam Deck/macOS Apple Silicon/Linux ARM64 hardware runs (`PLAT-02`) and target-host Flatpak/macOS `.app` smoke tests & first tagged CI release (`REL-02`).
 
 - **PLAT-01** Windows x64, Windows x86, and Linux x64 CI and runtime qualification. *P1, partial.*
-- **PLAT-02** Native POSIX/64-bit game-module integration, Steam Deck, macOS (Apple Silicon), and Linux ARM64 support. *P2, not started.*
+- **PLAT-02** Native POSIX/64-bit game-module integration, Steam Deck, macOS (Apple Silicon), and Linux ARM64 support. *P2, partial.*
 - **REL-01** Engine-only release packaging, compatibility-gate sign-off, and ordinary release verification. *P1, not started.*
-- **REL-02** Turnkey cross-platform distribution channels and Yamagi / Q2PRO / KEX migration UX. *P2, not started.*
+- **REL-02** Turnkey cross-platform distribution channels and Yamagi / Q2PRO / KEX migration UX. *P2, partial.*
 
 Checkpoints, acceptance and evidence: [roadmap/release.md](roadmap/release.md).
 

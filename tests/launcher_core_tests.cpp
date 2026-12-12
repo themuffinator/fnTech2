@@ -128,6 +128,32 @@ void WriteZip(const stdfs::path &path, const std::vector<std::pair<std::string, 
     file << local << directory << eocd;
 }
 
+#ifdef _WIN32
+void WritePeBinary(const stdfs::path &path, std::uint16_t machine)
+{
+    std::string pe(0x100, '\0');
+    pe[0] = 'M'; pe[1] = 'Z';
+    pe[0x3c] = char(0x80);
+    pe[0x80] = 'P'; pe[0x81] = 'E'; pe[0x82] = 0; pe[0x83] = 0;
+    pe[0x84] = char(machine & 0xffu);
+    pe[0x85] = char((machine >> 8) & 0xffu);
+    stdfs::create_directories(path.parent_path());
+    std::ofstream file(path, std::ios::binary);
+    file.write(pe.data(), std::streamsize(pe.size()));
+}
+#endif
+
+void MakeQuake2Demo(const stdfs::path &root)
+{
+    WritePak(root / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/base1.bsp", "BSP" },
+        { "maps/base2.bsp", "BSP" },
+        { "maps/base3.bsp", "BSP" },
+        { "demos/demo1.dm2", "DM2" },
+    });
+}
+
 void MakeQuake1(const stdfs::path &root)
 {
     WritePak(root / "id1" / "pak0.pak", {
@@ -255,7 +281,11 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(ModDisplayName("hipnotic") == "Scourge of Armagon (hipnotic)");
     CHECK(ModDisplayName("xatrix") == "The Reckoning (xatrix)");
     CHECK(ModDisplayName("rogue") == "Ground Zero (rogue)");
+    CHECK(ModDisplayName("rogue", Com_GameManagerFindProfile("q1")) == "Dissolution of Eternity (rogue)");
+    CHECK(ModDisplayName("rogue", Com_GameManagerFindProfile("q2")) == "Ground Zero (rogue)");
     CHECK(ModDisplayName("ctf") == "Threewave CTF (ctf)");
+    CHECK(ModDisplayName("zaero") == "Zaero (zaero)");
+    CHECK(ModDisplayName("oblivion") == "Oblivion (oblivion)");
     CHECK(ModDisplayName("action") == "Action Quake 2 (action)");
     CHECK(ModDisplayName("dday") == "D-Day: Normandy (dday)");
     CHECK(ModDisplayName("pball") == "Digital Paint: Paintball 2 (pball)");
@@ -265,8 +295,20 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     const stdfs::path q2Steam = scratch / "Quake 2";
     MakeQuake2(q2Steam);
     MakeQuake2RE(q2Steam / "rerelease");
-    WriteText(q2Steam / "xatrix" / "pak0.pak", "PACK");
+    WritePak(q2Steam / "xatrix" / "pak0.pak", {
+        { "maps/xswamp.bsp", "BSP" },
+        { "maps/xsewer1.bsp", "BSP" },
+    });
+    WriteZip(q2Steam / "xatrix" / "extra.pkz", {
+        { "maps/xcustom.bsp", "BSP" },
+    });
+    WriteText(q2Steam / "xatrix" / "maps" / "xloose.bsp", "BSP");
     WriteText(q2Steam / "rogue" / "pak0.pak", "PACK");
+
+    const stdfs::path q2DemoDir = scratch / "Quake2Demo";
+    MakeQuake2Demo(q2DemoDir);
+    const auto q2DemoProbes = ProbeFolder(q2DemoDir);
+    CHECK(q2DemoProbes.size() == 1 && q2DemoProbes[0].markers == FNTECH2_MARKER_Q2_DEMO);
 
     const auto q2Probes = ProbeFolder(q2Steam);
     CHECK(q2Probes.size() == 2);
@@ -315,6 +357,7 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(FindGroup(res.installations, "q1") != nullptr);
     CHECK(FindGroup(res.installations, "q1re") != nullptr);
     CHECK(FindGroup(res.installations, "q2") != nullptr);
+    CHECK(FindGroup(res.installations, "q2-demo") != nullptr);
     CHECK(FindGroup(res.installations, "q2re") != nullptr);
     CHECK(FindGroup(res.installations, "q2-test") != nullptr);
     CHECK(FindGroup(res.installations, "gravitybone") != nullptr);
@@ -328,10 +371,56 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(q1Mods.size() == 1 && q1Mods[0] == "hipnotic");
 
     const Installation *q2Inst = FindGroup(res.installations, "q2");
+    const Installation *q2reInst = FindGroup(res.installations, "q2re");
+    CHECK(q2Inst != nullptr);
+    CHECK(q2reInst != nullptr);
     const auto mods = FindMods(*q2Inst, Com_GameManagerFindProfile("q2"));
     CHECK(mods.size() == 2);
     CHECK(std::find(mods.begin(), mods.end(), "xatrix") != mods.end());
     CHECK(std::find(mods.begin(), mods.end(), "rogue") != mods.end());
+
+    // Map discovery across loose BSP + .pak + .pkz (mod maps sorted ahead of base maps).
+    const auto xatrixMaps = FindMaps(*q2Inst, Com_GameManagerFindProfile("q2"), "xatrix");
+    CHECK(std::find(xatrixMaps.begin(), xatrixMaps.end(), "xswamp") != xatrixMaps.end());
+    CHECK(std::find(xatrixMaps.begin(), xatrixMaps.end(), "xcustom") != xatrixMaps.end());
+    CHECK(std::find(xatrixMaps.begin(), xatrixMaps.end(), "xloose") != xatrixMaps.end());
+    CHECK(std::find(xatrixMaps.begin(), xatrixMaps.end(), "base1") != xatrixMaps.end());
+
+    // Dual-architecture unified Windows bundle dispatch (win64 + win32 under one launcher dir).
+#ifdef _WIN32
+    const stdfs::path unifiedDir = scratch / "unified-launcher";
+    WritePeBinary(unifiedDir / "win64" / "fntech2.exe", 0x8664u);
+    WritePeBinary(unifiedDir / "win64" / "fntech2.ded.exe", 0x8664u);
+    WritePeBinary(unifiedDir / "win32" / "fntech2.exe", 0x014cu);
+    WritePeBinary(unifiedDir / "win32" / "fntech2.ded.exe", 0x014cu);
+
+    const EngineBinaries unifiedBins = DiscoverEngineBinaries(unifiedDir);
+    CHECK(unifiedBins.HasClient() && unifiedBins.HasDedicated());
+    CHECK(unifiedBins.FindForArch(FNTECH2_ARCH_X64) != nullptr);
+    CHECK(unifiedBins.FindForArch(FNTECH2_ARCH_X86) != nullptr);
+
+    ResolvedEngine resolved;
+    std::string reason;
+    // q2re auto-dispatches win64
+    CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("q2re"), q2reInst, "", false, &resolved, &reason));
+    CHECK(resolved.arch == FNTECH2_ARCH_X64 && resolved.archTag == "x64");
+    CHECK(fs::ToUtf8(resolved.executable).find("win64") != std::string::npos);
+    // classic q2 auto-dispatches win32
+    CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("q2"), q2Inst, "xatrix", false, &resolved, &reason));
+    CHECK(resolved.arch == FNTECH2_ARCH_X86 && resolved.archTag == "x86");
+    CHECK(fs::ToUtf8(resolved.executable).find("win32") != std::string::npos);
+    // q1 (QuakeC VM) works on either and tags as QuakeC
+    CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("q1"), q1Inst, "", false, &resolved, &reason));
+    CHECK(resolved.archTag == "QuakeC");
+
+    // Single-arch launcher honestly rejects opposite-arch retail profiles.
+    const stdfs::path x64OnlyDir = scratch / "x64-only-launcher";
+    WritePeBinary(x64OnlyDir / "fntech2.exe", 0x8664u);
+    const EngineBinaries x64OnlyBins = DiscoverEngineBinaries(x64OnlyDir);
+    CHECK(ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("q2re"), q2reInst, "", false, &resolved, &reason));
+    CHECK(!ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("q2"), q2Inst, "", false, &resolved, &reason));
+    CHECK(!reason.empty());
+#endif
 }
 
 void TestLaunchAndSettings(const stdfs::path &scratch)
@@ -349,21 +438,36 @@ void TestLaunchAndSettings(const stdfs::path &scratch)
     req.profile = Com_GameManagerFindProfile("q2");
     req.basePath = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Quake 2";
     req.mod = "xatrix";
+    req.map = "xswamp";
+    req.skill = 2;
     req.arguments.clear();
     CHECK(BuildArguments(req, args, &error));
     CHECK(JoinCommandLine(args) ==
-          "+set com_gameProfile q2 +set basedir \"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Quake 2\" +set game xatrix");
+          "+set com_gameProfile q2 +set basedir \"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Quake 2\" +set game xatrix +set skill 2 +map xswamp");
+
+    // Reject traversal or invalid map names and out-of-range skill levels.
+    req.map = "../evil";
+    CHECK(!BuildArguments(req, args, &error) && !error.empty());
+    req.map = "xswamp";
+    req.skill = 9;
+    CHECK(!BuildArguments(req, args, &error) && !error.empty());
 
     Settings s;
     s.theme = Theme::Dark;
     s.afterLaunch = AfterLaunch::Minimize;
     s.searchFolders = { "E:\\Games" };
+    s.installations["q2|q2"].mod = "xatrix";
+    s.installations["q2|q2"].map = "xswamp";
+    s.installations["q2|q2"].skill = 2;
     const stdfs::path cfg = scratch / "launcher.json";
     CHECK(SaveSettings(cfg, s, &error));
     Settings loaded;
     CHECK(LoadSettings(cfg, loaded, &error) && error.empty());
     CHECK(loaded.theme == Theme::Dark && loaded.afterLaunch == AfterLaunch::Minimize);
     CHECK(loaded.searchFolders.size() == 1 && loaded.searchFolders[0] == "E:\\Games");
+    CHECK(loaded.installations["q2|q2"].mod == "xatrix");
+    CHECK(loaded.installations["q2|q2"].map == "xswamp");
+    CHECK(loaded.installations["q2|q2"].skill == 2);
 
     WriteText(cfg, "{ broken");
     CHECK(!LoadSettings(cfg, loaded, &error) && !error.empty());

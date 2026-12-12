@@ -90,13 +90,33 @@ void RefineStore(Installation &installation, const std::filesystem::path &candid
 void MergeInstallations(std::vector<Installation> &installations);
 std::vector<std::filesystem::path> ManualProbeOrder(const std::filesystem::path &picked);
 
+struct EngineBinaries;
+
+struct ResolvedEngine {
+    std::filesystem::path executable;
+    fntech2_binary_arch_t arch = FNTECH2_ARCH_UNKNOWN;
+    std::string archTag; // "x64", "x86", "arm64", "QuakeC", etc.
+};
+
 std::vector<std::string> FindMods(const Installation &installation,
     const fntech2_game_profile_t *profile, std::size_t limit = 64);
-std::string ModDisplayName(const std::string &folder);
+std::vector<std::string> FindMaps(const Installation &installation,
+    const fntech2_game_profile_t *profile, const std::string &mod = {}, std::size_t limit = 512);
+std::string ModDisplayName(const std::string &folder, const fntech2_game_profile_t *profile = nullptr);
 
 // Whether this build of fnTech2 can run the profile directly (or with a
 // compatible native module present in the installation folder).
 bool ProfileStartsInThisBuild(const fntech2_game_profile_t *profile, const Installation *installation = nullptr);
 std::string ProfileUnavailableReason(const fntech2_game_profile_t *profile, const Installation *installation = nullptr);
+
+// Multi-architecture engine dispatch: resolves the matching companion binary
+// (e.g. win64 vs win32) for a profile + installation + optional mod.
+bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile_t *profile,
+    const Installation *installation, const std::string &mod, bool dedicated,
+    ResolvedEngine *out = nullptr, std::string *reason = nullptr);
+bool ProfileStartsWithBinaries(const fntech2_game_profile_t *profile, const Installation *installation,
+    const EngineBinaries &binaries, const std::string &mod = {});
+std::string ProfileUnavailableReasonWithBinaries(const fntech2_game_profile_t *profile,
+    const Installation *installation, const EngineBinaries &binaries, const std::string &mod = {});
 
 } // namespace fntech2::launcher

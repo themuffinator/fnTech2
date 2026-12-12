@@ -10,6 +10,7 @@ General Public License, version 2 or (at your option) any later version.
 */
 #pragma once
 
+#include "common/game_manager.h"
 #include "common/game_profile.h"
 
 #include <chrono>
@@ -21,11 +22,29 @@ General Public License, version 2 or (at your option) any later version.
 
 namespace fntech2::launcher {
 
+struct EngineBinary {
+    std::filesystem::path client;
+    std::filesystem::path dedicated;
+    fntech2_binary_arch_t arch = FNTECH2_ARCH_UNKNOWN;
+    std::string archName; // "x86_64", "x86", "i386", "arm64", etc.
+};
+
+struct EngineBinaries {
+    std::vector<EngineBinary> entries;
+
+    bool HasClient() const;
+    bool HasDedicated() const;
+    const EngineBinary *PrimaryClient() const;
+    const EngineBinary *FindForArch(fntech2_binary_arch_t arch, bool dedicated = false) const;
+};
+
 struct LaunchRequest {
     std::filesystem::path engine;
     const fntech2_game_profile_t *profile = nullptr;
     std::string basePath;  // UTF-8 installation root (+set basedir)
     std::string mod;       // game folder (+set game); empty for none
+    std::string map;       // startup map (+map); empty for menu/default
+    int skill = -1;        // -1 = default, 0..3 = easy..nightmare (+set skill)
     std::string arguments; // the player's extra command line
 };
 
@@ -39,6 +58,11 @@ bool BuildArguments(const LaunchRequest &request, std::vector<std::string> &argu
 std::string JoinCommandLine(const std::vector<std::string> &arguments);
 std::string DisplayCommand(const std::filesystem::path &engine, const std::vector<std::string> &arguments);
 std::filesystem::path DefaultEnginePath(const std::filesystem::path &launcherDirectory, bool dedicated);
+EngineBinaries DiscoverEngineBinaries(const std::filesystem::path &launcherDirectory,
+    const std::filesystem::path &overrideEnginePath = {});
+const char *BinaryArchLabel(fntech2_binary_arch_t arch);
+const char *BinaryArchEngineName(fntech2_binary_arch_t arch);
+const char *SkillDisplayName(int skill);
 
 class GameProcess {
 public:

@@ -346,6 +346,7 @@ typedef struct {
     //
     int         serverstate;    // ss_* constants
     int         servercount;    // server identification for prespawns
+    bool        attractloop;    // demo/attract loop flag from serverdata
     char        gamedir[MAX_QPATH];
     int         clientNum;            // never changed during gameplay, set by serverdata packet
     int         maxclients;
@@ -1394,4 +1395,15 @@ extern const cgame_export_t *cgame;
 
 void CG_Init(void);
 void CG_Load(const char* new_game, bool is_rerelease_server);
+void CG_InitSession(void);
+void CG_ShutdownSession(void);
 void CG_Unload(void);
+
+//
+// Q2MP-01 demo transport & interactive demobar helpers
+//
+void CL_DemoSeekPercent(float percent);
+void CL_DemoStep(int delta_frames);
+void SCR_DemoBar_MouseMove(int x, int y);
+bool SCR_DemoBar_KeyEvent(int key, bool down);
+void CL_RecordRecentServer(const char *address);

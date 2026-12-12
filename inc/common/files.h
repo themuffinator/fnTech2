@@ -128,6 +128,22 @@ void FS_File_g(const char *path, const char *ext, unsigned flags, genctx_t *ctx)
 
 FILE *Q_fopen(const char *path, const char *mode);
 
+#include "common/game_manager.h"
+
+typedef struct {
+    char                    dir[MAX_QPATH];
+    char                    title[64];
+    bool                    is_base;
+    bool                    has_native_lib;
+    bool                    arch_compatible;
+    fntech2_binary_arch_t   lib_arch;
+    char                    arch_note[64];
+} fs_mod_info_t;
+
+bool        FS_ValidateModDirectory(const char *mod_name, char *reason, size_t reason_size);
+int         FS_ListMods(fs_mod_info_t **out_mods);
+void        FS_FreeMods(fs_mod_info_t *mods);
+
 extern cvar_t   *fs_game;
 
 extern char     fs_gamedir[];

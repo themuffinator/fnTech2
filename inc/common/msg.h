@@ -66,7 +66,7 @@ typedef struct {
     int16_t             gunangles[3];
     int16_t             gunoffset[3];
     uint16_t            gunindex;
-    uint8_t             gunframe;
+    uint16_t            gunframe;
     uint8_t             screen_blend[4];
     uint8_t             damage_blend[4];
     player_packed_fog_t fog;
@@ -158,7 +158,7 @@ void    MSG_WriteShort(int c);
 void    MSG_WriteLong(int c);
 void    MSG_WriteLong64(int64_t c);
 void    MSG_WriteString(const char *s);
-void    MSG_WritePos(const vec3_t pos);
+void    MSG_WritePos(const vec3_t pos, msgEsFlags_t flags);
 void    MSG_WriteAngle(float f);
 void    MSG_WriteFloat(float f);
 #if USE_CLIENT

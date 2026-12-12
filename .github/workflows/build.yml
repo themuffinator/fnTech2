@@ -33,10 +33,19 @@ env:
 
   MESON_ARGS_LINUX: >-
     -Dwrap_mode=nofallback
-    --force-fallback-for=ffmpeg,sdl3,recastnavigation
+    --force-fallback-for=ffmpeg,sdl3,recastnavigation,imgui
+    -Dlauncher=enabled
     -Dsdl3=enabled
     -Dwayland=enabled
     -Dx11=enabled
+
+  MESON_ARGS_MACOS: >-
+    -Dwrap_mode=nofallback
+    --force-fallback-for=ffmpeg,sdl3,recastnavigation,imgui
+    -Dlauncher=enabled
+    -Dsdl3=enabled
+    -Dwayland=disabled
+    -Dx11=disabled
 
 jobs:
   source-tests:
@@ -194,4 +203,88 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fntech2-linux-${{ matrix.cc }}-x86_64-${{ env.GITHUB_SHA_SHORT }}
+          path: installdir/
+
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libopenal-dev \
+          libpng-dev libjpeg-dev zlib1g-dev mesa-common-dev \
+          libcurl4-gnutls-dev libx11-dev libxi-dev \
+          libwayland-dev wayland-protocols libdecor-0-dev \
+          libudev-dev libdbus-1-dev libpipewire-0.3-dev \
+          libxkbcommon-dev libegl-dev libvulkan-dev spirv-tools
+          python -m pip install "meson>=1.10" pytest
+
+      - name: Build - meson setup
+        run: |
+          meson setup ${{ env.MESON_ARGS }} ${{ env.MESON_ARGS_LINUX }} builddir
+
+      - name: Build info - meson configure
+        run: |
+          meson configure builddir
+
+      - name: Build - meson compile and test
+        run: |
+          meson compile -C builddir
+          meson test -C builddir --print-errorlogs
+          FNTECH2_REQUIRE_SPIRV_VAL=1 python -m pytest
+          meson install -C builddir --tags runtime --destdir ${{ github.workspace }}/installdir
+
+      - name: Setup variables
+        uses: actions/github-script@v7
+        with:
+          script: core.exportVariable('GITHUB_SHA_SHORT', context.sha.substring(0, 7))
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: fntech2-linux-arm64-${{ env.GITHUB_SHA_SHORT }}
+          path: installdir/
+
+  macos-arm64:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install dependencies
+        run: |
+          brew install ninja pkg-config openal-soft libpng jpeg-turbo curl molten-vk vulkan-headers spirv-tools
+          python3 -m pip install --break-system-packages "meson>=1.10" pytest
+
+      - name: Build - meson setup
+        run: |
+          meson setup ${{ env.MESON_ARGS }} ${{ env.MESON_ARGS_MACOS }} builddir
+        env:
+          PKG_CONFIG_PATH: /opt/homebrew/opt/openal-soft/lib/pkgconfig:/opt/homebrew/opt/curl/lib/pkgconfig:/opt/homebrew/lib/pkgconfig
+
+      - name: Build info - meson configure
+        run: |
+          meson configure builddir
+
+      - name: Build - meson compile and test
+        run: |
+          meson compile -C builddir
+          meson test -C builddir --print-errorlogs
+          FNTECH2_REQUIRE_SPIRV_VAL=1 python3 -m pytest
+          meson install -C builddir --tags runtime --destdir ${{ github.workspace }}/installdir
+
+      - name: Setup variables
+        uses: actions/github-script@v7
+        with:
+          script: core.exportVariable('GITHUB_SHA_SHORT', context.sha.substring(0, 7))
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: fntech2-macos-arm64-${{ env.GITHUB_SHA_SHORT }}
           path: installdir/

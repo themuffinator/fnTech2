@@ -1,0 +1,21 @@
+cask "fntech2" do
+  version "@VERSION@"
+  sha256 "@SHA256@"
+
+  url "https://github.com/themuffinator/fnTech2/releases/download/v#{version}/fntech2-#{version}-macos-arm64.tar.gz"
+  name "fnTech2"
+  desc "Unified modern engine-only source port for Quake II and id Tech 2 games"
+  homepage "https://github.com/themuffinator/fnTech2"
+
+  depends_on arch: :arm64
+
+  binary "fntech2-launcher"
+  binary "fntech2"
+  binary "fntech2.ded"
+
+  caveats <<~EOS
+    fnTech2 is engine-only and does not ship retail game data or game libraries.
+    Point fnTech2 at your own legitimate game installations and native arm64
+    game modules (see BUILD.md and MIGRATION.md).
+  EOS
+end

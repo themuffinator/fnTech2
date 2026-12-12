@@ -1881,7 +1881,7 @@ static void emit_base_frame(mvd_t *mvd)
         if (!(ent->svflags & SVF_MVD_SEEN))
             continue;   // entity never seen
         ent->s.number = i;
-        MSG_PackEntity(&es, &ent->s, true);
+        MSG_PackEntity(&es, &ent->s, (mvd->esFlags & MSG_ES_EXTENSIONS) != 0);
         MSG_WriteDeltaEntity(NULL, &es, entity_flags(mvd, ent));
     }
     MSG_WriteShort(0);
@@ -1894,15 +1894,16 @@ static void emit_gamestate(mvd_t *mvd)
     size_t      len;
 
     // send the serverdata
-    if (mvd->version >= PROTOCOL_VERSION_MVD_EXTENDED_LIMITS_2) {
+    if (mvd->version >= PROTOCOL_VERSION_MVD_EXTENDED_LIMITS_2 &&
+        mvd->version <= PROTOCOL_VERSION_MVD_CURRENT) {
         MSG_WriteByte(mvd_serverdata);
         MSG_WriteLong(PROTOCOL_VERSION_MVD);
-        MSG_WriteLong(mvd->version);
+        MSG_WriteShort(mvd->version);
         MSG_WriteShort(mvd->flags);
     } else {
         MSG_WriteByte(mvd_serverdata | (mvd->flags << SVCMD_BITS));
         MSG_WriteLong(PROTOCOL_VERSION_MVD);
-        MSG_WriteLong(mvd->version);
+        MSG_WriteShort(mvd->version);
     }
     MSG_WriteLong(mvd->servercount);
     MSG_WriteString(mvd->gamedir);

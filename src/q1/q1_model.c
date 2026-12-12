@@ -542,8 +542,8 @@ int Q1_LoadBakedBSPItem(const char *path, const byte *raw, size_t len, q1_baked_
         return ret < 0 ? ret : Q_ERR_INVALID_FORMAT;
     }
 
-    const q1_bsp_data_t *q1 = bsp->q1_data;
 #if USE_REF
+    const q1_bsp_data_t *q1 = bsp->q1_data;
     if (bsp->numfaces <= 0 || q1->num_miptex <= 0) {
         BSP_Free(bsp);
         return Q_ERR_INVALID_FORMAT;

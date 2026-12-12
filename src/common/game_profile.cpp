@@ -1536,6 +1536,7 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
     const bool is_x86 = EqualsIgnoreCase(architecture, "x86") || EqualsIgnoreCase(architecture, "i386");
     const bool is_x64 = EqualsIgnoreCase(architecture, "x86_64") || EqualsIgnoreCase(architecture, "x64") ||
                         EqualsIgnoreCase(architecture, "amd64");
+    const bool is_arm64 = EqualsIgnoreCase(architecture, "arm64") || EqualsIgnoreCase(architecture, "aarch64");
 
     switch (profile->module_abi) {
     case FNTECH2_MODULE_ABI_RERELEASE: {
@@ -1549,16 +1550,36 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
                 if (candidate == 0) return CopyName("game_x86.dll", destination, capacity);
                 return false;
             }
+            if (is_arm64) {
+                if (candidate == 0) return CopyName("game_arm64.dll", destination, capacity);
+                if (candidate == 1) return CopyName("game_aarch64.dll", destination, capacity);
+                return false;
+            }
             if (candidate == 0) {
                 return CopyName(std::string("game_") + architecture + extension, destination, capacity);
             }
             return false;
         }
+        if (is_x64) {
+            if (candidate == 0) return CopyName(std::string("game_") + architecture + extension, destination, capacity);
+            if (candidate == 1) return CopyName(std::string("game_x64") + extension, destination, capacity);
+            if (candidate == 2) return CopyName(std::string("gamex86_64") + extension, destination, capacity);
+            if (candidate == 3) return CopyName(std::string("game") + extension, destination, capacity);
+            return false;
+        }
+        if (is_arm64) {
+            if (candidate == 0) return CopyName(std::string("game_arm64") + extension, destination, capacity);
+            if (candidate == 1) return CopyName(std::string("game_aarch64") + extension, destination, capacity);
+            if (candidate == 2) return CopyName(std::string("gamearm64") + extension, destination, capacity);
+            if (candidate == 3) return CopyName(std::string("gameaarch64") + extension, destination, capacity);
+            if (candidate == 4) return CopyName(std::string("game") + extension, destination, capacity);
+            return false;
+        }
         if (candidate == 0) {
             return CopyName(std::string("game_") + architecture + extension, destination, capacity);
         }
-        if (candidate == 1 && is_x64) {
-            return CopyName(std::string("game_x64") + extension, destination, capacity);
+        if (candidate == 1) {
+            return CopyName(std::string("game") + extension, destination, capacity);
         }
         return false;
     }
@@ -1583,6 +1604,11 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
         if (is_x64) {
             if (candidate == 0) return CopyName(std::string("kmq2gamex64") + extension, destination, capacity);
             if (candidate == 1) return CopyName(std::string("kmq2gamex86_64") + extension, destination, capacity);
+            return false;
+        }
+        if (is_arm64) {
+            if (candidate == 0) return CopyName(std::string("kmq2gamearm64") + extension, destination, capacity);
+            if (candidate == 1) return CopyName(std::string("kmq2gameaarch64") + extension, destination, capacity);
             return false;
         }
         if (is_x86) {
@@ -1622,12 +1648,22 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
             if (candidate == 0) return CopyName(std::string("gamex86_64") + extension, destination, capacity);
             if (candidate == 1) return CopyName(std::string("gamex86_64.real") + extension, destination, capacity);
             if (candidate == 2) return CopyName(std::string("gamex64") + extension, destination, capacity);
+            if (candidate == 3) return CopyName(std::string("game") + extension, destination, capacity);
+            return false;
+        }
+        if (is_arm64) {
+            if (candidate == 0) return CopyName(std::string("gamearm64") + extension, destination, capacity);
+            if (candidate == 1) return CopyName(std::string("gameaarch64") + extension, destination, capacity);
+            if (candidate == 2) return CopyName(std::string("gamearm64.real") + extension, destination, capacity);
+            if (candidate == 3) return CopyName(std::string("gameaarch64.real") + extension, destination, capacity);
+            if (candidate == 4) return CopyName(std::string("game") + extension, destination, capacity);
             return false;
         }
         if (is_x86) {
             if (candidate == 0) return CopyName(std::string("gamei386") + extension, destination, capacity);
             if (candidate == 1) return CopyName(std::string("gamei386.real") + extension, destination, capacity);
             if (candidate == 2) return CopyName(std::string("gamex86") + extension, destination, capacity);
+            if (candidate == 3) return CopyName(std::string("game") + extension, destination, capacity);
             return false;
         }
         if (candidate == 0) {
@@ -1635,6 +1671,9 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
         }
         if (candidate == 1) {
             return CopyName(std::string("game") + architecture + ".real" + extension, destination, capacity);
+        }
+        if (candidate == 2) {
+            return CopyName(std::string("game") + extension, destination, capacity);
         }
         return false;
     }
@@ -1659,19 +1698,45 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
                 if (candidate == 1) return CopyName("gamex64.dll", destination, capacity);
                 return false;
             }
+            if (is_arm64) {
+                if (candidate == 0) return CopyName("gamearm64.dll", destination, capacity);
+                if (candidate == 1) return CopyName("gameaarch64.dll", destination, capacity);
+                return false;
+            }
             if (candidate == 0) {
                 return CopyName(std::string("game") + architecture + extension, destination, capacity);
             }
             return false;
         }
+        if (is_x64) {
+            if (candidate == 0) return CopyName(std::string("game") + architecture + extension, destination, capacity);
+            if (candidate == 1) return CopyName(std::string("gamex64") + extension, destination, capacity);
+            if (candidate == 2) return CopyName(std::string("game_x86_64") + extension, destination, capacity);
+            if (candidate == 3) return CopyName(std::string("game") + extension, destination, capacity);
+            return false;
+        }
+        if (is_arm64) {
+            if (candidate == 0) return CopyName(std::string("gamearm64") + extension, destination, capacity);
+            if (candidate == 1) return CopyName(std::string("gameaarch64") + extension, destination, capacity);
+            if (candidate == 2) return CopyName(std::string("game_arm64") + extension, destination, capacity);
+            if (candidate == 3) return CopyName(std::string("game_aarch64") + extension, destination, capacity);
+            if (candidate == 4) return CopyName(std::string("game") + extension, destination, capacity);
+            return false;
+        }
+        if (is_x86) {
+            if (candidate == 0) return CopyName(std::string("game") + architecture + extension, destination, capacity);
+            if (candidate == 1) {
+                const char *alt = EqualsIgnoreCase(architecture, "i386") ? "gamex86" : "gamei386";
+                return CopyName(std::string(alt) + extension, destination, capacity);
+            }
+            if (candidate == 2) return CopyName(std::string("game") + extension, destination, capacity);
+            return false;
+        }
         if (candidate == 0) {
             return CopyName(std::string("game") + architecture + extension, destination, capacity);
         }
-        if (candidate == 1 && is_x64) {
-            return CopyName(std::string("gamex64") + extension, destination, capacity);
-        }
-        if (candidate == 1 && is_x86) {
-            return CopyName(std::string("gamei386") + extension, destination, capacity);
+        if (candidate == 1) {
+            return CopyName(std::string("game") + extension, destination, capacity);
         }
         return false;
     }
@@ -2165,6 +2230,87 @@ fntech2_binary_arch_t Com_ProbeBinaryArchitecture(const char *path)
             if (e_machine == 62u)  return FNTECH2_ARCH_X64;   // EM_X86_64
             if (e_machine == 183u) return FNTECH2_ARCH_ARM64; // EM_AARCH64
             return FNTECH2_ARCH_OTHER;
+        }
+
+        // Mach-O (macOS thin 32/64-bit and Universal fat binaries)
+        auto be32 = [](const unsigned char *p) -> uint32_t {
+            return (static_cast<uint32_t>(p[0]) << 24) |
+                   (static_cast<uint32_t>(p[1]) << 16) |
+                   (static_cast<uint32_t>(p[2]) << 8) |
+                   static_cast<uint32_t>(p[3]);
+        };
+        auto be64 = [&](const unsigned char *p) -> uint64_t {
+            return (static_cast<uint64_t>(be32(p)) << 32) | static_cast<uint64_t>(be32(p + 4));
+        };
+        auto mach_cpu_to_arch = [](uint32_t cputype) -> fntech2_binary_arch_t {
+            if (cputype == 0x0100000Cu) return FNTECH2_ARCH_ARM64; // CPU_TYPE_ARM64
+            if (cputype == 0x01000007u) return FNTECH2_ARCH_X64;   // CPU_TYPE_X86_64
+            if (cputype == 0x00000007u) return FNTECH2_ARCH_X86;   // CPU_TYPE_X86
+            return FNTECH2_ARCH_OTHER;
+        };
+
+        const uint32_t magic_le = LE32(head);
+        const uint32_t magic_be = be32(head);
+
+        // Thin Mach-O 32-bit (28-byte header) or 64-bit (32-byte header)
+        if ((magic_le == 0xFEEDFACEu && file_size >= 28u) ||
+            (magic_le == 0xFEEDFACFu && file_size >= 32u)) {
+            return mach_cpu_to_arch(LE32(head + 4));
+        }
+        if ((magic_be == 0xFEEDFACEu && file_size >= 28u) ||
+            (magic_be == 0xFEEDFACFu && file_size >= 32u)) {
+            return mach_cpu_to_arch(be32(head + 4));
+        }
+
+        // Universal Fat Mach-O (32-bit FAT_MAGIC 0xCAFEBABE or 64-bit FAT_MAGIC_64 0xCAFEBABF).
+        // Validate slice count and slice bounds carefully so Java .class files (also 0xCAFEBABE)
+        // are rejected cleanly.
+        if (magic_be == 0xCAFEBABEu || magic_be == 0xCAFEBABFu) {
+            const bool fat64 = (magic_be == 0xCAFEBABFu);
+            const uint32_t nfat = be32(head + 4);
+            const uint64_t stride = fat64 ? 32u : 20u;
+            const uint64_t table_end = 8u + static_cast<uint64_t>(nfat) * stride;
+            if (nfat >= 1u && nfat <= 16u && table_end <= file_size) {
+                std::vector<unsigned char> table(static_cast<size_t>(nfat * stride));
+                file.seekg(8);
+                if (file.read(reinterpret_cast<char *>(table.data()),
+                              static_cast<std::streamsize>(table.size()))) {
+                    bool valid_fat = true;
+                    bool has_arm64 = false;
+                    bool has_x64 = false;
+                    bool has_x86 = false;
+                    bool has_other = false;
+                    for (uint32_t i = 0; i < nfat; ++i) {
+                        const unsigned char *rec = table.data() + static_cast<size_t>(i * stride);
+                        const uint32_t cputype = be32(rec);
+                        const uint64_t slice_ofs = fat64 ? be64(rec + 8) : static_cast<uint64_t>(be32(rec + 8));
+                        const uint64_t slice_sz = fat64 ? be64(rec + 16) : static_cast<uint64_t>(be32(rec + 12));
+                        if (slice_ofs < table_end || slice_sz < 28u ||
+                            slice_ofs > file_size || slice_sz > file_size - slice_ofs) {
+                            valid_fat = false;
+                            break;
+                        }
+                        const fntech2_binary_arch_t a = mach_cpu_to_arch(cputype);
+                        if (a == FNTECH2_ARCH_ARM64) has_arm64 = true;
+                        else if (a == FNTECH2_ARCH_X64) has_x64 = true;
+                        else if (a == FNTECH2_ARCH_X86) has_x86 = true;
+                        else has_other = true;
+                    }
+                    if (valid_fat) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+                        if (has_arm64) return FNTECH2_ARCH_ARM64;
+#elif defined(__x86_64__) || defined(_M_AMD64)
+                        if (has_x64) return FNTECH2_ARCH_X64;
+#elif defined(__i386__) || defined(_M_IX86)
+                        if (has_x86) return FNTECH2_ARCH_X86;
+#endif
+                        if (has_arm64) return FNTECH2_ARCH_ARM64;
+                        if (has_x64) return FNTECH2_ARCH_X64;
+                        if (has_x86) return FNTECH2_ARCH_X86;
+                        if (has_other) return FNTECH2_ARCH_OTHER;
+                    }
+                }
+            }
         }
     } catch (const std::exception &) {
         return FNTECH2_ARCH_UNKNOWN;

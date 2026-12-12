@@ -12,10 +12,13 @@ General Public License, version 2 or (at your option) any later version.
 
 #include "launcher_fs.hpp"
 #include "launcher_json.hpp"
+#include "launcher_launch.hpp"
 
 #include <algorithm>
 #include <cstring>
+#include <fstream>
 #include <map>
+#include <set>
 #include <system_error>
 
 namespace fntech2::launcher {
@@ -70,8 +73,8 @@ const char *const kHostArchitecture = "unknown";
 const char *const kHostExtension = ".dylib";
 #if defined(__x86_64__)
 const char *const kHostArchitecture = "x86_64";
-#elif defined(__aarch64__)
-const char *const kHostArchitecture = "aarch64";
+#elif defined(__aarch64__) || defined(__arm64__)
+const char *const kHostArchitecture = "arm64";
 #else
 const char *const kHostArchitecture = "unknown";
 #endif
@@ -81,8 +84,8 @@ const char *const kHostExtension = ".so";
 const char *const kHostArchitecture = "i386";
 #elif defined(__x86_64__) || defined(__amd64__)
 const char *const kHostArchitecture = "x86_64";
-#elif defined(__aarch64__)
-const char *const kHostArchitecture = "aarch64";
+#elif defined(__aarch64__) || defined(__arm64__)
+const char *const kHostArchitecture = "arm64";
 #elif defined(__arm__)
 const char *const kHostArchitecture = "arm";
 #else
@@ -95,41 +98,211 @@ bool HasExtension(const stdfs::path &path, const char *extension)
     return fs::EqualsNoCase(fs::ToUtf8(path.extension()), extension);
 }
 
-bool InstallationHasHostNativeModule(const Installation &installation, const fntech2_game_profile_t *profile)
+const char *PlatformSubdirForArch(const char *arch)
 {
-    if (!profile || !profile->base_game || installation.missing) return false;
-    const stdfs::path baseDir = fs::FindChild(installation.root, profile->base_game);
-    if (baseDir.empty() || !fs::IsDirectory(baseDir)) return false;
+#if defined(_WIN32)
+    if (arch && (fs::EqualsNoCase(arch, "x86_64") || fs::EqualsNoCase(arch, "x64"))) return "win64";
+    if (arch && (fs::EqualsNoCase(arch, "x86") || fs::EqualsNoCase(arch, "i386"))) return "win32";
+    return nullptr;
+#elif defined(__APPLE__)
+    (void)arch;
+    return "macos";
+#else
+    (void)arch;
+    return "linux";
+#endif
+}
 
-    std::vector<stdfs::path> dirs = { baseDir };
+bool DirHasNativeModuleForArch(const stdfs::path &dir, const fntech2_game_profile_t *profile, const char *arch)
+{
+    if (dir.empty() || !fs::IsDirectory(dir) || !profile || !arch || !arch[0]) return false;
+
+    std::vector<stdfs::path> dirs = { dir };
     if (profile->module_abi == FNTECH2_MODULE_ABI_AQTION ||
         profile->module_abi == FNTECH2_MODULE_ABI_DDAY) {
-#if defined(_WIN32)
-#if defined(_M_AMD64) || defined(__x86_64__)
-        const stdfs::path platDir = fs::FindChild(baseDir, "win64");
-#elif defined(_M_IX86) || defined(__i386__)
-        const stdfs::path platDir = fs::FindChild(baseDir, "win32");
-#else
-        const stdfs::path platDir;
-#endif
-#elif defined(__APPLE__)
-        const stdfs::path platDir = fs::FindChild(baseDir, "macos");
-#else
-        const stdfs::path platDir = fs::FindChild(baseDir, "linux");
-#endif
-        if (!platDir.empty() && fs::IsDirectory(platDir)) dirs.push_back(platDir);
+        if (const char *plat = PlatformSubdirForArch(arch)) {
+            const stdfs::path platDir = fs::FindChild(dir, plat);
+            if (!platDir.empty() && fs::IsDirectory(platDir)) dirs.push_back(platDir);
+        }
     }
 
     char filename[64];
-    for (const stdfs::path &dir : dirs) {
+    for (const stdfs::path &candDir : dirs) {
         for (unsigned i = 0;
-             Com_GameManagerNativeModuleFilename(profile, kHostArchitecture, kHostExtension, i, filename, sizeof(filename));
+             Com_GameManagerNativeModuleFilename(profile, arch, kHostExtension, i, filename, sizeof(filename));
              ++i) {
-            const stdfs::path found = fs::FindChild(dir, filename);
-            if (!found.empty() && fs::IsRegularFile(found)) return true;
+            const stdfs::path found = fs::FindChild(candDir, filename);
+            if (found.empty() || !fs::IsRegularFile(found)) continue;
+            const std::string utf8 = fs::ToUtf8(found);
+            const fntech2_binary_arch_t probed = utf8.empty() ? FNTECH2_ARCH_UNKNOWN
+                                                              : Com_ProbeBinaryArchitecture(utf8.c_str());
+            if (probed == FNTECH2_ARCH_UNKNOWN || Com_BinaryArchMatchesHost(probed, arch)) return true;
         }
     }
     return false;
+}
+
+bool InstallationHasNativeModuleForArch(const Installation &installation, const fntech2_game_profile_t *profile,
+    const char *arch, const std::string &mod = {})
+{
+    if (!profile || !profile->base_game || installation.missing || !arch || !arch[0]) return false;
+    if (!mod.empty() && profile->supports_mods) {
+        const stdfs::path modDir = fs::FindChild(installation.root, mod.c_str());
+        if (DirHasNativeModuleForArch(modDir, profile, arch)) return true;
+    }
+    const stdfs::path baseDir = fs::FindChild(installation.root, profile->base_game);
+    if (DirHasNativeModuleForArch(baseDir, profile, arch)) return true;
+    if (profile->id == FNTECH2_PROFILE_Q2 || profile->id == FNTECH2_PROFILE_Q2_DEMO ||
+        profile->id == FNTECH2_PROFILE_Q2_TEST) {
+        if (DirHasNativeModuleForArch(installation.root, profile, arch)) return true;
+    }
+    return false;
+}
+
+bool InstallationHasHostNativeModule(const Installation &installation, const fntech2_game_profile_t *profile)
+{
+    return InstallationHasNativeModuleForArch(installation, profile, kHostArchitecture);
+}
+
+std::uint16_t ReadLE16(const unsigned char *p)
+{
+    return std::uint16_t(p[0]) | (std::uint16_t(p[1]) << 8);
+}
+
+std::uint32_t ReadLE32(const unsigned char *p)
+{
+    return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) |
+           (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
+}
+
+void RecordMapEntry(const std::string &rawPath, bool isQ1, std::map<std::string, std::string> &seen)
+{
+    std::string normalized = rawPath;
+    for (char &ch : normalized) {
+        if (ch == '\\') ch = '/';
+    }
+    while (!normalized.empty() && normalized.front() == '/') normalized.erase(normalized.begin());
+    const std::string lower = fs::Lower(normalized);
+    if (lower.rfind("maps/", 0) != 0) return;
+    if (lower.size() <= 9 || lower.compare(lower.size() - 4, 4, ".bsp") != 0) return;
+    const std::string stem = normalized.substr(5, normalized.size() - 9);
+    const std::string stemLower = fs::Lower(stem);
+    if (stem.empty() || stem.find("..") != std::string::npos) return;
+    // Skip Quake 1 standalone item bmodels (maps/b_bh10.bsp, maps/b_shell0.bsp, etc.).
+    if (isQ1 && stemLower.rfind("b_", 0) == 0) return;
+    if (seen.find(stemLower) == seen.end()) seen.emplace(stemLower, stem);
+}
+
+void ScanPakMaps(const stdfs::path &pakPath, bool isQ1, std::map<std::string, std::string> &seen)
+{
+    std::ifstream file(pakPath, std::ios::binary);
+    if (!file) return;
+    unsigned char header[12];
+    if (!file.read(reinterpret_cast<char *>(header), sizeof(header))) return;
+    if (std::memcmp(header, "PACK", 4) != 0) return;
+    const std::uint32_t dirOfs = ReadLE32(header + 4);
+    const std::uint32_t dirLen = ReadLE32(header + 8);
+    if (dirLen == 0 || (dirLen % 64u) != 0 || dirLen > 64u * 1024u * 64u) return;
+
+    file.seekg(0, std::ios::end);
+    const std::streamoff totalSize = file.tellg();
+    if (totalSize < 0 || std::uint64_t(dirOfs) + std::uint64_t(dirLen) > std::uint64_t(totalSize)) return;
+
+    file.seekg(std::streamoff(dirOfs), std::ios::beg);
+    const std::uint32_t count = std::min<std::uint32_t>(dirLen / 64u, 32768u);
+    std::vector<unsigned char> buf(std::size_t(count) * 64u);
+    if (!file.read(reinterpret_cast<char *>(buf.data()), std::streamsize(buf.size()))) return;
+
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const char *entryName = reinterpret_cast<const char *>(buf.data() + std::size_t(i) * 64u);
+        std::size_t len = 0;
+        while (len < 56 && entryName[len] != '\0') ++len;
+        if (len > 0) RecordMapEntry(std::string(entryName, len), isQ1, seen);
+    }
+}
+
+void ScanZipMaps(const stdfs::path &zipPath, bool isQ1, std::map<std::string, std::string> &seen)
+{
+    std::ifstream file(zipPath, std::ios::binary);
+    if (!file) return;
+    file.seekg(0, std::ios::end);
+    const std::streamoff totalSize = file.tellg();
+    if (totalSize < 22) return;
+
+    const std::size_t tailSize = std::size_t(std::min<std::streamoff>(totalSize, 65557));
+    std::vector<unsigned char> tail(tailSize);
+    file.seekg(totalSize - std::streamoff(tailSize), std::ios::beg);
+    if (!file.read(reinterpret_cast<char *>(tail.data()), std::streamsize(tailSize))) return;
+
+    std::size_t eocd = tailSize;
+    for (std::size_t pos = tailSize - 22; ; --pos) {
+        if (tail[pos] == 0x50 && tail[pos + 1] == 0x4b && tail[pos + 2] == 0x05 && tail[pos + 3] == 0x06) {
+            eocd = pos;
+            break;
+        }
+        if (pos == 0) break;
+    }
+    if (eocd == tailSize) return;
+
+    const std::uint16_t entries = ReadLE16(tail.data() + eocd + 10);
+    const std::uint32_t cdSize = ReadLE32(tail.data() + eocd + 12);
+    const std::uint32_t cdOffset = ReadLE32(tail.data() + eocd + 16);
+    if (cdSize == 0 || cdSize > 32u * 1024u * 1024u) return;
+    if (std::uint64_t(cdOffset) + std::uint64_t(cdSize) > std::uint64_t(totalSize)) return;
+
+    std::vector<unsigned char> cd(cdSize);
+    file.seekg(std::streamoff(cdOffset), std::ios::beg);
+    if (!file.read(reinterpret_cast<char *>(cd.data()), std::streamsize(cdSize))) return;
+
+    std::size_t pos = 0;
+    for (std::uint32_t i = 0; i < entries && pos + 46 <= cd.size(); ++i) {
+        if (cd[pos] != 0x50 || cd[pos + 1] != 0x4b || cd[pos + 2] != 0x01 || cd[pos + 3] != 0x02) break;
+        const std::uint16_t nameLen = ReadLE16(cd.data() + pos + 28);
+        const std::uint16_t extraLen = ReadLE16(cd.data() + pos + 30);
+        const std::uint16_t commentLen = ReadLE16(cd.data() + pos + 32);
+        const std::size_t next = pos + 46 + nameLen + extraLen + commentLen;
+        if (next > cd.size()) break;
+        if (nameLen > 0) {
+            const char *entryName = reinterpret_cast<const char *>(cd.data() + pos + 46);
+            RecordMapEntry(std::string(entryName, nameLen), isQ1, seen);
+        }
+        pos = next;
+    }
+}
+
+void ScanGameDirMaps(const stdfs::path &gameDir, bool isQ1, std::map<std::string, std::string> &seen)
+{
+    if (gameDir.empty() || !fs::IsDirectory(gameDir)) return;
+
+    const stdfs::path mapsDir = fs::FindChild(gameDir, "maps");
+    if (!mapsDir.empty() && fs::IsDirectory(mapsDir)) {
+        try {
+            std::error_code ec;
+            stdfs::directory_iterator it(mapsDir, stdfs::directory_options::skip_permission_denied, ec);
+            const stdfs::directory_iterator end;
+            for (unsigned count = 0; !ec && it != end && count < 4096; it.increment(ec), ++count) {
+                if (HasExtension(it->path(), ".bsp")) {
+                    RecordMapEntry("maps/" + fs::ToUtf8(it->path().filename()), isQ1, seen);
+                }
+            }
+        } catch (const std::exception &) {
+        }
+    }
+
+    try {
+        std::error_code ec;
+        stdfs::directory_iterator it(gameDir, stdfs::directory_options::skip_permission_denied, ec);
+        const stdfs::directory_iterator end;
+        for (unsigned count = 0; !ec && it != end && count < 1024; it.increment(ec), ++count) {
+            const stdfs::path &p = it->path();
+            if (HasExtension(p, ".pak")) {
+                ScanPakMaps(p, isQ1, seen);
+            } else if (HasExtension(p, ".pkz") || HasExtension(p, ".pk3") || HasExtension(p, ".kpf")) {
+                ScanZipMaps(p, isQ1, seen);
+            }
+        }
+    } catch (const std::exception &) {
+    }
 }
 
 bool ReadGogInfo(const stdfs::path &folder, std::string &name, std::string &id)
@@ -416,7 +589,12 @@ std::vector<std::string> FindMods(const Installation &installation,
         const std::string name = fs::ToUtf8(folder.filename());
         const std::string lower = fs::Lower(name);
         if (name.empty() || name[0] == '.' || lower == base || lower == "rerelease" ||
-            lower == "docs" || lower == "manual" || lower == "redist" || lower == "_commonredist") continue;
+            lower == "docs" || lower == "manual" || lower == "redist" || lower == "_commonredist" ||
+            lower == "saves" || lower == "save" || lower == "screenshots" || lower == "scrnshot" ||
+            lower == "demos" || lower == "configs" || lower == "logs" || lower == "cache") continue;
+        // Avoid treating another profile's standalone base directory as a mod under non-baseq2 installs.
+        if (base != "baseq2" && lower == "baseq2") continue;
+        if (base != "id1" && lower == "id1") continue;
         bool hasContent = false;
         try {
             std::error_code error;
@@ -424,9 +602,11 @@ std::vector<std::string> FindMods(const Installation &installation,
             const stdfs::directory_iterator end;
             for (unsigned seen = 0; !error && it != end && seen < 4096 && !hasContent; it.increment(error), ++seen) {
                 const stdfs::path &p = it->path();
+                const std::string leaf = fs::Lower(fs::ToUtf8(p.filename()));
                 if (HasExtension(p, ".pak") || HasExtension(p, ".pkz") || HasExtension(p, ".pk3") ||
-                    HasExtension(p, ".zip") || HasExtension(p, ".dll") || HasExtension(p, ".so") ||
-                    HasExtension(p, ".dylib") || fs::EqualsNoCase(fs::ToUtf8(p.filename()), "progs.dat")) {
+                    HasExtension(p, ".kpf") || HasExtension(p, ".zip") || HasExtension(p, ".dll") ||
+                    HasExtension(p, ".so") || HasExtension(p, ".dylib") || leaf == "progs.dat" ||
+                    leaf == "mapdb.json" || (leaf == "maps" && fs::IsDirectory(p))) {
                     hasContent = true;
                 }
             }
@@ -438,24 +618,61 @@ std::vector<std::string> FindMods(const Installation &installation,
     return mods;
 }
 
-std::string ModDisplayName(const std::string &folder)
+std::vector<std::string> FindMaps(const Installation &installation,
+                                  const fntech2_game_profile_t *profile, const std::string &mod, std::size_t limit)
+{
+    std::vector<std::string> maps;
+    if (!profile || !profile->base_game || installation.missing || limit == 0) return maps;
+    const bool isQ1 = profile->id == FNTECH2_PROFILE_Q1;
+
+    std::map<std::string, std::string> modMaps;
+    if (!mod.empty() && profile->supports_mods) {
+        ScanGameDirMaps(fs::FindChild(installation.root, mod.c_str()), isQ1, modMaps);
+    }
+
+    std::map<std::string, std::string> baseMaps;
+    ScanGameDirMaps(fs::FindChild(installation.root, profile->base_game), isQ1, baseMaps);
+
+    // Mod maps first, then base maps (deduplicated case-insensitively).
+    for (const auto &[key, name] : modMaps) {
+        if (maps.size() >= limit) break;
+        maps.push_back(name);
+    }
+    for (const auto &[key, name] : baseMaps) {
+        if (maps.size() >= limit) break;
+        if (modMaps.find(key) == modMaps.end()) maps.push_back(name);
+    }
+    return maps;
+}
+
+std::string ModDisplayName(const std::string &folder, const fntech2_game_profile_t *profile)
 {
     if (fs::EqualsNoCase(folder, "xatrix")) return "The Reckoning (xatrix)";
-    if (fs::EqualsNoCase(folder, "rogue")) return "Ground Zero (rogue)";
+    if (fs::EqualsNoCase(folder, "rogue")) {
+        if (profile && profile->id == FNTECH2_PROFILE_Q1) return "Dissolution of Eternity (rogue)";
+        return "Ground Zero (rogue)";
+    }
     if (fs::EqualsNoCase(folder, "ctf")) return "Threewave CTF (ctf)";
     if (fs::EqualsNoCase(folder, "zaero")) return "Zaero (zaero)";
+    if (fs::EqualsNoCase(folder, "oblivion")) return "Oblivion (oblivion)";
+    if (fs::EqualsNoCase(folder, "arena")) return "Rocket Arena 2 (arena)";
+    if (fs::EqualsNoCase(folder, "lithium")) return "Lithium II (lithium)";
+    if (fs::EqualsNoCase(folder, "opentdm")) return "OpenTDM (opentdm)";
+    if (fs::EqualsNoCase(folder, "tourney")) return "OSP Tourney (tourney)";
+    if (fs::EqualsNoCase(folder, "lazarus")) return "Lazarus (lazarus)";
+    if (fs::EqualsNoCase(folder, "3tctf")) return "Three Team CTF (3tctf)";
     if (fs::EqualsNoCase(folder, "action")) return "Action Quake 2 (action)";
     if (fs::EqualsNoCase(folder, "dday")) return "D-Day: Normandy (dday)";
     if (fs::EqualsNoCase(folder, "pball")) return "Digital Paint: Paintball 2 (pball)";
     if (fs::EqualsNoCase(folder, "hipnotic")) return "Scourge of Armagon (hipnotic)";
+    if (fs::EqualsNoCase(folder, "dopa")) return "Dimension of the Past (dopa)";
+    if (fs::EqualsNoCase(folder, "mg1")) return "Dimension of the Machine (mg1)";
     if (fs::EqualsNoCase(folder, "ad")) return "Arcane Dimensions (ad)";
-    if (fs::EqualsNoCase(folder, "alkaline")) return "Alkaline (alkaline)";
     if (fs::EqualsNoCase(folder, "copper")) return "Copper (copper)";
+    if (fs::EqualsNoCase(folder, "alkaline")) return "Alkaline (alkaline)";
     if (fs::EqualsNoCase(folder, "dwell")) return "Dwell (dwell)";
     if (fs::EqualsNoCase(folder, "quoth")) return "Quoth (quoth)";
     if (fs::EqualsNoCase(folder, "honey")) return "Honey (honey)";
-    if (fs::EqualsNoCase(folder, "dopa")) return "Dimension of the Past (dopa)";
-    if (fs::EqualsNoCase(folder, "mg1")) return "Dimension of the Machine (mg1)";
     if (fs::EqualsNoCase(folder, "mg3")) return "Dimension of the Machine Extras (mg3)";
     if (fs::EqualsNoCase(folder, "slayers")) return "Slayers Testaments (slayers)";
     return folder;
@@ -497,6 +714,114 @@ std::string ProfileUnavailableReason(const fntech2_game_profile_t *profile, cons
     return std::string("Retail ") + (profile->title ? profile->title : profile->key) +
            " ships 32-bit Windows game code (" + (profile->retail_win_module ? profile->retail_win_module : "gamex86.dll") +
            "), which requires the 32-bit (x86) Windows build of fnTech2.";
+}
+
+bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile_t *profile,
+    const Installation *installation, const std::string &mod, bool dedicated,
+    ResolvedEngine *out, std::string *reason)
+{
+    if (out) *out = ResolvedEngine();
+    if (reason) reason->clear();
+
+    if (!profile || !Com_GameManagerCanActivate(profile)) {
+        if (reason) *reason = "This game is not part of fnTech2's catalogue.";
+        return false;
+    }
+
+    // If no engine binaries were discovered at all, fall back to host-build compatibility diagnostics.
+    if (binaries.entries.empty()) {
+        const std::string hostReason = ProfileUnavailableReason(profile, installation);
+        if (!hostReason.empty()) {
+            if (reason) *reason = hostReason;
+            return false;
+        }
+        if (out) {
+            out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) ? "QuakeC" : BinaryArchLabel(
+#if defined(_M_AMD64) || defined(__x86_64__) || defined(__amd64__)
+                FNTECH2_ARCH_X64
+#elif defined(_M_IX86) || defined(__i386__)
+                FNTECH2_ARCH_X86
+#elif defined(_M_ARM64) || defined(__aarch64__)
+                FNTECH2_ARCH_ARM64
+#else
+                FNTECH2_ARCH_UNKNOWN
+#endif
+            );
+        }
+        return true;
+    }
+
+    // QuakeC VM profiles are architecture-neutral: use the primary discovered binary.
+    if (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) {
+        for (const EngineBinary &entry : binaries.entries) {
+            const stdfs::path &exe = dedicated ? entry.dedicated : entry.client;
+            if (exe.empty()) continue;
+            if (out) {
+                out->executable = exe;
+                out->arch = entry.arch;
+                out->archTag = "QuakeC";
+            }
+            return true;
+        }
+        if (reason) *reason = dedicated ? "No fnTech2 dedicated server binary was found." : "No fnTech2 engine binary was found.";
+        return false;
+    }
+
+    // Pass 1: if a mod is active and ships a native module matching one of our discovered engines, prefer that exact engine.
+    if (installation && !mod.empty() && profile->supports_mods) {
+        const stdfs::path modDir = fs::FindChild(installation->root, mod.c_str());
+        for (const EngineBinary &entry : binaries.entries) {
+            const stdfs::path &exe = dedicated ? entry.dedicated : entry.client;
+            if (exe.empty() || entry.archName.empty()) continue;
+            if (DirHasNativeModuleForArch(modDir, profile, entry.archName.c_str())) {
+                if (out) {
+                    out->executable = exe;
+                    out->arch = entry.arch;
+                    out->archTag = BinaryArchLabel(entry.arch);
+                }
+                return true;
+            }
+        }
+    }
+
+    // Pass 2: match any discovered engine binary whose architecture natively supports this profile or a present module.
+    for (const EngineBinary &entry : binaries.entries) {
+        const stdfs::path &exe = dedicated ? entry.dedicated : entry.client;
+        if (exe.empty() || entry.archName.empty()) continue;
+        if (Com_GameManagerSupportsRetailNativeModule(profile, entry.archName.c_str(), kHostExtension) ||
+            (installation && InstallationHasNativeModuleForArch(*installation, profile, entry.archName.c_str(), mod))) {
+            if (out) {
+                out->executable = exe;
+                out->arch = entry.arch;
+                out->archTag = BinaryArchLabel(entry.arch);
+            }
+            return true;
+        }
+    }
+
+    if (reason) {
+        *reason = ProfileUnavailableReason(profile, installation);
+        if (reason->empty()) {
+            *reason = dedicated
+                ? "No matching fnTech2 dedicated server binary is installed for this game's architecture."
+                : "No matching fnTech2 engine binary is installed for this game's architecture.";
+        }
+    }
+    return false;
+}
+
+bool ProfileStartsWithBinaries(const fntech2_game_profile_t *profile, const Installation *installation,
+    const EngineBinaries &binaries, const std::string &mod)
+{
+    return ResolveEngineFor(binaries, profile, installation, mod, false, nullptr, nullptr);
+}
+
+std::string ProfileUnavailableReasonWithBinaries(const fntech2_game_profile_t *profile,
+    const Installation *installation, const EngineBinaries &binaries, const std::string &mod)
+{
+    std::string reason;
+    ResolveEngineFor(binaries, profile, installation, mod, false, nullptr, &reason);
+    return reason;
 }
 
 } // namespace fntech2::launcher

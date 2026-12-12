@@ -30,6 +30,8 @@ version.
 #include "common/zone.h"
 #include "system/system.h"
 
+void Con_RegisterMedia(void);
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1040,9 +1042,6 @@ static void Q1_CL_RelinkEntities(float frac)
         q1_cl_entity_t *ent = &q1_cl.entities[i];
         if (ent->msgtime != q1_cl.mtime[0]) continue;
         if (!ent->modelindex) continue;
-
-        vec3_t oldorg;
-        VectorCopy(ent->origin, oldorg);
 
         if (ent->forcelink) {
             VectorCopy(ent->msg_origins[0], ent->origin);

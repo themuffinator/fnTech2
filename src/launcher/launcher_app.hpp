@@ -98,8 +98,12 @@ private:
 		char name[256] = {};
 		char arguments[1024] = {};
 		std::string mod;
+		std::string map;
+		int skill = -1;
 		int mode = 0;
 		std::vector<std::string> mods;
+		std::vector<std::string> maps;
+		std::string mapsForMod;
 	};
 	struct AddState {
 		std::string path;
@@ -133,6 +137,12 @@ private:
 	std::string DisplayName( const Installation &installation ) const;
 	const fntech2_game_profile_t *SelectedMode( const Installation &installation ) const;
 	bool Playable( const Installation &installation ) const;
+	bool ResolveFor( const Installation &installation, const fntech2_game_profile_t *profile, bool dedicated,
+		ResolvedEngine *out = nullptr, std::string *reason = nullptr ) const;
+	const std::vector<std::string> &CachedMods( const Installation &installation, const fntech2_game_profile_t *profile );
+	const std::vector<std::string> &CachedMaps( const Installation &installation, const fntech2_game_profile_t *profile,
+		const std::string &mod );
+	float RowHeightFor( const Installation &installation, bool unavailable ) const;
 	bool IsRunning( const std::string &id ) const;
 	View BuildView() const;
 	bool Matches( const Installation &installation, const std::string &query ) const;
@@ -215,7 +225,10 @@ private:
 	bool minimizedForGame_ = false;
 	std::map<std::string, IconSet> icons_;
 	SDL_Texture *appIcon_ = nullptr;
+	std::map<std::string, std::vector<std::string>> modsCache_;
+	std::map<std::string, std::vector<std::string>> mapsCache_;
 
+	EngineBinaries binaries_;
 	std::filesystem::path enginePath_;
 	std::filesystem::path dedicatedPath_;
 	bool engineFound_ = false;
