@@ -133,3 +133,76 @@ def test_gamepad_subsystem_and_menu_integration() -> None:
     assert "joy_rumble" in q2pro_menu
 
     assert "void CL_Wheel_GamepadInput(" in wheel_c
+
+
+def test_mouse_is_not_clamped_and_handles_window_enter_leave_transitions() -> None:
+    ui_c = _read("src/client/ui/ui.c")
+    ui_h = _read("inc/client/ui.h")
+    input_c = _read("src/client/input.c")
+    policy_c = _read("src/client/input_policy.c")
+    win_c = _read("src/windows/client.c")
+    sdl_c = _read("src/unix/video/sdl.c")
+    x11_c = _read("src/unix/video/x11.c")
+    wl_c = _read("src/unix/video/wayland.c")
+
+    # UI must not clamp mouse coordinates to window bounds or warp OS cursor on menu open
+    assert "x = Q_clip(x, 0, r_config.width - 1);" not in ui_c
+    assert "y = Q_clip(y, 0, r_config.height - 1);" not in ui_c
+    assert "IN_WarpMouse(" not in ui_c
+    assert "void UI_MouseEnter(void)" in ui_c
+    assert "void UI_MouseLeave(void)" in ui_c
+    assert "UI_MouseEnter(void);" in ui_h
+    assert "UI_MouseLeave(void);" in ui_h
+    assert "uis.mouseInWindow = IN_PointerInBounds(" in ui_c
+
+    # Shared pointer policy and client input track in-window vs out-of-window cleanly
+    assert "bool IN_PointerInBounds(" in policy_c
+    assert "bool IN_FloatPointerInBounds(" in policy_c
+    assert "IN_NotifyPointerWindowState(" in input_c
+
+    # All four backends handle enter/leave transitions cleanly
+    assert "TME_LEAVE" in win_c
+    assert "WM_MOUSELEAVE:" in win_c
+    assert "WM_SETCURSOR:" in win_c
+    assert "UI_MouseLeave();" in win_c
+    assert "SDL_EVENT_WINDOW_MOUSE_ENTER:" in sdl_c
+    assert "SDL_EVENT_WINDOW_MOUSE_LEAVE:" in sdl_c
+    assert "sdl.outside_capture" in sdl_c
+    assert "UI_MouseLeave();" in sdl_c
+    assert "EnterWindowMask | LeaveWindowMask" in x11_c
+    assert "case EnterNotify:" in x11_c
+    assert "case LeaveNotify:" in x11_c
+    assert "UI_MouseLeave();" in x11_c
+    assert "IN_NotifyPointerWindowState(true);" in wl_c
+    assert "UI_MouseLeave();" in wl_c
+
+
+def test_headless_runs_never_grab_input() -> None:
+    common_c = _read("src/common/common.c")
+    common_h = _read("inc/common/common.h")
+    sys_win_c = _read("src/windows/system.c")
+    sys_unix_c = _read("src/unix/system.c")
+    input_c = _read("src/client/input.c")
+    gamepad_c = _read("src/client/gamepad.c")
+    win_c = _read("src/windows/client.c")
+    sdl_c = _read("src/unix/video/sdl.c")
+    x11_c = _read("src/unix/video/x11.c")
+    wl_c = _read("src/unix/video/wayland.c")
+
+    assert "bool Com_IsHeadless(void);" in common_h
+    assert 'Cvar_Get("com_headless"' in common_c
+    assert "FNTECH2_HEADLESS" in common_c
+    assert "SDL_VIDEO_DRIVER" in common_c
+    assert "Sys_IsHeadlessSession()" in common_c
+    assert "bool Sys_IsHeadlessSession(void)" in sys_win_c
+    assert "WSF_VISIBLE" in sys_win_c
+    assert "bool Sys_IsHeadlessSession(void)" in sys_unix_c
+
+    assert "if (Com_IsHeadless())" in input_c
+    assert "if (Com_IsHeadless())" in gamepad_c
+    assert "bool Win_IsHeadless(void)" in win_c
+    assert "if (Com_IsHeadless())" in win_c
+    assert "SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN" in sdl_c
+    assert "if (sdl.headless || Com_IsHeadless())" in sdl_c
+    assert "if (Com_IsHeadless())" in x11_c
+    assert "if (Com_IsHeadless())" in wl_c

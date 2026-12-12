@@ -102,12 +102,17 @@ static void Win_SetPosition(void)
 
     // set new window style and position
     SetWindowLong(win.wnd, GWL_STYLE, style);
+    if (Com_IsHeadless()) {
+        SetWindowPos(win.wnd, HWND_BOTTOM, x, y, w, h,
+                     SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER);
+        return;
+    }
     SetWindowPos(win.wnd, after, x, y, w, h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     UpdateWindow(win.wnd);
     SetForegroundWindow(win.wnd);
     SetFocus(win.wnd);
 
-    if (win.mouse.mode.confine_to_window) {
+    if (win.mouse.mode.relative_motion && win.mouse.mode.confine_to_window) {
         ClipCursor(&win.screen_rc);
     }
 }
@@ -360,8 +365,8 @@ Win_SetMode
 */
 void Win_SetMode(void)
 {
-    // set full screen mode if requested
-    if (vid_fullscreen->integer > 0) {
+    // set full screen mode if requested (never switch display modes in headless runs)
+    if (vid_fullscreen->integer > 0 && !Com_IsHeadless()) {
         LONG ret;
 
         ret = set_fullscreen_mode();
@@ -422,6 +427,9 @@ void Win_UpdateGamma(const byte *table)
 
 static void Win_DisableAltTab(void)
 {
+    if (Com_IsHeadless())
+        return;
+
     if (!win.alttab_disabled) {
         RegisterHotKey(0, 0, MOD_ALT, VK_TAB);
         RegisterHotKey(0, 1, MOD_ALT, VK_RETURN);
@@ -498,10 +506,22 @@ static void Win_Activate(WPARAM wParam)
     }
 
     if (active == ACT_ACTIVATED) {
-        SetForegroundWindow(win.wnd);
+        if (!Com_IsHeadless()) {
+            SetForegroundWindow(win.wnd);
+        }
         IN_Utf16Decoder_Reset(&win.mouse.utf16);
         win.mouse.wheel_v_rem = 0;
         win.mouse.wheel_h_rem = 0;
+        win.mouse.outside_capture = false;
+        if (!Com_IsHeadless() && win.wnd) {
+            POINT pt;
+            bool in_bounds = false;
+            if (GetCursorPos(&pt) && ScreenToClient(win.wnd, &pt)) {
+                in_bounds = IN_PointerInBounds(pt.x, pt.y, win.rc.width, win.rc.height);
+            }
+            win.mouse.in_window = in_bounds;
+            IN_NotifyPointerWindowState(in_bounds);
+        }
         Key_SyncModifiers(
             (GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0,
             (GetAsyncKeyState(VK_RSHIFT) & 0x8000) != 0,
@@ -515,7 +535,15 @@ static void Win_Activate(WPARAM wParam)
         win.mouse.wheel_v_rem = 0;
         win.mouse.wheel_h_rem = 0;
         win.mouse.has_last_abs = false;
+        if (win.mouse.temp_capture && GetCapture() == win.wnd) {
+            ReleaseCapture();
+        }
         win.mouse.temp_capture = false;
+        win.mouse.outside_capture = false;
+        win.mouse.tracking_leave = false;
+        win.mouse.in_window = false;
+        IN_NotifyPointerWindowState(false);
+        UI_MouseLeave();
     }
 }
 
@@ -556,6 +584,14 @@ ignore:
 
 static void win_disablewinkey_changed(cvar_t *self)
 {
+    if (Com_IsHeadless()) {
+        if (win.kbdHook) {
+            UnhookWindowsHookEx(win.kbdHook);
+            win.kbdHook = NULL;
+        }
+        return;
+    }
+
     if (self->integer) {
         win.kbdHook = SetWindowsHookEx(WH_KEYBOARD_LL, LowLevelKeyboardProc, hGlobalInstance, 0);
         if (!win.kbdHook) {
@@ -712,9 +748,23 @@ static void mouse_hwheel_event(int delta)
     }
 }
 
+static void Win_ArmMouseLeaveTracking(HWND hWnd)
+{
+    if (!win.mouse.tracking_leave) {
+        TRACKMOUSEEVENT tme = {
+            .cbSize = sizeof(tme),
+            .dwFlags = TME_LEAVE,
+            .hwndTrack = hWnd,
+        };
+        if (TrackMouseEvent(&tme)) {
+            win.mouse.tracking_leave = true;
+        }
+    }
+}
+
 static void Win_UpdateTemporaryMouseCapture(HWND hWnd, WPARAM wParam)
 {
-    if (win.mouse.mode.relative_motion)
+    if (Com_IsHeadless() || win.mouse.mode.relative_motion)
         return;
 
     bool any_down = (wParam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2)) != 0;
@@ -725,6 +775,12 @@ static void Win_UpdateTemporaryMouseCapture(HWND hWnd, WPARAM wParam)
         win.mouse.temp_capture = false;
         if (GetCapture() == hWnd)
             ReleaseCapture();
+        if (win.mouse.outside_capture) {
+            win.mouse.outside_capture = false;
+            win.mouse.in_window = false;
+            IN_NotifyPointerWindowState(false);
+            UI_MouseLeave();
+        }
     }
 }
 
@@ -739,6 +795,9 @@ static void Win_DispatchAbsolutePointer(LPARAM lParam)
 
 static void Win_HandleLegacyMouseButton(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
+    if (Com_IsHeadless())
+        return;
+
     if (win.mouse.raw_registered && win.mouse.raw_no_legacy)
         return;
 
@@ -768,6 +827,16 @@ static void Win_HandleLegacyMouseButton(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
     }
 
     if (mode.report_absolute) {
+        int cx = (short)LOWORD(lParam);
+        int cy = (short)HIWORD(lParam);
+        bool in_bounds = IN_PointerInBounds(cx, cy, win.rc.width, win.rc.height);
+        if (in_bounds && !win.mouse.in_window) {
+            Win_ArmMouseLeaveTracking(hWnd);
+            win.mouse.outside_capture = false;
+            win.mouse.in_window = true;
+            IN_NotifyPointerWindowState(true);
+            UI_MouseEnter();
+        }
         // Maintain position-before-click ordering even without a prior WM_MOUSEMOVE.
         Win_DispatchAbsolutePointer(lParam);
         Win_UpdateTemporaryMouseCapture(hWnd, wParam);
@@ -932,8 +1001,58 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
 {
     switch (uMsg) {
     case WM_MOUSEMOVE:
-        if (win.mouse.initialized && IN_GetPointerMode().report_absolute) {
-            Win_DispatchAbsolutePointer(lParam);
+        if (win.mouse.initialized && !Com_IsHeadless()) {
+            int cx = (short)LOWORD(lParam);
+            int cy = (short)HIWORD(lParam);
+            bool in_bounds = IN_PointerInBounds(cx, cy, win.rc.width, win.rc.height);
+
+            if (in_bounds) {
+                Win_ArmMouseLeaveTracking(hWnd);
+                win.mouse.outside_capture = false;
+                if (!win.mouse.in_window) {
+                    win.mouse.in_window = true;
+                    IN_NotifyPointerWindowState(true);
+                    UI_MouseEnter();
+                }
+            } else if (win.mouse.temp_capture) {
+                win.mouse.outside_capture = true;
+                if (win.mouse.in_window) {
+                    win.mouse.in_window = false;
+                    IN_NotifyPointerWindowState(false);
+                }
+            }
+
+            if (IN_GetPointerMode().report_absolute && (in_bounds || win.mouse.temp_capture)) {
+                Win_DispatchAbsolutePointer(lParam);
+            }
+        }
+        break;
+
+    case WM_MOUSELEAVE:
+        win.mouse.tracking_leave = false;
+        if (win.mouse.temp_capture) {
+            win.mouse.outside_capture = true;
+            win.mouse.in_window = false;
+            IN_NotifyPointerWindowState(false);
+        } else {
+            win.mouse.outside_capture = false;
+            win.mouse.in_window = false;
+            if (win.mouse.mode.relative_motion) {
+                CL_ResetMouseInputState(0);
+            }
+            IN_NotifyPointerWindowState(false);
+            UI_MouseLeave();
+        }
+        break;
+
+    case WM_SETCURSOR:
+        if (LOWORD(lParam) == HTCLIENT) {
+            if (!Com_IsHeadless() && win.mouse.initialized &&
+                !win.mouse.mode.show_system_cursor &&
+                (win.mouse.mode.relative_motion || win.mouse.in_window)) {
+                SetCursor(NULL);
+                return TRUE;
+            }
         }
         break;
 
@@ -971,6 +1090,12 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
     case WM_CANCELMODE:
         if (win.mouse.temp_capture) {
             win.mouse.temp_capture = false;
+            if (win.mouse.outside_capture) {
+                win.mouse.outside_capture = false;
+                win.mouse.in_window = false;
+                IN_NotifyPointerWindowState(false);
+                UI_MouseLeave();
+            }
             CL_ResetMouseInputState(0);
         }
         break;
@@ -1107,7 +1232,9 @@ void Win_PumpEvents(void)
         }
         if (win.mode_changed & (MODE_SIZE | MODE_POS | MODE_STYLE)) {
             VID_SetGeometry(&win.rc);
-            if (win.mouse.mode.confine_to_window) {
+            if (!Com_IsHeadless() &&
+                win.mouse.mode.relative_motion &&
+                win.mouse.mode.confine_to_window) {
                 ClipCursor(&win.screen_rc);
             }
         }
@@ -1125,6 +1252,11 @@ static void win_style_changed(cvar_t *self)
     }
 }
 
+bool Win_IsHeadless(void)
+{
+    return win.headless;
+}
+
 /*
 ============
 Win_Init
@@ -1133,6 +1265,8 @@ Win_Init
 void Win_Init(void)
 {
     WNDCLASSEXA wc;
+
+    win.headless = Com_IsHeadless();
 
     // register variables
     vid_flip_on_switch = Cvar_Get("vid_flip_on_switch", "0", 0);
@@ -1323,8 +1457,30 @@ void Win_ApplyPointerMode(const in_pointer_mode_t *mode)
     if (!win.mouse.initialized || !mode)
         return;
 
+    if (Com_IsHeadless()) {
+        if (win.mouse.raw_registered) {
+            register_raw_mouse(false, false);
+        }
+        if (win.mouse.mode.confine_to_window) {
+            ClipCursor(NULL);
+        }
+        if (GetCapture() == win.wnd) {
+            ReleaseCapture();
+        }
+        Win_SetSystemCursorVisible(true);
+        memset(&win.mouse.mode, 0, sizeof(win.mouse.mode));
+        win.mouse.mode.show_system_cursor = true;
+        win.mouse.grabbed = false;
+        win.mouse.temp_capture = false;
+        win.mouse.outside_capture = false;
+        win.mouse.mx = 0;
+        win.mouse.my = 0;
+        return;
+    }
+
     bool prev_relative = win.mouse.mode.relative_motion;
     bool prev_confine = win.mouse.mode.confine_to_window;
+    bool want_confine = mode->relative_motion && mode->confine_to_window;
 
     if (mode->relative_motion) {
         if (!win.mouse.raw_registered || !win.mouse.raw_no_legacy) {
@@ -1335,6 +1491,7 @@ void Win_ApplyPointerMode(const in_pointer_mode_t *mode)
         }
         SetCapture(win.wnd);
         win.mouse.temp_capture = false;
+        win.mouse.outside_capture = false;
     } else {
         if (win.mouse.raw_registered) {
             register_raw_mouse(false, false);
@@ -1342,26 +1499,34 @@ void Win_ApplyPointerMode(const in_pointer_mode_t *mode)
         if (prev_relative && GetCapture() == win.wnd) {
             ReleaseCapture();
         }
-        if (prev_relative && !mode->confine_to_window) {
+        if (prev_relative && win.active == ACT_ACTIVATED && mode->drive_input) {
             SetCursorPos(win.center_x, win.center_y);
         }
     }
 
-    if (mode->confine_to_window) {
+    if (want_confine) {
         ClipCursor(&win.screen_rc);
     } else if (prev_confine) {
         ClipCursor(NULL);
     }
 
-    Win_SetSystemCursorVisible(mode->show_system_cursor);
+    // Keep thread-wide ShowCursor visible for free absolute pointers so titlebars,
+    // resize borders, and other monitors never lose the OS cursor; WM_SETCURSOR
+    // hides the cursor strictly over HTCLIENT when inside a fullscreen menu/console.
+    Win_SetSystemCursorVisible(!mode->relative_motion);
 
     win.mouse.mode = *mode;
+    win.mouse.mode.confine_to_window = want_confine;
     win.mouse.grabbed = mode->relative_motion;
     win.mouse.mx = 0;
     win.mouse.my = 0;
     win.mouse.has_last_abs = false;
     win.mouse.wheel_v_rem = 0;
     win.mouse.wheel_h_rem = 0;
+
+    if (!mode->relative_motion && win.wnd && win.mouse.in_window) {
+        SetCursor(mode->show_system_cursor ? LoadCursor(NULL, IDC_ARROW) : NULL);
+    }
 }
 
 void Win_SetTextInput(bool active)
@@ -1396,7 +1561,7 @@ void Win_ShutdownMouse(void)
 
 bool Win_InitMouse(void)
 {
-    if (!win.wnd) {
+    if (Com_IsHeadless() || !win.wnd) {
         return false;
     }
 
@@ -1427,6 +1592,9 @@ void Win_GrabMouse(bool grab)
 
 void Win_WarpMouse(int x, int y)
 {
+    if (Com_IsHeadless() || !win.wnd)
+        return;
+
     SetCursorPos(win.screen_rc.left + x, win.screen_rc.top + y);
 }
 

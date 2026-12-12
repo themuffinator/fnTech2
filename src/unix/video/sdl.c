@@ -61,6 +61,8 @@ static struct {
     bool                text_input_active;
     bool                temp_capture;
     bool                mouse_focus;
+    bool                outside_capture;
+    bool                headless;
     in_pointer_mode_t   pointer_mode;
 
     bool                wayland;
@@ -183,7 +185,7 @@ static void set_mode(void)
     vrect_t rc;
     int freq;
 
-    if (vid_fullscreen->integer) {
+    if (vid_fullscreen->integer && !sdl.headless && !Com_IsHeadless()) {
         if (VID_GetFullscreen(&rc, &freq, NULL)) {
             SDL_DisplayMode mode;
             if (SDL_GetClosestFullscreenDisplayMode(get_window_display(),
@@ -369,6 +371,10 @@ static bool create_window_and_context(const vrect_t *rc, bool use_vulkan)
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, rc->width);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, rc->height);
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
+    if (Com_IsHeadless()) {
+        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
+        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FOCUSABLE_BOOLEAN, false);
+    }
     if (use_vulkan)
         SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_VULKAN_BOOLEAN, true);
     else
@@ -462,8 +468,13 @@ static bool init(void)
                SDL_VERSIONNUM_MAJOR(ver), SDL_VERSIONNUM_MINOR(ver), SDL_VERSIONNUM_MICRO(ver),
                driver ? driver : "unknown");
 
-    // activate wayland focus tracking fallback
+    // activate wayland focus tracking fallback and detect headless SDL drivers
     sdl.wayland = driver && !strcmp(driver, "wayland");
+    sdl.headless = Com_IsHeadless() ||
+                   (driver && (!strcmp(driver, "dummy") || !strcmp(driver, "offscreen")));
+    if (sdl.headless) {
+        Com_SetRuntimeHeadless(true);
+    }
 
     return true;
 }
@@ -512,6 +523,7 @@ static void sdl_release_temp_capture(void)
         sdl.temp_capture = false;
     }
     sdl.mouse_button_mask = 0;
+    sdl.outside_capture = false;
 }
 
 static bool sdl_matches_window(SDL_WindowID id)
@@ -551,11 +563,34 @@ static void window_event(SDL_WindowEvent *event)
 
     switch (event->type) {
     case SDL_EVENT_WINDOW_MOUSE_ENTER:
+        sdl.outside_capture = false;
         sdl.mouse_focus = true;
+        IN_NotifyPointerWindowState(true);
+        UI_MouseEnter();
         break;
 
     case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+        if (sdl.temp_capture && sdl.mouse_button_mask) {
+            // Keep an active absolute button drag alive outside the window
+            // until the matching button-up arrives.
+            sdl.outside_capture = true;
+            IN_NotifyPointerWindowState(false);
+            break;
+        }
+        sdl.outside_capture = false;
+        if (sdl.temp_capture || sdl.mouse_button_mask) {
+            CL_ResetMouseInputState(sdl.mouse_aux_mask);
+            sdl.mouse_aux_mask = 0;
+            sdl_release_temp_capture();
+        } else if (sdl.pointer_mode.relative_motion || sdl.pointer_mode.confine_to_window) {
+            CL_ResetMouseInputState(sdl.mouse_aux_mask);
+            sdl.mouse_aux_mask = 0;
+            sdl_gobble_motion_events();
+            sdl_reset_wheel_accumulator();
+        }
         sdl.mouse_focus = false;
+        IN_NotifyPointerWindowState(false);
+        UI_MouseLeave();
         break;
 
     case SDL_EVENT_WINDOW_MINIMIZED:
@@ -563,6 +598,9 @@ static void window_event(SDL_WindowEvent *event)
     case SDL_EVENT_WINDOW_HIDDEN:
         sdl_release_temp_capture();
         sdl_reset_wheel_accumulator();
+        sdl.mouse_focus = false;
+        IN_NotifyPointerWindowState(false);
+        UI_MouseLeave();
         CL_Activate(ACT_MINIMIZED);
         break;
 
@@ -581,6 +619,13 @@ static void window_event(SDL_WindowEvent *event)
         if (active != ACT_ACTIVATED) {
             sdl_release_temp_capture();
             sdl_reset_wheel_accumulator();
+            sdl.mouse_focus = false;
+            IN_NotifyPointerWindowState(false);
+            UI_MouseLeave();
+        } else if (event->type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+            sdl.outside_capture = false;
+            sdl.mouse_focus = (SDL_GetMouseFocus() == sdl.window);
+            IN_NotifyPointerWindowState(sdl.mouse_focus);
         }
         CL_Activate(active);
         if (event->type == SDL_EVENT_WINDOW_FOCUS_GAINED && active == ACT_ACTIVATED) {
@@ -690,7 +735,10 @@ static void sdl_dispatch_absolute_pointer(float x, float y)
 
 static void mouse_button_event(SDL_MouseButtonEvent *event)
 {
-    if (!sdl_matches_window(event->windowID))
+    if (sdl.headless || Com_IsHeadless() || !sdl_matches_window(event->windowID))
+        return;
+
+    if (event->down && !sdl.mouse_focus && !sdl.outside_capture)
         return;
 
     unsigned key;
@@ -736,6 +784,12 @@ static void mouse_button_event(SDL_MouseButtonEvent *event)
         if (want_capture != sdl.temp_capture) {
             SDL_CaptureMouse(want_capture);
             sdl.temp_capture = want_capture;
+        }
+        if (!want_capture && sdl.outside_capture) {
+            sdl.outside_capture = false;
+            sdl.mouse_focus = false;
+            IN_NotifyPointerWindowState(false);
+            UI_MouseLeave();
         }
     }
 
@@ -813,8 +867,14 @@ static void pump_events(void)
             text_input_event(&event.text);
             break;
         case SDL_EVENT_MOUSE_MOTION:
-            if (sdl_matches_window(event.motion.windowID) &&
+            if (!sdl.headless && !Com_IsHeadless() &&
+                sdl_matches_window(event.motion.windowID) &&
+                (sdl.mouse_focus || sdl.outside_capture) &&
                 IN_GetPointerMode().report_absolute) {
+                bool in_bounds = IN_FloatPointerInBounds(
+                    event.motion.x, event.motion.y,
+                    (float)sdl.win_width, (float)sdl.win_height);
+                IN_NotifyPointerWindowState(in_bounds);
                 sdl_dispatch_absolute_pointer(event.motion.x, event.motion.y);
             }
             break;
@@ -873,7 +933,7 @@ static bool get_mouse_motion(int *dx, int *dy)
 
 static void warp_mouse(int x, int y)
 {
-    if (!sdl.window)
+    if (!sdl.window || sdl.headless || Com_IsHeadless())
         return;
 
     if (sdl.width && sdl.height)
@@ -890,6 +950,9 @@ static void set_text_input(bool active)
 {
     if (!sdl.window)
         return;
+
+    if (sdl.headless || Com_IsHeadless())
+        active = false;
 
     if (active == sdl.text_input_active)
         return;
@@ -908,14 +971,26 @@ static void apply_pointer_mode(const in_pointer_mode_t *mode)
     if (!sdl.window || !mode)
         return;
 
+    if (sdl.headless || Com_IsHeadless()) {
+        sdl_release_temp_capture();
+        SDL_SetWindowKeyboardGrab(sdl.window, false);
+        SDL_SetWindowMouseGrab(sdl.window, false);
+        SDL_SetWindowRelativeMouseMode(sdl.window, false);
+        SDL_ShowCursor();
+        memset(&sdl.pointer_mode, 0, sizeof(sdl.pointer_mode));
+        sdl.pointer_mode.show_system_cursor = true;
+        return;
+    }
+
     bool rel_changed = (sdl.pointer_mode.relative_motion != mode->relative_motion);
+    bool want_confine = mode->relative_motion && mode->confine_to_window;
 
     if (mode->relative_motion || !mode->report_absolute) {
         sdl_release_temp_capture();
     }
 
     SDL_SetWindowRelativeMouseMode(sdl.window, mode->relative_motion);
-    SDL_SetWindowMouseGrab(sdl.window, mode->confine_to_window);
+    SDL_SetWindowMouseGrab(sdl.window, want_confine);
     SDL_SetWindowKeyboardGrab(sdl.window, mode->relative_motion && ((sdl.flags & QVF_FULLSCREEN) != 0));
 
     if (mode->show_system_cursor)
@@ -929,6 +1004,7 @@ static void apply_pointer_mode(const in_pointer_mode_t *mode)
     }
 
     sdl.pointer_mode = *mode;
+    sdl.pointer_mode.confine_to_window = want_confine;
 }
 
 static const char *get_mouse_mode(void)
@@ -960,6 +1036,10 @@ static void shutdown_mouse(void)
 
 static bool init_mouse(void)
 {
+    if (sdl.headless || Com_IsHeadless()) {
+        return false;
+    }
+
     if (!SDL_WasInit(SDL_INIT_VIDEO) || !sdl.window) {
         return false;
     }
@@ -983,6 +1063,11 @@ static void grab_mouse(bool grab)
         mode.recenter_pointer = false;
     }
     apply_pointer_mode(&mode);
+}
+
+static bool is_headless(void)
+{
+    return sdl.headless;
 }
 
 static bool probe(void)
@@ -1020,6 +1105,7 @@ const vid_driver_t vid_sdl = {
     .warp_mouse = warp_mouse,
     .get_mouse_motion = get_mouse_motion,
     .get_native_window = get_native_window,
+    .is_headless = is_headless,
 
     .native_text_input = true,
 };

@@ -76,13 +76,10 @@ void UI_PushMenu(menuFrameWork_t *menu)
     Con_Close(true);
 
     if (!uis.activeMenu) {
-        // opening menu moves cursor to the nice location
-        if (uis.scale > 0.0f) {
-            IN_WarpMouse(menu->mins[0] / uis.scale, menu->mins[1] / uis.scale);
+        if (!uis.mouseInWindow) {
+            uis.mouseCoords[0] = -1;
+            uis.mouseCoords[1] = -1;
         }
-
-        uis.mouseCoords[0] = menu->mins[0];
-        uis.mouseCoords[1] = menu->mins[1];
 
         uis.entersound = true;
     }
@@ -396,13 +393,27 @@ void UI_MouseEvent(int x, int y)
         return;
     }
 
-    x = Q_clip(x, 0, r_config.width - 1);
-    y = Q_clip(y, 0, r_config.height - 1);
-
+    uis.mouseInWindow = IN_PointerInBounds(x, y, r_config.width, r_config.height);
     uis.mouseCoords[0] = Q_rint(x * uis.scale);
     uis.mouseCoords[1] = Q_rint(y * uis.scale);
 
-    UI_DoHitTest();
+    if (uis.mouseTracker || uis.mouseInWindow) {
+        UI_DoHitTest();
+    }
+}
+
+void UI_MouseEnter(void)
+{
+    uis.mouseInWindow = true;
+}
+
+void UI_MouseLeave(void)
+{
+    uis.mouseInWindow = false;
+    if (!uis.mouseTracker) {
+        uis.mouseCoords[0] = -1;
+        uis.mouseCoords[1] = -1;
+    }
 }
 
 /*
@@ -444,10 +455,10 @@ void UI_Draw(unsigned realtime)
         }
     }
 
-    // draw custom cursor in fullscreen mode
-    if (r_config.flags & QVF_FULLSCREEN) {
+    // draw custom cursor in fullscreen mode while pointer is inside the window
+    if ((r_config.flags & QVF_FULLSCREEN) && uis.mouseInWindow) {
         R_DrawPic(uis.mouseCoords[0] - uis.cursorWidth / 2,
-                  uis.mouseCoords[1] - uis.cursorHeight / 2, 
+                  uis.mouseCoords[1] - uis.cursorHeight / 2,
                   COLOR_WHITE, uis.cursorHandle);
     }
 

@@ -46,6 +46,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/zone.h"
 
 #include "client/client.h"
+#if USE_CLIENT
+#include "client/video.h"
+#endif
 #include "server/server.h"
 #include "system/system.h"
 #include "system/hunk.h"
@@ -113,6 +116,51 @@ cvar_t  *com_fatal_error;
 
 cvar_t  *com_gameProfile;
 cvar_t  *com_rerelease;
+cvar_t  *com_headless;
+
+static bool com_runtime_headless;
+
+static bool Com_EnvRequestsHeadless(void)
+{
+    const char *env = getenv("FNTECH2_HEADLESS");
+    if (env && env[0]) {
+        return atoi(env) != 0 ||
+               !Q_stricmp(env, "true") ||
+               !Q_stricmp(env, "yes") ||
+               !Q_stricmp(env, "on");
+    }
+
+    const char *sdl_drv = getenv("SDL_VIDEO_DRIVER");
+    if (!sdl_drv || !sdl_drv[0])
+        sdl_drv = getenv("SDL_VIDEODRIVER");
+    if (sdl_drv && (!Q_stricmp(sdl_drv, "dummy") || !Q_stricmp(sdl_drv, "offscreen")))
+        return true;
+
+    if (Sys_IsHeadlessSession())
+        return true;
+
+    return false;
+}
+
+void Com_SetRuntimeHeadless(bool headless)
+{
+    com_runtime_headless = headless;
+}
+
+bool Com_IsHeadless(void)
+{
+    if (COM_DEDICATED)
+        return true;
+    if (com_headless && com_headless->integer != 0)
+        return true;
+    if (com_runtime_headless)
+        return true;
+#if USE_CLIENT
+    if (vid && vid->is_headless && vid->is_headless())
+        return true;
+#endif
+    return false;
+}
 
 cvar_t  *allow_download;
 cvar_t  *allow_download_players;
@@ -979,6 +1027,7 @@ void Qcommon_Init(int argc, char **argv)
     com_fatal_error = Cvar_Get("com_fatal_error", "0", 0);
     com_gameProfile = Cvar_Get("com_gameProfile", "auto", CVAR_NOSET);
     com_rerelease = Cvar_Get("com_rerelease", "auto", CVAR_NOSET);
+    com_headless = Cvar_Get("com_headless", Com_EnvRequestsHeadless() ? "1" : "0", CVAR_NOSET);
 #if USE_CLIENT
     Cvar_Get("in_synthetic", "0", CVAR_NOSET);
 #endif

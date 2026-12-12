@@ -77,6 +77,7 @@ typedef struct {
     bool                    modified;
     bool                    mouse_initialized;
     bool                    pointer_mode_valid;
+    bool                    pointer_in_window;
     in_pointer_mode_t       pointer_mode;
     in_view_angle_filter_t  view_filter;
     int                     synth_dx;
@@ -110,7 +111,9 @@ static void IN_UpdateMouseModeCvar(void)
         return;
 
     const char *mode = "disabled";
-    if (input.mouse_initialized && in_enable && in_enable->integer) {
+    if (Com_IsHeadless()) {
+        mode = "headless";
+    } else if (input.mouse_initialized && in_enable && in_enable->integer) {
         if (vid && vid->get_mouse_mode) {
             const char *driver_mode = vid->get_mouse_mode();
             if (driver_mode && driver_mode[0])
@@ -127,6 +130,9 @@ static void IN_UpdateMouseModeCvar(void)
 
 static bool IN_GameplayAllowsRelativeMouse(void)
 {
+    if (Com_IsHeadless())
+        return false;
+
     if (!input.mouse_initialized || !in_enable || !in_enable->integer)
         return false;
 
@@ -164,6 +170,7 @@ in_pointer_owner_t IN_GetPointerOwner(void)
 
 in_pointer_mode_t IN_GetPointerMode(void)
 {
+    bool headless = Com_IsHeadless();
     bool fullscreen = (r_config.flags & QVF_FULLSCREEN) != 0;
     bool focused = (cls.active == ACT_ACTIVATED);
     bool minimized = (cls.active == ACT_MINIMIZED);
@@ -175,12 +182,31 @@ in_pointer_mode_t IN_GetPointerMode(void)
         .fullscreen = fullscreen,
         .focused = focused,
         .minimized = minimized,
+        .headless = headless,
         .nograb = nograb,
         .relative_available = IN_GameplayAllowsRelativeMouse(),
         .menu_hides_system_cursor = fullscreen,
+        .pointer_in_window = input.pointer_in_window,
     };
 
     return IN_ResolvePointerMode(inputs);
+}
+
+void IN_NotifyPointerWindowState(bool in_window)
+{
+    if (input.pointer_in_window == in_window)
+        return;
+
+    input.pointer_in_window = in_window;
+    in_pointer_mode_t next = IN_GetPointerMode();
+    if (!input.pointer_mode_valid || !IN_PointerModeEqual(next, input.pointer_mode)) {
+        IN_Activate();
+    }
+}
+
+bool IN_IsPointerInWindow(void)
+{
+    return input.pointer_in_window;
 }
 
 /*
@@ -201,7 +227,7 @@ void IN_Activate(void)
         }
 
         if (vid->set_text_input) {
-            vid->set_text_input(cls.active == ACT_ACTIVATED && Key_WantsTextInput());
+            vid->set_text_input(!Com_IsHeadless() && cls.active == ACT_ACTIVATED && Key_WantsTextInput());
         }
     }
 
@@ -246,6 +272,13 @@ IN_WarpMouse
 */
 void IN_WarpMouse(int x, int y)
 {
+    if (Com_IsHeadless())
+        return;
+
+    in_pointer_mode_t mode = IN_GetPointerMode();
+    if (!mode.drive_input || (!mode.relative_motion && mode.show_system_cursor))
+        return;
+
     if (vid && vid->warp_mouse) {
         vid->warp_mouse(x, y);
     }
@@ -306,7 +339,10 @@ void IN_Init(void)
 
     in_mouseMode = Cvar_Get("in_mouseMode", "disabled", CVAR_ROM);
 
-    if (!in_enable->integer) {
+    if (Com_IsHeadless()) {
+        Com_Printf("Headless mode: mouse and gamepad input grabbing disabled.\n");
+        input.mouse_initialized = false;
+    } else if (!in_enable->integer) {
         Com_Printf("Mouse input disabled.\n");
         input.mouse_initialized = false;
     } else if (!vid || !vid->init_mouse || !vid->init_mouse()) {
@@ -1119,15 +1155,17 @@ static void IN_InputStatus_f(void)
     in_pointer_mode_t mode = IN_GetPointerMode();
 
     Com_Printf("fnTech2 input status:\n");
-    Com_Printf("  profile=%s state=%d active=%d key_dest=%u fullscreen=%d\n",
+    Com_Printf("  profile=%s state=%d active=%d key_dest=%u fullscreen=%d headless=%d\n",
                prof ? prof->key : "unknown",
                (int)cls.state, (int)cls.active, (unsigned)cls.key_dest,
-               (r_config.flags & QVF_FULLSCREEN) ? 1 : 0);
-    Com_Printf("  video=%s mouse_mode=%s native_text=%d text_input=%d\n",
+               (r_config.flags & QVF_FULLSCREEN) ? 1 : 0,
+               Com_IsHeadless() ? 1 : 0);
+    Com_Printf("  video=%s mouse_mode=%s native_text=%d text_input=%d in_window=%d\n",
                (vid && vid->name) ? vid->name : "none",
                in_mouseMode ? in_mouseMode->string : "uninitialized",
                (vid && vid->native_text_input) ? 1 : 0,
-               (cls.active == ACT_ACTIVATED && Key_WantsTextInput()) ? 1 : 0);
+               (!Com_IsHeadless() && cls.active == ACT_ACTIVATED && Key_WantsTextInput()) ? 1 : 0,
+               input.pointer_in_window ? 1 : 0);
     Com_Printf("  pointer owner=%s drive=%d abs=%d rel=%d confine=%d cursor=%d recenter=%d\n",
                IN_PointerOwnerName(owner),
                mode.drive_input ? 1 : 0,
@@ -1170,7 +1208,7 @@ static void IN_Synthesize_f(void)
     }
 
     if (Cmd_Argc() < 2) {
-        Com_Printf("Usage: in_synthesize <key|char|mouse|abs|reset|reset_mouse> ...\n");
+        Com_Printf("Usage: in_synthesize <key|char|mouse|abs|enter|leave|reset|reset_mouse> ...\n");
         return;
     }
 
@@ -1227,7 +1265,21 @@ static void IN_Synthesize_f(void)
         }
         in_pointer_pos_t pos = IN_ProjectPointerToDrawable(
             x, y, r_config.width, r_config.height, r_config.width, r_config.height);
+        bool in_bounds = IN_PointerInBounds(pos.x, pos.y, r_config.width, r_config.height);
+        IN_NotifyPointerWindowState(in_bounds);
         UI_MouseEvent(pos.x, pos.y);
+        return;
+    }
+
+    if (!Q_stricmp(sub, "enter")) {
+        IN_NotifyPointerWindowState(true);
+        UI_MouseEnter();
+        return;
+    }
+
+    if (!Q_stricmp(sub, "leave")) {
+        IN_NotifyPointerWindowState(false);
+        UI_MouseLeave();
         return;
     }
 

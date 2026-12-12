@@ -310,6 +310,9 @@ static void IN_Gamepad_RefreshDevices(void)
 
 static void IN_Gamepad_StartSubsystem(void)
 {
+    if (Com_IsHeadless())
+        return;
+
     if (gp.sdl_subsystem_active)
         return;
 
@@ -582,7 +585,7 @@ void IN_Gamepad_Shutdown(void)
 
 void IN_Gamepad_Frame(void)
 {
-    if (!gp.sdl_subsystem_active)
+    if (Com_IsHeadless() || !gp.sdl_subsystem_active)
         return;
 
     // When SDL video is NOT active (e.g. win32wgl, x11, wayland), pump SDL
@@ -622,7 +625,7 @@ void IN_Gamepad_Sample(in_gamepad_sample_t *out)
 
 void IN_Gamepad_Rumble(float low_freq, float high_freq, unsigned duration_ms)
 {
-    if (!gp.sdl_subsystem_active || !joy_rumble || !joy_rumble->integer)
+    if (Com_IsHeadless() || !gp.sdl_subsystem_active || !joy_rumble || !joy_rumble->integer)
         return;
 
     if (cls.active != ACT_ACTIVATED)

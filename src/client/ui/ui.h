@@ -308,6 +308,7 @@ typedef struct {
     menuFrameWork_t *activeMenu;
     menuCommon_t *mouseTracker;
     int mouseCoords[2];
+    bool mouseInWindow;
     bool entersound;        // play after drawing a frame, so caching
                             // won't disrupt the sound
     bool transparent;

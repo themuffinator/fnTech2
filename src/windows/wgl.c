@@ -452,6 +452,7 @@ const vid_driver_t vid_win32wgl = {
     .warp_mouse = Win_WarpMouse,
     .get_mouse_motion = Win_GetMouseMotion,
     .get_native_window = wgl_get_native_window,
+    .is_headless = Win_IsHeadless,
 
     .native_text_input = true,
 };

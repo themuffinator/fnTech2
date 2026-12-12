@@ -172,6 +172,10 @@ extern cvar_t   *com_sleep;
 
 extern cvar_t   *com_gameProfile;
 extern cvar_t   *com_rerelease;
+extern cvar_t   *com_headless;
+
+bool Com_IsHeadless(void);
+void Com_SetRuntimeHeadless(bool headless);
 
 extern cvar_t   *allow_download;
 extern cvar_t   *allow_download_players;

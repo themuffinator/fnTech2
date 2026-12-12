@@ -861,7 +861,7 @@ void Sys_Error(const char *error, ...)
 
     atomic_store(&errorEntered, TRUE);
 
-    if (atomic_load(&shouldExit) || (sys_exitonerror && sys_exitonerror->integer))
+    if (atomic_load(&shouldExit) || (sys_exitonerror && sys_exitonerror->integer) || Com_IsHeadless())
         exit(1);
 
 #if USE_SYSCON
@@ -909,6 +909,43 @@ void Sys_DebugBreak(void)
 bool Sys_IsMainThread(void)
 {
     return GetCurrentThreadId() == main_thread_id;
+}
+
+bool Sys_IsHeadlessSession(void)
+{
+    HWINSTA winsta = GetProcessWindowStation();
+    if (winsta) {
+        USEROBJECTFLAGS uof;
+        DWORD needed = 0;
+        if (GetUserObjectInformationA(winsta, UOI_FLAGS, &uof, sizeof(uof), &needed) &&
+            !(uof.dwFlags & WSF_VISIBLE)) {
+            return true;
+        }
+    }
+
+    HDESK own_desk = GetThreadDesktop(GetCurrentThreadId());
+    HDESK input_desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (own_desk && input_desk) {
+        WCHAR own_name[128] = { 0 };
+        WCHAR input_name[128] = { 0 };
+        DWORD own_len = 0, input_len = 0;
+        bool offscreen = false;
+        if (GetUserObjectInformationW(own_desk, UOI_NAME, own_name, sizeof(own_name), &own_len) &&
+            GetUserObjectInformationW(input_desk, UOI_NAME, input_name, sizeof(input_name), &input_len)) {
+            // Treat custom offscreen/sandbox desktops as headless while avoiding
+            // false positives if the user's normal "Default" desktop is momentarily
+            // behind a UAC or lock-screen ("Winlogon") desktop at startup.
+            if (_wcsicmp(own_name, L"Default") != 0 && _wcsicmp(own_name, input_name) != 0)
+                offscreen = true;
+        }
+        CloseDesktop(input_desk);
+        if (offscreen)
+            return true;
+    } else if (input_desk) {
+        CloseDesktop(input_desk);
+    }
+
+    return false;
 }
 
 unsigned Sys_Milliseconds(void)

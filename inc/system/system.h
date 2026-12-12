@@ -79,6 +79,7 @@ extern const sys_getinstalledgamepath_func_t gamepath_funcs[];
 
 void    Sys_DebugBreak(void);
 bool    Sys_IsMainThread(void);
+bool    Sys_IsHeadlessSession(void);
 
 #if USE_AC_CLIENT
 bool    Sys_GetAntiCheatAPI(void);

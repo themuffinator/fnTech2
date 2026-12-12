@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "common/common.h"
 #include "common/zone.h"
 #include "client/client.h"
+#include "client/input.h"
 #include "client/keys.h"
 #include "client/video.h"
 #include "client/ui.h"
@@ -68,6 +69,7 @@ static struct {
         bool                initialized;
         bool                grabbed;
         bool                grab_pending;
+        bool                in_window;
         bool                warp_pending;
         int                 warp_x, warp_y;
         int                 xi_opcode;
@@ -355,7 +357,8 @@ static bool init(void)
         .border_pixel = 0,
         .colormap = XCreateColormap(x11.dpy, x11.root, visual, AllocNone),
         .event_mask = StructureNotifyMask | FocusChangeMask | KeyPressMask | KeyReleaseMask |
-            ButtonPressMask | ButtonReleaseMask | PointerMotionMask | PropertyChangeMask,
+            ButtonPressMask | ButtonReleaseMask | PointerMotionMask | PropertyChangeMask |
+            EnterWindowMask | LeaveWindowMask,
     };
 
     VID_GetGeometry(&x11.rc);
@@ -775,8 +778,34 @@ static void pump_events(void)
         case ButtonRelease:
             button_event(&event.xbutton);
             break;
+        case EnterNotify:
+            if (event.xcrossing.mode == NotifyNormal) {
+                x11.mouse.in_window = true;
+                IN_NotifyPointerWindowState(true);
+                UI_MouseEnter();
+                if (!Com_IsHeadless() && IN_GetPointerMode().report_absolute) {
+                    in_pointer_pos_t pos = IN_ProjectPointerToDrawable(
+                        event.xcrossing.x, event.xcrossing.y,
+                        x11.rc.width, x11.rc.height,
+                        r_config.width, r_config.height);
+                    UI_MouseEvent(pos.x, pos.y);
+                }
+            }
+            break;
+        case LeaveNotify:
+            if (event.xcrossing.mode == NotifyNormal) {
+                x11.mouse.in_window = false;
+                IN_NotifyPointerWindowState(false);
+                UI_MouseLeave();
+            }
+            break;
         case MotionNotify:
-            if (IN_GetPointerMode().report_absolute) {
+            if (!Com_IsHeadless() && IN_GetPointerMode().report_absolute) {
+                bool in_bounds = IN_PointerInBounds(
+                    event.xmotion.x, event.xmotion.y,
+                    x11.rc.width, x11.rc.height);
+                x11.mouse.in_window = in_bounds;
+                IN_NotifyPointerWindowState(in_bounds);
                 in_pointer_pos_t pos = IN_ProjectPointerToDrawable(
                     event.xmotion.x, event.xmotion.y,
                     x11.rc.width, x11.rc.height,
@@ -816,6 +845,9 @@ static void pump_events(void)
 
 static bool init_mouse(void)
 {
+    if (Com_IsHeadless())
+        return false;
+
     int event, error;
     if (!XQueryExtension(x11.dpy, "XInputExtension", &x11.mouse.xi_opcode, &event, &error)) {
         Com_EPrintf("XInputExtension not available\n");
@@ -856,13 +888,28 @@ static void apply_pointer_mode(const in_pointer_mode_t *mode)
     if (!x11.mouse.initialized || !mode)
         return;
 
-    bool want_grab = mode->relative_motion || mode->confine_to_window;
+    if (Com_IsHeadless()) {
+        if (x11.mouse.grabbed) {
+            XUngrabPointer(x11.dpy, CurrentTime);
+            x11.mouse.grabbed = false;
+        }
+        x11.mouse.grab_pending = false;
+        x11.mouse.x = 0;
+        x11.mouse.y = 0;
+        memset(&x11.mouse.mode, 0, sizeof(x11.mouse.mode));
+        x11.mouse.mode.show_system_cursor = true;
+        return;
+    }
+
+    // Only grab/confine pointer in active relative mouselook; never clamp free menu/console cursors.
+    bool want_grab = mode->relative_motion;
     bool cursor_changed = (x11.mouse.mode.show_system_cursor != mode->show_system_cursor);
 
     x11.mouse.x = 0;
     x11.mouse.y = 0;
     x11.mouse.grab_pending = false;
     x11.mouse.mode = *mode;
+    x11.mouse.mode.confine_to_window = want_grab;
 
     if (want_grab) {
         if (!x11.mouse.grabbed || cursor_changed) {
@@ -873,9 +920,15 @@ static void apply_pointer_mode(const in_pointer_mode_t *mode)
             }
             x11.mouse.grabbed = true;
         }
-    } else if (x11.mouse.grabbed) {
-        XUngrabPointer(x11.dpy, CurrentTime);
-        x11.mouse.grabbed = false;
+    } else {
+        if (x11.mouse.grabbed) {
+            XUngrabPointer(x11.dpy, CurrentTime);
+            x11.mouse.grabbed = false;
+        }
+        if (x11.win) {
+            XDefineCursor(x11.dpy, x11.win,
+                          (!mode->show_system_cursor && x11.mouse.in_window) ? x11.empty_cursor : None);
+        }
     }
 }
 
@@ -904,6 +957,9 @@ static const char *get_mouse_mode(void)
 
 static void warp_mouse(int x, int y)
 {
+    if (Com_IsHeadless())
+        return;
+
     if (!x11.configured) {
         x11.mouse.warp_pending = true;
         x11.mouse.warp_x = x;

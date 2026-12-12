@@ -82,6 +82,7 @@ typedef struct {
     void (*warp_mouse)(int x, int y);
     bool (*get_mouse_motion)(int *dx, int *dy);
     bool (*get_native_window)(vid_native_window_t *out);
+    bool (*is_headless)(void);
 
     bool native_text_input;
 } vid_driver_t;

@@ -60,9 +60,11 @@ typedef struct {
     bool                fullscreen;
     bool                focused;
     bool                minimized;
+    bool                headless;
     bool                nograb;
     bool                relative_available;
     bool                menu_hides_system_cursor;
+    bool                pointer_in_window;
 } in_pointer_mode_inputs_t;
 
 typedef struct {
@@ -154,7 +156,9 @@ bool IN_PointerOwnerReportsAbsolute(in_pointer_owner_t owner);
 in_pointer_mode_t IN_ResolvePointerMode(in_pointer_mode_inputs_t inputs);
 bool IN_PointerModeEqual(in_pointer_mode_t a, in_pointer_mode_t b);
 
-// Overflow-safe pointer projection from host window coordinates to drawable pixels
+// Overflow-safe unclamped pointer projection and bounds checks
+bool IN_PointerInBounds(int x, int y, int width, int height);
+bool IN_FloatPointerInBounds(float x, float y, float width, float height);
 in_pointer_pos_t IN_ProjectPointerToDrawable(
     int host_x, int host_y,
     int host_width, int host_height,

@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "common/common.h"
 #include "common/zone.h"
 #include "client/client.h"
+#include "client/input.h"
 #include "client/keys.h"
 #include "client/video.h"
 #include "client/ui.h"
@@ -164,6 +165,8 @@ static void pointer_handle_enter(void *data, struct wl_pointer *pointer,
     if (surface == wl.surface) {
         wl.pointer_enter_serial = serial;
         wl.pointer_focus = true;
+        IN_NotifyPointerWindowState(true);
+        UI_MouseEnter();
         set_cursor();
         pointer_dispatch_absolute(sx, sy);
     }
@@ -172,8 +175,11 @@ static void pointer_handle_enter(void *data, struct wl_pointer *pointer,
 static void pointer_handle_leave(void *data, struct wl_pointer *pointer,
                                  uint32_t serial, struct wl_surface *surface)
 {
-    if (surface == wl.surface)
+    if (surface == wl.surface) {
         wl.pointer_focus = false;
+        IN_NotifyPointerWindowState(false);
+        UI_MouseLeave();
+    }
 }
 
 static void pointer_handle_motion(void *data, struct wl_pointer *pointer,
@@ -969,6 +975,9 @@ static const struct zwp_relative_pointer_v1_listener rel_pointer_listener = {
 
 static bool init_mouse(void)
 {
+    if (Com_IsHeadless())
+        return false;
+
     return true;
 }
 
@@ -993,10 +1002,28 @@ static void apply_pointer_mode(const in_pointer_mode_t *mode)
     if (!mode)
         return;
 
-    bool want_lock = mode->relative_motion || (mode->confine_to_window && !mode->show_system_cursor);
+    if (Com_IsHeadless()) {
+        if (wl.rel_pointer) {
+            zwp_relative_pointer_v1_destroy(wl.rel_pointer);
+            wl.rel_pointer = NULL;
+        }
+        if (wl.locked_pointer) {
+            zwp_locked_pointer_v1_destroy(wl.locked_pointer);
+            wl.locked_pointer = NULL;
+        }
+        wl.mouse_grabbed = false;
+        memset(&wl.pointer_mode, 0, sizeof(wl.pointer_mode));
+        wl.pointer_mode.show_system_cursor = true;
+        set_cursor();
+        return;
+    }
+
+    // Only lock pointer during active relative mouselook; never confine menus/console.
+    bool want_lock = mode->relative_motion;
     wl.rel_mouse_x = 0;
     wl.rel_mouse_y = 0;
     wl.pointer_mode = *mode;
+    wl.pointer_mode.confine_to_window = want_lock;
 
     if (want_lock != wl.mouse_grabbed) {
         if (want_lock) {

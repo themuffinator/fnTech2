@@ -83,6 +83,11 @@ bool Sys_IsMainThread(void)
 }
 #endif
 
+bool Sys_IsHeadlessSession(void)
+{
+    return false;
+}
+
 unsigned Sys_Milliseconds(void)
 {
     struct timespec ts;

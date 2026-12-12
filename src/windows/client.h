@@ -116,6 +116,7 @@ typedef struct {
     int     center_x, center_y;
 
     bool    alttab_disabled;
+    bool    headless;
     active_t active;
 
     enum {
@@ -132,6 +133,9 @@ typedef struct {
         bool                raw_no_legacy;
         bool                cursor_hidden;
         bool                temp_capture;
+        bool                in_window;
+        bool                tracking_leave;
+        bool                outside_capture;
         bool                has_last_abs;
         LONG                last_abs_x;
         LONG                last_abs_y;
@@ -164,6 +168,7 @@ void Win_SetTextInput(bool active);
 const char *Win_GetMouseMode(void);
 void Win_WarpMouse(int x, int y);
 bool Win_GetMouseMotion(int *dx, int *dy);
+bool Win_IsHeadless(void);
 
 #endif // USE_CLIENT
 

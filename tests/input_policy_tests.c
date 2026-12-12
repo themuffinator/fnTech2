@@ -68,13 +68,31 @@ static void test_pointer_presentation(void)
         .fullscreen = false,
         .focused = true,
         .minimized = false,
+        .headless = false,
         .nograb = false,
         .relative_available = true,
         .menu_hides_system_cursor = false,
+        .pointer_in_window = true,
     };
     in_pointer_mode_t m = IN_ResolvePointerMode(in);
     CHECK(m.drive_input && m.relative_motion && m.confine_to_window &&
           !m.show_system_cursor && !m.report_absolute && m.recenter_pointer);
+
+    // Headless runs NEVER grab, confine, capture, hide cursor, or recenter pointer
+    in.headless = true;
+    m = IN_ResolvePointerMode(in);
+    CHECK(!m.drive_input && !m.relative_motion && !m.confine_to_window &&
+          m.show_system_cursor && !m.report_absolute && !m.recenter_pointer);
+    in.fullscreen = true;
+    in.owner = IN_POINTER_MENU;
+    in.menu_hides_system_cursor = true;
+    m = IN_ResolvePointerMode(in);
+    CHECK(!m.drive_input && !m.relative_motion && !m.confine_to_window &&
+          m.show_system_cursor && !m.report_absolute && !m.recenter_pointer);
+    in.headless = false;
+    in.fullscreen = false;
+    in.owner = IN_POINTER_GAMEPLAY;
+    in.menu_hides_system_cursor = false;
 
     // Unfocused or minimized releases everything and restores cursor
     in.focused = false;
@@ -87,36 +105,51 @@ static void test_pointer_presentation(void)
     m = IN_ResolvePointerMode(in);
     CHECK(!m.drive_input && !m.relative_motion && !m.confine_to_window && m.show_system_cursor);
 
-    // in_nograb suppresses relative capture and leaves cursor visible
+    // in_nograb suppresses relative capture and leaves cursor visible & unconfined
     in.minimized = false;
     in.nograb = true;
     m = IN_ResolvePointerMode(in);
     CHECK(!m.drive_input && !m.relative_motion && !m.confine_to_window && m.show_system_cursor);
 
-    // Windowed menu uses absolute pointer, unconfined, OS cursor visible
+    // Windowed menu uses absolute pointer, never confined, OS cursor visible
     in.nograb = false;
     in.owner = IN_POINTER_MENU;
     in.fullscreen = false;
     in.menu_hides_system_cursor = false;
+    in.pointer_in_window = true;
     m = IN_ResolvePointerMode(in);
     CHECK(m.drive_input && m.report_absolute && !m.relative_motion &&
           !m.confine_to_window && m.show_system_cursor && !m.recenter_pointer);
 
-    // Fullscreen menu confines pointer and hides OS cursor while UI draws custom cursor
+    // Fullscreen menu NEVER clamps/confines OS pointer to window bounds;
+    // hides OS cursor only while pointer is inside the window, and restores it outside.
     in.fullscreen = true;
     in.menu_hides_system_cursor = true;
+    in.pointer_in_window = true;
     m = IN_ResolvePointerMode(in);
     CHECK(m.drive_input && m.report_absolute && !m.relative_motion &&
-          m.confine_to_window && !m.show_system_cursor && !m.recenter_pointer);
+          !m.confine_to_window && !m.show_system_cursor && !m.recenter_pointer);
 
-    // Fullscreen console does NOT drive gameplay relative motion, stays confined unless nograb
+    in.pointer_in_window = false;
+    m = IN_ResolvePointerMode(in);
+    CHECK(m.drive_input && m.report_absolute && !m.relative_motion &&
+          !m.confine_to_window && m.show_system_cursor && !m.recenter_pointer);
+
+    // Fullscreen console does NOT confine mouse; hides cursor only when in-window
     in.owner = IN_POINTER_CONSOLE;
+    in.pointer_in_window = true;
     m = IN_ResolvePointerMode(in);
     CHECK(!m.drive_input && !m.report_absolute && !m.relative_motion &&
-          m.confine_to_window && !m.show_system_cursor);
+          !m.confine_to_window && !m.show_system_cursor);
+
+    in.pointer_in_window = false;
+    m = IN_ResolvePointerMode(in);
+    CHECK(!m.drive_input && !m.report_absolute && !m.relative_motion &&
+          !m.confine_to_window && m.show_system_cursor);
 
     // Windowed console frees cursor completely
     in.fullscreen = false;
+    in.pointer_in_window = true;
     m = IN_ResolvePointerMode(in);
     CHECK(!m.drive_input && !m.report_absolute && !m.relative_motion &&
           !m.confine_to_window && m.show_system_cursor);
@@ -126,21 +159,36 @@ static void test_pointer_projection(void)
 {
     in_pointer_pos_t p = IN_ProjectPointerToDrawable(100, 50, 800, 600, 1600, 1200);
     CHECK(p.x == 200 && p.y == 100);
+    CHECK(IN_PointerInBounds(p.x, p.y, 1600, 1200));
 
-    // Clamp out-of-bounds cleanly
-    p = IN_ProjectPointerToDrawable(-25, 9999, 800, 600, 1920, 1080);
-    CHECK(p.x == 0 && p.y == 1079);
+    // Do NOT clamp out-of-window coordinates to window bounds; preserve real projected
+    // negative and past-edge coordinates so callers distinguish in-window vs out-of-window.
+    p = IN_ProjectPointerToDrawable(-25, 650, 800, 600, 1600, 1200);
+    CHECK(p.x == -50 && p.y == 1300);
+    CHECK(!IN_PointerInBounds(p.x, p.y, 1600, 1200));
 
-    // Overflow-safe large coordinates
-    p = IN_ProjectPointerToDrawable(INT_MAX, INT_MAX, 1000000, 1000000, 3840, 2160);
-    CHECK(p.x == 3839 && p.y == 2159);
+    // Small negative coordinates floor strictly below zero even when downscaling
+    p = IN_ProjectPointerToDrawable(-1, -1, 1600, 1200, 800, 600);
+    CHECK(p.x == -1 && p.y == -1);
+    CHECK(!IN_PointerInBounds(p.x, p.y, 800, 600));
 
-    // Float projection preserves subpixel precision and sanitizes non-finite
+    // Overflow-safe large coordinates saturate only at INT_MAX/INT_MIN without UB
+    p = IN_ProjectPointerToDrawable(INT_MAX, INT_MIN, 1, 1, 4, 4);
+    CHECK(p.x == INT_MAX && p.y == INT_MIN);
+
+    // Float projection preserves subpixel precision, does not clamp out-of-bounds,
+    // floors negative values below zero, and sanitizes non-finite inputs
     p = IN_ProjectFloatPointerToDrawable(0.5f, 0.5f, 100, 100, 200, 200);
     CHECK(p.x == 1 && p.y == 1);
+    CHECK(IN_FloatPointerInBounds(0.5f, 0.5f, 100.0f, 100.0f));
+
+    p = IN_ProjectFloatPointerToDrawable(-0.25f, 100.25f, 100, 100, 200, 200);
+    CHECK(p.x == -1 && p.y == 200);
+    CHECK(!IN_FloatPointerInBounds(-0.25f, 100.25f, 100.0f, 100.0f));
 
     p = IN_ProjectFloatPointerToDrawable(NAN, INFINITY, 800, 600, 1600, 1200);
     CHECK(p.x == 0 && p.y == 0);
+    CHECK(!IN_FloatPointerInBounds(NAN, 10.0f, 800.0f, 600.0f));
 }
 
 static void test_checked_parsing_and_generations(void)

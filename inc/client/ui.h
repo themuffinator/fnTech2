@@ -40,6 +40,8 @@ void        UI_Frame(int msec);
 void        UI_StatusEvent(const serverStatus_t *status);
 void        UI_ErrorEvent(const netadr_t *from);
 void        UI_MouseEvent(int x, int y);
+void        UI_MouseEnter(void);
+void        UI_MouseLeave(void);
 bool        UI_IsTransparent(void);
 #else
 #define     UI_Init()               (void)0
@@ -53,5 +55,7 @@ bool        UI_IsTransparent(void);
 #define     UI_StatusEvent(status)  (void)0
 #define     UI_ErrorEvent(from)     (void)0
 #define     UI_MouseEvent(x, y)     (void)0
+#define     UI_MouseEnter()         (void)0
+#define     UI_MouseLeave()         (void)0
 #define     UI_IsTransparent()      true
 #endif

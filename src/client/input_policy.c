@@ -75,7 +75,7 @@ in_pointer_mode_t IN_ResolvePointerMode(in_pointer_mode_inputs_t inputs)
     in_pointer_mode_t mode;
     memset(&mode, 0, sizeof(mode));
 
-    if (!inputs.focused || inputs.minimized) {
+    if (inputs.headless || !inputs.focused || inputs.minimized) {
         mode.show_system_cursor = true;
         return mode;
     }
@@ -85,8 +85,11 @@ in_pointer_mode_t IN_ResolvePointerMode(in_pointer_mode_inputs_t inputs)
         mode.drive_input = true;
         mode.report_absolute = true;
         mode.relative_motion = false;
-        mode.confine_to_window = inputs.fullscreen && !inputs.nograb;
-        mode.show_system_cursor = !(inputs.fullscreen && inputs.menu_hides_system_cursor);
+        // Never confine/clamp the OS mouse to window bounds in menus.
+        mode.confine_to_window = false;
+        mode.show_system_cursor = !(inputs.fullscreen &&
+                                    inputs.menu_hides_system_cursor &&
+                                    inputs.pointer_in_window);
         mode.recenter_pointer = false;
         return mode;
 
@@ -94,8 +97,8 @@ in_pointer_mode_t IN_ResolvePointerMode(in_pointer_mode_inputs_t inputs)
         mode.drive_input = false;
         mode.report_absolute = false;
         mode.relative_motion = false;
-        mode.confine_to_window = inputs.fullscreen && !inputs.nograb;
-        mode.show_system_cursor = !inputs.fullscreen;
+        mode.confine_to_window = false;
+        mode.show_system_cursor = !(inputs.fullscreen && inputs.pointer_in_window);
         mode.recenter_pointer = false;
         return mode;
 
@@ -105,8 +108,10 @@ in_pointer_mode_t IN_ResolvePointerMode(in_pointer_mode_inputs_t inputs)
             mode.drive_input = false;
             mode.report_absolute = false;
             mode.relative_motion = false;
-            mode.confine_to_window = inputs.fullscreen && !inputs.nograb;
-            mode.show_system_cursor = !inputs.fullscreen || inputs.nograb;
+            mode.confine_to_window = false;
+            mode.show_system_cursor = !(inputs.fullscreen &&
+                                        !inputs.nograb &&
+                                        inputs.pointer_in_window);
             mode.recenter_pointer = false;
             return mode;
         }
@@ -131,6 +136,27 @@ bool IN_PointerModeEqual(in_pointer_mode_t a, in_pointer_mode_t b)
            a.recenter_pointer == b.recenter_pointer;
 }
 
+static int64_t floor_div_i64(int64_t num, int64_t den)
+{
+    int64_t q = num / den;
+    int64_t r = num % den;
+    if (r < 0)
+        q--;
+    return q;
+}
+
+bool IN_PointerInBounds(int x, int y, int width, int height)
+{
+    return width > 0 && height > 0 && x >= 0 && x < width && y >= 0 && y < height;
+}
+
+bool IN_FloatPointerInBounds(float x, float y, float width, float height)
+{
+    return isfinite(x) && isfinite(y) && isfinite(width) && isfinite(height) &&
+           width > 0.0f && height > 0.0f &&
+           x >= 0.0f && x < width && y >= 0.0f && y < height;
+}
+
 in_pointer_pos_t IN_ProjectPointerToDrawable(
     int host_x, int host_y,
     int host_width, int host_height,
@@ -142,22 +168,22 @@ in_pointer_pos_t IN_ProjectPointerToDrawable(
         return out;
 
     if (host_width <= 0 || host_height <= 0) {
-        out.x = (int)clamp_i64(host_x, 0, (int64_t)drawable_width - 1);
-        out.y = (int)clamp_i64(host_y, 0, (int64_t)drawable_height - 1);
+        out.x = host_x;
+        out.y = host_y;
         return out;
     }
 
     if (host_width == drawable_width && host_height == drawable_height) {
-        out.x = (int)clamp_i64(host_x, 0, (int64_t)drawable_width - 1);
-        out.y = (int)clamp_i64(host_y, 0, (int64_t)drawable_height - 1);
+        out.x = host_x;
+        out.y = host_y;
         return out;
     }
 
-    int64_t scaled_x = ((int64_t)host_x * (int64_t)drawable_width) / (int64_t)host_width;
-    int64_t scaled_y = ((int64_t)host_y * (int64_t)drawable_height) / (int64_t)host_height;
+    int64_t scaled_x = floor_div_i64((int64_t)host_x * (int64_t)drawable_width, (int64_t)host_width);
+    int64_t scaled_y = floor_div_i64((int64_t)host_y * (int64_t)drawable_height, (int64_t)host_height);
 
-    out.x = (int)clamp_i64(scaled_x, 0, (int64_t)drawable_width - 1);
-    out.y = (int)clamp_i64(scaled_y, 0, (int64_t)drawable_height - 1);
+    out.x = (int)clamp_i64(scaled_x, INT_MIN, INT_MAX);
+    out.y = (int)clamp_i64(scaled_y, INT_MIN, INT_MAX);
     return out;
 }
 
@@ -174,40 +200,35 @@ in_pointer_pos_t IN_ProjectFloatPointerToDrawable(
     double dx = isfinite(host_x) ? (double)host_x : 0.0;
     double dy = isfinite(host_y) ? (double)host_y : 0.0;
 
-    if (host_width <= 0 || host_height <= 0) {
-        if (dx < 0.0)
-            dx = 0.0;
-        else if (dx > (double)(drawable_width - 1))
-            dx = (double)(drawable_width - 1);
-
-        if (dy < 0.0)
-            dy = 0.0;
-        else if (dy > (double)(drawable_height - 1))
-            dy = (double)(drawable_height - 1);
-
-        out.x = (int)dx;
-        out.y = (int)dy;
-        return out;
+    double scaled_x = dx;
+    double scaled_y = dy;
+    if (host_width > 0 && host_height > 0 &&
+        (host_width != drawable_width || host_height != drawable_height)) {
+        scaled_x = (dx * (double)drawable_width) / (double)host_width;
+        scaled_y = (dy * (double)drawable_height) / (double)host_height;
     }
 
-    if (dx < 0.0)
-        dx = 0.0;
-    else if (dx >= (double)host_width)
-        dx = (double)host_width;
+    double floored_x = floor(scaled_x);
+    double floored_y = floor(scaled_y);
 
-    if (dy < 0.0)
-        dy = 0.0;
-    else if (dy >= (double)host_height)
-        dy = (double)host_height;
+    if (!isfinite(floored_x))
+        out.x = 0;
+    else if (floored_x >= (double)INT_MAX)
+        out.x = INT_MAX;
+    else if (floored_x <= (double)INT_MIN)
+        out.x = INT_MIN;
+    else
+        out.x = (int)floored_x;
 
-    double scaled_x = (dx * (double)drawable_width) / (double)host_width;
-    double scaled_y = (dy * (double)drawable_height) / (double)host_height;
+    if (!isfinite(floored_y))
+        out.y = 0;
+    else if (floored_y >= (double)INT_MAX)
+        out.y = INT_MAX;
+    else if (floored_y <= (double)INT_MIN)
+        out.y = INT_MIN;
+    else
+        out.y = (int)floored_y;
 
-    int64_t ix = (int64_t)scaled_x;
-    int64_t iy = (int64_t)scaled_y;
-
-    out.x = (int)clamp_i64(ix, 0, (int64_t)drawable_width - 1);
-    out.y = (int)clamp_i64(iy, 0, (int64_t)drawable_height - 1);
     return out;
 }
 
