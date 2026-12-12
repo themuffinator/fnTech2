@@ -13,6 +13,9 @@ version.
 */
 
 #include "q1/q1_client.h"
+#include "q1/q1_csqc.h"
+#include "q1/q1_loc.h"
+#include "q1/q1_online.h"
 #include "q1/q1_server.h"
 #include "client/client.h"
 #include "client/sound/sound.h"
@@ -30,6 +33,8 @@ version.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static bool q1_demo_seeking = false;
 
 static void Q1_ExtractBareMapName(const char *model_path, char *out, size_t out_size)
 {
@@ -72,12 +77,13 @@ void Q1_CL_ReloadMapMedia(void)
 
     R_EndRegistration();
 
-    /* Invalidate cached player translated skins so they re-upload on the active renderer */
+    /* Invalidate cached player translated skins & CSQC pics so they re-upload on the active renderer */
     for (int i = 0; i < Q1_MAX_SCOREBOARD; i++) {
         q1_cl.scores[i].translated_skin = 0;
         q1_cl.scores[i].translated_colors = -1;
         q1_cl.scores[i].translated_skin_index = -1;
     }
+    Q1_CSQC_InvalidatePics();
 
     /* Re-register sounds */
     S_BeginRegistration();
@@ -121,6 +127,7 @@ void Q1_CL_ReloadMapMedia(void)
 
 void Q1_CL_ClearState(void)
 {
+    Q1_CSQC_Shutdown();
     if (q1_cl.worldmodel) {
         BSP_Free(q1_cl.worldmodel);
         q1_cl.worldmodel = NULL;
@@ -190,6 +197,11 @@ void Q1_CL_StopPlayback(void)
         FS_CloseFile(q1_cls.demofile);
         q1_cls.demofile = 0;
     }
+    Z_Freep(&q1_cls.demo_frames);
+    q1_cls.demo_frame_count = 0;
+    q1_cls.demo_frame_cap = 0;
+    q1_cls.demo_speed = 1.0;
+    q1_cls.demo_paused = false;
     q1_cls.demoplayback = false;
     q1_cls.state = Q1_CA_DISCONNECTED;
     q1_cls.signon = 0;
@@ -271,6 +283,50 @@ void Q1_CL_PlayDemo(const char *name, bool timedemo)
     q1_cls.demofile = f;
     q1_cls.demoplayback = true;
     q1_cls.forcetrack = track;
+    q1_cls.demo_speed = 1.0;
+    q1_cls.demo_paused = false;
+    q1_cls.demo_data_offset = FS_Tell(f);
+    q1_cls.demo_start_time = 0.0;
+    q1_cls.demo_end_time = 0.0;
+    Z_Freep(&q1_cls.demo_frames);
+    q1_cls.demo_frame_count = 0;
+    q1_cls.demo_frame_cap = 0;
+
+    /* Index demo block offsets for instant demo_seek / demo_rewind */
+    double last_t = 0.0;
+    bool got_start = false;
+    for (;;) {
+        int64_t ofs = FS_Tell(f);
+        byte hdr[16];
+        if (FS_Read(hdr, sizeof(hdr), f) != (int)sizeof(hdr)) break;
+        uint32_t blen = RL32(hdr);
+        if (blen == 0 || blen > Q1_MAX_MSGLEN) break;
+        byte peek[8];
+        size_t to_read = min((size_t)blen, sizeof(peek));
+        if (FS_Read(peek, to_read, f) != (int)to_read) break;
+        if (blen > to_read) {
+            if (FS_Seek(f, (int64_t)(blen - to_read), SEEK_CUR) < 0) break;
+        }
+        if (to_read >= 5 && peek[0] == Q1_SVC_TIME) {
+            double t = (double)LongToFloat(RL32(peek + 1));
+            if (!got_start) {
+                q1_cls.demo_start_time = t;
+                got_start = true;
+            }
+            last_t = t;
+            q1_cls.demo_end_time = t;
+        }
+        if (q1_cls.demo_frame_count >= q1_cls.demo_frame_cap) {
+            int ncap = q1_cls.demo_frame_cap ? q1_cls.demo_frame_cap * 2 : 256;
+            q1_cls.demo_frames = Z_Realloc(q1_cls.demo_frames, (size_t)ncap * sizeof(*q1_cls.demo_frames));
+            q1_cls.demo_frame_cap = ncap;
+        }
+        q1_cls.demo_frames[q1_cls.demo_frame_count].file_offset = ofs;
+        q1_cls.demo_frames[q1_cls.demo_frame_count].time = last_t;
+        q1_cls.demo_frame_count++;
+    }
+    FS_Seek(f, q1_cls.demo_data_offset, SEEK_SET);
+
     q1_cls.state = Q1_CA_CONNECTED;
     q1_cls.signon = 0;
     q1_cls.timedemo = timedemo;
@@ -375,14 +431,14 @@ static int Q1_CL_GetDemoMessage(sizebuf_t *out_msg)
 {
     if (!q1_cls.demoplayback || !q1_cls.demofile) return 0;
 
-    if (q1_cls.signon == Q1_SIGNONS) {
+    if (q1_cls.signon == Q1_SIGNONS && !q1_demo_seeking) {
         if (q1_cls.timedemo) {
             if (q1_cls.td_lastframe == (int)com_framenum) return 0;
             q1_cls.td_lastframe = (int)com_framenum;
             if ((int)com_framenum == q1_cls.td_startframe + 1) {
                 q1_cls.td_starttime = Sys_Milliseconds() * 0.001;
             }
-        } else if (q1_cl.time <= q1_cl.mtime[0]) {
+        } else if (q1_cls.demo_paused || q1_cl.time <= q1_cl.mtime[0]) {
             return 0;
         }
     }
@@ -417,6 +473,62 @@ static int Q1_CL_GetDemoMessage(sizebuf_t *out_msg)
     return 1;
 }
 
+bool Q1_CL_DemoSeek(double target_time)
+{
+    if (!q1_cls.demoplayback || !q1_cls.demofile) {
+        Com_Printf("Not playing a demo.\n");
+        return false;
+    }
+    if (target_time < 0.0) target_time = 0.0;
+    if (q1_cls.demo_end_time > 0.0 && target_time > q1_cls.demo_end_time) {
+        target_time = q1_cls.demo_end_time;
+    }
+
+    if (target_time < q1_cl.mtime[0] || q1_cls.signon < Q1_SIGNONS) {
+        if (FS_Seek(q1_cls.demofile, q1_cls.demo_data_offset, SEEK_SET) < 0) {
+            return false;
+        }
+        q1_cls.signon = 0;
+        Q1_CL_ClearState();
+    }
+
+    static byte seek_buf[Q1_MAX_MSGLEN];
+    sizebuf_t msg;
+    SZ_InitWrite(&msg, seek_buf, sizeof(seek_buf));
+
+    q1_demo_seeking = true;
+    int safety = 0;
+    while (q1_cls.demoplayback && safety++ < 200000) {
+        int r = Q1_CL_GetDemoMessage(&msg);
+        if (r <= 0) break;
+        Q1_CL_ParseServerMessage(&msg);
+        if (q1_cls.signon == Q1_SIGNONS && q1_cl.mtime[0] >= target_time) {
+            break;
+        }
+    }
+    q1_demo_seeking = false;
+
+    if (q1_cls.demoplayback) {
+        q1_cl.time = q1_cl.mtime[0];
+        q1_cl.oldtime = q1_cl.time;
+        S_StopAllSounds();
+        return true;
+    }
+    return false;
+}
+
+bool Q1_CL_DemoRewind(double delta_seconds)
+{
+    if (!q1_cls.demoplayback) {
+        Com_Printf("Not playing a demo.\n");
+        return false;
+    }
+    if (delta_seconds <= 0.0) delta_seconds = 5.0;
+    double target = q1_cl.time - delta_seconds;
+    if (target < q1_cls.demo_start_time) target = q1_cls.demo_start_time;
+    return Q1_CL_DemoSeek(target);
+}
+
 /* =========================================================================
  * Protocol 15 / 666 / 999 server message parser
  * ========================================================================= */
@@ -443,7 +555,9 @@ static void Q1_CL_ParseServerInfo(sizebuf_t *msg)
         return;
     }
     q1_cl.gametype = SZ_ReadByte(msg);
-    Q1_MSG_ReadString(msg, q1_cl.levelname, sizeof(q1_cl.levelname));
+    char raw_levelname[128];
+    Q1_MSG_ReadString(msg, raw_levelname, sizeof(raw_levelname));
+    Q1_Loc_Expand(raw_levelname, q1_cl.levelname, sizeof(q1_cl.levelname));
 
     Com_Printf("\n%s\n", q1_cl.levelname);
 
@@ -472,6 +586,13 @@ static void Q1_CL_ParseServerInfo(sizebuf_t *msg)
     q1_cl.loading = true;
     Q1_CL_ReloadMapMedia();
     q1_cl.loading = false;
+    Q1_CSQC_Init();
+    {
+        char bare_map[64];
+        Q1_ExtractBareMapName(q1_cl.model_names[1], bare_map, sizeof(bare_map));
+        Q1_Online_UpdatePresence(bare_map, q1_cl.gametype ? "deathmatch" : "coop",
+                                 1, q1_cl.maxclients, NULL);
+    }
 }
 
 static void Q1_CL_ParseBaseline(sizebuf_t *msg, q1_entity_state_t *out, int version)
@@ -609,6 +730,7 @@ static void Q1_CL_ParseStartSoundPacket(sizebuf_t *msg)
     }
 
     if (sound_num <= 0 || sound_num >= Q1_MAX_SOUNDS) return;
+    if (q1_demo_seeking) return;
     qhandle_t sfx = q1_cl.sound_precache[sound_num];
     if (!sfx) return;
 
@@ -1060,23 +1182,29 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
 
         case Q1_SVC_PRINT: {
             char text[1024];
+            char expanded[1536];
             Q1_MSG_ReadString(msg, text, sizeof(text));
             if (text[0] == 1) {
                 /* Talk message prefix */
                 S_StartLocalSound("misc/talk.wav");
-                Com_Printf("%s", text + 1);
+                Q1_Loc_Expand(text + 1, expanded, sizeof(expanded));
+                Com_Printf("%s", expanded);
             } else if (text[0] == 2) {
-                Com_Printf("%s", text + 1);
+                Q1_Loc_Expand(text + 1, expanded, sizeof(expanded));
+                Com_Printf("%s", expanded);
             } else {
-                Com_Printf("%s", text);
+                Q1_Loc_Expand(text, expanded, sizeof(expanded));
+                Com_Printf("%s", expanded);
             }
             break;
         }
 
         case Q1_SVC_CENTERPRINT: {
             char text[1024];
+            char expanded[1536];
             Q1_MSG_ReadString(msg, text, sizeof(text));
-            Q1_CL_CenterPrint(text);
+            Q1_Loc_Expand(text, expanded, sizeof(expanded));
+            Q1_CL_CenterPrint(expanded);
             break;
         }
 
@@ -1095,6 +1223,7 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
                 from[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
             }
             Q1_CL_ParseDamage(armor, blood, from);
+            Q1_CSQC_ParseDamage(armor, blood, from);
             break;
         }
 
@@ -1308,8 +1437,10 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
             q1_cl.intermission = 2;
             q1_cl.completed_time = q1_cl.time;
             char text[1024];
+            char expanded[1536];
             Q1_MSG_ReadString(msg, text, sizeof(text));
-            Q1_CL_CenterPrint(text);
+            Q1_Loc_Expand(text, expanded, sizeof(expanded));
+            Q1_CL_CenterPrint(expanded);
             break;
         }
 
@@ -1317,8 +1448,10 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
             q1_cl.intermission = 3;
             q1_cl.completed_time = q1_cl.time;
             char text[1024];
+            char expanded[1536];
             Q1_MSG_ReadString(msg, text, sizeof(text));
-            Q1_CL_CenterPrint(text);
+            Q1_Loc_Expand(text, expanded, sizeof(expanded));
+            Q1_CL_CenterPrint(expanded);
             break;
         }
 
@@ -1344,6 +1477,15 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
             float b       = (float)SZ_ReadByte(msg) / 255.0f;
             float time    = (float)SZ_ReadShort(msg) / 100.0f;
             Q1_CL_SetFog(density, r, g, b, time);
+            break;
+        }
+
+        case Q1_SVC_ACHIEVEMENT: {
+            char ach_id[128];
+            Q1_MSG_ReadString(msg, ach_id, sizeof(ach_id));
+            if (ach_id[0]) {
+                Q1_Online_NotifyAchievement(ach_id);
+            }
             break;
         }
 

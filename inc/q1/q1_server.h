@@ -61,7 +61,14 @@ typedef struct {
 
     float           spawn_parms[Q1_NUM_SPAWN_PARMS];
     int             old_frags;
+    int             last_custom_stats[Q1_MAX_CL_STATS];
+    bool            custom_stats_init;
 } q1_client_t;
+
+typedef struct {
+    uint8_t         type;       /* 0 = unused, 1 = string, 2 = float, 8 = int */
+    int             field_ofs;  /* entity field offset in 32-bit words */
+} q1_custom_stat_t;
 
 typedef struct {
     bool                active;
@@ -95,6 +102,8 @@ typedef struct {
     q1_signon_chunk_t   **signon_chunks;
     int                 num_signon_chunks;
     int                 max_signon_chunks;
+
+    q1_custom_stat_t    custom_stats[Q1_MAX_CL_STATS];
 } q1_server_t;
 
 typedef struct {
@@ -200,6 +209,11 @@ bool Q1_IsRogue(void);
 /* Client command execution & BSP lookup helpers */
 void Q1_SV_ExecuteClientStringCmdDefault(const char *s);
 const bsp_t *Q1_SV_GetEntityBspModel(const q1_edict_t *ent, int *out_submodel);
+
+/* Live Q1 mod switching & map metadata helpers (Q1-05) */
+void Q1_SV_PrepareGameSwitch(void);
+void Q1_SV_FinishGameSwitch(const char *mod_name);
+bool Q1_BSP_ReadTitleFromVFS(const char *map_bare, char *out_title, size_t out_sz);
 
 /* Client command forwarding hook (called from Q1 client when connected to remote server) */
 void Q1_Cmd_ForwardToServer(void);

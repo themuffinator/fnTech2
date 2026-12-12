@@ -15,7 +15,7 @@ Status reconciled on 12 December 2026 against the task checkboxes, dated evidenc
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **18 / 51** (33 open) |
+| Roadmap tasks closed | **21 / 51** (30 open) |
 | Categories | 9: 0 complete, 9 partial, 0 not started; the remaining OPT decisions are not scored |
 | Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2-test` 4/4 `PASS` on Win32 x86; `q1` playable on Win64/Win32 OpenGL & Vulkan with `id1`/`hipnotic`/`rogue` & `QuakeSpasm-Spiked` proto `15`/`.sav` interop; `q2` & `q2-demo` playable on Win32 x86 with proto 34 retail interop & demos `26`–`34`; `q2re` rendering `PARTIAL`; `gravitybone`, `aqtion`, `dday`, `paintball2` playable) |
 | Renderer performance audit | Completed 11 December 2026 ([audit](2026-12-11-renderer-performance-audit.md)); `PERF-01` baseline recorded ([baseline](2026-12-11-renderer-performance-baseline.md)) |
@@ -27,7 +27,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | --- | ---: | ---: | --- |
 | [Profiles (PROF) and core runtime (CORE)](#profiles-and-core-runtime) | 100% / 90% | 4 / 4, 0 / 2 | Linux x64 SDL3 (`CORE-01`) and X11/Wayland vsync/pacing (`CORE-02`) runtime qualification |
 | [Initial game profiles (Q2CL/Q2DT/Q2RE/Q2MP)](#initial-game-profiles-and-compatibility) | 45% | 0 / 2, 1 / 2, 0 / 1, 0 / 1 | `q2re` campaigns/saves/KEX demos (`#22`) & peer interop, classic `3.05`–`3.19` & full campaigns, community mods/mega-maps (`Q2CL-02`), Q2PRO multiplayer/server browser/demo scrubbing (`Q2MP-01`) |
-| [Quake 1 and community ecosystem (Q1)](#quake-1-and-community-ecosystem) | 70% | 3 / 7 | Live mod switcher & browser (`Q1-05`), 2021 Remaster (`Q1-06`), CSQC & server browser (`Q1-07`), 1997 WinQuake sign-off (`Q1-01`) |
+| [Quake 1 and community ecosystem (Q1)](#quake-1-and-community-ecosystem) | 92% | 6 / 7 | 1997 WinQuake interactive interop, full retail campaign playthroughs & physical audio/controller checks (`Q1-01`) |
 | [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 68% | 2 / 5 | MSAA with GLSL post-processing (`#25`), supersampling & `gl_resolution_scale` (`#26`), AMD & Linux X11/Wayland driver qualification |
 | [Renderer performance and optimization (PERF)](#renderer-performance-and-optimization) | 75% | 7 / 10 | Ironwail-style GPU lightstyles/BCn DDS, MDI/bindless/instancing/compute culling, render-thread feasibility |
 | [Bots and runtime navigation (BOT)](#bots-and-runtime-navigation) | 65% | 0 / 2 | Dated `q2re`/`q2` soak & p95 qualification records, gametype breadth (CTF, Horde, Co-op, mission packs) & Start Server bot UI |
@@ -82,14 +82,11 @@ Checkpoints, acceptance and evidence: [roadmap/games.md](roadmap/games.md).
 
 ## Quake 1 and community ecosystem
 
-Retail Quake 1 (`q1`: `id1`, `hipnotic`, `rogue`, WAD2/BSP29/`2PSB`/`BSP2`/MDL/SPR/item-BSP on OpenGL & Vulkan with live switching, 64-bit-safe QuakeC v6 VM, `.dem` record/playback, retail `.sav`, and bidirectional Protocol `15`/`.sav` interop with `QuakeSpasm-Spiked` 0.93.2) landed in `b53505f9`, `Q1-02`/`Q1-03` closed mega-map limits (`32768` dynamic edicts, `4096` precaches, chunked signon, auto-promoting Protocol `15 → 666 → 999`, `BSPX`/`LIT2`/`.ent`/external textures) and Ironwail/vkQuake visual, audio, and `72 Hz` physics parity ([record](2026-12-12-q1-megamap-and-visual-parity.md)), and `Q1-04` closed the extended QuakeC VM (`PR_EXT_QC_32BIT` FTE v7 16/32-bit `progs.dat` + extended opcodes) and community builtins (`DP_SV_ROTATINGBMODEL`, $O(\log N)$ `DP_QC_GETSURFACE`, weather/particles, strings/`sprintf`, `KRIMZON_SV_PARSECLIENTCOMMAND`, `EXT_BITSHIFT`, sandboxed `FRIK_FILE`, `pr_checkextension = 1` + truthful `checkextension`) verified live on Arcane Dimensions 1.80 (`start`, `ad_sepulcher`, `ad_azad`, `ad_tears` with `[ENGINE] Advanced Engine` and `+ Weather System enabled`) ([record](2026-12-12-q1-quakec-extensions.md)). Open: 1997 `Winquake.exe` interactive interop & full campaign sign-off, live `game <mod>` switching & Mods/Maps Browser, 2021 Remaster (`dopa`/`mg1`/MD5), and CSQC (`csprogs.dat`) + speedrun/multiplayer browser tooling.
+Retail Quake 1 (`q1`: `id1`, `hipnotic`, `rogue`, WAD2/BSP29/`2PSB`/`BSP2`/MDL/SPR/item-BSP on OpenGL & Vulkan with live switching, 64-bit-safe QuakeC v6 VM, `.dem` record/playback, retail `.sav`, and bidirectional Protocol `15`/`.sav` interop with `QuakeSpasm-Spiked` 0.93.2) landed in `b53505f9`, `Q1-02`/`Q1-03` closed mega-map limits (`32768` dynamic edicts, `4096` precaches, chunked signon, auto-promoting Protocol `15 → 666 → 999`, `BSPX`/`LIT2`/`.ent`/external textures) and Ironwail/vkQuake visual, audio, and `72 Hz` physics parity ([record](2026-12-12-q1-megamap-and-visual-parity.md)), `Q1-04` closed the extended QuakeC VM (`PR_EXT_QC_32BIT` FTE v7 16/32-bit `progs.dat` + extended opcodes), community builtins, and `effectinfo.txt` ([record](2026-12-12-q1-quakec-extensions.md)), and `Q1-05`–`Q1-07` closed live `game <mod>` switching, multi-mod stacking, `.zip`/`.pk3` archives, Mods/Maps Browsers, modern widescreen HUD & scaling, 2021 Quake Remaster parity (`q1re`, `QuakeEX.kpf`, `$qc_*` localization, `dopa`/`mg1`, live-toggleable GPU-skinned MD5 + `.lmp` glowmaps on OpenGL & Vulkan, `Q1_SVC_ACHIEVEMENT`), isolated Client-Side QuakeC (`csprogs.dat` / `EXT_CSQC` + `#232 addstat`), speedrun demo tooling (`demo_setspeed`/`pause`/`seek`/`rewind` + timer/speedo), and live NetQuake `slist` + `Q1_M_JOIN` Server Browser ([record](2026-12-12-q1-ecosystem-complete.md)). Open: 1997 `Winquake.exe` interactive interop, full campaign playthroughs, and physical audio/controller sign-off (`Q1-01`).
 
 - **Q1-01** Retail Quake 1 (`id1`, `hipnotic`, `rogue`) baseline sign-off and 1997 WinQuake interop. *P1, partial.*
-- **Q1-05** Live `game <mod>` switching, mod stacking, `.pk3`/`.zip` archives, in-game Mods/Maps Browser, and launcher catalog polish. *P2, not started.*
-- **Q1-06** Quake 1 Enhanced (2021 Remaster) content, `$qc_*` localization, `dopa`/`mg1`/Add-Ons, and optional MD5 model parity. *P2, not started.*
-- **Q1-07** Client-Side QuakeC (`csprogs.dat` / `EXT_CSQC`), speedrun demo tooling, and NetQuake multiplayer browser. *P2, not started.*
 
-Closed: Q1-02, Q1-03, Q1-04.
+Closed: Q1-02, Q1-03, Q1-04, Q1-05, Q1-06, Q1-07.
 
 Checkpoints, acceptance and evidence: [roadmap/quake1.md](roadmap/quake1.md).
 

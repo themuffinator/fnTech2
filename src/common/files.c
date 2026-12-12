@@ -31,6 +31,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/client.h"
 #include "server/server.h"
 #include "format/pak.h"
+#include "q1/q1_server.h"
 
 #include <fcntl.h>
 
@@ -3972,9 +3973,17 @@ static void fs_game_changed(cvar_t *self)
     }
 
     // otherwise, restart the filesystem
+    if (Com_GameIsQ1()) {
+        Q1_SV_PrepareGameSwitch();
+    }
+
     CL_RestartFilesystem(false);
 
     FS_AddConfigFiles(false);
+
+    if (Com_GameIsQ1()) {
+        Q1_SV_FinishGameSwitch(self->string);
+    }
 }
 
 static void list_dirs(genctx_t *ctx, const char *path)
@@ -4162,8 +4171,10 @@ void FS_Init(void)
     fs_fuzz_filter = Cvar_Get("fs_fuzz_filter", "*", 0);
 #endif
 
-    // get the game cvar and start the filesystem
-    fs_game = Cvar_Get("game", DEFGAME, CVAR_LATCH | CVAR_SERVERINFO | CVAR_NOARCHIVE);
+    // get the game cvar and start the filesystem (Q1 allows live `game <mod>` switching)
+    fs_game = Cvar_Get("game", DEFGAME,
+                       Com_GameIsQ1() ? (CVAR_SERVERINFO | CVAR_NOARCHIVE)
+                                      : (CVAR_LATCH | CVAR_SERVERINFO | CVAR_NOARCHIVE));
 
     if (com_rerelease->integer != RERELEASE_MODE_NEVER) {
         FS_FindBaseDir();

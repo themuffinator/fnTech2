@@ -187,6 +187,8 @@ enum {
     Q1_SVC_SPAWNBASELINE2   = 42,
     Q1_SVC_SPAWNSTATIC2     = 43,
     Q1_SVC_SPAWNSTATICSOUND2 = 44,
+    /* Quake 2021 Remaster / Ironwail achievement message */
+    Q1_SVC_ACHIEVEMENT      = 52,
 };
 
 /* Client -> server messages */
@@ -255,7 +257,7 @@ enum {
     Q1_STAT_TOTALMONSTERS   = 12,
     Q1_STAT_SECRETS         = 13,
     Q1_STAT_MONSTERS        = 14,
-    Q1_MAX_CL_STATS         = 32,
+    Q1_MAX_CL_STATS         = 256,
 };
 
 /* Stock Quake 1 item bitmask */

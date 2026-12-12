@@ -26,6 +26,7 @@ Copyright (C) 2026
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 #include "q1/q1_model.h"
+#include "q1/q1_wad.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -1747,6 +1748,7 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
     char base_path[MAX_QPATH];
     char mesh_path[MAX_QPATH];
     char anim_path[MAX_QPATH];
+    bool q1_adjacent = false;
 
     COM_SplitPath(model->name, model_name, sizeof(model_name), base_path, sizeof(base_path), true);
     if (Q_concat(mesh_path, sizeof(mesh_path), base_path, "md5/", model_name, ".md5mesh") >= sizeof(mesh_path) ||
@@ -1755,7 +1757,17 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
     }
 
     if (!FS_FileExists(mesh_path) || !FS_FileExists(anim_path)) {
-        return false;
+        if (!Com_GameIsQ1()) {
+            return false;
+        }
+        if (Q_concat(mesh_path, sizeof(mesh_path), base_path, model_name, ".md5mesh") >= sizeof(mesh_path) ||
+            Q_concat(anim_path, sizeof(anim_path), base_path, model_name, ".md5anim") >= sizeof(anim_path)) {
+            return false;
+        }
+        if (!FS_FileExists(mesh_path) || !FS_FileExists(anim_path)) {
+            return false;
+        }
+        q1_adjacent = true;
     }
 
     char *mesh_data = NULL;
@@ -1796,8 +1808,47 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
     uint32_t replacement_skin_count = 0;
 
     // Mirrors the GL renderer's MD5_LoadSkins: replacement skins live in an
-    // "md5/" subdirectory next to the MD2 skin files they replace.
-    if (model->md2.num_skins && model->md2.skin_names) {
+    // "md5/" subdirectory next to the MD2 skin files they replace, or as
+    // adjacent "<model>_<skin:02d>_00.lmp" files for Quake 1 Remaster MD5s.
+    if (q1_adjacent && model->md2.num_skins) {
+        replacement_skins = VK_Entity_CallocArray(model->md2.num_skins,
+                                                  sizeof(*replacement_skins),
+                                                  "Q1 MD5 replacement skins");
+        if (!replacement_skins) {
+            VK_MD5_Free(&parsed);
+            return false;
+        }
+
+        replacement_skin_count = model->md2.num_skins;
+        for (uint32_t i = 0; i < replacement_skin_count; i++) {
+            char lmp_path[MAX_QPATH];
+            Q_snprintf(lmp_path, sizeof(lmp_path), "%s%s_%02u_00.lmp", base_path, model_name, i);
+            byte *raw_lmp = NULL;
+            int raw_len = FS_LoadFile(lmp_path, (void **)&raw_lmp);
+            qhandle_t hnd = 0;
+            if (raw_lmp && raw_len >= 8) {
+                int w = 0, h = 0;
+                byte *rgba = NULL;
+                byte *glow_rgba = NULL;
+                if (Q1_DecodeLmpSkin(raw_lmp, (size_t)raw_len, &w, &h, &rgba, &glow_rgba) == Q_ERR_SUCCESS && rgba) {
+                    char regname[MAX_QPATH];
+                    Q_snprintf(regname, sizeof(regname), "*q1md5_%s_s%u", model->name, i);
+                    hnd = VK_UI_RegisterRawImage(regname, w, h, rgba, IT_SKIN, IF_REPEAT);
+                    if (hnd && glow_rgba) {
+                        VK_UI_AttachRawGlowmap(hnd, w, h, glow_rgba);
+                    }
+                    Z_Free(rgba);
+                    if (glow_rgba) {
+                        Z_Free(glow_rgba);
+                    }
+                }
+            }
+            if (raw_lmp) {
+                FS_FreeFile(raw_lmp);
+            }
+            replacement_skins[i] = hnd ? hnd : (model->md2.skins ? model->md2.skins[i] : 0);
+        }
+    } else if (model->md2.num_skins && model->md2.skin_names) {
         replacement_skins = VK_Entity_CallocArray(model->md2.num_skins,
                                                   sizeof(*replacement_skins),
                                                   "MD5 replacement skins");
@@ -8376,6 +8427,14 @@ static bool VK_Entity_BuildQ1Alias(vk_model_t *model, q1_baked_alias_t *baked)
             VectorCopy(mins, mesh->frame_bounds[f].mins);
             VectorCopy(maxs, mesh->frame_bounds[f].maxs);
         }
+    }
+
+    if (num_meshes == 1) {
+        model->type = VK_MODEL_MD2;
+        model->md2 = meshes[0];
+        free(meshes);
+        free(model_bounds);
+        return true;
     }
 
     model->type = VK_MODEL_MD3;

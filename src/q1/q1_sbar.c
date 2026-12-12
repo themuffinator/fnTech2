@@ -13,10 +13,12 @@ version.
 */
 
 #include "q1/q1_client.h"
+#include "q1/q1_loc.h"
 #include "q1/q1_server.h"
 #include "common/common.h"
 #include "common/cvar.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -176,6 +178,11 @@ void Q1_Sbar_RegisterMedia(void)
 
 static int Q1_Sbar_Scale(void)
 {
+    cvar_t *sc = Cvar_FindVar("scr_sbarscale");
+    if (sc && sc->value >= 0.5f) {
+        int custom = (int)(sc->value + 0.5f);
+        return Q_clip(custom, 1, 6);
+    }
     int sx = r_config.width / 320;
     int sy = r_config.height / 240;
     int s = (sx < sy) ? sx : sy;
@@ -344,13 +351,106 @@ static void Q1_DrawDeathmatchOverlay(int scale)
     }
 }
 
+void Q1_Sbar_DrawSpeedrunOverlays(void)
+{
+    int scale = Q1_Sbar_Scale();
+    cvar_t *show_timer = Cvar_FindVar("scr_showtimer");
+    cvar_t *show_speed = Cvar_FindVar("scr_showspeed");
+    int top_y = 8 * scale;
+
+    if (show_timer && show_timer->integer) {
+        double t = q1_cl.time;
+        if (t < 0.0) t = 0.0;
+        int mins = (int)(t / 60.0);
+        double rem = t - (double)mins * 60.0;
+        int secs = (int)rem;
+        int ms = (int)((rem - (double)secs) * 1000.0 + 0.5);
+        if (ms >= 1000) { ms -= 1000; secs++; }
+        if (secs >= 60) { secs -= 60; mins++; }
+        char tbuf[32];
+        Q_snprintf(tbuf, sizeof(tbuf), "%02d:%02d.%03d", mins, secs, ms);
+        int x = r_config.width - (int)strlen(tbuf) * 8 * scale - 8 * scale;
+        Q1_DrawScaledString(x, top_y, 0, 0, scale, tbuf, false);
+        top_y += 10 * scale;
+    }
+
+    if (show_speed && show_speed->integer) {
+        float hspeed = sqrtf(q1_cl.velocity[0] * q1_cl.velocity[0] +
+                             q1_cl.velocity[1] * q1_cl.velocity[1]);
+        char sbuf[32];
+        Q_snprintf(sbuf, sizeof(sbuf), "%4.0f ups", hspeed);
+        int x = r_config.width - (int)strlen(sbuf) * 8 * scale - 8 * scale;
+        Q1_DrawScaledString(x, top_y, 0, 0, scale, sbuf, true);
+        top_y += 10 * scale;
+    }
+
+    if (q1_cls.demoplayback && (q1_cls.demo_paused || fabsf((float)q1_cls.demo_speed - 1.0f) > 0.01f)) {
+        char dbuf[32];
+        if (q1_cls.demo_paused) {
+            Q_strlcpy(dbuf, "DEMO PAUSED", sizeof(dbuf));
+        } else {
+            Q_snprintf(dbuf, sizeof(dbuf), "DEMO %.2fx", q1_cls.demo_speed);
+        }
+        int x = r_config.width - (int)strlen(dbuf) * 8 * scale - 8 * scale;
+        Q1_DrawScaledString(x, top_y, 0, 0, scale, dbuf, true);
+    }
+}
+
+static void Q1_Sbar_DrawModernWidescreen(int scale)
+{
+    int pad = 12 * scale;
+    int y = r_config.height - 28 * scale;
+
+    /* Bottom-left: Health + Armor */
+    R_DrawFill32(pad - 4 * scale, y - 4 * scale, 196 * scale, 30 * scale, COLOR_RGBA(0, 0, 0, 128));
+    Q1_DrawFace(pad - 112 * scale, y, scale);
+    Q1_DrawNum(pad, y, 26, 0, scale, q1_cl.stats[Q1_STAT_HEALTH], 3,
+               q1_cl.stats[Q1_STAT_HEALTH] <= 25);
+
+    if (q1_cl.items & Q1_IT_INVULNERABILITY) {
+        Q1_DrawScaledPic(pad, y, 102, 0, scale, sb_face_invuln);
+        Q1_DrawNum(pad, y, 126, 0, scale, 666, 3, 1);
+    } else if (q1_cl.stats[Q1_STAT_ARMOR] > 0) {
+        if (q1_cl.items & Q1_IT_ARMOR3)      Q1_DrawScaledPic(pad, y, 102, 0, scale, sb_armor[2]);
+        else if (q1_cl.items & Q1_IT_ARMOR2) Q1_DrawScaledPic(pad, y, 102, 0, scale, sb_armor[1]);
+        else if (q1_cl.items & Q1_IT_ARMOR1) Q1_DrawScaledPic(pad, y, 102, 0, scale, sb_armor[0]);
+        Q1_DrawNum(pad, y, 126, 0, scale, q1_cl.stats[Q1_STAT_ARMOR], 3,
+                   q1_cl.stats[Q1_STAT_ARMOR] <= 25);
+    }
+
+    /* Bottom-right: Ammo + Keys/Powerups */
+    int rx = r_config.width - pad - 104 * scale;
+    R_DrawFill32(rx - 4 * scale, y - 4 * scale, 108 * scale, 30 * scale, COLOR_RGBA(0, 0, 0, 128));
+    if (q1_cl.items & Q1_IT_SHELLS)       Q1_DrawScaledPic(rx, y, 0, 0, scale, sb_ammo[0]);
+    else if (q1_cl.items & Q1_IT_NAILS)   Q1_DrawScaledPic(rx, y, 0, 0, scale, sb_ammo[1]);
+    else if (q1_cl.items & Q1_IT_ROCKETS) Q1_DrawScaledPic(rx, y, 0, 0, scale, sb_ammo[2]);
+    else if (q1_cl.items & Q1_IT_CELLS)   Q1_DrawScaledPic(rx, y, 0, 0, scale, sb_ammo[3]);
+    Q1_DrawNum(rx, y, 26, 0, scale, q1_cl.stats[Q1_STAT_AMMO], 3,
+               q1_cl.stats[Q1_STAT_AMMO] <= 10);
+
+    int kx = rx - 20 * scale;
+    for (int i = 0; i < 6; i++) {
+        if (q1_cl.items & (1 << (17 + i))) {
+            Q1_DrawScaledPic(kx, y + 4 * scale, 0, 0, scale, sb_items[i]);
+            kx -= 18 * scale;
+        }
+    }
+}
+
 void Q1_Sbar_Draw(void)
 {
+    int scale = Q1_Sbar_Scale();
+
     cvar_t *vs = Cvar_FindVar("viewsize");
     int viewsize = vs ? vs->integer : 100;
     if (viewsize >= 120) return;
 
-    int scale = Q1_Sbar_Scale();
+    cvar_t *style = Cvar_FindVar("scr_sbarstyle");
+    if (style && style->integer == 1 && !q1_cl.showscores && q1_cl.stats[Q1_STAT_HEALTH] > 0) {
+        Q1_Sbar_DrawModernWidescreen(scale);
+        return;
+    }
+
     int sbar_x = (r_config.width - 320 * scale) / 2;
     int sbar_y = r_config.height - 24 * scale;
     int ibar_y = r_config.height - 48 * scale;
@@ -492,7 +592,9 @@ void Q1_Sbar_DrawCenterPrint(void)
                 ? (int)(r_config.height * 0.35f)
                 : (r_config.height - q1_cl.center_lines * 8 * scale) / 2;
 
-    const char *start = q1_cl.centerstring;
+    char expanded[1024];
+    Q1_Loc_Expand(q1_cl.centerstring, expanded, sizeof(expanded));
+    const char *start = expanded;
     while (*start) {
         int len = 0;
         while (start[len] && start[len] != '\n' && len < 40) len++;
@@ -551,7 +653,9 @@ void Q1_Sbar_DrawFinale(void)
     if (remaining < 0) remaining = 0;
 
     int y = base_y + 56 * scale;
-    const char *start = q1_cl.centerstring;
+    char expanded[1024];
+    Q1_Loc_Expand(q1_cl.centerstring, expanded, sizeof(expanded));
+    const char *start = expanded;
     while (*start && remaining > 0) {
         int len = 0;
         while (start[len] && start[len] != '\n' && len < 40) len++;

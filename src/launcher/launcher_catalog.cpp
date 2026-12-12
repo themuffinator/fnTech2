@@ -425,8 +425,8 @@ std::vector<std::string> FindMods(const Installation &installation,
             for (unsigned seen = 0; !error && it != end && seen < 4096 && !hasContent; it.increment(error), ++seen) {
                 const stdfs::path &p = it->path();
                 if (HasExtension(p, ".pak") || HasExtension(p, ".pkz") || HasExtension(p, ".pk3") ||
-                    HasExtension(p, ".dll") || HasExtension(p, ".so") || HasExtension(p, ".dylib") ||
-                    fs::EqualsNoCase(fs::ToUtf8(p.filename()), "progs.dat")) {
+                    HasExtension(p, ".zip") || HasExtension(p, ".dll") || HasExtension(p, ".so") ||
+                    HasExtension(p, ".dylib") || fs::EqualsNoCase(fs::ToUtf8(p.filename()), "progs.dat")) {
                     hasContent = true;
                 }
             }
@@ -449,6 +449,15 @@ std::string ModDisplayName(const std::string &folder)
     if (fs::EqualsNoCase(folder, "pball")) return "Digital Paint: Paintball 2 (pball)";
     if (fs::EqualsNoCase(folder, "hipnotic")) return "Scourge of Armagon (hipnotic)";
     if (fs::EqualsNoCase(folder, "ad")) return "Arcane Dimensions (ad)";
+    if (fs::EqualsNoCase(folder, "alkaline")) return "Alkaline (alkaline)";
+    if (fs::EqualsNoCase(folder, "copper")) return "Copper (copper)";
+    if (fs::EqualsNoCase(folder, "dwell")) return "Dwell (dwell)";
+    if (fs::EqualsNoCase(folder, "quoth")) return "Quoth (quoth)";
+    if (fs::EqualsNoCase(folder, "honey")) return "Honey (honey)";
+    if (fs::EqualsNoCase(folder, "dopa")) return "Dimension of the Past (dopa)";
+    if (fs::EqualsNoCase(folder, "mg1")) return "Dimension of the Machine (mg1)";
+    if (fs::EqualsNoCase(folder, "mg3")) return "Dimension of the Machine Extras (mg3)";
+    if (fs::EqualsNoCase(folder, "slayers")) return "Slayers Testaments (slayers)";
     return folder;
 }
 

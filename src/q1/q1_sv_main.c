@@ -14,12 +14,16 @@ version.
 
 #include "q1/q1_server.h"
 #include "q1/q1_client.h"
+#include "q1/q1_effectinfo.h"
+#include "q1/q1_loc.h"
 #include "common/cmd.h"
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
 #include "common/game_profile.h"
+#include "common/intreadwrite.h"
 #include "common/math.h"
+#include "common/prompt.h"
 #include "common/zone.h"
 
 #include <math.h>
@@ -892,6 +896,27 @@ static bool Q1_SV_SendClientDatagram(q1_client_t *client)
     Q1_MSG_WriteFloat(&msg, (float)q1_sv.time);
 
     Q1_SV_WriteClientdataToMessage(client->edict, &msg);
+
+    /* Emit custom CSQC stats (addstat #232) on FitzQuake 666 / RMQ 999 */
+    if (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE && client->edict && q1_pr.progs) {
+        const float *ef = (const float *)&client->edict->v;
+        for (int s = 32; s < Q1_MAX_CL_STATS; s++) {
+            const q1_custom_stat_t *cs = &q1_sv.custom_stats[s];
+            if (cs->type != 2 && cs->type != 8) continue;
+            if (cs->field_ofs < 0 || cs->field_ofs >= q1_pr.progs->entityfields) continue;
+            int val = (int)ef[cs->field_ofs];
+            if (!client->custom_stats_init || client->last_custom_stats[s] != val) {
+                if (msg.cursize + 6 < msg.maxsize) {
+                    SZ_WriteByte(&msg, Q1_SVC_UPDATESTAT);
+                    SZ_WriteByte(&msg, s);
+                    SZ_WriteLong(&msg, val);
+                    client->last_custom_stats[s] = val;
+                }
+            }
+        }
+        client->custom_stats_init = true;
+    }
+
     Q1_SV_WriteEntitiesToClient(client->edict, &msg);
 
     if (msg.cursize + q1_sv.datagram.cursize < msg.maxsize) {
@@ -1547,6 +1572,8 @@ bool Q1_SV_SpawnServer(const char *mapname)
     }
 
     // Clear collision world and set world precache slots
+    Q1_EffectInfo_LoadFromVFS();
+    Q1_Loc_LoadFromVFS();
     Q1_SV_ClearWorld();
     Q_strlcpy(q1_sv.model_precache[0], "", sizeof(q1_sv.model_precache[0]));
     Q_strlcpy(q1_sv.sound_precache[0], "", sizeof(q1_sv.sound_precache[0]));
@@ -1641,6 +1668,8 @@ void Q1_SV_Shutdown(bool crash)
     Q1_SV_ResetSignon();
     Z_Freep(&q1_sv.edicts);
     Q1_PR_Shutdown();
+    Q1_EffectInfo_Clear();
+    Q1_Loc_Clear();
     memset(&q1_sv, 0, sizeof(q1_sv));
 
     if (q1_svs.clients) {
@@ -1914,9 +1943,159 @@ static void Q1_Cmd_EdictCount_f(void)
                q1_sv.num_edicts, active, models, solid, step);
 }
 
+bool Q1_BSP_ReadTitleFromVFS(const char *map_bare, char *out_title, size_t out_sz)
+{
+    if (!out_title || !out_sz) return false;
+    out_title[0] = '\0';
+    if (!map_bare || !map_bare[0]) return false;
+
+    char path[MAX_QPATH];
+    Q_snprintf(path, sizeof(path), "maps/%s.bsp", map_bare);
+    qhandle_t f = 0;
+    int64_t flen = FS_OpenFile(path, &f, FS_MODE_READ);
+    if (flen < 12 || !f) {
+        if (f) FS_CloseFile(f);
+        return false;
+    }
+
+    byte hdr[12];
+    if (FS_Read(hdr, sizeof(hdr), f) != (int)sizeof(hdr)) {
+        FS_CloseFile(f);
+        return false;
+    }
+    uint32_t ver = RL32(hdr + 0);
+    uint32_t ent_ofs = RL32(hdr + 4);
+    uint32_t ent_len = RL32(hdr + 8);
+    if ((ver != Q1_BSPVERSION && ver != Q1_BSP2VERSION_2PSB && ver != Q1_BSP2VERSION_BSP2) ||
+        ent_len == 0 || (int64_t)ent_ofs + (int64_t)ent_len > flen) {
+        FS_CloseFile(f);
+        return false;
+    }
+
+    size_t read_sz = min((size_t)ent_len, (size_t)4095);
+    char *ebuf = Z_Malloc(read_sz + 1);
+    if (FS_Seek(f, (int64_t)ent_ofs, SEEK_SET) != 0 || FS_Read(ebuf, read_sz, f) != (int)read_sz) {
+        Z_Free(ebuf);
+        FS_CloseFile(f);
+        return false;
+    }
+    ebuf[read_sz] = '\0';
+    FS_CloseFile(f);
+
+    /* Extract "message" value from first (worldspawn) entity block */
+    char *end_brace = strchr(ebuf, '}');
+    if (end_brace) *end_brace = '\0';
+    const char *p = ebuf;
+    bool found = false;
+    while (*p) {
+        while (*p && *p != '"') p++;
+        if (!*p) break;
+        p++;
+        const char *ks = p;
+        while (*p && *p != '"') p++;
+        size_t kl = (size_t)(p - ks);
+        if (*p == '"') p++;
+        while (*p && *p != '"') p++;
+        if (!*p) break;
+        p++;
+        const char *vs = p;
+        while (*p && *p != '"') p++;
+        size_t vl = (size_t)(p - vs);
+        if (*p == '"') p++;
+
+        if (kl == 7 && !Q_strncasecmp(ks, "message", 7)) {
+            char raw[256];
+            size_t copy_n = min(vl, sizeof(raw) - 1);
+            memcpy(raw, vs, copy_n);
+            raw[copy_n] = '\0';
+            Q1_Loc_Expand(raw, out_title, out_sz);
+            /* Trim trailing newlines/spaces */
+            size_t ol = strlen(out_title);
+            while (ol > 0 && (out_title[ol - 1] == '\n' || out_title[ol - 1] == '\r' || out_title[ol - 1] == ' ')) {
+                out_title[--ol] = '\0';
+            }
+            found = (ol > 0);
+            break;
+        }
+    }
+
+    Z_Free(ebuf);
+    return found;
+}
+
+void Q1_SV_PrepareGameSwitch(void)
+{
+#if USE_CLIENT
+    if (!COM_DEDICATED) {
+        Q1_CL_Disconnect();
+        Q1_Wad_ShutdownDefault();
+    }
+#endif
+    Q1_SV_Shutdown(false);
+    Q1_EffectInfo_Clear();
+    Q1_Loc_Clear();
+}
+
+void Q1_SV_FinishGameSwitch(const char *mod_name)
+{
+    const char *m = (mod_name && mod_name[0]) ? mod_name : "id1";
+    if (q1_hipnotic) {
+        Cvar_SetByVar(q1_hipnotic, !Q_stricmp(m, "hipnotic") ? "1" : "0", FROM_CODE);
+    }
+    if (q1_rogue) {
+        Cvar_SetByVar(q1_rogue, !Q_stricmp(m, "rogue") ? "1" : "0", FROM_CODE);
+    }
+    Q1_EffectInfo_LoadFromVFS();
+    Q1_Loc_LoadFromVFS();
+#if USE_CLIENT
+    if (!COM_DEDICATED) {
+        Q1_CL_OnGameChanged();
+    }
+#endif
+    Com_Printf("Quake 1 active mod switched to '%s'.\n", m);
+}
+
+static void Q1_Map_c(genctx_t *ctx, int argnum)
+{
+    if (argnum == 1) {
+        FS_File_g("maps", ".bsp", FS_SEARCH_STRIPEXT, ctx);
+    }
+}
+
+static void Q1_Cmd_Maps_f(void)
+{
+    int count = 0;
+    void **list = FS_ListFiles("maps", ".bsp", FS_SEARCH_STRIPEXT, &count);
+    if (!list || count <= 0) {
+        Com_Printf("No maps found in mounted search paths.\n");
+        if (list) FS_FreeList(list);
+        return;
+    }
+
+    const char *filter = (Cmd_Argc() >= 2) ? Cmd_Argv(1) : NULL;
+    int shown = 0;
+    Com_Printf("Mounted Quake 1 maps (active mod: %s):\n",
+               (fs_game && fs_game->string[0]) ? fs_game->string : "id1");
+    for (int i = 0; i < count; i++) {
+        const char *name = (const char *)list[i];
+        if (!name || !Q_strncasecmp(name, "b_", 2)) continue;
+        if (filter && filter[0] && !Q_stristr(name, filter)) continue;
+        char title[128];
+        if (Q1_BSP_ReadTitleFromVFS(name, title, sizeof(title))) {
+            Com_Printf("  %-24s %s\n", name, title);
+        } else {
+            Com_Printf("  %s\n", name);
+        }
+        shown++;
+    }
+    Com_Printf("(%d maps listed)\n", shown);
+    FS_FreeList(list);
+}
+
 static const cmdreg_t q1_sv_cmds[] = {
-    { "map",        Q1_Cmd_Map_f },
-    { "changelevel", Q1_Cmd_Changelevel_f },
+    { "map",        Q1_Cmd_Map_f,         Q1_Map_c },
+    { "changelevel", Q1_Cmd_Changelevel_f, Q1_Map_c },
+    { "maps",       Q1_Cmd_Maps_f },
     { "restart",    Q1_Cmd_Restart_f },
     { "save",       Q1_Cmd_Save_f },
     { "load",       Q1_Cmd_Load_f },

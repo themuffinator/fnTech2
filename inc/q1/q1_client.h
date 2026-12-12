@@ -127,6 +127,10 @@ typedef struct {
     float               ramp;
     double              die;
     q1_ptype_t          type;
+    bool                use_rgba;
+    uint32_t            rgba;
+    float               alpha;
+    float               scale;
 } q1_particle_t;
 
 typedef struct {
@@ -149,6 +153,11 @@ typedef struct {
 } q1_fog_state_t;
 
 typedef struct {
+    int64_t             file_offset;
+    double              time;
+} q1_demo_frame_index_t;
+
+typedef struct {
     q1_cactive_t        state;
     char                spawnparms[Q1_MAX_MSGLEN];
 
@@ -162,6 +171,16 @@ typedef struct {
     int                 td_lastframe;
     int                 td_startframe;
     double              td_starttime;
+
+    /* Speedrun demo playback tooling (Q1-07) */
+    double              demo_speed;
+    bool                demo_paused;
+    int64_t             demo_data_offset;
+    double              demo_start_time;
+    double              demo_end_time;
+    q1_demo_frame_index_t *demo_frames;
+    int                 demo_frame_count;
+    int                 demo_frame_cap;
 
     int                 signon;
     q1_qsocket_t        *netcon;
@@ -299,6 +318,7 @@ void Q1_CL_Init(void);
 void Q1_CL_Shutdown(void);
 void Q1_CL_Frame(double frametime);
 void Q1_CL_RegisterMedia(void);
+void Q1_CL_OnGameChanged(void);
 void Q1_CL_Disconnect(void);
 void Q1_CL_EstablishConnection(const char *host);
 bool Q1_CL_IsConnected(void);
@@ -320,6 +340,8 @@ void Q1_CL_RecordDemo(const char *name, const char *mapname, int track);
 void Q1_CL_StopDemo(void);
 void Q1_CL_WriteDemoMessage(const sizebuf_t *msg);
 void Q1_CL_FinishTimeDemo(void);
+bool Q1_CL_DemoSeek(double target_time);
+bool Q1_CL_DemoRewind(double delta_seconds);
 void Q1_CL_CenterPrint(const char *str);
 void Q1_CL_AddStuffText(const char *text);
 void Q1_CL_ReloadMapMedia(void);
@@ -363,6 +385,7 @@ void Q1_CL_InvalidatePlayerSkin(int slot);
 void Q1_Sbar_Init(void);
 void Q1_Sbar_RegisterMedia(void);
 void Q1_Sbar_Draw(void);
+void Q1_Sbar_DrawSpeedrunOverlays(void);
 void Q1_Sbar_DrawCenterPrint(void);
 void Q1_Sbar_DrawIntermission(void);
 void Q1_Sbar_DrawFinale(void);

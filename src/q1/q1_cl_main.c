@@ -13,14 +13,19 @@ version.
 */
 
 #include "q1/q1_client.h"
+#include "q1/q1_csqc.h"
+#include "q1/q1_effectinfo.h"
+#include "q1/q1_loc.h"
 #include "q1/q1_model.h"
 #include "q1/q1_server.h"
+#include "q1/q1_slist.h"
 #include "client/client.h"
 #include "client/sound/sound.h"
 #include "common/cmd.h"
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
+#include "common/intreadwrite.h"
 #include "common/math.h"
 #include "common/zone.h"
 #include "system/system.h"
@@ -72,8 +77,12 @@ static cvar_t      *q1_ambient_fade;
 static cvar_t      *q1_r_part_rain;
 static cvar_t      *q1_bgmvolume;
 static cvar_t      *q1_scr_sbaralpha;
+static cvar_t      *q1_scr_conscale;
+static cvar_t      *q1_r_md5;
 static bool         q1_cd_enabled = true;
 static bool         q1_viewer_underwater = false;
+
+static void Q1_MD5_Changed(cvar_t *self);
 
 q1_cl_entity_t *Q1_CL_EnsureEntity(int num)
 {
@@ -381,11 +390,28 @@ void Q1_CL_RegisterMedia(void)
 
     Q1_Sbar_RegisterMedia();
     Q1_Menu_RegisterMedia();
+    Q1_CSQC_InvalidatePics();
+    if (q1_r_md5) {
+        Q1_MD5_Changed(q1_r_md5);
+    }
 
     /* If we are currently in a map (e.g. after OpenGL <-> Vulkan live switch), reload map models */
     if (q1_cls.state == Q1_CA_CONNECTED && q1_cl.model_names[1][0]) {
         Q1_CL_ReloadMapMedia();
     }
+}
+
+void Q1_CL_OnGameChanged(void)
+{
+    if (!q1_cl_initialized || COM_DEDICATED) return;
+
+    Q1_Wad_ShutdownDefault();
+    Q1_Palette_Load();
+    Q1_Wad_InitDefault();
+    Q1_EffectInfo_LoadFromVFS();
+    Q1_Loc_LoadFromVFS();
+    Q1_CL_RegisterMedia();
+    OGG_LoadTrackList();
 }
 
 void Q1_CL_InvalidatePlayerSkin(int slot)
@@ -408,16 +434,44 @@ static qhandle_t Q1_CL_GetPlayerSkin(int slot, int skin_index)
     int bottom = colors & 15;
     int w = 0, h = 0;
     byte *rgba = NULL;
-    if (!Q1_BuildTranslatedPlayerSkin(top, bottom, &w, &h, &rgba)) {
+    bool built_md5_skin = false;
+    if (q1_r_md5 && q1_r_md5->integer &&
+        FS_FileExists("progs/player.md5mesh") && FS_FileExists("progs/player_00_00.lmp")) {
+        byte *raw = NULL;
+        int len = FS_LoadFile("progs/player_00_00.lmp", (void **)&raw);
+        if (raw && len >= 8) {
+            uint32_t lw = RL32(raw);
+            uint32_t lh = RL32(raw + 4);
+            if (lw >= 1 && lw <= 4096 && lh >= 1 && lh <= 4096 &&
+                8ULL + (uint64_t)lw * (uint64_t)lh <= (uint64_t)len) {
+                byte map[256];
+                Q1_BuildPlayerColorMap(map, top, bottom);
+                size_t pixels = (size_t)lw * (size_t)lh;
+                byte *translated = Z_Malloc(pixels);
+                for (size_t p = 0; p < pixels; p++) {
+                    translated[p] = map[raw[8 + p]];
+                }
+                rgba = Z_Malloc(pixels * 4);
+                Q1_UnpackIndexedRGBA(translated, (int)lw, (int)lh, false, false, rgba, NULL);
+                Z_Free(translated);
+                w = (int)lw;
+                h = (int)lh;
+                built_md5_skin = true;
+            }
+        }
+        if (raw) {
+            FS_FreeFile(raw);
+        }
+    }
+    if (!built_md5_skin && !Q1_BuildTranslatedPlayerSkin(top, bottom, &w, &h, &rgba)) {
         return 0;
     }
 
     char regname[64];
-    Q_snprintf(regname, sizeof(regname), "*q1player/%d", slot);
+    Q_snprintf(regname, sizeof(regname), "*q1player/%d_%s", slot, built_md5_skin ? "md5" : "mdl");
+    sc->translated_skin = R_RegisterRawImage(regname, w, h, rgba, IT_SKIN, IF_NOSCRAP);
     if (sc->translated_skin) {
         R_UpdateImageRGBA(sc->translated_skin, w, h, rgba);
-    } else {
-        sc->translated_skin = R_RegisterRawImage(regname, w, h, rgba, IT_SKIN, IF_NOSCRAP);
     }
     Z_Free(rgba);
     sc->translated_colors = colors;
@@ -799,9 +853,70 @@ void Q1_CL_CustomFlash(const vec3_t org, float radius, float lifetime, const vec
     }
 }
 
+static void Q1_CL_SpawnEffectStage(const q1_effect_stage_t *st, const vec3_t org, const vec3_t vel, int mult)
+{
+    if (!st || st->type == Q1_EFF_TYPE_DECAL) {
+        return;
+    }
+    if (st->light_radius > 1.0f) {
+        q1_dlight_t *dl = Q1_CL_AllocDlight(0);
+        if (dl) {
+            VectorAdd(org, st->origin_offset, dl->origin);
+            dl->radius = st->light_radius;
+            dl->decay = (st->light_radius_fade > 0.0f) ? st->light_radius_fade : (st->light_radius * 2.0f);
+            dl->die = q1_cl.time + (dl->decay > 1.0f ? (double)(dl->radius / dl->decay) : 0.35);
+            VectorCopy(st->light_color, dl->color);
+            if (dl->color[0] <= 0.0f && dl->color[1] <= 0.0f && dl->color[2] <= 0.0f) {
+                VectorSet(dl->color, 1.0f, 0.85f, 0.65f);
+            }
+        }
+    }
+
+    float fcount = st->count_abs + st->count * (float)max(mult, 1);
+    int n = Q_clip((int)(fcount + 0.5f), 0, 96);
+    for (int i = 0; i < n; i++) {
+        q1_particle_t *p = Q1_AllocParticle();
+        float frac = (float)(rand() & 255) / 255.0f;
+        byte r = (byte)Q_clip((int)(st->color_min[0] + frac * (float)(st->color_max[0] - st->color_min[0])), 0, 255);
+        byte g = (byte)Q_clip((int)(st->color_min[1] + frac * (float)(st->color_max[1] - st->color_min[1])), 0, 255);
+        byte b = (byte)Q_clip((int)(st->color_min[2] + frac * (float)(st->color_max[2] - st->color_min[2])), 0, 255);
+        float a_val = st->alpha_min + frac * (st->alpha_max - st->alpha_min);
+        float a_norm = Q_clipf(a_val / 255.0f, 0.15f, 1.0f);
+        float life = (st->alpha_fade > 1.0f) ? (a_val / st->alpha_fade) : 0.5f;
+        life = Q_clipf(life, 0.08f, 3.0f);
+
+        p->use_rgba = true;
+        p->rgba = COLOR_RGBA(r, g, b, 255).u32;
+        p->alpha = a_norm;
+        p->scale = Q_clipf(0.5f * (st->size_min + st->size_max) * 0.35f, 0.4f, 2.5f);
+        p->die = q1_cl.time + (double)life;
+        if (st->gravity > 0.25f)       p->type = Q1_PT_GRAV;
+        else if (st->gravity > 0.01f)  p->type = Q1_PT_SLOWGRAV;
+        else                           p->type = Q1_PT_STATIC;
+
+        for (int j = 0; j < 3; j++) {
+            float oj = ((float)(rand() & 255) / 127.5f - 1.0f) * st->origin_jitter[j];
+            float vj = ((float)(rand() & 255) / 127.5f - 1.0f) * st->velocity_jitter[j];
+            p->org[j] = org[j] + st->origin_offset[j] + oj;
+            p->vel[j] = vel[j] * st->velocity_multiplier + st->velocity_offset[j] + vj;
+        }
+    }
+}
+
 void Q1_CL_PointParticles(int effectnum, const vec3_t org, const vec3_t vel, int count)
 {
-    /* Map deterministic effect index to Q1 palette color ramp for clean visual feedback */
+    const q1_effect_def_t *def = Q1_EffectInfo_Get(effectnum);
+    if (def && def->first_stage >= 0) {
+        for (int si = def->first_stage; si >= 0; ) {
+            const q1_effect_stage_t *st = Q1_EffectInfo_GetStage(si);
+            if (!st) break;
+            Q1_CL_SpawnEffectStage(st, org, vel, count);
+            si = st->next_stage;
+        }
+        return;
+    }
+
+    /* Fallback deterministic palette mapping when effectinfo.txt has no matching entry */
     static const int eff_colors[16] = {
         73, 232, 208, 67, 192, 226, 107, 145, 111, 240, 210, 52, 88, 176, 12, 244
     };
@@ -811,6 +926,24 @@ void Q1_CL_PointParticles(int effectnum, const vec3_t org, const vec3_t vel, int
 
 void Q1_CL_TrailParticles(int effectnum, const vec3_t start, const vec3_t end)
 {
+    const q1_effect_def_t *def = Q1_EffectInfo_Get(effectnum);
+    if (def && def->first_stage >= 0) {
+        vec3_t delta, pos;
+        VectorSubtract(end, start, delta);
+        float len = VectorNormalize(delta);
+        float spacing = 8.0f;
+        const q1_effect_stage_t *st0 = Q1_EffectInfo_GetStage(def->first_stage);
+        if (st0 && st0->trail_spacing > 1.0f) {
+            spacing = st0->trail_spacing;
+        }
+        int steps = Q_clip((int)(len / spacing), 1, 24);
+        for (int s = 0; s < steps; s++) {
+            float t = (float)s / (float)steps;
+            VectorMA(start, t * len, delta, pos);
+            Q1_CL_PointParticles(effectnum, pos, vec3_origin, 1);
+        }
+        return;
+    }
     Q1_CL_RocketTrail(start, end, effectnum % 7);
 }
 
@@ -1633,12 +1766,19 @@ void Q1_CL_RenderScene(void)
         particle_t *rp = &r_parts[num_parts++];
         memset(rp, 0, sizeof(*rp));
         VectorCopy(p->org, rp->origin);
-        int ci = Q_clip((int)p->color, 0, 255);
-        rp->color = -1; /* Use RGBA directly from Q1 palette */
-        rp->rgba.u32 = pal[ci];
-        rp->alpha = 1.0f;
-        rp->scale = 1.25f;
-        rp->brightness = (ci >= 224) ? 1.5f : 1.0f;
+        rp->color = -1; /* Use RGBA directly */
+        if (p->use_rgba) {
+            rp->rgba.u32 = p->rgba;
+            rp->alpha = (p->alpha > 0.0f) ? p->alpha : 1.0f;
+            rp->scale = (p->scale > 0.0f) ? p->scale : 1.0f;
+            rp->brightness = 1.25f;
+        } else {
+            int ci = Q_clip((int)p->color, 0, 255);
+            rp->rgba.u32 = pal[ci];
+            rp->alpha = 1.0f;
+            rp->scale = 1.25f;
+            rp->brightness = (ci >= 224) ? 1.5f : 1.0f;
+        }
     }
 
     /* Compute viewport height respecting Q1 viewsize & Status Bar */
@@ -1709,8 +1849,15 @@ void Q1_CL_Draw2D(void)
     } else if (q1_cl.intermission >= 2) {
         Q1_Sbar_DrawFinale();
     } else {
+        bool draw_engine_sbar = true;
+        bool draw_crosshair = true;
+        if (Q1_CSQC_IsActive()) {
+            Q1_CSQC_UpdateView(r_config.width, r_config.height, !Q1_Menu_IsOpen(),
+                               &draw_engine_sbar, &draw_crosshair);
+        }
+
         /* Draw optional crosshair */
-        if (q1_crosshair && q1_crosshair->integer && !Q1_Menu_IsOpen()) {
+        if (draw_crosshair && q1_crosshair && q1_crosshair->integer && !Q1_Menu_IsOpen()) {
             qhandle_t font = Q1_GetConcharsFont();
             if (font) {
                 int scale = max(1, r_config.height / 360);
@@ -1719,7 +1866,10 @@ void Q1_CL_Draw2D(void)
                 R_DrawStretchChar(cx, cy, 8 * scale, 8 * scale, 0, '+', COLOR_WHITE, font);
             }
         }
-        Q1_Sbar_Draw();
+        if (draw_engine_sbar) {
+            Q1_Sbar_Draw();
+        }
+        Q1_Sbar_DrawSpeedrunOverlays();
         Q1_Sbar_DrawCenterPrint();
     }
 
@@ -1812,6 +1962,8 @@ void Q1_CL_Frame(double frametime)
     if (frametime > 0.1) frametime = 0.1;
     if (frametime < 0.0) frametime = 0.0;
 
+    Q1_SList_Poll();
+
     if (q1_cls.state == Q1_CA_CONNECTED) {
         Q1_CL_ReadFromServer();
         if (q1_stuff_cmdbuf.cursize > 0) {
@@ -1820,14 +1972,23 @@ void Q1_CL_Frame(double frametime)
     }
 
     if (q1_cls.state == Q1_CA_CONNECTED && q1_cls.signon == Q1_SIGNONS) {
+        double dt = frametime;
+        if (q1_cls.demoplayback) {
+            if (q1_cls.demo_paused) {
+                dt = 0.0;
+            } else {
+                double spd = (q1_cls.demo_speed > 0.0) ? q1_cls.demo_speed : 1.0;
+                dt = frametime * Q_clipf((float)spd, 0.05f, 16.0f);
+            }
+        }
         q1_cl.oldtime = q1_cl.time;
         if (!q1_cl.paused) {
-            q1_cl.time += frametime;
+            q1_cl.time += dt;
         }
 
         float frac = Q1_CL_LerpPoint();
         Q1_CL_RelinkEntities(frac);
-        Q1_CL_UpdateParticlesAndEffects(frametime);
+        Q1_CL_UpdateParticlesAndEffects(dt);
         Q1_CL_CalcViewValues();
         Q1_CL_SendMove();
     } else if (q1_cls.state == Q1_CA_CONNECTED) {
@@ -2074,7 +2235,18 @@ static void Q1_BgmVolume_Changed(cvar_t *self)
 
 static void Q1_LiquidAlpha_Changed(cvar_t *self)
 {
-    (void)self;
+    static float prev_vals[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    int idx = -1;
+    if (self == q1_r_wateralpha)      idx = 0;
+    else if (self == q1_r_lavaalpha)  idx = 1;
+    else if (self == q1_r_slimealpha) idx = 2;
+    else if (self == q1_r_telealpha)  idx = 3;
+    if (idx >= 0) {
+        if (fabsf(self->value - prev_vals[idx]) < 1e-4f) {
+            return;
+        }
+        prev_vals[idx] = self->value;
+    }
     if (q1_cls.state == Q1_CA_CONNECTED && q1_cl.model_names[1][0]) {
         Q1_CL_ReloadMapMedia();
     }
@@ -2112,6 +2284,97 @@ static void Q1_RenderScale_Changed(cvar_t *self)
     }
 }
 
+static void Q1_ConScale_Changed(cvar_t *self)
+{
+    if (!self) return;
+    float sc = self->value;
+    if (sc <= 0.0f) {
+        Cvar_Set("con_scale", "0");
+    } else {
+        Cvar_Set("con_scale", va("%.3f", Q_clipf(sc, 0.5f, 8.0f)));
+    }
+}
+
+static void Q1_MD5_Changed(cvar_t *self)
+{
+    if (!self) return;
+    const char *v = self->integer ? "1" : "0";
+    if (Cvar_FindVar("gl_md5_use")) {
+        Cvar_Set("gl_md5_use", v);
+    }
+    if (Cvar_FindVar("vk_md5_use")) {
+        Cvar_Set("vk_md5_use", v);
+    }
+    for (int i = 0; i < Q1_MAX_SCOREBOARD; i++) {
+        Q1_CL_InvalidatePlayerSkin(i);
+    }
+}
+
+static void Q1_DemoSetSpeed_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Com_Printf("demo_setspeed: current speed is %.2fx (usage: demo_setspeed <0.05..16.0>)\n",
+                   q1_cls.demo_speed > 0.0 ? q1_cls.demo_speed : 1.0);
+        return;
+    }
+    double spd = atof(Cmd_Argv(1));
+    if (spd < 0.05) spd = 0.05;
+    if (spd > 16.0) spd = 16.0;
+    q1_cls.demo_speed = spd;
+    Com_Printf("Demo playback speed set to %.2fx\n", spd);
+}
+
+static void Q1_DemoPause_f(void)
+{
+    if (!q1_cls.demoplayback) {
+        Com_Printf("Not playing a demo.\n");
+        return;
+    }
+    q1_cls.demo_paused = !q1_cls.demo_paused;
+    Com_Printf("Demo playback %s.\n", q1_cls.demo_paused ? "paused" : "resumed");
+}
+
+static void Q1_DemoSeek_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Usage: demo_seek <seconds> (current %.2fs / end %.2fs)\n",
+                   q1_cl.time, q1_cls.demo_end_time);
+        return;
+    }
+    double target = atof(Cmd_Argv(1));
+    if (Q1_CL_DemoSeek(target)) {
+        Com_Printf("Demo seeked to %.2fs.\n", q1_cl.time);
+    }
+}
+
+static void Q1_DemoRewind_f(void)
+{
+    double delta = (Cmd_Argc() >= 2) ? atof(Cmd_Argv(1)) : 5.0;
+    if (Q1_CL_DemoRewind(delta)) {
+        Com_Printf("Demo rewound to %.2fs.\n", q1_cl.time);
+    }
+}
+
+static void Q1_SList_f(void)
+{
+    bool query_lan = true;
+    bool query_master = false;
+    if (Cmd_Argc() >= 2) {
+        const char *mode = Cmd_Argv(1);
+        if (!Q_stricmp(mode, "internet") || !Q_stricmp(mode, "master")) {
+            query_lan = false;
+            query_master = true;
+        } else if (!Q_stricmp(mode, "all")) {
+            query_lan = true;
+            query_master = true;
+        }
+    }
+    Com_Printf("Searching for Quake servers (%s)...\n",
+               (query_lan && query_master) ? "LAN + master" : (query_master ? "master" : "LAN"));
+    Q1_SList_SetConsolePrint(true);
+    Q1_SList_Refresh(query_lan, query_master);
+}
+
 static void Q1_MenuMain_f(void)         { Q1_Menu_Open(0); }
 static void Q1_MenuSinglePlayer_f(void) { Q1_Menu_Open(1); }
 static void Q1_MenuLoad_f(void)         { Q1_Menu_Open(2); }
@@ -2123,6 +2386,9 @@ static void Q1_MenuKeys_f(void)         { Q1_Menu_Open(7); }
 static void Q1_MenuVideo_f(void)        { Q1_Menu_Open(8); }
 static void Q1_MenuHelp_f(void)         { Q1_Menu_Open(9); }
 static void Q1_MenuQuit_f(void)         { Q1_Menu_Open(10); }
+static void Q1_MenuJoin_f(void)         { Q1_Menu_Open(11); }
+static void Q1_MenuMods_f(void)         { Q1_Menu_Open(13); }
+static void Q1_MenuMaps_f(void)         { Q1_Menu_Open(14); }
 static void Q1_ToggleMenu_f(void)
 {
     if (Q1_Menu_IsOpen()) Q1_Menu_Close();
@@ -2172,9 +2438,18 @@ void Q1_CL_Init(void)
     Cvar_Get("showpause", "1", 0);
     Cvar_Get("scr_conspeed", "300", 0);
     Cvar_Get("scr_centertime", "2", 0);
-    Cvar_Get("scr_conscale", "1", 0);
-    Cvar_Get("scr_menuscale", "1", 0);
-    Cvar_Get("scr_sbarscale", "1", 0);
+    q1_scr_conscale    = Cvar_Get("scr_conscale", "0", CVAR_ARCHIVE);
+    q1_scr_conscale->changed = Q1_ConScale_Changed;
+    Cvar_Get("scr_menuscale", "0", CVAR_ARCHIVE);
+    Cvar_Get("scr_sbarscale", "0", CVAR_ARCHIVE);
+    Cvar_Get("scr_sbarstyle", "0", CVAR_ARCHIVE);
+    Cvar_Get("scr_showspeed", "0", CVAR_ARCHIVE);
+    Cvar_Get("scr_showtimer", "0", CVAR_ARCHIVE);
+    q1_r_md5           = Cvar_Get("r_q1_md5", "1", CVAR_ARCHIVE);
+    q1_r_md5->changed  = Q1_MD5_Changed;
+    Q1_MD5_Changed(q1_r_md5);
+    Cvar_Get("cl_q1_master", "dpmaster.deathmask.net", CVAR_ARCHIVE);
+    Cvar_Get("cl_nocsqc", "0", CVAR_ARCHIVE);
     q1_scr_sbaralpha   = Cvar_Get("scr_sbaralpha", "1", CVAR_ARCHIVE);
     q1_gl_overbright   = Cvar_Get("gl_overbright", "1", CVAR_ARCHIVE);
     q1_gl_overbright->changed = Q1_Overbright_Changed;
@@ -2232,6 +2507,12 @@ void Q1_CL_Init(void)
     Cmd_AddCommand("stop", Q1_Stop_f);
     Cmd_AddCommand("startdemos", Q1_StartDemos_f);
     Cmd_AddCommand("demos", Q1_Demos_f);
+    Cmd_AddCommand("demo_setspeed", Q1_DemoSetSpeed_f);
+    Cmd_AddCommand("demo_pause", Q1_DemoPause_f);
+    Cmd_AddCommand("demo_togglepause", Q1_DemoPause_f);
+    Cmd_AddCommand("demo_seek", Q1_DemoSeek_f);
+    Cmd_AddCommand("demo_rewind", Q1_DemoRewind_f);
+    Cmd_AddCommand("slist", Q1_SList_f);
     Cmd_AddCommand("bf", Q1_Bf_f);
     Cmd_AddCommand("v_cshift", Q1_VCshift_f);
     Cmd_AddCommand("+showscores", Q1_ShowScoresDown_f);
@@ -2257,10 +2538,16 @@ void Q1_CL_Init(void)
     Cmd_AddCommand("menu_keys", Q1_MenuKeys_f);
     Cmd_AddCommand("menu_video", Q1_MenuVideo_f);
     Cmd_AddCommand("menu_quit", Q1_MenuQuit_f);
+    Cmd_AddCommand("menu_join", Q1_MenuJoin_f);
+    Cmd_AddCommand("menu_mods", Q1_MenuMods_f);
+    Cmd_AddCommand("menu_maps", Q1_MenuMaps_f);
     Cmd_AddCommand("togglemenu", Q1_ToggleMenu_f);
 
     Q1_Sbar_Init();
     Q1_Menu_Init();
+    Q1_SList_Init();
+    Q1_EffectInfo_LoadFromVFS();
+    Q1_Loc_LoadFromVFS();
     Q1_CL_RegisterMedia();
 
     q1_cl_initialized = true;
@@ -2271,6 +2558,8 @@ void Q1_CL_Shutdown(void)
     if (!q1_cl_initialized) return;
 
     Q1_CL_Disconnect();
+    Q1_CSQC_Shutdown();
+    Q1_SList_Shutdown();
     Q1_Wad_ShutdownDefault();
     q1_cl_initialized = false;
 }

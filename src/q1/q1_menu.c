@@ -14,6 +14,7 @@ version.
 
 #include "q1/q1_client.h"
 #include "q1/q1_server.h"
+#include "q1/q1_slist.h"
 #include "client/client.h"
 #include "client/keys.h"
 #include "client/sound/sound.h"
@@ -27,6 +28,14 @@ version.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <dirent.h>
+#include <sys/stat.h>
+#endif
 
 typedef enum {
     Q1_M_NONE = -1,
@@ -42,10 +51,25 @@ typedef enum {
     Q1_M_HELP = 9,
     Q1_M_QUIT = 10,
     Q1_M_JOIN = 11,
-    Q1_M_NEWGAME_MP = 12
+    Q1_M_NEWGAME_MP = 12,
+    Q1_M_MODS = 13,
+    Q1_M_MAPS = 14
 } q1_menu_state_t;
 
-#define Q1_MAX_SAVEGAMES 12
+#define Q1_MAX_SAVEGAMES    12
+#define Q1_MAX_BROWSER_MODS 64
+#define Q1_MAX_BROWSER_MAPS 256
+#define Q1_BROWSER_ROWS     12
+
+typedef struct {
+    char dir[64];
+    char label[64];
+} q1_mod_entry_t;
+
+typedef struct {
+    char name[64];
+    char title[64];
+} q1_map_entry_t;
 
 static q1_menu_state_t m_state = Q1_M_NONE;
 static int             m_main_cursor;
@@ -58,6 +82,16 @@ static int             m_keys_cursor;
 static int             m_help_page;
 static int             m_join_cursor;
 static int             m_newmp_cursor;
+static int             m_mods_cursor;
+static int             m_mods_scroll;
+static int             m_maps_cursor;
+static int             m_maps_scroll;
+static int             m_maps_skill = 1;
+
+static q1_mod_entry_t  m_browser_mods[Q1_MAX_BROWSER_MODS];
+static int             m_browser_mod_count;
+static q1_map_entry_t  m_browser_maps[Q1_MAX_BROWSER_MAPS];
+static int             m_browser_map_count;
 
 static char            m_save_comments[Q1_MAX_SAVEGAMES][40];
 static bool            m_save_loadable[Q1_MAX_SAVEGAMES];
@@ -107,6 +141,10 @@ static qhandle_t pic_help[6];
 
 static int Q1_Menu_Scale(void)
 {
+    cvar_t *ms = Cvar_FindVar("scr_menuscale");
+    if (ms && ms->value >= 0.5f) {
+        return Q_clip((int)(ms->value + 0.5f), 1, 6);
+    }
     int sx = r_config.width / 320;
     int sy = r_config.height / 240;
     int s = (sx < sy) ? sx : sy;
@@ -156,6 +194,156 @@ static void Q1_Menu_DrawCursor(int bx, int by, int x, int y, int sc)
     if (!font) return;
     int ch = 12 + ((Sys_Milliseconds() / 250) & 1);
     R_DrawStretchChar(bx + x * sc, by + y * sc, 8 * sc, 8 * sc, 0, ch, COLOR_WHITE, font);
+}
+
+static const char *Q1_Menu_ModFriendlyName(const char *dir)
+{
+    if (!Q_stricmp(dir, "id1"))      return "Quake (id1)";
+    if (!Q_stricmp(dir, "hipnotic")) return "Scourge of Armagon";
+    if (!Q_stricmp(dir, "rogue"))    return "Dissolution of Eternity";
+    if (!Q_stricmp(dir, "ad"))       return "Arcane Dimensions";
+    if (!Q_stricmp(dir, "alkaline")) return "Alkaline";
+    if (!Q_stricmp(dir, "copper"))   return "Copper";
+    if (!Q_stricmp(dir, "dwell"))    return "Dwell";
+    if (!Q_stricmp(dir, "quoth"))    return "Quoth";
+    if (!Q_stricmp(dir, "honey"))    return "Honey";
+    if (!Q_stricmp(dir, "dopa"))     return "Dimension of the Past";
+    if (!Q_stricmp(dir, "mg1"))      return "Dimension of the Machine";
+    if (!Q_stricmp(dir, "mg3"))      return "DotM Extras (mg3)";
+    if (!Q_stricmp(dir, "slayers"))  return "Slayers Testaments";
+    return dir;
+}
+
+static bool Q1_Menu_DirHasModContent(const char *fullpath)
+{
+#ifdef _WIN32
+    char pattern[MAX_OSPATH];
+    Q_snprintf(pattern, sizeof(pattern), "%s\\*", fullpath);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    bool found = false;
+    do {
+        const char *n = fd.cFileName;
+        if (n[0] == '.') continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (!Q_stricmp(n, "maps")) { found = true; break; }
+            continue;
+        }
+        size_t l = strlen(n);
+        if (!Q_stricmp(n, "progs.dat") ||
+            (l > 4 && (!Q_stricmp(n + l - 4, ".pak") || !Q_stricmp(n + l - 4, ".pk3") ||
+                       !Q_stricmp(n + l - 4, ".zip")))) {
+            found = true;
+            break;
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return found;
+#else
+    DIR *d = opendir(fullpath);
+    if (!d) return false;
+    bool found = false;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        const char *n = de->d_name;
+        if (n[0] == '.') continue;
+        size_t l = strlen(n);
+        if (!Q_stricmp(n, "maps") || !Q_stricmp(n, "progs.dat") ||
+            (l > 4 && (!Q_stricmp(n + l - 4, ".pak") || !Q_stricmp(n + l - 4, ".pk3") ||
+                       !Q_stricmp(n + l - 4, ".zip")))) {
+            found = true;
+            break;
+        }
+    }
+    closedir(d);
+    return found;
+#endif
+}
+
+static void Q1_Menu_ScanMods(void)
+{
+    m_browser_mod_count = 0;
+    m_mods_cursor = 0;
+    m_mods_scroll = 0;
+
+    /* Base id1 is always entry 0 */
+    Q_strlcpy(m_browser_mods[0].dir, "id1", sizeof(m_browser_mods[0].dir));
+    Q_strlcpy(m_browser_mods[0].label, "Quake (id1)", sizeof(m_browser_mods[0].label));
+    m_browser_mod_count = 1;
+
+    cvar_t *bd = Cvar_FindVar("basedir");
+    const char *base = (bd && bd->string[0]) ? bd->string : ".";
+
+#ifdef _WIN32
+    char pattern[MAX_OSPATH];
+    Q_snprintf(pattern, sizeof(pattern), "%s\\*", base);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            const char *n = fd.cFileName;
+            if (n[0] == '.' || !Q_stricmp(n, "id1") || !Q_stricmp(n, "docs") ||
+                !Q_stricmp(n, "logs") || !Q_stricmp(n, "screenshots") || !Q_stricmp(n, "save")) {
+                continue;
+            }
+            if (m_browser_mod_count >= Q1_MAX_BROWSER_MODS) break;
+            char sub[MAX_OSPATH];
+            Q_snprintf(sub, sizeof(sub), "%s\\%s", base, n);
+            if (!Q1_Menu_DirHasModContent(sub)) continue;
+            q1_mod_entry_t *e = &m_browser_mods[m_browser_mod_count++];
+            Q_strlcpy(e->dir, n, sizeof(e->dir));
+            Q_strlcpy(e->label, Q1_Menu_ModFriendlyName(n), sizeof(e->label));
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *d = opendir(base);
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL && m_browser_mod_count < Q1_MAX_BROWSER_MODS) {
+            const char *n = de->d_name;
+            if (n[0] == '.' || !Q_stricmp(n, "id1")) continue;
+            char sub[MAX_OSPATH];
+            Q_snprintf(sub, sizeof(sub), "%s/%s", base, n);
+            struct stat st;
+            if (stat(sub, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+            if (!Q1_Menu_DirHasModContent(sub)) continue;
+            q1_mod_entry_t *e = &m_browser_mods[m_browser_mod_count++];
+            Q_strlcpy(e->dir, n, sizeof(e->dir));
+            Q_strlcpy(e->label, Q1_Menu_ModFriendlyName(n), sizeof(e->label));
+        }
+        closedir(d);
+    }
+#endif
+}
+
+static void Q1_Menu_ScanMaps(void)
+{
+    m_browser_map_count = 0;
+    m_maps_cursor = 0;
+    m_maps_scroll = 0;
+
+    cvar_t *sk = Cvar_FindVar("skill");
+    m_maps_skill = sk ? Q_clip(sk->integer, 0, 3) : 1;
+
+    int count = 0;
+    void **list = FS_ListFiles("maps", ".bsp", FS_SEARCH_STRIPEXT, &count);
+    if (!list || count <= 0) {
+        if (list) FS_FreeList(list);
+        return;
+    }
+    for (int i = 0; i < count && m_browser_map_count < Q1_MAX_BROWSER_MAPS; i++) {
+        const char *name = (const char *)list[i];
+        if (!name || !name[0] || name[0] == '.' || !Q_strncasecmp(name, "b_", 2)) continue;
+        q1_map_entry_t *me = &m_browser_maps[m_browser_map_count++];
+        Q_strlcpy(me->name, name, sizeof(me->name));
+        if (!Q1_BSP_ReadTitleFromVFS(name, me->title, sizeof(me->title))) {
+            me->title[0] = '\0';
+        }
+    }
+    FS_FreeList(list);
 }
 
 static void Q1_Menu_ScanSaves(void)
@@ -208,6 +396,14 @@ void Q1_Menu_Open(int menu_id)
 
     if (m_state == Q1_M_LOAD || m_state == Q1_M_SAVE) {
         Q1_Menu_ScanSaves();
+    } else if (m_state == Q1_M_MODS) {
+        Q1_Menu_ScanMods();
+    } else if (m_state == Q1_M_MAPS) {
+        Q1_Menu_ScanMaps();
+    } else if (m_state == Q1_M_JOIN) {
+        m_join_cursor = 0;
+        Q1_SList_SetConsolePrint(false);
+        Q1_SList_Refresh(true, false);
     } else if (m_state == Q1_M_SETUP) {
         cvar_t *nm = Cvar_FindVar("_cl_name");
         cvar_t *co = Cvar_FindVar("_cl_color");
@@ -274,8 +470,58 @@ void Q1_Menu_Draw(void)
         Q1_Menu_Pic(bx, by, 16, 4, sc, pic_qplaque);
         Q1_Menu_Pic(bx, by, 54, 4, sc, pic_ttl_sgl);
         Q1_Menu_Pic(bx, by, 72, 32, sc, pic_sp_menu);
-        Q1_Menu_Pic(bx, by, 54, 32 + m_sp_cursor * 20, sc, pic_menudot[dot_frame]);
+        Q1_Menu_Print(bx, by, 72, 100, sc, "MODS BROWSER", m_sp_cursor != 3);
+        Q1_Menu_Print(bx, by, 72, 116, sc, "MAPS BROWSER", m_sp_cursor != 4);
+        if (m_sp_cursor < 3) {
+            Q1_Menu_Pic(bx, by, 54, 32 + m_sp_cursor * 20, sc, pic_menudot[dot_frame]);
+        } else {
+            Q1_Menu_DrawCursor(bx, by, 58, 100 + (m_sp_cursor - 3) * 16, sc);
+        }
         break;
+
+    case Q1_M_MODS: {
+        Q1_Menu_Pic(bx, by, 16, 4, sc, pic_qplaque);
+        Q1_Menu_Print(bx, by, 72, 10, sc, "QUAKE MODS BROWSER", false);
+        const char *active = (fs_game && fs_game->string[0]) ? fs_game->string : "id1";
+        Q1_Menu_Print(bx, by, 48, 24, sc, va("Active: %s", active), true);
+        int end = min(m_browser_mod_count, m_mods_scroll + Q1_BROWSER_ROWS);
+        for (int i = m_mods_scroll; i < end; i++) {
+            int row = i - m_mods_scroll;
+            bool is_cur = !Q_stricmp(m_browser_mods[i].dir, active);
+            char line[64];
+            Q_snprintf(line, sizeof(line), "%c %-24.24s", is_cur ? '*' : ' ', m_browser_mods[i].label);
+            Q1_Menu_Print(bx, by, 44, 40 + row * 10, sc, line, i != m_mods_cursor);
+        }
+        if (m_browser_mod_count > 0) {
+            Q1_Menu_DrawCursor(bx, by, 30, 40 + (m_mods_cursor - m_mods_scroll) * 10, sc);
+        }
+        Q1_Menu_Print(bx, by, 32, 174, sc, "Enter: Load Mod  Esc: Back", true);
+        break;
+    }
+
+    case Q1_M_MAPS: {
+        static const char *const sk_names[4] = { "Easy", "Normal", "Hard", "Nightmare" };
+        Q1_Menu_Print(bx, by, 72, 8, sc, "QUAKE MAPS BROWSER", false);
+        Q1_Menu_Print(bx, by, 32, 22, sc, va("Skill: %s  (%d maps)", sk_names[m_maps_skill], m_browser_map_count), true);
+        int end = min(m_browser_map_count, m_maps_scroll + Q1_BROWSER_ROWS);
+        for (int i = m_maps_scroll; i < end; i++) {
+            int row = i - m_maps_scroll;
+            char line[48];
+            if (m_browser_maps[i].title[0]) {
+                Q_snprintf(line, sizeof(line), "%-12.12s %.22s", m_browser_maps[i].name, m_browser_maps[i].title);
+            } else {
+                Q_snprintf(line, sizeof(line), "%s", m_browser_maps[i].name);
+            }
+            Q1_Menu_Print(bx, by, 24, 38 + row * 10, sc, line, i != m_maps_cursor);
+        }
+        if (m_browser_map_count > 0) {
+            Q1_Menu_DrawCursor(bx, by, 10, 38 + (m_maps_cursor - m_maps_scroll) * 10, sc);
+        } else {
+            Q1_Menu_Print(bx, by, 48, 60, sc, "No maps found in VFS", false);
+        }
+        Q1_Menu_Print(bx, by, 24, 174, sc, "Enter: Play  L/R: Skill  Esc: Back", true);
+        break;
+    }
 
     case Q1_M_LOAD:
     case Q1_M_SAVE:
@@ -293,14 +539,42 @@ void Q1_Menu_Draw(void)
         Q1_Menu_Pic(bx, by, 54, 32 + m_mp_cursor * 20, sc, pic_menudot[dot_frame]);
         break;
 
-    case Q1_M_JOIN:
+    case Q1_M_JOIN: {
         Q1_Menu_Pic(bx, by, 54, 4, sc, pic_p_multi);
-        Q1_Menu_Print(bx, by, 48, 48, sc, "JOIN NETQUAKE UDP GAME", false);
-        Q1_Menu_Print(bx, by, 48, 72, sc, "Server Address:", true);
-        Q1_Menu_Print(bx, by, 48, 86, sc, m_join_host, false);
-        Q1_Menu_Print(bx, by, 48, 110, sc, "Connect Now", true);
-        Q1_Menu_DrawCursor(bx, by, 34, (m_join_cursor == 0) ? 86 : 110, sc);
+        Q1_Menu_Print(bx, by, 24, 36, sc, "JOIN NETQUAKE SERVER (LAN / UDP)", false);
+        Q1_Menu_Print(bx, by, 24, 52, sc, "Address:", true);
+        Q1_Menu_Print(bx, by, 96, 52, sc, m_join_host, false);
+        Q1_Menu_Print(bx, by, 24, 64, sc, "Connect to Address", true);
+        Q1_Menu_Print(bx, by, 24, 76, sc,
+                      Q1_SList_IsSearching() ? "Refresh LAN [Searching...]" : "Refresh LAN / [I] Master",
+                      true);
+
+        int scount = Q1_SList_Count();
+        int visible = min(scount, 8);
+        Q1_Menu_Print(bx, by, 24, 92, sc, "DISCOVERED SERVERS:", false);
+        if (scount == 0) {
+            Q1_Menu_Print(bx, by, 24, 104, sc,
+                          Q1_SList_IsSearching() ? "  Scanning UDP 26000..." : "  (no servers found)",
+                          true);
+        } else {
+            for (int i = 0; i < visible; i++) {
+                const q1_slist_entry_t *e = Q1_SList_Get(i);
+                if (!e) continue;
+                char row[64];
+                Q_snprintf(row, sizeof(row), "%-14.14s %-8.8s %2d/%-2d %3dms",
+                           e->hostname, e->mapname, e->players, e->maxplayers, e->ping_ms);
+                Q1_Menu_Print(bx, by, 24, 104 + i * 10, sc, row, (m_join_cursor == 3 + i) ? false : true);
+            }
+        }
+
+        int cy = 52;
+        if (m_join_cursor == 0)      cy = 52;
+        else if (m_join_cursor == 1) cy = 64;
+        else if (m_join_cursor == 2) cy = 76;
+        else                         cy = 104 + (m_join_cursor - 3) * 10;
+        Q1_Menu_DrawCursor(bx, by, 10, cy, sc);
         break;
+    }
 
     case Q1_M_NEWGAME_MP: {
         Q1_Menu_Pic(bx, by, 54, 4, sc, pic_p_multi);
@@ -471,10 +745,10 @@ void Q1_Menu_KeyEvent(int key, bool down)
             Q1_Menu_Open(Q1_M_MAIN);
         } else if (key == K_UPARROW) {
             S_StartLocalSound("misc/menu1.wav");
-            m_sp_cursor = (m_sp_cursor + 2) % 3;
+            m_sp_cursor = (m_sp_cursor + 4) % 5;
         } else if (key == K_DOWNARROW) {
             S_StartLocalSound("misc/menu1.wav");
-            m_sp_cursor = (m_sp_cursor + 1) % 3;
+            m_sp_cursor = (m_sp_cursor + 1) % 5;
         } else if (key == K_ENTER || key == K_KP_ENTER) {
             if (m_sp_cursor == 0) {
                 Q1_Menu_Close();
@@ -483,7 +757,66 @@ void Q1_Menu_KeyEvent(int key, bool down)
                 Q1_Menu_Open(Q1_M_LOAD);
             } else if (m_sp_cursor == 2) {
                 Q1_Menu_Open(Q1_M_SAVE);
+            } else if (m_sp_cursor == 3) {
+                Q1_Menu_Open(Q1_M_MODS);
+            } else if (m_sp_cursor == 4) {
+                Q1_Menu_Open(Q1_M_MAPS);
             }
+        }
+        break;
+
+    case Q1_M_MODS:
+        if (key == K_ESCAPE) {
+            Q1_Menu_Open(Q1_M_SINGLEPLAYER);
+        } else if (key == K_UPARROW && m_browser_mod_count > 0) {
+            S_StartLocalSound("misc/menu1.wav");
+            m_mods_cursor = (m_mods_cursor + m_browser_mod_count - 1) % m_browser_mod_count;
+            if (m_mods_cursor < m_mods_scroll) m_mods_scroll = m_mods_cursor;
+            if (m_mods_cursor >= m_mods_scroll + Q1_BROWSER_ROWS) m_mods_scroll = m_mods_cursor - Q1_BROWSER_ROWS + 1;
+        } else if (key == K_DOWNARROW && m_browser_mod_count > 0) {
+            S_StartLocalSound("misc/menu1.wav");
+            m_mods_cursor = (m_mods_cursor + 1) % m_browser_mod_count;
+            if (m_mods_cursor < m_mods_scroll) m_mods_scroll = m_mods_cursor;
+            if (m_mods_cursor >= m_mods_scroll + Q1_BROWSER_ROWS) m_mods_scroll = m_mods_cursor - Q1_BROWSER_ROWS + 1;
+        } else if ((key == K_ENTER || key == K_KP_ENTER) && m_browser_mod_count > 0) {
+            char cmd[128];
+            Q_snprintf(cmd, sizeof(cmd), "game %s\nmenu_maps\n", m_browser_mods[m_mods_cursor].dir);
+            Q1_Menu_Close();
+            Cbuf_AddText(&cmd_buffer, cmd);
+        }
+        break;
+
+    case Q1_M_MAPS:
+        if (key == K_ESCAPE) {
+            Q1_Menu_Open(Q1_M_SINGLEPLAYER);
+        } else if (key == K_UPARROW && m_browser_map_count > 0) {
+            S_StartLocalSound("misc/menu1.wav");
+            m_maps_cursor = (m_maps_cursor + m_browser_map_count - 1) % m_browser_map_count;
+            if (m_maps_cursor < m_maps_scroll) m_maps_scroll = m_maps_cursor;
+            if (m_maps_cursor >= m_maps_scroll + Q1_BROWSER_ROWS) m_maps_scroll = m_maps_cursor - Q1_BROWSER_ROWS + 1;
+        } else if (key == K_DOWNARROW && m_browser_map_count > 0) {
+            S_StartLocalSound("misc/menu1.wav");
+            m_maps_cursor = (m_maps_cursor + 1) % m_browser_map_count;
+            if (m_maps_cursor < m_maps_scroll) m_maps_scroll = m_maps_cursor;
+            if (m_maps_cursor >= m_maps_scroll + Q1_BROWSER_ROWS) m_maps_scroll = m_maps_cursor - Q1_BROWSER_ROWS + 1;
+        } else if (key == K_PGUP && m_browser_map_count > 0) {
+            m_maps_cursor = max(0, m_maps_cursor - Q1_BROWSER_ROWS);
+            m_maps_scroll = max(0, m_maps_scroll - Q1_BROWSER_ROWS);
+        } else if (key == K_PGDN && m_browser_map_count > 0) {
+            m_maps_cursor = min(m_browser_map_count - 1, m_maps_cursor + Q1_BROWSER_ROWS);
+            if (m_maps_cursor >= m_maps_scroll + Q1_BROWSER_ROWS) m_maps_scroll = m_maps_cursor - Q1_BROWSER_ROWS + 1;
+        } else if (key == K_LEFTARROW) {
+            S_StartLocalSound("misc/menu3.wav");
+            m_maps_skill = (m_maps_skill + 3) % 4;
+        } else if (key == K_RIGHTARROW) {
+            S_StartLocalSound("misc/menu3.wav");
+            m_maps_skill = (m_maps_skill + 1) % 4;
+        } else if ((key == K_ENTER || key == K_KP_ENTER) && m_browser_map_count > 0) {
+            char cmd[160];
+            Q_snprintf(cmd, sizeof(cmd), "disconnect\nmaxplayers 1\nskill %d\nmap %s\n",
+                       m_maps_skill, m_browser_maps[m_maps_cursor].name);
+            Q1_Menu_Close();
+            Cbuf_AddText(&cmd_buffer, cmd);
         }
         break;
 
@@ -529,22 +862,47 @@ void Q1_Menu_KeyEvent(int key, bool down)
         }
         break;
 
-    case Q1_M_JOIN:
+    case Q1_M_JOIN: {
+        int total_items = 3 + min(Q1_SList_Count(), 8);
+        if (m_join_cursor >= total_items) m_join_cursor = total_items - 1;
         if (key == K_ESCAPE) {
             Q1_Menu_Open(Q1_M_MULTIPLAYER);
-        } else if (key == K_UPARROW || key == K_DOWNARROW) {
+        } else if (key == K_UPARROW) {
             S_StartLocalSound("misc/menu1.wav");
-            m_join_cursor ^= 1;
+            m_join_cursor = (m_join_cursor + total_items - 1) % total_items;
+        } else if (key == K_DOWNARROW) {
+            S_StartLocalSound("misc/menu1.wav");
+            m_join_cursor = (m_join_cursor + 1) % total_items;
         } else if (key == K_BACKSPACE && m_join_cursor == 0) {
             size_t len = strlen(m_join_host);
             if (len > 0) m_join_host[len - 1] = '\0';
+        } else if ((key == 'r' || key == 'R') && m_join_cursor != 0) {
+            S_StartLocalSound("misc/menu2.wav");
+            Q1_SList_SetConsolePrint(false);
+            Q1_SList_Refresh(true, false);
+        } else if ((key == 'i' || key == 'I') && m_join_cursor != 0) {
+            S_StartLocalSound("misc/menu2.wav");
+            Q1_SList_SetConsolePrint(false);
+            Q1_SList_Refresh(true, true);
         } else if (key == K_ENTER || key == K_KP_ENTER) {
-            char cmd[128];
-            Q1_Menu_Close();
-            Q_snprintf(cmd, sizeof(cmd), "connect %s\n", m_join_host);
-            Cbuf_AddText(&cmd_buffer, cmd);
+            if (m_join_cursor == 2) {
+                S_StartLocalSound("misc/menu2.wav");
+                Q1_SList_SetConsolePrint(false);
+                Q1_SList_Refresh(true, false);
+            } else {
+                const char *target = m_join_host;
+                if (m_join_cursor >= 3) {
+                    const q1_slist_entry_t *e = Q1_SList_Get(m_join_cursor - 3);
+                    if (e && e->address[0]) target = e->address;
+                }
+                char cmd[128];
+                Q1_Menu_Close();
+                Q_snprintf(cmd, sizeof(cmd), "connect %s\n", target);
+                Cbuf_AddText(&cmd_buffer, cmd);
+            }
         }
         break;
+    }
 
     case Q1_M_NEWGAME_MP:
         if (key == K_ESCAPE) {

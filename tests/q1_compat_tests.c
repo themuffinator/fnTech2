@@ -12,11 +12,15 @@ version.
 */
 
 #include "q1/q1_bsp.h"
+#include "q1/q1_csqc.h"
 #include "q1/q1_defs.h"
+#include "q1/q1_effectinfo.h"
+#include "q1/q1_loc.h"
 #include "q1/q1_model.h"
 #include "q1/q1_net.h"
 #include "q1/q1_progs.h"
 #include "q1/q1_server.h"
+#include "q1/q1_slist.h"
 #include "q1/q1_wad.h"
 #include "q1/q1_world.h"
 #include "common/cmd.h"
@@ -2105,6 +2109,276 @@ static int test_q1_04_getsurface_and_rotating_bmodel(void)
     return 0;
 }
 
+/* =========================================================================
+ * 8. Q1-05/06/07: effectinfo, localization, Remaster LMP skins, CSQC VM, slist
+ * ========================================================================= */
+
+static size_t build_test_csqc_dat(byte *out, size_t cap, bool infinite_loop)
+{
+    /* Minimal valid v6 csprogs.dat with:
+     *   func 1: setproperty (builtin #-303)
+     *   func 2: getstatf    (builtin #-331)
+     *   func 3: drawstring  (builtin #-321)
+     *   func 4: CSQC_Init   (sets global[36] = 42.0)
+     *   func 5: CSQC_UpdateView (calls setproperty(20, 0), getstatf(40) -> global[37], drawstring)
+     */
+    const char strings[] =
+        "\0setproperty\0getstatf\0drawstring\0CSQC_Init\0CSQC_UpdateView\0HUD OK\0test_init\0test_stat\0";
+    const int s_setprop = 1;
+    const int s_getstat = 13;
+    const int s_drawstr = 22;
+    const int s_init    = 33;
+    const int s_update  = 43;
+    const int s_hudok   = 59;
+    const int s_ginit   = 66;
+    const int s_gstat   = 76;
+
+    /* Globals layout (48 floats):
+     *   0..27: OFS_NULL/RETURN/PARM0..PARM7
+     *   28: func 1 (setproperty)
+     *   29: func 2 (getstatf)
+     *   30: func 3 (drawstring)
+     *   31: const 42.0
+     *   32: const 20.0 (VF_DRAWENGINESBAR)
+     *   33: const 0.0
+     *   34: const 40.0 (custom stat #40)
+     *   35: string s_hudok
+     *   36: test_init result
+     *   37: test_stat result
+     *   38..40: vec (8, 8, 0)
+     *   41..43: vec (1, 1, 1)
+     *   44: const 1.0 (alpha)
+     */
+    float globals[48];
+    memset(globals, 0, sizeof(globals));
+    ((int32_t *)globals)[28] = 1;
+    ((int32_t *)globals)[29] = 2;
+    ((int32_t *)globals)[30] = 3;
+    globals[31] = 42.0f;
+    globals[32] = 20.0f;
+    globals[33] = 0.0f;
+    globals[34] = 40.0f;
+    ((int32_t *)globals)[35] = s_hudok;
+    globals[38] = 8.0f; globals[39] = 8.0f; globals[40] = 0.0f;
+    globals[41] = 1.0f; globals[42] = 1.0f; globals[43] = 1.0f;
+    globals[44] = 1.0f;
+
+    q1_dstatement_t stmts[24];
+    memset(stmts, 0, sizeof(stmts));
+    int ns = 1;
+
+    /* CSQC_Init at stmt 1 */
+    int init_first = ns;
+    if (infinite_loop) {
+        stmts[ns++] = (q1_dstatement_t){ Q1_OP_GOTO, 0, 0, 0 }; /* self-loop: s += 0 - 1 -> s stays at init_first! */
+    } else {
+        stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_F, 31, 36, 0 };
+        stmts[ns++] = (q1_dstatement_t){ Q1_OP_DONE, 0, 0, 0 };
+    }
+
+    /* CSQC_UpdateView */
+    int upd_first = ns;
+    /* setproperty(20, 0) -> VF_DRAWENGINESBAR = 0 */
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_F, 32, Q1_OFS_PARM0, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_F, 33, Q1_OFS_PARM1, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_CALL2, 28, 0, 0 };
+    /* test_stat = getstatf(40) */
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_F, 34, Q1_OFS_PARM0, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_CALL1, 29, 0, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_F, Q1_OFS_RETURN, 37, 0 };
+    /* drawstring((8,8,0), "HUD OK", (8,8,0), (1,1,1), 1.0, 0) */
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_V, 38, Q1_OFS_PARM0, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_S, 35, Q1_OFS_PARM1, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_V, 38, Q1_OFS_PARM2, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_V, 41, Q1_OFS_PARM3, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_F, 44, Q1_OFS_PARM4, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_STORE_F, 33, Q1_OFS_PARM5, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_CALL6, 30, 0, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_DONE, 0, 0, 0 };
+
+    q1_ddef_t gdefs[2] = {
+        { 2, 36, s_ginit },
+        { 2, 37, s_gstat },
+    };
+    q1_dfunction_t funcs[6];
+    memset(funcs, 0, sizeof(funcs));
+    funcs[1].first_statement = -303; funcs[1].s_name = s_setprop;
+    funcs[2].first_statement = -331; funcs[2].s_name = s_getstat;
+    funcs[3].first_statement = -321; funcs[3].s_name = s_drawstr;
+    funcs[4].first_statement = init_first; funcs[4].s_name = s_init;
+    funcs[5].first_statement = upd_first;  funcs[5].s_name = s_update;
+
+    size_t pos = sizeof(q1_dprograms_t);
+    q1_dprograms_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.version = 6;
+    hdr.crc = 12345;
+    hdr.ofs_statements = (int32_t)pos; hdr.numstatements = ns;        pos += (size_t)ns * sizeof(q1_dstatement_t);
+    hdr.ofs_globaldefs = (int32_t)pos; hdr.numglobaldefs = 2;         pos += sizeof(gdefs);
+    hdr.ofs_fielddefs  = (int32_t)pos; hdr.numfielddefs  = 0;
+    hdr.ofs_functions  = (int32_t)pos; hdr.numfunctions  = 6;         pos += sizeof(funcs);
+    hdr.ofs_strings    = (int32_t)pos; hdr.numstrings    = (int32_t)sizeof(strings); pos += sizeof(strings);
+    hdr.ofs_globals    = (int32_t)pos; hdr.numglobals    = 48;        pos += sizeof(globals);
+    hdr.entityfields   = 128;
+
+    if (pos > cap) return 0;
+    memcpy(out, &hdr, sizeof(hdr));
+    memcpy(out + hdr.ofs_statements, stmts, (size_t)ns * sizeof(q1_dstatement_t));
+    memcpy(out + hdr.ofs_globaldefs, gdefs, sizeof(gdefs));
+    memcpy(out + hdr.ofs_functions,  funcs, sizeof(funcs));
+    memcpy(out + hdr.ofs_strings,    strings, sizeof(strings));
+    memcpy(out + hdr.ofs_globals,    globals, sizeof(globals));
+    return pos;
+}
+
+static int test_q1_05_06_07_ecosystem(void)
+{
+    /* 1. effectinfo.txt multi-stage parser & FTE_PART_NAMESPACE_EFFECTINFO */
+    Q1_EffectInfo_Clear();
+    const char *eff_txt =
+        "// Arcane Dimensions style multi-stage effect\n"
+        "effect AD_PLASMA_HIT\n"
+        "count 24\n"
+        "type spark\n"
+        "color 0x40c0ff 0xffffff\n"
+        "alpha 200 255 400\n"
+        "size 2 5\n"
+        "gravity 0.4\n"
+        "lightradius 180\n"
+        "lightcolor 0.2 0.6 1.0\n"
+        "effect AD_PLASMA_HIT\n"
+        "count 8\n"
+        "type smoke\n"
+        "color 0x808080 0x404040\n"
+        "trailspacing 4\n";
+    CHECK(Q1_EffectInfo_ParseMemory(eff_txt, strlen(eff_txt)));
+    CHECK(Q1_EffectInfo_Count() == 1);
+    int eff_id = Q1_EffectInfo_Find("effectinfo.AD_PLASMA_HIT");
+    CHECK(eff_id > 0);
+    CHECK(Q1_EffectInfo_Find("AD_PLASMA_HIT") == eff_id);
+    CHECK(Q1_EffectInfo_Find("particles.AD_PLASMA_HIT") == eff_id);
+    const q1_effect_def_t *edef = Q1_EffectInfo_Get(eff_id);
+    CHECK(edef != NULL && edef->num_stages == 2 && edef->first_stage >= 0);
+    const q1_effect_stage_t *st0 = Q1_EffectInfo_GetStage(edef->first_stage);
+    CHECK(st0 != NULL && st0->count == 24.0f &&
+          st0->color_min[0] == 0x40 && st0->color_min[1] == 0xc0 && st0->color_min[2] == 0xff);
+    CHECK(st0->light_radius == 180.0f && st0->next_stage >= 0);
+    const q1_effect_stage_t *st1 = Q1_EffectInfo_GetStage(st0->next_stage);
+    CHECK(st1 != NULL && st1->count == 8.0f && st1->trail_spacing == 4.0f);
+    CHECK(Q1_EffectInfo_FindExact("DOES_NOT_EXIST") < 0);
+    Q1_EffectInfo_Clear();
+
+    /* 2. Quake 1 Enhanced 2021 Remaster localization ($qc_* & {0}/{1}/{} formatting) */
+    Q1_Loc_Clear();
+    const char *loc_txt =
+        "\xef\xbb\xbf// Remaster loc table\n"
+        "qc_got_item = \"You got the {0}\\n\"\n"
+        "qc_double_shotgun = \"Double-Barrelled Shotgun\"\n"
+        "qc_left = \"{0} left with {1} frags\"\n"
+        "m_room = \"Room: {}\"\n";
+    CHECK(Q1_Loc_ParseMemory(loc_txt, strlen(loc_txt)));
+    CHECK(Q1_Loc_Count() == 4);
+    char expanded[256];
+    const char *got_args[] = { "$qc_double_shotgun" };
+    Q1_Loc_ExpandArgs("$qc_got_item", got_args, 1, expanded, sizeof(expanded));
+    CHECK(strcmp(expanded, "You got the Double-Barrelled Shotgun\n") == 0);
+    const char *left_args[] = { "Ranger", "17" };
+    Q1_Loc_ExpandArgs("$qc_left", left_args, 2, expanded, sizeof(expanded));
+    CHECK(strcmp(expanded, "Ranger left with 17 frags") == 0);
+    const char *room_args[] = { "ABCD" };
+    Q1_Loc_ExpandArgs("$m_room", room_args, 1, expanded, sizeof(expanded));
+    CHECK(strcmp(expanded, "Room: ABCD") == 0);
+    Q1_Loc_Clear();
+
+    /* 3. Remaster .lmp opaque skin + fullbright glowmap decoder */
+    byte lmp_buf[8 + 4];
+    put_le32(lmp_buf + 0, 2);
+    put_le32(lmp_buf + 4, 2);
+    lmp_buf[8] = 10; lmp_buf[9] = 20; lmp_buf[10] = 240; lmp_buf[11] = 255;
+    int lw = 0, lh = 0;
+    byte *lrgba = NULL, *lglow = NULL;
+    CHECK(Q1_DecodeLmpSkin(lmp_buf, sizeof(lmp_buf), &lw, &lh, &lrgba, &lglow) == Q_ERR_SUCCESS);
+    CHECK(lw == 2 && lh == 2 && lrgba != NULL && lglow != NULL);
+    /* Index 255 must be opaque on model skins (alpha = 255), and index 240 triggers fullbright glow */
+    CHECK(lrgba[3 * 4 + 3] == 255);
+    Z_Free(lrgba);
+    Z_Free(lglow);
+    CHECK(Q1_DecodeLmpSkin(lmp_buf, 4, &lw, &lh, &lrgba, &lglow) != Q_ERR_SUCCESS);
+
+    /* 4. Isolated clean-room CSQC VM (happy path + malformed + runaway loop recovery) */
+    byte csqc_buf[4096];
+    size_t csqc_len = build_test_csqc_dat(csqc_buf, sizeof(csqc_buf), false);
+    CHECK(csqc_len > 60);
+    Q1_CSQC_SetTestStat(40, 777);
+    CHECK(Q1_CSQC_LoadFromMemory(csqc_buf, csqc_len, "test_csprogs.dat"));
+    CHECK(Q1_CSQC_IsActive() && !Q1_CSQC_Faulted());
+    bool draw_sbar = true, draw_xhair = true;
+    CHECK(Q1_CSQC_UpdateView(1280, 720, true, &draw_sbar, &draw_xhair));
+    CHECK(!draw_sbar); /* CSQC_UpdateView called setproperty(VF_DRAWENGINESBAR, 0) */
+    CHECK(draw_xhair);
+    CHECK(Q1_CSQC_DrawCallCount() >= 1);
+    Q1_CSQC_Shutdown();
+    CHECK(!Q1_CSQC_IsActive());
+
+    /* Malformed CSQC bytecode rejected safely */
+    CHECK(!Q1_CSQC_LoadFromMemory(csqc_buf, 16, "bad_short.dat"));
+    put_le32(csqc_buf, 99);
+    CHECK(!Q1_CSQC_LoadFromMemory(csqc_buf, csqc_len, "bad_ver.dat"));
+
+    /* Runaway infinite-loop CSQC cleanly traps and disables without crashing client */
+    size_t loop_len = build_test_csqc_dat(csqc_buf, sizeof(csqc_buf), true);
+    CHECK(loop_len > 60);
+    CHECK(!Q1_CSQC_LoadFromMemory(csqc_buf, loop_len, "runaway_csprogs.dat"));
+    CHECK(Q1_CSQC_Faulted() && !Q1_CSQC_IsActive());
+    Q1_CSQC_Shutdown();
+
+    /* 5. NetQuake slist CCREQ/CCREP wire codec + malformed packet rejection */
+    byte sl_req[32];
+    size_t sl_req_len = Q1_SList_BuildServerInfoRequest(sl_req, sizeof(sl_req));
+    CHECK(sl_req_len == 12);
+    uint32_t sl_req_hdr = ((uint32_t)sl_req[0] << 24) | ((uint32_t)sl_req[1] << 16) |
+                          ((uint32_t)sl_req[2] << 8)  |  (uint32_t)sl_req[3];
+    CHECK(sl_req_hdr == (Q1_NETFLAG_CTL | 12u));
+    CHECK(sl_req[4] == Q1_CCREQ_SERVER_INFO);
+    CHECK(memcmp(sl_req + 5, "QUAKE", 6) == 0);
+
+    byte sl_rep[128];
+    sizebuf_t srep;
+    SZ_InitWrite(&srep, sl_rep, sizeof(sl_rep));
+    SZ_WriteLong(&srep, 0); /* header placeholder */
+    SZ_WriteByte(&srep, Q1_CCREP_SERVER_INFO);
+    SZ_WriteString(&srep, "127.0.0.1:26000");
+    SZ_WriteString(&srep, "fnTech2 DM Arena");
+    SZ_WriteString(&srep, "dm4");
+    SZ_WriteByte(&srep, 3);
+    SZ_WriteByte(&srep, 8);
+    SZ_WriteByte(&srep, Q1_NET_PROTOCOL_VERSION);
+    uint32_t sl_rep_hdr = Q1_NETFLAG_CTL | (uint32_t)srep.cursize;
+    sl_rep[0] = (byte)(sl_rep_hdr >> 24);
+    sl_rep[1] = (byte)(sl_rep_hdr >> 16);
+    sl_rep[2] = (byte)(sl_rep_hdr >> 8);
+    sl_rep[3] = (byte)(sl_rep_hdr);
+
+    q1_slist_entry_t sl_entry;
+    CHECK(Q1_SList_ParseServerInfoReply(sl_rep, srep.cursize, "192.168.1.50:26000", 12, &sl_entry));
+    CHECK(strcmp(sl_entry.address, "192.168.1.50:26000") == 0);
+    CHECK(strcmp(sl_entry.hostname, "fnTech2 DM Arena") == 0);
+    CHECK(strcmp(sl_entry.mapname, "dm4") == 0);
+    CHECK(sl_entry.players == 3 && sl_entry.maxplayers == 8 && sl_entry.ping_ms == 12);
+    /* Malformed / truncated packets rejected cleanly */
+    CHECK(!Q1_SList_ParseServerInfoReply(sl_rep, 6, "1.2.3.4:26000", 1, &sl_entry));
+    sl_rep[4] = Q1_CCREP_REJECT;
+    CHECK(!Q1_SList_ParseServerInfoReply(sl_rep, srep.cursize, "1.2.3.4:26000", 1, &sl_entry));
+
+    /* 6. Truthful checkextension() registry for Q1-04..07 */
+    CHECK(Q1_PR_HasExtension("FTE_PART_NAMESPACE_EFFECTINFO"));
+    CHECK(Q1_PR_HasExtension("DP_SV_CLIENTSTAT"));
+    CHECK(Q1_PR_HasExtension("EXT_CSQC"));
+    CHECK(Q1_PR_HasExtension("QUAKE_EX"));
+    CHECK(!Q1_PR_HasExtension("FAKE_NONEXISTENT_EXT"));
+    return 0;
+}
+
 int main(void)
 {
     if (test_palette_and_wad2() != 0) return 1;
@@ -2114,7 +2388,8 @@ int main(void)
     if (test_megamap_bspx_lit2_and_visual_meta() != 0) return 1;
     if (test_q1_04_extensions_and_32bit_vm() != 0) return 1;
     if (test_q1_04_getsurface_and_rotating_bmodel() != 0) return 1;
+    if (test_q1_05_06_07_ecosystem() != 0) return 1;
 
-    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE & ROTATINGBMODEL verified)\n");
+    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist verified)\n");
     return 0;
 }

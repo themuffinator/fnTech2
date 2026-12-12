@@ -1,0 +1,91 @@
+{
+  "record": "2026-12-12-q1-ecosystem-complete",
+  "schema_version": 1,
+  "date": "2026-12-12",
+  "title": "Quake 1 (q1/q1re) mod ecosystem, 2021 Remaster, CSQC, speedrun demo tooling & slist (Q1-05, Q1-06, Q1-07)",
+  "tasks_closed": ["Q1-05", "Q1-06", "Q1-07"],
+  "base_commit": "03235a5e",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "toolchain": "Visual Studio 2026 Insiders (MSVC x64 and x86)",
+    "gpu_opengl": "Intel(R) Iris(R) Xe Graphics",
+    "gpu_vulkan": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "audio": "OpenAL Soft 1.24.3",
+    "architectures_built": ["x86", "x86_64"]
+  },
+  "automated_tests": {
+    "win64_meson_passed": 15,
+    "win64_meson_total": 15,
+    "win32_meson_passed": 15,
+    "win32_meson_total": 15,
+    "q1_compat_tests_win64": "pass",
+    "q1_compat_tests_win32": "pass",
+    "online_provider_tests_win64": "pass",
+    "online_provider_tests_win32": "pass"
+  },
+  "live_probes": [
+    {
+      "name": "ad_180_csqc_effectinfo_gl_vk",
+      "arch": "x86_64",
+      "profile": "q1",
+      "game": "ad",
+      "renderers": ["opengl", "vulkan"],
+      "maps": ["start", "ad_sepulcher", "ad_azad"],
+      "effectinfo_effects": 132,
+      "effectinfo_stages": 355,
+      "csprogs_funcs": 335,
+      "csprogs_stmts": 6456,
+      "csqc_faults": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "live_game_switch_mods_maps_browsers",
+      "arch": "x86_64",
+      "profile": "q1",
+      "renderer": "opengl",
+      "switches": ["id1", "ad", "id1"],
+      "ad_maps_listed": 36,
+      "maps_browser_count": 67,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "widescreen_hud_and_demo_tooling",
+      "arch": "x86_64",
+      "profile": "q1",
+      "renderers": ["opengl", "vulkan"],
+      "demo": "demo1",
+      "commands": ["demo_setspeed 2", "demo_seek 10", "demo_rewind 4", "demo_pause"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "netquake_slist_live_browser",
+      "arch": "x86_64",
+      "profile": "q1",
+      "renderer": "opengl",
+      "server_host": "fnTech2_Q1_Arena",
+      "server_map": "dm4",
+      "udp_port": 26000,
+      "deduplicated_rows": 1,
+      "ping_ms": 13,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "q1re_2021_remaster_id1_dopa_mg1_md5_toggle",
+      "arch": "x86_64",
+      "profiles": ["q1", "q1re"],
+      "renderers": ["opengl", "vulkan"],
+      "kpf_files": 612,
+      "localization_entries": 1646,
+      "games_switched": ["id1:e1m1", "dopa:e5m1", "mg1:start"],
+      "md5_toggle_weapon_diff_pixels_gl": 23922,
+      "md5_toggle_weapon_diff_pixels_vk": 23175,
+      "exit_code": 0,
+      "result": "pass"
+    }
+  ]
+}

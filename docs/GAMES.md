@@ -19,54 +19,69 @@ behind each gate.
 
 - **Canonical key**: `q1` (aliases: `quake`, `quake1`, `id1`)
 - **Base directory**: `id1` (official mission packs and custom mods selected
-  with `-hipnotic`, `-rogue`, `-game <mod>`, or `+set game <mod>`)
+  with `-hipnotic`, `-rogue`, `-game <mod>`, stacked `-game <base> -game <addon>`,
+  live in-console `game <mod>`, or the in-game **Mods Browser** / **Maps Browser**;
+  mounts `.pak`, `.pk3`, and `.zip` archives)
 - **Scope**: Original retail Quake 1 (`1.06`–`1.09` shareware and registered
   `id1/pak0.pak` + `pak1.pak` or unpacked trees), official mission packs
   (*Scourge of Armagon* `hipnotic`, *Dissolution of Eternity* `rogue`), and
   community mega-maps/mods (including *Arcane Dimensions* 1.80), with WAD2
   (`gfx.wad`), `.lmp`, BSP29 / `2PSB` / `BSP2`, `BSPX`, `.lit` / HDR `LIT2`
-  lightmaps, external `.ent` and `textures/` (`_glow`/`_luma`), MDL (`IDPO`
-  v6), SPR (`IDSP` v1), standalone `maps/b_*.bsp` items, EXP2 fog, 6-face
-  `gfx/env/*` skyboxes, `2x` `gl_overbright`, liquid alpha, OGG/VFS soundtrack
-  streaming, BSP `leaf_ambients` + underwater EFX, fixed `72 Hz` physics,
-  authentic `gfx.wad` Status Bar (stock / `hipnotic` / `rogue`), retail
-  `gfx/*.lmp` Menus, `.dem` demos, and retail `SAVEGAME_VERSION = 5` `.sav`
+  lightmaps, external `.ent` and `textures/` (`_glow`/`_luma`), `effectinfo.txt`
+  multi-stage particles, MDL (`IDPO` v6), SPR (`IDSP` v1), standalone
+  `maps/b_*.bsp` items, EXP2 fog, 6-face `gfx/env/*` skyboxes, `2x`
+  `gl_overbright`, liquid alpha, OGG/VFS soundtrack streaming, BSP
+  `leaf_ambients` + underwater EFX, fixed `72 Hz` physics, authentic `gfx.wad`
+  Status Bar (stock / `hipnotic` / `rogue`), optional modern widescreen HUD
+  (`scr_sbarstyle 1`) + `scr_sbarscale`/`scr_menuscale`/`scr_conscale`, retail
+  `gfx/*.lmp` Menus + in-game Mods/Maps/Server Browsers, speedrun `.dem` demo
+  tooling (`demo_setspeed`, `demo_pause`, `demo_seek`, `demo_rewind`,
+  `scr_showtimer`, `scr_showspeed`), and retail `SAVEGAME_VERSION = 5` `.sav`
   savegames.
 - **Module boundary**: Architecture-neutral 64-bit-safe QuakeC v6 and FTE v7
   16/32-bit bytecode VM (`progs.dat`, `PR_EXT_QC_32BIT` extended opcodes, all
   78 standard builtins plus community `DP_*` / `FTE_*` / `KRIMZON_*` /
-  `EXT_BITSHIFT` / sandboxed `FRIK_FILE` extensions, `DP_SV_ROTATINGBMODEL`,
-  `DP_QC_GETSURFACE`, weather/particle TEs, `pr_checkextension = 1`, dynamic up
-  to `32768` edicts and `4096` model/sound precaches), supported identically on
-  both Windows x64 (`win64-dev`), Windows x86 (`win32-dev`), Linux, and macOS
-  builds without native DLL architecture constraints.
+  `EXT_BITSHIFT` / sandboxed `FRIK_FILE` extensions, `#232 addstat`,
+  `DP_SV_ROTATINGBMODEL`, `DP_QC_GETSURFACE`, weather/particle TEs,
+  `pr_checkextension = 1`, dynamic up to `32768` edicts and `4096` model/sound
+  precaches) plus an isolated Client-Side QuakeC VM (`csprogs.dat` / `EXT_CSQC`,
+  toggleable via `cl_nocsqc`), supported identically on Windows x64
+  (`win64-dev`), Windows x86 (`win32-dev`), Linux, and macOS builds without
+  native DLL architecture constraints.
 - **Protocols**: NetQuake Protocol `15`, FitzQuake `666`, and RMQ `999`
   (auto-promoting `15 → 666 → 999` by default, or locked with `sv_protocol 15`)
-  over loopback and UDP (default port `26000`).
+  over loopback and UDP (default port `26000`), with non-blocking LAN & master
+  server discovery (`slist` / `menu_join`).
 - **Current status**: Playable on both Windows x64 (`win64-dev`) and Windows
   x86 (`win32-dev`). Retail `id1`, `hipnotic`, `rogue`, `PAK0.PAK`/`PAK1.PAK`
-  auto-detection, and Arcane Dimensions 1.80 (`start`, `ad_sepulcher`,
-  `ad_azad`, `ad_tears` with `[ENGINE] Advanced Engine` and live weather) on
-  OpenGL & Vulkan, live GL ↔ VK switching, `.dem` playback & recording,
-  cross-process `.sav`, UDP Protocol `15` multiplayer, and bidirectional
-  Protocol `15` + `.sav` interoperability with `QuakeSpasm-Spiked` 0.93.2 are
-  live-verified. Direct interactive desktop interop with 1997 `Winquake.exe`,
-  live `game <mod>` switching (`Q1-05`), 2021 Remaster content (`Q1-06`), CSQC
-  (`Q1-07`), and full campaign playthroughs remain open in the ledger.
+  auto-detection, Arcane Dimensions 1.80 (`start`, `ad_sepulcher`, `ad_azad`,
+  `ad_tears` with `[ENGINE] Advanced Engine`, `effectinfo.txt`, live weather,
+  and `csprogs.dat` CSQC HUD) on OpenGL & Vulkan, live `game <mod>` switching,
+  Mods/Maps/Server Browsers, modern widescreen HUD, speedrun demo controls, live
+  GL ↔ VK switching, `.dem` playback & recording, cross-process `.sav`, UDP
+  `slist` & Protocol `15` multiplayer, and bidirectional Protocol `15` + `.sav`
+  interoperability with `QuakeSpasm-Spiked` 0.93.2 are live-verified. Direct
+  interactive desktop interop with 1997 `Winquake.exe`, full campaign
+  playthroughs, and physical audio/controller checks remain open in the ledger.
 
 ## Quake Rerelease (`q1re`)
 
 - **Canonical key**: `q1re` (aliases: `quake1re`, `q1-rerelease`, `quake-rerelease`)
 - **Base directory**: `id1` (inside the 2021 *Quake* Remaster `rerelease/` installation tree)
 - **Scope**: 2021 Nightdive / id Software *Quake* Rerelease installations
-  (`QuakeEX.kpf` + `id1/`), reusing fnTech2's 64-bit-safe QuakeC VM, OpenGL &
-  Vulkan renderers, `.dem` demos, `.sav` saves, and NetQuake `15`/`666`/`999`
-  networking.
-- **Current status**: Experimental. Profile registration, `QuakeEX.kpf` + `id1/`
-  marker probing and VFS mounting, and launcher discovery are live; full 2021
-  Remaster content parity (*Dimension of the Past* `dopa`, *Dimension of the
-  Machine* `mg1`, `$qc_*` localization, and optional MD5 model overrides)
-  remains open in the ledger.
+  (`QuakeEX.kpf` + `id1/`), including *Dimension of the Past* (`dopa`),
+  *Dimension of the Machine* (`mg1`), `localization/loc_english.txt` (`$qc_*`
+  and `{0}`..`{7}` expansion), Nine Inch Nails `id1/music/track*.ogg`
+  soundtrack streaming, and live-toggleable GPU-skinned `.md5mesh`/`.md5anim` +
+  `*_XX_00.lmp` (with fullbright glowmap) model overrides (`r_q1_md5 1|0`) on
+  both OpenGL and Vulkan, reusing fnTech2's 64-bit-safe QuakeC + CSQC VMs,
+  `.dem` demos, `.sav` saves, and NetQuake `15`/`666`/`999` networking.
+- **Current status**: Playable on both Windows x64 (`win64-dev`) and Windows
+  x86 (`win32-dev`). Automatic `QuakeEX.kpf` + `id1/` detection, launcher
+  discovery, `1,646`-entry localization, `id1` (`e1m1`) → `dopa` (`e5m1`) →
+  `mg1` (`start`) live switching, OGG soundtrack playback, and live-toggleable
+  `r_q1_md5` MD5 ↔ MDL rendering on both OpenGL and Vulkan are live-verified.
+  Full campaign playthroughs remain open in the ledger.
 
 ## Quake II (`q2`)
 

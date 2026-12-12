@@ -13,6 +13,8 @@ version.
 */
 
 #include "q1/q1_progs.h"
+#include "q1/q1_effectinfo.h"
+#include "q1/q1_loc.h"
 #include "q1/q1_server.h"
 #include "q1/q1_world.h"
 #include "q1/q1_net.h"
@@ -36,8 +38,31 @@ static char *Q1_PF_VarString(int first)
 {
     static char out[4096];
     out[0] = '\0';
+    if (first < q1_pr.argc && Q1_Loc_Count() > 0) {
+        const char *fmt = Q1_G_STRING(Q1_OFS_PARM0 + first * 3);
+        if (fmt && strchr(fmt, '$')) {
+            char expanded[2048];
+            Q1_Loc_Expand(fmt, expanded, sizeof(expanded));
+            if (strstr(expanded, "{0}") || strstr(expanded, "{}")) {
+                const char *args[8];
+                int nargs = 0;
+                for (int i = first + 1; i < q1_pr.argc && nargs < 8; i++) {
+                    args[nargs++] = Q1_G_STRING(Q1_OFS_PARM0 + i * 3);
+                }
+                Q1_Loc_ExpandArgs(fmt, args, nargs, out, sizeof(out));
+                return out;
+            }
+        }
+    }
     for (int i = first; i < q1_pr.argc; i++) {
-        Q_strlcat(out, Q1_G_STRING(Q1_OFS_PARM0 + i * 3), sizeof(out));
+        char part[1024];
+        const char *raw = Q1_G_STRING(Q1_OFS_PARM0 + i * 3);
+        if (Q1_Loc_Count() > 0 && raw && strchr(raw, '$')) {
+            Q1_Loc_Expand(raw, part, sizeof(part));
+            Q_strlcat(out, part, sizeof(out));
+        } else {
+            Q_strlcat(out, raw, sizeof(out));
+        }
     }
     return out;
 }
@@ -2380,13 +2405,8 @@ static void Q1_PF_particleeffectnum(void)
         Q1_G_FLOAT(Q1_OFS_RETURN) = -1.0f;
         return;
     }
-    /* Deterministic positive effect index derived from effect name */
-    uint32_t h = 2166136261u;
-    for (const char *p = name; *p; p++) {
-        h ^= (byte)tolower((unsigned char)*p);
-        h *= 16777619u;
-    }
-    Q1_G_FLOAT(Q1_OFS_RETURN) = (float)(1 + (int)(h & 0x3fff));
+    int idx = Q1_EffectInfo_Find(name);
+    Q1_G_FLOAT(Q1_OFS_RETURN) = (float)idx;
 }
 
 static void Q1_PF_pointparticles(void)
@@ -2872,7 +2892,20 @@ static void Q1_PF_putentityfieldstring(void)
 
 static void Q1_PF_addstat(void)
 {
-    /* CSQC custom stat registration (safe no-op when CSQC is not active). */
+    int statnum = (int)Q1_G_FLOAT(Q1_OFS_PARM0);
+    int type    = (int)Q1_G_FLOAT(Q1_OFS_PARM1);
+    int fld     = Q1_G_INT(Q1_OFS_PARM2);
+
+    if (statnum < 32 || statnum >= Q1_MAX_CL_STATS) {
+        return;
+    }
+    if (!q1_pr.progs || fld < 0 || fld >= q1_pr.progs->entityfields) {
+        q1_sv.custom_stats[statnum].type = 0;
+        q1_sv.custom_stats[statnum].field_ofs = 0;
+        return;
+    }
+    q1_sv.custom_stats[statnum].type = (uint8_t)type;
+    q1_sv.custom_stats[statnum].field_ofs = fld;
 }
 
 static void Q1_PF_setmodelindex(void)
@@ -3039,6 +3072,7 @@ static const char *const q1_supported_extensions[] = {
     "DP_QC_VECTORVECTORS",
     "DP_QC_WHICHPACK",
     "DP_REGISTERCVAR",
+    "DP_SV_CLIENTSTAT",
     "DP_SV_POINTPARTICLES",
     "DP_SV_ROTATINGBMODEL",
     "DP_TE_BLOOD",
@@ -3055,7 +3089,9 @@ static const char *const q1_supported_extensions[] = {
     "DP_TE_SPARK",
     "DP_TE_STANDARDEFFECTBUILTINS",
     "EXT_BITSHIFT",
+    "EXT_CSQC",
     "FRIK_FILE",
+    "FTE_PART_NAMESPACE_EFFECTINFO",
     "FTE_QC_CHECKCOMMAND",
     "FTE_QC_CHECKPVS",
     "FTE_STRINGS",
