@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_parse.c  -- parse a message received from the server
 
 #include "client.h"
+#include "common/online.h"
 #include "q2proto/q2proto.h"
 #include "shared/m_flash.h"
 #include "shared/game3_shared.h"
@@ -958,6 +959,10 @@ static void CL_ParseServerData(const q2proto_svc_serverdata_t *serverdata)
         Com_WPrintf("Serverdata has invalid playernum %d\n", cl.clientNum);
         cl.clientNum = -1;
     }
+
+    if (Com_GameIsQ2RE() && !cls.demo.playback && !cinematic) {
+        Online_UpdateSessionPresence(levelname, NULL, 1, 1, NULL);
+    }
 }
 
 /*
@@ -1573,9 +1578,16 @@ void CL_ParseServerMessage(void)
             CL_AddHelpPath(svc_msg.help_path.pos, svc_msg.help_path.dir, svc_msg.help_path.start);
             break;
 
-        case Q2P_SVC_ACHIEVEMENT:
-            // ignore
+        case Q2P_SVC_ACHIEVEMENT: {
+            if (Com_GameIsQ2RE() && !cls.demo.playback && svc_msg.achievement.id.len > 0) {
+                char ach_id[FNTECH2_ONLINE_NAME_CAPACITY];
+                size_t copy_len = min(svc_msg.achievement.id.len, sizeof(ach_id) - 1);
+                memcpy(ach_id, svc_msg.achievement.id.str, copy_len);
+                ach_id[copy_len] = '\0';
+                Online_UnlockAchievement(ach_id);
+            }
             break;
+        }
 
         case Q2P_SVC_LOCPRINT:
             CL_ParseLocPrint(&svc_msg.locprint);

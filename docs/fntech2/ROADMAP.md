@@ -15,8 +15,8 @@ Status reconciled on 12 December 2026 against the task checkboxes, dated evidenc
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **17 / 49** (32 open) |
-| Categories | 8: 0 complete, 8 partial, 0 not started; the five OPT decisions are not scored |
+| Roadmap tasks closed | **18 / 51** (33 open) |
+| Categories | 9: 0 complete, 9 partial, 0 not started; the remaining OPT decisions are not scored |
 | Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2-test` 4/4 `PASS` on Win32 x86; `q1` playable on Win64/Win32 OpenGL & Vulkan with `id1`/`hipnotic`/`rogue` & `QuakeSpasm-Spiked` proto `15`/`.sav` interop; `q2` & `q2-demo` playable on Win32 x86 with proto 34 retail interop & demos `26`–`34`; `q2re` rendering `PARTIAL`; `gravitybone`, `aqtion`, `dday`, `paintball2` playable) |
 | Renderer performance audit | Completed 11 December 2026 ([audit](2026-12-11-renderer-performance-audit.md)); `PERF-01` baseline recorded ([baseline](2026-12-11-renderer-performance-baseline.md)) |
 | [1.0 gate](roadmap/version-1.md#the-10-gate) | 13 / 24 gate tasks closed (proposed, not yet approved) |
@@ -32,8 +32,9 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | [Renderer performance and optimization (PERF)](#renderer-performance-and-optimization) | 75% | 7 / 10 | Ironwail-style GPU lightstyles/BCn DDS, MDI/bindless/instancing/compute culling, render-thread feasibility |
 | [Bots and runtime navigation (BOT)](#bots-and-runtime-navigation) | 65% | 0 / 2 | Dated `q2re`/`q2` soak & p95 qualification records, gametype breadth (CTF, Horde, Co-op, mission packs) & Start Server bot UI |
 | [Audio (AUD), input (INP) and UX (UXLN)](#audio-input-ui-and-launcher) | 40% / 65% / 20% | 0 / 1, 0 / 1, 0 / 7 | OpenAL listening/HRTF/device hotplug, physical SDL3 gamepad hardware sign-off (`#27`), KFont & classic menu controls (`#23`/`#24`), unified multi-arch launcher dispatch (`UXLN-03`), vanilla-to-modern presets (`UXLN-04`), and RmlUi modern UI runtime, optimization budgets & screens (`UXLN-05`–`UXLN-07`) |
+| [Optional online services (ONL)](#optional-online-services) | 50% | 1 / 2 | Live `q1re` (`Q1-06` alignment) and `q2re` (`Q2RE-01`) cross-platform online-services qualification (`ONL-02`) |
 | [Platforms (PLAT) and release (REL)](#platforms-packaging-and-release-qualification) | 20% / 10% | 0 / 2, 0 / 2 | Windows x64/x86 & Linux x64 CI/runtime sign-off, 1.0 engine-only packages, native POSIX 64-bit modules & Steam Deck/macOS/ARM64 (`PLAT-02`), turnkey distribution & migration guides (`REL-02`) |
-| [Deferred decisions (OPT)](#deferred-design-decisions) | Not scored | 5 decisions | Choose scope and budgets before any implementation |
+| [Deferred decisions (OPT)](#deferred-design-decisions) | Not scored | 4 open (OPT-03 promoted to ONL) | Choose scope and budgets before any implementation |
 
 ## Priorities and sequence
 
@@ -141,6 +142,16 @@ OpenAL Soft EFX reverb caching, per-map `.environments` overrides (`#9`, `#19`),
 
 Checkpoints, acceptance and evidence: [roadmap/ux-audio-input.md](roadmap/ux-audio-input.md).
 
+## Optional online services
+
+Promoted from `OPT-03` under strict `GPL-2.0-or-later` engine-only boundaries ([`ONLINE_SERVICES_ABI.md`](ONLINE_SERVICES_ABI.md)): fnTech2 exposes only a clean-room, versioned dual-slot C provider ABI and hardened quiet optional loader scoped strictly to `q1re` and `q2re`, never bundles or requires external bridge libraries, quietly blocks online features with zero synthesized success when absent, and keeps player-facing documentation silent on external bridge libraries.
+
+- **ONL-02** Live `q1re` and `q2re` online-services verification and `Q1-06` Remaster alignment. *P2, not started.*
+
+Closed: ONL-01.
+
+Checkpoints, acceptance and evidence: [roadmap/online-services.md](roadmap/online-services.md).
+
 ## Platforms packaging and release qualification
 
 Windows x64 and x86 Meson presets build and pass C/Python unit tests locally; CI workflow builds Linux and Windows. Open for 1.0: full Linux x64 OpenGL/Vulkan runtime sign-off, cross-platform regression breadth, engine-only package verification, and compatibility-ledger closure (`PLAT-01`, `REL-01`). Post-1.0: native POSIX 64-bit game-module integration + Steam Deck/macOS/Linux ARM64 (`PLAT-02`) and turnkey distribution channels + Yamagi/Q2PRO/KEX migration guides (`REL-02`).
@@ -154,6 +165,6 @@ Checkpoints, acceptance and evidence: [roadmap/release.md](roadmap/release.md).
 
 ## Deferred design decisions
 
-Five deferred ambitions, not promised features: Vulkan hardware path tracing, additional id Tech 2 titles beyond the initial four profiles, optional online services (Steam/PlayFab/GOG), higher-than-stock server tick rates, and Weighted Blended OIT transparency. Promote one into a scored task with scope, rollback, and acceptance before implementing it.
+Four remaining deferred ambitions, not promised features: Vulkan hardware path tracing, additional id Tech 2 titles beyond the initial four profiles, higher-than-stock server tick rates, and Weighted Blended OIT transparency (`OPT-03` promoted to `ONL-01` / `ONL-02`). Promote one into a scored task with scope, rollback, and acceptance before implementing it.
 
 Checkpoints, acceptance and evidence: [roadmap/deferred-decisions.md](roadmap/deferred-decisions.md).

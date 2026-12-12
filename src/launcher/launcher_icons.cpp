@@ -383,6 +383,7 @@ IconImage RenderProfileIcon(const fntech2_game_profile_t *profile, int size)
     case FNTECH2_PROFILE_DDAY:        return RenderEmblem(EmblemKind::DDay, size);
     case FNTECH2_PROFILE_PAINTBALL2:  return RenderEmblem(EmblemKind::Paintball2, size);
     case FNTECH2_PROFILE_Q1:          return RenderEmblem(EmblemKind::Q1, size);
+    case FNTECH2_PROFILE_Q1RE:        return RenderEmblem(EmblemKind::Q1, size);
     default:                          return RenderEmblem(EmblemKind::App, size);
     }
 }

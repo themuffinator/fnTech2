@@ -55,6 +55,9 @@ typedef int q1_os_sock_t;
 
 static q1_qsocket_t  q1_sockets[Q1_MAX_QSOCKETS];
 static q1_qsocket_t *q1_loop_pending_server;
+static q1_qsocket_t *q1_relay_pending_servers[Q1_MAX_QSOCKETS];
+static int           q1_relay_pending_count;
+static const q1_net_relay_ops_t *q1_relay_ops;
 static intptr_t      q1_udp_accept_sock = Q1_INVALID_SOCK;
 static bool          q1_udp_listening;
 static int           q1_udp_listen_port = Q1_DEFAULT_PORT;
@@ -528,6 +531,94 @@ bool Q1_NET_IsListening(void)
     return q1_udp_listening && q1_udp_accept_sock != Q1_INVALID_SOCK;
 }
 
+void Q1_NET_SetRelayTransport(const q1_net_relay_ops_t *ops)
+{
+    q1_relay_ops = ops;
+}
+
+static bool Q1_NET_RelayAvailable(void)
+{
+    return q1_relay_ops && q1_relay_ops->available && q1_relay_ops->send &&
+           q1_relay_ops->poll && q1_relay_ops->available();
+}
+
+static q1_qsocket_t *Q1_NET_FindRelaySocket(uint64_t peer_id)
+{
+    for (int i = 0; i < Q1_MAX_QSOCKETS; i++) {
+        q1_qsocket_t *s = &q1_sockets[i];
+        if (s->in_use && s->is_relay && !s->disconnected && s->relay_peer_id == peer_id) {
+            return s;
+        }
+    }
+    return NULL;
+}
+
+static int Q1_NET_RelayEnqueue(q1_qsocket_t *dst, byte type, const byte *payload, uint32_t len)
+{
+    if (!dst || !dst->in_use || dst->disconnected || !dst->relay_buf) {
+        return -1;
+    }
+    if (!payload || len == 0u) {
+        return 1;
+    }
+    size_t needed = Q1_LOOP_HDR_SIZE + (size_t)len;
+    if (dst->relay_buf_len + needed > dst->relay_buf_cap) {
+        if (type == 2) {
+            return 1;
+        }
+        return -1;
+    }
+    byte *p = dst->relay_buf + dst->relay_buf_len;
+    p[0] = type;
+    WL32(p + 1, len);
+    memcpy(p + Q1_LOOP_HDR_SIZE, payload, len);
+    dst->relay_buf_len += needed;
+    return 1;
+}
+
+static void Q1_NET_PumpRelayPackets(bool accept_new)
+{
+    if (!Q1_NET_RelayAvailable()) {
+        return;
+    }
+    byte pkt[Q1_MAX_MSGLEN + 1];
+    for (int iter = 0; iter < 64; iter++) {
+        uint64_t peer_id = 0ull;
+        uint32_t channel = 0u;
+        uint32_t pkt_len = 0u;
+        int rc = q1_relay_ops->poll(&peer_id, &channel, pkt, (uint32_t)sizeof(pkt), &pkt_len);
+        if (rc <= 0 || peer_id == 0ull || pkt_len < 2u) {
+            break;
+        }
+        byte msg_type = pkt[0];
+        if (msg_type != 1u && msg_type != 2u) {
+            continue;
+        }
+
+        q1_qsocket_t *sock = Q1_NET_FindRelaySocket(peer_id);
+        if (!sock && accept_new) {
+            sock = Q1_NET_AllocSocket();
+            if (!sock) {
+                continue;
+            }
+            sock->is_relay = true;
+            sock->relay_peer_id = peer_id;
+            sock->relay_channel = channel;
+            sock->relay_buf_cap = Q1_LOOP_BUF_CAPACITY;
+            sock->relay_buf = Z_Mallocz(sock->relay_buf_cap);
+            sock->can_send = true;
+            Q_snprintf(sock->address, sizeof(sock->address),
+                       "relay:%016" PRIx64, peer_id);
+            if (q1_relay_pending_count < Q1_MAX_QSOCKETS) {
+                q1_relay_pending_servers[q1_relay_pending_count++] = sock;
+            }
+        }
+        if (sock) {
+            (void)Q1_NET_RelayEnqueue(sock, msg_type, pkt + 1, pkt_len - 1u);
+        }
+    }
+}
+
 int Q1_NET_ListenPort(void)
 {
     return q1_udp_listen_port;
@@ -570,6 +661,44 @@ q1_qsocket_t *Q1_NET_Connect(const char *host)
 
         q1_loop_pending_server = sv;
         return cl;
+    }
+
+    /* Optional virtual relay connection ("relay:<hex_peer_id>[:channel]") */
+    if (!Q_strncasecmp(host, "relay:", 6)) {
+        if (!Q1_NET_RelayAvailable()) {
+            return NULL;
+        }
+        const char *peer_str = host + 6;
+        char *endptr = NULL;
+        uint64_t peer_id = strtoull(peer_str, &endptr, 16);
+        if (!endptr || endptr == peer_str || peer_id == 0ull) {
+            return NULL;
+        }
+        uint32_t channel = 0u;
+        if (*endptr == ':') {
+            char *cend = NULL;
+            unsigned long ch = strtoul(endptr + 1, &cend, 10);
+            if (!cend || *cend != '\0' || ch > 65535ul) {
+                return NULL;
+            }
+            channel = (uint32_t)ch;
+        } else if (*endptr != '\0') {
+            return NULL;
+        }
+
+        q1_qsocket_t *sock = Q1_NET_AllocSocket();
+        if (!sock) {
+            return NULL;
+        }
+        sock->is_relay = true;
+        sock->relay_peer_id = peer_id;
+        sock->relay_channel = channel;
+        sock->relay_buf_cap = Q1_LOOP_BUF_CAPACITY;
+        sock->relay_buf = Z_Mallocz(sock->relay_buf_cap);
+        sock->can_send = true;
+        Q_snprintf(sock->address, sizeof(sock->address),
+                   "relay:%016" PRIx64, peer_id);
+        return sock;
     }
 
     /* UDP connection via NetQuake Protocol 3 CCREQ_CONNECT handshake */
@@ -678,6 +807,20 @@ q1_qsocket_t *Q1_NET_CheckNewConnections(void)
         q1_qsocket_t *sv = q1_loop_pending_server;
         q1_loop_pending_server = NULL;
         return sv;
+    }
+
+    /* Deliver pending virtual relay peer sockets when bridge is active */
+    if (Q1_NET_RelayAvailable()) {
+        Q1_NET_PumpRelayPackets(true);
+        if (q1_relay_pending_count > 0) {
+            q1_qsocket_t *sv = q1_relay_pending_servers[0];
+            q1_relay_pending_count--;
+            if (q1_relay_pending_count > 0) {
+                memmove(&q1_relay_pending_servers[0], &q1_relay_pending_servers[1],
+                        (size_t)q1_relay_pending_count * sizeof(q1_relay_pending_servers[0]));
+            }
+            return sv;
+        }
     }
 
     if (!q1_udp_listening || q1_udp_accept_sock == Q1_INVALID_SOCK) {
@@ -876,6 +1019,26 @@ void Q1_NET_Close(q1_qsocket_t *sock)
             Z_Free(sock->loop_buf);
             sock->loop_buf = NULL;
         }
+    } else if (sock->is_relay) {
+        for (int i = 0; i < q1_relay_pending_count; i++) {
+            if (q1_relay_pending_servers[i] == sock) {
+                q1_relay_pending_count--;
+                if (i < q1_relay_pending_count) {
+                    memmove(&q1_relay_pending_servers[i], &q1_relay_pending_servers[i + 1],
+                            (size_t)(q1_relay_pending_count - i) * sizeof(q1_relay_pending_servers[0]));
+                }
+                break;
+            }
+        }
+        if (q1_relay_ops && q1_relay_ops->close && sock->relay_peer_id != 0ull) {
+            q1_relay_ops->close(sock->relay_peer_id);
+        }
+        if (sock->relay_buf) {
+            Z_Free(sock->relay_buf);
+            sock->relay_buf = NULL;
+        }
+        sock->is_relay = false;
+        sock->relay_peer_id = 0ull;
     } else if (sock->udp_sock != Q1_INVALID_SOCK) {
         Q1_CLOSE_SOCK(sock->udp_sock);
         sock->udp_sock = Q1_INVALID_SOCK;
@@ -887,10 +1050,13 @@ void Q1_NET_Close(q1_qsocket_t *sock)
 
 void Q1_NET_Poll(void)
 {
+    if (Q1_NET_RelayAvailable()) {
+        Q1_NET_PumpRelayPackets(false);
+    }
     double now = Q1_NET_Time();
     for (int i = 0; i < Q1_MAX_QSOCKETS; i++) {
         q1_qsocket_t *s = &q1_sockets[i];
-        if (!s->in_use || s->is_loopback || s->disconnected) continue;
+        if (!s->in_use || s->is_loopback || s->is_relay || s->disconnected) continue;
         if (!s->can_send && s->send_in_progress && (now - s->last_send_time) > 1.0) {
             Q1_NET_SendUDPChunk(s, true);
         }
@@ -929,6 +1095,9 @@ bool Q1_NET_CanSendMessage(q1_qsocket_t *sock)
     if (sock->is_loopback) {
         return sock->loop_peer != NULL && !sock->loop_peer->disconnected;
     }
+    if (sock->is_relay) {
+        return Q1_NET_RelayAvailable();
+    }
     return sock->can_send;
 }
 
@@ -940,6 +1109,16 @@ int Q1_NET_SendMessage(q1_qsocket_t *sock, const sizebuf_t *data)
 
     if (sock->is_loopback) {
         return Q1_NET_LoopEnqueue(sock->loop_peer, 1, data);
+    }
+    if (sock->is_relay) {
+        if (!Q1_NET_RelayAvailable() || data->cursize + 1u > 4096u) {
+            return -1;
+        }
+        byte pkt[4096];
+        pkt[0] = 1u;
+        memcpy(pkt + 1, data->data, data->cursize);
+        return q1_relay_ops->send(sock->relay_peer_id, sock->relay_channel, true,
+                                  pkt, (uint32_t)(data->cursize + 1u)) ? 1 : -1;
     }
 
     if (!sock->can_send) return 0;
@@ -960,6 +1139,16 @@ int Q1_NET_SendUnreliableMessage(q1_qsocket_t *sock, const sizebuf_t *data)
 
     if (sock->is_loopback) {
         return Q1_NET_LoopEnqueue(sock->loop_peer, 2, data);
+    }
+    if (sock->is_relay) {
+        if (!Q1_NET_RelayAvailable() || data->cursize + 1u > 4096u) {
+            return -1;
+        }
+        byte pkt[4096];
+        pkt[0] = 2u;
+        memcpy(pkt + 1, data->data, data->cursize);
+        return q1_relay_ops->send(sock->relay_peer_id, sock->relay_channel, false,
+                                  pkt, (uint32_t)(data->cursize + 1u)) ? 1 : -1;
     }
 
     if (sock->udp_sock == Q1_INVALID_SOCK) return -1;
@@ -1000,6 +1189,29 @@ int Q1_NET_GetMessage(q1_qsocket_t *sock, sizebuf_t *out_msg)
                 memmove(sock->loop_buf, sock->loop_buf + total, rem);
             }
             sock->loop_buf_len = rem;
+            sock->last_message_time = Q1_NET_Time();
+            return (int)type;
+        }
+        return sock->disconnected ? -1 : 0;
+    }
+
+    if (sock->is_relay) {
+        Q1_NET_PumpRelayPackets(false);
+        if (sock->relay_buf && sock->relay_buf_len >= Q1_LOOP_HDR_SIZE) {
+            byte type = sock->relay_buf[0];
+            uint32_t len = RL32(sock->relay_buf + 1);
+            size_t total = Q1_LOOP_HDR_SIZE + (size_t)len;
+            if (total > sock->relay_buf_len || len > out_msg->maxsize) {
+                sock->relay_buf_len = 0;
+                return -1;
+            }
+            SZ_Clear(out_msg);
+            SZ_Write(out_msg, sock->relay_buf + Q1_LOOP_HDR_SIZE, len);
+            size_t rem = sock->relay_buf_len - total;
+            if (rem > 0) {
+                memmove(sock->relay_buf, sock->relay_buf + total, rem);
+            }
+            sock->relay_buf_len = rem;
             sock->last_message_time = Q1_NET_Time();
             return (int)type;
         }

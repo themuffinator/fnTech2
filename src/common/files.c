@@ -2712,7 +2712,9 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
     memset(&list, 0, sizeof(list));
     const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
 #if USE_ZLIB
-    if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_PK3))
+    if (Com_GameIsQ1())
+        list.filter = ".pak;.pk3;.zip";
+    else if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_PK3))
         list.filter = ".pak;.pk3";
     else
         list.filter = ".pak;.pkz";
@@ -2728,15 +2730,18 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
     qsort(list.files, list.count, sizeof(list.files[0]), pakcmp);
 
     for (i = 0; i < list.count; i++) {
-        if (profile && !Com_GameManagerAllowsPak(profile, list.files[i]))
+        const char *fname = list.files[i];
+        size_t flen = strlen(fname);
+        bool is_q1_zip = Com_GameIsQ1() && flen > 4 && !Q_stricmp(fname + flen - 4, ".zip");
+        if (profile && !is_q1_zip && !Com_GameManagerAllowsPak(profile, fname))
             continue;
-        len = Q_concat(path, sizeof(path), fs_gamedir, "/", list.files[i]);
+        len = Q_concat(path, sizeof(path), fs_gamedir, "/", fname);
         if (len >= sizeof(path)) {
             Com_EPrintf("%s: refusing oversize path\n", __func__);
             continue;
         }
 #if USE_ZLIB
-        if (len > 4 && (!Q_stricmp(path + len - 4, ".pkz") || !Q_stricmp(path + len - 4, ".pk3")))
+        if (len > 4 && (!Q_stricmp(path + len - 4, ".pkz") || !Q_stricmp(path + len - 4, ".pk3") || is_q1_zip))
             pack = load_zip_file(path);
         else
 #endif
@@ -3670,7 +3675,9 @@ static void add_game_kpf(unsigned mode, const char *dir)
     pack_t *pack;
     searchpath_t *search;
 
-    if (Q_snprintf(path, sizeof(path), "%s/Q2Game.kpf", dir) >= sizeof(path))
+    const char *kpf_name = Com_GameIsQ1RE() ? "QuakeEX.kpf" : "Q2Game.kpf";
+
+    if (Q_snprintf(path, sizeof(path), "%s/%s", dir, kpf_name) >= sizeof(path))
         return;
 
     pack = load_zip_file(path);
@@ -3730,12 +3737,32 @@ static void setup_game_paths(void)
     const char *home = sys_homedir->string;
 
     if (fs_game->string[0]) {
-        // add system path first
-        add_game_dir(FS_PATH_GAME | FS_DIR_BASE, base, fs_game->string, *home);
+        if (Com_GameIsQ1() && (strchr(fs_game->string, ',') || strchr(fs_game->string, ';'))) {
+            char copy[256];
+            Q_strlcpy(copy, fs_game->string, sizeof(copy));
+            char *p = copy;
+            while (*p) {
+                char *sep = p;
+                while (*sep && *sep != ',' && *sep != ';') sep++;
+                char saved = *sep;
+                *sep = '\0';
+                if (p[0] && COM_IsPath(p) && Q_stricmp(p, FS_BaseGame()) != 0) {
+                    add_game_dir(FS_PATH_GAME | FS_DIR_BASE, base, p, *home);
+                    if (*home) {
+                        add_game_dir(FS_PATH_GAME | FS_DIR_HOME, home, p, false);
+                    }
+                }
+                if (!saved) break;
+                p = sep + 1;
+            }
+        } else {
+            // add system path first
+            add_game_dir(FS_PATH_GAME | FS_DIR_BASE, base, fs_game->string, *home);
 
-        // home paths override system paths
-        if (*home) {
-            add_game_dir(FS_PATH_GAME | FS_DIR_HOME, home, fs_game->string, false);
+            // home paths override system paths
+            if (*home) {
+                add_game_dir(FS_PATH_GAME | FS_DIR_HOME, home, fs_game->string, false);
+            }
         }
     }
 
@@ -3903,6 +3930,27 @@ static void fs_game_changed(cvar_t *self)
     if (*s) {
         if (!Q_stricmp(s, FS_BaseGame())) {
             Cvar_SetByVar(self, "", FROM_CODE);
+        } else if (Com_GameIsQ1() && (strchr(s, ',') || strchr(s, ';'))) {
+            char copy[256];
+            Q_strlcpy(copy, s, sizeof(copy));
+            bool ok = true;
+            char *p = copy;
+            while (*p) {
+                char *sep = p;
+                while (*sep && *sep != ',' && *sep != ';') sep++;
+                char saved = *sep;
+                *sep = '\0';
+                if (!p[0] || !COM_IsPath(p)) {
+                    ok = false;
+                    break;
+                }
+                if (!saved) break;
+                p = sep + 1;
+            }
+            if (!ok) {
+                Com_Printf("'%s' mod stack entries must contain characters [A-Za-z0-9_-] only.\n", self->name);
+                Cvar_Reset(self);
+            }
         } else if (!COM_IsPath(s)) {
             Com_Printf("'%s' should contain characters [A-Za-z0-9_-] only.\n", self->name);
             Cvar_Reset(self);

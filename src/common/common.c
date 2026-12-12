@@ -33,7 +33,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/fifo.h"
 #include "common/files.h"
 #include "common/game_profile.h"
+#include "common/online.h"
 #include "q1/q1_net.h"
+#include "q1/q1_online.h"
 #include "common/math.h"
 #include "common/mdfour.h"
 #include "common/msg.h"
@@ -640,6 +642,9 @@ void Com_Error(error_type_t code, const char *fmt, ...)
 
     SV_Shutdown(va("Server fatal crashed: %s\n", com_errorMsg), ERR_FATAL);
     CL_Shutdown();
+    if (Com_GameIsQ1RE())
+        Q1_Online_Shutdown();
+    Online_Shutdown();
     NET_Shutdown();
     Sys_SaveHistory();
     logfile_close();
@@ -716,6 +721,9 @@ void Com_Quit(const char *reason, error_type_t type)
     SV_Shutdown(buffer, type);
     SV_Bot_Shutdown();
     CL_Shutdown();
+    if (Com_GameIsQ1RE())
+        Q1_Online_Shutdown();
+    Online_Shutdown();
     Com_FlushDeferredLibraries();
     NET_Shutdown();
     Sys_SaveHistory();
@@ -901,7 +909,14 @@ static void Com_AddEarlyCommands(bool clear)
             continue;
         }
         if (!strcmp(s, "-game") && i + 1 < com_argc) {
-            Cvar_SetEx("game", com_argv[i + 1], FROM_CMDLINE);
+            const char *cur = Cvar_VariableString("game");
+            if (cur && cur[0] && Q_stricmp(cur, com_argv[i + 1]) != 0) {
+                char stacked[256];
+                Q_snprintf(stacked, sizeof(stacked), "%s,%s", cur, com_argv[i + 1]);
+                Cvar_SetEx("game", stacked, FROM_CMDLINE);
+            } else {
+                Cvar_SetEx("game", com_argv[i + 1], FROM_CMDLINE);
+            }
             if (clear) {
                 com_argv[i] = com_argv[i + 1] = NULL;
             }
@@ -1177,6 +1192,9 @@ void Qcommon_Init(int argc, char **argv)
 
     Netchan_Init();
     NET_Init();
+    Online_Init();
+    if (Com_GameIsQ1RE())
+        Q1_Online_Init();
     BSP_Init();
     CM_Init();
     SV_Init();
@@ -1389,6 +1407,10 @@ void Qcommon_Frame(void)
     Sys_RunConsole();
 
     NET_UpdateStats();
+
+    Online_Frame();
+    if (Com_GameIsQ1RE())
+        Q1_Online_Frame();
 
     remaining = SV_Frame(msec);
 

@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_main.c  -- client main loop
 
 #include "client.h"
+#include "common/online.h"
 #include "common/game_manager.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
@@ -793,6 +794,10 @@ void CL_Disconnect(error_type_t type)
 
     // stop download
     CL_CleanupDownloads();
+
+    if (Com_GameIsQ2RE()) {
+        Online_UpdateSessionPresence(NULL, NULL, 0, 0, NULL);
+    }
 
     CL_ClearState();
 
@@ -2784,6 +2789,27 @@ static const cmdreg_t c_pb2_client[] = {
     { NULL }
 };
 
+static void CL_Q2RE_OnlineEventObserver(const fntech2_online_event_t *event, void *user_data)
+{
+    (void)user_data;
+    if (!event || !Com_GameIsQ2RE()) {
+        return;
+    }
+    if (event->type == FNTECH2_ONLINE_EVENT_JOIN_CONNECT_REQUESTED && event->text[0]) {
+        if (!strpbrk(event->text, ";\n\r\"")) {
+            Cbuf_AddText(&cmd_buffer, va("connect \"%s\"\n", event->text));
+        }
+    } else if (event->type == FNTECH2_ONLINE_EVENT_JOIN_LOBBY_REQUESTED && event->text[0]) {
+        (void)Online_JoinLobbyById(event->text);
+    } else if (event->type == FNTECH2_ONLINE_EVENT_LOBBY_CHAT_MESSAGE && event->text[0]) {
+        if (event->detail[0]) {
+            Com_Printf("%s: %s\n", event->detail, event->text);
+        } else {
+            Com_Printf("%s\n", event->text);
+        }
+    }
+}
+
 /*
 =================
 CL_InitLocal
@@ -2806,6 +2832,9 @@ static void CL_InitLocal(void)
     CL_InitDownloads();
     CL_Wheel_Init();
     CL_GTV_Init();
+    if (Com_GameIsQ2RE()) {
+        Online_AddEventObserver(CL_Q2RE_OnlineEventObserver, NULL);
+    }
 
     if (Com_GameIsQ1()) {
         for (const cmdreg_t *reg = c_client; reg->name; reg++) {
@@ -3821,6 +3850,9 @@ void CL_Shutdown(void)
     }
 
     CL_GTV_Shutdown();
+    if (Com_GameIsQ2RE()) {
+        Online_RemoveEventObserver(CL_Q2RE_OnlineEventObserver, NULL);
+    }
 
     if (Com_GameIsQ1()) {
         Q1_CL_Shutdown();

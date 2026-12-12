@@ -35,6 +35,7 @@ common_src = [
   'src/common/msg.c',
   'src/common/net/chan.c',
   'src/common/net/net.c',
+  'src/common/online.c',
   'src/common/pmove.c',
   'src/common/prompt.c',
   'src/common/q2proto_shared.c',
@@ -77,6 +78,7 @@ common_src = [
   'src/q1/q1_bsp.c',
   'src/q1/q1_model.c',
   'src/q1/q1_net.c',
+  'src/q1/q1_online.c',
   'src/q1/q1_progs.c',
   'src/q1/q1_pr_cmds.c',
   'src/q1/q1_world.c',
@@ -90,6 +92,7 @@ common_src = [
   'inc/q1/q1_defs.h',
   'inc/q1/q1_model.h',
   'inc/q1/q1_net.h',
+  'inc/q1/q1_online.h',
   'inc/q1/q1_progs.h',
   'inc/q1/q1_server.h',
   'inc/q1/q1_wad.h',
@@ -126,6 +129,8 @@ common_src = [
   'inc/common/math.h',
   'inc/common/mdfour.h',
   'inc/common/msg.h',
+  'inc/common/online.h',
+  'inc/common/online_provider_api.h',
   'inc/common/pmove.h',
   'inc/common/prompt.h',
   'inc/common/protocol.h',
@@ -1138,6 +1143,51 @@ if get_option('unit-tests')
     install: false,
   )
   test('bot_combat_tests', bot_combat_tests)
+
+  test_platform_provider = shared_module('fntech2_test_platform_provider',
+    'tests/online_fake_providers.c',
+    include_directories: ['inc', 'version'],
+    c_args: common_args + ['-DFNTECH2_TEST_PROVIDER_KIND=1'],
+    install: false,
+  )
+  test_online_provider = shared_module('fntech2_test_online_provider',
+    'tests/online_fake_providers.c',
+    include_directories: ['inc', 'version'],
+    c_args: common_args + ['-DFNTECH2_TEST_PROVIDER_KIND=2'],
+    install: false,
+  )
+  test_bad_provider = shared_module('fntech2_test_bad_provider',
+    'tests/online_fake_providers.c',
+    include_directories: ['inc', 'version'],
+    c_args: common_args + ['-DFNTECH2_TEST_PROVIDER_KIND=3'],
+    install: false,
+  )
+  online_test_deps = [cc.find_library('m', required: false)]
+  if win32
+    online_test_deps += cc.find_library('ws2_32')
+  else
+    online_test_deps += cc.find_library('dl', required: false)
+  endif
+  online_provider_tests = executable('online_provider_tests',
+    'tests/online_provider_tests.c',
+    'src/common/online.c',
+    'src/q1/q1_net.c',
+    'src/q1/q1_online.c',
+    'src/common/sizebuf.c',
+    'src/shared/shared.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + ['-DFNTECH2_ONLINE_TEST_ONLY=1', '-DUSE_SERVER=1'],
+    dependencies: online_test_deps,
+    install: false,
+  )
+  test('online_provider_tests', online_provider_tests,
+    args: [
+      test_platform_provider.full_path(),
+      test_online_provider.full_path(),
+      test_bad_provider.full_path(),
+    ],
+    depends: [test_platform_provider, test_online_provider, test_bad_provider],
+  )
 endif
 
 config.set('REVISION',            0)

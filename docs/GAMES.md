@@ -1,8 +1,8 @@
 # Games Guide
 
-Every build of fnTech2 includes all ten registered game profiles (`q1`, `q2`,
-`q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`, and
-`paintball2`) and,
+Every build of fnTech2 includes all eleven registered game profiles (`q1`,
+`q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`,
+`dday`, and `paintball2`) and,
 when built with
 Vulkan headers (`-Dvulkan=auto`, enabled by default when available), both the
 **OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
@@ -53,6 +53,20 @@ behind each gate.
   live-verified. Direct interactive desktop interop with 1997 `Winquake.exe`,
   live `game <mod>` switching (`Q1-05`), 2021 Remaster content (`Q1-06`), CSQC
   (`Q1-07`), and full campaign playthroughs remain open in the ledger.
+
+## Quake Rerelease (`q1re`)
+
+- **Canonical key**: `q1re` (aliases: `quake1re`, `q1-rerelease`, `quake-rerelease`)
+- **Base directory**: `id1` (inside the 2021 *Quake* Remaster `rerelease/` installation tree)
+- **Scope**: 2021 Nightdive / id Software *Quake* Rerelease installations
+  (`QuakeEX.kpf` + `id1/`), reusing fnTech2's 64-bit-safe QuakeC VM, OpenGL &
+  Vulkan renderers, `.dem` demos, `.sav` saves, and NetQuake `15`/`666`/`999`
+  networking.
+- **Current status**: Experimental. Profile registration, `QuakeEX.kpf` + `id1/`
+  marker probing and VFS mounting, and launcher discovery are live; full 2021
+  Remaster content parity (*Dimension of the Past* `dopa`, *Dimension of the
+  Machine* `mg1`, `$qc_*` localization, and optional MD5 model overrides)
+  remains open in the ledger.
 
 ## Quake II (`q2`)
 

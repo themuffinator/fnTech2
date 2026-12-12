@@ -1,6 +1,6 @@
 # fnTech2 compatibility ledger
 
-All ten registered profiles (`q1`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+All eleven registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
 `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`) are accessible in every build.
 Experimental status describes incomplete compatibility evidence, not a startup
 restriction.
@@ -16,6 +16,7 @@ immutable startup profiles:
 | Game / edition | Startup profile | Current availability & status |
 | --- | --- | --- |
 | Quake (retail `id1` + mission packs `hipnotic`, `rogue` & mods) | `q1` (`quake`, `quake1`, `id1`) | Playable (Win64 x64 & Win32 x86 via 64-bit-safe QuakeC v6 VM `progs.dat`). Live-verified on OpenGL & Vulkan (`id1`, `hipnotic`, `rogue`, live GL ↔ VK switching, `.dem` playback/recording, cross-process `.sav`, UDP Protocol `15`, and bidirectional Protocol `15` + `.sav` interop with `QuakeSpasm-Spiked` 0.93.2); direct interactive desktop interop with 1997 `Winquake.exe` and full campaign playthroughs remain `PARTIAL`. |
+| Quake Rerelease (2021 Nightdive / id Software) | `q1re` (`quake1re`, `q1-rerelease`, `quake-rerelease`) | Experimental (Win64 x64 & Win32 x86). Immutable `q1re` profile, `QuakeEX.kpf` + `id1/` marker probing/mounting, launcher dual-install discovery, and quiet optional online-services boundary verified; full 2021 Remaster content (`Q1-06` `dopa`/`mg1`/`$qc_*`/MD5) and live `ONL-02` verification remain open. |
 | Quake II (retail `3.05`–`3.20`/`3.21` + mission packs) | `q2` (`quake2`) | Playable (Win32 x86 retail `3.20` `baseq2`, `xatrix`, `rogue`, `ctf` on OpenGL & Vulkan, classic saves, demos `26`–`34`, bidirectional proto `34` interop with retail `quake2.exe`); standalone `3.05`–`3.19` DLL probes, full campaign playthroughs, and physical audio/input checks remain `PARTIAL`. |
 | Quake II Demo (all official shareware/demo versions) | `q2-demo` (`q2demo`) | Playable on `3.20` demo subset (Win32 x86, `auto` marker detection, OpenGL & Vulkan, classic saves, proto `26`–`34` demos, pre-3.20 root-dir `gamex86.dll` fallback); standalone `3.05`–`3.20` shareware installer probes remain `PARTIAL`. |
 | Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`) | **Supported (Win32 x86)** — all four `q2-test` gates `PASS` against October 1997 `E:\Games\Q2TEST` (root-dir `gamex86.dll`, `demo1`–`demo3`, classic saves + Oct 1997 `save0`, Protocol `25` `demos/demo1.dm2`, OpenGL & Vulkan). |
@@ -57,6 +58,24 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-12 (Clean-room optional online-services boundary & `q1re` profile — `ONL-01`)**:
+  Registered the immutable `q1re` startup profile (`base_game = "id1"`, Steam
+  App `2310`, `rerelease/`, `QuakeEX.kpf` probing/mounting, `fntech2_q1re.cfg`,
+  `Com_GameIsQ1RE()`, and launcher dual-install discovery), implemented the
+  versioned clean-room dual-slot C provider ABI (`inc/common/online_provider_api.h`)
+  and hardened quiet optional loader (`src/common/online.c`) scoped strictly to
+  `q1re` and `q2re`, wired `NA_RELAY` (`src/common/net/net.c`), `Q1_NET` relay
+  transport (`src/q1/q1_net.c`, `src/q1/q1_online.c`), and `q2re` hooks
+  (`Q2P_SVC_ACHIEVEMENT`, verified `social_id` / `lobby_usernum` into
+  `ClientChooseSlot` / `ClientConnect`, `PF_ReportMatchDetails_Multicast`,
+  presence, and lobby chat). Verified clean `win64-dev` and `win32-dev` builds
+  (`15/15` Meson tests each including dynamic fake-provider DLL tests), `75/75`
+  Python compliance/roadmap/doc tests (enforcing zero proprietary SDK artifacts
+  and user-doc silence on external bridge libs), and isolated live `q2re`,
+  `q1re`, and classic `q1` probes with zero online console noise
+  ([record](2026-12-12-online-services-provider-boundary.md)). Live `q1re`
+  retail Remaster (`Q1-06`) and cross-platform sign-off remain tracked in
+  `ONL-02`.
 - **2026-12-12 (Quake 1 `q1` extended QuakeC VM & community builtins — `Q1-04`, plus shared WAV/GL fixes)**:
   Resolved the two shared issues from the prior round: raised WAV/OGG sample-rate
   bounds to `4000..192000 Hz` (`src/client/sound/mem.c`) with 64-bit fixed-point
@@ -325,7 +344,7 @@ unresolved regressions.
 | Demo playback & recording (`2022`, `1038`) | Fixture + Interop | `OPEN` | Retail KEX demo playback and round-trip probes open. |
 | Campaign, expansions, savegames & weapon wheel | Live | `OPEN` | Base campaign, mission packs, *Call of the Machine*, N64, and save/load verification open. |
 | Rendering (MD5, KFont, per-pixel lighting), audio & input | Live | `PARTIAL` | Windowed OpenGL vs. Vulkan visual parity (`base1`, `q2dm1`, Video Setup menu, live GL ↔ VK switching, MD5, KFont, bloom, celshading sync, PNG/JPG/TGA screenshots, `win32wgl` and `sdl`) verified in [2026-12-11 Vulkan parity](2026-12-11-vulkan-renderer-parity.md); end-to-end `q2re` dynamic lighting & shadowmapping (PCF/VSM/EVSM/PCSS, torso flashlight, 12-light `mine1`, 120° `1024px` `mgu2m2` cubemap, `gl_dynamic 0`, `0` Vulkan VUIDs) verified in [2026-12-11 q2re shadowmapping](2026-12-11-q2re-dlight-shadowmapping.md). Full campaign rendering, OpenAL EFX reverb, and controller/input checks remain open. |
-| Optional online services (Steam / PlayFab) | Unit + Live | `OPEN` | Honest failure when unavailable; no synthesized service success. |
+| Optional online services (Steam / PlayFab) | Unit + Live | `PARTIAL` | Clean-room dual-slot C provider ABI, quiet absence loader (`0` console noise, `0` synthesized state), `NA_RELAY`, `Q2P_SVC_ACHIEVEMENT`, verified `social_id`/`lobby_usernum`, and `PF_ReportMatchDetails_Multicast` verified via dynamic fake-provider DLL tests and retail `q2re` quiet-absence probes in [2026-12-12 online services boundary](2026-12-12-online-services-provider-boundary.md); live cross-platform `ONL-02` verification remains open. |
 
 ## Gravity Bone (`gravitybone`) gate matrix
 

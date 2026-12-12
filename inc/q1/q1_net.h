@@ -51,11 +51,19 @@ extern "C" {
 typedef struct q1_qsocket_s {
     bool        in_use;
     bool        is_loopback;
+    bool        is_relay;
     bool        disconnected;
     bool        can_send;
     double      connect_time;
     double      last_message_time;
     char        address[64];
+
+    /* Optional relay transport peer (q1re online bridge, zero overhead when unused) */
+    uint64_t    relay_peer_id;
+    uint32_t    relay_channel;
+    byte        *relay_buf;
+    size_t      relay_buf_cap;
+    size_t      relay_buf_len;
 
     /* Loopback partner (for local SP/host) */
     struct q1_qsocket_s *loop_peer;
@@ -85,6 +93,18 @@ typedef struct q1_qsocket_s {
     byte        unreliable_buf[Q1_MAX_DATAGRAM];
     int         unreliable_len;
 } q1_qsocket_t;
+
+/* Optional external relay transport ops (registered only when q1re online bridge is active). */
+typedef struct q1_net_relay_ops_s {
+    bool (*available)(void);
+    bool (*send)(uint64_t peer_id, uint32_t channel, bool reliable,
+                 const void *data, uint32_t data_size);
+    int  (*poll)(uint64_t *out_peer_id, uint32_t *out_channel,
+                 void *buf, uint32_t capacity, uint32_t *out_size);
+    void (*close)(uint64_t peer_id);
+} q1_net_relay_ops_t;
+
+void Q1_NET_SetRelayTransport(const q1_net_relay_ops_t *ops);
 
 /* Transport lifecycle */
 void Q1_NET_Init(void);
