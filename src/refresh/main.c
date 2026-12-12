@@ -3257,6 +3257,7 @@ void GL_R_Shutdown(bool total) {
 
   GL_FreeWorld();
   GL_DeleteQueries();
+  GL_UI_ShutdownGeometry();
   GL_ShutdownImages();
   MOD_Shutdown();
 
@@ -3441,9 +3442,14 @@ static const refexport_t gl_ref_export = {
   .DrawStretchRaw           = GL_R_DrawStretchRaw,
   .UpdateRawPic             = GL_R_UpdateRawPic,
   .UpdateImageRGBA          = GL_R_UpdateImageRGBA,
+  .UpdateImageRGBASubRect   = GL_R_UpdateImageRGBASubRect,
   .TileClear                = GL_R_TileClear,
   .DrawFill8                = GL_R_DrawFill8,
   .DrawFill32               = GL_R_DrawFill32,
+  .UI_CompileGeometry       = GL_R_UI_CompileGeometry,
+  .UI_RenderGeometry        = GL_R_UI_RenderGeometry,
+  .UI_ReleaseGeometry       = GL_R_UI_ReleaseGeometry,
+  .UI_DrawGeometry          = GL_R_UI_DrawGeometry,
   .BeginFrame               = GL_R_BeginFrame,
   .EndFrame                 = GL_R_EndFrame,
   .ModeChanged              = GL_R_ModeChanged,

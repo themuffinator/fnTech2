@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "ui.h"
 #include "client/input.h"
+#include "client/ui_modern.h"
 #include "common/game_profile.h"
 #include "common/prompt.h"
 #include "q1/q1_client.h"
@@ -122,8 +123,11 @@ UI_ForceMenuOff
 */
 void UI_ForceMenuOff(void)
 {
+    UI_Modern_ForceMenuOff();
+
     if (Com_GameIsQ1()) {
         Q1_Menu_Close();
+        Key_SetDest(Key_GetDest() & ~KEY_MENU);
         return;
     }
 
@@ -178,6 +182,10 @@ UI_IsTransparent
 */
 bool UI_IsTransparent(void)
 {
+    if (UI_Modern_IsActive()) {
+        return UI_Modern_IsTransparent();
+    }
+
     if (Com_GameIsQ1()) {
         return Q1_Menu_IsTransparent();
     }
@@ -213,6 +221,17 @@ UI_OpenMenu
 */
 void UI_OpenMenu(uiMenu_t type)
 {
+    if (UI_Modern_Enabled()) {
+        UI_ForceMenuOff();
+        if (UI_Modern_OpenMenu(type)) {
+            if (UI_Modern_IsActive()) {
+                Key_SetDest((Key_GetDest() & ~KEY_CONSOLE) | KEY_MENU);
+                Con_Close(true);
+            }
+            return;
+        }
+    }
+
     if (Com_GameIsQ1()) {
         if (type == UIMENU_NONE) {
             Q1_Menu_Close();
@@ -418,6 +437,11 @@ void UI_MouseEvent(int x, int y)
     }
 
     uis.mouseInWindow = IN_PointerInBounds(x, y, r_config.width, r_config.height);
+    if (UI_Modern_IsActive()) {
+        UI_Modern_MouseEvent(x, y);
+        return;
+    }
+
     uis.mouseCoords[0] = Q_rint(x * uis.scale);
     uis.mouseCoords[1] = Q_rint(y * uis.scale);
 
@@ -429,11 +453,13 @@ void UI_MouseEvent(int x, int y)
 void UI_MouseEnter(void)
 {
     uis.mouseInWindow = true;
+    UI_Modern_MouseEnter();
 }
 
 void UI_MouseLeave(void)
 {
     uis.mouseInWindow = false;
+    UI_Modern_MouseLeave();
     if (!uis.mouseTracker) {
         uis.mouseCoords[0] = -1;
         uis.mouseCoords[1] = -1;
@@ -450,6 +476,13 @@ void UI_Draw(unsigned realtime)
     int i;
 
     uis.realtime = realtime;
+
+    if (UI_Modern_IsActive()) {
+        if (Key_GetDest() & KEY_MENU) {
+            UI_Modern_Draw(realtime);
+        }
+        return;
+    }
 
     if (Com_GameIsQ1()) {
         Q1_Menu_Draw();
@@ -536,6 +569,11 @@ void UI_KeyEvent(int key, bool down)
 {
     menuSound_t sound;
 
+    if (UI_Modern_IsActive()) {
+        UI_Modern_KeyEvent(key, down);
+        return;
+    }
+
     if (Com_GameIsQ1()) {
         Q1_Menu_KeyEvent(key, down);
         return;
@@ -566,6 +604,11 @@ void UI_CharEvent(int key)
 {
     menuCommon_t *item;
     menuSound_t sound;
+
+    if (UI_Modern_IsActive()) {
+        UI_Modern_CharEvent(key);
+        return;
+    }
 
     if (Com_GameIsQ1()) {
         Q1_Menu_CharEvent(key);
@@ -632,12 +675,22 @@ static void UI_OpenNamedMenu(const char *name)
         UI_PushMenu(menu);
 }
 
-static void UI_MenuMain_f(void)     { UI_OpenNamedMenu("main"); }
-static void UI_MenuGame_f(void)     { UI_OpenNamedMenu(UI_FindMenu("singleplayer") ? "singleplayer" : "game"); }
-static void UI_MenuLoadGame_f(void) { UI_OpenNamedMenu("loadgame"); }
-static void UI_MenuSaveGame_f(void) { UI_OpenNamedMenu("savegame"); }
-static void UI_MenuOptions_f(void)  { UI_OpenNamedMenu("options"); }
-static void UI_MenuVideo_f(void)    { UI_OpenNamedMenu("video"); }
+static void UI_OpenModernOrClassic(const char *modern_screen, const char *classic_name)
+{
+    if (UI_Modern_Enabled() && modern_screen && UI_Modern_OpenScreen(modern_screen)) {
+        Key_SetDest((Key_GetDest() & ~KEY_CONSOLE) | KEY_MENU);
+        Con_Close(true);
+        return;
+    }
+    UI_OpenNamedMenu(classic_name);
+}
+
+static void UI_MenuMain_f(void)     { UI_OpenModernOrClassic("title", "main"); }
+static void UI_MenuGame_f(void)     { UI_OpenModernOrClassic("campaigns", UI_FindMenu("singleplayer") ? "singleplayer" : "game"); }
+static void UI_MenuLoadGame_f(void) { UI_OpenModernOrClassic("saves", "loadgame"); }
+static void UI_MenuSaveGame_f(void) { UI_OpenModernOrClassic("saves", "savegame"); }
+static void UI_MenuOptions_f(void)  { UI_OpenModernOrClassic("settings", "options"); }
+static void UI_MenuVideo_f(void)    { UI_OpenModernOrClassic("settings", "video"); }
 static void UI_MenuQuit_f(void)     { Cbuf_AddText(&cmd_buffer, "quit\n"); }
 
 static const cmdreg_t c_ui[] = {
@@ -665,6 +718,7 @@ void UI_ModeChanged(void)
     ui_scale = Cvar_Get("ui_scale", "0", 0);
     ui_scale->changed = ui_scale_changed;
     UI_Resize();
+    UI_Modern_ModeChanged();
 }
 
 static void UI_FreeMenus(void)
@@ -690,6 +744,7 @@ void UI_Init(void)
     if (Com_GameIsQ1()) {
         ui_debug = Cvar_Get("ui_debug", "0", 0);
         ui_open = Cvar_Get("ui_open", "0", 0);
+        UI_Modern_Init();
         UI_ModeChanged();
         uis.initialized = true;
         return;
@@ -700,6 +755,7 @@ void UI_Init(void)
     ui_debug = Cvar_Get("ui_debug", "0", 0);
     ui_open = Cvar_Get("ui_open", "0", 0);
 
+    UI_Modern_Init();
     UI_ModeChanged();
 
     uis.fontHandle = R_RegisterFont("conchars");
@@ -748,12 +804,14 @@ void UI_Shutdown(void)
         return;
     }
     if (Com_GameIsQ1()) {
+        UI_Modern_Shutdown();
         Q1_Menu_Close();
         if (ui_scale) ui_scale->changed = NULL;
         memset(&uis, 0, sizeof(uis));
         return;
     }
     UI_ForceMenuOff();
+    UI_Modern_Shutdown();
 
     ui_scale->changed = NULL;
 

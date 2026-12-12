@@ -1,0 +1,117 @@
+<rml>
+<head>
+    <title>Settings</title>
+    <link type="text/rcss" href="base.rcss" />
+    <link type="text/rcss" href="theme.rcss" />
+</head>
+<body data-model="ui">
+<div class="backdrop" data-class-opaque-backing="opaque_backing" data-class-high-contrast="high_contrast" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+    <div class="shell">
+        <div class="header">
+            <div class="brand-group">
+                <div class="screen-title">SETTINGS &amp; PRESETS</div>
+                <div class="pill pill-accent">{{preset_badge}}</div>
+                <div class="pill" data-if="tx_dirty">UNAPPLIED DISPLAY CHANGES</div>
+            </div>
+            <div class="toolbar">
+                <input type="text" class="text-input" data-value="settings_filter" placeholder="Search settings..." />
+                <div class="btn btn-primary btn-sm" data-if="tx_dirty" data-event-click="action('tx_apply')">Apply Display</div>
+                <div class="btn btn-sm" data-event-click="action('back')">Back</div>
+            </div>
+        </div>
+
+        <div class="split-main">
+            <div class="tab-rail">
+                <div class="tab-btn" data-class-active="settings_tab == 0" data-event-click="set_settings_tab(0)"><span>Presets</span><span>1</span></div>
+                <div class="tab-btn" data-class-active="settings_tab == 1" data-event-click="set_settings_tab(1)"><span>Display</span><span>2</span></div>
+                <div class="tab-btn" data-class-active="settings_tab == 2" data-event-click="set_settings_tab(2)"><span>Graphics</span><span>3</span></div>
+                <div class="tab-btn" data-class-active="settings_tab == 3" data-event-click="set_settings_tab(3)"><span>Audio</span><span>4</span></div>
+                <div class="tab-btn" data-class-active="settings_tab == 4" data-event-click="set_settings_tab(4)"><span>Controls</span><span>5</span></div>
+                <div class="tab-btn" data-class-active="settings_tab == 5" data-event-click="set_settings_tab(5)"><span>Gameplay &amp; HUD</span><span>6</span></div>
+                <div class="tab-btn" data-class-active="settings_tab == 6" data-event-click="set_settings_tab(6)"><span>Accessibility</span><span>7</span></div>
+                <div class="section-label">ACTIONS</div>
+                <div class="btn btn-sm" data-event-click="action('preset_autodetect')">Auto-Detect GPU</div>
+                <div class="btn btn-sm" data-event-click="action('switch_classic')">Use Classic UI</div>
+            </div>
+
+            <div class="content-pane">
+                <!-- TAB 0: PRESETS -->
+                <div class="card" data-if="settings_tab == 0">
+                    <div class="card-title">Experience Preset Ladder</div>
+                    <div class="card-meta">Choose from authentic 1996-1998 vanilla presentation through competitive and modern remastered rendering. Keybinds and window mode are never altered.</div>
+                    <div class="preset-grid">
+                        <div class="preset-card" data-class-active="preset_key == 'vanilla'" data-event-click="apply_preset('vanilla')">
+                            <div class="preset-name">Vanilla / Purist</div>
+                            <div class="preset-desc">Nearest-mipmap crispness, classic HUD, no bloom, DOF, or shadowmaps.</div>
+                        </div>
+                        <div class="preset-card" data-class-active="preset_key == 'retro_crt'" data-event-click="apply_preset('retro_crt')">
+                            <div class="preset-name">Retro CRT</div>
+                            <div class="preset-desc">Purist visual baseline paired with built-in CRT display filtering.</div>
+                        </div>
+                        <div class="preset-card" data-class-active="preset_key == 'low_power'" data-event-click="apply_preset('low_power')">
+                            <div class="preset-name">Low Power</div>
+                            <div class="preset-desc">Low VRAM &amp; battery footprint for older integrated GPUs and handhelds.</div>
+                        </div>
+                        <div class="preset-card" data-class-active="preset_key == 'competitive'" data-event-click="apply_preset('competitive')">
+                            <div class="preset-name">Competitive</div>
+                            <div class="preset-desc">Zero clutter: bloom/DOF/warp/polyblend off, competitive HUD, instant UI.</div>
+                        </div>
+                        <div class="preset-card" data-class-active="preset_key == 'balanced'" data-event-click="apply_preset('balanced')">
+                            <div class="preset-name">Balanced (Default)</div>
+                            <div class="preset-desc">GPU shadowmaps, clustered lights, 8x AF, 2x MSAA, OpenAL EFX reverb.</div>
+                        </div>
+                        <div class="preset-card" data-class-active="preset_key == 'quality'" data-event-click="apply_preset('quality')">
+                            <div class="preset-name">Quality</div>
+                            <div class="preset-desc">2048px shadows, 16x AF, 4x MSAA, full bloom &amp; color grading.</div>
+                        </div>
+                        <div class="preset-card" data-class-active="preset_key == 'ultra'" data-event-click="apply_preset('ultra')">
+                            <div class="preset-name">Ultra / Remastered</div>
+                            <div class="preset-desc">PCSS shadows, 16x AF, 4x MSAA, optical bokeh DOF, full effects.</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Dynamic filtered settings rows for active tab (1..6) or search results -->
+                <div class="settings-list" data-if="settings_tab > 0 || settings_filter != ''">
+                    <div data-for="row : visible_settings">
+                        <div class="setting-row" data-class-disabled="!row.enabled">
+                            <div class="setting-info">
+                                <div class="setting-label">{{row.label}}</div>
+                                <div class="setting-desc">{{row.desc}}</div>
+                            </div>
+                            <div class="setting-controls">
+                                <div class="reset-badge" data-if="row.modified" data-event-click="reset_setting(row.key)">Reset</div>
+                                <div class="btn btn-sm" data-if="row.enabled" data-event-click="step_setting(row.key, -1)">&lt;</div>
+                                <div class="setting-val">{{row.value_label}}</div>
+                                <div class="btn btn-sm" data-if="row.enabled" data-event-click="step_setting(row.key, 1)">&gt;</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 15-second Keep-or-Revert Display Confirmation Modal -->
+    <div class="modal-scrim" data-if="tx_awaiting_confirm">
+        <div class="modal-box">
+            <div class="card-title">Keep Display Changes?</div>
+            <div class="card-meta">Your new display settings are active. Reverting automatically in {{tx_countdown}} seconds unless confirmed.</div>
+            <div class="modal-actions">
+                <div class="btn btn-danger btn-sm" data-event-click="action('tx_revert')">Revert Now</div>
+                <div class="btn btn-primary btn-sm" data-event-click="action('tx_confirm')">Keep Changes</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="prompt-bar">
+        <div class="prompt-items">
+            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Adjust</span></div>
+            <div class="prompt-item"><span class="glyph">{{prompt_tabs}}</span><span>Switch Tab</span></div>
+            <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back</span></div>
+        </div>
+        <div>Preset: {{preset_badge}}  |  {{status_notice}}</div>
+    </div>
+</div>
+</body>
+</rml>

@@ -34,10 +34,10 @@ for observed evidence and open gates.
   Linux builds, and testing.
 - [Architecture Overview](fntech2/ARCHITECTURE.md) — how immutable profiles,
   module boundaries, `q2proto`, filesystem, renderer, and audio fit together.
-- [Vanilla-to-Modern Presets & RmlUi Modern UI Plan](fntech2/RMLUI_MODERN_UI.md) —
-  planned experience preset ladder (`Vanilla / Purist` through `Ultra`),
-  transactional settings engine, and openQ4-inspired RmlUi 6.3 modern UI
-  architecture and optimization budgets (`UXLN-04`–`UXLN-07`).
+- [Vanilla-to-Modern Presets & RmlUi Modern UI](fntech2/RMLUI_MODERN_UI.md) —
+  experience preset ladder (`Vanilla / Purist` through `Ultra`), transactional
+  settings engine (`UXLN-04`), and opt-in MIT `RmlUi 6.3` modern UI
+  architecture and optimization budgets (`UXLN-05`–`UXLN-07`).
 - [Compatibility Ledger](fntech2/COMPATIBILITY.md) — unified goal, evidence
   levels, per-profile gate matrices, and release sign-off rules.
 - [Development Roadmap](fntech2/ROADMAP.md) — active development index, 1.0
@@ -51,6 +51,13 @@ for observed evidence and open gates.
 
 ## Dated evidence records
 
+- [2026-12-12 Vanilla-to-modern presets & RmlUi modern UI (`UXLN-04`–`UXLN-07`)](fntech2/2026-12-12-rmlui-modern-ui.md)
+  ([JSON](fntech2/2026-12-12-rmlui-modern-ui.json)) — 7-tier experience preset
+  ladder & 15 s Keep-or-Revert transactional settings (`UXLN-04`), pinned MIT
+  `RmlUi 6.3` + FreeType 2 & symmetric OpenGL/Vulkan 2D geometry bridge
+  (`UXLN-05`, `0` VUIDs, `0` leaks, zero `fntech2.ded` linkage), `rmlui_bench`,
+  9 screens, 3 profile themes, live 3D Player Setup, and opt-in Modern HUD on
+  Win64 `q2re` & `q1`.
 - [2026-12-12 Retail Quake 1 (`q1`) support](fntech2/2026-12-12-q1-retail-support.md)
   ([JSON](fntech2/2026-12-12-q1-retail-support.json)) — immutable `q1` profile,
   WAD2/BSP29/`2PSB`/`BSP2`/MDL/SPR on OpenGL & Vulkan, 64-bit-safe QuakeC v6

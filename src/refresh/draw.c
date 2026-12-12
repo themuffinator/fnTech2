@@ -31,7 +31,8 @@ static inline void GL_DrawPic(
 
     if (tess.numverts + 4 > TESS_MAX_VERTICES ||
         tess.numindices + 6 > TESS_MAX_INDICES ||
-        (tess.numverts && tess.texnum[TMU_TEXTURE] != texnum))
+        (tess.numverts && (tess.texnum[TMU_TEXTURE] != texnum ||
+                           (tess.flags & (GLS_BLEND_PREMUL | GLS_BLEND_ADD)))))
         GL_Flush2D();
 
     tess.texnum[TMU_TEXTURE] = texnum;
@@ -225,6 +226,9 @@ void GL_Blend(void)
     }
 }
 
+static bool gl_ui_scissor_active;
+static clipRect_t gl_ui_scissor_rect;
+
 void GL_R_SetClipRect(const clipRect_t *clip)
 {
     clipRect_t rc;
@@ -238,6 +242,7 @@ clear:
             qglDisable(GL_SCISSOR_TEST);
             draw.scissor = false;
         }
+        gl_ui_scissor_active = false;
         return;
     }
 
@@ -265,6 +270,7 @@ clear:
     qglScissor(rc.left, r_config.height - rc.bottom,
                rc.right - rc.left, rc.bottom - rc.top);
     draw.scissor = true;
+    gl_ui_scissor_active = false;
 }
 
 float GL_R_ClampScale(cvar_t *var)
@@ -401,6 +407,283 @@ bool GL_R_UpdateImageRGBA(qhandle_t handle, int width, int height, const byte *p
     c.texUploads++;
     c.textureUploadBytes += (uint64_t)width * (uint64_t)height * 4ULL;
     return true;
+}
+
+bool GL_R_UpdateImageRGBASubRect(qhandle_t handle, int x, int y, int width, int height, const byte *pic)
+{
+    if (!handle || !pic || x < 0 || y < 0 || width <= 0 || height <= 0)
+        return false;
+
+    image_t *image = IMG_ForHandle(handle);
+    if (!image || !image->texnum || (image->flags & IF_SCRAP))
+        return false;
+
+    if (x + width > image->upload_width || y + height > image->upload_height)
+        return false;
+
+    GL_ForceTexture(TMU_TEXTURE, image->texnum);
+    qglTexSubImage2D(GL_TEXTURE_2D, 0, x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pic);
+    c.texUploads++;
+    c.textureUploadBytes += (uint64_t)width * (uint64_t)height * 4ULL;
+    return true;
+}
+
+typedef struct {
+    bool in_use;
+    r_ui_vertex_t *verts;
+    uint32_t num_verts;
+    uint32_t *indices;
+    uint32_t num_indices;
+} gl_ui_geom_slot_t;
+
+static gl_ui_geom_slot_t *gl_ui_geoms;
+static uint32_t gl_ui_geom_capacity;
+
+static void GL_UI_ApplyPhysicalScissor(const clipRect_t *scissor_px)
+{
+    if (!scissor_px) {
+        if (draw.scissor || gl_ui_scissor_active) {
+            GL_Flush2D();
+            qglDisable(GL_SCISSOR_TEST);
+            draw.scissor = false;
+            gl_ui_scissor_active = false;
+        }
+        return;
+    }
+
+    clipRect_t rc;
+    rc.left = max(0, scissor_px->left);
+    rc.top = max(0, scissor_px->top);
+    rc.right = min(r_config.width, scissor_px->right);
+    rc.bottom = min(r_config.height, scissor_px->bottom);
+
+    if (gl_ui_scissor_active && draw.scissor &&
+        rc.left == gl_ui_scissor_rect.left &&
+        rc.top == gl_ui_scissor_rect.top &&
+        rc.right == gl_ui_scissor_rect.right &&
+        rc.bottom == gl_ui_scissor_rect.bottom) {
+        return;
+    }
+
+    GL_Flush2D();
+    int w = max(0, rc.right - rc.left);
+    int h = max(0, rc.bottom - rc.top);
+    int y_gl = max(0, r_config.height - rc.bottom);
+    qglEnable(GL_SCISSOR_TEST);
+    qglScissor(rc.left, y_gl, w, h);
+    draw.scissor = true;
+    gl_ui_scissor_active = true;
+    gl_ui_scissor_rect = rc;
+}
+
+static inline glStateBits_t GL_UI_BlendBits(r_ui_blend_t blend)
+{
+    switch (blend) {
+    case R_UI_BLEND_PREMUL: return GLS_BLEND_PREMUL;
+    case R_UI_BLEND_ADD:    return GLS_BLEND_ADD;
+    default:                return GLS_BLEND_BLEND;
+    }
+}
+
+static inline void GL_UI_TransformPoint(float x, float y, float tx, float ty,
+                                        const float *m, float *ox, float *oy)
+{
+    float lx = x + tx;
+    float ly = y + ty;
+    if (!m) {
+        *ox = lx;
+        *oy = ly;
+        return;
+    }
+    /* Column-major 4x4 matrix (matching Rml::Matrix4f default). */
+    float px = m[0] * lx + m[4] * ly + m[12];
+    float py = m[1] * lx + m[5] * ly + m[13];
+    float pw = m[3] * lx + m[7] * ly + m[15];
+    if (pw != 0.0f && pw != 1.0f) {
+        float inv_w = 1.0f / pw;
+        px *= inv_w;
+        py *= inv_w;
+    }
+    *ox = px;
+    *oy = py;
+}
+
+r_ui_geom_t GL_R_UI_CompileGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
+                                    const uint32_t *indices, uint32_t num_indices)
+{
+    r_ui_geom_t out = { 0 };
+    if (!verts || !indices || !num_verts || !num_indices || (num_indices % 3) != 0)
+        return out;
+
+    uint32_t slot_idx = 0;
+    for (uint32_t i = 1; i < gl_ui_geom_capacity; i++) {
+        if (!gl_ui_geoms[i].in_use) {
+            slot_idx = i;
+            break;
+        }
+    }
+    if (!slot_idx) {
+        uint32_t new_cap = gl_ui_geom_capacity ? gl_ui_geom_capacity * 2 : 256;
+        gl_ui_geom_slot_t *grown = realloc(gl_ui_geoms, new_cap * sizeof(*grown));
+        if (!grown)
+            return out;
+        memset(grown + gl_ui_geom_capacity, 0,
+               (new_cap - gl_ui_geom_capacity) * sizeof(*grown));
+        slot_idx = gl_ui_geom_capacity ? gl_ui_geom_capacity : 1;
+        gl_ui_geoms = grown;
+        gl_ui_geom_capacity = new_cap;
+    }
+
+    r_ui_vertex_t *vcopy = malloc((size_t)num_verts * sizeof(*vcopy));
+    uint32_t *icopy = malloc((size_t)num_indices * sizeof(*icopy));
+    if (!vcopy || !icopy) {
+        free(vcopy);
+        free(icopy);
+        return out;
+    }
+    memcpy(vcopy, verts, (size_t)num_verts * sizeof(*vcopy));
+    memcpy(icopy, indices, (size_t)num_indices * sizeof(*icopy));
+
+    gl_ui_geoms[slot_idx].in_use = true;
+    gl_ui_geoms[slot_idx].verts = vcopy;
+    gl_ui_geoms[slot_idx].num_verts = num_verts;
+    gl_ui_geoms[slot_idx].indices = icopy;
+    gl_ui_geoms[slot_idx].num_indices = num_indices;
+    out.handle = slot_idx;
+    return out;
+}
+
+void GL_R_UI_ReleaseGeometry(r_ui_geom_t geom)
+{
+    if (!geom.handle || geom.handle >= gl_ui_geom_capacity)
+        return;
+    gl_ui_geom_slot_t *slot = &gl_ui_geoms[geom.handle];
+    if (!slot->in_use)
+        return;
+    free(slot->verts);
+    free(slot->indices);
+    memset(slot, 0, sizeof(*slot));
+}
+
+void GL_UI_ShutdownGeometry(void)
+{
+    if (gl_ui_geoms) {
+        for (uint32_t i = 1; i < gl_ui_geom_capacity; i++) {
+            if (gl_ui_geoms[i].in_use) {
+                free(gl_ui_geoms[i].verts);
+                free(gl_ui_geoms[i].indices);
+            }
+        }
+        free(gl_ui_geoms);
+        gl_ui_geoms = NULL;
+        gl_ui_geom_capacity = 0;
+    }
+    gl_ui_scissor_active = false;
+}
+
+void GL_R_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
+                          const uint32_t *indices, uint32_t num_indices,
+                          float tx, float ty, const float *transform_4x4,
+                          qhandle_t texture, r_ui_blend_t blend,
+                          const clipRect_t *scissor_px)
+{
+    if (!verts || !indices || !num_verts || !num_indices || (num_indices % 3) != 0)
+        return;
+
+    if (scissor_px && (scissor_px->right <= scissor_px->left ||
+                       scissor_px->bottom <= scissor_px->top))
+        return;
+
+    GL_R_SetScale(1.0f);
+    GL_UI_ApplyPhysicalScissor(scissor_px);
+
+    int texnum = TEXNUM_WHITE;
+    float sl = 0.0f, tl = 0.0f, ds = 1.0f, dt = 1.0f;
+    if (texture) {
+        const image_t *img = IMG_ForHandle(texture);
+        if (img && img->texnum) {
+            texnum = img->texnum;
+            sl = img->sl;
+            tl = img->tl;
+            ds = img->sh - img->sl;
+            dt = img->th - img->tl;
+        }
+    }
+
+    glStateBits_t blend_bits = GL_UI_BlendBits(blend);
+
+    if (num_verts <= TESS_MAX_VERTICES && num_indices <= TESS_MAX_INDICES) {
+        if (tess.numverts &&
+            (tess.texnum[TMU_TEXTURE] != texnum ||
+             (tess.flags & GLS_BLEND_MASK) != blend_bits ||
+             (uint32_t)tess.numverts + num_verts > TESS_MAX_VERTICES ||
+             (uint32_t)tess.numindices + num_indices > TESS_MAX_INDICES)) {
+            GL_Flush2D();
+        }
+
+        tess.texnum[TMU_TEXTURE] = texnum;
+        tess.flags = (tess.flags & ~GLS_BLEND_MASK) | blend_bits;
+
+        int base_vert = tess.numverts;
+        glVertexDesc2D_t *dst_v = ((glVertexDesc2D_t *)tess.vertices) + base_vert;
+        for (uint32_t i = 0; i < num_verts; i++, dst_v++) {
+            GL_UI_TransformPoint(verts[i].pos[0], verts[i].pos[1], tx, ty,
+                                 transform_4x4, &dst_v->xy[0], &dst_v->xy[1]);
+            dst_v->st[0] = sl + verts[i].uv[0] * ds;
+            dst_v->st[1] = tl + verts[i].uv[1] * dt;
+            dst_v->c = verts[i].rgba;
+        }
+
+        glIndex_t *dst_i = tess.indices + tess.numindices;
+        for (uint32_t i = 0; i < num_indices; i++) {
+            uint32_t idx = indices[i] < num_verts ? indices[i] : 0;
+            dst_i[i] = (glIndex_t)(base_vert + idx);
+        }
+
+        tess.numverts += (int)num_verts;
+        tess.numindices += (int)num_indices;
+        return;
+    }
+
+    /* Fallback triangle chunking for oversized meshes (> TESS_MAX_VERTICES). */
+    for (uint32_t i = 0; i + 2 < num_indices; i += 3) {
+        if (tess.numverts &&
+            (tess.texnum[TMU_TEXTURE] != texnum ||
+             (tess.flags & GLS_BLEND_MASK) != blend_bits ||
+             tess.numverts + 3 > TESS_MAX_VERTICES ||
+             tess.numindices + 3 > TESS_MAX_INDICES)) {
+            GL_Flush2D();
+        }
+        tess.texnum[TMU_TEXTURE] = texnum;
+        tess.flags = (tess.flags & ~GLS_BLEND_MASK) | blend_bits;
+        int base_vert = tess.numverts;
+        glVertexDesc2D_t *dst_v = ((glVertexDesc2D_t *)tess.vertices) + base_vert;
+        for (uint32_t k = 0; k < 3; k++, dst_v++) {
+            uint32_t vi = indices[i + k] < num_verts ? indices[i + k] : 0;
+            GL_UI_TransformPoint(verts[vi].pos[0], verts[vi].pos[1], tx, ty,
+                                 transform_4x4, &dst_v->xy[0], &dst_v->xy[1]);
+            dst_v->st[0] = sl + verts[vi].uv[0] * ds;
+            dst_v->st[1] = tl + verts[vi].uv[1] * dt;
+            dst_v->c = verts[vi].rgba;
+            tess.indices[tess.numindices + k] = (glIndex_t)(base_vert + k);
+        }
+        tess.numverts += 3;
+        tess.numindices += 3;
+    }
+}
+
+void GL_R_UI_RenderGeometry(r_ui_geom_t geom, float tx, float ty,
+                            const float *transform_4x4, qhandle_t texture,
+                            r_ui_blend_t blend, const clipRect_t *scissor_px)
+{
+    if (!geom.handle || geom.handle >= gl_ui_geom_capacity)
+        return;
+    const gl_ui_geom_slot_t *slot = &gl_ui_geoms[geom.handle];
+    if (!slot->in_use)
+        return;
+    GL_R_UI_DrawGeometry(slot->verts, slot->num_verts,
+                         slot->indices, slot->num_indices,
+                         tx, ty, transform_4x4, texture, blend, scissor_px);
 }
 
 #define DIV64 (1.0f / 64.0f)

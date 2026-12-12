@@ -68,7 +68,7 @@ void GL_Flush2D(void)
         return;
 
     bits = GLS_DEPTHTEST_DISABLE | GLS_DEPTHMASK_FALSE | GLS_CULL_DISABLE | tess.flags;
-    if (bits & GLS_BLEND_BLEND)
+    if (bits & (GLS_BLEND_BLEND | GLS_BLEND_PREMUL | GLS_BLEND_ADD))
         bits &= ~GLS_ALPHATEST_ENABLE;
 
     Scrap_Upload();

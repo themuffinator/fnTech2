@@ -1,0 +1,2078 @@
+/*
+Copyright (C) 2026 fnTech2 contributors
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, write to the Free Software Foundation, Inc.,
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+*/
+
+#include "rml_runtime.hpp"
+#include "rml_assets_embed.h"
+
+#include <RmlUi/Core.h>
+#include <RmlUi/Core/DataModelHandle.h>
+#include <RmlUi/Core/ElementDocument.h>
+#include <RmlUi/Core/FileInterface.h>
+#include <RmlUi/Core/RenderInterface.h>
+#include <RmlUi/Core/SystemInterface.h>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <unordered_map>
+#include <unordered_set>
+
+#if defined(_WIN32)
+#include <cstdlib>
+#endif
+
+namespace fntech2::ui {
+
+namespace {
+
+constexpr size_t kMaxVisibleRows = 14;
+constexpr double kPrefetchIdleDelaySec = 0.25;
+
+std::string ToLowerAscii(const std::string &s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        out.push_back((char)std::tolower(c));
+    }
+    return out;
+}
+
+bool ContainsIcase(const std::string &haystack, const std::string &needle)
+{
+    if (needle.empty()) return true;
+    return ToLowerAscii(haystack).find(ToLowerAscii(needle)) != std::string::npos;
+}
+
+bool LooksLikeFontBytes(const std::vector<uint8_t> &buf)
+{
+    if (buf.size() < 12) return false;
+    return (buf[0] == 0 && buf[1] == 1 && buf[2] == 0 && buf[3] == 0) ||
+           std::memcmp(buf.data(), "OTTO", 4) == 0 ||
+           std::memcmp(buf.data(), "true", 4) == 0 ||
+           std::memcmp(buf.data(), "ttcf", 4) == 0;
+}
+
+bool ReadHostFontFile(const std::string &path, std::vector<uint8_t> &out)
+{
+    if (path.empty()) return false;
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f.is_open()) return false;
+    std::streamsize sz = f.tellg();
+    if (sz <= 12 || sz > 32 * 1024 * 1024) return false;
+    f.seekg(0, std::ios::beg);
+    out.resize((size_t)sz);
+    if (!f.read(reinterpret_cast<char *>(out.data()), sz)) {
+        out.clear();
+        return false;
+    }
+    if (!LooksLikeFontBytes(out)) {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+std::vector<std::string> CandidateSystemFonts(bool bold)
+{
+    std::vector<std::string> out;
+#if defined(_WIN32)
+    const char *windir = std::getenv("WINDIR");
+    std::string base = (windir && windir[0]) ? std::string(windir) : "C:\\Windows";
+    base += "\\Fonts\\";
+    if (bold) {
+        out.push_back(base + "segoeuib.ttf");
+        out.push_back(base + "seguisb.ttf");
+        out.push_back(base + "arialbd.ttf");
+        out.push_back(base + "tahomabd.ttf");
+    } else {
+        out.push_back(base + "segoeui.ttf");
+        out.push_back(base + "tahoma.ttf");
+        out.push_back(base + "arial.ttf");
+    }
+#elif defined(__APPLE__)
+    if (bold) {
+        out.push_back("/System/Library/Fonts/Supplemental/Arial Bold.ttf");
+        out.push_back("/System/Library/Fonts/Helvetica.ttc");
+    } else {
+        out.push_back("/System/Library/Fonts/SFNS.ttf");
+        out.push_back("/System/Library/Fonts/Helvetica.ttc");
+        out.push_back("/System/Library/Fonts/Supplemental/Arial.ttf");
+    }
+#else
+    if (bold) {
+        out.push_back("/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf");
+        out.push_back("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf");
+        out.push_back("/usr/share/fonts/TTF/DejaVuSans-Bold.ttf");
+        out.push_back("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf");
+    } else {
+        out.push_back("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf");
+        out.push_back("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+        out.push_back("/usr/share/fonts/TTF/DejaVuSans.ttf");
+        out.push_back("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf");
+    }
+#endif
+    return out;
+}
+
+struct SettingDef {
+    const char *key;
+    const char *label;
+    const char *desc;
+    int tab; /* 1=Display, 2=Graphics, 3=Audio, 4=Controls, 5=Gameplay/HUD, 6=Accessibility */
+    bool display_tx;
+    bool snd_restart;
+    settings_dep_kind_t dep;
+    std::vector<std::pair<const char *, const char *>> choices; /* (value, label) */
+};
+
+const std::vector<SettingDef> &GetSettingDefs()
+{
+    static const std::vector<SettingDef> kDefs = {
+        /* Tab 1: Display */
+        { "r_renderer", "Rendering Backend", "Switch live between OpenGL and Vulkan", 1, true, false, SETTINGS_DEP_VULKAN_COMPILED,
+          { { "opengl", "OpenGL" }, { "vulkan", "Vulkan" } } },
+        { "vid_fullscreen", "Display Mode", "Windowed or Fullscreen output", 1, true, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Windowed" }, { "1", "Fullscreen" } } },
+        { "gl_swapinterval", "Vertical Sync", "Frame presentation pacing (-1 Adaptive, 0 Off, 1 On)", 1, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" }, { "-1", "Adaptive" } } },
+        { "r_maxfps", "Frame Rate Cap", "Target client framerate ceiling", 1, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Unlimited" }, { "60", "60 FPS" }, { "120", "120 FPS" }, { "144", "144 FPS" }, { "240", "240 FPS" }, { "360", "360 FPS" } } },
+        { "gl_multisamples", "Anti-Aliasing (MSAA)", "Hardware multisample anti-aliasing", 1, true, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "2", "2x MSAA" }, { "4", "4x MSAA" }, { "8", "8x MSAA" } } },
+        { "cl_adjustfov", "Aspect / FOV Scaling", "Horizontal vs Hor+/Vert+ widescreen scaling", 1, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Fixed Hor" }, { "1", "Hor+ / Vert+" }, { "2", "Fixed Vert" } } },
+
+        /* Tab 2: Graphics */
+        { "gl_texturemode", "Texture Filtering", "Nearest-mipmap pixel-art through Trilinear", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "GL_NEAREST", "Nearest (Retro)" }, { "GL_NEAREST_MIPMAP_LINEAR", "Nearest Mip (Crisp)" },
+            { "GL_LINEAR_MIPMAP_NEAREST", "Bilinear" }, { "GL_LINEAR_MIPMAP_LINEAR", "Trilinear" } } },
+        { "gl_anisotropy", "Anisotropic Filtering", "Oblique surface texture clarity", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "1", "Off" }, { "2", "2x" }, { "4", "4x" }, { "8", "8x" }, { "16", "16x" } } },
+        { "r_shadowmaps", "Dynamic Shadow Maps", "GPU shadow mapping for dynamic lights", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "r_shadow_res", "Shadow Map Resolution", "Per-light shadow atlas resolution", 2, false, false, SETTINGS_DEP_SHADOWMAPS,
+          { { "512", "512 px" }, { "1024", "1024 px" }, { "2048", "2048 px" } } },
+        { "r_shadow_filter", "Shadow Filter Quality", "Shadow edge filtering algorithm", 2, false, false, SETTINGS_DEP_SHADOWMAPS,
+          { { "0", "Hard" }, { "1", "PCF Soft" }, { "2", "EVSM" }, { "3", "PCSS Ultra" } } },
+        { "gl_shadows", "Classic Planar Shadows", "Original stencil/planar ground shadows", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" }, { "2", "Fade" } } },
+        { "r_clustered_lights", "Clustered Dynamic Lights", "Compute-clustered multi-light shading", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Classic Loop" }, { "1", "Clustered" } } },
+        { "gl_bloom", "Bloom Post-Processing", "Soft glow on bright emissive surfaces", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "gl_color_correction", "Color Grading / Tone Map", "Filmic tone mapping and color LUT", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "r_dof", "Optical Depth of Field", "Bokeh depth of field on wheels/effects", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "r_crt", "Retro CRT Filter", "Scanline and phosphor CRT presentation", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "gl_waterwarp", "Underwater Screen Warp", "Classic underwater sinusoidal distortion", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "gl_polyblend", "Screen Tint Blending", "Underwater, powerup, and damage tinting", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+
+        /* Tab 3: Audio */
+        { "s_enable", "Sound Engine", "Audio mixer backend (OpenAL Soft or Software)", 3, false, true, SETTINGS_DEP_ALWAYS,
+          { { "0", "Disabled" }, { "1", "Software DMA" }, { "2", "OpenAL Soft" } } },
+        { "s_volume", "Master Volume", "Sound effects output gain", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0.0", "Mute" }, { "0.2", "20%" }, { "0.4", "40%" }, { "0.6", "60%" }, { "0.8", "80%" }, { "1.0", "100%" } } },
+        { "ogg_volume", "Music Volume", "Ogg Vorbis / soundtrack playback gain", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0.0", "Mute" }, { "0.2", "20%" }, { "0.4", "40%" }, { "0.6", "60%" }, { "0.8", "80%" }, { "1.0", "100%" } } },
+        { "ogg_enable", "Music Playback", "Enable soundtrack streaming", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "al_reverb", "OpenAL EFX Reverb", "Per-map spatial environmental reverb", 3, false, false, SETTINGS_DEP_OPENAL,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "s_underwater", "Underwater Audio Filter", "Low-pass muffling while submerged", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+
+        /* Tab 4: Controls */
+        { "sensitivity", "Mouse Sensitivity", "Aim turning speed multiplier", 4, false, false, SETTINGS_DEP_ALWAYS,
+          { { "1", "1.0" }, { "2", "2.0" }, { "3", "3.0" }, { "4", "4.0" }, { "6", "6.0" }, { "8", "8.0" }, { "10", "10.0" } } },
+        { "in_gamepad", "SDL3 Gamepad Input", "Enable automatic controller discovery and play", 4, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "in_gamepad_rumble", "Controller Rumble", "Haptic feedback on weapons and damage", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "ui_prompt_style", "Button Prompt Glyphs", "Control prompt icon family in bottom bar", 4, false, false, SETTINGS_DEP_ALWAYS,
+          { { "auto", "Auto-Detect" }, { "kbm", "Keyboard / Mouse" }, { "xbox", "Xbox" },
+            { "playstation", "PlayStation" }, { "nintendo", "Nintendo" }, { "deck", "Steam Deck" } } },
+
+        /* Tab 5: Gameplay & HUD */
+        { "ui_hud_mode", "HUD Style", "Classic retail HUD or optional modern RmlUi overlay", 5, false, false, SETTINGS_DEP_ALWAYS,
+          { { "classic", "Classic" }, { "modern", "Modern" }, { "minimal", "Minimal" }, { "competitive", "Competitive" } } },
+        { "cl_weapon_bar", "Weapon Bar Mode", "Weapon switcher strip layout", 5, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Disabled" }, { "1", "Static Left" }, { "2", "Static Right" },
+            { "3", "Static Center" }, { "4", "Timed Q3" }, { "5", "Timed Q2R" } } },
+        { "ch_scale", "Crosshair Scale", "Crosshair size multiplier", 5, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0.5", "0.5x" }, { "1", "1.0x" }, { "1.5", "1.5x" }, { "2", "2.0x" } } },
+        { "ch_health", "Color Crosshair by Health", "Tint crosshair as player health drops", 5, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "cl_run", "Always Run", "Default movement speed without holding Shift", 5, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Walk Default" }, { "1", "Always Run" } } },
+
+        /* Tab 6: Accessibility */
+        { "ui_text_scale", "Text Size", "Independent typography scaling (100% - 200%)", 6, false, false, SETTINGS_DEP_ALWAYS,
+          { { "100", "100%" }, { "125", "125%" }, { "150", "150%" }, { "175", "175%" }, { "200", "200%" } } },
+        { "ui_reduced_motion", "Reduced Motion", "Disable UI transitions and motion accents", 6, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "ui_reduced_flashing", "Reduced Flashing", "Suppress high-frequency visual flashes", 6, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "ui_opaque_backing", "Opaque Menu Backing", "Replace translucent backdrop with solid dark scrim", 6, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Translucent" }, { "1", "Opaque" } } },
+        { "ui_high_contrast", "High Contrast Mode", "Solid black backing with bold focus borders", 6, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+    };
+    return kDefs;
+}
+
+class FnSystemInterface final : public Rml::SystemInterface {
+public:
+    explicit FnSystemInterface(const HostCallbacks &host) : host_(host) {}
+
+    double GetElapsedTime() override
+    {
+        return host_.get_time_sec ? host_.get_time_sec() : 0.0;
+    }
+
+    bool LogMessage(Rml::Log::Type type, const Rml::String &message) override
+    {
+        if (host_.log) {
+            int lvl = 0;
+            if (type == Rml::Log::LT_ERROR || type == Rml::Log::LT_ASSERT) lvl = 2;
+            else if (type == Rml::Log::LT_WARNING) lvl = 1;
+            host_.log(lvl, message.c_str());
+        }
+        return true;
+    }
+
+    void SetClipboardText(const Rml::String &text) override
+    {
+        if (host_.set_clipboard) host_.set_clipboard(text);
+    }
+
+    void GetClipboardText(Rml::String &text) override
+    {
+        if (host_.get_clipboard) text = host_.get_clipboard();
+        else text.clear();
+    }
+
+private:
+    const HostCallbacks &host_;
+};
+
+class FnFileInterface final : public Rml::FileInterface {
+public:
+    explicit FnFileInterface(const HostCallbacks &host) : host_(host) {}
+
+    Rml::FileHandle Open(const Rml::String &path) override
+    {
+        std::string norm = NormalizePath(path);
+        if (!IsSafeVirtualPath(norm)) {
+            if (host_.log) {
+                std::string msg = "RmlUi FileInterface: rejected unsafe path '" + path + "'";
+                host_.log(1, msg.c_str());
+            }
+            return 0;
+        }
+
+        std::string resolved = norm;
+        if (resolved == "ui/theme.rcss") {
+            std::string prof = host_.get_profile_key ? host_.get_profile_key() : "q2";
+            if (prof == "q1" || prof == "q1re") resolved = "ui/theme_q1.rcss";
+            else if (prof == "q2" || prof == "q2-demo" || prof == "q2-test" || prof == "q2re")
+                resolved = "ui/theme_q2.rcss";
+            else
+                resolved = "ui/theme_tactical.rcss";
+        }
+
+        std::string content;
+        /* Optional VFS user/mod override strictly within sandboxed ui/ path */
+        if (host_.load_vfs_file && host_.load_vfs_file(resolved, content)) {
+            /* Also append optional ui/theme_override.rcss to theme.rcss if present */
+            if (norm == "ui/theme.rcss") {
+                std::string extra;
+                if (host_.load_vfs_file("ui/theme_override.rcss", extra)) {
+                    content.push_back('\n');
+                    content += extra;
+                }
+            }
+            return AllocHandle(std::move(content));
+        }
+
+        if (const auto *asset = embedded::Find(resolved.c_str())) {
+            content.assign(reinterpret_cast<const char *>(asset->data), asset->size);
+            if (norm == "ui/theme.rcss" && host_.load_vfs_file) {
+                std::string extra;
+                if (host_.load_vfs_file("ui/theme_override.rcss", extra)) {
+                    content.push_back('\n');
+                    content += extra;
+                }
+            }
+            return AllocHandle(std::move(content));
+        }
+
+        return 0;
+    }
+
+    void Close(Rml::FileHandle file) override
+    {
+        handles_.erase(file);
+    }
+
+    size_t Read(void *buffer, size_t size, Rml::FileHandle file) override
+    {
+        auto it = handles_.find(file);
+        if (it == handles_.end() || !buffer) return 0;
+        auto &h = it->second;
+        size_t rem = h.pos < h.data.size() ? (h.data.size() - h.pos) : 0;
+        size_t n = std::min(size, rem);
+        if (n > 0) {
+            std::memcpy(buffer, h.data.data() + h.pos, n);
+            h.pos += n;
+        }
+        return n;
+    }
+
+    bool Seek(Rml::FileHandle file, long offset, int origin) override
+    {
+        auto it = handles_.find(file);
+        if (it == handles_.end()) return false;
+        auto &h = it->second;
+        long long base = 0;
+        if (origin == SEEK_CUR) base = (long long)h.pos;
+        else if (origin == SEEK_END) base = (long long)h.data.size();
+        long long next = base + (long long)offset;
+        if (next < 0) next = 0;
+        if (next > (long long)h.data.size()) next = (long long)h.data.size();
+        h.pos = (size_t)next;
+        return true;
+    }
+
+    size_t Tell(Rml::FileHandle file) override
+    {
+        auto it = handles_.find(file);
+        return (it != handles_.end()) ? it->second.pos : 0;
+    }
+
+    size_t Length(Rml::FileHandle file) override
+    {
+        auto it = handles_.find(file);
+        return (it != handles_.end()) ? it->second.data.size() : 0;
+    }
+
+private:
+    struct OpenMem {
+        std::string data;
+        size_t pos = 0;
+    };
+
+    static std::string NormalizePath(const std::string &in)
+    {
+        std::string s = in;
+        for (char &c : s) {
+            if (c == '\\') c = '/';
+        }
+        while (!s.empty() && s.front() == '/') s.erase(s.begin());
+        return s;
+    }
+
+    Rml::FileHandle AllocHandle(std::string data)
+    {
+        Rml::FileHandle id = next_handle_++;
+        handles_.emplace(id, OpenMem{ std::move(data), 0 });
+        return id;
+    }
+
+    const HostCallbacks &host_;
+    Rml::FileHandle next_handle_ = 1;
+    std::unordered_map<Rml::FileHandle, OpenMem> handles_;
+};
+
+class FnRenderInterface final : public Rml::RenderInterface {
+public:
+    FnRenderInterface(const HostCallbacks &host, PerfStats &stats)
+        : host_(host), stats_(stats) {}
+
+    void BeginFrame()
+    {
+        stats_.raw_draw_calls = 0;
+        stats_.coalesced_draw_calls = 0;
+        stats_.vertices = 0;
+        stats_.geometry_compiles = 0;
+        stats_.texture_uploads = 0;
+        has_prev_batch_ = false;
+        scissor_enabled_ = false;
+        has_transform_ = false;
+    }
+
+    Rml::CompiledGeometryHandle CompileGeometry(Rml::Span<const Rml::Vertex> vertices,
+                                                Rml::Span<const int> indices) override
+    {
+        if (vertices.empty() || indices.empty()) return 0;
+
+        std::vector<Vertex2D> vbuf(vertices.size());
+        for (size_t i = 0; i < vertices.size(); ++i) {
+            vbuf[i].pos[0] = vertices[i].position.x;
+            vbuf[i].pos[1] = vertices[i].position.y;
+            vbuf[i].uv[0] = vertices[i].tex_coord.x;
+            vbuf[i].uv[1] = vertices[i].tex_coord.y;
+            const auto &c = vertices[i].colour;
+            vbuf[i].rgba = (uint32_t)c.red |
+                           ((uint32_t)c.green << 8) |
+                           ((uint32_t)c.blue << 16) |
+                           ((uint32_t)c.alpha << 24);
+        }
+
+        std::vector<uint32_t> ibuf(indices.size());
+        for (size_t i = 0; i < indices.size(); ++i) {
+            ibuf[i] = indices[i] >= 0 ? (uint32_t)indices[i] : 0u;
+        }
+
+        uint32_t h = 0;
+        if (host_.compile_geometry) {
+            h = host_.compile_geometry(vbuf.data(), (uint32_t)vbuf.size(),
+                                       ibuf.data(), (uint32_t)ibuf.size());
+        } else {
+            h = next_dummy_geom_++;
+        }
+        if (h) {
+            geom_verts_[h] = (uint32_t)vbuf.size();
+            stats_.geometry_compiles++;
+            stats_.active_geometries = (uint32_t)geom_verts_.size();
+        }
+        return (Rml::CompiledGeometryHandle)h;
+    }
+
+    void RenderGeometry(Rml::CompiledGeometryHandle geometry,
+                        Rml::Vector2f translation,
+                        Rml::TextureHandle texture) override
+    {
+        uint32_t g = (uint32_t)geometry;
+        if (!g) return;
+        uint32_t tex = (uint32_t)texture;
+        const RectPx *sc = scissor_enabled_ ? &scissor_ : nullptr;
+        const float *mat = has_transform_ ? transform_.data() : nullptr;
+
+        if (host_.render_geometry) {
+            host_.render_geometry(g, translation.x, translation.y, mat, tex, true, sc);
+        }
+
+        stats_.raw_draw_calls++;
+        auto it = geom_verts_.find(g);
+        if (it != geom_verts_.end()) stats_.vertices += it->second;
+
+        RectPx cur_sc = scissor_enabled_ ? scissor_ : RectPx{ 0, 0, -1, -1 };
+        if (!has_prev_batch_ || prev_tex_ != tex ||
+            prev_sc_.left != cur_sc.left || prev_sc_.top != cur_sc.top ||
+            prev_sc_.right != cur_sc.right || prev_sc_.bottom != cur_sc.bottom) {
+            stats_.coalesced_draw_calls++;
+            has_prev_batch_ = true;
+            prev_tex_ = tex;
+            prev_sc_ = cur_sc;
+        }
+    }
+
+    void ReleaseGeometry(Rml::CompiledGeometryHandle geometry) override
+    {
+        uint32_t g = (uint32_t)geometry;
+        if (!g) return;
+        if (host_.release_geometry) host_.release_geometry(g);
+        geom_verts_.erase(g);
+        stats_.active_geometries = (uint32_t)geom_verts_.size();
+    }
+
+    Rml::TextureHandle LoadTexture(Rml::Vector2i &texture_dimensions,
+                                   const Rml::String &source) override
+    {
+        int w = 0, h = 0;
+        uint32_t tex = 0;
+        if (host_.load_texture) {
+            tex = host_.load_texture(source, w, h);
+        }
+        texture_dimensions.x = w;
+        texture_dimensions.y = h;
+        if (tex) {
+            textures_.insert(tex);
+            stats_.texture_uploads++;
+            stats_.active_textures = (uint32_t)textures_.size();
+        }
+        return (Rml::TextureHandle)tex;
+    }
+
+    Rml::TextureHandle GenerateTexture(Rml::Span<const Rml::byte> source,
+                                       Rml::Vector2i source_dimensions) override
+    {
+        if (source.empty() || source_dimensions.x <= 0 || source_dimensions.y <= 0)
+            return 0;
+        uint32_t tex = 0;
+        if (host_.create_texture) {
+            tex = host_.create_texture(source.data(), source_dimensions.x, source_dimensions.y);
+        } else {
+            tex = next_dummy_tex_++;
+        }
+        if (tex) {
+            textures_.insert(tex);
+            stats_.texture_uploads++;
+            stats_.active_textures = (uint32_t)textures_.size();
+        }
+        return (Rml::TextureHandle)tex;
+    }
+
+    void ReleaseTexture(Rml::TextureHandle texture) override
+    {
+        uint32_t tex = (uint32_t)texture;
+        if (!tex) return;
+        if (host_.release_texture) host_.release_texture(tex);
+        textures_.erase(tex);
+        stats_.active_textures = (uint32_t)textures_.size();
+    }
+
+    void EnableScissorRegion(bool enable) override
+    {
+        scissor_enabled_ = enable;
+    }
+
+    void SetScissorRegion(Rml::Rectanglei region) override
+    {
+        scissor_.left = region.Left();
+        scissor_.top = region.Top();
+        scissor_.right = region.Right();
+        scissor_.bottom = region.Bottom();
+    }
+
+    void SetTransform(const Rml::Matrix4f *transform) override
+    {
+        if (!transform) {
+            has_transform_ = false;
+            return;
+        }
+        has_transform_ = true;
+        std::memcpy(transform_.data(), transform->data(), sizeof(float) * 16);
+    }
+
+private:
+    const HostCallbacks &host_;
+    PerfStats &stats_;
+    bool scissor_enabled_ = false;
+    RectPx scissor_;
+    bool has_transform_ = false;
+    std::array<float, 16> transform_{};
+    bool has_prev_batch_ = false;
+    uint32_t prev_tex_ = 0;
+    RectPx prev_sc_;
+    uint32_t next_dummy_geom_ = 1;
+    uint32_t next_dummy_tex_ = 1;
+    std::unordered_map<uint32_t, uint32_t> geom_verts_;
+    std::unordered_set<uint32_t> textures_;
+};
+
+} // namespace
+
+bool IsSafeVirtualPath(const std::string &path)
+{
+    if (path.empty() || path.size() > 260) return false;
+    if (path.find(':') != std::string::npos) return false;
+    if (path.find("..") != std::string::npos) return false;
+    if (path[0] == '/' || path[0] == '\\') return false;
+    for (unsigned char c : path) {
+        if (c < 0x20) return false;
+    }
+    if (path.rfind("ui/", 0) != 0) return false;
+    return true;
+}
+
+struct RmlRuntime::Impl {
+    HostCallbacks host;
+    PerfStats stats;
+    std::unique_ptr<FnSystemInterface> sys_iface;
+    std::unique_ptr<FnFileInterface> file_iface;
+    std::unique_ptr<FnRenderInterface> render_iface;
+
+    Rml::Context *context = nullptr;
+    Rml::DataModelHandle model_handle;
+    std::unordered_map<std::string, Rml::ElementDocument *> docs;
+    std::unordered_set<std::string> fallback_screens;
+    Rml::ElementDocument *hud_doc = nullptr;
+
+    bool initialized = false;
+    bool rml_global_init = false;
+    bool menu_open = false;
+    std::string active_screen;
+    std::vector<std::string> screen_stack;
+
+    int width = 1280;
+    int height = 720;
+    float dpi_scale = 1.0f;
+
+    /* Zero-layout-at-rest & idle prefetch state */
+    bool dirty_layout = true;
+    bool pointer_down = false;
+    bool using_gamepad = false;
+    double last_activity_sec = 0.0;
+    size_t prefetch_cursor = 0;
+    bool fonts_loaded = false;
+    std::vector<uint8_t> font_regular_buf;
+    std::vector<uint8_t> font_bold_buf;
+
+    /* Bound model state (dirty-checked before notifying RmlUi) */
+    std::string profile_key = "q2";
+    std::string profile_title = "Quake II";
+    std::string renderer_label = "OpenGL";
+    std::string version_str = "fnTech2";
+    std::string resolution_label = "1280x720";
+    std::string active_game_dir = "baseq2";
+    std::string preset_key = "balanced";
+    std::string preset_badge = "Balanced";
+    std::string hud_mode_label = "Classic";
+    std::string hero_heading = "Ready to Play";
+    std::string hero_subtitle = "Select a campaign, server, or experience preset.";
+    std::string status_notice = "All changes saved cleanly.";
+    bool in_game = false;
+    bool quit_modal_open = false;
+
+    /* Accessibility */
+    bool opaque_backing = false;
+    bool high_contrast = false;
+    bool reduced_motion = false;
+    int text_scale_idx = 0; /* 0=100%, 1=125%, 2=150%, 3=175%, 4=200% */
+
+    /* Contextual prompt bar */
+    std::string prompt_select = "Enter";
+    std::string prompt_back = "Esc";
+    std::string prompt_tabs = "1-7";
+    std::string prompt_device = "Keyboard / Mouse";
+
+    /* Settings state & transaction */
+    int settings_tab = 0;
+    std::string settings_filter;
+    std::string prev_settings_filter;
+    std::vector<SettingRowView> visible_settings;
+    settings_tx_t tx;
+    bool tx_dirty = false;
+    bool tx_awaiting_confirm = false;
+    int tx_countdown = 15;
+
+    /* Campaigns / Maps (virtualized) */
+    int skill_level = 1;
+    std::string skill_label = "Medium";
+    std::string maps_filter;
+    std::string prev_maps_filter;
+    std::vector<MapItem> all_maps;
+    std::vector<MapItem> vis_maps;
+    int maps_offset = 0;
+    std::string maps_total_label = "0 maps";
+    std::string maps_window_label = "0 / 0";
+
+    /* Multiplayer & Bots (virtualized) */
+    int mp_tab = 0;
+    std::string servers_filter;
+    std::string prev_servers_filter;
+    bool srv_non_empty = false;
+    bool srv_not_full = false;
+    std::string direct_connect_addr = "127.0.0.1:27910";
+    std::vector<ServerItem> all_servers;
+    std::vector<ServerItem> vis_servers;
+    int servers_offset = 0;
+    std::string servers_total_label = "0 servers";
+    std::string servers_window_label = "0 / 0";
+    std::string host_map = "q2dm1";
+    int host_maxclients = 8;
+    int host_bots = 4;
+    int host_bot_skill = 2;
+
+    /* Saves (virtualized) */
+    std::vector<SaveItem> vis_saves;
+
+    /* Demos (virtualized) */
+    std::string demos_filter;
+    std::string prev_demos_filter;
+    std::vector<DemoItem> all_demos;
+    std::vector<DemoItem> vis_demos;
+    int demos_offset = 0;
+    std::string demos_total_label = "0 demos";
+    std::string demos_window_label = "0 / 0";
+
+    /* Mods */
+    std::vector<ModItem> vis_mods;
+
+    /* Player Setup */
+    std::string player_name = "Player";
+    std::string prev_player_name = "Player";
+    std::string player_model = "male";
+    std::string player_skin = "grunt";
+    int player_hand = 0;
+    std::string player_hand_label = "Right";
+    std::string player_rail_color = "blue";
+    std::vector<std::string> player_models;
+    std::vector<std::string> player_skins;
+
+    /* Modern HUD snapshot */
+    std::string hud_health = "100";
+    std::string hud_armor = "0";
+    std::string hud_ammo = "0";
+    std::string hud_fps_label = "60 FPS";
+    std::string hud_map_label;
+
+    presets_host_t MakePresetsHost()
+    {
+        presets_host_t ph{};
+        ph.user = this;
+        ph.get_cvar = [](const char *name, void *u) -> const char * {
+            auto *self = static_cast<Impl *>(u);
+            static thread_local std::string scratch;
+            scratch = self->host.get_cvar ? self->host.get_cvar(name) : "";
+            return scratch.c_str();
+        };
+        ph.set_cvar = [](const char *name, const char *val, void *u) {
+            auto *self = static_cast<Impl *>(u);
+            if (self->host.set_cvar) self->host.set_cvar(name, val);
+        };
+        ph.exec_cmd = [](const char *cmd, void *u) {
+            auto *self = static_cast<Impl *>(u);
+            if (self->host.exec_cmd) self->host.exec_cmd(cmd);
+        };
+        ph.get_profile_key = [](void *u) -> const char * {
+            auto *self = static_cast<Impl *>(u);
+            return self->profile_key.c_str();
+        };
+        ph.vulkan_compiled = [](void *u) -> bool {
+            auto *self = static_cast<Impl *>(u);
+            return self->host.vulkan_compiled ? self->host.vulkan_compiled() : false;
+        };
+        return ph;
+    }
+
+    template <typename T>
+    void SetBound(T &field, const T &val, const char *var_name)
+    {
+        if (field != val) {
+            field = val;
+            if (model_handle) model_handle.DirtyVariable(var_name);
+            dirty_layout = true;
+        }
+    }
+
+    std::string GetCvar(const char *name, const char *fallback = "") const
+    {
+        if (!host.get_cvar) return fallback;
+        std::string v = host.get_cvar(name);
+        return v.empty() ? std::string(fallback) : v;
+    }
+
+    void SetCvar(const char *name, const char *val)
+    {
+        if (host.set_cvar) host.set_cvar(name, val);
+    }
+
+    void UpdatePromptGlyphs()
+    {
+        std::string style = ToLowerAscii(GetCvar("ui_prompt_style", "auto"));
+        if (style == "auto" || style.empty()) {
+            style = using_gamepad ? "xbox" : "kbm";
+        }
+        if (style == "playstation") {
+            SetBound(prompt_select, std::string("Cross"), "prompt_select");
+            SetBound(prompt_back, std::string("Circle"), "prompt_back");
+            SetBound(prompt_tabs, std::string("L1 / R1"), "prompt_tabs");
+            SetBound(prompt_device, std::string("PlayStation"), "prompt_device");
+        } else if (style == "nintendo") {
+            SetBound(prompt_select, std::string("A"), "prompt_select");
+            SetBound(prompt_back, std::string("B"), "prompt_back");
+            SetBound(prompt_tabs, std::string("L / R"), "prompt_tabs");
+            SetBound(prompt_device, std::string("Nintendo"), "prompt_device");
+        } else if (style == "deck") {
+            SetBound(prompt_select, std::string("A"), "prompt_select");
+            SetBound(prompt_back, std::string("B"), "prompt_back");
+            SetBound(prompt_tabs, std::string("L1 / R1"), "prompt_tabs");
+            SetBound(prompt_device, std::string("Steam Deck"), "prompt_device");
+        } else if (style == "xbox") {
+            SetBound(prompt_select, std::string("A"), "prompt_select");
+            SetBound(prompt_back, std::string("B"), "prompt_back");
+            SetBound(prompt_tabs, std::string("LB / RB"), "prompt_tabs");
+            SetBound(prompt_device, std::string("Xbox Gamepad"), "prompt_device");
+        } else {
+            SetBound(prompt_select, std::string("Enter"), "prompt_select");
+            SetBound(prompt_back, std::string("Esc"), "prompt_back");
+            SetBound(prompt_tabs, std::string("1-7"), "prompt_tabs");
+            SetBound(prompt_device, std::string("Keyboard / Mouse"), "prompt_device");
+        }
+    }
+
+    void RefreshCoreState()
+    {
+        if (host.get_profile_key) SetBound(profile_key, host.get_profile_key(), "profile_key");
+        if (host.get_profile_title) SetBound(profile_title, host.get_profile_title(), "profile_title");
+        if (host.get_renderer_name) {
+            std::string rn = host.get_renderer_name();
+            std::string lbl = (ToLowerAscii(rn) == "vulkan") ? "Vulkan" : "OpenGL";
+            SetBound(renderer_label, lbl, "renderer_label");
+        }
+        if (host.get_version_string) SetBound(version_str, host.get_version_string(), "version_str");
+        if (host.get_active_game_dir) SetBound(active_game_dir, host.get_active_game_dir(), "active_game_dir");
+
+        char res_buf[64];
+        std::snprintf(res_buf, sizeof(res_buf), "%dx%d", width, height);
+        SetBound(resolution_label, std::string(res_buf), "resolution_label");
+
+        bool ig = host.is_in_game ? host.is_in_game() : false;
+        SetBound(in_game, ig, "in_game");
+        if (ig) {
+            SetBound(hero_heading, std::string("Session Paused"), "hero_heading");
+            SetBound(hero_subtitle, "Running " + profile_title + " on " + renderer_label + ". Press Resume or Esc to return immediately.", "hero_subtitle");
+        } else {
+            SetBound(hero_heading, profile_title + " — Ready", "hero_heading");
+            SetBound(hero_subtitle, std::string("Select a campaign, multiplayer match, or experience preset from Vanilla to Ultra."), "hero_subtitle");
+        }
+
+        /* Preset status */
+        std::string pkey = GetCvar("ui_experience_preset", "balanced");
+        experience_preset_t pid = Presets_FindByKey(pkey.c_str());
+        if (pid == PRESET_INVALID) pid = PRESET_BALANCED;
+        const preset_desc_t *pdesc = Presets_GetDesc(pid);
+        presets_host_t ph = MakePresetsHost();
+        bool custom = Presets_AnyRowModifiedWithHost(pid, &ph);
+        SetBound(preset_key, std::string(pdesc->key), "preset_key");
+        std::string badge = std::string(pdesc->label) + (custom ? " (Custom)" : "");
+        SetBound(preset_badge, badge, "preset_badge");
+
+        /* Accessibility cvars */
+        SetBound(opaque_backing, std::atoi(GetCvar("ui_opaque_backing", "0").c_str()) != 0, "opaque_backing");
+        SetBound(high_contrast, std::atoi(GetCvar("ui_high_contrast", "0").c_str()) != 0, "high_contrast");
+        SetBound(reduced_motion, std::atoi(GetCvar("ui_reduced_motion", "0").c_str()) != 0, "reduced_motion");
+        int ts = std::atoi(GetCvar("ui_text_scale", "100").c_str());
+        int ts_idx = 0;
+        if (ts >= 200) ts_idx = 4;
+        else if (ts >= 175) ts_idx = 3;
+        else if (ts >= 150) ts_idx = 2;
+        else if (ts >= 125) ts_idx = 1;
+        SetBound(text_scale_idx, ts_idx, "text_scale_idx");
+
+        /* HUD mode label */
+        std::string hm = ToLowerAscii(GetCvar("ui_hud_mode", "classic"));
+        std::string hlbl = "Classic";
+        if (hm == "modern") hlbl = "Modern";
+        else if (hm == "minimal") hlbl = "Minimal";
+        else if (hm == "competitive") hlbl = "Competitive";
+        SetBound(hud_mode_label, hlbl, "hud_mode_label");
+
+        /* Display transaction status */
+        SetBound(tx_dirty, tx.active && !tx.awaiting_confirm && tx.count > 0, "tx_dirty");
+        SetBound(tx_awaiting_confirm, tx.awaiting_confirm, "tx_awaiting_confirm");
+        if (tx.awaiting_confirm) {
+            uint64_t now_ms = host.get_time_sec ? (uint64_t)(host.get_time_sec() * 1000.0) : 0ULL;
+            int rem = (int)SettingsTx_RemainingSeconds(&tx, now_ms);
+            SetBound(tx_countdown, rem, "tx_countdown");
+        }
+
+        UpdatePromptGlyphs();
+    }
+
+    std::string CurrentSettingValue(const SettingDef &def) const
+    {
+        /* Show staged draft value if one exists in the display transaction. */
+        for (size_t i = 0; i < tx.count; ++i) {
+            if (std::strcmp(tx.entries[i].cvar_name, def.key) == 0)
+                return tx.entries[i].new_value;
+        }
+        return GetCvar(def.key, def.choices.empty() ? "" : def.choices[0].first);
+    }
+
+    void RebuildSettingsRows()
+    {
+        presets_host_t ph = MakePresetsHost();
+        experience_preset_t pid = Presets_FindByKey(preset_key.c_str());
+        if (pid == PRESET_INVALID) pid = PRESET_BALANCED;
+
+        std::vector<SettingRowView> next;
+        const bool searching = !settings_filter.empty();
+        for (const auto &def : GetSettingDefs()) {
+            if (!searching && def.tab != settings_tab) continue;
+            if (searching && !ContainsIcase(def.label, settings_filter) &&
+                !ContainsIcase(def.desc, settings_filter) &&
+                !ContainsIcase(def.key, settings_filter)) {
+                continue;
+            }
+            SettingRowView row;
+            row.key = def.key;
+            row.label = def.label;
+            const char *reason = "";
+            row.enabled = Settings_EvaluateDependencyWithHost(def.dep, &ph, &reason);
+            row.desc = row.enabled ? def.desc : (reason && reason[0] ? std::string(reason) : std::string(def.desc));
+            row.modified = Presets_IsRowModifiedWithHost(pid, def.key, &ph);
+
+            std::string cur = CurrentSettingValue(def);
+            row.value_label = cur;
+            for (const auto &ch : def.choices) {
+                if (ToLowerAscii(cur) == ToLowerAscii(ch.first)) {
+                    row.value_label = ch.second;
+                    break;
+                }
+            }
+            next.push_back(std::move(row));
+        }
+
+        bool changed = (next.size() != visible_settings.size());
+        if (!changed) {
+            for (size_t i = 0; i < next.size(); ++i) {
+                if (next[i].key != visible_settings[i].key ||
+                    next[i].value_label != visible_settings[i].value_label ||
+                    next[i].enabled != visible_settings[i].enabled ||
+                    next[i].modified != visible_settings[i].modified ||
+                    next[i].desc != visible_settings[i].desc) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (changed) {
+            visible_settings = std::move(next);
+            if (model_handle) model_handle.DirtyVariable("visible_settings");
+            dirty_layout = true;
+        }
+    }
+
+    void RebuildMapsWindow()
+    {
+        std::vector<MapItem> filtered;
+        for (const auto &m : all_maps) {
+            if (ContainsIcase(m.title, maps_filter) || ContainsIcase(m.bsp, maps_filter))
+                filtered.push_back(m);
+        }
+        int total = (int)filtered.size();
+        if (maps_offset < 0) maps_offset = 0;
+        if (total > 0 && maps_offset >= total) maps_offset = std::max(0, total - (int)kMaxVisibleRows);
+
+        std::vector<MapItem> slice;
+        for (int i = maps_offset; i < total && slice.size() < kMaxVisibleRows; ++i)
+            slice.push_back(filtered[i]);
+
+        vis_maps = std::move(slice);
+        if (model_handle) model_handle.DirtyVariable("vis_maps");
+
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%d maps", total);
+        SetBound(maps_total_label, std::string(buf), "maps_total_label");
+        std::snprintf(buf, sizeof(buf), "Showing %d-%d of %d",
+                      total ? maps_offset + 1 : 0,
+                      maps_offset + (int)vis_maps.size(), total);
+        SetBound(maps_window_label, std::string(buf), "maps_window_label");
+        dirty_layout = true;
+    }
+
+    void RebuildServersWindow()
+    {
+        std::vector<ServerItem> filtered;
+        for (const auto &s : all_servers) {
+            if (srv_non_empty && s.num_players <= 0) continue;
+            if (srv_not_full && s.max_players > 0 && s.num_players >= s.max_players) continue;
+            if (!ContainsIcase(s.name, servers_filter) && !ContainsIcase(s.map, servers_filter))
+                continue;
+            filtered.push_back(s);
+        }
+        std::sort(filtered.begin(), filtered.end(), [](const ServerItem &a, const ServerItem &b) {
+            if (a.num_players != b.num_players) return a.num_players > b.num_players;
+            return a.ping < b.ping;
+        });
+
+        int total = (int)filtered.size();
+        if (servers_offset < 0) servers_offset = 0;
+        if (total > 0 && servers_offset >= total) servers_offset = std::max(0, total - (int)kMaxVisibleRows);
+
+        std::vector<ServerItem> slice;
+        for (int i = servers_offset; i < total && slice.size() < kMaxVisibleRows; ++i)
+            slice.push_back(filtered[i]);
+
+        vis_servers = std::move(slice);
+        if (model_handle) model_handle.DirtyVariable("vis_servers");
+
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%d servers", total);
+        SetBound(servers_total_label, std::string(buf), "servers_total_label");
+        std::snprintf(buf, sizeof(buf), "Showing %d-%d of %d",
+                      total ? servers_offset + 1 : 0,
+                      servers_offset + (int)vis_servers.size(), total);
+        SetBound(servers_window_label, std::string(buf), "servers_window_label");
+        dirty_layout = true;
+    }
+
+    void RebuildDemosWindow()
+    {
+        std::vector<DemoItem> filtered;
+        for (const auto &d : all_demos) {
+            if (ContainsIcase(d.name, demos_filter)) filtered.push_back(d);
+        }
+        int total = (int)filtered.size();
+        if (demos_offset < 0) demos_offset = 0;
+        if (total > 0 && demos_offset >= total) demos_offset = std::max(0, total - (int)kMaxVisibleRows);
+
+        std::vector<DemoItem> slice;
+        for (int i = demos_offset; i < total && slice.size() < kMaxVisibleRows; ++i)
+            slice.push_back(filtered[i]);
+
+        vis_demos = std::move(slice);
+        if (model_handle) model_handle.DirtyVariable("vis_demos");
+
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%d demos", total);
+        SetBound(demos_total_label, std::string(buf), "demos_total_label");
+        std::snprintf(buf, sizeof(buf), "Showing %d-%d of %d",
+                      total ? demos_offset + 1 : 0,
+                      demos_offset + (int)vis_demos.size(), total);
+        SetBound(demos_window_label, std::string(buf), "demos_window_label");
+        dirty_layout = true;
+    }
+
+    void RefreshScreenData(const std::string &screen)
+    {
+        RefreshCoreState();
+        if (screen == "settings") {
+            RebuildSettingsRows();
+        } else if (screen == "campaigns") {
+            if (all_maps.empty() && host.fetch_maps) all_maps = host.fetch_maps();
+            RebuildMapsWindow();
+        } else if (screen == "multiplayer") {
+            if (all_servers.empty() && host.request_server_refresh) host.request_server_refresh();
+            RebuildServersWindow();
+        } else if (screen == "saves") {
+            if (host.fetch_saves) {
+                vis_saves = host.fetch_saves();
+                if (model_handle) model_handle.DirtyVariable("vis_saves");
+                dirty_layout = true;
+            }
+        } else if (screen == "demos") {
+            if (all_demos.empty() && host.fetch_demos) all_demos = host.fetch_demos();
+            RebuildDemosWindow();
+        } else if (screen == "mods") {
+            if (host.fetch_mods) {
+                vis_mods = host.fetch_mods();
+                if (model_handle) model_handle.DirtyVariable("vis_mods");
+                dirty_layout = true;
+            }
+        } else if (screen == "player") {
+            std::string nm = GetCvar("name", "Player");
+            SetBound(player_name, nm, "player_name");
+            prev_player_name = nm;
+            std::string sk = GetCvar("skin", "male/grunt");
+            size_t slash = sk.find('/');
+            if (slash != std::string::npos) {
+                SetBound(player_model, sk.substr(0, slash), "player_model");
+                SetBound(player_skin, sk.substr(slash + 1), "player_skin");
+            }
+            if (host.fetch_player_models) player_models = host.fetch_player_models();
+            if (host.fetch_player_skins) player_skins = host.fetch_player_skins(player_model);
+            player_hand = std::atoi(GetCvar("hand", "0").c_str());
+            const char *hl = (player_hand == 1) ? "Left" : ((player_hand == 2) ? "Center" : "Right");
+            SetBound(player_hand_label, std::string(hl), "player_hand_label");
+            SetBound(player_rail_color, GetCvar("cl_railcore_color", "blue"), "player_rail_color");
+        }
+    }
+
+    Rml::ElementDocument *LoadOrGetDocument(const std::string &screen)
+    {
+        auto it = docs.find(screen);
+        if (it != docs.end()) return it->second;
+        if (!context || fallback_screens.count(screen)) return nullptr;
+
+        double t0 = host.get_time_sec ? host.get_time_sec() : 0.0;
+        std::string path = "ui/" + screen + ".rml";
+        Rml::ElementDocument *doc = context->LoadDocument(path);
+        double t1 = host.get_time_sec ? host.get_time_sec() : 0.0;
+        stats.last_page_open_ms = (t1 - t0) * 1000.0;
+        if (!doc) {
+            fallback_screens.insert(screen);
+            if (host.log) {
+                std::string msg = "RmlUi: failed to load '" + path + "', falling back to classic UI for this screen.";
+                host.log(1, msg.c_str());
+            }
+            return nullptr;
+        }
+        docs[screen] = doc;
+        return doc;
+    }
+
+    bool SwitchScreen(const std::string &screen, bool push_history)
+    {
+        double t0 = host.get_time_sec ? host.get_time_sec() : 0.0;
+        Rml::ElementDocument *doc = LoadOrGetDocument(screen);
+        if (!doc) return false;
+
+        if (!active_screen.empty() && active_screen != screen) {
+            auto prev_it = docs.find(active_screen);
+            if (prev_it != docs.end() && prev_it->second) prev_it->second->Hide();
+            if (push_history) screen_stack.push_back(active_screen);
+        }
+
+        active_screen = screen;
+        menu_open = true;
+        RefreshScreenData(screen);
+        doc->Show();
+        dirty_layout = true;
+        last_activity_sec = host.get_time_sec ? host.get_time_sec() : 0.0;
+        double t1 = last_activity_sec;
+        stats.last_page_open_ms = (t1 - t0) * 1000.0;
+        return true;
+    }
+
+    void HandleAction(const std::string &act)
+    {
+        last_activity_sec = host.get_time_sec ? host.get_time_sec() : 0.0;
+        if (host.play_sound) host.play_sound("misc/menu1.wav");
+
+        if (act == "resume") {
+            if (host.on_close_menu) host.on_close_menu();
+        } else if (act == "continue") {
+            if (host.exec_cmd) {
+                if (profile_key == "q1" || profile_key == "q1re") host.exec_cmd("map start\n");
+                else if (profile_key == "q2-test") host.exec_cmd("map demo1\n");
+                else host.exec_cmd("newgame\n");
+            }
+            if (host.on_close_menu) host.on_close_menu();
+        } else if (act == "quicksave") {
+            if (host.exec_cmd) host.exec_cmd("save quick\n");
+            SetBound(status_notice, std::string("Quicksave requested."), "status_notice");
+            if (host.on_close_menu) host.on_close_menu();
+        } else if (act == "disconnect") {
+            if (host.exec_cmd) host.exec_cmd("disconnect\n");
+            SetBound(status_notice, std::string("Disconnected to title."), "status_notice");
+            RefreshCoreState();
+        } else if (act == "switch_classic") {
+            if (host.on_switch_classic) host.on_switch_classic();
+        } else if (act == "prompt_quit") {
+            SetBound(quit_modal_open, true, "quit_modal_open");
+        } else if (act == "cancel_quit") {
+            SetBound(quit_modal_open, false, "quit_modal_open");
+        } else if (act == "confirm_quit") {
+            if (host.exec_cmd) host.exec_cmd("quit\n");
+        } else if (act == "back") {
+            if (quit_modal_open) {
+                SetBound(quit_modal_open, false, "quit_modal_open");
+            } else if (!screen_stack.empty()) {
+                std::string prev = screen_stack.back();
+                screen_stack.pop_back();
+                SwitchScreen(prev, false);
+            } else {
+                if (host.on_close_menu) host.on_close_menu();
+            }
+        } else if (act == "preset_autodetect") {
+            preset_hw_caps_t caps{};
+            caps.observation_valid = (width > 0 && height > 0);
+            caps.renderer_is_vulkan = (ToLowerAscii(renderer_label) == "vulkan");
+            caps.is_discrete_gpu = true;
+            caps.has_shadowmaps = true;
+            caps.has_compute_shaders = true;
+            caps.dedicated_vram_mib = 2048;
+            caps.drawable_width = width;
+            caps.drawable_height = height;
+            experience_preset_t rec = Presets_AutoDetect(&caps);
+            if (rec != PRESET_INVALID) {
+                presets_host_t ph = MakePresetsHost();
+                Presets_ApplyWithHost(rec, &ph);
+                SetBound(status_notice, std::string("Auto-detected preset: ") + Presets_GetDesc(rec)->label, "status_notice");
+                RefreshScreenData(active_screen);
+            }
+        } else if (act == "tx_apply") {
+            presets_host_t ph = MakePresetsHost();
+            uint64_t now_ms = host.get_time_sec ? (uint64_t)(host.get_time_sec() * 1000.0) : 0ULL;
+            SettingsTx_Apply(&tx, now_ms, &ph);
+            RefreshScreenData(active_screen);
+        } else if (act == "tx_confirm") {
+            SettingsTx_Confirm(&tx);
+            SetBound(status_notice, std::string("Display settings confirmed."), "status_notice");
+            RefreshScreenData(active_screen);
+        } else if (act == "tx_revert") {
+            presets_host_t ph = MakePresetsHost();
+            SettingsTx_Revert(&tx, &ph);
+            SetBound(status_notice, std::string("Display settings reverted."), "status_notice");
+            RefreshScreenData(active_screen);
+        } else if (act == "toggle_srv_non_empty") {
+            SetBound(srv_non_empty, !srv_non_empty, "srv_non_empty");
+            servers_offset = 0;
+            RebuildServersWindow();
+        } else if (act == "toggle_srv_not_full") {
+            SetBound(srv_not_full, !srv_not_full, "srv_not_full");
+            servers_offset = 0;
+            RebuildServersWindow();
+        } else if (act == "refresh_servers") {
+            if (host.request_server_refresh) host.request_server_refresh();
+            SetBound(status_notice, std::string("Refreshing server list..."), "status_notice");
+        } else if (act == "direct_connect") {
+            if (!direct_connect_addr.empty() && host.exec_cmd) {
+                std::string cmd = "connect \"" + direct_connect_addr + "\"\n";
+                host.exec_cmd(cmd.c_str());
+                if (host.on_close_menu) host.on_close_menu();
+            }
+        } else if (act == "start_server") {
+            if (host.exec_cmd && !host_map.empty()) {
+                char buf[256];
+                std::snprintf(buf, sizeof(buf),
+                              "deathmatch 1; maxclients %d; map %s\n",
+                              host_maxclients, host_map.c_str());
+                host.exec_cmd(buf);
+                for (int i = 0; i < host_bots; ++i) {
+                    char bcmd[64];
+                    std::snprintf(bcmd, sizeof(bcmd), "addbot %d\n", host_bot_skill);
+                    host.exec_cmd(bcmd);
+                }
+                if (host.on_close_menu) host.on_close_menu();
+            }
+        }
+    }
+
+    void ApplyPreset(const std::string &key)
+    {
+        experience_preset_t pid = Presets_FindByKey(key.c_str());
+        if (pid == PRESET_INVALID) return;
+        presets_host_t ph = MakePresetsHost();
+        Presets_ApplyWithHost(pid, &ph);
+        SetBound(status_notice, std::string("Applied preset: ") + Presets_GetDesc(pid)->label, "status_notice");
+        RefreshScreenData(active_screen);
+    }
+
+    void StepSetting(const std::string &key, int dir)
+    {
+        for (const auto &def : GetSettingDefs()) {
+            if (key != def.key || def.choices.empty()) continue;
+            std::string cur = CurrentSettingValue(def);
+            int idx = 0;
+            for (size_t i = 0; i < def.choices.size(); ++i) {
+                if (ToLowerAscii(cur) == ToLowerAscii(def.choices[i].first)) {
+                    idx = (int)i;
+                    break;
+                }
+            }
+            int next = (idx + dir + (int)def.choices.size()) % (int)def.choices.size();
+            const char *nval = def.choices[next].first;
+            if (def.display_tx) {
+                presets_host_t ph = MakePresetsHost();
+                SettingsTx_Stage(&tx, def.key, nval, true, def.snd_restart, &ph);
+                SetBound(status_notice, std::string("Staged ") + def.label + " — click Apply Display.", "status_notice");
+            } else {
+                SetCvar(def.key, nval);
+                if (def.snd_restart && host.exec_cmd) host.exec_cmd("snd_restart\n");
+                SetBound(status_notice, std::string(def.label) + " = " + def.choices[next].second, "status_notice");
+            }
+            RefreshScreenData(active_screen);
+            return;
+        }
+    }
+
+    void ResetSetting(const std::string &key)
+    {
+        experience_preset_t pid = Presets_FindByKey(preset_key.c_str());
+        if (pid == PRESET_INVALID) pid = PRESET_BALANCED;
+        presets_host_t ph = MakePresetsHost();
+        if (Presets_ResetRowWithHost(pid, key.c_str(), &ph)) {
+            SetBound(status_notice, "Reset " + key + " to preset default.", "status_notice");
+            RefreshScreenData(active_screen);
+        }
+    }
+
+    void StepPlayer(const std::string &field, int dir)
+    {
+        if (field == "model" && !player_models.empty()) {
+            auto it = std::find(player_models.begin(), player_models.end(), player_model);
+            int idx = (it != player_models.end()) ? (int)(it - player_models.begin()) : 0;
+            idx = (idx + dir + (int)player_models.size()) % (int)player_models.size();
+            player_model = player_models[idx];
+            if (host.fetch_player_skins) player_skins = host.fetch_player_skins(player_model);
+            player_skin = player_skins.empty() ? "grunt" : player_skins[0];
+            SetCvar("skin", (player_model + "/" + player_skin).c_str());
+        } else if (field == "skin" && !player_skins.empty()) {
+            auto it = std::find(player_skins.begin(), player_skins.end(), player_skin);
+            int idx = (it != player_skins.end()) ? (int)(it - player_skins.begin()) : 0;
+            idx = (idx + dir + (int)player_skins.size()) % (int)player_skins.size();
+            player_skin = player_skins[idx];
+            SetCvar("skin", (player_model + "/" + player_skin).c_str());
+        } else if (field == "hand") {
+            player_hand = (player_hand + dir + 3) % 3;
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "%d", player_hand);
+            SetCvar("hand", buf);
+        } else if (field == "rail") {
+            static const char *const kColors[] = { "blue", "cyan", "green", "yellow", "red", "magenta", "white" };
+            int n = (int)(sizeof(kColors) / sizeof(kColors[0]));
+            int idx = 0;
+            for (int i = 0; i < n; ++i) {
+                if (ToLowerAscii(player_rail_color) == kColors[i]) { idx = i; break; }
+            }
+            idx = (idx + dir + n) % n;
+            SetCvar("cl_railcore_color", kColors[idx]);
+        }
+        RefreshScreenData("player");
+    }
+
+    void RegisterDataModel()
+    {
+        Rml::DataModelConstructor ctor = context->CreateDataModel("ui");
+        if (!ctor) return;
+
+        if (auto sh = ctor.RegisterStruct<SettingRowView>()) {
+            sh.RegisterMember("key", &SettingRowView::key);
+            sh.RegisterMember("label", &SettingRowView::label);
+            sh.RegisterMember("desc", &SettingRowView::desc);
+            sh.RegisterMember("value_label", &SettingRowView::value_label);
+            sh.RegisterMember("enabled", &SettingRowView::enabled);
+            sh.RegisterMember("modified", &SettingRowView::modified);
+        }
+        ctor.RegisterArray<std::vector<SettingRowView>>();
+
+        if (auto mh = ctor.RegisterStruct<MapItem>()) {
+            mh.RegisterMember("title", &MapItem::title);
+            mh.RegisterMember("bsp", &MapItem::bsp);
+        }
+        ctor.RegisterArray<std::vector<MapItem>>();
+
+        if (auto svh = ctor.RegisterStruct<ServerItem>()) {
+            svh.RegisterMember("name", &ServerItem::name);
+            svh.RegisterMember("map", &ServerItem::map);
+            svh.RegisterMember("players", &ServerItem::players);
+            svh.RegisterMember("address", &ServerItem::address);
+            svh.RegisterMember("ping", &ServerItem::ping);
+        }
+        ctor.RegisterArray<std::vector<ServerItem>>();
+
+        if (auto sah = ctor.RegisterStruct<SaveItem>()) {
+            sah.RegisterMember("slot", &SaveItem::slot);
+            sah.RegisterMember("comment", &SaveItem::comment);
+        }
+        ctor.RegisterArray<std::vector<SaveItem>>();
+
+        if (auto dh = ctor.RegisterStruct<DemoItem>()) {
+            dh.RegisterMember("name", &DemoItem::name);
+            dh.RegisterMember("ext", &DemoItem::ext);
+        }
+        ctor.RegisterArray<std::vector<DemoItem>>();
+
+        if (auto mdh = ctor.RegisterStruct<ModItem>()) {
+            mdh.RegisterMember("title", &ModItem::title);
+            mdh.RegisterMember("dir", &ModItem::dir);
+        }
+        ctor.RegisterArray<std::vector<ModItem>>();
+
+        ctor.Bind("profile_key", &profile_key);
+        ctor.Bind("profile_title", &profile_title);
+        ctor.Bind("renderer_label", &renderer_label);
+        ctor.Bind("version_str", &version_str);
+        ctor.Bind("resolution_label", &resolution_label);
+        ctor.Bind("active_game_dir", &active_game_dir);
+        ctor.Bind("preset_key", &preset_key);
+        ctor.Bind("preset_badge", &preset_badge);
+        ctor.Bind("hud_mode_label", &hud_mode_label);
+        ctor.Bind("hero_heading", &hero_heading);
+        ctor.Bind("hero_subtitle", &hero_subtitle);
+        ctor.Bind("status_notice", &status_notice);
+        ctor.Bind("in_game", &in_game);
+        ctor.Bind("quit_modal_open", &quit_modal_open);
+
+        ctor.Bind("opaque_backing", &opaque_backing);
+        ctor.Bind("high_contrast", &high_contrast);
+        ctor.Bind("reduced_motion", &reduced_motion);
+        ctor.Bind("text_scale_idx", &text_scale_idx);
+
+        ctor.Bind("prompt_select", &prompt_select);
+        ctor.Bind("prompt_back", &prompt_back);
+        ctor.Bind("prompt_tabs", &prompt_tabs);
+        ctor.Bind("prompt_device", &prompt_device);
+
+        ctor.Bind("settings_tab", &settings_tab);
+        ctor.Bind("settings_filter", &settings_filter);
+        ctor.Bind("visible_settings", &visible_settings);
+        ctor.Bind("tx_dirty", &tx_dirty);
+        ctor.Bind("tx_awaiting_confirm", &tx_awaiting_confirm);
+        ctor.Bind("tx_countdown", &tx_countdown);
+
+        ctor.Bind("skill_level", &skill_level);
+        ctor.Bind("skill_label", &skill_label);
+        ctor.Bind("maps_filter", &maps_filter);
+        ctor.Bind("vis_maps", &vis_maps);
+        ctor.Bind("maps_total_label", &maps_total_label);
+        ctor.Bind("maps_window_label", &maps_window_label);
+
+        ctor.Bind("mp_tab", &mp_tab);
+        ctor.Bind("servers_filter", &servers_filter);
+        ctor.Bind("srv_non_empty", &srv_non_empty);
+        ctor.Bind("srv_not_full", &srv_not_full);
+        ctor.Bind("direct_connect_addr", &direct_connect_addr);
+        ctor.Bind("vis_servers", &vis_servers);
+        ctor.Bind("servers_total_label", &servers_total_label);
+        ctor.Bind("servers_window_label", &servers_window_label);
+        ctor.Bind("host_map", &host_map);
+        ctor.Bind("host_maxclients", &host_maxclients);
+        ctor.Bind("host_bots", &host_bots);
+        ctor.Bind("host_bot_skill", &host_bot_skill);
+
+        ctor.Bind("vis_saves", &vis_saves);
+
+        ctor.Bind("demos_filter", &demos_filter);
+        ctor.Bind("vis_demos", &vis_demos);
+        ctor.Bind("demos_total_label", &demos_total_label);
+        ctor.Bind("demos_window_label", &demos_window_label);
+
+        ctor.Bind("vis_mods", &vis_mods);
+
+        ctor.Bind("player_name", &player_name);
+        ctor.Bind("player_model", &player_model);
+        ctor.Bind("player_skin", &player_skin);
+        ctor.Bind("player_hand_label", &player_hand_label);
+        ctor.Bind("player_rail_color", &player_rail_color);
+
+        ctor.Bind("hud_health", &hud_health);
+        ctor.Bind("hud_armor", &hud_armor);
+        ctor.Bind("hud_ammo", &hud_ammo);
+        ctor.Bind("hud_fps_label", &hud_fps_label);
+        ctor.Bind("hud_map_label", &hud_map_label);
+
+        ctor.BindEventCallback("action", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (!args.empty()) HandleAction(args[0].Get<Rml::String>());
+        });
+        ctor.BindEventCallback("open_screen", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (!args.empty()) SwitchScreen(args[0].Get<Rml::String>(), true);
+        });
+        ctor.BindEventCallback("apply_preset", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (!args.empty()) ApplyPreset(args[0].Get<Rml::String>());
+        });
+        ctor.BindEventCallback("set_settings_tab", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (!args.empty()) {
+                SetBound(settings_tab, args[0].Get<int>(), "settings_tab");
+                RebuildSettingsRows();
+            }
+        });
+        ctor.BindEventCallback("step_setting", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (args.size() >= 2) StepSetting(args[0].Get<Rml::String>(), args[1].Get<int>());
+        });
+        ctor.BindEventCallback("reset_setting", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (!args.empty()) ResetSetting(args[0].Get<Rml::String>());
+        });
+        ctor.BindEventCallback("set_skill", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (!args.empty()) {
+                static const char *const kSkills[] = { "Easy", "Medium", "Hard", "Nightmare" };
+                int s = std::clamp(args[0].Get<int>(), 0, 3);
+                SetBound(skill_level, s, "skill_level");
+                SetBound(skill_label, std::string(kSkills[s]), "skill_label");
+                char buf[8];
+                std::snprintf(buf, sizeof(buf), "%d", s);
+                SetCvar("skill", buf);
+            }
+        });
+        ctor.BindEventCallback("launch_map", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (!args.empty() && host.exec_cmd) {
+                std::string bsp = args[0].Get<Rml::String>();
+                std::string cmd = "deathmatch 0; map \"" + bsp + "\"\n";
+                host.exec_cmd(cmd.c_str());
+                if (host.on_close_menu) host.on_close_menu();
+            }
+        });
+        ctor.BindEventCallback("set_mp_tab", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (!args.empty()) SetBound(mp_tab, args[0].Get<int>(), "mp_tab");
+        });
+        ctor.BindEventCallback("connect_server", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (!args.empty() && host.exec_cmd) {
+                std::string cmd = "connect \"" + args[0].Get<Rml::String>() + "\"\n";
+                host.exec_cmd(cmd.c_str());
+                if (host.on_close_menu) host.on_close_menu();
+            }
+        });
+        ctor.BindEventCallback("step_host", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (args.size() < 2) return;
+            std::string field = args[0].Get<Rml::String>();
+            int delta = args[1].Get<int>();
+            if (field == "maxclients") SetBound(host_maxclients, std::clamp(host_maxclients + delta, 2, 32), "host_maxclients");
+            else if (field == "bots") SetBound(host_bots, std::clamp(host_bots + delta, 0, 16), "host_bots");
+            else if (field == "bot_skill") SetBound(host_bot_skill, std::clamp(host_bot_skill + delta, 1, 5), "host_bot_skill");
+        });
+        ctor.BindEventCallback("load_save", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (!args.empty() && host.exec_cmd) {
+                std::string cmd = "load \"" + args[0].Get<Rml::String>() + "\"\n";
+                host.exec_cmd(cmd.c_str());
+                if (host.on_close_menu) host.on_close_menu();
+            }
+        });
+        ctor.BindEventCallback("write_save", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (!args.empty() && host.exec_cmd) {
+                std::string cmd = "save \"" + args[0].Get<Rml::String>() + "\"\n";
+                host.exec_cmd(cmd.c_str());
+                if (host.on_close_menu) host.on_close_menu();
+            }
+        });
+        ctor.BindEventCallback("play_demo", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (!args.empty() && host.exec_cmd) {
+                std::string cmd = "demo \"" + args[0].Get<Rml::String>() + "\"\n";
+                host.exec_cmd(cmd.c_str());
+                if (host.on_close_menu) host.on_close_menu();
+            }
+        });
+        ctor.BindEventCallback("load_mod", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (!args.empty() && host.exec_cmd) {
+                std::string cmd = "game \"" + args[0].Get<Rml::String>() + "\"\n";
+                host.exec_cmd(cmd.c_str());
+                RefreshCoreState();
+            }
+        });
+        ctor.BindEventCallback("step_player", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (args.size() >= 2) StepPlayer(args[0].Get<Rml::String>(), args[1].Get<int>());
+        });
+        ctor.BindEventCallback("scroll_list", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (args.size() < 2) return;
+            std::string which = args[0].Get<Rml::String>();
+            int delta = args[1].Get<int>();
+            if (which == "maps") { maps_offset += delta; RebuildMapsWindow(); }
+            else if (which == "servers") { servers_offset += delta; RebuildServersWindow(); }
+            else if (which == "demos") { demos_offset += delta; RebuildDemosWindow(); }
+        });
+
+        model_handle = ctor.GetModelHandle();
+    }
+
+    void LoadFonts()
+    {
+        if (fonts_loaded) return;
+        for (const auto &p : CandidateSystemFonts(false)) {
+            if (ReadHostFontFile(p, font_regular_buf)) {
+                if (Rml::LoadFontFace(Rml::Span<const Rml::byte>(font_regular_buf.data(), font_regular_buf.size()),
+                                      "fnTech2 UI", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Normal, true)) {
+                    fonts_loaded = true;
+                    break;
+                }
+            }
+        }
+        for (const auto &p : CandidateSystemFonts(true)) {
+            if (ReadHostFontFile(p, font_bold_buf)) {
+                if (Rml::LoadFontFace(Rml::Span<const Rml::byte>(font_bold_buf.data(), font_bold_buf.size()),
+                                      "fnTech2 UI", Rml::Style::FontStyle::Normal, Rml::Style::FontWeight::Bold, false)) {
+                    break;
+                }
+            }
+        }
+    }
+
+    void UpdateDpRatio()
+    {
+        if (!context) return;
+        float by_h = (height > 0) ? ((float)height / 720.0f) : 1.0f;
+        float by_w = (width > 0) ? ((float)width / 1280.0f) : 1.0f;
+        float base = std::min(by_h, by_w);
+        float clamped = std::clamp(base, 0.75f, 3.0f);
+        context->SetDensityIndependentPixelRatio(clamped);
+    }
+
+    void RunIdlePrefetch(double now_sec)
+    {
+        if (!menu_open || !context) return;
+        if ((now_sec - last_activity_sec) < kPrefetchIdleDelaySec) return;
+
+        static const char *const kPrefetchOrder[] = {
+            "settings", "campaigns", "multiplayer", "saves", "demos", "mods", "player"
+        };
+        const size_t n = sizeof(kPrefetchOrder) / sizeof(kPrefetchOrder[0]);
+        while (prefetch_cursor < n) {
+            const char *name = kPrefetchOrder[prefetch_cursor++];
+            if (docs.count(name) || fallback_screens.count(name)) continue;
+            Rml::ElementDocument *doc = LoadOrGetDocument(name);
+            if (doc) {
+                doc->Hide();
+                stats.prefetched_screens++;
+            }
+            break; /* At most one prefetched document per idle frame to prevent hitches. */
+        }
+    }
+};
+
+RmlRuntime::RmlRuntime(HostCallbacks host)
+    : impl_(std::make_unique<Impl>())
+{
+    impl_->host = std::move(host);
+    SettingsTx_Init(&impl_->tx);
+}
+
+RmlRuntime::~RmlRuntime()
+{
+    Shutdown();
+}
+
+bool RmlRuntime::Init(int width, int height, float dpi_scale)
+{
+    if (impl_->initialized) return true;
+    impl_->width = std::max(width, 320);
+    impl_->height = std::max(height, 240);
+    impl_->dpi_scale = dpi_scale > 0.0f ? dpi_scale : 1.0f;
+
+    impl_->sys_iface = std::make_unique<FnSystemInterface>(impl_->host);
+    impl_->file_iface = std::make_unique<FnFileInterface>(impl_->host);
+    impl_->render_iface = std::make_unique<FnRenderInterface>(impl_->host, impl_->stats);
+
+    Rml::SetSystemInterface(impl_->sys_iface.get());
+    Rml::SetFileInterface(impl_->file_iface.get());
+    Rml::SetRenderInterface(impl_->render_iface.get());
+
+    if (!Rml::Initialise()) {
+        Shutdown();
+        return false;
+    }
+    impl_->rml_global_init = true;
+
+    impl_->LoadFonts();
+
+    impl_->context = Rml::CreateContext("fntech2_ui", Rml::Vector2i(impl_->width, impl_->height));
+    if (!impl_->context) {
+        Shutdown();
+        return false;
+    }
+
+    impl_->UpdateDpRatio();
+    impl_->RegisterDataModel();
+    impl_->RefreshCoreState();
+    impl_->initialized = true;
+    impl_->dirty_layout = true;
+    return true;
+}
+
+void RmlRuntime::Shutdown()
+{
+    if (impl_->context) {
+        for (auto &kv : impl_->docs) {
+            if (kv.second) kv.second->Close();
+        }
+        impl_->docs.clear();
+        if (impl_->hud_doc) {
+            impl_->hud_doc->Close();
+            impl_->hud_doc = nullptr;
+        }
+        impl_->context->Update();
+        Rml::RemoveContext("fntech2_ui");
+        impl_->context = nullptr;
+    }
+    impl_->model_handle = Rml::DataModelHandle();
+    if (impl_->rml_global_init) {
+        Rml::Shutdown();
+        impl_->rml_global_init = false;
+    }
+    impl_->render_iface.reset();
+    impl_->file_iface.reset();
+    impl_->sys_iface.reset();
+    impl_->initialized = false;
+    impl_->menu_open = false;
+    impl_->active_screen.clear();
+    impl_->screen_stack.clear();
+    impl_->fonts_loaded = false;
+    impl_->prefetch_cursor = 0;
+    impl_->fallback_screens.clear();
+}
+
+bool RmlRuntime::IsInitialized() const { return impl_->initialized; }
+
+void RmlRuntime::Resize(int width, int height, float dpi_scale)
+{
+    int w = std::max(width, 320);
+    int h = std::max(height, 240);
+    float d = dpi_scale > 0.0f ? dpi_scale : 1.0f;
+    if (w == impl_->width && h == impl_->height && std::fabs(d - impl_->dpi_scale) < 1e-3f)
+        return;
+
+    impl_->width = w;
+    impl_->height = h;
+    impl_->dpi_scale = d;
+    if (impl_->context) {
+        impl_->context->SetDimensions(Rml::Vector2i(w, h));
+        impl_->UpdateDpRatio();
+        impl_->RefreshCoreState();
+        impl_->dirty_layout = true;
+    }
+}
+
+bool RmlRuntime::OpenScreen(const std::string &screen_name)
+{
+    if (!impl_->initialized) return false;
+    impl_->screen_stack.clear();
+    impl_->SetBound(impl_->quit_modal_open, false, "quit_modal_open");
+    return impl_->SwitchScreen(screen_name, false);
+}
+
+void RmlRuntime::CloseMenu()
+{
+    if (!impl_->menu_open) return;
+    for (auto &kv : impl_->docs) {
+        if (kv.second) kv.second->Hide();
+    }
+    impl_->menu_open = false;
+    impl_->active_screen.clear();
+    impl_->screen_stack.clear();
+    impl_->SetBound(impl_->quit_modal_open, false, "quit_modal_open");
+    impl_->dirty_layout = true;
+}
+
+bool RmlRuntime::IsMenuOpen() const { return impl_->menu_open; }
+bool RmlRuntime::IsOpaque() const { return impl_->menu_open && (impl_->opaque_backing || impl_->high_contrast); }
+std::string RmlRuntime::ActiveScreen() const { return impl_->active_screen; }
+
+void RmlRuntime::Tick(double now_sec)
+{
+    if (!impl_->initialized || !impl_->context) return;
+
+    impl_->stats.layout_passes = 0;
+    impl_->stats.cpu_update_ms = 0.0;
+
+    /* Tick 15-second Keep-or-Revert display transaction if awaiting confirm */
+    if (impl_->tx.awaiting_confirm) {
+        presets_host_t ph = impl_->MakePresetsHost();
+        uint64_t now_ms = (uint64_t)(now_sec * 1000.0);
+        if (SettingsTx_Tick(&impl_->tx, now_ms, &ph)) {
+            impl_->SetBound(impl_->status_notice, std::string("Display settings timed out and reverted."), "status_notice");
+            impl_->RefreshScreenData(impl_->active_screen);
+        } else {
+            int rem = (int)SettingsTx_RemainingSeconds(&impl_->tx, now_ms);
+            impl_->SetBound(impl_->tx_countdown, rem, "tx_countdown");
+        }
+    }
+
+    if (!impl_->menu_open) return;
+
+    /* Sync live text inputs (search filters, player name) when changed by typing */
+    if (impl_->settings_filter != impl_->prev_settings_filter) {
+        impl_->prev_settings_filter = impl_->settings_filter;
+        impl_->RebuildSettingsRows();
+    }
+    if (impl_->maps_filter != impl_->prev_maps_filter) {
+        impl_->prev_maps_filter = impl_->maps_filter;
+        impl_->maps_offset = 0;
+        impl_->RebuildMapsWindow();
+    }
+    if (impl_->servers_filter != impl_->prev_servers_filter) {
+        impl_->prev_servers_filter = impl_->servers_filter;
+        impl_->servers_offset = 0;
+        impl_->RebuildServersWindow();
+    }
+    if (impl_->demos_filter != impl_->prev_demos_filter) {
+        impl_->prev_demos_filter = impl_->demos_filter;
+        impl_->demos_offset = 0;
+        impl_->RebuildDemosWindow();
+    }
+    if (impl_->player_name != impl_->prev_player_name) {
+        impl_->prev_player_name = impl_->player_name;
+        impl_->SetCvar("name", impl_->player_name.c_str());
+    }
+
+    impl_->RunIdlePrefetch(now_sec);
+
+    /* Zero-layout-at-rest gate (UXLN-06):
+     * Only invoke Context::Update() when state/input/layout is dirty, pointer
+     * is held, an input box is focused, or RmlUi itself scheduled a timer. */
+    bool editing_text = false;
+    if (Rml::Element *foc = impl_->context->GetFocusElement()) {
+        if (foc->GetTagName() == "input") editing_text = true;
+    }
+    double next_delay = impl_->context->GetNextUpdateDelay();
+    bool rml_due = (next_delay <= 0.0);
+
+    if (impl_->dirty_layout || impl_->pointer_down || editing_text || rml_due) {
+        double t0 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : now_sec;
+        impl_->context->Update();
+        double t1 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : now_sec;
+        impl_->stats.cpu_update_ms = (t1 - t0) * 1000.0;
+        impl_->stats.layout_passes = 1;
+        impl_->dirty_layout = false;
+    }
+}
+
+void RmlRuntime::RenderMenu()
+{
+    if (!impl_->initialized || !impl_->context || !impl_->menu_open) return;
+
+    if (impl_->hud_doc && impl_->hud_doc->IsVisible()) {
+        impl_->hud_doc->Hide();
+        impl_->context->Update();
+    }
+
+    impl_->render_iface->BeginFrame();
+    double t0 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;
+    impl_->context->Render();
+    double t1 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;
+    impl_->stats.cpu_render_ms = (t1 - t0) * 1000.0;
+}
+
+void RmlRuntime::RenderHud(const HudSnapshot &hud)
+{
+    if (!impl_->initialized || !impl_->context || impl_->menu_open || !hud.show_hud)
+        return;
+
+    if (!impl_->hud_doc) {
+        impl_->hud_doc = impl_->context->LoadDocument("ui/hud.rml");
+        if (!impl_->hud_doc) return;
+        impl_->dirty_layout = true;
+    }
+    if (!impl_->hud_doc->IsVisible()) {
+        impl_->hud_doc->Show();
+        impl_->dirty_layout = true;
+    }
+
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%d", hud.health);
+    impl_->SetBound(impl_->hud_health, std::string(buf), "hud_health");
+    std::snprintf(buf, sizeof(buf), "%d", hud.armor);
+    impl_->SetBound(impl_->hud_armor, std::string(buf), "hud_armor");
+    std::snprintf(buf, sizeof(buf), "%d", hud.ammo);
+    impl_->SetBound(impl_->hud_ammo, std::string(buf), "hud_ammo");
+    std::snprintf(buf, sizeof(buf), "%d FPS", hud.fps);
+    impl_->SetBound(impl_->hud_fps_label, std::string(buf), "hud_fps_label");
+    impl_->SetBound(impl_->hud_map_label, hud.map_label, "hud_map_label");
+
+    if (impl_->dirty_layout) {
+        double t0 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;
+        impl_->context->Update();
+        double t1 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;
+        impl_->stats.cpu_update_ms = (t1 - t0) * 1000.0;
+        impl_->stats.layout_passes = 1;
+        impl_->dirty_layout = false;
+    } else {
+        impl_->stats.layout_passes = 0;
+        impl_->stats.cpu_update_ms = 0.0;
+    }
+
+    impl_->render_iface->BeginFrame();
+    double t0 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;
+    impl_->context->Render();
+    double t1 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;
+    impl_->stats.cpu_render_ms = (t1 - t0) * 1000.0;
+}
+
+void RmlRuntime::OnMouseMove(int x, int y)
+{
+    if (!impl_->initialized || !impl_->context || !impl_->menu_open) return;
+    if (impl_->using_gamepad) {
+        impl_->using_gamepad = false;
+        impl_->UpdatePromptGlyphs();
+    }
+    impl_->context->ProcessMouseMove(x, y, 0);
+    impl_->dirty_layout = true;
+}
+
+void RmlRuntime::OnMouseButton(int button, bool down)
+{
+    if (!impl_->initialized || !impl_->context || !impl_->menu_open) return;
+    impl_->pointer_down = down;
+    impl_->last_activity_sec = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;
+    if (down) impl_->context->ProcessMouseButtonDown(button, 0);
+    else impl_->context->ProcessMouseButtonUp(button, 0);
+    impl_->dirty_layout = true;
+}
+
+void RmlRuntime::OnMouseWheel(float delta_y)
+{
+    if (!impl_->initialized || !impl_->context || !impl_->menu_open) return;
+    impl_->context->ProcessMouseWheel(Rml::Vector2f(0.0f, delta_y), 0);
+    impl_->dirty_layout = true;
+}
+
+bool RmlRuntime::OnKeyEvent(int rml_key, int modifiers, bool down, bool is_gamepad)
+{
+    if (!impl_->initialized || !impl_->context || !impl_->menu_open) return false;
+    if (impl_->using_gamepad != is_gamepad) {
+        impl_->using_gamepad = is_gamepad;
+        impl_->UpdatePromptGlyphs();
+    }
+    impl_->last_activity_sec = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;
+    impl_->dirty_layout = true;
+
+    if (down && rml_key == Rml::Input::KI_ESCAPE) {
+        impl_->HandleAction("back");
+        return true;
+    }
+
+    if (down && impl_->active_screen == "settings") {
+        if (rml_key >= Rml::Input::KI_1 && rml_key <= Rml::Input::KI_7) {
+            Rml::Element *foc = impl_->context->GetFocusElement();
+            if (!foc || foc->GetTagName() != "input") {
+                impl_->SetBound(impl_->settings_tab, rml_key - Rml::Input::KI_1, "settings_tab");
+                impl_->RebuildSettingsRows();
+                return true;
+            }
+        }
+    }
+
+    if (down && (rml_key == Rml::Input::KI_RETURN || rml_key == Rml::Input::KI_NUMPADENTER)) {
+        if (Rml::Element *foc = impl_->context->GetFocusElement()) {
+            if (foc->GetTagName() != "input") {
+                foc->Click();
+                return true;
+            }
+        }
+    }
+
+    auto ki = static_cast<Rml::Input::KeyIdentifier>(rml_key);
+    if (down) impl_->context->ProcessKeyDown(ki, modifiers);
+    else impl_->context->ProcessKeyUp(ki, modifiers);
+    return true;
+}
+
+void RmlRuntime::OnCharEvent(uint32_t codepoint)
+{
+    if (!impl_->initialized || !impl_->context || !impl_->menu_open) return;
+    if (codepoint < 32) return;
+    impl_->context->ProcessTextInput(static_cast<Rml::Character>(codepoint));
+    impl_->dirty_layout = true;
+}
+
+void RmlRuntime::ClearServers()
+{
+    impl_->all_servers.clear();
+    impl_->servers_offset = 0;
+    if (impl_->active_screen == "multiplayer") impl_->RebuildServersWindow();
+}
+
+void RmlRuntime::AddOrUpdateServer(const ServerItem &item)
+{
+    for (auto &s : impl_->all_servers) {
+        if (s.address == item.address) {
+            s = item;
+            if (impl_->active_screen == "multiplayer") impl_->RebuildServersWindow();
+            return;
+        }
+    }
+    impl_->all_servers.push_back(item);
+    if (impl_->active_screen == "multiplayer") impl_->RebuildServersWindow();
+}
+
+void RmlRuntime::SetMapsForTest(std::vector<MapItem> maps)
+{
+    impl_->all_maps = std::move(maps);
+    impl_->maps_offset = 0;
+    if (impl_->active_screen == "campaigns") impl_->RebuildMapsWindow();
+}
+
+void RmlRuntime::SetDemosForTest(std::vector<DemoItem> demos)
+{
+    impl_->all_demos = std::move(demos);
+    impl_->demos_offset = 0;
+    if (impl_->active_screen == "demos") impl_->RebuildDemosWindow();
+}
+
+void RmlRuntime::SetSettingsFilter(const std::string &filter)
+{
+    impl_->SetBound(impl_->settings_filter, filter, "settings_filter");
+    impl_->prev_settings_filter = filter;
+    impl_->RebuildSettingsRows();
+}
+
+void RmlRuntime::SetSettingsTab(int tab)
+{
+    impl_->SetBound(impl_->settings_tab, std::clamp(tab, 0, 6), "settings_tab");
+    impl_->RebuildSettingsRows();
+}
+
+void RmlRuntime::ScrollList(const std::string &which, int delta)
+{
+    if (which == "maps") { impl_->maps_offset += delta; impl_->RebuildMapsWindow(); }
+    else if (which == "servers") { impl_->servers_offset += delta; impl_->RebuildServersWindow(); }
+    else if (which == "demos") { impl_->demos_offset += delta; impl_->RebuildDemosWindow(); }
+}
+
+void RmlRuntime::MarkDirty()
+{
+    impl_->dirty_layout = true;
+}
+
+const PerfStats &RmlRuntime::Stats() const { return impl_->stats; }
+
+std::string RmlRuntime::FormatPerfJson() const
+{
+    const auto &s = impl_->stats;
+    char buf[512];
+    std::snprintf(buf, sizeof(buf),
+                  "FNTECH2_UI_PERF_JSON {\"screen\":\"%s\",\"width\":%d,\"height\":%d,"
+                  "\"cpu_update_ms\":%.4f,\"cpu_render_ms\":%.4f,\"page_open_ms\":%.3f,"
+                  "\"layout_passes\":%u,\"geometry_compiles\":%u,\"raw_draws\":%u,"
+                  "\"coalesced_draws\":%u,\"vertices\":%u,\"textures\":%u,\"prefetched\":%u}",
+                  impl_->active_screen.c_str(), impl_->width, impl_->height,
+                  s.cpu_update_ms, s.cpu_render_ms, s.last_page_open_ms,
+                  s.layout_passes, s.geometry_compiles, s.raw_draw_calls,
+                  s.coalesced_draw_calls, s.vertices, s.active_textures,
+                  s.prefetched_screens);
+    return std::string(buf);
+}
+
+bool RmlRuntime::ScreenHasFallback(const std::string &screen) const
+{
+    return impl_->fallback_screens.count(screen) > 0;
+}
+
+bool RmlRuntime::WantsTextInput() const
+{
+    if (!impl_->initialized || !impl_->context || !impl_->menu_open)
+        return false;
+    Rml::Element *foc = impl_->context->GetFocusElement();
+    return foc && foc->GetTagName() == "input";
+}
+
+void RmlRuntime::SyncFromCvars()
+{
+    if (!impl_->initialized) return;
+    impl_->RefreshCoreState();
+    if (impl_->menu_open && !impl_->active_screen.empty()) {
+        impl_->RefreshScreenData(impl_->active_screen);
+    }
+    impl_->dirty_layout = true;
+}
+
+bool RmlRuntime::IsPlayerPreviewActive() const
+{
+    return impl_->menu_open && impl_->active_screen == "player";
+}
+
+RectPx RmlRuntime::PlayerPreviewRectPx() const
+{
+    if (impl_->initialized && impl_->menu_open && impl_->active_screen == "player") {
+        auto it = impl_->docs.find("player");
+        if (it != impl_->docs.end() && it->second) {
+            if (Rml::Element *el = it->second->GetElementById("preview-viewport")) {
+                Rml::Vector2f off = el->GetAbsoluteOffset(Rml::BoxArea::Content);
+                Rml::Vector2f sz = el->GetBox().GetSize(Rml::BoxArea::Content);
+                if (sz.x > 32.0f && sz.y > 64.0f) {
+                    int pad = 8;
+                    int bottom_caption = 34;
+                    RectPx r;
+                    r.left = std::clamp((int)off.x + pad, 0, impl_->width);
+                    r.top = std::clamp((int)off.y + pad, 0, impl_->height);
+                    r.right = std::clamp((int)(off.x + sz.x) - pad, r.left, impl_->width);
+                    r.bottom = std::clamp((int)(off.y + sz.y) - bottom_caption, r.top, impl_->height);
+                    return r;
+                }
+            }
+        }
+    }
+    RectPx r;
+    r.left = (int)(impl_->width * 0.56f);
+    r.top = (int)(impl_->height * 0.16f);
+    r.right = (int)(impl_->width * 0.94f);
+    r.bottom = (int)(impl_->height * 0.84f);
+    return r;
+}
+
+std::string RmlRuntime::SelectedPlayerModel() const
+{
+    return impl_->player_model;
+}
+
+std::string RmlRuntime::SelectedPlayerSkin() const
+{
+    return impl_->player_skin;
+}
+
+} // namespace fntech2::ui

@@ -1,0 +1,94 @@
+<rml>
+<head>
+    <title>Player Setup</title>
+    <link type="text/rcss" href="base.rcss" />
+    <link type="text/rcss" href="theme.rcss" />
+</head>
+<body data-model="ui">
+<div class="backdrop player-backdrop" data-class-opaque-backing="opaque_backing" data-class-high-contrast="high_contrast" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+    <div class="shell">
+        <div class="header">
+            <div class="brand-group">
+                <div class="screen-title">PLAYER SETUP</div>
+                <div class="pill pill-accent">{{profile_title}}</div>
+            </div>
+            <div class="toolbar">
+                <div class="btn btn-sm" data-event-click="action('back')">Back</div>
+            </div>
+        </div>
+
+        <div class="split-main">
+            <div class="content-pane">
+                <div class="settings-list">
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <div class="setting-label">Player Name</div>
+                            <div class="setting-desc">Displayed on scoreboards and chat</div>
+                        </div>
+                        <div class="setting-controls">
+                            <input type="text" class="text-input" data-value="player_name" />
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <div class="setting-label">Model</div>
+                            <div class="setting-desc">Player character mesh</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_player('model', -1)">&lt;</div>
+                            <div class="setting-val">{{player_model}}</div>
+                            <div class="btn btn-sm" data-event-click="step_player('model', 1)">&gt;</div>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <div class="setting-label">Skin</div>
+                            <div class="setting-desc">Character skin variant</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_player('skin', -1)">&lt;</div>
+                            <div class="setting-val">{{player_skin}}</div>
+                            <div class="btn btn-sm" data-event-click="step_player('skin', 1)">&gt;</div>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <div class="setting-label">Handedness</div>
+                            <div class="setting-desc">Viewmodel alignment (Right, Left, Center)</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_player('hand', -1)">&lt;</div>
+                            <div class="setting-val">{{player_hand_label}}</div>
+                            <div class="btn btn-sm" data-event-click="step_player('hand', 1)">&gt;</div>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <div class="setting-label">Railgun Core Color</div>
+                            <div class="setting-desc">Rail trail inner beam tint</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_player('rail', -1)">&lt;</div>
+                            <div class="setting-val">{{player_rail_color}}</div>
+                            <div class="btn btn-sm" data-event-click="step_player('rail', 1)">&gt;</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div id="preview-viewport" class="preview-viewport">
+                <div class="subtitle">Live 3D Character Preview ({{player_model}}/{{player_skin}})</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="prompt-bar">
+        <div class="prompt-items">
+            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Change Option</span></div>
+            <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back</span></div>
+        </div>
+        <div>Player: {{player_name}}</div>
+    </div>
+</div>
+</body>
+</rml>

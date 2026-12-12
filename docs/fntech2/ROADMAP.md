@@ -9,13 +9,13 @@ This is fnTech2's single active development plan: where each engineering track s
 - [Report and issue traceability](roadmap/traceability.md): GitHub issues and dated engineering records mapped to work items.
 - [Compatibility ledger](COMPATIBILITY.md): authoritative per-profile gate matrix, evidence levels, and release sign-off for `q2`, `q2-demo`, `q2-test`, and `q2re`.
 
-Status reconciled on 12 December 2026 against the task checkboxes, dated evidence records, and committed source (including `f7ae7bc2`, `84cda941`, `a0b6112b`, `24c16048`, `282f07b8`, `PERF-06` GPU shadow casting / frontend pruning / planar dedup work, `PERF-07` shader ALU / hardware GL PCF / shadow specialization / clustered dynamic lighting work, classic `q2`/`q2-demo`/`q2-test` compatibility closing `Q2DT-01`, retail Quake 1 `q1` baseline `b53505f9` plus the `Q1-01`–`Q1-07` community-ecosystem track, the de facto Quake II ecosystem, multi-arch launcher dispatch, POSIX/Steam Deck/macOS, and turnkey distribution additions `Q2CL-02`, `Q2MP-01`, `UXLN-03`, `PLAT-02`, and `REL-02`, and the vanilla-to-modern experience presets + openQ4-inspired RmlUi modern UI plan `UXLN-04`–`UXLN-07` in [`RMLUI_MODERN_UI.md`](RMLUI_MODERN_UI.md)). Uncommitted work and other branches are not credited.
+Status reconciled on 12 December 2026 against the task checkboxes, dated evidence records, and committed source (including `f7ae7bc2`, `84cda941`, `a0b6112b`, `24c16048`, `282f07b8`, `PERF-06` GPU shadow casting / frontend pruning / planar dedup work, `PERF-07` shader ALU / hardware GL PCF / shadow specialization / clustered dynamic lighting work, classic `q2`/`q2-demo`/`q2-test` compatibility closing `Q2DT-01`, retail Quake 1 `q1` baseline `b53505f9` plus the `Q1-01`–`Q1-07` community-ecosystem track, the de facto Quake II ecosystem, multi-arch launcher dispatch, POSIX/Steam Deck/macOS, and turnkey distribution additions `Q2CL-02`, `Q2MP-01`, `UXLN-03`, `PLAT-02`, and `REL-02`, and the vanilla-to-modern experience presets + RmlUi 6.3 modern UI implementation closing `UXLN-04` and `UXLN-05` with initial `UXLN-06`/`UXLN-07` verification in [`2026-12-12-rmlui-modern-ui.md`](2026-12-12-rmlui-modern-ui.md)). Uncommitted work and other branches are not credited.
 
 ## Progress overview
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **21 / 51** (30 open) |
+| Roadmap tasks closed | **23 / 51** (28 open) |
 | Categories | 9: 0 complete, 9 partial, 0 not started; the remaining OPT decisions are not scored |
 | Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2-test` 4/4 `PASS` on Win32 x86; `q1` playable on Win64/Win32 OpenGL & Vulkan with `id1`/`hipnotic`/`rogue` & `QuakeSpasm-Spiked` proto `15`/`.sav` interop; `q2` & `q2-demo` playable on Win32 x86 with proto 34 retail interop & demos `26`–`34`; `q2re` rendering `PARTIAL`; `gravitybone`, `aqtion`, `dday`, `paintball2` playable) |
 | Renderer performance audit | Completed 11 December 2026 ([audit](2026-12-11-renderer-performance-audit.md)); `PERF-01` baseline recorded ([baseline](2026-12-11-renderer-performance-baseline.md)) |
@@ -31,7 +31,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 68% | 2 / 5 | MSAA with GLSL post-processing (`#25`), supersampling & `gl_resolution_scale` (`#26`), AMD & Linux X11/Wayland driver qualification |
 | [Renderer performance and optimization (PERF)](#renderer-performance-and-optimization) | 75% | 7 / 10 | Ironwail-style GPU lightstyles/BCn DDS, MDI/bindless/instancing/compute culling, render-thread feasibility |
 | [Bots and runtime navigation (BOT)](#bots-and-runtime-navigation) | 65% | 0 / 2 | Dated `q2re`/`q2` soak & p95 qualification records, gametype breadth (CTF, Horde, Co-op, mission packs) & Start Server bot UI |
-| [Audio (AUD), input (INP) and UX (UXLN)](#audio-input-ui-and-launcher) | 40% / 65% / 20% | 0 / 1, 0 / 1, 0 / 7 | OpenAL listening/HRTF/device hotplug, physical SDL3 gamepad hardware sign-off (`#27`), KFont & classic menu controls (`#23`/`#24`), unified multi-arch launcher dispatch (`UXLN-03`), vanilla-to-modern presets (`UXLN-04`), and RmlUi modern UI runtime, optimization budgets & screens (`UXLN-05`–`UXLN-07`) |
+| [Audio (AUD), input (INP) and UX (UXLN)](#audio-input-ui-and-launcher) | 40% / 65% / 55% | 0 / 1, 0 / 1, 2 / 7 | OpenAL listening/HRTF/device hotplug, physical SDL3 gamepad hardware sign-off (`#27`), KFont & classic menu controls (`#23`/`#24`), unified multi-arch launcher dispatch (`UXLN-03`), remaining RmlUi active/SDF/worker optimizations (`UXLN-06`), and save thumbnails / gamepad / Win32-Linux / mod breadth (`UXLN-07`) |
 | [Optional online services (ONL)](#optional-online-services) | 50% | 1 / 2 | Live `q1re` (`Q1-06` alignment) and `q2re` (`Q2RE-01`) cross-platform online-services qualification (`ONL-02`) |
 | [Platforms (PLAT) and release (REL)](#platforms-packaging-and-release-qualification) | 20% / 10% | 0 / 2, 0 / 2 | Windows x64/x86 & Linux x64 CI/runtime sign-off, 1.0 engine-only packages, native POSIX 64-bit modules & Steam Deck/macOS/ARM64 (`PLAT-02`), turnkey distribution & migration guides (`REL-02`) |
 | [Deferred decisions (OPT)](#deferred-design-decisions) | Not scored | 4 open (OPT-03 promoted to ONL) | Choose scope and budgets before any implementation |
@@ -125,17 +125,17 @@ Checkpoints, acceptance and evidence: [roadmap/bots-and-nav.md](roadmap/bots-and
 
 ## Audio input UI and launcher
 
-OpenAL Soft EFX reverb caching, per-map `.environments` overrides (`#9`, `#19`), `ogg_loop_count`/`ogg_ambient_track` (`#21`), the reworked input pipeline + SDL3 gamepad subsystem (`2026-12-12`), and the native SDL3 + Dear ImGui `fntech2-launcher` are landed; KFont multiline line-height and HUD `\n` newlines (`#11`) are partially landed. Open: physical listening/HRTF/device-hotplug qualification, physical SDL3 gamepad hardware sign-off (`#27`), launcher QoL, full KFont UI/console expansion (`#23`) & classic menu exposure (`#24`), unified multi-arch (`win64` + `win32`) launcher dispatch (`UXLN-03`), vanilla-to-modern experience presets & transactional settings (`UXLN-04`), and the openQ4-inspired RmlUi modern UI alternative (`UXLN-05`–`UXLN-07`, architecture in [`RMLUI_MODERN_UI.md`](RMLUI_MODERN_UI.md)).
+OpenAL Soft EFX reverb caching, per-map `.environments` overrides (`#9`, `#19`), `ogg_loop_count`/`ogg_ambient_track` (`#21`), the reworked input pipeline + SDL3 gamepad subsystem (`2026-12-12`), the native SDL3 + Dear ImGui `fntech2-launcher`, the vanilla-to-modern experience preset & transactional settings engine (`UXLN-04`), and the pinned MIT `RmlUi 6.3` + FreeType 2 runtime & symmetric OpenGL/Vulkan 2D geometry bridge (`UXLN-05`, plus initial `UXLN-06`/`UXLN-07` 9-screen/3-theme/Modern-HUD suite, [record](2026-12-12-rmlui-modern-ui.md)) are landed; KFont multiline line-height and HUD `\n` newlines (`#11`) are partially landed. Open: physical listening/HRTF/device-hotplug qualification, physical SDL3 gamepad hardware sign-off (`#27`), launcher QoL, full KFont UI/console expansion (`#23`) & classic menu exposure (`#24`), unified multi-arch (`win64` + `win32`) launcher dispatch (`UXLN-03`), remaining RmlUi active tab/scroll & GPU SDF/worker prefetch budgets (`UXLN-06`), and save thumbnails / physical gamepad / Win32-Linux / mod overlay breadth (`UXLN-07`) before `ui_backend modern` graduates from opt-in.
 
 - **AUD-01** OpenAL Soft spatial audio, EFX reverb, music, and device lifecycle qualification. *P1, partial.*
 - **INP-01** SDL3 gamepad and controller input support (`#27`) across gameplay and menus. *P1, partial.*
 - **UXLN-01** Standalone SDL3 + Dear ImGui game discovery launcher, demo browser, and QoL UX. *P2, partial.*
 - **UXLN-02** Full KFont UI/HUD/console expansion (`#23`) and engine cvar/menu documentation (`#24`). *P2, partial.*
 - **UXLN-03** Unified multi-arch launcher dispatch (`win64` + `win32`) and per-install mod/map launch UX. *P1, not started.*
-- **UXLN-04** Vanilla-to-modern experience presets and transactional settings engine (draft/apply/keep-or-revert, reset marks, capability gates). *P2, not started.*
-- **UXLN-05** RmlUi 6.3 core runtime (`subprojects/rmlui.wrap`), dual OpenGL/Vulkan renderer bridge, HiDPI font engine, and `ui_backend classic|modern` fallback gate. *P2, not started.*
-- **UXLN-06** RmlUi optimization architecture (zero-layout-at-rest, GPU-retained geometry/SDF styling, worker prefetch, virtualized lists, `rmlui_bench`, declared budgets). *P2, not started.*
-- **UXLN-07** Modern RmlUi menu suite, controller glyph prompts, `100%–200%` accessibility, zero-retail-asset profile themes, and optional modern HUD/loading overlays. *P2, not started.*
+- **UXLN-06** RmlUi optimization architecture (fixed-slot active row updates, initial font warm-up, GPU SDF styling, `Com_QueueAsyncWork` prefetch, declared budgets). *P2, partial.*
+- **UXLN-07** Modern RmlUi menu suite, save thumbnails, physical controller/Win32-Linux/mod overlay qualification, and optional modern HUD graduation. *P2, partial.*
+
+Closed: UXLN-04, UXLN-05.
 
 Checkpoints, acceptance and evidence: [roadmap/ux-audio-input.md](roadmap/ux-audio-input.md).
 

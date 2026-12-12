@@ -1,0 +1,46 @@
+<rml>
+<head>
+    <title>Save &amp; Load</title>
+    <link type="text/rcss" href="base.rcss" />
+    <link type="text/rcss" href="theme.rcss" />
+</head>
+<body data-model="ui">
+<div class="backdrop" data-class-opaque-backing="opaque_backing" data-class-high-contrast="high_contrast" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+    <div class="shell">
+        <div class="header">
+            <div class="brand-group">
+                <div class="screen-title">SAVE &amp; LOAD GAME</div>
+                <div class="pill pill-accent">{{profile_title}}</div>
+            </div>
+            <div class="toolbar">
+                <div class="btn btn-primary btn-sm" data-if="in_game" data-event-click="action('quicksave')">Quick Save</div>
+                <div class="btn btn-sm" data-event-click="action('back')">Back</div>
+            </div>
+        </div>
+
+        <div class="content-pane">
+            <div class="table-header">
+                <div class="col-md">SLOT</div>
+                <div class="col-grow">MAP / DESCRIPTION</div>
+                <div class="col-sm">LOAD</div>
+                <div class="col-sm" data-if="in_game">SAVE</div>
+            </div>
+            <div class="table-row" data-for="sv : vis_saves">
+                <div class="col-md">{{sv.slot}}</div>
+                <div class="col-grow">{{sv.comment}}</div>
+                <div class="col-sm"><span class="btn btn-sm" data-event-click="load_save(sv.slot)">Load</span></div>
+                <div class="col-sm" data-if="in_game"><span class="btn btn-primary btn-sm" data-event-click="write_save(sv.slot)">Save</span></div>
+            </div>
+        </div>
+    </div>
+
+    <div class="prompt-bar">
+        <div class="prompt-items">
+            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Load / Save</span></div>
+            <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back</span></div>
+        </div>
+        <div>{{status_notice}}</div>
+    </div>
+</div>
+</body>
+</rml>

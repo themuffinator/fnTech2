@@ -1,0 +1,48 @@
+<rml>
+<head>
+    <title>Mods &amp; Content</title>
+    <link type="text/rcss" href="base.rcss" />
+    <link type="text/rcss" href="theme.rcss" />
+</head>
+<body data-model="ui">
+<div class="backdrop" data-class-opaque-backing="opaque_backing" data-class-high-contrast="high_contrast" data-class-text-scale-125="text_scale_idx == 1" data-class-text-scale-150="text_scale_idx == 2" data-class-text-scale-175="text_scale_idx == 3" data-class-text-scale-200="text_scale_idx == 4">
+    <div class="shell">
+        <div class="header">
+            <div class="brand-group">
+                <div class="screen-title">MODS &amp; CONTENT</div>
+                <div class="pill pill-accent">{{profile_title}}</div>
+                <div class="pill">Active: {{active_game_dir}}</div>
+            </div>
+            <div class="toolbar">
+                <div class="btn btn-sm" data-event-click="action('back')">Back</div>
+            </div>
+        </div>
+
+        <div class="content-pane">
+            <div class="table-header">
+                <div class="col-grow">MOD / EXPANSION</div>
+                <div class="col-md">DIRECTORY</div>
+                <div class="col-sm">ACTION</div>
+            </div>
+            <div class="table-row" data-for="md : vis_mods" data-event-click="load_mod(md.dir)">
+                <div class="col-grow">{{md.title}}</div>
+                <div class="col-md">{{md.dir}}</div>
+                <div class="col-sm">LOAD &gt;</div>
+            </div>
+            <div class="card" data-if="vis_mods.size == 0">
+                <div class="card-title">No additional mods discovered</div>
+                <div class="card-meta">Install official mission packs (xatrix, rogue, ctf, hipnotic) or community mods inside your basedir.</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="prompt-bar">
+        <div class="prompt-items">
+            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Activate Mod</span></div>
+            <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back</span></div>
+        </div>
+        <div>Base: {{profile_key}}  |  Active: {{active_game_dir}}</div>
+    </div>
+</div>
+</body>
+</rml>

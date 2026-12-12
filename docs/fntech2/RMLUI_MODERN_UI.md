@@ -1,6 +1,6 @@
 # Vanilla-to-Modern Experience Spectrum and RmlUi Modern UI Plan
 
-> **Development status:** Architectural and engineering plan (`0.1.0` development). None of the RmlUi runtime, preset engine, or modern UI screens described below are shipped yet; implementation is tracked in [`roadmap/ux-audio-input.md`](roadmap/ux-audio-input.md) (`UXLN-04`–`UXLN-07`).
+> **Development status:** Active `0.1.0` implementation. **`UXLN-04`** (vanilla-to-modern experience presets & transactional settings engine) and **`UXLN-05`** (MIT `RmlUi 6.3` + FreeType 2 runtime, `-Drmlui`, symmetric OpenGL/Vulkan `refexport_t` 2D geometry bridge, and zero-cost `ui_backend classic|modern` gate) are implemented and verified on Windows x64 OpenGL & Vulkan ([2026-12-12 record](2026-12-12-rmlui-modern-ui.md)). **`UXLN-06`** and **`UXLN-07`** have initial implementations verified by `rmlui_core_tests`, `rmlui_bench`, and live OpenGL/Vulkan captures while remaining optimization and breadth items stay open in [`roadmap/ux-audio-input.md`](roadmap/ux-audio-input.md). `ui_backend` remains `"classic"` by default.
 
 ## 1. Strategic goal: the de facto id Tech 2 source port for every player
 
