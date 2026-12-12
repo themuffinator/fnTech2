@@ -50,7 +50,7 @@ Part of the [fnTech2 development roadmap](../ROADMAP.md). It defines what fnTech
 
 ### D1. Linux x64 GPU vendor breadth for 1.0
 
-Windows x64/x86 parity is currently verified on Intel Iris Xe; physical AMD and NVIDIA hardware and Linux X11/Wayland Vulkan runs are still open (`REND-05`, `PLAT-01`).
+Windows x64/x86 parity is currently verified on NVIDIA RTX 4060 and Intel Iris Xe; physical AMD hardware and Linux X11/Wayland Vulkan runs are still open (`REND-05`, `PLAT-01`).
 
 - **Option A (proposed):** 1.0 qualifies Windows (x64 + x86) and Linux x64 across at least two GPU vendors on both OpenGL and Vulkan, with automatic fallback to OpenGL on untested drivers.
 - **Option B:** 1.0 qualifies Windows first and ships Linux Vulkan marked *Experimental* until second-vendor Linux hardware evidence lands.
@@ -70,11 +70,13 @@ Windows x64/x86 parity is currently verified on Intel Iris Xe; physical AMD and 
 
 Every other open task, keeping its assigned priority. These remain scheduled on the roadmap but do not block 1.0:
 
+- **Quake II ecosystem, multiplayer, and mods:** `Q2CL-02`, `Q2MP-01`.
 - **Quake 1 and community ecosystem:** `Q1-01`, `Q1-02`, `Q1-03`, `Q1-04`, `Q1-05`, `Q1-06`, `Q1-07`.
 - **Rendering:** `REND-04`.
 - **Renderer performance (Ironwail-style GPU-driven tier & threading):** `PERF-08`, `PERF-09`, `PERF-10`.
 - **Bots and navigation:** `BOT-01`, `BOT-02`.
-- **UX, KFont, docs, and launcher:** `UXLN-01`, `UXLN-02`.
+- **UX, KFont, docs, and launcher:** `UXLN-01`, `UXLN-02`, `UXLN-03`.
+- **Platforms and turnkey distribution:** `PLAT-02`, `REL-02`.
 
 ## Version numbers
 
