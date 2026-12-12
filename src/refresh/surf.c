@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
  *
  */
 #include "gl.h"
+#include "q1/q1_bsp.h"
 
 lightmap_builder_t lm;
 static byte lm_buffer[0x4000000];
@@ -1242,25 +1243,56 @@ void GL_LoadWorld(const char *name)
     set_world_size(bsp->nodes);
 
     // register all texinfo
-    for (i = 0, info = bsp->texinfo; i < bsp->numtexinfo; i++, info++) {
-        if (info->c.flags & SURF_SKY) {
-            if (!gl_static.use_cubemaps) {
+    if (bsp->q1_data) {
+        const q1_bsp_data_t *q1 = bsp->q1_data;
+        for (i = 0, info = bsp->texinfo; i < bsp->numtexinfo; i++, info++) {
+            int mt_idx = q1->texinfo_miptex ? q1->texinfo_miptex[i] : -1;
+            const q1_miptex_t *mt = (mt_idx >= 0 && mt_idx < q1->num_miptex)
+                                        ? &q1->miptex[mt_idx] : NULL;
+            if (!mt || !mt->rgba) {
                 info->image = R_NOTEXTURE;
-            } else if (Q_stristr(info->name, "env/sky")) {
-                Q_concat(buffer, sizeof(buffer), "textures/", info->name, ".tga");
-                info->image = IMG_Find(buffer, IT_SKY, IF_REPEAT | IF_CLASSIC_SKY);
-            } else if (Q_stricmpn(info->name, CONST_STR_LEN("sky/")) == 0) {
-                Q_concat(buffer, sizeof(buffer), info->name, ".tga");
-                info->image = IMG_Find(buffer, IT_SKY, IF_CUBEMAP);
-            } else {
-                info->image = R_SKYTEXTURE;
+                continue;
             }
-        } else if (info->c.flags & SURF_NODRAW && bsp->has_bspx) {
-            info->image = R_NOTEXTURE;
-        } else {
-            imageflags_t flags = (info->c.flags & SURF_WARP) ? IF_TURBULENT : IF_NONE;
-            Q_concat(buffer, sizeof(buffer), "textures/", info->name, ".wal");
-            info->image = IMG_Find(buffer, IT_WALL, flags);
+            Q_snprintf(buffer, sizeof(buffer), "*q1tex_%08x_%d_%s",
+                       bsp->checksum, mt_idx, mt->name);
+            if (mt->is_sky && mt->width == 256 && mt->height == 128) {
+                qhandle_t h = GL_R_RegisterRawImage(buffer, 128, 256, mt->rgba,
+                                                    IT_SKY, IF_REPEAT | IF_CLASSIC_SKY);
+                info->image = h ? IMG_ForHandle(h) : R_SKYTEXTURE;
+            } else {
+                imageflags_t flags = IF_REPEAT | (mt->is_warp ? IF_TURBULENT : IF_NONE);
+                if (mt->is_fence) {
+                    flags |= IF_TRANSPARENT;
+                }
+                qhandle_t h = GL_R_RegisterRawImage(buffer, mt->width, mt->height, mt->rgba,
+                                                    IT_WALL, flags);
+                info->image = h ? IMG_ForHandle(h) : R_NOTEXTURE;
+                if (h && mt->glow_rgba) {
+                    GL_R_AttachRawGlowmap(info->image, mt->width, mt->height, mt->glow_rgba);
+                }
+            }
+        }
+    } else {
+        for (i = 0, info = bsp->texinfo; i < bsp->numtexinfo; i++, info++) {
+            if (info->c.flags & SURF_SKY) {
+                if (!gl_static.use_cubemaps) {
+                    info->image = R_NOTEXTURE;
+                } else if (Q_stristr(info->name, "env/sky")) {
+                    Q_concat(buffer, sizeof(buffer), "textures/", info->name, ".tga");
+                    info->image = IMG_Find(buffer, IT_SKY, IF_REPEAT | IF_CLASSIC_SKY);
+                } else if (Q_stricmpn(info->name, CONST_STR_LEN("sky/")) == 0) {
+                    Q_concat(buffer, sizeof(buffer), info->name, ".tga");
+                    info->image = IMG_Find(buffer, IT_SKY, IF_CUBEMAP);
+                } else {
+                    info->image = R_SKYTEXTURE;
+                }
+            } else if (info->c.flags & SURF_NODRAW && bsp->has_bspx) {
+                info->image = R_NOTEXTURE;
+            } else {
+                imageflags_t flags = (info->c.flags & SURF_WARP) ? IF_TURBULENT : IF_NONE;
+                Q_concat(buffer, sizeof(buffer), "textures/", info->name, ".wal");
+                info->image = IMG_Find(buffer, IT_WALL, flags);
+            }
         }
     }
 
@@ -1297,8 +1329,8 @@ void GL_LoadWorld(const char *name)
             gl_static.world.has_trans_warp = true;
     }
 
-    // remove fake sky faces in vanilla maps
-    if (!bsp->has_bspx && gl_static.use_cubemaps)
+    // remove fake sky faces in vanilla maps (not Quake 1 BSPs)
+    if (!bsp->has_bspx && !bsp->q1_data && gl_static.use_cubemaps)
         remove_fake_sky_faces(bsp);
 
     // calculate vertex buffer size in bytes

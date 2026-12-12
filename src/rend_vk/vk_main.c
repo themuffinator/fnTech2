@@ -24,8 +24,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "vk_shadow.h"
 #include "vk_ui.h"
 #include "vk_world.h"
+#include "common/game_profile.h"
 #include "common/utils.h"
 #include "format/pcx.h"
+#include "q1/q1_wad.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/image_codec.h"
 #include "renderer/cvar_sync.h"
@@ -503,6 +505,14 @@ static bool VK_LoadPaletteFromColormap(void)
 
 static void VK_InitPalette(void)
 {
+    if (Com_GameIsQ1()) {
+        if (!Q1_Palette_Load()) {
+            Com_WPrintf("Vulkan: couldn't load gfx/palette.lmp; using fallback grayscale palette for q1.\n");
+        }
+        memcpy(d_8to24table, Q1_Palette_RGBA_Alpha(), sizeof(d_8to24table));
+        return;
+    }
+
     if (VK_LoadPaletteFromColormap()) {
         return;
     }

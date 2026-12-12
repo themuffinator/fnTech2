@@ -128,6 +128,16 @@ void WriteZip(const stdfs::path &path, const std::vector<std::pair<std::string, 
     file << local << directory << eocd;
 }
 
+void MakeQuake1(const stdfs::path &root)
+{
+    WritePak(root / "id1" / "pak0.pak", {
+        { "gfx.wad", "WAD2" },
+        { "gfx/palette.lmp", "PAL" },
+        { "progs.dat", "QC" },
+        { "maps/start.bsp", "BSP" },
+    });
+}
+
 void MakeQuake2(const stdfs::path &root)
 {
     WritePak(root / "baseq2" / "pak0.pak", {
@@ -221,7 +231,8 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 8);
+    CHECK(Com_GameManagerProfileCount() == 9);
+    CHECK(ModDisplayName("hipnotic") == "Scourge of Armagon (hipnotic)");
     CHECK(ModDisplayName("xatrix") == "The Reckoning (xatrix)");
     CHECK(ModDisplayName("rogue") == "Ground Zero (rogue)");
     CHECK(ModDisplayName("ctf") == "Threewave CTF (ctf)");
@@ -262,12 +273,19 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     const auto ddayProbes = ProbeFolder(ddayDir);
     CHECK(ddayProbes.size() == 1 && ddayProbes[0].markers == FNTECH2_MARKER_DDAY);
 
+    const stdfs::path q1Dir = scratch / "Quake";
+    MakeQuake1(q1Dir);
+    WriteText(q1Dir / "hipnotic" / "pak0.pak", "PACK");
+    const auto q1Probes = ProbeFolder(q1Dir);
+    CHECK(q1Probes.size() == 1 && q1Probes[0].markers == FNTECH2_MARKER_Q1);
+
     DiscoveryOptions opts;
     opts.scanStores = false;
     opts.scanCommonFolders = false;
     opts.searchFolders = { scratch };
     const DiscoveryResult res = Discover(opts);
     CHECK(!res.cancelled);
+    CHECK(FindGroup(res.installations, "q1") != nullptr);
     CHECK(FindGroup(res.installations, "q2") != nullptr);
     CHECK(FindGroup(res.installations, "q2re") != nullptr);
     CHECK(FindGroup(res.installations, "q2-test") != nullptr);
@@ -275,6 +293,10 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(FindGroup(res.installations, "tfol") != nullptr);
     CHECK(FindGroup(res.installations, "aqtion") != nullptr);
     CHECK(FindGroup(res.installations, "dday") != nullptr);
+
+    const Installation *q1Inst = FindGroup(res.installations, "q1");
+    const auto q1Mods = FindMods(*q1Inst, Com_GameManagerFindProfile("q1"));
+    CHECK(q1Mods.size() == 1 && q1Mods[0] == "hipnotic");
 
     const Installation *q2Inst = FindGroup(res.installations, "q2");
     const auto mods = FindMods(*q2Inst, Com_GameManagerFindProfile("q2"));

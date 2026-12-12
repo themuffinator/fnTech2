@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "common/async.h"
+#include "common/game_profile.h"
 #include "renderer/cvar_sync.h"
 
 // Console variables that we need to access from this module
@@ -448,7 +449,9 @@ void CL_InitRefresh(void)
     // Initialize the rest of graphics subsystems
     V_Init();
     SCR_Init();
-    CG_Init();
+    if (!Com_GameIsQ1()) {
+        CG_Init();
+    }
     UI_Init();
 
     SCR_RegisterMedia();

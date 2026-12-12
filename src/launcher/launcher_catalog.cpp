@@ -425,7 +425,8 @@ std::vector<std::string> FindMods(const Installation &installation,
             for (unsigned seen = 0; !error && it != end && seen < 4096 && !hasContent; it.increment(error), ++seen) {
                 const stdfs::path &p = it->path();
                 if (HasExtension(p, ".pak") || HasExtension(p, ".pkz") || HasExtension(p, ".pk3") ||
-                    HasExtension(p, ".dll") || HasExtension(p, ".so") || HasExtension(p, ".dylib")) {
+                    HasExtension(p, ".dll") || HasExtension(p, ".so") || HasExtension(p, ".dylib") ||
+                    fs::EqualsNoCase(fs::ToUtf8(p.filename()), "progs.dat")) {
                     hasContent = true;
                 }
             }
@@ -445,6 +446,8 @@ std::string ModDisplayName(const std::string &folder)
     if (fs::EqualsNoCase(folder, "zaero")) return "Zaero (zaero)";
     if (fs::EqualsNoCase(folder, "action")) return "Action Quake 2 (action)";
     if (fs::EqualsNoCase(folder, "dday")) return "D-Day: Normandy (dday)";
+    if (fs::EqualsNoCase(folder, "hipnotic")) return "Scourge of Armagon (hipnotic)";
+    if (fs::EqualsNoCase(folder, "ad")) return "Arcane Dimensions (ad)";
     return folder;
 }
 

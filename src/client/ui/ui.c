@@ -18,7 +18,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "ui.h"
 #include "client/input.h"
+#include "common/game_profile.h"
 #include "common/prompt.h"
+#include "q1/q1_client.h"
 
 uiStatic_t    uis;
 
@@ -120,6 +122,11 @@ UI_ForceMenuOff
 */
 void UI_ForceMenuOff(void)
 {
+    if (Com_GameIsQ1()) {
+        Q1_Menu_Close();
+        return;
+    }
+
     menuFrameWork_t *menu;
     int i;
 
@@ -171,6 +178,10 @@ UI_IsTransparent
 */
 bool UI_IsTransparent(void)
 {
+    if (Com_GameIsQ1()) {
+        return Q1_Menu_IsTransparent();
+    }
+
     if (!(Key_GetDest() & KEY_MENU)) {
         return true;
     }
@@ -202,6 +213,19 @@ UI_OpenMenu
 */
 void UI_OpenMenu(uiMenu_t type)
 {
+    if (Com_GameIsQ1()) {
+        if (type == UIMENU_NONE) {
+            Q1_Menu_Close();
+        } else if (type == UIMENU_DEFAULT) {
+            if (ui_open && ui_open->integer) {
+                Q1_Menu_Open(0);
+            }
+        } else {
+            Q1_Menu_Open(0);
+        }
+        return;
+    }
+
     menuFrameWork_t *menu = NULL;
 
     if (!uis.initialized) {
@@ -427,6 +451,11 @@ void UI_Draw(unsigned realtime)
 
     uis.realtime = realtime;
 
+    if (Com_GameIsQ1()) {
+        Q1_Menu_Draw();
+        return;
+    }
+
     if (!(Key_GetDest() & KEY_MENU)) {
         return;
     }
@@ -507,6 +536,11 @@ void UI_KeyEvent(int key, bool down)
 {
     menuSound_t sound;
 
+    if (Com_GameIsQ1()) {
+        Q1_Menu_KeyEvent(key, down);
+        return;
+    }
+
     if (!uis.activeMenu) {
         return;
     }
@@ -532,6 +566,11 @@ void UI_CharEvent(int key)
 {
     menuCommon_t *item;
     menuSound_t sound;
+
+    if (Com_GameIsQ1()) {
+        Q1_Menu_CharEvent(key);
+        return;
+    }
 
     if (!uis.activeMenu) {
         return;
@@ -648,6 +687,14 @@ UI_Init
 */
 void UI_Init(void)
 {
+    if (Com_GameIsQ1()) {
+        ui_debug = Cvar_Get("ui_debug", "0", 0);
+        ui_open = Cvar_Get("ui_open", "0", 0);
+        UI_ModeChanged();
+        uis.initialized = true;
+        return;
+    }
+
     Cmd_Register(c_ui);
 
     ui_debug = Cvar_Get("ui_debug", "0", 0);
@@ -698,6 +745,12 @@ UI_Shutdown
 void UI_Shutdown(void)
 {
     if (!uis.initialized) {
+        return;
+    }
+    if (Com_GameIsQ1()) {
+        Q1_Menu_Close();
+        if (ui_scale) ui_scale->changed = NULL;
+        memset(&uis, 0, sizeof(uis));
         return;
     }
     UI_ForceMenuOff();

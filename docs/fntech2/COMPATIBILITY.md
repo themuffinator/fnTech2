@@ -1,6 +1,6 @@
 # fnTech2 compatibility ledger
 
-All eight registered profiles (`q2`, `q2-demo`, `q2-test`, `q2re`,
+All nine registered profiles (`q1`, `q2`, `q2-demo`, `q2-test`, `q2re`,
 `gravitybone`, `tfol`, `aqtion`, `dday`) are accessible in every build.
 Experimental status describes incomplete compatibility evidence, not a startup
 restriction.
@@ -15,6 +15,7 @@ immutable startup profiles:
 
 | Game / edition | Startup profile | Current availability & status |
 | --- | --- | --- |
+| Quake (retail `id1` + mission packs `hipnotic`, `rogue` & mods) | `q1` (`quake`, `quake1`, `id1`) | Playable (Win64 x64 & Win32 x86 via 64-bit-safe QuakeC v6 VM `progs.dat`). Live-verified on OpenGL & Vulkan (`id1`, `hipnotic`, `rogue`, live GL ↔ VK switching, `.dem` playback/recording, cross-process `.sav`, UDP Protocol `15`, and bidirectional Protocol `15` + `.sav` interop with `QuakeSpasm-Spiked` 0.93.2); direct interactive desktop interop with 1997 `Winquake.exe` and full campaign playthroughs remain `PARTIAL`. |
 | Quake II (retail `3.05`–`3.20`/`3.21` + mission packs) | `q2` (`quake2`) | Playable (Win32 x86 retail `3.20` `baseq2`, `xatrix`, `rogue`, `ctf` on OpenGL & Vulkan, classic saves, demos `26`–`34`, bidirectional proto `34` interop with retail `quake2.exe`); standalone `3.05`–`3.19` DLL probes, full campaign playthroughs, and physical audio/input checks remain `PARTIAL`. |
 | Quake II Demo (all official shareware/demo versions) | `q2-demo` (`q2demo`) | Playable on `3.20` demo subset (Win32 x86, `auto` marker detection, OpenGL & Vulkan, classic saves, proto `26`–`34` demos, pre-3.20 root-dir `gamex86.dll` fallback); standalone `3.05`–`3.20` shareware installer probes remain `PARTIAL`. |
 | Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`) | **Supported (Win32 x86)** — all four `q2-test` gates `PASS` against October 1997 `E:\Games\Q2TEST` (root-dir `gamex86.dll`, `demo1`–`demo3`, classic saves + Oct 1997 `save0`, Protocol `25` `demos/demo1.dm2`, OpenGL & Vulkan). |
@@ -55,6 +56,33 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-12 (Retail Quake 1 `q1` full support & OpenGL/Vulkan parity)**:
+  Registered the `q1` profile (`base_game = "id1"`, aliases
+  `quake`/`quake1`/`id1`, Steam App `2310`, `fntech2_q1.cfg`, QuakeC v6
+  bytecode ABI supporting both Win64 x64 and Win32 x86, `-hipnotic`/`-rogue`/
+  `-game`/`-basedir`/`-listen`/`-dedicated` CLI compatibility, and launcher
+  discovery + emblem). Implemented the complete Quake 1 subsystem under
+  `inc/q1/` and `src/q1/`: `gfx/palette.lmp` & WAD2 (`gfx.wad`) / QPIC `.lmp` /
+  `CONCHARS` decoders with fullbright extraction (`224..254`) and player
+  shirt/pants translation; BSP29/`2PSB`/`BSP2` loader with embedded miptex,
+  `.lit` RGB lightmaps, `+0..+9`/`+a..+j` texture animation, scrolling sky +
+  Vulkan sky cubemap, liquids, fences, and 4 collision hulls; MDL (`IDPO` v6)
+  with `onseam` doubling and frame/skin groups, SPR (`IDSP` v1), and
+  standalone item `.bsp` (`maps/b_*.bsp`) baking across both OpenGL and Vulkan;
+  64-bit-safe QuakeC v6 VM (`progs.dat`, all 67 opcodes, 78 builtins +
+  `checkextension`), hull collision, monster AI/physics, and retail
+  `SAVEGAME_VERSION = 5` `.sav` savegames; NetQuake Protocol `15` / FitzQuake
+  `666` / RMQ `999` over loopback and UDP `26000`; `.dem` playback/recording,
+  authentic `gfx.wad` Status Bar (stock/`hipnotic`/`rogue`), and retail
+  `gfx/*.lmp` Menus with live OpenGL ↔ Vulkan switching. Verified clean
+  `win64-dev` and `win32-dev` builds (`14/14` Meson tests each including
+  `q1_compat_tests`, `71/71` Python tests), live retail `id1`/`hipnotic`/
+  `rogue`/`E:\Games\Quake` PAKs across OpenGL & Vulkan, live GL ↔ VK ↔ GL
+  switching, `.dem` record/playback, bidirectional UDP Protocol `15` & `.sav`
+  interop with `QuakeSpasm-Spiked` 0.93.2, and `q2re`/`q2`/`q2-test`
+  non-regression ([record](2026-12-12-q1-retail-support.md)). Direct
+  interactive desktop interop against 1997 `Winquake.exe` and full campaign
+  playthroughs remain open.
 - **2026-12-12 (D-Day: Normandy standalone support)**: Registered the `dday`
   profile (`base_game = "dday"`, aliases `dday-normandy`/`ddaynormandy`/
   `normandy`, x64/x86/Linux/macOS classic API v3 modules with upstream
@@ -173,6 +201,18 @@ unresolved regressions.
   `gameList` command, `homedir` isolation fix, generated docs, and automated
   C/Python tests ([record](2026-12-11-bootstrap-baseline.md)). All profile
   compatibility gates remain `OPEN`.
+
+## Quake (`q1`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, `id1/` marker probing & startup profile isolation | Unit + Fixture + Live | `PASS` | `q1` profile catalog, aliases, immutability, `id1/pak0.pak` and loose `id1/gfx.wad`+`progs.dat` marker probing, mixed `id1/`+`baseq2/` ambiguity rejection, `fntech2_q1.cfg` isolation, and `fntech2-launcher` Steam App `2310` discovery + emblem verified in `game_profile_tests`, `launcher_core_tests`, and [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md). |
+| Filesystem, `.pak` & WAD2/BSP29/MDL/SPR assets | Unit + Fixture + Live | `PASS` | Retail `id1`, `hipnotic`, `rogue`, and `E:\Games\Quake` `PAK0.PAK`/`PAK1.PAK` mounting, `gfx/palette.lmp`, `gfx.wad`, `.lmp`, BSP29/`2PSB`/`BSP2`, MDL `IDPO` v6, SPR `IDSP` v1, and standalone `maps/b_*.bsp` items (plus malformed input rejection) verified in `q1_compat_tests` and [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md). |
+| QuakeC v6 VM (`progs.dat`) & mission packs (`hipnotic`, `rogue`) | Build (x64/x86) + Unit + Live | `PASS` | 64-bit-safe QuakeC v6 VM (`67` opcodes, `78` builtins, runaway-loop abort) verified on both `win64-dev` and `win32-dev` in `q1_compat_tests` and live against retail `id1/progs.dat`, `hipnotic/progs.dat` (`hip1m1`, `353` edicts), and `rogue/progs.dat` (`r1m1`, `290` edicts) in [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md). |
+| Wire protocol (`15`/`666`/`999`) & multiplayer interop | Unit + Live + Interop | `PARTIAL` | NetQuake `15`/`666`/`999` codecs, loopback, `fntech2.ded` ↔ `fntech2` UDP `26015`, and bidirectional Protocol `15` live interop with `QuakeSpasm-Spiked` 0.93.2 verified in [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md). Interactive desktop interop directly against 1997 `Winquake.exe` remains open. |
+| Demo playback & recording (`.dem`) | Fixture + Live | `PASS` | Retail `demo1.dem` (`the Necropolis`) on OpenGL & Vulkan and `record` → `stop` → `playdemo` round-trip (`testrec.dem`) verified in [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md). |
+| Savegames (`.sav`, `SAVEGAME_VERSION = 5`) & campaign | Live + Interop | `PARTIAL` | Cross-process `save`/`load` round-trip and bidirectional `.sav` exchange with `QuakeSpasm-Spiked` 0.93.2 verified in [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md). Full 4-episode + mission-pack playthroughs remain open. |
+| Rendering (OpenGL & Vulkan), HUD, menus & audio | Live | `PARTIAL` | Visual OpenGL & Vulkan parity (`start`, `e1m1`, `dm1`, `demo1`, `hipnotic`, `rogue`, fullbright glowmaps, 2-layer sky, `gfx.wad` Status Bar, retail `gfx/*.lmp` Menus), live GL ↔ VK ↔ GL switching, and OpenAL Soft WASAPI init verified in [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md). Subjective physical audio listening and controller checks remain open. |
 
 ## Quake II (`q2`) gate matrix
 

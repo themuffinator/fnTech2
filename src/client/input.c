@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/gamepad.h"
 #include "client/input_policy.h"
 #include "common/game_profile.h"
+#include "q1/q1_client.h"
 #include "shared/kmq2_game.h"
 #include "common/crc.h"
 
@@ -403,6 +404,7 @@ static kbutton_t *const in_all_buttons[] = {
 };
 
 static int          in_impulse;
+static int          q1_pending_impulse;
 
 static bool CL_ValidateInputCommandSource(int *out_key, bool *out_console_manual)
 {
@@ -1328,6 +1330,8 @@ static const cmdreg_t c_input[] = {
     { "-speed", IN_SpeedUp },
     { "+attack", IN_AttackDown },
     { "-attack", IN_AttackUp },
+    { "+jump", IN_UpDown },
+    { "-jump", IN_UpUp },
     { "+attack2", IN_HolsterDown },
     { "-attack2", IN_HolsterUp },
     { "+use", IN_UseDown },
@@ -1508,7 +1512,48 @@ clear:
     KeyClear(&in_lookup);
     KeyClear(&in_lookdown);
 
+    if (in_impulse) {
+        q1_pending_impulse = in_impulse;
+    }
     in_impulse = 0;
+}
+
+void CL_Q1_SampleInput(vec3_t out_viewangles, float *out_forward, float *out_side,
+                       float *out_up, int *out_buttons, int *out_impulse)
+{
+    if (out_viewangles) {
+        VectorCopy(cl.viewangles, out_viewangles);
+    }
+
+    const usercmd_t *cmd = &cl.cmds[cl.cmdNumber & CMD_MASK];
+    if (out_forward) *out_forward = cmd->forwardmove;
+    if (out_side)    *out_side    = cmd->sidemove;
+
+    float up = 0.0f;
+    if (in_up.state & 1)   up += cl_upspeed ? cl_upspeed->value : 200.0f;
+    if (in_down.state & 1) up -= cl_upspeed ? cl_upspeed->value : 200.0f;
+    if (out_up) *out_up = up;
+
+    int btns = 0;
+    if ((in_attack.state & 3) || (cmd->buttons & BUTTON_ATTACK)) btns |= Q1_BUTTON_ATTACK;
+    if ((in_up.state & 3)     || (cmd->buttons & BUTTON_JUMP))   btns |= Q1_BUTTON_JUMP;
+    if ((in_use.state & 3)    || (cmd->buttons & BUTTON_USE))    btns |= Q1_BUTTON_USE;
+    if (out_buttons) *out_buttons = btns;
+
+    int imp = in_impulse ? in_impulse : q1_pending_impulse;
+    in_impulse = 0;
+    q1_pending_impulse = 0;
+    if (out_impulse) *out_impulse = imp;
+}
+
+void CL_Q1_SetViewAngles(const vec3_t angles)
+{
+    if (!angles) return;
+    VectorCopy(angles, cl.viewangles);
+    IN_ViewFilter_Synchronize(&input.view_filter, (in_view_angles_t){
+        .pitch = cl.viewangles[PITCH],
+        .yaw = cl.viewangles[YAW],
+    });
 }
 
 static inline bool ready_to_send(void)
@@ -1862,6 +1907,10 @@ static void CL_SendReliable(void)
 
 void CL_SendCmd(void)
 {
+    if (Com_GameIsQ1()) {
+        return;
+    }
+
     if (cls.state < ca_connected) {
         return; // not talking to a server
     }

@@ -32,6 +32,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "system/system.h"
 #include "format/pcx.h"
 #include "format/wal.h"
+#include "q1/q1_wad.h"
 #include "images.h"
 #include "renderer/dds.h"
 #include "renderer/renderer_backend.h"
@@ -341,6 +342,35 @@ static int load_pcx(const byte *rawdata, size_t rawlen,
 IMG_LOAD(PCX)
 {
     return load_pcx(rawdata, rawlen, image, NULL, pic);
+}
+
+/*
+=================================================================
+
+WAL LOADING
+
+=================================================================
+*/
+
+IMG_LOAD(LMP)
+{
+    int w = 0, h = 0;
+    byte *rgba = NULL;
+    bool has_alpha = false;
+    int ret = Q1_DecodeQPic(rawdata, rawlen, &w, &h, &rgba, &has_alpha);
+    if (ret < 0) {
+        return ret;
+    }
+
+    const size_t bytes = (size_t)w * (size_t)h * 4;
+    *pic = IMG_AllocPixels(bytes);
+    memcpy(*pic, rgba, bytes);
+    Z_Free(rgba);
+
+    image->upload_width = image->width = (uint16_t)w;
+    image->upload_height = image->height = (uint16_t)h;
+    image->flags |= IF_PALETTED | (has_alpha ? IF_TRANSPARENT : IF_OPAQUE);
+    return Q_ERR_SUCCESS;
 }
 
 /*
@@ -1669,6 +1699,7 @@ static const struct {
 } img_loaders[IM_MAX] = {
     { "pcx", IMG_LoadPCX },
     { "wal", IMG_LoadWAL },
+    { "lmp", IMG_LoadLMP },
 #if USE_TGA
     { "tga", IMG_LoadTGA },
 #endif
@@ -2490,10 +2521,58 @@ qhandle_t GL_R_RegisterRawImage(const char *name, int width, int height, byte *p
 
     List_Append(&r_imageHash[hash], &image->entry);
 
-    IMG_Load(image, copy);
+    if (type == IT_SKY && (flags & IF_CLASSIC_SKY) && height >= 2) {
+        // Classic two-layer scrolling sky: top half (alpha) + bottom half (solid)
+        image->height /= 2;
+        image->upload_height /= 2;
+        IMG_Load(image, copy + ((size_t)image->width * (size_t)image->height * 4));
+
+        image_t temporary = {
+            .type = type,
+            .flags = flags,
+            .width = image->width,
+            .height = image->height,
+            .upload_width = image->upload_width,
+            .upload_height = image->upload_height
+        };
+        IMG_Load(&temporary, copy);
+        image->texnum2 = temporary.texnum;
+    } else {
+        IMG_Load(image, copy);
+    }
     Z_Free(copy);
 
     return image - r_images;
+}
+
+void GL_R_AttachRawGlowmap(image_t *base, int width, int height, const byte *glow_rgba)
+{
+    extern cvar_t *gl_shaders;
+    if (!base || !glow_rgba || width <= 0 || height <= 0 || !r_glowmaps || !r_glowmaps->integer) {
+        return;
+    }
+    if (!gl_shaders || !gl_shaders->integer) {
+        return;
+    }
+    if (base->texnum2) {
+        return;
+    }
+
+    size_t size = (size_t)width * (size_t)height * 4;
+    byte *copy = Z_TagMalloc(size, TAG_RENDERER);
+    memcpy(copy, glow_rgba, size);
+
+    image_t temporary = {
+        .type = base->type,
+        .flags = (base->flags & IF_REPEAT) | IF_TURBULENT,
+        .width = (uint16_t)width,
+        .height = (uint16_t)height,
+        .upload_width = (uint16_t)width,
+        .upload_height = (uint16_t)height
+    };
+    IMG_Load(&temporary, copy);
+    base->texnum2 = temporary.texnum;
+    Z_Free(copy);
 }
 
 void GL_R_UnregisterImage(qhandle_t handle)
@@ -2597,6 +2676,15 @@ void IMG_GetPalette(void)
 {
     byte        pal[PCX_PALETTE_SIZE], *src, *data;
     int         i, ret;
+
+    if (Com_GameIsQ1()) {
+        if (!Q1_Palette_Load()) {
+            Com_WPrintf("Couldn't load gfx/palette.lmp; using fallback grayscale palette for q1.\n");
+        }
+        const uint32_t *q1_pal = Q1_Palette_RGBA_Alpha();
+        memcpy(d_8to24table, q1_pal, sizeof(d_8to24table));
+        return;
+    }
 
     // get the palette
     ret = FS_LoadFile(R_COLORMAP_PCX, (void **)&data);

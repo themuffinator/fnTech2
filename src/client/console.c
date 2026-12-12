@@ -18,6 +18,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // console.c
 
 #include "client.h"
+#include "common/game_profile.h"
+#include "q1/q1_client.h"
 
 #define CON_TIMES       16
 #define CON_TIMES_MASK  (CON_TIMES - 1)
@@ -661,6 +663,15 @@ Con_RegisterMedia
 */
 void Con_RegisterMedia(void)
 {
+    if (Com_GameIsQ1()) {
+        con.charsetImage = Q1_GetConcharsFont();
+        con.backImage = Q1_GetConbackPic();
+        if (!con.charsetImage) {
+            con.charsetImage = R_RegisterFont("/fonts/default.tga");
+        }
+        return;
+    }
+
     con.charsetImage = R_RegisterFont(con_font->string);
     if (!con.charsetImage) {
         if (strcmp(con_font->string, con_font->default_string)) {

@@ -33,6 +33,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/fifo.h"
 #include "common/files.h"
 #include "common/game_profile.h"
+#include "q1/q1_net.h"
 #include "common/math.h"
 #include "common/mdfour.h"
 #include "common/msg.h"
@@ -883,6 +884,66 @@ static void Com_AddEarlyCommands(bool clear)
         if (!s) {
             continue;
         }
+        if (!strcmp(s, "-hipnotic")) {
+            Cvar_SetEx("game", "hipnotic", FROM_CMDLINE);
+            Cvar_SetEx("q1_hipnotic", "1", FROM_CMDLINE);
+            if (clear) {
+                com_argv[i] = NULL;
+            }
+            continue;
+        }
+        if (!strcmp(s, "-rogue")) {
+            Cvar_SetEx("game", "rogue", FROM_CMDLINE);
+            Cvar_SetEx("q1_rogue", "1", FROM_CMDLINE);
+            if (clear) {
+                com_argv[i] = NULL;
+            }
+            continue;
+        }
+        if (!strcmp(s, "-game") && i + 1 < com_argc) {
+            Cvar_SetEx("game", com_argv[i + 1], FROM_CMDLINE);
+            if (clear) {
+                com_argv[i] = com_argv[i + 1] = NULL;
+            }
+            i += 1;
+            continue;
+        }
+        if (!strcmp(s, "-basedir") && i + 1 < com_argc) {
+            Cvar_SetEx("basedir", com_argv[i + 1], FROM_CMDLINE);
+            if (clear) {
+                com_argv[i] = com_argv[i + 1] = NULL;
+            }
+            i += 1;
+            continue;
+        }
+        if (!strcmp(s, "-listen")) {
+            if (i + 1 < com_argc && com_argv[i + 1] && com_argv[i + 1][0] >= '0' && com_argv[i + 1][0] <= '9') {
+                Cvar_SetEx("maxplayers", com_argv[i + 1], FROM_CMDLINE);
+                if (clear) {
+                    com_argv[i] = com_argv[i + 1] = NULL;
+                }
+                i += 1;
+            } else {
+                Cvar_SetEx("maxplayers", "8", FROM_CMDLINE);
+                if (clear) {
+                    com_argv[i] = NULL;
+                }
+            }
+            continue;
+        }
+        if (!strcmp(s, "-dedicated")) {
+            Cvar_SetEx("dedicated", "1", FROM_CMDLINE);
+            if (i + 1 < com_argc && com_argv[i + 1] && com_argv[i + 1][0] >= '0' && com_argv[i + 1][0] <= '9') {
+                Cvar_SetEx("maxplayers", com_argv[i + 1], FROM_CMDLINE);
+                if (clear) {
+                    com_argv[i] = com_argv[i + 1] = NULL;
+                }
+                i += 1;
+            } else if (clear) {
+                com_argv[i] = NULL;
+            }
+            continue;
+        }
         if (strcmp(s, "+set")) {
             continue;
         }
@@ -1093,6 +1154,14 @@ void Qcommon_Init(int argc, char **argv)
     logfile_name->changed = logfile_param_changed;
     logfile_enable_changed(logfile_enable);
 
+    if (Com_GameIsQ1()) {
+        // Retail id1/default.cfg sets these cvars before CL_Init runs.
+        Cvar_Get("viewsize", "100", CVAR_ARCHIVE);
+        Cvar_Get("gamma", "1", CVAR_ARCHIVE);
+        Cvar_Get("volume", "0.7", CVAR_ARCHIVE);
+        Cvar_Get("sensitivity", "3", CVAR_ARCHIVE);
+    }
+
     FS_AddConfigFiles(true);
 
     Com_AddEarlyCommands(true);
@@ -1119,24 +1188,36 @@ void Qcommon_Init(int argc, char **argv)
 
     // add + commands from command line
     if (!Com_AddLateCommands()) {
-        // if the user didn't give any commands, run default action
-        const char *cmd = COM_DEDICATED ? "dedicated_start" : "client_start";
-        const char *alias = Cmd_AliasCommand(cmd);
+        if (Com_GameIsQ1()) {
+            if (!COM_DEDICATED) {
+                if (FS_FileExists("quake.rc")) {
+                    Cbuf_AddText(&cmd_buffer, "exec quake.rc\n");
+                    Cbuf_Execute(&cmd_buffer);
+                } else {
+                    Cbuf_AddText(&cmd_buffer, "startdemos demo1 demo2 demo3\n");
+                    Cbuf_Execute(&cmd_buffer);
+                }
+            }
+        } else {
+            // if the user didn't give any commands, run default action
+            const char *cmd = COM_DEDICATED ? "dedicated_start" : "client_start";
+            const char *alias = Cmd_AliasCommand(cmd);
 
-        if (!alias && !COM_DEDICATED && Com_GameIsBlendo()) {
-            const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
-            const char *cfg = profile ? profile->config_file : NULL;
-            if (cfg && !FS_FileExistsEx(cfg, FS_TYPE_REAL))
-                alias = Cmd_AliasCommand("firstgame");
-            if (!alias)
-                alias = Cmd_AliasCommand("d1");
-            if (!alias)
-                alias = "menu_main";
-        }
+            if (!alias && !COM_DEDICATED && Com_GameIsBlendo()) {
+                const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+                const char *cfg = profile ? profile->config_file : NULL;
+                if (cfg && !FS_FileExistsEx(cfg, FS_TYPE_REAL))
+                    alias = Cmd_AliasCommand("firstgame");
+                if (!alias)
+                    alias = Cmd_AliasCommand("d1");
+                if (!alias)
+                    alias = "menu_main";
+            }
 
-        if (alias != NULL) {
-            Cbuf_AddText(&cmd_buffer, alias);
-            Cbuf_Execute(&cmd_buffer);
+            if (alias != NULL) {
+                Cbuf_AddText(&cmd_buffer, alias);
+                Cbuf_Execute(&cmd_buffer);
+            }
         }
     } else {
         // the user asked for something explicit
@@ -1148,7 +1229,12 @@ void Qcommon_Init(int argc, char **argv)
     // listening for rcon commands (create socket after all configs
     // are executed to make sure port number is properly set)
     if (COM_DEDICATED) {
-        NET_Config(NET_SERVER);
+        if (Com_GameIsQ1()) {
+            cvar_t *q1port = Cvar_FindVar("port");
+            Q1_NET_Listen(true, q1port ? q1port->integer : Q1_DEFAULT_PORT);
+        } else {
+            NET_Config(NET_SERVER);
+        }
     }
 
     Com_AddConfigFile(COM_POSTINIT_CFG, FS_TYPE_REAL);

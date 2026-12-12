@@ -84,7 +84,8 @@ enum class EmblemKind {
     GravityBone,
     TFOL,
     AQtion,
-    DDay
+    DDay,
+    Q1
 };
 
 Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
@@ -154,6 +155,13 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         accent = { 0.93f, 0.91f, 0.82f, 1.0f };
         accent2 = { 0.84f, 0.70f, 0.34f, 1.0f };
         rim = { 0.84f, 0.70f, 0.34f, 0.55f };
+        break;
+    case EmblemKind::Q1:
+        bgTop = { 0.26f, 0.16f, 0.10f, 1.0f };
+        bgBot = { 0.09f, 0.05f, 0.03f, 1.0f };
+        accent = { 0.76f, 0.45f, 0.20f, 1.0f };
+        accent2 = { 0.94f, 0.74f, 0.44f, 1.0f };
+        rim = { 0.82f, 0.52f, 0.24f, 0.56f };
         break;
     }
 
@@ -241,6 +249,21 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         const float starDist = (qx - ax) * nx + (qy - ay) * ny;
         const Color starCol = Lerp(accent, accent2, grad * 0.35f);
         out = Blend(out, { starCol.r, starCol.g, starCol.b, SmoothAlpha(starDist, aa) });
+    } else if (kind == EmblemKind::Q1) {
+        // Iconic Quake (1996) forged bronze crescent + single tapered iron nail
+        const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.05f, 0.52f)) - 0.095f;
+        const float topCut = (v < -0.25f && std::fabs(u) < 0.30f) ? 1.0f : 0.0f;
+        if (topCut < 0.5f) {
+            const Color arcCol = Lerp(accent2, accent, grad);
+            out = Blend(out, { arcCol.r, arcCol.g, arcCol.b, SmoothAlpha(arcDist, aa) });
+        }
+        // Tapered central nail spike extending below the crescent
+        const float nailRadius = std::clamp(0.095f - (v + 0.35f) * 0.055f, 0.025f, 0.10f);
+        const float nail = SdSegment(u, v, 0.0f, -0.34f, 0.0f, 0.68f, nailRadius);
+        const float nailCap = SdSegment(u, v, -0.14f, -0.34f, 0.14f, -0.34f, 0.045f);
+        const float spike = std::min(nail, nailCap);
+        const Color spikeCol = Lerp(accent2, accent, std::clamp((v + 0.4f) * 0.7f, 0.0f, 1.0f));
+        out = Blend(out, { spikeCol.r, spikeCol.g, spikeCol.b, SmoothAlpha(spike, aa) });
     } else {
         // Industrial id Tech 2 emblem: forged crescent arc + twin vertical pillars ("II")
         const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.06f, 0.52f)) - 0.085f;
@@ -329,6 +352,7 @@ IconImage RenderProfileIcon(const fntech2_game_profile_t *profile, int size)
     case FNTECH2_PROFILE_TFOL:        return RenderEmblem(EmblemKind::TFOL, size);
     case FNTECH2_PROFILE_AQTION:      return RenderEmblem(EmblemKind::AQtion, size);
     case FNTECH2_PROFILE_DDAY:        return RenderEmblem(EmblemKind::DDay, size);
+    case FNTECH2_PROFILE_Q1:          return RenderEmblem(EmblemKind::Q1, size);
     default:                          return RenderEmblem(EmblemKind::App, size);
     }
 }

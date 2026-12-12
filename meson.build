@@ -72,6 +72,28 @@ common_src = [
   'src/common/q2proto-glue.c',
   'src/common/q2proto-packing.c',
 
+  'src/q1/q1_wad.c',
+  'src/q1/q1_bsp.c',
+  'src/q1/q1_model.c',
+  'src/q1/q1_net.c',
+  'src/q1/q1_progs.c',
+  'src/q1/q1_pr_cmds.c',
+  'src/q1/q1_world.c',
+  'src/q1/q1_sv_move.c',
+  'src/q1/q1_sv_phys.c',
+  'src/q1/q1_save.c',
+  'src/q1/q1_sv_main.c',
+
+  'inc/q1/q1_bsp.h',
+  'inc/q1/q1_client.h',
+  'inc/q1/q1_defs.h',
+  'inc/q1/q1_model.h',
+  'inc/q1/q1_net.h',
+  'inc/q1/q1_progs.h',
+  'inc/q1/q1_server.h',
+  'inc/q1/q1_wad.h',
+  'inc/q1/q1_world.h',
+
   'inc/shared/atomic.h',
   'inc/shared/base85.h',
   'inc/shared/files.h',
@@ -157,6 +179,10 @@ client_src = [
   'src/client/tent.c',
   'src/client/view.c',
   'src/client/wheel.c',
+  'src/q1/q1_cl_main.c',
+  'src/q1/q1_cl_parse.c',
+  'src/q1/q1_menu.c',
+  'src/q1/q1_sbar.c',
   'src/client/client.h',
   'src/client/cgame_classic.h',
   'src/common/async.c',
@@ -1007,6 +1033,27 @@ if get_option('unit-tests')
     install: false,
   )
   test('q2_classic_compat_tests', q2_classic_compat_tests)
+
+  q1_compat_deps = [cc.find_library('m', required: false)]
+  if win32
+    q1_compat_deps += cc.find_library('ws2_32')
+  endif
+  q1_compat_tests = executable('q1_compat_tests',
+    'tests/q1_compat_tests.c',
+    'src/q1/q1_wad.c',
+    'src/q1/q1_model.c',
+    'src/q1/q1_net.c',
+    'src/q1/q1_progs.c',
+    'src/common/crc.c',
+    'src/common/math.c',
+    'src/common/sizebuf.c',
+    'src/shared/shared.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + ['-DUSE_SERVER=1'],
+    dependencies: q1_compat_deps,
+    install: false,
+  )
+  test('q1_compat_tests', q1_compat_tests)
 
   if sdl3.found()
     sdl3_test_args = sdl3.type_name() == 'internal' ? ['-DFNTECH2_SDL3_INTERNAL=1'] : []

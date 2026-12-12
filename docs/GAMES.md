@@ -1,6 +1,6 @@
 # Games Guide
 
-Every build of fnTech2 includes all eight registered game profiles (`q2`,
+Every build of fnTech2 includes all nine registered game profiles (`q1`, `q2`,
 `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, and `dday`) and,
 when built with
 Vulkan headers (`-Dvulkan=auto`, enabled by default when available), both the
@@ -13,6 +13,34 @@ complete** (`q2-test` has met all four of its compatibility gates on Windows
 x86, while `q2`, `q2-demo`, and `q2re` still carry open or partial gates) — see
 the [compatibility ledger](fntech2/COMPATIBILITY.md) for the exact evidence
 behind each gate.
+
+## Quake (`q1`)
+
+- **Canonical key**: `q1` (aliases: `quake`, `quake1`, `id1`)
+- **Base directory**: `id1` (official mission packs and custom mods selected
+  with `-hipnotic`, `-rogue`, `-game <mod>`, or `+set game <mod>`)
+- **Scope**: Original retail Quake 1 (`1.06`–`1.09` shareware and registered
+  `id1/pak0.pak` + `pak1.pak` or unpacked trees), official mission packs
+  (*Scourge of Armagon* `hipnotic`, *Dissolution of Eternity* `rogue`), and
+  standard QuakeC mods, including WAD2 (`gfx.wad`), `.lmp`, BSP29 / `2PSB` /
+  `BSP2`, `.lit` RGB lightmaps, MDL (`IDPO` v6), SPR (`IDSP` v1), standalone
+  `maps/b_*.bsp` items, authentic `gfx.wad` Status Bar (stock / `hipnotic` /
+  `rogue`), retail `gfx/*.lmp` Menus, `.dem` demos, and retail
+  `SAVEGAME_VERSION = 5` `.sav` savegames.
+- **Module boundary**: Architecture-neutral 64-bit-safe QuakeC v6 bytecode VM
+  (`progs.dat`, all 67 opcodes, all 78 standard builtins + `checkextension`),
+  supported identically on both Windows x64 (`win64-dev`), Windows x86
+  (`win32-dev`), Linux, and macOS builds without native DLL architecture
+  constraints.
+- **Protocols**: NetQuake Protocol `15`, FitzQuake `666`, and RMQ `999` over
+  loopback and UDP (default port `26000`).
+- **Current status**: Playable on both Windows x64 (`win64-dev`) and Windows
+  x86 (`win32-dev`). Retail `id1`, `hipnotic`, `rogue`, and `PAK0.PAK`/`PAK1.PAK`
+  auto-detection on OpenGL & Vulkan, live GL ↔ VK switching, `.dem` playback &
+  recording, cross-process `.sav`, UDP Protocol `15` multiplayer, and
+  bidirectional Protocol `15` + `.sav` interoperability with `QuakeSpasm-Spiked`
+  0.93.2 are live-verified. Direct interactive desktop interop with 1997
+  `Winquake.exe` and full campaign playthroughs remain open in the ledger.
 
 ## Quake II (`q2`)
 

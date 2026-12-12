@@ -14,6 +14,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_shadow.h"
 #include "vk_ui.h"
 #include "vk_world_spv.h"
+#include "q1/q1_bsp.h"
 #include "renderer/view_setup.h"
 
 #include <math.h>
@@ -2340,15 +2341,43 @@ static qhandle_t VK_World_GetFaceTexture(const bsp_t *bsp, const mface_t *face,
         flags |= IF_TURBULENT;
     }
 
-    Q_concat(path, sizeof(path), "textures/", face->texinfo->name, ".wal");
-    qhandle_t handle = VK_UI_RegisterImage(path, IT_WALL, flags);
+    qhandle_t handle = 0;
+    int tex_w = 0;
+    int tex_h = 0;
+
+    if (bsp->q1_data) {
+        const q1_bsp_data_t *q1 = bsp->q1_data;
+        int mt_idx = q1->texinfo_miptex ? q1->texinfo_miptex[tex_index] : -1;
+        const q1_miptex_t *mt = (mt_idx >= 0 && mt_idx < q1->num_miptex)
+                                    ? &q1->miptex[mt_idx] : NULL;
+        if (mt && mt->rgba) {
+            Q_snprintf(path, sizeof(path), "*q1tex_%08x_%d_%s",
+                       bsp->checksum, mt_idx, mt->name);
+            int reg_w = (mt->is_sky && mt->width == 256 && mt->height == 128) ? 128 : mt->width;
+            int reg_h = (mt->is_sky && mt->width == 256 && mt->height == 128) ? 128 : mt->height;
+            byte *reg_px = (mt->is_sky && mt->width == 256 && mt->height == 128)
+                               ? (mt->rgba + 128 * 128 * 4) : mt->rgba;
+            if (mt->is_fence) {
+                flags |= IF_TRANSPARENT;
+            }
+            handle = VK_UI_RegisterRawImage(path, reg_w, reg_h, reg_px, IT_WALL, flags);
+            if (handle && mt->glow_rgba) {
+                VK_UI_AttachRawGlowmap(handle, mt->width, mt->height, mt->glow_rgba);
+            }
+            tex_w = mt->width;
+            tex_h = mt->height;
+        }
+    } else {
+        Q_concat(path, sizeof(path), "textures/", face->texinfo->name, ".wal");
+        handle = VK_UI_RegisterImage(path, IT_WALL, flags);
+        if (handle) {
+            VK_UI_GetPicSize(&tex_w, &tex_h, handle);
+        }
+    }
     if (!handle) {
         return 0;
     }
 
-    int tex_w = 0;
-    int tex_h = 0;
-    VK_UI_GetPicSize(&tex_w, &tex_h, handle);
     if (tex_w <= 0 || tex_h <= 0) {
         tex_w = 64;
         tex_h = 64;
@@ -4173,6 +4202,51 @@ void VK_World_BeginRegistration(const char *map)
     vk_world.lightmap_built_cap = VK_World_LightmapCap();
     vk_world.style_cache_valid = false;
     vk_world.first_draw_logged = false;
+
+    // Synthesize 6-face Vulkan sky cubemap directly from embedded Quake 1 sky miptex
+    if (vk_world.bsp && vk_world.bsp->q1_data &&
+        vk_world.bsp->q1_data->sky_miptex_index >= 0 &&
+        vk_world.bsp->q1_data->sky_miptex_index < vk_world.bsp->q1_data->num_miptex) {
+        const q1_miptex_t *sky_mt = &vk_world.bsp->q1_data->miptex[vk_world.bsp->q1_data->sky_miptex_index];
+        const int face_sz = 128;
+        byte *faces[VK_WORLD_SKY_FACE_COUNT] = { 0 };
+        bool alloc_ok = true;
+        for (int s = 0; s < VK_WORLD_SKY_FACE_COUNT; s++) {
+            faces[s] = malloc((size_t)face_sz * (size_t)face_sz * 4);
+            if (!faces[s]) alloc_ok = false;
+        }
+        if (alloc_ok && Q1_BSP_SynthesizeSkyCubemap(sky_mt, face_sz, faces)) {
+            VK_World_UnsetSky();
+            VectorSet(vk_world.sky_axis, 0.0f, 0.0f, 1.0f);
+            bool all_ok = true;
+            for (int s = 0; s < VK_WORLD_SKY_FACE_COUNT; s++) {
+                char sky_key[MAX_QPATH];
+                Q_snprintf(sky_key, sizeof(sky_key), "*q1sky_%08x_%d",
+                           vk_world.bsp->checksum, s);
+                vk_world.sky_images[s] = VK_UI_RegisterRawImage(sky_key, face_sz, face_sz,
+                                                                faces[s], IT_SKY, IF_NONE);
+                vk_world.sky_descriptor_sets[s] = VK_UI_GetDescriptorSetForImage(vk_world.sky_images[s]);
+                vk_world.sky_uv_inset[s][0] = 0.5f / (float)face_sz;
+                vk_world.sky_uv_inset[s][1] = 0.5f / (float)face_sz;
+                if (!vk_world.sky_images[s] || !vk_world.sky_descriptor_sets[s]) {
+                    all_ok = false;
+                }
+            }
+            if (all_ok) {
+                VK_World_CreateSkyTextureArray();
+                vk_world.sky_rotate = 3.0f;
+                vk_world.sky_autorotate = true;
+                vk_world.sky_enabled = true;
+                vk_world.sky_geometry_dirty = true;
+            } else {
+                VK_World_UnsetSky();
+            }
+        }
+        for (int s = 0; s < VK_WORLD_SKY_FACE_COUNT; s++) {
+            free(faces[s]);
+        }
+    }
+
     Com_DPrintf("VK_World_BeginRegistration: map=%s vertices=%u indices=%u materials=%u\n",
                 map, vertex_count, total_indices, material_count);
 }

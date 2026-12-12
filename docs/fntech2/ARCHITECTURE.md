@@ -48,8 +48,9 @@ names, archive flags (`.pak`, `.pkz`, `.pk3`, `.kpf`), store auto-discovery
 policy, expected retail game-module ABI and architecture, single-player
 enforcement (`single_player_only`), and supported protocol families.
 
-| Profile | Aliases | Base directory | Discovery mode | Primary protocols (`q2proto`) | Retail module ABI / arch |
+| Profile | Aliases | Base directory | Discovery mode | Primary protocols | Retail module ABI / arch |
 | --- | --- | --- | --- | --- | --- |
+| `q1` | `quake`, `quake1`, `id1` | `id1` | Steam App `2310` / local | NetQuake `15`, FitzQuake `666`, RMQ `999`, `.dem` demos | QuakeC v6 bytecode VM (`progs.dat`, architecture-neutral x64/x86/Linux/macOS) |
 | `q2` | `quake2`, `q2-retail` | `baseq2` | Classic Steam/GOG/local | Vanilla `34` (R1Q2 `35`, Q2PRO `36`, classic `26`–`34` demos) | Classic `GetGameAPI` v1/v2/v3 (`gamex86.dll`, Windows x86) |
 | `q2-demo` | `q2demo`, `quake2-demo` | `baseq2` | Explicit (`-1`) | Legacy demo `26`–`34` | Classic demo `GetGameAPI` v1/v2/v3 + root-dir fallback (`gamex86.dll`, Windows x86) |
 | `q2-test` | `q2test`, `quake2-test` | `baseq2` | Explicit (`-1`) | Protocol `25` demos, loopback `34` SP | Pre-release `GetGameAPI` v1, 42 imports (`gamex86.dll`, Windows x86) |
@@ -91,9 +92,9 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
 ### Filesystem and archives
 
 [`src/common/files.c`](../../src/common/files.c) mounts `.pak`, `.pkz`, and
-`.kpf` archives under the active profile's `FS_BaseGame()` directory (`baseq2`,
-`action`, or `dday`, exposing `FS_ServerGameDir()` for server info and
-downloads) using
+`.kpf` archives under the active profile's `FS_BaseGame()` directory (`id1`,
+`baseq2`, `action`, or `dday`, exposing `FS_ServerGameDir()` for server info
+and downloads) using
 natural sorting (`src/common/natsort.c`, matching Rerelease precedence) and
 embeds `fntech2.menu` (with a `q2repro.menu` compatibility alias). `FS_FindBaseDir`
 queries Steam (`src/common/steam.c`), GOG, and Xbox/MS Store paths according to
@@ -134,6 +135,18 @@ without overwriting it with the Windows `Saved Games` rerelease path.
   [`src/common/kmq2_script.c`](../../src/common/kmq2_script.c) parse KMQuake2
   model `.script` files shared across both OpenGL (`src/refresh/mesh.c`) and
   Vulkan (`src/rend_vk/vk_entity.c`).
+- [`inc/q1/`](../../inc/q1/q1_defs.h) and [`src/q1/`](../../src/q1/q1_progs.c)
+  implement the self-contained Quake 1 (`q1`) runtime when the `q1` startup
+  profile is selected: WAD2/`palette.lmp`/`QPIC`/`CONCHARS` decoding
+  (`q1_wad.c`), BSP29/`2PSB`/`BSP2` + `.lit` + scrolling sky & Vulkan sky
+  cubemap baking (`q1_bsp.c`), MDL `IDPO` v6 / SPR `IDSP` v1 / standalone item
+  `.bsp` bakers (`q1_model.c`), 64-bit-safe QuakeC v6 VM (`q1_progs.c`,
+  `q1_pr_cmds.c`), hull collision & physics (`q1_world.c`, `q1_sv_move.c`,
+  `q1_sv_phys.c`, `q1_sv_main.c`), retail `SAVEGAME_VERSION = 5` `.sav`
+  savegames (`q1_save.c`), NetQuake `15`/`666`/`999` loopback & UDP transport
+  (`q1_net.c`), and Q1 client/demos/Status Bar/Menus (`q1_cl_parse.c`,
+  `q1_cl_main.c`, `q1_sbar.c`, `q1_menu.c`) feeding both the OpenGL and Vulkan
+  renderers.
 - [`src/client/cgame.c`](../../src/client/cgame.c) and
   [`src/client/cgame_classic.c`](../../src/client/cgame_classic.c) host
   rerelease `GetCGameAPI` and classic/Blendo client-side presentation

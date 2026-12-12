@@ -1,0 +1,1699 @@
+/*
+===========================================================================
+Copyright (C) 1996-1997 Id Software, Inc.
+Copyright (C) 2026 fnTech2 contributors
+
+This file is part of fnTech2.
+
+fnTech2 is free software; you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2 of the License, or (at your option) any later
+version.
+===========================================================================
+*/
+
+#include "q1/q1_server.h"
+#include "q1/q1_client.h"
+#include "common/cmd.h"
+#include "common/common.h"
+#include "common/cvar.h"
+#include "common/files.h"
+#include "common/game_profile.h"
+#include "common/math.h"
+#include "common/zone.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+q1_server_t         q1_sv;
+q1_server_static_t  q1_svs;
+q1_client_t         *q1_host_client;
+q1_edict_t          *q1_sv_player;
+double              q1_host_frametime;
+
+cvar_t *q1_skill;
+cvar_t *q1_coop;
+cvar_t *q1_deathmatch;
+cvar_t *q1_teamplay;
+cvar_t *q1_fraglimit;
+cvar_t *q1_timelimit;
+cvar_t *q1_samelevel;
+cvar_t *q1_noexit;
+cvar_t *q1_nomonsters;
+cvar_t *q1_registered;
+cvar_t *q1_temp1;
+cvar_t *q1_saved1;
+cvar_t *q1_saved2;
+cvar_t *q1_saved3;
+cvar_t *q1_saved4;
+cvar_t *q1_savedgamecfg;
+cvar_t *q1_scratch1;
+cvar_t *q1_scratch2;
+cvar_t *q1_scratch3;
+cvar_t *q1_scratch4;
+cvar_t *q1_sv_gravity;
+cvar_t *q1_sv_friction;
+cvar_t *q1_sv_edgefriction;
+cvar_t *q1_sv_stopspeed;
+cvar_t *q1_sv_maxspeed;
+cvar_t *q1_sv_maxvelocity;
+cvar_t *q1_sv_accelerate;
+cvar_t *q1_sv_idealpitchscale;
+cvar_t *q1_sv_aim;
+cvar_t *q1_sv_nostep;
+cvar_t *q1_sv_protocol;
+cvar_t *q1_hostname;
+cvar_t *q1_pausable;
+cvar_t *q1_hipnotic;
+cvar_t *q1_rogue;
+
+static int     q1_requested_maxplayers = 1;
+static cvar_t *q1_port_cvar;
+static bool    q1_sv_initialized;
+static double  q1_sv_accum;
+
+bool Q1_IsHipnotic(void)
+{
+    if (q1_hipnotic && q1_hipnotic->integer) return true;
+    if (fs_game && !Q_stricmp(fs_game->string, "hipnotic")) return true;
+    return false;
+}
+
+bool Q1_IsRogue(void)
+{
+    if (q1_rogue && q1_rogue->integer) return true;
+    if (fs_game && !Q_stricmp(fs_game->string, "rogue")) return true;
+    return false;
+}
+
+void Q1_NET_GetServerInfoCallback(q1_net_server_info_t *out)
+{
+    if (!out) return;
+    out->hostname = (q1_hostname && q1_hostname->string[0]) ? q1_hostname->string : "fnTech2 Quake";
+    out->mapname = q1_sv.name;
+    out->max_players = q1_svs.maxclients;
+    out->server_active = q1_sv.active;
+    int active = 0;
+    for (int i = 0; i < q1_svs.maxclients; i++) {
+        if (q1_svs.clients && q1_svs.clients[i].active) active++;
+    }
+    out->active_players = active;
+}
+
+void Q1_NET_GetPlayerInfoCallback(int active_index, char *name_out, size_t name_size,
+                                  int *colors_out, int *frags_out, int *connect_time_out,
+                                  char *addr_out, size_t addr_size, bool *found_out)
+{
+    if (found_out) *found_out = false;
+    if (!q1_svs.clients || active_index < 0) return;
+    int active = -1;
+    for (int i = 0; i < q1_svs.maxclients; i++) {
+        q1_client_t *cl = &q1_svs.clients[i];
+        if (!cl->active) continue;
+        active++;
+        if (active == active_index) {
+            if (name_out && name_size) Q_strlcpy(name_out, cl->name, name_size);
+            if (colors_out) *colors_out = cl->colors;
+            if (frags_out) *frags_out = cl->edict ? (int)cl->edict->v.frags : 0;
+            if (connect_time_out) {
+                double now = Sys_Milliseconds() * 0.001;
+                double ct = cl->netconnection ? (now - cl->netconnection->connect_time) : 0.0;
+                *connect_time_out = (ct > 0.0) ? (int)ct : 0;
+            }
+            if (addr_out && addr_size) {
+                Q_strlcpy(addr_out, cl->netconnection ? cl->netconnection->address : "local", addr_size);
+            }
+            if (found_out) *found_out = true;
+            return;
+        }
+    }
+}
+
+/* =========================================================================
+ * Precache index helpers
+ * ========================================================================= */
+
+int Q1_SV_ModelIndex(const char *name)
+{
+    if (!name || !name[0]) return 0;
+    for (int i = 1; i < Q1_MAX_MODELS && q1_sv.model_precache[i][0]; i++) {
+        if (!strcmp(q1_sv.model_precache[i], name)) {
+            return i;
+        }
+    }
+    return 0;
+}
+
+int Q1_SV_SoundIndex(const char *name)
+{
+    if (!name || !name[0]) return 0;
+    for (int i = 1; i < Q1_MAX_SOUNDS && q1_sv.sound_precache[i][0]; i++) {
+        if (!strcmp(q1_sv.sound_precache[i], name)) {
+            return i;
+        }
+    }
+    return 0;
+}
+
+void Q1_SV_BroadcastPrintf(const char *fmt, ...)
+{
+    va_list args;
+    char text[1024];
+    va_start(args, fmt);
+    Q_vsnprintf(text, sizeof(text), fmt, args);
+    va_end(args);
+
+    for (int i = 0; i < q1_svs.maxclients; i++) {
+        q1_client_t *cl = &q1_svs.clients[i];
+        if (cl->active && cl->spawned) {
+            SZ_WriteByte(&cl->message, Q1_SVC_PRINT);
+            SZ_WriteString(&cl->message, text);
+        }
+    }
+    if (COM_DEDICATED) {
+        Com_Printf("%s", text);
+    }
+}
+
+void Q1_SV_ClientPrintf(const char *fmt, ...)
+{
+    if (!q1_host_client || !q1_host_client->active) return;
+    va_list args;
+    char text[1024];
+    va_start(args, fmt);
+    Q_vsnprintf(text, sizeof(text), fmt, args);
+    va_end(args);
+
+    SZ_WriteByte(&q1_host_client->message, Q1_SVC_PRINT);
+    SZ_WriteString(&q1_host_client->message, text);
+}
+
+void Q1_SV_StartParticle(const vec3_t org, const vec3_t dir, int color, int count)
+{
+    if (q1_sv.datagram.cursize > (size_t)(Q1_MAX_DATAGRAM - 16)) return;
+    SZ_WriteByte(&q1_sv.datagram, Q1_SVC_PARTICLE);
+    for (int i = 0; i < 3; i++) {
+        Q1_MSG_WriteCoord(&q1_sv.datagram, org[i], q1_sv.protocol_flags);
+    }
+    for (int i = 0; i < 3; i++) {
+        int v = (int)(dir[i] * 16.0f);
+        if (v > 127) v = 127;
+        if (v < -128) v = -128;
+        SZ_WriteByte(&q1_sv.datagram, v & 0xff);
+    }
+    SZ_WriteByte(&q1_sv.datagram, count & 0xff);
+    SZ_WriteByte(&q1_sv.datagram, color & 0xff);
+}
+
+void Q1_SV_StartSound(q1_edict_t *entity, int channel, const char *sample,
+                      int volume, float attenuation)
+{
+    if (volume < 0 || volume > 255) volume = Q_clip(volume, 0, 255);
+    if (attenuation < 0.0f || attenuation > 4.0f) attenuation = Q_clipf(attenuation, 0.0f, 4.0f);
+    if (channel < 0 || channel > 7) channel &= 7;
+
+    if (q1_sv.datagram.cursize > (size_t)(Q1_MAX_DATAGRAM - 20)) return;
+
+    int sound_num = Q1_SV_SoundIndex(sample);
+    if (sound_num <= 0) {
+        Com_DPrintf("Q1_SV_StartSound: %s not precached\n", sample ? sample : "");
+        return;
+    }
+
+    int ent = Q1_NUM_FOR_EDICT(entity);
+    uint32_t field_mask = 0;
+    if (volume != 255) field_mask |= Q1_SND_VOLUME;
+    if (attenuation != 1.0f) field_mask |= Q1_SND_ATTENUATION;
+
+    if (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE) {
+        if (ent >= 8192) field_mask |= Q1_SND_LARGEENTITY;
+        if (sound_num >= 256) field_mask |= Q1_SND_LARGESOUND;
+    }
+
+    SZ_WriteByte(&q1_sv.datagram, Q1_SVC_SOUND);
+    SZ_WriteByte(&q1_sv.datagram, (int)field_mask);
+    if (field_mask & Q1_SND_VOLUME) SZ_WriteByte(&q1_sv.datagram, volume);
+    if (field_mask & Q1_SND_ATTENUATION) SZ_WriteByte(&q1_sv.datagram, (int)(attenuation * 64.0f));
+
+    if (field_mask & Q1_SND_LARGEENTITY) {
+        SZ_WriteShort(&q1_sv.datagram, ent);
+        SZ_WriteByte(&q1_sv.datagram, channel);
+    } else {
+        SZ_WriteShort(&q1_sv.datagram, (ent << 3) | channel);
+    }
+
+    if (field_mask & Q1_SND_LARGESOUND) {
+        SZ_WriteShort(&q1_sv.datagram, sound_num);
+    } else {
+        SZ_WriteByte(&q1_sv.datagram, sound_num & 255);
+    }
+
+    for (int i = 0; i < 3; i++) {
+        float pos = entity->v.origin[i] + 0.5f * (entity->v.mins[i] + entity->v.maxs[i]);
+        Q1_MSG_WriteCoord(&q1_sv.datagram, pos, q1_sv.protocol_flags);
+    }
+}
+
+/* =========================================================================
+ * Client signon, spawn & drop
+ * ========================================================================= */
+
+static void Q1_SV_SendServerinfo(q1_client_t *client)
+{
+    SZ_WriteByte(&client->message, Q1_SVC_PRINT);
+    SZ_WriteString(&client->message, va("\002\nfnTech2 Quake 1 server (protocol %d)\n", q1_sv.protocol));
+
+    SZ_WriteByte(&client->message, Q1_SVC_SERVERINFO);
+    SZ_WriteLong(&client->message, q1_sv.protocol);
+    if (q1_sv.protocol == Q1_PROTOCOL_RMQ) {
+        SZ_WriteLong(&client->message, (int)q1_sv.protocol_flags);
+    }
+    SZ_WriteByte(&client->message, q1_svs.maxclients);
+    SZ_WriteByte(&client->message, (!q1_coop->value && q1_deathmatch->value) ? Q1_GAME_DEATHMATCH : Q1_GAME_COOP);
+
+    const char *level_msg = Q1_PR_GetString(Q1_EDICT_NUM(0)->v.message);
+    SZ_WriteString(&client->message, level_msg ? level_msg : q1_sv.name);
+
+    int max_m = (q1_sv.protocol == Q1_PROTOCOL_NETQUAKE) ? Q1_MAX_MODELS_NQ : Q1_MAX_MODELS;
+    for (int i = 1; i < max_m && q1_sv.model_precache[i][0]; i++) {
+        SZ_WriteString(&client->message, q1_sv.model_precache[i]);
+    }
+    SZ_WriteByte(&client->message, 0);
+
+    int max_s = (q1_sv.protocol == Q1_PROTOCOL_NETQUAKE) ? Q1_MAX_SOUNDS_NQ : Q1_MAX_SOUNDS;
+    for (int i = 1; i < max_s && q1_sv.sound_precache[i][0]; i++) {
+        SZ_WriteString(&client->message, q1_sv.sound_precache[i]);
+    }
+    SZ_WriteByte(&client->message, 0);
+
+    // Send CD music track
+    SZ_WriteByte(&client->message, Q1_SVC_CDTRACK);
+    SZ_WriteByte(&client->message, (int)Q1_EDICT_NUM(0)->v.sounds);
+    SZ_WriteByte(&client->message, (int)Q1_EDICT_NUM(0)->v.sounds);
+
+    // Set view entity
+    SZ_WriteByte(&client->message, Q1_SVC_SETVIEW);
+    SZ_WriteShort(&client->message, Q1_NUM_FOR_EDICT(client->edict));
+
+    SZ_WriteByte(&client->message, Q1_SVC_SIGNONNUM);
+    SZ_WriteByte(&client->message, 1);
+
+    client->sendsignon = true;
+    client->spawned = false;
+}
+
+static void Q1_SV_ConnectClient(int clientnum)
+{
+    q1_client_t *client = &q1_svs.clients[clientnum];
+    q1_qsocket_t *netconn = client->netconnection;
+    float spawn_parms[Q1_NUM_SPAWN_PARMS];
+
+    if (q1_sv.loadgame) {
+        memcpy(spawn_parms, client->spawn_parms, sizeof(spawn_parms));
+    }
+
+    memset(client, 0, sizeof(*client));
+    client->netconnection = netconn;
+    Q_strlcpy(client->name, "unconnected", sizeof(client->name));
+    client->active = true;
+    client->spawned = false;
+    client->edict = Q1_EDICT_NUM(clientnum + 1);
+    SZ_InitWrite(&client->message, client->msgbuf, sizeof(client->msgbuf));
+
+    if (q1_sv.loadgame) {
+        memcpy(client->spawn_parms, spawn_parms, sizeof(spawn_parms));
+    } else {
+        Q1_PR_ExecuteProgram(q1_pr.global_struct->SetNewParms);
+        for (int i = 0; i < Q1_NUM_SPAWN_PARMS; i++) {
+            client->spawn_parms[i] = (&q1_pr.global_struct->parm1)[i];
+        }
+    }
+
+    Q1_SV_SendServerinfo(client);
+    Com_DPrintf("Q1 client %d connected (%s)\n", clientnum,
+                netconn ? netconn->address : "local");
+}
+
+void Q1_SV_CheckForNewClients(void)
+{
+    while (1) {
+        q1_qsocket_t *ret = Q1_NET_CheckNewConnections();
+        if (!ret) break;
+
+        int i;
+        for (i = 0; i < q1_svs.maxclients; i++) {
+            if (!q1_svs.clients[i].active) break;
+        }
+        if (i == q1_svs.maxclients) {
+            Com_WPrintf("Q1_SV_CheckForNewClients: server full\n");
+            Q1_NET_Close(ret);
+            continue;
+        }
+
+        q1_svs.clients[i].netconnection = ret;
+        Q1_SV_ConnectClient(i);
+    }
+}
+
+void Q1_SV_DropClient(bool crash)
+{
+    if (!q1_host_client) return;
+
+    if (!crash && q1_host_client->netconnection) {
+        if (Q1_NET_CanSendMessage(q1_host_client->netconnection)) {
+            SZ_WriteByte(&q1_host_client->message, Q1_SVC_DISCONNECT);
+            Q1_NET_SendMessage(q1_host_client->netconnection, &q1_host_client->message);
+        }
+        if (q1_host_client->edict && q1_host_client->spawned && q1_pr.progs) {
+            int32_t save_self = q1_pr.global_struct->self;
+            q1_pr.global_struct->self = Q1_EDICT_TO_PROG(q1_host_client->edict);
+            Q1_PR_ExecuteProgram(q1_pr.global_struct->ClientDisconnect);
+            q1_pr.global_struct->self = save_self;
+        }
+    }
+
+    if (q1_host_client->netconnection) {
+        Q1_NET_Close(q1_host_client->netconnection);
+        q1_host_client->netconnection = NULL;
+    }
+
+    q1_host_client->active = false;
+    q1_host_client->spawned = false;
+    q1_host_client->name[0] = '\0';
+    q1_host_client->old_frags = -999999;
+
+    int client_idx = (int)(q1_host_client - q1_svs.clients);
+    for (int i = 0; i < q1_svs.maxclients; i++) {
+        q1_client_t *cl = &q1_svs.clients[i];
+        if (!cl->active) continue;
+        SZ_WriteByte(&cl->message, Q1_SVC_UPDATENAME);
+        SZ_WriteByte(&cl->message, client_idx);
+        SZ_WriteString(&cl->message, "");
+        SZ_WriteByte(&cl->message, Q1_SVC_UPDATEFRAGS);
+        SZ_WriteByte(&cl->message, client_idx);
+        SZ_WriteShort(&cl->message, 0);
+        SZ_WriteByte(&cl->message, Q1_SVC_UPDATECOLORS);
+        SZ_WriteByte(&cl->message, client_idx);
+        SZ_WriteByte(&cl->message, 0);
+    }
+}
+
+/* =========================================================================
+ * Entity baselines & delta serialization (Protocol 15 & FitzQuake 666)
+ * ========================================================================= */
+
+static void Q1_SV_CreateBaseline(void)
+{
+    for (int entnum = 0; entnum < q1_sv.num_edicts; entnum++) {
+        q1_edict_t *svent = Q1_EDICT_NUM(entnum);
+        if (svent->free) continue;
+        if (entnum > q1_svs.maxclients && !svent->v.modelindex) continue;
+
+        VectorCopy(svent->v.origin, svent->baseline.origin);
+        VectorCopy(svent->v.angles, svent->baseline.angles);
+        svent->baseline.frame = (uint16_t)svent->v.frame;
+        svent->baseline.skin = (byte)svent->v.skin;
+        if (entnum > 0 && entnum <= q1_svs.maxclients) {
+            svent->baseline.colormap = (byte)entnum;
+            svent->baseline.modelindex = (uint16_t)Q1_SV_ModelIndex("progs/player.mdl");
+        } else {
+            svent->baseline.colormap = 0;
+            svent->baseline.modelindex = (uint16_t)Q1_SV_ModelIndex(Q1_PR_GetString(svent->v.model));
+        }
+        svent->baseline.alpha = svent->alpha;
+        svent->baseline.scale = svent->scale;
+
+        uint32_t bits = 0;
+        if (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE) {
+            if (svent->baseline.modelindex & 0xff00) bits |= Q1_B_LARGEMODEL;
+            if (svent->baseline.frame & 0xff00)      bits |= Q1_B_LARGEFRAME;
+            if (svent->baseline.alpha)               bits |= Q1_B_ALPHA;
+        }
+
+        if (bits) {
+            SZ_WriteByte(&q1_sv.signon, Q1_SVC_SPAWNBASELINE2);
+            SZ_WriteShort(&q1_sv.signon, entnum);
+            SZ_WriteByte(&q1_sv.signon, (int)bits);
+        } else {
+            SZ_WriteByte(&q1_sv.signon, Q1_SVC_SPAWNBASELINE);
+            SZ_WriteShort(&q1_sv.signon, entnum);
+        }
+
+        if (bits & Q1_B_LARGEMODEL) SZ_WriteShort(&q1_sv.signon, svent->baseline.modelindex);
+        else                        SZ_WriteByte(&q1_sv.signon, svent->baseline.modelindex & 255);
+
+        if (bits & Q1_B_LARGEFRAME) SZ_WriteShort(&q1_sv.signon, svent->baseline.frame);
+        else                        SZ_WriteByte(&q1_sv.signon, svent->baseline.frame & 255);
+
+        SZ_WriteByte(&q1_sv.signon, svent->baseline.colormap);
+        SZ_WriteByte(&q1_sv.signon, svent->baseline.skin);
+        for (int i = 0; i < 3; i++) {
+            Q1_MSG_WriteCoord(&q1_sv.signon, svent->baseline.origin[i], q1_sv.protocol_flags);
+            Q1_MSG_WriteAngle(&q1_sv.signon, svent->baseline.angles[i], q1_sv.protocol_flags);
+        }
+        if (bits & Q1_B_ALPHA) {
+            SZ_WriteByte(&q1_sv.signon, svent->baseline.alpha);
+        }
+    }
+}
+
+static void Q1_SV_WriteClientdataToMessage(q1_edict_t *ent, sizebuf_t *msg)
+{
+    // Damage flash
+    if (ent->v.dmg_take || ent->v.dmg_save) {
+        q1_edict_t *other = Q1_PROG_TO_EDICT(ent->v.dmg_inflictor);
+        SZ_WriteByte(msg, Q1_SVC_DAMAGE);
+        SZ_WriteByte(msg, Q_clip((int)ent->v.dmg_save, 0, 255));
+        SZ_WriteByte(msg, Q_clip((int)ent->v.dmg_take, 0, 255));
+        for (int i = 0; i < 3; i++) {
+            float o = other->v.origin[i] + 0.5f * (other->v.mins[i] + other->v.maxs[i]);
+            Q1_MSG_WriteCoord(msg, o, q1_sv.protocol_flags);
+        }
+        ent->v.dmg_take = 0.0f;
+        ent->v.dmg_save = 0.0f;
+    }
+
+    // Forced view angle update
+    if (ent->v.fixangle) {
+        SZ_WriteByte(msg, Q1_SVC_SETANGLE);
+        for (int i = 0; i < 3; i++) {
+            Q1_MSG_WriteAngle(msg, ent->v.angles[i], q1_sv.protocol_flags);
+        }
+        ent->v.fixangle = 0.0f;
+    }
+
+    uint32_t bits = 0;
+    if (ent->v.view_ofs[2] != Q1_DEFAULT_VIEWHEIGHT) bits |= Q1_SU_VIEWHEIGHT;
+    if (ent->v.idealpitch)                           bits |= Q1_SU_IDEALPITCH;
+
+    // Combine items + Hipnotic/Rogue items2 or serverflags into 32-bit items word
+    uint32_t items = (uint32_t)(int32_t)ent->v.items;
+    if (q1_pr.ofs_items2 >= 0) {
+        q1_eval_t *v2 = Q1_GetEdictFieldValue(ent, q1_pr.ofs_items2);
+        if (v2) {
+            items |= ((uint32_t)(int32_t)v2->_float) << 23;
+        }
+    } else {
+        items |= ((uint32_t)(int32_t)q1_pr.global_struct->serverflags) << 28;
+    }
+    bits |= Q1_SU_ITEMS;
+
+    if ((int)ent->v.flags & Q1_FL_ONGROUND) bits |= Q1_SU_ONGROUND;
+    if (ent->v.waterlevel >= 2.0f)          bits |= Q1_SU_INWATER;
+
+    for (int i = 0; i < 3; i++) {
+        if (ent->v.punchangle[i]) bits |= (Q1_SU_PUNCH1 << i);
+        if (ent->v.velocity[i])   bits |= (Q1_SU_VELOCITY1 << i);
+    }
+
+    int weaponframe = (int)ent->v.weaponframe;
+    int armorvalue  = (int)ent->v.armorvalue;
+    int weaponmodel = Q1_SV_ModelIndex(Q1_PR_GetString(ent->v.weaponmodel));
+
+    if (weaponframe) bits |= Q1_SU_WEAPONFRAME;
+    if (armorvalue)  bits |= Q1_SU_ARMOR;
+    bits |= Q1_SU_WEAPON;
+
+    if (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE) {
+        if (weaponmodel & 0xff00) bits |= Q1_SU_WEAPON2;
+        if (weaponframe & 0xff00) bits |= Q1_SU_WEAPONFRAME2;
+        if (bits >= 65536u)       bits |= Q1_SU_EXTEND1;
+        if (bits >= 16777216u)    bits |= Q1_SU_EXTEND2;
+    }
+
+    SZ_WriteByte(msg, Q1_SVC_CLIENTDATA);
+    SZ_WriteShort(msg, (int)(bits & 0xffffu));
+    if (bits & Q1_SU_EXTEND1) SZ_WriteByte(msg, (int)((bits >> 16) & 0xffu));
+    if (bits & Q1_SU_EXTEND2) SZ_WriteByte(msg, (int)((bits >> 24) & 0xffu));
+
+    if (bits & Q1_SU_VIEWHEIGHT) SZ_WriteByte(msg, (int)ent->v.view_ofs[2] & 0xff);
+    if (bits & Q1_SU_IDEALPITCH) SZ_WriteByte(msg, (int)ent->v.idealpitch & 0xff);
+
+    for (int i = 0; i < 3; i++) {
+        if (bits & (Q1_SU_PUNCH1 << i))    SZ_WriteByte(msg, (int)ent->v.punchangle[i] & 0xff);
+        if (bits & (Q1_SU_VELOCITY1 << i)) SZ_WriteByte(msg, (int)(ent->v.velocity[i] / 16.0f) & 0xff);
+    }
+
+    SZ_WriteLong(msg, (int32_t)items);
+
+    if (bits & Q1_SU_WEAPONFRAME) SZ_WriteByte(msg, weaponframe & 0xff);
+    if (bits & Q1_SU_ARMOR)       SZ_WriteByte(msg, armorvalue & 0xff);
+    if (bits & Q1_SU_WEAPON)      SZ_WriteByte(msg, weaponmodel & 0xff);
+
+    SZ_WriteShort(msg, (int)ent->v.health);
+    SZ_WriteByte(msg, Q_clip((int)ent->v.currentammo, 0, 255));
+    SZ_WriteByte(msg, Q_clip((int)ent->v.ammo_shells, 0, 255));
+    SZ_WriteByte(msg, Q_clip((int)ent->v.ammo_nails, 0, 255));
+    SZ_WriteByte(msg, Q_clip((int)ent->v.ammo_rockets, 0, 255));
+    SZ_WriteByte(msg, Q_clip((int)ent->v.ammo_cells, 0, 255));
+
+    if (Q1_IsHipnotic() || Q1_IsRogue()) {
+        int active_bit = 0;
+        for (int i = 0; i < 32; i++) {
+            if (((uint32_t)(int32_t)ent->v.weapon) & (1u << i)) {
+                active_bit = i;
+                break;
+            }
+        }
+        SZ_WriteByte(msg, active_bit);
+    } else {
+        SZ_WriteByte(msg, (int)ent->v.weapon & 0xff);
+    }
+
+    if (bits & Q1_SU_WEAPON2)      SZ_WriteByte(msg, (weaponmodel >> 8) & 0xff);
+    if (bits & Q1_SU_WEAPONFRAME2) SZ_WriteByte(msg, (weaponframe >> 8) & 0xff);
+}
+
+static void Q1_SV_WriteEntitiesToClient(q1_edict_t *clent, sizebuf_t *msg)
+{
+    vec3_t org;
+    VectorAdd(clent->v.origin, clent->v.view_ofs, org);
+
+    const byte *pvs = NULL;
+    if (q1_sv.worldmodel && q1_sv.worldmodel->nodes) {
+        const mleaf_t *leaf = BSP_PointLeaf(q1_sv.worldmodel->nodes, org);
+        if (leaf && leaf->cluster >= 0) {
+            pvs = BSP_GetPvs(q1_sv.worldmodel, leaf->cluster);
+        }
+    }
+
+    const size_t max_datagram_sz = (q1_sv.protocol == Q1_PROTOCOL_NETQUAKE)
+                                       ? (Q1_NQ_MAX_DATAGRAM - 32)
+                                       : (Q1_MAX_DATAGRAM - 64);
+
+    for (int e = 1; e < q1_sv.num_edicts; e++) {
+        q1_edict_t *ent = Q1_EDICT_NUM(e);
+        if (ent->free) continue;
+        if (!ent->v.modelindex || !*Q1_PR_GetString(ent->v.model)) continue;
+
+        // PVS culling (never cull the viewer or entities with no leafs)
+        if (ent != clent && pvs && ent->num_leafs > 0 && ent->num_leafs < Q1_MAX_ENT_LEAFS) {
+            bool visible = false;
+            for (int i = 0; i < ent->num_leafs; i++) {
+                if (Q_IsBitSet(pvs, ent->leafnums[i])) {
+                    visible = true;
+                    break;
+                }
+            }
+            if (!visible) continue;
+        }
+
+        if (msg->cursize >= max_datagram_sz) {
+            break;
+        }
+
+        uint32_t bits = 0;
+        for (int i = 0; i < 3; i++) {
+            float miss = ent->v.origin[i] - ent->baseline.origin[i];
+            if (miss < -0.1f || miss > 0.1f) bits |= (Q1_U_ORIGIN1 << i);
+        }
+
+        if (ent->v.angles[0] != ent->baseline.angles[0]) bits |= Q1_U_ANGLE1;
+        if (ent->v.angles[1] != ent->baseline.angles[1]) bits |= Q1_U_ANGLE2;
+        if (ent->v.angles[2] != ent->baseline.angles[2]) bits |= Q1_U_ANGLE3;
+        if (ent->v.movetype == Q1_MOVETYPE_STEP)         bits |= Q1_U_NOLERP;
+
+        int modelidx = (int)ent->v.modelindex;
+        int frame    = (int)ent->v.frame;
+        int colormap = (int)ent->v.colormap;
+        int skin     = (int)ent->v.skin;
+        int effects  = (int)ent->v.effects;
+
+        // Check optional progs.dat alpha field
+        byte alpha = ent->alpha;
+        if (q1_pr.ofs_alpha >= 0) {
+            q1_eval_t *va = Q1_GetEdictFieldValue(ent, q1_pr.ofs_alpha);
+            if (va && va->_float > 0.0f && va->_float < 1.0f) {
+                alpha = (byte)Q_clip((int)(va->_float * 254.0f + 1.0f), 1, 255);
+            }
+        }
+
+        if (ent->baseline.colormap != colormap)   bits |= Q1_U_COLORMAP;
+        if (ent->baseline.skin != skin)           bits |= Q1_U_SKIN;
+        if (ent->baseline.frame != frame)         bits |= Q1_U_FRAME;
+        if (ent->baseline.effects != effects)     bits |= Q1_U_EFFECTS;
+        if (ent->baseline.modelindex != modelidx) bits |= Q1_U_MODEL;
+
+        if (e >= 256) bits |= Q1_U_LONGENTITY;
+
+        if (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE) {
+            if (ent->baseline.alpha != alpha) bits |= Q1_U_ALPHA;
+            if ((bits & Q1_U_FRAME) && (frame & 0xff00)) bits |= Q1_U_FRAME2;
+            if ((bits & Q1_U_MODEL) && (modelidx & 0xff00)) bits |= Q1_U_MODEL2;
+            if (bits >= 65536u) bits |= Q1_U_EXTEND1;
+        }
+
+        if (bits >= 256u) bits |= Q1_U_MOREBITS;
+
+        SZ_WriteByte(msg, (int)(bits | Q1_U_SIGNAL));
+        if (bits & Q1_U_MOREBITS) SZ_WriteByte(msg, (int)((bits >> 8) & 0xffu));
+        if (bits & Q1_U_EXTEND1)  SZ_WriteByte(msg, (int)((bits >> 16) & 0xffu));
+
+        if (bits & Q1_U_LONGENTITY) SZ_WriteShort(msg, e);
+        else                        SZ_WriteByte(msg, e & 0xff);
+
+        if (bits & Q1_U_MODEL)    SZ_WriteByte(msg, modelidx & 0xff);
+        if (bits & Q1_U_FRAME)    SZ_WriteByte(msg, frame & 0xff);
+        if (bits & Q1_U_COLORMAP) SZ_WriteByte(msg, colormap & 0xff);
+        if (bits & Q1_U_SKIN)     SZ_WriteByte(msg, skin & 0xff);
+        if (bits & Q1_U_EFFECTS)  SZ_WriteByte(msg, effects & 0xff);
+
+        if (bits & Q1_U_ORIGIN1) Q1_MSG_WriteCoord(msg, ent->v.origin[0], q1_sv.protocol_flags);
+        if (bits & Q1_U_ANGLE1)  Q1_MSG_WriteAngle(msg, ent->v.angles[0], q1_sv.protocol_flags);
+        if (bits & Q1_U_ORIGIN2) Q1_MSG_WriteCoord(msg, ent->v.origin[1], q1_sv.protocol_flags);
+        if (bits & Q1_U_ANGLE2)  Q1_MSG_WriteAngle(msg, ent->v.angles[1], q1_sv.protocol_flags);
+        if (bits & Q1_U_ORIGIN3) Q1_MSG_WriteCoord(msg, ent->v.origin[2], q1_sv.protocol_flags);
+        if (bits & Q1_U_ANGLE3)  Q1_MSG_WriteAngle(msg, ent->v.angles[2], q1_sv.protocol_flags);
+
+        if (bits & Q1_U_ALPHA)  SZ_WriteByte(msg, alpha);
+        if (bits & Q1_U_FRAME2) SZ_WriteByte(msg, (frame >> 8) & 0xff);
+        if (bits & Q1_U_MODEL2) SZ_WriteByte(msg, (modelidx >> 8) & 0xff);
+    }
+}
+
+static bool Q1_SV_SendClientDatagram(q1_client_t *client)
+{
+    byte buf[Q1_MAX_DATAGRAM];
+    sizebuf_t msg;
+    size_t maxsz = (q1_sv.protocol == Q1_PROTOCOL_NETQUAKE) ? Q1_NQ_MAX_DATAGRAM : sizeof(buf);
+    SZ_InitWrite(&msg, buf, maxsz);
+
+    SZ_WriteByte(&msg, Q1_SVC_TIME);
+    Q1_MSG_WriteFloat(&msg, (float)q1_sv.time);
+
+    Q1_SV_WriteClientdataToMessage(client->edict, &msg);
+    Q1_SV_WriteEntitiesToClient(client->edict, &msg);
+
+    if (msg.cursize + q1_sv.datagram.cursize < msg.maxsize) {
+        SZ_Write(&msg, q1_sv.datagram.data, q1_sv.datagram.cursize);
+    }
+
+    if (Q1_NET_SendUnreliableMessage(client->netconnection, &msg) == -1) {
+        Q1_SV_DropClient(true);
+        return false;
+    }
+    return true;
+}
+
+static void Q1_SV_UpdateToReliableMessages(void)
+{
+    for (int i = 0; i < q1_svs.maxclients; i++) {
+        q1_client_t *cl = &q1_svs.clients[i];
+        if (!cl->active || !cl->edict) continue;
+        int frags = (int)cl->edict->v.frags;
+        if (cl->old_frags != frags) {
+            for (int j = 0; j < q1_svs.maxclients; j++) {
+                q1_client_t *dst = &q1_svs.clients[j];
+                if (!dst->active) continue;
+                SZ_WriteByte(&dst->message, Q1_SVC_UPDATEFRAGS);
+                SZ_WriteByte(&dst->message, i);
+                SZ_WriteShort(&dst->message, frags);
+            }
+            cl->old_frags = frags;
+        }
+    }
+
+    for (int j = 0; j < q1_svs.maxclients; j++) {
+        q1_client_t *cl = &q1_svs.clients[j];
+        if (cl->active && q1_sv.reliable_datagram.cursize > 0) {
+            SZ_Write(&cl->message, q1_sv.reliable_datagram.data, q1_sv.reliable_datagram.cursize);
+        }
+    }
+    SZ_Clear(&q1_sv.reliable_datagram);
+}
+
+void Q1_SV_SendClientMessages(void)
+{
+    Q1_SV_UpdateToReliableMessages();
+
+    for (int i = 0; i < q1_svs.maxclients; i++) {
+        q1_host_client = &q1_svs.clients[i];
+        if (!q1_host_client->active) continue;
+
+        if (q1_host_client->spawned) {
+            if (!Q1_SV_SendClientDatagram(q1_host_client)) continue;
+        } else if (!q1_host_client->sendsignon) {
+            continue;
+        } else {
+            // Wait until signon can be sent
+        }
+
+        if (q1_host_client->message.overflowed) {
+            Q1_SV_DropClient(true);
+            continue;
+        }
+
+        if (q1_host_client->dropasap) {
+            Q1_SV_DropClient(false);
+            continue;
+        }
+
+        if (q1_host_client->message.cursize > 0 || q1_host_client->sendsignon) {
+            if (!Q1_NET_CanSendMessage(q1_host_client->netconnection)) {
+                continue;
+            }
+            if (q1_host_client->message.cursize > 0) {
+                if (Q1_NET_SendMessage(q1_host_client->netconnection, &q1_host_client->message) == -1) {
+                    Q1_SV_DropClient(true);
+                    continue;
+                }
+                SZ_Clear(&q1_host_client->message);
+            }
+            q1_host_client->sendsignon = false;
+        }
+    }
+
+    // Clear one-frame muzzleflash flags after sending frame
+    for (int i = 1; i < q1_sv.num_edicts; i++) {
+        q1_edict_t *ent = Q1_EDICT_NUM(i);
+        ent->v.effects = (float)((int)ent->v.effects & ~Q1_EF_MUZZLEFLASH);
+    }
+
+    Q1_SV_ClearDatagram();
+}
+
+void Q1_SV_ClearDatagram(void)
+{
+    SZ_Clear(&q1_sv.datagram);
+}
+
+/* =========================================================================
+ * Client -> Server command execution
+ * ========================================================================= */
+
+static void Q1_SV_ExecuteClientStringCmd(const char *s)
+{
+    if (!s || !s[0] || !q1_host_client) return;
+
+    Cmd_TokenizeString(s, false);
+    const char *cmd = Cmd_Argv(0);
+
+    if (!Q_stricmp(cmd, "prespawn")) {
+        if (q1_host_client->spawned) return;
+        SZ_Write(&q1_host_client->message, q1_sv.signon.data, q1_sv.signon.cursize);
+        SZ_WriteByte(&q1_host_client->message, Q1_SVC_SIGNONNUM);
+        SZ_WriteByte(&q1_host_client->message, 2);
+        q1_host_client->sendsignon = true;
+        return;
+    }
+
+    if (!Q_stricmp(cmd, "spawn")) {
+        if (q1_host_client->spawned) return;
+
+        // Send all active players' names, frags, and colors
+        for (int i = 0; i < q1_svs.maxclients; i++) {
+            q1_client_t *cl = &q1_svs.clients[i];
+            SZ_WriteByte(&q1_host_client->message, Q1_SVC_UPDATENAME);
+            SZ_WriteByte(&q1_host_client->message, i);
+            SZ_WriteString(&q1_host_client->message, cl->name);
+            SZ_WriteByte(&q1_host_client->message, Q1_SVC_UPDATEFRAGS);
+            SZ_WriteByte(&q1_host_client->message, i);
+            SZ_WriteShort(&q1_host_client->message, cl->old_frags);
+            SZ_WriteByte(&q1_host_client->message, Q1_SVC_UPDATECOLORS);
+            SZ_WriteByte(&q1_host_client->message, i);
+            SZ_WriteByte(&q1_host_client->message, cl->colors);
+        }
+
+        // Send all 64 lightstyles
+        for (int i = 0; i < Q1_MAX_LIGHTSTYLES; i++) {
+            SZ_WriteByte(&q1_host_client->message, Q1_SVC_LIGHTSTYLE);
+            SZ_WriteByte(&q1_host_client->message, i);
+            SZ_WriteString(&q1_host_client->message, q1_sv.lightstyles[i]);
+        }
+
+        // Send initial stats (total secrets/monsters)
+        SZ_WriteByte(&q1_host_client->message, Q1_SVC_UPDATESTAT);
+        SZ_WriteByte(&q1_host_client->message, Q1_STAT_TOTALSECRETS);
+        SZ_WriteLong(&q1_host_client->message, (int)q1_pr.global_struct->total_secrets);
+
+        SZ_WriteByte(&q1_host_client->message, Q1_SVC_UPDATESTAT);
+        SZ_WriteByte(&q1_host_client->message, Q1_STAT_TOTALMONSTERS);
+        SZ_WriteLong(&q1_host_client->message, (int)q1_pr.global_struct->total_monsters);
+
+        SZ_WriteByte(&q1_host_client->message, Q1_SVC_UPDATESTAT);
+        SZ_WriteByte(&q1_host_client->message, Q1_STAT_SECRETS);
+        SZ_WriteLong(&q1_host_client->message, (int)q1_pr.global_struct->found_secrets);
+
+        SZ_WriteByte(&q1_host_client->message, Q1_SVC_UPDATESTAT);
+        SZ_WriteByte(&q1_host_client->message, Q1_STAT_MONSTERS);
+        SZ_WriteLong(&q1_host_client->message, (int)q1_pr.global_struct->killed_monsters);
+
+        // Spawn player entity via QuakeC (unless loading a saved game)
+        q1_edict_t *ent = q1_host_client->edict;
+        if (!q1_sv.loadgame) {
+            Q1_ED_ClearEdict(ent);
+            ent->v.colormap = (float)Q1_NUM_FOR_EDICT(ent);
+            ent->v.team = (float)((q1_host_client->colors & 15) + 1);
+            ent->v.netname = Q1_PR_SetEngineString(q1_host_client->name);
+
+            for (int i = 0; i < Q1_NUM_SPAWN_PARMS; i++) {
+                (&q1_pr.global_struct->parm1)[i] = q1_host_client->spawn_parms[i];
+            }
+
+            q1_pr.global_struct->time = (float)q1_sv.time;
+            q1_pr.global_struct->self = Q1_EDICT_TO_PROG(ent);
+            Q1_PR_ExecuteProgram(q1_pr.global_struct->ClientConnect);
+            Q1_PR_ExecuteProgram(q1_pr.global_struct->PutClientInServer);
+        } else {
+            ent->v.netname = Q1_PR_SetEngineString(q1_host_client->name);
+            q1_sv.paused = false;
+        }
+
+        // Send initial view angle
+        SZ_WriteByte(&q1_host_client->message, Q1_SVC_SETANGLE);
+        for (int i = 0; i < 3; i++) {
+            Q1_MSG_WriteAngle(&q1_host_client->message, ent->v.angles[i], q1_sv.protocol_flags);
+        }
+
+        Q1_SV_WriteClientdataToMessage(ent, &q1_host_client->message);
+
+        SZ_WriteByte(&q1_host_client->message, Q1_SVC_SIGNONNUM);
+        SZ_WriteByte(&q1_host_client->message, 3);
+        q1_host_client->sendsignon = true;
+        return;
+    }
+
+    if (!Q_stricmp(cmd, "begin")) {
+        q1_host_client->spawned = true;
+        return;
+    }
+
+    if (!Q_stricmp(cmd, "name")) {
+        const char *newname = Cmd_Args();
+        if (!newname || !newname[0]) return;
+        char clean[Q1_MAX_SCOREBOARDNAME];
+        Q_strlcpy(clean, newname, sizeof(clean));
+        // Strip surrounding quotes if present
+        size_t len = strlen(clean);
+        if (len >= 2 && clean[0] == '"' && clean[len - 1] == '"') {
+            clean[len - 1] = '\0';
+            memmove(clean, clean + 1, len - 1);
+        }
+        if (q1_host_client->name[0] && strcmp(q1_host_client->name, "unconnected") &&
+            strcmp(q1_host_client->name, clean)) {
+            Q1_SV_BroadcastPrintf("%s renamed to %s\n", q1_host_client->name, clean);
+        }
+        Q_strlcpy(q1_host_client->name, clean, sizeof(q1_host_client->name));
+        if (q1_host_client->edict && q1_pr.progs) {
+            q1_host_client->edict->v.netname = Q1_PR_SetEngineString(q1_host_client->name);
+        }
+        int cidx = (int)(q1_host_client - q1_svs.clients);
+        SZ_WriteByte(&q1_sv.reliable_datagram, Q1_SVC_UPDATENAME);
+        SZ_WriteByte(&q1_sv.reliable_datagram, cidx);
+        SZ_WriteString(&q1_sv.reliable_datagram, q1_host_client->name);
+        return;
+    }
+
+    if (!Q_stricmp(cmd, "color")) {
+        int top = (Cmd_Argc() >= 2) ? atoi(Cmd_Argv(1)) : 0;
+        int bottom = (Cmd_Argc() >= 3) ? atoi(Cmd_Argv(2)) : top;
+        top &= 15;
+        if (top > 13) top = 13;
+        bottom &= 15;
+        if (bottom > 13) bottom = 13;
+        int pcol = (top << 4) | bottom;
+        q1_host_client->colors = pcol;
+        if (q1_host_client->edict) {
+            q1_host_client->edict->v.team = (float)(bottom + 1);
+        }
+        int cidx = (int)(q1_host_client - q1_svs.clients);
+        SZ_WriteByte(&q1_sv.reliable_datagram, Q1_SVC_UPDATECOLORS);
+        SZ_WriteByte(&q1_sv.reliable_datagram, cidx);
+        SZ_WriteByte(&q1_sv.reliable_datagram, pcol);
+        return;
+    }
+
+    if (!Q_stricmp(cmd, "say") || !Q_stricmp(cmd, "say_team")) {
+        bool teamonly = !Q_stricmp(cmd, "say_team");
+        const char *text = Cmd_Args();
+        if (!text || !text[0]) return;
+        char msg[256];
+        Q_snprintf(msg, sizeof(msg), "\001%s: %s\n", q1_host_client->name, text);
+        for (int i = 0; i < q1_svs.maxclients; i++) {
+            q1_client_t *cl = &q1_svs.clients[i];
+            if (!cl->active || !cl->spawned) continue;
+            if (teamonly && q1_teamplay && q1_teamplay->value &&
+                cl->edict->v.team != q1_host_client->edict->v.team) {
+                continue;
+            }
+            SZ_WriteByte(&cl->message, Q1_SVC_PRINT);
+            SZ_WriteString(&cl->message, msg);
+        }
+        if (COM_DEDICATED) {
+            Com_Printf("%s", msg + 1);
+        }
+        return;
+    }
+
+    if (!Q_stricmp(cmd, "kill")) {
+        if (q1_sv_player && q1_sv_player->v.health > 0.0f) {
+            q1_pr.global_struct->time = (float)q1_sv.time;
+            q1_pr.global_struct->self = Q1_EDICT_TO_PROG(q1_sv_player);
+            Q1_PR_ExecuteProgram(q1_pr.global_struct->ClientKill);
+        }
+        return;
+    }
+
+    if (!Q_stricmp(cmd, "pause")) {
+        if (q1_pausable && !q1_pausable->integer) {
+            Q1_SV_ClientPrintf("Pause not allowed.\n");
+            return;
+        }
+        q1_sv.paused = !q1_sv.paused;
+        Q1_SV_BroadcastPrintf("%s %s the game\n", q1_host_client->name,
+                              q1_sv.paused ? "paused" : "unpaused");
+        SZ_WriteByte(&q1_sv.reliable_datagram, Q1_SVC_SETPAUSE);
+        SZ_WriteByte(&q1_sv.reliable_datagram, q1_sv.paused ? 1 : 0);
+        return;
+    }
+
+    if (!Q_stricmp(cmd, "god")) {
+        if (q1_sv_player && (!q1_deathmatch || !q1_deathmatch->integer)) {
+            int f = (int)q1_sv_player->v.flags ^ Q1_FL_GODMODE;
+            q1_sv_player->v.flags = (float)f;
+            Q1_SV_ClientPrintf((f & Q1_FL_GODMODE) ? "godmode ON\n" : "godmode OFF\n");
+        }
+        return;
+    }
+
+    if (!Q_stricmp(cmd, "notarget")) {
+        if (q1_sv_player && (!q1_deathmatch || !q1_deathmatch->integer)) {
+            int f = (int)q1_sv_player->v.flags ^ Q1_FL_NOTARGET;
+            q1_sv_player->v.flags = (float)f;
+            Q1_SV_ClientPrintf((f & Q1_FL_NOTARGET) ? "notarget ON\n" : "notarget OFF\n");
+        }
+        return;
+    }
+
+    if (!Q_stricmp(cmd, "noclip")) {
+        if (q1_sv_player && (!q1_deathmatch || !q1_deathmatch->integer)) {
+            if (q1_sv_player->v.movetype != Q1_MOVETYPE_NOCLIP) {
+                q1_sv_player->v.movetype = Q1_MOVETYPE_NOCLIP;
+                Q1_SV_ClientPrintf("noclip ON\n");
+            } else {
+                q1_sv_player->v.movetype = Q1_MOVETYPE_WALK;
+                Q1_SV_ClientPrintf("noclip OFF\n");
+            }
+        }
+        return;
+    }
+
+    if (!Q_stricmp(cmd, "fly")) {
+        if (q1_sv_player && (!q1_deathmatch || !q1_deathmatch->integer)) {
+            if (q1_sv_player->v.movetype != Q1_MOVETYPE_FLY) {
+                q1_sv_player->v.movetype = Q1_MOVETYPE_FLY;
+                Q1_SV_ClientPrintf("flymode ON\n");
+            } else {
+                q1_sv_player->v.movetype = Q1_MOVETYPE_WALK;
+                Q1_SV_ClientPrintf("flymode OFF\n");
+            }
+        }
+        return;
+    }
+
+    if (!Q_stricmp(cmd, "give")) {
+        if (!q1_sv_player || (q1_deathmatch && q1_deathmatch->integer)) return;
+        const char *t = Cmd_Argv(1);
+        int v = atoi(Cmd_Argv(2));
+        if (!t || !t[0]) return;
+        switch (t[0]) {
+        case '2': q1_sv_player->v.items = (float)((int)q1_sv_player->v.items | Q1_IT_SHOTGUN); break;
+        case '3': q1_sv_player->v.items = (float)((int)q1_sv_player->v.items | Q1_IT_SUPER_SHOTGUN); break;
+        case '4': q1_sv_player->v.items = (float)((int)q1_sv_player->v.items | Q1_IT_NAILGUN); break;
+        case '5': q1_sv_player->v.items = (float)((int)q1_sv_player->v.items | Q1_IT_SUPER_NAILGUN); break;
+        case '6': q1_sv_player->v.items = (float)((int)q1_sv_player->v.items | Q1_IT_GRENADE_LAUNCHER); break;
+        case '7': q1_sv_player->v.items = (float)((int)q1_sv_player->v.items | Q1_IT_ROCKET_LAUNCHER); break;
+        case '8': q1_sv_player->v.items = (float)((int)q1_sv_player->v.items | Q1_IT_LIGHTNING); break;
+        case 's': q1_sv_player->v.ammo_shells = (float)v; break;
+        case 'n': q1_sv_player->v.ammo_nails = (float)v; break;
+        case 'r': q1_sv_player->v.ammo_rockets = (float)v; break;
+        case 'c': q1_sv_player->v.ammo_cells = (float)v; break;
+        case 'h': q1_sv_player->v.health = (float)v; break;
+        case 'a':
+            q1_sv_player->v.armorvalue = (float)v;
+            q1_sv_player->v.armortype = 0.8f;
+            q1_sv_player->v.items = (float)(((int)q1_sv_player->v.items & ~(Q1_IT_ARMOR1 | Q1_IT_ARMOR2 | Q1_IT_ARMOR3)) | Q1_IT_ARMOR3);
+            break;
+        default: break;
+        }
+        return;
+    }
+
+    if (!Q_stricmp(cmd, "status")) {
+        Q1_SV_ClientPrintf("host:    %s\nmap:     %s\nplayers: %d active (%d max)\n",
+                           q1_hostname ? q1_hostname->string : "fnTech2",
+                           q1_sv.name, 1, q1_svs.maxclients);
+        return;
+    }
+
+    if (!Q_stricmp(cmd, "ping")) {
+        Q1_SV_ClientPrintf("Client ping times:\n");
+        for (int i = 0; i < q1_svs.maxclients; i++) {
+            if (!q1_svs.clients[i].active) continue;
+            Q1_SV_ClientPrintf("%4i %s\n", 0, q1_svs.clients[i].name);
+        }
+        return;
+    }
+}
+
+static bool Q1_SV_ReadClientMessage(void)
+{
+    byte msg_buf[Q1_MAX_MSGLEN];
+    sizebuf_t msg;
+
+    while (1) {
+        SZ_InitWrite(&msg, msg_buf, sizeof(msg_buf));
+        int ret = Q1_NET_GetMessage(q1_host_client->netconnection, &msg);
+        if (ret == -1) {
+            return false;
+        }
+        if (ret == 0) {
+            return true;
+        }
+
+        sizebuf_t r;
+        SZ_InitRead(&r, msg.data, msg.cursize);
+
+        while (r.readcount < r.cursize) {
+            int cmd = SZ_ReadByte(&r);
+            if (cmd < 0) break;
+
+            switch (cmd) {
+            case Q1_CLC_NOP:
+                break;
+
+            case Q1_CLC_DISCONNECT:
+                return false;
+
+            case Q1_CLC_MOVE: {
+                q1_host_client->last_message = Q1_MSG_ReadFloat(&r);
+                vec3_t angle;
+                for (int i = 0; i < 3; i++) {
+                    if (q1_sv.protocol == Q1_PROTOCOL_NETQUAKE) {
+                        angle[i] = Q1_MSG_ReadAngle(&r, q1_sv.protocol_flags);
+                    } else {
+                        angle[i] = Q1_MSG_ReadAngle16(&r, q1_sv.protocol_flags);
+                    }
+                }
+                VectorCopy(angle, q1_host_client->edict->v.v_angle);
+                q1_host_client->cmd.forwardmove = (float)SZ_ReadShort(&r);
+                q1_host_client->cmd.sidemove    = (float)SZ_ReadShort(&r);
+                q1_host_client->cmd.upmove      = (float)SZ_ReadShort(&r);
+
+                int bits = SZ_ReadByte(&r);
+                int impulse = SZ_ReadByte(&r);
+                if (bits < 0 || impulse < 0) return false;
+
+                q1_host_client->edict->v.button0 = (bits & 1) ? 1.0f : 0.0f;
+                q1_host_client->edict->v.button2 = (bits & 2) ? 1.0f : 0.0f;
+                if (impulse) {
+                    q1_host_client->edict->v.impulse = (float)impulse;
+                }
+                break;
+            }
+
+            case Q1_CLC_STRINGCMD: {
+                char str[1024];
+                Q1_MSG_ReadString(&r, str, sizeof(str));
+                Q1_SV_ExecuteClientStringCmd(str);
+                break;
+            }
+
+            default:
+                Com_WPrintf("Q1_SV_ReadClientMessage: unknown clc command %d\n", cmd);
+                return false;
+            }
+        }
+
+        if (ret == 1) {
+            // Reliable message processed; break so signon messages flush promptly
+            break;
+        }
+    }
+
+    return true;
+}
+
+void Q1_SV_RunClients(void)
+{
+    for (int i = 0; i < q1_svs.maxclients; i++) {
+        q1_host_client = &q1_svs.clients[i];
+        if (!q1_host_client->active) continue;
+
+        q1_sv_player = q1_host_client->edict;
+        if (!Q1_SV_ReadClientMessage()) {
+            Q1_SV_DropClient(false);
+            continue;
+        }
+
+        if (!q1_host_client->spawned) {
+            memset(&q1_host_client->cmd, 0, sizeof(q1_host_client->cmd));
+            continue;
+        }
+
+        if (!q1_sv.paused) {
+            Q1_SV_ClientThink();
+        }
+    }
+}
+
+/* =========================================================================
+ * SpawnServer / SaveSpawnparms / Shutdown
+ * ========================================================================= */
+
+void Q1_SV_SaveSpawnparms(void)
+{
+    q1_svs.serverflags = q1_pr.global_struct ? (int)q1_pr.global_struct->serverflags : 0;
+    for (int i = 0; i < q1_svs.maxclients; i++) {
+        q1_client_t *cl = &q1_svs.clients[i];
+        if (!cl->active || !cl->edict || !q1_pr.progs) continue;
+        q1_pr.global_struct->self = Q1_EDICT_TO_PROG(cl->edict);
+        Q1_PR_ExecuteProgram(q1_pr.global_struct->SetChangeParms);
+        for (int j = 0; j < Q1_NUM_SPAWN_PARMS; j++) {
+            cl->spawn_parms[j] = (&q1_pr.global_struct->parm1)[j];
+        }
+    }
+}
+
+static void Q1_SV_FreeModels(void)
+{
+    for (int i = 1; i < Q1_MAX_MODELS; i++) {
+        if (q1_sv.models[i] && q1_sv.models[i] != q1_sv.worldmodel) {
+            BSP_Free(q1_sv.models[i]);
+        }
+        q1_sv.models[i] = NULL;
+    }
+    if (q1_sv.worldmodel) {
+        BSP_Free(q1_sv.worldmodel);
+        q1_sv.worldmodel = NULL;
+    }
+}
+
+bool Q1_SV_SpawnServer(const char *mapname)
+{
+    if (!mapname || !mapname[0]) {
+        return false;
+    }
+
+    // Drop any remote clients when maxclients changes; preserve active clients on changelevel
+    if (q1_svs.maxclients < 1) {
+        q1_svs.maxclients = 1;
+    }
+    if (q1_svs.maxclients > Q1_MAX_SCOREBOARD) {
+        q1_svs.maxclients = Q1_MAX_SCOREBOARD;
+    }
+
+    if (!q1_svs.clients) {
+        q1_svs.maxclientslimit = Q1_MAX_SCOREBOARD;
+        q1_svs.clients = Z_Mallocz(sizeof(q1_client_t) * (size_t)q1_svs.maxclientslimit);
+    }
+
+    // Free previous map & edicts
+    Q1_SV_FreeModels();
+    Z_Freep(&q1_sv.edicts);
+
+    char bsp_path[MAX_QPATH];
+    Q_snprintf(bsp_path, sizeof(bsp_path), "maps/%s.bsp", mapname);
+
+    bsp_t *world = NULL;
+    int ret = BSP_Load(bsp_path, &world);
+    if (ret != Q_ERR_SUCCESS || !world || !world->q1_data) {
+        Com_EPrintf("Q1_SV_SpawnServer: couldn't load %s (%s)\n", bsp_path, BSP_ErrorString(ret));
+        if (world) BSP_Free(world);
+        return false;
+    }
+
+    if (!Q1_PR_LoadProgs("progs.dat")) {
+        BSP_Free(world);
+        return false;
+    }
+
+    memset(&q1_sv, 0, sizeof(q1_sv));
+    Q_strlcpy(q1_sv.name, mapname, sizeof(q1_sv.name));
+    Q_strlcpy(q1_sv.modelname, bsp_path, sizeof(q1_sv.modelname));
+    q1_sv.worldmodel = world;
+    q1_sv.models[1] = world;
+    q1_sv.state = Q1_SS_LOADING;
+    q1_sv.time = 1.0;
+
+    // Protocol selection (default 15 for retail WinQuake interop; 666 if requested)
+    int req_proto = q1_sv_protocol ? q1_sv_protocol->integer : Q1_PROTOCOL_NETQUAKE;
+    if (req_proto != Q1_PROTOCOL_NETQUAKE && req_proto != Q1_PROTOCOL_FITZQUAKE) {
+        req_proto = Q1_PROTOCOL_NETQUAKE;
+    }
+    q1_sv.protocol = req_proto;
+    q1_sv.protocol_flags = 0;
+
+    SZ_InitWrite(&q1_sv.datagram, q1_sv.datagram_buf, sizeof(q1_sv.datagram_buf));
+    SZ_InitWrite(&q1_sv.reliable_datagram, q1_sv.reliable_datagram_buf, sizeof(q1_sv.reliable_datagram_buf));
+    SZ_InitWrite(&q1_sv.signon, q1_sv.signon_buf, sizeof(q1_sv.signon_buf));
+
+    // Allocate edict table
+    q1_sv.max_edicts = Q1_DEFAULT_EDICTS;
+    q1_sv.edicts = Z_Mallocz((size_t)q1_sv.max_edicts * (size_t)q1_pr.edict_size);
+    q1_sv.num_edicts = q1_svs.maxclients + 1;
+
+    for (int i = 0; i < q1_svs.maxclients; i++) {
+        q1_svs.clients[i].edict = Q1_EDICT_NUM(i + 1);
+    }
+
+    // Clear collision world and set world precache slots
+    Q1_SV_ClearWorld();
+    Q_strlcpy(q1_sv.model_precache[0], "", sizeof(q1_sv.model_precache[0]));
+    Q_strlcpy(q1_sv.sound_precache[0], "", sizeof(q1_sv.sound_precache[0]));
+    Q_strlcpy(q1_sv.model_precache[1], bsp_path, sizeof(q1_sv.model_precache[1]));
+
+    int num_sub = world->q1_data->num_submodels;
+    for (int i = 1; i < num_sub && (i + 1) < Q1_MAX_MODELS; i++) {
+        Q_snprintf(q1_sv.model_precache[i + 1], sizeof(q1_sv.model_precache[i + 1]), "*%d", i);
+    }
+
+    // Configure world entity (edict 0)
+    q1_edict_t *worldent = Q1_EDICT_NUM(0);
+    memset(&worldent->v, 0, (size_t)q1_pr.progs->entityfields * 4);
+    worldent->free = false;
+    worldent->v.model = Q1_PR_SetEngineString(q1_sv.modelname);
+    worldent->v.modelindex = 1.0f;
+    worldent->v.solid = Q1_SOLID_BSP;
+    worldent->v.movetype = Q1_MOVETYPE_PUSH;
+
+    if (q1_coop && q1_coop->value) {
+        q1_pr.global_struct->coop = q1_coop->value;
+    } else {
+        q1_pr.global_struct->deathmatch = q1_deathmatch ? q1_deathmatch->value : 0.0f;
+    }
+    q1_pr.global_struct->teamplay = q1_teamplay ? q1_teamplay->value : 0.0f;
+    q1_pr.global_struct->mapname = Q1_PR_SetEngineString(q1_sv.name);
+    q1_pr.global_struct->serverflags = (float)q1_svs.serverflags;
+
+    // Spawn all map entities via progs.dat
+    Q1_ED_LoadFromFile(world->entitystring);
+
+    // Auto-upgrade to FitzQuake 666 if map/mod exceeds Protocol 15 limits
+    int model_count = 0, sound_count = 0;
+    for (int i = 1; i < Q1_MAX_MODELS && q1_sv.model_precache[i][0]; i++) model_count = i;
+    for (int i = 1; i < Q1_MAX_SOUNDS && q1_sv.sound_precache[i][0]; i++) sound_count = i;
+    if (q1_sv.protocol == Q1_PROTOCOL_NETQUAKE &&
+        (model_count >= Q1_MAX_MODELS_NQ || sound_count >= Q1_MAX_SOUNDS_NQ || q1_sv.num_edicts >= 600)) {
+        Com_Printf("Q1_SV_SpawnServer: map requires >255 precaches or >=600 edicts; upgrading to protocol 666\n");
+        q1_sv.protocol = Q1_PROTOCOL_FITZQUAKE;
+    }
+
+    q1_sv.active = true;
+    q1_sv.state = Q1_SS_ACTIVE;
+
+    // Run two 0.1s warmup physics frames so monsters/items settle on floor (exact retail Q1)
+    q1_host_frametime = 0.1;
+    Q1_SV_Physics();
+    Q1_SV_Physics();
+
+    // Create entity baselines into signon buffer
+    Q1_SV_CreateBaseline();
+
+    // Send serverinfo to any already-connected clients (e.g. changelevel)
+    for (int i = 0; i < q1_svs.maxclients; i++) {
+        q1_client_t *cl = &q1_svs.clients[i];
+        if (!cl->active) continue;
+        SZ_Clear(&cl->message);
+        Q1_SV_SendServerinfo(cl);
+    }
+
+    q1_svs.changelevel_issued = false;
+    Cvar_Set("sv_running", "1");
+
+    // Ensure UDP listening socket is open when multiplayer/dedicated
+    if (COM_DEDICATED || q1_svs.maxclients > 1) {
+        int port = q1_port_cvar ? q1_port_cvar->integer : Q1_DEFAULT_PORT;
+        if (!Q1_NET_IsListening()) {
+            Q1_NET_Listen(true, port);
+        }
+    }
+
+    Com_Printf("Quake 1 server spawned '%s' (protocol %d, %d edicts, %d models, %d sounds).\n",
+               q1_sv.name, q1_sv.protocol, q1_sv.num_edicts, model_count, sound_count);
+    return true;
+}
+
+void Q1_SV_Shutdown(bool crash)
+{
+    if (!q1_sv_initialized) return;
+
+    if (q1_sv.active && q1_svs.clients) {
+        for (int i = 0; i < q1_svs.maxclients; i++) {
+            if (q1_svs.clients[i].active) {
+                q1_host_client = &q1_svs.clients[i];
+                Q1_SV_DropClient(crash);
+            }
+        }
+    }
+
+    Q1_SV_FreeModels();
+    Z_Freep(&q1_sv.edicts);
+    Q1_PR_Shutdown();
+    memset(&q1_sv, 0, sizeof(q1_sv));
+
+    if (q1_svs.clients) {
+        Z_Freep(&q1_svs.clients);
+    }
+    memset(&q1_svs, 0, sizeof(q1_svs));
+
+    Q1_NET_Listen(false, 0);
+    Cvar_Set("sv_running", "0");
+}
+
+unsigned Q1_SV_Frame(unsigned msec)
+{
+    Q1_NET_Poll();
+
+    if (!q1_sv.active) {
+        return 100;
+    }
+
+    // Clamp and run Quake 1 server tick at <= 72 Hz (0.013888s) for authentic Q1 physics
+    double dt = (double)msec * 0.001;
+    if (dt > 0.1) dt = 0.1;
+    q1_sv_accum += dt;
+
+    const double min_step = 1.0 / 72.0;
+    if (q1_sv_accum < min_step) {
+        Q1_SV_CheckForNewClients();
+        Q1_SV_RunClients();
+        return (unsigned)((min_step - q1_sv_accum) * 1000.0) + 1;
+    }
+
+    double step = q1_sv_accum;
+    if (step > 0.05) step = 0.05;
+    q1_sv_accum = 0.0;
+    q1_host_frametime = step;
+
+    q1_pr.global_struct->frametime = (float)step;
+
+    Q1_SV_CheckForNewClients();
+    Q1_SV_RunClients();
+
+    if (!q1_sv.paused && (q1_svs.maxclients > 1 || !q1_sv.paused)) {
+        Q1_SV_Physics();
+    }
+
+    Q1_SV_SendClientMessages();
+
+    return 14;
+}
+
+/* =========================================================================
+ * Console commands (registered when Com_GameIsQ1() is active)
+ * ========================================================================= */
+
+static void Q1_Cmd_Map_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Usage: map <mapname>\n");
+        return;
+    }
+    const char *mapname = Cmd_Argv(1);
+
+    // Strip optional .bsp suffix
+    char clean[64];
+    Q_strlcpy(clean, mapname, sizeof(clean));
+    char *dot = strrchr(clean, '.');
+    if (dot && !Q_stricmp(dot, ".bsp")) {
+        *dot = '\0';
+    }
+
+    q1_svs.serverflags = 0;
+
+    // Disconnect active remote/local client and clear server client slots first
+#if USE_CLIENT
+    if (!COM_DEDICATED) {
+        Q1_CL_Disconnect();
+    }
+#endif
+    if (q1_sv.active && q1_svs.clients) {
+        for (int i = 0; i < q1_svs.maxclients; i++) {
+            if (q1_svs.clients[i].active) {
+                q1_host_client = &q1_svs.clients[i];
+                Q1_SV_DropClient(false);
+            }
+        }
+    }
+
+    // Apply maxplayers if configured
+    int mp = q1_requested_maxplayers;
+    if (mp < 1) mp = 1;
+    if (mp > Q1_MAX_SCOREBOARD) mp = Q1_MAX_SCOREBOARD;
+    q1_svs.maxclients = mp;
+
+    if (!Q1_SV_SpawnServer(clean)) {
+        return;
+    }
+
+#if USE_CLIENT
+    if (!COM_DEDICATED) {
+        Q1_CL_EstablishConnection("local");
+    }
+#endif
+}
+
+static void Q1_Cmd_Changelevel_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Usage: changelevel <mapname>\n");
+        return;
+    }
+    if (!q1_sv.active) {
+        Q1_Cmd_Map_f();
+        return;
+    }
+
+    char clean[64];
+    Q_strlcpy(clean, Cmd_Argv(1), sizeof(clean));
+    char *dot = strrchr(clean, '.');
+    if (dot && !Q_stricmp(dot, ".bsp")) *dot = '\0';
+
+    Q1_SV_SaveSpawnparms();
+    Q1_SV_SpawnServer(clean);
+}
+
+static void Q1_Cmd_Restart_f(void)
+{
+    if (!q1_sv.active || !q1_sv.name[0]) {
+        Com_Printf("No active Quake 1 level to restart.\n");
+        return;
+    }
+    char map[64];
+    Q_strlcpy(map, q1_sv.name, sizeof(map));
+    Q1_SV_SpawnServer(map);
+}
+
+static void Q1_Cmd_Save_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Usage: save <savename>\n");
+        return;
+    }
+    Q1_SV_SaveGame(Cmd_Argv(1));
+}
+
+static void Q1_Cmd_Load_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Usage: load <savename>\n");
+        return;
+    }
+#if USE_CLIENT
+    if (!COM_DEDICATED) {
+        Q1_CL_Disconnect();
+    }
+#endif
+    if (q1_sv.active && q1_svs.clients) {
+        for (int i = 0; i < q1_svs.maxclients; i++) {
+            if (q1_svs.clients[i].active) {
+                q1_host_client = &q1_svs.clients[i];
+                Q1_SV_DropClient(false);
+            }
+        }
+    }
+    if (Q1_SV_LoadGame(Cmd_Argv(1))) {
+#if USE_CLIENT
+        if (!COM_DEDICATED) {
+            Q1_CL_EstablishConnection("local");
+        }
+#endif
+    }
+}
+
+static void Q1_Cmd_Maxplayers_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Com_Printf("maxplayers is %d\n", q1_svs.maxclients ? q1_svs.maxclients : 1);
+        return;
+    }
+    if (q1_sv.active) {
+        Com_Printf("maxplayers cannot be changed while a server is running.\n");
+        return;
+    }
+    int n = Q_clip(atoi(Cmd_Argv(1)), 1, Q1_MAX_SCOREBOARD);
+    q1_requested_maxplayers = n;
+    q1_svs.maxclients = n;
+    Com_Printf("maxplayers set to %d\n", n);
+}
+
+static void Q1_Cmd_Listen_f(void)
+{
+    int port = q1_port_cvar ? q1_port_cvar->integer : Q1_DEFAULT_PORT;
+    if (Cmd_Argc() >= 2) {
+        int val = atoi(Cmd_Argv(1));
+        if (val <= 0) {
+            Q1_NET_Listen(false, 0);
+            Com_Printf("Quake 1 UDP listening disabled.\n");
+            return;
+        }
+        if (val >= 1 && val <= Q1_MAX_SCOREBOARD && !q1_sv.active) {
+            q1_requested_maxplayers = val;
+            q1_svs.maxclients = val;
+        }
+    }
+    Q1_NET_Listen(true, port);
+}
+
+static void Q1_Cmd_ForwardOrLocal_f(void)
+{
+#if USE_CLIENT
+    if (!COM_DEDICATED && Q1_CL_IsConnected()) {
+        Q1_Cmd_ForwardToServer();
+        return;
+    }
+#endif
+    if (q1_sv.active && q1_svs.clients && q1_svs.clients[0].active) {
+        q1_host_client = &q1_svs.clients[0];
+        q1_sv_player = q1_host_client->edict;
+        char full[512];
+        Q_snprintf(full, sizeof(full), "%s %s", Cmd_Argv(0), Cmd_Args());
+        Q1_SV_ExecuteClientStringCmd(full);
+    }
+}
+
+static void Q1_Cmd_Status_f(void)
+{
+    if (!q1_sv.active) {
+        Com_Printf("Quake 1 server is not running.\n");
+        return;
+    }
+    int active = 0;
+    for (int i = 0; i < q1_svs.maxclients; i++) {
+        if (q1_svs.clients[i].active) active++;
+    }
+    Com_Printf("host:     %s\n", q1_hostname ? q1_hostname->string : "fnTech2");
+    Com_Printf("protocol: %d\n", q1_sv.protocol);
+    Com_Printf("map:      %s\n", q1_sv.name);
+    Com_Printf("players:  %d active (%d max)\n", active, q1_svs.maxclients);
+    for (int i = 0; i < q1_svs.maxclients; i++) {
+        q1_client_t *cl = &q1_svs.clients[i];
+        if (!cl->active) continue;
+        Com_Printf("  #%2d %-16s frags=%3d (%s)\n",
+                   i + 1, cl->name, cl->edict ? (int)cl->edict->v.frags : 0,
+                   cl->netconnection ? cl->netconnection->address : "local");
+    }
+}
+
+static void Q1_Cmd_EdictCount_f(void)
+{
+    if (!q1_sv.active) return;
+    int active = 0, models = 0, solid = 0, step = 0;
+    for (int i = 0; i < q1_sv.num_edicts; i++) {
+        q1_edict_t *e = Q1_EDICT_NUM(i);
+        if (e->free) continue;
+        active++;
+        if (e->v.solid) solid++;
+        if (e->v.model) models++;
+        if (e->v.movetype == Q1_MOVETYPE_STEP) step++;
+    }
+    Com_Printf("num_edicts:%3i active:%3i view:%3i touch:%3i step:%3i\n",
+               q1_sv.num_edicts, active, models, solid, step);
+}
+
+static const cmdreg_t q1_sv_cmds[] = {
+    { "map",        Q1_Cmd_Map_f },
+    { "changelevel", Q1_Cmd_Changelevel_f },
+    { "restart",    Q1_Cmd_Restart_f },
+    { "save",       Q1_Cmd_Save_f },
+    { "load",       Q1_Cmd_Load_f },
+    { "maxplayers", Q1_Cmd_Maxplayers_f },
+    { "listen",     Q1_Cmd_Listen_f },
+    { "status",     Q1_Cmd_Status_f },
+    { "edictcount", Q1_Cmd_EdictCount_f },
+    { "kill",       Q1_Cmd_ForwardOrLocal_f },
+    { "god",        Q1_Cmd_ForwardOrLocal_f },
+    { "notarget",   Q1_Cmd_ForwardOrLocal_f },
+    { "noclip",     Q1_Cmd_ForwardOrLocal_f },
+    { "fly",        Q1_Cmd_ForwardOrLocal_f },
+    { "give",       Q1_Cmd_ForwardOrLocal_f },
+    { "pause",      Q1_Cmd_ForwardOrLocal_f },
+    { "say",        Q1_Cmd_ForwardOrLocal_f },
+    { "say_team",   Q1_Cmd_ForwardOrLocal_f },
+    { "color",      Q1_Cmd_ForwardOrLocal_f },
+    { "ping",       Q1_Cmd_ForwardOrLocal_f },
+    { NULL }
+};
+
+void Q1_SV_Init(void)
+{
+    if (q1_sv_initialized) return;
+
+    q1_skill            = Cvar_Get("skill", "1", 0);
+    q1_coop             = Cvar_Get("coop", "0", 0);
+    q1_deathmatch       = Cvar_Get("deathmatch", "0", 0);
+    q1_teamplay         = Cvar_Get("teamplay", "0", 0);
+    q1_fraglimit        = Cvar_Get("fraglimit", "0", 0);
+    q1_timelimit        = Cvar_Get("timelimit", "0", 0);
+    q1_samelevel        = Cvar_Get("samelevel", "0", 0);
+    q1_noexit           = Cvar_Get("noexit", "0", 0);
+    q1_nomonsters       = Cvar_Get("nomonsters", "0", 0);
+    q1_registered       = Cvar_Get("registered", FS_FileExists("gfx/pop.lmp") ? "1" : "0", CVAR_ROM);
+    q1_temp1            = Cvar_Get("temp1", "0", 0);
+    q1_saved1           = Cvar_Get("saved1", "0", CVAR_ARCHIVE);
+    q1_saved2           = Cvar_Get("saved2", "0", CVAR_ARCHIVE);
+    q1_saved3           = Cvar_Get("saved3", "0", CVAR_ARCHIVE);
+    q1_saved4           = Cvar_Get("saved4", "0", CVAR_ARCHIVE);
+    q1_savedgamecfg     = Cvar_Get("savedgamecfg", "0", CVAR_ARCHIVE);
+    q1_scratch1         = Cvar_Get("scratch1", "0", 0);
+    q1_scratch2         = Cvar_Get("scratch2", "0", 0);
+    q1_scratch3         = Cvar_Get("scratch3", "0", 0);
+    q1_scratch4         = Cvar_Get("scratch4", "0", 0);
+    q1_sv_gravity       = Cvar_Get("sv_gravity", "800", 0);
+    q1_sv_friction      = Cvar_Get("sv_friction", "4", 0);
+    q1_sv_edgefriction  = Cvar_Get("edgefriction", "2", 0);
+    q1_sv_stopspeed     = Cvar_Get("sv_stopspeed", "100", 0);
+    q1_sv_maxspeed      = Cvar_Get("sv_maxspeed", "320", 0);
+    q1_sv_maxvelocity   = Cvar_Get("sv_maxvelocity", "2000", 0);
+    q1_sv_accelerate    = Cvar_Get("sv_accelerate", "10", 0);
+    q1_sv_idealpitchscale = Cvar_Get("sv_idealpitchscale", "0.8", 0);
+    q1_sv_aim           = Cvar_Get("sv_aim", "0.93", CVAR_ARCHIVE);
+    q1_sv_nostep        = Cvar_Get("sv_nostep", "0", 0);
+    q1_sv_protocol      = Cvar_Get("sv_protocol", "15", 0);
+    q1_hostname         = Cvar_Get("hostname", "fnTech2 Quake", CVAR_ARCHIVE);
+    q1_pausable         = Cvar_Get("pausable", "1", 0);
+    q1_hipnotic         = Cvar_Get("q1_hipnotic", "0", 0);
+    q1_rogue            = Cvar_Get("q1_rogue", "0", 0);
+    q1_port_cvar        = Cvar_Get("port", "26000", 0);
+    q1_requested_maxplayers = COM_DEDICATED ? 8 : 1;
+    cvar_t *cmdline_mp  = Cvar_FindVar("maxplayers");
+    if (cmdline_mp && cmdline_mp->integer >= 1) {
+        q1_requested_maxplayers = Q_clip(cmdline_mp->integer, 1, Q1_MAX_SCOREBOARD);
+    }
+
+    // Override Q2 server commands cleanly with Q1 commands when q1 profile is active
+    for (const cmdreg_t *r = q1_sv_cmds; r->name; r++) {
+        if (Cmd_Exists(r->name)) {
+            Cmd_RemoveCommand(r->name);
+        }
+    }
+    Cmd_Register(q1_sv_cmds);
+
+    Q1_NET_Init();
+    q1_svs.maxclients = q1_requested_maxplayers;
+    q1_sv_initialized = true;
+}

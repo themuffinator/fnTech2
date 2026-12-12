@@ -356,6 +356,22 @@ static bool MapDB_PopulateDDayFallback(void)
 	                                            default_maps, q_countof(default_maps), "map dday1");
 }
 
+static void MapDB_PopulateQ1Fallback(void)
+{
+	static const classic_mapdb_entry_t default_maps[] = {
+		{ "start", "Introduction",               1 },
+		{ "e1m1",  "The Slipgate Complex",       2 },
+		{ "e1m2",  "Castle of the Damned",       3 },
+		{ "e2m1",  "The Installation",           4 },
+		{ "e3m1",  "Termination Central",        5 },
+		{ "e4m1",  "The Sewage System",          6 },
+		{ "end",   "Shub-Niggurath's Pit",       7 },
+		{ "dm1",   "Place of Two Deaths",        8 },
+	};
+	MapDB_PopulateStandaloneMapsFallback("id1", "Quake", "Q1",
+	                                     default_maps, q_countof(default_maps), "map start");
+}
+
 static void MapDB_PopulateClassicFallback(void)
 {
 	const fntech2_profile_id_t profile_id = Com_ActiveGameProfileId();
@@ -369,6 +385,10 @@ static void MapDB_PopulateClassicFallback(void)
 	}
 	if (profile_id == FNTECH2_PROFILE_DDAY || (fs_game && !Q_stricmp(fs_game->string, "dday"))) {
 		MapDB_PopulateDDayFallback();
+		return;
+	}
+	if (profile_id == FNTECH2_PROFILE_Q1) {
+		MapDB_PopulateQ1Fallback();
 		return;
 	}
 

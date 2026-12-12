@@ -19,6 +19,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "common/game_manager.h"
+#include "common/game_profile.h"
+#include "q1/q1_client.h"
 
 #include "q2proto/q2proto.h"
 
@@ -747,6 +749,11 @@ This is also called on Com_Error, so it shouldn't cause any errors
 */
 void CL_Disconnect(error_type_t type)
 {
+    if (Com_GameIsQ1()) {
+        Q1_CL_Disconnect();
+        return;
+    }
+
     if (!cls.state) {
         return;
     }
@@ -2458,11 +2465,15 @@ void CL_RestartFilesystem(bool total)
         UI_OpenMenu(UIMENU_DEFAULT);
         OGG_Play();
     } else if (cls_state >= ca_loading && cls_state <= ca_active) {
-        CL_LoadState(LOAD_MAP);
-        CL_PrepRefresh();
-        CL_LoadState(LOAD_SOUNDS);
-        CL_RegisterSounds();
-        CL_LoadState(LOAD_NONE);
+        if (Com_GameIsQ1()) {
+            Q1_CL_RegisterMedia();
+        } else {
+            CL_LoadState(LOAD_MAP);
+            CL_PrepRefresh();
+            CL_LoadState(LOAD_SOUNDS);
+            CL_RegisterSounds();
+            CL_LoadState(LOAD_NONE);
+        }
     } else if (cls_state == ca_cinematic) {
         SCR_ReloadCinematic();
     }
@@ -2513,13 +2524,19 @@ void CL_RestartRefresh(bool total)
         UI_Init();
     }
 
+    if (Com_GameIsQ1()) {
+        Q1_CL_RegisterMedia();
+    }
+
     if (cls_state == ca_disconnected) {
         UI_OpenMenu(UIMENU_DEFAULT);
         OGG_Play();
     } else if (cls_state >= ca_loading && cls_state <= ca_active) {
-        CL_LoadState(LOAD_MAP);
-        CL_PrepRefresh();
-        CL_LoadState(LOAD_NONE);
+        if (!Com_GameIsQ1()) {
+            CL_LoadState(LOAD_MAP);
+            CL_PrepRefresh();
+            CL_LoadState(LOAD_NONE);
+        }
     } else if (cls_state == ca_cinematic) {
         SCR_ReloadCinematic();
     }
@@ -2777,7 +2794,20 @@ static void CL_InitLocal(void)
     CL_Wheel_Init();
     CL_GTV_Init();
 
-    Cmd_Register(c_client);
+    if (Com_GameIsQ1()) {
+        for (const cmdreg_t *reg = c_client; reg->name; reg++) {
+            if (!strcmp(reg->name, "pause") || !strcmp(reg->name, "say") ||
+                !strcmp(reg->name, "say_team") || !strcmp(reg->name, "kill") ||
+                !strcmp(reg->name, "give") || !strcmp(reg->name, "god") ||
+                !strcmp(reg->name, "notarget") || !strcmp(reg->name, "noclip")) {
+                continue;
+            }
+            cmdreg_t single[2] = { *reg, { NULL } };
+            Cmd_Register(single);
+        }
+    } else {
+        Cmd_Register(c_client);
+    }
 
     for (i = 0; i < MAX_LOCAL_SERVERS; i++) {
         var = Cvar_Get(va("adr%i", i), "", CVAR_ARCHIVE);
@@ -3324,7 +3354,7 @@ void CL_UpdateFrameTimes(void)
     if (com_timedemo->integer) {
         // timedemo just runs at full speed
         sync_mode = SYNC_TIMEDEMO;
-    } else if (cls.active == ACT_MINIMIZED) {
+    } else if (cls.active == ACT_MINIMIZED && !Com_IsHeadless()) {
         // run at 10 fps if minimized
         main_msec = fps_to_msec(10);
         main_usec = fps_to_usec(10);
@@ -3468,6 +3498,47 @@ unsigned CL_Frame(unsigned msec)
 #endif
     }
 
+    if (Com_GameIsQ1()) {
+        // read user intentions
+        CL_UpdateCmd(main_extra);
+
+        // finalize pending cmd
+        phys_frame |= cl.sendPacketNow;
+        if (phys_frame) {
+            CL_FinalizeCmd();
+            phys_extra -= phys_msec;
+            phys_extra_usec = (phys_extra_usec >= phys_usec) ? (phys_extra_usec - phys_usec) : 0;
+            M_FRAMES++;
+            if (phys_extra < -phys_msec * 4) {
+                phys_extra = 0;
+                phys_extra_usec = 0;
+            }
+        }
+
+        Q1_CL_Frame((double)main_extra * 0.001);
+
+        if (ref_frame) {
+            Con_RunConsole();
+            if (host_speeds->integer)
+                time_before_ref = Sys_Milliseconds();
+            SCR_UpdateScreen();
+            if (host_speeds->integer)
+                time_after_ref = Sys_Milliseconds();
+            cls.frametime = 0.0f;
+            if (ref_usec > 0) {
+                ref_extra_usec = (ref_extra_usec >= ref_usec) ? (ref_extra_usec - ref_usec) : 0;
+            }
+            R_FRAMES++;
+            S_Update();
+        }
+
+        C_FRAMES++;
+        CL_MeasureStats();
+        main_extra = 0;
+        main_extra_usec = 0;
+        return (unsigned)(CL_NextWakeupUsec() / 1000ULL);
+    }
+
     // read next demo frame
     CL_DemoFrame();
 
@@ -3571,20 +3642,41 @@ bool CL_ProcessEvents(void)
 
     IN_Frame();
 
-    NET_GetPackets(NS_CLIENT, CL_PacketEvent);
+    if (!Com_GameIsQ1()) {
+        NET_GetPackets(NS_CLIENT, CL_PacketEvent);
+    }
 
     // process console and stuffed commands
     Cbuf_Execute(&cmd_buffer);
     Cbuf_Execute(&cl_cmdbuf);
 
-    HTTP_RunDownloads();
+    if (!Com_GameIsQ1()) {
+        HTTP_RunDownloads();
 
-    CL_GTV_Run();
+        CL_GTV_Run();
+    }
 
     return cl.sendPacketNow;
 }
 
 //============================================================================
+
+void CL_Q1_SyncState(bool active, bool demo_playback, int client_num)
+{
+    connstate_t next_state = active ? ca_active : ca_disconnected;
+    bool state_changed = (cls.state != next_state);
+    cls.state = next_state;
+    cls.demo.playback = demo_playback;
+    if (client_num >= 0) {
+        cl.frame.clientNum = client_num;
+    }
+    if (state_changed) {
+        if (active) {
+            Con_Close(true);
+        }
+        CL_UpdateFrameTimes();
+    }
+}
 
 /*
 ====================
@@ -3639,6 +3731,10 @@ void CL_Init(void)
 
     IN_Init();
 
+    if (Com_GameIsQ1()) {
+        Q1_CL_Init();
+    }
+
 #if USE_ZLIB
     Q_assert(inflateInit2(&cls.z, -MAX_WBITS) == Z_OK);
 #endif
@@ -3692,7 +3788,11 @@ void CL_Shutdown(void)
 
     CL_GTV_Shutdown();
 
-    CL_Disconnect(ERR_FATAL);
+    if (Com_GameIsQ1()) {
+        Q1_CL_Shutdown();
+    } else {
+        CL_Disconnect(ERR_FATAL);
+    }
 
 #if USE_ZLIB
     Q2PROTO_deflate_args_destroy(&cls.demo.q2proto_deflate);

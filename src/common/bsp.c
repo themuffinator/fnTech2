@@ -31,6 +31,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/mdfour.h"
 #include "common/sizebuf.h"
 #include "common/utils.h"
+#include "q1/q1_bsp.h"
 #include "system/hunk.h"
 
 extern mtexinfo_t nulltexinfo;
@@ -332,10 +333,14 @@ void BSP_Free(bsp_t *bsp)
     }
     Q_assert(bsp->refcount > 0);
     if (--bsp->refcount == 0) {
+        Q1_BSP_FreeData(bsp->q1_data);
+        bsp->q1_data = NULL;
         Z_Free(bsp->pvs_matrix);
         Z_Free(bsp->pvs2_matrix);
         Hunk_Free(&bsp->hunk);
-        List_Remove(&bsp->entry);
+        if (bsp->entry.prev && bsp->entry.next) {
+            List_Remove(&bsp->entry);
+        }
 #if USE_REF
         Z_Free(bsp->normals.normals);
         Z_Free(bsp->normals.normal_indices);
@@ -849,8 +854,27 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
     }
 
     if (filelen < sizeof(dheader_t)) {
+        if (BSP_IsQ1Header(buf, filelen)) {
+            ret = BSP_LoadQ1(name, buf, filelen, &bsp);
+            FS_FreeFile(buf);
+            if (ret == Q_ERR_SUCCESS && bsp) {
+                List_Append(&bsp_cache, &bsp->entry);
+                *bsp_p = bsp;
+            }
+            return ret;
+        }
         ret = Q_ERR_FILE_TOO_SMALL;
         goto fail2;
+    }
+
+    if (BSP_IsQ1Header(buf, filelen)) {
+        ret = BSP_LoadQ1(name, buf, filelen, &bsp);
+        FS_FreeFile(buf);
+        if (ret == Q_ERR_SUCCESS && bsp) {
+            List_Append(&bsp_cache, &bsp->entry);
+            *bsp_p = bsp;
+        }
+        return ret;
     }
 
     // byte swap and validate the header

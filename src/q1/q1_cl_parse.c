@@ -1,0 +1,1185 @@
+/*
+===========================================================================
+Copyright (C) 1996-1997 Id Software, Inc.
+Copyright (C) 2026 fnTech2 contributors
+
+This file is part of fnTech2.
+
+fnTech2 is free software; you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2 of the License, or (at your option) any later
+version.
+===========================================================================
+*/
+
+#include "q1/q1_client.h"
+#include "q1/q1_server.h"
+#include "client/client.h"
+#include "client/sound/sound.h"
+#include "common/cmd.h"
+#include "common/common.h"
+#include "common/cvar.h"
+#include "common/files.h"
+#include "common/intreadwrite.h"
+#include "common/math.h"
+#include "system/system.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void Q1_ExtractBareMapName(const char *model_path, char *out, size_t out_size)
+{
+    if (!model_path || !out || out_size == 0) return;
+    const char *p = model_path;
+    if (!Q_strncasecmp(p, "maps/", 5) || !Q_strncasecmp(p, "maps\\", 5)) {
+        p += 5;
+    }
+    Q_strlcpy(out, p, out_size);
+    size_t len = strlen(out);
+    if (len >= 4 && !Q_stricmp(out + len - 4, ".bsp")) {
+        out[len - 4] = '\0';
+    }
+}
+
+void Q1_CL_ReloadMapMedia(void)
+{
+    if (!q1_cl.model_names[1][0]) return;
+
+    char bare_map[MAX_QPATH];
+    Q1_ExtractBareMapName(q1_cl.model_names[1], bare_map, sizeof(bare_map));
+
+    R_BeginRegistration(bare_map);
+
+    if (q1_cl.worldmodel) {
+        BSP_Free(q1_cl.worldmodel);
+        q1_cl.worldmodel = NULL;
+    }
+    BSP_Load(q1_cl.model_names[1], &q1_cl.worldmodel);
+
+    q1_cl.model_precache[1] = 0; /* World is rendered via R_BeginRegistration */
+    for (int i = 2; i < Q1_MAX_MODELS && q1_cl.model_names[i][0]; i++) {
+        q1_cl.model_precache[i] = R_RegisterModel(q1_cl.model_names[i]);
+    }
+
+    /* Beam models for lightning/temp entities */
+    q1_cl.beam_models[0] = R_RegisterModel("progs/bolt.mdl");
+    q1_cl.beam_models[1] = R_RegisterModel("progs/bolt2.mdl");
+    q1_cl.beam_models[2] = R_RegisterModel("progs/bolt3.mdl");
+
+    R_EndRegistration();
+
+    /* Invalidate cached player translated skins so they re-upload on the active renderer */
+    for (int i = 0; i < Q1_MAX_SCOREBOARD; i++) {
+        q1_cl.scores[i].translated_skin = 0;
+        q1_cl.scores[i].translated_colors = -1;
+        q1_cl.scores[i].translated_skin_index = -1;
+    }
+
+    /* Re-register sounds */
+    S_BeginRegistration();
+    for (int i = 1; i < Q1_MAX_SOUNDS && q1_cl.sound_names[i][0]; i++) {
+        q1_cl.sound_precache[i] = S_RegisterSound(q1_cl.sound_names[i]);
+    }
+    q1_cl.sfx_wizhit    = S_RegisterSound("wizard/hit.wav");
+    q1_cl.sfx_knighthit = S_RegisterSound("hknight/hit.wav");
+    q1_cl.sfx_tink1     = S_RegisterSound("weapons/tink1.wav");
+    q1_cl.sfx_ric1      = S_RegisterSound("weapons/ric1.wav");
+    q1_cl.sfx_ric2      = S_RegisterSound("weapons/ric2.wav");
+    q1_cl.sfx_ric3      = S_RegisterSound("weapons/ric3.wav");
+    q1_cl.sfx_r_exp3    = S_RegisterSound("weapons/r_exp3.wav");
+    S_EndRegistration();
+}
+
+void Q1_CL_ClearState(void)
+{
+    if (q1_cl.worldmodel) {
+        BSP_Free(q1_cl.worldmodel);
+        q1_cl.worldmodel = NULL;
+    }
+
+    qhandle_t saved_conchars = q1_cl.conchars_pic;
+    qhandle_t saved_conback  = q1_cl.conback_pic;
+
+    memset(&q1_cl, 0, sizeof(q1_cl));
+    q1_cl.conchars_pic = saved_conchars;
+    q1_cl.conback_pic  = saved_conback;
+    q1_cl.viewheight = Q1_DEFAULT_VIEWHEIGHT;
+    q1_cl.protocol = Q1_PROTOCOL_NETQUAKE;
+
+    for (int i = 0; i < Q1_MAX_SCOREBOARD; i++) {
+        q1_cl.scores[i].translated_colors = -1;
+        q1_cl.scores[i].translated_skin_index = -1;
+    }
+    for (int i = 0; i < Q1_MAX_LIGHTSTYLES; i++) {
+        q1_cl.lightstyles[i][0] = 'm';
+        q1_cl.lightstyles[i][1] = '\0';
+    }
+
+    SZ_Clear(&q1_cls.message);
+    S_StopAllSounds();
+}
+
+void Q1_CL_CenterPrint(const char *str)
+{
+    if (!str) return;
+    Q_strlcpy(q1_cl.centerstring, str, sizeof(q1_cl.centerstring));
+    q1_cl.centertime_off = 2.0;
+    q1_cl.centertime_start = q1_cl.time;
+
+    int lines = 1;
+    for (const char *p = q1_cl.centerstring; *p; p++) {
+        if (*p == '\n') lines++;
+    }
+    q1_cl.center_lines = lines;
+}
+
+/* =========================================================================
+ * Demo playback & recording (.dem)
+ * ========================================================================= */
+
+void Q1_CL_FinishTimeDemo(void)
+{
+    q1_cls.timedemo = false;
+    int frames = (int)com_framenum - q1_cls.td_startframe - 1;
+    double elapsed = (Sys_Milliseconds() * 0.001) - q1_cls.td_starttime;
+    if (elapsed <= 0.0) elapsed = 1.0;
+    Com_Printf("%d frames %.2f seconds %.1f fps\n", frames, elapsed, (double)frames / elapsed);
+}
+
+void Q1_CL_StopPlayback(void)
+{
+    if (!q1_cls.demoplayback) return;
+
+    if (q1_cls.demofile) {
+        FS_CloseFile(q1_cls.demofile);
+        q1_cls.demofile = 0;
+    }
+    q1_cls.demoplayback = false;
+    q1_cls.state = Q1_CA_DISCONNECTED;
+    q1_cls.signon = 0;
+    CL_Q1_SyncState(false, false, -1);
+
+    if (q1_cls.timedemo) {
+        Q1_CL_FinishTimeDemo();
+    }
+}
+
+void Q1_CL_NextDemo(void)
+{
+    if (q1_cls.demonum < 0) return;
+
+    if (!q1_cls.demos[q1_cls.demonum][0] || q1_cls.demonum >= Q1_MAX_DEMOS) {
+        q1_cls.demonum = 0;
+        if (!q1_cls.demos[0][0]) {
+            q1_cls.demonum = -1;
+            return;
+        }
+    }
+
+    char cmd[128];
+    Q_snprintf(cmd, sizeof(cmd), "playdemo %s\n", q1_cls.demos[q1_cls.demonum]);
+    Cbuf_InsertText(&cmd_buffer, cmd);
+    q1_cls.demonum++;
+}
+
+void Q1_CL_PlayDemo(const char *name, bool timedemo)
+{
+    if (!name || !name[0]) {
+        Com_Printf("Usage: playdemo <demoname>\n");
+        return;
+    }
+
+    Q1_CL_Disconnect();
+
+    char path[MAX_QPATH];
+    Q_strlcpy(path, name, sizeof(path));
+    size_t len = strlen(path);
+    if (len < 4 || Q_stricmp(path + len - 4, ".dem") != 0) {
+        Q_strlcat(path, ".dem", sizeof(path));
+    }
+
+    qhandle_t f = 0;
+    int64_t fsize = FS_OpenFile(path, &f, FS_MODE_READ);
+    if (!f || fsize <= 0) {
+        if (f) FS_CloseFile(f);
+        Com_Printf("ERROR: couldn't open demo '%s'\n", path);
+        q1_cls.demonum = -1;
+        return;
+    }
+
+    /* Read ASCII CD track line terminated by '\n' */
+    int track = 0;
+    bool neg = false;
+    bool got_nl = false;
+    for (int i = 0; i < 32; i++) {
+        char c = 0;
+        if (FS_Read(&c, 1, f) != 1) break;
+        if (c == '\n') {
+            got_nl = true;
+            break;
+        }
+        if (c == '-') neg = true;
+        else if (c >= '0' && c <= '9') track = track * 10 + (c - '0');
+    }
+    if (!got_nl) {
+        FS_CloseFile(f);
+        Com_Printf("ERROR: invalid demo header in '%s'\n", path);
+        q1_cls.demonum = -1;
+        return;
+    }
+    if (neg) track = -track;
+
+    Com_Printf("Playing demo from %s (track %d).\n", path, track);
+    Q1_CL_ClearState();
+
+    q1_cls.demofile = f;
+    q1_cls.demoplayback = true;
+    q1_cls.forcetrack = track;
+    q1_cls.state = Q1_CA_CONNECTED;
+    q1_cls.signon = 0;
+    q1_cls.timedemo = timedemo;
+    if (timedemo) {
+        q1_cls.td_startframe = (int)com_framenum;
+        q1_cls.td_lastframe = -1;
+        q1_cls.td_starttime = Sys_Milliseconds() * 0.001;
+    }
+
+    CL_Q1_SyncState(false, true, -1);
+    Q1_Menu_Close();
+    Con_Close(true);
+}
+
+void Q1_CL_RecordDemo(const char *name, const char *mapname, int track)
+{
+    if (!name || !name[0]) {
+        Com_Printf("Usage: record <demoname> [map [cdtrack]]\n");
+        return;
+    }
+
+    if (strstr(name, "..") || strchr(name, '/') || strchr(name, '\\')) {
+        Com_Printf("record: invalid demo name '%s'\n", name);
+        return;
+    }
+
+    Q1_CL_StopDemo();
+
+    if (mapname && mapname[0]) {
+        Q1_CL_Disconnect();
+        if (q1_sv.active) {
+            for (int i = 0; i < q1_svs.maxclients; i++) {
+                if (q1_svs.clients[i].active) {
+                    q1_host_client = &q1_svs.clients[i];
+                    Q1_SV_DropClient(false);
+                }
+            }
+        }
+        Q1_SV_SpawnServer(mapname);
+        if (!q1_sv.active) return;
+        Q1_CL_EstablishConnection("local");
+    }
+
+    char path[MAX_QPATH];
+    Q_snprintf(path, sizeof(path), "%s.dem", name);
+
+    qhandle_t f = 0;
+    FS_OpenFile(path, &f, FS_MODE_WRITE);
+    if (!f) {
+        Com_Printf("ERROR: couldn't open '%s' for demo recording\n", path);
+        return;
+    }
+
+    char hdr[32];
+    int n = Q_snprintf(hdr, sizeof(hdr), "%d\n", track);
+    FS_Write(hdr, (size_t)n, f);
+
+    q1_cls.demofile = f;
+    q1_cls.demorecording = true;
+    q1_cls.forcetrack = track;
+    Com_Printf("Recording demo to %s.\n", path);
+}
+
+void Q1_CL_WriteDemoMessage(const sizebuf_t *msg)
+{
+    if (!q1_cls.demorecording || !q1_cls.demofile || !msg) return;
+
+    byte hdr[16];
+    uint32_t a0 = 0, a1 = 0, a2 = 0;
+    memcpy(&a0, &q1_cl.viewangles[0], 4);
+    memcpy(&a1, &q1_cl.viewangles[1], 4);
+    memcpy(&a2, &q1_cl.viewangles[2], 4);
+    WL32(hdr + 0, (uint32_t)msg->cursize);
+    WL32(hdr + 4, a0);
+    WL32(hdr + 8, a1);
+    WL32(hdr + 12, a2);
+    FS_Write(hdr, sizeof(hdr), q1_cls.demofile);
+    if (msg->cursize > 0) {
+        FS_Write(msg->data, msg->cursize, q1_cls.demofile);
+    }
+}
+
+void Q1_CL_StopDemo(void)
+{
+    if (!q1_cls.demorecording) return;
+
+    byte end_buf[16];
+    sizebuf_t end_msg;
+    SZ_InitWrite(&end_msg, end_buf, sizeof(end_buf));
+    SZ_WriteByte(&end_msg, Q1_SVC_DISCONNECT);
+    Q1_CL_WriteDemoMessage(&end_msg);
+
+    if (q1_cls.demofile) {
+        FS_CloseFile(q1_cls.demofile);
+        q1_cls.demofile = 0;
+    }
+    q1_cls.demorecording = false;
+    Com_Printf("Completed demo.\n");
+}
+
+static int Q1_CL_GetDemoMessage(sizebuf_t *out_msg)
+{
+    if (!q1_cls.demoplayback || !q1_cls.demofile) return 0;
+
+    if (q1_cls.signon == Q1_SIGNONS) {
+        if (q1_cls.timedemo) {
+            if (q1_cls.td_lastframe == (int)com_framenum) return 0;
+            q1_cls.td_lastframe = (int)com_framenum;
+            if ((int)com_framenum == q1_cls.td_startframe + 1) {
+                q1_cls.td_starttime = Sys_Milliseconds() * 0.001;
+            }
+        } else if (q1_cl.time <= q1_cl.mtime[0]) {
+            return 0;
+        }
+    }
+
+    byte hdr[16];
+    if (FS_Read(hdr, sizeof(hdr), q1_cls.demofile) != (int)sizeof(hdr)) {
+        Q1_CL_StopPlayback();
+        Q1_CL_NextDemo();
+        return 0;
+    }
+
+    uint32_t msg_len = RL32(hdr + 0);
+    if (msg_len == 0 || msg_len > out_msg->maxsize || msg_len > Q1_MAX_MSGLEN) {
+        Com_WPrintf("Q1 demo: invalid block size %u, stopping playback\n", msg_len);
+        Q1_CL_StopPlayback();
+        return 0;
+    }
+
+    VectorCopy(q1_cl.mviewangles[0], q1_cl.mviewangles[1]);
+    q1_cl.mviewangles[0][0] = LongToFloat(RL32(hdr + 4));
+    q1_cl.mviewangles[0][1] = LongToFloat(RL32(hdr + 8));
+    q1_cl.mviewangles[0][2] = LongToFloat(RL32(hdr + 12));
+
+    SZ_Clear(out_msg);
+    byte *dst = SZ_GetSpace(out_msg, msg_len);
+    if (FS_Read(dst, msg_len, q1_cls.demofile) != (int)msg_len) {
+        Com_WPrintf("Q1 demo: truncated block (%u bytes), stopping playback\n", msg_len);
+        Q1_CL_StopPlayback();
+        return 0;
+    }
+
+    return 1;
+}
+
+/* =========================================================================
+ * Protocol 15 / 666 / 999 server message parser
+ * ========================================================================= */
+
+static void Q1_CL_ParseServerInfo(sizebuf_t *msg)
+{
+    Q1_CL_ClearState();
+
+    int proto = SZ_ReadLong(msg);
+    if (proto != Q1_PROTOCOL_NETQUAKE &&
+        proto != Q1_PROTOCOL_FITZQUAKE &&
+        proto != Q1_PROTOCOL_RMQ) {
+        Com_WPrintf("Q1_CL_ParseServerInfo: unsupported protocol %d\n", proto);
+        Q1_CL_Disconnect();
+        return;
+    }
+    q1_cl.protocol = proto;
+    q1_cl.protocol_flags = (proto == Q1_PROTOCOL_RMQ) ? (uint32_t)SZ_ReadLong(msg) : 0u;
+
+    q1_cl.maxclients = SZ_ReadByte(msg);
+    if (q1_cl.maxclients < 1 || q1_cl.maxclients > Q1_MAX_SCOREBOARD) {
+        Com_WPrintf("Q1_CL_ParseServerInfo: bad maxclients %d\n", q1_cl.maxclients);
+        Q1_CL_Disconnect();
+        return;
+    }
+    q1_cl.gametype = SZ_ReadByte(msg);
+    Q1_MSG_ReadString(msg, q1_cl.levelname, sizeof(q1_cl.levelname));
+
+    Com_Printf("\n%s\n", q1_cl.levelname);
+
+    int num_models = 1;
+    for (;;) {
+        char str[MAX_QPATH];
+        Q1_MSG_ReadString(msg, str, sizeof(str));
+        if (!str[0] || Q1_MSG_ReadBad(msg)) break;
+        if (num_models < Q1_MAX_MODELS) {
+            Q_strlcpy(q1_cl.model_names[num_models], str, sizeof(q1_cl.model_names[num_models]));
+            num_models++;
+        }
+    }
+
+    int num_sounds = 1;
+    for (;;) {
+        char str[MAX_QPATH];
+        Q1_MSG_ReadString(msg, str, sizeof(str));
+        if (!str[0] || Q1_MSG_ReadBad(msg)) break;
+        if (num_sounds < Q1_MAX_SOUNDS) {
+            Q_strlcpy(q1_cl.sound_names[num_sounds], str, sizeof(q1_cl.sound_names[num_sounds]));
+            num_sounds++;
+        }
+    }
+
+    q1_cl.loading = true;
+    Q1_CL_ReloadMapMedia();
+    q1_cl.loading = false;
+}
+
+static void Q1_CL_ParseBaseline(sizebuf_t *msg, q1_entity_state_t *out, int version)
+{
+    int bits = (version == 2) ? SZ_ReadByte(msg) : 0;
+    if (bits < 0) bits = 0;
+
+    out->modelindex = (bits & Q1_B_LARGEMODEL) ? SZ_ReadWord(msg) : SZ_ReadByte(msg);
+    out->frame      = (bits & Q1_B_LARGEFRAME) ? SZ_ReadWord(msg) : SZ_ReadByte(msg);
+    out->colormap   = SZ_ReadByte(msg);
+    out->skin       = SZ_ReadByte(msg);
+
+    for (int i = 0; i < 3; i++) {
+        out->origin[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        out->angles[i] = Q1_MSG_ReadAngle(msg, q1_cl.protocol_flags);
+    }
+
+    out->alpha = (bits & Q1_B_ALPHA) ? (byte)SZ_ReadByte(msg) : Q1_ENTALPHA_DEFAULT;
+    if (bits & Q1_B_SCALE) {
+        (void)SZ_ReadByte(msg);
+    }
+}
+
+static void Q1_CL_ParseClientdata(sizebuf_t *msg)
+{
+    uint32_t bits = (uint32_t)SZ_ReadWord(msg);
+
+    if (bits & Q1_SU_EXTEND1) bits |= ((uint32_t)SZ_ReadByte(msg) << 16);
+    if (bits & Q1_SU_EXTEND2) bits |= ((uint32_t)SZ_ReadByte(msg) << 24);
+
+    if (bits & Q1_SU_VIEWHEIGHT) {
+        q1_cl.viewheight = (float)Q1_MSG_ReadChar(msg);
+    } else {
+        q1_cl.viewheight = Q1_DEFAULT_VIEWHEIGHT;
+    }
+
+    if (bits & Q1_SU_IDEALPITCH) {
+        q1_cl.idealpitch = (float)Q1_MSG_ReadChar(msg);
+    } else {
+        q1_cl.idealpitch = 0.0f;
+    }
+
+    VectorCopy(q1_cl.mvelocity[0], q1_cl.mvelocity[1]);
+    for (int i = 0; i < 3; i++) {
+        if (bits & (Q1_SU_PUNCH1 << i)) {
+            q1_cl.punchangle[i] = (float)Q1_MSG_ReadChar(msg);
+        } else {
+            q1_cl.punchangle[i] = 0.0f;
+        }
+        if (bits & (Q1_SU_VELOCITY1 << i)) {
+            q1_cl.mvelocity[0][i] = (float)Q1_MSG_ReadChar(msg) * 16.0f;
+        } else {
+            q1_cl.mvelocity[0][i] = 0.0f;
+        }
+    }
+
+    int items = SZ_ReadLong(msg);
+    if (q1_cl.items != items) {
+        for (int i = 0; i < 32; i++) {
+            if ((items & (1 << i)) && !(q1_cl.items & (1 << i))) {
+                q1_cl.item_gettime[i] = q1_cl.time;
+            }
+        }
+        q1_cl.items = items;
+    }
+
+    q1_cl.onground = (bits & Q1_SU_ONGROUND) != 0;
+    q1_cl.inwater  = (bits & Q1_SU_INWATER) != 0;
+
+    int weaponframe = (bits & Q1_SU_WEAPONFRAME) ? SZ_ReadByte(msg) : 0;
+    int armor       = (bits & Q1_SU_ARMOR)       ? SZ_ReadByte(msg) : 0;
+    int weapon      = (bits & Q1_SU_WEAPON)      ? SZ_ReadByte(msg) : 0;
+    int health      = SZ_ReadShort(msg);
+    int ammo        = SZ_ReadByte(msg);
+    int shells      = SZ_ReadByte(msg);
+    int nails       = SZ_ReadByte(msg);
+    int rockets     = SZ_ReadByte(msg);
+    int cells       = SZ_ReadByte(msg);
+    int activewep   = SZ_ReadByte(msg);
+
+    if (bits & Q1_SU_WEAPON2)      weapon |= (SZ_ReadByte(msg) << 8);
+    if (bits & Q1_SU_ARMOR2)       armor  |= (SZ_ReadByte(msg) << 8);
+    if (bits & Q1_SU_AMMO2)        ammo   |= (SZ_ReadByte(msg) << 8);
+    if (bits & Q1_SU_SHELLS2)      shells |= (SZ_ReadByte(msg) << 8);
+    if (bits & Q1_SU_NAILS2)       nails  |= (SZ_ReadByte(msg) << 8);
+    if (bits & Q1_SU_ROCKETS2)     rockets|= (SZ_ReadByte(msg) << 8);
+    if (bits & Q1_SU_CELLS2)       cells  |= (SZ_ReadByte(msg) << 8);
+    if (bits & Q1_SU_WEAPONFRAME2) weaponframe |= (SZ_ReadByte(msg) << 8);
+    if (bits & Q1_SU_WEAPONALPHA)  (void)SZ_ReadByte(msg);
+
+    q1_cl.stats[Q1_STAT_WEAPONFRAME]  = weaponframe;
+    q1_cl.stats[Q1_STAT_ARMOR]        = armor;
+    q1_cl.stats[Q1_STAT_WEAPON]       = weapon;
+    q1_cl.stats[Q1_STAT_HEALTH]       = health;
+    q1_cl.stats[Q1_STAT_AMMO]         = ammo;
+    q1_cl.stats[Q1_STAT_SHELLS]       = shells;
+    q1_cl.stats[Q1_STAT_NAILS]        = nails;
+    q1_cl.stats[Q1_STAT_ROCKETS]      = rockets;
+    q1_cl.stats[Q1_STAT_CELLS]        = cells;
+    q1_cl.stats[Q1_STAT_ACTIVEWEAPON] = activewep;
+
+    if (weapon != q1_cl.viewmodel_index) {
+        q1_cl.viewmodel_index = weapon;
+        q1_cl.viewmodel_frame = weaponframe;
+        q1_cl.viewmodel_oldframe = weaponframe;
+        q1_cl.viewmodel_frame_time = q1_cl.time;
+    } else if (weaponframe != q1_cl.viewmodel_frame) {
+        q1_cl.viewmodel_oldframe = q1_cl.viewmodel_frame;
+        q1_cl.viewmodel_frame = weaponframe;
+        q1_cl.viewmodel_frame_time = q1_cl.time;
+    }
+}
+
+static void Q1_CL_ParseStartSoundPacket(sizebuf_t *msg)
+{
+    int field_mask = SZ_ReadByte(msg);
+    if (field_mask < 0) return;
+
+    float volume = (field_mask & Q1_SND_VOLUME) ? ((float)SZ_ReadByte(msg) / 255.0f) : 1.0f;
+    float attenuation = (field_mask & Q1_SND_ATTENUATION) ? ((float)SZ_ReadByte(msg) / 64.0f) : 1.0f;
+
+    int ent, channel;
+    if (field_mask & Q1_SND_LARGEENTITY) {
+        ent = SZ_ReadWord(msg);
+        channel = SZ_ReadByte(msg);
+    } else {
+        int ch = SZ_ReadWord(msg);
+        ent = ch >> 3;
+        channel = ch & 7;
+    }
+
+    int sound_num = (field_mask & Q1_SND_LARGESOUND) ? SZ_ReadWord(msg) : SZ_ReadByte(msg);
+
+    vec3_t pos;
+    for (int i = 0; i < 3; i++) {
+        pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+    }
+
+    if (sound_num <= 0 || sound_num >= Q1_MAX_SOUNDS) return;
+    qhandle_t sfx = q1_cl.sound_precache[sound_num];
+    if (!sfx) return;
+
+    S_StartSound(pos, ent, channel, sfx, volume, attenuation, 0.0f);
+}
+
+static void Q1_CL_ParseStaticSound(sizebuf_t *msg, int version)
+{
+    vec3_t org;
+    for (int i = 0; i < 3; i++) {
+        org[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+    }
+    int sound_num = (version == 2) ? SZ_ReadWord(msg) : SZ_ReadByte(msg);
+    float vol = (float)SZ_ReadByte(msg) / 255.0f;
+    float atten = (float)SZ_ReadByte(msg) / 64.0f;
+
+    if (sound_num <= 0 || sound_num >= Q1_MAX_SOUNDS) return;
+    if (q1_cl.num_static_sounds >= Q1_MAX_STATIC_SOUNDS) return;
+
+    q1_static_sound_t *ss = &q1_cl.static_sounds[q1_cl.num_static_sounds++];
+    VectorCopy(org, ss->origin);
+    ss->sfx = q1_cl.sound_precache[sound_num];
+    ss->vol = vol;
+    ss->atten = atten;
+    ss->next_time = 0.0;
+}
+
+static void Q1_CL_ParseUpdate(sizebuf_t *msg, uint32_t bits)
+{
+    if (q1_cls.signon == Q1_SIGNONS - 1) {
+        q1_cls.signon = Q1_SIGNONS;
+        /* Signon complete */
+        q1_cl.time = q1_cl.mtime[0];
+        q1_cl.oldtime = q1_cl.time;
+        CL_Q1_SyncState(true, q1_cls.demoplayback, (q1_cl.viewentity > 0) ? (q1_cl.viewentity - 1) : 0);
+        if (!q1_cls.demoplayback) {
+            Con_Close(true);
+            Q1_Menu_Close();
+        }
+    }
+
+    if (bits & Q1_U_MOREBITS) {
+        bits |= ((uint32_t)SZ_ReadByte(msg) << 8);
+    }
+    if (q1_cl.protocol != Q1_PROTOCOL_NETQUAKE) {
+        if (bits & Q1_U_EXTEND1) bits |= ((uint32_t)SZ_ReadByte(msg) << 16);
+        if (bits & Q1_U_EXTEND2) bits |= ((uint32_t)SZ_ReadByte(msg) << 24);
+    }
+
+    int num = (bits & Q1_U_LONGENTITY) ? SZ_ReadWord(msg) : SZ_ReadByte(msg);
+    if (num < 0 || num >= Q1_MAX_EDICTS) {
+        Com_WPrintf("Q1_CL_ParseUpdate: bad entity number %d\n", num);
+        return;
+    }
+    if (num >= q1_cl.num_entities) {
+        q1_cl.num_entities = num + 1;
+    }
+
+    q1_cl_entity_t *ent = &q1_cl.entities[num];
+    bool forcelink = (ent->msgtime != q1_cl.mtime[1]);
+    ent->msgtime = q1_cl.mtime[0];
+
+    int modelidx = (bits & Q1_U_MODEL) ? SZ_ReadByte(msg) : ent->baseline.modelindex;
+    int frame    = (bits & Q1_U_FRAME) ? SZ_ReadByte(msg) : ent->baseline.frame;
+    int colormap = (bits & Q1_U_COLORMAP) ? SZ_ReadByte(msg) : ent->baseline.colormap;
+    int skin     = (bits & Q1_U_SKIN) ? SZ_ReadByte(msg) : ent->baseline.skin;
+    int effects  = (bits & Q1_U_EFFECTS) ? SZ_ReadByte(msg) : ent->baseline.effects;
+
+    VectorCopy(ent->msg_origins[0], ent->msg_origins[1]);
+    VectorCopy(ent->msg_angles[0], ent->msg_angles[1]);
+
+    ent->msg_origins[0][0] = (bits & Q1_U_ORIGIN1) ? Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags) : ent->baseline.origin[0];
+    ent->msg_angles[0][0]  = (bits & Q1_U_ANGLE1)  ? Q1_MSG_ReadAngle(msg, q1_cl.protocol_flags) : ent->baseline.angles[0];
+    ent->msg_origins[0][1] = (bits & Q1_U_ORIGIN2) ? Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags) : ent->baseline.origin[1];
+    ent->msg_angles[0][1]  = (bits & Q1_U_ANGLE2)  ? Q1_MSG_ReadAngle(msg, q1_cl.protocol_flags) : ent->baseline.angles[1];
+    ent->msg_origins[0][2] = (bits & Q1_U_ORIGIN3) ? Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags) : ent->baseline.origin[2];
+    ent->msg_angles[0][2]  = (bits & Q1_U_ANGLE3)  ? Q1_MSG_ReadAngle(msg, q1_cl.protocol_flags) : ent->baseline.angles[2];
+
+    byte alpha = ent->baseline.alpha;
+    if (q1_cl.protocol != Q1_PROTOCOL_NETQUAKE) {
+        if (bits & Q1_U_ALPHA)      alpha = (byte)SZ_ReadByte(msg);
+        if (bits & Q1_U_SCALE)      (void)SZ_ReadByte(msg);
+        if (bits & Q1_U_FRAME2)     frame |= (SZ_ReadByte(msg) << 8);
+        if (bits & Q1_U_MODEL2)     modelidx |= (SZ_ReadByte(msg) << 8);
+        if (bits & Q1_U_LERPFINISH) (void)SZ_ReadByte(msg);
+    }
+
+    if (modelidx != ent->modelindex) {
+        forcelink = true;
+        ent->oldframe = frame;
+        ent->frame = frame;
+        ent->frame_start_time = q1_cl.time;
+        ent->frame_interval = 0.1f;
+    } else if (frame != ent->frame) {
+        ent->oldframe = ent->frame;
+        ent->frame = frame;
+        ent->frame_start_time = q1_cl.time;
+        ent->frame_interval = 0.1f;
+    }
+
+    ent->modelindex = modelidx;
+    ent->colormap   = colormap;
+    ent->skinnum    = skin;
+    ent->effects    = effects;
+    ent->alpha      = alpha;
+    ent->nolerp     = (bits & Q1_U_NOLERP) != 0;
+
+    if (forcelink) {
+        VectorCopy(ent->msg_origins[0], ent->msg_origins[1]);
+        VectorCopy(ent->msg_origins[0], ent->origin);
+        VectorCopy(ent->msg_angles[0], ent->msg_angles[1]);
+        VectorCopy(ent->msg_angles[0], ent->angles);
+        ent->forcelink = true;
+        ent->trail_valid = false;
+    }
+}
+
+static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
+{
+    int type = SZ_ReadByte(msg);
+    vec3_t pos;
+
+    switch (type) {
+    case Q1_TE_WIZSPIKE:
+        pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_RunParticleEffect(pos, vec3_origin, 20, 30);
+        if (q1_cl.sfx_wizhit) S_StartSound(pos, -1, 0, q1_cl.sfx_wizhit, 1.0f, 1.0f, 0.0f);
+        break;
+
+    case Q1_TE_KNIGHTSPIKE:
+        pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_RunParticleEffect(pos, vec3_origin, 226, 20);
+        if (q1_cl.sfx_knighthit) S_StartSound(pos, -1, 0, q1_cl.sfx_knighthit, 1.0f, 1.0f, 0.0f);
+        break;
+
+    case Q1_TE_SPIKE:
+    case Q1_TE_SUPERSPIKE: {
+        pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_RunParticleEffect(pos, vec3_origin, 0, (type == Q1_TE_SUPERSPIKE) ? 20 : 10);
+        int r = rand() % 5;
+        if (r == 0 && q1_cl.sfx_tink1) {
+            S_StartSound(pos, -1, 0, q1_cl.sfx_tink1, 1.0f, 1.0f, 0.0f);
+        } else {
+            int rr = rand() & 3;
+            qhandle_t sfx = (rr == 1) ? q1_cl.sfx_ric1 : ((rr == 2) ? q1_cl.sfx_ric2 : q1_cl.sfx_ric3);
+            if (sfx) S_StartSound(pos, -1, 0, sfx, 1.0f, 1.0f, 0.0f);
+        }
+        break;
+    }
+
+    case Q1_TE_GUNSHOT:
+        pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_RunParticleEffect(pos, vec3_origin, 0, 20);
+        break;
+
+    case Q1_TE_EXPLOSION: {
+        pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_ParticleExplosion(pos);
+        q1_dlight_t *dl = Q1_CL_AllocDlight(0);
+        if (dl) {
+            VectorCopy(pos, dl->origin);
+            dl->radius = 350.0f;
+            dl->die = q1_cl.time + 0.5;
+            dl->decay = 300.0f;
+            VectorSet(dl->color, 1.0f, 0.65f, 0.25f);
+        }
+        if (q1_cl.sfx_r_exp3) S_StartSound(pos, -1, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
+        break;
+    }
+
+    case Q1_TE_TAREXPLOSION:
+        pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_BlobExplosion(pos);
+        if (q1_cl.sfx_r_exp3) S_StartSound(pos, -1, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
+        break;
+
+    case Q1_TE_LIGHTNING1:
+        Q1_CL_ParseBeam(0, msg);
+        break;
+    case Q1_TE_LIGHTNING2:
+        Q1_CL_ParseBeam(1, msg);
+        break;
+    case Q1_TE_LIGHTNING3:
+        Q1_CL_ParseBeam(2, msg);
+        break;
+    case Q1_TE_BEAM:
+        Q1_CL_ParseBeam(1, msg);
+        break;
+
+    case Q1_TE_LAVASPLASH:
+        pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_LavaSplash(pos);
+        break;
+
+    case Q1_TE_TELEPORT:
+        pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_TeleportSplash(pos);
+        break;
+
+    case Q1_TE_EXPLOSION2: {
+        pos[0] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        int cstart = SZ_ReadByte(msg);
+        int clen   = SZ_ReadByte(msg);
+        Q1_CL_ParticleExplosion2(pos, cstart, clen);
+        q1_dlight_t *dl = Q1_CL_AllocDlight(0);
+        if (dl) {
+            VectorCopy(pos, dl->origin);
+            dl->radius = 350.0f;
+            dl->die = q1_cl.time + 0.5;
+            dl->decay = 300.0f;
+            VectorSet(dl->color, 1.0f, 0.7f, 0.3f);
+        }
+        if (q1_cl.sfx_r_exp3) S_StartSound(pos, -1, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
+        break;
+    }
+
+    default:
+        Com_DPrintf("Q1_CL_ParseTempEntity: unknown type %d\n", type);
+        break;
+    }
+}
+
+void Q1_CL_ParseServerMessage(sizebuf_t *msg)
+{
+    if (!msg) return;
+    msg->readcount = 0;
+    msg->allowunderflow = true;
+
+    for (;;) {
+        if (Q1_MSG_ReadBad(msg) || msg->readcount >= msg->cursize) {
+            break;
+        }
+
+        int cmd = SZ_ReadByte(msg);
+        if (cmd < 0) break;
+
+        if (cmd & Q1_U_SIGNAL) {
+            Q1_CL_ParseUpdate(msg, (uint32_t)(cmd & 0x7f));
+            continue;
+        }
+
+        switch (cmd) {
+        case Q1_SVC_NOP:
+            break;
+
+        case Q1_SVC_TIME:
+            q1_cl.mtime[1] = q1_cl.mtime[0];
+            q1_cl.mtime[0] = Q1_MSG_ReadFloat(msg);
+            break;
+
+        case Q1_SVC_CLIENTDATA:
+            Q1_CL_ParseClientdata(msg);
+            break;
+
+        case Q1_SVC_VERSION: {
+            int ver = SZ_ReadLong(msg);
+            if (ver == Q1_PROTOCOL_NETQUAKE ||
+                ver == Q1_PROTOCOL_FITZQUAKE ||
+                ver == Q1_PROTOCOL_RMQ) {
+                q1_cl.protocol = ver;
+            }
+            break;
+        }
+
+        case Q1_SVC_DISCONNECT:
+            if (q1_cls.demoplayback) {
+                Q1_CL_StopPlayback();
+                Q1_CL_NextDemo();
+            } else {
+                Com_Printf("Server disconnected.\n");
+                Q1_CL_Disconnect();
+            }
+            return;
+
+        case Q1_SVC_PRINT: {
+            char text[1024];
+            Q1_MSG_ReadString(msg, text, sizeof(text));
+            if (text[0] == 1) {
+                /* Talk message prefix */
+                S_StartLocalSound("misc/talk.wav");
+                Com_Printf("%s", text + 1);
+            } else if (text[0] == 2) {
+                Com_Printf("%s", text + 1);
+            } else {
+                Com_Printf("%s", text);
+            }
+            break;
+        }
+
+        case Q1_SVC_CENTERPRINT: {
+            char text[1024];
+            Q1_MSG_ReadString(msg, text, sizeof(text));
+            Q1_CL_CenterPrint(text);
+            break;
+        }
+
+        case Q1_SVC_STUFFTEXT: {
+            char text[1024];
+            Q1_MSG_ReadString(msg, text, sizeof(text));
+            Q1_CL_AddStuffText(text);
+            break;
+        }
+
+        case Q1_SVC_DAMAGE: {
+            int armor = SZ_ReadByte(msg);
+            int blood = SZ_ReadByte(msg);
+            vec3_t from;
+            for (int i = 0; i < 3; i++) {
+                from[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+            }
+            Q1_CL_ParseDamage(armor, blood, from);
+            break;
+        }
+
+        case Q1_SVC_SERVERINFO:
+            Q1_CL_ParseServerInfo(msg);
+            break;
+
+        case Q1_SVC_SETANGLE:
+            for (int i = 0; i < 3; i++) {
+                q1_cl.viewangles[i] = Q1_MSG_ReadAngle(msg, q1_cl.protocol_flags);
+            }
+            CL_Q1_SetViewAngles(q1_cl.viewangles);
+            break;
+
+        case Q1_SVC_SETVIEW:
+            q1_cl.viewentity = SZ_ReadShort(msg);
+            break;
+
+        case Q1_SVC_LIGHTSTYLE: {
+            int style = SZ_ReadByte(msg);
+            char str[64];
+            Q1_MSG_ReadString(msg, str, sizeof(str));
+            if (style >= 0 && style < Q1_MAX_LIGHTSTYLES) {
+                Q_strlcpy(q1_cl.lightstyles[style], str, sizeof(q1_cl.lightstyles[style]));
+            }
+            break;
+        }
+
+        case Q1_SVC_SOUND:
+            Q1_CL_ParseStartSoundPacket(msg);
+            break;
+
+        case Q1_SVC_STOPSOUND:
+            (void)SZ_ReadShort(msg);
+            break;
+
+        case Q1_SVC_UPDATENAME: {
+            int slot = SZ_ReadByte(msg);
+            char name[Q1_MAX_SCOREBOARDNAME];
+            Q1_MSG_ReadString(msg, name, sizeof(name));
+            if (slot >= 0 && slot < Q1_MAX_SCOREBOARD) {
+                Q_strlcpy(q1_cl.scores[slot].name, name, sizeof(q1_cl.scores[slot].name));
+            }
+            break;
+        }
+
+        case Q1_SVC_UPDATEFRAGS: {
+            int slot = SZ_ReadByte(msg);
+            int frags = SZ_ReadShort(msg);
+            if (slot >= 0 && slot < Q1_MAX_SCOREBOARD) {
+                q1_cl.scores[slot].frags = frags;
+            }
+            break;
+        }
+
+        case Q1_SVC_UPDATECOLORS: {
+            int slot = SZ_ReadByte(msg);
+            int colors = SZ_ReadByte(msg);
+            if (slot >= 0 && slot < Q1_MAX_SCOREBOARD) {
+                if (q1_cl.scores[slot].colors != colors) {
+                    q1_cl.scores[slot].colors = colors;
+                    Q1_CL_InvalidatePlayerSkin(slot);
+                }
+            }
+            break;
+        }
+
+        case Q1_SVC_PARTICLE: {
+            vec3_t org, dir;
+            for (int i = 0; i < 3; i++) org[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+            for (int i = 0; i < 3; i++) dir[i] = (float)Q1_MSG_ReadChar(msg) * (1.0f / 16.0f);
+            int count = SZ_ReadByte(msg);
+            int color = SZ_ReadByte(msg);
+            if (count == 255) {
+                Q1_CL_ParticleExplosion(org);
+            } else {
+                Q1_CL_RunParticleEffect(org, dir, color, count);
+            }
+            break;
+        }
+
+        case Q1_SVC_SPAWNBASELINE:
+        case Q1_SVC_SPAWNBASELINE2: {
+            int idx = SZ_ReadWord(msg);
+            q1_entity_state_t tmp;
+            memset(&tmp, 0, sizeof(tmp));
+            Q1_CL_ParseBaseline(msg, &tmp, (cmd == Q1_SVC_SPAWNBASELINE2) ? 2 : 1);
+            if (idx >= 0 && idx < Q1_MAX_EDICTS) {
+                q1_cl.entities[idx].baseline = tmp;
+            }
+            break;
+        }
+
+        case Q1_SVC_SPAWNSTATIC:
+        case Q1_SVC_SPAWNSTATIC2: {
+            q1_entity_state_t st;
+            memset(&st, 0, sizeof(st));
+            Q1_CL_ParseBaseline(msg, &st, (cmd == Q1_SVC_SPAWNSTATIC2) ? 2 : 1);
+            if (q1_cl.num_static_entities < Q1_MAX_STATIC_ENTITIES) {
+                q1_cl_entity_t *se = &q1_cl.static_entities[q1_cl.num_static_entities++];
+                memset(se, 0, sizeof(*se));
+                se->baseline = st;
+                VectorCopy(st.origin, se->origin);
+                VectorCopy(st.angles, se->angles);
+                se->modelindex = st.modelindex;
+                se->frame = st.frame;
+                se->oldframe = st.frame;
+                se->colormap = st.colormap;
+                se->skinnum = st.skin;
+                se->alpha = st.alpha;
+            }
+            break;
+        }
+
+        case Q1_SVC_TEMP_ENTITY:
+            Q1_CL_ParseTempEntity(msg);
+            break;
+
+        case Q1_SVC_SETPAUSE:
+            q1_cl.paused = (SZ_ReadByte(msg) != 0);
+            break;
+
+        case Q1_SVC_SIGNONNUM: {
+            int num = SZ_ReadByte(msg);
+            if (num <= q1_cls.signon) {
+                Com_WPrintf("Q1_CL_ParseServerMessage: received signon %d when at %d\n", num, q1_cls.signon);
+                return;
+            }
+            q1_cls.signon = num;
+            if (!q1_cls.demoplayback) {
+                if (num == 1) {
+                    SZ_WriteByte(&q1_cls.message, Q1_CLC_STRINGCMD);
+                    SZ_WriteString(&q1_cls.message, "prespawn");
+                } else if (num == 2) {
+                    cvar_t *name_cvar = Cvar_FindVar("_cl_name");
+                    cvar_t *color_cvar = Cvar_FindVar("_cl_color");
+                    char cmdbuf[128];
+                    Q_snprintf(cmdbuf, sizeof(cmdbuf), "name \"%s\"\n",
+                               (name_cvar && name_cvar->string[0]) ? name_cvar->string : "player");
+                    SZ_WriteByte(&q1_cls.message, Q1_CLC_STRINGCMD);
+                    SZ_WriteString(&q1_cls.message, cmdbuf);
+
+                    int col = color_cvar ? color_cvar->integer : 0;
+                    Q_snprintf(cmdbuf, sizeof(cmdbuf), "color %d %d\n", (col >> 4) & 15, col & 15);
+                    SZ_WriteByte(&q1_cls.message, Q1_CLC_STRINGCMD);
+                    SZ_WriteString(&q1_cls.message, cmdbuf);
+
+                    Q_snprintf(cmdbuf, sizeof(cmdbuf), "spawn %s", q1_cls.spawnparms);
+                    SZ_WriteByte(&q1_cls.message, Q1_CLC_STRINGCMD);
+                    SZ_WriteString(&q1_cls.message, cmdbuf);
+                } else if (num == 3) {
+                    SZ_WriteByte(&q1_cls.message, Q1_CLC_STRINGCMD);
+                    SZ_WriteString(&q1_cls.message, "begin");
+                }
+            }
+            break;
+        }
+
+        case Q1_SVC_KILLEDMONSTER:
+            q1_cl.stats[Q1_STAT_MONSTERS]++;
+            break;
+
+        case Q1_SVC_FOUNDSECRET:
+            q1_cl.stats[Q1_STAT_SECRETS]++;
+            break;
+
+        case Q1_SVC_UPDATESTAT: {
+            int stat = SZ_ReadByte(msg);
+            int val = SZ_ReadLong(msg);
+            if (stat >= 0 && stat < Q1_MAX_CL_STATS) {
+                q1_cl.stats[stat] = val;
+            }
+            break;
+        }
+
+        case Q1_SVC_SPAWNSTATICSOUND:
+            Q1_CL_ParseStaticSound(msg, 1);
+            break;
+
+        case Q1_SVC_SPAWNSTATICSOUND2:
+            Q1_CL_ParseStaticSound(msg, 2);
+            break;
+
+        case Q1_SVC_CDTRACK:
+            q1_cl.cdtrack = SZ_ReadByte(msg);
+            q1_cl.looptrack = SZ_ReadByte(msg);
+            break;
+
+        case Q1_SVC_INTERMISSION:
+            q1_cl.intermission = 1;
+            q1_cl.completed_time = q1_cl.time;
+            break;
+
+        case Q1_SVC_FINALE: {
+            q1_cl.intermission = 2;
+            q1_cl.completed_time = q1_cl.time;
+            char text[1024];
+            Q1_MSG_ReadString(msg, text, sizeof(text));
+            Q1_CL_CenterPrint(text);
+            break;
+        }
+
+        case Q1_SVC_CUTSCENE: {
+            q1_cl.intermission = 3;
+            q1_cl.completed_time = q1_cl.time;
+            char text[1024];
+            Q1_MSG_ReadString(msg, text, sizeof(text));
+            Q1_CL_CenterPrint(text);
+            break;
+        }
+
+        case Q1_SVC_SELLSCREEN:
+            Cbuf_AddText(&cmd_buffer, "help\n");
+            break;
+
+        case Q1_SVC_BF:
+            Q1_CL_AddBonusFlash();
+            break;
+
+        case Q1_SVC_SKYBOX: {
+            char skyname[64];
+            Q1_MSG_ReadString(msg, skyname, sizeof(skyname));
+            if (skyname[0]) {
+                R_SetSky(skyname, 0.0f, false, vec3_origin);
+            }
+            break;
+        }
+
+        case Q1_SVC_FOG:
+            (void)SZ_ReadByte(msg);
+            (void)SZ_ReadByte(msg);
+            (void)SZ_ReadByte(msg);
+            (void)SZ_ReadByte(msg);
+            (void)SZ_ReadShort(msg);
+            break;
+
+        default:
+            Com_WPrintf("Q1_CL_ParseServerMessage: illegible server message %d at %u/%u\n",
+                        cmd, msg->readcount, msg->cursize);
+            return;
+        }
+    }
+}
+
+int Q1_CL_ReadFromServer(void)
+{
+    static byte msg_buf[Q1_MAX_MSGLEN];
+    sizebuf_t msg;
+    SZ_InitWrite(&msg, msg_buf, sizeof(msg_buf));
+
+    int ret;
+    do {
+        if (q1_cls.demoplayback) {
+            ret = Q1_CL_GetDemoMessage(&msg);
+        } else if (q1_cls.netcon) {
+            ret = Q1_NET_GetMessage(q1_cls.netcon, &msg);
+            if (ret > 0 && q1_cls.demorecording) {
+                Q1_CL_WriteDemoMessage(&msg);
+            }
+        } else {
+            ret = 0;
+        }
+
+        if (ret == -1) {
+            Com_Printf("Q1_CL_ReadFromServer: lost connection to server\n");
+            Q1_CL_Disconnect();
+            return -1;
+        }
+        if (ret == 0) break;
+
+        q1_cl.last_received_message = Sys_Milliseconds() * 0.001;
+        Q1_CL_ParseServerMessage(&msg);
+    } while (ret && q1_cls.state == Q1_CA_CONNECTED);
+
+    return 0;
+}

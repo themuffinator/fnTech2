@@ -43,6 +43,7 @@ release) and draws architectural and UX inspiration from
 
 | Game / edition | Startup profile | Status |
 | --- | --- | --- |
+| Quake (retail `id1` + mission packs `hipnotic`, `rogue` & QuakeC mods) | `q1` (`quake`, `quake1`, `id1`) | **Playable (Win64 x64 / Win32 x86)** — 64-bit-safe QuakeC v6 VM (`progs.dat`), `id1`/`hipnotic`/`rogue` on OpenGL & Vulkan, live GL ↔ VK switching, `.dem` playback/recording, `.sav`, UDP Protocol `15`, and bidirectional Protocol `15` + `.sav` interop with `QuakeSpasm-Spiked` live-verified; direct 1997 `Winquake.exe` desktop interop & full campaign playthroughs open ([Games Guide](docs/GAMES.md#quake-q1)). |
 | Quake II (retail `3.05`–`3.20` / `3.21` + mission packs `xatrix`, `rogue`, `ctf`) | `q2` (`quake2`) | **Playable (Win32 x86)** — retail `3.20` `baseq2`, `xatrix`, `rogue`, `ctf` on OpenGL & Vulkan, retail classic saves, demos `26`–`34`, and bidirectional Protocol `34` interop with retail `quake2.exe` live-verified; standalone `3.05`–`3.19` DLLs & full campaign playthroughs open ([Games Guide](docs/GAMES.md#quake-ii-q2)). |
 | Quake II Demo (all official shareware / demo releases, `3.05`–`3.20`) | `q2-demo` (`q2demo`) | **Playable on `3.20` demo subset (Win32 x86)** — `auto` marker detection, OpenGL & Vulkan, classic saves, protocols `26`–`34` demos, and pre-3.20 root-dir `gamex86.dll` fallback verified; standalone `3.05`–`3.20` shareware installer probes open ([Games Guide](docs/GAMES.md#quake-ii-demo-q2-demo)). |
 | Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`) | **Supported (Win32 x86)** — all four `q2-test` gates `PASS` against October 1997 `E:\Games\Q2TEST` (`demo1`–`demo3` on OpenGL & Vulkan, isolated API v1 proxy, classic saves + Oct 1997 `save0`, Protocol `25` demo) ([Games Guide](docs/GAMES.md#quake-ii-test-q2-test)). |
@@ -68,9 +69,9 @@ Inherited from `q2repro` / `Q2PRO` / `q2proto` and expanding toward the
 fnTech3 unified feature set:
 
 - **Immutable startup game profiles & native launcher** — one engine for
-  multiple id Tech 2 titles (`q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`,
-  `tfol`, `aqtion`, `dday`), plus the standalone SDL3 + Dear ImGui
-  `fntech2-launcher`
+  multiple id Tech 2 titles (`q1`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+  `gravitybone`, `tfol`, `aqtion`, `dday`), plus the standalone SDL3 + Dear
+  ImGui `fntech2-launcher`
   for read-only Steam/GOG/Xbox/local installation discovery. Select a profile
   once at startup via `+set com_gameProfile <key>` (or deterministic
   archive-marker auto-detection) before the filesystem, network, or game
@@ -111,6 +112,9 @@ folder (`basedir`), and isolated writable folder (`homedir`).
 ### Starting the client (windowed)
 
 ```powershell
+# Quake 1 retail (Windows x64 or x86 build; add -hipnotic or -rogue for mission packs)
+.\fntech2.exe +set com_gameProfile q1 +set basedir "<Quake 1 folder>" +set homedir ".\.tmp\q1-home" +set vid_fullscreen 0
+
 # Quake II Rerelease (Windows x64 build)
 .\fntech2.exe +set com_gameProfile q2re +set basedir "C:\Program Files (x86)\Steam\steamapps\common\Quake 2\rerelease" +set homedir ".\.tmp\q2re-home" +set vid_fullscreen 0
 
@@ -160,7 +164,7 @@ record.
   launching profiles with `fntech2-launcher`.
 - [Getting Started](docs/GETTING_STARTED.md) — launching profiles, home
   folders, console basics, and dedicated servers.
-- [Games Guide](docs/GAMES.md) — `q2`, `q2-demo`, `q2-test`, `q2re`,
+- [Games Guide](docs/GAMES.md) — `q1`, `q2`, `q2-demo`, `q2-test`, `q2re`,
   `gravitybone`, `tfol`, `aqtion`, and `dday` requirements, architecture
   boundaries, and current status.
 

@@ -1,0 +1,383 @@
+/*
+===========================================================================
+Copyright (C) 1996-1997 Id Software, Inc.
+Copyright (C) 2026 fnTech2 contributors
+
+This file is part of fnTech2.
+
+fnTech2 is free software; you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2 of the License, or (at your option) any later
+version.
+===========================================================================
+*/
+
+#include "q1/q1_server.h"
+#include "common/common.h"
+#include "common/cvar.h"
+#include "common/files.h"
+#include "common/zone.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define Q1_SAVEGAME_VERSION     5
+#define Q1_SAVEGAME_COMMENT_LEN 39
+
+static bool Q1_BuildSavePath(const char *name, char *out, size_t out_size)
+{
+    if (!name || !name[0]) {
+        return false;
+    }
+    if (strstr(name, "..") || strchr(name, '/') || strchr(name, '\\') || strchr(name, ':')) {
+        Com_WPrintf("Q1 save: invalid save name '%s' (relative paths not allowed)\n", name);
+        return false;
+    }
+    Q_strlcpy(out, name, out_size);
+    COM_DefaultExtension(out, ".sav", out_size);
+    return true;
+}
+
+static void Q1_MakeSaveComment(char out[Q1_SAVEGAME_COMMENT_LEN + 1])
+{
+    memset(out, ' ', Q1_SAVEGAME_COMMENT_LEN);
+    out[Q1_SAVEGAME_COMMENT_LEN] = '\0';
+
+    const char *level_title = q1_sv.name;
+    if (q1_sv.edicts && q1_pr.progs) {
+        const char *msg = Q1_PR_GetString(Q1_EDICT_NUM(0)->v.message);
+        if (msg && msg[0]) {
+            level_title = msg;
+        }
+    }
+
+    size_t tlen = strlen(level_title);
+    if (tlen > 21) tlen = 21;
+    memcpy(out, level_title, tlen);
+
+    int killed = q1_pr.global_struct ? (int)q1_pr.global_struct->killed_monsters : 0;
+    int total  = q1_pr.global_struct ? (int)q1_pr.global_struct->total_monsters : 0;
+    char kills[32];
+    Q_snprintf(kills, sizeof(kills), "kills:%3i/%3i", killed, total);
+    size_t klen = strlen(kills);
+    if (22 + klen <= Q1_SAVEGAME_COMMENT_LEN) {
+        memcpy(out + 22, kills, klen);
+    }
+
+    // Retail Quake 1 replaces spaces with underscores so fscanf("%s") reads comment in one token
+    for (int i = 0; i < Q1_SAVEGAME_COMMENT_LEN; i++) {
+        if (out[i] == ' ' || out[i] == '\t' || out[i] == '\r' || out[i] == '\n') {
+            out[i] = '_';
+        }
+    }
+    out[Q1_SAVEGAME_COMMENT_LEN] = '\0';
+}
+
+bool Q1_SV_ReadSaveComment(const char *name, char out_comment[40])
+{
+    char path[MAX_QPATH];
+    if (!Q1_BuildSavePath(name, path, sizeof(path))) {
+        return false;
+    }
+
+    byte *raw = NULL;
+    int len = FS_LoadFileEx(path, (void **)&raw, FS_TYPE_REAL | FS_PATH_GAME, TAG_GENERAL);
+    if (!raw || len <= 0) {
+        if (raw) FS_FreeFile(raw);
+        return false;
+    }
+
+    const char *p = (const char *)raw;
+    const char *end = p + len;
+    int ver = (int)strtol(p, (char **)&p, 10);
+    if (ver != Q1_SAVEGAME_VERSION) {
+        FS_FreeFile(raw);
+        return false;
+    }
+
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    size_t i = 0;
+    while (p < end && i < Q1_SAVEGAME_COMMENT_LEN &&
+           *p != '\r' && *p != '\n' && *p != '\0') {
+        out_comment[i++] = (*p == '_') ? ' ' : *p;
+        p++;
+    }
+    out_comment[i] = '\0';
+
+    FS_FreeFile(raw);
+    return i > 0;
+}
+
+bool Q1_SV_SaveGame(const char *name)
+{
+    if (!q1_sv.active || !q1_pr.progs) {
+        Com_Printf("Can't save: not playing a local Quake 1 game.\n");
+        return false;
+    }
+    if (q1_svs.maxclients != 1) {
+        Com_Printf("Can't save multiplayer games.\n");
+        return false;
+    }
+    if (q1_svs.clients && q1_svs.clients[0].active &&
+        q1_svs.clients[0].edict && q1_svs.clients[0].edict->v.health <= 0.0f) {
+        Com_Printf("Can't savegame with a dead player.\n");
+        return false;
+    }
+
+    char path[MAX_QPATH];
+    if (!Q1_BuildSavePath(name, path, sizeof(path))) {
+        return false;
+    }
+
+    qhandle_t f = 0;
+    int64_t ret = FS_OpenFile(path, &f, FS_MODE_WRITE);
+    if (ret < 0 || !f) {
+        Com_EPrintf("ERROR: couldn't open %s for writing.\n", path);
+        return false;
+    }
+
+    char comment[Q1_SAVEGAME_COMMENT_LEN + 1];
+    Q1_MakeSaveComment(comment);
+
+    FS_FPrintf(f, "%i\n", Q1_SAVEGAME_VERSION);
+    FS_FPrintf(f, "%s\n", comment);
+
+    for (int i = 0; i < Q1_NUM_SPAWN_PARMS; i++) {
+        float p = q1_svs.clients ? q1_svs.clients[0].spawn_parms[i] : 0.0f;
+        FS_FPrintf(f, "%f\n", p);
+    }
+
+    float cur_skill = q1_skill ? q1_skill->value : 1.0f;
+    FS_FPrintf(f, "%d\n", (int)cur_skill);
+    FS_FPrintf(f, "%s\n", q1_sv.name);
+    FS_FPrintf(f, "%f\n", (float)q1_sv.time);
+
+    for (int i = 0; i < Q1_MAX_LIGHTSTYLES; i++) {
+        if (q1_sv.lightstyles[i][0]) {
+            FS_FPrintf(f, "%s\n", q1_sv.lightstyles[i]);
+        } else {
+            FS_FPrintf(f, "m\n");
+        }
+    }
+
+    Q1_ED_WriteGlobals(f);
+    for (int i = 0; i < q1_sv.num_edicts; i++) {
+        Q1_ED_Write(f, Q1_EDICT_NUM(i));
+    }
+
+    FS_CloseFile(f);
+    Com_Printf("Saved Quake 1 game to %s.\n", path);
+    return true;
+}
+
+static bool Q1_ReadSaveLine(const char **cursor, const char *end, char *out, size_t out_size)
+{
+    const char *p = *cursor;
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) {
+        p++;
+    }
+    if (p >= end) {
+        return false;
+    }
+    size_t n = 0;
+    while (p < end && *p != '\r' && *p != '\n' && *p != '\0') {
+        if (n + 1 < out_size) {
+            out[n++] = *p;
+        }
+        p++;
+    }
+    out[n] = '\0';
+    while (p < end && (*p == '\r' || *p == '\n')) {
+        p++;
+    }
+    *cursor = p;
+    return true;
+}
+
+bool Q1_SV_LoadGame(const char *name)
+{
+    char path[MAX_QPATH];
+    if (!Q1_BuildSavePath(name, path, sizeof(path))) {
+        return false;
+    }
+
+    byte *raw = NULL;
+    int len = FS_LoadFileEx(path, (void **)&raw, FS_TYPE_REAL | FS_PATH_GAME, TAG_GENERAL);
+    if (!raw || len <= 0) {
+        if (raw) FS_FreeFile(raw);
+        // Also try FS_LoadFile across search paths (e.g., fixture tests)
+        len = FS_LoadFile(path, (void **)&raw);
+        if (!raw || len <= 0) {
+            if (raw) FS_FreeFile(raw);
+            Com_Printf("ERROR: couldn't open %s.\n", path);
+            return false;
+        }
+    }
+
+    // Make NUL-terminated copy so QuakeC parser is always safe
+    char *text = Z_Malloc((size_t)len + 1);
+    memcpy(text, raw, (size_t)len);
+    text[len] = '\0';
+    FS_FreeFile(raw);
+
+    const char *p = text;
+    const char *end = text + len;
+    char line[512];
+
+    if (!Q1_ReadSaveLine(&p, end, line, sizeof(line))) {
+        Com_EPrintf("Q1_SV_LoadGame: empty save file %s\n", path);
+        Z_Free(text);
+        return false;
+    }
+    int version = atoi(line);
+    if (version != Q1_SAVEGAME_VERSION) {
+        Com_EPrintf("Q1_SV_LoadGame: savegame %s is version %d, expected %d\n",
+                    path, version, Q1_SAVEGAME_VERSION);
+        Z_Free(text);
+        return false;
+    }
+
+    // Comment
+    if (!Q1_ReadSaveLine(&p, end, line, sizeof(line))) {
+        Com_EPrintf("Q1_SV_LoadGame: truncated comment in %s\n", path);
+        Z_Free(text);
+        return false;
+    }
+
+    // Spawn parms (16 floats)
+    float spawn_parms[Q1_NUM_SPAWN_PARMS];
+    for (int i = 0; i < Q1_NUM_SPAWN_PARMS; i++) {
+        if (!Q1_ReadSaveLine(&p, end, line, sizeof(line))) {
+            Com_EPrintf("Q1_SV_LoadGame: truncated spawn_parms in %s\n", path);
+            Z_Free(text);
+            return false;
+        }
+        spawn_parms[i] = (float)atof(line);
+    }
+
+    // Skill
+    if (!Q1_ReadSaveLine(&p, end, line, sizeof(line))) {
+        Com_EPrintf("Q1_SV_LoadGame: truncated skill in %s\n", path);
+        Z_Free(text);
+        return false;
+    }
+    float tfloat = (float)atof(line);
+    if (q1_skill) {
+        Cvar_SetByVar(q1_skill, va("%d", (int)(tfloat + 0.1f)), FROM_CODE);
+    }
+
+    // Map name
+    char mapname[64];
+    if (!Q1_ReadSaveLine(&p, end, mapname, sizeof(mapname)) || !mapname[0] ||
+        strstr(mapname, "..") || strchr(mapname, '/') || strchr(mapname, '\\')) {
+        Com_EPrintf("Q1_SV_LoadGame: invalid mapname in %s\n", path);
+        Z_Free(text);
+        return false;
+    }
+
+    // Time
+    if (!Q1_ReadSaveLine(&p, end, line, sizeof(line))) {
+        Com_EPrintf("Q1_SV_LoadGame: truncated time in %s\n", path);
+        Z_Free(text);
+        return false;
+    }
+    float savetime = (float)atof(line);
+
+    // 64 lightstyles
+    char lightstyles[Q1_MAX_LIGHTSTYLES][64];
+    for (int i = 0; i < Q1_MAX_LIGHTSTYLES; i++) {
+        if (!Q1_ReadSaveLine(&p, end, lightstyles[i], sizeof(lightstyles[i]))) {
+            Com_EPrintf("Q1_SV_LoadGame: truncated lightstyles in %s\n", path);
+            Z_Free(text);
+            return false;
+        }
+    }
+
+    // Verify we have a globals block before tearing down current server
+    while (p < end && (unsigned char)*p <= ' ') p++;
+    if (p >= end || *p != '{') {
+        Com_EPrintf("Q1_SV_LoadGame: missing globals block in %s\n", path);
+        Z_Free(text);
+        return false;
+    }
+
+    // Force single-player mode and spawn the target map cleanly
+    if (q1_deathmatch) Cvar_SetByVar(q1_deathmatch, "0", FROM_CODE);
+    if (q1_coop)       Cvar_SetByVar(q1_coop, "0", FROM_CODE);
+    q1_svs.maxclients = 1;
+
+    if (!Q1_SV_SpawnServer(mapname)) {
+        Com_EPrintf("Q1_SV_LoadGame: couldn't spawn map '%s'\n", mapname);
+        Z_Free(text);
+        return false;
+    }
+
+    q1_sv.paused = true;
+    q1_sv.loadgame = true;
+
+    for (int i = 0; i < Q1_MAX_LIGHTSTYLES; i++) {
+        Q_strlcpy(q1_sv.lightstyles[i], lightstyles[i], sizeof(q1_sv.lightstyles[i]));
+    }
+
+    // Parse globals block (skip opening '{')
+    p++;
+    p = Q1_ED_ParseGlobals(p);
+
+    // Parse edict blocks
+    int entnum = 0;
+    while (p && p < end) {
+        while (p < end) {
+            while (p < end && (unsigned char)*p <= ' ') p++;
+            if (p + 1 < end && p[0] == '/' && p[1] == '*') {
+                p += 2;
+                while (p + 1 < end && !(p[0] == '*' && p[1] == '/')) p++;
+                if (p + 1 < end) p += 2;
+                else p = end;
+                continue;
+            }
+            if (p + 1 < end && p[0] == '/' && p[1] == '/') {
+                while (p < end && *p != '\n') p++;
+                continue;
+            }
+            break;
+        }
+        if (p >= end || *p == '\0') break;
+        if (*p != '{') {
+            Com_EPrintf("Q1_SV_LoadGame: expected '{' for edict %d in %s\n", entnum, path);
+            Z_Free(text);
+            return false;
+        }
+        p++;
+
+        if (entnum >= q1_sv.max_edicts) {
+            Com_EPrintf("Q1_SV_LoadGame: too many edicts in %s\n", path);
+            Z_Free(text);
+            return false;
+        }
+
+        q1_edict_t *ent = Q1_EDICT_NUM(entnum);
+        memset(&ent->v, 0, (size_t)q1_pr.progs->entityfields * 4);
+        ent->free = false;
+        p = Q1_ED_ParseEdict(p, ent);
+
+        if (!ent->free) {
+            Q1_SV_LinkEdict(ent, false);
+        }
+        entnum++;
+    }
+
+    q1_sv.num_edicts = max(entnum, q1_svs.maxclients + 1);
+    q1_sv.time = savetime;
+
+    for (int i = 0; i < Q1_NUM_SPAWN_PARMS; i++) {
+        q1_svs.clients[0].spawn_parms[i] = spawn_parms[i];
+    }
+    q1_svs.serverflags = (int)q1_pr.global_struct->serverflags;
+
+    Z_Free(text);
+    Com_Printf("Loaded Quake 1 savegame %s (map=%s, time=%.2f, edicts=%d).\n",
+               path, mapname, savetime, q1_sv.num_edicts);
+    return true;
+}

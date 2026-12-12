@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "server.h"
 #include "common/game_profile.h"
 #include "common/intreadwrite.h"
+#include "q1/q1_server.h"
 #include "client/input.h"
 #if USE_CLIENT
 #include "refresh/refresh.h"
@@ -1984,6 +1985,17 @@ Returns amount of extra frametime available for sleeping on IO.
 */
 unsigned SV_Frame(unsigned msec)
 {
+    if (Com_GameIsQ1()) {
+        if (COM_DEDICATED) {
+            Cbuf_Execute(&cmd_buffer);
+        }
+        unsigned rem = Q1_SV_Frame(msec);
+        if (COM_DEDICATED) {
+            Cbuf_Frame(&cmd_buffer);
+        }
+        return rem;
+    }
+
 #if USE_CLIENT
     time_before_game = time_after_game = 0;
 #endif
@@ -2232,6 +2244,12 @@ Only called at quake2.exe startup, not for each game
 */
 void SV_Init(void)
 {
+    if (Com_GameIsQ1()) {
+        Q1_SV_Init();
+        sv_registered = true;
+        return;
+    }
+
     SV_InitOperatorCommands();
 
     SV_MvdRegister();
@@ -2449,6 +2467,14 @@ void SV_Shutdown(const char *finalmsg, error_type_t type)
 {
     if (!sv_registered)
         return;
+
+    if (Com_GameIsQ1()) {
+        Q1_SV_Shutdown(type == ERR_FATAL);
+        if (type == ERR_FATAL) {
+            sv_registered = false;
+        }
+        return;
+    }
 
     R_ClearDebugLines();    // for local system
 

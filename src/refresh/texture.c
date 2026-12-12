@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "common/game_profile.h"
 #include "common/prompt.h"
 #include "renderer/dof_params.h"
 
@@ -2143,7 +2144,9 @@ void GL_InitImages(void)
     GL_InitCubemaps();
 
 #if USE_DEBUG
-    r_charset = R_RegisterFont("conchars");
+    if (!Com_GameIsQ1()) {
+        r_charset = R_RegisterFont("conchars");
+    }
 #endif
 
     GL_ShowErrors(__func__);

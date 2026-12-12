@@ -15,6 +15,11 @@ fnTech2 is built on a GPL-2.0-or-later id Tech 2 engine lineage:
   [`17cdce41baa1032dee9e79cfe2f110a90f7b13e8`](https://github.com/res2k/q2proto/commit/17cdce41baa1032dee9e79cfe2f110a90f7b13e8).
 - [Q2PRO](https://github.com/skullernet/q2pro), by Andrey "skuller" Nazarov and
   contributors, is the upstream engine foundation of `q2repro`.
+- id Software's [Quake source release](https://github.com/id-Software/Quake)
+  (GPL-2.0-or-later) is the reference specification for fnTech2's Quake 1 (`q1`)
+  asset, WAD2/BSP29/MDL/SPR, QuakeC v6 VM (`progs.dat`), hull physics,
+  NetQuake Protocol `15`, `.dem`, and `.sav` compatibility subsystem
+  (`inc/q1/`, `src/q1/`).
 - id Software's [Quake II source release](https://github.com/id-Software/Quake-2)
   (GPL-2.0-or-later) is the original id Tech 2 engine foundation.
 

@@ -1,0 +1,1109 @@
+/*
+===========================================================================
+Copyright (C) 1996-1997 Id Software, Inc.
+Copyright (C) 2026 fnTech2 contributors
+
+This file is part of fnTech2.
+
+fnTech2 is free software; you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2 of the License, or (at your option) any later
+version.
+===========================================================================
+*/
+
+#include "q1/q1_net.h"
+#include "common/common.h"
+#include "common/intreadwrite.h"
+#include "common/zone.h"
+#include "system/system.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+typedef SOCKET q1_os_sock_t;
+#define Q1_INVALID_SOCK ((intptr_t)INVALID_SOCKET)
+#define Q1_TO_OS_SOCK(s) ((SOCKET)(s))
+#define Q1_CLOSE_SOCK(s) closesocket((SOCKET)(s))
+#else
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/types.h>
+#include <unistd.h>
+typedef int q1_os_sock_t;
+#define Q1_INVALID_SOCK ((intptr_t)-1)
+#define Q1_TO_OS_SOCK(s) ((int)(s))
+#define Q1_CLOSE_SOCK(s) close((int)(s))
+#endif
+
+#define Q1_MAX_QSOCKETS         64
+#define Q1_LOOP_BUF_CAPACITY    (Q1_MAX_MSGLEN * 4)
+#define Q1_LOOP_HDR_SIZE        5
+
+static q1_qsocket_t  q1_sockets[Q1_MAX_QSOCKETS];
+static q1_qsocket_t *q1_loop_pending_server;
+static intptr_t      q1_udp_accept_sock = Q1_INVALID_SOCK;
+static bool          q1_udp_listening;
+static int           q1_udp_listen_port = Q1_DEFAULT_PORT;
+static bool          q1_net_initialized;
+#ifdef _WIN32
+static bool          q1_wsa_started;
+#endif
+
+static inline uint32_t Q1_ReadBE32(const byte *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
+}
+
+static inline void Q1_WriteBE32(byte *p, uint32_t v)
+{
+    p[0] = (byte)((v >> 24) & 0xffu);
+    p[1] = (byte)((v >> 16) & 0xffu);
+    p[2] = (byte)((v >> 8)  & 0xffu);
+    p[3] = (byte)(v & 0xffu);
+}
+
+static inline uint32_t Q1_FloatToU32(float f)
+{
+    uint32_t u = 0;
+    memcpy(&u, &f, sizeof(u));
+    return u;
+}
+
+static double Q1_NET_Time(void)
+{
+    return (double)Sys_Milliseconds() * 0.001;
+}
+
+static bool Q1_NET_WouldBlock(void)
+{
+#ifdef _WIN32
+    int err = WSAGetLastError();
+    return err == WSAEWOULDBLOCK || err == WSAECONNRESET || err == WSAEMSGSIZE;
+#else
+    return errno == EWOULDBLOCK || errno == EAGAIN || errno == EINTR || errno == ECONNREFUSED;
+#endif
+}
+
+static bool Q1_NET_SetNonBlocking(q1_os_sock_t fd)
+{
+#ifdef _WIN32
+    u_long mode = 1;
+    return ioctlsocket(fd, FIONBIO, &mode) == 0;
+#else
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return false;
+    return fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+#endif
+}
+
+static intptr_t Q1_NET_OpenUDPSocket(int port)
+{
+    q1_os_sock_t fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+#ifdef _WIN32
+    if (fd == INVALID_SOCKET) return Q1_INVALID_SOCK;
+#else
+    if (fd < 0) return Q1_INVALID_SOCK;
+#endif
+
+    if (!Q1_NET_SetNonBlocking(fd)) {
+        Q1_CLOSE_SOCK(fd);
+        return Q1_INVALID_SOCK;
+    }
+
+    int opt = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
+
+    int rcvbuf = 262144;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, (const char *)&rcvbuf, sizeof(rcvbuf));
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, (const char *)&rcvbuf, sizeof(rcvbuf));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons((uint16_t)port);
+
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        Q1_CLOSE_SOCK(fd);
+        return Q1_INVALID_SOCK;
+    }
+
+    return (intptr_t)fd;
+}
+
+static uint16_t Q1_NET_GetLocalPort(intptr_t sock_fd)
+{
+    if (sock_fd == Q1_INVALID_SOCK) return 0;
+    struct sockaddr_in addr;
+    socklen_t addrlen = sizeof(addr);
+    memset(&addr, 0, sizeof(addr));
+    if (getsockname(Q1_TO_OS_SOCK(sock_fd), (struct sockaddr *)&addr, &addrlen) != 0) {
+        return 0;
+    }
+    return ntohs(addr.sin_port);
+}
+
+static void Q1_NET_SockaddrToNetadr(const struct sockaddr_in *sa, netadr_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->type = NA_IP;
+    out->ip.u32[0] = sa->sin_addr.s_addr;
+    out->port = sa->sin_port;
+}
+
+static void Q1_NET_NetadrToSockaddr(const netadr_t *adr, struct sockaddr_in *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->sin_family = AF_INET;
+    out->sin_addr.s_addr = adr->ip.u32[0];
+    out->sin_port = adr->port;
+}
+
+static bool Q1_NET_AddrEqual(const netadr_t *a, const netadr_t *b)
+{
+    return a->type == NA_IP && b->type == NA_IP &&
+           a->ip.u32[0] == b->ip.u32[0] && a->port == b->port;
+}
+
+static bool Q1_NET_AddrSameHost(const netadr_t *a, const netadr_t *b)
+{
+    return a->type == NA_IP && b->type == NA_IP &&
+           a->ip.u32[0] == b->ip.u32[0];
+}
+
+static void Q1_NET_FormatAddr(const netadr_t *adr, char *out, size_t out_size)
+{
+    if (!out || out_size == 0) return;
+    if (adr->type != NA_IP) {
+        Q_strlcpy(out, "unknown", out_size);
+        return;
+    }
+    const byte *ip = adr->ip.u8;
+    uint16_t port = ntohs(adr->port);
+    Q_snprintf(out, out_size, "%u.%u.%u.%u:%u",
+               (unsigned)ip[0], (unsigned)ip[1], (unsigned)ip[2], (unsigned)ip[3],
+               (unsigned)port);
+}
+
+static q1_qsocket_t *Q1_NET_AllocSocket(void)
+{
+    for (int i = 0; i < Q1_MAX_QSOCKETS; i++) {
+        if (!q1_sockets[i].in_use) {
+            q1_qsocket_t *s = &q1_sockets[i];
+            memset(s, 0, sizeof(*s));
+            s->in_use = true;
+            s->can_send = true;
+            s->udp_sock = Q1_INVALID_SOCK;
+            s->connect_time = Q1_NET_Time();
+            s->last_message_time = s->connect_time;
+            return s;
+        }
+    }
+    return NULL;
+}
+
+static bool Q1_NET_ResolveHost(const char *host, int default_port, struct sockaddr_in *out)
+{
+    if (!host || !host[0] || !out) return false;
+
+    char hostbuf[256];
+    Q_strlcpy(hostbuf, host, sizeof(hostbuf));
+
+    int port = default_port;
+    char *colon = strrchr(hostbuf, ':');
+    if (colon) {
+        *colon = '\0';
+        int parsed = atoi(colon + 1);
+        if (parsed > 0 && parsed <= 65535) {
+            port = parsed;
+        }
+    }
+
+    if (!hostbuf[0] || !Q_stricmp(hostbuf, "localhost")) {
+        Q_strlcpy(hostbuf, "127.0.0.1", sizeof(hostbuf));
+    }
+
+    memset(out, 0, sizeof(*out));
+    out->sin_family = AF_INET;
+    out->sin_port = htons((uint16_t)port);
+
+    if (inet_pton(AF_INET, hostbuf, &out->sin_addr) == 1) {
+        return true;
+    }
+
+    struct addrinfo hints;
+    struct addrinfo *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+
+    if (getaddrinfo(hostbuf, NULL, &hints, &res) != 0 || !res) {
+        return false;
+    }
+
+    const struct sockaddr_in *sa = (const struct sockaddr_in *)res->ai_addr;
+    out->sin_addr = sa->sin_addr;
+    freeaddrinfo(res);
+    return true;
+}
+
+/* =========================================================================
+ * Protocol-aware scalar message read / write
+ * ========================================================================= */
+
+void Q1_MSG_WriteFloat(sizebuf_t *sb, float f)
+{
+    SZ_WriteLong(sb, (int)Q1_FloatToU32(f));
+}
+
+float Q1_MSG_ReadFloat(sizebuf_t *sb)
+{
+    return SZ_ReadFloat(sb);
+}
+
+int Q1_MSG_ReadChar(sizebuf_t *sb)
+{
+    int c = SZ_ReadByte(sb);
+    if (c < 0) return -1;
+    return (int)(int8_t)(c & 0xff);
+}
+
+size_t Q1_MSG_ReadString(sizebuf_t *sb, char *out, size_t out_size)
+{
+    size_t len = 0;
+    for (;;) {
+        int c = SZ_ReadByte(sb);
+        if (c <= 0) break;
+        if (out && len + 1 < out_size) {
+            out[len] = (char)c;
+        }
+        len++;
+    }
+    if (out && out_size > 0) {
+        out[len < out_size ? len : (out_size - 1)] = '\0';
+    }
+    return len;
+}
+
+bool Q1_MSG_ReadBad(const sizebuf_t *sb)
+{
+    return !sb || sb->readcount > sb->cursize;
+}
+
+void Q1_MSG_WriteCoord(sizebuf_t *sb, float f, uint32_t pflags)
+{
+    if (pflags & Q1_PRFL_FLOATCOORD) {
+        Q1_MSG_WriteFloat(sb, f);
+    } else if (pflags & Q1_PRFL_INT32COORD) {
+        SZ_WriteLong(sb, (int)lrintf(f * 16.0f));
+    } else if (pflags & Q1_PRFL_24BITCOORD) {
+        int32_t v = (int32_t)lrintf(f * 256.0f);
+        int16_t whole = (int16_t)(v >> 8);
+        int frac = (int)(v & 0xff);
+        SZ_WriteShort(sb, whole);
+        SZ_WriteByte(sb, frac);
+    } else {
+        /* Standard NetQuake 15 / FitzQuake 666: signed 13.3 fixed-point */
+        int v = (int)lrintf(f * 8.0f);
+        if (v < -32768) v = -32768;
+        if (v > 32767) v = 32767;
+        SZ_WriteShort(sb, v);
+    }
+}
+
+float Q1_MSG_ReadCoord(sizebuf_t *sb, uint32_t pflags)
+{
+    if (pflags & Q1_PRFL_FLOATCOORD) {
+        return Q1_MSG_ReadFloat(sb);
+    }
+    if (pflags & Q1_PRFL_INT32COORD) {
+        return (float)SZ_ReadLong(sb) * (1.0f / 16.0f);
+    }
+    if (pflags & Q1_PRFL_24BITCOORD) {
+        int whole = SZ_ReadShort(sb);
+        int frac = SZ_ReadByte(sb);
+        if (frac < 0) frac = 0;
+        return (float)whole + (float)frac * (1.0f / 256.0f);
+    }
+    return (float)SZ_ReadShort(sb) * (1.0f / 8.0f);
+}
+
+void Q1_MSG_WriteAngle(sizebuf_t *sb, float f, uint32_t pflags)
+{
+    if (pflags & Q1_PRFL_FLOATANGLE) {
+        Q1_MSG_WriteFloat(sb, f);
+    } else if (pflags & Q1_PRFL_SHORTANGLE) {
+        Q1_MSG_WriteAngle16(sb, f, pflags);
+    } else {
+        SZ_WriteByte(sb, ((int)floorf(f * (256.0f / 360.0f) + 0.5f)) & 0xff);
+    }
+}
+
+float Q1_MSG_ReadAngle(sizebuf_t *sb, uint32_t pflags)
+{
+    if (pflags & Q1_PRFL_FLOATANGLE) {
+        return Q1_MSG_ReadFloat(sb);
+    }
+    if (pflags & Q1_PRFL_SHORTANGLE) {
+        return Q1_MSG_ReadAngle16(sb, pflags);
+    }
+    return (float)Q1_MSG_ReadChar(sb) * (360.0f / 256.0f);
+}
+
+void Q1_MSG_WriteAngle16(sizebuf_t *sb, float f, uint32_t pflags)
+{
+    if (pflags & Q1_PRFL_FLOATANGLE) {
+        Q1_MSG_WriteFloat(sb, f);
+    } else {
+        SZ_WriteShort(sb, ((int)floorf(f * (65536.0f / 360.0f) + 0.5f)) & 0xffff);
+    }
+}
+
+float Q1_MSG_ReadAngle16(sizebuf_t *sb, uint32_t pflags)
+{
+    if (pflags & Q1_PRFL_FLOATANGLE) {
+        return Q1_MSG_ReadFloat(sb);
+    }
+    return (float)SZ_ReadWord(sb) * (360.0f / 65536.0f);
+}
+
+/* =========================================================================
+ * UDP reliable chunk transmission helpers
+ * ========================================================================= */
+
+static int Q1_NET_SendUDPChunk(q1_qsocket_t *sock, bool resend)
+{
+    if (!sock || sock->udp_sock == Q1_INVALID_SOCK) return -1;
+
+    int remaining = sock->send_len - sock->send_offset;
+    if (remaining <= 0) {
+        sock->can_send = true;
+        sock->send_in_progress = false;
+        return 1;
+    }
+
+    int data_len = remaining;
+    uint32_t eom = Q1_NETFLAG_EOM;
+    if (data_len > Q1_MAX_UDP_PAYLOAD) {
+        data_len = Q1_MAX_UDP_PAYLOAD;
+        eom = 0;
+    }
+
+    byte pkt[Q1_NET_HEADERSIZE + Q1_MAX_UDP_PAYLOAD];
+    uint32_t pkt_len = (uint32_t)(Q1_NET_HEADERSIZE + data_len);
+    uint32_t seq = resend ? (sock->send_sequence - 1u) : sock->send_sequence++;
+
+    Q1_WriteBE32(pkt + 0, pkt_len | Q1_NETFLAG_DATA | eom);
+    Q1_WriteBE32(pkt + 4, seq);
+    memcpy(pkt + Q1_NET_HEADERSIZE, sock->send_buf + sock->send_offset, (size_t)data_len);
+
+    struct sockaddr_in dst;
+    Q1_NET_NetadrToSockaddr(&sock->remote_addr, &dst);
+    int sent = sendto(Q1_TO_OS_SOCK(sock->udp_sock), (const char *)pkt, (int)pkt_len, 0,
+                      (const struct sockaddr *)&dst, sizeof(dst));
+    if (sent < 0 && !Q1_NET_WouldBlock()) {
+        return -1;
+    }
+
+    sock->last_sent_chunk = data_len;
+    sock->last_send_time = Q1_NET_Time();
+    return 1;
+}
+
+static void Q1_NET_SendControlReply(intptr_t sock_fd, const struct sockaddr_in *dst,
+                                    const byte *payload, size_t payload_len)
+{
+    if (sock_fd == Q1_INVALID_SOCK || !dst || payload_len + 4 > Q1_MAX_UDP_PAYLOAD) return;
+    byte pkt[Q1_MAX_UDP_PAYLOAD];
+    uint32_t total = (uint32_t)(payload_len + 4);
+    Q1_WriteBE32(pkt, Q1_NETFLAG_CTL | (total & Q1_NETFLAG_LENGTH_MASK));
+    memcpy(pkt + 4, payload, payload_len);
+    sendto(Q1_TO_OS_SOCK(sock_fd), (const char *)pkt, (int)total, 0,
+           (const struct sockaddr *)dst, sizeof(*dst));
+}
+
+/* =========================================================================
+ * Transport lifecycle
+ * ========================================================================= */
+
+void Q1_NET_Init(void)
+{
+    if (q1_net_initialized) return;
+
+    memset(q1_sockets, 0, sizeof(q1_sockets));
+    for (int i = 0; i < Q1_MAX_QSOCKETS; i++) {
+        q1_sockets[i].udp_sock = Q1_INVALID_SOCK;
+    }
+    q1_loop_pending_server = NULL;
+    q1_udp_accept_sock = Q1_INVALID_SOCK;
+    q1_udp_listening = false;
+    q1_udp_listen_port = Q1_DEFAULT_PORT;
+
+#ifdef _WIN32
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
+        q1_wsa_started = true;
+    }
+#endif
+
+    q1_net_initialized = true;
+}
+
+void Q1_NET_Shutdown(void)
+{
+    if (!q1_net_initialized) return;
+
+    for (int i = 0; i < Q1_MAX_QSOCKETS; i++) {
+        if (q1_sockets[i].in_use) {
+            Q1_NET_Close(&q1_sockets[i]);
+        }
+    }
+    q1_loop_pending_server = NULL;
+
+    Q1_NET_Listen(false, q1_udp_listen_port);
+
+#ifdef _WIN32
+    if (q1_wsa_started) {
+        WSACleanup();
+        q1_wsa_started = false;
+    }
+#endif
+
+    q1_net_initialized = false;
+}
+
+void Q1_NET_Listen(bool enable, int port)
+{
+    if (!q1_net_initialized) Q1_NET_Init();
+    if (port <= 0 || port > 65535) port = Q1_DEFAULT_PORT;
+
+    if (!enable) {
+        if (q1_udp_accept_sock != Q1_INVALID_SOCK) {
+            Q1_CLOSE_SOCK(q1_udp_accept_sock);
+            q1_udp_accept_sock = Q1_INVALID_SOCK;
+        }
+        q1_udp_listening = false;
+        return;
+    }
+
+    if (q1_udp_listening && q1_udp_accept_sock != Q1_INVALID_SOCK && q1_udp_listen_port == port) {
+        return;
+    }
+
+    if (q1_udp_accept_sock != Q1_INVALID_SOCK) {
+        Q1_CLOSE_SOCK(q1_udp_accept_sock);
+        q1_udp_accept_sock = Q1_INVALID_SOCK;
+    }
+
+    q1_udp_accept_sock = Q1_NET_OpenUDPSocket(port);
+    if (q1_udp_accept_sock == Q1_INVALID_SOCK) {
+        Com_WPrintf("Q1_NET: failed to bind UDP port %d\n", port);
+        q1_udp_listening = false;
+        return;
+    }
+
+    q1_udp_listen_port = (int)Q1_NET_GetLocalPort(q1_udp_accept_sock);
+    if (q1_udp_listen_port == 0) q1_udp_listen_port = port;
+    q1_udp_listening = true;
+    Com_Printf("Q1_NET: UDP listening on port %d\n", q1_udp_listen_port);
+}
+
+bool Q1_NET_IsListening(void)
+{
+    return q1_udp_listening && q1_udp_accept_sock != Q1_INVALID_SOCK;
+}
+
+int Q1_NET_ListenPort(void)
+{
+    return q1_udp_listen_port;
+}
+
+/* =========================================================================
+ * Loopback & UDP connection management
+ * ========================================================================= */
+
+q1_qsocket_t *Q1_NET_Connect(const char *host)
+{
+    if (!q1_net_initialized) Q1_NET_Init();
+    if (!host || !host[0]) return NULL;
+
+    /* Loopback connection ("local") */
+    if (!Q_stricmp(host, "local")) {
+        if (q1_loop_pending_server) {
+            Q1_NET_Close(q1_loop_pending_server);
+            q1_loop_pending_server = NULL;
+        }
+
+        q1_qsocket_t *cl = Q1_NET_AllocSocket();
+        q1_qsocket_t *sv = Q1_NET_AllocSocket();
+        if (!cl || !sv) {
+            if (cl) Q1_NET_Close(cl);
+            if (sv) Q1_NET_Close(sv);
+            return NULL;
+        }
+
+        cl->is_loopback = true;
+        sv->is_loopback = true;
+        cl->loop_peer = sv;
+        sv->loop_peer = cl;
+        cl->loop_buf_cap = Q1_LOOP_BUF_CAPACITY;
+        sv->loop_buf_cap = Q1_LOOP_BUF_CAPACITY;
+        cl->loop_buf = Z_Mallocz(cl->loop_buf_cap);
+        sv->loop_buf = Z_Mallocz(sv->loop_buf_cap);
+        Q_strlcpy(cl->address, "local", sizeof(cl->address));
+        Q_strlcpy(sv->address, "local", sizeof(sv->address));
+
+        q1_loop_pending_server = sv;
+        return cl;
+    }
+
+    /* UDP connection via NetQuake Protocol 3 CCREQ_CONNECT handshake */
+    struct sockaddr_in dst;
+    if (!Q1_NET_ResolveHost(host, Q1_DEFAULT_PORT, &dst)) {
+        Com_Printf("Q1_NET: could not resolve host '%s'\n", host);
+        return NULL;
+    }
+
+    intptr_t fd = Q1_NET_OpenUDPSocket(0);
+    if (fd == Q1_INVALID_SOCK) {
+        Com_Printf("Q1_NET: could not open client UDP socket\n");
+        return NULL;
+    }
+
+    byte req_body[32];
+    sizebuf_t req;
+    SZ_InitWrite(&req, req_body, sizeof(req_body));
+    SZ_WriteByte(&req, Q1_CCREQ_CONNECT);
+    SZ_WriteString(&req, "QUAKE");
+    SZ_WriteByte(&req, Q1_NET_PROTOCOL_VERSION);
+
+    bool accepted = false;
+    int accepted_port = 0;
+    char reject_reason[128] = { 0 };
+
+    for (int attempt = 0; attempt < 3 && !accepted && !reject_reason[0]; attempt++) {
+        Q1_NET_SendControlReply(fd, &dst, req.data, req.cursize);
+
+        double deadline = Q1_NET_Time() + 1.0;
+        while (Q1_NET_Time() < deadline) {
+            fd_set readfds;
+            FD_ZERO(&readfds);
+            FD_SET(Q1_TO_OS_SOCK(fd), &readfds);
+            struct timeval tv;
+            tv.tv_sec = 0;
+            tv.tv_usec = 20000; /* 20ms */
+#ifdef _WIN32
+            int ready = select(0, &readfds, NULL, NULL, &tv);
+#else
+            int ready = select(Q1_TO_OS_SOCK(fd) + 1, &readfds, NULL, NULL, &tv);
+#endif
+            if (ready <= 0) continue;
+
+            byte resp_buf[Q1_MAX_UDP_PAYLOAD];
+            struct sockaddr_in from;
+            socklen_t fromlen = sizeof(from);
+            int n = recvfrom(Q1_TO_OS_SOCK(fd), (char *)resp_buf, sizeof(resp_buf), 0,
+                             (struct sockaddr *)&from, &fromlen);
+            if (n < 5) continue;
+            if (from.sin_addr.s_addr != dst.sin_addr.s_addr || from.sin_port != dst.sin_port) {
+                continue;
+            }
+
+            uint32_t control = Q1_ReadBE32(resp_buf);
+            if ((control & ~Q1_NETFLAG_LENGTH_MASK) != Q1_NETFLAG_CTL) continue;
+            if ((control & Q1_NETFLAG_LENGTH_MASK) != (uint32_t)n) continue;
+
+            sizebuf_t sb;
+            SZ_InitRead(&sb, resp_buf + 4, (size_t)(n - 4));
+            int cmd = SZ_ReadByte(&sb);
+            if (cmd == Q1_CCREP_ACCEPT) {
+                accepted_port = SZ_ReadLong(&sb);
+                if (accepted_port > 0 && accepted_port <= 65535) {
+                    accepted = true;
+                    break;
+                }
+            } else if (cmd == Q1_CCREP_REJECT) {
+                Q1_MSG_ReadString(&sb, reject_reason, sizeof(reject_reason));
+                break;
+            }
+        }
+    }
+
+    if (!accepted) {
+        Q1_CLOSE_SOCK(fd);
+        if (reject_reason[0]) {
+            Com_Printf("Q1_NET: connection rejected: %s\n", reject_reason);
+        } else {
+            Com_Printf("Q1_NET: no response from %s\n", host);
+        }
+        return NULL;
+    }
+
+    q1_qsocket_t *sock = Q1_NET_AllocSocket();
+    if (!sock) {
+        Q1_CLOSE_SOCK(fd);
+        return NULL;
+    }
+
+    sock->is_loopback = false;
+    sock->udp_sock = fd;
+    Q1_NET_SockaddrToNetadr(&dst, &sock->remote_addr);
+    sock->remote_addr.port = htons((uint16_t)accepted_port);
+    Q1_NET_FormatAddr(&sock->remote_addr, sock->address, sizeof(sock->address));
+    Com_Printf("Q1_NET: connection accepted by %s\n", sock->address);
+    return sock;
+}
+
+q1_qsocket_t *Q1_NET_CheckNewConnections(void)
+{
+    if (!q1_net_initialized) return NULL;
+
+    /* Deliver pending loopback server socket first */
+    if (q1_loop_pending_server) {
+        q1_qsocket_t *sv = q1_loop_pending_server;
+        q1_loop_pending_server = NULL;
+        return sv;
+    }
+
+    if (!q1_udp_listening || q1_udp_accept_sock == Q1_INVALID_SOCK) {
+        return NULL;
+    }
+
+    for (int iter = 0; iter < 16; iter++) {
+        byte buf[Q1_MAX_UDP_PAYLOAD];
+        struct sockaddr_in from;
+        socklen_t fromlen = sizeof(from);
+        int n = recvfrom(Q1_TO_OS_SOCK(q1_udp_accept_sock), (char *)buf, sizeof(buf), 0,
+                         (struct sockaddr *)&from, &fromlen);
+        if (n <= 0) break;
+        if (n < 5) continue;
+
+        uint32_t control = Q1_ReadBE32(buf);
+        if ((control & ~Q1_NETFLAG_LENGTH_MASK) != Q1_NETFLAG_CTL) continue;
+        if ((control & Q1_NETFLAG_LENGTH_MASK) != (uint32_t)n) continue;
+
+        sizebuf_t sb;
+        SZ_InitRead(&sb, buf + 4, (size_t)(n - 4));
+        int command = SZ_ReadByte(&sb);
+
+        if (command == Q1_CCREQ_SERVER_INFO) {
+            char game[32];
+            Q1_MSG_ReadString(&sb, game, sizeof(game));
+            if (strcmp(game, "QUAKE") != 0) continue;
+
+            q1_net_server_info_t info;
+            memset(&info, 0, sizeof(info));
+            Q1_NET_GetServerInfoCallback(&info);
+            if (!info.server_active) continue;
+
+            byte rep_body[512];
+            sizebuf_t rep;
+            SZ_InitWrite(&rep, rep_body, sizeof(rep_body));
+            SZ_WriteByte(&rep, Q1_CCREP_SERVER_INFO);
+
+            char local_addr[64];
+            Q_snprintf(local_addr, sizeof(local_addr), "127.0.0.1:%d", q1_udp_listen_port);
+            SZ_WriteString(&rep, local_addr);
+            SZ_WriteString(&rep, info.hostname ? info.hostname : "fnTech2 Quake");
+            SZ_WriteString(&rep, info.mapname ? info.mapname : "");
+            SZ_WriteByte(&rep, info.active_players);
+            SZ_WriteByte(&rep, info.max_players);
+            SZ_WriteByte(&rep, Q1_NET_PROTOCOL_VERSION);
+
+            Q1_NET_SendControlReply(q1_udp_accept_sock, &from, rep.data, rep.cursize);
+            continue;
+        }
+
+        if (command == Q1_CCREQ_PLAYER_INFO) {
+            int pnum = SZ_ReadByte(&sb);
+            char pname[64] = { 0 };
+            char paddr[64] = { 0 };
+            int pcolors = 0, pfrags = 0, ptime = 0;
+            bool found = false;
+            Q1_NET_GetPlayerInfoCallback(pnum, pname, sizeof(pname),
+                                         &pcolors, &pfrags, &ptime,
+                                         paddr, sizeof(paddr), &found);
+            if (!found) continue;
+
+            byte rep_body[256];
+            sizebuf_t rep;
+            SZ_InitWrite(&rep, rep_body, sizeof(rep_body));
+            SZ_WriteByte(&rep, Q1_CCREP_PLAYER_INFO);
+            SZ_WriteByte(&rep, pnum);
+            SZ_WriteString(&rep, pname);
+            SZ_WriteLong(&rep, pcolors);
+            SZ_WriteLong(&rep, pfrags);
+            SZ_WriteLong(&rep, ptime);
+            SZ_WriteString(&rep, paddr);
+            Q1_NET_SendControlReply(q1_udp_accept_sock, &from, rep.data, rep.cursize);
+            continue;
+        }
+
+        if (command == Q1_CCREQ_RULE_INFO) {
+            byte rep_body[16];
+            sizebuf_t rep;
+            SZ_InitWrite(&rep, rep_body, sizeof(rep_body));
+            SZ_WriteByte(&rep, Q1_CCREP_RULE_INFO);
+            SZ_WriteString(&rep, "");
+            Q1_NET_SendControlReply(q1_udp_accept_sock, &from, rep.data, rep.cursize);
+            continue;
+        }
+
+        if (command != Q1_CCREQ_CONNECT) continue;
+
+        char game[32];
+        Q1_MSG_ReadString(&sb, game, sizeof(game));
+        if (strcmp(game, "QUAKE") != 0) continue;
+
+        int ver = SZ_ReadByte(&sb);
+        if (ver != Q1_NET_PROTOCOL_VERSION) {
+            byte rep_body[128];
+            sizebuf_t rep;
+            SZ_InitWrite(&rep, rep_body, sizeof(rep_body));
+            SZ_WriteByte(&rep, Q1_CCREP_REJECT);
+            SZ_WriteString(&rep, "Incompatible version.\n");
+            Q1_NET_SendControlReply(q1_udp_accept_sock, &from, rep.data, rep.cursize);
+            continue;
+        }
+
+        q1_net_server_info_t info;
+        memset(&info, 0, sizeof(info));
+        Q1_NET_GetServerInfoCallback(&info);
+        if (!info.server_active) continue;
+
+        netadr_t client_adr;
+        Q1_NET_SockaddrToNetadr(&from, &client_adr);
+        double now = Q1_NET_Time();
+
+        /* Handle duplicate CCREQ_CONNECT retries from same host:port within 2 seconds */
+        bool handled_dup = false;
+        for (int i = 0; i < Q1_MAX_QSOCKETS; i++) {
+            q1_qsocket_t *existing = &q1_sockets[i];
+            if (!existing->in_use || existing->is_loopback) continue;
+            if (Q1_NET_AddrEqual(&existing->remote_addr, &client_adr)) {
+                if ((now - existing->connect_time) < 2.0) {
+                    uint16_t eph_port = Q1_NET_GetLocalPort(existing->udp_sock);
+                    byte rep_body[16];
+                    sizebuf_t rep;
+                    SZ_InitWrite(&rep, rep_body, sizeof(rep_body));
+                    SZ_WriteByte(&rep, Q1_CCREP_ACCEPT);
+                    SZ_WriteLong(&rep, (int)eph_port);
+                    Q1_NET_SendControlReply(q1_udp_accept_sock, &from, rep.data, rep.cursize);
+                    handled_dup = true;
+                }
+                break;
+            }
+            (void)Q1_NET_AddrSameHost;
+        }
+        if (handled_dup) continue;
+
+        if (info.active_players >= info.max_players) {
+            byte rep_body[128];
+            sizebuf_t rep;
+            SZ_InitWrite(&rep, rep_body, sizeof(rep_body));
+            SZ_WriteByte(&rep, Q1_CCREP_REJECT);
+            SZ_WriteString(&rep, "Server is full.\n");
+            Q1_NET_SendControlReply(q1_udp_accept_sock, &from, rep.data, rep.cursize);
+            continue;
+        }
+
+        q1_qsocket_t *sock = Q1_NET_AllocSocket();
+        if (!sock) {
+            byte rep_body[128];
+            sizebuf_t rep;
+            SZ_InitWrite(&rep, rep_body, sizeof(rep_body));
+            SZ_WriteByte(&rep, Q1_CCREP_REJECT);
+            SZ_WriteString(&rep, "Server is full.\n");
+            Q1_NET_SendControlReply(q1_udp_accept_sock, &from, rep.data, rep.cursize);
+            continue;
+        }
+
+        intptr_t client_fd = Q1_NET_OpenUDPSocket(0);
+        if (client_fd == Q1_INVALID_SOCK) {
+            Q1_NET_Close(sock);
+            continue;
+        }
+
+        uint16_t assigned_port = Q1_NET_GetLocalPort(client_fd);
+        sock->is_loopback = false;
+        sock->udp_sock = client_fd;
+        sock->remote_addr = client_adr;
+        Q1_NET_FormatAddr(&sock->remote_addr, sock->address, sizeof(sock->address));
+
+        byte rep_body[16];
+        sizebuf_t rep;
+        SZ_InitWrite(&rep, rep_body, sizeof(rep_body));
+        SZ_WriteByte(&rep, Q1_CCREP_ACCEPT);
+        SZ_WriteLong(&rep, (int)assigned_port);
+        Q1_NET_SendControlReply(q1_udp_accept_sock, &from, rep.data, rep.cursize);
+
+        return sock;
+    }
+
+    return NULL;
+}
+
+void Q1_NET_Close(q1_qsocket_t *sock)
+{
+    if (!sock || !sock->in_use) return;
+
+    if (sock == q1_loop_pending_server) {
+        q1_loop_pending_server = NULL;
+    }
+
+    if (sock->is_loopback) {
+        if (sock->loop_peer) {
+            sock->loop_peer->disconnected = true;
+            sock->loop_peer->loop_peer = NULL;
+            sock->loop_peer = NULL;
+        }
+        if (sock->loop_buf) {
+            Z_Free(sock->loop_buf);
+            sock->loop_buf = NULL;
+        }
+    } else if (sock->udp_sock != Q1_INVALID_SOCK) {
+        Q1_CLOSE_SOCK(sock->udp_sock);
+        sock->udp_sock = Q1_INVALID_SOCK;
+    }
+
+    sock->in_use = false;
+    sock->disconnected = true;
+}
+
+void Q1_NET_Poll(void)
+{
+    double now = Q1_NET_Time();
+    for (int i = 0; i < Q1_MAX_QSOCKETS; i++) {
+        q1_qsocket_t *s = &q1_sockets[i];
+        if (!s->in_use || s->is_loopback || s->disconnected) continue;
+        if (!s->can_send && s->send_in_progress && (now - s->last_send_time) > 1.0) {
+            Q1_NET_SendUDPChunk(s, true);
+        }
+    }
+}
+
+/* =========================================================================
+ * Messaging (loopback + UDP)
+ * ========================================================================= */
+
+static int Q1_NET_LoopEnqueue(q1_qsocket_t *dst, byte type, const sizebuf_t *data)
+{
+    if (!dst || !dst->in_use || dst->disconnected || !dst->loop_buf) return -1;
+    if (!data || data->cursize == 0) return 1;
+
+    size_t needed = Q1_LOOP_HDR_SIZE + data->cursize;
+    if (dst->loop_buf_len + needed > dst->loop_buf_cap) {
+        if (type == 2) {
+            /* Drop unreliable frame cleanly if queue is momentarily full */
+            return 1;
+        }
+        return -1;
+    }
+
+    byte *p = dst->loop_buf + dst->loop_buf_len;
+    p[0] = type;
+    WL32(p + 1, (uint32_t)data->cursize);
+    memcpy(p + Q1_LOOP_HDR_SIZE, data->data, data->cursize);
+    dst->loop_buf_len += needed;
+    return 1;
+}
+
+bool Q1_NET_CanSendMessage(q1_qsocket_t *sock)
+{
+    if (!sock || !sock->in_use || sock->disconnected) return false;
+    if (sock->is_loopback) {
+        return sock->loop_peer != NULL && !sock->loop_peer->disconnected;
+    }
+    return sock->can_send;
+}
+
+int Q1_NET_SendMessage(q1_qsocket_t *sock, const sizebuf_t *data)
+{
+    if (!sock || !sock->in_use || sock->disconnected) return -1;
+    if (!data || data->cursize == 0) return 1;
+    if (data->cursize > Q1_MAX_MSGLEN) return -1;
+
+    if (sock->is_loopback) {
+        return Q1_NET_LoopEnqueue(sock->loop_peer, 1, data);
+    }
+
+    if (!sock->can_send) return 0;
+
+    memcpy(sock->send_buf, data->data, data->cursize);
+    sock->send_len = (int)data->cursize;
+    sock->send_offset = 0;
+    sock->can_send = false;
+    sock->send_in_progress = true;
+    return Q1_NET_SendUDPChunk(sock, false);
+}
+
+int Q1_NET_SendUnreliableMessage(q1_qsocket_t *sock, const sizebuf_t *data)
+{
+    if (!sock || !sock->in_use || sock->disconnected) return -1;
+    if (!data || data->cursize == 0) return 1;
+    if (data->cursize > Q1_MAX_DATAGRAM) return -1;
+
+    if (sock->is_loopback) {
+        return Q1_NET_LoopEnqueue(sock->loop_peer, 2, data);
+    }
+
+    if (sock->udp_sock == Q1_INVALID_SOCK) return -1;
+
+    byte pkt[Q1_NET_HEADERSIZE + Q1_MAX_DATAGRAM];
+    uint32_t pkt_len = (uint32_t)(Q1_NET_HEADERSIZE + data->cursize);
+    Q1_WriteBE32(pkt + 0, pkt_len | Q1_NETFLAG_UNRELIABLE);
+    Q1_WriteBE32(pkt + 4, sock->unreliable_send_sequence++);
+    memcpy(pkt + Q1_NET_HEADERSIZE, data->data, data->cursize);
+
+    struct sockaddr_in dst;
+    Q1_NET_NetadrToSockaddr(&sock->remote_addr, &dst);
+    int sent = sendto(Q1_TO_OS_SOCK(sock->udp_sock), (const char *)pkt, (int)pkt_len, 0,
+                      (const struct sockaddr *)&dst, sizeof(dst));
+    if (sent < 0 && !Q1_NET_WouldBlock()) {
+        return -1;
+    }
+    return 1;
+}
+
+int Q1_NET_GetMessage(q1_qsocket_t *sock, sizebuf_t *out_msg)
+{
+    if (!sock || !sock->in_use || !out_msg) return -1;
+
+    if (sock->is_loopback) {
+        if (sock->loop_buf_len >= Q1_LOOP_HDR_SIZE) {
+            byte type = sock->loop_buf[0];
+            uint32_t len = RL32(sock->loop_buf + 1);
+            size_t total = Q1_LOOP_HDR_SIZE + len;
+            if (total > sock->loop_buf_len || len > out_msg->maxsize) {
+                sock->loop_buf_len = 0;
+                return -1;
+            }
+            SZ_Clear(out_msg);
+            SZ_Write(out_msg, sock->loop_buf + Q1_LOOP_HDR_SIZE, len);
+            size_t rem = sock->loop_buf_len - total;
+            if (rem > 0) {
+                memmove(sock->loop_buf, sock->loop_buf + total, rem);
+            }
+            sock->loop_buf_len = rem;
+            sock->last_message_time = Q1_NET_Time();
+            return (int)type;
+        }
+        return sock->disconnected ? -1 : 0;
+    }
+
+    if (sock->disconnected || sock->udp_sock == Q1_INVALID_SOCK) return -1;
+
+    double now = Q1_NET_Time();
+    if (!sock->can_send && sock->send_in_progress && (now - sock->last_send_time) > 1.0) {
+        if (Q1_NET_SendUDPChunk(sock, true) == -1) return -1;
+    }
+
+    for (;;) {
+        static byte pkt[Q1_NET_HEADERSIZE + Q1_MAX_MSGLEN];
+        struct sockaddr_in from;
+        socklen_t fromlen = sizeof(from);
+        int n = recvfrom(Q1_TO_OS_SOCK(sock->udp_sock), (char *)pkt, sizeof(pkt), 0,
+                         (struct sockaddr *)&from, &fromlen);
+        if (n == 0) break;
+        if (n < 0) {
+            if (Q1_NET_WouldBlock()) break;
+            return -1;
+        }
+
+        netadr_t from_adr;
+        Q1_NET_SockaddrToNetadr(&from, &from_adr);
+        if (!Q1_NET_AddrEqual(&from_adr, &sock->remote_addr)) {
+            continue;
+        }
+
+        if (n < Q1_NET_HEADERSIZE) continue;
+
+        uint32_t header = Q1_ReadBE32(pkt + 0);
+        uint32_t flags = header & ~Q1_NETFLAG_LENGTH_MASK;
+        uint32_t length = header & Q1_NETFLAG_LENGTH_MASK;
+
+        if (flags & Q1_NETFLAG_CTL) continue;
+        if (length < Q1_NET_HEADERSIZE || length > (uint32_t)n) continue;
+
+        uint32_t seq = Q1_ReadBE32(pkt + 4);
+        sock->last_message_time = now;
+
+        if (flags & Q1_NETFLAG_UNRELIABLE) {
+            if (seq < sock->unreliable_receive_sequence) {
+                continue;
+            }
+            sock->unreliable_receive_sequence = seq + 1u;
+            uint32_t payload_len = length - Q1_NET_HEADERSIZE;
+            if (payload_len > out_msg->maxsize) continue;
+            SZ_Clear(out_msg);
+            SZ_Write(out_msg, pkt + Q1_NET_HEADERSIZE, payload_len);
+            return 2;
+        }
+
+        if (flags & Q1_NETFLAG_ACK) {
+            if (sock->send_in_progress && seq == (sock->send_sequence - 1u)) {
+                sock->send_offset += sock->last_sent_chunk;
+                if (sock->send_offset >= sock->send_len) {
+                    sock->send_len = 0;
+                    sock->send_offset = 0;
+                    sock->send_in_progress = false;
+                    sock->can_send = true;
+                } else {
+                    if (Q1_NET_SendUDPChunk(sock, false) == -1) return -1;
+                }
+            }
+            continue;
+        }
+
+        if (flags & Q1_NETFLAG_DATA) {
+            /* Immediately ACK receipt */
+            byte ack[Q1_NET_HEADERSIZE];
+            Q1_WriteBE32(ack + 0, Q1_NET_HEADERSIZE | Q1_NETFLAG_ACK);
+            Q1_WriteBE32(ack + 4, seq);
+            sendto(Q1_TO_OS_SOCK(sock->udp_sock), (const char *)ack, sizeof(ack), 0,
+                   (const struct sockaddr *)&from, sizeof(from));
+
+            if (seq != sock->receive_sequence) {
+                continue;
+            }
+            sock->receive_sequence++;
+
+            uint32_t payload_len = length - Q1_NET_HEADERSIZE;
+            if ((uint32_t)sock->recv_len + payload_len > sizeof(sock->recv_buf)) {
+                sock->recv_len = 0;
+                return -1;
+            }
+            memcpy(sock->recv_buf + sock->recv_len, pkt + Q1_NET_HEADERSIZE, payload_len);
+            sock->recv_len += (int)payload_len;
+
+            if (flags & Q1_NETFLAG_EOM) {
+                if ((uint32_t)sock->recv_len > out_msg->maxsize) {
+                    sock->recv_len = 0;
+                    return -1;
+                }
+                SZ_Clear(out_msg);
+                SZ_Write(out_msg, sock->recv_buf, (size_t)sock->recv_len);
+                sock->recv_len = 0;
+                return 1;
+            }
+            continue;
+        }
+    }
+
+    return 0;
+}

@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "common/game_profile.h"
+#include "q1/q1_client.h"
 #include "shared/kmq2_game.h"
 
 static cvar_t   *scr_viewsize;
@@ -1261,6 +1262,15 @@ void SCR_RegisterMedia(void)
 {
     int     i;
 
+    if (Com_GameIsQ1()) {
+        Q1_CL_RegisterMedia();
+        scr.font_pic = Q1_GetConcharsFont();
+        if (!scr.font_pic) {
+            scr.font_pic = R_RegisterFont("/fonts/default.tga");
+        }
+        return;
+    }
+
     for (i = 0; i < STAT_MINUS; i++)
         scr.sb_pics[0][i] = R_RegisterPic(va("num_%d", i));
     scr.sb_pics[0][i] = R_RegisterPic("num_minus");
@@ -2337,6 +2347,14 @@ static void SCR_Draw2D(void)
 
 static void SCR_DrawActive(void)
 {
+    if (Com_GameIsQ1()) {
+        Q1_CL_RenderScene();
+        if (scr_draw2d->integer > 0) {
+            Q1_CL_Draw2D();
+        }
+        return;
+    }
+
     // if full screen menu is up, do nothing at all
     if (!UI_IsTransparent())
         return;

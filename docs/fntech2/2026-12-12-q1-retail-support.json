@@ -1,0 +1,136 @@
+{
+  "record": "2026-12-12-q1-retail-support",
+  "schema_version": 1,
+  "date": "2026-12-12",
+  "title": "Retail Quake 1 (q1) full engine, QuakeC VM, OpenGL/Vulkan parity, mission packs, demos, savegames, and Protocol 15 interop",
+  "base_commit": "e95c9dbdcac3c31674e76d593de41ed56cee6342",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "toolchain": "MSVC 19.50.35724 (x64) / MSVC 19.44.35222 (x86)",
+    "gpu_opengl": "Intel(R) Iris(R) Xe Graphics",
+    "gpu_vulkan": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "audio": "OpenAL Soft WASAPI",
+    "architectures_built": ["x86", "x86_64"]
+  },
+  "automated_tests": {
+    "win64_meson_passed": 14,
+    "win64_meson_total": 14,
+    "win32_meson_passed": 14,
+    "win32_meson_total": 14,
+    "python_pytest_passed": 71,
+    "python_pytest_total": 71
+  },
+  "live_probes": [
+    {
+      "name": "q1_win64_opengl_id1_save_load_demo",
+      "arch": "x86_64",
+      "profile": "q1",
+      "renderer": "opengl",
+      "maps": ["start", "e1m1"],
+      "demo_played": "demo1.dem",
+      "demo_recorded_and_replayed": "testrec.dem",
+      "cross_process_save_load": "s0.sav",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "q1_win64_vulkan_id1_menu_demo",
+      "arch": "x86_64",
+      "profile": "q1",
+      "renderer": "vulkan",
+      "maps": ["start", "e1m1"],
+      "demo_played": "demo1.dem",
+      "menu_verified": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "q1_win64_live_gl_vk_gl_switch",
+      "arch": "x86_64",
+      "profile": "q1",
+      "map": "start",
+      "sequence": ["opengl", "vulkan", "opengl"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "q1_win64_hipnotic_opengl",
+      "arch": "x86_64",
+      "profile": "q1",
+      "game": "hipnotic",
+      "renderer": "opengl",
+      "maps": ["start", "hip1m1"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "q1_win64_rogue_vulkan",
+      "arch": "x86_64",
+      "profile": "q1",
+      "game": "rogue",
+      "renderer": "vulkan",
+      "maps": ["start", "r1m1"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "q1_win64_retail_pak_autodetect",
+      "arch": "x86_64",
+      "profile": "q1",
+      "basedir": "E:\\Games\\Quake",
+      "renderer": "vulkan",
+      "pak_files": ["PAK0.PAK", "PAK1.PAK"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "q1_win32_opengl_id1",
+      "arch": "x86",
+      "profile": "q1",
+      "renderer": "opengl",
+      "maps": ["start", "e1m1"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "q1_udp_proto15_self_mp",
+      "arch": "x86_64",
+      "profile": "q1",
+      "protocol": 15,
+      "udp_port": 26015,
+      "map": "dm1",
+      "chat_exchanged": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "q1_bidirectional_proto15_and_sav_interop_qss",
+      "peer_kind": "independent_netquake_source_port",
+      "peer": "QuakeSpasm-Spiked 0.93.2",
+      "protocol": 15,
+      "directions": ["peer_server_to_fntech2_client", "fntech2_server_to_peer_client"],
+      "savegame_exchange": ["fntech2_to_peer", "peer_to_fntech2"],
+      "map_mp": "dm1",
+      "map_save": "e1m1",
+      "result": "pass"
+    },
+    {
+      "name": "q1_1997_winquake_noninteractive_attempt",
+      "peer_kind": "retail_1997_binary",
+      "peer": "E:\\Games\\Quake\\Winquake.exe",
+      "result": "blocked_by_host_session",
+      "note": "1997 Winquake.exe failed before socket init in non-interactive Windows 11 session"
+    },
+    {
+      "name": "q2re_q2_q2test_non_regression",
+      "profiles": ["q2re", "q2", "q2-test"],
+      "exit_code": 0,
+      "result": "pass"
+    }
+  ],
+  "open_limits": [
+    "Direct interactive desktop interop against unmodified 1997 Winquake.exe remains to be confirmed outside the non-interactive Windows 11 terminal session.",
+    "Full 4-episode + mission-pack campaign playthroughs and physical audio/controller checks remain open."
+  ]
+}

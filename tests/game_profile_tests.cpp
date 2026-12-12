@@ -170,20 +170,33 @@ bool WriteZipFile(const stdfs::path &path, const std::vector<std::pair<std::stri
 
 int test_catalog_and_titles()
 {
-    CHECK(Com_GameProfileCount() == 8);
-    CHECK(Com_GameManagerProfileCount() == 8);
-    CHECK(Com_GameManagerTitleCount() == 6);
-    CHECK(Com_GameProfileByIndex(8) == nullptr);
+    CHECK(Com_GameProfileCount() == 9);
+    CHECK(Com_GameManagerProfileCount() == 9);
+    CHECK(Com_GameManagerTitleCount() == 7);
+    CHECK(Com_GameProfileByIndex(9) == nullptr);
     CHECK(Com_GameProfileById(FNTECH2_PROFILE_INVALID) == nullptr);
+    CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE2) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_AQTION) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_DDAY) != nullptr);
+    CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2) == 3);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2_RERELEASE) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_GRAVITYBONE) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_TFOL) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_AQTION) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_DDAY) == 1);
+
+    const fntech2_game_profile_t *q1 = Com_FindGameProfile("q1");
+    CHECK(q1 != nullptr && q1->id == FNTECH2_PROFILE_Q1);
+    CHECK(q1->module_abi == FNTECH2_MODULE_ABI_QUAKEC);
+    CHECK(std::strcmp(q1->base_game, "id1") == 0);
+    CHECK(std::strcmp(q1->steam_app_id, "2310") == 0);
+    CHECK(std::strcmp(q1->retail_win_module, "progs.dat") == 0);
+    CHECK(Com_FindGameProfile("quake") == q1);
+    CHECK(Com_FindGameProfile("quake1") == q1);
+    CHECK(Com_FindGameProfile("id1") == q1);
+    CHECK(Com_GameManagerCanActivate(q1));
 
     const fntech2_game_profile_t *q2 = Com_FindGameProfile("q2");
     CHECK(q2 != nullptr && q2->id == FNTECH2_PROFILE_Q2);
@@ -251,6 +264,7 @@ int test_module_and_archive_policies()
 {
     char name[64] = {};
 
+    const fntech2_game_profile_t *q1 = Com_FindGameProfile("q1");
     const fntech2_game_profile_t *q2 = Com_FindGameProfile("q2");
     const fntech2_game_profile_t *q2re = Com_FindGameProfile("q2re");
     const fntech2_game_profile_t *gb = Com_FindGameProfile("gravitybone");
@@ -312,6 +326,13 @@ int test_module_and_archive_policies()
     CHECK(Com_GameManagerSupportsRetailNativeModule(dday, "x86", ".dll"));
     CHECK(Com_GameManagerSupportsRetailNativeModule(dday, "x86_64", ".so"));
     CHECK(Com_GameManagerSupportsRetailNativeModule(dday, "aarch64", ".dylib"));
+
+    CHECK(Com_GameManagerSupportsRetailNativeModule(q1, "x86", ".dll"));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(q1, "x86_64", ".dll"));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(q1, "x86_64", ".so"));
+    CHECK(Com_GameManagerAllowsPak(q1, "pak0.pak"));
+    CHECK(Com_GameManagerAllowsPak(q1, "pak1.pak"));
+    CHECK(!Com_GameManagerAllowsPak(q1, "Q2Game.kpf"));
 
     // Archive admission and ordering
     CHECK(Com_GameManagerAllowsPak(q2, "pak0.pak"));
@@ -664,6 +685,47 @@ int test_marker_probing_and_detection()
     }
     CHECK(Com_ProbeGameProfileMarkers(dir_bad_dday.u8string().c_str()) == FNTECH2_MARKER_UNRECOGNIZED_PAK);
 
+    // 23. Retail Quake 1 via id1/pak0.pak (with gfx.wad + progs.dat)
+    const stdfs::path dir_q1_pak = tmp_root / "q1_pak";
+    CHECK(WritePakFile(dir_q1_pak / "id1" / "pak0.pak", {
+        { "gfx.wad", "WAD2" },
+        { "gfx/palette.lmp", "PAL" },
+        { "progs.dat", "QC" },
+        { "maps/start.bsp", "BSP" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_q1_pak.u8string().c_str()) == FNTECH2_MARKER_Q1);
+    std::string q1_str = dir_q1_pak.u8string();
+    det_in.base_path = q1_str.c_str();
+    const fntech2_detection_result_t det_q1 = Com_DetectGameProfile(&det_in);
+    CHECK(det_q1.status == FNTECH2_DETECTION_OK);
+    CHECK(det_q1.evidence == FNTECH2_EVIDENCE_BASE_PATH);
+    CHECK(det_q1.profile != nullptr && det_q1.profile->id == FNTECH2_PROFILE_Q1);
+
+    // 24. Unpacked Quake 1 via loose id1/gfx.wad + id1/progs.dat
+    const stdfs::path dir_q1_loose = tmp_root / "q1_loose";
+    stdfs::create_directories(dir_q1_loose / "id1" / "gfx", ec);
+    {
+        std::ofstream w(dir_q1_loose / "id1" / "gfx.wad", std::ios::binary);
+        w << "WAD2";
+        std::ofstream p(dir_q1_loose / "id1" / "progs.dat", std::ios::binary);
+        p << "QC";
+    }
+    CHECK(Com_ProbeGameProfileMarkers(dir_q1_loose.u8string().c_str()) == FNTECH2_MARKER_Q1);
+
+    // 25. Mixed Quake 1 (id1/) + Quake II (baseq2/) -> AMBIGUOUS
+    const stdfs::path dir_q1_q2 = tmp_root / "q1_and_q2";
+    CHECK(WritePakFile(dir_q1_q2 / "id1" / "pak0.pak", {
+        { "gfx.wad", "WAD2" },
+        { "progs.dat", "QC" },
+    }));
+    CHECK(WritePakFile(dir_q1_q2 / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/base1.bsp", "IBSP" },
+        { "maps/boss1.bsp", "IBSP" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_q1_q2.u8string().c_str()) ==
+          (FNTECH2_MARKER_Q1 | FNTECH2_MARKER_Q2));
+
     stdfs::remove_all(tmp_root, ec);
     return 0;
 }
@@ -697,9 +759,16 @@ int test_resolution_and_immutability()
     CHECK(Com_ResolveGameProfileRequest("dday-normandy", 0, false, &resolved, err, sizeof(err)));
     CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_DDAY);
 
+    CHECK(Com_ResolveGameProfileRequest("q1", 1, true, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_Q1);
+
+    CHECK(Com_ResolveGameProfileRequest("quake", 0, false, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_Q1);
+
     CHECK(!Com_ResolveGameProfileRequest("invalid-game", 1, false, &resolved, err, sizeof(err)));
     CHECK(resolved == nullptr);
     CHECK(std::strstr(err, "Unknown com_gameProfile") != nullptr);
+    CHECK(std::strstr(err, "q1") != nullptr);
     CHECK(std::strstr(err, "gravitybone") != nullptr);
     CHECK(std::strstr(err, "tfol") != nullptr);
     CHECK(std::strstr(err, "aqtion") != nullptr);
@@ -738,6 +807,12 @@ int test_resolution_and_immutability()
     CHECK(!Com_GameIsAQtion());
     CHECK(!Com_GameIsBlendo());
     CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_dday.cfg") == 0);
+    Com_ResetGameProfileForTests();
+
+    CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_Q1, err, sizeof(err)));
+    CHECK(Com_GameIsQ1());
+    CHECK(!Com_GameIsQ2());
+    CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_q1.cfg") == 0);
     Com_ResetGameProfileForTests();
     return 0;
 }
@@ -823,6 +898,6 @@ int main()
     if (test_resolution_and_immutability() != 0) return 1;
     if (test_binary_arch_probing() != 0) return 1;
 
-    std::printf("game_profile_tests: PASS (8 profiles, 6 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
+    std::printf("game_profile_tests: PASS (9 profiles, 7 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
     return 0;
 }

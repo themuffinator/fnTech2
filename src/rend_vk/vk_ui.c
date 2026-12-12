@@ -16,6 +16,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/image_codec.h"
 #include "format/pcx.h"
 #include "format/wal.h"
+#include "q1/q1_wad.h"
 #include "vk_ui2d_spv.h"
 
 #include <math.h>
@@ -2968,6 +2969,27 @@ static bool VK_UI_LoadRgbaFromFile(const char *path, int *out_w, int *out_h,
             }
             return true;
         }
+    } else if (ext && !Q_stricmp(ext, ".lmp")) {
+        bool has_alpha = false;
+        byte *z_rgba = NULL;
+        if (Q1_DecodeQPic(file_data, (size_t)file_len, &width, &height, &z_rgba, &has_alpha) == Q_ERR_SUCCESS &&
+            z_rgba && width > 0 && height > 0) {
+            size_t bytes = (size_t)width * (size_t)height * 4;
+            native_rgba = (byte *)malloc(bytes);
+            if (native_rgba) {
+                memcpy(native_rgba, z_rgba, bytes);
+                Z_Free(z_rgba);
+                FS_FreeFile(file_data);
+                *out_w = width;
+                *out_h = height;
+                *out_rgba = native_rgba;
+                if (out_flags) {
+                    *out_flags = encoded_flags | IF_PALETTED | (has_alpha ? IF_TRANSPARENT : IF_OPAQUE);
+                }
+                return true;
+            }
+            Z_Free(z_rgba);
+        }
     } else if (ext && !Q_stricmp(ext, ".dds")) {
         bool has_alpha = false;
         int dds_ret = R_DecodeDDS(file_data, (size_t)file_len,
@@ -4623,6 +4645,38 @@ qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *
     }
 
     return VK_UI_CreateImage(resolved_name, type, flags, width, height, pic);
+}
+
+void VK_UI_AttachRawGlowmap(qhandle_t base_handle, int width, int height, const byte *glow_rgba)
+{
+    vk_ui_image_t *base = VK_UI_ImageForHandle(base_handle);
+    if (!base || base->internal_glowmap || base->glow_image ||
+        !glow_rgba || width <= 0 || height <= 0 ||
+        !vk_r_glowmaps || !vk_r_glowmaps->integer ||
+        (base->type != IT_WALL && base->type != IT_SKIN)) {
+        return;
+    }
+
+    char glow_name[MAX_QPATH];
+    Q_snprintf(glow_name, sizeof(glow_name), "%s_q1glow", base->name);
+
+    const imagetype_t type = base->type;
+    const imageflags_t flags = base->flags | IF_TURBULENT;
+    qhandle_t glow_handle = VK_UI_CreateImage(glow_name, type, flags, width, height, glow_rgba);
+    if (!glow_handle) {
+        return;
+    }
+
+    vk_ui_image_t *glow = VK_UI_ImageForHandle(glow_handle);
+    base = VK_UI_ImageForHandle(base_handle);
+    if (!base || !glow) {
+        return;
+    }
+
+    glow->internal_glowmap = true;
+    base->glow_image = glow_handle;
+    vkDeviceWaitIdle(vk_ui.ctx->device);
+    VK_UI_UpdateDescriptorSet(base);
 }
 
 void VK_UI_UnregisterImage(qhandle_t handle)

@@ -23,6 +23,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "format/md3.h"
 #endif
 #include "format/sp2.h"
+#include "q1/q1_bsp.h"
+#include "q1/q1_model.h"
 
 #define MOD_GpuMalloc(size) \
     Hunk_TryAlloc(gl_static.use_gpu_lerp ? &temp_hunk[0] : &model->hunk, size, gl_static.hunk_align)
@@ -773,6 +775,164 @@ static int MOD_LoadMD3(model_t *model, const void *rawdata, size_t length)
     return Q_ERR_SUCCESS;
 }
 #endif
+
+static int MOD_BuildQ1Alias(model_t *model, q1_baked_alias_t *baked)
+{
+    MOD_HunkBegin(model);
+
+    model->type = MOD_ALIAS;
+    model->numframes = (int)baked->num_frames;
+    model->nummeshes = (int)baked->num_meshes;
+    model->meshes = MOD_CpuMalloc(sizeof(model->meshes[0]) * baked->num_meshes);
+    model->frames = MOD_CpuMalloc(sizeof(model->frames[0]) * baked->num_frames);
+    if (!model->meshes || !model->frames) {
+        return Q_ERR(ENOMEM);
+    }
+
+    for (uint32_t f = 0; f < baked->num_frames; f++) {
+        maliasframe_t *df = &model->frames[f];
+        for (int k = 0; k < 3; k++) {
+            float lo = baked->frame_mins[f][k];
+            float hi = baked->frame_maxs[f][k];
+            float mid = 0.5f * (lo + hi);
+            float span = hi - lo;
+            float sc = span / 65530.0f;
+            if (sc < (1.0f / 64.0f))
+                sc = 1.0f / 64.0f;
+            df->translate[k] = mid;
+            df->scale[k] = sc;
+            df->bounds[0][k] = lo;
+            df->bounds[1][k] = hi;
+        }
+        df->radius = baked->frame_radius[f];
+    }
+
+    for (uint32_t m = 0; m < baked->num_meshes; m++) {
+        const q1_baked_mesh_t *sm = &baked->meshes[m];
+        maliasmesh_t *dm = &model->meshes[m];
+
+        if (sm->num_verts > TESS_MAX_VERTICES || sm->num_tris > TESS_MAX_INDICES / 3) {
+            Com_SetLastError("Q1 model mesh exceeds renderer tessellation limits");
+            return Q_ERR_INVALID_FORMAT;
+        }
+
+        dm->numtris = (int)sm->num_tris;
+        dm->numindices = (int)(sm->num_tris * 3u);
+        dm->numverts = (int)sm->num_verts;
+        dm->numskins = (int)sm->num_skins;
+        if (!MOD_AllocMesh(model, dm)) {
+            return Q_ERR(ENOMEM);
+        }
+
+        for (uint32_t s = 0; s < sm->num_skins; s++) {
+            char skname[MAX_QPATH];
+            Q_snprintf(skname, sizeof(skname), "*q1mdl_%s_m%u_s%u", model->name, m, s);
+#if USE_MD5
+            Q_strlcpy(dm->skinnames[s], skname, sizeof(dm->skinnames[s]));
+#endif
+            qhandle_t h = GL_R_RegisterRawImage(skname, sm->skins[s].width, sm->skins[s].height,
+                                                sm->skins[s].rgba, IT_SKIN, IF_REPEAT);
+            dm->skins[s] = h ? IMG_ForHandle(h) : R_NOTEXTURE;
+            if (h && sm->skins[s].glow_rgba) {
+                GL_R_AttachRawGlowmap(dm->skins[s], sm->skins[s].width, sm->skins[s].height,
+                                      sm->skins[s].glow_rgba);
+            }
+        }
+
+        for (uint32_t v = 0; v < sm->num_verts; v++) {
+            dm->tcoords[v].st[0] = sm->tcoords[v][0];
+            dm->tcoords[v].st[1] = sm->tcoords[v][1];
+        }
+
+        for (uint32_t i = 0; i < sm->num_tris * 3u; i++) {
+            dm->indices[i] = (uint16_t)sm->indices[i];
+        }
+
+        for (uint32_t f = 0; f < baked->num_frames; f++) {
+            const maliasframe_t *df = &model->frames[f];
+            float inv_scale[3] = {
+                1.0f / df->scale[0],
+                1.0f / df->scale[1],
+                1.0f / df->scale[2]
+            };
+            size_t base = (size_t)f * (size_t)sm->num_verts;
+            for (uint32_t v = 0; v < sm->num_verts; v++) {
+                maliasvert_t *dv = &dm->verts[base + v];
+                const float *p = sm->positions[base + v];
+                const float *n = sm->normals[base + v];
+                for (int k = 0; k < 3; k++) {
+                    float q = (p[k] - df->translate[k]) * inv_scale[k];
+                    if (q < -32767.0f) q = -32767.0f;
+                    if (q >  32767.0f) q =  32767.0f;
+                    dv->pos[k] = (int16_t)lroundf(q);
+                }
+                float lat = acosf(Q_clipf(n[2], -1.0f, 1.0f));
+                float lng = atan2f(n[1], n[0]);
+                dv->norm[0] = (uint8_t)((int)(lat * (255.0f / (2.0f * M_PIf))) & 255);
+                dv->norm[1] = (uint8_t)((int)(lng * (255.0f / (2.0f * M_PIf))) & 255);
+            }
+        }
+    }
+
+    return Q_ERR_SUCCESS;
+}
+
+static int MOD_LoadQ1MDL(model_t *model, const void *rawdata, size_t length)
+{
+    q1_baked_alias_t baked;
+    int ret = Q1_LoadBakedMDL(model->name, rawdata, length, &baked);
+    if (ret < 0)
+        return ret;
+    ret = MOD_BuildQ1Alias(model, &baked);
+    Q1_FreeBakedAlias(&baked);
+    return ret;
+}
+
+static int MOD_LoadQ1BSPItem(model_t *model, const void *rawdata, size_t length)
+{
+    q1_baked_alias_t baked;
+    int ret = Q1_LoadBakedBSPItem(model->name, rawdata, length, &baked);
+    if (ret < 0)
+        return ret;
+    ret = MOD_BuildQ1Alias(model, &baked);
+    Q1_FreeBakedAlias(&baked);
+    return ret;
+}
+
+static int MOD_LoadQ1SPR(model_t *model, const void *rawdata, size_t length)
+{
+    q1_baked_spr_t spr;
+    int ret = Q1_LoadBakedSPR(model->name, rawdata, length, &spr);
+    if (ret < 0)
+        return ret;
+
+    if (spr.num_frames == 0) {
+        Q1_FreeBakedSPR(&spr);
+        model->type = MOD_EMPTY;
+        return Q_ERR_SUCCESS;
+    }
+
+    model->type = MOD_SPRITE;
+    model->spriteframes = R_Malloc(sizeof(model->spriteframes[0]) * spr.num_frames);
+    model->numframes = (int)spr.num_frames;
+
+    for (uint32_t i = 0; i < spr.num_frames; i++) {
+        mspriteframe_t *df = &model->spriteframes[i];
+        const q1_baked_spr_frame_t *sf = &spr.frames[i];
+        char sname[MAX_QPATH];
+        Q_snprintf(sname, sizeof(sname), "*q1spr_%s_%u", model->name, i);
+        df->width = sf->width;
+        df->height = sf->height;
+        df->origin_x = sf->origin_x;
+        df->origin_y = sf->origin_y;
+        qhandle_t h = GL_R_RegisterRawImage(sname, sf->width, sf->height, sf->rgba,
+                                            IT_SPRITE, IF_TRANSPARENT);
+        df->image = h ? IMG_ForHandle(h) : R_NOTEXTURE;
+    }
+
+    Q1_FreeBakedSPR(&spr);
+    return Q_ERR_SUCCESS;
+}
 
 static void MOD_PrintError(const char *path, int err)
 {
@@ -1638,6 +1798,17 @@ qhandle_t GL_R_RegisterModel(const char *name)
 #endif
     case SP2_IDENT:
         load = MOD_LoadSP2;
+        break;
+    case Q1_MDL_IDENT:
+        load = MOD_LoadQ1MDL;
+        break;
+    case Q1_SPR_IDENT:
+        load = MOD_LoadQ1SPR;
+        break;
+    case Q1_BSPVERSION:
+    case Q1_BSP2VERSION_2PSB:
+    case Q1_BSP2VERSION_BSP2:
+        load = MOD_LoadQ1BSPItem;
         break;
     default:
         ret = Q_ERR_UNKNOWN_FORMAT;
