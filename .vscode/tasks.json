@@ -1,12 +1,146 @@
 {
   "version": "2.0.0",
+  "options": {
+    "cwd": "${workspaceFolder}"
+  },
   "tasks": [
+    {
+      "label": "meson: setup win64-dev",
+      "type": "process",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\.vscode\\build-release.ps1", "-Configuration", "RelWithDebInfo", "-Platform", "x64", "-BuildDir", "meson\\build\\win64-dev", "-Target", "all", "-SetupOnly"],
+      "problemMatcher": [
+        "$gcc",
+        "$msCompile"
+      ],
+      "detail": "Configure Windows x64 development build (q2re, q1, q1re, tfol, aqtion, dday, launcher, OpenGL & Vulkan, RmlUi)."
+    },
+    {
+      "label": "meson: build win64-dev",
+      "type": "process",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\.vscode\\build-release.ps1", "-Configuration", "RelWithDebInfo", "-Platform", "x64", "-BuildDir", "meson\\build\\win64-dev", "-Target", "all"],
+      "problemMatcher": [
+        "$gcc",
+        "$msCompile"
+      ],
+      "detail": "Build Windows x64 development client, dedicated server, and launcher.",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "meson: verify win64-dev",
+      "type": "process",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\.vscode\\build-release.ps1", "-Configuration", "RelWithDebInfo", "-Platform", "x64", "-BuildDir", "meson\\build\\win64-dev", "-Target", "all", "-RunTests", "-RunPytest"],
+      "problemMatcher": [
+        "$gcc",
+        "$msCompile"
+      ],
+      "detail": "Build Windows x64 development targets and run the full Meson C/C++ and pytest suites.",
+      "group": "test"
+    },
+    {
+      "label": "meson: setup win32-dev",
+      "type": "process",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\.vscode\\build-release.ps1", "-Configuration", "RelWithDebInfo", "-Platform", "Win32", "-BuildDir", "meson\\build\\win32-dev", "-Target", "all", "-SetupOnly"],
+      "problemMatcher": [
+        "$gcc",
+        "$msCompile"
+      ],
+      "detail": "Configure Windows x86 development build (classic q2, q2-demo, q2-test, gravitybone, paintball2, q1/q1re)."
+    },
+    {
+      "label": "meson: build win32-dev",
+      "type": "process",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\.vscode\\build-release.ps1", "-Configuration", "RelWithDebInfo", "-Platform", "Win32", "-BuildDir", "meson\\build\\win32-dev", "-Target", "all"],
+      "problemMatcher": [
+        "$gcc",
+        "$msCompile"
+      ],
+      "detail": "Build Windows x86 development client, dedicated server, and launcher for 32-bit retail game DLLs.",
+      "group": {
+        "kind": "build",
+        "isDefault": false
+      }
+    },
+    {
+      "label": "meson: verify win32-dev",
+      "type": "process",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\.vscode\\build-release.ps1", "-Configuration", "RelWithDebInfo", "-Platform", "Win32", "-BuildDir", "meson\\build\\win32-dev", "-Target", "all", "-RunTests"],
+      "problemMatcher": [
+        "$gcc",
+        "$msCompile"
+      ],
+      "detail": "Build Windows x86 development targets and run the Meson C/C++ unit test suite.",
+      "group": "test"
+    },
+    {
+      "label": "meson: build all (win64 + win32)",
+      "dependsOrder": "sequence",
+      "dependsOn": [
+        "meson: build win64-dev",
+        "meson: build win32-dev"
+      ],
+      "problemMatcher": [],
+      "detail": "Build both Windows x64 (win64-dev) and Windows x86 (win32-dev) unified engine builds."
+    },
+    {
+      "label": "meson: build win64 debug",
+      "type": "process",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\.vscode\\build-release.ps1", "-Configuration", "Debug", "-Platform", "x64", "-BuildDir", "meson\\build\\win64-debug", "-Target", "all"],
+      "problemMatcher": [
+        "$gcc",
+        "$msCompile"
+      ],
+      "detail": "Unoptimized Windows x64 Debug build for deep stepping."
+    },
+    {
+      "label": "meson: build win32 debug",
+      "type": "process",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\.vscode\\build-release.ps1", "-Configuration", "Debug", "-Platform", "Win32", "-BuildDir", "meson\\build\\win32-debug", "-Target", "all"],
+      "problemMatcher": [
+        "$gcc",
+        "$msCompile"
+      ],
+      "detail": "Unoptimized Windows x86 Debug build for deep stepping into 32-bit retail game boundaries."
+    },
+    {
+      "label": "meson: build win64 release",
+      "type": "process",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\.vscode\\build-release.ps1", "-Configuration", "Release", "-Platform", "x64", "-BuildDir", "meson\\build\\win64-release", "-Target", "all"],
+      "problemMatcher": [
+        "$gcc",
+        "$msCompile"
+      ],
+      "detail": "Optimized Windows x64 Release build."
+    },
+    {
+      "label": "meson: build win32 release",
+      "type": "process",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\.vscode\\build-release.ps1", "-Configuration", "Release", "-Platform", "Win32", "-BuildDir", "meson\\build\\win32-release", "-Target", "all"],
+      "problemMatcher": [
+        "$gcc",
+        "$msCompile"
+      ],
+      "detail": "Optimized Windows x86 Release build."
+    },
     {
       "label": "fnTech2: Generate Docs",
       "type": "shell",
       "command": "python",
       "args": ["scripts/generate_docs.py"],
-      "problemMatcher": []
+      "problemMatcher": [],
+      "detail": "Regenerate README.md and .install/README.html from docs/templates/."
     },
     {
       "label": "fnTech2: Run Python Tests",
@@ -14,26 +148,918 @@
       "command": "python",
       "args": ["-m", "pytest"],
       "group": "test",
-      "problemMatcher": []
+      "problemMatcher": [],
+      "detail": "Run the Python source, profile, renderer, and documentation contract tests."
     },
     {
-      "label": "fnTech2: Meson Compile (win64-dev)",
+      "label": "fnTech2: Check Vulkan Shaders",
       "type": "shell",
-      "command": "meson",
-      "args": ["compile", "-C", "meson/build/win64-dev"],
-      "group": {
-        "kind": "build",
-        "isDefault": true
+      "command": "python",
+      "args": ["scripts/gen_vk_shaders.py", "--check"],
+      "problemMatcher": [],
+      "detail": "Verify checked-in SPIR-V shader headers match GLSL sources."
+    },
+    {
+      "label": "run: launcher (win64-dev)",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2-launcher.exe",
+      "args": ["--settings", "${workspaceFolder}/.tmp/vscode/launcher/settings.json"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win64-dev"
       },
-      "problemMatcher": "$msCompile"
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x64 fnTech2 Launcher with isolated settings.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
     },
     {
-      "label": "fnTech2: Meson Test (win64-dev)",
-      "type": "shell",
-      "command": "meson",
-      "args": ["test", "-C", "meson/build/win64-dev", "--print-errorlogs"],
-      "group": "test",
-      "problemMatcher": []
+      "label": "run: q2re listen",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2re", "+set", "basedir", "${input:q2reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2re/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "skill", "${input:q2Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q2reMap}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win64-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x64 development binary for Quake II Rerelease with an isolated home and selected map.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: q2re dedicated",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "q2re", "+set", "basedir", "${input:q2reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2re/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "skill", "${input:q2Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q2reMap}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win64-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x64 dedicated server for Quake II Rerelease.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: q2 listen",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2", "+set", "basedir", "${input:q2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "game", "${input:q2Mod}", "+set", "skill", "${input:q2Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q2Map}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win32-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x86 development binary for classic Quake II with an isolated home and selected map.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: q2 dedicated",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "q2", "+set", "basedir", "${input:q2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "game", "${input:q2Mod}", "+set", "skill", "${input:q2Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q2Map}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win32-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x86 dedicated server for classic Quake II.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: q2-demo listen",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2-demo", "+set", "basedir", "${input:q2DemoInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2-demo/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "skill", "${input:q2Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q2DemoMap}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win32-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x86 development binary for Quake II Demo.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: q2-demo dedicated",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "q2-demo", "+set", "basedir", "${input:q2DemoInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2-demo/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "skill", "${input:q2Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q2DemoMap}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win32-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x86 dedicated server for Quake II Demo.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: q2-test SP",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2-test", "+set", "basedir", "${input:q2TestInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2-test/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "skill", "${input:q2Skill}", "+map", "${input:q2TestMap}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win32-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x86 development binary for October 1997 Quake II Test.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: q1 listen",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q1", "+set", "basedir", "${input:q1InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "game", "${input:q1Mod}", "+set", "skill", "${input:q1Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q1Map}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win64-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x64 development binary for Quake.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: q1 dedicated",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "q1", "+set", "basedir", "${input:q1InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "game", "${input:q1Mod}", "+set", "skill", "${input:q1Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q1Map}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win64-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x64 dedicated server for Quake.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: q1re listen",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q1re", "+set", "basedir", "${input:q1reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1re/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "game", "${input:q1reMod}", "+set", "r_q1_md5", "${input:q1Md5}", "+set", "skill", "${input:q1Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q1reMap}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win64-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x64 development binary for 2021 Quake Rerelease.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: q1re dedicated",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "q1re", "+set", "basedir", "${input:q1reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1re/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "game", "${input:q1reMod}", "+set", "skill", "${input:q1Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q1reMap}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win64-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x64 dedicated server for 2021 Quake Rerelease.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: gravitybone SP",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "gravitybone", "+set", "basedir", "${input:gravityboneInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/gravitybone/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+map", "${input:gravityboneMap}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win32-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x86 development binary for Gravity Bone.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: tfol SP",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "tfol", "+set", "basedir", "${input:tfolInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/tfol/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+map", "${input:tfolMap}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win64-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x64 development binary for Thirty Flights of Loving.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: aqtion listen",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "aqtion", "+set", "basedir", "${input:aqtionInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/aqtion/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "deathmatch", "1", "+map", "${input:aqtionMap}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win64-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x64 development binary for AQtion.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: aqtion dedicated",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "aqtion", "+set", "basedir", "${input:aqtionInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/aqtion/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "deathmatch", "1", "+map", "${input:aqtionMap}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win64-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x64 dedicated server for AQtion.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: dday listen",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "dday", "+set", "basedir", "${input:ddayInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/dday/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "deathmatch", "1", "+map", "${input:ddayMap}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win64-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x64 development binary for D-Day: Normandy.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: dday dedicated",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "dday", "+set", "basedir", "${input:ddayInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/dday/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "deathmatch", "1", "+map", "${input:ddayMap}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win64-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x64 dedicated server for D-Day: Normandy.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: paintball2 listen",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "paintball2", "+set", "basedir", "${input:paintball2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/paintball2/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "deathmatch", "1", "+map", "${input:paintball2Map}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win32-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x86 development binary for Digital Paint: Paintball 2.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: paintball2 dedicated",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "paintball2", "+set", "basedir", "${input:paintball2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/paintball2/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "deathmatch", "1", "+map", "${input:paintball2Map}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win32-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x86 dedicated server for Digital Paint: Paintball 2.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "q2reInstallPath",
+      "type": "promptString",
+      "description": "Read-only Quake II Rerelease installation containing baseq2 and Q2Game.kpf",
+      "default": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Quake 2\\rerelease"
+    },
+    {
+      "id": "q2InstallPath",
+      "type": "promptString",
+      "description": "Read-only retail Quake II installation containing baseq2 (and optional xatrix/rogue/ctf)",
+      "default": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Quake 2"
+    },
+    {
+      "id": "q2DemoInstallPath",
+      "type": "promptString",
+      "description": "Read-only Quake II Demo installation containing baseq2",
+      "default": "${workspaceFolder}\\.tmp\\rt-q2demo-fixture"
+    },
+    {
+      "id": "q2TestInstallPath",
+      "type": "promptString",
+      "description": "Read-only October 1997 q2test installation containing baseq2 and gamex86.dll",
+      "default": "E:\\Games\\Q2TEST"
+    },
+    {
+      "id": "q1InstallPath",
+      "type": "promptString",
+      "description": "Read-only Quake installation containing id1 (and optional hipnotic/rogue)",
+      "default": "E:\\SteamLibrary\\steamapps\\common\\Quake"
+    },
+    {
+      "id": "q1reInstallPath",
+      "type": "promptString",
+      "description": "Read-only 2021 Quake Rerelease installation containing id1 and QuakeEX.kpf",
+      "default": "E:\\SteamLibrary\\steamapps\\common\\Quake\\rerelease"
+    },
+    {
+      "id": "gravityboneInstallPath",
+      "type": "promptString",
+      "description": "Read-only Gravity Bone installation containing baseq2 and kmq2gamex86.dll",
+      "default": "E:\\SteamLibrary\\steamapps\\common\\gravitybone"
+    },
+    {
+      "id": "tfolInstallPath",
+      "type": "promptString",
+      "description": "Read-only Thirty Flights of Loving installation containing baseq2",
+      "default": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Thirty Flights of Loving"
+    },
+    {
+      "id": "aqtionInstallPath",
+      "type": "promptString",
+      "description": "Read-only standalone AQtion installation containing action",
+      "default": "${workspaceFolder}\\.tmp\\rt-aqtion-fixture"
+    },
+    {
+      "id": "ddayInstallPath",
+      "type": "promptString",
+      "description": "Read-only standalone D-Day: Normandy installation containing dday",
+      "default": "${workspaceFolder}\\.tmp\\rt-dday-fixture"
+    },
+    {
+      "id": "paintball2InstallPath",
+      "type": "promptString",
+      "description": "Read-only Digital Paint: Paintball 2 Build 48 installation containing pball",
+      "default": "E:\\Games\\Paintball2"
+    },
+    {
+      "id": "renderer",
+      "type": "pickString",
+      "description": "Renderer backend (r_renderer)",
+      "options": [
+        {
+          "label": "OpenGL",
+          "value": "opengl"
+        },
+        {
+          "label": "Vulkan",
+          "value": "vulkan"
+        }
+      ],
+      "default": "opengl"
+    },
+    {
+      "id": "windowGeometry",
+      "type": "pickString",
+      "description": "Windowed resolution (vid_geometry)",
+      "options": [
+        {
+          "label": "800 x 600",
+          "value": "800x600"
+        },
+        {
+          "label": "1024 x 768",
+          "value": "1024x768"
+        },
+        {
+          "label": "1280 x 720",
+          "value": "1280x720"
+        },
+        {
+          "label": "1920 x 1080",
+          "value": "1920x1080"
+        }
+      ],
+      "default": "1280x720"
+    },
+    {
+      "id": "audioBackend",
+      "type": "pickString",
+      "description": "Audio backend (s_enable)",
+      "options": [
+        {
+          "label": "OpenAL spatial audio",
+          "value": "2"
+        },
+        {
+          "label": "Legacy DMA mixer",
+          "value": "1"
+        },
+        {
+          "label": "Disabled",
+          "value": "0"
+        }
+      ],
+      "default": "2"
+    },
+    {
+      "id": "uiBackend",
+      "type": "pickString",
+      "description": "Client UI backend (ui_backend)",
+      "options": [
+        {
+          "label": "Classic UI",
+          "value": "classic"
+        },
+        {
+          "label": "Modern UI (RmlUi)",
+          "value": "modern"
+        }
+      ],
+      "default": "classic"
+    },
+    {
+      "id": "launchLog",
+      "type": "pickString",
+      "description": "Console log in the isolated game home (logfile)",
+      "options": [
+        {
+          "label": "Off",
+          "value": "0"
+        },
+        {
+          "label": "Fresh log",
+          "value": "1"
+        },
+        {
+          "label": "Append",
+          "value": "2"
+        }
+      ],
+      "default": "1"
+    },
+    {
+      "id": "launchDeveloper",
+      "type": "pickString",
+      "description": "Engine diagnostic output (developer)",
+      "options": [
+        {
+          "label": "Normal",
+          "value": "0"
+        },
+        {
+          "label": "Developer diagnostics",
+          "value": "1"
+        },
+        {
+          "label": "Verbose diagnostics",
+          "value": "2"
+        }
+      ],
+      "default": "0"
+    },
+    {
+      "id": "mouseInput",
+      "type": "pickString",
+      "description": "Gameplay mouse input (in_enable)",
+      "options": [
+        {
+          "label": "Enabled",
+          "value": "1"
+        },
+        {
+          "label": "Disabled",
+          "value": "0"
+        }
+      ],
+      "default": "1"
+    },
+    {
+      "id": "freeLook",
+      "type": "pickString",
+      "description": "Gameplay mouse look (freelook)",
+      "options": [
+        {
+          "label": "Free look",
+          "value": "1"
+        },
+        {
+          "label": "Hold +mlook",
+          "value": "0"
+        }
+      ],
+      "default": "1"
+    },
+    {
+      "id": "q2Skill",
+      "type": "pickString",
+      "description": "Quake II single-player difficulty (skill)",
+      "options": [
+        {
+          "label": "Easy",
+          "value": "0"
+        },
+        {
+          "label": "Medium",
+          "value": "1"
+        },
+        {
+          "label": "Hard",
+          "value": "2"
+        },
+        {
+          "label": "Hard+ / Nightmare",
+          "value": "3"
+        }
+      ],
+      "default": "1"
+    },
+    {
+      "id": "q2Deathmatch",
+      "type": "pickString",
+      "description": "Game rules (deathmatch)",
+      "options": [
+        {
+          "label": "Single-player / campaign",
+          "value": "0"
+        },
+        {
+          "label": "Deathmatch",
+          "value": "1"
+        }
+      ],
+      "default": "0"
+    },
+    {
+      "id": "q2Mod",
+      "type": "pickString",
+      "description": "Quake II game / mission pack (game)",
+      "options": [
+        {
+          "label": "Base Quake II (baseq2)",
+          "value": ""
+        },
+        {
+          "label": "The Reckoning (xatrix)",
+          "value": "xatrix"
+        },
+        {
+          "label": "Ground Zero (rogue)",
+          "value": "rogue"
+        },
+        {
+          "label": "Threewave CTF (ctf)",
+          "value": "ctf"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "id": "q1Skill",
+      "type": "pickString",
+      "description": "Quake difficulty (skill)",
+      "options": [
+        {
+          "label": "Easy",
+          "value": "0"
+        },
+        {
+          "label": "Normal",
+          "value": "1"
+        },
+        {
+          "label": "Hard",
+          "value": "2"
+        },
+        {
+          "label": "Nightmare",
+          "value": "3"
+        }
+      ],
+      "default": "1"
+    },
+    {
+      "id": "q1Mod",
+      "type": "pickString",
+      "description": "Quake game / mission pack (game)",
+      "options": [
+        {
+          "label": "Base Quake (id1)",
+          "value": ""
+        },
+        {
+          "label": "Scourge of Armagon (hipnotic)",
+          "value": "hipnotic"
+        },
+        {
+          "label": "Dissolution of Eternity (rogue)",
+          "value": "rogue"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "id": "q1reMod",
+      "type": "pickString",
+      "description": "Quake Rerelease campaign / mission pack (game)",
+      "options": [
+        {
+          "label": "Base Quake (id1)",
+          "value": ""
+        },
+        {
+          "label": "Dimension of the Past (dopa)",
+          "value": "dopa"
+        },
+        {
+          "label": "Dimension of the Machine (mg1)",
+          "value": "mg1"
+        },
+        {
+          "label": "Scourge of Armagon (hipnotic)",
+          "value": "hipnotic"
+        },
+        {
+          "label": "Dissolution of Eternity (rogue)",
+          "value": "rogue"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "id": "q1Md5",
+      "type": "pickString",
+      "description": "Quake Rerelease enhanced MD5 models (r_q1_md5)",
+      "options": [
+        {
+          "label": "Remaster MD5 models",
+          "value": "1"
+        },
+        {
+          "label": "Classic MDL models",
+          "value": "0"
+        }
+      ],
+      "default": "1"
+    },
+    {
+      "id": "q2reMap",
+      "type": "pickString",
+      "description": "Quake II Rerelease map",
+      "options": [
+        "base1",
+        "base2",
+        "base3",
+        "bunk1",
+        "ware1",
+        "ware2",
+        "jail1",
+        "mine1",
+        "fact1",
+        "power1",
+        "city1",
+        "boss1",
+        "boss2",
+        "mguhub",
+        "mgu1m1",
+        "mgu2m1",
+        "mgu3m1",
+        "xswamp",
+        "xsewer1",
+        "rmine1",
+        "rlava1",
+        "q64/outpost",
+        "q64/comm",
+        "q2dm1",
+        "q2dm2",
+        "q2dm3",
+        "q2dm4",
+        "q2dm5",
+        "q2dm6",
+        "q2dm7",
+        "q2dm8",
+        "mgdm1",
+        "q2ctf1",
+        "q2ctf2",
+        "q2ctf3"
+      ],
+      "default": "base1"
+    },
+    {
+      "id": "q2Map",
+      "type": "pickString",
+      "description": "Quake II map (baseq2 / xatrix / rogue / ctf)",
+      "options": [
+        "base1",
+        "base2",
+        "base3",
+        "bunk1",
+        "ware1",
+        "ware2",
+        "jail1",
+        "mine1",
+        "fact1",
+        "power1",
+        "city1",
+        "boss1",
+        "boss2",
+        "q2dm1",
+        "q2dm2",
+        "q2dm3",
+        "q2dm4",
+        "q2dm5",
+        "q2dm6",
+        "q2dm7",
+        "q2dm8",
+        "xswamp",
+        "xsewer1",
+        "rmine1",
+        "rlava1",
+        "q2ctf1",
+        "q2ctf2",
+        "q2ctf3",
+        "q2ctf4"
+      ],
+      "default": "base1"
+    },
+    {
+      "id": "q2DemoMap",
+      "type": "pickString",
+      "description": "Quake II Demo map",
+      "options": [
+        "base1",
+        "base2",
+        "base3",
+        "q2dm1"
+      ],
+      "default": "base1"
+    },
+    {
+      "id": "q2TestMap",
+      "type": "pickString",
+      "description": "October 1997 q2test map",
+      "options": [
+        "demo1",
+        "demo2",
+        "demo3"
+      ],
+      "default": "demo1"
+    },
+    {
+      "id": "q1Map",
+      "type": "pickString",
+      "description": "Quake map (id1 / hipnotic / rogue)",
+      "options": [
+        "start",
+        "e1m1",
+        "e1m2",
+        "e1m3",
+        "e1m4",
+        "e1m5",
+        "e1m6",
+        "e1m7",
+        "e1m8",
+        "e2m1",
+        "e3m1",
+        "e4m1",
+        "end",
+        "dm1",
+        "dm2",
+        "dm3",
+        "dm4",
+        "dm5",
+        "dm6",
+        "hip1m1",
+        "r1m1"
+      ],
+      "default": "e1m1"
+    },
+    {
+      "id": "q1reMap",
+      "type": "pickString",
+      "description": "Quake Rerelease map (id1 / dopa / mg1 / hipnotic / rogue)",
+      "options": [
+        "start",
+        "e1m1",
+        "e1m2",
+        "e2m1",
+        "e3m1",
+        "e4m1",
+        "end",
+        "e5m1",
+        "e5m2",
+        "e5end",
+        "mghub",
+        "mge1m1",
+        "mge2m1",
+        "mge3m1",
+        "mge4m1",
+        "mge5m1",
+        "hip1m1",
+        "r1m1",
+        "dm1",
+        "dm2",
+        "dm3",
+        "dm4",
+        "dm5",
+        "dm6"
+      ],
+      "default": "e1m1"
+    },
+    {
+      "id": "gravityboneMap",
+      "type": "pickString",
+      "description": "Gravity Bone map",
+      "options": [
+        "parlo1",
+        "hof1"
+      ],
+      "default": "parlo1"
+    },
+    {
+      "id": "tfolMap",
+      "type": "pickString",
+      "description": "Thirty Flights of Loving map",
+      "options": [
+        "city1",
+        "parlo1",
+        "hof1"
+      ],
+      "default": "city1"
+    },
+    {
+      "id": "aqtionMap",
+      "type": "pickString",
+      "description": "AQtion map",
+      "options": [
+        "urban",
+        "actcity2",
+        "cliff2",
+        "jungle1",
+        "q2dm1",
+        "base1"
+      ],
+      "default": "q2dm1"
+    },
+    {
+      "id": "ddayMap",
+      "type": "pickString",
+      "description": "D-Day: Normandy map",
+      "options": [
+        "dday1",
+        "dday2",
+        "dday3",
+        "dday4",
+        "dday5",
+        "q2dm1"
+      ],
+      "default": "dday1"
+    },
+    {
+      "id": "paintball2Map",
+      "type": "pickString",
+      "description": "Digital Paint: Paintball 2 installed map",
+      "options": [
+        "arenaball",
+        "bombsaway",
+        "castle1",
+        "dodgeball",
+        "hca_fort",
+        "midnight",
+        "midnight2",
+        "nhb",
+        "pb2dm1",
+        "pball_shreds1",
+        "routez",
+        "siegecastle",
+        "soccer1"
+      ],
+      "default": "arenaball"
     }
   ]
 }

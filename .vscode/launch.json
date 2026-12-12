@@ -2,69 +2,1600 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "fnTech2 Client — q2re (win64-dev, windowed)",
+      "name": "Q2RE gl",
       "type": "cppvsdbg",
       "request": "launch",
-      "program": "${workspaceFolder}/meson/build/win64-dev/fntech2.exe",
-      "args": [
-        "+set", "com_gameProfile", "q2re",
-        "+set", "homedir", "${workspaceFolder}/.tmp/vscode-q2re",
-        "+set", "vid_fullscreen", "0"
-      ],
-      "cwd": "${workspaceFolder}/meson/build/win64-dev",
-      "console": "integratedTerminal"
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2re", "+set", "basedir", "${input:q2reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2re/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Rerelease",
+        "order": 0
+      }
     },
     {
-      "name": "fnTech2 Dedicated — q2re (win64-dev)",
+      "name": "Q2RE vk",
       "type": "cppvsdbg",
       "request": "launch",
-      "program": "${workspaceFolder}/meson/build/win64-dev/fntech2.ded.exe",
-      "args": [
-        "+set", "com_gameProfile", "q2re",
-        "+set", "homedir", "${workspaceFolder}/.tmp/vscode-q2re-ded"
-      ],
-      "cwd": "${workspaceFolder}/meson/build/win64-dev",
-      "console": "integratedTerminal"
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2re", "+set", "basedir", "${input:q2reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2re/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Rerelease",
+        "order": 1
+      }
     },
     {
-      "name": "fnTech2 Client — q2 classic (win32-dev, windowed)",
+      "name": "Q2RE gl (Modern UI)",
       "type": "cppvsdbg",
       "request": "launch",
-      "program": "${workspaceFolder}/meson/build/win32-dev/fntech2.exe",
-      "args": [
-        "+set", "com_gameProfile", "q2",
-        "+set", "homedir", "${workspaceFolder}/.tmp/vscode-q2",
-        "+set", "vid_fullscreen", "0"
-      ],
-      "cwd": "${workspaceFolder}/meson/build/win32-dev",
-      "console": "integratedTerminal"
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2re", "+set", "basedir", "${input:q2reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2re/gl-modern", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl", "+set", "ui_backend", "modern"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Rerelease",
+        "order": 2
+      }
     },
     {
-      "name": "fnTech2 Client — q2-demo (win32-dev, windowed)",
+      "name": "Q2RE vk (Modern UI)",
       "type": "cppvsdbg",
       "request": "launch",
-      "program": "${workspaceFolder}/meson/build/win32-dev/fntech2.exe",
-      "args": [
-        "+set", "com_gameProfile", "q2-demo",
-        "+set", "homedir", "${workspaceFolder}/.tmp/vscode-q2-demo",
-        "+set", "vid_fullscreen", "0"
-      ],
-      "cwd": "${workspaceFolder}/meson/build/win32-dev",
-      "console": "integratedTerminal"
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2re", "+set", "basedir", "${input:q2reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2re/vk-modern", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan", "+set", "ui_backend", "modern"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Rerelease",
+        "order": 3
+      }
     },
     {
-      "name": "fnTech2 Client — q2-test (win32-dev, windowed)",
+      "name": "SP base1 Outer Base gl",
       "type": "cppvsdbg",
       "request": "launch",
-      "program": "${workspaceFolder}/meson/build/win32-dev/fntech2.exe",
-      "args": [
-        "+set", "com_gameProfile", "q2-test",
-        "+set", "basedir", "E:/Games/Q2TEST",
-        "+set", "homedir", "${workspaceFolder}/.tmp/vscode-q2-test",
-        "+set", "vid_fullscreen", "0"
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2re", "+set", "basedir", "${input:q2reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2re/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl", "+set", "deathmatch", "0", "+set", "coop", "0", "+map", "base1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Rerelease",
+        "order": 4
+      }
+    },
+    {
+      "name": "SP base1 Outer Base vk",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2re", "+set", "basedir", "${input:q2reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2re/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan", "+set", "deathmatch", "0", "+set", "coop", "0", "+map", "base1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Rerelease",
+        "order": 5
+      }
+    },
+    {
+      "name": "MP q2dm1 The Edge gl",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2re", "+set", "basedir", "${input:q2reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2re/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl", "+set", "deathmatch", "1", "+set", "coop", "0", "+map", "q2dm1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Rerelease",
+        "order": 6
+      }
+    },
+    {
+      "name": "MP q2dm1 The Edge vk",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2re", "+set", "basedir", "${input:q2reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2re/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan", "+set", "deathmatch", "1", "+set", "coop", "0", "+map", "q2dm1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Rerelease",
+        "order": 7
+      }
+    },
+    {
+      "name": "Q2RE pick map",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2re", "+set", "basedir", "${input:q2reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2re/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "skill", "${input:q2Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q2reMap}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Rerelease",
+        "order": 8
+      }
+    },
+    {
+      "name": "MP q2dm1 The Edge ded",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "q2re", "+set", "basedir", "${input:q2reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2re/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "deathmatch", "1", "+map", "q2dm1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Rerelease",
+        "order": 9
+      }
+    },
+    {
+      "name": "Q2RE pick map ded",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "q2re", "+set", "basedir", "${input:q2reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2re/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "skill", "${input:q2Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q2reMap}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Rerelease",
+        "order": 10
+      }
+    },
+    {
+      "name": "Q2 gl",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2", "+set", "basedir", "${input:q2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II",
+        "order": 0
+      }
+    },
+    {
+      "name": "Q2 vk",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2", "+set", "basedir", "${input:q2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II",
+        "order": 1
+      }
+    },
+    {
+      "name": "SP base1 Outer Base gl (Q2)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2", "+set", "basedir", "${input:q2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl", "+set", "deathmatch", "0", "+set", "coop", "0", "+map", "base1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II",
+        "order": 2
+      }
+    },
+    {
+      "name": "SP base1 Outer Base vk (Q2)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2", "+set", "basedir", "${input:q2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan", "+set", "deathmatch", "0", "+set", "coop", "0", "+map", "base1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II",
+        "order": 3
+      }
+    },
+    {
+      "name": "MP q2dm1 The Edge gl (Q2)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2", "+set", "basedir", "${input:q2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl", "+set", "deathmatch", "1", "+set", "coop", "0", "+map", "q2dm1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II",
+        "order": 4
+      }
+    },
+    {
+      "name": "MP q2dm1 The Edge vk (Q2)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2", "+set", "basedir", "${input:q2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan", "+set", "deathmatch", "1", "+set", "coop", "0", "+map", "q2dm1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II",
+        "order": 5
+      }
+    },
+    {
+      "name": "Q2 pick map",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2", "+set", "basedir", "${input:q2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "game", "${input:q2Mod}", "+set", "skill", "${input:q2Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q2Map}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II",
+        "order": 6
+      }
+    },
+    {
+      "name": "MP q2dm1 The Edge ded (Q2)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "q2", "+set", "basedir", "${input:q2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "deathmatch", "1", "+map", "q2dm1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II",
+        "order": 7
+      }
+    },
+    {
+      "name": "Q2 pick map ded",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "q2", "+set", "basedir", "${input:q2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "game", "${input:q2Mod}", "+set", "skill", "${input:q2Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q2Map}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II",
+        "order": 8
+      }
+    },
+    {
+      "name": "Q2 Demo gl",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2-demo", "+set", "basedir", "${input:q2DemoInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2-demo/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Demo",
+        "order": 0
+      }
+    },
+    {
+      "name": "Q2 Demo vk",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2-demo", "+set", "basedir", "${input:q2DemoInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2-demo/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Demo",
+        "order": 1
+      }
+    },
+    {
+      "name": "SP base1 Outer Base gl (Demo)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2-demo", "+set", "basedir", "${input:q2DemoInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2-demo/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl", "+set", "deathmatch", "0", "+map", "base1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Demo",
+        "order": 2
+      }
+    },
+    {
+      "name": "SP base1 Outer Base vk (Demo)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2-demo", "+set", "basedir", "${input:q2DemoInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2-demo/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan", "+set", "deathmatch", "0", "+map", "base1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Demo",
+        "order": 3
+      }
+    },
+    {
+      "name": "Q2 Demo pick map",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2-demo", "+set", "basedir", "${input:q2DemoInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2-demo/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "skill", "${input:q2Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q2DemoMap}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Demo",
+        "order": 4
+      }
+    },
+    {
+      "name": "MP q2dm1 The Edge ded (Demo)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "q2-demo", "+set", "basedir", "${input:q2DemoInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2-demo/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "deathmatch", "1", "+map", "q2dm1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Demo",
+        "order": 5
+      }
+    },
+    {
+      "name": "Q2 Demo pick map ded",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "q2-demo", "+set", "basedir", "${input:q2DemoInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2-demo/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "skill", "${input:q2Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q2DemoMap}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Demo",
+        "order": 6
+      }
+    },
+    {
+      "name": "Q2Test gl",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2-test", "+set", "basedir", "${input:q2TestInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2-test/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Test",
+        "order": 0
+      }
+    },
+    {
+      "name": "Q2Test vk",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2-test", "+set", "basedir", "${input:q2TestInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2-test/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Test",
+        "order": 1
+      }
+    },
+    {
+      "name": "SP demo1 Outer Base gl (Q2Test)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2-test", "+set", "basedir", "${input:q2TestInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2-test/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl", "+map", "demo1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Test",
+        "order": 2
+      }
+    },
+    {
+      "name": "SP demo1 Outer Base vk (Q2Test)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2-test", "+set", "basedir", "${input:q2TestInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2-test/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan", "+map", "demo1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Test",
+        "order": 3
+      }
+    },
+    {
+      "name": "Q2Test pick map",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q2-test", "+set", "basedir", "${input:q2TestInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q2-test/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "skill", "${input:q2Skill}", "+map", "${input:q2TestMap}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake II Test",
+        "order": 4
+      }
+    },
+    {
+      "name": "Q1 gl",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q1", "+set", "basedir", "${input:q1InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake",
+        "order": 0
+      }
+    },
+    {
+      "name": "Q1 vk",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q1", "+set", "basedir", "${input:q1InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake",
+        "order": 1
+      }
+    },
+    {
+      "name": "SP e1m1 Slipgate Complex gl",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q1", "+set", "basedir", "${input:q1InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl", "+set", "deathmatch", "0", "+set", "coop", "0", "+map", "e1m1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake",
+        "order": 2
+      }
+    },
+    {
+      "name": "SP e1m1 Slipgate Complex vk",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q1", "+set", "basedir", "${input:q1InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan", "+set", "deathmatch", "0", "+set", "coop", "0", "+map", "e1m1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake",
+        "order": 3
+      }
+    },
+    {
+      "name": "Q1 pick map",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q1", "+set", "basedir", "${input:q1InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "game", "${input:q1Mod}", "+set", "skill", "${input:q1Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q1Map}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake",
+        "order": 4
+      }
+    },
+    {
+      "name": "MP dm3 Abandoned Base ded (Q1)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "q1", "+set", "basedir", "${input:q1InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "deathmatch", "1", "+map", "dm3"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake",
+        "order": 5
+      }
+    },
+    {
+      "name": "Q1 pick map ded",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "q1", "+set", "basedir", "${input:q1InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "game", "${input:q1Mod}", "+set", "skill", "${input:q1Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q1Map}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake",
+        "order": 6
+      }
+    },
+    {
+      "name": "Q1RE gl",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q1re", "+set", "basedir", "${input:q1reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1re/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl", "+set", "r_q1_md5", "1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake Rerelease",
+        "order": 0
+      }
+    },
+    {
+      "name": "Q1RE vk",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q1re", "+set", "basedir", "${input:q1reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1re/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan", "+set", "r_q1_md5", "1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake Rerelease",
+        "order": 1
+      }
+    },
+    {
+      "name": "SP e1m1 Slipgate Complex gl (Q1RE)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q1re", "+set", "basedir", "${input:q1reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1re/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl", "+set", "r_q1_md5", "1", "+set", "deathmatch", "0", "+map", "e1m1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake Rerelease",
+        "order": 2
+      }
+    },
+    {
+      "name": "SP e1m1 Slipgate Complex vk (Q1RE)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q1re", "+set", "basedir", "${input:q1reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1re/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan", "+set", "r_q1_md5", "1", "+set", "deathmatch", "0", "+map", "e1m1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake Rerelease",
+        "order": 3
+      }
+    },
+    {
+      "name": "Q1RE pick map",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "q1re", "+set", "basedir", "${input:q1reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1re/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "game", "${input:q1reMod}", "+set", "r_q1_md5", "${input:q1Md5}", "+set", "skill", "${input:q1Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q1reMap}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake Rerelease",
+        "order": 4
+      }
+    },
+    {
+      "name": "MP dm3 Abandoned Base ded (Q1RE)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "q1re", "+set", "basedir", "${input:q1reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1re/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "deathmatch", "1", "+map", "dm3"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake Rerelease",
+        "order": 5
+      }
+    },
+    {
+      "name": "Q1RE pick map ded",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "q1re", "+set", "basedir", "${input:q1reInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/q1re/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "game", "${input:q1reMod}", "+set", "skill", "${input:q1Skill}", "+set", "deathmatch", "${input:q2Deathmatch}", "+map", "${input:q1reMap}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Quake Rerelease",
+        "order": 6
+      }
+    },
+    {
+      "name": "Gravity Bone gl",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "gravitybone", "+set", "basedir", "${input:gravityboneInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/gravitybone/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Gravity Bone",
+        "order": 0
+      }
+    },
+    {
+      "name": "Gravity Bone vk",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "gravitybone", "+set", "basedir", "${input:gravityboneInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/gravitybone/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Gravity Bone",
+        "order": 1
+      }
+    },
+    {
+      "name": "SP parlo1 Friendly Mutton Chops gl",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "gravitybone", "+set", "basedir", "${input:gravityboneInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/gravitybone/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl", "+map", "parlo1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Gravity Bone",
+        "order": 2
+      }
+    },
+    {
+      "name": "SP parlo1 Friendly Mutton Chops vk",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "gravitybone", "+set", "basedir", "${input:gravityboneInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/gravitybone/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan", "+map", "parlo1"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Gravity Bone",
+        "order": 3
+      }
+    },
+    {
+      "name": "Gravity Bone pick map",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "gravitybone", "+set", "basedir", "${input:gravityboneInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/gravitybone/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+map", "${input:gravityboneMap}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Gravity Bone",
+        "order": 4
+      }
+    },
+    {
+      "name": "TFoL gl",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "tfol", "+set", "basedir", "${input:tfolInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/tfol/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Thirty Flights of Loving",
+        "order": 0
+      }
+    },
+    {
+      "name": "TFoL vk",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "tfol", "+set", "basedir", "${input:tfolInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/tfol/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Thirty Flights of Loving",
+        "order": 1
+      }
+    },
+    {
+      "name": "TFoL pick map",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "tfol", "+set", "basedir", "${input:tfolInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/tfol/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+map", "${input:tfolMap}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Thirty Flights of Loving",
+        "order": 2
+      }
+    },
+    {
+      "name": "AQtion gl",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "aqtion", "+set", "basedir", "${input:aqtionInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/aqtion/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "AQtion",
+        "order": 0
+      }
+    },
+    {
+      "name": "AQtion vk",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "aqtion", "+set", "basedir", "${input:aqtionInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/aqtion/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "AQtion",
+        "order": 1
+      }
+    },
+    {
+      "name": "AQtion pick map",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "aqtion", "+set", "basedir", "${input:aqtionInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/aqtion/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "deathmatch", "1", "+map", "${input:aqtionMap}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "AQtion",
+        "order": 2
+      }
+    },
+    {
+      "name": "AQtion pick map ded",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "aqtion", "+set", "basedir", "${input:aqtionInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/aqtion/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "deathmatch", "1", "+map", "${input:aqtionMap}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "AQtion",
+        "order": 3
+      }
+    },
+    {
+      "name": "D-Day gl",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "dday", "+set", "basedir", "${input:ddayInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/dday/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "D-Day: Normandy",
+        "order": 0
+      }
+    },
+    {
+      "name": "D-Day vk",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "dday", "+set", "basedir", "${input:ddayInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/dday/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "D-Day: Normandy",
+        "order": 1
+      }
+    },
+    {
+      "name": "D-Day pick map",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "dday", "+set", "basedir", "${input:ddayInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/dday/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "deathmatch", "1", "+map", "${input:ddayMap}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "D-Day: Normandy",
+        "order": 2
+      }
+    },
+    {
+      "name": "D-Day pick map ded",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "dday", "+set", "basedir", "${input:ddayInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/dday/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "deathmatch", "1", "+map", "${input:ddayMap}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "D-Day: Normandy",
+        "order": 3
+      }
+    },
+    {
+      "name": "Paintball 2 gl",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "paintball2", "+set", "basedir", "${input:paintball2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/paintball2/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Digital Paint: Paintball 2",
+        "order": 0
+      }
+    },
+    {
+      "name": "Paintball 2 vk",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "paintball2", "+set", "basedir", "${input:paintball2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/paintball2/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Digital Paint: Paintball 2",
+        "order": 1
+      }
+    },
+    {
+      "name": "MP arenaball Arena Ball gl",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "paintball2", "+set", "basedir", "${input:paintball2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/paintball2/gl", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "opengl", "+set", "deathmatch", "1", "+map", "arenaball"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Digital Paint: Paintball 2",
+        "order": 2
+      }
+    },
+    {
+      "name": "MP arenaball Arena Ball vk",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "paintball2", "+set", "basedir", "${input:paintball2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/paintball2/vk", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "vulkan", "+set", "deathmatch", "1", "+map", "arenaball"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Digital Paint: Paintball 2",
+        "order": 3
+      }
+    },
+    {
+      "name": "Paintball 2 pick map",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "freelook", "${input:freeLook}", "+set", "in_nograb", "0", "+set", "in_enable", "${input:mouseInput}", "+set", "dedicated", "0", "+set", "com_gameProfile", "paintball2", "+set", "basedir", "${input:paintball2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/paintball2/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "ui_backend", "${input:uiBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "deathmatch", "1", "+map", "${input:paintball2Map}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Digital Paint: Paintball 2",
+        "order": 4
+      }
+    },
+    {
+      "name": "MP arenaball Arena Ball ded",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "paintball2", "+set", "basedir", "${input:paintball2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/paintball2/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "deathmatch", "1", "+map", "arenaball"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Digital Paint: Paintball 2",
+        "order": 5
+      }
+    },
+    {
+      "name": "Paintball 2 pick map ded",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "paintball2", "+set", "basedir", "${input:paintball2InstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/paintball2/dedicated", "+set", "net_ip", "127.0.0.1", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}", "+set", "deathmatch", "1", "+map", "${input:paintball2Map}"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "Digital Paint: Paintball 2",
+        "order": 6
+      }
+    },
+    {
+      "name": "Launcher (win64-dev)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win64-dev\\fntech2-launcher.exe",
+      "args": ["--settings", "${workspaceFolder}/.tmp/vscode/launcher/settings.json"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win64-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "fnTech2 Launcher",
+        "order": 0
+      }
+    },
+    {
+      "name": "Launcher (win32-dev)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2-launcher.exe",
+      "args": ["--settings", "${workspaceFolder}/.tmp/vscode/launcher-win32/settings.json"],
+      "cwd": "${workspaceFolder}\\meson\\build\\win32-dev",
+      "stopAtEntry": false,
+      "console": "internalConsole",
+      "presentation": {
+        "group": "fnTech2 Launcher",
+        "order": 1
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "q2reInstallPath",
+      "type": "promptString",
+      "description": "Read-only Quake II Rerelease installation containing baseq2 and Q2Game.kpf",
+      "default": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Quake 2\\rerelease"
+    },
+    {
+      "id": "q2InstallPath",
+      "type": "promptString",
+      "description": "Read-only retail Quake II installation containing baseq2 (and optional xatrix/rogue/ctf)",
+      "default": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Quake 2"
+    },
+    {
+      "id": "q2DemoInstallPath",
+      "type": "promptString",
+      "description": "Read-only Quake II Demo installation containing baseq2",
+      "default": "${workspaceFolder}\\.tmp\\rt-q2demo-fixture"
+    },
+    {
+      "id": "q2TestInstallPath",
+      "type": "promptString",
+      "description": "Read-only October 1997 q2test installation containing baseq2 and gamex86.dll",
+      "default": "E:\\Games\\Q2TEST"
+    },
+    {
+      "id": "q1InstallPath",
+      "type": "promptString",
+      "description": "Read-only Quake installation containing id1 (and optional hipnotic/rogue)",
+      "default": "E:\\SteamLibrary\\steamapps\\common\\Quake"
+    },
+    {
+      "id": "q1reInstallPath",
+      "type": "promptString",
+      "description": "Read-only 2021 Quake Rerelease installation containing id1 and QuakeEX.kpf",
+      "default": "E:\\SteamLibrary\\steamapps\\common\\Quake\\rerelease"
+    },
+    {
+      "id": "gravityboneInstallPath",
+      "type": "promptString",
+      "description": "Read-only Gravity Bone installation containing baseq2 and kmq2gamex86.dll",
+      "default": "E:\\SteamLibrary\\steamapps\\common\\gravitybone"
+    },
+    {
+      "id": "tfolInstallPath",
+      "type": "promptString",
+      "description": "Read-only Thirty Flights of Loving installation containing baseq2",
+      "default": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Thirty Flights of Loving"
+    },
+    {
+      "id": "aqtionInstallPath",
+      "type": "promptString",
+      "description": "Read-only standalone AQtion installation containing action",
+      "default": "${workspaceFolder}\\.tmp\\rt-aqtion-fixture"
+    },
+    {
+      "id": "ddayInstallPath",
+      "type": "promptString",
+      "description": "Read-only standalone D-Day: Normandy installation containing dday",
+      "default": "${workspaceFolder}\\.tmp\\rt-dday-fixture"
+    },
+    {
+      "id": "paintball2InstallPath",
+      "type": "promptString",
+      "description": "Read-only Digital Paint: Paintball 2 Build 48 installation containing pball",
+      "default": "E:\\Games\\Paintball2"
+    },
+    {
+      "id": "renderer",
+      "type": "pickString",
+      "description": "Renderer backend (r_renderer)",
+      "options": [
+        {
+          "label": "OpenGL",
+          "value": "opengl"
+        },
+        {
+          "label": "Vulkan",
+          "value": "vulkan"
+        }
       ],
-      "cwd": "${workspaceFolder}/meson/build/win32-dev",
-      "console": "integratedTerminal"
+      "default": "opengl"
+    },
+    {
+      "id": "windowGeometry",
+      "type": "pickString",
+      "description": "Windowed resolution (vid_geometry)",
+      "options": [
+        {
+          "label": "800 x 600",
+          "value": "800x600"
+        },
+        {
+          "label": "1024 x 768",
+          "value": "1024x768"
+        },
+        {
+          "label": "1280 x 720",
+          "value": "1280x720"
+        },
+        {
+          "label": "1920 x 1080",
+          "value": "1920x1080"
+        }
+      ],
+      "default": "1280x720"
+    },
+    {
+      "id": "audioBackend",
+      "type": "pickString",
+      "description": "Audio backend (s_enable)",
+      "options": [
+        {
+          "label": "OpenAL spatial audio",
+          "value": "2"
+        },
+        {
+          "label": "Legacy DMA mixer",
+          "value": "1"
+        },
+        {
+          "label": "Disabled",
+          "value": "0"
+        }
+      ],
+      "default": "2"
+    },
+    {
+      "id": "uiBackend",
+      "type": "pickString",
+      "description": "Client UI backend (ui_backend)",
+      "options": [
+        {
+          "label": "Classic UI",
+          "value": "classic"
+        },
+        {
+          "label": "Modern UI (RmlUi)",
+          "value": "modern"
+        }
+      ],
+      "default": "classic"
+    },
+    {
+      "id": "launchLog",
+      "type": "pickString",
+      "description": "Console log in the isolated game home (logfile)",
+      "options": [
+        {
+          "label": "Off",
+          "value": "0"
+        },
+        {
+          "label": "Fresh log",
+          "value": "1"
+        },
+        {
+          "label": "Append",
+          "value": "2"
+        }
+      ],
+      "default": "1"
+    },
+    {
+      "id": "launchDeveloper",
+      "type": "pickString",
+      "description": "Engine diagnostic output (developer)",
+      "options": [
+        {
+          "label": "Normal",
+          "value": "0"
+        },
+        {
+          "label": "Developer diagnostics",
+          "value": "1"
+        },
+        {
+          "label": "Verbose diagnostics",
+          "value": "2"
+        }
+      ],
+      "default": "0"
+    },
+    {
+      "id": "mouseInput",
+      "type": "pickString",
+      "description": "Gameplay mouse input (in_enable)",
+      "options": [
+        {
+          "label": "Enabled",
+          "value": "1"
+        },
+        {
+          "label": "Disabled",
+          "value": "0"
+        }
+      ],
+      "default": "1"
+    },
+    {
+      "id": "freeLook",
+      "type": "pickString",
+      "description": "Gameplay mouse look (freelook)",
+      "options": [
+        {
+          "label": "Free look",
+          "value": "1"
+        },
+        {
+          "label": "Hold +mlook",
+          "value": "0"
+        }
+      ],
+      "default": "1"
+    },
+    {
+      "id": "q2Skill",
+      "type": "pickString",
+      "description": "Quake II single-player difficulty (skill)",
+      "options": [
+        {
+          "label": "Easy",
+          "value": "0"
+        },
+        {
+          "label": "Medium",
+          "value": "1"
+        },
+        {
+          "label": "Hard",
+          "value": "2"
+        },
+        {
+          "label": "Hard+ / Nightmare",
+          "value": "3"
+        }
+      ],
+      "default": "1"
+    },
+    {
+      "id": "q2Deathmatch",
+      "type": "pickString",
+      "description": "Game rules (deathmatch)",
+      "options": [
+        {
+          "label": "Single-player / campaign",
+          "value": "0"
+        },
+        {
+          "label": "Deathmatch",
+          "value": "1"
+        }
+      ],
+      "default": "0"
+    },
+    {
+      "id": "q2Mod",
+      "type": "pickString",
+      "description": "Quake II game / mission pack (game)",
+      "options": [
+        {
+          "label": "Base Quake II (baseq2)",
+          "value": ""
+        },
+        {
+          "label": "The Reckoning (xatrix)",
+          "value": "xatrix"
+        },
+        {
+          "label": "Ground Zero (rogue)",
+          "value": "rogue"
+        },
+        {
+          "label": "Threewave CTF (ctf)",
+          "value": "ctf"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "id": "q1Skill",
+      "type": "pickString",
+      "description": "Quake difficulty (skill)",
+      "options": [
+        {
+          "label": "Easy",
+          "value": "0"
+        },
+        {
+          "label": "Normal",
+          "value": "1"
+        },
+        {
+          "label": "Hard",
+          "value": "2"
+        },
+        {
+          "label": "Nightmare",
+          "value": "3"
+        }
+      ],
+      "default": "1"
+    },
+    {
+      "id": "q1Mod",
+      "type": "pickString",
+      "description": "Quake game / mission pack (game)",
+      "options": [
+        {
+          "label": "Base Quake (id1)",
+          "value": ""
+        },
+        {
+          "label": "Scourge of Armagon (hipnotic)",
+          "value": "hipnotic"
+        },
+        {
+          "label": "Dissolution of Eternity (rogue)",
+          "value": "rogue"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "id": "q1reMod",
+      "type": "pickString",
+      "description": "Quake Rerelease campaign / mission pack (game)",
+      "options": [
+        {
+          "label": "Base Quake (id1)",
+          "value": ""
+        },
+        {
+          "label": "Dimension of the Past (dopa)",
+          "value": "dopa"
+        },
+        {
+          "label": "Dimension of the Machine (mg1)",
+          "value": "mg1"
+        },
+        {
+          "label": "Scourge of Armagon (hipnotic)",
+          "value": "hipnotic"
+        },
+        {
+          "label": "Dissolution of Eternity (rogue)",
+          "value": "rogue"
+        }
+      ],
+      "default": ""
+    },
+    {
+      "id": "q1Md5",
+      "type": "pickString",
+      "description": "Quake Rerelease enhanced MD5 models (r_q1_md5)",
+      "options": [
+        {
+          "label": "Remaster MD5 models",
+          "value": "1"
+        },
+        {
+          "label": "Classic MDL models",
+          "value": "0"
+        }
+      ],
+      "default": "1"
+    },
+    {
+      "id": "q2reMap",
+      "type": "pickString",
+      "description": "Quake II Rerelease map",
+      "options": [
+        "base1",
+        "base2",
+        "base3",
+        "bunk1",
+        "ware1",
+        "ware2",
+        "jail1",
+        "mine1",
+        "fact1",
+        "power1",
+        "city1",
+        "boss1",
+        "boss2",
+        "mguhub",
+        "mgu1m1",
+        "mgu2m1",
+        "mgu3m1",
+        "xswamp",
+        "xsewer1",
+        "rmine1",
+        "rlava1",
+        "q64/outpost",
+        "q64/comm",
+        "q2dm1",
+        "q2dm2",
+        "q2dm3",
+        "q2dm4",
+        "q2dm5",
+        "q2dm6",
+        "q2dm7",
+        "q2dm8",
+        "mgdm1",
+        "q2ctf1",
+        "q2ctf2",
+        "q2ctf3"
+      ],
+      "default": "base1"
+    },
+    {
+      "id": "q2Map",
+      "type": "pickString",
+      "description": "Quake II map (baseq2 / xatrix / rogue / ctf)",
+      "options": [
+        "base1",
+        "base2",
+        "base3",
+        "bunk1",
+        "ware1",
+        "ware2",
+        "jail1",
+        "mine1",
+        "fact1",
+        "power1",
+        "city1",
+        "boss1",
+        "boss2",
+        "q2dm1",
+        "q2dm2",
+        "q2dm3",
+        "q2dm4",
+        "q2dm5",
+        "q2dm6",
+        "q2dm7",
+        "q2dm8",
+        "xswamp",
+        "xsewer1",
+        "rmine1",
+        "rlava1",
+        "q2ctf1",
+        "q2ctf2",
+        "q2ctf3",
+        "q2ctf4"
+      ],
+      "default": "base1"
+    },
+    {
+      "id": "q2DemoMap",
+      "type": "pickString",
+      "description": "Quake II Demo map",
+      "options": [
+        "base1",
+        "base2",
+        "base3",
+        "q2dm1"
+      ],
+      "default": "base1"
+    },
+    {
+      "id": "q2TestMap",
+      "type": "pickString",
+      "description": "October 1997 q2test map",
+      "options": [
+        "demo1",
+        "demo2",
+        "demo3"
+      ],
+      "default": "demo1"
+    },
+    {
+      "id": "q1Map",
+      "type": "pickString",
+      "description": "Quake map (id1 / hipnotic / rogue)",
+      "options": [
+        "start",
+        "e1m1",
+        "e1m2",
+        "e1m3",
+        "e1m4",
+        "e1m5",
+        "e1m6",
+        "e1m7",
+        "e1m8",
+        "e2m1",
+        "e3m1",
+        "e4m1",
+        "end",
+        "dm1",
+        "dm2",
+        "dm3",
+        "dm4",
+        "dm5",
+        "dm6",
+        "hip1m1",
+        "r1m1"
+      ],
+      "default": "e1m1"
+    },
+    {
+      "id": "q1reMap",
+      "type": "pickString",
+      "description": "Quake Rerelease map (id1 / dopa / mg1 / hipnotic / rogue)",
+      "options": [
+        "start",
+        "e1m1",
+        "e1m2",
+        "e2m1",
+        "e3m1",
+        "e4m1",
+        "end",
+        "e5m1",
+        "e5m2",
+        "e5end",
+        "mghub",
+        "mge1m1",
+        "mge2m1",
+        "mge3m1",
+        "mge4m1",
+        "mge5m1",
+        "hip1m1",
+        "r1m1",
+        "dm1",
+        "dm2",
+        "dm3",
+        "dm4",
+        "dm5",
+        "dm6"
+      ],
+      "default": "e1m1"
+    },
+    {
+      "id": "gravityboneMap",
+      "type": "pickString",
+      "description": "Gravity Bone map",
+      "options": [
+        "parlo1",
+        "hof1"
+      ],
+      "default": "parlo1"
+    },
+    {
+      "id": "tfolMap",
+      "type": "pickString",
+      "description": "Thirty Flights of Loving map",
+      "options": [
+        "city1",
+        "parlo1",
+        "hof1"
+      ],
+      "default": "city1"
+    },
+    {
+      "id": "aqtionMap",
+      "type": "pickString",
+      "description": "AQtion map",
+      "options": [
+        "urban",
+        "actcity2",
+        "cliff2",
+        "jungle1",
+        "q2dm1",
+        "base1"
+      ],
+      "default": "q2dm1"
+    },
+    {
+      "id": "ddayMap",
+      "type": "pickString",
+      "description": "D-Day: Normandy map",
+      "options": [
+        "dday1",
+        "dday2",
+        "dday3",
+        "dday4",
+        "dday5",
+        "q2dm1"
+      ],
+      "default": "dday1"
+    },
+    {
+      "id": "paintball2Map",
+      "type": "pickString",
+      "description": "Digital Paint: Paintball 2 installed map",
+      "options": [
+        "arenaball",
+        "bombsaway",
+        "castle1",
+        "dodgeball",
+        "hca_fort",
+        "midnight",
+        "midnight2",
+        "nhb",
+        "pb2dm1",
+        "pball_shreds1",
+        "routez",
+        "siegecastle",
+        "soccer1"
+      ],
+      "default": "arenaball"
     }
   ]
 }

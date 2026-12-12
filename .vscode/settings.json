@@ -1,4 +1,6 @@
 {
+  "C_Cpp.default.compileCommands": "${workspaceFolder}\\meson\\build\\win64-dev\\compile_commands.json",
+  "C_Cpp.default.configurationProvider": "mesonbuild.mesonbuild",
   "files.eol": "\n",
   "files.trimTrailingWhitespace": true,
   "files.insertFinalNewline": true,
