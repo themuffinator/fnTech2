@@ -257,22 +257,39 @@ void Q1_SV_LinkEdict(q1_edict_t *ent, bool touch_triggers)
         return;
     }
 
-    VectorAdd(ent->v.origin, ent->v.mins, ent->v.absmin);
-    VectorAdd(ent->v.origin, ent->v.maxs, ent->v.absmax);
-
-    // Retail Q1 expands item bboxes by 15 units on X/Y to make pickups forgiving
-    if ((int)ent->v.flags & Q1_FL_ITEM) {
-        ent->v.absmin[0] -= 15.0f;
-        ent->v.absmin[1] -= 15.0f;
-        ent->v.absmax[0] += 15.0f;
-        ent->v.absmax[1] += 15.0f;
+    if (ent->v.solid == Q1_SOLID_BSP &&
+        (ent->v.angles[0] != 0.0f || ent->v.angles[1] != 0.0f || ent->v.angles[2] != 0.0f)) {
+        /* DP_SV_ROTATINGBMODEL: expand world AABB to bounding sphere around rotated brush */
+        float maxdist = 0.0f;
+        for (int i = 0; i < 3; i++) {
+            float a = fabsf(ent->v.mins[i]);
+            float b = fabsf(ent->v.maxs[i]);
+            float m = (a > b) ? a : b;
+            maxdist += m * m;
+        }
+        float radius = sqrtf(maxdist) + 1.0f;
+        for (int i = 0; i < 3; i++) {
+            ent->v.absmin[i] = ent->v.origin[i] - radius;
+            ent->v.absmax[i] = ent->v.origin[i] + radius;
+        }
     } else {
-        ent->v.absmin[0] -= 1.0f;
-        ent->v.absmin[1] -= 1.0f;
-        ent->v.absmin[2] -= 1.0f;
-        ent->v.absmax[0] += 1.0f;
-        ent->v.absmax[1] += 1.0f;
-        ent->v.absmax[2] += 1.0f;
+        VectorAdd(ent->v.origin, ent->v.mins, ent->v.absmin);
+        VectorAdd(ent->v.origin, ent->v.maxs, ent->v.absmax);
+
+        // Retail Q1 expands item bboxes by 15 units on X/Y to make pickups forgiving
+        if ((int)ent->v.flags & Q1_FL_ITEM) {
+            ent->v.absmin[0] -= 15.0f;
+            ent->v.absmin[1] -= 15.0f;
+            ent->v.absmax[0] += 15.0f;
+            ent->v.absmax[1] += 15.0f;
+        } else {
+            ent->v.absmin[0] -= 1.0f;
+            ent->v.absmin[1] -= 1.0f;
+            ent->v.absmin[2] -= 1.0f;
+            ent->v.absmax[0] += 1.0f;
+            ent->v.absmax[1] += 1.0f;
+            ent->v.absmax[2] += 1.0f;
+        }
     }
 
     ent->num_leafs = 0;
@@ -462,9 +479,35 @@ static q1_trace_t Q1_SV_ClipMoveToEntity(q1_edict_t *ent,
     VectorSubtract(start, offset, start_l);
     VectorSubtract(end, offset, end_l);
 
+    bool rotated = (ent->v.solid == Q1_SOLID_BSP) &&
+                   (ent->v.angles[0] != 0.0f || ent->v.angles[1] != 0.0f || ent->v.angles[2] != 0.0f);
+    vec3_t forward, right, up;
+    if (rotated) {
+        AngleVectors(ent->v.angles, forward, right, up);
+        vec3_t tmp;
+        VectorCopy(start_l, tmp);
+        start_l[0] = DotProduct(tmp, forward);
+        start_l[1] = -DotProduct(tmp, right);
+        start_l[2] = DotProduct(tmp, up);
+        VectorCopy(end_l, tmp);
+        end_l[0] = DotProduct(tmp, forward);
+        end_l[1] = -DotProduct(tmp, right);
+        end_l[2] = DotProduct(tmp, up);
+    }
+
     Q1_SV_RecursiveHullCheck(hull, hull->firstclipnode, 0.0f, 1.0f, start_l, end_l, &trace);
 
-    if (trace.fraction != 1.0f) {
+    if (rotated && trace.fraction != 1.0f) {
+        vec3_t tmp;
+        VectorCopy(trace.plane.normal, tmp);
+        for (int i = 0; i < 3; i++) {
+            trace.plane.normal[i] = tmp[0] * forward[i] - tmp[1] * right[i] + tmp[2] * up[i];
+        }
+        VectorNormalize(trace.plane.normal);
+        for (int i = 0; i < 3; i++) {
+            trace.endpos[i] = start[i] + trace.fraction * (end[i] - start[i]);
+        }
+    } else if (trace.fraction != 1.0f) {
         VectorAdd(trace.endpos, offset, trace.endpos);
     }
     if (trace.fraction < 1.0f || trace.startsolid) {

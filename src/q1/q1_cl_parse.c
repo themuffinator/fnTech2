@@ -689,12 +689,26 @@ static void Q1_CL_ParseUpdate(sizebuf_t *msg, uint32_t bits)
 
     byte alpha = ent->baseline.alpha;
     byte scale = ent->baseline.scale ? ent->baseline.scale : Q1_ENTSCALE_DEFAULT;
+    byte colormod[3] = { 0, 0, 0 };
+    byte glow_size = 0, glow_color = 0;
     if (q1_cl.protocol != Q1_PROTOCOL_NETQUAKE) {
         if (bits & Q1_U_ALPHA)      alpha = (byte)SZ_ReadByte(msg);
         if (bits & Q1_U_SCALE)      scale = (byte)SZ_ReadByte(msg);
         if (bits & Q1_U_FRAME2)     frame |= (SZ_ReadByte(msg) << 8);
         if (bits & Q1_U_MODEL2)     modelidx |= (SZ_ReadByte(msg) << 8);
         if (bits & Q1_U_LERPFINISH) (void)SZ_ReadByte(msg);
+        if (q1_cl.protocol == Q1_PROTOCOL_RMQ) {
+            if (bits & Q1_U_EFFECTS2) effects |= (SZ_ReadByte(msg) << 8);
+            if (bits & Q1_U_COLORMOD) {
+                colormod[0] = (byte)SZ_ReadByte(msg);
+                colormod[1] = (byte)SZ_ReadByte(msg);
+                colormod[2] = (byte)SZ_ReadByte(msg);
+            }
+            if (bits & Q1_U_GLOW) {
+                glow_size  = (byte)SZ_ReadByte(msg);
+                glow_color = (byte)SZ_ReadByte(msg);
+            }
+        }
     }
 
     if (modelidx != ent->modelindex) {
@@ -710,13 +724,18 @@ static void Q1_CL_ParseUpdate(sizebuf_t *msg, uint32_t bits)
         ent->frame_interval = 0.1f;
     }
 
-    ent->modelindex = modelidx;
-    ent->colormap   = colormap;
-    ent->skinnum    = skin;
-    ent->effects    = effects;
-    ent->alpha      = alpha;
-    ent->scale      = scale;
-    ent->nolerp     = (bits & Q1_U_NOLERP) != 0;
+    ent->modelindex  = modelidx;
+    ent->colormap    = colormap;
+    ent->skinnum     = skin;
+    ent->effects     = effects;
+    ent->alpha       = alpha;
+    ent->scale       = scale;
+    ent->colormod[0] = colormod[0];
+    ent->colormod[1] = colormod[1];
+    ent->colormod[2] = colormod[2];
+    ent->glow_size   = glow_size;
+    ent->glow_color  = glow_color;
+    ent->nolerp      = (bits & Q1_U_NOLERP) != 0;
 
     if (forcelink) {
         VectorCopy(ent->msg_origins[0], ent->msg_origins[1]);
@@ -842,6 +861,142 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
             VectorSet(dl->color, 1.0f, 0.7f, 0.3f);
         }
         if (q1_cl.sfx_r_exp3) S_StartSound(pos, -1, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
+        break;
+    }
+
+    case Q1_TE_BLOOD: {
+        vec3_t dir;
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) dir[i] = (float)(signed char)SZ_ReadByte(msg);
+        int count = SZ_ReadByte(msg);
+        Q1_CL_BloodEffect(pos, dir, count);
+        break;
+    }
+
+    case Q1_TE_SPARK: {
+        vec3_t dir;
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) dir[i] = (float)(signed char)SZ_ReadByte(msg);
+        int count = SZ_ReadByte(msg);
+        Q1_CL_SparkEffect(pos, dir, count);
+        break;
+    }
+
+    case Q1_TE_BLOODSHOWER: {
+        vec3_t bmins, bmaxs;
+        for (int i = 0; i < 3; i++) bmins[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) bmaxs[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        float speed = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        int count = SZ_ReadWord(msg);
+        vec3_t vel = { 0.0f, 0.0f, speed * 0.25f };
+        Q1_CL_ParticleCube(bmins, bmaxs, vel, count, 67, true, speed * 0.5f);
+        break;
+    }
+
+    case Q1_TE_EXPLOSIONRGB: {
+        vec3_t rgb;
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        rgb[0] = (float)SZ_ReadByte(msg) / 255.0f;
+        rgb[1] = (float)SZ_ReadByte(msg) / 255.0f;
+        rgb[2] = (float)SZ_ReadByte(msg) / 255.0f;
+        Q1_CL_ExplosionRGB(pos, rgb);
+        if (q1_cl.sfx_r_exp3) S_StartSound(pos, -1, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
+        break;
+    }
+
+    case Q1_TE_PARTICLECUBE: {
+        vec3_t bmins, bmaxs, dir;
+        for (int i = 0; i < 3; i++) bmins[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) bmaxs[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) dir[i]   = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        int count = SZ_ReadWord(msg);
+        int color = SZ_ReadByte(msg);
+        bool grav = SZ_ReadByte(msg) != 0;
+        float jit = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_ParticleCube(bmins, bmaxs, dir, count, color, grav, jit);
+        break;
+    }
+
+    case Q1_TE_PARTICLERAIN:
+    case Q1_TE_PARTICLESNOW: {
+        vec3_t bmins, bmaxs, dir;
+        for (int i = 0; i < 3; i++) bmins[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) bmaxs[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) dir[i]   = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        int count = SZ_ReadWord(msg);
+        int color = SZ_ReadByte(msg);
+        Q1_CL_ParticleRain(bmins, bmaxs, dir, count, color, (type == Q1_TE_PARTICLESNOW));
+        break;
+    }
+
+    case Q1_TE_GUNSHOTQUAD:
+    case Q1_TE_SPIKEQUAD:
+    case Q1_TE_SUPERSPIKEQUAD: {
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_RunParticleEffect(pos, vec3_origin, 208, (type == Q1_TE_SPIKEQUAD) ? 14 : 24);
+        break;
+    }
+
+    case Q1_TE_EXPLOSIONQUAD: {
+        vec3_t blue = { 0.35f, 0.55f, 1.0f };
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_ExplosionRGB(pos, blue);
+        if (q1_cl.sfx_r_exp3) S_StartSound(pos, -1, 0, q1_cl.sfx_r_exp3, 1.0f, 1.0f, 0.0f);
+        break;
+    }
+
+    case Q1_TE_SMALLFLASH: {
+        vec3_t white = { 1.0f, 0.95f, 0.85f };
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_CustomFlash(pos, 200.0f, 0.2f, white);
+        break;
+    }
+
+    case Q1_TE_CUSTOMFLASH: {
+        vec3_t rgb;
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        float radius = (float)(SZ_ReadByte(msg) + 1) * 8.0f;
+        float life   = (float)(SZ_ReadByte(msg) + 1) / 256.0f;
+        rgb[0] = (float)SZ_ReadByte(msg) / 255.0f;
+        rgb[1] = (float)SZ_ReadByte(msg) / 255.0f;
+        rgb[2] = (float)SZ_ReadByte(msg) / 255.0f;
+        Q1_CL_CustomFlash(pos, radius, life, rgb);
+        break;
+    }
+
+    case Q1_TE_FLAMEJET: {
+        vec3_t dir;
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) dir[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        int count = SZ_ReadByte(msg);
+        Q1_CL_RunParticleEffect(pos, dir, 232, count);
+        break;
+    }
+
+    case Q1_TE_PLASMABURN: {
+        vec3_t cyan = { 0.4f, 0.7f, 1.0f };
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_CustomFlash(pos, 180.0f, 0.25f, cyan);
+        Q1_CL_RunParticleEffect(pos, vec3_origin, 208, 24);
+        break;
+    }
+
+    case Q1_TE_POINTPARTICLES: {
+        int eff = SZ_ReadWord(msg);
+        vec3_t vel;
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) vel[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        int count = SZ_ReadWord(msg);
+        Q1_CL_PointParticles(eff, pos, vel, count);
+        break;
+    }
+
+    case Q1_TE_TRAILPARTICLES: {
+        int eff = SZ_ReadWord(msg);
+        vec3_t end;
+        for (int i = 0; i < 3; i++) pos[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        for (int i = 0; i < 3; i++) end[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
+        Q1_CL_TrailParticles(eff, pos, end);
         break;
     }
 

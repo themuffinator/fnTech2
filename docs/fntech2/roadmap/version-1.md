@@ -71,7 +71,7 @@ Windows x64/x86 parity is currently verified on NVIDIA RTX 4060 and Intel Iris X
 Every other open task, keeping its assigned priority. These remain scheduled on the roadmap but do not block 1.0:
 
 - **Quake II ecosystem, multiplayer, and mods:** `Q2CL-02`, `Q2MP-01`.
-- **Quake 1 and community ecosystem:** `Q1-01`, `Q1-04`, `Q1-05`, `Q1-06`, `Q1-07`.
+- **Quake 1 and community ecosystem:** `Q1-01`, `Q1-05`, `Q1-06`, `Q1-07`.
 - **Rendering:** `REND-04`.
 - **Renderer performance (Ironwail-style GPU-driven tier & threading):** `PERF-08`, `PERF-09`, `PERF-10`.
 - **Bots and navigation:** `BOT-01`, `BOT-02`.

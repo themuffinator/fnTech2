@@ -34,7 +34,8 @@ q1_pr_state_t q1_pr;
 /* =========================================================================
  * 64-bit-safe string handle table
  *   num >= 0 && num < strings_size : offset into progs.dat string lump
- *   num < 0                        : ~num = index into known_strings[]
+ *   -Q1_TEMP_STRINGS <= num <= -1  : rotating temp_strings[-1 - num] (O(1), zero alloc)
+ *   num < -Q1_TEMP_STRINGS         : known_strings[(-1 - num) - Q1_TEMP_STRINGS]
  * ========================================================================= */
 
 const char *Q1_PR_GetString(q1_string_t num)
@@ -43,7 +44,11 @@ const char *Q1_PR_GetString(q1_string_t num)
         return q1_pr.strings + num;
     }
     if (num < 0) {
-        int idx = -1 - num;
+        int slot = -1 - num;
+        if (slot < Q1_TEMP_STRINGS) {
+            return q1_pr.temp_strings[slot];
+        }
+        int idx = slot - Q1_TEMP_STRINGS;
         if (idx >= 0 && idx < q1_pr.num_known_strings && q1_pr.known_strings[idx]) {
             return q1_pr.known_strings[idx];
         }
@@ -51,16 +56,59 @@ const char *Q1_PR_GetString(q1_string_t num)
     return "";
 }
 
-static q1_string_t Q1_PR_AddKnownString(char *owned)
+static q1_string_t Q1_PR_AddKnownString(char *owned, bool zoned)
 {
+    if (zoned && q1_pr.known_strings) {
+        for (int i = 0; i < q1_pr.num_known_strings; i++) {
+            if (!q1_pr.known_strings[i]) {
+                q1_pr.known_strings[i] = owned;
+                q1_pr.known_zoned[i] = 1;
+                return -1 - (Q1_TEMP_STRINGS + i);
+            }
+        }
+    }
     if (q1_pr.num_known_strings >= q1_pr.max_known_strings) {
         int new_max = q1_pr.max_known_strings ? q1_pr.max_known_strings * 2 : 1024;
         q1_pr.known_strings = Z_Realloc(q1_pr.known_strings, sizeof(char *) * (size_t)new_max);
+        q1_pr.known_zoned   = Z_Realloc(q1_pr.known_zoned, sizeof(byte) * (size_t)new_max);
         q1_pr.max_known_strings = new_max;
     }
     int idx = q1_pr.num_known_strings++;
     q1_pr.known_strings[idx] = owned;
-    return -1 - idx;
+    q1_pr.known_zoned[idx] = zoned ? 1 : 0;
+    return -1 - (Q1_TEMP_STRINGS + idx);
+}
+
+q1_string_t Q1_PR_TempString(const char *s)
+{
+    if (!s || !s[0]) {
+        return 0;
+    }
+    int slot = q1_pr.temp_string_idx & (Q1_TEMP_STRINGS - 1);
+    q1_pr.temp_string_idx++;
+    Q_strlcpy(q1_pr.temp_strings[slot], s, Q1_TEMP_STRING_LEN);
+    return -1 - slot;
+}
+
+q1_string_t Q1_PR_ZoneString(const char *src)
+{
+    char *copy = Z_CopyString(src ? src : "");
+    return Q1_PR_AddKnownString(copy, true);
+}
+
+void Q1_PR_UnzoneString(q1_string_t num)
+{
+    if (num >= -Q1_TEMP_STRINGS) {
+        return;
+    }
+    int idx = (-1 - num) - Q1_TEMP_STRINGS;
+    if (idx < 0 || idx >= q1_pr.num_known_strings) {
+        return;
+    }
+    if (q1_pr.known_zoned && q1_pr.known_zoned[idx] && q1_pr.known_strings[idx]) {
+        Z_Freep(&q1_pr.known_strings[idx]);
+        q1_pr.known_zoned[idx] = 0;
+    }
 }
 
 q1_string_t Q1_PR_SetEngineString(const char *s)
@@ -72,11 +120,12 @@ q1_string_t Q1_PR_SetEngineString(const char *s)
         return (q1_string_t)(s - q1_pr.strings);
     }
     for (int i = 0; i < q1_pr.num_known_strings; i++) {
-        if (q1_pr.known_strings[i] && !strcmp(q1_pr.known_strings[i], s)) {
-            return -1 - i;
+        if (q1_pr.known_strings[i] && (!q1_pr.known_zoned || !q1_pr.known_zoned[i]) &&
+            !strcmp(q1_pr.known_strings[i], s)) {
+            return -1 - (Q1_TEMP_STRINGS + i);
         }
     }
-    return Q1_PR_AddKnownString(Z_CopyString(s));
+    return Q1_PR_AddKnownString(Z_CopyString(s), false);
 }
 
 q1_string_t Q1_PR_AllocString(int buffer_length, char **out_ptr)
@@ -86,7 +135,7 @@ q1_string_t Q1_PR_AllocString(int buffer_length, char **out_ptr)
     if (out_ptr) {
         *out_ptr = mem;
     }
-    return Q1_PR_AddKnownString(mem);
+    return Q1_PR_AddKnownString(mem, false);
 }
 
 q1_string_t Q1_PR_NewString(const char *src)
@@ -110,7 +159,71 @@ q1_string_t Q1_PR_NewString(const char *src)
         }
     }
     dst[out] = '\0';
-    return Q1_PR_AddKnownString(dst);
+    return Q1_PR_AddKnownString(dst, false);
+}
+
+/* =========================================================================
+ * Sandboxed FRIK_FILE path containment & handle lifecycle
+ *   All QuakeC file operations are strictly confined to data/<rel> inside
+ *   the active homedir/<gamedir> (writes never touch basedir or escape).
+ * ========================================================================= */
+
+bool Q1_PR_ValidateFrikPath(const char *rel, char *out_vfs, size_t out_sz)
+{
+    if (!rel || !rel[0] || !out_vfs || out_sz < 8) {
+        return false;
+    }
+    if (rel[0] == '/' || rel[0] == '\\' || rel[0] == '~') {
+        return false;
+    }
+    char clean[MAX_QPATH];
+    size_t oi = 0;
+    for (size_t i = 0; rel[i]; i++) {
+        unsigned char ch = (unsigned char)rel[i];
+        if (ch < 32 || ch == ':' || ch == '*' || ch == '?' ||
+            ch == '"' || ch == '<' || ch == '>' || ch == '|') {
+            return false;
+        }
+        if (ch == '\\') {
+            ch = '/';
+        }
+        if (oi + 1 >= sizeof(clean)) {
+            return false;
+        }
+        clean[oi++] = (char)ch;
+    }
+    clean[oi] = '\0';
+
+    /* Reject any empty, ".", or ".." path component */
+    const char *p = clean;
+    while (*p) {
+        const char *slash = strchr(p, '/');
+        size_t clen = slash ? (size_t)(slash - p) : strlen(p);
+        if (clen == 0 || (clen == 1 && p[0] == '.') ||
+            (clen == 2 && p[0] == '.' && p[1] == '.')) {
+            return false;
+        }
+        if (!slash) break;
+        p = slash + 1;
+    }
+
+    if (Q_snprintf(out_vfs, out_sz, "data/%s", clean) >= out_sz) {
+        return false;
+    }
+    return true;
+}
+
+void Q1_PR_CloseAllFiles(void)
+{
+    for (int i = 0; i < Q1_MAX_QC_FILES; i++) {
+        if (!q1_pr.files[i].used) continue;
+        if (q1_pr.files[i].handle) {
+            FS_CloseFile(q1_pr.files[i].handle);
+            q1_pr.files[i].handle = 0;
+        }
+        Z_Freep(&q1_pr.files[i].read_buf);
+        memset(&q1_pr.files[i], 0, sizeof(q1_pr.files[i]));
+    }
 }
 
 /* =========================================================================
@@ -226,11 +339,11 @@ void Q1_ED_Free(q1_edict_t *ed)
  * Symbol lookup
  * ========================================================================= */
 
-q1_ddef_t *Q1_ED_FindField(const char *name)
+q1_ddef32_t *Q1_ED_FindField(const char *name)
 {
     if (!q1_pr.progs || !name) return NULL;
     for (int i = 0; i < q1_pr.progs->numfielddefs; i++) {
-        q1_ddef_t *d = &q1_pr.fielddefs[i];
+        q1_ddef32_t *d = &q1_pr.fielddefs[i];
         if (!strcmp(Q1_PR_GetString(d->s_name), name)) {
             return d;
         }
@@ -238,11 +351,11 @@ q1_ddef_t *Q1_ED_FindField(const char *name)
     return NULL;
 }
 
-q1_ddef_t *Q1_ED_FindGlobal(const char *name)
+q1_ddef32_t *Q1_ED_FindGlobal(const char *name)
 {
     if (!q1_pr.progs || !name) return NULL;
     for (int i = 0; i < q1_pr.progs->numglobaldefs; i++) {
-        q1_ddef_t *d = &q1_pr.globaldefs[i];
+        q1_ddef32_t *d = &q1_pr.globaldefs[i];
         if (!strcmp(Q1_PR_GetString(d->s_name), name)) {
             return d;
         }
@@ -276,17 +389,27 @@ q1_eval_t *Q1_GetEdictFieldValue(q1_edict_t *ed, int field_ofs)
 
 void Q1_PR_Shutdown(void)
 {
+    Q1_PR_CloseAllFiles();
     if (q1_pr.known_strings) {
         for (int i = 0; i < q1_pr.num_known_strings; i++) {
             Z_Freep(&q1_pr.known_strings[i]);
         }
         Z_Freep(&q1_pr.known_strings);
     }
+    Z_Freep(&q1_pr.known_zoned);
+    Z_Freep(&q1_pr.statements);
+    Z_Freep(&q1_pr.globaldefs);
+    Z_Freep(&q1_pr.fielddefs);
     Z_Freep(&q1_pr.progs);
     memset(&q1_pr, 0, sizeof(q1_pr));
-    q1_pr.ofs_alpha = -1;
-    q1_pr.ofs_scale = -1;
-    q1_pr.ofs_items2 = -1;
+    q1_pr.ofs_alpha      = -1;
+    q1_pr.ofs_scale      = -1;
+    q1_pr.ofs_items2     = -1;
+    q1_pr.ofs_colormod   = -1;
+    q1_pr.ofs_glow_size  = -1;
+    q1_pr.ofs_glow_color = -1;
+    q1_pr.ofs_gravity    = -1;
+    q1_pr.ofs_modelflags = -1;
 }
 
 static bool Q1_CheckSection(int32_t ofs, int32_t count, size_t elem_size, size_t total_len)
@@ -305,28 +428,49 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
         return false;
     }
 
-    // Compute Q1 16-bit CRC (used by retail savegames / diagnostics)
-    uint16_t crc = 0xffff;
-    for (size_t i = 0; i < len; i++) {
-        // Standard CCITT/Quake CRC step
-        crc = CRC_Block(raw, len);
-        break;
-    }
+    uint16_t crc = CRC_Block(raw, len);
 
     byte *copy = Z_Malloc(len + 1);
     memcpy(copy, raw, len);
     copy[len] = '\0';
 
     q1_dprograms_t *hdr = (q1_dprograms_t *)copy;
-    // Byte-swap header fields for portability
     int32_t *hdr_ints = (int32_t *)hdr;
     for (size_t i = 0; i < sizeof(q1_dprograms_t) / 4; i++) {
         hdr_ints[i] = (int32_t)LittleLong((uint32_t)hdr_ints[i]);
     }
 
-    if (hdr->version != Q1_PROG_VERSION) {
-        Com_EPrintf("Q1_PR_LoadProgs: unsupported progs.dat version %d (expected %d)\n",
-                    hdr->version, Q1_PROG_VERSION);
+    bool is_32bit = false;
+    if (hdr->version == Q1_PROG_VERSION) {
+        is_32bit = false;
+    } else if (hdr->version == Q1_PROG_EXTENDEDVERSION) {
+        /* FTE extended v7 header: 8 additional 32-bit fields (total 92 bytes) */
+        if (len < sizeof(q1_dprograms_t) + 8 * 4) {
+            Com_EPrintf("Q1_PR_LoadProgs: truncated v7 progs.dat header\n");
+            Z_Free(copy);
+            return false;
+        }
+        uint32_t blocks_compressed = RL32(copy + sizeof(q1_dprograms_t) + 6 * 4);
+        int32_t secondary_ver = (int32_t)RL32(copy + sizeof(q1_dprograms_t) + 7 * 4);
+        if (blocks_compressed != 0) {
+            Com_EPrintf("Q1_PR_LoadProgs: compressed v7 progs.dat blocks (0x%x) not supported\n",
+                        blocks_compressed);
+            Z_Free(copy);
+            return false;
+        }
+        if (secondary_ver == Q1_PROG_SECONDARYVERSION32) {
+            is_32bit = true;
+        } else if (secondary_ver == Q1_PROG_SECONDARYVERSION16) {
+            is_32bit = false;
+        } else {
+            Com_EPrintf("Q1_PR_LoadProgs: unsupported v7 secondary version 0x%08x\n",
+                        (uint32_t)secondary_ver);
+            Z_Free(copy);
+            return false;
+        }
+    } else {
+        Com_EPrintf("Q1_PR_LoadProgs: unsupported progs.dat version %d (expected %d or %d)\n",
+                    hdr->version, Q1_PROG_VERSION, Q1_PROG_EXTENDEDVERSION);
         Z_Free(copy);
         return false;
     }
@@ -336,9 +480,12 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
                     hdr->crc, Q1_PROGHEADER_CRC);
     }
 
-    if (!Q1_CheckSection(hdr->ofs_statements, hdr->numstatements, sizeof(q1_dstatement_t), len) ||
-        !Q1_CheckSection(hdr->ofs_globaldefs, hdr->numglobaldefs, sizeof(q1_ddef_t), len) ||
-        !Q1_CheckSection(hdr->ofs_fielddefs,  hdr->numfielddefs,  sizeof(q1_ddef_t), len) ||
+    const size_t stmt_sz = is_32bit ? sizeof(q1_dstatement32_t) : sizeof(q1_dstatement_t);
+    const size_t def_sz  = is_32bit ? sizeof(q1_ddef32_t)       : sizeof(q1_ddef_t);
+
+    if (!Q1_CheckSection(hdr->ofs_statements, hdr->numstatements, stmt_sz, len) ||
+        !Q1_CheckSection(hdr->ofs_globaldefs, hdr->numglobaldefs, def_sz, len) ||
+        !Q1_CheckSection(hdr->ofs_fielddefs,  hdr->numfielddefs,  def_sz, len) ||
         !Q1_CheckSection(hdr->ofs_functions,  hdr->numfunctions,  sizeof(q1_dfunction_t), len) ||
         !Q1_CheckSection(hdr->ofs_strings,    hdr->numstrings,    1, len) ||
         !Q1_CheckSection(hdr->ofs_globals,    hdr->numglobals,    4, len)) {
@@ -349,21 +496,93 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
 
     if (hdr->numglobals < (int32_t)(sizeof(q1_globalvars_t) / 4) ||
         hdr->entityfields < (int32_t)(sizeof(q1_entvars_t) / 4) ||
-        hdr->entityfields > 8192 ||
+        hdr->entityfields > 16384 ||
         hdr->numfunctions < 1 || hdr->numstatements < 1) {
         Com_EPrintf("Q1_PR_LoadProgs: invalid global/entity field counts\n");
         Z_Free(copy);
         return false;
     }
 
+    /* Normalize statements and defs into 32-bit internal arrays (handles both v6 and v7-32) */
+    q1_dstatement32_t *stmts32 = Z_Malloc(sizeof(*stmts32) * (size_t)hdr->numstatements);
+    q1_ddef32_t *gdefs32 = hdr->numglobaldefs > 0
+                               ? Z_Malloc(sizeof(*gdefs32) * (size_t)hdr->numglobaldefs)
+                               : NULL;
+    q1_ddef32_t *fdefs32 = hdr->numfielddefs > 0
+                               ? Z_Malloc(sizeof(*fdefs32) * (size_t)hdr->numfielddefs)
+                               : NULL;
+
+    if (is_32bit) {
+        const byte *sp = copy + hdr->ofs_statements;
+        for (int i = 0; i < hdr->numstatements; i++, sp += 16) {
+            stmts32[i].op = RL32(sp + 0);
+            stmts32[i].a  = (int32_t)RL32(sp + 4);
+            stmts32[i].b  = (int32_t)RL32(sp + 8);
+            stmts32[i].c  = (int32_t)RL32(sp + 12);
+        }
+        const byte *gp = copy + hdr->ofs_globaldefs;
+        for (int i = 0; i < hdr->numglobaldefs; i++, gp += 12) {
+            gdefs32[i].type   = RL32(gp + 0);
+            gdefs32[i].ofs    = RL32(gp + 4);
+            gdefs32[i].s_name = (int32_t)RL32(gp + 8);
+        }
+        const byte *fp = copy + hdr->ofs_fielddefs;
+        for (int i = 0; i < hdr->numfielddefs; i++, fp += 12) {
+            fdefs32[i].type   = RL32(fp + 0);
+            fdefs32[i].ofs    = RL32(fp + 4);
+            fdefs32[i].s_name = (int32_t)RL32(fp + 8);
+        }
+    } else {
+        const byte *sp = copy + hdr->ofs_statements;
+        for (int i = 0; i < hdr->numstatements; i++, sp += 8) {
+            uint32_t op = RL16(sp + 0);
+            stmts32[i].op = op;
+            /* Preserve signed jump offsets on branch/switch opcodes; unsigned indices otherwise */
+            if (op == Q1_OP_GOTO) {
+                stmts32[i].a = (int16_t)RL16(sp + 2);
+                stmts32[i].b = (int32_t)RL16(sp + 4);
+                stmts32[i].c = (int32_t)RL16(sp + 6);
+            } else if (op == Q1_OP_IF || op == Q1_OP_IFNOT ||
+                       op == Q1_OP_IF_S || op == Q1_OP_IFNOT_S ||
+                       op == Q1_OP_IF_F || op == Q1_OP_IFNOT_F ||
+                       (op >= Q1_OP_SWITCH_F && op <= Q1_OP_SWITCH_FNC) ||
+                       op == Q1_OP_SWITCH_I || op == Q1_OP_CASE) {
+                stmts32[i].a = (int32_t)RL16(sp + 2);
+                stmts32[i].b = (int16_t)RL16(sp + 4);
+                stmts32[i].c = (int32_t)RL16(sp + 6);
+            } else if (op == Q1_OP_CASERANGE) {
+                stmts32[i].a = (int32_t)RL16(sp + 2);
+                stmts32[i].b = (int32_t)RL16(sp + 4);
+                stmts32[i].c = (int16_t)RL16(sp + 6);
+            } else {
+                stmts32[i].a = (int32_t)RL16(sp + 2);
+                stmts32[i].b = (int32_t)RL16(sp + 4);
+                stmts32[i].c = (int32_t)RL16(sp + 6);
+            }
+        }
+        const byte *gp = copy + hdr->ofs_globaldefs;
+        for (int i = 0; i < hdr->numglobaldefs; i++, gp += 8) {
+            gdefs32[i].type   = RL16(gp + 0);
+            gdefs32[i].ofs    = RL16(gp + 2);
+            gdefs32[i].s_name = (int32_t)RL32(gp + 4);
+        }
+        const byte *fp = copy + hdr->ofs_fielddefs;
+        for (int i = 0; i < hdr->numfielddefs; i++, fp += 8) {
+            fdefs32[i].type   = RL16(fp + 0);
+            fdefs32[i].ofs    = RL16(fp + 2);
+            fdefs32[i].s_name = (int32_t)RL32(fp + 4);
+        }
+    }
+
     q1_pr.progs = hdr;
     q1_pr.crc = crc;
+    q1_pr.is_32bit = is_32bit;
     q1_pr.functions = (q1_dfunction_t *)(copy + hdr->ofs_functions);
     q1_pr.strings = (char *)(copy + hdr->ofs_strings);
     q1_pr.strings_size = hdr->numstrings;
-    q1_pr.globaldefs = (q1_ddef_t *)(copy + hdr->ofs_globaldefs);
-    q1_pr.fielddefs = (q1_ddef_t *)(copy + hdr->ofs_fielddefs);
-    q1_pr.statements = (q1_dstatement_t *)(copy + hdr->ofs_statements);
+    q1_pr.globaldefs = gdefs32;
+    q1_pr.fielddefs = fdefs32;
+    q1_pr.statements = stmts32;
     q1_pr.global_struct = (q1_globalvars_t *)(copy + hdr->ofs_globals);
     q1_pr.globals = (float *)q1_pr.global_struct;
 
@@ -377,12 +596,6 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
     q1_pr.edict_size = (int)((raw_ed_sz + 7) & ~((size_t)7));
 
 #if USE_BIG_ENDIAN
-    for (int i = 0; i < hdr->numstatements; i++) {
-        q1_pr.statements[i].op = LittleShort(q1_pr.statements[i].op);
-        q1_pr.statements[i].a  = (int16_t)LittleShort((uint16_t)q1_pr.statements[i].a);
-        q1_pr.statements[i].b  = (int16_t)LittleShort((uint16_t)q1_pr.statements[i].b);
-        q1_pr.statements[i].c  = (int16_t)LittleShort((uint16_t)q1_pr.statements[i].c);
-    }
     for (int i = 0; i < hdr->numfunctions; i++) {
         q1_pr.functions[i].first_statement = (int32_t)LittleLong((uint32_t)q1_pr.functions[i].first_statement);
         q1_pr.functions[i].parm_start      = (int32_t)LittleLong((uint32_t)q1_pr.functions[i].parm_start);
@@ -391,30 +604,34 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
         q1_pr.functions[i].numparms        = (int32_t)LittleLong((uint32_t)q1_pr.functions[i].numparms);
         q1_pr.functions[i].locals          = (int32_t)LittleLong((uint32_t)q1_pr.functions[i].locals);
     }
-    for (int i = 0; i < hdr->numglobaldefs; i++) {
-        q1_pr.globaldefs[i].type   = LittleShort(q1_pr.globaldefs[i].type);
-        q1_pr.globaldefs[i].ofs    = LittleShort(q1_pr.globaldefs[i].ofs);
-        q1_pr.globaldefs[i].s_name = (int32_t)LittleLong((uint32_t)q1_pr.globaldefs[i].s_name);
-    }
-    for (int i = 0; i < hdr->numfielddefs; i++) {
-        q1_pr.fielddefs[i].type   = LittleShort(q1_pr.fielddefs[i].type);
-        q1_pr.fielddefs[i].ofs    = LittleShort(q1_pr.fielddefs[i].ofs);
-        q1_pr.fielddefs[i].s_name = (int32_t)LittleLong((uint32_t)q1_pr.fielddefs[i].s_name);
-    }
     for (int i = 0; i < hdr->numglobals; i++) {
         ((int32_t *)q1_pr.globals)[i] = (int32_t)LittleLong(((uint32_t *)q1_pr.globals)[i]);
     }
 #endif
 
-    // Probe optional mod fields (alpha, scale, items2)
-    q1_ddef_t *f_alpha  = Q1_ED_FindField("alpha");
-    q1_ddef_t *f_scale  = Q1_ED_FindField("scale");
-    q1_ddef_t *f_items2 = Q1_ED_FindField("items2");
-    q1_pr.ofs_alpha  = f_alpha  ? (int)f_alpha->ofs  : -1;
-    q1_pr.ofs_scale  = f_scale  ? (int)f_scale->ofs  : -1;
-    q1_pr.ofs_items2 = f_items2 ? (int)f_items2->ofs : -1;
+    // Probe optional mod fields & callbacks
+    q1_ddef32_t *f_alpha      = Q1_ED_FindField("alpha");
+    q1_ddef32_t *f_scale      = Q1_ED_FindField("scale");
+    q1_ddef32_t *f_items2     = Q1_ED_FindField("items2");
+    q1_ddef32_t *f_colormod   = Q1_ED_FindField("colormod");
+    q1_ddef32_t *f_glow_size  = Q1_ED_FindField("glow_size");
+    q1_ddef32_t *f_glow_color = Q1_ED_FindField("glow_color");
+    q1_ddef32_t *f_gravity    = Q1_ED_FindField("gravity");
+    q1_ddef32_t *f_modelflags = Q1_ED_FindField("modelflags");
+    q1_pr.ofs_alpha      = f_alpha      ? (int)f_alpha->ofs      : -1;
+    q1_pr.ofs_scale      = f_scale      ? (int)f_scale->ofs      : -1;
+    q1_pr.ofs_items2     = f_items2     ? (int)f_items2->ofs     : -1;
+    q1_pr.ofs_colormod   = f_colormod   ? (int)f_colormod->ofs   : -1;
+    q1_pr.ofs_glow_size  = f_glow_size  ? (int)f_glow_size->ofs  : -1;
+    q1_pr.ofs_glow_color = f_glow_color ? (int)f_glow_color->ofs : -1;
+    q1_pr.ofs_gravity    = f_gravity    ? (int)f_gravity->ofs    : -1;
+    q1_pr.ofs_modelflags = f_modelflags ? (int)f_modelflags->ofs : -1;
 
-    Com_DPrintf("Q1_PR_LoadProgs: loaded %d statements, %d functions, %d globals, %d entityfields (edict=%d B)\n",
+    q1_dfunction_t *fn_pcc = Q1_ED_FindFunction("SV_ParseClientCommand");
+    q1_pr.fn_SV_ParseClientCommand = fn_pcc ? (q1_func_t)(fn_pcc - q1_pr.functions) : 0;
+
+    Com_DPrintf("Q1_PR_LoadProgs: loaded v%d%s (%d stmts, %d funcs, %d globals, %d entityfields, edict=%d B)\n",
+                hdr->version, is_32bit ? " (32-bit)" : "",
                 hdr->numstatements, hdr->numfunctions, hdr->numglobals,
                 hdr->entityfields, q1_pr.edict_size);
     return true;
@@ -484,7 +701,7 @@ skipwhite:
     return data;
 }
 
-bool Q1_ED_ParseEpair(void *base, const q1_ddef_t *key, const char *s)
+bool Q1_ED_ParseEpair(void *base, const q1_ddef32_t *key, const char *s)
 {
     if (!base || !key || !s) return false;
     q1_eval_t *d = (q1_eval_t *)((int32_t *)base + key->ofs);
@@ -523,12 +740,12 @@ bool Q1_ED_ParseEpair(void *base, const q1_ddef_t *key, const char *s)
     }
 
     case Q1_EV_FIELD: {
-        q1_ddef_t *def = Q1_ED_FindField(s);
+        q1_ddef32_t *def = Q1_ED_FindField(s);
         if (!def) {
             Com_DPrintf("Q1_ED_ParseEpair: can't find field %s\n", s);
             return false;
         }
-        d->_int = def->ofs;
+        d->_int = (int32_t)def->ofs;
         return true;
     }
 
@@ -598,7 +815,7 @@ const char *Q1_ED_ParseEdict(const char *data, q1_edict_t *ent)
             continue;
         }
 
-        q1_ddef_t *key = Q1_ED_FindField(keyname);
+        q1_ddef32_t *key = Q1_ED_FindField(keyname);
         if (!key) {
             // Optional FitzQuake/RMQ/mod map fields (alpha, scale)
             if (!strcmp(keyname, "alpha")) {
@@ -651,7 +868,7 @@ const char *Q1_ED_ParseGlobals(const char *data)
             Com_Error(ERR_DROP, "Q1_ED_ParseGlobals: unexpected EOF or brace");
         }
 
-        q1_ddef_t *key = Q1_ED_FindGlobal(keyname);
+        q1_ddef32_t *key = Q1_ED_FindGlobal(keyname);
         if (!key) {
             Com_DPrintf("Q1_ED_ParseGlobals: '%s' is not a global\n", keyname);
             continue;
@@ -781,7 +998,7 @@ void Q1_ED_WriteGlobals(qhandle_t f)
     char valbuf[512];
     FS_FPrintf(f, "{\n");
     for (int i = 0; i < q1_pr.progs->numglobaldefs; i++) {
-        q1_ddef_t *def = &q1_pr.globaldefs[i];
+        q1_ddef32_t *def = &q1_pr.globaldefs[i];
         int type = def->type;
         if (!(type & Q1_DEF_SAVEGLOBAL)) continue;
         type &= ~Q1_DEF_SAVEGLOBAL;
@@ -800,7 +1017,7 @@ void Q1_ED_Write(qhandle_t f, q1_edict_t *ed)
     FS_FPrintf(f, "{\n");
     if (!ed->free) {
         for (int i = 1; i < q1_pr.progs->numfielddefs; i++) {
-            q1_ddef_t *d = &q1_pr.fielddefs[i];
+            q1_ddef32_t *d = &q1_pr.fielddefs[i];
             const char *name = Q1_PR_GetString(d->s_name);
             size_t nlen = strlen(name);
             if (nlen >= 2 && name[nlen - 2] == '_') {
@@ -833,7 +1050,7 @@ void Q1_ED_Print(q1_edict_t *ed)
     }
     Com_Printf("\nEDICT %d:\n", Q1_NUM_FOR_EDICT(ed));
     for (int i = 1; i < q1_pr.progs->numfielddefs; i++) {
-        q1_ddef_t *d = &q1_pr.fielddefs[i];
+        q1_ddef32_t *d = &q1_pr.fielddefs[i];
         const char *name = Q1_PR_GetString(d->s_name);
         size_t nlen = strlen(name);
         if (nlen >= 2 && name[nlen - 2] == '_') continue;
@@ -940,6 +1157,11 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
     const int numglobals = q1_pr.progs->numglobals;
     const int numstatements = q1_pr.progs->numstatements;
     const size_t edicts_bytes = (size_t)q1_sv.max_edicts * (size_t)q1_pr.edict_size;
+    q1_eval_t switch_ref;
+    int switch_type = Q1_EV_FLOAT;
+    memset(&switch_ref, 0, sizeof(switch_ref));
+    q1_eval_t zero_eval;
+    memset(&zero_eval, 0, sizeof(zero_eval));
 
     while (1) {
         s++;
@@ -947,11 +1169,11 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
             Q1_PR_RunError("statement %d out of range", s);
         }
 
-        const q1_dstatement_t *st = &q1_pr.statements[s];
-        const uint16_t op = st->op;
-        q1_eval_t *a = (q1_eval_t *)&q1_pr.globals[(uint16_t)st->a];
-        q1_eval_t *b = (q1_eval_t *)&q1_pr.globals[(uint16_t)st->b];
-        q1_eval_t *c = (q1_eval_t *)&q1_pr.globals[(uint16_t)st->c];
+        const q1_dstatement32_t *st = &q1_pr.statements[s];
+        const uint32_t op = st->op;
+        q1_eval_t *a = ((uint32_t)st->a < (uint32_t)numglobals) ? (q1_eval_t *)&q1_pr.globals[(uint32_t)st->a] : &zero_eval;
+        q1_eval_t *b = ((uint32_t)st->b < (uint32_t)numglobals) ? (q1_eval_t *)&q1_pr.globals[(uint32_t)st->b] : &zero_eval;
+        q1_eval_t *c = ((uint32_t)st->c < (uint32_t)numglobals) ? (q1_eval_t *)&q1_pr.globals[(uint32_t)st->c] : &zero_eval;
 
         if (--runaway <= 0) {
             Q1_PR_RunError("runaway loop error");
@@ -1194,12 +1416,13 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
         case Q1_OP_DONE:
         case Q1_OP_RETURN: {
             int32_t *g = (int32_t *)q1_pr.globals;
-            if ((uint16_t)st->a + 2 < (uint32_t)numglobals) {
-                g[Q1_OFS_RETURN + 0] = g[(uint16_t)st->a + 0];
-                g[Q1_OFS_RETURN + 1] = g[(uint16_t)st->a + 1];
-                g[Q1_OFS_RETURN + 2] = g[(uint16_t)st->a + 2];
-            } else {
-                g[Q1_OFS_RETURN + 0] = g[(uint16_t)st->a + 0];
+            uint32_t ra = (uint32_t)st->a;
+            if (ra + 2 < (uint32_t)numglobals) {
+                g[Q1_OFS_RETURN + 0] = g[ra + 0];
+                g[Q1_OFS_RETURN + 1] = g[ra + 1];
+                g[Q1_OFS_RETURN + 2] = g[ra + 2];
+            } else if (ra < (uint32_t)numglobals) {
+                g[Q1_OFS_RETURN + 0] = g[ra + 0];
                 g[Q1_OFS_RETURN + 1] = 0;
                 g[Q1_OFS_RETURN + 2] = 0;
             }
@@ -1219,6 +1442,237 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
             ed->v.think = b->function;
             break;
         }
+
+        /* ----- Extended FTEQCC / Hexen II / PR_EXT_QC_32BIT opcodes ----- */
+        case Q1_OP_MULSTORE_F:  b->_float *= a->_float; break;
+        case Q1_OP_MULSTORE_VF:
+            b->vector[0] *= a->_float;
+            b->vector[1] *= a->_float;
+            b->vector[2] *= a->_float;
+            break;
+        case Q1_OP_MULSTOREP_F: {
+            if (b->_int < 0 || (size_t)b->_int + 4 > edicts_bytes) Q1_PR_RunError("MULSTOREP_F out of bounds");
+            ((q1_eval_t *)(q1_sv.edicts + (size_t)b->_int))->_float *= a->_float;
+            break;
+        }
+        case Q1_OP_MULSTOREP_VF: {
+            if (b->_int < 0 || (size_t)b->_int + 12 > edicts_bytes) Q1_PR_RunError("MULSTOREP_VF out of bounds");
+            q1_eval_t *p = (q1_eval_t *)(q1_sv.edicts + (size_t)b->_int);
+            p->vector[0] *= a->_float; p->vector[1] *= a->_float; p->vector[2] *= a->_float;
+            break;
+        }
+        case Q1_OP_DIVSTORE_F:  b->_float = (a->_float != 0.0f) ? (b->_float / a->_float) : 0.0f; break;
+        case Q1_OP_DIVSTOREP_F: {
+            if (b->_int < 0 || (size_t)b->_int + 4 > edicts_bytes) Q1_PR_RunError("DIVSTOREP_F out of bounds");
+            q1_eval_t *p = (q1_eval_t *)(q1_sv.edicts + (size_t)b->_int);
+            p->_float = (a->_float != 0.0f) ? (p->_float / a->_float) : 0.0f;
+            break;
+        }
+        case Q1_OP_ADDSTORE_F:  b->_float += a->_float; break;
+        case Q1_OP_ADDSTORE_V:
+            b->vector[0] += a->vector[0];
+            b->vector[1] += a->vector[1];
+            b->vector[2] += a->vector[2];
+            break;
+        case Q1_OP_ADDSTOREP_F: {
+            if (b->_int < 0 || (size_t)b->_int + 4 > edicts_bytes) Q1_PR_RunError("ADDSTOREP_F out of bounds");
+            ((q1_eval_t *)(q1_sv.edicts + (size_t)b->_int))->_float += a->_float;
+            break;
+        }
+        case Q1_OP_ADDSTOREP_V: {
+            if (b->_int < 0 || (size_t)b->_int + 12 > edicts_bytes) Q1_PR_RunError("ADDSTOREP_V out of bounds");
+            q1_eval_t *p = (q1_eval_t *)(q1_sv.edicts + (size_t)b->_int);
+            p->vector[0] += a->vector[0]; p->vector[1] += a->vector[1]; p->vector[2] += a->vector[2];
+            break;
+        }
+        case Q1_OP_SUBSTORE_F:  b->_float -= a->_float; break;
+        case Q1_OP_SUBSTORE_V:
+            b->vector[0] -= a->vector[0];
+            b->vector[1] -= a->vector[1];
+            b->vector[2] -= a->vector[2];
+            break;
+        case Q1_OP_SUBSTOREP_F: {
+            if (b->_int < 0 || (size_t)b->_int + 4 > edicts_bytes) Q1_PR_RunError("SUBSTOREP_F out of bounds");
+            ((q1_eval_t *)(q1_sv.edicts + (size_t)b->_int))->_float -= a->_float;
+            break;
+        }
+        case Q1_OP_SUBSTOREP_V: {
+            if (b->_int < 0 || (size_t)b->_int + 12 > edicts_bytes) Q1_PR_RunError("SUBSTOREP_V out of bounds");
+            q1_eval_t *p = (q1_eval_t *)(q1_sv.edicts + (size_t)b->_int);
+            p->vector[0] -= a->vector[0]; p->vector[1] -= a->vector[1]; p->vector[2] -= a->vector[2];
+            break;
+        }
+        case Q1_OP_THINKTIME: {
+            q1_edict_t *ed = Q1_PROG_TO_EDICT(a->edict);
+            ed->v.nextthink = q1_pr.global_struct->time + b->_float;
+            break;
+        }
+        case Q1_OP_BITSETSTORE_F:  b->_float = (float)((int32_t)b->_float | (int32_t)a->_float); break;
+        case Q1_OP_BITSETSTOREP_F: {
+            if (b->_int < 0 || (size_t)b->_int + 4 > edicts_bytes) Q1_PR_RunError("BITSETSTOREP_F out of bounds");
+            q1_eval_t *p = (q1_eval_t *)(q1_sv.edicts + (size_t)b->_int);
+            p->_float = (float)((int32_t)p->_float | (int32_t)a->_float);
+            break;
+        }
+        case Q1_OP_BITCLRSTORE_F:  b->_float = (float)((int32_t)b->_float & ~(int32_t)a->_float); break;
+        case Q1_OP_BITCLRSTOREP_F: {
+            if (b->_int < 0 || (size_t)b->_int + 4 > edicts_bytes) Q1_PR_RunError("BITCLRSTOREP_F out of bounds");
+            q1_eval_t *p = (q1_eval_t *)(q1_sv.edicts + (size_t)b->_int);
+            p->_float = (float)((int32_t)p->_float & ~(int32_t)a->_float);
+            break;
+        }
+        case Q1_OP_RAND0: c->_float = (float)(rand() & 0x7fff) / 32768.0f; break;
+        case Q1_OP_RAND1: c->_float = ((float)(rand() & 0x7fff) / 32768.0f) * a->_float; break;
+        case Q1_OP_RAND2: c->_float = ((float)(rand() & 0x7fff) / 32768.0f) * (b->_float - a->_float) + a->_float; break;
+        case Q1_OP_RANDV0:
+            c->vector[0] = (float)(rand() & 0x7fff) / 32768.0f;
+            c->vector[1] = (float)(rand() & 0x7fff) / 32768.0f;
+            c->vector[2] = (float)(rand() & 0x7fff) / 32768.0f;
+            break;
+        case Q1_OP_RANDV1:
+            c->vector[0] = ((float)(rand() & 0x7fff) / 32768.0f) * a->vector[0];
+            c->vector[1] = ((float)(rand() & 0x7fff) / 32768.0f) * a->vector[1];
+            c->vector[2] = ((float)(rand() & 0x7fff) / 32768.0f) * a->vector[2];
+            break;
+        case Q1_OP_RANDV2:
+            c->vector[0] = ((float)(rand() & 0x7fff) / 32768.0f) * (b->vector[0] - a->vector[0]) + a->vector[0];
+            c->vector[1] = ((float)(rand() & 0x7fff) / 32768.0f) * (b->vector[1] - a->vector[1]) + a->vector[1];
+            c->vector[2] = ((float)(rand() & 0x7fff) / 32768.0f) * (b->vector[2] - a->vector[2]) + a->vector[2];
+            break;
+
+        case Q1_OP_SWITCH_F:   switch_type = Q1_EV_FLOAT;    switch_ref._float   = a->_float;   s += st->b - 1; break;
+        case Q1_OP_SWITCH_I:   switch_type = Q1_EV_INTEGER;  switch_ref._int     = a->_int;     s += st->b - 1; break;
+        case Q1_OP_SWITCH_S:   switch_type = Q1_EV_STRING;   switch_ref.string   = a->string;   s += st->b - 1; break;
+        case Q1_OP_SWITCH_E:   switch_type = Q1_EV_ENTITY;   switch_ref.edict    = a->edict;    s += st->b - 1; break;
+        case Q1_OP_SWITCH_FNC: switch_type = Q1_EV_FUNCTION; switch_ref.function = a->function; s += st->b - 1; break;
+        case Q1_OP_SWITCH_V:
+            switch_type = Q1_EV_VECTOR;
+            VectorCopy(a->vector, switch_ref.vector);
+            s += st->b - 1;
+            break;
+        case Q1_OP_CASE: {
+            bool match = false;
+            switch (switch_type) {
+            case Q1_EV_FLOAT:    match = (a->_float == switch_ref._float); break;
+            case Q1_EV_INTEGER:  match = (a->_int == switch_ref._int); break;
+            case Q1_EV_ENTITY:   match = (a->edict == switch_ref.edict); break;
+            case Q1_EV_FUNCTION: match = (a->function == switch_ref.function); break;
+            case Q1_EV_STRING:   match = !strcmp(Q1_PR_GetString(a->string), Q1_PR_GetString(switch_ref.string)); break;
+            case Q1_EV_VECTOR:   match = (a->vector[0] == switch_ref.vector[0] && a->vector[1] == switch_ref.vector[1] && a->vector[2] == switch_ref.vector[2]); break;
+            }
+            if (match) s += st->b - 1;
+            break;
+        }
+        case Q1_OP_CASERANGE: {
+            bool match = (switch_type == Q1_EV_INTEGER)
+                             ? (switch_ref._int >= a->_int && switch_ref._int <= b->_int)
+                             : (switch_ref._float >= a->_float && switch_ref._float <= b->_float);
+            if (match) s += st->c - 1;
+            break;
+        }
+
+        case Q1_OP_STORE_I:     b->_int = a->_int; break;
+        case Q1_OP_STORE_IF:    b->_float = (float)a->_int; break;
+        case Q1_OP_STORE_FI:    b->_int = (int32_t)a->_float; break;
+        case Q1_OP_CONV_ITOF:   c->_float = (float)a->_int; break;
+        case Q1_OP_CONV_FTOI:   c->_int = (int32_t)a->_float; break;
+        case Q1_OP_LOAD_I: {
+            q1_edict_t *ed = Q1_PROG_TO_EDICT(a->edict);
+            if (b->_int < 0 || b->_int >= q1_pr.progs->entityfields) Q1_PR_RunError("LOAD_I field %d out of range", b->_int);
+            c->_int = ((const q1_eval_t *)((const float *)&ed->v + b->_int))->_int;
+            break;
+        }
+        case Q1_OP_STOREP_I: {
+            if (b->_int < 0 || (size_t)b->_int + 4 > edicts_bytes) Q1_PR_RunError("STOREP_I out of bounds");
+            ((q1_eval_t *)(q1_sv.edicts + (size_t)b->_int))->_int = a->_int;
+            break;
+        }
+        case Q1_OP_STOREP_IF: {
+            if (b->_int < 0 || (size_t)b->_int + 4 > edicts_bytes) Q1_PR_RunError("STOREP_IF out of bounds");
+            ((q1_eval_t *)(q1_sv.edicts + (size_t)b->_int))->_float = (float)a->_int;
+            break;
+        }
+        case Q1_OP_STOREP_FI: {
+            if (b->_int < 0 || (size_t)b->_int + 4 > edicts_bytes) Q1_PR_RunError("STOREP_FI out of bounds");
+            ((q1_eval_t *)(q1_sv.edicts + (size_t)b->_int))->_int = (int32_t)a->_float;
+            break;
+        }
+        case Q1_OP_ADD_I:       c->_int = a->_int + b->_int; break;
+        case Q1_OP_ADD_FI:      c->_float = a->_float + (float)b->_int; break;
+        case Q1_OP_ADD_IF:      c->_float = (float)a->_int + b->_float; break;
+        case Q1_OP_SUB_I:       c->_int = a->_int - b->_int; break;
+        case Q1_OP_SUB_FI:      c->_float = a->_float - (float)b->_int; break;
+        case Q1_OP_SUB_IF:      c->_float = (float)a->_int - b->_float; break;
+        case Q1_OP_MUL_I:       c->_int = a->_int * b->_int; break;
+        case Q1_OP_MUL_IF:      c->_float = (float)a->_int * b->_float; break;
+        case Q1_OP_MUL_FI:      c->_float = a->_float * (float)b->_int; break;
+        case Q1_OP_MUL_VI:
+            c->vector[0] = a->vector[0] * (float)b->_int;
+            c->vector[1] = a->vector[1] * (float)b->_int;
+            c->vector[2] = a->vector[2] * (float)b->_int;
+            break;
+        case Q1_OP_MUL_IV:
+            c->vector[0] = (float)a->_int * b->vector[0];
+            c->vector[1] = (float)a->_int * b->vector[1];
+            c->vector[2] = (float)a->_int * b->vector[2];
+            break;
+        case Q1_OP_DIV_I:       c->_int = (b->_int != 0) ? (a->_int / b->_int) : 0; break;
+        case Q1_OP_DIV_U:       c->_int = ((uint32_t)b->_int != 0u) ? (int32_t)((uint32_t)a->_int / (uint32_t)b->_int) : 0; break;
+        case Q1_OP_DIV_IF:      c->_float = (b->_float != 0.0f) ? ((float)a->_int / b->_float) : 0.0f; break;
+        case Q1_OP_DIV_FI:      c->_float = (b->_int != 0) ? (a->_float / (float)b->_int) : 0.0f; break;
+        case Q1_OP_DIV_VF: {
+            float inv = (b->_float != 0.0f) ? (1.0f / b->_float) : 0.0f;
+            c->vector[0] = a->vector[0] * inv;
+            c->vector[1] = a->vector[1] * inv;
+            c->vector[2] = a->vector[2] * inv;
+            break;
+        }
+        case Q1_OP_BITAND_I:    c->_int = a->_int & b->_int; break;
+        case Q1_OP_BITOR_I:     c->_int = a->_int | b->_int; break;
+        case Q1_OP_BITXOR_I:    c->_int = a->_int ^ b->_int; break;
+        case Q1_OP_LSHIFT_I:    c->_int = (b->_int >= 0 && b->_int < 32) ? (int32_t)((uint32_t)a->_int << b->_int) : 0; break;
+        case Q1_OP_RSHIFT_I:    c->_int = (b->_int >= 0 && b->_int < 32) ? (a->_int >> b->_int) : 0; break;
+        case Q1_OP_RSHIFT_U:    c->_int = (b->_int >= 0 && b->_int < 32) ? (int32_t)((uint32_t)a->_int >> b->_int) : 0; break;
+        case Q1_OP_BITAND_IF:   c->_int = a->_int & (int32_t)b->_float; break;
+        case Q1_OP_BITOR_IF:    c->_int = a->_int | (int32_t)b->_float; break;
+        case Q1_OP_BITAND_FI:   c->_int = (int32_t)a->_float & b->_int; break;
+        case Q1_OP_BITOR_FI:    c->_int = (int32_t)a->_float | b->_int; break;
+        case Q1_OP_EQ_I:        c->_int = (a->_int == b->_int) ? 1 : 0; break;
+        case Q1_OP_NE_I:        c->_int = (a->_int != b->_int) ? 1 : 0; break;
+        case Q1_OP_LE_I:        c->_int = (a->_int <= b->_int) ? 1 : 0; break;
+        case Q1_OP_GE_I:        c->_int = (a->_int >= b->_int) ? 1 : 0; break;
+        case Q1_OP_LT_I:        c->_int = (a->_int <  b->_int) ? 1 : 0; break;
+        case Q1_OP_GT_I:        c->_int = (a->_int >  b->_int) ? 1 : 0; break;
+        case Q1_OP_LE_U:        c->_int = ((uint32_t)a->_int <= (uint32_t)b->_int) ? 1 : 0; break;
+        case Q1_OP_LT_U:        c->_int = ((uint32_t)a->_int <  (uint32_t)b->_int) ? 1 : 0; break;
+        case Q1_OP_EQ_IF:       c->_int = ((float)a->_int == b->_float) ? 1 : 0; break;
+        case Q1_OP_EQ_FI:       c->_int = (a->_float == (float)b->_int) ? 1 : 0; break;
+        case Q1_OP_NE_IF:       c->_int = ((float)a->_int != b->_float) ? 1 : 0; break;
+        case Q1_OP_NE_FI:       c->_int = (a->_float != (float)b->_int) ? 1 : 0; break;
+        case Q1_OP_LE_IF:       c->_int = ((float)a->_int <= b->_float) ? 1 : 0; break;
+        case Q1_OP_GE_IF:       c->_int = ((float)a->_int >= b->_float) ? 1 : 0; break;
+        case Q1_OP_LT_IF:       c->_int = ((float)a->_int <  b->_float) ? 1 : 0; break;
+        case Q1_OP_GT_IF:       c->_int = ((float)a->_int >  b->_float) ? 1 : 0; break;
+        case Q1_OP_LE_FI:       c->_int = (a->_float <= (float)b->_int) ? 1 : 0; break;
+        case Q1_OP_GE_FI:       c->_int = (a->_float >= (float)b->_int) ? 1 : 0; break;
+        case Q1_OP_LT_FI:       c->_int = (a->_float <  (float)b->_int) ? 1 : 0; break;
+        case Q1_OP_GT_FI:       c->_int = (a->_float >  (float)b->_int) ? 1 : 0; break;
+        case Q1_OP_AND_I:       c->_int = (a->_int && b->_int) ? 1 : 0; break;
+        case Q1_OP_OR_I:        c->_int = (a->_int || b->_int) ? 1 : 0; break;
+        case Q1_OP_AND_IF:      c->_int = (a->_int && b->_float != 0.0f) ? 1 : 0; break;
+        case Q1_OP_OR_IF:       c->_int = (a->_int || b->_float != 0.0f) ? 1 : 0; break;
+        case Q1_OP_AND_FI:      c->_int = (a->_float != 0.0f && b->_int) ? 1 : 0; break;
+        case Q1_OP_OR_FI:       c->_int = (a->_float != 0.0f || b->_int) ? 1 : 0; break;
+        case Q1_OP_NOT_I:       c->_int = (!a->_int) ? 1 : 0; break;
+        case Q1_OP_IF_S:        if (*Q1_PR_GetString(a->string))  s += st->b - 1; break;
+        case Q1_OP_IFNOT_S:     if (!*Q1_PR_GetString(a->string)) s += st->b - 1; break;
+        case Q1_OP_IF_F:        if (a->_float != 0.0f) s += st->b - 1; break;
+        case Q1_OP_IFNOT_F:     if (a->_float == 0.0f) s += st->b - 1; break;
+        case Q1_OP_BOUNDCHECK:
+            if ((uint32_t)a->_int < (uint32_t)st->c || (uint32_t)a->_int >= (uint32_t)st->b) {
+                Q1_PR_RunError("array index %d out of bounds [%d..%d)", a->_int, st->c, st->b);
+            }
+            break;
 
         default:
             Q1_PR_RunError("Bad opcode %u", op);

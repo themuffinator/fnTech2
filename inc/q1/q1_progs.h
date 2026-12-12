@@ -32,7 +32,20 @@ typedef union {
 typedef void (*q1_builtin_t)(void);
 
 #define Q1_MAX_STACK_DEPTH  64
-#define Q1_LOCALSTACK_SIZE  4096
+#define Q1_LOCALSTACK_SIZE  8192
+#define Q1_TEMP_STRINGS     64
+#define Q1_TEMP_STRING_LEN  1024
+#define Q1_MAX_QC_FILES     32
+#define Q1_MAX_QC_TOKENS    64
+
+typedef struct {
+    bool            used;
+    int             mode;       // 0 = read, 1 = append, 2 = write
+    qhandle_t       handle;
+    char            *read_buf;  // full file buffer for FS_MODE_READ (works inside PAKs too)
+    size_t          read_len;
+    size_t          read_pos;
+} q1_qc_file_t;
 
 typedef struct {
     int             s;
@@ -40,42 +53,62 @@ typedef struct {
 } q1_prstack_t;
 
 typedef struct {
-    q1_dprograms_t  *progs;
-    q1_dfunction_t  *functions;
-    char            *strings;
-    int             strings_size;
-    q1_ddef_t       *globaldefs;
-    q1_ddef_t       *fielddefs;
-    q1_dstatement_t *statements;
-    q1_globalvars_t *global_struct;
-    float           *globals;
+    q1_dprograms_t      *progs;
+    q1_dfunction_t      *functions;
+    char                *strings;
+    int                 strings_size;
+    q1_ddef32_t         *globaldefs;
+    q1_ddef32_t         *fielddefs;
+    q1_dstatement32_t   *statements;
+    q1_globalvars_t     *global_struct;
+    float               *globals;
+    bool                is_32bit;
 
-    int             edict_size;     // bytes per q1_edict_t slot
-    uint16_t        crc;
+    int                 edict_size;     // bytes per q1_edict_t slot
+    uint16_t            crc;
 
-    /* Known dynamic/engine strings table (64-bit safe negative string_t indices) */
-    char            **known_strings;
-    int             num_known_strings;
-    int             max_known_strings;
+    /* Known dynamic/engine/zoned strings table (64-bit safe negative string_t indices) */
+    char                **known_strings;
+    byte                *known_zoned;   // 1 if allocated via strzone
+    int                 num_known_strings;
+    int                 max_known_strings;
 
     /* Optional mod field offsets (-1 if absent in progs.dat) */
-    int             ofs_alpha;
-    int             ofs_scale;
-    int             ofs_items2;     // Hipnotic/Rogue secondary items global/field
+    int                 ofs_alpha;
+    int                 ofs_scale;
+    int                 ofs_items2;     // Hipnotic/Rogue secondary items global/field
+    int                 ofs_colormod;   // DP_ENT_COLORMOD (vec3)
+    int                 ofs_glow_size;  // DP_ENT_GLOW (float)
+    int                 ofs_glow_color; // DP_ENT_GLOW (float palette index)
+    int                 ofs_gravity;    // per-entity gravity multiplier
+    int                 ofs_modelflags; // optional modelflags override
+
+    /* Optional mod callback function indices (0 if absent) */
+    q1_func_t           fn_SV_ParseClientCommand;
 
     /* VM execution state */
-    q1_prstack_t    stack[Q1_MAX_STACK_DEPTH];
-    int             depth;
-    int32_t         localstack[Q1_LOCALSTACK_SIZE];
-    int             localstack_used;
-    bool            trace;
-    q1_dfunction_t  *xfunction;
-    int             xstatement;
-    int             argc;
+    q1_prstack_t        stack[Q1_MAX_STACK_DEPTH];
+    int                 depth;
+    int32_t             localstack[Q1_LOCALSTACK_SIZE];
+    int                 localstack_used;
+    bool                trace;
+    q1_dfunction_t      *xfunction;
+    int                 xstatement;
+    int                 argc;
 
-    /* Scratch ring buffer for temporary string returns (ftos/vtos) */
-    char            temp_strings[16][128];
-    int             temp_string_idx;
+    /* Scratch ring buffer for temporary string returns (ftos/vtos/strcat/sprintf) */
+    char                temp_strings[Q1_TEMP_STRINGS][Q1_TEMP_STRING_LEN];
+    int                 temp_string_idx;
+
+    /* tokenize / tokenizebyseparator state (DP_QC_STRING_FUNCTIONS / DP_QC_TOKENIZEBYSEPARATOR) */
+    char                tok_buf[4096];
+    const char          *tok_argv[Q1_MAX_QC_TOKENS];
+    int                 tok_start[Q1_MAX_QC_TOKENS];
+    int                 tok_end[Q1_MAX_QC_TOKENS];
+    int                 tok_argc;
+
+    /* Sandboxed FRIK_FILE handle table (closed automatically on Q1_PR_Shutdown) */
+    q1_qc_file_t        files[Q1_MAX_QC_FILES];
 } q1_pr_state_t;
 
 extern q1_pr_state_t q1_pr;
@@ -88,8 +121,16 @@ void Q1_PR_Shutdown(void);
 /* 64-bit-safe string handles */
 const char *Q1_PR_GetString(q1_string_t num);
 q1_string_t Q1_PR_SetEngineString(const char *s);
+q1_string_t Q1_PR_TempString(const char *s);
 q1_string_t Q1_PR_AllocString(int buffer_length, char **out_ptr);
 q1_string_t Q1_PR_NewString(const char *src);
+q1_string_t Q1_PR_ZoneString(const char *src);
+void        Q1_PR_UnzoneString(q1_string_t num);
+
+/* Extension registry & sandboxed FRIK_FILE path validation */
+bool        Q1_PR_HasExtension(const char *name);
+bool        Q1_PR_ValidateFrikPath(const char *rel, char *out_vfs, size_t out_sz);
+void        Q1_PR_CloseAllFiles(void);
 
 /* Edict conversion helpers (QuakeC uses byte offsets from edicts base) */
 q1_edict_t *Q1_EDICT_NUM(int n);
@@ -101,11 +142,11 @@ int32_t     Q1_EDICT_TO_PROG(const q1_edict_t *e);
 q1_edict_t *Q1_ED_Alloc(void);
 void        Q1_ED_Free(q1_edict_t *ed);
 void        Q1_ED_ClearEdict(q1_edict_t *e);
-q1_ddef_t  *Q1_ED_FindField(const char *name);
-q1_ddef_t  *Q1_ED_FindGlobal(const char *name);
+q1_ddef32_t *Q1_ED_FindField(const char *name);
+q1_ddef32_t *Q1_ED_FindGlobal(const char *name);
 q1_dfunction_t *Q1_ED_FindFunction(const char *name);
 q1_eval_t  *Q1_GetEdictFieldValue(q1_edict_t *ed, int field_ofs);
-bool        Q1_ED_ParseEpair(void *base, const q1_ddef_t *key, const char *s);
+bool        Q1_ED_ParseEpair(void *base, const q1_ddef32_t *key, const char *s);
 const char *Q1_ED_ParseEdict(const char *data, q1_edict_t *ent);
 const char *Q1_ED_ParseGlobals(const char *data);
 void        Q1_ED_LoadFromFile(const char *data);

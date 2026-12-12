@@ -32,23 +32,27 @@ behind each gate.
   authentic `gfx.wad` Status Bar (stock / `hipnotic` / `rogue`), retail
   `gfx/*.lmp` Menus, `.dem` demos, and retail `SAVEGAME_VERSION = 5` `.sav`
   savegames.
-- **Module boundary**: Architecture-neutral 64-bit-safe QuakeC v6 bytecode VM
-  (`progs.dat`, all 67 opcodes, all 78 standard builtins + `checkextension`,
-  dynamic up to `32768` edicts and `4096` model/sound precaches), supported
-  identically on both Windows x64 (`win64-dev`), Windows x86 (`win32-dev`),
-  Linux, and macOS builds without native DLL architecture constraints.
+- **Module boundary**: Architecture-neutral 64-bit-safe QuakeC v6 and FTE v7
+  16/32-bit bytecode VM (`progs.dat`, `PR_EXT_QC_32BIT` extended opcodes, all
+  78 standard builtins plus community `DP_*` / `FTE_*` / `KRIMZON_*` /
+  `EXT_BITSHIFT` / sandboxed `FRIK_FILE` extensions, `DP_SV_ROTATINGBMODEL`,
+  `DP_QC_GETSURFACE`, weather/particle TEs, `pr_checkextension = 1`, dynamic up
+  to `32768` edicts and `4096` model/sound precaches), supported identically on
+  both Windows x64 (`win64-dev`), Windows x86 (`win32-dev`), Linux, and macOS
+  builds without native DLL architecture constraints.
 - **Protocols**: NetQuake Protocol `15`, FitzQuake `666`, and RMQ `999`
   (auto-promoting `15 → 666 → 999` by default, or locked with `sv_protocol 15`)
   over loopback and UDP (default port `26000`).
 - **Current status**: Playable on both Windows x64 (`win64-dev`) and Windows
   x86 (`win32-dev`). Retail `id1`, `hipnotic`, `rogue`, `PAK0.PAK`/`PAK1.PAK`
   auto-detection, and Arcane Dimensions 1.80 (`start`, `ad_sepulcher`,
-  `ad_tears`) on OpenGL & Vulkan, live GL ↔ VK switching, `.dem` playback &
-  recording, cross-process `.sav`, UDP Protocol `15` multiplayer, and
-  bidirectional Protocol `15` + `.sav` interoperability with `QuakeSpasm-Spiked`
-  0.93.2 are live-verified. Direct interactive desktop interop with 1997
-  `Winquake.exe`, extended community QuakeC builtins (`Q1-04`), and full
-  campaign playthroughs remain open in the ledger.
+  `ad_azad`, `ad_tears` with `[ENGINE] Advanced Engine` and live weather) on
+  OpenGL & Vulkan, live GL ↔ VK switching, `.dem` playback & recording,
+  cross-process `.sav`, UDP Protocol `15` multiplayer, and bidirectional
+  Protocol `15` + `.sav` interoperability with `QuakeSpasm-Spiked` 0.93.2 are
+  live-verified. Direct interactive desktop interop with 1997 `Winquake.exe`,
+  live `game <mod>` switching (`Q1-05`), 2021 Remaster content (`Q1-06`), CSQC
+  (`Q1-07`), and full campaign playthroughs remain open in the ledger.
 
 ## Quake II (`q2`)
 

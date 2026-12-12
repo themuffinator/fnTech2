@@ -121,6 +121,21 @@ typedef struct {
     q1_hull_t   hulls[Q1_MAX_MAP_HULLS];
 } q1_submodel_t;
 
+typedef struct {
+    vec3_t      normal;
+    float       dist;
+    int         miptex_index;
+    uint32_t    first_vert;
+    uint16_t    num_verts;
+} q1_ded_surface_t;
+
+typedef struct {
+    vec3_t      mins;
+    vec3_t      maxs;
+    uint32_t    firstface;
+    uint32_t    numfaces;
+} q1_ded_node_t;
+
 typedef struct q1_bsp_data_s {
     int             version;
     int             num_miptex;
@@ -137,6 +152,16 @@ typedef struct q1_bsp_data_s {
     q1_clipnode_t   *hull0_nodes;       // synthesized from LUMP_NODES for hull 0
     int             num_submodels;
     q1_submodel_t   *submodels;
+
+#if !USE_REF
+    // Lightweight headless surfaces & node bounds for dedicated-server & test DP_QC_GETSURFACE queries
+    int                 num_ded_surfaces;
+    q1_ded_surface_t    *ded_surfaces;
+    int                 num_ded_verts;
+    vec3_t              *ded_verts;
+    int                 num_ded_nodes;
+    q1_ded_node_t       *ded_nodes;
+#endif
 
     // Q1 leaf metadata (contents -1..-6 and ambient levels)
     int             *leaf_contents;     // [bsp->numleafs]

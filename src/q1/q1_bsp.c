@@ -528,6 +528,11 @@ void Q1_BSP_FreeData(q1_bsp_data_t *data)
     Z_Freep(&data->submodels);
     Z_Freep(&data->leaf_contents);
     Z_Freep(&data->leaf_ambients);
+#if !USE_REF
+    Z_Freep(&data->ded_surfaces);
+    Z_Freep(&data->ded_verts);
+    Z_Freep(&data->ded_nodes);
+#endif
     Z_Free(data);
 }
 
@@ -1358,6 +1363,80 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     if (bspx.lightgrid.len >= 44) {
         q1->has_bspx_lightgrid = true;
     }
+
+    // Build lightweight headless surface geometry so dedicated servers support DP_QC_GETSURFACE
+    if (num_faces > 0 && num_verts > 0 && num_edges > 0 && num_surfedges > 0) {
+        q1->num_ded_surfaces = (int)num_faces;
+        q1->ded_surfaces = Z_Mallocz(sizeof(*q1->ded_surfaces) * num_faces);
+        q1->num_ded_verts = (int)num_surfedges;
+        q1->ded_verts = Z_Mallocz(sizeof(*q1->ded_verts) * num_surfedges);
+
+        const byte *v_base  = buf + lump_ofs[Q1_LUMP_VERTEXES];
+        const byte *e_base  = buf + lump_ofs[Q1_LUMP_EDGES];
+        const byte *se_base = buf + lump_ofs[Q1_LUMP_SURFEDGES];
+        const byte *f_in    = buf + lump_ofs[Q1_LUMP_FACES];
+        uint32_t v_cursor   = 0;
+
+        for (uint32_t i = 0; i < num_faces; i++) {
+            uint32_t planenum, side, firstedge, numedges, texinfo;
+            if (fmt == Q1_FMT_BSP29) {
+                planenum  = RL16(f_in + 0);
+                side      = RL16(f_in + 2);
+                firstedge = RL32(f_in + 4);
+                numedges  = RL16(f_in + 8);
+                texinfo   = RL16(f_in + 10);
+                f_in += 20;
+            } else {
+                planenum  = RL32(f_in + 0);
+                side      = RL32(f_in + 4);
+                firstedge = RL32(f_in + 8);
+                numedges  = RL32(f_in + 12);
+                texinfo   = RL32(f_in + 16);
+                f_in += 28;
+            }
+            if (planenum >= num_planes || texinfo >= num_texinfo ||
+                numedges < 3 || numedges > 4096 ||
+                (uint64_t)firstedge + (uint64_t)numedges > num_surfedges ||
+                v_cursor + numedges > num_surfedges) {
+                continue;
+            }
+            q1_ded_surface_t *ds = &q1->ded_surfaces[i];
+            VectorCopy(bsp->planes[planenum].normal, ds->normal);
+            ds->dist = bsp->planes[planenum].dist;
+            if (side) {
+                VectorNegate(ds->normal, ds->normal);
+                ds->dist = -ds->dist;
+            }
+            ds->miptex_index = (q1->texinfo_miptex && texinfo < num_texinfo)
+                                   ? q1->texinfo_miptex[texinfo] : -1;
+            ds->first_vert = v_cursor;
+            ds->num_verts = (uint16_t)numedges;
+            for (uint32_t k = 0; k < numedges; k++) {
+                int32_t se_idx = (int32_t)RL32(se_base + (firstedge + k) * 4);
+                uint32_t edge_i = (se_idx < 0) ? (uint32_t)(-se_idx) : (uint32_t)se_idx;
+                uint32_t v_which = (se_idx < 0) ? 1u : 0u;
+                if (edge_i >= num_edges) {
+                    VectorClear(q1->ded_verts[v_cursor++]);
+                    continue;
+                }
+                uint32_t vi;
+                if (fmt == Q1_FMT_BSP29) {
+                    vi = RL16(e_base + edge_i * 4 + v_which * 2);
+                } else {
+                    vi = RL32(e_base + edge_i * 8 + v_which * 4);
+                }
+                if (vi >= num_verts) {
+                    VectorClear(q1->ded_verts[v_cursor++]);
+                    continue;
+                }
+                const byte *vp = v_base + vi * 12;
+                q1->ded_verts[v_cursor][0] = LongToFloat(RL32(vp + 0));
+                q1->ded_verts[v_cursor][1] = LongToFloat(RL32(vp + 4));
+                q1->ded_verts[v_cursor][2] = LongToFloat(RL32(vp + 8));
+                v_cursor++;
+            }
+        }
+    }
 #endif
 
     // 12. Leafs + Q1 leaf contents/ambient + PVS
@@ -1425,6 +1504,10 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     bsp->nodes = Q1_ALLOC(sizeof(mnode_t) * num_nodes);
     q1->num_hull0_nodes = (int)num_nodes;
     q1->hull0_nodes = Z_Mallocz(sizeof(q1_clipnode_t) * num_nodes);
+#if !USE_REF
+    q1->num_ded_nodes = (int)num_nodes;
+    q1->ded_nodes = Z_Mallocz(sizeof(q1_ded_node_t) * num_nodes);
+#endif
     {
         const byte *in = buf + lump_ofs[Q1_LUMP_NODES];
         for (uint32_t i = 0; i < num_nodes; i++) {
@@ -1486,6 +1569,12 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             out->firstface = bsp->faces + firstface;
             out->numfaces = (int)numface;
             out->visframe = -1;
+#else
+            Q1_ENSURE((uint64_t)firstface + (uint64_t)numface <= num_faces, "Bad node faces");
+            VectorCopy(mins, q1->ded_nodes[i].mins);
+            VectorCopy(maxs, q1->ded_nodes[i].maxs);
+            q1->ded_nodes[i].firstface = firstface;
+            q1->ded_nodes[i].numfaces = numface;
 #endif
         }
     }
@@ -1631,10 +1720,14 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             bsp->vis->bitofs[c][DVIS_PHS] = mapped;
         }
 
-        if (rowsize <= SIZE_MAX / num_clusters) {
+        /* Keep dense PVS/PVS2 tables bounded for mega-maps (e.g. ad_azad's 35k clusters)
+         * and 32-bit/low-RAM systems: BSP_ClusterVis decompresses bsp->vis RLE on demand
+         * in microseconds whenever pvs_matrix or pvs2_matrix is omitted. */
+        const size_t max_dense_pvs_bytes = 16u * 1024u * 1024u;
+        if (rowsize <= SIZE_MAX / num_clusters &&
+            rowsize * num_clusters <= max_dense_pvs_bytes) {
             const size_t matrix_size = rowsize * num_clusters;
             byte *pvs_matrix = Z_Mallocz(matrix_size);
-            byte *pvs2_matrix = Z_Mallocz(matrix_size);
             const byte *raw_vis = raw_vis_len ? (buf + lump_ofs[Q1_LUMP_VISIBILITY]) : NULL;
 
             for (uint32_t c = 0; c < num_clusters; c++) {
@@ -1643,30 +1736,32 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
                 // Always ensure a leaf sees itself
                 Q_SetBit(row, c);
             }
+            bsp->pvs_matrix = pvs_matrix;
 
-            // 2-hop PVS2 union for dynamic shadow casters around doorways/corners
-            for (uint32_t c = 0; c < num_clusters; c++) {
-                const byte *src = pvs_matrix + rowsize * c;
-                byte *dst = pvs2_matrix + rowsize * c;
-                memcpy(dst, src, rowsize);
+            // 2-hop PVS2 union only when cluster count is modest (avoids O(N^2 * rowsize) stalls on mega-maps)
+            if (num_clusters <= 4096) {
+                byte *pvs2_matrix = Z_Mallocz(matrix_size);
+                for (uint32_t c = 0; c < num_clusters; c++) {
+                    const byte *src = pvs_matrix + rowsize * c;
+                    byte *dst = pvs2_matrix + rowsize * c;
+                    memcpy(dst, src, rowsize);
 
-                for (size_t byte_idx = 0; byte_idx < rowsize; byte_idx++) {
-                    byte bits = src[byte_idx];
-                    if (!bits) continue;
-                    for (int bit = 0; bit < 8; bit++) {
-                        if (!(bits & (1u << bit))) continue;
-                        uint32_t other = (uint32_t)(byte_idx * 8 + (size_t)bit);
-                        if (other >= num_clusters || other == c) continue;
-                        const byte *other_row = pvs_matrix + rowsize * other;
-                        for (size_t j = 0; j < rowsize; j++) {
-                            dst[j] |= other_row[j];
+                    for (size_t byte_idx = 0; byte_idx < rowsize; byte_idx++) {
+                        byte bits = src[byte_idx];
+                        if (!bits) continue;
+                        for (int bit = 0; bit < 8; bit++) {
+                            if (!(bits & (1u << bit))) continue;
+                            uint32_t other = (uint32_t)(byte_idx * 8 + (size_t)bit);
+                            if (other >= num_clusters || other == c) continue;
+                            const byte *other_row = pvs_matrix + rowsize * other;
+                            for (size_t j = 0; j < rowsize; j++) {
+                                dst[j] |= other_row[j];
+                            }
                         }
                     }
                 }
+                bsp->pvs2_matrix = pvs2_matrix;
             }
-
-            bsp->pvs_matrix = pvs_matrix;
-            bsp->pvs2_matrix = pvs2_matrix;
         }
     }
 

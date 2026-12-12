@@ -197,6 +197,10 @@ bool Q1_SV_ReadSaveComment(const char *name, char out_comment[40]);
 bool Q1_IsHipnotic(void);
 bool Q1_IsRogue(void);
 
+/* Client command execution & BSP lookup helpers */
+void Q1_SV_ExecuteClientStringCmdDefault(const char *s);
+const bsp_t *Q1_SV_GetEntityBspModel(const q1_edict_t *ent, int *out_submodel);
+
 /* Client command forwarding hook (called from Q1 client when connected to remote server) */
 void Q1_Cmd_ForwardToServer(void);
 

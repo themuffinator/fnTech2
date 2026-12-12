@@ -2012,7 +2012,21 @@ fail:
   return 0;
 }
 
+static glStateBits_t shader_normalize_bits(glStateBits_t key) {
+  if ((key & GLS_DYNAMIC_LIGHTS) &&
+      (((key & (GLS_SKY_MASK | GLS_POSTFX | GLS_EXPOSURE_UPDATE |
+                GLS_DOF_MASK | GLS_BLUR_MASK | GLS_BLOOM_OUTPUT |
+                GLS_BLOOM_PREFILTER | GLS_CRT)) != 0) ||
+       (!(key & GLS_LIGHTMAP_ENABLE) &&
+        (key & (GLS_TEXTURE_REPLACE | GLS_ITEM_COLORIZE |
+                GLS_ITEM_COLORIZE_BASE)) != 0))) {
+    key &= ~GLS_DYNAMIC_LIGHT_MASK;
+  }
+  return key;
+}
+
 static void shader_use_program(glStateBits_t key) {
+  key = shader_normalize_bits(key);
   GLuint *prog = HashMap_Lookup(GLuint, gl_static.programs, &key);
 
   if (prog && *prog) {

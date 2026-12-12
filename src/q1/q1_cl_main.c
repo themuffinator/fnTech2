@@ -69,6 +69,7 @@ static cvar_t      *q1_r_scale;
 static cvar_t      *q1_r_dlight_shadows;
 static cvar_t      *q1_ambient_level;
 static cvar_t      *q1_ambient_fade;
+static cvar_t      *q1_r_part_rain;
 static cvar_t      *q1_bgmvolume;
 static cvar_t      *q1_scr_sbaralpha;
 static bool         q1_cd_enabled = true;
@@ -706,6 +707,113 @@ void Q1_CL_EntityParticles(const vec3_t org)
     }
 }
 
+void Q1_CL_ParticleRain(const vec3_t mins, const vec3_t maxs, const vec3_t dir,
+                        int count, int colorbase, bool snow)
+{
+    if (q1_r_part_rain && !q1_r_part_rain->integer) {
+        return;
+    }
+    if (count <= 0) return;
+    if (count > 256) count = 256;
+    for (int i = 0; i < count; i++) {
+        q1_particle_t *p = Q1_AllocParticle();
+        for (int j = 0; j < 3; j++) {
+            float r = (float)(rand() & 0x7fff) / 32768.0f;
+            p->org[j] = mins[j] + r * (maxs[j] - mins[j]);
+        }
+        VectorCopy(dir, p->vel);
+        if (snow) {
+            p->vel[0] += (float)((rand() % 32) - 16);
+            p->vel[1] += (float)((rand() % 32) - 16);
+            p->die = q1_cl.time + 1.8 + ((float)(rand() & 7) * 0.15);
+            p->type = Q1_PT_SLOWGRAV;
+        } else {
+            p->die = q1_cl.time + 0.8 + ((float)(rand() & 7) * 0.08);
+            p->type = Q1_PT_STATIC;
+        }
+        p->color = (float)((colorbase + (rand() & 3)) & 255);
+    }
+}
+
+void Q1_CL_ParticleCube(const vec3_t mins, const vec3_t maxs, const vec3_t dir,
+                        int count, int colorbase, bool gravity, float jitter)
+{
+    if (count <= 0) return;
+    if (count > 256) count = 256;
+    for (int i = 0; i < count; i++) {
+        q1_particle_t *p = Q1_AllocParticle();
+        for (int j = 0; j < 3; j++) {
+            float r = (float)(rand() & 0x7fff) / 32768.0f;
+            p->org[j] = mins[j] + r * (maxs[j] - mins[j]);
+            float jv = ((float)(rand() & 0x7fff) / 16384.0f - 1.0f) * jitter;
+            p->vel[j] = dir[j] + jv;
+        }
+        p->die = q1_cl.time + 0.4 + ((float)(rand() & 7) * 0.1);
+        p->type = gravity ? Q1_PT_GRAV : Q1_PT_STATIC;
+        p->color = (float)((colorbase + (rand() & 3)) & 255);
+    }
+}
+
+void Q1_CL_BloodEffect(const vec3_t org, const vec3_t dir, int count)
+{
+    Q1_CL_RunParticleEffect(org, dir, 67, Q_clip(count, 1, 128));
+}
+
+void Q1_CL_SparkEffect(const vec3_t org, const vec3_t dir, int count)
+{
+    int n = Q_clip(count, 1, 96);
+    for (int i = 0; i < n; i++) {
+        q1_particle_t *p = Q1_AllocParticle();
+        p->die = q1_cl.time + 0.15 + ((float)(rand() & 7) * 0.05);
+        p->color = (float)(226 + (rand() & 7));
+        p->type = Q1_PT_GRAV;
+        for (int j = 0; j < 3; j++) {
+            p->org[j] = org[j] + (float)((rand() % 6) - 3);
+            p->vel[j] = dir[j] * 2.0f + (float)((rand() % 120) - 60);
+        }
+    }
+}
+
+void Q1_CL_ExplosionRGB(const vec3_t org, const vec3_t color)
+{
+    Q1_CL_ParticleExplosion(org);
+    q1_dlight_t *dl = Q1_CL_AllocDlight(0);
+    if (dl) {
+        VectorCopy(org, dl->origin);
+        dl->radius = 350.0f;
+        dl->die = q1_cl.time + 0.5;
+        dl->decay = 300.0f;
+        VectorCopy(color, dl->color);
+    }
+}
+
+void Q1_CL_CustomFlash(const vec3_t org, float radius, float lifetime, const vec3_t color)
+{
+    q1_dlight_t *dl = Q1_CL_AllocDlight(0);
+    if (dl) {
+        VectorCopy(org, dl->origin);
+        dl->radius = max(radius, 16.0f);
+        dl->die = q1_cl.time + max(lifetime, 0.05f);
+        dl->decay = dl->radius / max(lifetime, 0.05f);
+        VectorCopy(color, dl->color);
+    }
+}
+
+void Q1_CL_PointParticles(int effectnum, const vec3_t org, const vec3_t vel, int count)
+{
+    /* Map deterministic effect index to Q1 palette color ramp for clean visual feedback */
+    static const int eff_colors[16] = {
+        73, 232, 208, 67, 192, 226, 107, 145, 111, 240, 210, 52, 88, 176, 12, 244
+    };
+    int c = eff_colors[effectnum & 15];
+    Q1_CL_RunParticleEffect(org, vel, c, Q_clip(count > 0 ? count : 8, 1, 128));
+}
+
+void Q1_CL_TrailParticles(int effectnum, const vec3_t start, const vec3_t end)
+{
+    Q1_CL_RocketTrail(start, end, effectnum % 7);
+}
+
 void Q1_CL_AddBonusFlash(void)
 {
     if (q1_v_bonusflash && !q1_v_bonusflash->integer) return;
@@ -856,6 +964,33 @@ static void Q1_CL_RelinkEntities(float frac)
                 dl->radius = 200.0f + (float)(rand() & 31);
                 dl->die = q1_cl.time + 0.05;
                 VectorSet(dl->color, 0.85f, 0.9f, 1.0f);
+            }
+        }
+        if (ent->effects & (Q1_EF_RED | Q1_EF_BLUE)) {
+            q1_dlight_t *dl = Q1_CL_AllocDlight(i);
+            if (dl) {
+                VectorCopy(ent->origin, dl->origin);
+                dl->radius = 200.0f;
+                dl->die = q1_cl.time + 0.05;
+                VectorSet(dl->color,
+                          (ent->effects & Q1_EF_RED) ? 1.0f : 0.25f,
+                          0.25f,
+                          (ent->effects & Q1_EF_BLUE) ? 1.0f : 0.25f);
+            }
+        }
+        if (ent->glow_size > 0) {
+            q1_dlight_t *dl = Q1_CL_AllocDlight(i);
+            if (dl) {
+                const uint32_t *pal = Q1_Palette_RGBA_Opaque();
+                color_t gc;
+                gc.u32 = pal[ent->glow_color];
+                VectorCopy(ent->origin, dl->origin);
+                dl->radius = (float)ent->glow_size * 4.0f;
+                dl->die = q1_cl.time + 0.05;
+                VectorSet(dl->color,
+                          (float)gc.u8[0] / 255.0f,
+                          (float)gc.u8[1] / 255.0f,
+                          (float)gc.u8[2] / 255.0f);
             }
         }
 
@@ -1307,6 +1442,26 @@ static void Q1_AddRenderEntity(entity_t *out_list, int *out_count, int max_ents,
         re->alpha = (src->alpha == Q1_ENTALPHA_ZERO)
                         ? 0.0f
                         : ((float)(src->alpha - 1) / 254.0f);
+    }
+
+    /* DP_EF_* render flags & DP_ENT_COLORMOD tinting */
+    if (src->effects & Q1_EF_FULLBRIGHT) {
+        re->flags |= RF_FULLBRIGHT;
+    }
+    if (src->effects & Q1_EF_ADDITIVE) {
+        re->flags |= RF_TRANSLUCENT | RF_TRANS_ADDITIVE;
+    }
+    if (src->effects & Q1_EF_NOSHADOW) {
+        re->flags |= RF_NOSHADOW;
+    }
+    if (src->effects & Q1_EF_NODEPTHTEST) {
+        re->flags |= RF_DEPTHHACK;
+    }
+    if (src->colormod[0] || src->colormod[1] || src->colormod[2]) {
+        re->rgba.u8[0] = (byte)Q_clip((int)src->colormod[0] * 2, 0, 255);
+        re->rgba.u8[1] = (byte)Q_clip((int)src->colormod[1] * 2, 0, 255);
+        re->rgba.u8[2] = (byte)Q_clip((int)src->colormod[2] * 2, 0, 255);
+        re->rgba.u8[3] = 255;
     }
 }
 
@@ -2039,6 +2194,7 @@ void Q1_CL_Init(void)
     q1_r_scale         = Cvar_Get("r_scale", "1", CVAR_ARCHIVE);
     q1_r_scale->changed = Q1_RenderScale_Changed;
     q1_r_dlight_shadows = Cvar_Get("q1_r_dlight_shadows", "0", CVAR_ARCHIVE);
+    q1_r_part_rain     = Cvar_Get("r_part_rain", "1", CVAR_ARCHIVE);
     q1_ambient_level   = Cvar_Get("ambient_level", "0.3", CVAR_ARCHIVE);
     q1_ambient_fade    = Cvar_Get("ambient_fade", "100", CVAR_ARCHIVE);
     Cvar_Get("gl_flashblend", "0", CVAR_ARCHIVE);
