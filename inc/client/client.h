@@ -92,12 +92,15 @@ void Con_SkipNotify(bool skip);
 void Con_Print(const char *text);
 void Con_Printf(const char *fmt, ...) q_printf(1, 2);
 void Con_Close(bool force);
+void Con_ToggleConsole_f(void);
 
 void SCR_BeginLoadingPlaque(void);
 void SCR_EndLoadingPlaque(void);
 
 void SCR_ModeChanged(void);
 void SCR_UpdateScreen(void);
+void SCR_DemoBar_MouseMove(int x, int y);
+bool SCR_DemoBar_KeyEvent(int key, bool down);
 
 // stats system
 void    SCR_DrawStats(void);

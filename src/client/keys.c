@@ -1027,6 +1027,19 @@ void Key_Event(unsigned key, bool down, unsigned time)
         IN_Activate();
     }
 
+    // interactive demo scrubber & transport controls on scr_demobar
+    if (cls.key_dest == KEY_GAME &&
+        (cls.demo.playback
+#if USE_MVD_CLIENT
+         || sv_running->integer == ss_broadcast
+#endif
+        ) &&
+        (key == K_MOUSE1 || key == K_MWHEELUP || key == K_MWHEELDOWN)) {
+        if (SCR_DemoBar_KeyEvent(key, down)) {
+            return;
+        }
+    }
+
 //
 // if not a consolekey, send to the interpreter no matter what mode is
 //

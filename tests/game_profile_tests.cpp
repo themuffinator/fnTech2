@@ -316,6 +316,24 @@ int test_module_and_archive_policies()
     CHECK(std::strcmp(name, "gamex86.dll") == 0);
     CHECK(Com_GameManagerNativeModuleFilename(aqtion, "x86_64", ".so", 0, name, sizeof(name)));
     CHECK(std::strcmp(name, "gamex86_64.so") == 0);
+    CHECK(Com_GameManagerNativeModuleFilename(q2, "x86_64", ".so", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "gamex86_64.so") == 0);
+    CHECK(Com_GameManagerNativeModuleFilename(q2, "x86_64", ".so", 3, name, sizeof(name)));
+    CHECK(std::strcmp(name, "game.so") == 0);
+    CHECK(Com_GameManagerNativeModuleFilename(q2, "arm64", ".dylib", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "gamearm64.dylib") == 0);
+    CHECK(Com_GameManagerNativeModuleFilename(q2, "aarch64", ".so", 1, name, sizeof(name)));
+    CHECK(std::strcmp(name, "gameaarch64.so") == 0);
+    CHECK(Com_GameManagerNativeModuleFilename(q2, "arm64", ".dylib", 4, name, sizeof(name)));
+    CHECK(std::strcmp(name, "game.dylib") == 0);
+    CHECK(Com_GameManagerNativeModuleFilename(q2re, "x86_64", ".so", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "game_x86_64.so") == 0);
+    CHECK(Com_GameManagerNativeModuleFilename(q2re, "x86_64", ".so", 1, name, sizeof(name)));
+    CHECK(std::strcmp(name, "game_x64.so") == 0);
+    CHECK(Com_GameManagerNativeModuleFilename(q2re, "arm64", ".dylib", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "game_arm64.dylib") == 0);
+    CHECK(Com_GameManagerNativeModuleFilename(q2re, "aarch64", ".so", 1, name, sizeof(name)));
+    CHECK(std::strcmp(name, "game_aarch64.so") == 0);
     CHECK(Com_GameManagerSupportsRetailNativeModule(aqtion, "x86_64", ".dll"));
     CHECK(Com_GameManagerSupportsRetailNativeModule(aqtion, "x86", ".dll"));
     CHECK(Com_GameManagerSupportsRetailNativeModule(aqtion, "x86_64", ".so"));
@@ -960,6 +978,46 @@ int test_binary_arch_probing()
         return p;
     };
 
+    auto write_macho64 = [&](const char *name, uint32_t cputype) {
+        std::vector<unsigned char> buf(32, 0);
+        // MH_MAGIC_64 little-endian: CF FA ED FE
+        buf[0] = 0xCFu; buf[1] = 0xFAu; buf[2] = 0xEDu; buf[3] = 0xFEu;
+        buf[4] = static_cast<unsigned char>(cputype & 0xFFu);
+        buf[5] = static_cast<unsigned char>((cputype >> 8) & 0xFFu);
+        buf[6] = static_cast<unsigned char>((cputype >> 16) & 0xFFu);
+        buf[7] = static_cast<unsigned char>((cputype >> 24) & 0xFFu);
+        stdfs::path p = tmp_root / name;
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
+        return p;
+    };
+
+    auto write_macho_fat = [&](const char *name, const std::vector<uint32_t> &cpus) {
+        auto push_be32 = [](std::vector<unsigned char> &b, uint32_t v) {
+            b.push_back(static_cast<unsigned char>((v >> 24) & 0xFFu));
+            b.push_back(static_cast<unsigned char>((v >> 16) & 0xFFu));
+            b.push_back(static_cast<unsigned char>((v >> 8) & 0xFFu));
+            b.push_back(static_cast<unsigned char>(v & 0xFFu));
+        };
+        std::vector<unsigned char> buf;
+        push_be32(buf, 0xCAFEBABEu);
+        push_be32(buf, static_cast<uint32_t>(cpus.size()));
+        uint32_t next_ofs = static_cast<uint32_t>(8u + cpus.size() * 20u);
+        for (uint32_t cpu : cpus) {
+            push_be32(buf, cpu);
+            push_be32(buf, 0u);       // cpusubtype
+            push_be32(buf, next_ofs); // offset
+            push_be32(buf, 32u);      // size
+            push_be32(buf, 12u);      // align
+            next_ofs += 32u;
+        }
+        buf.resize(next_ofs, 0);
+        stdfs::path p = tmp_root / name;
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
+        return p;
+    };
+
     const stdfs::path pe32 = write_pe("gamex86.dll", 0x014cu);
     const stdfs::path pe64 = write_pe("game_x64.dll", 0x8664u);
     const stdfs::path pe_arm = write_pe("game_arm64.dll", 0xAA64u);
@@ -967,6 +1025,17 @@ int test_binary_arch_probing()
     const stdfs::path elf64 = write_elf("gamex86_64.so", 1u, 62u);
     const stdfs::path elf_arm = write_elf("gameaarch64.so", 1u, 183u);
     const stdfs::path elf_be = write_elf("game_be.so", 2u, 62u);
+    const stdfs::path macho_arm = write_macho64("gamearm64.dylib", 0x0100000Cu);
+    const stdfs::path macho_x64 = write_macho64("gamex86_64.dylib", 0x01000007u);
+    const stdfs::path macho_fat_arm = write_macho_fat("game_universal_arm.dylib", { 0x0100000Cu });
+    const stdfs::path macho_fat_dual = write_macho_fat("game_universal_dual.dylib", { 0x0100000Cu, 0x01000007u });
+    const stdfs::path java_class = tmp_root / "Fake.class";
+    {
+        // Java class file shares 0xCAFEBABE magic but bytes 4..7 are minor(0), major(61)
+        const unsigned char cls[64] = { 0xCA, 0xFE, 0xBA, 0xBE, 0x00, 0x00, 0x00, 0x3D };
+        std::ofstream out(java_class, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char *>(cls), sizeof(cls));
+    }
     const stdfs::path junk = tmp_root / "junk.dll";
     {
         std::ofstream out(junk, std::ios::binary);
@@ -980,6 +1049,12 @@ int test_binary_arch_probing()
     CHECK(Com_ProbeBinaryArchitecture(elf64.u8string().c_str()) == FNTECH2_ARCH_X64);
     CHECK(Com_ProbeBinaryArchitecture(elf_arm.u8string().c_str()) == FNTECH2_ARCH_ARM64);
     CHECK(Com_ProbeBinaryArchitecture(elf_be.u8string().c_str()) == FNTECH2_ARCH_X64);
+    CHECK(Com_ProbeBinaryArchitecture(macho_arm.u8string().c_str()) == FNTECH2_ARCH_ARM64);
+    CHECK(Com_ProbeBinaryArchitecture(macho_x64.u8string().c_str()) == FNTECH2_ARCH_X64);
+    CHECK(Com_ProbeBinaryArchitecture(macho_fat_arm.u8string().c_str()) == FNTECH2_ARCH_ARM64);
+    const fntech2_binary_arch_t dual_arch = Com_ProbeBinaryArchitecture(macho_fat_dual.u8string().c_str());
+    CHECK(dual_arch == FNTECH2_ARCH_ARM64 || dual_arch == FNTECH2_ARCH_X64);
+    CHECK(Com_ProbeBinaryArchitecture(java_class.u8string().c_str()) == FNTECH2_ARCH_UNKNOWN);
     CHECK(Com_ProbeBinaryArchitecture(junk.u8string().c_str()) == FNTECH2_ARCH_UNKNOWN);
     CHECK(Com_ProbeBinaryArchitecture(nullptr) == FNTECH2_ARCH_UNKNOWN);
 
@@ -988,6 +1063,7 @@ int test_binary_arch_probing()
     CHECK(Com_BinaryArchMatchesHost(FNTECH2_ARCH_X64, "x86_64"));
     CHECK(!Com_BinaryArchMatchesHost(FNTECH2_ARCH_X64, "x86"));
     CHECK(Com_BinaryArchMatchesHost(FNTECH2_ARCH_ARM64, "aarch64"));
+    CHECK(Com_BinaryArchMatchesHost(FNTECH2_ARCH_ARM64, "arm64"));
 
     stdfs::remove_all(tmp_root, ec);
     return 0;

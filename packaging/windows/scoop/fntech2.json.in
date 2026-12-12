@@ -1,0 +1,32 @@
+{
+  "version": "@VERSION@",
+  "description": "Unified modern engine-only source port for Quake II, Quake II Rerelease, and id Tech 2 games.",
+  "homepage": "https://github.com/themuffinator/fnTech2",
+  "license": "GPL-2.0-or-later",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/themuffinator/fnTech2/releases/download/v@VERSION@/fntech2-@VERSION@-windows-unified.zip",
+      "hash": "@SHA256@"
+    }
+  },
+  "bin": [
+    "fntech2-launcher.exe",
+    ["win64\\fntech2.exe", "fntech2"],
+    ["win64\\fntech2.ded.exe", "fntech2-ded"],
+    ["win32\\fntech2.exe", "fntech2-x86"]
+  ],
+  "shortcuts": [
+    ["fntech2-launcher.exe", "fnTech2"]
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/themuffinator/fnTech2/releases/download/v$version/fntech2-$version-windows-unified.zip",
+        "hash": {
+          "url": "$baseurl/SHA256SUMS.txt"
+        }
+      }
+    }
+  }
+}

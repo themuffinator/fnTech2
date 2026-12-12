@@ -190,6 +190,8 @@ std::string SerializeSettings( const Settings &settings )
 		if ( !prefs.name.empty() ) item.Set( "name", json::Value::String( prefs.name ) );
 		if ( !prefs.mode.empty() ) item.Set( "mode", json::Value::String( prefs.mode ) );
 		if ( !prefs.mod.empty() ) item.Set( "mod", json::Value::String( prefs.mod ) );
+		if ( !prefs.map.empty() ) item.Set( "map", json::Value::String( prefs.map ) );
+		if ( prefs.skill >= 0 && prefs.skill <= 3 ) item.Set( "skill", json::Value::Number( double( prefs.skill ) ) );
 		if ( !prefs.arguments.empty() ) item.Set( "arguments", json::Value::String( prefs.arguments ) );
 		if ( prefs.hidden ) item.Set( "hidden", json::Value::Boolean( true ) );
 		if ( prefs.lastPlayed ) item.Set( "lastPlayed", json::Value::Number( double( prefs.lastPlayed ) ) );
@@ -280,6 +282,10 @@ bool ParseSettings( const std::string &text, Settings &settings, std::string *er
 			ReadString( item, "name", prefs.name );
 			ReadString( item, "mode", prefs.mode );
 			ReadString( item, "mod", prefs.mod );
+			ReadString( item, "map", prefs.map );
+			int skill = -1;
+			ReadInt( item, "skill", skill );
+			prefs.skill = ( skill >= 0 && skill <= 3 ) ? skill : -1;
 			ReadString( item, "arguments", prefs.arguments );
 			ReadBool( item, "hidden", prefs.hidden );
 			ReadInt64( item, "lastPlayed", prefs.lastPlayed );

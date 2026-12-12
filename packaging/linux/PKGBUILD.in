@@ -1,0 +1,36 @@
+# Maintainer: fnTech2 contributors
+pkgname=fntech2
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Unified modern engine-only source port for Quake II, Quake II Rerelease, and id Tech 2 games'
+arch=('x86_64' 'aarch64')
+url='https://github.com/themuffinator/fnTech2'
+license=('GPL-2.0-or-later')
+depends=('openal' 'libpng' 'libjpeg-turbo' 'zlib' 'curl' 'libx11' 'libxi' 'wayland' 'libdecor' 'vulkan-icd-loader' 'mesa')
+makedepends=('meson' 'ninja' 'git' 'python' 'wayland-protocols' 'vulkan-headers')
+optdepends=(
+  'yamagi-quake2: native Linux classic Quake II game.so modules'
+)
+source=("${pkgname}-${pkgver}.tar.gz::https://github.com/themuffinator/fnTech2/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "${srcdir}/fnTech2-${pkgver}"
+  arch-meson build \
+    -Dlauncher=enabled \
+    -Dsdl3=enabled \
+    -Dopenal=enabled \
+    -Dvulkan=enabled \
+    -Dbuild-game=false \
+    -Dbuild-rerelease-game=false
+  meson compile -C build
+}
+
+package() {
+  cd "${srcdir}/fnTech2-${pkgver}"
+  meson install -C build --destdir "${pkgdir}" --tags runtime
+  install -Dm644 packaging/flatpak/io.github.themuffinator.fnTech2.desktop \
+    "${pkgdir}/usr/share/applications/io.github.themuffinator.fnTech2.desktop"
+  install -Dm644 packaging/flatpak/io.github.themuffinator.fnTech2.metainfo.xml \
+    "${pkgdir}/usr/share/metainfo/io.github.themuffinator.fnTech2.metainfo.xml"
+}

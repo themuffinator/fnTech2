@@ -417,6 +417,8 @@ void UI_MouseEvent(int x, int y)
         return;
     }
 
+    SCR_DemoBar_MouseMove(x, y);
+
     uis.mouseInWindow = IN_PointerInBounds(x, y, r_config.width, r_config.height);
     uis.mouseCoords[0] = Q_rint(x * uis.scale);
     uis.mouseCoords[1] = Q_rint(y * uis.scale);
@@ -731,6 +733,8 @@ void UI_Init(void)
     M_Menu_PlayerConfig();
     M_Menu_Servers();
     M_Menu_Demos();
+    M_Menu_Mods();
+    M_Menu_Maps();
 
     Com_DPrintf("Registered %d menus.\n", List_Count(&ui_menus));
 

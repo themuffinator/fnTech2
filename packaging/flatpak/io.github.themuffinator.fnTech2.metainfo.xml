@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.themuffinator.fnTech2</id>
+  <name>fnTech2</name>
+  <summary>Unified modern source port for Quake II, Quake II Rerelease, and id Tech 2 games</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0-or-later</project_license>
+  <developer id="io.github.themuffinator">
+    <name>fnTech2 contributors</name>
+  </developer>
+  <description>
+    <p>
+      fnTech2 is a unified, engine-only GPL-2.0-or-later source port for id Tech 2 games,
+      supporting classic Quake II, official mission packs, demos, Q2Test, Quake II Rerelease,
+      Quake, Gravity Bone, Thirty Flights of Loving, AQtion, D-Day: Normandy, and Paintball 2.
+    </p>
+    <p>
+      Bring your own legitimate game files: fnTech2 discovers read-only Steam, GOG, and local
+      installations without redistributing proprietary assets or game modules.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.themuffinator.fnTech2.desktop</launchable>
+  <url type="homepage">https://github.com/themuffinator/fnTech2</url>
+  <url type="bugtracker">https://github.com/themuffinator/fnTech2/issues</url>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <control>gamepad</control>
+  </supports>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-12-12">
+      <description>
+        <p>Initial engine-only fnTech2 release candidate packaging.</p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -110,7 +110,9 @@ static void game3_pop_basedir_cwd(bool pushed)
 #ifdef _WIN32
         (void)_chdir(game3_saved_cwd);
 #else
-        (void)chdir(game3_saved_cwd);
+        if (chdir(game3_saved_cwd) != 0) {
+            /* best effort restore */
+        }
 #endif
         game3_saved_cwd[0] = '\0';
     }
@@ -122,7 +124,9 @@ static void game3_restore_cwd_all(void)
 #ifdef _WIN32
         (void)_chdir(game3_saved_cwd);
 #else
-        (void)chdir(game3_saved_cwd);
+        if (chdir(game3_saved_cwd) != 0) {
+            /* best effort restore */
+        }
 #endif
         game3_saved_cwd[0] = '\0';
     }

@@ -12,7 +12,7 @@
   <a href="LICENSE"><img alt="GPL-2.0 License" src="https://img.shields.io/badge/License-GPL--2.0-c2410c?style=for-the-badge"></a>
 </p>
 
-*Initial targets: Quake II (retail, mission packs, demos, and Q2Test), Quake II Rerelease, Gravity Bone, and Thirty Flights of Loving · Base version: `0.1.0` · Current build: `0.1.0`*
+*Initial targets: Quake, Quake II (retail, mission packs, demos, and Q2Test), Quake II Rerelease, Gravity Bone, Thirty Flights of Loving, AQtion, D-Day: Normandy, and Paintball 2 · Base version: `0.1.0` · Current build: `0.1.0`*
 
 </div>
 
@@ -166,6 +166,8 @@ record.
 
 - [Launcher Guide](docs/LAUNCHER.md) — discovering installed games and
   launching profiles with `fntech2-launcher`.
+- [Migration Guide](docs/MIGRATION.md) — switching cleanly from Steam KEX,
+  Yamagi Quake II, or Q2PRO.
 - [Getting Started](docs/GETTING_STARTED.md) — launching profiles, home
   folders, console basics, and dedicated servers.
 - [Games Guide](docs/GAMES.md) — `q1`, `q2`, `q2-demo`, `q2-test`, `q2re`,

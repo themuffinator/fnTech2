@@ -10,13 +10,16 @@ honestly, and launches `fntech2` with an explicit, immutable
 ## What the launcher discovers
 
 On startup (and whenever you click **Rescan**), `fntech2-launcher` probes
-read-only archive markers (`pak0.pak`, `pak0.pk3`, `Q2Game.kpf`) across:
+read-only archive markers (`pak0.pak`, `pak0.pk3`, `Q2Game.kpf`, `gfx.wad`,
+`progs.dat`) across all ten registered profiles (`q1`, `q2`, `q2-demo`,
+`q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`, and `paintball2`):
 
-- **Steam** libraries (`libraryfolders.vdf` + `appmanifest_*.acf` for Quake II
-  `2320`, Quake II RTX `1089130`, Gravity Bone `974090`, and Thirty Flights of
-  Loving `214700`);
+- **Steam** libraries (`libraryfolders.vdf` + `appmanifest_*.acf` for Quake
+  `2310`, Quake II `2320`, Quake II RTX `1089130`, Gravity Bone `974090`,
+  Thirty Flights of Loving `214700`, and AQtion `1978800`);
 - **GOG Galaxy** installations (Windows registry and common GOG paths);
-- **Xbox / Microsoft Store** installations;
+- **Xbox / Microsoft Store** installations (`BethesdaSoftworks.Quake2` and
+  `BethesdaSoftworks.ProjAthena` packages);
 - **Common local retail folders** (`C:\Games`, `E:\Games`, `Program Files`,
   portable directories alongside the launcher); and
 - **User-added folders** via **+ Add game** (persisted in `launcher.json`
@@ -24,22 +27,32 @@ read-only archive markers (`pak0.pak`, `pak0.pk3`, `Q2Game.kpf`) across:
 
 Each discovered folder is classified through the same deterministic marker
 prober (`Com_ProbeGameProfileMarkers` in `src/common/game_profile.cpp`) that
-`fntech2` and `fntech2.ded` use at startup.
+`fntech2` and `fntech2.ded` use at startup. Selecting a playable card reveals
+inline **Mod**, **Map** (scanned across loose `maps/*.bsp` and `.pak`/`.pkz`/
+`.pk3`/`.kpf` archives), and **Skill** pickers directly on the card as well as
+in **Name, mod and options…**.
 
-## Native module architecture awareness
+## Unified multi-architecture dispatch
 
 Retail id Tech 2 games ship platform-specific native game modules:
 
-- **Windows x86 (`win32-dev`)** can directly load 32-bit `gamex86.dll` (classic
-  Quake II, mission packs, demos, `q2test`) and 32-bit `kmq2gamex86.dll`
-  (Gravity Bone, 32-bit Thirty Flights of Loving).
-- **Windows x64 (`win64-dev`)** can directly load 64-bit `game_x64.dll` (Quake
-  II Rerelease) and 64-bit `kmq2gamex64.dll` (64-bit Thirty Flights of Loving).
+- **Windows x86 (`win32/`)** loads 32-bit `gamex86.dll` (classic Quake II,
+  mission packs, demos, `q2test`, Paintball 2 Build 48) and 32-bit
+  `kmq2gamex86.dll` (Gravity Bone, 32-bit Thirty Flights of Loving).
+- **Windows x64 (`win64/`)** loads 64-bit `game_x64.dll` (Quake II Rerelease),
+  64-bit `kmq2gamex64.dll` (64-bit Thirty Flights of Loving), and 64-bit AQtion
+  / D-Day: Normandy modules.
+- **Quake 1 (`q1`)** executes architecture-neutral QuakeC bytecode (`progs.dat`)
+  and runs on both x64 and x86 builds (labeled `QuakeC`).
 
-When a discovered installation requires the opposite CPU architecture from the
-companion `fntech2` executable beside `fntech2-launcher`, it is still shown
-transparently under **Not playable in this build** with a clear **Needs x86**
-or **Needs x64** indicator rather than failing silently at launch.
+In a **unified Windows package**, `fntech2-launcher` sits beside `win64/` and
+`win32/` engine folders (or `fntech2-x64.exe` / `fntech2-x86.exe`), inspects
+every companion binary with `Com_ProbeBinaryArchitecture`, and automatically
+dispatches the matching architecture for each title or mod — so a single Steam
+Quake II install launches both classic `q2` (`x86`) and `q2re` (`x64`) with one
+click. When only a single architecture binary is installed, opposite-architecture
+titles remain visible under **Not playable in this build** with a clear
+**Needs x86** or **Needs x64** indicator rather than failing silently at launch.
 
 ## Command-line options
 

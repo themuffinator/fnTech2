@@ -948,6 +948,49 @@ bool Sys_IsHeadlessSession(void)
     return false;
 }
 
+bool Sys_GetExecutableDir(char *out, size_t size)
+{
+    if (!out || size == 0)
+        return false;
+    out[0] = '\0';
+
+    WCHAR wpath[MAX_OSPATH];
+    DWORD wlen = GetModuleFileNameW(NULL, wpath, (DWORD)q_countof(wpath));
+    if (wlen == 0 || wlen >= q_countof(wpath))
+        return false;
+
+    int utf8_len = WideCharToMultiByte(CP_UTF8, 0, wpath, -1, out, (int)size, NULL, NULL);
+    if (utf8_len <= 0) {
+        out[0] = '\0';
+        return false;
+    }
+
+    char *slash = strrchr(out, '\\');
+    char *fslash = strrchr(out, '/');
+    if (fslash && (!slash || fslash > slash))
+        slash = fslash;
+    if (!slash) {
+        out[0] = '\0';
+        return false;
+    }
+    if (slash > out && slash[-1] == ':')
+        slash[1] = '\0';
+    else
+        *slash = '\0';
+    return true;
+}
+
+bool Sys_IsSteamDeck(void)
+{
+    const char *deck = getenv("SteamDeck");
+    if (deck && (!strcmp(deck, "1") || !Q_stricmp(deck, "true")))
+        return true;
+    const char *gpui = getenv("STEAM_GAMEPADUI");
+    if (gpui && (!strcmp(gpui, "1") || !Q_stricmp(gpui, "true")))
+        return true;
+    return false;
+}
+
 unsigned Sys_Milliseconds(void)
 {
     LARGE_INTEGER tm;

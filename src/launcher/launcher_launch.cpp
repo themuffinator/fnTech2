@@ -160,13 +160,28 @@ bool BuildArguments(const LaunchRequest &request, std::vector<std::string> &argu
         basePath.pop_back();
     }
     arguments = { "+set", "com_gameProfile", request.profile->key, "+set", "basedir", basePath };
-    if (!request.mod.empty()) {
+    if (!request.mod.empty() && request.profile->supports_mods) {
         if (HasControl(request.mod) || request.mod.find_first_of("\"/\\:") != std::string::npos ||
             request.mod == "." || request.mod == "..") {
             arguments.clear();
             return Fail(error, "The mod folder's name is not one the engine accepts.");
         }
         arguments.insert(arguments.end(), { "+set", "game", request.mod });
+    }
+    if (request.skill >= 0) {
+        if (request.skill > 3) {
+            arguments.clear();
+            return Fail(error, "The chosen skill level is out of range (expected 0 to 3).");
+        }
+        arguments.insert(arguments.end(), { "+set", "skill", std::to_string(request.skill) });
+    }
+    if (!request.map.empty()) {
+        if (HasControl(request.map) || request.map.find_first_of("\"\\:; \t\r\n") != std::string::npos ||
+            request.map[0] == '/' || request.map.find("..") != std::string::npos) {
+            arguments.clear();
+            return Fail(error, "The map name is not one the engine accepts.");
+        }
+        arguments.insert(arguments.end(), { "+map", request.map });
     }
     std::vector<std::string> extra;
     if (!SplitArguments(request.arguments, extra, error)) {
@@ -243,6 +258,210 @@ stdfs::path DefaultEnginePath(const stdfs::path &launcherDirectory, bool dedicat
     name += ".exe";
 #endif
     return launcherDirectory / fs::FromUtf8(name);
+}
+
+const char *BinaryArchLabel(fntech2_binary_arch_t arch)
+{
+    switch (arch) {
+    case FNTECH2_ARCH_X64: return "x64";
+    case FNTECH2_ARCH_X86: return "x86";
+    case FNTECH2_ARCH_ARM64: return "arm64";
+    default: return "native";
+    }
+}
+
+const char *BinaryArchEngineName(fntech2_binary_arch_t arch)
+{
+    switch (arch) {
+    case FNTECH2_ARCH_X64: return "x86_64";
+    case FNTECH2_ARCH_X86:
+#ifdef _WIN32
+        return "x86";
+#else
+        return "i386";
+#endif
+    case FNTECH2_ARCH_ARM64: return "arm64";
+    default: return "";
+    }
+}
+
+const char *SkillDisplayName(int skill)
+{
+    switch (skill) {
+    case 0: return "Easy";
+    case 1: return "Medium";
+    case 2: return "Hard";
+    case 3: return "Nightmare";
+    default: return "Default";
+    }
+}
+
+bool EngineBinaries::HasClient() const
+{
+    for (const EngineBinary &entry : entries) {
+        if (!entry.client.empty()) return true;
+    }
+    return false;
+}
+
+bool EngineBinaries::HasDedicated() const
+{
+    for (const EngineBinary &entry : entries) {
+        if (!entry.dedicated.empty()) return true;
+    }
+    return false;
+}
+
+const EngineBinary *EngineBinaries::PrimaryClient() const
+{
+    for (const EngineBinary &entry : entries) {
+        if (!entry.client.empty()) return &entry;
+    }
+    return nullptr;
+}
+
+const EngineBinary *EngineBinaries::FindForArch(fntech2_binary_arch_t arch, bool dedicated) const
+{
+    for (const EngineBinary &entry : entries) {
+        if (entry.arch != arch) continue;
+        if (dedicated ? !entry.dedicated.empty() : !entry.client.empty()) return &entry;
+    }
+    return nullptr;
+}
+
+namespace {
+
+fntech2_binary_arch_t HostCompiledArch()
+{
+#if defined(_M_AMD64) || defined(__x86_64__) || defined(__amd64__)
+    return FNTECH2_ARCH_X64;
+#elif defined(_M_IX86) || defined(__i386__)
+    return FNTECH2_ARCH_X86;
+#elif defined(_M_ARM64) || defined(__aarch64__)
+    return FNTECH2_ARCH_ARM64;
+#else
+    return FNTECH2_ARCH_UNKNOWN;
+#endif
+}
+
+fntech2_binary_arch_t ProbeOrHintArch(const stdfs::path &binaryPath, fntech2_binary_arch_t hint)
+{
+    const std::string utf8 = fs::ToUtf8(binaryPath);
+    if (!utf8.empty()) {
+        const fntech2_binary_arch_t probed = Com_ProbeBinaryArchitecture(utf8.c_str());
+        if (probed != FNTECH2_ARCH_UNKNOWN) return probed;
+    }
+    return hint != FNTECH2_ARCH_UNKNOWN ? hint : HostCompiledArch();
+}
+
+void RegisterCandidatePair(EngineBinaries &out, const stdfs::path &clientPath, const stdfs::path &dedicatedPath,
+    fntech2_binary_arch_t hintArch)
+{
+    const bool hasClient = !clientPath.empty() && fs::IsRegularFile(clientPath);
+    const bool hasDed = !dedicatedPath.empty() && fs::IsRegularFile(dedicatedPath);
+    if (!hasClient && !hasDed) return;
+
+    const fntech2_binary_arch_t arch = hasClient
+        ? ProbeOrHintArch(clientPath, hintArch)
+        : ProbeOrHintArch(dedicatedPath, hintArch);
+
+    for (EngineBinary &existing : out.entries) {
+        if (existing.arch == arch) {
+            if (existing.client.empty() && hasClient) existing.client = clientPath;
+            if (existing.dedicated.empty() && hasDed) existing.dedicated = dedicatedPath;
+            return;
+        }
+    }
+
+    EngineBinary entry;
+    if (hasClient) entry.client = clientPath;
+    if (hasDed) entry.dedicated = dedicatedPath;
+    entry.arch = arch;
+    entry.archName = BinaryArchEngineName(arch);
+    out.entries.push_back(std::move(entry));
+}
+
+} // namespace
+
+EngineBinaries DiscoverEngineBinaries(const stdfs::path &launcherDirectory, const stdfs::path &overrideEnginePath)
+{
+    EngineBinaries result;
+    const std::string ext =
+#ifdef _WIN32
+        ".exe";
+#else
+        "";
+#endif
+
+    // 1. Explicit user override (always highest priority for its architecture).
+    if (!overrideEnginePath.empty()) {
+        const stdfs::path dedPath = DefaultEnginePath(overrideEnginePath.parent_path(), true);
+        RegisterCandidatePair(result, overrideEnginePath, dedPath, FNTECH2_ARCH_UNKNOWN);
+    }
+
+    if (!launcherDirectory.empty()) {
+        // 2. Standard companion executable beside the launcher.
+        RegisterCandidatePair(result,
+            DefaultEnginePath(launcherDirectory, false),
+            DefaultEnginePath(launcherDirectory, true),
+            FNTECH2_ARCH_UNKNOWN);
+
+        // 3. Architecture-suffixed executables beside the launcher.
+        struct SuffixCandidate {
+            const char *suffix;
+            fntech2_binary_arch_t arch;
+        };
+        static const SuffixCandidate kSuffixes[] = {
+            { "-x64",   FNTECH2_ARCH_X64 },
+            { "-x86_64", FNTECH2_ARCH_X64 },
+            { "-x86",   FNTECH2_ARCH_X86 },
+            { "-win64", FNTECH2_ARCH_X64 },
+            { "-win32", FNTECH2_ARCH_X86 },
+            { "-arm64", FNTECH2_ARCH_ARM64 },
+        };
+        for (const SuffixCandidate &cand : kSuffixes) {
+            RegisterCandidatePair(result,
+                launcherDirectory / fs::FromUtf8(std::string(FNTECH2_LAUNCHER_CLIENT_NAME) + cand.suffix + ext),
+                launcherDirectory / fs::FromUtf8(std::string(FNTECH2_LAUNCHER_SERVER_NAME) + cand.suffix + ext),
+                cand.arch);
+        }
+
+        // 4. Unified multi-arch bundle subdirectories (win64/win32, bin/win64, etc.).
+        struct DirCandidate {
+            const char *subpath;
+            fntech2_binary_arch_t arch;
+        };
+        static const DirCandidate kDirs[] = {
+            { "win64",     FNTECH2_ARCH_X64 },
+            { "win32",     FNTECH2_ARCH_X86 },
+            { "x64",       FNTECH2_ARCH_X64 },
+            { "x86",       FNTECH2_ARCH_X86 },
+            { "arm64",     FNTECH2_ARCH_ARM64 },
+            { "bin/win64", FNTECH2_ARCH_X64 },
+            { "bin/win32", FNTECH2_ARCH_X86 },
+            { "bin/x64",   FNTECH2_ARCH_X64 },
+            { "bin/x86",   FNTECH2_ARCH_X86 },
+        };
+        for (const DirCandidate &cand : kDirs) {
+            const stdfs::path dir = launcherDirectory / fs::FromUtf8(cand.subpath);
+            if (!fs::IsDirectory(dir)) continue;
+            RegisterCandidatePair(result,
+                DefaultEnginePath(dir, false),
+                DefaultEnginePath(dir, true),
+                cand.arch);
+        }
+    }
+
+    // Prefer host-compiled architecture first when multiple architectures exist.
+    const fntech2_binary_arch_t host = HostCompiledArch();
+    for (std::size_t i = 1; i < result.entries.size(); ++i) {
+        if (result.entries[i].arch == host && result.entries[0].arch != host) {
+            std::swap(result.entries[0], result.entries[i]);
+            break;
+        }
+    }
+
+    return result;
 }
 
 GameProcess::~GameProcess()

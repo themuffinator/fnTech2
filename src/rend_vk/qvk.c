@@ -74,9 +74,15 @@ bool QVK_Init(void)
 #if defined(_WIN32)
         "vulkan-1.dll",
 #elif defined(__APPLE__)
+        "@executable_path/../Frameworks/libvulkan.1.dylib",
+        "@executable_path/../Frameworks/libMoltenVK.dylib",
         "libvulkan.1.dylib",
         "libvulkan.dylib",
         "libMoltenVK.dylib",
+        "/opt/homebrew/lib/libvulkan.1.dylib",
+        "/opt/homebrew/lib/libMoltenVK.dylib",
+        "/usr/local/lib/libvulkan.1.dylib",
+        "/usr/local/lib/libMoltenVK.dylib",
 #else
         "libvulkan.so.1",
         "libvulkan.so",

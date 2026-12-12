@@ -32,6 +32,8 @@ struct InstallationPrefs {
 	std::string name;      // the player's own name for the row; empty for the default
 	std::string mode;      // profile key last chosen
 	std::string mod;       // game folder; empty for none
+	std::string map;       // startup map; empty for none
+	int skill = -1;        // -1 = default, 0..3 = easy..nightmare
 	std::string arguments; // extra engine command line
 	bool hidden = false;
 	std::int64_t lastPlayed = 0; // seconds since 1970

@@ -267,6 +267,7 @@
       <h2><span>2.</span> Documentation</h2>
       <ul>
         <li><a href="../docs/LAUNCHER.md">Launcher Guide</a> &mdash; discovering installations with <code>fntech2-launcher</code>.</li>
+        <li><a href="../docs/MIGRATION.md">Migration Guide</a> &mdash; switching from Steam KEX, Yamagi Quake II, or Q2PRO.</li>
         <li><a href="../docs/GETTING_STARTED.md">Getting Started</a> &mdash; startup profiles, paths, and console basics.</li>
         <li><a href="../docs/GAMES.md">Games Guide</a> &mdash; requirements and status for <code>q1</code>, <code>q2</code>, <code>q2-demo</code>, <code>q2-test</code>, <code>q2re</code>, <code>gravitybone</code>, <code>tfol</code>, <code>aqtion</code>, <code>dday</code>, and <code>paintball2</code>.</li>
         <li><a href="../docs/fntech2/COMPATIBILITY.md">Compatibility Ledger</a> &mdash; verified evidence and open gates.</li>

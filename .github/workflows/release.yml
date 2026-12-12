@@ -1,0 +1,282 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to package (defaults to v<version> from version/fntech2_version.h)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  MESON_ARGS: >-
+    -Dbuildtype=release
+    -Danticheat-server=true
+    -Dpacketdup-hack=true
+    -Dtests=false
+    -Dunit-tests=true
+    -Dbuild-game=false
+    -Dbuild-rerelease-game=false
+    -Dlauncher=enabled
+    -Dwerror=true
+    -Davcodec=enabled
+    -Dffmpeg:werror=false
+    -Dlibcurl=enabled
+    -Dlibjpeg=enabled
+    -Dlibpng=enabled
+    -Dopenal=enabled
+    -Dopenal-soft:werror=false
+    -Dfmt:default_library=static
+    -Dfmt:werror=false
+    -Dsdl3:default_library=static
+    -Dsdl3:werror=false
+    -Dsoftware-sound=enabled
+    -Dzlib=enabled
+
+  MESON_ARGS_WIN: >-
+    -Dicmp-errors=enabled
+    --force-fallback-for=zlib
+    -Dwindows-crash-dumps=enabled
+
+  MESON_ARGS_LINUX: >-
+    -Dwrap_mode=nofallback
+    --force-fallback-for=ffmpeg,sdl3,recastnavigation,imgui
+    -Dsdl3=enabled
+    -Dwayland=enabled
+    -Dx11=enabled
+
+  MESON_ARGS_MACOS: >-
+    -Dwrap_mode=nofallback
+    --force-fallback-for=ffmpeg,sdl3,recastnavigation,imgui
+    -Dsdl3=enabled
+    -Dwayland=disabled
+    -Dx11=disabled
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        arch: ["x64", "x86"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/cache@v4
+        with:
+          path: subprojects/packagecache
+          key: ${{ hashFiles('subprojects/*.wrap') }}
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch }}
+
+      - uses: ilammy/setup-nasm@v1
+
+      - name: Install build tools
+        run: pip3 install --no-input "meson>=1.10" ninja pytest
+
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          meson setup ${{ env.MESON_ARGS }} ${{ env.MESON_ARGS_WIN }} builddir
+          meson compile -C builddir
+          meson test -C builddir --print-errorlogs
+          meson install -C builddir --tags runtime --destdir ${{ github.workspace }}/installdir
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-windows-${{ matrix.arch }}
+          path: installdir/
+
+  linux:
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libopenal-dev \
+            libpng-dev libjpeg-dev zlib1g-dev mesa-common-dev \
+            libcurl4-gnutls-dev libx11-dev libxi-dev \
+            libwayland-dev wayland-protocols libdecor-0-dev \
+            libudev-dev libdbus-1-dev libpipewire-0.3-dev \
+            libxkbcommon-dev libegl-dev libvulkan-dev spirv-tools
+          python3 -m pip install "meson>=1.10" pytest
+
+      - name: Configure and build
+        run: |
+          meson setup ${{ env.MESON_ARGS }} ${{ env.MESON_ARGS_LINUX }} builddir
+          meson compile -C builddir
+          meson test -C builddir --print-errorlogs
+          meson install -C builddir --tags runtime --destdir ${{ github.workspace }}/installdir
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-linux-${{ matrix.arch }}
+          path: installdir/
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install dependencies
+        run: |
+          brew install ninja pkg-config openal-soft libpng jpeg-turbo curl molten-vk vulkan-headers spirv-tools
+          python3 -m pip install --break-system-packages "meson>=1.10" pytest
+
+      - name: Configure and build
+        env:
+          PKG_CONFIG_PATH: /opt/homebrew/opt/openal-soft/lib/pkgconfig:/opt/homebrew/opt/curl/lib/pkgconfig:/opt/homebrew/lib/pkgconfig
+        run: |
+          meson setup ${{ env.MESON_ARGS }} ${{ env.MESON_ARGS_MACOS }} builddir
+          meson compile -C builddir
+          meson test -C builddir --print-errorlogs
+          meson install -C builddir --tags runtime --destdir ${{ github.workspace }}/installdir
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-macos-arm64
+          path: installdir/
+
+  package-and-draft-release:
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Resolve version and tag
+        id: meta
+        run: |
+          VERSION=$(python3 version.py)
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+              TAG="${GITHUB_REF#refs/tags/}"
+            else
+              TAG="v${VERSION}"
+            fi
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Bundle and audit engine-only release archives
+        run: |
+          mkdir -p dist
+          V="${{ steps.meta.outputs.version }}"
+
+          python3 scripts/package_release.py unified-windows \
+            --win64-dir artifacts/runtime-windows-x64 \
+            --win32-dir artifacts/runtime-windows-x86 \
+            --prefix "fntech2-${V}-windows-unified" \
+            --output "dist/fntech2-${V}-windows-unified.zip"
+
+          python3 scripts/package_release.py single \
+            --input-dir artifacts/runtime-linux-x86_64 \
+            --prefix "fntech2-${V}-linux-x86_64" \
+            --output "dist/fntech2-${V}-linux-x86_64.tar.gz"
+
+          python3 scripts/package_release.py single \
+            --input-dir artifacts/runtime-linux-arm64 \
+            --prefix "fntech2-${V}-linux-arm64" \
+            --output "dist/fntech2-${V}-linux-arm64.tar.gz"
+
+          python3 scripts/package_release.py single \
+            --input-dir artifacts/runtime-macos-arm64 \
+            --prefix "fntech2-${V}-macos-arm64" \
+            --output "dist/fntech2-${V}-macos-arm64.tar.gz"
+
+          python3 scripts/package_release.py audit \
+            "dist/fntech2-${V}-windows-unified.zip" \
+            "dist/fntech2-${V}-linux-x86_64.tar.gz" \
+            "dist/fntech2-${V}-linux-arm64.tar.gz" \
+            "dist/fntech2-${V}-macos-arm64.tar.gz"
+
+          python3 scripts/package_release.py checksums \
+            --output dist/SHA256SUMS.txt \
+            "dist/fntech2-${V}-windows-unified.zip" \
+            "dist/fntech2-${V}-linux-x86_64.tar.gz" \
+            "dist/fntech2-${V}-linux-arm64.tar.gz" \
+            "dist/fntech2-${V}-macos-arm64.tar.gz"
+
+      - name: Upload bundled release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fntech2-release-${{ steps.meta.outputs.version }}
+          path: dist/
+
+      - name: Create ordinary draft GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const tag = '${{ steps.meta.outputs.tag }}';
+            const version = '${{ steps.meta.outputs.version }}';
+            const checksums = fs.readFileSync('dist/SHA256SUMS.txt', 'utf8');
+            const body = [
+              `## fnTech2 ${version}`,
+              '',
+              'Engine-only unified release (no retail game data, retail game modules, or proprietary runtimes).',
+              'Review [`docs/fntech2/COMPATIBILITY.md`](docs/fntech2/COMPATIBILITY.md) for current profile status.',
+              '',
+              '### SHA-256 Checksums',
+              '```',
+              checksums.trim(),
+              '```',
+            ].join('\n');
+
+            // Policy: always create an ordinary draft release (never prerelease).
+            const release = await github.rest.repos.createRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              tag_name: tag,
+              name: `fnTech2 ${version}`,
+              body,
+              draft: true,
+              prerelease: false,
+            });
+
+            for (const name of fs.readdirSync('dist').sort()) {
+              const fullPath = path.join('dist', name);
+              if (!fs.statSync(fullPath).isFile()) continue;
+              const data = fs.readFileSync(fullPath);
+              await github.rest.repos.uploadReleaseAsset({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                release_id: release.data.id,
+                name,
+                data,
+              });
+            }

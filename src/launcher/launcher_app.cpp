@@ -40,6 +40,7 @@ constexpr float kHeaderHeight = 90.0f;
 constexpr float kToolbarHeight = 58.0f;
 constexpr float kFooterHeight = 38.0f;
 constexpr float kRowHeight = 80.0f;
+constexpr float kSelectedRowExtra = 42.0f;
 constexpr float kRowGap = 10.0f;
 
 enum PickKind { kPickGame = 0, kPickEngine = 1, kPickSearch = 2 };
@@ -317,6 +318,8 @@ void App::ApplyInstallations( std::vector<Installation> installations )
 		}
 	}
 	fontsChecked_ = false;
+	modsCache_.clear();
+	mapsCache_.clear();
 	if ( !FindInstallation( selectedId_ ) ) {
 		selectedId_.clear();
 		const View view = BuildView();
@@ -462,15 +465,26 @@ void App::RemoveManual( const Installation &installation )
 bool App::BuildLaunch( const Installation &installation, const fntech2_game_profile_t *profile, bool dedicated,
 	stdfs::path &engine, std::vector<std::string> &arguments, std::string &error ) const
 {
+	ResolvedEngine resolved;
+	std::string resolveReason;
+	const InstallationPrefs *prefs = FindPrefs( installation.id );
+	const std::string mod = ( prefs && profile && profile->supports_mods ) ? prefs->mod : std::string();
+	if ( ResolveEngineFor( binaries_, profile, &installation, mod, dedicated, &resolved, &resolveReason ) &&
+	     !resolved.executable.empty() ) {
+		engine = resolved.executable;
+	} else {
+		engine = dedicated ? dedicatedPath_ : enginePath_;
+	}
 	LaunchRequest request;
-	request.engine = dedicated ? dedicatedPath_ : enginePath_;
+	request.engine = engine;
 	request.profile = profile;
 	request.basePath = installation.rootUtf8;
-	if ( const InstallationPrefs *prefs = FindPrefs( installation.id ) ) {
-		request.mod = prefs->mod;
+	if ( prefs ) {
+		request.mod = mod;
+		request.map = prefs->map;
+		request.skill = prefs->skill;
 		request.arguments = prefs->arguments;
 	}
-	engine = request.engine;
 	return BuildArguments( request, arguments, &error );
 }
 
@@ -482,12 +496,17 @@ void App::Launch( const Installation &installation, const fntech2_game_profile_t
 		Notify( name + "'s folder is no longer there. Reconnect its drive, or remove it from the list.", 2 );
 		return;
 	}
-	const std::string reason = ProfileUnavailableReason( profile, &installation );
-	if ( !reason.empty() ) {
-		Notify( reason, 2 );
+	if ( dedicated && profile->single_player_only ) {
+		Notify( name + " is single-player only and does not support a dedicated server.", 2 );
 		return;
 	}
-	if ( !( dedicated ? dedicatedFound_ : engineFound_ ) ) {
+	ResolvedEngine resolved;
+	std::string reason;
+	if ( !ResolveFor( installation, profile, dedicated, &resolved, &reason ) ) {
+		Notify( !reason.empty() ? reason : "No compatible fnTech2 engine binary is available for this game.", 2 );
+		return;
+	}
+	if ( resolved.executable.empty() || !fs::IsRegularFile( resolved.executable ) ) {
 		Notify( std::string( "fnTech2's " ) + ( dedicated ? "dedicated server" : "engine" )
 			+ " was not found next to the launcher. Choose it in Settings.", 2 );
 		return;
@@ -523,15 +542,22 @@ void App::Launch( const Installation &installation, const fntech2_game_profile_t
 
 void App::ResolveEngine()
 {
-	if ( !settings_.enginePath.empty() ) {
-		enginePath_ = fs::FromUtf8( settings_.enginePath );
+	const stdfs::path overridePath = settings_.enginePath.empty() ? stdfs::path() : fs::FromUtf8( settings_.enginePath );
+	binaries_ = DiscoverEngineBinaries( options_.launcherDirectory, overridePath );
+	if ( const EngineBinary *primary = binaries_.PrimaryClient() ) {
+		enginePath_ = primary->client;
+		dedicatedPath_ = !primary->dedicated.empty()
+			? primary->dedicated
+			: DefaultEnginePath( primary->client.parent_path(), true );
+	} else if ( !overridePath.empty() ) {
+		enginePath_ = overridePath;
 		dedicatedPath_ = DefaultEnginePath( enginePath_.parent_path(), true );
 	} else {
 		enginePath_ = DefaultEnginePath( options_.launcherDirectory, false );
 		dedicatedPath_ = DefaultEnginePath( options_.launcherDirectory, true );
 	}
-	engineFound_ = fs::IsRegularFile( enginePath_ );
-	dedicatedFound_ = fs::IsRegularFile( dedicatedPath_ );
+	engineFound_ = binaries_.HasClient();
+	dedicatedFound_ = binaries_.HasDedicated();
 }
 
 void App::ShowFolderPicker()
@@ -611,6 +637,45 @@ std::string App::DisplayName( const Installation &installation ) const
 	return prefs && !prefs->name.empty() ? prefs->name : GroupName( installation.group );
 }
 
+bool App::ResolveFor( const Installation &installation, const fntech2_game_profile_t *profile, bool dedicated,
+	ResolvedEngine *out, std::string *reason ) const
+{
+	const InstallationPrefs *prefs = FindPrefs( installation.id );
+	const std::string mod = ( prefs && profile && profile->supports_mods ) ? prefs->mod : std::string();
+	return ResolveEngineFor( binaries_, profile, &installation, mod, dedicated, out, reason );
+}
+
+const std::vector<std::string> &App::CachedMods( const Installation &installation, const fntech2_game_profile_t *profile )
+{
+	static const std::vector<std::string> empty;
+	if ( !profile || !profile->supports_mods || installation.missing ) return empty;
+	const std::string key = installation.id + "|" + profile->key;
+	auto it = modsCache_.find( key );
+	if ( it == modsCache_.end() ) {
+		it = modsCache_.emplace( key, FindMods( installation, profile ) ).first;
+	}
+	return it->second;
+}
+
+const std::vector<std::string> &App::CachedMaps( const Installation &installation, const fntech2_game_profile_t *profile,
+	const std::string &mod )
+{
+	static const std::vector<std::string> empty;
+	if ( !profile || installation.missing ) return empty;
+	const std::string key = installation.id + "|" + profile->key + "|" + mod;
+	auto it = mapsCache_.find( key );
+	if ( it == mapsCache_.end() ) {
+		it = mapsCache_.emplace( key, FindMaps( installation, profile, mod ) ).first;
+	}
+	return it->second;
+}
+
+float App::RowHeightFor( const Installation &installation, bool unavailable ) const
+{
+	const bool expanded = ( selectedId_ == installation.id ) && !unavailable && !installation.missing && Playable( installation );
+	return ui_.S( expanded ? ( kRowHeight + kSelectedRowExtra ) : kRowHeight );
+}
+
 const fntech2_game_profile_t *App::SelectedMode( const Installation &installation ) const
 {
 	const InstallationPrefs *prefs = FindPrefs( installation.id );
@@ -620,9 +685,9 @@ const fntech2_game_profile_t *App::SelectedMode( const Installation &installatio
 			if ( prefs->mode == profile->key ) stored = profile;
 		}
 	}
-	if ( stored && ProfileStartsInThisBuild( stored, &installation ) ) return stored;
+	if ( stored && ResolveFor( installation, stored, false ) ) return stored;
 	for ( const fntech2_game_profile_t *profile : installation.modes ) {
-		if ( ProfileStartsInThisBuild( profile, &installation ) ) return profile;
+		if ( ResolveFor( installation, profile, false ) ) return profile;
 	}
 	if ( stored ) return stored;
 	return installation.modes.empty() ? nullptr : installation.modes.front();
@@ -632,7 +697,7 @@ bool App::Playable( const Installation &installation ) const
 {
 	if ( installation.missing ) return false;
 	for ( const fntech2_game_profile_t *profile : installation.modes ) {
-		if ( ProfileStartsInThisBuild( profile, &installation ) ) return true;
+		if ( ResolveFor( installation, profile, false ) ) return true;
 	}
 	return false;
 }
@@ -861,8 +926,8 @@ void App::Frame()
 			add_.path = fs::ToUtf8( options_.launcherDirectory );
 			openAdd_ = true;
 		} else if ( preview == "toast" ) {
-			Notify( "Starting Return to Castle Wolfenstein (Multiplayer)\xe2\x80\xa6", 1 );
-			Notify( "Added Quake III Arena.", 1 );
+			Notify( "Starting Quake II Rerelease\xe2\x80\xa6", 1 );
+			Notify( "Added Quake II.", 1 );
 		} else if ( preview == "drop" ) {
 			dropActive_ = true;
 		} else if ( preview.rfind( "search:", 0 ) == 0 ) {
@@ -1148,12 +1213,13 @@ void App::DrawList( ImVec2 origin, ImVec2 size, const View &view )
 		rowMenuAnchors_.clear();
 		auto rows = [&]( const std::vector<const Installation *> &list, bool unavailable ) {
 			for ( const Installation *installation : list ) {
+				const float h = RowHeightFor( *installation, unavailable );
 				rowPositions_[installation->id] = y;
-				if ( visible( y, rowHeight ) ) {
-					DrawRow( *installation, ImVec2( left, screenY( y ) ), ImVec2( left + width, screenY( y ) + rowHeight ),
+				if ( visible( y, h ) ) {
+					DrawRow( *installation, ImVec2( left, screenY( y ) ), ImVec2( left + width, screenY( y ) + h ),
 						unavailable );
 				}
-				y += rowHeight + gap;
+				y += h + gap;
 			}
 		};
 		const bool sections = !view.unavailable.empty() || !view.hidden.empty();
@@ -1195,9 +1261,16 @@ void App::DrawList( ImVec2 origin, ImVec2 size, const View &view )
 	if ( !ensureVisible_.empty() && layoutKnown ) {
 		const auto found = rowPositions_.find( ensureVisible_ );
 		if ( found != rowPositions_.end() ) {
+			float targetHeight = rowHeight;
+			for ( const Installation &inst : installations_ ) {
+				if ( inst.id == ensureVisible_ ) {
+					targetHeight = RowHeightFor( inst, !Playable( inst ) );
+					break;
+				}
+			}
 			if ( found->second < scrollTarget_ + ui_.S( 6.0f ) ) scrollTarget_ = found->second - ui_.S( 12.0f );
-			else if ( found->second + rowHeight > scrollTarget_ + viewHeight - ui_.S( 6.0f ) ) {
-				scrollTarget_ = found->second + rowHeight - viewHeight + ui_.S( 14.0f );
+			else if ( found->second + targetHeight > scrollTarget_ + viewHeight - ui_.S( 6.0f ) ) {
+				scrollTarget_ = found->second + targetHeight - viewHeight + ui_.S( 14.0f );
 			}
 		}
 		ensureVisible_.clear();
@@ -1258,10 +1331,12 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 	border = Mix( border, WithAlpha( palette.accent, 0.85f ), chosen );
 	draw->AddRect( a, b, border, radius, ui_.S( 1.0f ) + ui_.S( 0.5f ) * chosen );
 	const float dim = unavailable ? 0.5f : 1.0f;
+	const bool expanded = selected && !unavailable && !installation.missing && playable && ( size.y > ui_.S( kRowHeight + 10.0f ) );
+	const float topHeight = ui_.S( kRowHeight );
 
 	// Game icon.
 	const float iconSize = ui_.S( 54.0f );
-	const ImVec2 iconMin( a.x + ui_.S( 13.0f ), a.y + ( size.y - iconSize ) * 0.5f );
+	const ImVec2 iconMin( a.x + ui_.S( 13.0f ), a.y + ( topHeight - iconSize ) * 0.5f );
 	const ImVec2 iconMax( iconMin.x + iconSize, iconMin.y + iconSize );
 	draw->AddRectFilled( ImVec2( iconMin.x - ui_.S( 1.0f ), iconMin.y - ui_.S( 1.0f ) ),
 		ImVec2( iconMax.x + ui_.S( 1.0f ), iconMax.y + ui_.S( 1.0f ) ), palette.iconPlate, ui_.S( 13.0f ) );
@@ -1279,9 +1354,12 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 
 	// Controls on the right, laid out right to left.
 	const InstallationPrefs *prefs = FindPrefs( installation.id );
+	ResolvedEngine resolvedEngine;
+	std::string unavailableReason;
+	const bool modeResolved = ResolveFor( installation, mode, false, &resolvedEngine, &unavailableReason );
 	float right = b.x - ui_.S( 14.0f );
 	const float moreSize = ui_.S( 34.0f );
-	const ImVec2 moreMin( right - moreSize, a.y + ( size.y - moreSize ) * 0.5f );
+	const ImVec2 moreMin( right - moreSize, a.y + ( topHeight - moreSize ) * 0.5f );
 	right = moreMin.x - ui_.S( 8.0f );
 
 	std::string playLabel;
@@ -1299,7 +1377,7 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 		playKind = ButtonKind::Subtle;
 		playEnabled = false;
 		playIcon = false;
-		playTip = ProfileUnavailableReason( mode, &installation );
+		playTip = unavailableReason;
 	} else if ( running ) {
 		playLabel = "Running";
 		playKind = ButtonKind::Subtle;
@@ -1315,7 +1393,7 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 	}
 	const float playHeight = ui_.S( 38.0f );
 	const float playWidth = std::max( ui_.S( 106.0f ), ui_.ButtonWidth( playLabel, playHeight, playIcon ) );
-	const ImVec2 playMin( right - playWidth, a.y + ( size.y - playHeight ) * 0.5f );
+	const ImVec2 playMin( right - playWidth, a.y + ( topHeight - playHeight ) * 0.5f );
 	right = playMin.x - ui_.S( 14.0f );
 
 	const float textLeft = iconMax.x + ui_.S( 16.0f );
@@ -1330,8 +1408,9 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 		for ( std::size_t i = 0; i < installation.modes.size(); ++i ) {
 			const fntech2_game_profile_t *profile = installation.modes[i];
 			modeLabels.push_back( ModeLabel( profile ) );
-			const std::string reason = ProfileUnavailableReason( profile, &installation );
-			modeEnabled.push_back( reason.empty() );
+			std::string reason;
+			const bool ok = ResolveFor( installation, profile, false, nullptr, &reason );
+			modeEnabled.push_back( ok );
 			modeTips.push_back( reason );
 			if ( profile == mode ) modeIndex = int( i );
 		}
@@ -1353,17 +1432,18 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 	if ( running ) tags.push_back( { "Running", palette.success, true } );
 	if ( installation.missing ) tags.push_back( { "Folder not found", palette.danger, false } );
 	if ( !installation.verified && !installation.missing ) tags.push_back( { "Unverified", palette.warning, false } );
-	if ( mode && mode->status_summary && std::strncmp( mode->status_summary, "Experimental", 12 ) == 0 && ProfileStartsInThisBuild( mode, &installation ) ) tags.push_back( { "Experimental", palette.warning, false } );
-	if ( mode && mode->retail_win_arch ) {
-#if defined( _WIN64 ) || defined( __x86_64__ ) || defined( __aarch64__ )
-		const char *archTag = playable ? "x64" : mode->retail_win_arch;
-#else
-		const char *archTag = playable ? "x86" : mode->retail_win_arch;
-#endif
-		tags.push_back( { archTag, palette.textSecondary, false } );
+	if ( mode && mode->status_summary && std::strncmp( mode->status_summary, "Experimental", 12 ) == 0 && modeResolved ) tags.push_back( { "Experimental", palette.warning, false } );
+	if ( mode ) {
+		if ( modeResolved && !resolvedEngine.archTag.empty() ) {
+			tags.push_back( { resolvedEngine.archTag, palette.textSecondary, false } );
+		} else if ( mode->retail_win_arch ) {
+			tags.push_back( { mode->retail_win_arch, palette.textSecondary, false } );
+		}
 	}
 	if ( installation.modes.size() > 1 && !showModes && mode ) tags.push_back( { ModeLabel( mode ), palette.textSecondary, false } );
-	if ( prefs && !prefs->mod.empty() ) tags.push_back( { "Mod: " + ModDisplayName( prefs->mod ), palette.textSecondary, false } );
+	if ( prefs && mode && mode->supports_mods && !prefs->mod.empty() ) tags.push_back( { "Mod: " + ModDisplayName( prefs->mod, mode ), palette.textSecondary, false } );
+	if ( prefs && !prefs->map.empty() ) tags.push_back( { "Map: " + prefs->map, palette.textSecondary, false } );
+	if ( prefs && prefs->skill >= 0 && prefs->skill <= 3 ) tags.push_back( { SkillDisplayName( prefs->skill ), palette.textSecondary, false } );
 	const float tagHeight = ui_.S( 21.0f );
 	const float tagGap = ui_.S( 6.0f );
 	auto tagsWidth = [&]() {
@@ -1405,7 +1485,7 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 
 	// Mode switch, play button and menu: submitted after the row so they win the mouse.
 	if ( showModes ) {
-		ImGui::SetCursorScreenPos( ImVec2( right - modeWidth, a.y + ( size.y - modeHeight ) * 0.5f ) );
+		ImGui::SetCursorScreenPos( ImVec2( right - modeWidth, a.y + ( topHeight - modeHeight ) * 0.5f ) );
 		if ( ui_.Segmented( "##modes", modeLabels, modeIndex, modeHeight, &modeEnabled, &modeTips ) ) {
 			Prefs( installation.id ).mode = installation.modes[std::size_t( modeIndex )]->key;
 			selectedId_ = installation.id;
@@ -1430,6 +1510,101 @@ void App::DrawRow( const Installation &installation, ImVec2 min, ImVec2 max, boo
 		menuFlipY_ = moreMin.y - ui_.S( 6.0f );
 		menuPivot_ = ImVec2( 1.0f, 0.0f );
 		openMenu_ = true;
+	}
+
+	// Quick launch strip on the selected playable card: inline Mod, Map, and Skill pickers.
+	if ( expanded && mode ) {
+		const float stripTop = a.y + topHeight;
+		draw->AddLine( ImVec2( a.x + ui_.S( 14.0f ), stripTop ), ImVec2( b.x - ui_.S( 14.0f ), stripTop ),
+			palette.separator, ui_.S( 1.0f ) );
+
+		const auto &mods = CachedMods( installation, mode );
+		const bool showModPicker = mode->supports_mods && !mods.empty();
+		const std::string activeMod = ( prefs && mode->supports_mods ) ? prefs->mod : std::string();
+		const auto &maps = CachedMaps( installation, mode, activeMod );
+		const std::string activeMap = prefs ? prefs->map : std::string();
+		const int activeSkill = prefs ? prefs->skill : -1;
+
+		ImGui::PushFont( fonts_->regular, 13.0f );
+		ImGui::PushStyleVar( ImGuiStyleVar_FramePadding, ui_.S( 8.0f, 4.0f ) );
+		const float comboH = ImGui::GetFrameHeight();
+		const float stripY = stripTop + ( ui_.S( kSelectedRowExtra ) - comboH ) * 0.5f;
+		const float stripGap = ui_.S( 10.0f );
+		const float avail = std::max( ( b.x - ui_.S( 14.0f ) ) - textLeft, ui_.S( 160.0f ) );
+		const float skillW = std::min( ui_.S( 138.0f ), avail * 0.28f );
+		float remain = std::max( avail - skillW - stripGap, ui_.S( 100.0f ) );
+		float modW = 0.0f;
+		float mapW = remain;
+		if ( showModPicker ) {
+			modW = std::min( ui_.S( 220.0f ), remain * 0.48f );
+			mapW = std::max( remain - modW - stripGap, ui_.S( 90.0f ) );
+		}
+
+		float cx = textLeft;
+		if ( showModPicker ) {
+			const std::string modPreview = activeMod.empty()
+				? "Mod: Base game"
+				: "Mod: " + ModDisplayName( activeMod, mode );
+			ImGui::SetCursorScreenPos( ImVec2( cx, stripY ) );
+			if ( BeginComboField( "##card-mod", ui_.FitEnd( ui_.Regular( 13.0f ), modPreview, modW - ui_.S( 28.0f ) ), modW ) ) {
+				if ( ImGui::Selectable( "Base game (default)", activeMod.empty() ) ) {
+					InstallationPrefs &p = Prefs( installation.id );
+					p.mod.clear();
+					p.map.clear();
+					MarkDirty();
+				}
+				for ( const std::string &m : mods ) {
+					const std::string label = ModDisplayName( m, mode );
+					if ( ImGui::Selectable( label.c_str(), activeMod == m ) ) {
+						InstallationPrefs &p = Prefs( installation.id );
+						if ( p.mod != m ) p.map.clear();
+						p.mod = m;
+						MarkDirty();
+					}
+				}
+				ImGui::EndCombo();
+			}
+			cx += modW + stripGap;
+		}
+
+		{
+			const std::string mapPreview = activeMap.empty()
+				? ( maps.empty() ? "Map: Menu" : "Map: Default (menu)" )
+				: "Map: " + activeMap;
+			ImGui::SetCursorScreenPos( ImVec2( cx, stripY ) );
+			if ( BeginComboField( "##card-map", ui_.FitEnd( ui_.Regular( 13.0f ), mapPreview, mapW - ui_.S( 28.0f ) ), mapW ) ) {
+				if ( ImGui::Selectable( "Default (start at menu)", activeMap.empty() ) ) {
+					Prefs( installation.id ).map.clear();
+					MarkDirty();
+				}
+				for ( const std::string &mp : maps ) {
+					if ( ImGui::Selectable( mp.c_str(), activeMap == mp ) ) {
+						Prefs( installation.id ).map = mp;
+						MarkDirty();
+					}
+				}
+				ImGui::EndCombo();
+			}
+			cx += mapW + stripGap;
+		}
+
+		{
+			const std::string skillPreview = std::string( "Skill: " ) + SkillDisplayName( activeSkill );
+			ImGui::SetCursorScreenPos( ImVec2( cx, stripY ) );
+			if ( BeginComboField( "##card-skill", ui_.FitEnd( ui_.Regular( 13.0f ), skillPreview, skillW - ui_.S( 28.0f ) ), skillW ) ) {
+				for ( int s = -1; s <= 3; ++s ) {
+					const char *label = ( s < 0 ) ? "Default" : SkillDisplayName( s );
+					if ( ImGui::Selectable( label, activeSkill == s ) ) {
+						Prefs( installation.id ).skill = s;
+						MarkDirty();
+					}
+				}
+				ImGui::EndCombo();
+			}
+		}
+
+		ImGui::PopStyleVar();
+		ImGui::PopFont();
 	}
 	ImGui::PopID();
 }
@@ -1533,7 +1708,18 @@ void App::DrawFooter( float width, float y )
 	ImU32 engineColor = palette.textFaint;
 	if ( engineFound_ ) {
 		gui::DrawIcon( draw, Icon::Check, ImVec2( pad + ui_.S( 6.0f ), iconY ), ui_.S( 13.0f ), palette.success, ui_.S( 1.7f ) );
-		engine = std::string( "fnTech2 " FNTECH2_VERSION_STRING "  \xc2\xb7  " ) + fs::ToUtf8( enginePath_.filename() );
+		std::string archList;
+		for ( const EngineBinary &entry : binaries_.entries ) {
+			if ( entry.client.empty() ) continue;
+			if ( !archList.empty() ) archList += " + ";
+			archList += BinaryArchLabel( entry.arch );
+		}
+		if ( binaries_.entries.size() > 1 && !archList.empty() ) {
+			engine = std::string( "fnTech2 " FNTECH2_VERSION_STRING "  \xc2\xb7  " ) + archList + " auto-dispatch";
+		} else {
+			engine = std::string( "fnTech2 " FNTECH2_VERSION_STRING "  \xc2\xb7  " ) + fs::ToUtf8( enginePath_.filename() )
+				+ ( !archList.empty() ? " (" + archList + ")" : "" );
+		}
 	} else {
 		gui::DrawIcon( draw, Icon::Warning, ImVec2( pad + ui_.S( 6.0f ), iconY ), ui_.S( 14.0f ), palette.warning, ui_.S( 1.6f ) );
 		engine = "fnTech2's engine was not found next to the launcher. Choose it in Settings.";
@@ -1641,7 +1827,7 @@ void App::DrawRowMenu()
 				const fntech2_game_profile_t *profile = installation.modes[i];
 				const std::string label = installation.modes.size() > 1 ? "Play " + ModeLabel( profile ) : "Play";
 				ImGui::PushID( int( i ) );
-				if ( MenuItem( "##play", Icon::Play, label, canPlay && ProfileStartsInThisBuild( profile, &installation ) ) ) {
+				if ( MenuItem( "##play", Icon::Play, label, canPlay && ResolveFor( installation, profile, false ) ) ) {
 					Launch( installation, profile, false );
 				}
 				ImGui::PopID();
@@ -1651,9 +1837,11 @@ void App::DrawRowMenu()
 			// elsewhere it would run unseen, with nowhere to type commands.
 			if ( dedicatedFound_ ) {
 				const fntech2_game_profile_t *mode = SelectedMode( installation );
-				if ( MenuItem( "##server", Icon::Server, "Start a dedicated server",
-						canPlay && mode && ProfileStartsInThisBuild( mode, &installation ) ) ) {
-					Launch( installation, mode, true );
+				if ( mode && !mode->single_player_only ) {
+					if ( MenuItem( "##server", Icon::Server, "Start a dedicated server",
+							canPlay && ResolveFor( installation, mode, true ) ) ) {
+						Launch( installation, mode, true );
+					}
 				}
 			}
 #endif
@@ -1758,12 +1946,16 @@ void App::DrawEditDialog()
 			std::snprintf( edit_.name, sizeof( edit_.name ), "%s", prefs ? prefs->name.c_str() : "" );
 			std::snprintf( edit_.arguments, sizeof( edit_.arguments ), "%s", prefs ? prefs->arguments.c_str() : "" );
 			edit_.mod = prefs ? prefs->mod : "";
+			edit_.map = prefs ? prefs->map : "";
+			edit_.skill = prefs ? prefs->skill : -1;
 			const fntech2_game_profile_t *mode = SelectedMode( *found );
 			edit_.mode = 0;
 			for ( std::size_t i = 0; i < found->modes.size(); ++i ) {
 				if ( found->modes[i] == mode ) edit_.mode = int( i );
 			}
-			if ( edit_.mods.empty() ) edit_.mods = FindMods( *found, mode );
+			edit_.mods = FindMods( *found, mode );
+			edit_.maps = FindMaps( *found, mode, edit_.mod );
+			edit_.mapsForMod = edit_.mod;
 			ImGui::OpenPopup( "##edit" );
 		}
 	}
@@ -1811,6 +2003,8 @@ void App::DrawEditDialog()
 	label( "Name in the list" );
 	ImGui::SetNextItemWidth( width );
 	ImGui::InputTextWithHint( "##name", GroupName( installation.group ).c_str(), edit_.name, sizeof( edit_.name ) );
+	const fntech2_game_profile_t *editProfile = installation.modes.empty() ? nullptr
+		: installation.modes[std::size_t( std::clamp( edit_.mode, 0, int( installation.modes.size() ) - 1 ) )];
 	if ( installation.modes.size() > 1 ) {
 		label( "Game mode" );
 		std::vector<std::string> labels;
@@ -1818,46 +2012,82 @@ void App::DrawEditDialog()
 		std::vector<std::string> tips;
 		for ( const fntech2_game_profile_t *profile : installation.modes ) {
 			labels.push_back( ModeLabel( profile ) );
-			tips.push_back( ProfileUnavailableReason( profile, &installation ) );
-			enabled.push_back( tips.back().empty() );
+			std::string reason;
+			const bool ok = ResolveFor( installation, profile, false, nullptr, &reason );
+			tips.push_back( reason );
+			enabled.push_back( ok );
 		}
 		ui_.Segmented( "##edit-mode", labels, edit_.mode, ui_.S( 34.0f ), &enabled, &tips );
+		editProfile = installation.modes[std::size_t( std::clamp( edit_.mode, 0, int( installation.modes.size() ) - 1 ) )];
 	}
-	label( "Mod" );
-	const std::string current = edit_.mod.empty() ? "None: play the game itself" : ModDisplayName( edit_.mod )
-		+ ( ModDisplayName( edit_.mod ) != edit_.mod ? "  (" + edit_.mod + ")" : "" );
-	if ( BeginComboField( "##mod", current, width ) ) {
-		if ( ImGui::Selectable( "None: play the game itself", edit_.mod.empty() ) ) edit_.mod.clear();
-		for ( const std::string &mod : edit_.mods ) {
-			const std::string text = ModDisplayName( mod ) + ( ModDisplayName( mod ) != mod ? "  (" + mod + ")" : "" );
-			if ( ImGui::Selectable( text.c_str(), edit_.mod == mod ) ) edit_.mod = mod;
+	if ( editProfile && editProfile->supports_mods ) {
+		label( "Mod" );
+		const std::string current = edit_.mod.empty() ? "None: play the game itself" : ModDisplayName( edit_.mod, editProfile );
+		if ( BeginComboField( "##mod", current, width ) ) {
+			if ( ImGui::Selectable( "None: play the game itself", edit_.mod.empty() ) ) edit_.mod.clear();
+			for ( const std::string &mod : edit_.mods ) {
+				const std::string text = ModDisplayName( mod, editProfile );
+				if ( ImGui::Selectable( text.c_str(), edit_.mod == mod ) ) edit_.mod = mod;
+			}
+			ImGui::EndCombo();
 		}
-		ImGui::EndCombo();
+		if ( edit_.mods.empty() ) {
+			ImGui::PushStyleColor( ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4( palette.textFaint ) );
+			ImGui::TextUnformatted( "No mod folders were found beside this game's data." );
+			ImGui::PopStyleColor();
+		}
+	} else {
+		edit_.mod.clear();
 	}
-	if ( edit_.mods.empty() ) {
-		ImGui::PushStyleColor( ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4( palette.textFaint ) );
-		ImGui::TextUnformatted( "No mod folders were found beside this game's data." );
-		ImGui::PopStyleColor();
+	if ( edit_.mapsForMod != edit_.mod ) {
+		edit_.maps = FindMaps( installation, editProfile, edit_.mod );
+		edit_.mapsForMod = edit_.mod;
+	}
+	{
+		const float halfGap = ui_.S( 10.0f );
+		const float mapWidth = width * 0.65f - halfGap * 0.5f;
+		const float skillWidth = width - mapWidth - halfGap;
+		label( "Startup map and skill" );
+		const ImVec2 rowPos = ImGui::GetCursorScreenPos();
+		const std::string mapCurrent = edit_.map.empty() ? "Default (start at menu)" : edit_.map;
+		if ( BeginComboField( "##edit-map", mapCurrent, mapWidth ) ) {
+			if ( ImGui::Selectable( "Default (start at menu)", edit_.map.empty() ) ) edit_.map.clear();
+			for ( const std::string &mp : edit_.maps ) {
+				if ( ImGui::Selectable( mp.c_str(), edit_.map == mp ) ) edit_.map = mp;
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::SetCursorScreenPos( ImVec2( rowPos.x + mapWidth + halfGap, rowPos.y ) );
+		if ( BeginComboField( "##edit-skill", SkillDisplayName( edit_.skill ), skillWidth ) ) {
+			for ( int s = -1; s <= 3; ++s ) {
+				if ( ImGui::Selectable( SkillDisplayName( s ), edit_.skill == s ) ) edit_.skill = s;
+			}
+			ImGui::EndCombo();
+		}
 	}
 	label( "Extra command line" );
 	ImGui::SetNextItemWidth( width );
-	ImGui::InputTextWithHint( "##arguments", "For example: +set r_mode -1 +connect example.com", edit_.arguments,
+	ImGui::InputTextWithHint( "##arguments", "For example: +set vid_fullscreen 0 +connect example.com", edit_.arguments,
 		sizeof( edit_.arguments ) );
 
 	// What will run, checked the way the launch itself checks it.
+	ResolvedEngine previewResolved;
+	ResolveEngineFor( binaries_, editProfile, &installation, edit_.mod, false, &previewResolved, nullptr );
+	const stdfs::path previewEngine = !previewResolved.executable.empty() ? previewResolved.executable : enginePath_;
 	LaunchRequest request;
-	request.engine = enginePath_;
-	request.profile = installation.modes.empty() ? nullptr
-		: installation.modes[std::size_t( std::clamp( edit_.mode, 0, int( installation.modes.size() ) - 1 ) )];
+	request.engine = previewEngine;
+	request.profile = editProfile;
 	request.basePath = installation.rootUtf8;
 	request.mod = edit_.mod;
+	request.map = edit_.map;
+	request.skill = edit_.skill;
 	request.arguments = edit_.arguments;
 	std::vector<std::string> arguments;
 	std::string error;
 	const bool valid = BuildArguments( request, arguments, &error );
 	label( "Launch command" );
 	{
-		const std::string command = valid ? DisplayCommand( enginePath_, arguments ) : error;
+		const std::string command = valid ? DisplayCommand( previewEngine, arguments ) : error;
 		const gui::Typeface face = ui_.Regular( 12.5f );
 		const float boxWidth = width;
 		const float innerWidth = boxWidth - ui_.S( 52.0f );
@@ -1918,6 +2148,8 @@ void App::DrawEditDialog()
 		while ( !prefs.name.empty() && prefs.name.back() == ' ' ) prefs.name.pop_back();
 		if ( prefs.name == GroupName( installation.group ) ) prefs.name.clear();
 		prefs.mod = edit_.mod;
+		prefs.map = edit_.map;
+		prefs.skill = edit_.skill;
 		prefs.arguments = edit_.arguments;
 		if ( installation.modes.size() > 1 && request.profile ) prefs.mode = request.profile->key;
 		MarkDirty();
@@ -2028,21 +2260,36 @@ void App::DrawSettingsDialog()
 	}
 
 	heading( "Engine" );
-	{
+	if ( !binaries_.entries.empty() ) {
+		for ( const EngineBinary &entry : binaries_.entries ) {
+			if ( entry.client.empty() ) continue;
+			const ImVec2 at = ImGui::GetCursorScreenPos();
+			const float rowHeight = ui_.S( 38.0f );
+			draw->AddRectFilled( at, ImVec2( at.x + width, at.y + rowHeight ), palette.field, ui_.S( 8.0f ) );
+			gui::DrawIcon( draw, Icon::Check, ImVec2( at.x + ui_.S( 18.0f ), at.y + rowHeight * 0.5f ),
+				ui_.S( 15.0f ), palette.success, ui_.S( 1.7f ) );
+			const gui::Typeface face = ui_.Regular( 13.5f );
+			const std::string label = std::string( "[" ) + BinaryArchLabel( entry.arch ) + "] " + fs::ToUtf8( entry.client );
+			const std::string text = ui_.FitPath( face, label, width - ui_.S( 52.0f ) );
+			ui_.Text( draw, face, ImVec2( at.x + ui_.S( 36.0f ), at.y + ( rowHeight - ui_.Measure( face, text ).y ) * 0.5f ),
+				palette.text, text );
+			ImGui::Dummy( ImVec2( width, rowHeight + ui_.S( 6.0f ) ) );
+		}
+	} else {
 		const ImVec2 at = ImGui::GetCursorScreenPos();
 		const float rowHeight = ui_.S( 40.0f );
 		draw->AddRectFilled( at, ImVec2( at.x + width, at.y + rowHeight ), palette.field, ui_.S( 8.0f ) );
-		gui::DrawIcon( draw, engineFound_ ? Icon::Check : Icon::Warning, ImVec2( at.x + ui_.S( 18.0f ), at.y + rowHeight * 0.5f ),
-			ui_.S( 15.0f ), engineFound_ ? palette.success : palette.warning, ui_.S( 1.7f ) );
+		gui::DrawIcon( draw, Icon::Warning, ImVec2( at.x + ui_.S( 18.0f ), at.y + rowHeight * 0.5f ),
+			ui_.S( 15.0f ), palette.warning, ui_.S( 1.7f ) );
 		const gui::Typeface face = ui_.Regular( 13.5f );
 		const std::string text = ui_.FitPath( face, fs::ToUtf8( enginePath_ ), width - ui_.S( 52.0f ) );
 		ui_.Text( draw, face, ImVec2( at.x + ui_.S( 36.0f ), at.y + ( rowHeight - ui_.Measure( face, text ).y ) * 0.5f ),
-			engineFound_ ? palette.text : palette.warning, text );
+			palette.warning, text );
 		ImGui::Dummy( ImVec2( width, rowHeight + ui_.S( 6.0f ) ) );
 	}
 	caption( settings_.enginePath.empty()
-		? "The launcher starts the fnTech2 that sits beside it. Choose another only to try a different build."
-		: "You chose this engine. The dedicated server is expected in the same folder." );
+		? "The launcher auto-discovers companion x64 and x86 fnTech2 builds beside it (or in win64/ and win32/ folders) and dispatches the right architecture for each game automatically."
+		: "You chose a primary engine override. Companion architecture builds beside the launcher still remain available for auto-dispatch." );
 	{
 		const float height = ui_.S( 36.0f );
 		if ( ui_.Button( "##choose-engine", "Choose\xe2\x80\xa6", ButtonKind::Secondary, height, 0.0f, true, Icon::Folder, true ) ) {
@@ -2111,9 +2358,9 @@ void App::DrawAddDialog()
 		const ImVec2 at = ImGui::GetCursorScreenPos();
 		const gui::Typeface face = ui_.Regular( 14.0f );
 		float y = at.y;
-		const std::string body = "Choose the game's own folder: the one that holds its data folder, such as baseq3 for "
-			"Quake III Arena, main for Return to Castle Wolfenstein or base for Jedi Academy. If you are sure this is "
-			"the game, you can add it anyway; it may not start.";
+		const std::string body = "Choose the game's own folder: the one that holds its data folder, such as baseq2 for "
+			"Quake II, id1 for Quake, action for AQtion, dday for D-Day: Normandy, or pball for Paintball 2. If you are "
+			"sure this is the game, you can add it anyway; it may not start.";
 		for ( const std::string &line : Words( body, ui_, face, width ) ) {
 			ui_.Text( draw, face, ImVec2( at.x, y ), palette.textSecondary, line );
 			y += ui_.Measure( face, line ).y + ui_.S( 3.0f );

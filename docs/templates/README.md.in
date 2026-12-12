@@ -166,6 +166,8 @@ record.
 
 - [Launcher Guide](docs/LAUNCHER.md) — discovering installed games and
   launching profiles with `fntech2-launcher`.
+- [Migration Guide](docs/MIGRATION.md) — switching cleanly from Steam KEX,
+  Yamagi Quake II, or Q2PRO.
 - [Getting Started](docs/GETTING_STARTED.md) — launching profiles, home
   folders, console basics, and dedicated servers.
 - [Games Guide](docs/GAMES.md) — `q1`, `q2`, `q2-demo`, `q2-test`, `q2re`,

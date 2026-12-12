@@ -366,6 +366,7 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
 {
     bsp_t *bsp = NULL;
     q1_bsp_data_t *q1 = NULL;
+    int32_t *leaf_visofs = NULL;
     int ret = Q_ERR_INVALID_FORMAT;
 
     if (!name || !buf || !bsp_p || filelen < 4 + Q1_HEADER_LUMPS * 8) {
@@ -422,18 +423,20 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     }
 
     const uint32_t num_planes    = lump_len[Q1_LUMP_PLANES] / 20;
-    const uint32_t num_verts     = lump_len[Q1_LUMP_VERTEXES] / 12;
     const uint32_t num_nodes     = (uint32_t)(lump_len[Q1_LUMP_NODES] / node_disk_sz);
     const uint32_t num_texinfo   = lump_len[Q1_LUMP_TEXINFO] / 40;
-    const uint32_t num_faces     = (uint32_t)(lump_len[Q1_LUMP_FACES] / face_disk_sz);
     const uint32_t num_clipnodes = (uint32_t)(lump_len[Q1_LUMP_CLIPNODES] / clipnode_disk_sz);
     const uint32_t num_leafs     = (uint32_t)(lump_len[Q1_LUMP_LEAFS] / leaf_disk_sz);
+    const uint32_t num_models    = lump_len[Q1_LUMP_MODELS] / 64;
+    const uint32_t num_entchars  = lump_len[Q1_LUMP_ENTITIES];
+#if USE_REF
+    const uint32_t num_verts     = lump_len[Q1_LUMP_VERTEXES] / 12;
+    const uint32_t num_faces     = (uint32_t)(lump_len[Q1_LUMP_FACES] / face_disk_sz);
     const uint32_t num_marks     = (uint32_t)(lump_len[Q1_LUMP_MARKSURFACES] / mark_disk_sz);
     const uint32_t num_edges     = (uint32_t)(lump_len[Q1_LUMP_EDGES] / edge_disk_sz);
     const uint32_t num_surfedges = lump_len[Q1_LUMP_SURFEDGES] / 4;
-    const uint32_t num_models    = lump_len[Q1_LUMP_MODELS] / 64;
-    const uint32_t num_entchars  = lump_len[Q1_LUMP_ENTITIES];
     const uint32_t raw_light_len = lump_len[Q1_LUMP_LIGHTING];
+#endif
 
     if (num_planes == 0 || num_nodes == 0 || num_leafs == 0 || num_models == 0) {
         Com_SetLastError("BSP_LoadQ1: empty geometry or models");
@@ -446,8 +449,8 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
 
     // Optional external .lit RGB lightmap
     byte *lit_data = NULL;
-    int lit_len = 0;
 #if USE_REF
+    int lit_len = 0;
     if (raw_light_len > 0) {
         char lit_path[MAX_QPATH];
         COM_StripExtension(lit_path, name, sizeof(lit_path));
@@ -471,7 +474,9 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     // Compute exact hunk requirement
     const uint32_t num_clusters = (num_leafs > 1) ? (num_leafs - 1) : 1;
     const uint32_t vis_row_size = (num_clusters + 7) >> 3;
+#if USE_REF
     const size_t rgb_light_bytes = (size_t)raw_light_len * 3;
+#endif
     const size_t synth_vis_bytes = sizeof(dvis_t) + (size_t)num_clusters * 8 + (size_t)lump_len[Q1_LUMP_VISIBILITY] + 64;
 
     size_t memsize = 0;
@@ -742,7 +747,7 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     q1->leaf_contents = Z_Mallocz(sizeof(int) * num_leafs);
     q1->leaf_ambients = Z_Mallocz(sizeof(*q1->leaf_ambients) * num_leafs);
 
-    int32_t *leaf_visofs = Z_Malloc(sizeof(int32_t) * num_leafs);
+    leaf_visofs = Z_Malloc(sizeof(int32_t) * num_leafs);
     {
         const byte *in = buf + lump_ofs[Q1_LUMP_LEAFS];
         for (uint32_t i = 0; i < num_leafs; i++) {
@@ -792,6 +797,11 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             out->firstleafface = bsp->leaffaces + firstmark;
             out->numleaffaces = (int)nummark;
             out->visframe = -1;
+#else
+            (void)mins;
+            (void)maxs;
+            (void)firstmark;
+            (void)nummark;
 #endif
         }
     }
@@ -862,6 +872,11 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             out->firstface = bsp->faces + firstface;
             out->numfaces = (int)numface;
             out->visframe = -1;
+#else
+            (void)mins;
+            (void)maxs;
+            (void)firstface;
+            (void)numface;
 #endif
         }
     }

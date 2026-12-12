@@ -232,6 +232,7 @@ typedef struct vk_context_s {
 
 typedef struct vk_state_s {
     bool initialized;
+    bool media_shutdown;
     bool swapchain_dirty;
     vid_native_window_t native_window;
     vk_context_t ctx;

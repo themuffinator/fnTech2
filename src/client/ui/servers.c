@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "ui.h"
 #include "common/files.h"
+#include "common/game_manager.h"
 #include "common/net/net.h"
 #include "client/video.h"
 #include "system/system.h"
@@ -59,6 +60,17 @@ typedef struct {
     int         numPlayers;
     char        *players[MAX_STATUS_PLAYERS];
     unsigned    timestamp;
+    int         maxclients;
+    unsigned    ping;
+    int         anticheat;
+    int         needpass;
+    bool        nofake;
+    int         protocol;
+    bool        profile_compatible;
+    bool        is_favorite;
+    char        mod[MAX_QPATH];
+    char        map[MAX_QPATH];
+    char        gametype[24];
     color_t     color;
     char        name[1];
 } serverslot_t;
@@ -68,6 +80,8 @@ typedef struct {
     menuList_t      list;
     menuList_t      info;
     menuList_t      players;
+    serverslot_t    *all_slots[MAX_STATUS_SERVERS];
+    int             num_all;
     void            *names[MAX_STATUS_SERVERS];
     char            *args;
     unsigned        timestamp;
@@ -75,8 +89,17 @@ typedef struct {
     int             pingindex;
     int             pingtime;
     int             pingextra;
-    const char      *status_c;
-    char            status_r[32];
+    bool            hide_empty;
+    bool            hide_full;
+    bool            hide_restricted;
+    bool            profile_only;
+    int             max_ping;
+    char            filter[64];
+    bool            filter_active;
+    char            direct_addr[64];
+    bool            direct_active;
+    char            status_c[160];
+    char            status_r[64];
 } m_servers_t;
 
 static m_servers_t  m_servers;
@@ -84,26 +107,108 @@ static m_servers_t  m_servers;
 static cvar_t   *ui_sortservers;
 static cvar_t   *ui_colorservers;
 static cvar_t   *ui_pingrate;
+static cvar_t   *ui_masters;
+
+static bool IsAddressInAddressBook(const char *addr)
+{
+    if (!addr || !addr[0])
+        return false;
+    for (int i = 0; i < MAX_LOCAL_SERVERS; i++) {
+        cvar_t *var = Cvar_FindVar(va("adr%i", i));
+        if (var && var->string[0] && !Q_stricmp(var->string, addr))
+            return true;
+    }
+    return false;
+}
+
+static bool ToggleAddressFavorite(const char *addr)
+{
+    if (!addr || !addr[0])
+        return false;
+
+    int free_slot = -1;
+    for (int i = 0; i < MAX_LOCAL_SERVERS; i++) {
+        cvar_t *var = Cvar_FindVar(va("adr%i", i));
+        if (!var)
+            break;
+        if (!var->string[0]) {
+            if (free_slot < 0)
+                free_slot = i;
+        } else if (!Q_stricmp(var->string, addr)) {
+            Cvar_SetByVar(var, "", FROM_CONSOLE);
+            return false;
+        }
+    }
+    if (free_slot >= 0) {
+        Cvar_Set(va("adr%i", free_slot), addr);
+        return true;
+    }
+    return false;
+}
+
+static void RebuildFilteredList(void);
 
 static void UpdateSelection(void)
 {
     serverslot_t *s = NULL;
 
-    if (m_servers.list.numItems) {
+    if (m_servers.direct_active) {
+        Q_snprintf(m_servers.status_c, sizeof(m_servers.status_c),
+                   "Direct connect: %s_  | Enter: connect | Esc: cancel",
+                   m_servers.direct_addr);
+    } else if (m_servers.filter_active) {
+        Q_snprintf(m_servers.status_c, sizeof(m_servers.status_c),
+                   "Search: %s_  (%d/%d) | Enter: done | Esc: clear",
+                   m_servers.filter, m_servers.list.numItems, m_servers.num_all);
+    } else if (m_servers.list.numItems) {
         if (m_servers.list.curvalue >= 0) {
             s = m_servers.list.items[m_servers.list.curvalue];
             if (s->status == SLOT_VALID) {
-                m_servers.status_c = "Press Enter to connect; Space to refresh";
+                if (s->anticheat >= 2) {
+                    Q_strlcpy(m_servers.status_c,
+                              "[AC] Requires legacy r1ch.net anticheat (unsupported by fnTech2)",
+                              sizeof(m_servers.status_c));
+                } else if (!s->profile_compatible) {
+                    Q_snprintf(m_servers.status_c, sizeof(m_servers.status_c),
+                               "Protocol %d incompatible with active profile '%s'",
+                               s->protocol,
+                               Com_ActiveGameProfile() ? Com_ActiveGameProfile()->key : "active");
+                } else if (s->needpass >= 1) {
+                    Q_strlcpy(m_servers.status_c,
+                              "[PW] Password required | Enter:connect F:fav /:search G:direct",
+                              sizeof(m_servers.status_c));
+                } else {
+                    Q_snprintf(m_servers.status_c, sizeof(m_servers.status_c),
+                               "%sEnter:join F:fav /:find E:%s U:%s A:%s P:%s G:connect",
+                               s->is_favorite ? "[FAV] " : "",
+                               m_servers.hide_empty ? "no-empty" : "all",
+                               m_servers.hide_full ? "no-full" : "all",
+                               m_servers.hide_restricted ? "no-AC" : "all",
+                               m_servers.max_ping ? va("<%d", m_servers.max_ping) : "any");
+                }
             } else {
-                m_servers.status_c = "Press Space to refresh; Alt+Space to refresh all";
+                Q_strlcpy(m_servers.status_c,
+                          "Space:ping Alt+Space:refresh F:fav /:find G:direct-connect",
+                          sizeof(m_servers.status_c));
             }
         } else if (m_servers.pingstage) {
-            m_servers.status_c = "Pinging servers; Press Backspace to abort";
+            Q_strlcpy(m_servers.status_c, "Pinging servers; Backspace to abort",
+                      sizeof(m_servers.status_c));
         } else {
-            m_servers.status_c = "Select a server; Press Alt+Space to refresh";
+            Q_strlcpy(m_servers.status_c,
+                      "Select server | Alt+Space:refresh /:find E:empty A:no-AC G:connect",
+                      sizeof(m_servers.status_c));
         }
     } else {
-        m_servers.status_c = "No servers found; Press Space to refresh";
+        if (m_servers.num_all > 0) {
+            Q_snprintf(m_servers.status_c, sizeof(m_servers.status_c),
+                       "0/%d servers match filters | /:search E/U/A/P:filters G:connect",
+                       m_servers.num_all);
+        } else {
+            Q_strlcpy(m_servers.status_c,
+                      "No servers found | Space:refresh | G:direct-connect",
+                      sizeof(m_servers.status_c));
+        }
     }
 
     if (s && s->status == SLOT_VALID && s->numRules && uis.width >= 640) {
@@ -149,9 +254,7 @@ static void UpdateStatus(void)
     }
 
     Q_snprintf(m_servers.status_r, sizeof(m_servers.status_r),
-               "%d player%s on %d server%s",
-               totalplayers, totalplayers == 1 ? "" : "s",
-               totalservers, totalservers == 1 ? "" : "s");
+               "%d pl / %d/%d sv", totalplayers, totalservers, m_servers.num_all);
 }
 
 // doesn't free hostname!
@@ -171,8 +274,8 @@ static serverslot_t *FindSlot(const netadr_t *search, int *index_p)
     serverslot_t *slot, *found = NULL;
     int i;
 
-    for (i = 0; i < m_servers.list.numItems; i++) {
-        slot = m_servers.list.items[i];
+    for (i = 0; i < m_servers.num_all; i++) {
+        slot = m_servers.all_slots[i];
         if (!NET_IsEqualBaseAdr(search, &slot->address))
             continue;
         if (search->port && search->port != slot->address.port)
@@ -230,10 +333,10 @@ void UI_StatusEvent(const serverStatus_t *status)
     slot = FindSlot(&net_from, &i);
     if (!slot) {
         // reply to broadcast, create new slot
-        if (m_servers.list.numItems >= MAX_STATUS_SERVERS) {
+        if (m_servers.num_all >= MAX_STATUS_SERVERS) {
             return;
         }
-        m_servers.list.numItems++;
+        i = m_servers.num_all++;
         hostname = UI_CopyString(NET_AdrToString(&net_from));
         timestamp = m_servers.timestamp;
     } else {
@@ -243,24 +346,37 @@ void UI_StatusEvent(const serverStatus_t *status)
         FreeSlot(slot);
     }
 
+    char host_buf[MAX_INFO_STRING];
+    char mod_buf[MAX_QPATH];
+    char map_buf[MAX_QPATH];
+    char maxc_buf[32];
+
     host = Info_ValueForKey(info, "hostname");
     if (COM_IsWhite(host)) {
-        host = hostname;
+        Q_strlcpy(host_buf, hostname, sizeof(host_buf));
+    } else {
+        Q_strlcpy(host_buf, host, sizeof(host_buf));
     }
 
     mod = Info_ValueForKey(info, "game");
     if (COM_IsWhite(mod)) {
-        mod = FS_BaseGame();
+        Q_strlcpy(mod_buf, FS_BaseGame(), sizeof(mod_buf));
+    } else {
+        Q_strlcpy(mod_buf, mod, sizeof(mod_buf));
     }
 
     map = Info_ValueForKey(info, "mapname");
     if (COM_IsWhite(map)) {
-        map = "???";
+        Q_strlcpy(map_buf, "???", sizeof(map_buf));
+    } else {
+        Q_strlcpy(map_buf, map, sizeof(map_buf));
     }
 
     maxclients = Info_ValueForKey(info, "maxclients");
     if (!COM_IsUint(maxclients)) {
-        maxclients = "?";
+        Q_strlcpy(maxc_buf, "?", sizeof(maxc_buf));
+    } else {
+        Q_strlcpy(maxc_buf, maxclients, sizeof(maxc_buf));
     }
 
     if (timestamp > com_eventTime)
@@ -270,16 +386,53 @@ void UI_StatusEvent(const serverStatus_t *status)
     if (ping > 999)
         ping = 999;
 
-    slot = UI_FormatColumns(SLOT_EXTRASIZE, host, mod, map,
-                            va("%d/%s", status->numPlayers, maxclients),
+    int anticheat = Q_atoi(Info_ValueForKey(info, "anticheat"));
+    int needpass = Q_atoi(Info_ValueForKey(info, "needpass"));
+    bool nofake = Q_stricmp(Info_ValueForKey(info, "NoFake"), "ENABLED") == 0;
+    int protocol = Q_atoi(Info_ValueForKey(info, "protocol"));
+    bool is_fav = IsAddressInAddressBook(hostname) || IsAddressInAddressBook(NET_AdrToString(&net_from));
+    bool prof_compat = true;
+    if (protocol > 0 && Com_ActiveGameProfile()) {
+        prof_compat = Com_GameProfileAllowsProtocol(Com_ActiveGameProfile(), protocol);
+    }
+
+    char display_host[160];
+    Q_snprintf(display_host, sizeof(display_host), "%s%s%s%s",
+               is_fav ? "* " : "",
+               anticheat >= 2 ? "[AC] " : "",
+               needpass >= 1 ? "[PW] " : "",
+               host_buf);
+
+    slot = UI_FormatColumns(SLOT_EXTRASIZE, display_host, mod_buf, map_buf,
+                            va("%d/%s", status->numPlayers, maxc_buf),
                             va("%u", ping),
                             NULL);
     slot->status = SLOT_VALID;
     slot->address = net_from;
     slot->hostname = hostname;
-    slot->color = ColorForStatus(status, ping);
+    slot->maxclients = COM_IsUint(maxc_buf) ? Q_atoi(maxc_buf) : 0;
+    slot->ping = ping;
+    slot->anticheat = anticheat;
+    slot->needpass = needpass;
+    slot->nofake = nofake;
+    slot->protocol = protocol;
+    slot->profile_compatible = prof_compat;
+    slot->is_favorite = is_fav;
+    Q_strlcpy(slot->mod, mod_buf, sizeof(slot->mod));
+    Q_strlcpy(slot->map, map_buf, sizeof(slot->map));
+    const char *gt = Info_ValueForKey(info, "gametype");
+    if (gt && gt[0]) {
+        Q_strlcpy(slot->gametype, gt, sizeof(slot->gametype));
+    } else if (Q_atoi(Info_ValueForKey(info, "coop")) > 0) {
+        Q_strlcpy(slot->gametype, "coop", sizeof(slot->gametype));
+    } else if (!Q_stricmp(mod_buf, "ctf")) {
+        Q_strlcpy(slot->gametype, "ctf", sizeof(slot->gametype));
+    } else {
+        Q_strlcpy(slot->gametype, "dm", sizeof(slot->gametype));
+    }
+    slot->color = prof_compat ? ColorForStatus(status, ping) : uis.color.disabled;
 
-    m_servers.list.items[i] = slot;
+    m_servers.all_slots[i] = slot;
 
     slot->numRules = 0;
     while (slot->numRules < MAX_STATUS_RULES) {
@@ -309,12 +462,7 @@ void UI_StatusEvent(const serverStatus_t *status)
 
     slot->timestamp = timestamp;
 
-    // don't sort when manually refreshing
-    if (m_servers.pingstage)
-        m_servers.list.sort(&m_servers.list);
-
-    UpdateStatus();
-    UpdateSelection();
+    RebuildFilteredList();
 }
 
 /*
@@ -361,12 +509,15 @@ void UI_ErrorEvent(const netadr_t *from)
     slot->status = SLOT_ERROR;
     slot->address = address;
     slot->hostname = hostname;
-    slot->color = COLOR_WHITE;
+    slot->color = uis.color.disabled;
     slot->numRules = 0;
     slot->numPlayers = 0;
+    slot->ping = ping;
+    slot->profile_compatible = true;
     slot->timestamp = timestamp;
 
-    m_servers.list.items[i] = slot;
+    m_servers.all_slots[i] = slot;
+    RebuildFilteredList();
 }
 
 static menuSound_t SetRconAddress(void)
@@ -407,6 +558,7 @@ static menuSound_t PingSelected(void)
     serverslot_t *slot;
     netadr_t address;
     char *hostname;
+    int all_idx = -1;
 
     if (!m_servers.list.numItems)
         return QMS_BEEP;
@@ -416,6 +568,8 @@ static menuSound_t PingSelected(void)
     slot = m_servers.list.items[m_servers.list.curvalue];
     address = slot->address;
     hostname = slot->hostname;
+    if (!FindSlot(&address, &all_idx))
+        return QMS_BEEP;
     FreeSlot(slot);
 
     slot = UI_FormatColumns(SLOT_EXTRASIZE, hostname,
@@ -426,12 +580,12 @@ static menuSound_t PingSelected(void)
     slot->color = COLOR_WHITE;
     slot->numRules = 0;
     slot->numPlayers = 0;
+    slot->profile_compatible = true;
+    slot->is_favorite = IsAddressInAddressBook(hostname);
     slot->timestamp = com_eventTime;
 
-    m_servers.list.items[m_servers.list.curvalue] = slot;
-
-    UpdateStatus();
-    UpdateSelection();
+    m_servers.all_slots[all_idx] = slot;
+    RebuildFilteredList();
 
     CL_SendStatusRequest(&slot->address);
     return QMS_SILENT;
@@ -442,7 +596,7 @@ static void AddServer(const netadr_t *address, const char *hostname)
     netadr_t tmp;
     serverslot_t *slot;
 
-    if (m_servers.list.numItems >= MAX_STATUS_SERVERS)
+    if (m_servers.num_all >= MAX_STATUS_SERVERS)
         return;
 
     if (!address) {
@@ -479,9 +633,11 @@ static void AddServer(const netadr_t *address, const char *hostname)
     slot->color = COLOR_WHITE;
     slot->numRules = 0;
     slot->numPlayers = 0;
+    slot->profile_compatible = true;
+    slot->is_favorite = IsAddressInAddressBook(hostname);
     slot->timestamp = com_eventTime;
 
-    m_servers.list.items[m_servers.list.numItems++] = slot;
+    m_servers.all_slots[m_servers.num_all++] = slot;
 }
 
 static void ParsePlain(void *data, size_t len, size_t chunk)
@@ -546,87 +702,136 @@ static void ParseAddressBook(void)
     }
 }
 
-static void ParseMasterArgs(netadr_t *broadcast)
+static void ParseRecentServers(void)
+{
+    void *data = NULL;
+    int len = FS_LoadFileEx("recent_servers.lst", &data, FS_TYPE_REAL | FS_PATH_GAME, TAG_GENERAL);
+    if (len > 0 && data) {
+        ParsePlain(data, (size_t)len, 0);
+        FS_FreeFile(data);
+    }
+}
+
+static void ParseMasterToken(char *s, netadr_t *broadcast)
 {
     void *data;
     int len;
     void (*parse)(void *, size_t, size_t);
     size_t chunk;
-    char *s, *p;
-    int i, argc;
+    char *p;
 
-    Cmd_TokenizeString(m_servers.args, false);
+    if (!s || !*s)
+        return;
 
-    argc = Cmd_Argc();
-    if (!argc) {
-        // default action to take when no URLs are given
+    // parse binary format specifier
+    parse = ParsePlain;
+    chunk = 0;
+    if (*s == '+' || *s == '-') {
+        parse = ParseBinary;
+        chunk = strtoul(s, &p, 10);
+        if (s == p) {
+            chunk = 6;
+            s = p + 1;
+        } else {
+            if (chunk < 6)
+                goto ignore;
+            s = p;
+        }
+    }
+
+    if (!strncmp(s, "file://", 7)) {
+        len = FS_LoadFile(s + 7, &data);
+        if (len < 0)
+            return;
+        (*parse)(data, len, chunk);
+        FS_FreeFile(data);
+        return;
+    }
+
+    if (!strncmp(s, "http://", 7) || !strncmp(s, "https://", 8)) {
+#if USE_CURL
+        len = HTTP_FetchFile(s, &data);
+        if (len < 0)
+            return;
+        (*parse)(data, len, chunk);
+        HTTP_FreeFile(data);
+#else
+        Com_Printf("Can't fetch '%s', no HTTP support compiled in.\n", s);
+#endif
+        return;
+    }
+
+    if (!strncmp(s, "favorites://", 12)) {
         ParseAddressBook();
+        return;
+    }
+
+    if (!strncmp(s, "recent://", 9)) {
+        ParseRecentServers();
+        return;
+    }
+
+    if (!strncmp(s, "broadcast://", 12)) {
         broadcast->type = NA_BROADCAST;
         broadcast->port = BigShort(PORT_SERVER);
         return;
     }
 
-    for (i = 0; i < argc; i++) {
-        s = Cmd_Argv(i);
-        if (!*s)
-            continue;
-
-        // parse binary format specifier
-        parse = ParsePlain;
-        chunk = 0;
-        if (*s == '+' || *s == '-') {
-            parse = ParseBinary;
-            chunk = strtoul(s, &p, 10);
-            if (s == p) {
-                chunk = 6;
-                s = p + 1;
-            } else {
-                if (chunk < 6)
-                    goto ignore;
-                s = p;
-            }
-        }
-
-        if (!strncmp(s, "file://", 7)) {
-            len = FS_LoadFile(s + 7, &data);
-            if (len < 0)
-                continue;
-            (*parse)(data, len, chunk);
-            FS_FreeFile(data);
-            continue;
-        }
-
-        if (!strncmp(s, "http://", 7) || !strncmp(s, "https://", 8)) {
-#if USE_CURL
-            len = HTTP_FetchFile(s, &data);
-            if (len < 0)
-                continue;
-            (*parse)(data, len, chunk);
-            HTTP_FreeFile(data);
-#else
-            Com_Printf("Can't fetch '%s', no HTTP support compiled in.\n", s);
-#endif
-            continue;
-        }
-
-        if (!strncmp(s, "favorites://", 12)) {
-            ParseAddressBook();
-            continue;
-        }
-
-        if (!strncmp(s, "broadcast://", 12)) {
-            broadcast->type = NA_BROADCAST;
-            broadcast->port = BigShort(PORT_SERVER);
-            continue;
-        }
-
-        if (!strncmp(s, "quake2://", 9)) {
-            AddServer(NULL, s + 9);
-            continue;
-        }
+    if (!strncmp(s, "quake2://", 9)) {
+        AddServer(NULL, s + 9);
+        return;
+    }
 
 ignore:
-        Com_Printf("Ignoring invalid master URL: %s\n", s);
+    Com_Printf("Ignoring invalid master URL: %s\n", s);
+}
+
+static void ParseMasterArgs(netadr_t *broadcast)
+{
+    char expanded[MAX_STRING_CHARS];
+    char *tokens[32];
+    int ntokens = 0;
+
+    expanded[0] = '\0';
+    Cmd_TokenizeString(m_servers.args, false);
+
+    int argc = Cmd_Argc();
+    if (!argc) {
+        // default action to take when no URLs are given
+        ParseAddressBook();
+        ParseRecentServers();
+        broadcast->type = NA_BROADCAST;
+        broadcast->port = BigShort(PORT_SERVER);
+        return;
+    }
+
+    // Expand masters:// cleanly into the archived multi-master cvar ui_masters.
+    for (int i = 0; i < argc; i++) {
+        const char *arg = Cmd_Argv(i);
+        if (!arg || !*arg)
+            continue;
+        if (!strncmp(arg, "masters://", 10)) {
+            if (ui_masters && ui_masters->string[0]) {
+                if (expanded[0])
+                    Q_strlcat(expanded, " ", sizeof(expanded));
+                Q_strlcat(expanded, ui_masters->string, sizeof(expanded));
+            }
+        } else {
+            if (expanded[0])
+                Q_strlcat(expanded, " ", sizeof(expanded));
+            Q_strlcat(expanded, arg, sizeof(expanded));
+        }
+    }
+
+    Cmd_TokenizeString(expanded, false);
+    argc = Cmd_Argc();
+    for (int i = 0; i < argc && ntokens < (int)q_countof(tokens); i++) {
+        tokens[ntokens++] = UI_CopyString(Cmd_Argv(i));
+    }
+
+    for (int i = 0; i < ntokens; i++) {
+        ParseMasterToken(tokens[i], broadcast);
+        Z_Free(tokens[i]);
     }
 }
 
@@ -635,13 +840,14 @@ static void ClearServers(void)
     serverslot_t *slot;
     int i;
 
-    for (i = 0; i < m_servers.list.numItems; i++) {
-        slot = m_servers.list.items[i];
-        m_servers.list.items[i] = NULL;
+    for (i = 0; i < m_servers.num_all; i++) {
+        slot = m_servers.all_slots[i];
+        m_servers.all_slots[i] = NULL;
         Z_Free(slot->hostname);
         FreeSlot(slot);
     }
 
+    m_servers.num_all = 0;
     m_servers.list.numItems = 0;
     m_servers.list.curvalue = -1;
     m_servers.list.prestep = 0;
@@ -650,6 +856,84 @@ static void ClearServers(void)
     m_servers.players.items = NULL;
     m_servers.players.numItems = 0;
     m_servers.pingstage = 0;
+}
+
+static bool SlotMatchesFilters(const serverslot_t *slot)
+{
+    if (!slot)
+        return false;
+
+    if (slot->status == SLOT_VALID) {
+        if (m_servers.hide_empty && slot->numPlayers <= 0)
+            return false;
+        if (m_servers.hide_full && slot->maxclients > 0 && slot->numPlayers >= slot->maxclients)
+            return false;
+        if (m_servers.hide_restricted && (slot->anticheat >= 2 || slot->needpass >= 1 || slot->nofake))
+            return false;
+        if (m_servers.profile_only && !slot->profile_compatible)
+            return false;
+        if (m_servers.max_ping > 0 && (int)slot->ping > m_servers.max_ping)
+            return false;
+    }
+
+    if (m_servers.filter[0]) {
+        const char *host = UI_GetColumn((char *)slot->name, COL_NAME);
+        bool match = (host && Q_stristr(host, m_servers.filter)) ||
+                     (slot->hostname && Q_stristr(slot->hostname, m_servers.filter)) ||
+                     (slot->mod[0] && Q_stristr(slot->mod, m_servers.filter)) ||
+                     (slot->map[0] && Q_stristr(slot->map, m_servers.filter)) ||
+                     (slot->gametype[0] && Q_stristr(slot->gametype, m_servers.filter));
+        if (!match)
+            return false;
+    }
+
+    return true;
+}
+
+static void RebuildFilteredList(void)
+{
+    netadr_t prev_adr = { 0 };
+    bool had_sel = false;
+
+    if (m_servers.list.curvalue >= 0 && m_servers.list.curvalue < m_servers.list.numItems) {
+        serverslot_t *cur = m_servers.list.items[m_servers.list.curvalue];
+        if (cur) {
+            prev_adr = cur->address;
+            had_sel = true;
+        }
+    }
+
+    m_servers.list.numItems = 0;
+    for (int i = 0; i < m_servers.num_all; i++) {
+        serverslot_t *slot = m_servers.all_slots[i];
+        if (SlotMatchesFilters(slot)) {
+            m_servers.names[m_servers.list.numItems++] = slot;
+        }
+    }
+
+    if (m_servers.list.numItems > 0 && m_servers.list.sort) {
+        m_servers.list.sort(&m_servers.list);
+    }
+
+    int new_sel = -1;
+    if (had_sel) {
+        for (int i = 0; i < m_servers.list.numItems; i++) {
+            serverslot_t *slot = m_servers.list.items[i];
+            if (NET_IsEqualAdr(&prev_adr, &slot->address)) {
+                new_sel = i;
+                break;
+            }
+        }
+    }
+    if (new_sel < 0 && m_servers.list.numItems > 0)
+        new_sel = 0;
+
+    m_servers.list.curvalue = new_sel;
+    if (m_servers.list.prestep > m_servers.list.numItems)
+        m_servers.list.prestep = 0;
+
+    UpdateStatus();
+    UpdateSelection();
 }
 
 static void FinishPingStage(void)
@@ -700,8 +984,8 @@ void UI_Frame(int msec)
     m_servers.pingextra -= m_servers.pingtime;
 
     // send out next status packet
-    while (m_servers.pingindex < m_servers.list.numItems) {
-        slot = m_servers.list.items[m_servers.pingindex++];
+    while (m_servers.pingindex < m_servers.num_all) {
+        slot = m_servers.all_slots[m_servers.pingindex++];
         if (slot->status > SLOT_PENDING)
             continue;
         slot->status = SLOT_PENDING;
@@ -710,7 +994,7 @@ void UI_Frame(int msec)
         break;
     }
 
-    if (m_servers.pingindex == m_servers.list.numItems) {
+    if (m_servers.pingindex == m_servers.num_all) {
         m_servers.pingindex = 0;
         if (--m_servers.pingstage == 0)
             FinishPingStage();
@@ -730,12 +1014,13 @@ static void PingServers(void)
 
     // update status string now, because fetching and
     // resolving will take some time
-    m_servers.status_c = "Resolving servers, please wait...";
+    Q_strlcpy(m_servers.status_c, "Resolving servers, please wait...", sizeof(m_servers.status_c));
     SCR_UpdateScreen();
 
     // fetch and resolve servers
     memset(&broadcast, 0, sizeof(broadcast));
     ParseMasterArgs(&broadcast);
+    RebuildFilteredList();
 
     m_servers.timestamp = Sys_Milliseconds();
 
@@ -743,7 +1028,7 @@ static void PingServers(void)
     if (broadcast.type)
         CL_SendStatusRequest(&broadcast);
 
-    if (!m_servers.list.numItems) {
+    if (!m_servers.num_all) {
         FinishPingStage();
         return;
     }
@@ -974,11 +1259,133 @@ static void Size(menuFrameWork_t *self)
 
 static menuSound_t Keydown(menuFrameWork_t *self, int key)
 {
+    if (m_servers.direct_active) {
+        if (key == K_ESCAPE) {
+            m_servers.direct_active = false;
+            UpdateSelection();
+            return QMS_OUT;
+        }
+        if (key == K_ENTER || key == K_KP_ENTER) {
+            m_servers.direct_active = false;
+            if (m_servers.direct_addr[0]) {
+                Cbuf_AddText(&cmd_buffer, va("forcemenuoff; connect \"%s\"\n", m_servers.direct_addr));
+                return QMS_IN;
+            }
+            UpdateSelection();
+            return QMS_OUT;
+        }
+        if (key == K_BACKSPACE) {
+            size_t len = strlen(m_servers.direct_addr);
+            if (len > 0) {
+                m_servers.direct_addr[len - 1] = '\0';
+                UpdateSelection();
+            }
+            return QMS_MOVE;
+        }
+        if (key >= 33 && key < 127) {
+            size_t len = strlen(m_servers.direct_addr);
+            if (len + 1 < sizeof(m_servers.direct_addr)) {
+                m_servers.direct_addr[len] = (char)key;
+                m_servers.direct_addr[len + 1] = '\0';
+                UpdateSelection();
+            }
+            return QMS_MOVE;
+        }
+        return QMS_SILENT;
+    }
+
+    if (m_servers.filter_active) {
+        if (key == K_ESCAPE) {
+            m_servers.filter[0] = '\0';
+            m_servers.filter_active = false;
+            RebuildFilteredList();
+            return QMS_OUT;
+        }
+        if (key == K_ENTER || key == K_KP_ENTER) {
+            m_servers.filter_active = false;
+            UpdateSelection();
+            return QMS_IN;
+        }
+        if (key == K_BACKSPACE) {
+            size_t len = strlen(m_servers.filter);
+            if (len > 0) {
+                m_servers.filter[len - 1] = '\0';
+                RebuildFilteredList();
+            }
+            return QMS_MOVE;
+        }
+        if (key >= 32 && key < 127) {
+            size_t len = strlen(m_servers.filter);
+            if (len + 1 < sizeof(m_servers.filter)) {
+                m_servers.filter[len] = (char)key;
+                m_servers.filter[len + 1] = '\0';
+                RebuildFilteredList();
+            }
+            return QMS_MOVE;
+        }
+        return QMS_SILENT;
+    }
+
     // ignore autorepeats
     if (Key_IsDown(key) > 1)
         return QMS_NOTHANDLED;
 
     switch (key) {
+    case '/':
+        m_servers.filter_active = true;
+        UpdateSelection();
+        return QMS_MOVE;
+
+    case 'g':
+    case 'G':
+        m_servers.direct_active = true;
+        UpdateSelection();
+        return QMS_MOVE;
+
+    case 'e':
+    case 'E':
+        m_servers.hide_empty = !m_servers.hide_empty;
+        RebuildFilteredList();
+        return QMS_MOVE;
+
+    case 'u':
+    case 'U':
+        m_servers.hide_full = !m_servers.hide_full;
+        RebuildFilteredList();
+        return QMS_MOVE;
+
+    case 'a':
+    case 'A':
+        m_servers.hide_restricted = !m_servers.hide_restricted;
+        RebuildFilteredList();
+        return QMS_MOVE;
+
+    case 'm':
+    case 'M':
+        m_servers.profile_only = !m_servers.profile_only;
+        RebuildFilteredList();
+        return QMS_MOVE;
+
+    case 'p':
+    case 'P':
+        if (m_servers.max_ping == 0) m_servers.max_ping = 50;
+        else if (m_servers.max_ping == 50) m_servers.max_ping = 100;
+        else if (m_servers.max_ping == 100) m_servers.max_ping = 150;
+        else if (m_servers.max_ping == 150) m_servers.max_ping = 250;
+        else m_servers.max_ping = 0;
+        RebuildFilteredList();
+        return QMS_MOVE;
+
+    case 'f':
+    case 'F':
+        if (m_servers.list.numItems && m_servers.list.curvalue >= 0) {
+            serverslot_t *slot = m_servers.list.items[m_servers.list.curvalue];
+            slot->is_favorite = ToggleAddressFavorite(slot->hostname);
+            UpdateSelection();
+            return QMS_IN;
+        }
+        return QMS_BEEP;
+
     case 'r':
         if (Key_IsDown(K_CTRL))
             return SetRconAddress();
@@ -996,6 +1403,10 @@ static menuSound_t Keydown(menuFrameWork_t *self, int key)
         }
         return PingSelected();
 
+    case K_F5:
+        PingServers();
+        return QMS_SILENT;
+
     case K_BACKSPACE:
         if (m_servers.pingstage) {
             FinishPingStage();
@@ -1012,15 +1423,15 @@ static void DrawStatus(void)
 {
     int w;
 
-    if (m_servers.pingstage == PING_STAGES && m_servers.list.numItems > 0)
-        w = m_servers.pingindex * uis.width / m_servers.list.numItems;
+    if (m_servers.pingstage == PING_STAGES && m_servers.num_all > 0)
+        w = m_servers.pingindex * uis.width / m_servers.num_all;
     else
         w = uis.width;
 
     R_DrawFill8(0, uis.height - CONCHAR_HEIGHT, w, CONCHAR_HEIGHT, 4);
     R_DrawFill8(w, uis.height - CONCHAR_HEIGHT, uis.width - w, CONCHAR_HEIGHT, 0);
 
-    if (m_servers.status_c)
+    if (m_servers.status_c[0])
         UI_DrawString(uis.width / 2, uis.height - CONCHAR_HEIGHT, UI_CENTER, COLOR_WHITE, m_servers.status_c);
 
     if (uis.width < 800)
@@ -1080,9 +1491,10 @@ void M_Menu_Servers(void)
 {
     ui_sortservers = Cvar_Get("ui_sortservers", "0", 0);
     ui_sortservers->changed = ui_sortservers_changed;
-    ui_colorservers = Cvar_Get("ui_colorservers", "0", 0);
+    ui_colorservers = Cvar_Get("ui_colorservers", "1", CVAR_ARCHIVE);
     ui_colorservers->changed = ui_colorservers_changed;
     ui_pingrate = Cvar_Get("ui_pingrate", "0", 0);
+    ui_masters = Cvar_Get("ui_masters", "+http://q2servers.com/?raw=2", CVAR_ARCHIVE);
 
     m_servers.menu.name     = "servers";
     m_servers.menu.title    = "Server Browser";

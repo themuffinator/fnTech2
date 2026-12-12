@@ -3784,6 +3784,8 @@ void FS_Restart(bool total)
 
     setup_game_paths();
 
+    Loc_ReloadFile();
+
     SV_RestartFilesystem();
 
     MapDB_Init();
@@ -3892,19 +3894,281 @@ void FS_AddConfigFiles(bool init)
     Com_AddConfigFile(COM_POSTEXEC_CFG, FS_TYPE_REAL);
 }
 
+static bool fs_mod_dir_is_reserved(const char *name)
+{
+    static const char *const reserved[] = {
+        "rerelease", "docs", "manual", "redist", "_commonredist",
+        "saves", "save", "screenshots", "scrnshot", "demos", "configs",
+        "logs", "cache", "navcache", "bots", "bin"
+    };
+    const char *base = FS_BaseGame();
+
+    if (!name || !name[0])
+        return false;
+    for (size_t i = 0; i < q_countof(reserved); i++) {
+        if (!Q_stricmp(name, reserved[i]))
+            return true;
+    }
+    if (Q_stricmp(base, "id1") && !Q_stricmp(name, "id1"))
+        return true;
+    if (Q_stricmp(base, "baseq2") && !Q_stricmp(name, "baseq2"))
+        return true;
+    return false;
+}
+
+static bool fs_dir_contains_file(const char *dir, const char *filename)
+{
+    char path[MAX_OSPATH];
+    if (!dir || !dir[0] || !filename || !filename[0])
+        return false;
+    if (Q_concat(path, sizeof(path), dir, PATH_SEP_STRING, filename) >= sizeof(path))
+        return false;
+    return os_access(path, F_OK) == 0;
+}
+
+bool FS_ValidateModDirectory(const char *mod_name, char *reason, size_t reason_size)
+{
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+
+    if (reason && reason_size)
+        reason[0] = '\0';
+
+    if (!mod_name || !mod_name[0] || !Q_stricmp(mod_name, FS_BaseGame()))
+        return true;
+
+    if (profile && !profile->supports_mods) {
+        if (reason && reason_size) {
+            Q_snprintf(reason, reason_size,
+                       "Profile '%s' does not support switching to custom mod directories.",
+                       profile->key ? profile->key : "active");
+        }
+        return false;
+    }
+
+    if (!COM_IsPath(mod_name)) {
+        if (reason && reason_size)
+            Q_snprintf(reason, reason_size, "Mod directory name must contain [A-Za-z0-9_-] only.");
+        return false;
+    }
+
+    if (fs_mod_dir_is_reserved(mod_name)) {
+        if (reason && reason_size) {
+            Q_snprintf(reason, reason_size,
+                       "'%s' is a reserved or foreign-profile directory and cannot be loaded as a mod.",
+                       mod_name);
+        }
+        return false;
+    }
+
+    // Reject foreign-profile archive markers (for example Q2Game.kpf inside a non-q2re profile).
+    if (profile && profile->id != FNTECH2_PROFILE_Q2RE && sys_basedir && sys_basedir->string[0]) {
+        char mod_root[MAX_OSPATH];
+        if (Q_concat(mod_root, sizeof(mod_root), sys_basedir->string, PATH_SEP_STRING, mod_name) < sizeof(mod_root)) {
+            if (fs_dir_contains_file(mod_root, "Q2Game.kpf")) {
+                if (reason && reason_size) {
+                    Q_snprintf(reason, reason_size,
+                               "'%s' contains Quake II Rerelease data (Q2Game.kpf), which cannot be loaded under profile '%s'.",
+                               mod_name, profile->key ? profile->key : "active");
+                }
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+static const char *fs_mod_friendly_title(const char *dir)
+{
+    if (!Q_stricmp(dir, "xatrix"))   return "The Reckoning (xatrix)";
+    if (!Q_stricmp(dir, "rogue"))    return Com_GameIsQ1() ? "Dissolution of Eternity (rogue)" : "Ground Zero (rogue)";
+    if (!Q_stricmp(dir, "ctf"))      return "Threewave CTF (ctf)";
+    if (!Q_stricmp(dir, "zaero"))    return "Zaero (zaero)";
+    if (!Q_stricmp(dir, "oblivion")) return "Oblivion (oblivion)";
+    if (!Q_stricmp(dir, "arena"))    return "Rocket Arena 2 (arena)";
+    if (!Q_stricmp(dir, "lithium"))  return "Lithium II (lithium)";
+    if (!Q_stricmp(dir, "opentdm"))  return "OpenTDM (opentdm)";
+    if (!Q_stricmp(dir, "tourney"))  return "OSP Tourney (tourney)";
+    if (!Q_stricmp(dir, "lazarus"))  return "Lazarus (lazarus)";
+    if (!Q_stricmp(dir, "3tctf"))    return "Three Team CTF (3tctf)";
+    if (!Q_stricmp(dir, "action"))   return "Action Quake 2 (action)";
+    if (!Q_stricmp(dir, "dday"))     return "D-Day: Normandy (dday)";
+    if (!Q_stricmp(dir, "pball"))    return "Paintball 2 (pball)";
+    if (!Q_stricmp(dir, "hipnotic")) return "Scourge of Armagon (hipnotic)";
+    return dir;
+}
+
+static void fs_inspect_mod_root(const char *root, const char *mod_name,
+                                bool *has_content, fs_mod_info_t *info)
+{
+    char mod_dir[MAX_OSPATH];
+    if (!root || !root[0])
+        return;
+    if (Q_concat(mod_dir, sizeof(mod_dir), root, PATH_SEP_STRING, mod_name) >= sizeof(mod_dir))
+        return;
+
+    // Check common mod indicators (archives, maps dir, mapdb.json, progs.dat, or native libraries).
+    if (fs_dir_contains_file(mod_dir, "mapdb.json") ||
+        fs_dir_contains_file(mod_dir, "progs.dat") ||
+        fs_dir_contains_file(mod_dir, "maps")) {
+        *has_content = true;
+    }
+
+    listfiles_t list = {
+        .flags = 0,
+        .filter = ".pak;.pkz;.pk3;.kpf;.dll;.so;.dylib",
+        .baselen = strlen(mod_dir) + 1,
+    };
+    Sys_ListFiles_r(&list, mod_dir, 0);
+
+    for (int i = 0; i < list.count; i++) {
+        char *f = list.files[i];
+        *has_content = true;
+        const char *ext = COM_FileExtension(f);
+        if (!Q_stricmp(ext, ".dll") || !Q_stricmp(ext, ".so") || !Q_stricmp(ext, ".dylib")) {
+            char lib_path[MAX_OSPATH];
+            if (Q_concat(lib_path, sizeof(lib_path), mod_dir, PATH_SEP_STRING, f) < sizeof(lib_path)) {
+                fntech2_binary_arch_t arch = Com_ProbeBinaryArchitecture(lib_path);
+                if (arch != FNTECH2_ARCH_UNKNOWN) {
+                    if (!info->has_native_lib || Com_BinaryArchMatchesHost(arch, CPUSTRING)) {
+                        info->has_native_lib = true;
+                        info->lib_arch = arch;
+                        info->arch_compatible = Com_BinaryArchMatchesHost(arch, CPUSTRING);
+                    }
+                }
+            }
+        }
+        Z_Free(f);
+    }
+    Z_Free(list.files);
+}
+
+static int fs_mod_info_cmp(const void *a, const void *b)
+{
+    const fs_mod_info_t *ma = (const fs_mod_info_t *)a;
+    const fs_mod_info_t *mb = (const fs_mod_info_t *)b;
+    if (ma->is_base != mb->is_base)
+        return ma->is_base ? -1 : 1;
+    return Q_stricmp(ma->dir, mb->dir);
+}
+
+int FS_ListMods(fs_mod_info_t **out_mods)
+{
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    const char *roots[2] = {
+        sys_basedir ? sys_basedir->string : "",
+        sys_homedir ? sys_homedir->string : ""
+    };
+    fs_mod_info_t *mods = NULL;
+    int count = 0;
+    int cap = 16;
+
+    if (!out_mods)
+        return 0;
+    *out_mods = NULL;
+
+    mods = Z_TagMallocz(sizeof(*mods) * (size_t)cap, TAG_FILESYSTEM);
+
+    // Entry 0: active profile's base game.
+    mods[0].is_base = true;
+    mods[0].arch_compatible = true;
+    Q_snprintf(mods[0].title, sizeof(mods[0].title), "%s (Base Game)",
+               (profile && profile->title) ? profile->title : FS_BaseGame());
+    Q_strlcpy(mods[0].arch_note, "base", sizeof(mods[0].arch_note));
+    count = 1;
+
+    if (profile && !profile->supports_mods) {
+        *out_mods = mods;
+        return count;
+    }
+
+    for (int r = 0; r < 2; r++) {
+        if (!roots[r] || !roots[r][0])
+            continue;
+        if (r == 1 && !Q_stricmp(roots[0], roots[1]))
+            continue;
+
+        listfiles_t dirs = {
+            .flags = FS_SEARCH_DIRSONLY,
+            .baselen = strlen(roots[r]) + 1,
+        };
+        Sys_ListFiles_r(&dirs, roots[r], 0);
+
+        for (int i = 0; i < dirs.count; i++) {
+            char *name = dirs.files[i];
+            if (FS_ValidateModDirectory(name, NULL, 0) && Q_stricmp(name, FS_BaseGame())) {
+                int existing = -1;
+                for (int j = 1; j < count; j++) {
+                    if (!Q_stricmp(mods[j].dir, name)) {
+                        existing = j;
+                        break;
+                    }
+                }
+                fs_mod_info_t tmp;
+                memset(&tmp, 0, sizeof(tmp));
+                if (existing >= 0) {
+                    tmp = mods[existing];
+                } else {
+                    Q_strlcpy(tmp.dir, name, sizeof(tmp.dir));
+                    Q_strlcpy(tmp.title, fs_mod_friendly_title(name), sizeof(tmp.title));
+                    tmp.arch_compatible = true;
+                }
+                bool has_content = (existing >= 0);
+                fs_inspect_mod_root(roots[r], name, &has_content, &tmp);
+                if (has_content) {
+                    if (tmp.has_native_lib) {
+                        if (tmp.arch_compatible) {
+                            Q_snprintf(tmp.arch_note, sizeof(tmp.arch_note), "%s",
+                                       Com_BinaryArchName(tmp.lib_arch));
+                        } else {
+                            Q_snprintf(tmp.arch_note, sizeof(tmp.arch_note), "needs %s",
+                                       Com_BinaryArchName(tmp.lib_arch));
+                        }
+                    } else {
+                        Q_strlcpy(tmp.arch_note, "data", sizeof(tmp.arch_note));
+                    }
+                    if (existing >= 0) {
+                        mods[existing] = tmp;
+                    } else {
+                        if (count >= cap) {
+                            cap *= 2;
+                            mods = Z_Realloc(mods, sizeof(*mods) * (size_t)cap);
+                        }
+                        mods[count++] = tmp;
+                    }
+                }
+            }
+            Z_Free(name);
+        }
+        Z_Free(dirs.files);
+    }
+
+    if (count > 2)
+        qsort(mods + 1, (size_t)(count - 1), sizeof(*mods), fs_mod_info_cmp);
+
+    *out_mods = mods;
+    return count;
+}
+
+void FS_FreeMods(fs_mod_info_t *mods)
+{
+    Z_Free(mods);
+}
+
 // this is called when local server starts up and gets it's latched variables,
 // client receives a serverdata packet, or user changes the game by hand while
 // disconnected
 static void fs_game_changed(cvar_t *self)
 {
     char *s = self->string;
+    char reason[256];
 
     // validate it
     if (*s) {
         if (!Q_stricmp(s, FS_BaseGame())) {
             Cvar_SetByVar(self, "", FROM_CODE);
-        } else if (!COM_IsPath(s)) {
-            Com_Printf("'%s' should contain characters [A-Za-z0-9_-] only.\n", self->name);
+        } else if (!FS_ValidateModDirectory(s, reason, sizeof(reason))) {
+            Com_WPrintf("Rejecting game='%s': %s\n", s, reason[0] ? reason : "invalid mod directory");
             Cvar_Reset(self);
         }
     }

@@ -106,7 +106,7 @@ static bool shader_cache_format_valid(GLenum fmt) {
 }
 
 static bool shader_cache_build_path(char *out, size_t out_size) {
-  const char *dir = (fs_gamedir && *fs_gamedir) ? fs_gamedir : NULL;
+  const char *dir = (*fs_gamedir) ? fs_gamedir : NULL;
   if (!dir) {
     cvar_t *homedir = Cvar_FindVar("homedir");
     if (homedir && homedir->string && *homedir->string)
@@ -349,7 +349,7 @@ static void shader_cache_shutdown(void) {
   gl_program_cache.dirty = false;
 }
 
-q_printf(2, 3) static void shader_printf(sizebuf_t *buf, const char *fmt, ...) {
+q_unused q_printf(2, 3) static void shader_printf(sizebuf_t *buf, const char *fmt, ...) {
   va_list ap;
   size_t len;
 

@@ -1847,7 +1847,7 @@ qhandle_t GL_R_RegisterModel(const char *name)
     model_t *model;
     byte *rawdata;
     int (*load)(model_t *, const void *, size_t);
-    int ret;
+    int ret = 0;
 
     Q_assert(name);
 

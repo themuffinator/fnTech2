@@ -189,6 +189,7 @@ extern cvar_t   *allow_download_others;
 extern cvar_t   *rcon_password;
 
 extern cvar_t   *sys_forcegamelib;
+extern cvar_t   *sys_gamelibpath;
 
 #if USE_SAVEGAMES
 extern cvar_t   *sys_allow_unsafe_savegames;

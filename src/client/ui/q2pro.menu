@@ -252,11 +252,24 @@ begin startserver
     action --align "begin game!" "forcemenuoff; if $coop == 1 then deathmatch 0 else deathmatch 1; map $_ui_nextserver force"
 end
 
+begin directconnect
+    title "Direct Connect"
+    field --width 32 --center "server address" ui_connect_addr
+    blank
+    action --align "connect!" "forcemenuoff; connect $ui_connect_addr"
+end
+
 begin multiplayer
     banner m_banner_multiplayer
+    action "browse all servers" pushmenu servers "masters://" "favorites://" "recent://" "broadcast://"
     action "browse q2servers.com" pushmenu servers "+http://q2servers.com/?raw=2"
     action "browse address book" pushmenu servers "favorites://" "file:///servers.lst" "broadcast://"
+    action "browse recent servers" pushmenu servers "recent://"
+    action "direct connect..." pushmenu directconnect
+    blank
     action "browse demos" pushmenu demos
+    action "browse maps..." pushmenu maps
+    action "mods & expansions..." pushmenu mods
     action "start server" pushmenu startserver
 end
 
@@ -277,6 +290,9 @@ begin singleplayer
 	blank
 	action --align "start level" "set _mapdb_type level; pushmenu skill_select"
 	blank
+    action "browse maps..." pushmenu maps
+    action "mods & expansions..." pushmenu mods
+    blank
     action "load game..." pushmenu loadgame
     action "save game..." pushmenu savegame
 end
@@ -334,9 +350,11 @@ end
 begin game
     background #0000ff20
     style --compact
-    action "browse q2servers.com" pushmenu servers "+http://q2servers.com/?raw=2"
+    action "browse all servers" pushmenu servers "masters://" "favorites://" "recent://" "broadcast://"
     action "browse address book" pushmenu servers "favorites://" "file:///servers.lst" "broadcast://"
     action "browse demos" pushmenu demos
+    action "browse maps..." pushmenu maps
+    action "mods & expansions..." pushmenu mods
     action "single player" pushmenu singleplayer
     action "options" pushmenu options
     action "disconnect" disconnect

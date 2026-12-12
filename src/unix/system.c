@@ -38,6 +38,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <limits.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 #if USE_MEMORY_TRACES && HAVE_BACKTRACE
 #include <execinfo.h>
@@ -85,6 +89,91 @@ bool Sys_IsMainThread(void)
 
 bool Sys_IsHeadlessSession(void)
 {
+    return false;
+}
+
+bool Sys_GetExecutableDir(char *out, size_t size)
+{
+    if (!out || size == 0)
+        return false;
+    out[0] = '\0';
+
+    char raw[PATH_MAX];
+    char resolved[PATH_MAX];
+    const char *exe_path = NULL;
+
+#if defined(__APPLE__)
+    uint32_t raw_size = (uint32_t)sizeof(raw);
+    if (_NSGetExecutablePath(raw, &raw_size) != 0)
+        return false;
+    if (realpath(raw, resolved))
+        exe_path = resolved;
+    else
+        exe_path = raw;
+#else
+    ssize_t len = readlink("/proc/self/exe", raw, sizeof(raw) - 1);
+#if defined(__FreeBSD__)
+    if (len <= 0)
+        len = readlink("/proc/curproc/file", raw, sizeof(raw) - 1);
+#endif
+    if (len <= 0)
+        return false;
+    raw[len] = '\0';
+    if (realpath(raw, resolved))
+        exe_path = resolved;
+    else
+        exe_path = raw;
+#endif
+
+    if (Q_strlcpy(out, exe_path, size) >= size) {
+        out[0] = '\0';
+        return false;
+    }
+
+    char *slash = strrchr(out, '/');
+    if (!slash) {
+        out[0] = '\0';
+        return false;
+    }
+    if (slash == out)
+        out[1] = '\0';
+    else
+        *slash = '\0';
+    return true;
+}
+
+static bool env_flag_enabled(const char *name)
+{
+    const char *val = getenv(name);
+    if (!val || !val[0])
+        return false;
+    return !strcmp(val, "1") || !Q_stricmp(val, "true") || !Q_stricmp(val, "yes");
+}
+
+bool Sys_IsSteamDeck(void)
+{
+    if (env_flag_enabled("SteamDeck") || env_flag_enabled("STEAM_GAMEPADUI"))
+        return true;
+
+    const char *gamescope = getenv("GAMESCOPE_WAYLAND_DISPLAY");
+    if (gamescope && gamescope[0])
+        return true;
+    gamescope = getenv("GAMESCOPE_XWAYLAND_DISPLAY");
+    if (gamescope && gamescope[0])
+        return true;
+
+#if defined(__linux__)
+    FILE *fp = fopen("/sys/devices/virtual/dmi/id/product_name", "r");
+    if (fp) {
+        char buf[64];
+        size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+        fclose(fp);
+        buf[n] = '\0';
+        if (strstr(buf, "Jupiter") || strstr(buf, "Galileo"))
+            return true;
+    }
+#endif
+
     return false;
 }
 
@@ -243,6 +332,9 @@ void Sys_Init(void)
 
     sys_homedir = Cvar_Get("homedir", homedir, CVAR_NOSET);
     sys_libdir = Cvar_Get("libdir", LIBDIR, CVAR_NOSET);
+
+    if (Sys_IsSteamDeck())
+        Com_DPrintf("Steam Deck / Gamescope session detected.\n");
 
     tty_init_input();
 }
@@ -490,46 +582,64 @@ STEAM INSTALL
 ========================================================================
 */
 
-static char* home_expand(const char *dir)
+static bool check_steam_dir_candidate(const char *candidate, char *out_dir, size_t out_dir_length)
 {
-    char *s = getenv("HOME");
-    if (!s) return NULL;
-    return strdup(va("%s/%s", s, dir));
+    if (!candidate || !candidate[0])
+        return false;
+
+    Com_DPrintf("Looking for Steam in %s\n", candidate);
+
+    Q_STATBUF st;
+    if (os_stat(candidate, &st) == -1)
+        return false;
+
+    if (!Q_ISDIR(st.st_mode))
+        return false;
+
+    Q_strlcpy(out_dir, candidate, out_dir_length);
+    return true;
 }
 
 bool Steam_GetInstallationPath(char *out_dir, size_t out_dir_length)
 {
-    bool result = false;
+    if (!out_dir || out_dir_length == 0)
+        return false;
 
-    char* check_paths[] = 
-    {
-        // FIXME: What should have precedence? I don't know!
-        home_expand(".var/app/com.valvesoftware.Steam/data/Steam"), // FlatPak install
-        home_expand(".steam/root"), // local installation
+    static const char *const env_vars[] = {
+        "STEAM_DIR",
+        "STEAM_HOME",
     };
-
-    for(int i = 0; i < q_countof(check_paths); i++)
-    {
-        Com_DPrintf("Looking for Steam in %s\n", check_paths[i]);
-
-        Q_STATBUF st;
-
-        if (os_stat(check_paths[i], &st) == -1)
-            continue;
-
-        if (Q_ISDIR(st.st_mode))
-        {
-            Q_strlcpy(out_dir, check_paths[i], out_dir_length);
-            result = true;
-            goto cleanup;
-        }
+    for (size_t i = 0; i < q_countof(env_vars); i++) {
+        const char *env_path = getenv(env_vars[i]);
+        if (check_steam_dir_candidate(env_path, out_dir, out_dir_length))
+            return true;
     }
 
-cleanup:
-    for(int i = 0; i < q_countof(check_paths); i++)
-        free(check_paths[i]);
+    const char *home = getenv("HOME");
+    if (!home || !home[0])
+        return false;
 
-    return result;
+    static const char *const rel_paths[] = {
+#if defined(__APPLE__)
+        "Library/Application Support/Steam",
+#else
+        ".local/share/Steam",                              // Steam Deck & modern Linux native Steam
+        ".steam/steam",                                    // classic native Steam symlink
+        ".steam/root",                                     // legacy Steam root symlink
+        ".var/app/com.valvesoftware.Steam/data/Steam",     // Flatpak Steam
+        "snap/steam/common/.local/share/Steam",            // Snap Steam
+#endif
+    };
+
+    char candidate[MAX_OSPATH];
+    for (size_t i = 0; i < q_countof(rel_paths); i++) {
+        if (Q_snprintf(candidate, sizeof(candidate), "%s/%s", home, rel_paths[i]) >= sizeof(candidate))
+            continue;
+        if (check_steam_dir_candidate(candidate, out_dir, out_dir_length))
+            return true;
+    }
+
+    return false;
 }
 
 /*

@@ -62,3 +62,5 @@ directory, fnTech2 prefers it over Steam/GOG/Xbox auto-discovery.
 - Type `gameList` to check available profiles and active selection.
 - Type `version` to see the running fnTech2 build string.
 - Settings are stored in `fntech2config.cfg` inside your `homedir`.
+- Switching from Steam KEX, Yamagi Quake II, or Q2PRO? See the
+  [Migration Guide](MIGRATION.md).

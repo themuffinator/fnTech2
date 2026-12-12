@@ -56,6 +56,18 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME "VK_KHR_portability_subset"
 #endif
 
+#ifndef VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME
+#define VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME "VK_KHR_get_physical_device_properties2"
+#endif
+
+#ifndef VK_KHR_MULTIVIEW_EXTENSION_NAME
+#define VK_KHR_MULTIVIEW_EXTENSION_NAME "VK_KHR_multiview"
+#endif
+
+#ifndef VK_KHR_MAINTENANCE2_EXTENSION_NAME
+#define VK_KHR_MAINTENANCE2_EXTENSION_NAME "VK_KHR_maintenance2"
+#endif
+
 #ifndef VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR
 #define VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR ((VkInstanceCreateFlags)0x00000001)
 #endif
@@ -813,6 +825,15 @@ static bool VK_CollectInstanceExtensions(const VkExtensionProperties *exts, uint
         create_flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     }
 
+    // VK_KHR_portability_subset on Vulkan 1.0 (e.g. MoltenVK on macOS) depends
+    // on VK_KHR_get_physical_device_properties2 at instance creation time.
+    if (VK_InstanceHasExtension(exts, ext_count, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME)) {
+        if (!VK_AddInstanceExtension(extensions, capacity, &enabled_count,
+                                     VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME)) {
+            return false;
+        }
+    }
+
     *out_count = enabled_count;
     *out_flags = create_flags;
     return true;
@@ -878,7 +899,7 @@ static bool VK_CreateInstance(void)
         return VK_Check(result, "vkEnumerateInstanceExtensionProperties");
     }
 
-    const char *extensions[8];
+    const char *extensions[16];
     uint32_t enabled_ext_count = 0;
     VkInstanceCreateFlags create_flags = 0;
     bool have_extensions = VK_CollectInstanceExtensions(exts, ext_count, extensions,
@@ -1241,7 +1262,7 @@ static bool VK_CreateDevice(void)
         .pQueuePriorities = &queue_priority,
     };
 
-    const char *extensions[4] = {
+    const char *extensions[12] = {
         VK_KHR_SWAPCHAIN_EXTENSION_NAME,
     };
     uint32_t enabled_ext_count = 1;
@@ -1257,7 +1278,15 @@ static bool VK_CreateDevice(void)
     const bool has_depth_stencil_resolve = VK_DeviceHasExtension(
         vk_state.ctx.physical_device,
         VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME);
-    if (has_renderpass2 && has_depth_stencil_resolve) {
+    const bool has_multiview = VK_DeviceHasExtension(
+        vk_state.ctx.physical_device,
+        VK_KHR_MULTIVIEW_EXTENSION_NAME);
+    const bool has_maintenance2 = VK_DeviceHasExtension(
+        vk_state.ctx.physical_device,
+        VK_KHR_MAINTENANCE2_EXTENSION_NAME);
+    if (has_renderpass2 && has_depth_stencil_resolve && has_multiview && has_maintenance2) {
+        extensions[enabled_ext_count++] = VK_KHR_MULTIVIEW_EXTENSION_NAME;
+        extensions[enabled_ext_count++] = VK_KHR_MAINTENANCE2_EXTENSION_NAME;
         extensions[enabled_ext_count++] = VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME;
         extensions[enabled_ext_count++] = VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME;
         vk_state.ctx.depth_stencil_resolve_supported = true;
@@ -1325,7 +1354,7 @@ static bool VK_CreateDevice(void)
 
 static bool VK_BuildPipelineCachePath(char *out, size_t out_size)
 {
-    const char *dir = fs_gamedir && *fs_gamedir ? fs_gamedir : NULL;
+    const char *dir = (*fs_gamedir) ? fs_gamedir : NULL;
     if (!dir) {
         cvar_t *homedir = Cvar_FindVar("homedir");
         if (homedir && homedir->string && *homedir->string) {
@@ -5829,8 +5858,30 @@ static bool VK_R_Init(bool total)
     }
 
     if (!total) {
-        vk_state.swapchain_dirty = true;
-        return vk_state.initialized;
+        if (!vk_state.initialized) {
+            return false;
+        }
+        if (vk_state.media_shutdown) {
+            vk_context_t *ctx = &vk_state.ctx;
+            VK_InitPalette();
+            if (!VK_Shadow_Init(ctx) ||
+                !VK_UI_Init(ctx) ||
+                !VK_PostProcess_Init(ctx) ||
+                !VK_World_Init(ctx) ||
+                !VK_Entity_Init(ctx) ||
+                !VK_Debug_Init(ctx)) {
+                Com_EPrintf("VK_R_Init(false): failed to reinitialize Vulkan media subsystems\n");
+                return false;
+            }
+            vk_state.media_shutdown = false;
+            vk_state.swapchain_dirty = true;
+            if (!VK_RecreateSwapchain(r_config.width, r_config.height)) {
+                vk_state.swapchain_dirty = true;
+            }
+        } else {
+            vk_state.swapchain_dirty = true;
+        }
+        return true;
     }
 
     if (total && !vk_state.initialized) {
@@ -5971,6 +6022,26 @@ static void VK_R_Shutdown(bool total)
     }
 
     if (!total) {
+        vk_context_t *ctx = &vk_state.ctx;
+        if (!vk_state.media_shutdown) {
+            if (ctx->device) {
+                vkDeviceWaitIdle(ctx->device);
+            }
+            VK_Shadow_Shutdown(ctx);
+            VK_Debug_Shutdown(ctx);
+            VK_Entity_Shutdown(ctx);
+            VK_PostProcess_Shutdown(ctx);
+            VK_World_Shutdown(ctx);
+            VK_UI_Shutdown(ctx);
+            VK_Screenshot_DestroyBuffer();
+            vk_screenshot_armed = false;
+            vk_screenshot_pending = false;
+            VK_DestroySwapchain(ctx);
+            if (vk_shadow_frontend) {
+                ShadowFrontend_Reset(vk_shadow_frontend);
+            }
+            vk_state.media_shutdown = true;
+        }
         vk_state.swapchain_dirty = true;
         return;
     }
@@ -5982,7 +6053,10 @@ static void VK_R_Shutdown(bool total)
     if (vk_state.ctx.device) {
         vkDeviceWaitIdle(vk_state.ctx.device);
     }
-    VK_Shadow_Shutdown(&vk_state.ctx);
+    if (!vk_state.media_shutdown) {
+        VK_Shadow_Shutdown(&vk_state.ctx);
+    }
+    vk_state.media_shutdown = false;
     VK_UnregisterVSyncCvars();
     VK_UnregisterMultisampleCvars();
     if (vk_clearcolor && vk_clearcolor->changed == VK_ClearColorChanged)

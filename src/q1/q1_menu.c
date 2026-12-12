@@ -89,7 +89,7 @@ static const struct { const char *cmd; const char *label; } m_bind_names[] = {
     { "+showscores",  "scoreboard" }
 };
 
-/* Retail gfx/*.lmp graphics */
+// Retail gfx/*.lmp graphics
 static qhandle_t pic_qplaque;
 static qhandle_t pic_ttl_main;
 static qhandle_t pic_ttl_sgl;

@@ -1,0 +1,124 @@
+{
+  "date": "2026-12-12",
+  "record": "2026-12-12-q2-defacto-ecosystem-and-distribution",
+  "version": "0.1.0",
+  "branch": "feat/q2-defacto-gates",
+  "base_commit": "d2145af87ae470124562a2bb601aff1e24b3d0f2",
+  "host": {
+    "platform": "Windows + WSL2 Ubuntu 24.04",
+    "arch": "x86_64"
+  },
+  "builds": [
+    {
+      "build_dir": "meson/build/win64-dev",
+      "platform": "windows",
+      "arch": "x86_64",
+      "compiler": "MSVC 19.44.35222",
+      "werror": true,
+      "targets": ["fntech2.exe", "fntech2.ded.exe", "fntech2-launcher.exe"],
+      "meson_tests_passed": 14,
+      "meson_tests_failed": 0,
+      "status": "pass"
+    },
+    {
+      "build_dir": "meson/build/win32-dev",
+      "platform": "windows",
+      "arch": "x86",
+      "compiler": "MSVC 19.44.35222",
+      "werror": true,
+      "targets": ["fntech2.exe", "fntech2.ded.exe"],
+      "meson_tests_passed": 14,
+      "meson_tests_failed": 0,
+      "status": "pass"
+    },
+    {
+      "build_dir": "/var/tmp/fntech2-linux-build",
+      "platform": "linux-wsl2",
+      "arch": "x86_64",
+      "compiler": "GCC 13.3.0",
+      "werror": true,
+      "targets": ["fntech2", "fntech2.ded", "baseq2/gamex86_64.so"],
+      "meson_tests_passed": 12,
+      "meson_tests_failed": 0,
+      "status": "pass"
+    }
+  ],
+  "checks": {
+    "pytest": {
+      "passed": 75,
+      "failed": 0
+    },
+    "packaging": {
+      "windows_unified_zip": {
+        "filename": "fntech2-0.1.0-windows-unified.zip",
+        "sha256": "f9a9a6052429c2e81ddca69b98baff8640e214bae3f0eb8458ee32a853d1d29b",
+        "audit": "pass",
+        "live_boot_win64_q2re": { "map": "base1", "exit": 0 },
+        "live_boot_win32_q2_xatrix": { "map": "xswamp", "exit": 0 }
+      },
+      "linux_x86_64_tarball": {
+        "filename": "fntech2-0.1.0-linux-x86_64.tar.gz",
+        "sha256": "65a9f24f4e60a864cb386ad2e2a4252cd19f93f464d9e76ddb58db5ff29baace",
+        "audit": "pass"
+      }
+    },
+    "runtime_probes": {
+      "uxln03_unified_launcher_win64": {
+        "status": "pass",
+        "discovered_games": 13,
+        "header_tag": "x64 + x86 auto-dispatch",
+        "screenshots": ["unified_launcher_q2.png", "unified_launcher_q2re.png"]
+      },
+      "q2cl02_foreign_profile_guard": {
+        "status": "pass",
+        "rejected_mods": ["rerelease", "id1"]
+      },
+      "q2cl02_vk_live_mod_switch": {
+        "status": "pass",
+        "sequence": ["baseq2/base1", "xatrix/xswamp", "oblivion/barrack1"],
+        "screenshots": [
+          "q2cl02_mods_browser.png",
+          "q2cl02_maps_browser.png",
+          "q2cl02_vk_modswitch_xatrix.png",
+          "q2cl02_vk_modswitch_oblivion.png"
+        ]
+      },
+      "q2cl02_vk_hd_pack": {
+        "status": "pass",
+        "fixture": "Quake2XP + retail gamex86.dll",
+        "exit": 0,
+        "screenshots": ["q2cl02_vk_hdpack.png"]
+      },
+      "q2mp01_dual_local_server_browser": {
+        "status": "pass",
+        "servers": ["fnTech2 Arena (q2dm1, 27920)", "fnTech2 Private Duel (q2dm8, 27921, password)"],
+        "screenshots": ["q2mp01_server_browser.png"]
+      },
+      "q2mp01_proto36_demo_scrub_and_bar": {
+        "status": "pass",
+        "demo": "verify_mp.dm2",
+        "commands_verified": ["demo_speed 2", "demo_ff 1", "demo_rewind 0.5", "seek 50%", "demo_pause", "demo_step 5"],
+        "screenshots": ["q2mp01_demo_browser.png", "q2mp01_scr_demobar_paused.png"]
+      },
+      "plat02_linux_0644_gameso_probes": {
+        "status": "pass",
+        "probe_a_env": { "mechanism": "FNTECH2_GAMELIB_DIR", "mode": "0644", "map": "base1", "exit": 0 },
+        "probe_b_cvar": { "mechanism": "sys_gamelibpath", "mode": "0644", "map": "q2dm1", "exit": 0 }
+      }
+    }
+  },
+  "roadmap_updates": [
+    { "task": "UXLN-03", "status": "Closed" },
+    { "task": "Q2CL-02", "status": "Partial" },
+    { "task": "Q2MP-01", "status": "Partial" },
+    { "task": "PLAT-02", "status": "Partial" },
+    { "task": "REL-02", "status": "Partial" }
+  ],
+  "gates_closed": ["UXLN-03"],
+  "open_external_items": [
+    "Q2CL-02: Map-Center QBSP/BSPX community jams and additional classic mods (Zaero, Chaos DM, LMCTF, Weapons Factory, Rocket Arena 2, Freeze Tag)",
+    "Q2MP-01: Live public internet Protocol 34/35/36 servers, MVD/GTV relay, libcurl HTTP asset downloads, and #22 KEX/Q2REPRO demo seek",
+    "PLAT-02: Physical Steam Deck (Wayland/Gamescope/RADV/gamepad), macOS Apple Silicon (MoltenVK/OpenGL), and Linux ARM64 hardware verification",
+    "REL-02: Target-host Flatpak/AppImage/macOS .app fresh-install smoke tests, first tagged CI ordinary draft release, and external store submissions"
+  ]
+}

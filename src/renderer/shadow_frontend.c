@@ -617,7 +617,7 @@ static float ShadowFrontend_CvarFiniteValue(cvar_t *primary, cvar_t *alias,
     return isfinite(value) ? value : fallback;
 }
 
-static const char *ShadowFrontend_CvarString(cvar_t *primary, cvar_t *alias)
+q_unused static const char *ShadowFrontend_CvarString(cvar_t *primary, cvar_t *alias)
 {
     cvar_t *var = ShadowFrontend_CvarAlias(primary, alias);
     return var ? var->string : "";

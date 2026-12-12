@@ -1,16 +1,21 @@
-x11_use = true
-x11_deps = [
-  dependency('x11', required: get_option('x11')),
-  dependency('xi', required: get_option('x11')),
-  dependency('gl', required: get_option('x11'))
-]
+x11_opt = get_option('x11')
+if host_machine.system() == 'darwin' and x11_opt.auto()
+  x11_use = false
+else
+  x11_use = true
+  x11_deps = [
+    dependency('x11', required: x11_opt),
+    dependency('xi', required: x11_opt),
+    dependency('gl', required: x11_opt)
+  ]
 
-foreach dep: x11_deps
-  if not dep.found()
-    x11_use = false
-    break
-  endif
-endforeach
+  foreach dep: x11_deps
+    if not dep.found()
+      x11_use = false
+      break
+    endif
+  endforeach
+endif
 
 if x11_use
   client_src += files('x11.c', 'keytables/evdev.c', 'keytables/at.c')
@@ -19,6 +24,9 @@ if x11_use
 endif
 
 wayland_opt = get_option('wayland')
+if host_machine.system() == 'darwin' and wayland_opt.auto()
+  subdir_done()
+endif
 wayland_deps = [
   dependency('wayland-client', version: '>= 1.18', required: wayland_opt),
   dependency('wayland-cursor', version: '>= 1.18', required: wayland_opt),
