@@ -46,11 +46,23 @@
                         </div>
                         <div class="preset-card" data-class-active="preset_key == 'retro_crt'" data-event-click="apply_preset('retro_crt')">
                             <div class="preset-name">Retro CRT</div>
-                            <div class="preset-desc">Purist visual baseline paired with built-in CRT display filtering.</div>
+                            <div class="preset-desc">Purist visual baseline paired with full-screen CRT display filtering.</div>
+                        </div>
+                        <div class="preset-card" data-class-active="preset_key == 'software'" data-event-click="apply_preset('software')">
+                            <div class="preset-name">Software (1997)</div>
+                            <div class="preset-desc">Active-game 256-color palette LUT, ordered dither, nearest mipmaps, monochrome lightmaps.</div>
                         </div>
                         <div class="preset-card" data-class-active="preset_key == 'voodoo2'" data-event-click="apply_preset('voodoo2')">
                             <div class="preset-name">3dfx Voodoo2</div>
                             <div class="preset-desc">1998 bilinear textures, 16-bit RGB565 dither, 22-bit 4x1 DAC filter, and 3dfx gamma.</div>
+                        </div>
+                        <div class="preset-card" data-class-active="preset_key == 'psx'" data-event-click="apply_preset('psx')">
+                            <div class="preset-name">PlayStation 1 (PSX)</div>
+                            <div class="preset-desc">240p GTE vertex snap, affine UV swim, nearest textures, RGB555 dither, stepped keyframes.</div>
+                        </div>
+                        <div class="preset-card" data-class-active="preset_key == 'n64'" data-event-click="apply_preset('n64')">
+                            <div class="preset-name">Nintendo 64 (N64)</div>
+                            <div class="preset-desc">3-point barycentric texture filtering, 240p Magic Square dither, and VI anti-alias blur.</div>
                         </div>
                         <div class="preset-card" data-class-active="preset_key == 'low_power'" data-event-click="apply_preset('low_power')">
                             <div class="preset-name">Low Power</div>

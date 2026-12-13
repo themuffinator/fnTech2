@@ -7,6 +7,7 @@ Copyright (C) 2026
 #include "vk_debug.h"
 
 #include "vk_entity.h"
+#include "vk_postprocess.h"
 #include "vk_world.h"
 #include "vk_world_spv.h"
 #include "renderer/light_cluster.h"
@@ -1434,7 +1435,8 @@ static bool VK_Shadow_CreateDescriptors(void)
             .binding = 1,
             .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
             .descriptorCount = 1,
-            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT |
+            .stageFlags = VK_SHADER_STAGE_VERTEX_BIT |
+                          VK_SHADER_STAGE_FRAGMENT_BIT |
                           VK_SHADER_STAGE_COMPUTE_BIT,
         },
         {
@@ -4453,6 +4455,10 @@ void VK_Shadow_UpdateDlights(const refdef_t *fd)
         vk_shadow.uniform.view_origin[3] = 1.0f;
     }
     VK_Shadow_UpdateFog(fd);
+    VK_PostProcess_FillRetro3D(fd,
+                               &vk_shadow.uniform.glowmap_tuning[1],
+                               &vk_shadow.uniform.glowmap_tuning[2],
+                               &vk_shadow.uniform.glowmap_tuning[3]);
 
     if (!fd) {
         VK_Shadow_UploadUniform();

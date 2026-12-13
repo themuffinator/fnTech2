@@ -241,6 +241,7 @@ void GL_Setup2D(void)
     if (gl_backend->setup_2d)
         gl_backend->setup_2d();
 
+    GL_UpdateRetro3DUniforms(false);
     gl_backend->load_matrix(GL_MODELVIEW, gl_identity, gl_identity);
 }
 
@@ -281,6 +282,7 @@ void GL_Setup3D(void)
     if (gl_backend->setup_3d)
         gl_backend->setup_3d();
 
+    GL_UpdateRetro3DUniforms(!(glr.fd.rdflags & RDF_NOWORLDMODEL));
     GL_Frustum(glr.fd.fov_x, glr.fd.fov_y, 1.0f);
 
     GL_RotateForViewer();

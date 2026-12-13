@@ -4,6 +4,13 @@ layout(push_constant) uniform Push {
     mat4 view_proj;
 } push_data;
 
+layout(std140, set = 2, binding = 1) uniform ShadowPages {
+    vec4 shadow_global;
+    vec4 shadow_sun;
+    vec4 shadow_moment_tuning;
+    vec4 shadow_glowmap_tuning;
+};
+
 // Device-local inline-BSP geometry remains in model space. The current frame
 // contributes only the model transform and lighting classification, avoiding
 // the former CPU expansion of every visible face.
@@ -29,6 +36,7 @@ layout(location = 2) out vec4 out_color;
 layout(location = 3) flat out uint out_flags;
 layout(location = 4) out vec3 out_world_pos;
 layout(location = 5) out vec3 out_normal;
+layout(location = 13) noperspective out vec2 out_uv_affine;
 
 const uint VK_ENTITY_VERTEX_LIGHTMAP = 4u;
 
@@ -43,9 +51,14 @@ void main() {
         in_normal.z * in_normal_axis2.xyz);
 
     vec4 clip = push_data.view_proj * vec4(world_pos, 1.0);
+    if (shadow_glowmap_tuning.y > 0.5 && clip.w > 0.0001) {
+        vec2 snap_grid = shadow_glowmap_tuning.yz * 0.5;
+        clip.xy = floor((clip.xy / clip.w) * snap_grid + 0.5) / snap_grid * clip.w;
+    }
     clip.z = (clip.z + clip.w) * 0.5;
     gl_Position = clip;
     out_uv = in_uv;
+    out_uv_affine = in_uv;
     out_lm_uv = in_lm_uv;
     out_color = vec4(
         (in_face_flags & VK_ENTITY_VERTEX_LIGHTMAP) != 0u

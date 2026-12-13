@@ -2715,6 +2715,203 @@ static int test_voodoo_params_math(void)
     return 0;
 }
 
+static int test_retro_modes_params_and_palette_lut(void)
+{
+    /* 1. 3D retro parameters: disabled, PSX, N64, combined, and NaN/bounds. */
+    r_retro_3d_params_t off3d = R_Retro_Build3DParams(
+        true, false, true, 0.75f, 240, false, true, 1280, 720);
+    CHECK(!off3d.active);
+    CHECK_NEAR(off3d.snap_x, 0.0f, 1e-6);
+    CHECK_NEAR(off3d.snap_y, 0.0f, 1e-6);
+    CHECK_NEAR(off3d.affine_strength, 0.0f, 1e-6);
+    CHECK_NEAR(off3d.n64_3point, 0.0f, 1e-6);
+    CHECK_NEAR(off3d.packed_tex_mode, 0.0f, 1e-6);
+
+    r_retro_3d_params_t ui2d = R_Retro_Build3DParams(
+        false, true, true, 0.75f, 240, true, true, 1280, 720);
+    CHECK(!ui2d.active);
+    CHECK_NEAR(ui2d.snap_x, 0.0f, 1e-6);
+    CHECK_NEAR(ui2d.packed_tex_mode, 0.0f, 1e-6);
+
+    r_retro_3d_params_t psx3d = R_Retro_Build3DParams(
+        true, true, true, R_PSX_DEFAULT_AFFINE, R_PSX_DEFAULT_RES_HEIGHT,
+        false, false, 1280, 720);
+    CHECK(psx3d.active);
+    CHECK_NEAR(psx3d.snap_y, 240.0f, 1e-6);
+    CHECK_NEAR(psx3d.snap_x, 427.0f, 1e-6);
+    CHECK_NEAR(psx3d.affine_strength, 0.75f, 1e-6);
+    CHECK_NEAR(psx3d.n64_3point, 0.0f, 1e-6);
+    CHECK_NEAR(psx3d.packed_tex_mode, 0.75f, 1e-6);
+
+    r_retro_3d_params_t n643d = R_Retro_Build3DParams(
+        true, false, true, 0.75f, 240, true, true, 1280, 720);
+    CHECK(n643d.active);
+    CHECK_NEAR(n643d.snap_x, 0.0f, 1e-6);
+    CHECK_NEAR(n643d.n64_3point, 1.0f, 1e-6);
+    CHECK_NEAR(n643d.packed_tex_mode, 2.0f, 1e-6);
+
+    r_retro_3d_params_t combo3d = R_Retro_Build3DParams(
+        true, true, false, NAN, 0, true, true, 640, 480);
+    CHECK(combo3d.active);
+    CHECK_NEAR(combo3d.snap_x, 0.0f, 1e-6);
+    CHECK_NEAR(combo3d.affine_strength, R_PSX_DEFAULT_AFFINE, 1e-6);
+    CHECK_NEAR(combo3d.n64_3point, 1.0f, 1e-6);
+    CHECK_NEAR(combo3d.packed_tex_mode, 2.0f + R_PSX_DEFAULT_AFFINE, 1e-6);
+
+    /* 2. Unified post-process dispatcher: all 4 modes + precedence + bounds. */
+    r_retro_post_params_t soft = R_Retro_BuildPostParams(
+        true,
+        true, true, 1, 480,
+        true, 1, 240,
+        true, 0.85f, 1, 240,
+        true, 1, 1.0f, 1.3f, 600,
+        1280, 720);
+    CHECK(soft.active);
+    CHECK(soft.mode == R_RETRO_POST_SOFTWARE);
+    CHECK(soft.uses_palette_lut);
+    CHECK_NEAR(soft.controls[0], 2.0f, 1e-6);
+    CHECK_NEAR(soft.controls[1], 1.0f, 1e-6);
+    CHECK_NEAR(soft.controls[2], 1.0f, 1e-6);
+    CHECK_NEAR(soft.controls[3], 1.0f, 1e-6);
+    CHECK_NEAR(soft.grid[1], 480.0f, 1e-6);
+    CHECK_NEAR(soft.grid[0], 853.0f, 1e-6);
+
+    r_retro_post_params_t soft_565 = R_Retro_BuildPostParams(
+        true,
+        true, false, 2, 0,
+        false, 0, 240,
+        false, 0.0f, 0, 240,
+        false, 0, 0.0f, 1.0f, 600,
+        1280, 720);
+    CHECK(soft_565.active);
+    CHECK(soft_565.mode == R_RETRO_POST_SOFTWARE);
+    CHECK(!soft_565.uses_palette_lut);
+    CHECK_NEAR(soft_565.controls[1], 2.0f, 1e-6);
+    CHECK_NEAR(soft_565.controls[2], 0.0f, 1e-6);
+    CHECK_NEAR(soft_565.grid[0], 1280.0f, 1e-6);
+    CHECK_NEAR(soft_565.grid[1], 720.0f, 1e-6);
+
+    r_retro_post_params_t psx_post = R_Retro_BuildPostParams(
+        true,
+        false, true, 1, 480,
+        true, 1, 240,
+        true, 0.85f, 1, 240,
+        true, 1, 1.0f, 1.3f, 600,
+        1280, 720);
+    CHECK(psx_post.active);
+    CHECK(psx_post.mode == R_RETRO_POST_PSX);
+    CHECK(!psx_post.uses_palette_lut);
+    CHECK_NEAR(psx_post.controls[0], 3.0f, 1e-6);
+    CHECK_NEAR(psx_post.controls[1], 1.0f, 1e-6);
+    CHECK_NEAR(psx_post.grid[1], 240.0f, 1e-6);
+    CHECK_NEAR(psx_post.grid[0], 427.0f, 1e-6);
+
+    r_retro_post_params_t n64_post = R_Retro_BuildPostParams(
+        true,
+        false, true, 1, 480,
+        false, 1, 240,
+        true, NAN, 1, 240,
+        true, 1, 1.0f, 1.3f, 600,
+        1280, 720);
+    CHECK(n64_post.active);
+    CHECK(n64_post.mode == R_RETRO_POST_N64);
+    CHECK(!n64_post.uses_palette_lut);
+    CHECK_NEAR(n64_post.controls[0], 4.0f, 1e-6);
+    CHECK_NEAR(n64_post.controls[1], 1.0f, 1e-6);
+    CHECK_NEAR(n64_post.controls[2], R_N64_DEFAULT_VI_BLUR, 1e-6);
+    CHECK_NEAR(n64_post.grid[1], 240.0f, 1e-6);
+
+    r_retro_post_params_t voodoo_post = R_Retro_BuildPostParams(
+        true,
+        false, true, 1, 480,
+        false, 1, 240,
+        false, 0.85f, 1, 240,
+        true, 1, 1.0f, 1.3f, 600,
+        1280, 720);
+    CHECK(voodoo_post.active);
+    CHECK(voodoo_post.mode == R_RETRO_POST_VOODOO2);
+    CHECK_NEAR(voodoo_post.controls[0], 1.0f, 1e-6);
+
+    r_retro_post_params_t none_post = R_Retro_BuildPostParams(
+        true,
+        false, true, 1, 480,
+        false, 1, 240,
+        false, 0.85f, 1, 240,
+        false, 1, 1.0f, 1.3f, 600,
+        1280, 720);
+    CHECK(!none_post.active);
+    CHECK(none_post.mode == R_RETRO_POST_NONE);
+    CHECK_NEAR(none_post.controls[0], 0.0f, 1e-6);
+
+    r_retro_post_params_t blocked_post = R_Retro_BuildPostParams(
+        false,
+        true, true, 1, 480,
+        true, 1, 240,
+        true, 0.85f, 1, 240,
+        true, 1, 1.0f, 1.3f, 600,
+        1280, 720);
+    CHECK(!blocked_post.active);
+    CHECK(blocked_post.mode == R_RETRO_POST_NONE);
+
+    /* 3. Palette hash and 32x32x32 perceptual palette LUT correctness. */
+    uint32_t pal[256];
+    memset(pal, 0, sizeof(pal));
+    pal[0] = 0xFF000000u; /* black */
+    pal[1] = 0xFF0000FFu; /* pure red   (R=255, G=0, B=0) */
+    pal[2] = 0xFF00FF00u; /* pure green (R=0, G=255, B=0) */
+    pal[3] = 0xFFFF0000u; /* pure blue  (R=0, G=0, B=255) */
+    pal[4] = 0xFFFFFFFFu; /* white */
+    for (int i = 5; i < 255; i++) {
+        uint8_t v = (uint8_t)i;
+        pal[i] = 0xFF000000u | ((uint32_t)v << 16) | ((uint32_t)v << 8) | v;
+    }
+    pal[255] = 0x00FF00FFu; /* transparent key index 255 must be ignored */
+
+    uint64_t h1 = R_Retro_HashPalette(pal);
+    pal[255] = 0x00123456u;
+    CHECK(R_Retro_HashPalette(pal) == h1);
+    pal[1] = 0xFF0000FEu;
+    CHECK(R_Retro_HashPalette(pal) != h1);
+    pal[1] = 0xFF0000FFu;
+
+    uint8_t *lut = malloc(R_RETRO_PALETTE_LUT_BYTES);
+    CHECK(lut != NULL);
+    R_Retro_BuildPaletteLut32(pal, lut);
+
+    /* Black (0,0,0), Red (31,0,0), Green (0,31,0), Blue (0,0,31), White (31,31,31). */
+    const int k_stride = R_RETRO_PALETTE_LUT_WIDTH * 4;
+    const uint8_t *p_blk = &lut[0 * k_stride + (0 * 32 + 0) * 4];
+    const uint8_t *p_red = &lut[0 * k_stride + (0 * 32 + 31) * 4];
+    const uint8_t *p_grn = &lut[31 * k_stride + (0 * 32 + 0) * 4];
+    const uint8_t *p_blu = &lut[0 * k_stride + (31 * 32 + 0) * 4];
+    const uint8_t *p_wht = &lut[31 * k_stride + (31 * 32 + 31) * 4];
+    CHECK(p_blk[0] == 0 && p_blk[1] == 0 && p_blk[2] == 0 && p_blk[3] == 255);
+    CHECK(p_red[0] == 255 && p_red[1] == 0 && p_red[2] == 0 && p_red[3] == 255);
+    CHECK(p_grn[0] == 0 && p_grn[1] == 255 && p_grn[2] == 0 && p_grn[3] == 255);
+    CHECK(p_blu[0] == 0 && p_blu[1] == 0 && p_blu[2] == 255 && p_blu[3] == 255);
+    CHECK(p_wht[0] == 255 && p_wht[1] == 255 && p_wht[2] == 255 && p_wht[3] == 255);
+
+    /* Every LUT entry must be an exact member of pal[0..254] with alpha 255. */
+    for (int y = 0; y < R_RETRO_PALETTE_LUT_HEIGHT; y++) {
+        for (int x = 0; x < R_RETRO_PALETTE_LUT_WIDTH; x++) {
+            const uint8_t *px = &lut[y * k_stride + x * 4];
+            CHECK(px[3] == 255);
+            uint32_t packed = 0xFF000000u | ((uint32_t)px[2] << 16) |
+                              ((uint32_t)px[1] << 8) | (uint32_t)px[0];
+            bool found = false;
+            for (int i = 0; i < 255; i++) {
+                if (pal[i] == packed) {
+                    found = true;
+                    break;
+                }
+            }
+            CHECK(found);
+        }
+    }
+    free(lut);
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -2734,6 +2931,8 @@ int main(void)
     if (test_crt_params_math())
         return 1;
     if (test_voodoo_params_math())
+        return 1;
+    if (test_retro_modes_params_and_palette_lut())
         return 1;
     if (test_shadow_frontend_view_cull())
         return 1;

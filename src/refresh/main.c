@@ -264,6 +264,21 @@ cvar_t *r_voodoo_dither;
 cvar_t *r_voodoo_filter;
 cvar_t *r_voodoo_gamma;
 cvar_t *r_voodoo_res_height;
+cvar_t *r_retro_software;
+cvar_t *r_retro_software_palette;
+cvar_t *r_retro_software_dither;
+cvar_t *r_retro_software_res_height;
+cvar_t *r_psx;
+cvar_t *r_psx_snap;
+cvar_t *r_psx_affine;
+cvar_t *r_psx_dither;
+cvar_t *r_psx_res_height;
+cvar_t *r_n64;
+cvar_t *r_n64_3point;
+cvar_t *r_n64_vi_blur;
+cvar_t *r_n64_dither;
+cvar_t *r_n64_res_height;
+cvar_t *r_lerpmodels;
 static cvar_t *r_overBrightBits_legacy;
 static cvar_t *r_mapOverBrightBits_legacy;
 static cvar_t *r_mapOverBrightCap_legacy;
@@ -277,6 +292,8 @@ static cvar_t *r_crt_mask_strength_legacy;
 static cvar_t *r_crt_curvature_legacy;
 static cvar_t *r_crt_chromatic_legacy;
 static cvar_t *r_voodoo_legacy;
+static cvar_t *r_retro_software_legacy;
+static cvar_t *r_psx_legacy;
 cvar_t *r_resolutionscale;
 cvar_t *r_resolutionscale_aggressive;
 cvar_t *r_resolutionscale_fixedscale_h;
@@ -346,6 +363,8 @@ static r_cvar_alias_t r_cvar_aliases[] = {
     {&r_crt_curvature, &r_crt_curvature_legacy},
     {&r_crt_chromatic, &r_crt_chromatic_legacy},
     {&r_voodoo, &r_voodoo_legacy},
+    {&r_retro_software, &r_retro_software_legacy},
+    {&r_psx, &r_psx_legacy},
 };
 
 static void r_cvar_alias_register(void) {
@@ -380,6 +399,9 @@ static float gl_color_lut_inv_height = 0.0f;
 static GLuint gl_color_lut_texnum = 0;
 static qhandle_t gl_color_lut_handle = 0;
 static bool gl_color_lut_valid = false;
+static GLuint gl_retro_palette_lut_texnum = 0;
+static uint64_t gl_retro_palette_lut_hash = 0;
+static bool gl_retro_palette_lut_active = false;
 static int gl_auto_exposure_index = 0;
 static bool gl_auto_exposure_valid = false;
 
@@ -1319,6 +1341,60 @@ static void GL_DrawDof(GLuint target_fbo) {
   GL_Setup2D();
 }
 
+static void GL_DestroyRetroPaletteLut(void) {
+  if (gl_retro_palette_lut_texnum) {
+    qglDeleteTextures(1, &gl_retro_palette_lut_texnum);
+    gl_retro_palette_lut_texnum = 0;
+  }
+  gl_retro_palette_lut_hash = 0;
+  gl_retro_palette_lut_active = false;
+}
+
+static bool GL_EnsureRetroPaletteLut(void) {
+  uint64_t hash = R_Retro_HashPalette(d_8to24table);
+  if (gl_retro_palette_lut_texnum && gl_retro_palette_lut_hash == hash)
+    return true;
+
+  uint8_t *rgba = Z_TagMalloc(R_RETRO_PALETTE_LUT_BYTES, TAG_RENDERER);
+  if (!rgba)
+    return false;
+
+  R_Retro_BuildPaletteLut32(d_8to24table, rgba);
+  if (!gl_retro_palette_lut_texnum)
+    qglGenTextures(1, &gl_retro_palette_lut_texnum);
+
+  GL_ForceTexture(TMU_LUT, gl_retro_palette_lut_texnum);
+  qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, R_RETRO_PALETTE_LUT_WIDTH,
+                R_RETRO_PALETTE_LUT_HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+  Z_Free(rgba);
+
+  gl_retro_palette_lut_hash = hash;
+  return gl_retro_palette_lut_texnum != 0;
+}
+
+void GL_UpdateRetro3DUniforms(bool enable_3d) {
+  int out_w = max(glr.fd.width > 0 ? glr.fd.width : r_config.width, 1);
+  int out_h = max(glr.fd.height > 0 ? glr.fd.height : r_config.height, 1);
+  r_retro_3d_params_t retro3d = R_Retro_Build3DParams(
+      enable_3d,
+      r_psx && r_psx->integer != 0,
+      !r_psx_snap || r_psx_snap->integer != 0,
+      r_psx_affine ? r_psx_affine->value : R_PSX_DEFAULT_AFFINE,
+      r_psx_res_height ? r_psx_res_height->integer : R_PSX_DEFAULT_RES_HEIGHT,
+      r_n64 && r_n64->integer != 0,
+      !r_n64_3point || r_n64_3point->integer != 0,
+      out_w, out_h);
+  gls.u_block.retro_3d[0] = retro3d.snap_x;
+  gls.u_block.retro_3d[1] = retro3d.snap_y;
+  gls.u_block.retro_3d[2] = retro3d.affine_strength;
+  gls.u_block.retro_3d[3] = retro3d.n64_3point;
+  gls.u_block_dirty = true;
+}
+
 static void GL_UpdatePostFxUniforms(bool bloom_active) {
   float bloom_threshold = Cvar_ClampValue(gl_bloom_threshold, 0.0f, 10.0f);
   float bloom_knee = Cvar_ClampValue(gl_bloom_knee, 0.0f, 1.0f);
@@ -1438,22 +1514,42 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
   gls.u_block.postfx_lut[3] =
       gl_color_lut_valid ? gl_color_lut_inv_height : 0.0f;
 
-  r_voodoo_params_t voodoo = R_Voodoo_BuildParams(
-      allow_world_postfx && r_voodoo && r_voodoo->integer != 0,
+  r_retro_post_params_t retro_post = R_Retro_BuildPostParams(
+      allow_world_postfx,
+      r_retro_software && r_retro_software->integer != 0,
+      !r_retro_software_palette || r_retro_software_palette->integer != 0,
+      r_retro_software_dither ? r_retro_software_dither->integer
+                              : R_RETRO_SOFT_DEFAULT_DITHER,
+      r_retro_software_res_height ? r_retro_software_res_height->integer
+                                  : R_RETRO_SOFT_DEFAULT_RES_HEIGHT,
+      r_psx && r_psx->integer != 0,
+      !r_psx_dither || r_psx_dither->integer != 0,
+      r_psx_res_height ? r_psx_res_height->integer : R_PSX_DEFAULT_RES_HEIGHT,
+      r_n64 && r_n64->integer != 0,
+      r_n64_vi_blur ? r_n64_vi_blur->value : R_N64_DEFAULT_VI_BLUR,
+      !r_n64_dither || r_n64_dither->integer != 0,
+      r_n64_res_height ? r_n64_res_height->integer : R_N64_DEFAULT_RES_HEIGHT,
+      r_voodoo && r_voodoo->integer != 0,
       r_voodoo_dither ? r_voodoo_dither->integer : R_VOODOO_DEFAULT_DITHER,
       r_voodoo_filter ? r_voodoo_filter->value : R_VOODOO_DEFAULT_FILTER,
       r_voodoo_gamma ? r_voodoo_gamma->value : R_VOODOO_DEFAULT_GAMMA,
       r_voodoo_res_height ? r_voodoo_res_height->integer
                           : R_VOODOO_DEFAULT_RES_HEIGHT,
       max(glr.fd.width, 1), max(glr.fd.height, 1));
-  gls.u_block.postfx_voodoo[0] = voodoo.enabled;
-  gls.u_block.postfx_voodoo[1] = voodoo.dither_mode;
-  gls.u_block.postfx_voodoo[2] = voodoo.filter_strength;
-  gls.u_block.postfx_voodoo[3] = voodoo.gamma_inv;
-  gls.u_block.postfx_voodoo2[0] = voodoo.virt_width;
-  gls.u_block.postfx_voodoo2[1] = voodoo.virt_height;
-  gls.u_block.postfx_voodoo2[2] = voodoo.inv_virt_width;
-  gls.u_block.postfx_voodoo2[3] = voodoo.inv_virt_height;
+  gl_retro_palette_lut_active =
+      retro_post.uses_palette_lut && GL_EnsureRetroPaletteLut();
+  if (retro_post.uses_palette_lut && !gl_retro_palette_lut_active)
+    retro_post.controls[2] = 0.0f;
+  if (gl_retro_palette_lut_active)
+    gls.u_block.postfx_lut[0] = 0.0f;
+  gls.u_block.postfx_voodoo[0] = retro_post.controls[0];
+  gls.u_block.postfx_voodoo[1] = retro_post.controls[1];
+  gls.u_block.postfx_voodoo[2] = retro_post.controls[2];
+  gls.u_block.postfx_voodoo[3] = retro_post.controls[3];
+  gls.u_block.postfx_voodoo2[0] = retro_post.grid[0];
+  gls.u_block.postfx_voodoo2[1] = retro_post.grid[1];
+  gls.u_block.postfx_voodoo2[2] = retro_post.grid[2];
+  gls.u_block.postfx_voodoo2[3] = retro_post.grid[3];
   gls.u_block_dirty = true;
 }
 
@@ -1546,7 +1642,10 @@ static void GL_DrawPostProcess(pp_flags_t flags, GLuint base_tex,
               ? (gl_auto_exposure_index ? TEXNUM_PP_EXPOSURE_1
                                         : TEXNUM_PP_EXPOSURE_0)
               : TEXNUM_WHITE;
-      GLuint lut_tex = gl_color_lut_valid ? gl_color_lut_texnum : TEXNUM_WHITE;
+      GLuint lut_tex =
+          (gl_retro_palette_lut_active && gl_retro_palette_lut_texnum)
+              ? gl_retro_palette_lut_texnum
+              : (gl_color_lut_valid ? gl_color_lut_texnum : TEXNUM_WHITE);
       GL_ForceTexture(TMU_EXPOSURE, exposure_tex);
       GL_ForceTexture(TMU_LUT, lut_tex);
     }
@@ -1589,7 +1688,7 @@ static r_crt_params_t GL_BuildCrtParams(int width, int height) {
                           : R_CRT_DEFAULT_MASK_STRENGTH,
       r_crt_curvature ? r_crt_curvature->value : R_CRT_DEFAULT_CURVATURE,
       r_crt_chromatic ? r_crt_chromatic->value : R_CRT_DEFAULT_CHROMATIC,
-      glr.fd.time, width, height);
+      (float)Sys_Milliseconds() * 0.001f, width, height);
 }
 
 static void GL_SetCrtUniforms(int width, int height) {
@@ -1613,17 +1712,31 @@ static void GL_SetCrtUniforms(int width, int height) {
   gls.u_block_dirty = true;
 }
 
-static void GL_DrawCrt(void) {
-  GL_Setup2D();
-  GL_SetCrtUniforms(r_config.width, r_config.height);
+static void GL_DrawCrtEndFrame(void) {
+  if (!gl_static.use_shaders || !qglBlitFramebuffer ||
+      r_config.width <= 0 || r_config.height <= 0)
+    return;
 
-  GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_CRT);
+  r_crt_params_t crt = GL_BuildCrtParams(r_config.width, r_config.height);
+  if (!crt.active) {
+    GL_EnsureCrtFramebuffer(0, 0);
+    return;
+  }
+
+  if (!GL_EnsureCrtFramebuffer(r_config.width, r_config.height))
+    return;
+
+  GL_Setup2D();
+  qglBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+  qglBindFramebuffer(GL_DRAW_FRAMEBUFFER, FBO_CRT);
+  qglBlitFramebuffer(0, 0, r_config.width, r_config.height,
+                     0, 0, r_config.width, r_config.height,
+                     GL_COLOR_BUFFER_BIT, GL_NEAREST);
   qglBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-  int vx, vy, vw, vh;
-  gl_pixel_rect_to_virtual(glr.fd.x, glr.fd.y, glr.fd.width, glr.fd.height, &vx,
-                           &vy, &vw, &vh);
-  GL_PostProcess(GLS_CRT, vx, vy, vw, vh);
+  GL_SetCrtUniforms(r_config.width, r_config.height);
+  GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_CRT);
+  GL_PostProcess(GLS_CRT, 0, 0, r_config.width, r_config.height);
 }
 
 static pp_flags_t GL_BindFramebuffer(void) {
@@ -1647,10 +1760,6 @@ static pp_flags_t GL_BindFramebuffer(void) {
   dof_requested = dof.active && !(glr.fd.rdflags & RDF_NOWORLDMODEL);
   if (dof_requested)
     flags |= PP_DOF;
-
-  r_crt_params_t crt = GL_BuildCrtParams(r_config.width, r_config.height);
-  if (crt.active)
-    flags |= PP_CRT;
 
   bool refract_active = gl_warp_refraction->value > 0.0f &&
                         gl_static.world.has_trans_warp &&
@@ -1678,7 +1787,10 @@ static pp_flags_t GL_BindFramebuffer(void) {
       postfx_enabled = true;
     if (Com_GameIsQ1() && Q1_CL_DitherEnabled())
       postfx_enabled = true;
-    if (r_voodoo && r_voodoo->integer != 0)
+    if ((r_voodoo && r_voodoo->integer != 0) ||
+        (r_retro_software && r_retro_software->integer != 0) ||
+        (r_psx && r_psx->integer != 0) ||
+        (r_n64 && r_n64->integer != 0))
       postfx_enabled = true;
     if (gl_hdr && gl_hdr->integer) {
       postfx_enabled = true;
@@ -1700,7 +1812,6 @@ static pp_flags_t GL_BindFramebuffer(void) {
   // reallocates all post-process FBOs or resets HDR auto-exposure.
   bool dof_fb_needed =
       dof_enabled && (dof_requested || gl_static.postfx_dof_allocated);
-  bool crt_active = (flags & PP_CRT) != 0;
   if (resized || gl_waterwarp->modified_count != gl_waterwarp_modified ||
       gl_bloom->modified_count != gl_bloom_modified ||
       gl_bloom_iterations->modified_count != gl_bloom_iterations_modified ||
@@ -1717,11 +1828,10 @@ static pp_flags_t GL_BindFramebuffer(void) {
                                      gl_color_lut_intensity_modified) ||
       (r_dof_allow_stencil &&
        r_dof_allow_stencil->modified_count != r_dof_allow_stencil_modified) ||
-      (crt_active != gl_crt_allocated) ||
       gl_warp_refraction->modified_count != gl_warp_refraction_modified ||
       dof_fb_needed != gl_static.postfx_dof_allocated) {
     glr.framebuffer_ok =
-        GL_InitFramebuffers(dof_fb_needed, crt_active, refract_active,
+        GL_InitFramebuffers(dof_fb_needed, false, refract_active,
                             postfx_enabled, hdr_requested);
     glr.framebuffer_width = glr.render_width;
     glr.framebuffer_height = glr.render_height;
@@ -1748,7 +1858,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
     if (r_dof_allow_stencil)
       r_dof_allow_stencil_modified = r_dof_allow_stencil->modified_count;
     gl_warp_refraction_modified = gl_warp_refraction->modified_count;
-    gl_crt_allocated = crt_active;
+    gl_crt_allocated = false;
     gl_static.postfx_dof_allocated = dof_fb_needed;
     if (gl_bloom->integer)
       gl_backend->update_blur();
@@ -1955,8 +2065,6 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   GL_Setup2D();
   GL_UpdatePostFxUniforms((pp_flags & PP_BLOOM) != 0);
 
-  bool crt_enabled = (pp_flags & PP_CRT) != 0;
-  GLuint post_fbo = crt_enabled ? FBO_CRT : 0;
   GLuint base_tex = TEXNUM_PP_SCENE;
 
   if (pp_flags & PP_DOF) {
@@ -1972,11 +2080,8 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   GL_UpdateAutoExposure();
 
   if (pp_flags & (PP_BLOOM | PP_WATERWARP | PP_DOF | PP_RESCALE | PP_REFRACT |
-                  PP_CRT | PP_POSTFX))
-    GL_DrawPostProcess(pp_flags, base_tex, post_fbo, bloom_built);
-
-  if (crt_enabled)
-    GL_DrawCrt();
+                  PP_POSTFX))
+    GL_DrawPostProcess(pp_flags, base_tex, 0, bloom_built);
 
   if (r_polyblend->integer)
     GL_Blend();
@@ -2043,6 +2148,8 @@ void GL_R_EndFrame(void) {
 
   if (gl_showtearing->integer)
     GL_DrawTearing();
+
+  GL_DrawCrtEndFrame();
 
   if (gl_showerrors->integer > 1)
     GL_ShowErrors(__func__);
@@ -2620,6 +2727,27 @@ static void GL_Register(void) {
   r_voodoo_filter = Cvar_Get("r_voodoo_filter", "1.0", CVAR_ARCHIVE);
   r_voodoo_gamma = Cvar_Get("r_voodoo_gamma", "1.3", CVAR_ARCHIVE);
   r_voodoo_res_height = Cvar_Get("r_voodoo_res_height", "600", CVAR_ARCHIVE);
+  r_retro_software = Cvar_Get("r_retro_software", "0", CVAR_ARCHIVE);
+  r_retro_software_legacy =
+      Cvar_Get("r_softmode", r_retro_software->string, CVAR_NOARCHIVE);
+  r_retro_software_palette =
+      Cvar_Get("r_retro_software_palette", "1", CVAR_ARCHIVE);
+  r_retro_software_dither =
+      Cvar_Get("r_retro_software_dither", "1", CVAR_ARCHIVE);
+  r_retro_software_res_height =
+      Cvar_Get("r_retro_software_res_height", "480", CVAR_ARCHIVE);
+  r_psx = Cvar_Get("r_psx", "0", CVAR_ARCHIVE);
+  r_psx_legacy = Cvar_Get("r_ps1", r_psx->string, CVAR_NOARCHIVE);
+  r_psx_snap = Cvar_Get("r_psx_snap", "1", CVAR_ARCHIVE);
+  r_psx_affine = Cvar_Get("r_psx_affine", "0.75", CVAR_ARCHIVE);
+  r_psx_dither = Cvar_Get("r_psx_dither", "1", CVAR_ARCHIVE);
+  r_psx_res_height = Cvar_Get("r_psx_res_height", "240", CVAR_ARCHIVE);
+  r_n64 = Cvar_Get("r_n64", "0", CVAR_ARCHIVE);
+  r_n64_3point = Cvar_Get("r_n64_3point", "1", CVAR_ARCHIVE);
+  r_n64_vi_blur = Cvar_Get("r_n64_vi_blur", "0.85", CVAR_ARCHIVE);
+  r_n64_dither = Cvar_Get("r_n64_dither", "1", CVAR_ARCHIVE);
+  r_n64_res_height = Cvar_Get("r_n64_res_height", "240", CVAR_ARCHIVE);
+  r_lerpmodels = Cvar_Get("r_lerpmodels", "1", CVAR_ARCHIVE);
   r_cvar_alias_register();
   r_resolutionscale = Cvar_Get("r_resolutionscale", "0", CVAR_ARCHIVE);
   r_resolutionscale_aggressive =
@@ -3158,6 +3286,7 @@ void GL_R_Shutdown(bool total) {
   GL_FreeWorld();
   GL_DeleteQueries();
   GL_UI_ShutdownGeometry();
+  GL_DestroyRetroPaletteLut();
   GL_ShutdownImages();
   MOD_Shutdown();
 

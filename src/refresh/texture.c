@@ -1326,6 +1326,59 @@ void GL_EnsureRefractionTexture(int w, int h)
     GL_InitPostProcTexture(w, h);
 }
 
+static int crt_fb_width;
+static int crt_fb_height;
+static bool crt_fb_ready;
+
+static bool GL_CheckFramebufferStatus(bool check, const char *name, int w, int h,
+                                      GLenum format, GLenum type, GLenum internal_format);
+
+bool GL_EnsureCrtFramebuffer(int w, int h)
+{
+    if (!gl_static.use_shaders)
+        return false;
+
+    if (w <= 0 || h <= 0) {
+        if (crt_fb_width || crt_fb_height || crt_fb_ready) {
+            GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_CRT);
+            qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 0, 0, 0,
+                          GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            qglBindFramebuffer(GL_FRAMEBUFFER, FBO_CRT);
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                    GL_TEXTURE_2D, GL_NONE, 0);
+            qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+            crt_fb_width = 0;
+            crt_fb_height = 0;
+            crt_fb_ready = false;
+        }
+        return false;
+    }
+
+    if (crt_fb_ready && crt_fb_width == w && crt_fb_height == h)
+        return true;
+
+    GL_ClearErrors();
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_CRT);
+    qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0,
+                  GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_CRT);
+    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                            GL_TEXTURE_2D, TEXNUM_PP_CRT, 0);
+    bool ok = GL_CheckFramebufferStatus(true, "FBO_CRT", w, h,
+                                        GL_RGBA, GL_UNSIGNED_BYTE, GL_RGBA8);
+    qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    crt_fb_width = ok ? w : 0;
+    crt_fb_height = ok ? h : 0;
+    crt_fb_ready = ok;
+    return ok;
+}
+
 static void GL_InitDepthTexture(int w, int h, GLenum internal_format, GLenum format, GLenum type)
 {
     if (w <= 0 || h <= 0) {
@@ -1658,8 +1711,10 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
     else
         GL_InitDepthTexture(0, 0, depth_internal_format, depth_format, depth_type);
 
-    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_CRT);
-    GL_InitPostProcTexture(crt_w, crt_h);
+    if (crt_active) {
+        GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_CRT);
+        GL_InitPostProcTexture(crt_w, crt_h);
+    }
 
     // Allocate the refraction copy lazily only when transparent warp faces and
     // refraction are both active; GL_UpdateRefractionTexture still ensures it
@@ -1721,10 +1776,12 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
         return false;
     }
 
-    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_CRT);
-    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, crt_w ? TEXNUM_PP_CRT : GL_NONE, 0);
+    if (crt_active) {
+        qglBindFramebuffer(GL_FRAMEBUFFER, FBO_CRT);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, crt_w ? TEXNUM_PP_CRT : GL_NONE, 0);
 
-    CHECK_FB(crt_w, "FBO_CRT", crt_w, crt_h);
+        CHECK_FB(crt_w, "FBO_CRT", crt_w, crt_h);
+    }
 
     qglBindFramebuffer(GL_FRAMEBUFFER, FBO_POST);
     qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, post_w ? TEXNUM_PP_POST : GL_NONE, 0);
@@ -1962,6 +2019,9 @@ void GL_InitImages(void)
 {
     refraction_width = 0;
     refraction_height = 0;
+    crt_fb_width = 0;
+    crt_fb_height = 0;
+    crt_fb_ready = false;
 
     gl_bilerp_chars = Cvar_Get("gl_bilerp_chars", "0", 0);
     gl_bilerp_chars->changed = gl_bilerp_chars_changed;
@@ -2111,6 +2171,9 @@ void GL_ShutdownImages(void)
     memset(lm.texnums, 0, sizeof(lm.texnums));
     refraction_width = 0;
     refraction_height = 0;
+    crt_fb_width = 0;
+    crt_fb_height = 0;
+    crt_fb_ready = false;
 
     // delete framebuffers
     if (gl_static.use_shaders) {

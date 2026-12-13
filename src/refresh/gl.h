@@ -1111,8 +1111,9 @@ typedef struct {
     vec4_t      postfx_split_params; // x = strength, y = balance, zw = pad
     vec4_t      postfx_lut; // x = intensity, y = size, z = inv width, w = inv height
     vec4_t      viewdir; // xyz = view forward, w = pad
-    vec4_t      postfx_voodoo; // x = enabled, y = dither mode, z = 22-bit DAC filter, w = 1/gamma
+    vec4_t      postfx_voodoo; // x = retro mode (0..4), y = dither mode, z = filter/palette param, w = 1/gamma
     vec4_t      postfx_voodoo2; // x = virt width, y = virt height, z = inv virt width, w = inv virt height
+    vec4_t      retro_3d; // x = PSX snap width, y = PSX snap height, z = PSX affine strength, w = N64 3-point enable
 } glUniformBlock_t;
 
 typedef struct {
@@ -1361,6 +1362,8 @@ void GL_Ortho(GLfloat xmin, GLfloat xmax, GLfloat ymin, GLfloat ymax, GLfloat zn
 void GL_Frustum(GLfloat fov_x, GLfloat fov_y, GLfloat reflect_x);
 void GL_Setup2D(void);
 void GL_Setup3D(void);
+void GL_UpdateRetro3DUniforms(bool enable_3d);
+extern cvar_t *r_lerpmodels;
 void GL_ClearState(void);
 void GL_InitState(void);
 void GL_ShutdownState(void);
@@ -1402,6 +1405,7 @@ void GL_ShutdownImages(void);
 bool GL_InitFramebuffers(bool dof_active, bool crt_active, bool refract_active,
                          bool postfx_active, bool hdr_requested);
 void GL_EnsureRefractionTexture(int w, int h);
+bool GL_EnsureCrtFramebuffer(int w, int h);
 
 extern cvar_t *gl_intensity;
 

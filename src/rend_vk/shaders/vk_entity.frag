@@ -84,6 +84,7 @@ layout(location = 2) in vec4 in_color;
 layout(location = 3) flat in uint in_flags;
 layout(location = 4) in vec3 in_world_pos;
 layout(location = 5) in vec3 in_normal;
+layout(location = 13) noperspective in vec2 in_uv_affine;
 
 layout(location = 0) out vec4 out_color;
 #ifdef VK_ENTITY_BLOOM_MRT
@@ -622,6 +623,43 @@ vec3 safe_normal(vec3 normal) {
     return normal * inversesqrt(len2);
 }
 
+vec2 retro_resolve_uv(vec2 persp_uv, vec2 aff_uv, float packed_mode) {
+    float affine_amt = (packed_mode >= 1.5) ? (packed_mode - 2.0) : packed_mode;
+    if (affine_amt > 0.001) {
+        return persp_uv + clamp(aff_uv - persp_uv, vec2(-0.5), vec2(0.5)) * affine_amt;
+    }
+    return persp_uv;
+}
+
+vec4 sample_n64_3point(sampler2D tex, vec2 uv) {
+    vec2 tex_size = vec2(textureSize(tex, 0));
+    vec2 dx = dFdx(uv);
+    vec2 dy = dFdy(uv);
+    vec2 texel = uv * tex_size - vec2(0.5);
+    vec2 base = floor(texel);
+    vec2 f = texel - base;
+    vec2 inv_size = vec2(1.0) / max(tex_size, vec2(1.0));
+    vec2 uv00 = (base + vec2(0.5)) * inv_size;
+    vec2 uv10 = (base + vec2(1.5, 0.5)) * inv_size;
+    vec2 uv01 = (base + vec2(0.5, 1.5)) * inv_size;
+    vec2 uv11 = (base + vec2(1.5, 1.5)) * inv_size;
+    if (f.x + f.y > 1.0) {
+        vec4 c11 = textureGrad(tex, uv11, dx, dy);
+        vec4 c10 = textureGrad(tex, uv10, dx, dy);
+        vec4 c01 = textureGrad(tex, uv01, dx, dy);
+        return c11 + (1.0 - f.x) * (c01 - c11) + (1.0 - f.y) * (c10 - c11);
+    }
+    vec4 c00 = textureGrad(tex, uv00, dx, dy);
+    vec4 c10 = textureGrad(tex, uv10, dx, dy);
+    vec4 c01 = textureGrad(tex, uv01, dx, dy);
+    return c00 + f.x * (c10 - c00) + f.y * (c01 - c00);
+}
+
+vec4 sample_retro_base(sampler2D tex, vec2 uv) {
+    return (shadow_glowmap_tuning.w >= 1.5) ? sample_n64_3point(tex, uv)
+                                            : texture(tex, uv);
+}
+
 #ifdef VK_ENTITY_CELSHADING
 // OpenGL's cel pass is a second black wireframe draw. It reuses the ordinary
 // model transform but never samples the skin or receiver-lighting resources.
@@ -639,7 +677,8 @@ void main() {
 // light receiver work.  It preserves the generic lightmap, intensity, and
 // fog formula while avoiding its unrelated material and shadow branches.
 void main() {
-    vec4 base = texture(tex_sampler, in_uv);
+    vec2 uv = retro_resolve_uv(in_uv, in_uv_affine, shadow_glowmap_tuning.w);
+    vec4 base = sample_retro_base(tex_sampler, uv);
     // GPU inline-BSP fast-light batches are accepted only after the native
     // submission path excluded transparent and alpha-tested materials. Keep
     // this shader discard-free so opaque depth testing can reject covered
@@ -667,7 +706,8 @@ void main() {
 // alpha-tested inputs, so this companion is deliberately discard-free and
 // preserves only base texture, optional intensity, and surface fog.
 void main() {
-    out_color = texture(tex_sampler, in_uv);
+    vec2 uv = retro_resolve_uv(in_uv, in_uv_affine, shadow_glowmap_tuning.w);
+    out_color = sample_retro_base(tex_sampler, uv);
     if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
         out_color.rgb *= max(shadow_moment_tuning.z, 1.0);
     }
@@ -680,7 +720,8 @@ void main() {
 }
 #else
 void main() {
-    vec4 base = texture(tex_sampler, in_uv);
+    vec2 uv = retro_resolve_uv(in_uv, in_uv_affine, shadow_glowmap_tuning.w);
+    vec4 base = sample_retro_base(tex_sampler, uv);
 #ifndef VK_ENTITY_OPAQUE_NO_DISCARD
     if (base.a < 0.01 ||
         ((in_flags & VK_ENTITY_VERTEX_ALPHATEST) != 0u && base.a < 0.666)) {
@@ -753,13 +794,13 @@ void main() {
         }
     } else if ((in_flags & VK_ENTITY_VERTEX_GLOWMAP) != 0u) {
         if ((in_flags & VK_ENTITY_VERTEX_LIGHTMAP) != 0u) {
-            float glow_alpha = texture(glow_sampler, in_uv).a;
+            float glow_alpha = texture(glow_sampler, uv).a;
             if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
                 glow_alpha *= texture_intensity * shadow_glowmap_tuning.x;
             }
             emission = base.rgb * glow_alpha;
         } else {
-            emission = texture(glow_sampler, in_uv).rgb;
+            emission = texture(glow_sampler, uv).rgb;
             if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
                 emission *= texture_intensity * shadow_glowmap_tuning.x;
             }
@@ -811,7 +852,7 @@ void main() {
     vec3 glow_emission = vec3(0.0);
     if ((in_flags & (VK_ENTITY_VERTEX_LIGHTMAP |
                      VK_ENTITY_VERTEX_GLOWMAP)) == VK_ENTITY_VERTEX_GLOWMAP) {
-        glow_emission = texture(glow_sampler, in_uv).rgb;
+        glow_emission = texture(glow_sampler, uv).rgb;
         if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
             glow_emission *= texture_intensity * shadow_glowmap_tuning.x;
         }
@@ -877,7 +918,7 @@ void main() {
             // (lm * sun + dlights + add) * modulate.
             lighting = texture(lm_sampler, in_lm_uv).rgb;
             if ((in_flags & VK_ENTITY_VERTEX_GLOWMAP) != 0u) {
-                lm_glow_sample = texture(glow_sampler, in_uv).a;
+                lm_glow_sample = texture(glow_sampler, uv).a;
                 lm_has_glowmap = true;
                 float glow_scale = shadow_glowmap_tuning.x;
                 if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
@@ -937,7 +978,7 @@ void main() {
     } else if ((in_flags & VK_ENTITY_VERTEX_GLOWMAP) != 0u) {
         if (lightmapped) {
             float glow_alpha = lm_has_glowmap ? lm_glow_sample
-                                              : texture(glow_sampler, in_uv).a;
+                                              : texture(glow_sampler, uv).a;
             if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
                 glow_alpha *= texture_intensity * shadow_glowmap_tuning.x;
             }

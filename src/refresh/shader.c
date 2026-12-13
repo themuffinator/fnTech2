@@ -418,7 +418,7 @@ static void write_block(sizebuf_t *buf, glStateBits_t bits) {
        vec4 u_postfx_color; vec4 u_postfx_tint; vec4 u_postfx_auto;
        vec4 u_postfx_split_shadow; vec4 u_postfx_split_highlight;
        vec4 u_postfx_split_params; vec4 u_postfx_lut; vec4 u_viewdir;
-       vec4 u_postfx_voodoo; vec4 u_postfx_voodoo2;)
+       vec4 u_postfx_voodoo; vec4 u_postfx_voodoo2; vec4 u_retro_3d;)
   GLSF("};\n");
 }
 
@@ -911,6 +911,10 @@ static void write_skel_shader(sizebuf_t *buf, glStateBits_t bits) {
 
   if (!shadow) {
     GLSL(in vec2 a_tc; out vec2 v_tc; out vec4 v_color;)
+    if (gl_config.ver_es)
+      GLSL(out vec3 v_tc_affine;)
+    else
+      GLSL(noperspective out vec2 v_tc_affine;)
   }
 
   if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
@@ -965,9 +969,21 @@ static void write_skel_shader(sizebuf_t *buf, glStateBits_t bits) {
          v_world_pos = world_pos.xyz;)
     if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
       GLSL(v_norm = transform_normal(out_norm);)
-    GLSL(gl_Position = m_view_proj * world_pos;)
+    GLSL(vec4 clip_pos = m_view_proj * world_pos;)
   } else {
-    GLSL(gl_Position = m_mvp * vec4(out_pos, 1.0);)
+    GLSL(vec4 clip_pos = m_mvp * vec4(out_pos, 1.0);)
+  }
+  GLSL(if (u_retro_3d.x > 0.5 && clip_pos.w > 0.0001) {
+         vec2 snap_grid = u_retro_3d.xy * 0.5;
+         clip_pos.xy = floor((clip_pos.xy / clip_pos.w) * snap_grid + 0.5) /
+                       snap_grid * clip_pos.w;
+       }
+       gl_Position = clip_pos;)
+  if (!shadow) {
+    if (gl_config.ver_es)
+      GLSL(v_tc_affine = vec3(v_tc * clip_pos.w, clip_pos.w);)
+    else
+      GLSL(v_tc_affine = v_tc;)
   }
   GLSF("}\n");
 }
@@ -1013,6 +1029,10 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits) {
 
   if (!shadow) {
     GLSL(in vec2 a_tc; out vec2 v_tc; out vec4 v_color;)
+    if (gl_config.ver_es)
+      GLSL(out vec3 v_tc_affine;)
+    else
+      GLSL(noperspective out vec2 v_tc_affine;)
   }
 
   if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
@@ -1083,9 +1103,21 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits) {
   if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)) {
     GLSL(vec4 world_pos = m_model * vec4(pos, 1.0);
          v_world_pos = world_pos.xyz;
-         gl_Position = m_view_proj * world_pos;)
+         vec4 clip_pos = m_view_proj * world_pos;)
   } else {
-    GLSL(gl_Position = m_mvp * vec4(pos, 1.0);)
+    GLSL(vec4 clip_pos = m_mvp * vec4(pos, 1.0);)
+  }
+  GLSL(if (u_retro_3d.x > 0.5 && clip_pos.w > 0.0001) {
+         vec2 snap_grid = u_retro_3d.xy * 0.5;
+         clip_pos.xy = floor((clip_pos.xy / clip_pos.w) * snap_grid + 0.5) /
+                       snap_grid * clip_pos.w;
+       }
+       gl_Position = clip_pos;)
+  if (!shadow) {
+    if (gl_config.ver_es)
+      GLSL(v_tc_affine = vec3(v_tc * clip_pos.w, clip_pos.w);)
+    else
+      GLSL(v_tc_affine = v_tc;)
   }
   GLSF("}\n");
 }
@@ -1112,6 +1144,10 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits) {
   } else {
     GLSL(in vec2 a_tc;)
     GLSL(out vec2 v_tc;)
+    if (gl_config.ver_es)
+      GLSL(out vec3 v_tc_affine;)
+    else
+      GLSL(noperspective out vec2 v_tc_affine;)
   }
 
   if (bits & GLS_LIGHTMAP_ENABLE) {
@@ -1154,10 +1190,22 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits) {
          v_world_pos = world_pos.xyz;)
     if (bits & GLS_DYNAMIC_LIGHTS)
       GLSL(v_norm = transform_normal(a_norm);)
-    GLSL(gl_Position = m_view_proj * world_pos;)
+    GLSL(vec4 clip_pos = m_view_proj * world_pos;)
   } else {
-    GLSL(gl_Position = m_mvp * a_pos;)
+    GLSL(vec4 clip_pos = m_mvp * a_pos;)
   }
+  if (!(bits & GLS_SKY_MASK)) {
+    GLSL(if (u_retro_3d.x > 0.5 && clip_pos.w > 0.0001) {
+           vec2 snap_grid = u_retro_3d.xy * 0.5;
+           clip_pos.xy = floor((clip_pos.xy / clip_pos.w) * snap_grid + 0.5) /
+                         snap_grid * clip_pos.w;
+         })
+    if (gl_config.ver_es)
+      GLSL(v_tc_affine = vec3(v_tc * clip_pos.w, clip_pos.w);)
+    else
+      GLSL(v_tc_affine = v_tc;)
+  }
+  GLSL(gl_Position = clip_pos;)
   GLSF("}\n");
 }
 
@@ -1226,9 +1274,18 @@ static void write_height_fog(sizebuf_t *buf, glStateBits_t bits) {
 }
 
 static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
+  glStateBits_t non_3d_tex_mask =
+      GLS_SKY_MASK | GLS_CRT | GLS_DOF_MASK | GLS_BLOOM_PREFILTER |
+      GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW |
+      GLS_BLUR_MASK | GLS_EXPOSURE_UPDATE | GLS_POSTFX;
+#ifdef GLS_LUMA_DOWNSAMPLE
+  non_3d_tex_mask |= GLS_LUMA_DOWNSAMPLE;
+#endif
+  const bool retro_3d_tex = (bits & non_3d_tex_mask) == 0;
+
   write_header(buf, bits);
 
-  if (bits & GLS_UNIFORM_MASK)
+  if ((bits & GLS_UNIFORM_MASK) || retro_3d_tex)
     write_block(buf, bits);
 
   if (bits & GLS_DYNAMIC_LIGHTS) {
@@ -1259,10 +1316,17 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
   if (bits & GLS_POSTFX)
     GLSL(uniform sampler2D u_lut;)
 
-  if (bits & GLS_SKY_MASK)
+  if (bits & GLS_SKY_MASK) {
     GLSL(in vec3 v_dir;)
-  else
+  } else {
     GLSL(in vec2 v_tc;)
+    if (retro_3d_tex) {
+      if (gl_config.ver_es)
+        GLSL(in vec3 v_tc_affine;)
+      else
+        GLSL(noperspective in vec2 v_tc_affine;)
+    }
+  }
 
   if (bits & GLS_LIGHTMAP_ENABLE) {
     GLSL(uniform sampler2D u_lightmap;)
@@ -1303,6 +1367,32 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
     GLSL(float linearize_depth(float z_near, float z_far, float raw_depth) {
       float z = raw_depth * 2.0 - 1.0;
       return (2.0 * z_near) / max(z_far + z_near - z * (z_far - z_near), 1e-5);
+    })
+  }
+
+  if (retro_3d_tex) {
+    GLSL(vec4 sample_n64_3point(sampler2D tex, vec2 uv) {
+      vec2 tex_size = vec2(textureSize(tex, 0));
+      vec2 dx = dFdx(uv);
+      vec2 dy = dFdy(uv);
+      vec2 texel = uv * tex_size - vec2(0.5);
+      vec2 base = floor(texel);
+      vec2 f = texel - base;
+      vec2 inv_size = vec2(1.0) / max(tex_size, vec2(1.0));
+      vec2 uv00 = (base + vec2(0.5)) * inv_size;
+      vec2 uv10 = (base + vec2(1.5, 0.5)) * inv_size;
+      vec2 uv01 = (base + vec2(0.5, 1.5)) * inv_size;
+      vec2 uv11 = (base + vec2(1.5, 1.5)) * inv_size;
+      if (f.x + f.y > 1.0) {
+        vec4 c11 = textureGrad(tex, uv11, dx, dy);
+        vec4 c10 = textureGrad(tex, uv10, dx, dy);
+        vec4 c01 = textureGrad(tex, uv01, dx, dy);
+        return c11 + (1.0 - f.x) * (c01 - c11) + (1.0 - f.y) * (c10 - c11);
+      }
+      vec4 c00 = textureGrad(tex, uv00, dx, dy);
+      vec4 c10 = textureGrad(tex, uv10, dx, dy);
+      vec4 c01 = textureGrad(tex, uv01, dx, dy);
+      return c00 + f.x * (c10 - c00) + f.y * (c01 - c00);
     })
   }
 
@@ -1558,6 +1648,35 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
           float t = voodoo_dither_threshold(px, mode);
           const vec3 levels = vec3(31.0, 63.0, 31.0);
           return min(floor(clamped * levels + vec3(t)), levels) / levels;
+        } vec3 retro_quantize_rgb555(vec3 c, vec2 px, float mode) {
+          vec3 clamped = clamp(c, 0.0, 1.0);
+          float t = voodoo_dither_threshold(px, mode);
+          return min(floor(clamped * 31.0 + vec3(t)), vec3(31.0)) / 31.0;
+        } float n64_dither_threshold(vec2 px, float mode) {
+          if (mode < 0.5)
+            return 0.5;
+          ivec2 p = ivec2(floor(mod(px, 4.0)));
+          const float k_n64_magic[16] = float[16](
+               0.0,  6.0,  9.0, 15.0,
+               8.0, 14.0,  1.0,  7.0,
+               7.0,  1.0, 14.0,  8.0,
+              15.0,  9.0,  6.0,  0.0);
+          return (k_n64_magic[p.y * 4 + p.x] + 0.5) * 0.0625;
+        } vec3 n64_quantize_rgb555(vec3 c, vec2 px, float mode) {
+          vec3 clamped = clamp(c, 0.0, 1.0);
+          float t = n64_dither_threshold(px, mode);
+          return min(floor(clamped * 31.0 + vec3(t)), vec3(31.0)) / 31.0;
+        } vec3 retro_software_palette(vec3 c, vec2 px, float dither_mode,
+                                      float use_palette) {
+          vec3 clamped = clamp(c, 0.0, 1.0);
+          if (use_palette < 0.5)
+            return voodoo_quantize_rgb565(clamped, px, dither_mode);
+          float t = voodoo_dither_threshold(px, dither_mode);
+          float peak = max(clamped.r, max(clamped.g, clamped.b));
+          float amp = 0.0625 * min(1.0, peak * 16.0);
+          vec3 cd = clamp(clamped + vec3((t - 0.5) * amp), 0.0, 1.0);
+          ivec3 qi = ivec3(clamp(floor(cd * 31.0 + 0.5), 0.0, 31.0));
+          return texelFetch(u_lut, ivec2(qi.b * 32 + qi.r, qi.g), 0).rgb;
         } vec3 postfx_grade_color(vec3 base_rgb, vec2 sample_tc) {
           vec3 postfx_color = postfx_sanitize(base_rgb);)
     if (bits & GLS_BLOOM_OUTPUT) {
@@ -1704,6 +1823,19 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
     GLSL(vec4 diffuse = texture(u_texture, v_dir);)
   } else {
     GLSL(vec2 tc = v_tc;)
+    if (retro_3d_tex) {
+      if (gl_config.ver_es) {
+        GLSL(if (u_retro_3d.z > 0.001 && v_tc_affine.z > 0.0001) {
+               vec2 aff_uv = v_tc_affine.xy / v_tc_affine.z;
+               tc += clamp(aff_uv - tc, vec2(-0.5), vec2(0.5)) * u_retro_3d.z;
+             })
+      } else {
+        GLSL(if (u_retro_3d.z > 0.001) {
+               tc += clamp(v_tc_affine - tc, vec2(-0.5), vec2(0.5)) *
+                     u_retro_3d.z;
+             })
+      }
+    }
     if (bits & GLS_REFRACT_ENABLE)
       GLSL(vec2 tc_base = tc;)
 
@@ -1922,6 +2054,9 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
           vec4 diffuse = vec4(bloom_vis, 1.0);)
     } else if (bits & GLS_BLUR_MASK)
       GLSL(vec4 diffuse = blur(u_texture, tc, u_postfx_bloom_pass.xy);)
+    else if (retro_3d_tex)
+      GLSL(vec4 diffuse = (u_retro_3d.w > 0.5) ? sample_n64_3point(u_texture, tc)
+                                               : texture(u_texture, tc);)
     else
       GLSL(vec4 diffuse = texture(u_texture, tc);)
   }
@@ -2071,35 +2206,68 @@ if ((bits & GLS_BLOOM_OUTPUT) && !(bits & GLS_POSTFX)) {
 if (bits & GLS_POSTFX) {
   GLSL(vec3 postfx_color;
        if (u_postfx_voodoo.x > 0.5) {
+         float retro_mode = u_postfx_voodoo.x;
          vec2 v_virt = max(u_postfx_voodoo2.xy, vec2(1.0));
          vec2 v_inv = u_postfx_voodoo2.zw;
          vec2 v_px = floor(vec2(v_tc.x, 1.0 - v_tc.y) * v_virt);
          float v_y = 1.0 - (v_px.y + 0.5) * v_inv.y;
          float v_min_x = 0.5 * v_inv.x;
          float v_max_x = 1.0 - v_min_x;
-         float v_mode = u_postfx_voodoo.y;
-         float v_filter = u_postfx_voodoo.z;
-         vec2 uv0 = vec2(clamp((v_px.x + 0.5) * v_inv.x, v_min_x, v_max_x), v_y);
-         vec3 q0 = voodoo_quantize_rgb565(postfx_grade_tap(uv0), v_px, v_mode);
-         vec3 voodoo_col = q0;
-         if (v_filter > 0.001) {
-           vec2 uvm2 = vec2(clamp((v_px.x - 1.5) * v_inv.x, v_min_x, v_max_x), v_y);
-           vec2 uvm1 = vec2(clamp((v_px.x - 0.5) * v_inv.x, v_min_x, v_max_x), v_y);
-           vec2 uvp1 = vec2(clamp((v_px.x + 1.5) * v_inv.x, v_min_x, v_max_x), v_y);
-           vec2 uvp2 = vec2(clamp((v_px.x + 2.5) * v_inv.x, v_min_x, v_max_x), v_y);
-           vec3 qm2 = voodoo_quantize_rgb565(postfx_grade_tap(uvm2), v_px + vec2(-2.0, 0.0), v_mode);
-           vec3 qm1 = voodoo_quantize_rgb565(postfx_grade_tap(uvm1), v_px + vec2(-1.0, 0.0), v_mode);
-           vec3 qp1 = voodoo_quantize_rgb565(postfx_grade_tap(uvp1), v_px + vec2( 1.0, 0.0), v_mode);
-           vec3 qp2 = voodoo_quantize_rgb565(postfx_grade_tap(uvp2), v_px + vec2( 2.0, 0.0), v_mode);
-           vec3 filtered = (qm2 + qp2) * 0.125 + (qm1 + q0 + qp1) * 0.25;
-           voodoo_col = mix(q0, filtered, v_filter);
+         float v_min_y = 0.5 * v_inv.y;
+         float v_max_y = 1.0 - v_min_y;
+         float v_dither = u_postfx_voodoo.y;
+         float v_param = u_postfx_voodoo.z;
+         vec2 uv0 = vec2(clamp((v_px.x + 0.5) * v_inv.x, v_min_x, v_max_x),
+                         clamp(v_y, v_min_y, v_max_y));
+         vec3 retro_col;
+         if (retro_mode < 1.5) {
+           vec3 q0 = voodoo_quantize_rgb565(postfx_grade_tap(uv0), v_px, v_dither);
+           retro_col = q0;
+           if (v_param > 0.001) {
+             vec2 uvm2 = vec2(clamp((v_px.x - 1.5) * v_inv.x, v_min_x, v_max_x), uv0.y);
+             vec2 uvm1 = vec2(clamp((v_px.x - 0.5) * v_inv.x, v_min_x, v_max_x), uv0.y);
+             vec2 uvp1 = vec2(clamp((v_px.x + 1.5) * v_inv.x, v_min_x, v_max_x), uv0.y);
+             vec2 uvp2 = vec2(clamp((v_px.x + 2.5) * v_inv.x, v_min_x, v_max_x), uv0.y);
+             vec3 qm2 = voodoo_quantize_rgb565(postfx_grade_tap(uvm2), v_px + vec2(-2.0, 0.0), v_dither);
+             vec3 qm1 = voodoo_quantize_rgb565(postfx_grade_tap(uvm1), v_px + vec2(-1.0, 0.0), v_dither);
+             vec3 qp1 = voodoo_quantize_rgb565(postfx_grade_tap(uvp1), v_px + vec2( 1.0, 0.0), v_dither);
+             vec3 qp2 = voodoo_quantize_rgb565(postfx_grade_tap(uvp2), v_px + vec2( 2.0, 0.0), v_dither);
+             vec3 filtered = (qm2 + qp2) * 0.125 + (qm1 + q0 + qp1) * 0.25;
+             retro_col = mix(q0, filtered, v_param);
+           }
+         } else if (retro_mode < 2.5) {
+           retro_col = retro_software_palette(postfx_grade_tap(uv0), v_px,
+                                              v_dither, v_param);
+         } else if (retro_mode < 3.5) {
+           retro_col = retro_quantize_rgb555(postfx_grade_tap(uv0), v_px,
+                                             v_dither);
+         } else {
+           vec3 q0 = n64_quantize_rgb555(postfx_grade_tap(uv0), v_px, v_dither);
+           retro_col = q0;
+           if (v_param > 0.001) {
+             vec2 uvm2 = vec2(clamp((v_px.x - 1.5) * v_inv.x, v_min_x, v_max_x), uv0.y);
+             vec2 uvm1 = vec2(clamp((v_px.x - 0.5) * v_inv.x, v_min_x, v_max_x), uv0.y);
+             vec2 uvp1 = vec2(clamp((v_px.x + 1.5) * v_inv.x, v_min_x, v_max_x), uv0.y);
+             vec2 uvp2 = vec2(clamp((v_px.x + 2.5) * v_inv.x, v_min_x, v_max_x), uv0.y);
+             vec2 uv_up = vec2(uv0.x, clamp(1.0 - (v_px.y - 0.5) * v_inv.y, v_min_y, v_max_y));
+             vec2 uv_dn = vec2(uv0.x, clamp(1.0 - (v_px.y + 1.5) * v_inv.y, v_min_y, v_max_y));
+             vec3 qm2 = n64_quantize_rgb555(postfx_grade_tap(uvm2), v_px + vec2(-2.0, 0.0), v_dither);
+             vec3 qm1 = n64_quantize_rgb555(postfx_grade_tap(uvm1), v_px + vec2(-1.0, 0.0), v_dither);
+             vec3 qp1 = n64_quantize_rgb555(postfx_grade_tap(uvp1), v_px + vec2( 1.0, 0.0), v_dither);
+             vec3 qp2 = n64_quantize_rgb555(postfx_grade_tap(uvp2), v_px + vec2( 2.0, 0.0), v_dither);
+             vec3 qup = n64_quantize_rgb555(postfx_grade_tap(uv_up), v_px + vec2(0.0, -1.0), v_dither);
+             vec3 qdn = n64_quantize_rgb555(postfx_grade_tap(uv_dn), v_px + vec2(0.0,  1.0), v_dither);
+             vec3 h_filt = (qm2 + qp2) * 0.125 + (qm1 + q0 + qp1) * 0.25;
+             vec3 vi_col = h_filt * 0.75 + (qup + qdn) * 0.125;
+             retro_col = mix(q0, vi_col, v_param);
+           }
          }
          if (abs(u_postfx_voodoo.w - 1.0) > 0.0001) {
-           voodoo_col = mix(vec3(0.0),
-                            pow(max(voodoo_col, vec3(1e-12)), vec3(u_postfx_voodoo.w)),
-                            greaterThan(voodoo_col, vec3(0.0)));
+           retro_col = mix(vec3(0.0),
+                           pow(max(retro_col, vec3(1e-12)), vec3(u_postfx_voodoo.w)),
+                           greaterThan(retro_col, vec3(0.0)));
          }
-         postfx_color = voodoo_col;
+         postfx_color = retro_col;
        } else {
          postfx_color = postfx_grade_color(diffuse.rgb, tc);
          if (u_postfx_split_params.z > 0.5) {

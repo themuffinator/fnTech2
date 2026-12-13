@@ -4,6 +4,13 @@ layout(push_constant) uniform Push {
     mat4 view_proj;
 } push_data;
 
+layout(std140, set = 2, binding = 1) uniform ShadowPages {
+    vec4 shadow_global;
+    vec4 shadow_sun;
+    vec4 shadow_moment_tuning;
+    vec4 shadow_glowmap_tuning;
+};
+
 struct md5_weight_t {
     vec4 pos_bias;
     uint joint_index;
@@ -50,6 +57,7 @@ layout(location = 2) out vec4 out_color;
 layout(location = 3) flat out uint out_flags;
 layout(location = 4) out vec3 out_world_pos;
 layout(location = 5) out vec3 out_normal;
+layout(location = 13) noperspective out vec2 out_uv_affine;
 
 vec3 rotate_by_joint(vec3 value, md5_joint_t joint) {
     return vec3(dot(value, joint.axis0.xyz),
@@ -80,9 +88,14 @@ void main() {
         local_normal.z * in_normal_axis2.xyz);
 
     vec4 clip = push_data.view_proj * vec4(world_pos, 1.0);
+    if (shadow_glowmap_tuning.y > 0.5 && clip.w > 0.0001) {
+        vec2 snap_grid = shadow_glowmap_tuning.yz * 0.5;
+        clip.xy = floor((clip.xy / clip.w) * snap_grid + 0.5) / snap_grid * clip.w;
+    }
     clip.z = (clip.z + clip.w) * 0.5;
     gl_Position = clip;
     out_uv = in_uv;
+    out_uv_affine = in_uv;
     out_lm_uv = vec2(0.0);
     out_color = in_color;
     out_flags = in_flags;

@@ -21,6 +21,9 @@ void VK_PostProcess_DestroySwapchainResources(vk_context_t *ctx);
 void VK_PostProcess_RefreshSceneResources(vk_context_t *ctx);
 
 void VK_PostProcess_RenderFrame(const refdef_t *fd);
+void VK_PostProcess_RefreshCrtState(void);
+void VK_PostProcess_FillRetro3D(const refdef_t *fd, float *out_snap_x,
+                                float *out_snap_y, float *out_tex_mode);
 void VK_PostProcess_ResetAutoExposure(void);
 void VK_PostProcess_SetBloomAuthoredEmission(bool active);
 // Returns true only when preparing the next frame would replace all frame

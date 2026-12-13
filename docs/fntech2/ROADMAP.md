@@ -102,7 +102,7 @@ The pluggable OpenGL/Vulkan boundary (`REND-01`) and end-to-end `q2re` dynamic l
 - **REND-04** Unified render scaling, supersampling (`gl_resolution_scale`, `#26`), and upscale filtering. *P2, partial.*
 - **REND-05** Renderer correctness, Vulkan 1.0 spec compliance, and cross-platform driver breadth. *P1, partial.*
 - **REND-06** Optional atmospheric & combat visual FX suite (lit BSP-clipped decals, tiered GPU particles, procedural caustics, planar water/mirrors, classic-`q2` dynamic shadows). *P2, not started.*
-- **REND-07** Authentic 1997 Software-Look GPU pipeline, `gl_zfix` Z-fighting mitigation, and OpenGL ES 3.0 / CPU software-GL fallback. *P2, not started.*
+- **REND-07** Authentic 1997 Software-Look GPU pipeline, `gl_zfix` Z-fighting mitigation, and OpenGL ES 3.0 / CPU software-GL fallback. *P2, partial.*
 - **REND-08** fnTech3 modern presentation & visibility suite (OS HDR display output, soft particles, interactive liquids, motion blur, full cel shading, classic static light sidecars, player highlights). *P2, not started.*
 - **REND-09** True scene-referred linear HDR pipeline and modern color/gamma management (`r_colorPipeline`, typed sRGB/HDR lightmaps, exact IEC EOTF/OETF, linear log-luma auto-exposure, dithering, HDR calibration). *P2, not started.*
 - **REND-10** Unified legacy + PBR material system, tangent frames, companion discovery, bounded stock PBR synthesis, GGX + Toksvig AA + POM, `DELUXEMAP`, and IBL/probes. *P2, not started.*

@@ -78,7 +78,10 @@
                     <div class="toolbar">
                         <div class="chip" data-class-active="preset_key == 'vanilla'" data-event-click="apply_preset('vanilla')">Vanilla / Purist</div>
                         <div class="chip" data-class-active="preset_key == 'retro_crt'" data-event-click="apply_preset('retro_crt')">Retro CRT</div>
+                        <div class="chip" data-class-active="preset_key == 'software'" data-event-click="apply_preset('software')">Software (1997)</div>
                         <div class="chip" data-class-active="preset_key == 'voodoo2'" data-event-click="apply_preset('voodoo2')">3dfx Voodoo2</div>
+                        <div class="chip" data-class-active="preset_key == 'psx'" data-event-click="apply_preset('psx')">PSX</div>
+                        <div class="chip" data-class-active="preset_key == 'n64'" data-event-click="apply_preset('n64')">N64</div>
                         <div class="chip" data-class-active="preset_key == 'low_power'" data-event-click="apply_preset('low_power')">Low Power</div>
                         <div class="chip" data-class-active="preset_key == 'competitive'" data-event-click="apply_preset('competitive')">Competitive</div>
                         <div class="chip" data-class-active="preset_key == 'balanced'" data-event-click="apply_preset('balanced')">Balanced</div>

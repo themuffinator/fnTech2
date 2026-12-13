@@ -123,6 +123,7 @@ typedef struct {
     VkDescriptorSet auto_exposure_scene_descriptor_set;
     VkDescriptorSet auto_exposure_descriptor_sets[2];
     bool descriptor_lut_active;
+    bool descriptor_retro_palette_lut_active;
     bool descriptor_bloom_active;
     bool descriptor_bloom_passes_active;
     bool descriptor_show_bloom_active;
@@ -158,7 +159,8 @@ typedef struct {
     // x = precomputed 1 / hdr_gamma; y = display_gamma; z = tonemap mode;
     // w = hdr_white.
     float hdr_precomputed[4];
-    // x = enabled, y = dither mode, z = 22-bit DAC filter, w = 1 / gamma.
+    // x = retro mode (0 off, 1 voodoo2, 2 software, 3 psx, 4 n64),
+    // y = dither mode, z = filter / palette LUT / VI blur, w = 1 / gamma.
     float voodoo[4];
     // x = virt width, y = virt height, z = inv virt width, w = inv virt height.
     float voodoo2[4];
@@ -248,6 +250,22 @@ typedef struct {
     cvar_t *voodoo_filter;
     cvar_t *voodoo_gamma;
     cvar_t *voodoo_res_height;
+    cvar_t *retro_software;
+    cvar_t *retro_software_legacy;
+    cvar_t *retro_software_palette;
+    cvar_t *retro_software_dither;
+    cvar_t *retro_software_res_height;
+    cvar_t *psx;
+    cvar_t *psx_legacy;
+    cvar_t *psx_snap;
+    cvar_t *psx_affine;
+    cvar_t *psx_dither;
+    cvar_t *psx_res_height;
+    cvar_t *n64;
+    cvar_t *n64_3point;
+    cvar_t *n64_vi_blur;
+    cvar_t *n64_dither;
+    cvar_t *n64_res_height;
     cvar_t *dof;
     cvar_t *dof_focus_distance;
     cvar_t *dof_focus_distance_legacy;
@@ -272,6 +290,7 @@ typedef struct {
     bool dof_active;
     bool crt_active;
     bool voodoo_active;
+    bool retro_palette_lut_active;
     bool bloom_resources_dirty;
     bool bloom_supported;
     bool bloom_scratch_allocated;
@@ -283,6 +302,8 @@ typedef struct {
     int lut_width;
     int lut_height;
     float lut_size;
+    qhandle_t retro_palette_lut_image;
+    uint64_t retro_palette_lut_hash;
     r_bloom_mip_chain_t bloom_chain;
     uint32_t bloom_active_levels;
     r_bloom_pyramid_params_t bloom_pyramid;
@@ -720,6 +741,7 @@ static void VK_PostProcess_DestroyExternalDescriptors(
     VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_descriptor_sets[0]);
     VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_descriptor_sets[1]);
     frame->descriptor_lut_active = false;
+    frame->descriptor_retro_palette_lut_active = false;
     frame->descriptor_bloom_active = false;
     frame->descriptor_bloom_passes_active = false;
     frame->descriptor_show_bloom_active = false;
@@ -790,6 +812,37 @@ static void VK_PostProcess_ColorLutChanged(cvar_t *self)
     vk_postprocess.lut_valid = true;
 }
 
+static bool VK_PostProcess_EnsureRetroPaletteLut(void)
+{
+    extern uint32_t d_8to24table[256];
+    const uint64_t hash = R_Retro_HashPalette(d_8to24table);
+    if (vk_postprocess.retro_palette_lut_image &&
+        vk_postprocess.retro_palette_lut_hash == hash &&
+        VK_UI_GetImageView(vk_postprocess.retro_palette_lut_image)) {
+        return true;
+    }
+
+    byte *rgba = Z_Malloc((size_t)R_RETRO_PALETTE_LUT_WIDTH *
+                          (size_t)R_RETRO_PALETTE_LUT_HEIGHT * 4u);
+    R_Retro_BuildPaletteLut32(d_8to24table, rgba);
+    qhandle_t handle = VK_UI_RegisterRawImage(
+        "**retro_palette_lut**", R_RETRO_PALETTE_LUT_WIDTH,
+        R_RETRO_PALETTE_LUT_HEIGHT, rgba, IT_PIC,
+        IF_PERMANENT | IF_EXACT | IF_NO_COLOR_ADJUST);
+    Z_Free(rgba);
+    if (!handle || !VK_UI_GetImageView(handle)) {
+        return false;
+    }
+
+    vk_postprocess.retro_palette_lut_image = handle;
+    vk_postprocess.retro_palette_lut_hash = hash;
+    vk_postprocess.descriptor_generation++;
+    if (!vk_postprocess.descriptor_generation) {
+        vk_postprocess.descriptor_generation = 1;
+    }
+    return true;
+}
+
 static void VK_PostProcess_UpdateExternalDescriptors(void)
 {
     vk_postprocess_frame_resources_t *frame =
@@ -799,6 +852,8 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
     }
     if (frame->descriptor_generation == vk_postprocess.descriptor_generation &&
         frame->descriptor_lut_active == vk_postprocess.lut_active &&
+        frame->descriptor_retro_palette_lut_active ==
+            vk_postprocess.retro_palette_lut_active &&
         frame->descriptor_bloom_active == vk_postprocess.bloom_active &&
         frame->descriptor_bloom_passes_active ==
             vk_postprocess.bloom_passes_active &&
@@ -880,7 +935,14 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
         ? bloom_level0_view
         : (vk_postprocess.dof_active ? frame->dof_scene.view : scene_view);
     VkImageView lut_view = source_scene_view;
-    if (vk_postprocess.lut_active) {
+    if (vk_postprocess.retro_palette_lut_active) {
+        lut_view = VK_UI_GetImageView(vk_postprocess.retro_palette_lut_image);
+        if (!lut_view) {
+            Com_WPrintf("Vulkan retro palette LUT image is unavailable\n");
+            vk_postprocess.retro_palette_lut_active = false;
+            lut_view = source_scene_view;
+        }
+    } else if (vk_postprocess.lut_active) {
         lut_view = VK_UI_GetImageView(vk_postprocess.lut_image);
         if (!lut_view) {
             Com_WPrintf("Vulkan color LUT image is unavailable\n");
@@ -897,8 +959,8 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
     VkImageView bloom_view = vk_postprocess.bloom_passes_active &&
                              bloom_level0_view
         ? bloom_level0_view : source_scene_view;
-    if (vk_postprocess.lut_active || vk_postprocess.bloom_active ||
-        vk_postprocess.dof_active) {
+    if (vk_postprocess.lut_active || vk_postprocess.retro_palette_lut_active ||
+        vk_postprocess.bloom_active || vk_postprocess.dof_active) {
         frame->final_scene_descriptor_set =
             VK_UI_CreateExternalImageTripleDescriptor(
                 source_scene_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -908,6 +970,7 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
             Com_WPrintf("Vulkan post-process final descriptor could not be allocated\n");
             VK_PostProcess_DestroyExternalDescriptors(frame);
             vk_postprocess.lut_active = false;
+            vk_postprocess.retro_palette_lut_active = false;
             vk_postprocess.bloom_active = false;
             vk_postprocess.bloom_passes_active = false;
             vk_postprocess.show_bloom_active = false;
@@ -1004,6 +1067,8 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
     }
 
     frame->descriptor_lut_active = vk_postprocess.lut_active;
+    frame->descriptor_retro_palette_lut_active =
+        vk_postprocess.retro_palette_lut_active;
     frame->descriptor_bloom_active = vk_postprocess.bloom_active;
     frame->descriptor_bloom_passes_active = vk_postprocess.bloom_passes_active;
     frame->descriptor_show_bloom_active = vk_postprocess.show_bloom_active;
@@ -1728,6 +1793,34 @@ bool VK_PostProcess_Init(vk_context_t *ctx)
         Cvar_Get("r_voodoo_res_height", "600", CVAR_ARCHIVE);
     R_CvarSync_Register(vk_postprocess.voodoo, vk_postprocess.voodoo_legacy,
                         NULL);
+    vk_postprocess.retro_software =
+        Cvar_Get("r_retro_software", "0", CVAR_ARCHIVE);
+    vk_postprocess.retro_software_legacy =
+        Cvar_Get("r_softmode", vk_postprocess.retro_software->string,
+                 CVAR_NOARCHIVE);
+    vk_postprocess.retro_software_palette =
+        Cvar_Get("r_retro_software_palette", "1", CVAR_ARCHIVE);
+    vk_postprocess.retro_software_dither =
+        Cvar_Get("r_retro_software_dither", "1", CVAR_ARCHIVE);
+    vk_postprocess.retro_software_res_height =
+        Cvar_Get("r_retro_software_res_height", "480", CVAR_ARCHIVE);
+    R_CvarSync_Register(vk_postprocess.retro_software,
+                        vk_postprocess.retro_software_legacy, NULL);
+    vk_postprocess.psx = Cvar_Get("r_psx", "0", CVAR_ARCHIVE);
+    vk_postprocess.psx_legacy =
+        Cvar_Get("r_ps1", vk_postprocess.psx->string, CVAR_NOARCHIVE);
+    vk_postprocess.psx_snap = Cvar_Get("r_psx_snap", "1", CVAR_ARCHIVE);
+    vk_postprocess.psx_affine = Cvar_Get("r_psx_affine", "0.75", CVAR_ARCHIVE);
+    vk_postprocess.psx_dither = Cvar_Get("r_psx_dither", "1", CVAR_ARCHIVE);
+    vk_postprocess.psx_res_height =
+        Cvar_Get("r_psx_res_height", "240", CVAR_ARCHIVE);
+    R_CvarSync_Register(vk_postprocess.psx, vk_postprocess.psx_legacy, NULL);
+    vk_postprocess.n64 = Cvar_Get("r_n64", "0", CVAR_ARCHIVE);
+    vk_postprocess.n64_3point = Cvar_Get("r_n64_3point", "1", CVAR_ARCHIVE);
+    vk_postprocess.n64_vi_blur = Cvar_Get("r_n64_vi_blur", "0.85", CVAR_ARCHIVE);
+    vk_postprocess.n64_dither = Cvar_Get("r_n64_dither", "1", CVAR_ARCHIVE);
+    vk_postprocess.n64_res_height =
+        Cvar_Get("r_n64_res_height", "240", CVAR_ARCHIVE);
     VkDescriptorSetLayout scene_set_layout = VK_UI_GetDescriptorSetLayout();
     if (!scene_set_layout) {
         Com_SetLastError("Vulkan post-process: UI descriptor layout is unavailable");
@@ -2284,11 +2377,95 @@ void VK_PostProcess_Shutdown(vk_context_t *ctx)
         ctx = vk_postprocess.ctx;
     }
     VK_PostProcess_DestroySwapchainResources(ctx);
+    if (vk_postprocess.retro_palette_lut_image) {
+        VK_UI_UnregisterImage(vk_postprocess.retro_palette_lut_image);
+        vk_postprocess.retro_palette_lut_image = 0;
+    }
     if (ctx && ctx->device && vk_postprocess.pipeline_layout) {
         vkDestroyPipelineLayout(ctx->device, vk_postprocess.pipeline_layout, NULL);
     }
     VK_PostProcess_DestroyBlurKernelResources();
     memset(&vk_postprocess, 0, sizeof(vk_postprocess));
+}
+
+void VK_PostProcess_FillRetro3D(const refdef_t *fd, float *out_snap_x,
+                                float *out_snap_y, float *out_tex_mode)
+{
+    if (!out_snap_x || !out_snap_y || !out_tex_mode) {
+        return;
+    }
+    const bool allow_3d = vk_postprocess.initialized && fd &&
+                          !(fd->rdflags & RDF_NOWORLDMODEL);
+    const int out_w = (vk_postprocess.ctx &&
+                       vk_postprocess.ctx->swapchain.extent.width)
+        ? (int)vk_postprocess.ctx->swapchain.extent.width
+        : (fd && fd->width > 0 ? fd->width : 1);
+    const int out_h = (vk_postprocess.ctx &&
+                       vk_postprocess.ctx->swapchain.extent.height)
+        ? (int)vk_postprocess.ctx->swapchain.extent.height
+        : (fd && fd->height > 0 ? fd->height : 1);
+    const r_retro_3d_params_t p = R_Retro_Build3DParams(
+        allow_3d,
+        vk_postprocess.psx && vk_postprocess.psx->integer != 0,
+        vk_postprocess.psx_snap ? vk_postprocess.psx_snap->integer != 0 : true,
+        vk_postprocess.psx_affine ? vk_postprocess.psx_affine->value
+                                  : R_PSX_DEFAULT_AFFINE,
+        vk_postprocess.psx_res_height ? vk_postprocess.psx_res_height->integer
+                                      : R_PSX_DEFAULT_RES_HEIGHT,
+        vk_postprocess.n64 && vk_postprocess.n64->integer != 0,
+        vk_postprocess.n64_3point ? vk_postprocess.n64_3point->integer != 0
+                                  : true,
+        out_w, out_h);
+    *out_snap_x = p.snap_x;
+    *out_snap_y = p.snap_y;
+    *out_tex_mode = p.packed_tex_mode;
+}
+
+void VK_PostProcess_RefreshCrtState(void)
+{
+    if (!vk_postprocess.initialized) {
+        return;
+    }
+    const int crt_out_w = (vk_postprocess.ctx &&
+                           vk_postprocess.ctx->swapchain.extent.width)
+        ? (int)vk_postprocess.ctx->swapchain.extent.width
+        : (int)max(vk_postprocess.push.output_size[0], 1.0f);
+    const int crt_out_h = (vk_postprocess.ctx &&
+                           vk_postprocess.ctx->swapchain.extent.height)
+        ? (int)vk_postprocess.ctx->swapchain.extent.height
+        : (int)max(vk_postprocess.push.output_size[1], 1.0f);
+    const r_crt_params_t crt = R_Crt_BuildParams(
+        vk_postprocess.crt && vk_postprocess.crt->integer != 0,
+        vk_postprocess.crt_amount ? vk_postprocess.crt_amount->value
+                                  : R_CRT_DEFAULT_AMOUNT,
+        vk_postprocess.crt_scanline_strength
+            ? vk_postprocess.crt_scanline_strength->value
+            : R_CRT_DEFAULT_SCANLINE_STRENGTH,
+        vk_postprocess.crt_mask_strength
+            ? vk_postprocess.crt_mask_strength->value
+            : R_CRT_DEFAULT_MASK_STRENGTH,
+        vk_postprocess.crt_curvature ? vk_postprocess.crt_curvature->value
+                                     : R_CRT_DEFAULT_CURVATURE,
+        vk_postprocess.crt_chromatic ? vk_postprocess.crt_chromatic->value
+                                     : R_CRT_DEFAULT_CHROMATIC,
+        (float)Sys_Milliseconds() * 0.001f, crt_out_w, crt_out_h);
+    vk_postprocess.crt_active = crt.active;
+    vk_postprocess.crt_push.params[0] = crt.amount;
+    vk_postprocess.crt_push.params[1] = crt.scanline_strength;
+    vk_postprocess.crt_push.params[2] = crt.mask_strength;
+    vk_postprocess.crt_push.params[3] = crt.curvature;
+    vk_postprocess.crt_push.params2[0] = crt.chromatic;
+    vk_postprocess.crt_push.params2[1] = crt.time_seconds;
+    vk_postprocess.crt_push.params2[2] = crt.inv_width;
+    vk_postprocess.crt_push.params2[3] = crt.inv_height;
+    vk_postprocess.crt_push.texel[0] = crt.inv_width;
+    vk_postprocess.crt_push.texel[1] = crt.inv_height;
+    vk_postprocess.crt_push.texel[2] = crt.width;
+    vk_postprocess.crt_push.texel[3] = crt.height;
+    vk_postprocess.crt_push.precomputed[0] = 0.0f;
+    vk_postprocess.crt_push.precomputed[1] = 0.0f;
+    vk_postprocess.crt_push.precomputed[2] = 0.0f;
+    vk_postprocess.crt_push.precomputed[3] = 0.0f;
 }
 
 void VK_PostProcess_ResetAutoExposure(void)
@@ -2464,11 +2641,34 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     vk_postprocess.auto_exposure_controls[2] = hdr_auto_max;
     vk_postprocess.auto_exposure_controls[3] = hdr_auto_alpha;
 
-    const int voodoo_out_w = (int)max(vk_postprocess.push.output_size[0], 1.0f);
-    const int voodoo_out_h = (int)max(vk_postprocess.push.output_size[1], 1.0f);
-    const r_voodoo_params_t voodoo = R_Voodoo_BuildParams(
-        allow_world_postfx && vk_postprocess.voodoo &&
-            vk_postprocess.voodoo->integer != 0,
+    const int retro_out_w = (int)max(vk_postprocess.push.output_size[0], 1.0f);
+    const int retro_out_h = (int)max(vk_postprocess.push.output_size[1], 1.0f);
+    const r_retro_post_params_t retro_post = R_Retro_BuildPostParams(
+        allow_world_postfx,
+        vk_postprocess.retro_software &&
+            vk_postprocess.retro_software->integer != 0,
+        vk_postprocess.retro_software_palette
+            ? vk_postprocess.retro_software_palette->integer != 0
+            : true,
+        vk_postprocess.retro_software_dither
+            ? vk_postprocess.retro_software_dither->integer
+            : R_RETRO_SOFT_DEFAULT_DITHER,
+        vk_postprocess.retro_software_res_height
+            ? vk_postprocess.retro_software_res_height->integer
+            : R_RETRO_SOFT_DEFAULT_RES_HEIGHT,
+        vk_postprocess.psx && vk_postprocess.psx->integer != 0,
+        vk_postprocess.psx_dither ? vk_postprocess.psx_dither->integer
+                                  : R_PSX_DEFAULT_DITHER,
+        vk_postprocess.psx_res_height ? vk_postprocess.psx_res_height->integer
+                                      : R_PSX_DEFAULT_RES_HEIGHT,
+        vk_postprocess.n64 && vk_postprocess.n64->integer != 0,
+        vk_postprocess.n64_vi_blur ? vk_postprocess.n64_vi_blur->value
+                                   : R_N64_DEFAULT_VI_BLUR,
+        vk_postprocess.n64_dither ? vk_postprocess.n64_dither->integer
+                                  : R_N64_DEFAULT_DITHER,
+        vk_postprocess.n64_res_height ? vk_postprocess.n64_res_height->integer
+                                      : R_N64_DEFAULT_RES_HEIGHT,
+        vk_postprocess.voodoo && vk_postprocess.voodoo->integer != 0,
         vk_postprocess.voodoo_dither ? vk_postprocess.voodoo_dither->integer
                                      : R_VOODOO_DEFAULT_DITHER,
         vk_postprocess.voodoo_filter ? vk_postprocess.voodoo_filter->value
@@ -2478,16 +2678,24 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         vk_postprocess.voodoo_res_height
             ? vk_postprocess.voodoo_res_height->integer
             : R_VOODOO_DEFAULT_RES_HEIGHT,
-        voodoo_out_w, voodoo_out_h);
-    vk_postprocess.voodoo_active = voodoo.active;
-    vk_postprocess.voodoo_controls[0] = voodoo.enabled;
-    vk_postprocess.voodoo_controls[1] = voodoo.dither_mode;
-    vk_postprocess.voodoo_controls[2] = voodoo.filter_strength;
-    vk_postprocess.voodoo_controls[3] = voodoo.gamma_inv;
-    vk_postprocess.voodoo2_controls[0] = voodoo.virt_width;
-    vk_postprocess.voodoo2_controls[1] = voodoo.virt_height;
-    vk_postprocess.voodoo2_controls[2] = voodoo.inv_virt_width;
-    vk_postprocess.voodoo2_controls[3] = voodoo.inv_virt_height;
+        retro_out_w, retro_out_h);
+    vk_postprocess.voodoo_active = retro_post.active;
+    memcpy(vk_postprocess.voodoo_controls, retro_post.controls,
+           sizeof(vk_postprocess.voodoo_controls));
+    memcpy(vk_postprocess.voodoo2_controls, retro_post.grid,
+           sizeof(vk_postprocess.voodoo2_controls));
+    vk_postprocess.retro_palette_lut_active = false;
+    if (retro_post.uses_palette_lut) {
+        if (VK_PostProcess_EnsureRetroPaletteLut()) {
+            vk_postprocess.retro_palette_lut_active = true;
+            /* Palette LUT borrows binding 1 (lut_sampler) from user grading LUT. */
+            vk_postprocess.push.lut_params[0] = 0.0f;
+            vk_postprocess.lut_active = false;
+        } else {
+            /* Graceful fallback to RGB565 when palette LUT upload fails. */
+            vk_postprocess.voodoo_controls[2] = 0.0f;
+        }
+    }
 
     const uint32_t scene_w = vk_postprocess.ctx &&
         vk_postprocess.ctx->scene_extent.width
@@ -2542,40 +2750,7 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         vk_postprocess.bloom->integer != 0;
     vk_postprocess.bloom_authored_emission = false;
 
-    const int crt_out_w = (int)max(vk_postprocess.push.output_size[0], 1.0f);
-    const int crt_out_h = (int)max(vk_postprocess.push.output_size[1], 1.0f);
-    const r_crt_params_t crt = R_Crt_BuildParams(
-        vk_postprocess.crt && vk_postprocess.crt->integer != 0,
-        vk_postprocess.crt_amount ? vk_postprocess.crt_amount->value
-                                  : R_CRT_DEFAULT_AMOUNT,
-        vk_postprocess.crt_scanline_strength
-            ? vk_postprocess.crt_scanline_strength->value
-            : R_CRT_DEFAULT_SCANLINE_STRENGTH,
-        vk_postprocess.crt_mask_strength
-            ? vk_postprocess.crt_mask_strength->value
-            : R_CRT_DEFAULT_MASK_STRENGTH,
-        vk_postprocess.crt_curvature ? vk_postprocess.crt_curvature->value
-                                     : R_CRT_DEFAULT_CURVATURE,
-        vk_postprocess.crt_chromatic ? vk_postprocess.crt_chromatic->value
-                                     : R_CRT_DEFAULT_CHROMATIC,
-        fd ? fd->time : 0.0f, crt_out_w, crt_out_h);
-    vk_postprocess.crt_active = crt.active;
-    vk_postprocess.crt_push.params[0] = crt.amount;
-    vk_postprocess.crt_push.params[1] = crt.scanline_strength;
-    vk_postprocess.crt_push.params[2] = crt.mask_strength;
-    vk_postprocess.crt_push.params[3] = crt.curvature;
-    vk_postprocess.crt_push.params2[0] = crt.chromatic;
-    vk_postprocess.crt_push.params2[1] = crt.time_seconds;
-    vk_postprocess.crt_push.params2[2] = crt.inv_width;
-    vk_postprocess.crt_push.params2[3] = crt.inv_height;
-    vk_postprocess.crt_push.texel[0] = crt.inv_width;
-    vk_postprocess.crt_push.texel[1] = crt.inv_height;
-    vk_postprocess.crt_push.texel[2] = crt.width;
-    vk_postprocess.crt_push.texel[3] = crt.height;
-    vk_postprocess.crt_push.precomputed[0] = 0.0f;
-    vk_postprocess.crt_push.precomputed[1] = 0.0f;
-    vk_postprocess.crt_push.precomputed[2] = 0.0f;
-    vk_postprocess.crt_push.precomputed[3] = 0.0f;
+    VK_PostProcess_RefreshCrtState();
 }
 
 void VK_PostProcess_SetBloomAuthoredEmission(bool active)
@@ -3373,7 +3548,7 @@ bool VK_PostProcess_UsesCompositePass(void)
          vk_postprocess.split_active || vk_postprocess.lut_active ||
          vk_postprocess.hdr_active || vk_postprocess.display_gamma_active ||
          vk_postprocess.bloom_active || vk_postprocess.dof_active ||
-         vk_postprocess.crt_active || vk_postprocess.voodoo_active) &&
+         vk_postprocess.voodoo_active) &&
         vk_postprocess.final_pipeline;
 }
 
@@ -3390,7 +3565,7 @@ bool VK_PostProcess_AllowsScaledSceneBlit(void)
         !vk_postprocess.split_active && !vk_postprocess.lut_active &&
         !vk_postprocess.hdr_active && !vk_postprocess.display_gamma_active &&
         !vk_postprocess.bloom_active && !vk_postprocess.dof_active &&
-        !vk_postprocess.crt_active && !vk_postprocess.voodoo_active;
+        !vk_postprocess.voodoo_active;
 }
 
 bool VK_PostProcess_UsesBloom(void)
@@ -3425,7 +3600,8 @@ bool VK_PostProcess_RequiresSceneCopy(void)
         return false;
     }
     return VK_PostProcess_UsesAutoExposure() || vk_postprocess.bloom_active ||
-        vk_postprocess.dof_active || vk_postprocess.lut_active;
+        vk_postprocess.dof_active || vk_postprocess.lut_active ||
+        vk_postprocess.retro_palette_lut_active;
 }
 
 bool VK_PostProcess_UsesCrtPass(void)

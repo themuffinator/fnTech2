@@ -652,6 +652,7 @@ typedef struct {
 
 static vk_entity_state_t vk_entity;
 static cvar_t *vk_drawentities;
+static cvar_t *vk_lerpmodels;
 static cvar_t *vk_draworder;
 static cvar_t *vk_partscale;
 static cvar_t *vk_particle_style;
@@ -4655,6 +4656,9 @@ static bool VK_Entity_ResolveAnimationFrames(const refdef_t *fd, uint32_t num_fr
     }
 
     float backlerp = Q_clipf(backlerp_in, 0.0f, 1.0f);
+    if (vk_lerpmodels && vk_lerpmodels->integer == 0) {
+        backlerp = 0.0f;
+    }
     if (backlerp == 0.0f) {
         oldframe = frame;
     }
@@ -9399,6 +9403,9 @@ bool VK_Entity_Init(vk_context_t *ctx)
 
     if (!vk_drawentities) {
         vk_drawentities = Cvar_Get("vk_drawentities", "1", 0);
+    }
+    if (!vk_lerpmodels) {
+        vk_lerpmodels = Cvar_Get("r_lerpmodels", "1", CVAR_ARCHIVE);
     }
     if (!vk_draworder) {
         vk_draworder = Cvar_Get("vk_draworder", "1", 0);

@@ -203,6 +203,45 @@ vec3 voodoo_quantize_rgb565(vec3 c, vec2 px, float mode) {
     return min(floor(clamped * levels + vec3(t)), levels) / levels;
 }
 
+vec3 retro_quantize_rgb555(vec3 c, vec2 px, float mode) {
+    vec3 clamped = clamp(c, 0.0, 1.0);
+    float t = voodoo_dither_threshold(px, mode);
+    return min(floor(clamped * 31.0 + vec3(t)), vec3(31.0)) / 31.0;
+}
+
+float n64_dither_threshold(vec2 px, float mode) {
+    if (mode < 0.5) {
+        return 0.5;
+    }
+    ivec2 p = ivec2(floor(mod(px, 4.0)));
+    const float k_n64_magic[16] = float[16](
+         0.0,  6.0,  9.0, 15.0,
+         8.0, 14.0,  1.0,  7.0,
+         7.0,  1.0, 14.0,  8.0,
+        15.0,  9.0,  6.0,  0.0);
+    return (k_n64_magic[p.y * 4 + p.x] + 0.5) * 0.0625;
+}
+
+vec3 n64_quantize_rgb555(vec3 c, vec2 px, float mode) {
+    vec3 clamped = clamp(c, 0.0, 1.0);
+    float t = n64_dither_threshold(px, mode);
+    return min(floor(clamped * 31.0 + vec3(t)), vec3(31.0)) / 31.0;
+}
+
+vec3 retro_software_palette(vec3 c, vec2 px, float dither_mode,
+                            float use_palette) {
+    vec3 clamped = clamp(c, 0.0, 1.0);
+    if (use_palette < 0.5) {
+        return voodoo_quantize_rgb565(clamped, px, dither_mode);
+    }
+    float t = voodoo_dither_threshold(px, dither_mode);
+    float peak = max(clamped.r, max(clamped.g, clamped.b));
+    float amp = 0.0625 * min(1.0, peak * 16.0);
+    vec3 cd = clamp(clamped + vec3((t - 0.5) * amp), 0.0, 1.0);
+    ivec3 qi = ivec3(clamp(floor(cd * 31.0 + 0.5), 0.0, 31.0));
+    return texelFetch(lut_sampler, ivec2(qi.b * 32 + qi.r, qi.g), 0).rgb;
+}
+
 vec4 grade_sample(vec2 base_tc) {
     vec2 tc = base_tc;
     if (push_data.waterwarp > 0.5) {
@@ -394,36 +433,66 @@ void main() {
     vec2 base_tc = gl_FragCoord.xy / output_size;
     vec4 color;
     if (post_controls.voodoo.x > 0.5) {
+        float retro_mode = post_controls.voodoo.x;
         vec2 v_virt = max(post_controls.voodoo2.xy, vec2(1.0));
         vec2 v_inv = post_controls.voodoo2.zw;
         vec2 v_px = floor(base_tc * v_virt);
-        float v_y = (v_px.y + 0.5) * v_inv.y;
         float v_min_x = 0.5 * v_inv.x;
         float v_max_x = 1.0 - v_min_x;
-        float v_mode = post_controls.voodoo.y;
-        float v_filter = post_controls.voodoo.z;
+        float v_min_y = 0.5 * v_inv.y;
+        float v_max_y = 1.0 - v_min_y;
+        float v_y = clamp((v_px.y + 0.5) * v_inv.y, v_min_y, v_max_y);
+        float v_dither = post_controls.voodoo.y;
+        float v_param = post_controls.voodoo.z;
         vec2 uv0 = vec2(clamp((v_px.x + 0.5) * v_inv.x, v_min_x, v_max_x), v_y);
         vec4 s0 = grade_sample(uv0);
-        vec3 q0 = voodoo_quantize_rgb565(s0.rgb, v_px, v_mode);
-        vec3 voodoo_col = q0;
-        if (v_filter > 0.001) {
-            vec2 uvm2 = vec2(clamp((v_px.x - 1.5) * v_inv.x, v_min_x, v_max_x), v_y);
-            vec2 uvm1 = vec2(clamp((v_px.x - 0.5) * v_inv.x, v_min_x, v_max_x), v_y);
-            vec2 uvp1 = vec2(clamp((v_px.x + 1.5) * v_inv.x, v_min_x, v_max_x), v_y);
-            vec2 uvp2 = vec2(clamp((v_px.x + 2.5) * v_inv.x, v_min_x, v_max_x), v_y);
-            vec3 qm2 = voodoo_quantize_rgb565(grade_sample(uvm2).rgb, v_px + vec2(-2.0, 0.0), v_mode);
-            vec3 qm1 = voodoo_quantize_rgb565(grade_sample(uvm1).rgb, v_px + vec2(-1.0, 0.0), v_mode);
-            vec3 qp1 = voodoo_quantize_rgb565(grade_sample(uvp1).rgb, v_px + vec2( 1.0, 0.0), v_mode);
-            vec3 qp2 = voodoo_quantize_rgb565(grade_sample(uvp2).rgb, v_px + vec2( 2.0, 0.0), v_mode);
-            vec3 filtered = (qm2 + qp2) * 0.125 + (qm1 + q0 + qp1) * 0.25;
-            voodoo_col = mix(q0, filtered, v_filter);
+        vec3 retro_col;
+        if (retro_mode < 1.5) {
+            vec3 q0 = voodoo_quantize_rgb565(s0.rgb, v_px, v_dither);
+            retro_col = q0;
+            if (v_param > 0.001) {
+                vec2 uvm2 = vec2(clamp((v_px.x - 1.5) * v_inv.x, v_min_x, v_max_x), v_y);
+                vec2 uvm1 = vec2(clamp((v_px.x - 0.5) * v_inv.x, v_min_x, v_max_x), v_y);
+                vec2 uvp1 = vec2(clamp((v_px.x + 1.5) * v_inv.x, v_min_x, v_max_x), v_y);
+                vec2 uvp2 = vec2(clamp((v_px.x + 2.5) * v_inv.x, v_min_x, v_max_x), v_y);
+                vec3 qm2 = voodoo_quantize_rgb565(grade_sample(uvm2).rgb, v_px + vec2(-2.0, 0.0), v_dither);
+                vec3 qm1 = voodoo_quantize_rgb565(grade_sample(uvm1).rgb, v_px + vec2(-1.0, 0.0), v_dither);
+                vec3 qp1 = voodoo_quantize_rgb565(grade_sample(uvp1).rgb, v_px + vec2( 1.0, 0.0), v_dither);
+                vec3 qp2 = voodoo_quantize_rgb565(grade_sample(uvp2).rgb, v_px + vec2( 2.0, 0.0), v_dither);
+                vec3 filtered = (qm2 + qp2) * 0.125 + (qm1 + q0 + qp1) * 0.25;
+                retro_col = mix(q0, filtered, v_param);
+            }
+        } else if (retro_mode < 2.5) {
+            retro_col = retro_software_palette(s0.rgb, v_px, v_dither, v_param);
+        } else if (retro_mode < 3.5) {
+            retro_col = retro_quantize_rgb555(s0.rgb, v_px, v_dither);
+        } else {
+            vec3 q0 = n64_quantize_rgb555(s0.rgb, v_px, v_dither);
+            retro_col = q0;
+            if (v_param > 0.001) {
+                vec2 uvm2 = vec2(clamp((v_px.x - 1.5) * v_inv.x, v_min_x, v_max_x), v_y);
+                vec2 uvm1 = vec2(clamp((v_px.x - 0.5) * v_inv.x, v_min_x, v_max_x), v_y);
+                vec2 uvp1 = vec2(clamp((v_px.x + 1.5) * v_inv.x, v_min_x, v_max_x), v_y);
+                vec2 uvp2 = vec2(clamp((v_px.x + 2.5) * v_inv.x, v_min_x, v_max_x), v_y);
+                float v_y_up = clamp((v_px.y - 0.5) * v_inv.y, v_min_y, v_max_y);
+                float v_y_dn = clamp((v_px.y + 1.5) * v_inv.y, v_min_y, v_max_y);
+                vec3 qm2 = n64_quantize_rgb555(grade_sample(uvm2).rgb, v_px + vec2(-2.0, 0.0), v_dither);
+                vec3 qm1 = n64_quantize_rgb555(grade_sample(uvm1).rgb, v_px + vec2(-1.0, 0.0), v_dither);
+                vec3 qp1 = n64_quantize_rgb555(grade_sample(uvp1).rgb, v_px + vec2( 1.0, 0.0), v_dither);
+                vec3 qp2 = n64_quantize_rgb555(grade_sample(uvp2).rgb, v_px + vec2( 2.0, 0.0), v_dither);
+                vec3 qup = n64_quantize_rgb555(grade_sample(vec2(uv0.x, v_y_up)).rgb, v_px + vec2(0.0, -1.0), v_dither);
+                vec3 qdn = n64_quantize_rgb555(grade_sample(vec2(uv0.x, v_y_dn)).rgb, v_px + vec2(0.0,  1.0), v_dither);
+                vec3 h_filt = (qm2 + qp2) * 0.125 + (qm1 + q0 + qp1) * 0.25;
+                vec3 vi_col = h_filt * 0.75 + (qup + qdn) * 0.125;
+                retro_col = mix(q0, vi_col, v_param);
+            }
         }
         if (abs(post_controls.voodoo.w - 1.0) > 0.0001) {
-            voodoo_col = mix(vec3(0.0),
-                             pow(max(voodoo_col, vec3(1e-12)), vec3(post_controls.voodoo.w)),
-                             greaterThan(voodoo_col, vec3(0.0)));
+            retro_col = mix(vec3(0.0),
+                             pow(max(retro_col, vec3(1e-12)), vec3(post_controls.voodoo.w)),
+                             greaterThan(retro_col, vec3(0.0)));
         }
-        color = vec4(voodoo_col, s0.a);
+        color = vec4(retro_col, s0.a);
     } else {
         color = grade_sample(base_tc);
         if (push_data.split_params.z > 0.5) {

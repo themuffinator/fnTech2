@@ -412,6 +412,143 @@ def test_voodoo2_retro_mode_parity_contracts():
     assert '"voodoo2"' in presets_c
 
 
+def test_retro_software_psx_n64_and_fullscreen_crt_parity_contracts():
+    retro_h = (REPO_ROOT / "inc" / "renderer" / "retro_params.h").read_text(encoding="utf-8")
+    gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    gl_mesh = (REPO_ROOT / "src" / "refresh" / "mesh.c").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    gl_tex = (REPO_ROOT / "src" / "refresh" / "texture.c").read_text(encoding="utf-8")
+    vk_main = (REPO_ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    vk_post = (REPO_ROOT / "src" / "rend_vk" / "vk_postprocess.c").read_text(encoding="utf-8")
+    vk_shadow = (REPO_ROOT / "src" / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
+    vk_entity = (REPO_ROOT / "src" / "rend_vk" / "vk_entity.c").read_text(encoding="utf-8")
+    vk_post_frag = (
+        REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_postprocess.frag"
+    ).read_text(encoding="utf-8")
+    presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
+    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(
+        encoding="utf-8"
+    )
+    settings_rml = (
+        REPO_ROOT / "src" / "client" / "ui_rmlui" / "assets" / "settings.rml"
+    ).read_text(encoding="utf-8")
+    title_rml = (
+        REPO_ROOT / "src" / "client" / "ui_rmlui" / "assets" / "title.rml"
+    ).read_text(encoding="utf-8")
+    menu_txt = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(
+        encoding="utf-8"
+    )
+
+    # Shared C math & palette LUT contracts.
+    for sym in (
+        "R_Retro_Build3DParams",
+        "R_Retro_BuildPostParams",
+        "R_Retro_HashPalette",
+        "R_Retro_BuildPaletteLut32",
+    ):
+        assert sym in retro_h
+
+    # GL & VK post-process shader parity for ref_soft, PSX, and N64.
+    for helper in (
+        "retro_software_palette",
+        "retro_quantize_rgb555",
+        "n64_dither_threshold",
+        "n64_quantize_rgb555",
+        "texelFetch(",
+    ):
+        assert helper in gl_shader
+        assert helper in vk_post_frag
+
+    # 3D PSX vertex snapping, affine UVs, r_lerpmodels, and N64 3-point filtering.
+    assert "u_retro_3d" in gl_shader
+    assert "v_tc_affine" in gl_shader
+    assert "sample_n64_3point" in gl_shader
+    assert "r_lerpmodels" in gl_mesh
+    assert "r_lerpmodels" in vk_entity
+    assert "VK_SHADER_STAGE_VERTEX_BIT" in vk_shadow
+    assert "VK_PostProcess_FillRetro3D" in vk_shadow
+
+    vk_shaders_dir = REPO_ROOT / "src" / "rend_vk" / "shaders"
+    for vert_name in (
+        "vk_world.vert",
+        "vk_world_shadow.vert",
+        "vk_world_texture_replace.vert",
+        "vk_entity.vert",
+        "vk_entity_gpu_md2.vert",
+        "vk_entity_gpu_md5.vert",
+        "vk_entity_gpu_bmodel.vert",
+        "vk_entity_gpu_bmodel_texture_replace.vert",
+        "vk_entity_gpu_particle.vert",
+        "vk_entity_gpu_beam.vert",
+    ):
+        src = (vk_shaders_dir / vert_name).read_text(encoding="utf-8")
+        assert "layout(location = 13) noperspective out vec2 out_uv_affine;" in src
+        assert "shadow_glowmap_tuning.yz" in src
+
+    for frag_name in (
+        "vk_world_shadow.frag",
+        "vk_world_texture_replace.frag",
+        "vk_entity.frag",
+        "vk_entity_gpu_bmodel_texture_replace.frag",
+    ):
+        src = (vk_shaders_dir / frag_name).read_text(encoding="utf-8")
+        assert "layout(location = 13) noperspective in vec2 in_uv_affine;" in src
+        assert "sample_n64_3point" in src
+        assert "retro_resolve_uv" in src
+
+    # Cvars registered in GL, VK, and RmlUi.
+    for cvar_name in (
+        '"r_retro_software"',
+        '"r_retro_software_palette"',
+        '"r_retro_software_dither"',
+        '"r_retro_software_res_height"',
+        '"r_psx"',
+        '"r_psx_snap"',
+        '"r_psx_affine"',
+        '"r_psx_dither"',
+        '"r_psx_res_height"',
+        '"r_n64"',
+        '"r_n64_3point"',
+        '"r_n64_vi_blur"',
+        '"r_n64_dither"',
+        '"r_n64_res_height"',
+    ):
+        assert cvar_name in gl_main
+        assert cvar_name in vk_post
+        assert cvar_name in rml_cpp
+    assert '"r_softmode"' in gl_main and '"r_softmode"' in vk_post
+    assert '"r_ps1"' in gl_main and '"r_ps1"' in vk_post
+    assert '"r_lerpmodels"' in gl_main and '"r_lerpmodels"' in vk_entity and '"r_lerpmodels"' in rml_cpp
+
+    # Presets wired into catalog, RmlUi, and classic menu.
+    for enum_name, key in (
+        ("PRESET_SOFTWARE", "software"),
+        ("PRESET_PSX", "psx"),
+        ("PRESET_N64", "n64"),
+    ):
+        assert enum_name in presets_c
+        assert f'"{key}"' in presets_c
+        assert f"apply_preset('{key}')" in settings_rml
+        assert f"apply_preset('{key}')" in title_rml
+        assert key in menu_txt
+
+    # CRT must apply as a final post-UI full-screen pass (3D + HUD + menus + console)
+    # on both OpenGL and Vulkan.
+    assert "bool GL_EnsureCrtFramebuffer(" in gl_tex
+    end_frame_start = gl_main.index("void GL_R_EndFrame(void)")
+    end_frame_end = gl_main.index("bool GL_R_VideoSync(void)", end_frame_start)
+    end_frame_fn = gl_main[end_frame_start:end_frame_end]
+    assert end_frame_fn.index("GL_Flush2D();") < end_frame_fn.index("GL_DrawCrtEndFrame();")
+    assert end_frame_fn.index("GL_DrawCrtEndFrame();") < end_frame_fn.index("vid->swap_buffers();")
+
+    rec_start = vk_main.index("static bool VK_RecordCommandBuffer(")
+    rec_end = vk_main.index("static bool VK_WaitForFrame(", rec_start)
+    rec_fn = vk_main[rec_start:rec_end]
+    assert rec_fn.rindex("VK_UI_Record(") < rec_fn.index("VK_PostProcess_RecordCrt(")
+    assert rec_fn.index("VK_PostProcess_RecordCrt(") < rec_fn.index("VK_Screenshot_RecordCopy(")
+    assert "VK_PostProcess_RefreshCrtState();" in vk_main
+
+
 def test_renderer_audit_fixes_contracts():
     presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
     rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")

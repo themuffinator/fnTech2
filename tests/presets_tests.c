@@ -105,10 +105,19 @@ static int test_preset_catalog_and_apply(void)
     CHECK(Presets_FindByKey("vanilla") == PRESET_VANILLA);
     CHECK(Presets_FindByKey("purist") == PRESET_VANILLA);
     CHECK(Presets_FindByKey("retro_crt") == PRESET_RETRO_CRT);
+    CHECK(Presets_FindByKey("software") == PRESET_SOFTWARE);
+    CHECK(Presets_FindByKey("ref_soft") == PRESET_SOFTWARE);
+    CHECK(Presets_FindByKey("soft") == PRESET_SOFTWARE);
+    CHECK(Presets_FindByKey("1997") == PRESET_SOFTWARE);
     CHECK(Presets_FindByKey("voodoo2") == PRESET_VOODOO2);
     CHECK(Presets_FindByKey("voodoo") == PRESET_VOODOO2);
     CHECK(Presets_FindByKey("3dfx") == PRESET_VOODOO2);
     CHECK(Presets_FindByKey("glide") == PRESET_VOODOO2);
+    CHECK(Presets_FindByKey("psx") == PRESET_PSX);
+    CHECK(Presets_FindByKey("ps1") == PRESET_PSX);
+    CHECK(Presets_FindByKey("playstation") == PRESET_PSX);
+    CHECK(Presets_FindByKey("n64") == PRESET_N64);
+    CHECK(Presets_FindByKey("nintendo64") == PRESET_N64);
     CHECK(Presets_FindByKey("low_power") == PRESET_LOW_POWER);
     CHECK(Presets_FindByKey("competitive") == PRESET_COMPETITIVE);
     CHECK(Presets_FindByKey("balanced") == PRESET_BALANCED);
@@ -135,6 +144,42 @@ static int test_preset_catalog_and_apply(void)
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_VOODOO2, &h));
     CHECK(Presets_ApplyWithHost(PRESET_VANILLA, &h));
     CHECK(strcmp(mock_get("r_voodoo", &env), "0") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_VANILLA, &h));
+
+    /* Software (1997), PSX, and N64 presets configure their era modes cleanly
+     * and reset back to neutral defaults when switching away. */
+    CHECK(Presets_ApplyWithHost(PRESET_SOFTWARE, &h));
+    CHECK(strcmp(mock_get("r_retro_software", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_retro_software_palette", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_lightmap_saturation", &env), "0") == 0);
+    CHECK(strcmp(mock_get("gl_texturemode", &env), "GL_NEAREST_MIPMAP_NEAREST") == 0);
+    CHECK(strcmp(mock_get("r_voodoo", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_psx", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_n64", &env), "0") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_SOFTWARE, &h));
+
+    CHECK(Presets_ApplyWithHost(PRESET_PSX, &h));
+    CHECK(strcmp(mock_get("r_psx", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_psx_snap", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_lerpmodels", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_lightmap_saturation", &env), "1") == 0);
+    CHECK(strcmp(mock_get("gl_texturemode", &env), "GL_NEAREST") == 0);
+    CHECK(strcmp(mock_get("r_retro_software", &env), "0") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_PSX, &h));
+
+    CHECK(Presets_ApplyWithHost(PRESET_N64, &h));
+    CHECK(strcmp(mock_get("r_n64", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_n64_3point", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_lerpmodels", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_psx", &env), "0") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_N64, &h));
+
+    CHECK(Presets_ApplyWithHost(PRESET_VANILLA, &h));
+    CHECK(strcmp(mock_get("r_retro_software", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_psx", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_n64", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_lerpmodels", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_lightmap_saturation", &env), "1") == 0);
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_VANILLA, &h));
 
     /* Modifying a row triggers Custom / reset mark, resetting clears it. */

@@ -5101,8 +5101,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     const bool crt_postprocess = VK_PostProcess_UsesCrtPass() &&
         frame->liquid_scene_descriptor_set;
     const bool final_postprocess = ctx->presentation_load_render_pass &&
-        scene_descriptor_set &&
-        (postprocess_composite || crt_postprocess);
+        scene_descriptor_set && postprocess_composite;
     const bool scaled_scene_blit = linear_scene &&
         !ctx->scene_is_float && ctx->scaled_scene_blit_supported &&
         !liquid_refraction && VK_PostProcess_AllowsScaledSceneBlit();
@@ -5270,34 +5269,6 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                     ? frame->linear_scene_descriptor_set
                     : scene_descriptor_set,
                 direct_linear_presentation);
-            if (!crt_postprocess) {
-                if (!vk_draw_ui || vk_draw_ui->integer) {
-                    VK_UI_Record(cmd, &ctx->swapchain.extent);
-                }
-                ui_recorded = true;
-            }
-            vkCmdEndRenderPass(cmd);
-        }
-
-        if (crt_postprocess) {
-            // When a base composite ran, copy its result before the CRT pass;
-            // for CRT-only frames the original scene copy is already the input.
-            if (postprocess_composite) {
-                VK_SceneCopy_Record(cmd, image_index);
-            }
-            VkRenderPassBeginInfo crt_info = {
-                .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-                .renderPass = ctx->presentation_load_render_pass,
-                .framebuffer = frame->framebuffers[image_index],
-                .renderArea = {
-                    .offset = { 0, 0 },
-                    .extent = ctx->swapchain.extent,
-                },
-            };
-            vkCmdBeginRenderPass(cmd, &crt_info, VK_SUBPASS_CONTENTS_INLINE);
-            VK_PostProcess_RecordCrt(
-                cmd, &ctx->swapchain.extent,
-                frame->liquid_scene_descriptor_set);
             if (!vk_draw_ui || vk_draw_ui->integer) {
                 VK_UI_Record(cmd, &ctx->swapchain.extent);
             }
@@ -5345,6 +5316,26 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
 
     if (vk_showtearing && vk_showtearing->integer) {
         VK_RecordTearingDiagnostic(cmd, image_index);
+    }
+
+    if (crt_postprocess && ctx->presentation_load_render_pass) {
+        // Apply CRT over the entire composited presentation image (3D scene,
+        // HUD, menus, console, and UI overlays) before screenshot capture.
+        VK_SceneCopy_Record(cmd, image_index);
+        VkRenderPassBeginInfo crt_info = {
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            .renderPass = ctx->presentation_load_render_pass,
+            .framebuffer = frame->framebuffers[image_index],
+            .renderArea = {
+                .offset = { 0, 0 },
+                .extent = ctx->swapchain.extent,
+            },
+        };
+        vkCmdBeginRenderPass(cmd, &crt_info, VK_SUBPASS_CONTENTS_INLINE);
+        VK_PostProcess_RecordCrt(
+            cmd, &ctx->swapchain.extent,
+            frame->liquid_scene_descriptor_set);
+        vkCmdEndRenderPass(cmd);
     }
 
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_POSTPROCESS);
@@ -5521,6 +5512,7 @@ static bool VK_DrawFrame(void)
     const uint32_t frame_index = ctx->current_frame;
     vk_frame_context_t *frame = &ctx->frames[frame_index];
     VkResult result = VK_SUCCESS;
+    VK_PostProcess_RefreshCrtState();
     const bool postprocess_resources_need_update =
         VK_PostProcess_NeedsSafeResourceUpdate();
     const bool crt_scene_copy_needs_update =

@@ -4,6 +4,13 @@ layout(push_constant) uniform Push {
     mat4 view_proj;
 } push_data;
 
+layout(std140, set = 2, binding = 1) uniform ShadowPages {
+    vec4 shadow_global;
+    vec4 shadow_sun;
+    vec4 shadow_moment_tuning;
+    vec4 shadow_glowmap_tuning;
+};
+
 // Simple and lightning beam segments preserve their CPU-selected facing
 // vector, then expand their original two-triangle winding from gl_VertexIndex.
 layout(location = 0) in vec3 in_start;
@@ -17,6 +24,7 @@ layout(location = 2) out vec4 out_color;
 layout(location = 3) flat out uint out_flags;
 layout(location = 4) out vec3 out_world_pos;
 layout(location = 5) out vec3 out_normal;
+layout(location = 13) noperspective out vec2 out_uv_affine;
 
 const uint VK_ENTITY_VERTEX_FULLBRIGHT = 1u;
 const uint VK_ENTITY_VERTEX_NO_SHADOW = 8u;
@@ -41,9 +49,14 @@ void main() {
         uv = vec2(1.0, 0.0);
     }
     vec4 clip = push_data.view_proj * vec4(world_pos, 1.0);
+    if (shadow_glowmap_tuning.y > 0.5 && clip.w > 0.0001) {
+        vec2 snap_grid = shadow_glowmap_tuning.yz * 0.5;
+        clip.xy = floor((clip.xy / clip.w) * snap_grid + 0.5) / snap_grid * clip.w;
+    }
     clip.z = (clip.z + clip.w) * 0.5;
     gl_Position = clip;
     out_uv = uv;
+    out_uv_affine = uv;
     out_lm_uv = vec2(0.0);
     out_color = in_color;
     out_flags = VK_ENTITY_VERTEX_FULLBRIGHT |

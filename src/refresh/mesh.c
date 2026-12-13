@@ -1361,6 +1361,8 @@ void GL_DrawAliasModel(const model_t *model)
     }
 
     backlerp = ent->backlerp;
+    if (r_lerpmodels && r_lerpmodels->integer == 0)
+        backlerp = 0.0f;
     frontlerp = 1.0f - backlerp;
 
     // optimized case

@@ -5,6 +5,13 @@ layout(push_constant) uniform Push {
     mat4 sky_view_proj;
 } push_data;
 
+layout(std140, set = 2, binding = 1) uniform ShadowPages {
+    vec4 shadow_global;
+    vec4 shadow_sun;
+    vec4 shadow_moment_tuning;
+    vec4 shadow_glowmap_tuning;
+};
+
 layout(location = 0) in vec3 in_pos;
 layout(location = 1) in vec2 in_uv;
 layout(location = 2) in vec2 in_lm_uv;
@@ -32,6 +39,7 @@ layout(location = 9) flat out uint out_refraction_enabled;
 layout(location = 10) flat out vec3 out_sky_axis0;
 layout(location = 11) flat out vec3 out_sky_axis1;
 layout(location = 12) flat out vec3 out_sky_axis2;
+layout(location = 13) noperspective out vec2 out_uv_affine;
 
 void main() {
     const uint VK_WORLD_VERTEX_SKY = 128u;
@@ -48,6 +56,10 @@ void main() {
         world_pos = sky_pos;
     } else {
         clip = push_data.view_proj * vec4(in_pos, 1.0);
+        if (shadow_glowmap_tuning.y > 0.5 && clip.w > 0.0001) {
+            vec2 snap_grid = shadow_glowmap_tuning.yz * 0.5;
+            clip.xy = floor((clip.xy / clip.w) * snap_grid + 0.5) / snap_grid * clip.w;
+        }
     }
     clip.z = (clip.z + clip.w) * 0.5;
     gl_Position = clip;
@@ -61,6 +73,7 @@ void main() {
     }
 
     out_uv = uv;
+    out_uv_affine = uv;
     out_lm_uv = in_lm_uv;
     out_color = in_color;
     out_flags = in_flags;
