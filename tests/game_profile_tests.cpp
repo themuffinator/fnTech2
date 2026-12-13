@@ -336,10 +336,10 @@ bool WriteAdatFile(const stdfs::path &path, const std::vector<std::pair<std::str
 
 int test_catalog_and_titles()
 {
-    CHECK(Com_GameProfileCount() == 17);
-    CHECK(Com_GameManagerProfileCount() == 17);
-    CHECK(Com_GameManagerTitleCount() == 15);
-    CHECK(Com_GameProfileByIndex(17) == nullptr);
+    CHECK(Com_GameProfileCount() == 18);
+    CHECK(Com_GameManagerProfileCount() == 18);
+    CHECK(Com_GameManagerTitleCount() == 16);
+    CHECK(Com_GameProfileByIndex(18) == nullptr);
     CHECK(Com_GameProfileById(FNTECH2_PROFILE_INVALID) == nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1_RERELEASE) != nullptr);
@@ -353,6 +353,7 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_DAIKATANA) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_ANACHRONOX) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_UFOAI) != nullptr);
+    CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_SOF) != nullptr);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1_RERELEASE) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2) == 3);
@@ -368,6 +369,7 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_DAIKATANA) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_ANACHRONOX) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_UFOAI) == 1);
+    CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_SOF) == 1);
 
     const fntech2_game_profile_t *sinp = Com_FindGameProfile("sin");
     CHECK(sinp != nullptr && sinp->id == FNTECH2_PROFILE_SIN);
@@ -480,6 +482,22 @@ int test_catalog_and_titles()
     const fntech2_game_profile_t *dday = Com_FindGameProfile("dday");
     CHECK(dday != nullptr && dday->id == FNTECH2_PROFILE_DDAY);
     CHECK(dday->module_abi == FNTECH2_MODULE_ABI_DDAY);
+
+    const fntech2_game_profile_t *sof = Com_FindGameProfile("sof");
+    CHECK(sof != nullptr && sof->id == FNTECH2_PROFILE_SOF);
+    CHECK(sof->module_abi == FNTECH2_MODULE_ABI_SOF);
+    CHECK(std::strcmp(sof->base_game, "base") == 0);
+    CHECK(Com_FindGameProfile("soldieroffortune") == sof);
+    CHECK(Com_FindGameProfile("sof1") == sof);
+    CHECK(Com_FindGameProfile("sof-platinum") == sof);
+    CHECK(Com_GameManagerCanActivate(sof));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(sof, "x86_64", ".dll"));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(sof, "x86", ".dll"));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(sof, "x86_64", ".so"));
+    CHECK(Com_GameProfileAllowsProtocol(sof, 36));
+    CHECK(Com_GameProfileAllowsProtocol(sof, 37));
+    CHECK(Com_GameProfileAllowsProtocol(sof, 3436));
+    CHECK(!Com_GameProfileAllowsProtocol(sof, 34));
     CHECK(std::strcmp(dday->base_game, "dday") == 0);
     CHECK(dday->discovery_mode == FNTECH2_DISCOVERY_EXPLICIT);
     CHECK(std::strcmp(dday->retail_win_module, "gamex86_64.dll") == 0);
@@ -1761,6 +1779,6 @@ int main()
     if (test_resolution_and_immutability() != 0) return 1;
     if (test_binary_arch_probing() != 0) return 1;
 
-    std::printf("game_profile_tests: PASS (17 profiles, 15 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
+    std::printf("game_profile_tests: PASS (18 profiles, 16 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
     return 0;
 }

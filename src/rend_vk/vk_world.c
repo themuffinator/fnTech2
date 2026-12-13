@@ -17,6 +17,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 #include "common/game_profile.h"
+#include "format/sof.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/hdr_params.h"
 #include "format/heretic2.h"
@@ -4447,6 +4448,7 @@ void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3
     const bool is_q1 = Com_GameIsQ1();
     const bool is_dk = Com_GameIsDaikatana();
     const bool is_anox = Com_GameIsAnachronox();
+    bool is_sof_sky = false;
     if (is_q1) {
         for (int i = 0; i < VK_WORLD_SKY_FACE_COUNT; i++) {
             if (!VK_World_ResolveQ1SkyFace(name, com_env_suf[i], resolved_face_paths[i], sizeof(resolved_face_paths[i]))) {
@@ -4476,6 +4478,30 @@ void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3
                 return;
             }
         }
+    } else if (Com_GameIsSoF()) {
+        char script_path[MAX_QPATH];
+        char *script_buf = NULL;
+        if (Q_snprintf(script_path, sizeof(script_path), "pics/sky/%s.txt", name) < sizeof(script_path)) {
+            int slen = FS_LoadFile(script_path, (void **)&script_buf);
+            if (script_buf && slen > 0) {
+                sof_sky_script_t sky;
+                if (SoF_ParseSkyScript(script_buf, (size_t)slen, &sky)) {
+                    const char *fallback = sky.faces[4][0] ? sky.faces[4] : sky.faces[0];
+                    is_sof_sky = true;
+                    for (int i = 0; i < VK_WORLD_SKY_FACE_COUNT; i++) {
+                        const char *face = sky.faces[i][0] ? sky.faces[i] : fallback;
+                        if (!face || !face[0] ||
+                            Q_snprintf(resolved_face_paths[i], sizeof(resolved_face_paths[i]),
+                                       "%s.m32", face) >= sizeof(resolved_face_paths[i])) {
+                            is_sof_sky = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (script_buf)
+                FS_FreeFile(script_buf);
+        }
     }
 
     if (had_sky_images && vk_world.ctx && vk_world.ctx->device) {
@@ -4491,7 +4517,7 @@ void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3
     for (int i = 0; i < VK_WORLD_SKY_FACE_COUNT; i++) {
         char pathname[MAX_QPATH];
         imageflags_t sky_flags = IF_NONE;
-        if (is_q1 || is_dk || is_anox) {
+        if (is_q1 || is_dk || is_anox || is_sof_sky) {
             Q_strlcpy(pathname, resolved_face_paths[i], sizeof(pathname));
             sky_flags = IF_KEEP_EXTENSION;
         } else if (Com_GameIsHeretic2()) {

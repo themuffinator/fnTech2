@@ -387,7 +387,7 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 17);
+    CHECK(Com_GameManagerProfileCount() == 18);
     CHECK(ModDisplayName("2015", Com_GameManagerFindProfile("sin")) == "Wages of Sin (2015)");
     CHECK(ModDisplayName("ctf", Com_GameManagerFindProfile("sin")) == "SiN Capture the Flag (ctf)");
     CHECK(ModDisplayName("hipnotic") == "Scourge of Armagon (hipnotic)");
@@ -647,6 +647,19 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
 
     // anachronox (built-in GPL runtime) works on either and tags as Built-in
     CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("anachronox"), anoxInst, "", false, &resolved, &reason));
+    CHECK(resolved.archTag == "Built-in");
+
+    // sof (Built-in clean-room runtime) works on either x64 or x86 and tags as Built-in
+    const stdfs::path sofRoot = scratch / "sof-root";
+    WritePak(sofRoot / "base" / "pak0.pak", {
+        { "maps/tsr1.bsp", "IBSP" },
+        { "maps/dm/nycdm1.bsp", "IBSP" },
+        { "pics/interface2/frame_health.m32", "M32" },
+        { "ghoul/weapon/inview/pistol1/pistol1.ghb", "GHB" },
+    });
+    const std::vector<ProbedRoot> sofProbes = ProbeFolder(sofRoot);
+    CHECK(sofProbes.size() == 1 && (sofProbes[0].markers & FNTECH2_MARKER_SOF) != 0u);
+    CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("sof"), nullptr, "", false, &resolved, &reason));
     CHECK(resolved.archTag == "Built-in");
 
     // Single-arch launcher honestly rejects opposite-arch retail profiles.

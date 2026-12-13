@@ -25,6 +25,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q2test_proxy/q2test_proxy.h"
 #include "kingpin_proxy/kingpin_proxy.h"
 #include "sin_proxy/sin_proxy.h"
+#include "sof/sof_game.h"
 #include "common/loc.h"
 #include "common/gamedll.h"
 #include "common/game_profile.h"
@@ -1240,6 +1241,22 @@ void SV_InitGameProgs(void)
                         GMF_ENHANCED_SAVEGAMES | GMF_ALLOW_INDEX_OVERFLOW |
                         GMF_PROTOCOL_EXTENSIONS,
                         FROM_CODE);
+        goto game_loaded;
+    }
+
+    if (profile && profile->module_abi == FNTECH2_MODULE_ABI_SOF) {
+        import = game_import;
+        import.tick_rate = SV_FRAMERATE;
+        import.frame_time_s = SV_FRAMETIME * 0.001f;
+        import.frame_time_ms = SV_FRAMETIME;
+
+        ge = GetSoFGameAPI(&import);
+        if (!ge) {
+            Com_Error(ERR_DROP, "Failed to initialize built-in Soldier of Fortune game runtime");
+        }
+        Com_DPrintf("... using built-in Soldier of Fortune game runtime\n");
+        svs.game_api = Q2PROTO_GAME_Q2PRO_EXTENDED_V2;
+        Cvar_SetInteger(g_features, GMF_PROTOCOL_EXTENSIONS | GMF_ENHANCED_SAVEGAMES | GMF_PROPERINUSE, FROM_CODE);
         goto game_loaded;
     }
 

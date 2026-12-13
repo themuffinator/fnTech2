@@ -1564,8 +1564,9 @@ static void CL_AddViewWeapon(void)
         } else {
 // KEX
             gun.frame = ps->gunframe;
-            if (gun.frame == 0) {
-                gun.oldframe = 0;   // just changed weapons, don't lerp from old
+            if (gun.frame == 0 || ops->gunindex != ps->gunindex) {
+                gun.oldframe = gun.frame; // just changed weapons, don't lerp from old
+                gun.backlerp = 0.0f;
             } else {
                 gun.oldframe = ops->gunframe;
                 gun.backlerp = 1.0f - CL_KEYLERPFRAC;

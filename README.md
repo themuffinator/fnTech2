@@ -20,7 +20,7 @@
 > **fnTech2 is in active development.** `q2-test` has met its Windows x86
 > compatibility gates, `q2re` has passed `6 / 8` gates on Windows x64, and
 > `q1`, `q1re`, `q2`, `q2-demo`, `gravitybone`, `aqtion`, `dday`, `paintball2`,
-> `kingpin`, `heretic2`, `daikatana`, `anachronox`, and `ufoai` are playable,
+> `kingpin`, `heretic2`, `daikatana`, `anachronox`, `ufoai`, and `sof` are playable,
 > but full unified sign-off across all initial profiles is not yet complete.
 > Check the
 > [compatibility ledger](docs/fntech2/COMPATIBILITY.md) for verified evidence
@@ -63,6 +63,7 @@ release) and draws architectural and UX inspiration from
 | John Romero's Daikatana (2000 Ion Storm / Steam App `242980`) | `daikatana` (`dk`, `dk1`, `john-romeros-daikatana`) | **Playable (Win64 x64 / Win32 x86)** — standalone `data/` `base_game`, 72-byte compressed PAK, `IBSP` v41, WAL v3, BMP (+ chroma-key), DKF, `CVSC` `.vsc`, Microsoft IMA ADPCM (`0x0011`) WAV, `DKMD` v1/v2 on OpenGL & native Vulkan, architecture-neutral clean-room GPL runtime & native HUD, 9-map official Demo sweep, live GL ↔ VK ↔ GL switch, cross-process JSON saves, `.dm2` demos, and UDP `27992` MP live-verified; full 4-episode retail data & closed-source retail `dlls/*.dll` / `daikatana.exe` interop open ([Games Guide](docs/GAMES.md#daikatana-daikatana)). |
 | Anachronox (2001 Ion Storm / id Tech 2 RPG) | `anachronox` (`anox`, `anoxdata`) | **Playable (Win64 x64 / Win32 x86)** — standalone `anoxdata/` `base_game`, all 11 retail `ADAT` v9 `.dat` archives (`18,645` files / `98` BSP maps) + July 2001 Demo, `ATD1`/`BMP`/`MD2` v15/`MDA1` clean-room codecs, alpha-tested world grates & foliage on OpenGL & Vulkan, architecture-neutral built-in RPG runtime, native `GRAPHICS.dat` HUD, cross-process JSON saves, and `.dm2` demos live-verified; full `.ape` bytecode VM quest scripts & `.s` cutscenes open ([Games Guide](docs/GAMES.md#anachronox-anachronox)). |
 | UFO: Alien Invasion 2.5 (Standalone Tactical Strategy) | `ufoai` (`ufo`, `ufo-ai`, `ufoalieninvasion`) | **Playable (Win32 x86)** — standalone `base/` (`0*.pk3`), official 32-bit `base/game.dll` (API v10), BSP v78 multi-tile RMA, 3D Earth Geoscape / 2D map / PHALANX Base / Equipment / Battlescape on OpenGL & native Vulkan with live `r_renderer` switching, cross-process XML `.savx` saves, FreeType 2 fonts + `.mo` i18n, and bidirectional TCP Protocol `18` interop against official `ufoded.exe` & `ufo.exe` live-verified; full campaign playthrough & physical audio/controller checks open ([Games Guide](docs/GAMES.md#ufo-alien-invasion-ufoai)). |
+| Soldier of Fortune (2000 Raven Software / Activision) | `sof` (`soldieroffortune`, `sof1`, `sof-platinum`, `sof-gold`) | **Playable (Win64 x64 / Win32 x86)** — standalone `base/` `base_game`, `IBSP` v46 decoupled lightmaps & alpha-test, `.m32`/`.ifl`/`.adp`/`pics/sky/*.txt` and full uncompressed/compressed multi-frame `.ghb` GHOUL models (all 12 animated first-person viewmodels), architecture-neutral built-in `GetSoFGameAPI`, native `pics/interface2` HUD on OpenGL & native Vulkan, 52-map retail sweep, saves, `.dm2` demos, and Protocol `36` MP live-verified; retail `gamex86.dll`/Protocol `3434`–`3436` interop, `.rmf`/`.os`/`.dms`, and Demo `tut1` GL timeout open ([Games Guide](docs/GAMES.md#soldier-of-fortune-sof)). |
 
 **Unified compatibility across all profiles is still in progress.** The
 [Games Guide](docs/GAMES.md) states plainly what each profile expects and what
@@ -82,7 +83,7 @@ fnTech3 unified feature set:
 - **Immutable startup game profiles & native launcher** — one engine for
   multiple id Tech 2 titles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
   `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`,
-  `heretic2`, `daikatana`, `anachronox`, `ufoai`), plus the standalone SDL3 +
+  `heretic2`, `daikatana`, `anachronox`, `ufoai`, `sof`), plus the standalone SDL3 +
   Dear ImGui `fntech2-launcher`
   for read-only Steam/GOG/Xbox/local installation discovery. Select a profile
   once at startup via `+set com_gameProfile <key>` (or deterministic
@@ -180,6 +181,9 @@ folder (`basedir`), and isolated writable folder (`homedir`).
 # UFO: Alien Invasion 2.5 (Windows x86 build for official 32-bit base/game.dll)
 .\fntech2.exe +set com_gameProfile ufoai +set basedir "<UFOAI-2.5 folder>" +set homedir ".\.tmp\ufoai-home" +set vid_fullscreen 0
 
+# Soldier of Fortune (Windows x64 or x86 build — architecture-neutral built-in runtime)
+.\fntech2.exe +set com_gameProfile sof +set basedir "<Soldier of Fortune folder>" +set homedir ".\.tmp\sof-home" +set vid_fullscreen 0
+
 # Or launch the native desktop game manager
 .\fntech2-launcher.exe
 ```
@@ -211,7 +215,7 @@ record.
   folders, console basics, and dedicated servers.
 - [Games Guide](docs/GAMES.md) — `q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
   `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`,
-  `heretic2`, `daikatana`, `anachronox`, and `ufoai` requirements, architecture
+  `heretic2`, `daikatana`, `anachronox`, `ufoai`, and `sof` requirements, architecture
   boundaries, and current status.
 
 ### Technical and maintainer docs

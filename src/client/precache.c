@@ -269,6 +269,16 @@ void CL_LoadClientinfo(clientinfo_t *ci, const char *s)
         return;
     }
 
+    if (Com_GameIsSoF()) {
+        /* Soldier of Fortune uses GHOUL .ghb models rather than Quake II players/<model>/tris.md2. */
+        ci->model = 0;
+        ci->skin = 0;
+        ci->icon_name[0] = '\0';
+        ci->dogtag_name[0] = '\0';
+        memset(ci->weaponmodel, 0, sizeof(ci->weaponmodel));
+        return;
+    }
+
     // model file
     Q_concat(model_filename, sizeof(model_filename),
              "players/", model_name, "/tris.md2");

@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "gl.h"
 #include "common/game_profile.h"
+#include "format/sof.h"
 
 static float    skyrotate;
 static bool     skyautorotate;
@@ -617,6 +618,73 @@ void GL_R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t a
             sky_images[i] = image->texnum;
         }
         return;
+    }
+
+    if (Com_GameIsSoF()) {
+        char script_path[MAX_QPATH];
+        char *script_buf = NULL;
+        if (Q_snprintf(script_path, sizeof(script_path), "pics/sky/%s.txt", name) < sizeof(script_path)) {
+            int slen = FS_LoadFile(script_path, (void **)&script_buf);
+            if (script_buf && slen > 0) {
+                sof_sky_script_t sky;
+                bool parsed = SoF_ParseSkyScript(script_buf, (size_t)slen, &sky);
+                FS_FreeFile(script_buf);
+                if (parsed) {
+                    const char *fallback = sky.faces[4][0] ? sky.faces[4] : sky.faces[0];
+                    if (gl_static.use_cubemaps) {
+                        bool any_ok = false;
+                        static const byte black_px[4 * 4 * 4] = { 0 };
+                        for (i = 0; i < 6; i++) {
+                            const char *face = sky.faces[i][0] ? sky.faces[i] : fallback;
+                            bool uploaded = false;
+                            if (face && face[0] &&
+                                Q_snprintf(pathname, sizeof(pathname), "%s.m32", face) < sizeof(pathname)) {
+                                void *raw = NULL;
+                                int rlen = FS_LoadFile(pathname, &raw);
+                                if (raw && rlen > 0) {
+                                    byte *rgba = NULL;
+                                    sof_m32_info_t info;
+                                    if (SoF_DecodeM32(raw, (size_t)rlen, &rgba, &info) == Q_ERR_SUCCESS && rgba) {
+                                        uploaded = GL_UploadSoFSkyFace(i, rgba, info.width, info.height);
+                                        Z_Free(rgba);
+                                    }
+                                    FS_FreeFile(raw);
+                                }
+                            }
+                            if (!uploaded) {
+                                GL_UploadSoFSkyFace(i, black_px, 4, 4);
+                            } else {
+                                any_ok = true;
+                            }
+                        }
+                        if (!any_ok)
+                            R_UnsetSky();
+                        return;
+                    }
+
+                    for (i = 0; i < 6; i++) {
+                        const char *face = sky.faces[i][0] ? sky.faces[i] : fallback;
+                        if (!face || !face[0]) {
+                            sky_images[i] = TEXNUM_BLACK;
+                            continue;
+                        }
+                        if (Q_snprintf(pathname, sizeof(pathname), "%s.m32", face) >= sizeof(pathname)) {
+                            R_UnsetSky();
+                            return;
+                        }
+                        image = IMG_Find(pathname, IT_SKY, IF_NONE);
+                        if (image == R_SKYTEXTURE) {
+                            sky_images[i] = TEXNUM_BLACK;
+                            continue;
+                        }
+                        sky_images[i] = image->texnum;
+                    }
+                    return;
+                }
+            } else if (script_buf) {
+                FS_FreeFile(script_buf);
+            }
+        }
     }
 
     // load legacy skybox

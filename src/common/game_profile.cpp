@@ -45,6 +45,7 @@ const fntech2_game_title_t g_titles[] = {
     { FNTECH2_TITLE_DAIKATANA,        "daikatana",   "Daikatana" },
     { FNTECH2_TITLE_ANACHRONOX,       "anachronox",  "Anachronox" },
     { FNTECH2_TITLE_UFOAI,            "ufoai",       "UFO: Alien Invasion" },
+    { FNTECH2_TITLE_SOF,              "sof",         "Soldier of Fortune" },
 };
 
 const fntech2_game_profile_t g_profiles[] = {
@@ -574,6 +575,37 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_arch           */ "x86",
         /* protocols_summary         */ "18 (UFO:AI 2.5 TCP stream protocol on port 27910)",
         /* status_summary            */ "Playable (UFO:AI 2.5 Campaign Geoscape, Skirmish, Battlescape, UI, XML saves, Win32 official game.dll / native game module, OpenGL & Vulkan)",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_SOF,
+        /* title_id                  */ FNTECH2_TITLE_SOF,
+        /* key                       */ "sof",
+        /* aliases                   */ { "soldieroffortune", "sof1", "sof-platinum", "sof-gold" },
+        /* title                     */ "Soldier of Fortune",
+        /* base_game                 */ "base",
+        /* config_file               */ "fntech2_sof.cfg",
+        /* server_config_file        */ "fntech2_sof_server.cfg",
+        /* steam_app_id              */ nullptr,
+        /* steam_install_dir         */ nullptr,
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_EXPLICIT,
+        /* module_abi                */ FNTECH2_MODULE_ABI_SOF,
+        /* install_marker            */ FNTECH2_MARKER_SOF,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PKZ,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_SOF,
+        /* preferred_protocol        */ 36,
+        /* max_clients               */ 32,
+        /* max_edicts                */ 2048,
+        /* max_models                */ 512,
+        /* max_sounds                */ 512,
+        /* max_images                */ 512,
+        /* max_stats                 */ 64,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "builtin",
+        /* retail_win_arch           */ "any",
+        /* protocols_summary         */ "36 (Q2PRO loopback/UDP 28910 & .dm2 demos; clean-room built-in runtime)",
+        /* status_summary            */ "Playable (clean-room built-in runtime on x64/x86, IBSP v46, M32, GHOUL GHB, ADP audio, SoF HUD & skies across GL/VK)",
     },
 };
 
@@ -1511,6 +1543,29 @@ bool EntriesHaveKingpinMarkers(const std::vector<ArchiveEntryInfo> &entries)
     return false;
 }
 
+bool EntriesHaveSoFMarkers(const std::vector<ArchiveEntryInfo> &entries)
+{
+    if (HasEntry(entries, "pics/console/logo_sof.m32") ||
+        HasEntry(entries, "pics/interface2/frame_health.m32") ||
+        HasEntry(entries, "pics/sky/ny.txt") ||
+        HasEntry(entries, "pics/sky/tut.txt") ||
+        HasEntry(entries, "maps/tut1.bsp") ||
+        HasEntry(entries, "maps/tsr1.bsp") ||
+        HasEntry(entries, "maps/trn1.bsp") ||
+        HasEntry(entries, "maps/kos1.bsp") ||
+        HasEntry(entries, "maps/sib1.bsp") ||
+        HasEntry(entries, "maps/nyc1.bsp") ||
+        HasEntry(entries, "maps/ger1.bsp") ||
+        HasEntry(entries, "maps/dm/nycdm1.bsp") ||
+        HasEntry(entries, "strip/arm1.sp") ||
+        HasAnyPrefix(entries, "ghoul/weapon/inview/") ||
+        HasAnyPrefix(entries, "ghoul/pmodels/") ||
+        HasAnyPrefix(entries, "ghoul/enemy/meso/")) {
+        return true;
+    }
+    return false;
+}
+
 bool EntriesHaveDaikatanaMarkers(const std::vector<ArchiveEntryInfo> &entries)
 {
     if (HasEntry(entries, "maps/e1m1a.bsp") ||
@@ -2191,6 +2246,71 @@ unsigned ClassifyUfoAIDir(const stdfs::path &base_dir)
     return FNTECH2_MARKER_NONE;
 }
 
+unsigned ClassifySoFDir(const stdfs::path &base_dir)
+{
+    if (base_dir.empty() || !IsDirectory(base_dir)) {
+        return FNTECH2_MARKER_NONE;
+    }
+
+    // Loose Soldier of Fortune directory markers
+    const stdfs::path ghoul_dir = ResolveCaseInsensitiveEntry(base_dir, "ghoul", true);
+    if (!ghoul_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(ghoul_dir, "pmodels", true).empty() ||
+         !ResolveCaseInsensitiveEntry(ghoul_dir, "weapon", true).empty() ||
+         !ResolveCaseInsensitiveEntry(ghoul_dir, "enemy", true).empty())) {
+        return FNTECH2_MARKER_SOF;
+    }
+
+    const stdfs::path pics_dir = ResolveCaseInsensitiveEntry(base_dir, "pics", true);
+    if (!pics_dir.empty()) {
+        const stdfs::path console_dir = ResolveCaseInsensitiveEntry(pics_dir, "console", true);
+        if (!console_dir.empty() &&
+            !ResolveCaseInsensitiveEntry(console_dir, "logo_sof.m32", false).empty()) {
+            return FNTECH2_MARKER_SOF;
+        }
+        const stdfs::path iface2_dir = ResolveCaseInsensitiveEntry(pics_dir, "interface2", true);
+        if (!iface2_dir.empty() &&
+            !ResolveCaseInsensitiveEntry(iface2_dir, "frame_health.m32", false).empty()) {
+            return FNTECH2_MARKER_SOF;
+        }
+    }
+
+    const stdfs::path maps_dir = ResolveCaseInsensitiveEntry(base_dir, "maps", true);
+    if (!maps_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(maps_dir, "tsr1.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "trn1.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "tut1.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "kos1.bsp", false).empty())) {
+        return FNTECH2_MARKER_SOF;
+    }
+
+    // Inspect .pak and .pkz archives inside base/
+    bool saw_archive = false;
+    std::error_code ec;
+    stdfs::directory_iterator it(base_dir, stdfs::directory_options::skip_permission_denied, ec);
+    const stdfs::directory_iterator end;
+    for (unsigned seen = 0; !ec && it != end && seen < 64u; it.increment(ec), ++seen) {
+        if (!IsRegularFile(it->path())) {
+            continue;
+        }
+        const std::string leaf = it->path().filename().u8string();
+        std::vector<ArchiveEntryInfo> entries;
+        if (EndsWithIgnoreCase(leaf.c_str(), ".pak")) {
+            saw_archive = true;
+            if (ReadPakDirectory(it->path(), entries) && EntriesHaveSoFMarkers(entries)) {
+                return FNTECH2_MARKER_SOF;
+            }
+        } else if (EndsWithIgnoreCase(leaf.c_str(), ".pkz")) {
+            saw_archive = true;
+            if (ReadZipDirectory(it->path(), entries) && EntriesHaveSoFMarkers(entries)) {
+                return FNTECH2_MARKER_SOF;
+            }
+        }
+    }
+
+    return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
+}
+
 fntech2_detection_result_t MakeDetectionResult(fntech2_detection_status_t status,
                                                fntech2_detection_evidence_t evidence,
                                                const fntech2_game_profile_t *profile,
@@ -2709,6 +2829,7 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
     case FNTECH2_MODULE_ABI_QUAKEC:
     case FNTECH2_MODULE_ABI_DAIKATANA:
     case FNTECH2_MODULE_ABI_ANACHRONOX:
+    case FNTECH2_MODULE_ABI_SOF:
         // Architecture-independent VM / built-in GPL runtime: no native game DLL required.
         return false;
 
@@ -2835,6 +2956,7 @@ bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *pro
     case FNTECH2_MODULE_ABI_QUAKEC:
     case FNTECH2_MODULE_ABI_DAIKATANA:
     case FNTECH2_MODULE_ABI_ANACHRONOX:
+    case FNTECH2_MODULE_ABI_SOF:
         return is_dll || is_so || is_dylib;
     case FNTECH2_MODULE_ABI_UFOAI:
         return (is_dll && is_x86) || ((is_so || is_dylib) && (is_x64 || is_arm64 || is_x86));
@@ -2957,15 +3079,17 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
             markers |= ClassifyKingpinDir(main_dir);
         }
 
-        // SiN, Heretic II, and UFO: Alien Invasion all use base/, so probe all three
-        // classifiers and only retain UNRECOGNIZED_PAK if none recognized a known game in base/.
+        // SiN, Heretic II, UFO: Alien Invasion, and Soldier of Fortune all use base/,
+        // so probe all four classifiers and only retain UNRECOGNIZED_PAK if none recognized
+        // a known game in base/.
         const stdfs::path base_dir = ResolveCaseInsensitiveEntry(root, "base", true);
         if (!base_dir.empty()) {
             const unsigned sin_m   = ClassifySiNDir(base_dir);
             const unsigned h2_m    = ClassifyHeretic2Dir(root, base_dir);
             const unsigned ufoai_m = ClassifyUfoAIDir(base_dir);
-            const unsigned known_base = (sin_m | h2_m | ufoai_m) & ~FNTECH2_MARKER_UNRECOGNIZED_PAK;
-            markers |= known_base ? known_base : (sin_m | h2_m | ufoai_m);
+            const unsigned sof_m   = ClassifySoFDir(base_dir);
+            const unsigned known_base = (sin_m | h2_m | ufoai_m | sof_m) & ~FNTECH2_MARKER_UNRECOGNIZED_PAK;
+            markers |= known_base ? known_base : (sin_m | h2_m | ufoai_m | sof_m);
         }
 
         // Daikatana uses data/, which never collides with Quake I/II mods;
@@ -3082,7 +3206,7 @@ bool Com_ResolveGameProfileRequest(const char *requested,
     if (!found) {
         if (err_buf && err_size > 0) {
             std::snprintf(err_buf, err_size,
-                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2, kingpin, sin, heretic2, daikatana, anachronox, ufoai (or auto).",
+                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2, kingpin, sin, heretic2, daikatana, anachronox, ufoai, sof (or auto).",
                           requested);
         }
         return false;
@@ -3234,6 +3358,11 @@ bool Com_GameIsUfoAI(void)
     return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_UFOAI;
 }
 
+bool Com_GameIsSoF(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_SOF;
+}
+
 unsigned Com_ProtocolFamilyForVersion(int protocol)
 {
     unsigned families = 0u;
@@ -3282,7 +3411,7 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_AQTION |
                     FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2 |
                     FNTECH2_PROTO_FAMILY_HERETIC2 | FNTECH2_PROTO_FAMILY_DAIKATANA |
-                    FNTECH2_PROTO_FAMILY_ANACHRONOX;
+                    FNTECH2_PROTO_FAMILY_ANACHRONOX | FNTECH2_PROTO_FAMILY_SOF;
         break;
     case 51:
         families |= FNTECH2_PROTO_FAMILY_HERETIC2;
@@ -3291,7 +3420,8 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_AQTION |
                     FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2 |
                     FNTECH2_PROTO_FAMILY_SIN | FNTECH2_PROTO_FAMILY_HERETIC2 |
-                    FNTECH2_PROTO_FAMILY_DAIKATANA | FNTECH2_PROTO_FAMILY_ANACHRONOX;
+                    FNTECH2_PROTO_FAMILY_DAIKATANA | FNTECH2_PROTO_FAMILY_ANACHRONOX |
+                    FNTECH2_PROTO_FAMILY_SOF;
         break;
     case 41:
         families |= FNTECH2_PROTO_FAMILY_SIN;

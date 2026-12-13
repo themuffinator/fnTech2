@@ -1284,6 +1284,18 @@ void Qcommon_Init(int argc, char **argv)
 
     FS_AddConfigFiles(true);
 
+    if (Com_GameIsSoF()) {
+        /* Retail Soldier of Fortune default_video.cfg sets legacy 2000 display
+         * values (vid_fullscreen 1, vid_gamma 0.0, gl_modulate 1) that conflict
+         * with modern windowed defaults before early +set commands run. */
+        cvar_t *sof_gamma = Cvar_FindVar("vid_gamma");
+        if (sof_gamma && sof_gamma->value <= 0.05f)
+            Cvar_Set("vid_gamma", "1.0");
+        cvar_t *sof_fs = Cvar_FindVar("vid_fullscreen");
+        if (sof_fs && sof_fs->integer != 0)
+            Cvar_Set("vid_fullscreen", "0");
+    }
+
     Com_AddEarlyCommands(true);
 
     Com_LockGameProfileCvars();

@@ -941,7 +941,8 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
         if (out) {
             out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) ? "QuakeC"
                          : (profile->module_abi == FNTECH2_MODULE_ABI_DAIKATANA) ? "Native"
-                         : (profile->module_abi == FNTECH2_MODULE_ABI_ANACHRONOX) ? "Built-in"
+                         : (profile->module_abi == FNTECH2_MODULE_ABI_ANACHRONOX ||
+                            profile->module_abi == FNTECH2_MODULE_ABI_SOF) ? "Built-in"
                          : BinaryArchLabel(
 #if defined(_M_AMD64) || defined(__x86_64__) || defined(__amd64__)
                 FNTECH2_ARCH_X64
@@ -960,7 +961,8 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
     // QuakeC VM and built-in runtime profiles are architecture-neutral: use the primary discovered binary.
     if (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC ||
         profile->module_abi == FNTECH2_MODULE_ABI_DAIKATANA ||
-        profile->module_abi == FNTECH2_MODULE_ABI_ANACHRONOX) {
+        profile->module_abi == FNTECH2_MODULE_ABI_ANACHRONOX ||
+        profile->module_abi == FNTECH2_MODULE_ABI_SOF) {
         for (const EngineBinary &entry : binaries.entries) {
             const stdfs::path &exe = dedicated ? entry.dedicated : entry.client;
             if (exe.empty()) continue;

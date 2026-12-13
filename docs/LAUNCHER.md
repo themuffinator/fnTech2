@@ -12,10 +12,10 @@ honestly, and launches `fntech2` with an explicit, immutable
 On startup (and whenever you click **Rescan**), `fntech2-launcher` probes
 read-only archive markers (`pak0.pak`, `pak0.pk3`, `pak0.sin`, `Htic2-0.pak`,
 `data/pak1.pak`, `anoxdata/*.dat` `ADAT` v9 archives, `base/0ufos.pk3` /
-`0base.pk3`, `QuakeEX.kpf`, `Q2Game.kpf`, `gfx.wad`, `progs.dat`) across all seventeen
+`0base.pk3`, `QuakeEX.kpf`, `Q2Game.kpf`, `gfx.wad`, `progs.dat`) across all eighteen
 registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
 `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`,
-`heretic2`, `daikatana`, `anachronox`, and `ufoai`):
+`heretic2`, `daikatana`, `anachronox`, `ufoai`, and `sof`):
 
 - **Steam** libraries (`libraryfolders.vdf` + `appmanifest_*.acf` for Quake
   `2310`, Quake II `2320`, Quake II RTX `1089130`, Gravity Bone `974090`,
@@ -45,7 +45,8 @@ Quake 1 uses an architecture-neutral QuakeC bytecode VM):
   (`q1`) and Quake Rerelease (`q1re`, `progs.dat` QuakeC VM, labeled `QuakeC`),
   Daikatana (`daikatana`, built-in clean-room GPL runtime, labeled `Native`),
   Anachronox (`anachronox`, built-in clean-room RPG runtime, labeled
-  `Built-in`), as well as dual-arch standalone titles when their matching native
+  `Built-in`), Soldier of Fortune (`sof`, built-in clean-room `GetSoFGameAPI`,
+  labeled `Built-in`), as well as dual-arch standalone titles when their matching native
   DLL is present (Thirty Flights of Loving `kmq2gamex64`/`x86.dll`, AQtion
   `gamex86_64`/`gamex86.dll`, D-Day: Normandy `gamex86_64`/`gamex86.dll`).
 - **Windows x86 (`win32/`)** loads 32-bit `gamex86.dll` (classic Quake II,

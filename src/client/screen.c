@@ -1341,6 +1341,11 @@ static void ch_color_changed(cvar_t *self)
 
 static void scr_crosshair_changed(cvar_t *self)
 {
+    if (Com_GameIsSoF()) {
+        /* Soldier of Fortune renders its tactical crosshair & sniper reticle in HUD_DrawSoF. */
+        scr.crosshair_pic = 0;
+        return;
+    }
     if (self->integer > 0) {
         if (Com_GameIsDaikatana()) {
             scr.crosshair_pic = R_RegisterImage("crosshair/ch_center", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
@@ -1486,6 +1491,19 @@ void SCR_RegisterMedia(void)
         if (cgame && cgame->TouchPics)
             cgame->TouchPics();
         scr_font_changed(scr_font);
+        return;
+    }
+
+    if (Com_GameIsSoF()) {
+        scr.backtile_pic = R_RegisterImage("console/backtile", IT_PIC, IF_PERMANENT | IF_REPEAT | IF_OPTIONAL);
+        scr.net_pic = R_RegisterImage("console/net", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+        scr.font_pic = R_RegisterImage("/pics/console/conchars.m32", IT_FONT, IF_PERMANENT | IF_OPTIONAL);
+        if (!scr.font_pic) {
+            scr.font_pic = R_RegisterFont("/fonts/default.tga");
+        }
+        scr.crosshair_pic = 0;
+        if (cgame && cgame->TouchPics)
+            cgame->TouchPics();
         return;
     }
 

@@ -479,6 +479,30 @@ static bool pb2_asset_exists_locally(const char *buffer, const char *ext)
 }
 
 // attempts to start a download from the server if file doesn't exist.
+static bool sof_asset_exists_locally(const char *path, const char *ext)
+{
+    char alt[MAX_QPATH];
+    size_t base_len = (size_t)(ext - path);
+    if (base_len == 0 || base_len + 6 >= sizeof(alt))
+        return false;
+
+    if (!Q_stricmp(ext, ".wal")) {
+        static const char *const kTexExts[] = { ".m32", ".tga", ".png" };
+        for (size_t i = 0; i < q_countof(kTexExts); i++) {
+            memcpy(alt, path, base_len);
+            Q_strlcpy(alt + base_len, kTexExts[i], sizeof(alt) - base_len);
+            if (FS_FileExists(alt))
+                return true;
+        }
+    } else if (!Q_stricmp(ext, ".wav")) {
+        memcpy(alt, path, base_len);
+        Q_strlcpy(alt + base_len, ".adp", sizeof(alt) - base_len);
+        if (FS_FileExists(alt))
+            return true;
+    }
+    return false;
+}
+
 static int check_file_len(const char *path, size_t len, dltype_t type)
 {
     char buffer[MAX_QPATH], *ext;
@@ -513,7 +537,8 @@ static int check_file_len(const char *path, size_t len, dltype_t type)
 
     if (FS_FileExists(buffer) ||
         (Com_GameIsHeretic2() && h2_asset_exists_locally(buffer, ext)) ||
-        (Com_GameIsPaintball2() && pb2_asset_exists_locally(buffer, ext)))
+        (Com_GameIsPaintball2() && pb2_asset_exists_locally(buffer, ext)) ||
+        (Com_GameIsSoF() && sof_asset_exists_locally(buffer, ext)))
         // it exists, no need to download
         return Q_ERR(EEXIST);
 

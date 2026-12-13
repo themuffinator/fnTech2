@@ -1,7 +1,7 @@
 # fnTech2 compatibility ledger
 
-All seventeen registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`, `anachronox`, `ufoai`) are accessible in every build.
+All eighteen registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`, `anachronox`, `ufoai`, `sof`) are accessible in every build.
 Experimental status describes incomplete compatibility evidence, not a startup
 restriction.
 Native-module architecture requirements (32-bit x86 vs 64-bit x64) and every
@@ -32,6 +32,7 @@ immutable startup profiles:
 | John Romero's Daikatana (2000 Ion Storm / Steam App `242980`) | `daikatana` (`dk`, `dk1`, `john-romeros-daikatana`) | Playable (Win64 x64 & Win32 x86 via architecture-neutral clean-room GPL runtime). Live-verified on official April 2000 Daikatana Demo (`data/pak1..3.pak`, 9-map sweep `e1m1a`–`e3dm2`), 72-byte compressed PAK, IBSP v41 (`21` lumps), WAL v3, BMP (8/24/32-bit + magenta chroma-key), DKF, VSC (`CVSC` XOR `0x96`), DKM v1 & v2 (11-10-11), Microsoft IMA ADPCM (`0x0011`) WAV + MP3 soundtrack, OpenGL & native Vulkan parity (`e1m1a`, `e2m2a`, `e3m2a`, `e1dm1`) with live GL ↔ VK ↔ GL switching, native Daikatana HUD & Superfly/Mikiko sidekicks, cross-process JSON saves, `.dm2` demos, and live UDP `27992` MP; full 4-episode retail campaign data & closed-source retail `dlls/physics.dll` / `daikatana.exe` interop remain `OPEN`/`PARTIAL`. |
 | Anachronox (2001 Ion Storm / id Tech 2 RPG) | `anachronox` (`anox`, `anoxdata`) | Playable (Win64 x64 & Win32 x86 via architecture-neutral clean-room built-in RPG runtime). Live-verified on full 2-CD retail (`11` `ADAT` v9 archives / `18,645` files / `98` BSP maps) and July 2001 Demo across OpenGL & Vulkan (`whitendon`, `bricksb`, `hephaestus`, `levant`, `rowdys`, `baltown`, `senderss`, `demo_levant`), multi-surface `MD2` v15 (`ver_hi=0/1/2`) & `MDA1` models, `ATD1`/`BMP` textures, alpha-tested world grates & two-sided foliage, native `GRAPHICS.dat` HUD, live GL ↔ VK switching, cross-process JSON saves, and `.dm2` demos; full binary `.ape` bytecode VM quest scripts, `.s` cutscenes, and full 98-map campaign playthrough remain `PARTIAL`. |
 | UFO: Alien Invasion 2.5 (Standalone Tactical Strategy) | `ufoai` (`ufo`, `ufo-ai`, `ufoalieninvasion`) | Playable (Win32 x86 official 32-bit `base/game.dll` API v10). Live-verified standalone `base/` (`11` `0*.pk3` / `8,092` files), BSP v78 multi-tile RMA, Main Menu, 3D Earth Geoscape & 2D flat map, PHALANX Base, Equipment, cross-process gzipped XML `.savx` saves, 3D Battlescape (`+africa` with bilinear lightmaps, soldiers, and Ortnok), live OpenGL ↔ Vulkan switching, FreeType 2 fonts + GNU `.mo` i18n, launcher discovery/emblem, Win64 honest PE mismatch diagnostic, and bidirectional TCP Protocol `18` interop against official `ufoded.exe` & `ufo.exe`; full campaign playthrough, Equipment soldier portrait clip offset, and physical audio/controller checks remain `PARTIAL`. |
+| Soldier of Fortune (2000 Raven Software / Activision) | `sof` (`soldieroffortune`, `sof1`, `sof-platinum`, `sof-gold`) | Playable (Win64 x64 & Win32 x86 via clean-room built-in `GetSoFGameAPI`). Live-verified standalone `base/` `base_game` on OpenGL & native Vulkan across all 52 retail maps (dedicated sweep), `IBSP` v46 decoupled lightmaps & `SOF_SURF_ALPHA_TEXTURE`, `.m32`/`.ifl`/`.adp`/`pics/sky/*.txt`/`.sp`/`.fnt`/`.rof`, full uncompressed & compressed multi-frame `.ghb` GHOUL models (`477 / 477`, including all 12 animated first-person `ghoul/weapon/inview/*` viewmodels with per-frame part visibility), native `pics/interface2` HUD, cross-process JSON saves, `.dm2` demos, Protocol `36` UDP MP, and launcher discovery; retail `gamex86.dll`/Protocol `3434`–`3436` interop, `.rmf`/`.os`/`.dms`, and Demo `tut1` GL timeout remain `PARTIAL`. |
 
 **Full unified compatibility across all four initial profiles is not yet
 complete** (`q2-test` has closed its profile gates on Windows x86, while `q2`,
@@ -279,6 +280,26 @@ unresolved regressions.
   ([record](2026-12-13-ufoai-support.md)). Full end-to-end campaign playthrough,
   Equipment soldier portrait clip alignment, and physical audio/controller
   sign-off remain open.
+- **2026-12-13 (Soldier of Fortune `sof` clean-room support & retail verification)**:
+  Registered the immutable `sof` startup profile (`base_game = "base"`,
+  `fntech2_sof.cfg`, `FNTECH2_MODULE_ABI_SOF`, `FNTECH2_MARKER_SOF`, procedural
+  brass dog-tag/reticle launcher emblem, architecture-neutral `"Built-in"`
+  badge), implemented `IBSP` v46 (`44 B` faces with decoupled lightmaps, `32 B`
+  leaves, `SOF_SURF_ALPHA_TEXTURE` → `SURF_ALPHATEST`), clean-room `.m32` v4 /
+  `.ifl` / `.adp` 4-bit IMA ADPCM / `pics/sky/*.txt` / `.fnt` / `.rof` / `.sp` /
+  `.ghb` GHOUL codecs across both OpenGL (`GL_UploadSoFSkyFace`) and Vulkan,
+  the architecture-neutral `GetSoFGameAPI` runtime (12 weapons, 5 equipment
+  items, 7 hit zones, 52-map `mapdb`, JSON saves), native `pics/interface2`
+  HUD, and `SVC_DirectConnect` quoted-userinfo space preservation. Verified
+  clean `win64-dev` and `win32-dev` builds (`-Dwerror=true`, `21/21` Meson
+  tests each), all `52 / 52` retail maps on `fntech2.ded`, OpenGL & native
+  Vulkan parity (`irq1a`, `jpn1`, `ger1`, `tsr1`, `kos1`, `sib1`, `tut1`), live
+  GL ↔ VK switching, cross-process JSON saves, `.dm2` demos, Protocol `36` UDP
+  MP (`dm/nycdm1`), `.adp` OpenAL Soft/DirectSound playback, official 2000 Demo
+  (`tsr1` GL/VK & `tut1` ded), and launcher discovery
+  ([record](2026-12-13-sof-support.md)). Retail `gamex86.dll`/Protocol
+  `3434`–`3436` interop, `.rmf`/`.os`/`.dms`,
+  and Demo `tut1` GL timeout remain honestly open.
 - **2026-12-12 (Quake II Rerelease `q2re`, classic `q2`, community mods & MVD/HTTP verification)**:
   Fixed `cgame` session lifecycle tracking (`CG_InitSession`/`CG_ShutdownSession`,
   `cl.attractloop` in `CG_CL_InAutoDemoLoop`), `cgame.c` KFont `scale` metrics
@@ -730,3 +751,14 @@ unresolved regressions.
 | Wire protocol (TCP Protocol `18`) & bidirectional official interop | Unit + Live + Interop | `PASS` | `dbuffer` / `NET_Write*` / `NET_Read*` codecs verified in `ufoai_compat_tests`, and live bidirectional TCP Protocol `18` multiplayer interop verified in both Direction A (fnTech2 Win32 Vulkan client ↔ official `ufoded.exe` on `127.0.0.1:27915`, `26`-tile `+village2`) and Direction B (official `ufo.exe` ↔ fnTech2 Win32 `fntech2.ded.exe` hosting official `base/game.dll` on `127.0.0.1:27910`) in [2026-12-13 UFO:AI support](2026-12-13-ufoai-support.md). |
 | Campaign, Geoscape, Bases, Equipment & XML `.savx` saves | Unit + Live | `PARTIAL` | Self-contained C++ XML DOM (serialization, escaping, child-before-parent delete safety, malformed XML rejection) verified in `ufoai_compat_tests`; live 3D Earth Geoscape, 2D flat map, PHALANX Base, Equipment, and cross-process gzipped `slot0.savx` (`97,199 B` XML / `8,641 B` gzipped, `21` subsystems restored) verified in [2026-12-13 UFO:AI support](2026-12-13-ufoai-support.md). Full multi-month campaign playthrough (interception, base defense, research completion, alien base assault) remains open. |
 | Rendering (OpenGL & Vulkan `R_Mesh3D` parity), UI, audio & input | Live | `PARTIAL` | Pixel-identical OpenGL (Intel Iris Xe) and native Vulkan (NVIDIA RTX 4060) rendering and zero-leak live `r_renderer` switching verified across Main Menu, 3D Earth Geoscape, 2D map, PHALANX Base, Equipment, 3D Battlescape (`+africa`, `16,706` tris, bilinear lightmaps, submodels, soldiers & Ortnok), and MP lobby, plus OpenAL Soft + FFmpeg audio init, in [2026-12-13 UFO:AI support](2026-12-13-ufoai-support.md). Minor Equipment soldier portrait vertical clip offset and subjective physical audio/controller checks remain open. |
+
+## Soldier of Fortune (`sof`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, `base/` marker probing & startup profile isolation | Unit + Fixture + Live | `PASS` | `sof` profile catalog (`soldieroffortune`, `sof1`, `sof-platinum`, `sof-gold`), deterministic `base/pak0.pak` probing (`FNTECH2_MARKER_SOF`), mixed-game ambiguity rejection, `fntech2_sof.cfg` isolation, and `fntech2-launcher` local discovery, emblem & `"Built-in"` badge verified in `game_profile_tests`, `launcher_core_tests`, and [2026-12-13 Soldier of Fortune support](2026-12-13-sof-support.md). |
+| Standalone `base/` filesystem, `IBSP` v46 & clean-room asset codecs | Unit + Fixture + Live | `PARTIAL` | `52 / 52` retail `IBSP` v46 maps (`550,062` `44 B` faces, `337,794` `32 B` leaves), `.m32` v4, `.ifl`, `.adp` IMA ADPCM, `pics/sky/*.txt`, `.fnt`, `.rof`, `.sp`, full uncompressed (`377 / 477`) and compressed multi-frame (`100 / 477`, `15,618 / 15,618` blocks) `.ghb` GHOUL models with sequences, material groups, and per-frame visibility bitmasks, `52`-map `mapdb`, and malformed-input bounds checks (`sof_compat_tests`) verified in [2026-12-13 Soldier of Fortune support](2026-12-13-sof-support.md). `.rmf` menus, `.os` Behave scripts, `.dms` dynamic music, and runtime GHOUL bolt-on attachment transforms remain open. |
+| Server runtime & module boundary (clean-room `GetSoFGameAPI`) | Build (x64/x86) + Unit + Live | `PARTIAL` | Architecture-neutral built-in `GetSoFGameAPI` (12 weapons, 5 equipment items, 7 regional hit zones, BSP entity spawning, `sv_fps 20`) verified on both Win64 and Win32 (`21/21` Meson tests each, `52 / 52` retail map dedicated sweep) in [2026-12-13 Soldier of Fortune support](2026-12-13-sof-support.md). Retail 2000 `gamex86.dll` / `player.dll` binary execution (no published SDK) remains open. |
+| Savegames & `.dm2` demo recording/playback | Fixture + Live | `PASS` | Cross-process JSON `save sof_rt` → `load sof_rt` (`game.ssv`, `server.ssv`, `tsr1.sav`, `tsr1.sv2`) and `.dm2` `record sof_rec` (`2,604 B`) → `demo sof_rec` verified in [2026-12-13 Soldier of Fortune support](2026-12-13-sof-support.md). |
+| Wire protocol (`36` / `37` / `3434`–`3436`) & multiplayer interop | Live + Interop | `PARTIAL` | Live Win64 `fntech2.ded.exe` (`UDP 28910`, Protocol `36`, `deathmatch 1`, `dm/nycdm1`) ↔ `fntech2.exe` connection, quoted userinfo (`"John Mullins"`), live chat, and `0` spurious downloads verified in [2026-12-13 Soldier of Fortune support](2026-12-13-sof-support.md). Wire interoperability with retail 2000 `SoF.exe` (Protocols `3434`–`3436`) remains open. |
+| Rendering (OpenGL & Vulkan parity), native HUD & `.adp` audio | Live | `PARTIAL` | OpenGL & native Vulkan visual parity (`irq1a`, `jpn1` alpha-tested fences, `ger1`, `tsr1` Win64 & Win32, `kos1`, `sib1`, `tut1`), live VK ↔ GL switching, `pics/sky/*.txt` cubemap uploads (`GL_UploadSoFSkyFace`), animated multi-frame `ghoul/weapon/inview/*` first-person viewmodels (`pistol1`, `shotgun`, `assaultrifle`, `knife`), native `pics/interface2` HUD, OpenAL Soft WASAPI & DirectSound `.adp` playback, and Demo `tsr1` GL/VK verified in [2026-12-13 Soldier of Fortune support](2026-12-13-sof-support.md). Demo `pak0.pak` `tut1` graphical OpenGL startup timeout, full campaign playthroughs, and `.rmf` menus remain open. |

@@ -39,6 +39,7 @@ typedef enum fntech2_profile_id_e {
     FNTECH2_PROFILE_DAIKATANA,
     FNTECH2_PROFILE_ANACHRONOX,
     FNTECH2_PROFILE_UFOAI,
+    FNTECH2_PROFILE_SOF,
     FNTECH2_PROFILE_COUNT
 } fntech2_profile_id_t;
 
@@ -58,7 +59,8 @@ typedef enum fntech2_title_id_e {
     FNTECH2_TITLE_HERETIC2,
     FNTECH2_TITLE_DAIKATANA,
     FNTECH2_TITLE_ANACHRONOX,
-    FNTECH2_TITLE_UFOAI
+    FNTECH2_TITLE_UFOAI,
+    FNTECH2_TITLE_SOF
 } fntech2_title_id_t;
 
 typedef enum fntech2_module_abi_e {
@@ -76,7 +78,8 @@ typedef enum fntech2_module_abi_e {
     FNTECH2_MODULE_ABI_QUAKEC,
     FNTECH2_MODULE_ABI_DAIKATANA,
     FNTECH2_MODULE_ABI_ANACHRONOX,
-    FNTECH2_MODULE_ABI_UFOAI
+    FNTECH2_MODULE_ABI_UFOAI,
+    FNTECH2_MODULE_ABI_SOF
 } fntech2_module_abi_t;
 
 typedef enum fntech2_discovery_mode_e {
@@ -121,7 +124,8 @@ enum {
     FNTECH2_MARKER_DAIKATANA        = 1u << 14,
     FNTECH2_MARKER_ANACHRONOX       = 1u << 15,
     FNTECH2_MARKER_UFOAI            = 1u << 16,
-    FNTECH2_MARKER_UNRECOGNIZED_PAK = 1u << 17
+    FNTECH2_MARKER_SOF              = 1u << 17,
+    FNTECH2_MARKER_UNRECOGNIZED_PAK = 1u << 18
 };
 
 enum {
@@ -150,7 +154,8 @@ enum {
     FNTECH2_PROTO_FAMILY_HERETIC2   = 1u << 12,
     FNTECH2_PROTO_FAMILY_DAIKATANA  = 1u << 13,
     FNTECH2_PROTO_FAMILY_ANACHRONOX = 1u << 14,
-    FNTECH2_PROTO_FAMILY_UFOAI      = 1u << 15
+    FNTECH2_PROTO_FAMILY_UFOAI      = 1u << 15,
+    FNTECH2_PROTO_FAMILY_SOF        = 1u << 16
 };
 
 #define FNTECH2_MAX_PROFILE_ALIASES 4
@@ -259,6 +264,7 @@ bool Com_GameIsHeretic2(void);
 bool Com_GameIsDaikatana(void);
 bool Com_GameIsAnachronox(void);
 bool Com_GameIsUfoAI(void);
+bool Com_GameIsSoF(void);
 
 unsigned Com_ProtocolFamilyForVersion(int protocol);
 bool Com_GameProfileAllowsProtocol(const fntech2_game_profile_t *profile, int protocol);

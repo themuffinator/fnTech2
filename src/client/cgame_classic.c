@@ -25,6 +25,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/cvar.h"
 #include "common/game_profile.h"
 #include "anachronox/anox_game.h"
+#include "sof/sof_hud.h"
 #include "common/game3_convert.h"
 #include "common/game3_pmove.h"
 #include "common/utils.h"
@@ -1117,6 +1118,11 @@ static void draw_stats(vrect_t hud_vrect, int32_t playernum, const player_state_
         return;
     }
 
+    if (Com_GameIsSoF()) {
+        HUD_DrawSoF(hud_vrect, ps);
+        return;
+    }
+
     if (Com_GameIsPaintball2() && (!cl_hudstyle || cl_hudstyle->integer != 0)) {
         HUD_DrawPaintball2(hud_vrect, ps);
         return;
@@ -1297,6 +1303,11 @@ static void CGC_TouchPics(void)
 
     if (Com_GameIsAnachronox()) {
         Anox_TouchHudPics();
+        return;
+    }
+
+    if (Com_GameIsSoF()) {
+        HUD_TouchSoFPics();
         return;
     }
     if (Com_GameIsPaintball2()) {

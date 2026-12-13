@@ -261,6 +261,7 @@ static const keyname_t keynames[] = {
     {"ESC", K_ESCAPE},
 
     {"SEMICOLON", ';'}, // because a raw semicolon separates commands
+    {"CAPS", K_CAPSLOCK}, // Soldier of Fortune configs/default_keys.cfg alias
 
     {NULL, 0}
 };

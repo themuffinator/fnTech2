@@ -107,3 +107,14 @@ def test_sprite_additive_blend_parity() -> None:
     vk_sprite = vk_ent.split("static bool VK_Entity_AddSprite(", 1)[1].split("static vk_vertex_t VK_Entity_BeamVertex(", 1)[0]
     assert "RF_TRANS_ADDITIVE" in vk_sprite and "VK_Entity_EmitTriBlend" in vk_sprite
     assert "VK_ENTITY_VERTEX_NO_FOG" in vk_sprite
+
+
+def test_sof_profile_runtime_and_renderers_wired() -> None:
+    sv_game = (ROOT / "src/server/game.c").read_text(encoding="utf-8")
+    cgame = (ROOT / "src/client/cgame_classic.c").read_text(encoding="utf-8")
+    gl_models = (ROOT / "src/refresh/models.c").read_text(encoding="utf-8")
+    vk_entity = (ROOT / "src/rend_vk/vk_entity.c").read_text(encoding="utf-8")
+    assert "GetSoFGameAPI(&import)" in sv_game
+    assert "HUD_DrawSoF(hud_vrect, ps);" in cgame
+    assert "SOF_GHB_MAGIC" in gl_models
+    assert "SOF_GHB_MAGIC" in vk_entity

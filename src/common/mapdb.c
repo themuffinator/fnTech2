@@ -859,9 +859,124 @@ static void MapDB_PopulateDaikatanaFallback(void)
 	            mapdb.num_episodes, mapdb.num_maps);
 }
 
+static void MapDB_PopulateSoFFallback(void)
+{
+	typedef struct {
+		const char *bsp;
+		const char *title;
+		uint8_t unit;
+		bool is_dm;
+		bool is_ctf;
+	} sof_mapdb_entry_t;
+
+	static const sof_mapdb_entry_t sof_maps[] = {
+		/* Training & Campaign Missions (filtered by mounted PAKs) */
+		{ "tut1",       "Training Facility",          1,  false, false },
+		{ "tsr1",       "New York: Subway",           2,  false, false },
+		{ "tsr2",       "New York: Subway Station",   3,  false, false },
+		{ "trn1",       "Africa: The Train",          4,  false, false },
+		{ "arm1",       "The Shop: Briefing 1",       5,  false, false },
+		{ "kos1",       "Kosovo: Town",               6,  false, false },
+		{ "kos2",       "Kosovo: Streets",            7,  false, false },
+		{ "kos3",       "Kosovo: Hangar",             8,  false, false },
+		{ "sib1",       "Siberia: Base Perimeter",    9,  false, false },
+		{ "sib2",       "Siberia: Missile Complex",  10,  false, false },
+		{ "sib3",       "Siberia: Silo Control",     11,  false, false },
+		{ "arm2",       "The Shop: Briefing 2",      12,  false, false },
+		{ "irq1a",      "Iraq: Oil Refinery 1",      13,  false, false },
+		{ "irq1b",      "Iraq: Oil Refinery 2",      14,  false, false },
+		{ "nyc1",       "New York: Hotel",           15,  false, false },
+		{ "nyc2",       "New York: Sewers",          16,  false, false },
+		{ "nyc3",       "New York: Warehouse",       17,  false, false },
+		{ "sud1",       "Sudan: Slaughterhouse",     18,  false, false },
+		{ "sud2",       "Sudan: Compound",           19,  false, false },
+		{ "sud3",       "Sudan: Weapons Depot",      20,  false, false },
+		{ "arm3",       "The Shop: Briefing 3",      21,  false, false },
+		{ "jpn1",       "Tokyo: Streets",            22,  false, false },
+		{ "jpn2",       "Tokyo: Office Tower",       23,  false, false },
+		{ "jpn3",       "Tokyo: Penthouse",          24,  false, false },
+		{ "irq2a",      "Iraq: Desert Airfield 1",   25,  false, false },
+		{ "irq2b",      "Iraq: Desert Airfield 2",   26,  false, false },
+		{ "irq3a",      "Iraq: Bunker Complex 1",    27,  false, false },
+		{ "irq3b",      "Iraq: Bunker Complex 2",    28,  false, false },
+		{ "ger1",       "Germany: Castle Outer",     29,  false, false },
+		{ "ger2",       "Germany: Castle Interior",  30,  false, false },
+		{ "ger3",       "Germany: Underground Lab",  31,  false, false },
+		{ "ger4",       "Germany: Missile Core",     32,  false, false },
+		/* Multiplayer Deathmatch & CTF Maps */
+		{ "dm/nycdm1",  "NYC Alley (DM)",            33,  true,  false },
+		{ "dm/nycdm2",  "NYC Subway (DM)",           34,  true,  false },
+		{ "dm/nycdm3",  "NYC Rooftop (DM)",          35,  true,  false },
+		{ "dm/nycdm4",  "NYC Warehouse (DM)",        36,  true,  false },
+		{ "dm/nycdm5",  "NYC Sewers (DM)",           37,  true,  false },
+		{ "dm/kosdm1",  "Kosovo Ruins (DM)",         38,  true,  false },
+		{ "dm/irqdm1",  "Iraq Refinery (DM)",        39,  true,  false },
+		{ "dm/irqdm2",  "Iraq Compound (DM)",        40,  true,  false },
+		{ "dm/jpndm2",  "Tokyo Tower (DM)",          41,  true,  false },
+		{ "dm/suddm1",  "Sudan Yard (DM)",           42,  true,  false },
+		{ "dm/suddm2",  "Sudan Depot (DM)",          43,  true,  false },
+		{ "dm/suddm3",  "Sudan Complex (DM)",        44,  true,  false },
+		{ "dm/raven",   "Raven Offices (DM)",        45,  true,  false },
+		{ "dm/nycctf1", "NYC Capture (CTF)",         46,  true,  true  },
+		{ "dm/irqctf1", "Iraq Capture (CTF)",        47,  true,  true  },
+		{ "dm/jpnctf1", "Tokyo Capture (CTF)",       48,  true,  true  },
+		{ "dm/sibctf1", "Siberia Capture (CTF)",     49,  true,  true  },
+		{ "dm/sudctf1", "Sudan Capture 1 (CTF)",     50,  true,  true  },
+		{ "dm/sudctf2", "Sudan Capture 2 (CTF)",     51,  true,  true  },
+		{ "dm/gerctf1", "Germany Capture (CTF)",     52,  true,  true  },
+	};
+
+	size_t available = 0;
+	for (size_t i = 0; i < q_countof(sof_maps); i++) {
+		if (FS_FileExists(va("maps/%s.bsp", sof_maps[i].bsp)))
+			available++;
+	}
+	bool filter_by_fs = available > 0;
+	size_t out_count = filter_by_fs ? available : q_countof(sof_maps);
+
+	mapdb.num_episodes = 2;
+	mapdb.episodes = Z_TagMallocz(sizeof(mapdb_episode_t) * 2, TAG_MAPDB);
+	Q_strlcpy(mapdb.episodes[0].id, "sof_campaign", sizeof(mapdb.episodes[0].id));
+	Q_strlcpy(mapdb.episodes[0].name, "Soldier of Fortune", sizeof(mapdb.episodes[0].name));
+	Q_strlcpy(mapdb.episodes[0].command,
+	          FS_FileExists("maps/tsr1.bsp") ? "maxclients 1 ; deathmatch 0 ; map tsr1" : "maxclients 1 ; deathmatch 0 ; map tut1",
+	          sizeof(mapdb.episodes[0].command));
+	mapdb.episodes[0].needsSkillSelect = true;
+
+	Q_strlcpy(mapdb.episodes[1].id, "sof_dm", sizeof(mapdb.episodes[1].id));
+	Q_strlcpy(mapdb.episodes[1].name, "Soldier of Fortune Deathmatch", sizeof(mapdb.episodes[1].name));
+	Q_strlcpy(mapdb.episodes[1].command, "deathmatch 1 ; map dm/nycdm1", sizeof(mapdb.episodes[1].command));
+	mapdb.episodes[1].needsSkillSelect = false;
+
+	mapdb.num_maps = out_count;
+	mapdb.maps = Z_TagMallocz(sizeof(mapdb_map_t) * out_count, TAG_MAPDB);
+
+	for (size_t i = 0, dst = 0; i < q_countof(sof_maps) && dst < out_count; i++) {
+		if (filter_by_fs && !FS_FileExists(va("maps/%s.bsp", sof_maps[i].bsp)))
+			continue;
+		mapdb_map_t *m = &mapdb.maps[dst++];
+		Q_strlcpy(m->bsp, sof_maps[i].bsp, sizeof(m->bsp));
+		Q_strlcpy(m->title, sof_maps[i].title, sizeof(m->title));
+		Q_strlcpy(m->episode, sof_maps[i].is_dm ? "sof_dm" : "sof_campaign", sizeof(m->episode));
+		Q_strlcpy(m->short_name, "SOF", sizeof(m->short_name));
+		m->unit = sof_maps[i].unit;
+		m->sp = !sof_maps[i].is_dm;
+		m->coop = !sof_maps[i].is_dm;
+		m->dm = sof_maps[i].is_dm;
+		m->tdm = sof_maps[i].is_dm;
+		m->ctf = sof_maps[i].is_ctf;
+	}
+
+	Com_DPrintf("Loaded Soldier of Fortune mapdb fallback (%zu maps)\n", mapdb.num_maps);
+}
+
 static void MapDB_PopulateClassicFallback(void)
 {
 	const fntech2_profile_id_t profile_id = Com_ActiveGameProfileId();
+	if (profile_id == FNTECH2_PROFILE_SOF) {
+		MapDB_PopulateSoFFallback();
+		return;
+	}
 	if (profile_id == FNTECH2_PROFILE_GRAVITYBONE || profile_id == FNTECH2_PROFILE_TFOL) {
 		MapDB_PopulateBlendoFallback(profile_id);
 		return;

@@ -87,6 +87,8 @@ common_src = [
   'src/common/skm.c',
   'src/common/anox_assets.c',
   'src/common/anox_model.c',
+  'src/common/sof_assets.c',
+  'src/common/sof_ghoul.c',
 
   'src/q1/q1_wad.c',
   'src/q1/q1_bsp.c',
@@ -179,8 +181,11 @@ common_src = [
   'inc/format/pcx.h',
   'inc/format/sin.h',
   'inc/format/skm.h',
+  'inc/format/sof.h',
   'inc/format/sp2.h',
   'inc/format/wal.h',
+  'inc/sof/sof_game.h',
+  'inc/sof/sof_hud.h',
 
   'inc/system/hunk.h',
   'inc/system/pthread.h',
@@ -218,6 +223,7 @@ client_src = [
   'src/client/refresh.c',
   'src/client/save_ui.c',
   'src/client/screen.c',
+  'src/client/sof_hud.c',
   'src/client/vid_policy.c',
   'src/client/sound/main.c',
   'src/client/sound/mem.c',
@@ -259,6 +265,7 @@ client_src = [
   'src/anachronox/anox_entities.c',
   'src/anachronox/anox_game.c',
   'src/anachronox/anox_rpg.c',
+  'src/sof/sof_game.c',
   'src/server/init.c',
   'src/server/main.c',
   'src/server/send.c',
@@ -370,6 +377,7 @@ server_src = [
   'src/anachronox/anox_entities.c',
   'src/anachronox/anox_game.c',
   'src/anachronox/anox_rpg.c',
+  'src/sof/sof_game.c',
   'src/server/init.c',
   'src/server/main.c',
   'src/server/send.c',
@@ -1449,6 +1457,19 @@ if get_option('unit-tests')
     install: false,
   )
   test('ufoai_compat_tests', ufoai_compat_tests)
+
+  sof_compat_tests = executable('sof_compat_tests',
+    'tests/sof_compat_tests.c',
+    'src/common/sof_assets.c',
+    'src/common/sof_ghoul.c',
+    'src/common/math.c',
+    'src/shared/shared.c',
+    dependencies: [cc.find_library('m', required: false)],
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + ['-DUSE_SERVER=1'],
+    install: false,
+  )
+  test('sof_compat_tests', sof_compat_tests)
 
   if sdl3.found()
     sdl3_test_args = sdl3.type_name() == 'internal' ? ['-DFNTECH2_SDL3_INTERNAL=1'] : []

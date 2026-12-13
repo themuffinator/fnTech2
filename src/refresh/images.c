@@ -35,6 +35,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "format/pcx.h"
 #include "format/sin.h"
 #include "format/skm.h"
+#include "format/sof.h"
 #include "format/wal.h"
 #include "format/anachronox.h"
 #include "q1/q1_wad.h"
@@ -422,24 +423,41 @@ IMG_LOAD(M8)
 IMG_LOAD(M32)
 {
     byte *rgba = NULL;
-    h2_tex_info_t info;
-    int ret = H2_DecodeM32(rawdata, rawlen, &rgba, &info);
-    if (ret < 0)
-        return ret;
-    if (check_image_size((unsigned)info.width, (unsigned)info.height)) {
+    int width = 0, height = 0;
+    bool has_alpha = false;
+
+    if (Com_GameIsSoF()) {
+        sof_m32_info_t info;
+        int ret = SoF_DecodeM32(rawdata, rawlen, &rgba, &info);
+        if (ret < 0 || !rgba)
+            return ret < 0 ? ret : Q_ERR_INVALID_FORMAT;
+        width = info.width;
+        height = info.height;
+        has_alpha = info.has_alpha;
+    } else {
+        h2_tex_info_t info;
+        int ret = H2_DecodeM32(rawdata, rawlen, &rgba, &info);
+        if (ret < 0 || !rgba)
+            return ret < 0 ? ret : Q_ERR_INVALID_FORMAT;
+        width = info.width;
+        height = info.height;
+        has_alpha = info.has_alpha;
+    }
+
+    if (check_image_size((unsigned)width, (unsigned)height)) {
         Z_Free(rgba);
         Com_SetLastError("Invalid .m32 image dimensions");
         return Q_ERR_INVALID_FORMAT;
     }
 
-    const size_t bytes = (size_t)info.width * (size_t)info.height * 4u;
+    const size_t bytes = (size_t)width * (size_t)height * 4u;
     *pic = IMG_AllocPixels(bytes);
     memcpy(*pic, rgba, bytes);
     Z_Free(rgba);
 
-    image->upload_width = image->width = (uint16_t)info.width;
-    image->upload_height = image->height = (uint16_t)info.height;
-    image->flags |= info.has_alpha ? IF_TRANSPARENT : IF_OPAQUE;
+    image->upload_width = image->width = (uint16_t)width;
+    image->upload_height = image->height = (uint16_t)height;
+    image->flags |= has_alpha ? IF_TRANSPARENT : IF_OPAQUE;
     return Q_ERR_SUCCESS;
 }
 
@@ -2176,6 +2194,13 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
             last_err = ret;
     }
 
+    // Soldier of Fortune stores wall, HUD, and sky textures as .m32
+    if (Com_GameIsSoF() && orig != IM_M32) {
+        ret = try_replace_ext(IM_M32, image, pic);
+        if (ret != Q_ERR(ENOENT))
+            return ret;
+    }
+
     // search through all the 32-bit formats
 #if USE_TGA
     bool tried_tga = (orig == IM_TGA);
@@ -3261,7 +3286,7 @@ fail:
         const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
         const char *base_game = FS_BaseGame();
         if (Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay() ||
-            Com_GameIsPaintball2() || Com_GameIsSiN() || Com_GameIsHeretic2()) {
+            Com_GameIsPaintball2() || Com_GameIsSiN() || Com_GameIsHeretic2() || Com_GameIsSoF()) {
             Com_WPrintf("Couldn't load %s (%s); using built-in fallback palette for profile '%s'.\n",
                         R_COLORMAP_PCX, Q_ErrorString(ret), profile ? profile->key : base_game);
             for (i = 0; i < 255; i++)

@@ -736,6 +736,18 @@ void Con_RegisterMedia(void)
         return;
     }
 
+    if (Com_GameIsSoF()) {
+        con.charsetImage = R_RegisterImage("/pics/console/conchars.m32", IT_FONT, IF_PERMANENT | IF_OPTIONAL);
+        if (!con.charsetImage) {
+            con.charsetImage = R_RegisterFont("/fonts/default.tga");
+        }
+        if (!con.charsetImage) {
+            Com_Error(ERR_FATAL, "%s", Com_GetLastError());
+        }
+        con.backImage = R_RegisterImage("console/conback", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+        return;
+    }
+
     con.charsetImage = R_RegisterFont(con_font->string);
     if (!con.charsetImage) {
         if (strcmp(con_font->string, con_font->default_string)) {

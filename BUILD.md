@@ -10,10 +10,10 @@ fnTech2 builds one unified id Tech 2 engine distribution using **Meson** and
   (`fntech2-launcher.exe` on Windows, controlled by `-Dlauncher`); and
 - the Meson C/C++ unit test binaries (run via `meson test`).
 
-Every build includes all seventeen registered game profiles (`q1`, `q1re`, `q2`,
+Every build includes all eighteen registered game profiles (`q1`, `q1re`, `q2`,
 `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`,
-`paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`, `anachronox`, `ufoai`).
-A successful build proves that the
+`paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`, `anachronox`, `ufoai`,
+`sof`). A successful build proves that the
 engine compiles and links; it does not establish any game's compatibility.
 Check each profile's runtime and interoperability gates in
 [`docs/fntech2/COMPATIBILITY.md`](docs/fntech2/COMPATIBILITY.md).
@@ -47,13 +47,15 @@ Native Quake II game libraries must match the engine's CPU architecture:
 - **Windows x64 (`win64-dev`)** — matches retail Quake 1 and Quake Rerelease
   (`q1`, `q1re`, `progs.dat` QuakeC VM), Daikatana (architecture-neutral
   built-in clean-room GPL runtime), Anachronox (architecture-neutral built-in
-  clean-room RPG runtime), retail Quake II Rerelease (`game_x64.dll`), 64-bit
+  clean-room RPG runtime), Soldier of Fortune (architecture-neutral built-in
+  `GetSoFGameAPI`), retail Quake II Rerelease (`game_x64.dll`), 64-bit
   Thirty Flights of Loving (`kmq2gamex64.dll`), 64-bit AQtion / D-Day, and
   64-bit source-port mods.
 - **Windows x86 (`win32-dev`)** — matches retail Quake 1 and Quake Rerelease
   (`q1`, `q1re`, `progs.dat` QuakeC VM), Daikatana (architecture-neutral
   built-in clean-room GPL runtime), Anachronox (architecture-neutral built-in
-  clean-room RPG runtime), original retail Quake II (`3.05`–`3.20`), mission
+  clean-room RPG runtime), Soldier of Fortune (architecture-neutral built-in
+  `GetSoFGameAPI`), original retail Quake II (`3.05`–`3.20`), mission
   packs (`xatrix`, `rogue`, `ctf`), official Q2 demos, pre-release `q2test`
   (`gamex86.dll`), Gravity Bone (`kmq2gamex86.dll`), 32-bit Thirty Flights of
   Loving (`kmq2gamex86.dll`), 32-bit AQtion / D-Day, Digital Paint: Paintball 2

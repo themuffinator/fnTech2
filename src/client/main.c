@@ -3011,6 +3011,14 @@ static const cmdreg_t c_pb2_client[] = {
     { NULL }
 };
 
+static const cmdreg_t c_sof_client[] = {
+    { "weaponselect" }, { "weaponbestsafe" }, { "weaponbestunsafe" },
+    { "weapondrop" }, { "reload" }, { "+altattack" }, { "-altattack" },
+    { "itemuse" }, { "itemnext" }, { "itemprev" },
+    { "itemdrop" }, { "objectives" }, { "score" }, { "nvg" }, { "scope" },
+    { NULL }
+};
+
 static void CL_Q2RE_OnlineEventObserver(const fntech2_online_event_t *event, void *user_data)
 {
     (void)user_data;
@@ -3084,6 +3092,8 @@ static void CL_InitLocal(void)
         Cmd_Register(c_client);
         if (Com_GameIsPaintball2()) {
             Cmd_Register(c_pb2_client);
+        } else if (Com_GameIsSoF()) {
+            Cmd_Register(c_sof_client);
         }
     }
 

@@ -68,6 +68,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | `daikatana` | `dk`, `dk1`, `john-romeros-daikatana` | `data` | Steam App `242980` / GOG / local | Q2PRO `36` (default UDP `27992`), `.dm2` demos | Built-in clean-room GPL runtime (`src/daikatana/`, architecture-neutral x64/x86/Linux/macOS; closed-source `dlls/*.dll` not loaded) |
 | `anachronox` | `anox`, `anoxdata` | `anoxdata` | Steam App `242940` / local | Loopback Q2PRO `36` (SP-only), `.dm2` demos | Built-in clean-room RPG runtime (`FNTECH2_MODULE_ABI_ANACHRONOX`, architecture-neutral x64/x86/Linux/macOS) |
 | `ufoai` | `ufo`, `ufo-ai`, `ufoalieninvasion` | `base` | Explicit (`-1`) / local | UFO:AI TCP Protocol `18` (port `27910`) | UFO:AI 2.5 `GetGameAPI` v10 (`base/game.dll`, Windows x86; 64-bit `game.dll`/`game.so` on x64) |
+| `sof` | `soldieroffortune`, `sof1`, `sof-platinum`, `sof-gold` | `base` | GOG / local | Q2PRO `36` (admitting `37`, `3434`–`3436`) | Built-in clean-room `GetSoFGameAPI` (architecture-neutral x64/x86/Linux/macOS) |
 
 ### Selection, launcher, and immutability
 
@@ -230,6 +231,16 @@ and curated `MapDB` fallbacks with bounded BSP `worldspawn` title extraction in
   ([`inc/daikatana/dk_game.h`](../../inc/daikatana/dk_game.h),
   `src/daikatana/`) plus native HUD
   ([`src/client/daikatana_hud.c`](../../src/client/daikatana_hud.c)).
+- [`inc/format/sof.h`](../../inc/format/sof.h),
+  [`src/common/sof_assets.c`](../../src/common/sof_assets.c),
+  [`src/common/sof_ghoul.c`](../../src/common/sof_ghoul.c),
+  [`src/sof/sof_game.c`](../../src/sof/sof_game.c), and
+  [`src/client/sof_hud.c`](../../src/client/sof_hud.c) implement the clean-room
+  Soldier of Fortune (`sof`) subsystem: `.m32` v4, `.ifl`, `.adp` 4-bit IMA
+  ADPCM, `pics/sky/*.txt`, `.fnt`, `.rof`, `.sp`, `.ghb` GHOUL loading,
+  `IBSP` v46 world faces/leaves (`src/common/bsp_template.c`), the built-in
+  architecture-neutral `GetSoFGameAPI` server runtime, and the native
+  `pics/interface2` HUD across OpenGL and Vulkan.
 - [`inc/q1/`](../../inc/q1/q1_defs.h) and [`src/q1/`](../../src/q1/q1_progs.c)
   implement the self-contained Quake 1 (`q1`) runtime when the `q1` startup
   profile is selected: WAD2/`palette.lmp`/`QPIC`/`CONCHARS` decoding
@@ -370,7 +381,7 @@ engine-only distributions (maintainer details in
   `q2_classic_compat_tests`, `kmq2_abi_tests`, `skm_tests`, `q1_compat_tests`,
   `kingpin_compat_tests`, `sin_compat_tests`, `heretic2_compat_tests`,
   `daikatana_compat_tests`, `anachronox_compat_tests`, `ufoai_compat_tests`,
-  `core_features_tests`, `input_policy_tests`, `presets_tests`,
+  `sof_compat_tests`, `core_features_tests`, `input_policy_tests`, `presets_tests`,
   `rmlui_core_tests`, `aspect_tests`, `sdl3_tests`, `renderer_tests`,
   `launcher_core_tests`, `bot_core_tests`, `bot_nav_tests`, `bot_combat_tests`,
   `libpng:pngtest`);

@@ -261,7 +261,7 @@ CL_RegisterTEntSounds
 */
 void CL_RegisterTEntSounds(void)
 {
-    if (Com_GameIsHeretic2()) {
+    if (Com_GameIsHeretic2() || Com_GameIsSoF()) {
         CL_RegisterFootsteps();
         return;
     }
@@ -296,7 +296,6 @@ void CL_RegisterTEntSounds(void)
         }
         return;
     }
-
     if (Com_GameIsPaintball2()) {
         cl_sfx_pb2_splat[0] = S_RegisterSound("splat/splat1.wav");
         cl_sfx_pb2_splat[1] = S_RegisterSound("splat/splat2.wav");
@@ -370,6 +369,11 @@ void CL_RegisterTEntModels(void)
         cl_mod_smoke = FS_FileExists("models/global/we_ioexp.dkm")
             ? R_RegisterModel("models/global/we_ioexp.dkm") : 0;
         cl_img_flare = 0;
+        cl.need_powerscreen_scale = false;
+        return;
+    }
+
+    if (Com_GameIsSoF()) {
         cl.need_powerscreen_scale = false;
         return;
     }

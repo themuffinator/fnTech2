@@ -793,26 +793,37 @@ void UI_Init(void)
     UI_Modern_Init();
     UI_ModeChanged();
 
-    if (Com_GameIsHeretic2()) {
-        uis.fontHandle = R_RegisterFont("misc/conchars");
-    } else if (Com_GameIsDaikatana()) {
-        uis.fontHandle = R_RegisterFont("dkchars");
-    }
-    if (!uis.fontHandle) {
-        uis.fontHandle = R_RegisterFont("conchars");
-    }
-    if (!uis.fontHandle) {
-        uis.fontHandle = R_RegisterFont("/fonts/default.tga");
-    }
-    uis.cursorHandle = Com_GameIsHeretic2()
-        ? R_RegisterPic("misc/dot")
-        : Com_GameIsDaikatana()
-        ? R_RegisterImage("crosshair/ch_center", IT_PIC, IF_PERMANENT | IF_OPTIONAL)
-        : R_RegisterPic("ch1");
-    R_GetPicSize(&uis.cursorWidth, &uis.cursorHeight, uis.cursorHandle);
+    if (Com_GameIsSoF()) {
+        uis.fontHandle = R_RegisterImage("/pics/console/conchars.m32", IT_FONT, IF_PERMANENT | IF_OPTIONAL);
+        if (!uis.fontHandle) {
+            uis.fontHandle = R_RegisterFont("/fonts/default.tga");
+        }
+        uis.cursorHandle = 0;
+        uis.cursorWidth = 0;
+        uis.cursorHeight = 0;
+        memset(uis.bitmapCursors, 0, sizeof(uis.bitmapCursors));
+    } else {
+        if (Com_GameIsHeretic2()) {
+            uis.fontHandle = R_RegisterFont("misc/conchars");
+        } else if (Com_GameIsDaikatana()) {
+            uis.fontHandle = R_RegisterFont("dkchars");
+        }
+        if (!uis.fontHandle) {
+            uis.fontHandle = R_RegisterFont("conchars");
+        }
+        if (!uis.fontHandle) {
+            uis.fontHandle = R_RegisterFont("/fonts/default.tga");
+        }
+        uis.cursorHandle = Com_GameIsHeretic2()
+            ? R_RegisterPic("misc/dot")
+            : Com_GameIsDaikatana()
+            ? R_RegisterImage("crosshair/ch_center", IT_PIC, IF_PERMANENT | IF_OPTIONAL)
+            : R_RegisterPic("ch1");
+        R_GetPicSize(&uis.cursorWidth, &uis.cursorHeight, uis.cursorHandle);
 
-    for (int i = 0; i < NUM_CURSOR_FRAMES; i++) {
-        uis.bitmapCursors[i] = R_RegisterPic(va("m_cursor%d", i));
+        for (int i = 0; i < NUM_CURSOR_FRAMES; i++) {
+            uis.bitmapCursors[i] = R_RegisterPic(va("m_cursor%d", i));
+        }
     }
 
     uis.color.background    = COLOR_RGBA(0,   0,   0,   255);

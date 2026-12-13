@@ -26,6 +26,7 @@ Copyright (C) 2026
 #endif
 #include "format/sin.h"
 #include "format/skm.h"
+#include "format/sof.h"
 #include "format/sp2.h"
 #include "format/anox_model.h"
 #include "q1/q1_bsp.h"
@@ -9176,6 +9177,123 @@ static bool VK_Entity_LoadAnoxMDA(vk_model_t *model, const char *path,
     Anox_FreeBakedModel(&baked);
     return ok;
 }
+
+static bool VK_Entity_LoadGHB(vk_model_t *model, const char *ghb_path,
+                              const byte *raw, size_t len)
+{
+    sof_baked_ghb_t baked;
+    if (SoF_BakeGHB(raw, len, ghb_path, &baked) < 0)
+        return false;
+
+    const uint32_t num_meshes = baked.num_meshes;
+    const uint32_t num_frames = baked.num_frames;
+    if (!num_meshes || !num_frames) {
+        SoF_FreeBakedGHB(&baked);
+        return false;
+    }
+
+    vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "GHB meshes");
+    vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
+        num_frames, sizeof(*model_bounds), "GHB model bounds");
+    if (!meshes || !model_bounds) {
+        free(meshes);
+        free(model_bounds);
+        SoF_FreeBakedGHB(&baked);
+        return false;
+    }
+
+    for (uint32_t f = 0; f < num_frames; f++) {
+        const float *fmin = baked.frame_mins ? baked.frame_mins[f] : baked.mins;
+        const float *fmax = baked.frame_maxs ? baked.frame_maxs[f] : baked.maxs;
+        VectorCopy(fmin, model_bounds[f].mins);
+        VectorCopy(fmax, model_bounds[f].maxs);
+    }
+
+    for (uint32_t m = 0; m < num_meshes; m++) {
+        const sof_ghb_mesh_t *sm = &baked.meshes[m];
+        vk_md2_t *mesh = &meshes[m];
+        const uint32_t num_verts = sm->num_verts;
+        const uint32_t num_indices = sm->num_indices;
+        size_t frame_verts = 0;
+        size_t vec_comp = 0;
+        size_t uv_comp = 0;
+
+        if (!num_verts || num_indices < 3 || num_verts > UINT16_MAX ||
+            !VK_Entity_ArrayBytes(num_frames, num_verts, &frame_verts, "GHB frame vertices") ||
+            !VK_Entity_ArrayBytes(frame_verts, 3, &vec_comp, "GHB vectors") ||
+            !VK_Entity_ArrayBytes(num_verts, 2, &uv_comp, "GHB UVs")) {
+            goto fail_ghb;
+        }
+
+        mesh->positions = VK_Entity_CallocArray(vec_comp, sizeof(float), "GHB positions");
+        mesh->normals = VK_Entity_CallocArray(vec_comp, sizeof(float), "GHB normals");
+        mesh->frame_radii = VK_Entity_CallocArray(num_frames, sizeof(float), "GHB frame radii");
+        mesh->frame_bounds = VK_Entity_CallocArray(num_frames, sizeof(*mesh->frame_bounds), "GHB bounds");
+        mesh->uv = VK_Entity_CallocArray(uv_comp, sizeof(float), "GHB UVs");
+        mesh->indices = VK_Entity_CallocArray(num_indices, sizeof(uint16_t), "GHB indices");
+        mesh->skins = VK_Entity_CallocArray(1, sizeof(qhandle_t), "GHB skins");
+        if (!mesh->positions || !mesh->normals || !mesh->frame_radii ||
+            !mesh->frame_bounds || !mesh->uv || !mesh->indices || !mesh->skins) {
+            goto fail_ghb;
+        }
+
+        mesh->num_frames = num_frames;
+        mesh->num_vertices = num_verts;
+        mesh->num_indices = num_indices;
+        mesh->num_skins = 1;
+
+        const char *skin_path = sm->skin[0] ? sm->skin : "ghoul/comskin/default.tga";
+        mesh->skins[0] = VK_UI_RegisterImage(skin_path, IT_SKIN, IF_NONE);
+
+        for (uint32_t v = 0; v < num_verts; v++) {
+            mesh->uv[v * 2u + 0] = sm->tcoords[v][0];
+            mesh->uv[v * 2u + 1] = sm->tcoords[v][1];
+        }
+        for (uint32_t i = 0; i < num_indices; i++)
+            mesh->indices[i] = sm->indices[i];
+
+        for (uint32_t f = 0; f < num_frames; f++) {
+            vec3_t mins, maxs;
+            ClearBounds(mins, maxs);
+            size_t base = (size_t)f * (size_t)num_verts;
+            for (uint32_t v = 0; v < num_verts; v++) {
+                float *dst_p = &mesh->positions[(base + v) * 3u];
+                float *dst_n = &mesh->normals[(base + v) * 3u];
+                VectorCopy(sm->positions[base + v], dst_p);
+                VectorCopy(sm->normals[base + v], dst_n);
+                AddPointToBounds(dst_p, mins, maxs);
+            }
+            mesh->frame_radii[f] = RadiusFromBounds(mins, maxs);
+            VectorCopy(mins, mesh->frame_bounds[f].mins);
+            VectorCopy(maxs, mesh->frame_bounds[f].maxs);
+        }
+    }
+
+    SoF_FreeBakedGHB(&baked);
+    if (num_meshes == 1) {
+        model->type = VK_MODEL_MD2;
+        model->md2 = meshes[0];
+        free(meshes);
+        free(model_bounds);
+        return true;
+    }
+
+    model->type = VK_MODEL_MD3;
+    model->md3.meshes = meshes;
+    model->md3.num_meshes = num_meshes;
+    model->md3.num_frames = num_frames;
+    model->md3.frame_bounds = model_bounds;
+    return true;
+
+fail_ghb:
+    for (uint32_t m = 0; m < num_meshes; m++) {
+        VK_Entity_FreeMd2Mesh(&meshes[m]);
+    }
+    free(meshes);
+    free(model_bounds);
+    SoF_FreeBakedGHB(&baked);
+    return false;
+}
 static bool VK_Entity_BuildQ1Alias(vk_model_t *model, q1_baked_alias_t *baked)
 {
     const uint32_t num_frames = baked->num_frames;
@@ -11360,6 +11478,8 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
             loaded = VK_Entity_LoadSiNSprite(slot, raw, (size_t)filelen);
         } else if (ident == DKM_IDENT) {
             loaded = VK_Entity_LoadDKM(slot, load_path, raw, (size_t)filelen);
+        } else if (ident == SOF_GHB_MAGIC) {
+            loaded = VK_Entity_LoadGHB(slot, load_path, raw, (size_t)filelen);
         } else if (ident == Q1_MDL_IDENT) {
             loaded = VK_Entity_LoadQ1MDL(slot, raw, (size_t)filelen);
         } else if (ident == Q1_SPR_IDENT) {

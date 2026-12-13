@@ -1,9 +1,9 @@
 # Games Guide
 
-Every build of fnTech2 includes all seventeen registered game profiles (`q1`,
+Every build of fnTech2 includes all eighteen registered game profiles (`q1`,
 `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`,
 `dday`, `paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`, `anachronox`,
-and `ufoai`) and,
+`ufoai`, and `sof`) and,
 when built with
 Vulkan headers (`-Dvulkan=auto`, enabled by default when available), both the
 **OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
@@ -567,3 +567,37 @@ behind each gate.
   `ufoded.exe` and `ufo.exe` are live-verified. Full end-to-end campaign
   playthrough, Equipment soldier portrait clip alignment, and physical
   audio/controller checks remain open in the ledger.
+
+## Soldier of Fortune (`sof`)
+
+- **Canonical key**: `sof` (aliases: `soldieroffortune`, `sof1`, `sof-platinum`, `sof-gold`)
+- **Base directory**: `base` (standalone — does not require `baseq2/`; mounts
+  `.pak` and `.pkz` archives plus loose `base/` content; detects retail CD /
+  Platinum / Gold and official 2000 Demo installations deterministically via
+  `base/pak0.pak` markers)
+- **Scope**: 2000 Raven Software / Activision *Soldier of Fortune* (retail
+  32-map campaign + 20 DM/CTF maps and the official 2000 Demo), including
+  `IBSP` v46 maps (`44 B` faces with decoupled lightmaps, `32 B` leaves,
+  `SOF_SURF_ALPHA_TEXTURE` → `SURF_ALPHATEST`), `.m32` v4 textures, `.ifl`
+  animated image lists, `.adp` 4-bit IMA ADPCM audio, `pics/sky/*.txt` 6-face
+  skybox scripts, `.fnt` bitmap fonts, `.rof` ROFF v1 motion scripts, `.sp`
+  Strip localization packages, full uncompressed & compressed multi-frame `.ghb`
+  GHOUL 3D models (including all 12 animated first-person viewmodels), native
+  `pics/interface2` HUD, cross-process JSON saves, `.dm2` demos, and Protocol
+  `36` multiplayer.
+- **Module boundary**: Architecture-neutral clean-room built-in server runtime
+  (`GetSoFGameAPI`, labeled **Built-in** in `fntech2-launcher`), running
+  identically on Windows x64 (`win64-dev`), Windows x86 (`win32-dev`), Linux,
+  and macOS without requiring retail 32-bit `gamex86.dll` or `player.dll`
+  binaries (Raven Software never released a public SDK).
+- **Current status**: Playable on both Windows x64 (`win64-dev`) and Windows
+  x86 (`win32-dev`). All `52 / 52` retail maps (dedicated sweep), OpenGL and
+  native Vulkan visual parity (`irq1a`, `jpn1`, `ger1`, `tsr1`, `kos1`, `sib1`,
+  `tut1`), live VK ↔ GL switching, native `pics/interface2` HUD, `.adp` audio
+  (OpenAL Soft WASAPI & DirectSound), cross-process JSON save/load, `.dm2`
+  demo record/playback, Protocol `36` UDP multiplayer (`dm/nycdm1`), official
+  2000 Demo (`tsr1` GL/VK & `tut1` ded), and launcher discovery are
+  live-verified. Retail `gamex86.dll` / Protocol `3434`–`3436` interop, runtime
+  GHOUL bolt-on attachment transforms, `.rmf` menus, `.os` Behave scripting,
+  `.dms` dynamic music, and an official 2000 Demo `tut1` graphical OpenGL
+  timeout remain open in the ledger.

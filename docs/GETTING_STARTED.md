@@ -30,6 +30,7 @@ command line:
 | `daikatana` | `dk`, `dk1`, `john-romeros-daikatana` | John Romero's Daikatana (2000 Ion Storm) |
 | `anachronox` | `anox`, `anoxdata` | Anachronox (2001 Ion Storm) |
 | `ufoai` | `ufo`, `ufo-ai`, `ufoalieninvasion` | UFO: Alien Invasion 2.5 |
+| `sof` | `soldieroffortune`, `sof1`, `sof-platinum`, `sof-gold` | Soldier of Fortune (2000 Raven Software / Activision, standalone `base/`) |
 
 If you omit `com_gameProfile` (or pass `auto`), fnTech2 probes deterministic
 archive markers (`pak0.pak`, `pak0.pk3`, `pak0.sin`, `Htic2-0.pak`,
@@ -61,8 +62,9 @@ the read-only game installation using `basedir` and `homedir`:
 .\fntech2.exe +set com_gameProfile q2-demo +set basedir "<Quake II Demo folder>" +set homedir ".\.tmp\q2demo-home" +set vid_fullscreen 0
 .\fntech2.exe +set com_gameProfile q2-test +set basedir "<Q2Test folder>" +set homedir ".\.tmp\q2test-home" +set vid_fullscreen 0
 
-# Standalone titles (Gravity Bone, TFoL, AQtion, D-Day, Paintball 2, Kingpin, SiN, Heretic II, Daikatana, Anachronox, UFO:AI) — or use the desktop launcher
+# Standalone titles (Gravity Bone, TFoL, AQtion, D-Day, Paintball 2, Kingpin, SiN, Heretic II, Daikatana, Anachronox, UFO:AI, Soldier of Fortune) — or use the desktop launcher
 .\fntech2.exe +set com_gameProfile ufoai +set basedir "<UFOAI-2.5 folder>" +set homedir ".\.tmp\ufoai-home" +set vid_fullscreen 0
+.\fntech2.exe +set com_gameProfile sof +set basedir "<Soldier of Fortune folder>" +set homedir ".\.tmp\sof-home" +set vid_fullscreen 0
 .\fntech2-launcher.exe
 ```
 

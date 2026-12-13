@@ -25,6 +25,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "common/intreadwrite.h"
 #include "format/sin.h"
 #include "format/skm.h"
+#include "format/sof.h"
 #include "format/wal.h"
 #include "format/anachronox.h"
 #include "q1/q1_wad.h"
@@ -3156,27 +3157,45 @@ static bool VK_UI_LoadRgbaFromFile(const char *path, imagetype_t type, bool alph
         }
     } else if (ext && !Q_stricmp(ext, ".m32")) {
         byte *z_rgba = NULL;
-        h2_tex_info_t info;
-        if (H2_DecodeM32(file_data, (size_t)file_len, &z_rgba, &info) == Q_ERR_SUCCESS &&
-            z_rgba && info.width > 0 && info.height > 0 &&
-            info.width <= VK_UI_MAX_TEXTURE_SIZE && info.height <= VK_UI_MAX_TEXTURE_SIZE) {
-            size_t bytes = (size_t)info.width * (size_t)info.height * 4u;
+        int m32_w = 0, m32_h = 0;
+        bool m32_alpha = false;
+        bool m32_ok = false;
+        if (Com_GameIsSoF()) {
+            sof_m32_info_t info;
+            if (SoF_DecodeM32(file_data, (size_t)file_len, &z_rgba, &info) == Q_ERR_SUCCESS && z_rgba) {
+                m32_w = info.width;
+                m32_h = info.height;
+                m32_alpha = info.has_alpha;
+                m32_ok = true;
+            }
+        } else {
+            h2_tex_info_t info;
+            if (H2_DecodeM32(file_data, (size_t)file_len, &z_rgba, &info) == Q_ERR_SUCCESS && z_rgba) {
+                m32_w = info.width;
+                m32_h = info.height;
+                m32_alpha = info.has_alpha;
+                m32_ok = true;
+            }
+        }
+        if (m32_ok && m32_w > 0 && m32_h > 0 &&
+            m32_w <= VK_UI_MAX_TEXTURE_SIZE && m32_h <= VK_UI_MAX_TEXTURE_SIZE) {
+            size_t bytes = (size_t)m32_w * (size_t)m32_h * 4u;
             native_rgba = (byte *)malloc(bytes);
             if (native_rgba) {
                 memcpy(native_rgba, z_rgba, bytes);
                 Z_Free(z_rgba);
                 FS_FreeFile(file_data);
-                *out_w = info.width;
-                *out_h = info.height;
+                *out_w = m32_w;
+                *out_h = m32_h;
                 *out_rgba = native_rgba;
                 if (out_flags) {
-                    *out_flags = encoded_flags |
-                        (info.has_alpha ? IF_TRANSPARENT : IF_OPAQUE);
+                    *out_flags = encoded_flags | (m32_alpha ? IF_TRANSPARENT : IF_OPAQUE);
                 }
                 return true;
             }
-            Z_Free(z_rgba);
         }
+        if (z_rgba)
+            Z_Free(z_rgba);
     } else if (ext && !Q_stricmp(ext, ".bmp")) {
         bool has_alpha = false;
         byte *bmp_rgba = NULL;
@@ -3567,13 +3586,29 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imagetype_t type,
         return true;
     }
 
+    if (Com_GameIsSoF()) {
+        Q_strlcpy(candidate, normalized_name, sizeof(candidate));
+        if (VK_UI_ReplaceExtension(candidate, sizeof(candidate), ".m32") &&
+            VK_UI_LoadRgbaFromFile(candidate, type, alpha_key_zero, out_w, out_h, out_rgba, out_flags)) {
+            if (out_logical_w)
+                *out_logical_w = *out_w;
+            if (out_logical_h)
+                *out_logical_h = *out_h;
+            return true;
+        }
+    }
+
     const char *fallback_exts[] = {
         ".m32", ".m8", ".wal", ".swl", ".lmp", ".bmp", ".atd", ".dds", ".png", ".tga", ".jpg", ".jpeg", ".pcx"
     };
 
     for (size_t i = 0; i < q_countof(fallback_exts); ++i) {
+        if (!Com_GameIsHeretic2() && !Com_GameIsSoF() &&
+            !Q_stricmp(fallback_exts[i], ".m32")) {
+            continue;
+        }
         if (!Com_GameIsHeretic2() &&
-            (!Q_stricmp(fallback_exts[i], ".m32") || !Q_stricmp(fallback_exts[i], ".m8"))) {
+            !Q_stricmp(fallback_exts[i], ".m8")) {
             continue;
         }
         Q_strlcpy(candidate, normalized_name, sizeof(candidate));
