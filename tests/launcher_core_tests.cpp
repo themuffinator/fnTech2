@@ -387,7 +387,7 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 16);
+    CHECK(Com_GameManagerProfileCount() == 17);
     CHECK(ModDisplayName("2015", Com_GameManagerFindProfile("sin")) == "Wages of Sin (2015)");
     CHECK(ModDisplayName("ctf", Com_GameManagerFindProfile("sin")) == "SiN Capture the Flag (ctf)");
     CHECK(ModDisplayName("hipnotic") == "Scourge of Armagon (hipnotic)");
@@ -520,6 +520,14 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     const auto anoxProbes = ProbeFolder(anoxDir);
     CHECK(anoxProbes.size() == 1 && anoxProbes[0].markers == FNTECH2_MARKER_ANACHRONOX);
 
+    const stdfs::path ufoDir = scratch / "UFOAI-2.5";
+    WriteZip(ufoDir / "base" / "0ufos.pk3", {
+        { "ufos/campaign.ufo", "campaign main {}\n" },
+        { "ufos/weapons.ufo", "item assault {}\n" },
+    });
+    const auto ufoProbes = ProbeFolder(ufoDir);
+    CHECK(ufoProbes.size() == 1 && ufoProbes[0].markers == FNTECH2_MARKER_UFOAI);
+
     DiscoveryOptions opts;
     opts.scanStores = false;
     opts.scanCommonFolders = false;
@@ -542,6 +550,7 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(FindGroup(res.installations, "heretic2") != nullptr);
     CHECK(FindGroup(res.installations, "daikatana") != nullptr);
     CHECK(FindGroup(res.installations, "anachronox") != nullptr);
+    CHECK(FindGroup(res.installations, "ufoai") != nullptr);
 
     const Installation *sinInst = FindGroup(res.installations, "sin");
     const auto sinMods = FindMods(*sinInst, Com_GameManagerFindProfile("sin"));
@@ -820,6 +829,6 @@ int main()
     TestZaeroAndJuggernaut(scratch);
 
     stdfs::remove_all(scratch, ec);
-    std::printf("launcher_core_tests: PASS (JSON, VDF, discovery, Q1/Q1RE/Q2/Q2RE/Q2Test/GB/TFoL/AQtion/DDay/Paintball2/Zaero/Juggernaut/Kingpin probing, args, settings)\n");
+    std::printf("launcher_core_tests: PASS (JSON, VDF, discovery, Q1/Q1RE/Q2/Q2RE/Q2Test/GB/TFoL/AQtion/DDay/Paintball2/Zaero/Juggernaut/Kingpin/SiN/Heretic2/Daikatana/Anachronox/UFOAI probing, args, settings)\n");
     return 0;
 }

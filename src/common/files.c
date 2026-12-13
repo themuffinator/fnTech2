@@ -4571,7 +4571,8 @@ void FS_AddConfigFiles(bool init)
         // mods inherit base settings cleanly and only persist mod-scoped deltas.
         if (Com_GameIsPaintball2())
             Com_AddConfigFile("configs/" COM_DEFAULT_CFG, FS_PATH_BASE);
-        Com_AddConfigFile(COM_DEFAULT_CFG, FS_PATH_BASE);
+        if (!Com_GameIsUfoAI())
+            Com_AddConfigFile(COM_DEFAULT_CFG, FS_PATH_BASE);
         Com_AddConfigFile(cfg, FS_TYPE_REAL | FS_PATH_BASE);
         Com_AddConfigFile(COM_AUTOEXEC_CFG, FS_TYPE_REAL | FS_PATH_BASE);
 #if USE_CLIENT
@@ -4579,10 +4580,11 @@ void FS_AddConfigFiles(bool init)
         ModCfg_CaptureBaseSnapshot();
 #endif
         if (*fs_game->string) {
-            bool has_mod_default = FS_FileExistsEx(COM_DEFAULT_CFG, FS_PATH_GAME);
+            bool has_mod_default = !Com_GameIsUfoAI() && FS_FileExistsEx(COM_DEFAULT_CFG, FS_PATH_GAME);
             if (Com_GameIsPaintball2())
                 Com_AddConfigFile("configs/" COM_DEFAULT_CFG, FS_PATH_GAME);
-            Com_AddConfigFile(COM_DEFAULT_CFG, FS_PATH_GAME);
+            if (!Com_GameIsUfoAI())
+                Com_AddConfigFile(COM_DEFAULT_CFG, FS_PATH_GAME);
             if (has_mod_default)
                 Com_AddConfigFile(cfg, FS_TYPE_REAL | FS_PATH_BASE);
             Com_AddConfigFile(cfg, FS_TYPE_REAL | FS_PATH_GAME);
@@ -4597,10 +4599,11 @@ void FS_AddConfigFiles(bool init)
 #if USE_CLIENT
     ModCfg_RestoreBaseSnapshot();
 #endif
-    bool has_mod_default = (*fs_game->string != '\0') && FS_FileExistsEx(COM_DEFAULT_CFG, FS_PATH_GAME);
+    bool has_mod_default = !Com_GameIsUfoAI() && (*fs_game->string != '\0') && FS_FileExistsEx(COM_DEFAULT_CFG, FS_PATH_GAME);
     if (Com_GameIsPaintball2())
         Com_AddConfigFile("configs/" COM_DEFAULT_CFG, FS_PATH_GAME);
-    Com_AddConfigFile(COM_DEFAULT_CFG, FS_PATH_GAME);
+    if (!Com_GameIsUfoAI())
+        Com_AddConfigFile(COM_DEFAULT_CFG, FS_PATH_GAME);
     if (has_mod_default)
         Com_AddConfigFile(cfg, FS_TYPE_REAL | FS_PATH_BASE);
     Com_AddConfigFile(cfg, FS_TYPE_REAL | FS_PATH_GAME);

@@ -10,10 +10,10 @@ fnTech2 builds one unified id Tech 2 engine distribution using **Meson** and
   (`fntech2-launcher.exe` on Windows, controlled by `-Dlauncher`); and
 - the Meson C/C++ unit test binaries (run via `meson test`).
 
-Every build includes all sixteen registered game profiles (`q1`, `q1re`, `q2`,
+Every build includes all seventeen registered game profiles (`q1`, `q1re`, `q2`,
 `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`,
-`paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`, `anachronox`). A
-successful build proves that the
+`paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`, `anachronox`, `ufoai`).
+A successful build proves that the
 engine compiles and links; it does not establish any game's compatibility.
 Check each profile's runtime and interoperability gates in
 [`docs/fntech2/COMPATIBILITY.md`](docs/fntech2/COMPATIBILITY.md).
@@ -57,9 +57,9 @@ Native Quake II game libraries must match the engine's CPU architecture:
   (`kmq2gamex86.dll`), 32-bit AQtion / D-Day, Digital Paint: Paintball 2
   Build 48 (`pball/gamex86.dll`), Kingpin: Life of Crime
   (`main/gamex86.dll`), retail SiN / SiN Gold (`gamex86.dll`,
-  `GetGameApi` API v13/v14), and Heretic II (`base/gamex86.dll`,
+  `GetGameApi` API v13/v14), Heretic II (`base/gamex86.dll`,
   `base/Player.dll`, `H2Common.dll` via fnTech2's clean-room `quake2.dll`
-  bridge).
+  bridge), and UFO: Alien Invasion 2.5 (`base/game.dll`).
 - **Linux (`x86_64` / `aarch64` / `i686`)** — dedicated server, launcher, and
   native client targets for matching Linux game libraries (including 64-bit
   `kmq2gamex64.so`, `gamex86_64.so`, `gameaarch64.so`, and distro `game.so`).
@@ -203,7 +203,7 @@ The fnTech2-specific options are:
 | `-Drmlui=auto\|enabled\|disabled` | `auto` | Compile in the optional RmlUi `6.3` + FreeType 2 modern client UI (`ui_backend modern`, `USE_RMLUI`, client-only, never linked into `fntech2.ded`; uses `subprojects/rmlui.wrap` and `subprojects/freetype2.wrap` fallbacks). |
 | `-Dbuild-game=true\|false` | `false` | Opt-in build of the bundled classic reference `game<cpu>` shared library (`src/game/`). Off by default so builds stay engine-only. |
 | `-Dbuild-rerelease-game=true\|false` | `false` | Opt-in build of the `subprojects/rerelease-game` submodule (requires `git submodule update --init subprojects/rerelease-game`). Off by default so builds stay engine-only. |
-| `-Dunit-tests=true\|false` | `true` | Build and register Meson C/C++ unit tests (`game_profile_tests`, `q1_compat_tests`, `q2_classic_compat_tests`, `kmq2_abi_tests`, `skm_tests`, `heretic2_compat_tests`, `input_policy_tests`, `presets_tests`, `rmlui_core_tests`, `aspect_tests`, `sdl3_tests`, `renderer_tests`, `launcher_core_tests`, `bot_*_tests`, etc.) plus the standalone `rmlui_bench` microbenchmark when `-Drmlui` is enabled. |
+| `-Dunit-tests=true\|false` | `true` | Build and register Meson C/C++ unit tests (`game_profile_tests`, `q1_compat_tests`, `q2_classic_compat_tests`, `kmq2_abi_tests`, `skm_tests`, `kingpin_compat_tests`, `sin_compat_tests`, `heretic2_compat_tests`, `daikatana_compat_tests`, `anachronox_compat_tests`, `ufoai_compat_tests`, `input_policy_tests`, `presets_tests`, `rmlui_core_tests`, `aspect_tests`, `sdl3_tests`, `renderer_tests`, `launcher_core_tests`, `bot_*_tests`, etc.) plus the standalone `rmlui_bench` microbenchmark when `-Drmlui` is enabled. |
 | `-Dbase-game=baseq2` | `baseq2` | Default base game directory name. |
 | `-Dsdl3=auto\|enabled\|disabled` | `auto` | SDL3 video, input, launcher, and audio backend. |
 | `-Dopenal=auto\|enabled\|disabled` | `auto` | OpenAL spatial sound backend (with reverb support). |

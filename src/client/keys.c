@@ -18,6 +18,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "client/input_policy.h"
+#include "common/game_profile.h"
+#include "ufoai/ufoai_bridge.h"
 
 static keywaitcb_t  key_wait_cb;
 static void         *key_wait_arg;
@@ -301,6 +303,9 @@ bool Key_WantsTextInput(void)
 {
     if (key_wait_cb)
         return false;
+
+    if (Com_GameIsUfoAI())
+        return true;
 
     return (cls.key_dest & (KEY_CONSOLE | KEY_MESSAGE | KEY_MENU)) != 0;
 }
@@ -913,6 +918,13 @@ void Key_CharEvent(int key)
                    (unsigned)cls.key_dest);
     }
 
+    if (Com_GameIsUfoAI() && !(cls.key_dest & KEY_CONSOLE)) {
+        if (key >= 32) {
+            UFOAI_CharEvent(key);
+        }
+        return;
+    }
+
     if (key < 32 || key >= 127)
         return;
 
@@ -989,6 +1001,28 @@ void Key_Event(unsigned key, bool down, unsigned time)
         if (keydown[key] == 1) {
             VID_ToggleFullscreen();
         }
+        return;
+    }
+
+    // Route keyboard, mouse button, and wheel input to UFO:AI when console is closed
+    if (Com_GameIsUfoAI() && !(cls.key_dest & KEY_CONSOLE)) {
+        if (key == K_MWHEELUP) {
+            if (down) UFOAI_MouseWheel(0, 1);
+            return;
+        }
+        if (key == K_MWHEELDOWN) {
+            if (down) UFOAI_MouseWheel(0, -1);
+            return;
+        }
+        if (key == K_MWHEELRIGHT) {
+            if (down) UFOAI_MouseWheel(1, 0);
+            return;
+        }
+        if (key == K_MWHEELLEFT) {
+            if (down) UFOAI_MouseWheel(-1, 0);
+            return;
+        }
+        UFOAI_KeyEvent((int)key, down, time);
         return;
     }
 

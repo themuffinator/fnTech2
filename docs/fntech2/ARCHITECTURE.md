@@ -66,6 +66,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | `heretic2` | `h2`, `heretic-2` | `base` | Explicit (`-1`) / local | Protocol `51` codec + `1038` transport (UDP `28910`), `.dm2` (`51`/`3436`) | Heretic II `GetGameAPI` v3, 77 imports (`base/gamex86.dll` + `Player.dll` + `H2Common.dll` via `quake2.dll` shim, Windows x86) |
 | `daikatana` | `dk`, `dk1`, `john-romeros-daikatana` | `data` | Steam App `242980` / GOG / local | Q2PRO `36` (default UDP `27992`), `.dm2` demos | Built-in clean-room GPL runtime (`src/daikatana/`, architecture-neutral x64/x86/Linux/macOS; closed-source `dlls/*.dll` not loaded) |
 | `anachronox` | `anox`, `anoxdata` | `anoxdata` | Steam App `242940` / local | Loopback Q2PRO `36` (SP-only), `.dm2` demos | Built-in clean-room RPG runtime (`FNTECH2_MODULE_ABI_ANACHRONOX`, architecture-neutral x64/x86/Linux/macOS) |
+| `ufoai` | `ufo`, `ufo-ai`, `ufoalieninvasion` | `base` | Explicit (`-1`) / local | UFO:AI TCP Protocol `18` (port `27910`) | UFO:AI 2.5 `GetGameAPI` v10 (`base/game.dll`, Windows x86; 64-bit `game.dll`/`game.so` on x64) |
 
 ### Selection, launcher, and immutability
 
@@ -99,10 +100,10 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
 ### Filesystem and archives
 
 [`src/common/files.c`](../../src/common/files.c) mounts `.pak` (including
-72-byte Daikatana compressed `.pak` archives via `FS_DKMEM`), `.pkz`, `.kpf`,
-`.sin` (`SPAK`/`SRPK`), and Anachronox `ADAT` v9 `.dat` (`FS_ADAT`) archives
-under the active profile's `FS_BaseGame()` directory (`id1`, `baseq2`, `action`,
-`dday`, `pball`, `main`, `base`, `data`, or `anoxdata`, exposing
+72-byte Daikatana compressed `.pak` archives via `FS_DKMEM`), `.pkz`, `.pk3`,
+`.kpf`, `.sin` (`SPAK`/`SRPK`), and Anachronox `ADAT` v9 `.dat` (`FS_ADAT`)
+archives under the active profile's `FS_BaseGame()` directory (`id1`, `baseq2`,
+`action`, `dday`, `pball`, `main`, `base`, `data`, or `anoxdata`, exposing
 `FS_ServerGameDir()` for server info and downloads) using
 natural sorting (`src/common/natsort.c`, matching Rerelease precedence) and
 embeds `fntech2.menu` (with a `q2repro.menu` compatibility alias). `FS_FindBaseDir`
@@ -249,6 +250,18 @@ and curated `MapDB` fallbacks with bounded BSP `worldspawn` title extraction in
   alpha-tested foliage on OpenGL and Vulkan, `entity.dat`/`.gdb`/`textureinfo.dat`/
   `.ape`/`.bed` parsers, an architecture-neutral built-in RPG server runtime
   with cross-process JSON saves, and the native `GRAPHICS.dat` HUD.
+- [`inc/ufoai/ufoai_bridge.h`](../../inc/ufoai/ufoai_bridge.h) and
+  `src/ufoai/` implement the UFO: Alien Invasion 2.5 (`ufoai`) runtime when the
+  `ufoai` startup profile is selected: BSP v78 multi-tile loading, Random Map
+  Assembly (`sv_rma`), 3D grid routing/tracing, `.ufo` script parser, native
+  `base/game.dll` (`GAME_API_VERSION = 10`) server boundary with PE/ELF
+  architecture checking, TCP Protocol `18` networking, Battlescape, Campaign
+  (`HARD_LINKED_CGAME=1`: 3D Earth Geoscape, 2D map, PHALANX bases, research,
+  equipment, and self-contained C++ XML `.savx` saves), self-contained GNU `.mo`
+  i18n (`cl_i18n.cpp`), FreeType 2 TrueType font rasterizer, OpenAL Soft +
+  FFmpeg audio bridge, and declarative UI engine driving fnTech2's unified
+  OpenGL (`src/refresh/mesh3d.c`) and Vulkan (`src/rend_vk/vk_mesh3d.{h,c}`)
+  `R_Mesh3D`/`R_UI` renderer bridge with live `r_renderer` switching.
 - [`src/client/cgame.c`](../../src/client/cgame.c) and
   [`src/client/cgame_classic.c`](../../src/client/cgame_classic.c) host
   rerelease `GetCGameAPI` and classic/Blendo client-side presentation
@@ -351,10 +364,10 @@ engine-only distributions (maintainer details in
 
 - `meson test -C <builddir>` runs C/C++ unit tests (`game_profile_tests`,
   `q2_classic_compat_tests`, `kmq2_abi_tests`, `skm_tests`, `q1_compat_tests`,
-  `input_policy_tests`, `presets_tests`, `rmlui_core_tests`, `aspect_tests`,
-  `sdl3_tests`, `renderer_tests`, `launcher_core_tests`, `bot_core_tests`,
-  `bot_nav_tests`, `bot_combat_tests`, `libpng:pngtest`); `rmlui_bench`
-  benchmarks RmlUi frame and layout budgets across 720p–4K.
+  `ufoai_compat_tests`, `input_policy_tests`, `presets_tests`, `rmlui_core_tests`,
+  `aspect_tests`, `sdl3_tests`, `renderer_tests`, `launcher_core_tests`,
+  `bot_core_tests`, `bot_nav_tests`, `bot_combat_tests`, `libpng:pngtest`);
+  `rmlui_bench` benchmarks RmlUi frame and layout budgets across 720p–4K.
 - `tests/bot_soak_test.py` runs headless multi-bot soak and p95 frame-time
   verification against user-supplied retail installations with isolated
   `.tmp/` home directories.

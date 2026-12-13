@@ -24,9 +24,11 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/cvar.h"
 #include "common/error.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 #include "common/prompt.h"
 #include "common/utils.h"
 #include "client/client.h"
+#include "ufoai/ufoai_bridge.h"
 
 #define Cmd_Malloc(size)        Z_TagMalloc(size, TAG_CMD)
 #define Cmd_CopyString(string)  Z_TagCopyString(string, TAG_CMD)
@@ -1693,6 +1695,15 @@ void Cmd_ExecuteCommand(cmdbuf_t *buf)
     if (v) {
         Cvar_Command(v);
         return;
+    }
+
+    // Forward unrecognized commands to UFO:AI's command processor when active
+    if (Com_GameIsUfoAI() && UFOAI_IsInitialized()) {
+        const char *raw = Cmd_RawArgsFrom(0);
+        if (raw && *raw) {
+            UFOAI_ExecuteCommand(raw);
+            return;
+        }
     }
 
     // send it as a server command if we are connected

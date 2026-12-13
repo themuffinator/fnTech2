@@ -438,6 +438,63 @@ void R_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
     }
 }
 
+void R_Mesh3D_BeginView(const r_mesh3d_view_t *view)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->Mesh3D_BeginView) {
+        re->Mesh3D_BeginView(view);
+    }
+}
+
+r_mesh3d_geom_t R_Mesh3D_Compile(const r_mesh3d_vertex_t *verts, uint32_t num_verts,
+                                 const uint32_t *indices, uint32_t num_indices)
+{
+    const refexport_t *re = R_EnsureBackend();
+    r_mesh3d_geom_t empty = { 0 };
+    return (re && re->Mesh3D_Compile)
+        ? re->Mesh3D_Compile(verts, num_verts, indices, num_indices)
+        : empty;
+}
+
+void R_Mesh3D_DrawCompiled(r_mesh3d_geom_t geom, const float *model_mat4,
+                           qhandle_t texture, qhandle_t lightmap,
+                           uint32_t flags, const float color[4])
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->Mesh3D_DrawCompiled) {
+        re->Mesh3D_DrawCompiled(geom, model_mat4, texture, lightmap, flags, color);
+    }
+}
+
+void R_Mesh3D_Release(r_mesh3d_geom_t geom)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->Mesh3D_Release) {
+        re->Mesh3D_Release(geom);
+    }
+}
+
+void R_Mesh3D_DrawImmediate(const r_mesh3d_vertex_t *verts, uint32_t num_verts,
+                            const uint32_t *indices, uint32_t num_indices,
+                            const float *model_mat4, qhandle_t texture,
+                            qhandle_t lightmap, uint32_t flags,
+                            const float color[4])
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->Mesh3D_DrawImmediate) {
+        re->Mesh3D_DrawImmediate(verts, num_verts, indices, num_indices,
+                                 model_mat4, texture, lightmap, flags, color);
+    }
+}
+
+void R_Mesh3D_EndView(void)
+{
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->Mesh3D_EndView) {
+        re->Mesh3D_EndView();
+    }
+}
+
 void R_TileClear(int x, int y, int w, int h, qhandle_t pic)
 {
     const refexport_t *re = R_EnsureBackend();

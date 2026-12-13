@@ -1,7 +1,7 @@
 # fnTech2 compatibility ledger
 
-All sixteen registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`, `anachronox`) are accessible in every build.
+All seventeen registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`, `anachronox`, `ufoai`) are accessible in every build.
 Experimental status describes incomplete compatibility evidence, not a startup
 restriction.
 Native-module architecture requirements (32-bit x86 vs 64-bit x64) and every
@@ -31,6 +31,7 @@ immutable startup profiles:
 | Heretic II (1998 Raven Software / Activision) | `heretic2` (`h2`, `heretic-2`) | Playable (Win32 x86 retail `base/gamex86.dll` + `Player.dll` + `H2Common.dll` via clean-room `quake2.dll` shim & 77-slot proxy; Win64 honest arch boundary + 64-bit probe verified). Live-verified `base/` + `Htic2-*.pak` precedence, OpenGL & Vulkan parity (`.m8`, `.m32`, 16-node `.fm` Corvus mesh hiding, `.sp2`, `.fnt`, `.bk`, `pics/Skies/`, `H2_NormalizeSurfFlags`), FFmpeg `.smk` video/audio, OGG music, third-person camera, Client Effects, native `CS_STATUSBAR` HUD, `.dm2` record/playback, cross-process retail saves (`123,136 B` `.sv2`) + retail `save0`, and UDP `28910` `fntech2.ded` ↔ `fntech2` MP (`0` failed downloads); bidirectional retail `Heretic2.exe` Protocol `51` interop, retail Protocol `51` `.dm2` playback, full campaign playthrough, and custom Heretic II menus remain `PARTIAL`. |
 | John Romero's Daikatana (2000 Ion Storm / Steam App `242980`) | `daikatana` (`dk`, `dk1`, `john-romeros-daikatana`) | Playable (Win64 x64 & Win32 x86 via architecture-neutral clean-room GPL runtime). Live-verified on official April 2000 Daikatana Demo (`data/pak1..3.pak`, 9-map sweep `e1m1a`–`e3dm2`), 72-byte compressed PAK, IBSP v41 (`21` lumps), WAL v3, BMP (8/24/32-bit + magenta chroma-key), DKF, VSC (`CVSC` XOR `0x96`), DKM v1 & v2 (11-10-11), Microsoft IMA ADPCM (`0x0011`) WAV + MP3 soundtrack, OpenGL & native Vulkan parity (`e1m1a`, `e2m2a`, `e3m2a`, `e1dm1`) with live GL ↔ VK ↔ GL switching, native Daikatana HUD & Superfly/Mikiko sidekicks, cross-process JSON saves, `.dm2` demos, and live UDP `27992` MP; full 4-episode retail campaign data & closed-source retail `dlls/physics.dll` / `daikatana.exe` interop remain `OPEN`/`PARTIAL`. |
 | Anachronox (2001 Ion Storm / id Tech 2 RPG) | `anachronox` (`anox`, `anoxdata`) | Playable (Win64 x64 & Win32 x86 via architecture-neutral clean-room built-in RPG runtime). Live-verified on full 2-CD retail (`11` `ADAT` v9 archives / `18,645` files / `98` BSP maps) and July 2001 Demo across OpenGL & Vulkan (`whitendon`, `bricksb`, `hephaestus`, `levant`, `rowdys`, `baltown`, `senderss`, `demo_levant`), multi-surface `MD2` v15 (`ver_hi=0/1/2`) & `MDA1` models, `ATD1`/`BMP` textures, alpha-tested world grates & two-sided foliage, native `GRAPHICS.dat` HUD, live GL ↔ VK switching, cross-process JSON saves, and `.dm2` demos; full binary `.ape` bytecode VM quest scripts, `.s` cutscenes, and full 98-map campaign playthrough remain `PARTIAL`. |
+| UFO: Alien Invasion 2.5 (Standalone Tactical Strategy) | `ufoai` (`ufo`, `ufo-ai`, `ufoalieninvasion`) | Playable (Win32 x86 official 32-bit `base/game.dll` API v10). Live-verified standalone `base/` (`11` `0*.pk3` / `8,092` files), BSP v78 multi-tile RMA, Main Menu, 3D Earth Geoscape & 2D flat map, PHALANX Base, Equipment, cross-process gzipped XML `.savx` saves, 3D Battlescape (`+africa` with bilinear lightmaps, soldiers, and Ortnok), live OpenGL ↔ Vulkan switching, FreeType 2 fonts + GNU `.mo` i18n, launcher discovery/emblem, Win64 honest PE mismatch diagnostic, and bidirectional TCP Protocol `18` interop against official `ufoded.exe` & `ufo.exe`; full campaign playthrough, Equipment soldier portrait clip offset, and physical audio/controller checks remain `PARTIAL`. |
 
 **Full unified compatibility across all four initial profiles is not yet
 complete** (`q2-test` has closed its profile gates on Windows x86, while `q2`,
@@ -252,6 +253,32 @@ unresolved regressions.
   ([record](2026-12-13-anachronox-support.md)). Full binary `.ape` bytecode VM
   quest scripts, Cinemachronox `.s` cutscenes, and full campaign playthrough
   remain `PARTIAL`.
+- **2026-12-13 (UFO: Alien Invasion 2.5 `ufoai` full support, unified OpenGL/Vulkan `R_Mesh3D` parity & bidirectional TCP Protocol `18` interop)**:
+  Registered the immutable `ufoai` startup profile (`base_game = "base"`,
+  aliases `ufo`/`ufo-ai`/`ufoalieninvasion`, `fntech2_ufoai.cfg`, `base/0*.pk3`
+  probing/mounting, launcher discovery + emerald saucer emblem), implemented
+  symmetric OpenGL (`src/refresh/mesh3d.c`) and Vulkan
+  (`src/rend_vk/vk_mesh3d.{h,c}`, `75` validated SPIR-V modules) `R_Mesh3D`
+  bridges with live `r_renderer` switching and zero direct OpenGL calls in
+  `src/ufoai/`, and adapted the complete GPL-2.0-or-later UFO:AI 2.5 runtime
+  (`ufoaiorg/ufoai` `59e97870`) onto fnTech2's shared OpenGL/Vulkan, OpenAL
+  Soft + FFmpeg, FreeType 2, SDL3/native input, self-contained XML DOM
+  (`src/ufoai/common/xml.cpp`), and self-contained GNU `.mo` i18n
+  (`src/ufoai/client/cl_i18n.cpp`) subsystems (zero `SDL 1.2`, `SDL_mixer`,
+  `SDL_ttf`, `mxml`, or `libintl`). Verified clean `win32-dev` and `win64-dev`
+  builds (`18/18` Meson tests each including `ufoai_compat_tests`, `86/86`
+  pytest), Win32 dedicated RMA (`+village2`, `26` tiles, `8,092` files, `58`
+  scripts, official 32-bit `base/game.dll`), OpenGL ↔ Vulkan visual parity and
+  live switching across Main Menu, 3D Earth Geoscape, 2D flat map, PHALANX Base,
+  Equipment, cross-process `.savx` (`slot0.savx`, `21` subsystems), and 3D
+  Battlescape (`+africa`, `16,706` tris, bilinear lightmaps, soldiers +
+  Ortnok), bidirectional TCP Protocol `18` interop against official `ufoded.exe`
+  (Direction A, Vulkan client) and `ufo.exe` (Direction B, `fntech2.ded.exe`),
+  Win64 honest PE mismatch diagnostic, `fntech2-launcher` discovery, and
+  `q2re`/`q2`/`q2-test`/`q1` non-regression
+  ([record](2026-12-13-ufoai-support.md)). Full end-to-end campaign playthrough,
+  Equipment soldier portrait clip alignment, and physical audio/controller
+  sign-off remain open.
 - **2026-12-12 (Quake II Rerelease `q2re`, classic `q2`, community mods & MVD/HTTP verification)**:
   Fixed `cgame` session lifecycle tracking (`CG_InitSession`/`CG_ShutdownSession`,
   `cl.attractloop` in `CG_CL_InAutoDemoLoop`), `cgame.c` KFont `scale` metrics
@@ -692,3 +719,14 @@ unresolved regressions.
 | Architecture-neutral clean-room RPG server runtime (`FNTECH2_MODULE_ABI_ANACHRONOX`) | Build (x64/x86) + Unit + Live | `PARTIAL` | Built-in clean-room RPG runtime verified on both `win64-dev` and `win32-dev` across 7 retail planets + demo (worldspawn sky/fog, NPCs & patrols, `.gdb`-backed monsters, 3-member party companions, melee/MysTech combat, FatStat, doors, `.ape` dialogue extraction, zero proprietary binaries loaded) in [2026-12-13 Anachronox support](2026-12-13-anachronox-support.md). Full binary `.ape` bytecode VM quest scripts, puzzle minigames, and Cinemachronox `.s` cutscenes remain open. |
 | Savegames (cross-process JSON) & demos (`.dm2`) | Fixture + Live | `PASS` | Cross-process JSON save/load (`anoxtest` restoring party leader, `$750`, `HPx8`) and `.dm2` demo `record` → `stop` → `demo` playback (`5,987 B` `anoxdemo.dm2`) verified with `0` console errors in [2026-12-13 Anachronox support](2026-12-13-anachronox-support.md). Retail binary `.sav` files are intentionally not loaded. |
 | Rendering (OpenGL & Vulkan parity), native HUD & audio | Live | `PARTIAL` | Pixel-verified OpenGL & Vulkan parity across retail `whitendon`, `bricksb`, `hephaestus`, `levant`, `rowdys`, `baltown`, `senderss`, and demo `demo_levant` (`IBSP` v38 surface flag sanitization, `ob_wtree1` two-sided alpha-tested foliage, world grates/fences, skyboxes, fog, `GRAPHICS.dat` portraits/bars/font HUD, live GL ↔ VK ↔ GL switching, Win32 x86 parity) verified in [2026-12-13 Anachronox support](2026-12-13-anachronox-support.md). Subjective physical OpenAL Soft audio/MP3 listening, physical gamepad checks, and full 98-map campaign playthrough remain open. |
+
+## UFO: Alien Invasion (`ufoai`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, `base/0*.pk3` marker probing & startup profile isolation | Unit + Fixture + Live | `PASS` | `ufoai` profile catalog, aliases, immutability, deterministic `base/` (`0base.pk3`/`0ufos.pk3`/`0maps.pk3`) probing without colliding with Q1/Q2 profiles, `fntech2_ufoai.cfg` isolation, and `fntech2-launcher` discovery & alien saucer emblem verified in `game_profile_tests`, `launcher_core_tests`, and [2026-12-13 UFO:AI support](2026-12-13-ufoai-support.md). |
+| Filesystem (`0*.pk3`), BSP v78 multi-tile RMA, `.ufo` scripts & i18n | Unit + Fixture + Live | `PASS` | Official `11` `0*.pk3` archives (`8,092` files), `58` `.ufo` scripts, `26`-tile `+village2` & `+africa` BSP v78 RMA assembly and 3D grid routing, FreeType 2 TrueType fonts, and self-contained GNU `.mo` catalog reader (LE/BE + corrupt rejection + `"en"` fallback) verified in `ufoai_compat_tests` and [2026-12-13 UFO:AI support](2026-12-13-ufoai-support.md). |
+| Native module ABI (`base/game.dll`, `GAME_API_VERSION = 10`) | Build (x86/x64) + Unit + Live | `PASS` | Win32 x86 `sizeof(game_import_t) == 332` and `offsetof(Trace) == 0x2c` invariants verified in `ufoai_compat_tests`; unmodified official 32-bit `base/game.dll` executed cleanly in `fntech2.ded.exe` and `fntech2.exe` (Battlescape & Multiplayer), and Win64 `fntech2.ded.exe` rejected 32-bit `base/game.dll` cleanly with an actionable `Win32 error 193` diagnostic in [2026-12-13 UFO:AI support](2026-12-13-ufoai-support.md). |
+| Wire protocol (TCP Protocol `18`) & bidirectional official interop | Unit + Live + Interop | `PASS` | `dbuffer` / `NET_Write*` / `NET_Read*` codecs verified in `ufoai_compat_tests`, and live bidirectional TCP Protocol `18` multiplayer interop verified in both Direction A (fnTech2 Win32 Vulkan client ↔ official `ufoded.exe` on `127.0.0.1:27915`, `26`-tile `+village2`) and Direction B (official `ufo.exe` ↔ fnTech2 Win32 `fntech2.ded.exe` hosting official `base/game.dll` on `127.0.0.1:27910`) in [2026-12-13 UFO:AI support](2026-12-13-ufoai-support.md). |
+| Campaign, Geoscape, Bases, Equipment & XML `.savx` saves | Unit + Live | `PARTIAL` | Self-contained C++ XML DOM (serialization, escaping, child-before-parent delete safety, malformed XML rejection) verified in `ufoai_compat_tests`; live 3D Earth Geoscape, 2D flat map, PHALANX Base, Equipment, and cross-process gzipped `slot0.savx` (`97,199 B` XML / `8,641 B` gzipped, `21` subsystems restored) verified in [2026-12-13 UFO:AI support](2026-12-13-ufoai-support.md). Full multi-month campaign playthrough (interception, base defense, research completion, alien base assault) remains open. |
+| Rendering (OpenGL & Vulkan `R_Mesh3D` parity), UI, audio & input | Live | `PARTIAL` | Pixel-identical OpenGL (Intel Iris Xe) and native Vulkan (NVIDIA RTX 4060) rendering and zero-leak live `r_renderer` switching verified across Main Menu, 3D Earth Geoscape, 2D map, PHALANX Base, Equipment, 3D Battlescape (`+africa`, `16,706` tris, bilinear lightmaps, submodels, soldiers & Ortnok), and MP lobby, plus OpenAL Soft + FFmpeg audio init, in [2026-12-13 UFO:AI support](2026-12-13-ufoai-support.md). Minor Equipment soldier portrait vertical clip offset and subjective physical audio/controller checks remain open. |

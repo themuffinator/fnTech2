@@ -176,6 +176,13 @@ SHADER_GROUPS = (
         ),
     ),
     (
+        REPO_ROOT / "src" / "rend_vk" / "vk_mesh3d_spv.h",
+        (
+            ("vk_mesh3d.vert", "vk_mesh3d_vert_spv"),
+            ("vk_mesh3d.frag", "vk_mesh3d_frag_spv"),
+        ),
+    ),
+    (
         REPO_ROOT / "src" / "rend_vk" / "vk_debug_spv.h",
         (
             ("vk_debug.vert", "vk_debug_vert_spv"),

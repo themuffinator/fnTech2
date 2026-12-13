@@ -1579,6 +1579,20 @@ void GL_R_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
                           qhandle_t texture, r_ui_blend_t blend,
                           const clipRect_t *scissor_px);
 void GL_UI_ShutdownGeometry(void);
+void GL_R_Mesh3D_BeginView(const r_mesh3d_view_t *view);
+r_mesh3d_geom_t GL_R_Mesh3D_Compile(const r_mesh3d_vertex_t *verts, uint32_t num_verts,
+                                    const uint32_t *indices, uint32_t num_indices);
+void GL_R_Mesh3D_DrawCompiled(r_mesh3d_geom_t geom, const float *model_mat4,
+                              qhandle_t texture, qhandle_t lightmap,
+                              uint32_t flags, const float color[4]);
+void GL_R_Mesh3D_Release(r_mesh3d_geom_t geom);
+void GL_R_Mesh3D_DrawImmediate(const r_mesh3d_vertex_t *verts, uint32_t num_verts,
+                               const uint32_t *indices, uint32_t num_indices,
+                               const float *model_mat4, qhandle_t texture,
+                               qhandle_t lightmap, uint32_t flags,
+                               const float color[4]);
+void GL_R_Mesh3D_EndView(void);
+void GL_Mesh3D_Shutdown(void);
 void GL_R_TileClear(int x, int y, int w, int h, qhandle_t pic);
 void GL_R_DrawFill8(int x, int y, int w, int h, int c);
 void GL_R_DrawFill32(int x, int y, int w, int h, color_t color);

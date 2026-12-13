@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/ui_modern.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
+#include "ufoai/ufoai_bridge.h"
 #include "shared/kmq2_game.h"
 
 static cvar_t   *scr_viewsize;
@@ -1399,6 +1400,9 @@ void SCR_ModeChanged(void)
     IN_Activate();
     Con_CheckResize();
     UI_ModeChanged();
+    if (Com_GameIsUfoAI()) {
+        UFOAI_OnVideoModeChanged(r_config.width, r_config.height);
+    }
     cls.disable_screen = 0;
     if (scr.initialized)
         scr.hud_scale = R_ClampScale(scr_scale);
@@ -1435,6 +1439,11 @@ SCR_RegisterMedia
 void SCR_RegisterMedia(void)
 {
     int     i;
+
+    if (Com_GameIsUfoAI()) {
+        scr.font_pic = R_RegisterFont("/fonts/default.tga");
+        return;
+    }
 
     if (Com_GameIsQ1()) {
         Q1_CL_RegisterMedia();
@@ -2623,6 +2632,11 @@ static void SCR_Draw2D(void)
 
 static void SCR_DrawActive(void)
 {
+    if (Com_GameIsUfoAI()) {
+        UFOAI_RenderFrame();
+        return;
+    }
+
     if (Com_GameIsQ1()) {
         Q1_CL_RenderScene();
         if (scr_draw2d->integer > 0) {

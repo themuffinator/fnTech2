@@ -108,6 +108,21 @@ remain authoritative.
   `inc/format/dkm.h`, `src/common/dkm.c`), built-in clean-room server runtime
   (`src/daikatana/`), and HUD (`src/client/daikatana_hud.c`). No proprietary or
   unlicensed Daikatana engine/DLL code was consulted or incorporated.
+- [UFO: Alien Invasion](https://github.com/ufoaiorg/ufoai) (`ufoai_2.5` branch,
+  by the UFO:AI team and contributors, GPL-2.0-or-later, pinned reference
+  [`59e97870caaab03960e4ea7d16b2de3c18898c94`](https://github.com/ufoaiorg/ufoai/commit/59e97870caaab03960e4ea7d16b2de3c18898c94)):
+  the UFO:AI 2.5 game runtime adapted under `src/ufoai/` (BSP v78 multi-tile
+  loading, Random Map Assembly, 3D grid routing, `.ufo` script parsing, TCP
+  Protocol 18 networking, Battlescape, Campaign / Geoscape / Bases / Research /
+  Equipment, and declarative UI engine) is adapted from UFO:AI's
+  `GPL-2.0-or-later` source release with original copyright and license headers
+  preserved. fnTech2 replaces UFO:AI's legacy `SDL 1.2`, direct OpenGL,
+  `SDL_mixer`, `SDL_ttf`, `mxml`, and `libintl` dependencies with fnTech2's
+  unified OpenGL + Vulkan `R_Mesh3D`/`R_UI` renderer bridge, OpenAL Soft +
+  FFmpeg audio, FreeType 2 font rasterizer, SDL3/Win32/X11/Wayland input,
+  self-contained C++ XML DOM (`src/ufoai/common/xml.cpp`), and self-contained
+  GNU `.mo` reader (`src/ufoai/client/cl_i18n.cpp`). No UFO:AI game data,
+  archives, or native `game.dll` modules are redistributed.
 
 ## Third-party libraries and components
 
@@ -141,8 +156,9 @@ wraps under `subprojects/*.wrap`:
   [openQ4](https://github.com/themuffinator/openQ4) without copying code or
   assets.
 - [FreeType 2](https://freetype.org/) (`2.15.0`, FreeType License /
-  GPL-2.0-or-later) — vector glyph rasterization for HiDPI RmlUi typography
-  (`subprojects/freetype2.wrap`, client-only).
+  GPL-2.0-or-later) — vector glyph rasterization for HiDPI RmlUi typography and
+  UFO: Alien Invasion (`ufoai`) TrueType UI fonts (`subprojects/freetype2.wrap`,
+  client-only).
 - [Khronos Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers)
   (Apache-2.0 / MIT) — compile-time Vulkan C API headers used with
   `VK_NO_PROTOTYPES` dynamic runtime loading (no static `vulkan-1.lib`
@@ -160,6 +176,7 @@ provenance summaries.
 ## Trademarks
 
 Quake, Quake II, Quake II: The Reckoning, Quake II: Ground Zero, Quake II
-Rerelease, Heretic II, Daikatana, Gravity Bone, Thirty Flights of Loving, id Tech, Steam,
-and GOG are trademarks of their respective owners. fnTech2 is an independent,
-non-affiliated open-source engine project.
+Rerelease, Kingpin, SiN, Heretic II, Daikatana, Anachronox, Gravity Bone, Thirty
+Flights of Loving, UFO: Alien Invasion, id Tech, Steam, and GOG are trademarks
+of their respective owners. fnTech2 is an independent, non-affiliated
+open-source engine project.

@@ -317,6 +317,7 @@ refresh_src = [
   'src/refresh/legacy.c',
   'src/refresh/main.c',
   'src/refresh/mesh.c',
+  'src/refresh/mesh3d.c',
   'src/refresh/models.c',
   'src/refresh/profile.c',
   'src/refresh/qgl.c',
@@ -888,6 +889,8 @@ if vulkan_found
     'src/rend_vk/vk_entity.h',
     'src/rend_vk/vk_local.h',
     'src/rend_vk/vk_main.c',
+    'src/rend_vk/vk_mesh3d.c',
+    'src/rend_vk/vk_mesh3d.h',
     'src/rend_vk/vk_postprocess.c',
     'src/rend_vk/vk_postprocess.h',
     'src/rend_vk/vk_shadow.c',
@@ -1069,9 +1072,11 @@ bot_dep = declare_dependency(
   dependencies:        [recast_dep, zlib],
 )
 
+subdir('src/ufoai')
+
 if get_option('build-client')
   executable('fntech2', common_src, client_src, refresh_src,
-    dependencies:          common_deps + client_deps + [bot_dep],
+    dependencies:          common_deps + client_deps + [bot_dep, ufoai_client_dep],
     include_directories:   ['inc', 'q2proto/inc', 'version'],
     gnu_symbol_visibility: 'hidden',
     win_subsystem:         'windows,6.0',
@@ -1084,7 +1089,7 @@ endif
 
 if get_option('build-server')
   executable('fntech2.ded', common_src, server_src,
-    dependencies:          common_deps + server_deps + [bot_dep],
+    dependencies:          common_deps + server_deps + [bot_dep, ufoai_ded_dep],
     include_directories:   ['inc', 'q2proto/inc', 'version'],
     gnu_symbol_visibility: 'hidden',
     win_subsystem:         'console,6.0',
@@ -1424,6 +1429,16 @@ if get_option('unit-tests')
     install: false,
   )
   test('anachronox_compat_tests', anachronox_compat_tests)
+
+  ufoai_compat_tests = executable('ufoai_compat_tests',
+    'tests/ufoai_compat_tests.cpp',
+    'src/ufoai/client/cl_i18n.cpp',
+    dependencies: [ufoai_ded_dep],
+    include_directories: ['inc', 'src/ufoai', 'version'],
+    cpp_args: ufoai_cpp_args,
+    install: false,
+  )
+  test('ufoai_compat_tests', ufoai_compat_tests)
 
   if sdl3.found()
     sdl3_test_args = sdl3.type_name() == 'internal' ? ['-DFNTECH2_SDL3_INTERNAL=1'] : []

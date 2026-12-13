@@ -3297,6 +3297,7 @@ void GL_R_Shutdown(bool total) {
   GL_DeleteQueries();
   GL_UI_ShutdownGeometry();
   GL_DestroyRetroPaletteLut();
+  GL_Mesh3D_Shutdown();
   GL_ShutdownImages();
   MOD_Shutdown();
 
@@ -3514,6 +3515,12 @@ static const refexport_t gl_ref_export = {
   .UI_RenderGeometry        = GL_R_UI_RenderGeometry,
   .UI_ReleaseGeometry       = GL_R_UI_ReleaseGeometry,
   .UI_DrawGeometry          = GL_R_UI_DrawGeometry,
+  .Mesh3D_BeginView         = GL_R_Mesh3D_BeginView,
+  .Mesh3D_Compile           = GL_R_Mesh3D_Compile,
+  .Mesh3D_DrawCompiled      = GL_R_Mesh3D_DrawCompiled,
+  .Mesh3D_Release           = GL_R_Mesh3D_Release,
+  .Mesh3D_DrawImmediate     = GL_R_Mesh3D_DrawImmediate,
+  .Mesh3D_EndView           = GL_R_Mesh3D_EndView,
   .BeginFrame               = GL_R_BeginFrame,
   .EndFrame                 = GL_R_EndFrame,
   .ModeChanged              = GL_R_ModeChanged,

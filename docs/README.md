@@ -14,7 +14,7 @@ releases, official mission packs `xatrix`/`rogue`/`ctf`, and community mods),
 II Test** (`q2-test`, October 1997 pre-release), **Quake II Rerelease** (`q2re`),
 **Gravity Bone** (`gravitybone`), **Thirty Flights of Loving** (`tfol`),
 **AQtion** (`aqtion`), **D-Day: Normandy** (`dday`), **Digital Paint:
-Paintball 2** (`paintball2`), **Kingpin: Life of Crime** (`kingpin`), **SiN / SiN Gold** (`sin`), **Heretic II** (`heretic2`), **Daikatana** (`daikatana`), and **Anachronox** (`anachronox`). **`q2-test` has passed all four of its Windows x86
+Paintball 2** (`paintball2`), **Kingpin: Life of Crime** (`kingpin`), **SiN / SiN Gold** (`sin`), **Heretic II** (`heretic2`), **Daikatana** (`daikatana`), **Anachronox** (`anachronox`), and **UFO: Alien Invasion** (`ufoai`). **`q2-test` has passed all four of its Windows x86
 compatibility gates and `q2re` has passed `6 / 8` Windows x64 gates, while
 unified sign-off across all initial profiles is still in progress.** Check the
 [compatibility ledger](fntech2/COMPATIBILITY.md) for observed evidence and open
@@ -31,7 +31,7 @@ gates.
   setting `basedir` and `homedir`, console basics, and dedicated servers.
 - [Games Guide](GAMES.md) — `q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
   `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`,
-  `heretic2`, `daikatana`, and `anachronox` requirements, native module
+  `heretic2`, `daikatana`, `anachronox`, and `ufoai` requirements, native module
   architecture notes, and current compatibility status.
 
 ## Building, releasing, and maintaining
@@ -93,6 +93,14 @@ gates.
   `ATD1`/`BMP`/`MD2` v15/`MDA1` clean-room codecs, two-sided alpha-tested
   foliage & world grates on OpenGL and Vulkan, architecture-neutral built-in RPG
   runtime, native `GRAPHICS.dat` HUD, cross-process JSON saves, and `.dm2` demos.
+- [2026-12-13 UFO: Alien Invasion 2.5 (`ufoai`) full support, OpenGL/Vulkan `R_Mesh3D` parity & TCP Protocol `18` interop](fntech2/2026-12-13-ufoai-support.md)
+  ([JSON](fntech2/2026-12-13-ufoai-support.json)) — immutable `ufoai` profile,
+  `base/0*.pk3` mounting, unified OpenGL & Vulkan `R_Mesh3D` bridge with live
+  `r_renderer` switching, official 32-bit `base/game.dll` (API v10) hosting &
+  Win64 PE mismatch diagnostics, BSP v78 RMA, 3D Earth Geoscape / PHALANX Base /
+  Equipment / 3D Battlescape, cross-process XML `.savx` saves, FreeType 2 + GNU
+  `.mo` i18n, and bidirectional TCP Protocol `18` interop with official
+  `ufoded.exe` & `ufo.exe`.
 - [2026-12-12 Quake II Rerelease (`q2re`), classic `q2`, community mods & MVD/HTTP verification](fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.md)
   ([JSON](fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.json)) —
   `cgame` lifecycle, KFont scaling (`#23` partial), KEX `2023` demo seek (`#22`),

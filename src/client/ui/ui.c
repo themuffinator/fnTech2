@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game_profile.h"
 #include "common/prompt.h"
 #include "q1/q1_client.h"
+#include "ufoai/ufoai_bridge.h"
 
 uiStatic_t    uis;
 
@@ -182,6 +183,10 @@ UI_IsTransparent
 */
 bool UI_IsTransparent(void)
 {
+    if (Com_GameIsUfoAI()) {
+        return true;
+    }
+
     if (UI_Modern_IsActive()) {
         return UI_Modern_IsTransparent();
     }
@@ -221,6 +226,10 @@ UI_OpenMenu
 */
 void UI_OpenMenu(uiMenu_t type)
 {
+    if (Com_GameIsUfoAI()) {
+        return;
+    }
+
     if (UI_Modern_Enabled()) {
         UI_ForceMenuOff();
         if (UI_Modern_OpenMenu(type)) {
@@ -436,6 +445,19 @@ void UI_MouseEvent(int x, int y)
         return;
     }
 
+    if (Com_GameIsUfoAI()) {
+        static int ufo_last_x = -1;
+        static int ufo_last_y = -1;
+        int rel_x = (ufo_last_x >= 0) ? (x - ufo_last_x) : 0;
+        int rel_y = (ufo_last_y >= 0) ? (y - ufo_last_y) : 0;
+        ufo_last_x = x;
+        ufo_last_y = y;
+        if (!(Key_GetDest() & KEY_CONSOLE)) {
+            UFOAI_MouseMove(x, y, rel_x, rel_y);
+        }
+        return;
+    }
+
     SCR_DemoBar_MouseMove(x, y);
 
     uis.mouseInWindow = IN_PointerInBounds(x, y, r_config.width, r_config.height);
@@ -478,6 +500,10 @@ void UI_Draw(unsigned realtime)
     int i;
 
     uis.realtime = realtime;
+
+    if (Com_GameIsUfoAI()) {
+        return;
+    }
 
     if (UI_Modern_IsActive()) {
         if (Key_GetDest() & KEY_MENU) {
@@ -743,6 +769,13 @@ UI_Init
 */
 void UI_Init(void)
 {
+    if (Com_GameIsUfoAI()) {
+        ui_debug = Cvar_Get("ui_debug", "0", 0);
+        ui_open = Cvar_Get("ui_open", "0", 0);
+        uis.initialized = true;
+        return;
+    }
+
     if (Com_GameIsQ1()) {
         ui_debug = Cvar_Get("ui_debug", "0", 0);
         ui_open = Cvar_Get("ui_open", "0", 0);
@@ -816,6 +849,10 @@ UI_Shutdown
 void UI_Shutdown(void)
 {
     if (!uis.initialized) {
+        return;
+    }
+    if (Com_GameIsUfoAI()) {
+        memset(&uis, 0, sizeof(uis));
         return;
     }
     if (Com_GameIsQ1()) {

@@ -88,3 +88,4 @@ void VK_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
                         float tx, float ty, const float *transform_4x4,
                         qhandle_t texture, r_ui_blend_t blend,
                         const clipRect_t *scissor_px);
+void VK_UI_EnqueueMesh3DCmd(uint32_t cmd_index);

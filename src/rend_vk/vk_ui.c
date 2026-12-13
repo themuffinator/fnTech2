@@ -11,6 +11,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "common/mem_budget.h"
 #include "vk_alloc.h"
 #include "vk_debug.h"
+#include "vk_mesh3d.h"
 
 #include "common/aspect.h"
 #include "common/game_profile.h"
@@ -80,6 +81,7 @@ typedef struct {
     VkRect2D scissor;
     uint32_t showtris_first_vertex;
     uint32_t showtris_vertex_count;
+    uint32_t mesh3d_cmd_plus1;
     uint8_t blend_mode;
 } vk_ui_draw_t;
 
@@ -3849,7 +3851,8 @@ static bool VK_UI_EnqueueQuad(float x, float y, float w, float h,
 
     if (vk_ui.draw_count > 0) {
         vk_ui_draw_t *prev = &vk_ui.draws[vk_ui.draw_count - 1];
-        if (prev->descriptor_set == image->descriptor_set &&
+        if (!prev->mesh3d_cmd_plus1 &&
+            prev->descriptor_set == image->descriptor_set &&
             prev->blend_mode == R_UI_BLEND_ALPHA &&
             prev->scissor.offset.x == scissor.offset.x &&
             prev->scissor.offset.y == scissor.offset.y &&
@@ -3868,6 +3871,7 @@ static bool VK_UI_EnqueueQuad(float x, float y, float w, float h,
     draw->scissor = scissor;
     draw->showtris_first_vertex = 0;
     draw->showtris_vertex_count = 0;
+    draw->mesh3d_cmd_plus1 = 0;
     draw->blend_mode = R_UI_BLEND_ALPHA;
 
     return true;
@@ -3942,6 +3946,7 @@ static bool VK_UI_EnqueueVignette(float x, float y, float w, float h,
     draw->scissor = VK_UI_CurrentScissor();
     draw->showtris_first_vertex = 0;
     draw->showtris_vertex_count = 0;
+    draw->mesh3d_cmd_plus1 = 0;
     draw->blend_mode = R_UI_BLEND_ALPHA;
 
     return true;
@@ -4068,7 +4073,8 @@ static bool VK_UI_EnqueueRotatedQuad(float x, float y, float w, float h,
 
     if (vk_ui.draw_count > 0) {
         vk_ui_draw_t *prev = &vk_ui.draws[vk_ui.draw_count - 1];
-        if (prev->descriptor_set == image->descriptor_set &&
+        if (!prev->mesh3d_cmd_plus1 &&
+            prev->descriptor_set == image->descriptor_set &&
             prev->blend_mode == R_UI_BLEND_ALPHA &&
             prev->scissor.offset.x == scissor.offset.x &&
             prev->scissor.offset.y == scissor.offset.y &&
@@ -4087,6 +4093,7 @@ static bool VK_UI_EnqueueRotatedQuad(float x, float y, float w, float h,
     draw->scissor = scissor;
     draw->showtris_first_vertex = 0;
     draw->showtris_vertex_count = 0;
+    draw->mesh3d_cmd_plus1 = 0;
     draw->blend_mode = R_UI_BLEND_ALPHA;
 
     return true;
@@ -4209,6 +4216,10 @@ bool VK_UI_Init(vk_context_t *ctx)
         goto fail;
     }
 
+    if (!VK_Mesh3D_Init(ctx)) {
+        goto fail;
+    }
+
     VK_UI_RefreshVirtualMetrics();
     return true;
 
@@ -4224,6 +4235,8 @@ void VK_UI_DestroySwapchainResources(vk_context_t *ctx)
     if (!vk_ui.initialized || !vk_ui.ctx || !vk_ui.ctx->device) {
         return;
     }
+
+    VK_Mesh3D_DestroySwapchainResources(vk_ui.ctx);
 
     if (vk_ui.pipeline) {
         vkDestroyPipeline(vk_ui.ctx->device, vk_ui.pipeline, NULL);
@@ -4508,6 +4521,11 @@ bool VK_UI_CreateSwapchainResources(vk_context_t *ctx)
         return false;
     }
 
+    if (!VK_Mesh3D_CreateSwapchainResources(ctx)) {
+        VK_UI_DestroySwapchainResources(ctx);
+        return false;
+    }
+
     vk_ui.swapchain_ready = true;
     return true;
 }
@@ -4532,6 +4550,7 @@ void VK_UI_Shutdown(vk_context_t *ctx)
     }
 
     VK_UI_DestroySwapchainResources(ctx);
+    VK_Mesh3D_Shutdown(ctx);
 
     if (vk_ui.geoms) {
         for (uint32_t i = 1; i < vk_ui.geom_capacity; ++i) {
@@ -4645,11 +4664,29 @@ void VK_UI_BeginFrame(void)
     vk_ui.clip_enabled = false;
     vk_ui.scale = 1.0f;
     vk_ui.frame_upload_open = true;
+    VK_Mesh3D_BeginFrame();
 }
 
 void VK_UI_EndFrame(void)
 {
     vk_ui.frame_upload_open = false;
+}
+
+void VK_UI_EnqueueMesh3DCmd(uint32_t cmd_index)
+{
+    if (!vk_ui.initialized) {
+        return;
+    }
+
+    uint32_t needed_draws = 0;
+    if (!VK_UI_AddCount(vk_ui.draw_count, 1, &needed_draws, "draw") ||
+        !VK_UI_EnsureDrawCapacity(vk_ui.vertex_count, vk_ui.index_count, needed_draws)) {
+        return;
+    }
+
+    vk_ui_draw_t *draw = &vk_ui.draws[vk_ui.draw_count++];
+    memset(draw, 0, sizeof(*draw));
+    draw->mesh3d_cmd_plus1 = cmd_index + 1u;
 }
 
 void VK_UI_RecordUploads(VkCommandBuffer cmd)
@@ -4659,6 +4696,7 @@ void VK_UI_RecordUploads(VkCommandBuffer cmd)
         return;
     }
     VK_UI_RecordPendingImageUploads(cmd, frame);
+    VK_Mesh3D_RecordUploads(cmd);
     frame->vertex_upload_bytes = 0;
     frame->index_upload_bytes = 0;
     frame->showtris_vertex_upload_bytes = 0;
@@ -4763,6 +4801,7 @@ void VK_UI_RecordUploads(VkCommandBuffer cmd)
 
 static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
                                       const VkExtent2D *extent,
+                                      bool multisampled_scene,
                                       VkPipeline pipeline,
                                       VkPipeline premul_pipeline,
                                       VkPipeline add_pipeline,
@@ -4770,11 +4809,13 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
 {
     vk_ui_frame_buffers_t *frame = VK_UI_CurrentFrameBuffers();
     if (!vk_ui.initialized || !vk_ui.swapchain_ready || !pipeline ||
-        !extent || !vk_ui.draw_count || !vk_ui.vertex_count || !vk_ui.index_count ||
-        !frame || !frame->vertex_buffer || !frame->index_buffer ||
-        !frame->vertex_upload_bytes || !frame->index_upload_bytes) {
+        !extent || !vk_ui.draw_count || !frame) {
         return;
     }
+
+    const bool has_2d_buffers = vk_ui.vertex_count > 0 && vk_ui.index_count > 0 &&
+        frame->vertex_buffer && frame->index_buffer &&
+        frame->vertex_upload_bytes && frame->index_upload_bytes;
 
     VkViewport viewport = {
         .x = 0.0f,
@@ -4785,17 +4826,20 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
         .maxDepth = 1.0f,
     };
 
-    VkPipeline bound_pipeline = pipeline;
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_pipeline);
-    vkCmdSetViewport(cmd, 0, 1, &viewport);
-
+    bool ui_bound = false;
+    VkPipeline bound_pipeline = VK_NULL_HANDLE;
     VkDeviceSize offset = 0;
-    vkCmdBindVertexBuffers(cmd, 0, 1, &frame->vertex_buffer, &offset);
-    vkCmdBindIndexBuffer(cmd, frame->index_buffer, 0, VK_INDEX_TYPE_UINT32);
 
     for (uint32_t i = 0; i < vk_ui.draw_count; ++i) {
         const vk_ui_draw_t *draw = &vk_ui.draws[i];
-        if (!draw->index_count || !draw->descriptor_set ||
+        if (draw->mesh3d_cmd_plus1) {
+            VK_Mesh3D_RecordCmd(cmd, extent, multisampled_scene, draw->mesh3d_cmd_plus1 - 1u);
+            ui_bound = false;
+            bound_pipeline = VK_NULL_HANDLE;
+            continue;
+        }
+
+        if (!has_2d_buffers || !draw->index_count || !draw->descriptor_set ||
             draw->scissor.extent.width == 0 || draw->scissor.extent.height == 0) {
             continue;
         }
@@ -4812,6 +4856,12 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
             wanted = premul_pipeline;
         } else if (draw->blend_mode == R_UI_BLEND_ADD && add_pipeline) {
             wanted = add_pipeline;
+        }
+        if (!ui_bound) {
+            vkCmdSetViewport(cmd, 0, 1, &viewport);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &frame->vertex_buffer, &offset);
+            vkCmdBindIndexBuffer(cmd, frame->index_buffer, 0, VK_INDEX_TYPE_UINT32);
+            ui_bound = true;
         }
         if (wanted != bound_pipeline) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wanted);
@@ -4839,6 +4889,7 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
     if (!white_set) {
         return;
     }
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                       showtris_pipeline);
     vkCmdBindVertexBuffers(cmd, 0, 1, &frame->showtris_vertex_buffer,
@@ -4866,6 +4917,7 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
 void VK_UI_Record(VkCommandBuffer cmd, const VkExtent2D *extent)
 {
     VK_UI_RecordWithPipelines(cmd, extent,
+                              false,
                               vk_ui.pipeline,
                               vk_ui.premul_pipeline,
                               vk_ui.add_pipeline,
@@ -4878,6 +4930,7 @@ void VK_UI_RecordScene(VkCommandBuffer cmd, const VkExtent2D *extent)
         vk_ui.ctx->scene_samples != VK_SAMPLE_COUNT_1_BIT &&
         !vk_ui.ctx->scene_single_sample_active;
     VK_UI_RecordWithPipelines(cmd, extent,
+                              multisampled_scene,
                               multisampled_scene ? vk_ui.scene_pipeline : vk_ui.pipeline,
                               multisampled_scene ? vk_ui.scene_premul_pipeline : vk_ui.premul_pipeline,
                               multisampled_scene ? vk_ui.scene_add_pipeline : vk_ui.add_pipeline,
@@ -5690,7 +5743,8 @@ void VK_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
     uint8_t blend_mode = (uint8_t)blend;
     if (vk_ui.draw_count > 0) {
         vk_ui_draw_t *prev = &vk_ui.draws[vk_ui.draw_count - 1];
-        if (prev->descriptor_set == image->descriptor_set &&
+        if (!prev->mesh3d_cmd_plus1 &&
+            prev->descriptor_set == image->descriptor_set &&
             prev->blend_mode == blend_mode &&
             prev->scissor.offset.x == scissor.offset.x &&
             prev->scissor.offset.y == scissor.offset.y &&
@@ -5709,6 +5763,7 @@ void VK_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
     draw->scissor = scissor;
     draw->showtris_first_vertex = 0;
     draw->showtris_vertex_count = 0;
+    draw->mesh3d_cmd_plus1 = 0;
     draw->blend_mode = blend_mode;
 }
 

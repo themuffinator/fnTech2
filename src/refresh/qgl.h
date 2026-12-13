@@ -256,7 +256,10 @@ QGLAPI GLint (APIENTRYP qglGetUniformLocation)(GLuint program, const GLchar *nam
 QGLAPI void (APIENTRYP qglLinkProgram)(GLuint program);
 QGLAPI void (APIENTRYP qglShaderSource)(GLuint shader, GLsizei count, const GLchar *const*string, const GLint *length);
 QGLAPI void (APIENTRYP qglUniform1i)(GLint location, GLint v0);
+QGLAPI void (APIENTRYP qglUniform3fv)(GLint location, GLsizei count, const GLfloat *value);
 QGLAPI void (APIENTRYP qglUniform4f)(GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3);
+QGLAPI void (APIENTRYP qglUniform4fv)(GLint location, GLsizei count, const GLfloat *value);
+QGLAPI void (APIENTRYP qglUniformMatrix4fv)(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value);
 QGLAPI void (APIENTRYP qglUseProgram)(GLuint program);
 QGLAPI void (APIENTRYP qglVertexAttrib4f)(GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w);
 QGLAPI void (APIENTRYP qglVertexAttribPointer)(GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, const void *pointer);

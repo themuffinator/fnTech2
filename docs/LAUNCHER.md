@@ -11,10 +11,11 @@ honestly, and launches `fntech2` with an explicit, immutable
 
 On startup (and whenever you click **Rescan**), `fntech2-launcher` probes
 read-only archive markers (`pak0.pak`, `pak0.pk3`, `pak0.sin`, `Htic2-0.pak`,
-`data/pak1.pak`, `anoxdata/*.dat` `ADAT` v9 archives, `Q2Game.kpf`, `gfx.wad`,
-`progs.dat`) across all sixteen registered profiles (`q1`, `q1re`, `q2`,
-`q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`,
-`paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`, and `anachronox`):
+`data/pak1.pak`, `anoxdata/*.dat` `ADAT` v9 archives, `base/0ufos.pk3` /
+`0base.pk3`, `Q2Game.kpf`, `gfx.wad`, `progs.dat`) across all seventeen
+registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`,
+`heretic2`, `daikatana`, `anachronox`, and `ufoai`):
 
 - **Steam** libraries (`libraryfolders.vdf` + `appmanifest_*.acf` for Quake
   `2310`, Quake II `2320`, Quake II RTX `1089130`, Gravity Bone `974090`,
@@ -48,8 +49,9 @@ Quake 1 uses an architecture-neutral QuakeC bytecode VM):
   `gamex86_64`/`gamex86.dll`, D-Day: Normandy `gamex86_64`/`gamex86.dll`).
 - **Windows x86 (`win32/`)** loads 32-bit `gamex86.dll` (classic Quake II,
   mission packs, demos, `q2test`, Digital Paint: Paintball 2
-  `pball/gamex86.dll`) and 32-bit `kmq2gamex86.dll` (Gravity Bone, 32-bit
-  Thirty Flights of Loving).
+  `pball/gamex86.dll`), 32-bit `kmq2gamex86.dll` (Gravity Bone, 32-bit
+  Thirty Flights of Loving), and 32-bit `base/game.dll` (UFO: Alien Invasion
+  2.5).
 - **Windows x64 (`win64/`)** loads 64-bit `game_x64.dll` (Quake II Rerelease)
   and 64-bit `kmq2gamex64.dll` / `gamex86_64.dll` (64-bit Thirty Flights of
   Loving, AQtion, D-Day: Normandy).

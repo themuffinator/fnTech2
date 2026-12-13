@@ -3097,6 +3097,13 @@ void IMG_GetPalette(void)
     byte        pal[PCX_PALETTE_SIZE], *src, *data;
     int         i, ret;
 
+    if (Com_GameIsUfoAI()) {
+        for (i = 0; i < 255; i++)
+            d_8to24table[i] = COLOR_RGB((byte)i, (byte)i, (byte)i).u32;
+        d_8to24table[255] = COLOR_RGBA(0, 0, 0, 0).u32;
+        return;
+    }
+
     if (Com_GameIsQ1()) {
         if (!Q1_Palette_Load()) {
             Com_WPrintf("Couldn't load gfx/palette.lmp; using fallback grayscale palette for q1.\n");

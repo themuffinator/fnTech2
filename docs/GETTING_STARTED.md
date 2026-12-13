@@ -14,6 +14,7 @@ command line:
 | Profile | Aliases | Target game |
 | --- | --- | --- |
 | `q1` | `quake`, `quake1`, `id1` | Retail Quake (`id1`), official mission packs (`hipnotic`, `rogue`), and QuakeC mods |
+| `q1re` | `quake1re`, `q1-rerelease`, `quake-rerelease` | 2021 Quake Rerelease (`QuakeEX.kpf`, `dopa`, `mg1`) |
 | `q2` | `quake2`, `q2-retail` | Classic retail Quake II (`3.05`–`3.20`/`3.21`) and official mission packs (`xatrix`, `rogue`, `ctf`) |
 | `q2-demo` | `q2demo`, `quake2-demo` | Official Quake II shareware / demo releases (`3.05`–`3.20`) |
 | `q2-test` | `q2test`, `quake2-test` | October 1997 pre-release `q2test` |
@@ -23,10 +24,16 @@ command line:
 | `aqtion` | `aq2`, `action`, `actionquake2` | AQtion / Action Quake 2 Standalone |
 | `dday` | `dday-normandy`, `ddaynormandy`, `normandy` | D-Day: Normandy Standalone |
 | `paintball2` | `pb2`, `pball`, `dpball` | Digital Paint: Paintball 2 |
+| `kingpin` | `kp`, `kpin`, `kingpin-life-of-crime` | Kingpin: Life of Crime (1999 Xatrix / Interplay) |
 | `sin` | `sin-gold`, `singold`, `sin1`, `wages-of-sin` | SiN / SiN Gold (1998 Ritual Entertainment) |
+| `heretic2` | `h2`, `htic2`, `heretic-ii`, `heretic-2` | Heretic II (1998 Raven Software / Activision) |
+| `daikatana` | `dk`, `dk1`, `john-romeros-daikatana` | John Romero's Daikatana (2000 Ion Storm) |
+| `anachronox` | `anox`, `anoxdata` | Anachronox (2001 Ion Storm) |
+| `ufoai` | `ufo`, `ufo-ai`, `ufoalieninvasion` | UFO: Alien Invasion 2.5 |
 
 If you omit `com_gameProfile` (or pass `auto`), fnTech2 probes deterministic
-archive markers (`pak0.pak`, `pak0.pk3`, `pak0.sin`, `Q2Game.kpf`) via
+archive markers (`pak0.pak`, `pak0.pk3`, `pak0.sin`, `Htic2-0.pak`,
+`data/pak1.pak`, `anoxdata/*.dat`, `base/0ufos.pk3`, `Q2Game.kpf`) via
 `Com_ProbeGameProfileMarkers` in `basedir`, application directories, and store
 paths, rejecting missing or mixed-game folders with an actionable error. Legacy
 `+set com_rerelease` is bridged into startup selection and locked read-only.
@@ -53,7 +60,8 @@ the read-only game installation using `basedir` and `homedir`:
 .\fntech2.exe +set com_gameProfile q2-demo +set basedir "<Quake II Demo folder>" +set homedir ".\.tmp\q2demo-home" +set vid_fullscreen 0
 .\fntech2.exe +set com_gameProfile q2-test +set basedir "<Q2Test folder>" +set homedir ".\.tmp\q2test-home" +set vid_fullscreen 0
 
-# Standalone titles (Gravity Bone, TFoL, AQtion, D-Day, Paintball 2, SiN) — or use the desktop launcher
+# Standalone titles (Gravity Bone, TFoL, AQtion, D-Day, Paintball 2, Kingpin, SiN, Heretic II, Daikatana, Anachronox, UFO:AI) — or use the desktop launcher
+.\fntech2.exe +set com_gameProfile ufoai +set basedir "<UFOAI-2.5 folder>" +set homedir ".\.tmp\ufoai-home" +set vid_fullscreen 0
 .\fntech2-launcher.exe
 ```
 

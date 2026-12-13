@@ -1,0 +1,72 @@
+/* Adapted for fnTech2 from UFO: Alien Invasion 2.5 (https://github.com/ufoaiorg/ufoai, GPL-2.0-or-later). */
+/**
+ * @file
+ */
+
+/*
+Copyright (C) 2002-2013 UFO: Alien Invasion.
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+
+*/
+
+#include "../../../../../ufoai_platform.h"
+#include "../../../../client.h"
+#include "../../../cl_localentity.h"
+#include "e_event_dooropen.h"
+
+
+namespace ufoai {
+
+static void LET_DoorSlidingOpen (le_t* le)
+{
+	assert(le->slidingSpeed > 0);
+	LET_SlideDoor(le, le->slidingSpeed);
+}
+
+static void LET_DoorRotatingOpen (le_t* le)
+{
+	assert(le->rotationSpeed > 0);
+	LET_RotateDoor(le, le->rotationSpeed);
+}
+
+/**
+ * @brief Callback for EV_DOOR_OPEN event - rotates the inline model and recalc routing
+ * @sa Touch_DoorTrigger
+ */
+void CL_DoorOpen (const eventRegister_t* self, dbuffer* msg)
+{
+	/* get local entity */
+	int number;
+
+	NET_ReadFormat(msg, self->formatString, &number);
+
+	le_t* le = LE_Get(number);
+	if (!le)
+		LE_NotFoundError(number);
+
+	if (le->type == ET_DOOR) {
+		LE_SetThink(le, LET_DoorRotatingOpen);
+		le->think(le);
+	} else if (le->type == ET_DOOR_SLIDING) {
+		LE_SetThink(le, LET_DoorSlidingOpen);
+		le->think(le);
+	} else {
+		Com_Error(ERR_DROP, "Invalid door entity found of type: %i", le->type);
+	}
+}
+
+} // namespace ufoai

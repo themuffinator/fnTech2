@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/input_policy.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
+#include "ufoai/ufoai_bridge.h"
 #include "shared/kmq2_game.h"
 #include "common/crc.h"
 
@@ -135,6 +136,9 @@ static void IN_UpdateMouseModeCvar(void)
 
 static bool IN_GameplayAllowsRelativeMouse(void)
 {
+    if (Com_GameIsUfoAI())
+        return false;
+
     if (Com_IsHeadless())
         return false;
 
@@ -163,6 +167,10 @@ static bool IN_GameplayAllowsRelativeMouse(void)
 
 in_pointer_owner_t IN_GetPointerOwner(void)
 {
+    if (Com_GameIsUfoAI() && !(cls.key_dest & KEY_CONSOLE)) {
+        return IN_POINTER_MENU;
+    }
+
     in_pointer_owner_inputs_t inputs = {
         .key_dest = (unsigned)cls.key_dest,
         .console_mask = KEY_CONSOLE,
@@ -194,7 +202,14 @@ in_pointer_mode_t IN_GetPointerMode(void)
         .pointer_in_window = input.pointer_in_window,
     };
 
-    return IN_ResolvePointerMode(inputs);
+    in_pointer_mode_t mode = IN_ResolvePointerMode(inputs);
+    if (Com_GameIsUfoAI() && !(cls.key_dest & KEY_CONSOLE) &&
+        !headless && focused && !minimized && input.pointer_in_window &&
+        UFOAI_WantsCursorVisible()) {
+        // UFO:AI renders its own tactical/UI software cursor inside the viewport.
+        mode.show_system_cursor = false;
+    }
+    return mode;
 }
 
 void IN_NotifyPointerWindowState(bool in_window)
@@ -2062,7 +2077,7 @@ static void CL_SendReliable(void)
 
 void CL_SendCmd(void)
 {
-    if (Com_GameIsQ1()) {
+    if (Com_GameIsQ1() || Com_GameIsUfoAI()) {
         return;
     }
 
