@@ -121,12 +121,11 @@ static inline float ShadowFrontend_BoxExtentOnAxis(const vec3_t extents,
            fabsf(axis[2]) * extents[2];
 }
 
-bool ShadowFrontend_ViewCullTouchesBounds(const shadow_view_cull_t *cull,
-                                          const vec3_t mins,
-                                          const vec3_t maxs)
+shadow_cull_result_t ShadowFrontend_ViewCullClassifyBounds(
+    const shadow_view_cull_t *cull, const vec3_t mins, const vec3_t maxs)
 {
     if (!cull) {
-        return true;
+        return SHADOW_CULL_INSIDE;
     }
 
     vec3_t center, extents, delta;
@@ -140,46 +139,83 @@ bool ShadowFrontend_ViewCullTouchesBounds(const shadow_view_cull_t *cull,
 
     if (cull->is_sun) {
         float side = fabsf(DotProduct(delta, cull->axis[1]));
-        if (side > cull->half_ortho + ShadowFrontend_BoxExtentOnAxis(extents, cull->axis[1])) {
-            return false;
+        float r_side = ShadowFrontend_BoxExtentOnAxis(extents, cull->axis[1]);
+        if (side > cull->half_ortho + r_side) {
+            return SHADOW_CULL_OUTSIDE;
         }
         float up = fabsf(DotProduct(delta, cull->axis[2]));
-        if (up > cull->half_ortho + ShadowFrontend_BoxExtentOnAxis(extents, cull->axis[2])) {
-            return false;
+        float r_up = ShadowFrontend_BoxExtentOnAxis(extents, cull->axis[2]);
+        if (up > cull->half_ortho + r_up) {
+            return SHADOW_CULL_OUTSIDE;
         }
         float forward = -DotProduct(delta, cull->axis[0]);
         float r_fwd = ShadowFrontend_BoxExtentOnAxis(extents, cull->axis[0]);
-        return forward + r_fwd >= cull->near_z &&
-               forward - r_fwd <= cull->far_z;
+        if (forward + r_fwd < cull->near_z || forward - r_fwd > cull->far_z) {
+            return SHADOW_CULL_OUTSIDE;
+        }
+        if (side + r_side <= cull->half_ortho &&
+            up + r_up <= cull->half_ortho &&
+            forward - r_fwd >= cull->near_z &&
+            forward + r_fwd <= cull->far_z) {
+            return SHADOW_CULL_INSIDE;
+        }
+        return SHADOW_CULL_INTERSECT;
     }
 
     float forward = DotProduct(delta, cull->axis[0]);
     float r_fwd = ShadowFrontend_BoxExtentOnAxis(extents, cull->axis[0]);
     if (forward + r_fwd < cull->near_z || forward - r_fwd > cull->far_z) {
-        return false;
+        return SHADOW_CULL_OUTSIDE;
     }
+    bool all_inside = (forward - r_fwd >= cull->near_z) &&
+                      (forward + r_fwd <= cull->far_z);
 
     for (int i = 0; i < 4; i++) {
         const vec_t *n = cull->frustum_normals[i];
         float d = DotProduct(delta, n);
         float r = ShadowFrontend_BoxExtentOnAxis(extents, n);
         if (d + r < 0.0f) {
-            return false;
+            return SHADOW_CULL_OUTSIDE;
+        }
+        if (d - r < 0.0f) {
+            all_inside = false;
         }
     }
 
-    // Also reject against the light's Euclidean far sphere using closest point on AABB.
-    float dist2 = 0.0f;
+    // Also test against the light's Euclidean far sphere using closest and
+    // farthest points on the AABB.
+    float min_dist2 = 0.0f;
+    float max_dist2 = 0.0f;
     for (int i = 0; i < 3; i++) {
         if (cull->origin[i] < mins[i]) {
             float d = mins[i] - cull->origin[i];
-            dist2 += d * d;
+            min_dist2 += d * d;
         } else if (cull->origin[i] > maxs[i]) {
             float d = cull->origin[i] - maxs[i];
-            dist2 += d * d;
+            min_dist2 += d * d;
+        }
+        if (all_inside) {
+            float d_lo = fabsf(cull->origin[i] - mins[i]);
+            float d_hi = fabsf(cull->origin[i] - maxs[i]);
+            float d_max = max(d_lo, d_hi);
+            max_dist2 += d_max * d_max;
         }
     }
-    return dist2 <= cull->far_z * cull->far_z;
+    float far2 = cull->far_z * cull->far_z;
+    if (min_dist2 > far2) {
+        return SHADOW_CULL_OUTSIDE;
+    }
+    return (all_inside && max_dist2 <= far2)
+        ? SHADOW_CULL_INSIDE
+        : SHADOW_CULL_INTERSECT;
+}
+
+bool ShadowFrontend_ViewCullTouchesBounds(const shadow_view_cull_t *cull,
+                                          const vec3_t mins,
+                                          const vec3_t maxs)
+{
+    return ShadowFrontend_ViewCullClassifyBounds(cull, mins, maxs) !=
+           SHADOW_CULL_OUTSIDE;
 }
 
 static void ShadowFrontend_AddPointToBounds(const vec3_t point,
@@ -2294,6 +2330,8 @@ static void ShadowFrontend_TrackCasterMotion(shadow_frontend_state_t *state,
     *out_animated = animated;
 }
 
+static uint64_t ShadowFrontend_HashCaster64(const shadow_caster_t *caster);
+
 static void ShadowFrontend_CollectCasters(shadow_frontend_state_t *state,
                                           const refdef_t *fd,
                                           const bsp_t *bsp,
@@ -2350,6 +2388,7 @@ static void ShadowFrontend_CollectCasters(shadow_frontend_state_t *state,
         caster->radius = max(radius, 1.0f);
         VectorCopy(bounds[0], caster->bounds[0]);
         VectorCopy(bounds[1], caster->bounds[1]);
+        caster->hash64 = ShadowFrontend_HashCaster64(caster);
 
         ShadowFrontend_CasterTouchedClusters(state, caster_idx, caster, bsp);
 
@@ -2404,9 +2443,9 @@ static bool ShadowFrontend_ConeIntersectsCaster(const shadow_light_desc_t *light
     }
 
     // Exact cone-sphere angular test: cos(theta + alpha) = cos(theta)*cos(alpha)
-    // - sin(theta)*sin(alpha), with a 3-degree guard matching the cone view's
-    // maximum PCF guard band.
-    float theta = min(max(light->cone_angle, 0.001f) + DEG2RAD(3.0f),
+    // - sin(theta)*sin(alpha), with a 5-degree guard covering the cone view's
+    // maximum 4.5-degree softness/PCF guard band plus safety margin.
+    float theta = min(max(light->cone_angle, 0.001f) + DEG2RAD(5.0f),
                       (float)M_PI * 0.5f);
     float sin_alpha = min(caster->radius / dist, 1.0f);
     float cos_alpha = sqrtf(max(0.0f, 1.0f - sin_alpha * sin_alpha));
@@ -2566,7 +2605,8 @@ static int ShadowFrontend_SelectViewCasters(shadow_frontend_state_t *state,
             continue;
         }
 
-        uint64_t ch = ShadowFrontend_HashCaster64(caster);
+        uint64_t ch = caster->hash64 ? caster->hash64
+                                     : ShadowFrontend_HashCaster64(caster);
         if (caster->dynamic || caster->animated) {
             if (dynamic_count < (int)q_countof(dyn_scratch)) {
                 dyn_scratch[dynamic_count++] = i;
@@ -2863,9 +2903,11 @@ static float ShadowFrontend_SunSplitDistance(float near_dist,
     near_dist = max(near_dist, 1.0f);
     far_dist = max(far_dist, near_dist + 1.0f);
 
+    // Practical Split Scheme (PSSM, lambda = 0.75) concentrates texel density
+    // in near-field Cascade 0 while smoothly covering far cascades out to far_dist.
     float uniform_split = near_dist + (far_dist - near_dist) * p;
     float log_split = near_dist * powf(far_dist / near_dist, p);
-    return uniform_split * 0.5f + log_split * 0.5f;
+    return uniform_split * 0.25f + log_split * 0.75f;
 }
 
 static void ShadowFrontend_FitSunCascade(shadow_view_desc_t *view,
@@ -2913,9 +2955,11 @@ static void ShadowFrontend_FitSunCascade(shadow_view_desc_t *view,
     float half = ceilf((sphere_radius + 64.0f) * 0.0625f) * 16.0f;
     float ortho_size = max(half * 2.0f, 128.0f);
     if (policy->sun_size > 0.0f) {
-        float policy_min_size =
-            policy->sun_size * ((float)cascade + 1.0f) /
-            (float)cascade_count;
+        // Scale minimum cascade width proportionally to each cascade's PSSM
+        // split fraction so Cascade 0 stays tight and sharp while the farthest
+        // cascade still honors the full r_shadow_sun_size coverage floor.
+        float split_frac = Q_clipf(split1 / far_dist, 0.0f, 1.0f);
+        float policy_min_size = policy->sun_size * split_frac;
         ortho_size = max(ortho_size, policy_min_size);
     }
 

@@ -348,7 +348,16 @@ float shadow_sample_page_covered(int page, vec3 world_pos, vec3 normal,
     int pool = shadow_page_pool(page);
     float layer = float(shadow_page_layer(page));
     float texel_size = shadow_pages[page].params.y;
-    float bias = shadow_pages[page].params.z;
+    float raw_bias = shadow_pages[page].params.z;
+    float near_z = shadow_pages[page].location.z;
+    float inv_range = shadow_pages[page].location.w;
+    float bias;
+    if (inv_range > 0.0 && raw_bias > 0.0) {
+        float persp_scale = near_z / max(clip.w * clip.w, near_z * near_z);
+        bias = clamp(raw_bias * persp_scale, 0.000004, 0.004);
+    } else {
+        bias = raw_bias;
+    }
     float filter_mode = shadow_pages[page].params.x;
     float result;
     if (SHADOW_FILTER_SPEC == 0) {

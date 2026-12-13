@@ -20,11 +20,14 @@ Copyright (C) 2026
 
 #define VK_SHADOW_DEFAULT_STRENGTH 1.0f
 #define VK_SHADOW_DEFAULT_RECEIVER_BIAS 0.0008f
-#define VK_SHADOW_CONE_RECEIVER_BIAS 0.00004f
 #define VK_SHADOW_DEFAULT_MIN_BIAS 0.00005f
-#define VK_SHADOW_CONE_MIN_BIAS 0.000005f
+#define VK_SHADOW_POINT_WORLD_BIAS 0.45f
+#define VK_SHADOW_CONE_WORLD_BIAS 0.30f
 #define VK_SHADOW_CONE_NORMAL_OFFSET 0.05f
 #define VK_SHADOW_CONE_DEPTH_BIAS 0.25f
+#define VK_SHADOW_FACE_SKIP BIT(0)
+#define VK_SHADOW_FACE_ALPHA_SURF BIT(1)
+#define VK_SHADOW_FACE_PLANEBACK BIT(2)
 #define VK_SHADOW_INITIAL_VERTEX_CAPACITY 4096u
 #define VK_SHADOW_INITIAL_DRAW_CAPACITY 64u
 #define VK_SHADOW_INITIAL_INDEX_CAPACITY 16384u
@@ -429,6 +432,7 @@ typedef struct {
     vec3_t maxs;
     VkDescriptorSet alpha_descriptor_set;
     vec2_t alpha_inv_size;
+    uint8_t flags;
     bool alpha_test;
 } vk_shadow_face_bounds_t;
 
@@ -526,12 +530,19 @@ static float VK_Shadow_ViewReceiverBias(const shadow_view_desc_t *view)
         return 0.0f;
     }
 
-    bool cone = view && view->view_type == SHADOW_VIEW_CONE;
-    float base = cone ? VK_SHADOW_CONE_RECEIVER_BIAS
-                      : VK_SHADOW_DEFAULT_RECEIVER_BIAS;
-    float min_bias = cone ? VK_SHADOW_CONE_MIN_BIAS
-                          : VK_SHADOW_DEFAULT_MIN_BIAS;
-    return max(min_bias, bias_scale * base);
+    if (view && view->view_type != SHADOW_VIEW_SUN_CASCADE) {
+        // Perspective shadow maps (point faces and spotlights) convert this
+        // world-space depth bias into non-linear depth via dz/dd ~= near_z / w^2
+        // inside the receiver shader, eliminating both close-range acne and
+        // far-range Peter Panning.
+        float world_base = (view->view_type == SHADOW_VIEW_CONE)
+            ? VK_SHADOW_CONE_WORLD_BIAS
+            : VK_SHADOW_POINT_WORLD_BIAS;
+        return bias_scale * world_base;
+    }
+
+    return max(VK_SHADOW_DEFAULT_MIN_BIAS,
+               bias_scale * VK_SHADOW_DEFAULT_RECEIVER_BIAS);
 }
 
 static float VK_Shadow_ViewNormalOffset(const shadow_view_desc_t *view)
@@ -3270,7 +3281,16 @@ static const vk_shadow_face_bounds_t *VK_Shadow_WorldFaceBounds(const bsp_t *bsp
     for (int i = 0; i < bsp->numfaces; i++) {
         const mface_t *face = &bsp->faces[i];
         ClearBounds(bounds[i].mins, bounds[i].maxs);
-        if (face->texinfo && (face->texinfo->c.flags & SURF_ALPHATEST)) {
+        int surf_flags =
+            face->drawflags | (face->texinfo ? face->texinfo->c.flags : 0);
+        if (!face->firstsurfedge || face->numsurfedges < 3 ||
+            (surf_flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK))) {
+            bounds[i].flags = VK_SHADOW_FACE_SKIP;
+            continue;
+        }
+        uint8_t face_flags = 0;
+        if (surf_flags & SURF_ALPHATEST) {
+            face_flags |= VK_SHADOW_FACE_ALPHA_SURF;
             bounds[i].alpha_test = VK_World_GetFaceShadowMaterial(
                 face, &bounds[i].alpha_descriptor_set,
                 bounds[i].alpha_inv_size);
@@ -3278,9 +3298,10 @@ static const vk_shadow_face_bounds_t *VK_Shadow_WorldFaceBounds(const bsp_t *bsp
                 has_alpha_faces = true;
             }
         }
-        if (!face->firstsurfedge) {
-            continue;
+        if (face->drawflags & DSURF_PLANEBACK) {
+            face_flags |= VK_SHADOW_FACE_PLANEBACK;
         }
+        bounds[i].flags = face_flags;
         for (int j = 0; j < face->numsurfedges; j++) {
             const mvertex_t *v = VK_Shadow_SurfEdgeVertex(bsp,
                                                           &face->firstsurfedge[j]);
@@ -3333,36 +3354,31 @@ static bool VK_Shadow_ConsiderWorldFace(const bsp_t *bsp,
                                         bool use_gpu_world,
                                         bool allow_cull)
 {
-    if (!face || !face->firstsurfedge || face->numsurfedges < 3) {
-        return true;
-    }
-    // BSP loader only sets DSURF_PLANEBACK in face->drawflags; texinfo->c.flags
-    // carries SURF_SKY, SURF_NODRAW, SURF_TRANS_MASK, and SURF_ALPHATEST.
-    int flags = face->drawflags | (face->texinfo ? face->texinfo->c.flags : 0);
-    if (flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK)) {
+    const vk_shadow_face_bounds_t *fb = &bounds[face_index];
+    if (!face || (fb->flags & VK_SHADOW_FACE_SKIP)) {
         return true;
     }
     vk_shadow.world_faces_considered++;
-    if (allow_cull && view && !(flags & SURF_ALPHATEST) &&
-        !bounds[face_index].alpha_test && face->plane) {
+    if (allow_cull && view && !(fb->flags & VK_SHADOW_FACE_ALPHA_SURF) &&
+        !fb->alpha_test && face->plane) {
+        const bool planeback = (fb->flags & VK_SHADOW_FACE_PLANEBACK) != 0;
         if (view->view_type == SHADOW_VIEW_SUN_CASCADE) {
             float dot = DotProduct(view->axis[0], face->plane->normal);
-            if ((face->drawflags & DSURF_PLANEBACK) ? (dot < -0.01f) : (dot > 0.01f)) {
+            if (planeback ? (dot < -0.01f) : (dot > 0.01f)) {
                 return true;
             }
         } else {
             float dot = PlaneDiffFast(view->origin, face->plane);
-            if ((face->drawflags & DSURF_PLANEBACK) ? (dot > 0.1f) : (dot < -0.1f)) {
+            if (planeback ? (dot > 0.1f) : (dot < -0.1f)) {
                 return true;
             }
         }
     }
-    if (cull && !ShadowFrontend_ViewCullTouchesBounds(cull,
-                                                      bounds[face_index].mins,
-                                                      bounds[face_index].maxs)) {
+    if (cull && !ShadowFrontend_ViewCullTouchesBounds(cull, fb->mins,
+                                                      fb->maxs)) {
         return true;
     }
-    if (bounds[face_index].alpha_test) {
+    if (fb->alpha_test) {
         return VK_Shadow_AppendAlphaFace(face_index);
     }
 
@@ -3446,19 +3462,31 @@ static bool VK_Shadow_AddWorldOpaqueDepth(const shadow_view_desc_t *view,
             stamp = ++vk_shadow_world_cache.face_mark_stamp;
         }
 
-        const mnode_t *stack[512];
+        typedef struct {
+            const mnode_t *node;
+            bool inside;
+        } vk_shadow_bsp_stack_entry_t;
+        vk_shadow_bsp_stack_entry_t stack[512];
         int sp = 0;
         bool stack_overflow = false;
-        stack[sp++] = headnode;
+        stack[sp++] = (vk_shadow_bsp_stack_entry_t){ headnode, cull == NULL };
         while (sp > 0) {
-            const mnode_t *node = stack[--sp];
+            const vk_shadow_bsp_stack_entry_t entry = stack[--sp];
+            const mnode_t *node = entry.node;
+            bool inside = entry.inside;
             if (!node) {
                 continue;
             }
-            if (cull &&
-                !ShadowFrontend_ViewCullTouchesBounds(cull, node->mins,
-                                                      node->maxs)) {
-                continue;
+            if (!inside && cull) {
+                shadow_cull_result_t res =
+                    ShadowFrontend_ViewCullClassifyBounds(cull, node->mins,
+                                                          node->maxs);
+                if (res == SHADOW_CULL_OUTSIDE) {
+                    continue;
+                }
+                if (res == SHADOW_CULL_INSIDE) {
+                    inside = true;
+                }
             }
             if (!node->plane) {
                 const mleaf_t *leaf = (const mleaf_t *)node;
@@ -3470,6 +3498,7 @@ static bool VK_Shadow_AddWorldOpaqueDepth(const shadow_view_desc_t *view,
                     !Q_IsBitSet(light_pvs_bits, leaf->cluster)) {
                     continue;
                 }
+                const shadow_view_cull_t *face_cull = inside ? NULL : cull;
                 for (int k = 0; k < leaf->numleaffaces; k++) {
                     const mface_t *face = leaf->firstleafface[k];
                     if (!face) {
@@ -3484,7 +3513,7 @@ static bool VK_Shadow_AddWorldOpaqueDepth(const shadow_view_desc_t *view,
                     }
                     vk_shadow_world_cache.face_marks[face_idx] = stamp;
                     if (!VK_Shadow_ConsiderWorldFace(bsp, face, (int)face_idx,
-                                                     bounds, view, cull,
+                                                     bounds, view, face_cull,
                                                      use_gpu_world,
                                                      allow_cull)) {
                         return false;
@@ -3496,8 +3525,8 @@ static bool VK_Shadow_AddWorldOpaqueDepth(const shadow_view_desc_t *view,
                 stack_overflow = true;
                 break;
             }
-            stack[sp++] = node->children[0];
-            stack[sp++] = node->children[1];
+            stack[sp++] = (vk_shadow_bsp_stack_entry_t){ node->children[0], inside };
+            stack[sp++] = (vk_shadow_bsp_stack_entry_t){ node->children[1], inside };
         }
 
         if (!stack_overflow) {
@@ -4765,6 +4794,63 @@ static int VK_Shadow_CompareDraws(const void *lhs, const void *rhs)
     return 0;
 }
 
+static bool VK_Shadow_DrawKindCanCoalesce(vk_shadow_draw_kind_t kind)
+{
+    switch (kind) {
+    case VK_SHADOW_DRAW_CPU_OPAQUE:
+    case VK_SHADOW_DRAW_CPU_ALPHA:
+    case VK_SHADOW_DRAW_WORLD_OPAQUE:
+    case VK_SHADOW_DRAW_WORLD_ALPHA:
+    case VK_SHADOW_DRAW_BMODEL_OPAQUE:
+    case VK_SHADOW_DRAW_BMODEL_ALPHA:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void VK_Shadow_CoalesceDrawRange(uint32_t first_draw,
+                                        uint32_t *draw_count)
+{
+    if (!draw_count || *draw_count <= 1u ||
+        first_draw >= vk_shadow.draw_count ||
+        *draw_count > vk_shadow.draw_count - first_draw) {
+        return;
+    }
+
+    const uint32_t old_count = *draw_count;
+    const bool at_tail = (first_draw + old_count == vk_shadow.draw_count);
+    vk_shadow_draw_t *base = vk_shadow.draws + first_draw;
+    uint32_t write = 0u;
+    for (uint32_t i = 1u; i < old_count; i++) {
+        vk_shadow_draw_t *prev = &base[write];
+        const vk_shadow_draw_t *cur = &base[i];
+        if (VK_Shadow_DrawKindCanCoalesce(prev->kind) &&
+            prev->kind == cur->kind &&
+            prev->two_sided == cur->two_sided &&
+            prev->descriptor_set == cur->descriptor_set &&
+            prev->vertex_buffer == cur->vertex_buffer &&
+            prev->index_buffer == cur->index_buffer &&
+            prev->instance_index == cur->instance_index &&
+            prev->count <= UINT32_MAX - prev->first &&
+            prev->first + prev->count == cur->first &&
+            prev->count <= UINT32_MAX - cur->count) {
+            prev->count += cur->count;
+            continue;
+        }
+        write++;
+        if (write != i) {
+            base[write] = *cur;
+        }
+    }
+
+    const uint32_t new_count = write + 1u;
+    *draw_count = new_count;
+    if (at_tail) {
+        vk_shadow.draw_count = first_draw + new_count;
+    }
+}
+
 static void VK_Shadow_SortDrawRange(uint32_t first_draw, uint32_t draw_count)
 {
     if (draw_count <= 1u || first_draw >= vk_shadow.draw_count ||
@@ -4909,6 +4995,8 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
             goto fail;
         }
         VK_Shadow_SortDrawRange(job->static_first_draw, job->static_draw_count);
+        VK_Shadow_CoalesceDrawRange(job->static_first_draw,
+                                    &job->static_draw_count);
     }
 
     job->dynamic_first_draw = vk_shadow.draw_count;
@@ -4918,6 +5006,8 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
         goto fail;
     }
     VK_Shadow_SortDrawRange(job->dynamic_first_draw, job->dynamic_draw_count);
+    VK_Shadow_CoalesceDrawRange(job->dynamic_first_draw,
+                                &job->dynamic_draw_count);
 
     if (sync_only) {
         mapping->slot_version[slot] = mapping->latest_version;

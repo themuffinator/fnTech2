@@ -1729,6 +1729,197 @@ static int test_shadow_frontend_csm_invariance_lod_hysteresis_and_moving_static_
     return 0;
 }
 
+static int test_shadow_frontend_hierarchical_cull_pssm_and_cone_guard(void)
+{
+    // 1. 3-state hierarchical frustum classification for ortho sun & perspective.
+    {
+        shadow_view_desc_t sun_view;
+        memset(&sun_view, 0, sizeof(sun_view));
+        sun_view.view_type = SHADOW_VIEW_SUN_CASCADE;
+        VectorSet(sun_view.origin, 0.0f, 0.0f, 0.0f);
+        VectorSet(sun_view.axis[0], -1.0f, 0.0f, 0.0f);
+        VectorSet(sun_view.axis[1], 0.0f, -1.0f, 0.0f);
+        VectorSet(sun_view.axis[2], 0.0f, 0.0f, 1.0f);
+        sun_view.ortho_size = 512.0f;
+        sun_view.near_z = 0.0f;
+        sun_view.far_z = 512.0f;
+
+        shadow_view_cull_t sun_cull;
+        ShadowFrontend_InitViewCull(&sun_view, &sun_cull);
+
+        const vec3_t inside_min = {  64.0f, -64.0f, -64.0f };
+        const vec3_t inside_max = { 192.0f,  64.0f,  64.0f };
+        CHECK(ShadowFrontend_ViewCullClassifyBounds(&sun_cull, inside_min, inside_max) ==
+              SHADOW_CULL_INSIDE);
+        CHECK(ShadowFrontend_ViewCullTouchesBounds(&sun_cull, inside_min, inside_max));
+
+        const vec3_t cross_min = {  64.0f, 200.0f, -32.0f };
+        const vec3_t cross_max = { 192.0f, 320.0f,  32.0f };
+        CHECK(ShadowFrontend_ViewCullClassifyBounds(&sun_cull, cross_min, cross_max) ==
+              SHADOW_CULL_INTERSECT);
+        CHECK(ShadowFrontend_ViewCullTouchesBounds(&sun_cull, cross_min, cross_max));
+
+        const vec3_t out_side_min = {  64.0f, 300.0f, -32.0f };
+        const vec3_t out_side_max = { 192.0f, 400.0f,  32.0f };
+        CHECK(ShadowFrontend_ViewCullClassifyBounds(&sun_cull, out_side_min, out_side_max) ==
+              SHADOW_CULL_OUTSIDE);
+        CHECK(!ShadowFrontend_ViewCullTouchesBounds(&sun_cull, out_side_min, out_side_max));
+
+        const vec3_t behind_min = { -200.0f, -32.0f, -32.0f };
+        const vec3_t behind_max = {  -64.0f,  32.0f,  32.0f };
+        CHECK(ShadowFrontend_ViewCullClassifyBounds(&sun_cull, behind_min, behind_max) ==
+              SHADOW_CULL_OUTSIDE);
+    }
+
+    {
+        shadow_view_desc_t spot_view;
+        memset(&spot_view, 0, sizeof(spot_view));
+        spot_view.view_type = SHADOW_VIEW_CONE;
+        VectorSet(spot_view.origin, 0.0f, 0.0f, 0.0f);
+        VectorSet(spot_view.axis[0], 1.0f, 0.0f, 0.0f);
+        VectorSet(spot_view.axis[1], 0.0f, 1.0f, 0.0f);
+        VectorSet(spot_view.axis[2], 0.0f, 0.0f, 1.0f);
+        spot_view.fov_x = 90.0f;
+        spot_view.fov_y = 90.0f;
+        spot_view.near_z = 8.0f;
+        spot_view.far_z = 512.0f;
+
+        shadow_view_cull_t spot_cull;
+        ShadowFrontend_InitViewCull(&spot_view, &spot_cull);
+
+        const vec3_t inside_min = { 120.0f, -20.0f, -20.0f };
+        const vec3_t inside_max = { 200.0f,  20.0f,  20.0f };
+        CHECK(ShadowFrontend_ViewCullClassifyBounds(&spot_cull, inside_min, inside_max) ==
+              SHADOW_CULL_INSIDE);
+
+        const vec3_t side_cross_min = { 120.0f, 100.0f, -20.0f };
+        const vec3_t side_cross_max = { 200.0f, 220.0f,  20.0f };
+        CHECK(ShadowFrontend_ViewCullClassifyBounds(&spot_cull, side_cross_min, side_cross_max) ==
+              SHADOW_CULL_INTERSECT);
+
+        // Straddling the far sphere must classify as INTERSECT, never INSIDE.
+        const vec3_t far_cross_min = { 480.0f, -20.0f, -20.0f };
+        const vec3_t far_cross_max = { 540.0f,  20.0f,  20.0f };
+        CHECK(ShadowFrontend_ViewCullClassifyBounds(&spot_cull, far_cross_min, far_cross_max) ==
+              SHADOW_CULL_INTERSECT);
+
+        const vec3_t outside_min = { 120.0f, 300.0f, -20.0f };
+        const vec3_t outside_max = { 200.0f, 400.0f,  20.0f };
+        CHECK(ShadowFrontend_ViewCullClassifyBounds(&spot_cull, outside_min, outside_max) ==
+              SHADOW_CULL_OUTSIDE);
+
+        const vec3_t behind_min = { -100.0f, -20.0f, -20.0f };
+        const vec3_t behind_max = {  -20.0f,  20.0f,  20.0f };
+        CHECK(ShadowFrontend_ViewCullClassifyBounds(&spot_cull, behind_min, behind_max) ==
+              SHADOW_CULL_OUTSIDE);
+    }
+
+    shadow_frontend_state_t *state = calloc(1, sizeof(*state));
+    CHECK(state != NULL);
+    ShadowFrontend_Init(state);
+
+    mock_shadow_backend_t mock;
+    memset(&mock, 0, sizeof(mock));
+    shadow_backend_ops_t ops = {
+        .backend_name = "mock-r4",
+        .supports_depth_compare_pages = true,
+        .supports_moment_pages = true,
+        .supports_array_2d_pages = true,
+        .max_pages = 64,
+        .max_resolution = 1024,
+        .userdata = &mock,
+        .begin_frame = mock_shadow_begin_frame,
+        .resolve_caster_bounds = mock_shadow_resolve_bounds,
+        .model_name = mock_shadow_model_name,
+        .ensure_page = mock_shadow_ensure_page,
+        .render_view = mock_shadow_render_view,
+        .end_frame = mock_shadow_end_frame,
+        .describe_materialization = mock_shadow_describe,
+    };
+
+    // 2. PSSM lambda=0.75 + split-proportional policy_min_size tightens
+    // Cascade 0 dramatically below sun_size/3 while keeping Cascade 2 >= sun_size.
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 0.0f, 0.0f, 0.0f);
+    VectorSet(fd.viewangles, 0.0f, 0.0f, 0.0f);
+    fd.fov_x = 90.0f;
+    fd.fov_y = 60.0f;
+
+    shadow_frontend_policy_t policy = make_shadow_policy(6);
+    policy.sun_enabled = true;
+    policy.sun_cascades = 3;
+    policy.sun_resolution = 1024;
+    policy.sun_distance = 4096.0f;
+    policy.sun_size = 4096.0f;
+
+    entity_t static_ent;
+    memset(&static_ent, 0, sizeof(static_ent));
+    static_ent.id = 42;
+    static_ent.model = 1;
+    VectorSet(static_ent.origin, 160.0f, 0.0f, 0.0f);
+    VectorCopy(static_ent.origin, static_ent.oldorigin);
+    fd.entities = &static_ent;
+    fd.num_entities = 1;
+
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->view_count == 3);
+    CHECK(state->views[0].ortho_size < 1200.0f);
+    CHECK(state->views[0].ortho_size < state->views[1].ortho_size);
+    CHECK(state->views[1].ortho_size < state->views[2].ortho_size);
+    CHECK(state->views[2].ortho_size >= 4096.0f - 1e-3f);
+
+    // 3. Precomputed caster->hash64 is non-zero and invariant across frames.
+    CHECK(state->caster_count == 1);
+    const uint64_t hash0 = state->casters[0].hash64;
+    CHECK(hash0 != 0u);
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->caster_count == 1);
+    CHECK(state->casters[0].hash64 == hash0);
+    CHECK(mock.rendered_views == 0);
+
+    // 4. Widened 5.0 deg ConeIntersectsCaster guard retains casters sitting
+    // inside a high-softness cone's 4.5 deg guard band (between +3.0 and +4.5 deg).
+    ShadowFrontend_Reset(state);
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 0.0f, 0.0f, 0.0f);
+    fd.fov_x = 90.0f;
+    fd.fov_y = 60.0f;
+
+    policy = make_shadow_policy(6);
+    policy.sun_enabled = false;
+    policy.softness = 4.0f; // cone guard band = 4.5 deg
+
+    dlight_t guard_spot = make_spot_dlight(0, 0.0f, 0.0f, 0.0f, 55.0f, 10.0f);
+    guard_spot.radius = 512.0f;
+    guard_spot.sphere[3] = 512.0f;
+    guard_spot.shadow_resolution = 128;
+
+    const float angle_rad = DEG2RAD(58.8f);
+    entity_t edge_ent;
+    memset(&edge_ent, 0, sizeof(edge_ent));
+    edge_ent.id = 99;
+    edge_ent.model = 1;
+    VectorSet(edge_ent.scale, 0.05f, 0.05f, 0.05f);
+    VectorSet(edge_ent.origin, 300.0f * cosf(angle_rad),
+              300.0f * sinf(angle_rad), 0.0f);
+    VectorCopy(edge_ent.origin, edge_ent.oldorigin);
+
+    fd.dlights = &guard_spot;
+    fd.num_dlights = 1;
+    fd.entities = &edge_ent;
+    fd.num_entities = 1;
+
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->view_count == 1);
+    CHECK(state->views[0].fov_x >= 118.5f);
+    CHECK(state->views[0].caster_count == 1);
+
+    ShadowFrontend_Shutdown(state);
+    free(state);
+    return 0;
+}
+
 static int test_dof_dispatch_math(void)
 {
     // Spec resolution divisor: max(1, (uint32_t)(height / 400.0 + 0.5))
@@ -2339,6 +2530,8 @@ int main(void)
     if (test_shadow_frontend_filter_recycle_and_compact_pages())
         return 1;
     if (test_shadow_frontend_csm_invariance_lod_hysteresis_and_moving_static_skip())
+        return 1;
+    if (test_shadow_frontend_hierarchical_cull_pssm_and_cone_guard())
         return 1;
     if (test_perf07_view_proj_and_push_equivalence())
         return 1;

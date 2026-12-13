@@ -168,6 +168,7 @@ typedef struct {
     bool shadow_only;
     int owner_entity;
     bool touched_clusters_valid;
+    uint64_t hash64;
 } shadow_caster_t;
 
 typedef struct {
@@ -452,8 +453,16 @@ void ShadowFrontend_Init(shadow_frontend_state_t *state);
 void ShadowFrontend_Reset(shadow_frontend_state_t *state);
 void ShadowFrontend_Shutdown(shadow_frontend_state_t *state);
 
+typedef enum {
+    SHADOW_CULL_OUTSIDE = 0,
+    SHADOW_CULL_INTERSECT = 1,
+    SHADOW_CULL_INSIDE = 2
+} shadow_cull_result_t;
+
 void ShadowFrontend_InitViewCull(const shadow_view_desc_t *view,
                                  shadow_view_cull_t *out);
+shadow_cull_result_t ShadowFrontend_ViewCullClassifyBounds(
+    const shadow_view_cull_t *cull, const vec3_t mins, const vec3_t maxs);
 bool ShadowFrontend_ViewCullTouchesBounds(const shadow_view_cull_t *cull,
                                           const vec3_t mins,
                                           const vec3_t maxs);

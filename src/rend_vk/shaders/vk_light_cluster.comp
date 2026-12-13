@@ -48,18 +48,36 @@ layout(std430, set = 0, binding = 4) writeonly buffer LightClusters {
 } light_clusters;
 
 shared vec4 s_light_view[VK_SHADOW_MAX_DLIGHTS];
+shared vec4 s_light_cone[VK_SHADOW_MAX_DLIGHTS];
 
 void main() {
     int count = clamp(int(shadow_dlight_count.x + 0.5), 0, VK_SHADOW_MAX_DLIGHTS);
     uint lid = gl_LocalInvocationIndex;
     if (int(lid) < count) {
         vec4 pr = shadow_dlights[lid].position_radius;
+        vec4 lc = shadow_dlights[lid].color_intensity;
+        vec4 cn = shadow_dlights[lid].cone;
         vec3 delta = pr.xyz - cluster_view_origin.xyz;
+        float radius = (pr.w > 0.0 && lc.a != 0.0 && dot(lc.rgb, lc.rgb) > 0.0)
+            ? pr.w
+            : 0.0;
         s_light_view[lid] = vec4(
             dot(cluster_view_right.xyz, delta),
             dot(cluster_view_up.xyz, delta),
             dot(cluster_view_forward.xyz, delta),
-            pr.w);
+            radius);
+        if (cn.w > 0.0) {
+            vec3 dir_v = vec3(
+                dot(cluster_view_right.xyz, cn.xyz),
+                dot(cluster_view_up.xyz, cn.xyz),
+                dot(cluster_view_forward.xyz, cn.xyz));
+            float len = length(dir_v);
+            s_light_cone[lid] = (len > 1e-4)
+                ? vec4(dir_v / len, clamp(cn.w, 0.0, 0.9999))
+                : vec4(0.0, 0.0, 1.0, 0.0);
+        } else {
+            s_light_cone[lid] = vec4(0.0);
+        }
     }
     barrier();
 
@@ -111,6 +129,8 @@ void main() {
 
     vec3 box_min = vec3(min(x0_near, x0_far), min(y0_near, y0_far), d_min) - vec3(1.0);
     vec3 box_max = vec3(max(x1_near, x1_far), max(y1_near, y1_far), d_max) + vec3(1.0);
+    vec3 bcenter = 0.5 * (box_min + box_max);
+    float bradius = length(0.5 * (box_max - box_min));
 
     uvec2 mask = uvec2(0u, 0u);
     for (int i = 0; i < count; i++) {
@@ -122,6 +142,20 @@ void main() {
         vec3 closest = clamp(lv.xyz, box_min, box_max);
         vec3 diff = lv.xyz - closest;
         if (dot(diff, diff) <= r * r) {
+            vec4 cn = s_light_cone[i];
+            if (cn.w > 0.0) {
+                vec3 v = bcenter - lv.xyz;
+                float d2 = dot(v, v);
+                if (d2 > bradius * bradius) {
+                    float d_len = sqrt(d2);
+                    float sin_a = bradius / d_len;
+                    float cos_a = sqrt(max(1.0 - sin_a * sin_a, 0.0));
+                    float sin_t = sqrt(max(1.0 - cn.w * cn.w, 0.0));
+                    if (dot(v, cn.xyz) < d_len * (cn.w * cos_a - sin_t * sin_a)) {
+                        continue;
+                    }
+                }
+            }
             if (i < 32) {
                 mask.x |= (1u << uint(i));
             } else {

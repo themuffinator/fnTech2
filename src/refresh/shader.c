@@ -693,7 +693,16 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
     vec2 uv = tc.xy * uv_scale;
     vec2 uv_min = vec2(min(0.5 * texel_uv, 0.5 * uv_scale));
     vec2 uv_max = vec2(max(uv_scale - 0.5 * texel_uv, uv_min.x));
-    float bias = shadow_pages[page].params.z;)
+    float raw_bias = shadow_pages[page].params.z;
+    float near_z = shadow_pages[page].location.z;
+    float inv_range = shadow_pages[page].location.w;
+    float bias;
+    if (inv_range > 0.0 && raw_bias > 0.0) {
+      float persp_scale = near_z / max(clip.w * clip.w, near_z * near_z);
+      bias = clamp(raw_bias * persp_scale, 0.000004, 0.004);
+    } else {
+      bias = raw_bias;
+    })
   if (filter_spec == GLS_SHADOW_FILTER_HARD) {
     GLSL(float result = shadow_compare_depth(shadow_pages[page].location.x,
                                              clamp(uv, uv_min, uv_max),
@@ -2565,16 +2574,32 @@ static void shader_cluster_init(void) {
       "  uvec2 b_light_clusters[];\n"
       "};\n"
       "shared vec4 s_light_view[" STRINGIFY(MAX_DLIGHTS) "];\n"
+      "shared vec4 s_light_cone[" STRINGIFY(MAX_DLIGHTS) "];\n"
       "void main() {\n"
       "  int count = clamp(num_dlights, 0, " STRINGIFY(MAX_DLIGHTS) ");\n"
       "  uint lid = gl_LocalInvocationIndex;\n"
       "  if (int(lid) < count) {\n"
+      "    vec4 lc = dlights[lid].color;\n"
+      "    float r = (lc.a != 0.0 && dot(lc.rgb, lc.rgb) > 0.0) ? dlights[lid].radius : 0.0;\n"
       "    vec3 delta = dlights[lid].position - cluster_view_origin.xyz;\n"
       "    s_light_view[lid] = vec4(\n"
       "      dot(cluster_view_right.xyz, delta),\n"
       "      dot(cluster_view_up.xyz, delta),\n"
       "      dot(cluster_view_forward.xyz, delta),\n"
-      "      dlights[lid].radius);\n"
+      "      r);\n"
+      "    vec4 cn = dlights[lid].cone;\n"
+      "    if (cn.w > 0.0) {\n"
+      "      vec3 dir_v = vec3(\n"
+      "        dot(cluster_view_right.xyz, cn.xyz),\n"
+      "        dot(cluster_view_up.xyz, cn.xyz),\n"
+      "        dot(cluster_view_forward.xyz, cn.xyz));\n"
+      "      float len = length(dir_v);\n"
+      "      s_light_cone[lid] = (len > 1e-4)\n"
+      "        ? vec4(dir_v / len, clamp(cn.w, 0.0, 0.9999))\n"
+      "        : vec4(0.0, 0.0, 1.0, 0.0);\n"
+      "    } else {\n"
+      "      s_light_cone[lid] = vec4(0.0);\n"
+      "    }\n"
       "  }\n"
       "  barrier();\n"
       "  uvec3 gid = gl_GlobalInvocationID;\n"
@@ -2598,6 +2623,9 @@ static void shader_cluster_init(void) {
       "  float y1_n = ndc_y1 * tan_y * d_min; float y1_f = ndc_y1 * tan_y * d_max;\n"
       "  vec3 bmin = vec3(min(x0_n, x0_f), min(y0_n, y0_f), d_min) - vec3(1.0);\n"
       "  vec3 bmax = vec3(max(x1_n, x1_f), max(y1_n, y1_f), d_max) + vec3(1.0);\n"
+      "  vec3 bcenter = 0.5 * (bmin + bmax);\n"
+      "  float bradius = length(0.5 * (bmax - bmin));\n"
+      "  float bradius2 = bradius * bradius;\n"
       "  uvec2 mask = uvec2(0u);\n"
       "  for (int i = 0; i < count; i++) {\n"
       "    vec4 lv = s_light_view[i];\n"
@@ -2606,6 +2634,18 @@ static void shader_cluster_init(void) {
       "    vec3 q = clamp(lv.xyz, bmin, bmax);\n"
       "    vec3 d = lv.xyz - q;\n"
       "    if (dot(d, d) <= r * r) {\n"
+      "      vec4 cn = s_light_cone[i];\n"
+      "      if (cn.w > 0.0) {\n"
+      "        vec3 v = bcenter - lv.xyz;\n"
+      "        float v2 = dot(v, v);\n"
+      "        if (v2 > bradius2) {\n"
+      "          float d_len = sqrt(v2);\n"
+      "          float sin_a = bradius / d_len;\n"
+      "          float cos_a = sqrt(max(0.0, 1.0 - sin_a * sin_a));\n"
+      "          float sin_t = sqrt(max(0.0, 1.0 - cn.w * cn.w));\n"
+      "          if (dot(v, cn.xyz) < d_len * (cn.w * cos_a - sin_t * sin_a)) continue;\n"
+      "        }\n"
+      "      }\n"
       "      if (i < 32) mask.x |= (1u << uint(i));\n"
       "      else mask.y |= (1u << uint(i - 32));\n"
       "    }\n"
