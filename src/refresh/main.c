@@ -326,20 +326,11 @@ cvar_t *gl_showerrors;
 cvar_t *gl_damageblend_frac;
 
 int32_t gl_shaders_modified;
-static bool gl_lightmap_syncing;
-static bool gl_lightmap_brightness_syncing;
-static bool gl_lightmap_saturation_syncing;
-static bool gl_vsync_syncing;
-static bool gl_multisample_syncing;
-static bool gl_lightgrid_syncing;
-static bool gl_polyblend_syncing;
 
 typedef struct {
   cvar_t **primary;
   cvar_t **legacy;
 } r_cvar_alias_t;
-
-static bool r_cvar_alias_syncing;
 
 static r_cvar_alias_t r_cvar_aliases[] = {
     {&r_overBrightBits, &r_overBrightBits_legacy},
@@ -357,67 +348,18 @@ static r_cvar_alias_t r_cvar_aliases[] = {
     {&r_voodoo, &r_voodoo_legacy},
 };
 
-static void r_cvar_alias_changed(cvar_t *self) {
-  if (r_cvar_alias_syncing)
-    return;
-
-  r_cvar_alias_syncing = true;
-
-  for (size_t i = 0; i < q_countof(r_cvar_aliases); i++) {
-    r_cvar_alias_t *pair = &r_cvar_aliases[i];
-    cvar_t *primary = *pair->primary;
-    cvar_t *legacy = *pair->legacy;
-
-    if (!primary || !legacy)
-      continue;
-
-    if (self == primary) {
-      Cvar_SetByVar(legacy, primary->string, FROM_CODE);
-      break;
-    }
-
-    if (self == legacy) {
-      Cvar_SetByVar(primary, legacy->string, FROM_CODE);
-      break;
-    }
-  }
-
-  r_cvar_alias_syncing = false;
-}
-
-static void r_cvar_alias_sync_defaults(void) {
-  if (r_cvar_alias_syncing)
-    return;
-
-  r_cvar_alias_syncing = true;
-
-  for (size_t i = 0; i < q_countof(r_cvar_aliases); i++) {
-    r_cvar_alias_t *pair = &r_cvar_aliases[i];
-    cvar_t *primary = *pair->primary;
-    cvar_t *legacy = *pair->legacy;
-
-    if (!primary || !legacy)
-      continue;
-
-    if (!(primary->flags & CVAR_MODIFIED) && (legacy->flags & CVAR_MODIFIED))
-      Cvar_SetByVar(primary, legacy->string, FROM_CODE);
-    else
-      Cvar_SetByVar(legacy, primary->string, FROM_CODE);
-  }
-
-  r_cvar_alias_syncing = false;
-}
-
 static void r_cvar_alias_register(void) {
   for (size_t i = 0; i < q_countof(r_cvar_aliases); i++) {
     r_cvar_alias_t *pair = &r_cvar_aliases[i];
-    if (*pair->primary)
-      (*pair->primary)->changed = r_cvar_alias_changed;
-    if (*pair->legacy)
-      (*pair->legacy)->changed = r_cvar_alias_changed;
+    R_CvarSync_Register(*pair->primary, *pair->legacy, NULL);
   }
+}
 
-  r_cvar_alias_sync_defaults();
+static void r_cvar_alias_unregister(void) {
+  for (size_t i = 0; i < q_countof(r_cvar_aliases); i++) {
+    r_cvar_alias_t *pair = &r_cvar_aliases[i];
+    R_CvarSync_Unregister(*pair->primary, *pair->legacy);
+  }
 }
 
 static float gl_resolutionscale_current_w = 1.0f;
@@ -440,8 +382,6 @@ static qhandle_t gl_color_lut_handle = 0;
 static bool gl_color_lut_valid = false;
 static int gl_auto_exposure_index = 0;
 static bool gl_auto_exposure_valid = false;
-static bool gl_scene_mips_enabled = false;
-static bool gl_hdr_auto_warned = false;
 
 #define RESOLUTION_SCALE_MIN 0.1f
 #define RESOLUTION_SCALE_MAX 1.0f
@@ -1522,36 +1462,21 @@ static void GL_UpdateAutoExposure(void) {
       gls.u_block.postfx_hdr[3] > 0.5f && gls.u_block.postfx_auto[0] > 0.5f;
 
   if (!hdr_auto) {
-    if (gl_scene_mips_enabled) {
-      GL_BindTexture(TMU_TEXTURE, TEXNUM_PP_SCENE);
-      qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-      gl_scene_mips_enabled = false;
-    }
     gl_auto_exposure_valid = false;
     gl_auto_exposure_index = 0;
-    gl_hdr_auto_warned = false;
     return;
   }
 
-  if (!qglGenerateMipmap) {
-    if (!gl_hdr_auto_warned) {
-      Com_WPrintf("HDR auto exposure requires mipmap generation; disabling.\n");
-      gl_hdr_auto_warned = true;
-    }
-    gl_auto_exposure_valid = false;
-    return;
-  }
+  // Pass 1: 16x16 linear-light log-luminance reduction directly from mip 0
+  // (4x4 stratified taps per texel = 64x64 viewport coverage).
+  qglBindFramebuffer(GL_FRAMEBUFFER, FBO_LUMA);
+  qglViewport(0, 0, 16, 16);
+  GL_Ortho(0, 16, 16, 0, -1, 1);
+  GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_SCENE);
+  GL_PostProcess(GLS_LUMA_DOWNSAMPLE, 0, 0, 16, 16);
 
-  if (!gl_scene_mips_enabled) {
-    GL_BindTexture(TMU_TEXTURE, TEXNUM_PP_SCENE);
-    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                     GL_LINEAR_MIPMAP_LINEAR);
-    gl_scene_mips_enabled = true;
-  }
-
-  GL_BindTexture(TMU_TEXTURE, TEXNUM_PP_SCENE);
-  qglGenerateMipmap(GL_TEXTURE_2D);
-
+  // Pass 2: 1x1 temporal adaptation averaging the 16x16 log-luma map via 8x8
+  // hardware-bilinear taps.
   int src = gl_auto_exposure_index;
   int dst = 1 - src;
   GLuint src_tex = src ? TEXNUM_PP_EXPOSURE_1 : TEXNUM_PP_EXPOSURE_0;
@@ -1572,7 +1497,7 @@ static void GL_UpdateAutoExposure(void) {
   qglViewport(0, 0, 1, 1);
   GL_Ortho(0, 1, 1, 0, -1, 1);
 
-  GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_SCENE);
+  GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_LUMA);
   GL_ForceTexture(TMU_EXPOSURE, src_tex);
   GL_PostProcess(GLS_EXPOSURE_UPDATE, 0, 0, 1, 1);
 
@@ -1806,7 +1731,6 @@ static pp_flags_t GL_BindFramebuffer(void) {
     if (gl_bloom_levels)
       gl_bloom_levels_modified = gl_bloom_levels->modified_count;
     gl_bloom_downscale_modified = gl_bloom_downscale->modified_count;
-    gl_scene_mips_enabled = false;
     gl_auto_exposure_valid = false;
     gl_auto_exposure_index = 0;
     if (gl_hdr)
@@ -2333,58 +2257,6 @@ static void gl_lightmap_changed(cvar_t *self) {
   lm.dirty = true; // rebuild all lightmaps next frame
 }
 
-static void gl_lightmap_saturation_changed(cvar_t *self) {
-  if (gl_lightmap_saturation_syncing || !self)
-    return;
-
-  gl_lightmap_saturation_syncing = true;
-  if (self == r_lightmap_saturation && gl_coloredlightmaps)
-    Cvar_SetByVar(gl_coloredlightmaps, self->string, FROM_CODE);
-  else if (self == gl_coloredlightmaps && r_lightmap_saturation)
-    Cvar_SetByVar(r_lightmap_saturation, self->string, FROM_CODE);
-  gl_lightmap_saturation_syncing = false;
-
-  gl_lightmap_changed(self);
-}
-
-static void gl_sync_lightmap_saturation_defaults(void) {
-  if (!r_lightmap_saturation || !gl_coloredlightmaps)
-    return;
-
-  if (!(r_lightmap_saturation->flags & CVAR_MODIFIED) &&
-      (gl_coloredlightmaps->flags & CVAR_MODIFIED))
-    Cvar_SetByVar(r_lightmap_saturation, gl_coloredlightmaps->string,
-                  FROM_CODE);
-  else
-    Cvar_SetByVar(gl_coloredlightmaps, r_lightmap_saturation->string,
-                  FROM_CODE);
-}
-
-static void gl_lightmap_brightness_changed(cvar_t *self) {
-  if (gl_lightmap_brightness_syncing || !self)
-    return;
-
-  gl_lightmap_brightness_syncing = true;
-  if (self == r_lightmap_brightness && gl_brightness)
-    Cvar_SetByVar(gl_brightness, self->string, FROM_CODE);
-  else if (self == gl_brightness && r_lightmap_brightness)
-    Cvar_SetByVar(r_lightmap_brightness, self->string, FROM_CODE);
-  gl_lightmap_brightness_syncing = false;
-
-  gl_lightmap_changed(self);
-}
-
-static void gl_sync_lightmap_brightness_defaults(void) {
-  if (!r_lightmap_brightness || !gl_brightness)
-    return;
-
-  if (!(r_lightmap_brightness->flags & CVAR_MODIFIED) &&
-      (gl_brightness->flags & CVAR_MODIFIED))
-    Cvar_SetByVar(r_lightmap_brightness, gl_brightness->string, FROM_CODE);
-  else
-    Cvar_SetByVar(gl_brightness, r_lightmap_brightness->string, FROM_CODE);
-}
-
 static void gl_modulate_entities_changed(cvar_t *self) {
   gl_static.entity_modulate = Cvar_ClampValue(gl_modulate, 0, 1e6f);
   gl_static.entity_modulate *= Cvar_ClampValue(gl_modulate_entities, 0, 1e6f);
@@ -2399,84 +2271,12 @@ static void gl_modulate_changed(cvar_t *self) {
   gl_modulate_entities_changed(self);
 }
 
-static void gl_lightmap_sync(cvar_t *self) {
-  if (gl_lightmap_syncing)
+static void gl_bool_clamp_changed(cvar_t *self) {
+  if (!self)
     return;
-
-  gl_lightmap_syncing = true;
-  if (self == r_lightmap && gl_lightmap)
-    Cvar_SetByVar(gl_lightmap, r_lightmap->string, FROM_CODE);
-  else if (self == gl_lightmap && r_lightmap)
-    Cvar_SetByVar(r_lightmap, gl_lightmap->string, FROM_CODE);
-  gl_lightmap_syncing = false;
-
-  gl_lightmap_changed(self);
-}
-
-static void gl_polyblend_changed(cvar_t *self) {
-  if (gl_polyblend_syncing || !self)
-    return;
-
-  gl_polyblend_syncing = true;
-  const int value = Cvar_ClampInteger(self, 0, 1);
-  const char *string = value ? "1" : "0";
-  if (gl_polyblend)
-    Cvar_SetByVar(gl_polyblend, string, FROM_CODE);
-  if (r_polyblend)
-    Cvar_SetByVar(r_polyblend, string, FROM_CODE);
-  gl_polyblend_syncing = false;
-}
-
-static void gl_lightgrid_changed(cvar_t *self) {
-  if (gl_lightgrid_syncing || !self)
-    return;
-
-  gl_lightgrid_syncing = true;
   const char *string = Cvar_ClampInteger(self, 0, 1) ? "1" : "0";
-  if (gl_lightgrid)
-    Cvar_SetByVar(gl_lightgrid, string, FROM_CODE);
-  if (r_lightgrid)
-    Cvar_SetByVar(r_lightgrid, string, FROM_CODE);
-  gl_lightgrid_syncing = false;
-}
-
-static void gl_sync_lightgrid_defaults(void) {
-  if (!r_lightgrid || !gl_lightgrid)
-    return;
-
-  cvar_t *source = r_lightgrid;
-  if (!(r_lightgrid->flags & CVAR_MODIFIED) &&
-      (gl_lightgrid->flags & CVAR_MODIFIED))
-    source = gl_lightgrid;
-
-  const char *string = Cvar_ClampInteger(source, 0, 1) ? "1" : "0";
-  Cvar_SetByVar(gl_lightgrid, string, FROM_CODE);
-  Cvar_SetByVar(r_lightgrid, string, FROM_CODE);
-}
-
-static void gl_sync_polyblend_defaults(void) {
-  if (!r_polyblend || !gl_polyblend)
-    return;
-
-  cvar_t *source = r_polyblend;
-  if (!(r_polyblend->flags & CVAR_MODIFIED) &&
-      (gl_polyblend->flags & CVAR_MODIFIED))
-    source = gl_polyblend;
-
-  const char *string = Cvar_ClampInteger(source, 0, 1) ? "1" : "0";
-  Cvar_SetByVar(gl_polyblend, string, FROM_CODE);
-  Cvar_SetByVar(r_polyblend, string, FROM_CODE);
-}
-
-static void gl_sync_lightmap_defaults(void) {
-  if (!r_lightmap || !gl_lightmap)
-    return;
-
-  if (!(r_lightmap->flags & CVAR_MODIFIED) &&
-      (gl_lightmap->flags & CVAR_MODIFIED))
-    Cvar_SetByVar(r_lightmap, gl_lightmap->string, FROM_CODE);
-  else
-    Cvar_SetByVar(gl_lightmap, r_lightmap->string, FROM_CODE);
+  if (!self->string || strcmp(self->string, string) != 0)
+    Cvar_SetByVar(self, string, FROM_CODE);
 }
 
 void GL_UpdateOverbright(void) {
@@ -2522,65 +2322,31 @@ static void gl_novis_changed(cvar_t *self) {
   glr.viewcluster1 = glr.viewcluster2 = -2;
 }
 
-static void gl_sync_vsync_defaults(void) {
-  if (!r_vsync || !gl_swapinterval)
-    return;
-
-  if (!(r_vsync->flags & CVAR_MODIFIED) &&
-      (gl_swapinterval->flags & CVAR_MODIFIED)) {
-    Cvar_SetByVar(r_vsync, gl_swapinterval->string, FROM_CODE);
-  } else {
-    Cvar_SetByVar(gl_swapinterval, r_vsync->string, FROM_CODE);
-  }
-}
-
 static void gl_swapinterval_changed(cvar_t *self) {
-  if (gl_vsync_syncing || !self)
+  if (!self)
     return;
 
-  gl_vsync_syncing = true;
   int value = Cvar_ClampInteger(self, -1, 1);
   const char *string = value < 0 ? "-1" : (value > 0 ? "1" : "0");
-  if (self == r_vsync && gl_swapinterval) {
-    Cvar_SetByVar(gl_swapinterval, string, FROM_CODE);
-  } else if (self == gl_swapinterval && r_vsync) {
-    Cvar_SetByVar(r_vsync, string, FROM_CODE);
-  }
+  if (!self->string || strcmp(self->string, string) != 0)
+    Cvar_SetByVar(self, string, FROM_CODE);
 
   if (vid && vid->swap_interval)
     vid->swap_interval(value);
-
-  gl_vsync_syncing = false;
 }
 
 // gl_multisamples is retained for configs and commands written by older
 // installations.  The shared archived r_multisamples cvar is what every
 // Video UI and renderer now exposes; both settings request renderer restart
 // because the platform context must be recreated with the selected count.
-static void gl_sync_multisample_defaults(void) {
-  if (!r_multisamples || !gl_multisamples)
-    return;
-
-  if (!(r_multisamples->flags & CVAR_MODIFIED) &&
-      (gl_multisamples->flags & CVAR_MODIFIED)) {
-    Cvar_SetByVar(r_multisamples, gl_multisamples->string, FROM_CODE);
-  } else {
-    Cvar_SetByVar(gl_multisamples, r_multisamples->string, FROM_CODE);
-  }
-}
-
 static void gl_multisample_changed(cvar_t *self) {
-  if (gl_multisample_syncing || !self)
+  if (!self)
     return;
 
-  gl_multisample_syncing = true;
   const int value = Cvar_ClampInteger(self, 0, 32);
   const char *string = va("%d", value);
-  if (r_multisamples)
-    Cvar_SetByVar(r_multisamples, string, FROM_CODE);
-  if (gl_multisamples)
-    Cvar_SetByVar(gl_multisamples, string, FROM_CODE);
-  gl_multisample_syncing = false;
+  if (!self->string || strcmp(self->string, string) != 0)
+    Cvar_SetByVar(self, string, FROM_CODE);
 }
 
 static void gl_register_multisample_cvars(void) {
@@ -2588,9 +2354,7 @@ static void gl_register_multisample_cvars(void) {
                              CVAR_REFRESH | CVAR_NOARCHIVE);
   r_multisamples = Cvar_Get("r_multisamples", gl_multisamples->string,
                              CVAR_ARCHIVE | CVAR_REFRESH);
-  gl_sync_multisample_defaults();
-  gl_multisamples->changed = gl_multisample_changed;
-  r_multisamples->changed = gl_multisample_changed;
+  R_CvarSync_Register(r_multisamples, gl_multisamples, gl_multisample_changed);
 }
 
 static void gl_clearcolor_changed(cvar_t *self) {
@@ -2726,9 +2490,8 @@ static void GL_Register(void) {
   r_lightmap_saturation = Cvar_Get("r_lightmap_saturation",
                                    gl_coloredlightmaps->string,
                                    CVAR_ARCHIVE);
-  gl_sync_lightmap_saturation_defaults();
-  gl_coloredlightmaps->changed = gl_lightmap_saturation_changed;
-  r_lightmap_saturation->changed = gl_lightmap_saturation_changed;
+  R_CvarSync_Register(r_lightmap_saturation, gl_coloredlightmaps,
+                      gl_lightmap_changed);
   gl_lightmap_bits = Cvar_Get("gl_lightmap_bits", "0", 0);
   gl_lightmap_bits->changed = gl_lightmap_changed;
   r_overBrightBits =
@@ -2749,9 +2512,8 @@ static void GL_Register(void) {
   gl_brightness = Cvar_Get("gl_brightness", "0", 0);
   r_lightmap_brightness =
       Cvar_Get("r_lightmap_brightness", gl_brightness->string, CVAR_ARCHIVE);
-  gl_sync_lightmap_brightness_defaults();
-  gl_brightness->changed = gl_lightmap_brightness_changed;
-  r_lightmap_brightness->changed = gl_lightmap_brightness_changed;
+  R_CvarSync_Register(r_lightmap_brightness, gl_brightness,
+                      gl_lightmap_changed);
   gl_dynamic = Cvar_Get("gl_dynamic", "1", 0);
   gl_dynamic->changed = gl_lightmap_changed;
   gl_dlight_falloff = Cvar_Get("gl_dlight_falloff", "1", 0);
@@ -2880,9 +2642,7 @@ static void GL_Register(void) {
       Cvar_Get("r_resolutionscale_targetdrawtime", "1.125", CVAR_ARCHIVE);
   gl_swapinterval = Cvar_Get("gl_swapinterval", "1", CVAR_NOARCHIVE);
   r_vsync = Cvar_Get("r_vsync", gl_swapinterval->string, CVAR_ARCHIVE);
-  gl_sync_vsync_defaults();
-  gl_swapinterval->changed = gl_swapinterval_changed;
-  r_vsync->changed = gl_swapinterval_changed;
+  R_CvarSync_Register(r_vsync, gl_swapinterval, gl_swapinterval_changed);
   gl_register_multisample_cvars();
 
   // development variables
@@ -2917,28 +2677,24 @@ static void GL_Register(void) {
   gl_lockpvs = Cvar_Get("gl_lockpvs", "0", CVAR_CHEAT);
   gl_lightmap = Cvar_Get("gl_lightmap", "0", CVAR_CHEAT);
   r_lightmap = Cvar_Get("r_lightmap", gl_lightmap->string, CVAR_CHEAT);
-  gl_lightmap->changed = gl_lightmap_sync;
-  r_lightmap->changed = gl_lightmap_sync;
+  R_CvarSync_Register(r_lightmap, gl_lightmap, gl_lightmap_changed);
   gl_fullbright = Cvar_Get("r_fullbright", "0", CVAR_CHEAT);
   gl_fullbright->changed = gl_lightmap_changed;
   gl_vertexlight = Cvar_Get("gl_vertexlight", "0", 0);
   gl_vertexlight->changed = gl_lightmap_changed;
   gl_lightgrid = Cvar_Get("gl_lightgrid", "1", 0);
   r_lightgrid = Cvar_Get("r_lightgrid", gl_lightgrid->string, CVAR_ARCHIVE);
-  gl_sync_lightgrid_defaults();
-  gl_lightgrid->changed = gl_lightgrid_changed;
-  r_lightgrid->changed = gl_lightgrid_changed;
+  R_CvarSync_Register(r_lightgrid, gl_lightgrid, gl_bool_clamp_changed);
+  gl_bool_clamp_changed(r_lightgrid);
   gl_polyblend = Cvar_Get("gl_polyblend", "1", 0);
   r_polyblend = Cvar_Get("r_polyblend", gl_polyblend->string,
                          CVAR_ARCHIVE);
-  gl_sync_polyblend_defaults();
-  gl_polyblend->changed = gl_polyblend_changed;
-  r_polyblend->changed = gl_polyblend_changed;
+  R_CvarSync_Register(r_polyblend, gl_polyblend, gl_bool_clamp_changed);
+  gl_bool_clamp_changed(r_polyblend);
   gl_showerrors = Cvar_Get("gl_showerrors", "1", 0);
   gl_damageblend_frac = Cvar_Get("gl_damageblend_frac", "0.2", 0);
 
   GL_UpdateOverbright();
-  gl_sync_lightmap_defaults();
   gl_lightmap_changed(NULL);
   gl_modulate_entities_changed(NULL);
   gl_swapinterval_changed(r_vsync);
@@ -2962,44 +2718,19 @@ static void GL_Register(void) {
 }
 
 static void GL_Unregister(void) {
-  if (gl_coloredlightmaps &&
-      gl_coloredlightmaps->changed == gl_lightmap_saturation_changed)
-    gl_coloredlightmaps->changed = NULL;
-  if (r_lightmap_saturation &&
-      r_lightmap_saturation->changed == gl_lightmap_saturation_changed)
-    r_lightmap_saturation->changed = NULL;
-  gl_lightmap_saturation_syncing = false;
-  if (gl_brightness && gl_brightness->changed == gl_lightmap_brightness_changed)
-    gl_brightness->changed = NULL;
-  if (r_lightmap_brightness &&
-      r_lightmap_brightness->changed == gl_lightmap_brightness_changed)
-    r_lightmap_brightness->changed = NULL;
-  gl_lightmap_brightness_syncing = false;
-  if (gl_swapinterval && gl_swapinterval->changed == gl_swapinterval_changed)
-    gl_swapinterval->changed = NULL;
-  if (r_vsync && r_vsync->changed == gl_swapinterval_changed)
-    r_vsync->changed = NULL;
-  gl_vsync_syncing = false;
-  if (gl_multisamples && gl_multisamples->changed == gl_multisample_changed)
-    gl_multisamples->changed = NULL;
-  if (r_multisamples && r_multisamples->changed == gl_multisample_changed)
-    r_multisamples->changed = NULL;
+  R_CvarSync_Unregister(r_lightmap_saturation, gl_coloredlightmaps);
+  R_CvarSync_Unregister(r_lightmap_brightness, gl_brightness);
+  R_CvarSync_Unregister(r_vsync, gl_swapinterval);
+  R_CvarSync_Unregister(r_multisamples, gl_multisamples);
   gl_multisamples = NULL;
   r_multisamples = NULL;
-  gl_multisample_syncing = false;
-  if (gl_lightgrid && gl_lightgrid->changed == gl_lightgrid_changed)
-    gl_lightgrid->changed = NULL;
-  if (r_lightgrid && r_lightgrid->changed == gl_lightgrid_changed)
-    r_lightgrid->changed = NULL;
+  R_CvarSync_Unregister(r_lightmap, gl_lightmap);
+  R_CvarSync_Unregister(r_lightgrid, gl_lightgrid);
   r_lightgrid = NULL;
-  gl_lightgrid_syncing = false;
-  if (gl_polyblend && gl_polyblend->changed == gl_polyblend_changed)
-    gl_polyblend->changed = NULL;
-  if (r_polyblend && r_polyblend->changed == gl_polyblend_changed)
-    r_polyblend->changed = NULL;
+  R_CvarSync_Unregister(r_polyblend, gl_polyblend);
   gl_polyblend = NULL;
   r_polyblend = NULL;
-  gl_polyblend_syncing = false;
+  r_cvar_alias_unregister();
   Cmd_RemoveCommand("strings");
   Cmd_RemoveCommand("gfxinfo");
   Cmd_RemoveCommand("r_shadow_dump");
@@ -3025,6 +2756,54 @@ static void APIENTRY myDebugProc(GLenum source, GLenum type, GLuint id,
   }
 
   Com_LPrintf(level, "%s\n", message);
+}
+
+static bool gl_has_extension_name(const char *ext_name) {
+  if (!ext_name || !*ext_name)
+    return false;
+  if (qglGetStringi) {
+    GLint count = 0;
+    qglGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    for (GLint i = 0; i < count; i++) {
+      const char *s = (const char *)qglGetStringi(GL_EXTENSIONS, (GLuint)i);
+      if (s && strcmp(s, ext_name) == 0)
+        return true;
+    }
+    return false;
+  }
+  const char *exts = (const char *)qglGetString(GL_EXTENSIONS);
+  if (!exts)
+    return false;
+  const size_t len = strlen(ext_name);
+  const char *p = exts;
+  while ((p = strstr(p, ext_name)) != NULL) {
+    const bool start_ok = (p == exts || p[-1] == ' ');
+    const bool end_ok = (p[len] == '\0' || p[len] == ' ');
+    if (start_ok && end_ok)
+      return true;
+    p += len;
+  }
+  return false;
+}
+
+static uint32_t gl_query_dedicated_vram_mib(void) {
+  // GL_NVX_gpu_memory_info: GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX (KiB)
+  if (gl_has_extension_name("GL_NVX_gpu_memory_info")) {
+    GLint vram_kib = 0;
+    GL_ClearErrors();
+    qglGetIntegerv(0x9047, &vram_kib);
+    if (qglGetError() == GL_NO_ERROR && vram_kib > 0)
+      return (uint32_t)(vram_kib / 1024);
+  }
+  // GL_ATI_meminfo: GL_TEXTURE_FREE_MEMORY_ATI (4 ints; [0] = total free KiB)
+  if (gl_has_extension_name("GL_ATI_meminfo")) {
+    GLint info[4] = {0, 0, 0, 0};
+    GL_ClearErrors();
+    qglGetIntegerv(0x87FC, info);
+    if (qglGetError() == GL_NO_ERROR && info[0] > 0)
+      return (uint32_t)(info[0] / 1024);
+  }
+  return 0;
 }
 
 static void GL_SetupConfig(void) {
@@ -3129,7 +2908,15 @@ static void GL_SetupConfig(void) {
   // driver declines a requested OpenGL multisample configuration.
   qglGetIntegerv(GL_SAMPLE_BUFFERS, &sample_buffers);
   qglGetIntegerv(GL_SAMPLES, &samples);
-  Com_Printf("GL_RENDERER: %s\n", qglGetString(GL_RENDERER));
+  {
+    const char *vendor = (const char *)qglGetString(GL_VENDOR);
+    const char *renderer = (const char *)qglGetString(GL_RENDERER);
+    Q_strlcpy(gl_config.vendor, vendor ? vendor : "", sizeof(gl_config.vendor));
+    Q_strlcpy(gl_config.renderer, renderer ? renderer : "",
+              sizeof(gl_config.renderer));
+    gl_config.dedicated_vram_mib = gl_query_dedicated_vram_mib();
+  }
+  Com_Printf("GL_RENDERER: %s\n", gl_config.renderer);
   Com_Printf("OpenGL: framebuffer MSAA %dx%s.\n",
              sample_buffers > 0 ? samples : 0,
              sample_buffers > 0 ? "" : " (disabled)");
@@ -3521,6 +3308,31 @@ void GL_R_ModeChanged(int width, int height, int flags) {
   }
 }
 
+static bool GL_R_GetHardwareInfo(r_hw_info_t *out) {
+  if (!out)
+    return false;
+  memset(out, 0, sizeof(*out));
+  if (!gl_config.ver_gl && !gl_config.ver_es)
+    return false;
+
+  out->valid = true;
+  out->is_vulkan = false;
+  out->compute_supported = (gl_config.caps & QGL_CAP_COMPUTE_SHADER) != 0;
+  out->dedicated_vram_mib = gl_config.dedicated_vram_mib;
+  out->gl_es = gl_config.ver_es != 0;
+  if (out->gl_es) {
+    out->gl_major = gl_config.ver_es / 100;
+    out->gl_minor = gl_config.ver_es % 100;
+  } else {
+    out->gl_major = gl_config.ver_gl / 100;
+    out->gl_minor = gl_config.ver_gl % 100;
+  }
+  Q_strlcpy(out->vendor, gl_config.vendor, sizeof(out->vendor));
+  Q_strlcpy(out->renderer, gl_config.renderer, sizeof(out->renderer));
+  out->gpu_class = R_ClassifyGLAdapter(out->vendor, out->renderer);
+  return true;
+}
+
 static bool GL_R_SupportsDebugLines(void) {
   return true;
 }
@@ -3571,6 +3383,7 @@ static const refexport_t gl_ref_export = {
   .SupportsPerPixelLighting = GL_R_SupportsPerPixelLighting,
   .SupportsDebugLines       = GL_R_SupportsDebugLines,
   .GetGLConfig              = GL_R_GetGLConfig,
+  .GetHardwareInfo          = GL_R_GetHardwareInfo,
   .AddDebugText             = GL_R_AddDebugText,
 };
 

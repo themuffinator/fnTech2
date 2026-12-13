@@ -17,6 +17,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 #include "common/game_profile.h"
+#include "renderer/cvar_sync.h"
+#include "renderer/hdr_params.h"
 #include "renderer/view_setup.h"
 
 #include <math.h>
@@ -201,6 +203,7 @@ typedef struct {
     uint32_t animated_lm_face_count;
     uint32_t *dirty_lm_faces;
     byte *lightmap_rgba;
+    bool lightmap_is_hdr;
     int lightmap_atlas_size;
     int lightmap_built_shift;
     int lightmap_built_cap;
@@ -272,24 +275,6 @@ static cvar_t *vk_r_fullbright;
 static cvar_t *vk_r_lightmap;
 static cvar_t *vk_r_lightgrid;
 static cvar_t *vk_r_glowmap_intensity;
-static bool vk_intensity_syncing;
-static bool vk_lightmap_brightness_syncing;
-static bool vk_lightmap_saturation_syncing;
-
-static void VK_World_IntensityChanged(cvar_t *self)
-{
-    if (vk_intensity_syncing || !self) {
-        return;
-    }
-
-    vk_intensity_syncing = true;
-    if (self == vk_r_intensity && vk_intensity_legacy) {
-        Cvar_SetByVar(vk_intensity_legacy, self->string, FROM_CODE);
-    } else if (self == vk_intensity_legacy && vk_r_intensity) {
-        Cvar_SetByVar(vk_r_intensity, self->string, FROM_CODE);
-    }
-    vk_intensity_syncing = false;
-}
 
 static void VK_World_RegisterIntensityCvars(void)
 {
@@ -302,42 +287,12 @@ static void VK_World_RegisterIntensityCvars(void)
     vk_intensity_legacy->flags &= ~CVAR_FILES;
     vk_r_intensity->flags &= ~CVAR_FILES;
 
-    if ((vk_intensity_legacy->flags & CVAR_MODIFIED) &&
-        !(vk_r_intensity->flags & CVAR_MODIFIED)) {
-        Cvar_SetByVar(vk_r_intensity, vk_intensity_legacy->string, FROM_CODE);
-    } else {
-        Cvar_SetByVar(vk_intensity_legacy, vk_r_intensity->string, FROM_CODE);
-    }
-
-    vk_intensity_legacy->changed = VK_World_IntensityChanged;
-    vk_r_intensity->changed = VK_World_IntensityChanged;
+    R_CvarSync_Register(vk_r_intensity, vk_intensity_legacy, NULL);
 }
 
 static void VK_World_UnregisterIntensityCvars(void)
 {
-    if (vk_intensity_legacy &&
-        vk_intensity_legacy->changed == VK_World_IntensityChanged) {
-        vk_intensity_legacy->changed = NULL;
-    }
-    if (vk_r_intensity && vk_r_intensity->changed == VK_World_IntensityChanged) {
-        vk_r_intensity->changed = NULL;
-    }
-    vk_intensity_syncing = false;
-}
-
-static void VK_World_LightmapBrightnessChanged(cvar_t *self)
-{
-    if (vk_lightmap_brightness_syncing || !self) {
-        return;
-    }
-
-    vk_lightmap_brightness_syncing = true;
-    if (self == vk_r_lightmap_brightness && vk_gl_brightness) {
-        Cvar_SetByVar(vk_gl_brightness, self->string, FROM_CODE);
-    } else if (self == vk_gl_brightness && vk_r_lightmap_brightness) {
-        Cvar_SetByVar(vk_r_lightmap_brightness, self->string, FROM_CODE);
-    }
-    vk_lightmap_brightness_syncing = false;
+    R_CvarSync_Unregister(vk_r_intensity, vk_intensity_legacy);
 }
 
 static void VK_World_RegisterLightmapBrightnessCvars(void)
@@ -347,49 +302,19 @@ static void VK_World_RegisterLightmapBrightnessCvars(void)
         Cvar_Get("r_lightmap_brightness", vk_gl_brightness->string,
                  CVAR_ARCHIVE);
 
-    if (!(vk_r_lightmap_brightness->flags & CVAR_MODIFIED) &&
-        (vk_gl_brightness->flags & CVAR_MODIFIED)) {
-        Cvar_SetByVar(vk_r_lightmap_brightness, vk_gl_brightness->string,
-                      FROM_CODE);
-    } else {
-        Cvar_SetByVar(vk_gl_brightness, vk_r_lightmap_brightness->string,
-                      FROM_CODE);
-    }
-
-    vk_gl_brightness->changed = VK_World_LightmapBrightnessChanged;
-    vk_r_lightmap_brightness->changed = VK_World_LightmapBrightnessChanged;
+    R_CvarSync_Register(vk_r_lightmap_brightness, vk_gl_brightness, NULL);
 }
 
 static void VK_World_UnregisterLightmapBrightnessCvars(void)
 {
-    if (vk_gl_brightness &&
-        vk_gl_brightness->changed == VK_World_LightmapBrightnessChanged) {
-        vk_gl_brightness->changed = NULL;
-    }
-    if (vk_r_lightmap_brightness &&
-        vk_r_lightmap_brightness->changed == VK_World_LightmapBrightnessChanged) {
-        vk_r_lightmap_brightness->changed = NULL;
-    }
-
+    R_CvarSync_Unregister(vk_r_lightmap_brightness, vk_gl_brightness);
     vk_gl_brightness = NULL;
     vk_r_lightmap_brightness = NULL;
-    vk_lightmap_brightness_syncing = false;
 }
 
 static void VK_World_LightmapSaturationChanged(cvar_t *self)
 {
-    if (vk_lightmap_saturation_syncing || !self) {
-        return;
-    }
-
-    vk_lightmap_saturation_syncing = true;
-    if (self == vk_r_lightmap_saturation && vk_gl_coloredlightmaps) {
-        Cvar_SetByVar(vk_gl_coloredlightmaps, self->string, FROM_CODE);
-    } else if (self == vk_gl_coloredlightmaps && vk_r_lightmap_saturation) {
-        Cvar_SetByVar(vk_r_lightmap_saturation, self->string, FROM_CODE);
-    }
-    vk_lightmap_saturation_syncing = false;
-
+    (void)self;
     // Lightmap styles are rebuilt in the normal native update path. Marking
     // the cache invalid refreshes every resident atlas face next frame.
     vk_world.style_cache_valid = false;
@@ -402,33 +327,15 @@ static void VK_World_RegisterLightmapSaturationCvars(void)
         Cvar_Get("r_lightmap_saturation", vk_gl_coloredlightmaps->string,
                  CVAR_ARCHIVE);
 
-    if (!(vk_r_lightmap_saturation->flags & CVAR_MODIFIED) &&
-        (vk_gl_coloredlightmaps->flags & CVAR_MODIFIED)) {
-        Cvar_SetByVar(vk_r_lightmap_saturation,
-                      vk_gl_coloredlightmaps->string, FROM_CODE);
-    } else {
-        Cvar_SetByVar(vk_gl_coloredlightmaps,
-                      vk_r_lightmap_saturation->string, FROM_CODE);
-    }
-
-    vk_gl_coloredlightmaps->changed = VK_World_LightmapSaturationChanged;
-    vk_r_lightmap_saturation->changed = VK_World_LightmapSaturationChanged;
+    R_CvarSync_Register(vk_r_lightmap_saturation, vk_gl_coloredlightmaps,
+                        VK_World_LightmapSaturationChanged);
 }
 
 static void VK_World_UnregisterLightmapSaturationCvars(void)
 {
-    if (vk_gl_coloredlightmaps &&
-        vk_gl_coloredlightmaps->changed == VK_World_LightmapSaturationChanged) {
-        vk_gl_coloredlightmaps->changed = NULL;
-    }
-    if (vk_r_lightmap_saturation &&
-        vk_r_lightmap_saturation->changed == VK_World_LightmapSaturationChanged) {
-        vk_r_lightmap_saturation->changed = NULL;
-    }
-
+    R_CvarSync_Unregister(vk_r_lightmap_saturation, vk_gl_coloredlightmaps);
     vk_gl_coloredlightmaps = NULL;
     vk_r_lightmap_saturation = NULL;
-    vk_lightmap_saturation_syncing = false;
 }
 
 static inline bool VK_World_Check(VkResult result, const char *what)
@@ -1316,6 +1223,7 @@ static void VK_World_ClearLightmap(void)
     vk_world.dirty_lm_faces = NULL;
     free(vk_world.lightmap_rgba);
     vk_world.lightmap_rgba = NULL;
+    vk_world.lightmap_is_hdr = false;
     vk_world.lightmap_atlas_size = 0;
     vk_world.lightmap_descriptor_set = VK_NULL_HANDLE;
     vk_world.style_cache_valid = false;
@@ -1760,33 +1668,44 @@ static bool VK_World_AllocAtlasBlock(int atlas_size, int *inuse, int width, int 
     return true;
 }
 
-static bool VK_World_InitLightmapAtlasPixels(byte *rgba, int atlas_size)
+static bool VK_World_InitLightmapAtlasPixels(byte *pixels, int atlas_size,
+                                             bool is_hdr)
 {
-    if (!rgba) {
+    if (!pixels) {
         Com_SetLastError("Vulkan world: missing lightmap atlas pixels");
         return false;
     }
 
+    const size_t bpp = is_hdr ? 8u : 4u;
     size_t atlas_bytes;
-    if (!VK_World_ImageBytes(atlas_size, atlas_size, 4,
+    if (!VK_World_ImageBytes(atlas_size, atlas_size, bpp,
                              &atlas_bytes, "lightmap atlas pixels")) {
         return false;
     }
 
-    memset(rgba, 0, atlas_bytes);
-    rgba[0] = 255;
-    rgba[1] = 255;
-    rgba[2] = 255;
-    rgba[3] = 255;
+    memset(pixels, 0, atlas_bytes);
+    if (is_hdr) {
+        uint16_t *dst = (uint16_t *)pixels;
+        const uint16_t half_one = R_FloatToHalf(1.0f);
+        dst[0] = half_one;
+        dst[1] = half_one;
+        dst[2] = half_one;
+        dst[3] = half_one;
+    } else {
+        pixels[0] = 255;
+        pixels[1] = 255;
+        pixels[2] = 255;
+        pixels[3] = 255;
+    }
     return true;
 }
 
 static void VK_World_BuildFaceLightmapPixels(const mface_t *face,
                                              const vk_world_face_lightmap_t *face_lm,
                                              int atlas_size, const refdef_t *fd,
-                                             byte *rgba)
+                                             byte *pixels, bool is_hdr)
 {
-    if (!face || !face_lm || !face_lm->has_lightmap || !face->lightmap || !rgba ||
+    if (!face || !face_lm || !face_lm->has_lightmap || !face->lightmap || !pixels ||
         atlas_size < 1 || face_lm->width < 1 || face_lm->height < 1) {
         return;
     }
@@ -1795,31 +1714,63 @@ static void VK_World_BuildFaceLightmapPixels(const mface_t *face,
     int h = face_lm->height;
     int x = (int)face_lm->x - 1;
     int y = (int)face_lm->y - 1;
+    const size_t bpp = is_hdr ? 8u : 4u;
+    const bool use_hdr_src = is_hdr && face->lightmap_hdr != NULL;
+    const size_t style_luxels = (size_t)w * (size_t)h;
 
     size_t style_bytes;
     if (!VK_World_ImageBytes(w, h, 3, &style_bytes, "face lightmap style")) {
         return;
     }
 
+    const int lm_shift = VK_World_LightmapShift();
+    const float hdr_shift_scale = (lm_shift > 0) ? (float)(1 << lm_shift)
+                                : (lm_shift < 0) ? (1.0f / (float)(1 << -lm_shift))
+                                : 1.0f;
+    const uint16_t half_one = is_hdr ? R_FloatToHalf(1.0f) : 0u;
+
     for (int ty = 0; ty < h; ty++) {
         for (int tx = 0; tx < w; tx++) {
             vec3_t light;
             VectorClear(light);
-            const byte *style_map = face->lightmap;
-            size_t pixel_index = ((size_t)ty * (size_t)w + (size_t)tx) * 3;
 
-            for (int s = 0; s < face->numstyles; s++) {
-                if (face->styles[s] == 255) {
-                    break;
+            if (use_hdr_src) {
+                const uint32_t *hstyle = face->lightmap_hdr;
+                const size_t luxel_index = (size_t)ty * (size_t)w + (size_t)tx;
+                for (int s = 0; s < face->numstyles; s++) {
+                    if (face->styles[s] == 255) {
+                        break;
+                    }
+                    float sample[3];
+                    Q1_BSP_DecodeRGB9E5Float(hstyle[luxel_index], sample);
+                    const float weight =
+                        VK_World_LightStyleWhiteForRefdef(fd, face->styles[s]) *
+                        hdr_shift_scale;
+                    VectorMA(light, weight, sample, light);
+                    hstyle += style_luxels;
                 }
+            } else {
+                const byte *style_map = face->lightmap;
+                size_t pixel_index = ((size_t)ty * (size_t)w + (size_t)tx) * 3;
+                for (int s = 0; s < face->numstyles; s++) {
+                    if (face->styles[s] == 255) {
+                        break;
+                    }
 
-                vec3_t sample;
-                VK_World_ShiftLightmapBytes(style_map + pixel_index, sample);
-                VectorMA(light, VK_World_LightStyleWhiteForRefdef(fd, face->styles[s]), sample, light);
-                style_map += style_bytes;
+                    vec3_t sample;
+                    VK_World_ShiftLightmapBytes(style_map + pixel_index, sample);
+                    VectorMA(light, VK_World_LightStyleWhiteForRefdef(fd, face->styles[s]), sample, light);
+                    style_map += style_bytes;
+                }
             }
 
-            VK_World_AdjustLightColor(light);
+            if (!is_hdr) {
+                VK_World_AdjustLightColor(light);
+            } else {
+                light[0] = max(0.0f, light[0]);
+                light[1] = max(0.0f, light[1]);
+                light[2] = max(0.0f, light[2]);
+            }
             const float saturation = VK_World_LightmapSaturation();
             if (saturation != 1.0f) {
                 const float luminance = LUMINANCE(light[0], light[1], light[2]);
@@ -1827,60 +1778,68 @@ static void VK_World_BuildFaceLightmapPixels(const mface_t *face,
                 light[1] = luminance + (light[1] - luminance) * saturation;
                 light[2] = luminance + (light[2] - luminance) * saturation;
             }
-            light[0] = max(0.0f, min(8.0f, light[0]));
-            light[1] = max(0.0f, min(8.0f, light[1]));
-            light[2] = max(0.0f, min(8.0f, light[2]));
 
-            byte *dst = rgba + (((size_t)(y + 1 + ty) * (size_t)atlas_size + (size_t)(x + 1 + tx)) * 4);
-            dst[0] = (byte)min(255, (int)(light[0] * 255.0f + 0.5f));
-            dst[1] = (byte)min(255, (int)(light[1] * 255.0f + 0.5f));
-            dst[2] = (byte)min(255, (int)(light[2] * 255.0f + 0.5f));
-            dst[3] = 255;
+            byte *dst_bytes = pixels + (((size_t)(y + 1 + ty) * (size_t)atlas_size + (size_t)(x + 1 + tx)) * bpp);
+            if (is_hdr) {
+                uint16_t *dst = (uint16_t *)dst_bytes;
+                dst[0] = R_FloatToHalf(max(0.0f, min(65000.0f, light[0])));
+                dst[1] = R_FloatToHalf(max(0.0f, min(65000.0f, light[1])));
+                dst[2] = R_FloatToHalf(max(0.0f, min(65000.0f, light[2])));
+                dst[3] = half_one;
+            } else {
+                light[0] = max(0.0f, min(8.0f, light[0]));
+                light[1] = max(0.0f, min(8.0f, light[1]));
+                light[2] = max(0.0f, min(8.0f, light[2]));
+                dst_bytes[0] = (byte)min(255, (int)(light[0] * 255.0f + 0.5f));
+                dst_bytes[1] = (byte)min(255, (int)(light[1] * 255.0f + 0.5f));
+                dst_bytes[2] = (byte)min(255, (int)(light[2] * 255.0f + 0.5f));
+                dst_bytes[3] = 255;
+            }
         }
     }
 
     for (int tx = 0; tx < w; tx++) {
-        byte *dst_top = rgba + (((size_t)y * (size_t)atlas_size + (size_t)(x + 1 + tx)) * 4);
-        byte *src_top = rgba + (((size_t)(y + 1) * (size_t)atlas_size + (size_t)(x + 1 + tx)) * 4);
-        byte *dst_bottom = rgba + (((size_t)(y + h + 1) * (size_t)atlas_size + (size_t)(x + 1 + tx)) * 4);
-        byte *src_bottom = rgba + (((size_t)(y + h) * (size_t)atlas_size + (size_t)(x + 1 + tx)) * 4);
-        memcpy(dst_top, src_top, 4);
-        memcpy(dst_bottom, src_bottom, 4);
+        byte *dst_top = pixels + (((size_t)y * (size_t)atlas_size + (size_t)(x + 1 + tx)) * bpp);
+        byte *src_top = pixels + (((size_t)(y + 1) * (size_t)atlas_size + (size_t)(x + 1 + tx)) * bpp);
+        byte *dst_bottom = pixels + (((size_t)(y + h + 1) * (size_t)atlas_size + (size_t)(x + 1 + tx)) * bpp);
+        byte *src_bottom = pixels + (((size_t)(y + h) * (size_t)atlas_size + (size_t)(x + 1 + tx)) * bpp);
+        memcpy(dst_top, src_top, bpp);
+        memcpy(dst_bottom, src_bottom, bpp);
     }
 
     for (int ty = 0; ty < h; ty++) {
-        byte *dst_left = rgba + (((size_t)(y + 1 + ty) * (size_t)atlas_size + (size_t)x) * 4);
-        byte *src_left = rgba + (((size_t)(y + 1 + ty) * (size_t)atlas_size + (size_t)(x + 1)) * 4);
-        byte *dst_right = rgba + (((size_t)(y + 1 + ty) * (size_t)atlas_size + (size_t)(x + w + 1)) * 4);
-        byte *src_right = rgba + (((size_t)(y + 1 + ty) * (size_t)atlas_size + (size_t)(x + w)) * 4);
-        memcpy(dst_left, src_left, 4);
-        memcpy(dst_right, src_right, 4);
+        byte *dst_left = pixels + (((size_t)(y + 1 + ty) * (size_t)atlas_size + (size_t)x) * bpp);
+        byte *src_left = pixels + (((size_t)(y + 1 + ty) * (size_t)atlas_size + (size_t)(x + 1)) * bpp);
+        byte *dst_right = pixels + (((size_t)(y + 1 + ty) * (size_t)atlas_size + (size_t)(x + w + 1)) * bpp);
+        byte *src_right = pixels + (((size_t)(y + 1 + ty) * (size_t)atlas_size + (size_t)(x + w)) * bpp);
+        memcpy(dst_left, src_left, bpp);
+        memcpy(dst_right, src_right, bpp);
     }
 
-    byte *dst_tl = rgba + (((size_t)y * (size_t)atlas_size + (size_t)x) * 4);
-    byte *src_tl = rgba + (((size_t)(y + 1) * (size_t)atlas_size + (size_t)(x + 1)) * 4);
-    byte *dst_tr = rgba + (((size_t)y * (size_t)atlas_size + (size_t)(x + w + 1)) * 4);
-    byte *src_tr = rgba + (((size_t)(y + 1) * (size_t)atlas_size + (size_t)(x + w)) * 4);
-    byte *dst_bl = rgba + (((size_t)(y + h + 1) * (size_t)atlas_size + (size_t)x) * 4);
-    byte *src_bl = rgba + (((size_t)(y + h) * (size_t)atlas_size + (size_t)(x + 1)) * 4);
-    byte *dst_br = rgba + (((size_t)(y + h + 1) * (size_t)atlas_size + (size_t)(x + w + 1)) * 4);
-    byte *src_br = rgba + (((size_t)(y + h) * (size_t)atlas_size + (size_t)(x + w)) * 4);
-    memcpy(dst_tl, src_tl, 4);
-    memcpy(dst_tr, src_tr, 4);
-    memcpy(dst_bl, src_bl, 4);
-    memcpy(dst_br, src_br, 4);
+    byte *dst_tl = pixels + (((size_t)y * (size_t)atlas_size + (size_t)x) * bpp);
+    byte *src_tl = pixels + (((size_t)(y + 1) * (size_t)atlas_size + (size_t)(x + 1)) * bpp);
+    byte *dst_tr = pixels + (((size_t)y * (size_t)atlas_size + (size_t)(x + w + 1)) * bpp);
+    byte *src_tr = pixels + (((size_t)(y + 1) * (size_t)atlas_size + (size_t)(x + w)) * bpp);
+    byte *dst_bl = pixels + (((size_t)(y + h + 1) * (size_t)atlas_size + (size_t)x) * bpp);
+    byte *src_bl = pixels + (((size_t)(y + h) * (size_t)atlas_size + (size_t)(x + 1)) * bpp);
+    byte *dst_br = pixels + (((size_t)(y + h + 1) * (size_t)atlas_size + (size_t)(x + w + 1)) * bpp);
+    byte *src_br = pixels + (((size_t)(y + h) * (size_t)atlas_size + (size_t)(x + w)) * bpp);
+    memcpy(dst_tl, src_tl, bpp);
+    memcpy(dst_tr, src_tr, bpp);
+    memcpy(dst_bl, src_bl, bpp);
+    memcpy(dst_br, src_br, bpp);
 }
 
 static bool VK_World_RebuildLightmapAtlasPixels(const bsp_t *bsp,
                                                 const vk_world_face_lightmap_t *face_lms,
                                                 int atlas_size, const refdef_t *fd,
-                                                byte *rgba)
+                                                byte *pixels, bool is_hdr)
 {
-    if (!bsp || !face_lms || atlas_size < 1 || !rgba) {
+    if (!bsp || !face_lms || atlas_size < 1 || !pixels) {
         return false;
     }
 
-    if (!VK_World_InitLightmapAtlasPixels(rgba, atlas_size)) {
+    if (!VK_World_InitLightmapAtlasPixels(pixels, atlas_size, is_hdr)) {
         return false;
     }
 
@@ -1896,7 +1855,7 @@ static bool VK_World_RebuildLightmapAtlasPixels(const bsp_t *bsp,
             continue;
         }
 
-        VK_World_BuildFaceLightmapPixels(face, face_lm, atlas_size, fd, rgba);
+        VK_World_BuildFaceLightmapPixels(face, face_lm, atlas_size, fd, pixels, is_hdr);
         for (int s = 0; s < face->numstyles && s < MAX_LIGHTMAPS; s++) {
             byte style = face->styles[s];
             if (style == 255) {
@@ -1954,7 +1913,8 @@ static bool VK_World_UploadLightmapDirtyRect(int x, int y, int w, int h)
     }
 
     size_t bytes;
-    if (!VK_World_ImageBytes(w, h, 4, &bytes, "lightmap dirty rect")) {
+    if (!VK_World_ImageBytes(w, h, vk_world.lightmap_is_hdr ? 8u : 4u,
+                             &bytes, "lightmap dirty rect")) {
         return false;
     }
 
@@ -2017,7 +1977,8 @@ static bool VK_World_UpdateLightmapStyles(const refdef_t *fd)
         }
 
         VK_World_BuildFaceLightmapPixels(face, face_lm, atlas_size, fd,
-                                         vk_world.lightmap_rgba);
+                                         vk_world.lightmap_rgba,
+                                         vk_world.lightmap_is_hdr);
         VK_World_StampFaceStyleCache(face, fd);
 
         int face_x = max(0, (int)face_lm->x - 1);
@@ -2207,8 +2168,22 @@ static void VK_World_PrepareLightmapGeometry(bsp_t *bsp)
             required_bytes > (size_t)bsp->numlightmapbytes - (size_t)light_offset) {
             Com_WPrintf("Vulkan world: bad lightmap bounds on face %d\n", face_index);
             face->lightmap = NULL;
+            face->lightmap_hdr = NULL;
             rejected++;
             continue;
+        }
+
+        if (face->lightmap_hdr) {
+            const size_t required_luxels =
+                (size_t)width * (size_t)height * (size_t)face->numstyles;
+            const ptrdiff_t hdr_offset = bsp->lightmap_hdr
+                ? (face->lightmap_hdr - bsp->lightmap_hdr) : -1;
+            if (!bsp->lightmap_hdr || hdr_offset < 0 ||
+                (size_t)hdr_offset > (size_t)bsp->numlightmap_hdr_luxels ||
+                required_luxels >
+                    (size_t)bsp->numlightmap_hdr_luxels - (size_t)hdr_offset) {
+                face->lightmap_hdr = NULL;
+            }
         }
 
         prepared++;
@@ -2222,15 +2197,19 @@ static bool VK_World_BuildLightmapAtlas(const bsp_t *bsp,
                                         const refdef_t *fd,
                                         vk_world_face_lightmap_t **out_faces,
                                         int *out_atlas_size,
-                                        byte **out_rgba)
+                                        byte **out_rgba,
+                                        bool *out_is_hdr)
 {
-    if (!bsp || !out_faces || !out_atlas_size || !out_rgba) {
+    if (!bsp || !out_faces || !out_atlas_size || !out_rgba || !out_is_hdr) {
         return false;
     }
 
     if (bsp->numfaces <= 0) {
         return false;
     }
+
+    const bool is_hdr = bsp->lightmap_hdr != NULL;
+    const size_t bpp = is_hdr ? 8u : 4u;
 
     size_t face_lm_bytes;
     if (!VK_World_ArrayBytes((size_t)bsp->numfaces, sizeof(vk_world_face_lightmap_t),
@@ -2249,7 +2228,7 @@ static bool VK_World_BuildLightmapAtlas(const bsp_t *bsp,
     for (size_t cand = 0; cand < q_countof(atlas_candidates); cand++) {
         const int atlas_size = atlas_candidates[cand];
         size_t atlas_bytes;
-        if (!VK_World_ImageBytes(atlas_size, atlas_size, 4,
+        if (!VK_World_ImageBytes(atlas_size, atlas_size, bpp,
                                  &atlas_bytes, "lightmap atlas")) {
             free(face_lms);
             return false;
@@ -2313,10 +2292,11 @@ static bool VK_World_BuildLightmapAtlas(const bsp_t *bsp,
         free(inuse);
 
         if (!failed) {
-            if (VK_World_RebuildLightmapAtlasPixels(bsp, face_lms, atlas_size, fd, rgba)) {
+            if (VK_World_RebuildLightmapAtlasPixels(bsp, face_lms, atlas_size, fd, rgba, is_hdr)) {
                 *out_faces = face_lms;
                 *out_atlas_size = atlas_size;
                 *out_rgba = rgba;
+                *out_is_hdr = is_hdr;
                 return true;
             }
         }
@@ -4063,7 +4043,9 @@ void VK_World_BeginRegistration(const char *map)
     vk_world_face_lightmap_t *face_lms = NULL;
     byte *atlas_rgba = NULL;
     int atlas_size = 0;
-    if (!VK_World_BuildLightmapAtlas(vk_world.bsp, NULL, &face_lms, &atlas_size, &atlas_rgba)) {
+    bool atlas_is_hdr = false;
+    if (!VK_World_BuildLightmapAtlas(vk_world.bsp, NULL, &face_lms, &atlas_size,
+                                     &atlas_rgba, &atlas_is_hdr)) {
         free(face_lms);
         free(atlas_rgba);
         Com_Error(ERR_DROP,
@@ -4073,9 +4055,12 @@ void VK_World_BeginRegistration(const char *map)
         return;
     }
 
-    qhandle_t lightmap_handle =
-        VK_UI_RegisterRawImage("**world_lightmap**", atlas_size, atlas_size,
-                               atlas_rgba, IT_SPRITE, IF_REPEAT);
+    qhandle_t lightmap_handle = atlas_is_hdr
+        ? VK_UI_RegisterRawImageRGBA16F("**world_lightmap**", atlas_size, atlas_size,
+                                        (const uint16_t *)atlas_rgba,
+                                        IT_SPRITE, IF_REPEAT)
+        : VK_UI_RegisterRawImage("**world_lightmap**", atlas_size, atlas_size,
+                                 atlas_rgba, IT_SPRITE, IF_REPEAT);
     if (!lightmap_handle) {
       free(face_lms);
       free(atlas_rgba);
@@ -4193,6 +4178,7 @@ void VK_World_BeginRegistration(const char *map)
     vk_world.lightmap_descriptor_set = lightmap_set;
     vk_world.face_lms = face_lms;
     vk_world.lightmap_rgba = atlas_rgba;
+    vk_world.lightmap_is_hdr = atlas_is_hdr;
     vk_world.lightmap_atlas_size = atlas_size;
     if (vk_world.bsp && vk_world.bsp->numfaces > 0 && face_lms) {
         uint32_t anim_count = 0;

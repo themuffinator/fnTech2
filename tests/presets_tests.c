@@ -151,12 +151,30 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("gl_texturemode", &env), "GL_NEAREST_MIPMAP_LINEAR") == 0);
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_BALANCED, &h));
 
-    /* Ultra turns on DOF & PCSS shadows. */
+    /* Ultra turns on DOF & EVSM shadows at supported 1024px shadowmap size,
+     * and no preset writes the dead legacy r_shadow_res cvar. */
     strcpy(env.profile, "q2re");
     CHECK(Presets_ApplyWithHost(PRESET_ULTRA, &h));
     CHECK(strcmp(mock_get("r_dof", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_shadowmap_size", &env), "1024") == 0);
+    CHECK(strcmp(mock_get("r_shadow_res", &env), "") == 0);
     CHECK(strcmp(mock_get("r_shadow_filter", &env), "3") == 0);
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_ULTRA, &h));
+
+    for (int p = 0; p < PRESET_COUNT; p++) {
+        const preset_desc_t *desc = Presets_GetDesc((experience_preset_t)p);
+        CHECK(desc != NULL);
+        bool saw_shadowmap_size = false;
+        for (size_t i = 0; i < desc->entry_count; i++) {
+            CHECK(strcmp(desc->entries[i].cvar_name, "r_shadow_res") != 0);
+            if (strcmp(desc->entries[i].cvar_name, "r_shadowmap_size") == 0) {
+                saw_shadowmap_size = true;
+                int sz = atoi(desc->entries[i].value);
+                CHECK(sz >= 256 && sz <= 1024);
+            }
+        }
+        CHECK(saw_shadowmap_size);
+    }
 
     return 0;
 }

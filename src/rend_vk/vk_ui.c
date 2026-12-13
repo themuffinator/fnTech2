@@ -13,6 +13,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "common/aspect.h"
 #include "common/game_profile.h"
+#include "renderer/cvar_sync.h"
 #include "renderer/dds.h"
 #include "renderer/hdr_params.h"
 #include "renderer/image_codec.h"
@@ -55,6 +56,8 @@ typedef struct {
     int logical_width;
     int logical_height;
     uint32_t mip_levels;
+    VkFormat format;
+    uint32_t bytes_per_pixel;
     char name[MAX_QPATH];
 
     VkImage image;
@@ -223,10 +226,6 @@ static cvar_t *vk_bilerp_chars;
 static cvar_t *vk_bilerp_pics;
 static cvar_t *vk_bilerp_skies;
 extern uint32_t d_8to24table[256];
-static bool vk_anisotropy_syncing;
-static bool vk_texture_filter_syncing;
-static bool vk_texture_saturation_syncing;
-static bool vk_gamma_syncing;
 
 static inline bool VK_UI_Check(VkResult result, const char *what)
 {
@@ -1312,15 +1311,28 @@ static uint32_t VK_UI_ImageMipLevelCount(const vk_ui_image_t *image, int width,
   return levels;
 }
 
+static inline VkFormat VK_UI_ImageFormat(const vk_ui_image_t *image)
+{
+    return (image && image->format != VK_FORMAT_UNDEFINED)
+        ? image->format : VK_FORMAT_R8G8B8A8_UNORM;
+}
+
+static inline size_t VK_UI_ImageBytesPerPixel(const vk_ui_image_t *image)
+{
+    return (image && image->bytes_per_pixel) ? (size_t)image->bytes_per_pixel : 4u;
+}
+
 static bool VK_UI_CreateImageStorage(vk_ui_image_t *image, int width, int height)
 {
     VkDevice device = VK_UI_Device();
-    image->mip_levels = VK_UI_ImageMipLevelCount(image, width, height);
+    const VkFormat format = VK_UI_ImageFormat(image);
+    image->mip_levels = (format == VK_FORMAT_R8G8B8A8_UNORM)
+        ? VK_UI_ImageMipLevelCount(image, width, height) : 1u;
 
     VkImageCreateInfo image_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
-        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .format = format,
         .extent = {
             .width = (uint32_t)width,
             .height = (uint32_t)height,
@@ -1354,7 +1366,7 @@ static bool VK_UI_CreateImageStorage(vk_ui_image_t *image, int width, int height
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .image = image->image,
         .viewType = VK_IMAGE_VIEW_TYPE_2D,
-        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .format = format,
         .subresourceRange = {
             .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
             .baseMipLevel = 0,
@@ -1801,45 +1813,17 @@ static void VK_UI_RecreateSamplers(const char *wait_label)
 
 static void VK_UI_AnisotropyChanged(cvar_t *self)
 {
-    if (vk_anisotropy_syncing || !self) {
-        return;
-    }
-
-    vk_anisotropy_syncing = true;
-    if (self == r_anisotropy && vk_anisotropy) {
-        Cvar_SetByVar(vk_anisotropy, self->string, FROM_CODE);
-    } else if (self == vk_anisotropy && r_anisotropy) {
-        Cvar_SetByVar(r_anisotropy, self->string, FROM_CODE);
-    }
-    vk_anisotropy_syncing = false;
-
+    (void)self;
     VK_UI_RecreateSamplers("vkDeviceWaitIdle(anisotropy update)");
 }
 
 static void VK_UI_TextureFilterChanged(cvar_t *self)
 {
-    if (vk_texture_filter_syncing || !self) {
-        return;
-    }
-
-    vk_texture_filter_syncing = true;
-    if (self == r_texture_filter && vk_gl_texturemode_legacy) {
-        Cvar_SetByVar(vk_gl_texturemode_legacy, self->string, FROM_CODE);
-    } else if (self == vk_gl_texturemode_legacy && r_texture_filter) {
-        Cvar_SetByVar(r_texture_filter, self->string, FROM_CODE);
-    }
-    vk_texture_filter_syncing = false;
-
+    (void)self;
     if (r_texture_filter &&
         !VK_UI_IsMaterialFilter(r_texture_filter->string)) {
         Com_WPrintf("Bad texture mode: %s\n", r_texture_filter->string);
-        vk_texture_filter_syncing = true;
         Cvar_Reset(r_texture_filter);
-        if (vk_gl_texturemode_legacy) {
-            Cvar_SetByVar(vk_gl_texturemode_legacy,
-                          r_texture_filter->string, FROM_CODE);
-        }
-        vk_texture_filter_syncing = false;
     }
 
     VK_UI_RecreateSamplers("vkDeviceWaitIdle(texture filter update)");
@@ -1856,30 +1840,14 @@ static void VK_UI_RegisterAnisotropyCvars(vk_context_t *ctx)
     r_anisotropy = Cvar_Get("r_anisotropy", vk_anisotropy->string,
                             CVAR_ARCHIVE);
 
-    if (!(r_anisotropy->flags & CVAR_MODIFIED) &&
-        (vk_anisotropy->flags & CVAR_MODIFIED)) {
-        Cvar_SetByVar(r_anisotropy, vk_anisotropy->string, FROM_CODE);
-    } else {
-        Cvar_SetByVar(vk_anisotropy, r_anisotropy->string, FROM_CODE);
-    }
-
-    vk_anisotropy->changed = VK_UI_AnisotropyChanged;
-    r_anisotropy->changed = VK_UI_AnisotropyChanged;
+    R_CvarSync_Register(r_anisotropy, vk_anisotropy, VK_UI_AnisotropyChanged);
 }
 
 static void VK_UI_UnregisterAnisotropyCvars(void)
 {
-    if (vk_anisotropy &&
-        vk_anisotropy->changed == VK_UI_AnisotropyChanged) {
-        vk_anisotropy->changed = NULL;
-    }
-    if (r_anisotropy && r_anisotropy->changed == VK_UI_AnisotropyChanged) {
-        r_anisotropy->changed = NULL;
-    }
-
+    R_CvarSync_Unregister(r_anisotropy, vk_anisotropy);
     vk_anisotropy = NULL;
     r_anisotropy = NULL;
-    vk_anisotropy_syncing = false;
 }
 
 static void VK_UI_RegisterTextureFilterCvars(void)
@@ -1892,48 +1860,15 @@ static void VK_UI_RegisterTextureFilterCvars(void)
                                 vk_gl_texturemode_legacy->string,
                                 CVAR_ARCHIVE);
 
-    if (!(r_texture_filter->flags & CVAR_MODIFIED) &&
-        (vk_gl_texturemode_legacy->flags & CVAR_MODIFIED)) {
-        Cvar_SetByVar(r_texture_filter, vk_gl_texturemode_legacy->string,
-                      FROM_CODE);
-    } else {
-        Cvar_SetByVar(vk_gl_texturemode_legacy, r_texture_filter->string,
-                      FROM_CODE);
-    }
-
-    vk_gl_texturemode_legacy->changed = VK_UI_TextureFilterChanged;
-    r_texture_filter->changed = VK_UI_TextureFilterChanged;
+    R_CvarSync_Register(r_texture_filter, vk_gl_texturemode_legacy,
+                        VK_UI_TextureFilterChanged);
 }
 
 static void VK_UI_UnregisterTextureFilterCvars(void)
 {
-    if (vk_gl_texturemode_legacy &&
-        vk_gl_texturemode_legacy->changed == VK_UI_TextureFilterChanged) {
-        vk_gl_texturemode_legacy->changed = NULL;
-    }
-    if (r_texture_filter &&
-        r_texture_filter->changed == VK_UI_TextureFilterChanged) {
-        r_texture_filter->changed = NULL;
-    }
-
+    R_CvarSync_Unregister(r_texture_filter, vk_gl_texturemode_legacy);
     vk_gl_texturemode_legacy = NULL;
     r_texture_filter = NULL;
-    vk_texture_filter_syncing = false;
-}
-
-static void VK_UI_TextureSaturationChanged(cvar_t *self)
-{
-    if (vk_texture_saturation_syncing || !self) {
-        return;
-    }
-
-    vk_texture_saturation_syncing = true;
-    if (self == r_texture_saturation && vk_gl_saturation_legacy) {
-        Cvar_SetByVar(vk_gl_saturation_legacy, self->string, FROM_CODE);
-    } else if (self == vk_gl_saturation_legacy && r_texture_saturation) {
-        Cvar_SetByVar(r_texture_saturation, self->string, FROM_CODE);
-    }
-    vk_texture_saturation_syncing = false;
 }
 
 static void VK_UI_RegisterTextureSaturationCvars(void)
@@ -1943,33 +1878,14 @@ static void VK_UI_RegisterTextureSaturationCvars(void)
                                     vk_gl_saturation_legacy->string,
                                     CVAR_ARCHIVE | CVAR_FILES);
 
-    if (!(r_texture_saturation->flags & CVAR_MODIFIED) &&
-        (vk_gl_saturation_legacy->flags & CVAR_MODIFIED)) {
-        Cvar_SetByVar(r_texture_saturation,
-                      vk_gl_saturation_legacy->string, FROM_CODE);
-    } else {
-        Cvar_SetByVar(vk_gl_saturation_legacy,
-                      r_texture_saturation->string, FROM_CODE);
-    }
-
-    vk_gl_saturation_legacy->changed = VK_UI_TextureSaturationChanged;
-    r_texture_saturation->changed = VK_UI_TextureSaturationChanged;
+    R_CvarSync_Register(r_texture_saturation, vk_gl_saturation_legacy, NULL);
 }
 
 static void VK_UI_UnregisterTextureSaturationCvars(void)
 {
-    if (vk_gl_saturation_legacy &&
-        vk_gl_saturation_legacy->changed == VK_UI_TextureSaturationChanged) {
-        vk_gl_saturation_legacy->changed = NULL;
-    }
-    if (r_texture_saturation &&
-        r_texture_saturation->changed == VK_UI_TextureSaturationChanged) {
-        r_texture_saturation->changed = NULL;
-    }
-
+    R_CvarSync_Unregister(r_texture_saturation, vk_gl_saturation_legacy);
     vk_gl_saturation_legacy = NULL;
     r_texture_saturation = NULL;
-    vk_texture_saturation_syncing = false;
 }
 
 static void VK_UI_UpdateHardwareGamma(void)
@@ -1986,18 +1902,8 @@ static void VK_UI_UpdateHardwareGamma(void)
 
 static void VK_UI_GammaChanged(cvar_t *self)
 {
-    if (vk_gamma_syncing || !self) {
-        return;
-    }
-
-    vk_gamma_syncing = true;
-    if (self == vk_r_gamma && vk_vid_gamma_legacy) {
-        Cvar_SetByVar(vk_vid_gamma_legacy, self->string, FROM_CODE);
-    } else if (self == vk_vid_gamma_legacy && vk_r_gamma) {
-        Cvar_SetByVar(vk_r_gamma, self->string, FROM_CODE);
-    }
+    (void)self;
     VK_UI_UpdateHardwareGamma();
-    vk_gamma_syncing = false;
 }
 
 static void VK_UI_RegisterGammaCvars(void)
@@ -2011,31 +1917,15 @@ static void VK_UI_RegisterGammaCvars(void)
     vk_r_gamma->flags &= ~CVAR_FILES;
     vk_vid_gamma_legacy->flags &= ~CVAR_FILES;
 
-    if (!(vk_r_gamma->flags & CVAR_MODIFIED) &&
-        (vk_vid_gamma_legacy->flags & CVAR_MODIFIED)) {
-        Cvar_SetByVar(vk_r_gamma, vk_vid_gamma_legacy->string, FROM_CODE);
-    } else {
-        Cvar_SetByVar(vk_vid_gamma_legacy, vk_r_gamma->string, FROM_CODE);
-    }
-
-    vk_r_gamma->changed = VK_UI_GammaChanged;
-    vk_vid_gamma_legacy->changed = VK_UI_GammaChanged;
+    R_CvarSync_Register(vk_r_gamma, vk_vid_gamma_legacy, VK_UI_GammaChanged);
     VK_UI_UpdateHardwareGamma();
 }
 
 static void VK_UI_UnregisterGammaCvars(void)
 {
-    if (vk_r_gamma && vk_r_gamma->changed == VK_UI_GammaChanged) {
-        vk_r_gamma->changed = NULL;
-    }
-    if (vk_vid_gamma_legacy &&
-        vk_vid_gamma_legacy->changed == VK_UI_GammaChanged) {
-        vk_vid_gamma_legacy->changed = NULL;
-    }
-
+    R_CvarSync_Unregister(vk_r_gamma, vk_vid_gamma_legacy);
     vk_r_gamma = NULL;
     vk_vid_gamma_legacy = NULL;
-    vk_gamma_syncing = false;
 }
 
 static void VK_UI_TransitionImageMipRange(
@@ -2207,8 +2097,9 @@ static bool VK_UI_RecordUploadImageCommands(VkCommandBuffer cmd,
 
 static bool VK_UI_UploadImageData(vk_ui_image_t *image, int width, int height,
                                   const byte *rgba, VkImageLayout old_layout) {
+  const size_t bpp = VK_UI_ImageBytesPerPixel(image);
   size_t pixel_size;
-  if (!VK_UI_TextureByteSize(width, height, 4, &pixel_size)) {
+  if (!VK_UI_TextureByteSize(width, height, bpp, &pixel_size)) {
     Com_SetLastError("Vulkan UI: image upload size overflow");
     return false;
   }
@@ -2292,8 +2183,9 @@ static bool VK_UI_UploadImageDataSubRect(vk_ui_image_t *image, int x, int y,
                                          int width, int height,
                                          const byte *rgba, VkImageLayout old_layout)
 {
+    const size_t bpp = VK_UI_ImageBytesPerPixel(image);
     size_t pixel_size;
-    if (!VK_UI_TextureByteSize(width, height, 4, &pixel_size)) {
+    if (!VK_UI_TextureByteSize(width, height, bpp, &pixel_size)) {
         Com_SetLastError("Vulkan UI: image upload size overflow");
         return false;
     }
@@ -2474,10 +2366,11 @@ static bool VK_UI_QueueImageSubRectUpload(vk_ui_image_t *image, int x, int y,
         return false;
     }
 
+    const size_t bpp = VK_UI_ImageBytesPerPixel(image);
     size_t pixel_size = 0;
     size_t row_bytes = 0;
-    if (!VK_UI_TextureByteSize(width, height, 4, &pixel_size) ||
-        !VK_UI_TextureByteSize(width, 1, 4, &row_bytes)) {
+    if (!VK_UI_TextureByteSize(width, height, bpp, &pixel_size) ||
+        !VK_UI_TextureByteSize(width, 1, bpp, &row_bytes)) {
         Com_SetLastError("Vulkan UI: image upload size overflow");
         return false;
     }
@@ -2507,7 +2400,7 @@ static bool VK_UI_QueueImageSubRectUpload(vk_ui_image_t *image, int x, int y,
     } else {
         for (int row = 0; row < height; ++row) {
             const byte *src_row = rgba +
-                (((size_t)(y + row) * (size_t)src_stride_pixels + (size_t)x) * 4u);
+                (((size_t)(y + row) * (size_t)src_stride_pixels + (size_t)x) * bpp);
             memcpy(dst + (size_t)row * row_bytes, src_row, row_bytes);
         }
     }
@@ -4774,6 +4667,13 @@ qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *
     const char *resolved_name = name ? name : "**raw**";
     vk_ui_image_t *existing = VK_UI_FindImageByName(resolved_name, type);
     if (existing) {
+        if (VK_UI_ImageFormat(existing) != VK_FORMAT_R8G8B8A8_UNORM) {
+            VK_Debug_RecordWaitIdle(true);
+            vkDeviceWaitIdle(vk_ui.ctx->device);
+            VK_UI_DestroyImageResources(existing);
+            existing->format = VK_FORMAT_R8G8B8A8_UNORM;
+            existing->bytes_per_pixel = 4u;
+        }
         if (!VK_UI_SetImagePixels(existing, width, height, pic)) {
             return 0;
         }
@@ -4790,6 +4690,63 @@ qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *
     }
 
     return VK_UI_CreateImage(resolved_name, type, flags, width, height, pic);
+}
+
+qhandle_t VK_UI_RegisterRawImageRGBA16F(const char *name, int width, int height,
+                                        const uint16_t *pic_rgba16f,
+                                        imagetype_t type, imageflags_t flags)
+{
+    if (!vk_ui.initialized || width <= 0 || height <= 0 || !pic_rgba16f) {
+        return 0;
+    }
+
+    VK_UI_EnsureDefaultImages();
+
+    const char *resolved_name = name ? name : "**raw_hdr**";
+    vk_ui_image_t *existing = VK_UI_FindImageByName(resolved_name, type);
+    if (existing) {
+        if (VK_UI_ImageFormat(existing) != VK_FORMAT_R16G16B16A16_SFLOAT) {
+            VK_Debug_RecordWaitIdle(true);
+            vkDeviceWaitIdle(vk_ui.ctx->device);
+            VK_UI_DestroyImageResources(existing);
+            existing->format = VK_FORMAT_R16G16B16A16_SFLOAT;
+            existing->bytes_per_pixel = 8u;
+        }
+        if (!VK_UI_SetImagePixels(existing, width, height, (const byte *)pic_rgba16f)) {
+            return 0;
+        }
+        existing->flags = flags | IF_OPAQUE;
+        existing->transparent = false;
+        return (qhandle_t)(existing - vk_ui.images);
+    }
+
+    qhandle_t handle = 0;
+    vk_ui_image_t *image = VK_UI_AllocImageSlot(&handle);
+    if (!image) {
+        return 0;
+    }
+
+    memset(image, 0, sizeof(*image));
+    image->in_use = true;
+    image->type = type;
+    image->flags = flags | IF_OPAQUE;
+    image->width = width;
+    image->height = height;
+    image->logical_width = width;
+    image->logical_height = height;
+    image->format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    image->bytes_per_pixel = 8u;
+    image->transparent = false;
+    Q_strlcpy(image->name, resolved_name, sizeof(image->name));
+
+    if (!VK_UI_SetImagePixels(image, width, height, (const byte *)pic_rgba16f)) {
+        VK_UI_DestroyImageResources(image);
+        memset(image, 0, sizeof(*image));
+        return 0;
+    }
+
+    VK_UI_NameTableInsert(handle);
+    return handle;
 }
 
 void VK_UI_AttachGlowmapPath(qhandle_t base_handle, const char *glow_path)
@@ -5098,10 +5055,11 @@ bool VK_UI_UpdateImageRGBASubRectRows(qhandle_t handle, int x, int y,
     return true;
   }
 
+  const size_t bpp = VK_UI_ImageBytesPerPixel(image);
   size_t bytes = 0;
   size_t row_bytes = 0;
-  if (!VK_UI_TextureByteSize(width, height, 4, &bytes) ||
-      !VK_UI_TextureByteSize(width, 1, 4, &row_bytes)) {
+  if (!VK_UI_TextureByteSize(width, height, bpp, &bytes) ||
+      !VK_UI_TextureByteSize(width, 1, bpp, &row_bytes)) {
     Com_SetLastError("Vulkan UI: sub-rect upload size overflow");
     return false;
   }
@@ -5113,7 +5071,7 @@ bool VK_UI_UpdateImageRGBASubRectRows(qhandle_t handle, int x, int y,
   }
   for (int row = 0; row < height; ++row) {
     const byte *src = atlas_rgba +
-        (((size_t)(y + row) * (size_t)atlas_stride_pixels + (size_t)x) * 4u);
+        (((size_t)(y + row) * (size_t)atlas_stride_pixels + (size_t)x) * bpp);
     memcpy(rect_rgba + (size_t)row * row_bytes, src, row_bytes);
   }
 

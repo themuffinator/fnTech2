@@ -1382,7 +1382,7 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
   }
 
   if (bits & (GLS_POSTFX | GLS_BLOOM_PREFILTER | GLS_BLOOM_SHOW |
-              GLS_EXPOSURE_UPDATE)) {
+              GLS_EXPOSURE_UPDATE | GLS_LUMA_DOWNSAMPLE)) {
     GLSL(
         vec3 postfx_sanitize(vec3 c) {
           bvec3 bad = bvec3(isnan(c.r) || isinf(c.r),
@@ -1395,6 +1395,39 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
         } vec3 postfx_saturate(vec3 color, float saturation) {
           float luma = postfx_luma(color);
           return mix(vec3(luma), color, saturation);
+        } vec3 postfx_srgb_to_linear_iec(vec3 s) {
+          s = max(s, vec3(0.0));
+          bvec3 lo = lessThanEqual(s, vec3(0.04045));
+          vec3 lin_lo = s / 12.92;
+          vec3 lin_hi = pow((s + vec3(0.055)) / 1.055, vec3(2.4));
+          return mix(lin_hi, lin_lo, lo);
+        } vec3 postfx_linear_to_srgb_iec(vec3 l) {
+          l = max(l, vec3(0.0));
+          bvec3 lo = lessThanEqual(l, vec3(0.0031308));
+          vec3 srgb_lo = l * 12.92;
+          vec3 srgb_hi = 1.055 * pow(max(l, vec3(1e-12)), vec3(1.0 / 2.4)) -
+                         vec3(0.055);
+          return mix(srgb_hi, srgb_lo, lo);
+        } vec3 postfx_scene_to_linear(vec3 c, float hdr_gamma) {
+          c = max(c, vec3(0.0));
+          if (hdr_gamma <= 1.0001)
+            return c;
+          if (abs(hdr_gamma - 2.2) < 0.005)
+            return min(postfx_srgb_to_linear_iec(c), vec3(65000.0));
+          return min(mix(vec3(0.0),
+                         pow(max(c, vec3(1e-12)), vec3(hdr_gamma)),
+                         greaterThan(c, vec3(0.0))),
+                     vec3(65000.0));
+        } vec3 postfx_linear_to_display(vec3 c, float hdr_gamma,
+                                        float inv_hdr_gamma) {
+          c = clamp(c, 0.0, 1.0);
+          if (hdr_gamma <= 1.0001)
+            return c;
+          if (abs(hdr_gamma - 2.2) < 0.005)
+            return clamp(postfx_linear_to_srgb_iec(c), 0.0, 1.0);
+          return mix(vec3(0.0),
+                     pow(max(c, vec3(1e-12)), vec3(inv_hdr_gamma)),
+                     greaterThan(c, vec3(0.0)));
         })
   }
 
@@ -1402,12 +1435,7 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
     GLSL(
         vec3 bloom_to_linear(vec3 c, float hdr_gamma) {
           c = postfx_sanitize(c);
-          if (hdr_gamma > 1.0)
-            c = min(mix(vec3(0.0),
-                        pow(max(c, vec3(1e-12)), vec3(hdr_gamma)),
-                        greaterThan(c, vec3(0.0))),
-                    vec3(65000.0));
-          return c;
+          return postfx_scene_to_linear(c, hdr_gamma);
         } vec3 bloom_clamp_firefly(vec3 c, float firefly) {
           if (firefly > 0.0) {
             float br = max(c.r, max(c.g, c.b));
@@ -1460,8 +1488,7 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
           v = 15.5 * v4 * v2 - 40.14 * v4 * v + 31.96 * v4 -
               6.868 * v2 * v + 0.4298 * v2 + 0.1191 * v - 0.00232;
           v = clamp(agx_outset * v, 0.0, 1.0);
-          return mix(vec3(0.0), pow(max(v, vec3(1e-12)), vec3(2.2)),
-                     greaterThan(v, vec3(0.0)));
+          return postfx_srgb_to_linear_iec(v);
         } vec3 postfx_tonemap_pbr_neutral(vec3 color) {
           color = max(color, vec3(0.0));
           const float start_compression = 0.76;
@@ -1541,10 +1568,7 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
     }
     GLSL(
           if (u_postfx_hdr.w > 0.5) {
-            if (u_postfx_hdr.z > 1.0) {
-              postfx_color =
-                  pow(max(postfx_color, vec3(1e-12)), vec3(u_postfx_hdr.z));
-            })
+            postfx_color = postfx_scene_to_linear(postfx_color, u_postfx_hdr.z);)
     if (bits & GLS_BLOOM_OUTPUT) {
       GLSL(
             postfx_color =
@@ -1555,10 +1579,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
             postfx_color = max(postfx_color * postfx_exposure_value(), vec3(0.0));
             postfx_color = postfx_tonemap_apply(postfx_color, u_postfx_hdr2.x,
                                                 u_postfx_hdr.y, u_postfx_hdr2.y);
-            if (u_postfx_hdr.z > 1.0) {
-              postfx_color =
-                  pow(max(postfx_color, vec3(1e-12)), vec3(u_postfx_tint.w));
-            }
+            postfx_color = postfx_linear_to_display(postfx_color, u_postfx_hdr.z,
+                                                    u_postfx_tint.w);
           })
     if (bits & GLS_BLOOM_OUTPUT) {
       GLSL(else {
@@ -1616,20 +1638,40 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
         })
   }
 
+  if (bits & GLS_LUMA_DOWNSAMPLE) {
+    GLSF("void main() {\n");
+    GLSL(vec2 cell = floor(gl_FragCoord.xy) / 16.0;
+         float luma_lo = max(u_postfx_auto.y * 0.25, 1e-4);
+         float luma_hi = max(u_postfx_auto.z * 4.0, 1.0);
+         float log_sum = 0.0;
+         for (int sy = 0; sy < 4; ++sy) {
+           for (int sx = 0; sx < 4; ++sx) {
+             vec2 uv = cell + (vec2(float(sx), float(sy)) + vec2(0.5)) / 64.0;
+             vec3 s = postfx_sanitize(textureLod(u_texture, uv, 0.0).rgb);
+             s = postfx_scene_to_linear(s, u_postfx_hdr.z);
+             float l = clamp(postfx_luma(s), luma_lo, luma_hi);
+             log_sum += log(l);
+           }
+         }
+         float avg_log = log_sum * 0.0625 + 10.0;
+         o_color = vec4(avg_log, avg_log, avg_log, 1.0);)
+    GLSF("}\n");
+    return;
+  }
+
   if (bits & GLS_EXPOSURE_UPDATE) {
     GLSF("void main() {\n");
-    GLSL(ivec2 tex_size = textureSize(u_texture, 0);
-         float max_dim = float(max(tex_size.x, tex_size.y));
-         float max_mip = max(floor(log2(max_dim)), 0.0);
-         vec3 scene =
-             postfx_sanitize(textureLod(u_texture, vec2(0.5), max_mip).rgb);
-         if (u_postfx_hdr.z > 1.0) {
-           scene = min(mix(vec3(0.0),
-                           pow(max(scene, vec3(1e-12)), vec3(u_postfx_hdr.z)),
-                           greaterThan(scene, vec3(0.0))),
-                       vec3(65000.0));
+    GLSL(float log_sum = 0.0;
+         for (int y = 0; y < 8; ++y) {
+           for (int x = 0; x < 8; ++x) {
+             vec2 uv = (vec2(float(x), float(y)) * 2.0 + vec2(1.0)) / 16.0;
+             log_sum += textureLod(u_texture, uv, 0.0).r;
+           }
          }
-         float luma = postfx_luma(scene);
+         float avg_log = (log_sum / 64.0) - 10.0;
+         float luma = (isnan(avg_log) || isinf(avg_log))
+                          ? u_postfx_auto.y
+                          : exp(avg_log);
          luma = clamp(luma, u_postfx_auto.y, u_postfx_auto.z);
          float target =
              clamp((0.18 * u_postfx_hdr.x) / max(luma, 1e-4), 0.05, 16.0);
@@ -1873,12 +1915,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
             bloom_vis = max(bloom_vis * postfx_exposure_value(), vec3(0.0));
             bloom_vis = postfx_tonemap_apply(bloom_vis, u_postfx_hdr2.x,
                                              u_postfx_hdr.y, u_postfx_hdr2.y);
-            if (u_postfx_hdr.z > 1.0) {
-              bloom_vis = mix(vec3(0.0),
-                              pow(max(bloom_vis, vec3(1e-12)),
-                                  vec3(u_postfx_tint.w)),
-                              greaterThan(bloom_vis, vec3(0.0)));
-            }
+            bloom_vis = postfx_linear_to_display(bloom_vis, u_postfx_hdr.z,
+                                                 u_postfx_tint.w);
           }
           bloom_vis = postfx_apply_display_gamma(bloom_vis, u_postfx_hdr2.z);
           vec4 diffuse = vec4(bloom_vis, 1.0);)
@@ -2358,6 +2396,7 @@ fail:
 static glStateBits_t shader_normalize_bits(glStateBits_t key) {
   if ((key & GLS_DYNAMIC_LIGHTS) &&
       (((key & (GLS_SKY_MASK | GLS_POSTFX | GLS_EXPOSURE_UPDATE |
+                GLS_LUMA_DOWNSAMPLE |
                 GLS_DOF_MASK | GLS_BLUR_MASK | GLS_BLOOM_OUTPUT |
                 GLS_BLOOM_PREFILTER | GLS_BLOOM_DOWNSAMPLE |
                 GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW | GLS_CRT)) != 0) ||

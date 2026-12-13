@@ -120,6 +120,7 @@ typedef struct {
     VkDescriptorSet dof_ping_descriptor_set;
     VkDescriptorSet dof_pong_descriptor_set;
     VkDescriptorSet dof_composite_descriptor_set;
+    VkDescriptorSet auto_exposure_scene_descriptor_set;
     VkDescriptorSet auto_exposure_descriptor_sets[2];
     bool descriptor_lut_active;
     bool descriptor_bloom_active;
@@ -290,6 +291,7 @@ typedef struct {
     uint32_t dof_height;
     uint32_t dof_scene_width;
     uint32_t dof_scene_height;
+    vk_postprocess_bloom_image_t auto_exposure_luma;
     vk_postprocess_bloom_image_t auto_exposure[2];
     uint32_t auto_exposure_index;
     bool auto_exposure_valid;
@@ -332,8 +334,7 @@ static VkImageView VK_PostProcess_CurrentSceneView(void)
     vk_frame_context_t *frame =
         &vk_postprocess.ctx->frames[vk_postprocess.ctx->current_frame];
     if (frame->linear_scene_view &&
-        vk_postprocess.ctx->direct_scene_sample_active &&
-        !vk_postprocess.hdr_auto_active) {
+        vk_postprocess.ctx->direct_scene_sample_active) {
         return frame->linear_scene_view;
     }
     return frame->linear_scene_copy_view
@@ -715,6 +716,7 @@ static void VK_PostProcess_DestroyExternalDescriptors(
     VK_UI_DestroyExternalImageDescriptor(&frame->dof_ping_descriptor_set);
     VK_UI_DestroyExternalImageDescriptor(&frame->dof_pong_descriptor_set);
     VK_UI_DestroyExternalImageDescriptor(&frame->dof_composite_descriptor_set);
+    VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_scene_descriptor_set);
     VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_descriptor_sets[0]);
     VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_descriptor_sets[1]);
     frame->descriptor_lut_active = false;
@@ -967,22 +969,33 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
     }
 
     if (vk_postprocess.hdr_auto_active) {
-        if (!vk_postprocess.auto_exposure[0].view ||
+        if (!vk_postprocess.auto_exposure_luma.view ||
+            !vk_postprocess.auto_exposure[0].view ||
             !vk_postprocess.auto_exposure[1].view) {
             Com_WPrintf("Vulkan HDR auto exposure resources are unavailable\n");
             vk_postprocess.hdr_auto_active = false;
         } else {
+            frame->auto_exposure_scene_descriptor_set =
+                VK_UI_CreateExternalImageTripleDescriptor(
+                    scene_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    vk_postprocess.auto_exposure[0].view,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    scene_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             for (uint32_t i = 0; i < 2; ++i) {
                 frame->auto_exposure_descriptor_sets[i] =
                     VK_UI_CreateExternalImageTripleDescriptor(
-                        scene_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        vk_postprocess.auto_exposure_luma.view,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                         vk_postprocess.auto_exposure[i].view,
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                        scene_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                        vk_postprocess.auto_exposure_luma.view,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             }
-            if (!frame->auto_exposure_descriptor_sets[0] ||
+            if (!frame->auto_exposure_scene_descriptor_set ||
+                !frame->auto_exposure_descriptor_sets[0] ||
                 !frame->auto_exposure_descriptor_sets[1]) {
                 Com_WPrintf("Vulkan HDR auto exposure descriptor could not be allocated\n");
+                VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_scene_descriptor_set);
                 VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_descriptor_sets[0]);
                 VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_descriptor_sets[1]);
                 vk_postprocess.hdr_auto_active = false;
@@ -1076,6 +1089,7 @@ static void VK_PostProcess_DestroyBloomImages(void)
 
 static void VK_PostProcess_DestroyAutoExposureImages(void)
 {
+    VK_PostProcess_DestroyBloomImage(&vk_postprocess.auto_exposure_luma);
     VK_PostProcess_DestroyBloomImage(&vk_postprocess.auto_exposure[0]);
     VK_PostProcess_DestroyBloomImage(&vk_postprocess.auto_exposure[1]);
     vk_postprocess.auto_exposure_index = 0;
@@ -1338,16 +1352,20 @@ static bool VK_PostProcess_EnsureBloomScratch(void)
 static bool VK_PostProcess_CreateAutoExposureImages(void)
 {
     vk_context_t *ctx = vk_postprocess.ctx;
-    if (!ctx || !ctx->device || ctx->linear_scene_mip_levels <= 1 ||
+    if (!ctx || !ctx->device || !ctx->scene_is_float ||
         !vk_postprocess.working_render_pass) {
         return false;
     }
     const VkFormat working_format = VK_PostProcess_WorkingFormat();
     VK_PostProcess_DestroyAutoExposureImages();
-    // Use one shared ping-pong exposure history across frames-in-flight so
-    // consecutive frames build a single coherent temporal exposure curve
-    // instead of oscillating across independent per-slot chains.
+    // 16x16 linear log-luminance reduction buffer + shared 1x1 ping-pong
+    // exposure history across frames-in-flight so consecutive frames build a
+    // single coherent temporal exposure curve without full-res mipmaps.
     if (!VK_PostProcess_CreateTargetImage(
+            16, 16, 1, working_format,
+            vk_postprocess.working_render_pass,
+            &vk_postprocess.auto_exposure_luma) ||
+        !VK_PostProcess_CreateTargetImage(
             1, 1, 1, working_format,
             vk_postprocess.working_render_pass,
             &vk_postprocess.auto_exposure[0]) ||
@@ -1605,8 +1623,9 @@ bool VK_PostProcess_Init(vk_context_t *ctx)
         Cvar_Get("vk_hdr_white", "4.0", CVAR_ARCHIVE);
     vk_postprocess.hdr_gamma =
         Cvar_Get("vk_hdr_gamma", "2.2", CVAR_ARCHIVE);
-    // The mip chain and temporal images are allocated only when this is
-    // enabled, so changing it deliberately takes the normal renderer restart.
+    // The 16x16 log-luminance reduction and temporal exposure images are
+    // allocated only when this is enabled, so changing it deliberately takes
+    // the normal renderer restart.
     vk_postprocess.hdr_auto =
         Cvar_Get("vk_hdr_auto_exposure", "0", CVAR_ARCHIVE | CVAR_REFRESH);
     vk_postprocess.hdr_auto_min =
@@ -2246,7 +2265,7 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
     if (!vk_postprocess.descriptor_generation) {
         vk_postprocess.descriptor_generation = 1;
     }
-    if (ctx->frames[0].linear_scene_copy_image && vk_postprocess.hdr_auto &&
+    if (ctx->scene_is_float && vk_postprocess.hdr_auto &&
         vk_postprocess.hdr_auto->integer &&
         !VK_PostProcess_CreateAutoExposureImages()) {
         Com_WPrintf("Vulkan HDR auto exposure resources are unavailable; "
@@ -2425,8 +2444,9 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     vk_postprocess.hdr_precomputed_controls[3] = hdr_white;
     vk_postprocess.hdr_auto_active = vk_postprocess.hdr_active &&
         vk_postprocess.hdr_auto && vk_postprocess.hdr_auto->integer != 0 &&
-        vk_postprocess.ctx && vk_postprocess.ctx->linear_scene_mip_levels > 1 &&
+        vk_postprocess.ctx && vk_postprocess.ctx->scene_is_float &&
         vk_postprocess.auto_exposure_pipeline &&
+        vk_postprocess.auto_exposure_luma.image &&
         vk_postprocess.auto_exposure[0].image &&
         vk_postprocess.auto_exposure[1].image;
     const float hdr_auto_min = Cvar_ClampValue(vk_postprocess.hdr_auto_min,
@@ -3073,10 +3093,12 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
     vk_postprocess_frame_resources_t *frame =
         VK_PostProcess_CurrentFrameResources();
     if (!vk_postprocess.hdr_auto_active || !cmd || !frame ||
+        !frame->auto_exposure_scene_descriptor_set ||
         !frame->auto_exposure_descriptor_sets[0] ||
         !frame->auto_exposure_descriptor_sets[1] ||
         !frame->blur_kernel_descriptor_set ||
         !frame->auto_exposure_kernel_descriptor_set ||
+        !vk_postprocess.auto_exposure_luma.framebuffer ||
         !vk_postprocess.auto_exposure_pipeline ||
         !vk_postprocess.auto_exposure_sampler) {
         return;
@@ -3110,6 +3132,7 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
     }
 
     const uint32_t target_index = 1 - vk_postprocess.auto_exposure_index;
+    vk_postprocess_bloom_image_t *luma = &vk_postprocess.auto_exposure_luma;
     vk_postprocess_bloom_image_t *previous =
         &vk_postprocess.auto_exposure[vk_postprocess.auto_exposure_index];
     vk_postprocess_bloom_image_t *target =
@@ -3129,6 +3152,50 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
     };
     vkUpdateDescriptorSets(vk_postprocess.ctx->device, 1, &previous_write,
                            0, NULL);
+
+    // Pass 1: 16x16 linear-light log-luminance reduction directly from mip 0.
+    VK_PostProcess_ImageBarrier(
+        cmd, luma->image,
+        luma->initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                          : VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        luma->initialized ? VK_ACCESS_SHADER_READ_BIT : 0,
+        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        luma->initialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                          : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+
+    VkViewport luma_viewport = { .width = 16.0f, .height = 16.0f,
+                                 .minDepth = 0.0f, .maxDepth = 1.0f };
+    VkRect2D luma_scissor = { .extent = { 16, 16 } };
+    VkRenderPassBeginInfo luma_render_info = {
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+        .renderPass = vk_postprocess.working_render_pass,
+        .framebuffer = luma->framebuffer,
+        .renderArea = { .extent = { 16, 16 } },
+    };
+    vkCmdBeginRenderPass(cmd, &luma_render_info, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                      vk_postprocess.auto_exposure_pipeline);
+    vkCmdSetViewport(cmd, 0, 1, &luma_viewport);
+    vkCmdSetScissor(cmd, 0, 1, &luma_scissor);
+    VkDescriptorSet luma_descriptor_sets[] = {
+        frame->auto_exposure_scene_descriptor_set,
+        frame->auto_exposure_kernel_descriptor_set,
+    };
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            vk_postprocess.pipeline_layout, 0,
+                            q_countof(luma_descriptor_sets),
+                            luma_descriptor_sets, 0, NULL);
+    vk_postprocess_push_t push = vk_postprocess.push;
+    push.bloom_final[3] = -3.0f;
+    vkCmdPushConstants(cmd, vk_postprocess.pipeline_layout,
+                       VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRenderPass(cmd);
+    luma->initialized = true;
+
+    // Pass 2: 1x1 temporal adaptation averaging the 16x16 linear log-luma map.
     VK_PostProcess_ImageBarrier(
         cmd, target->image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -3160,7 +3227,6 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
                             vk_postprocess.pipeline_layout, 0,
                             q_countof(descriptor_sets), descriptor_sets,
                             0, NULL);
-    vk_postprocess_push_t push = vk_postprocess.push;
     push.bloom_final[3] = -1.0f;
     vkCmdPushConstants(cmd, vk_postprocess.pipeline_layout,
                        VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
@@ -3187,7 +3253,7 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
     vkUpdateDescriptorSets(vk_postprocess.ctx->device, 1, &write, 0, NULL);
     vk_postprocess.auto_exposure_index = target_index;
     vk_postprocess.auto_exposure_valid = true;
-    VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_POSTPROCESS, 3, 0);
+    VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_POSTPROCESS, 6, 0);
 }
 
 static void VK_PostProcess_RecordDofPass(
@@ -3356,7 +3422,7 @@ bool VK_PostProcess_RequiresSceneCopy(void)
         return false;
     }
     if (vk_postprocess.ctx && vk_postprocess.ctx->direct_scene_sample_active) {
-        return VK_PostProcess_UsesAutoExposure();
+        return false;
     }
     return VK_PostProcess_UsesAutoExposure() || vk_postprocess.bloom_active ||
         vk_postprocess.dof_active || vk_postprocess.lut_active;
@@ -3388,9 +3454,10 @@ void VK_PostProcess_RecordFinal(VkCommandBuffer cmd, const VkExtent2D *extent,
         VK_PostProcess_CurrentFrameResources();
     VkDescriptorSet descriptor_set = frame && frame->final_scene_descriptor_set
         ? frame->final_scene_descriptor_set : scene_descriptor_set;
-    VkDescriptorSet kernel_descriptor_set = frame && direct_linear_scene
-        ? frame->direct_scene_kernel_descriptor_set
-        : (frame ? frame->blur_kernel_descriptor_set : VK_NULL_HANDLE);
+    VkDescriptorSet kernel_descriptor_set =
+        frame && direct_linear_scene && !vk_postprocess.hdr_auto_active
+            ? frame->direct_scene_kernel_descriptor_set
+            : (frame ? frame->blur_kernel_descriptor_set : VK_NULL_HANDLE);
     if (!VK_PostProcess_UsesCompositePass() || !cmd || !extent ||
         !descriptor_set || !frame || !kernel_descriptor_set) {
         return;

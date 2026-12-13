@@ -47,6 +47,47 @@ float calc_luma(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
+vec3 srgb_to_linear_iec(vec3 s) {
+    s = max(s, vec3(0.0));
+    bvec3 lo = lessThanEqual(s, vec3(0.04045));
+    vec3 lin_lo = s / 12.92;
+    vec3 lin_hi = pow((s + vec3(0.055)) / 1.055, vec3(2.4));
+    return mix(lin_hi, lin_lo, lo);
+}
+
+vec3 linear_to_srgb_iec(vec3 l) {
+    l = max(l, vec3(0.0));
+    bvec3 lo = lessThanEqual(l, vec3(0.0031308));
+    vec3 srgb_lo = l * 12.92;
+    vec3 srgb_hi = 1.055 * pow(max(l, vec3(1e-12)), vec3(1.0 / 2.4)) - vec3(0.055);
+    return mix(srgb_hi, srgb_lo, lo);
+}
+
+vec3 scene_to_linear(vec3 c, float hdr_gamma) {
+    c = max(c, vec3(0.0));
+    if (hdr_gamma <= 1.0001) {
+        return c;
+    }
+    if (abs(hdr_gamma - 2.2) < 0.005) {
+        return min(srgb_to_linear_iec(c), vec3(65000.0));
+    }
+    return min(mix(vec3(0.0), pow(max(c, vec3(1e-12)), vec3(hdr_gamma)),
+                   greaterThan(c, vec3(0.0))),
+               vec3(65000.0));
+}
+
+vec3 linear_to_display(vec3 c, float hdr_gamma, float inv_hdr_gamma) {
+    c = clamp(c, 0.0, 1.0);
+    if (hdr_gamma <= 1.0001) {
+        return c;
+    }
+    if (abs(hdr_gamma - 2.2) < 0.005) {
+        return clamp(linear_to_srgb_iec(c), 0.0, 1.0);
+    }
+    return mix(vec3(0.0), pow(max(c, vec3(1e-12)), vec3(inv_hdr_gamma)),
+               greaterThan(c, vec3(0.0)));
+}
+
 vec3 tonemap_aces(vec3 x, float inv_white) {
     x = max(x, vec3(0.0));
     const float a = 2.51;
@@ -77,8 +118,7 @@ vec3 tonemap_agx(vec3 x) {
     v = 15.5 * v4 * v2 - 40.14 * v4 * v + 31.96 * v4 -
         6.868 * v2 * v + 0.4298 * v2 + 0.1191 * v - 0.00232;
     v = clamp(agx_outset * v, 0.0, 1.0);
-    return mix(vec3(0.0), pow(max(v, vec3(1e-12)), vec3(2.2)),
-               greaterThan(v, vec3(0.0)));
+    return srgb_to_linear_iec(v);
 }
 
 vec3 tonemap_pbr_neutral(vec3 color) {
@@ -184,10 +224,7 @@ vec4 grade_sample(vec2 base_tc) {
         // hdr.y = 1 / ACES(white_point), hdr_precomputed.x = 1 / hdr_gamma,
         // hdr_precomputed.y = display_gamma, hdr_precomputed.z = tonemap mode,
         // hdr_precomputed.w = white_point.
-        if (post_controls.hdr.z > 1.0) {
-            color.rgb = pow(max(color.rgb, vec3(1e-12)),
-                            vec3(post_controls.hdr.z));
-        }
+        color.rgb = scene_to_linear(color.rgb, post_controls.hdr.z);
         if (push_data.bloom_final.w > 0.5) {
             float scene_luma = calc_luma(color.rgb);
             color.rgb = max(mix(vec3(scene_luma), color.rgb,
@@ -204,10 +241,8 @@ vec4 grade_sample(vec2 base_tc) {
         color.rgb = tonemap_apply(color.rgb, post_controls.hdr_precomputed.z,
                                   post_controls.hdr.y,
                                   post_controls.hdr_precomputed.w);
-        if (post_controls.hdr.z > 1.0) {
-            color.rgb = pow(max(color.rgb, vec3(1e-12)),
-                            vec3(post_controls.hdr_precomputed.x));
-        }
+        color.rgb = linear_to_display(color.rgb, post_controls.hdr.z,
+                                      post_controls.hdr_precomputed.x);
     } else if (push_data.bloom_final.w > 0.5) {
         float scene_luma = calc_luma(color.rgb);
         color.rgb = max(mix(vec3(scene_luma), color.rgb,
@@ -277,9 +312,30 @@ vec4 grade_sample(vec2 base_tc) {
 }
 
 void main() {
-    // A one-pixel render through this same native pipeline records temporal
-    // exposure from the float scene's final mip. Keep it before all display
-    // transforms so it measures the same linear scene OpenGL uses.
+    // Pass 1 of linear-light auto-exposure: reduce mip 0 of the scene into a
+    // 16x16 log-luminance grid (64x64 = 4096 stratified viewport samples).
+    // Each sample is linearized via scene_to_linear BEFORE log/averaging so
+    // Jensen's inequality never biases high-contrast scenes.
+    if (push_data.bloom_final.w < -2.5) {
+        vec2 cell = floor(gl_FragCoord.xy) / 16.0;
+        float luma_lo = max(post_controls.auto_exposure.y * 0.25, 1e-4);
+        float luma_hi = max(post_controls.auto_exposure.z * 4.0, 1.0);
+        float log_sum = 0.0;
+        for (int sy = 0; sy < 4; ++sy) {
+            for (int sx = 0; sx < 4; ++sx) {
+                vec2 uv = cell + (vec2(float(sx), float(sy)) + vec2(0.5)) / 64.0;
+                vec3 s = sanitize_hdr(textureLod(scene_sampler, uv, 0.0).rgb);
+                s = scene_to_linear(s, post_controls.hdr.z);
+                float l = clamp(calc_luma(s), luma_lo, luma_hi);
+                log_sum += log(l);
+            }
+        }
+        // Bias by +10.0 so the stored log-luminance stays strictly positive
+        // even on unsigned float targets (e.g. R11G11B10F).
+        float avg_log = log_sum * 0.0625 + 10.0;
+        out_color = vec4(avg_log, avg_log, avg_log, 1.0);
+        return;
+    }
     if (push_data.bloom_final.w < -1.5) {
         vec2 output_size = max(push_data.output_size, vec2(1.0));
         vec2 tc = gl_FragCoord.xy / output_size;
@@ -296,29 +352,26 @@ void main() {
             bloom_vis = tonemap_apply(bloom_vis, post_controls.hdr_precomputed.z,
                                       post_controls.hdr.y,
                                       post_controls.hdr_precomputed.w);
-            if (post_controls.hdr.z > 1.0) {
-                bloom_vis = mix(vec3(0.0),
-                                pow(max(bloom_vis, vec3(1e-12)),
-                                    vec3(post_controls.hdr_precomputed.x)),
-                                greaterThan(bloom_vis, vec3(0.0)));
-            }
+            bloom_vis = linear_to_display(bloom_vis, post_controls.hdr.z,
+                                          post_controls.hdr_precomputed.x);
         }
         bloom_vis = apply_display_gamma(bloom_vis, post_controls.hdr_precomputed.y);
         out_color = vec4(bloom_vis, 1.0);
         return;
     }
+    // Pass 2 of linear-light auto-exposure: 8x8 bilinear taps across the 16x16
+    // log-luminance target recover exact geometric-mean linear luminance.
     if (push_data.bloom_final.w < -0.5) {
-        ivec2 scene_size = textureSize(scene_sampler, 0);
-        float max_mip = max(floor(log2(float(max(scene_size.x, scene_size.y)))),
-                            0.0);
-        vec3 scene = sanitize_hdr(textureLod(scene_sampler, vec2(0.5), max_mip).rgb);
-        if (post_controls.hdr.z > 1.0) {
-            scene = min(mix(vec3(0.0),
-                            pow(max(scene, vec3(1e-12)), vec3(post_controls.hdr.z)),
-                            greaterThan(scene, vec3(0.0))),
-                        vec3(65000.0));
+        float log_sum = 0.0;
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 0; x < 8; ++x) {
+                vec2 uv = (vec2(float(x), float(y)) * 2.0 + vec2(1.0)) / 16.0;
+                log_sum += textureLod(scene_sampler, uv, 0.0).r;
+            }
         }
-        float luma = calc_luma(scene);
+        float avg_log = (log_sum / 64.0) - 10.0;
+        float luma = (isnan(avg_log) || isinf(avg_log))
+            ? post_controls.auto_exposure.y : exp(avg_log);
         luma = clamp(luma, post_controls.auto_exposure.y,
                      post_controls.auto_exposure.z);
         float target = clamp((0.18 * post_controls.hdr.x) / max(luma, 1e-4),

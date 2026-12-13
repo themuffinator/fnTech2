@@ -88,7 +88,7 @@ static const preset_cvar_entry_t k_preset_vanilla[] = {
     { "gl_texturemode",       "GL_NEAREST_MIPMAP_LINEAR" },
     { "gl_anisotropy",        "1" },
     { "r_shadowmaps",         "0" },
-    { "r_shadow_res",         "512" },
+    { "r_shadowmap_size",     "256" },
     { "r_shadow_filter",      "0" },
     { "gl_shadows",           "0" },
     { "r_clustered_lights",   "0" },
@@ -110,7 +110,7 @@ static const preset_cvar_entry_t k_preset_retro_crt[] = {
     { "gl_texturemode",       "GL_NEAREST_MIPMAP_LINEAR" },
     { "gl_anisotropy",        "1" },
     { "r_shadowmaps",         "0" },
-    { "r_shadow_res",         "512" },
+    { "r_shadowmap_size",     "256" },
     { "r_shadow_filter",      "0" },
     { "gl_shadows",           "1" },
     { "r_clustered_lights",   "0" },
@@ -158,7 +158,7 @@ static const preset_cvar_entry_t k_preset_low_power[] = {
     { "gl_texturemode",       "GL_LINEAR_MIPMAP_NEAREST" },
     { "gl_anisotropy",        "2" },
     { "r_shadowmaps",         "0" },
-    { "r_shadow_res",         "512" },
+    { "r_shadowmap_size",     "256" },
     { "r_shadow_filter",      "0" },
     { "gl_shadows",           "0" },
     { "r_clustered_lights",   "0" },
@@ -180,7 +180,7 @@ static const preset_cvar_entry_t k_preset_competitive[] = {
     { "gl_texturemode",       "GL_LINEAR_MIPMAP_LINEAR" },
     { "gl_anisotropy",        "8" },
     { "r_shadowmaps",         "0" },
-    { "r_shadow_res",         "512" },
+    { "r_shadowmap_size",     "256" },
     { "r_shadow_filter",      "0" },
     { "gl_shadows",           "0" },
     { "r_clustered_lights",   "1" },
@@ -202,7 +202,7 @@ static const preset_cvar_entry_t k_preset_balanced[] = {
     { "gl_texturemode",       "GL_LINEAR_MIPMAP_LINEAR" },
     { "gl_anisotropy",        "8" },
     { "r_shadowmaps",         "1" },
-    { "r_shadow_res",         "1024" },
+    { "r_shadowmap_size",     "512" },
     { "r_shadow_filter",      "1" },
     { "gl_shadows",           "1" },
     { "r_clustered_lights",   "1" },
@@ -224,7 +224,7 @@ static const preset_cvar_entry_t k_preset_quality[] = {
     { "gl_texturemode",       "GL_LINEAR_MIPMAP_LINEAR" },
     { "gl_anisotropy",        "16" },
     { "r_shadowmaps",         "1" },
-    { "r_shadow_res",         "2048" },
+    { "r_shadowmap_size",     "1024" },
     { "r_shadow_filter",      "2" },
     { "gl_shadows",           "1" },
     { "r_clustered_lights",   "1" },
@@ -246,7 +246,7 @@ static const preset_cvar_entry_t k_preset_ultra[] = {
     { "gl_texturemode",       "GL_LINEAR_MIPMAP_LINEAR" },
     { "gl_anisotropy",        "16" },
     { "r_shadowmaps",         "1" },
-    { "r_shadow_res",         "2048" },
+    { "r_shadowmap_size",     "1024" },
     { "r_shadow_filter",      "3" },
     { "gl_shadows",           "1" },
     { "r_clustered_lights",   "1" },
@@ -746,24 +746,36 @@ static preset_hw_caps_t engine_observe_hw(void)
 {
     preset_hw_caps_t caps;
     memset(&caps, 0, sizeof(caps));
-    caps.observation_valid = (r_config.width > 0 && r_config.height > 0);
-    caps.renderer_is_vulkan = R_IsVulkan();
+
+    r_hw_info_t info;
+    const bool has_hw = R_GetHardwareInfo(&info) && info.valid;
+
+    caps.observation_valid = has_hw && (r_config.width > 0 && r_config.height > 0);
+    caps.renderer_is_vulkan = has_hw ? info.is_vulkan : R_IsVulkan();
     caps.has_shadowmaps = R_SupportsPerPixelLighting() || caps.renderer_is_vulkan;
-    caps.has_compute_shaders = caps.renderer_is_vulkan || R_SupportsPerPixelLighting();
+    caps.has_compute_shaders = has_hw ? info.compute_supported : false;
     caps.drawable_width = r_config.width;
     caps.drawable_height = r_config.height;
 
-    if (caps.renderer_is_vulkan) {
+    if (!has_hw) {
+        caps.is_software_or_unknown = true;
+        return caps;
+    }
+
+    caps.dedicated_vram_mib = info.dedicated_vram_mib;
+    switch (info.gpu_class) {
+    case R_GPU_CLASS_DISCRETE:
         caps.is_discrete_gpu = true;
-        caps.dedicated_vram_mib = 2048;
-    } else {
-        r_opengl_config_t glc = R_GetGLConfig();
-        if (glc.major_ver >= 4 || (glc.major_ver == 3 && glc.minor_ver >= 3)) {
-            caps.is_discrete_gpu = true;
-            caps.dedicated_vram_mib = 2048;
-        } else {
-            caps.is_integrated_gpu = true;
-        }
+        break;
+    case R_GPU_CLASS_INTEGRATED:
+        caps.is_integrated_gpu = true;
+        break;
+    case R_GPU_CLASS_SOFTWARE:
+    case R_GPU_CLASS_VIRTUAL:
+    case R_GPU_CLASS_UNKNOWN:
+    default:
+        caps.is_software_or_unknown = true;
+        break;
     }
     return caps;
 }

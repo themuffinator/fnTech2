@@ -512,6 +512,134 @@ bool R_SupportsDebugLines(void)
     return (re && re->SupportsDebugLines) ? re->SupportsDebugLines() : false;
 }
 
+static bool r_stristr_ascii(const char *haystack, const char *needle)
+{
+    if (!haystack || !needle || !*needle) {
+        return false;
+    }
+
+    const size_t nlen = strlen(needle);
+    for (const char *p = haystack; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i] &&
+               Q_tolower((unsigned char)p[i]) == Q_tolower((unsigned char)needle[i])) {
+            i++;
+        }
+        if (i == nlen) {
+            return true;
+        }
+    }
+    return false;
+}
+
+r_gpu_class_t R_ClassifyGLAdapter(const char *vendor, const char *renderer)
+{
+    const char *v = vendor ? vendor : "";
+    const char *r = renderer ? renderer : "";
+
+    if (!*v && !*r) {
+        return R_GPU_CLASS_UNKNOWN;
+    }
+
+    // Software rasterizers and CPU fallbacks (check first so e.g. Mesa llvmpipe
+    // or Microsoft Basic Render Driver is never misclassified as hardware).
+    if (r_stristr_ascii(r, "llvmpipe") ||
+        r_stristr_ascii(r, "softpipe") ||
+        r_stristr_ascii(r, "swrast") ||
+        r_stristr_ascii(r, "lavapipe") ||
+        r_stristr_ascii(r, "swiftshader") ||
+        r_stristr_ascii(r, "gdi generic") ||
+        r_stristr_ascii(r, "basic render driver") ||
+        r_stristr_ascii(r, "software rasterizer") ||
+        r_stristr_ascii(r, "mesa offscreen") ||
+        r_stristr_ascii(v, "brian paul")) {
+        return R_GPU_CLASS_SOFTWARE;
+    }
+
+    // Virtual / paravirtualized adapters.
+    if (r_stristr_ascii(r, "svga3d") ||
+        r_stristr_ascii(r, "virgl") ||
+        r_stristr_ascii(r, "virtio") ||
+        r_stristr_ascii(r, "parallels") ||
+        r_stristr_ascii(r, "vmware") ||
+        r_stristr_ascii(r, "virtualbox") ||
+        r_stristr_ascii(r, "qemu") ||
+        r_stristr_ascii(v, "vmware") ||
+        r_stristr_ascii(v, "parallels")) {
+        return R_GPU_CLASS_VIRTUAL;
+    }
+
+    // Intel: Arc is discrete; HD / UHD / Iris / GMA / Graphics are integrated.
+    if (r_stristr_ascii(v, "intel") || r_stristr_ascii(r, "intel")) {
+        if (r_stristr_ascii(r, "arc")) {
+            return R_GPU_CLASS_DISCRETE;
+        }
+        return R_GPU_CLASS_INTEGRATED;
+    }
+
+    // Apple Silicon & mobile / SoC unified-memory GPUs.
+    if (r_stristr_ascii(v, "apple") ||
+        r_stristr_ascii(r, "apple m") ||
+        r_stristr_ascii(r, "apple gpu") ||
+        r_stristr_ascii(r, "mali") ||
+        r_stristr_ascii(r, "adreno") ||
+        r_stristr_ascii(r, "powervr") ||
+        r_stristr_ascii(r, "v3d") ||
+        r_stristr_ascii(r, "vc4") ||
+        r_stristr_ascii(r, "etnaviv") ||
+        r_stristr_ascii(r, "panfrost")) {
+        return R_GPU_CLASS_INTEGRATED;
+    }
+
+    // NVIDIA: Tegra is integrated SoC; GeForce / RTX / GTX / Quadro / Tesla /
+    // Titan / NVS / L40 / Ada / Ampere / Hopper are discrete.
+    if (r_stristr_ascii(v, "nvidia") || r_stristr_ascii(r, "nvidia") ||
+        r_stristr_ascii(r, "geforce") || r_stristr_ascii(r, "quadro")) {
+        if (r_stristr_ascii(r, "tegra")) {
+            return R_GPU_CLASS_INTEGRATED;
+        }
+        return R_GPU_CLASS_DISCRETE;
+    }
+
+    // AMD / ATI: APU integrated GPUs report "Radeon(TM) Graphics", "Radeon 780M",
+    // "Radeon Vega 8", "Vangogh", "Rembrandt", "Phoenix", "Cezanne", "Renoir",
+    // "Picasso", "Raven", "Kaveri", "Carrizo", "Strix", etc. Discrete cards
+    // report RX / R9 / R7 / R5 / HD / Pro / FirePro / Instinct / Fury / Radeon VII.
+    if (r_stristr_ascii(v, "amd") || r_stristr_ascii(v, "ati") ||
+        r_stristr_ascii(v, "advanced micro") ||
+        r_stristr_ascii(r, "radeon") || r_stristr_ascii(r, "amd ")) {
+        if (r_stristr_ascii(r, "radeon(tm) graphics") ||
+            r_stristr_ascii(r, "radeon graphics") ||
+            r_stristr_ascii(r, "vega 3") ||
+            r_stristr_ascii(r, "vega 6") ||
+            r_stristr_ascii(r, "vega 7") ||
+            r_stristr_ascii(r, "vega 8") ||
+            r_stristr_ascii(r, "vega 10") ||
+            r_stristr_ascii(r, "vega 11") ||
+            r_stristr_ascii(r, "610m") ||
+            r_stristr_ascii(r, "660m") ||
+            r_stristr_ascii(r, "680m") ||
+            r_stristr_ascii(r, "740m") ||
+            r_stristr_ascii(r, "760m") ||
+            r_stristr_ascii(r, "780m") ||
+            r_stristr_ascii(r, "880m") ||
+            r_stristr_ascii(r, "890m") ||
+            r_stristr_ascii(r, "vangogh") ||
+            r_stristr_ascii(r, "rembrandt") ||
+            r_stristr_ascii(r, "phoenix") ||
+            r_stristr_ascii(r, "cezanne") ||
+            r_stristr_ascii(r, "renoir") ||
+            r_stristr_ascii(r, "raven") ||
+            r_stristr_ascii(r, "picasso") ||
+            r_stristr_ascii(r, "apu")) {
+            return R_GPU_CLASS_INTEGRATED;
+        }
+        return R_GPU_CLASS_DISCRETE;
+    }
+
+    return R_GPU_CLASS_UNKNOWN;
+}
+
 r_opengl_config_t R_GetGLConfig(void)
 {
     const refexport_t *re = R_EnsureBackend();
@@ -519,6 +647,19 @@ r_opengl_config_t R_GetGLConfig(void)
         return re->GetGLConfig();
     }
     return (r_opengl_config_t){ .colorbits = 24, .depthbits = 24 };
+}
+
+bool R_GetHardwareInfo(r_hw_info_t *out)
+{
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    const refexport_t *re = R_EnsureBackend();
+    if (re && re->GetHardwareInfo) {
+        return re->GetHardwareInfo(out);
+    }
+    return false;
 }
 
 void R_AddDebugText_(const vec3_t origin, const vec3_t angles, const char *text,

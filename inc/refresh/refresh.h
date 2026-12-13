@@ -380,7 +380,30 @@ void    GL_ExpireDebugObjects(void);
 bool    R_SupportsPerPixelLighting(void);
 bool    R_SupportsDebugLines(void);
 
+typedef enum {
+    R_GPU_CLASS_UNKNOWN = 0,
+    R_GPU_CLASS_SOFTWARE,
+    R_GPU_CLASS_INTEGRATED,
+    R_GPU_CLASS_VIRTUAL,
+    R_GPU_CLASS_DISCRETE,
+} r_gpu_class_t;
+
+typedef struct {
+    bool          valid;
+    bool          is_vulkan;
+    bool          compute_supported;
+    r_gpu_class_t gpu_class;
+    uint32_t      dedicated_vram_mib;
+    int           gl_major;
+    int           gl_minor;
+    bool          gl_es;
+    char          vendor[128];
+    char          renderer[128];
+} r_hw_info_t;
+
 r_opengl_config_t R_GetGLConfig(void);
+bool    R_GetHardwareInfo(r_hw_info_t *out);
+r_gpu_class_t R_ClassifyGLAdapter(const char *vendor, const char *renderer);
 
 const char *R_NormalizeRendererName(const char *name);
 const char *R_GetRendererName(void);

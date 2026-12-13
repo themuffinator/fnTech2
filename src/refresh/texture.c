@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "renderer/cvar_sync.h"
 #include "common/game_profile.h"
 #include "common/prompt.h"
 #include "renderer/dof_params.h"
@@ -73,14 +74,6 @@ static cvar_t *r_intensity;
 
 cvar_t *gl_intensity;
 
-static bool gl_picmip_syncing;
-static bool gl_intensity_syncing;
-static bool gl_texturemode_syncing;
-static bool gl_anisotropy_syncing;
-static bool r_picmip_filter_syncing;
-static bool gl_gamma_alias_syncing;
-static bool gl_saturation_syncing;
-
 static int GL_UpscaleLevel(int width, int height, imagetype_t type, imageflags_t flags);
 static void GL_Upload32(byte *data, int width, int height, int baselevel, imagetype_t type, imageflags_t flags, const image_t *image);
 static void GL_Upscale32(byte *data, int width, int height, int maxlevel, imagetype_t type, imageflags_t flags, const image_t *image);
@@ -133,56 +126,6 @@ static void update_image_params(unsigned mask)
     }
 }
 
-static void gl_picmip_sync(cvar_t *self)
-{
-    if (gl_picmip_syncing)
-        return;
-
-    gl_picmip_syncing = true;
-    if (self == r_picmip && gl_picmip)
-        Cvar_SetByVar(gl_picmip, r_picmip->string, FROM_CODE);
-    else if (self == gl_picmip && r_picmip)
-        Cvar_SetByVar(r_picmip, gl_picmip->string, FROM_CODE);
-    gl_picmip_syncing = false;
-}
-
-static void gl_sync_picmip_defaults(void)
-{
-    if (!r_picmip || !gl_picmip)
-        return;
-
-    if (!(r_picmip->flags & CVAR_MODIFIED) && (gl_picmip->flags & CVAR_MODIFIED))
-        Cvar_SetByVar(r_picmip, gl_picmip->string, FROM_CODE);
-    else
-        Cvar_SetByVar(gl_picmip, r_picmip->string, FROM_CODE);
-}
-
-static void r_picmip_filter_changed(cvar_t *self)
-{
-    if (r_picmip_filter_syncing)
-        return;
-
-    r_picmip_filter_syncing = true;
-    if (self == r_picmip_filter && r_picmip_filter_legacy)
-        Cvar_SetByVar(r_picmip_filter_legacy, r_picmip_filter->string, FROM_CODE);
-    else if (self == r_picmip_filter_legacy && r_picmip_filter)
-        Cvar_SetByVar(r_picmip_filter, r_picmip_filter_legacy->string, FROM_CODE);
-    r_picmip_filter_syncing = false;
-}
-
-static void r_sync_picmip_filter_defaults(void)
-{
-    if (!r_picmip_filter || !r_picmip_filter_legacy || r_picmip_filter_syncing)
-        return;
-
-    r_picmip_filter_syncing = true;
-    if (!(r_picmip_filter->flags & CVAR_MODIFIED) && (r_picmip_filter_legacy->flags & CVAR_MODIFIED))
-        Cvar_SetByVar(r_picmip_filter, r_picmip_filter_legacy->string, FROM_CODE);
-    else
-        Cvar_SetByVar(r_picmip_filter_legacy, r_picmip_filter->string, FROM_CODE);
-    r_picmip_filter_syncing = false;
-}
-
 static bool gl_is_player_skin(const image_t *image)
 {
     if (!image || image->type != IT_SKIN)
@@ -220,83 +163,12 @@ static bool gl_should_picmip(imagetype_t type, const image_t *image)
     }
 }
 
-static void gl_intensity_sync(cvar_t *self)
-{
-    if (gl_intensity_syncing)
-        return;
-
-    gl_intensity_syncing = true;
-    if (self == r_intensity && gl_intensity)
-        Cvar_SetByVar(gl_intensity, r_intensity->string, FROM_CODE);
-    else if (self == gl_intensity && r_intensity)
-        Cvar_SetByVar(r_intensity, gl_intensity->string, FROM_CODE);
-    gl_intensity_syncing = false;
-}
-
-static void gl_sync_intensity_defaults(void)
-{
-    if (!r_intensity || !gl_intensity)
-        return;
-
-    if (!(r_intensity->flags & CVAR_MODIFIED) && (gl_intensity->flags & CVAR_MODIFIED))
-        Cvar_SetByVar(r_intensity, gl_intensity->string, FROM_CODE);
-    else
-        Cvar_SetByVar(gl_intensity, r_intensity->string, FROM_CODE);
-}
-
-static void gl_sync_anisotropy_defaults(void)
-{
-    if (!r_anisotropy || !gl_anisotropy)
-        return;
-
-    if (!(r_anisotropy->flags & CVAR_MODIFIED) &&
-        (gl_anisotropy->flags & CVAR_MODIFIED)) {
-        Cvar_SetByVar(r_anisotropy, gl_anisotropy->string, FROM_CODE);
-    } else {
-        Cvar_SetByVar(gl_anisotropy, r_anisotropy->string, FROM_CODE);
-    }
-}
-
-static void gl_sync_texturemode_defaults(void)
-{
-    if (!r_texture_filter || !gl_texturemode)
-        return;
-
-    if (!(r_texture_filter->flags & CVAR_MODIFIED) &&
-        (gl_texturemode->flags & CVAR_MODIFIED)) {
-        Cvar_SetByVar(r_texture_filter, gl_texturemode->string, FROM_CODE);
-    } else {
-        Cvar_SetByVar(gl_texturemode, r_texture_filter->string, FROM_CODE);
-    }
-}
-
-static void gl_sync_texture_saturation_defaults(void)
-{
-    if (!r_texture_saturation || !gl_saturation)
-        return;
-
-    if (!(r_texture_saturation->flags & CVAR_MODIFIED) &&
-        (gl_saturation->flags & CVAR_MODIFIED)) {
-        Cvar_SetByVar(r_texture_saturation, gl_saturation->string, FROM_CODE);
-    } else {
-        Cvar_SetByVar(gl_saturation, r_texture_saturation->string, FROM_CODE);
-    }
-}
-
 static void gl_texturemode_changed(cvar_t *self)
 {
     int i;
 
-    if (gl_texturemode_syncing || !self)
+    if (!self)
         return;
-
-    gl_texturemode_syncing = true;
-    if (self == r_texture_filter && gl_texturemode) {
-        Cvar_SetByVar(gl_texturemode, self->string, FROM_CODE);
-    } else if (self == gl_texturemode && r_texture_filter) {
-        Cvar_SetByVar(r_texture_filter, self->string, FROM_CODE);
-    }
-    gl_texturemode_syncing = false;
 
     const cvar_t *filter = r_texture_filter ? r_texture_filter : self;
 
@@ -306,12 +178,7 @@ static void gl_texturemode_changed(cvar_t *self)
 
     if (i == numFilterModes) {
         Com_WPrintf("Bad texture mode: %s\n", filter->string);
-        gl_texturemode_syncing = true;
         Cvar_Reset(r_texture_filter ? r_texture_filter : self);
-        if (r_texture_filter && gl_texturemode) {
-            Cvar_SetByVar(gl_texturemode, r_texture_filter->string, FROM_CODE);
-        }
-        gl_texturemode_syncing = false;
         gl_filter_min = GL_LINEAR_MIPMAP_LINEAR;
         gl_filter_max = GL_LINEAR;
     } else {
@@ -334,16 +201,8 @@ static void gl_texturemode_g(genctx_t *ctx)
 
 static void gl_anisotropy_changed(cvar_t *self)
 {
-    if (gl_anisotropy_syncing || !self)
+    if (!self)
         return;
-
-    gl_anisotropy_syncing = true;
-    if (self == r_anisotropy && gl_anisotropy) {
-        Cvar_SetByVar(gl_anisotropy, self->string, FROM_CODE);
-    } else if (self == gl_anisotropy && r_anisotropy) {
-        Cvar_SetByVar(r_anisotropy, self->string, FROM_CODE);
-    }
-    gl_anisotropy_syncing = false;
 
     GLfloat value = 1;
 
@@ -532,16 +391,8 @@ static bool lightscale;
 
 static void gl_texture_saturation_changed(cvar_t *self)
 {
-    if (gl_saturation_syncing || !self)
+    if (!self)
         return;
-
-    gl_saturation_syncing = true;
-    if (self == r_texture_saturation && gl_saturation) {
-        Cvar_SetByVar(gl_saturation, self->string, FROM_CODE);
-    } else if (self == gl_saturation && r_texture_saturation) {
-        Cvar_SetByVar(r_texture_saturation, self->string, FROM_CODE);
-    }
-    gl_saturation_syncing = false;
 
     // This setting is applied while material pixels are registered. CVAR_FILES
     // requests the normal image reload; keeping the cached scale in sync also
@@ -1241,49 +1092,13 @@ static void gl_gamma_changed(cvar_t *self)
 
 static void gl_gamma_alias_changed(cvar_t *self)
 {
-    if (gl_gamma_alias_syncing)
-        return;
-
-    gl_gamma_alias_syncing = true;
-
-    if (self == gl_gamma && vid_gamma_legacy) {
-        Cvar_SetByVar(vid_gamma_legacy, gl_gamma->string, FROM_CODE);
-        if (r_config.flags & QVF_GAMMARAMP)
-            gl_gamma_changed(gl_gamma);
-    } else if (self == vid_gamma_legacy && gl_gamma) {
-        Cvar_SetByVar(gl_gamma, vid_gamma_legacy->string, FROM_CODE);
-        if (r_config.flags & QVF_GAMMARAMP)
-            gl_gamma_changed(gl_gamma);
-    }
-
-    gl_gamma_alias_syncing = false;
-}
-
-static void gl_gamma_alias_sync_defaults(void)
-{
-    if (gl_gamma_alias_syncing)
-        return;
-
-    gl_gamma_alias_syncing = true;
-
-    if (gl_gamma && vid_gamma_legacy) {
-        if (!(gl_gamma->flags & CVAR_MODIFIED) && (vid_gamma_legacy->flags & CVAR_MODIFIED))
-            Cvar_SetByVar(gl_gamma, vid_gamma_legacy->string, FROM_CODE);
-        else
-            Cvar_SetByVar(vid_gamma_legacy, gl_gamma->string, FROM_CODE);
-    }
-
-    gl_gamma_alias_syncing = false;
+    if (self && (r_config.flags & QVF_GAMMARAMP))
+        gl_gamma_changed(self);
 }
 
 static void gl_gamma_alias_register(void)
 {
-    if (gl_gamma)
-        gl_gamma->changed = gl_gamma_alias_changed;
-    if (vid_gamma_legacy)
-        vid_gamma_legacy->changed = gl_gamma_alias_changed;
-
-    gl_gamma_alias_sync_defaults();
+    R_CvarSync_Register(gl_gamma, vid_gamma_legacy, gl_gamma_alias_changed);
 }
 
 void GL_RebuildGammaTables(void)
@@ -1830,6 +1645,10 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_EXPOSURE_1);
     GL_InitExposureTexture(exposure_w, exposure_h);
 
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_LUMA);
+    GL_InitFloatTexture(exposure_w ? 16 : 0, exposure_h ? 16 : 0,
+                        gl_post_internal_format, gl_post_format, gl_post_type);
+
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_POST);
     GL_InitPostProcTexture(post_w, post_h);
 
@@ -1923,6 +1742,12 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
                             exposure_w ? TEXNUM_PP_EXPOSURE_1 : GL_NONE, 0);
 
     CHECK_FB(exposure_w, "FBO_EXPOSURE_1", exposure_w, exposure_h);
+
+    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_LUMA);
+    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                            exposure_w ? TEXNUM_PP_LUMA : GL_NONE, 0);
+
+    CHECK_FB(exposure_w, "FBO_LUMA", exposure_w ? 16 : 0, exposure_h ? 16 : 0);
 
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_DOF_COC);
     if (dof_coc_w) {
@@ -2148,18 +1973,14 @@ void GL_InitImages(void)
     gl_texturemode = Cvar_Get("gl_texturemode", default_filter, CVAR_ARCHIVE);
     r_texture_filter = Cvar_Get("r_texture_filter", gl_texturemode->string,
                                 CVAR_ARCHIVE);
-    gl_sync_texturemode_defaults();
-    gl_texturemode->changed = gl_texturemode_changed;
-    r_texture_filter->changed = gl_texturemode_changed;
+    R_CvarSync_Register(r_texture_filter, gl_texturemode, gl_texturemode_changed);
     gl_texturemode->generator = gl_texturemode_g;
     r_texture_filter->generator = gl_texturemode_g;
     gl_texturebits = Cvar_Get("gl_texturebits", "0", CVAR_FILES);
     gl_anisotropy = Cvar_Get("gl_anisotropy", va("%g", gl_config.max_anisotropy), 0);
     r_anisotropy = Cvar_Get("r_anisotropy", gl_anisotropy->string,
                             CVAR_ARCHIVE);
-    gl_sync_anisotropy_defaults();
-    gl_anisotropy->changed = gl_anisotropy_changed;
-    r_anisotropy->changed = gl_anisotropy_changed;
+    R_CvarSync_Register(r_anisotropy, gl_anisotropy, gl_anisotropy_changed);
     gl_noscrap = Cvar_Get("gl_noscrap", "0", CVAR_FILES);
     gl_round_down = Cvar_Get("gl_round_down", "0", CVAR_FILES);
     gl_picmip = Cvar_Get("gl_picmip", "0", CVAR_FILES);
@@ -2168,12 +1989,8 @@ void GL_InitImages(void)
     r_picmip_filter = Cvar_Get("r_picmip_filter", "3", CVAR_ARCHIVE | CVAR_FILES);
     r_picmip_filter_legacy = Cvar_Get("r_picmipFilter", r_picmip_filter->string,
                                       CVAR_FILES | CVAR_NOARCHIVE);
-    gl_sync_picmip_defaults();
-    gl_picmip->changed = gl_picmip_sync;
-    r_picmip->changed = gl_picmip_sync;
-    r_picmip_filter->changed = r_picmip_filter_changed;
-    r_picmip_filter_legacy->changed = r_picmip_filter_changed;
-    r_sync_picmip_filter_defaults();
+    R_CvarSync_Register(r_picmip, gl_picmip, NULL);
+    R_CvarSync_Register(r_picmip_filter, r_picmip_filter_legacy, NULL);
     gl_downsample_skins = Cvar_Get("gl_downsample_skins", "1", CVAR_FILES);
     gl_gamma_scale_pics = Cvar_Get("gl_gamma_scale_pics", "0", CVAR_FILES);
     gl_upscale_pcx = Cvar_Get("gl_upscale_pcx", "0", CVAR_FILES);
@@ -2181,9 +1998,7 @@ void GL_InitImages(void)
     r_texture_saturation = Cvar_Get("r_texture_saturation",
                                     gl_saturation->string,
                                     CVAR_ARCHIVE | CVAR_FILES);
-    gl_sync_texture_saturation_defaults();
-    gl_saturation->changed = gl_texture_saturation_changed;
-    r_texture_saturation->changed = gl_texture_saturation_changed;
+    R_CvarSync_Register(r_texture_saturation, gl_saturation, gl_texture_saturation_changed);
     gl_intensity = Cvar_Get("intensity", "1", 0);
     gl_invert = Cvar_Get("gl_invert", "0", CVAR_FILES);
     gl_gamma = Cvar_Get("r_gamma", "1", CVAR_ARCHIVE);
@@ -2212,9 +2027,7 @@ void GL_InitImages(void)
 
     r_intensity = Cvar_Get("r_intensity", gl_intensity->string,
                            gl_intensity->flags | CVAR_ARCHIVE);
-    gl_sync_intensity_defaults();
-    gl_intensity->changed = gl_intensity_sync;
-    r_intensity->changed = gl_intensity_sync;
+    R_CvarSync_Register(r_intensity, gl_intensity, NULL);
 
     gl_texturemode_changed(r_texture_filter);
     gl_texturebits_changed(gl_texturebits);
@@ -2277,29 +2090,17 @@ void GL_ShutdownImages(void)
     gl_bilerp_chars->changed = NULL;
     gl_bilerp_pics->changed = NULL;
     gl_bilerp_skies->changed = NULL;
-    if (gl_texturemode && gl_texturemode->changed == gl_texturemode_changed)
-        gl_texturemode->changed = NULL;
-    if (r_texture_filter && r_texture_filter->changed == gl_texturemode_changed)
-        r_texture_filter->changed = NULL;
+    R_CvarSync_Unregister(r_texture_filter, gl_texturemode);
     if (gl_texturemode && gl_texturemode->generator == gl_texturemode_g)
         gl_texturemode->generator = NULL;
     if (r_texture_filter && r_texture_filter->generator == gl_texturemode_g)
         r_texture_filter->generator = NULL;
-    gl_texturemode_syncing = false;
-    if (gl_anisotropy && gl_anisotropy->changed == gl_anisotropy_changed)
-        gl_anisotropy->changed = NULL;
-    if (r_anisotropy && r_anisotropy->changed == gl_anisotropy_changed)
-        r_anisotropy->changed = NULL;
-    gl_anisotropy_syncing = false;
-    if (gl_saturation && gl_saturation->changed == gl_texture_saturation_changed)
-        gl_saturation->changed = NULL;
-    if (r_texture_saturation &&
-        r_texture_saturation->changed == gl_texture_saturation_changed)
-        r_texture_saturation->changed = NULL;
-    gl_saturation_syncing = false;
-    gl_gamma->changed = NULL;
-    if (vid_gamma_legacy)
-        vid_gamma_legacy->changed = NULL;
+    R_CvarSync_Unregister(r_anisotropy, gl_anisotropy);
+    R_CvarSync_Unregister(r_picmip, gl_picmip);
+    R_CvarSync_Unregister(r_picmip_filter, r_picmip_filter_legacy);
+    R_CvarSync_Unregister(r_texture_saturation, gl_saturation);
+    R_CvarSync_Unregister(gl_gamma, vid_gamma_legacy);
+    R_CvarSync_Unregister(r_intensity, gl_intensity);
     gl_partshape->changed = NULL;
 
     // delete auto textures

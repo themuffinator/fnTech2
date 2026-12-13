@@ -198,6 +198,9 @@ void Q1_BSP_ParseWorldspawnMeta(const char *entitystring, q1_worldspawn_meta_t *
 bool Q1_BSP_ValidateExternalEnt(const char *ent_data, size_t ent_len,
                                 uint32_t num_models, int *out_bad_submodel);
 
+/* Decode a single HDR E5B9G9R9 (LIT2 / LIGHTING_E5BGR9) luxel to lossless linear float RGB. */
+void Q1_BSP_DecodeRGB9E5Float(uint32_t packed, float out_rgb[3]);
+
 /* Decode a single HDR E5B9G9R9 (LIT2 / LIGHTING_E5BGR9) luxel to hue-preserved 8-bit RGB. */
 void Q1_BSP_DecodeRGB9E5(uint32_t packed, byte out_rgb[3]);
 

@@ -89,6 +89,7 @@ typedef struct mface_s {
     cplane_t        *plane;
 
     byte            *lightmap;
+    uint32_t        *lightmap_hdr;  // optional lossless E5B9G9R9 HDR luxels
     byte            styles[MAX_LIGHTMAPS];
     byte            numstyles;
 
@@ -298,6 +299,8 @@ typedef struct {
 
     int             numlightmapbytes;
     byte            *lightmap;
+    int             numlightmap_hdr_luxels;
+    uint32_t        *lightmap_hdr;  // optional lossless E5B9G9R9 HDR luxels (Q1 .lit2 / BSPX)
 
     int             numvertices;
     mvertex_t       *vertices;

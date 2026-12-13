@@ -13,6 +13,7 @@ GNU General Public License for more details.
 */
 
 #include "renderer/shadow_frontend.h"
+#include "renderer/cvar_sync.h"
 
 #include "common/common.h"
 #include "common/error.h"
@@ -576,78 +577,43 @@ typedef struct {
     cvar_t *alias;
 } shadow_cvar_alias_pair_t;
 
-#define SHADOW_FRONTEND_MAX_CVAR_ALIASES 24
-
-static shadow_cvar_alias_pair_t
-    shadow_cvar_aliases[SHADOW_FRONTEND_MAX_CVAR_ALIASES];
+static shadow_cvar_alias_pair_t *shadow_cvar_aliases;
 static int shadow_cvar_alias_count;
-static bool shadow_cvar_alias_syncing;
-
-static void ShadowFrontend_CvarAliasChanged(cvar_t *self)
-{
-    if (!self || shadow_cvar_alias_syncing) {
-        return;
-    }
-
-    for (int i = 0; i < shadow_cvar_alias_count; i++) {
-        shadow_cvar_alias_pair_t *pair = &shadow_cvar_aliases[i];
-        cvar_t *target = NULL;
-
-        if (self == pair->primary) {
-            target = pair->alias;
-        } else if (self == pair->alias) {
-            target = pair->primary;
-        }
-        if (!target) {
-            continue;
-        }
-
-        shadow_cvar_alias_syncing = true;
-        Cvar_SetByVar(target, self->string, FROM_CODE);
-        shadow_cvar_alias_syncing = false;
-        return;
-    }
-}
+static int shadow_cvar_alias_capacity;
 
 static void ShadowFrontend_UnregisterCvarAliases(void)
 {
     for (int i = 0; i < shadow_cvar_alias_count; i++) {
-        shadow_cvar_alias_pair_t *pair = &shadow_cvar_aliases[i];
-        if (pair->primary && pair->primary->changed == ShadowFrontend_CvarAliasChanged) {
-            pair->primary->changed = NULL;
-        }
-        if (pair->alias && pair->alias->changed == ShadowFrontend_CvarAliasChanged) {
-            pair->alias->changed = NULL;
-        }
+        R_CvarSync_Unregister(shadow_cvar_aliases[i].primary,
+                              shadow_cvar_aliases[i].alias);
     }
-    memset(shadow_cvar_aliases, 0, sizeof(shadow_cvar_aliases));
+    free(shadow_cvar_aliases);
+    shadow_cvar_aliases = NULL;
     shadow_cvar_alias_count = 0;
-    shadow_cvar_alias_syncing = false;
+    shadow_cvar_alias_capacity = 0;
 }
 
 static void ShadowFrontend_RegisterCvarAliasPair(cvar_t *primary,
                                                  cvar_t *alias)
 {
-    if (!primary || !alias ||
-        shadow_cvar_alias_count >= SHADOW_FRONTEND_MAX_CVAR_ALIASES) {
+    if (!primary || !alias || primary == alias) {
         return;
     }
 
-    // An explicitly configured legacy/backend name wins only when the
-    // canonical r_ name retained its default. If both were configured, the
-    // canonical archived value is authoritative. Changed callbacks then
-    // mirror every live write, so selection does not depend on unrelated
-    // per-cvar edit counts.
-    if ((alias->flags & CVAR_MODIFIED) && !(primary->flags & CVAR_MODIFIED)) {
-        Cvar_SetByVar(primary, alias->string, FROM_CODE);
-    } else {
-        Cvar_SetByVar(alias, primary->string, FROM_CODE);
+    if (shadow_cvar_alias_count >= shadow_cvar_alias_capacity) {
+        int new_cap = shadow_cvar_alias_capacity ? shadow_cvar_alias_capacity * 2 : 32;
+        shadow_cvar_alias_pair_t *grown =
+            realloc(shadow_cvar_aliases, (size_t)new_cap * sizeof(*grown));
+        if (!grown) {
+            return;
+        }
+        shadow_cvar_aliases = grown;
+        shadow_cvar_alias_capacity = new_cap;
     }
 
+    R_CvarSync_Register(primary, alias, NULL);
     shadow_cvar_aliases[shadow_cvar_alias_count++] =
         (shadow_cvar_alias_pair_t){ primary, alias };
-    primary->changed = ShadowFrontend_CvarAliasChanged;
-    alias->changed = ShadowFrontend_CvarAliasChanged;
 }
 
 static cvar_t *ShadowFrontend_CvarAlias(cvar_t *primary, cvar_t *alias)
@@ -814,6 +780,9 @@ void ShadowFrontend_RegisterCvars(shadow_frontend_cvars_t *vars,
 
     vars->alias_enabled = ShadowFrontend_RegisterAlias(backend_prefix, "shadowmaps", vars->enabled);
     vars->alias_size = ShadowFrontend_RegisterAlias(backend_prefix, "shadowmap_size", vars->size);
+    // Preserve backward compatibility with older configs that wrote r_shadow_res.
+    ShadowFrontend_RegisterCvarAliasPair(
+        vars->size, Cvar_Get("r_shadow_res", vars->size->string, CVAR_NOARCHIVE));
     vars->alias_lights = ShadowFrontend_RegisterAlias(backend_prefix, "shadowmap_lights", vars->lights);
     vars->alias_dynamic = ShadowFrontend_RegisterAlias(backend_prefix, "shadowmap_dynamic", vars->dynamic);
     vars->alias_cache_mode = ShadowFrontend_RegisterAlias(backend_prefix, "shadowmap_cache_mode", vars->cache_mode);

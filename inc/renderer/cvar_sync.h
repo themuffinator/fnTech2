@@ -22,6 +22,10 @@ GNU General Public License for more details.
 // If on_change is non-NULL, it is invoked with `primary` whenever either changes.
 void R_CvarSync_Register(cvar_t *primary, cvar_t *alias, xchanged_t on_change);
 
+// Removes a previously registered link between `primary` and `alias`.
+// Restores a cvar's original changed callback once no links reference it.
+void R_CvarSync_Unregister(cvar_t *primary, cvar_t *alias);
+
 // Removes all currently registered sync links and clears their changed callbacks.
 // Must be called when shutting down a renderer backend before switching backends.
 void R_CvarSync_ClearAll(void);

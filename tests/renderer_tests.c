@@ -243,6 +243,56 @@ static cvar_t make_cvar(const char *name, const char *val, int flags)
     return v;
 }
 
+static void test_clamp_to_10(cvar_t *self)
+{
+    if (self && self->integer > 10) {
+        Cvar_SetByVar(self, "10", FROM_CODE);
+    }
+}
+
+static int test_cvar_sync_dynamic_scale_unregister_and_settle(void)
+{
+    // 1. Scale beyond legacy 256-entry cap cleanly without dropping links.
+    enum { N = 300 };
+    cvar_t primaries[N];
+    cvar_t aliases[N];
+    for (int i = 0; i < N; i++) {
+        primaries[i] = make_cvar("r_dyn_p", "0", 0);
+        aliases[i] = make_cvar("gl_dyn_a", "0", 0);
+        R_CvarSync_Register(&primaries[i], &aliases[i], NULL);
+    }
+    Cvar_SetByVar(&aliases[N - 1], "42", FROM_CONSOLE);
+    CHECK(strcmp(primaries[N - 1].string, "42") == 0);
+    CHECK(strcmp(aliases[0].string, "0") == 0);
+
+    // 2. Unregistering a single pair detaches only that pair and restores callbacks.
+    R_CvarSync_Unregister(&primaries[N - 1], &aliases[N - 1]);
+    CHECK(primaries[N - 1].changed == NULL);
+    CHECK(aliases[N - 1].changed == NULL);
+    Cvar_SetByVar(&aliases[N - 1], "99", FROM_CONSOLE);
+    CHECK(strcmp(primaries[N - 1].string, "42") == 0);
+    Cvar_SetByVar(&aliases[N - 2], "77", FROM_CONSOLE);
+    CHECK(strcmp(primaries[N - 2].string, "77") == 0);
+
+    // 3. Settled-value propagation: when on_change clamps primary, alias gets
+    //    the clamped value automatically with zero recursion.
+    cvar_t p_clamp = make_cvar("r_clamp_test", "5", 0);
+    cvar_t a_clamp = make_cvar("gl_clamp_test", "5", 0);
+    R_CvarSync_Register(&p_clamp, &a_clamp, test_clamp_to_10);
+    Cvar_SetByVar(&a_clamp, "50", FROM_CONSOLE);
+    CHECK(strcmp(p_clamp.string, "10") == 0);
+    CHECK(strcmp(a_clamp.string, "10") == 0);
+
+    R_CvarSync_ClearAll();
+    free(p_clamp.string);
+    free(a_clamp.string);
+    for (int i = 0; i < N; i++) {
+        free(primaries[i].string);
+        free(aliases[i].string);
+    }
+    return 0;
+}
+
 static int test_cvar_sync_transitive_and_isolated(void)
 {
     cvar_t gl_bloom = make_cvar("gl_bloom", "1", 0);
@@ -2454,16 +2504,53 @@ static int test_hdr_and_gamma_params_math(void)
     CHECK_NEAR(R_Hdr_EvalAutoExposureStep(3.0f, 0.12f, 1.0f, 0.05f, 4.0f, 2.0f, 0.016f, true),
                1.5, 1e-5);
 
-    // 5. IEC 61966-2-1 sRGB <-> Linear exact round-trip and endpoint safety.
+    // 5. IEC 61966-2-1 sRGB <-> Linear exact round-trip, default-gamma IEC
+    //    routing, log-average auto-exposure, and FP16 half-float conversion.
     const float srgb_samples[] = { 0.0f, 0.01f, 0.04045f, 0.2f, 0.5f, 0.85f, 1.0f };
     for (size_t i = 0; i < q_countof(srgb_samples); ++i) {
         float lin = R_Hdr_SrgbToLinear(srgb_samples[i]);
         float rt = R_Hdr_LinearToSrgb(lin);
         CHECK_NEAR(rt, srgb_samples[i], 1e-5);
+        CHECK_NEAR(R_Hdr_SceneToLinear(srgb_samples[i], R_HDR_DEFAULT_GAMMA), lin, 1e-6);
+        CHECK_NEAR(R_Hdr_LinearToDisplay(lin, R_HDR_DEFAULT_GAMMA), srgb_samples[i], 1e-5);
     }
+    // Custom non-default hdr_gamma still honors power law override cleanly.
+    CHECK_NEAR(R_Hdr_SceneToLinear(0.5f, 1.8f), powf(0.5f, 1.8f), 1e-5);
+    CHECK_NEAR(R_Hdr_LinearToDisplay(0.5f, 1.8f), powf(0.5f, 1.0f / 1.8f), 1e-5);
+    // Extended HDR values > 1.0 remain strictly monotonic through SceneToLinear.
+    CHECK(R_Hdr_SceneToLinear(2.0f, R_HDR_DEFAULT_GAMMA) > 4.0f);
     CHECK_NEAR(R_Hdr_SrgbToLinear(-1.0f), 0.0, 1e-6);
     CHECK_NEAR(R_Hdr_LinearToSrgb(-1.0f), 0.0, 1e-6);
     CHECK_NEAR(R_Hdr_LinearToSrgb(NAN), 0.0, 1e-6);
+
+    // Photographic log-average luminance: exact on uniform scenes and resistant
+    // to single-pixel firefly spikes (unlike linear arithmetic mean or broken
+    // gamma-space mip averaging).
+    {
+        float uniform_luma[16];
+        for (int i = 0; i < 16; i++)
+            uniform_luma[i] = 0.25f;
+        CHECK_NEAR(R_Hdr_EvalLogAvgLuma(uniform_luma, 16, 0.05f, 4.0f), 0.25, 1e-5);
+
+        float spiked_luma[100];
+        for (int i = 0; i < 100; i++)
+            spiked_luma[i] = 0.18f;
+        spiked_luma[0] = 50.0f; // 1% rocket flash
+        float log_avg = R_Hdr_EvalLogAvgLuma(spiked_luma, 100, 0.05f, 4.0f);
+        CHECK(log_avg > 0.18f && log_avg < 0.22f);
+    }
+
+    // FP16 half-float conversion accuracy and bounds safety (used by Q1 HDR .lit2).
+    {
+        const float half_vals[] = { 0.0f, 0.0005f, 0.18f, 1.0f, 2.5f, 4.0f, 16.25f, 1000.0f };
+        for (size_t i = 0; i < q_countof(half_vals); ++i) {
+            uint16_t h = R_FloatToHalf(half_vals[i]);
+            float back = R_HalfToFloat(h);
+            CHECK_NEAR(back, half_vals[i], max(1e-3f, half_vals[i] * 2e-3f));
+        }
+        CHECK(R_FloatToHalf(100000.0f) == 0x7bffu);
+        CHECK(R_FloatToHalf(NAN) == 0u);
+    }
 
     // 6. Display gamma 8-bit table and full-range 16-bit hardware ramp (0..65535).
     byte lut8[256];
@@ -2631,6 +2718,8 @@ static int test_voodoo_params_math(void)
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
+        return 1;
+    if (test_cvar_sync_dynamic_scale_unregister_and_settle())
         return 1;
     if (test_view_setup_projection())
         return 1;

@@ -65,7 +65,7 @@ typedef uint64_t glStateBits_t;
 #define TAB_COS(x)  gl_static.sintab[((x) + 64) & 255]
 
 // auto textures
-#define NUM_AUTO_TEXTURES       27
+#define NUM_AUTO_TEXTURES       28
 #define AUTO_TEX(n)             gl_static.texnums[n]
 
 #define TEXNUM_DEFAULT          AUTO_TEX(0)
@@ -95,9 +95,10 @@ typedef uint64_t glStateBits_t;
 #define TEXNUM_PP_BLOOM_MIP3    AUTO_TEX(24)
 #define TEXNUM_PP_BLOOM_MIP4    AUTO_TEX(25)
 #define TEXNUM_PP_BLOOM_MIP5    AUTO_TEX(26)
+#define TEXNUM_PP_LUMA          AUTO_TEX(27)
 
 // framebuffers
-#define FBO_COUNT       15
+#define FBO_COUNT       16
 #define FBO_SCENE       gl_static.framebuffers[0]
 #define FBO_BLUR_0      gl_static.framebuffers[1]
 #define FBO_BLUR_1      gl_static.framebuffers[2]
@@ -113,6 +114,7 @@ typedef uint64_t glStateBits_t;
 #define FBO_BLOOM_MIP3  gl_static.framebuffers[12]
 #define FBO_BLOOM_MIP4  gl_static.framebuffers[13]
 #define FBO_BLOOM_MIP5  gl_static.framebuffers[14]
+#define FBO_LUMA        gl_static.framebuffers[15]
 
 typedef struct {
     GLuint query;
@@ -293,6 +295,9 @@ typedef struct {
     int     ssbo_align;
     int     ubo_align;
     float   max_anisotropy;
+    uint32_t dedicated_vram_mib;
+    char    vendor[128];
+    char    renderer[128];
     bool    webgl;
 } glConfig_t;
 
@@ -807,7 +812,8 @@ typedef struct lightmap_s {
 
 typedef struct {
     bool        dirty;
-    int         comp, block_size, block_shift;
+    bool        is_hdr;
+    int         comp, block_size, block_shift, pixel_shift;
     float       add, modulate, scale;
     int         nummaps, maxmaps, block_bytes;
     uint16_t    inuse[LM_MAX_BLOCK_WIDTH];
@@ -899,6 +905,7 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
 #define GLS_BLOOM_DOWNSAMPLE    BIT_ULL(52)
 #define GLS_BLOOM_UPSAMPLE      BIT_ULL(53)
 #define GLS_BLOOM_SHOW          BIT_ULL(54)
+#define GLS_LUMA_DOWNSAMPLE     BIT_ULL(55)
 
 #define GLS_SHADOW_FILTER_HARD   0ULL
 #define GLS_SHADOW_FILTER_PCF    GLS_SHADOW_FILTER_BIT0
@@ -925,12 +932,13 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
                                  GLS_FOG_MASK | GLS_BLOOM_MASK | GLS_BLUR_MASK | GLS_DYNAMIC_LIGHT_MASK | \
                                  GLS_RIMLIGHT | GLS_DOF_MASK | GLS_CRT | GLS_POSTFX | GLS_BLOOM_PREFILTER | \
                                  GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW | \
-                                 GLS_EXPOSURE_UPDATE | GLS_ITEM_COLORIZE | GLS_ITEM_COLORIZE_BASE)
+                                 GLS_EXPOSURE_UPDATE | GLS_LUMA_DOWNSAMPLE | \
+                                 GLS_ITEM_COLORIZE | GLS_ITEM_COLORIZE_BASE)
 #define GLS_UNIFORM_MASK        (GLS_WARP_ENABLE | GLS_REFRACT_ENABLE | GLS_LIGHTMAP_ENABLE | GLS_INTENSITY_ENABLE | \
                                  GLS_SKY_MASK | GLS_FOG_MASK | GLS_BLOOM_OUTPUT | GLS_BLOOM_PREFILTER | \
                                  GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW | GLS_BLUR_MASK | \
                                  GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_DOF_MASK | GLS_CRT | GLS_POSTFX | \
-                                 GLS_EXPOSURE_UPDATE)
+                                 GLS_EXPOSURE_UPDATE | GLS_LUMA_DOWNSAMPLE)
 #define GLS_SCROLL_MASK         (GLS_SCROLL_ENABLE | GLS_SCROLL_X | GLS_SCROLL_Y | GLS_SCROLL_FLIP | GLS_SCROLL_SLOW)
 
 typedef enum {

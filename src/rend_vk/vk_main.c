@@ -107,8 +107,6 @@ static cvar_t *vk_gl_multisamples;
 static cvar_t *vk_r_bloom_mrt;
 static cvar_t *vk_r_direct_scene_sample;
 static cvar_t *vk_r_cull_opaque;
-static bool vk_vsync_syncing;
-static bool vk_multisample_syncing;
 static uint32_t vk_showtearing_frame;
 static shadow_frontend_state_t *vk_shadow_frontend;
 static shadow_frontend_cvars_t vk_shadow_frontend_cvars;
@@ -1222,7 +1220,19 @@ static bool VK_SelectPhysicalDevice(void)
     vkGetPhysicalDeviceProperties(picked, &props);
     Q_strlcpy(vk_state.ctx.device_name, props.deviceName,
               sizeof(vk_state.ctx.device_name));
+    vk_state.ctx.vendor_id = props.vendorID;
     vk_state.ctx.device_type = props.deviceType;
+    {
+        VkPhysicalDeviceMemoryProperties picked_mem;
+        vkGetPhysicalDeviceMemoryProperties(picked, &picked_mem);
+        uint64_t picked_vram_mib = 0;
+        for (uint32_t h = 0; h < picked_mem.memoryHeapCount; ++h) {
+            if (picked_mem.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+                picked_vram_mib += picked_mem.memoryHeaps[h].size / (1024ULL * 1024ULL);
+            }
+        }
+        vk_state.ctx.local_vram_mib = (uint32_t)min(picked_vram_mib, (uint64_t)UINT32_MAX);
+    }
     VkPhysicalDeviceFeatures features;
     vkGetPhysicalDeviceFeatures(picked, &features);
     vk_state.ctx.sampler_anisotropy_supported =
@@ -1511,17 +1521,14 @@ static VkSurfaceFormatKHR VK_ChooseSurfaceFormat(const VkSurfaceFormatKHR *forma
 
 static void VK_VSyncChanged(cvar_t *self)
 {
-    if (vk_vsync_syncing || !self) {
+    if (!self) {
         return;
     }
 
-    vk_vsync_syncing = true;
     int value = Cvar_ClampInteger(self, -1, 1);
     const char *string = value < 0 ? "-1" : (value > 0 ? "1" : "0");
-    if (self == vk_r_vsync && vk_gl_swapinterval) {
-        Cvar_SetByVar(vk_gl_swapinterval, string, FROM_CODE);
-    } else if (self == vk_gl_swapinterval && vk_r_vsync) {
-        Cvar_SetByVar(vk_r_vsync, string, FROM_CODE);
+    if (!self->string || strcmp(self->string, string) != 0) {
+        Cvar_SetByVar(self, string, FROM_CODE);
     }
 
     // Present mode belongs to the native Vulkan swapchain. Reuse the normal
@@ -1530,7 +1537,6 @@ static void VK_VSyncChanged(cvar_t *self)
     if (vk_state.initialized) {
         vk_state.swapchain_dirty = true;
     }
-    vk_vsync_syncing = false;
 }
 
 static void VK_RegisterVSyncCvars(void)
@@ -1539,86 +1545,50 @@ static void VK_RegisterVSyncCvars(void)
     vk_r_vsync = Cvar_Get("r_vsync", vk_gl_swapinterval->string,
                           CVAR_ARCHIVE);
 
-    if (!(vk_r_vsync->flags & CVAR_MODIFIED) &&
-        (vk_gl_swapinterval->flags & CVAR_MODIFIED)) {
-        Cvar_SetByVar(vk_r_vsync, vk_gl_swapinterval->string, FROM_CODE);
-    } else {
-        Cvar_SetByVar(vk_gl_swapinterval, vk_r_vsync->string, FROM_CODE);
-    }
-
-    vk_gl_swapinterval->changed = VK_VSyncChanged;
-    vk_r_vsync->changed = VK_VSyncChanged;
+    R_CvarSync_Register(vk_r_vsync, vk_gl_swapinterval, VK_VSyncChanged);
     VK_VSyncChanged(vk_r_vsync);
 }
 
 static void VK_UnregisterVSyncCvars(void)
 {
-    if (vk_gl_swapinterval && vk_gl_swapinterval->changed == VK_VSyncChanged) {
-        vk_gl_swapinterval->changed = NULL;
-    }
-    if (vk_r_vsync && vk_r_vsync->changed == VK_VSyncChanged) {
-        vk_r_vsync->changed = NULL;
-    }
+    R_CvarSync_Unregister(vk_r_vsync, vk_gl_swapinterval);
     vk_gl_swapinterval = NULL;
     vk_r_vsync = NULL;
-    vk_vsync_syncing = false;
 }
 
 // gl_multisamples remains a command/config compatibility spelling, while the
 // Video UI and both native renderers use the shared archived r_multisamples
-// cvar. Both carry CVAR_RENDERER because a sample-count change reallocates
+// cvar. Both carry CVAR_REFRESH because a sample-count change reallocates
 // attachments and rebuilds graphics pipelines.
 static void VK_MultisampleChanged(cvar_t *self)
 {
-    if (vk_multisample_syncing || !self) {
+    if (!self) {
         return;
     }
 
-    vk_multisample_syncing = true;
     const int value = Cvar_ClampInteger(self, 0, 64);
     const char *string = va("%d", value);
-    if (vk_r_multisamples) {
-        Cvar_SetByVar(vk_r_multisamples, string, FROM_CODE);
+    if (!self->string || strcmp(self->string, string) != 0) {
+        Cvar_SetByVar(self, string, FROM_CODE);
     }
-    if (vk_gl_multisamples) {
-        Cvar_SetByVar(vk_gl_multisamples, string, FROM_CODE);
-    }
-    vk_multisample_syncing = false;
 }
 
 static void VK_RegisterMultisampleCvars(void)
 {
     vk_gl_multisamples = Cvar_Get("gl_multisamples", "0",
-                                  CVAR_ARCHIVE | CVAR_REFRESH |
-                                  CVAR_NOARCHIVE);
+                                  CVAR_REFRESH | CVAR_NOARCHIVE);
     vk_r_multisamples = Cvar_Get("r_multisamples",
                                  vk_gl_multisamples->string,
                                  CVAR_ARCHIVE | CVAR_REFRESH);
-    if (!(vk_r_multisamples->flags & CVAR_MODIFIED) &&
-        (vk_gl_multisamples->flags & CVAR_MODIFIED)) {
-        Cvar_SetByVar(vk_r_multisamples, vk_gl_multisamples->string,
-                      FROM_CODE);
-    } else {
-        Cvar_SetByVar(vk_gl_multisamples, vk_r_multisamples->string,
-                      FROM_CODE);
-    }
-    vk_gl_multisamples->changed = VK_MultisampleChanged;
-    vk_r_multisamples->changed = VK_MultisampleChanged;
+    R_CvarSync_Register(vk_r_multisamples, vk_gl_multisamples,
+                        VK_MultisampleChanged);
 }
 
 static void VK_UnregisterMultisampleCvars(void)
 {
-    if (vk_gl_multisamples &&
-        vk_gl_multisamples->changed == VK_MultisampleChanged) {
-        vk_gl_multisamples->changed = NULL;
-    }
-    if (vk_r_multisamples &&
-        vk_r_multisamples->changed == VK_MultisampleChanged) {
-        vk_r_multisamples->changed = NULL;
-    }
+    R_CvarSync_Unregister(vk_r_multisamples, vk_gl_multisamples);
     vk_gl_multisamples = NULL;
     vk_r_multisamples = NULL;
-    vk_multisample_syncing = false;
 }
 
 static VkPresentModeKHR VK_ChoosePresentMode(const VkPresentModeKHR *modes,
@@ -3021,8 +2991,6 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
 
     cvar_t *vk_hdr_startup = Cvar_Get("vk_hdr", "0",
                                       CVAR_ARCHIVE | CVAR_REFRESH);
-    cvar_t *vk_hdr_auto_startup = Cvar_Get("vk_hdr_auto_exposure", "0",
-                                           CVAR_ARCHIVE | CVAR_REFRESH);
     cvar_t *vk_bloom_startup = Cvar_Get("vk_bloom", "1", CVAR_ARCHIVE);
     const bool allow_direct_scene = !vk_r_direct_scene_sample ||
         vk_r_direct_scene_sample->integer != 0;
@@ -3059,19 +3027,9 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
         ctx->scene_extent.width != extent.width ||
         ctx->scene_extent.height != extent.height ||
         bloom_offscreen;
-    if (ctx->scene_is_float && vk_hdr_auto_startup &&
-        vk_hdr_auto_startup->integer && ctx->linear_scene_mips_supported) {
-        uint32_t max_dimension = max(ctx->scene_extent.width,
-                                     ctx->scene_extent.height);
-        while (max_dimension > 1) {
-            ctx->linear_scene_mip_levels++;
-            max_dimension >>= 1;
-        }
-    } else if (ctx->scene_is_float && vk_hdr_auto_startup &&
-               vk_hdr_auto_startup->integer) {
-        Com_WPrintf("Vulkan: HDR auto exposure requires float scene blit support; "
-                    "using static exposure.\n");
-    }
+    // Auto-exposure reduces mip 0 directly into a 16x16 linear log-luminance
+    // target, so the full-resolution scene never needs a mipmap chain.
+    ctx->linear_scene_mip_levels = 1;
     if (offscreen_scene && !VK_CreateLinearSceneResources(ctx)) {
         Com_WPrintf("Vulkan: offscreen scene allocation failed; rendering at native resolution.\n");
         ctx->scene_extent = extent;
@@ -5134,9 +5092,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         ctx->scene_load_render_pass && liquid_scene_descriptor_set &&
         VK_World_UsesRefraction();
     const bool direct_linear_presentation = linear_scene &&
-        (ctx->direct_scene_sample_active
-             ? !VK_PostProcess_UsesAutoExposure()
-             : (!liquid_refraction && !VK_PostProcess_RequiresSceneCopy()));
+        (ctx->direct_scene_sample_active ||
+         (!liquid_refraction && !VK_PostProcess_RequiresSceneCopy()));
     const bool postprocess_composite = VK_PostProcess_UsesCompositePass();
     // CRT always samples the full-resolution presentation composite. A
     // scaled or float scene allocates that copy lazily, so only record the
@@ -5271,8 +5228,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             VK_LinearSceneDirectToShaderRead(cmd, bloom_mrt_read);
         } else {
             if (linear_scene) {
-                VK_LinearSceneCopy_Record(cmd,
-                                          VK_PostProcess_UsesAutoExposure());
+                VK_LinearSceneCopy_Record(cmd, false);
             } else {
                 VK_SceneCopy_Record(cmd, image_index);
             }
@@ -5448,19 +5404,6 @@ static void VK_UpdateLinearSceneMipLevels(vk_context_t *ctx)
     }
 
     ctx->linear_scene_mip_levels = 1;
-    cvar_t *hdr_auto = Cvar_Get("vk_hdr_auto_exposure", "0",
-                                CVAR_ARCHIVE | CVAR_REFRESH);
-    if (!ctx->scene_is_float || !ctx->linear_scene_mips_supported ||
-        !hdr_auto || !hdr_auto->integer) {
-        return;
-    }
-
-    uint32_t max_dimension = max(ctx->scene_extent.width,
-                                 ctx->scene_extent.height);
-    while (max_dimension > 1) {
-        ctx->linear_scene_mip_levels++;
-        max_dimension >>= 1;
-    }
 }
 
 // Resize only the native offscreen scene family. Presentation images, command
@@ -6482,8 +6425,8 @@ static void VK_R_BeginFrame(void)
     }
 
     VK_Debug_BeginFrame();
-    VK_UI_BeginFrame();
     VK_Shadow_BeginSwapchainFrame();
+    VK_UI_BeginFrame();
 }
 
 static void VK_R_EndFrame(void)
@@ -6621,6 +6564,60 @@ static r_opengl_config_t VK_R_GetGLConfig(void)
     return cfg;
 }
 
+static const char *VK_VendorNameForId(uint32_t vendor_id)
+{
+    switch (vendor_id) {
+    case 0x10DEu: return "NVIDIA";
+    case 0x1002u: return "AMD";
+    case 0x8086u: return "Intel";
+    case 0x106Bu: return "Apple";
+    case 0x5143u: return "Qualcomm";
+    case 0x13B5u: return "ARM";
+    case 0x1010u: return "ImgTec";
+    case 0x1414u: return "Microsoft";
+    default:      return "";
+    }
+}
+
+static bool VK_R_GetHardwareInfo(r_hw_info_t *out)
+{
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!vk_state.initialized || vk_state.ctx.physical_device == VK_NULL_HANDLE) {
+        return false;
+    }
+
+    out->valid = true;
+    out->is_vulkan = true;
+    out->compute_supported = vk_state.ctx.compute_supported;
+    out->dedicated_vram_mib = vk_state.ctx.local_vram_mib;
+    Q_strlcpy(out->renderer, vk_state.ctx.device_name, sizeof(out->renderer));
+    Q_strlcpy(out->vendor, VK_VendorNameForId(vk_state.ctx.vendor_id),
+              sizeof(out->vendor));
+
+    switch (vk_state.ctx.device_type) {
+    case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:
+        out->gpu_class = R_GPU_CLASS_DISCRETE;
+        break;
+    case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU:
+        out->gpu_class = R_GPU_CLASS_INTEGRATED;
+        break;
+    case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:
+        out->gpu_class = R_GPU_CLASS_VIRTUAL;
+        break;
+    case VK_PHYSICAL_DEVICE_TYPE_CPU:
+        out->gpu_class = R_GPU_CLASS_SOFTWARE;
+        break;
+    default:
+        out->gpu_class = R_ClassifyGLAdapter(out->vendor, out->renderer);
+        break;
+    }
+
+    return true;
+}
+
 static bool VK_R_SupportsDebugLines(void)
 {
     return VK_Debug_Supported();
@@ -6677,6 +6674,7 @@ static const refexport_t vk_ref_export = {
     .SupportsPerPixelLighting = VK_R_SupportsPerPixelLighting,
     .SupportsDebugLines = VK_R_SupportsDebugLines,
     .GetGLConfig = VK_R_GetGLConfig,
+    .GetHardwareInfo = VK_R_GetHardwareInfo,
     .ExpireDebugObjects = VK_R_ExpireDebugObjects,
     .AddDebugText = VK_R_AddDebugText,
 };

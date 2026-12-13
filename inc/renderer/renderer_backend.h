@@ -88,6 +88,7 @@ typedef struct refexport_s {
     bool (*SupportsPerPixelLighting)(void);
     bool (*SupportsDebugLines)(void);
     r_opengl_config_t (*GetGLConfig)(void);
+    bool (*GetHardwareInfo)(r_hw_info_t *out);
     void (*AddDebugText)(const vec3_t origin, const vec3_t angles, const char *text,
                          float size, color_t color, uint32_t time, bool depth_test);
 } refexport_t;

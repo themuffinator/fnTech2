@@ -78,17 +78,27 @@ q1_liquid_type_t Q1_BSP_ClassifyLiquid(const char *texname)
     return Q1_LIQUID_WATER;
 }
 
-void Q1_BSP_DecodeRGB9E5(uint32_t packed, byte out_rgb[3])
+void Q1_BSP_DecodeRGB9E5Float(uint32_t packed, float out_rgb[3])
 {
     const uint32_t rm = packed & 0x1ffu;
     const uint32_t gm = (packed >> 9) & 0x1ffu;
     const uint32_t bm = (packed >> 18) & 0x1ffu;
     const int exp = (int)((packed >> 27) & 0x1fu) - 15 - 9;
-    const float scale = ldexpf(1.0f, exp) * 255.0f;
+    const float scale = ldexpf(1.0f, exp);
 
-    float r = (float)rm * scale;
-    float g = (float)gm * scale;
-    float b = (float)bm * scale;
+    out_rgb[0] = (float)rm * scale;
+    out_rgb[1] = (float)gm * scale;
+    out_rgb[2] = (float)bm * scale;
+}
+
+void Q1_BSP_DecodeRGB9E5(uint32_t packed, byte out_rgb[3])
+{
+    float rgb[3];
+    Q1_BSP_DecodeRGB9E5Float(packed, rgb);
+
+    float r = rgb[0] * 255.0f;
+    float g = rgb[1] * 255.0f;
+    float b = rgb[2] * 255.0f;
 
     float max_c = r;
     if (g > max_c) max_c = g;
@@ -1241,16 +1251,24 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
         if (lit_data && lit_is_hdr) {
             const byte *src = lit_data + 8;
             byte *dst = bsp->lightmap;
+            bsp->numlightmap_hdr_luxels = (int)num_luxels;
+            bsp->lightmap_hdr = Q1_ALLOC((size_t)num_luxels * sizeof(uint32_t));
             for (uint32_t i = 0; i < num_luxels; i++, src += 4, dst += 3) {
-                Q1_BSP_DecodeRGB9E5(RL32(src), dst);
+                const uint32_t packed = RL32(src);
+                bsp->lightmap_hdr[i] = packed;
+                Q1_BSP_DecodeRGB9E5(packed, dst);
             }
         } else if (lit_data) {
             memcpy(bsp->lightmap, lit_data + 8, rgb_light_bytes);
         } else if (bspx.lighting_e5bgr9.len == (uint64_t)num_luxels * 4ULL) {
             const byte *src = buf + bspx.lighting_e5bgr9.ofs;
             byte *dst = bsp->lightmap;
+            bsp->numlightmap_hdr_luxels = (int)num_luxels;
+            bsp->lightmap_hdr = Q1_ALLOC((size_t)num_luxels * sizeof(uint32_t));
             for (uint32_t i = 0; i < num_luxels; i++, src += 4, dst += 3) {
-                Q1_BSP_DecodeRGB9E5(RL32(src), dst);
+                const uint32_t packed = RL32(src);
+                bsp->lightmap_hdr[i] = packed;
+                Q1_BSP_DecodeRGB9E5(packed, dst);
             }
             q1->has_lit2 = true;
             q1->has_bspx_rgblighting = true;
@@ -1380,8 +1398,12 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
                 (out->texinfo->c.flags & (SURF_SKY | SURF_WARP)) ||
                 (uint64_t)lightofs * 3ULL >= (uint64_t)bsp->numlightmapbytes) {
                 out->lightmap = NULL;
+                out->lightmap_hdr = NULL;
             } else {
                 out->lightmap = bsp->lightmap + (size_t)lightofs * 3;
+                out->lightmap_hdr = (bsp->lightmap_hdr &&
+                    (uint64_t)lightofs < (uint64_t)bsp->numlightmap_hdr_luxels)
+                    ? (bsp->lightmap_hdr + (size_t)lightofs) : NULL;
             }
         }
     }
@@ -1409,10 +1431,15 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             if (lm_ofs < 0 || lm_w == 0 || lm_h == 0 || !bsp->lightmap ||
                 (out->texinfo->c.flags & SURF_SKY)) {
                 out->lightmap = NULL;
+                out->lightmap_hdr = NULL;
             } else if ((uint64_t)lm_ofs * 3ULL < (uint64_t)bsp->numlightmapbytes) {
                 out->lightmap = bsp->lightmap + (size_t)lm_ofs * 3;
+                out->lightmap_hdr = (bsp->lightmap_hdr &&
+                    (uint64_t)lm_ofs < (uint64_t)bsp->numlightmap_hdr_luxels)
+                    ? (bsp->lightmap_hdr + (size_t)lm_ofs) : NULL;
             } else {
                 out->lightmap = NULL;
+                out->lightmap_hdr = NULL;
                 valid_dlm = false;
             }
         }

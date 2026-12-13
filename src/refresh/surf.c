@@ -23,9 +23,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "gl.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
+#include "renderer/hdr_params.h"
 
 lightmap_builder_t lm;
-static byte lm_buffer[0x4000000];
+#define LM_MAX_TOTAL_BYTES (64u * 1024u * 1024u)
 
 /*
 =============================================================================
@@ -97,7 +98,7 @@ DYNAMIC BLOCKLIGHTS
 #define MAX_LIGHTMAP_EXTENTS    513
 #define MAX_BLOCKLIGHTS         (MAX_LIGHTMAP_EXTENTS * MAX_LIGHTMAP_EXTENTS)
 
-#define LM_PIXELS(map, s, t)    ((map)->buffer + ((t) << lm.block_shift) + ((s) << 2))
+#define LM_PIXELS(map, s, t)    ((map)->buffer + ((t) << lm.block_shift) + ((s) << lm.pixel_shift))
 
 static float blocklights[MAX_BLOCKLIGHTS * 3];
 
@@ -120,6 +121,22 @@ static void put_blocklights(const mface_t *surf)
     tmax = surf->lm_height;
 
     out = LM_PIXELS(surf->light_m, surf->light_s, surf->light_t);
+
+    if (lm.is_hdr) {
+        const uint16_t half_one = R_FloatToHalf(1.0f);
+        for (i = 0, bl = blocklights; i < tmax; i++, out += stride) {
+            uint16_t *dst = (uint16_t *)out;
+            for (j = 0; j < smax; j++, bl += 3, dst += 4) {
+                vec3_t tmp;
+                adjust_color_f(tmp, bl, add, modulate, scale, false);
+                dst[0] = R_FloatToHalf(min(tmp[0] * (1.0f / 255.0f), 65000.0f));
+                dst[1] = R_FloatToHalf(min(tmp[1] * (1.0f / 255.0f), 65000.0f));
+                dst[2] = R_FloatToHalf(min(tmp[2] * (1.0f / 255.0f), 65000.0f));
+                dst[3] = half_one;
+            }
+        }
+        return;
+    }
 
     for (i = 0, bl = blocklights; i < tmax; i++, out += stride) {
         byte *dst;
@@ -204,6 +221,39 @@ static void add_light_styles(mface_t *surf)
     if (!surf->numstyles) {
         // should this ever happen?
         memset(blocklights, 0, sizeof(blocklights[0]) * size * 3);
+        return;
+    }
+
+    if (lm.is_hdr && surf->lightmap_hdr) {
+        const float shift_scale = (shift > 0) ? (float)(1 << shift)
+                                : (shift < 0) ? (1.0f / (float)(1 << -shift))
+                                : 1.0f;
+        const float base_scale = 255.0f * shift_scale;
+        const uint32_t *hsrc = surf->lightmap_hdr;
+
+        style = LIGHT_STYLE(surf->styles[0]);
+        bl = blocklights;
+        {
+            const float factor = style->white * base_scale;
+            for (j = 0; j < size; j++, bl += 3, hsrc++) {
+                float rgb[3];
+                Q1_BSP_DecodeRGB9E5Float(*hsrc, rgb);
+                VectorScale(rgb, factor, bl);
+            }
+        }
+        surf->stylecache[0] = style->white;
+
+        for (i = 1; i < surf->numstyles; i++) {
+            style = LIGHT_STYLE(surf->styles[i]);
+            bl = blocklights;
+            const float factor = style->white * base_scale;
+            for (j = 0; j < size; j++, bl += 3, hsrc++) {
+                float rgb[3];
+                Q1_BSP_DecodeRGB9E5Float(*hsrc, rgb);
+                VectorMA(bl, factor, rgb, bl);
+            }
+            surf->stylecache[i] = style->white;
+        }
         return;
     }
 
@@ -366,11 +416,12 @@ void GL_UploadLightmaps(void)
         // upload lightmap subimage
         GL_ForceTexture(TMU_LIGHTMAP, lm.texnums[i]);
         qglTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h,
-                         GL_RGBA, GL_UNSIGNED_BYTE, LM_PIXELS(m, x, y));
+                         GL_RGBA, lm.is_hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE,
+                         LM_PIXELS(m, x, y));
         clear_dirty_region(m);
         c.texUploads++;
         c.lightTexels += w * h;
-        c.textureUploadBytes += (uint64_t)w * (uint64_t)h * 4ULL;
+        c.textureUploadBytes += (uint64_t)w * (uint64_t)h * (lm.is_hdr ? 8ULL : 4ULL);
     }
 
     if (set)
@@ -392,10 +443,31 @@ LIGHTMAPS BUILDING
 #define LM_AllocBlock(w, h, s, t) \
     GL_AllocBlock(lm.block_size, lm.block_size, lm.inuse, w, h, s, t)
 
+static void LM_FreeBuffers(void)
+{
+    for (int i = 0; i < LM_MAX_LIGHTMAPS; i++) {
+        Z_Free(lm.lightmaps[i].buffer);
+        lm.lightmaps[i].buffer = NULL;
+    }
+    lm.nummaps = 0;
+    lm.maxmaps = 0;
+    lm.dirty = false;
+}
+
+static bool LM_EnsureBuffer(int index)
+{
+    if (index < 0 || index >= lm.maxmaps)
+        return false;
+    if (!lm.lightmaps[index].buffer)
+        lm.lightmaps[index].buffer = R_Mallocz(lm.block_bytes);
+    return lm.lightmaps[index].buffer != NULL;
+}
+
 static void LM_InitBlock(void)
 {
     memset(lm.inuse, 0, sizeof(lm.inuse));
-    memset(lm.lightmaps[lm.nummaps].buffer, 0, lm.block_bytes);
+    if (LM_EnsureBuffer(lm.nummaps))
+        memset(lm.lightmaps[lm.nummaps].buffer, 0, lm.block_bytes);
 }
 
 static void LM_UploadBlock(void)
@@ -409,9 +481,10 @@ static void LM_UploadBlock(void)
     clear_dirty_region(m);
 
     GL_ForceTexture(TMU_LIGHTMAP, lm.texnums[lm.nummaps]);
-    qglTexImage2D(GL_TEXTURE_2D, 0, lm.comp,
+    qglTexImage2D(GL_TEXTURE_2D, 0, lm.is_hdr ? GL_RGBA16F : lm.comp,
                   lm.block_size, lm.block_size, 0,
-                  GL_RGBA, GL_UNSIGNED_BYTE, m->buffer);
+                  GL_RGBA, lm.is_hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE,
+                  m->buffer);
     qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
@@ -454,9 +527,9 @@ static void LM_BeginBuilding(void)
     build_style_map(0);
 
     // lightmap textures are not deleted from memory when changing maps,
-    // they are merely reused
-    lm.nummaps = lm.maxmaps = 0;
-    lm.dirty = false;
+    // they are merely reused; page CPU buffers are allocated on demand and
+    // released between maps to avoid pinning 64 MiB of static BSS.
+    LM_FreeBuffers();
 
     if (no_lightmaps())
         return;
@@ -470,17 +543,19 @@ static void LM_BeginBuilding(void)
     // clamp to maximum texture size
     bits = min(bits, gl_config.max_texture_size_log2);
 
+    lm.is_hdr = bsp && bsp->lightmap_hdr != NULL && gl_static.use_shaders &&
+                (gl_config.ver_gl >= QGL_VER(3, 0) ||
+                 gl_config.ver_es >= QGL_VER(3, 0));
+    lm.pixel_shift = lm.is_hdr ? 3 : 2;
     lm.block_size = 1 << bits;
-    lm.block_shift = bits + 2;
+    lm.block_shift = bits + lm.pixel_shift;
 
-    size_shift = bits * 2 + 2;
+    size_shift = bits * 2 + lm.pixel_shift;
     lm.block_bytes = 1 << size_shift;
-    lm.maxmaps = min(sizeof(lm_buffer) >> size_shift, LM_MAX_LIGHTMAPS);
+    lm.maxmaps = min((int)(LM_MAX_TOTAL_BYTES >> size_shift), LM_MAX_LIGHTMAPS);
 
-    for (int i = 0; i < lm.maxmaps; i++)
-        lm.lightmaps[i].buffer = lm_buffer + (i << size_shift);
-
-    Com_DPrintf("%s: %d lightmaps max, %d block size\n", __func__, lm.maxmaps, lm.block_size);
+    Com_DPrintf("%s: %d lightmaps max, %d block size (%s)\n", __func__,
+                lm.maxmaps, lm.block_size, lm.is_hdr ? "RGBA16F HDR" : "RGBA8");
 
     LM_InitBlock();
 }
@@ -565,9 +640,10 @@ static void LM_RebuildSurfaces(void)
     // upload all lightmaps
     for (i = 0, m = lm.lightmaps; i < lm.nummaps; i++, m++) {
         GL_ForceTexture(TMU_LIGHTMAP, lm.texnums[i]);
-        qglTexImage2D(GL_TEXTURE_2D, 0, lm.comp,
+        qglTexImage2D(GL_TEXTURE_2D, 0, lm.is_hdr ? GL_RGBA16F : lm.comp,
                       lm.block_size, lm.block_size, 0,
-                      GL_RGBA, GL_UNSIGNED_BYTE, m->buffer);
+                      GL_RGBA, lm.is_hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE,
+                      m->buffer);
         clear_dirty_region(m);
         c.texUploads++;
         c.textureUploadBytes += lm.block_bytes;
@@ -873,6 +949,7 @@ static void build_surface_light(mface_t *surf, vec_t *vbo)
     if (smax < 1 || tmax < 1 || smax > MAX_LIGHTMAP_EXTENTS || tmax > MAX_LIGHTMAP_EXTENTS) {
         Com_WPrintf("Bad lightmap extents: %d x %d\n", smax, tmax);
         surf->lightmap = NULL;  // don't use this lightmap
+        surf->lightmap_hdr = NULL;
         return;
     }
 
@@ -882,7 +959,17 @@ static void build_surface_light(mface_t *surf, vec_t *vbo)
     if (surf->numstyles * size * 3 > bsp->numlightmapbytes - ofs) {
         Com_WPrintf("Bad surface lightmap\n");
         surf->lightmap = NULL;  // don't use this lightmap
+        surf->lightmap_hdr = NULL;
         return;
+    }
+    if (surf->lightmap_hdr) {
+        ptrdiff_t hdr_ofs = bsp->lightmap_hdr
+            ? (surf->lightmap_hdr - bsp->lightmap_hdr) : -1;
+        if (!bsp->lightmap_hdr || hdr_ofs < 0 ||
+            hdr_ofs > bsp->numlightmap_hdr_luxels ||
+            surf->numstyles * size > bsp->numlightmap_hdr_luxels - hdr_ofs) {
+            surf->lightmap_hdr = NULL;
+        }
     }
 
     if (gl_vertexlight->integer) {
@@ -1140,6 +1227,8 @@ void GL_RebuildLighting(void)
 
 void GL_FreeWorld(void)
 {
+    LM_FreeBuffers();
+
     if (!gl_static.world.cache)
         return;
 

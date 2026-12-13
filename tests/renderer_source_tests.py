@@ -412,3 +412,72 @@ def test_voodoo2_retro_mode_parity_contracts():
     assert '"voodoo2"' in presets_c
 
 
+def test_renderer_audit_fixes_contracts():
+    presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
+    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+    shadow_fe = (REPO_ROOT / "src" / "renderer" / "shadow_frontend.c").read_text(encoding="utf-8")
+    cvar_sync = (REPO_ROOT / "src" / "renderer" / "cvar_sync.c").read_text(encoding="utf-8")
+    hdr_h = (REPO_ROOT / "inc" / "renderer" / "hdr_params.h").read_text(encoding="utf-8")
+    gl_surf = (REPO_ROOT / "src" / "refresh" / "surf.c").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    gl_tex = (REPO_ROOT / "src" / "refresh" / "texture.c").read_text(encoding="utf-8")
+    gl_img = (REPO_ROOT / "src" / "refresh" / "images.c").read_text(encoding="utf-8")
+    vk_main = (REPO_ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    vk_post = (REPO_ROOT / "src" / "rend_vk" / "vk_postprocess.c").read_text(encoding="utf-8")
+    vk_ui = (REPO_ROOT / "src" / "rend_vk" / "vk_ui.c").read_text(encoding="utf-8")
+    vk_world = (REPO_ROOT / "src" / "rend_vk" / "vk_world.c").read_text(encoding="utf-8")
+    vk_post_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_postprocess.frag").read_text(encoding="utf-8")
+    vk_prefilter = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_bloom_prefilter.frag").read_text(encoding="utf-8")
+    q1_bsp = (REPO_ROOT / "src" / "q1" / "q1_bsp.c").read_text(encoding="utf-8")
+
+    # 1. No dead r_shadow_res in presets or settings UI; legacy alias synced in shadow_frontend.
+    assert '"r_shadow_res"' not in presets_c
+    assert '"r_shadow_res"' not in rml_cpp
+    assert '"r_shadowmap_size"' in presets_c
+    assert '"r_shadowmap_size"' in rml_cpp
+    assert '"r_shadow_res"' in shadow_fe
+
+    # 2. Truthful hardware probing (no fabricated 2048 MiB discrete fallback).
+    assert "dedicated_vram_mib = 2048" not in presets_c
+    assert "R_GetHardwareInfo" in presets_c
+    assert "GL_R_GetHardwareInfo" in gl_main
+    assert "VK_R_GetHardwareInfo" in vk_main
+
+    # 3. No 64 MiB static BSS lm_buffer; dynamic per-page allocation freed on GL_FreeWorld.
+    assert "static byte lm_buffer[" not in gl_surf
+    assert "LM_FreeBuffers();" in gl_surf
+
+    # 4. Linear-light 2-pass log-luminance auto-exposure (no full-res gamma mipmaps),
+    # positive log-luma bias for unsigned float target safety, and direct-scene exposure binding.
+    assert "GLS_LUMA_DOWNSAMPLE" in gl_shader
+    assert "GLS_LUMA_DOWNSAMPLE" in gl_main
+    assert "qglGenerateMipmap" not in gl_main
+    assert "auto_exposure_luma" in vk_post
+    assert "direct_linear_scene && !vk_postprocess.hdr_auto_active" in vk_post
+    assert "scene_to_linear" in vk_post_frag
+    assert "log_sum * 0.0625 + 10.0" in gl_shader
+    assert "(log_sum / 64.0) - 10.0" in gl_shader
+    assert "log_sum * 0.0625 + 10.0" in vk_post_frag
+    assert "(log_sum / 64.0) - 10.0" in vk_post_frag
+
+    # 5. Exact IEC 61966-2-1 sRGB EOTF/OETF for AgX and default HDR gamma.
+    assert "R_Hdr_SrgbToLinear(Q_clipf(or_" in hdr_h
+    assert "postfx_srgb_to_linear_iec" in gl_shader
+    assert "srgb_to_linear_iec" in vk_post_frag
+    assert "srgb_to_linear_iec" in vk_prefilter
+
+    # 6. Lossless Q1 HDR .lit2 / LIGHTING_E5BGR9 preservation into FP16 lightmaps.
+    assert "Q1_BSP_DecodeRGB9E5Float" in q1_bsp
+    assert "bsp->lightmap_hdr" in q1_bsp
+    assert "GL_RGBA16F" in gl_surf
+    assert "VK_UI_RegisterRawImageRGBA16F" in vk_world
+
+    # 7. Dynamic cvar_sync (no 256 cap) and zero ad-hoc *_syncing flags across renderer.
+    assert "R_CVAR_SYNC_MAX_LINKS" not in cvar_sync
+    assert "R_CvarSync_Unregister" in cvar_sync
+    for src in (shadow_fe, gl_img, gl_tex, gl_main, vk_main, vk_ui, vk_world):
+        assert "_syncing" not in src
+
+
+

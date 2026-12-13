@@ -1175,10 +1175,21 @@ static int test_megamap_bspx_lit2_and_visual_meta(void)
     uint32_t packed_ldr = (256u) | (511u << 9) | (0u << 18) | (15u << 27);
     Q1_BSP_DecodeRGB9E5(packed_ldr, rgb);
     CHECK(rgb[0] >= 126 && rgb[0] <= 130 && rgb[1] >= 253 && rgb[2] == 0);
-    /* Bright HDR value (exp=17 -> 4x) must hue-preserve ratio (r=2*g -> 255, 128, 0) */
+    /* Bright HDR value (exp=17 -> 4x) must hue-preserve ratio in 8-bit fallback
+     * (r=2*g -> 255, 128, 0) while lossless float decode preserves HDR > 1.0. */
     uint32_t packed_hdr = (512u - 1u) | (256u << 9) | (0u << 18) | (17u << 27);
     Q1_BSP_DecodeRGB9E5(packed_hdr, rgb);
     CHECK(rgb[0] == 255 && rgb[1] >= 126 && rgb[1] <= 130 && rgb[2] == 0);
+    {
+        float hdr_rgb[3];
+        Q1_BSP_DecodeRGB9E5Float(0u, hdr_rgb);
+        CHECK(hdr_rgb[0] == 0.0f && hdr_rgb[1] == 0.0f && hdr_rgb[2] == 0.0f);
+        Q1_BSP_DecodeRGB9E5Float(packed_hdr, hdr_rgb);
+        CHECK(fabsf(hdr_rgb[0] - (511.0f / 128.0f)) < 1e-4f);
+        CHECK(fabsf(hdr_rgb[1] - 2.0f) < 1e-4f);
+        CHECK(hdr_rgb[2] == 0.0f);
+        CHECK(hdr_rgb[0] > 3.9f && hdr_rgb[1] > 1.9f);
+    }
 
     /* 3. Synthetic BSP2 with thin planar submodel + valid BSPX lumps */
     byte bsp_buf[4096];

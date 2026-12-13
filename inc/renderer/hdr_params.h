@@ -77,6 +77,142 @@ static inline float R_Hdr_ClampGamma(float gamma)
     return Q_clipf(gamma, R_HDR_MIN_GAMMA, R_HDR_MAX_GAMMA);
 }
 
+/* Exact IEC 61966-2-1 sRGB transfer functions with safe non-negative clamping. */
+static inline float R_Hdr_SrgbToLinear(float c)
+{
+    if (!isfinite(c) || c <= 0.0f)
+        return 0.0f;
+    return (c <= 0.04045f) ? (c / 12.92f) : powf((c + 0.055f) / 1.055f, 2.4f);
+}
+
+static inline float R_Hdr_LinearToSrgb(float c)
+{
+    if (!isfinite(c) || c <= 0.0f)
+        return 0.0f;
+    return (c <= 0.0031308f)
+               ? (c * 12.92f)
+               : (1.055f * powf(c, 1.0f / 2.4f) - 0.055f);
+}
+
+/* Scene linearization / display encoding matching the GL & VK shaders:
+ * default gamma (2.2) uses exact IEC 61966-2-1 sRGB EOTF/OETF (extended
+ * cleanly above 1.0 for HDR highlights); custom overrides honor pow(c, g). */
+static inline float R_Hdr_SceneToLinear(float c, float hdr_gamma)
+{
+    if (!isfinite(c) || c <= 0.0f)
+        return 0.0f;
+    float g = R_Hdr_ClampGamma(hdr_gamma);
+    if (g <= 1.0001f)
+        return min(c, 65000.0f);
+    if (fabsf(g - R_HDR_DEFAULT_GAMMA) < 0.005f)
+        return min(R_Hdr_SrgbToLinear(c), 65000.0f);
+    return min(powf(c, g), 65000.0f);
+}
+
+static inline float R_Hdr_LinearToDisplay(float c, float hdr_gamma)
+{
+    if (!isfinite(c) || c <= 0.0f)
+        return 0.0f;
+    float clamped = Q_clipf(c, 0.0f, 1.0f);
+    float g = R_Hdr_ClampGamma(hdr_gamma);
+    if (g <= 1.0001f)
+        return clamped;
+    if (fabsf(g - R_HDR_DEFAULT_GAMMA) < 0.005f)
+        return Q_clipf(R_Hdr_LinearToSrgb(clamped), 0.0f, 1.0f);
+    return Q_clipf(powf(clamped, 1.0f / g), 0.0f, 1.0f);
+}
+
+/* Photographic log-average linear luminance (Reinhard 2002 key luminance)
+ * matching the 16x16 -> 1x1 GPU auto-exposure reduction. */
+static inline float R_Hdr_EvalLogAvgLuma(const float *linear_lumas, size_t count,
+                                         float min_luma, float max_luma)
+{
+    float lo_clamp = (isfinite(min_luma) && min_luma > 1e-4f) ? min_luma : 1e-4f;
+    float hi_clamp = (isfinite(max_luma) && max_luma >= lo_clamp) ? max_luma : lo_clamp;
+    if (!linear_lumas || count == 0)
+        return lo_clamp;
+
+    float sample_lo = max(lo_clamp * 0.25f, 1e-4f);
+    float sample_hi = max(hi_clamp * 4.0f, 1.0f);
+    double log_sum = 0.0;
+    for (size_t i = 0; i < count; ++i) {
+        float l = (isfinite(linear_lumas[i]) && linear_lumas[i] > 0.0f)
+                      ? linear_lumas[i]
+                      : sample_lo;
+        l = Q_clipf(l, sample_lo, sample_hi);
+        log_sum += log((double)l);
+    }
+    float avg = (float)exp(log_sum / (double)count);
+    return Q_clipf(avg, lo_clamp, hi_clamp);
+}
+
+/* Deterministic IEEE-754 binary32 -> binary16 (FP16) conversion with
+ * round-to-nearest-even and safe saturation for HDR lightmaps and textures. */
+static inline uint16_t R_FloatToHalf(float value)
+{
+    if (!isfinite(value))
+        return 0u;
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    const uint16_t sign = (uint16_t)((bits >> 16) & 0x8000u);
+    const uint32_t abs_bits = bits & 0x7fffffffu;
+
+    if (abs_bits >= 0x477fe000u) {
+        return (uint16_t)(sign | 0x7bffu); /* saturate at max finite FP16 (65504) */
+    }
+    if (abs_bits < 0x38800000u) {
+        /* Subnormal or zero in binary16. */
+        const uint32_t exp = abs_bits >> 23;
+        if (exp < 102u)
+            return sign;
+        const uint32_t mant = (abs_bits & 0x007fffffu) | 0x00800000u;
+        const uint32_t shift = 126u - exp;
+        const uint32_t round_bit = 1u << (shift - 1u);
+        const uint32_t lower_mask = (1u << shift) - 1u;
+        uint32_t half_mant = mant >> shift;
+        if ((mant & lower_mask) > round_bit ||
+            ((mant & lower_mask) == round_bit && (half_mant & 1u))) {
+            half_mant++;
+        }
+        return (uint16_t)(sign | half_mant);
+    }
+
+    const uint32_t exp = ((abs_bits >> 23) - 112u) << 10;
+    const uint32_t mant = abs_bits & 0x007fffffu;
+    const uint32_t round_mask = 0x00001fffu;
+    const uint32_t round_half = 0x00001000u;
+    uint32_t half_bits = exp | (mant >> 13);
+    if ((mant & round_mask) > round_half ||
+        ((mant & round_mask) == round_half && (half_bits & 1u))) {
+        half_bits++;
+    }
+    return (uint16_t)(sign | half_bits);
+}
+
+static inline float R_HalfToFloat(uint16_t h)
+{
+    const uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
+    const uint32_t exp = (h >> 10) & 0x1fu;
+    const uint32_t mant = h & 0x03ffu;
+    uint32_t bits;
+
+    if (exp == 0u) {
+        if (mant == 0u) {
+            bits = sign;
+        } else {
+            float f = ldexpf((float)mant, -24);
+            return sign ? -f : f;
+        }
+    } else if (exp == 31u) {
+        bits = sign | 0x7f800000u | (mant << 13);
+    } else {
+        bits = sign | ((exp + 112u) << 23) | (mant << 13);
+    }
+    float out;
+    memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
 static inline float R_Hdr_AcesCurve(float x)
 {
     if (!isfinite(x) || x <= 0.0f)
@@ -142,11 +278,11 @@ static inline void R_Hdr_TonemapAgx(const float in[3], float out[3])
     float og_ = -0.0528968517574562f * v[0] + 1.15190312990417f   * v[1] - 0.0989611768448433f * v[2];
     float ob_ = -0.0529716355144438f * v[0] - 0.0980434501171241f * v[1] + 1.15107367264116f   * v[2];
 
-    /* AgX sigmoid output is display-encoded (~gamma 2.2); convert back to
-     * linear [0, 1] for the shared output-gamma stage. */
-    out[0] = powf(Q_clipf(or_, 0.0f, 1.0f), 2.2f);
-    out[1] = powf(Q_clipf(og_, 0.0f, 1.0f), 2.2f);
-    out[2] = powf(Q_clipf(ob_, 0.0f, 1.0f), 2.2f);
+    /* AgX sigmoid output is display-encoded sRGB; convert back to exact
+     * linear [0, 1] via IEC 61966-2-1 EOTF for the shared output-gamma stage. */
+    out[0] = R_Hdr_SrgbToLinear(Q_clipf(or_, 0.0f, 1.0f));
+    out[1] = R_Hdr_SrgbToLinear(Q_clipf(og_, 0.0f, 1.0f));
+    out[2] = R_Hdr_SrgbToLinear(Q_clipf(ob_, 0.0f, 1.0f));
 }
 
 /* Khronos PBR Neutral tone mapper: preserves base colors verbatim below 0.76
@@ -263,23 +399,6 @@ static inline float R_Hdr_EvalAutoExposureStep(float prev_exposure,
                      : speed;
     float alpha = R_Hdr_CalcAutoExposureAlpha(rate, frametime);
     return safe_prev + (target - safe_prev) * alpha;
-}
-
-/* Exact IEC 61966-2-1 sRGB transfer functions with safe non-negative clamping. */
-static inline float R_Hdr_SrgbToLinear(float c)
-{
-    if (!isfinite(c) || c <= 0.0f)
-        return 0.0f;
-    return (c <= 0.04045f) ? (c / 12.92f) : powf((c + 0.055f) / 1.055f, 2.4f);
-}
-
-static inline float R_Hdr_LinearToSrgb(float c)
-{
-    if (!isfinite(c) || c <= 0.0f)
-        return 0.0f;
-    return (c <= 0.0031308f)
-               ? (c * 12.92f)
-               : (1.055f * powf(c, 1.0f / 2.4f) - 0.055f);
 }
 
 /* Display gamma helpers (Quake II convention: lower gamma = brighter image,

@@ -23,12 +23,24 @@ vec3 sanitize_bloom(vec3 c) {
     return clamp(c, vec3(0.0), vec3(65000.0));
 }
 
+vec3 srgb_to_linear_iec(vec3 s) {
+    s = max(s, vec3(0.0));
+    bvec3 lo = lessThanEqual(s, vec3(0.04045));
+    vec3 lin_lo = s / 12.92;
+    vec3 lin_hi = pow((s + vec3(0.055)) / 1.055, vec3(2.4));
+    return mix(lin_hi, lin_lo, lo);
+}
+
 vec3 bloom_to_linear(vec3 c, float hdr_gamma) {
     c = sanitize_bloom(c);
-    if (hdr_gamma > 1.0) {
-        c = min(mix(vec3(0.0), pow(max(c, vec3(1e-12)), vec3(hdr_gamma)),
-                    greaterThan(c, vec3(0.0))),
-                vec3(65000.0));
+    if (hdr_gamma > 1.0001) {
+        if (abs(hdr_gamma - 2.2) < 0.005) {
+            c = min(srgb_to_linear_iec(c), vec3(65000.0));
+        } else {
+            c = min(mix(vec3(0.0), pow(max(c, vec3(1e-12)), vec3(hdr_gamma)),
+                        greaterThan(c, vec3(0.0))),
+                    vec3(65000.0));
+        }
     }
     return c;
 }

@@ -31,6 +31,9 @@ void VK_UI_SetClipRect(const clipRect_t *clip);
 qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t flags);
 qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *pic,
                                  imagetype_t type, imageflags_t flags);
+qhandle_t VK_UI_RegisterRawImageRGBA16F(const char *name, int width, int height,
+                                        const uint16_t *pic_rgba16f,
+                                        imagetype_t type, imageflags_t flags);
 void VK_UI_AttachRawGlowmap(qhandle_t base_handle, int width, int height, const byte *glow_rgba);
 void VK_UI_AttachGlowmapPath(qhandle_t base_handle, const char *glow_path);
 void VK_UI_UnregisterImage(qhandle_t handle);

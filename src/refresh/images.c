@@ -35,6 +35,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "format/wal.h"
 #include "q1/q1_wad.h"
 #include "images.h"
+#include "renderer/cvar_sync.h"
 #include "renderer/dds.h"
 #include "renderer/renderer_backend.h"
 
@@ -1236,8 +1237,6 @@ typedef struct {
     cvar_t **legacy;
 } r_screenshot_alias_t;
 
-static bool r_screenshot_alias_syncing;
-
 static r_screenshot_alias_t r_screenshot_aliases[] = {
 #if USE_JPG || USE_PNG
     { &r_screenshot_format, &r_screenshot_format_legacy },
@@ -1252,82 +1251,20 @@ static r_screenshot_alias_t r_screenshot_aliases[] = {
     { &r_screenshot_template, &r_screenshot_template_legacy },
 };
 
-static void r_screenshot_alias_changed(cvar_t *self)
-{
-    if (r_screenshot_alias_syncing)
-        return;
-
-    r_screenshot_alias_syncing = true;
-
-    for (size_t i = 0; i < q_countof(r_screenshot_aliases); i++) {
-        r_screenshot_alias_t *pair = &r_screenshot_aliases[i];
-        cvar_t *primary = *pair->primary;
-        cvar_t *legacy = *pair->legacy;
-
-        if (!primary || !legacy)
-            continue;
-
-        if (self == primary) {
-            Cvar_SetByVar(legacy, primary->string, FROM_CODE);
-            break;
-        }
-
-        if (self == legacy) {
-            Cvar_SetByVar(primary, legacy->string, FROM_CODE);
-            break;
-        }
-    }
-
-    r_screenshot_alias_syncing = false;
-}
-
-static void r_screenshot_alias_sync_defaults(void)
-{
-    if (r_screenshot_alias_syncing)
-        return;
-
-    r_screenshot_alias_syncing = true;
-
-    for (size_t i = 0; i < q_countof(r_screenshot_aliases); i++) {
-        r_screenshot_alias_t *pair = &r_screenshot_aliases[i];
-        cvar_t *primary = *pair->primary;
-        cvar_t *legacy = *pair->legacy;
-
-        if (!primary || !legacy)
-            continue;
-
-        if (!(primary->flags & CVAR_MODIFIED) && (legacy->flags & CVAR_MODIFIED))
-            Cvar_SetByVar(primary, legacy->string, FROM_CODE);
-        else
-            Cvar_SetByVar(legacy, primary->string, FROM_CODE);
-    }
-
-    r_screenshot_alias_syncing = false;
-}
-
 static void r_screenshot_alias_register(void)
 {
     for (size_t i = 0; i < q_countof(r_screenshot_aliases); i++) {
         r_screenshot_alias_t *pair = &r_screenshot_aliases[i];
-        if (*pair->primary)
-            (*pair->primary)->changed = r_screenshot_alias_changed;
-        if (*pair->legacy)
-            (*pair->legacy)->changed = r_screenshot_alias_changed;
+        R_CvarSync_Register(*pair->primary, *pair->legacy, NULL);
     }
-
-    r_screenshot_alias_sync_defaults();
 }
 
 static void r_screenshot_alias_unregister(void)
 {
     for (size_t i = 0; i < q_countof(r_screenshot_aliases); i++) {
         r_screenshot_alias_t *pair = &r_screenshot_aliases[i];
-        if (*pair->primary && (*pair->primary)->changed == r_screenshot_alias_changed)
-            (*pair->primary)->changed = NULL;
-        if (*pair->legacy && (*pair->legacy)->changed == r_screenshot_alias_changed)
-            (*pair->legacy)->changed = NULL;
+        R_CvarSync_Unregister(*pair->primary, *pair->legacy);
     }
-    r_screenshot_alias_syncing = false;
 }
 
 static int suffix_pos(const char *s, int ch)

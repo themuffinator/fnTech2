@@ -145,7 +145,9 @@ typedef struct vk_context_s {
     vk_allocator_t *allocator;
     VkPipelineCache pipeline_cache;
     char device_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+    uint32_t vendor_id;
     VkPhysicalDeviceType device_type;
+    uint32_t local_vram_mib;
     // Device-level sampler capability is selected once with the logical
     // device and then consumed by native material sampler creation.
     bool sampler_anisotropy_supported;
