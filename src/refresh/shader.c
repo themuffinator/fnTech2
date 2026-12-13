@@ -417,7 +417,8 @@ static void write_block(sizebuf_t *buf, glStateBits_t bits) {
        vec4 u_postfx_hdr; vec4 u_postfx_hdr2;
        vec4 u_postfx_color; vec4 u_postfx_tint; vec4 u_postfx_auto;
        vec4 u_postfx_split_shadow; vec4 u_postfx_split_highlight;
-       vec4 u_postfx_split_params; vec4 u_postfx_lut; vec4 u_viewdir;)
+       vec4 u_postfx_split_params; vec4 u_postfx_lut; vec4 u_viewdir;
+       vec4 u_postfx_voodoo; vec4 u_postfx_voodoo2;)
   GLSF("};\n");
 }
 
@@ -1510,6 +1511,111 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
         })
   }
 
+  if (bits & GLS_POSTFX) {
+    GLSL(
+        float voodoo_dither_threshold(vec2 px, float mode) {
+          if (mode < 0.5)
+            return 0.5;
+          if (mode > 1.5) {
+            vec2 p2 = floor(mod(px, 2.0));
+            float v2 = (p2.y < 0.5) ? (p2.x * 2.0) : (3.0 - p2.x * 2.0);
+            return (v2 + 0.5) * 0.25;
+          }
+          vec2 bp = floor(mod(px, 4.0));
+          float b2 = mod(bp.x, 2.0) * 2.0 + mod(bp.y, 2.0);
+          float b4 = floor(bp.x * 0.5) * 2.0 + floor(bp.y * 0.5);
+          float bayer = mod(b2 * 3.0, 4.0) * 4.0 + mod(b4 * 3.0, 4.0);
+          return (bayer + 0.5) * 0.0625;
+        } vec3 voodoo_quantize_rgb565(vec3 c, vec2 px, float mode) {
+          vec3 clamped = clamp(c, 0.0, 1.0);
+          float t = voodoo_dither_threshold(px, mode);
+          const vec3 levels = vec3(31.0, 63.0, 31.0);
+          return min(floor(clamped * levels + vec3(t)), levels) / levels;
+        } vec3 postfx_grade_color(vec3 base_rgb, vec2 sample_tc) {
+          vec3 postfx_color = postfx_sanitize(base_rgb);)
+    if (bits & GLS_BLOOM_OUTPUT) {
+      GLSL(
+          vec3 bloom_sample = postfx_sanitize(texture(u_bloom, sample_tc).rgb);
+          bloom_sample =
+              max(postfx_saturate(bloom_sample, u_postfx_bloom2.x), vec3(0.0));)
+    }
+    GLSL(
+          if (u_postfx_hdr.w > 0.5) {
+            if (u_postfx_hdr.z > 1.0) {
+              postfx_color =
+                  pow(max(postfx_color, vec3(1e-12)), vec3(u_postfx_hdr.z));
+            })
+    if (bits & GLS_BLOOM_OUTPUT) {
+      GLSL(
+            postfx_color =
+                max(postfx_saturate(postfx_color, u_postfx_bloom.w), vec3(0.0));
+            postfx_color += bloom_sample * u_postfx_bloom.z;)
+    }
+    GLSL(
+            postfx_color = max(postfx_color * postfx_exposure_value(), vec3(0.0));
+            postfx_color = postfx_tonemap_apply(postfx_color, u_postfx_hdr2.x,
+                                                u_postfx_hdr.y, u_postfx_hdr2.y);
+            if (u_postfx_hdr.z > 1.0) {
+              postfx_color =
+                  pow(max(postfx_color, vec3(1e-12)), vec3(u_postfx_tint.w));
+            }
+          })
+    if (bits & GLS_BLOOM_OUTPUT) {
+      GLSL(else {
+            postfx_color =
+                max(postfx_saturate(postfx_color, u_postfx_bloom.w), vec3(0.0));
+            postfx_color += bloom_sample * u_postfx_bloom.z;
+          })
+    }
+    GLSL(
+          if (u_postfx_color.w > 0.5) {
+            postfx_color =
+                (postfx_color - vec3(0.5)) * u_postfx_color.y + vec3(0.5);
+            postfx_color += u_postfx_color.x;
+            postfx_color = postfx_saturate(postfx_color, u_postfx_color.z);
+            postfx_color *= u_postfx_tint.rgb;
+          }
+          if (u_postfx_split_params.x > 0.0) {
+            float luma = postfx_luma(postfx_color);
+            float balance = clamp(u_postfx_split_params.y, -1.0, 1.0);
+            float pivot = 0.5 + balance * 0.5;
+            float weight = smoothstep(pivot - 0.25, pivot + 0.25, luma);
+            vec3 toned = mix(postfx_color * u_postfx_split_shadow.rgb,
+                             postfx_color * u_postfx_split_highlight.rgb, weight);
+            postfx_color = mix(postfx_color, toned, u_postfx_split_params.x);
+          }
+          if (u_postfx_lut.x > 0.0 && u_postfx_lut.y > 1.0) {
+            vec3 lut_color = clamp(postfx_color, 0.0, 1.0);
+            float size = u_postfx_lut.y;
+            float slice = lut_color.b * (size - 1.0);
+            float slice0 = floor(slice);
+            float slice1 = min(slice0 + 1.0, size - 1.0);
+            float t = slice - slice0;
+            float u = lut_color.r * (size - 1.0) + 0.5;
+            float v = lut_color.g * (size - 1.0) + 0.5;
+            vec2 uv0;
+            vec2 uv1;
+            if (u_postfx_lut.z < u_postfx_lut.w) {
+              uv0 = vec2((slice0 * size + u) * u_postfx_lut.z, v * u_postfx_lut.w);
+              uv1 = vec2((slice1 * size + u) * u_postfx_lut.z, v * u_postfx_lut.w);
+            } else {
+              uv0 = vec2(u * u_postfx_lut.z, (slice0 * size + v) * u_postfx_lut.w);
+              uv1 = vec2(u * u_postfx_lut.z, (slice1 * size + v) * u_postfx_lut.w);
+            }
+            vec3 graded = mix(texture(u_lut, uv0).rgb, texture(u_lut, uv1).rgb, t);
+            postfx_color = mix(postfx_color, graded, u_postfx_lut.x);
+          }
+          return postfx_apply_display_gamma(postfx_color, u_postfx_hdr2.z);
+        } vec3 postfx_grade_tap(vec2 base_tc) {
+          vec2 sample_tc = base_tc;)
+    if (bits & GLS_WARP_ENABLE) {
+      GLSL(sample_tc += w_amp * sin(sample_tc.ts * w_phase + u_time);)
+    }
+    GLSL(
+          return postfx_grade_color(texture(u_texture, sample_tc).rgb, sample_tc);
+        })
+  }
+
   if (bits & GLS_EXPOSURE_UPDATE) {
     GLSF("void main() {\n");
     GLSL(ivec2 tex_size = textureSize(u_texture, 0);
@@ -1925,80 +2031,46 @@ if ((bits & GLS_BLOOM_OUTPUT) && !(bits & GLS_POSTFX)) {
 }
 
 if (bits & GLS_POSTFX) {
-  GLSL(vec3 postfx_color = postfx_sanitize(diffuse.rgb);)
-  if (bits & GLS_BLOOM_OUTPUT) {
-    GLSL(
-        vec3 bloom_sample = postfx_sanitize(texture(u_bloom, tc).rgb);
-        bloom_sample =
-            max(postfx_saturate(bloom_sample, u_postfx_bloom2.x), vec3(0.0));)
-  }
-  GLSL(if (u_postfx_hdr.w > 0.5) {
-         if (u_postfx_hdr.z > 1.0) {
-           postfx_color =
-               pow(max(postfx_color, vec3(1e-12)), vec3(u_postfx_hdr.z));
-         })
-  if (bits & GLS_BLOOM_OUTPUT) {
-    GLSL(postfx_color =
-             max(postfx_saturate(postfx_color, u_postfx_bloom.w), vec3(0.0));
-         postfx_color += bloom_sample * u_postfx_bloom.z;)
-  }
-  GLSL(  postfx_color = max(postfx_color * postfx_exposure_value(), vec3(0.0));
-         postfx_color = postfx_tonemap_apply(postfx_color, u_postfx_hdr2.x,
-                                             u_postfx_hdr.y, u_postfx_hdr2.y);
-         if (u_postfx_hdr.z > 1.0) {
-           postfx_color =
-               pow(max(postfx_color, vec3(1e-12)), vec3(u_postfx_tint.w));
+  GLSL(vec3 postfx_color;
+       if (u_postfx_voodoo.x > 0.5) {
+         vec2 v_virt = max(u_postfx_voodoo2.xy, vec2(1.0));
+         vec2 v_inv = u_postfx_voodoo2.zw;
+         vec2 v_px = floor(vec2(v_tc.x, 1.0 - v_tc.y) * v_virt);
+         float v_y = 1.0 - (v_px.y + 0.5) * v_inv.y;
+         float v_min_x = 0.5 * v_inv.x;
+         float v_max_x = 1.0 - v_min_x;
+         float v_mode = u_postfx_voodoo.y;
+         float v_filter = u_postfx_voodoo.z;
+         vec2 uv0 = vec2(clamp((v_px.x + 0.5) * v_inv.x, v_min_x, v_max_x), v_y);
+         vec3 q0 = voodoo_quantize_rgb565(postfx_grade_tap(uv0), v_px, v_mode);
+         vec3 voodoo_col = q0;
+         if (v_filter > 0.001) {
+           vec2 uvm2 = vec2(clamp((v_px.x - 1.5) * v_inv.x, v_min_x, v_max_x), v_y);
+           vec2 uvm1 = vec2(clamp((v_px.x - 0.5) * v_inv.x, v_min_x, v_max_x), v_y);
+           vec2 uvp1 = vec2(clamp((v_px.x + 1.5) * v_inv.x, v_min_x, v_max_x), v_y);
+           vec2 uvp2 = vec2(clamp((v_px.x + 2.5) * v_inv.x, v_min_x, v_max_x), v_y);
+           vec3 qm2 = voodoo_quantize_rgb565(postfx_grade_tap(uvm2), v_px + vec2(-2.0, 0.0), v_mode);
+           vec3 qm1 = voodoo_quantize_rgb565(postfx_grade_tap(uvm1), v_px + vec2(-1.0, 0.0), v_mode);
+           vec3 qp1 = voodoo_quantize_rgb565(postfx_grade_tap(uvp1), v_px + vec2( 1.0, 0.0), v_mode);
+           vec3 qp2 = voodoo_quantize_rgb565(postfx_grade_tap(uvp2), v_px + vec2( 2.0, 0.0), v_mode);
+           vec3 filtered = (qm2 + qp2) * 0.125 + (qm1 + q0 + qp1) * 0.25;
+           voodoo_col = mix(q0, filtered, v_filter);
          }
-       })
-  if (bits & GLS_BLOOM_OUTPUT) {
-    GLSL(else {
-           postfx_color =
-               max(postfx_saturate(postfx_color, u_postfx_bloom.w), vec3(0.0));
-           postfx_color += bloom_sample * u_postfx_bloom.z;
-         })
-  }
-  GLSL(if (u_postfx_color.w > 0.5) {
-         postfx_color =
-             (postfx_color - vec3(0.5)) * u_postfx_color.y + vec3(0.5);
-         postfx_color += u_postfx_color.x;
-         postfx_color = postfx_saturate(postfx_color, u_postfx_color.z);
-         postfx_color *= u_postfx_tint.rgb;
-       } if (u_postfx_split_params.x > 0.0) {
-         float luma = postfx_luma(postfx_color);
-         float balance = clamp(u_postfx_split_params.y, -1.0, 1.0);
-         float pivot = 0.5 + balance * 0.5;
-         float weight = smoothstep(pivot - 0.25, pivot + 0.25, luma);
-         vec3 toned = mix(postfx_color * u_postfx_split_shadow.rgb,
-                          postfx_color * u_postfx_split_highlight.rgb, weight);
-         postfx_color = mix(postfx_color, toned, u_postfx_split_params.x);
-       } if (u_postfx_lut.x > 0.0 && u_postfx_lut.y > 1.0) {
-         vec3 lut_color = clamp(postfx_color, 0.0, 1.0);
-         float size = u_postfx_lut.y;
-         float slice = lut_color.b * (size - 1.0);
-         float slice0 = floor(slice);
-         float slice1 = min(slice0 + 1.0, size - 1.0);
-         float t = slice - slice0;
-         float u = lut_color.r * (size - 1.0) + 0.5;
-         float v = lut_color.g * (size - 1.0) + 0.5;
-         vec2 uv0;
-         vec2 uv1;
-         if (u_postfx_lut.z < u_postfx_lut.w) {
-           uv0 = vec2((slice0 * size + u) * u_postfx_lut.z, v * u_postfx_lut.w);
-           uv1 = vec2((slice1 * size + u) * u_postfx_lut.z, v * u_postfx_lut.w);
-         } else {
-           uv0 = vec2(u * u_postfx_lut.z, (slice0 * size + v) * u_postfx_lut.w);
-           uv1 = vec2(u * u_postfx_lut.z, (slice1 * size + v) * u_postfx_lut.w);
+         if (abs(u_postfx_voodoo.w - 1.0) > 0.0001) {
+           voodoo_col = mix(vec3(0.0),
+                            pow(max(voodoo_col, vec3(1e-12)), vec3(u_postfx_voodoo.w)),
+                            greaterThan(voodoo_col, vec3(0.0)));
          }
-         vec3 graded = mix(texture(u_lut, uv0).rgb, texture(u_lut, uv1).rgb, t);
-         postfx_color = mix(postfx_color, graded, u_postfx_lut.x);
-       }
-       postfx_color = postfx_apply_display_gamma(postfx_color, u_postfx_hdr2.z);
-       if (u_postfx_split_params.z > 0.5) {
-         vec2 bp = floor(mod(v_tc * u_crt_texel.zw, 4.0));
-         float b2 = mod(bp.x, 2.0) * 2.0 + mod(bp.y, 2.0);
-         float b4 = floor(bp.x * 0.5) * 2.0 + floor(bp.y * 0.5);
-         float d = (mod(b2 * 3.0, 4.0) * 4.0 + mod(b4 * 3.0, 4.0) + 0.5) / 16.0 - 0.5;
-         postfx_color = floor(clamp(postfx_color, 0.0, 1.0) * 31.0 + d + 0.5) / 31.0;
+         postfx_color = voodoo_col;
+       } else {
+         postfx_color = postfx_grade_color(diffuse.rgb, tc);
+         if (u_postfx_split_params.z > 0.5) {
+           vec2 bp = floor(mod(v_tc * u_crt_texel.zw, 4.0));
+           float b2 = mod(bp.x, 2.0) * 2.0 + mod(bp.y, 2.0);
+           float b4 = floor(bp.x * 0.5) * 2.0 + floor(bp.y * 0.5);
+           float d = (mod(b2 * 3.0, 4.0) * 4.0 + mod(b4 * 3.0, 4.0) + 0.5) / 16.0 - 0.5;
+           postfx_color = floor(clamp(postfx_color, 0.0, 1.0) * 31.0 + d + 0.5) / 31.0;
+         }
        }
        diffuse.rgb = clamp(postfx_sanitize(postfx_color), 0.0, 1.0);)
 }

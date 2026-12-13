@@ -96,6 +96,7 @@ static const preset_cvar_entry_t k_preset_vanilla[] = {
     { "gl_color_correction",  "0" },
     { "r_dof",                "0" },
     { "r_crt",                "0" },
+    { "r_voodoo",             "0" },
     { "gl_multisamples",      "0" },
     { "gl_waterwarp",         "1" },
     { "gl_polyblend",         "1" },
@@ -117,6 +118,33 @@ static const preset_cvar_entry_t k_preset_retro_crt[] = {
     { "gl_color_correction",  "0" },
     { "r_dof",                "0" },
     { "r_crt",                "1" },
+    { "r_voodoo",             "0" },
+    { "gl_multisamples",      "0" },
+    { "gl_waterwarp",         "1" },
+    { "gl_polyblend",         "1" },
+    { "al_reverb",            "0" },
+    { "ui_hud_mode",          "classic" },
+    { "ui_reduced_motion",    "1" },
+    { "ui_opaque_backing",    "1" },
+};
+
+static const preset_cvar_entry_t k_preset_voodoo2[] = {
+    { "gl_texturemode",       "GL_LINEAR_MIPMAP_NEAREST" },
+    { "gl_anisotropy",        "1" },
+    { "r_shadowmaps",         "0" },
+    { "r_shadowmap_size",     "256" },
+    { "r_shadow_filter",      "0" },
+    { "gl_shadows",           "1" },
+    { "r_clustered_lights",   "0" },
+    { "gl_bloom",             "0" },
+    { "gl_color_correction",  "0" },
+    { "r_dof",                "0" },
+    { "r_crt",                "0" },
+    { "r_voodoo",             "1" },
+    { "r_voodoo_dither",      "1" },
+    { "r_voodoo_filter",      "1.0" },
+    { "r_voodoo_gamma",       "1.3" },
+    { "r_voodoo_res_height",  "600" },
     { "gl_multisamples",      "0" },
     { "gl_waterwarp",         "1" },
     { "gl_polyblend",         "1" },
@@ -138,6 +166,7 @@ static const preset_cvar_entry_t k_preset_low_power[] = {
     { "gl_color_correction",  "0" },
     { "r_dof",                "0" },
     { "r_crt",                "0" },
+    { "r_voodoo",             "0" },
     { "gl_multisamples",      "0" },
     { "gl_waterwarp",         "1" },
     { "gl_polyblend",         "1" },
@@ -159,6 +188,7 @@ static const preset_cvar_entry_t k_preset_competitive[] = {
     { "gl_color_correction",  "0" },
     { "r_dof",                "0" },
     { "r_crt",                "0" },
+    { "r_voodoo",             "0" },
     { "gl_multisamples",      "0" },
     { "gl_waterwarp",         "0" },
     { "gl_polyblend",         "0" },
@@ -180,6 +210,7 @@ static const preset_cvar_entry_t k_preset_balanced[] = {
     { "gl_color_correction",  "1" },
     { "r_dof",                "0" },
     { "r_crt",                "0" },
+    { "r_voodoo",             "0" },
     { "gl_multisamples",      "2" },
     { "gl_waterwarp",         "1" },
     { "gl_polyblend",         "1" },
@@ -201,6 +232,7 @@ static const preset_cvar_entry_t k_preset_quality[] = {
     { "gl_color_correction",  "1" },
     { "r_dof",                "0" },
     { "r_crt",                "0" },
+    { "r_voodoo",             "0" },
     { "gl_multisamples",      "4" },
     { "gl_waterwarp",         "1" },
     { "gl_polyblend",         "1" },
@@ -222,6 +254,7 @@ static const preset_cvar_entry_t k_preset_ultra[] = {
     { "gl_color_correction",  "1" },
     { "r_dof",                "1" },
     { "r_crt",                "0" },
+    { "r_voodoo",             "0" },
     { "gl_multisamples",      "4" },
     { "gl_waterwarp",         "1" },
     { "gl_polyblend",         "1" },
@@ -249,6 +282,14 @@ static const preset_desc_t k_presets[PRESET_COUNT] = {
         "Purist visual baseline paired with CRT display filtering and classic HUD.",
         k_preset_retro_crt,
         PRESET_ARRAY_LEN(k_preset_retro_crt),
+    },
+    {
+        PRESET_VOODOO2,
+        "voodoo2",
+        "3dfx Voodoo2",
+        "1998 3dfx Voodoo2 presentation: bilinear textures, 16-bit RGB565 4x4 dither, 22-bit 4x1 DAC post-filter, and 1.3 RAMDAC gamma.",
+        k_preset_voodoo2,
+        PRESET_ARRAY_LEN(k_preset_voodoo2),
     },
     {
         PRESET_LOW_POWER,
@@ -308,6 +349,9 @@ experience_preset_t Presets_FindByKey(const char *key)
         return PRESET_VANILLA;
     if (preset_stricmp(key, "crt") == 0 || preset_stricmp(key, "retro") == 0)
         return PRESET_RETRO_CRT;
+    if (preset_stricmp(key, "voodoo") == 0 || preset_stricmp(key, "3dfx") == 0 ||
+        preset_stricmp(key, "glide") == 0)
+        return PRESET_VOODOO2;
     if (preset_stricmp(key, "min") == 0 || preset_stricmp(key, "minimum") == 0 ||
         preset_stricmp(key, "low") == 0 || preset_stricmp(key, "lowpower") == 0)
         return PRESET_LOW_POWER;

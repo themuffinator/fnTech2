@@ -26,6 +26,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/cvar_sync.h"
 #include "renderer/dof_params.h"
 #include "renderer/hdr_params.h"
+#include "renderer/retro_params.h"
 #include "renderer/view_setup.h"
 
 #include <math.h>
@@ -156,10 +157,14 @@ typedef struct {
     // x = precomputed 1 / hdr_gamma; y = display_gamma; z = tonemap mode;
     // w = hdr_white.
     float hdr_precomputed[4];
+    // x = enabled, y = dither mode, z = 22-bit DAC filter, w = 1 / gamma.
+    float voodoo[4];
+    // x = virt width, y = virt height, z = inv virt width, w = inv virt height.
+    float voodoo2[4];
 } vk_postprocess_blur_kernel_t;
 
 _Static_assert(sizeof(vk_postprocess_blur_kernel_t) ==
-                   (R_BLOOM_GAUSS_MAX_TAPS + 3) * 4 * sizeof(float),
+                   (R_BLOOM_GAUSS_MAX_TAPS + 5) * 4 * sizeof(float),
                "post-process uniform layout must match Vulkan shaders");
 
 typedef struct {
@@ -236,6 +241,12 @@ typedef struct {
     cvar_t *crt_curvature_legacy;
     cvar_t *crt_chromatic;
     cvar_t *crt_chromatic_legacy;
+    cvar_t *voodoo;
+    cvar_t *voodoo_legacy;
+    cvar_t *voodoo_dither;
+    cvar_t *voodoo_filter;
+    cvar_t *voodoo_gamma;
+    cvar_t *voodoo_res_height;
     cvar_t *dof;
     cvar_t *dof_focus_distance;
     cvar_t *dof_focus_distance_legacy;
@@ -259,6 +270,7 @@ typedef struct {
     bool dof_requested;
     bool dof_active;
     bool crt_active;
+    bool voodoo_active;
     bool bloom_resources_dirty;
     bool bloom_supported;
     bool bloom_scratch_allocated;
@@ -289,6 +301,8 @@ typedef struct {
     float hdr_controls[4];
     float auto_exposure_controls[4];
     float hdr_precomputed_controls[4];
+    float voodoo_controls[4];
+    float voodoo2_controls[4];
     vk_postprocess_push_t push;
     vk_postprocess_bloom_push_t bloom_push;
     vk_postprocess_crt_push_t crt_push;
@@ -622,6 +636,10 @@ static void VK_PostProcess_UpdateBlurKernel(float sigma)
            sizeof(mapped->auto_exposure));
     memcpy(mapped->hdr_precomputed, vk_postprocess.hdr_precomputed_controls,
            sizeof(mapped->hdr_precomputed));
+    memcpy(mapped->voodoo, vk_postprocess.voodoo_controls,
+           sizeof(mapped->voodoo));
+    memcpy(mapped->voodoo2, vk_postprocess.voodoo2_controls,
+           sizeof(mapped->voodoo2));
 
     sigma = Q_clipf(sigma, R_BLOOM_MIN_SIGMA, R_BLOOM_MAX_SIGMA);
     if (frame->blur_kernel_initialized &&
@@ -1678,6 +1696,19 @@ bool VK_PostProcess_Init(vk_context_t *ctx)
                         vk_postprocess.crt_curvature_legacy, NULL);
     R_CvarSync_Register(vk_postprocess.crt_chromatic,
                         vk_postprocess.crt_chromatic_legacy, NULL);
+    vk_postprocess.voodoo = Cvar_Get("r_voodoo", "0", CVAR_ARCHIVE);
+    vk_postprocess.voodoo_legacy =
+        Cvar_Get("r_voodoo2", vk_postprocess.voodoo->string, CVAR_NOARCHIVE);
+    vk_postprocess.voodoo_dither =
+        Cvar_Get("r_voodoo_dither", "1", CVAR_ARCHIVE);
+    vk_postprocess.voodoo_filter =
+        Cvar_Get("r_voodoo_filter", "1.0", CVAR_ARCHIVE);
+    vk_postprocess.voodoo_gamma =
+        Cvar_Get("r_voodoo_gamma", "1.3", CVAR_ARCHIVE);
+    vk_postprocess.voodoo_res_height =
+        Cvar_Get("r_voodoo_res_height", "600", CVAR_ARCHIVE);
+    R_CvarSync_Register(vk_postprocess.voodoo, vk_postprocess.voodoo_legacy,
+                        NULL);
     VkDescriptorSetLayout scene_set_layout = VK_UI_GetDescriptorSetLayout();
     if (!scene_set_layout) {
         Com_SetLastError("Vulkan post-process: UI descriptor layout is unavailable");
@@ -2412,6 +2443,31 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     vk_postprocess.auto_exposure_controls[1] = hdr_auto_min;
     vk_postprocess.auto_exposure_controls[2] = hdr_auto_max;
     vk_postprocess.auto_exposure_controls[3] = hdr_auto_alpha;
+
+    const int voodoo_out_w = (int)max(vk_postprocess.push.output_size[0], 1.0f);
+    const int voodoo_out_h = (int)max(vk_postprocess.push.output_size[1], 1.0f);
+    const r_voodoo_params_t voodoo = R_Voodoo_BuildParams(
+        allow_world_postfx && vk_postprocess.voodoo &&
+            vk_postprocess.voodoo->integer != 0,
+        vk_postprocess.voodoo_dither ? vk_postprocess.voodoo_dither->integer
+                                     : R_VOODOO_DEFAULT_DITHER,
+        vk_postprocess.voodoo_filter ? vk_postprocess.voodoo_filter->value
+                                     : R_VOODOO_DEFAULT_FILTER,
+        vk_postprocess.voodoo_gamma ? vk_postprocess.voodoo_gamma->value
+                                    : R_VOODOO_DEFAULT_GAMMA,
+        vk_postprocess.voodoo_res_height
+            ? vk_postprocess.voodoo_res_height->integer
+            : R_VOODOO_DEFAULT_RES_HEIGHT,
+        voodoo_out_w, voodoo_out_h);
+    vk_postprocess.voodoo_active = voodoo.active;
+    vk_postprocess.voodoo_controls[0] = voodoo.enabled;
+    vk_postprocess.voodoo_controls[1] = voodoo.dither_mode;
+    vk_postprocess.voodoo_controls[2] = voodoo.filter_strength;
+    vk_postprocess.voodoo_controls[3] = voodoo.gamma_inv;
+    vk_postprocess.voodoo2_controls[0] = voodoo.virt_width;
+    vk_postprocess.voodoo2_controls[1] = voodoo.virt_height;
+    vk_postprocess.voodoo2_controls[2] = voodoo.inv_virt_width;
+    vk_postprocess.voodoo2_controls[3] = voodoo.inv_virt_height;
 
     const uint32_t scene_w = vk_postprocess.ctx &&
         vk_postprocess.ctx->scene_extent.width
@@ -3251,7 +3307,7 @@ bool VK_PostProcess_UsesCompositePass(void)
          vk_postprocess.split_active || vk_postprocess.lut_active ||
          vk_postprocess.hdr_active || vk_postprocess.display_gamma_active ||
          vk_postprocess.bloom_active || vk_postprocess.dof_active ||
-         vk_postprocess.crt_active) &&
+         vk_postprocess.crt_active || vk_postprocess.voodoo_active) &&
         vk_postprocess.final_pipeline;
 }
 
@@ -3268,7 +3324,7 @@ bool VK_PostProcess_AllowsScaledSceneBlit(void)
         !vk_postprocess.split_active && !vk_postprocess.lut_active &&
         !vk_postprocess.hdr_active && !vk_postprocess.display_gamma_active &&
         !vk_postprocess.bloom_active && !vk_postprocess.dof_active &&
-        !vk_postprocess.crt_active;
+        !vk_postprocess.crt_active && !vk_postprocess.voodoo_active;
 }
 
 bool VK_PostProcess_UsesBloom(void)

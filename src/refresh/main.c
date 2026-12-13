@@ -259,6 +259,11 @@ cvar_t *r_crt_scanline_strength;
 cvar_t *r_crt_mask_strength;
 cvar_t *r_crt_curvature;
 cvar_t *r_crt_chromatic;
+cvar_t *r_voodoo;
+cvar_t *r_voodoo_dither;
+cvar_t *r_voodoo_filter;
+cvar_t *r_voodoo_gamma;
+cvar_t *r_voodoo_res_height;
 static cvar_t *r_overBrightBits_legacy;
 static cvar_t *r_mapOverBrightBits_legacy;
 static cvar_t *r_mapOverBrightCap_legacy;
@@ -271,6 +276,7 @@ static cvar_t *r_crt_scanline_strength_legacy;
 static cvar_t *r_crt_mask_strength_legacy;
 static cvar_t *r_crt_curvature_legacy;
 static cvar_t *r_crt_chromatic_legacy;
+static cvar_t *r_voodoo_legacy;
 cvar_t *r_resolutionscale;
 cvar_t *r_resolutionscale_aggressive;
 cvar_t *r_resolutionscale_fixedscale_h;
@@ -348,6 +354,7 @@ static r_cvar_alias_t r_cvar_aliases[] = {
     {&r_crt_mask_strength, &r_crt_mask_strength_legacy},
     {&r_crt_curvature, &r_crt_curvature_legacy},
     {&r_crt_chromatic, &r_crt_chromatic_legacy},
+    {&r_voodoo, &r_voodoo_legacy},
 };
 
 static void r_cvar_alias_changed(cvar_t *self) {
@@ -1490,6 +1497,23 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
       gl_color_lut_valid ? gl_color_lut_inv_width : 0.0f;
   gls.u_block.postfx_lut[3] =
       gl_color_lut_valid ? gl_color_lut_inv_height : 0.0f;
+
+  r_voodoo_params_t voodoo = R_Voodoo_BuildParams(
+      allow_world_postfx && r_voodoo && r_voodoo->integer != 0,
+      r_voodoo_dither ? r_voodoo_dither->integer : R_VOODOO_DEFAULT_DITHER,
+      r_voodoo_filter ? r_voodoo_filter->value : R_VOODOO_DEFAULT_FILTER,
+      r_voodoo_gamma ? r_voodoo_gamma->value : R_VOODOO_DEFAULT_GAMMA,
+      r_voodoo_res_height ? r_voodoo_res_height->integer
+                          : R_VOODOO_DEFAULT_RES_HEIGHT,
+      max(glr.fd.width, 1), max(glr.fd.height, 1));
+  gls.u_block.postfx_voodoo[0] = voodoo.enabled;
+  gls.u_block.postfx_voodoo[1] = voodoo.dither_mode;
+  gls.u_block.postfx_voodoo[2] = voodoo.filter_strength;
+  gls.u_block.postfx_voodoo[3] = voodoo.gamma_inv;
+  gls.u_block.postfx_voodoo2[0] = voodoo.virt_width;
+  gls.u_block.postfx_voodoo2[1] = voodoo.virt_height;
+  gls.u_block.postfx_voodoo2[2] = voodoo.inv_virt_width;
+  gls.u_block.postfx_voodoo2[3] = voodoo.inv_virt_height;
   gls.u_block_dirty = true;
 }
 
@@ -1728,6 +1752,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
         gl_color_lut_intensity->value > 0.0f)
       postfx_enabled = true;
     if (Com_GameIsQ1() && Q1_CL_DitherEnabled())
+      postfx_enabled = true;
+    if (r_voodoo && r_voodoo->integer != 0)
       postfx_enabled = true;
     if (gl_hdr && gl_hdr->integer) {
       postfx_enabled = true;
@@ -2826,6 +2852,12 @@ static void GL_Register(void) {
   r_crt_chromatic = Cvar_Get("r_crt_chromatic", "1.35", CVAR_ARCHIVE);
   r_crt_chromatic_legacy =
       Cvar_Get("r_crtChromatic", r_crt_chromatic->string, CVAR_NOARCHIVE);
+  r_voodoo = Cvar_Get("r_voodoo", "0", CVAR_ARCHIVE);
+  r_voodoo_legacy = Cvar_Get("r_voodoo2", r_voodoo->string, CVAR_NOARCHIVE);
+  r_voodoo_dither = Cvar_Get("r_voodoo_dither", "1", CVAR_ARCHIVE);
+  r_voodoo_filter = Cvar_Get("r_voodoo_filter", "1.0", CVAR_ARCHIVE);
+  r_voodoo_gamma = Cvar_Get("r_voodoo_gamma", "1.3", CVAR_ARCHIVE);
+  r_voodoo_res_height = Cvar_Get("r_voodoo_res_height", "600", CVAR_ARCHIVE);
   r_cvar_alias_register();
   r_resolutionscale = Cvar_Get("r_resolutionscale", "0", CVAR_ARCHIVE);
   r_resolutionscale_aggressive =

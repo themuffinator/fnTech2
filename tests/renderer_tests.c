@@ -21,6 +21,7 @@ version.
 #include "renderer/dof_params.h"
 #include "renderer/hdr_params.h"
 #include "renderer/light_cluster.h"
+#include "renderer/retro_params.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/view_setup.h"
 
@@ -2553,6 +2554,80 @@ static int test_crt_params_math(void)
     return 0;
 }
 
+static int test_voodoo_params_math(void)
+{
+    /* Default 800x600 Voodoo2 virtual grid on a 1280x720 (16:9) display. */
+    r_voodoo_params_t def = R_Voodoo_BuildParams(
+        true, R_VOODOO_DEFAULT_DITHER, R_VOODOO_DEFAULT_FILTER,
+        R_VOODOO_DEFAULT_GAMMA, R_VOODOO_DEFAULT_RES_HEIGHT, 1280, 720);
+    CHECK(def.active);
+    CHECK_NEAR(def.enabled, 1.0f, 1e-6);
+    CHECK_NEAR(def.dither_mode, 1.0f, 1e-6);
+    CHECK_NEAR(def.filter_strength, 1.0f, 1e-6);
+    CHECK_NEAR(def.gamma, 1.3f, 1e-6);
+    CHECK_NEAR(def.gamma_inv, 1.0f / 1.3f, 1e-6);
+    CHECK(def.res_height == 600);
+    CHECK_NEAR(def.virt_height, 600.0f, 1e-6);
+    CHECK_NEAR(def.virt_width, 1067.0f, 1e-6);
+    CHECK_NEAR(def.inv_virt_width, 1.0f / 1067.0f, 1e-7);
+    CHECK_NEAR(def.inv_virt_height, 1.0f / 600.0f, 1e-7);
+
+    /* Classic 4:3 800x600 stays 1:1, and 640x480 never upscales past native. */
+    r_voodoo_params_t exact_43 = R_Voodoo_BuildParams(
+        true, R_VOODOO_DITHER_4X4, 1.0f, 1.3f, 600, 800, 600);
+    CHECK_NEAR(exact_43.virt_width, 800.0f, 1e-6);
+    CHECK_NEAR(exact_43.virt_height, 600.0f, 1e-6);
+
+    r_voodoo_params_t no_upscale = R_Voodoo_BuildParams(
+        true, R_VOODOO_DITHER_4X4, 1.0f, 1.3f, 768, 640, 480);
+    CHECK_NEAR(no_upscale.virt_width, 640.0f, 1e-6);
+    CHECK_NEAR(no_upscale.virt_height, 480.0f, 1e-6);
+
+    /* Native mode (res_height == 0) preserves full output dimensions. */
+    r_voodoo_params_t native = R_Voodoo_BuildParams(
+        true, R_VOODOO_DITHER_2X2, 0.0f, 1.0f, 0, 1920, 1080);
+    CHECK(native.active);
+    CHECK_NEAR(native.dither_mode, 2.0f, 1e-6);
+    CHECK_NEAR(native.filter_strength, 0.0f, 1e-6);
+    CHECK_NEAR(native.gamma_inv, 1.0f, 1e-6);
+    CHECK_NEAR(native.virt_width, 1920.0f, 1e-6);
+    CHECK_NEAR(native.virt_height, 1080.0f, 1e-6);
+
+    /* Disabled mode zeroes controls and leaves identity gamma_inv. */
+    r_voodoo_params_t off = R_Voodoo_BuildParams(
+        false, R_VOODOO_DITHER_4X4, 1.0f, 1.5f, 480, 1920, 1080);
+    CHECK(!off.active);
+    CHECK_NEAR(off.enabled, 0.0f, 1e-6);
+    CHECK_NEAR(off.filter_strength, 0.0f, 1e-6);
+    CHECK_NEAR(off.gamma_inv, 1.0f, 1e-6);
+    CHECK_NEAR(off.virt_width, 1920.0f, 1e-6);
+    CHECK_NEAR(off.virt_height, 1080.0f, 1e-6);
+
+    /* Out-of-range clamping, invalid dimensions, and NaN/Inf sanitization. */
+    r_voodoo_params_t clamped = R_Voodoo_BuildParams(
+        true, 99, -2.0f, 9.0f, 50, 0, -5);
+    CHECK(clamped.active);
+    CHECK_NEAR(clamped.dither_mode, 2.0f, 1e-6);
+    CHECK_NEAR(clamped.filter_strength, 0.0f, 1e-6);
+    CHECK_NEAR(clamped.gamma, R_VOODOO_MAX_GAMMA, 1e-6);
+    CHECK_NEAR(clamped.gamma_inv, 1.0f / R_VOODOO_MAX_GAMMA, 1e-6);
+    CHECK(clamped.res_height == R_VOODOO_MIN_RES_HEIGHT);
+    CHECK_NEAR(clamped.virt_width, 1.0f, 1e-6);
+    CHECK_NEAR(clamped.virt_height, 1.0f, 1e-6);
+
+    r_voodoo_params_t nan_p = R_Voodoo_BuildParams(
+        true, -3, NAN, INFINITY, 99999, 1920, 1080);
+    CHECK(nan_p.active);
+    CHECK_NEAR(nan_p.dither_mode, 0.0f, 1e-6);
+    CHECK_NEAR(nan_p.filter_strength, R_VOODOO_DEFAULT_FILTER, 1e-6);
+    CHECK_NEAR(nan_p.gamma, R_VOODOO_DEFAULT_GAMMA, 1e-6);
+    CHECK(nan_p.res_height == R_VOODOO_MAX_RES_HEIGHT);
+    CHECK_NEAR(nan_p.virt_width, 1920.0f, 1e-6);
+    CHECK_NEAR(nan_p.virt_height, 1080.0f, 1e-6);
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -2568,6 +2643,8 @@ int main(void)
     if (test_hdr_and_gamma_params_math())
         return 1;
     if (test_crt_params_math())
+        return 1;
+    if (test_voodoo_params_math())
         return 1;
     if (test_shadow_frontend_view_cull())
         return 1;

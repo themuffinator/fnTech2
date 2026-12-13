@@ -132,7 +132,7 @@ begin options
     action "address book" pushmenu addressbook
     blank
     pairs "menu style" ui_backend Classic classic Modern modern
-    pairs "experience preset" ui_experience_preset Vanilla vanilla "Retro CRT" retro_crt "Low Power" low_power Competitive competitive Balanced balanced Quality quality Ultra ultra
+    pairs "experience preset" ui_experience_preset Vanilla vanilla "Retro CRT" retro_crt "3dfx Voodoo2" voodoo2 "Low Power" low_power Competitive competitive Balanced balanced Quality quality Ultra ultra
 end
 
 begin sound

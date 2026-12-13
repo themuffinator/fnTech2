@@ -35,6 +35,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/bloom_params.h"
 #include "renderer/crt_params.h"
 #include "renderer/hdr_params.h"
+#include "renderer/retro_params.h"
 #include "renderer/light_cluster.h"
 #include "renderer/renderer_backend.h"
 #include "renderer/shadow_frontend.h"
@@ -1102,6 +1103,8 @@ typedef struct {
     vec4_t      postfx_split_params; // x = strength, y = balance, zw = pad
     vec4_t      postfx_lut; // x = intensity, y = size, z = inv width, w = inv height
     vec4_t      viewdir; // xyz = view forward, w = pad
+    vec4_t      postfx_voodoo; // x = enabled, y = dither mode, z = 22-bit DAC filter, w = 1/gamma
+    vec4_t      postfx_voodoo2; // x = virt width, y = virt height, z = inv virt width, w = inv virt height
 } glUniformBlock_t;
 
 typedef struct {

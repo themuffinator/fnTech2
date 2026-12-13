@@ -48,6 +48,10 @@
                             <div class="preset-name">Retro CRT</div>
                             <div class="preset-desc">Purist visual baseline paired with built-in CRT display filtering.</div>
                         </div>
+                        <div class="preset-card" data-class-active="preset_key == 'voodoo2'" data-event-click="apply_preset('voodoo2')">
+                            <div class="preset-name">3dfx Voodoo2</div>
+                            <div class="preset-desc">1998 bilinear textures, 16-bit RGB565 dither, 22-bit 4x1 DAC filter, and 3dfx gamma.</div>
+                        </div>
                         <div class="preset-card" data-class-active="preset_key == 'low_power'" data-event-click="apply_preset('low_power')">
                             <div class="preset-name">Low Power</div>
                             <div class="preset-desc">Low VRAM &amp; battery footprint for older integrated GPUs and handhelds.</div>

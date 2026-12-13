@@ -13,6 +13,8 @@ layout(std140, set = 1, binding = 0) uniform PostControls {
     vec4 hdr;
     vec4 auto_exposure;
     vec4 hdr_precomputed;
+    vec4 voodoo;
+    vec4 voodoo2;
 } post_controls;
 
 layout(push_constant) uniform Push {
@@ -138,69 +140,31 @@ vec3 apply_display_gamma(vec3 color, float gamma_val) {
     return clamped;
 }
 
-void main() {
-    // A one-pixel render through this same native pipeline records temporal
-    // exposure from the float scene's final mip. Keep it before all display
-    // transforms so it measures the same linear scene OpenGL uses.
-    if (push_data.bloom_final.w < -1.5) {
-        vec2 output_size = max(push_data.output_size, vec2(1.0));
-        vec2 tc = gl_FragCoord.xy / output_size;
-        // Match OpenGL's GLS_BLOOM_SHOW preview: display the completed
-        // multi-level bloom buffer with bloom saturation and intensity applied,
-        // tonemapped when HDR is enabled so linear bloom stays readable.
-        vec3 bloom_vis = sanitize_hdr(textureLod(scene_sampler, tc, 0.0).rgb);
-        float bloom_luma = calc_luma(bloom_vis);
-        bloom_vis = max(mix(vec3(bloom_luma), bloom_vis,
-                            push_data.bloom_final.z), vec3(0.0));
-        bloom_vis *= push_data.bloom_final.x;
-        if (post_controls.hdr.w > 0.5) {
-            bloom_vis = max(bloom_vis * current_exposure(), vec3(0.0));
-            bloom_vis = tonemap_apply(bloom_vis, post_controls.hdr_precomputed.z,
-                                      post_controls.hdr.y,
-                                      post_controls.hdr_precomputed.w);
-            if (post_controls.hdr.z > 1.0) {
-                bloom_vis = mix(vec3(0.0),
-                                pow(max(bloom_vis, vec3(1e-12)),
-                                    vec3(post_controls.hdr_precomputed.x)),
-                                greaterThan(bloom_vis, vec3(0.0)));
-            }
-        }
-        bloom_vis = apply_display_gamma(bloom_vis, post_controls.hdr_precomputed.y);
-        out_color = vec4(bloom_vis, 1.0);
-        return;
+float voodoo_dither_threshold(vec2 px, float mode) {
+    if (mode < 0.5) {
+        return 0.5;
     }
-    if (push_data.bloom_final.w < -0.5) {
-        ivec2 scene_size = textureSize(scene_sampler, 0);
-        float max_mip = max(floor(log2(float(max(scene_size.x, scene_size.y)))),
-                            0.0);
-        vec3 scene = sanitize_hdr(textureLod(scene_sampler, vec2(0.5), max_mip).rgb);
-        if (post_controls.hdr.z > 1.0) {
-            scene = min(mix(vec3(0.0),
-                            pow(max(scene, vec3(1e-12)), vec3(post_controls.hdr.z)),
-                            greaterThan(scene, vec3(0.0))),
-                        vec3(65000.0));
-        }
-        float luma = calc_luma(scene);
-        luma = clamp(luma, post_controls.auto_exposure.y,
-                     post_controls.auto_exposure.z);
-        float target = clamp((0.18 * post_controls.hdr.x) / max(luma, 1e-4),
-                             0.05, 16.0);
-        float previous = texture(lut_sampler, vec2(0.5)).r;
-        float alpha = clamp(post_controls.auto_exposure.w, 0.0, 1.0);
-        float exposure = target;
-        if (!(isnan(previous) || isinf(previous)) && previous > 0.0 &&
-            alpha < 0.9999) {
-            float alpha_eff = (target < previous)
-                ? (1.0 - pow(max(1.0 - alpha, 0.0), 1.5))
-                : alpha;
-            exposure = mix(previous, target, clamp(alpha_eff, 0.0, 1.0));
-        }
-        exposure = clamp(exposure, 0.05, 16.0);
-        out_color = vec4(exposure, exposure, exposure, 1.0);
-        return;
+    if (mode > 1.5) {
+        vec2 p2 = floor(mod(px, 2.0));
+        float v2 = (p2.y < 0.5) ? (p2.x * 2.0) : (3.0 - p2.x * 2.0);
+        return (v2 + 0.5) * 0.25;
     }
-    vec2 output_size = max(push_data.output_size, vec2(1.0));
-    vec2 tc = gl_FragCoord.xy / output_size;
+    vec2 bp = floor(mod(px, 4.0));
+    float b2 = mod(bp.x, 2.0) * 2.0 + mod(bp.y, 2.0);
+    float b4 = floor(bp.x * 0.5) * 2.0 + floor(bp.y * 0.5);
+    float bayer = mod(b2 * 3.0, 4.0) * 4.0 + mod(b4 * 3.0, 4.0);
+    return (bayer + 0.5) * 0.0625;
+}
+
+vec3 voodoo_quantize_rgb565(vec3 c, vec2 px, float mode) {
+    vec3 clamped = clamp(c, 0.0, 1.0);
+    float t = voodoo_dither_threshold(px, mode);
+    const vec3 levels = vec3(31.0, 63.0, 31.0);
+    return min(floor(clamped * levels + vec3(t)), levels) / levels;
+}
+
+vec4 grade_sample(vec2 base_tc) {
+    vec2 tc = base_tc;
     if (push_data.waterwarp > 0.5) {
         // The copied scene is sampled in framebuffer coordinates, while
         // OpenGL's GLS_WARP_ENABLE evaluates its sine in the source render
@@ -309,12 +273,113 @@ void main() {
         color.rgb = mix(color.rgb, graded, push_data.lut_params.x);
     }
     color.rgb = apply_display_gamma(color.rgb, post_controls.hdr_precomputed.y);
-    if (push_data.split_params.z > 0.5) {
-        vec2 bp = floor(mod(gl_FragCoord.xy, 4.0));
-        float b2 = mod(bp.x, 2.0) * 2.0 + mod(bp.y, 2.0);
-        float b4 = floor(bp.x * 0.5) * 2.0 + floor(bp.y * 0.5);
-        float d = (mod(b2 * 3.0, 4.0) * 4.0 + mod(b4 * 3.0, 4.0) + 0.5) / 16.0 - 0.5;
-        color.rgb = floor(clamp(color.rgb, 0.0, 1.0) * 31.0 + d + 0.5) / 31.0;
+    return color;
+}
+
+void main() {
+    // A one-pixel render through this same native pipeline records temporal
+    // exposure from the float scene's final mip. Keep it before all display
+    // transforms so it measures the same linear scene OpenGL uses.
+    if (push_data.bloom_final.w < -1.5) {
+        vec2 output_size = max(push_data.output_size, vec2(1.0));
+        vec2 tc = gl_FragCoord.xy / output_size;
+        // Match OpenGL's GLS_BLOOM_SHOW preview: display the completed
+        // multi-level bloom buffer with bloom saturation and intensity applied,
+        // tonemapped when HDR is enabled so linear bloom stays readable.
+        vec3 bloom_vis = sanitize_hdr(textureLod(scene_sampler, tc, 0.0).rgb);
+        float bloom_luma = calc_luma(bloom_vis);
+        bloom_vis = max(mix(vec3(bloom_luma), bloom_vis,
+                            push_data.bloom_final.z), vec3(0.0));
+        bloom_vis *= push_data.bloom_final.x;
+        if (post_controls.hdr.w > 0.5) {
+            bloom_vis = max(bloom_vis * current_exposure(), vec3(0.0));
+            bloom_vis = tonemap_apply(bloom_vis, post_controls.hdr_precomputed.z,
+                                      post_controls.hdr.y,
+                                      post_controls.hdr_precomputed.w);
+            if (post_controls.hdr.z > 1.0) {
+                bloom_vis = mix(vec3(0.0),
+                                pow(max(bloom_vis, vec3(1e-12)),
+                                    vec3(post_controls.hdr_precomputed.x)),
+                                greaterThan(bloom_vis, vec3(0.0)));
+            }
+        }
+        bloom_vis = apply_display_gamma(bloom_vis, post_controls.hdr_precomputed.y);
+        out_color = vec4(bloom_vis, 1.0);
+        return;
+    }
+    if (push_data.bloom_final.w < -0.5) {
+        ivec2 scene_size = textureSize(scene_sampler, 0);
+        float max_mip = max(floor(log2(float(max(scene_size.x, scene_size.y)))),
+                            0.0);
+        vec3 scene = sanitize_hdr(textureLod(scene_sampler, vec2(0.5), max_mip).rgb);
+        if (post_controls.hdr.z > 1.0) {
+            scene = min(mix(vec3(0.0),
+                            pow(max(scene, vec3(1e-12)), vec3(post_controls.hdr.z)),
+                            greaterThan(scene, vec3(0.0))),
+                        vec3(65000.0));
+        }
+        float luma = calc_luma(scene);
+        luma = clamp(luma, post_controls.auto_exposure.y,
+                     post_controls.auto_exposure.z);
+        float target = clamp((0.18 * post_controls.hdr.x) / max(luma, 1e-4),
+                             0.05, 16.0);
+        float previous = texture(lut_sampler, vec2(0.5)).r;
+        float alpha = clamp(post_controls.auto_exposure.w, 0.0, 1.0);
+        float exposure = target;
+        if (!(isnan(previous) || isinf(previous)) && previous > 0.0 &&
+            alpha < 0.9999) {
+            float alpha_eff = (target < previous)
+                ? (1.0 - pow(max(1.0 - alpha, 0.0), 1.5))
+                : alpha;
+            exposure = mix(previous, target, clamp(alpha_eff, 0.0, 1.0));
+        }
+        exposure = clamp(exposure, 0.05, 16.0);
+        out_color = vec4(exposure, exposure, exposure, 1.0);
+        return;
+    }
+    vec2 output_size = max(push_data.output_size, vec2(1.0));
+    vec2 base_tc = gl_FragCoord.xy / output_size;
+    vec4 color;
+    if (post_controls.voodoo.x > 0.5) {
+        vec2 v_virt = max(post_controls.voodoo2.xy, vec2(1.0));
+        vec2 v_inv = post_controls.voodoo2.zw;
+        vec2 v_px = floor(base_tc * v_virt);
+        float v_y = (v_px.y + 0.5) * v_inv.y;
+        float v_min_x = 0.5 * v_inv.x;
+        float v_max_x = 1.0 - v_min_x;
+        float v_mode = post_controls.voodoo.y;
+        float v_filter = post_controls.voodoo.z;
+        vec2 uv0 = vec2(clamp((v_px.x + 0.5) * v_inv.x, v_min_x, v_max_x), v_y);
+        vec4 s0 = grade_sample(uv0);
+        vec3 q0 = voodoo_quantize_rgb565(s0.rgb, v_px, v_mode);
+        vec3 voodoo_col = q0;
+        if (v_filter > 0.001) {
+            vec2 uvm2 = vec2(clamp((v_px.x - 1.5) * v_inv.x, v_min_x, v_max_x), v_y);
+            vec2 uvm1 = vec2(clamp((v_px.x - 0.5) * v_inv.x, v_min_x, v_max_x), v_y);
+            vec2 uvp1 = vec2(clamp((v_px.x + 1.5) * v_inv.x, v_min_x, v_max_x), v_y);
+            vec2 uvp2 = vec2(clamp((v_px.x + 2.5) * v_inv.x, v_min_x, v_max_x), v_y);
+            vec3 qm2 = voodoo_quantize_rgb565(grade_sample(uvm2).rgb, v_px + vec2(-2.0, 0.0), v_mode);
+            vec3 qm1 = voodoo_quantize_rgb565(grade_sample(uvm1).rgb, v_px + vec2(-1.0, 0.0), v_mode);
+            vec3 qp1 = voodoo_quantize_rgb565(grade_sample(uvp1).rgb, v_px + vec2( 1.0, 0.0), v_mode);
+            vec3 qp2 = voodoo_quantize_rgb565(grade_sample(uvp2).rgb, v_px + vec2( 2.0, 0.0), v_mode);
+            vec3 filtered = (qm2 + qp2) * 0.125 + (qm1 + q0 + qp1) * 0.25;
+            voodoo_col = mix(q0, filtered, v_filter);
+        }
+        if (abs(post_controls.voodoo.w - 1.0) > 0.0001) {
+            voodoo_col = mix(vec3(0.0),
+                             pow(max(voodoo_col, vec3(1e-12)), vec3(post_controls.voodoo.w)),
+                             greaterThan(voodoo_col, vec3(0.0)));
+        }
+        color = vec4(voodoo_col, s0.a);
+    } else {
+        color = grade_sample(base_tc);
+        if (push_data.split_params.z > 0.5) {
+            vec2 bp = floor(mod(gl_FragCoord.xy, 4.0));
+            float b2 = mod(bp.x, 2.0) * 2.0 + mod(bp.y, 2.0);
+            float b4 = floor(bp.x * 0.5) * 2.0 + floor(bp.y * 0.5);
+            float d = (mod(b2 * 3.0, 4.0) * 4.0 + mod(b4 * 3.0, 4.0) + 0.5) / 16.0 - 0.5;
+            color.rgb = floor(clamp(color.rgb, 0.0, 1.0) * 31.0 + d + 0.5) / 31.0;
+        }
     }
     out_color = vec4(clamp(sanitize_hdr(color.rgb), 0.0, 1.0), color.a);
 }

@@ -73,7 +73,7 @@ Every other open task, keeping its assigned priority. These remain scheduled on 
 - **Core singleplayer, window lifecycle, & 32-bit OOM QoL:** `CORE-03`, `CORE-04`.
 - **Quake II ecosystem, KMQuake2/Lazarus mods, and multiplayer:** `Q2CL-02`, `Q2CL-03`, `Q2MP-01`.
 - **Quake 1 and community ecosystem:** `Q1-01`.
-- **Rendering (supersampling, combat/atmospheric FX, 1997 Software-Look & GLES 3.0, fnTech3 presentation/visibility, linear HDR/color, legacy+PBR/IBL, zero-tweak realtime lighting/CSM, and volumetrics):** `REND-04`, `REND-06`, `REND-07`, `REND-08`, `REND-09`, `REND-10`, `REND-11`, `REND-12`.
+- **Rendering (supersampling, combat/atmospheric FX, 1997 Software-Look & GLES 3.0, fnTech3 presentation/visibility, linear HDR/color, legacy+PBR/IBL, zero-tweak realtime lighting/CSM, volumetrics, and era-authentic retro hardware/display modes):** `REND-04`, `REND-06`, `REND-07`, `REND-08`, `REND-09`, `REND-10`, `REND-11`, `REND-12`, `REND-13`.
 - **Renderer & loading performance (Ironwail-style GPU-driven tier, threading, fnTech3 load pipeline, and parallel job system / renderer structural hardening):** `PERF-08`, `PERF-09`, `PERF-10`, `PERF-11`, `PERF-12`.
 - **Bots and navigation:** `BOT-01`, `BOT-02`.
 - **Audio, motion input, UX, KFont, RmlUi modern UI, Entity Editor, console/capture tools, and launcher:** `AUD-02`, `AUD-03`, `INP-02`, `UXLN-01`, `UXLN-02`, `UXLN-06`, `UXLN-07`, `UXLN-08`, `UXLN-09`, `UXLN-10`.

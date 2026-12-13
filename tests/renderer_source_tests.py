@@ -358,3 +358,57 @@ def test_opengl_intel_shader_recompile_prevention_contracts():
     assert state_fn.index("qglDrawBuffers(") < state_fn.index("shader_use_program(")
     assert state_fn.index("GL_Shadow_DepthTexture()") < state_fn.index("shader_use_program(")
 
+
+def test_voodoo2_retro_mode_parity_contracts():
+    retro_h = (REPO_ROOT / "inc" / "renderer" / "retro_params.h").read_text(encoding="utf-8")
+    gl_h = (REPO_ROOT / "src" / "refresh" / "gl.h").read_text(encoding="utf-8")
+    gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    vk_post = (REPO_ROOT / "src" / "rend_vk" / "vk_postprocess.c").read_text(encoding="utf-8")
+    vk_frag = (
+        REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_postprocess.frag"
+    ).read_text(encoding="utf-8")
+    presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
+    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(
+        encoding="utf-8"
+    )
+
+    assert "R_Voodoo_BuildParams" in retro_h
+    assert '#include "renderer/retro_params.h"' in gl_h
+    assert '#include "renderer/retro_params.h"' in vk_post
+    assert "postfx_voodoo" in gl_h
+    assert "postfx_voodoo2" in gl_h
+    assert "u_postfx_voodoo" in gl_shader
+    assert "u_postfx_voodoo2" in gl_shader
+    assert "vec4 voodoo;" in vk_frag
+    assert "vec4 voodoo2;" in vk_frag
+
+    for helper in ("voodoo_dither_threshold", "voodoo_quantize_rgb565"):
+        assert helper in gl_shader
+        assert helper in vk_frag
+
+    # Keep the symmetric 5-tap 22-bit 4x1 DAC reconstruction identical in GL & VK.
+    assert "(qm2 + qp2) * 0.125 + (qm1 + q0 + qp1) * 0.25" in gl_shader
+    assert "(qm2 + qp2) * 0.125 + (qm1 + q0 + qp1) * 0.25" in vk_frag
+
+    # Voodoo2 activates the composite pass and disables the raw scaled blit bypass in VK.
+    assert "vk_postprocess.voodoo_active" in vk_post
+    assert "!vk_postprocess.voodoo_active" in vk_post
+
+    # Cvars registered in GL, VK, and RmlUi settings, plus 3dfx Voodoo2 preset.
+    for cvar_name in (
+        '"r_voodoo"',
+        '"r_voodoo_dither"',
+        '"r_voodoo_filter"',
+        '"r_voodoo_gamma"',
+        '"r_voodoo_res_height"',
+    ):
+        assert cvar_name in gl_main
+        assert cvar_name in vk_post
+        assert cvar_name in rml_cpp
+    assert '"r_voodoo2"' in gl_main
+    assert '"r_voodoo2"' in vk_post
+    assert "PRESET_VOODOO2" in presets_c
+    assert '"voodoo2"' in presets_c
+
+

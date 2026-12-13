@@ -105,6 +105,10 @@ static int test_preset_catalog_and_apply(void)
     CHECK(Presets_FindByKey("vanilla") == PRESET_VANILLA);
     CHECK(Presets_FindByKey("purist") == PRESET_VANILLA);
     CHECK(Presets_FindByKey("retro_crt") == PRESET_RETRO_CRT);
+    CHECK(Presets_FindByKey("voodoo2") == PRESET_VOODOO2);
+    CHECK(Presets_FindByKey("voodoo") == PRESET_VOODOO2);
+    CHECK(Presets_FindByKey("3dfx") == PRESET_VOODOO2);
+    CHECK(Presets_FindByKey("glide") == PRESET_VOODOO2);
     CHECK(Presets_FindByKey("low_power") == PRESET_LOW_POWER);
     CHECK(Presets_FindByKey("competitive") == PRESET_COMPETITIVE);
     CHECK(Presets_FindByKey("balanced") == PRESET_BALANCED);
@@ -119,6 +123,18 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("ui_hud_mode", &env), "classic") == 0);
     CHECK(strcmp(mock_get("vid_fullscreen", &env), "1") == 0);
     CHECK(strcmp(mock_get("sensitivity", &env), "3.5") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_VANILLA, &h));
+
+    /* 3dfx Voodoo2 preset enables Voodoo2 with bilinear filtering & classic HUD,
+     * and switching back to Vanilla cleanly disables r_voodoo. */
+    CHECK(Presets_ApplyWithHost(PRESET_VOODOO2, &h));
+    CHECK(strcmp(mock_get("r_voodoo", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_crt", &env), "0") == 0);
+    CHECK(strcmp(mock_get("gl_texturemode", &env), "GL_LINEAR_MIPMAP_NEAREST") == 0);
+    CHECK(strcmp(mock_get("ui_hud_mode", &env), "classic") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_VOODOO2, &h));
+    CHECK(Presets_ApplyWithHost(PRESET_VANILLA, &h));
+    CHECK(strcmp(mock_get("r_voodoo", &env), "0") == 0);
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_VANILLA, &h));
 
     /* Modifying a row triggers Custom / reset mark, resetting clears it. */
