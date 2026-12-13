@@ -2025,7 +2025,7 @@ struct RmlRuntime::Impl {
         });
         ctor.BindEventCallback("load_mod", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty() && host.exec_cmd) {
-                std::string cmd = "game \"" + args[0].Get<Rml::String>() + "\"\n";
+                std::string cmd = "mod_switch \"" + args[0].Get<Rml::String>() + "\"\n";
                 host.exec_cmd(cmd.c_str());
                 RefreshCoreState();
             }

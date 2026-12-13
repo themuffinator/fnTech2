@@ -102,6 +102,19 @@ embeds `fntech2.menu` (with a `q2repro.menu` compatibility alias). `FS_FindBaseD
 queries Steam (`src/common/steam.c`), GOG, and Xbox/MS Store paths according to
 the active profile's discovery policy and preserves any explicit `+set homedir`
 without overwriting it with the Windows `Saved Games` rerelease path.
+`FS_AddConfigFiles` loads `fntech2config.cfg` via `FS_TYPE_REAL | FS_PATH_ANY`
+after `default.cfg` so live `mod_switch` preserves user bindings and video
+settings when entering a mod without its own config file. Shared Quake II
+commercial expansion rules (`inc/common/q2_expansions.h`,
+`src/common/q2_expansions.c`) govern *Zaero* and *Juggernaut* mod recognition,
+Yamagi-compatible `sv_entfile` (`maps/<map>@<crc>.ent`) validation in
+[`src/common/cmodel.c`](../../src/common/cmodel.c), streaming VFS `.cin`
+fallback in [`src/client/cin.c`](../../src/client/cin.c), classic sound-table
+overflow resilience (`sv_allow_index_overflow`) in
+[`src/server/game.c`](../../src/server/game.c), honest `kmq2 ABI` module
+classification in `FS_ListMods()` and [`src/common/gamedll.c`](../../src/common/gamedll.c),
+and curated `MapDB` fallbacks with bounded BSP `worldspawn` title extraction in
+[`src/common/mapdb.c`](../../src/common/mapdb.c).
 
 ### Game modules (`sgame` and `cgame`)
 

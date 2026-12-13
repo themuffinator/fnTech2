@@ -476,6 +476,124 @@ void TestLaunchAndSettings(const stdfs::path &scratch)
     CHECK(fs::IsRegularFile(backup));
 }
 
+void TestZaeroAndJuggernaut(const stdfs::path &scratch)
+{
+    const fntech2_game_profile_t *q2 = Com_GameManagerFindProfile("q2");
+    CHECK(q2 != nullptr);
+
+    // Display names for Zaero, ZaeREo, and all common Juggernaut installation folders.
+    CHECK(ModDisplayName("zaero", q2) == "Zaero (zaero)");
+    CHECK(ModDisplayName("zaereo", q2) == "ZaeREo (zaereo)");
+    CHECK(ModDisplayName("juggernaut", q2) == "Juggernaut: The New Story (juggernaut)");
+    CHECK(ModDisplayName("jugfull", q2) == "Juggernaut: The New Story (jugfull)");
+    CHECK(ModDisplayName("jugg", q2) == "Juggernaut: The New Story (jugg)");
+    CHECK(ModDisplayName("jug", q2) == "Juggernaut: The New Story (jug)");
+    CHECK(ModDisplayName("canopy", q2) == "Juggernaut: The New Story (canopy)");
+
+    // Build a classic Q2 install containing Zaero + Juggernaut (jugfull) + KMQuake2-only zaero_kmq2.
+    const stdfs::path q2Root = scratch / "q2-expansions";
+    MakeQuake2(q2Root);
+    WritePak(q2Root / "zaero" / "pak0.pak", {
+        { "maps/zboss.bsp", "x" },
+        { "maps/zdef1.bsp", "x" },
+        { "maps/zbase2.bsp", "x" },
+        { "maps/zbase1.bsp", "x" },
+        { "maps/ztomb1.bsp", "x" },
+    });
+    WritePak(q2Root / "zaero" / "pak2.pak", {
+        { "maps/zdm6.bsp", "x" },
+        { "maps/zdm1.bsp", "x" },
+    });
+    WritePak(q2Root / "jugfull" / "pak0.pak", {
+        { "maps/jug13.bsp", "x" },
+        { "maps/jug19.bsp", "x" },
+        { "maps/base1.bsp", "x" },
+        { "maps/jug21.bsp", "x" },
+        { "maps/jug9.bsp", "x" },
+        { "maps/jug2.bsp", "x" },
+        { "maps/jdm5.bsp", "x" },
+        { "maps/jdm1.bsp", "x" },
+    });
+    WritePak(q2Root / "zaero_kmq2" / "pak0.pak", {
+        { "maps/zbase1.bsp", "x" },
+    });
+
+    // Adding Zaero & Juggernaut must keep profile detection unambiguous as classic q2.
+    const auto probes = ProbeFolder(q2Root);
+    CHECK(probes.size() == 1);
+    const auto installs = InstallationsFromProbe(probes.front(), Candidate{ q2Root, Store::Local, {}, {}, {} });
+    CHECK(installs.size() == 1 && installs.front().group == "q2");
+    const Installation &inst = installs.front();
+
+    // Picking expansion subfolders manually climbs out to the parent Q2 install root.
+    const auto zaeroProbe = ManualProbeOrder(q2Root / "zaero");
+    CHECK(zaeroProbe.size() == 2 && zaeroProbe[1] == q2Root);
+    const auto jugProbe = ManualProbeOrder(q2Root / "jugfull");
+    CHECK(jugProbe.size() == 2 && jugProbe[1] == q2Root);
+
+    // Mod discovery finds zaero and jugfull cleanly.
+    const auto mods = FindMods(inst, q2);
+    CHECK(std::find(mods.begin(), mods.end(), "zaero") != mods.end());
+    CHECK(std::find(mods.begin(), mods.end(), "jugfull") != mods.end());
+
+    // Campaign map sorting for Zaero (zbase1..zboss, zdm1..zdm6, then base maps).
+    const auto zaeroMaps = FindMaps(inst, q2, "zaero");
+    CHECK(zaeroMaps.size() >= 7);
+    CHECK(zaeroMaps[0] == "zbase1");
+    CHECK(zaeroMaps[1] == "zbase2");
+    CHECK(zaeroMaps[2] == "zdef1");
+    CHECK(zaeroMaps[3] == "ztomb1");
+    CHECK(zaeroMaps[4] == "zboss");
+    CHECK(zaeroMaps[5] == "zdm1");
+    CHECK(zaeroMaps[6] == "zdm6");
+
+    // Campaign map sorting for Juggernaut (base1, jug2, jug9, jug13, jug19, jug21, jdm1, jdm5, then base maps).
+    const auto jugMaps = FindMaps(inst, q2, "jugfull");
+    CHECK(jugMaps.size() >= 8);
+    CHECK(jugMaps[0] == "base1");
+    CHECK(jugMaps[1] == "jug2");
+    CHECK(jugMaps[2] == "jug9");
+    CHECK(jugMaps[3] == "jug13");
+    CHECK(jugMaps[4] == "jug19");
+    CHECK(jugMaps[5] == "jug21");
+    CHECK(jugMaps[6] == "jdm1");
+    CHECK(jugMaps[7] == "jdm5");
+
+#ifdef _WIN32
+    // Verify multi-arch engine dispatch across retail Zaero (x86), x64 Zaero,
+    // data-only Juggernaut (inherits baseq2), and KMQuake2 ABI rejection.
+    WritePeBinary(q2Root / "baseq2" / "gamex86.dll", 0x014cu);
+    WritePeBinary(q2Root / "zaero" / "gamex86.dll", 0x014cu);
+    WritePeBinary(q2Root / "zaero_kmq2" / "kmq2gamex64.dll", 0x8664u);
+
+    const stdfs::path dualDir = scratch / "exp-dual-launcher";
+    WritePeBinary(dualDir / "win64" / "fntech2.exe", 0x8664u);
+    WritePeBinary(dualDir / "win32" / "fntech2.exe", 0x014cu);
+    const EngineBinaries dualBins = DiscoverEngineBinaries(dualDir);
+
+    ResolvedEngine resolved;
+    std::string reason;
+    // Retail Zaero (x86 DLL) -> win32
+    CHECK(ResolveEngineFor(dualBins, q2, &inst, "zaero", false, &resolved, &reason));
+    CHECK(resolved.arch == FNTECH2_ARCH_X86);
+    // Data-only Juggernaut inherits baseq2/gamex86.dll -> win32
+    CHECK(ResolveEngineFor(dualBins, q2, &inst, "jugfull", false, &resolved, &reason));
+    CHECK(resolved.arch == FNTECH2_ARCH_X86);
+
+    // x64-only launcher MUST NOT treat zaero_kmq2/kmq2gamex64.dll as a valid classic q2 x64 module.
+    const stdfs::path x64Dir = scratch / "exp-x64-only";
+    WritePeBinary(x64Dir / "fntech2.exe", 0x8664u);
+    const EngineBinaries x64Bins = DiscoverEngineBinaries(x64Dir);
+    CHECK(!ResolveEngineFor(x64Bins, q2, &inst, "zaero_kmq2", false, &resolved, &reason));
+    CHECK(!reason.empty());
+
+    // Once a genuine classic 64-bit gamex86_64.dll is present in zaero/, win64 is preferred for zaero.
+    WritePeBinary(q2Root / "zaero" / "gamex86_64.dll", 0x8664u);
+    CHECK(ResolveEngineFor(x64Bins, q2, &inst, "zaero", false, &resolved, &reason));
+    CHECK(resolved.arch == FNTECH2_ARCH_X64);
+#endif
+}
+
 } // namespace
 
 int main()
@@ -488,8 +606,9 @@ int main()
     TestJsonAndVdf();
     TestCatalogAndProbing(scratch);
     TestLaunchAndSettings(scratch);
+    TestZaeroAndJuggernaut(scratch);
 
     stdfs::remove_all(scratch, ec);
-    std::printf("launcher_core_tests: PASS (JSON, VDF, discovery, Q2/Q2RE/Q2Test/GB/TFoL/AQtion/DDay/Paintball2 probing, args, settings)\n");
+    std::printf("launcher_core_tests: PASS (JSON, VDF, discovery, Q2/Q2RE/Q2Test/GB/TFoL/AQtion/DDay/Paintball2/Zaero/Juggernaut probing, args, settings)\n");
     return 0;
 }

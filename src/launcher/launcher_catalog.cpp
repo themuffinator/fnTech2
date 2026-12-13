@@ -572,7 +572,12 @@ std::vector<stdfs::path> ManualProbeOrder(const stdfs::path &picked)
     const std::string leaf = fs::Lower(fs::ToUtf8(folder.filename()));
     const auto &names = BaseDirectoryNames();
     const bool baseDirectory = std::find(names.begin(), names.end(), leaf) != names.end();
-    if ((baseDirectory || leaf == "gamedata" || leaf == "game") &&
+    const bool knownExpansionSubdir =
+        leaf == "xatrix" || leaf == "rogue" || leaf == "ctf" ||
+        leaf == "zaero" || leaf == "zaereo" || leaf == "oblivion" ||
+        leaf == "juggernaut" || leaf == "jugfull" || leaf == "jugg" ||
+        leaf == "jug" || leaf == "canopy" || leaf == "hipnotic";
+    if ((baseDirectory || knownExpansionSubdir || leaf == "gamedata" || leaf == "game") &&
         folder.has_parent_path() && folder.parent_path() != folder) {
         order.push_back(folder.parent_path());
     }
@@ -618,6 +623,49 @@ std::vector<std::string> FindMods(const Installation &installation,
     return mods;
 }
 
+namespace {
+
+int ZaeroCampaignRank(const std::string &lower)
+{
+    static const char *const kOrder[] = {
+        "zbase1", "zbase2",
+        "zdef1", "zdef2", "zdef3", "zdef4",
+        "zwaste1", "zwaste2", "zwaste3",
+        "ztomb1", "ztomb2", "ztomb3", "ztomb4",
+        "zboss",
+        "zdm1", "zdm2", "zdm3", "zdm4", "zdm5", "zdm6"
+    };
+    for (std::size_t i = 0; i < sizeof(kOrder) / sizeof(kOrder[0]); ++i) {
+        if (lower == kOrder[i]) return int(i);
+    }
+    return 10000;
+}
+
+bool ParseUnsignedSuffix(const std::string &s, std::size_t pos, int &out)
+{
+    if (pos >= s.size()) return false;
+    int val = 0;
+    for (std::size_t i = pos; i < s.size(); ++i) {
+        if (s[i] < '0' || s[i] > '9') return false;
+        val = val * 10 + (s[i] - '0');
+        if (val > 10000) return false;
+    }
+    out = val;
+    return true;
+}
+
+int JuggernautCampaignRank(const std::string &lower)
+{
+    if (lower == "base1") return 0;
+    int num = 0;
+    if (lower.rfind("jug", 0) == 0 && ParseUnsignedSuffix(lower, 3, num) && num > 0) return num;
+    if (lower.rfind("jdm", 0) == 0 && ParseUnsignedSuffix(lower, 3, num)) return 500 + num;
+    if (lower.rfind("jugdm", 0) == 0 && ParseUnsignedSuffix(lower, 5, num)) return 500 + num;
+    return 10000;
+}
+
+} // namespace
+
 std::vector<std::string> FindMaps(const Installation &installation,
                                   const fntech2_game_profile_t *profile, const std::string &mod, std::size_t limit)
 {
@@ -633,8 +681,30 @@ std::vector<std::string> FindMaps(const Installation &installation,
     std::map<std::string, std::string> baseMaps;
     ScanGameDirMaps(fs::FindChild(installation.root, profile->base_game), isQ1, baseMaps);
 
+    std::vector<std::pair<std::string, std::string>> orderedModMaps(modMaps.begin(), modMaps.end());
+    const std::string modLower = fs::Lower(mod);
+    const bool isZaero = modLower == "zaero" || modLower == "zaereo";
+    const bool isJuggernaut =
+        modLower == "juggernaut" || modLower == "jugfull" ||
+        modLower == "jugg" || modLower == "jug" || modLower == "canopy" ||
+        modMaps.find("jug2") != modMaps.end() ||
+        modMaps.find("jug1") != modMaps.end();
+    if (isZaero) {
+        std::stable_sort(orderedModMaps.begin(), orderedModMaps.end(),
+            [](const auto &a, const auto &b) {
+                const int ra = ZaeroCampaignRank(a.first), rb = ZaeroCampaignRank(b.first);
+                return ra != rb ? ra < rb : a.first < b.first;
+            });
+    } else if (isJuggernaut) {
+        std::stable_sort(orderedModMaps.begin(), orderedModMaps.end(),
+            [](const auto &a, const auto &b) {
+                const int ra = JuggernautCampaignRank(a.first), rb = JuggernautCampaignRank(b.first);
+                return ra != rb ? ra < rb : a.first < b.first;
+            });
+    }
+
     // Mod maps first, then base maps (deduplicated case-insensitively).
-    for (const auto &[key, name] : modMaps) {
+    for (const auto &[key, name] : orderedModMaps) {
         if (maps.size() >= limit) break;
         maps.push_back(name);
     }
@@ -654,6 +724,12 @@ std::string ModDisplayName(const std::string &folder, const fntech2_game_profile
     }
     if (fs::EqualsNoCase(folder, "ctf")) return "Threewave CTF (ctf)";
     if (fs::EqualsNoCase(folder, "zaero")) return "Zaero (zaero)";
+    if (fs::EqualsNoCase(folder, "zaereo")) return "ZaeREo (zaereo)";
+    if (fs::EqualsNoCase(folder, "juggernaut")) return "Juggernaut: The New Story (juggernaut)";
+    if (fs::EqualsNoCase(folder, "jugfull")) return "Juggernaut: The New Story (jugfull)";
+    if (fs::EqualsNoCase(folder, "jugg")) return "Juggernaut: The New Story (jugg)";
+    if (fs::EqualsNoCase(folder, "jug")) return "Juggernaut: The New Story (jug)";
+    if (fs::EqualsNoCase(folder, "canopy")) return "Juggernaut: The New Story (canopy)";
     if (fs::EqualsNoCase(folder, "oblivion")) return "Oblivion (oblivion)";
     if (fs::EqualsNoCase(folder, "arena")) return "Rocket Arena 2 (arena)";
     if (fs::EqualsNoCase(folder, "lithium")) return "Lithium II (lithium)";

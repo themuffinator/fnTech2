@@ -31,7 +31,7 @@
             </div>
             <div class="card" data-if="vis_mods.size == 0">
                 <div class="card-title">No additional mods discovered</div>
-                <div class="card-meta">Install official mission packs (xatrix, rogue, ctf, hipnotic) or community mods inside your basedir.</div>
+                <div class="card-meta">Install official mission packs (xatrix, rogue, ctf, hipnotic), commercial expansions (zaero, juggernaut/jugfull), or community mods inside your basedir.</div>
             </div>
         </div>
     </div>

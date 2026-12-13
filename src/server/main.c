@@ -111,6 +111,7 @@ cvar_t  *sv_rcon_limit;
 cvar_t  *sv_namechange_limit;
 
 cvar_t  *sv_allow_unconnected_cmds;
+cvar_t  *sv_allow_index_overflow;
 
 cvar_t  *sv_lrcon_password;
 
@@ -2399,6 +2400,7 @@ void SV_Init(void)
     sv_namechange_limit->changed = sv_namechange_limit_changed;
 
     sv_allow_unconnected_cmds = Cvar_Get("sv_allow_unconnected_cmds", "0", 0);
+    sv_allow_index_overflow = Cvar_Get("sv_allow_index_overflow", "0", 0);
 
     sv_lrcon_password = Cvar_Get("lrcon_password", "", CVAR_PRIVATE);
 

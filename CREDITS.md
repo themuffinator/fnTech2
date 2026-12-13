@@ -83,6 +83,12 @@ remain authoritative.
   protocol reference specifications for fnTech2's SKM1+SKP skeletal baker
   (`inc/format/skm.h`, `src/common/skm.c`), Paintball 2 `hr4/` texture scaling,
   Protocol 34 print/temp-entity extensions, and client HUD layout.
+- [Yamagi Quake II](https://github.com/yquake2/yquake2) (GPL-2.0-or-later) and
+  Team Evolve's GPL-2.0-or-later *Zaero* game source release: used strictly as
+  compatibility reference observations (no code copied) for the `sv_entfile`
+  `<map>@<crc>.ent` mapfix naming convention (used by community *Juggernaut* and
+  *Zaero* entity fixes) and retail *Zaero* item/userinfo/sound-table contracts
+  implemented cleanly in `src/common/q2_expansions.c` and `src/common/cmodel.c`.
 
 ## Third-party libraries and components
 

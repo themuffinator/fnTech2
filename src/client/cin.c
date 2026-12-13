@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "common/game_profile.h"
+#include "common/q2_expansions.h"
 
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -60,7 +61,7 @@ typedef struct {
 
     AVFormatContext     *fmt_ctx;
     AVIOContext         *avio_ctx;
-    byte                *vfs_data;
+    qhandle_t           vfs_file;
     int64_t             vfs_size;
     int64_t             vfs_pos;
     AVPacket            *pkt;
@@ -99,7 +100,7 @@ static const avformat_t formats[] = {
 static int cin_vfs_read(void *opaque, uint8_t *buf, int buf_size)
 {
     cinematic_t *c = opaque;
-    if (!c || !c->vfs_data || c->vfs_pos >= c->vfs_size)
+    if (!c || !c->vfs_file || c->vfs_pos >= c->vfs_size)
         return AVERROR_EOF;
 
     int64_t remain = c->vfs_size - c->vfs_pos;
@@ -107,15 +108,20 @@ static int cin_vfs_read(void *opaque, uint8_t *buf, int buf_size)
     if (to_read <= 0)
         return AVERROR_EOF;
 
-    memcpy(buf, c->vfs_data + c->vfs_pos, (size_t)to_read);
-    c->vfs_pos += to_read;
-    return to_read;
+    int ret = FS_Read(buf, (size_t)to_read, c->vfs_file);
+    if (ret < 0)
+        return AVERROR(EIO);
+    if (ret == 0)
+        return AVERROR_EOF;
+
+    c->vfs_pos += ret;
+    return ret;
 }
 
 static int64_t cin_vfs_seek(void *opaque, int64_t offset, int whence)
 {
     cinematic_t *c = opaque;
-    if (!c || !c->vfs_data)
+    if (!c || !c->vfs_file)
         return AVERROR(EINVAL);
 
     if (whence == AVSEEK_SIZE)
@@ -131,6 +137,9 @@ static int64_t cin_vfs_seek(void *opaque, int64_t offset, int whence)
 
     if (target < 0 || target > c->vfs_size)
         return AVERROR(EINVAL);
+
+    if (FS_Seek(c->vfs_file, target, SEEK_SET) < 0)
+        return AVERROR(EIO);
 
     c->vfs_pos = target;
     return target;
@@ -212,9 +221,9 @@ void SCR_StopCinematic(void)
         av_freep(&cin.avio_ctx->buffer);
         avio_context_free(&cin.avio_ctx);
     }
-    if (cin.vfs_data) {
-        FS_FreeFile(cin.vfs_data);
-        cin.vfs_data = NULL;
+    if (cin.vfs_file) {
+        FS_CloseFile(cin.vfs_file);
+        cin.vfs_file = 0;
     }
     av_packet_free(&cin.pkt);
     av_frame_free(&cin.frame);
@@ -726,10 +735,16 @@ static bool SCR_StartCinematic(const char *name)
         }
     }
 
-    /* Blendo profiles ship cinematics (video/blank.cin, video/b01.roq, etc.) inside .pk3 archives */
-    if (ret == AVERROR(ENOENT) && Com_GameIsBlendo()) {
+    // Stream idcin (.cin) cinematics directly from VFS archives (e.g., baseq2/pak0.pak
+    // video/idlog.cin, zaero/pak0.pak video/elogo.cin + zlogo.cin, Juggernaut pak0.pak),
+    // and .roq/.cin from Blendo .pk3 archives. Keep modern container formats (.ogv/.mkv/.mp4)
+    // restricted to loose filesystem files.
+    if (ret == AVERROR(ENOENT)) {
+        const bool is_blendo = Com_GameIsBlendo();
         for (int i = 0; i < q_countof(formats); i++) {
             if (!(supported & BIT(i)))
+                continue;
+            if (!Q2Exp_CinAllowsVfs(formats[i].ext, is_blendo))
                 continue;
 
             if (Q_snprintf(fullname, sizeof(fullname), "video/%s%s",
@@ -738,30 +753,30 @@ static bool SCR_StartCinematic(const char *name)
                 goto done;
             }
 
-            void *file_data = NULL;
-            int file_len = FS_LoadFile(fullname, &file_data);
-            if (file_len <= 0 || !file_data) {
-                if (file_data)
-                    FS_FreeFile(file_data);
+            qhandle_t vfs_handle = 0;
+            int64_t file_len = FS_OpenFile(fullname, &vfs_handle, FS_MODE_READ);
+            if (file_len <= 0 || !vfs_handle) {
+                if (vfs_handle)
+                    FS_CloseFile(vfs_handle);
                 continue;
             }
 
             unsigned char *avio_buf = av_malloc(32768);
             if (!avio_buf) {
-                FS_FreeFile(file_data);
+                FS_CloseFile(vfs_handle);
                 ret = AVERROR(ENOMEM);
                 goto done;
             }
 
-            cin.vfs_data = file_data;
+            cin.vfs_file = vfs_handle;
             cin.vfs_size = file_len;
             cin.vfs_pos  = 0;
 
             cin.avio_ctx = avio_alloc_context(avio_buf, 32768, 0, &cin, cin_vfs_read, NULL, cin_vfs_seek);
             if (!cin.avio_ctx) {
                 av_free(avio_buf);
-                FS_FreeFile(cin.vfs_data);
-                cin.vfs_data = NULL;
+                FS_CloseFile(cin.vfs_file);
+                cin.vfs_file = 0;
                 ret = AVERROR(ENOMEM);
                 goto done;
             }
@@ -770,8 +785,8 @@ static bool SCR_StartCinematic(const char *name)
             if (!cin.fmt_ctx) {
                 av_freep(&cin.avio_ctx->buffer);
                 avio_context_free(&cin.avio_ctx);
-                FS_FreeFile(cin.vfs_data);
-                cin.vfs_data = NULL;
+                FS_CloseFile(cin.vfs_file);
+                cin.vfs_file = 0;
                 ret = AVERROR(ENOMEM);
                 goto done;
             }
@@ -786,8 +801,8 @@ static bool SCR_StartCinematic(const char *name)
             avformat_close_input(&cin.fmt_ctx);
             av_freep(&cin.avio_ctx->buffer);
             avio_context_free(&cin.avio_ctx);
-            FS_FreeFile(cin.vfs_data);
-            cin.vfs_data = NULL;
+            FS_CloseFile(cin.vfs_file);
+            cin.vfs_file = 0;
         }
     }
 
@@ -912,15 +927,28 @@ int SCR_CheckForCinematic(const char *name)
     const char *ext = COM_FileExtension(name);
     int len = (int)(ext - name);
     int ret = Q_ERR(ENOSYS);
-    unsigned flags = Com_GameIsBlendo() ? 0 : FS_TYPE_REAL;
+    const bool is_blendo = Com_GameIsBlendo();
 
     for (int i = 0; i < q_countof(formats); i++) {
         if (!(supported & BIT(i)))
             continue;
         ret = FS_LoadFileEx(va("%.*s%s", len, name, formats[i].ext),
-                            NULL, flags, TAG_FREE);
+                            NULL, FS_TYPE_REAL, TAG_FREE);
         if (ret != Q_ERR(ENOENT))
             break;
+    }
+
+    if (ret == Q_ERR(ENOENT)) {
+        for (int i = 0; i < q_countof(formats); i++) {
+            if (!(supported & BIT(i)))
+                continue;
+            if (!Q2Exp_CinAllowsVfs(formats[i].ext, is_blendo))
+                continue;
+            ret = FS_LoadFileEx(va("%.*s%s", len, name, formats[i].ext),
+                                NULL, 0, TAG_FREE);
+            if (ret != Q_ERR(ENOENT))
+                break;
+        }
     }
 
     if (ret == Q_ERR(EFBIG))
@@ -936,7 +964,9 @@ SCR_Cinematic_g
 */
 void SCR_Cinematic_g(genctx_t *ctx)
 {
-    const unsigned flags = FS_SEARCH_RECURSIVE | FS_SEARCH_STRIPEXT | FS_TYPE_REAL;
+    const unsigned real_flags = FS_SEARCH_RECURSIVE | FS_SEARCH_STRIPEXT | FS_TYPE_REAL;
+    const unsigned vfs_flags  = FS_SEARCH_RECURSIVE | FS_SEARCH_STRIPEXT;
+    const char *vfs_exts = Com_GameIsBlendo() ? ".cin;.roq" : ".cin";
     int count;
     void **list;
 
@@ -944,7 +974,12 @@ void SCR_Cinematic_g(genctx_t *ctx)
         return;
 
     ctx->ignoredups = true;
-    list = FS_ListFiles("video", extensions, flags, &count);
+    list = FS_ListFiles("video", extensions, real_flags, &count);
+    for (int i = 0; i < count; i++)
+        Prompt_AddMatch(ctx, va("%s.cin", (char *)list[i]));
+    FS_FreeList(list);
+
+    list = FS_ListFiles("video", vfs_exts, vfs_flags, &count);
     for (int i = 0; i < count; i++)
         Prompt_AddMatch(ctx, va("%s.cin", (char *)list[i]));
     FS_FreeList(list);

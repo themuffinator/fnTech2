@@ -27,6 +27,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/files.h"
 #include "common/game_profile.h"
 #include "common/math.h"
+#include "common/q2_expansions.h"
 #include "common/sizebuf.h"
 #include "common/zone.h"
 #include "system/hunk.h"
@@ -41,6 +42,7 @@ static unsigned     checkcount;
 static cvar_t       *map_noareas;
 static cvar_t       *map_override_path;
 static cvar_t       *sv_map_fixes;
+static cvar_t       *sv_entfile;
 
 static char          last_loaded_mapname[MAX_QPATH];
 static uint16_t      last_loaded_ent_crc;
@@ -469,12 +471,25 @@ char *CM_ApplyBuiltinMapFixes(const char *mapname, uint16_t crc,
     return working;
 }
 
+uint16_t CM_EntityStringCrc16(const char *entstring, size_t numentitychars)
+{
+    return Q2Exp_EntityStringCrc16(entstring, numentitychars);
+}
+
+bool CM_ValidateExternalEntityString(const char *data, size_t len,
+                                     unsigned num_models,
+                                     char *err_buf, size_t err_size)
+{
+    return Q2Exp_ValidateExternalEntityString(data, len, num_models, err_buf, err_size);
+}
+
 static void load_entstring_override(cm_t *cm)
 {
-    char buffer[MAX_QPATH], name[MAX_QPATH], *data = NULL;
-    char err[128];
+    char buffer[MAX_QPATH], name[MAX_QPATH], err[160], *data = NULL;
     const bsp_t *bsp = cm->cache;
-    const char *path = map_override_path->string;
+    const char *path = (map_override_path && map_override_path->string[0])
+                           ? map_override_path->string
+                           : ((sv_entfile && sv_entfile->integer && !Com_GameIsQ1()) ? "maps" : "");
     int ret;
     uint16_t crc = 0;
 
@@ -486,7 +501,8 @@ static void load_entstring_override(cm_t *cm)
     last_loaded_ent_crc = crc;
     last_loaded_ent_valid = true;
 
-    // Priority 1: Explicit server-admin map_override_path (supports @crc and unhashed fallback).
+    // Priority 1: Explicit server-admin map_override_path or Yamagi-compatible sv_entfile
+    // (supports @crc and unhashed fallback with FS_PATH_GAME mod isolation).
     if (*path) {
         if (Q_snprintf(buffer, sizeof(buffer), "%s/%s@%04x.ent", path, name, (unsigned)crc) >= sizeof(buffer)) {
             ret = Q_ERR(ENAMETOOLONG);
@@ -494,9 +510,19 @@ static void load_entstring_override(cm_t *cm)
         }
         ret = FS_LoadFileEx(buffer, (void **)&data, 0, TAG_CMODEL);
 
+        // Fall back to unhashed `<path>/<mapname>.ent'.
+        // When the BSP belongs to the active mod directory (e.g. jugfull/maps/base1.bsp),
+        // restrict unhashed .ent lookup to FS_PATH_GAME so an unhashed baseq2/maps/base1.ent
+        // never bleeds onto a mod's replacement map.
         if (ret == Q_ERR(ENOENT)) {
-            Q_snprintf(buffer, sizeof(buffer), "%s/%s.ent", path, name);
-            ret = FS_LoadFileEx(buffer, (void **)&data, 0, TAG_CMODEL);
+            unsigned unhashed_flags = 0;
+            if (fs_game && fs_game->string[0] && FS_FileExistsEx(bsp->name, FS_PATH_GAME))
+                unhashed_flags = FS_PATH_GAME;
+            if (Q_snprintf(buffer, sizeof(buffer), "%s/%s.ent", path, name) >= sizeof(buffer)) {
+                ret = Q_ERR(ENAMETOOLONG);
+                goto fail;
+            }
+            ret = FS_LoadFileEx(buffer, (void **)&data, unhashed_flags, TAG_CMODEL);
         }
         if (ret != Q_ERR(ENOENT)) {
             if (ret < 0)
@@ -505,9 +531,10 @@ static void load_entstring_override(cm_t *cm)
                 ret = Q_ERR_FILE_TOO_SMALL;
                 goto fail;
             }
-            if (!CM_ValidateEntityString(data, (size_t)ret, bsp->nummodels, err, sizeof(err))) {
-                Com_EPrintf("Rejected entity string %s: %s\n", buffer, err);
+            if (!CM_ValidateExternalEntityString(data, (size_t)ret, (unsigned)bsp->nummodels, err, sizeof(err))) {
                 FS_FreeFile(data);
+                Com_WPrintf("Rejected entity override %s: %s (using embedded BSP entities)\n",
+                            buffer, err[0] ? err : "invalid entity syntax");
                 return;
             }
             Com_Printf("Loaded entity string from %s\n", buffer);
@@ -1673,5 +1700,6 @@ void CM_Init(void)
     map_noareas = Cvar_Get("map_noareas", "0", 0);
     map_override_path = Cvar_Get("map_override_path", "", 0);
     sv_map_fixes = Cvar_Get("sv_map_fixes", "0", CVAR_ARCHIVE);
+    sv_entfile = Cvar_Get("sv_entfile", "1", CVAR_ARCHIVE);
     Cmd_AddCommand("mapfix_crc", CM_MapFixCRC_f);
 }

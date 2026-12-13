@@ -929,6 +929,60 @@ static void Com_AddEarlyCommands(bool clear)
             }
             continue;
         }
+        if (!strcmp(s, "-zaero")) {
+            Cvar_SetEx("game", "zaero", FROM_CMDLINE);
+            if (clear) {
+                com_argv[i] = NULL;
+            }
+            continue;
+        }
+        if (!strcmp(s, "-juggernaut") || !strcmp(s, "-jugfull") ||
+            !strcmp(s, "-jugg") || !strcmp(s, "-jug")) {
+            const char *mod_dir = "juggernaut";
+            if (!strcmp(s, "-jugfull")) {
+                mod_dir = "jugfull";
+            } else if (!strcmp(s, "-jugg")) {
+                mod_dir = "jugg";
+            } else if (!strcmp(s, "-jug")) {
+                mod_dir = "jug";
+            } else {
+                // Probe common Juggernaut installation folders under basedir so
+                // `-juggernaut` works seamlessly with official `jugfull` or `juggernaut`.
+                const char *base_root = Cvar_VariableString("basedir");
+                for (int j = 1; j < com_argc; j++) {
+                    if (!com_argv[j])
+                        continue;
+                    if (!strcmp(com_argv[j], "-basedir") && j + 1 < com_argc && com_argv[j + 1]) {
+                        base_root = com_argv[j + 1];
+                        j += 1;
+                    } else if (!strcmp(com_argv[j], "+set") && j + 2 < com_argc &&
+                               com_argv[j + 1] && com_argv[j + 2] &&
+                               !Q_stricmp(com_argv[j + 1], "basedir")) {
+                        base_root = com_argv[j + 2];
+                        j += 2;
+                    }
+                }
+                if (!base_root || !base_root[0])
+                    base_root = ".";
+                static const char *const jug_dirs[] = {
+                    "juggernaut", "jugfull", "jugg", "jug", "canopy"
+                };
+                for (size_t d = 0; d < q_countof(jug_dirs); d++) {
+                    char probe[MAX_OSPATH];
+                    Q_STATBUF st;
+                    if (Q_concat(probe, sizeof(probe), base_root, PATH_SEP_STRING, jug_dirs[d]) < sizeof(probe) &&
+                        os_stat(probe, &st) == 0 && Q_ISDIR(st.st_mode)) {
+                        mod_dir = jug_dirs[d];
+                        break;
+                    }
+                }
+            }
+            Cvar_SetEx("game", mod_dir, FROM_CMDLINE);
+            if (clear) {
+                com_argv[i] = NULL;
+            }
+            continue;
+        }
         if (!strcmp(s, "-game") && i + 1 < com_argc) {
             const char *cur = Cvar_VariableString("game");
             if (cur && cur[0] && Q_stricmp(cur, com_argv[i + 1]) != 0) {

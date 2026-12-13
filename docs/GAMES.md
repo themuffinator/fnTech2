@@ -86,25 +86,45 @@ behind each gate.
 ## Quake II (`q2`)
 
 - **Canonical key**: `q2` (aliases: `quake2`, `q2-retail`)
-- **Base directory**: `baseq2` (mission packs and mods selected with `+set game xatrix`, `rogue`, `ctf`, etc.)
+- **Base directory**: `baseq2` (mission packs and expansions selected with
+  `+set game xatrix`, `rogue`, `ctf`, `zaero`, `jugfull`/`juggernaut`, CLI
+  shortcuts `-zaero` and `-juggernaut`/`-jugfull`/`-jugg`/`-jug`, live
+  `mod_switch <mod>`, or the Classic / Modern **Mods & Expansions** menu)
 - **Scope**: Original retail Quake II (`3.05` through `3.20` and `3.21` GPL),
-  plus official expansions (*The Reckoning*, *Ground Zero*, *Threewave CTF*).
+  official expansions (*The Reckoning*, *Ground Zero*, *Threewave CTF*), and
+  commercial expansions including *Zaero* (Team Evolve, 1998 — VFS `.cin`
+  streaming from `pak0.pak`, `sv_allow_index_overflow` classic sound-table
+  resilience, `gl_polyblend` userinfo, `zdm6` CD track `1` silence, 9 Zaero
+  weapon/item bindings, and 20-map campaign `MapDB`) and *Juggernaut: The New
+  Story* (Canopy Games, 1998 — `baseq2` game-library inheritance, Yamagi-compatible
+  `sv_entfile` `maps/<map>@<crc>.ent` mapfixes with syntax & inline-submodel
+  validation, VFS `.cin` streaming, and campaign ordering with BSP `worldspawn`
+  title extraction).
 - **Native module boundary**: Retail Windows game modules are 32-bit x86
   (`gamex86.dll`, API v1/v2/v3 adapted via `game3_proxy` and `game3_convert`,
   including pre-3.20 root-directory `gamex86.dll` fallback after mod dir and
-  `baseq2/`). Loading retail `gamex86.dll` requires a 32-bit Windows x86 build
-  (`win32-dev`).
+  `baseq2/`). Loading retail `gamex86.dll` (including retail *Zaero*) requires
+  a 32-bit Windows x86 build (`win32-dev`); data-only expansions such as
+  *Juggernaut* inherit `baseq2`'s matching game module on either 32-bit or
+  64-bit builds. KMQuake2-ABI modules (`kmq2gamex86.dll`/`kmq2gamex64.dll`)
+  inside classic `q2` mod directories are flagged honestly as `kmq2 ABI` rather
+  than misloaded.
 - **Protocols (`q2proto`)**: Vanilla `34`, R1Q2 `35`, Q2PRO `36`, and classic
   demos across protocols `26`–`34`. Retail classic `137,216 B` `.sv2` /
   `server.ssv` savegames are enabled by default for `q2` (auto-detecting
   `SSV2`/`SAV2` vs retail binary on load).
 - **Current status**: Playable on Windows x86 (`win32-dev`). Retail `3.20`
-  `baseq2`, `xatrix`, `rogue`, and `ctf` (`gamex86.dll`) on OpenGL & Vulkan
-  (17-map multi-unit sweep + late-game Vulkan captures), 8 classic community
-  mods (`oblivion`, `lithium`, `3tctf`, `opentdm`, `coopordie`, `stroggdm`,
+  `baseq2`, `xatrix`, `rogue`, `ctf`, full retail *Zaero* (`zaero/gamex86.dll`,
+  20/20 maps, VFS `elogo.cin`+`zlogo.cin`, Visor HUD, 4 Protocol `31` demos,
+  classic saves, live Vulkan `mod_switch`, Protocol `34`/`36` MP), and full
+  retail 1998 *Juggernaut* CD (`jugfull/`, 25/25 maps `base1`–`jug21` +
+  `jdm1`/`2`/`4`/`5`, real Yamagi `jug13@7ed4.ent`/`jug19@a903.ent` mapfixes,
+  `ntro.cin`, 2 Protocol `26` demos, custom models/textures/skies, classic
+  saves, Protocol `34`/`36` MP) on OpenGL & Vulkan, 8 classic community mods
+  (`oblivion`, `lithium`, `3tctf`, `opentdm`, `coopordie`, `stroggdm`,
   `gladiator`, `tourney`), archive precedence & corrupt `.pak` rejection,
   bidirectional retail 1998 `quake2.exe` ↔ `fnTech2` OpenGL classic saves,
-  multi-protocol demos (`26`, `32`, `33`, `34` + `record` + `.mvd2`/GTV),
+  multi-protocol demos (`26`, `31`, `32`, `33`, `34` + `record` + `.mvd2`/GTV),
   bidirectional Protocol `34` multiplayer interop against retail `quake2.exe`,
   and Linux `libcurl` HTTP asset downloads are live-verified. Standalone
   `3.05`–`3.19` retail DLL probes, full manual campaign playthroughs, and
