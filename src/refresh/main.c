@@ -1194,42 +1194,107 @@ typedef enum {
 } pp_flags_t;
 
 static void GL_BuildBloom(void) {
-  int iterations = Cvar_ClampInteger(gl_bloom_iterations, 1, 8) * 2;
-  int downscale = Cvar_ClampInteger(gl_bloom_downscale, 1, 8);
-  int w = max(1, glr.render_width / downscale);
-  int h = max(1, glr.render_height / downscale);
+  const r_bloom_mip_chain_t *chain = &gl_static.bloom_chain;
+  if (!chain->level_count)
+    return;
 
-  qglViewport(0, 0, w, h);
-  GL_Ortho(0, w, h, 0, -1, 1);
+  int iterations = R_Bloom_ClampIterations(gl_bloom_iterations->integer);
+  int downscale = R_Bloom_ClampDownscale(gl_bloom_downscale->integer);
+  int w0 = (int)chain->width[0];
+  int h0 = (int)chain->height[0];
+  int scene_w = max(glr.render_width ? glr.render_width : glr.fd.width, 1);
+  int scene_h = max(glr.render_height ? glr.render_height : glr.fd.height, 1);
 
-  // prefilter & downscale
-  gls.u_block.fog_color[0] = 1.0f / w;
-  gls.u_block.fog_color[1] = 1.0f / h;
+  // Pass 1: 13-tap Karis prefilter & initial downsample (scene + MRT emission -> mip 0)
+  qglViewport(0, 0, w0, h0);
+  GL_Ortho(0, w0, h0, 0, -1, 1);
+
+  gls.u_block.postfx_bloom_pass[0] = 1.0f / (float)scene_w;
+  gls.u_block.postfx_bloom_pass[1] = 1.0f / (float)scene_h;
+  gls.u_block.postfx_bloom_pass[2] = R_Bloom_CalcPrefilterSampleStep(downscale);
+  gls.u_block.postfx_bloom_pass[3] = 0.0f;
   GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_SCENE);
   GL_ForceTexture(TMU_LIGHTMAP,
                   gl_static.postfx_bloom_mrt ? TEXNUM_PP_BLOOM : TEXNUM_BLACK);
   qglBindFramebuffer(GL_FRAMEBUFFER, FBO_BLUR_0);
-  GL_PostProcess(GLS_BLOOM_PREFILTER, 0, 0, w, h);
+  GL_PostProcess(GLS_BLOOM_PREFILTER, 0, 0, w0, h0);
 
-  // blur X/Y
-  for (int i = 0; i < iterations; i++) {
-    int j = i & 1;
+  if (chain->level_count > 1u) {
+    // Pass 2: Progressive 13-tap Jimenez downsample chain (mip 0 -> N-1)
+    for (uint32_t level = 1u; level < chain->level_count; level++) {
+      int dst_w = (int)chain->width[level];
+      int dst_h = (int)chain->height[level];
 
-    gls.u_block.fog_color[0] = 1.0f / w;
-    gls.u_block.fog_color[1] = 1.0f / h;
-    gls.u_block.fog_color[j] = 0;
+      qglViewport(0, 0, dst_w, dst_h);
+      GL_Ortho(0, dst_w, dst_h, 0, -1, 1);
 
-    GL_ForceTexture(TMU_TEXTURE, j ? TEXNUM_PP_BLUR_1 : TEXNUM_PP_BLUR_0);
-    qglBindFramebuffer(GL_FRAMEBUFFER, j ? FBO_BLUR_0 : FBO_BLUR_1);
-    GL_PostProcess(GLS_BLUR_GAUSS, 0, 0, w, h);
-  }
+      gls.u_block.postfx_bloom_pass[0] = 1.0f / (float)chain->width[level - 1u];
+      gls.u_block.postfx_bloom_pass[1] = 1.0f / (float)chain->height[level - 1u];
+      gls.u_block.postfx_bloom_pass[2] = 1.0f;
+      gls.u_block.postfx_bloom_pass[3] = 0.0f;
+      GL_ForceTexture(TMU_TEXTURE, GL_BloomMipTex(level - 1u));
+      qglBindFramebuffer(GL_FRAMEBUFFER, GL_BloomMipFbo(level));
+      GL_PostProcess(GLS_BLOOM_DOWNSAMPLE, 0, 0, dst_w, dst_h);
+    }
 
-  if (gls.u_block.postfx_bloom2[3] > 1.0f && qglGenerateMipmap) {
-    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLOOM_MIP);
-    if (qglReadBuffer)
-      qglReadBuffer(GL_COLOR_ATTACHMENT0);
-    qglCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
-    qglGenerateMipmap(GL_TEXTURE_2D);
+    // Pass 3: Progressive 9-tap isotropic tent upsample with energy-conserving
+    // convex hardware blend (mip N-1 -> 0)
+    float cvar_sigma = gl_bloom_sigma ? gl_bloom_sigma->value : 8.0f;
+    r_bloom_pyramid_params_t py =
+        R_Bloom_CalcPyramidParams(cvar_sigma, chain->level_count);
+    for (int level = (int)chain->level_count - 2; level >= 0; level--) {
+      int dst_w = (int)chain->width[level];
+      int dst_h = (int)chain->height[level];
+
+      qglViewport(0, 0, dst_w, dst_h);
+      GL_Ortho(0, dst_w, dst_h, 0, -1, 1);
+
+      gls.u_block.postfx_bloom_pass[0] = 1.0f / (float)chain->width[level + 1];
+      gls.u_block.postfx_bloom_pass[1] = 1.0f / (float)chain->height[level + 1];
+      gls.u_block.postfx_bloom_pass[2] = py.tent_radius;
+      gls.u_block.postfx_bloom_pass[3] = py.upsample_alpha[level];
+      GL_ForceTexture(TMU_TEXTURE, GL_BloomMipTex((uint32_t)(level + 1)));
+      qglBindFramebuffer(GL_FRAMEBUFFER, GL_BloomMipFbo((uint32_t)level));
+      GL_PostProcess(GLS_BLOOM_UPSAMPLE | GLS_BLEND_BLEND, 0, 0, dst_w, dst_h);
+    }
+
+    // Optional extra smoothing iterations on mip 0 when gl_bloom_iterations > 1
+    if (iterations > 1 && gl_static.bloom_scratch_allocated) {
+      qglViewport(0, 0, w0, h0);
+      GL_Ortho(0, w0, h0, 0, -1, 1);
+      for (int iter = 1; iter < iterations; iter++) {
+        gls.u_block.postfx_bloom_pass[0] = 1.0f / (float)w0;
+        gls.u_block.postfx_bloom_pass[1] = 0.0f;
+        gls.u_block.postfx_bloom_pass[2] = 0.0f;
+        gls.u_block.postfx_bloom_pass[3] = 0.0f;
+        GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLUR_0);
+        qglBindFramebuffer(GL_FRAMEBUFFER, FBO_BLUR_1);
+        GL_PostProcess(GLS_BLUR_GAUSS, 0, 0, w0, h0);
+
+        gls.u_block.postfx_bloom_pass[0] = 0.0f;
+        gls.u_block.postfx_bloom_pass[1] = 1.0f / (float)h0;
+        GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLUR_1);
+        qglBindFramebuffer(GL_FRAMEBUFFER, FBO_BLUR_0);
+        GL_PostProcess(GLS_BLUR_GAUSS, 0, 0, w0, h0);
+      }
+    }
+  } else if (gl_static.bloom_scratch_allocated) {
+    // Single-level mode (gl_bloom_levels 1): symmetric separable Gaussian blur
+    for (int iter = 0; iter < iterations; iter++) {
+      gls.u_block.postfx_bloom_pass[0] = 1.0f / (float)w0;
+      gls.u_block.postfx_bloom_pass[1] = 0.0f;
+      gls.u_block.postfx_bloom_pass[2] = 0.0f;
+      gls.u_block.postfx_bloom_pass[3] = 0.0f;
+      GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLUR_0);
+      qglBindFramebuffer(GL_FRAMEBUFFER, FBO_BLUR_1);
+      GL_PostProcess(GLS_BLUR_GAUSS, 0, 0, w0, h0);
+
+      gls.u_block.postfx_bloom_pass[0] = 0.0f;
+      gls.u_block.postfx_bloom_pass[1] = 1.0f / (float)h0;
+      GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLUR_1);
+      qglBindFramebuffer(GL_FRAMEBUFFER, FBO_BLUR_0);
+      GL_PostProcess(GLS_BLUR_GAUSS, 0, 0, w0, h0);
+    }
   }
 
   GL_Setup2D();
@@ -1317,19 +1382,9 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
                    : 1.0f;
   float bloom_saturation = Cvar_ClampValue(gl_bloom_saturation, 0.0f, 4.0f);
   float bloom_firefly = Cvar_ClampValue(gl_bloom_firefly, 0.0f, 1000.0f);
-  int bloom_levels = Cvar_ClampInteger(gl_bloom_levels, 1, 6);
-  int bloom_downscale = Cvar_ClampInteger(gl_bloom_downscale, 1, 8);
-  int render_w = glr.render_width ? glr.render_width : glr.fd.width;
-  int render_h = glr.render_height ? glr.render_height : glr.fd.height;
-  int min_dim =
-      max(1, min(render_w / bloom_downscale, render_h / bloom_downscale));
-  int max_levels = 1;
-  while (min_dim > 1 && max_levels < 6) {
-    min_dim >>= 1;
-    max_levels++;
-  }
-  if (bloom_levels > max_levels)
-    bloom_levels = max_levels;
+  int bloom_levels = (int)gl_static.bloom_chain.level_count;
+  if (bloom_levels < 1)
+    bloom_levels = 1;
 
   gls.u_block.postfx_bloom[0] = bloom_threshold;
   gls.u_block.postfx_bloom[1] = bloom_knee;
@@ -1339,7 +1394,7 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
   gls.u_block.postfx_bloom2[0] = bloom_saturation;
   gls.u_block.postfx_bloom2[1] = gl_static.postfx_bloom_mrt ? 1.0f : 0.0f;
   gls.u_block.postfx_bloom2[2] = bloom_firefly;
-  gls.u_block.postfx_bloom2[3] = qglGenerateMipmap ? (float)bloom_levels : 1.0f;
+  gls.u_block.postfx_bloom2[3] = (float)bloom_levels;
 
   bool hdr_enabled = gl_hdr && gl_hdr->integer && gl_static.hdr_active;
   float hdr_exposure = Cvar_ClampValue(gl_hdr_exposure, 0.0f, 10.0f);
@@ -1377,9 +1432,6 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
   float split_strength = Cvar_ClampValue(gl_color_split_strength, 0.0f, 1.0f);
   float split_balance = Cvar_ClampValue(gl_color_split_balance, -1.0f, 1.0f);
   float lut_intensity = Cvar_ClampValue(gl_color_lut_intensity, 0.0f, 1.0f);
-
-  if (cc_enabled)
-    gls.u_block.postfx_bloom[3] = 1.0f;
 
   if (hdr_auto && !gl_auto_exposure_valid)
     hdr_auto_alpha = 1.0f;
@@ -1499,7 +1551,7 @@ static void GL_UpdateAutoExposure(void) {
 }
 
 static void GL_DrawPostProcess(pp_flags_t flags, GLuint base_tex,
-                               GLuint target_fbo) {
+                               GLuint target_fbo, bool bloom_built) {
   bool waterwarp = (flags & PP_WATERWARP) != 0;
   bool bloom = (flags & PP_BLOOM) != 0;
   bool postfx = (flags & PP_POSTFX) != 0;
@@ -1510,16 +1562,14 @@ static void GL_DrawPostProcess(pp_flags_t flags, GLuint base_tex,
   if (waterwarp)
     bits |= GLS_WARP_ENABLE;
 
-  if (q_unlikely(gl_showbloom->integer) && bloom) {
+  if (q_unlikely(gl_showbloom->integer) && bloom && bloom_built) {
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLUR_0);
-    bits = GLS_DEFAULT;
+    bits = GLS_BLOOM_SHOW;
   } else {
     GL_ForceTexture(TMU_TEXTURE, base_tex);
     if (bloom) {
-      GLuint bloom_tex = gls.u_block.postfx_bloom2[3] > 1.0f
-                             ? TEXNUM_PP_BLOOM_MIP
-                             : TEXNUM_PP_BLUR_0;
-      GL_ForceTexture(TMU_LIGHTMAP, bloom_tex);
+      GL_ForceTexture(TMU_LIGHTMAP,
+                      bloom_built ? TEXNUM_PP_BLUR_0 : TEXNUM_BLACK);
       bits |= GLS_BLOOM_OUTPUT;
     }
     if (postfx) {
@@ -1543,6 +1593,7 @@ static void GL_DrawPostProcess(pp_flags_t flags, GLuint base_tex,
 
 static int32_t gl_waterwarp_modified = 0;
 static int32_t gl_bloom_modified = 0;
+static int32_t gl_bloom_iterations_modified = 0;
 static int32_t gl_bloom_levels_modified = 0;
 static int32_t gl_bloom_downscale_modified = 0;
 static int32_t gl_hdr_modified = 0;
@@ -1682,6 +1733,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
   bool crt_active = (flags & PP_CRT) != 0;
   if (resized || gl_waterwarp->modified_count != gl_waterwarp_modified ||
       gl_bloom->modified_count != gl_bloom_modified ||
+      gl_bloom_iterations->modified_count != gl_bloom_iterations_modified ||
       (gl_bloom_levels &&
        gl_bloom_levels->modified_count != gl_bloom_levels_modified) ||
       gl_bloom_downscale->modified_count != gl_bloom_downscale_modified ||
@@ -1703,6 +1755,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
     glr.framebuffer_height = glr.render_height;
     gl_waterwarp_modified = gl_waterwarp->modified_count;
     gl_bloom_modified = gl_bloom->modified_count;
+    gl_bloom_iterations_modified = gl_bloom_iterations->modified_count;
     if (gl_bloom_levels)
       gl_bloom_levels_modified = gl_bloom_levels->modified_count;
     gl_bloom_downscale_modified = gl_bloom_downscale->modified_count;
@@ -1737,18 +1790,25 @@ static pp_flags_t GL_BindFramebuffer(void) {
   qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE);
   glr.framebuffer_bound = true;
 
-  if (gl_clear->integer || (r_fastsky && r_fastsky->integer)) {
-    if ((flags & PP_BLOOM) && gl_static.postfx_bloom_mrt) {
-      static const GLenum buffers[2] = {GL_COLOR_ATTACHMENT0,
-                                        GL_COLOR_ATTACHMENT1};
-      static const vec4_t black = {0, 0, 0, 1};
-      qglDrawBuffers(2, buffers);
+  const bool clear_color = gl_clear->integer || (r_fastsky && r_fastsky->integer);
+  if ((flags & PP_BLOOM) && gl_static.postfx_bloom_mrt) {
+    static const GLenum buffers[2] = {GL_COLOR_ATTACHMENT0,
+                                      GL_COLOR_ATTACHMENT1};
+    static const vec4_t black = {0, 0, 0, 1};
+    qglDrawBuffers(2, buffers);
+    if (clear_color)
       qglClearBufferfv(GL_COLOR, 0, gl_static.clearcolor);
-      qglClearBufferfv(GL_COLOR, 1, black);
-      qglDrawBuffers(1, buffers);
-    } else {
-      qglClear(GL_COLOR_BUFFER_BIT);
+    // Always clear the bloom emission MRT so uncovered pixels (void, fastsky,
+    // gl_drawworld 0, or first frame) never leak stale VRAM into bloom.
+    qglClearBufferfv(GL_COLOR, 1, black);
+    qglDrawBuffers((gls.state_bits & GLS_BLOOM_GENERATE) ? 2 : 1, buffers);
+  } else {
+    if (gl_static.postfx_bloom_mrt) {
+      static const GLenum buffer0[1] = {GL_COLOR_ATTACHMENT0};
+      qglDrawBuffers(1, buffer0);
     }
+    if (clear_color)
+      qglClear(GL_COLOR_BUFFER_BIT);
   }
 
   return flags;
@@ -1931,14 +1991,16 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     base_tex = TEXNUM_PP_POST;
   }
 
-  if (pp_flags & PP_BLOOM)
+  const bool bloom_built = (pp_flags & PP_BLOOM) != 0 &&
+      (gls.u_block.postfx_bloom[2] > 0.0f || gl_showbloom->integer != 0);
+  if (bloom_built)
     GL_BuildBloom();
 
   GL_UpdateAutoExposure();
 
   if (pp_flags & (PP_BLOOM | PP_WATERWARP | PP_DOF | PP_RESCALE | PP_REFRACT |
                   PP_CRT | PP_POSTFX))
-    GL_DrawPostProcess(pp_flags, base_tex, post_fbo);
+    GL_DrawPostProcess(pp_flags, base_tex, post_fbo, bloom_built);
 
   if (crt_enabled)
     GL_DrawCrt();
@@ -2663,11 +2725,11 @@ static void GL_Register(void) {
   gl_waterwarp = Cvar_Get("gl_waterwarp", "1", 0);
   gl_warp_refraction = Cvar_Get("gl_warp_refraction", "0.1", 0);
   gl_fog = Cvar_Get("gl_fog", "1", 0);
-  gl_bloom = Cvar_Get("gl_bloom", "1", 0);
+  gl_bloom = Cvar_Get("gl_bloom", "1", CVAR_ARCHIVE);
   gl_bloom_iterations = Cvar_Get("gl_bloom_iterations", "1", CVAR_ARCHIVE);
-  gl_bloom_downscale = Cvar_Get("gl_bloom_downscale", "4", CVAR_ARCHIVE);
+  gl_bloom_downscale = Cvar_Get("gl_bloom_downscale", "2", CVAR_ARCHIVE);
   gl_bloom_firefly = Cvar_Get("gl_bloom_firefly", "10.0", CVAR_ARCHIVE);
-  gl_bloom_levels = Cvar_Get("gl_bloom_levels", "1", CVAR_ARCHIVE);
+  gl_bloom_levels = Cvar_Get("gl_bloom_levels", "5", CVAR_ARCHIVE);
   gl_bloom_threshold = Cvar_Get("gl_bloom_threshold", "1.0", CVAR_ARCHIVE);
   gl_bloom_knee = Cvar_Get("gl_bloom_knee", "0.5", CVAR_ARCHIVE);
   gl_bloom_intensity = Cvar_Get("gl_bloom_intensity", "1.0", CVAR_ARCHIVE);

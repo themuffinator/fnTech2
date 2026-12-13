@@ -563,11 +563,7 @@ void main() {
 #endif
     out_color = color;
 #ifdef VK_WORLD_BLOOM_MRT
-    float glow_alpha = glow_sample;
-    if ((in_flags & VK_WORLD_VERTEX_INTENSITY) != 0u) {
-        glow_alpha *= max(shadow_moment_tuning.z, 1.0);
-    }
-    out_bloom = vec4(base.rgb * glow_alpha * fog_atten, base.a);
+    out_bloom = vec4(base.rgb * (glow_sample * glow_scale * fog_atten), base.a);
 #endif
 }
 #elif defined(VK_WORLD_TEXTURE_REPLACE)
@@ -622,7 +618,7 @@ void main() {
     // never pays for another color attachment.
     float glow_alpha = 0.0;
     if ((in_flags & VK_WORLD_VERTEX_GLOWMAP) != 0u) {
-        glow_alpha = texture(glow_sampler, uv).a;
+        glow_alpha = texture(glow_sampler, uv).a * shadow_glowmap_tuning.x;
         if ((in_flags & VK_WORLD_VERTEX_INTENSITY) != 0u) {
             glow_alpha *= max(shadow_moment_tuning.z, 1.0);
         }
@@ -708,13 +704,13 @@ void main() {
 #ifndef VK_WORLD_LIGHTMAP_DEBUG
     vec3 mrt_emission = vec3(0.0);
     if (has_glowmap) {
-        float glow_alpha = glow_sample;
+        float glow_alpha = glow_sample * shadow_glowmap_tuning.x;
         if ((in_flags & VK_WORLD_VERTEX_INTENSITY) != 0u) {
             glow_alpha *= max(shadow_moment_tuning.z, 1.0);
         }
         mrt_emission = base.rgb * (glow_alpha * fog_atten);
     } else if ((in_flags & VK_WORLD_VERTEX_GLOWMAP) != 0u) {
-        float glow_alpha = texture(glow_sampler, uv).a;
+        float glow_alpha = texture(glow_sampler, uv).a * shadow_glowmap_tuning.x;
         if ((in_flags & VK_WORLD_VERTEX_INTENSITY) != 0u) {
             glow_alpha *= max(shadow_moment_tuning.z, 1.0);
         }

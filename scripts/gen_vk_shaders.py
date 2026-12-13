@@ -192,8 +192,9 @@ SHADER_GROUPS = (
     (
         REPO_ROOT / "src" / "rend_vk" / "vk_bloom_spv.h",
         (
-            ("vk_bloom.frag", "vk_bloom_copy_frag_spv"),
             ("vk_bloom_prefilter.frag", "vk_bloom_prefilter_frag_spv"),
+            ("vk_bloom_downsample.frag", "vk_bloom_downsample_frag_spv"),
+            ("vk_bloom_upsample.frag", "vk_bloom_upsample_frag_spv"),
             ("vk_bloom_blur.frag", "vk_bloom_blur_x_frag_spv",
              ("VK_BLOOM_BLUR_HORIZONTAL=1",)),
             ("vk_bloom_blur.frag", "vk_bloom_blur_y_frag_spv"),

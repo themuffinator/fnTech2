@@ -5154,12 +5154,13 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         frame->bloom_rim_emission_framebuffer &&
         VK_Entity_HasBloomRimDepthSampling(liquid_refraction);
     // The resolved depth image exists for every MSAA frame, but is meaningful
-    // only to native liquid continuation, DOF, and depth-sampled rim bloom.
-    // When none is active, skip the expensive sample-zero depth/stencil
-    // resolve while retaining the colour resolve and identical scene draws.
+    // only to native liquid continuation, DOF, and fallback bloom extraction
+    // (which depth-tests against frame->depth_view). When none is active, skip
+    // the expensive sample-zero depth/stencil resolve while retaining the
+    // colour resolve and identical scene draws.
     const bool elide_msaa_depth_resolve = scene_multisampled &&
         !ctx->scene_single_sample_active &&
-        !liquid_refraction && !depth_dof && !sampled_rim_bloom &&
+        !liquid_refraction && !depth_dof && !bloom_emission &&
         ctx->scene_no_depth_resolve_render_pass;
     if (elide_msaa_depth_resolve) {
         render_info.renderPass = ctx->scene_no_depth_resolve_render_pass;

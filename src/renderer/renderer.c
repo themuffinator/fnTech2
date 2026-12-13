@@ -541,8 +541,8 @@ static const r_shared_cvar_pair_t r_shared_cvar_pairs[] = {
     /* Bloom */
     { "gl_bloom",                    "vk_bloom",                    "1",     CVAR_ARCHIVE },
     { "gl_bloom_iterations",         "vk_bloom_iterations",         "1",     CVAR_ARCHIVE },
-    { "gl_bloom_levels",             "vk_bloom_levels",             "1",     CVAR_ARCHIVE },
-    { "gl_bloom_downscale",          "vk_bloom_downscale",          "4",     CVAR_ARCHIVE },
+    { "gl_bloom_levels",             "vk_bloom_levels",             "5",     CVAR_ARCHIVE },
+    { "gl_bloom_downscale",          "vk_bloom_downscale",          "2",     CVAR_ARCHIVE },
     { "gl_bloom_firefly",            "vk_bloom_firefly",            "10.0",  CVAR_ARCHIVE },
     { "gl_bloom_sigma",              "vk_bloom_sigma",              "8.0",   CVAR_ARCHIVE },
     { "gl_bloom_threshold",          "vk_bloom_threshold",          "1.0",   CVAR_ARCHIVE },

@@ -157,6 +157,59 @@ def test_q2re_dlight_and_shadowmapping_contracts():
     assert "dist2 >= light_radius * light_radius" in vk_world_frag
 
 
+def test_bloom_pyramid_and_parity_contracts():
+    bloom_h = (REPO_ROOT / "inc" / "renderer" / "bloom_params.h").read_text(encoding="utf-8")
+    gl_h = (REPO_ROOT / "src" / "refresh" / "gl.h").read_text(encoding="utf-8")
+    gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    gl_texture = (REPO_ROOT / "src" / "refresh" / "texture.c").read_text(encoding="utf-8")
+    vk_main = (REPO_ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    vk_post = (REPO_ROOT / "src" / "rend_vk" / "vk_postprocess.c").read_text(encoding="utf-8")
+    vk_entity = (REPO_ROOT / "src" / "rend_vk" / "vk_entity.c").read_text(encoding="utf-8")
+    vk_beam_vert = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_entity_gpu_beam.vert").read_text(encoding="utf-8")
+    vk_world_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_world_shadow.frag").read_text(encoding="utf-8")
+    vk_prefilter = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_bloom_prefilter.frag").read_text(encoding="utf-8")
+    vk_down = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_bloom_downsample.frag").read_text(encoding="utf-8")
+    vk_up = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_bloom_upsample.frag").read_text(encoding="utf-8")
+    renderer_c = (REPO_ROOT / "src" / "renderer" / "renderer.c").read_text(encoding="utf-8")
+
+    # Shared math header and progressive pyramid defaults.
+    assert "R_Bloom_CalcMipChain" in bloom_h
+    assert "R_Bloom_BuildSymmetricGaussian" in bloom_h
+    assert '#include "renderer/bloom_params.h"' in gl_h
+    assert '#include "renderer/bloom_params.h"' in vk_post
+    assert '{ "gl_bloom_levels",             "vk_bloom_levels",             "5"' in renderer_c
+    assert '{ "gl_bloom_downscale",          "vk_bloom_downscale",          "2"' in renderer_c
+
+    # OpenGL: HDR float bloom targets, Karis prefilter, progressive pyramid, no box mipmap hack.
+    assert "GL_R11F_G11F_B10F" in gl_texture
+    assert "GLS_BLOOM_DOWNSAMPLE" in gl_main
+    assert "GLS_BLOOM_UPSAMPLE" in gl_main
+    assert "GLS_BLOOM_SHOW" in gl_main
+    assert "karis_weight" in gl_shader
+    assert "bloom_sanitize" in gl_shader
+    assert "contribution = max(br - threshold, soft);" in gl_shader
+    assert "gl_bloom_height" not in gl_h
+
+    # Vulkan: R11G11B10F bloom chain, progressive pyramid pipelines, no vkCmdBlitImage / dead vk_bloom.frag.
+    assert not (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_bloom.frag").exists()
+    assert "VK_FORMAT_B10G11R11_UFLOAT_PACK32" in vk_post
+    assert "bloom_downsample_pipeline" in vk_post
+    assert "bloom_upsample_pipeline" in vk_post
+    assert "vkCmdBlitImage" not in vk_post
+    assert "karis_weight" in vk_prefilter
+    assert "sanitize_bloom" in vk_prefilter
+    assert "contribution = max(br - threshold, soft);" in vk_prefilter
+    assert "0.03125" in vk_down
+    assert "0.0625" in vk_up
+
+    # Cross-backend correctness parity fixes: MSAA depth resolve, beam bloom shell, world glow intensity.
+    assert "!liquid_refraction && !depth_dof && !bloom_emission" in vk_main
+    assert "VK_ENTITY_VERTEX_BLOOM_SHELL" in vk_beam_vert
+    assert "pipeline_gpu_beam_bloom_extract_alpha" in vk_entity
+    assert "shadow_glowmap_tuning.x" in vk_world_frag
+
+
 def test_bmodel_texture_mapping_and_getpicsize_contracts():
     import re
 

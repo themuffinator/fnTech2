@@ -21,6 +21,7 @@ layout(location = 5) out vec3 out_normal;
 const uint VK_ENTITY_VERTEX_FULLBRIGHT = 1u;
 const uint VK_ENTITY_VERTEX_NO_SHADOW = 8u;
 const uint VK_ENTITY_VERTEX_NO_DLIGHT = 16u;
+const uint VK_ENTITY_VERTEX_BLOOM_SHELL = 4096u;
 
 void main() {
     vec3 world_pos;
@@ -46,7 +47,8 @@ void main() {
     out_lm_uv = vec2(0.0);
     out_color = in_color;
     out_flags = VK_ENTITY_VERTEX_FULLBRIGHT |
-        VK_ENTITY_VERTEX_NO_SHADOW | VK_ENTITY_VERTEX_NO_DLIGHT;
+        VK_ENTITY_VERTEX_NO_SHADOW | VK_ENTITY_VERTEX_NO_DLIGHT |
+        VK_ENTITY_VERTEX_BLOOM_SHELL;
     out_world_pos = world_pos;
     out_normal = vec3(0.0, 0.0, 1.0);
 }

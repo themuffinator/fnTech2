@@ -21,6 +21,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_ui.h"
 #include "vk_world.h"
 
+#include "renderer/bloom_params.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/dof_params.h"
 #include "renderer/view_setup.h"
@@ -45,8 +46,13 @@ typedef struct {
 } vk_postprocess_push_t;
 
 typedef struct {
-    float output_size[4];
+    // xy = dst_size, zw = src_inv_size.
+    float sizes[4];
+    // Prefilter: thresh, knee, firefly, sample_step.
+    // Upsample:  tent_radius, scatter, 0, 0.
+    // Blur:      symmetric tap count, 0, 0, 0.
     float params[4];
+    // Prefilter: x > 0.5 when binding 1 carries authored emission.
     float aux[4];
 } vk_postprocess_bloom_push_t;
 
@@ -66,7 +72,7 @@ typedef struct {
 _Static_assert(sizeof(vk_postprocess_push_t) == 128,
                "final post-process push constants must match vk_postprocess.frag");
 _Static_assert(sizeof(vk_postprocess_bloom_push_t) == 48,
-               "bloom push constants must match vk_bloom.frag");
+               "bloom push constants must match Vulkan bloom shaders");
 _Static_assert(sizeof(vk_postprocess_crt_push_t) == 64,
                "CRT push constants must match vk_crt.frag");
 _Static_assert(sizeof(vk_postprocess_dof_push_t) == 48,
@@ -75,9 +81,9 @@ _Static_assert(sizeof(vk_postprocess_dof_push_t) == 48,
 typedef struct {
     VkImage image;
     VkDeviceMemory memory;
-    // The sampling view includes the bloom mip chain. The render view is
-    // deliberately level zero only, because all fullscreen passes target
-    // the base bloom resolution.
+    // The sampling view includes the mip chain. The render view is
+    // deliberately level zero only, because fullscreen passes target
+    // a single mip level.
     VkImageView view;
     VkImageView render_view;
     VkFramebuffer framebuffer;
@@ -87,8 +93,17 @@ typedef struct {
 } vk_postprocess_bloom_image_t;
 
 typedef struct {
-    vk_postprocess_bloom_image_t bloom_ping;
-    vk_postprocess_bloom_image_t bloom_pong;
+    VkImage image;
+    VkDeviceMemory memory;
+    VkImageView level_views[R_BLOOM_MAX_LEVELS];
+    VkFramebuffer level_framebuffers[R_BLOOM_MAX_LEVELS];
+    bool level_initialized[R_BLOOM_MAX_LEVELS];
+    uint32_t mip_levels;
+} vk_postprocess_bloom_chain_t;
+
+typedef struct {
+    vk_postprocess_bloom_chain_t bloom_chain;
+    vk_postprocess_bloom_image_t bloom_scratch;
     vk_postprocess_bloom_image_t dof_coc;
     vk_postprocess_bloom_image_t dof_ping;
     vk_postprocess_bloom_image_t dof_pong;
@@ -96,8 +111,8 @@ typedef struct {
     vk_postprocess_bloom_image_t auto_exposure[2];
     VkDescriptorSet final_scene_descriptor_set;
     VkDescriptorSet bloom_scene_descriptor_set;
-    VkDescriptorSet bloom_ping_descriptor_set;
-    VkDescriptorSet bloom_pong_descriptor_set;
+    VkDescriptorSet bloom_level_descriptor_sets[R_BLOOM_MAX_LEVELS];
+    VkDescriptorSet bloom_scratch_descriptor_set;
     VkDescriptorSet dof_coc_descriptor_set;
     VkDescriptorSet dof_down_descriptor_set;
     VkDescriptorSet dof_ping_descriptor_set;
@@ -106,6 +121,7 @@ typedef struct {
     VkDescriptorSet auto_exposure_descriptor_sets[2];
     bool descriptor_lut_active;
     bool descriptor_bloom_active;
+    bool descriptor_bloom_passes_active;
     bool descriptor_show_bloom_active;
     bool descriptor_bloom_emission_active;
     bool descriptor_dof_active;
@@ -122,30 +138,19 @@ typedef struct {
     VkDescriptorSet direct_scene_kernel_descriptor_set;
     VkDescriptorSet auto_exposure_kernel_descriptor_set;
     float blur_kernel_sigma;
+    int blur_kernel_tap_count;
     bool blur_kernel_initialized;
     uint32_t auto_exposure_index;
     bool auto_exposure_valid;
 } vk_postprocess_frame_resources_t;
 
-enum {
-    VK_BLOOM_MODE_COPY,
-    VK_BLOOM_MODE_PREFILTER,
-    VK_BLOOM_MODE_BLUR_X,
-    VK_BLOOM_MODE_BLUR_Y,
-    // sigma is clamped to 25, which gives a radius of 50. Pairing adjacent
-    // samples leaves at most 51 filtered samples, including an odd endpoint.
-    VK_POSTPROCESS_BLUR_MAX_PAIRS = 51,
-    VK_POSTPROCESS_BLOOM_MAX_LEVELS = 6,
-};
-
 typedef struct {
-    // std140 vec4 array: x/y hold bloom's paired bilinear offset/weight and
-    // z/w hold DOF's independent paired offset/weight so both passes can run
-    // in the same command buffer without overwriting each other's UBO data.
-    float offset_weight[VK_POSTPROCESS_BLUR_MAX_PAIRS][4];
+    // std140 vec4 array: symmetric bilinear-paired Gaussian offset/weight in
+    // .xy (tap 0 is center; taps 1..count-1 are sampled symmetrically at +/-).
+    float offset_weight[R_BLOOM_GAUSS_MAX_TAPS][4];
     // Keep final-pass controls in the existing per-frame UBO rather than
     // expanding the already-full 128-byte push-constant block. The bloom
-    // stages consume only offset_weight; the final shader consumes hdr too.
+    // blur stages consume only offset_weight; the final shader consumes hdr too.
     float hdr[4];
     // x = enabled, y/z = clamped scene-luma range, w = adaptation alpha.
     float auto_exposure[4];
@@ -154,7 +159,7 @@ typedef struct {
 } vk_postprocess_blur_kernel_t;
 
 _Static_assert(sizeof(vk_postprocess_blur_kernel_t) ==
-                   (VK_POSTPROCESS_BLUR_MAX_PAIRS + 3) * 4 * sizeof(float),
+                   (R_BLOOM_GAUSS_MAX_TAPS + 3) * 4 * sizeof(float),
                "post-process uniform layout must match Vulkan shaders");
 
 typedef struct {
@@ -163,11 +168,11 @@ typedef struct {
     bool swapchain_ready;
     VkPipelineLayout pipeline_layout;
     VkPipeline final_pipeline;
-    // Keep bloom stages in separate native pipelines.  The active bloom path
-    // otherwise pays a fragment-level branch for prefilter, blur X, and blur
-    // Y on every fullscreen sample.
-    VkPipeline bloom_copy_pipeline;
+    // Dedicated native pipelines for each progressive dual-filter bloom stage
+    // and the optional symmetric separable Gaussian fallback/refinement pass.
     VkPipeline bloom_prefilter_pipeline;
+    VkPipeline bloom_downsample_pipeline;
+    VkPipeline bloom_upsample_pipeline;
     VkPipeline bloom_blur_x_pipeline;
     VkPipeline bloom_blur_y_pipeline;
     VkPipeline dof_coc_pipeline;
@@ -175,9 +180,12 @@ typedef struct {
     VkPipeline dof_pipeline;
     VkPipeline crt_pipeline;
     VkPipeline auto_exposure_pipeline;
+    VkRenderPass working_render_pass;
     VkRenderPass bloom_render_pass;
+    VkRenderPass bloom_upsample_render_pass;
     VkRenderPass dof_coc_render_pass;
     VkRenderPass dof_half_render_pass;
+    VkFormat bloom_format;
     VkFormat dof_coc_format;
     VkFormat dof_half_format;
     VkDescriptorSetLayout blur_kernel_descriptor_set_layout;
@@ -238,6 +246,7 @@ typedef struct {
     bool hdr_auto_active;
     bool bloom_requested;
     bool bloom_active;
+    bool bloom_passes_active;
     bool show_bloom_active;
     bool bloom_authored_emission;
     bool dof_requested;
@@ -245,7 +254,7 @@ typedef struct {
     bool crt_active;
     bool bloom_resources_dirty;
     bool bloom_supported;
-    bool bloom_mips_supported;
+    bool bloom_scratch_allocated;
     bool dof_resources_dirty;
     bool dof_supported;
     bool lut_valid;
@@ -254,10 +263,10 @@ typedef struct {
     int lut_width;
     int lut_height;
     float lut_size;
-    uint32_t bloom_width;
-    uint32_t bloom_height;
-    uint32_t bloom_mip_levels;
-    uint32_t bloom_active_mip_levels;
+    r_bloom_mip_chain_t bloom_chain;
+    uint32_t bloom_active_levels;
+    r_bloom_pyramid_params_t bloom_pyramid;
+    float bloom_prefilter_step;
     uint32_t dof_width;
     uint32_t dof_height;
     uint32_t dof_scene_width;
@@ -277,7 +286,7 @@ typedef struct {
 
 static vk_postprocess_state_t vk_postprocess;
 
-static uint32_t VK_PostProcess_ActiveBloomMipLevels(void);
+static uint32_t VK_PostProcess_ActiveBloomLevels(void);
 static void VK_PostProcess_UpdateDirectSceneKernelDescriptors(vk_context_t *ctx);
 
 static vk_postprocess_frame_resources_t *VK_PostProcess_CurrentFrameResources(void)
@@ -370,6 +379,7 @@ static void VK_PostProcess_DestroyBlurKernelResources(void)
         frame->direct_scene_kernel_descriptor_set = VK_NULL_HANDLE;
         frame->auto_exposure_kernel_descriptor_set = VK_NULL_HANDLE;
         frame->blur_kernel_sigma = 0.0f;
+        frame->blur_kernel_tap_count = 0;
         frame->blur_kernel_initialized = false;
     }
     if (vk_postprocess.blur_kernel_descriptor_pool) {
@@ -584,43 +594,6 @@ static void VK_PostProcess_UpdateDirectSceneKernelDescriptors(vk_context_t *ctx)
     }
 }
 
-static void VK_PostProcess_FillPairedGaussian(
-    float (*offset_weight)[4], int lane_offset, float sigma)
-{
-    const int radius = min((int)(sigma * 2.0f + 0.5f), 50);
-    const float inverse_sigma_squared = 1.0f / (sigma * sigma);
-    float normalization = 0.0f;
-    for (int i = -radius; i <= radius; ++i) {
-        normalization += expf(-((float)i * (float)i) *
-                              inverse_sigma_squared);
-    }
-    normalization = max(normalization, 1e-5f);
-    uint32_t pair = 0;
-    for (int i = -radius; i <= radius &&
-                       pair < VK_POSTPROCESS_BLUR_MAX_PAIRS;
-         i += 2, ++pair) {
-        const float weight0 = expf(-((float)i * (float)i) *
-                                   inverse_sigma_squared);
-        float weight = weight0;
-        float offset = (float)i;
-        if (i != radius) {
-            const float next = (float)(i + 1);
-            const float weight1 = expf(-(next * next) *
-                                       inverse_sigma_squared);
-            weight += weight1;
-            offset += weight1 / max(weight, 1e-5f);
-        }
-        offset_weight[pair][lane_offset + 0] = offset;
-        // GL emits normalized pair constants into its generated blur shader.
-        // Store that same form so the fragment loop can accumulate directly.
-        offset_weight[pair][lane_offset + 1] = weight / normalization;
-    }
-    for (; pair < VK_POSTPROCESS_BLUR_MAX_PAIRS; ++pair) {
-        offset_weight[pair][lane_offset + 0] = 0.0f;
-        offset_weight[pair][lane_offset + 1] = 0.0f;
-    }
-}
-
 static void VK_PostProcess_UpdateBlurKernel(float sigma)
 {
     vk_postprocess_frame_resources_t *frame =
@@ -639,15 +612,28 @@ static void VK_PostProcess_UpdateBlurKernel(float sigma)
     memcpy(mapped->hdr_precomputed, vk_postprocess.hdr_precomputed_controls,
            sizeof(mapped->hdr_precomputed));
 
-    sigma = max(sigma, 0.5f);
+    sigma = Q_clipf(sigma, R_BLOOM_MIN_SIGMA, R_BLOOM_MAX_SIGMA);
     if (frame->blur_kernel_initialized &&
         fabsf(frame->blur_kernel_sigma - sigma) <= 0.00001f) {
         return;
     }
 
-    // Write only bloom's .xy lanes.
-    VK_PostProcess_FillPairedGaussian(mapped->offset_weight, 0, sigma);
-    frame->blur_kernel_sigma = sigma;
+    r_bloom_gaussian_kernel_t kernel;
+    R_Bloom_BuildSymmetricGaussian(sigma, R_BLOOM_GAUSS_MAX_RADIUS, &kernel);
+    for (int i = 0; i < kernel.tap_count; ++i) {
+        mapped->offset_weight[i][0] = kernel.offsets[i];
+        mapped->offset_weight[i][1] = kernel.weights[i];
+        mapped->offset_weight[i][2] = 0.0f;
+        mapped->offset_weight[i][3] = 0.0f;
+    }
+    for (int i = kernel.tap_count; i < R_BLOOM_GAUSS_MAX_TAPS; ++i) {
+        mapped->offset_weight[i][0] = 0.0f;
+        mapped->offset_weight[i][1] = 0.0f;
+        mapped->offset_weight[i][2] = 0.0f;
+        mapped->offset_weight[i][3] = 0.0f;
+    }
+    frame->blur_kernel_sigma = kernel.sigma;
+    frame->blur_kernel_tap_count = kernel.tap_count;
     frame->blur_kernel_initialized = true;
 }
 
@@ -690,8 +676,11 @@ static void VK_PostProcess_DestroyExternalDescriptors(
     }
     VK_UI_DestroyExternalImageDescriptor(&frame->final_scene_descriptor_set);
     VK_UI_DestroyExternalImageDescriptor(&frame->bloom_scene_descriptor_set);
-    VK_UI_DestroyExternalImageDescriptor(&frame->bloom_ping_descriptor_set);
-    VK_UI_DestroyExternalImageDescriptor(&frame->bloom_pong_descriptor_set);
+    for (uint32_t i = 0; i < R_BLOOM_MAX_LEVELS; ++i) {
+        VK_UI_DestroyExternalImageDescriptor(
+            &frame->bloom_level_descriptor_sets[i]);
+    }
+    VK_UI_DestroyExternalImageDescriptor(&frame->bloom_scratch_descriptor_set);
     VK_UI_DestroyExternalImageDescriptor(&frame->dof_coc_descriptor_set);
     VK_UI_DestroyExternalImageDescriptor(&frame->dof_down_descriptor_set);
     VK_UI_DestroyExternalImageDescriptor(&frame->dof_ping_descriptor_set);
@@ -701,6 +690,7 @@ static void VK_PostProcess_DestroyExternalDescriptors(
     VK_UI_DestroyExternalImageDescriptor(&frame->auto_exposure_descriptor_sets[1]);
     frame->descriptor_lut_active = false;
     frame->descriptor_bloom_active = false;
+    frame->descriptor_bloom_passes_active = false;
     frame->descriptor_show_bloom_active = false;
     frame->descriptor_bloom_emission_active = false;
     frame->descriptor_dof_active = false;
@@ -779,6 +769,8 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
     if (frame->descriptor_generation == vk_postprocess.descriptor_generation &&
         frame->descriptor_lut_active == vk_postprocess.lut_active &&
         frame->descriptor_bloom_active == vk_postprocess.bloom_active &&
+        frame->descriptor_bloom_passes_active ==
+            vk_postprocess.bloom_passes_active &&
         frame->descriptor_show_bloom_active ==
             vk_postprocess.show_bloom_active &&
         frame->descriptor_bloom_emission_active ==
@@ -849,11 +841,12 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
     }
 
     // This is the native counterpart to gl_showbloom: sample the completed
-    // level-zero blurred image directly, without routing through OpenGL or
-    // applying the final display transforms. render_view deliberately names
-    // only mip zero, as GL's TEXNUM_PP_BLUR_0 does.
-    VkImageView source_scene_view = vk_postprocess.show_bloom_active
-        ? frame->bloom_ping.render_view
+    // level-zero bloom pyramid output directly, bypassing display transforms.
+    // level_views[0] names only mip zero, matching GL's TEXNUM_PP_BLUR_0.
+    VkImageView bloom_level0_view = frame->bloom_chain.level_views[0];
+    VkImageView source_scene_view = vk_postprocess.show_bloom_active &&
+                                    bloom_level0_view
+        ? bloom_level0_view
         : (vk_postprocess.dof_active ? frame->dof_scene.view : scene_view);
     VkImageView lut_view = source_scene_view;
     if (vk_postprocess.lut_active) {
@@ -866,8 +859,13 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
         }
     }
 
-    VkImageView bloom_view = vk_postprocess.bloom_active && frame->bloom_ping.view
-        ? frame->bloom_ping.view : source_scene_view;
+    // Bind bloom level zero only when bloom passes will actually populate and
+    // transition it to SHADER_READ_ONLY_OPTIMAL this frame. When intensity is
+    // zero and show_bloom is off, bind source_scene_view instead so no
+    // UNDEFINED image layout is ever statically bound in the final pass.
+    VkImageView bloom_view = vk_postprocess.bloom_passes_active &&
+                             bloom_level0_view
+        ? bloom_level0_view : source_scene_view;
     if (vk_postprocess.lut_active || vk_postprocess.bloom_active ||
         vk_postprocess.dof_active) {
         frame->final_scene_descriptor_set =
@@ -877,8 +875,11 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
                 bloom_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if (!frame->final_scene_descriptor_set) {
             Com_WPrintf("Vulkan post-process final descriptor could not be allocated\n");
+            VK_PostProcess_DestroyExternalDescriptors(frame);
             vk_postprocess.lut_active = false;
             vk_postprocess.bloom_active = false;
+            vk_postprocess.bloom_passes_active = false;
+            vk_postprocess.show_bloom_active = false;
             vk_postprocess.dof_active = false;
             vk_postprocess.push.lut_params[0] = 0.0f;
             vk_postprocess.push.bloom_final[0] = 0.0f;
@@ -889,7 +890,7 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
         }
     }
 
-    if (vk_postprocess.bloom_active) {
+    if (vk_postprocess.bloom_passes_active) {
         VkImageView emission_view = vk_postprocess.bloom_authored_emission
             ? VK_PostProcess_CurrentBloomEmissionView() : VK_NULL_HANDLE;
         frame->bloom_scene_descriptor_set = emission_view
@@ -898,21 +899,36 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
                   emission_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
             : VK_UI_CreateExternalImageDescriptor(
                   scene_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            frame->bloom_ping_descriptor_set =
+        bool bloom_descriptors_ok = frame->bloom_scene_descriptor_set != VK_NULL_HANDLE &&
+                                    frame->bloom_chain.mip_levels > 0;
+        for (uint32_t level = 0;
+             bloom_descriptors_ok && level < frame->bloom_chain.mip_levels;
+             ++level) {
+            frame->bloom_level_descriptor_sets[level] =
                 VK_UI_CreateExternalImageDescriptor(
-                    frame->bloom_ping.render_view,
+                    frame->bloom_chain.level_views[level],
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        frame->bloom_pong_descriptor_set =
-            VK_UI_CreateExternalImageDescriptor(
-                frame->bloom_pong.view,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        if (!frame->bloom_scene_descriptor_set ||
-            !frame->bloom_ping_descriptor_set ||
-            !frame->bloom_pong_descriptor_set) {
+            if (!frame->bloom_level_descriptor_sets[level]) {
+                bloom_descriptors_ok = false;
+            }
+        }
+        if (bloom_descriptors_ok && frame->bloom_scratch.view) {
+            frame->bloom_scratch_descriptor_set =
+                VK_UI_CreateExternalImageDescriptor(
+                    frame->bloom_scratch.view,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            if (!frame->bloom_scratch_descriptor_set) {
+                bloom_descriptors_ok = false;
+            }
+        }
+        if (!bloom_descriptors_ok) {
             Com_WPrintf("Vulkan bloom descriptors could not be allocated\n");
             VK_PostProcess_DestroyExternalDescriptors(frame);
             vk_postprocess.bloom_active = false;
+            vk_postprocess.bloom_passes_active = false;
+            vk_postprocess.show_bloom_active = false;
             vk_postprocess.lut_active = false;
+            vk_postprocess.dof_active = false;
             vk_postprocess.push.lut_params[0] = 0.0f;
             vk_postprocess.push.bloom_final[0] = 0.0f;
             vk_postprocess.push.bloom_final[1] = 1.0f;
@@ -946,6 +962,7 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
 
     frame->descriptor_lut_active = vk_postprocess.lut_active;
     frame->descriptor_bloom_active = vk_postprocess.bloom_active;
+    frame->descriptor_bloom_passes_active = vk_postprocess.bloom_passes_active;
     frame->descriptor_show_bloom_active = vk_postprocess.show_bloom_active;
     frame->descriptor_bloom_emission_active =
         vk_postprocess.bloom_authored_emission;
@@ -985,19 +1002,45 @@ static void VK_PostProcess_DestroyBloomImage(vk_postprocess_bloom_image_t *image
     image->mip_chain_initialized = false;
 }
 
+static void VK_PostProcess_DestroyBloomChain(vk_postprocess_bloom_chain_t *chain)
+{
+    if (!chain || !vk_postprocess.ctx || !vk_postprocess.ctx->device) {
+        return;
+    }
+
+    VkDevice device = vk_postprocess.ctx->device;
+    for (uint32_t i = 0; i < R_BLOOM_MAX_LEVELS; ++i) {
+        if (chain->level_framebuffers[i]) {
+            vkDestroyFramebuffer(device, chain->level_framebuffers[i], NULL);
+            chain->level_framebuffers[i] = VK_NULL_HANDLE;
+        }
+        if (chain->level_views[i]) {
+            vkDestroyImageView(device, chain->level_views[i], NULL);
+            chain->level_views[i] = VK_NULL_HANDLE;
+        }
+        chain->level_initialized[i] = false;
+    }
+    if (chain->image) {
+        VkImage img = chain->image;
+        vkDestroyImage(device, img, NULL);
+        VK_Alloc_FreeImage(vk_postprocess.ctx, img);
+        chain->image = VK_NULL_HANDLE;
+    }
+    chain->memory = VK_NULL_HANDLE;
+    chain->mip_levels = 0;
+}
+
 static void VK_PostProcess_DestroyBloomImages(void)
 {
     for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
         vk_postprocess_frame_resources_t *frame =
             &vk_postprocess.frame_resources[i];
-        VK_PostProcess_DestroyBloomImage(&frame->bloom_ping);
-        VK_PostProcess_DestroyBloomImage(&frame->bloom_pong);
+        VK_PostProcess_DestroyBloomChain(&frame->bloom_chain);
+        VK_PostProcess_DestroyBloomImage(&frame->bloom_scratch);
     }
-    vk_postprocess.bloom_width = 0;
-    vk_postprocess.bloom_height = 0;
-    vk_postprocess.bloom_mip_levels = 0;
-    vk_postprocess.bloom_active_mip_levels = 0;
-    vk_postprocess.bloom_mips_supported = false;
+    memset(&vk_postprocess.bloom_chain, 0, sizeof(vk_postprocess.bloom_chain));
+    vk_postprocess.bloom_active_levels = 0;
+    vk_postprocess.bloom_scratch_allocated = false;
     vk_postprocess.bloom_supported = false;
 }
 
@@ -1030,19 +1073,6 @@ static void VK_PostProcess_DestroyDofImages(void)
     vk_postprocess.dof_supported = false;
 }
 
-static uint32_t VK_PostProcess_BloomMipCount(uint32_t width, uint32_t height)
-{
-    uint32_t min_dimension = min(width, height);
-    uint32_t mip_levels = 1;
-
-    while (min_dimension > 1 &&
-           mip_levels < VK_POSTPROCESS_BLOOM_MAX_LEVELS) {
-        min_dimension >>= 1;
-        mip_levels++;
-    }
-    return mip_levels;
-}
-
 static bool VK_PostProcess_CreateTargetImage(uint32_t width, uint32_t height,
                                              uint32_t mip_levels,
                                              VkFormat format,
@@ -1065,9 +1095,7 @@ static bool VK_PostProcess_CreateTargetImage(uint32_t width, uint32_t height,
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
         .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                 (mip_levels > 1 ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                                   VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0),
+                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
@@ -1130,85 +1158,176 @@ static bool VK_PostProcess_CreateTargetImage(uint32_t width, uint32_t height,
     return true;
 }
 
-static bool VK_PostProcess_CreateBloomImage(uint32_t width, uint32_t height,
-                                            uint32_t mip_levels,
-                                            vk_postprocess_bloom_image_t *image)
-{
-    return VK_PostProcess_CreateTargetImage(width, height, mip_levels,
-                                            VK_PostProcess_WorkingFormat(),
-                                            vk_postprocess.bloom_render_pass,
-                                            image);
-}
-
-static bool VK_PostProcess_CreateBloomImages(uint32_t width, uint32_t height)
+static bool VK_PostProcess_CreateBloomChain(const r_bloom_mip_chain_t *layout,
+                                            vk_postprocess_bloom_chain_t *chain)
 {
     vk_context_t *ctx = vk_postprocess.ctx;
-    if (!ctx || !ctx->device || !width || !height) {
+    if (!ctx || !ctx->device || !layout || !chain ||
+        !vk_postprocess.bloom_render_pass ||
+        vk_postprocess.bloom_format == VK_FORMAT_UNDEFINED ||
+        !layout->level_count || !layout->width[0] || !layout->height[0]) {
         return false;
     }
 
-    VkFormatProperties format_properties;
-    const VkFormat working_format = VK_PostProcess_WorkingFormat();
-    vkGetPhysicalDeviceFormatProperties(ctx->physical_device, working_format,
-                                        &format_properties);
-    const VkFormatFeatureFlags required =
-        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
-        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-    if ((format_properties.optimalTilingFeatures & required) != required) {
-        Com_WPrintf("Vulkan bloom: working format lacks sampled colour attachment support\n");
+    VkImageCreateInfo image_info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = vk_postprocess.bloom_format,
+        .extent = { layout->width[0], layout->height[0], 1 },
+        .mipLevels = layout->level_count,
+        .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                 VK_IMAGE_USAGE_SAMPLED_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    if (!VK_PostProcess_Check(vkCreateImage(ctx->device, &image_info, NULL,
+                                            &chain->image),
+                              "vkCreateImage(bloom chain)")) {
+        return false;
+    }
+    if (!VK_Alloc_BindImageTracked(ctx, chain->image,
+                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                   &chain->memory, "bloom mip chain")) {
+        VK_PostProcess_DestroyBloomChain(chain);
         return false;
     }
 
-    const VkFormatFeatureFlags mip_required = required |
-        VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
-    const bool mip_supported =
-        (format_properties.optimalTilingFeatures & mip_required) == mip_required;
-    if (!mip_supported) {
-        Com_WPrintf("Vulkan bloom: working format lacks linear blit support; "
-                    "using the native base bloom level only.\n");
+    for (uint32_t level = 0; level < layout->level_count; ++level) {
+        VkImageViewCreateInfo view_info = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            .image = chain->image,
+            .viewType = VK_IMAGE_VIEW_TYPE_2D,
+            .format = vk_postprocess.bloom_format,
+            .subresourceRange = {
+                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                .baseMipLevel = level,
+                .levelCount = 1,
+                .layerCount = 1,
+            },
+        };
+        if (!VK_PostProcess_Check(vkCreateImageView(ctx->device, &view_info, NULL,
+                                                    &chain->level_views[level]),
+                                  "vkCreateImageView(bloom level)")) {
+            VK_PostProcess_DestroyBloomChain(chain);
+            return false;
+        }
+
+        VkFramebufferCreateInfo fb_info = {
+            .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+            .renderPass = vk_postprocess.bloom_render_pass,
+            .attachmentCount = 1,
+            .pAttachments = &chain->level_views[level],
+            .width = layout->width[level],
+            .height = layout->height[level],
+            .layers = 1,
+        };
+        if (!VK_PostProcess_Check(vkCreateFramebuffer(ctx->device, &fb_info, NULL,
+                                                      &chain->level_framebuffers[level]),
+                                  "vkCreateFramebuffer(bloom level)")) {
+            VK_PostProcess_DestroyBloomChain(chain);
+            return false;
+        }
+        chain->level_initialized[level] = false;
     }
-    const uint32_t mip_levels = mip_supported
-        ? VK_PostProcess_BloomMipCount(width, height) : 1;
+
+    chain->mip_levels = layout->level_count;
+    return true;
+}
+
+static bool VK_PostProcess_CreateBloomImages(const r_bloom_mip_chain_t *layout,
+                                             bool alloc_scratch)
+{
+    vk_context_t *ctx = vk_postprocess.ctx;
+    if (!ctx || !ctx->device || !ctx->frame_count || !layout ||
+        !layout->level_count || !layout->width[0] || !layout->height[0] ||
+        !vk_postprocess.bloom_render_pass ||
+        vk_postprocess.bloom_format == VK_FORMAT_UNDEFINED) {
+        return false;
+    }
 
     VK_PostProcess_DestroyBloomImages();
     for (uint32_t i = 0; i < ctx->frame_count; ++i) {
         vk_postprocess_frame_resources_t *frame =
             &vk_postprocess.frame_resources[i];
-        if (!VK_PostProcess_CreateBloomImage(width, height, mip_levels,
-                                             &frame->bloom_ping) ||
-            !VK_PostProcess_CreateBloomImage(width, height, 1,
-                                             &frame->bloom_pong)) {
+        if (!VK_PostProcess_CreateBloomChain(layout, &frame->bloom_chain)) {
+            VK_PostProcess_DestroyBloomImages();
+            return false;
+        }
+        if (alloc_scratch &&
+            !VK_PostProcess_CreateTargetImage(
+                layout->width[0], layout->height[0], 1,
+                vk_postprocess.bloom_format,
+                vk_postprocess.bloom_render_pass,
+                &frame->bloom_scratch)) {
             VK_PostProcess_DestroyBloomImages();
             return false;
         }
     }
-    if (!ctx->frame_count) {
-        VK_PostProcess_DestroyBloomImages();
+
+    vk_postprocess.bloom_chain = *layout;
+    vk_postprocess.bloom_scratch_allocated = alloc_scratch;
+    vk_postprocess.bloom_supported = true;
+    return true;
+}
+
+static bool VK_PostProcess_EnsureBloomScratch(void)
+{
+    vk_context_t *ctx = vk_postprocess.ctx;
+    if (vk_postprocess.bloom_scratch_allocated) {
+        return true;
+    }
+    if (!ctx || !ctx->device || !ctx->frame_count ||
+        !vk_postprocess.bloom_supported ||
+        !vk_postprocess.bloom_chain.width[0] ||
+        !vk_postprocess.bloom_chain.height[0] ||
+        !vk_postprocess.bloom_render_pass ||
+        vk_postprocess.bloom_format == VK_FORMAT_UNDEFINED) {
         return false;
     }
 
-    vk_postprocess.bloom_width = width;
-    vk_postprocess.bloom_height = height;
-    vk_postprocess.bloom_mip_levels = mip_levels;
-    vk_postprocess.bloom_mips_supported = mip_supported;
-    vk_postprocess.bloom_supported = true;
+    for (uint32_t i = 0; i < ctx->frame_count; ++i) {
+        vk_postprocess_frame_resources_t *frame =
+            &vk_postprocess.frame_resources[i];
+        if (!VK_PostProcess_CreateTargetImage(
+                vk_postprocess.bloom_chain.width[0],
+                vk_postprocess.bloom_chain.height[0], 1,
+                vk_postprocess.bloom_format,
+                vk_postprocess.bloom_render_pass,
+                &frame->bloom_scratch)) {
+            for (uint32_t j = 0; j < ctx->frame_count; ++j) {
+                VK_PostProcess_DestroyBloomImage(
+                    &vk_postprocess.frame_resources[j].bloom_scratch);
+            }
+            return false;
+        }
+    }
+    vk_postprocess.bloom_scratch_allocated = true;
     return true;
 }
 
 static bool VK_PostProcess_CreateAutoExposureImages(void)
 {
     vk_context_t *ctx = vk_postprocess.ctx;
-    if (!ctx || !ctx->device || ctx->linear_scene_mip_levels <= 1) {
+    if (!ctx || !ctx->device || ctx->linear_scene_mip_levels <= 1 ||
+        !vk_postprocess.working_render_pass) {
         return false;
     }
+    const VkFormat working_format = VK_PostProcess_WorkingFormat();
     VK_PostProcess_DestroyAutoExposureImages();
     for (uint32_t i = 0; i < ctx->frame_count; ++i) {
         vk_postprocess_frame_resources_t *frame =
             &vk_postprocess.frame_resources[i];
-        if (!VK_PostProcess_CreateBloomImage(1, 1, 1,
-                                             &frame->auto_exposure[0]) ||
-            !VK_PostProcess_CreateBloomImage(1, 1, 1,
-                                             &frame->auto_exposure[1])) {
+        if (!VK_PostProcess_CreateTargetImage(
+                1, 1, 1, working_format,
+                vk_postprocess.working_render_pass,
+                &frame->auto_exposure[0]) ||
+            !VK_PostProcess_CreateTargetImage(
+                1, 1, 1, working_format,
+                vk_postprocess.working_render_pass,
+                &frame->auto_exposure[1])) {
             VK_PostProcess_DestroyAutoExposureImages();
             return false;
         }
@@ -1228,6 +1347,43 @@ static bool VK_PostProcess_FormatSupportsRenderAndSample(
         VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
     return (props.optimalTilingFeatures & required) == required;
+}
+
+static bool VK_PostProcess_FormatSupportsBloom(
+    VkPhysicalDevice physical_device, VkFormat format)
+{
+    if (format == VK_FORMAT_UNDEFINED) {
+        return false;
+    }
+    VkFormatProperties props;
+    vkGetPhysicalDeviceFormatProperties(physical_device, format, &props);
+    const VkFormatFeatureFlags required =
+        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    return (props.optimalTilingFeatures & required) == required;
+}
+
+static VkFormat VK_PostProcess_SelectBloomFormat(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->physical_device) {
+        return VK_FORMAT_UNDEFINED;
+    }
+    // Prefer 32-bpp packed HDR float (R11G11B10F) to eliminate LDR banding and
+    // preserve HDR headroom at half the bandwidth of RGBA16F.
+    if (VK_PostProcess_FormatSupportsBloom(
+            ctx->physical_device, VK_FORMAT_B10G11R11_UFLOAT_PACK32)) {
+        return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    }
+    if (VK_PostProcess_FormatSupportsBloom(
+            ctx->physical_device, VK_FORMAT_R16G16B16A16_SFLOAT)) {
+        return VK_FORMAT_R16G16B16A16_SFLOAT;
+    }
+    const VkFormat fallback = VK_PostProcess_WorkingFormat();
+    if (VK_PostProcess_FormatSupportsBloom(ctx->physical_device, fallback)) {
+        return fallback;
+    }
+    return VK_FORMAT_UNDEFINED;
 }
 
 static VkFormat VK_PostProcess_SelectDofCocFormat(vk_context_t *ctx)
@@ -1259,7 +1415,7 @@ static bool VK_PostProcess_CreateDofImages(uint32_t width, uint32_t height)
         !ctx->scene_extent.width || !ctx->scene_extent.height ||
         !vk_postprocess.dof_coc_render_pass ||
         !vk_postprocess.dof_half_render_pass ||
-        !vk_postprocess.bloom_render_pass) {
+        !vk_postprocess.working_render_pass) {
         return false;
     }
 
@@ -1293,7 +1449,7 @@ static bool VK_PostProcess_CreateDofImages(uint32_t width, uint32_t height)
             !VK_PostProcess_CreateTargetImage(
                 ctx->scene_extent.width, ctx->scene_extent.height, 1,
                 working_format,
-                vk_postprocess.bloom_render_pass, &frame->dof_scene)) {
+                vk_postprocess.working_render_pass, &frame->dof_scene)) {
             VK_PostProcess_DestroyDofImages();
             return false;
         }
@@ -1435,9 +1591,9 @@ bool VK_PostProcess_Init(vk_context_t *ctx)
     vk_postprocess.bloom_iterations =
         Cvar_Get("vk_bloom_iterations", "1", CVAR_ARCHIVE);
     vk_postprocess.bloom_levels =
-        Cvar_Get("vk_bloom_levels", "1", CVAR_ARCHIVE);
+        Cvar_Get("vk_bloom_levels", "5", CVAR_ARCHIVE);
     vk_postprocess.bloom_downscale =
-        Cvar_Get("vk_bloom_downscale", "4", CVAR_ARCHIVE);
+        Cvar_Get("vk_bloom_downscale", "2", CVAR_ARCHIVE);
     vk_postprocess.bloom_firefly =
         Cvar_Get("vk_bloom_firefly", "10.0", CVAR_ARCHIVE);
     vk_postprocess.bloom_sigma =
@@ -1537,15 +1693,20 @@ void VK_PostProcess_DestroySwapchainResources(vk_context_t *ctx)
                           vk_postprocess.final_pipeline, NULL);
         vk_postprocess.final_pipeline = VK_NULL_HANDLE;
     }
-    if (vk_postprocess.bloom_copy_pipeline) {
-        vkDestroyPipeline(vk_postprocess.ctx->device,
-                          vk_postprocess.bloom_copy_pipeline, NULL);
-        vk_postprocess.bloom_copy_pipeline = VK_NULL_HANDLE;
-    }
     if (vk_postprocess.bloom_prefilter_pipeline) {
         vkDestroyPipeline(vk_postprocess.ctx->device,
                           vk_postprocess.bloom_prefilter_pipeline, NULL);
         vk_postprocess.bloom_prefilter_pipeline = VK_NULL_HANDLE;
+    }
+    if (vk_postprocess.bloom_downsample_pipeline) {
+        vkDestroyPipeline(vk_postprocess.ctx->device,
+                          vk_postprocess.bloom_downsample_pipeline, NULL);
+        vk_postprocess.bloom_downsample_pipeline = VK_NULL_HANDLE;
+    }
+    if (vk_postprocess.bloom_upsample_pipeline) {
+        vkDestroyPipeline(vk_postprocess.ctx->device,
+                          vk_postprocess.bloom_upsample_pipeline, NULL);
+        vk_postprocess.bloom_upsample_pipeline = VK_NULL_HANDLE;
     }
     if (vk_postprocess.bloom_blur_x_pipeline) {
         vkDestroyPipeline(vk_postprocess.ctx->device,
@@ -1598,17 +1759,30 @@ void VK_PostProcess_DestroySwapchainResources(vk_context_t *ctx)
     }
     vk_postprocess.dof_coc_format = VK_FORMAT_UNDEFINED;
     vk_postprocess.dof_half_format = VK_FORMAT_UNDEFINED;
+    if (vk_postprocess.bloom_upsample_render_pass) {
+        vkDestroyRenderPass(vk_postprocess.ctx->device,
+                            vk_postprocess.bloom_upsample_render_pass, NULL);
+        vk_postprocess.bloom_upsample_render_pass = VK_NULL_HANDLE;
+    }
     if (vk_postprocess.bloom_render_pass) {
         vkDestroyRenderPass(vk_postprocess.ctx->device,
                             vk_postprocess.bloom_render_pass, NULL);
         vk_postprocess.bloom_render_pass = VK_NULL_HANDLE;
     }
+    if (vk_postprocess.working_render_pass) {
+        vkDestroyRenderPass(vk_postprocess.ctx->device,
+                            vk_postprocess.working_render_pass, NULL);
+        vk_postprocess.working_render_pass = VK_NULL_HANDLE;
+    }
+    vk_postprocess.bloom_format = VK_FORMAT_UNDEFINED;
     vk_postprocess.descriptor_generation++;
     if (!vk_postprocess.descriptor_generation) {
         vk_postprocess.descriptor_generation = 1;
     }
     vk_postprocess.bloom_resources_dirty = true;
     vk_postprocess.bloom_active = false;
+    vk_postprocess.bloom_passes_active = false;
+    vk_postprocess.show_bloom_active = false;
     vk_postprocess.dof_resources_dirty = true;
     vk_postprocess.dof_active = false;
     vk_postprocess.swapchain_ready = false;
@@ -1628,7 +1802,9 @@ void VK_PostProcess_RefreshSceneResources(vk_context_t *ctx)
     vk_postprocess.bloom_resources_dirty = true;
     vk_postprocess.dof_resources_dirty = true;
     vk_postprocess.bloom_active = false;
-    vk_postprocess.bloom_active_mip_levels = 0;
+    vk_postprocess.bloom_passes_active = false;
+    vk_postprocess.show_bloom_active = false;
+    vk_postprocess.bloom_active_levels = 0;
     vk_postprocess.dof_active = false;
     vk_postprocess.descriptor_generation++;
     if (!vk_postprocess.descriptor_generation) {
@@ -1649,8 +1825,9 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
     VK_PostProcess_DestroySwapchainResources(ctx);
 
     enum {
-        VK_BLOOM_SHADER_COPY,
         VK_BLOOM_SHADER_PREFILTER,
+        VK_BLOOM_SHADER_DOWNSAMPLE,
+        VK_BLOOM_SHADER_UPSAMPLE,
         VK_BLOOM_SHADER_BLUR_X,
         VK_BLOOM_SHADER_BLUR_Y,
         VK_BLOOM_SHADER_COUNT,
@@ -1682,14 +1859,16 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
         return false;
     }
     const size_t bloom_frag_sizes[VK_BLOOM_SHADER_COUNT] = {
-        vk_bloom_copy_frag_spv_size,
         vk_bloom_prefilter_frag_spv_size,
+        vk_bloom_downsample_frag_spv_size,
+        vk_bloom_upsample_frag_spv_size,
         vk_bloom_blur_x_frag_spv_size,
         vk_bloom_blur_y_frag_spv_size,
     };
     const uint32_t *const bloom_frag_codes[VK_BLOOM_SHADER_COUNT] = {
-        vk_bloom_copy_frag_spv,
         vk_bloom_prefilter_frag_spv,
+        vk_bloom_downsample_frag_spv,
+        vk_bloom_upsample_frag_spv,
         vk_bloom_blur_x_frag_spv,
         vk_bloom_blur_y_frag_spv,
     };
@@ -1715,13 +1894,27 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
             return false;
         }
     }
+    vk_postprocess.bloom_format = VK_PostProcess_SelectBloomFormat(ctx);
     vk_postprocess.dof_coc_format = VK_PostProcess_SelectDofCocFormat(ctx);
     vk_postprocess.dof_half_format = VK_PostProcess_SelectDofHalfFormat(ctx);
+    const bool bloom_render_passes_ok =
+        vk_postprocess.bloom_format == VK_FORMAT_UNDEFINED ||
+        (VK_PostProcess_CreateColorRenderPass(
+             ctx, vk_postprocess.bloom_format,
+             VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+             &vk_postprocess.bloom_render_pass,
+             "vkCreateRenderPass(bloom)") &&
+         VK_PostProcess_CreateColorRenderPass(
+             ctx, vk_postprocess.bloom_format,
+             VK_ATTACHMENT_LOAD_OP_LOAD,
+             &vk_postprocess.bloom_upsample_render_pass,
+             "vkCreateRenderPass(bloom upsample)"));
     if (!VK_PostProcess_CreateColorRenderPass(
             ctx, VK_PostProcess_WorkingFormat(),
             VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-            &vk_postprocess.bloom_render_pass,
-            "vkCreateRenderPass(bloom)") ||
+            &vk_postprocess.working_render_pass,
+            "vkCreateRenderPass(working)") ||
+        !bloom_render_passes_ok ||
         !VK_PostProcess_CreateColorRenderPass(
             ctx, vk_postprocess.dof_coc_format,
             VK_ATTACHMENT_LOAD_OP_DONT_CARE,
@@ -1860,7 +2053,7 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
                                   &vk_postprocess.final_pipeline),
         "vkCreateGraphicsPipelines(final postprocess)");
     if (created) {
-        pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
+        pipeline_info.renderPass = vk_postprocess.working_render_pass;
         stages[1].module = frag_shader;
         created = VK_PostProcess_Check(
             vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
@@ -1868,16 +2061,8 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
                                       &vk_postprocess.auto_exposure_pipeline),
             "vkCreateGraphicsPipelines(auto exposure)");
     }
-    if (created) {
-        pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
-        stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_COPY];
-        created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
-                                      &pipeline_info, NULL,
-                                      &vk_postprocess.bloom_copy_pipeline),
-            "vkCreateGraphicsPipelines(bloom copy)");
-    }
-    if (created) {
+    if (created && vk_postprocess.bloom_render_pass &&
+        vk_postprocess.bloom_upsample_render_pass) {
         pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
         stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_PREFILTER];
         created = VK_PostProcess_Check(
@@ -1885,24 +2070,62 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
                                       &pipeline_info, NULL,
                                       &vk_postprocess.bloom_prefilter_pipeline),
             "vkCreateGraphicsPipelines(bloom prefilter)");
-    }
-    if (created) {
-        pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
-        stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_BLUR_X];
-        created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
-                                      &pipeline_info, NULL,
-                                      &vk_postprocess.bloom_blur_x_pipeline),
-            "vkCreateGraphicsPipelines(bloom blur X)");
-    }
-    if (created) {
-        pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
-        stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_BLUR_Y];
-        created = VK_PostProcess_Check(
-            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
-                                      &pipeline_info, NULL,
-                                      &vk_postprocess.bloom_blur_y_pipeline),
-            "vkCreateGraphicsPipelines(bloom blur Y)");
+        if (created) {
+            pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
+            stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_DOWNSAMPLE];
+            created = VK_PostProcess_Check(
+                vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+                                          &pipeline_info, NULL,
+                                          &vk_postprocess.bloom_downsample_pipeline),
+                "vkCreateGraphicsPipelines(bloom downsample)");
+        }
+        if (created) {
+            VkPipelineColorBlendAttachmentState upsample_blend_attachment = {
+                .blendEnable = VK_TRUE,
+                .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
+                .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                .colorBlendOp = VK_BLEND_OP_ADD,
+                .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+                .dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO,
+                .alphaBlendOp = VK_BLEND_OP_ADD,
+                .colorWriteMask = VK_COLOR_COMPONENT_R_BIT |
+                                  VK_COLOR_COMPONENT_G_BIT |
+                                  VK_COLOR_COMPONENT_B_BIT |
+                                  VK_COLOR_COMPONENT_A_BIT,
+            };
+            VkPipelineColorBlendStateCreateInfo upsample_blend = {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+                .attachmentCount = 1,
+                .pAttachments = &upsample_blend_attachment,
+            };
+            pipeline_info.renderPass = vk_postprocess.bloom_upsample_render_pass;
+            pipeline_info.pColorBlendState = &upsample_blend;
+            stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_UPSAMPLE];
+            created = VK_PostProcess_Check(
+                vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+                                          &pipeline_info, NULL,
+                                          &vk_postprocess.bloom_upsample_pipeline),
+                "vkCreateGraphicsPipelines(bloom upsample)");
+            pipeline_info.pColorBlendState = &blend;
+        }
+        if (created) {
+            pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
+            stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_BLUR_X];
+            created = VK_PostProcess_Check(
+                vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+                                          &pipeline_info, NULL,
+                                          &vk_postprocess.bloom_blur_x_pipeline),
+                "vkCreateGraphicsPipelines(bloom blur X)");
+        }
+        if (created) {
+            pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
+            stages[1].module = bloom_frag_shaders[VK_BLOOM_SHADER_BLUR_Y];
+            created = VK_PostProcess_Check(
+                vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+                                          &pipeline_info, NULL,
+                                          &vk_postprocess.bloom_blur_y_pipeline),
+                "vkCreateGraphicsPipelines(bloom blur Y)");
+        }
     }
     if (created) {
         pipeline_info.renderPass = vk_postprocess.dof_coc_render_pass;
@@ -1923,7 +2146,7 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
             "vkCreateGraphicsPipelines(DOF half)");
     }
     if (created) {
-        pipeline_info.renderPass = vk_postprocess.bloom_render_pass;
+        pipeline_info.renderPass = vk_postprocess.working_render_pass;
         stages[1].module = dof_frag_shader;
         created = VK_PostProcess_Check(
             vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
@@ -2145,25 +2368,53 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     vk_postprocess.auto_exposure_controls[2] = hdr_auto_max;
     vk_postprocess.auto_exposure_controls[3] = hdr_auto_alpha;
 
-    const int bloom_downscale = Cvar_ClampInteger(
-        vk_postprocess.bloom_downscale, 1, 8);
-    const float base_height = vk_postprocess.ctx &&
-        vk_postprocess.ctx->swapchain.extent.height
-        ? (float)vk_postprocess.ctx->swapchain.extent.height
-        : (fd && fd->height ? (float)fd->height : 1.0f);
+    const uint32_t scene_w = vk_postprocess.ctx &&
+        vk_postprocess.ctx->scene_extent.width
+        ? vk_postprocess.ctx->scene_extent.width
+        : (uint32_t)max(fd ? fd->width : 1, 1);
+    const uint32_t scene_h = vk_postprocess.ctx &&
+        vk_postprocess.ctx->scene_extent.height
+        ? vk_postprocess.ctx->scene_extent.height
+        : (uint32_t)max(fd ? fd->height : 1, 1);
+    const int bloom_downscale = R_Bloom_ClampDownscale(
+        vk_postprocess.bloom_downscale ? vk_postprocess.bloom_downscale->integer
+                                       : R_BLOOM_DEFAULT_DOWNSCALE);
+    const int bloom_levels = R_Bloom_ClampLevels(
+        vk_postprocess.bloom_levels ? vk_postprocess.bloom_levels->integer
+                                    : R_BLOOM_DEFAULT_LEVELS);
+    const float cvar_sigma = vk_postprocess.bloom_sigma
+        ? Cvar_ClampValue(vk_postprocess.bloom_sigma,
+                          R_BLOOM_MIN_SIGMA, R_BLOOM_MAX_SIGMA)
+        : 8.0f;
+    r_bloom_mip_chain_t bloom_probe;
+    R_Bloom_CalcMipChain(scene_w, scene_h, bloom_downscale, bloom_levels,
+                         &bloom_probe);
+    vk_postprocess.bloom_pyramid =
+        R_Bloom_CalcPyramidParams(cvar_sigma, bloom_probe.level_count);
+    vk_postprocess.bloom_prefilter_step =
+        R_Bloom_CalcPrefilterSampleStep(bloom_downscale);
+    vk_postprocess.bloom_push.sizes[0] = (float)bloom_probe.width[0];
+    vk_postprocess.bloom_push.sizes[1] = (float)bloom_probe.height[0];
+    vk_postprocess.bloom_push.sizes[2] = 1.0f / (float)scene_w;
+    vk_postprocess.bloom_push.sizes[3] = 1.0f / (float)scene_h;
     vk_postprocess.bloom_push.params[0] = Cvar_ClampValue(
         vk_postprocess.bloom_threshold, 0.0f, 10.0f);
     vk_postprocess.bloom_push.params[1] = Cvar_ClampValue(
         vk_postprocess.bloom_knee, 0.0f, 1.0f);
     vk_postprocess.bloom_push.params[2] = Cvar_ClampValue(
         vk_postprocess.bloom_firefly, 0.0f, 1000.0f);
-    vk_postprocess.bloom_push.params[3] = Cvar_ClampValue(
-        vk_postprocess.bloom_sigma, 1.0f, 25.0f) * base_height / 2160.0f *
-        4.0f / (float)bloom_downscale;
-    vk_postprocess.bloom_push.params[3] =
-        max(vk_postprocess.bloom_push.params[3], 0.5f);
+    vk_postprocess.bloom_push.params[3] = vk_postprocess.bloom_prefilter_step;
+    vk_postprocess.bloom_push.aux[0] = 0.0f;
+    vk_postprocess.bloom_push.aux[1] = 0.0f;
     vk_postprocess.bloom_push.aux[2] = 0.0f;
-    VK_PostProcess_UpdateBlurKernel(vk_postprocess.bloom_push.params[3]);
+    vk_postprocess.bloom_push.aux[3] = 0.0f;
+    /* In single-level mode (active levels == 1), sigma drives the full
+     * separable Gaussian width normalized to scene_h; in multi-level pyramid
+     * mode, extra iterations (> 1) run a compact 5-tap (sigma = 1.0) blur. */
+    const float blur_sigma = (bloom_probe.level_count > 1u)
+        ? 1.0f
+        : R_Bloom_CalcEffectiveSigma(cvar_sigma, scene_h, bloom_downscale);
+    VK_PostProcess_UpdateBlurKernel(blur_sigma);
     vk_postprocess.bloom_requested = fd &&
         !(fd->rdflags & RDF_NOWORLDMODEL) && vk_postprocess.bloom &&
         vk_postprocess.bloom->integer != 0;
@@ -2216,6 +2467,19 @@ void VK_PostProcess_SetBloomAuthoredEmission(bool active)
         vk_postprocess.bloom_requested && active;
 }
 
+static bool VK_PostProcess_BloomNeedsScratch(const r_bloom_mip_chain_t *alloc_chain)
+{
+    const int req_levels = R_Bloom_ClampLevels(
+        vk_postprocess.bloom_levels ? vk_postprocess.bloom_levels->integer
+                                    : R_BLOOM_DEFAULT_LEVELS);
+    const int iterations = R_Bloom_ClampIterations(
+        vk_postprocess.bloom_iterations
+            ? vk_postprocess.bloom_iterations->integer : 1);
+    const uint32_t active_levels = alloc_chain && alloc_chain->level_count
+        ? min((uint32_t)req_levels, alloc_chain->level_count) : 1u;
+    return active_levels <= 1u || iterations > 1;
+}
+
 bool VK_PostProcess_NeedsSafeResourceUpdate(void)
 {
     if (!vk_postprocess.initialized || !vk_postprocess.swapchain_ready ||
@@ -2228,16 +2492,21 @@ bool VK_PostProcess_NeedsSafeResourceUpdate(void)
     vk_postprocess_frame_resources_t *frame =
         VK_PostProcess_CurrentFrameResources();
     if (vk_postprocess.bloom_requested) {
-        const int downscale = Cvar_ClampInteger(vk_postprocess.bloom_downscale,
-                                                 1, 8);
-        uint32_t width = max(1u, vk_postprocess.ctx->scene_extent.width /
-                                  (uint32_t)downscale);
-        uint32_t height = max(1u, vk_postprocess.ctx->scene_extent.height /
-                                   (uint32_t)downscale);
+        const int downscale = R_Bloom_ClampDownscale(
+            vk_postprocess.bloom_downscale
+                ? vk_postprocess.bloom_downscale->integer
+                : R_BLOOM_DEFAULT_DOWNSCALE);
+        r_bloom_mip_chain_t alloc_chain;
+        R_Bloom_CalcMipChain(vk_postprocess.ctx->scene_extent.width,
+                             vk_postprocess.ctx->scene_extent.height,
+                             downscale, R_BLOOM_MAX_LEVELS, &alloc_chain);
+        const bool needs_scratch = VK_PostProcess_BloomNeedsScratch(&alloc_chain);
         bloom_resources_need_rebuild = !frame || vk_postprocess.bloom_resources_dirty ||
-            !frame->bloom_ping.image || !frame->bloom_pong.image ||
-            vk_postprocess.bloom_width != width ||
-            vk_postprocess.bloom_height != height;
+            !frame->bloom_chain.image ||
+            vk_postprocess.bloom_chain.width[0] != alloc_chain.width[0] ||
+            vk_postprocess.bloom_chain.height[0] != alloc_chain.height[0] ||
+            vk_postprocess.bloom_chain.level_count != alloc_chain.level_count ||
+            (needs_scratch && !vk_postprocess.bloom_scratch_allocated);
     }
     if (vk_postprocess.dof_requested) {
         uint32_t width = 1u, height = 1u;
@@ -2262,30 +2531,39 @@ void VK_PostProcess_PrepareFrame(void)
         return;
     }
 
-    bool previous_bloom_active = vk_postprocess.bloom_active;
     vk_postprocess_frame_resources_t *frame =
         VK_PostProcess_CurrentFrameResources();
     if (!frame) {
         return;
     }
     if (vk_postprocess.bloom_requested) {
-        const int downscale = Cvar_ClampInteger(vk_postprocess.bloom_downscale,
-                                                 1, 8);
-        uint32_t width = max(1u, vk_postprocess.ctx->scene_extent.width /
-                                  (uint32_t)downscale);
-        uint32_t height = max(1u, vk_postprocess.ctx->scene_extent.height /
-                                   (uint32_t)downscale);
-        if (vk_postprocess.bloom_resources_dirty ||
-            !frame->bloom_ping.image || !frame->bloom_pong.image ||
-            vk_postprocess.bloom_width != width ||
-            vk_postprocess.bloom_height != height) {
+        const int downscale = R_Bloom_ClampDownscale(
+            vk_postprocess.bloom_downscale
+                ? vk_postprocess.bloom_downscale->integer
+                : R_BLOOM_DEFAULT_DOWNSCALE);
+        r_bloom_mip_chain_t alloc_chain;
+        R_Bloom_CalcMipChain(vk_postprocess.ctx->scene_extent.width,
+                             vk_postprocess.ctx->scene_extent.height,
+                             downscale, R_BLOOM_MAX_LEVELS, &alloc_chain);
+        const bool needs_scratch = VK_PostProcess_BloomNeedsScratch(&alloc_chain);
+        if (vk_postprocess.bloom_resources_dirty || !frame->bloom_chain.image ||
+            vk_postprocess.bloom_chain.width[0] != alloc_chain.width[0] ||
+            vk_postprocess.bloom_chain.height[0] != alloc_chain.height[0] ||
+            vk_postprocess.bloom_chain.level_count != alloc_chain.level_count) {
             VK_PostProcess_DestroyAllExternalDescriptors();
-            VK_PostProcess_CreateBloomImages(width, height);
+            VK_PostProcess_CreateBloomImages(&alloc_chain, needs_scratch);
             vk_postprocess.descriptor_generation++;
             if (!vk_postprocess.descriptor_generation) {
                 vk_postprocess.descriptor_generation = 1;
             }
             vk_postprocess.bloom_resources_dirty = false;
+        } else if (needs_scratch && !vk_postprocess.bloom_scratch_allocated) {
+            VK_PostProcess_DestroyAllExternalDescriptors();
+            VK_PostProcess_EnsureBloomScratch();
+            vk_postprocess.descriptor_generation++;
+            if (!vk_postprocess.descriptor_generation) {
+                vk_postprocess.descriptor_generation = 1;
+            }
         }
     }
 
@@ -2312,20 +2590,22 @@ void VK_PostProcess_PrepareFrame(void)
         }
     }
 
+    const float bloom_intensity = Cvar_ClampValue(
+        vk_postprocess.bloom_intensity, 0.0f, 10.0f);
     vk_postprocess.bloom_active = vk_postprocess.bloom_requested &&
-        vk_postprocess.bloom_supported && frame->bloom_ping.image &&
-        frame->bloom_pong.image;
+        vk_postprocess.bloom_supported && frame->bloom_chain.image != VK_NULL_HANDLE;
     vk_postprocess.show_bloom_active = vk_postprocess.bloom_active &&
         vk_postprocess.show_bloom && vk_postprocess.show_bloom->integer != 0 &&
-        frame->bloom_ping.render_view != VK_NULL_HANDLE;
-    vk_postprocess.bloom_active_mip_levels = vk_postprocess.bloom_active
-        ? VK_PostProcess_ActiveBloomMipLevels() : 0;
-    vk_postprocess.bloom_push.aux[1] = vk_postprocess.bloom_active &&
+        frame->bloom_chain.level_views[0] != VK_NULL_HANDLE;
+    vk_postprocess.bloom_passes_active = vk_postprocess.bloom_active &&
+        (bloom_intensity > 0.0f || vk_postprocess.show_bloom_active);
+    vk_postprocess.bloom_active_levels = vk_postprocess.bloom_active
+        ? VK_PostProcess_ActiveBloomLevels() : 0u;
+    vk_postprocess.bloom_push.aux[0] = vk_postprocess.bloom_passes_active &&
         vk_postprocess.bloom_authored_emission &&
         VK_PostProcess_CurrentBloomEmissionView() != VK_NULL_HANDLE ? 1.0f : 0.0f;
     vk_postprocess.push.bloom_final[0] = vk_postprocess.bloom_active
-        ? Cvar_ClampValue(vk_postprocess.bloom_intensity, 0.0f, 10.0f)
-        : 0.0f;
+        ? bloom_intensity : 0.0f;
     vk_postprocess.push.bloom_final[1] = vk_postprocess.bloom_active
         ? Cvar_ClampValue(vk_postprocess.bloom_scene_saturation, 0.0f, 4.0f)
         : 1.0f;
@@ -2333,13 +2613,12 @@ void VK_PostProcess_PrepareFrame(void)
         ? Cvar_ClampValue(vk_postprocess.bloom_saturation, 0.0f, 4.0f)
         : 1.0f;
     vk_postprocess.push.bloom_final[3] = vk_postprocess.show_bloom_active
-        ? -2.0f : (float)vk_postprocess.bloom_active_mip_levels;
+        ? -2.0f : (float)vk_postprocess.bloom_active_levels;
     vk_postprocess.dof_active = vk_postprocess.dof_requested &&
         vk_postprocess.dof_supported && frame->dof_coc.image &&
         frame->dof_ping.image && frame->dof_pong.image &&
         frame->dof_scene.image &&
         VK_PostProcess_CurrentDepthView() != VK_NULL_HANDLE;
-    (void)previous_bloom_active;
     VK_PostProcess_UpdateExternalDescriptors();
 }
 
@@ -2400,118 +2679,115 @@ static void VK_PostProcess_ImageBarrierRange(
                          1, &barrier);
 }
 
-static uint32_t VK_PostProcess_ActiveBloomMipLevels(void)
+static uint32_t VK_PostProcess_ActiveBloomLevels(void)
 {
-    if (!vk_postprocess.bloom_mips_supported ||
-        vk_postprocess.bloom_mip_levels <= 1) {
-        return 1;
+    if (vk_postprocess.bloom_chain.level_count <= 1u) {
+        return 1u;
     }
-    return min((uint32_t)Cvar_ClampInteger(vk_postprocess.bloom_levels, 1,
-                                           VK_POSTPROCESS_BLOOM_MAX_LEVELS),
-               vk_postprocess.bloom_mip_levels);
+    return min((uint32_t)R_Bloom_ClampLevels(
+                   vk_postprocess.bloom_levels
+                       ? vk_postprocess.bloom_levels->integer
+                       : R_BLOOM_DEFAULT_LEVELS),
+               vk_postprocess.bloom_chain.level_count);
 }
 
-static void VK_PostProcess_GenerateBloomMips(
-    VkCommandBuffer cmd, vk_postprocess_bloom_image_t *image,
-    uint32_t active_levels)
+static void VK_PostProcess_RecordBloomChainLevelPass(
+    VkCommandBuffer cmd, vk_postprocess_frame_resources_t *frame,
+    uint32_t dst_level, VkRenderPass render_pass, VkPipeline pipeline,
+    VkDescriptorSet descriptor_set, bool load_existing,
+    const vk_postprocess_bloom_push_t *push)
 {
-    if (!cmd || !image || !image->image || image->mip_levels <= 1) {
+    if (!cmd || !frame || !frame->bloom_chain.image ||
+        dst_level >= frame->bloom_chain.mip_levels ||
+        !frame->bloom_chain.level_framebuffers[dst_level] ||
+        !render_pass || !pipeline || !descriptor_set || !push ||
+        !frame->blur_kernel_descriptor_set) {
         return;
     }
 
-    active_levels = min(max(active_levels, 1u), image->mip_levels);
-
-    // The final descriptor spans the whole chain. Make every unused level a
-    // valid shader-read subresource before the descriptor is consumed, while
-    // retaining only the requested levels for filtering work.
-    if (!image->mip_chain_initialized) {
-        VK_PostProcess_ImageBarrierRange(
-            cmd, image->image, VK_IMAGE_LAYOUT_UNDEFINED,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK_ACCESS_SHADER_READ_BIT,
-            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 1, image->mip_levels - 1);
-        image->mip_chain_initialized = true;
-    }
-    if (active_levels <= 1) {
+    const uint32_t width = vk_postprocess.bloom_chain.width[dst_level];
+    const uint32_t height = vk_postprocess.bloom_chain.height[dst_level];
+    if (!width || !height) {
         return;
     }
 
-    VK_PostProcess_ImageBarrierRange(
-        cmd, image->image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
-        VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1);
-
-    for (uint32_t level = 1; level < active_levels; ++level) {
+    const bool initialized = frame->bloom_chain.level_initialized[dst_level];
+    if (load_existing && initialized) {
         VK_PostProcess_ImageBarrierRange(
-            cmd, image->image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
-            VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT, level, 1);
-
-        const uint32_t src_width = max(1u, vk_postprocess.bloom_width >> (level - 1));
-        const uint32_t src_height = max(1u, vk_postprocess.bloom_height >> (level - 1));
-        const uint32_t dst_width = max(1u, vk_postprocess.bloom_width >> level);
-        const uint32_t dst_height = max(1u, vk_postprocess.bloom_height >> level);
-        VkImageBlit blit = {
-            .srcSubresource = {
-                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                .mipLevel = level - 1,
-                .layerCount = 1,
-            },
-            .srcOffsets = { { 0, 0, 0 }, { (int32_t)src_width, (int32_t)src_height, 1 } },
-            .dstSubresource = {
-                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                .mipLevel = level,
-                .layerCount = 1,
-            },
-            .dstOffsets = { { 0, 0, 0 }, { (int32_t)dst_width, (int32_t)dst_height, 1 } },
-        };
-        vkCmdBlitImage(cmd, image->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                       image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                       1, &blit, VK_FILTER_LINEAR);
-
+            cmd, frame->bloom_chain.image,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            dst_level, 1);
+    } else {
         VK_PostProcess_ImageBarrierRange(
-            cmd, image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT, level, 1);
+            cmd, frame->bloom_chain.image,
+            initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                        : VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            initialized ? VK_ACCESS_SHADER_READ_BIT : 0,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            initialized ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                        : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            dst_level, 1);
     }
 
-    VK_PostProcess_ImageBarrierRange(
-        cmd, image->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT,
-        VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, active_levels);
+    VkRenderPassBeginInfo render_info = {
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+        .renderPass = render_pass,
+        .framebuffer = frame->bloom_chain.level_framebuffers[dst_level],
+        .renderArea = {
+            .extent = { width, height },
+        },
+    };
+    VkViewport viewport = {
+        .x = 0.0f,
+        .y = (float)height,
+        .width = (float)width,
+        .height = -(float)height,
+        .minDepth = 0.0f,
+        .maxDepth = 1.0f,
+    };
+    VkRect2D scissor = {
+        .extent = { width, height },
+    };
+    vkCmdBeginRenderPass(cmd, &render_info, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    VkDescriptorSet descriptor_sets[] = {
+        descriptor_set,
+        frame->blur_kernel_descriptor_set,
+    };
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            vk_postprocess.pipeline_layout, 0,
+                            q_countof(descriptor_sets), descriptor_sets,
+                            0, NULL);
+    vkCmdPushConstants(cmd, vk_postprocess.pipeline_layout,
+                       VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(*push), push);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_POSTPROCESS, 3, 0);
+    vkCmdEndRenderPass(cmd);
+    frame->bloom_chain.level_initialized[dst_level] = true;
 }
 
-static void VK_PostProcess_RecordBloomPass(
-    VkCommandBuffer cmd, vk_postprocess_bloom_image_t *target,
-    VkDescriptorSet descriptor_set, int mode, uint32_t width,
-    uint32_t height, const vk_postprocess_bloom_push_t *source_push)
+static void VK_PostProcess_RecordBloomScratchPass(
+    VkCommandBuffer cmd, vk_postprocess_frame_resources_t *frame,
+    VkPipeline pipeline, VkDescriptorSet descriptor_set,
+    const vk_postprocess_bloom_push_t *push)
 {
-    vk_postprocess_frame_resources_t *frame =
-        VK_PostProcess_CurrentFrameResources();
-    VkPipeline pipeline = VK_NULL_HANDLE;
-    switch (mode) {
-    case VK_BLOOM_MODE_COPY:
-        pipeline = vk_postprocess.bloom_copy_pipeline;
-        break;
-    case VK_BLOOM_MODE_PREFILTER:
-        pipeline = vk_postprocess.bloom_prefilter_pipeline;
-        break;
-    case VK_BLOOM_MODE_BLUR_X:
-        pipeline = vk_postprocess.bloom_blur_x_pipeline;
-        break;
-    case VK_BLOOM_MODE_BLUR_Y:
-        pipeline = vk_postprocess.bloom_blur_y_pipeline;
-        break;
-    default:
-        return;
-    }
+    vk_postprocess_bloom_image_t *target = frame ? &frame->bloom_scratch : NULL;
+    const uint32_t width = vk_postprocess.bloom_chain.width[0];
+    const uint32_t height = vk_postprocess.bloom_chain.height[0];
     if (!cmd || !target || !target->image || !target->framebuffer ||
-        !descriptor_set || !pipeline || !source_push ||
-        !frame || !frame->blur_kernel_descriptor_set || !width || !height) {
+        !vk_postprocess.bloom_render_pass || !pipeline || !descriptor_set ||
+        !push || !frame->blur_kernel_descriptor_set || !width || !height) {
         return;
     }
 
@@ -2531,10 +2807,7 @@ static void VK_PostProcess_RecordBloomPass(
         .renderPass = vk_postprocess.bloom_render_pass,
         .framebuffer = target->framebuffer,
         .renderArea = {
-            .extent = {
-                .width = width,
-                .height = height,
-            },
+            .extent = { width, height },
         },
     };
     VkViewport viewport = {
@@ -2546,18 +2819,10 @@ static void VK_PostProcess_RecordBloomPass(
         .maxDepth = 1.0f,
     };
     VkRect2D scissor = {
-        .extent = {
-            .width = width,
-            .height = height,
-        },
+        .extent = { width, height },
     };
-    vk_postprocess_bloom_push_t push = *source_push;
-    push.output_size[0] = (float)width;
-    push.output_size[1] = (float)height;
-    push.aux[0] = (float)mode;
     vkCmdBeginRenderPass(cmd, &render_info, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      pipeline);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     VkDescriptorSet descriptor_sets[] = {
@@ -2569,7 +2834,7 @@ static void VK_PostProcess_RecordBloomPass(
                             q_countof(descriptor_sets), descriptor_sets,
                             0, NULL);
     vkCmdPushConstants(cmd, vk_postprocess.pipeline_layout,
-                       VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+                       VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(*push), push);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_POSTPROCESS, 3, 0);
     vkCmdEndRenderPass(cmd);
@@ -2580,37 +2845,130 @@ void VK_PostProcess_RecordBloom(VkCommandBuffer cmd)
 {
     vk_postprocess_frame_resources_t *frame =
         VK_PostProcess_CurrentFrameResources();
-    if (!vk_postprocess.bloom_active || !cmd || !frame ||
+    if (!VK_PostProcess_UsesBloom() || !cmd || !frame ||
         !frame->bloom_scene_descriptor_set ||
-        !frame->bloom_ping_descriptor_set || !frame->bloom_pong_descriptor_set) {
+        !frame->bloom_level_descriptor_sets[0]) {
         return;
     }
 
-    VK_PostProcess_RecordBloomPass(
-        cmd, &frame->bloom_ping,
-        frame->bloom_scene_descriptor_set, VK_BLOOM_MODE_PREFILTER,
-        vk_postprocess.bloom_width, vk_postprocess.bloom_height,
-        &vk_postprocess.bloom_push);
+    const r_bloom_mip_chain_t *chain = &vk_postprocess.bloom_chain;
+    const uint32_t active_levels = min(max(vk_postprocess.bloom_active_levels, 1u),
+                                       frame->bloom_chain.mip_levels);
+    const int iterations = R_Bloom_ClampIterations(
+        vk_postprocess.bloom_iterations
+            ? vk_postprocess.bloom_iterations->integer : 1);
+    const uint32_t scene_w = vk_postprocess.ctx &&
+        vk_postprocess.ctx->scene_extent.width
+        ? vk_postprocess.ctx->scene_extent.width : 1u;
+    const uint32_t scene_h = vk_postprocess.ctx &&
+        vk_postprocess.ctx->scene_extent.height
+        ? vk_postprocess.ctx->scene_extent.height : 1u;
 
-    const int passes = Cvar_ClampInteger(vk_postprocess.bloom_iterations,
-                                         1, 8) * 2;
-    for (int i = 0; i < passes; i++) {
-        if (i & 1) {
-            VK_PostProcess_RecordBloomPass(
-                cmd, &frame->bloom_ping,
-                frame->bloom_pong_descriptor_set, VK_BLOOM_MODE_BLUR_Y,
-                vk_postprocess.bloom_width, vk_postprocess.bloom_height,
-                &vk_postprocess.bloom_push);
-        } else {
-            VK_PostProcess_RecordBloomPass(
-                cmd, &frame->bloom_pong,
-                frame->bloom_ping_descriptor_set, VK_BLOOM_MODE_BLUR_X,
-                vk_postprocess.bloom_width, vk_postprocess.bloom_height,
-                &vk_postprocess.bloom_push);
+    // Pass 1: 13-tap Karis-weighted soft-knee prefilter (+ optional authored
+    // emission downsample) into bloom mip 0.
+    vk_postprocess_bloom_push_t prefilter_push = vk_postprocess.bloom_push;
+    prefilter_push.sizes[0] = (float)chain->width[0];
+    prefilter_push.sizes[1] = (float)chain->height[0];
+    prefilter_push.sizes[2] = 1.0f / (float)scene_w;
+    prefilter_push.sizes[3] = 1.0f / (float)scene_h;
+    VK_PostProcess_RecordBloomChainLevelPass(
+        cmd, frame, 0, vk_postprocess.bloom_render_pass,
+        vk_postprocess.bloom_prefilter_pipeline,
+        frame->bloom_scene_descriptor_set, false, &prefilter_push);
+
+    if (active_levels > 1u) {
+        // Pass 2: Progressive 13-tap Jimenez downsample (mip 0 -> N-1).
+        for (uint32_t level = 1; level < active_levels; ++level) {
+            vk_postprocess_bloom_push_t down_push = {
+                .sizes = {
+                    (float)chain->width[level],
+                    (float)chain->height[level],
+                    1.0f / (float)chain->width[level - 1u],
+                    1.0f / (float)chain->height[level - 1u],
+                },
+            };
+            VK_PostProcess_RecordBloomChainLevelPass(
+                cmd, frame, level, vk_postprocess.bloom_render_pass,
+                vk_postprocess.bloom_downsample_pipeline,
+                frame->bloom_level_descriptor_sets[level - 1u], false,
+                &down_push);
+        }
+
+        // Pass 3: Progressive 9-tap isotropic tent upsample with hardware
+        // convex blend (mip N-1 -> 0).
+        for (int level = (int)active_levels - 2; level >= 0; --level) {
+            vk_postprocess_bloom_push_t up_push = {
+                .sizes = {
+                    (float)chain->width[level],
+                    (float)chain->height[level],
+                    1.0f / (float)chain->width[level + 1],
+                    1.0f / (float)chain->height[level + 1],
+                },
+                .params = {
+                    vk_postprocess.bloom_pyramid.tent_radius,
+                    vk_postprocess.bloom_pyramid.upsample_alpha[level],
+                    0.0f,
+                    0.0f,
+                },
+            };
+            VK_PostProcess_RecordBloomChainLevelPass(
+                cmd, frame, (uint32_t)level,
+                vk_postprocess.bloom_upsample_render_pass,
+                vk_postprocess.bloom_upsample_pipeline,
+                frame->bloom_level_descriptor_sets[level + 1], true, &up_push);
+        }
+
+        // Optional extra refinement blur iterations on mip 0 when
+        // vk_bloom_iterations > 1.
+        if (iterations > 1 && frame->bloom_scratch.image &&
+            frame->bloom_scratch_descriptor_set) {
+            vk_postprocess_bloom_push_t blur_push = {
+                .sizes = {
+                    (float)chain->width[0],
+                    (float)chain->height[0],
+                    1.0f / (float)chain->width[0],
+                    1.0f / (float)chain->height[0],
+                },
+                .params = {
+                    (float)max(frame->blur_kernel_tap_count, 1),
+                    0.0f, 0.0f, 0.0f,
+                },
+            };
+            for (int iter = 1; iter < iterations; ++iter) {
+                VK_PostProcess_RecordBloomScratchPass(
+                    cmd, frame, vk_postprocess.bloom_blur_x_pipeline,
+                    frame->bloom_level_descriptor_sets[0], &blur_push);
+                VK_PostProcess_RecordBloomChainLevelPass(
+                    cmd, frame, 0, vk_postprocess.bloom_render_pass,
+                    vk_postprocess.bloom_blur_y_pipeline,
+                    frame->bloom_scratch_descriptor_set, false, &blur_push);
+            }
+        }
+    } else if (frame->bloom_scratch.image &&
+               frame->bloom_scratch_descriptor_set) {
+        // Single-level mode (vk_bloom_levels 1): symmetric separable Gaussian.
+        vk_postprocess_bloom_push_t blur_push = {
+            .sizes = {
+                (float)chain->width[0],
+                (float)chain->height[0],
+                1.0f / (float)chain->width[0],
+                1.0f / (float)chain->height[0],
+            },
+            .params = {
+                (float)max(frame->blur_kernel_tap_count, 1),
+                0.0f, 0.0f, 0.0f,
+            },
+        };
+        for (int iter = 0; iter < iterations; ++iter) {
+            VK_PostProcess_RecordBloomScratchPass(
+                cmd, frame, vk_postprocess.bloom_blur_x_pipeline,
+                frame->bloom_level_descriptor_sets[0], &blur_push);
+            VK_PostProcess_RecordBloomChainLevelPass(
+                cmd, frame, 0, vk_postprocess.bloom_render_pass,
+                vk_postprocess.bloom_blur_y_pipeline,
+                frame->bloom_scratch_descriptor_set, false, &blur_push);
         }
     }
-    VK_PostProcess_GenerateBloomMips(cmd, &frame->bloom_ping,
-                                     vk_postprocess.bloom_active_mip_levels);
 }
 
 void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
@@ -2685,7 +3043,7 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
     VkRect2D scissor = { .extent = { 1, 1 } };
     VkRenderPassBeginInfo render_info = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass = vk_postprocess.bloom_render_pass,
+        .renderPass = vk_postprocess.working_render_pass,
         .framebuffer = target->framebuffer,
         .renderArea = { .extent = { 1, 1 } },
     };
@@ -2834,7 +3192,7 @@ void VK_PostProcess_RecordDof(VkCommandBuffer cmd)
 
     // Pass 5: Full-res combine with scene color and CoC before UI compositing.
     VK_PostProcess_RecordDofPass(
-        cmd, &frame->dof_scene, vk_postprocess.bloom_render_pass,
+        cmd, &frame->dof_scene, vk_postprocess.working_render_pass,
         vk_postprocess.dof_pipeline, frame->dof_composite_descriptor_set,
         scene_w, scene_h, 4);
 }
@@ -2870,8 +3228,10 @@ bool VK_PostProcess_AllowsScaledSceneBlit(void)
 bool VK_PostProcess_UsesBloom(void)
 {
     return vk_postprocess.initialized && vk_postprocess.swapchain_ready &&
-        vk_postprocess.bloom_active &&
+        vk_postprocess.bloom_passes_active &&
         vk_postprocess.bloom_prefilter_pipeline &&
+        vk_postprocess.bloom_downsample_pipeline &&
+        vk_postprocess.bloom_upsample_pipeline &&
         vk_postprocess.bloom_blur_x_pipeline &&
         vk_postprocess.bloom_blur_y_pipeline;
 }

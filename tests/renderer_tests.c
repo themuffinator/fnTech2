@@ -14,6 +14,7 @@ version.
 #include "shared/shared.h"
 #include "common/common.h"
 #include "common/cvar.h"
+#include "renderer/bloom_params.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/dds.h"
 #include "renderer/dof_params.h"
@@ -1657,6 +1658,167 @@ static int test_perf07_light_cluster_frustum_and_stress(void)
     return 0;
 }
 
+static int test_bloom_params_math(void)
+{
+    // 1. Mip chain sizing: standard, odd, tiny, and extreme aspect ratios.
+    r_bloom_mip_chain_t chain;
+    R_Bloom_CalcMipChain(1920, 1080, 2, 5, &chain);
+    CHECK(chain.level_count == 5u);
+    CHECK(chain.width[0] == 960u && chain.height[0] == 540u);
+    CHECK(chain.width[1] == 480u && chain.height[1] == 270u);
+    CHECK(chain.width[2] == 240u && chain.height[2] == 135u);
+    CHECK(chain.width[3] == 120u && chain.height[3] == 67u);
+    CHECK(chain.width[4] == 60u  && chain.height[4] == 33u);
+
+    R_Bloom_CalcMipChain(961, 541, 2, 6, &chain);
+    CHECK(chain.level_count == 6u);
+    CHECK(chain.width[0] == 480u && chain.height[0] == 270u);
+    CHECK(chain.width[5] == 15u  && chain.height[5] == 8u);
+
+    // Tiny / degenerate viewports must never yield 0 dimensions or 0 levels.
+    R_Bloom_CalcMipChain(0, 0, 2, 5, &chain);
+    CHECK(chain.level_count == 1u && chain.width[0] == 1u && chain.height[0] == 1u);
+    R_Bloom_CalcMipChain(3, 3, 4, 6, &chain);
+    CHECK(chain.level_count == 1u && chain.width[0] == 1u && chain.height[0] == 1u);
+
+    // Extreme aspect ratio stops as soon as either dimension reaches 1.
+    R_Bloom_CalcMipChain(1000, 4, 2, 6, &chain);
+    CHECK(chain.level_count == 2u);
+    CHECK(chain.width[0] == 500u && chain.height[0] == 2u);
+    CHECK(chain.width[1] == 250u && chain.height[1] == 1u);
+
+    // Out-of-range cvar inputs clamp cleanly.
+    R_Bloom_CalcMipChain(1920, 1080, -3, 99, &chain);
+    CHECK(chain.level_count == R_BLOOM_MAX_LEVELS);
+    CHECK(chain.width[0] == 1920u && chain.height[0] == 1080u);
+    R_Bloom_CalcMipChain(1920, 1080, 99, 0, &chain);
+    CHECK(chain.level_count == 1u);
+    CHECK(chain.width[0] == 240u && chain.height[0] == 135u);
+
+    // 2. C1-continuous soft-knee threshold curve.
+    const float eps = 1e-3f;
+    CHECK_NEAR(R_Bloom_EvalSoftKnee(0.0f, 1.0f, 0.5f), 0.0, 1e-6);
+    CHECK_NEAR(R_Bloom_EvalSoftKnee(0.5f, 1.0f, 0.5f), 0.0, 1e-6);
+    CHECK_NEAR(R_Bloom_EvalSoftKnee(1.0f, 1.0f, 0.5f), 0.125, 1e-5);
+    CHECK_NEAR(R_Bloom_EvalSoftKnee(1.5f, 1.0f, 0.5f), 0.5, 1e-5);
+    // Bright highlights above threshold + knee must equal exact linear excess
+    // (no spurious +knee additive bias).
+    CHECK_NEAR(R_Bloom_EvalSoftKnee(5.0f, 1.0f, 0.5f), 4.0, 1e-5);
+
+    // Verify C1 derivative continuity across threshold (1.0) and upper knee (1.5).
+    float d_left_t  = (R_Bloom_EvalSoftKnee(1.0f, 1.0f, 0.5f) -
+                       R_Bloom_EvalSoftKnee(1.0f - eps, 1.0f, 0.5f)) / eps;
+    float d_right_t = (R_Bloom_EvalSoftKnee(1.0f + eps, 1.0f, 0.5f) -
+                       R_Bloom_EvalSoftKnee(1.0f, 1.0f, 0.5f)) / eps;
+    CHECK_NEAR(d_left_t, 0.5, 5e-3);
+    CHECK_NEAR(d_right_t, 0.5, 5e-3);
+
+    float d_left_hi  = (R_Bloom_EvalSoftKnee(1.5f, 1.0f, 0.5f) -
+                        R_Bloom_EvalSoftKnee(1.5f - eps, 1.0f, 0.5f)) / eps;
+    float d_right_hi = (R_Bloom_EvalSoftKnee(1.5f + eps, 1.0f, 0.5f) -
+                        R_Bloom_EvalSoftKnee(1.5f, 1.0f, 0.5f)) / eps;
+    CHECK_NEAR(d_left_hi, 1.0, 5e-3);
+    CHECK_NEAR(d_right_hi, 1.0, 5e-3);
+
+    // Hard knee (knee == 0), zero threshold, negative / NaN / Inf inputs.
+    CHECK_NEAR(R_Bloom_EvalSoftKnee(0.9f, 1.0f, 0.0f), 0.0, 1e-6);
+    CHECK_NEAR(R_Bloom_EvalSoftKnee(2.5f, 1.0f, 0.0f), 1.5, 1e-6);
+    CHECK_NEAR(R_Bloom_EvalSoftKnee(0.7f, 0.0f, 0.5f), 0.7, 1e-6);
+    CHECK_NEAR(R_Bloom_EvalSoftKnee(-3.0f, 1.0f, 0.5f), 0.0, 1e-6);
+    CHECK_NEAR(R_Bloom_EvalSoftKnee(NAN, 1.0f, 0.5f), 0.0, 1e-6);
+    CHECK_NEAR(R_Bloom_EvalSoftKnee(INFINITY, 1.0f, 0.5f), 0.0, 1e-6);
+
+    // 3. Exact symmetric bilinear-paired 1D Gaussian kernel (exp(-i^2 / (2*sigma^2))).
+    const float test_sigmas[] = { 0.5f, 1.0f, 2.5f, 8.0f, 25.0f };
+    for (size_t s = 0; s < q_countof(test_sigmas); ++s) {
+        r_bloom_gaussian_kernel_t k;
+        R_Bloom_BuildSymmetricGaussian(test_sigmas[s], R_BLOOM_GAUSS_MAX_RADIUS, &k);
+        CHECK(k.tap_count >= 2 && k.tap_count <= R_BLOOM_GAUSS_MAX_TAPS);
+        CHECK_NEAR(k.offsets[0], 0.0, 1e-6);
+        CHECK(k.weights[0] > 0.0f);
+        double total = k.weights[0];
+        for (int i = 1; i < k.tap_count; ++i) {
+            CHECK(k.offsets[i] > k.offsets[i - 1]);
+            CHECK(k.weights[i] > 0.0f);
+            total += 2.0 * k.weights[i];
+        }
+        CHECK_NEAR(total, 1.0, 1e-5);
+    }
+
+    // Verify true 2*sigma^2 Gaussian denominator for sigma = 1.0 (radius = 3).
+    {
+        r_bloom_gaussian_kernel_t k;
+        R_Bloom_BuildSymmetricGaussian(1.0f, R_BLOOM_GAUSS_MAX_RADIUS, &k);
+        double w1 = exp(-1.0 / 2.0);
+        double w2 = exp(-4.0 / 2.0);
+        double expected_ofs1 = (1.0 * w1 + 2.0 * w2) / (w1 + w2);
+        CHECK_NEAR(k.offsets[1], expected_ofs1, 1e-5);
+    }
+
+    // Out-of-range / NaN sigma clamps cleanly with unit energy.
+    {
+        r_bloom_gaussian_kernel_t k;
+        R_Bloom_BuildSymmetricGaussian(NAN, R_BLOOM_GAUSS_MAX_RADIUS, &k);
+        CHECK_NEAR(k.sigma, R_BLOOM_MIN_SIGMA, 1e-6);
+        double total = k.weights[0];
+        for (int i = 1; i < k.tap_count; ++i)
+            total += 2.0 * k.weights[i];
+        CHECK_NEAR(total, 1.0, 1e-5);
+    }
+
+    // 4. Resolution-scale parity, prefilter step, and energy-conserving pyramid blend.
+    CHECK_NEAR(R_Bloom_CalcEffectiveSigma(8.0f, 1080, 2),
+               R_Bloom_CalcEffectiveSigma(8.0f, 2160, 4), 1e-5);
+    CHECK(R_Bloom_CalcEffectiveSigma(1.0f, 240, 8) >= R_BLOOM_MIN_SIGMA);
+
+    CHECK_NEAR(R_Bloom_CalcPrefilterSampleStep(1), 0.0, 1e-6);
+    CHECK_NEAR(R_Bloom_CalcPrefilterSampleStep(2), 1.0, 1e-6);
+    CHECK_NEAR(R_Bloom_CalcPrefilterSampleStep(4), 1.0, 1e-6);
+    CHECK_NEAR(R_Bloom_CalcPrefilterSampleStep(8), 2.0, 1e-6);
+
+    r_bloom_pyramid_params_t p_lo = R_Bloom_CalcPyramidParams(0.5f, 5u);
+    r_bloom_pyramid_params_t p_mid = R_Bloom_CalcPyramidParams(8.0f, 5u);
+    r_bloom_pyramid_params_t p_hi = R_Bloom_CalcPyramidParams(25.0f, 5u);
+    CHECK(p_lo.tent_radius > 0.0f && p_lo.tent_radius < p_mid.tent_radius &&
+          p_mid.tent_radius < p_hi.tent_radius);
+    // Larger sigma shifts energy monotonically toward wider outer octaves and
+    // keeps unblurred mip-0 core weight small at default sigma.
+    CHECK(p_mid.octave_weights[0] < 0.05f);
+    double mean_oct_lo = 0.0, mean_oct_mid = 0.0, mean_oct_hi = 0.0;
+    for (uint32_t j = 0; j < 5u; ++j) {
+        mean_oct_lo += (double)j * p_lo.octave_weights[j];
+        mean_oct_mid += (double)j * p_mid.octave_weights[j];
+        mean_oct_hi += (double)j * p_hi.octave_weights[j];
+    }
+    CHECK(mean_oct_lo < mean_oct_mid && mean_oct_mid < mean_oct_hi);
+
+    // Back-substituted hardware blend factors must recover exact target octave
+    // weights and preserve exact unit energy across all level counts (2..6).
+    for (uint32_t levels = 2u; levels <= R_BLOOM_MAX_LEVELS; ++levels) {
+        r_bloom_pyramid_params_t py = R_Bloom_CalcPyramidParams(8.0f, levels);
+        float uniform_acc = 1.0f;
+        for (int lvl = (int)levels - 2; lvl >= 0; --lvl) {
+            float a = py.upsample_alpha[lvl];
+            CHECK(a > 0.0f && a < 1.0f);
+            uniform_acc = uniform_acc * a + 1.0f * (1.0f - a);
+        }
+        CHECK_NEAR(uniform_acc, 1.0, 1e-6);
+
+        // Verify per-octave impulse recovery: placing 1.0 at octave k only.
+        for (uint32_t k = 0; k < levels; ++k) {
+            float acc = (k == levels - 1u) ? 1.0f : 0.0f;
+            for (int lvl = (int)levels - 2; lvl >= 0; --lvl) {
+                float a = py.upsample_alpha[lvl];
+                float dst = ((uint32_t)lvl == k) ? 1.0f : 0.0f;
+                acc = acc * a + dst * (1.0f - a);
+            }
+            CHECK_NEAR(acc, py.octave_weights[k], 1e-6);
+        }
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -1666,6 +1828,8 @@ int main(void)
     if (test_dds_decoder())
         return 1;
     if (test_dof_dispatch_math())
+        return 1;
+    if (test_bloom_params_math())
         return 1;
     if (test_shadow_frontend_view_cull())
         return 1;

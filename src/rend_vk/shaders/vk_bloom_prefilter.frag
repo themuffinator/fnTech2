@@ -4,45 +4,106 @@ layout(set = 0, binding = 0) uniform sampler2D scene_sampler;
 layout(set = 0, binding = 1) uniform sampler2D emission_sampler;
 
 layout(push_constant) uniform BloomPush {
-    vec4 output_size;
-    // x = threshold, y = knee, z = firefly clamp, w = Gaussian sigma.
+    // xy = dst_size, zw = src_inv_size (1 / scene_w, 1 / scene_h).
+    vec4 sizes;
+    // x = threshold, y = knee, z = firefly clamp, w = prefilter sample step.
     vec4 params;
-    // x is retained for the common native bloom-pass push-constant ABI;
-    // y selects the authored-emission descriptor rather than its fallback.
+    // x > 0.5 when binding 1 carries authored MRT / extract emission.
     vec4 aux;
 } push_data;
 
 layout(location = 0) out vec4 out_color;
 
-void main() {
-    vec2 output_size = max(push_data.output_size.xy, vec2(1.0));
-    vec2 tc = gl_FragCoord.xy / output_size;
-    vec2 offset = vec2(0.25) / output_size;
-    vec3 scene = vec3(0.0);
-    scene += texture(scene_sampler, tc + vec2(-offset.x, -offset.y)).rgb;
-    scene += texture(scene_sampler, tc + vec2(-offset.x, offset.y)).rgb;
-    scene += texture(scene_sampler, tc + vec2(offset.x, -offset.y)).rgb;
-    scene += texture(scene_sampler, tc + vec2(offset.x, offset.y)).rgb;
-    scene *= 0.25;
+vec3 sanitize_bloom(vec3 c) {
+    bvec3 bad = bvec3(isnan(c.r) || isinf(c.r),
+                      isnan(c.g) || isinf(c.g),
+                      isnan(c.b) || isinf(c.b));
+    c = mix(c, vec3(0.0), bad);
+    return clamp(c, vec3(0.0), vec3(65000.0));
+}
 
-    float luma = dot(scene, vec3(0.2126, 0.7152, 0.0722));
-    float firefly = push_data.params.z;
-    if (firefly > 0.0 && luma > firefly) {
-        scene *= firefly / max(luma, 1e-5);
-        luma = firefly;
+vec3 clamp_firefly(vec3 c, float firefly) {
+    if (firefly > 0.0) {
+        float br = max(c.r, max(c.g, c.b));
+        if (br > firefly) {
+            c *= firefly / max(br, 1e-5);
+        }
     }
+    return c;
+}
+
+vec3 prefilter_color(vec3 c, float threshold, float knee_param, float firefly) {
+    c = clamp_firefly(sanitize_bloom(c), firefly);
+    float br = max(c.r, max(c.g, c.b));
+    float knee = threshold * knee_param;
+    float rq = clamp(br - threshold + knee, 0.0, 2.0 * knee);
+    float soft = (knee > 1e-5) ? (rq * rq) / (4.0 * knee) : 0.0;
+    float contribution = max(br - threshold, soft);
+    return c * (contribution / max(br, 1e-5));
+}
+
+float karis_weight(vec3 c) {
+    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return 1.0 / (1.0 + max(luma, 0.0));
+}
+
+void main() {
+    vec2 dst_size = max(push_data.sizes.xy, vec2(1.0));
+    vec2 tc = gl_FragCoord.xy / dst_size;
     float threshold = max(push_data.params.x, 0.0);
-    float knee = threshold * push_data.params.y + 1e-5;
-    float soft = clamp(luma - threshold + knee, 0.0, 2.0 * knee);
-    soft = (soft * soft) / (4.0 * knee + 1e-5);
-    float contribution = max(luma - threshold, 0.0) + soft;
+    float knee_param = clamp(push_data.params.y, 0.0, 1.0);
+    float firefly = push_data.params.z;
+    float step_scale = push_data.params.w;
+
+    vec3 bright = vec3(0.0);
     vec3 emission = vec3(0.0);
-    if (push_data.aux.y > 0.5) {
-        emission += texture(emission_sampler, tc + vec2(-offset.x, -offset.y)).rgb;
-        emission += texture(emission_sampler, tc + vec2(-offset.x, offset.y)).rgb;
-        emission += texture(emission_sampler, tc + vec2(offset.x, -offset.y)).rgb;
-        emission += texture(emission_sampler, tc + vec2(offset.x, offset.y)).rgb;
-        emission *= 0.25;
+
+    if (step_scale <= 0.0) {
+        bright = prefilter_color(texture(scene_sampler, tc).rgb,
+                                 threshold, knee_param, firefly);
+        if (push_data.aux.x > 0.5) {
+            emission = clamp_firefly(
+                sanitize_bloom(texture(emission_sampler, tc).rgb), firefly);
+        }
+    } else {
+        vec2 d = push_data.sizes.zw * step_scale;
+        vec3 a  = sanitize_bloom(texture(scene_sampler, tc + vec2(-2.0, -2.0) * d).rgb);
+        vec3 b  = sanitize_bloom(texture(scene_sampler, tc + vec2( 0.0, -2.0) * d).rgb);
+        vec3 c  = sanitize_bloom(texture(scene_sampler, tc + vec2( 2.0, -2.0) * d).rgb);
+        vec3 d0 = sanitize_bloom(texture(scene_sampler, tc + vec2(-2.0,  0.0) * d).rgb);
+        vec3 e  = sanitize_bloom(texture(scene_sampler, tc).rgb);
+        vec3 f  = sanitize_bloom(texture(scene_sampler, tc + vec2( 2.0,  0.0) * d).rgb);
+        vec3 g  = sanitize_bloom(texture(scene_sampler, tc + vec2(-2.0,  2.0) * d).rgb);
+        vec3 h  = sanitize_bloom(texture(scene_sampler, tc + vec2( 0.0,  2.0) * d).rgb);
+        vec3 i  = sanitize_bloom(texture(scene_sampler, tc + vec2( 2.0,  2.0) * d).rgb);
+        vec3 j  = sanitize_bloom(texture(scene_sampler, tc + vec2(-1.0, -1.0) * d).rgb);
+        vec3 k  = sanitize_bloom(texture(scene_sampler, tc + vec2( 1.0, -1.0) * d).rgb);
+        vec3 l  = sanitize_bloom(texture(scene_sampler, tc + vec2(-1.0,  1.0) * d).rgb);
+        vec3 m  = sanitize_bloom(texture(scene_sampler, tc + vec2( 1.0,  1.0) * d).rgb);
+
+        vec3 g0 = prefilter_color((j + k + l + m) * 0.25, threshold, knee_param, firefly);
+        vec3 g1 = prefilter_color((a + b + d0 + e) * 0.25, threshold, knee_param, firefly);
+        vec3 g2 = prefilter_color((b + c + e + f) * 0.25, threshold, knee_param, firefly);
+        vec3 g3 = prefilter_color((d0 + e + g + h) * 0.25, threshold, knee_param, firefly);
+        vec3 g4 = prefilter_color((e + f + h + i) * 0.25, threshold, knee_param, firefly);
+
+        float w0 = 0.5   * karis_weight(g0);
+        float w1 = 0.125 * karis_weight(g1);
+        float w2 = 0.125 * karis_weight(g2);
+        float w3 = 0.125 * karis_weight(g3);
+        float w4 = 0.125 * karis_weight(g4);
+        float wsum = max(w0 + w1 + w2 + w3 + w4, 1e-5);
+        bright = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / wsum;
+
+        if (push_data.aux.x > 0.5) {
+            vec3 em = sanitize_bloom(texture(emission_sampler, tc).rgb) * 0.5;
+            em += sanitize_bloom(texture(emission_sampler, tc + vec2(-1.0, -1.0) * d).rgb) * 0.125;
+            em += sanitize_bloom(texture(emission_sampler, tc + vec2( 1.0, -1.0) * d).rgb) * 0.125;
+            em += sanitize_bloom(texture(emission_sampler, tc + vec2(-1.0,  1.0) * d).rgb) * 0.125;
+            em += sanitize_bloom(texture(emission_sampler, tc + vec2( 1.0,  1.0) * d).rgb) * 0.125;
+            emission = clamp_firefly(em, firefly);
+        }
     }
-    out_color = vec4(scene * (contribution / max(luma, 1e-5)) + emission, 1.0);
+
+    out_color = vec4(clamp_firefly(bright + emission, firefly), 1.0);
 }

@@ -504,6 +504,7 @@ typedef struct {
     VkPipeline pipeline_gpu_particle_additive;
     VkPipeline pipeline_gpu_beam_alpha;
     VkPipeline pipeline_gpu_beam_depthhack_alpha;
+    VkPipeline pipeline_gpu_beam_bloom_extract_alpha;
 #if USE_MD5
     VkPipeline pipeline_gpu_md5_opaque;
     VkPipeline pipeline_gpu_md5_bloom_extract;
@@ -3766,7 +3767,8 @@ static bool VK_Entity_AppendGpuBeamBatch(uint32_t instance_index,
                                          bool depth_hack)
 {
     const uint32_t flags = VK_ENTITY_VERTEX_FULLBRIGHT |
-        VK_ENTITY_VERTEX_NO_SHADOW | VK_ENTITY_VERTEX_NO_DLIGHT;
+        VK_ENTITY_VERTEX_NO_SHADOW | VK_ENTITY_VERTEX_NO_DLIGHT |
+        VK_ENTITY_VERTEX_BLOOM_SHELL;
     if (!set) {
         return false;
     }
@@ -4903,7 +4905,8 @@ static vk_vertex_t VK_Entity_BeamVertex(const vec3_t position, float u, float v,
         .color = color.u32,
         .flags = VK_ENTITY_VERTEX_FULLBRIGHT |
                  VK_ENTITY_VERTEX_NO_SHADOW |
-                 VK_ENTITY_VERTEX_NO_DLIGHT,
+                 VK_ENTITY_VERTEX_NO_DLIGHT |
+                 VK_ENTITY_VERTEX_BLOOM_SHELL,
         .normal = { 0, 0, 1 },
     };
     VectorCopy(position, vertex.pos);
@@ -9788,6 +9791,7 @@ static void VK_Entity_DestroyGpuBeamPipelines(void)
     }
     VkDevice device = vk_entity.ctx->device;
     VkPipeline *pipelines[] = {
+        &vk_entity.pipeline_gpu_beam_bloom_extract_alpha,
         &vk_entity.pipeline_gpu_beam_depthhack_alpha,
         &vk_entity.pipeline_gpu_beam_alpha,
     };
@@ -10163,6 +10167,13 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
                                      &vk_entity.pipeline_gpu_beam_depthhack_alpha);
         if (gpu_pipelines_ok) {
             vk_entity.gpu_beam_available = true;
+            if (ctx->bloom_extract_render_pass &&
+                !VK_Entity_CreatePipelineEx(
+                    ctx, VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE,
+                    VK_ENTITY_VERTEX_LAYOUT_GPU_BEAM, true, false,
+                    &vk_entity.pipeline_gpu_beam_bloom_extract_alpha)) {
+                Com_WPrintf("Vulkan entity: GPU beam bloom extraction unavailable.\n");
+            }
         } else {
             Com_WPrintf("Vulkan entity: GPU beam pipelines unavailable; "
                         "using CPU expansion\n");
@@ -12275,6 +12286,9 @@ static VkPipeline VK_Entity_GetBloomPipeline(const vk_batch_t *batch,
     if (batch->gpu_bmodel) {
         return vk_entity.pipeline_gpu_bmodel_bloom_extract;
     }
+    if (batch->gpu_beam) {
+        return vk_entity.pipeline_gpu_beam_bloom_extract_alpha;
+    }
 #if USE_MD5
     if (batch->gpu_md5) {
         return bloom_rim ? vk_entity.pipeline_gpu_md5_bloom_extract_additive
@@ -12373,6 +12387,12 @@ static void VK_Entity_RecordDepthHackBloomEmissionPhase(
             }
             dynamic_buffers_bound = false;
             bmodel_buffers_bound = true;
+        } else if (batch->gpu_beam) {
+            if (!VK_Entity_BindGpuBeamBatch(cmd, frame, batch)) {
+                continue;
+            }
+            dynamic_buffers_bound = false;
+            bmodel_buffers_bound = false;
 #if USE_MD5
         } else if (batch->gpu_md5) {
             if (!VK_Entity_BindGpuMd5Batch(cmd, frame, batch, &md5_set_bound)) {
@@ -12608,6 +12628,8 @@ void VK_Entity_RecordBloomEmission(VkCommandBuffer cmd, const VkExtent2D *extent
                 vk_entity.pipeline_gpu_md2_bloom_extract_additive_depth_sample;
         } else if (batch->gpu_bmodel) {
             target_pipeline = vk_entity.pipeline_gpu_bmodel_bloom_extract;
+        } else if (batch->gpu_beam) {
+            target_pipeline = vk_entity.pipeline_gpu_beam_bloom_extract_alpha;
 #if USE_MD5
         } else if (batch->gpu_md5) {
             target_pipeline = bloom_rim
@@ -12649,6 +12671,12 @@ void VK_Entity_RecordBloomEmission(VkCommandBuffer cmd, const VkExtent2D *extent
             }
             dynamic_buffers_bound = false;
             bmodel_buffers_bound = true;
+        } else if (batch->gpu_beam) {
+            if (!VK_Entity_BindGpuBeamBatch(cmd, frame, batch)) {
+                continue;
+            }
+            dynamic_buffers_bound = false;
+            bmodel_buffers_bound = false;
 #if USE_MD5
         } else if (batch->gpu_md5) {
             if (!VK_Entity_BindGpuMd5Batch(cmd, frame, batch, &md5_set_bound)) {

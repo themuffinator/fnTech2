@@ -1635,6 +1635,135 @@ static bool GL_PostFxSupportsBloomMRT(void)
     return max_draw_buffers >= 2;
 }
 
+static bool GL_InitBloomTargets(bool bloom_effect, int render_w, int render_h,
+                                GLenum fallback_internal, GLenum fallback_format,
+                                GLenum fallback_type)
+{
+    memset(&gl_static.bloom_chain, 0, sizeof(gl_static.bloom_chain));
+    gl_static.bloom_scratch_allocated = false;
+
+    if (!bloom_effect || render_w <= 0 || render_h <= 0) {
+        for (uint32_t i = 0; i < R_BLOOM_MAX_LEVELS; i++) {
+            GL_ForceTexture(TMU_TEXTURE, GL_BloomMipTex(i));
+            GL_InitPostProcTexture(0, 0);
+            qglBindFramebuffer(GL_FRAMEBUFFER, GL_BloomMipFbo(i));
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                    GL_TEXTURE_2D, GL_NONE, 0);
+        }
+        GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLUR_1);
+        GL_InitPostProcTexture(0, 0);
+        qglBindFramebuffer(GL_FRAMEBUFFER, FBO_BLUR_1);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                GL_TEXTURE_2D, GL_NONE, 0);
+        return true;
+    }
+
+    int downscale = gl_bloom_downscale
+        ? R_Bloom_ClampDownscale(gl_bloom_downscale->integer)
+        : R_BLOOM_DEFAULT_DOWNSCALE;
+    int levels = gl_bloom_levels
+        ? R_Bloom_ClampLevels(gl_bloom_levels->integer)
+        : R_BLOOM_DEFAULT_LEVELS;
+    int iterations = gl_bloom_iterations
+        ? R_Bloom_ClampIterations(gl_bloom_iterations->integer)
+        : 1;
+
+    r_bloom_mip_chain_t chain;
+    R_Bloom_CalcMipChain((uint32_t)render_w, (uint32_t)render_h,
+                         downscale, levels, &chain);
+    const bool need_scratch = (chain.level_count <= 1u) || (iterations > 1);
+
+    /* Probe floating-point bloom pyramid format:
+     * 1) R11G11B10F (32 bpp unsigned float — same bandwidth as RGBA8, zero 8-bit
+     *    banding and HDR headroom without negative values)
+     * 2) RGBA16F (64 bpp float fallback)
+     * 3) Scene post-process format fallback (e.g. RGBA8 on restricted GL/GLES). */
+    const struct {
+        GLenum internal_format;
+        GLenum format;
+        GLenum type;
+    } candidates[] = {
+        { GL_R11F_G11F_B10F, GL_RGB, GL_UNSIGNED_INT_10F_11F_11F_REV },
+        { GL_RGBA16F,        GL_RGBA, GL_HALF_FLOAT },
+        { fallback_internal, fallback_format, fallback_type },
+    };
+
+    GLenum chosen_internal = 0;
+    GLenum chosen_format = 0;
+    GLenum chosen_type = 0;
+
+    for (size_t c = 0; c < q_countof(candidates); c++) {
+        GL_ClearErrors();
+        GL_ForceTexture(TMU_TEXTURE, GL_BloomMipTex(0));
+        GL_InitFloatTexture((int)chain.width[0], (int)chain.height[0],
+                            candidates[c].internal_format,
+                            candidates[c].format,
+                            candidates[c].type);
+        qglBindFramebuffer(GL_FRAMEBUFFER, GL_BloomMipFbo(0));
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                GL_TEXTURE_2D, GL_BloomMipTex(0), 0);
+        if (qglGetError() == GL_NO_ERROR &&
+            qglCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+            chosen_internal = candidates[c].internal_format;
+            chosen_format = candidates[c].format;
+            chosen_type = candidates[c].type;
+            break;
+        }
+    }
+
+    if (!chosen_internal) {
+        GL_ClearErrors();
+        return GL_CheckFramebufferStatus(true, "FBO_BLUR_0",
+                                         (int)chain.width[0], (int)chain.height[0],
+                                         fallback_format, fallback_type,
+                                         fallback_internal);
+    }
+
+    for (uint32_t i = 1; i < R_BLOOM_MAX_LEVELS; i++) {
+        GL_ForceTexture(TMU_TEXTURE, GL_BloomMipTex(i));
+        qglBindFramebuffer(GL_FRAMEBUFFER, GL_BloomMipFbo(i));
+        if (i < chain.level_count) {
+            GL_InitFloatTexture((int)chain.width[i], (int)chain.height[i],
+                                chosen_internal, chosen_format, chosen_type);
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                    GL_TEXTURE_2D, GL_BloomMipTex(i), 0);
+            if (!GL_CheckFramebufferStatus(true, va("FBO_BLOOM_MIP%u", i),
+                                           (int)chain.width[i], (int)chain.height[i],
+                                           chosen_format, chosen_type,
+                                           chosen_internal)) {
+                return false;
+            }
+        } else {
+            GL_InitPostProcTexture(0, 0);
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                    GL_TEXTURE_2D, GL_NONE, 0);
+        }
+    }
+
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLUR_1);
+    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_BLUR_1);
+    if (need_scratch) {
+        GL_InitFloatTexture((int)chain.width[0], (int)chain.height[0],
+                            chosen_internal, chosen_format, chosen_type);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                GL_TEXTURE_2D, TEXNUM_PP_BLUR_1, 0);
+        if (!GL_CheckFramebufferStatus(true, "FBO_BLUR_1",
+                                       (int)chain.width[0], (int)chain.height[0],
+                                       chosen_format, chosen_type,
+                                       chosen_internal)) {
+            return false;
+        }
+    } else {
+        GL_InitPostProcTexture(0, 0);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                GL_TEXTURE_2D, GL_NONE, 0);
+    }
+
+    gl_static.bloom_chain = chain;
+    gl_static.bloom_scratch_allocated = need_scratch;
+    return true;
+}
+
 static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool refract_active,
                                           bool postfx_active, bool bloom_mrt,
                                           GLenum internal_format, GLenum format, GLenum type,
@@ -1642,8 +1771,6 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
                                           GLenum depth_type)
 {
     int scene_w = 0, scene_h = 0, bloom_w = 0, bloom_h = 0;
-    int blur_w = 0, blur_h = 0;
-    int bloom_mip_w = 0, bloom_mip_h = 0;
     int dof_coc_w = 0, dof_coc_h = 0;
     int dof_down_w = 0, dof_down_h = 0;
     int crt_w = 0, crt_h = 0;
@@ -1652,7 +1779,6 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
     int render_w = glr.render_width ? glr.render_width : glr.fd.width;
     int render_h = glr.render_height ? glr.render_height : glr.fd.height;
     bool bloom_effect = gl_bloom->integer != 0;
-    int bloom_downscale = gl_bloom_downscale ? Cvar_ClampInteger(gl_bloom_downscale, 1, 8) : 4;
 
     gl_post_internal_format = internal_format;
     gl_post_format = format;
@@ -1664,17 +1790,9 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
         scene_h = render_h;
     }
 
-    if (bloom_effect) {
-        if (bloom_mrt) {
-            bloom_w = render_w;
-            bloom_h = render_h;
-        }
-        blur_w = max(1, render_w / bloom_downscale);
-        blur_h = max(1, render_h / bloom_downscale);
-        if (gl_bloom_levels && gl_bloom_levels->integer > 1) {
-            bloom_mip_w = blur_w;
-            bloom_mip_h = blur_h;
-        }
+    if (bloom_effect && bloom_mrt) {
+        bloom_w = render_w;
+        bloom_h = render_h;
     }
 
     if (dof_active && scene_w && scene_h) {
@@ -1706,15 +1824,6 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
 
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLOOM);
     GL_InitPostProcTexture(bloom_w, bloom_h);
-
-    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLUR_0);
-    GL_InitPostProcTexture(blur_w, blur_h);
-
-    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLUR_1);
-    GL_InitPostProcTexture(blur_w, blur_h);
-
-    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLOOM_MIP);
-    GL_InitPostProcTextureEx(bloom_mip_w, bloom_mip_h, GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR);
 
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_EXPOSURE_0);
     GL_InitExposureTexture(exposure_w, exposure_h);
@@ -1789,15 +1898,10 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
 
     CHECK_FB(scene_w, "FBO_SCENE", scene_w, scene_h);
 
-    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_BLUR_0);
-    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, blur_w ? TEXNUM_PP_BLUR_0 : GL_NONE, 0);
-
-    CHECK_FB(blur_w, "FBO_BLUR_0", blur_w, blur_h);
-
-    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_BLUR_1);
-    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, blur_w ? TEXNUM_PP_BLUR_1 : GL_NONE, 0);
-
-    CHECK_FB(blur_w, "FBO_BLUR_1", blur_w, blur_h);
+    if (!GL_InitBloomTargets(bloom_effect, render_w, render_h,
+                             internal_format, format, type)) {
+        return false;
+    }
 
     qglBindFramebuffer(GL_FRAMEBUFFER, FBO_CRT);
     qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, crt_w ? TEXNUM_PP_CRT : GL_NONE, 0);

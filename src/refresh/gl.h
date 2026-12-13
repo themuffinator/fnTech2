@@ -32,6 +32,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/client.h"
 #include "refresh/refresh.h"
 #include "refresh/debug.h"
+#include "renderer/bloom_params.h"
 #include "renderer/light_cluster.h"
 #include "renderer/renderer_backend.h"
 #include "renderer/shadow_frontend.h"
@@ -61,7 +62,7 @@ typedef uint64_t glStateBits_t;
 #define TAB_COS(x)  gl_static.sintab[((x) + 64) & 255]
 
 // auto textures
-#define NUM_AUTO_TEXTURES       23
+#define NUM_AUTO_TEXTURES       27
 #define AUTO_TEX(n)             gl_static.texnums[n]
 
 #define TEXNUM_DEFAULT          AUTO_TEX(0)
@@ -81,15 +82,19 @@ typedef uint64_t glStateBits_t;
 #define TEXNUM_PP_CRT           AUTO_TEX(14)
 #define TEXNUM_PP_REFRACT       AUTO_TEX(15)
 #define TEXNUM_PP_POST          AUTO_TEX(16)
-#define TEXNUM_PP_BLOOM_MIP     AUTO_TEX(17)
+#define TEXNUM_PP_BLOOM_MIP1    AUTO_TEX(17)
 #define TEXNUM_PP_EXPOSURE_0    AUTO_TEX(18)
 #define TEXNUM_PP_EXPOSURE_1    AUTO_TEX(19)
 #define TEXNUM_PP_DOF_COC       AUTO_TEX(20)
 #define TEXNUM_PP_DOF_0         AUTO_TEX(21)
 #define TEXNUM_PP_DOF_1         AUTO_TEX(22)
+#define TEXNUM_PP_BLOOM_MIP2    AUTO_TEX(23)
+#define TEXNUM_PP_BLOOM_MIP3    AUTO_TEX(24)
+#define TEXNUM_PP_BLOOM_MIP4    AUTO_TEX(25)
+#define TEXNUM_PP_BLOOM_MIP5    AUTO_TEX(26)
 
 // framebuffers
-#define FBO_COUNT       10
+#define FBO_COUNT       15
 #define FBO_SCENE       gl_static.framebuffers[0]
 #define FBO_BLUR_0      gl_static.framebuffers[1]
 #define FBO_BLUR_1      gl_static.framebuffers[2]
@@ -100,6 +105,11 @@ typedef uint64_t glStateBits_t;
 #define FBO_DOF_COC     gl_static.framebuffers[7]
 #define FBO_DOF_0       gl_static.framebuffers[8]
 #define FBO_DOF_1       gl_static.framebuffers[9]
+#define FBO_BLOOM_MIP1  gl_static.framebuffers[10]
+#define FBO_BLOOM_MIP2  gl_static.framebuffers[11]
+#define FBO_BLOOM_MIP3  gl_static.framebuffers[12]
+#define FBO_BLOOM_MIP4  gl_static.framebuffers[13]
+#define FBO_BLOOM_MIP5  gl_static.framebuffers[14]
 
 typedef struct {
     GLuint query;
@@ -189,6 +199,8 @@ typedef struct {
     bool            postfx_dof;
     bool            postfx_dof_allocated;
     bool            q1_custom_skybox;
+    r_bloom_mip_chain_t bloom_chain;
+    bool            bloom_scratch_allocated;
 } glStatic_t;
 
 typedef struct {
@@ -284,6 +296,32 @@ typedef struct {
 extern glStatic_t gl_static;
 extern glConfig_t gl_config;
 extern glRefdef_t glr;
+
+static inline GLuint GL_BloomMipTex(uint32_t level)
+{
+    switch (level) {
+    case 0: return TEXNUM_PP_BLUR_0;
+    case 1: return TEXNUM_PP_BLOOM_MIP1;
+    case 2: return TEXNUM_PP_BLOOM_MIP2;
+    case 3: return TEXNUM_PP_BLOOM_MIP3;
+    case 4: return TEXNUM_PP_BLOOM_MIP4;
+    case 5: return TEXNUM_PP_BLOOM_MIP5;
+    default: return TEXNUM_PP_BLUR_0;
+    }
+}
+
+static inline GLuint GL_BloomMipFbo(uint32_t level)
+{
+    switch (level) {
+    case 0: return FBO_BLUR_0;
+    case 1: return FBO_BLOOM_MIP1;
+    case 2: return FBO_BLOOM_MIP2;
+    case 3: return FBO_BLOOM_MIP3;
+    case 4: return FBO_BLOOM_MIP4;
+    case 5: return FBO_BLOOM_MIP5;
+    default: return FBO_BLUR_0;
+    }
+}
 
 extern entity_t gl_world;
 
@@ -454,9 +492,10 @@ extern cvar_t *gl_damageblend_frac;
 extern cvar_t *gl_waterwarp;
 extern cvar_t *gl_warp_refraction;
 extern cvar_t *gl_bloom;
+extern cvar_t *gl_bloom_iterations;
 extern cvar_t *gl_bloom_levels;
 extern cvar_t *gl_bloom_downscale;
-extern cvar_t *gl_bloom_height;
+extern cvar_t *gl_bloom_sigma;
 extern cvar_t *r_dof_allow_stencil;
 
 // development variables
@@ -851,6 +890,9 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
 #define GLS_SHADOW_FILTER_BIT1  BIT_ULL(49)
 #define GLS_CLUSTERED_LIGHTS    BIT_ULL(50)
 #define GLS_BLEND_PREMUL        BIT_ULL(51)
+#define GLS_BLOOM_DOWNSAMPLE    BIT_ULL(52)
+#define GLS_BLOOM_UPSAMPLE      BIT_ULL(53)
+#define GLS_BLOOM_SHOW          BIT_ULL(54)
 
 #define GLS_SHADOW_FILTER_HARD   0ULL
 #define GLS_SHADOW_FILTER_PCF    GLS_SHADOW_FILTER_BIT0
@@ -876,9 +918,11 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
                                  GLS_GLOWMAP_ENABLE | GLS_SKY_MASK | GLS_DEFAULT_FLARE | GLS_MESH_MASK | \
                                  GLS_FOG_MASK | GLS_BLOOM_MASK | GLS_BLUR_MASK | GLS_DYNAMIC_LIGHT_MASK | \
                                  GLS_RIMLIGHT | GLS_DOF_MASK | GLS_CRT | GLS_POSTFX | GLS_BLOOM_PREFILTER | \
+                                 GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW | \
                                  GLS_EXPOSURE_UPDATE | GLS_ITEM_COLORIZE | GLS_ITEM_COLORIZE_BASE)
 #define GLS_UNIFORM_MASK        (GLS_WARP_ENABLE | GLS_REFRACT_ENABLE | GLS_LIGHTMAP_ENABLE | GLS_INTENSITY_ENABLE | \
-                                 GLS_SKY_MASK | GLS_FOG_MASK | GLS_BLOOM_OUTPUT | GLS_BLOOM_PREFILTER | GLS_BLUR_MASK | \
+                                 GLS_SKY_MASK | GLS_FOG_MASK | GLS_BLOOM_OUTPUT | GLS_BLOOM_PREFILTER | \
+                                 GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW | GLS_BLUR_MASK | \
                                  GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_DOF_MASK | GLS_CRT | GLS_POSTFX | \
                                  GLS_EXPOSURE_UPDATE)
 #define GLS_SCROLL_MASK         (GLS_SCROLL_ENABLE | GLS_SCROLL_X | GLS_SCROLL_Y | GLS_SCROLL_FLIP | GLS_SCROLL_SLOW)
@@ -1038,6 +1082,7 @@ typedef struct {
     vec4_t      crt_texel; // x = inv width, y = inv height, z = width, w = height
     vec4_t      postfx_bloom; // x = threshold, y = knee, z = intensity, w = scene saturation
     vec4_t      postfx_bloom2; // x = bloom saturation, y = glow enable, z = firefly clamp, w = bloom levels
+    vec4_t      postfx_bloom_pass; // x = src inv width, y = src inv height, z = sample step / tent radius, w = scatter alpha
     vec4_t      postfx_hdr; // x = exposure, y = white, z = gamma, w = enabled
     vec4_t      postfx_color; // x = brightness, y = contrast, z = saturation, w = enabled
     vec4_t      postfx_tint; // rgb = tint, w = pad
@@ -1067,11 +1112,11 @@ typedef struct {
     glShadowPage_t  pages[GL_SHADOW_MAX_PAGES];
 } glUniformShadowPages_t;
 
-#define GL_BLUR_MAX_RADIUS  50
-#define GL_BLUR_MAX_TAPS    ((GL_BLUR_MAX_RADIUS + 2) / 2)
+#define GL_BLUR_MAX_RADIUS  R_BLOOM_GAUSS_MAX_RADIUS
+#define GL_BLUR_MAX_TAPS    ((R_BLOOM_GAUSS_MAX_TAPS + 1) / 2)
 
 typedef struct {
-    vec4_t          params; // x = samples, y = sigma, z/w = pad
+    vec4_t          params; // x = symmetric tap count, y = sigma, z/w = pad
     vec4_t          taps[GL_BLUR_MAX_TAPS]; // xy = tap 2k (offset, weight), zw = tap 2k+1
 } glUniformBlur_t;
 

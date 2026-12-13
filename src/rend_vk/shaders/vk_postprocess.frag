@@ -5,10 +5,11 @@ layout(set = 0, binding = 1) uniform sampler2D lut_sampler;
 layout(set = 0, binding = 2) uniform sampler2D bloom_sampler;
 layout(set = 1, binding = 1) uniform sampler2D auto_exposure_sampler;
 
-// The paired blur weights occupy the first 51 vec4s in the shared per-frame
-// post-process UBO. Only the final pass consumes the trailing HDR controls.
+// The symmetric paired Gaussian weights occupy the first 26 vec4s in the
+// shared per-frame post-process UBO. Only the final pass consumes the trailing
+// HDR controls.
 layout(std140, set = 1, binding = 0) uniform PostControls {
-    vec4 offset_weight[51];
+    vec4 offset_weight[26];
     vec4 hdr;
     vec4 auto_exposure;
     vec4 hdr_precomputed;
@@ -39,10 +40,14 @@ void main() {
     if (push_data.bloom_final.w < -1.5) {
         vec2 output_size = max(push_data.output_size, vec2(1.0));
         vec2 tc = gl_FragCoord.xy / output_size;
-        // Keep this preview equivalent to GL's gl_showbloom branch: show
-        // the completed level-zero blur directly and bypass all display
-        // transforms. The CRT pass, if selected, remains a later pass.
-        out_color = texture(scene_sampler, tc);
+        // Match OpenGL's GLS_BLOOM_SHOW preview: display the completed
+        // multi-level bloom buffer with bloom saturation and intensity applied,
+        // bypassing HDR/color-correction/LUT display transforms.
+        vec3 bloom_vis = max(textureLod(scene_sampler, tc, 0.0).rgb, vec3(0.0));
+        float bloom_luma = dot(bloom_vis, vec3(0.2126, 0.7152, 0.0722));
+        bloom_vis = max(mix(vec3(bloom_luma), bloom_vis,
+                            push_data.bloom_final.z), vec3(0.0));
+        out_color = vec4(bloom_vis * push_data.bloom_final.x, 1.0);
         return;
     }
     if (push_data.bloom_final.w < -0.5) {
@@ -76,31 +81,18 @@ void main() {
     vec4 color = texture(scene_sampler, tc);
     if (push_data.bloom_final.w > 0.5) {
         float scene_luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
-        color.rgb = mix(vec3(scene_luma), color.rgb,
-                        push_data.bloom_final.y);
-        vec3 bloom;
-        // Keep the OpenGL multi-level bloom contract: each coarser mip adds
-        // a wider halo at half the previous weight. The push value is zero
-        // when bloom is inactive, otherwise it is the active mip count.
-        if (push_data.bloom_final.w > 1.0) {
-            vec3 accum = vec3(0.0);
-            float weight = 1.0;
-            float weight_sum = 0.0;
-            for (int i = 0; i < 6; ++i) {
-                if (float(i) >= push_data.bloom_final.w) {
-                    break;
-                }
-                accum += textureLod(bloom_sampler, tc, float(i)).rgb * weight;
-                weight_sum += weight;
-                weight *= 0.5;
-            }
-            bloom = accum / max(weight_sum, 1e-5);
-        } else {
-            bloom = texture(bloom_sampler, tc).rgb;
+        color.rgb = max(mix(vec3(scene_luma), color.rgb,
+                            push_data.bloom_final.y), vec3(0.0));
+        // The progressive downsample/upsample pyramid accumulates all active
+        // octaves back into level zero, so the final composite needs only a
+        // single mip-0 bilinear fetch regardless of vk_bloom_levels.
+        if (push_data.bloom_final.x > 0.0) {
+            vec3 bloom_tex = max(textureLod(bloom_sampler, tc, 0.0).rgb, vec3(0.0));
+            float bloom_luma = dot(bloom_tex, vec3(0.2126, 0.7152, 0.0722));
+            bloom_tex = max(mix(vec3(bloom_luma), bloom_tex,
+                                push_data.bloom_final.z), vec3(0.0));
+            color.rgb += bloom_tex * push_data.bloom_final.x;
         }
-        float bloom_luma = dot(bloom, vec3(0.2126, 0.7152, 0.0722));
-        bloom = mix(vec3(bloom_luma), bloom, push_data.bloom_final.z);
-        color.rgb += bloom * push_data.bloom_final.x;
     }
     if (post_controls.hdr.w > 0.5) {
         // Preserve OpenGL's order exactly: input gamma, exposure, ACES
