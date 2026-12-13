@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "server.h"
+#include "kingpin_proxy/kingpin_proxy.h"
 
 /*
 ===============================================================================
@@ -946,7 +947,7 @@ static void SV_Stuff_f(void)
     if (!SV_SetPlayer())
         return;
 
-    MSG_WriteByte(svc_stufftext);
+    MSG_WriteByte(Com_GameIsKingpin() ? KP_SVC_STUFFTEXT : svc_stufftext);
     MSG_WriteString(COM_StripQuotes(Cmd_RawArgsFrom(2)));
     SV_ClientAddMessage(sv_client, MSG_RELIABLE | MSG_CLEAR);
 
@@ -975,7 +976,7 @@ static void SV_StuffAll_f(void)
         return;
     }
 
-    MSG_WriteByte(svc_stufftext);
+    MSG_WriteByte(Com_GameIsKingpin() ? KP_SVC_STUFFTEXT : svc_stufftext);
     MSG_WriteString(COM_StripQuotes(Cmd_RawArgs()));
 
     FOR_EACH_CLIENT(client) {

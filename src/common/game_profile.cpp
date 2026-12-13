@@ -37,6 +37,7 @@ const fntech2_game_title_t g_titles[] = {
     { FNTECH2_TITLE_AQTION,           "aqtion",      "AQtion" },
     { FNTECH2_TITLE_DDAY,             "dday",        "D-Day: Normandy" },
     { FNTECH2_TITLE_PAINTBALL2,       "paintball2",  "Digital Paint: Paintball 2" },
+    { FNTECH2_TITLE_KINGPIN,          "kingpin",     "Kingpin: Life of Crime" },
     { FNTECH2_TITLE_QUAKE1,           "q1",          "Quake" },
     { FNTECH2_TITLE_QUAKE1_RERELEASE, "q1re",        "Quake Rerelease" },
 };
@@ -320,6 +321,37 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_arch           */ "x86",
         /* protocols_summary         */ "34 (Paintball 2 / vanilla Q2), 35 (R1Q2), 36 (Q2PRO), 26-34 (classic demos)",
         /* status_summary            */ "Playable (Win32 x86 official pball/gamex86.dll, SKM models, hr4 textures, Paintball 2 HUD, proto 34 interop)",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_KINGPIN,
+        /* title_id                  */ FNTECH2_TITLE_KINGPIN,
+        /* key                       */ "kingpin",
+        /* aliases                   */ { "kp", "kpin", "kingpin-life-of-crime", nullptr },
+        /* title                     */ "Kingpin: Life of Crime",
+        /* base_game                 */ "main",
+        /* config_file               */ "fntech2_kingpin.cfg",
+        /* server_config_file        */ "fntech2_kingpin_server.cfg",
+        /* steam_app_id              */ "38430",
+        /* steam_install_dir         */ "Kingpin",
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_STEAM_APP,
+        /* module_abi                */ FNTECH2_MODULE_ABI_KINGPIN,
+        /* install_marker            */ FNTECH2_MARKER_KINGPIN,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PKZ,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_KINGPIN,
+        /* preferred_protocol        */ 31,
+        /* max_clients               */ 256,
+        /* max_edicts                */ 2048,
+        /* max_models                */ 256,
+        /* max_sounds                */ 384,
+        /* max_images                */ 256,
+        /* max_stats                 */ 32,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "gamex86.dll",
+        /* retail_win_arch           */ "x86",
+        /* protocols_summary         */ "31 (Kingpin retail / kpded2), 32 (extended Kingpin), .dm2 demos",
+        /* status_summary            */ "Playable (Win32 x86 retail main/gamex86.dll, MDX multi-part models, TGA textures, Kingpin HUD, proto 31/32, saves & demos)",
     },
     {
         /* id                        */ FNTECH2_PROFILE_Q1,
@@ -1213,6 +1245,114 @@ unsigned ClassifyPaintball2Dir(const stdfs::path &pball_dir)
     return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
 }
 
+bool EntriesHaveKingpinMarkers(const std::vector<ArchiveEntryInfo> &entries)
+{
+    if (HasEntry(entries, "maps/sr1.bsp") ||
+        HasEntry(entries, "maps/sr2.bsp") ||
+        HasEntry(entries, "maps/sr3.bsp") ||
+        HasEntry(entries, "maps/bar_sr.bsp") ||
+        HasEntry(entries, "maps/pawn_sr.bsp") ||
+        HasEntry(entries, "maps/pv_h.bsp") ||
+        HasEntry(entries, "maps/pv_b.bsp") ||
+        HasEntry(entries, "maps/sy_h.bsp") ||
+        HasEntry(entries, "maps/steeltown.bsp") ||
+        HasEntry(entries, "maps/rc1.bsp") ||
+        HasEntry(entries, "maps/kpdm1.bsp") ||
+        HasEntry(entries, "maps/kpdm2.bsp") ||
+        HasEntry(entries, "maps/kpdm3.bsp") ||
+        HasEntry(entries, "maps/kpdm4.bsp") ||
+        HasEntry(entries, "maps/kpdm5.bsp") ||
+        HasEntry(entries, "pics/kingpin.tga") ||
+        HasEntry(entries, "pics/hud_0.tga") ||
+        HasEntry(entries, "pics/ghud_0.tga") ||
+        HasEntry(entries, "pics/head_pos.tga") ||
+        HasEntry(entries, "env/srft.tga") ||
+        HasAnyPrefix(entries, "models/actors/thug/") ||
+        HasAnyPrefix(entries, "models/actors/bitch/") ||
+        HasAnyPrefix(entries, "models/actors/punk/") ||
+        HasAnyPrefix(entries, "models/actors/runt/") ||
+        HasAnyPrefix(entries, "models/actors/whore/") ||
+        HasAnyPrefix(entries, "navdata/")) {
+        return true;
+    }
+    return false;
+}
+
+/*
+ * Classify a Kingpin: Life of Crime `main/` directory.
+ * Checks loose Kingpin maps/actors/navdata/pics markers and `.pak`/`.pkz`
+ * archives (retail and official demo ship `main/pak0.pak` / `main/Pak0.pak`).
+ */
+unsigned ClassifyKingpinDir(const stdfs::path &main_dir)
+{
+    if (main_dir.empty() || !IsDirectory(main_dir)) {
+        return FNTECH2_MARKER_NONE;
+    }
+
+    const stdfs::path maps_dir = ResolveCaseInsensitiveEntry(main_dir, "maps", true);
+    if (!maps_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(maps_dir, "sr1.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "sr2.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "bar_sr.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "pv_h.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "kpdm1.bsp", false).empty())) {
+        return FNTECH2_MARKER_KINGPIN;
+    }
+
+    const stdfs::path navdata_dir = ResolveCaseInsensitiveEntry(main_dir, "navdata", true);
+    if (!navdata_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(navdata_dir, "sr1.nav", false).empty() ||
+         !ResolveCaseInsensitiveEntry(navdata_dir, "pv_h.nav", false).empty() ||
+         !ResolveCaseInsensitiveEntry(navdata_dir, "kpdm1.nav", false).empty())) {
+        return FNTECH2_MARKER_KINGPIN;
+    }
+
+    const stdfs::path models_dir = ResolveCaseInsensitiveEntry(main_dir, "models", true);
+    if (!models_dir.empty()) {
+        const stdfs::path actors_dir = ResolveCaseInsensitiveEntry(models_dir, "actors", true);
+        if (!actors_dir.empty() &&
+            (!ResolveCaseInsensitiveEntry(actors_dir, "thug", true).empty() ||
+             !ResolveCaseInsensitiveEntry(actors_dir, "bitch", true).empty() ||
+             !ResolveCaseInsensitiveEntry(actors_dir, "punk", true).empty())) {
+            return FNTECH2_MARKER_KINGPIN;
+        }
+    }
+
+    const stdfs::path pics_dir = ResolveCaseInsensitiveEntry(main_dir, "pics", true);
+    if (!pics_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(pics_dir, "kingpin.tga", false).empty() ||
+         !ResolveCaseInsensitiveEntry(pics_dir, "hud_0.tga", false).empty() ||
+         !ResolveCaseInsensitiveEntry(pics_dir, "head_pos.tga", false).empty())) {
+        return FNTECH2_MARKER_KINGPIN;
+    }
+
+    // Inspect .pak and .pkz archives inside main/
+    bool saw_archive = false;
+    std::error_code ec;
+    stdfs::directory_iterator it(main_dir, stdfs::directory_options::skip_permission_denied, ec);
+    const stdfs::directory_iterator end;
+    for (unsigned seen = 0; !ec && it != end && seen < 64u; it.increment(ec), ++seen) {
+        if (!IsRegularFile(it->path())) {
+            continue;
+        }
+        const std::string leaf = it->path().filename().u8string();
+        std::vector<ArchiveEntryInfo> entries;
+        if (EndsWithIgnoreCase(leaf.c_str(), ".pak")) {
+            saw_archive = true;
+            if (ReadPakDirectory(it->path(), entries) && EntriesHaveKingpinMarkers(entries)) {
+                return FNTECH2_MARKER_KINGPIN;
+            }
+        } else if (EndsWithIgnoreCase(leaf.c_str(), ".pkz")) {
+            saw_archive = true;
+            if (ReadZipDirectory(it->path(), entries) && EntriesHaveKingpinMarkers(entries)) {
+                return FNTECH2_MARKER_KINGPIN;
+            }
+        }
+    }
+
+    return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
+}
+
 fntech2_detection_result_t MakeDetectionResult(fntech2_detection_status_t status,
                                                fntech2_detection_evidence_t evidence,
                                                const fntech2_game_profile_t *profile,
@@ -1687,6 +1827,7 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
     case FNTECH2_MODULE_ABI_Q2TEST:
     case FNTECH2_MODULE_ABI_AQTION:
     case FNTECH2_MODULE_ABI_PAINTBALL2:
+    case FNTECH2_MODULE_ABI_KINGPIN:
     default: {
         if (is_dll) {
             if (is_x86) {
@@ -1765,6 +1906,7 @@ bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *pro
     case FNTECH2_MODULE_ABI_Q2TEST:
     case FNTECH2_MODULE_ABI_KMQ2_GB:
     case FNTECH2_MODULE_ABI_PAINTBALL2:
+    case FNTECH2_MODULE_ABI_KINGPIN:
         return is_dll && is_x86;
     case FNTECH2_MODULE_ABI_KMQ2_TFOL:
         return (is_dll && (is_x86 || is_x64)) || ((is_so || is_dylib) && is_x64);
@@ -1886,6 +2028,13 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
             }
         }
 
+        // Kingpin: Life of Crime uses main/, which never collides with Quake II/Quake 1;
+        // probe unconditionally so mixed main/ + baseq2/ roots report AMBIGUOUS.
+        const stdfs::path main_dir = ResolveCaseInsensitiveEntry(root, "main", true);
+        if (!main_dir.empty()) {
+            markers |= ClassifyKingpinDir(main_dir);
+        }
+
         // Only probe standalone non-baseq2 titles when baseq2/ did not yield a
         // recognized installation so classic Quake II installs containing an
         // AQ2, D-Day, or Paintball 2 mod subfolder stay q2.
@@ -1986,7 +2135,7 @@ bool Com_ResolveGameProfileRequest(const char *requested,
     if (!found) {
         if (err_buf && err_size > 0) {
             std::snprintf(err_buf, err_size,
-                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2 (or auto).",
+                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2, kingpin (or auto).",
                           requested);
         }
         return false;
@@ -2096,6 +2245,11 @@ bool Com_GameIsPaintball2(void)
     return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_PAINTBALL2;
 }
 
+bool Com_GameIsKingpin(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_KINGPIN;
+}
+
 bool Com_GameIsQ1(void)
 {
     return g_active_profile &&
@@ -2129,13 +2283,17 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
     case 28:
     case 29:
     case 30:
-    case 31:
-    case 32:
     case 33:
     case 34:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO |
                     FNTECH2_PROTO_FAMILY_AQTION | FNTECH2_PROTO_FAMILY_DDAY |
                     FNTECH2_PROTO_FAMILY_PAINTBALL2;
+        break;
+    case 31:
+    case 32:
+        families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO |
+                    FNTECH2_PROTO_FAMILY_AQTION | FNTECH2_PROTO_FAMILY_DDAY |
+                    FNTECH2_PROTO_FAMILY_PAINTBALL2 | FNTECH2_PROTO_FAMILY_KINGPIN;
         break;
     case 35:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_KMQ2_GB |

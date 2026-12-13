@@ -72,6 +72,8 @@ common_src = [
 
   'src/common/q2proto-glue.c',
   'src/common/q2proto-packing.c',
+  'src/common/kingpin_proto.c',
+  'src/common/mdx.c',
   'src/common/skm.c',
 
   'src/q1/q1_wad.c',
@@ -177,6 +179,8 @@ client_src = [
   'src/client/input.c',
   'src/client/input_policy.c',
   'src/client/keys.c',
+  'src/client/kingpin_client.c',
+  'src/client/kingpin_client.h',
   'src/client/locs.c',
   'src/client/main.c',
   'src/client/newfx.c',
@@ -209,6 +213,8 @@ client_src = [
   'src/server/game3_proxy/game3_proxy.c',
   'src/server/kmq2_proxy/kmq2_pmove.c',
   'src/server/kmq2_proxy/kmq2_proxy.c',
+  'src/server/kingpin_proxy/kingpin_pmove.c',
+  'src/server/kingpin_proxy/kingpin_proxy.c',
   'src/server/q2test_proxy/q2test_proxy.c',
   'src/server/init.c',
   'src/server/main.c',
@@ -304,6 +310,8 @@ server_src = [
   'src/server/game3_proxy/game3_proxy.c',
   'src/server/kmq2_proxy/kmq2_pmove.c',
   'src/server/kmq2_proxy/kmq2_proxy.c',
+  'src/server/kingpin_proxy/kingpin_pmove.c',
+  'src/server/kingpin_proxy/kingpin_proxy.c',
   'src/server/q2test_proxy/q2test_proxy.c',
   'src/server/init.c',
   'src/server/main.c',
@@ -1136,6 +1144,21 @@ if get_option('unit-tests')
     install: false,
   )
   test('skm_tests', skm_tests)
+
+  kingpin_compat_tests = executable('kingpin_compat_tests',
+    'tests/kingpin_compat_tests.c',
+    'src/common/mdx.c',
+    'src/common/kingpin_proto.c',
+    'src/server/kingpin_proxy/kingpin_pmove.c',
+    'src/common/math.c',
+    'src/common/sizebuf.c',
+    'src/shared/shared.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args,
+    dependencies: [cc.find_library('m', required: false)],
+    install: false,
+  )
+  test('kingpin_compat_tests', kingpin_compat_tests)
 
   q1_compat_deps = [cc.find_library('m', required: false)]
   if win32

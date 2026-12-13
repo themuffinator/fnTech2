@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // sv_send.c
 
 #include "server.h"
+#include "kingpin_proxy/kingpin_proxy.h"
 
 /*
 =============================================================================
@@ -43,7 +44,11 @@ void SV_FlushRedirect(int redirected, const char *outputbuf, size_t len)
         message.print.level = PRINT_HIGH;
         message.print.string.str = outputbuf;
         message.print.string.len = len;
-        q2proto_server_write(&sv_client->q2proto_ctx, (uintptr_t)&sv_client->io_data, &message);
+        if (Com_GameIsKingpin()) {
+            KP_SV_WriteSvcMessage(sv_client, &message);
+        } else {
+            q2proto_server_write(&sv_client->q2proto_ctx, (uintptr_t)&sv_client->io_data, &message);
+        }
         SV_ClientAddMessage(sv_client, MSG_RELIABLE | MSG_CLEAR);
     }
 }
@@ -141,7 +146,11 @@ void SV_ClientPrintf(client_t *client, int level, const char *fmt, ...)
     q2proto_svc_message_t message = {.type = Q2P_SVC_PRINT, .print = {0}};
     message.print.level = level;
     message.print.string = q2proto_make_string(string);
-    q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+    if (Com_GameIsKingpin()) {
+        KP_SV_WriteSvcMessage(client, &message);
+    } else {
+        q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+    }
 
     SV_ClientAddMessage(client, MSG_RELIABLE | MSG_CLEAR);
 }
@@ -170,10 +179,14 @@ void SV_BroadcastPrintf(int level, const char *fmt, ...)
         return;
     }
 
-    q2proto_svc_message_t message = {.type = Q2P_SVC_PRINT, .print = {0}};
-    message.print.level = level;
-    message.print.string = q2proto_make_string(string);
-    q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &message);
+    if (Com_GameIsKingpin()) {
+        KP_WritePrint(&msg_write, level, string, len);
+    } else {
+        q2proto_svc_message_t message = {.type = Q2P_SVC_PRINT, .print = {0}};
+        message.print.level = level;
+        message.print.string = q2proto_make_string(string);
+        q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &message);
+    }
 
     FOR_EACH_CLIENT(client) {
         if (client->state != cs_spawned)
@@ -204,7 +217,7 @@ void SV_ClientCommand(client_t *client, const char *fmt, ...)
         return;
     }
 
-    MSG_WriteByte(svc_stufftext);
+    MSG_WriteByte(Com_GameIsKingpin() ? KP_SVC_STUFFTEXT : svc_stufftext);
     MSG_WriteData(string, len + 1);
 
     SV_ClientAddMessage(client, MSG_RELIABLE | MSG_CLEAR);
@@ -234,7 +247,7 @@ void SV_BroadcastCommand(const char *fmt, ...)
         return;
     }
 
-    MSG_WriteByte(svc_stufftext);
+    MSG_WriteByte(Com_GameIsKingpin() ? KP_SVC_STUFFTEXT : svc_stufftext);
     MSG_WriteData(string, len + 1);
 
     FOR_EACH_CLIENT(client) {
@@ -529,7 +542,11 @@ static void emit_snd(client_t *client, const message_packet_t *msg)
 
     q2proto_svc_message_t message = {.type = Q2P_SVC_SOUND, .sound = msg->sound};
     message.sound.flags = flags;
-    q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+    if (Com_GameIsKingpin()) {
+        KP_SV_WriteSvcMessage(client, &message);
+    } else {
+        q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+    }
 }
 
 static inline void write_snd(client_t *client, message_packet_t *msg, unsigned maxsize)
@@ -630,12 +647,20 @@ static void repack_unreliables(client_t *client, unsigned maxsize)
     }
 
     // temp entities first
+    const byte te_cmd = Com_GameIsKingpin() ? KP_SVC_TEMP_ENTITY : svc_temp_entity;
+    const byte snd_cmd = Com_GameIsKingpin() ? KP_SVC_SOUND : svc_sound;
     FOR_EACH_MSG_SAFE(&client->msg_unreliable_list) {
-        if (msg->cursize == SOUND_PACKET || msg->data[0] != svc_temp_entity) {
+        if (msg->cursize == SOUND_PACKET || msg->data[0] != te_cmd) {
             continue;
         }
         // ignore some low-priority effects, these checks come from R1Q2
-        if (msg->data[1] == TE_BLOOD || msg->data[1] == TE_SPLASH ||
+        if (Com_GameIsKingpin()) {
+            if (msg->data[1] == KP_TE_BLOOD || msg->data[1] == KP_TE_SPLASH ||
+                msg->data[1] == KP_TE_GUNSHOT || msg->data[1] == KP_TE_BULLET_SPARKS ||
+                msg->data[1] == KP_TE_SHOTGUN) {
+                continue;
+            }
+        } else if (msg->data[1] == TE_BLOOD || msg->data[1] == TE_SPLASH ||
             msg->data[1] == TE_GUNSHOT || msg->data[1] == TE_BULLET_SPARKS ||
             msg->data[1] == TE_SHOTGUN) {
             continue;
@@ -660,7 +685,7 @@ static void repack_unreliables(client_t *client, unsigned maxsize)
 
     // then positioned sounds
     FOR_EACH_MSG_SAFE(&client->msg_unreliable_list) {
-        if (msg->cursize != SOUND_PACKET && msg->data[0] == svc_sound) {
+        if (msg->cursize != SOUND_PACKET && msg->data[0] == snd_cmd) {
             write_msg(client, msg, maxsize);
         }
     }
@@ -700,7 +725,9 @@ static void write_datagram_old(client_t *client)
 
     // send over all the relevant entity_state_t
     // and the player_state_t
-    ret = SV_WriteFrameToClient_Enhanced(client, maxsize);
+    ret = Com_GameIsKingpin()
+              ? KP_SV_WriteFrameToClient(client, maxsize)
+              : SV_WriteFrameToClient_Enhanced(client, maxsize);
     if (!ret) {
         SV_DPrintf(1, "Frame %d overflowed for %s\n", client->framenum, client->name);
         SZ_Clear(&msg_write);
@@ -726,7 +753,11 @@ static void write_datagram_old(client_t *client)
 
         while (msg_write.cursize < pad) {
             q2proto_svc_message_t message = {.type = Q2P_SVC_NOP};
-            q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+            if (Com_GameIsKingpin()) {
+                KP_SV_WriteSvcMessage(client, &message);
+            } else {
+                q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+            }
         }
     }
 #endif
@@ -772,7 +803,9 @@ static void write_datagram_new(client_t *client)
 
     // send over all the relevant entity_state_t
     // and the player_state_t
-    if (!SV_WriteFrameToClient_Enhanced(client, msg_write.maxsize)) {
+    if (!(Com_GameIsKingpin()
+              ? KP_SV_WriteFrameToClient(client, msg_write.maxsize)
+              : SV_WriteFrameToClient_Enhanced(client, msg_write.maxsize))) {
         // should never really happen
         Com_WPrintf("Frame overflowed for %s\n", client->name);
         SZ_Clear(&msg_write);
@@ -794,7 +827,11 @@ static void write_datagram_new(client_t *client)
 
         while (msg_write.cursize < pad) {
             q2proto_svc_message_t message = {.type = Q2P_SVC_NOP};
-            q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+            if (Com_GameIsKingpin()) {
+                KP_SV_WriteSvcMessage(client, &message);
+            } else {
+                q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+            }
         }
     }
 #endif
@@ -938,7 +975,11 @@ static void write_pending_download(client_t *client)
     q2proto_svc_message_t message = {.type = Q2P_SVC_DOWNLOAD};
     int download_err = q2proto_server_download_data(&client->download_state, &client->download_ptr, &client->download_remaining, chunk, &message.download);
     if (download_err == Q2P_ERR_SUCCESS || download_err == Q2P_ERR_DOWNLOAD_COMPLETE) {
-        q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+        if (Com_GameIsKingpin()) {
+            KP_SV_WriteSvcMessage(client, &message);
+        } else {
+            q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+        }
         MSG_FlushTo(buf);
     } else if (download_err != Q2P_ERR_NOT_ENOUGH_PACKET_SPACE) {
         Com_WPrintf("%s: failed downloading data to %s: %s\n", __func__, client->name, q2proto_error_string(download_err));

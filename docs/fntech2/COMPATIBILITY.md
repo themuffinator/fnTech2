@@ -1,7 +1,7 @@
 # fnTech2 compatibility ledger
 
-All eleven registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`) are accessible in every build.
+All twelve registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`) are accessible in every build.
 Experimental status describes incomplete compatibility evidence, not a startup
 restriction.
 Native-module architecture requirements (32-bit x86 vs 64-bit x64) and every
@@ -26,6 +26,7 @@ immutable startup profiles:
 | AQtion (Action Quake 2 Standalone / Steam App `1978800`) | `aqtion` (`aq2`, `action`) | Playable (Win64 `gamex86_64.dll` & Win32 `gamex86.dll` via AQ2-TNG ABI). Live-verified standalone `action/` `base_game` on Win64 & Win32 OpenGL, `action/win64/` subfolder lookup, `teamplay 1` menu, `aq2rtx.pkz` MD3 viewmodels, and Win64 Protocol `36` MP; Steam AQtion content pack & Vulkan re-check remain `PARTIAL`. |
 | D-Day: Normandy (Standalone WWII Q2PRO FPS) | `dday` (`dday-normandy`, `normandy`) | Playable (Win64 `gamex86_64.dll` / `.real.dll` & Win32 `gamex86.dll` via `InFerYes/dday` ABI). Live-verified standalone `dday/` `base_game` on Win64 OpenGL & native Vulkan and Win32 OpenGL, `dday/ents/*.ent` & `dday/motd.txt` scoped CWD loading, Team & Class menus, and Win64 Protocol `36` MP; full upstream `DDaynormandyFPS` asset pack & public servers remain `PARTIAL`. |
 | Digital Paint: Paintball 2 (Standalone Q2 FPS) | `paintball2` (`pb2`, `pball`, `dpball`) | Playable (Win32 x86 official Build 48 `pball\gamex86.dll` + `dp_botlib.dll`). Live-verified standalone `pball/` `base_game` on OpenGL & native Vulkan (`arenaball`, `castle1`, `pb2dm1`, 6-map ded sweep), SKM1+SKP multi-mesh skeletal players & weapons, `hr4/` textures & HD skyboxes, native Paintball 2 HUD, Protocol `34` `.dm2` demos, and live Protocol `34` retail server interop (Direction A); retail graphical client Direction B & custom `.txt` menus/scoreboard UI remain `PARTIAL`. |
+| Kingpin: Life of Crime (1999 Xatrix / Interplay) | `kingpin` (`kp`, `kpin`, `kingpin-life-of-crime`) | Playable on 1999 Kingpin Demo (Win32 x86 `main\gamex86.dll`). Live-verified standalone `main/` `base_game` (`auto` detection, 7-map ded sweep `sr1`–`bike`), clean-room `IDPX` v4 MDX multi-subobject actors/viewmodels, embedded-palette PCX & `.tga` textures, OpenGL & native Vulkan pixel-parity (`pawn_sr`, `sr1`, `sewer`, `bar_sr`, `sr2`, `bike`), Kingpin HUD, cross-process `save`/`load`, Protocol `31` `.dm2` record/playback, live UDP `31510` MP (`fntech2.exe` ↔ `fntech2.ded.exe`), and launcher discovery/emblem; full retail `v1.00`–`v1.21` campaign playthroughs and retail `kingpin.exe` bidirectional interop remain `PARTIAL` awaiting a user-supplied full retail install. |
 
 **Full unified compatibility across all four initial profiles is not yet
 complete** (`q2-test` has closed its profile gates on Windows x86, while `q2`,
@@ -57,6 +58,39 @@ scope (including damaged-input checks) with committed identities and no
 unresolved regressions.
 
 ## Status
+
+- **2026-12-13 (Kingpin: Life of Crime `kingpin` standalone support & 1999 Demo runtime/visual verification)**:
+  Registered the immutable `kingpin` profile (`base_game = "main"`, aliases
+  `kp`/`kpin`/`kingpin-life-of-crime`, Steam App `38430` / GOG / Interplay /
+  local discovery, `fntech2_kingpin.cfg`, `fntech2_kingpin_server.cfg`,
+  Kingpin key aliases `U_ARROW`..`R_ARROW`/`ESC`, `+activate`, fallback MapDB,
+  and launcher art-deco crown emblem). Implemented the clean-room `IDPX` v4
+  MDX multi-subobject baker (`inc/format/mdx.h`, `src/common/mdx.c`) with
+  per-subobject skin & hide-mask rendering, embedded-palette PCX decoding,
+  `.tga` wall/HUD/actor textures, and conflict-free `SURF_ALPHA` →
+  `SURF_ALPHATEST` `draw_flags` across both OpenGL and native Vulkan (also
+  fixing a pre-existing `surface_v3` population omission in
+  `src/common/bsp_template.c`). Implemented frozen Retail & 1999 Demo ABI POD
+  types (`inc/shared/kingpin_game.h`), upstream-clean Protocol `31`/`32` wire &
+  `.dm2` demo codec (`inc/common/kingpin_proto.h`, `src/common/kingpin_proto.c`,
+  default UDP `31510`, `3104` configstrings), isolated `kingpin_proxy`
+  (`src/server/kingpin_proxy/`) with automatic Retail/Demo ABI detection,
+  `SV_SkinIndex`, `MDX_GetObjectBounds`, `longjmp`-safe scoped `basedir` CWD
+  guard (`"."` shadow `basedir` preventing stack buffer overflow in
+  `gamex86.dll`), `Kingpin_Pmove`, Base85 savegame wrappers, and the full
+  Kingpin client (`src/client/kingpin_client.{h,c}`, OpenAL `voice_pitch` &
+  sexed sounds, fog, lightflares, `CS_JUNIORS`, all Kingpin TEs/muzzleflashes/
+  footsteps, and HUD/layout engine). Verified clean `-Dwerror=true` builds and
+  `18/18` Meson C/C++ suites (including `kingpin_compat_tests`) on both
+  `win32-dev` and `win64-dev`, plus live 1999 Kingpin Demo verification on
+  Win32 x86: 7-map dedicated sweep, pixel-accurate OpenGL & Vulkan parity on
+  `pawn_sr`/`sr1`/`sewer`, cross-process `save`/`load`, Protocol `31` `.dm2`
+  record/playback, live UDP `31510` client↔server MP, launcher screenshot, and
+  non-regression probes (`q2`, `q2-test`, `q2re`). Full retail `v1.00`–`v1.21`
+  campaign & retail `kingpin.exe` bidirectional interop remain open awaiting a
+  full retail install.
+  ([2026-12-13 Kingpin support](2026-12-13-kingpin-support.md),
+  [JSON](2026-12-13-kingpin-support.json))
 
 - **2026-12-12 (Quake II Rerelease `q2re`, classic `q2`, community mods & MVD/HTTP verification)**:
   Fixed `cgame` session lifecycle tracking (`CG_InitSession`/`CG_ShutdownSession`,
@@ -444,3 +478,14 @@ unresolved regressions.
 | Wire protocol (`34` PB2 extensions) & retail multiplayer interop | Live + Interop | `PARTIAL` | Interop Direction A (fnTech2 Win32 Vulkan → retail `paintball2.exe` Build 48 dedicated server on UDP `27922`, Protocol `34`, `0` spurious downloads) and `fntech2.exe` ↔ `fntech2.ded.exe` UDP `27923` Protocol `34` verified in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). Interop Direction B (retail graphical `paintball2.exe` client → `fntech2.ded`) blocked on this host inside retail `ref_pbgl.dll` startup. |
 | Demo playback & recording (`.dm2`, Protocol `34`) | Fixture + Live | `PASS` | Protocol `34` `record` → `stop` → `demo` round-trip (`8,727 B` `pb2_test.dm2`) verified on `arenaball` in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). |
 | Rendering (OpenGL & Vulkan SKM/skybox parity), HUD, menus & audio | Live | `PARTIAL` | OpenGL & native Vulkan visual parity (`arenaball`, `castle1`, `pb2dm1`, `1024×1024` `env/hr4/*.jpg` skyboxes with `CS_SKY` fog-suffix stripping and Vulkan `SURF_SKY \| SURF_NODRAW` portal fix, 7-mesh SKM1+SKP team players & weapons, native Paintball 2 HUD, OpenAL Soft WASAPI) verified in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). Custom Paintball 2 `.txt` menus, scoreboard/vote UI, 3D world flag indicators, `char_colors.tga` colored text, and `CS_SKY` fog activation remain open. |
+
+## Kingpin: Life of Crime (`kingpin`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, `main/` marker probing & startup profile isolation | Unit + Fixture + Live | `PASS` | `kingpin` profile catalog (`kp`/`kpin`/`kingpin-life-of-crime`), standalone `main/` archive/loose marker probing without colliding with other profiles, mixed-root ambiguity rejection, Steam App `38430` / GOG / Interplay discovery, `fntech2_kingpin.cfg` isolation, and `fntech2-launcher` discovery & crown emblem verified in `game_profile_tests`, `launcher_core_tests`, and [2026-12-13 Kingpin support](2026-12-13-kingpin-support.md). |
+| Standalone `main/` filesystem, MDX (`IDPX` v4) & embedded-palette PCX/TGA assets | Unit + Fixture + Live | `PASS` | Bounds-checked `IDPX` v4 multi-subobject MDX baker + bbox loader (`kingpin_compat_tests` including 10 malformed/fuzz rejections), `main/Pak0.pak` mounting, `.tga` wall/HUD/actor skins with family/`_001.tga` fallbacks, embedded-palette Kingpin `.pcx` decoding (Pawn-O-Matic panels, props, pickups), and conflict-free `SURF_ALPHA` → `SURF_ALPHATEST` `draw_flags` verified across OpenGL and Vulkan in [2026-12-13 Kingpin support](2026-12-13-kingpin-support.md). |
+| Native module ABI (`main\gamex86.dll` via isolated `kingpin_proxy`) | Build (x86) + Live | `PARTIAL` | Official 1999 Kingpin Demo Win32 x86 `main\gamex86.dll` verified live across all 7 demo maps (`sr1`, `sr2`, `sr3`, `bar_sr`, `pawn_sr`, `sewer`, `bike`) with automatic Demo ABI detection (48-slot import / 88-byte export / 844-byte `entity_state_t` / 1020-byte `edict_t`, `+128` `MAX_SOUNDS=256` configstring normalization, `TE_*` normalization, `"."` shadow `basedir` stack-overflow protection, `Kingpin_Pmove`, `SV_SkinIndex`, `MDX_GetObjectBounds`) in [2026-12-13 Kingpin support](2026-12-13-kingpin-support.md). Retail `v1.00`–`v1.21` 49-slot / 1028-byte ABI structures are pinned by `_Static_assert`s and unit-tested; live verification against a user-supplied full retail `v1.00`–`v1.21` `gamex86.dll` remains open. |
+| Protocol `31`/`32` wire codec, UDP `31510` & retail interop | Unit + Live + Interop | `PARTIAL` | Clean-room Protocol `31`/`32` codec (`q2proto/` upstream-clean) verified in `kingpin_compat_tests` (round-trips + truncated-input checks) and live UDP `31510` `fntech2.exe` ↔ `fntech2.ded.exe` gameplay on `pawn_sr` (with Kingpin `.tga`/`KP_CS_SKY` download checks) in [2026-12-13 Kingpin support](2026-12-13-kingpin-support.md). Bidirectional interop with retail `kingpin.exe` remains open awaiting a full retail install. |
+| Savegames (Base85 bridged `game.ssv`/`<map>.sav`) & Protocol `31` `.dm2` demos | Fixture + Live | `PASS` | Cross-process `save kptest` → fresh process `load kptest` on `sewer` (restoring `375` cash, Colt pistol 4-part viewmodel, `100` health, `10`/`40` ammo) and Protocol `31` `record` → `stop` → `demo` playback (`6,139 B` `kpdemo_test.dm2` on `pawn_sr`) verified live in [2026-12-13 Kingpin support](2026-12-13-kingpin-support.md). |
+| Rendering (OpenGL & Vulkan parity), HUD, audio & full retail campaign | Live | `PARTIAL` | Pixel-accurate OpenGL & native Vulkan visual parity (`pawn_sr`, `sr1`, `sewer`, `bar_sr`, `sr2`, `bike`), multi-part MDX NPCs + skins, 4-part MDX viewmodels, Pawn-O-Matic panels, Kingpin HUD (silhouette, health, ammo/clip, cash, pickups), and OpenAL Soft WASAPI with `voice_pitch` + sexed sounds verified on the 1999 Kingpin Demo in [2026-12-13 Kingpin support](2026-12-13-kingpin-support.md). Full retail campaign playthroughs (Radio City, Shipyards, Steeltown, Poisonville, etc.), retail 3-zone heavy armor HUD live capture, and physical audio/input playtesting remain open. |

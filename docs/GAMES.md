@@ -1,8 +1,8 @@
 # Games Guide
 
-Every build of fnTech2 includes all eleven registered game profiles (`q1`,
+Every build of fnTech2 includes all twelve registered game profiles (`q1`,
 `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`,
-`dday`, and `paintball2`) and,
+`dday`, `paintball2`, and `kingpin`) and,
 when built with
 Vulkan headers (`-Dvulkan=auto`, enabled by default when available), both the
 **OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
@@ -317,3 +317,46 @@ behind each gate.
   UDP Protocol `34` are live-verified. Interop Direction B (retail graphical
   `paintball2.exe` client → `fntech2.ded`), custom Paintball 2 `.txt` menus,
   client-side scoreboard/vote UI, and 3D world flag indicators remain open.
+
+## Kingpin: Life of Crime (`kingpin`)
+
+- **Canonical key**: `kingpin` (aliases: `kp`, `kpin`, `kingpin-life-of-crime`)
+- **Base directory**: `main` (standalone — does not require `baseq2/`; mounts
+  `.pak` and `.pkz` archives plus loose `main/` content, Steam App `38430` /
+  GOG / Interplay discovery, `fntech2_kingpin.cfg`, `fntech2_kingpin_server.cfg`,
+  and Kingpin key aliases `U_ARROW`/`D_ARROW`/`L_ARROW`/`R_ARROW`/`ESC` plus
+  `+activate` (`KP_BUTTON_ACTIVATE`))
+- **Scope**: Xatrix Entertainment / Interplay's *Kingpin: Life of Crime* (1999),
+  including standalone `main/` archive probing (`Pak0.pak`, `maps/sr1.bsp`,
+  `models/actors/thug/head.mdx`, `pics/h_man10.tga`), clean-room `IDPX` v4 MDX
+  multi-subobject model loading & per-subobject skin/hide-mask rendering across
+  OpenGL and Vulkan, embedded-palette Kingpin `.pcx` textures and `.tga` wall /
+  HUD / actor textures (`SURF_ALPHA` → `SURF_ALPHATEST`), clean-room Protocol
+  `31`/`32` wire & `.dm2` demo codec (default UDP port `31510`, 3104
+  configstrings, keeping `q2proto/` upstream-clean), OpenAL `voice_pitch` &
+  Kingpin `actors/player/` sexed sounds, world fog, lightflares, directional
+  `CS_JUNIORS`, all Kingpin temp-entity / muzzleflash / footstep events,
+  `Kingpin_Pmove`, Base85 savegame bridging, and the Kingpin HUD/layout engine.
+- **Native module boundary**: Official retail Kingpin (`v1.00`–`v1.21`) and the
+  1999 Kingpin Demo ship 32-bit Windows x86 `main\gamex86.dll` (`GetGameAPI`
+  v3), bridged through fnTech2's isolated `kingpin_proxy` (`src/server/kingpin_proxy/`)
+  with automatic runtime detection of Retail (49-slot import / 92-byte export /
+  848-byte `entity_state_t` / 1028-byte `edict_t`) and 1999 Demo (48-slot import
+  / 88-byte export / 844-byte `entity_state_t` / 1020-byte `edict_t`,
+  `MAX_SOUNDS=256` configstring normalization, and pre-`TE_GUNSHOT_VISIBLE`
+  temp-entity boundary normalization) plus a `longjmp`-safe scoped `basedir` CWD
+  guard (`"."` shadow `basedir` cvar avoiding `gamex86.dll`'s 64-byte stack
+  buffer overflow on long install paths). Loading official 32-bit
+  `main\gamex86.dll` requires a 32-bit Windows x86 build (`win32-dev`); 64-bit
+  builds compile cleanly and can load a matching 64-bit module if supplied.
+- **Current status**: Playable on Windows x86 (`win32-dev`) against the official
+  1999 Kingpin Demo (`sr1`, `sr2`, `sr3`, `bar_sr`, `pawn_sr`, `sewer`, `bike`).
+  `auto` profile detection, 7-map dedicated sweep, pixel-accurate OpenGL and
+  native Vulkan visual parity (multi-part MDX actors & skins, 4-part first-person
+  weapon viewmodels, Pawn-O-Matic panels, HUD, `.tga` world & skyboxes),
+  cross-process `save`/`load` round-trip, native Protocol `31` `.dm2` demo
+  record/playback, live UDP Protocol `31` client↔server on port `31510`, and
+  `fntech2-launcher` discovery/emblem are live-verified. Full retail Kingpin
+  `v1.00`–`v1.21` campaign playthroughs, retail `kingpin.exe` bidirectional
+  multiplayer interop, and physical audio/input verification await a
+  user-supplied full retail installation.

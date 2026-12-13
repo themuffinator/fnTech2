@@ -394,13 +394,15 @@ static kbutton_t    in_strafe, in_speed, in_use, in_attack;
 static kbutton_t    in_up, in_down;
 // Kex stuff
 static kbutton_t    in_holster;
+// Kingpin +activate (maps to BUTTON_ACTIVATE == BIT(2) == BUTTON_HOLSTER)
+static kbutton_t    in_activate;
 
 static kbutton_t *const in_all_buttons[] = {
     &in_klook, &in_mlook,
     &in_left, &in_right, &in_forward, &in_back,
     &in_lookup, &in_lookdown, &in_moveleft, &in_moveright,
     &in_strafe, &in_speed, &in_use, &in_attack,
-    &in_up, &in_down, &in_holster,
+    &in_up, &in_down, &in_holster, &in_activate,
 };
 
 static int          in_impulse;
@@ -686,6 +688,17 @@ static void IN_MLookUp(void)
 
 static void IN_HolsterDown(void) { KeyDown(&in_holster); }
 static void IN_HolsterUp(void) { KeyUp(&in_holster); }
+
+static void IN_ActivateDown(void)
+{
+    KeyDown(&in_activate);
+    CL_CheckInstantPacket();
+}
+
+static void IN_ActivateUp(void)
+{
+    KeyUp(&in_activate);
+}
 
 static void IN_WheelDown(void)
 {
@@ -1347,6 +1360,9 @@ static const cmdreg_t c_input[] = {
     // Kex stuff
     { "+holster", IN_HolsterDown },
     { "-holster", IN_HolsterUp },
+    // Kingpin activate/interact key
+    { "+activate", IN_ActivateDown },
+    { "-activate", IN_ActivateUp },
     { "+wheel", IN_WheelDown },
     { "-wheel", IN_WheelUp },
     { "+wheel2", IN_Wheel2Down },
@@ -1447,6 +1463,8 @@ void CL_FinalizeCmd(void)
         cl.cmd.buttons |= BUTTON_USE;
     if (in_holster.state & 3)
         cl.cmd.buttons |= BUTTON_HOLSTER;
+    if (in_activate.state & 3)
+        cl.cmd.buttons |= BUTTON_HOLSTER;
     if (in_up.state & 3)
         cl.cmd.buttons |= BUTTON_JUMP;
     if (in_down.state & 3)
@@ -1496,6 +1514,7 @@ clear:
     in_attack.state &= ~2;
     in_use.state &= ~2;
     in_holster.state &= ~2;
+    in_activate.state &= ~2;
 
     KeyClear(&in_right);
     KeyClear(&in_left);
@@ -1624,8 +1643,10 @@ static void build_delta_move(q2proto_clc_move_delta_t* delta_move, const usercmd
     int new_buttons = cmd->buttons;
     short new_upmove = 0;
     if (needs_upmove) {
-        from_buttons &= ~BUTTON_HOLSTER;
-        new_buttons &= ~BUTTON_HOLSTER;
+        if (!Com_GameIsKingpin()) {
+            from_buttons &= ~BUTTON_HOLSTER;
+            new_buttons &= ~BUTTON_HOLSTER;
+        }
         compute_buttons_upmove(&from_buttons, &from_upmove);
         compute_buttons_upmove(&new_buttons, &new_upmove);
     }

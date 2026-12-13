@@ -86,6 +86,7 @@ enum class EmblemKind {
     AQtion,
     DDay,
     Paintball2,
+    Kingpin,
     Q1
 };
 
@@ -163,6 +164,13 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         accent = { 0.18f, 0.82f, 0.98f, 1.0f };
         accent2 = { 0.98f, 0.78f, 0.16f, 1.0f };
         rim = { 0.18f, 0.82f, 0.98f, 0.58f };
+        break;
+    case EmblemKind::Kingpin:
+        bgTop = { 0.22f, 0.08f, 0.09f, 1.0f };
+        bgBot = { 0.07f, 0.04f, 0.05f, 1.0f };
+        accent = { 0.92f, 0.20f, 0.18f, 1.0f };
+        accent2 = { 0.96f, 0.76f, 0.28f, 1.0f };
+        rim = { 0.96f, 0.76f, 0.28f, 0.62f };
         break;
     case EmblemKind::Q1:
         bgTop = { 0.26f, 0.16f, 0.10f, 1.0f };
@@ -278,6 +286,28 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         out = Blend(out, { ballCol.r, ballCol.g, ballCol.b, SmoothAlpha(ball, aa) });
         const float spec = SdCircle(u, v, -0.07f, -0.05f, 0.055f);
         out = Blend(out, { 1.0f, 1.0f, 1.0f, 0.72f * SmoothAlpha(spec, aa) });
+    } else if (kind == EmblemKind::Kingpin) {
+        // Art-deco noir crown + brass crest bar + crimson jewel (Kingpin: Life of Crime)
+        float crown = 1.0f;
+        crown = std::min(crown, SdSegment(u, v, -0.52f,  0.32f,  0.52f,  0.32f, 0.068f)); // base band
+        crown = std::min(crown, SdSegment(u, v, -0.52f,  0.30f, -0.56f, -0.24f, 0.058f)); // left prong
+        crown = std::min(crown, SdSegment(u, v, -0.56f, -0.24f, -0.22f,  0.04f, 0.055f)); // left valley
+        crown = std::min(crown, SdSegment(u, v, -0.22f,  0.04f,  0.00f, -0.44f, 0.062f)); // center-left spire
+        crown = std::min(crown, SdSegment(u, v,  0.00f, -0.44f,  0.22f,  0.04f, 0.062f)); // center-right spire
+        crown = std::min(crown, SdSegment(u, v,  0.22f,  0.04f,  0.56f, -0.24f, 0.055f)); // right valley
+        crown = std::min(crown, SdSegment(u, v,  0.56f, -0.24f,  0.52f,  0.30f, 0.058f)); // right prong
+        const Color gold = Lerp(accent2, { 0.74f, 0.48f, 0.14f, 1.0f }, grad * 0.75f);
+        out = Blend(out, { gold.r, gold.g, gold.b, SmoothAlpha(crown, aa) });
+        // Crown tip studs
+        float tips = SdCircle(u, v, 0.00f, -0.48f, 0.085f);
+        tips = std::min(tips, SdCircle(u, v, -0.57f, -0.28f, 0.070f));
+        tips = std::min(tips, SdCircle(u, v,  0.57f, -0.28f, 0.070f));
+        out = Blend(out, { accent2.r, accent2.g, accent2.b, SmoothAlpha(tips, aa) });
+        // Crimson centerpiece jewel & underline bar
+        const float jewel = SdCircle(u, v, 0.00f, 0.16f, 0.105f);
+        out = Blend(out, { accent.r, accent.g, accent.b, SmoothAlpha(jewel, aa) });
+        const float bar = SdSegment(u, v, -0.46f, 0.50f, 0.46f, 0.50f, 0.042f);
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.90f * SmoothAlpha(bar, aa) });
     } else if (kind == EmblemKind::Q1) {
         // Iconic Quake (1996) forged bronze crescent + single tapered iron nail
         const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.05f, 0.52f)) - 0.095f;
@@ -382,6 +412,7 @@ IconImage RenderProfileIcon(const fntech2_game_profile_t *profile, int size)
     case FNTECH2_PROFILE_AQTION:      return RenderEmblem(EmblemKind::AQtion, size);
     case FNTECH2_PROFILE_DDAY:        return RenderEmblem(EmblemKind::DDay, size);
     case FNTECH2_PROFILE_PAINTBALL2:  return RenderEmblem(EmblemKind::Paintball2, size);
+    case FNTECH2_PROFILE_KINGPIN:     return RenderEmblem(EmblemKind::Kingpin, size);
     case FNTECH2_PROFILE_Q1:          return RenderEmblem(EmblemKind::Q1, size);
     case FNTECH2_PROFILE_Q1RE:        return RenderEmblem(EmblemKind::Q1, size);
     default:                          return RenderEmblem(EmblemKind::App, size);

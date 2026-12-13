@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "server.h"
+#include "kingpin_proxy/kingpin_proxy.h"
 #include "server/nav.h"
 #include "server/bot.h"
 #include "common/game_profile.h"
@@ -128,6 +129,9 @@ void SV_SpawnServer(const mapcmd_t *cmd)
     CM_FreeMap(&sv.cm);
     Nav_Unload();
     SV_Bot_UnloadMap();
+    if (Com_GameIsKingpin()) {
+        KP_SV_ClearLevelState();
+    }
 
     // wipe the entire per-level structure
     memset(&sv, 0, sizeof(sv));
@@ -158,7 +162,9 @@ void SV_SpawnServer(const mapcmd_t *cmd)
     Q_strlcpy(sv.name, cmd->server, sizeof(sv.name));
     Q_strlcpy(sv.mapcmd, cmd->buffer, sizeof(sv.mapcmd));
 
-    if (Cvar_VariableInteger("deathmatch")) {
+    if (Com_GameIsKingpin()) {
+        strcpy(sv.configstrings[KP_CS_SERVER_VERSION], "1.21");
+    } else if (Cvar_VariableInteger("deathmatch")) {
         sprintf(sv.configstrings[svs.csr.airaccel], "%d", sv_airaccelerate->integer);
     } else {
         strcpy(sv.configstrings[svs.csr.airaccel], "0");

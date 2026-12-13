@@ -3927,7 +3927,7 @@ static bool fs_mod_dir_is_reserved(const char *name)
     static const char *const reserved[] = {
         "rerelease", "docs", "manual", "redist", "_commonredist",
         "saves", "save", "screenshots", "scrnshot", "demos", "configs",
-        "logs", "cache", "navcache", "bots", "bin"
+        "logs", "cache", "navcache", "navdata", "bots", "bin"
     };
     const char *base = FS_BaseGame();
 
@@ -3940,6 +3940,8 @@ static bool fs_mod_dir_is_reserved(const char *name)
     if (Q_stricmp(base, "id1") && !Q_stricmp(name, "id1"))
         return true;
     if (Q_stricmp(base, "baseq2") && !Q_stricmp(name, "baseq2"))
+        return true;
+    if (Q_stricmp(base, "main") && !Q_stricmp(name, "main"))
         return true;
     return false;
 }

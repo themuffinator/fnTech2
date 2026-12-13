@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // snd_main.c -- common sound functions
 
 #include "sound.h"
+#include "common/game_profile.h"
 
 // =======================================================================
 // Internal sound data & structures
@@ -436,6 +437,23 @@ static sfx_t *S_RegisterSexedSound(int entnum, const char *base)
     else
         model = cl.baseclientinfo.model_name;
 
+    if (Com_GameIsKingpin()) {
+        const char *kp_dir = (model && (strstr(model, "female") || strstr(model, "bitch") || strstr(model, "whore")))
+                                 ? "sound/actors/player/female/"
+                                 : "sound/actors/player/male/";
+        if (Q_concat(buffer, MAX_QPATH, kp_dir, base + 1) >= MAX_QPATH)
+            return NULL;
+        sfx = S_FindName(buffer, FS_NormalizePath(buffer));
+        if (sfx && !sfx->truename && !s_registering && !S_LoadSound(sfx) && strcmp(kp_dir, "sound/actors/player/male/")) {
+            if (Q_concat(buffer, MAX_QPATH, "sound/actors/player/male/", base + 1) < MAX_QPATH) {
+                FS_NormalizePath(buffer);
+                sfx->error = Q_ERR_SUCCESS;
+                sfx->truename = S_CopyString(buffer);
+            }
+        }
+        return sfx;
+    }
+
     // if we can't figure it out, they're male
     if (!*model)
         model = "male";
@@ -652,6 +670,7 @@ void S_IssuePlaysound(playsound_t *ps)
     else
         ch->dist_mult = ps->attenuation * 0.0005f;
     ch->master_vol = ps->volume;
+    ch->pitch = (ps->pitch > 0.05f && ps->pitch <= 4.0f) ? ps->pitch : 1.0f;
     ch->entnum = ps->entnum;
     ch->entchannel = ps->entchannel;
     ch->sfx = ps->sfx;
@@ -679,7 +698,7 @@ if pos is NULL, the sound will be dynamically sourced from the entity
 Entchannel 0 will never override a playing sound
 ====================
 */
-void S_StartSound(const vec3_t origin, int entnum, int entchannel, qhandle_t hSfx, float vol, float attenuation, float timeofs)
+void S_StartSoundPitch(const vec3_t origin, int entnum, int entchannel, qhandle_t hSfx, float vol, float attenuation, float timeofs, float pitch)
 {
     sfxcache_t  *sc;
     playsound_t *ps, *sort;
@@ -719,6 +738,7 @@ void S_StartSound(const vec3_t origin, int entnum, int entchannel, qhandle_t hSf
     ps->entchannel = entchannel;
     ps->attenuation = attenuation;
     ps->volume = vol;
+    ps->pitch = (pitch > 0.05f && pitch <= 4.0f) ? pitch : 1.0f;
     ps->sfx = sfx;
     ps->begin = s_api->get_begin_ofs(timeofs);
 
@@ -728,6 +748,11 @@ void S_StartSound(const vec3_t origin, int entnum, int entchannel, qhandle_t hSf
             break;
 
     List_Append(&sort->entry, &ps->entry);
+}
+
+void S_StartSound(const vec3_t origin, int entnum, int entchannel, qhandle_t hSfx, float vol, float attenuation, float timeofs)
+{
+    S_StartSoundPitch(origin, entnum, entchannel, hSfx, vol, attenuation, timeofs, 1.0f);
 }
 
 void S_ParseStartSound(void)

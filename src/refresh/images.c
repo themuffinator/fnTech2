@@ -319,12 +319,34 @@ static int load_pcx(const byte *rawdata, size_t rawlen,
             if (SZ_Remaining(&s) < PCX_PALETTE_SIZE)
                 Com_WPrintf("PCX file %s possibly corrupted\n", image->name);
 
-            if (image->type == IT_SKIN)
+            bool use_own_palette = Com_GameIsKingpin() &&
+                                   rawlen >= PCX_PALETTE_SIZE + 1 &&
+                                   rawdata[rawlen - PCX_PALETTE_SIZE - 1] == 0x0C;
+
+            if (image->type == IT_SKIN && !use_own_palette)
                 IMG_FloodFill(pixels, w, h);
 
             *pic = IMG_AllocPixels(w * h * 4);
 
-            image->flags |= IMG_Unpack8((uint32_t *)*pic, pixels, w, h);
+            if (use_own_palette) {
+                const byte *pcx_pal = rawdata + rawlen - PCX_PALETTE_SIZE;
+                uint32_t *dst = (uint32_t *)*pic;
+                bool alpha_key = (image->type == IT_PIC || image->type == IT_SPRITE);
+                bool has_alpha = false;
+                for (int i = 0; i < w * h; i++) {
+                    byte p = pixels[i];
+                    if (alpha_key && p == 255) {
+                        has_alpha = true;
+                        dst[i] = COLOR_RGBA(0, 0, 0, 0).u32;
+                    } else {
+                        const byte *c = pcx_pal + p * 3;
+                        dst[i] = COLOR_RGB(c[0], c[1], c[2]).u32;
+                    }
+                }
+                image->flags |= IF_PALETTED | (has_alpha ? IF_TRANSPARENT : IF_OPAQUE);
+            } else {
+                image->flags |= IMG_Unpack8((uint32_t *)*pic, pixels, w, h);
+            }
 
             IMG_FreePixels(pixels);
         } else {
@@ -1906,15 +1928,28 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
     int             i, ret;
 
     // search through all the 32-bit formats
+    bool tried_tga = (orig == IM_TGA);
     for (i = 0; i < img_total; i++) {
         fmt = img_search[i];
         if (fmt == orig)
             continue;   // don't retry twice
+        if (fmt == IM_TGA)
+            tried_tga = true;
 
         ret = try_replace_ext(fmt, image, pic);
         if (ret != Q_ERR(ENOENT))
             return ret; // found something
     }
+
+#if USE_TGA
+    // Kingpin assets ship primarily as .tga; always fall back to .tga even if
+    // r_textureformats was customized to omit it.
+    if (!tried_tga && Com_GameIsKingpin()) {
+        ret = try_replace_ext(IM_TGA, image, pic);
+        if (ret != Q_ERR(ENOENT))
+            return ret;
+    }
+#endif
 
     // fall back to 8-bit formats
     fmt = (image->type == IT_WALL) ? IM_WAL : IM_PCX;

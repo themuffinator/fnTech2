@@ -81,6 +81,15 @@ remain authoritative.
   protocol reference specifications for fnTech2's SKM1+SKP skeletal baker
   (`inc/format/skm.h`, `src/common/skm.c`), Paintball 2 `hr4/` texture scaling,
   Protocol 34 print/temp-entity extensions, and client HUD layout.
+- [KMKingpin](https://github.com/hypov8/KMKingpin) (by hypov8 and
+  contributors, GPL-2.0-or-later) and Xatrix Entertainment's published Kingpin
+  v1.21 game mod SDK: used as reference specifications for fnTech2's clean-room
+  MDX (`IDPX` v4) multi-subobject model baker (`inc/format/mdx.h`,
+  `src/common/mdx.c`), frozen Kingpin Retail & 1999 Demo ABI layouts
+  (`inc/shared/kingpin_game.h`), isolated server game proxy
+  (`src/server/kingpin_proxy/`), Protocol `31`/`32` wire & `.dm2` demo codec
+  (`inc/common/kingpin_proto.h`, `src/common/kingpin_proto.c`), and Kingpin
+  client/HUD/audio/effects subsystem (`src/client/kingpin_client.{h,c}`).
 
 ## Third-party libraries and components
 

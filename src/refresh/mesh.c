@@ -715,12 +715,16 @@ static void draw_shadow(const uint16_t *indices, int num_indices)
         GL_RotationMatrix(gls.u_block.m_model);
 }
 
-static const image_t *skin_for_mesh(image_t **skins, int num_skins)
+static const image_t *skin_for_mesh(image_t **skins, int num_skins, int mesh_index)
 {
     const entity_t *ent = glr.ent;
 
     if (ent->flags & RF_SHELL_MASK)
         return R_SHELLTEXTURE;
+
+    if (mesh_index >= 0 && mesh_index < ENTITY_MAX_SUBOBJ_SKINS &&
+        ent->subobj_skins[mesh_index])
+        return IMG_ForHandle(ent->subobj_skins[mesh_index]);
 
     if (ent->skin)
         return IMG_ForHandle(ent->skin);
@@ -758,7 +762,7 @@ static void bind_alias_arrays(const maliasmesh_t *mesh)
 
 static void draw_alias_mesh(const uint16_t *indices, int num_indices,
                             const maliastc_t *tcoords, int num_verts,
-                            image_t **skins, int num_skins)
+                            image_t **skins, int num_skins, int mesh_index)
 {
     glStateBits_t state;
     const image_t *skin;
@@ -871,7 +875,7 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
             state |= GLS_WARP_ENABLE;
     }
 
-    skin = skin_for_mesh(skins, num_skins);
+    skin = skin_for_mesh(skins, num_skins, mesh_index);
     const bool use_script_glow_pass = m_script && m_script_glow && m_script->glow_wave.type != KMQ2_WAVE_NONE;
     GLuint glow_texnum = skin->texnum2;
     if (!glow_texnum && m_script_glow && !use_script_glow_pass)
@@ -1212,7 +1216,7 @@ static void draw_skeleton_mesh(const md5_model_t *model, const md5_mesh_t *mesh,
 
     draw_alias_mesh(mesh->indices, mesh->num_indices,
                     mesh->tcoords, mesh->num_verts,
-                    model->skins, model->num_skins);
+                    model->skins, model->num_skins, -1);
 }
 
 static void draw_alias_skeleton(const md5_model_t *model)
@@ -1492,7 +1496,11 @@ void GL_DrawAliasModel(const model_t *model)
     else
 #endif
     for (int i = 0; i < model->nummeshes; i++) {
+        if (i < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(i)))
+            continue;
         const maliasmesh_t *mesh = &model->meshes[i];
+        if (mesh->numindices < 3 || mesh->numverts <= 0)
+            continue;
         m_script = Kmq2Script_ForSkin(&mesh->script, ent->skinnum);
         m_script_glow = (m_script && ent->skinnum >= 0 && ent->skinnum < KMQ2_MAX_SCRIPT_SKINS)
             ? mesh->glow_skins[ent->skinnum] : NULL;
@@ -1500,7 +1508,7 @@ void GL_DrawAliasModel(const model_t *model)
             tessfunc(mesh);
             draw_alias_mesh(mesh->indices, mesh->numindices,
                             mesh->tcoords, mesh->numverts,
-                            mesh->skins, mesh->numskins);
+                            mesh->skins, mesh->numskins, i);
         }
         m_script = NULL;
         m_script_glow = NULL;

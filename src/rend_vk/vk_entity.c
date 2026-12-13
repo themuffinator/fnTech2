@@ -18,6 +18,7 @@ Copyright (C) 2026
 #include "common/jsmn.h"
 #include "renderer/view_setup.h"
 #include "format/md2.h"
+#include "format/mdx.h"
 #if USE_MD3
 #include "format/md3.h"
 #endif
@@ -829,7 +830,8 @@ static void VK_Entity_TransformPointInverseWithTransform(const vk_entity_transfo
                                                          const vec3_t world, vec3_t out);
 static void VK_Entity_TransformNormalWithTransform(const vk_entity_transform_t *transform,
                                                    const vec3_t local, vec3_t out);
-static qhandle_t VK_Entity_SelectMD2Skin(const entity_t *ent, const vk_md2_t *md2);
+static qhandle_t VK_Entity_SelectMD2Skin(const entity_t *ent, const vk_md2_t *md2,
+                                         int subobj_index);
 static qhandle_t VK_Entity_SelectMD5Skin(const entity_t *ent, const vk_md5_t *md5);
 static bool VK_Entity_AddBspModel(const entity_t *ent, const refdef_t *fd, const bsp_t *bsp,
                                   bool depth_hack, bool weapon_model);
@@ -5494,12 +5496,12 @@ static bool VK_Entity_GetBspTexinfoTexture(const bsp_t *bsp,
     }
 
     imageflags_t flags = IF_REPEAT;
-    if (texinfo->c.flags & SURF_TRANS_MASK) {
+    if (texinfo->draw_flags & SURF_TRANS_MASK) {
         flags |= IF_TRANSPARENT;
-    } else if (!(texinfo->c.flags & SURF_WARP)) {
+    } else if (!(texinfo->draw_flags & SURF_WARP)) {
         flags |= IF_OPAQUE;
     }
-    if (texinfo->c.flags & SURF_WARP) {
+    if (texinfo->draw_flags & SURF_WARP) {
         flags |= IF_TURBULENT;
     }
 
@@ -5549,7 +5551,8 @@ static bool VK_Entity_GetBspTexinfoTexture(const bsp_t *bsp,
         tex_h = mt->height;
     } else {
         char path[MAX_QPATH];
-        if (Q_concat(path, sizeof(path), "textures/", texinfo->name, ".wal") >= sizeof(path)) {
+        if (Q_concat(path, sizeof(path), "textures/", texinfo->name,
+                     Com_GameIsKingpin() ? ".tga" : ".wal") >= sizeof(path)) {
             return false;
         }
 
@@ -5667,7 +5670,7 @@ static bool VK_Entity_EnsureBspGpuGeometry(const bsp_t *bsp)
         }
         const mface_t *face = &bsp->faces[face_index];
         if (!face->texinfo || !face->firstsurfedge || face->numsurfedges < 3 ||
-            !face->plane || (face->texinfo->c.flags &
+            !face->plane || (face->texinfo->draw_flags &
                              (SURF_NODRAW | SURF_SKY))) {
             continue;
         }
@@ -5711,7 +5714,7 @@ static bool VK_Entity_EnsureBspGpuGeometry(const bsp_t *bsp)
             continue;
         }
 
-        const surfflags_t surf_flags = face->texinfo->c.flags;
+        const surfflags_t surf_flags = face->texinfo->draw_flags;
         if (surf_flags & (SURF_NODRAW | SURF_SKY)) {
             continue;
         }
@@ -6000,7 +6003,7 @@ static bool VK_Entity_AddGpuBspModel(const entity_t *ent, const refdef_t *fd,
             continue;
         }
 
-        const surfflags_t surf_flags = face->texinfo->c.flags;
+        const surfflags_t surf_flags = face->texinfo->draw_flags;
         if (surf_flags & (SURF_NODRAW | SURF_SKY)) {
             continue;
         }
@@ -6158,7 +6161,7 @@ static bool VK_Entity_AddBspModel(const entity_t *ent, const refdef_t *fd, const
             continue;
         }
 
-        surfflags_t surf_flags = face->texinfo->c.flags;
+        surfflags_t surf_flags = face->texinfo->draw_flags;
         if (surf_flags & (SURF_NODRAW | SURF_SKY)) {
             continue;
         }
@@ -6528,8 +6531,13 @@ static bool VK_Entity_AddParticles(const refdef_t *fd, const vec3_t view_axis[3]
     return true;
 }
 
-static qhandle_t VK_Entity_SelectMD2Skin(const entity_t *ent, const vk_md2_t *md2)
+static qhandle_t VK_Entity_SelectMD2Skin(const entity_t *ent, const vk_md2_t *md2,
+                                         int subobj_index)
 {
+    if (subobj_index >= 0 && subobj_index < ENTITY_MAX_SUBOBJ_SKINS &&
+        ent->subobj_skins[subobj_index]) {
+        return ent->subobj_skins[subobj_index];
+    }
     if (ent->flags & RF_CUSTOMSKIN) {
         return ent->skin;
     }
@@ -6578,7 +6586,7 @@ static bool VK_Entity_ShouldUseGpuAliasMesh(const entity_t *ent,
 
 static bool VK_Entity_AddGpuAliasMesh(const entity_t *ent, const refdef_t *fd,
                                       const vk_md2_t *md2, bool depth_hack,
-                                      bool weapon_model)
+                                      bool weapon_model, int subobj_index)
 {
     if (!md2 || !md2->gpu_ready || !md2->num_frames || !md2->num_vertices ||
         !md2->num_indices) {
@@ -6598,7 +6606,7 @@ static bool VK_Entity_AddGpuAliasMesh(const entity_t *ent, const refdef_t *fd,
 
     const bool shell = (ent->flags & RF_SHELL_MASK) != 0;
     const float shell_scale = shell ? VK_Entity_ShellScale(ent) : 0.0f;
-    const qhandle_t skin = VK_Entity_SelectMD2Skin(ent, md2);
+    const qhandle_t skin = VK_Entity_SelectMD2Skin(ent, md2, subobj_index);
     VkDescriptorSet set = shell ? vk_entity.white_set : VK_Entity_SetForImage(skin);
     if (!set) {
         return true;
@@ -6666,7 +6674,7 @@ static bool VK_Entity_AddGpuAliasMesh(const entity_t *ent, const refdef_t *fd,
 
 static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
                                    const vk_md2_t *md2, bool depth_hack,
-                                   bool weapon_model)
+                                   bool weapon_model, int subobj_index)
 {
     if (!md2 || !md2->positions || !md2->normals || !md2->uv || !md2->indices || !md2->num_frames) {
         return true;
@@ -6689,7 +6697,7 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
     }
 
     float shell_scale = shell ? VK_Entity_ShellScale(ent) : 0.0f;
-    qhandle_t skin = VK_Entity_SelectMD2Skin(ent, md2);
+    qhandle_t skin = VK_Entity_SelectMD2Skin(ent, md2, subobj_index);
     VkDescriptorSet set = shell ? vk_entity.white_set : VK_Entity_SetForImage(skin);
     if (!set) {
         return true;
@@ -7239,7 +7247,7 @@ static bool VK_Entity_EmitShadowBspModel(const entity_t *ent, const bsp_t *bsp,
             continue;
         }
 
-        surfflags_t surf_flags = face->texinfo ? face->texinfo->c.flags : 0;
+        surfflags_t surf_flags = face->texinfo ? face->texinfo->draw_flags : 0;
         if ((face->drawflags | surf_flags) & (SURF_NODRAW | SURF_SKY | SURF_TRANS_MASK)) {
             continue;
         }
@@ -7326,6 +7334,12 @@ bool VK_Entity_EmitShadowCaster(const entity_t *ent, const refdef_t *fd,
 #if USE_MD3
     if (model->type == VK_MODEL_MD3) {
         for (uint32_t m = 0; m < model->md3.num_meshes; m++) {
+            if (m < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(m))) {
+                continue;
+            }
+            if (model->md3.meshes[m].num_indices < 3) {
+                continue;
+            }
             if (!VK_Entity_EmitShadowAliasMesh(ent, fd, &model->md3.meshes[m],
                                                emit, userdata)) {
                 return false;
@@ -7589,6 +7603,9 @@ bool VK_Entity_ResolveGpuShadowCaster(const entity_t *ent, const refdef_t *fd,
         }
         uint32_t count = 0;
         for (uint32_t m = 0; m < model->md3.num_meshes; m++) {
+            if (m < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(m))) {
+                continue;
+            }
             const vk_md2_t *sub = &model->md3.meshes[m];
             if (sub->num_indices < 3) {
                 continue;
@@ -7789,6 +7806,12 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
 #if USE_MD3
     if (model->type == VK_MODEL_MD3) {
         for (uint32_t m = 0; m < model->md3.num_meshes; m++) {
+            if (m < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(m))) {
+                continue;
+            }
+            if (model->md3.meshes[m].num_indices < 3) {
+                continue;
+            }
             if (!VK_Entity_EmitShadowAliasMesh(ent, fd, &model->md3.meshes[m],
                                                VK_Entity_EmitPlanarShadowTri,
                                                &ctx)) {
@@ -8469,6 +8492,136 @@ fail:
     return false;
 #else
     SKM_FreeBaked(&baked);
+    return false;
+#endif
+}
+
+static bool VK_Entity_LoadMDX(vk_model_t *model, const byte *raw, size_t len)
+{
+    mdx_baked_t baked;
+    if (MDX_BakeFromBuffer(model->name, raw, len, &baked) < 0) {
+        return false;
+    }
+
+#if USE_MD3
+    const uint32_t num_frames = baked.num_frames;
+    const uint32_t num_meshes = baked.num_subobjects;
+    vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "MDX meshes");
+    vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
+        num_frames, sizeof(*model_bounds), "MDX bounds");
+    if (!meshes || !model_bounds) {
+        free(meshes);
+        free(model_bounds);
+        MDX_FreeBaked(&baked);
+        return false;
+    }
+
+    for (uint32_t f = 0; f < num_frames; f++) {
+        VectorCopy(baked.frames[f].mins, model_bounds[f].mins);
+        VectorCopy(baked.frames[f].maxs, model_bounds[f].maxs);
+    }
+
+    qhandle_t loaded_skins[MDX_MAX_SKINS] = { 0 };
+    for (uint32_t s = 0; s < baked.num_skins; s++) {
+        loaded_skins[s] = VK_UI_RegisterImage(baked.skin_names[s], IT_SKIN, IF_REPEAT);
+    }
+
+    for (uint32_t m = 0; m < num_meshes; m++) {
+        const mdx_baked_mesh_t *sm = &baked.meshes[m];
+        vk_md2_t *mesh = &meshes[m];
+        if (sm->num_tris == 0u || sm->num_verts == 0u) {
+            continue;
+        }
+
+        const uint32_t num_verts = sm->num_verts;
+        const uint32_t num_indices = sm->num_tris * 3u;
+        size_t frame_vertices = 0;
+        size_t vector_components = 0;
+        size_t uv_components = 0;
+
+        if (!VK_Entity_ArrayBytes(num_frames, num_verts, &frame_vertices, "MDX frame vertices") ||
+            !VK_Entity_ArrayBytes(frame_vertices, 3, &vector_components, "MDX vectors") ||
+            !VK_Entity_ArrayBytes(num_verts, 2, &uv_components, "MDX UVs") ||
+            num_verts > UINT16_MAX) {
+            goto fail;
+        }
+
+        mesh->positions = VK_Entity_CallocArray(vector_components, sizeof(float), "MDX positions");
+        mesh->normals = VK_Entity_CallocArray(vector_components, sizeof(float), "MDX normals");
+        mesh->frame_radii = VK_Entity_CallocArray(num_frames, sizeof(float), "MDX frame radii");
+        mesh->frame_bounds = VK_Entity_CallocArray(num_frames, sizeof(*mesh->frame_bounds), "MDX mesh bounds");
+        mesh->uv = VK_Entity_CallocArray(uv_components, sizeof(float), "MDX UVs");
+        mesh->indices = VK_Entity_CallocArray(num_indices, sizeof(uint16_t), "MDX indices");
+        mesh->skins = baked.num_skins
+            ? VK_Entity_CallocArray(baked.num_skins, sizeof(qhandle_t), "MDX skins")
+            : NULL;
+        if (!mesh->positions || !mesh->normals || !mesh->frame_radii ||
+            !mesh->frame_bounds || !mesh->uv || !mesh->indices ||
+            (baked.num_skins && !mesh->skins)) {
+            goto fail;
+        }
+
+        mesh->num_frames = num_frames;
+        mesh->num_vertices = num_verts;
+        mesh->num_indices = num_indices;
+        mesh->num_skins = baked.num_skins;
+
+        for (uint32_t s = 0; s < baked.num_skins; s++) {
+            mesh->skins[s] = loaded_skins[s];
+        }
+
+        for (uint32_t v = 0; v < num_verts; v++) {
+            mesh->uv[v * 2 + 0] = sm->tcoords[v][0];
+            mesh->uv[v * 2 + 1] = sm->tcoords[v][1];
+        }
+
+        memcpy(mesh->indices, sm->indices, (size_t)num_indices * sizeof(uint16_t));
+
+        for (uint32_t f = 0; f < num_frames; f++) {
+            const mdx_baked_frame_t *sf = &baked.frames[f];
+            vec3_t mins, maxs;
+            ClearBounds(mins, maxs);
+            size_t base = (size_t)f * (size_t)num_verts;
+            for (uint32_t v = 0; v < num_verts; v++) {
+                const dmdxtrivertx_t *sv = &sm->frame_verts[base + v];
+                float *dst_pos = &mesh->positions[(base + v) * 3u];
+                float *dst_nrm = &mesh->normals[(base + v) * 3u];
+                dst_pos[0] = (float)sv->v[0] * sf->scale[0] + sf->translate[0];
+                dst_pos[1] = (float)sv->v[1] * sf->scale[1] + sf->translate[1];
+                dst_pos[2] = (float)sv->v[2] * sf->scale[2] + sf->translate[2];
+                if (sv->lightnormalindex < NUMVERTEXNORMALS) {
+                    VectorCopy(bytedirs[sv->lightnormalindex], dst_nrm);
+                } else {
+                    dst_nrm[0] = 0.0f;
+                    dst_nrm[1] = 0.0f;
+                    dst_nrm[2] = 1.0f;
+                }
+                AddPointToBounds(dst_pos, mins, maxs);
+            }
+            mesh->frame_radii[f] = RadiusFromBounds(mins, maxs);
+            VectorCopy(mins, mesh->frame_bounds[f].mins);
+            VectorCopy(maxs, mesh->frame_bounds[f].maxs);
+        }
+    }
+
+    MDX_FreeBaked(&baked);
+    model->type = VK_MODEL_MD3;
+    model->md3.meshes = meshes;
+    model->md3.num_meshes = num_meshes;
+    model->md3.num_frames = num_frames;
+    model->md3.frame_bounds = model_bounds;
+    return true;
+
+fail:
+    for (uint32_t m = 0; m < num_meshes; m++) {
+        VK_Entity_FreeMd2Mesh(&meshes[m]);
+    }
+    free(meshes);
+    free(model_bounds);
+    MDX_FreeBaked(&baked);
+    return false;
+#else
+    MDX_FreeBaked(&baked);
     return false;
 #endif
 }
@@ -10620,6 +10773,8 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
             loaded = VK_Entity_LoadSP2(slot, raw, (size_t)filelen);
         } else if (ident == MD2_IDENT) {
             loaded = VK_Entity_LoadMD2(slot, raw, (size_t)filelen);
+        } else if (ident == MDX_IDENT) {
+            loaded = VK_Entity_LoadMDX(slot, raw, (size_t)filelen);
 #if USE_MD3
         } else if (ident == MD3_IDENT) {
             loaded = VK_Entity_LoadMD3(slot, raw, (size_t)filelen);
@@ -10655,6 +10810,9 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
 #if USE_MD3
     if (slot->type == VK_MODEL_MD3) {
         for (uint32_t m = 0; m < slot->md3.num_meshes; m++) {
+            if (slot->md3.meshes[m].num_indices < 3) {
+                continue;
+            }
             if (!VK_Entity_CreateMd2GpuResources(&slot->md3.meshes[m])) {
                 const char *error = Com_GetLastError();
                 Com_WPrintf("Vulkan entity: GPU MD3 residency unavailable for %s mesh %u "
@@ -10865,11 +11023,11 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
 #endif
             if (VK_Entity_ShouldUseGpuAliasMesh(ent, &model->md2)) {
                 if (!VK_Entity_AddGpuAliasMesh(ent, fd, &model->md2, depth_hack,
-                                               weapon_model)) {
+                                               weapon_model, 0)) {
                     return;
                 }
             } else if (!VK_Entity_AddAliasMesh(ent, fd, &model->md2, depth_hack,
-                                               weapon_model)) {
+                                               weapon_model, 0)) {
                 return;
             }
             if (!VK_Entity_AddPlanarShadow(ent, fd, model, active_cull_frustum)) {
@@ -10879,14 +11037,20 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
         } else if (model->type == VK_MODEL_MD3) {
             vk_entity.showtris_category = VK_DEBUG_SHOWTRIS_MESH;
             for (uint32_t m = 0; m < model->md3.num_meshes; m++) {
+                if (m < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(m))) {
+                    continue;
+                }
                 const vk_md2_t *mesh = &model->md3.meshes[m];
+                if (mesh->num_indices < 3) {
+                    continue;
+                }
                 if (VK_Entity_ShouldUseGpuAliasMesh(ent, mesh)) {
                     if (!VK_Entity_AddGpuAliasMesh(ent, fd, mesh, depth_hack,
-                                                   weapon_model)) {
+                                                   weapon_model, (int)m)) {
                         return;
                     }
                 } else if (!VK_Entity_AddAliasMesh(ent, fd, mesh, depth_hack,
-                                                   weapon_model)) {
+                                                   weapon_model, (int)m)) {
                     return;
                 }
             }

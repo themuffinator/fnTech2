@@ -86,7 +86,11 @@ typedef struct entity_s {
     int         id;
     int         owner_entity;
 
+#define ENTITY_MAX_SUBOBJ_SKINS 8
+
     qhandle_t   skin;           // NULL for inline skin
+    uint8_t     subobj_hide_mask; // bitmask of subobjects to skip (Kingpin MDX)
+    qhandle_t   subobj_skins[ENTITY_MAX_SUBOBJ_SKINS]; // optional per-subobject skin handles
     vec3_t      scale;
     float       bottom_z; // for shadows
 

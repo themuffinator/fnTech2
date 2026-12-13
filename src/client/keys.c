@@ -251,6 +251,13 @@ static const keyname_t keynames[] = {
     {"DPAD_LEFT", K_PAD0_DPAD_LEFT},
     {"DPAD_RIGHT", K_PAD0_DPAD_RIGHT},
 
+    // Kingpin: Life of Crime default.cfg arrow key aliases
+    {"U_ARROW", K_UPARROW},
+    {"D_ARROW", K_DOWNARROW},
+    {"L_ARROW", K_LEFTARROW},
+    {"R_ARROW", K_RIGHTARROW},
+    {"ESC", K_ESCAPE},
+
     {"SEMICOLON", ';'}, // because a raw semicolon separates commands
 
     {NULL, 0}

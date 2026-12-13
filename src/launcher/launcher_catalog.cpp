@@ -591,10 +591,12 @@ std::vector<std::string> FindMods(const Installation &installation,
         if (name.empty() || name[0] == '.' || lower == base || lower == "rerelease" ||
             lower == "docs" || lower == "manual" || lower == "redist" || lower == "_commonredist" ||
             lower == "saves" || lower == "save" || lower == "screenshots" || lower == "scrnshot" ||
-            lower == "demos" || lower == "configs" || lower == "logs" || lower == "cache") continue;
+            lower == "demos" || lower == "configs" || lower == "logs" || lower == "cache" ||
+            lower == "navdata") continue;
         // Avoid treating another profile's standalone base directory as a mod under non-baseq2 installs.
         if (base != "baseq2" && lower == "baseq2") continue;
         if (base != "id1" && lower == "id1") continue;
+        if (base != "main" && lower == "main") continue;
         bool hasContent = false;
         try {
             std::error_code error;

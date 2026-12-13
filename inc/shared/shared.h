@@ -1696,6 +1696,7 @@ typedef struct {
 extern const cs_remap_t     cs_remap_old;
 extern const cs_remap_t     cs_remap_rerelease;
 extern const cs_remap_t     cs_remap_q2pro_new;
+extern const cs_remap_t     cs_remap_kingpin;
 
 //==============================================
 

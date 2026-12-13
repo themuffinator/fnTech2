@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 //
 
 #include "client.h"
+#include "kingpin_client.h"
 #include "common/game_profile.h"
 #include "format/skm.h"
 
@@ -308,8 +309,12 @@ void CL_RegisterSounds(void)
     char    *s;
 
     S_BeginRegistration();
-    CL_RegisterTEntSounds();
-    cl.sfx_hit_marker = S_RegisterSound("weapons/marker.wav");
+    if (Com_GameIsKingpin()) {
+        CL_KP_RegisterTEntSounds();
+    } else {
+        CL_RegisterTEntSounds();
+        cl.sfx_hit_marker = S_RegisterSound("weapons/marker.wav");
+    }
     for (i = 1; i < cl.csr.max_sounds; i++) {
         s = cl.configstrings[cl.csr.sounds + i];
         if (!s[0])
@@ -411,7 +416,18 @@ void CL_SetSky(void)
     int         autorotate = 1;
     vec3_t      axis;
     char        skyname[MAX_QPATH];
-    const char  *raw_sky = cl.configstrings[CS_SKY];
+    const char  *raw_sky;
+
+    if (Com_GameIsKingpin()) {
+        raw_sky = cl.configstrings[KP_CS_SKY];
+        VectorClear(axis);
+        if (raw_sky && raw_sky[0]) {
+            R_SetSky(raw_sky, 0.0f, 1, axis);
+        }
+        return;
+    }
+
+    raw_sky = cl.configstrings[CS_SKY];
 
     if (cl.csr.extended)
         sscanf(cl.configstrings[CS_SKYROTATE], "%f %d", &rotate, &autorotate);
@@ -776,7 +792,9 @@ void CL_PrepRefresh(void)
 
     CL_LoadState(LOAD_MODELS);
 
-    CL_RegisterTEntModels();
+    if (!Com_GameIsKingpin()) {
+        CL_RegisterTEntModels();
+    }
 
     for (i = 2; i < cl.csr.max_models; i++) {
         name = cl.configstrings[cl.csr.models + i];
@@ -804,19 +822,23 @@ void CL_PrepRefresh(void)
     CL_Wheel_Precache();
 
     CL_LoadState(LOAD_CLIENTS);
-    for (i = 0; i < MAX_CLIENTS; i++) {
-        name = cl.configstrings[cl.csr.playerskins + i];
-        if (!name[0]) {
-            continue;
+    if (Com_GameIsKingpin()) {
+        CL_KP_PrepRefresh();
+    } else {
+        for (i = 0; i < MAX_CLIENTS; i++) {
+            name = cl.configstrings[cl.csr.playerskins + i];
+            if (!name[0]) {
+                continue;
+            }
+            CL_LoadClientinfo(&cl.clientinfo[i], name);
         }
-        CL_LoadClientinfo(&cl.clientinfo[i], name);
+
+        CL_LoadClientinfo(&cl.baseclientinfo,
+                          Com_GameIsPaintball2() ? "unnamed\\male/pb2b\\default" : "unnamed\\male/grunt\\default");
+
+        // set sky textures and speed
+        CL_SetSky();
     }
-
-    CL_LoadClientinfo(&cl.baseclientinfo,
-                      Com_GameIsPaintball2() ? "unnamed\\male/pb2b\\default" : "unnamed\\male/grunt\\default");
-
-    // set sky textures and speed
-    CL_SetSky();
 
     // load wheel data
     // az: doesn't make sense to access configstrings that don't exist
@@ -938,6 +960,21 @@ A configstring update has been parsed.
 */
 void CL_UpdateConfigstring(int index)
 {
+    if (Com_GameIsKingpin()) {
+        if (index == KP_CS_DENSITY || index == KP_CS_FOGVAL ||
+            index == KP_CS_DENSITY2 || index == KP_CS_FOGVAL2 ||
+            index == KP_CS_SKY ||
+            (index >= KP_CS_MODELSKINS && index < KP_CS_MODELSKINS + KP_MAX_MODELS) ||
+            (index >= KP_CS_LIGHTFLARES && index < KP_CS_LIGHTFLARES + KP_MAX_LIGHTFLARES) ||
+            (index >= KP_CS_JUNIORS && index < KP_CS_JUNIORS + KP_MAX_JUNIOR_STRINGS) ||
+            (index >= KP_CS_PLAYERSKINS && index < KP_CS_PLAYERSKINS + MAX_CLIENTS)) {
+            CL_KP_UpdateConfigstring(index);
+            if (cgame && cgame->ParseConfigString)
+                cgame->ParseConfigString(index, cl.configstrings[index]);
+            return;
+        }
+    }
+
     update_configstring(index);
 
     if (cgame && cgame->ParseConfigString)

@@ -40,6 +40,16 @@ replace, [`LICENSE`](LICENSE) or the licenses shipped with each dependency.
   source release (including Victor Luchits' GPL-2.0-or-later QFusion SKM1 format)
   as format and behavior references. No Paintball 2 game data, maps, models,
   textures, or game modules are redistributed.
+- **Kingpin: Life of Crime reference contracts**: `inc/format/mdx.h`,
+  `src/common/mdx.c`, `inc/shared/kingpin_game.h`, `inc/common/kingpin_proto.h`,
+  `src/common/kingpin_proto.c`, `src/server/kingpin_proxy/`, and
+  `src/client/kingpin_client.{h,c}` are implemented cleanly in fnTech2 under
+  `GPL-2.0-or-later` using the GPL-2.0-or-later
+  [KMKingpin](https://github.com/hypov8/KMKingpin) source port, Xatrix
+  Entertainment's published Kingpin v1.21 mod SDK, and lawful black-box
+  observation of the official 1999 Kingpin Demo as format, ABI, and wire
+  references. No retail or demo Kingpin game data, archives, or native DLLs are
+  redistributed.
 - **WORR renderer & client UX adaptation**: `src/rend_vk/` (Vulkan backend and
   GLSL shaders), shared `inc/renderer/` + `src/renderer/` front-end helpers,
   OpenGL parity updates in `src/refresh/`, and weapon/inventory wheel,

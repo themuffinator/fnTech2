@@ -1,0 +1,125 @@
+{
+  "record": "2026-12-13-kingpin-support",
+  "schema_version": 1,
+  "date": "2026-12-13",
+  "title": "Kingpin: Life of Crime standalone profile, clean-room IDPX v4 MDX baker, frozen Retail/Demo ABI proxy, Protocol 31/32 codec, OpenGL/Vulkan parity, and 1999 Demo verification",
+  "base_commit": "2f77c35a",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "toolchain": "MSVC 19.50.35724 (VS 18 Insiders)",
+    "opengl_device": "Intel(R) Iris(R) Xe Graphics",
+    "vulkan_device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "audio": "OpenAL Soft WASAPI",
+    "architectures_built": ["x86", "x86_64"]
+  },
+  "fixture_install": {
+    "edition": "Official 1999 Kingpin: Life of Crime Demo",
+    "base_game": "main",
+    "native_module": "main/gamex86.dll (Win32 x86, 630,784 bytes, 1999 Demo 48-slot ABI)",
+    "pak_bytes": 92969606,
+    "pak_file_count": 1347,
+    "maps": ["sr1", "sr2", "sr3", "bar_sr", "pawn_sr", "sewer", "bike"]
+  },
+  "automated_tests": {
+    "win32_meson_passed": 18,
+    "win32_meson_total": 18,
+    "win32_werror": true,
+    "win64_meson_passed": 18,
+    "win64_meson_total": 18,
+    "win64_werror": true,
+    "python_suites_all_passed": true
+  },
+  "live_probes": [
+    {
+      "name": "kingpin_win32_dedicated_7map_sweep",
+      "arch": "x86",
+      "profile": "kingpin",
+      "module": "main/gamex86.dll (1999 Demo)",
+      "maps": ["sr1", "sr2", "sr3", "bar_sr", "pawn_sr", "sewer", "bike"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "kingpin_win32_opengl_visual_and_mdx",
+      "arch": "x86",
+      "profile": "kingpin",
+      "renderer": "opengl",
+      "protocol": 31,
+      "maps": ["pawn_sr", "sr1", "sewer", "bar_sr", "sr2", "bike"],
+      "embedded_palette_pcx_verified": true,
+      "multipart_mdx_verified": true,
+      "hud_verified": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "kingpin_win32_vulkan_visual_parity",
+      "arch": "x86",
+      "profile": "kingpin",
+      "renderer": "vulkan",
+      "protocol": 31,
+      "maps": ["pawn_sr", "sr1", "sewer"],
+      "embedded_palette_pcx_verified": true,
+      "multipart_mdx_verified": true,
+      "gl_vk_parity_verified": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "kingpin_win32_base85_saveload_roundtrip",
+      "arch": "x86",
+      "profile": "kingpin",
+      "map": "sewer",
+      "save_files_bytes": {
+        "game.ssv": 1928,
+        "server.ssv": 648,
+        "sewer.sav": 492151,
+        "sewer.sv2": 10026
+      },
+      "cross_process_restored": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "kingpin_win32_proto31_demo_roundtrip",
+      "arch": "x86",
+      "profile": "kingpin",
+      "protocol": 31,
+      "map": "pawn_sr",
+      "demo_bytes": 6139,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "kingpin_win32_udp_proto31_mp",
+      "arch": "x86",
+      "profile": "kingpin",
+      "renderer": "opengl",
+      "protocol": 31,
+      "udp_port": 31510,
+      "map": "pawn_sr",
+      "spurious_downloads": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "kingpin_win32_launcher_discovery_and_card",
+      "arch": "x86",
+      "profile": "kingpin",
+      "screenshot_bytes": 77650,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "multi_profile_non_regression",
+      "profiles": ["q2", "q2-test", "q2re"],
+      "exit_code": 0,
+      "result": "pass"
+    }
+  ],
+  "open_limits": [
+    "Official retail Kingpin (v1.00-v1.21) and 1999 Demo ship 32-bit x86 main/gamex86.dll (requires win32-dev on Windows; x64 builds require a user-compiled 64-bit game module).",
+    "Full retail Kingpin v1.00-v1.21 campaign playthrough (all 6 episodes / retail gamex86.dll) and bidirectional UDP Protocol 31/32, .dm2, and .sav interoperability against retail kingpin.exe remain pending until exercised against a user-supplied full retail installation."
+  ]
+}

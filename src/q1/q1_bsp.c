@@ -1225,6 +1225,9 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             if ((q1_flags & Q1_TEX_SPECIAL) && !(out->c.flags & (SURF_SKY | SURF_WARP))) {
                 out->c.flags |= SURF_WARP;
             }
+#if USE_REF
+            out->draw_flags = out->c.flags;
+#endif
         }
     }
     Q1_BuildTexinfoAnimations(bsp, q1);

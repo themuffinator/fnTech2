@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "shared/shared.h"
 #include "cgame_classic.h"
+#include "kingpin_client.h"
 #include "client/client.h"
 
 #include "common/cvar.h"
@@ -70,7 +71,8 @@ static void CGC_Init(void)
 {
     /* We don't consider rerelease servers here and assume the appropriate
      * cgame is used in that case */
-    csr = cgix.IsExtendedServer() ? &cs_remap_q2pro_new : &cs_remap_old;
+    csr = Com_GameIsKingpin() ? &cs_remap_kingpin
+          : (cgix.IsExtendedServer() ? &cs_remap_q2pro_new : &cs_remap_old);
     max_stats = cgix.GetMaxStats();
 
     scr_centertime = cgi.cvar("scr_centertime", "2.5", 0);
@@ -981,6 +983,11 @@ static void draw_stats(vrect_t hud_vrect, int32_t playernum, const player_state_
     if (ps->stats[STAT_LAYOUTS] & LAYOUTS_HIDE_HUD)
         return;
 
+    if (Com_GameIsKingpin()) {
+        CL_KP_DrawHUD(hud_vrect, playernum, ps);
+        return;
+    }
+
     if (Com_GameIsPaintball2() && (!cl_hudstyle || cl_hudstyle->integer != 0)) {
         HUD_DrawPaintball2(hud_vrect, ps);
         return;
@@ -999,6 +1006,11 @@ static void SCR_DrawLayout(vrect_t hud_vrect, const cg_server_data_t *data, int3
 
     if (!(ps->stats[STAT_LAYOUTS] & LAYOUTS_LAYOUT))
         return;
+
+    if (Com_GameIsKingpin()) {
+        CL_KP_DrawLayout(hud_vrect, data, playernum, ps);
+        return;
+    }
 
 //draw:
     SCR_ExecuteLayoutString(hud_vrect, data->layout, playernum, ps);
@@ -1116,6 +1128,11 @@ static void CGC_DrawHUD (int32_t isplit, const cg_server_data_t *data, vrect_t h
 
 static void CGC_TouchPics(void)
 {
+    if (Com_GameIsKingpin()) {
+        CL_KP_TouchPics();
+        return;
+    }
+
     if (Com_GameIsPaintball2()) {
         for (int j = 0; j < STAT_PICS; j++)
             cgi.Draw_RegisterPic(sb_nums[1][j]);

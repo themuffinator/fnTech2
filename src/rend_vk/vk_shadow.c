@@ -3159,7 +3159,7 @@ static const vk_shadow_face_bounds_t *VK_Shadow_WorldFaceBounds(const bsp_t *bsp
     for (int i = 0; i < bsp->numfaces; i++) {
         const mface_t *face = &bsp->faces[i];
         ClearBounds(bounds[i].mins, bounds[i].maxs);
-        if (face->texinfo && (face->texinfo->c.flags & SURF_ALPHATEST)) {
+        if (face->texinfo && (face->texinfo->draw_flags & SURF_ALPHATEST)) {
             bounds[i].alpha_test = VK_World_GetFaceShadowMaterial(
                 face, &bounds[i].alpha_descriptor_set,
                 bounds[i].alpha_inv_size);
@@ -3779,7 +3779,7 @@ static bool VK_Shadow_EmitCasterRange(const shadow_view_desc_t *view,
                                 continue;
                             }
                             surfflags_t sf =
-                                face->texinfo ? face->texinfo->c.flags : 0;
+                                face->texinfo ? face->texinfo->draw_flags : 0;
                             if ((face->drawflags | sf) &
                                 (SURF_NODRAW | SURF_SKY | SURF_TRANS_MASK)) {
                                 continue;

@@ -61,6 +61,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | `aqtion` | `aq2`, `action`, `actionquake2` | `action` | Steam App `1978800` / local | Q2PRO `36`, R1Q2 `35`, Vanilla `34`, `26`–`34` demos | Classic `GetGameAPI` v3 (`gamex86_64`/`gamex64`/`gamex86` in `action/` or `action/<platform>/`, x64/x86) |
 | `dday` | `dday-normandy`, `ddaynormandy`, `normandy` | `dday` | Explicit (`-1`) / local | Q2PRO `36`, R1Q2 `35`, Vanilla `34`, `26`–`34` demos | Classic `GetGameAPI` v3 (`gamex86_64`/`gamex86` + `.real` fallback in `dday/` or `dday/<platform>/`, x64/x86) |
 | `paintball2` | `pb2`, `pball`, `dpball` | `pball` | Explicit (`-1`) / local | Vanilla `34` (PB2 extensions), Q2PRO `36`, `26`–`34` demos | Classic `GetGameAPI` v3 (`pball/gamex86.dll` + `dp_botlib.dll`, Windows x86) |
+| `kingpin` | `kp`, `kpin`, `kingpin-life-of-crime` | `main` | Steam App `38430` / GOG / Interplay / local | Kingpin Protocol `31`/`32` (default UDP `31510`, `.dm2` demos) | Kingpin `GetGameAPI` v3 (`main/gamex86.dll`, Retail 49-import & 1999 Demo 48-import auto-detected, Windows x86) |
 
 ### Selection, launcher, and immutability
 
@@ -95,7 +96,7 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
 
 [`src/common/files.c`](../../src/common/files.c) mounts `.pak`, `.pkz`, and
 `.kpf` archives under the active profile's `FS_BaseGame()` directory (`id1`,
-`baseq2`, `action`, `dday`, or `pball`, exposing `FS_ServerGameDir()` for
+`baseq2`, `action`, `dday`, `pball`, or `main`, exposing `FS_ServerGameDir()` for
 server info and downloads) using
 natural sorting (`src/common/natsort.c`, matching Rerelease precedence) and
 embeds `fntech2.menu` (with a `q2repro.menu` compatibility alias). `FS_FindBaseDir`
@@ -144,6 +145,26 @@ without overwriting it with the Windows `Saved Games` rerelease path.
   dimension helpers shared across OpenGL (`src/refresh/models.c`,
   `src/refresh/images.c`) and Vulkan (`src/rend_vk/vk_entity.c`,
   `src/rend_vk/vk_ui.c`).
+- [`inc/format/mdx.h`](../../inc/format/mdx.h),
+  [`src/common/mdx.c`](../../src/common/mdx.c),
+  [`inc/shared/kingpin_game.h`](../../inc/shared/kingpin_game.h),
+  [`inc/common/kingpin_proto.h`](../../inc/common/kingpin_proto.h),
+  [`src/common/kingpin_proto.c`](../../src/common/kingpin_proto.c),
+  [`src/server/kingpin_proxy/`](../../src/server/kingpin_proxy/kingpin_proxy.c),
+  and [`src/client/kingpin_client.c`](../../src/client/kingpin_client.c)
+  implement the isolated **Kingpin: Life of Crime** (`kingpin`) runtime:
+  bounds-checked `IDPX` v4 multi-subobject MDX baker + per-subobject skin and
+  hide-mask rendering across OpenGL and Vulkan (with embedded-palette `.pcx`
+  and `.tga` wall/HUD/actor textures and conflict-free `SURF_ALPHA` →
+  `SURF_ALPHATEST` `draw_flags`), frozen Retail & 1999 Demo ABI proxy with
+  automatic runtime ABI detection (`StopRender`/`GetNumJuniors`, Demo
+  `MAX_SOUNDS=256` `+128` configstring normalization, Demo `TE_*` boundary
+  normalization, `longjmp`-safe scoped `basedir` CWD guard with `"."` shadow
+  `basedir`, `Kingpin_Pmove`, `SV_SkinIndex`, `MDX_GetObjectBounds`, Base85
+  savegame bridging), upstream-clean Protocol `31`/`32` wire & `.dm2` demo
+  codec (`3104` configstrings, UDP `31510`), OpenAL `voice_pitch` + Kingpin
+  sexed sounds, world fog, lightflares, directional `CS_JUNIORS`, and the
+  Kingpin HUD/layout renderer.
 - [`inc/q1/`](../../inc/q1/q1_defs.h) and [`src/q1/`](../../src/q1/q1_progs.c)
   implement the self-contained Quake 1 (`q1`) runtime when the `q1` startup
   profile is selected: WAD2/`palette.lmp`/`QPIC`/`CONCHARS` decoding

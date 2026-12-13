@@ -372,6 +372,47 @@ static void MapDB_PopulatePaintball2Fallback(void)
 	                                     default_maps, q_countof(default_maps), "map pb2dm1");
 }
 
+static void MapDB_PopulateKingpinFallback(void)
+{
+	static const classic_mapdb_entry_t default_maps[] = {
+		{ "sr1",       "Skidrow (Street)",         1 },
+		{ "bar_sr",    "Skidrow (Bar)",            2 },
+		{ "pawn_sr",   "Skidrow (Pawn-O-Matic)",   3 },
+		{ "sr2",       "Skidrow (Back Alleys)",    4 },
+		{ "sewer",     "Skidrow (Sewers)",         5 },
+		{ "sr3",       "Skidrow (Warehouse)",      6 },
+		{ "bike",      "Skidrow (Motorcycle)",     7 },
+		{ "pv_h",      "Poisonville (Hub)",        8 },
+		{ "sy_h",      "Shipyard",                 9 },
+		{ "steeltown", "Steeltown",               10 },
+		{ "rc1",       "Radio City",              11 },
+		{ "kpdm1",     "Turf War",                12 },
+	};
+	MapDB_PopulateStandaloneMapsFallback("main", "Kingpin: Life of Crime", "KP",
+	                                     default_maps, q_countof(default_maps), "map sr1");
+	for (size_t i = 0; i < mapdb.num_maps; i++) {
+		mapdb_map_t *m = &mapdb.maps[i];
+		for (size_t j = 0; j < q_countof(default_maps); j++) {
+			if (!Q_stricmp(m->bsp, default_maps[j].bsp)) {
+				Q_strlcpy(m->title, default_maps[j].title, sizeof(m->title));
+				break;
+			}
+		}
+		bool dm_only = !Q_strncasecmp(m->bsp, "kpdm", 4) || !Q_strncasecmp(m->bsp, "team_", 5);
+		m->sp = !dm_only;
+		m->dm = true;
+		m->tdm = true;
+		m->ctf = false;
+	}
+	if (mapdb.num_episodes > 0) {
+		mapdb.episodes[0].needsSkillSelect = true;
+		if (FS_FileExists("maps/sr1.bsp")) {
+			Q_strlcpy(mapdb.episodes[0].command, "maxclients 1 ; deathmatch 0 ; map sr1",
+			          sizeof(mapdb.episodes[0].command));
+		}
+	}
+}
+
 static void MapDB_PopulateQ1Fallback(void)
 {
 	static const classic_mapdb_entry_t default_maps[] = {
@@ -405,6 +446,10 @@ static void MapDB_PopulateClassicFallback(void)
 	}
 	if (profile_id == FNTECH2_PROFILE_PAINTBALL2 || (fs_game && !Q_stricmp(fs_game->string, "pball"))) {
 		MapDB_PopulatePaintball2Fallback();
+		return;
+	}
+	if (profile_id == FNTECH2_PROFILE_KINGPIN) {
+		MapDB_PopulateKingpinFallback();
 		return;
 	}
 	if (profile_id == FNTECH2_PROFILE_Q1 || profile_id == FNTECH2_PROFILE_Q1RE) {

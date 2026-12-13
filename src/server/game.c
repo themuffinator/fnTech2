@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "game3_proxy/game3_proxy.h"
 #include "kmq2_proxy/kmq2_proxy.h"
 #include "q2test_proxy/q2test_proxy.h"
+#include "kingpin_proxy/kingpin_proxy.h"
 #include "common/loc.h"
 #include "common/gamedll.h"
 #include "common/game_profile.h"
@@ -143,14 +144,19 @@ static void PF_Unicast(edict_t *ent, bool reliable, uint32_t dupe_key)
         flags |= MSG_RELIABLE;
     }
 
-    if (cmd == svc_layout || (cmd == svc_configstring && RL16(&msg_write.data[1]) == CS_STATUSBAR)) {
+    if (Com_GameIsKingpin()) {
+        if (cmd == KP_SVC_LAYOUT ||
+            (cmd == KP_SVC_CONFIGSTRING && msg_write.cursize >= 3 && RL16(&msg_write.data[1]) == KP_CS_STATUSBAR)) {
+            flags |= MSG_COMPRESS_AUTO;
+        }
+    } else if (cmd == svc_layout || (cmd == svc_configstring && RL16(&msg_write.data[1]) == CS_STATUSBAR)) {
         flags |= MSG_COMPRESS_AUTO;
     }
 
     SV_ClientAddMessage(client, flags);
 
     // fix anti-kicking exploit for broken mods
-    if (cmd == svc_disconnect) {
+    if (cmd == (Com_GameIsKingpin() ? KP_SVC_DISCONNECT : svc_disconnect)) {
         client->drop_hack = true;
         goto clear;
     }
@@ -188,7 +194,11 @@ void PF_Broadcast_Print(int level, const char *msg)
     message.print.level = level;
     message.print.string.str = string;
     message.print.string.len = len;
-    q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &message);
+    if (Com_GameIsKingpin()) {
+        KP_SV_WriteSvcMessage(NULL, &message);
+    } else {
+        q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &message);
+    }
 
     // echo to console
     if (COM_DEDICATED) {
@@ -267,7 +277,11 @@ static void PF_Client_Print(edict_t *ent, int level, const char *msg)
                            || client->protocol == PROTOCOL_VERSION_KEX;
     message.print.level = supports_no_notify ? level : base_level;
     message.print.string = q2proto_make_string(msg);
-    q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+    if (Com_GameIsKingpin()) {
+        KP_SV_WriteSvcMessage(client, &message);
+    } else {
+        q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+    }
 
     if (base_level >= client->messagelevel) {
         SV_ClientAddMessage(client, MSG_RELIABLE);
@@ -311,7 +325,11 @@ static void PF_Center_Print(edict_t *ent, const char *msg)
 
     q2proto_svc_message_t message = {.type = Q2P_SVC_CENTERPRINT, .centerprint = {{0}}};
     message.centerprint.message = q2proto_make_string(msg);
-    q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+    if (Com_GameIsKingpin()) {
+        KP_SV_WriteSvcMessage(client, &message);
+    } else {
+        q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+    }
 
     PF_Unicast(ent, true, 0);
 }
@@ -419,7 +437,11 @@ static void PF_configstring(int index, const char *val)
     message.configstring.index = index;
     message.configstring.value.str = val;
     message.configstring.value.len = len;
-    q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &message);
+    if (Com_GameIsKingpin()) {
+        KP_SV_WriteSvcMessage(NULL, &message);
+    } else {
+        q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &message);
+    }
 
     FOR_EACH_CLIENT(client) {
         if (client->state < cs_primed) {
@@ -581,7 +603,11 @@ static void SV_StartSound(const vec3_t origin, edict_t *edict,
     q2proto_svc_message_t sound_msg = {.type = Q2P_SVC_SOUND, .sound = {0}};
     q2proto_sound_encode_message(&snd, &sound_msg.sound);
 
-    q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &sound_msg);
+    if (Com_GameIsKingpin()) {
+        KP_SV_WriteSvcMessage(NULL, &sound_msg);
+    } else {
+        q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &sound_msg);
+    }
 
     // if the sound doesn't attenuate, send it to everyone
     // (global radio chatter, voiceovers, etc)
@@ -722,7 +748,11 @@ static void PF_LocalSound(edict_t *target, const vec3_t origin,
     q2proto_svc_message_t message = {.type = Q2P_SVC_SOUND, .sound = {0}};
     q2proto_sound_encode_message(&snd, &message.sound);
 
-    q2proto_server_write(&client->q2proto_ctx, Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &message);
+    if (Com_GameIsKingpin()) {
+        KP_SV_WriteSvcMessage(client, &message);
+    } else {
+        q2proto_server_write(&client->q2proto_ctx, Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &message);
+    }
 
     PF_Unicast(target, !!(channel & CHAN_RELIABLE), dupe_key);
 }
@@ -1165,9 +1195,23 @@ void SV_InitGameProgs(void)
          profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL);
     bool use_q2test_abi = profile &&
         profile->module_abi == FNTECH2_MODULE_ABI_Q2TEST;
+    bool use_kingpin_abi = profile &&
+        profile->module_abi == FNTECH2_MODULE_ABI_KINGPIN;
     bool use_rerelease_abi = !profile || profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE;
 
-    if (use_kmq2_abi) {
+    if (use_kingpin_abi) {
+        int kp_apiversion = 0;
+        ge = GetKingpinProxy(&import, entry, &kp_apiversion);
+        Com_DPrintf("Kingpin game API version: %d (profile %s)\n", kp_apiversion, profile->key);
+        if (!ge) {
+            Com_Error(ERR_DROP,
+                      "Active profile '%s' expects Kingpin Game API %d, but loaded module exported API %d",
+                      profile->key, KP_GAME_API_VERSION, kp_apiversion);
+        }
+        Com_DPrintf("... using kingpin proxy game\n");
+        svs.game_api = Q2PROTO_GAME_VANILLA;
+        Cvar_SetInteger(g_features, GMF_ENHANCED_SAVEGAMES, FROM_CODE);
+    } else if (use_kmq2_abi) {
         int kmq2_apiversion = 0;
         bool is_tfol = (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL);
         ge = GetKmq2Proxy(&import, entry, is_tfol, &kmq2_apiversion);
@@ -1238,7 +1282,9 @@ void SV_InitGameProgs(void)
     // initialize
     /* Note: Those functions may already call configstring(). They also decide the features...
      * So start with an extended csr, and possible choose a smaller one later. */
-    if (svs.game_api == Q2PROTO_GAME_RERELEASE)
+    if (use_kingpin_abi)
+        svs.csr = cs_remap_kingpin;
+    else if (svs.game_api == Q2PROTO_GAME_RERELEASE)
         svs.csr = cs_remap_rerelease;
     else
         svs.csr = cs_remap_q2pro_new;
@@ -1255,7 +1301,9 @@ void SV_InitGameProgs(void)
         g_classic_save = NULL;
     }
 
-    if (svs.game_api == Q2PROTO_GAME_VANILLA) {
+    if (use_kingpin_abi) {
+        svs.csr = cs_remap_kingpin;
+    } else if (svs.game_api == Q2PROTO_GAME_VANILLA) {
         if ((g_features->integer & GMF_PROTOCOL_EXTENSIONS) != 0)
             svs.game_api = Q2PROTO_GAME_Q2PRO_EXTENDED;
         else

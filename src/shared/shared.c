@@ -1552,3 +1552,36 @@ const cs_remap_t cs_remap_q2pro_new = {
 
     .configstring_size = CS_MAX_STRING_LENGTH_OLD
 };
+
+const cs_remap_t cs_remap_kingpin = {
+    .extended    = false,
+
+    .max_edicts  = 2048,
+    .max_models  = 256,
+    .max_sounds  = 384,
+    .max_images  = 256,
+    .max_shadowlights = 0,
+    .max_wheelitems = 0,
+
+    .airaccel    = 29,
+    .maxclients  = 30,
+    .mapchecksum = 31,
+
+    .models      = 32,
+    .sounds      = 288,
+    .images      = 672,
+    .lights      = 1184,
+    .shadowlights = (uint16_t)-1,
+    .items       = 1440,
+    .playerskins = 1696,
+    .general     = 2592,
+    .wheelweapons = (uint16_t)-1,
+    .wheelammo   = (uint16_t)-1,
+    .wheelpowerups = (uint16_t)-1,
+    .cdloopcount = (uint16_t)-1,
+    .gamestyle   = (uint16_t)-1,
+
+    .end         = 3104,
+
+    .configstring_size = CS_MAX_STRING_LENGTH_OLD
+};

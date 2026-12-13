@@ -170,10 +170,10 @@ bool WriteZipFile(const stdfs::path &path, const std::vector<std::pair<std::stri
 
 int test_catalog_and_titles()
 {
-    CHECK(Com_GameProfileCount() == 11);
-    CHECK(Com_GameManagerProfileCount() == 11);
-    CHECK(Com_GameManagerTitleCount() == 9);
-    CHECK(Com_GameProfileByIndex(11) == nullptr);
+    CHECK(Com_GameProfileCount() == 12);
+    CHECK(Com_GameManagerProfileCount() == 12);
+    CHECK(Com_GameManagerTitleCount() == 10);
+    CHECK(Com_GameProfileByIndex(12) == nullptr);
     CHECK(Com_GameProfileById(FNTECH2_PROFILE_INVALID) == nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1_RERELEASE) != nullptr);
@@ -181,6 +181,7 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_AQTION) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_DDAY) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_PAINTBALL2) != nullptr);
+    CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_KINGPIN) != nullptr);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1_RERELEASE) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2) == 3);
@@ -190,6 +191,7 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_AQTION) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_DDAY) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_PAINTBALL2) == 1);
+    CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_KINGPIN) == 1);
 
     const fntech2_game_profile_t *q1 = Com_FindGameProfile("q1");
     CHECK(q1 != nullptr && q1->id == FNTECH2_PROFILE_Q1);
@@ -280,6 +282,19 @@ int test_catalog_and_titles()
     CHECK(Com_FindGameProfile("pball") == pb2);
     CHECK(Com_FindGameProfile("DPBall") == pb2);
 
+    const fntech2_game_profile_t *kp = Com_FindGameProfile("kingpin");
+    CHECK(kp != nullptr && kp->id == FNTECH2_PROFILE_KINGPIN);
+    CHECK(kp->module_abi == FNTECH2_MODULE_ABI_KINGPIN);
+    CHECK(std::strcmp(kp->base_game, "main") == 0);
+    CHECK(std::strcmp(kp->steam_app_id, "38430") == 0);
+    CHECK(std::strcmp(kp->steam_install_dir, "Kingpin") == 0);
+    CHECK(kp->discovery_mode == FNTECH2_DISCOVERY_STEAM_APP);
+    CHECK(std::strcmp(kp->retail_win_module, "gamex86.dll") == 0);
+    CHECK(Com_FindGameProfile("kp") == kp);
+    CHECK(Com_FindGameProfile("kpin") == kp);
+    CHECK(Com_FindGameProfile("kingpin-life-of-crime") == kp);
+    CHECK(Com_GameManagerCanActivate(kp));
+
     CHECK(Com_FindGameProfile(nullptr) == nullptr);
     CHECK(Com_FindGameProfile("") == nullptr);
     CHECK(Com_FindGameProfile("q3") == nullptr);
@@ -298,6 +313,7 @@ int test_module_and_archive_policies()
     const fntech2_game_profile_t *aqtion = Com_FindGameProfile("aqtion");
     const fntech2_game_profile_t *dday = Com_FindGameProfile("dday");
     const fntech2_game_profile_t *pb2 = Com_FindGameProfile("paintball2");
+    const fntech2_game_profile_t *kp = Com_FindGameProfile("kingpin");
 
     // Native module naming strictly per profile & host architecture
     CHECK(Com_GameManagerNativeModuleFilename(q2, "x86", ".dll", 0, name, sizeof(name)));
@@ -378,6 +394,17 @@ int test_module_and_archive_policies()
     CHECK(std::strcmp(name, "gamex86_64.dll") == 0);
     CHECK(Com_GameManagerSupportsRetailNativeModule(pb2, "x86", ".dll"));
     CHECK(!Com_GameManagerSupportsRetailNativeModule(pb2, "x86_64", ".dll"));
+
+    CHECK(Com_GameManagerNativeModuleFilename(kp, "x86", ".dll", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "gamex86.dll") == 0);
+    CHECK(Com_GameManagerNativeModuleFilename(kp, "x86_64", ".dll", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "gamex86_64.dll") == 0);
+    CHECK(Com_GameManagerSupportsRetailNativeModule(kp, "x86", ".dll"));
+    CHECK(!Com_GameManagerSupportsRetailNativeModule(kp, "x86_64", ".dll"));
+    CHECK(Com_GameManagerAllowsPak(kp, "Pak0.pak"));
+    CHECK(Com_GameManagerAllowsPak(kp, "extras.pkz"));
+    CHECK(!Com_GameManagerAllowsPak(kp, "pak0.pk3"));
+    CHECK(!Com_GameManagerAllowsPak(kp, "Q2Game.kpf"));
 
     CHECK(Com_GameManagerSupportsRetailNativeModule(q1, "x86", ".dll"));
     CHECK(Com_GameManagerSupportsRetailNativeModule(q1, "x86_64", ".dll"));
@@ -500,6 +527,16 @@ int test_module_and_archive_policies()
     CHECK(!Com_GameProfileAllowsProtocol(pb2, 1038));
     CHECK(!Com_GameProfileAllowsProtocol(pb2, 2022));
     CHECK(!Com_GameProfileAllowsProtocol(pb2, 2023));
+
+    CHECK(kp->preferred_protocol == 31);
+    CHECK(Com_GameProfileAllowsProtocol(kp, 31));
+    CHECK(Com_GameProfileAllowsProtocol(kp, 32));
+    CHECK(!Com_GameProfileAllowsProtocol(kp, 26));
+    CHECK(!Com_GameProfileAllowsProtocol(kp, 34));
+    CHECK(!Com_GameProfileAllowsProtocol(kp, 35));
+    CHECK(!Com_GameProfileAllowsProtocol(kp, 36));
+    CHECK(!Com_GameProfileAllowsProtocol(kp, 1038));
+    CHECK(!Com_GameProfileAllowsProtocol(kp, 2023));
     return 0;
 }
 
@@ -898,6 +935,52 @@ int test_marker_probing_and_detection()
     CHECK(Com_ProbeGameProfileMarkers(dir_q1re_q2re.u8string().c_str()) ==
           (FNTECH2_MARKER_Q1RE | FNTECH2_MARKER_Q2RE));
 
+    // 29. Kingpin: Life of Crime via main/Pak0.pak
+    const stdfs::path dir_kp_pak = tmp_root / "kingpin_pak";
+    CHECK(WritePakFile(dir_kp_pak / "main" / "Pak0.pak", {
+        { "maps/sr1.bsp", "IBSP" },
+        { "pics/hud_0.tga", "TGA" },
+        { "models/actors/thug/head.mdx", "IDPX" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_kp_pak.u8string().c_str()) == FNTECH2_MARKER_KINGPIN);
+    std::string kp_str = dir_kp_pak.u8string();
+    det_in.base_path = kp_str.c_str();
+    const fntech2_detection_result_t det_kp = Com_DetectGameProfile(&det_in);
+    CHECK(det_kp.status == FNTECH2_DETECTION_OK);
+    CHECK(det_kp.evidence == FNTECH2_EVIDENCE_BASE_PATH);
+    CHECK(det_kp.profile != nullptr && det_kp.profile->id == FNTECH2_PROFILE_KINGPIN);
+
+    // 30. Kingpin via loose main/navdata/sr1.nav
+    const stdfs::path dir_kp_loose = tmp_root / "kingpin_loose";
+    stdfs::create_directories(dir_kp_loose / "main" / "navdata", ec);
+    {
+        std::ofstream nav(dir_kp_loose / "main" / "navdata" / "sr1.nav", std::ios::binary);
+        nav << "NAV";
+    }
+    CHECK(Com_ProbeGameProfileMarkers(dir_kp_loose.u8string().c_str()) == FNTECH2_MARKER_KINGPIN);
+
+    // 31. Mixed Kingpin (main/) + Quake II (baseq2/) -> AMBIGUOUS
+    const stdfs::path dir_kp_q2 = tmp_root / "kingpin_and_q2";
+    CHECK(WritePakFile(dir_kp_q2 / "main" / "Pak0.pak", {
+        { "maps/sr1.bsp", "IBSP" },
+    }));
+    CHECK(WritePakFile(dir_kp_q2 / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/base1.bsp", "IBSP" },
+        { "maps/boss1.bsp", "IBSP" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_kp_q2.u8string().c_str()) ==
+          (FNTECH2_MARKER_KINGPIN | FNTECH2_MARKER_Q2));
+
+    // 32. Corrupt main/pak0.pak flags UNRECOGNIZED_PAK
+    const stdfs::path dir_kp_bad = tmp_root / "kingpin_bad";
+    stdfs::create_directories(dir_kp_bad / "main", ec);
+    {
+        std::ofstream bad(dir_kp_bad / "main" / "pak0.pak", std::ios::binary);
+        bad << "corrupt";
+    }
+    CHECK(Com_ProbeGameProfileMarkers(dir_kp_bad.u8string().c_str()) == FNTECH2_MARKER_UNRECOGNIZED_PAK);
+
     stdfs::remove_all(tmp_root, ec);
     return 0;
 }
@@ -949,6 +1032,12 @@ int test_resolution_and_immutability()
     CHECK(Com_ResolveGameProfileRequest("quake-rerelease", 0, false, &resolved, err, sizeof(err)));
     CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_Q1RE);
 
+    CHECK(Com_ResolveGameProfileRequest("kingpin", 1, true, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_KINGPIN);
+
+    CHECK(Com_ResolveGameProfileRequest("kp", 0, false, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_KINGPIN);
+
     CHECK(!Com_ResolveGameProfileRequest("invalid-game", 1, false, &resolved, err, sizeof(err)));
     CHECK(resolved == nullptr);
     CHECK(std::strstr(err, "Unknown com_gameProfile") != nullptr);
@@ -958,6 +1047,7 @@ int test_resolution_and_immutability()
     CHECK(std::strstr(err, "aqtion") != nullptr);
     CHECK(std::strstr(err, "dday") != nullptr);
     CHECK(std::strstr(err, "paintball2") != nullptr);
+    CHECK(std::strstr(err, "kingpin") != nullptr);
 
     Com_ResetGameProfileForTests();
     CHECK(!Com_GameProfileIsActivated());
@@ -1015,6 +1105,14 @@ int test_resolution_and_immutability()
     CHECK(Com_GameIsQ1RE());
     CHECK(!Com_GameIsQ2RE());
     CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_q1re.cfg") == 0);
+    Com_ResetGameProfileForTests();
+
+    CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_KINGPIN, err, sizeof(err)));
+    CHECK(Com_GameIsKingpin());
+    CHECK(!Com_GameIsQ2());
+    CHECK(!Com_GameIsQ1());
+    CHECK(!Com_GameIsBlendo());
+    CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_kingpin.cfg") == 0);
     Com_ResetGameProfileForTests();
     return 0;
 }
@@ -1158,6 +1256,6 @@ int main()
     if (test_resolution_and_immutability() != 0) return 1;
     if (test_binary_arch_probing() != 0) return 1;
 
-    std::printf("game_profile_tests: PASS (10 profiles, 8 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
+    std::printf("game_profile_tests: PASS (12 profiles, 10 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
     return 0;
 }
