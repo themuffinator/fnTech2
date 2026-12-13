@@ -24,6 +24,7 @@ void VK_UI_Record(VkCommandBuffer cmd, const VkExtent2D *extent);
 void VK_UI_RecordScene(VkCommandBuffer cmd, const VkExtent2D *extent);
 
 float VK_UI_ClampScale(cvar_t *var);
+float VK_UI_GetDisplayGamma(void);
 void VK_UI_SetScale(float scale);
 void VK_UI_SetClipRect(const clipRect_t *clip);
 

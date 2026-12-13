@@ -15,6 +15,7 @@ layout(location = 0) out vec4 out_color;
 
 float crt_to_linear_1(float c)
 {
+    c = max(c, 0.0);
     if (push_data.params.w <= 0.0)
         return c;
     return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
@@ -28,9 +29,10 @@ vec3 crt_to_linear(vec3 c)
 
 float crt_to_srgb_1(float c)
 {
+    c = max(c, 0.0);
     if (push_data.params.w <= 0.0)
         return c;
-    return c < 0.0031308 ? c * 12.92 : 1.055 * pow(c, 0.41666) - 0.055;
+    return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
 }
 
 vec3 crt_to_srgb(vec3 c)
@@ -53,7 +55,7 @@ vec3 crt_fetch(vec2 pos, vec2 offset)
 {
     vec2 tc = (floor(pos * push_data.texel.zw + offset) + vec2(0.5)) *
         push_data.texel.xy;
-    return crt_to_linear(texture(scene_sampler, tc).rgb * push_data.params.z);
+    return crt_to_linear(texture(scene_sampler, tc).rgb) * push_data.params.z;
 }
 
 vec3 crt_horz3(vec2 pos, float offset, float hard_pix, float distance)

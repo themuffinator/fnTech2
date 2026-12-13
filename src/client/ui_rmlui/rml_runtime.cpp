@@ -161,6 +161,8 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0", "Off" }, { "2", "2x MSAA" }, { "4", "4x MSAA" }, { "8", "8x MSAA" } } },
         { "cl_adjustfov", "Aspect / FOV Scaling", "Horizontal vs Hor+/Vert+ widescreen scaling", 1, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Fixed Hor" }, { "1", "Hor+ / Vert+" }, { "2", "Fixed Vert" } } },
+        { "r_gamma", "Display Gamma", "Live full-scene gamma curve (<1.0 brighter, >1.0 darker)", 1, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0.6", "0.6 (Bright)" }, { "0.8", "0.8" }, { "1.0", "1.0 (Default)" }, { "1.2", "1.2" }, { "1.4", "1.4 (Dark)" } } },
 
         /* Tab 2: Graphics */
         { "gl_texturemode", "Texture Filtering", "Nearest-mipmap pixel-art through Trilinear", 2, false, false, SETTINGS_DEP_ALWAYS,
@@ -179,6 +181,12 @@ const std::vector<SettingDef> &GetSettingDefs()
         { "r_clustered_lights", "Clustered Dynamic Lights", "Compute-clustered multi-light shading", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Classic Loop" }, { "1", "Clustered" } } },
         { "gl_bloom", "Bloom Post-Processing", "Soft glow on bright emissive surfaces", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "gl_hdr", "HDR Pipeline", "High dynamic range float scene and tone mapping", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "gl_hdr_tonemap", "HDR Tone Mapper", "HDR highlight compression curve (ACES, AgX, PBR Neutral, Reinhard)", 2, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "ACES Filmic" }, { "1", "AgX" }, { "2", "PBR Neutral" }, { "3", "Reinhard" } } },
+        { "gl_hdr_auto_exposure", "HDR Auto-Exposure", "Temporal luminance adaptation with 18% middle-gray target", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } } },
         { "gl_color_correction", "Color Grading / Tone Map", "Filmic tone mapping and color LUT", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } } },

@@ -24,6 +24,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/bloom_params.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/dof_params.h"
+#include "renderer/hdr_params.h"
 #include "renderer/view_setup.h"
 
 #include <math.h>
@@ -108,7 +109,6 @@ typedef struct {
     vk_postprocess_bloom_image_t dof_ping;
     vk_postprocess_bloom_image_t dof_pong;
     vk_postprocess_bloom_image_t dof_scene;
-    vk_postprocess_bloom_image_t auto_exposure[2];
     VkDescriptorSet final_scene_descriptor_set;
     VkDescriptorSet bloom_scene_descriptor_set;
     VkDescriptorSet bloom_level_descriptor_sets[R_BLOOM_MAX_LEVELS];
@@ -140,8 +140,6 @@ typedef struct {
     float blur_kernel_sigma;
     int blur_kernel_tap_count;
     bool blur_kernel_initialized;
-    uint32_t auto_exposure_index;
-    bool auto_exposure_valid;
 } vk_postprocess_frame_resources_t;
 
 typedef struct {
@@ -154,7 +152,8 @@ typedef struct {
     float hdr[4];
     // x = enabled, y/z = clamped scene-luma range, w = adaptation alpha.
     float auto_exposure[4];
-    // x = precomputed 1 / hdr_gamma; y/z/w reserved.
+    // x = precomputed 1 / hdr_gamma; y = display_gamma; z = tonemap mode;
+    // w = hdr_white.
     float hdr_precomputed[4];
 } vk_postprocess_blur_kernel_t;
 
@@ -204,6 +203,7 @@ typedef struct {
     cvar_t *color_lut;
     cvar_t *color_lut_intensity;
     cvar_t *hdr;
+    cvar_t *hdr_tonemap;
     cvar_t *hdr_exposure;
     cvar_t *hdr_white;
     cvar_t *hdr_gamma;
@@ -244,6 +244,8 @@ typedef struct {
     bool lut_active;
     bool hdr_active;
     bool hdr_auto_active;
+    bool display_gamma_active;
+    float display_gamma;
     bool bloom_requested;
     bool bloom_active;
     bool bloom_passes_active;
@@ -271,6 +273,10 @@ typedef struct {
     uint32_t dof_height;
     uint32_t dof_scene_width;
     uint32_t dof_scene_height;
+    vk_postprocess_bloom_image_t auto_exposure[2];
+    uint32_t auto_exposure_index;
+    bool auto_exposure_valid;
+    bool auto_exposure_images_initialized;
     vk_postprocess_frame_resources_t frame_resources[VK_MAX_FRAMES_IN_FLIGHT];
     float tint[4];
     float split_shadow[4];
@@ -938,7 +944,8 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
     }
 
     if (vk_postprocess.hdr_auto_active) {
-        if (!frame->auto_exposure[0].view || !frame->auto_exposure[1].view) {
+        if (!vk_postprocess.auto_exposure[0].view ||
+            !vk_postprocess.auto_exposure[1].view) {
             Com_WPrintf("Vulkan HDR auto exposure resources are unavailable\n");
             vk_postprocess.hdr_auto_active = false;
         } else {
@@ -946,7 +953,7 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
                 frame->auto_exposure_descriptor_sets[i] =
                     VK_UI_CreateExternalImageTripleDescriptor(
                         scene_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                        frame->auto_exposure[i].view,
+                        vk_postprocess.auto_exposure[i].view,
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                         scene_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             }
@@ -1046,14 +1053,11 @@ static void VK_PostProcess_DestroyBloomImages(void)
 
 static void VK_PostProcess_DestroyAutoExposureImages(void)
 {
-    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
-        vk_postprocess_frame_resources_t *frame =
-            &vk_postprocess.frame_resources[i];
-        VK_PostProcess_DestroyBloomImage(&frame->auto_exposure[0]);
-        VK_PostProcess_DestroyBloomImage(&frame->auto_exposure[1]);
-        frame->auto_exposure_index = 0;
-        frame->auto_exposure_valid = false;
-    }
+    VK_PostProcess_DestroyBloomImage(&vk_postprocess.auto_exposure[0]);
+    VK_PostProcess_DestroyBloomImage(&vk_postprocess.auto_exposure[1]);
+    vk_postprocess.auto_exposure_index = 0;
+    vk_postprocess.auto_exposure_valid = false;
+    vk_postprocess.auto_exposure_images_initialized = false;
 }
 
 static void VK_PostProcess_DestroyDofImages(void)
@@ -1317,20 +1321,19 @@ static bool VK_PostProcess_CreateAutoExposureImages(void)
     }
     const VkFormat working_format = VK_PostProcess_WorkingFormat();
     VK_PostProcess_DestroyAutoExposureImages();
-    for (uint32_t i = 0; i < ctx->frame_count; ++i) {
-        vk_postprocess_frame_resources_t *frame =
-            &vk_postprocess.frame_resources[i];
-        if (!VK_PostProcess_CreateTargetImage(
-                1, 1, 1, working_format,
-                vk_postprocess.working_render_pass,
-                &frame->auto_exposure[0]) ||
-            !VK_PostProcess_CreateTargetImage(
-                1, 1, 1, working_format,
-                vk_postprocess.working_render_pass,
-                &frame->auto_exposure[1])) {
-            VK_PostProcess_DestroyAutoExposureImages();
-            return false;
-        }
+    // Use one shared ping-pong exposure history across frames-in-flight so
+    // consecutive frames build a single coherent temporal exposure curve
+    // instead of oscillating across independent per-slot chains.
+    if (!VK_PostProcess_CreateTargetImage(
+            1, 1, 1, working_format,
+            vk_postprocess.working_render_pass,
+            &vk_postprocess.auto_exposure[0]) ||
+        !VK_PostProcess_CreateTargetImage(
+            1, 1, 1, working_format,
+            vk_postprocess.working_render_pass,
+            &vk_postprocess.auto_exposure[1])) {
+        VK_PostProcess_DestroyAutoExposureImages();
+        return false;
     }
     return true;
 }
@@ -1571,10 +1574,12 @@ bool VK_PostProcess_Init(vk_context_t *ctx)
     // renderer when this toggle changes so disabled HDR carries no VRAM cost.
     vk_postprocess.hdr = Cvar_Get("vk_hdr", "0",
                                   CVAR_ARCHIVE | CVAR_REFRESH);
+    vk_postprocess.hdr_tonemap =
+        Cvar_Get("vk_hdr_tonemap", "0", CVAR_ARCHIVE);
     vk_postprocess.hdr_exposure =
         Cvar_Get("vk_hdr_exposure", "1.0", CVAR_ARCHIVE);
     vk_postprocess.hdr_white =
-        Cvar_Get("vk_hdr_white", "1.0", CVAR_ARCHIVE);
+        Cvar_Get("vk_hdr_white", "4.0", CVAR_ARCHIVE);
     vk_postprocess.hdr_gamma =
         Cvar_Get("vk_hdr_gamma", "2.2", CVAR_ARCHIVE);
     // The mip chain and temporal images are allocated only when this is
@@ -2208,6 +2213,11 @@ void VK_PostProcess_Shutdown(vk_context_t *ctx)
     memset(&vk_postprocess, 0, sizeof(vk_postprocess));
 }
 
+void VK_PostProcess_ResetAutoExposure(void)
+{
+    vk_postprocess.auto_exposure_valid = false;
+}
+
 void VK_PostProcess_RenderFrame(const refdef_t *fd)
 {
     vk_postprocess.waterwarp_active = fd &&
@@ -2325,33 +2335,41 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
 
     // Match OpenGL's static controls and let native float-scene mip reduction
     // replace exposure only when the explicitly requested temporal path is
-    // fully available for this frame slot.
-    vk_postprocess.hdr_active = vk_postprocess.hdr &&
+    // fully available.
+    const bool allow_world_postfx = fd && !(fd->rdflags & RDF_NOWORLDMODEL);
+    const float display_gamma = allow_world_postfx
+        ? VK_UI_GetDisplayGamma() : 1.0f;
+    vk_postprocess.display_gamma = display_gamma;
+    vk_postprocess.display_gamma_active = !R_Gamma_IsIdentity(display_gamma);
+
+    vk_postprocess.hdr_active = allow_world_postfx && vk_postprocess.hdr &&
         vk_postprocess.hdr->integer != 0;
-    const float hdr_white = vk_postprocess.hdr_active
-        ? Cvar_ClampValue(vk_postprocess.hdr_white, 0.1f, 20.0f) : 1.0f;
-    const float hdr_gamma = vk_postprocess.hdr_active
-        ? Cvar_ClampValue(vk_postprocess.hdr_gamma, 1.0f, 3.0f) : 1.0f;
-    const float white_in = max(hdr_white, 1e-4f);
-    const float white_mapped = Q_clipf(
-        (white_in * (2.51f * white_in + 0.03f)) /
-        (white_in * (2.43f * white_in + 0.59f) + 0.14f), 0.0f, 1.0f);
-    vk_postprocess.hdr_controls[0] = vk_postprocess.hdr_active
-        ? Cvar_ClampValue(vk_postprocess.hdr_exposure, 0.0f, 10.0f) : 1.0f;
-    vk_postprocess.hdr_controls[1] = 1.0f / max(white_mapped, 1e-4f);
+    const int hdr_tonemap = vk_postprocess.hdr_active && vk_postprocess.hdr_tonemap
+        ? R_Hdr_ClampTonemap(vk_postprocess.hdr_tonemap->integer)
+        : R_HDR_TONEMAP_ACES;
+    const float hdr_exposure = vk_postprocess.hdr_active && vk_postprocess.hdr_exposure
+        ? R_Hdr_ClampExposure(vk_postprocess.hdr_exposure->value) : 1.0f;
+    const float hdr_white = vk_postprocess.hdr_active && vk_postprocess.hdr_white
+        ? R_Hdr_ClampWhite(vk_postprocess.hdr_white->value)
+        : R_HDR_DEFAULT_WHITE;
+    const float hdr_gamma = vk_postprocess.hdr_active && vk_postprocess.hdr_gamma
+        ? R_Hdr_ClampGamma(vk_postprocess.hdr_gamma->value) : 1.0f;
+    const float hdr_inv_white = vk_postprocess.hdr_active
+        ? R_Hdr_CalcAcesInvWhite(hdr_white) : 1.0f;
+    vk_postprocess.hdr_controls[0] = hdr_exposure;
+    vk_postprocess.hdr_controls[1] = hdr_inv_white;
     vk_postprocess.hdr_controls[2] = hdr_gamma;
     vk_postprocess.hdr_controls[3] = vk_postprocess.hdr_active ? 1.0f : 0.0f;
     vk_postprocess.hdr_precomputed_controls[0] = 1.0f / max(hdr_gamma, 1.0f);
-    vk_postprocess.hdr_precomputed_controls[1] = 0.0f;
-    vk_postprocess.hdr_precomputed_controls[2] = 0.0f;
-    vk_postprocess.hdr_precomputed_controls[3] = 0.0f;
+    vk_postprocess.hdr_precomputed_controls[1] = display_gamma;
+    vk_postprocess.hdr_precomputed_controls[2] = (float)hdr_tonemap;
+    vk_postprocess.hdr_precomputed_controls[3] = hdr_white;
     vk_postprocess.hdr_auto_active = vk_postprocess.hdr_active &&
         vk_postprocess.hdr_auto && vk_postprocess.hdr_auto->integer != 0 &&
         vk_postprocess.ctx && vk_postprocess.ctx->linear_scene_mip_levels > 1 &&
         vk_postprocess.auto_exposure_pipeline &&
-        VK_PostProcess_CurrentFrameResources() &&
-        VK_PostProcess_CurrentFrameResources()->auto_exposure[0].image &&
-        VK_PostProcess_CurrentFrameResources()->auto_exposure[1].image;
+        vk_postprocess.auto_exposure[0].image &&
+        vk_postprocess.auto_exposure[1].image;
     const float hdr_auto_min = Cvar_ClampValue(vk_postprocess.hdr_auto_min,
                                                 0.0001f, 10000.0f);
     const float hdr_auto_max = Cvar_ClampValue(vk_postprocess.hdr_auto_max,
@@ -2359,8 +2377,7 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     const float hdr_auto_speed = Cvar_ClampValue(vk_postprocess.hdr_auto_speed,
                                                   0.0f, 60.0f);
     const float hdr_auto_alpha = vk_postprocess.hdr_auto_active
-        ? (hdr_auto_speed <= 0.0f ? 1.0f :
-           1.0f - expf(-hdr_auto_speed * max(fd ? fd->frametime : 0.0f, 0.0f)))
+        ? R_Hdr_CalcAutoExposureAlpha(hdr_auto_speed, fd ? fd->frametime : 0.0f)
         : 0.0f;
     vk_postprocess.auto_exposure_controls[0] =
         vk_postprocess.hdr_auto_active ? 1.0f : 0.0f;
@@ -2405,7 +2422,8 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         vk_postprocess.bloom_firefly, 0.0f, 1000.0f);
     vk_postprocess.bloom_push.params[3] = vk_postprocess.bloom_prefilter_step;
     vk_postprocess.bloom_push.aux[0] = 0.0f;
-    vk_postprocess.bloom_push.aux[1] = 0.0f;
+    vk_postprocess.bloom_push.aux[1] =
+        (vk_postprocess.hdr_active && hdr_gamma > 1.0f) ? hdr_gamma : 1.0f;
     vk_postprocess.bloom_push.aux[2] = 0.0f;
     vk_postprocess.bloom_push.aux[3] = 0.0f;
     /* In single-level mode (active levels == 1), sigma drives the full
@@ -2985,10 +3003,10 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
         return;
     }
 
-    if (!frame->auto_exposure_valid) {
+    if (!vk_postprocess.auto_exposure_images_initialized) {
         const VkClearColorValue identity = { .float32 = { 1.0f, 1.0f, 1.0f, 1.0f } };
-        for (uint32_t i = 0; i < q_countof(frame->auto_exposure); ++i) {
-            vk_postprocess_bloom_image_t *image = &frame->auto_exposure[i];
+        for (uint32_t i = 0; i < q_countof(vk_postprocess.auto_exposure); ++i) {
+            vk_postprocess_bloom_image_t *image = &vk_postprocess.auto_exposure[i];
             VK_PostProcess_ImageBarrier(
                 cmd, image->image, VK_IMAGE_LAYOUT_UNDEFINED,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
@@ -3009,13 +3027,14 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
                 VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
         }
+        vk_postprocess.auto_exposure_images_initialized = true;
     }
 
-    const uint32_t target_index = 1 - frame->auto_exposure_index;
+    const uint32_t target_index = 1 - vk_postprocess.auto_exposure_index;
     vk_postprocess_bloom_image_t *previous =
-        &frame->auto_exposure[frame->auto_exposure_index];
+        &vk_postprocess.auto_exposure[vk_postprocess.auto_exposure_index];
     vk_postprocess_bloom_image_t *target =
-        &frame->auto_exposure[target_index];
+        &vk_postprocess.auto_exposure[target_index];
     VkDescriptorImageInfo previous_info = {
         .sampler = vk_postprocess.auto_exposure_sampler,
         .imageView = previous->view,
@@ -3033,9 +3052,11 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
                            0, NULL);
     VK_PostProcess_ImageBarrier(
         cmd, target->image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 
     VkViewport viewport = { .width = 1.0f, .height = 1.0f,
@@ -3053,7 +3074,7 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     VkDescriptorSet descriptor_sets[] = {
-        frame->auto_exposure_descriptor_sets[frame->auto_exposure_index],
+        frame->auto_exposure_descriptor_sets[vk_postprocess.auto_exposure_index],
         frame->auto_exposure_kernel_descriptor_set,
     };
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -3064,7 +3085,7 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
     push.bloom_final[3] = -1.0f;
     vkCmdPushConstants(cmd, vk_postprocess.pipeline_layout,
                        VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
-    if (!frame->auto_exposure_valid && frame->blur_kernel_mapped) {
+    if (!vk_postprocess.auto_exposure_valid && frame->blur_kernel_mapped) {
         ((vk_postprocess_blur_kernel_t *)frame->blur_kernel_mapped)
             ->auto_exposure[3] = 1.0f;
     }
@@ -3085,8 +3106,8 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
         .pImageInfo = &exposure_info,
     };
     vkUpdateDescriptorSets(vk_postprocess.ctx->device, 1, &write, 0, NULL);
-    frame->auto_exposure_index = target_index;
-    frame->auto_exposure_valid = true;
+    vk_postprocess.auto_exposure_index = target_index;
+    vk_postprocess.auto_exposure_valid = true;
     VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_POSTPROCESS, 3, 0);
 }
 
@@ -3205,8 +3226,9 @@ bool VK_PostProcess_UsesCompositePass(void)
               .linear_scene_copy_view) ||
          vk_postprocess.waterwarp_active || vk_postprocess.color_active ||
          vk_postprocess.split_active || vk_postprocess.lut_active ||
-         vk_postprocess.hdr_active || vk_postprocess.bloom_active ||
-         vk_postprocess.dof_active || vk_postprocess.crt_active) &&
+         vk_postprocess.hdr_active || vk_postprocess.display_gamma_active ||
+         vk_postprocess.bloom_active || vk_postprocess.dof_active ||
+         vk_postprocess.crt_active) &&
         vk_postprocess.final_pipeline;
 }
 
@@ -3221,8 +3243,9 @@ bool VK_PostProcess_AllowsScaledSceneBlit(void)
             .linear_scene_copy_view &&
         !vk_postprocess.waterwarp_active && !vk_postprocess.color_active &&
         !vk_postprocess.split_active && !vk_postprocess.lut_active &&
-        !vk_postprocess.hdr_active && !vk_postprocess.bloom_active &&
-        !vk_postprocess.dof_active && !vk_postprocess.crt_active;
+        !vk_postprocess.hdr_active && !vk_postprocess.display_gamma_active &&
+        !vk_postprocess.bloom_active && !vk_postprocess.dof_active &&
+        !vk_postprocess.crt_active;
 }
 
 bool VK_PostProcess_UsesBloom(void)

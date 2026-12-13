@@ -709,7 +709,11 @@ void main() {
         out_color.rgb += glow_emission;
         float fog_atten = apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
 #ifdef VK_ENTITY_BLOOM_MRT
-        out_bloom = vec4(glow_emission * fog_atten, out_color.a);
+        // Match OpenGL mesh.c (GLS_ITEM_COLORIZE strips GLS_BLOOM_MASK so the
+        // colorized overlay pass does not double-emit bloom over the base pass).
+        out_bloom = ((in_flags & VK_ENTITY_VERTEX_ITEM_COLORIZE) != 0u)
+            ? vec4(0.0, 0.0, 0.0, out_color.a)
+            : vec4(glow_emission * fog_atten, out_color.a);
 #endif
         return;
     }

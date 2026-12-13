@@ -21,6 +21,7 @@ void VK_PostProcess_DestroySwapchainResources(vk_context_t *ctx);
 void VK_PostProcess_RefreshSceneResources(vk_context_t *ctx);
 
 void VK_PostProcess_RenderFrame(const refdef_t *fd);
+void VK_PostProcess_ResetAutoExposure(void);
 void VK_PostProcess_SetBloomAuthoredEmission(bool active);
 // Returns true only when preparing the next frame would replace all frame
 // slots' bloom targets. Callers must retire submitted frames first.

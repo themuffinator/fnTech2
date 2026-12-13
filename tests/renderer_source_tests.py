@@ -187,7 +187,7 @@ def test_bloom_pyramid_and_parity_contracts():
     assert "GLS_BLOOM_UPSAMPLE" in gl_main
     assert "GLS_BLOOM_SHOW" in gl_main
     assert "karis_weight" in gl_shader
-    assert "bloom_sanitize" in gl_shader
+    assert "postfx_sanitize" in gl_shader
     assert "contribution = max(br - threshold, soft);" in gl_shader
     assert "gl_bloom_height" not in gl_h
 
@@ -238,3 +238,75 @@ def test_bmodel_texture_mapping_and_getpicsize_contracts():
     assert vk_world.count("SURF_N64_UV") >= 3
     assert "texinfo_alt" in gl_tess
     assert "texinfo_alt" in vk_entity
+
+
+def test_hdr_gamma_and_bloom_parity_contracts():
+    hdr_h = (REPO_ROOT / "inc" / "renderer" / "hdr_params.h").read_text(encoding="utf-8")
+    renderer_c = (REPO_ROOT / "src" / "renderer" / "renderer.c").read_text(encoding="utf-8")
+    win_client = (REPO_ROOT / "src" / "windows" / "client.c").read_text(encoding="utf-8")
+    gl_h = (REPO_ROOT / "src" / "refresh" / "gl.h").read_text(encoding="utf-8")
+    gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    gl_mesh = (REPO_ROOT / "src" / "refresh" / "mesh.c").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    gl_texture = (REPO_ROOT / "src" / "refresh" / "texture.c").read_text(encoding="utf-8")
+    vk_main = (REPO_ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    vk_post = (REPO_ROOT / "src" / "rend_vk" / "vk_postprocess.c").read_text(encoding="utf-8")
+    vk_ui = (REPO_ROOT / "src" / "rend_vk" / "vk_ui.c").read_text(encoding="utf-8")
+    vk_post_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_postprocess.frag").read_text(encoding="utf-8")
+    vk_prefilter = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_bloom_prefilter.frag").read_text(encoding="utf-8")
+    vk_entity_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_entity.frag").read_text(encoding="utf-8")
+    vk_crt_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_crt.frag").read_text(encoding="utf-8")
+    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+
+    # Shared HDR / gamma math header and synced cvars.
+    assert "R_Hdr_TonemapAgx" in hdr_h
+    assert "R_Hdr_TonemapPbrNeutral" in hdr_h
+    assert "R_Hdr_TonemapReinhard" in hdr_h
+    assert "R_Gamma_BuildRamp16" in hdr_h
+    assert '#include "renderer/hdr_params.h"' in gl_h
+    assert '#include "renderer/hdr_params.h"' in vk_post
+    assert '{ "gl_hdr_tonemap",              "vk_hdr_tonemap",              "0"' in renderer_c
+    assert '{ "gl_hdr_white",                "vk_hdr_white",                "4.0"' in renderer_c
+
+    # Full-range 16-bit Win32 hardware gamma ramp (0..65535, not table[i] << 8).
+    assert "* 257u" in win_client
+    assert "table[i] << 8" not in win_client
+
+    # Live shader display gamma (no CVAR_FILES texture reload on shader backends).
+    assert "GL_GetDisplayGamma" in gl_texture
+    assert "GL_GetDisplayGamma" in gl_main
+    assert "VK_UI_GetDisplayGamma" in vk_ui
+    assert "VK_UI_GetDisplayGamma" in vk_post
+    assert "display_gamma_active" in vk_post
+    assert "postfx_apply_display_gamma" in gl_shader
+    assert "apply_display_gamma" in vk_post_frag
+
+    # Linear-light HDR bloom prefilter and tone-mapper parity across GL and VK.
+    assert "bloom_to_linear" in gl_shader
+    assert "bloom_to_linear" in vk_prefilter
+    for fn in ("tonemap_aces", "tonemap_agx", "tonemap_pbr_neutral", "tonemap_reinhard"):
+        assert fn in gl_shader
+        assert fn in vk_post_frag
+
+    # Sanitized 18% middle-gray asymmetric auto-exposure + shared VK ping-pong chain.
+    assert "0.18 * u_postfx_hdr.x" in gl_shader
+    assert "0.18 * post_controls.hdr.x" in vk_post_frag
+    assert "vk_postprocess.auto_exposure[0]" in vk_post
+    assert "VK_PostProcess_ResetAutoExposure" in vk_main
+    assert "frame->auto_exposure[" not in vk_post
+
+    # Remaining bloom parity & CRT linear-gamma fixes.
+    assert "GLS_BLOOM_SHELL" in gl_mesh
+    assert "VK_ENTITY_VERTEX_ITEM_COLORIZE) != 0u)" in vk_entity_frag
+    assert "1.0 / 2.4" in gl_shader
+    assert "1.0 / 2.4" in vk_crt_frag
+    assert "0.41666" not in gl_shader
+    assert "0.41666" not in vk_crt_frag
+    assert "crt_to_linear(texture(scene_sampler, tc).rgb) * push_data.params.z" in vk_crt_frag
+    assert "crt_to_linear(texture(u_texture, p).rgb) * u_crt_params.z" in gl_shader
+
+    # RmlUi settings expose live gamma and HDR controls.
+    assert '"r_gamma"' in rml_cpp
+    assert '"gl_hdr"' in rml_cpp
+    assert '"gl_hdr_tonemap"' in rml_cpp
+    assert '"gl_hdr_auto_exposure"' in rml_cpp

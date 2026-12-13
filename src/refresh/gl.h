@@ -33,6 +33,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "refresh/refresh.h"
 #include "refresh/debug.h"
 #include "renderer/bloom_params.h"
+#include "renderer/hdr_params.h"
 #include "renderer/light_cluster.h"
 #include "renderer/renderer_backend.h"
 #include "renderer/shadow_frontend.h"
@@ -496,6 +497,8 @@ extern cvar_t *gl_bloom_iterations;
 extern cvar_t *gl_bloom_levels;
 extern cvar_t *gl_bloom_downscale;
 extern cvar_t *gl_bloom_sigma;
+extern cvar_t *gl_hdr;
+extern cvar_t *gl_hdr_auto;
 extern cvar_t *r_dof_allow_stencil;
 
 // development variables
@@ -527,6 +530,7 @@ extern int32_t gl_shaders_modified;
 
 void GL_UpdateOverbright(void);
 void GL_RebuildGammaTables(void);
+float GL_GetDisplayGamma(void);
 
 typedef enum {
     CULL_OUT,
@@ -1083,7 +1087,8 @@ typedef struct {
     vec4_t      postfx_bloom; // x = threshold, y = knee, z = intensity, w = scene saturation
     vec4_t      postfx_bloom2; // x = bloom saturation, y = glow enable, z = firefly clamp, w = bloom levels
     vec4_t      postfx_bloom_pass; // x = src inv width, y = src inv height, z = sample step / tent radius, w = scatter alpha
-    vec4_t      postfx_hdr; // x = exposure, y = white, z = gamma, w = enabled
+    vec4_t      postfx_hdr; // x = exposure, y = inv_white_mapped, z = gamma, w = enabled
+    vec4_t      postfx_hdr2; // x = tonemap mode, y = white point, z = display gamma, w = pad
     vec4_t      postfx_color; // x = brightness, y = contrast, z = saturation, w = enabled
     vec4_t      postfx_tint; // rgb = tint, w = pad
     vec4_t      postfx_auto; // x = enabled, y = min luma, z = max luma, w = adapt alpha

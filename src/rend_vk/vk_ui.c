@@ -14,6 +14,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "common/aspect.h"
 #include "common/game_profile.h"
 #include "renderer/dds.h"
+#include "renderer/hdr_params.h"
 #include "renderer/image_codec.h"
 #include "format/pcx.h"
 #include "format/skm.h"
@@ -329,20 +330,24 @@ static bool VK_UI_ApplyTextureSaturation(const vk_ui_image_t *image,
 
 static bool VK_UI_ShouldApplyTextureGamma(const vk_ui_image_t *image)
 {
-    if (!image || (image->type != IT_WALL && image->type != IT_SKIN) ||
-        (image->flags & IF_NO_COLOR_ADJUST) || !vk_r_gamma ||
-        (r_config.flags & QVF_GAMMARAMP)) {
-        return false;
-    }
+    // Vulkan applies full-scene display gamma in the post-process shader (or
+    // hardware gamma ramp when vid_hwgamma 1) instead of quantizing 8-bit
+    // wall/skin textures on upload.
+    (void)image;
+    return false;
+}
 
-    return Cvar_ClampValue(vk_r_gamma, 0.3f, 3.0f) != 1.0f;
+float VK_UI_GetDisplayGamma(void)
+{
+    if ((r_config.flags & QVF_GAMMARAMP) || !vk_r_gamma) {
+        return 1.0f;
+    }
+    return R_Gamma_Clamp(vk_r_gamma->value);
 }
 
 static byte VK_UI_GammaByte(byte value, float gamma)
 {
-    const double normalized = ((double)value + 0.5) / 255.5;
-    const int adjusted = (int)(255.0 * pow(normalized, gamma) + 0.5);
-    return (byte)max(0, min(adjusted, 255));
+    return R_Gamma_EvalByte(value, gamma, 0);
 }
 
 static bool VK_UI_ApplyTextureGamma(const vk_ui_image_t *image,
@@ -1974,12 +1979,9 @@ static void VK_UI_UpdateHardwareGamma(void)
         return;
     }
 
-    byte table[256];
-    const float gamma = Cvar_ClampValue(vk_r_gamma, 0.3f, 3.0f);
-    for (int i = 0; i < 256; ++i) {
-        table[i] = VK_UI_GammaByte((byte)i, gamma);
-    }
-    vid->update_gamma(table);
+    byte lut[256];
+    R_Gamma_BuildTable8(R_Gamma_Clamp(vk_r_gamma->value), 0, lut);
+    vid->update_gamma(lut);
 }
 
 static void VK_UI_GammaChanged(cvar_t *self)
@@ -2004,13 +2006,10 @@ static void VK_UI_RegisterGammaCvars(void)
     vk_vid_gamma_legacy = Cvar_Get("vid_gamma", vk_r_gamma->string,
                                    CVAR_NOARCHIVE);
 
-    if (r_config.flags & QVF_GAMMARAMP) {
-        vk_r_gamma->flags &= ~CVAR_FILES;
-        vk_vid_gamma_legacy->flags &= ~CVAR_FILES;
-    } else {
-        vk_r_gamma->flags |= CVAR_FILES;
-        vk_vid_gamma_legacy->flags |= CVAR_FILES;
-    }
+    // Vulkan always applies display gamma via hardware ramp or real-time
+    // post-process shader, so changing r_gamma / vid_gamma never reloads images.
+    vk_r_gamma->flags &= ~CVAR_FILES;
+    vk_vid_gamma_legacy->flags &= ~CVAR_FILES;
 
     if (!(vk_r_gamma->flags & CVAR_MODIFIED) &&
         (vk_vid_gamma_legacy->flags & CVAR_MODIFIED)) {

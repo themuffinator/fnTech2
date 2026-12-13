@@ -1214,28 +1214,22 @@ static void GL_BuildIntensityTable(void)
 static void GL_BuildGammaTables(void)
 {
     int i;
-    float inf, g = Cvar_ClampValue(gl_gamma, 0.3f, 3.0f);
+    float g = gl_gamma ? R_Gamma_Clamp(gl_gamma->value) : 1.0f;
     int shift = gl_static.overbright_bits;
+    bool apply_table_gamma = (r_config.flags & QVF_GAMMARAMP) ||
+                             !gl_static.use_shaders;
 
-    if (g == 1.0f) {
-        for (i = 0; i < 256; i++) {
-            int value = i << shift;
-            if (value > 255)
-                value = 255;
-            gammatable[i] = value;
-            gammaintensitytable[i] = intensitytable[gammatable[i]];
-        }
-    } else {
-        for (i = 0; i < 256; i++) {
-            inf = 255 * pow((i + 0.5) / 255.5, g) + 0.5;
-            int value = (int)inf;
-            value <<= shift;
-            if (value > 255)
-                value = 255;
-            gammatable[i] = value;
-            gammaintensitytable[i] = intensitytable[gammatable[i]];
-        }
+    R_Gamma_BuildTable8(apply_table_gamma ? g : 1.0f, shift, gammatable);
+    for (i = 0; i < 256; i++) {
+        gammaintensitytable[i] = intensitytable[gammatable[i]];
     }
+}
+
+float GL_GetDisplayGamma(void)
+{
+    if (!gl_static.use_shaders || (r_config.flags & QVF_GAMMARAMP) || !gl_gamma)
+        return 1.0f;
+    return R_Gamma_Clamp(gl_gamma->value);
 }
 
 static void gl_gamma_changed(cvar_t *self)
@@ -1807,7 +1801,10 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
         post_h = scene_h;
     }
 
-    if (postfx_active) {
+    // Allocate 1x1 exposure ping-pong textures only when HDR auto-exposure is
+    // actually active so ordinary LDR/static-HDR frames pay zero extra FBO cost.
+    if (postfx_active && gl_hdr && gl_hdr->integer &&
+        gl_hdr_auto && gl_hdr_auto->integer) {
         exposure_w = 1;
         exposure_h = 1;
     }
@@ -2193,10 +2190,16 @@ void GL_InitImages(void)
     gl_partshape->changed = gl_partshape_changed;
     gl_cubemaps = Cvar_Get("gl_cubemaps", "1", CVAR_FILES);
 
-    if (r_config.flags & QVF_GAMMARAMP)
+    // Modern shader path applies display gamma in real-time post-processing
+    // (or hardware ramp when vid_hwgamma 1), so changing r_gamma / vid_gamma
+    // never needs to reload map textures from disk.
+    if (gl_static.use_shaders || (r_config.flags & QVF_GAMMARAMP)) {
         gl_gamma->flags &= ~CVAR_FILES;
-    else
+        vid_gamma_legacy->flags &= ~CVAR_FILES;
+    } else {
         gl_gamma->flags |= CVAR_FILES;
+        vid_gamma_legacy->flags |= CVAR_FILES;
+    }
 
     gl_gamma_alias_register();
 
@@ -2231,7 +2234,10 @@ void GL_InitImages(void)
 
     // This is material desaturation, not the full-scene post-process control.
     colorscale = Cvar_ClampValue(r_texture_saturation, 0, 1);
-    lightscale = !(gl_gamma->value == 1.0f && (gl_static.use_shaders || gl_intensity->value == 1.0f));
+    bool use_texture_gamma = !gl_static.use_shaders &&
+                             !(r_config.flags & QVF_GAMMARAMP);
+    lightscale = (use_texture_gamma && !R_Gamma_IsIdentity(gl_gamma->value)) ||
+                 (!gl_static.use_shaders && gl_intensity->value != 1.0f);
 
     qglGenTextures(NUM_AUTO_TEXTURES, gl_static.texnums);
     qglGenTextures(LM_MAX_LIGHTMAPS, lm.texnums);

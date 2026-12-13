@@ -554,8 +554,9 @@ static const r_shared_cvar_pair_t r_shared_cvar_pairs[] = {
 
     /* HDR & Auto-Exposure */
     { "gl_hdr",                      "vk_hdr",                      "0",     CVAR_ARCHIVE | CVAR_REFRESH },
+    { "gl_hdr_tonemap",              "vk_hdr_tonemap",              "0",     CVAR_ARCHIVE },
     { "gl_hdr_exposure",             "vk_hdr_exposure",             "1.0",   CVAR_ARCHIVE },
-    { "gl_hdr_white",                "vk_hdr_white",                "1.0",   CVAR_ARCHIVE },
+    { "gl_hdr_white",                "vk_hdr_white",                "4.0",   CVAR_ARCHIVE },
     { "gl_hdr_gamma",                "vk_hdr_gamma",                "2.2",   CVAR_ARCHIVE },
     { "gl_hdr_auto_exposure",        "vk_hdr_auto_exposure",        "0",     CVAR_ARCHIVE | CVAR_REFRESH },
     { "gl_hdr_auto_min_luma",        "vk_hdr_auto_min_luma",        "0.05",  CVAR_ARCHIVE },

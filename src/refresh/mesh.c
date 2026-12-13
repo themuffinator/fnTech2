@@ -929,7 +929,8 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
         float wave = Kmq2Script_EvalWave(&m_script->glow_wave, glr.fd.time);
         if (wave > 0.005f) {
             glStateBits_t glow_bits = (state & ~(GLS_BLEND_MASK | GLS_GLOWMAP_ENABLE | GLS_DYNAMIC_LIGHT_MASK | GLS_MESH_SHADE)) |
-                                      GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
+                                      GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE |
+                                      ((state & GLS_BLOOM_GENERATE) ? GLS_BLOOM_SHELL : 0);
             GL_StateBits(glow_bits);
             GL_BindTexture(TMU_TEXTURE, m_script_glow->texnum);
             uniform_mesh_color(wave, wave, wave, draw_color[3]);

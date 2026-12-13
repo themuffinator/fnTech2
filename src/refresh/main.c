@@ -236,6 +236,7 @@ cvar_t *gl_color_split_balance;
 cvar_t *gl_color_lut;
 cvar_t *gl_color_lut_intensity;
 cvar_t *gl_hdr;
+cvar_t *gl_hdr_tonemap;
 cvar_t *gl_hdr_exposure;
 cvar_t *gl_hdr_white;
 cvar_t *gl_hdr_gamma;
@@ -1397,30 +1398,44 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
   gls.u_block.postfx_bloom2[3] = (float)bloom_levels;
 
   bool hdr_enabled = gl_hdr && gl_hdr->integer && gl_static.hdr_active;
-  float hdr_exposure = Cvar_ClampValue(gl_hdr_exposure, 0.0f, 10.0f);
-  float hdr_white = Cvar_ClampValue(gl_hdr_white, 0.1f, 20.0f);
-  float hdr_gamma = Cvar_ClampValue(gl_hdr_gamma, 1.0f, 3.0f);
+  int hdr_tonemap = hdr_enabled && gl_hdr_tonemap
+                        ? R_Hdr_ClampTonemap(gl_hdr_tonemap->integer)
+                        : R_HDR_TONEMAP_ACES;
+  float hdr_exposure = hdr_enabled
+                           ? R_Hdr_ClampExposure(gl_hdr_exposure->value)
+                           : 1.0f;
+  float hdr_white = hdr_enabled
+                        ? R_Hdr_ClampWhite(gl_hdr_white->value)
+                        : R_HDR_DEFAULT_WHITE;
+  float hdr_gamma = hdr_enabled
+                        ? R_Hdr_ClampGamma(gl_hdr_gamma->value)
+                        : 1.0f;
   bool hdr_auto = hdr_enabled && gl_hdr_auto && gl_hdr_auto->integer;
   float hdr_auto_min = Cvar_ClampValue(gl_hdr_auto_min, 0.0001f, 10000.0f);
   float hdr_auto_max = Cvar_ClampValue(gl_hdr_auto_max, hdr_auto_min, 10000.0f);
   float hdr_auto_speed = Cvar_ClampValue(gl_hdr_auto_speed, 0.0f, 60.0f);
   float hdr_auto_alpha =
-      hdr_auto ? (hdr_auto_speed <= 0.0f
-                      ? 1.0f
-                      : (1.0f - expf(-hdr_auto_speed * glr.fd.frametime)))
+      hdr_auto ? R_Hdr_CalcAutoExposureAlpha(hdr_auto_speed, glr.fd.frametime)
                : 0.0f;
+  float hdr_inv_white = hdr_enabled ? R_Hdr_CalcAcesInvWhite(hdr_white) : 1.0f;
+  const bool allow_world_postfx = !(glr.fd.rdflags & RDF_NOWORLDMODEL);
+  float display_gamma = allow_world_postfx ? GL_GetDisplayGamma() : 1.0f;
 
-  float hdr_white_in = max(hdr_white, 1e-4f);
-  float hdr_white_aces =
-      Q_clipf((hdr_white_in * (2.51f * hdr_white_in + 0.03f)) /
-                  (hdr_white_in * (2.43f * hdr_white_in + 0.59f) + 0.14f),
-              0.0f, 1.0f);
-  float hdr_inv_white = 1.0f / max(hdr_white_aces, 1e-4f);
+  static unsigned gl_auto_exposure_reg_seq = 0;
+  if (gl_auto_exposure_reg_seq != r_registration_sequence) {
+    gl_auto_exposure_valid = false;
+    gl_auto_exposure_reg_seq = r_registration_sequence;
+  }
 
-  gls.u_block.postfx_hdr[0] = hdr_enabled ? hdr_exposure : 1.0f;
-  gls.u_block.postfx_hdr[1] = hdr_enabled ? hdr_inv_white : 1.0f;
+  gls.u_block.postfx_hdr[0] = hdr_exposure;
+  gls.u_block.postfx_hdr[1] = hdr_inv_white;
   gls.u_block.postfx_hdr[2] = hdr_enabled ? hdr_gamma : 1.0f;
   gls.u_block.postfx_hdr[3] = hdr_enabled ? 1.0f : 0.0f;
+
+  gls.u_block.postfx_hdr2[0] = (float)hdr_tonemap;
+  gls.u_block.postfx_hdr2[1] = hdr_white;
+  gls.u_block.postfx_hdr2[2] = display_gamma;
+  gls.u_block.postfx_hdr2[3] = 0.0f;
 
   bool cc_enabled = gl_color_correction && gl_color_correction->integer;
   float cc_brightness =
@@ -1564,6 +1579,12 @@ static void GL_DrawPostProcess(pp_flags_t flags, GLuint base_tex,
 
   if (q_unlikely(gl_showbloom->integer) && bloom && bloom_built) {
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLUR_0);
+    GLuint exposure_tex =
+        gl_auto_exposure_valid
+            ? (gl_auto_exposure_index ? TEXNUM_PP_EXPOSURE_1
+                                      : TEXNUM_PP_EXPOSURE_0)
+            : TEXNUM_WHITE;
+    GL_ForceTexture(TMU_EXPOSURE, exposure_tex);
     bits = GLS_BLOOM_SHOW;
   } else {
     GL_ForceTexture(TMU_TEXTURE, base_tex);
@@ -1597,6 +1618,8 @@ static int32_t gl_bloom_iterations_modified = 0;
 static int32_t gl_bloom_levels_modified = 0;
 static int32_t gl_bloom_downscale_modified = 0;
 static int32_t gl_hdr_modified = 0;
+static int32_t gl_hdr_auto_modified = 0;
+static bool gl_postfx_allocated = false;
 static int32_t gl_color_split_strength_modified = 0;
 static int32_t gl_color_lut_modified = 0;
 static int32_t gl_color_lut_intensity_modified = 0;
@@ -1716,6 +1739,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
       postfx_enabled = true;
       hdr_requested = true;
     }
+    if (!R_Gamma_IsIdentity(GL_GetDisplayGamma()))
+      postfx_enabled = true;
   }
 
   if (postfx_enabled)
@@ -1738,6 +1763,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
        gl_bloom_levels->modified_count != gl_bloom_levels_modified) ||
       gl_bloom_downscale->modified_count != gl_bloom_downscale_modified ||
       (gl_hdr && gl_hdr->modified_count != gl_hdr_modified) ||
+      (gl_hdr_auto && gl_hdr_auto->modified_count != gl_hdr_auto_modified) ||
+      (postfx_enabled != gl_postfx_allocated) ||
       (gl_color_split_strength && gl_color_split_strength->modified_count !=
                                       gl_color_split_strength_modified) ||
       (gl_color_lut && gl_color_lut->modified_count != gl_color_lut_modified) ||
@@ -1764,6 +1791,9 @@ static pp_flags_t GL_BindFramebuffer(void) {
     gl_auto_exposure_index = 0;
     if (gl_hdr)
       gl_hdr_modified = gl_hdr->modified_count;
+    if (gl_hdr_auto)
+      gl_hdr_auto_modified = gl_hdr_auto->modified_count;
+    gl_postfx_allocated = postfx_enabled;
     if (gl_color_split_strength)
       gl_color_split_strength_modified =
           gl_color_split_strength->modified_count;
@@ -2760,8 +2790,9 @@ static void GL_Register(void) {
   gl_color_lut_intensity =
       Cvar_Get("gl_color_lut_intensity", "1.0", CVAR_ARCHIVE);
   gl_hdr = Cvar_Get("gl_hdr", "0", CVAR_ARCHIVE);
+  gl_hdr_tonemap = Cvar_Get("gl_hdr_tonemap", "0", CVAR_ARCHIVE);
   gl_hdr_exposure = Cvar_Get("gl_hdr_exposure", "1.0", CVAR_ARCHIVE);
-  gl_hdr_white = Cvar_Get("gl_hdr_white", "1.0", CVAR_ARCHIVE);
+  gl_hdr_white = Cvar_Get("gl_hdr_white", "4.0", CVAR_ARCHIVE);
   gl_hdr_gamma = Cvar_Get("gl_hdr_gamma", "2.2", CVAR_ARCHIVE);
   gl_hdr_auto = Cvar_Get("gl_hdr_auto_exposure", "0", CVAR_ARCHIVE);
   gl_hdr_auto_min = Cvar_Get("gl_hdr_auto_min_luma", "0.05", CVAR_ARCHIVE);

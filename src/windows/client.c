@@ -415,7 +415,9 @@ void Win_UpdateGamma(const byte *table)
 
     if (win.flags & QVF_GAMMARAMP) {
         for (i = 0; i < 256; i++) {
-            v = table[i] << 8;
+            // Map 0..255 across the full 16-bit DAC range 0..65535 (table[i]*257)
+            // instead of << 8 which capped pure white at 65280.
+            v = (WORD)((unsigned)table[i] * 257u);
             win.gamma_cust[0][i] = v;
             win.gamma_cust[1][i] = v;
             win.gamma_cust[2][i] = v;

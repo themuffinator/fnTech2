@@ -18,6 +18,7 @@ version.
 #include "renderer/cvar_sync.h"
 #include "renderer/dds.h"
 #include "renderer/dof_params.h"
+#include "renderer/hdr_params.h"
 #include "renderer/light_cluster.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/view_setup.h"
@@ -1819,6 +1820,174 @@ static int test_bloom_params_math(void)
     return 0;
 }
 
+static int test_hdr_and_gamma_params_math(void)
+{
+    // 1. Parameter clamping and NaN/Inf safety.
+    CHECK(R_Hdr_ClampTonemap(-5) == R_HDR_TONEMAP_ACES);
+    CHECK(R_Hdr_ClampTonemap(0) == R_HDR_TONEMAP_ACES);
+    CHECK(R_Hdr_ClampTonemap(1) == R_HDR_TONEMAP_AGX);
+    CHECK(R_Hdr_ClampTonemap(2) == R_HDR_TONEMAP_PBR_NEUTRAL);
+    CHECK(R_Hdr_ClampTonemap(3) == R_HDR_TONEMAP_REINHARD);
+    CHECK(R_Hdr_ClampTonemap(99) == R_HDR_TONEMAP_REINHARD);
+
+    CHECK_NEAR(R_Hdr_ClampExposure(NAN), 1.0, 1e-6);
+    CHECK_NEAR(R_Hdr_ClampExposure(-2.0f), 0.0, 1e-6);
+    CHECK_NEAR(R_Hdr_ClampExposure(25.0f), 10.0, 1e-6);
+    CHECK_NEAR(R_Hdr_ClampWhite(NAN), R_HDR_DEFAULT_WHITE, 1e-6);
+    CHECK_NEAR(R_Hdr_ClampWhite(0.01f), 0.1, 1e-6);
+    CHECK_NEAR(R_Hdr_ClampWhite(100.0f), 20.0, 1e-6);
+    CHECK_NEAR(R_Hdr_ClampGamma(NAN), R_HDR_DEFAULT_GAMMA, 1e-6);
+    CHECK_NEAR(R_Hdr_ClampGamma(0.5f), 1.0, 1e-6);
+    CHECK_NEAR(R_Hdr_ClampGamma(8.0f), 3.0, 1e-6);
+    CHECK_NEAR(R_Gamma_Clamp(NAN), 1.0, 1e-6);
+    CHECK_NEAR(R_Gamma_Clamp(0.01f), R_GAMMA_MIN, 1e-6);
+    CHECK_NEAR(R_Gamma_Clamp(9.0f), R_GAMMA_MAX, 1e-6);
+    CHECK(R_Gamma_IsIdentity(1.0f));
+    CHECK(R_Gamma_IsIdentity(1.00005f));
+    CHECK(!R_Gamma_IsIdentity(0.8f));
+    CHECK(!R_Gamma_IsIdentity(1.2f));
+
+    // 2. All 4 tone mappers: monotonic, bounded [0,1], safe on NaN/Inf/negative.
+    const float ramp[] = { 0.0f, 0.05f, 0.18f, 0.5f, 1.0f, 2.0f, 4.0f, 16.0f };
+    for (int mode = 0; mode <= R_HDR_TONEMAP_MAX; ++mode) {
+        float prev = -1.0f;
+        for (size_t i = 0; i < q_countof(ramp); ++i) {
+            float in[3] = { ramp[i], ramp[i], ramp[i] };
+            float out[3] = { -1.0f, -1.0f, -1.0f };
+            R_Hdr_Tonemap(mode, in, R_HDR_DEFAULT_WHITE, out);
+            for (int c = 0; c < 3; ++c) {
+                CHECK(isfinite(out[c]));
+                CHECK(out[c] >= 0.0f && out[c] <= 1.0f);
+            }
+            CHECK_NEAR(out[0], out[1], 5e-4);
+            CHECK_NEAR(out[1], out[2], 5e-4);
+            CHECK(out[0] >= prev - 1e-5f);
+            prev = out[0];
+        }
+        // Negative / NaN / Inf inputs must stay finite in [0, 1].
+        float bad_in[3] = { -3.0f, NAN, INFINITY };
+        float bad_out[3] = { -1.0f, -1.0f, -1.0f };
+        R_Hdr_Tonemap(mode, bad_in, R_HDR_DEFAULT_WHITE, bad_out);
+        for (int c = 0; c < 3; ++c) {
+            CHECK(isfinite(bad_out[c]));
+            CHECK(bad_out[c] >= 0.0f && bad_out[c] <= 1.0f);
+        }
+    }
+
+    // 3. White-point headroom (default 4.0 preserves headroom above 1.0 and
+    //    maps white_point = 4.0 cleanly to 1.0 for ACES and Extended Reinhard).
+    {
+        float one[3] = { 1.0f, 1.0f, 1.0f };
+        float four[3] = { 4.0f, 4.0f, 4.0f };
+        float out[3];
+
+        R_Hdr_TonemapAces(one, 4.0f, out);
+        CHECK(out[0] > 0.7f && out[0] < 0.9f);
+        R_Hdr_TonemapAces(four, 4.0f, out);
+        CHECK_NEAR(out[0], 1.0, 1e-5);
+
+        R_Hdr_TonemapReinhard(one, 4.0f, out);
+        CHECK(out[0] > 0.5f && out[0] < 0.6f);
+        R_Hdr_TonemapReinhard(four, 4.0f, out);
+        CHECK_NEAR(out[0], 1.0, 1e-5);
+
+        // AgX and PBR Neutral both desaturate extreme saturated highlights
+        // smoothly toward white rather than clipping a single channel.
+        float intense_red[3] = { 10.0f, 0.2f, 0.2f };
+        R_Hdr_TonemapAgx(intense_red, out);
+        CHECK(out[0] > out[1] && out[1] > 0.2f);
+        R_Hdr_TonemapPbrNeutral(intense_red, out);
+        CHECK(out[0] > out[1] && out[1] > 0.5f);
+    }
+
+    // 4. Auto-exposure: hitch clamping, 18% middle-gray target, asymmetric speed, NaN recovery.
+    CHECK_NEAR(R_Hdr_CalcAutoExposureAlpha(0.0f, 0.016f), 1.0, 1e-6);
+    CHECK_NEAR(R_Hdr_CalcAutoExposureAlpha(2.0f, 0.0f), 0.0, 1e-6);
+    CHECK_NEAR(R_Hdr_CalcAutoExposureAlpha(2.0f, NAN), 0.0, 1e-6);
+    CHECK_NEAR(R_Hdr_CalcAutoExposureAlpha(2.0f, 5.0f),
+               R_Hdr_CalcAutoExposureAlpha(2.0f, R_HDR_AUTO_MAX_DT), 1e-6);
+
+    // 18% linear luminance at exposure=1.0 should target exact 1.0x exposure.
+    CHECK_NEAR(R_Hdr_EvalAutoExposureTarget(0.18f, 1.0f, 0.05f, 4.0f), 1.0, 1e-5);
+    // Dark scene clamped at min_luma=0.05 targets 0.18/0.05 = 3.6.
+    CHECK_NEAR(R_Hdr_EvalAutoExposureTarget(0.001f, 1.0f, 0.05f, 4.0f), 3.6, 1e-5);
+    // Bright scene clamped at max_luma=4.0 targets max(0.18/4.0, 0.05) = 0.05.
+    CHECK_NEAR(R_Hdr_EvalAutoExposureTarget(50.0f, 1.0f, 0.05f, 4.0f),
+               R_HDR_AUTO_MIN_EXPOSURE, 1e-5);
+    // NaN luminance falls back safely without producing NaN exposure.
+    CHECK(isfinite(R_Hdr_EvalAutoExposureTarget(NAN, 1.0f, 0.05f, 4.0f)));
+
+    // Asymmetric temporal step: darkening adapts faster than brightening.
+    // Dark scene (luma=0.09 -> target=2.0) vs bright scene (luma=0.36 -> target=0.5).
+    const float brighten_step = R_Hdr_EvalAutoExposureStep(
+        1.0f, 0.09f, 1.0f, 0.05f, 4.0f, 2.0f, 0.1f, false);
+    const float darken_step = R_Hdr_EvalAutoExposureStep(
+        2.0f, 0.18f, 1.0f, 0.05f, 4.0f, 2.0f, 0.1f, false);
+    CHECK(fabsf(darken_step - 2.0f) > fabsf(brighten_step - 1.0f));
+    // Verify shader identity alpha_darken = 1 - (1 - alpha)^1.5 matches exact rate scaling.
+    {
+        float alpha_base = R_Hdr_CalcAutoExposureAlpha(2.0f, 0.1f);
+        float alpha_darken = 1.0f - powf(1.0f - alpha_base, R_HDR_AUTO_DARKEN_RATE_SCALE);
+        float shader_step = 2.0f + (1.0f - 2.0f) * alpha_darken;
+        CHECK_NEAR(darken_step, shader_step, 1e-5);
+    }
+    // Corrupted previous exposure (NaN / Inf / <= 0) or snap_immediate snaps immediately to target.
+    CHECK_NEAR(R_Hdr_EvalAutoExposureStep(NAN, 0.12f, 1.0f, 0.05f, 4.0f, 2.0f, 0.016f, false),
+               1.5, 1e-5);
+    CHECK_NEAR(R_Hdr_EvalAutoExposureStep(INFINITY, 0.12f, 1.0f, 0.05f, 4.0f, 2.0f, 0.016f, false),
+               1.5, 1e-5);
+    CHECK_NEAR(R_Hdr_EvalAutoExposureStep(0.0f, 0.12f, 1.0f, 0.05f, 4.0f, 2.0f, 0.016f, false),
+               1.5, 1e-5);
+    CHECK_NEAR(R_Hdr_EvalAutoExposureStep(-2.0f, 0.12f, 1.0f, 0.05f, 4.0f, 2.0f, 0.016f, false),
+               1.5, 1e-5);
+    CHECK_NEAR(R_Hdr_EvalAutoExposureStep(3.0f, 0.12f, 1.0f, 0.05f, 4.0f, 2.0f, 0.016f, true),
+               1.5, 1e-5);
+
+    // 5. IEC 61966-2-1 sRGB <-> Linear exact round-trip and endpoint safety.
+    const float srgb_samples[] = { 0.0f, 0.01f, 0.04045f, 0.2f, 0.5f, 0.85f, 1.0f };
+    for (size_t i = 0; i < q_countof(srgb_samples); ++i) {
+        float lin = R_Hdr_SrgbToLinear(srgb_samples[i]);
+        float rt = R_Hdr_LinearToSrgb(lin);
+        CHECK_NEAR(rt, srgb_samples[i], 1e-5);
+    }
+    CHECK_NEAR(R_Hdr_SrgbToLinear(-1.0f), 0.0, 1e-6);
+    CHECK_NEAR(R_Hdr_LinearToSrgb(-1.0f), 0.0, 1e-6);
+    CHECK_NEAR(R_Hdr_LinearToSrgb(NAN), 0.0, 1e-6);
+
+    // 6. Display gamma 8-bit table and full-range 16-bit hardware ramp (0..65535).
+    byte lut8[256];
+    uint16_t ramp16[256];
+
+    R_Gamma_BuildTable8(1.0f, 0, lut8);
+    R_Gamma_BuildRamp16(1.0f, 0, ramp16);
+    for (int i = 0; i < 256; ++i) {
+        CHECK(lut8[i] == (byte)i);
+        CHECK(ramp16[i] == (uint16_t)(i * 257));
+    }
+    CHECK(ramp16[0] == 0u);
+    CHECK(ramp16[255] == 65535u);
+
+    R_Gamma_BuildTable8(0.6f, 0, lut8);
+    R_Gamma_BuildRamp16(0.6f, 0, ramp16);
+    CHECK(lut8[0] == 0u && lut8[255] == 255u && lut8[128] > 160u);
+    CHECK(ramp16[0] == 0u && ramp16[255] == 65535u && ramp16[128] > 41000u);
+    for (int i = 1; i < 256; ++i) {
+        CHECK(lut8[i] >= lut8[i - 1]);
+        CHECK(ramp16[i] >= ramp16[i - 1]);
+    }
+
+    R_Gamma_BuildTable8(1.5f, 0, lut8);
+    R_Gamma_BuildRamp16(1.5f, 0, ramp16);
+    CHECK(lut8[0] == 0u && lut8[255] == 255u && lut8[128] < 100u);
+    CHECK(ramp16[0] == 0u && ramp16[255] == 65535u && ramp16[128] < 25000u);
+    for (int i = 1; i < 256; ++i) {
+        CHECK(lut8[i] >= lut8[i - 1]);
+        CHECK(ramp16[i] >= ramp16[i - 1]);
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -1830,6 +1999,8 @@ int main(void)
     if (test_dof_dispatch_math())
         return 1;
     if (test_bloom_params_math())
+        return 1;
+    if (test_hdr_and_gamma_params_math())
         return 1;
     if (test_shadow_frontend_view_cull())
         return 1;

@@ -9,6 +9,7 @@ layout(push_constant) uniform BloomPush {
     // x = threshold, y = knee, z = firefly clamp, w = prefilter sample step.
     vec4 params;
     // x > 0.5 when binding 1 carries authored MRT / extract emission.
+    // y = HDR input gamma (> 1.0 when HDR linear-light bloom is active).
     vec4 aux;
 } push_data;
 
@@ -20,6 +21,16 @@ vec3 sanitize_bloom(vec3 c) {
                       isnan(c.b) || isinf(c.b));
     c = mix(c, vec3(0.0), bad);
     return clamp(c, vec3(0.0), vec3(65000.0));
+}
+
+vec3 bloom_to_linear(vec3 c, float hdr_gamma) {
+    c = sanitize_bloom(c);
+    if (hdr_gamma > 1.0) {
+        c = min(mix(vec3(0.0), pow(max(c, vec3(1e-12)), vec3(hdr_gamma)),
+                    greaterThan(c, vec3(0.0))),
+                vec3(65000.0));
+    }
+    return c;
 }
 
 vec3 clamp_firefly(vec3 c, float firefly) {
@@ -54,32 +65,35 @@ void main() {
     float knee_param = clamp(push_data.params.y, 0.0, 1.0);
     float firefly = push_data.params.z;
     float step_scale = push_data.params.w;
+    float hdr_gamma = push_data.aux.y;
 
     vec3 bright = vec3(0.0);
     vec3 emission = vec3(0.0);
 
     if (step_scale <= 0.0) {
-        bright = prefilter_color(texture(scene_sampler, tc).rgb,
-                                 threshold, knee_param, firefly);
+        bright = prefilter_color(
+            bloom_to_linear(texture(scene_sampler, tc).rgb, hdr_gamma),
+            threshold, knee_param, firefly);
         if (push_data.aux.x > 0.5) {
             emission = clamp_firefly(
-                sanitize_bloom(texture(emission_sampler, tc).rgb), firefly);
+                bloom_to_linear(texture(emission_sampler, tc).rgb, hdr_gamma),
+                firefly);
         }
     } else {
         vec2 d = push_data.sizes.zw * step_scale;
-        vec3 a  = sanitize_bloom(texture(scene_sampler, tc + vec2(-2.0, -2.0) * d).rgb);
-        vec3 b  = sanitize_bloom(texture(scene_sampler, tc + vec2( 0.0, -2.0) * d).rgb);
-        vec3 c  = sanitize_bloom(texture(scene_sampler, tc + vec2( 2.0, -2.0) * d).rgb);
-        vec3 d0 = sanitize_bloom(texture(scene_sampler, tc + vec2(-2.0,  0.0) * d).rgb);
-        vec3 e  = sanitize_bloom(texture(scene_sampler, tc).rgb);
-        vec3 f  = sanitize_bloom(texture(scene_sampler, tc + vec2( 2.0,  0.0) * d).rgb);
-        vec3 g  = sanitize_bloom(texture(scene_sampler, tc + vec2(-2.0,  2.0) * d).rgb);
-        vec3 h  = sanitize_bloom(texture(scene_sampler, tc + vec2( 0.0,  2.0) * d).rgb);
-        vec3 i  = sanitize_bloom(texture(scene_sampler, tc + vec2( 2.0,  2.0) * d).rgb);
-        vec3 j  = sanitize_bloom(texture(scene_sampler, tc + vec2(-1.0, -1.0) * d).rgb);
-        vec3 k  = sanitize_bloom(texture(scene_sampler, tc + vec2( 1.0, -1.0) * d).rgb);
-        vec3 l  = sanitize_bloom(texture(scene_sampler, tc + vec2(-1.0,  1.0) * d).rgb);
-        vec3 m  = sanitize_bloom(texture(scene_sampler, tc + vec2( 1.0,  1.0) * d).rgb);
+        vec3 a  = bloom_to_linear(texture(scene_sampler, tc + vec2(-2.0, -2.0) * d).rgb, hdr_gamma);
+        vec3 b  = bloom_to_linear(texture(scene_sampler, tc + vec2( 0.0, -2.0) * d).rgb, hdr_gamma);
+        vec3 c  = bloom_to_linear(texture(scene_sampler, tc + vec2( 2.0, -2.0) * d).rgb, hdr_gamma);
+        vec3 d0 = bloom_to_linear(texture(scene_sampler, tc + vec2(-2.0,  0.0) * d).rgb, hdr_gamma);
+        vec3 e  = bloom_to_linear(texture(scene_sampler, tc).rgb, hdr_gamma);
+        vec3 f  = bloom_to_linear(texture(scene_sampler, tc + vec2( 2.0,  0.0) * d).rgb, hdr_gamma);
+        vec3 g  = bloom_to_linear(texture(scene_sampler, tc + vec2(-2.0,  2.0) * d).rgb, hdr_gamma);
+        vec3 h  = bloom_to_linear(texture(scene_sampler, tc + vec2( 0.0,  2.0) * d).rgb, hdr_gamma);
+        vec3 i  = bloom_to_linear(texture(scene_sampler, tc + vec2( 2.0,  2.0) * d).rgb, hdr_gamma);
+        vec3 j  = bloom_to_linear(texture(scene_sampler, tc + vec2(-1.0, -1.0) * d).rgb, hdr_gamma);
+        vec3 k  = bloom_to_linear(texture(scene_sampler, tc + vec2( 1.0, -1.0) * d).rgb, hdr_gamma);
+        vec3 l  = bloom_to_linear(texture(scene_sampler, tc + vec2(-1.0,  1.0) * d).rgb, hdr_gamma);
+        vec3 m  = bloom_to_linear(texture(scene_sampler, tc + vec2( 1.0,  1.0) * d).rgb, hdr_gamma);
 
         vec3 g0 = prefilter_color((j + k + l + m) * 0.25, threshold, knee_param, firefly);
         vec3 g1 = prefilter_color((a + b + d0 + e) * 0.25, threshold, knee_param, firefly);
@@ -96,11 +110,11 @@ void main() {
         bright = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / wsum;
 
         if (push_data.aux.x > 0.5) {
-            vec3 em = sanitize_bloom(texture(emission_sampler, tc).rgb) * 0.5;
-            em += sanitize_bloom(texture(emission_sampler, tc + vec2(-1.0, -1.0) * d).rgb) * 0.125;
-            em += sanitize_bloom(texture(emission_sampler, tc + vec2( 1.0, -1.0) * d).rgb) * 0.125;
-            em += sanitize_bloom(texture(emission_sampler, tc + vec2(-1.0,  1.0) * d).rgb) * 0.125;
-            em += sanitize_bloom(texture(emission_sampler, tc + vec2( 1.0,  1.0) * d).rgb) * 0.125;
+            vec3 em = bloom_to_linear(texture(emission_sampler, tc).rgb, hdr_gamma) * 0.5;
+            em += bloom_to_linear(texture(emission_sampler, tc + vec2(-1.0, -1.0) * d).rgb, hdr_gamma) * 0.125;
+            em += bloom_to_linear(texture(emission_sampler, tc + vec2( 1.0, -1.0) * d).rgb, hdr_gamma) * 0.125;
+            em += bloom_to_linear(texture(emission_sampler, tc + vec2(-1.0,  1.0) * d).rgb, hdr_gamma) * 0.125;
+            em += bloom_to_linear(texture(emission_sampler, tc + vec2( 1.0,  1.0) * d).rgb, hdr_gamma) * 0.125;
             emission = clamp_firefly(em, firefly);
         }
     }
