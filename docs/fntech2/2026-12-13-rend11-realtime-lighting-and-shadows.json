@@ -1,0 +1,71 @@
+{
+  "record": "2026-12-13-rend11-realtime-lighting-and-shadows",
+  "date": "2026-12-13",
+  "tasks_closed": [
+    "REND-11"
+  ],
+  "gpus_and_drivers": {
+    "windows_opengl": "NVIDIA GeForce RTX 4060 Laptop GPU/PCIe/SSE2",
+    "windows_vulkan": "NVIDIA GeForce RTX 4060 Laptop GPU (vendor=0x10de api=1.4.325)"
+  },
+  "builds": [
+    {
+      "dir": "meson/build/win64-dev",
+      "arch": "x64",
+      "status": "pass",
+      "renderer_tests": "pass",
+      "presets_tests": "pass"
+    },
+    {
+      "dir": "meson/build/win32-dev",
+      "arch": "x86",
+      "werror": true,
+      "status": "pass",
+      "renderer_tests": "pass",
+      "presets_tests": "pass"
+    }
+  ],
+  "vulkan_spirv_validation": {
+    "modules_validated": 89,
+    "failures": 0
+  },
+  "runtime_matrix": {
+    "cases_total": 32,
+    "cases_passed": 32,
+    "visual_validation_cases": 26,
+    "perf01_cases": 6,
+    "gl_debug_errors": 0,
+    "vulkan_validation_vuids": 0,
+    "shader_errors": 0,
+    "profiles": [
+      "q2re",
+      "q1",
+      "q2"
+    ],
+    "maps": [
+      "base1",
+      "mine1",
+      "bunk1",
+      "mgu2m2",
+      "e1m1"
+    ],
+    "parity_mean_rgb": {
+      "q2re_base1_classic":  { "gl": [76.67, 47.47, 15.33], "vk": [77.55, 48.22, 15.63] },
+      "q2re_base1_hybrid":   { "gl": [79.15, 48.92, 15.61], "vk": [79.78, 49.48, 15.83] },
+      "q2re_base1_realtime": { "gl": [62.57, 41.66, 17.74], "vk": [63.55, 42.51, 18.12] },
+      "q2re_bunk1_hybrid":   { "gl": [28.09, 19.66, 11.71], "vk": [28.59, 20.12, 12.05] },
+      "q2re_bunk1_realtime": { "gl": [31.51, 22.13, 13.49], "vk": [32.06, 22.62, 13.86] },
+      "q2re_mgu2m2_hybrid":  { "gl": [24.89, 14.45, 4.99],  "vk": [24.90, 14.45, 5.01] },
+      "q1_e1m1_hybrid":      { "gl": [32.56, 25.09, 14.94], "vk": [32.55, 25.08, 14.95] },
+      "q1_e1m1_realtime":    { "gl": [32.61, 24.45, 13.89], "vk": [32.60, 24.44, 13.89] }
+    }
+  },
+  "perf01_q2re_base1_1280x720_rtx4060": {
+    "opengl_classic":  { "samples": 417, "cpu_ms": 0.75, "gpu_ms": 0.47, "shadows_ms": 0.03, "postfx_ms": 0.14, "dlights": 19 },
+    "vulkan_classic":  { "samples": 473, "cpu_ms": 0.72, "gpu_ms": 0.56, "shadows_ms": 0.05, "postfx_ms": 0.12, "dlights": 19 },
+    "opengl_hybrid":   { "samples": 328, "cpu_ms": 0.86, "gpu_ms": 0.89, "shadows_ms": 0.17, "postfx_ms": 0.26, "dlights": 31 },
+    "vulkan_hybrid":   { "samples": 435, "cpu_ms": 0.96, "gpu_ms": 0.99, "shadows_ms": 0.15, "postfx_ms": 0.25, "dlights": 31 },
+    "opengl_realtime": { "samples": 207, "cpu_ms": 1.43, "gpu_ms": 1.19, "shadows_ms": 0.19, "postfx_ms": 0.36, "dlights": 51 },
+    "vulkan_realtime": { "samples": 293, "cpu_ms": 1.35, "gpu_ms": 1.61, "shadows_ms": 0.21, "postfx_ms": 0.37, "dlights": 51 }
+  }
+}

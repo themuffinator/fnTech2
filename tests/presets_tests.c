@@ -26,7 +26,7 @@ typedef struct {
 } mock_cvar_t;
 
 typedef struct {
-    mock_cvar_t vars[64];
+    mock_cvar_t vars[128];
     size_t count;
     char profile[32];
     bool vk_compiled;
@@ -53,7 +53,7 @@ static void mock_set(const char *name, const char *val, void *user)
             return;
         }
     }
-    if (e->count < 64) {
+    if (e->count < 128) {
         snprintf(e->vars[e->count].key, sizeof(e->vars[e->count].key), "%s", name);
         snprintf(e->vars[e->count].val, sizeof(e->vars[e->count].val), "%s", val);
         e->count++;
@@ -224,7 +224,18 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("r_colorPipeline", &env), "legacy") == 0);
     CHECK(strcmp(mock_get("r_depthFade", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_liquid", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_lighting_mode", &env), "classic") == 0);
+    CHECK(strcmp(mock_get("r_sun_auto", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_realtime_gi", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_ssao", &env), "0") == 0);
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_VANILLA, &h));
+
+    CHECK(Presets_ApplyWithHost(PRESET_BALANCED, &h));
+    CHECK(strcmp(mock_get("r_lighting_mode", &env), "hybrid") == 0);
+    CHECK(strcmp(mock_get("r_sun_auto", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_realtime_gi", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_ssao", &env), "0") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_BALANCED, &h));
 
     CHECK(Presets_ApplyWithHost(PRESET_QUALITY, &h));
     CHECK(strcmp(mock_get("r_colorPipeline", &env), "linear") == 0);
@@ -233,11 +244,22 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("r_liquid", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_underwater", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_surfaceLightProxies", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_lighting_mode", &env), "hybrid") == 0);
+    CHECK(strcmp(mock_get("r_ssao", &env), "1") == 0);
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_QUALITY, &h));
+
+    CHECK(Presets_ApplyWithHost(PRESET_ULTRA, &h));
+    CHECK(strcmp(mock_get("r_lighting_mode", &env), "realtime") == 0);
+    CHECK(strcmp(mock_get("r_realtime_gi", &env), "2") == 0);
+    CHECK(strcmp(mock_get("r_ssao", &env), "2") == 0);
+    CHECK(strcmp(mock_get("r_shadow_csm_far_map", &env), "1") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_ULTRA, &h));
 
     CHECK(Presets_ApplyWithHost(PRESET_COMPETITIVE, &h));
     CHECK(strcmp(mock_get("r_colorPipeline", &env), "legacy") == 0);
     CHECK(strcmp(mock_get("r_depthFade", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_lighting_mode", &env), "classic") == 0);
+    CHECK(strcmp(mock_get("r_ssao", &env), "0") == 0);
     CHECK(strcmp(mock_get("cl_viewShake", &env), "0") == 0);
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_COMPETITIVE, &h));
 

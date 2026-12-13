@@ -55,6 +55,15 @@ layout(std140, set = 2, binding = 1) uniform ShadowPages {
     mat4 reflect_vp;
     vec4 present_world;
     vec4 depth_fade_params;
+    vec4 ripple_pos[4];
+    vec4 ripple_params[4];
+    vec4 r11_lighting;
+    vec4 r11_sun_dir;
+    vec4 r11_sun_color;
+    vec4 r11_sky_ambient;
+    vec4 r11_gi_mins;
+    vec4 r11_gi_inv_size;
+    vec4 r11_view_dir;
 };
 
 layout(location = 0) in vec2 in_uv;

@@ -18,21 +18,26 @@ GNU General Public License for more details.
 #include "common/bsp.h"
 #include "common/cvar.h"
 #include "refresh/refresh.h"
+#include "renderer/light_cluster.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define SHADOW_FRONTEND_MAX_LIGHTS      (MAX_DLIGHTS + 1)
+#define SHADOW_FRONTEND_MAX_LIGHTS      (R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO + 1)
 #define SHADOW_FRONTEND_MAX_CASTERS     MAX_ENTITIES
 #define SHADOW_FRONTEND_POINT_FACES     6
 #define SHADOW_FRONTEND_MAX_SUN_CASCADES 4
-#define SHADOW_FRONTEND_MAX_VIEWS \
-    (SHADOW_FRONTEND_MAX_LIGHTS * SHADOW_FRONTEND_POINT_FACES + SHADOW_FRONTEND_MAX_SUN_CASCADES)
+#define SHADOW_FRONTEND_MAX_VIEWS       260
 #define SHADOW_FRONTEND_MAX_RESIDENT_PAGES SHADOW_FRONTEND_MAX_VIEWS
 #define SHADOW_FRONTEND_MAX_VIEW_CASTERS \
-    (SHADOW_FRONTEND_MAX_VIEWS * SHADOW_FRONTEND_MAX_CASTERS)
+    (SHADOW_FRONTEND_MAX_VIEWS * 256)
 #define SHADOW_FRONTEND_MODEL_CACHE_MAX 4096
+
+#define SHADOW_CASTER_LIVE_WINDOW_SEC   0.25
+#define SHADOW_RESIDENCY_DEFAULT_SEC    2.0
+#define SHADOW_IDLE_RELEASE_DEFAULT_SEC 30.0
+#define SHADOW_CSM_FAR_HOLD_MARGIN      0.05f
 
 typedef struct {
     uint8_t flags; // BIT(0)=known, BIT(1)=excluded, BIT(2)=transient_noshadow
@@ -41,7 +46,8 @@ typedef struct {
 typedef struct {
     uint32_t entity_id;
     uint32_t last_seen_frame;
-    uint32_t dynamic_until_frame;
+    double   last_seen_time;
+    double   dynamic_until_time;
     qhandle_t model;
     int frame;
     int oldframe;
@@ -50,6 +56,12 @@ typedef struct {
     vec3_t angles;
     vec3_t scale;
 } shadow_caster_motion_entry_t;
+
+typedef struct {
+    uint32_t owner_id;
+    double   starved_seconds;
+    uint32_t last_seen_frame;
+} shadow_fairness_entry_t;
 
 typedef enum {
     SHADOW_LIGHT_CLASS_POINT,
@@ -200,6 +212,8 @@ typedef struct {
     bool static_dirty;
     bool dynamic_only;
     bool skip_static_save;
+    bool is_far_cascade;
+    float far_hold_margin;
     const uint8_t *light_pvs;
     int light_pvs_bytes;
 } shadow_view_desc_t;
@@ -213,6 +227,9 @@ typedef struct {
     bool sun_enabled;
     bool cull_cube_faces;
     bool distance_lod;
+    bool csm_far_map;
+    bool fairness_aging;
+    bool offscreen_cull;
     int max_lights;
     int default_resolution;
     int min_resolution;
@@ -220,6 +237,7 @@ typedef struct {
     int pcss_max_lights;
     int sun_cascades;
     int sun_resolution;
+    int csm_stable_cascades;
     int update_budget;
     int debug_light;
     int debug_draw;
@@ -231,6 +249,10 @@ typedef struct {
     float softness;
     float sun_distance;
     float sun_size;
+    float sun_angle_deg;
+    float residency_sec;
+    float idle_release_sec;
+    uint64_t atlas_budget_texels;
     vec3_t sun_direction;
     shadow_filter_family_t filter_family;
     shadow_cache_mode_t cache_mode;
@@ -263,6 +285,14 @@ typedef struct {
     cvar_t *sun_direction;
     cvar_t *sun_distance;
     cvar_t *sun_size;
+    cvar_t *sun_angle;
+    cvar_t *csm_stable_cascades;
+    cvar_t *csm_far_map;
+    cvar_t *residency_sec;
+    cvar_t *idle_release_sec;
+    cvar_t *fairness_aging;
+    cvar_t *offscreen_cull;
+    cvar_t *atlas_budget_mpix;
     cvar_t *cull_faces;
     cvar_t *lod;
     cvar_t *update_budget;
@@ -326,6 +356,14 @@ typedef struct {
     int culled_cube_faces;
     int deferred_budget_views;
     int dynamic_only_views;
+    int offscreen_shadow_vol_culled;
+    int atlas_tile_halves;
+    int atlas_tile_handbacks;
+    int fairness_promotions;
+    int far_cascade_cached;
+    int idle_vram_releases;
+    uint64_t atlas_used_texels;
+    uint64_t atlas_budget_texels;
 } shadow_frontend_stats_t;
 
 typedef struct {
@@ -361,6 +399,7 @@ typedef struct {
     shadow_cache_key_t key;
     shadow_page_id_t page;
     uint32_t last_used_frame;
+    double last_used_time;
     uint32_t dirty_reasons;
     uint32_t caster_hash;
     uint64_t static_caster_hash;
@@ -372,6 +411,12 @@ typedef struct {
 
 typedef struct {
     uint32_t frame_number;
+    double current_time_sec;
+    double last_wall_time_sec;
+    double last_active_time_sec;
+    double dt_sec;
+    uint32_t idle_vram_release_count;
+    bool idle_vram_released;
     const bsp_t *world_bsp;
     uint32_t world_revision;
     uint32_t budget_cursor;
@@ -436,6 +481,9 @@ typedef struct {
 
     shadow_resident_view_t resident[SHADOW_FRONTEND_MAX_RESIDENT_PAGES];
     uint32_t next_page_generation;
+
+    shadow_fairness_entry_t fairness[SHADOW_FRONTEND_MAX_LIGHTS];
+    int fairness_count;
 
     const bsp_t *cached_pvs2_bsp;
     int cached_pvs2_cluster1;
@@ -511,6 +559,31 @@ void ShadowFrontend_Dump(const shadow_frontend_state_t *state,
                          const shadow_frontend_policy_t *policy,
                          const shadow_backend_ops_t *backend,
                          int focus_light);
+
+/* REND-11 diagnostics & pure testable geometry/atlas helpers */
+void ShadowFrontend_Report(const shadow_frontend_state_t *state,
+                           const shadow_frontend_policy_t *policy,
+                           const shadow_backend_ops_t *backend);
+
+float ShadowFrontend_SnapLogLadder8(float radius);
+
+int ShadowFrontend_ClipFrustumToSourcePlane(const vec3_t corners[8],
+                                            const vec3_t source_origin,
+                                            const vec3_t light_dir,
+                                            float light_near_w,
+                                            vec3_t out_pts[32]);
+
+void ShadowFrontend_PlanTileAtlasBudget(int *resolutions,
+                                        const bool *is_sun,
+                                        int view_count,
+                                        int min_resolution,
+                                        uint64_t budget_texels,
+                                        int *out_halves,
+                                        int *out_handbacks,
+                                        uint64_t *out_used_texels);
+
+bool ShadowFrontend_IsIdleForRelease(const shadow_frontend_state_t *state,
+                                     const shadow_frontend_policy_t *policy);
 
 #ifdef __cplusplus
 }

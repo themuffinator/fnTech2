@@ -1360,7 +1360,7 @@ void GL_Flush3D(void)
                 state |= GLS_GLOWMAP_ENABLE;
         }
 
-        if ((tess.dlight_bits || glr.clustered_lights_active || GL_Shadow_SunActive()) && glr.ppl_bits) {
+        if ((tess.dlight_bits || glr.clustered_lights_active || GL_Lighting_HasActivePass()) && glr.ppl_bits) {
             glr.ppl_dlight_bits = glr.clustered_lights_active ? UINT64_MAX : tess.dlight_bits;
             glr.ppl_dlight_receiver_key = 0;
             state |= glr.ppl_bits;
@@ -1843,7 +1843,7 @@ void GL_DrawDecals(void)
     GL_BindArrays(VA_DECAL);
 
     const bool use_dlights = gl_static.use_shaders && glr.ppl_bits &&
-                             (glr.fd.num_dlights > 0 || glr.clustered_lights_active || GL_Shadow_SunActive());
+                             (glr.fd.num_dlights > 0 || glr.clustered_lights_active || GL_Lighting_HasActivePass());
     const glStateBits_t base_state =
         GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE | glr.fog_bits |
         (use_dlights ? glr.ppl_bits : 0);

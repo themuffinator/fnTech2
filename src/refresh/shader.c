@@ -36,7 +36,7 @@ cvar_t *gl_per_pixel_lighting;
 static glUniformDlights_t gl_clustered_dlights_cache;
 
 #define GL_SHADER_CACHE_MAGIC           0x32544E46u // "FNT2"
-#define GL_SHADER_CACHE_VERSION         4u
+#define GL_SHADER_CACHE_VERSION         5u
 #define GL_SHADER_CACHE_MAX_ENTRIES     2048u
 #define GL_SHADER_CACHE_MAX_ENTRY_BYTES (8u * 1024u * 1024u)
 #define GL_SHADER_CACHE_MAX_TOTAL_BYTES (32u * 1024u * 1024u)
@@ -377,7 +377,8 @@ static void write_header(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) 
 #if USE_MD5
       ((bits & GLS_MESH_MD5) && (gl_config.caps & QGL_CAP_SHADER_STORAGE)) ||
 #endif
-      ((bits & GLS_CLUSTERED_LIGHTS) && (gl_config.caps & QGL_CAP_SHADER_STORAGE)) ||
+      ((bits & (GLS_CLUSTERED_LIGHTS | GLS_DYNAMIC_LIGHTS)) &&
+       (gl_config.caps & QGL_CAP_SHADER_STORAGE)) ||
       ((ext_bits & (GLSEXT_INSTANCED_MESH | GLSEXT_INSTANCED_PARTICLE)) != 0);
   if (need_ssbo) {
     if (gl_config.ver_es)
@@ -436,7 +437,10 @@ static void write_block(sizebuf_t *buf, glStateBits_t bits) {
        vec4 u_fx_params; mat4 m_reflect_vp;
        vec4 u_hdr_out_params; vec4 u_hdr_out_params2;
        vec4 u_present_fx; vec4 u_present_fx2; vec4 u_present_fx3;
-       vec4 u_ripple_pos[4]; vec4 u_ripple_params[4];)
+       vec4 u_ripple_pos[4]; vec4 u_ripple_params[4];
+       vec4 u_r11_lighting; vec4 u_r11_sun_dir; vec4 u_r11_sun_color;
+       vec4 u_r11_sky_ambient; vec4 u_r11_gi_mins; vec4 u_r11_gi_inv_size;
+       vec4 u_r11_ssao;)
   GLSF("};\n");
 }
 
@@ -476,18 +480,32 @@ static void write_dynamic_light_block(sizebuf_t *buf, glStateBits_t bits) {
 static void write_shadow_page_block(sizebuf_t *buf, glStateBits_t bits) {
   const glStateBits_t filter_spec = bits & GLS_SHADOW_FILTER_MASK;
   const bool hw_cmp = GL_Shadow_HasHardwareCompare();
+  const bool use_ssbo_pages = (gl_config.caps & QGL_CAP_SHADER_STORAGE) != 0;
   GLSL(struct shadow_page_t {
     mat4 matrix;
     vec4 params;
     vec4 location;
   };)
   GLSF("layout(std140) uniform ShadowPages {\n");
-  GLSF("#define MAX_SHADOW_PAGES " STRINGIFY(GL_SHADOW_MAX_PAGES) "\n");
+  GLSF("#define MAX_SHADOW_PAGES_UBO " STRINGIFY(GL_SHADOW_MAX_PAGES_UBO) "\n");
   GLSL(vec4 shadow_global;
        vec4 shadow_sun;
        vec4 shadow_moment_tuning;
-       shadow_page_t shadow_pages[MAX_SHADOW_PAGES];)
+       shadow_page_t shadow_pages[MAX_SHADOW_PAGES_UBO];)
   GLSF("};\n");
+  if (use_ssbo_pages) {
+    GLSL(layout(std430, binding = 4) readonly buffer ShadowPageBuffer {
+      shadow_page_t b_shadow_pages[];
+    };
+    shadow_page_t shadow_get_page(int page) {
+      return b_shadow_pages[page];
+    })
+  } else {
+    GLSL(shadow_page_t shadow_get_page(int page) {
+      return shadow_pages[page];
+    })
+  }
+  GLSL(uniform sampler3D u_gi_grid;)
   if (filter_spec == GLS_SHADOW_FILTER_MOMENT) {
     GLSL(uniform sampler2DArray u_shadowmoments;)
   } else if (filter_spec == GLS_SHADOW_FILTER_PCSS) {
@@ -507,6 +525,16 @@ static void write_shadow_page_block(sizebuf_t *buf, glStateBits_t bits) {
 static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
   const glStateBits_t filter_spec = bits & GLS_SHADOW_FILTER_MASK;
   const bool hw_cmp = GL_Shadow_HasHardwareCompare();
+  const bool has_tex_gather = (gl_config.caps & QGL_CAP_SHADER_STORAGE) != 0;
+
+  GLSL(vec4 r11_sample_gi_grid(vec3 world_pos) {
+    if (u_r11_gi_mins.w < 0.5)
+      return vec4(0.0, 0.0, 0.0, u_r11_gi_inv_size.w);
+    vec3 uvw = clamp((world_pos - u_r11_gi_mins.xyz) * u_r11_gi_inv_size.xyz,
+                     vec3(0.03125, 0.03125, 0.0625),
+                     vec3(0.96875, 0.96875, 0.9375));
+    return texture(u_gi_grid, uvw);
+  })
 
   if (filter_spec == GLS_SHADOW_FILTER_PCSS ||
       (!hw_cmp && filter_spec != GLS_SHADOW_FILTER_MOMENT)) {
@@ -570,9 +598,10 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
                                     float uv_scale, float tc_z, float bias,
                                     float radius_texels, mat2 rot,
                                     vec2 rp_bias, int tap_count) {
-      float layer = shadow_pages[page].location.x;
+      shadow_page_t sp = shadow_get_page(page);
+      float layer = sp.location.x;
       float depth = tc_z - bias;
-      float radius_uv = shadow_pages[page].params.y * radius_texels * 1.6;
+      float radius_uv = sp.params.y * radius_texels * 1.6;
       float max_rp_shift = min(max(bias * 12.0, (radius_uv / uv_scale) * 2.5), 0.015);
       mat2 scaled_rot = rot * radius_uv;
       float result = 0.0;
@@ -589,8 +618,9 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
     GLSL(float shadow_pcss_depth(int page, vec2 uv, vec2 uv_min, vec2 uv_max,
                                  float uv_scale, float tc_z, float bias,
                                  vec2 rp_bias) {
-      float layer = shadow_pages[page].location.x;
-      float texel_uv = shadow_pages[page].params.y;
+      shadow_page_t sp = shadow_get_page(page);
+      float layer = sp.location.x;
+      float texel_uv = sp.params.y;
       float receiver = tc_z - bias;
       mat2 rot = shadow_disk_rotation();
       float search_uv = texel_uv * 4.5;
@@ -598,6 +628,25 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
       mat2 search_rot = rot * search_uv;
       float blockers = 0.0;
       float blocker_depth = 0.0;
+      float center_vis = 1.0;)
+    if (has_tex_gather) {
+      GLSL(vec4 g4 = textureGather(u_shadowmap, vec3(clamp(uv, uv_min, uv_max), layer), 0);
+           vec4 blk = vec4(lessThan(g4, vec4(receiver)));
+           float g_cnt = dot(blk, vec4(1.0));
+           center_vis = 1.0 - g_cnt * 0.25;
+           if (g_cnt > 0.0) {
+             blocker_depth += dot(g4, blk) * 0.5;
+             blockers += g_cnt * 0.5;
+           })
+    } else {
+      GLSL(float c_depth = shadow_raw_depth(layer, clamp(uv, uv_min, uv_max));
+           if (c_depth < receiver) {
+             blocker_depth += c_depth;
+             blockers += 1.0;
+             center_vis = 0.0;
+           })
+    }
+    GLSL(
       for (int i = 0; i < 12; i++) {
         vec2 tap_uv = clamp(uv + search_rot * k_shadow_poisson[i], uv_min, uv_max);
         float sample_depth = shadow_raw_depth(layer, tap_uv);
@@ -609,9 +658,9 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
         }
       }
       if (blockers <= 0.0)
-        return 1.0;
+        return center_vis;
       blocker_depth = min(blocker_depth / blockers, receiver);
-      mat4 m = shadow_pages[page].matrix;
+      mat4 m = sp.matrix;
       vec3 w_row = vec3(m[0][3], m[1][3], m[2][3]);
       float penumbra_ratio;
       if (dot(w_row, w_row) > 0.25) {
@@ -622,12 +671,14 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
         float inv_depth = max(0.5 * length(vec3(m[0][2], m[1][2], m[2][2])), 1e-6);
         float world_dist = (receiver - blocker_depth) / inv_depth;
         float view_res = uv_scale / max(texel_uv, 1e-6);
-        penumbra_ratio = world_dist * 0.015 * inv_ortho * view_res;
+        float sun_tan_half = max(u_r11_sun_dir.w, 0.001);
+        penumbra_ratio = world_dist * (sun_tan_half * 2.0) * inv_ortho * view_res;
       }
       float penumbra = clamp(penumbra_ratio, 0.45, 6.0);
       penumbra = min(penumbra * max(shadow_global.z, 0.25), 9.0);
-      return shadow_pcf_depth_rot(page, uv, uv_min, uv_max, uv_scale, tc_z,
-                                  bias, penumbra, rot, rp_bias, 16);
+      float pcf = shadow_pcf_depth_rot(page, uv, uv_min, uv_max, uv_scale, tc_z,
+                                       bias, penumbra, rot, rp_bias, 15);
+      return (pcf * 15.0 + center_vis) * (1.0 / 16.0);
     })
   }
 
@@ -644,10 +695,11 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
     GLSL(float shadow_moment_factor(int page, vec2 uv, float uv_scale,
                                     float tc_z, float clip_w, float bias,
                                     float filter_mode) {
-      float layer = shadow_pages[page].location.x;
-      float texel_uv = shadow_pages[page].params.y;
-      float near_z = shadow_pages[page].location.z;
-      float inv_range = shadow_pages[page].location.w;
+      shadow_page_t sp = shadow_get_page(page);
+      float layer = sp.location.x;
+      float texel_uv = sp.params.y;
+      float near_z = sp.location.z;
+      float inv_range = sp.location.w;
       float depth;
       if (inv_range > 0.0) {
         float lin_bias = max(0.0004, inv_range * 0.25);
@@ -697,8 +749,9 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
     if (page >= int(shadow_global.x))
       return 1.0;
 
-    vec3 sample_pos = world_pos + normal * shadow_pages[page].params.w;
-    vec4 clip = shadow_pages[page].matrix * vec4(sample_pos, 1.0);
+    shadow_page_t sp = shadow_get_page(page);
+    vec3 sample_pos = world_pos + normal * sp.params.w;
+    vec4 clip = sp.matrix * vec4(sample_pos, 1.0);
     if (clip.w <= 0.0)
       return 1.0;
 
@@ -708,30 +761,35 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
       return 1.0;
 
     covered = min(min(tc.x, 1.0 - tc.x), min(tc.y, 1.0 - tc.y));
-    float uv_scale = shadow_pages[page].location.y;
+    float uv_scale = sp.location.y;
     if (uv_scale <= 0.0)
       uv_scale = 1.0;
-    float texel_uv = shadow_pages[page].params.y;
+    float texel_uv = sp.params.y;
     vec2 uv = tc.xy * uv_scale;
     vec2 uv_min = vec2(min(0.5 * texel_uv, 0.5 * uv_scale));
     vec2 uv_max = vec2(max(uv_scale - 0.5 * texel_uv, uv_min.x));
-    float raw_bias = shadow_pages[page].params.z;
-    float near_z = shadow_pages[page].location.z;
-    float inv_range = shadow_pages[page].location.w;
+    float raw_bias = sp.params.z;
+    float near_z = sp.location.z;
+    float inv_range = sp.location.w;
     float bias;
     if (inv_range > 0.0 && raw_bias > 0.0) {
       float persp_scale = near_z / max(clip.w * clip.w, near_z * near_z);
-      bias = clamp(raw_bias * persp_scale, 0.000004, 0.004);
+      float seam_guard = mix(1.35, 1.0, smoothstep(0.0, 0.06, covered));
+      bias = clamp(raw_bias * persp_scale * seam_guard, 0.000004, 0.004);
     } else {
       bias = raw_bias;
     })
   if (filter_spec == GLS_SHADOW_FILTER_HARD) {
-    GLSL(float result = shadow_compare_depth(shadow_pages[page].location.x,
+    GLSL(float result = shadow_compare_depth(sp.location.x,
                                              clamp(uv, uv_min, uv_max),
                                              tc.z - bias);)
   } else if (filter_spec == GLS_SHADOW_FILTER_PCF) {
-    GLSL(vec2 rp_bias = shadow_receiver_plane_bias(shadow_pages[page].matrix,
+    GLSL(vec2 rp_bias = shadow_receiver_plane_bias(sp.matrix,
                                                    clip, normal) / uv_scale;
+         if (inv_range > 0.0) {
+           float slope_extra = clamp(length(rp_bias) * texel_uv * 0.35, 0.0, 0.0012);
+           bias = min(bias + slope_extra, 0.004);
+         }
          float result = shadow_pcf_depth_rot(page, uv, uv_min, uv_max, uv_scale,
                                              tc.z, bias,
                                              max(shadow_global.z, 0.25),
@@ -739,11 +797,15 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
                                              rp_bias, 12);)
   } else if (filter_spec == GLS_SHADOW_FILTER_MOMENT) {
     GLSL(float result = shadow_moment_factor(page, uv, uv_scale, tc.z, clip.w,
-                                             bias, shadow_pages[page].params.x);)
+                                             bias, sp.params.x);)
   } else {
-    GLSL(float filter_mode = shadow_pages[page].params.x;
-         vec2 rp_bias = shadow_receiver_plane_bias(shadow_pages[page].matrix,
+    GLSL(float filter_mode = sp.params.x;
+         vec2 rp_bias = shadow_receiver_plane_bias(sp.matrix,
                                                    clip, normal) / uv_scale;
+         if (inv_range > 0.0) {
+           float slope_extra = clamp(length(rp_bias) * texel_uv * 0.35, 0.0, 0.0012);
+           bias = min(bias + slope_extra, 0.004);
+         }
          float result = (filter_mode > 3.5)
              ? shadow_pcss_depth(page, uv, uv_min, uv_max, uv_scale, tc.z,
                                  bias, rp_bias)
@@ -792,8 +854,12 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
       return 1.0;
     if (shadow_sun.x < 0.0 || shadow_sun.y <= 0.0)
       return 1.0;
+    float unclamped_view_z = dot(world_pos - u_vieworg.xyz, u_viewdir.xyz);
+    if (unclamped_view_z < -128.0)
+      return 1.0;
     int first_page = int(shadow_sun.x + 0.5);
     int page_count = int(shadow_sun.y + 0.5);
+    bool has_far_map = (u_r11_sky_ambient.a > 0.5);
     for (int i = 0; i < 4; i++) {
       if (i >= page_count)
         break;
@@ -802,17 +868,19 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
                                                 normal, covered);
       if (covered <= 0.0)
         continue;
+      float outer_fade = (has_far_map && (i + 1 == page_count)) ? 0.05 : 0.10;
       if (i + 1 >= page_count)
-        return mix(1.0, factor, smoothstep(0.0, 0.10, covered));
-      if (covered > 0.12)
+        return mix(1.0, factor, smoothstep(0.0, outer_fade, covered));
+      float next_hold = (has_far_map && (i + 2 == page_count)) ? 0.05 : 0.12;
+      if (covered > next_hold)
         return factor;
       float next_covered = 0.0;
       float next_factor =
           shadow_sample_page_covered(float(first_page + i + 1), world_pos,
                                      normal, next_covered);
       if (next_covered > 0.0)
-        return mix(next_factor, factor, smoothstep(0.0, 0.12, covered));
-      return mix(1.0, factor, smoothstep(0.0, 0.10, covered));
+        return mix(next_factor, factor, smoothstep(0.0, next_hold, covered));
+      return mix(1.0, factor, smoothstep(0.0, outer_fade, covered));
     }
     return 1.0;
   })
@@ -824,9 +892,17 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
     if (dist2 >= light_radius * light_radius)
       return vec3(0.0);
     float dist = sqrt(dist2);
-    float radius = light_radius + DLIGHT_CUTOFF;
-    float len = max(light_radius - dist, 0.0) / radius;
-    if (len <= 0.0)
+    float atten;
+    if (u_r11_lighting.x > 1.5) {
+      float norm_d = clamp(dist / max(light_radius, 1.0), 0.0, 1.0);
+      float win = max(1.0 - norm_d * norm_d, 0.0);
+      float soft = max(light_radius * 0.35, 48.0);
+      atten = (win * win) * (soft * soft) / (dist2 + soft * soft) * 1.65;
+    } else {
+      float radius = light_radius + DLIGHT_CUTOFF;
+      atten = max(light_radius - dist, 0.0) / radius;
+    }
+    if (atten <= 0.0)
       return vec3(0.0);
 
     vec3 dir = light_dir / max(dist, 1.0);
@@ -839,7 +915,7 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
         return vec3(0.0);
     }
 
-    vec3 result = ((light.color.rgb * light.color.a) * len) * lambert;
+    vec3 result = ((light.color.rgb * light.color.a) * atten) * lambert;
 
     if (light.cone.w != 0.0) {
       float mag = -dot(dir, light.cone.xyz);
@@ -1679,7 +1755,9 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   }
 
   if (bits & GLS_CRT) {
-    // Adapted from fnTech3's final-pass CRT emulation (GPL-2.0-or-later).
+    // Adapted from fnTech3's final-pass CRT emulation (GPL-2.0-or-later),
+    // extended with composable REND-13 NTSC/S-Video, 1998 TFT/LCD, and
+    // Monochrome Amber/Green/White CRT phosphor stages.
     GLSL(
         vec2 crt_inv_tex_size() {
           return vec2(max(u_crt_params2.z, 0.000001),
@@ -2140,6 +2218,70 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     }
     GLSL(
           return postfx_grade_color(texture(u_texture, sample_tc).rgb, sample_tc);
+        } vec3 postfx_ssao_view_pos(vec2 uv, float z_near, float z_far, float aspect, float tan_half_y) {
+          float raw_d = texture(u_scene_depth, clamp(uv, vec2(0.001), vec2(0.999))).r;
+          float lin_z = linearize_depth(z_near, z_far, raw_d) * z_far;
+          vec2 ndc = uv * 2.0 - 1.0;
+          return vec3(ndc.x * aspect * tan_half_y * lin_z, ndc.y * tan_half_y * lin_z, lin_z);
+        } float postfx_eval_ssao(vec2 uv) {
+          float mode = u_r11_ssao.x;
+          float strength = clamp(u_r11_ssao.y, 0.0, 2.0);
+          if (mode < 0.5 || strength <= 0.001)
+            return 1.0;
+          float raw_c = texture(u_scene_depth, uv).r;
+          if (raw_c >= 0.9998 || raw_c <= 0.305)
+            return 1.0;
+          float z_near = max(u_present_fx3.w, 0.5);
+          float z_far = max(u_dof_screen.w, z_near + 16.0);
+          float aspect = max(u_dof_screen.x, 1.0) / max(u_dof_screen.y, 1.0);
+          float tan_hy = max(u_r11_ssao.w, 0.25);
+          vec2 px_step = max(u_crt_texel.xy, vec2(1.0 / 4096.0));
+          vec3 p_c = postfx_ssao_view_pos(uv, z_near, z_far, aspect, tan_hy);
+          vec3 p_r = postfx_ssao_view_pos(uv + vec2(px_step.x, 0.0), z_near, z_far, aspect, tan_hy);
+          vec3 p_l = postfx_ssao_view_pos(uv - vec2(px_step.x, 0.0), z_near, z_far, aspect, tan_hy);
+          vec3 p_u = postfx_ssao_view_pos(uv + vec2(0.0, px_step.y), z_near, z_far, aspect, tan_hy);
+          vec3 p_d = postfx_ssao_view_pos(uv - vec2(0.0, px_step.y), z_near, z_far, aspect, tan_hy);
+          vec3 ddx = (abs(p_r.z - p_c.z) < abs(p_l.z - p_c.z)) ? (p_r - p_c) : (p_c - p_l);
+          vec3 ddy = (abs(p_u.z - p_c.z) < abs(p_d.z - p_c.z)) ? (p_u - p_c) : (p_c - p_d);
+          vec3 nrm = cross(ddx, ddy);
+          float n2 = dot(nrm, nrm);
+          if (n2 < 1e-10)
+            return 1.0;
+          nrm *= inversesqrt(n2);
+          if (nrm.z > 0.0)
+            nrm = -nrm;
+          float world_rad = clamp(u_r11_ssao.z, 4.0, 64.0);
+          float rad_uv = clamp(world_rad / max(p_c.z * tan_hy * 2.0, 1.0),
+                               px_step.y * 2.0, 0.065);
+          vec2 jitter_px = uv * u_crt_texel.zw;
+          float ang0 = fract(52.9829189 * fract(dot(jitter_px, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+          int steps = (mode > 1.5) ? 4 : 2;
+          float occ = 0.0;
+          float total_w = 0.0;
+          for (int d = 0; d < 4; ++d) {
+            float a = ang0 + float(d) * 1.5707963;
+            vec2 dir_uv = vec2(cos(a) / aspect, sin(a));
+            float max_h = 0.0;
+            for (int s = 1; s <= steps; ++s) {
+              float frac = (float(s) - 0.35) / float(steps);
+              vec2 s_uv = uv + dir_uv * (rad_uv * frac);
+              if (s_uv.x <= 0.001 || s_uv.x >= 0.999 || s_uv.y <= 0.001 || s_uv.y >= 0.999)
+                continue;
+              vec3 p_s = postfx_ssao_view_pos(s_uv, z_near, z_far, aspect, tan_hy);
+              vec3 diff = p_s - p_c;
+              float dist = length(diff);
+              if (dist > 0.25 && dist < world_rad * 2.2) {
+                float horiz = dot(diff / dist, nrm);
+                float falloff = clamp(1.0 - dist / (world_rad * 2.2), 0.0, 1.0);
+                max_h = max(max_h, clamp(horiz - 0.12, 0.0, 1.0) * falloff);
+              }
+            }
+            occ += max_h;
+            total_w += 1.0;
+          }
+          float ao = 1.0 - clamp((occ / max(total_w, 1.0)) * strength * 1.25, 0.0, 0.78);
+          float dist_fade = smoothstep(2400.0, 600.0, p_c.z);
+          return mix(1.0, ao, dist_fade);
         })
   }
 
@@ -2509,12 +2651,14 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
          vec3 frag_normal = (nlen2 > 1e-6) ? v_norm * inversesqrt(nlen2) : vec3(0.0, 0.0, 1.0);)
 
   if (bits & GLS_LIGHTMAP_ENABLE) {
+    GLSL(float r11_glow_mask = 0.0;)
     if (bindless_world) {
       GLSL(vec4 lightmap = texture(sampler2D(mdi_mat.lm_handle), v_lmtc);
            if ((mdi_mat.flags & 1u) != 0u) {
              vec4 glowmap = texture(sampler2D(mdi_mat.glow_handle), tc);
              if ((mdi_mat.flags & 2u) != 0u)
                glowmap.a *= u_intensity2;
+             r11_glow_mask = clamp(glowmap.a, 0.0, 1.0);
              lightmap.rgb = mix(lightmap.rgb, vec3(1.0), glowmap.a);)
       if (bits & GLS_BLOOM_GENERATE) {
         GLSL(bloom.rgb = diffuse.rgb * glowmap.a;)
@@ -2529,7 +2673,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
         if (bits & GLS_INTENSITY_ENABLE)
           GLSL(glowmap.a *= u_intensity2;)
 
-        GLSL(lightmap.rgb = mix(lightmap.rgb, vec3(1.0), glowmap.a);)
+        GLSL(r11_glow_mask = clamp(glowmap.a, 0.0, 1.0);
+             lightmap.rgb = mix(lightmap.rgb, vec3(1.0), glowmap.a);)
 
         if (bits & GLS_BLOOM_GENERATE) {
           GLSL(bloom.rgb = diffuse.rgb * glowmap.a;)
@@ -2538,8 +2683,50 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     }
 
     if (bits & GLS_DYNAMIC_LIGHTS) {
-      GLSL(lightmap.rgb *= shadow_sun_factor(v_world_pos, frag_normal);)
-      GLSL(lightmap.rgb += calc_dynamic_lights(frag_normal);)
+      GLSL(if (u_r11_lighting.x < 0.5) {
+             lightmap.rgb *= shadow_sun_factor(v_world_pos, frag_normal);
+             lightmap.rgb += calc_dynamic_lights(frag_normal);
+           } else {
+             float sky_exp = clamp(lightmap.a, 0.0, 1.0);
+             float direct_scale = max(u_r11_lighting.w, 0.05);
+             float gi_strength = max(u_r11_lighting.z, 0.0);
+             vec3 sun_direct = vec3(0.0);
+             float sun_int = u_r11_sun_color.a;
+             if (sky_exp > 0.004 && sun_int > 0.001) {
+               float sun_ndotl = max(dot(frag_normal, -u_r11_sun_dir.xyz), 0.0);
+               if (sun_ndotl > 0.001) {
+                 float sun_vis = shadow_sun_factor(v_world_pos, frag_normal);
+                 float sun_gain = (u_r11_lighting.x > 1.5) ? 1.35 : 1.05;
+                 sun_direct = u_r11_sun_color.rgb *
+                              (sun_int * sun_gain * direct_scale * sky_exp * sun_ndotl * sun_vis);
+               }
+             }
+             vec3 local_direct = calc_dynamic_lights(frag_normal) * direct_scale;
+             vec4 gi_sample = (u_r11_lighting.y > 0.5) ? r11_sample_gi_grid(v_world_pos) : vec4(0.0);
+             float hemi = 0.5 + 0.5 * frag_normal.z;
+             if (u_r11_lighting.x < 1.5) {
+               vec3 lm_base = lightmap.rgb;
+               if (sun_int > 0.001 && sky_exp > 0.004) {
+                 vec3 sky_fill = u_r11_sky_ambient.rgb * (0.16 * sky_exp * mix(0.5, 1.0, hemi)) * gi_strength;
+                 lm_base = lm_base * mix(1.0, 0.35, sky_exp) +
+                           (gi_sample.rgb * 0.12 * sky_exp * gi_strength) + sky_fill;
+               }
+               lightmap.rgb = lm_base + sun_direct + local_direct;
+             } else {
+               vec3 base_indirect = (u_r11_lighting.y > 0.5)
+                   ? (lightmap.rgb * mix(0.24, 0.12, sky_exp))
+                   : (lightmap.rgb * 0.10);
+               vec3 sky_fill = u_r11_sky_ambient.rgb *
+                               (0.20 * max(sky_exp, gi_sample.a * 0.45) * mix(0.45, 1.0, hemi));
+               vec3 gi_indirect = (u_r11_lighting.y > 0.5)
+                   ? ((gi_sample.rgb * 0.34 + sky_fill) * gi_strength)
+                   : vec3(0.0);
+               lightmap.rgb = base_indirect + gi_indirect + sun_direct + local_direct;
+             }
+             if (r11_glow_mask > 0.001) {
+               lightmap.rgb = max(lightmap.rgb, vec3(r11_glow_mask));
+             }
+           })
     }
 
     GLSL(if (u_hdr_out_params.x > 0.5 && u_hdr_out_params.w < 0.5) {
@@ -2551,8 +2738,38 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
 
     GLSL(diffuse.rgb *= (lightmap.rgb + u_add) * u_modulate;)
   } else if ((bits & GLS_DYNAMIC_LIGHTS) && !(bits & GLS_TEXTURE_REPLACE)) {
-    GLSL(color.rgb *= shadow_sun_factor(v_world_pos, frag_normal);)
-    GLSL(color.rgb += calc_dynamic_lights(frag_normal) * u_modulate;)
+    GLSL(if (u_r11_lighting.x < 0.5) {
+           color.rgb *= shadow_sun_factor(v_world_pos, frag_normal);
+           color.rgb += calc_dynamic_lights(frag_normal) * u_modulate;
+         } else {
+           vec4 gi_sample = r11_sample_gi_grid(v_world_pos);
+           float ent_sky = clamp(gi_sample.a, 0.0, 1.0);
+           float direct_scale = max(u_r11_lighting.w, 0.05);
+           float gi_strength = max(u_r11_lighting.z, 0.0);
+           vec3 sun_direct = vec3(0.0);
+           float sun_int = u_r11_sun_color.a;
+           if (ent_sky > 0.004 && sun_int > 0.001) {
+             float sun_ndotl = max(dot(frag_normal, -u_r11_sun_dir.xyz), 0.0);
+             if (sun_ndotl > 0.001) {
+               float sun_vis = shadow_sun_factor(v_world_pos, frag_normal);
+               float sun_gain = (u_r11_lighting.x > 1.5) ? 1.05 : 0.80;
+               sun_direct = u_r11_sun_color.rgb *
+                            (sun_int * sun_gain * direct_scale * ent_sky * sun_ndotl * sun_vis);
+             }
+           }
+           vec3 local_direct = calc_dynamic_lights(frag_normal) * (u_modulate * direct_scale);
+           if (u_r11_lighting.x < 1.5) {
+             if (sun_int > 0.001 && ent_sky > 0.004) {
+               color.rgb = color.rgb * mix(1.0, 0.50, ent_sky) + sun_direct * u_modulate;
+             }
+             color.rgb += local_direct;
+           } else {
+             vec3 gi_fill = (u_r11_lighting.y > 0.5)
+                 ? ((gi_sample.rgb * 0.34 + u_r11_sky_ambient.rgb * (0.18 * ent_sky)) * gi_strength * u_modulate)
+                 : vec3(0.0);
+             color.rgb = color.rgb * 0.38 + gi_fill + sun_direct * u_modulate + local_direct;
+           }
+         })
   }
 
   if (bindless_world) {
@@ -2825,6 +3042,9 @@ if (bits & GLS_POSTFX) {
                           src_rgb.g,
                           mix(src_rgb.b, uw_bch, 0.75 * uw_b));
            src_rgb *= mix(vec3(1.0), u_present_fx2.rgb, uw_b);
+         }
+         if (u_r11_ssao.x > 0.5) {
+           src_rgb *= postfx_eval_ssao(tc);
          }
          postfx_color = postfx_grade_color(src_rgb, tc);
          if (u_present_fx2.a > 0.001 && u_present_fx3.y > 0.001) {
@@ -3161,6 +3381,7 @@ static GLuint create_and_use_program(glProgramKey_t pkey) {
   if (bits & GLS_DYNAMIC_LIGHTS) {
     const glStateBits_t filter_spec = bits & GLS_SHADOW_FILTER_MASK;
     const bool hw_cmp = GL_Shadow_HasHardwareCompare();
+    bind_texture_unit(program, "u_gi_grid", TMU_GI_GRID);
     if (filter_spec == GLS_SHADOW_FILTER_MOMENT) {
       bind_texture_unit(program, "u_shadowmoments", TMU_SHADOW_MOMENT);
     } else if (filter_spec == GLS_SHADOW_FILTER_PCSS) {
@@ -3256,6 +3477,10 @@ static void shader_state_bits(glStateBits_t bits) {
     GLuint moment_tex = GL_Shadow_MomentTexture();
     if (moment_tex)
       GL_BindTexture(TMU_SHADOW_MOMENT, moment_tex);
+    GLuint gi_tex = GL_GiGrid_Texture();
+    if (gi_tex)
+      GL_BindTexture(TMU_GI_GRID, gi_tex);
+    GL_Shadow_BindPageSsbo();
   }
 
   const uint64_t effective_ext = GL_EffectiveExtBits();
@@ -3324,6 +3549,10 @@ static void shader_load_lights(void) {
   GLuint moment_tex = GL_Shadow_MomentTexture();
   if (moment_tex)
     GL_BindTexture(TMU_SHADOW_MOMENT, moment_tex);
+  GLuint gi_tex = GL_GiGrid_Texture();
+  if (gi_tex)
+    GL_BindTexture(TMU_GI_GRID, gi_tex);
+  GL_Shadow_BindPageSsbo();
 
   const bool weapon_receiver =
       (glr.ppl_dlight_receiver_key & GL_DLIGHT_RECEIVER_WEAPON) != 0;
@@ -3713,6 +3942,10 @@ void GL_ClusteredLights_BeginFrame(int orig_dlights) {
   GLuint moment_tex = GL_Shadow_MomentTexture();
   if (moment_tex)
     GL_BindTexture(TMU_SHADOW_MOMENT, moment_tex);
+  GLuint gi_tex = GL_GiGrid_Texture();
+  if (gi_tex)
+    GL_BindTexture(TMU_GI_GRID, gi_tex);
+  GL_Shadow_BindPageSsbo();
 
   glr.clustered_lights_active = true;
   glr.ppl_bits |= GLS_CLUSTERED_LIGHTS;
@@ -3953,6 +4186,19 @@ static void shader_init(void) {
   qglBufferData(GL_UNIFORM_BUFFER, sizeof(gls.u_shadows), NULL,
                 GL_DYNAMIC_DRAW);
 
+  if (gl_config.caps & QGL_CAP_SHADER_STORAGE) {
+    qglGenBuffers(GL_RING_FRAMES, gl_static.shadow_pages_ssbo);
+    for (unsigned s = 0; s < GL_RING_FRAMES; s++) {
+      qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.shadow_pages_ssbo[s]);
+      qglBufferData(GL_SHADER_STORAGE_BUFFER,
+                    sizeof(glShadowPage_t) * GL_SHADOW_MAX_PAGES, NULL,
+                    GL_DYNAMIC_DRAW);
+    }
+    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_SHADOW_PAGES,
+                      gl_static.shadow_pages_ssbo[0]);
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+  }
+
   qglGenBuffers(1, &gl_static.blur_buffer);
   GL_BindBuffer(GL_UNIFORM_BUFFER, gl_static.blur_buffer);
   GL_BindBufferBase(GL_UNIFORM_BUFFER, UBO_BLUR, gl_static.blur_buffer);
@@ -4020,6 +4266,11 @@ static void shader_shutdown(void) {
     qglDeleteBuffers(1, &gl_static.shadow_buffer);
     gl_static.shadow_buffer = 0;
   }
+  if (gl_static.shadow_pages_ssbo[0]) {
+    qglDeleteBuffers(GL_RING_FRAMES, gl_static.shadow_pages_ssbo);
+    memset(gl_static.shadow_pages_ssbo, 0, sizeof(gl_static.shadow_pages_ssbo));
+  }
+  GL_GiGrid_Shutdown();
   if (gl_static.blur_buffer) {
     qglDeleteBuffers(1, &gl_static.blur_buffer);
     gl_static.blur_buffer = 0;

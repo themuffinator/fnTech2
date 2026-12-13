@@ -216,7 +216,10 @@ typedef struct {
     GLuint          blur_buffer;
     GLuint          cluster_buffer[GL_RING_FRAMES];
     GLuint          dlight_records_buffer[GL_RING_FRAMES];
+    GLuint          shadow_pages_ssbo[GL_RING_FRAMES];
     GLuint          cluster_program;
+    GLuint          gi_grid_tex;
+    uint32_t        gi_grid_gen;
 #if USE_MD5
     GLuint          skeleton_buffer;
     GLuint          skeleton_tex[2];
@@ -1164,6 +1167,7 @@ typedef enum {
     TMU_SHADOW,
     TMU_SHADOW_MOMENT,
     TMU_SHADOW_CMP,
+    TMU_GI_GRID,
     MAX_TMUS,
 
     // MD5
@@ -1191,8 +1195,9 @@ enum {
     SSBO_INSTANCE_DATA
 };
 
-#define GL_SHADOW_MAX_PAGES 64
-#define GL_SHADOW_MAX_RESOLUTION 2048
+#define GL_SHADOW_MAX_PAGES 128
+#define GL_SHADOW_MAX_PAGES_UBO 64
+#define GL_SHADOW_MAX_RESOLUTION 4096
 
 // GL receiver opacity curve for filtered visibility. Values above 1 darken
 // partial PCF/PCSS/VSM/EVSM coverage without changing fully lit or fully
@@ -1324,6 +1329,14 @@ typedef struct {
     vec4_t      present_fx3; // x = uw_dispersion, y = uw_vignette, z = liquid_enable (0/1), w = depth_fade_znear
     vec4_t      ripple_pos[R_LIQUID_SHADER_RIPPLES]; // xyz = world pos, w = age (sec)
     vec4_t      ripple_params[R_LIQUID_SHADER_RIPPLES]; // x = radius, y = strength, z = inv_dur, w = active
+    /* REND-11: Realtime lighting, Sun CSM, GI grid, and opt-in SSAO/GTAO */
+    vec4_t      r11_lighting;    // x = mode (0=classic,1=hybrid,2=realtime), y = gi_mode (0..2), z = gi_strength, w = direct_scale
+    vec4_t      r11_sun_dir;     // xyz = sun_dir (toward ground), w = tan(sun_angle * 0.5)
+    vec4_t      r11_sun_color;   // rgb = sun_color, a = sun_intensity (0 when inactive)
+    vec4_t      r11_sky_ambient; // rgb = sky_ambient, a = far_cascade_active (0/1)
+    vec4_t      r11_gi_mins;     // xyz = gi_grid.mins, w = gi_grid.valid (0/1)
+    vec4_t      r11_gi_inv_size; // xyz = gi_grid.inv_size, w = ent_sky_exposure
+    vec4_t      r11_ssao;        // x = ssao_mode (0..2), y = strength, z = radius, w = tan_half_fov_y
 } glUniformBlock_t;
 
 typedef struct {
@@ -1343,7 +1356,7 @@ typedef struct {
     vec4_t          params; // x = active pages, y = strength, z = filter softness, w = filter family
     vec4_t          sun; // x = first page, y = count, z = bias, w = strength
     vec4_t          moment_tuning; // x = min_var_scale, y = evsm_exponent, z = fp_eps, w = pad
-    glShadowPage_t  pages[GL_SHADOW_MAX_PAGES];
+    glShadowPage_t  pages[GL_SHADOW_MAX_PAGES_UBO];
 } glUniformShadowPages_t;
 
 #define GL_BLUR_MAX_RADIUS  R_BLOOM_GAUSS_MAX_RADIUS
@@ -1676,7 +1689,13 @@ glStateBits_t GL_Shadow_FilterStateBitsForPolicy(const shadow_frontend_policy_t 
 void GL_ClusteredLights_BeginFrame(int orig_dlights);
 bool GL_ClusteredLights_Active(void);
 bool GL_Shadow_SunActive(void);
+bool GL_Lighting_HasActivePass(void);
 bool GL_Shadow_SuppressPlanar(const vec3_t origin, float radius);
+void GL_Shadow_ReleaseIdleResources(void);
+void GL_Shadow_BindPageSsbo(void);
+GLuint GL_GiGrid_Texture(void);
+void GL_GiGrid_Update(void);
+void GL_GiGrid_Shutdown(void);
 
 /*
  * gl_tess.c

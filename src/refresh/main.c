@@ -31,6 +31,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/dof_params.h"
 #include "renderer/fx_atlas.h"
 #include "renderer/load_profiler.h"
+#include "renderer/map_lights.h"
 #include "renderer/planar_reflect.h"
 #include "renderer/render_scale.h"
 #include "renderer/shadow_frontend.h"
@@ -128,13 +129,13 @@ static const char *GL_ShadowModelName(void *userdata, qhandle_t model_handle,
   return model ? model->name : "";
 }
 
-static const shadow_backend_ops_t gl_shadow_backend_ops = {
+static shadow_backend_ops_t gl_shadow_backend_ops = {
     .backend_name = "opengl",
     .supports_depth_compare_pages = true,
     .supports_moment_pages = true,
     .supports_cube_array_pages = false,
     .supports_array_2d_pages = true,
-    .max_pages = GL_SHADOW_MAX_PAGES,
+    .max_pages = GL_SHADOW_MAX_PAGES_UBO,
     .max_resolution = 1024,
     .userdata = NULL,
     .begin_frame = GL_Shadow_BeginFrame,
@@ -1793,6 +1794,16 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
   gls.u_block.hdr_out_params2[2] = (r_gamma_ui && r_gamma_ui->integer) ? 1.0f : 0.0f;
   gls.u_block.hdr_out_params2[3] = (r_celShadingSteps && r_celShadingSteps->integer >= 2)
       ? (float)Q_clip(r_celShadingSteps->integer, 2, 8) : 0.0f;
+  {
+    const r_map_lighting_info_t *ml = R_MapLights_GetLastInfo();
+    const int ssao_mode = allow_world_postfx && gl_static.postfx_dof
+        ? R_MapLights_GetSsaoMode() : 0;
+    const float fov_y = Q_clipf(glr.fd.fov_y > 1.0f ? glr.fd.fov_y : 75.0f, 10.0f, 170.0f);
+    gls.u_block.r11_ssao[0] = (float)ssao_mode;
+    gls.u_block.r11_ssao[1] = ml ? ml->ssao_strength : 0.75f;
+    gls.u_block.r11_ssao[2] = ml ? ml->ssao_radius : 18.0f;
+    gls.u_block.r11_ssao[3] = tanf(DEG2RAD(fov_y * 0.5f));
+  }
   gls.u_block_dirty = true;
 }
 
@@ -2137,6 +2148,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
       postfx_enabled = true;
     if (r_celShadingWorld && r_celShadingWorld->value > 0.0f)
       postfx_enabled = true;
+    if (R_MapLights_GetSsaoMode() > 0)
+      postfx_enabled = true;
     if (r_motionBlur && r_motionBlur->integer > 0)
       postfx_enabled = true;
     if (r_underwater && r_underwater->integer > 0 &&
@@ -2163,7 +2176,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
       (dof_enabled && (dof_requested || gl_static.postfx_dof_allocated)) ||
       (r_gpu_cull && r_gpu_cull->integer >= 2 && allow_world_postfx) ||
       (allow_world_postfx && r_depthFade && r_depthFade->integer > 0) ||
-      (allow_world_postfx && r_celShadingWorld && r_celShadingWorld->value > 0.0f);
+      (allow_world_postfx && r_celShadingWorld && r_celShadingWorld->value > 0.0f) ||
+      (allow_world_postfx && R_MapLights_GetSsaoMode() > 0);
   const bool hdr_changed =
       (gl_hdr && gl_hdr->modified_count != gl_hdr_modified) ||
       (gl_hdr_auto && gl_hdr_auto->modified_count != gl_hdr_auto_modified) ||
@@ -2504,7 +2518,8 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     }
 
     bool use_ppl = gl_per_pixel_lighting->integer > 0 ||
-                   shadowmaps_active;
+                   shadowmaps_active ||
+                   R_MapLights_GetMode() != R_LIGHTING_CLASSIC;
     if (use_ppl)
       glr.ppl_bits |= GLS_DYNAMIC_LIGHTS |
                       GL_Shadow_FilterStateBitsForPolicy(&shadow_policy);
@@ -2595,24 +2610,81 @@ void GL_R_RenderFrame(const refdef_t *fd) {
 
   GL_ClassifyEntities();
 
-  /* REND-08: Append classic-map static light sidecars & SURF_LIGHT proxies */
-  static dlight_t gl_combined_dlights[MAX_DLIGHTS];
-  if (!(glr.fd.rdflags & RDF_NOWORLDMODEL) && gl_dynamic && gl_dynamic->integer) {
+  /* REND-08 / REND-11: Gather live dlights + automatic map lights / sidecars / emissive proxies */
+  static dlight_t gl_combined_dlights[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
+  if (!(glr.fd.rdflags & RDF_NOWORLDMODEL) &&
+      ((gl_dynamic && gl_dynamic->integer) || R_MapLights_GetMode() != R_LIGHTING_CLASSIC)) {
     const r_map_light_set_t *mls = R_MapLights_GetCurrent();
     const bool want_proxies = r_surfaceLightProxies && r_surfaceLightProxies->integer > 0;
     const bool want_sidecar = mls && mls->count > 0;
-    if (want_sidecar || want_proxies) {
-      int base_n = min(glr.fd.num_dlights, MAX_DLIGHTS);
-      if (base_n > 0 && glr.fd.dlights)
-        memcpy(gl_combined_dlights, glr.fd.dlights, (size_t)base_n * sizeof(dlight_t));
-      int total_n = R_MapLights_AppendToDlights(
-          glr.fd.vieworg, want_sidecar, want_proxies,
-          gl_combined_dlights, base_n, MAX_DLIGHTS);
-      if (total_n > base_n) {
-        glr.fd.dlights = gl_combined_dlights;
-        glr.fd.num_dlights = total_n;
-      }
+    const bool can_cluster = (gl_config.hw_caps.effective_tier >= R_TIER_MODERN &&
+                              gl_static.cluster_program &&
+                              gl_config.hw_caps.use_ssbo_lights);
+    const int max_combined = can_cluster
+        ? (int)min(gl_config.hw_caps.max_lights
+                       ? gl_config.hw_caps.max_lights
+                       : R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO,
+                   R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO)
+        : MAX_DLIGHTS;
+    const int total_n = R_MapLights_GatherFrameLights(
+        gl_static.world.cache, &glr.fd, want_sidecar, want_proxies,
+        gl_combined_dlights, max_combined);
+    if (total_n > 0) {
+      glr.fd.dlights = gl_combined_dlights;
+      glr.fd.num_dlights = total_n;
     }
+  }
+
+  /* REND-11: Update dynamic indirect GI bounce grid & resolve Sun/lighting uniforms */
+  {
+    const bool world_view = !(glr.fd.rdflags & RDF_NOWORLDMODEL);
+    r_map_lighting_info_t ml_info;
+    if (world_view) {
+      R_MapLights_UpdateDynamicGi(glr.fd.dlights, glr.fd.num_dlights);
+      GL_GiGrid_Update();
+    }
+    R_MapLights_ResolveFrameState(
+        world_view ? gl_static.world.cache : NULL,
+        shadow_policy.sun_direction,
+        shadow_policy.sun_enabled,
+        &ml_info);
+    if (world_view && ml_info.sun_active && shadow_policy.enabled) {
+      shadow_policy.sun_enabled = true;
+      VectorCopy(ml_info.sun_dir, shadow_policy.sun_direction);
+    }
+    const r_gi_grid_t *gi = R_MapLights_GetGiGrid();
+    const float sun_angle_deg = Q_clipf(shadow_policy.sun_angle_deg, 0.05f, 10.0f);
+
+    gls.u_block.r11_lighting[0] = world_view ? (float)ml_info.mode : 0.0f;
+    gls.u_block.r11_lighting[1] = world_view ? (float)ml_info.gi_mode : 0.0f;
+    gls.u_block.r11_lighting[2] = ml_info.gi_strength;
+    gls.u_block.r11_lighting[3] = ml_info.direct_scale;
+
+    VectorCopy(ml_info.sun_dir, gls.u_block.r11_sun_dir);
+    gls.u_block.r11_sun_dir[3] = tanf(DEG2RAD(sun_angle_deg * 0.5f));
+
+    VectorCopy(ml_info.sun_color, gls.u_block.r11_sun_color);
+    gls.u_block.r11_sun_color[3] = (world_view && ml_info.sun_active) ? ml_info.sun_intensity : 0.0f;
+
+    VectorCopy(ml_info.sky_ambient, gls.u_block.r11_sky_ambient);
+    gls.u_block.r11_sky_ambient[3] = 0.0f;
+
+    if (world_view && gi && gi->valid) {
+      VectorCopy(gi->mins, gls.u_block.r11_gi_mins);
+      gls.u_block.r11_gi_mins[3] = 1.0f;
+      VectorCopy(gi->inv_size, gls.u_block.r11_gi_inv_size);
+      gls.u_block.r11_gi_inv_size[3] = ml_info.has_sky ? 1.0f : 0.0f;
+    } else {
+      Vector4Set(gls.u_block.r11_gi_mins, 0.0f, 0.0f, 0.0f, 0.0f);
+      Vector4Set(gls.u_block.r11_gi_inv_size, 1.0f, 1.0f, 1.0f,
+                 (world_view && ml_info.has_sky) ? 1.0f : 0.0f);
+    }
+    const float fov_y = Q_clipf(glr.fd.fov_y > 1.0f ? glr.fd.fov_y : 75.0f, 10.0f, 170.0f);
+    gls.u_block.r11_ssao[0] = (world_view && gl_static.postfx_dof) ? (float)ml_info.ssao_mode : 0.0f;
+    gls.u_block.r11_ssao[1] = ml_info.ssao_strength;
+    gls.u_block.r11_ssao[2] = ml_info.ssao_radius;
+    gls.u_block.r11_ssao[3] = tanf(DEG2RAD(fov_y * 0.5f));
+    gls.u_block_dirty = true;
   }
 
   /* REND-08 & REND-09: Update per-frame presentation FX & linear HDR uniforms */
@@ -2719,6 +2791,13 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     ShadowFrontend_BuildFrame(gl_shadow_frontend, &glr.fd,
                               gl_static.world.cache, &shadow_policy,
                               &gl_shadow_backend_ops);
+    if (ShadowFrontend_IsIdleForRelease(gl_shadow_frontend, &shadow_policy)) {
+      GL_Shadow_ReleaseIdleResources();
+      gl_shadow_frontend->idle_vram_released = true;
+      gl_shadow_frontend->idle_vram_release_count++;
+      gl_shadow_frontend->stats.idle_vram_releases =
+          (int)gl_shadow_frontend->idle_vram_release_count;
+    }
     ShadowFrontend_EndMainVisibilityGuard(gl_shadow_frontend, glr.visframe,
                                           glr.viewcluster1, glr.viewcluster2,
                                           "opengl");
@@ -2825,7 +2904,8 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     if (gl_static.postfx_msaa_samples > 0) {
       const bool need_depth_resolve =
           (pp_flags & PP_DOF) != 0 ||
-          (r_celShadingWorld && r_celShadingWorld->value > 0.0f);
+          (r_celShadingWorld && r_celShadingWorld->value > 0.0f) ||
+          R_MapLights_GetSsaoMode() > 0;
       GL_ResolveSceneFramebuffer(
           true,
           (pp_flags & PP_BLOOM) != 0 && gl_static.postfx_bloom_mrt,
@@ -2848,6 +2928,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   GLuint base_tex = TEXNUM_PP_SCENE;
   const bool bloom_built = (pp_flags & PP_BLOOM) != 0 &&
       (gls.u_block.postfx_bloom[2] > 0.0f || gl_showbloom->integer != 0);
+
   const bool run_offscreen_postfx = (pp_flags & PP_DOF) != 0 || bloom_built ||
       (gl_hdr && gl_hdr->integer && gl_hdr_auto && gl_hdr_auto->integer);
   if (run_offscreen_postfx && draw.scissor) {
@@ -3125,6 +3206,16 @@ static void GL_GfxInfo_f(void) {
                gl_static.rg_pool.max_slots,
                (unsigned long long)gl_static.rg_pool.reuse_hits,
                (unsigned long long)gl_static.rg_pool.idle_evictions);
+    const r_map_lighting_info_t *ml = R_MapLights_GetLastInfo();
+    if (ml) {
+      Com_Printf("Lighting(REND-11): mode=%s sun=%s(%s) gi=%d ssao=%d map_lights=%u/%u\n",
+                 R_LightingMode_Name(ml->mode),
+                 ml->sun_active ? "on" : "off",
+                 R_SunSource_Name(ml->sun_source),
+                 ml->gi_mode, ml->ssao_mode,
+                 ml->injected_light_count,
+                 ml->entity_light_count + ml->emissive_light_count);
+    }
   }
 
   if (Cmd_Argc() > 1) {
@@ -3152,6 +3243,12 @@ static void GL_ShadowDump_f(void) {
   int focus = Cmd_Argc() > 1 ? Q_atoi(Cmd_Argv(1)) : -1;
   ShadowFrontend_Dump(gl_shadow_frontend, &policy, &gl_shadow_backend_ops,
                       focus);
+}
+
+static void GL_ShadowReport_f(void) {
+  shadow_frontend_policy_t policy;
+  ShadowFrontend_PolicyFromCvars(&gl_shadow_frontend_cvars, &policy);
+  ShadowFrontend_Report(gl_shadow_frontend, &policy, &gl_shadow_backend_ops);
 }
 
 #if USE_DEBUG
@@ -3765,6 +3862,7 @@ static void GL_Register(void) {
   Cmd_AddCommand("gfxinfo", GL_GfxInfo_f);
   Cmd_AddCommand("r_shadow_dump", GL_ShadowDump_f);
   Cmd_AddCommand("gl_shadow_dump", GL_ShadowDump_f);
+  Cmd_AddCommand("r_shadow_report", GL_ShadowReport_f);
 
 #if USE_DEBUG
   Cmd_AddMacro("gl_viewcluster", GL_ViewCluster_m);
@@ -3796,6 +3894,7 @@ static void GL_Unregister(void) {
   Cmd_RemoveCommand("gfxinfo");
   Cmd_RemoveCommand("r_shadow_dump");
   Cmd_RemoveCommand("gl_shadow_dump");
+  Cmd_RemoveCommand("r_shadow_report");
   gl_shadow_frontend_cvars_registered = false;
 }
 
@@ -4463,6 +4562,14 @@ static void GL_UpdateHwCaps(void) {
   R_EvaluateHwCaps(&caps, req);
   gl_config.hw_caps = caps;
   R_SetActiveHwCaps(&caps);
+  const int cap_pages = (gl_config.caps & QGL_CAP_SHADER_STORAGE)
+      ? (caps.max_shadow_pages ? (int)min(caps.max_shadow_pages, (uint32_t)GL_SHADOW_MAX_PAGES)
+                               : GL_SHADOW_MAX_PAGES)
+      : GL_SHADOW_MAX_PAGES_UBO;
+  gl_shadow_backend_ops.max_pages = Q_clip(cap_pages, 16, GL_SHADOW_MAX_PAGES);
+  gl_shadow_backend_ops.max_resolution = caps.max_shadow_resolution
+      ? (int)min(caps.max_shadow_resolution, (uint32_t)GL_SHADOW_MAX_RESOLUTION)
+      : 1024;
 }
 
 static bool GL_R_SupportsDebugLines(void) {

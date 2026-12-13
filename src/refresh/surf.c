@@ -30,6 +30,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_client.h"
 #include "renderer/hdr_params.h"
 #include "renderer/image_codec.h"
+#include "renderer/map_lights.h"
 
 lightmap_builder_t lm;
 static bool gl_lm_cached_relight_indirect;
@@ -164,8 +165,12 @@ static GLuint GL_GpuLm_CompileProgram(bool is_hdr)
         "    float y = dot(sum, vec3(0.2126, 0.7152, 0.0722));\n"
         "    sum = mix(vec3(y), sum, sat_scale);\n"
         "  }\n"
+        "  float sky_exp = float((f.num_styles_flags >> 16u) & 0xFFu) / 255.0;\n"
+        "  if ((f.num_styles_flags & 0x40000000u) != 0u && nstyles > 0u) {\n"
+        "    sky_exp = float((luxels[f.luxel_offset + local_idx] >> 24u) & 0xFFu) / 255.0;\n"
+        "  }\n"
         "  imageStore(u_atlas, ivec2(int(f.atlas_x + ox), int(f.atlas_y + oy)),\n"
-        "             vec4(floor(sum) / 255.0, 1.0));\n"
+        "             vec4(floor(sum) / 255.0, sky_exp));\n"
         "}\n";
 
     static const char *const src_hdr =
@@ -227,8 +232,12 @@ static GLuint GL_GpuLm_CompileProgram(bool is_hdr)
         "    float y = dot(sum, vec3(0.2126, 0.7152, 0.0722));\n"
         "    sum = mix(vec3(y), sum, sat_scale);\n"
         "  }\n"
+        "  float sky_exp = float((f.num_styles_flags >> 16u) & 0xFFu) / 255.0;\n"
+        "  if (!hdr_src && (f.num_styles_flags & 0x40000000u) != 0u && nstyles > 0u) {\n"
+        "    sky_exp = float((luxels[f.luxel_offset + local_idx] >> 24u) & 0xFFu) / 255.0;\n"
+        "  }\n"
         "  imageStore(u_atlas, ivec2(int(f.atlas_x + ox), int(f.atlas_y + oy)),\n"
-        "             vec4(min(sum, vec3(65000.0)), 1.0));\n"
+        "             vec4(min(sum, vec3(65000.0)), sky_exp));\n"
         "}\n";
 
     const char *src = is_hdr ? src_hdr : src_ldr;
@@ -1232,7 +1241,7 @@ void GL_WorldMdi_FlushPass(void)
     glStateBits_t state = GLS_TEXTURE_REPLACE | GLS_LIGHTMAP_ENABLE | glr.fog_bits;
     if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt)
         state |= GLS_BLOOM_GENERATE;
-    if ((gl_mdi_pass.dlight_bits || glr.clustered_lights_active || GL_Shadow_SunActive()) && glr.ppl_bits) {
+    if ((gl_mdi_pass.dlight_bits || glr.clustered_lights_active || GL_Lighting_HasActivePass()) && glr.ppl_bits) {
         glr.ppl_dlight_bits = glr.clustered_lights_active ? UINT64_MAX : gl_mdi_pass.dlight_bits;
         glr.ppl_dlight_receiver_key = 0;
         state |= glr.ppl_bits;
@@ -1480,13 +1489,19 @@ static bool GL_GpuLm_BuildMapData(void)
             packed |= ((uint32_t)surf->styles[s]) << (s * 8u);
         }
 
+        const float face_sky = R_MapLights_GetFaceSkyExposure(i);
+        const uint32_t face_sky_u8 = (uint32_t)Q_clip((int)(face_sky * 255.0f + 0.5f), 0, 255);
+        const bool per_luxel_sky = !hdr_src && R_MapLights_IsFaceSkyMixed(i);
+
         faces[fi] = (gl_gpu_lm_face_t) {
             .atlas_x = (uint32_t)surf->light_s,
             .atlas_y = (uint32_t)surf->light_t,
             .width = w,
             .height = h,
             .luxel_offset = (uint32_t)loff,
-            .num_styles_flags = ns | (hdr_src ? 0x80000000u : 0u),
+            .num_styles_flags = ns | (face_sky_u8 << 16u) |
+                                (per_luxel_sky ? 0x40000000u : 0u) |
+                                (hdr_src ? 0x80000000u : 0u),
             .packed_styles = packed,
             .page_index = (uint32_t)(surf->light_m - lm.lightmaps),
         };
@@ -1501,6 +1516,18 @@ static bool GL_GpuLm_BuildMapData(void)
             uint32_t *dst = luxels + loff;
             for (size_t k = 0; k < nlux; k++, src += 3) {
                 dst[k] = (uint32_t)src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16);
+            }
+            if (per_luxel_sky && ns > 0) {
+                const size_t plane_lux = (size_t)w * (size_t)h;
+                uint8_t *sky_buf = R_Malloc(plane_lux);
+                if (R_MapLights_BuildFaceLuxelSky(bsp, i, surf, sky_buf, (int)w, (int)h)) {
+                    for (size_t k = 0; k < plane_lux; k++) {
+                        dst[k] |= ((uint32_t)sky_buf[k]) << 24u;
+                    }
+                } else {
+                    faces[fi].num_styles_flags &= ~0x40000000u;
+                }
+                Z_Free(sky_buf);
             }
         }
         loff += nlux;
@@ -1728,6 +1755,7 @@ static void GL_GpuLm_DispatchUpdates(void)
 
     qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     qglMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+    GL_Shadow_BindPageSsbo();
     GL_RestoreShaderProgram();
 
     GL_ProfileGpuEnd(&gpu);
@@ -1808,6 +1836,7 @@ DYNAMIC BLOCKLIGHTS
 #define LM_PIXELS(map, s, t)    ((map)->buffer + ((t) << lm.block_shift) + ((s) << lm.pixel_shift))
 
 static float blocklights[MAX_BLOCKLIGHTS * 3];
+static uint8_t blocklights_sky[MAX_BLOCKLIGHTS];
 
 static void put_blocklights(const mface_t *surf)
 {
@@ -1827,10 +1856,24 @@ static void put_blocklights(const mface_t *surf)
     smax = surf->lm_width;
     tmax = surf->lm_height;
 
+    const bsp_t *bsp = gl_static.world.cache;
+    const int face_idx = (bsp && bsp->faces && surf >= bsp->faces &&
+                          surf < bsp->faces + bsp->numfaces)
+                             ? (int)(surf - bsp->faces) : -1;
+    const float face_sky = R_MapLights_GetFaceSkyExposure(face_idx);
+    const byte face_sky_u8 = (byte)Q_clip((int)(face_sky * 255.0f + 0.5f), 0, 255);
+    bool per_luxel_sky = false;
+    if (gl_static.use_shaders && face_idx >= 0 &&
+        smax * tmax <= MAX_BLOCKLIGHTS &&
+        R_MapLights_IsFaceSkyMixed(face_idx)) {
+        per_luxel_sky = R_MapLights_BuildFaceLuxelSky(
+            bsp, face_idx, surf, blocklights_sky, smax, tmax);
+    }
+
     out = LM_PIXELS(surf->light_m, surf->light_s, surf->light_t);
 
     if (lm.is_hdr) {
-        const uint16_t half_one = R_FloatToHalf(1.0f);
+        const uint16_t face_half_sky = R_FloatToHalf(face_sky);
         for (i = 0, bl = blocklights; i < tmax; i++, out += stride) {
             uint16_t *dst = (uint16_t *)out;
             for (j = 0; j < smax; j++, bl += 3, dst += 4) {
@@ -1839,7 +1882,9 @@ static void put_blocklights(const mface_t *surf)
                 dst[0] = R_FloatToHalf(min(tmp[0] * (1.0f / 255.0f), 65000.0f));
                 dst[1] = R_FloatToHalf(min(tmp[1] * (1.0f / 255.0f), 65000.0f));
                 dst[2] = R_FloatToHalf(min(tmp[2] * (1.0f / 255.0f), 65000.0f));
-                dst[3] = half_one;
+                dst[3] = per_luxel_sky
+                    ? R_FloatToHalf((float)blocklights_sky[i * smax + j] * (1.0f / 255.0f))
+                    : face_half_sky;
             }
         }
         return;
@@ -1853,7 +1898,7 @@ static void put_blocklights(const mface_t *surf)
             dst[0] = (byte)tmp[0];
             dst[1] = (byte)tmp[1];
             dst[2] = (byte)tmp[2];
-            dst[3] = 255;
+            dst[3] = per_luxel_sky ? blocklights_sky[i * smax + j] : face_sky_u8;
         }
     }
 }
@@ -2269,7 +2314,7 @@ static void LM_UploadBlock(void)
 
     GL_ForceTexture(TMU_LIGHTMAP, lm.texnums[lm.nummaps]);
     GLint internal_fmt = lm.is_hdr ? GL_RGBA16F
-        : ((gl_static.use_shaders && (gl_config.caps & QGL_CAP_IMAGE_LOAD_STORE)) ? GL_RGBA8 : lm.comp);
+        : (gl_static.use_shaders ? GL_RGBA8 : lm.comp);
     qglTexImage2D(GL_TEXTURE_2D, 0, internal_fmt,
                   lm.block_size, lm.block_size, 0,
                   GL_RGBA, lm.is_hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE,
@@ -2488,7 +2533,7 @@ static void LM_RebuildSurfaces(void)
     // upload all lightmaps
     LM_RecycleBindlessTexnums();
     GLint internal_fmt = lm.is_hdr ? GL_RGBA16F
-        : ((gl_static.use_shaders && (gl_config.caps & QGL_CAP_IMAGE_LOAD_STORE)) ? GL_RGBA8 : lm.comp);
+        : (gl_static.use_shaders ? GL_RGBA8 : lm.comp);
     for (i = 0, m = lm.lightmaps; i < lm.nummaps; i++, m++) {
         GL_ForceTexture(TMU_LIGHTMAP, lm.texnums[i]);
         qglTexImage2D(GL_TEXTURE_2D, 0, internal_fmt,

@@ -194,6 +194,12 @@ begin effects
     toggle "entity glowing" cl_noglow ~
     values "ground shadows" gl_shadows no yes fade
     toggle "classic dlight shadows" r_shadowmaps_classic_dlights
+    strings "lighting mode" r_lighting_mode classic hybrid realtime
+    toggle "auto map sun" r_sun_auto
+    values "indirect GI" r_realtime_gi "off" "static" "dynamic"
+    values "screen-space AO" r_ssao "off" "fast" "quality"
+    values "stable sun cascades" r_shadow_csm_stable_cascades "off" "1 near" "2 near" "all"
+    toggle "cached far cascade" r_shadow_csm_far_map
     toggle "world decals" r_decals
     values "particle style" r_particles_style "classic" "soft" "enhanced"
     values "underwater caustics" r_caustics "off" "subtle" "vivid"

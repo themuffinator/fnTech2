@@ -137,8 +137,13 @@ reads them without modifying them.
   `VK_NO_PROTOTYPES` Vulkan loading on x64 and x86). Both backends share a
   bounded parallel job system, truthful 4-tier hardware capability ladder
   (`r_renderTier`), `16×8×24` compute clustered dynamic lighting, GPU compute
-  lightstyles, GPU-resident shadowmaps + classic planar `gl_shadows`, native
-  GPU BC1–BC7 `.dds` + `.ktx2` textures, bindless Multi-Draw Indirect & compute
+  lightstyles, GPU-resident shadowmaps (128-page SSBO scaling up to 4096 px,
+  turn-steady + cached far Sun CSM, bilinear `textureGather` PCSS,
+  `r_shadow_report`) + classic planar `gl_shadows`, gateable `r_lighting_mode`
+  (`classic` / `hybrid` / `realtime`) with automatic BSP light/emissive/Sun-sky/
+  indirect-GI extraction, indoor sky-exposure roof masking, & opt-in SSAO/GTAO,
+  native GPU BC1–BC7 `.dds` + `.ktx2` textures, bindless Multi-Draw Indirect &
+  compute
   frustum/backface/Hi-Z culling, double-buffered immutable render-thread frame
   snapshots, `O(1)` loose-dir VFS indexing, cross-map texture LRU, parallel
   archive I/O & Vulkan pipeline warming, gateable scene-referred linear HDR
@@ -204,12 +209,12 @@ reads them without modifying them.
 
 Active post-`1.0` and qualification tracks in the
 [Development Roadmap](docs/fntech2/ROADMAP.md) include: general `kmq2`/Lazarus
-profile (`Q2CL-03`), unified legacy + PBR/IBL materials (`REND-10`), zero-tweak
-realtime lighting & Sun CSM (`REND-11`), scalable volumetric lighting & fog
-(`REND-12`), wall-occluded spatial audio & `.azb` zones (`AUD-03`), in-game 3D
-Dear ImGui Entity Editor (`UXLN-09`), interactive console & pro screenshot/FFmpeg
-capture (`UXLN-10`), engine sidecar package & offline HTML manual (`REL-03`),
-and deferred optional unified Vulkan path tracing (`OPT-01`).
+profile (`Q2CL-03`), unified legacy + PBR/IBL materials (`REND-10`), scalable
+volumetric lighting & fog (`REND-12`), wall-occluded spatial audio & `.azb`
+zones (`AUD-03`), in-game 3D Dear ImGui Entity Editor (`UXLN-09`), interactive
+console & pro screenshot/FFmpeg capture (`UXLN-10`), engine sidecar package &
+offline HTML manual (`REL-03`), and deferred optional unified Vulkan path
+tracing (`OPT-01`).
 
 ## 3. Getting Started
 

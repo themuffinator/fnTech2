@@ -42,6 +42,19 @@ layout(std140, set = 0, binding = 1) uniform ShadowPages {
     vec4 cluster_depth;
     shadow_page_t shadow_pages[VK_SHADOW_MAX_PAGES];
     shadow_dlight_t shadow_dlights[VK_SHADOW_MAX_DLIGHTS];
+    vec4 fx_params;
+    mat4 reflect_vp;
+    vec4 present_world;
+    vec4 depth_fade_params;
+    vec4 ripple_pos[4];
+    vec4 ripple_params[4];
+    vec4 r11_lighting;
+    vec4 r11_sun_dir;
+    vec4 r11_sun_color;
+    vec4 r11_sky_ambient;
+    vec4 r11_gi_mins;
+    vec4 r11_gi_inv_size;
+    vec4 r11_view_dir;
 };
 
 layout(std430, set = 0, binding = 4) writeonly buffer LightClusters {

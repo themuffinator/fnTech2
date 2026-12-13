@@ -30,6 +30,9 @@ static inline GLenum GL_TextureTarget(glTmu_t tmu)
     if (tmu == TMU_SHADOW || tmu == TMU_SHADOW_MOMENT || tmu == TMU_SHADOW_CMP) {
         return GL_TEXTURE_2D_ARRAY;
     }
+    if (tmu == TMU_GI_GRID) {
+        return GL_TEXTURE_3D;
+    }
     return GL_TEXTURE_2D;
 }
 
@@ -295,8 +298,8 @@ void GL_Setup3D(void)
         qglViewport(0, 0, glr.render_width, glr.render_height);
     } else {
         const int phys_h = R_PhysicalHeight();
-        qglViewport(r_config.crop_x + glr.fd.x,
-                    phys_h - (r_config.crop_y + glr.fd.y + glr.fd.height),
+        const int gl_y = phys_h - (r_config.crop_y + glr.fd.y + glr.fd.height);
+        qglViewport(r_config.crop_x + glr.fd.x, gl_y,
                     glr.fd.width, glr.fd.height);
         if (R_CropActive()) {
             const int gl_crop_y = phys_h - (r_config.crop_y + r_config.height);
@@ -318,7 +321,7 @@ void GL_Setup3D(void)
     GL_StateBits(GLS_DEFAULT);
 
     // clear both wanted & active dlight bits
-    gls.dlight_bits = GL_Shadow_SunActive() ? UINT64_MAX : 0;
+    gls.dlight_bits = GL_Lighting_HasActivePass() ? UINT64_MAX : 0;
     gls.dlight_receiver_key = 0;
     glr.ppl_dlight_bits = 0;
     glr.ppl_dlight_receiver_key = 0;

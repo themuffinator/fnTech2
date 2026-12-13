@@ -951,7 +951,7 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     if (!single_pass_colorize &&
         !(state & (GLS_MESH_SHELL | GLS_RIMLIGHT)) &&
         !(glr.ent->flags & RF_BRIGHTSKIN) &&
-        (glr.ppl_dlight_bits || GL_Shadow_SunActive())) {
+        (glr.ppl_dlight_bits || GL_Lighting_HasActivePass())) {
         state |= glr.ppl_bits;
         if (glr.ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK))
             state &= ~GLS_CLUSTERED_LIGHTS;
@@ -1819,7 +1819,7 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
             state |= GLS_GLOWMAP_ENABLE;
         if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt)
             state |= GLS_BLOOM_GENERATE;
-        if (union_dlight_bits || GL_Shadow_SunActive())
+        if (union_dlight_bits || GL_Lighting_HasActivePass())
             state |= glr.ppl_bits;
 
         bind_alias_arrays(mesh);

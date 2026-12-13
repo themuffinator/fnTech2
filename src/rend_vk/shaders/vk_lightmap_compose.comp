@@ -12,7 +12,7 @@ struct VkGpuLmFace {
     uint width;
     uint height;
     uint luxel_offset;
-    uint num_styles_flags; // bits 0..7 = numstyles, bit 31 = hdr RGB9E5 source
+    uint num_styles_flags; // bits 0..7 = numstyles, bits 16..23 = face sky exposure, bit 30 = per-luxel sky in style-0 bits 24..31, bit 31 = hdr RGB9E5 source
     uint packed_styles;    // styles[0..3] packed 8 bits each
     uint pad;
 };
@@ -142,10 +142,15 @@ void main()
         light = mix(vec3(lum), light, sat_scale);
     }
 
+    float sky_exp = float((f.num_styles_flags >> 16u) & 0xFFu) * (1.0 / 255.0);
+    if ((f.num_styles_flags & 0x40000000u) != 0u && nstyles > 0u) {
+        sky_exp = float((luxels[f.luxel_offset + local_idx] >> 24u) & 0xFFu) * (1.0 / 255.0);
+    }
+
     ivec2 dst = ivec2(int(f.atlas_x) - 1 + ox, int(f.atlas_y) - 1 + oy);
 #if VK_LM_HDR
-    imageStore(u_atlas, dst, vec4(clamp(light, vec3(0.0), vec3(65000.0)), 1.0));
+    imageStore(u_atlas, dst, vec4(clamp(light, vec3(0.0), vec3(65000.0)), sky_exp));
 #else
-    imageStore(u_atlas, dst, vec4(clamp(light, vec3(0.0), vec3(1.0)), 1.0));
+    imageStore(u_atlas, dst, vec4(clamp(light, vec3(0.0), vec3(1.0)), sky_exp));
 #endif
 }

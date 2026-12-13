@@ -28,6 +28,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/image_codec.h"
 #include "format/heretic2.h"
 #include "renderer/load_profiler.h"
+#include "renderer/map_lights.h"
 #include "renderer/planar_reflect.h"
 #include "renderer/view_setup.h"
 
@@ -1737,19 +1738,11 @@ static bool VK_World_BuildGpuLightmapMapData(void)
             if (st != 255 && st != 0) is_anim = true;
         }
 
-        faces[fi] = (struct vk_gpu_lm_face_s) {
-            .atlas_x = flm->x,
-            .atlas_y = flm->y,
-            .width = w,
-            .height = h,
-            .luxel_offset = (uint32_t)loff,
-            .num_styles_flags = ns | (hdr_src ? 0x80000000u : 0u),
-            .packed_styles = packed,
-            .pad = 0,
-        };
-        if (is_anim && anim && ai < anim_count) {
-            anim[ai++] = fi;
-        }
+        const float face_sky = R_MapLights_GetFaceSkyExposure(i);
+        const uint32_t face_sky_u8 =
+            (uint32_t)Q_clip((int)(face_sky * 255.0f + 0.5f), 0, 255);
+        uint32_t per_luxel_flag = 0u;
+        const size_t style0_count = (size_t)w * (size_t)h;
 
         if (hdr_src) {
             memcpy(luxels + loff, hdr_ptr, nlux * sizeof(uint32_t));
@@ -1759,6 +1752,38 @@ static bool VK_World_BuildGpuLightmapMapData(void)
             for (size_t k = 0; k < nlux; k++, src += 3) {
                 dst[k] = (uint32_t)src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16);
             }
+            if (R_MapLights_IsFaceSkyMixed(i) && style0_count > 0 && ns > 0) {
+                uint8_t sky_stack[256];
+                uint8_t *sky_buf = (style0_count <= sizeof(sky_stack))
+                    ? sky_stack : malloc(style0_count);
+                if (sky_buf) {
+                    if (R_MapLights_BuildFaceLuxelSky(bsp, i, face, sky_buf,
+                                                      (int)w, (int)h)) {
+                        for (size_t k = 0; k < style0_count; k++) {
+                            dst[k] |= ((uint32_t)sky_buf[k] << 24);
+                        }
+                        per_luxel_flag = 0x40000000u;
+                    }
+                    if (sky_buf != sky_stack) {
+                        free(sky_buf);
+                    }
+                }
+            }
+        }
+
+        faces[fi] = (struct vk_gpu_lm_face_s) {
+            .atlas_x = flm->x,
+            .atlas_y = flm->y,
+            .width = w,
+            .height = h,
+            .luxel_offset = (uint32_t)loff,
+            .num_styles_flags = ns | (face_sky_u8 << 16u) | per_luxel_flag |
+                                (hdr_src ? 0x80000000u : 0u),
+            .packed_styles = packed,
+            .pad = 0,
+        };
+        if (is_anim && anim && ai < anim_count) {
+            anim[ai++] = fi;
         }
         loff += nlux;
         fi++;
@@ -3243,7 +3268,23 @@ static void VK_World_BuildFaceLightmapPixels(const mface_t *face,
     const float hdr_shift_scale = (lm_shift > 0) ? (float)(1 << lm_shift)
                                 : (lm_shift < 0) ? (1.0f / (float)(1 << -lm_shift))
                                 : 1.0f;
-    const uint16_t half_one = is_hdr ? R_FloatToHalf(1.0f) : 0u;
+    const float face_sky = (face_idx >= 0) ? R_MapLights_GetFaceSkyExposure(face_idx) : 1.0f;
+    const bool face_sky_mixed = (face_idx >= 0) && R_MapLights_IsFaceSkyMixed(face_idx);
+    uint8_t luxel_sky_stack[256];
+    uint8_t *luxel_sky = NULL;
+    if (face_sky_mixed && style_luxels > 0) {
+        luxel_sky = (style_luxels <= sizeof(luxel_sky_stack))
+            ? luxel_sky_stack : malloc(style_luxels);
+        if (luxel_sky &&
+            !R_MapLights_BuildFaceLuxelSky(bsp, face_idx, face, luxel_sky, w, h)) {
+            if (luxel_sky != luxel_sky_stack) {
+                free(luxel_sky);
+            }
+            luxel_sky = NULL;
+        }
+    }
+    const uint16_t half_face_sky = is_hdr ? R_FloatToHalf(face_sky) : 0u;
+    const byte byte_face_sky = (byte)Q_clip((int)(face_sky * 255.0f + 0.5f), 0, 255);
 
     for (int ty = 0; ty < h; ty++) {
         for (int tx = 0; tx < w; tx++) {
@@ -3298,12 +3339,15 @@ static void VK_World_BuildFaceLightmapPixels(const mface_t *face,
             }
 
             byte *dst_bytes = pixels + (((size_t)(y + 1 + ty) * (size_t)atlas_size + (size_t)(x + 1 + tx)) * bpp);
+            const size_t sky_idx = (size_t)ty * (size_t)w + (size_t)tx;
             if (is_hdr) {
                 uint16_t *dst = (uint16_t *)dst_bytes;
                 dst[0] = R_FloatToHalf(max(0.0f, min(65000.0f, light[0])));
                 dst[1] = R_FloatToHalf(max(0.0f, min(65000.0f, light[1])));
                 dst[2] = R_FloatToHalf(max(0.0f, min(65000.0f, light[2])));
-                dst[3] = half_one;
+                dst[3] = luxel_sky
+                    ? R_FloatToHalf((float)luxel_sky[sky_idx] * (1.0f / 255.0f))
+                    : half_face_sky;
             } else {
                 light[0] = max(0.0f, min(8.0f, light[0]));
                 light[1] = max(0.0f, min(8.0f, light[1]));
@@ -3311,9 +3355,12 @@ static void VK_World_BuildFaceLightmapPixels(const mface_t *face,
                 dst_bytes[0] = (byte)min(255, (int)(light[0] * 255.0f + 0.5f));
                 dst_bytes[1] = (byte)min(255, (int)(light[1] * 255.0f + 0.5f));
                 dst_bytes[2] = (byte)min(255, (int)(light[2] * 255.0f + 0.5f));
-                dst_bytes[3] = 255;
+                dst_bytes[3] = luxel_sky ? luxel_sky[sky_idx] : byte_face_sky;
             }
         }
+    }
+    if (luxel_sky && luxel_sky != luxel_sky_stack) {
+        free(luxel_sky);
     }
 
     for (int tx = 0; tx < w; tx++) {
@@ -6844,7 +6891,8 @@ static void VK_World_MarkLights(const refdef_t *fd)
         fd->num_dlights <= 0 ||
         (vk_gl_dynamic && !vk_gl_dynamic->integer) ||
         !VK_Shadow_HasActiveReceiverLighting() ||
-        VK_Shadow_HasActiveSunLighting()) {
+        VK_Shadow_HasActiveSunLighting() ||
+        VK_Shadow_HasActiveR11Lighting()) {
         return;
     }
 
@@ -7870,6 +7918,7 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent)
             ? vk_world.pipeline_fast_lit_glowmap_opaque != VK_NULL_HANDLE
             : vk_world.pipeline_fast_lit_opaque != VK_NULL_HANDLE;
         const bool run_receiver_lighting = sun_lighting_active ||
+            VK_Shadow_HasActiveR11Lighting() ||
             (receiver_lighting_active && run->has_dlights);
         const bool fast_lit_receivers_inactive =
             !world_fullbright && !lightmap_debug && !run_receiver_lighting;

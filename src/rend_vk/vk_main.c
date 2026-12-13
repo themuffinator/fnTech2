@@ -34,6 +34,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "format/pcx.h"
 #include "q1/q1_wad.h"
 #include "renderer/shadow_frontend.h"
+#include "renderer/map_lights.h"
 #include "renderer/image_codec.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/frame_snapshot.h"
@@ -585,7 +586,7 @@ static const char *VK_ShadowModelName(void *userdata, qhandle_t model,
     return VK_Entity_ModelName(model);
 }
 
-static const shadow_backend_ops_t vk_shadow_backend_ops = {
+static shadow_backend_ops_t vk_shadow_backend_ops = {
     .backend_name = "vulkan",
     .supports_depth_compare_pages = true,
     .supports_moment_pages = true,
@@ -6483,6 +6484,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         frame->liquid_scene_descriptor_set;
     const bool final_postprocess = ctx->presentation_load_render_pass &&
         scene_descriptor_set && postprocess_composite;
+    const bool depth_ssao = !entity_overlay && final_postprocess &&
+        VK_PostProcess_UsesSsao();
     const bool scaled_scene_blit = linear_scene &&
         !ctx->scene_is_float && ctx->scaled_scene_blit_supported &&
         !liquid_refraction && VK_PostProcess_AllowsScaledSceneBlit();
@@ -6496,13 +6499,13 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         frame->bloom_rim_emission_framebuffer &&
         VK_Entity_HasBloomRimDepthSampling(liquid_refraction);
     // The resolved depth image exists for every MSAA frame, but is meaningful
-    // only to native liquid continuation, DOF, and fallback bloom extraction
+    // only to native liquid continuation, DOF, SSAO, and fallback bloom extraction
     // (which depth-tests against frame->depth_view). When none is active, skip
     // the expensive sample-zero depth/stencil resolve while retaining the
     // colour resolve and identical scene draws.
     const bool elide_msaa_depth_resolve = scene_multisampled &&
         !ctx->scene_single_sample_active &&
-        !liquid_refraction && !depth_dof && !bloom_emission &&
+        !liquid_refraction && !depth_dof && !bloom_emission && !depth_ssao &&
         ctx->scene_no_depth_resolve_render_pass;
     if (elide_msaa_depth_resolve) {
         render_info.renderPass = ctx->scene_no_depth_resolve_render_pass;
@@ -6735,13 +6738,20 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                 frame->bloom_emission_initialized = true;
             }
         }
+        if (depth_ssao) {
+            VK_DepthToShaderRead(cmd, frame);
+        }
         if (linear_scene && VK_PostProcess_UsesAutoExposure()) {
             VK_PostProcess_RecordAutoExposure(cmd);
         }
         if (depth_dof) {
-            VK_DepthToShaderRead(cmd, frame);
+            if (!depth_ssao) {
+                VK_DepthToShaderRead(cmd, frame);
+            }
             VK_PostProcess_RecordDof(cmd);
-            VK_DepthToAttachment(cmd, frame);
+            if (!depth_ssao) {
+                VK_DepthToAttachment(cmd, frame);
+            }
         }
         VK_PostProcess_RecordBloom(cmd);
 
@@ -6768,6 +6778,9 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             }
             ui_recorded = true;
             vkCmdEndRenderPass(cmd);
+        }
+        if (depth_ssao) {
+            VK_DepthToAttachment(cmd, frame);
         }
     }
 
@@ -7332,6 +7345,15 @@ static void VK_GfxInfo_f(void)
                    (ctx->dynamic_rendering_supported && (!vk_dynamic_rendering || vk_dynamic_rendering->integer)) ? 1 : 0,
                    (vk_mt_record && vk_mt_record->integer && Jobs_IsThreaded()) ? 1 : 0,
                    ctx->frames[0].worker_pool_count);
+        const r_map_lighting_info_t *ml = R_MapLights_GetLastInfo();
+        Com_Printf("Lighting(REND-11): mode=%s sun=%s gi=%d ssao=%d injected_lights=%u shadow_pages=%u shadow_max_res=%d\n",
+                   ml ? R_LightingMode_Name(ml->mode) : "classic",
+                   (ml && ml->sun_active) ? "on" : "off",
+                   ml ? ml->gi_mode : 0,
+                   ml ? ml->ssao_mode : 0,
+                   ml ? ml->injected_light_count : 0u,
+                   vk_shadow_backend_ops.max_pages,
+                   vk_shadow_backend_ops.max_resolution);
     }
 }
 
@@ -7342,6 +7364,13 @@ static void VK_ShadowDump_f(void)
     int focus = Cmd_Argc() > 1 ? Q_atoi(Cmd_Argv(1)) : -1;
     ShadowFrontend_Dump(vk_shadow_frontend, &policy, &vk_shadow_backend_ops,
                         focus);
+}
+
+static void VK_ShadowReport_f(void)
+{
+    shadow_frontend_policy_t policy;
+    ShadowFrontend_PolicyFromCvars(&vk_shadow_frontend_cvars, &policy);
+    ShadowFrontend_Report(vk_shadow_frontend, &policy, &vk_shadow_backend_ops);
 }
 
 static bool VK_R_Init(bool total)
@@ -7658,6 +7687,8 @@ static bool VK_R_Init(bool total)
         Cmd_AddCommand("gfxinfo", VK_GfxInfo_f);
         Cmd_AddCommand("r_shadow_dump", VK_ShadowDump_f);
         Cmd_AddCommand("vk_shadow_dump", VK_ShadowDump_f);
+        Cmd_AddCommand("r_shadow_report", VK_ShadowReport_f);
+        Cmd_AddCommand("vk_shadow_report", VK_ShadowReport_f);
         Cmd_AddCommand("screenshot", VK_ScreenShot_f);
         Cmd_AddCommand("screenshotpng", VK_ScreenShotPNG_f);
         Cmd_AddCommand("screenshotjpg", VK_ScreenShotJPG_f);
@@ -7751,6 +7782,8 @@ static void VK_R_Shutdown(bool total)
         Cmd_RemoveCommand("gfxinfo");
         Cmd_RemoveCommand("r_shadow_dump");
         Cmd_RemoveCommand("vk_shadow_dump");
+        Cmd_RemoveCommand("r_shadow_report");
+        Cmd_RemoveCommand("vk_shadow_report");
         Cmd_RemoveCommand("screenshot");
         Cmd_RemoveCommand("screenshotpng");
         Cmd_RemoveCommand("screenshotjpg");
@@ -7920,39 +7953,59 @@ static void VK_ThreadedPrepWorker(const r_frame_snapshot_t *snap, void *userdata
         return;
     }
 
-    static dlight_t vk_rt_combined_dlights[MAX_DLIGHTS];
+    static dlight_t vk_rt_combined_dlights[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
     rt->shadow_fd = snap->fd;
-    if (!rt->gl_dynamic_enabled) {
+    const bool world_view = !(rt->shadow_fd.rdflags & RDF_NOWORLDMODEL);
+    if (!rt->gl_dynamic_enabled && R_MapLights_GetMode() == R_LIGHTING_CLASSIC) {
         rt->shadow_fd.num_dlights = 0;
-    } else if (!(rt->shadow_fd.rdflags & RDF_NOWORLDMODEL)) {
+    } else if (world_view) {
         const r_map_light_set_t *mls = R_MapLights_GetCurrent();
         const bool want_proxies = vk_r_surfaceLightProxies && vk_r_surfaceLightProxies->integer > 0;
         const bool want_sidecar = mls && mls->count > 0;
-        if (want_sidecar || want_proxies) {
-            int base_n = min(rt->shadow_fd.num_dlights, MAX_DLIGHTS);
-            if (base_n > 0 && rt->shadow_fd.dlights)
-                memcpy(vk_rt_combined_dlights, rt->shadow_fd.dlights, (size_t)base_n * sizeof(dlight_t));
-            int total_n = R_MapLights_AppendToDlights(
-                rt->shadow_fd.vieworg, want_sidecar, want_proxies,
-                vk_rt_combined_dlights, base_n, MAX_DLIGHTS);
-            if (total_n > base_n) {
-                rt->shadow_fd.dlights = vk_rt_combined_dlights;
-                rt->shadow_fd.num_dlights = total_n;
-            }
+        const int max_combined = vk_state.ctx.hw_caps.max_lights
+            ? min((int)vk_state.ctx.hw_caps.max_lights, R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO)
+            : R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO;
+        if (!rt->gl_dynamic_enabled) {
+            rt->shadow_fd.num_dlights = 0;
         }
+        int total_n = R_MapLights_GatherFrameLights(
+            VK_World_GetBsp(), &rt->shadow_fd, want_sidecar, want_proxies,
+            vk_rt_combined_dlights, max_combined);
+        if (total_n > 0) {
+            rt->shadow_fd.dlights = vk_rt_combined_dlights;
+            rt->shadow_fd.num_dlights = total_n;
+        }
+    }
+
+    r_map_lighting_info_t ml_info;
+    if (world_view) {
+        R_MapLights_UpdateDynamicGi(rt->shadow_fd.dlights, rt->shadow_fd.num_dlights);
+    }
+    R_MapLights_ResolveFrameState(
+        world_view ? VK_World_GetBsp() : NULL,
+        rt->shadow_policy.sun_direction,
+        rt->shadow_policy.sun_enabled,
+        &ml_info);
+    if (world_view && ml_info.sun_active && rt->shadow_policy.enabled) {
+        rt->shadow_policy.sun_enabled = true;
+        VectorCopy(ml_info.sun_dir, rt->shadow_policy.sun_direction);
     }
 
     rt->t0 = VK_HighResMicroseconds();
     if (!rt->preserve_world_shadows) {
+        vec3_t view_fwd;
+        AngleVectors(rt->shadow_fd.viewangles, view_fwd, NULL, NULL);
         VK_Shadow_SetRefdef(&rt->shadow_fd);
         ShadowFrontend_BuildFrame(vk_shadow_frontend, &rt->shadow_fd,
                                   VK_World_GetBsp(), &rt->shadow_policy,
                                   &vk_shadow_backend_ops);
         VK_Shadow_UpdateDlights(&rt->shadow_fd);
+        VK_Shadow_SetR11Lighting(world_view ? &ml_info : NULL,
+                                 rt->shadow_policy.sun_angle_deg, view_fwd);
     }
     rt->t1 = VK_HighResMicroseconds();
 
-    VK_World_RenderFrame(&snap->fd);
+    VK_World_RenderFrame(&rt->shadow_fd);
     rt->t2 = VK_HighResMicroseconds();
 
     /* Refresh lightpoint cache for client V_SetLightLevel without stalling main thread */
@@ -7983,8 +8036,11 @@ static void VK_FinishPendingThreadedFrame(void)
     }
 
     const uint64_t t_ent0 = VK_HighResMicroseconds();
+    VK_Debug_SetSceneCounts((uint32_t)max(vk_rt_frame.shadow_fd.num_entities, 0),
+                            (uint32_t)max(vk_rt_frame.shadow_fd.num_dlights, 0),
+                            (uint32_t)max(vk_rt_frame.shadow_fd.num_particles, 0));
     VK_PostProcess_RenderFrame(&snap->fd);
-    VK_Entity_RenderFrame(&snap->fd);
+    VK_Entity_RenderFrame(&vk_rt_frame.shadow_fd);
     const uint64_t t_ent1 = VK_HighResMicroseconds();
 
     VK_Debug_AddCpuPhaseMs(
@@ -8017,6 +8073,14 @@ static void VK_R_RenderFrame(const refdef_t *fd)
         min(shadow_policy.default_resolution, tier_max_shadow_res);
     shadow_policy.sun_resolution =
         min(shadow_policy.sun_resolution, tier_max_shadow_res);
+    if (vk_shadow_frontend &&
+        ShadowFrontend_IsIdleForRelease(vk_shadow_frontend, &shadow_policy)) {
+        VK_Shadow_ReleaseIdleResources();
+        vk_shadow_frontend->idle_vram_released = true;
+        vk_shadow_frontend->idle_vram_release_count++;
+        vk_shadow_frontend->stats.idle_vram_releases =
+            (int)vk_shadow_frontend->idle_vram_release_count;
+    }
     static cvar_t *vk_gl_dynamic_var = NULL;
     if (!vk_gl_dynamic_var) {
         vk_gl_dynamic_var = Cvar_FindVar("gl_dynamic");
@@ -8055,34 +8119,54 @@ static void VK_R_RenderFrame(const refdef_t *fd)
         ? R_RenderQueue_CaptureAndSubmit(fd, NULL, NULL) : NULL;
     const refdef_t *src_fd = snap ? &snap->fd : fd;
 
-    static dlight_t vk_combined_dlights[MAX_DLIGHTS];
-    refdef_t shadow_fd = *src_fd;
-    if (!gl_dynamic_enabled) {
+    static dlight_t vk_combined_dlights[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
+    static refdef_t shadow_fd;
+    shadow_fd = *src_fd;
+    const bool world_view = !(shadow_fd.rdflags & RDF_NOWORLDMODEL);
+    if (!gl_dynamic_enabled && R_MapLights_GetMode() == R_LIGHTING_CLASSIC) {
         shadow_fd.num_dlights = 0;
-    } else if (!(shadow_fd.rdflags & RDF_NOWORLDMODEL)) {
+    } else if (world_view) {
         const r_map_light_set_t *mls = R_MapLights_GetCurrent();
         const bool want_proxies = vk_r_surfaceLightProxies && vk_r_surfaceLightProxies->integer > 0;
         const bool want_sidecar = mls && mls->count > 0;
-        if (want_sidecar || want_proxies) {
-            int base_n = min(shadow_fd.num_dlights, MAX_DLIGHTS);
-            if (base_n > 0 && shadow_fd.dlights)
-                memcpy(vk_combined_dlights, shadow_fd.dlights, (size_t)base_n * sizeof(dlight_t));
-            int total_n = R_MapLights_AppendToDlights(
-                shadow_fd.vieworg, want_sidecar, want_proxies,
-                vk_combined_dlights, base_n, MAX_DLIGHTS);
-            if (total_n > base_n) {
-                shadow_fd.dlights = vk_combined_dlights;
-                shadow_fd.num_dlights = total_n;
-            }
+        const int max_combined = vk_state.ctx.hw_caps.max_lights
+            ? min((int)vk_state.ctx.hw_caps.max_lights, R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO)
+            : R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO;
+        if (!gl_dynamic_enabled) {
+            shadow_fd.num_dlights = 0;
         }
+        int total_n = R_MapLights_GatherFrameLights(
+            VK_World_GetBsp(), &shadow_fd, want_sidecar, want_proxies,
+            vk_combined_dlights, max_combined);
+        if (total_n > 0) {
+            shadow_fd.dlights = vk_combined_dlights;
+            shadow_fd.num_dlights = total_n;
+        }
+    }
+    r_map_lighting_info_t ml_info;
+    if (world_view) {
+        R_MapLights_UpdateDynamicGi(shadow_fd.dlights, shadow_fd.num_dlights);
+    }
+    R_MapLights_ResolveFrameState(
+        world_view ? VK_World_GetBsp() : NULL,
+        shadow_policy.sun_direction,
+        shadow_policy.sun_enabled,
+        &ml_info);
+    if (world_view && ml_info.sun_active && shadow_policy.enabled) {
+        shadow_policy.sun_enabled = true;
+        VectorCopy(ml_info.sun_dir, shadow_policy.sun_direction);
     }
     const uint64_t t0 = VK_HighResMicroseconds();
     if (!preserve_world_shadows) {
+        vec3_t view_fwd;
+        AngleVectors(shadow_fd.viewangles, view_fwd, NULL, NULL);
         VK_Shadow_SetRefdef(&shadow_fd);
         ShadowFrontend_BuildFrame(vk_shadow_frontend, &shadow_fd,
                                   VK_World_GetBsp(), &shadow_policy,
                                   &vk_shadow_backend_ops);
         VK_Shadow_UpdateDlights(&shadow_fd);
+        VK_Shadow_SetR11Lighting(world_view ? &ml_info : NULL,
+                                 shadow_policy.sun_angle_deg, view_fwd);
     }
     const int active_shadow_spec = VK_Shadow_ActiveFilterSpec();
     if (active_shadow_spec >= 0) {
@@ -8092,11 +8176,14 @@ static void VK_R_RenderFrame(const refdef_t *fd)
     const uint64_t t1 = VK_HighResMicroseconds();
 
     VK_World_EnsureMdiDescriptors();
-    VK_World_RenderFrame(src_fd);
+    VK_Debug_SetSceneCounts((uint32_t)max(shadow_fd.num_entities, 0),
+                            (uint32_t)max(shadow_fd.num_dlights, 0),
+                            (uint32_t)max(shadow_fd.num_particles, 0));
+    VK_World_RenderFrame(&shadow_fd);
     const uint64_t t2 = VK_HighResMicroseconds();
 
     VK_PostProcess_RenderFrame(src_fd);
-    VK_Entity_RenderFrame(src_fd);
+    VK_Entity_RenderFrame(&shadow_fd);
     const uint64_t t3 = VK_HighResMicroseconds();
 
     VK_Debug_AddCpuPhaseMs(
@@ -8669,6 +8756,11 @@ static void VK_UpdateHwCaps(void)
     R_EvaluateHwCaps(&caps, req);
     ctx->hw_caps = caps;
     R_SetActiveHwCaps(&caps);
+    vk_shadow_backend_ops.max_pages =
+        (caps.effective_tier >= R_TIER_MODERN) ? VK_SHADOW_MAX_PAGES : VK_SHADOW_MAX_PAGES_UBO;
+    vk_shadow_backend_ops.max_resolution = caps.max_shadow_resolution
+        ? min((int)caps.max_shadow_resolution, VK_SHADOW_MAX_RESOLUTION)
+        : 1024;
 }
 
 static bool VK_R_SupportsDebugLines(void)

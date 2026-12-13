@@ -14,6 +14,7 @@ version.
 #include "shared/shared.h"
 #include "common/common.h"
 #include "common/cvar.h"
+#include "common/files.h"
 #include "common/intreadwrite.h"
 #include "renderer/bloom_params.h"
 #include "renderer/crt_params.h"
@@ -28,6 +29,7 @@ version.
 #include "renderer/hdr_output.h"
 #include "renderer/hw_caps.h"
 #include "renderer/light_cluster.h"
+#include "renderer/map_lights.h"
 #include "renderer/planar_reflect.h"
 #include "renderer/presentation_fx.h"
 #include "renderer/program_key.h"
@@ -122,7 +124,7 @@ void Cvar_SetByVar(cvar_t *var, const char *value, from_t from)
         var->changed(var);
 }
 
-static cvar_t stub_cvars[64];
+static cvar_t stub_cvars[128];
 static int stub_cvar_count;
 
 cvar_t *Cvar_FindVar(const char *name)
@@ -172,6 +174,22 @@ void BSP_ClusterVis(const bsp_t *bsp, visrow_t *mask, int cluster, int vis)
     if (mask) {
         memset(mask->b, 0xff, sizeof(mask->b));
     }
+}
+
+int FS_LoadFileEx(const char *path, void **buffer, unsigned flags, memtag_t tag)
+{
+    (void)path;
+    (void)flags;
+    (void)tag;
+    if (buffer) {
+        *buffer = NULL;
+    }
+    return Q_ERR(ENOENT);
+}
+
+void Z_Free(void *ptr)
+{
+    free(ptr);
 }
 
 void R_AddDebugLine(const vec3_t start, const vec3_t end, color_t color,
@@ -752,6 +770,10 @@ static shadow_frontend_policy_t make_shadow_policy(int max_lights)
     VectorSet(policy.sun_direction, 0.3f, 0.5f, -1.0f);
     policy.sun_distance = 4096.0f;
     policy.sun_size = 4096.0f;
+    policy.sun_angle_deg = 1.0f;
+    policy.csm_stable_cascades = SHADOW_FRONTEND_MAX_SUN_CASCADES;
+    policy.residency_sec = 2.0f;
+    policy.idle_release_sec = 30.0f;
     return policy;
 }
 
@@ -1449,21 +1471,27 @@ static int test_shadow_frontend_motion_tracking_and_static_reuse(void)
     CHECK(mock.last_dynamic_only);
 
     // Frame 4: entity 20 only rotates in place -> still dynamic, static reused.
+    fd.frametime = 1.0f / 60.0f;
     entities[1].angles[1] = 25.0f;
     ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
     CHECK(mock.rendered_views == 1);
     CHECK(!mock.last_static_dirty);
     CHECK(mock.last_dynamic_only);
 
-    // Hold still for 60 frames: zero re-renders during dynamic hold window.
-    for (int f = 0; f < 60; f++) {
+    // Hold still inside the 0.25s framerate-independent dynamic hysteresis window
+    // (14 frames at 60 Hz = 0.233s): zero re-renders during hold window.
+    for (int f = 0; f < 14; f++) {
         ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
         CHECK(mock.rendered_views == 0);
     }
 
-    // Frame 65 (hold window expires): entity 20 promotes back to static once,
+    // Frame 19 (0.267s > 0.25s hold window): entity 20 promotes back to static once,
     // and the following frame renders 0 views.
     ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    if (mock.rendered_views == 0) {
+        // Floating-point edge at 15 * (1/60) == 0.25s exact: one more tick expires it.
+        ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    }
     CHECK(mock.rendered_views == 1);
     CHECK(mock.last_static_caster_count == 2);
     CHECK(mock.last_dynamic_caster_count == 0);
@@ -3723,6 +3751,223 @@ static int test_rend08_rend09_linear_hdr_output_and_presentation_fx(void)
     return 0;
 }
 
+static int test_rend11_realtime_lighting_and_shadows(void)
+{
+    /* 1. Lighting mode parsing & canonical names */
+    CHECK(R_LightingMode_Parse("classic") == R_LIGHTING_CLASSIC);
+    CHECK(R_LightingMode_Parse("0") == R_LIGHTING_CLASSIC);
+    CHECK(R_LightingMode_Parse("hybrid") == R_LIGHTING_HYBRID);
+    CHECK(R_LightingMode_Parse("1") == R_LIGHTING_HYBRID);
+    CHECK(R_LightingMode_Parse("realtime") == R_LIGHTING_REALTIME);
+    CHECK(R_LightingMode_Parse("2") == R_LIGHTING_REALTIME);
+    CHECK(R_LightingMode_Parse("unknown_mode") == R_LIGHTING_CLASSIC);
+    CHECK(strcmp(R_LightingMode_Name(R_LIGHTING_CLASSIC), "classic") == 0);
+    CHECK(strcmp(R_LightingMode_Name(R_LIGHTING_HYBRID), "hybrid") == 0);
+    CHECK(strcmp(R_LightingMode_Name(R_LIGHTING_REALTIME), "realtime") == 0);
+
+    /* 2. 8-step logarithmic ladder radius snapping (monotone, bounded, quantized) */
+    float prev_r = 0.0f;
+    for (float r = 16.0f; r <= 4096.0f; r *= 1.35f) {
+        float snapped = ShadowFrontend_SnapLogLadder8(r);
+        CHECK(snapped >= r - 1e-3f);
+        CHECK(snapped >= prev_r - 1e-4f);
+        prev_r = snapped;
+    }
+    /* Two nearby radii inside the same rung snap identically for stable CSM ortho size */
+    float s1 = ShadowFrontend_SnapLogLadder8(505.0f);
+    float s2 = ShadowFrontend_SnapLogLadder8(510.0f);
+    CHECK_NEAR(s1, s2, 1e-4);
+
+    /* 3. Source-plane frustum clipping (mixed-w-signs guard) */
+    vec3_t corners[8] = {
+        { -100, -100, -50 }, {  100, -100, -50 },
+        {  100,  100, -50 }, { -100,  100, -50 },
+        { -100, -100, 150 }, {  100, -100, 150 },
+        {  100,  100, 150 }, { -100,  100, 150 },
+    };
+    vec3_t src_origin = { 0.0f, 0.0f, 0.0f };
+    vec3_t light_dir = { 0.0f, 0.0f, 1.0f };
+    vec3_t clipped[32];
+    int n_clipped = ShadowFrontend_ClipFrustumToSourcePlane(
+        corners, src_origin, light_dir, 4.0f, clipped);
+    CHECK(n_clipped >= 4 && n_clipped <= 32);
+    for (int i = 0; i < n_clipped; i++) {
+        /* Every output point must sit on or strictly in front of source plane + near_w */
+        CHECK(clipped[i][2] >= 3.99f);
+    }
+
+    /* 4. Tile-atlas budget halving + largest-first hand-back */
+    int res[5] = { 1024, 1024, 512, 512, 512 };
+    bool is_sun[5] = { true, true, false, false, false };
+    int halves = 0, handbacks = 0;
+    uint64_t used = 0;
+    /* Budget = 1.5 Mpx (< 2*1M + 3*256k = 2.88M): must halve, then hand back largest that fit */
+    uint64_t budget = 1500000ULL;
+    ShadowFrontend_PlanTileAtlasBudget(res, is_sun, 5, 128, budget,
+                                       &halves, &handbacks, &used);
+    CHECK(halves > 0);
+    CHECK(used <= budget);
+    for (int i = 0; i < 5; i++) {
+        CHECK(res[i] >= 128 && res[i] <= 1024);
+    }
+    /* Sun cascades should receive priority hand-back over smaller local tiles */
+    CHECK(res[0] >= res[2]);
+
+    /* 5. Seconds-based idle VRAM release hysteresis */
+    shadow_frontend_state_t *sf = calloc(1, sizeof(*sf));
+    CHECK(sf != NULL);
+    ShadowFrontend_Init(sf);
+    shadow_frontend_policy_t pol;
+    memset(&pol, 0, sizeof(pol));
+    pol.enabled = true;
+    pol.idle_release_sec = 30.0f;
+    sf->last_active_time_sec = 100.0;
+    sf->current_time_sec = 115.0;
+    sf->idle_vram_released = false;
+    CHECK(!ShadowFrontend_IsIdleForRelease(sf, &pol));
+    sf->current_time_sec = 131.0;
+    CHECK(ShadowFrontend_IsIdleForRelease(sf, &pol));
+    sf->idle_vram_released = true;
+    CHECK(!ShadowFrontend_IsIdleForRelease(sf, &pol));
+    ShadowFrontend_Shutdown(sf);
+    free(sf);
+
+    /* 6. Automatic entitystring parser (point light, targeted spot, worldspawn Sun) */
+    const char *ent_str =
+        "{\n"
+        "\"classname\" \"worldspawn\"\n"
+        "\"sky\" \"unit1_\"\n"
+        "\"_sun_angles\" \"55 120 0\"\n"
+        "\"_sun_color\" \"1.0 0.9 0.75\"\n"
+        "\"_sun_light\" \"220\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"light\"\n"
+        "\"origin\" \"64 128 96\"\n"
+        "\"light\" \"300\"\n"
+        "\"_color\" \"1.0 0.5 0.25\"\n"
+        "\"style\" \"5\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"light\"\n"
+        "\"origin\" \"0 0 128\"\n"
+        "\"light\" \"250\"\n"
+        "\"target\" \"spot_t1\"\n"
+        "\"_cone\" \"35\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"info_null\"\n"
+        "\"targetname\" \"spot_t1\"\n"
+        "\"origin\" \"0 0 0\"\n"
+        "}\n";
+    r_map_light_t parsed[16];
+    r_worldspawn_sun_t ws_sun;
+    uint32_t n_parsed = R_MapLights_ParseEntityString(ent_str, false, parsed, 16, &ws_sun);
+    CHECK(n_parsed == 2u);
+    CHECK(ws_sun.has_sun);
+    CHECK(ws_sun.sun_dir[2] < -0.1f);
+    CHECK(strcmp(ws_sun.sky_name, "unit1_") == 0);
+    CHECK(!parsed[0].is_spot && parsed[0].lightstyle == 5u);
+    CHECK_NEAR(parsed[0].origin[0], 64.0f, 1e-3);
+    CHECK(parsed[1].is_spot);
+    CHECK(parsed[1].direction[2] < -0.9f);
+    CHECK(parsed[1].cone_cos > 0.5f && parsed[1].cone_cos < 0.95f);
+
+    /* 7. Skybox cubemap luminance-centroid Sun analyzer */
+    uint8_t sky_faces[6][16 * 16 * 4];
+    const uint8_t *face_ptrs[6];
+    int face_w[6], face_h[6];
+    for (int f = 0; f < 6; f++) {
+        face_ptrs[f] = sky_faces[f];
+        face_w[f] = 16;
+        face_h[f] = 16;
+        for (int p = 0; p < 16 * 16; p++) {
+            sky_faces[f][p * 4 + 0] = 40;
+            sky_faces[f][p * 4 + 1] = 65;
+            sky_faces[f][p * 4 + 2] = 110;
+            sky_faces[f][p * 4 + 3] = 255;
+        }
+    }
+    /* Plant a bright warm solar disc on face 4 ("up" / +Z) near center */
+    for (int y = 6; y <= 9; y++) {
+        for (int x = 6; x <= 9; x++) {
+            int p = y * 16 + x;
+            sky_faces[4][p * 4 + 0] = 255;
+            sky_faces[4][p * 4 + 1] = 240;
+            sky_faces[4][p * 4 + 2] = 200;
+        }
+    }
+    vec3_t sky_sun_dir, sky_sun_col, sky_amb;
+    CHECK(R_MapLights_AnalyzeSkyboxFaces(face_ptrs, face_w, face_h,
+                                         sky_sun_dir, sky_sun_col, sky_amb));
+    /* Sun disc in +Z means light travels downward (-Z) */
+    CHECK(sky_sun_dir[2] < -0.5f);
+    CHECK(sky_sun_col[0] > sky_sun_col[2]);
+    CHECK(sky_amb[2] > 0.05f);
+
+    /* 8. Full R_MapLights lifecycle: BuildForBsp + dedup GatherFrameLights + dynamic GI bounce */
+    R_MapLights_Init();
+    cvar_t *cv_mode = Cvar_FindVar("r_lighting_mode");
+    cvar_t *cv_gi = Cvar_FindVar("r_realtime_gi");
+    CHECK(cv_mode != NULL && cv_gi != NULL);
+    Cvar_SetByVar(cv_mode, "realtime", FROM_CONSOLE);
+    Cvar_SetByVar(cv_gi, "2", FROM_CONSOLE);
+
+    bsp_t fake_bsp;
+    memset(&fake_bsp, 0, sizeof(fake_bsp));
+    mnode_t root_node;
+    memset(&root_node, 0, sizeof(root_node));
+    VectorSet(root_node.mins, -256.0f, -256.0f, -64.0f);
+    VectorSet(root_node.maxs,  256.0f,  256.0f, 256.0f);
+    fake_bsp.nodes = &root_node;
+    fake_bsp.numnodes = 1;
+    fake_bsp.entitystring = (char *)ent_str;
+
+    R_MapLights_BuildForBsp(&fake_bsp, "maps/rend11_unit.bsp");
+    const r_gi_grid_t *gi = R_MapLights_GetGiGrid();
+    CHECK(gi != NULL && gi->valid);
+
+    vec3_t probe = { 64.0f, 128.0f, 96.0f };
+    vec3_t gi_before, gi_after;
+    float sky_before = 0.0f, sky_after = 0.0f;
+    R_MapLights_SampleGiGridCpu(gi, probe, gi_before, &sky_before);
+
+    /* Inject a strong red dynamic light near probe and verify 1-bounce GI responds */
+    dlight_t dyn;
+    memset(&dyn, 0, sizeof(dyn));
+    VectorCopy(probe, dyn.origin);
+    VectorSet(dyn.color, 1.0f, 0.1f, 0.05f);
+    dyn.radius = 256.0f;
+    dyn.intensity = 2.0f;
+    R_MapLights_UpdateDynamicGi(&dyn, 1);
+    R_MapLights_SampleGiGridCpu(gi, probe, gi_after, &sky_after);
+    CHECK(gi_after[0] > gi_before[0] + 0.02f);
+
+    /* Deduplication: a CS_SHADOWLIGHT coinciding with extracted entity light 0 must not double-emit */
+    refdef_t rfd;
+    memset(&rfd, 0, sizeof(rfd));
+    VectorSet(rfd.vieworg, 32.0f, 64.0f, 64.0f);
+    dlight_t live_dl;
+    memset(&live_dl, 0, sizeof(live_dl));
+    VectorSet(live_dl.origin, 64.0f, 128.0f, 96.0f);
+    VectorSet(live_dl.color, 1.0f, 0.5f, 0.25f);
+    live_dl.radius = 300.0f;
+    live_dl.intensity = 1.0f;
+    live_dl.shadow = 1u;
+    live_dl.shadow_stable_id = 1u;
+    rfd.dlights = &live_dl;
+    rfd.num_dlights = 1;
+    dlight_t gathered[32];
+    int n_gathered = R_MapLights_GatherFrameLights(&fake_bsp, &rfd, false, false, gathered, 32);
+    /* Expect 1 live shadowlight + 1 non-overlapping spot light = 2 (not 3!) */
+    CHECK(n_gathered == 2);
+
+    /* Restore classic default mode */
+    Cvar_SetByVar(cv_mode, "classic", FROM_CONSOLE);
+    R_MapLights_Shutdown();
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -3780,6 +4025,8 @@ int main(void)
     if (test_rend06_rend07_decals_particles_reflect_shadows_znear())
         return 1;
     if (test_rend08_rend09_linear_hdr_output_and_presentation_fx())
+        return 1;
+    if (test_rend11_realtime_lighting_and_shadows())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

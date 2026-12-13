@@ -27,6 +27,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "refresh/debug.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/frame_snapshot.h"
+#include "renderer/map_lights.h"
 #include "renderer/renderer_backend.h"
 
 refcfg_t r_config;
@@ -142,6 +143,8 @@ bool R_Init(bool total)
         }
     }
     if (total) {
+        R_MapLights_RegisterCvars();
+        R_MapLights_Init();
         R_RenderQueue_Init(r_render_thread && r_render_thread->integer != 0);
         if (!r_render_queue_cmd_registered) {
             Cmd_AddCommand("renderQueueStats", R_RenderQueueStats_f);
@@ -169,6 +172,7 @@ void R_Shutdown(bool total)
             r_render_queue_cmd_registered = false;
         }
         R_RenderQueue_Shutdown();
+        R_MapLights_Shutdown();
     }
 }
 
@@ -211,6 +215,7 @@ void R_UnregisterImage(qhandle_t handle)
 
 void R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t axis)
 {
+    R_MapLights_OnSkyChanged(name);
     const refexport_t *re = R_EnsureBackend();
     if (re && re->SetSky) {
         re->SetSky(name, rotate, autorotate, axis);

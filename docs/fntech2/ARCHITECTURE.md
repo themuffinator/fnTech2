@@ -339,9 +339,10 @@ engine-only distributions (maintainer details in
     culling, GPU compute lightstyles, GPU-resident shadowmaps + classic planar
     `gl_shadows`, bloom/DOF/HDR/color correction/retro/CRT post-processing,
     `R_Mesh3D` (`vk_mesh3d.{h,c}`), logical `.wal`/`.pcx` override dimensions,
-    and `common/aspect.h` parity. Linear HDR, unified legacy+PBR/IBL, zero-tweak
-    realtime lighting/CSM, volumetrics, and optional path tracing remain
-    roadmap work.
+    and `common/aspect.h` parity. Linear HDR (`REND-09`) and zero-tweak
+    realtime lighting / automatic map-light & GI extraction / unified Sun CSM
+    (`REND-11`) are landed across both backends; unified legacy+PBR/IBL,
+    volumetrics, and optional path tracing remain roadmap work.
   - **External `.relight` (`RLIT` v1.0, `slopmap2`)**:
     [`inc/common/relight.h`](../../inc/common/relight.h) and
     [`src/common/relight.c`](../../src/common/relight.c) implement a clean-room

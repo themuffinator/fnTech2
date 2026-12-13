@@ -649,4 +649,91 @@ def test_renderer_audit_fixes_contracts():
         assert "_syncing" not in src
 
 
+def test_rend11_realtime_lighting_and_shadow_contracts():
+    map_lights_h = (REPO_ROOT / "inc" / "renderer" / "map_lights.h").read_text(encoding="utf-8")
+    map_lights_c = (REPO_ROOT / "src" / "renderer" / "map_lights.c").read_text(encoding="utf-8")
+    shadow_fe_h = (REPO_ROOT / "inc" / "renderer" / "shadow_frontend.h").read_text(encoding="utf-8")
+    shadow_fe_c = (REPO_ROOT / "src" / "renderer" / "shadow_frontend.c").read_text(encoding="utf-8")
+    gl_h = (REPO_ROOT / "src" / "refresh" / "gl.h").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    gl_shadow = (REPO_ROOT / "src" / "refresh" / "shadow.c").read_text(encoding="utf-8")
+    gl_surf = (REPO_ROOT / "src" / "refresh" / "surf.c").read_text(encoding="utf-8")
+    gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    gl_prof = (REPO_ROOT / "src" / "refresh" / "profile.c").read_text(encoding="utf-8")
+    vk_shadow_h = (REPO_ROOT / "src" / "rend_vk" / "vk_shadow.h").read_text(encoding="utf-8")
+    vk_shadow_c = (REPO_ROOT / "src" / "rend_vk" / "vk_shadow.c").read_text(encoding="utf-8")
+    vk_world_c = (REPO_ROOT / "src" / "rend_vk" / "vk_world.c").read_text(encoding="utf-8")
+    vk_world_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_world_shadow.frag").read_text(encoding="utf-8")
+    vk_ent_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_entity.frag").read_text(encoding="utf-8")
+    vk_post_c = (REPO_ROOT / "src" / "rend_vk" / "vk_postprocess.c").read_text(encoding="utf-8")
+    vk_post_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_postprocess.frag").read_text(encoding="utf-8")
+    vk_main = (REPO_ROOT / "src" / "rend_vk" / "vk_main.c").read_text(encoding="utf-8")
+    vk_debug = (REPO_ROOT / "src" / "rend_vk" / "vk_debug.c").read_text(encoding="utf-8")
+    presets_c = (REPO_ROOT / "src" / "client" / "presets.c").read_text(encoding="utf-8")
+    q2pro_menu = (REPO_ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
+    rml_cpp = (REPO_ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+
+    # 1. Clean-room map-light, sky-exposure & GI pipeline invariants
+    for sym in (
+        "R_MapLights_ParseEntityString",
+        "R_MapLights_ExtractEmissiveSurfaces",
+        "R_MapLights_AnalyzeSkyboxFaces",
+        "R_MapLights_RayHitsSky",
+        "R_MapLights_BuildFaceLuxelSky",
+        "R_MapLights_GatherFrameLights",
+        "R_MapLights_UpdateDynamicGi",
+    ):
+        assert sym in map_lights_h
+        assert sym in map_lights_c
+    assert "R_MapLights_BuildFaceLuxelSky" in gl_surf
+    assert "R_MapLights_BuildFaceLuxelSky" in vk_world_c
+
+    # 2. Shadow frontend REND-11 upgrades (128 pages, budget planner, source-plane clip, far cascade, report)
+    assert "ShadowFrontend_SnapLogLadder8" in shadow_fe_h
+    assert "ShadowFrontend_ClipFrustumToSourcePlane" in shadow_fe_h
+    assert "ShadowFrontend_PlanTileAtlasBudget" in shadow_fe_h
+    assert "ShadowFrontend_IsIdleForRelease" in shadow_fe_h
+    assert "ShadowFrontend_Report" in shadow_fe_h
+    assert "r_shadow_csm_stable_cascades" in shadow_fe_c
+    assert "r_shadow_csm_far_map" in shadow_fe_c
+    assert "r_shadow_sun_angle" in shadow_fe_c
+    assert "r_shadow_residency_sec" in shadow_fe_c
+    assert "r_shadow_idle_release_sec" in shadow_fe_c
+    assert "r_shadow_fairness_aging" in shadow_fe_c
+    assert "r_shadow_offscreen_cull" in shadow_fe_c
+
+    # 3. Dual OpenGL & Vulkan parity (128-page SSBO, GI grid, textureGather PCSS, SSAO, r_shadow_report, PERF_JSON)
+    assert "#define GL_SHADOW_MAX_PAGES 128" in gl_h
+    assert "#define VK_SHADOW_MAX_PAGES 128" in vk_shadow_h
+    assert "GL_Shadow_ReleaseIdleResources" in gl_shadow
+    assert "VK_Shadow_ReleaseIdleResources" in vk_shadow_c
+    assert "r11_sample_gi_grid" in gl_shader
+    assert "r11_sample_gi_grid" in vk_world_frag
+    assert "r11_sample_gi_grid" in vk_ent_frag
+    assert "textureGather" in gl_shader
+    assert "textureGather" in vk_world_frag
+    assert "textureGather" in vk_ent_frag
+    assert "postfx_eval_ssao" in gl_shader
+    assert "eval_ssao" in vk_post_frag
+    assert "VK_PostProcess_UsesSsao" in vk_post_c
+    assert '"r_shadow_report"' in gl_main
+    assert '"r_shadow_report"' in vk_main
+    assert '\\"lighting\\":{' in gl_prof
+    assert '\\"lighting\\":{' in vk_debug
+
+    # 4. Presets & Menus preserve classic default and expose REND-11 controls
+    for cvar_name in (
+        "r_lighting_mode",
+        "r_sun_auto",
+        "r_realtime_gi",
+        "r_ssao",
+        "r_shadow_csm_stable_cascades",
+        "r_shadow_csm_far_map",
+    ):
+        assert f'"{cvar_name}"' in presets_c
+        assert cvar_name in q2pro_menu
+        assert f'"{cvar_name}"' in rml_cpp
+
+
+
 

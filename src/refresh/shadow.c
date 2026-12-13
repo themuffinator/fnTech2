@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "gl.h"
 #include "common/game_profile.h"
 #include "format/heretic2.h"
+#include "renderer/map_lights.h"
 
 #include <float.h>
 #include <math.h>
@@ -81,8 +82,9 @@ typedef struct {
   GLuint static_moment_array;
   bool static_layer_valid[GL_SHADOW_MAX_PAGES];
   int layer_res[GL_SHADOW_MAX_PAGES];
-  uint64_t dirty_moment_layers_mask;
+  uint64_t dirty_moment_layers_mask[2];
   glShadowPageMapping_t page_mappings[GL_SHADOW_MAX_PAGES];
+  glShadowPage_t pages_all[GL_SHADOW_MAX_PAGES];
   GLuint program;
   GLuint moment_program;
   GLuint alpha_program;
@@ -111,7 +113,7 @@ typedef struct {
   int frame_max_resolution;
   uint32_t frame_max_page_needed;
   uint32_t frame_active_views;
-  uint64_t frame_counted_mask;
+  uint64_t frame_counted_mask[2];
   uint64_t frame_counter;
   int shrink_idle_frames;
   bool pending_shrink;
@@ -125,6 +127,7 @@ typedef struct {
   bool resources_ok;
   bool frame_active;
   bool sun_active;
+  bool far_cascade_active;
   uint32_t sun_cascade_mask;
   bool reallocated_this_frame;
   bool moment_rendered;
@@ -160,8 +163,8 @@ typedef struct {
   uint32_t md5_cache_stamp;
 #endif
   shadow_frontend_policy_t policy;
-  glShadowLightPages_t lights[MAX_DLIGHTS];
-  vec4_t active_light_spheres[MAX_DLIGHTS];
+  glShadowLightPages_t lights[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
+  vec4_t active_light_spheres[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
   int active_light_sphere_count;
 } glShadowState_t;
 
@@ -1101,7 +1104,8 @@ static void GL_Shadow_DestroyResources(bool reset_mappings) {
   gl_shadow.moment_upload_type = 0;
   gl_shadow.moment_format_name = NULL;
   gl_shadow.resources_ok = false;
-  gl_shadow.dirty_moment_layers_mask = 0;
+  gl_shadow.dirty_moment_layers_mask[0] = 0;
+  gl_shadow.dirty_moment_layers_mask[1] = 0;
   memset(gl_shadow.layer_res, 0, sizeof(gl_shadow.layer_res));
   if (reset_mappings) {
     memset(gl_shadow.page_mappings, 0, sizeof(gl_shadow.page_mappings));
@@ -1474,12 +1478,15 @@ static void GL_Shadow_RecordLightPage(const shadow_view_desc_t *view) {
       }
     }
     gls.u_shadows.sun[1] = (float)cascade_count;
-    gls.u_shadows.sun[2] = gls.u_shadows.pages[view->page.index].params[2];
+    gls.u_shadows.sun[2] = gl_shadow.pages_all[view->page.index].params[2];
     gls.u_shadows.sun[3] = GL_SHADOW_DEFAULT_STRENGTH;
+    if (view->is_far_cascade) {
+      gl_shadow.far_cascade_active = true;
+    }
     return;
   }
 
-  if (view->light_index >= MAX_DLIGHTS) {
+  if (view->light_index >= R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO) {
     return;
   }
 
@@ -1501,7 +1508,7 @@ static void GL_Shadow_RecordLightPage(const shadow_view_desc_t *view) {
   }
   light->page_count = count;
   if (first_page && count > 0 &&
-      gl_shadow.active_light_sphere_count < MAX_DLIGHTS) {
+      gl_shadow.active_light_sphere_count < R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO) {
     vec4_t *sphere =
         &gl_shadow.active_light_spheres[gl_shadow.active_light_sphere_count++];
     VectorCopy(view->origin, *sphere);
@@ -1538,7 +1545,7 @@ static void GL_Shadow_RegisterView(const shadow_view_desc_t *view,
   GL_Shadow_ViewLinearDepthParams(view, &linear_near, &linear_inv_range);
 
   const int view_res = GL_Shadow_ViewResolution(view);
-  glShadowPage_t *page = &gls.u_shadows.pages[view->page.index];
+  glShadowPage_t *page = &gl_shadow.pages_all[view->page.index];
   GL_Shadow_MultiplyMatrix(proj_matrix, view_matrix, page->matrix);
   page->params[0] = (float)view->filter_family;
   page->params[1] = 1.0f / (float)gl_shadow.resolution;
@@ -1548,6 +1555,9 @@ static void GL_Shadow_RegisterView(const shadow_view_desc_t *view,
   page->location[1] = (float)view_res / (float)max(gl_shadow.resolution, 1);
   page->location[2] = linear_near;
   page->location[3] = linear_inv_range;
+  if (view->page.index < GL_SHADOW_MAX_PAGES_UBO) {
+    gls.u_shadows.pages[view->page.index] = *page;
+  }
 
   gl_shadow.max_active_page = max(gl_shadow.max_active_page,
                                   (int)view->page.index);
@@ -3160,15 +3170,21 @@ static void GL_Shadow_GenerateDirtyMomentMips(void) {
   }
 
   if (gl_shadow.mip_src_fbo && gl_shadow.mip_dst_fbo && qglBlitFramebuffer &&
-      gl_shadow.dirty_moment_layers_mask != 0) {
+      (gl_shadow.dirty_moment_layers_mask[0] != 0 ||
+       gl_shadow.dirty_moment_layers_mask[1] != 0)) {
     qglDisable(GL_SCISSOR_TEST);
     qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    uint64_t mask = gl_shadow.dirty_moment_layers_mask;
-    for (int layer = 0; layer < gl_shadow.page_capacity && mask; layer++) {
-      if (!(mask & BIT_ULL(layer))) {
+    uint64_t masks[2] = {
+      gl_shadow.dirty_moment_layers_mask[0],
+      gl_shadow.dirty_moment_layers_mask[1]
+    };
+    for (int layer = 0; layer < gl_shadow.page_capacity && (masks[0] || masks[1]); layer++) {
+      const int word = layer >> 6;
+      const uint64_t bit = BIT_ULL(layer & 63);
+      if (!(masks[word] & bit)) {
         continue;
       }
-      mask &= ~BIT_ULL(layer);
+      masks[word] &= ~bit;
       int src_size = gl_shadow.layer_res[layer];
       if (src_size <= 0 || src_size > gl_shadow.resolution) {
         src_size = gl_shadow.resolution;
@@ -3392,13 +3408,16 @@ void GL_Shadow_BeginFrame(void *userdata,
   gl_shadow.frame_max_resolution = 0;
   gl_shadow.frame_max_page_needed = 0;
   gl_shadow.frame_active_views = 0;
-  gl_shadow.frame_counted_mask = 0;
+  gl_shadow.frame_counted_mask[0] = 0;
+  gl_shadow.frame_counted_mask[1] = 0;
   gl_shadow.sun_active = false;
+  gl_shadow.far_cascade_active = false;
   gl_shadow.sun_cascade_mask = 0;
   gl_shadow.active_light_sphere_count = 0;
   gl_shadow.reallocated_this_frame = false;
   gl_shadow.moment_rendered = false;
-  gl_shadow.dirty_moment_layers_mask = 0;
+  gl_shadow.dirty_moment_layers_mask[0] = 0;
+  gl_shadow.dirty_moment_layers_mask[1] = 0;
   gl_shadow.world_faces_considered = 0;
   gl_shadow.world_faces_submitted = 0;
 #if USE_MD5
@@ -3423,10 +3442,11 @@ void GL_Shadow_BeginFrame(void *userdata,
   }
 
   memset(&gls.u_shadows, 0, sizeof(gls.u_shadows));
+  memset(gl_shadow.pages_all, 0, sizeof(gl_shadow.pages_all));
   gls.u_shadows.params[1] = GL_SHADOW_DEFAULT_STRENGTH;
   gls.u_shadows.sun[0] = -1.0f;
 
-  for (int i = 0; i < MAX_DLIGHTS; i++) {
+  for (int i = 0; i < R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO; i++) {
     for (int j = 0; j < SHADOW_FRONTEND_POINT_FACES; j++) {
       gl_shadow.lights[i].pages[j] = -1;
     }
@@ -3469,10 +3489,14 @@ bool GL_Shadow_EnsurePage(void *userdata, const shadow_view_desc_t *view) {
 
   gl_shadow.frame_max_page_needed =
       max(gl_shadow.frame_max_page_needed, physical_layer + 1u);
-  if (!(gl_shadow.frame_counted_mask & BIT_ULL(view->page.index))) {
-    gl_shadow.frame_counted_mask |= BIT_ULL(view->page.index);
-    if (gl_shadow.frame_active_views < GL_SHADOW_MAX_PAGES) {
-      gl_shadow.frame_active_views++;
+  {
+    const uint32_t w = view->page.index >> 6u;
+    const uint64_t b = BIT_ULL(view->page.index & 63u);
+    if (w < 2u && !(gl_shadow.frame_counted_mask[w] & b)) {
+      gl_shadow.frame_counted_mask[w] |= b;
+      if (gl_shadow.frame_active_views < GL_SHADOW_MAX_PAGES) {
+        gl_shadow.frame_active_views++;
+      }
     }
   }
 
@@ -3634,7 +3658,10 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
   gl_shadow.layer_res[physical_layer] = view_res;
   if (moment) {
     gl_shadow.moment_rendered = true;
-    gl_shadow.dirty_moment_layers_mask |= BIT_ULL(physical_layer);
+    const uint32_t w = (uint32_t)physical_layer >> 6u;
+    if (w < 2u) {
+      gl_shadow.dirty_moment_layers_mask[w] |= BIT_ULL(physical_layer & 63);
+    }
   }
   return true;
 }
@@ -3694,11 +3721,39 @@ void GL_Shadow_EndFrame(void *userdata,
   gl_shadow.sun_active =
       gls.u_shadows.params[0] > 0.0f && gls.u_shadows.sun[0] >= 0.0f &&
       gls.u_shadows.sun[1] > 0.0f;
+  gls.u_block.r11_sky_ambient[3] = gl_shadow.far_cascade_active ? 1.0f : 0.0f;
+  gls.u_block_dirty = true;
 
   if (gl_static.shadow_buffer) {
     GL_RingUploadUniform(UBO_SHADOWS, gl_static.shadow_buffer, &gls.u_shadows,
                          sizeof(gls.u_shadows), sizeof(gls.u_shadows));
     c.uniformUploads++;
+  }
+  if ((gl_config.caps & QGL_CAP_SHADER_STORAGE) && gl_static.shadow_pages_ssbo[0]) {
+    const unsigned ring = glr.drawframe % GL_RING_FRAMES;
+    const GLuint buf = gl_static.shadow_pages_ssbo[ring];
+    const int upload_pages = max(gl_shadow.max_active_page + 1, 1);
+    const size_t copy_bytes =
+        (size_t)min(upload_pages, GL_SHADOW_MAX_PAGES) * sizeof(glShadowPage_t);
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, buf);
+    qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)copy_bytes,
+                     gl_shadow.pages_all);
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_SHADOW_PAGES, buf);
+  }
+}
+
+void GL_Shadow_BindPageSsbo(void) {
+  if ((gl_config.caps & QGL_CAP_SHADER_STORAGE) && gl_static.shadow_pages_ssbo[0]) {
+    const unsigned ring = glr.drawframe % GL_RING_FRAMES;
+    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_SHADOW_PAGES,
+                      gl_static.shadow_pages_ssbo[ring]);
+  }
+}
+
+void GL_Shadow_ReleaseIdleResources(void) {
+  if (gl_shadow.resources_ok) {
+    GL_Shadow_DestroyResources(true);
   }
 }
 
@@ -3732,7 +3787,7 @@ void GL_Shadow_FillDlight(int source_index, glDlight_t *out) {
 
   Vector4Set(out->shadow_pages0, -1.0f, -1.0f, -1.0f, -1.0f);
   Vector4Set(out->shadow_pages1, -1.0f, -1.0f, 0.0f, 0.0f);
-  if (source_index < 0 || source_index >= MAX_DLIGHTS) {
+  if (source_index < 0 || source_index >= R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO) {
     return;
   }
 
@@ -3865,6 +3920,75 @@ glStateBits_t GL_Shadow_FilterStateBitsForPolicy(
 
 bool GL_Shadow_SunActive(void) {
   return gl_shadow.sun_active && gl_static.use_shaders;
+}
+
+bool GL_Lighting_HasActivePass(void) {
+  if (!gl_static.use_shaders) {
+    return false;
+  }
+  if (gl_shadow.sun_active) {
+    return true;
+  }
+  return !(glr.fd.rdflags & RDF_NOWORLDMODEL) &&
+         R_MapLights_GetMode() != R_LIGHTING_CLASSIC;
+}
+
+GLuint GL_GiGrid_Texture(void) {
+  if (!gl_static.gi_grid_tex && gl_static.use_shaders && qglTexImage3D) {
+    static const float zero_voxel[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    qglGenTextures(1, &gl_static.gi_grid_tex);
+    if (gl_static.gi_grid_tex) {
+      GL_ForceTexture(TMU_GI_GRID, gl_static.gi_grid_tex);
+      qglTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA16F, 1, 1, 1, 0,
+                    GL_RGBA, GL_FLOAT, zero_voxel);
+      qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    }
+  }
+  return gl_static.gi_grid_tex;
+}
+
+void GL_GiGrid_Update(void) {
+  if (!gl_static.use_shaders || !qglTexImage3D) {
+    return;
+  }
+  const r_gi_grid_t *grid = R_MapLights_GetGiGrid();
+  if (!grid || !grid->valid) {
+    return;
+  }
+  if (gl_static.gi_grid_tex && gl_static.gi_grid_gen == grid->generation) {
+    return;
+  }
+  if (!gl_static.gi_grid_tex) {
+    qglGenTextures(1, &gl_static.gi_grid_tex);
+  }
+  if (!gl_static.gi_grid_tex) {
+    return;
+  }
+  GL_ForceTexture(TMU_GI_GRID, gl_static.gi_grid_tex);
+  qglTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA16F,
+                (GLsizei)R_GI_GRID_X, (GLsizei)R_GI_GRID_Y, (GLsizei)R_GI_GRID_Z,
+                0, GL_RGBA, GL_FLOAT, grid->dynamic_cells);
+  qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+  gl_static.gi_grid_gen = grid->generation;
+}
+
+void GL_GiGrid_Shutdown(void) {
+  if (gl_static.gi_grid_tex) {
+    if (gls.texnums[TMU_GI_GRID] == gl_static.gi_grid_tex) {
+      gls.texnums[TMU_GI_GRID] = 0;
+    }
+    qglDeleteTextures(1, &gl_static.gi_grid_tex);
+    gl_static.gi_grid_tex = 0;
+  }
+  gl_static.gi_grid_gen = 0;
 }
 
 bool GL_Shadow_SuppressPlanar(const vec3_t origin, float radius) {

@@ -10,6 +10,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_debug.h"
 #include "vk_alloc.h"
 
+#include "renderer/map_lights.h"
 #include "renderer/view_setup.h"
 #include "refresh/debug.h"
 #include "vk_debug_spv.h"
@@ -888,10 +889,12 @@ static void VK_Debug_EmitPerfJson(void)
         ? vk_debug.ctx->device_name : "unknown";
     const uint32_t w = vk_debug.ctx ? vk_debug.ctx->scene_extent.width : (uint32_t)r_config.width;
     const uint32_t h = vk_debug.ctx ? vk_debug.ctx->scene_extent.height : (uint32_t)r_config.height;
+    const r_map_lighting_info_t *ml = R_MapLights_GetLastInfo();
 
     Com_Printf(
         "FNTECH2_PERF_JSON {\"backend\":\"vulkan\",\"device\":\"%s\",\"frame\":%llu,"
         "\"width\":%u,\"height\":%u,"
+        "\"lighting\":{\"mode\":\"%s\",\"sun\":%s,\"gi\":%d,\"ssao\":%d,\"injected_lights\":%u},"
         "\"cpu_ms\":{\"frame\":%.3f,\"shadows\":%.3f,\"world\":%.3f,\"entities\":%.3f,"
         "\"record\":%.3f,\"render\":%.3f,\"sync_wait\":%.3f},"
         "\"gpu_ms\":{\"valid\":%s,\"frame\":%.3f,\"uploads\":%.3f,\"shadows\":%.3f,"
@@ -904,6 +907,11 @@ static void VK_Debug_EmitPerfJson(void)
         dev,
         (unsigned long long)stats->frame_number,
         w, h,
+        ml ? R_LightingMode_Name(ml->mode) : "classic",
+        (ml && ml->sun_active) ? "true" : "false",
+        ml ? ml->gi_mode : 0,
+        ml ? ml->ssao_mode : 0,
+        ml ? ml->injected_light_count : 0u,
         stats->cpu_frame_ms,
         stats->cpu_shadow_ms,
         stats->cpu_world_ms,

@@ -44,6 +44,7 @@ bool VK_PostProcess_RequiresSceneCopy(void);
 bool VK_PostProcess_UsesCrtPass(void);
 bool VK_PostProcess_UsesDisplayHistory(void);
 bool VK_PostProcess_UsesDof(void);
+bool VK_PostProcess_UsesSsao(void);
 void VK_PostProcess_RecordBloom(VkCommandBuffer cmd);
 void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd);
 void VK_PostProcess_RecordDof(VkCommandBuffer cmd);

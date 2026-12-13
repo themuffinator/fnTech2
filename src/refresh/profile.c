@@ -8,6 +8,7 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "gl.h"
+#include "renderer/map_lights.h"
 #include "system/system.h"
 
 #define GL_GPU_TIMER_LATENCY 4
@@ -240,10 +241,12 @@ static void GL_ProfileEmitJson(void)
     const char *renderer_str = (const char *)qglGetString(GL_RENDERER);
     if (!renderer_str)
         renderer_str = "unknown";
+    const r_map_lighting_info_t *ml = R_MapLights_GetLastInfo();
 
     Com_Printf(
         "FNTECH2_PERF_JSON {\"backend\":\"opengl\",\"device\":\"%s\",\"frame\":%u,"
         "\"width\":%d,\"height\":%d,"
+        "\"lighting\":{\"mode\":\"%s\",\"sun\":%s,\"gi\":%d,\"ssao\":%d,\"injected_lights\":%u},"
         "\"cpu_ms\":{\"frame\":%.3f,\"shadows\":%.3f,\"world\":%.3f,\"entities\":%.3f,"
         "\"uploads\":%.3f,\"postfx\":%.3f,\"sync_wait\":0.000},"
         "\"gpu_ms\":{\"valid\":%s,\"frame\":%.3f,\"uploads\":%.3f,\"shadows\":%.3f,"
@@ -256,6 +259,11 @@ static void GL_ProfileEmitJson(void)
         gl_telemetry.frame_number,
         glr.render_width ? glr.render_width : r_config.width,
         glr.render_height ? glr.render_height : r_config.height,
+        ml ? R_LightingMode_Name(ml->mode) : "classic",
+        (ml && ml->sun_active) ? "true" : "false",
+        ml ? ml->gi_mode : 0,
+        ml ? ml->ssao_mode : 0,
+        ml ? ml->injected_light_count : 0u,
         GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_FRAME),
         GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_SHADOWS),
         GL_ProfileCpuMilliseconds(GL_CPU_PROFILE_WORLD_NODE) +

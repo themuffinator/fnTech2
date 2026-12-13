@@ -5,10 +5,12 @@ Copyright (C) 2026
 #pragma once
 
 #include "vk_local.h"
+#include "renderer/map_lights.h"
 #include "renderer/shadow_frontend.h"
 
-#define VK_SHADOW_MAX_PAGES 64
-#define VK_SHADOW_MAX_RESOLUTION 2048
+#define VK_SHADOW_MAX_PAGES 128
+#define VK_SHADOW_MAX_PAGES_UBO 64
+#define VK_SHADOW_MAX_RESOLUTION 4096
 #define VK_SHADOW_FILTER_SPEC_COUNT 4
 
 bool VK_Shadow_Init(vk_context_t *ctx);
@@ -17,6 +19,7 @@ VkDescriptorSetLayout VK_Shadow_GetDescriptorSetLayout(void);
 VkDescriptorSet VK_Shadow_GetDescriptorSet(void);
 bool VK_Shadow_HasActiveReceiverLighting(void);
 bool VK_Shadow_HasActiveSunLighting(void);
+bool VK_Shadow_HasActiveR11Lighting(void);
 int VK_Shadow_ActiveFilterSpec(void);
 bool VK_Shadow_ClusteredLightsActive(void);
 bool VK_Shadow_SuppressPlanar(const vec3_t origin, float radius);
@@ -30,6 +33,9 @@ void VK_Shadow_SetPresentationParams(bool linear_pipeline, bool lm_is_hdr,
                                      float cel_steps, bool liquid_enable,
                                      float depth_fade_inv_dist, float znear,
                                      const r_liquid_ripple_uniforms_t *ripples);
+void VK_Shadow_SetR11Lighting(const r_map_lighting_info_t *info,
+                              float sun_angle_deg, const vec3_t view_dir);
+void VK_Shadow_ReleaseIdleResources(void);
 void VK_Shadow_UpdateDlights(const refdef_t *fd);
 void VK_Shadow_BeginSwapchainFrame(void);
 bool VK_Shadow_WorldRenderedThisFrame(void);

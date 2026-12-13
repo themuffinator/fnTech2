@@ -1,0 +1,2452 @@
+/*
+Copyright (C) 2026 fnTech2 contributors
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, write to the Free Software Foundation, Inc.,
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+*/
+
+#include "renderer/map_lights.h"
+#include "renderer/hdr_params.h"
+#include "renderer/image_codec.h"
+#include "common/common.h"
+#include "common/cvar.h"
+#include "common/files.h"
+#include "common/jobs.h"
+#include "common/math.h"
+#include "common/relight.h"
+#include "system/system.h"
+
+#include <ctype.h>
+#include <float.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Cvars */
+static cvar_t *r_lighting_mode;
+static cvar_t *r_sun_auto;
+static cvar_t *r_realtime_gi;
+static cvar_t *r_realtime_gi_strength;
+static cvar_t *r_realtime_direct_scale;
+static cvar_t *r_ssao;
+static cvar_t *r_ssao_strength;
+static cvar_t *r_ssao_radius;
+static cvar_t *r_map_lights_max;
+
+/* Persistent per-map extracted lighting state */
+typedef struct {
+    const bsp_t          *bsp;
+    uint32_t              bsp_checksum;
+    r_map_light_t         lights[R_MAP_LIGHTS_MAX_EXTRACTED];
+    uint32_t              light_count;
+    uint32_t              entity_light_count;
+    uint32_t              emissive_light_count;
+    uint32_t              sidecar_light_count;
+
+    r_worldspawn_sun_t    worldspawn_sun;
+    bool                  has_skybox_sun;
+    vec3_t                skybox_sun_dir;
+    vec3_t                skybox_sun_color;
+    vec3_t                skybox_ambient;
+    char                  current_sky_name[MAX_QPATH];
+
+    uint32_t              sky_face_count;
+    float                 sky_total_area;
+    bool                  has_sky;
+
+    uint8_t              *face_sky_exposure;
+    uint8_t              *face_sky_mixed;
+    int                   face_sky_count;
+
+    r_gi_grid_t           gi_grid;
+    r_map_lighting_info_t last_info;
+    float                 build_ms;
+} r_map_lights_runtime_t;
+
+static r_map_lights_runtime_t g_ml;
+
+static uint32_t ml_hash_u32(uint32_t h, uint32_t v)
+{
+    return (h ^ v) * 16777619u;
+}
+
+static uint32_t ml_hash_vec3(uint32_t h, const vec3_t p)
+{
+    for (int i = 0; i < 3; ++i) {
+        int32_t q = (int32_t)llroundf(p[i] * 4.0f);
+        h = ml_hash_u32(h, (uint32_t)q);
+    }
+    return h;
+}
+
+void R_MapLights_RegisterCvars(void)
+{
+    r_lighting_mode         = Cvar_Get("r_lighting_mode", "classic", CVAR_ARCHIVE);
+    r_sun_auto              = Cvar_Get("r_sun_auto", "1", CVAR_ARCHIVE);
+    r_realtime_gi           = Cvar_Get("r_realtime_gi", "1", CVAR_ARCHIVE);
+    r_realtime_gi_strength  = Cvar_Get("r_realtime_gi_strength", "1.0", CVAR_ARCHIVE);
+    r_realtime_direct_scale = Cvar_Get("r_realtime_direct_scale", "1.0", CVAR_ARCHIVE);
+    r_ssao                  = Cvar_Get("r_ssao", "0", CVAR_ARCHIVE);
+    r_ssao_strength         = Cvar_Get("r_ssao_strength", "0.75", CVAR_ARCHIVE);
+    r_ssao_radius           = Cvar_Get("r_ssao_radius", "24.0", CVAR_ARCHIVE);
+    r_map_lights_max        = Cvar_Get("r_map_lights_max", "192", CVAR_ARCHIVE);
+}
+
+r_lighting_mode_t R_LightingMode_Parse(const char *str)
+{
+    if (!str || !*str) {
+        return R_LIGHTING_CLASSIC;
+    }
+    if (!Q_stricmp(str, "realtime") || !Q_stricmp(str, "2") ||
+        !Q_stricmp(str, "modern")) {
+        return R_LIGHTING_REALTIME;
+    }
+    if (!Q_stricmp(str, "hybrid") || !Q_stricmp(str, "1")) {
+        return R_LIGHTING_HYBRID;
+    }
+    return R_LIGHTING_CLASSIC;
+}
+
+const char *R_LightingMode_Name(r_lighting_mode_t mode)
+{
+    switch (mode) {
+    case R_LIGHTING_HYBRID:   return "hybrid";
+    case R_LIGHTING_REALTIME: return "realtime";
+    case R_LIGHTING_CLASSIC:
+    default:                  return "classic";
+    }
+}
+
+const char *R_SunSource_Name(r_sun_source_t src)
+{
+    switch (src) {
+    case R_SUN_SRC_MANUAL:           return "manual";
+    case R_SUN_SRC_SIDECAR:          return "sidecar";
+    case R_SUN_SRC_WORLDSPAWN:       return "worldspawn";
+    case R_SUN_SRC_SKYBOX:           return "skybox";
+    case R_SUN_SRC_OUTDOOR_FALLBACK: return "outdoor-fallback";
+    case R_SUN_SRC_NONE:
+    default:                         return "disabled";
+    }
+}
+
+r_lighting_mode_t R_MapLights_GetMode(void)
+{
+    if (!r_lighting_mode) {
+        r_lighting_mode = Cvar_FindVar("r_lighting_mode");
+    }
+    return r_lighting_mode ? R_LightingMode_Parse(r_lighting_mode->string)
+                           : R_LIGHTING_CLASSIC;
+}
+
+int R_MapLights_GetGiMode(void)
+{
+    if (!r_realtime_gi) {
+        r_realtime_gi = Cvar_FindVar("r_realtime_gi");
+    }
+    return r_realtime_gi ? Q_clip(r_realtime_gi->integer, 0, 2) : 1;
+}
+
+int R_MapLights_GetSsaoMode(void)
+{
+    if (!r_ssao) {
+        r_ssao = Cvar_FindVar("r_ssao");
+    }
+    return r_ssao ? Q_clip(r_ssao->integer, 0, 2) : 0;
+}
+
+static void ml_clamp_sun_dir(vec3_t dir)
+{
+    if (VectorLengthSquared(dir) < 1e-6f ||
+        !isfinite(dir[0]) || !isfinite(dir[1]) || !isfinite(dir[2])) {
+        VectorSet(dir, 0.3f, 0.5f, -1.0f);
+    }
+    VectorNormalize(dir);
+    /* Enforce downward light travel (from sky toward ground) with >= 22 deg
+     * elevation above horizon so shadows never stretch infinitely across the map. */
+    if (dir[2] > -0.3746f) {
+        float xy_len = sqrtf(dir[0] * dir[0] + dir[1] * dir[1]);
+        const float target_z = -0.3746f; /* -sin(22 deg) */
+        const float target_xy = 0.9272f; /* cos(22 deg) */
+        if (xy_len > 1e-4f) {
+            dir[0] = (dir[0] / xy_len) * target_xy;
+            dir[1] = (dir[1] / xy_len) * target_xy;
+            dir[2] = target_z;
+        } else {
+            VectorSet(dir, 0.3f, 0.5f, -1.0f);
+            VectorNormalize(dir);
+        }
+    }
+}
+
+static void ml_normalize_rgb(vec3_t c)
+{
+    float mx = max(c[0], max(c[1], c[2]));
+    if (!isfinite(mx) || mx <= 1e-5f) {
+        VectorSet(c, 1.0f, 0.96f, 0.90f);
+        return;
+    }
+    if (mx > 1.001f) {
+        float inv = 1.0f / mx;
+        c[0] *= inv;
+        c[1] *= inv;
+        c[2] *= inv;
+    }
+    c[0] = Q_clipf(c[0], 0.0f, 1.0f);
+    c[1] = Q_clipf(c[1], 0.0f, 1.0f);
+    c[2] = Q_clipf(c[2], 0.0f, 1.0f);
+}
+
+/* =========================================================================
+ * BSP entitystring parser (lights, spotlights, lightstyles, worldspawn sun)
+ * ========================================================================= */
+
+typedef struct {
+    char   targetname[64];
+    vec3_t origin;
+} ml_target_node_t;
+
+typedef struct {
+    char   classname[64];
+    char   target[64];
+    char   targetname[64];
+    char   sky[MAX_QPATH];
+    vec3_t origin;
+    bool   has_origin;
+    vec3_t color;
+    bool   has_color;
+    float  light_val;
+    bool   has_light_val;
+    float  wait;
+    int    delay;
+    int    style;
+    int    spawnflags;
+    float  cone_deg;
+    vec3_t mangle;
+    bool   has_mangle;
+    bool   is_sun_ent;
+    /* worldspawn sun keys */
+    vec3_t sun_mangle;
+    bool   has_sun_mangle;
+    vec3_t sun_vec;
+    bool   has_sun_vec;
+    vec3_t sun_color;
+    bool   has_sun_color;
+    float  sun_light;
+    bool   has_sun_light;
+    float  minlight;
+    char   sun_target[64];
+} ml_parsed_ent_t;
+
+static const char *ml_parse_token(const char *p, char *out, size_t out_sz)
+{
+    if (!out || out_sz == 0) {
+        return NULL;
+    }
+    out[0] = '\0';
+    if (!p) {
+        return NULL;
+    }
+
+    for (;;) {
+        while (*p && (unsigned char)*p <= ' ') {
+            p++;
+        }
+        if (!*p) {
+            return NULL;
+        }
+        if (p[0] == '/' && p[1] == '/') {
+            while (*p && *p != '\n') {
+                p++;
+            }
+            continue;
+        }
+        break;
+    }
+
+    if (*p == '{' || *p == '}') {
+        if (out_sz >= 2) {
+            out[0] = *p;
+            out[1] = '\0';
+        }
+        return p + 1;
+    }
+
+    size_t n = 0;
+    if (*p == '"') {
+        p++;
+        while (*p && *p != '"') {
+            if (n + 1 < out_sz) {
+                out[n++] = *p;
+            }
+            p++;
+        }
+        if (*p == '"') {
+            p++;
+        }
+    } else {
+        while (*p && (unsigned char)*p > ' ' && *p != '{' && *p != '}' && *p != '"') {
+            if (n + 1 < out_sz) {
+                out[n++] = *p;
+            }
+            p++;
+        }
+    }
+    out[n] = '\0';
+    return p;
+}
+
+static bool ml_parse_vec3_str(const char *s, vec3_t out)
+{
+    if (!s) {
+        return false;
+    }
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    if (sscanf(s, "%f %f %f", &x, &y, &z) != 3) {
+        return false;
+    }
+    if (!isfinite(x) || !isfinite(y) || !isfinite(z)) {
+        return false;
+    }
+    VectorSet(out, x, y, z);
+    return true;
+}
+
+static void ml_mangle_to_dir(float yaw_deg, float pitch_deg, vec3_t out_dir)
+{
+    /* Quake/qrad3 _sun_mangle / _sun_angle uses (azimuth/yaw, elevation/pitch).
+     * Negative elevation points down toward the ground; positive elevation in
+     * worldspawn _sun_mangle (e.g. "45 -60" or "45 60") is handled by enforcing
+     * downward travel after conversion. */
+    float yaw = DEG2RAD(yaw_deg);
+    float pitch = DEG2RAD(pitch_deg);
+    float cp = cosf(pitch);
+    out_dir[0] = cosf(yaw) * cp;
+    out_dir[1] = sinf(yaw) * cp;
+    out_dir[2] = sinf(pitch);
+    if (out_dir[2] > 0.0f) {
+        /* Some tools specify vector TOWARD the sun (positive elevation). */
+        VectorNegate(out_dir, out_dir);
+    }
+    ml_clamp_sun_dir(out_dir);
+}
+
+static bool ml_is_light_classname(const char *cn)
+{
+    if (!cn || !*cn) {
+        return false;
+    }
+    return Q_stricmpn(cn, "light", 5) == 0 &&
+           (cn[5] == '\0' || cn[5] == '_');
+}
+
+uint32_t R_MapLights_ParseEntityString(const char *entitystring,
+                                       bool is_q1_profile,
+                                       r_map_light_t *out_lights,
+                                       uint32_t max_lights,
+                                       r_worldspawn_sun_t *out_sun)
+{
+    if (out_sun) {
+        memset(out_sun, 0, sizeof(*out_sun));
+        VectorSet(out_sun->sun_dir, 0.3f, 0.5f, -1.0f);
+        VectorNormalize(out_sun->sun_dir);
+        VectorSet(out_sun->sun_color, 1.0f, 0.95f, 0.86f);
+        out_sun->sun_intensity = 1.0f;
+        VectorSet(out_sun->sky_ambient, 0.24f, 0.28f, 0.36f);
+    }
+    if (!entitystring || !*entitystring) {
+        return 0;
+    }
+
+    /* Pass 1: collect targetnames (for spotlight direction & _sun target lookup)
+     * and parse all light / worldspawn entities into a dynamic scratch buffer. */
+    ml_target_node_t *targets = NULL;
+    uint32_t target_count = 0;
+    uint32_t target_cap = 0;
+
+    ml_parsed_ent_t *ents = NULL;
+    uint32_t ent_count = 0;
+    uint32_t ent_cap = 0;
+
+    char tok[256];
+    char val[256];
+    const char *p = entitystring;
+
+    while ((p = ml_parse_token(p, tok, sizeof(tok))) != NULL) {
+        if (tok[0] != '{') {
+            continue;
+        }
+        ml_parsed_ent_t e;
+        memset(&e, 0, sizeof(e));
+        e.wait = 1.0f;
+        e.light_val = is_q1_profile ? 200.0f : 300.0f;
+        e.cone_deg = 25.0f;
+        VectorSet(e.color, 1.0f, 0.95f, 0.88f);
+        VectorSet(e.sun_color, 1.0f, 0.95f, 0.86f);
+
+        while ((p = ml_parse_token(p, tok, sizeof(tok))) != NULL) {
+            if (tok[0] == '}') {
+                break;
+            }
+            p = ml_parse_token(p, val, sizeof(val));
+            if (!p) {
+                break;
+            }
+            if (!Q_stricmp(tok, "classname")) {
+                Q_strlcpy(e.classname, val, sizeof(e.classname));
+            } else if (!Q_stricmp(tok, "origin")) {
+                e.has_origin = ml_parse_vec3_str(val, e.origin);
+            } else if (!Q_stricmp(tok, "target")) {
+                Q_strlcpy(e.target, val, sizeof(e.target));
+            } else if (!Q_stricmp(tok, "targetname")) {
+                Q_strlcpy(e.targetname, val, sizeof(e.targetname));
+            } else if (!Q_stricmp(tok, "sky")) {
+                Q_strlcpy(e.sky, val, sizeof(e.sky));
+            } else if (!Q_stricmp(tok, "_color") || !Q_stricmp(tok, "color")) {
+                if (ml_parse_vec3_str(val, e.color)) {
+                    ml_normalize_rgb(e.color);
+                    e.has_color = true;
+                }
+            } else if (!Q_stricmp(tok, "light") || !Q_stricmp(tok, "_light")) {
+                float a = 0.0f, b = 0.0f, c = 0.0f, d = 0.0f;
+                int cnt = sscanf(val, "%f %f %f %f", &a, &b, &c, &d);
+                if (cnt == 4 && isfinite(a) && isfinite(b) && isfinite(c) && isfinite(d)) {
+                    VectorSet(e.color, a, b, c);
+                    ml_normalize_rgb(e.color);
+                    e.has_color = true;
+                    e.light_val = fabsf(d);
+                    e.has_light_val = true;
+                } else if (cnt >= 1 && isfinite(a)) {
+                    e.light_val = fabsf(a);
+                    e.has_light_val = true;
+                }
+            } else if (!Q_stricmp(tok, "wait")) {
+                float w = strtof(val, NULL);
+                if (isfinite(w) && w > 0.01f) {
+                    e.wait = Q_clipf(w, 0.05f, 16.0f);
+                }
+            } else if (!Q_stricmp(tok, "delay") || !Q_stricmp(tok, "_falloff")) {
+                e.delay = atoi(val);
+            } else if (!Q_stricmp(tok, "style")) {
+                e.style = Q_clip(atoi(val), 0, MAX_LIGHTSTYLES - 1);
+            } else if (!Q_stricmp(tok, "spawnflags")) {
+                e.spawnflags = atoi(val);
+            } else if (!Q_stricmp(tok, "_cone") || !Q_stricmp(tok, "angle")) {
+                float cd = strtof(val, NULL);
+                if (isfinite(cd) && cd > 1.0f && cd < 170.0f) {
+                    e.cone_deg = cd;
+                }
+            } else if (!Q_stricmp(tok, "mangle")) {
+                float y = 0.0f, pt = 0.0f, r = 0.0f;
+                int cnt = sscanf(val, "%f %f %f", &y, &pt, &r);
+                if (cnt >= 2 && isfinite(y) && isfinite(pt)) {
+                    VectorSet(e.mangle, y, pt, r);
+                    e.has_mangle = true;
+                }
+            } else if (!Q_stricmp(tok, "_sun")) {
+                if (atoi(val) != 0) {
+                    e.is_sun_ent = true;
+                } else if (val[0]) {
+                    Q_strlcpy(e.sun_target, val, sizeof(e.sun_target));
+                }
+            } else if (!Q_stricmp(tok, "_sun_mangle") || !Q_stricmp(tok, "_sun_angle") ||
+                       !Q_stricmp(tok, "_sun_angles") || !Q_stricmp(tok, "sun_angles")) {
+                float y = 0.0f, pt = 0.0f, r = 0.0f;
+                int cnt = sscanf(val, "%f %f %f", &y, &pt, &r);
+                if (cnt >= 2 && isfinite(y) && isfinite(pt)) {
+                    VectorSet(e.sun_mangle, y, pt, r);
+                    e.has_sun_mangle = true;
+                }
+            } else if (!Q_stricmp(tok, "_sun_vector") || !Q_stricmp(tok, "_sun_direction") ||
+                       !Q_stricmp(tok, "sun_direction")) {
+                if (ml_parse_vec3_str(val, e.sun_vec)) {
+                    e.has_sun_vec = true;
+                }
+            } else if (!Q_stricmp(tok, "_sun_color") || !Q_stricmp(tok, "sun_color") ||
+                       !Q_stricmp(tok, "_sunlight_color")) {
+                if (ml_parse_vec3_str(val, e.sun_color)) {
+                    ml_normalize_rgb(e.sun_color);
+                    e.has_sun_color = true;
+                }
+            } else if (!Q_stricmp(tok, "_sun_light") || !Q_stricmp(tok, "_sunlight") ||
+                       !Q_stricmp(tok, "sunlight") || !Q_stricmp(tok, "_sun_intensity")) {
+                float sl = strtof(val, NULL);
+                if (isfinite(sl) && sl > 0.0f) {
+                    e.sun_light = sl;
+                    e.has_sun_light = true;
+                }
+            } else if (!Q_stricmp(tok, "_minlight") || !Q_stricmp(tok, "_ambient") ||
+                       !Q_stricmp(tok, "ambient")) {
+                float ml = strtof(val, NULL);
+                if (isfinite(ml) && ml > 0.0f) {
+                    e.minlight = Q_clipf(ml / 255.0f, 0.0f, 0.6f);
+                }
+            }
+        }
+
+        if (e.targetname[0] && e.has_origin) {
+            if (target_count >= target_cap) {
+                uint32_t nc = target_cap ? target_cap * 2u : 64u;
+                ml_target_node_t *grown = realloc(targets, (size_t)nc * sizeof(*grown));
+                if (grown) {
+                    targets = grown;
+                    target_cap = nc;
+                }
+            }
+            if (target_count < target_cap) {
+                Q_strlcpy(targets[target_count].targetname, e.targetname,
+                          sizeof(targets[target_count].targetname));
+                VectorCopy(e.origin, targets[target_count].origin);
+                target_count++;
+            }
+        }
+
+        if (!Q_stricmp(e.classname, "worldspawn") || ml_is_light_classname(e.classname)) {
+            if (ent_count >= ent_cap) {
+                uint32_t nc = ent_cap ? ent_cap * 2u : 128u;
+                ml_parsed_ent_t *grown = realloc(ents, (size_t)nc * sizeof(*grown));
+                if (grown) {
+                    ents = grown;
+                    ent_cap = nc;
+                }
+            }
+            if (ent_count < ent_cap) {
+                ents[ent_count++] = e;
+            }
+        }
+    }
+
+    /* Pass 2: resolve worldspawn sun keys + light entities into output lights */
+    uint32_t out_count = 0;
+    for (uint32_t i = 0; i < ent_count; ++i) {
+        const ml_parsed_ent_t *e = &ents[i];
+        if (!Q_stricmp(e->classname, "worldspawn")) {
+            if (out_sun) {
+                if (e->sky[0]) {
+                    Q_strlcpy(out_sun->sky_name, e->sky, sizeof(out_sun->sky_name));
+                }
+                if (e->minlight > 0.0f) {
+                    out_sun->minlight = e->minlight;
+                }
+                if (e->has_sun_vec) {
+                    VectorCopy(e->sun_vec, out_sun->sun_dir);
+                    if (out_sun->sun_dir[2] > 0.0f) {
+                        VectorNegate(out_sun->sun_dir, out_sun->sun_dir);
+                    }
+                    ml_clamp_sun_dir(out_sun->sun_dir);
+                    out_sun->has_sun = true;
+                } else if (e->has_sun_mangle) {
+                    ml_mangle_to_dir(e->sun_mangle[0], e->sun_mangle[1], out_sun->sun_dir);
+                    out_sun->has_sun = true;
+                }
+                if (e->has_sun_color) {
+                    VectorCopy(e->sun_color, out_sun->sun_color);
+                }
+                if (e->has_sun_light) {
+                    /* Normalize qrad3/ericw sunlight values (typically 100..400) or scalar [0.1..4] */
+                    out_sun->sun_intensity = (e->sun_light > 10.0f)
+                        ? Q_clipf(e->sun_light / 220.0f, 0.35f, 2.2f)
+                        : Q_clipf(e->sun_light, 0.1f, 4.0f);
+                    out_sun->has_sun = true;
+                }
+            }
+            continue;
+        }
+
+        if (!e->has_origin) {
+            continue;
+        }
+
+        /* Resolve optional spotlight target origin */
+        bool has_target_dir = false;
+        vec3_t target_dir = { 0.0f, 0.0f, -1.0f };
+        if (e->target[0]) {
+            for (uint32_t t = 0; t < target_count; ++t) {
+                if (!Q_stricmp(targets[t].targetname, e->target)) {
+                    VectorSubtract(targets[t].origin, e->origin, target_dir);
+                    if (VectorLengthSquared(target_dir) > 1e-4f) {
+                        VectorNormalize(target_dir);
+                        has_target_dir = true;
+                    }
+                    break;
+                }
+            }
+        } else if (e->has_mangle) {
+            ml_mangle_to_dir(e->mangle[0], e->mangle[1], target_dir);
+            has_target_dir = true;
+        }
+
+        /* Light entity flagged _sun 1 defines a map-wide directional sun */
+        if (e->is_sun_ent) {
+            if (out_sun) {
+                if (has_target_dir) {
+                    VectorCopy(target_dir, out_sun->sun_dir);
+                    ml_clamp_sun_dir(out_sun->sun_dir);
+                }
+                if (e->has_color) {
+                    VectorCopy(e->color, out_sun->sun_color);
+                }
+                if (e->has_light_val) {
+                    out_sun->sun_intensity = Q_clipf(e->light_val / 250.0f, 0.35f, 2.2f);
+                }
+                out_sun->has_sun = true;
+            }
+            continue;
+        }
+
+        if (!out_lights || out_count >= max_lights) {
+            continue;
+        }
+
+        /* Skip permanent START_OFF lights with default static style 0 */
+        const bool start_off = (e->spawnflags & 1) != 0;
+        if (start_off && e->style == 0) {
+            continue;
+        }
+
+        r_map_light_t lt;
+        memset(&lt, 0, sizeof(lt));
+        VectorCopy(e->origin, lt.origin);
+
+        /* Warm flame/torch defaults for Quake 1 specialized light entities */
+        if (!e->has_color) {
+            if (Q_strcasestr(e->classname, "torch") || Q_strcasestr(e->classname, "flame")) {
+                if (Q_strcasestr(e->classname, "white")) {
+                    VectorSet(lt.color, 1.0f, 0.96f, 0.88f);
+                } else {
+                    VectorSet(lt.color, 1.0f, 0.68f, 0.32f);
+                }
+            } else if (Q_strcasestr(e->classname, "fluoro")) {
+                VectorSet(lt.color, 0.82f, 0.92f, 1.0f);
+            } else {
+                VectorSet(lt.color, 1.0f, 0.95f, 0.86f);
+            }
+        } else {
+            VectorCopy(e->color, lt.color);
+        }
+
+        const float base_l = max(e->light_val, 32.0f);
+        float rad = base_l / max(e->wait, 0.15f);
+        if (e->delay == 1) {
+            rad *= 0.85f; /* inverse distance */
+        } else if (e->delay == 2) {
+            rad *= 0.75f; /* inverse square */
+        }
+        lt.radius = Q_clipf(rad * 1.15f, 128.0f, 720.0f);
+        lt.intensity = Q_clipf(base_l / 240.0f, 0.40f, 2.20f);
+        lt.lightstyle = (uint8_t)Q_clip(e->style, 0, MAX_LIGHTSTYLES - 1);
+        lt.start_off = start_off;
+        lt.source = R_MAPLIGHT_ENTITY;
+        lt.cast_shadow = (lt.radius >= 160.0f && lt.intensity >= 0.45f);
+        lt.leaf_cluster = -1;
+
+        if (has_target_dir) {
+            lt.is_spot = true;
+            VectorCopy(target_dir, lt.direction);
+            float half_deg = Q_clipf(e->cone_deg, 8.0f, 82.0f);
+            lt.cone_cos = cosf(DEG2RAD(half_deg));
+            lt.radius = Q_clipf(lt.radius * 1.25f, 128.0f, 1280.0f);
+        } else {
+            VectorSet(lt.direction, 0.0f, 0.0f, -1.0f);
+            lt.cone_cos = 0.0f;
+        }
+
+        uint32_t h = 2166136261u;
+        h = ml_hash_u32(h, 0x454E544Cu); /* 'ENTL' */
+        h = ml_hash_vec3(h, lt.origin);
+        h = ml_hash_u32(h, (uint32_t)lt.lightstyle);
+        lt.stable_id = h ? h : 1u;
+
+        out_lights[out_count++] = lt;
+    }
+
+    free(targets);
+    free(ents);
+    return out_count;
+}
+
+/* =========================================================================
+ * Automatic SURF_LIGHT & emissive face coalescing
+ * ========================================================================= */
+
+static bool ml_face_is_emissive(const mface_t *face, float *out_emit_val, vec3_t out_tint)
+{
+    if (!face || !face->texinfo) {
+        return false;
+    }
+    const mtexinfo_t *ti = face->texinfo;
+    const int flags = ti->c.flags | face->drawflags;
+
+    if (flags & (SURF_SKY | SURF_NODRAW)) {
+        return false;
+    }
+
+    if ((flags & SURF_LIGHT) && ti->c.value >= 50) {
+        *out_emit_val = (float)ti->c.value;
+        /* Infer tint from common texture names when pixel data is unavailable */
+        if (Q_strcasestr(ti->name, "lava") || Q_strcasestr(ti->name, "red") ||
+            Q_strcasestr(ti->name, "fire")) {
+            VectorSet(out_tint, 1.0f, 0.42f, 0.16f);
+        } else if (Q_strcasestr(ti->name, "slime") || Q_strcasestr(ti->name, "green")) {
+            VectorSet(out_tint, 0.42f, 1.0f, 0.34f);
+        } else if (Q_strcasestr(ti->name, "blue") || Q_strcasestr(ti->name, "tech") ||
+                   Q_strcasestr(ti->name, "comp")) {
+            VectorSet(out_tint, 0.68f, 0.86f, 1.0f);
+        } else {
+            VectorSet(out_tint, 1.0f, 0.90f, 0.74f);
+        }
+        return true;
+    }
+
+    /* Q1 / classic emissive lava / teleporter / light textures */
+    if (ti->name[0]) {
+        if (Q_strcasestr(ti->name, "lava")) {
+            *out_emit_val = 280.0f;
+            VectorSet(out_tint, 1.0f, 0.38f, 0.12f);
+            return true;
+        }
+        if (Q_strcasestr(ti->name, "slime")) {
+            *out_emit_val = 140.0f;
+            VectorSet(out_tint, 0.38f, 0.95f, 0.28f);
+            return true;
+        }
+        if (Q_strcasestr(ti->name, "teleport")) {
+            *out_emit_val = 220.0f;
+            VectorSet(out_tint, 0.75f, 0.62f, 1.0f);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool ml_compute_face_geom(const bsp_t *bsp, const mface_t *face,
+                                 vec3_t out_center, vec3_t out_normal, float *out_area)
+{
+    if (!bsp || !face || !face->plane || !face->firstsurfedge ||
+        !bsp->edges || !bsp->vertices || face->numsurfedges < 3) {
+        return false;
+    }
+
+    VectorClear(out_center);
+    vec3_t v0 = { 0.0f, 0.0f, 0.0f };
+    vec3_t prev = { 0.0f, 0.0f, 0.0f };
+    float area = 0.0f;
+    int vcnt = 0;
+
+    for (int k = 0; k < face->numsurfedges; ++k) {
+        const msurfedge_t *se = &face->firstsurfedge[k];
+        if ((int)se->edge >= bsp->numedges) {
+            return false;
+        }
+        uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+        if ((int)vidx >= bsp->numvertices) {
+            return false;
+        }
+        const vec_t *pt = bsp->vertices[vidx].point;
+        VectorAdd(out_center, pt, out_center);
+        if (vcnt == 0) {
+            VectorCopy(pt, v0);
+        } else if (vcnt >= 2) {
+            vec3_t e1, e2, cr;
+            VectorSubtract(prev, v0, e1);
+            VectorSubtract(pt, v0, e2);
+            CrossProduct(e1, e2, cr);
+            area += 0.5f * VectorLength(cr);
+        }
+        VectorCopy(pt, prev);
+        vcnt++;
+    }
+    if (vcnt < 3 || area < 1.0f) {
+        return false;
+    }
+
+    VectorScale(out_center, 1.0f / (float)vcnt, out_center);
+    if (face->drawflags & DSURF_PLANEBACK) {
+        VectorNegate(face->plane->normal, out_normal);
+    } else {
+        VectorCopy(face->plane->normal, out_normal);
+    }
+    if (VectorNormalize(out_normal) < 1e-4f) {
+        VectorSet(out_normal, 0.0f, 0.0f, 1.0f);
+    }
+    *out_area = area;
+    return true;
+}
+
+uint32_t R_MapLights_ExtractEmissiveSurfaces(const bsp_t *bsp,
+                                             r_map_light_t *out_lights,
+                                             uint32_t max_lights)
+{
+    if (!bsp || !out_lights || max_lights == 0 || !bsp->faces || bsp->numfaces <= 0) {
+        return 0;
+    }
+
+    uint32_t count = 0;
+    for (int i = 0; i < bsp->numfaces; ++i) {
+        const mface_t *face = &bsp->faces[i];
+        float emit_val = 0.0f;
+        vec3_t tint;
+        if (!ml_face_is_emissive(face, &emit_val, tint)) {
+            continue;
+        }
+
+        vec3_t center, normal;
+        float area = 0.0f;
+        if (!ml_compute_face_geom(bsp, face, center, normal, &area)) {
+            continue;
+        }
+
+        /* Offset safely along outward surface normal (6 units) to prevent self-shadowing */
+        vec3_t pos;
+        VectorMA(center, 6.0f, normal, pos);
+
+        /* Spatially coalesce coplanar / adjacent emissive faces within 96 units */
+        bool merged = false;
+        for (uint32_t j = 0; j < count; ++j) {
+            r_map_light_t *dst = &out_lights[j];
+            if (DotProduct(dst->direction, normal) > 0.7f &&
+                DistanceSquared(dst->origin, pos) < (96.0f * 96.0f)) {
+                const float total_area = dst->area + area;
+                const float w_old = dst->area / max(total_area, 1.0f);
+                const float w_new = area / max(total_area, 1.0f);
+                for (int c = 0; c < 3; ++c) {
+                    dst->origin[c] = dst->origin[c] * w_old + pos[c] * w_new;
+                    dst->direction[c] = dst->direction[c] * w_old + normal[c] * w_new;
+                    dst->color[c] = dst->color[c] * w_old + tint[c] * w_new;
+                }
+                VectorNormalize(dst->direction);
+                dst->area = total_area;
+                float power = sqrtf(emit_val * sqrtf(min(total_area, 16384.0f)));
+                dst->radius = Q_clipf(power * 2.0f, 88.0f, 320.0f);
+                dst->intensity = Q_clipf(emit_val / 600.0f + sqrtf(total_area) * 0.003f,
+                                         0.20f, 1.05f);
+                merged = true;
+                break;
+            }
+        }
+        if (merged) {
+            continue;
+        }
+        if (count >= max_lights) {
+            continue;
+        }
+
+        r_map_light_t lt;
+        memset(&lt, 0, sizeof(lt));
+        VectorCopy(pos, lt.origin);
+        VectorCopy(tint, lt.color);
+        VectorCopy(normal, lt.direction);
+        lt.area = area;
+        lt.is_hemisphere = true;
+        lt.is_spot = false;
+        lt.cone_cos = 0.0f;
+        float power = sqrtf(emit_val * sqrtf(min(area, 16384.0f)));
+        lt.radius = Q_clipf(power * 2.0f, 88.0f, 320.0f);
+        lt.intensity = Q_clipf(emit_val / 600.0f + sqrtf(area) * 0.003f,
+                               0.20f, 1.05f);
+        lt.lightstyle = 0;
+        lt.cast_shadow = (area >= 512.0f && emit_val >= 200.0f);
+        lt.source = R_MAPLIGHT_EMISSIVE;
+        lt.leaf_cluster = -1;
+
+        uint32_t h = 2166136261u;
+        h = ml_hash_u32(h, 0x454D4953u); /* 'EMIS' */
+        h = ml_hash_vec3(h, lt.origin);
+        lt.stable_id = h ? h : 1u;
+
+        out_lights[count++] = lt;
+    }
+    return count;
+}
+
+/* =========================================================================
+ * Thread-safe iterative BSP ray-to-sky visibility tracer
+ * ========================================================================= */
+
+static bool ml_point_in_face(const bsp_t *bsp, const mface_t *face, const vec3_t pt)
+{
+    if (!bsp || !face || !face->plane || !face->firstsurfedge ||
+        face->numsurfedges < 3 || !bsp->edges || !bsp->vertices) {
+        return false;
+    }
+    vec3_t n;
+    if (face->drawflags & DSURF_PLANEBACK) {
+        VectorNegate(face->plane->normal, n);
+    } else {
+        VectorCopy(face->plane->normal, n);
+    }
+
+    /* Check signed distance to each edge inward plane (CW winding in Quake BSP) */
+    for (int i = 0; i < face->numsurfedges; ++i) {
+        const msurfedge_t *se = &face->firstsurfedge[i];
+        if ((int)se->edge >= bsp->numedges) {
+            return false;
+        }
+        const medge_t *ed = &bsp->edges[se->edge];
+        uint32_t v0_i = ed->v[se->vert];
+        uint32_t v1_i = ed->v[se->vert ^ 1];
+        if ((int)v0_i >= bsp->numvertices || (int)v1_i >= bsp->numvertices) {
+            return false;
+        }
+        const vec_t *v0 = bsp->vertices[v0_i].point;
+        const vec_t *v1 = bsp->vertices[v1_i].point;
+        vec3_t edge_dir, to_pt, edge_inward;
+        VectorSubtract(v1, v0, edge_dir);
+        CrossProduct(n, edge_dir, edge_inward);
+        VectorSubtract(pt, v0, to_pt);
+        /* Small 0.5u tolerance covers edge cracks between adjacent brushes */
+        float len = VectorLength(edge_inward);
+        if (len > 1e-5f && DotProduct(to_pt, edge_inward) < -0.5f * len) {
+            return false;
+        }
+    }
+    return true;
+}
+
+typedef struct {
+    const mnode_t *node;
+    vec3_t         p1;
+    vec3_t         p2;
+} ml_ray_stack_t;
+
+bool R_MapLights_RayHitsSky(const bsp_t *bsp,
+                            const vec3_t start,
+                            const vec3_t dir,
+                            float max_dist)
+{
+    if (!bsp || !bsp->nodes || !start || !dir || max_dist <= 1.0f) {
+        return false;
+    }
+
+    vec3_t end;
+    VectorMA(start, max_dist, dir, end);
+
+    /* Iterative front-to-back BSP segment traversal (no recursion, 100% thread-safe).
+     * Each split pushes the far child first and descends into the near child;
+     * when returning past a split plane we test node->firstface on the exact
+     * plane crossing point! To preserve exact front-to-back hit order iteratively,
+     * we tag plane-test frames with is_split=true on the stack. */
+    typedef struct {
+        const mnode_t *node;
+        vec3_t         p1;
+        vec3_t         p2;
+        bool           test_faces;
+    } ml_seg_frame_t;
+
+    ml_seg_frame_t stack[256];
+    int sp = 0;
+
+    stack[sp].node = bsp->nodes;
+    VectorCopy(start, stack[sp].p1);
+    VectorCopy(end, stack[sp].p2);
+    stack[sp].test_faces = false;
+    sp++;
+
+    while (sp > 0) {
+        ml_seg_frame_t cur = stack[--sp];
+        const mnode_t *node = cur.node;
+        if (!node) {
+            continue;
+        }
+
+        if (cur.test_faces) {
+            /* Test split-plane faces at cur.p1 (the crossing point) */
+            for (int i = 0; i < node->numfaces; ++i) {
+                const mface_t *f = &node->firstface[i];
+                if (!f->texinfo) {
+                    continue;
+                }
+                const int flags = f->texinfo->c.flags | f->drawflags;
+                if (flags & SURF_NODRAW) {
+                    continue;
+                }
+                if (flags & SURF_SKY) {
+                    if (ml_point_in_face(bsp, f, cur.p1)) {
+                        return true; /* Unobstructed line of sight to sky! */
+                    }
+                    continue;
+                }
+                /* Translucent windows / alpha-tested grates allow light through */
+                if (flags & (SURF_TRANS33 | SURF_TRANS66 | SURF_ALPHATEST | SURF_WARP)) {
+                    continue;
+                }
+                if (ml_point_in_face(bsp, f, cur.p1)) {
+                    return false; /* Blocked by opaque ceiling/wall/roof */
+                }
+            }
+            continue;
+        }
+
+        while (node && node->plane) {
+            float d1 = PlaneDiffFast(cur.p1, node->plane);
+            float d2 = PlaneDiffFast(cur.p2, node->plane);
+            int side = (d1 < 0.0f) ? 1 : 0;
+
+            if ((d2 < 0.0f ? 1 : 0) == side) {
+                node = node->children[side];
+                continue;
+            }
+
+            float denom = d1 - d2;
+            float frac = (fabsf(denom) > 1e-6f) ? Q_clipf(d1 / denom, 0.0f, 1.0f) : 0.5f;
+            vec3_t mid;
+            LerpVector(cur.p1, cur.p2, frac, mid);
+
+            /* Push far child, then plane face test, then descend into near child */
+            if (sp + 2 < (int)q_countof(stack)) {
+                stack[sp].node = node->children[side ^ 1];
+                VectorCopy(mid, stack[sp].p1);
+                VectorCopy(cur.p2, stack[sp].p2);
+                stack[sp].test_faces = false;
+                sp++;
+
+                if (node->numfaces > 0) {
+                    stack[sp].node = node;
+                    VectorCopy(mid, stack[sp].p1);
+                    VectorCopy(mid, stack[sp].p2);
+                    stack[sp].test_faces = true;
+                    sp++;
+                }
+            }
+
+            VectorCopy(mid, cur.p2);
+            node = node->children[side];
+        }
+
+        /* Leaf reached: if it has sky brush contents (Q2) return true; solid stops */
+        if (node) {
+            const mleaf_t *leaf = (const mleaf_t *)node;
+            if (leaf->numleafbrushes > 0 && leaf->firstleafbrush) {
+                for (int b = 0; b < leaf->numleafbrushes; ++b) {
+                    const mbrush_t *br = leaf->firstleafbrush[b];
+                    if (!br || !br->firstbrushside) {
+                        continue;
+                    }
+                    for (int s = 0; s < br->numsides; ++s) {
+                        const mbrushside_t *bs = &br->firstbrushside[s];
+                        if (bs->texinfo && (bs->texinfo->c.flags & SURF_SKY)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            if (leaf->contents[0] & CONTENTS_SOLID) {
+                return false;
+            }
+        }
+    }
+    return false;
+}
+
+/* =========================================================================
+ * Skybox cubemap luminance-centroid sun & sky ambient inference
+ * ========================================================================= */
+
+static const int8_t k_sky_st_to_vec[6][3] = {
+    {  3, -1,  2 }, /* rt */
+    { -3,  1,  2 }, /* lf */
+    {  1,  3,  2 }, /* bk */
+    { -1, -3,  2 }, /* ft */
+    { -2, -1,  3 }, /* up */
+    {  2, -1, -3 }, /* dn */
+};
+
+bool R_MapLights_AnalyzeSkyboxFaces(const uint8_t *const face_rgba[6],
+                                    const int face_w[6],
+                                    const int face_h[6],
+                                    vec3_t out_sun_dir,
+                                    vec3_t out_sun_color,
+                                    vec3_t out_sky_ambient)
+{
+    if (!face_rgba || !face_w || !face_h) {
+        return false;
+    }
+
+    double dir_acc[3] = { 0.0, 0.0, 0.0 };
+    double dir_w = 0.0;
+    double amb_acc[3] = { 0.0, 0.0, 0.0 };
+    double amb_w = 0.0;
+    double sun_col_acc[3] = { 0.0, 0.0, 0.0 };
+    double sun_col_w = 0.0;
+    int valid_faces = 0;
+
+    for (int f = 0; f < 6; ++f) {
+        const uint8_t *px = face_rgba[f];
+        int w = face_w[f];
+        int h = face_h[f];
+        if (!px || w <= 0 || h <= 0) {
+            continue;
+        }
+        valid_faces++;
+
+        const int step_x = max(w / 32, 1);
+        const int step_y = max(h / 32, 1);
+
+        for (int y = step_y / 2; y < h; y += step_y) {
+            float v_tex = ((float)y + 0.5f) / (float)h;
+            float t = (1.0f - v_tex) * 2.0f - 1.0f;
+            for (int x = step_x / 2; x < w; x += step_x) {
+                float u_tex = ((float)x + 0.5f) / (float)w;
+                float s = u_tex * 2.0f - 1.0f;
+
+                float b[3] = { s, t, 1.0f };
+                vec3_t world_dir;
+                for (int j = 0; j < 3; ++j) {
+                    int k = k_sky_st_to_vec[f][j];
+                    world_dir[j] = (k < 0) ? -b[-k - 1] : b[k - 1];
+                }
+                float inv_r2 = 1.0f / max(DotProduct(world_dir, world_dir), 1e-4f);
+                float solid_angle = powf(inv_r2, 1.5f);
+                VectorNormalize(world_dir);
+
+                if (world_dir[2] <= 0.05f) {
+                    continue; /* Upper hemisphere only for sun & sky ambient */
+                }
+
+                const uint8_t *p = px + ((size_t)y * (size_t)w + (size_t)x) * 4u;
+                float lr = R_Hdr_SrgbToLinear((float)p[0] * (1.0f / 255.0f));
+                float lg = R_Hdr_SrgbToLinear((float)p[1] * (1.0f / 255.0f));
+                float lb = R_Hdr_SrgbToLinear((float)p[2] * (1.0f / 255.0f));
+                float lum = 0.2126f * lr + 0.7152f * lg + 0.0722f * lb;
+
+                amb_acc[0] += (double)lr * (double)solid_angle;
+                amb_acc[1] += (double)lg * (double)solid_angle;
+                amb_acc[2] += (double)lb * (double)solid_angle;
+                amb_w += (double)solid_angle;
+
+                double w_sun = (double)(lum * lum * lum) * (double)solid_angle;
+                if (w_sun > 1e-9) {
+                    dir_acc[0] += (double)world_dir[0] * w_sun;
+                    dir_acc[1] += (double)world_dir[1] * w_sun;
+                    dir_acc[2] += (double)world_dir[2] * w_sun;
+                    dir_w += w_sun;
+
+                    sun_col_acc[0] += (double)lr * w_sun;
+                    sun_col_acc[1] += (double)lg * w_sun;
+                    sun_col_acc[2] += (double)lb * w_sun;
+                    sun_col_w += w_sun;
+                }
+            }
+        }
+    }
+
+    if (valid_faces == 0 || dir_w <= 1e-9) {
+        return false;
+    }
+
+    vec3_t to_sun = {
+        (float)(dir_acc[0] / dir_w),
+        (float)(dir_acc[1] / dir_w),
+        (float)(dir_acc[2] / dir_w),
+    };
+    if (VectorLengthSquared(to_sun) < 1e-5f) {
+        return false;
+    }
+    VectorNormalize(to_sun);
+    /* sun_dir points FROM sun TOWARD ground */
+    VectorNegate(to_sun, out_sun_dir);
+    ml_clamp_sun_dir(out_sun_dir);
+
+    if (out_sun_color) {
+        if (sun_col_w > 1e-9) {
+            out_sun_color[0] = (float)(sun_col_acc[0] / sun_col_w);
+            out_sun_color[1] = (float)(sun_col_acc[1] / sun_col_w);
+            out_sun_color[2] = (float)(sun_col_acc[2] / sun_col_w);
+            /* Lift toward warm white so tinted skyboxes don't turn sun monochrome */
+            float mx = max(out_sun_color[0], max(out_sun_color[1], out_sun_color[2]));
+            if (mx > 1e-4f) {
+                VectorScale(out_sun_color, 1.0f / mx, out_sun_color);
+            }
+            for (int c = 0; c < 3; ++c) {
+                out_sun_color[c] = Q_clipf(out_sun_color[c] * 0.65f + 0.35f, 0.2f, 1.0f);
+            }
+        } else {
+            VectorSet(out_sun_color, 1.0f, 0.95f, 0.86f);
+        }
+    }
+
+    if (out_sky_ambient) {
+        if (amb_w > 1e-9) {
+            for (int c = 0; c < 3; ++c) {
+                float lin = (float)(amb_acc[c] / amb_w);
+                out_sky_ambient[c] = Q_clipf(R_Hdr_LinearToSrgb(lin), 0.12f, 0.75f);
+            }
+        } else {
+            VectorSet(out_sky_ambient, 0.26f, 0.30f, 0.38f);
+        }
+    }
+
+    return true;
+}
+
+#ifndef FNTECH2_JOBS_TEST_ONLY
+static bool ml_decode_pcx_rgba(const byte *data, size_t len,
+                               int *out_w, int *out_h, byte **out_rgba)
+{
+    if (!data || len < 128 + 769) {
+        return false;
+    }
+    if (data[0] != 0x0a || data[2] != 1 || data[3] != 8 || data[65] != 1) {
+        return false;
+    }
+    if (data[len - 769] != 0x0c) {
+        return false;
+    }
+    int xmin = data[4] | (data[5] << 8);
+    int ymin = data[6] | (data[7] << 8);
+    int xmax = data[8] | (data[9] << 8);
+    int ymax = data[10] | (data[11] << 8);
+    int w = xmax - xmin + 1;
+    int h = ymax - ymin + 1;
+    int bpl = data[66] | (data[67] << 8);
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || bpl < w) {
+        return false;
+    }
+
+    byte *rgba = malloc((size_t)w * (size_t)h * 4u);
+    if (!rgba) {
+        return false;
+    }
+
+    const byte *pal = data + (len - 768);
+    const byte *src = data + 128;
+    const byte *src_end = data + (len - 769);
+    byte *row = malloc((size_t)bpl);
+    if (!row) {
+        free(rgba);
+        return false;
+    }
+
+    for (int y = 0; y < h; ++y) {
+        int x = 0;
+        while (x < bpl && src < src_end) {
+            byte b = *src++;
+            int run = 1;
+            if ((b & 0xc0) == 0xc0) {
+                run = b & 0x3f;
+                if (src >= src_end) {
+                    break;
+                }
+                b = *src++;
+            }
+            while (run-- > 0 && x < bpl) {
+                row[x++] = b;
+            }
+        }
+        byte *dst = rgba + (size_t)y * (size_t)w * 4u;
+        for (int i = 0; i < w; ++i) {
+            const byte *rgb = pal + (size_t)row[i] * 3u;
+            dst[i * 4 + 0] = rgb[0];
+            dst[i * 4 + 1] = rgb[1];
+            dst[i * 4 + 2] = rgb[2];
+            dst[i * 4 + 3] = 255;
+        }
+    }
+
+    free(row);
+    *out_w = w;
+    *out_h = h;
+    *out_rgba = rgba;
+    return true;
+}
+
+static bool ml_load_sky_face_rgba(const char *sky_name, const char *suf,
+                                  byte **out_rgba, int *out_w, int *out_h)
+{
+    static const char *const prefixes[] = { "env/", "gfx/env/", "env/32bit/" };
+    static const char *const exts[]     = { ".tga", ".png", ".jpg", ".pcx", ".dds" };
+
+    for (size_t p = 0; p < q_countof(prefixes); ++p) {
+        for (int sep = 0; sep < 2; ++sep) {
+            const char *mid = sep ? "_" : "";
+            for (size_t e = 0; e < q_countof(exts); ++e) {
+                char path[MAX_QPATH];
+                if (Q_snprintf(path, sizeof(path), "%s%s%s%s%s",
+                               prefixes[p], sky_name, mid, suf, exts[e]) >= sizeof(path)) {
+                    continue;
+                }
+                void *raw = NULL;
+                int len = FS_LoadFile(path, &raw);
+                if (len <= 0 || !raw) {
+                    continue;
+                }
+                bool ok = false;
+                if (!Q_stricmp(exts[e], ".pcx")) {
+                    ok = ml_decode_pcx_rgba((const byte *)raw, (size_t)len,
+                                            out_w, out_h, out_rgba);
+                } else {
+                    ok = R_ImageCodec_DecodeMemoryMalloc(
+                        (const byte *)raw, (size_t)len, exts[e] + 1,
+                        out_w, out_h, out_rgba, NULL);
+                }
+                FS_FreeFile(raw);
+                if (ok) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+#endif
+
+void R_MapLights_OnSkyChanged(const char *sky_name)
+{
+    if (!sky_name || !*sky_name) {
+        g_ml.current_sky_name[0] = '\0';
+        g_ml.has_skybox_sun = false;
+        return;
+    }
+    if (!Q_stricmp(g_ml.current_sky_name, sky_name) && g_ml.has_skybox_sun) {
+        return;
+    }
+    Q_strlcpy(g_ml.current_sky_name, sky_name, sizeof(g_ml.current_sky_name));
+    g_ml.has_skybox_sun = false;
+
+#ifndef FNTECH2_JOBS_TEST_ONLY
+    byte *faces[6] = { NULL };
+    int   ws[6] = { 0 };
+    int   hs[6] = { 0 };
+    int   loaded = 0;
+    for (int i = 0; i < 6; ++i) {
+        if (ml_load_sky_face_rgba(sky_name, com_env_suf[i], &faces[i], &ws[i], &hs[i])) {
+            loaded++;
+        }
+    }
+    if (loaded > 0) {
+        const uint8_t *const_faces[6] = {
+            faces[0], faces[1], faces[2], faces[3], faces[4], faces[5]
+        };
+        g_ml.has_skybox_sun = R_MapLights_AnalyzeSkyboxFaces(
+            const_faces, ws, hs,
+            g_ml.skybox_sun_dir, g_ml.skybox_sun_color, g_ml.skybox_ambient);
+    }
+    for (int i = 0; i < 6; ++i) {
+        free(faces[i]);
+    }
+#endif
+}
+
+/* =========================================================================
+ * Parallel per-face sky-exposure computation & point evaluation
+ * ========================================================================= */
+
+static void ml_build_sun_cone_rays(const vec3_t sun_dir, vec3_t rays[5])
+{
+    vec3_t to_sun;
+    VectorNegate(sun_dir, to_sun);
+    if (VectorNormalize(to_sun) < 1e-4f || to_sun[2] < 0.25f) {
+        VectorSet(to_sun, -0.3f, -0.5f, 1.0f);
+        VectorNormalize(to_sun);
+    }
+    vec3_t right, up;
+    MakeNormalVectors(to_sun, right, up);
+
+    /* Ray 0: straight toward sun; Rays 1..4: 26 deg sky cone around sun/zenith */
+    VectorCopy(to_sun, rays[0]);
+    const float tilt = 0.44f; /* ~26 degrees */
+    const vec3_t offsets[4] = {
+        {  tilt,  0.0f, 0.0f },
+        { -tilt,  0.0f, 0.0f },
+        {  0.0f,  tilt, 0.0f },
+        {  0.0f, -tilt, 0.0f },
+    };
+    for (int k = 0; k < 4; ++k) {
+        vec3_t r;
+        VectorCopy(to_sun, r);
+        VectorMA(r, offsets[k][0], right, r);
+        VectorMA(r, offsets[k][1], up, r);
+        r[2] = max(r[2], 0.22f);
+        VectorNormalize(r);
+        VectorCopy(r, rays[1 + k]);
+    }
+}
+
+float R_MapLights_EvalPointSkyExposure(const bsp_t *bsp,
+                                       const vec3_t point,
+                                       const vec3_t normal)
+{
+    if (!bsp || !bsp->nodes || !point || !g_ml.has_sky) {
+        return 0.0f;
+    }
+
+    vec3_t sun_dir;
+    if (g_ml.last_info.sun_active) {
+        VectorCopy(g_ml.last_info.sun_dir, sun_dir);
+    } else if (g_ml.worldspawn_sun.has_sun) {
+        VectorCopy(g_ml.worldspawn_sun.sun_dir, sun_dir);
+    } else if (g_ml.has_skybox_sun) {
+        VectorCopy(g_ml.skybox_sun_dir, sun_dir);
+    } else {
+        VectorSet(sun_dir, 0.3f, 0.5f, -1.0f);
+        VectorNormalize(sun_dir);
+    }
+
+    vec3_t start;
+    VectorCopy(point, start);
+    if (normal && VectorLengthSquared(normal) > 1e-4f) {
+        VectorMA(start, 4.0f, normal, start);
+    } else {
+        start[2] += 4.0f;
+    }
+
+    vec3_t rays[5];
+    ml_build_sun_cone_rays(sun_dir, rays);
+    static const float weights[5] = { 0.60f, 0.10f, 0.10f, 0.10f, 0.10f };
+
+    float acc = 0.0f;
+    for (int k = 0; k < 5; ++k) {
+        if (R_MapLights_RayHitsSky(bsp, start, rays[k], 8192.0f)) {
+            acc += weights[k];
+        }
+    }
+    return Q_clipf(acc, 0.0f, 1.0f);
+}
+
+typedef struct {
+    const bsp_t *bsp;
+    vec3_t       rays[5];
+    uint8_t     *face_sky;
+    uint8_t     *face_mixed;
+} ml_sky_job_ctx_t;
+
+static void ml_sky_exposure_job(void *user, uint32_t begin, uint32_t end,
+                                job_exec_ctx_t *ctx)
+{
+    ml_sky_job_ctx_t *j = (ml_sky_job_ctx_t *)user;
+    (void)ctx;
+    static const float weights[5] = { 0.60f, 0.10f, 0.10f, 0.10f, 0.10f };
+
+    for (uint32_t fi = begin; fi < end; ++fi) {
+        const mface_t *face = &j->bsp->faces[fi];
+        j->face_sky[fi] = 0;
+        j->face_mixed[fi] = 0;
+
+        if (!face->plane || !face->texinfo || face->numsurfedges < 3) {
+            continue;
+        }
+        const int flags = face->texinfo->c.flags | face->drawflags;
+        if (flags & SURF_SKY) {
+            j->face_sky[fi] = 255;
+            continue;
+        }
+        if (flags & SURF_NODRAW) {
+            continue;
+        }
+
+        vec3_t center, normal;
+        float area = 0.0f;
+        if (!ml_compute_face_geom(j->bsp, face, center, normal, &area)) {
+            continue;
+        }
+
+        /* Ceilings facing strictly downward rarely receive direct sun, but
+         * test center + up to 4 polygon vertices for mixed outdoor/roofed detection. */
+        vec3_t samples[5];
+        int sample_count = 0;
+        VectorMA(center, 4.0f, normal, samples[sample_count]);
+        sample_count++;
+
+        int vstep = max(face->numsurfedges / 4, 1);
+        for (int e = 0; e < face->numsurfedges && sample_count < 5; e += vstep) {
+            const msurfedge_t *se = &face->firstsurfedge[e];
+            if ((int)se->edge < j->bsp->numedges) {
+                uint32_t vi = j->bsp->edges[se->edge].v[se->vert];
+                if ((int)vi < j->bsp->numvertices) {
+                    vec3_t p;
+                    /* Pull 15% inward from edge toward center to avoid corner walls */
+                    LerpVector(j->bsp->vertices[vi].point, center, 0.15f, p);
+                    VectorMA(p, 4.0f, normal, samples[sample_count]);
+                    sample_count++;
+                }
+            }
+        }
+
+        float min_exp = 1.0f;
+        float max_exp = 0.0f;
+        float sum_exp = 0.0f;
+        for (int s = 0; s < sample_count; ++s) {
+            float e_val = 0.0f;
+            /* Fast primary sun ray first */
+            if (R_MapLights_RayHitsSky(j->bsp, samples[s], j->rays[0], 8192.0f)) {
+                e_val += weights[0];
+            }
+            /* Test secondary sky-cone rays on center or when primary hit */
+            if (s == 0 || e_val > 0.0f) {
+                for (int r = 1; r < 5; ++r) {
+                    if (R_MapLights_RayHitsSky(j->bsp, samples[s], j->rays[r], 8192.0f)) {
+                        e_val += weights[r];
+                    }
+                }
+            } else {
+                /* Also check zenith ray on corner points for skylight/overhang transitions */
+                vec3_t zenith = { 0.0f, 0.0f, 1.0f };
+                if (R_MapLights_RayHitsSky(j->bsp, samples[s], zenith, 8192.0f)) {
+                    e_val += 0.40f;
+                }
+            }
+            min_exp = min(min_exp, e_val);
+            max_exp = max(max_exp, e_val);
+            sum_exp += e_val;
+        }
+
+        float avg = (sample_count > 0) ? (sum_exp / (float)sample_count) : 0.0f;
+        j->face_sky[fi] = (uint8_t)Q_clipf(avg * 255.0f + 0.5f, 0.0f, 255.0f);
+        if (max_exp - min_exp >= 0.35f) {
+            j->face_mixed[fi] = 1;
+        }
+    }
+}
+
+/* =========================================================================
+ * Automatic 3D Indirect GI Irradiance Grid (16x16x8, 2048 cells = 32 KiB)
+ * ========================================================================= */
+
+static void ml_build_gi_grid(const bsp_t *bsp, const vec3_t sky_ambient)
+{
+    r_gi_grid_t *g = &g_ml.gi_grid;
+    memset(g, 0, sizeof(*g));
+    if (!bsp || !bsp->nodes || bsp->numnodes <= 0) {
+        return;
+    }
+
+    vec3_t mins, maxs;
+    VectorCopy(bsp->nodes[0].mins, mins);
+    VectorCopy(bsp->nodes[0].maxs, maxs);
+    for (int i = 0; i < 3; ++i) {
+        if (!isfinite(mins[i]) || !isfinite(maxs[i]) || maxs[i] <= mins[i] + 1.0f) {
+            mins[i] = -2048.0f;
+            maxs[i] =  2048.0f;
+        }
+        mins[i] -= 32.0f;
+        maxs[i] += 32.0f;
+        g->mins[i] = mins[i];
+        g->maxs[i] = maxs[i];
+        g->inv_size[i] = 1.0f / max(maxs[i] - mins[i], 1.0f);
+    }
+
+    float weights[R_GI_GRID_CELLS];
+    memset(weights, 0, sizeof(weights));
+
+    /* 1. Harvest baked face lightmap averages into enclosing GI cells */
+    if (bsp->faces && bsp->numfaces > 0) {
+        for (int f = 0; f < bsp->numfaces; ++f) {
+            const mface_t *face = &bsp->faces[f];
+            if (!face->lightmap || face->lm_width == 0 || face->lm_height == 0) {
+                continue;
+            }
+            vec3_t center, normal;
+            float area = 0.0f;
+            if (!ml_compute_face_geom(bsp, face, center, normal, &area)) {
+                continue;
+            }
+            vec3_t sample_pos;
+            VectorMA(center, 16.0f, normal, sample_pos);
+
+            /* Average style-0 lightmap color for low-frequency bounce */
+            const int n_lux = (int)face->lm_width * (int)face->lm_height;
+            const int step = max(n_lux / 16, 1);
+            float lr = 0.0f, lg = 0.0f, lb = 0.0f;
+            int cnt = 0;
+            for (int l = 0; l < n_lux; l += step) {
+                const byte *rgb = face->lightmap + l * 3;
+                lr += (float)rgb[0] * (1.0f / 255.0f);
+                lg += (float)rgb[1] * (1.0f / 255.0f);
+                lb += (float)rgb[2] * (1.0f / 255.0f);
+                cnt++;
+            }
+            if (cnt <= 0) {
+                continue;
+            }
+            lr /= (float)cnt;
+            lg /= (float)cnt;
+            lb /= (float)cnt;
+
+            int gx = Q_clip((int)((sample_pos[0] - g->mins[0]) * g->inv_size[0] * (float)R_GI_GRID_X),
+                            0, (int)R_GI_GRID_X - 1);
+            int gy = Q_clip((int)((sample_pos[1] - g->mins[1]) * g->inv_size[1] * (float)R_GI_GRID_Y),
+                            0, (int)R_GI_GRID_Y - 1);
+            int gz = Q_clip((int)((sample_pos[2] - g->mins[2]) * g->inv_size[2] * (float)R_GI_GRID_Z),
+                            0, (int)R_GI_GRID_Z - 1);
+            uint32_t idx = (uint32_t)gx + (uint32_t)gy * R_GI_GRID_X +
+                           (uint32_t)gz * (R_GI_GRID_X * R_GI_GRID_Y);
+            float w = Q_clipf(sqrtf(area) * 0.05f, 0.25f, 8.0f);
+            float sky_e = (f < g_ml.face_sky_count && g_ml.face_sky_exposure)
+                ? ((float)g_ml.face_sky_exposure[f] * (1.0f / 255.0f))
+                : 0.0f;
+
+            g->base_cells[idx][0] += lr * w;
+            g->base_cells[idx][1] += lg * w;
+            g->base_cells[idx][2] += lb * w;
+            g->base_cells[idx][3] += sky_e * w;
+            weights[idx] += w;
+        }
+    }
+
+    /* 2. Normalize populated cells and incorporate LIGHTGRID_OCTREE when present */
+    for (uint32_t gz = 0; gz < R_GI_GRID_Z; ++gz) {
+        for (uint32_t gy = 0; gy < R_GI_GRID_Y; ++gy) {
+            for (uint32_t gx = 0; gx < R_GI_GRID_X; ++gx) {
+                uint32_t idx = gx + gy * R_GI_GRID_X + gz * (R_GI_GRID_X * R_GI_GRID_Y);
+                if (weights[idx] > 1e-4f) {
+                    float inv = 1.0f / weights[idx];
+                    for (int c = 0; c < 4; ++c) {
+                        g->base_cells[idx][c] *= inv;
+                    }
+                }
+#ifndef FNTECH2_JOBS_TEST_ONLY
+                if (bsp->lightgrid.numnodes > 0 && bsp->lightgrid.samples) {
+                    vec3_t cell_pos;
+                    cell_pos[0] = g->mins[0] + (((float)gx + 0.5f) / (float)R_GI_GRID_X) *
+                                               (g->maxs[0] - g->mins[0]);
+                    cell_pos[1] = g->mins[1] + (((float)gy + 0.5f) / (float)R_GI_GRID_Y) *
+                                               (g->maxs[1] - g->mins[1]);
+                    cell_pos[2] = g->mins[2] + (((float)gz + 0.5f) / (float)R_GI_GRID_Z) *
+                                               (g->maxs[2] - g->mins[2]);
+                    uint32_t lg_pt[3];
+                    bool in_lg = true;
+                    for (int a = 0; a < 3; ++a) {
+                        float v = (cell_pos[a] - bsp->lightgrid.mins[a]) * bsp->lightgrid.scale[a];
+                        if (v < 0.0f || v >= (float)bsp->lightgrid.size[a]) {
+                            in_lg = false;
+                            break;
+                        }
+                        lg_pt[a] = (uint32_t)v;
+                    }
+                    if (in_lg) {
+                        const lightgrid_sample_t *s = BSP_LookupLightgrid(&bsp->lightgrid, lg_pt);
+                        if (s && s->style != LIGHTGRID_STYLE_OCCLUDED &&
+                            s->style != LIGHTGRID_STYLE_UNLIT) {
+                            float sr = (float)s->rgb[0] * (1.0f / 255.0f);
+                            float sg = (float)s->rgb[1] * (1.0f / 255.0f);
+                            float sb = (float)s->rgb[2] * (1.0f / 255.0f);
+                            if (weights[idx] > 1e-4f) {
+                                g->base_cells[idx][0] = g->base_cells[idx][0] * 0.5f + sr * 0.5f;
+                                g->base_cells[idx][1] = g->base_cells[idx][1] * 0.5f + sg * 0.5f;
+                                g->base_cells[idx][2] = g->base_cells[idx][2] * 0.5f + sb * 0.5f;
+                            } else {
+                                g->base_cells[idx][0] = sr;
+                                g->base_cells[idx][1] = sg;
+                                g->base_cells[idx][2] = sb;
+                                weights[idx] = 1.0f;
+                            }
+                        }
+                    }
+                }
+#endif
+            }
+        }
+    }
+
+    /* 3. Two Jacobi diffusion passes propagate smooth bounce into air & corner cells */
+    float scratch[R_GI_GRID_CELLS][4];
+    float next_w[R_GI_GRID_CELLS];
+    for (int pass = 0; pass < 2; ++pass) {
+        memcpy(scratch, g->base_cells, sizeof(scratch));
+        memcpy(next_w, weights, sizeof(next_w));
+        for (int gz = 0; gz < (int)R_GI_GRID_Z; ++gz) {
+            for (int gy = 0; gy < (int)R_GI_GRID_Y; ++gy) {
+                for (int gx = 0; gx < (int)R_GI_GRID_X; ++gx) {
+                    uint32_t idx = (uint32_t)gx + (uint32_t)gy * R_GI_GRID_X +
+                                   (uint32_t)gz * (R_GI_GRID_X * R_GI_GRID_Y);
+                    float acc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+                    float wsum = 0.0f;
+                    if (weights[idx] > 1e-4f) {
+                        for (int c = 0; c < 4; ++c) {
+                            acc[c] += g->base_cells[idx][c] * 2.0f;
+                        }
+                        wsum += 2.0f;
+                    }
+                    static const int dirs[6][3] = {
+                        { 1, 0, 0 }, {-1, 0, 0 },
+                        { 0, 1, 0 }, { 0,-1, 0 },
+                        { 0, 0, 1 }, { 0, 0,-1 },
+                    };
+                    for (int d = 0; d < 6; ++d) {
+                        int nx = gx + dirs[d][0];
+                        int ny = gy + dirs[d][1];
+                        int nz = gz + dirs[d][2];
+                        if (nx < 0 || nx >= (int)R_GI_GRID_X ||
+                            ny < 0 || ny >= (int)R_GI_GRID_Y ||
+                            nz < 0 || nz >= (int)R_GI_GRID_Z) {
+                            continue;
+                        }
+                        uint32_t nidx = (uint32_t)nx + (uint32_t)ny * R_GI_GRID_X +
+                                        (uint32_t)nz * (R_GI_GRID_X * R_GI_GRID_Y);
+                        if (weights[nidx] > 1e-4f) {
+                            for (int c = 0; c < 4; ++c) {
+                                acc[c] += g->base_cells[nidx][c];
+                            }
+                            wsum += 1.0f;
+                        }
+                    }
+                    if (wsum > 1e-4f) {
+                        float inv = 1.0f / wsum;
+                        for (int c = 0; c < 4; ++c) {
+                            scratch[idx][c] = acc[c] * inv;
+                        }
+                        next_w[idx] = max(weights[idx], 0.5f);
+                    }
+                }
+            }
+        }
+        memcpy(g->base_cells, scratch, sizeof(scratch));
+        memcpy(weights, next_w, sizeof(next_w));
+    }
+
+    /* 4. Add subtle sky ambient floor to empty or sky-exposed cells */
+    const float amb_floor_r = max(g_ml.worldspawn_sun.minlight, 0.04f);
+    for (uint32_t i = 0; i < R_GI_GRID_CELLS; ++i) {
+        if (weights[i] <= 1e-4f) {
+            g->base_cells[i][0] = amb_floor_r;
+            g->base_cells[i][1] = amb_floor_r;
+            g->base_cells[i][2] = amb_floor_r;
+        }
+        float sw = Q_clipf(g->base_cells[i][3], 0.0f, 1.0f);
+        if (sw > 0.01f && sky_ambient) {
+            g->base_cells[i][0] = max(g->base_cells[i][0], sky_ambient[0] * sw * 0.45f);
+            g->base_cells[i][1] = max(g->base_cells[i][1], sky_ambient[1] * sw * 0.45f);
+            g->base_cells[i][2] = max(g->base_cells[i][2], sky_ambient[2] * sw * 0.45f);
+        }
+        for (int c = 0; c < 3; ++c) {
+            g->base_cells[i][c] = Q_clipf(g->base_cells[i][c], 0.02f, 2.0f);
+        }
+        g->base_cells[i][3] = sw;
+    }
+
+    memcpy(g->dynamic_cells, g->base_cells, sizeof(g->dynamic_cells));
+    g->valid = true;
+    g->generation++;
+    if (g->generation == 0) {
+        g->generation = 1;
+    }
+}
+
+void R_MapLights_Init(void)
+{
+    free(g_ml.face_sky_exposure);
+    free(g_ml.face_sky_mixed);
+    memset(&g_ml, 0, sizeof(g_ml));
+    R_MapLights_RegisterCvars();
+}
+
+void R_MapLights_Shutdown(void)
+{
+    free(g_ml.face_sky_exposure);
+    free(g_ml.face_sky_mixed);
+    memset(&g_ml, 0, sizeof(g_ml));
+}
+
+void R_MapLights_BuildForBsp(const bsp_t *bsp, const char *map_name)
+{
+    const uint64_t t0 = Sys_Microseconds();
+    (void)map_name;
+
+    free(g_ml.face_sky_exposure);
+    free(g_ml.face_sky_mixed);
+    g_ml.face_sky_exposure = NULL;
+    g_ml.face_sky_mixed = NULL;
+    g_ml.face_sky_count = 0;
+    g_ml.light_count = 0;
+    g_ml.entity_light_count = 0;
+    g_ml.emissive_light_count = 0;
+    g_ml.sidecar_light_count = 0;
+    g_ml.sky_face_count = 0;
+    g_ml.sky_total_area = 0.0f;
+    g_ml.has_sky = false;
+    g_ml.bsp = bsp;
+    g_ml.bsp_checksum = bsp ? bsp->checksum : 0u;
+    memset(&g_ml.worldspawn_sun, 0, sizeof(g_ml.worldspawn_sun));
+    memset(&g_ml.gi_grid, 0, sizeof(g_ml.gi_grid));
+
+    if (!bsp) {
+        return;
+    }
+
+    /* 1. Count SURF_SKY faces so purely indoor maps auto-disable Sun CSM */
+    if (bsp->faces && bsp->numfaces > 0) {
+        for (int i = 0; i < bsp->numfaces; ++i) {
+            const mface_t *face = &bsp->faces[i];
+            if (!face->texinfo) {
+                continue;
+            }
+            const int flags = face->texinfo->c.flags | face->drawflags;
+            if (flags & SURF_SKY) {
+                g_ml.sky_face_count++;
+                vec3_t c, n;
+                float area = 0.0f;
+                if (ml_compute_face_geom(bsp, face, c, n, &area)) {
+                    g_ml.sky_total_area += area;
+                }
+            }
+        }
+        g_ml.has_sky = (g_ml.sky_face_count > 0);
+    }
+
+    /* 2. Pull any sidecar lights already parsed by R_PresentationFX_ResetMap */
+    const r_map_light_set_t *sidecar = R_MapLights_GetCurrent();
+    if (sidecar && sidecar->count > 0) {
+        for (uint32_t i = 0; i < sidecar->count && g_ml.light_count < R_MAP_LIGHTS_MAX_EXTRACTED; ++i) {
+            const r_map_static_light_t *sl = &sidecar->lights[i];
+            if (!sl->from_sidecar) {
+                continue;
+            }
+            r_map_light_t lt;
+            memset(&lt, 0, sizeof(lt));
+            VectorCopy(sl->origin, lt.origin);
+            VectorCopy(sl->color, lt.color);
+            lt.radius = sl->radius;
+            lt.intensity = sl->intensity;
+            lt.is_spot = sl->is_spot;
+            VectorCopy(sl->spot_dir, lt.direction);
+            lt.cone_cos = sl->spot_cone_cos;
+            lt.cast_shadow = sl->cast_shadow;
+            lt.source = R_MAPLIGHT_SIDECAR;
+            lt.stable_id = 0x53430000u | (i & 0xFFFFu);
+            lt.leaf_cluster = -1;
+            g_ml.lights[g_ml.light_count++] = lt;
+            g_ml.sidecar_light_count++;
+        }
+    }
+
+    /* 3. Extract BSP entitystring lights & worldspawn sun keys */
+    if (bsp->entitystring && bsp->entitystring[0]) {
+        const bool is_q1 = (bsp->q1_data != NULL);
+        uint32_t avail = R_MAP_LIGHTS_MAX_EXTRACTED - g_ml.light_count;
+        uint32_t added = R_MapLights_ParseEntityString(
+            bsp->entitystring, is_q1,
+            g_ml.lights + g_ml.light_count, avail,
+            &g_ml.worldspawn_sun);
+        g_ml.light_count += added;
+        g_ml.entity_light_count = added;
+    }
+
+    /* 4. If worldspawn specifies a skybox name, analyze it right now */
+    if (g_ml.has_sky && g_ml.worldspawn_sun.sky_name[0]) {
+        R_MapLights_OnSkyChanged(g_ml.worldspawn_sun.sky_name);
+    }
+
+    /* 5. Extract & spatially coalesce SURF_LIGHT / emissive faces */
+    if (g_ml.light_count < R_MAP_LIGHTS_MAX_EXTRACTED) {
+        uint32_t avail = min(R_MAP_LIGHTS_MAX_EXTRACTED - g_ml.light_count, 256u);
+        uint32_t added = R_MapLights_ExtractEmissiveSurfaces(
+            bsp, g_ml.lights + g_ml.light_count, avail);
+        g_ml.light_count += added;
+        g_ml.emissive_light_count = added;
+    }
+
+    /* 6. Cache leaf clusters for fast PVS culling of extracted map lights */
+    if (bsp->nodes) {
+        for (uint32_t i = 0; i < g_ml.light_count; ++i) {
+            const mleaf_t *leaf = BSP_PointLeaf(bsp->nodes, g_ml.lights[i].origin);
+            g_ml.lights[i].leaf_cluster = leaf ? leaf->cluster : -1;
+        }
+    }
+
+    /* 7. Compute per-face sky-exposure mask in parallel via PERF-12 Jobs_ParallelFor */
+    if (bsp->faces && bsp->numfaces > 0) {
+        g_ml.face_sky_exposure = calloc((size_t)bsp->numfaces, sizeof(uint8_t));
+        g_ml.face_sky_mixed = calloc((size_t)bsp->numfaces, sizeof(uint8_t));
+        if (g_ml.face_sky_exposure && g_ml.face_sky_mixed) {
+            g_ml.face_sky_count = bsp->numfaces;
+            if (g_ml.has_sky) {
+                vec3_t sun_dir = { 0.3f, 0.5f, -1.0f };
+                VectorNormalize(sun_dir);
+                if (sidecar && sidecar->has_sun_override) {
+                    VectorCopy(sidecar->sun_dir, sun_dir);
+                } else if (g_ml.worldspawn_sun.has_sun) {
+                    VectorCopy(g_ml.worldspawn_sun.sun_dir, sun_dir);
+                } else if (g_ml.has_skybox_sun) {
+                    VectorCopy(g_ml.skybox_sun_dir, sun_dir);
+                }
+                ml_clamp_sun_dir(sun_dir);
+
+                ml_sky_job_ctx_t job;
+                job.bsp = bsp;
+                ml_build_sun_cone_rays(sun_dir, job.rays);
+                job.face_sky = g_ml.face_sky_exposure;
+                job.face_mixed = g_ml.face_sky_mixed;
+
+                if (Jobs_IsThreaded() && bsp->numfaces >= 128) {
+                    Jobs_ParallelFor("map_sky_exposure", (uint32_t)bsp->numfaces, 64u,
+                                     JOB_PRIORITY_HIGH, ml_sky_exposure_job, &job, NULL);
+                } else {
+                    ml_sky_exposure_job(&job, 0u, (uint32_t)bsp->numfaces, NULL);
+                }
+            }
+        }
+    }
+
+    /* 8. Synthesize automatic indirect GI bounce grid from baked lightmaps / LIGHTGRID_OCTREE */
+    vec3_t amb_hint = { 0.24f, 0.28f, 0.36f };
+    if (g_ml.has_skybox_sun) {
+        VectorCopy(g_ml.skybox_ambient, amb_hint);
+    } else if (g_ml.worldspawn_sun.has_sun) {
+        VectorCopy(g_ml.worldspawn_sun.sky_ambient, amb_hint);
+    }
+    ml_build_gi_grid(bsp, amb_hint);
+
+    const uint64_t t1 = Sys_Microseconds();
+    g_ml.build_ms = (float)(t1 >= t0 ? (t1 - t0) : 0ULL) * 0.001f;
+}
+
+float R_MapLights_GetFaceSkyExposure(int face_index)
+{
+    if (!g_ml.face_sky_exposure || face_index < 0 || face_index >= g_ml.face_sky_count) {
+        return g_ml.has_sky ? 0.0f : 0.0f;
+    }
+    return (float)g_ml.face_sky_exposure[face_index] * (1.0f / 255.0f);
+}
+
+bool R_MapLights_IsFaceSkyMixed(int face_index)
+{
+    if (!g_ml.face_sky_mixed || face_index < 0 || face_index >= g_ml.face_sky_count) {
+        return false;
+    }
+    return g_ml.face_sky_mixed[face_index] != 0;
+}
+
+void R_MapLights_ResolveFrameState(const bsp_t *bsp,
+                                   const vec3_t manual_sun_dir,
+                                   bool manual_sun_enabled,
+                                   r_map_lighting_info_t *out_info)
+{
+    r_map_lighting_info_t info;
+    memset(&info, 0, sizeof(info));
+
+    info.mode = R_MapLights_GetMode();
+    info.gi_mode = R_MapLights_GetGiMode();
+    info.gi_strength = r_realtime_gi_strength
+        ? Q_clipf(r_realtime_gi_strength->value, 0.0f, 2.0f) : 1.0f;
+    info.direct_scale = r_realtime_direct_scale
+        ? Q_clipf(r_realtime_direct_scale->value, 0.1f, 4.0f) : 1.0f;
+    info.ssao_mode = R_MapLights_GetSsaoMode();
+    info.ssao_strength = r_ssao_strength
+        ? Q_clipf(r_ssao_strength->value, 0.0f, 2.0f) : 0.75f;
+    info.ssao_radius = r_ssao_radius
+        ? Q_clipf(r_ssao_radius->value, 4.0f, 96.0f) : 24.0f;
+    info.entity_light_count = g_ml.entity_light_count;
+    info.emissive_light_count = g_ml.emissive_light_count;
+    info.sidecar_light_count = g_ml.sidecar_light_count;
+    info.injected_light_count = g_ml.last_info.injected_light_count;
+    info.sky_face_count = g_ml.sky_face_count;
+    info.has_sky = g_ml.has_sky;
+    info.build_ms = g_ml.build_ms;
+
+    VectorSet(info.sun_dir, 0.3f, 0.5f, -1.0f);
+    VectorNormalize(info.sun_dir);
+    VectorSet(info.sun_color, 1.0f, 0.95f, 0.86f);
+    info.sun_intensity = 1.0f;
+    VectorSet(info.sky_ambient, 0.24f, 0.28f, 0.36f);
+    if (g_ml.has_skybox_sun) {
+        VectorCopy(g_ml.skybox_ambient, info.sky_ambient);
+    }
+
+    const bool auto_sun = (!r_sun_auto || r_sun_auto->integer != 0);
+    const bool mode_wants_sun = (info.mode != R_LIGHTING_CLASSIC);
+    const bool want_sun = manual_sun_enabled || (mode_wants_sun && auto_sun);
+
+    if (!want_sun) {
+        info.sun_active = false;
+        info.sun_source = R_SUN_SRC_NONE;
+    } else if (auto_sun && !g_ml.has_sky && !manual_sun_enabled) {
+        /* 0-sky indoor map: automatically disable directional Sun CSM */
+        info.sun_active = false;
+        info.sun_source = R_SUN_SRC_NONE;
+    } else {
+        info.sun_active = true;
+        const r_map_light_set_t *sidecar = R_MapLights_GetCurrent();
+        bool relight_sun = false;
+        if (bsp && bsp->relight && bsp->relight->atmosphere.present &&
+            bsp->relight->atmosphere.has_sun) {
+            cvar_t *atm_cv = Cvar_FindVar("r_relight_atmosphere");
+            if (!atm_cv || atm_cv->integer != 0) {
+                relight_sun = true;
+            }
+        }
+
+        if (!auto_sun) {
+            if (manual_sun_dir && VectorLengthSquared(manual_sun_dir) > 1e-5f) {
+                VectorCopy(manual_sun_dir, info.sun_dir);
+                VectorNormalize(info.sun_dir);
+            }
+            info.sun_source = R_SUN_SRC_MANUAL;
+        } else if (sidecar && sidecar->has_sun_override) {
+            VectorCopy(sidecar->sun_dir, info.sun_dir);
+            ml_clamp_sun_dir(info.sun_dir);
+            VectorCopy(sidecar->sun_color, info.sun_color);
+            info.sun_intensity = max(sidecar->sun_intensity, 0.1f);
+            info.sun_source = R_SUN_SRC_SIDECAR;
+        } else if (relight_sun) {
+            VectorCopy(bsp->relight->atmosphere.sun_direction, info.sun_dir);
+            ml_clamp_sun_dir(info.sun_dir);
+            VectorCopy(bsp->relight->atmosphere.sun_color, info.sun_color);
+            info.sun_source = R_SUN_SRC_SIDECAR;
+        } else if (g_ml.worldspawn_sun.has_sun) {
+            VectorCopy(g_ml.worldspawn_sun.sun_dir, info.sun_dir);
+            ml_clamp_sun_dir(info.sun_dir);
+            VectorCopy(g_ml.worldspawn_sun.sun_color, info.sun_color);
+            info.sun_intensity = max(g_ml.worldspawn_sun.sun_intensity, 0.25f);
+            info.sun_source = R_SUN_SRC_WORLDSPAWN;
+        } else if (g_ml.has_skybox_sun) {
+            VectorCopy(g_ml.skybox_sun_dir, info.sun_dir);
+            VectorCopy(g_ml.skybox_sun_color, info.sun_color);
+            VectorCopy(g_ml.skybox_ambient, info.sky_ambient);
+            info.sun_intensity = 1.0f;
+            info.sun_source = R_SUN_SRC_SKYBOX;
+        } else if (g_ml.has_sky) {
+            if (manual_sun_dir && VectorLengthSquared(manual_sun_dir) > 1e-5f) {
+                VectorCopy(manual_sun_dir, info.sun_dir);
+                ml_clamp_sun_dir(info.sun_dir);
+            }
+            info.sun_source = R_SUN_SRC_OUTDOOR_FALLBACK;
+        } else {
+            /* User forced manual r_shadow_sun 1 on an indoor map */
+            if (manual_sun_dir && VectorLengthSquared(manual_sun_dir) > 1e-5f) {
+                VectorCopy(manual_sun_dir, info.sun_dir);
+                VectorNormalize(info.sun_dir);
+            }
+            info.sun_source = R_SUN_SRC_MANUAL;
+        }
+    }
+
+    g_ml.last_info = info;
+    if (out_info) {
+        *out_info = info;
+    }
+}
+
+typedef struct {
+    uint32_t index;
+    float    score;
+    float    style_weight;
+} ml_scored_light_t;
+
+static int ml_cmp_scored_desc(const void *a, const void *b)
+{
+    const ml_scored_light_t *la = (const ml_scored_light_t *)a;
+    const ml_scored_light_t *lb = (const ml_scored_light_t *)b;
+    if (lb->score > la->score) return 1;
+    if (lb->score < la->score) return -1;
+    return (la->index < lb->index) ? -1 : ((la->index > lb->index) ? 1 : 0);
+}
+
+int R_MapLights_GatherFrameLights(const bsp_t *bsp,
+                                  const refdef_t *fd,
+                                  bool include_sidecar,
+                                  bool include_surface_proxies,
+                                  dlight_t *out_dlights,
+                                  int max_dlights)
+{
+    if (!fd || !out_dlights || max_dlights <= 0) {
+        return 0;
+    }
+
+    int base_n = (fd->dlights && fd->num_dlights > 0)
+        ? min(fd->num_dlights, max_dlights) : 0;
+    if (base_n > 0) {
+        memcpy(out_dlights, fd->dlights, (size_t)base_n * sizeof(dlight_t));
+    }
+
+    const r_lighting_mode_t mode = R_MapLights_GetMode();
+    if (mode == R_LIGHTING_CLASSIC) {
+        /* Preserve exact REND-08 classic behavior & byte-identical zero-cost rollback */
+        int total_n = R_MapLights_AppendToDlights(
+            fd->vieworg, include_sidecar, include_surface_proxies,
+            out_dlights, base_n, max_dlights);
+        g_ml.last_info.injected_light_count = (uint32_t)max(total_n - base_n, 0);
+        return total_n;
+    }
+
+    if (g_ml.light_count == 0 || base_n >= max_dlights) {
+        g_ml.last_info.injected_light_count = 0;
+        return base_n;
+    }
+
+    const int user_cap = r_map_lights_max
+        ? Q_clip(r_map_lights_max->integer, 0, max_dlights) : 192;
+    const int mode_cap = (mode == R_LIGHTING_HYBRID)
+        ? min(user_cap, min(max_dlights - base_n, 24))
+        : min(user_cap, max_dlights - base_n);
+    if (mode_cap <= 0) {
+        g_ml.last_info.injected_light_count = 0;
+        return base_n;
+    }
+
+    /* 1-hop PVS filter around camera leaf so lights behind solid walls do not bleed */
+    visrow_t cam_pvs;
+    bool has_pvs = false;
+    if (bsp && bsp->vis && bsp->nodes) {
+        const mleaf_t *leaf = BSP_PointLeaf(bsp->nodes, fd->vieworg);
+        if (leaf && leaf->cluster >= 0) {
+            BSP_ClusterVis(bsp, &cam_pvs, leaf->cluster, DVIS_PVS);
+            has_pvs = true;
+        }
+    }
+
+    ml_scored_light_t scored[R_MAP_LIGHTS_MAX_EXTRACTED];
+    uint32_t scored_count = 0;
+    const float max_dist = (mode == R_LIGHTING_REALTIME) ? 2400.0f : 1400.0f;
+    const float max_dist2 = max_dist * max_dist;
+
+    for (uint32_t i = 0; i < g_ml.light_count; ++i) {
+        const r_map_light_t *ml = &g_ml.lights[i];
+        if (ml->source == R_MAPLIGHT_EMISSIVE && mode == R_LIGHTING_HYBRID &&
+            !include_surface_proxies) {
+            continue;
+        }
+
+        /* Evaluate live lightstyle from fd->lightstyles[] */
+        float style_w = 1.0f;
+        if (fd->lightstyles && ml->lightstyle < MAX_LIGHTSTYLES) {
+            style_w = fd->lightstyles[ml->lightstyle].white;
+            if (!isfinite(style_w)) {
+                style_w = 1.0f;
+            }
+            if (style_w <= 0.01f) {
+                continue;
+            }
+            style_w = Q_clipf(style_w, 0.0f, 3.0f);
+        } else if (ml->start_off) {
+            continue;
+        }
+
+        float dist2 = DistanceSquared(fd->vieworg, ml->origin);
+        if (dist2 > max_dist2) {
+            continue;
+        }
+
+        if (has_pvs && ml->leaf_cluster >= 0 &&
+            (ml->leaf_cluster >> 3) < bsp->visrowsize &&
+            !Q_IsBitSet(cam_pvs.b, ml->leaf_cluster)) {
+            continue;
+        }
+
+        /* Deduplicate against existing game dlights (e.g. q2re CS_SHADOWLIGHTS) */
+        bool dup = false;
+        for (int k = 0; k < base_n; ++k) {
+            if (DistanceSquared(out_dlights[k].origin, ml->origin) < (40.0f * 40.0f)) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            continue;
+        }
+
+        float dist = sqrtf(max(dist2, 1.0f));
+        float score = (ml->intensity * style_w * (ml->radius + 64.0f)) / (dist + 64.0f);
+        if (ml->source == R_MAPLIGHT_SIDECAR) {
+            score *= 1.5f;
+        } else if (ml->cast_shadow) {
+            score *= 1.25f;
+        }
+
+        scored[scored_count].index = i;
+        scored[scored_count].score = score;
+        scored[scored_count].style_weight = style_w;
+        scored_count++;
+    }
+
+    if (scored_count > 1) {
+        qsort(scored, scored_count, sizeof(scored[0]), ml_cmp_scored_desc);
+    }
+
+    int out_count = base_n;
+    const float mode_scale = (mode == R_LIGHTING_HYBRID) ? 0.25f : 0.85f;
+    const int limit = min(base_n + mode_cap, max_dlights);
+
+    for (uint32_t s = 0; s < scored_count && out_count < limit; ++s) {
+        const r_map_light_t *ml = &g_ml.lights[scored[s].index];
+        dlight_t *dl = &out_dlights[out_count++];
+        memset(dl, 0, sizeof(*dl));
+        VectorCopy(ml->origin, dl->origin);
+        VectorCopy(ml->origin, dl->sphere);
+        VectorCopy(ml->color, dl->color);
+        dl->radius = ml->radius;
+        dl->sphere[3] = ml->radius;
+        dl->intensity = ml->intensity * scored[s].style_weight * mode_scale;
+        dl->shadow_stable_id = ml->stable_id;
+        dl->shadow_source_index = -1;
+        dl->shadow_lightstyle = ml->lightstyle;
+        const bool hero_hybrid_shadow =
+            (mode == R_LIGHTING_HYBRID) && ml->cast_shadow &&
+            ml->radius >= 180.0f && ml->intensity >= 0.50f;
+        dl->shadow = (ml->cast_shadow && (mode == R_LIGHTING_REALTIME ||
+                      ml->source == R_MAPLIGHT_SIDECAR || hero_hybrid_shadow))
+            ? DL_SHADOW_LIGHT : DL_SHADOW_NONE;
+        if (ml->is_spot) {
+            dl->light_type = DLIGHT_SPOT;
+            VectorCopy(ml->direction, dl->cone);
+            dl->cone[3] = ml->cone_cos;
+            dl->conecos = ml->cone_cos;
+            VectorCopy(ml->direction, dl->spot.direction);
+            dl->spot.cos_total_width = ml->cone_cos;
+            dl->spot.cos_falloff_start = min(ml->cone_cos + 0.12f, 0.999f);
+        } else {
+            dl->light_type = DLIGHT_SPHERE;
+        }
+    }
+
+    g_ml.last_info.injected_light_count = (uint32_t)(out_count - base_n);
+    return out_count;
+}
+
+void R_MapLights_UpdateDynamicGi(const dlight_t *dlights, int num_dlights)
+{
+    r_gi_grid_t *g = &g_ml.gi_grid;
+    if (!g->valid) {
+        return;
+    }
+
+    memcpy(g->dynamic_cells, g->base_cells, sizeof(g->dynamic_cells));
+    if (R_MapLights_GetGiMode() < 2 || !dlights || num_dlights <= 0) {
+        return;
+    }
+
+    /* Fast 1-bounce dynamic light injection into the coarse 16x16x8 irradiance grid */
+    const int limit = min(num_dlights, 64);
+    bool any_injected = false;
+    for (int i = 0; i < limit; ++i) {
+        const dlight_t *dl = &dlights[i];
+        if (!isfinite(dl->radius) || dl->radius < 48.0f || dl->intensity <= 0.05f) {
+            continue;
+        }
+        /* Only inject dynamic/moving lights (projectiles, flashlights, switchables) */
+        if (dl->shadow == DL_SHADOW_LIGHT && dl->shadow_lightstyle == 0) {
+            continue;
+        }
+
+        const float bounce_r = min(dl->radius * 1.35f, 512.0f);
+        const float bounce_r2 = bounce_r * bounce_r;
+        const float strength = Q_clipf(dl->intensity * 0.28f, 0.02f, 0.85f);
+
+        int x0 = Q_clip((int)((dl->origin[0] - bounce_r - g->mins[0]) * g->inv_size[0] * (float)R_GI_GRID_X),
+                        0, (int)R_GI_GRID_X - 1);
+        int x1 = Q_clip((int)((dl->origin[0] + bounce_r - g->mins[0]) * g->inv_size[0] * (float)R_GI_GRID_X),
+                        0, (int)R_GI_GRID_X - 1);
+        int y0 = Q_clip((int)((dl->origin[1] - bounce_r - g->mins[1]) * g->inv_size[1] * (float)R_GI_GRID_Y),
+                        0, (int)R_GI_GRID_Y - 1);
+        int y1 = Q_clip((int)((dl->origin[1] + bounce_r - g->mins[1]) * g->inv_size[1] * (float)R_GI_GRID_Y),
+                        0, (int)R_GI_GRID_Y - 1);
+        int z0 = Q_clip((int)((dl->origin[2] - bounce_r - g->mins[2]) * g->inv_size[2] * (float)R_GI_GRID_Z),
+                        0, (int)R_GI_GRID_Z - 1);
+        int z1 = Q_clip((int)((dl->origin[2] + bounce_r - g->mins[2]) * g->inv_size[2] * (float)R_GI_GRID_Z),
+                        0, (int)R_GI_GRID_Z - 1);
+
+        for (int gz = z0; gz <= z1; ++gz) {
+            float cz = g->mins[2] + (((float)gz + 0.5f) / (float)R_GI_GRID_Z) * (g->maxs[2] - g->mins[2]);
+            float dz = cz - dl->origin[2];
+            for (int gy = y0; gy <= y1; ++gy) {
+                float cy = g->mins[1] + (((float)gy + 0.5f) / (float)R_GI_GRID_Y) * (g->maxs[1] - g->mins[1]);
+                float dy = cy - dl->origin[1];
+                for (int gx = x0; gx <= x1; ++gx) {
+                    float cx = g->mins[0] + (((float)gx + 0.5f) / (float)R_GI_GRID_X) * (g->maxs[0] - g->mins[0]);
+                    float dx = cx - dl->origin[0];
+                    float d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 >= bounce_r2) {
+                        continue;
+                    }
+                    float t = 1.0f - sqrtf(d2) / bounce_r;
+                    float att = t * t * strength;
+                    uint32_t idx = (uint32_t)gx + (uint32_t)gy * R_GI_GRID_X +
+                                   (uint32_t)gz * (R_GI_GRID_X * R_GI_GRID_Y);
+                    g->dynamic_cells[idx][0] = min(g->dynamic_cells[idx][0] + max(dl->color[0], 0.0f) * att, 2.5f);
+                    g->dynamic_cells[idx][1] = min(g->dynamic_cells[idx][1] + max(dl->color[1], 0.0f) * att, 2.5f);
+                    g->dynamic_cells[idx][2] = min(g->dynamic_cells[idx][2] + max(dl->color[2], 0.0f) * att, 2.5f);
+                    any_injected = true;
+                }
+            }
+        }
+    }
+
+    if (any_injected) {
+        g->generation++;
+        if (g->generation == 0) {
+            g->generation = 1;
+        }
+    }
+}
+
+const r_gi_grid_t *R_MapLights_GetGiGrid(void)
+{
+    return &g_ml.gi_grid;
+}
+
+const r_map_lighting_info_t *R_MapLights_GetLastInfo(void)
+{
+    return &g_ml.last_info;
+}
+
+void R_MapLights_SampleGiGridCpu(const r_gi_grid_t *grid,
+                                 const vec3_t pos,
+                                 vec3_t out_rgb,
+                                 float *out_sky)
+{
+    if (out_rgb) {
+        VectorSet(out_rgb, 0.1f, 0.1f, 0.1f);
+    }
+    if (out_sky) {
+        *out_sky = 0.0f;
+    }
+    if (!grid || !grid->valid || !pos) {
+        return;
+    }
+
+    float fx = Q_clipf((pos[0] - grid->mins[0]) * grid->inv_size[0] * (float)R_GI_GRID_X - 0.5f,
+                       0.0f, (float)(R_GI_GRID_X - 1));
+    float fy = Q_clipf((pos[1] - grid->mins[1]) * grid->inv_size[1] * (float)R_GI_GRID_Y - 0.5f,
+                       0.0f, (float)(R_GI_GRID_Y - 1));
+    float fz = Q_clipf((pos[2] - grid->mins[2]) * grid->inv_size[2] * (float)R_GI_GRID_Z - 0.5f,
+                       0.0f, (float)(R_GI_GRID_Z - 1));
+
+    int x0 = (int)floorf(fx), x1 = min(x0 + 1, (int)R_GI_GRID_X - 1);
+    int y0 = (int)floorf(fy), y1 = min(y0 + 1, (int)R_GI_GRID_Y - 1);
+    int z0 = (int)floorf(fz), z1 = min(z0 + 1, (int)R_GI_GRID_Z - 1);
+    float tx = fx - (float)x0;
+    float ty = fy - (float)y0;
+    float tz = fz - (float)z0;
+
+    float res[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    for (int dz = 0; dz < 2; ++dz) {
+        float wz = dz ? tz : (1.0f - tz);
+        int z = dz ? z1 : z0;
+        for (int dy = 0; dy < 2; ++dy) {
+            float wy = dy ? ty : (1.0f - ty);
+            int y = dy ? y1 : y0;
+            for (int dx = 0; dx < 2; ++dx) {
+                float wx = dx ? tx : (1.0f - tx);
+                int x = dx ? x1 : x0;
+                uint32_t idx = (uint32_t)x + (uint32_t)y * R_GI_GRID_X +
+                               (uint32_t)z * (R_GI_GRID_X * R_GI_GRID_Y);
+                float w = wx * wy * wz;
+                for (int c = 0; c < 4; ++c) {
+                    res[c] += grid->dynamic_cells[idx][c] * w;
+                }
+            }
+        }
+    }
+
+    if (out_rgb) {
+        VectorSet(out_rgb, res[0], res[1], res[2]);
+    }
+    if (out_sky) {
+        *out_sky = res[3];
+    }
+}
+
+bool R_MapLights_BuildFaceLuxelSky(const bsp_t *bsp,
+                                   int face_index,
+                                   const mface_t *surf,
+                                   uint8_t *out_sky,
+                                   int width,
+                                   int height)
+{
+    if (!out_sky || width <= 0 || height <= 0) {
+        return false;
+    }
+
+    const float face_sky = R_MapLights_GetFaceSkyExposure(face_index);
+    const uint8_t face_u8 = (uint8_t)Q_clip((int)(face_sky * 255.0f + 0.5f), 0, 255);
+
+    if (!bsp || !surf || !surf->plane || !R_MapLights_IsFaceSkyMixed(face_index)) {
+        memset(out_sky, face_u8, (size_t)width * (size_t)height);
+        return false;
+    }
+
+    /* Exact 3x3 linear inverse: dot(P, A0)+off0 = s, dot(P, A1)+off1 = t, dot(P, N) = D */
+    vec3_t c0, c1, c2;
+    CrossProduct(surf->lm_axis[1], surf->plane->normal, c0);
+    CrossProduct(surf->plane->normal, surf->lm_axis[0], c1);
+    CrossProduct(surf->lm_axis[0], surf->lm_axis[1], c2);
+    const float det = DotProduct(surf->lm_axis[0], c0);
+    if (fabsf(det) < 1e-10f) {
+        memset(out_sky, face_u8, (size_t)width * (size_t)height);
+        return false;
+    }
+
+    const float inv_det = 1.0f / det;
+    vec3_t origin00, step_s, step_t, face_normal;
+    VectorScale(c0, inv_det, step_s);
+    VectorScale(c1, inv_det, step_t);
+    for (int k = 0; k < 3; ++k) {
+        origin00[k] = (-surf->lm_offset[0] * c0[k]
+                       - surf->lm_offset[1] * c1[k]
+                       + surf->plane->dist * c2[k]) * inv_det;
+    }
+    VectorCopy(surf->plane->normal, face_normal);
+    if (surf->drawflags & DSURF_PLANEBACK) {
+        VectorInverse(face_normal);
+    }
+
+    const int total = width * height;
+    int stride = 1;
+    while ((width + stride - 1) / stride * ((height + stride - 1) / stride) > 1024) {
+        stride <<= 1;
+    }
+
+    if (stride == 1) {
+        for (int t = 0; t < height; ++t) {
+            vec3_t row_pos;
+            VectorMA(origin00, (float)t, step_t, row_pos);
+            for (int s = 0; s < width; ++s) {
+                vec3_t p;
+                VectorMA(row_pos, (float)s, step_s, p);
+                float e = R_MapLights_EvalPointSkyExposure(bsp, p, face_normal);
+                out_sky[t * width + s] = (uint8_t)Q_clip((int)(e * 255.0f + 0.5f), 0, 255);
+            }
+        }
+        return true;
+    }
+
+    const int gw = (width + stride - 1) / stride + 1;
+    const int gh = (height + stride - 1) / stride + 1;
+    float coarse[2048];
+    if (gw * gh > (int)q_countof(coarse)) {
+        memset(out_sky, face_u8, (size_t)total);
+        return false;
+    }
+    for (int gy = 0; gy < gh; ++gy) {
+        const float ft = (float)min(gy * stride, height - 1);
+        vec3_t row_pos;
+        VectorMA(origin00, ft, step_t, row_pos);
+        for (int gx = 0; gx < gw; ++gx) {
+            const float fs = (float)min(gx * stride, width - 1);
+            vec3_t p;
+            VectorMA(row_pos, fs, step_s, p);
+            coarse[gy * gw + gx] = R_MapLights_EvalPointSkyExposure(bsp, p, face_normal);
+        }
+    }
+    const float inv_stride = 1.0f / (float)stride;
+    for (int t = 0; t < height; ++t) {
+        const int gy0 = min(t / stride, gh - 1);
+        const int gy1 = min(gy0 + 1, gh - 1);
+        const float ty = (float)(t - gy0 * stride) * inv_stride;
+        for (int s = 0; s < width; ++s) {
+            const int gx0 = min(s / stride, gw - 1);
+            const int gx1 = min(gx0 + 1, gw - 1);
+            const float tx = (float)(s - gx0 * stride) * inv_stride;
+            const float v00 = coarse[gy0 * gw + gx0];
+            const float v10 = coarse[gy0 * gw + gx1];
+            const float v01 = coarse[gy1 * gw + gx0];
+            const float v11 = coarse[gy1 * gw + gx1];
+            const float v0 = v00 + (v10 - v00) * tx;
+            const float v1 = v01 + (v11 - v01) * tx;
+            const float e = v0 + (v1 - v0) * ty;
+            out_sky[t * width + s] = (uint8_t)Q_clip((int)(e * 255.0f + 0.5f), 0, 255);
+        }
+    }
+    return true;
+}

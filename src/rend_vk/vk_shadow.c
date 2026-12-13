@@ -40,7 +40,7 @@ Copyright (C) 2026
 #define VK_SHADOW_INITIAL_JOINT_CAPACITY 512u
 #define VK_SHADOW_STREAM_BUFFER_MIN_BYTES (64u * 1024u)
 #define VK_SHADOW_DEFAULT_SHRINK_FRAMES 180u
-#define VK_SHADOW_RESOLUTION_POOL_COUNT 5u
+#define VK_SHADOW_RESOLUTION_POOL_COUNT 7u
 #define VK_SHADOW_MAX_MOMENT_MIPS 3
 
 // EVSM4 warp exponents shared by the moment pass (push constant) and the world/
@@ -169,7 +169,7 @@ typedef struct {
     float heightfog_end[4];
     float fog_params[4];
     renderer_light_cluster_uniform_t cluster;
-    vk_shadow_uniform_page_t pages[VK_SHADOW_MAX_PAGES];
+    vk_shadow_uniform_page_t pages[VK_SHADOW_MAX_PAGES_UBO];
     vk_shadow_uniform_dlight_t dlights[MAX_DLIGHTS];
     float fx_params[4];
     float reflect_vp[16];
@@ -177,6 +177,13 @@ typedef struct {
     float depth_fade_params[4];
     float ripple_pos[R_LIQUID_SHADER_RIPPLES][4];
     float ripple_params[R_LIQUID_SHADER_RIPPLES][4];
+    float r11_lighting[4];
+    float r11_sun_dir[4];
+    float r11_sun_color[4];
+    float r11_sky_ambient[4];
+    float r11_gi_mins[4];
+    float r11_gi_inv_size[4];
+    float r11_view_dir[4];
 } vk_shadow_uniform_t;
 
 _Static_assert(sizeof(vk_shadow_uniform_t) <= 16384,
@@ -199,6 +206,12 @@ typedef struct {
     VkBuffer dlight_ssbo_buffer;
     VkDeviceMemory dlight_ssbo_memory;
     vk_shadow_uniform_dlight_t *dlight_ssbo_mapped;
+    VkBuffer page_ssbo_buffer;
+    VkDeviceMemory page_ssbo_memory;
+    vk_shadow_uniform_page_t *page_ssbo_mapped;
+    VkBuffer gi_ssbo_buffer;
+    VkDeviceMemory gi_ssbo_memory;
+    float *gi_ssbo_mapped;
     VkBuffer vertex_buffer;
     VkDeviceMemory vertex_memory;
     VkBuffer vertex_staging_buffer;
@@ -378,10 +391,12 @@ typedef struct {
     vk_shadow_job_t jobs[VK_SHADOW_MAX_PAGES];
     uint32_t job_count;
     vk_shadow_uniform_t uniform;
+    vk_shadow_uniform_page_t pages_all[VK_SHADOW_MAX_PAGES];
+    bool far_cascade_active;
     vk_shadow_uniform_dlight_t dlights_ssbo_cpu[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
     int dlights_ssbo_count;
-    vk_shadow_light_pages_t lights[MAX_DLIGHTS];
-    vec4_t active_light_spheres[MAX_DLIGHTS];
+    vk_shadow_light_pages_t lights[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
+    vec4_t active_light_spheres[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
     int active_light_sphere_count;
 } vk_shadow_state_t;
 
@@ -621,6 +636,18 @@ static void VK_Shadow_UploadUniform(void)
                     (int)R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO);
         memcpy(frame->dlight_ssbo_mapped, vk_shadow.dlights_ssbo_cpu,
                (size_t)n * sizeof(*vk_shadow.dlights_ssbo_cpu));
+    }
+    if (frame && frame->page_ssbo_mapped && vk_shadow.max_active_page >= 0) {
+        int n = min(vk_shadow.max_active_page + 1, (int)VK_SHADOW_MAX_PAGES);
+        memcpy(frame->page_ssbo_mapped, vk_shadow.pages_all,
+               (size_t)n * sizeof(*vk_shadow.pages_all));
+    }
+    if (frame && frame->gi_ssbo_mapped && vk_shadow.uniform.r11_gi_mins[3] > 0.0f) {
+        const r_gi_grid_t *gi = R_MapLights_GetGiGrid();
+        if (gi && gi->valid) {
+            memcpy(frame->gi_ssbo_mapped, gi->dynamic_cells,
+                   sizeof(gi->dynamic_cells));
+        }
     }
     vk_shadow.uniform_dirty = false;
 }
@@ -1294,6 +1321,12 @@ static void VK_Shadow_DestroyUniformBuffer(vk_shadow_frame_resources_t *frame)
     if (!frame || !vk_shadow.ctx || !vk_shadow.ctx->device) {
         return;
     }
+    VK_Shadow_DestroyBufferPair(&frame->gi_ssbo_buffer,
+                                &frame->gi_ssbo_memory,
+                                (void **)&frame->gi_ssbo_mapped, NULL);
+    VK_Shadow_DestroyBufferPair(&frame->page_ssbo_buffer,
+                                &frame->page_ssbo_memory,
+                                (void **)&frame->page_ssbo_mapped, NULL);
     VK_Shadow_DestroyBufferPair(&frame->dlight_ssbo_buffer,
                                 &frame->dlight_ssbo_memory,
                                 (void **)&frame->dlight_ssbo_mapped, NULL);
@@ -1377,6 +1410,54 @@ static bool VK_Shadow_CreateUniformBuffer(vk_shadow_frame_resources_t *frame)
     }
     memset(frame->dlight_ssbo_mapped, 0,
            sizeof(vk_shadow_uniform_dlight_t) * R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO);
+
+    VkBufferCreateInfo page_ssbo_info = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = (VkDeviceSize)(sizeof(vk_shadow_uniform_page_t) *
+                               VK_SHADOW_MAX_PAGES),
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    if (!VK_Shadow_Check(vkCreateBuffer(device, &page_ssbo_info, NULL,
+                                        &frame->page_ssbo_buffer),
+                         "vkCreateBuffer(shadow page table ssbo)")) {
+        VK_Shadow_DestroyUniformBuffer(frame);
+        return false;
+    }
+    if (!VK_Alloc_BindBufferTracked(vk_shadow.ctx, frame->page_ssbo_buffer,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                    &frame->page_ssbo_memory,
+                                    (void **)&frame->page_ssbo_mapped,
+                                    "shadow page table ssbo")) {
+        VK_Shadow_DestroyUniformBuffer(frame);
+        return false;
+    }
+    memset(frame->page_ssbo_mapped, 0,
+           sizeof(vk_shadow_uniform_page_t) * VK_SHADOW_MAX_PAGES);
+
+    VkBufferCreateInfo gi_ssbo_info = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = (VkDeviceSize)(sizeof(float) * 4u * R_GI_GRID_CELLS),
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    if (!VK_Shadow_Check(vkCreateBuffer(device, &gi_ssbo_info, NULL,
+                                        &frame->gi_ssbo_buffer),
+                         "vkCreateBuffer(gi grid ssbo)")) {
+        VK_Shadow_DestroyUniformBuffer(frame);
+        return false;
+    }
+    if (!VK_Alloc_BindBufferTracked(vk_shadow.ctx, frame->gi_ssbo_buffer,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                    &frame->gi_ssbo_memory,
+                                    (void **)&frame->gi_ssbo_mapped,
+                                    "gi grid ssbo")) {
+        VK_Shadow_DestroyUniformBuffer(frame);
+        return false;
+    }
+    memset(frame->gi_ssbo_mapped, 0, sizeof(float) * 4u * R_GI_GRID_CELLS);
 
     memset(&vk_shadow.uniform, 0, sizeof(vk_shadow.uniform));
     vk_shadow.uniform.sun[0] = -1.0f;
@@ -1487,7 +1568,7 @@ static void VK_Shadow_DestroyDescriptors(void)
 static bool VK_Shadow_CreateDescriptors(void)
 {
     VkDevice device = vk_shadow.ctx->device;
-    VkDescriptorSetLayoutBinding bindings[6] = {
+    VkDescriptorSetLayoutBinding bindings[8] = {
         {
             .binding = 0,
             .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -1527,6 +1608,18 @@ static bool VK_Shadow_CreateDescriptors(void)
             .descriptorCount = 1,
             .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT |
                           VK_SHADER_STAGE_COMPUTE_BIT,
+        },
+        {
+            .binding = 6,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+        },
+        {
+            .binding = 7,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
         },
     };
     VkDescriptorSetLayoutCreateInfo layout_info = {
@@ -1616,7 +1709,7 @@ static bool VK_Shadow_CreateDescriptors(void)
         },
         {
             .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            .descriptorCount = 4 * VK_MAX_FRAMES_IN_FLIGHT,
+            .descriptorCount = 6 * VK_MAX_FRAMES_IN_FLIGHT,
         },
     };
     VkDescriptorPoolCreateInfo pool_info = {
@@ -1782,7 +1875,8 @@ static void VK_Shadow_UpdateFrameDescriptorSet(uint32_t frame_index)
 
     vk_shadow_frame_resources_t *frame = &vk_shadow.frame_resources[frame_index];
     if (!frame->descriptor_set || !frame->uniform_buffer ||
-        !frame->cluster_buffer || !frame->dlight_ssbo_buffer) {
+        !frame->cluster_buffer || !frame->dlight_ssbo_buffer ||
+        !frame->page_ssbo_buffer || !frame->gi_ssbo_buffer) {
         return;
     }
     VkDescriptorBufferInfo buffer_info = {
@@ -1801,7 +1895,17 @@ static void VK_Shadow_UpdateFrameDescriptorSet(uint32_t frame_index)
         .range = sizeof(vk_shadow_uniform_dlight_t) *
                  R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO,
     };
-    VkWriteDescriptorSet writes[6] = {
+    VkDescriptorBufferInfo page_table_info = {
+        .buffer = frame->page_ssbo_buffer,
+        .offset = 0,
+        .range = sizeof(vk_shadow_uniform_page_t) * VK_SHADOW_MAX_PAGES,
+    };
+    VkDescriptorBufferInfo gi_grid_info = {
+        .buffer = frame->gi_ssbo_buffer,
+        .offset = 0,
+        .range = sizeof(float) * 4u * R_GI_GRID_CELLS,
+    };
+    VkWriteDescriptorSet writes[8] = {
         {
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             .dstSet = frame->descriptor_set,
@@ -1849,6 +1953,22 @@ static void VK_Shadow_UpdateFrameDescriptorSet(uint32_t frame_index)
             .descriptorCount = 1,
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
             .pBufferInfo = &light_table_info,
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = frame->descriptor_set,
+            .dstBinding = 6,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .pBufferInfo = &page_table_info,
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = frame->descriptor_set,
+            .dstBinding = 7,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .pBufferInfo = &gi_grid_info,
         },
     };
     vkUpdateDescriptorSets(vk_shadow.ctx->device, q_countof(writes), writes,
@@ -4139,6 +4259,9 @@ static void VK_Shadow_RecordLightPage(const shadow_view_desc_t *view)
             view->cascade < SHADOW_FRONTEND_MAX_SUN_CASCADES) {
             vk_shadow.sun_cascade_mask |= BIT(view->cascade);
         }
+        if (view->is_far_cascade) {
+            vk_shadow.far_cascade_active = true;
+        }
         if (vk_shadow.uniform.sun[0] < 0.0f ||
             (float)view->page.index < vk_shadow.uniform.sun[0]) {
             vk_shadow.uniform.sun[0] = (float)view->page.index;
@@ -4151,12 +4274,12 @@ static void VK_Shadow_RecordLightPage(const shadow_view_desc_t *view)
         }
         vk_shadow.uniform.sun[1] = (float)cascade_count;
         vk_shadow.uniform.sun[2] =
-            vk_shadow.uniform.pages[view->page.index].params[2];
+            vk_shadow.pages_all[view->page.index].params[2];
         vk_shadow.uniform.sun[3] = VK_SHADOW_DEFAULT_STRENGTH;
         return;
     }
 
-    if (view->light_index >= MAX_DLIGHTS) {
+    if (view->light_index >= R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO) {
         return;
     }
 
@@ -4178,7 +4301,7 @@ static void VK_Shadow_RecordLightPage(const shadow_view_desc_t *view)
     }
     light->page_count = count;
     if (first_page && count > 0 &&
-        vk_shadow.active_light_sphere_count < MAX_DLIGHTS) {
+        vk_shadow.active_light_sphere_count < R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO) {
         vec4_t *sphere =
             &vk_shadow.active_light_spheres[vk_shadow.active_light_sphere_count++];
         VectorCopy(view->origin, *sphere);
@@ -4193,7 +4316,7 @@ static void VK_Shadow_RegisterView(const shadow_view_desc_t *view)
     }
 
     vk_shadow_uniform_page_t *page =
-        &vk_shadow.uniform.pages[view->page.index];
+        &vk_shadow.pages_all[view->page.index];
     const vk_shadow_page_mapping_t *mapping =
         &vk_shadow_page_mappings[view->page.index];
     if (!mapping->valid || mapping->generation != view->page.generation ||
@@ -4213,6 +4336,9 @@ static void VK_Shadow_RegisterView(const shadow_view_desc_t *view)
     page->location[1] = (float)mapping->pool_index;
     page->location[2] = linear_near;
     page->location[3] = linear_inv_range;
+    if (view->page.index < VK_SHADOW_MAX_PAGES_UBO) {
+        vk_shadow.uniform.pages[view->page.index] = *page;
+    }
 
     vk_shadow.max_active_page = max(vk_shadow.max_active_page,
                                     (int)view->page.index);
@@ -4358,12 +4484,19 @@ VkDescriptorSet VK_Shadow_GetDescriptorSet(void)
 
 bool VK_Shadow_HasActiveReceiverLighting(void)
 {
-    return vk_shadow.sun_active || vk_shadow.uniform.dlight_count[0] > 0.0f;
+    return vk_shadow.sun_active ||
+           vk_shadow.uniform.dlight_count[0] > 0.0f ||
+           vk_shadow.uniform.r11_lighting[0] > 0.5f;
 }
 
 bool VK_Shadow_HasActiveSunLighting(void)
 {
     return vk_shadow.sun_active;
+}
+
+bool VK_Shadow_HasActiveR11Lighting(void)
+{
+    return vk_shadow.uniform.r11_lighting[0] > 0.5f;
 }
 
 int VK_Shadow_ActiveFilterSpec(void)
@@ -4448,7 +4581,7 @@ static void VK_Shadow_FillDlightPages(int source_index,
     Vector4Set(out->shadow_pages0, -1.0f, -1.0f, -1.0f, -1.0f);
     Vector4Set(out->shadow_pages1, -1.0f, -1.0f, 0.0f, 0.0f);
 
-    if (source_index < 0 || source_index >= MAX_DLIGHTS) {
+    if (source_index < 0 || source_index >= R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO) {
         return;
     }
 
@@ -4566,6 +4699,95 @@ void VK_Shadow_SetPresentationParams(bool linear_pipeline, bool lm_is_hdr,
                    (const byte *)&vk_shadow.uniform + tail_ofs,
                    sizeof(vk_shadow.uniform) - tail_ofs);
         }
+    }
+}
+
+void VK_Shadow_SetR11Lighting(const r_map_lighting_info_t *info,
+                              float sun_angle_deg, const vec3_t view_dir)
+{
+    memset(vk_shadow.uniform.r11_lighting, 0,
+           sizeof(vk_shadow.uniform.r11_lighting));
+    memset(vk_shadow.uniform.r11_sun_dir, 0,
+           sizeof(vk_shadow.uniform.r11_sun_dir));
+    memset(vk_shadow.uniform.r11_sun_color, 0,
+           sizeof(vk_shadow.uniform.r11_sun_color));
+    memset(vk_shadow.uniform.r11_sky_ambient, 0,
+           sizeof(vk_shadow.uniform.r11_sky_ambient));
+    memset(vk_shadow.uniform.r11_gi_mins, 0,
+           sizeof(vk_shadow.uniform.r11_gi_mins));
+    Vector4Set(vk_shadow.uniform.r11_gi_inv_size, 1.0f, 1.0f, 1.0f, 0.0f);
+    memset(vk_shadow.uniform.r11_view_dir, 0,
+           sizeof(vk_shadow.uniform.r11_view_dir));
+
+    const float sun_tan = tanf(DEG2RAD(Q_clipf(sun_angle_deg, 0.05f, 10.0f) * 0.5f));
+    vk_shadow.uniform.r11_sun_dir[3] = sun_tan;
+    vk_shadow.uniform.r11_sky_ambient[3] = vk_shadow.far_cascade_active ? 1.0f : 0.0f;
+    if (view_dir) {
+        VectorCopy(view_dir, vk_shadow.uniform.r11_view_dir);
+    }
+
+    if (info) {
+        vk_shadow.uniform.r11_lighting[0] = (float)info->mode;
+        vk_shadow.uniform.r11_lighting[1] = (float)info->gi_mode;
+        vk_shadow.uniform.r11_lighting[2] = info->gi_strength;
+        vk_shadow.uniform.r11_lighting[3] = info->direct_scale;
+        VectorCopy(info->sun_dir, vk_shadow.uniform.r11_sun_dir);
+        VectorCopy(info->sun_color, vk_shadow.uniform.r11_sun_color);
+        vk_shadow.uniform.r11_sun_color[3] =
+            info->sun_active ? info->sun_intensity : 0.0f;
+        VectorCopy(info->sky_ambient, vk_shadow.uniform.r11_sky_ambient);
+        vk_shadow.uniform.r11_gi_inv_size[3] = info->has_sky ? 1.0f : 0.0f;
+
+        const r_gi_grid_t *gi = R_MapLights_GetGiGrid();
+        if (gi && gi->valid && info->mode != R_LIGHTING_CLASSIC) {
+            VectorCopy(gi->mins, vk_shadow.uniform.r11_gi_mins);
+            vk_shadow.uniform.r11_gi_mins[3] = 1.0f;
+            VectorCopy(gi->inv_size, vk_shadow.uniform.r11_gi_inv_size);
+            vk_shadow.uniform.r11_gi_inv_size[3] = info->has_sky ? 1.0f : 0.0f;
+        }
+    }
+    vk_shadow.uniform_dirty = true;
+}
+
+void VK_Shadow_ReleaseIdleResources(void)
+{
+    if (!vk_shadow.initialized || !vk_shadow.ctx || !vk_shadow.ctx->device) {
+        return;
+    }
+    bool released_any = false;
+    for (uint32_t pool_index = 0;
+         pool_index < VK_SHADOW_RESOLUTION_POOL_COUNT; pool_index++) {
+        if (!VK_Shadow_SelectResolutionPool(pool_index) ||
+            !vk_shadow.resources_ok) {
+            continue;
+        }
+        if (pool_index == 0) {
+            if (vk_shadow.page_capacity > 1) {
+                bool reallocated = false;
+                if (VK_Shadow_EnsureResources(
+                        VK_Shadow_ResolutionForPool(pool_index),
+                        SHADOW_STORAGE_DEPTH_COMPARE, 1, true, &reallocated) &&
+                    reallocated) {
+                    VK_Shadow_InvalidatePoolMappings(pool_index, 1);
+                    released_any = true;
+                }
+            }
+            continue;
+        }
+        VK_Shadow_RetireActiveResources();
+        VK_Shadow_InvalidatePoolMappings(pool_index, 0);
+        released_any = true;
+    }
+    if (released_any) {
+        VK_Shadow_MarkDescriptorsDirty();
+        memset(vk_shadow_pool_frame_required_pages, 0,
+               sizeof(vk_shadow_pool_frame_required_pages));
+        memset(vk_shadow_pool_completed_required_pages, 0,
+               sizeof(vk_shadow_pool_completed_required_pages));
+        memset(vk_shadow_pool_shrink_target_capacity, 0,
+               sizeof(vk_shadow_pool_shrink_target_capacity));
+        memset(vk_shadow_pool_shrink_stable_frames, 0,
+               sizeof(vk_shadow_pool_shrink_stable_frames));
     }
 }
 
@@ -4841,10 +5063,12 @@ void VK_Shadow_BeginFrame(void *userdata,
     vk_shadow.job_count = 0;
     vk_shadow.max_active_page = -1;
     vk_shadow.sun_active = false;
+    vk_shadow.far_cascade_active = false;
     vk_shadow.active_light_sphere_count = 0;
     vk_shadow.world_faces_considered = 0;
     vk_shadow.world_faces_submitted = 0;
     memset(&vk_shadow.uniform, 0, sizeof(vk_shadow.uniform));
+    memset(vk_shadow.pages_all, 0, sizeof(vk_shadow.pages_all));
     vk_shadow.uniform.global[1] = VK_SHADOW_DEFAULT_STRENGTH;
     vk_shadow.uniform.sun[0] = -1.0f;
     vk_shadow.uniform.dlight_count[1] = 1.0f;
@@ -4860,7 +5084,7 @@ void VK_Shadow_BeginFrame(void *userdata,
     vk_shadow.uniform.moment_tuning[2] = 1.0f;
     vk_shadow.uniform.moment_tuning[3] = VK_World_Fullbright() ? 1.0f : 0.0f;
     vk_shadow.uniform.glowmap_tuning[0] = 1.0f;
-    for (int i = 0; i < MAX_DLIGHTS; i++) {
+    for (int i = 0; i < R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO; i++) {
         for (int j = 0; j < SHADOW_FRONTEND_POINT_FACES; j++) {
             vk_shadow.lights[i].pages[j] = -1;
         }
@@ -5472,7 +5696,7 @@ const char *VK_Shadow_DescribeMaterialization(void *userdata)
         return "unallocated";
     }
 
-    char pools[128] = { 0 };
+    char pools[160] = { 0 };
     size_t used = 0;
     int max_mips = 0;
     uint32_t max_slots = 0;
