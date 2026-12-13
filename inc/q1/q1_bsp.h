@@ -193,6 +193,11 @@ void Q1_BSP_FreeData(q1_bsp_data_t *data);
 /* Extract worldspawn keys (sky/skyname, fog, skyfog, liquid alphas) from entity text. */
 void Q1_BSP_ParseWorldspawnMeta(const char *entitystring, q1_worldspawn_meta_t *out);
 
+/* Validate an external .ent override against a BSP's model count.
+ * Rejects empty/malformed entity lumps or any "model" "*N" with N >= num_models. */
+bool Q1_BSP_ValidateExternalEnt(const char *ent_data, size_t ent_len,
+                                uint32_t num_models, int *out_bad_submodel);
+
 /* Decode a single HDR E5B9G9R9 (LIT2 / LIGHTING_E5BGR9) luxel to hue-preserved 8-bit RGB. */
 void Q1_BSP_DecodeRGB9E5(uint32_t packed, byte out_rgb[3]);
 

@@ -15,6 +15,7 @@ version.
 #include "q1/q1_bsp.h"
 #include "q1/q1_wad.h"
 #include "common/common.h"
+#include "common/cvar.h"
 #include "common/error.h"
 #include "common/files.h"
 #include "common/intreadwrite.h"
@@ -142,6 +143,107 @@ skip:
     }
     out[len] = '\0';
     return p;
+}
+
+static const char *Q1_WS_NextTokenBounded(const char *p, const char *end,
+                                          char *out, size_t out_sz)
+{
+    size_t len = 0;
+    out[0] = '\0';
+    if (!p || p >= end) return NULL;
+
+skip:
+    while (p < end && (unsigned char)*p <= ' ') {
+        if (!*p) return NULL;
+        p++;
+    }
+    if (p >= end || !*p) return NULL;
+    if (p + 1 < end && p[0] == '/' && p[1] == '/') {
+        while (p < end && *p && *p != '\n') p++;
+        goto skip;
+    }
+    if (*p == '"') {
+        p++;
+        while (p < end && *p && *p != '"') {
+            if (len + 1 < out_sz) out[len++] = *p;
+            p++;
+        }
+        if (p < end && *p == '"') p++;
+        out[len] = '\0';
+        return p;
+    }
+    if (*p == '{' || *p == '}') {
+        if (out_sz > 1) {
+            out[0] = *p;
+            out[1] = '\0';
+        }
+        return p + 1;
+    }
+    while (p < end && (unsigned char)*p > ' ' && *p != '{' && *p != '}') {
+        if (len + 1 < out_sz) out[len++] = *p;
+        p++;
+    }
+    out[len] = '\0';
+    return p;
+}
+
+bool Q1_BSP_ValidateExternalEnt(const char *ent_data, size_t ent_len,
+                                uint32_t num_models, int *out_bad_submodel)
+{
+    if (out_bad_submodel) {
+        *out_bad_submodel = -1;
+    }
+    if (!ent_data || ent_len == 0 || num_models == 0) {
+        return false;
+    }
+
+    const char *p = ent_data;
+    const char *end = ent_data + ent_len;
+    char key[256];
+    char val[256];
+    int entity_count = 0;
+
+    for (;;) {
+        p = Q1_WS_NextTokenBounded(p, end, key, sizeof(key));
+        if (!p) {
+            break;
+        }
+        if (strcmp(key, "{") != 0) {
+            return false;
+        }
+        entity_count++;
+
+        for (;;) {
+            p = Q1_WS_NextTokenBounded(p, end, key, sizeof(key));
+            if (!p) {
+                return false;
+            }
+            if (strcmp(key, "}") == 0) {
+                break;
+            }
+            if (strcmp(key, "{") == 0) {
+                return false;
+            }
+            p = Q1_WS_NextTokenBounded(p, end, val, sizeof(val));
+            if (!p || strcmp(val, "{") == 0 || strcmp(val, "}") == 0) {
+                return false;
+            }
+            if (!Q_stricmp(key, "model") && val[0] == '*') {
+                char *num_end = NULL;
+                long sub = strtol(val + 1, &num_end, 10);
+                if (!num_end || num_end == val + 1 || *num_end != '\0' ||
+                    sub < 0 || (uint64_t)sub >= (uint64_t)num_models) {
+                    if (out_bad_submodel && num_end && num_end != val + 1 &&
+                        *num_end == '\0' && sub >= 0 && sub <= INT_MAX) {
+                        *out_bad_submodel = (int)sub;
+                    }
+                    return false;
+                }
+            }
+        }
+    }
+
+    return entity_count > 0;
 }
 
 void Q1_BSP_ParseWorldspawnMeta(const char *entitystring, q1_worldspawn_meta_t *out)
@@ -913,17 +1015,39 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
         COM_StripExtension(map_bare, p, sizeof(map_bare));
     }
 
-    // Optional external maps/<map>.ent entity override
+    // Optional external maps/<map>.ent entity override (QuakeSpasm/Ironwail compatible).
+    // Respect external_ents cvar, keep mod BSPs isolated from base id1 .ent overrides,
+    // and validate all inline submodel references (*N < num_models) before accepting.
     char *ext_ent_data = NULL;
     uint32_t ext_ent_len = 0;
-    if (fs_gamedir[0]) {
+    cvar_t *ext_ents_cv = Cvar_FindVar("external_ents");
+    bool allow_external_ents = !ext_ents_cv || ext_ents_cv->integer != 0;
+    if (allow_external_ents && fs_gamedir[0]) {
         char ent_path[MAX_QPATH];
         COM_StripExtension(ent_path, name, sizeof(ent_path));
         if (Q_strlcat(ent_path, ".ent", sizeof(ent_path)) < sizeof(ent_path)) {
-            int elen = FS_LoadFile(ent_path, (void **)&ext_ent_data);
+            unsigned ent_flags = 0;
+            cvar_t *game_cv = Cvar_FindVar("game");
+            if (game_cv && game_cv->string[0] && FS_FileExistsEx(name, FS_PATH_GAME)) {
+                ent_flags = FS_PATH_GAME;
+            }
+            int elen = FS_LoadFileEx(ent_path, (void **)&ext_ent_data, ent_flags, TAG_FILESYSTEM);
             if (ext_ent_data && elen > 0 && elen <= 16 * 1024 * 1024) {
-                ext_ent_len = (uint32_t)elen;
-                Com_DPrintf("BSP_LoadQ1: loaded external entities %s (%u bytes)\n", ent_path, ext_ent_len);
+                int bad_sub = -1;
+                if (Q1_BSP_ValidateExternalEnt(ext_ent_data, (size_t)elen, num_models, &bad_sub)) {
+                    ext_ent_len = (uint32_t)elen;
+                    Com_DPrintf("BSP_LoadQ1: loaded external entities %s (%u bytes)\n", ent_path, ext_ent_len);
+                } else {
+                    if (bad_sub >= 0) {
+                        Com_WPrintf("BSP_LoadQ1: ignoring incompatible external entities %s "
+                                    "(references *%d, %s has %u models)\n",
+                                    ent_path, bad_sub, name, num_models);
+                    } else {
+                        Com_WPrintf("BSP_LoadQ1: ignoring malformed external entities %s\n", ent_path);
+                    }
+                    FS_FreeFile(ext_ent_data);
+                    ext_ent_data = NULL;
+                }
             } else if (ext_ent_data) {
                 FS_FreeFile(ext_ent_data);
                 ext_ent_data = NULL;

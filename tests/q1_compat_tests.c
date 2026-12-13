@@ -2379,6 +2379,42 @@ static int test_q1_05_06_07_ecosystem(void)
     return 0;
 }
 
+static int test_external_ent_validation(void)
+{
+    int bad_sub = -1;
+
+    /* Valid external .ent within BSP model count (0..6) plus external .bsp model */
+    const char *good_ent =
+        "// QuakeSpasm-style override\n"
+        "{\n\"classname\" \"worldspawn\"\n\"message\" \"Test\"\n}\n"
+        "{\n\"classname\" \"func_plat\"\n\"model\" \"*6\"\n}\n"
+        "{\n\"classname\" \"item_health\"\n\"model\" \"maps/b_bh25.bsp\"\n}\n";
+    CHECK(Q1_BSP_ValidateExternalEnt(good_ent, strlen(good_ent), 7, &bad_sub));
+    CHECK(bad_sub == -1);
+
+    /* Incompatible external .ent referencing *7 on a 7-model BSP (valid: *1..*6) */
+    const char *oob_ent =
+        "{\n\"classname\" \"worldspawn\"\n}\n"
+        "{\n\"classname\" \"func_plat\"\n\"model\" \"*7\"\n}\n";
+    CHECK(!Q1_BSP_ValidateExternalEnt(oob_ent, strlen(oob_ent), 7, &bad_sub));
+    CHECK(bad_sub == 7);
+
+    /* Malformed submodel syntax, empty, and unclosed braces rejected */
+    const char *bad_star = "{\n\"classname\" \"func_door\"\n\"model\" \"*abc\"\n}\n";
+    CHECK(!Q1_BSP_ValidateExternalEnt(bad_star, strlen(bad_star), 10, &bad_sub));
+    CHECK(bad_sub == -1);
+
+    const char *neg_star = "{\n\"classname\" \"func_door\"\n\"model\" \"*-1\"\n}\n";
+    CHECK(!Q1_BSP_ValidateExternalEnt(neg_star, strlen(neg_star), 10, &bad_sub));
+
+    const char *unclosed = "{\n\"classname\" \"worldspawn\"\n";
+    CHECK(!Q1_BSP_ValidateExternalEnt(unclosed, strlen(unclosed), 10, &bad_sub));
+    CHECK(!Q1_BSP_ValidateExternalEnt("", 0, 10, &bad_sub));
+    CHECK(!Q1_BSP_ValidateExternalEnt("// comment only\n", 16, 10, &bad_sub));
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_palette_and_wad2() != 0) return 1;
@@ -2389,7 +2425,8 @@ int main(void)
     if (test_q1_04_extensions_and_32bit_vm() != 0) return 1;
     if (test_q1_04_getsurface_and_rotating_bmodel() != 0) return 1;
     if (test_q1_05_06_07_ecosystem() != 0) return 1;
+    if (test_external_ent_validation() != 0) return 1;
 
-    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist verified)\n");
+    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist, external .ent validation verified)\n");
     return 0;
 }

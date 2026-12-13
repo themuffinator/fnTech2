@@ -2151,6 +2151,7 @@ void Q1_SV_Init(void)
     q1_sv_idealpitchscale = Cvar_Get("sv_idealpitchscale", "0.8", 0);
     q1_sv_aim           = Cvar_Get("sv_aim", "0.93", CVAR_ARCHIVE);
     q1_sv_nostep        = Cvar_Get("sv_nostep", "0", 0);
+    Cvar_Get("external_ents", "1", CVAR_ARCHIVE);
     q1_sv_protocol      = Cvar_Get("sv_protocol", "0", 0);
     q1_sv_ticrate       = Cvar_Get("sv_ticrate", "0.0138889", CVAR_ARCHIVE);
     q1_max_edicts       = Cvar_Get("max_edicts", "8192", CVAR_ARCHIVE);
