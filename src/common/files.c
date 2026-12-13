@@ -41,6 +41,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <dirent.h>
 #endif
 
 #if USE_ZLIB
@@ -1458,6 +1460,14 @@ static int64_t open_file_read(file_t *file, const char *normalized, size_t namel
                 if (ret != Q_ERR(ENOENT))
                     return ret;
             }
+            {
+                char resolved[MAX_OSPATH];
+                if (FS_ResolveCaseInsensitivePath(search->filename, normalized, resolved, sizeof(resolved))) {
+                    ret = open_from_disk(file, resolved);
+                    if (ret != Q_ERR(ENOENT))
+                        return ret;
+                }
+            }
 #endif
         }
     }
@@ -1468,6 +1478,162 @@ static int64_t open_file_read(file_t *file, const char *normalized, size_t namel
 fail:
     FS_DPrintf("%s: %s: %s\n", __func__, normalized, Q_ErrorString(ret));
     return ret;
+}
+
+static bool fs_is_safe_ci_segment(const char *seg, size_t len)
+{
+    if (len == 0)
+        return false;
+    if ((len == 1 && seg[0] == '.') || (len == 2 && seg[0] == '.' && seg[1] == '.'))
+        return false;
+    for (size_t i = 0; i < len; i++) {
+        if (seg[i] == '\\' || seg[i] == ':' || (unsigned char)seg[i] < 0x20)
+            return false;
+    }
+    return true;
+}
+
+#ifndef _WIN32
+static bool fs_resolve_ci_r(const char *cur, const char *rel, char *out, size_t out_size, int depth)
+{
+    if (++depth > 16 || !rel || !rel[0])
+        return false;
+
+    const char *slash = strchr(rel, '/');
+    size_t slen = slash ? (size_t)(slash - rel) : strlen(rel);
+    if (!fs_is_safe_ci_segment(rel, slen) || slen >= MAX_OSPATH)
+        return false;
+
+    const char *next = slash ? (slash + 1) : NULL;
+    if (next && !*next)
+        return false;
+
+    char seg[MAX_OSPATH];
+    memcpy(seg, rel, slen);
+    seg[slen] = '\0';
+
+    char cand[MAX_OSPATH];
+    if (Q_snprintf(cand, sizeof(cand), "%s/%s", cur, seg) < sizeof(cand) &&
+        os_access(cand, F_OK) == 0) {
+        if (!next) {
+            return Q_strlcpy(out, cand, out_size) < out_size;
+        }
+        if (fs_resolve_ci_r(cand, next, out, out_size, depth))
+            return true;
+    }
+
+    DIR *dir = opendir(cur);
+    if (!dir)
+        return false;
+
+    int scanned = 0;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (++scanned > 8192)
+            break;
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+            continue;
+        if (!Q_stricmp(ent->d_name, seg) && strcmp(ent->d_name, seg) != 0) {
+            if (Q_snprintf(cand, sizeof(cand), "%s/%s", cur, ent->d_name) >= sizeof(cand))
+                continue;
+            if (!next) {
+                closedir(dir);
+                return Q_strlcpy(out, cand, out_size) < out_size;
+            }
+            if (fs_resolve_ci_r(cand, next, out, out_size, depth)) {
+                closedir(dir);
+                return true;
+            }
+        }
+    }
+    closedir(dir);
+    return false;
+}
+
+static void fs_list_ci_dirs_r(listfiles_t *list, const char *cur, const char *rel,
+                              size_t base_root_len, unsigned flags, int depth)
+{
+    if (++depth > 16 || !rel || !rel[0] || list->count >= MAX_LISTED_FILES)
+        return;
+
+    const char *slash = strchr(rel, '/');
+    size_t slen = slash ? (size_t)(slash - rel) : strlen(rel);
+    if (!fs_is_safe_ci_segment(rel, slen) || slen >= MAX_OSPATH)
+        return;
+
+    const char *next = slash ? (slash + 1) : NULL;
+    if (next && !*next)
+        return;
+
+    char seg[MAX_OSPATH];
+    memcpy(seg, rel, slen);
+    seg[slen] = '\0';
+
+    DIR *dir = opendir(cur);
+    if (!dir)
+        return;
+
+    int scanned = 0;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL && list->count < MAX_LISTED_FILES) {
+        if (++scanned > 8192)
+            break;
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+            continue;
+        if (!Q_stricmp(ent->d_name, seg)) {
+            char cand[MAX_OSPATH];
+            if (Q_snprintf(cand, sizeof(cand), "%s/%s", cur, ent->d_name) >= sizeof(cand))
+                continue;
+            if (!next) {
+                list->baselen = (flags & FS_SEARCH_SAVEPATH) ? base_root_len : (strlen(cand) + 1);
+                Sys_ListFiles_r(list, cand, 0);
+            } else {
+                fs_list_ci_dirs_r(list, cand, next, base_root_len, flags, depth);
+            }
+        }
+    }
+    closedir(dir);
+}
+#endif
+
+bool FS_ResolveCaseInsensitivePath(const char *root, const char *rel, char *out, size_t out_size)
+{
+    if (!root || !root[0] || !rel || !rel[0] || !out || out_size == 0)
+        return false;
+    if (rel[0] == '/' || rel[0] == '\\')
+        return false;
+
+#ifdef _WIN32
+    /* Validate strict path containment even on case-insensitive Windows hosts */
+    const char *scan = rel;
+    int segs = 0;
+    while (*scan) {
+        const char *slash = strchr(scan, '/');
+        size_t slen = slash ? (size_t)(slash - scan) : strlen(scan);
+        if (!fs_is_safe_ci_segment(scan, slen) || ++segs > 16)
+            return false;
+        if (!slash)
+            break;
+        scan = slash + 1;
+        if (!*scan)
+            return false;
+    }
+    if (Q_concat(out, out_size, root, "/", rel) >= out_size)
+        return false;
+    return os_access(out, F_OK) == 0;
+#else
+    char cur[MAX_OSPATH];
+    if (Q_strlcpy(cur, root, sizeof(cur)) >= sizeof(cur))
+        return false;
+
+    /* Strip trailing slashes from root except bare "/" */
+    size_t cur_len = strlen(cur);
+    while (cur_len > 1 && cur[cur_len - 1] == '/') {
+        cur[--cur_len] = '\0';
+    }
+
+    return fs_resolve_ci_r(cur, rel, out, out_size, 0);
+#endif
 }
 
 // Normalizes quake path, expands symlinks
@@ -2749,6 +2915,15 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
         return;
     }
 
+#ifndef _WIN32
+    if (os_access(fs_gamedir, F_OK) == -1) {
+        char resolved[MAX_OSPATH];
+        if (FS_ResolveCaseInsensitivePath(base, game, resolved, sizeof(resolved))) {
+            len = Q_strlcpy(fs_gamedir, resolved, sizeof(fs_gamedir));
+        }
+    }
+#endif
+
     if (skip_if_not_exist && os_access(fs_gamedir, F_OK) == -1) {
         Com_DPrintf("%s does not exist, skipping\n", fs_gamedir);
         return;
@@ -3097,13 +3272,20 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
                 if (valid == PATH_INVALID) {
                     continue;
                 }
+#ifndef _WIN32
+                /* On POSIX case-sensitive filesystems, scan all case-variant
+                 * sibling subdirectories (e.g., both maps/ and MAPS/). */
+                fs_list_ci_dirs_r(&list, search->filename, path, len, flags, 0);
+                continue;
+#else
                 if (Q_concat(buffer, sizeof(buffer), search->filename, "/", path) >= sizeof(buffer)) {
                     continue;
                 }
                 if (!(flags & FS_SEARCH_SAVEPATH)) {
-                    len += pathlen + 1; // skip path
+                    len = strlen(buffer) + 1; // skip path
                 }
                 s = buffer;
+#endif
             } else {
                 s = search->filename;
             }
@@ -3386,6 +3568,15 @@ recheck:
                 ret = get_path_info(fullpath, &info);
                 if (ret == Q_ERR_SUCCESS)
                     Com_Printf("Physical path found after converting to lower case.\n");
+            }
+            if (ret == Q_ERR(ENOENT)) {
+                char resolved[MAX_OSPATH];
+                if (FS_ResolveCaseInsensitivePath(search->filename, normalized, resolved, sizeof(resolved))) {
+                    Q_strlcpy(fullpath, resolved, sizeof(fullpath));
+                    ret = get_path_info(fullpath, &info);
+                    if (ret == Q_ERR_SUCCESS)
+                        Com_Printf("Physical path found via case-insensitive resolution.\n");
+                }
             }
 #endif
 
@@ -3738,6 +3929,15 @@ static void add_game_kpf(unsigned mode, const char *dir)
     if (Q_snprintf(path, sizeof(path), "%s/%s", dir, kpf_name) >= sizeof(path))
         return;
 
+#ifndef _WIN32
+    if (os_access(path, F_OK) == -1) {
+        char resolved[MAX_OSPATH];
+        if (FS_ResolveCaseInsensitivePath(dir, kpf_name, resolved, sizeof(resolved))) {
+            Q_strlcpy(path, resolved, sizeof(path));
+        }
+    }
+#endif
+
     pack = load_zip_file(path);
     if (!pack)
         return;
@@ -3774,6 +3974,11 @@ static void setup_base_paths(void)
     const char *base_game = FS_BaseGame();
     const bool mount_kpf = !profile || (profile->archive_flags & FNTECH2_ARCHIVE_KPF) != 0u;
 
+    /* LIFO search-path order: mount KPF before base_game so base_game/pak0.pak
+     * sits at higher priority. Retail Steam Quake/rerelease/QuakeEX.kpf carries
+     * 27-byte placeholder localization/loc_*.txt stubs while rerelease/id1/pak0.pak
+     * holds the full localization tables, 44.1 kHz remastered WAVs, and MD5 models;
+     * Q2RE Q2Game.kpf likewise sits below baseq2/. */
     add_builtin_content();
     if (mount_kpf)
         add_game_kpf(FS_PATH_BASE | FS_DIR_BASE, base);
@@ -4031,7 +4236,13 @@ static bool fs_dir_contains_file(const char *dir, const char *filename)
         return false;
     if (Q_concat(path, sizeof(path), dir, PATH_SEP_STRING, filename) >= sizeof(path))
         return false;
-    return os_access(path, F_OK) == 0;
+    if (os_access(path, F_OK) == 0)
+        return true;
+#ifndef _WIN32
+    return FS_ResolveCaseInsensitivePath(dir, filename, path, sizeof(path));
+#else
+    return false;
+#endif
 }
 
 bool FS_ValidateModDirectory(const char *mod_name, char *reason, size_t reason_size)
@@ -4375,9 +4586,25 @@ static bool fs_real_path_exists(const char *path)
     return path && path[0] && os_access(path, F_OK) == 0;
 }
 
-static bool fs_dir_has_profile_data(const char *dir, int rerelease_mode)
+static bool fs_real_rel_path_exists(const char *dir, const char *rel)
 {
     char probe[MAX_OSPATH];
+    if (!dir || !dir[0] || !rel || !rel[0])
+        return false;
+    if (Q_snprintf(probe, sizeof(probe), "%s/%s", dir, rel) < sizeof(probe) &&
+        fs_real_path_exists(probe)) {
+        return true;
+    }
+#ifndef _WIN32
+    return FS_ResolveCaseInsensitivePath(dir, rel, probe, sizeof(probe));
+#else
+    return false;
+#endif
+}
+
+static bool fs_dir_has_profile_data(const char *dir, int rerelease_mode)
+{
+    char rel[MAX_OSPATH];
     const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
 
     if (!dir || !dir[0])
@@ -4388,23 +4615,25 @@ static bool fs_dir_has_profile_data(const char *dir, int rerelease_mode)
         if (markers & profile->install_marker)
             return true;
         if (profile->archive_flags & FNTECH2_ARCHIVE_PK3) {
-            if (Q_snprintf(probe, sizeof(probe), "%s/%s/pak0.pk3", dir, profile->base_game) < sizeof(probe) &&
-                fs_real_path_exists(probe)) {
+            if (Q_snprintf(rel, sizeof(rel), "%s/pak0.pk3", profile->base_game) < sizeof(rel) &&
+                fs_real_rel_path_exists(dir, rel)) {
                 return true;
             }
-            return false;
+            if (!(profile->archive_flags & FNTECH2_ARCHIVE_PAK)) {
+                return false;
+            }
         }
     }
 
     if (rerelease_mode == RERELEASE_MODE_YES) {
-        if (Q_snprintf(probe, sizeof(probe), "%s/Q2Game.kpf", dir) < sizeof(probe) &&
-            fs_real_path_exists(probe)) {
+        const char *kpf_name = Com_GameIsQ1RE() ? "QuakeEX.kpf" : "Q2Game.kpf";
+        if (fs_real_rel_path_exists(dir, kpf_name)) {
             return true;
         }
     }
 
-    if (Q_snprintf(probe, sizeof(probe), "%s/%s/pak0.pak", dir, FS_BaseGame()) < sizeof(probe) &&
-        fs_real_path_exists(probe)) {
+    if (Q_snprintf(rel, sizeof(rel), "%s/pak0.pak", FS_BaseGame()) < sizeof(rel) &&
+        fs_real_rel_path_exists(dir, rel)) {
         return true;
     }
 
@@ -4530,10 +4759,10 @@ void FS_Init(void)
     // Warn on a common misconfiguration: pointing basedir directly at the base game dir
     {
         const char *base_game = FS_BaseGame();
-        char direct_pak[MAX_OSPATH], nested_pak[MAX_OSPATH];
-        if (Q_snprintf(direct_pak, sizeof(direct_pak), "%s/pak0.pak", sys_basedir->string) < sizeof(direct_pak) &&
-            Q_snprintf(nested_pak, sizeof(nested_pak), "%s/%s/pak0.pak", sys_basedir->string, base_game) < sizeof(nested_pak) &&
-            fs_real_path_exists(direct_pak) && !fs_real_path_exists(nested_pak)) {
+        char nested_rel[MAX_OSPATH];
+        if (Q_snprintf(nested_rel, sizeof(nested_rel), "%s/pak0.pak", base_game) < sizeof(nested_rel) &&
+            fs_real_rel_path_exists(sys_basedir->string, "pak0.pak") &&
+            !fs_real_rel_path_exists(sys_basedir->string, nested_rel)) {
             Com_WPrintf("basedir '%s' contains pak0.pak directly; pass the parent directory containing '%s/' instead.\n",
                         sys_basedir->string, base_game);
         }

@@ -120,6 +120,7 @@ typedef enum {
 
 path_valid_t FS_ValidatePath(const char *s);
 void FS_CleanupPath(char *s);
+bool FS_ResolveCaseInsensitivePath(const char *root, const char *rel, char *out, size_t out_size);
 
 #ifdef _WIN32
 char *FS_ReplaceSeparators(char *s, int separator);

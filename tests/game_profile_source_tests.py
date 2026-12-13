@@ -49,3 +49,27 @@ def test_blendo_padlock_and_freon_temp_entities() -> None:
     assert "CL_BlendoElectricSparks(te.pos1, te.dir);" in tent_c
     assert "void CL_BlendoSparkParticles(" in effects_c
     assert "void CL_BlendoElectricSparks(" in effects_c
+
+
+def test_kpf_mounts_below_base_game_dir_lifo() -> None:
+    files_c = (ROOT / "src/common/files.c").read_text(encoding="utf-8")
+    fn = files_c.split("static void setup_base_paths(", 1)[1].split("\n}\n", 1)[0]
+    kpf_idx = fn.index("add_game_kpf(FS_PATH_BASE | FS_DIR_BASE, base);")
+    dir_idx = fn.index("add_game_dir(FS_PATH_BASE | FS_DIR_BASE, base, base_game, *home);")
+    assert kpf_idx < dir_idx, "LIFO search path must keep id1/pak0.pak (Q1RE) & baseq2/ above KPF"
+
+
+def test_posix_case_insensitive_fs_and_cdtracks_wired() -> None:
+    files_c = (ROOT / "src/common/files.c").read_text(encoding="utf-8")
+    ogg_c = (ROOT / "src/client/sound/ogg.c").read_text(encoding="utf-8")
+    assert "bool FS_ResolveCaseInsensitivePath(" in files_c
+    assert "FS_ResolveCaseInsensitivePath(path, subdir, fullpath, sizeof(fullpath))" in ogg_c
+    assert 'add_music_subdir(path, "sound/cdtracks", flags);' in ogg_c
+
+
+def test_wayland_waits_for_initial_configure_before_ready() -> None:
+    wl_c = (ROOT / "src/unix/video/wayland.c").read_text(encoding="utf-8")
+    assert "wl.configured" in wl_c
+    assert "wl.ready" in wl_c
+    assert "libdecor_dispatch(wl.libdecor, 0)" in wl_c
+

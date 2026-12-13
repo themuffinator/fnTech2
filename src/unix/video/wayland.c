@@ -98,6 +98,8 @@ static struct {
     int width;
     int height;
     vidFlags_t flags;
+    bool configured;
+    bool ready;
 
     bool mouse_grabbed;
     in_pointer_mode_t pointer_mode;
@@ -423,6 +425,9 @@ static void mode_changed(void)
     if (wl.egl_window)
         wl_egl_window_resize(wl.egl_window, width, height, 0, 0);
 
+    if (!wl.ready)
+        return;
+
     R_ModeChanged(width, height, wl.flags);
     SCR_ModeChanged();
 }
@@ -522,6 +527,8 @@ static void frame_configure(struct libdecor_frame *frame,
     struct libdecor_state *state = libdecor_state_new(width, height);
     libdecor_frame_commit(frame, state, configuration);
     libdecor_state_free(state);
+
+    wl.configured = true;
 
     if (libdecor_frame_is_floating(wl.frame))
         Cvar_SetByVar(vid_geometry, va("%dx%d", width, height), FROM_CODE);
@@ -872,7 +879,23 @@ static bool init(void)
 
     init_clipboard();
 
+    wl.configured = false;
+    wl.ready = false;
     libdecor_frame_map(wl.frame);
+
+    /* Wait for the compositor's initial xdg_surface.configure + libdecor_frame_commit
+     * ack before Vulkan/OpenGL swapchain creation attaches any buffer to wl.surface. */
+    unsigned wait_start = Sys_Milliseconds();
+    while (!wl.configured) {
+        if (libdecor_dispatch(wl.libdecor, 50) < 0) {
+            Com_EPrintf("libdecor_dispatch failed while waiting for initial configure\n");
+            goto fail;
+        }
+        if (Sys_Milliseconds() - wait_start > 2000u) {
+            Com_WPrintf("Wayland: timed out waiting for initial xdg_surface.configure\n");
+            break;
+        }
+    }
     wl_display_roundtrip(wl.display);
 
     CL_Activate(ACT_RESTORED);
@@ -965,10 +988,15 @@ static bool is_headless(void)
 
 static void set_mode(void)
 {
+    wl.ready = true;
+
     if (VID_GetDisplayMode() != VID_MODE_WINDOWED && !Com_IsHeadless())
         libdecor_frame_set_fullscreen(wl.frame, get_selected_wl_output());
     else
         libdecor_frame_unset_fullscreen(wl.frame);
+
+    if (wl.width > 0 && wl.height > 0)
+        mode_changed();
 }
 
 static char *get_mode_list(void)
