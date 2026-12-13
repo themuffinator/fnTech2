@@ -366,10 +366,149 @@ static int test_lightgrid_octree_malformed_and_cyclic_rejection(void)
     return 0;
 }
 
+static int test_lmshift_double_precision_boundary(void)
+{
+    /* Construct a minimal valid BSP2 with 1 face + BSPX LMSHIFT (shift=4 -> step=16)
+     * using exact powers of two where 32-bit float intermediate rounding loses -2^-14
+     * against 2048.0 (giving lm_width=1), while IEEE 64-bit double preserves -2^-14
+     * and computes bmin0=-1, bmax0=0 -> lm_width=2 (matching OpenGL & Vulkan). */
+    byte bsp_buf[4096];
+    memset(bsp_buf, 0, sizeof(bsp_buf));
+    put_le32(bsp_buf + 0, Q1_BSP2VERSION_BSP2);
+    size_t pos = 4 + Q1_HEADER_LUMPS * 8;
+
+    const char *ent_str = "{ \"classname\" \"worldspawn\" }\n";
+    size_t ent_len = strlen(ent_str) + 1;
+    memcpy(bsp_buf + pos, ent_str, ent_len);
+    put_le32(bsp_buf + 4 + Q1_LUMP_ENTITIES * 8 + 0, (uint32_t)pos);
+    put_le32(bsp_buf + 4 + Q1_LUMP_ENTITIES * 8 + 4, (uint32_t)ent_len);
+    pos = (pos + ent_len + 3u) & ~3u;
+
+    /* Planes (1) */
+    size_t plane_ofs = pos;
+    put_f32(bsp_buf + pos + 0, 1.0f);
+    put_le32(bsp_buf + pos + 16, 0);
+    pos += 20;
+    put_le32(bsp_buf + 4 + Q1_LUMP_PLANES * 8 + 0, (uint32_t)plane_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_PLANES * 8 + 4, 20);
+
+    /* Vertices (3): v0=(2048,-1,0), v1=(2048,0,16), v2=(2048,0,0) */
+    size_t vert_ofs = pos;
+    put_f32(bsp_buf + pos + 0, 2048.0f); put_f32(bsp_buf + pos + 4, -1.0f); put_f32(bsp_buf + pos + 8, 0.0f); pos += 12;
+    put_f32(bsp_buf + pos + 0, 2048.0f); put_f32(bsp_buf + pos + 4, 0.0f);  put_f32(bsp_buf + pos + 8, 16.0f); pos += 12;
+    put_f32(bsp_buf + pos + 0, 2048.0f); put_f32(bsp_buf + pos + 4, 0.0f);  put_f32(bsp_buf + pos + 8, 0.0f); pos += 12;
+    put_le32(bsp_buf + 4 + Q1_LUMP_VERTEXES * 8 + 0, (uint32_t)vert_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_VERTEXES * 8 + 4, 36);
+
+    /* Nodes (1 BSP2 node = 44 bytes) */
+    size_t node_ofs = pos;
+    put_le32(bsp_buf + pos + 4, (uint32_t)-1);
+    put_le32(bsp_buf + pos + 8, (uint32_t)-2);
+    pos += 44;
+    put_le32(bsp_buf + 4 + Q1_LUMP_NODES * 8 + 0, (uint32_t)node_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_NODES * 8 + 4, 44);
+
+    /* Texinfo (1 = 40 bytes): axis[0]=(1, 2^-14, 0), offset[0]=-2048; axis[1]=(0,0,1), offset[1]=0 */
+    size_t ti_ofs = pos;
+    put_f32(bsp_buf + pos + 0, 1.0f);
+    put_f32(bsp_buf + pos + 4, 0.00006103515625f);
+    put_f32(bsp_buf + pos + 8, 0.0f);
+    put_f32(bsp_buf + pos + 12, -2048.0f);
+    put_f32(bsp_buf + pos + 16, 0.0f);
+    put_f32(bsp_buf + pos + 20, 0.0f);
+    put_f32(bsp_buf + pos + 24, 1.0f);
+    put_f32(bsp_buf + pos + 28, 0.0f);
+    pos += 40;
+    put_le32(bsp_buf + 4 + Q1_LUMP_TEXINFO * 8 + 0, (uint32_t)ti_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_TEXINFO * 8 + 4, 40);
+
+    /* Edges (4 BSP2 edges = 32 bytes: edge 0 unused, edges 1..3 form triangle 0->1->2->0) */
+    size_t edge_ofs = pos;
+    pos += 8; /* edge 0 */
+    put_le32(bsp_buf + pos + 0, 0); put_le32(bsp_buf + pos + 4, 1); pos += 8;
+    put_le32(bsp_buf + pos + 0, 1); put_le32(bsp_buf + pos + 4, 2); pos += 8;
+    put_le32(bsp_buf + pos + 0, 2); put_le32(bsp_buf + pos + 4, 0); pos += 8;
+    put_le32(bsp_buf + 4 + Q1_LUMP_EDGES * 8 + 0, (uint32_t)edge_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_EDGES * 8 + 4, 32);
+
+    /* Surfedges (3 int32 = 12 bytes) */
+    size_t se_ofs = pos;
+    put_le32(bsp_buf + pos + 0, 1);
+    put_le32(bsp_buf + pos + 4, 2);
+    put_le32(bsp_buf + pos + 8, 3);
+    pos += 12;
+    put_le32(bsp_buf + 4 + Q1_LUMP_SURFEDGES * 8 + 0, (uint32_t)se_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_SURFEDGES * 8 + 4, 12);
+
+    /* Faces (1 BSP2 face = 28 bytes) */
+    size_t face_ofs = pos;
+    put_le32(bsp_buf + pos + 0, 0);   /* planenum */
+    put_le32(bsp_buf + pos + 4, 0);   /* side */
+    put_le32(bsp_buf + pos + 8, 0);   /* firstedge */
+    put_le32(bsp_buf + pos + 12, 3);  /* numedges */
+    put_le32(bsp_buf + pos + 16, 0);  /* texinfo */
+    bsp_buf[pos + 20] = 0; bsp_buf[pos + 21] = 255; bsp_buf[pos + 22] = 255; bsp_buf[pos + 23] = 255;
+    put_le32(bsp_buf + pos + 24, (uint32_t)-1); /* lightofs */
+    pos += 28;
+    put_le32(bsp_buf + 4 + Q1_LUMP_FACES * 8 + 0, (uint32_t)face_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_FACES * 8 + 4, 28);
+
+    /* Leafs (2 BSP2 leafs = 88 bytes) */
+    size_t leaf_ofs = pos;
+    put_le32(bsp_buf + pos + 0, (uint32_t)Q1_CONTENTS_SOLID);
+    put_le32(bsp_buf + pos + 4, (uint32_t)-1);
+    pos += 44;
+    put_le32(bsp_buf + pos + 0, (uint32_t)Q1_CONTENTS_EMPTY);
+    put_le32(bsp_buf + pos + 4, (uint32_t)-1);
+    pos += 44;
+    put_le32(bsp_buf + 4 + Q1_LUMP_LEAFS * 8 + 0, (uint32_t)leaf_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_LEAFS * 8 + 4, 88);
+
+    /* Models (1 world model = 64 bytes) */
+    size_t mod_ofs = pos;
+    put_f32(bsp_buf + pos + 0, -4096.0f); put_f32(bsp_buf + pos + 4, -4096.0f); put_f32(bsp_buf + pos + 8, -4096.0f);
+    put_f32(bsp_buf + pos + 12, 4096.0f); put_f32(bsp_buf + pos + 16, 4096.0f); put_f32(bsp_buf + pos + 20, 4096.0f);
+    put_le32(bsp_buf + pos + 56, 0); /* firstface */
+    put_le32(bsp_buf + pos + 60, 1); /* numfaces */
+    pos += 64;
+    put_le32(bsp_buf + 4 + Q1_LUMP_MODELS * 8 + 0, (uint32_t)mod_ofs);
+    put_le32(bsp_buf + 4 + Q1_LUMP_MODELS * 8 + 4, 64);
+
+    pos = (pos + 3u) & ~3u;
+
+    /* BSPX table with 1 lump: LMSHIFT (1 byte = 4) */
+    size_t bspx_hdr = pos;
+    put_le32(bsp_buf + pos + 0, BSPXHEADER);
+    put_le32(bsp_buf + pos + 4, 1);
+    pos += 8 + 32;
+    size_t lmshift_ofs = pos;
+    bsp_buf[pos++] = 4;
+
+    byte *ent0 = bsp_buf + bspx_hdr + 8;
+    memcpy(ent0, "LMSHIFT", 7);
+    put_le32(ent0 + 24, (uint32_t)lmshift_ofs);
+    put_le32(ent0 + 28, 1);
+
+    bsp_t *bsp = NULL;
+    CHECK(BSP_LoadQ1("maps/test_lmshift_fp64.bsp", bsp_buf, pos, &bsp) == Q_ERR_SUCCESS);
+    CHECK(bsp != NULL && bsp->q1_data != NULL);
+    CHECK(bsp->q1_data->has_bspx_lmshift);
+    CHECK(bsp->numfaces == 1);
+    /* Double precision yields bmin0=-1, bmax0=0 -> lm_width=2 (32-bit float would have yielded 1). */
+    CHECK(bsp->faces[0].lm_width == 2);
+    CHECK(bsp->faces[0].lm_height == 2);
+
+    Q1_BSP_FreeData(bsp->q1_data);
+    Hunk_Free(&bsp->hunk);
+    Z_Free(bsp);
+    return 0;
+}
+
 int main(void)
 {
     if (test_lightgrid_octree_45byte_header_and_cells() != 0) return 1;
     if (test_lightgrid_octree_malformed_and_cyclic_rejection() != 0) return 1;
-    printf("q1_lightgrid_ref_tests: PASS (45-byte LIGHTGRID_OCTREE header, occluded/unlit/lit cells, cycle & truncation rejection verified)\n");
+    if (test_lmshift_double_precision_boundary() != 0) return 1;
+    printf("q1_lightgrid_ref_tests: PASS (45-byte LIGHTGRID_OCTREE header, occluded/unlit/lit cells, cycle/truncation rejection, and FP64 LMSHIFT verified)\n");
     return 0;
 }

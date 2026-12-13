@@ -589,10 +589,52 @@ static const char *VK_ResultString(VkResult result)
     }
 }
 
+static uint64_t vk_last_device_lost_us;
+static int vk_device_lost_restarts;
+
+static uint64_t VK_HighResMicroseconds(void);
+
+static void VK_HandleDeviceLost(const char *what)
+{
+    if (vk_state.device_lost) {
+        return;
+    }
+
+    vk_state.device_lost = true;
+    const uint64_t now_us = VK_HighResMicroseconds();
+    const bool rapid_repeat = (vk_device_lost_restarts > 0 &&
+                               now_us >= vk_last_device_lost_us &&
+                               (now_us - vk_last_device_lost_us) < 30000000ULL);
+    vk_last_device_lost_us = now_us;
+
+    if (rapid_repeat) {
+        Com_EPrintf("Vulkan: VK_ERROR_DEVICE_LOST during %s within recovery cooldown; "
+                    "falling back to OpenGL.\n",
+                    what ? what : "frame");
+        Cvar_Set("r_renderer", "opengl");
+    } else {
+        vk_device_lost_restarts++;
+        Com_EPrintf("Vulkan: VK_ERROR_DEVICE_LOST during %s; scheduling Vulkan context reinit.\n",
+                    what ? what : "frame");
+    }
+
+    if (!vk_state.device_lost_recovery_queued) {
+        vk_state.device_lost_recovery_queued = true;
+        Cbuf_AddText(&cmd_buffer, "vid_restart force\n");
+    }
+}
+
 static bool VK_Check(VkResult result, const char *what)
 {
     if (result == VK_SUCCESS) {
         return true;
+    }
+
+    if (result == VK_ERROR_DEVICE_LOST) {
+        VK_HandleDeviceLost(what);
+    } else if (result == VK_ERROR_SURFACE_LOST_KHR) {
+        vk_state.surface_lost = true;
+        vk_state.swapchain_dirty = true;
     }
 
     Com_SetLastError(va("Vulkan %s failed: %s", what, VK_ResultString(result)));
@@ -3756,11 +3798,26 @@ static bool VK_RecreateSwapchain(uint32_t width, uint32_t height)
 {
     vk_context_t *ctx = &vk_state.ctx;
 
-    if (!ctx->device)
+    if (!ctx->device || vk_state.device_lost)
         return false;
 
     vkDeviceWaitIdle(ctx->device);
     VK_DestroySwapchain(ctx);
+
+    if (vk_state.surface_lost) {
+        VK_DestroySurfaceHandle(ctx);
+        vid_native_window_t native;
+        if (!VK_QueryNativeWindow(&native)) {
+            vk_state.swapchain_dirty = true;
+            return false;
+        }
+        vk_state.native_window = native;
+        if (!VK_CreateSurface()) {
+            vk_state.swapchain_dirty = true;
+            return false;
+        }
+        vk_state.surface_lost = false;
+    }
 
     if (!VK_CreateSwapchain(width, height)) {
         return false;
@@ -5539,6 +5596,11 @@ static bool VK_DrawFrame(void)
         vk_state.swapchain_dirty = true;
         return false;
     }
+    if (result == VK_ERROR_SURFACE_LOST_KHR) {
+        vk_state.surface_lost = true;
+        vk_state.swapchain_dirty = true;
+        return false;
+    }
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
         return VK_Check(result, "vkAcquireNextImageKHR");
     }
@@ -5644,6 +5706,11 @@ static bool VK_DrawFrame(void)
         vk_state.swapchain_dirty = true;
         return false;
     }
+    if (result == VK_ERROR_SURFACE_LOST_KHR) {
+        vk_state.surface_lost = true;
+        vk_state.swapchain_dirty = true;
+        return false;
+    }
 
     return VK_Check(result, "vkQueuePresentKHR");
 }
@@ -5652,7 +5719,7 @@ static void VK_DestroyContext(void)
 {
     vk_context_t *ctx = &vk_state.ctx;
 
-    if (ctx->device) {
+    if (ctx->device && !vk_state.device_lost) {
         vkDeviceWaitIdle(ctx->device);
     }
 
@@ -5704,6 +5771,10 @@ static void VK_ShadowDump_f(void)
 
 static bool VK_R_Init(bool total)
 {
+    vk_state.device_lost = false;
+    vk_state.surface_lost = false;
+    vk_state.device_lost_recovery_queued = false;
+
     if (!vk_r_vsync) {
         VK_RegisterVSyncCvars();
     }
@@ -6444,7 +6515,7 @@ static void VK_R_DrawFill32(int x, int y, int w, int h, color_t color)
 
 static void VK_R_BeginFrame(void)
 {
-    if (!vk_state.initialized)
+    if (!vk_state.initialized || vk_state.device_lost)
         return;
 
     VK_UpdateResolutionScale(r_config.width, r_config.height);
@@ -6452,7 +6523,7 @@ static void VK_R_BeginFrame(void)
     const VkExtent2D requested_scene_extent =
         VK_ResolutionScaleExtent(ctx->swapchain.extent);
 
-    if (vk_state.swapchain_dirty) {
+    if (vk_state.swapchain_dirty || vk_state.surface_lost) {
         if (!VK_RecreateSwapchain(r_config.width, r_config.height))
             return;
     } else if (ctx->swapchain.handle && ctx->scene_offscreen_supported &&
@@ -6485,19 +6556,21 @@ static void VK_R_BeginFrame(void)
 
 static void VK_R_EndFrame(void)
 {
-    if (!vk_state.initialized)
+    if (!vk_state.initialized || vk_state.device_lost)
         return;
 
-    if (vk_state.swapchain_dirty) {
+    if (vk_state.swapchain_dirty || vk_state.surface_lost) {
         if (!VK_RecreateSwapchain(r_config.width, r_config.height))
             return;
     }
 
     VK_UI_EndFrame();
     if (!VK_DrawFrame()) {
-        const char *error = Com_GetLastError();
-        if (error && *error) {
-            Com_WPrintf("Vulkan: frame submission failed: %s\n", error);
+        if (!vk_state.device_lost && !vk_state.swapchain_dirty && !vk_state.surface_lost) {
+            const char *error = Com_GetLastError();
+            if (error && *error) {
+                Com_WPrintf("Vulkan: frame submission failed: %s\n", error);
+            }
         }
     }
     const uint64_t frame_end_us = VK_HighResMicroseconds();
@@ -6517,10 +6590,10 @@ static void VK_R_ModeChanged(int width, int height, int flags)
     r_config.height = height;
     r_config.flags = flags;
 
-    if (!vk_state.initialized)
+    if (!vk_state.initialized || vk_state.device_lost)
         return;
 
-    if (vk_state.ctx.device) {
+    if (vk_state.ctx.device && !vk_state.device_lost) {
         vkDeviceWaitIdle(vk_state.ctx.device);
     }
 

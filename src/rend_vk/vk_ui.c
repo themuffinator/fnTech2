@@ -2876,7 +2876,8 @@ static imageflags_t VK_UI_EncodedImageFlags(const char *path,
 }
 
 static bool VK_UI_LoadRgbaFromFile(const char *path, int *out_w, int *out_h,
-                                   byte **out_rgba, imageflags_t *out_flags)
+                                   byte **out_rgba, imageflags_t *out_flags,
+                                   unsigned fs_flags)
 {
     if (!path || !*path || !out_w || !out_h || !out_rgba) {
         return false;
@@ -2886,7 +2887,7 @@ static bool VK_UI_LoadRgbaFromFile(const char *path, int *out_w, int *out_h,
     }
 
     byte *file_data = NULL;
-    int file_len = FS_LoadFile(path, (void **)&file_data);
+    int file_len = FS_LoadFileEx(path, (void **)&file_data, fs_flags, TAG_FILESYSTEM);
     if (file_len < 0 || !file_data) {
         return false;
     }
@@ -3066,10 +3067,16 @@ static bool VK_UI_ReplaceExtension(char *path, size_t path_size, const char *ext
 }
 
 static void VK_UI_ReadPalettedDimensions(const char *path, bool is_wal,
-                                         int *out_w, int *out_h)
+                                         int *out_w, int *out_h,
+                                         unsigned winning_path)
 {
     qhandle_t f = 0;
-    FS_OpenFile(path, &f, FS_MODE_READ | FS_FLAG_LOADFILE);
+    if (winning_path) {
+        FS_OpenFile(path, &f, FS_MODE_READ | FS_FLAG_LOADFILE | winning_path);
+    }
+    if (!f && winning_path != FS_PATH_BASE) {
+        FS_OpenFile(path, &f, FS_MODE_READ | FS_FLAG_LOADFILE | FS_PATH_BASE);
+    }
     if (!f) {
         return;
     }
@@ -3104,7 +3111,23 @@ static void VK_UI_ReadPalettedDimensions(const char *path, bool is_wal,
     }
 }
 
-static bool VK_UI_LoadImageData(const char *normalized_name,
+static bool VK_UI_NeedOverrideImage(imagetype_t type, bool paletted)
+{
+    cvar_t *override_textures = Cvar_Get("r_override_textures", "1", CVAR_FILES);
+    cvar_t *texture_overrides = Cvar_Get("r_texture_overrides", "-1", CVAR_FILES);
+    if (!override_textures || override_textures->integer < 1) {
+        return false;
+    }
+    if (override_textures->integer == 1 && !paletted) {
+        return false;
+    }
+    if (texture_overrides && !(texture_overrides->integer & (1 << type))) {
+        return false;
+    }
+    return true;
+}
+
+static bool VK_UI_LoadImageData(const char *normalized_name, imagetype_t type,
                                 int *out_w, int *out_h,
                                 int *out_logical_w, int *out_logical_h,
                                 byte **out_rgba, imageflags_t *out_flags)
@@ -3116,21 +3139,63 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
     bool is_wal = ext && !Q_stricmp(ext, ".wal");
     bool is_pcx = ext && !Q_stricmp(ext, ".pcx");
     bool paletted = is_wal || is_pcx;
+    bool use_overrides = VK_UI_NeedOverrideImage(type, paletted);
+    const unsigned path_passes[2] = { FS_PATH_GAME, FS_PATH_BASE };
     char candidate[MAX_QPATH];
 
     if (Com_GameIsPaintball2()) {
         char hr4_base[MAX_QPATH];
         if (Paintball2_BuildHr4Path(normalized_name, hr4_base, sizeof(hr4_base))) {
             static const char *const hr4_exts[] = { ".png", ".tga", ".jpg", ".dds" };
-            for (size_t i = 0; i < q_countof(hr4_exts); ++i) {
-                Q_strlcpy(candidate, hr4_base, sizeof(candidate));
-                if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), hr4_exts[i])) {
+            for (int p = 0; p < 2; ++p) {
+                for (size_t i = 0; i < q_countof(hr4_exts); ++i) {
+                    Q_strlcpy(candidate, hr4_base, sizeof(candidate));
+                    if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), hr4_exts[i])) {
+                        continue;
+                    }
+                    if (VK_UI_LoadRgbaFromFile(candidate, out_w, out_h, out_rgba,
+                                               out_flags, path_passes[p])) {
+                        int lw = max(1, *out_w / 4);
+                        int lh = max(1, *out_h / 4);
+                        Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);
+                        if (out_logical_w)
+                            *out_logical_w = lw;
+                        if (out_logical_h)
+                            *out_logical_h = lh;
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    // Match the GL renderer's mod-before-base precedence and r_override_textures /
+    // r_texture_overrides behavior: search active mod paths (FS_PATH_GAME) across
+    // overrides and original formats before falling back to base paths (FS_PATH_BASE).
+    static const char *const override_exts[] = { ".png", ".jpg", ".tga", ".dds" };
+    static const char *const fallback_exts[] = {
+        ".wal", ".dds", ".png", ".tga", ".jpg", ".jpeg", ".pcx"
+    };
+
+    for (int p = 0; p < 2; ++p) {
+        const unsigned pflag = path_passes[p];
+
+        if (use_overrides) {
+            for (size_t i = 0; i < q_countof(override_exts); ++i) {
+                Q_strlcpy(candidate, normalized_name, sizeof(candidate));
+                if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), override_exts[i])) {
                     continue;
                 }
-                if (VK_UI_LoadRgbaFromFile(candidate, out_w, out_h, out_rgba, out_flags)) {
-                    int lw = max(1, *out_w / 4);
-                    int lh = max(1, *out_h / 4);
-                    Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);
+
+                if (VK_UI_LoadRgbaFromFile(candidate, out_w, out_h, out_rgba,
+                                           out_flags, pflag)) {
+                    int lw = *out_w;
+                    int lh = *out_h;
+                    if (paletted) {
+                        VK_UI_ReadPalettedDimensions(normalized_name, is_wal, &lw, &lh, pflag);
+                    }
+                    if (Com_GameIsPaintball2())
+                        Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);
                     if (out_logical_w)
                         *out_logical_w = lw;
                     if (out_logical_h)
@@ -3139,25 +3204,34 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
                 }
             }
         }
-    }
 
-    // Match the GL renderer's default r_override_textures behavior: paletted
-    // formats prefer 32-bit overrides in "png jpg tga dds" order before the
-    // original file, and recover the original .wal/.pcx logical dimensions so
-    // BSP world UVs and HUD pics scale identically to OpenGL.
-    if (paletted) {
-        static const char *const override_exts[] = { ".png", ".jpg", ".tga", ".dds" };
-        for (size_t i = 0; i < q_countof(override_exts); ++i) {
+        if (VK_UI_LoadRgbaFromFile(normalized_name, out_w, out_h, out_rgba,
+                                   out_flags, pflag)) {
+            int lw = *out_w;
+            int lh = *out_h;
+            if (Com_GameIsPaintball2())
+                Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);
+            if (out_logical_w)
+                *out_logical_w = lw;
+            if (out_logical_h)
+                *out_logical_h = lh;
+            return true;
+        }
+
+        for (size_t i = 0; i < q_countof(fallback_exts); ++i) {
             Q_strlcpy(candidate, normalized_name, sizeof(candidate));
-            if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), override_exts[i])) {
+            if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), fallback_exts[i])) {
                 continue;
             }
 
             if (VK_UI_LoadRgbaFromFile(candidate, out_w, out_h, out_rgba,
-                                       out_flags)) {
+                                       out_flags, pflag)) {
                 int lw = *out_w;
                 int lh = *out_h;
-                VK_UI_ReadPalettedDimensions(normalized_name, is_wal, &lw, &lh);
+                if (paletted && Q_stricmp(fallback_exts[i], ".wal") &&
+                    Q_stricmp(fallback_exts[i], ".pcx")) {
+                    VK_UI_ReadPalettedDimensions(normalized_name, is_wal, &lw, &lh, pflag);
+                }
                 if (Com_GameIsPaintball2())
                     Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);
                 if (out_logical_w)
@@ -3169,71 +3243,42 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
         }
     }
 
-    if (VK_UI_LoadRgbaFromFile(normalized_name, out_w, out_h, out_rgba,
-                               out_flags)) {
-        int lw = *out_w;
-        int lh = *out_h;
-        if (Com_GameIsPaintball2())
-            Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);
-        if (out_logical_w)
-            *out_logical_w = lw;
-        if (out_logical_h)
-            *out_logical_h = lh;
-        return true;
-    }
+    return false;
+}
 
-    const char *fallback_exts[] = {
-        ".wal", ".dds", ".png", ".tga", ".jpg", ".jpeg", ".pcx"
-    };
+// Glow companions have a canonical PCX name. Keep the configured truecolour
+// replacement preference and mod-before-base precedence without using the
+// generic image fallback list: a same-stem WAL is base wall data, never glow.
+static bool VK_UI_LoadGlowmapData(const char *canonical_name, imagetype_t type,
+                                  int *out_w, int *out_h, byte **out_rgba)
+{
+    static const char *const override_exts[] = { ".png", ".tga", ".dds" };
+    const unsigned path_passes[2] = { FS_PATH_GAME, FS_PATH_BASE };
+    const bool use_overrides = VK_UI_NeedOverrideImage(type, true);
+    char candidate[MAX_QPATH];
 
-    for (size_t i = 0; i < q_countof(fallback_exts); ++i) {
-        Q_strlcpy(candidate, normalized_name, sizeof(candidate));
-        if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), fallback_exts[i])) {
-            continue;
+    for (int p = 0; p < 2; ++p) {
+        const unsigned pflag = path_passes[p];
+        if (use_overrides) {
+            for (size_t i = 0; i < q_countof(override_exts); ++i) {
+                Q_strlcpy(candidate, canonical_name, sizeof(candidate));
+                if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), override_exts[i])) {
+                    continue;
+                }
+                if (VK_UI_LoadRgbaFromFile(candidate, out_w, out_h, out_rgba,
+                                           NULL, pflag)) {
+                    return true;
+                }
+            }
         }
 
-        if (VK_UI_LoadRgbaFromFile(candidate, out_w, out_h, out_rgba,
-                                   out_flags)) {
-            int lw = *out_w;
-            int lh = *out_h;
-            if (paletted && Q_stricmp(fallback_exts[i], ".wal") &&
-                Q_stricmp(fallback_exts[i], ".pcx")) {
-                VK_UI_ReadPalettedDimensions(normalized_name, is_wal, &lw, &lh);
-            }
-            if (Com_GameIsPaintball2())
-                Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);
-            if (out_logical_w)
-                *out_logical_w = lw;
-            if (out_logical_h)
-                *out_logical_h = lh;
+        if (VK_UI_LoadRgbaFromFile(canonical_name, out_w, out_h, out_rgba,
+                                   NULL, pflag)) {
             return true;
         }
     }
 
     return false;
-}
-
-// Glow companions have a canonical PCX name. Keep the default truecolour
-// replacement preference but do not use the generic image fallback list: a
-// same-stem WAL is the base wall material, never emission data.
-static bool VK_UI_LoadGlowmapData(const char *canonical_name,
-                                  int *out_w, int *out_h, byte **out_rgba)
-{
-    static const char *const override_exts[] = { ".png", ".tga", ".dds" };
-    char candidate[MAX_QPATH];
-
-    for (size_t i = 0; i < q_countof(override_exts); ++i) {
-        Q_strlcpy(candidate, canonical_name, sizeof(candidate));
-        if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), override_exts[i])) {
-            continue;
-        }
-        if (VK_UI_LoadRgbaFromFile(candidate, out_w, out_h, out_rgba, NULL)) {
-            return true;
-        }
-    }
-
-    return VK_UI_LoadRgbaFromFile(canonical_name, out_w, out_h, out_rgba,
-                                  NULL);
 }
 
 static qhandle_t VK_UI_CreateImage(const char *name, imagetype_t type, imageflags_t flags,
@@ -3345,7 +3390,7 @@ static void VK_UI_AssociateGlowmap(qhandle_t base_handle)
     // Glow companions preserve the default truecolour sibling preference,
     // then use the exact *_glow.pcx file. This is native Vulkan texture
     // registration and never uses a same-stem base WAL as glow data.
-    if (!VK_UI_LoadGlowmapData(glow_name, &width, &height, &rgba)) {
+    if (!VK_UI_LoadGlowmapData(glow_name, base->type, &width, &height, &rgba)) {
         return;
     }
 
@@ -4670,7 +4715,7 @@ qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t f
     byte *rgba = NULL;
     imageflags_t loaded_flags = IF_NONE;
 
-    if (!VK_UI_LoadImageData(normalized, &width, &height,
+    if (!VK_UI_LoadImageData(normalized, type, &width, &height,
                              &logical_width, &logical_height,
                              &rgba, &loaded_flags)) {
         if (optional_or_2d) {

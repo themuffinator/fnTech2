@@ -29,6 +29,7 @@ Copyright (C) 2026
 #define VK_SHADOW_FACE_SKIP BIT(0)
 #define VK_SHADOW_FACE_ALPHA_SURF BIT(1)
 #define VK_SHADOW_FACE_PLANEBACK BIT(2)
+#define VK_SHADOW_FACE_SKY BIT(3)
 #define VK_SHADOW_INITIAL_VERTEX_CAPACITY 4096u
 #define VK_SHADOW_INITIAL_DRAW_CAPACITY 64u
 #define VK_SHADOW_INITIAL_INDEX_CAPACITY 16384u
@@ -3286,11 +3287,14 @@ static const vk_shadow_face_bounds_t *VK_Shadow_WorldFaceBounds(const bsp_t *bsp
         int surf_flags =
             face->drawflags | (face->texinfo ? face->texinfo->c.flags : 0);
         if (!face->firstsurfedge || face->numsurfedges < 3 ||
-            (surf_flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK))) {
+            (surf_flags & (SURF_NODRAW | SURF_TRANS_MASK))) {
             bounds[i].flags = VK_SHADOW_FACE_SKIP;
             continue;
         }
         uint8_t face_flags = 0;
+        if (surf_flags & SURF_SKY) {
+            face_flags |= VK_SHADOW_FACE_SKY;
+        }
         if (surf_flags & SURF_ALPHATEST) {
             face_flags |= VK_SHADOW_FACE_ALPHA_SURF;
             bounds[i].alpha_test = VK_World_GetFaceShadowMaterial(
@@ -3358,6 +3362,10 @@ static bool VK_Shadow_ConsiderWorldFace(const bsp_t *bsp,
 {
     const vk_shadow_face_bounds_t *fb = &bounds[face_index];
     if (!face || (fb->flags & VK_SHADOW_FACE_SKIP)) {
+        return true;
+    }
+    if ((fb->flags & VK_SHADOW_FACE_SKY) && view &&
+        view->view_type == SHADOW_VIEW_SUN_CASCADE) {
         return true;
     }
     vk_shadow.world_faces_considered++;
@@ -3868,7 +3876,7 @@ static bool VK_Shadow_EmitCasterRange(const shadow_view_desc_t *view,
     if (!casters || !caster_indices || start_idx >= end_idx) {
         return true;
     }
-    (void)view;
+    const bool skip_sky = (view && view->view_type == SHADOW_VIEW_SUN_CASCADE);
 
     const vk_shadow_face_bounds_t *world_bounds =
         world_bsp ? VK_Shadow_WorldFaceBounds(world_bsp) : NULL;
@@ -3946,8 +3954,9 @@ static bool VK_Shadow_EmitCasterRange(const shadow_view_desc_t *view,
                             }
                             surfflags_t sf =
                                 face->texinfo ? face->texinfo->c.flags : 0;
-                            if ((face->drawflags | sf) &
-                                (SURF_NODRAW | SURF_SKY | SURF_TRANS_MASK)) {
+                            if (((face->drawflags | sf) &
+                                 (SURF_NODRAW | SURF_TRANS_MASK)) ||
+                                (skip_sky && ((face->drawflags | sf) & SURF_SKY))) {
                                 continue;
                             }
                             int face_idx = (int)(face - world_bsp->faces);

@@ -1809,13 +1809,13 @@ static image_t *lookup_image(const char *name,
     return NULL;
 }
 
-static int try_image_format(imageformat_t fmt, image_t *image, byte **pic)
+static int try_image_format(imageformat_t fmt, image_t *image, byte **pic, unsigned fs_flags)
 {
     void    *data;
     int     ret;
 
     // load the file
-    ret = FS_LoadFile(image->name, &data);
+    ret = FS_LoadFileEx(image->name, &data, fs_flags, TAG_FILESYSTEM);
     if (!data)
         return ret;
 
@@ -1829,15 +1829,15 @@ static int try_image_format(imageformat_t fmt, image_t *image, byte **pic)
 
 #if USE_PNG || USE_JPG || USE_TGA || USE_DDS
 
-static int try_replace_ext(imageformat_t fmt, image_t *image, byte **pic)
+static int try_replace_ext(imageformat_t fmt, image_t *image, byte **pic, unsigned fs_flags)
 {
     // replace the extension
     memcpy(image->name + image->baselen + 1, img_loaders[fmt].ext, 4);
-    return try_image_format(fmt, image, pic);
+    return try_image_format(fmt, image, pic, fs_flags);
 }
 
 // tries to load the image with a different extension
-static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
+static int try_other_formats(imageformat_t orig, image_t *image, byte **pic, unsigned fs_flags)
 {
     imageformat_t   fmt;
     int             i, ret;
@@ -1848,7 +1848,7 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
         if (fmt == orig)
             continue;   // don't retry twice
 
-        ret = try_replace_ext(fmt, image, pic);
+        ret = try_replace_ext(fmt, image, pic, fs_flags);
         if (ret != Q_ERR(ENOENT))
             return ret; // found something
     }
@@ -1858,19 +1858,24 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
     if (fmt == orig)
         return Q_ERR(ENOENT); // don't retry twice
 
-    return try_replace_ext(fmt, image, pic);
+    return try_replace_ext(fmt, image, pic, fs_flags);
 }
 
-static void get_image_dimensions(imageformat_t fmt, image_t *image)
+static void get_image_dimensions(imageformat_t fmt, image_t *image, unsigned winning_path)
 {
     char        buffer[MAX_QPATH];
-    qhandle_t   f;
+    qhandle_t   f = 0;
     unsigned    w, h;
 
     memcpy(buffer, image->name, image->baselen + 1);
     memcpy(buffer + image->baselen + 1, img_loaders[fmt].ext, 4);
 
-    FS_OpenFile(buffer, &f, FS_MODE_READ | FS_FLAG_LOADFILE);
+    if (winning_path) {
+        FS_OpenFile(buffer, &f, FS_MODE_READ | FS_FLAG_LOADFILE | winning_path);
+    }
+    if (!f && winning_path != FS_PATH_BASE) {
+        FS_OpenFile(buffer, &f, FS_MODE_READ | FS_FLAG_LOADFILE | FS_PATH_BASE);
+    }
     if (!f)
         return;
 
@@ -1989,7 +1994,12 @@ static void print_error(const char *name, imageflags_t flags, int err)
 
 static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensions, byte **pic)
 {
-    int ret;
+    int ret = Q_ERR(ENOENT);
+    unsigned winning_path = 0;
+    const unsigned path_passes[2] = { FS_PATH_GAME, FS_PATH_BASE };
+    char orig_name[MAX_QPATH];
+
+    Q_strlcpy(orig_name, image->name, sizeof(orig_name));
 
 #if USE_PNG || USE_JPG || USE_TGA || USE_DDS
     if (Com_GameIsPaintball2()) {
@@ -2003,10 +2013,12 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
             hr4_img.flags = image->flags;
 
             int hr4_ret = Q_ERR(ENOENT);
-            for (int i = 0; i < img_total; i++) {
-                hr4_ret = try_replace_ext(img_search[i], &hr4_img, pic);
-                if (hr4_ret != Q_ERR(ENOENT))
-                    break;
+            for (int p = 0; p < 2 && hr4_ret == Q_ERR(ENOENT); p++) {
+                for (int i = 0; i < img_total; i++) {
+                    hr4_ret = try_replace_ext(img_search[i], &hr4_img, pic, path_passes[p]);
+                    if (hr4_ret != Q_ERR(ENOENT))
+                        break;
+                }
             }
             if (hr4_ret >= 0) {
                 image->upload_width = hr4_img.upload_width;
@@ -2027,34 +2039,48 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
         }
     }
 
-    if (fmt == IM_MAX) {
-        // unknown extension, but give it a chance to load anyway
-        ret = try_other_formats(IM_MAX, image, pic);
-        if (ret == Q_ERR(ENOENT)) {
-            // not found, change error to invalid path
-            ret = Q_ERR_INVALID_PATH;
+    // Search active mod paths (FS_PATH_GAME) across override + original formats
+    // before falling back to base-game paths (FS_PATH_BASE) so base hi-res packs
+    // never shadow custom mod textures or UI pics.
+    for (int p = 0; p < 2; p++) {
+        unsigned pflag = path_passes[p];
+        Q_strlcpy(image->name, orig_name, sizeof(image->name));
+
+        if (fmt == IM_MAX) {
+            // unknown extension, but give it a chance to load anyway
+            ret = try_other_formats(IM_MAX, image, pic, pflag);
+        } else if (need_override_image(image->type, fmt)) {
+            // forcibly replace the extension within this search-path tier
+            ret = try_other_formats(IM_MAX, image, pic, pflag);
+        } else {
+            // first try with original extension
+            ret = try_image_format(fmt, image, pic, pflag);
+            if (ret == Q_ERR(ENOENT)) {
+                // retry with remaining extensions within this search-path tier
+                ret = try_other_formats(fmt, image, pic, pflag);
+            }
         }
-    } else if (need_override_image(image->type, fmt)) {
-        // forcibly replace the extension
-        ret = try_other_formats(IM_MAX, image, pic);
-    } else {
-        // first try with original extension
-        ret = try_image_format(fmt, image, pic);
-        if (ret == Q_ERR(ENOENT)) {
-            // retry with remaining extensions
-            ret = try_other_formats(fmt, image, pic);
+
+        if (ret != Q_ERR(ENOENT)) {
+            winning_path = pflag;
+            break;
         }
     }
 
+    if (fmt == IM_MAX && ret == Q_ERR(ENOENT)) {
+        // not found, change error to invalid path
+        ret = Q_ERR_INVALID_PATH;
+    }
+
     // if we are replacing 8-bit texture with a higher resolution 32-bit
-    // texture, we need to recover original image dimensions
+    // texture, we need to recover original image dimensions from the winning tier
     if (need_dimensions && fmt <= IM_WAL && ret > IM_WAL)
-        get_image_dimensions(fmt, image);
+        get_image_dimensions(fmt, image, winning_path);
 #else
     if (fmt == IM_MAX)
         ret = Q_ERR_INVALID_PATH;
     else
-        ret = try_image_format(fmt, image, pic);
+        ret = try_image_format(fmt, image, pic, FS_PATH_ANY);
 #endif
 
     if (ret >= 0 && need_dimensions && Com_GameIsPaintball2()) {
@@ -2072,26 +2098,39 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
 // Glow companions are conventionally named *_glow.pcx. They are separate
 // material data, not a fallback for the base wall, so an absent PCX must not
 // fall through to a same-stem WAL. Preserve the configured truecolour
-// replacement preference, then try the canonical PCX itself.
+// replacement preference, then try the canonical PCX itself, checking mod paths
+// before base paths.
 static int load_glow_image_data(image_t *image, byte **pic)
 {
-#if USE_PNG || USE_JPG || USE_TGA || USE_DDS
-    if (need_override_image(image->type, IM_PCX)) {
-        char canonical_name[MAX_QPATH];
-        Q_strlcpy(canonical_name, image->name, sizeof(canonical_name));
+    const unsigned path_passes[2] = { FS_PATH_GAME, FS_PATH_BASE };
+    char canonical_name[MAX_QPATH];
+    int ret = Q_ERR(ENOENT);
 
-        for (int i = 0; i < img_total; i++) {
-            int ret = try_replace_ext(img_search[i], image, pic);
-            if (ret != Q_ERR(ENOENT)) {
-                return ret;
-            }
-        }
+    Q_strlcpy(canonical_name, image->name, sizeof(canonical_name));
 
+    for (int p = 0; p < 2; p++) {
+        unsigned pflag = path_passes[p];
         Q_strlcpy(image->name, canonical_name, sizeof(image->name));
-    }
+
+#if USE_PNG || USE_JPG || USE_TGA || USE_DDS
+        if (need_override_image(image->type, IM_PCX)) {
+            for (int i = 0; i < img_total; i++) {
+                ret = try_replace_ext(img_search[i], image, pic, pflag);
+                if (ret != Q_ERR(ENOENT)) {
+                    return ret;
+                }
+            }
+            Q_strlcpy(image->name, canonical_name, sizeof(image->name));
+        }
 #endif
 
-    return try_image_format(IM_PCX, image, pic);
+        ret = try_image_format(IM_PCX, image, pic, pflag);
+        if (ret != Q_ERR(ENOENT)) {
+            return ret;
+        }
+    }
+
+    return ret;
 }
 
 static void check_for_glow_map(image_t *image)
@@ -2298,7 +2337,7 @@ static image_t *find_or_load_image(const char *name, size_t len,
             if (fmt == IM_MAX)
                 ret = Q_ERR_INVALID_PATH;
             else
-                ret = try_image_format(fmt, image, &pic);
+                ret = try_image_format(fmt, image, &pic, FS_PATH_ANY);
         } else {
             ret = load_image_data(image, fmt, true, &pic);
         }

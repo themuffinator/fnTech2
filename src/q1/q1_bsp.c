@@ -1225,7 +1225,7 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     memsize += 4096;
 
     const size_t namelen = strlen(name);
-    bsp = Z_Mallocz(sizeof(*bsp) + namelen);
+    bsp = Z_Mallocz(sizeof(*bsp) + namelen + 1);
     memcpy(bsp->name, name, namelen + 1);
     bsp->refcount = 1;
     bsp->checksum = Com_BlockChecksum(buf, filelen);
@@ -1539,28 +1539,31 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             mface_t *out = &bsp->faces[i];
             const mtexinfo_t *ti = out->texinfo;
             const int sh = Q_clip((int)shifts[i], 0, 7);
-            const float inv_step = 1.0f / (float)(1 << sh);
+            const double inv_step = 1.0 / (double)(1 << sh);
 
-            float mins[2] = { 999999.0f, 999999.0f };
-            float maxs[2] = { -999999.0f, -999999.0f };
+            double mins[2] = { 999999.0, 999999.0 };
+            double maxs[2] = { -999999.0, -999999.0 };
             for (uint16_t e = 0; e < out->numsurfedges; e++) {
                 const msurfedge_t *se = &out->firstsurfedge[e];
                 const vec_t *pt = bsp->vertices[bsp->edges[se->edge].v[se->vert]].point;
                 for (int a = 0; a < 2; a++) {
-                    float val = DotProduct(pt, ti->axis[a]) + ti->offset[a];
+                    double val = (double)pt[0] * (double)ti->axis[a][0]
+                               + (double)pt[1] * (double)ti->axis[a][1]
+                               + (double)pt[2] * (double)ti->axis[a][2]
+                               + (double)ti->offset[a];
                     if (val < mins[a]) mins[a] = val;
                     if (val > maxs[a]) maxs[a] = val;
                 }
             }
-            int bmin0 = (int)floorf(mins[0] * inv_step);
-            int bmax0 = (int)ceilf(maxs[0] * inv_step);
-            int bmin1 = (int)floorf(mins[1] * inv_step);
-            int bmax1 = (int)ceilf(maxs[1] * inv_step);
+            int bmin0 = (int)floor(mins[0] * inv_step);
+            int bmax0 = (int)ceil(maxs[0] * inv_step);
+            int bmin1 = (int)floor(mins[1] * inv_step);
+            int bmax1 = (int)ceil(maxs[1] * inv_step);
 
-            VectorScale(ti->axis[0], inv_step, out->lm_axis[0]);
-            VectorScale(ti->axis[1], inv_step, out->lm_axis[1]);
-            out->lm_offset[0] = ti->offset[0] * inv_step - (float)bmin0;
-            out->lm_offset[1] = ti->offset[1] * inv_step - (float)bmin1;
+            VectorScale(ti->axis[0], (float)inv_step, out->lm_axis[0]);
+            VectorScale(ti->axis[1], (float)inv_step, out->lm_axis[1]);
+            out->lm_offset[0] = (float)((double)ti->offset[0] * inv_step - (double)bmin0);
+            out->lm_offset[1] = (float)((double)ti->offset[1] * inv_step - (double)bmin1);
             out->lm_width  = (uint16_t)Q_clip(bmax0 - bmin0 + 1, 1, 256);
             out->lm_height = (uint16_t)Q_clip(bmax1 - bmin1 + 1, 1, 256);
         }

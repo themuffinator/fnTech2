@@ -769,7 +769,8 @@ static void build_surface_poly(mface_t *surf, vec_t *vbo, size_t normal_index)
     const medge_t *src_edge;
     const mtexinfo_t *texinfo = surf->texinfo;
     const uint32_t color = color_for_surface(surf);
-    vec2_t scale, tc, mins, maxs;
+    vec2_t scale;
+    double tc[2], mins[2], maxs[2];
     int i, bmins[2], bmaxs[2];
 
     // convert surface flags to state bits
@@ -796,8 +797,8 @@ static void build_surface_poly(mface_t *surf, vec_t *vbo, size_t normal_index)
         scale[1] *= 0.5f;
     }
 
-    mins[0] = mins[1] = 99999;
-    maxs[0] = maxs[1] = -99999;
+    mins[0] = mins[1] = 99999.0;
+    maxs[0] = maxs[1] = -99999.0;
 
     src_surfedge = surf->firstsurfedge;
     for (i = 0; i < surf->numsurfedges; i++) {
@@ -811,12 +812,12 @@ static void build_surface_poly(mface_t *surf, vec_t *vbo, size_t normal_index)
         // vertex color
         WN32(vbo + 3, color);
 
-        // texture0 coordinates
-        tc[0] = DotProductDouble(vbo, texinfo->axis[0]) + texinfo->offset[0];
-        tc[1] = DotProductDouble(vbo, texinfo->axis[1]) + texinfo->offset[1];
+        // texture0 coordinates (retain full double precision through extent calc)
+        tc[0] = DotProductDouble(vbo, texinfo->axis[0]) + (double)texinfo->offset[0];
+        tc[1] = DotProductDouble(vbo, texinfo->axis[1]) + (double)texinfo->offset[1];
 
-        vbo[4] = tc[0] * scale[0];
-        vbo[5] = tc[1] * scale[1];
+        vbo[4] = (float)(tc[0] * (double)scale[0]);
+        vbo[5] = (float)(tc[1] * (double)scale[1]);
 
         // texture1 coordinates
         if (bsp->lm_decoupled) {
@@ -829,8 +830,8 @@ static void build_surface_poly(mface_t *surf, vec_t *vbo, size_t normal_index)
             if (mins[1] > tc[1]) mins[1] = tc[1];
             if (maxs[1] < tc[1]) maxs[1] = tc[1];
 
-            vbo[6] = tc[0] / 16;
-            vbo[7] = tc[1] / 16;
+            vbo[6] = (float)(tc[0] / 16.0);
+            vbo[7] = (float)(tc[1] / 16.0);
         }
 
         // normals
@@ -855,15 +856,15 @@ static void build_surface_poly(mface_t *surf, vec_t *vbo, size_t normal_index)
     }
 
     // calculate surface extents
-    bmins[0] = floor(mins[0] / 16);
-    bmins[1] = floor(mins[1] / 16);
-    bmaxs[0] = ceil(maxs[0] / 16);
-    bmaxs[1] = ceil(maxs[1] / 16);
+    bmins[0] = (int)floor(mins[0] / 16.0);
+    bmins[1] = (int)floor(mins[1] / 16.0);
+    bmaxs[0] = (int)ceil(maxs[0] / 16.0);
+    bmaxs[1] = (int)ceil(maxs[1] / 16.0);
 
     VectorScale(texinfo->axis[0], 1.0f / 16, surf->lm_axis[0]);
     VectorScale(texinfo->axis[1], 1.0f / 16, surf->lm_axis[1]);
-    surf->lm_offset[0] = texinfo->offset[0] / 16 - bmins[0];
-    surf->lm_offset[1] = texinfo->offset[1] / 16 - bmins[1];
+    surf->lm_offset[0] = (float)((double)texinfo->offset[0] / 16.0 - (double)bmins[0]);
+    surf->lm_offset[1] = (float)((double)texinfo->offset[1] / 16.0 - (double)bmins[1]);
     surf->lm_width  = bmaxs[0] - bmins[0] + 1;
     surf->lm_height = bmaxs[1] - bmins[1] + 1;
     surf->lm_scale[0] = 16;

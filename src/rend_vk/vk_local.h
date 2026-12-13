@@ -236,6 +236,9 @@ typedef struct vk_state_s {
     bool initialized;
     bool media_shutdown;
     bool swapchain_dirty;
+    bool surface_lost;
+    bool device_lost;
+    bool device_lost_recovery_queued;
     vid_native_window_t native_window;
     vk_context_t ctx;
 } vk_state_t;
