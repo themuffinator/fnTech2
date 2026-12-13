@@ -38,6 +38,19 @@ typedef struct {
     uint8_t flags; // BIT(0)=known, BIT(1)=excluded, BIT(2)=transient_noshadow
 } shadow_model_cache_entry_t;
 
+typedef struct {
+    uint32_t entity_id;
+    uint32_t last_seen_frame;
+    uint32_t dynamic_until_frame;
+    qhandle_t model;
+    int frame;
+    int oldframe;
+    float backlerp;
+    vec3_t origin;
+    vec3_t angles;
+    vec3_t scale;
+} shadow_caster_motion_entry_t;
+
 typedef enum {
     SHADOW_LIGHT_CLASS_POINT,
     SHADOW_LIGHT_CLASS_CONE,
@@ -208,6 +221,7 @@ typedef struct {
     int debug_light;
     int debug_draw;
     int alpha_mode;
+    int cull_mode;
     float slope_bias;
     float normal_offset;
     float bias_scale;
@@ -248,6 +262,7 @@ typedef struct {
     cvar_t *cull_faces;
     cvar_t *lod;
     cvar_t *update_budget;
+    cvar_t *cull;
 
     cvar_t *alias_enabled;
     cvar_t *alias_size;
@@ -386,6 +401,13 @@ typedef struct {
     const bsp_t *model_cache_bsp;
     uint32_t model_cache_world_rev;
     uint32_t model_cache_exclusion_gen;
+
+    // Frame-to-frame caster motion tracker (open-addressed hash table keyed by
+    // ent->id) so moving/rotating/stepping entities with origin == oldorigin
+    // are classified as dynamic without invalidating the cached static layer.
+    shadow_caster_motion_entry_t *caster_motion;
+    uint32_t caster_motion_capacity;
+    uint32_t caster_motion_count;
 
     uint32_t frozen_owner_ids[SHADOW_FRONTEND_MAX_LIGHTS];
     int frozen_selected_light_count;

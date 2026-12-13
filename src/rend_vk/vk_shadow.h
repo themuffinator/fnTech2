@@ -24,6 +24,8 @@ bool VK_Shadow_HasActiveSurfaceFog(void);
 bool VK_Shadow_GetSkyFogClearColor(vec3_t out_color);
 void VK_Shadow_SetRefdef(const refdef_t *fd);
 void VK_Shadow_UpdateDlights(const refdef_t *fd);
+void VK_Shadow_BeginSwapchainFrame(void);
+bool VK_Shadow_WorldRenderedThisFrame(void);
 
 void VK_Shadow_BeginFrame(void *userdata,
                           const shadow_frontend_policy_t *policy,

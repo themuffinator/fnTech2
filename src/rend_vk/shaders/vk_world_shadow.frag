@@ -134,24 +134,24 @@ mat2 shadow_disk_rotation() {
     return mat2(c, -s, s, c);
 }
 
-#define VK_SHADOW_PCF_12(SAMPLER, TCXY, LAYER, DEPTH, SCALE, ROT, OUT_VAL) \
+#define VK_SHADOW_PCF_12(SAMPLER, TCXY, LAYER, DEPTH, SCALED_ROT, OUT_VAL) \
     do { \
         float _acc = 0.0; \
         for (int _i = 0; _i < 12; _i++) { \
-            vec2 _ofs = ((ROT) * k_shadow_poisson[_i]) * (SCALE); \
+            vec2 _ofs = (SCALED_ROT) * k_shadow_poisson[_i]; \
             _acc += texture((SAMPLER), vec4((TCXY) + _ofs, (LAYER), (DEPTH))); \
         } \
         (OUT_VAL) = _acc * (1.0 / 12.0); \
     } while (false)
 
-#define VK_SHADOW_PCSS_BLOCKERS_12(SAMPLER, TCXY, LAYER, RECEIVER, BIAS, SCALE, ROT, OUT_BLK, OUT_DEPTH) \
+#define VK_SHADOW_PCSS_BLOCKERS_12(SAMPLER, TCXY, LAYER, RECEIVER, SEARCH_ROT, OUT_BLK, OUT_DEPTH) \
     do { \
         float _blk = 0.0; \
         float _dep = 0.0; \
         for (int _i = 0; _i < 12; _i++) { \
-            vec2 _ofs = ((ROT) * k_shadow_poisson[_i]) * (SCALE); \
+            vec2 _ofs = (SEARCH_ROT) * k_shadow_poisson[_i]; \
             float _sd = texture((SAMPLER), vec3((TCXY) + _ofs, (LAYER))).r; \
-            if (_sd + (BIAS) < (RECEIVER)) { \
+            if (_sd < (RECEIVER)) { \
                 _dep += _sd; \
                 _blk += 1.0; \
             } \
@@ -163,39 +163,47 @@ mat2 shadow_disk_rotation() {
 float shadow_pcf_depth_pl(int pool, float layer, float texel_size, vec3 tc,
                           float bias, float radius_texels, mat2 rot) {
     float depth = tc.z - bias;
-    float scale = texel_size * radius_texels * 1.75;
+    mat2 scaled_rot = rot * (texel_size * radius_texels * 1.75);
     float result = 0.0;
     switch (pool) {
-        case 0: VK_SHADOW_PCF_12(shadow_sampler_cmp[0], tc.xy, layer, depth, scale, rot, result); break;
-        case 1: VK_SHADOW_PCF_12(shadow_sampler_cmp[1], tc.xy, layer, depth, scale, rot, result); break;
-        case 2: VK_SHADOW_PCF_12(shadow_sampler_cmp[2], tc.xy, layer, depth, scale, rot, result); break;
-        case 3: VK_SHADOW_PCF_12(shadow_sampler_cmp[3], tc.xy, layer, depth, scale, rot, result); break;
-        default: VK_SHADOW_PCF_12(shadow_sampler_cmp[4], tc.xy, layer, depth, scale, rot, result); break;
+        case 0: VK_SHADOW_PCF_12(shadow_sampler_cmp[0], tc.xy, layer, depth, scaled_rot, result); break;
+        case 1: VK_SHADOW_PCF_12(shadow_sampler_cmp[1], tc.xy, layer, depth, scaled_rot, result); break;
+        case 2: VK_SHADOW_PCF_12(shadow_sampler_cmp[2], tc.xy, layer, depth, scaled_rot, result); break;
+        case 3: VK_SHADOW_PCF_12(shadow_sampler_cmp[3], tc.xy, layer, depth, scaled_rot, result); break;
+        default: VK_SHADOW_PCF_12(shadow_sampler_cmp[4], tc.xy, layer, depth, scaled_rot, result); break;
     }
     return result;
 }
 
-float shadow_pcss_depth_pl(int pool, float layer, float texel_size, vec3 tc,
-                           float bias) {
+float shadow_pcss_depth_pl(int page, int pool, float layer, float texel_size,
+                           vec3 tc, float bias) {
     float receiver = tc.z - bias;
-    float search_scale = texel_size * 5.0;
     mat2 rot = shadow_disk_rotation();
+    mat2 search_rot = rot * (texel_size * 5.0);
     float blockers = 0.0;
     float blocker_depth = 0.0;
     switch (pool) {
-        case 0: VK_SHADOW_PCSS_BLOCKERS_12(shadow_sampler[0], tc.xy, layer, receiver, bias, search_scale, rot, blockers, blocker_depth); break;
-        case 1: VK_SHADOW_PCSS_BLOCKERS_12(shadow_sampler[1], tc.xy, layer, receiver, bias, search_scale, rot, blockers, blocker_depth); break;
-        case 2: VK_SHADOW_PCSS_BLOCKERS_12(shadow_sampler[2], tc.xy, layer, receiver, bias, search_scale, rot, blockers, blocker_depth); break;
-        case 3: VK_SHADOW_PCSS_BLOCKERS_12(shadow_sampler[3], tc.xy, layer, receiver, bias, search_scale, rot, blockers, blocker_depth); break;
-        default: VK_SHADOW_PCSS_BLOCKERS_12(shadow_sampler[4], tc.xy, layer, receiver, bias, search_scale, rot, blockers, blocker_depth); break;
+        case 0: VK_SHADOW_PCSS_BLOCKERS_12(shadow_sampler[0], tc.xy, layer, receiver, search_rot, blockers, blocker_depth); break;
+        case 1: VK_SHADOW_PCSS_BLOCKERS_12(shadow_sampler[1], tc.xy, layer, receiver, search_rot, blockers, blocker_depth); break;
+        case 2: VK_SHADOW_PCSS_BLOCKERS_12(shadow_sampler[2], tc.xy, layer, receiver, search_rot, blockers, blocker_depth); break;
+        case 3: VK_SHADOW_PCSS_BLOCKERS_12(shadow_sampler[3], tc.xy, layer, receiver, search_rot, blockers, blocker_depth); break;
+        default: VK_SHADOW_PCSS_BLOCKERS_12(shadow_sampler[4], tc.xy, layer, receiver, search_rot, blockers, blocker_depth); break;
     }
     if (blockers <= 0.0) {
         return 1.0;
     }
     blocker_depth /= blockers;
-    float penumbra = clamp((receiver - blocker_depth) /
-                           max(blocker_depth, 0.01) * 16.0,
-                           1.0, 8.0);
+    mat4 m = shadow_pages[page].matrix;
+    vec3 w_row = vec3(m[0][3], m[1][3], m[2][3]);
+    float penumbra_ratio;
+    if (dot(w_row, w_row) > 0.25) {
+        float proj_a = 0.5 * (1.0 + length(vec3(m[0][2], m[1][2], m[2][2])));
+        penumbra_ratio = (receiver - blocker_depth) /
+                         max(proj_a - receiver, 0.0005) * 12.0;
+    } else {
+        penumbra_ratio = (receiver - blocker_depth) * 48.0;
+    }
+    float penumbra = clamp(penumbra_ratio, 1.0, 8.0);
     penumbra = min(penumbra * max(shadow_global.z, 0.25), 16.0);
     return shadow_pcf_depth_pl(pool, layer, texel_size, tc, bias, penumbra, rot);
 }
@@ -234,7 +242,8 @@ float shadow_sample_page_covered(int page, vec3 world_pos, vec3 normal,
         return 1.0;
     }
 
-    vec3 tc = (clip.xyz / clip.w) * 0.5 + vec3(0.5);
+    float inv_w = 0.5 / clip.w;
+    vec3 tc = clip.xyz * inv_w + vec3(0.5);
     if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0)))) {
         return 1.0;
     }
@@ -260,7 +269,7 @@ float shadow_sample_page_covered(int page, vec3 world_pos, vec3 normal,
                                          max(shadow_global.z, 0.25),
                                          shadow_disk_rotation());
         } else {
-            result = shadow_pcss_depth_pl(pool, layer, texel_size, tc, bias);
+            result = shadow_pcss_depth_pl(page, pool, layer, texel_size, tc, bias);
         }
     } else {
         if (filter_mode < 0.5) {
@@ -272,7 +281,7 @@ float shadow_sample_page_covered(int page, vec3 world_pos, vec3 normal,
         } else if (filter_mode < 3.5) {
             result = shadow_moment_factor_pl(pool, layer, tc, bias, filter_mode);
         } else {
-            result = shadow_pcss_depth_pl(pool, layer, texel_size, tc, bias);
+            result = shadow_pcss_depth_pl(page, pool, layer, texel_size, tc, bias);
         }
     }
     result = clamp(result, 0.0, 1.0);

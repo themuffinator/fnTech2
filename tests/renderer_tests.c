@@ -521,6 +521,7 @@ static shadow_frontend_policy_t make_shadow_policy(int max_lights)
     policy.bias_scale = 1.0f;
     policy.softness = 1.0f;
     policy.debug_light = -1;
+    policy.cull_mode = 1;
     policy.sun_enabled = false;
     policy.sun_cascades = 3;
     policy.sun_resolution = 1024;
@@ -999,6 +1000,415 @@ static int test_shadow_frontend_perf06_frustum_cull_lod_and_budget(void)
     return 0;
 }
 
+typedef struct {
+    int ensure_calls;
+    int render_calls;
+    bool reallocated;
+    bool render_saw_pre_realloc;
+    uint32_t rendered_pages_mask;
+    bool rendered_static_dirty[16];
+} mock_realloc_backend_t;
+
+static bool mock_realloc_ensure_page(void *userdata, const shadow_view_desc_t *view)
+{
+    mock_realloc_backend_t *m = userdata;
+    m->ensure_calls++;
+    // Simulate a later view (page 1) growing the shared texture array.
+    if (!m->reallocated && view->page.index == 1) {
+        m->reallocated = true;
+        return true;
+    }
+    return m->reallocated;
+}
+
+static bool mock_realloc_render_view(void *userdata, const shadow_view_desc_t *view,
+                                     const shadow_caster_t *casters,
+                                     const int *caster_indices, int caster_count)
+{
+    mock_realloc_backend_t *m = userdata;
+    (void)casters;
+    (void)caster_indices;
+    (void)caster_count;
+    m->render_calls++;
+    if (!m->reallocated) {
+        m->render_saw_pre_realloc = true;
+    }
+    if (view->page.index < 16) {
+        m->rendered_pages_mask |= (1u << view->page.index);
+        m->rendered_static_dirty[view->page.index] = view->static_dirty;
+    }
+    return true;
+}
+
+static int test_shadow_frontend_handedness_and_sun_culling(void)
+{
+    shadow_frontend_state_t *state = calloc(1, sizeof(*state));
+    CHECK(state != NULL);
+    ShadowFrontend_Init(state);
+
+    mock_shadow_backend_t mock;
+    memset(&mock, 0, sizeof(mock));
+    shadow_backend_ops_t ops = {
+        .backend_name = "mock",
+        .supports_depth_compare_pages = true,
+        .supports_moment_pages = true,
+        .supports_array_2d_pages = true,
+        .max_pages = 32,
+        .max_resolution = 1024,
+        .userdata = &mock,
+        .begin_frame = mock_shadow_begin_frame,
+        .resolve_caster_bounds = mock_shadow_resolve_bounds,
+        .model_name = mock_shadow_model_name,
+        .ensure_page = mock_shadow_ensure_page,
+        .render_view = mock_shadow_render_view,
+        .end_frame = mock_shadow_end_frame,
+        .describe_materialization = mock_shadow_describe,
+    };
+
+    dlight_t dlights[2];
+    dlights[0] = make_point_dlight(0, 0.0f, 0.0f, 0.0f, 10.0f);
+    dlights[1] = make_spot_dlight(1, 64.0f, 32.0f, 16.0f, 40.0f, 10.0f);
+    VectorSet(dlights[1].cone, 0.6f, -0.5f, -0.6245f);
+    VectorNormalize(dlights[1].cone);
+
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 0.0f, 0.0f, 0.0f);
+    fd.fov_x = 90.0f;
+    fd.fov_y = 60.0f;
+    fd.dlights = dlights;
+    fd.num_dlights = 2;
+
+    shadow_frontend_policy_t policy = make_shadow_policy(6);
+    policy.sun_enabled = true;
+    policy.sun_cascades = 3;
+    VectorSet(policy.sun_direction, 0.3f, 0.5f, -1.0f);
+    VectorNormalize(policy.sun_direction);
+
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    // 6 point faces + 1 cone + 3 sun cascades = 10 views.
+    CHECK(state->view_count == 10);
+
+    for (int i = 0; i < state->view_count; i++) {
+        const shadow_view_desc_t *v = &state->views[i];
+        vec3_t cross;
+        CrossProduct(v->axis[1], v->axis[2], cross);
+        float det = DotProduct(v->axis[0], cross);
+        CHECK(det > 0.999f);
+        CHECK(fabsf(VectorLength(v->axis[0]) - 1.0f) < 1e-4f);
+        CHECK(fabsf(VectorLength(v->axis[1]) - 1.0f) < 1e-4f);
+        CHECK(fabsf(VectorLength(v->axis[2]) - 1.0f) < 1e-4f);
+        CHECK(fabsf(DotProduct(v->axis[0], v->axis[1])) < 1e-4f);
+        CHECK(fabsf(DotProduct(v->axis[0], v->axis[2])) < 1e-4f);
+        CHECK(fabsf(DotProduct(v->axis[1], v->axis[2])) < 1e-4f);
+
+        mat4_t vm;
+        Matrix_FromOriginAxis(v->origin, v->axis, vm);
+        float mdet = vm[0] * (vm[5] * vm[10] - vm[9] * vm[6])
+                   - vm[4] * (vm[1] * vm[10] - vm[9] * vm[2])
+                   + vm[8] * (vm[1] * vm[6]  - vm[5] * vm[2]);
+        CHECK(mdet > 0.999f);
+    }
+
+    // Verify sun near-plane culling (boxes strictly behind near_z must cull).
+    shadow_view_desc_t sun_view;
+    memset(&sun_view, 0, sizeof(sun_view));
+    sun_view.view_type = SHADOW_VIEW_SUN_CASCADE;
+    VectorSet(sun_view.origin, 0.0f, 0.0f, -1000.0f);
+    VectorSet(sun_view.axis[0], 0.0f, 0.0f, -1.0f);
+    VectorSet(sun_view.axis[1], -1.0f, 0.0f, 0.0f);
+    VectorSet(sun_view.axis[2], 0.0f, 1.0f, 0.0f);
+    sun_view.ortho_size = 512.0f;
+    sun_view.near_z = 0.0f;
+    sun_view.far_z = 2000.0f;
+
+    shadow_view_cull_t sun_cull;
+    ShadowFrontend_InitViewCull(&sun_view, &sun_cull);
+    vec3_t in_min = { -16.0f, -16.0f, -100.0f }, in_max = { 16.0f, 16.0f, 100.0f };
+    vec3_t below_min = { -16.0f, -16.0f, -1200.0f }, below_max = { 16.0f, 16.0f, -1050.0f };
+    vec3_t above_min = { -16.0f, -16.0f, 1100.0f }, above_max = { 16.0f, 16.0f, 1200.0f };
+    CHECK(ShadowFrontend_ViewCullTouchesBounds(&sun_cull, in_min, in_max));
+    CHECK(!ShadowFrontend_ViewCullTouchesBounds(&sun_cull, below_min, below_max));
+    CHECK(!ShadowFrontend_ViewCullTouchesBounds(&sun_cull, above_min, above_max));
+
+    ShadowFrontend_Shutdown(state);
+    free(state);
+    return 0;
+}
+
+static int test_shadow_frontend_motion_tracking_and_static_reuse(void)
+{
+    shadow_frontend_state_t *state = calloc(1, sizeof(*state));
+    CHECK(state != NULL);
+    ShadowFrontend_Init(state);
+
+    mock_shadow_backend_t mock;
+    memset(&mock, 0, sizeof(mock));
+    shadow_backend_ops_t ops = {
+        .backend_name = "mock",
+        .supports_depth_compare_pages = true,
+        .supports_moment_pages = true,
+        .supports_array_2d_pages = true,
+        .max_pages = 16,
+        .max_resolution = 1024,
+        .userdata = &mock,
+        .begin_frame = mock_shadow_begin_frame,
+        .resolve_caster_bounds = mock_shadow_resolve_bounds,
+        .model_name = mock_shadow_model_name,
+        .ensure_page = mock_shadow_ensure_page,
+        .render_view = mock_shadow_render_view,
+        .end_frame = mock_shadow_end_frame,
+        .describe_materialization = mock_shadow_describe,
+    };
+
+    dlight_t dl = make_point_dlight(0, 0.0f, 0.0f, 0.0f, 10.0f);
+    entity_t entities[2];
+    memset(entities, 0, sizeof(entities));
+    entities[0].id = 10;
+    entities[0].model = 1;
+    VectorSet(entities[0].origin, 100.0f, -16.0f, 0.0f);
+    VectorCopy(entities[0].origin, entities[0].oldorigin);
+    entities[1].id = 20;
+    entities[1].model = 1;
+    VectorSet(entities[1].origin, 140.0f, 16.0f, 0.0f);
+    VectorCopy(entities[1].origin, entities[1].oldorigin);
+
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 0.0f, 0.0f, 0.0f);
+    fd.dlights = &dl;
+    fd.num_dlights = 1;
+    fd.entities = entities;
+    fd.num_entities = 2;
+
+    shadow_frontend_policy_t policy = make_shadow_policy(6);
+
+    // Frame 1: both entities stationary (origin == oldorigin) -> both static.
+    entities[0].backlerp = 0.75f;
+    entities[1].backlerp = 0.75f;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 6);
+    CHECK(state->views[0].static_caster_count == 2);
+    CHECK(state->views[0].dynamic_caster_count == 0);
+
+    // Frame 1B: varying backlerp while frame == oldframe (as CL_AddPacketEntities
+    // does every client frame for stationary props/doors) must keep both static
+    // with zero re-renders.
+    entities[0].backlerp = 0.25f;
+    entities[1].backlerp = 0.25f;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 0);
+    CHECK(state->views[0].static_caster_count == 2);
+    CHECK(state->views[0].dynamic_caster_count == 0);
+
+    // Frame 2: entity 20 moves while origin == oldorigin (matching real Q2
+    // CL_AddPacketEntities behavior). It must transition to dynamic!
+    VectorSet(entities[1].origin, 144.0f, 16.0f, 0.0f);
+    VectorCopy(entities[1].origin, entities[1].oldorigin);
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 1);
+    CHECK(mock.rendered_faces_mask == (1 << 0));
+    CHECK(mock.last_static_caster_count == 1);
+    CHECK(mock.last_dynamic_caster_count == 1);
+    CHECK(mock.last_static_dirty); // static set shrank 2 -> 1 once
+
+    // Frame 3: entity 20 keeps moving (still origin == oldorigin); static layer
+    // MUST be reused (static_dirty == false, dynamic_only == true)!
+    VectorSet(entities[1].origin, 148.0f, 16.0f, 0.0f);
+    VectorCopy(entities[1].origin, entities[1].oldorigin);
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 1);
+    CHECK(mock.rendered_faces_mask == (1 << 0));
+    CHECK(mock.last_static_caster_count == 1);
+    CHECK(mock.last_dynamic_caster_count == 1);
+    CHECK(!mock.last_static_dirty);
+    CHECK(mock.last_dynamic_only);
+
+    // Frame 4: entity 20 only rotates in place -> still dynamic, static reused.
+    entities[1].angles[1] = 25.0f;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 1);
+    CHECK(!mock.last_static_dirty);
+    CHECK(mock.last_dynamic_only);
+
+    // Hold still for 60 frames: zero re-renders during dynamic hold window.
+    for (int f = 0; f < 60; f++) {
+        ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+        CHECK(mock.rendered_views == 0);
+    }
+
+    // Frame 65 (hold window expires): entity 20 promotes back to static once,
+    // and the following frame renders 0 views.
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 1);
+    CHECK(mock.last_static_caster_count == 2);
+    CHECK(mock.last_dynamic_caster_count == 0);
+
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 0);
+
+    ShadowFrontend_Shutdown(state);
+    free(state);
+    return 0;
+}
+
+static int test_shadow_frontend_sun_slots_cone_twophase_and_robustness(void)
+{
+    shadow_frontend_state_t *state = calloc(1, sizeof(*state));
+    CHECK(state != NULL);
+    ShadowFrontend_Init(state);
+
+    mock_shadow_backend_t mock;
+    memset(&mock, 0, sizeof(mock));
+    shadow_backend_ops_t ops = {
+        .backend_name = "mock",
+        .supports_depth_compare_pages = true,
+        .supports_moment_pages = true,
+        .supports_array_2d_pages = true,
+        .max_pages = 16,
+        .max_resolution = 1024,
+        .userdata = &mock,
+        .begin_frame = mock_shadow_begin_frame,
+        .resolve_caster_bounds = mock_shadow_resolve_bounds,
+        .model_name = mock_shadow_model_name,
+        .ensure_page = mock_shadow_ensure_page,
+        .render_view = mock_shadow_render_view,
+        .end_frame = mock_shadow_end_frame,
+        .describe_materialization = mock_shadow_describe,
+    };
+
+    // 1. Deterministic sun cascade slot ordering & zero eviction churn.
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 0.0f, 0.0f, 0.0f);
+    fd.fov_x = 90.0f;
+    fd.fov_y = 60.0f;
+
+    shadow_frontend_policy_t policy = make_shadow_policy(6);
+    policy.sun_enabled = true;
+    policy.sun_cascades = 3;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->view_count == 3);
+    CHECK(state->views[0].page.index == 13);
+    CHECK(state->views[1].page.index == 14);
+    CHECK(state->views[2].page.index == 15);
+    uint32_t gen0 = state->views[0].page.generation;
+
+    // Move camera: pages stay at 13, 14, 15 with 0 evictions & stable generation.
+    VectorSet(fd.vieworg, 64.0f, 32.0f, 0.0f);
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->stats.evictions == 0);
+    CHECK(state->views[0].page.index == 13);
+    CHECK(state->views[0].page.generation == gen0);
+
+    // Grow sun_cascades 3 -> 4: strict ordered slots 12, 13, 14, 15.
+    policy.sun_cascades = 4;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->view_count == 4);
+    CHECK(state->views[0].page.index == 12);
+    CHECK(state->views[1].page.index == 13);
+    CHECK(state->views[2].page.index == 14);
+    CHECK(state->views[3].page.index == 15);
+
+    // Shrink sun_cascades 4 -> 2: strict ordered slots 14, 15.
+    policy.sun_cascades = 2;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->view_count == 2);
+    CHECK(state->views[0].page.index == 14);
+    CHECK(state->views[1].page.index == 15);
+
+    // 2. Wide-cone (80 deg) exact ConeIntersectsCaster test:
+    // Caster with scale (7, 1, 1) has extents (112, 16, 28) -> radius 116.55.
+    // At dist 195, angle 115.5 deg (cos = -0.4305): sin(alpha) = 0.5977
+    // (alpha = 36.71 deg). Old (cos(80) - sin(alpha) = -0.4241) falsely culled
+    // it; exact cos(80 + 36.71) = -0.4495 includes it and its AABB touches the
+    // frustum (x_max = +28.05 >= near_z).
+    ShadowFrontend_Reset(state);
+    policy.sun_enabled = false;
+    dlight_t wide_spot = make_spot_dlight(0, 0.0f, 0.0f, 0.0f, 80.0f, 10.0f);
+    entity_t wide_ent;
+    memset(&wide_ent, 0, sizeof(wide_ent));
+    wide_ent.id = 55;
+    wide_ent.model = 1;
+    VectorSet(wide_ent.scale, 7.0f, 1.0f, 1.0f);
+    VectorSet(wide_ent.origin, -83.95f, 176.0f, -4.0f);
+    VectorCopy(wide_ent.origin, wide_ent.oldorigin);
+    fd.dlights = &wide_spot;
+    fd.num_dlights = 1;
+    fd.entities = &wide_ent;
+    fd.num_entities = 1;
+
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->view_count == 1);
+    CHECK(state->views[0].caster_count == 1);
+
+    // 3. r_shadow_cull change invalidates cached shadow pages.
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 0);
+    policy.cull_mode = 0;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(mock.rendered_views == 1);
+    policy.cull_mode = 1;
+
+    // 4. NaN dlight sanitization & bounds-only RF_CASTSHADOW fallback.
+    ShadowFrontend_Reset(state);
+    dlight_t mixed_lights[2];
+    mixed_lights[0] = make_spot_dlight(0, NAN, 0.0f, 0.0f, 45.0f, 10.0f);
+    mixed_lights[1] = make_spot_dlight(1, 0.0f, 0.0f, 0.0f, 45.0f, NAN);
+    mixed_lights[1].sphere[3] = INFINITY;
+
+    entity_t bounds_only_ent;
+    memset(&bounds_only_ent, 0, sizeof(bounds_only_ent));
+    bounds_only_ent.id = 88;
+    bounds_only_ent.model = 0;
+    bounds_only_ent.flags = RF_CASTSHADOW;
+    VectorSet(bounds_only_ent.origin, 128.0f, 0.0f, 0.0f);
+    VectorCopy(bounds_only_ent.origin, bounds_only_ent.oldorigin);
+
+    fd.dlights = mixed_lights;
+    fd.num_dlights = 2;
+    fd.entities = &bounds_only_ent;
+    fd.num_entities = 1;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->light_count == 1);
+    CHECK(state->view_count == 1);
+    CHECK(state->caster_count == 1);
+    CHECK(state->views[0].caster_count == 1);
+
+    // 5. Two-phase RunBackend: reallocation triggered by view 1 must complete
+    // BEFORE render_view runs for any view, and view 0 must re-sync & render
+    // with static_dirty == true in the same frame.
+    ShadowFrontend_Reset(state);
+    mock_realloc_backend_t rm;
+    memset(&rm, 0, sizeof(rm));
+    shadow_backend_ops_t realloc_ops = ops;
+    realloc_ops.userdata = &rm;
+    realloc_ops.begin_frame = NULL;
+    realloc_ops.ensure_page = mock_realloc_ensure_page;
+    realloc_ops.render_view = mock_realloc_render_view;
+    realloc_ops.end_frame = NULL;
+
+    dlight_t two_spots[2];
+    two_spots[0] = make_spot_dlight(0, 0.0f, -64.0f, 0.0f, 45.0f, 10.0f);
+    two_spots[1] = make_spot_dlight(1, 0.0f,  64.0f, 0.0f, 45.0f, 10.0f);
+    fd.dlights = two_spots;
+    fd.num_dlights = 2;
+    fd.entities = NULL;
+    fd.num_entities = 0;
+
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &realloc_ops);
+    CHECK(!rm.render_saw_pre_realloc);
+    CHECK(rm.render_calls == 2);
+    CHECK(rm.rendered_pages_mask == 0x3u);
+    CHECK(rm.rendered_static_dirty[0]);
+    CHECK(rm.rendered_static_dirty[1]);
+    CHECK(rm.ensure_calls == 3); // view 0, view 1 (alloc), Pass 1B view 0 resync
+
+    ShadowFrontend_Shutdown(state);
+    free(state);
+    return 0;
+}
+
 static int test_dof_dispatch_math(void)
 {
     // Spec resolution divisor: max(1, (uint32_t)(height / 400.0 + 0.5))
@@ -1266,6 +1676,12 @@ int main(void)
     if (test_shadow_frontend_perf06_memory_and_hash_invariance())
         return 1;
     if (test_shadow_frontend_perf06_frustum_cull_lod_and_budget())
+        return 1;
+    if (test_shadow_frontend_handedness_and_sun_culling())
+        return 1;
+    if (test_shadow_frontend_motion_tracking_and_static_reuse())
+        return 1;
+    if (test_shadow_frontend_sun_slots_cone_twophase_and_robustness())
         return 1;
     if (test_perf07_view_proj_and_push_equivalence())
         return 1;

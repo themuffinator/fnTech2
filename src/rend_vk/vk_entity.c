@@ -4445,7 +4445,9 @@ static void VK_Entity_BuildTransform(const entity_t *ent, vk_entity_transform_t 
     }
 
     for (int i = 0; i < 3; i++) {
-        float scale = ent->scale[i] ? ent->scale[i] : 1.0f;
+        float scale = (isfinite(ent->scale[i]) && ent->scale[i] != 0.0f)
+            ? ent->scale[i]
+            : 1.0f;
         out_transform->inv_scale[i] = fabsf(scale) > 0.0001f ? (1.0f / scale) : 1.0f;
         VectorScale(out_transform->axis[i], scale, out_transform->scaled_axis[i]);
     }

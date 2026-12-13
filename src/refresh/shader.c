@@ -524,10 +524,10 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
     GLSL(float shadow_pcf_depth_rot(int page, vec3 tc, float bias,
                                     float radius_texels, mat2 rot) {
       float depth = tc.z - bias;
-      float scale = shadow_pages[page].params.y * radius_texels * 1.75;
+      mat2 scaled_rot = rot * (shadow_pages[page].params.y * radius_texels * 1.75);
       float result = 0.0;
       for (int i = 0; i < 12; i++) {
-        vec2 ofs = (rot * k_shadow_poisson[i]) * scale;
+        vec2 ofs = scaled_rot * k_shadow_poisson[i];
         result += shadow_compare_depth(page, tc.xy + ofs, depth);
       }
       return result * (1.0 / 12.0);
@@ -537,14 +537,14 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
   if (filter_spec == GLS_SHADOW_FILTER_PCSS) {
     GLSL(float shadow_pcss_depth(int page, vec3 tc, float bias) {
       float receiver = tc.z - bias;
-      float search_scale = shadow_pages[page].params.y * 5.0;
       mat2 rot = shadow_disk_rotation();
       float blockers = 0.0;
+      mat2 search_rot = rot * (shadow_pages[page].params.y * 5.0);
       float blocker_depth = 0.0;
       for (int i = 0; i < 12; i++) {
-        vec2 ofs = (rot * k_shadow_poisson[i]) * search_scale;
+        vec2 ofs = search_rot * k_shadow_poisson[i];
         float sample_depth = shadow_raw_depth(page, tc.xy + ofs);
-        if (sample_depth + bias < receiver) {
+        if (sample_depth < receiver) {
           blocker_depth += sample_depth;
           blockers += 1.0;
         }
@@ -552,9 +552,16 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
       if (blockers <= 0.0)
         return 1.0;
       blocker_depth /= blockers;
-      float penumbra = clamp((receiver - blocker_depth) /
-                             max(blocker_depth, 0.01) * 16.0,
-                             1.0, 8.0);
+      mat4 m = shadow_pages[page].matrix;
+      vec3 w_row = vec3(m[0][3], m[1][3], m[2][3]);
+      float penumbra_ratio;
+      if (dot(w_row, w_row) > 0.25) {
+        float proj_a = 0.5 * (1.0 + length(vec3(m[0][2], m[1][2], m[2][2])));
+        penumbra_ratio = (receiver - blocker_depth) / max(proj_a - receiver, 0.0005) * 12.0;
+      } else {
+        penumbra_ratio = (receiver - blocker_depth) * 48.0;
+      }
+      float penumbra = clamp(penumbra_ratio, 1.0, 8.0);
       penumbra = min(penumbra * max(shadow_global.z, 0.25), 16.0);
       return shadow_pcf_depth_rot(page, tc, bias, penumbra, rot);
     })
@@ -598,7 +605,8 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
     if (clip.w <= 0.0)
       return 1.0;
 
-    vec3 tc = (clip.xyz / clip.w) * 0.5 + vec3(0.5);
+    float inv_w = 0.5 / clip.w;
+    vec3 tc = clip.xyz * inv_w + vec3(0.5);
     if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0))))
       return 1.0;
 

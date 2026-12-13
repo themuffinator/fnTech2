@@ -6166,11 +6166,15 @@ static void VK_R_RenderFrame(const refdef_t *fd)
         shadow_fd.num_dlights = 0;
     }
     const uint64_t t0 = VK_HighResMicroseconds();
-    VK_Shadow_SetRefdef(&shadow_fd);
-    ShadowFrontend_BuildFrame(vk_shadow_frontend, &shadow_fd,
-                              VK_World_GetBsp(), &shadow_policy,
-                              &vk_shadow_backend_ops);
-    VK_Shadow_UpdateDlights(&shadow_fd);
+    const bool preserve_world_shadows =
+        (fd->rdflags & RDF_NOWORLDMODEL) && VK_Shadow_WorldRenderedThisFrame();
+    if (!preserve_world_shadows) {
+        VK_Shadow_SetRefdef(&shadow_fd);
+        ShadowFrontend_BuildFrame(vk_shadow_frontend, &shadow_fd,
+                                  VK_World_GetBsp(), &shadow_policy,
+                                  &vk_shadow_backend_ops);
+        VK_Shadow_UpdateDlights(&shadow_fd);
+    }
     const int active_shadow_spec = VK_Shadow_ActiveFilterSpec();
     if (active_shadow_spec >= 0) {
         VK_World_EnsureShadowSpecPipelines(active_shadow_spec);
@@ -6472,6 +6476,7 @@ static void VK_R_BeginFrame(void)
 
     VK_Debug_BeginFrame();
     VK_UI_BeginFrame();
+    VK_Shadow_BeginSwapchainFrame();
 }
 
 static void VK_R_EndFrame(void)
