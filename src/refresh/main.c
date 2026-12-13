@@ -253,26 +253,24 @@ cvar_t *r_dof_allow_stencil;
 cvar_t *r_dofBlurRange;
 cvar_t *r_dofFocusDistance;
 cvar_t *r_dofFocusRange;
-cvar_t *r_crt_brightboost;
-cvar_t *r_crt_hardPix;
-cvar_t *r_crt_hardScan;
-cvar_t *r_crt_maskDark;
-cvar_t *r_crt_maskLight;
-cvar_t *r_crt_scaleInLinearGamma;
-cvar_t *r_crt_shadowMask;
+cvar_t *r_crt;
+cvar_t *r_crt_amount;
+cvar_t *r_crt_scanline_strength;
+cvar_t *r_crt_mask_strength;
+cvar_t *r_crt_curvature;
+cvar_t *r_crt_chromatic;
 static cvar_t *r_overBrightBits_legacy;
 static cvar_t *r_mapOverBrightBits_legacy;
 static cvar_t *r_mapOverBrightCap_legacy;
 static cvar_t *r_dofBlurRange_legacy;
 static cvar_t *r_dofFocusDistance_legacy;
 static cvar_t *r_dofFocusRange_legacy;
-static cvar_t *r_crt_hardPix_legacy;
-static cvar_t *r_crt_hardScan_legacy;
-static cvar_t *r_crt_maskDark_legacy;
-static cvar_t *r_crt_maskLight_legacy;
-static cvar_t *r_crt_scaleInLinearGamma_legacy;
-static cvar_t *r_crt_shadowMask_legacy;
-cvar_t *r_crtmode;
+static cvar_t *r_crt_legacy;
+static cvar_t *r_crt_amount_legacy;
+static cvar_t *r_crt_scanline_strength_legacy;
+static cvar_t *r_crt_mask_strength_legacy;
+static cvar_t *r_crt_curvature_legacy;
+static cvar_t *r_crt_chromatic_legacy;
 cvar_t *r_resolutionscale;
 cvar_t *r_resolutionscale_aggressive;
 cvar_t *r_resolutionscale_fixedscale_h;
@@ -344,12 +342,12 @@ static r_cvar_alias_t r_cvar_aliases[] = {
     {&r_dofBlurRange, &r_dofBlurRange_legacy},
     {&r_dofFocusDistance, &r_dofFocusDistance_legacy},
     {&r_dofFocusRange, &r_dofFocusRange_legacy},
-    {&r_crt_hardPix, &r_crt_hardPix_legacy},
-    {&r_crt_hardScan, &r_crt_hardScan_legacy},
-    {&r_crt_maskDark, &r_crt_maskDark_legacy},
-    {&r_crt_maskLight, &r_crt_maskLight_legacy},
-    {&r_crt_scaleInLinearGamma, &r_crt_scaleInLinearGamma_legacy},
-    {&r_crt_shadowMask, &r_crt_shadowMask_legacy},
+    {&r_crt, &r_crt_legacy},
+    {&r_crt_amount, &r_crt_amount_legacy},
+    {&r_crt_scanline_strength, &r_crt_scanline_strength_legacy},
+    {&r_crt_mask_strength, &r_crt_mask_strength_legacy},
+    {&r_crt_curvature, &r_crt_curvature_legacy},
+    {&r_crt_chromatic, &r_crt_chromatic_legacy},
 };
 
 static void r_cvar_alias_changed(cvar_t *self) {
@@ -1629,49 +1627,39 @@ static int32_t gl_color_split_strength_modified = 0;
 static int32_t gl_color_lut_modified = 0;
 static int32_t gl_color_lut_intensity_modified = 0;
 static int32_t r_dof_allow_stencil_modified = 0;
-static int32_t gl_crt_modified = 0;
+static bool gl_crt_allocated = false;
 static int32_t gl_warp_refraction_modified = 0;
 
+static r_crt_params_t GL_BuildCrtParams(int width, int height) {
+  return R_Crt_BuildParams(
+      r_crt && r_crt->integer != 0,
+      r_crt_amount ? r_crt_amount->value : R_CRT_DEFAULT_AMOUNT,
+      r_crt_scanline_strength ? r_crt_scanline_strength->value
+                              : R_CRT_DEFAULT_SCANLINE_STRENGTH,
+      r_crt_mask_strength ? r_crt_mask_strength->value
+                          : R_CRT_DEFAULT_MASK_STRENGTH,
+      r_crt_curvature ? r_crt_curvature->value : R_CRT_DEFAULT_CURVATURE,
+      r_crt_chromatic ? r_crt_chromatic->value : R_CRT_DEFAULT_CHROMATIC,
+      glr.fd.time, width, height);
+}
+
 static void GL_SetCrtUniforms(int width, int height) {
-  float hard_pix = r_crt_hardPix ? min(r_crt_hardPix->value, 0.0f) : -8.0f;
-  float hard_scan = r_crt_hardScan ? min(r_crt_hardScan->value, 0.0f) : -8.0f;
-  float bright_boost =
-      r_crt_brightboost ? max(r_crt_brightboost->value, 0.0f) : 1.5f;
-  float mask_dark = r_crt_maskDark ? max(r_crt_maskDark->value, 0.0f) : 0.5f;
-  float mask_light = r_crt_maskLight ? max(r_crt_maskLight->value, 0.0f) : 1.5f;
-  float linear_gamma =
-      r_crt_scaleInLinearGamma
-          ? Cvar_ClampValue(r_crt_scaleInLinearGamma, 0.0f, 1.0f)
-          : 1.0f;
-  float shadow_mask =
-      r_crt_shadowMask ? Cvar_ClampValue(r_crt_shadowMask, 0.0f, 4.0f) : 0.0f;
+  r_crt_params_t crt = GL_BuildCrtParams(width, height);
 
-  float inv_w = width > 0 ? (1.0f / (float)width) : 0.0f;
-  float inv_h = height > 0 ? (1.0f / (float)height) : 0.0f;
+  gls.u_block.crt_params[0] = crt.amount;
+  gls.u_block.crt_params[1] = crt.scanline_strength;
+  gls.u_block.crt_params[2] = crt.mask_strength;
+  gls.u_block.crt_params[3] = crt.curvature;
 
-  gls.u_block.crt_params[0] = hard_pix;
-  gls.u_block.crt_params[1] = hard_scan;
-  gls.u_block.crt_params[2] = bright_boost;
-  gls.u_block.crt_params[3] = linear_gamma;
-  gls.u_block.viewdir[3] = exp2f(hard_scan * 0.25f);
+  gls.u_block.crt_params2[0] = crt.chromatic;
+  gls.u_block.crt_params2[1] = crt.time_seconds;
+  gls.u_block.crt_params2[2] = crt.inv_width;
+  gls.u_block.crt_params2[3] = crt.inv_height;
 
-  gls.u_block.crt_params2[0] = mask_dark;
-  gls.u_block.crt_params2[1] = mask_light;
-  gls.u_block.crt_params2[2] = shadow_mask;
-  {
-    float scan_scale = 1.0f;
-    if (glr.render_height > 0 && height > 0) {
-      scan_scale = (float)height / (float)glr.render_height;
-      if (scan_scale < 1.0f)
-        scan_scale = 1.0f;
-    }
-    gls.u_block.crt_params2[3] = scan_scale;
-  }
-
-  gls.u_block.crt_texel[0] = inv_w;
-  gls.u_block.crt_texel[1] = inv_h;
-  gls.u_block.crt_texel[2] = (float)width;
-  gls.u_block.crt_texel[3] = (float)height;
+  gls.u_block.crt_texel[0] = crt.inv_width;
+  gls.u_block.crt_texel[1] = crt.inv_height;
+  gls.u_block.crt_texel[2] = crt.width;
+  gls.u_block.crt_texel[3] = crt.height;
 
   gls.u_block_dirty = true;
 }
@@ -1711,7 +1699,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
   if (dof_requested)
     flags |= PP_DOF;
 
-  if (r_crtmode && r_crtmode->integer)
+  r_crt_params_t crt = GL_BuildCrtParams(r_config.width, r_config.height);
+  if (crt.active)
     flags |= PP_CRT;
 
   bool refract_active = gl_warp_refraction->value > 0.0f &&
@@ -1777,7 +1766,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
                                      gl_color_lut_intensity_modified) ||
       (r_dof_allow_stencil &&
        r_dof_allow_stencil->modified_count != r_dof_allow_stencil_modified) ||
-      (r_crtmode && r_crtmode->modified_count != gl_crt_modified) ||
+      (crt_active != gl_crt_allocated) ||
       gl_warp_refraction->modified_count != gl_warp_refraction_modified ||
       dof_fb_needed != gl_static.postfx_dof_allocated) {
     glr.framebuffer_ok =
@@ -1809,8 +1798,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
     if (r_dof_allow_stencil)
       r_dof_allow_stencil_modified = r_dof_allow_stencil->modified_count;
     gl_warp_refraction_modified = gl_warp_refraction->modified_count;
-    if (r_crtmode)
-      gl_crt_modified = r_crtmode->modified_count;
+    gl_crt_allocated = crt_active;
     gl_static.postfx_dof_allocated = dof_fb_needed;
     if (gl_bloom->integer)
       gl_backend->update_blur();
@@ -2820,30 +2808,25 @@ static void GL_Register(void) {
   r_dofFocusRange = Cvar_Get("r_dofFocusRange", "0.0", 0);
   r_dofFocusRange_legacy =
       Cvar_Get("r_dof_focus_range", r_dofFocusRange->string, CVAR_NOARCHIVE);
-  r_crt_brightboost = Cvar_Get("r_crt_brightboost", "1.5", CVAR_ARCHIVE);
-  r_crt_hardPix = Cvar_Get("r_crt_hard_pix", "-8.0", CVAR_ARCHIVE);
-  r_crt_hardPix_legacy = Cvar_Get("r_crt_hardPix", r_crt_hardPix->string,
-                                  CVAR_NOARCHIVE);
-  r_crt_hardScan = Cvar_Get("r_crt_hard_scan", "-8.0", CVAR_ARCHIVE);
-  r_crt_hardScan_legacy = Cvar_Get("r_crt_hardScan", r_crt_hardScan->string,
-                                   CVAR_NOARCHIVE);
-  r_crt_maskDark = Cvar_Get("r_crt_mask_dark", "0.5", CVAR_ARCHIVE);
-  r_crt_maskDark_legacy = Cvar_Get("r_crt_maskDark", r_crt_maskDark->string,
-                                   CVAR_NOARCHIVE);
-  r_crt_maskLight = Cvar_Get("r_crt_mask_light", "1.5", CVAR_ARCHIVE);
-  r_crt_maskLight_legacy = Cvar_Get("r_crt_maskLight", r_crt_maskLight->string,
-                                    CVAR_NOARCHIVE);
-  r_crt_scaleInLinearGamma =
-      Cvar_Get("r_crt_scale_in_linear_gamma", "1.0", CVAR_ARCHIVE);
-  r_crt_scaleInLinearGamma_legacy =
-      Cvar_Get("r_crt_scaleInLinearGamma", r_crt_scaleInLinearGamma->string,
-               CVAR_NOARCHIVE);
-  r_crt_shadowMask = Cvar_Get("r_crt_shadow_mask", "0.0", CVAR_ARCHIVE);
-  r_crt_shadowMask_legacy =
-      Cvar_Get("r_crt_shadowMask", r_crt_shadowMask->string,
-               CVAR_NOARCHIVE);
+  r_crt = Cvar_Get("r_crt", "0", CVAR_ARCHIVE);
+  r_crt_legacy = Cvar_Get("r_crtmode", r_crt->string, CVAR_NOARCHIVE);
+  r_crt_amount = Cvar_Get("r_crt_amount", "1.0", CVAR_ARCHIVE);
+  r_crt_amount_legacy =
+      Cvar_Get("r_crtAmount", r_crt_amount->string, CVAR_NOARCHIVE);
+  r_crt_scanline_strength =
+      Cvar_Get("r_crt_scanline_strength", "0.55", CVAR_ARCHIVE);
+  r_crt_scanline_strength_legacy = Cvar_Get(
+      "r_crtScanlineStrength", r_crt_scanline_strength->string, CVAR_NOARCHIVE);
+  r_crt_mask_strength = Cvar_Get("r_crt_mask_strength", "0.35", CVAR_ARCHIVE);
+  r_crt_mask_strength_legacy = Cvar_Get(
+      "r_crtMaskStrength", r_crt_mask_strength->string, CVAR_NOARCHIVE);
+  r_crt_curvature = Cvar_Get("r_crt_curvature", "0.01", CVAR_ARCHIVE);
+  r_crt_curvature_legacy =
+      Cvar_Get("r_crtCurvature", r_crt_curvature->string, CVAR_NOARCHIVE);
+  r_crt_chromatic = Cvar_Get("r_crt_chromatic", "1.35", CVAR_ARCHIVE);
+  r_crt_chromatic_legacy =
+      Cvar_Get("r_crtChromatic", r_crt_chromatic->string, CVAR_NOARCHIVE);
   r_cvar_alias_register();
-  r_crtmode = Cvar_Get("r_crtmode", "0", CVAR_ARCHIVE);
   r_resolutionscale = Cvar_Get("r_resolutionscale", "0", CVAR_ARCHIVE);
   r_resolutionscale_aggressive =
       Cvar_Get("r_resolutionscale_aggressive", "0", CVAR_ARCHIVE);

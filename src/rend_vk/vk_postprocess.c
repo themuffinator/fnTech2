@@ -22,6 +22,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_world.h"
 
 #include "renderer/bloom_params.h"
+#include "renderer/crt_params.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/dof_params.h"
 #include "renderer/hdr_params.h"
@@ -223,14 +224,18 @@ typedef struct {
     cvar_t *bloom_saturation;
     cvar_t *bloom_scene_saturation;
     cvar_t *show_bloom;
-    cvar_t *crt_mode;
-    cvar_t *crt_bright_boost;
-    cvar_t *crt_hard_pix;
-    cvar_t *crt_hard_scan;
-    cvar_t *crt_mask_dark;
-    cvar_t *crt_mask_light;
-    cvar_t *crt_scale_in_linear_gamma;
-    cvar_t *crt_shadow_mask;
+    cvar_t *crt;
+    cvar_t *crt_legacy;
+    cvar_t *crt_amount;
+    cvar_t *crt_amount_legacy;
+    cvar_t *crt_scanline_strength;
+    cvar_t *crt_scanline_strength_legacy;
+    cvar_t *crt_mask_strength;
+    cvar_t *crt_mask_strength_legacy;
+    cvar_t *crt_curvature;
+    cvar_t *crt_curvature_legacy;
+    cvar_t *crt_chromatic;
+    cvar_t *crt_chromatic_legacy;
     cvar_t *dof;
     cvar_t *dof_focus_distance;
     cvar_t *dof_focus_distance_legacy;
@@ -1635,21 +1640,44 @@ bool VK_PostProcess_Init(vk_context_t *ctx)
                         vk_postprocess.dof_focus_distance_legacy, NULL);
     R_CvarSync_Register(vk_postprocess.dof_focus_range,
                         vk_postprocess.dof_focus_range_legacy, NULL);
-    vk_postprocess.crt_mode = Cvar_Get("r_crtmode", "0", CVAR_ARCHIVE);
-    vk_postprocess.crt_bright_boost =
-        Cvar_Get("r_crt_brightboost", "1.5", CVAR_ARCHIVE);
-    vk_postprocess.crt_hard_pix =
-        Cvar_Get("r_crt_hard_pix", "-8.0", CVAR_ARCHIVE);
-    vk_postprocess.crt_hard_scan =
-        Cvar_Get("r_crt_hard_scan", "-8.0", CVAR_ARCHIVE);
-    vk_postprocess.crt_mask_dark =
-        Cvar_Get("r_crt_mask_dark", "0.5", CVAR_ARCHIVE);
-    vk_postprocess.crt_mask_light =
-        Cvar_Get("r_crt_mask_light", "1.5", CVAR_ARCHIVE);
-    vk_postprocess.crt_scale_in_linear_gamma =
-        Cvar_Get("r_crt_scale_in_linear_gamma", "1.0", CVAR_ARCHIVE);
-    vk_postprocess.crt_shadow_mask =
-        Cvar_Get("r_crt_shadow_mask", "0.0", CVAR_ARCHIVE);
+    vk_postprocess.crt = Cvar_Get("r_crt", "0", CVAR_ARCHIVE);
+    vk_postprocess.crt_legacy =
+        Cvar_Get("r_crtmode", vk_postprocess.crt->string, CVAR_NOARCHIVE);
+    vk_postprocess.crt_amount = Cvar_Get("r_crt_amount", "1.0", CVAR_ARCHIVE);
+    vk_postprocess.crt_amount_legacy =
+        Cvar_Get("r_crtAmount", vk_postprocess.crt_amount->string,
+                 CVAR_NOARCHIVE);
+    vk_postprocess.crt_scanline_strength =
+        Cvar_Get("r_crt_scanline_strength", "0.55", CVAR_ARCHIVE);
+    vk_postprocess.crt_scanline_strength_legacy =
+        Cvar_Get("r_crtScanlineStrength",
+                 vk_postprocess.crt_scanline_strength->string, CVAR_NOARCHIVE);
+    vk_postprocess.crt_mask_strength =
+        Cvar_Get("r_crt_mask_strength", "0.35", CVAR_ARCHIVE);
+    vk_postprocess.crt_mask_strength_legacy =
+        Cvar_Get("r_crtMaskStrength", vk_postprocess.crt_mask_strength->string,
+                 CVAR_NOARCHIVE);
+    vk_postprocess.crt_curvature =
+        Cvar_Get("r_crt_curvature", "0.01", CVAR_ARCHIVE);
+    vk_postprocess.crt_curvature_legacy =
+        Cvar_Get("r_crtCurvature", vk_postprocess.crt_curvature->string,
+                 CVAR_NOARCHIVE);
+    vk_postprocess.crt_chromatic =
+        Cvar_Get("r_crt_chromatic", "1.35", CVAR_ARCHIVE);
+    vk_postprocess.crt_chromatic_legacy =
+        Cvar_Get("r_crtChromatic", vk_postprocess.crt_chromatic->string,
+                 CVAR_NOARCHIVE);
+    R_CvarSync_Register(vk_postprocess.crt, vk_postprocess.crt_legacy, NULL);
+    R_CvarSync_Register(vk_postprocess.crt_amount,
+                        vk_postprocess.crt_amount_legacy, NULL);
+    R_CvarSync_Register(vk_postprocess.crt_scanline_strength,
+                        vk_postprocess.crt_scanline_strength_legacy, NULL);
+    R_CvarSync_Register(vk_postprocess.crt_mask_strength,
+                        vk_postprocess.crt_mask_strength_legacy, NULL);
+    R_CvarSync_Register(vk_postprocess.crt_curvature,
+                        vk_postprocess.crt_curvature_legacy, NULL);
+    R_CvarSync_Register(vk_postprocess.crt_chromatic,
+                        vk_postprocess.crt_chromatic_legacy, NULL);
     VkDescriptorSetLayout scene_set_layout = VK_UI_GetDescriptorSetLayout();
     if (!scene_set_layout) {
         Com_SetLastError("Vulkan post-process: UI descriptor layout is unavailable");
@@ -2438,42 +2466,37 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         vk_postprocess.bloom->integer != 0;
     vk_postprocess.bloom_authored_emission = false;
 
-    vk_postprocess.crt_active = vk_postprocess.crt_mode &&
-        vk_postprocess.crt_mode->integer != 0;
-    vk_postprocess.crt_push.params[0] = vk_postprocess.crt_hard_pix
-        ? min(vk_postprocess.crt_hard_pix->value, 0.0f) : -8.0f;
-    vk_postprocess.crt_push.params[1] = vk_postprocess.crt_hard_scan
-        ? min(vk_postprocess.crt_hard_scan->value, 0.0f) : -8.0f;
-    vk_postprocess.crt_push.params[2] = vk_postprocess.crt_bright_boost
-        ? max(vk_postprocess.crt_bright_boost->value, 0.0f) : 1.5f;
-    vk_postprocess.crt_push.params[3] = vk_postprocess.crt_scale_in_linear_gamma
-        ? Cvar_ClampValue(vk_postprocess.crt_scale_in_linear_gamma, 0.0f, 1.0f)
-        : 1.0f;
-    vk_postprocess.crt_push.params2[0] = vk_postprocess.crt_mask_dark
-        ? max(vk_postprocess.crt_mask_dark->value, 0.0f) : 0.5f;
-    vk_postprocess.crt_push.params2[1] = vk_postprocess.crt_mask_light
-        ? max(vk_postprocess.crt_mask_light->value, 0.0f) : 1.5f;
-    vk_postprocess.crt_push.params2[2] = vk_postprocess.crt_shadow_mask
-        ? Cvar_ClampValue(vk_postprocess.crt_shadow_mask, 0.0f, 4.0f) : 0.0f;
-    // CRT samples its already-upscaled presentation image, but its scanline
-    // cadence follows the 3D scene grid. Match GL_SetCrtUniforms: when native
-    // resolution scaling reduces the scene, each source scanline spans the
-    // corresponding number of output rows. Do not reduce the scale below one
-    // for a full-resolution scene or an unusual supersampled extent.
-    const float scene_height = vk_postprocess.ctx &&
-        vk_postprocess.ctx->scene_extent.height
-        ? (float)vk_postprocess.ctx->scene_extent.height
-        : max(vk_postprocess.push.output_size[1], 1.0f);
-    vk_postprocess.crt_push.params2[3] = max(
-        vk_postprocess.push.output_size[1] / max(scene_height, 1.0f), 1.0f);
-    vk_postprocess.crt_push.texel[0] = 1.0f /
-        max(vk_postprocess.push.output_size[0], 1.0f);
-    vk_postprocess.crt_push.texel[1] = 1.0f /
-        max(vk_postprocess.push.output_size[1], 1.0f);
-    vk_postprocess.crt_push.texel[2] = vk_postprocess.push.output_size[0];
-    vk_postprocess.crt_push.texel[3] = vk_postprocess.push.output_size[1];
-    vk_postprocess.crt_push.precomputed[0] =
-        exp2f(vk_postprocess.crt_push.params[1] * 0.25f);
+    const int crt_out_w = (int)max(vk_postprocess.push.output_size[0], 1.0f);
+    const int crt_out_h = (int)max(vk_postprocess.push.output_size[1], 1.0f);
+    const r_crt_params_t crt = R_Crt_BuildParams(
+        vk_postprocess.crt && vk_postprocess.crt->integer != 0,
+        vk_postprocess.crt_amount ? vk_postprocess.crt_amount->value
+                                  : R_CRT_DEFAULT_AMOUNT,
+        vk_postprocess.crt_scanline_strength
+            ? vk_postprocess.crt_scanline_strength->value
+            : R_CRT_DEFAULT_SCANLINE_STRENGTH,
+        vk_postprocess.crt_mask_strength
+            ? vk_postprocess.crt_mask_strength->value
+            : R_CRT_DEFAULT_MASK_STRENGTH,
+        vk_postprocess.crt_curvature ? vk_postprocess.crt_curvature->value
+                                     : R_CRT_DEFAULT_CURVATURE,
+        vk_postprocess.crt_chromatic ? vk_postprocess.crt_chromatic->value
+                                     : R_CRT_DEFAULT_CHROMATIC,
+        fd ? fd->time : 0.0f, crt_out_w, crt_out_h);
+    vk_postprocess.crt_active = crt.active;
+    vk_postprocess.crt_push.params[0] = crt.amount;
+    vk_postprocess.crt_push.params[1] = crt.scanline_strength;
+    vk_postprocess.crt_push.params[2] = crt.mask_strength;
+    vk_postprocess.crt_push.params[3] = crt.curvature;
+    vk_postprocess.crt_push.params2[0] = crt.chromatic;
+    vk_postprocess.crt_push.params2[1] = crt.time_seconds;
+    vk_postprocess.crt_push.params2[2] = crt.inv_width;
+    vk_postprocess.crt_push.params2[3] = crt.inv_height;
+    vk_postprocess.crt_push.texel[0] = crt.inv_width;
+    vk_postprocess.crt_push.texel[1] = crt.inv_height;
+    vk_postprocess.crt_push.texel[2] = crt.width;
+    vk_postprocess.crt_push.texel[3] = crt.height;
+    vk_postprocess.crt_push.precomputed[0] = 0.0f;
     vk_postprocess.crt_push.precomputed[1] = 0.0f;
     vk_postprocess.crt_push.precomputed[2] = 0.0f;
     vk_postprocess.crt_push.precomputed[3] = 0.0f;

@@ -356,7 +356,7 @@ def test_perf07_shader_alu_and_clustered_lights_contract() -> None:
 
     vk_crt_frag = (ROOT / "src" / "rend_vk" / "shaders" / "vk_crt.frag").read_text(encoding="utf-8")
     assert "pow(abs(" not in vk_crt_frag
-    assert "push_data.precomputed.x" in vk_crt_frag
+    assert "crt_apply(" in vk_crt_frag
 
     vk_cluster_comp = (ROOT / "src" / "rend_vk" / "shaders" / "vk_light_cluster.comp").read_text(encoding="utf-8")
     assert "layout(local_size_x = 8, local_size_y = 4, local_size_z = 2) in;" in vk_cluster_comp

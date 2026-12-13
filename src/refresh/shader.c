@@ -1306,123 +1306,77 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
   }
 
   if (bits & GLS_CRT) {
+    // Adapted from fnTech3's final-pass CRT emulation (GPL-2.0-or-later).
     GLSL(
-        float crt_to_linear_1(float c) {
-          c = max(c, 0.0);
-          if (u_crt_params.w <= 0.0)
-            return c;
-          return (c <= 0.04045) ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4);
-        } vec3 crt_to_linear(vec3 c) {
-          return vec3(crt_to_linear_1(c.r), crt_to_linear_1(c.g),
-                      crt_to_linear_1(c.b));
-        } float crt_to_srgb_1(float c) {
-          c = max(c, 0.0);
-          if (u_crt_params.w <= 0.0)
-            return c;
-          return (c <= 0.0031308) ? (c * 12.92)
-                                  : (1.055 * pow(c, 1.0 / 2.4) - 0.055);
-        } vec3 crt_to_srgb(vec3 c) {
-          return vec3(crt_to_srgb_1(c.r), crt_to_srgb_1(c.g),
-                      crt_to_srgb_1(c.b));
-        } float crt_gauss(float x, float scale) {
-          return exp2(scale * (x * x));
-        } vec2 crt_dist(vec2 pos) {
-          pos = pos * u_crt_texel.zw;
-          return -((pos - floor(pos)) - vec2(0.5));
-        } vec3 crt_fetch(vec2 pos, vec2 off) {
-          vec2 p =
-              (floor(pos * u_crt_texel.zw + off) + vec2(0.5)) * u_crt_texel.xy;
-          return crt_to_linear(texture(u_texture, p).rgb) * u_crt_params.z;
-        } vec3 crt_horz3(vec2 pos, float off, float hard_pix, float dst) {
-          vec3 b = crt_fetch(pos, vec2(-1.0, off));
-          vec3 c = crt_fetch(pos, vec2(0.0, off));
-          vec3 d = crt_fetch(pos, vec2(1.0, off));
-          float wb = crt_gauss(dst - 1.0, hard_pix);
-          float wc = crt_gauss(dst, hard_pix);
-          float wd = crt_gauss(dst + 1.0, hard_pix);
-          return (b * wb + c * wc + d * wd) / (wb + wc + wd);
-        } vec3 crt_horz5(vec2 pos, float off, float hard_pix, float dst) {
-          vec3 a = crt_fetch(pos, vec2(-2.0, off));
-          vec3 b = crt_fetch(pos, vec2(-1.0, off));
-          vec3 c = crt_fetch(pos, vec2(0.0, off));
-          vec3 d = crt_fetch(pos, vec2(1.0, off));
-          vec3 e = crt_fetch(pos, vec2(2.0, off));
-          float wa = crt_gauss(dst - 2.0, hard_pix);
-          float wb = crt_gauss(dst - 1.0, hard_pix);
-          float wc = crt_gauss(dst, hard_pix);
-          float wd = crt_gauss(dst + 1.0, hard_pix);
-          float we = crt_gauss(dst + 2.0, hard_pix);
-          return (a * wa + b * wb + c * wc + d * wd + e * we) /
-                 (wa + wb + wc + wd + we);
-        } vec3 crt_tri(vec2 pos, float hard_pix, float hard_scan) {
-          vec2 dist = crt_dist(pos);
-          vec3 a = crt_horz3(pos, -1.0, hard_pix, dist.x);
-          vec3 b = crt_horz5(pos, 0.0, hard_pix, dist.x);
-          vec3 c = crt_horz3(pos, 1.0, hard_pix, dist.x);
-          float wa = crt_gauss(dist.y - 1.0, hard_scan);
-          float wb = crt_gauss(dist.y, hard_scan);
-          float wc = crt_gauss(dist.y + 1.0, hard_scan);
-          return a * wa + b * wb + c * wc;
-        } vec3 crt_mask(vec2 pos) {
-          float mask = u_crt_params2.z;
-          if (mask < 0.5)
-            return vec3(1.0);
-
-          float mask_dark = u_crt_params2.x;
-          float mask_light = u_crt_params2.y;
-          vec3 out_mask = vec3(mask_dark);
-
-          if (mask < 1.5) {
-            float line = mask_light;
-            float odd = 0.0;
-            if (fract(pos.x * 0.16666666) < 0.5)
-              odd = 1.0;
-            if (fract((pos.y + odd) * 0.5) < 0.5)
-              line = mask_dark;
-
-            pos.x = fract(pos.x * 0.33333333);
-            if (pos.x < 0.333)
-              out_mask.r = mask_light;
-            else if (pos.x < 0.666)
-              out_mask.g = mask_light;
-            else
-              out_mask.b = mask_light;
-            out_mask *= line;
-          } else if (mask < 2.5) {
-            pos.x = fract(pos.x * 0.33333333);
-            if (pos.x < 0.333)
-              out_mask.r = mask_light;
-            else if (pos.x < 0.666)
-              out_mask.g = mask_light;
-            else
-              out_mask.b = mask_light;
-          } else if (mask < 3.5) {
-            pos.x += pos.y * 3.0;
-            pos.x = fract(pos.x * 0.16666666);
-            if (pos.x < 0.333)
-              out_mask.r = mask_light;
-            else if (pos.x < 0.666)
-              out_mask.g = mask_light;
-            else
-              out_mask.b = mask_light;
-          } else {
-            pos = floor(pos * vec2(1.0, 0.5));
-            pos.x += pos.y * 3.0;
-            pos.x = fract(pos.x * 0.16666666);
-            if (pos.x < 0.333)
-              out_mask.r = mask_light;
-            else if (pos.x < 0.666)
-              out_mask.g = mask_light;
-            else
-              out_mask.b = mask_light;
-          }
-
-          return out_mask;
-        } float crt_scanline_mod(float pos_y) {
-          float scan_dark = u_viewdir.w;
-          float scale = max(u_crt_params2.w, 1.0);
-          float line = mod(floor(pos_y / scale), 2.0);
-          return mix(scan_dark, 1.0, line);
+        vec2 crt_inv_tex_size() {
+          return vec2(max(u_crt_params2.z, 0.000001),
+                      max(u_crt_params2.w, 0.000001));
+        } vec2 crt_warp_uv(vec2 uv) {
+          vec2 centered = uv * 2.0 - 1.0;
+          vec2 squared = centered * centered;
+          float curve = clamp(u_crt_params.w, 0.0, 0.25);
+          centered *= 1.0 + squared.yx * (curve * 1.6);
+          centered.x *= 1.0 + squared.y * (curve * 0.25);
+          centered.y *= 1.0 + squared.x * (curve * 0.20);
+          return centered * 0.5 + 0.5;
+        } float crt_screen_mask(vec2 uv) {
+          vec2 edge = min(uv, 1.0 - uv);
+          float mask_x = smoothstep(0.0, 0.018, edge.x);
+          float mask_y = smoothstep(0.0, 0.018, edge.y);
+          return mask_x * mask_y;
+        } vec3 crt_sample_horizontal_beam(vec2 uv) {
+          vec2 texel = vec2(crt_inv_tex_size().x, 0.0);
+          return texture(u_texture, clamp(uv - texel * 2.0, 0.0, 1.0)).rgb * 0.08 +
+                 texture(u_texture, clamp(uv - texel, 0.0, 1.0)).rgb * 0.22 +
+                 texture(u_texture, clamp(uv, 0.0, 1.0)).rgb * 0.40 +
+                 texture(u_texture, clamp(uv + texel, 0.0, 1.0)).rgb * 0.22 +
+                 texture(u_texture, clamp(uv + texel * 2.0, 0.0, 1.0)).rgb * 0.08;
+        } vec3 crt_sample_color(vec2 uv) {
+          vec3 beam = crt_sample_horizontal_beam(uv);
+          vec2 radial = uv - 0.5;
+          float spread = 1.0 + length(radial) * 2.25;
+          float chroma = clamp(u_crt_params2.x, 0.0, 8.0);
+          vec2 inv_size = crt_inv_tex_size();
+          vec2 offset = vec2(chroma * inv_size.x * spread,
+                             chroma * inv_size.y * 0.35 * spread);
+          vec3 color = beam;
+          color.r = texture(u_texture, clamp(uv + offset, 0.0, 1.0)).r;
+          color.b = texture(u_texture, clamp(uv - offset, 0.0, 1.0)).b;
+          return mix(beam, color, clamp(0.35 + chroma * 0.12, 0.0, 1.0));
+        } float crt_scanline_factor(vec3 color, float pos_y) {
+          float luma = clamp(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+          float phase = pos_y * 3.14159265 + sin(u_crt_params2.y * 7.0) * 0.35;
+          float wave = 0.5 + 0.5 * cos(phase);
+          wave *= wave;
+          float dark_floor = 0.22 + luma * 0.35;
+          float line_value = mix(dark_floor, 1.0, wave);
+          return mix(1.0, line_value, clamp(u_crt_params.y, 0.0, 1.0));
+        } vec3 crt_phosphor_mask(vec2 pos) {
+          float strength = clamp(u_crt_params.z, 0.0, 1.0);
+          float column = mod(floor(pos.x), 3.0);
+          vec3 triad;
+          if (column < 0.5)
+            triad = vec3(1.18, 0.80, 0.80);
+          else if (column < 1.5)
+            triad = vec3(0.80, 1.18, 0.80);
+          else
+            triad = vec3(0.80, 0.80, 1.18);
+          float slot = (mod(floor(pos.y), 2.0) < 0.5) ? 1.0 : 0.94;
+          return mix(vec3(1.0), triad * slot, strength);
+        } vec3 crt_apply(vec2 uv, vec2 pos) {
+          float amount = clamp(u_crt_params.x, 0.0, 1.0);
+          vec3 original = texture(u_texture, clamp(uv, 0.0, 1.0)).rgb;
+          vec2 warped = crt_warp_uv(uv);
+          float screen = crt_screen_mask(warped);
+          vec3 crt_color = crt_sample_color(warped);
+          crt_color *= crt_scanline_factor(crt_color, pos.y);
+          crt_color *= crt_phosphor_mask(pos);
+          float edge = dot(warped * 2.0 - 1.0, warped * 2.0 - 1.0);
+          float vignette = clamp(1.0 - edge * 0.22, 0.0, 1.0);
+          float shimmer = 0.985 + 0.015 * sin(pos.y * 0.35 + u_crt_params2.y * 11.0);
+          crt_color *= mix(1.0, vignette * shimmer, 0.85);
+          crt_color *= screen;
+          return clamp(max(mix(original, crt_color, amount), vec3(0.0)), 0.0, 1.0);
         })
   }
 
@@ -1615,15 +1569,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
     }
 
     if (bits & GLS_CRT) {
-      GLSL(float hard_pix = u_crt_params.x; float hard_scan = u_crt_params.y;
-           vec2 crt_pos = v_tc * u_crt_texel.zw;
-           vec3 color = crt_tri(tc, hard_pix, hard_scan);
-           color *= crt_scanline_mod(crt_pos.y);
-
-           if (u_crt_params2.z > 0.0) color *=
-           crt_mask(crt_pos * 1.000001);
-
-           color = min(color, vec3(1.0)); color = crt_to_srgb(color);
+      GLSL(vec2 crt_pos = v_tc * u_crt_texel.zw;
+           vec3 color = crt_apply(tc, crt_pos);
            vec4 diffuse = vec4(color, 1.0);)
     } else if (bits & GLS_DOF_COC) {
       GLSL(float uBlurRange = u_dof_params.x;

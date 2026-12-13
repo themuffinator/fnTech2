@@ -64,7 +64,9 @@ remain authoritative.
   `src/client/input_policy.c`, reserved command-buffer headroom and generation
   tags, modifier-pair aggregation, multi-style mouse acceleration/CPI/view
   filtering, pointer presentation/projection alignment across Win32/SDL3/X11/
-  Wayland, and SDL3 gamepad lifecycle handling in `src/client/gamepad.c`) adapt
+  Wayland, and SDL3 gamepad lifecycle handling in `src/client/gamepad.c`), and
+  the final-pass CRT emulation (`inc/renderer/crt_params.h`, OpenGL `GLS_CRT` in
+  `src/refresh/shader.c`, and Vulkan `src/rend_vk/shaders/vk_crt.frag`) adapt
   fnTech3's GPL-2.0-or-later architecture and tooling.
 - [KMQuake2](https://www.markshan.com/knightmare/) (by Knightmare,
   GPL-2.0-or-later) and Blendo Games' open-source

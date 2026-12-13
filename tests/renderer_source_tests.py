@@ -295,15 +295,32 @@ def test_hdr_gamma_and_bloom_parity_contracts():
     assert "VK_PostProcess_ResetAutoExposure" in vk_main
     assert "frame->auto_exposure[" not in vk_post
 
-    # Remaining bloom parity & CRT linear-gamma fixes.
+    # Remaining bloom parity & fnTech3 CRT parity across GL and VK.
     assert "GLS_BLOOM_SHELL" in gl_mesh
     assert "VK_ENTITY_VERTEX_ITEM_COLORIZE) != 0u)" in vk_entity_frag
-    assert "1.0 / 2.4" in gl_shader
-    assert "1.0 / 2.4" in vk_crt_frag
-    assert "0.41666" not in gl_shader
-    assert "0.41666" not in vk_crt_frag
-    assert "crt_to_linear(texture(scene_sampler, tc).rgb) * push_data.params.z" in vk_crt_frag
-    assert "crt_to_linear(texture(u_texture, p).rgb) * u_crt_params.z" in gl_shader
+    assert "crt_warp_uv" in gl_shader
+    assert "crt_warp_uv" in vk_crt_frag
+    assert "crt_sample_horizontal_beam" in gl_shader
+    assert "crt_sample_horizontal_beam" in vk_crt_frag
+    assert "crt_scanline_factor" in gl_shader
+    assert "crt_scanline_factor" in vk_crt_frag
+    assert "crt_phosphor_mask" in gl_shader
+    assert "crt_phosphor_mask" in vk_crt_frag
+    assert "crt_apply" in gl_shader
+    assert "crt_apply" in vk_crt_frag
+    assert '#include "renderer/crt_params.h"' in gl_h
+    assert '#include "renderer/crt_params.h"' in vk_post
+    for cvar_name in (
+        '"r_crt"',
+        '"r_crt_amount"',
+        '"r_crt_scanline_strength"',
+        '"r_crt_mask_strength"',
+        '"r_crt_curvature"',
+        '"r_crt_chromatic"',
+    ):
+        assert cvar_name in gl_main
+        assert cvar_name in vk_post
+        assert cvar_name in rml_cpp
 
     # RmlUi settings expose live gamma and HDR controls.
     assert '"r_gamma"' in rml_cpp
@@ -330,8 +347,8 @@ def test_opengl_intel_shader_recompile_prevention_contracts():
     assert "floor(mod(v_tc * u_crt_texel.zw, 4.0))" in gl_shader
     assert "floor(mod(gl_FragCoord.xy, 4.0))" not in gl_shader
     assert "vec2 crt_pos = v_tc * u_crt_texel.zw;" in gl_shader
-    assert "crt_mask(gl_FragCoord.xy" not in gl_shader
-    assert "crt_scanline_mod(float pos_y)" in gl_shader
+    assert "crt_apply(tc, crt_pos)" in gl_shader
+    assert "crt_scanline_factor(vec3 color, float pos_y)" in gl_shader
     assert "gls.u_block.crt_texel[2] = (float)max(vw, 1);" in gl_main
 
     # Sync MRT draw buffers and shadow bindings before lazy shader linking.

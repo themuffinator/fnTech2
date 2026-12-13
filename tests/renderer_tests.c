@@ -15,6 +15,7 @@ version.
 #include "common/common.h"
 #include "common/cvar.h"
 #include "renderer/bloom_params.h"
+#include "renderer/crt_params.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/dds.h"
 #include "renderer/dof_params.h"
@@ -2497,6 +2498,61 @@ static int test_hdr_and_gamma_params_math(void)
     return 0;
 }
 
+static int test_crt_params_math(void)
+{
+    r_crt_params_t def = R_Crt_BuildParams(
+        true, R_CRT_DEFAULT_AMOUNT, R_CRT_DEFAULT_SCANLINE_STRENGTH,
+        R_CRT_DEFAULT_MASK_STRENGTH, R_CRT_DEFAULT_CURVATURE,
+        R_CRT_DEFAULT_CHROMATIC, 12.5f, 1280, 720);
+    CHECK(def.active);
+    CHECK_NEAR(def.amount, 1.0f, 1e-6);
+    CHECK_NEAR(def.scanline_strength, 0.55f, 1e-6);
+    CHECK_NEAR(def.mask_strength, 0.35f, 1e-6);
+    CHECK_NEAR(def.curvature, 0.01f, 1e-6);
+    CHECK_NEAR(def.chromatic, 1.35f, 1e-6);
+    CHECK_NEAR(def.time_seconds, 12.5f, 1e-5);
+    CHECK_NEAR(def.width, 1280.0f, 1e-6);
+    CHECK_NEAR(def.height, 720.0f, 1e-6);
+    CHECK_NEAR(def.inv_width, 1.0f / 1280.0f, 1e-7);
+    CHECK_NEAR(def.inv_height, 1.0f / 720.0f, 1e-7);
+
+    /* Disabled or near-zero blend disables the CRT pass. */
+    r_crt_params_t off = R_Crt_BuildParams(false, 1.0f, 0.55f, 0.35f, 0.01f,
+                                           1.35f, 1.0f, 640, 480);
+    CHECK(!off.active);
+    r_crt_params_t zero_amt = R_Crt_BuildParams(true, 0.0005f, 0.55f, 0.35f,
+                                                0.01f, 1.35f, 1.0f, 640, 480);
+    CHECK(!zero_amt.active);
+
+    /* Out-of-range clamping, negative/zero dimensions, and time wrapping. */
+    r_crt_params_t clamped = R_Crt_BuildParams(true, 5.0f, -2.0f, 3.0f, 0.9f,
+                                               42.0f, 90000.0f, 0, -10);
+    CHECK(clamped.active);
+    CHECK_NEAR(clamped.amount, 1.0f, 1e-6);
+    CHECK_NEAR(clamped.scanline_strength, 0.0f, 1e-6);
+    CHECK_NEAR(clamped.mask_strength, 1.0f, 1e-6);
+    CHECK_NEAR(clamped.curvature, 0.25f, 1e-6);
+    CHECK_NEAR(clamped.chromatic, 8.0f, 1e-6);
+    CHECK_NEAR(clamped.time_seconds, 3600.0f, 1e-4);
+    CHECK_NEAR(clamped.width, 1.0f, 1e-6);
+    CHECK_NEAR(clamped.height, 1.0f, 1e-6);
+    CHECK_NEAR(clamped.inv_width, 1.0f, 1e-6);
+    CHECK_NEAR(clamped.inv_height, 1.0f, 1e-6);
+
+    /* NaN / Inf sanitization falls back cleanly to fnTech3 defaults. */
+    r_crt_params_t nan_p = R_Crt_BuildParams(true, NAN, INFINITY, -INFINITY,
+                                             NAN, INFINITY, NAN, 640, 480);
+    CHECK(nan_p.active);
+    CHECK_NEAR(nan_p.amount, R_CRT_DEFAULT_AMOUNT, 1e-6);
+    CHECK_NEAR(nan_p.scanline_strength, R_CRT_DEFAULT_SCANLINE_STRENGTH, 1e-6);
+    CHECK_NEAR(nan_p.mask_strength, R_CRT_DEFAULT_MASK_STRENGTH, 1e-6);
+    CHECK_NEAR(nan_p.curvature, R_CRT_DEFAULT_CURVATURE, 1e-6);
+    CHECK_NEAR(nan_p.chromatic, R_CRT_DEFAULT_CHROMATIC, 1e-6);
+    CHECK_NEAR(nan_p.time_seconds, 0.0f, 1e-6);
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -2510,6 +2566,8 @@ int main(void)
     if (test_bloom_params_math())
         return 1;
     if (test_hdr_and_gamma_params_math())
+        return 1;
+    if (test_crt_params_math())
         return 1;
     if (test_shadow_frontend_view_cull())
         return 1;

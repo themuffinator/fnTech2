@@ -33,6 +33,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "refresh/refresh.h"
 #include "refresh/debug.h"
 #include "renderer/bloom_params.h"
+#include "renderer/crt_params.h"
 #include "renderer/hdr_params.h"
 #include "renderer/light_cluster.h"
 #include "renderer/renderer_backend.h"
@@ -1085,8 +1086,8 @@ typedef struct {
     vec4_t      dof_params; // x = uBlurRange, y = uFocusDistance, z = uFocusRange, w = uLumaStrength
     vec4_t      dof_screen; // x = uScreenWidth, y = uScreenHeight, z = zNear, w = zFar
     vec4_t      vieworg; // w = pad
-    vec4_t      crt_params; // x = hard pix, y = hard scan, z = bright boost, w = linear gamma
-    vec4_t      crt_params2; // x = mask dark, y = mask light, z = mask type, w = pad
+    vec4_t      crt_params; // x = amount, y = scanline strength, z = mask strength, w = curvature
+    vec4_t      crt_params2; // x = chromatic, y = time seconds, z = inv width, w = inv height
     vec4_t      crt_texel; // x = inv width, y = inv height, z = width, w = height
     vec4_t      postfx_bloom; // x = threshold, y = knee, z = intensity, w = scene saturation
     vec4_t      postfx_bloom2; // x = bloom saturation, y = glow enable, z = firefly clamp, w = bloom levels
