@@ -252,6 +252,7 @@ static const keyname_t keynames[] = {
     {"DPAD_RIGHT", K_PAD0_DPAD_RIGHT},
 
     {"SEMICOLON", ';'}, // because a raw semicolon separates commands
+    {"CAPS", K_CAPSLOCK}, // Soldier of Fortune configs/default_keys.cfg alias
 
     {NULL, 0}
 };

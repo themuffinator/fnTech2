@@ -11,8 +11,9 @@ honestly, and launches `fntech2` with an explicit, immutable
 
 On startup (and whenever you click **Rescan**), `fntech2-launcher` probes
 read-only archive markers (`pak0.pak`, `pak0.pk3`, `Q2Game.kpf`, `gfx.wad`,
-`progs.dat`) across all ten registered profiles (`q1`, `q2`, `q2-demo`,
-`q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`, and `paintball2`):
+`progs.dat`) across all twelve registered profiles (`q1`, `q1re`, `q2`,
+`q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`,
+`paintball2`, and `sof`):
 
 - **Steam** libraries (`libraryfolders.vdf` + `appmanifest_*.acf` for Quake
   `2310`, Quake II `2320`, Quake II RTX `1089130`, Gravity Bone `974090`,
@@ -39,8 +40,9 @@ Quake 1 uses an architecture-neutral QuakeC bytecode VM):
 
 - **Both Windows x64 (`win64/`) and Windows x86 (`win32/`)** run retail Quake 1
   (`q1`) and Quake Rerelease (`q1re`, `progs.dat` QuakeC VM, labeled `QuakeC`),
-  as well as dual-arch standalone titles when their matching native DLL is
-  present (Thirty Flights of Loving `kmq2gamex64`/`x86.dll`, AQtion
+  Soldier of Fortune (`sof`, built-in clean-room `GetSoFGameAPI`, labeled
+  `Built-in`), as well as dual-arch standalone titles when their matching native
+  DLL is present (Thirty Flights of Loving `kmq2gamex64`/`x86.dll`, AQtion
   `gamex86_64`/`gamex86.dll`, D-Day: Normandy `gamex86_64`/`gamex86.dll`).
 - **Windows x86 (`win32/`)** loads 32-bit `gamex86.dll` (classic Quake II,
   mission packs, demos, `q2test`, Digital Paint: Paintball 2

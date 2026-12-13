@@ -61,6 +61,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | `aqtion` | `aq2`, `action`, `actionquake2` | `action` | Steam App `1978800` / local | Q2PRO `36`, R1Q2 `35`, Vanilla `34`, `26`–`34` demos | Classic `GetGameAPI` v3 (`gamex86_64`/`gamex64`/`gamex86` in `action/` or `action/<platform>/`, x64/x86) |
 | `dday` | `dday-normandy`, `ddaynormandy`, `normandy` | `dday` | Explicit (`-1`) / local | Q2PRO `36`, R1Q2 `35`, Vanilla `34`, `26`–`34` demos | Classic `GetGameAPI` v3 (`gamex86_64`/`gamex86` + `.real` fallback in `dday/` or `dday/<platform>/`, x64/x86) |
 | `paintball2` | `pb2`, `pball`, `dpball` | `pball` | Explicit (`-1`) / local | Vanilla `34` (PB2 extensions), Q2PRO `36`, `26`–`34` demos | Classic `GetGameAPI` v3 (`pball/gamex86.dll` + `dp_botlib.dll`, Windows x86) |
+| `sof` | `soldieroffortune`, `sof1`, `sof-platinum`, `sof-gold` | `base` | GOG / local | Q2PRO `36` (admitting `37`, `3434`–`3436`) | Built-in clean-room `GetSoFGameAPI` (architecture-neutral x64/x86/Linux/macOS) |
 
 ### Selection, launcher, and immutability
 
@@ -95,7 +96,7 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
 
 [`src/common/files.c`](../../src/common/files.c) mounts `.pak`, `.pkz`, and
 `.kpf` archives under the active profile's `FS_BaseGame()` directory (`id1`,
-`baseq2`, `action`, `dday`, or `pball`, exposing `FS_ServerGameDir()` for
+`baseq2`, `action`, `dday`, `pball`, or `base`, exposing `FS_ServerGameDir()` for
 server info and downloads) using
 natural sorting (`src/common/natsort.c`, matching Rerelease precedence) and
 embeds `fntech2.menu` (with a `q2repro.menu` compatibility alias). `FS_FindBaseDir`
@@ -144,6 +145,16 @@ without overwriting it with the Windows `Saved Games` rerelease path.
   dimension helpers shared across OpenGL (`src/refresh/models.c`,
   `src/refresh/images.c`) and Vulkan (`src/rend_vk/vk_entity.c`,
   `src/rend_vk/vk_ui.c`).
+- [`inc/format/sof.h`](../../inc/format/sof.h),
+  [`src/common/sof_assets.c`](../../src/common/sof_assets.c),
+  [`src/common/sof_ghoul.c`](../../src/common/sof_ghoul.c),
+  [`src/sof/sof_game.c`](../../src/sof/sof_game.c), and
+  [`src/client/sof_hud.c`](../../src/client/sof_hud.c) implement the clean-room
+  Soldier of Fortune (`sof`) subsystem: `.m32` v4, `.ifl`, `.adp` 4-bit IMA
+  ADPCM, `pics/sky/*.txt`, `.fnt`, `.rof`, `.sp`, `.ghb` GHOUL loading,
+  `IBSP` v46 world faces/leaves (`src/common/bsp_template.c`), the built-in
+  architecture-neutral `GetSoFGameAPI` server runtime, and the native
+  `pics/interface2` HUD across OpenGL and Vulkan.
 - [`inc/q1/`](../../inc/q1/q1_defs.h) and [`src/q1/`](../../src/q1/q1_progs.c)
   implement the self-contained Quake 1 (`q1`) runtime when the `q1` startup
   profile is selected: WAD2/`palette.lmp`/`QPIC`/`CONCHARS` decoding
@@ -257,7 +268,8 @@ engine-only distributions (maintainer details in
 ## Verification
 
 - `meson test -C <builddir>` runs C/C++ unit tests (`game_profile_tests`,
-  `q2_classic_compat_tests`, `kmq2_abi_tests`, `skm_tests`, `q1_compat_tests`,
+  `q2_classic_compat_tests`, `kmq2_abi_tests`, `skm_tests`, `sof_compat_tests`,
+  `q1_compat_tests`,
   `input_policy_tests`, `presets_tests`, `rmlui_core_tests`, `aspect_tests`,
   `sdl3_tests`, `renderer_tests`, `launcher_core_tests`, `bot_core_tests`,
   `bot_nav_tests`, `bot_combat_tests`, `libpng:pngtest`); `rmlui_bench`

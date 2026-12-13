@@ -277,7 +277,7 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 11);
+    CHECK(Com_GameManagerProfileCount() == 12);
     CHECK(ModDisplayName("hipnotic") == "Scourge of Armagon (hipnotic)");
     CHECK(ModDisplayName("xatrix") == "The Reckoning (xatrix)");
     CHECK(ModDisplayName("rogue") == "Ground Zero (rogue)");
@@ -412,6 +412,19 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     // q1 (QuakeC VM) works on either and tags as QuakeC
     CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("q1"), q1Inst, "", false, &resolved, &reason));
     CHECK(resolved.archTag == "QuakeC");
+
+    // sof (Built-in clean-room runtime) works on either x64 or x86 and tags as Built-in
+    const stdfs::path sofRoot = scratch / "sof-root";
+    WritePak(sofRoot / "base" / "pak0.pak", {
+        { "maps/tsr1.bsp", "IBSP" },
+        { "maps/dm/nycdm1.bsp", "IBSP" },
+        { "pics/interface2/frame_health.m32", "M32" },
+        { "ghoul/weapon/inview/pistol1/pistol1.ghb", "GHB" },
+    });
+    const std::vector<ProbedRoot> sofProbes = ProbeFolder(sofRoot);
+    CHECK(sofProbes.size() == 1 && (sofProbes[0].markers & FNTECH2_MARKER_SOF) != 0u);
+    CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("sof"), nullptr, "", false, &resolved, &reason));
+    CHECK(resolved.archTag == "Built-in");
 
     // Single-arch launcher honestly rejects opposite-arch retail profiles.
     const stdfs::path x64OnlyDir = scratch / "x64-only-launcher";

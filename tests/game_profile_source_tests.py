@@ -49,3 +49,14 @@ def test_blendo_padlock_and_freon_temp_entities() -> None:
     assert "CL_BlendoElectricSparks(te.pos1, te.dir);" in tent_c
     assert "void CL_BlendoSparkParticles(" in effects_c
     assert "void CL_BlendoElectricSparks(" in effects_c
+
+
+def test_sof_profile_runtime_and_renderers_wired() -> None:
+    sv_game = (ROOT / "src/server/game.c").read_text(encoding="utf-8")
+    cgame = (ROOT / "src/client/cgame_classic.c").read_text(encoding="utf-8")
+    gl_models = (ROOT / "src/refresh/models.c").read_text(encoding="utf-8")
+    vk_entity = (ROOT / "src/rend_vk/vk_entity.c").read_text(encoding="utf-8")
+    assert "GetSoFGameAPI(&import)" in sv_game
+    assert "HUD_DrawSoF(hud_vrect, ps);" in cgame
+    assert "SOF_GHB_MAGIC" in gl_models
+    assert "SOF_GHB_MAGIC" in vk_entity

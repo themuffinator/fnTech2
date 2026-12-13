@@ -32,6 +32,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "system/system.h"
 #include "format/pcx.h"
 #include "format/skm.h"
+#include "format/sof.h"
 #include "format/wal.h"
 #include "q1/q1_wad.h"
 #include "images.h"
@@ -422,6 +423,31 @@ IMG_LOAD(DDS)
     image->upload_height = image->height = height;
     image->flags |= has_alpha ? IF_TRANSPARENT : IF_OPAQUE;
 
+    return Q_ERR_SUCCESS;
+}
+
+IMG_LOAD(M32)
+{
+    sof_m32_info_t info;
+    byte *z_rgba = NULL;
+    int ret = SoF_DecodeM32(rawdata, rawlen, &z_rgba, &info);
+    if (ret < 0 || !z_rgba)
+        return ret < 0 ? ret : Q_ERR_INVALID_FORMAT;
+
+    if (check_image_size(info.width, info.height)) {
+        Z_Free(z_rgba);
+        Com_SetLastError("Invalid M32 image dimensions");
+        return Q_ERR_INVALID_FORMAT;
+    }
+
+    size_t bytes = (size_t)info.width * (size_t)info.height * 4u;
+    *pic = IMG_AllocPixels(bytes);
+    memcpy(*pic, z_rgba, bytes);
+    Z_Free(z_rgba);
+
+    image->upload_width = image->width = (uint16_t)info.width;
+    image->upload_height = image->height = (uint16_t)info.height;
+    image->flags |= info.has_alpha ? IF_TRANSPARENT : IF_OPAQUE;
     return Q_ERR_SUCCESS;
 }
 
@@ -1630,6 +1656,7 @@ static const struct {
     { "pcx", IMG_LoadPCX },
     { "wal", IMG_LoadWAL },
     { "lmp", IMG_LoadLMP },
+    { "m32", IMG_LoadM32 },
 #if USE_TGA
     { "tga", IMG_LoadTGA },
 #endif
@@ -1841,6 +1868,13 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
 {
     imageformat_t   fmt;
     int             i, ret;
+
+    // Soldier of Fortune stores wall, HUD, and sky textures as .m32
+    if (Com_GameIsSoF() && orig != IM_M32) {
+        ret = try_replace_ext(IM_M32, image, pic);
+        if (ret != Q_ERR(ENOENT))
+            return ret;
+    }
 
     // search through all the 32-bit formats
     for (i = 0; i < img_total; i++) {
@@ -2683,7 +2717,8 @@ fail:
     {
         const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
         const char *base_game = FS_BaseGame();
-        if (Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2()) {
+        if (Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay() ||
+            Com_GameIsPaintball2() || Com_GameIsSoF()) {
             Com_WPrintf("Couldn't load %s (%s); using built-in fallback palette for profile '%s'.\n",
                         R_COLORMAP_PCX, Q_ErrorString(ret), profile ? profile->key : base_game);
             for (i = 0; i < 255; i++)

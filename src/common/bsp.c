@@ -31,6 +31,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/mdfour.h"
 #include "common/sizebuf.h"
 #include "common/utils.h"
+#include "format/sof.h"
 #include "q1/q1_bsp.h"
 #include "system/hunk.h"
 
@@ -63,6 +64,161 @@ static cvar_t *map_visibility_patch;
 #define BSP_EXTENDED 1
 #include "bsp_template.c"
 
+#if USE_REF
+/*
+ * Soldier of Fortune IBSP v46 44-byte face loader:
+ *   0..11:  uint16 planenum, int16 side, int32 firstedge, int16 numedges, int16 texinfo
+ *   12..21: 10 bytes lighting / sub-surface metadata
+ *   22..25: byte styles[4]
+ *   26..27: uint16 reserved
+ *   28..31: int32 lightofs
+ *   32..35: uint8 lm_width, uint8 lm_height, uint8 lm_scale_s, uint8 lm_scale_t
+ *   36..39: int16 texturemins[2]
+ *   40..43: int16 extents[2]
+ */
+static int BSP_LoadFacesSoF(bsp_t *const bsp, const byte *in, const size_t count)
+{
+    mface_t *out;
+
+    bsp->numfaces = count;
+    bsp->faces = out = BSP_ALLOC(sizeof(*out) * count);
+
+    for (size_t i = 0; i < count; i++, out++, in += SOF_BSP_FACE_DISKSIZE) {
+        uint32_t planenum = RL16(in + 0);
+        BSP_ENSURE(planenum < (uint32_t)bsp->numplanes, "Bad planenum");
+        out->plane = bsp->planes + planenum;
+
+        out->drawflags = RL16(in + 2) & DSURF_PLANEBACK;
+
+        uint32_t firstedge = RL32(in + 4);
+        uint32_t numedges = RL16(in + 8);
+        BSP_ENSURE(numedges >= 3 && numedges <= 4096 &&
+                   (uint64_t)firstedge + numedges <= (uint64_t)bsp->numsurfedges, "Bad surfedges");
+        out->firstsurfedge = bsp->surfedges + firstedge;
+        out->numsurfedges = (uint16_t)numedges;
+
+        uint32_t texinfo = RL16(in + 10);
+        BSP_ENSURE(texinfo < (uint32_t)bsp->numtexinfo, "Bad texinfo");
+        out->texinfo = bsp->texinfo + texinfo;
+
+        int j;
+        for (j = 0; j < MAX_LIGHTMAPS && in[22 + j] != 255; j++)
+            out->styles[j] = in[22 + j];
+        for (out->numstyles = (byte)j; j < MAX_LIGHTMAPS; j++)
+            out->styles[j] = 255;
+
+        uint32_t lightofs = RL32(in + 28);
+        uint8_t lm_w = in[32];
+        uint8_t lm_h = in[33];
+        uint8_t scale_s = in[34] ? in[34] : 1;
+        uint8_t scale_t = in[35] ? in[35] : 1;
+        int16_t texmins_s = (int16_t)RL16(in + 36);
+        int16_t texmins_t = (int16_t)RL16(in + 38);
+
+        float step_s = 16.0f * (float)scale_s;
+        float step_t = 16.0f * (float)scale_t;
+        VectorScale(out->texinfo->axis[0], 1.0f / step_s, out->lm_axis[0]);
+        VectorScale(out->texinfo->axis[1], 1.0f / step_t, out->lm_axis[1]);
+        out->lm_offset[0] = (out->texinfo->offset[0] - (float)texmins_s) / step_s;
+        out->lm_offset[1] = (out->texinfo->offset[1] - (float)texmins_t) / step_t;
+        out->lm_scale[0] = step_s;
+        out->lm_scale[1] = step_t;
+        out->lm_width = lm_w;
+        out->lm_height = lm_h;
+
+        if (lightofs == (uint32_t)-1 || bsp->numlightmapbytes == 0 ||
+            lm_w == 0 || lm_h == 0 || out->numstyles == 0) {
+            out->lightmap = NULL;
+            out->lm_width = 0;
+            out->lm_height = 0;
+        } else {
+            uint64_t need = (uint64_t)lm_w * (uint64_t)lm_h * 3u * (uint64_t)out->numstyles;
+            if ((uint64_t)lightofs + need <= (uint64_t)bsp->numlightmapbytes) {
+                out->lightmap = bsp->lightmap + lightofs;
+            } else {
+                out->lightmap = NULL;
+                out->lm_width = 0;
+                out->lm_height = 0;
+            }
+        }
+    }
+
+    bsp->lm_decoupled = true;
+    return Q_ERR_SUCCESS;
+}
+#endif
+
+/*
+ * Soldier of Fortune IBSP v46 32-byte leaf loader:
+ *   0..3:   int32 contents
+ *   4..5:   int16 cluster
+ *   6..7:   int16 area
+ *   8..9:   int16 region (SoF zone index)
+ *   10..15: int16 mins[3]
+ *   16..21: int16 maxs[3]
+ *   22..23: uint16 firstleafface
+ *   24..25: uint16 numleaffaces
+ *   26..27: uint16 firstleafbrush
+ *   28..29: uint16 numleafbrushes
+ *   30..31: int16 pad
+ */
+static int BSP_LoadLeafsSoF(bsp_t *const bsp, const byte *in, const size_t count)
+{
+    mleaf_t *out;
+
+    BSP_ENSURE(count > 0, "Map with no leafs");
+
+    bsp->numleafs = count;
+    bsp->leafs = out = BSP_ALLOC(sizeof(*out) * count);
+
+    for (size_t i = 0; i < count; i++, out++, in += SOF_BSP_LEAF_DISKSIZE) {
+        out->plane = NULL;
+        out->contents[0] = out->contents[1] = RL32(in + 0);
+
+        uint32_t cluster = RL16(in + 4);
+        if (cluster == (uint16_t)-1) {
+            out->cluster = -1;
+        } else if (bsp->vis == NULL) {
+            out->cluster = 0;
+        } else {
+            BSP_ENSURE(cluster < bsp->vis->numclusters, "Bad cluster");
+            out->cluster = (int)cluster;
+        }
+
+        uint32_t area = RL16(in + 6);
+        BSP_ENSURE(area < (uint32_t)bsp->numareas, "Bad area");
+        out->area = (int)area;
+
+#if USE_REF
+        out->mins[0] = (int16_t)RL16(in + 10);
+        out->mins[1] = (int16_t)RL16(in + 12);
+        out->mins[2] = (int16_t)RL16(in + 14);
+        out->maxs[0] = (int16_t)RL16(in + 16);
+        out->maxs[1] = (int16_t)RL16(in + 18);
+        out->maxs[2] = (int16_t)RL16(in + 20);
+
+        uint32_t firstleafface = RL16(in + 22);
+        uint32_t numleaffaces = RL16(in + 24);
+        BSP_ENSURE((uint64_t)firstleafface + numleaffaces <= (uint64_t)bsp->numleaffaces, "Bad leaffaces");
+        out->firstleafface = bsp->leaffaces + firstleafface;
+        out->numleaffaces = numleaffaces;
+
+        out->parent = NULL;
+        out->visframe = -1;
+#endif
+
+        uint32_t firstleafbrush = RL16(in + 26);
+        uint32_t numleafbrushes = RL16(in + 28);
+        BSP_ENSURE((uint64_t)firstleafbrush + numleafbrushes <= (uint64_t)bsp->numleafbrushes, "Bad leafbrushes");
+        out->firstleafbrush = bsp->leafbrushes + firstleafbrush;
+        out->numleafbrushes = numleafbrushes;
+    }
+
+    BSP_ENSURE(bsp->leafs[0].contents[0] == CONTENTS_SOLID, "Map leaf 0 is not CONTENTS_SOLID");
+
+    return Q_ERR_SUCCESS;
+}
+
 /*
 ===============================================================================
 
@@ -78,10 +234,10 @@ typedef struct {
 } xlump_info_t;
 
 typedef struct {
-    int (*load[2])(bsp_t *const, const byte *, const size_t);
+    int (*load[3])(bsp_t *const, const byte *, const size_t);
     const char *name;
     uint8_t lump;
-    uint8_t disksize[2];
+    uint8_t disksize[3];
     uint32_t memsize;
 } lump_info_t;
 
@@ -91,10 +247,13 @@ typedef struct {
 } bsp_stat_t;
 
 #define L(name, lump, mem_t, disksize1, disksize2) \
-    { { BSP_Load##name, BSP_Load##name      }, #name, lump, { disksize1, disksize2 }, sizeof(mem_t) }
+    { { BSP_Load##name, BSP_Load##name, BSP_Load##name }, #name, lump, { disksize1, disksize2, disksize1 }, sizeof(mem_t) }
 
 #define E(name, lump, mem_t, disksize1, disksize2) \
-    { { BSP_Load##name, BSP_Load##name##Ext }, #name, lump, { disksize1, disksize2 }, sizeof(mem_t) }
+    { { BSP_Load##name, BSP_Load##name##Ext, BSP_Load##name }, #name, lump, { disksize1, disksize2, disksize1 }, sizeof(mem_t) }
+
+#define S(name, lump, mem_t, disksize1, disksize2, disksize3) \
+    { { BSP_Load##name, BSP_Load##name##Ext, BSP_Load##name##SoF }, #name, lump, { disksize1, disksize2, disksize3 }, sizeof(mem_t) }
 
 static const lump_info_t bsp_lumps[] = {
     L(Visibility,    3, byte,            1,  1),
@@ -110,10 +269,10 @@ static const lump_info_t bsp_lumps[] = {
     L(Vertices,      2, mvertex_t,      12, 12),
     E(Edges,        11, medge_t,         4,  8),
     L(SurfEdges,    12, msurfedge_t,     4,  4),
-    E(Faces,         6, mface_t,        20, 28),
+    S(Faces,         6, mface_t,        20, 28, 44),
     E(LeafFaces,     9, mface_t *,       2,  4),
 #endif
-    E(Leafs,         8, mleaf_t,        28, 52),
+    S(Leafs,         8, mleaf_t,        28, 52, 32),
     E(Nodes,         4, mnode_t,        28, 44),
     L(SubModels,    13, mmodel_t,       48, 48),
     L(EntString,     0, char,            1,  1),
@@ -121,6 +280,7 @@ static const lump_info_t bsp_lumps[] = {
 
 #undef L
 #undef E
+#undef S
 
 #define F(x) { offsetof(bsp_t, num##x), #x }
 
@@ -829,6 +989,8 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
     uint32_t        lump_count[q_countof(bsp_lumps)];
     size_t          memsize;
     bool            extended = false;
+    bool            is_sof_bsp = false;
+    int             fmt_idx = 0;
 
     Q_assert(name);
     Q_assert(bsp_p);
@@ -884,12 +1046,20 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
         break;
     case IDBSPHEADER_EXT:
         extended = true;
+        fmt_idx = 1;
         break;
     default:
         ret = Q_ERR_UNKNOWN_FORMAT;
         goto fail2;
     }
-    if (LittleLong(header->version) != BSPVERSION) {
+    int bsp_ver = LittleLong(header->version);
+    if (bsp_ver == BSPVERSION) {
+        // standard Q2 / QBSP v38
+    } else if (!extended && bsp_ver == SOF_BSP_VERSION &&
+               filelen >= (uint32_t)(8 + SOF_BSP_HEADER_LUMPS * 8)) {
+        is_sof_bsp = true;
+        fmt_idx = 2;
+    } else {
         ret = Q_ERR_UNKNOWN_FORMAT;
         goto fail2;
     }
@@ -911,12 +1081,12 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
                 goto fail2;
             }
         }
-        if (len % info->disksize[extended]) {
+        if (len % info->disksize[fmt_idx]) {
             Com_SetLastError(va("%s lump has odd size", info->name));
             ret = Q_ERR_INVALID_FORMAT;
             goto fail2;
         }
-        count = len / info->disksize[extended];
+        count = len / info->disksize[fmt_idx];
         Q_assert(count <= INT_MAX / info->memsize);
 
         lump_ofs[i] = ofs;
@@ -937,10 +1107,12 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
     memcpy(bsp->name, name, len + 1);
     bsp->refcount = 1;
     bsp->extended = extended;
+    bsp->is_sof_bsp = is_sof_bsp;
 
 #if USE_REF
     lump_t ext[q_countof(bspx_lumps)] = { 0 };
-    memsize += BSP_ParseExtensionHeader(bsp, ext, buf, maxpos, filelen);
+    if (!is_sof_bsp)
+        memsize += BSP_ParseExtensionHeader(bsp, ext, buf, maxpos, filelen);
 #endif
 
     Hunk_Begin(&bsp->hunk, memsize);
@@ -950,7 +1122,7 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
 
     // load all lumps
     for (i = 0; i < q_countof(bsp_lumps); i++) {
-        ret = bsp_lumps[i].load[extended](bsp, buf + lump_ofs[i], lump_count[i]);
+        ret = bsp_lumps[i].load[fmt_idx](bsp, buf + lump_ofs[i], lump_count[i]);
         if (ret) {
             goto fail1;
         }

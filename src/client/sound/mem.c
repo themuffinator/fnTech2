@@ -19,7 +19,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "sound.h"
 #include "client/gamepad_motion.h"
+#include "common/game_profile.h"
 #include "common/intreadwrite.h"
+#include "format/sof.h"
 
 #define FORMAT_PCM  1
 
@@ -476,9 +478,11 @@ sfxcache_t *S_LoadSound(sfx_t *s)
 {
     sizebuf_t   sz;
     byte        *data;
-    sfxcache_t  *sc;
+    int16_t     *sof_adp_pcm = NULL;
+    sfxcache_t  *sc = NULL;
     int         len;
     char        *name;
+    char        alt_name[MAX_QPATH];
 
     if (s->name[0] == '*')
         return NULL;
@@ -499,6 +503,18 @@ sfxcache_t *S_LoadSound(sfx_t *s)
         name = s->name;
 
     len = FS_LoadFile(name, (void **)&data);
+    if (!data && Com_GameIsSoF()) {
+        /* Soldier of Fortune mixes .wav and .adp (Raven IMA ADPCM) audio */
+        const char *ext = COM_FileExtension(name);
+        COM_StripExtension(alt_name, name, sizeof(alt_name));
+        if (ext && !Q_stricmp(ext, ".adp"))
+            Q_strlcat(alt_name, ".wav", sizeof(alt_name));
+        else
+            Q_strlcat(alt_name, ".adp", sizeof(alt_name));
+        len = FS_LoadFile(alt_name, (void **)&data);
+        if (data)
+            name = alt_name;
+    }
     if (!data) {
         if (len != Q_ERR(ENOENT))
             Com_EPrintf("Couldn't load %s: %s\n", Com_MakePrintable(name), Q_ErrorString(len));
@@ -509,15 +525,32 @@ sfxcache_t *S_LoadSound(sfx_t *s)
     memset(&s_info, 0, sizeof(s_info));
     s_info.name = name;
 
-    SZ_InitRead(&sz, data, len);
+    const char *loaded_ext = COM_FileExtension(name);
+    if (Com_GameIsSoF() && loaded_ext && !Q_stricmp(loaded_ext, ".adp")) {
+        int rate = 0, samples = 0;
+        if (SoF_DecodeADP(data, (size_t)len, &rate, &samples, &sof_adp_pcm) != Q_ERR_SUCCESS || !sof_adp_pcm) {
+            Com_SetLastError("Invalid SoF ADP audio stream");
+            s->error = Q_ERR_INVALID_FORMAT;
+            goto fail;
+        }
+        s_info.rate = rate;
+        s_info.width = 2;
+        s_info.channels = 1;
+        s_info.loopstart = -1;
+        s_info.samples = samples;
+        s_info.data = (byte *)sof_adp_pcm;
+        s_info.format = FORMAT_PCM;
+    } else {
+        SZ_InitRead(&sz, data, len);
 
-    if (!GetWavinfo(&sz)) {
-        s->error = Q_ERR_INVALID_FORMAT;
-        goto fail;
+        if (!GetWavinfo(&sz)) {
+            s->error = Q_ERR_INVALID_FORMAT;
+            goto fail;
+        }
+
+        if (s_info.format == FORMAT_PCM)
+            ConvertSamples();
     }
-
-    if (s_info.format == FORMAT_PCM)
-        ConvertSamples();
 
     {
         in_sfx_haptic_profile_t hprof = IN_AnalyzePcmHaptics(
@@ -535,6 +568,8 @@ sfxcache_t *S_LoadSound(sfx_t *s)
 #endif
 
 fail:
+    if (sof_adp_pcm)
+        Z_Free(sof_adp_pcm);
     if (!sc)
         Com_EPrintf("Couldn't load %s: %s\n", Com_MakePrintable(name), Com_GetLastError());
     FS_FreeFile(data);

@@ -1,0 +1,164 @@
+{
+  "record": "2026-12-13-sof-support",
+  "schema_version": 1,
+  "date": "2026-12-13",
+  "title": "Soldier of Fortune (sof) clean-room profile, IBSP v46, M32/GHOUL/ADPCM codecs, built-in runtime, native HUD, OpenGL/Vulkan parity, and retail + demo verification",
+  "base_commit": "f5b60bbb",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "toolchain": "MSVC 19.50.35724 (VS 18 Insiders)",
+    "opengl_device": "Intel(R) Iris(R) Xe Graphics",
+    "vulkan_device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "audio": ["OpenAL Soft WASAPI", "DirectSound"],
+    "architectures_built": ["x86_64", "x86"]
+  },
+  "fixtures": {
+    "retail_cd_data_only": {
+      "edition": "Soldier of Fortune (2000 Raven Software / Activision, retail CD Game Data Files)",
+      "base_game": "base",
+      "archives": [
+        {"name": "base/pak0.pak", "bytes": 705825871, "entries": 9728},
+        {"name": "base/pak1.pak", "bytes": 20517183, "entries": 533}
+      ],
+      "total_entries": 10261,
+      "bsp_count": 52,
+      "bsp_version": 46,
+      "bsp_faces_total": 550062,
+      "bsp_leaves_total": 337794,
+      "ghb_total": 477,
+      "ghb_uncompressed": 377,
+      "ghb_compressed": 100,
+      "m32_count": 4199,
+      "adp_count": 747,
+      "sky_scripts": 13,
+      "proprietary_binaries_executed": false
+    },
+    "official_demo_2000": {
+      "edition": "Soldier of Fortune Official 2000 Demo",
+      "base_game": "base",
+      "entries": 3349,
+      "bsp_count": 6,
+      "proprietary_binaries_executed": false
+    }
+  },
+  "automated_tests": {
+    "win64_meson_passed": 21,
+    "win64_meson_total": 21,
+    "win64_werror": true,
+    "win32_meson_passed": 21,
+    "win32_meson_total": 21,
+    "win32_werror": true,
+    "python_suites_all_passed": true
+  },
+  "live_probes": [
+    {
+      "name": "sof_retail_52map_dedicated_sweep",
+      "arch": "x86_64",
+      "profile": "sof",
+      "maps_tested": 52,
+      "maps_passed": 52,
+      "errors": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "sof_retail_vulkan_and_opengl_visual_parity",
+      "arch": "x86_64",
+      "profile": "sof",
+      "renderers": ["vulkan", "opengl"],
+      "maps": ["irq1a", "jpn1", "ger1", "tsr1", "kos1", "sib1", "tut1"],
+      "skybox_scripts_verified": true,
+      "alpha_test_verified": true,
+      "native_hud_verified": true,
+      "adpcm_audio_verified": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "sof_retail_win32_opengl",
+      "arch": "x86",
+      "profile": "sof",
+      "renderer": "opengl",
+      "map": "tsr1",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "sof_demo_tsr1_vk_gl_and_tut1_ded",
+      "arch": "x86_64",
+      "profile": "sof",
+      "renderers": ["vulkan", "opengl"],
+      "audio": "OpenAL Soft WASAPI",
+      "maps": ["tsr1", "tut1 (ded)"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "sof_demo_tut1_opengl_client",
+      "arch": "x86_64",
+      "profile": "sof",
+      "renderer": "opengl",
+      "map": "tut1",
+      "result": "timeout",
+      "reason": "Demo pak0.pak tut1 timed out after 15-20s on graphical OpenGL client (retail tut1, demo tsr1 GL/VK, and demo tut1 dedicated server all exited 0)."
+    },
+    {
+      "name": "sof_live_renderer_switch_vk_to_gl",
+      "arch": "x86_64",
+      "profile": "sof",
+      "map": "tsr1",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "sof_cross_process_save_load_roundtrip",
+      "arch": "x86_64",
+      "profile": "sof",
+      "map": "tsr1",
+      "slot": "sof_rt",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "sof_dm2_demo_record_and_playback",
+      "arch": "x86_64",
+      "profile": "sof",
+      "demo_bytes": 2604,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "sof_udp_multiplayer_proto36",
+      "arch": "x86_64",
+      "profile": "sof",
+      "protocol": 36,
+      "udp_port": 28910,
+      "map": "dm/nycdm1",
+      "spurious_downloads": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "sof_launcher_discovery_and_emblem",
+      "arch": "x86_64",
+      "profile": "sof",
+      "badge": "Built-in",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "multi_profile_non_regression",
+      "profiles": ["q2re (Win64 Vulkan)", "q2 (Win32 OpenGL)"],
+      "exit_code": 0,
+      "result": "pass"
+    }
+  ],
+  "open_limits": [
+    "Built-in clean-room GetSoFGameAPI runtime is used instead of retail 2000 gamex86.dll / player.dll binaries (no public SDK).",
+    "Retail Protocol 3434-3436 wire interoperability against retail 2000 SoF.exe peers remains open (fnTech2-to-fnTech2 Protocol 36 UDP MP is live-verified).",
+    "100 of 477 retail .ghb models use compressed skeletal animation data and currently render via oriented part bounding boxes (377 of 477 uncompressed .ghb models render exact triangle meshes).",
+    "SoF-specific .rmf menu files, .os Behave scripts, and .dms dynamic music playback are not yet implemented.",
+    "Official 2000 Demo pak0.pak tut1 graphical OpenGL startup timeout remains open."
+  ]
+}

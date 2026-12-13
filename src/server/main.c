@@ -1129,7 +1129,30 @@ static void SVC_DirectConnect(void)
     q2proto_protocol_t accepted[Q2P_NUM_PROTOCOLS];
     size_t num_accepted = SV_GetAcceptedProtocols(accepted, q_countof(accepted));
     q2proto_connect_t parsed_connect;
-    q2proto_error_t parse_err = q2proto_parse_connect(Cmd_Args(), accepted, num_accepted, &svs.server_info, &parsed_connect);
+    const char *connect_args = Cmd_Args();
+    char sanitized_connect[MAX_STRING_CHARS];
+    const char *raw_userinfo_arg = NULL;
+
+    /* q2proto_parse_connect splits tokens on spaces, whereas Cmd_TokenizeString
+     * already unquoted Cmd_Argv(4) (userinfo). When userinfo contains spaces
+     * (e.g. Soldier of Fortune's default "John Mullins"), substitute a space-free
+     * placeholder for q2proto's positional parse and restore userinfo afterward. */
+    if (Cmd_Argc() >= 5 && strchr(Cmd_Argv(4), ' ')) {
+        raw_userinfo_arg = Cmd_Argv(4);
+        size_t pos = Q_snprintf(sanitized_connect, sizeof(sanitized_connect),
+                                "%s %s %s \\_ ",
+                                Cmd_Argv(1), Cmd_Argv(2), Cmd_Argv(3));
+        for (int i = 5; i < Cmd_Argc() && pos + 2 < sizeof(sanitized_connect); i++) {
+            pos += Q_scnprintf(sanitized_connect + pos, sizeof(sanitized_connect) - pos,
+                               "%s%s", (i > 5) ? " " : "", Cmd_Argv(i));
+        }
+        connect_args = sanitized_connect;
+    }
+
+    q2proto_error_t parse_err = q2proto_parse_connect(connect_args, accepted, num_accepted, &svs.server_info, &parsed_connect);
+    if (parse_err == Q2P_ERR_SUCCESS && raw_userinfo_arg) {
+        parsed_connect.userinfo = q2proto_make_string(raw_userinfo_arg);
+    }
     if (parse_err != Q2P_ERR_SUCCESS) {
         if (parse_err == Q2P_ERR_PROTOCOL_NOT_SUPPORTED) {
             reject_printf("Unsupported protocol %d.\n", parsed_connect.protocol);
@@ -2333,7 +2356,7 @@ void SV_Init(void)
     sv_timescale_warn = Cvar_Get("sv_timescale_warn", "0", 0);
     sv_timescale_kick = Cvar_Get("sv_timescale_kick", "0", 0);
     sv_allow_nodelta = Cvar_Get("sv_allow_nodelta", "1", 0);
-    sv_fps = Cvar_Get("sv_fps", (Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2()) ? "10" : "40", CVAR_LATCH);
+    sv_fps = Cvar_Get("sv_fps", (Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2()) ? "10" : (Com_GameIsSoF() ? "20" : "40"), CVAR_LATCH);
     sv_force_reconnect = Cvar_Get("sv_force_reconnect", "", CVAR_LATCH);
     sv_show_name_changes = Cvar_Get("sv_show_name_changes", "0", 0);
 

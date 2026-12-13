@@ -260,6 +260,11 @@ CL_RegisterTEntSounds
 */
 void CL_RegisterTEntSounds(void)
 {
+    if (Com_GameIsSoF()) {
+        CL_RegisterFootsteps();
+        return;
+    }
+
     if (Com_GameIsPaintball2()) {
         cl_sfx_pb2_splat[0] = S_RegisterSound("splat/splat1.wav");
         cl_sfx_pb2_splat[1] = S_RegisterSound("splat/splat2.wav");
@@ -317,6 +322,11 @@ void CL_RegisterTEntModels(void)
 {
     void *data;
     int len;
+
+    if (Com_GameIsSoF()) {
+        cl.need_powerscreen_scale = false;
+        return;
+    }
 
     if (Com_GameIsPaintball2()) {
         cl_mod_smoke = R_RegisterModel("sprites/smoke.sp2");

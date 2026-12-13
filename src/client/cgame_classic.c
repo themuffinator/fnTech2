@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "common/cvar.h"
 #include "common/game_profile.h"
+#include "sof/sof_hud.h"
 #include "common/game3_convert.h"
 #include "common/game3_pmove.h"
 #include "common/utils.h"
@@ -981,6 +982,11 @@ static void draw_stats(vrect_t hud_vrect, int32_t playernum, const player_state_
     if (ps->stats[STAT_LAYOUTS] & LAYOUTS_HIDE_HUD)
         return;
 
+    if (Com_GameIsSoF()) {
+        HUD_DrawSoF(hud_vrect, ps);
+        return;
+    }
+
     if (Com_GameIsPaintball2() && (!cl_hudstyle || cl_hudstyle->integer != 0)) {
         HUD_DrawPaintball2(hud_vrect, ps);
         return;
@@ -1116,6 +1122,11 @@ static void CGC_DrawHUD (int32_t isplit, const cg_server_data_t *data, vrect_t h
 
 static void CGC_TouchPics(void)
 {
+    if (Com_GameIsSoF()) {
+        HUD_TouchSoFPics();
+        return;
+    }
+
     if (Com_GameIsPaintball2()) {
         for (int j = 0; j < STAT_PICS; j++)
             cgi.Draw_RegisterPic(sb_nums[1][j]);

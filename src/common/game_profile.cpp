@@ -39,6 +39,7 @@ const fntech2_game_title_t g_titles[] = {
     { FNTECH2_TITLE_PAINTBALL2,       "paintball2",  "Digital Paint: Paintball 2" },
     { FNTECH2_TITLE_QUAKE1,           "q1",          "Quake" },
     { FNTECH2_TITLE_QUAKE1_RERELEASE, "q1re",        "Quake Rerelease" },
+    { FNTECH2_TITLE_SOF,              "sof",         "Soldier of Fortune" },
 };
 
 const fntech2_game_profile_t g_profiles[] = {
@@ -382,6 +383,37 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_arch           */ "any",
         /* protocols_summary         */ "15 (NetQuake), 666 (FitzQuake), 999 (RMQ), .dem demos",
         /* status_summary            */ "Experimental (2021 Quake Rerelease rerelease/ + QuakeEX.kpf profile; full Q1-06 content parity open)",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_SOF,
+        /* title_id                  */ FNTECH2_TITLE_SOF,
+        /* key                       */ "sof",
+        /* aliases                   */ { "soldieroffortune", "sof1", "sof-platinum", "sof-gold" },
+        /* title                     */ "Soldier of Fortune",
+        /* base_game                 */ "base",
+        /* config_file               */ "fntech2_sof.cfg",
+        /* server_config_file        */ "fntech2_sof_server.cfg",
+        /* steam_app_id              */ nullptr,
+        /* steam_install_dir         */ nullptr,
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_EXPLICIT,
+        /* module_abi                */ FNTECH2_MODULE_ABI_SOF,
+        /* install_marker            */ FNTECH2_MARKER_SOF,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PKZ,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_SOF,
+        /* preferred_protocol        */ 36,
+        /* max_clients               */ 32,
+        /* max_edicts                */ 2048,
+        /* max_models                */ 512,
+        /* max_sounds                */ 512,
+        /* max_images                */ 512,
+        /* max_stats                 */ 64,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "builtin",
+        /* retail_win_arch           */ "any",
+        /* protocols_summary         */ "36 (Q2PRO loopback/UDP 28910 & .dm2 demos; clean-room built-in runtime)",
+        /* status_summary            */ "Playable (clean-room built-in runtime on x64/x86, IBSP v46, M32, GHOUL GHB, ADP audio, SoF HUD & skies across GL/VK)",
     },
 };
 
@@ -1213,6 +1245,94 @@ unsigned ClassifyPaintball2Dir(const stdfs::path &pball_dir)
     return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
 }
 
+bool EntriesHaveSoFMarkers(const std::vector<ArchiveEntryInfo> &entries)
+{
+    if (HasEntry(entries, "pics/console/logo_sof.m32") ||
+        HasEntry(entries, "pics/interface2/frame_health.m32") ||
+        HasEntry(entries, "pics/sky/ny.txt") ||
+        HasEntry(entries, "pics/sky/tut.txt") ||
+        HasEntry(entries, "maps/tut1.bsp") ||
+        HasEntry(entries, "maps/tsr1.bsp") ||
+        HasEntry(entries, "maps/trn1.bsp") ||
+        HasEntry(entries, "maps/kos1.bsp") ||
+        HasEntry(entries, "maps/sib1.bsp") ||
+        HasEntry(entries, "maps/nyc1.bsp") ||
+        HasEntry(entries, "maps/ger1.bsp") ||
+        HasEntry(entries, "maps/dm/nycdm1.bsp") ||
+        HasEntry(entries, "strip/arm1.sp") ||
+        HasAnyPrefix(entries, "ghoul/weapon/inview/") ||
+        HasAnyPrefix(entries, "ghoul/pmodels/") ||
+        HasAnyPrefix(entries, "ghoul/enemy/meso/")) {
+        return true;
+    }
+    return false;
+}
+
+unsigned ClassifySoFDir(const stdfs::path &base_dir)
+{
+    if (base_dir.empty() || !IsDirectory(base_dir)) {
+        return FNTECH2_MARKER_NONE;
+    }
+
+    // Loose Soldier of Fortune directory markers
+    const stdfs::path ghoul_dir = ResolveCaseInsensitiveEntry(base_dir, "ghoul", true);
+    if (!ghoul_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(ghoul_dir, "pmodels", true).empty() ||
+         !ResolveCaseInsensitiveEntry(ghoul_dir, "weapon", true).empty() ||
+         !ResolveCaseInsensitiveEntry(ghoul_dir, "enemy", true).empty())) {
+        return FNTECH2_MARKER_SOF;
+    }
+
+    const stdfs::path pics_dir = ResolveCaseInsensitiveEntry(base_dir, "pics", true);
+    if (!pics_dir.empty()) {
+        const stdfs::path console_dir = ResolveCaseInsensitiveEntry(pics_dir, "console", true);
+        if (!console_dir.empty() &&
+            !ResolveCaseInsensitiveEntry(console_dir, "logo_sof.m32", false).empty()) {
+            return FNTECH2_MARKER_SOF;
+        }
+        const stdfs::path iface2_dir = ResolveCaseInsensitiveEntry(pics_dir, "interface2", true);
+        if (!iface2_dir.empty() &&
+            !ResolveCaseInsensitiveEntry(iface2_dir, "frame_health.m32", false).empty()) {
+            return FNTECH2_MARKER_SOF;
+        }
+    }
+
+    const stdfs::path maps_dir = ResolveCaseInsensitiveEntry(base_dir, "maps", true);
+    if (!maps_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(maps_dir, "tsr1.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "trn1.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "tut1.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "kos1.bsp", false).empty())) {
+        return FNTECH2_MARKER_SOF;
+    }
+
+    // Inspect .pak and .pkz archives inside base/
+    bool saw_archive = false;
+    std::error_code ec;
+    stdfs::directory_iterator it(base_dir, stdfs::directory_options::skip_permission_denied, ec);
+    const stdfs::directory_iterator end;
+    for (unsigned seen = 0; !ec && it != end && seen < 64u; it.increment(ec), ++seen) {
+        if (!IsRegularFile(it->path())) {
+            continue;
+        }
+        const std::string leaf = it->path().filename().u8string();
+        std::vector<ArchiveEntryInfo> entries;
+        if (EndsWithIgnoreCase(leaf.c_str(), ".pak")) {
+            saw_archive = true;
+            if (ReadPakDirectory(it->path(), entries) && EntriesHaveSoFMarkers(entries)) {
+                return FNTECH2_MARKER_SOF;
+            }
+        } else if (EndsWithIgnoreCase(leaf.c_str(), ".pkz")) {
+            saw_archive = true;
+            if (ReadZipDirectory(it->path(), entries) && EntriesHaveSoFMarkers(entries)) {
+                return FNTECH2_MARKER_SOF;
+            }
+        }
+    }
+
+    return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
+}
+
 fntech2_detection_result_t MakeDetectionResult(fntech2_detection_status_t status,
                                                fntech2_detection_evidence_t evidence,
                                                const fntech2_game_profile_t *profile,
@@ -1679,8 +1799,10 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
     }
 
     case FNTECH2_MODULE_ABI_QUAKEC:
-        // Quake 1 executes architecture-independent QuakeC bytecode (progs.dat),
-        // not a native shared library.
+    case FNTECH2_MODULE_ABI_SOF:
+        // Quake 1 executes QuakeC bytecode (progs.dat) and Soldier of Fortune
+        // uses fnTech2's built-in architecture-independent runtime rather than
+        // a closed-source retail native shared library.
         return false;
 
     case FNTECH2_MODULE_ABI_CLASSIC_V3:
@@ -1773,6 +1895,7 @@ bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *pro
         return (is_dll && (is_x64 || is_x86)) ||
                ((is_so || is_dylib) && (is_x64 || is_arm64 || is_x86));
     case FNTECH2_MODULE_ABI_QUAKEC:
+    case FNTECH2_MODULE_ABI_SOF:
         return is_dll || is_so || is_dylib;
     default:
         return false;
@@ -1886,6 +2009,13 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
             }
         }
 
+        // Soldier of Fortune uses base/ (which never collides with baseq2/ or id1/);
+        // probe unconditionally so mixed base/ + baseq2/ roots report AMBIGUOUS.
+        const stdfs::path sof_base_dir = ResolveCaseInsensitiveEntry(root, "base", true);
+        if (!sof_base_dir.empty()) {
+            markers |= ClassifySoFDir(sof_base_dir);
+        }
+
         // Only probe standalone non-baseq2 titles when baseq2/ did not yield a
         // recognized installation so classic Quake II installs containing an
         // AQ2, D-Day, or Paintball 2 mod subfolder stay q2.
@@ -1986,7 +2116,7 @@ bool Com_ResolveGameProfileRequest(const char *requested,
     if (!found) {
         if (err_buf && err_size > 0) {
             std::snprintf(err_buf, err_size,
-                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2 (or auto).",
+                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2, sof (or auto).",
                           requested);
         }
         return false;
@@ -2108,6 +2238,11 @@ bool Com_GameIsQ1RE(void)
     return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_Q1RE;
 }
 
+bool Com_GameIsSoF(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_SOF;
+}
+
 unsigned Com_ProtocolFamilyForVersion(int protocol)
 {
     unsigned families = 0u;
@@ -2148,7 +2283,8 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
     case 3435:
     case 3436:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_AQTION |
-                    FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2;
+                    FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2 |
+                    FNTECH2_PROTO_FAMILY_SOF;
         break;
     case 57:
         families |= FNTECH2_PROTO_FAMILY_KMQ2_TFOL;

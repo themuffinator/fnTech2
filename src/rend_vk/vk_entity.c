@@ -22,6 +22,7 @@ Copyright (C) 2026
 #include "format/md3.h"
 #endif
 #include "format/skm.h"
+#include "format/sof.h"
 #include "format/sp2.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
@@ -8482,6 +8483,106 @@ fail:
 #endif
 }
 
+static bool VK_Entity_LoadGHB(vk_model_t *model, const char *ghb_path,
+                              const byte *raw, size_t len)
+{
+    sof_baked_ghb_t baked;
+    if (SoF_BakeGHB(raw, len, ghb_path, &baked) < 0)
+        return false;
+
+    const uint32_t num_meshes = baked.num_meshes;
+    if (!num_meshes) {
+        SoF_FreeBakedGHB(&baked);
+        return false;
+    }
+
+#if USE_MD3
+    vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "GHB meshes");
+    vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
+        1, sizeof(*model_bounds), "GHB model bounds");
+    if (!meshes || !model_bounds) {
+        free(meshes);
+        free(model_bounds);
+        SoF_FreeBakedGHB(&baked);
+        return false;
+    }
+
+    VectorCopy(baked.mins, model_bounds[0].mins);
+    VectorCopy(baked.maxs, model_bounds[0].maxs);
+
+    for (uint32_t m = 0; m < num_meshes; m++) {
+        const sof_ghb_mesh_t *sm = &baked.meshes[m];
+        vk_md2_t *mesh = &meshes[m];
+        const uint32_t num_verts = sm->num_verts;
+        const uint32_t num_indices = sm->num_indices;
+        size_t vec_comp = 0;
+        size_t uv_comp = 0;
+
+        if (!num_verts || num_indices < 3 || num_verts > UINT16_MAX ||
+            !VK_Entity_ArrayBytes(num_verts, 3, &vec_comp, "GHB vectors") ||
+            !VK_Entity_ArrayBytes(num_verts, 2, &uv_comp, "GHB UVs")) {
+            goto fail_ghb;
+        }
+
+        mesh->positions = VK_Entity_CallocArray(vec_comp, sizeof(float), "GHB positions");
+        mesh->normals = VK_Entity_CallocArray(vec_comp, sizeof(float), "GHB normals");
+        mesh->frame_radii = VK_Entity_CallocArray(1, sizeof(float), "GHB frame radii");
+        mesh->frame_bounds = VK_Entity_CallocArray(1, sizeof(*mesh->frame_bounds), "GHB bounds");
+        mesh->uv = VK_Entity_CallocArray(uv_comp, sizeof(float), "GHB UVs");
+        mesh->indices = VK_Entity_CallocArray(num_indices, sizeof(uint16_t), "GHB indices");
+        mesh->skins = VK_Entity_CallocArray(1, sizeof(qhandle_t), "GHB skins");
+        if (!mesh->positions || !mesh->normals || !mesh->frame_radii ||
+            !mesh->frame_bounds || !mesh->uv || !mesh->indices || !mesh->skins) {
+            goto fail_ghb;
+        }
+
+        mesh->num_frames = 1;
+        mesh->num_vertices = num_verts;
+        mesh->num_indices = num_indices;
+        mesh->num_skins = 1;
+
+        const char *skin_path = sm->skin[0] ? sm->skin : "ghoul/comskin/default.tga";
+        mesh->skins[0] = VK_UI_RegisterImage(skin_path, IT_SKIN, IF_NONE);
+
+        vec3_t mins, maxs;
+        ClearBounds(mins, maxs);
+        for (uint32_t v = 0; v < num_verts; v++) {
+            VectorCopy(sm->positions[v], &mesh->positions[v * 3u]);
+            VectorCopy(sm->normals[v], &mesh->normals[v * 3u]);
+            mesh->uv[v * 2u + 0] = sm->tcoords[v][0];
+            mesh->uv[v * 2u + 1] = sm->tcoords[v][1];
+            AddPointToBounds(sm->positions[v], mins, maxs);
+        }
+        for (uint32_t i = 0; i < num_indices; i++)
+            mesh->indices[i] = sm->indices[i];
+
+        mesh->frame_radii[0] = RadiusFromBounds(mins, maxs);
+        VectorCopy(mins, mesh->frame_bounds[0].mins);
+        VectorCopy(maxs, mesh->frame_bounds[0].maxs);
+    }
+
+    SoF_FreeBakedGHB(&baked);
+    model->type = VK_MODEL_MD3;
+    model->md3.meshes = meshes;
+    model->md3.num_meshes = num_meshes;
+    model->md3.num_frames = 1;
+    model->md3.frame_bounds = model_bounds;
+    return true;
+
+fail_ghb:
+    for (uint32_t m = 0; m < num_meshes; m++) {
+        VK_Entity_FreeMd2Mesh(&meshes[m]);
+    }
+    free(meshes);
+    free(model_bounds);
+    SoF_FreeBakedGHB(&baked);
+    return false;
+#else
+    SoF_FreeBakedGHB(&baked);
+    return false;
+#endif
+}
+
 static bool VK_Entity_BuildQ1Alias(vk_model_t *model, q1_baked_alias_t *baked)
 {
     const uint32_t num_frames = baked->num_frames;
@@ -10646,6 +10747,8 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
 #endif
         } else if (ident == SKM_IDENT) {
             loaded = VK_Entity_LoadSKM(slot, load_path, raw, (size_t)filelen);
+        } else if (ident == SOF_GHB_MAGIC) {
+            loaded = VK_Entity_LoadGHB(slot, load_path, raw, (size_t)filelen);
         } else if (ident == Q1_MDL_IDENT) {
             loaded = VK_Entity_LoadQ1MDL(slot, raw, (size_t)filelen);
         } else if (ident == Q1_SPR_IDENT) {

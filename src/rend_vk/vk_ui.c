@@ -20,6 +20,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/image_codec.h"
 #include "format/pcx.h"
 #include "format/skm.h"
+#include "format/sof.h"
 #include "format/wal.h"
 #include "q1/q1_wad.h"
 #include "vk_ui2d_spv.h"
@@ -2941,6 +2942,27 @@ static bool VK_UI_LoadRgbaFromFile(const char *path, int *out_w, int *out_h,
             }
             Z_Free(z_rgba);
         }
+    } else if (ext && !Q_stricmp(ext, ".m32")) {
+        sof_m32_info_t info;
+        byte *z_rgba = NULL;
+        if (SoF_DecodeM32(file_data, (size_t)file_len, &z_rgba, &info) == Q_ERR_SUCCESS &&
+            z_rgba && info.width > 0 && info.height > 0) {
+            size_t bytes = (size_t)info.width * (size_t)info.height * 4u;
+            native_rgba = (byte *)malloc(bytes);
+            if (native_rgba) {
+                memcpy(native_rgba, z_rgba, bytes);
+                Z_Free(z_rgba);
+                FS_FreeFile(file_data);
+                *out_w = info.width;
+                *out_h = info.height;
+                *out_rgba = native_rgba;
+                if (out_flags) {
+                    *out_flags = encoded_flags | (info.has_alpha ? IF_TRANSPARENT : IF_OPAQUE);
+                }
+                return true;
+            }
+            Z_Free(z_rgba);
+        }
     } else if (ext && !Q_stricmp(ext, ".dds")) {
         bool has_alpha = false;
         int dds_ret = R_DecodeDDS(file_data, (size_t)file_len,
@@ -3181,8 +3203,20 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
         return true;
     }
 
+    if (Com_GameIsSoF()) {
+        Q_strlcpy(candidate, normalized_name, sizeof(candidate));
+        if (VK_UI_ReplaceExtension(candidate, sizeof(candidate), ".m32") &&
+            VK_UI_LoadRgbaFromFile(candidate, out_w, out_h, out_rgba, out_flags)) {
+            if (out_logical_w)
+                *out_logical_w = *out_w;
+            if (out_logical_h)
+                *out_logical_h = *out_h;
+            return true;
+        }
+    }
+
     const char *fallback_exts[] = {
-        ".wal", ".dds", ".png", ".tga", ".jpg", ".jpeg", ".pcx"
+        ".m32", ".wal", ".dds", ".png", ".tga", ".jpg", ".jpeg", ".pcx"
     };
 
     for (size_t i = 0; i < q_countof(fallback_exts); ++i) {

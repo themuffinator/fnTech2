@@ -105,7 +105,15 @@ BSP_LOAD(Texinfo)
 #else
         in += 32;
 #endif
-        out->c.flags = BSP_Long();
+        uint32_t raw_flags = BSP_Long();
+        if (bsp->is_sof_bsp) {
+            out->c.flags = SoF_NormalizeSurfFlags(raw_flags);
+#if USE_CLIENT
+            out->step_id = (int)SoF_MaterialFromSurfFlags(raw_flags);
+#endif
+        } else {
+            out->c.flags = raw_flags;
+        }
         out->c.value = BSP_Long();
         // Paril: re-release
         out->c.id = i + 1;

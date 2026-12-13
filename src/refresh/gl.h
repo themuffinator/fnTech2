@@ -1505,6 +1505,7 @@ void R_DrawSkyBox(void);
 void R_RotateForSky(void);
 void R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t axis);
 void GL_R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t axis);
+bool GL_UploadSoFSkyFace(int com_face_index, const byte *rgba, int width, int height);
 
 /*
  * gl_mesh.c

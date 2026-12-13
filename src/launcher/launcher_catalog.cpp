@@ -736,7 +736,9 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
             return false;
         }
         if (out) {
-            out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) ? "QuakeC" : BinaryArchLabel(
+            out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) ? "QuakeC"
+                         : (profile->module_abi == FNTECH2_MODULE_ABI_SOF)    ? "Built-in"
+                         : BinaryArchLabel(
 #if defined(_M_AMD64) || defined(__x86_64__) || defined(__amd64__)
                 FNTECH2_ARCH_X64
 #elif defined(_M_IX86) || defined(__i386__)
@@ -751,15 +753,17 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
         return true;
     }
 
-    // QuakeC VM profiles are architecture-neutral: use the primary discovered binary.
-    if (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) {
+    // QuakeC VM and built-in Soldier of Fortune profiles are architecture-neutral: use the primary discovered binary.
+    if (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC ||
+        profile->module_abi == FNTECH2_MODULE_ABI_SOF) {
+        const char *neutralTag = (profile->module_abi == FNTECH2_MODULE_ABI_SOF) ? "Built-in" : "QuakeC";
         for (const EngineBinary &entry : binaries.entries) {
             const stdfs::path &exe = dedicated ? entry.dedicated : entry.client;
             if (exe.empty()) continue;
             if (out) {
                 out->executable = exe;
                 out->arch = entry.arch;
-                out->archTag = "QuakeC";
+                out->archTag = neutralTag;
             }
             return true;
         }

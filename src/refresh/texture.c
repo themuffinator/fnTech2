@@ -891,6 +891,61 @@ static bool GL_UploadSkyboxSide(image_t *image, byte *pic)
     return true;
 }
 
+/*
+ * Upload one Soldier of Fortune skybox face directly into TEXNUM_CUBEMAP_DEFAULT
+ * by explicit com_env_suf face index (0=rt, 1=bk, 2=lf, 3=ft, 4=up, 5=dn),
+ * avoiding filename-suffix assumptions and image-cache collisions when scripts
+ * reuse a single texture (e.g. ny1) across multiple sides.
+ */
+bool GL_UploadSoFSkyFace(int com_face_index, const byte *rgba, int width, int height)
+{
+    static const int com_to_gl_face[6] = {
+        0, /* rt -> +X (gl_env_suf[0]) */
+        4, /* bk -> +Z (gl_env_suf[4]) */
+        1, /* lf -> -X (gl_env_suf[1]) */
+        5, /* ft -> -Z (gl_env_suf[5]) */
+        2, /* up -> +Y (gl_env_suf[2]) */
+        3  /* dn -> -Y (gl_env_suf[3]) */
+    };
+
+    if (!rgba || width <= 0 || height <= 0 || com_face_index < 0 || com_face_index >= 6)
+        return false;
+
+    int gl_face = com_to_gl_face[com_face_index];
+    int side = max(width, height);
+    byte *copy = FS_AllocTempMem((size_t)side * (size_t)side * 4u);
+    if (!copy)
+        return false;
+
+    if (width == height) {
+        memcpy(copy, rgba, (size_t)side * (size_t)side * 4u);
+    } else {
+        /* Nearest resample non-square sky face into a square cubemap side */
+        for (int y = 0; y < side; y++) {
+            int sy = (y * height) / side;
+            for (int x = 0; x < side; x++) {
+                int sx = (x * width) / side;
+                memcpy(copy + ((size_t)y * side + x) * 4u,
+                       rgba + ((size_t)sy * width + sx) * 4u, 4u);
+            }
+        }
+    }
+
+    if (gl_face == 2)
+        GL_RotateImageCW((uint32_t *)copy, side);
+    else if (gl_face == 3)
+        GL_RotateImageCCW((uint32_t *)copy, side);
+
+    upload_target = GL_TEXTURE_CUBE_MAP_POSITIVE_X + gl_face;
+    GL_ForceCubemap(TEXNUM_CUBEMAP_DEFAULT);
+    GL_SetCubemapFilterAndRepeat();
+    GL_Upload32(copy, side, side, 0, IT_SKY, IF_CUBEMAP | IF_TURBULENT, R_SKYTEXTURE);
+    upload_target = GL_TEXTURE_2D;
+
+    FS_FreeTempMem(copy);
+    return true;
+}
+
 static bool GL_UploadCubemap(image_t *image, byte *pic)
 {
     int width = image->upload_width;

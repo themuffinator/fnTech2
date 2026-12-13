@@ -1510,6 +1510,16 @@ static void CL_AddViewWeapon(void)
         }
     }
 
+    if (Com_GameIsSoF()) {
+        /* Place uncompressed third-person GHOUL bolt weapon meshes cleanly in
+         * right-handed first-person view space aimed straight downrange. */
+        VectorMA(gun.origin, 14.0f, cl.v_forward, gun.origin);
+        VectorMA(gun.origin,  5.0f, cl.v_right,   gun.origin);
+        VectorMA(gun.origin, -4.5f, cl.v_up,      gun.origin);
+        gun.angles[PITCH] -= 90.0f;
+        gun.angles[ROLL]  += 90.0f;
+    }
+
     VectorMA(gun.origin, cl_gun_y->value, cl.v_forward, gun.origin);
     VectorMA(gun.origin, cl_gun_x->value, cl.v_right, gun.origin);
     VectorMA(gun.origin, cl_gun_z->value, cl.v_up, gun.origin);

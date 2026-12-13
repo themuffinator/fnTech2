@@ -49,7 +49,8 @@ enum class EmblemKind {
     DDay,
     Paintball2,
     Q1,
-    Q1RE
+    Q1RE,
+    SoF
 };
 
 struct PaletteColors {
@@ -76,6 +77,7 @@ EmblemKind EmblemKindForProfile(const fntech2_game_profile_t *profile)
     case FNTECH2_PROFILE_PAINTBALL2:  return EmblemKind::Paintball2;
     case FNTECH2_PROFILE_Q1:          return EmblemKind::Q1;
     case FNTECH2_PROFILE_Q1RE:        return EmblemKind::Q1RE;
+    case FNTECH2_PROFILE_SOF:         return EmblemKind::SoF;
     default:                          return EmblemKind::App;
     }
 }
@@ -167,6 +169,13 @@ PaletteColors GetPalette(EmblemKind kind)
         p.accent  = { 0.86f, 0.55f, 0.22f, 1.0f };
         p.accent2 = { 0.96f, 0.82f, 0.48f, 1.0f };
         p.rim     = { 0.52f, 0.78f, 0.96f, 0.58f };
+        break;
+    case EmblemKind::SoF:
+        p.bgTop   = { 0.17f, 0.19f, 0.15f, 1.0f };
+        p.bgBot   = { 0.07f, 0.08f, 0.07f, 1.0f };
+        p.accent  = { 0.86f, 0.22f, 0.16f, 1.0f };
+        p.accent2 = { 0.86f, 0.76f, 0.44f, 1.0f };
+        p.rim     = { 0.86f, 0.22f, 0.16f, 0.58f };
         break;
     }
     return p;
@@ -349,6 +358,25 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
             const float halo = std::fabs(SdCircle(u, v, 0.0f, -0.05f, 0.64f)) - 0.024f;
             out = Blend(out, { rim.r, rim.g, rim.b, 0.65f * SmoothAlpha(halo, aa) });
         }
+    } else if (kind == EmblemKind::SoF) {
+        // Soldier of Fortune: tactical brass dog-tag shield + crimson sniper reticle
+        const float tag = SdRoundedBox(u, v, 0.36f, 0.52f, 0.14f);
+        const float tagRim = std::fabs(tag) - 0.032f;
+        const Color plateCol = Lerp({ 0.28f, 0.31f, 0.25f, 1.0f }, { 0.15f, 0.17f, 0.14f, 1.0f }, grad);
+        out = Blend(out, { plateCol.r, plateCol.g, plateCol.b, 0.92f * SmoothAlpha(tag, aa) });
+        out = Blend(out, { accent2.r, accent2.g, accent2.b, 0.95f * SmoothAlpha(tagRim, aa) });
+        const float notch = SdCircle(u, v, 0.0f, -0.36f, 0.055f);
+        out = Blend(out, { bgBot.r, bgBot.g, bgBot.b, SmoothAlpha(notch, aa) });
+        const float scopeRing = std::fabs(SdCircle(u, v, 0.0f, 0.08f, 0.30f)) - 0.038f;
+        out = Blend(out, { accent.r, accent.g, accent.b, SmoothAlpha(scopeRing, aa) });
+        float reticle = 1.0f;
+        reticle = std::min(reticle, SdSegment(u, v, -0.44f, 0.08f, -0.14f, 0.08f, 0.026f));
+        reticle = std::min(reticle, SdSegment(u, v,  0.14f, 0.08f,  0.44f, 0.08f, 0.026f));
+        reticle = std::min(reticle, SdSegment(u, v,  0.00f, -0.30f, 0.00f, -0.06f, 0.026f));
+        reticle = std::min(reticle, SdSegment(u, v,  0.00f,  0.22f, 0.00f,  0.48f, 0.026f));
+        out = Blend(out, { accent.r, accent.g, accent.b, SmoothAlpha(reticle, aa) });
+        const float centerDot = SdCircle(u, v, 0.0f, 0.08f, 0.055f);
+        out = Blend(out, { accent2.r, accent2.g, accent2.b, SmoothAlpha(centerDot, aa) });
     } else {
         const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.06f, 0.52f)) - 0.085f;
         const float topCut = (v < -0.26f && std::fabs(u) < 0.28f) ? 1.0f : 0.0f;
@@ -489,6 +517,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     static const char *const kAQtionCandidates[] = { "aqtion.exe", "q2pro.exe", "quake2.exe", NULL };
     static const char *const kDDayCandidates[] = { "dday.exe", "q2pro.exe", "quake2.exe", NULL };
     static const char *const kPB2Candidates[] = { "paintball2.exe", "dpball.ico", NULL };
+    static const char *const kSoFCandidates[] = { "SoF.exe", "sof.exe", "sof.ico", NULL };
 
     const char *const *candidates = kQ2Candidates;
     switch (profile->id) {
@@ -501,6 +530,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     case FNTECH2_PROFILE_AQTION:      candidates = kAQtionCandidates; break;
     case FNTECH2_PROFILE_DDAY:        candidates = kDDayCandidates; break;
     case FNTECH2_PROFILE_PAINTBALL2:  candidates = kPB2Candidates; break;
+    case FNTECH2_PROFILE_SOF:         candidates = kSoFCandidates; break;
     default:                          candidates = kQ2Candidates; break;
     }
 
