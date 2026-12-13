@@ -331,6 +331,48 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
             return {};
         return std::string(buf);
     };
+    cb.fetch_gamepads = [h]() -> std::vector<std::pair<int, std::string>> {
+        std::vector<std::pair<int, std::string>> out;
+        if (h.enum_gamepads) {
+            h.enum_gamepads([](int index, const char *name, void *ctx) {
+                auto *vec = static_cast<std::vector<std::pair<int, std::string>> *>(ctx);
+                vec->emplace_back(index, (name && *name) ? std::string(name) : std::string("Controller"));
+            }, &out);
+        }
+        return out;
+    };
+    cb.get_gamepad_telemetry = [h](GamepadTelemetry &out) -> bool {
+        if (!h.get_gamepad_telemetry) return false;
+        rml_bridge_gamepad_telemetry_t raw{};
+        if (!h.get_gamepad_telemetry(&raw)) return false;
+        out.connected = raw.connected;
+        out.connected_count = raw.connected_count;
+        out.active_index = raw.active_index;
+        out.active_name = raw.active_name;
+        out.prompt_family = raw.prompt_family;
+        out.battery_label = raw.battery_label;
+        out.has_gyro = raw.has_gyro;
+        out.has_accel = raw.has_accel;
+        out.has_trigger_rumble = raw.has_trigger_rumble;
+        out.has_led = raw.has_led;
+        out.gyro_active = raw.gyro_active;
+        out.gyro_calibrating = raw.gyro_calibrating;
+        out.gyro_calibrated = raw.gyro_calibrated;
+        out.gyro_cal_progress = raw.gyro_cal_progress;
+        out.gyro_stability_dps = raw.gyro_stability_dps;
+        out.gyro_yaw_dps = raw.gyro_yaw_dps;
+        out.gyro_pitch_dps = raw.gyro_pitch_dps;
+        out.left_x = raw.left_x;
+        out.left_y = raw.left_y;
+        out.right_x = raw.right_x;
+        out.right_y = raw.right_y;
+        out.rumble_low = raw.rumble_low;
+        out.rumble_high = raw.rumble_high;
+        out.rumble_lt = raw.rumble_lt;
+        out.rumble_rt = raw.rumble_rt;
+        out.rumble_dampen = raw.rumble_dampen;
+        return true;
+    };
     cb.request_server_refresh = [h]() {
         if (h.request_server_refresh) h.request_server_refresh();
     };

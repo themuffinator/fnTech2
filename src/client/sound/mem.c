@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // snd_mem.c: sound caching
 
 #include "sound.h"
+#include "client/gamepad_motion.h"
 #include "common/intreadwrite.h"
 
 #define FORMAT_PCM  1
@@ -517,6 +518,14 @@ sfxcache_t *S_LoadSound(sfx_t *s)
 
     if (s_info.format == FORMAT_PCM)
         ConvertSamples();
+
+    {
+        in_sfx_haptic_profile_t hprof = IN_AnalyzePcmHaptics(
+            s_info.data, s_info.samples, s_info.rate, s_info.width, s_info.channels);
+        s->haptic_low = hprof.low_energy;
+        s->haptic_high = hprof.high_energy;
+        s->haptic_duration_ms = hprof.duration_ms;
+    }
 
     sc = s_api->upload_sfx(s);
 

@@ -20,6 +20,7 @@ version.
 #include "q1/q1_server.h"
 #include "q1/q1_slist.h"
 #include "client/client.h"
+#include "client/gamepad.h"
 #include "client/sound/sound.h"
 #include "common/cmd.h"
 #include "common/common.h"
@@ -833,6 +834,7 @@ void Q1_CL_SparkEffect(const vec3_t org, const vec3_t dir, int count)
 void Q1_CL_ExplosionRGB(const vec3_t org, const vec3_t color)
 {
     Q1_CL_ParticleExplosion(org);
+    IN_Gamepad_HapticExplosion(Distance(org, q1_cl.refdef_vieworg), 700.0f, 0.95f);
     q1_dlight_t *dl = Q1_CL_AllocDlight(0);
     if (dl) {
         VectorCopy(org, dl->origin);
@@ -992,10 +994,13 @@ void Q1_CL_ParseDamage(int armor, int blood, const vec3_t from)
         VectorSubtract(from, viewer->origin, delta);
         VectorNormalize(delta);
         float side = DotProduct(delta, right);
+        IN_Gamepad_HapticDamage((float)(blood + armor), side);
         q1_cl.v_dmg_roll = count * side * (q1_v_kickroll ? q1_v_kickroll->value : 0.6f);
         side = DotProduct(delta, forward);
         q1_cl.v_dmg_pitch = count * side * (q1_v_kickpitch ? q1_v_kickpitch->value : 0.6f);
         q1_cl.v_dmg_time = q1_v_kicktime ? q1_v_kicktime->value : 0.5f;
+    } else {
+        IN_Gamepad_HapticDamage((float)(blood + armor), 0.0f);
     }
 }
 

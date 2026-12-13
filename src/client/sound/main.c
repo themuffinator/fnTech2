@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // snd_main.c -- common sound functions
 
 #include "sound.h"
+#include "client/gamepad.h"
 #if USE_OPENAL
 #include "qal.h"
 #endif
@@ -676,6 +677,31 @@ void S_IssuePlaysound(playsound_t *ps)
     ch->end = s_paintedtime + sc->length;
 
     s_api->play_channel(ch);
+
+    // Low-frequency audio-envelope haptic fallback (powers custom mods automatically;
+    // suppressed automatically in gamepad.c whenever explicit combat haptics just fired).
+    if (ps->sfx && (ps->sfx->haptic_low > 0.0f || ps->sfx->haptic_high > 0.0f) &&
+        cls.state == ca_active && cls.key_dest == KEY_GAME &&
+        ps->sfx->name[0] && Q_strncasecmp(ps->sfx->name, "sound/misc/menu", 15) != 0) {
+        float gain = ps->volume;
+        if (ps->attenuation > 0.0f && ps->entnum != listener_entnum) {
+            vec3_t src_org;
+            if (ps->fixed_origin) {
+                VectorCopy(ps->origin, src_org);
+            } else {
+                CL_GetEntitySoundOrigin(ps->entnum, src_org);
+            }
+            float dist = Distance(src_org, listener_origin);
+            float atten = 1.0f - (dist * ch->dist_mult);
+            if (atten < 0.0f)
+                atten = 0.0f;
+            gain *= atten * atten;
+        }
+        if (gain >= 0.15f) {
+            IN_Gamepad_HapticAudioEnvelope(ps->sfx->haptic_low, ps->sfx->haptic_high,
+                                           gain, ps->sfx->haptic_duration_ms);
+        }
+    }
 
     // free the playsound
     S_FreePlaysound(ps);

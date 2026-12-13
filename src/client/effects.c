@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_fx.c -- entity effects parsing and management
 
 #include "client.h"
+#include "client/gamepad.h"
 #include "shared/m_flash.h"
 
 static void CL_LogoutEffect(const vec3_t org, int color);
@@ -243,6 +244,10 @@ void CL_MuzzleFlash(void)
     dl->die = cl.time + Cvar_ClampInteger(cl_muzzlelight_time, 0, 1000);
 
     volume = 1.0f - 0.8f * mz.silenced;
+
+    if (mz.entity == cl.frame.clientNum + 1) {
+        IN_Gamepad_HapticMuzzleFlash(mz.weapon, mz.silenced != 0);
+    }
 
     switch (mz.weapon) {
     case MZ_BLASTER:

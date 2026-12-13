@@ -21,7 +21,12 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "client/gamepad.h"
+#include "client/gamepad_motion.h"
 #include "client/input_policy.h"
+#include "common/game_profile.h"
+
+#include <math.h>
+#include <stdio.h>
 
 #if USE_SDL
 #include <SDL3/SDL.h>
@@ -30,14 +35,40 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 static cvar_t *in_gamepad;
 static cvar_t *in_gamepadIndex;
 static cvar_t *in_availableGamepads;
+static cvar_t *joy_layout;
 static cvar_t *joy_deadzone_left;
 static cvar_t *joy_deadzone_right;
+static cvar_t *joy_outer_deadzone;
+static cvar_t *joy_axial_deadzone;
 static cvar_t *joy_trigger_threshold;
 static cvar_t *joy_response_curve;
 static cvar_t *joy_yawspeed;
 static cvar_t *joy_pitchspeed;
+static cvar_t *joy_outer_boost;
+static cvar_t *joy_outer_boost_threshold;
+static cvar_t *joy_outer_boost_ramp_ms;
 static cvar_t *joy_invert_pitch;
+static cvar_t *joy_flick_threshold;
+static cvar_t *joy_flick_time;
+static cvar_t *joy_flick_smooth;
+static cvar_t *joy_turn180_time;
+static cvar_t *joy_gyro_mode;
+static cvar_t *joy_gyro_space;
+static cvar_t *joy_gyro_sens;
+static cvar_t *joy_gyro_pitch_scale;
+static cvar_t *joy_gyro_tightening;
+static cvar_t *joy_gyro_accel;
+static cvar_t *joy_gyro_invert_yaw;
+static cvar_t *joy_gyro_invert_pitch;
+static cvar_t *joy_gyro_autocal;
+static cvar_t *joy_gyro_touchpad;
 static cvar_t *joy_rumble;
+static cvar_t *joy_rumble_scale;
+static cvar_t *joy_trigger_rumble;
+static cvar_t *joy_rumble_audio;
+static cvar_t *joy_rumble_audio_scale;
+static cvar_t *joy_rumble_gyro_dampen;
+static cvar_t *joy_led;
 static cvar_t *joy_default_binds;
 
 typedef struct {
@@ -55,22 +86,18 @@ static const pad_default_bind_t pad_default_binds[] = {
     { K_PAD0_LEFTSHOULDER,      "+wheel" },
     { K_PAD0_RIGHTSHOULDER,     "cl_weapnext" },
     { K_PAD0_LEFTSTICK_CLICK,   "+speed" },
+    { K_PAD0_RIGHTSTICK_CLICK,  "turn180" },
     { K_PAD0_DPAD_UP,           "invuse" },
     { K_PAD0_DPAD_DOWN,         "help" },
     { K_PAD0_DPAD_LEFT,         "invprev" },
     { K_PAD0_DPAD_RIGHT,        "invnext" },
     { K_PAD0_BACK,              "score" },
     { K_PAD0_START,             "menu_main" },
+    { K_PAD0_PADDLE1,           "+gyro_off" },
 };
 
 static bool IN_Gamepad_HasAnyPadBinding(void)
 {
-    for (int key = K_PAD0_FIRST; key <= K_PAD0_LAST; key++) {
-        // Key_EnumBindings scans bindings by command; check via Key_IsDown-style loop?
-        // Reuse Key_EnumBindings isn't needed if we check defaults: check our default cmds.
-        (void)key;
-    }
-
     for (size_t i = 0; i < q_countof(pad_default_binds); i++) {
         int found = Key_EnumBindings(K_PAD0_FIRST, pad_default_binds[i].binding);
         if (found >= K_PAD0_FIRST && found <= K_PAD0_LAST)
@@ -98,10 +125,49 @@ static void IN_Gamepad_BindDefaults_f(void)
 
 static void IN_Gamepad_RumbleTest_f(void)
 {
-    IN_Gamepad_Rumble(0.6f, 0.4f, 250);
+    IN_Gamepad_RumbleFull(0.75f, 0.50f, 0.45f, 0.65f, 280);
 }
 
-#if USE_SDL
+static void IN_Gamepad_Calibrate_f(void)
+{
+    IN_Gamepad_StartGyroCalibration();
+}
+
+static void IN_Gamepad_GyroToggle_f(void)
+{
+    IN_Gamepad_ToggleGyro();
+}
+
+static void IN_Gamepad_Preset_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Usage: joy_preset <modern|southpaw|legacy|flickstick>\n");
+        Com_Printf("Current layout: %s (%d)\n",
+                   IN_StickLayout_Name(joy_layout ? (in_stick_layout_t)joy_layout->integer : IN_STICK_LAYOUT_MODERN),
+                   joy_layout ? joy_layout->integer : 0);
+        return;
+    }
+
+    const char *arg = Cmd_Argv(1);
+    if (!Q_stricmp(arg, "modern") || !Q_stricmp(arg, "0")) {
+        Cvar_SetByVar(joy_layout, "0", FROM_CODE);
+        Com_Printf("Applied gamepad preset: Modern (Left Move / Right Look).\n");
+    } else if (!Q_stricmp(arg, "southpaw") || !Q_stricmp(arg, "1")) {
+        Cvar_SetByVar(joy_layout, "1", FROM_CODE);
+        Com_Printf("Applied gamepad preset: Southpaw (Right Move / Left Look).\n");
+    } else if (!Q_stricmp(arg, "legacy") || !Q_stricmp(arg, "2")) {
+        Cvar_SetByVar(joy_layout, "2", FROM_CODE);
+        Com_Printf("Applied gamepad preset: Legacy (Left Fwd+Turn / Right Strafe+Pitch).\n");
+    } else if (!Q_stricmp(arg, "flickstick") || !Q_stricmp(arg, "flick") || !Q_stricmp(arg, "3")) {
+        Cvar_SetByVar(joy_layout, "3", FROM_CODE);
+        if (joy_gyro_mode && joy_gyro_mode->integer == IN_GYRO_MODE_OFF) {
+            Cvar_SetByVar(joy_gyro_mode, "3", FROM_CODE); // Ratchet mode pairs naturally with Flick Stick
+        }
+        Com_Printf("Applied gamepad preset: Flick Stick (Right Flick + Gyro).\n");
+    } else {
+        Com_Printf("Unknown gamepad preset \"%s\". Expected: modern, southpaw, legacy, or flickstick.\n", arg);
+    }
+}
 
 enum {
     PAD_DIR_UP = 0,
@@ -112,26 +178,627 @@ enum {
 };
 
 typedef struct {
-    bool                registered;
-    bool                sdl_subsystem_active;
-    bool                topology_dirty;
-    SDL_Gamepad         *gamepad;
-    SDL_Joystick        *joystick;
-    SDL_JoystickID      active_id;
-    char                active_name[128];
-    int                 connected_count;
+    bool                        registered;
+    bool                        sdl_subsystem_active;
+    bool                        topology_dirty;
+    unsigned                    topology_generation;
+    int                         connected_count;
+    int                         active_index;
+    char                        active_name[128];
+    char                        prompt_family[24];
+    char                        battery_label[32];
 
-    bool                button_state[K_PAD0_LAST - K_PAD0_FIRST + 1];
-    bool                joy_button_state[K_JOYLAST - K_JOYFIRST + 1];
-    bool                trigger_state[2];
-    bool                left_dir_state[PAD_DIR_COUNT];
-    bool                right_dir_state[PAD_DIR_COUNT];
-    unsigned            menu_repeat_next_ms[PAD_DIR_COUNT];
+#if USE_SDL
+    SDL_Gamepad                 *gamepad;
+    SDL_Joystick                *joystick;
+    SDL_JoystickID              active_id;
+    SDL_SensorType              gyro_sensor_type;
+    SDL_SensorType              accel_sensor_type;
+    Uint64                      last_gyro_sensor_ns;
+    Uint64                      last_accel_sensor_ns;
+#endif
 
-    in_gamepad_sample_t sample;
+    bool                        has_gyro;
+    bool                        has_accel;
+    bool                        has_trigger_rumble;
+    bool                        has_led;
+    bool                        touchpad_touched;
+
+    bool                        button_state[K_PAD0_LAST - K_PAD0_FIRST + 1];
+    bool                        joy_button_state[K_JOYLAST - K_JOYFIRST + 1];
+    bool                        trigger_state[2];
+    bool                        left_dir_state[PAD_DIR_COUNT];
+    bool                        right_dir_state[PAD_DIR_COUNT];
+    unsigned                    menu_repeat_next_ms[PAD_DIR_COUNT];
+
+    // Motion aiming, Flick Stick, smooth turns, and haptic mixer
+    in_adaptive_stick_state_t   look_stick_state;
+    in_flick_stick_state_t      flick_state;
+    in_smooth_turn_t            smooth_yaw;
+    in_smooth_turn_t            smooth_pitch;
+    in_gyro_state_t             gyro;
+    in_haptic_mixer_t           haptics;
+
+    bool                        gyro_hold_down;
+    bool                        gyro_ratchet_down;
+    bool                        gyro_toggled_on;
+    float                       pending_gyro_yaw_deg;
+    float                       pending_gyro_pitch_deg;
+
+    // Frame timing & raw telemetry
+    unsigned                    last_frame_ms;
+    float                       raw_lx, raw_ly;
+    float                       raw_rx, raw_ry;
+
+    // LED throttling & classic health-delta damage detection
+    uint8_t                     last_led_rgb[3];
+    bool                        led_valid;
+    unsigned                    last_led_update_ms;
+    int                         last_classic_health;
+    int                         last_classic_armor;
+    bool                        classic_stats_valid;
+    unsigned                    last_rumble_sent_ms;
+    bool                        rumble_hardware_active;
+
+    // Diagnostic synthetic inputs (+set in_synthetic 1 only)
+    bool                        synth_stick_active;
+    float                       synth_lx, synth_ly;
+    float                       synth_rx, synth_ry;
+
+    in_gamepad_sample_t         sample;
 } gamepad_state_t;
 
 static gamepad_state_t gp;
+
+static in_gyro_params_t IN_Gamepad_BuildGyroParams(void)
+{
+    in_gyro_params_t p;
+    memset(&p, 0, sizeof(p));
+    p.space = joy_gyro_space ? joy_gyro_space->integer : IN_GYRO_SPACE_PLAYER;
+    p.rws_yaw = joy_gyro_sens ? joy_gyro_sens->value : 2.0f;
+    float pitch_ratio = joy_gyro_pitch_scale ? Q_clipf(joy_gyro_pitch_scale->value, 0.1f, 2.0f) : 0.75f;
+    p.rws_pitch = p.rws_yaw * pitch_ratio;
+    p.tightening_dps = joy_gyro_tightening ? joy_gyro_tightening->value : 0.0f;
+    p.accel_mult = joy_gyro_accel ? joy_gyro_accel->value : 0.0f;
+    p.accel_threshold_dps = 40.0f;
+    p.accel_max_mult = 2.0f;
+    p.invert_yaw = joy_gyro_invert_yaw && (joy_gyro_invert_yaw->integer != 0);
+    p.invert_pitch = joy_gyro_invert_pitch && (joy_gyro_invert_pitch->integer != 0);
+    p.auto_calibrate = !joy_gyro_autocal || (joy_gyro_autocal->integer != 0);
+    p.fov_scale = 1.0f;
+    return p;
+}
+
+static in_haptic_params_t IN_Gamepad_BuildHapticParams(void)
+{
+    in_haptic_params_t p;
+    memset(&p, 0, sizeof(p));
+    p.enabled = joy_rumble && (joy_rumble->integer != 0);
+    p.master_scale = joy_rumble_scale ? joy_rumble_scale->value : 1.0f;
+    p.trigger_rumble_enabled = !joy_trigger_rumble || (joy_trigger_rumble->integer != 0);
+    p.audio_fallback_enabled = !joy_rumble_audio || (joy_rumble_audio->integer != 0);
+    p.audio_scale = joy_rumble_audio_scale ? joy_rumble_audio_scale->value : 0.55f;
+    p.gyro_dampen = joy_rumble_gyro_dampen ? joy_rumble_gyro_dampen->value : 0.25f;
+    return p;
+}
+
+static bool IN_Gamepad_IsGyroAimingActive(void)
+{
+    if (!joy_gyro_mode)
+        return false;
+
+    int mode = joy_gyro_mode->integer;
+    if (mode <= IN_GYRO_MODE_OFF)
+        return false;
+
+    // Auto-suppress gyro in menus, console, weapon/item wheels, or pause/disconnected states
+    if (cls.state != ca_active || (cls.key_dest & (KEY_MENU | KEY_CONSOLE)) || CL_Wheel_IsOpen())
+        return false;
+
+    if (sv_paused && sv_paused->integer)
+        return false;
+
+    bool touch_active = (joy_gyro_touchpad && joy_gyro_touchpad->integer && gp.touchpad_touched);
+
+    switch (mode) {
+    case IN_GYRO_MODE_ALWAYS_ON:
+        return true;
+    case IN_GYRO_MODE_HOLD_ENABLE:
+        return gp.gyro_hold_down || touch_active;
+    case IN_GYRO_MODE_HOLD_DISABLE: // Ratchet
+        return !(gp.gyro_ratchet_down || gp.gyro_hold_down || touch_active);
+    case IN_GYRO_MODE_TOGGLE:
+        return gp.gyro_toggled_on;
+    default:
+        return false;
+    }
+}
+
+void IN_Gamepad_SetGyroHold(bool down)
+{
+    gp.gyro_hold_down = down;
+}
+
+void IN_Gamepad_SetGyroRatchet(bool down)
+{
+    gp.gyro_ratchet_down = down;
+}
+
+void IN_Gamepad_ToggleGyro(void)
+{
+    gp.gyro_toggled_on = !gp.gyro_toggled_on;
+    Com_Printf("Gyro aiming %s.\n", gp.gyro_toggled_on ? "enabled" : "disabled");
+}
+
+void IN_Gamepad_StartGyroCalibration(void)
+{
+    IN_Gyro_StartCalibration(&gp.gyro, 1.5f);
+    Com_Printf("Calibrating gyroscope (keep controller still for 1.5s)...\n");
+}
+
+void IN_Gamepad_QueueSmoothYaw(float delta_deg, float duration_sec)
+{
+    if (cls.state != ca_active || (cls.key_dest & (KEY_MENU | KEY_CONSOLE)) || CL_Wheel_IsOpen())
+        return;
+    if (duration_sec <= 0.0f) {
+        duration_sec = joy_turn180_time ? Q_clipf(joy_turn180_time->value, 0.03f, 0.60f) : 0.18f;
+    }
+    IN_SmoothTurn_Start(&gp.smooth_yaw, delta_deg, duration_sec);
+}
+
+void IN_Gamepad_QueueHorizonReset(float current_pitch_deg)
+{
+    if (cls.state != ca_active || (cls.key_dest & (KEY_MENU | KEY_CONSOLE)) || CL_Wheel_IsOpen())
+        return;
+    // Rotate pitch smoothly back to 0 (level horizon)
+    IN_SmoothTurn_Start(&gp.smooth_pitch, -current_pitch_deg, 0.12f);
+}
+
+static void IN_Gamepad_PushHapticInternal(
+    in_haptic_event_type_t type,
+    float low_freq, float high_freq,
+    float left_trig, float right_trig,
+    unsigned duration_ms)
+{
+    if (!joy_rumble || !joy_rumble->integer)
+        return;
+
+    bool synthetic_allowed = false;
+    cvar_t *synth = Cvar_FindVar("in_synthetic");
+    if (synth && synth->integer)
+        synthetic_allowed = true;
+
+    if (Com_IsHeadless() && !synthetic_allowed)
+        return;
+
+    if (type != IN_HAPTIC_EVENT_TEST && cls.active != ACT_ACTIVATED && !synthetic_allowed)
+        return;
+
+    IN_Haptic_Push(&gp.haptics, type, low_freq, high_freq, left_trig, right_trig, duration_ms);
+}
+
+void IN_Gamepad_Rumble(float low_freq, float high_freq, unsigned duration_ms)
+{
+    IN_Gamepad_PushHapticInternal(IN_HAPTIC_EVENT_TEST, low_freq, high_freq, 0.0f, 0.0f, duration_ms);
+}
+
+void IN_Gamepad_RumbleFull(float low_freq, float high_freq,
+                           float left_trigger, float right_trigger,
+                           unsigned duration_ms)
+{
+    IN_Gamepad_PushHapticInternal(IN_HAPTIC_EVENT_TEST, low_freq, high_freq,
+                                  left_trigger, right_trigger, duration_ms);
+}
+
+void IN_Gamepad_HapticMuzzleFlash(int weapon_mz, bool silenced)
+{
+    if (cls.key_dest & (KEY_MENU | KEY_CONSOLE))
+        return;
+
+    float s = silenced ? 0.55f : 1.0f;
+    float low = 0.0f, high = 0.0f, lt = 0.0f, rt = 0.0f;
+    unsigned ms = 90;
+
+    switch (weapon_mz) {
+    case MZ_BLASTER:
+    case MZ_BLASTER2:
+        low = 0.22f; high = 0.35f; rt = 0.38f; ms = 75;
+        break;
+    case MZ_MACHINEGUN:
+        low = 0.25f; high = 0.45f; rt = 0.42f; ms = 70;
+        break;
+    case MZ_CHAINGUN1:
+        low = 0.30f; high = 0.50f; rt = 0.48f; ms = 75;
+        break;
+    case MZ_CHAINGUN2:
+        low = 0.40f; high = 0.62f; rt = 0.58f; ms = 85;
+        break;
+    case MZ_CHAINGUN3:
+        low = 0.50f; high = 0.75f; rt = 0.68f; ms = 95;
+        break;
+    case MZ_SHOTGUN:
+    case MZ_SHOTGUN2:
+        low = 0.65f; high = 0.50f; rt = 0.72f; ms = 140;
+        break;
+    case MZ_SSHOTGUN:
+        low = 0.85f; high = 0.62f; lt = 0.25f; rt = 0.88f; ms = 180;
+        break;
+    case MZ_HYPERBLASTER:
+    case MZ_BLUEHYPERBLASTER:
+    case MZ_ETF_RIFLE:
+        low = 0.28f; high = 0.55f; rt = 0.45f; ms = 70;
+        break;
+    case MZ_GRENADE:
+    case MZ_PROX:
+        low = 0.60f; high = 0.30f; rt = 0.65f; ms = 150;
+        break;
+    case MZ_ROCKET:
+    case MZ_PHALANX:
+    case MZ_PHALANX2:
+        low = 0.78f; high = 0.45f; lt = 0.20f; rt = 0.80f; ms = 175;
+        break;
+    case MZ_RAILGUN:
+        low = 0.88f; high = 0.80f; lt = 0.30f; rt = 0.92f; ms = 220;
+        break;
+    case MZ_BFG:
+        low = 0.45f; high = 0.65f; lt = 0.35f; rt = 0.55f; ms = 180;
+        break;
+    case MZ_BFG2:
+        low = 0.98f; high = 0.85f; lt = 0.65f; rt = 0.95f; ms = 320;
+        break;
+    case MZ_IONRIPPER:
+        low = 0.38f; high = 0.52f; rt = 0.50f; ms = 95;
+        break;
+    case MZ_HEATBEAM:
+        low = 0.32f; high = 0.58f; rt = 0.42f; ms = 90;
+        break;
+    case MZ_TRACKER:
+        low = 0.55f; high = 0.42f; rt = 0.58f; ms = 130;
+        break;
+    case MZ_NUKE1:
+    case MZ_NUKE2:
+    case MZ_NUKE4:
+    case MZ_NUKE8:
+        low = 0.70f; high = 0.55f; lt = 0.40f; rt = 0.40f; ms = 180;
+        break;
+    default:
+        return;
+    }
+
+    IN_Gamepad_PushHapticInternal(IN_HAPTIC_EVENT_MUZZLE, low * s, high * s, lt * s, rt * s, ms);
+}
+
+void IN_Gamepad_HapticExplosion(float distance, float radius, float strength)
+{
+    if (cls.key_dest & (KEY_MENU | KEY_CONSOLE))
+        return;
+
+    if (radius <= 1.0f)
+        radius = 640.0f;
+    if (distance < 0.0f || distance >= radius)
+        return;
+
+    float atten = 1.0f - (distance / radius);
+    atten = atten * atten; // quadratic distance falloff
+    float k = Q_clipf(atten * IN_FiniteOr(strength, 1.0f), 0.0f, 1.0f);
+    if (k < 0.06f)
+        return;
+
+    unsigned ms = (unsigned)(140.0f + 280.0f * k);
+    IN_Gamepad_PushHapticInternal(IN_HAPTIC_EVENT_EXPLOSION,
+                                  0.95f * k, 0.55f * k,
+                                  0.45f * k, 0.45f * k, ms);
+}
+
+void IN_Gamepad_HapticDamage(float damage_amount, float right_dot)
+{
+    if (cls.key_dest & (KEY_MENU | KEY_CONSOLE))
+        return;
+
+    float low = 0.0f, high = 0.0f, lt = 0.0f, rt = 0.0f;
+    unsigned ms = 120;
+    IN_Haptic_ComputeDirectionalDamage(damage_amount, right_dot, &low, &high, &lt, &rt, &ms);
+    IN_Gamepad_PushHapticInternal(IN_HAPTIC_EVENT_DAMAGE, low, high, lt, rt, ms);
+}
+
+void IN_Gamepad_HapticLanding(float intensity)
+{
+    if (cls.key_dest & (KEY_MENU | KEY_CONSOLE))
+        return;
+
+    float k = Q_clipf(IN_FiniteOr(intensity, 0.35f), 0.10f, 1.0f);
+    unsigned ms = (unsigned)(70.0f + 130.0f * k);
+    IN_Gamepad_PushHapticInternal(IN_HAPTIC_EVENT_LANDING, 0.72f * k, 0.22f * k,
+                                  0.25f * k, 0.25f * k, ms);
+}
+
+void IN_Gamepad_HapticAudioEnvelope(float low_energy, float high_energy,
+                                    float attenuation_gain, unsigned duration_ms)
+{
+    if (cls.state != ca_active || (cls.key_dest & (KEY_MENU | KEY_CONSOLE)))
+        return;
+    if (!joy_rumble || !joy_rumble->integer)
+        return;
+    if (joy_rumble_audio && !joy_rumble_audio->integer)
+        return;
+
+    float gain = Q_clipf(IN_FiniteOr(attenuation_gain, 0.0f), 0.0f, 1.0f);
+    if (gain < 0.12f)
+        return;
+
+    float lo = Q_clipf(low_energy * gain, 0.0f, 1.0f);
+    float hi = Q_clipf(high_energy * gain, 0.0f, 1.0f);
+    if (lo < 0.05f && hi < 0.08f)
+        return;
+
+    IN_Gamepad_PushHapticInternal(IN_HAPTIC_EVENT_AUDIO, lo, hi, lo * 0.25f, lo * 0.25f, duration_ms);
+}
+
+void IN_Gamepad_InjectSyntheticStick(float lx, float ly, float rx, float ry)
+{
+    gp.synth_stick_active = true;
+    gp.synth_lx = Q_clipf(IN_FiniteOr(lx, 0.0f), -1.0f, 1.0f);
+    gp.synth_ly = Q_clipf(IN_FiniteOr(ly, 0.0f), -1.0f, 1.0f);
+    gp.synth_rx = Q_clipf(IN_FiniteOr(rx, 0.0f), -1.0f, 1.0f);
+    gp.synth_ry = Q_clipf(IN_FiniteOr(ry, 0.0f), -1.0f, 1.0f);
+}
+
+void IN_Gamepad_InjectSyntheticGyro(const float gyro_rads[3], const float accel_mps2[3], float dt_sec)
+{
+    if (accel_mps2) {
+        IN_Gyro_UpdateAccel(&gp.gyro, accel_mps2, dt_sec);
+    }
+    if (gyro_rads) {
+        in_gyro_params_t params = IN_Gamepad_BuildGyroParams();
+        bool active = IN_Gamepad_IsGyroAimingActive();
+        in_gyro_output_t out = IN_Gyro_UpdateSample(&gp.gyro, gyro_rads, dt_sec, active, &params);
+        if (active) {
+            gp.pending_gyro_yaw_deg += out.yaw_right_deg;
+            gp.pending_gyro_pitch_deg += out.pitch_down_deg;
+        }
+    }
+}
+
+void IN_Gamepad_ClearSynthetic(void)
+{
+    gp.synth_stick_active = false;
+    gp.synth_lx = gp.synth_ly = 0.0f;
+    gp.synth_rx = gp.synth_ry = 0.0f;
+    gp.pending_gyro_yaw_deg = 0.0f;
+    gp.pending_gyro_pitch_deg = 0.0f;
+}
+
+static void IN_Gamepad_RegisterCvarsAndCmds(void)
+{
+    if (!gp.registered) {
+        Cmd_AddCommand("joy_bind_defaults", IN_Gamepad_BindDefaults_f);
+        Cmd_AddCommand("joy_rumble_test", IN_Gamepad_RumbleTest_f);
+        Cmd_AddCommand("joy_gyro_calibrate", IN_Gamepad_Calibrate_f);
+        Cmd_AddCommand("joy_gyro_toggle", IN_Gamepad_GyroToggle_f);
+        Cmd_AddCommand("joy_preset", IN_Gamepad_Preset_f);
+        gp.registered = true;
+    }
+
+    in_gamepad = Cvar_Get("in_gamepad", USE_SDL ? "1" : "0", CVAR_ARCHIVE);
+    in_gamepadIndex = Cvar_Get("in_gamepadIndex", "0", CVAR_ARCHIVE);
+    in_availableGamepads = Cvar_Get("in_availableGamepads", "", CVAR_ROM);
+
+    joy_layout = Cvar_Get("joy_layout", "0", CVAR_ARCHIVE);
+    joy_deadzone_left = Cvar_Get("joy_deadzone_left", "0.15", CVAR_ARCHIVE);
+    joy_deadzone_right = Cvar_Get("joy_deadzone_right", "0.15", CVAR_ARCHIVE);
+    joy_outer_deadzone = Cvar_Get("joy_outer_deadzone", "0.05", CVAR_ARCHIVE);
+    joy_axial_deadzone = Cvar_Get("joy_axial_deadzone", "0.0", CVAR_ARCHIVE);
+    joy_trigger_threshold = Cvar_Get("joy_trigger_threshold", "0.25", CVAR_ARCHIVE);
+    joy_response_curve = Cvar_Get("joy_response_curve", "1.7", CVAR_ARCHIVE);
+    joy_yawspeed = Cvar_Get("joy_yawspeed", "220", CVAR_ARCHIVE);
+    joy_pitchspeed = Cvar_Get("joy_pitchspeed", "160", CVAR_ARCHIVE);
+    joy_outer_boost = Cvar_Get("joy_outer_boost", "1.6", CVAR_ARCHIVE);
+    joy_outer_boost_threshold = Cvar_Get("joy_outer_boost_threshold", "0.85", CVAR_ARCHIVE);
+    joy_outer_boost_ramp_ms = Cvar_Get("joy_outer_boost_ramp_ms", "180", CVAR_ARCHIVE);
+    joy_invert_pitch = Cvar_Get("joy_invert_pitch", "0", CVAR_ARCHIVE);
+
+    joy_flick_threshold = Cvar_Get("joy_flick_threshold", "0.70", CVAR_ARCHIVE);
+    joy_flick_time = Cvar_Get("joy_flick_time", "0.10", CVAR_ARCHIVE);
+    joy_flick_smooth = Cvar_Get("joy_flick_smooth", "0.02", CVAR_ARCHIVE);
+    joy_turn180_time = Cvar_Get("joy_turn180_time", "0.18", CVAR_ARCHIVE);
+
+    joy_gyro_mode = Cvar_Get("joy_gyro_mode", "0", CVAR_ARCHIVE);
+    joy_gyro_space = Cvar_Get("joy_gyro_space", "0", CVAR_ARCHIVE);
+    joy_gyro_sens = Cvar_Get("joy_gyro_sens", "2.0", CVAR_ARCHIVE);
+    joy_gyro_pitch_scale = Cvar_Get("joy_gyro_pitch_scale", "0.75", CVAR_ARCHIVE);
+    joy_gyro_tightening = Cvar_Get("joy_gyro_tightening", "0.0", CVAR_ARCHIVE);
+    joy_gyro_accel = Cvar_Get("joy_gyro_accel", "0.0", CVAR_ARCHIVE);
+    joy_gyro_invert_yaw = Cvar_Get("joy_gyro_invert_yaw", "0", CVAR_ARCHIVE);
+    joy_gyro_invert_pitch = Cvar_Get("joy_gyro_invert_pitch", "0", CVAR_ARCHIVE);
+    joy_gyro_autocal = Cvar_Get("joy_gyro_autocal", "1", CVAR_ARCHIVE);
+    joy_gyro_touchpad = Cvar_Get("joy_gyro_touchpad", "1", CVAR_ARCHIVE);
+
+    joy_rumble = Cvar_Get("joy_rumble", "1", CVAR_ARCHIVE);
+    joy_rumble_scale = Cvar_Get("joy_rumble_scale", "1.0", CVAR_ARCHIVE);
+    joy_trigger_rumble = Cvar_Get("joy_trigger_rumble", "1", CVAR_ARCHIVE);
+    joy_rumble_audio = Cvar_Get("joy_rumble_audio", "1", CVAR_ARCHIVE);
+    joy_rumble_audio_scale = Cvar_Get("joy_rumble_audio_scale", "0.55", CVAR_ARCHIVE);
+    joy_rumble_gyro_dampen = Cvar_Get("joy_rumble_gyro_dampen", "0.25", CVAR_ARCHIVE);
+    joy_led = Cvar_Get("joy_led", "1", CVAR_ARCHIVE);
+    joy_default_binds = Cvar_Get("joy_default_binds", "1", CVAR_ARCHIVE);
+}
+
+static void IN_Gamepad_UpdateClassicHealthHaptics(void)
+{
+    if (cls.state != ca_active || !cl.frame.valid || Com_GameIsQ1()) {
+        gp.classic_stats_valid = false;
+        return;
+    }
+
+    // Rerelease uses explicit Q2P_SVC_DAMAGE directional packets; avoid double-triggering.
+    if (cl.game_api == Q2PROTO_GAME_RERELEASE) {
+        gp.classic_stats_valid = false;
+        return;
+    }
+
+    int health = cl.frame.ps.stats[STAT_HEALTH];
+    int armor = cl.frame.ps.stats[STAT_ARMOR];
+    if (!gp.classic_stats_valid) {
+        gp.last_classic_health = health;
+        gp.last_classic_armor = armor;
+        gp.classic_stats_valid = true;
+        return;
+    }
+
+    int dh = (health < gp.last_classic_health) ? (gp.last_classic_health - health) : 0;
+    int da = (armor < gp.last_classic_armor) ? (gp.last_classic_armor - armor) : 0;
+    gp.last_classic_health = health;
+    gp.last_classic_armor = armor;
+
+    int total_loss = dh + da;
+    if (total_loss > 0 && total_loss <= 200) {
+        IN_Gamepad_HapticDamage((float)total_loss, 0.0f);
+    }
+}
+
+static void IN_Gamepad_BuildSampleFromAxes(float raw_lx, float raw_ly, float raw_rx, float raw_ry, float dt_sec, bool device_present)
+{
+    gp.raw_lx = raw_lx;
+    gp.raw_ly = raw_ly;
+    gp.raw_rx = raw_rx;
+    gp.raw_ry = raw_ry;
+
+    float dz_left = joy_deadzone_left ? Q_clipf(joy_deadzone_left->value, 0.0f, 0.90f) : 0.15f;
+    float dz_right = joy_deadzone_right ? Q_clipf(joy_deadzone_right->value, 0.0f, 0.90f) : 0.15f;
+    float outer_dz = joy_outer_deadzone ? Q_clipf(joy_outer_deadzone->value, 0.0f, 0.40f) : 0.05f;
+    float axial_dz = joy_axial_deadzone ? Q_clipf(joy_axial_deadzone->value, 0.0f, 0.40f) : 0.0f;
+    float curve = joy_response_curve ? Q_clipf(joy_response_curve->value, 0.5f, 4.0f) : 1.7f;
+    float boost_mult = joy_outer_boost ? Q_clipf(joy_outer_boost->value, 1.0f, 4.0f) : 1.6f;
+    float boost_thresh = joy_outer_boost_threshold ? Q_clipf(joy_outer_boost_threshold->value, 0.50f, 0.99f) : 0.85f;
+    float boost_ramp = joy_outer_boost_ramp_ms ? Q_clipf(joy_outer_boost_ramp_ms->value * 0.001f, 0.0f, 1.0f) : 0.18f;
+    in_stick_layout_t layout = joy_layout ? (in_stick_layout_t)Q_clip(joy_layout->integer, 0, 3) : IN_STICK_LAYOUT_MODERN;
+
+    in_adaptive_stick_params_t move_params = {
+        .inner_deadzone = dz_left,
+        .outer_deadzone = outer_dz,
+        .axial_deadzone = axial_dz,
+        .response_curve = 1.0f,
+        .outer_boost_mult = 1.0f,
+        .outer_boost_threshold = 1.0f,
+        .outer_boost_ramp_sec = 0.0f,
+    };
+
+    in_adaptive_stick_params_t look_params = {
+        .inner_deadzone = dz_right,
+        .outer_deadzone = outer_dz,
+        .axial_deadzone = axial_dz,
+        .response_curve = curve,
+        .outer_boost_mult = boost_mult,
+        .outer_boost_threshold = boost_thresh,
+        .outer_boost_ramp_sec = boost_ramp,
+    };
+
+    float move_fwd = 0.0f;
+    float move_side = 0.0f;
+    float look_yaw = 0.0f;
+    float look_pitch = 0.0f;
+    float wheel_x = 0.0f;
+    float wheel_y = 0.0f;
+    bool wheel_active = false;
+    float direct_yaw = 0.0f;
+    float direct_pitch = 0.0f;
+
+    if (layout == IN_STICK_LAYOUT_SOUTHPAW) {
+        move_params.inner_deadzone = dz_right;
+        look_params.inner_deadzone = dz_left;
+        in_adaptive_stick_out_t move_s = IN_AdaptiveStick_Update(NULL, raw_rx, raw_ry, dt_sec, &move_params);
+        in_adaptive_stick_out_t look_s = IN_AdaptiveStick_Update(&gp.look_stick_state, raw_lx, raw_ly, dt_sec, &look_params);
+        in_stick_vec_t wheel_s = IN_ShapeRadialStick(raw_lx, raw_ly, dz_left, 1.0f);
+        move_fwd = -move_s.y;
+        move_side = move_s.x;
+        look_yaw = look_s.x;
+        look_pitch = look_s.y;
+        wheel_x = wheel_s.x;
+        wheel_y = wheel_s.y;
+        wheel_active = wheel_s.magnitude > 0.0f;
+        IN_FlickStick_Reset(&gp.flick_state);
+    } else if (layout == IN_STICK_LAYOUT_LEGACY) {
+        // GoldenEye/Classic: Left stick = forward/back + yaw turn; Right stick = strafe + pitch
+        in_adaptive_stick_out_t left_s = IN_AdaptiveStick_Update(&gp.look_stick_state, raw_lx, raw_ly, dt_sec, &look_params);
+        in_adaptive_stick_out_t right_s = IN_AdaptiveStick_Update(NULL, raw_rx, raw_ry, dt_sec, &move_params);
+        in_stick_vec_t left_lin = IN_ShapeRadialStick(raw_lx, raw_ly, dz_left, 1.0f);
+        in_stick_vec_t right_lin = IN_ShapeRadialStick(raw_rx, raw_ry, dz_right, 1.0f);
+        move_fwd = -left_lin.y;
+        look_yaw = left_s.x;
+        move_side = right_s.x;
+        look_pitch = right_lin.y;
+        wheel_x = right_lin.x;
+        wheel_y = right_lin.y;
+        wheel_active = right_lin.magnitude > 0.0f;
+        IN_FlickStick_Reset(&gp.flick_state);
+    } else if (layout == IN_STICK_LAYOUT_FLICK_STICK) {
+        in_adaptive_stick_out_t left_s = IN_AdaptiveStick_Update(NULL, raw_lx, raw_ly, dt_sec, &move_params);
+        in_stick_vec_t wheel_s = IN_ShapeRadialStick(raw_rx, raw_ry, dz_right, 1.0f);
+        move_fwd = -left_s.y;
+        move_side = left_s.x;
+        wheel_x = wheel_s.x;
+        wheel_y = wheel_s.y;
+        wheel_active = wheel_s.magnitude > 0.0f;
+        IN_AdaptiveStick_Reset(&gp.look_stick_state);
+
+        if (cls.state == ca_active && !(cls.key_dest & (KEY_MENU | KEY_CONSOLE)) && !CL_Wheel_IsOpen()) {
+            in_flick_stick_params_t fp = {
+                .engage_threshold = joy_flick_threshold ? joy_flick_threshold->value : 0.70f,
+                .release_threshold = (joy_flick_threshold ? joy_flick_threshold->value : 0.70f) - 0.15f,
+                .flick_time_sec = joy_flick_time ? joy_flick_time->value : 0.10f,
+                .smooth_time_sec = joy_flick_smooth ? joy_flick_smooth->value : 0.02f,
+            };
+            direct_yaw += IN_FlickStick_Update(&gp.flick_state, raw_rx, raw_ry, dt_sec, &fp);
+        } else {
+            IN_FlickStick_Reset(&gp.flick_state);
+        }
+    } else {
+        // Modern (default): Left = Move, Right = Adaptive Look
+        in_adaptive_stick_out_t left_s = IN_AdaptiveStick_Update(NULL, raw_lx, raw_ly, dt_sec, &move_params);
+        in_adaptive_stick_out_t right_s = IN_AdaptiveStick_Update(&gp.look_stick_state, raw_rx, raw_ry, dt_sec, &look_params);
+        in_stick_vec_t wheel_s = IN_ShapeRadialStick(raw_rx, raw_ry, dz_right, 1.0f);
+        move_fwd = -left_s.y;
+        move_side = left_s.x;
+        look_yaw = right_s.x;
+        look_pitch = right_s.y;
+        wheel_x = wheel_s.x;
+        wheel_y = wheel_s.y;
+        wheel_active = wheel_s.magnitude > 0.0f;
+        IN_FlickStick_Reset(&gp.flick_state);
+    }
+
+    // Consume queued gyro deltas + smooth 180 / horizon turns
+    direct_yaw += gp.pending_gyro_yaw_deg;
+    direct_pitch += gp.pending_gyro_pitch_deg;
+    gp.pending_gyro_yaw_deg = 0.0f;
+    gp.pending_gyro_pitch_deg = 0.0f;
+
+    if (cls.state == ca_active && !(cls.key_dest & (KEY_MENU | KEY_CONSOLE)) && !CL_Wheel_IsOpen()) {
+        direct_yaw += IN_SmoothTurn_Step(&gp.smooth_yaw, dt_sec);
+        direct_pitch += IN_SmoothTurn_Step(&gp.smooth_pitch, dt_sec);
+    } else {
+        IN_SmoothTurn_Reset(&gp.smooth_yaw);
+        IN_SmoothTurn_Reset(&gp.smooth_pitch);
+    }
+
+    bool any_direct = (fabsf(direct_yaw) > 1e-6f || fabsf(direct_pitch) > 1e-6f);
+    gp.sample.active = device_present || gp.synth_stick_active || any_direct;
+    gp.sample.move_forward = move_fwd;
+    gp.sample.move_side = move_side;
+    gp.sample.look_yaw = look_yaw;
+    gp.sample.look_pitch = look_pitch;
+    gp.sample.direct_yaw_deg = direct_yaw;
+    gp.sample.direct_pitch_deg = direct_pitch;
+    gp.sample.wheel_x = wheel_x;
+    gp.sample.wheel_y = wheel_y;
+    gp.sample.wheel_active = wheel_active;
+    gp.sample.invert_pitch = joy_invert_pitch && (joy_invert_pitch->integer != 0);
+    gp.sample.gyro_active = IN_Gamepad_IsGyroAimingActive();
+    gp.sample.yaw_speed = joy_yawspeed ? Q_clipf(joy_yawspeed->value, 10.0f, 1000.0f) : 220.0f;
+    gp.sample.pitch_speed = joy_pitchspeed ? Q_clipf(joy_pitchspeed->value, 10.0f, 1000.0f) : 160.0f;
+}
+
+#if USE_SDL
 
 static int IN_Gamepad_MapSDLButton(SDL_GamepadButton button)
 {
@@ -186,9 +853,149 @@ static void IN_Gamepad_EmitRawJoyKey(int button_index, bool down)
     Key_Event((unsigned)(K_JOYFIRST + button_index), down, com_eventTime);
 }
 
+static void IN_Gamepad_ConfigureSensors(void)
+{
+    gp.has_gyro = false;
+    gp.has_accel = false;
+    gp.gyro_sensor_type = SDL_SENSOR_INVALID;
+    gp.accel_sensor_type = SDL_SENSOR_INVALID;
+    gp.last_gyro_sensor_ns = 0;
+    gp.last_accel_sensor_ns = 0;
+    IN_Gyro_Init(&gp.gyro);
+
+    if (!gp.gamepad)
+        return;
+
+    static const SDL_SensorType gyro_candidates[] = { SDL_SENSOR_GYRO, SDL_SENSOR_GYRO_R, SDL_SENSOR_GYRO_L };
+    for (size_t i = 0; i < q_countof(gyro_candidates); i++) {
+        if (SDL_GamepadHasSensor(gp.gamepad, gyro_candidates[i])) {
+            if (SDL_SetGamepadSensorEnabled(gp.gamepad, gyro_candidates[i], true)) {
+                gp.has_gyro = true;
+                gp.gyro_sensor_type = gyro_candidates[i];
+                break;
+            }
+        }
+    }
+
+    static const SDL_SensorType accel_candidates[] = { SDL_SENSOR_ACCEL, SDL_SENSOR_ACCEL_R, SDL_SENSOR_ACCEL_L };
+    for (size_t i = 0; i < q_countof(accel_candidates); i++) {
+        if (SDL_GamepadHasSensor(gp.gamepad, accel_candidates[i])) {
+            if (SDL_SetGamepadSensorEnabled(gp.gamepad, accel_candidates[i], true)) {
+                gp.has_accel = true;
+                gp.accel_sensor_type = accel_candidates[i];
+                break;
+            }
+        }
+    }
+
+    if (gp.has_gyro) {
+        float rate = SDL_GetGamepadSensorDataRate(gp.gamepad, gp.gyro_sensor_type);
+        Com_Printf("Gamepad IMU enabled: gyro=%.0f Hz, accel=%s\n",
+                   rate > 0.0f ? rate : 0.0f, gp.has_accel ? "yes" : "no");
+    }
+}
+
+static void IN_Gamepad_UpdateBatteryLabel(void)
+{
+    int pct = -1;
+    SDL_PowerState st = SDL_POWERSTATE_UNKNOWN;
+    if (gp.gamepad) {
+        st = SDL_GetGamepadPowerInfo(gp.gamepad, &pct);
+    } else if (gp.joystick) {
+        st = SDL_GetJoystickPowerInfo(gp.joystick, &pct);
+    } else {
+        Q_strlcpy(gp.battery_label, "Disconnected", sizeof(gp.battery_label));
+        return;
+    }
+
+    switch (st) {
+    case SDL_POWERSTATE_NO_BATTERY:
+        Q_strlcpy(gp.battery_label, "Wired", sizeof(gp.battery_label));
+        break;
+    case SDL_POWERSTATE_CHARGING:
+        if (pct >= 0)
+            Q_snprintf(gp.battery_label, sizeof(gp.battery_label), "Charging (%d%%)", pct);
+        else
+            Q_strlcpy(gp.battery_label, "Charging", sizeof(gp.battery_label));
+        break;
+    case SDL_POWERSTATE_CHARGED:
+        Q_strlcpy(gp.battery_label, "100% (Full)", sizeof(gp.battery_label));
+        break;
+    case SDL_POWERSTATE_ON_BATTERY:
+        if (pct >= 0)
+            Q_snprintf(gp.battery_label, sizeof(gp.battery_label), "%d%%", pct);
+        else
+            Q_strlcpy(gp.battery_label, "Battery", sizeof(gp.battery_label));
+        break;
+    default:
+        Q_strlcpy(gp.battery_label, "Unknown", sizeof(gp.battery_label));
+        break;
+    }
+}
+
+static void IN_Gamepad_UpdateLightbar(void)
+{
+    if (!gp.gamepad || !gp.has_led || !joy_led || !joy_led->integer)
+        return;
+
+    if (gp.last_led_update_ms && (com_eventTime - gp.last_led_update_ms) < 80u)
+        return;
+    gp.last_led_update_ms = com_eventTime;
+
+    uint8_t r = 36, g = 96, b = 180; // Calm blue in menus / idle
+    if (cls.state == ca_active && !(cls.key_dest & (KEY_MENU | KEY_CONSOLE)) && !Com_GameIsQ1()) {
+        int hp = cl.frame.ps.stats[STAT_HEALTH];
+        float dmg = cl.refdef.damage_blend[3];
+        if (dmg > 0.18f) {
+            r = 255; g = 24; b = 16; // Immediate red flash on damage
+        } else if (hp <= 0) {
+            r = 90; g = 0; b = 0;
+        } else if (hp < 25) {
+            float pulse = 0.5f + 0.5f * sinf((float)com_eventTime * 0.012f);
+            r = (uint8_t)(120 + (int)(135.0f * pulse));
+            g = 12;
+            b = 8;
+        } else if (hp < 60) {
+            r = 220; g = 135; b = 18; // Amber warning
+        } else if (cl.refdef.rdflags & RDF_UNDERWATER) {
+            r = 24; g = 160; b = 220; // Cyan underwater
+        } else {
+            r = 28; g = 185; b = 88; // Healthy emerald
+        }
+    }
+
+    if (!gp.led_valid || r != gp.last_led_rgb[0] || g != gp.last_led_rgb[1] || b != gp.last_led_rgb[2]) {
+        SDL_SetGamepadLED(gp.gamepad, r, g, b);
+        gp.last_led_rgb[0] = r;
+        gp.last_led_rgb[1] = g;
+        gp.last_led_rgb[2] = b;
+        gp.led_valid = true;
+    }
+}
+
+static void IN_Gamepad_StopHardwareRumble(void)
+{
+    if (!gp.rumble_hardware_active)
+        return;
+    if (gp.gamepad) {
+        SDL_RumbleGamepad(gp.gamepad, 0, 0, 0);
+        if (gp.has_trigger_rumble)
+            SDL_RumbleGamepadTriggers(gp.gamepad, 0, 0, 0);
+    } else if (gp.joystick) {
+        SDL_RumbleJoystick(gp.joystick, 0, 0, 0);
+    }
+    gp.rumble_hardware_active = false;
+}
+
 static void IN_Gamepad_CloseActiveDevice(void)
 {
+    IN_Gamepad_StopHardwareRumble();
+
     if (gp.gamepad) {
+        if (gp.has_gyro && gp.gyro_sensor_type != SDL_SENSOR_INVALID)
+            SDL_SetGamepadSensorEnabled(gp.gamepad, gp.gyro_sensor_type, false);
+        if (gp.has_accel && gp.accel_sensor_type != SDL_SENSOR_INVALID)
+            SDL_SetGamepadSensorEnabled(gp.gamepad, gp.accel_sensor_type, false);
         SDL_CloseGamepad(gp.gamepad);
         gp.gamepad = NULL;
     }
@@ -197,7 +1004,20 @@ static void IN_Gamepad_CloseActiveDevice(void)
         gp.joystick = NULL;
     }
     gp.active_id = 0;
+    gp.active_index = 0;
     gp.active_name[0] = '\0';
+    gp.prompt_family[0] = '\0';
+    Q_strlcpy(gp.battery_label, "Disconnected", sizeof(gp.battery_label));
+    gp.has_gyro = false;
+    gp.has_accel = false;
+    gp.has_trigger_rumble = false;
+    gp.has_led = false;
+    gp.led_valid = false;
+    gp.touchpad_touched = false;
+    gp.gyro_sensor_type = SDL_SENSOR_INVALID;
+    gp.accel_sensor_type = SDL_SENSOR_INVALID;
+    gp.last_gyro_sensor_ns = 0;
+    gp.last_accel_sensor_ns = 0;
 }
 
 static void IN_Gamepad_ClearTrackedState(void)
@@ -208,6 +1028,19 @@ static void IN_Gamepad_ClearTrackedState(void)
     memset(gp.left_dir_state, 0, sizeof(gp.left_dir_state));
     memset(gp.right_dir_state, 0, sizeof(gp.right_dir_state));
     memset(gp.menu_repeat_next_ms, 0, sizeof(gp.menu_repeat_next_ms));
+    gp.gyro_hold_down = false;
+    gp.gyro_ratchet_down = false;
+    gp.touchpad_touched = false;
+    gp.pending_gyro_yaw_deg = 0.0f;
+    gp.pending_gyro_pitch_deg = 0.0f;
+    gp.raw_lx = gp.raw_ly = gp.raw_rx = gp.raw_ry = 0.0f;
+    gp.classic_stats_valid = false;
+    IN_AdaptiveStick_Reset(&gp.look_stick_state);
+    IN_FlickStick_Reset(&gp.flick_state);
+    IN_SmoothTurn_Reset(&gp.smooth_yaw);
+    IN_SmoothTurn_Reset(&gp.smooth_pitch);
+    IN_Haptic_Reset(&gp.haptics);
+    IN_Gamepad_StopHardwareRumble();
     memset(&gp.sample, 0, sizeof(gp.sample));
 }
 
@@ -220,6 +1053,7 @@ void IN_Gamepad_ResetState(void)
 static void IN_Gamepad_RefreshDevices(void)
 {
     gp.topology_dirty = false;
+    gp.topology_generation++;
 
     if (!gp.sdl_subsystem_active) {
         gp.connected_count = 0;
@@ -271,6 +1105,7 @@ static void IN_Gamepad_RefreshDevices(void)
 
     SDL_JoystickID target_id = ids[preferred];
     if (active_still_present && gp.active_id == target_id) {
+        gp.active_index = preferred;
         SDL_free(ids);
         return;
     }
@@ -284,10 +1119,28 @@ static void IN_Gamepad_RefreshDevices(void)
         gp.gamepad = SDL_OpenGamepad(target_id);
         if (gp.gamepad) {
             gp.active_id = target_id;
+            gp.active_index = preferred;
             const char *name = SDL_GetGamepadName(gp.gamepad);
             Q_strlcpy(gp.active_name, (name && name[0]) ? name : "SDL Gamepad", sizeof(gp.active_name));
-            Com_Printf("Gamepad opened: %s (id=%u, standard mapping)\n",
-                       gp.active_name, (unsigned)target_id);
+
+            SDL_GamepadType real_type = SDL_GetRealGamepadType(gp.gamepad);
+            if (real_type == SDL_GAMEPAD_TYPE_UNKNOWN)
+                real_type = SDL_GetGamepadType(gp.gamepad);
+            Q_strlcpy(gp.prompt_family,
+                      IN_MapGamepadNameToPromptFamily(gp.active_name, (int)real_type),
+                      sizeof(gp.prompt_family));
+
+            SDL_PropertiesID props = SDL_GetGamepadProperties(gp.gamepad);
+            gp.has_trigger_rumble = props ? SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN, false) : false;
+            gp.has_led = props ? (SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN, false) ||
+                                  SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_MONO_LED_BOOLEAN, false)) : false;
+
+            IN_Gamepad_ConfigureSensors();
+            IN_Gamepad_UpdateBatteryLabel();
+
+            Com_Printf("Gamepad opened: %s (id=%u, family=%s, gyro=%d, triggers=%d, led=%d)\n",
+                       gp.active_name, (unsigned)target_id, gp.prompt_family,
+                       gp.has_gyro ? 1 : 0, gp.has_trigger_rumble ? 1 : 0, gp.has_led ? 1 : 0);
             if (joy_default_binds && joy_default_binds->integer) {
                 IN_Gamepad_ApplyDefaultBinds(false);
             }
@@ -298,8 +1151,13 @@ static void IN_Gamepad_RefreshDevices(void)
         gp.joystick = SDL_OpenJoystick(target_id);
         if (gp.joystick) {
             gp.active_id = target_id;
+            gp.active_index = preferred;
             const char *name = SDL_GetJoystickName(gp.joystick);
             Q_strlcpy(gp.active_name, (name && name[0]) ? name : "SDL Joystick", sizeof(gp.active_name));
+            Q_strlcpy(gp.prompt_family,
+                      IN_MapGamepadNameToPromptFamily(gp.active_name, 0),
+                      sizeof(gp.prompt_family));
+            IN_Gamepad_UpdateBatteryLabel();
             Com_Printf("Joystick opened: %s (id=%u, raw mapping)\n",
                        gp.active_name, (unsigned)target_id);
         }
@@ -340,6 +1198,7 @@ static void IN_Gamepad_StopSubsystem(void)
 
     gp.connected_count = 0;
     gp.topology_dirty = false;
+    gp.topology_generation++;
     if (in_availableGamepads)
         Cvar_SetByVar(in_availableGamepads, "", FROM_CODE);
 }
@@ -355,8 +1214,49 @@ static void in_gamepad_changed(cvar_t *self)
 
 static void in_gamepad_index_changed(cvar_t *self)
 {
+    (void)self;
     if (gp.sdl_subsystem_active)
         gp.topology_dirty = true;
+}
+
+static void IN_Gamepad_HandleSensorEvent(const SDL_GamepadSensorEvent *ev)
+{
+    if (!ev || !gp.gamepad || ev->which != gp.active_id)
+        return;
+
+    if (gp.has_accel && ev->sensor == (Sint32)gp.accel_sensor_type) {
+        float dt = 0.008f;
+        if (gp.last_accel_sensor_ns != 0 && ev->sensor_timestamp > gp.last_accel_sensor_ns) {
+            Uint64 diff_ns = ev->sensor_timestamp - gp.last_accel_sensor_ns;
+            if (diff_ns < 200000000ull)
+                dt = (float)diff_ns * 1e-9f;
+        }
+        gp.last_accel_sensor_ns = ev->sensor_timestamp;
+        IN_Gyro_UpdateAccel(&gp.gyro, ev->data, dt);
+        return;
+    }
+
+    if (gp.has_gyro && ev->sensor == (Sint32)gp.gyro_sensor_type) {
+        float dt = 0.004f;
+        if (gp.last_gyro_sensor_ns != 0 && ev->sensor_timestamp > gp.last_gyro_sensor_ns) {
+            Uint64 diff_ns = ev->sensor_timestamp - gp.last_gyro_sensor_ns;
+            if (diff_ns < 200000000ull)
+                dt = (float)diff_ns * 1e-9f;
+        } else {
+            float rate = SDL_GetGamepadSensorDataRate(gp.gamepad, gp.gyro_sensor_type);
+            if (rate >= 10.0f && rate <= 2000.0f)
+                dt = 1.0f / rate;
+        }
+        gp.last_gyro_sensor_ns = ev->sensor_timestamp;
+
+        in_gyro_params_t params = IN_Gamepad_BuildGyroParams();
+        bool active = (cls.active == ACT_ACTIVATED) && IN_Gamepad_IsGyroAimingActive();
+        in_gyro_output_t out = IN_Gyro_UpdateSample(&gp.gyro, ev->data, dt, active, &params);
+        if (active) {
+            gp.pending_gyro_yaw_deg += out.yaw_right_deg;
+            gp.pending_gyro_pitch_deg += out.pitch_down_deg;
+        }
+    }
 }
 
 bool IN_Gamepad_HandleSDLEvent(const void *sdl_event)
@@ -387,20 +1287,50 @@ bool IN_Gamepad_HandleSDLEvent(const void *sdl_event)
         }
         return true;
 
+    case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
+        if (gp.sdl_subsystem_active)
+            IN_Gamepad_HandleSensorEvent(&event->gsensor);
+        return true;
+
+    case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
+    case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
+        if (gp.gamepad && event->gtouchpad.which == gp.active_id)
+            gp.touchpad_touched = true;
+        return true;
+
+    case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
+        if (gp.gamepad && event->gtouchpad.which == gp.active_id) {
+            // Check whether any finger remains on the touchpad
+            bool still_down = false;
+            int n_pads = SDL_GetNumGamepadTouchpads(gp.gamepad);
+            for (int p = 0; p < n_pads && !still_down; p++) {
+                int n_fingers = SDL_GetNumGamepadTouchpadFingers(gp.gamepad, p);
+                for (int f = 0; f < n_fingers; f++) {
+                    bool down = false;
+                    if (SDL_GetGamepadTouchpadFinger(gp.gamepad, p, f, &down, NULL, NULL, NULL) && down) {
+                        still_down = true;
+                        break;
+                    }
+                }
+            }
+            gp.touchpad_touched = still_down;
+        }
+        return true;
+
+    case SDL_EVENT_JOYSTICK_BATTERY_UPDATED:
+        if (gp.sdl_subsystem_active)
+            IN_Gamepad_UpdateBatteryLabel();
+        return true;
+
     case SDL_EVENT_JOYSTICK_AXIS_MOTION:
     case SDL_EVENT_JOYSTICK_BALL_MOTION:
     case SDL_EVENT_JOYSTICK_HAT_MOTION:
     case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
     case SDL_EVENT_JOYSTICK_BUTTON_UP:
-    case SDL_EVENT_JOYSTICK_BATTERY_UPDATED:
     case SDL_EVENT_JOYSTICK_UPDATE_COMPLETE:
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
-    case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
-    case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
-    case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
-    case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
     case SDL_EVENT_GAMEPAD_UPDATE_COMPLETE:
     case SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED:
         return true;
@@ -435,24 +1365,54 @@ static void IN_Gamepad_UpdateStickDigital(
             }
         } else if (now_down && in_menu && gp.menu_repeat_next_ms[i] &&
                    (int)(com_eventTime - gp.menu_repeat_next_ms[i]) >= 0) {
-            // Re-emit keydown repeat for smooth menu scrolling on analog stick.
             Key_Event((unsigned)dir_keys[i], true, com_eventTime);
             gp.menu_repeat_next_ms[i] = com_eventTime + 120u;
         }
     }
 }
 
-static void IN_Gamepad_PollActiveDevice(void)
+static void IN_Gamepad_StepHapticsHardware(float dt_sec)
 {
-    memset(&gp.sample, 0, sizeof(gp.sample));
+    in_haptic_params_t hp = IN_Gamepad_BuildHapticParams();
+    bool gyro_active = IN_Gamepad_IsGyroAimingActive();
+    in_haptic_output_t out = IN_Haptic_Step(&gp.haptics, dt_sec, gyro_active, gp.gyro.last_active_dps, &hp);
 
     if (!gp.gamepad && !gp.joystick)
         return;
 
-    float dz_left = joy_deadzone_left ? Q_clipf(joy_deadzone_left->value, 0.0f, 0.90f) : 0.15f;
-    float dz_right = joy_deadzone_right ? Q_clipf(joy_deadzone_right->value, 0.0f, 0.90f) : 0.15f;
+    if (!out.active) {
+        IN_Gamepad_StopHardwareRumble();
+        return;
+    }
+
+    // Throttle hardware rumble reports to <= ~60 Hz so USB/Bluetooth HID queues stay responsive
+    if (gp.rumble_hardware_active && gp.last_rumble_sent_ms &&
+        (com_eventTime - gp.last_rumble_sent_ms) < 16u) {
+        return;
+    }
+    gp.last_rumble_sent_ms = com_eventTime;
+    gp.rumble_hardware_active = true;
+
+    Uint16 low_u16 = (Uint16)(out.low_motor * 65535.0f + 0.5f);
+    Uint16 high_u16 = (Uint16)(out.high_motor * 65535.0f + 0.5f);
+
+    if (gp.gamepad) {
+        SDL_RumbleGamepad(gp.gamepad, low_u16, high_u16, 120u);
+        if (gp.has_trigger_rumble) {
+            Uint16 lt_u16 = (Uint16)(out.left_trigger * 65535.0f + 0.5f);
+            Uint16 rt_u16 = (Uint16)(out.right_trigger * 65535.0f + 0.5f);
+            SDL_RumbleGamepadTriggers(gp.gamepad, lt_u16, rt_u16, 120u);
+        }
+    } else if (gp.joystick) {
+        SDL_RumbleJoystick(gp.joystick, low_u16, high_u16, 120u);
+    }
+}
+
+static void IN_Gamepad_PollActiveDevice(float dt_sec)
+{
+    memset(&gp.sample, 0, sizeof(gp.sample));
+
     float trig_thresh = joy_trigger_threshold ? Q_clipf(joy_trigger_threshold->value, 0.05f, 0.95f) : 0.25f;
-    float curve = joy_response_curve ? Q_clipf(joy_response_curve->value, 0.5f, 4.0f) : 1.7f;
 
     static const int left_dir_keys[PAD_DIR_COUNT] = {
         K_PAD0_LEFTSTICK_UP, K_PAD0_LEFTSTICK_DOWN,
@@ -465,6 +1425,7 @@ static void IN_Gamepad_PollActiveDevice(void)
 
     float raw_lx = 0.0f, raw_ly = 0.0f;
     float raw_rx = 0.0f, raw_ry = 0.0f;
+    bool has_device = (gp.gamepad != NULL || gp.joystick != NULL);
 
     if (gp.gamepad) {
         for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; b++) {
@@ -492,6 +1453,26 @@ static void IN_Gamepad_PollActiveDevice(void)
         raw_ly = IN_NormalizeSignedAxis16(SDL_GetGamepadAxis(gp.gamepad, SDL_GAMEPAD_AXIS_LEFTY));
         raw_rx = IN_NormalizeSignedAxis16(SDL_GetGamepadAxis(gp.gamepad, SDL_GAMEPAD_AXIS_RIGHTX));
         raw_ry = IN_NormalizeSignedAxis16(SDL_GetGamepadAxis(gp.gamepad, SDL_GAMEPAD_AXIS_RIGHTY));
+
+        // Poll sensors as fallback if no SDL_EVENT_GAMEPAD_SENSOR_UPDATE arrived yet
+        if (gp.has_accel && gp.last_accel_sensor_ns == 0) {
+            float accel[3] = { 0.0f, 0.0f, 0.0f };
+            if (SDL_GetGamepadSensorData(gp.gamepad, gp.accel_sensor_type, accel, 3)) {
+                IN_Gyro_UpdateAccel(&gp.gyro, accel, dt_sec);
+            }
+        }
+        if (gp.has_gyro && gp.last_gyro_sensor_ns == 0) {
+            float gyro[3] = { 0.0f, 0.0f, 0.0f };
+            if (SDL_GetGamepadSensorData(gp.gamepad, gp.gyro_sensor_type, gyro, 3)) {
+                in_gyro_params_t gparams = IN_Gamepad_BuildGyroParams();
+                bool active = IN_Gamepad_IsGyroAimingActive();
+                in_gyro_output_t gout = IN_Gyro_UpdateSample(&gp.gyro, gyro, dt_sec, active, &gparams);
+                if (active) {
+                    gp.pending_gyro_yaw_deg += gout.yaw_right_deg;
+                    gp.pending_gyro_pitch_deg += gout.pitch_down_deg;
+                }
+            }
+        }
     } else if (gp.joystick) {
         int num_buttons = SDL_GetNumJoystickButtons(gp.joystick);
         if (num_buttons > 32)
@@ -520,51 +1501,30 @@ static void IN_Gamepad_PollActiveDevice(void)
         }
     }
 
-    in_stick_vec_t left_stick = IN_ShapeRadialStick(raw_lx, raw_ly, dz_left, 1.0f);
-    in_stick_vec_t right_linear = IN_ShapeRadialStick(raw_rx, raw_ry, dz_right, 1.0f);
-    in_stick_vec_t right_curved = IN_ShapeRadialStick(raw_rx, raw_ry, dz_right, curve);
+    if (gp.synth_stick_active) {
+        raw_lx = gp.synth_lx;
+        raw_ly = gp.synth_ly;
+        raw_rx = gp.synth_rx;
+        raw_ry = gp.synth_ry;
+    }
 
-    IN_Gamepad_UpdateStickDigital(raw_lx, raw_ly, gp.left_dir_state, left_dir_keys, true);
-    IN_Gamepad_UpdateStickDigital(raw_rx, raw_ry, gp.right_dir_state, right_dir_keys, false);
+    if (has_device) {
+        IN_Gamepad_UpdateStickDigital(raw_lx, raw_ly, gp.left_dir_state, left_dir_keys, true);
+        IN_Gamepad_UpdateStickDigital(raw_rx, raw_ry, gp.right_dir_state, right_dir_keys, false);
+    }
 
-    gp.sample.active = true;
-    gp.sample.move_forward = -left_stick.y;
-    gp.sample.move_side = left_stick.x;
-    gp.sample.look_yaw = right_curved.x;
-    gp.sample.look_pitch = right_curved.y;
-    gp.sample.wheel_x = right_linear.x;
-    gp.sample.wheel_y = right_linear.y;
-    gp.sample.wheel_active = (right_linear.magnitude > 0.0f);
-    gp.sample.invert_pitch = joy_invert_pitch && (joy_invert_pitch->integer != 0);
-    gp.sample.yaw_speed = joy_yawspeed ? Q_clipf(joy_yawspeed->value, 10.0f, 1000.0f) : 220.0f;
-    gp.sample.pitch_speed = joy_pitchspeed ? Q_clipf(joy_pitchspeed->value, 10.0f, 1000.0f) : 160.0f;
+    IN_Gamepad_BuildSampleFromAxes(raw_lx, raw_ly, raw_rx, raw_ry, dt_sec, has_device);
 }
 
 void IN_Gamepad_Init(void)
 {
-    if (!gp.registered) {
-        Cmd_AddCommand("joy_bind_defaults", IN_Gamepad_BindDefaults_f);
-        Cmd_AddCommand("joy_rumble_test", IN_Gamepad_RumbleTest_f);
-        gp.registered = true;
-    }
+    IN_Gyro_Init(&gp.gyro);
+    IN_Haptic_Reset(&gp.haptics);
+    Q_strlcpy(gp.battery_label, "Disconnected", sizeof(gp.battery_label));
 
-    in_gamepad = Cvar_Get("in_gamepad", "1", CVAR_ARCHIVE);
+    IN_Gamepad_RegisterCvarsAndCmds();
     in_gamepad->changed = in_gamepad_changed;
-
-    in_gamepadIndex = Cvar_Get("in_gamepadIndex", "0", CVAR_ARCHIVE);
     in_gamepadIndex->changed = in_gamepad_index_changed;
-
-    in_availableGamepads = Cvar_Get("in_availableGamepads", "", CVAR_ROM);
-
-    joy_deadzone_left = Cvar_Get("joy_deadzone_left", "0.15", CVAR_ARCHIVE);
-    joy_deadzone_right = Cvar_Get("joy_deadzone_right", "0.15", CVAR_ARCHIVE);
-    joy_trigger_threshold = Cvar_Get("joy_trigger_threshold", "0.25", CVAR_ARCHIVE);
-    joy_response_curve = Cvar_Get("joy_response_curve", "1.7", CVAR_ARCHIVE);
-    joy_yawspeed = Cvar_Get("joy_yawspeed", "220", CVAR_ARCHIVE);
-    joy_pitchspeed = Cvar_Get("joy_pitchspeed", "160", CVAR_ARCHIVE);
-    joy_invert_pitch = Cvar_Get("joy_invert_pitch", "0", CVAR_ARCHIVE);
-    joy_rumble = Cvar_Get("joy_rumble", "1", CVAR_ARCHIVE);
-    joy_default_binds = Cvar_Get("joy_default_binds", "1", CVAR_ARCHIVE);
 
     if (in_gamepad->integer) {
         IN_Gamepad_StartSubsystem();
@@ -585,36 +1545,146 @@ void IN_Gamepad_Shutdown(void)
 
 void IN_Gamepad_Frame(void)
 {
-    if (Com_IsHeadless() || !gp.sdl_subsystem_active)
-        return;
+    float dt_sec = 0.016f;
+    if (gp.last_frame_ms != 0) {
+        unsigned elapsed_ms = IN_BoundedElapsedMs(gp.last_frame_ms, com_eventTime, 100u);
+        dt_sec = (float)(elapsed_ms > 0 ? elapsed_ms : 1u) * 0.001f;
+    }
+    gp.last_frame_ms = com_eventTime;
 
-    // When SDL video is NOT active (e.g. win32wgl, x11, wayland), pump SDL
-    // event maintenance here and drain joystick/gamepad events cleanly without
-    // touching any native OS window queue.
-    if (!SDL_WasInit(SDL_INIT_VIDEO)) {
-        SDL_PumpEvents();
-        SDL_Event events[32];
-        int n = SDL_PeepEvents(events, q_countof(events), SDL_GETEVENT,
-                               SDL_EVENT_JOYSTICK_AXIS_MOTION,
-                               SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED);
-        for (int i = 0; i < n; i++) {
-            IN_Gamepad_HandleSDLEvent(&events[i]);
+    if (Com_IsHeadless()) {
+        // Never touch SDL joystick/gamepad hardware in headless sessions.
+        // Only step pure software/synthetic state when +set in_synthetic 1 is active.
+        cvar_t *synth = Cvar_FindVar("in_synthetic");
+        if (!synth || !synth->integer)
+            return;
+
+        float lx = gp.synth_stick_active ? gp.synth_lx : 0.0f;
+        float ly = gp.synth_stick_active ? gp.synth_ly : 0.0f;
+        float rx = gp.synth_stick_active ? gp.synth_rx : 0.0f;
+        float ry = gp.synth_stick_active ? gp.synth_ry : 0.0f;
+        IN_Gamepad_BuildSampleFromAxes(lx, ly, rx, ry, dt_sec, false);
+        in_haptic_params_t hp = IN_Gamepad_BuildHapticParams();
+        IN_Haptic_Step(&gp.haptics, dt_sec, IN_Gamepad_IsGyroAimingActive(), gp.gyro.last_active_dps, &hp);
+        return;
+    }
+
+    if (gp.sdl_subsystem_active) {
+        // When SDL video is NOT active (e.g. win32wgl, x11, wayland), pump SDL
+        // event maintenance here and drain joystick/gamepad events cleanly without
+        // touching any native OS window queue.
+        if (!SDL_WasInit(SDL_INIT_VIDEO)) {
+            SDL_PumpEvents();
+            SDL_Event events[64];
+            int n = SDL_PeepEvents(events, q_countof(events), SDL_GETEVENT,
+                                   SDL_EVENT_JOYSTICK_AXIS_MOTION,
+                                   SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED);
+            for (int i = 0; i < n; i++) {
+                IN_Gamepad_HandleSDLEvent(&events[i]);
+            }
+        }
+
+        if (gp.topology_dirty) {
+            IN_Gamepad_RefreshDevices();
         }
     }
 
-    if (gp.topology_dirty) {
-        IN_Gamepad_RefreshDevices();
-    }
-
     if (cls.active != ACT_ACTIVATED) {
-        if (gp.sample.active) {
+        if (gp.sample.active || gp.rumble_hardware_active) {
             IN_Gamepad_ResetState();
         }
         return;
     }
 
-    IN_Gamepad_PollActiveDevice();
+    IN_Gamepad_UpdateClassicHealthHaptics();
+    IN_Gamepad_PollActiveDevice(dt_sec);
+    IN_Gamepad_StepHapticsHardware(dt_sec);
+    IN_Gamepad_UpdateLightbar();
 }
+
+void IN_Gamepad_EnumDevices(void (*sink)(int index, const char *name, void *ctx), void *ctx)
+{
+    if (!sink || !gp.sdl_subsystem_active)
+        return;
+
+    int count = 0;
+    SDL_JoystickID *ids = SDL_GetJoysticks(&count);
+    if (!ids || count <= 0) {
+        SDL_free(ids);
+        return;
+    }
+
+    for (int i = 0; i < count; i++) {
+        const char *name = SDL_IsGamepad(ids[i])
+            ? SDL_GetGamepadNameForID(ids[i])
+            : SDL_GetJoystickNameForID(ids[i]);
+        sink(i, (name && name[0]) ? name : "Unknown Controller", ctx);
+    }
+
+    SDL_free(ids);
+}
+
+#else // !USE_SDL
+
+void IN_Gamepad_Init(void)
+{
+    IN_Gyro_Init(&gp.gyro);
+    IN_Haptic_Reset(&gp.haptics);
+    Q_strlcpy(gp.battery_label, "Unavailable", sizeof(gp.battery_label));
+    IN_Gamepad_RegisterCvarsAndCmds();
+}
+
+void IN_Gamepad_Shutdown(void) {}
+
+void IN_Gamepad_Frame(void)
+{
+    if (Com_IsHeadless())
+        return;
+
+    float dt_sec = 0.016f;
+    if (gp.last_frame_ms != 0) {
+        unsigned elapsed_ms = IN_BoundedElapsedMs(gp.last_frame_ms, com_eventTime, 100u);
+        dt_sec = (float)(elapsed_ms > 0 ? elapsed_ms : 1u) * 0.001f;
+    }
+    gp.last_frame_ms = com_eventTime;
+
+    if (cls.active != ACT_ACTIVATED) {
+        IN_Gamepad_ResetState();
+        return;
+    }
+
+    IN_Gamepad_UpdateClassicHealthHaptics();
+    float lx = gp.synth_stick_active ? gp.synth_lx : 0.0f;
+    float ly = gp.synth_stick_active ? gp.synth_ly : 0.0f;
+    float rx = gp.synth_stick_active ? gp.synth_rx : 0.0f;
+    float ry = gp.synth_stick_active ? gp.synth_ry : 0.0f;
+    IN_Gamepad_BuildSampleFromAxes(lx, ly, rx, ry, dt_sec, false);
+    in_haptic_params_t hp = IN_Gamepad_BuildHapticParams();
+    IN_Haptic_Step(&gp.haptics, dt_sec, IN_Gamepad_IsGyroAimingActive(), gp.gyro.last_active_dps, &hp);
+}
+
+void IN_Gamepad_ResetState(void)
+{
+    IN_AdaptiveStick_Reset(&gp.look_stick_state);
+    IN_FlickStick_Reset(&gp.flick_state);
+    IN_SmoothTurn_Reset(&gp.smooth_yaw);
+    IN_SmoothTurn_Reset(&gp.smooth_pitch);
+    IN_Haptic_Reset(&gp.haptics);
+    gp.gyro_hold_down = false;
+    gp.gyro_ratchet_down = false;
+    gp.pending_gyro_yaw_deg = 0.0f;
+    gp.pending_gyro_pitch_deg = 0.0f;
+    memset(&gp.sample, 0, sizeof(gp.sample));
+    Key_ClearGamepadStates();
+}
+
+void IN_Gamepad_EnumDevices(void (*sink)(int index, const char *name, void *ctx), void *ctx)
+{
+    (void)sink;
+    (void)ctx;
+}
+
+#endif // USE_SDL
 
 void IN_Gamepad_Sample(in_gamepad_sample_t *out)
 {
@@ -623,87 +1693,104 @@ void IN_Gamepad_Sample(in_gamepad_sample_t *out)
     *out = gp.sample;
 }
 
-void IN_Gamepad_Rumble(float low_freq, float high_freq, unsigned duration_ms)
+void IN_Gamepad_ConsumeDirectLook(float *out_yaw_deg, float *out_pitch_deg)
 {
-    if (Com_IsHeadless() || !gp.sdl_subsystem_active || !joy_rumble || !joy_rumble->integer)
+    if (out_yaw_deg)
+        *out_yaw_deg = gp.sample.direct_yaw_deg;
+    if (out_pitch_deg)
+        *out_pitch_deg = gp.sample.direct_pitch_deg;
+    gp.sample.direct_yaw_deg = 0.0f;
+    gp.sample.direct_pitch_deg = 0.0f;
+}
+
+unsigned IN_Gamepad_GetTopologyGeneration(void)
+{
+    return gp.topology_generation;
+}
+
+const char *IN_Gamepad_GetPromptFamily(void)
+{
+    return gp.prompt_family;
+}
+
+void IN_Gamepad_GetTelemetry(in_gamepad_telemetry_t *out)
+{
+    if (!out)
         return;
+    memset(out, 0, sizeof(*out));
 
-    if (cls.active != ACT_ACTIVATED)
-        return;
-
-    low_freq = Q_clipf(IN_FiniteOr(low_freq, 0.0f), 0.0f, 1.0f);
-    high_freq = Q_clipf(IN_FiniteOr(high_freq, 0.0f), 0.0f, 1.0f);
-    if (duration_ms > 2000u)
-        duration_ms = 2000u;
-
-    Uint16 low_u16 = (Uint16)(low_freq * 65535.0f + 0.5f);
-    Uint16 high_u16 = (Uint16)(high_freq * 65535.0f + 0.5f);
-
-    if (gp.gamepad) {
-        SDL_RumbleGamepad(gp.gamepad, low_u16, high_u16, (Uint32)duration_ms);
-    } else if (gp.joystick) {
-        SDL_RumbleJoystick(gp.joystick, low_u16, high_u16, (Uint32)duration_ms);
-    }
+#if USE_SDL
+    out->connected = (gp.gamepad != NULL || gp.joystick != NULL);
+#else
+    out->connected = false;
+#endif
+    out->connected_count = gp.connected_count;
+    out->active_index = gp.active_index;
+    Q_strlcpy(out->active_name, gp.active_name[0] ? gp.active_name : "No Controller", sizeof(out->active_name));
+    Q_strlcpy(out->prompt_family, gp.prompt_family[0] ? gp.prompt_family : "xbox", sizeof(out->prompt_family));
+    Q_strlcpy(out->battery_label, gp.battery_label[0] ? gp.battery_label : "Unknown", sizeof(out->battery_label));
+    out->has_gyro = gp.has_gyro;
+    out->has_accel = gp.has_accel;
+    out->has_trigger_rumble = gp.has_trigger_rumble;
+    out->has_led = gp.has_led;
+    out->gyro_active = IN_Gamepad_IsGyroAimingActive();
+    out->gyro_calibrating = gp.gyro.calibrating;
+    out->gyro_calibrated = gp.gyro.bias_valid;
+    out->gyro_cal_progress = IN_Gyro_GetCalibrationProgress(&gp.gyro);
+    out->gyro_stability_dps = gp.gyro.stability_dps;
+    out->gyro_yaw_dps = gp.gyro.last_yaw_dps;
+    out->gyro_pitch_dps = gp.gyro.last_pitch_dps;
+    out->left_x = gp.raw_lx;
+    out->left_y = gp.raw_ly;
+    out->right_x = gp.raw_rx;
+    out->right_y = gp.raw_ry;
+    out->rumble_low = gp.haptics.last_output.low_motor;
+    out->rumble_high = gp.haptics.last_output.high_motor;
+    out->rumble_lt = gp.haptics.last_output.left_trigger;
+    out->rumble_rt = gp.haptics.last_output.right_trigger;
+    out->rumble_dampen = gp.haptics.last_output.gyro_dampen_factor;
 }
 
 void IN_Gamepad_PrintStatus(void)
 {
-    Com_Printf("  gamepad enabled=%d sdl_active=%d connected=%d active=%s (%s)\n",
+    in_stick_layout_t layout = joy_layout ? (in_stick_layout_t)Q_clip(joy_layout->integer, 0, 3) : IN_STICK_LAYOUT_MODERN;
+    in_gyro_mode_t gmode = joy_gyro_mode ? (in_gyro_mode_t)Q_clip(joy_gyro_mode->integer, 0, 4) : IN_GYRO_MODE_OFF;
+
+    Com_Printf("  gamepad enabled=%d sdl_active=%d connected=%d active=%s family=%s battery=%s layout=%s\n",
                in_gamepad ? in_gamepad->integer : 0,
                gp.sdl_subsystem_active ? 1 : 0,
                gp.connected_count,
                gp.active_name[0] ? gp.active_name : "none",
-               gp.gamepad ? "standard" : (gp.joystick ? "raw" : "none"));
+               gp.prompt_family[0] ? gp.prompt_family : "none",
+               gp.battery_label,
+               IN_StickLayout_Name(layout));
+    Com_Printf("  gamepad gyro mode=%s space=%s rws=%.2f has_gyro=%d has_accel=%d active=%d cal=%s stab=%.2f dps\n",
+               IN_GyroMode_Name(gmode),
+               (joy_gyro_space && joy_gyro_space->integer) ? "local" : "player",
+               joy_gyro_sens ? joy_gyro_sens->value : 2.0f,
+               gp.has_gyro ? 1 : 0,
+               gp.has_accel ? 1 : 0,
+               IN_Gamepad_IsGyroAimingActive() ? 1 : 0,
+               gp.gyro.calibrating ? "calibrating" : (gp.gyro.bias_valid ? "calibrated" : "auto"),
+               gp.gyro.stability_dps);
+    Com_Printf("  gamepad haptics enabled=%d scale=%.2f triggers=%d audio_fb=%d gyro_dampen=%.2f out=(lo=%.2f hi=%.2f lt=%.2f rt=%.2f)\n",
+               joy_rumble ? joy_rumble->integer : 0,
+               joy_rumble_scale ? joy_rumble_scale->value : 1.0f,
+               joy_trigger_rumble ? joy_trigger_rumble->integer : 0,
+               joy_rumble_audio ? joy_rumble_audio->integer : 0,
+               joy_rumble_gyro_dampen ? joy_rumble_gyro_dampen->value : 0.25f,
+               gp.haptics.last_output.low_motor,
+               gp.haptics.last_output.high_motor,
+               gp.haptics.last_output.left_trigger,
+               gp.haptics.last_output.right_trigger);
     if (gp.sample.active) {
-        Com_Printf("  gamepad axes move=(%.2f, %.2f) look=(%.2f, %.2f) dz=(%.2f, %.2f) curve=%.2f\n",
+        Com_Printf("  gamepad axes move=(%.2f, %.2f) look=(%.2f, %.2f) direct=(%.2f, %.2f) dz=(%.2f, %.2f) outer=%.2f boost=%.2fx\n",
                    gp.sample.move_forward, gp.sample.move_side,
                    gp.sample.look_yaw, gp.sample.look_pitch,
+                   gp.sample.direct_yaw_deg, gp.sample.direct_pitch_deg,
                    joy_deadzone_left ? joy_deadzone_left->value : 0.15f,
                    joy_deadzone_right ? joy_deadzone_right->value : 0.15f,
-                   joy_response_curve ? joy_response_curve->value : 1.7f);
+                   joy_outer_deadzone ? joy_outer_deadzone->value : 0.05f,
+                   joy_outer_boost ? joy_outer_boost->value : 1.6f);
     }
 }
-
-#else // !USE_SDL
-
-void IN_Gamepad_Init(void)
-{
-    in_gamepad = Cvar_Get("in_gamepad", "0", CVAR_ARCHIVE);
-    in_gamepadIndex = Cvar_Get("in_gamepadIndex", "0", CVAR_ARCHIVE);
-    in_availableGamepads = Cvar_Get("in_availableGamepads", "", CVAR_ROM);
-    joy_deadzone_left = Cvar_Get("joy_deadzone_left", "0.15", CVAR_ARCHIVE);
-    joy_deadzone_right = Cvar_Get("joy_deadzone_right", "0.15", CVAR_ARCHIVE);
-    joy_trigger_threshold = Cvar_Get("joy_trigger_threshold", "0.25", CVAR_ARCHIVE);
-    joy_response_curve = Cvar_Get("joy_response_curve", "1.7", CVAR_ARCHIVE);
-    joy_yawspeed = Cvar_Get("joy_yawspeed", "220", CVAR_ARCHIVE);
-    joy_pitchspeed = Cvar_Get("joy_pitchspeed", "160", CVAR_ARCHIVE);
-    joy_invert_pitch = Cvar_Get("joy_invert_pitch", "0", CVAR_ARCHIVE);
-    joy_rumble = Cvar_Get("joy_rumble", "1", CVAR_ARCHIVE);
-    joy_default_binds = Cvar_Get("joy_default_binds", "1", CVAR_ARCHIVE);
-    Cmd_AddCommand("joy_bind_defaults", IN_Gamepad_BindDefaults_f);
-    Cmd_AddCommand("joy_rumble_test", IN_Gamepad_RumbleTest_f);
-}
-
-void IN_Gamepad_Shutdown(void) {}
-void IN_Gamepad_Frame(void) {}
-void IN_Gamepad_ResetState(void) { Key_ClearGamepadStates(); }
-
-void IN_Gamepad_Sample(in_gamepad_sample_t *out)
-{
-    if (out)
-        memset(out, 0, sizeof(*out));
-}
-
-void IN_Gamepad_Rumble(float low_freq, float high_freq, unsigned duration_ms)
-{
-    (void)low_freq;
-    (void)high_freq;
-    (void)duration_ms;
-}
-
-void IN_Gamepad_PrintStatus(void)
-{
-    Com_Printf("  gamepad unavailable (built without SDL3)\n");
-}
-
-#endif // USE_SDL

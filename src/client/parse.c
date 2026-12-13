@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_parse.c  -- parse a message received from the server
 
 #include "client.h"
+#include "client/gamepad.h"
 #include "common/online.h"
 #include "q2proto/q2proto.h"
 #include "shared/m_flash.h"
@@ -1354,6 +1355,9 @@ static void CL_ParseDamage(const q2proto_svc_damage_t *damage)
         VectorNormalize(color);
 
         SCR_AddToDamageDisplay(damage->damage[i].damage, color, damage->damage[i].direction);
+
+        float right_dot = DotProduct(damage->damage[i].direction, cl.v_right);
+        IN_Gamepad_HapticDamage((float)damage->damage[i].damage, right_dot);
     }
 }
 

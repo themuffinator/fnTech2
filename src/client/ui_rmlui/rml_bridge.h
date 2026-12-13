@@ -50,6 +50,35 @@ typedef struct {
 } rml_bridge_hud_t;
 
 typedef struct {
+    bool        connected;
+    int         connected_count;
+    int         active_index;
+    char        active_name[128];
+    char        prompt_family[24];
+    char        battery_label[32];
+    bool        has_gyro;
+    bool        has_accel;
+    bool        has_trigger_rumble;
+    bool        has_led;
+    bool        gyro_active;
+    bool        gyro_calibrating;
+    bool        gyro_calibrated;
+    float       gyro_cal_progress;
+    float       gyro_stability_dps;
+    float       gyro_yaw_dps;
+    float       gyro_pitch_dps;
+    float       left_x;
+    float       left_y;
+    float       right_x;
+    float       right_y;
+    float       rumble_low;
+    float       rumble_high;
+    float       rumble_lt;
+    float       rumble_rt;
+    float       rumble_dampen;
+} rml_bridge_gamepad_telemetry_t;
+
+typedef struct {
     double      (*get_time_sec)(void);
     void        (*log)(int level, const char *msg);
     const char  *(*get_cvar)(const char *name, char *buf, size_t buf_size);
@@ -89,6 +118,8 @@ typedef struct {
     void        (*enum_player_skins)(const char *model, void (*sink)(const char *skin, void *ctx), void *ctx);
     void        (*enum_audio_devices)(void (*sink)(const char *device_name, void *ctx), void *ctx);
     bool        (*get_now_playing)(char *out_buf, size_t buf_size, bool *out_paused);
+    void        (*enum_gamepads)(void (*sink)(int index, const char *name, void *ctx), void *ctx);
+    bool        (*get_gamepad_telemetry)(rml_bridge_gamepad_telemetry_t *out);
     void        (*request_server_refresh)(void);
 } rml_bridge_host_t;
 

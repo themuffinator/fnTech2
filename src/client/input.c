@@ -54,6 +54,8 @@ static cvar_t    *cl_sidespeed;
 static cvar_t    *cl_yawspeed;
 static cvar_t    *cl_pitchspeed;
 static cvar_t    *cl_run;
+static cvar_t    *cl_crouch_toggle;
+static cvar_t    *cl_sprint_toggle;
 static cvar_t    *cl_anglespeedkey;
 
 static cvar_t    *freelook;
@@ -62,7 +64,9 @@ static cvar_t    *lookstrafe;
 static cvar_t    *sensitivity;
 
 static cvar_t    *m_pitch;
+static cvar_t    *m_invert_y;
 static cvar_t    *m_yaw;
+static bool       m_invert_syncing;
 static cvar_t    *m_forward;
 static cvar_t    *m_side;
 
@@ -405,6 +409,8 @@ static kbutton_t *const in_all_buttons[] = {
 
 static int          in_impulse;
 static int          q1_pending_impulse;
+static bool         in_crouch_toggled;
+static bool         in_sprint_toggled;
 
 static bool CL_ValidateInputCommandSource(int *out_key, bool *out_console_manual)
 {
@@ -525,6 +531,8 @@ void CL_ClearKeyCommandInputState(void)
         memset(in_all_buttons[i], 0, sizeof(*in_all_buttons[i]));
     }
     in_impulse = 0;
+    in_crouch_toggled = false;
+    in_sprint_toggled = false;
 
     if (CL_Wheel_IsOpen()) {
         CL_Wheel_Close(false);
@@ -599,6 +607,11 @@ static void IN_UpUp(void)
 }
 static void IN_DownDown(void)
 {
+    if (cl_crouch_toggle && cl_crouch_toggle->integer) {
+        if (!(in_down.state & 1)) {
+            in_crouch_toggled = !in_crouch_toggled;
+        }
+    }
     KeyDown(&in_down);
     CL_CheckInstantPacket();
 }
@@ -606,6 +619,28 @@ static void IN_DownUp(void)
 {
     KeyUp(&in_down);
     CL_CheckInstantPacket();
+}
+static void IN_ToggleCrouch_f(void)
+{
+    in_crouch_toggled = !in_crouch_toggled;
+    CL_CheckInstantPacket();
+}
+static void IN_ToggleSprint_f(void)
+{
+    in_sprint_toggled = !in_sprint_toggled;
+}
+static void IN_Turn180_f(void)
+{
+    IN_Gamepad_QueueSmoothYaw(180.0f, 0.0f);
+}
+static void IN_GyroHoldDown(void) { IN_Gamepad_SetGyroHold(true); }
+static void IN_GyroHoldUp(void) { IN_Gamepad_SetGyroHold(false); }
+static void IN_GyroOffDown(void) { IN_Gamepad_SetGyroRatchet(true); }
+static void IN_GyroOffUp(void) { IN_Gamepad_SetGyroRatchet(false); }
+static void IN_GyroResetHorizon_f(void)
+{
+    float pitch = IN_FiniteOr(cl.viewangles[PITCH] + cl.frame.ps.pmove.delta_angles[PITCH], 0.0f);
+    IN_Gamepad_QueueHorizonReset(pitch);
 }
 static void IN_LeftDown(void) { KeyDown(&in_left); }
 static void IN_LeftUp(void) { KeyUp(&in_left); }
@@ -623,7 +658,15 @@ static void IN_MoveleftDown(void) { KeyDown(&in_moveleft); }
 static void IN_MoveleftUp(void) { KeyUp(&in_moveleft); }
 static void IN_MoverightDown(void) { KeyDown(&in_moveright); }
 static void IN_MoverightUp(void) { KeyUp(&in_moveright); }
-static void IN_SpeedDown(void) { KeyDown(&in_speed); }
+static void IN_SpeedDown(void)
+{
+    if (cl_sprint_toggle && cl_sprint_toggle->integer) {
+        if (!(in_speed.state & 1)) {
+            in_sprint_toggled = !in_sprint_toggled;
+        }
+    }
+    KeyDown(&in_speed);
+}
 static void IN_SpeedUp(void) { KeyUp(&in_speed); }
 static void IN_StrafeDown(void) { KeyDown(&in_strafe); }
 static void IN_StrafeUp(void) { KeyUp(&in_strafe); }
@@ -922,7 +965,9 @@ static void CL_GamepadMove(vec2_t move)
         }
     }
 
-    float scale = (!blendo && ((in_speed.state & 1) ^ cl_run->integer)) ? 2.0f : 1.0f;
+    bool speed_held = ((in_speed.state & 1) != 0) ||
+                      (cl_sprint_toggle && cl_sprint_toggle->integer && in_sprint_toggled);
+    float scale = (!blendo && (speed_held ^ (cl_run->integer != 0))) ? 2.0f : 1.0f;
     move[0] = IN_FiniteOr(move[0] + pad.move_forward * forwardspeed * scale, move[0]);
     move[1] = IN_FiniteOr(move[1] + pad.move_side * sidespeed * scale, move[1]);
 }
@@ -931,7 +976,12 @@ static void CL_GamepadLook(int msec)
 {
     in_gamepad_sample_t pad;
     IN_Gamepad_Sample(&pad);
-    if (!pad.active)
+
+    float direct_yaw = 0.0f;
+    float direct_pitch = 0.0f;
+    IN_Gamepad_ConsumeDirectLook(&direct_yaw, &direct_pitch);
+
+    if (!pad.active && direct_yaw == 0.0f && direct_pitch == 0.0f)
         return;
 
     if (cls.key_dest & (KEY_MENU | KEY_CONSOLE))
@@ -945,11 +995,8 @@ static void CL_GamepadLook(int msec)
     }
 
     float dt = (msec > 0 ? (float)msec : 0.0f) * 0.001f;
-    if (dt <= 0.0f)
-        return;
-
-    float yaw_delta = pad.look_yaw * pad.yaw_speed * dt;
-    float pitch_delta = pad.look_pitch * pad.pitch_speed * dt;
+    float yaw_delta = (dt > 0.0f) ? (pad.look_yaw * pad.yaw_speed * dt) : 0.0f;
+    float pitch_delta = (dt > 0.0f) ? (pad.look_pitch * pad.pitch_speed * dt) : 0.0f;
     if (pad.invert_pitch)
         pitch_delta = -pitch_delta;
 
@@ -957,6 +1004,10 @@ static void CL_GamepadLook(int msec)
         yaw_delta *= cl.fov_x * autosens_x;
         pitch_delta *= cl.fov_y * autosens_y;
     }
+
+    // Direct degree deltas (gravity-aligned RWS gyro, Flick Stick, smooth 180, horizon reset)
+    yaw_delta += direct_yaw;
+    pitch_delta += direct_pitch;
 
     cl.viewangles[YAW] = IN_FiniteOr(cl.viewangles[YAW] - yaw_delta, cl.viewangles[YAW]);
     cl.viewangles[PITCH] = IN_FiniteOr(cl.viewangles[PITCH] + pitch_delta, cl.viewangles[PITCH]);
@@ -1027,7 +1078,9 @@ static void CL_BaseMove(vec2_t move)
     }
 
     // adjust for speed key / running (disabled on Blendo Games profiles)
-    if (!blendo && ((in_speed.state & 1) ^ cl_run->integer)) {
+    bool speed_held = ((in_speed.state & 1) != 0) ||
+                      (cl_sprint_toggle && cl_sprint_toggle->integer && in_sprint_toggled);
+    if (!blendo && (speed_held ^ (cl_run->integer != 0))) {
         Vector2Scale(move, 2, move);
     }
 
@@ -1107,7 +1160,7 @@ void CL_UpdateCmd(int msec)
     CL_BaseMove(cl.localmove);
     if (in_up.state & 3)
         cl.cmd.buttons |= BUTTON_JUMP;
-    if (in_down.state & 3)
+    if ((in_down.state & 3) || in_crouch_toggled)
         cl.cmd.buttons |= BUTTON_CROUCH;
 
     // allow mice to add to the move
@@ -1125,6 +1178,28 @@ void CL_UpdateCmd(int msec)
     cl.cmd.angles[0] = IN_FiniteAngleForShort(cl.viewangles[0]);
     cl.cmd.angles[1] = IN_FiniteAngleForShort(cl.viewangles[1]);
     cl.cmd.angles[2] = IN_FiniteAngleForShort(cl.viewangles[2]);
+}
+
+static void m_pitch_changed(cvar_t *self)
+{
+    if (m_invert_syncing || !m_invert_y)
+        return;
+    m_invert_syncing = true;
+    Cvar_SetByVar(m_invert_y, self->value < 0.0f ? "1" : "0", FROM_CODE);
+    m_invert_syncing = false;
+}
+
+static void m_invert_y_changed(cvar_t *self)
+{
+    if (m_invert_syncing || !m_pitch)
+        return;
+    float mag = fabsf(IN_FiniteOr(m_pitch->value, 0.022f));
+    if (mag < 0.0001f)
+        mag = 0.022f;
+    float target = self->integer ? -mag : mag;
+    m_invert_syncing = true;
+    Cvar_SetByVar(m_pitch, va("%g", target), FROM_CODE);
+    m_invert_syncing = false;
 }
 
 static void m_autosens_changed(cvar_t *self)
@@ -1210,7 +1285,7 @@ static void IN_Synthesize_f(void)
     }
 
     if (Cmd_Argc() < 2) {
-        Com_Printf("Usage: in_synthesize <key|char|mouse|abs|enter|leave|reset|reset_mouse> ...\n");
+        Com_Printf("Usage: in_synthesize <key|char|mouse|abs|enter|leave|reset|reset_mouse|gamepad|gyro|haptic> ...\n");
         return;
     }
 
@@ -1299,6 +1374,51 @@ static void IN_Synthesize_f(void)
         return;
     }
 
+    if (!Q_stricmp(sub, "gamepad")) {
+        if (Cmd_Argc() >= 3 && !Q_stricmp(Cmd_Argv(2), "clear")) {
+            IN_Gamepad_ClearSynthetic();
+            return;
+        }
+        if (Cmd_Argc() < 6) {
+            Com_Printf("Usage: in_synthesize gamepad <lx> <ly> <rx> <ry> | clear\n");
+            return;
+        }
+        float lx = (float)atof(Cmd_Argv(2));
+        float ly = (float)atof(Cmd_Argv(3));
+        float rx = (float)atof(Cmd_Argv(4));
+        float ry = (float)atof(Cmd_Argv(5));
+        IN_Gamepad_InjectSyntheticStick(lx, ly, rx, ry);
+        return;
+    }
+
+    if (!Q_stricmp(sub, "gyro")) {
+        if (Cmd_Argc() < 9) {
+            Com_Printf("Usage: in_synthesize gyro <gx> <gy> <gz> <ax> <ay> <az> <dt_ms>\n");
+            return;
+        }
+        float gyro[3] = { (float)atof(Cmd_Argv(2)), (float)atof(Cmd_Argv(3)), (float)atof(Cmd_Argv(4)) };
+        float accel[3] = { (float)atof(Cmd_Argv(5)), (float)atof(Cmd_Argv(6)), (float)atof(Cmd_Argv(7)) };
+        float dt_sec = Q_clipf((float)atof(Cmd_Argv(8)) * 0.001f, 0.001f, 0.1f);
+        IN_Gamepad_InjectSyntheticGyro(gyro, accel, dt_sec);
+        return;
+    }
+
+    if (!Q_stricmp(sub, "haptic")) {
+        const char *kind = Cmd_Argc() >= 3 ? Cmd_Argv(2) : "muzzle";
+        if (!Q_stricmp(kind, "muzzle")) {
+            IN_Gamepad_HapticMuzzleFlash(MZ_RAILGUN, false);
+        } else if (!Q_stricmp(kind, "explosion")) {
+            IN_Gamepad_HapticExplosion(120.0f, 640.0f, 1.0f);
+        } else if (!Q_stricmp(kind, "damage")) {
+            IN_Gamepad_HapticDamage(30.0f, -0.8f);
+        } else if (!Q_stricmp(kind, "landing")) {
+            IN_Gamepad_HapticLanding(0.75f);
+        } else {
+            IN_Gamepad_HapticAudioEnvelope(0.8f, 0.5f, 1.0f, 150);
+        }
+        return;
+    }
+
     Com_Printf("in_synthesize: unknown action \"%s\"\n", sub);
 }
 
@@ -1353,6 +1473,14 @@ static const cmdreg_t c_input[] = {
     { "-wheel2", IN_Wheel2Up },
     { "cl_weapnext", IN_WeapNext },
     { "cl_weapprev", IN_WeapPrev },
+    { "togglecrouch", IN_ToggleCrouch_f },
+    { "togglesprint", IN_ToggleSprint_f },
+    { "turn180", IN_Turn180_f },
+    { "+gyro", IN_GyroHoldDown },
+    { "-gyro", IN_GyroHoldUp },
+    { "+gyro_off", IN_GyroOffDown },
+    { "-gyro_off", IN_GyroOffUp },
+    { "joy_gyro_reset_horizon", IN_GyroResetHorizon_f },
     { NULL }
 };
 
@@ -1388,6 +1516,8 @@ void CL_RegisterInput(void)
     cl_pitchspeed = Cvar_Get("cl_pitchspeed", "150", CVAR_CHEAT);
     cl_anglespeedkey = Cvar_Get("cl_anglespeedkey", "1.5", CVAR_CHEAT);
     cl_run = Cvar_Get("cl_run", "1", CVAR_ARCHIVE);
+    cl_crouch_toggle = Cvar_Get("cl_crouch_toggle", "0", CVAR_ARCHIVE);
+    cl_sprint_toggle = Cvar_Get("cl_sprint_toggle", "0", CVAR_ARCHIVE);
 
     freelook = Cvar_Get("freelook", "1", CVAR_ARCHIVE);
     lookspring = Cvar_Get("lookspring", "0", CVAR_ARCHIVE);
@@ -1395,6 +1525,10 @@ void CL_RegisterInput(void)
     sensitivity = Cvar_Get("sensitivity", "3", CVAR_ARCHIVE);
 
     m_pitch = Cvar_Get("m_pitch", "0.022", CVAR_ARCHIVE);
+    m_invert_y = Cvar_Get("m_invert_y", m_pitch->value < 0.0f ? "1" : "0", CVAR_ARCHIVE);
+    m_pitch->changed = m_pitch_changed;
+    m_invert_y->changed = m_invert_y_changed;
+    m_pitch_changed(m_pitch);
     m_yaw = Cvar_Get("m_yaw", "0.022", CVAR_ARCHIVE);
     m_forward = Cvar_Get("m_forward", "1", 0);
     m_side = Cvar_Get("m_side", "1", 0);
@@ -1449,7 +1583,7 @@ void CL_FinalizeCmd(void)
         cl.cmd.buttons |= BUTTON_HOLSTER;
     if (in_up.state & 3)
         cl.cmd.buttons |= BUTTON_JUMP;
-    if (in_down.state & 3)
+    if ((in_down.state & 3) || in_crouch_toggled)
         cl.cmd.buttons |= BUTTON_CROUCH;
 
     if (cls.key_dest == KEY_GAME && Key_AnyKeyDown()) {
@@ -1531,7 +1665,7 @@ void CL_Q1_SampleInput(vec3_t out_viewangles, float *out_forward, float *out_sid
 
     float up = 0.0f;
     if (in_up.state & 1)   up += cl_upspeed ? cl_upspeed->value : 200.0f;
-    if (in_down.state & 1) up -= cl_upspeed ? cl_upspeed->value : 200.0f;
+    if ((in_down.state & 1) || in_crouch_toggled) up -= cl_upspeed ? cl_upspeed->value : 200.0f;
     if (out_up) *out_up = up;
 
     int btns = 0;

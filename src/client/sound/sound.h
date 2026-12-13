@@ -49,6 +49,9 @@ typedef struct {
     sfxcache_t  *cache;
     unsigned    registration_sequence;
     int         error;
+    float       haptic_low;
+    float       haptic_high;
+    unsigned    haptic_duration_ms;
 } sfx_t;
 
 #define PS_FIRST(list)      LIST_FIRST(playsound_t, list, entry)

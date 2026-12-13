@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "ui.h"
 #include "server/server.h"
 #include "common/files.h"
+#include "client/gamepad.h"
 #include "../sound/qal_hotplug.h"
 
 /*
@@ -967,6 +968,41 @@ static void AudioDevice_Free(menuSpinControl_t *s)
     Z_Free(s->generic.status);
     AudioDevice_ClearItems(s);
     Z_Free(s);
+}
+
+static void GamepadDevice_EnumSink(int index, const char *name, void *user)
+{
+    audio_device_enum_t *ctx = (audio_device_enum_t *)user;
+    if (!ctx)
+        return;
+
+    char label[48];
+    char val[16];
+    const char *src = (name && name[0]) ? name : "Controller";
+    Q_snprintf(label, sizeof(label), "%d: %.24s", index + 1, src);
+    Q_snprintf(val, sizeof(val), "%d", index);
+    AudioDevice_AddEntry(ctx, label, val);
+}
+
+static void GamepadDevice_Push(menuSpinControl_t *s)
+{
+    AudioDevice_ClearItems(s);
+
+    audio_device_enum_t ctx = { 0 };
+    IN_Gamepad_EnumDevices(GamepadDevice_EnumSink, &ctx);
+    if (ctx.count == 0) {
+        AudioDevice_AddEntry(&ctx, "No Controller Detected", "0");
+    }
+
+    int cur = s->cvar ? s->cvar->integer : 0;
+    if (cur < 0 || cur >= ctx.count)
+        cur = 0;
+
+    s->itemnames = ctx.names;
+    s->itemvalues = ctx.values;
+    s->numItems = ctx.count;
+    s->curvalue = cur;
+    s->generic.change = AudioDevice_Change;
 }
 
 /*
@@ -2206,6 +2242,7 @@ void Menu_Init(menuFrameWork_t *menu)
         case MTYPE_STRINGS:
         case MTYPE_TOGGLE:
         case MTYPE_AUDIO_DEVICE:
+        case MTYPE_GAMEPAD_DEVICE:
             SpinControl_Init(item);
             break;
         case MTYPE_EPISODE:
@@ -2708,6 +2745,7 @@ void Menu_Draw(menuFrameWork_t *menu)
         case MTYPE_EPISODE:
         case MTYPE_UNIT:
         case MTYPE_AUDIO_DEVICE:
+        case MTYPE_GAMEPAD_DEVICE:
             SpinControl_Draw(item);
             break;
         case MTYPE_ACTION:
@@ -2778,6 +2816,7 @@ menuSound_t Menu_SelectItem(menuFrameWork_t *s)
     case MTYPE_EPISODE:
     case MTYPE_UNIT:
     case MTYPE_AUDIO_DEVICE:
+    case MTYPE_GAMEPAD_DEVICE:
         return SpinControl_DoEnter((menuSpinControl_t *)item);
     case MTYPE_KEYBIND:
         return Keybind_DoEnter((menuKeybind_t *)item);
@@ -2814,6 +2853,7 @@ menuSound_t Menu_SlideItem(menuFrameWork_t *s, int dir)
     case MTYPE_EPISODE:
     case MTYPE_UNIT:
     case MTYPE_AUDIO_DEVICE:
+    case MTYPE_GAMEPAD_DEVICE:
         return SpinControl_DoSlide((menuSpinControl_t *)item, dir);
     default:
         return QMS_NOTHANDLED;
@@ -3036,6 +3076,9 @@ bool Menu_Push(menuFrameWork_t *menu)
         case MTYPE_AUDIO_DEVICE:
             AudioDevice_Push(item);
             break;
+        case MTYPE_GAMEPAD_DEVICE:
+            GamepadDevice_Push(item);
+            break;
         default:
             break;
         }
@@ -3086,6 +3129,7 @@ void Menu_Pop(menuFrameWork_t *menu)
             Unit_Pop(item);
             break;
         case MTYPE_AUDIO_DEVICE:
+        case MTYPE_GAMEPAD_DEVICE:
             AudioDevice_Pop(item);
             break;
         default:
@@ -3119,6 +3163,7 @@ void Menu_Free(menuFrameWork_t *menu)
             Pairs_Free(item);
             break;
         case MTYPE_AUDIO_DEVICE:
+        case MTYPE_GAMEPAD_DEVICE:
             AudioDevice_Free(item);
             break;
         case MTYPE_SPINCONTROL:

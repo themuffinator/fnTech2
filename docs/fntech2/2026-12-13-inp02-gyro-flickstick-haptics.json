@@ -1,0 +1,73 @@
+{
+  "record": "2026-12-13-inp02-gyro-flickstick-haptics",
+  "date": "2026-12-13",
+  "title": "INP-02 Implementation and Input Enhancements Verification Record",
+  "task_id": "INP-02",
+  "status": "partial",
+  "evidence_level": "live_windows_synthetic_plus_unit_tests",
+  "profiles_tested": [
+    "q2re",
+    "q2"
+  ],
+  "builds_verified": [
+    {
+      "dir": "meson/build/win64-dev",
+      "arch": "x86_64",
+      "platform": "windows",
+      "compiler": "MSVC 19.50.35724 x64",
+      "meson_tests_passed": 19,
+      "meson_tests_failed": 0
+    },
+    {
+      "dir": "meson/build/win32-dev",
+      "arch": "x86",
+      "platform": "windows",
+      "compiler": "MSVC 19.44.35222 x86",
+      "meson_tests_passed": 19,
+      "meson_tests_failed": 0
+    }
+  ],
+  "live_probes": [
+    {
+      "profile": "q2re",
+      "binary": "meson/build/win64-dev/fntech2.exe",
+      "renderers": [
+        "opengl",
+        "vulkan"
+      ],
+      "ui_backends": [
+        "modern",
+        "classic"
+      ],
+      "checks": [
+        "m_invert_y_pitch_sign_sync",
+        "cl_crouch_toggle_button_crouch",
+        "gravity_aligned_gyro_45deg_tilt_exact_5_73deg",
+        "flick_stick_right_exact_90deg",
+        "smooth_turn180_exact_180deg",
+        "combat_haptics_gyro_active_dampening",
+        "modern_controls_tab4_live_telemetry_screenshot",
+        "classic_gamepad_and_gyro_menus_screenshots"
+      ],
+      "exit_code": 0
+    },
+    {
+      "profile": "q2",
+      "binary": "meson/build/win32-dev/fntech2.exe",
+      "renderer": "opengl",
+      "ui_backend": "classic",
+      "retail_module": "gamex86.dll",
+      "checks": [
+        "m_invert_y_pitch_sign_sync",
+        "cl_crouch_toggle_button_crouch",
+        "joy_preset_southpaw_legacy_flickstick",
+        "joy_gyro_calibrate_active",
+        "classic_gamepad_and_gyro_menus"
+      ],
+      "exit_code": 0
+    }
+  ],
+  "remaining_for_closure": [
+    "Physical DualSense, Switch Pro, Steam Deck, and Xbox controller hardware verification across q2, q2re, and q1 (Windows and Linux)"
+  ]
+}

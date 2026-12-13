@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_ents.c -- entity parsing and management
 
 #include "client.h"
+#include "client/gamepad.h"
 #include "sound/qal_hotplug.h"
 #include "common/game_profile.h"
 #include "shared/kmq2_game.h"
@@ -410,12 +411,18 @@ static void parse_entity_event(int number)
         break;
     case EV_FALLSHORT:
         S_StartSound(NULL, number, CHAN_AUTO, S_RegisterSound("player/land1.wav"), 1, ATTN_NORM, 0);
+        if (number == cl.frame.clientNum + 1)
+            IN_Gamepad_HapticLanding(0.32f);
         break;
     case EV_FALL:
         S_StartSound(NULL, number, CHAN_AUTO, S_RegisterSound("*fall2.wav"), 1, ATTN_NORM, 0);
+        if (number == cl.frame.clientNum + 1)
+            IN_Gamepad_HapticLanding(0.65f);
         break;
     case EV_FALLFAR:
         S_StartSound(NULL, number, CHAN_AUTO, S_RegisterSound("*fall1.wav"), 1, ATTN_NORM, 0);
+        if (number == cl.frame.clientNum + 1)
+            IN_Gamepad_HapticLanding(1.0f);
         break;
     }
 }

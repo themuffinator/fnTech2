@@ -174,6 +174,7 @@ client_src = [
   'src/client/effects.c',
   'src/client/entities.c',
   'src/client/gamepad.c',
+  'src/client/gamepad_motion.c',
   'src/client/input.c',
   'src/client/input_policy.c',
   'src/client/keys.c',
@@ -1296,6 +1297,16 @@ if get_option('unit-tests')
     install: false,
   )
   test('audio_hotplug_tests', audio_hotplug_tests)
+
+  gamepad_motion_tests = executable('gamepad_motion_tests',
+    'tests/gamepad_motion_tests.c',
+    'src/client/gamepad_motion.c',
+    'src/client/input_policy.c',
+    include_directories: ['inc', 'src', 'version'],
+    dependencies: [cc.find_library('m', required: false)],
+    install: false,
+  )
+  test('gamepad_motion_tests', gamepad_motion_tests)
 
   if rmlui_built
     rmlui_core_tests = executable('rmlui_core_tests',

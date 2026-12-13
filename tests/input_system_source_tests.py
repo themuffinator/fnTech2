@@ -206,3 +206,78 @@ def test_headless_runs_never_grab_input() -> None:
     assert "if (sdl.headless || Com_IsHeadless())" in sdl_c
     assert "if (Com_IsHeadless())" in x11_c
     assert "if (Com_IsHeadless())" in wl_c
+
+
+def test_inp02_gyro_flickstick_haptics_and_ui_contracts() -> None:
+    gamepad_c = _read("src/client/gamepad.c")
+    motion_c = _read("src/client/gamepad_motion.c")
+    input_c = _read("src/client/input.c")
+    effects_c = _read("src/client/effects.c")
+    tent_c = _read("src/client/tent.c")
+    parse_c = _read("src/client/parse.c")
+    entities_c = _read("src/client/entities.c")
+    q1_main = _read("src/q1/q1_cl_main.c")
+    snd_mem = _read("src/client/sound/mem.c")
+    snd_main = _read("src/client/sound/main.c")
+    q2pro_menu = _read("src/client/ui/q2pro.menu")
+    rml_cpp = _read("src/client/ui_rmlui/rml_runtime.cpp")
+    settings_rml = _read("src/client/ui_rmlui/assets/settings.rml")
+
+    # SDL3 IMU sensors, impulse triggers, LED, battery, prompt family
+    assert "SDL_SetGamepadSensorEnabled(" in gamepad_c
+    assert "SDL_EVENT_GAMEPAD_SENSOR_UPDATE" in gamepad_c
+    assert "SDL_RumbleGamepadTriggers(" in gamepad_c
+    assert "SDL_SetGamepadLED(" in gamepad_c
+    assert "SDL_GetGamepadPowerInfo(" in gamepad_c
+    assert "IN_MapGamepadNameToPromptFamily(" in gamepad_c
+    assert "IN_Gyro_UpdateSample(" in gamepad_c
+    assert "IN_FlickStick_Update(" in gamepad_c
+    assert "IN_AdaptiveStick_Update(" in gamepad_c
+    assert "IN_Haptic_Step(" in gamepad_c
+    assert "joy_gyro_calibrate" in gamepad_c
+    assert "joy_preset" in gamepad_c
+
+    # Pure math contracts
+    assert "IN_Gyro_UpdateAccel(" in motion_c
+    assert "IN_Haptic_ComputeDirectionalDamage(" in motion_c
+    assert "IN_AnalyzePcmHaptics(" in motion_c
+
+    # Input QoL commands & toggles
+    assert "IN_Gamepad_ConsumeDirectLook(" in input_c
+    assert '"cl_crouch_toggle"' in input_c
+    assert '"cl_sprint_toggle"' in input_c
+    assert '"m_invert_y"' in input_c
+    assert '"turn180"' in input_c
+    assert '"+gyro"' in input_c
+    assert '"+gyro_off"' in input_c
+    assert '"joy_gyro_reset_horizon"' in input_c
+
+    # Combat & audio-envelope haptic hooks across Q2, Q2RE, Q1, and mods
+    assert "IN_Gamepad_HapticMuzzleFlash(" in effects_c
+    assert "IN_Gamepad_HapticExplosion(" in tent_c
+    assert "IN_Gamepad_HapticDamage(" in parse_c
+    assert "IN_Gamepad_HapticLanding(" in entities_c
+    assert "IN_Gamepad_HapticExplosion(" in q1_main
+    assert "IN_Gamepad_HapticDamage(" in q1_main
+    assert "IN_AnalyzePcmHaptics(" in snd_mem
+    assert "IN_Gamepad_HapticAudioEnvelope(" in snd_main
+
+    # Classic and Modern UI parity + in_gamepad_rumble bug fix
+    assert "gamepaddevice" in q2pro_menu
+    assert "begin gyro" in q2pro_menu
+    assert "joy_layout" in q2pro_menu
+    assert "joy_gyro_mode" in q2pro_menu
+    assert "joy_rumble_gyro_dampen" in q2pro_menu
+    assert "m_invert_y" in q2pro_menu
+    assert "cl_crouch_toggle" in q2pro_menu
+
+    assert '"in_gamepad_rumble"' not in rml_cpp
+    assert '"joy_rumble"' in rml_cpp
+    assert '"joy_gyro_mode"' in rml_cpp
+    assert '"joy_layout"' in rml_cpp
+    assert '"joy_outer_boost"' in rml_cpp
+    assert '"joy_rumble_gyro_dampen"' in rml_cpp
+    assert '"in_gamepadIndex"' in rml_cpp
+    assert "Rml::Input::KI_PRIOR" in rml_cpp
+    assert "gp_status_title" in settings_rml
+    assert "joy_gyro_calibrate" in settings_rml

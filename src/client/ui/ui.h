@@ -62,6 +62,7 @@ typedef enum {
     MTYPE_EPISODE,
     MTYPE_UNIT,
     MTYPE_AUDIO_DEVICE,
+    MTYPE_GAMEPAD_DEVICE,
 } menuType_t;
 
 #define QMF_LEFT_JUSTIFY    BIT(0)

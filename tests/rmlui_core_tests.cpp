@@ -142,6 +142,27 @@ struct MockHost {
             paused = false;
             return std::string("Sonic Mayhem - Quad Machine [OGG]");
         };
+        cb.fetch_gamepads = []() {
+            return std::vector<std::pair<int, std::string>>{
+                { 0, "DualSense Wireless Controller" },
+                { 1, "Xbox Wireless Controller" },
+            };
+        };
+        cb.get_gamepad_telemetry = [](GamepadTelemetry &t) {
+            t.connected = true;
+            t.connected_count = 2;
+            t.active_index = 0;
+            t.active_name = "DualSense Wireless Controller";
+            t.prompt_family = "playstation";
+            t.battery_label = "85%";
+            t.has_gyro = true;
+            t.has_accel = true;
+            t.has_trigger_rumble = true;
+            t.has_led = true;
+            t.gyro_calibrated = true;
+            t.gyro_stability_dps = 0.14f;
+            return true;
+        };
         return cb;
     }
 };
@@ -373,15 +394,27 @@ int TestResponsiveLayoutsAndAccessibility()
     CHECK(perf.find("FNTECH2_UI_PERF_JSON") == 0);
     CHECK(perf.find("\"screen\":\"title\"") != std::string::npos);
 
-    /* Audio tab (tab 3): live output devices, HRTF, Doppler, BSP soundpos, soundtrack controls, HUD Now Playing */
+    /* Audio tab (tab 3) & Controls tab (tab 4): live devices, gyro/haptics telemetry, shoulder tab cycling */
     host.cvars["s_enable"] = "2";
     host.cvars["al_device"] = "";
     host.cvars["al_hrtf"] = "1";
+    host.cvars["in_gamepad"] = "1";
+    host.cvars["joy_rumble"] = "1";
+    host.cvars["joy_gyro_mode"] = "3";
+    host.cvars["joy_layout"] = "3";
     CHECK(rt.OpenScreen("settings"));
     rt.SetSettingsTab(3);
     rt.Tick(host.now_sec);
     rt.RenderMenu();
     CHECK(rt.Stats().raw_draw_calls > 0);
+    /* LB/RB (KI_NEXT) switches from Audio tab (3) -> Controls tab (4) cleanly */
+    CHECK(rt.OnKeyEvent(Rml::Input::KI_NEXT, 0, true, true));
+    rt.Tick(host.now_sec + 0.016);
+    rt.RenderMenu();
+    CHECK(rt.Stats().raw_draw_calls > 0);
+    /* Zero-layout-at-rest holds on Controls tab when telemetry is unchanged */
+    rt.Tick(host.now_sec + 0.032);
+    CHECK(rt.Stats().layout_passes == 0);
     rt.CloseMenu();
 
     HudSnapshot hud;

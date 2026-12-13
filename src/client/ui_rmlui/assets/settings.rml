@@ -90,6 +90,25 @@
                     </div>
                 </div>
 
+                <!-- TAB 4: LIVE CONTROLLER, GYRO CALIBRATION & HAPTICS MONITOR -->
+                <div class="card" data-if="settings_tab == 4 &amp;&amp; settings_filter == ''">
+                    <div class="header" style="padding-bottom: 6dp; margin-bottom: 6dp;">
+                        <div class="brand-group">
+                            <div class="pill pill-accent">CONTROLLER &amp; GYRO</div>
+                            <div class="card-title">{{gp_status_title}}</div>
+                        </div>
+                        <div class="toolbar">
+                            <div class="btn btn-sm" data-event-click="action('joy_gyro_calibrate')">Calibrate Gyro</div>
+                            <div class="btn btn-sm" data-event-click="action('joy_rumble_test')">Test Rumble</div>
+                            <div class="btn btn-sm" data-event-click="action('joy_preset_flickstick')">Flick Stick Preset</div>
+                            <div class="btn btn-sm" data-event-click="action('joy_bind_defaults')">Default Binds</div>
+                        </div>
+                    </div>
+                    <div class="card-meta">{{gp_status_meta}}</div>
+                    <div class="card-meta">{{gp_sticks_label}}  |  {{gp_gyro_label}}</div>
+                    <div class="card-meta">{{gp_cal_label}}  |  {{gp_rumble_label}}</div>
+                </div>
+
                 <!-- Dynamic filtered settings rows for active tab (1..6) or search results -->
                 <div class="settings-list" data-if="settings_tab > 0 || settings_filter != ''">
                     <div data-for="row : visible_settings">

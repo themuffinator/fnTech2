@@ -106,6 +106,35 @@ struct HudSnapshot {
     bool show_hud = false;
 };
 
+struct GamepadTelemetry {
+    bool connected = false;
+    int connected_count = 0;
+    int active_index = 0;
+    std::string active_name = "No Controller";
+    std::string prompt_family = "xbox";
+    std::string battery_label = "Disconnected";
+    bool has_gyro = false;
+    bool has_accel = false;
+    bool has_trigger_rumble = false;
+    bool has_led = false;
+    bool gyro_active = false;
+    bool gyro_calibrating = false;
+    bool gyro_calibrated = false;
+    float gyro_cal_progress = 0.0f;
+    float gyro_stability_dps = 0.0f;
+    float gyro_yaw_dps = 0.0f;
+    float gyro_pitch_dps = 0.0f;
+    float left_x = 0.0f;
+    float left_y = 0.0f;
+    float right_x = 0.0f;
+    float right_y = 0.0f;
+    float rumble_low = 0.0f;
+    float rumble_high = 0.0f;
+    float rumble_lt = 0.0f;
+    float rumble_rt = 0.0f;
+    float rumble_dampen = 1.0f;
+};
+
 struct HostCallbacks {
     std::function<double()> get_time_sec;
     std::function<void(int level, const char *msg)> log;
@@ -145,6 +174,8 @@ struct HostCallbacks {
     std::function<std::vector<std::string>(const std::string &model)> fetch_player_skins;
     std::function<std::vector<std::string>()> fetch_audio_devices;
     std::function<std::string(bool &out_paused)> get_now_playing;
+    std::function<std::vector<std::pair<int, std::string>>()> fetch_gamepads;
+    std::function<bool(GamepadTelemetry &out)> get_gamepad_telemetry;
     std::function<void()> request_server_refresh;
 };
 

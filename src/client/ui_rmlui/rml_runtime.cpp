@@ -271,14 +271,76 @@ const std::vector<SettingDef> &GetSettingDefs()
 
         /* Tab 4: Controls */
         { "sensitivity", "Mouse Sensitivity", "Aim turning speed multiplier", 4, false, false, SETTINGS_DEP_ALWAYS,
-          { { "1", "1.0" }, { "2", "2.0" }, { "3", "3.0" }, { "4", "4.0" }, { "6", "6.0" }, { "8", "8.0" }, { "10", "10.0" } } },
+          { { "0.5", "0.5" }, { "1", "1.0" }, { "1.5", "1.5" }, { "2", "2.0" }, { "2.5", "2.5" },
+            { "3", "3.0" }, { "4", "4.0" }, { "5", "5.0" }, { "6", "6.0" }, { "8", "8.0" }, { "10", "10.0" } } },
+        { "m_invert_y", "Invert Mouse Y", "Flip vertical mouse look direction", 4, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "m_autosens", "FOV Auto-Sensitivity", "Scale aim sensitivity automatically with FOV", 4, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "m_filter", "Mouse View Filter", "Multi-sample moving-average smoothing", 4, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "2-Sample" }, { "3", "3-Sample" }, { "4", "4-Sample" } } },
+        { "cl_mouseAccelStyle", "Mouse Accel Curve", "Classic Q2, rate power, or CPI/Quake Live curve", 4, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Classic" }, { "1", "Rate Power" }, { "2", "CPI / QL" } } },
+        { "cl_crouch_toggle", "Crouch Mode", "Hold or toggle crouch on key/button press", 4, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Hold" }, { "1", "Toggle" } } },
+        { "cl_sprint_toggle", "Walk / Sprint Toggle", "Hold or toggle speed modifier on key/button press", 4, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Hold" }, { "1", "Toggle" } } },
         { "in_gamepad", "SDL3 Gamepad Input", "Enable automatic controller discovery and play", 4, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } } },
-        { "in_gamepad_rumble", "Controller Rumble", "Haptic feedback on weapons and damage", 4, false, false, SETTINGS_DEP_GAMEPAD,
-          { { "0", "Off" }, { "1", "On" } } },
-        { "ui_prompt_style", "Button Prompt Glyphs", "Control prompt icon family in bottom bar", 4, false, false, SETTINGS_DEP_ALWAYS,
+        { "in_gamepadIndex", "Active Controller", "Select which connected SDL3 controller drives input", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          {} },
+        { "ui_prompt_style", "Button Prompt Glyphs", "Auto-detect active controller family or force prompt icons", 4, false, false, SETTINGS_DEP_ALWAYS,
           { { "auto", "Auto-Detect" }, { "kbm", "Keyboard / Mouse" }, { "xbox", "Xbox" },
             { "playstation", "PlayStation" }, { "nintendo", "Nintendo" }, { "deck", "Steam Deck" } } },
+        { "joy_layout", "Stick Layout Preset", "Modern, Southpaw, Legacy, or native Flick Stick + Gyro", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0", "Modern" }, { "1", "Southpaw" }, { "2", "Legacy" }, { "3", "Flick Stick" } } },
+        { "joy_deadzone_left", "Left Stick Deadzone", "Radial inner deadzone for movement stick", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0.05", "5%" }, { "0.10", "10%" }, { "0.15", "15%" }, { "0.20", "20%" }, { "0.25", "25%" }, { "0.30", "30%" } } },
+        { "joy_deadzone_right", "Right Stick Deadzone", "Radial inner deadzone for aim stick", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0.05", "5%" }, { "0.10", "10%" }, { "0.15", "15%" }, { "0.20", "20%" }, { "0.25", "25%" }, { "0.30", "30%" } } },
+        { "joy_outer_deadzone", "Outer Rim Margin", "Outer stick margin so worn sticks still reach 100% speed", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0.0", "0%" }, { "0.05", "5%" }, { "0.10", "10%" }, { "0.15", "15%" } } },
+        { "joy_axial_deadzone", "Axial Deadzone", "Optional per-axis cardinal snap deadzone", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0.0", "Off (Radial)" }, { "0.05", "5%" }, { "0.10", "10%" }, { "0.15", "15%" } } },
+        { "joy_response_curve", "Stick Response Curve", "Power curve exponent (1.0 linear, 1.7 precision default)", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "1.0", "1.0 (Linear)" }, { "1.4", "1.4" }, { "1.7", "1.7 (Default)" }, { "2.0", "2.0" }, { "2.5", "2.5" } } },
+        { "joy_yawspeed", "Stick Yaw Speed", "Horizontal stick turn speed (degrees/sec)", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "120", "120 deg/s" }, { "180", "180 deg/s" }, { "220", "220 deg/s" }, { "280", "280 deg/s" }, { "360", "360 deg/s" } } },
+        { "joy_pitchspeed", "Stick Pitch Speed", "Vertical stick look speed (degrees/sec)", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "100", "100 deg/s" }, { "140", "140 deg/s" }, { "160", "160 deg/s" }, { "200", "200 deg/s" }, { "260", "260 deg/s" } } },
+        { "joy_outer_boost", "Outer-Rim Turn Boost", "Extra turn acceleration at full stick deflection", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "1.0", "Off (1.0x)" }, { "1.3", "1.3x" }, { "1.6", "1.6x (Default)" }, { "2.0", "2.0x" }, { "2.5", "2.5x" } } },
+        { "joy_flick_time", "Flick Stick Snap Time", "Smooth flick duration when Flick Stick layout is active", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0.05", "50 ms (Fast)" }, { "0.10", "100 ms (Default)" }, { "0.15", "150 ms" }, { "0.20", "200 ms (Smooth)" } } },
+        { "joy_invert_pitch", "Invert Controller Pitch", "Flip vertical right-stick aim direction", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "joy_gyro_mode", "Gyro Aiming Mode", "Native SDL3 motion aiming activation mode", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0", "Off" }, { "1", "Always On" }, { "2", "Hold to Enable" }, { "3", "Ratchet (Hold Off)" }, { "4", "Toggle" } } },
+        { "joy_gyro_space", "Gyro Reference Space", "Gravity-aligned world vertical yaw vs controller local axes", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0", "Player (Gravity)" }, { "1", "Controller Local" } } },
+        { "joy_gyro_sens", "Gyro Sensitivity (RWS)", "Real-World Scale turn ratio (2.0x = 90 deg real -> 180 deg game)", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "1.0", "1.0x RWS" }, { "1.5", "1.5x RWS" }, { "2.0", "2.0x RWS" }, { "2.5", "2.5x RWS" },
+            { "3.0", "3.0x RWS" }, { "4.0", "4.0x RWS" }, { "5.0", "5.0x RWS" } } },
+        { "joy_gyro_pitch_scale", "Gyro Pitch Ratio", "Vertical sensitivity relative to horizontal RWS", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0.5", "50%" }, { "0.75", "75% (Default)" }, { "1.0", "100% (1:1)" } } },
+        { "joy_gyro_tightening", "Gyro Tremor Tightening", "Subtle low-speed steadiness filter (0 = pure raw)", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0", "Off (Raw)" }, { "2", "2 deg/s" }, { "4", "4 deg/s" }, { "8", "8 deg/s" } } },
+        { "joy_gyro_autocal", "Gyro Auto-Calibration", "Continuously remove stationary drift when controller rests", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "joy_gyro_touchpad", "Touchpad Gyro Control", "Use DualSense / Steam Deck capacitive touch for gyro enable/ratchet", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "joy_rumble", "Controller Haptics", "Combat-event and audio-envelope tactile vibration", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "joy_rumble_scale", "Haptics Intensity", "Overall rumble motor strength multiplier", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0.25", "25%" }, { "0.5", "50%" }, { "0.75", "75%" }, { "1.0", "100%" }, { "1.25", "125%" } } },
+        { "joy_trigger_rumble", "Impulse Trigger Haptics", "Directional Xbox / SDL3 trigger motor kick on fire & hits", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "joy_rumble_audio", "Audio-Envelope Fallback", "Low-frequency sound-driven haptics for custom mods", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "joy_rumble_gyro_dampen", "Gyro Rumble Dampening", "Scale down rumble while gyro aiming to keep aim rock-steady", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0.0", "0% (Full Silence)" }, { "0.25", "25% (Default)" }, { "0.5", "50%" }, { "1.0", "100% (No Dampen)" } } },
+        { "joy_led", "Controller RGB Lightbar", "Reflect player health, damage flashes, and underwater state on DualSense/DS4 LED", 4, false, false, SETTINGS_DEP_GAMEPAD,
+          { { "0", "Off" }, { "1", "On" } } },
 
         /* Tab 5: Gameplay & HUD */
         { "ui_hud_mode", "HUD Style", "Classic retail HUD or optional modern RmlUi overlay", 5, false, false, SETTINGS_DEP_ALWAYS,
@@ -733,6 +795,13 @@ struct RmlRuntime::Impl {
     std::vector<std::string> audio_devices;
     std::string now_playing_label = "No track playing";
     bool now_playing_paused = false;
+    std::vector<std::pair<int, std::string>> gamepads;
+    std::string gp_status_title = "No Controller Detected";
+    std::string gp_status_meta = "Connect an Xbox, DualSense, Switch Pro, or Steam Deck controller via USB or Bluetooth.";
+    std::string gp_sticks_label = "L (0.00, 0.00)  |  R (0.00, 0.00)";
+    std::string gp_gyro_label = "Gyro: Unavailable";
+    std::string gp_cal_label = "Calibration: Ready";
+    std::string gp_rumble_label = "Haptics: Idle";
     settings_tx_t tx;
     bool tx_dirty = false;
     bool tx_awaiting_confirm = false;
@@ -855,7 +924,17 @@ struct RmlRuntime::Impl {
     {
         std::string style = ToLowerAscii(GetCvar("ui_prompt_style", "auto"));
         if (style == "auto" || style.empty()) {
-            style = using_gamepad ? "xbox" : "kbm";
+            if (using_gamepad) {
+                GamepadTelemetry t;
+                if (host.get_gamepad_telemetry && host.get_gamepad_telemetry(t) &&
+                    t.connected && !t.prompt_family.empty()) {
+                    style = ToLowerAscii(t.prompt_family);
+                } else {
+                    style = "xbox";
+                }
+            } else {
+                style = "kbm";
+            }
         }
         if (style == "playstation") {
             SetBound(prompt_select, std::string("Cross"), "prompt_select");
@@ -971,6 +1050,20 @@ struct RmlRuntime::Impl {
             }
             return out;
         }
+        if (std::strcmp(def.key, "in_gamepadIndex") == 0) {
+            if (gamepads.empty()) {
+                out.emplace_back("0", "No Controller Detected");
+                return out;
+            }
+            for (const auto &gp_entry : gamepads) {
+                char idx_buf[16];
+                std::snprintf(idx_buf, sizeof(idx_buf), "%d", gp_entry.first);
+                std::string label = std::to_string(gp_entry.first + 1) + ": " + gp_entry.second;
+                if (label.size() > 38) label = label.substr(0, 35) + "...";
+                out.emplace_back(idx_buf, label);
+            }
+            return out;
+        }
         out.reserve(def.choices.size());
         for (const auto &ch : def.choices) {
             out.emplace_back(ch.first, ch.second);
@@ -993,6 +1086,63 @@ struct RmlRuntime::Impl {
             SetBound(now_playing_label, full, "now_playing_label");
             SetBound(now_playing_paused, paused, "now_playing_paused");
         }
+    }
+
+    void RefreshGamepadStatus(bool refresh_devices)
+    {
+        if (refresh_devices && host.fetch_gamepads) {
+            gamepads = host.fetch_gamepads();
+        }
+        GamepadTelemetry t;
+        if (!host.get_gamepad_telemetry || !host.get_gamepad_telemetry(t)) {
+            return;
+        }
+
+        if (t.connected) {
+            SetBound(gp_status_title, t.active_name, "gp_status_title");
+            std::string caps = "Family: " + t.prompt_family + " | Battery: " + t.battery_label;
+            caps += t.has_gyro ? (t.has_accel ? " | IMU: Gyro+Accel" : " | IMU: Gyro") : " | IMU: None";
+            if (t.has_trigger_rumble) caps += " | Impulse Triggers";
+            SetBound(gp_status_meta, caps, "gp_status_meta");
+        } else {
+            SetBound(gp_status_title, std::string("No Controller Detected"), "gp_status_title");
+            SetBound(gp_status_meta, std::string("Connect Xbox, DualSense, Switch Pro, or Steam Deck (USB/BT) for live motion & haptics."), "gp_status_meta");
+        }
+
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "Sticks  L (%+.2f, %+.2f)   R (%+.2f, %+.2f)",
+                      t.left_x, t.left_y, t.right_x, t.right_y);
+        SetBound(gp_sticks_label, std::string(buf), "gp_sticks_label");
+
+        if (t.has_gyro || std::fabs(t.gyro_yaw_dps) > 0.01f || std::fabs(t.gyro_pitch_dps) > 0.01f) {
+            std::snprintf(buf, sizeof(buf), "Gyro  Yaw %+.1f deg/s   Pitch %+.1f deg/s",
+                          t.gyro_yaw_dps, t.gyro_pitch_dps);
+        } else {
+            std::snprintf(buf, sizeof(buf), "Gyro  No IMU sensor active");
+        }
+        SetBound(gp_gyro_label, std::string(buf), "gp_gyro_label");
+
+        if (t.gyro_calibrating) {
+            std::snprintf(buf, sizeof(buf), "Calibration  Hold still... %.0f%% (%.2f deg/s)",
+                          t.gyro_cal_progress * 100.0f, t.gyro_stability_dps);
+        } else if (t.gyro_calibrated) {
+            std::snprintf(buf, sizeof(buf), "Calibration  Locked (drift %.2f deg/s)",
+                          t.gyro_stability_dps);
+        } else {
+            std::snprintf(buf, sizeof(buf), "Calibration  Auto-ready (stability %.2f deg/s)",
+                          t.gyro_stability_dps);
+        }
+        SetBound(gp_cal_label, std::string(buf), "gp_cal_label");
+
+        if (t.rumble_low > 0.01f || t.rumble_high > 0.01f || t.rumble_lt > 0.01f || t.rumble_rt > 0.01f) {
+            std::snprintf(buf, sizeof(buf), "Haptics  Lo %.0f%%  Hi %.0f%%  Trig %.0f/%.0f%% (damp %.0f%%)",
+                          t.rumble_low * 100.0f, t.rumble_high * 100.0f,
+                          t.rumble_lt * 100.0f, t.rumble_rt * 100.0f,
+                          t.rumble_dampen * 100.0f);
+        } else {
+            std::snprintf(buf, sizeof(buf), "Haptics  Idle (gyro dampen ready)");
+        }
+        SetBound(gp_rumble_label, std::string(buf), "gp_rumble_label");
     }
 
     std::string CurrentSettingValue(const SettingDef &def) const
@@ -1042,14 +1192,14 @@ struct RmlRuntime::Impl {
                     break;
                 }
             }
-            if (!matched && !cur.empty() &&
-                (std::strcmp(def.key, "s_volume") == 0 || std::strcmp(def.key, "ogg_volume") == 0)) {
+            if (!matched && !cur.empty() && !choices.empty()) {
                 char *endp = nullptr;
                 double v = std::strtod(cur.c_str(), &endp);
                 if (endp && *endp == '\0') {
                     for (const auto &ch : choices) {
-                        double cv = std::strtod(ch.first.c_str(), nullptr);
-                        if (std::fabs(v - cv) < 0.005) {
+                        char *cend = nullptr;
+                        double cv = std::strtod(ch.first.c_str(), &cend);
+                        if (cend && *cend == '\0' && std::fabs(v - cv) < 0.005) {
                             row.value_label = ch.second;
                             break;
                         }
@@ -1175,6 +1325,7 @@ struct RmlRuntime::Impl {
         RefreshCoreState();
         if (screen == "settings") {
             RefreshAudioStatus();
+            RefreshGamepadStatus(true);
             RebuildSettingsRows();
         } else if (screen == "campaigns") {
             if (all_maps.empty() && host.fetch_maps) all_maps = host.fetch_maps();
@@ -1345,6 +1496,25 @@ struct RmlRuntime::Impl {
             if (host.exec_cmd) host.exec_cmd("ogg next\n");
             SetBound(status_notice, std::string("Switched to next soundtrack track."), "status_notice");
             RefreshAudioStatus();
+        } else if (act == "joy_gyro_calibrate") {
+            if (host.exec_cmd) host.exec_cmd("joy_gyro_calibrate\n");
+            SetBound(status_notice, std::string("Gyro calibration started — hold controller still for 1.5s."), "status_notice");
+            RefreshGamepadStatus(false);
+        } else if (act == "joy_rumble_test") {
+            if (host.exec_cmd) host.exec_cmd("joy_rumble_test\n");
+            SetBound(status_notice, std::string("Triggered dual-motor & impulse-trigger haptic test."), "status_notice");
+            RefreshGamepadStatus(false);
+        } else if (act == "joy_bind_defaults") {
+            if (host.exec_cmd) host.exec_cmd("joy_bind_defaults\n");
+            SetBound(status_notice, std::string("Applied default SDL3 gamepad bindings."), "status_notice");
+        } else if (act == "joy_preset_flickstick") {
+            if (host.exec_cmd) host.exec_cmd("joy_preset flickstick\n");
+            SetBound(status_notice, std::string("Applied Flick Stick + Ratchet Gyro preset."), "status_notice");
+            RefreshScreenData(active_screen);
+        } else if (act == "joy_preset_modern") {
+            if (host.exec_cmd) host.exec_cmd("joy_preset modern\n");
+            SetBound(status_notice, std::string("Applied Modern dual-stick preset."), "status_notice");
+            RefreshScreenData(active_screen);
         } else if (act == "toggle_srv_non_empty") {
             SetBound(srv_non_empty, !srv_non_empty, "srv_non_empty");
             servers_offset = 0;
@@ -1394,6 +1564,7 @@ struct RmlRuntime::Impl {
         for (const auto &def : GetSettingDefs()) {
             if (key != def.key) continue;
             if (key == "al_device") RefreshAudioStatus();
+            if (key == "in_gamepadIndex") RefreshGamepadStatus(true);
             std::string cur = CurrentSettingValue(def);
             auto choices = ChoicesForSetting(def, cur);
             if (choices.empty()) continue;
@@ -1406,13 +1577,19 @@ struct RmlRuntime::Impl {
                     break;
                 }
             }
-            if (!matched && !cur.empty() &&
-                (std::strcmp(def.key, "s_volume") == 0 || std::strcmp(def.key, "ogg_volume") == 0)) {
-                double v = std::strtod(cur.c_str(), nullptr);
-                double best_d = 1e9;
-                for (size_t i = 0; i < choices.size(); ++i) {
-                    double d = std::fabs(v - std::strtod(choices[i].first.c_str(), nullptr));
-                    if (d < best_d) { best_d = d; idx = (int)i; }
+            if (!matched && !cur.empty()) {
+                char *endp = nullptr;
+                double v = std::strtod(cur.c_str(), &endp);
+                if (endp && *endp == '\0') {
+                    double best_d = 1e9;
+                    for (size_t i = 0; i < choices.size(); ++i) {
+                        char *cend = nullptr;
+                        double cv = std::strtod(choices[i].first.c_str(), &cend);
+                        if (cend && *cend == '\0') {
+                            double d = std::fabs(v - cv);
+                            if (d < best_d) { best_d = d; idx = (int)i; }
+                        }
+                    }
                 }
             }
             int next = (idx + dir + (int)choices.size()) % (int)choices.size();
@@ -1554,6 +1731,12 @@ struct RmlRuntime::Impl {
         ctor.Bind("visible_settings", &visible_settings);
         ctor.Bind("now_playing_label", &now_playing_label);
         ctor.Bind("now_playing_paused", &now_playing_paused);
+        ctor.Bind("gp_status_title", &gp_status_title);
+        ctor.Bind("gp_status_meta", &gp_status_meta);
+        ctor.Bind("gp_sticks_label", &gp_sticks_label);
+        ctor.Bind("gp_gyro_label", &gp_gyro_label);
+        ctor.Bind("gp_cal_label", &gp_cal_label);
+        ctor.Bind("gp_rumble_label", &gp_rumble_label);
         ctor.Bind("tx_dirty", &tx_dirty);
         ctor.Bind("tx_awaiting_confirm", &tx_awaiting_confirm);
         ctor.Bind("tx_countdown", &tx_countdown);
@@ -1613,6 +1796,7 @@ struct RmlRuntime::Impl {
             if (!args.empty()) {
                 SetBound(settings_tab, args[0].Get<int>(), "settings_tab");
                 if (settings_tab == 3) RefreshAudioStatus();
+                if (settings_tab == 4) RefreshGamepadStatus(true);
                 RebuildSettingsRows();
             }
         });
@@ -1930,6 +2114,10 @@ void RmlRuntime::Tick(double now_sec)
         impl_->SetCvar("name", impl_->player_name.c_str());
     }
 
+    if (impl_->active_screen == "settings" && impl_->settings_tab == 4) {
+        impl_->RefreshGamepadStatus(false);
+    }
+
     impl_->RunIdlePrefetch(now_sec);
 
     /* Zero-layout-at-rest gate (UXLN-06):
@@ -2058,11 +2246,22 @@ bool RmlRuntime::OnKeyEvent(int rml_key, int modifiers, bool down, bool is_gamep
     }
 
     if (down && impl_->active_screen == "settings") {
-        if (rml_key >= Rml::Input::KI_1 && rml_key <= Rml::Input::KI_7) {
-            Rml::Element *foc = impl_->context->GetFocusElement();
-            if (!foc || foc->GetTagName() != "input") {
+        Rml::Element *foc = impl_->context->GetFocusElement();
+        bool in_text_input = (foc && foc->GetTagName() == "input");
+        if (!in_text_input) {
+            if (rml_key >= Rml::Input::KI_1 && rml_key <= Rml::Input::KI_7) {
                 impl_->SetBound(impl_->settings_tab, rml_key - Rml::Input::KI_1, "settings_tab");
                 if (impl_->settings_tab == 3) impl_->RefreshAudioStatus();
+                if (impl_->settings_tab == 4) impl_->RefreshGamepadStatus(true);
+                impl_->RebuildSettingsRows();
+                return true;
+            }
+            if (rml_key == Rml::Input::KI_PRIOR || rml_key == Rml::Input::KI_NEXT) {
+                int delta = (rml_key == Rml::Input::KI_NEXT) ? 1 : -1;
+                int next_tab = (impl_->settings_tab + delta + 7) % 7;
+                impl_->SetBound(impl_->settings_tab, next_tab, "settings_tab");
+                if (impl_->settings_tab == 3) impl_->RefreshAudioStatus();
+                if (impl_->settings_tab == 4) impl_->RefreshGamepadStatus(true);
                 impl_->RebuildSettingsRows();
                 return true;
             }
@@ -2137,6 +2336,7 @@ void RmlRuntime::SetSettingsTab(int tab)
 {
     impl_->SetBound(impl_->settings_tab, std::clamp(tab, 0, 6), "settings_tab");
     if (impl_->settings_tab == 3) impl_->RefreshAudioStatus();
+    if (impl_->settings_tab == 4) impl_->RefreshGamepadStatus(true);
     impl_->RebuildSettingsRows();
 }
 

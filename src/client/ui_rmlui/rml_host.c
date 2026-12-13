@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "../ui/ui.h"
 #include "../client.h"
+#include "client/gamepad.h"
 #include "client/ui_modern.h"
 #include "client/presets.h"
 #include "client/video.h"
@@ -43,6 +44,7 @@ static int      g_hud_fps = 60;
 static unsigned g_hud_last_ms;
 static int      g_hud_frames;
 static unsigned g_last_audio_dev_gen;
+static unsigned g_last_gamepad_gen;
 
 static cvar_t   *ui_backend;
 static cvar_t   *ui_rmlui;
@@ -444,6 +446,47 @@ static bool Host_GetNowPlaying(char *out_buf, size_t buf_size, bool *out_paused)
     return true;
 }
 
+static void Host_EnumGamepads(void (*sink)(int index, const char *name, void *ctx), void *ctx)
+{
+    if (!sink) return;
+    IN_Gamepad_EnumDevices(sink, ctx);
+}
+
+static bool Host_GetGamepadTelemetry(rml_bridge_gamepad_telemetry_t *out)
+{
+    if (!out) return false;
+    in_gamepad_telemetry_t t;
+    IN_Gamepad_GetTelemetry(&t);
+    memset(out, 0, sizeof(*out));
+    out->connected = t.connected;
+    out->connected_count = t.connected_count;
+    out->active_index = t.active_index;
+    Q_strlcpy(out->active_name, t.active_name, sizeof(out->active_name));
+    Q_strlcpy(out->prompt_family, t.prompt_family, sizeof(out->prompt_family));
+    Q_strlcpy(out->battery_label, t.battery_label, sizeof(out->battery_label));
+    out->has_gyro = t.has_gyro;
+    out->has_accel = t.has_accel;
+    out->has_trigger_rumble = t.has_trigger_rumble;
+    out->has_led = t.has_led;
+    out->gyro_active = t.gyro_active;
+    out->gyro_calibrating = t.gyro_calibrating;
+    out->gyro_calibrated = t.gyro_calibrated;
+    out->gyro_cal_progress = t.gyro_cal_progress;
+    out->gyro_stability_dps = t.gyro_stability_dps;
+    out->gyro_yaw_dps = t.gyro_yaw_dps;
+    out->gyro_pitch_dps = t.gyro_pitch_dps;
+    out->left_x = t.left_x;
+    out->left_y = t.left_y;
+    out->right_x = t.right_x;
+    out->right_y = t.right_y;
+    out->rumble_low = t.rumble_low;
+    out->rumble_high = t.rumble_high;
+    out->rumble_lt = t.rumble_lt;
+    out->rumble_rt = t.rumble_rt;
+    out->rumble_dampen = t.rumble_dampen;
+    return true;
+}
+
 static void Host_RequestServerRefresh(void)
 {
     if (Com_GameIsQ1()) return;
@@ -508,9 +551,12 @@ static bool EnsureRuntime(void)
     host.enum_player_skins      = Host_EnumPlayerSkins;
     host.enum_audio_devices     = Host_EnumAudioDevices;
     host.get_now_playing        = Host_GetNowPlaying;
+    host.enum_gamepads          = Host_EnumGamepads;
+    host.get_gamepad_telemetry  = Host_GetGamepadTelemetry;
     host.request_server_refresh = Host_RequestServerRefresh;
 
     g_last_audio_dev_gen = S_GetOutputDeviceListGeneration();
+    g_last_gamepad_gen = IN_Gamepad_GetTopologyGeneration();
 
     g_rml = RmlBridge_Create(&host, r_config.width, r_config.height, Host_DpiScale());
     if (!g_rml) {
@@ -847,8 +893,10 @@ void UI_Modern_Frame(int msec)
     if (!g_rml)
         return;
     unsigned dev_gen = S_GetOutputDeviceListGeneration();
-    if (dev_gen != g_last_audio_dev_gen) {
+    unsigned gp_gen = IN_Gamepad_GetTopologyGeneration();
+    if (dev_gen != g_last_audio_dev_gen || gp_gen != g_last_gamepad_gen) {
         g_last_audio_dev_gen = dev_gen;
+        g_last_gamepad_gen = gp_gen;
         RmlBridge_SyncFromCvars(g_rml);
     }
     RmlBridge_Tick(g_rml, Host_GetTimeSec());

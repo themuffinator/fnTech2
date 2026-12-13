@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_tent.c -- client side temporary entities
 
 #include "client.h"
+#include "client/gamepad.h"
 #include "common/aspect.h"
 #include "common/mdfour.h"
 #include "common/game_profile.h"
@@ -1593,6 +1594,7 @@ void CL_ParseTEnt(void)
             S_StartSound(te.pos1, 0, 0, cl_sfx_watrexp, 1, ATTN_NORM, 0);
         else
             S_StartSound(te.pos1, 0, 0, cl_sfx_grenexp, 1, ATTN_NORM, 0);
+        IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 640.0f, 0.90f);
         break;
 
     case TE_EXPLOSION2:
@@ -1604,6 +1606,7 @@ void CL_ParseTEnt(void)
             ex->light = 0;
         CL_ExplosionParticles(te.pos1);
         S_StartSound(te.pos1, 0, 0, cl_sfx_grenexp, 1, ATTN_NORM, 0);
+        IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 640.0f, 0.85f);
         break;
 
     case TE_ROCKET_EXPLOSION:
@@ -1622,6 +1625,7 @@ void CL_ParseTEnt(void)
             S_StartSound(te.pos1, 0, 0, cl_sfx_watrexp, 1, ATTN_NORM, 0);
         else
             S_StartSound(te.pos1, 0, 0, cl_sfx_rockexp, 1, ATTN_NORM, 0);
+        IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 720.0f, 1.0f);
         break;
 
     case TE_EXPLOSION1:
@@ -1632,6 +1636,7 @@ void CL_ParseTEnt(void)
             ex->light = 0;
         CL_ExplosionParticles(te.pos1);
         S_StartSound(te.pos1, 0, 0, cl_sfx_rockexp, 1, ATTN_NORM, 0);
+        IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 680.0f, 0.92f);
         break;
 
     case TE_EXPLOSION1_NP:
@@ -1641,6 +1646,7 @@ void CL_ParseTEnt(void)
         }
         CL_PlainExplosion();
         S_StartSound(te.pos1, 0, 0, cl_sfx_rockexp, 1, ATTN_NORM, 0);
+        IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 640.0f, 0.85f);
         break;
 
     case TE_EXPLOSION1_BIG:
@@ -1648,14 +1654,17 @@ void CL_ParseTEnt(void)
         ex->ent.model = cl_mod_explo4;
         VectorSet(ex->ent.scale, 2.0f, 2.0f, 2.0f);
         S_StartSound(te.pos1, 0, 0, cl_sfx_rockexp, 1, ATTN_NORM, 0);
+        IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 900.0f, 1.0f);
         break;
 
     case TE_BFG_EXPLOSION:
         CL_BFGExplosion(te.pos1);
+        IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 760.0f, 0.95f);
         break;
 
     case TE_BFG_BIGEXPLOSION:
         CL_BFGExplosionParticles(te.pos1);
+        IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 960.0f, 1.0f);
         break;
 
     case TE_BFG_LASER:
@@ -1789,6 +1798,7 @@ void CL_ParseTEnt(void)
         CL_ColorFlash(te.pos1, 0, 150, -1, -1, -1);
         CL_ColorExplosionParticles(te.pos1, 0, 1);
         S_StartSound(te.pos1, 0, 0, cl_sfx_disrexp, 1, ATTN_NORM, 0);
+        IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 640.0f, 0.80f);
         break;
 
     case TE_TELEPORT_EFFECT:
@@ -1802,6 +1812,7 @@ void CL_ParseTEnt(void)
 
     case TE_NUKEBLAST:
         CL_ParseNuke();
+        IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 1400.0f, 1.0f);
         break;
 
     case TE_WIDOWSPLASH:
@@ -1810,6 +1821,7 @@ void CL_ParseTEnt(void)
 
     case TE_BERSERK_SLAM:
         CL_BerserkSlamParticles(te.pos1, te.dir);
+        IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 520.0f, 0.85f);
 
         ex = CL_AllocExplosion();
         VectorCopy(te.pos1, ex->ent.origin);
@@ -1840,8 +1852,10 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_DAMAGE_DEALT:
-        if (te.count > 0)
+        if (te.count > 0) {
             CL_AddHitMarker();
+            IN_Gamepad_RumbleFull(0.08f, 0.24f, 0.0f, 0.14f, 45);
+        }
         break;
 
     default:
