@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "gl.h"
 #include "common/game_profile.h"
+#include "format/heretic2.h"
 #include "format/md2.h"
 #if USE_MD3
 #include "format/md3.h"
@@ -258,6 +259,12 @@ static int MOD_LoadSP2(model_t *model, const void *rawdata, size_t length)
         if (!Q_memccpy(buffer, src_frame->name, 0, sizeof(buffer))) {
             Com_WPrintf("%s has bad frame name\n", model->name);
             dst_frame->image = R_NOTEXTURE;
+        } else if (Com_GameIsHeretic2() && Q_stricmpn(buffer, "sprites/", 8) != 0) {
+            char prefixed[MAX_QPATH];
+            if (Q_concat(prefixed, sizeof(prefixed), "sprites/", buffer) < sizeof(prefixed))
+                dst_frame->image = IMG_Find(prefixed, IT_SPRITE, IF_NONE);
+            else
+                dst_frame->image = IMG_Find(buffer, IT_SPRITE, IF_NONE);
         } else {
             dst_frame->image = IMG_Find(buffer, IT_SPRITE, IF_NONE);
         }
@@ -880,6 +887,125 @@ static int MOD_LoadSKM(model_t *model, const void *rawdata, size_t length)
     }
 
     SKM_FreeBaked(&baked);
+    return Q_ERR_SUCCESS;
+}
+
+static int MOD_LoadFM(model_t *model, const void *rawdata, size_t length)
+{
+    h2_baked_fm_t baked;
+    int ret = H2_BakeFM(rawdata, length, &baked);
+    if (ret < 0)
+        return ret;
+
+    if (baked.num_frames < 1 || baked.num_meshes < 1) {
+        H2_FreeBakedFM(&baked);
+        model->type = MOD_EMPTY;
+        return Q_ERR_SUCCESS;
+    }
+
+    MOD_HunkBegin(model);
+
+    model->type = MOD_ALIAS;
+    model->numframes = (int)baked.num_frames;
+    model->nummeshes = (int)baked.num_meshes;
+    model->meshes = MOD_CpuMalloc(sizeof(model->meshes[0]) * baked.num_meshes);
+    model->frames = MOD_CpuMalloc(sizeof(model->frames[0]) * baked.num_frames);
+    if (!model->meshes || !model->frames) {
+        H2_FreeBakedFM(&baked);
+        return Q_ERR(ENOMEM);
+    }
+
+    for (uint32_t f = 0; f < baked.num_frames; f++) {
+        maliasframe_t *df = &model->frames[f];
+        for (int k = 0; k < 3; k++) {
+            float lo = baked.frames[f].bounds[0][k];
+            float hi = baked.frames[f].bounds[1][k];
+            float mid = 0.5f * (lo + hi);
+            float span = hi - lo;
+            float sc = span / 65530.0f;
+            if (sc < (1.0f / 64.0f))
+                sc = 1.0f / 64.0f;
+            df->translate[k] = mid;
+            df->scale[k] = sc;
+            df->bounds[0][k] = lo;
+            df->bounds[1][k] = hi;
+        }
+        df->radius = baked.frames[f].radius;
+    }
+
+    for (uint32_t m = 0; m < baked.num_meshes; m++) {
+        const h2_fm_baked_mesh_t *sm = &baked.meshes[m];
+        maliasmesh_t *dm = &model->meshes[m];
+
+        if (sm->num_tris == 0 || sm->num_verts == 0 || sm->num_indices < 3) {
+            dm->numtris = 0;
+            dm->numindices = 0;
+            dm->numverts = 0;
+            dm->numskins = 0;
+            continue;
+        }
+
+        if (sm->num_verts > TESS_MAX_VERTICES || sm->num_tris > TESS_MAX_INDICES / 3) {
+            Com_SetLastError("FM mesh exceeds renderer tessellation limits");
+            H2_FreeBakedFM(&baked);
+            return Q_ERR_INVALID_FORMAT;
+        }
+
+        dm->numtris = (int)sm->num_tris;
+        dm->numindices = (int)sm->num_indices;
+        dm->numverts = (int)sm->num_verts;
+        dm->numskins = (int)baked.num_skins;
+        if (!MOD_AllocMesh(model, dm)) {
+            H2_FreeBakedFM(&baked);
+            return Q_ERR(ENOMEM);
+        }
+
+        for (uint32_t s = 0; s < baked.num_skins; s++) {
+            const char *sname = baked.skins[s];
+            while (*sname == '/' || *sname == '\\')
+                sname++;
+#if USE_MD5
+            Q_strlcpy(dm->skinnames[s], sname, sizeof(dm->skinnames[s]));
+#endif
+            dm->skins[s] = sname[0] ? IMG_Find(sname, IT_SKIN, IF_NONE) : R_NOTEXTURE;
+        }
+
+        for (uint32_t v = 0; v < sm->num_verts; v++) {
+            dm->tcoords[v].st[0] = sm->tcoords[v][0];
+            dm->tcoords[v].st[1] = sm->tcoords[v][1];
+        }
+
+        for (uint32_t i = 0; i < sm->num_indices; i++) {
+            dm->indices[i] = sm->indices[i];
+        }
+
+        for (uint32_t f = 0; f < baked.num_frames; f++) {
+            const maliasframe_t *df = &model->frames[f];
+            float inv_scale[3] = {
+                1.0f / df->scale[0],
+                1.0f / df->scale[1],
+                1.0f / df->scale[2]
+            };
+            size_t base = (size_t)f * (size_t)sm->num_verts;
+            for (uint32_t v = 0; v < sm->num_verts; v++) {
+                maliasvert_t *dv = &dm->verts[base + v];
+                const float *p = sm->positions[base + v];
+                const float *n = sm->normals[base + v];
+                for (int k = 0; k < 3; k++) {
+                    float q = (p[k] - df->translate[k]) * inv_scale[k];
+                    if (q < -32767.0f) q = -32767.0f;
+                    if (q >  32767.0f) q =  32767.0f;
+                    dv->pos[k] = (int16_t)lroundf(q);
+                }
+                float lat = acosf(Q_clipf(n[2], -1.0f, 1.0f));
+                float lng = atan2f(n[1], n[0]);
+                dv->norm[0] = (uint8_t)((int)(lat * (255.0f / (2.0f * M_PIf))) & 255);
+                dv->norm[1] = (uint8_t)((int)(lng * (255.0f / (2.0f * M_PIf))) & 255);
+            }
+        }
+    }
+
+    H2_FreeBakedFM(&baked);
     return Q_ERR_SUCCESS;
 }
 
@@ -1832,8 +1958,10 @@ static bool MOD_UploadVertexBuffer(model_t *model, memhunk_t *hunk)
 
     for (int i = 0; i < model->nummeshes; i++) {
         maliasmesh_t *mesh = &model->meshes[i];
-        FIXUP_OFFSET(mesh->verts);
-        FIXUP_OFFSET(mesh->tcoords);
+        if (mesh->verts)
+            FIXUP_OFFSET(mesh->verts);
+        if (mesh->tcoords)
+            FIXUP_OFFSET(mesh->tcoords);
     }
 
 #if USE_MD5
@@ -1865,8 +1993,10 @@ static bool MOD_UploadIndexBuffer(model_t *model, memhunk_t *hunk)
 
     const uintptr_t base = (uintptr_t)hunk->base;
 
-    for (int i = 0; i < model->nummeshes; i++)
-        FIXUP_OFFSET(model->meshes[i].indices);
+    for (int i = 0; i < model->nummeshes; i++) {
+        if (model->meshes[i].indices)
+            FIXUP_OFFSET(model->meshes[i].indices);
+    }
 
 #if USE_MD5
     const md5_model_t *skel = model->skeleton;
@@ -1979,6 +2109,10 @@ qhandle_t GL_R_RegisterModel(const char *name)
         load = MOD_LoadQ1BSPItem;
         break;
     default:
+        if (H2_IsFlexModelBuffer(rawdata, (size_t)ret)) {
+            load = MOD_LoadFM;
+            break;
+        }
         ret = Q_ERR_UNKNOWN_FORMAT;
         goto fail2;
     }

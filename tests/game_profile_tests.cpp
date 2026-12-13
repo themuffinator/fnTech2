@@ -170,10 +170,10 @@ bool WriteZipFile(const stdfs::path &path, const std::vector<std::pair<std::stri
 
 int test_catalog_and_titles()
 {
-    CHECK(Com_GameProfileCount() == 11);
-    CHECK(Com_GameManagerProfileCount() == 11);
-    CHECK(Com_GameManagerTitleCount() == 9);
-    CHECK(Com_GameProfileByIndex(11) == nullptr);
+    CHECK(Com_GameProfileCount() == 12);
+    CHECK(Com_GameManagerProfileCount() == 12);
+    CHECK(Com_GameManagerTitleCount() == 10);
+    CHECK(Com_GameProfileByIndex(12) == nullptr);
     CHECK(Com_GameProfileById(FNTECH2_PROFILE_INVALID) == nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1_RERELEASE) != nullptr);
@@ -181,6 +181,7 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_AQTION) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_DDAY) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_PAINTBALL2) != nullptr);
+    CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_HERETIC2) != nullptr);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1_RERELEASE) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2) == 3);
@@ -190,6 +191,7 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_AQTION) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_DDAY) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_PAINTBALL2) == 1);
+    CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_HERETIC2) == 1);
 
     const fntech2_game_profile_t *q1 = Com_FindGameProfile("q1");
     CHECK(q1 != nullptr && q1->id == FNTECH2_PROFILE_Q1);
@@ -279,6 +281,21 @@ int test_catalog_and_titles()
     CHECK(Com_FindGameProfile("pb2") == pb2);
     CHECK(Com_FindGameProfile("pball") == pb2);
     CHECK(Com_FindGameProfile("DPBall") == pb2);
+
+    const fntech2_game_profile_t *h2 = Com_FindGameProfile("heretic2");
+    CHECK(h2 != nullptr && h2->id == FNTECH2_PROFILE_HERETIC2);
+    CHECK(h2->module_abi == FNTECH2_MODULE_ABI_HERETIC2);
+    CHECK(std::strcmp(h2->base_game, "base") == 0);
+    CHECK(std::strcmp(h2->retail_win_module, "gamex86.dll") == 0);
+    CHECK(Com_FindGameProfile("h2") == h2);
+    CHECK(Com_FindGameProfile("htic2") == h2);
+    CHECK(Com_FindGameProfile("heretic-ii") == h2);
+    CHECK(Com_FindGameProfile("heretic-2") == h2);
+    CHECK(Com_GameProfileAllowsProtocol(h2, 51));
+    CHECK(Com_GameProfileAllowsProtocol(h2, 1038));
+    CHECK(!Com_GameProfileAllowsProtocol(h2, 34));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(h2, "x86", ".dll"));
+    CHECK(!Com_GameManagerSupportsRetailNativeModule(h2, "x86_64", ".dll"));
 
     CHECK(Com_FindGameProfile(nullptr) == nullptr);
     CHECK(Com_FindGameProfile("") == nullptr);
@@ -898,6 +915,33 @@ int test_marker_probing_and_detection()
     CHECK(Com_ProbeGameProfileMarkers(dir_q1re_q2re.u8string().c_str()) ==
           (FNTECH2_MARKER_Q1RE | FNTECH2_MARKER_Q2RE));
 
+    // 29. Retail Heretic II via base/Htic2-0.pak
+    const stdfs::path dir_h2 = tmp_root / "heretic2_retail";
+    CHECK(WritePakFile(dir_h2 / "base" / "Htic2-0.pak", {
+        { "maps/ssdocks.bsp", "IBSP" },
+        { "pics/misc/conchars.m32", "M32" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_h2.u8string().c_str()) == FNTECH2_MARKER_HERETIC2);
+    std::string h2_str = dir_h2.u8string();
+    det_in.base_path = h2_str.c_str();
+    const fntech2_detection_result_t det_h2 = Com_DetectGameProfile(&det_in);
+    CHECK(det_h2.status == FNTECH2_DETECTION_OK);
+    CHECK(det_h2.evidence == FNTECH2_EVIDENCE_BASE_PATH);
+    CHECK(det_h2.profile != nullptr && det_h2.profile->id == FNTECH2_PROFILE_HERETIC2);
+
+    // 30. Mixed Heretic II (base/Htic2-0.pak) + Q2 (baseq2/pak0.pak) -> AMBIGUOUS
+    const stdfs::path dir_h2_q2 = tmp_root / "h2_and_q2";
+    CHECK(WritePakFile(dir_h2_q2 / "base" / "Htic2-0.pak", {
+        { "maps/ssdocks.bsp", "IBSP" },
+    }));
+    CHECK(WritePakFile(dir_h2_q2 / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/base1.bsp", "IBSP" },
+        { "maps/boss1.bsp", "IBSP" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_h2_q2.u8string().c_str()) ==
+          (FNTECH2_MARKER_HERETIC2 | FNTECH2_MARKER_Q2));
+
     stdfs::remove_all(tmp_root, ec);
     return 0;
 }
@@ -948,6 +992,12 @@ int test_resolution_and_immutability()
 
     CHECK(Com_ResolveGameProfileRequest("quake-rerelease", 0, false, &resolved, err, sizeof(err)));
     CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_Q1RE);
+
+    CHECK(Com_ResolveGameProfileRequest("heretic2", 1, true, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_HERETIC2);
+
+    CHECK(Com_ResolveGameProfileRequest("h2", 0, false, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_HERETIC2);
 
     CHECK(!Com_ResolveGameProfileRequest("invalid-game", 1, false, &resolved, err, sizeof(err)));
     CHECK(resolved == nullptr);
@@ -1015,6 +1065,14 @@ int test_resolution_and_immutability()
     CHECK(Com_GameIsQ1RE());
     CHECK(!Com_GameIsQ2RE());
     CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_q1re.cfg") == 0);
+    Com_ResetGameProfileForTests();
+
+    CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_HERETIC2, err, sizeof(err)));
+    CHECK(Com_GameIsHeretic2());
+    CHECK(!Com_GameIsQ2());
+    CHECK(!Com_GameIsQ1());
+    CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_heretic2.cfg") == 0);
+    CHECK(!Com_ActivateGameProfileId(FNTECH2_PROFILE_Q2, err, sizeof(err)));
     Com_ResetGameProfileForTests();
     return 0;
 }
@@ -1158,6 +1216,6 @@ int main()
     if (test_resolution_and_immutability() != 0) return 1;
     if (test_binary_arch_probing() != 0) return 1;
 
-    std::printf("game_profile_tests: PASS (10 profiles, 8 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
+    std::printf("game_profile_tests: PASS (12 profiles, 10 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
     return 0;
 }

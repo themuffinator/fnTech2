@@ -49,3 +49,24 @@ def test_blendo_padlock_and_freon_temp_entities() -> None:
     assert "CL_BlendoElectricSparks(te.pos1, te.dir);" in tent_c
     assert "void CL_BlendoSparkParticles(" in effects_c
     assert "void CL_BlendoElectricSparks(" in effects_c
+
+
+def test_heretic2_surface_flag_normalization_parity() -> None:
+    for rel in (
+        Path("src/refresh/surf.c"),
+        Path("src/refresh/shadow.c"),
+        Path("src/rend_vk/vk_world.c"),
+        Path("src/rend_vk/vk_shadow.c"),
+    ):
+        src = (ROOT / rel).read_text(encoding="utf-8")
+        assert "H2_NormalizeSurfFlags" in src, str(rel)
+
+
+def test_heretic2_hidden_mesh_mask_parity() -> None:
+    for rel in (
+        Path("src/refresh/mesh.c"),
+        Path("src/refresh/shadow.c"),
+        Path("src/rend_vk/vk_entity.c"),
+    ):
+        src = (ROOT / rel).read_text(encoding="utf-8")
+        assert "hidden_mesh_mask" in src, str(rel)

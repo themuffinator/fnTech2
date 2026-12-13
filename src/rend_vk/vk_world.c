@@ -17,6 +17,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 #include "common/game_profile.h"
+#include "format/heretic2.h"
 #include "renderer/view_setup.h"
 
 #include <math.h>
@@ -2387,7 +2388,14 @@ static qhandle_t VK_World_GetFaceTexture(const bsp_t *bsp, const mface_t *face,
             tex_h = mt->height;
         }
     } else {
-        Q_concat(path, sizeof(path), "textures/", face->texinfo->name, ".wal");
+        if (Com_GameIsHeretic2()) {
+            if (face->texinfo->c.flags & H2_SURF_ALPHA_TEXTURE) {
+                flags |= IF_TRANSPARENT;
+            }
+            Q_concat(path, sizeof(path), "textures/", face->texinfo->name, ".m8");
+        } else {
+            Q_concat(path, sizeof(path), "textures/", face->texinfo->name, ".wal");
+        }
         handle = VK_UI_RegisterImage(path, IT_WALL, flags);
         if (handle) {
             VK_UI_GetPicSize(&tex_w, &tex_h, handle);
@@ -2592,7 +2600,9 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
             continue;
         }
 
-        const surfflags_t surf_flags = face->texinfo->c.flags;
+        const surfflags_t surf_flags = Com_GameIsHeretic2()
+            ? H2_NormalizeSurfFlags(face->texinfo->c.flags)
+            : face->texinfo->c.flags;
         qhandle_t texture_handle =
             VK_World_GetFaceTexture(bsp, face, texture_handles, texture_inv_sizes);
         VkDescriptorSet descriptor_set = VK_UI_GetDescriptorSetForImage(texture_handle);
@@ -4429,6 +4439,16 @@ void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3
         if (is_q1) {
             Q_strlcpy(pathname, q1_face_paths[i], sizeof(pathname));
             sky_flags = IF_KEEP_EXTENSION;
+        } else if (Com_GameIsHeretic2()) {
+            if (Q_concat(pathname, sizeof(pathname), "pics/Skies/", name, com_env_suf[i], ".m8") >= sizeof(pathname)) {
+                for (int k = 0; k < i; k++) {
+                    if (new_images[k]) {
+                        VK_UI_UnregisterImage(new_images[k]);
+                    }
+                }
+                Com_WPrintf("Vulkan sky path too long for %s\n", name);
+                return;
+            }
         } else if (Q_concat(pathname, sizeof(pathname), "env/", name, com_env_suf[i], ".tga") >= sizeof(pathname)) {
             for (int k = 0; k < i; k++) {
                 if (new_images[k]) {
@@ -5818,7 +5838,10 @@ bool VK_World_GetFaceShadowMaterial(const mface_t *face,
             *out_descriptor_set = cached_set;
         }
         if (out_inv_size) {
-            const float n64_scale = (face->texinfo->c.flags & SURF_N64_UV) ? 0.5f : 1.0f;
+            const surfflags_t sf = Com_GameIsHeretic2()
+                ? H2_NormalizeSurfFlags(face->texinfo->c.flags)
+                : face->texinfo->c.flags;
+            const float n64_scale = (sf & SURF_N64_UV) ? 0.5f : 1.0f;
             out_inv_size[0] = vk_world.texinfo_inv_sizes[tex_index][0] * n64_scale;
             out_inv_size[1] = vk_world.texinfo_inv_sizes[tex_index][1] * n64_scale;
         }
@@ -5827,10 +5850,20 @@ bool VK_World_GetFaceShadowMaterial(const mface_t *face,
 
     char path[MAX_QPATH];
     imageflags_t flags = IF_REPEAT;
-    if (face->texinfo->c.flags & SURF_WARP) {
+    const surfflags_t sf = Com_GameIsHeretic2()
+        ? H2_NormalizeSurfFlags(face->texinfo->c.flags)
+        : face->texinfo->c.flags;
+    if (sf & SURF_WARP) {
         flags |= IF_TURBULENT;
     }
-    Q_concat(path, sizeof(path), "textures/", face->texinfo->name, ".wal");
+    if (Com_GameIsHeretic2()) {
+        if (face->texinfo->c.flags & H2_SURF_ALPHA_TEXTURE) {
+            flags |= IF_TRANSPARENT;
+        }
+        Q_concat(path, sizeof(path), "textures/", face->texinfo->name, ".m8");
+    } else {
+        Q_concat(path, sizeof(path), "textures/", face->texinfo->name, ".wal");
+    }
     qhandle_t handle = VK_UI_RegisterImage(path, IT_WALL, flags);
     VkDescriptorSet descriptor_set = VK_UI_GetDescriptorSetForImage(handle);
     if (!handle || !descriptor_set) {
@@ -5848,7 +5881,7 @@ bool VK_World_GetFaceShadowMaterial(const mface_t *face,
         *out_descriptor_set = descriptor_set;
     }
     if (out_inv_size) {
-        const float n64_scale = (face->texinfo->c.flags & SURF_N64_UV) ? 0.5f : 1.0f;
+        const float n64_scale = (sf & SURF_N64_UV) ? 0.5f : 1.0f;
         out_inv_size[0] = (1.0f / (float)width) * n64_scale;
         out_inv_size[1] = (1.0f / (float)height) * n64_scale;
     }

@@ -1493,7 +1493,11 @@ void GL_DrawAliasModel(const model_t *model)
     else
 #endif
     for (int i = 0; i < model->nummeshes; i++) {
+        if (i < 16 && (ent->hidden_mesh_mask & (1u << i)))
+            continue;
         const maliasmesh_t *mesh = &model->meshes[i];
+        if (mesh->numindices < 3 || mesh->numverts <= 0)
+            continue;
         m_script = Kmq2Script_ForSkin(&mesh->script, ent->skinnum);
         m_script_glow = (m_script && ent->skinnum >= 0 && ent->skinnum < KMQ2_MAX_SCRIPT_SKINS)
             ? mesh->glow_skins[ent->skinnum] : NULL;

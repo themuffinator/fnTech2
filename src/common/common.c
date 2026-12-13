@@ -33,6 +33,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/fifo.h"
 #include "common/files.h"
 #include "common/game_profile.h"
+#include "common/h2_quake2_shim.h"
 #include "common/online.h"
 #include "q1/q1_net.h"
 #include "q1/q1_online.h"
@@ -1159,6 +1160,8 @@ void Qcommon_Init(int argc, char **argv)
     Sys_RunConsole();
 
     FS_Init();
+    if (Com_GameIsHeretic2())
+        H2_ReserveNativeModuleBase(sys_basedir ? sys_basedir->string : "");
 
     Sys_RunConsole();
 

@@ -138,7 +138,7 @@ size_t SV_GetAcceptedProtocols(q2proto_protocol_t *out, size_t max_count)
 
     if (profile &&
         profile->module_abi != FNTECH2_MODULE_ABI_RERELEASE &&
-        !Com_GameIsKMQ2()) {
+        !Com_GameIsKMQ2() && !Com_GameIsHeretic2()) {
         if (svs.game_api == Q2PROTO_GAME_Q2PRO_EXTENDED ||
             svs.game_api == Q2PROTO_GAME_Q2PRO_EXTENDED_V2) {
             src = classic_extended_protocols;
@@ -163,7 +163,8 @@ size_t SV_GetAcceptedProtocols(q2proto_protocol_t *out, size_t max_count)
 q2proto_multicast_protocol_t SV_GetMulticastProtocol(void)
 {
     const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
-    if (!profile || profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE || Com_GameIsKMQ2()) {
+    if (!profile || profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE ||
+        Com_GameIsKMQ2() || Com_GameIsHeretic2()) {
         return Q2P_PROTOCOL_MULTICAST_FLOAT;
     }
     if (svs.game_api == Q2PROTO_GAME_Q2PRO_EXTENDED_V2) {
@@ -751,7 +752,8 @@ static bool parse_basic_params(const q2proto_connect_t *parsed_connect, conn_par
     if (profile && !Com_GameProfileAllowsProtocol(profile, p->protocol))
         return reject("Protocol %d is not supported by active game profile '%s'.\n", p->protocol, profile->key);
 
-    if ((!profile || profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE || Com_GameIsKMQ2()) &&
+    if ((!profile || profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE ||
+         Com_GameIsKMQ2() || Com_GameIsHeretic2()) &&
         p->protocol != PROTOCOL_VERSION_RERELEASE)
         return reject("You need a 'rerelease' capable client to connect to this server.\n");
 
@@ -2333,7 +2335,8 @@ void SV_Init(void)
     sv_timescale_warn = Cvar_Get("sv_timescale_warn", "0", 0);
     sv_timescale_kick = Cvar_Get("sv_timescale_kick", "0", 0);
     sv_allow_nodelta = Cvar_Get("sv_allow_nodelta", "1", 0);
-    sv_fps = Cvar_Get("sv_fps", (Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2()) ? "10" : "40", CVAR_LATCH);
+    sv_fps = Cvar_Get("sv_fps", (Com_GameIsAQtion() || Com_GameIsDDay() ||
+                                 Com_GameIsPaintball2() || Com_GameIsHeretic2()) ? "10" : "40", CVAR_LATCH);
     sv_force_reconnect = Cvar_Get("sv_force_reconnect", "", CVAR_LATCH);
     sv_show_name_changes = Cvar_Get("sv_show_name_changes", "0", 0);
 

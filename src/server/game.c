@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "server.h"
 #include "common/online.h"
 #include "game3_proxy/game3_proxy.h"
+#include "heretic2_proxy/heretic2_proxy.h"
 #include "kmq2_proxy/kmq2_proxy.h"
 #include "q2test_proxy/q2test_proxy.h"
 #include "common/loc.h"
@@ -1165,9 +1166,23 @@ void SV_InitGameProgs(void)
          profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL);
     bool use_q2test_abi = profile &&
         profile->module_abi == FNTECH2_MODULE_ABI_Q2TEST;
+    bool use_heretic2_abi = profile &&
+        profile->module_abi == FNTECH2_MODULE_ABI_HERETIC2;
     bool use_rerelease_abi = !profile || profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE;
 
-    if (use_kmq2_abi) {
+    if (use_heretic2_abi) {
+        int h2_apiversion = 0;
+        ge = GetHeretic2Proxy(&import, entry, &h2_apiversion);
+        Com_DPrintf("Heretic II game API version: %d (profile %s)\n", h2_apiversion, profile->key);
+        if (!ge) {
+            Com_Error(ERR_DROP,
+                      "Active profile '%s' expects Heretic II Game API %d, but loaded module exported API %d",
+                      profile->key, H2_GAME_API_VERSION, h2_apiversion);
+        }
+        Com_DPrintf("... using heretic2 proxy game\n");
+        svs.game_api = Q2PROTO_GAME_Q2PRO_EXTENDED_V2;
+        Cvar_SetInteger(g_features, GMF_PROTOCOL_EXTENSIONS, FROM_CODE);
+    } else if (use_kmq2_abi) {
         int kmq2_apiversion = 0;
         bool is_tfol = (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL);
         ge = GetKmq2Proxy(&import, entry, is_tfol, &kmq2_apiversion);

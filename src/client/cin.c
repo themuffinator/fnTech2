@@ -94,6 +94,7 @@ static const avformat_t formats[] = {
     { ".mp4", "mp4", AV_CODEC_ID_H264 },
     { ".roq", "roq", AV_CODEC_ID_ROQ },
     { ".cin", "idcin", AV_CODEC_ID_IDCIN },
+    { ".smk", "smk", AV_CODEC_ID_SMACKVIDEO },
 };
 
 static int cin_vfs_read(void *opaque, uint8_t *buf, int buf_size)
@@ -726,8 +727,8 @@ static bool SCR_StartCinematic(const char *name)
         }
     }
 
-    /* Blendo profiles ship cinematics (video/blank.cin, video/b01.roq, etc.) inside .pk3 archives */
-    if (ret == AVERROR(ENOENT) && Com_GameIsBlendo()) {
+    /* Blendo and Heretic II profiles support VFS-resolved cinematics (e.g. case-insensitive .smk or archived .roq/.cin) */
+    if (ret == AVERROR(ENOENT) && (Com_GameIsBlendo() || Com_GameIsHeretic2())) {
         for (int i = 0; i < q_countof(formats); i++) {
             if (!(supported & BIT(i)))
                 continue;
@@ -871,14 +872,15 @@ void SCR_PlayCinematic(const char *name)
     OGG_Stop();
 
     if (!Q_stricmp(ext, ".pcx") || !Q_stricmp(ext, ".png") ||
-        !Q_stricmp(ext, ".tga") || !Q_stricmp(ext, ".jpg")) {
+        !Q_stricmp(ext, ".tga") || !Q_stricmp(ext, ".jpg") ||
+        !Q_stricmp(ext, ".m8") || !Q_stricmp(ext, ".m32")) {
         cin.static_pic = R_RegisterTempPic(name);
         if (!cin.static_pic) {
             SCR_FinishCinematic();
             return;
         }
         R_GetPicSize(&cin.width, &cin.height, cin.static_pic);
-    } else if (!Q_stricmp(ext, ".cin") || !Q_stricmp(ext, ".roq")) {
+    } else if (!Q_stricmp(ext, ".cin") || !Q_stricmp(ext, ".roq") || !Q_stricmp(ext, ".smk")) {
         if (!SCR_StartCinematic(name)) {
             SCR_FinishCinematic();
             return;
@@ -912,7 +914,7 @@ int SCR_CheckForCinematic(const char *name)
     const char *ext = COM_FileExtension(name);
     int len = (int)(ext - name);
     int ret = Q_ERR(ENOSYS);
-    unsigned flags = Com_GameIsBlendo() ? 0 : FS_TYPE_REAL;
+    unsigned flags = (Com_GameIsBlendo() || Com_GameIsHeretic2()) ? 0 : FS_TYPE_REAL;
 
     for (int i = 0; i < q_countof(formats); i++) {
         if (!(supported & BIT(i)))

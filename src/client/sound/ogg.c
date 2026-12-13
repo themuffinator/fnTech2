@@ -927,12 +927,12 @@ void OGG_Update(void)
     }
 }
 
-static void add_music_dir(const char *path, unsigned flags)
+static void add_music_subdir(const char *path, const char *subdir, unsigned flags)
 {
     char fullpath[MAX_OSPATH];
     size_t len;
 
-    len = Q_snprintf(fullpath, sizeof(fullpath), "%s/music", path);
+    len = Q_snprintf(fullpath, sizeof(fullpath), "%s/%s", path, subdir);
     if (len >= sizeof(fullpath))
         return;
 
@@ -960,6 +960,13 @@ static void add_music_dir(const char *path, unsigned flags)
     }
 
     Z_Free(list.files);
+}
+
+static void add_music_dir(const char *path, unsigned flags)
+{
+    add_music_subdir(path, "music", flags);
+    if (Com_GameIsHeretic2())
+        add_music_subdir(path, "Music", flags);
 }
 
 static void free_track_list(void)

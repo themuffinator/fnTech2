@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_scrn.c -- master for refresh, status bar, console, chat, notify, etc
 
 #include "client.h"
+#include "client/heretic2_client.h"
 #include "client/ui_modern.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
@@ -1437,6 +1438,17 @@ void SCR_RegisterMedia(void)
         return;
     }
 
+    if (Com_GameIsHeretic2()) {
+        scr.backtile_pic = R_RegisterImage("misc/backtile", IT_PIC, IF_PERMANENT | IF_REPEAT);
+        scr.pause_pic = R_RegisterPic("misc/pause");
+        scr.loading_pic = R_RegisterPic("misc/loading");
+        scr.net_pic = R_RegisterPic("misc/net");
+        scr_crosshair_changed(scr_crosshair);
+        scr_font_changed(scr_font);
+        H2_CL_RegisterMedia();
+        return;
+    }
+
     for (i = 0; i < STAT_MINUS; i++)
         scr.sb_pics[0][i] = R_RegisterPic(va("num_%d", i));
     scr.sb_pics[0][i] = R_RegisterPic("num_minus");
@@ -1639,7 +1651,7 @@ void SCR_Init(void)
     scr_viewsize = Cvar_Get("viewsize", "100", CVAR_ARCHIVE);
     scr_showpause = Cvar_Get("scr_showpause", "1", 0);
     scr_demobar = Cvar_Get("scr_demobar", "1", 0);
-    scr_font = Cvar_Get("scr_font", "conchars", 0);
+    scr_font = Cvar_Get("scr_font", Com_GameIsHeretic2() ? "misc/conchars" : "conchars", 0);
     scr_font->changed = scr_font_changed;
     scr_scale = Cvar_Get("scr_scale", "0", CVAR_ARCHIVE);
     scr_scale->changed = scr_scale_changed;

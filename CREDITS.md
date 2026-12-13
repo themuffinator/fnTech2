@@ -98,8 +98,9 @@ wraps under `subprojects/*.wrap`:
   screenshot codecs.
 - [libcurl](https://curl.se/libcurl/) — HTTP content downloads.
 - [FFmpeg](https://ffmpeg.org/) (`libavcodec`, `libavformat`, `libavutil`,
-  `libswresample`, `libswscale`) — cinematic (`idcin`, `roq`/`roq_dpcm`, Ogg
-  Theora) and music (Ogg Vorbis, PCM) decoding.
+  `libswresample`, `libswscale`) — cinematic (`idcin`, `roq`/`roq_dpcm`,
+  `smackvideo`/`smackaudio` `.smk`, Ogg Theora) and music (Ogg Vorbis, PCM)
+  decoding.
 - [Dear ImGui](https://github.com/ocornut/imgui) (`v1.92.9b`, MIT License) —
   immediate-mode GUI toolkit powering the standalone `fntech2-launcher`
   (`subprojects/imgui.wrap`).
@@ -132,6 +133,6 @@ provenance summaries.
 ## Trademarks
 
 Quake, Quake II, Quake II: The Reckoning, Quake II: Ground Zero, Quake II
-Rerelease, Gravity Bone, Thirty Flights of Loving, id Tech, Steam, and GOG are
-trademarks of their respective owners. fnTech2 is an independent,
+Rerelease, Heretic II, Gravity Bone, Thirty Flights of Loving, id Tech, Steam,
+and GOG are trademarks of their respective owners. fnTech2 is an independent,
 non-affiliated open-source engine project.

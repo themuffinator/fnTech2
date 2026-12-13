@@ -86,7 +86,8 @@ enum class EmblemKind {
     AQtion,
     DDay,
     Paintball2,
-    Q1
+    Q1,
+    Heretic2
 };
 
 Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
@@ -170,6 +171,13 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         accent = { 0.76f, 0.45f, 0.20f, 1.0f };
         accent2 = { 0.94f, 0.74f, 0.44f, 1.0f };
         rim = { 0.82f, 0.52f, 0.24f, 0.56f };
+        break;
+    case EmblemKind::Heretic2:
+        bgTop = { 0.09f, 0.20f, 0.15f, 1.0f };
+        bgBot = { 0.04f, 0.08f, 0.07f, 1.0f };
+        accent = { 0.24f, 0.86f, 0.48f, 1.0f };
+        accent2 = { 0.92f, 0.76f, 0.34f, 1.0f };
+        rim = { 0.92f, 0.76f, 0.34f, 0.58f };
         break;
     }
 
@@ -293,6 +301,22 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         const float spike = std::min(nail, nailCap);
         const Color spikeCol = Lerp(accent2, accent, std::clamp((v + 0.4f) * 0.7f, 0.0f, 1.0f));
         out = Blend(out, { spikeCol.r, spikeCol.g, spikeCol.b, SmoothAlpha(spike, aa) });
+    } else if (kind == EmblemKind::Heretic2) {
+        // Heretic II Sidhe emblem: gilded trident/sword-staff + glowing emerald arcane orb
+        const float shaft = SdSegment(u, v, 0.0f, -0.58f, 0.0f, 0.64f, 0.058f);
+        const float prongL = SdSegment(u, v, -0.34f, -0.52f, -0.24f, -0.06f, 0.052f);
+        const float prongR = SdSegment(u, v,  0.34f, -0.52f,  0.24f, -0.06f, 0.052f);
+        const float arc = SdSegment(u, v, -0.24f, -0.06f, 0.24f, -0.06f, 0.052f);
+        const float guard = SdSegment(u, v, -0.22f, 0.34f, 0.22f, 0.34f, 0.044f);
+        float metal = std::min(shaft, std::min(std::min(prongL, prongR), std::min(arc, guard)));
+        const Color goldCol = Lerp(accent2, { 0.68f, 0.48f, 0.16f, 1.0f }, grad);
+        out = Blend(out, { goldCol.r, goldCol.g, goldCol.b, SmoothAlpha(metal, aa) });
+        const float aura = SdCircle(u, v, 0.0f, -0.22f, 0.26f);
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.34f * SmoothAlpha(aura, aa) });
+        const float orb = SdCircle(u, v, 0.0f, -0.22f, 0.135f);
+        out = Blend(out, { accent.r, accent.g, accent.b, SmoothAlpha(orb, aa) });
+        const float spec = SdCircle(u, v, -0.04f, -0.26f, 0.045f);
+        out = Blend(out, { 0.85f, 1.0f, 0.90f, 0.85f * SmoothAlpha(spec, aa) });
     } else {
         // Industrial id Tech 2 emblem: forged crescent arc + twin vertical pillars ("II")
         const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.06f, 0.52f)) - 0.085f;
@@ -384,6 +408,7 @@ IconImage RenderProfileIcon(const fntech2_game_profile_t *profile, int size)
     case FNTECH2_PROFILE_PAINTBALL2:  return RenderEmblem(EmblemKind::Paintball2, size);
     case FNTECH2_PROFILE_Q1:          return RenderEmblem(EmblemKind::Q1, size);
     case FNTECH2_PROFILE_Q1RE:        return RenderEmblem(EmblemKind::Q1, size);
+    case FNTECH2_PROFILE_HERETIC2:    return RenderEmblem(EmblemKind::Heretic2, size);
     default:                          return RenderEmblem(EmblemKind::App, size);
     }
 }

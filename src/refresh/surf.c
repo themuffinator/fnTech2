@@ -21,6 +21,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
  *
  */
 #include "gl.h"
+#include "common/game_profile.h"
+#include "format/heretic2.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 
@@ -1333,7 +1335,13 @@ void GL_LoadWorld(const char *name)
                 info->image = R_NOTEXTURE;
             } else {
                 imageflags_t flags = (info->c.flags & SURF_WARP) ? IF_TURBULENT : IF_NONE;
-                Q_concat(buffer, sizeof(buffer), "textures/", info->name, ".wal");
+                if (Com_GameIsHeretic2()) {
+                    if (info->c.flags & H2_SURF_ALPHA_TEXTURE)
+                        flags |= IF_TRANSPARENT;
+                    Q_concat(buffer, sizeof(buffer), "textures/", info->name, ".m8");
+                } else {
+                    Q_concat(buffer, sizeof(buffer), "textures/", info->name, ".wal");
+                }
                 info->image = IMG_Find(buffer, IT_WALL, flags);
             }
         }
@@ -1344,7 +1352,10 @@ void GL_LoadWorld(const char *name)
     // setup drawflags, etc
     for (i = n64surfs = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
         // hack surface flags into drawflags for faster access
-        surf->drawflags |= surf->texinfo->c.flags & ~DSURF_PLANEBACK;
+        uint32_t cflags = Com_GameIsHeretic2()
+            ? H2_NormalizeSurfFlags(surf->texinfo->c.flags)
+            : surf->texinfo->c.flags;
+        surf->drawflags |= cflags & ~DSURF_PLANEBACK;
 
         // Apply per-map/cvar Quake 1 liquid translucency (wateralpha/lavaalpha/slimealpha/telealpha)
         if (bsp->q1_data && (surf->drawflags & SURF_WARP) && !(surf->drawflags & SURF_TRANS_MASK)) {

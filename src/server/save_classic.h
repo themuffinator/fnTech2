@@ -86,6 +86,35 @@ bool SV_ClassicSave_ParseLevelHeader(const byte *data, size_t len,
                                      size_t cs_stride,
                                      byte *out_portalbits, size_t portalbits_capacity);
 
+/* -------------------------------------------------------------------------
+ * Authentic retail Heretic II binary savegame metadata codec & validator:
+ *   - server.ssv: comment[64] + mapcmd[128] + N * (cvar_name[128] + cvar_val[128])
+ *   - <map>.sv2:  configstrings[1860][64] + int32 portalopen[1024] (123,136 bytes)
+ * ------------------------------------------------------------------------- */
+#define H2_SAVE_COMMENT_SIZE            64
+#define H2_SAVE_HEADER_SIZE             (H2_SAVE_COMMENT_SIZE + CLASSIC_SAVE_MAPCMD_SIZE)
+#define H2_SAVE_MAX_CONFIGSTRINGS       1860
+#define H2_SAVE_SV2_SIZE                (H2_SAVE_MAX_CONFIGSTRINGS * CLASSIC_SAVE_CS_STRIDE + CLASSIC_SAVE_MAX_PORTALS * 4)
+
+typedef struct {
+    char                comment[H2_SAVE_COMMENT_SIZE];
+    char                mapcmd[CLASSIC_SAVE_MAPCMD_SIZE];
+    bool                is_autosave;
+    size_t              num_cvars;
+    classic_save_cvar_t cvars[CLASSIC_SAVE_MAX_CVARS];
+} h2_server_save_t;
+
+bool SV_Heretic2Save_ParseServer(const byte *data, size_t len, h2_server_save_t *out);
+size_t SV_Heretic2Save_WriteServer(const h2_server_save_t *in, byte *out, size_t capacity);
+bool SV_Heretic2Save_WriteLevelHeader(const char *configstrings_base, size_t num_configstrings,
+                                      size_t cs_stride,
+                                      const byte *portalbits, size_t portal_bytes,
+                                      byte *out, size_t out_size);
+bool SV_Heretic2Save_ParseLevelHeader(const byte *data, size_t len,
+                                      char *out_configstrings_base, size_t num_configstrings,
+                                      size_t cs_stride,
+                                      byte *out_portalbits, size_t portalbits_capacity);
+
 #ifdef __cplusplus
 }
 #endif

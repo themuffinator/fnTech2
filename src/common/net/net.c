@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "shared/shared.h"
 #include "common/common.h"
 #include "common/cvar.h"
+#include "common/game_profile.h"
 #include "common/fifo.h"
 #if USE_DEBUG
 #include "common/files.h"
@@ -1903,7 +1904,7 @@ void NET_Init(void)
     net_ip->changed = net_udp_param_changed;
     net_ip6 = Cvar_Get("net_ip6", "", 0);
     net_ip6->changed = net_udp_param_changed;
-    net_port = Cvar_Get("net_port", STRINGIFY(PORT_SERVER), 0);
+    net_port = Cvar_Get("net_port", Com_GameIsHeretic2() ? "28910" : STRINGIFY(PORT_SERVER), 0);
     net_port->changed = net_udp_param_changed;
 
 #if USE_CLIENT

@@ -18,6 +18,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "server.h"
 #include "save_classic.h"
+#include "heretic2_proxy/heretic2_proxy.h"
+#include "format/heretic2.h"
 #include "common/game_profile.h"
 #include "common/mapdb.h"
 
@@ -56,7 +58,8 @@ static bool is_classic_retail_profile(void)
                        profile->id == FNTECH2_PROFILE_Q2_TEST ||
                        profile->id == FNTECH2_PROFILE_AQTION ||
                        profile->id == FNTECH2_PROFILE_DDAY ||
-                       profile->id == FNTECH2_PROFILE_PAINTBALL2);
+                       profile->id == FNTECH2_PROFILE_PAINTBALL2 ||
+                       profile->id == FNTECH2_PROFILE_HERETIC2);
 }
 
 static bool use_classic_retail_savegames(void)
@@ -70,6 +73,56 @@ static bool use_classic_retail_savegames(void)
 
 static int write_classic_server_file(savetype_t autosave)
 {
+    if (Com_GameIsHeretic2()) {
+        h2_server_save_t *save = Z_TagMallocz(sizeof(*save), TAG_SERVER);
+        if (autosave == SAVE_LEVEL_START) {
+            Q_snprintf(save->comment, sizeof(save->comment), "ENTERING %s", sv.configstrings[CS_NAME]);
+        } else {
+            time_t aclock = time(NULL);
+            struct tm *newtime = localtime(&aclock);
+            if (newtime) {
+                Q_snprintf(save->comment, sizeof(save->comment), "%2i:%i%i %2i/%2i  %s",
+                           newtime->tm_hour, newtime->tm_min / 10, newtime->tm_min % 10,
+                           newtime->tm_mon + 1, newtime->tm_mday, sv.configstrings[CS_NAME]);
+            } else {
+                Q_strlcpy(save->comment, sv.configstrings[CS_NAME], sizeof(save->comment));
+            }
+        }
+        Q_strlcpy(save->mapcmd, sv.mapcmd, sizeof(save->mapcmd));
+
+        for (cvar_t *var = cvar_vars; var && save->num_cvars < CLASSIC_SAVE_MAX_CVARS; var = var->next) {
+            if (!(var->flags & CVAR_LATCH) || (var->flags & CVAR_PRIVATE))
+                continue;
+            if (strlen(var->name) >= CLASSIC_SAVE_CVAR_NAME_SIZE ||
+                strlen(var->string) >= CLASSIC_SAVE_CVAR_VAL_SIZE)
+                continue;
+            Q_strlcpy(save->cvars[save->num_cvars].name, var->name, CLASSIC_SAVE_CVAR_NAME_SIZE);
+            Q_strlcpy(save->cvars[save->num_cvars].value, var->string, CLASSIC_SAVE_CVAR_VAL_SIZE);
+            save->num_cvars++;
+        }
+
+        size_t max_bytes = H2_SAVE_HEADER_SIZE + save->num_cvars * CLASSIC_SAVE_CVAR_PAIR_SIZE;
+        byte *raw = Z_TagMalloc(max_bytes, TAG_SERVER);
+        size_t written = SV_Heretic2Save_WriteServer(save, raw, max_bytes);
+        Z_Free(save);
+        if (!written) {
+            Z_Free(raw);
+            return -1;
+        }
+        int ret = FS_WriteFile("save/" SAVE_CURRENT "/server.ssv", raw, written);
+        Z_Free(raw);
+        if (ret < 0)
+            return -1;
+
+        char game_path[MAX_OSPATH];
+        if (Q_snprintf(game_path, sizeof(game_path), "%s/save/" SAVE_CURRENT "/game.ssv", fs_gamedir) >= sizeof(game_path))
+            return -1;
+        if (FS_CreatePath(game_path))
+            return -1;
+        g_classic_save->WriteGameFile(game_path, autosave == SAVE_LEVEL_START);
+        return 0;
+    }
+
     classic_server_save_t *save = Z_TagMallocz(sizeof(*save), TAG_SERVER);
     if (autosave == SAVE_LEVEL_START) {
         Q_snprintf(save->comment, sizeof(save->comment), "ENTERING %s", sv.configstrings[CS_NAME]);
@@ -125,6 +178,48 @@ static int write_classic_level_file(void)
     char name[MAX_OSPATH];
     byte portalbits[MAX_MAP_PORTAL_BYTES];
     int portal_bytes = CM_WritePortalBits(&sv.cm, portalbits);
+
+    if (Com_GameIsHeretic2()) {
+        char (*raw_cs)[CLASSIC_SAVE_CS_STRIDE] =
+            Z_TagMallocz(H2_SAVE_MAX_CONFIGSTRINGS * CLASSIC_SAVE_CS_STRIDE, TAG_SERVER);
+        for (int i = 0; i < H2_SAVE_MAX_CONFIGSTRINGS; i++) {
+            if (i >= H2_CS_STATUSBAR && i < H2_CS_STATUSBAR + H2_CS_STATUSBAR_COUNT)
+                continue;
+            Q_strlcpy(raw_cs[i], Heretic2_GetRawConfigstring(i), sizeof(raw_cs[i]));
+        }
+        /* Preserve full multi-slot Heretic II statusbar string without 63-byte truncation. */
+        Q_strlcpy(raw_cs[H2_CS_STATUSBAR],
+                  Heretic2_GetRawConfigstring(H2_CS_STATUSBAR),
+                  H2_CS_STATUSBAR_COUNT * CLASSIC_SAVE_CS_STRIDE);
+
+        byte *sv2_buf = Z_TagMalloc(H2_SAVE_SV2_SIZE, TAG_SERVER);
+        bool ok = SV_Heretic2Save_WriteLevelHeader((const char *)raw_cs,
+                                                   H2_SAVE_MAX_CONFIGSTRINGS,
+                                                   sizeof(raw_cs[0]),
+                                                   portalbits, (size_t)portal_bytes,
+                                                   sv2_buf, H2_SAVE_SV2_SIZE);
+        Z_Free(raw_cs);
+        if (!ok) {
+            Z_Free(sv2_buf);
+            return -1;
+        }
+        if (Q_snprintf(name, MAX_QPATH, "save/" SAVE_CURRENT "/%s.sv2", sv.name) >= MAX_QPATH) {
+            Z_Free(sv2_buf);
+            return -1;
+        }
+        int ret = FS_WriteFile(name, sv2_buf, H2_SAVE_SV2_SIZE);
+        Z_Free(sv2_buf);
+        if (ret < 0)
+            return -1;
+
+        char sav_path[MAX_OSPATH];
+        if (Q_snprintf(sav_path, sizeof(sav_path), "%s/save/" SAVE_CURRENT "/%s.sav", fs_gamedir, sv.name) >= sizeof(sav_path))
+            return -1;
+        if (FS_CreatePath(sav_path))
+            return -1;
+        g_classic_save->WriteLevelFile(sav_path);
+        return 0;
+    }
 
     byte *sv2_buf = Z_TagMalloc(CLASSIC_SAVE_SV2_SIZE, TAG_SERVER);
     bool ok = SV_ClassicSave_WriteLevelHeader((const char *)sv.configstrings,
@@ -531,6 +626,24 @@ char *SV_GetSaveInfo(const char *dir)
     if (msg_read.cursize < 4 || RL32(msg_read.data) != SAVE_MAGIC1) {
         if (!is_classic_retail_profile())
             return NULL;
+        if (Com_GameIsHeretic2()) {
+            h2_server_save_t *hsave = Z_TagMalloc(sizeof(*hsave), TAG_GENERAL);
+            bool ok = SV_Heretic2Save_ParseServer(msg_read.data, msg_read.cursize, hsave);
+            if (!ok) {
+                Z_Free(hsave);
+                return NULL;
+            }
+            char *res = NULL;
+            if (hsave->comment[0]) {
+                res = Z_CopyString(hsave->comment);
+            } else {
+                Q_strlcpy(name, hsave->mapcmd, sizeof(name));
+                SV_GetFriendlyMapDBTitle(name, sizeof(name), hsave->comment);
+                res = Z_CopyString(name);
+            }
+            Z_Free(hsave);
+            return res;
+        }
         classic_server_save_t *csave = Z_TagMalloc(sizeof(*csave), TAG_GENERAL);
         bool ok = SV_ClassicSave_ParseServer(msg_read.data, msg_read.cursize, csave);
         if (!ok) {
@@ -608,6 +721,47 @@ static int read_server_file(void)
     if (msg_read.cursize < 4 || RL32(msg_read.data) != SAVE_MAGIC1) {
         if (!is_classic_retail_profile())
             return -1;
+
+        if (Com_GameIsHeretic2()) {
+            h2_server_save_t *hsave = Z_TagMalloc(sizeof(*hsave), TAG_GENERAL);
+            if (!SV_Heretic2Save_ParseServer(msg_read.data, msg_read.cursize, hsave)) {
+                Z_Free(hsave);
+                return -1;
+            }
+
+            memset(&cmd, 0, sizeof(cmd));
+            cmd.loadgame = hsave->is_autosave ? LOAD_LEVEL_START : LOAD_NORMAL;
+            Q_strlcpy(cmd.buffer, hsave->mapcmd, sizeof(cmd.buffer));
+
+            if (!SV_ParseMapCmd(&cmd)) {
+                Z_Free(hsave);
+                return -1;
+            }
+
+            Com_AbortFunc(abort_func, &cmd.cm);
+            SV_Shutdown("Server restarted\n", ERR_RECONNECT);
+
+            for (size_t i = 0; i < hsave->num_cvars; i++) {
+                cvar_t *cvar = Cvar_FindVar(hsave->cvars[i].name);
+                if (!cvar || (cvar->flags & CVAR_LATCH))
+                    Cvar_UserSet(hsave->cvars[i].name, hsave->cvars[i].value);
+            }
+            Z_Free(hsave);
+
+            SV_InitGame(MVD_SPAWN_DISABLED);
+
+            if (!g_classic_save)
+                Com_Error(ERR_DROP, "Active game module does not support Heretic II savegames");
+
+            char game_path[MAX_OSPATH];
+            if (Q_snprintf(game_path, sizeof(game_path), "%s/save/" SAVE_CURRENT "/game.ssv", fs_gamedir) >= sizeof(game_path))
+                Com_Error(ERR_DROP, "Savegame path too long");
+            g_classic_save->ReadGameFile(game_path);
+
+            Com_AbortFunc(NULL, NULL);
+            SV_SpawnServer(&cmd);
+            return 0;
+        }
 
         classic_server_save_t *csave = Z_TagMalloc(sizeof(*csave), TAG_GENERAL);
         if (!SV_ClassicSave_ParseServer(msg_read.data, msg_read.cursize, csave)) {
@@ -745,10 +899,57 @@ static int read_level_file(void)
         }
 
         byte portalbits[CLASSIC_SAVE_PORTAL_BYTES];
-        if (!SV_ClassicSave_ParseLevelHeader((const byte *)data, len,
-                                             (char *)sv.configstrings, (size_t)svs.csr.end,
-                                             sizeof(sv.configstrings[0]),
-                                             portalbits, sizeof(portalbits))) {
+        if (Com_GameIsHeretic2()) {
+            char (*raw_cs)[CLASSIC_SAVE_CS_STRIDE] =
+                Z_TagMallocz(H2_SAVE_MAX_CONFIGSTRINGS * CLASSIC_SAVE_CS_STRIDE, TAG_SERVER);
+            if (!SV_Heretic2Save_ParseLevelHeader((const byte *)data, len,
+                                                  (char *)raw_cs, H2_SAVE_MAX_CONFIGSTRINGS,
+                                                  sizeof(raw_cs[0]),
+                                                  portalbits, sizeof(portalbits))) {
+                Z_Free(raw_cs);
+                FS_FreeFile(data);
+                return -1;
+            }
+            Heretic2_ClearRawConfigstrings();
+            /* Copy full contiguous multi-slot statusbar directly from raw .sv2 bytes. */
+            char sb_buf[H2_CS_STATUSBAR_COUNT * CLASSIC_SAVE_CS_STRIDE];
+            size_t sb_off = (size_t)H2_CS_STATUSBAR * CLASSIC_SAVE_CS_STRIDE;
+            size_t sb_max = sizeof(sb_buf);
+            size_t sb_len = Q_strnlen((const char *)data + sb_off, sb_max - 1);
+            memcpy(sb_buf, (const char *)data + sb_off, sb_len);
+            sb_buf[sb_len] = '\0';
+            if (sb_buf[0]) {
+                Heretic2_SetRawConfigstring(H2_CS_STATUSBAR, sb_buf);
+                size_t dst_max = (size_t)(svs.csr.end - CS_STATUSBAR) * CS_MAX_STRING_LENGTH;
+                size_t copy_len = min(sb_len, min(dst_max - 1, Com_ConfigstringSize(&svs.csr, CS_STATUSBAR) - 1));
+                memcpy(sv.configstrings[CS_STATUSBAR], sb_buf, copy_len);
+                sv.configstrings[CS_STATUSBAR][copy_len] = '\0';
+            }
+            for (int i = 0; i < H2_SAVE_MAX_CONFIGSTRINGS; i++) {
+                if (i >= H2_CS_STATUSBAR && i < H2_CS_STATUSBAR + H2_CS_STATUSBAR_COUNT)
+                    continue;
+                if (!raw_cs[i][0])
+                    continue;
+                const char *val = raw_cs[i];
+                char expanded[MAX_QPATH * 2];
+                if (i >= H2_CS_MODELS && i < H2_CS_MODELS + H2_MAX_MODELS) {
+                    H2_ExpandModelPath(val, expanded, sizeof(expanded));
+                    val = expanded;
+                } else if (i >= H2_CS_SOUNDS && i < H2_CS_SOUNDS + H2_MAX_SOUNDS) {
+                    H2_ExpandSoundPath(val, expanded, sizeof(expanded));
+                    val = expanded;
+                }
+                Heretic2_SetRawConfigstring(i, val);
+                int eng_idx = Heretic2_RemapConfigstringToEngine(i, &svs.csr);
+                if (eng_idx >= 0 && eng_idx < svs.csr.end) {
+                    Q_strlcpy(sv.configstrings[eng_idx], val, sizeof(sv.configstrings[eng_idx]));
+                }
+            }
+            Z_Free(raw_cs);
+        } else if (!SV_ClassicSave_ParseLevelHeader((const byte *)data, len,
+                                                    (char *)sv.configstrings, (size_t)svs.csr.end,
+                                                    sizeof(sv.configstrings[0]),
+                                                    portalbits, sizeof(portalbits))) {
             FS_FreeFile(data);
             return -1;
         }

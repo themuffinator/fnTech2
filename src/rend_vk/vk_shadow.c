@@ -9,6 +9,8 @@ Copyright (C) 2026
 #include "vk_entity.h"
 #include "vk_world.h"
 #include "vk_world_spv.h"
+#include "common/game_profile.h"
+#include "format/heretic2.h"
 #include "renderer/light_cluster.h"
 #include "renderer/view_setup.h"
 
@@ -3270,7 +3272,11 @@ static const vk_shadow_face_bounds_t *VK_Shadow_WorldFaceBounds(const bsp_t *bsp
     for (int i = 0; i < bsp->numfaces; i++) {
         const mface_t *face = &bsp->faces[i];
         ClearBounds(bounds[i].mins, bounds[i].maxs);
-        if (face->texinfo && (face->texinfo->c.flags & SURF_ALPHATEST)) {
+        surfflags_t sf = face->texinfo ? face->texinfo->c.flags : 0u;
+        if (Com_GameIsHeretic2()) {
+            sf = H2_NormalizeSurfFlags(sf);
+        }
+        if (face->texinfo && (sf & SURF_ALPHATEST)) {
             bounds[i].alpha_test = VK_World_GetFaceShadowMaterial(
                 face, &bounds[i].alpha_descriptor_set,
                 bounds[i].alpha_inv_size);
@@ -3338,7 +3344,11 @@ static bool VK_Shadow_ConsiderWorldFace(const bsp_t *bsp,
     }
     // BSP loader only sets DSURF_PLANEBACK in face->drawflags; texinfo->c.flags
     // carries SURF_SKY, SURF_NODRAW, SURF_TRANS_MASK, and SURF_ALPHATEST.
-    int flags = face->drawflags | (face->texinfo ? face->texinfo->c.flags : 0);
+    surfflags_t tflags = face->texinfo ? face->texinfo->c.flags : 0u;
+    if (Com_GameIsHeretic2()) {
+        tflags = H2_NormalizeSurfFlags(tflags);
+    }
+    int flags = face->drawflags | (int)tflags;
     if (flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK)) {
         return true;
     }
@@ -3915,6 +3925,9 @@ static bool VK_Shadow_EmitCasterRange(const shadow_view_desc_t *view,
                             }
                             surfflags_t sf =
                                 face->texinfo ? face->texinfo->c.flags : 0;
+                            if (Com_GameIsHeretic2()) {
+                                sf = H2_NormalizeSurfFlags(sf);
+                            }
                             if ((face->drawflags | sf) &
                                 (SURF_NODRAW | SURF_SKY | SURF_TRANS_MASK)) {
                                 continue;

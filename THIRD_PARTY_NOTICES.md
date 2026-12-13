@@ -40,6 +40,16 @@ replace, [`LICENSE`](LICENSE) or the licenses shipped with each dependency.
   source release (including Victor Luchits' GPL-2.0-or-later QFusion SKM1 format)
   as format and behavior references. No Paintball 2 game data, maps, models,
   textures, or game modules are redistributed.
+- **Heretic II clean-room interoperability subsystem**: `inc/format/heretic2.h`,
+  `src/common/heretic2_assets.c`, `inc/shared/heretic2_game.h`,
+  `src/common/h2_quake2_shim.c`, `src/common/h2_shim_host.c`,
+  `src/server/heretic2_proxy/`, `inc/common/heretic2_proto.h`,
+  `src/common/heretic2_proto.c`, and `src/client/heretic2_client.c` are
+  authored cleanly under `GPL-2.0-or-later` from published Quake II / Heretic II
+  format specifications, official mod SDK conventions, and lawful black-box
+  interoperability observation of user-supplied retail installations. No retail
+  Heretic II game data, archives, or DLLs (`gamex86.dll`, `Player.dll`,
+  `H2Common.dll`) are redistributed.
 - **WORR renderer & client UX adaptation**: `src/rend_vk/` (Vulkan backend and
   GLSL shaders), shared `inc/renderer/` + `src/renderer/` front-end helpers,
   OpenGL parity updates in `src/refresh/`, and weapon/inventory wheel,

@@ -26,6 +26,9 @@ common_src = [
   'src/common/game3_convert.c',
   'src/common/game3_pmove/new.c',
   'src/common/game3_pmove/old.c',
+  'src/common/h2_shim_host.c',
+  'src/common/heretic2_assets.c',
+  'src/common/heretic2_proto.c',
   'src/common/kmq2_script.c',
   'src/common/natsort.c',
   'src/common/hash_map.c',
@@ -109,6 +112,7 @@ common_src = [
   'inc/shared/files.h',
   'inc/shared/game.h',
   'inc/shared/game3_shared.h',
+  'inc/shared/heretic2_game.h',
   'inc/shared/list.h',
   'inc/shared/m_flash.h',
   'inc/shared/platform.h',
@@ -129,7 +133,9 @@ common_src = [
   'inc/common/game_manager.h',
   'inc/common/game_profile.h',
   'inc/common/gamedll.h',
+  'inc/common/h2_quake2_shim.h',
   'inc/common/hash_map.h',
+  'inc/common/heretic2_proto.h',
   'inc/common/intreadwrite.h',
   'inc/common/loc.h',
   'inc/common/math.h',
@@ -150,6 +156,7 @@ common_src = [
   'inc/common/net/net.h',
 
   'inc/format/bsp.h',
+  'inc/format/heretic2.h',
   'inc/format/md2.h',
   'inc/format/md3.h',
   'inc/format/pak.h',
@@ -174,6 +181,7 @@ client_src = [
   'src/client/effects.c',
   'src/client/entities.c',
   'src/client/gamepad.c',
+  'src/client/heretic2_client.c',
   'src/client/input.c',
   'src/client/input_policy.c',
   'src/client/keys.c',
@@ -207,6 +215,8 @@ client_src = [
   'src/server/entities.c',
   'src/server/game.c',
   'src/server/game3_proxy/game3_proxy.c',
+  'src/server/heretic2_proxy/heretic2_pmove.c',
+  'src/server/heretic2_proxy/heretic2_proxy.c',
   'src/server/kmq2_proxy/kmq2_pmove.c',
   'src/server/kmq2_proxy/kmq2_proxy.c',
   'src/server/q2test_proxy/q2test_proxy.c',
@@ -227,6 +237,7 @@ client_src = [
 
   'inc/client/client.h',
   'inc/client/gamepad.h',
+  'inc/client/heretic2_client.h',
   'inc/client/input.h',
   'inc/client/input_policy.h',
   'inc/client/keys.h',
@@ -302,6 +313,8 @@ server_src = [
   'src/server/entities.c',
   'src/server/game.c',
   'src/server/game3_proxy/game3_proxy.c',
+  'src/server/heretic2_proxy/heretic2_pmove.c',
+  'src/server/heretic2_proxy/heretic2_proxy.c',
   'src/server/kmq2_proxy/kmq2_pmove.c',
   'src/server/kmq2_proxy/kmq2_proxy.c',
   'src/server/q2test_proxy/q2test_proxy.c',
@@ -638,6 +651,8 @@ ffmpeg_defaults = [
   'idcin_decoder=enabled',
   'roq_decoder=enabled',
   'roq_dpcm_decoder=enabled',
+  'smacker_decoder=enabled',
+  'smackaud_decoder=enabled',
   'theora_decoder=enabled',
   'vorbis_decoder=enabled',
   'pcm_f16le_decoder=enabled',
@@ -676,6 +691,7 @@ ffmpeg_defaults = [
   'demuxers=disabled',
   'idcin_demuxer=enabled',
   'roq_demuxer=enabled',
+  'smacker_demuxer=enabled',
   'ogg_demuxer=enabled',
   'wav_demuxer=enabled',
 
@@ -949,6 +965,16 @@ if get_option('build-server')
   )
 endif
 
+if win32 and x86
+  shared_library('quake2', 'src/common/h2_quake2_shim.c',
+    name_prefix:           '',
+    include_directories:   ['inc', 'version'],
+    link_args:             dll_link_args,
+    install:               true,
+    install_dir:           bindir,
+  )
+endif
+
 launcher_core_src = [
   'src/common/game_profile.cpp',
   'src/launcher/launcher_catalog.cpp',
@@ -1166,6 +1192,31 @@ if get_option('unit-tests')
     install: false,
   )
   test('q1_compat_tests', q1_compat_tests)
+
+  heretic2_compat_tests = executable('heretic2_compat_tests',
+    'tests/heretic2_compat_tests.c',
+    'src/common/heretic2_assets.c',
+    'src/common/heretic2_proto.c',
+    'src/server/save_classic.c',
+    'src/server/heretic2_proxy/heretic2_pmove.c',
+    'src/common/math.c',
+    'src/common/sizebuf.c',
+    'src/shared/shared.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + ['-DUSE_SERVER=1'],
+    dependencies: [cc.find_library('m', required: false)],
+    install: false,
+  )
+  test('heretic2_compat_tests', heretic2_compat_tests)
+
+  heretic2_probe_game = shared_module('heretic2_probe_game',
+    'tests/heretic2_probe_game.c',
+    'src/shared/shared.c',
+    name_prefix: '',
+    include_directories: ['inc', 'version'],
+    c_args: common_args,
+    install: false,
+  )
 
   if sdl3.found()
     sdl3_test_args = sdl3.type_name() == 'internal' ? ['-DFNTECH2_SDL3_INTERNAL=1'] : []

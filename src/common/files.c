@@ -3927,7 +3927,8 @@ static bool fs_mod_dir_is_reserved(const char *name)
     static const char *const reserved[] = {
         "rerelease", "docs", "manual", "redist", "_commonredist",
         "saves", "save", "screenshots", "scrnshot", "demos", "configs",
-        "logs", "cache", "navcache", "bots", "bin"
+        "logs", "cache", "navcache", "bots", "bin",
+        "drivers", "gamespy", "help", "music", "sponsors", "user"
     };
     const char *base = FS_BaseGame();
 

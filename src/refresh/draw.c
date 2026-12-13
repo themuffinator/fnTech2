@@ -715,11 +715,19 @@ static inline void draw_char(int x, int y, int w, int h, int flags, int c, color
     if ((c & 127) == 32)
         return;
 
-    if (flags & UI_ALTCOLOR)
-        c |= 0x80;
+    if (Com_GameIsHeretic2()) {
+        bool alt = ((flags & UI_ALTCOLOR) != 0) ^ ((flags & UI_XORCOLOR) != 0) ^ ((c & 0x80) != 0);
+        if (alt && (c & 0x7f) >= 32) {
+            c &= 0x7f;
+            color = COLOR_RGBA(120, 235, 120, color.a);
+        }
+    } else {
+        if (flags & UI_ALTCOLOR)
+            c |= 0x80;
 
-    if (flags & UI_XORCOLOR)
-        c ^= 0x80;
+        if (flags & UI_XORCOLOR)
+            c ^= 0x80;
+    }
 
     s = (c & 15) * 0.0625f;
     t = (c >> 4) * 0.0625f;

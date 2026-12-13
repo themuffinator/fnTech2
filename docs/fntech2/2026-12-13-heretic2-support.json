@@ -1,0 +1,135 @@
+{
+  "record": "2026-12-13-heretic2-support",
+  "schema_version": 1,
+  "date": "2026-12-13",
+  "title": "Heretic II profile, clean-room quake2.dll shim, 77-slot server proxy, asset pipeline, Protocol 51 codec, OpenGL/Vulkan parity, saves, demos, and live verification",
+  "base_commit": "960ccb3d39edc3891432b0966983bbf19663c021",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "toolchain": "Visual Studio 2022 (MSVC x86 & x64)",
+    "opengl_device": "Intel(R) Iris(R) Xe Graphics",
+    "vulkan_device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "audio": "OpenAL Soft WASAPI",
+    "architectures_built": ["x86", "x86_64"]
+  },
+  "retail_install": {
+    "edition": "Heretic II (Retail v1.06 / v1.07h Enhancement Pack)",
+    "base_game": "base",
+    "archives": ["base/Htic2-0.pak (4129 files)", "base/Htic2-1.pak (161 files)"],
+    "native_modules": ["base/gamex86.dll (Win32 x86)", "base/Player.dll (Win32 x86)", "H2Common.dll (Win32 x86)"],
+    "pak_file_count": 4290
+  },
+  "automated_tests": {
+    "win32_meson_passed": 18,
+    "win32_meson_total": 18,
+    "win32_werror": true,
+    "win64_meson_passed": 18,
+    "win64_meson_total": 18,
+    "win64_werror": true,
+    "python_pytest_passed": 88,
+    "python_pytest_total": 88
+  },
+  "live_probes": [
+    {
+      "name": "heretic2_win32_auto_detect_and_gamelist",
+      "arch": "x86",
+      "profile": "auto -> heretic2",
+      "map": "ssdocks",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "heretic2_win32_dedicated_6map_sweep_and_coop",
+      "arch": "x86",
+      "profile": "heretic2",
+      "module": "base/gamex86.dll + base/Player.dll + H2Common.dll",
+      "maps": ["ssdocks", "sswarehouse", "sstown", "tutorial", "dmandoria", "andplaza"],
+      "coop_verified": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "heretic2_win32_opengl_and_vulkan_visual_parity",
+      "arch": "x86",
+      "profile": "heretic2",
+      "renderers": ["opengl", "vulkan"],
+      "maps": ["ssdocks", "dmandoria"],
+      "vid_restart_vk_to_gl_verified": true,
+      "fm_16node_mesh_hiding_verified": true,
+      "bk_console_verified": true,
+      "native_hud_verified": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "heretic2_win32_ogg_music_and_smk_video",
+      "arch": "x86",
+      "profile": "heretic2",
+      "ogg_tracks_discovered": 14,
+      "smk_decoded": "base/video/Bumper.smk (smackvideo pal8 320x192 15fps + smackaudio 22050Hz mono s16)",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "heretic2_win32_demo_record_and_playback",
+      "arch": "x86",
+      "profile": "heretic2",
+      "demo_protocol": 3436,
+      "demo_bytes": 11814,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "heretic2_win32_saves_cross_process_and_retail_save0",
+      "arch": "x86",
+      "profile": "heretic2",
+      "sv2_bytes": 123136,
+      "cross_process_maps": ["ssdocks", "sswarehouse"],
+      "retail_save0_verified": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "heretic2_win32_udp_28910_multiplayer",
+      "arch": "x86",
+      "profile": "heretic2",
+      "renderer": "vulkan",
+      "udp_port": 28910,
+      "map": "dmandoria",
+      "failed_downloads": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "heretic2_win64_arch_mismatch_diagnostic",
+      "arch": "x86_64",
+      "profile": "heretic2",
+      "expected_error": true,
+      "exit_code": 1,
+      "result": "pass"
+    },
+    {
+      "name": "heretic2_win64_64bit_probe_game_live_boot",
+      "arch": "x86_64",
+      "profile": "heretic2",
+      "module": "heretic2_probe_game.dll (as base/gamex86_64.dll)",
+      "map": "ssdocks",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "multi_profile_non_regression",
+      "profiles": ["q2", "q2re", "q2-test", "q1"],
+      "renderers_verified": ["opengl (q2)", "vulkan (q2re)"],
+      "exit_code": 0,
+      "result": "pass"
+    }
+  ],
+  "open_limits": [
+    "Retail Heretic II ships 32-bit Windows x86 modules (base/gamex86.dll, base/Player.dll, H2Common.dll), requiring win32-dev on Windows; x64 builds reject x86 DLLs honestly and support 64-bit Heretic II modules.",
+    "Direct bidirectional Protocol 51 live multiplayer interop against retail Heretic2.exe remains open.",
+    "Playback of an authentic retail Heretic2.exe Protocol 51 .dm2 capture remains open (no retail .dm2 shipped in fixture).",
+    "Full single-player campaign playthrough, loading fnTech2-written saves inside retail Heretic2.exe, custom Heretic II .cfg/book menus, full visual coverage of all 100+ Client Effect IDs, subjective OpenAL listening, and physical controller checks remain open."
+  ]
+}
