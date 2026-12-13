@@ -1116,6 +1116,11 @@ static void draw_stats(vrect_t hud_vrect, int32_t playernum, const player_state_
         return;
     }
 
+    if (Com_GameIsDaikatana()) {
+        DK_DrawHud(&cgi, &cgix, hud_vrect, ps);
+        return;
+    }
+
     if (Com_GameIsPaintball2() && (!cl_hudstyle || cl_hudstyle->integer != 0)) {
         HUD_DrawPaintball2(hud_vrect, ps);
         return;
@@ -1279,6 +1284,10 @@ static void CGC_TouchPics(void)
     if (Com_GameIsHeretic2())
         return;
 
+    if (Com_GameIsDaikatana()) {
+        DK_TouchHudPics(&cgi);
+        return;
+    }
     if (Com_GameIsPaintball2()) {
         for (int j = 0; j < STAT_PICS; j++)
             cgi.Draw_RegisterPic(sb_nums[1][j]);

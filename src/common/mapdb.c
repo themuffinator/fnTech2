@@ -738,6 +738,127 @@ static void MapDB_PopulateHeretic2Fallback(void)
 	                                     default_maps, q_countof(default_maps), "map ssdocks");
 }
 
+static void MapDB_PopulateDaikatanaFallback(void)
+{
+	static const struct {
+		const char *bsp;
+		const char *title;
+		const char *episode;
+		const char *short_name;
+		uint8_t     unit;
+		bool        dm_only;
+	} dk_maps[] = {
+		{ "e1m1a", "The Marsh [Part 1]",       "dk_ep1", "E1", 1, false },
+		{ "e1m1b", "The Marsh [Part 2]",       "dk_ep1", "E1", 2, false },
+		{ "e1m1c", "The Marsh [Part 3]",       "dk_ep1", "E1", 3, false },
+		{ "e1m2a", "Sewer System [Part 1]",    "dk_ep1", "E1", 4, false },
+		{ "e1m3a", "Solitary [Part 1]",        "dk_ep1", "E1", 5, false },
+		{ "e1m4a", "Crematorium [Part 1]",     "dk_ep1", "E1", 6, false },
+		{ "e1m5a", "Processing [Part 1]",      "dk_ep1", "E1", 7, false },
+		{ "e1m6a", "Icelab [Part 1]",          "dk_ep1", "E1", 8, false },
+		{ "e1m7a", "Vault [Part 1]",           "dk_ep1", "E1", 9, false },
+		{ "e2m1a", "Lemnos Isle [Part 1]",     "dk_ep2", "E2", 1, false },
+		{ "e2m2a", "Catacomb [Part 1]",        "dk_ep2", "E2", 2, false },
+		{ "e2m2b", "Catacomb [Part 2]",        "dk_ep2", "E2", 3, false },
+		{ "e2m2c", "Catacomb [Part 3]",        "dk_ep2", "E2", 4, false },
+		{ "e2m3a", "Athens [Part 1]",          "dk_ep2", "E2", 5, false },
+		{ "e2m4a", "Acropolis [Part 1]",       "dk_ep2", "E2", 6, false },
+		{ "e2m5a", "Lair of Medusa [Part 1]",  "dk_ep2", "E2", 7, false },
+		{ "e3m1a", "Plague Village [Part 1]",  "dk_ep3", "E3", 1, false },
+		{ "e3m2a", "Passage",                  "dk_ep3", "E3", 2, false },
+		{ "e3m3a", "Dungeon [Part 1]",         "dk_ep3", "E3", 3, false },
+		{ "e3m4a", "Wyndrax Tower [Part 1]",   "dk_ep3", "E3", 4, false },
+		{ "e3m5a", "Crypt of Nharre",          "dk_ep3", "E3", 5, false },
+		{ "e3m6a", "Gharroth's Throne",        "dk_ep3", "E3", 6, false },
+		{ "e4m1a", "Alcatraz [Part 1]",        "dk_ep4", "E4", 1, false },
+		{ "e4m2a", "Beneath The Rock [Part 1]","dk_ep4", "E4", 2, false },
+		{ "e4m3a", "Tower of Crime [Part 1]",  "dk_ep4", "E4", 3, false },
+		{ "e4m4a", "Mishima Labs [Part 1]",    "dk_ep4", "E4", 4, false },
+		{ "e4m5a", "Mishima's Hideout",        "dk_ep4", "E4", 5, false },
+		{ "e4m6a", "S.E.A.L. Center [Part 1]", "dk_ep4", "E4", 6, false },
+		{ "e1dm1", "Gibbler on the Roof",      "dk_dm",  "DM", 1, true  },
+		{ "e3dm2", "Shallow Grave",            "dk_dm",  "DM", 2, true  },
+	};
+
+	static const struct {
+		const char *id;
+		const char *name;
+		const char *default_map;
+		bool        needs_skill;
+	} dk_eps[] = {
+		{ "dk_ep1", "Episode 1: Japan 2455 AD",        "e1m1a", true  },
+		{ "dk_ep2", "Episode 2: Ancient Greece",       "e2m2a", true  },
+		{ "dk_ep3", "Episode 3: Medieval Norway",      "e3m2a", true  },
+		{ "dk_ep4", "Episode 4: San Francisco 2030",   "e4m1a", true  },
+		{ "dk_dm",  "Daikatana Deathmatch",            "e1dm1", false },
+	};
+
+	size_t available = 0;
+	for (size_t i = 0; i < q_countof(dk_maps); i++) {
+		if (FS_FileExists(va("maps/%s.bsp", dk_maps[i].bsp)))
+			available++;
+	}
+	const bool filter = available > 0;
+
+	size_t ep_count = 0;
+	size_t ep_indices[q_countof(dk_eps)];
+	const char *ep_first_map[q_countof(dk_eps)];
+	for (size_t e = 0; e < q_countof(dk_eps); e++) {
+		const char *first_bsp = NULL;
+		for (size_t i = 0; i < q_countof(dk_maps); i++) {
+			if (strcmp(dk_maps[i].episode, dk_eps[e].id) != 0)
+				continue;
+			if (!filter || FS_FileExists(va("maps/%s.bsp", dk_maps[i].bsp))) {
+				first_bsp = dk_maps[i].bsp;
+				break;
+			}
+		}
+		if (first_bsp) {
+			ep_indices[ep_count] = e;
+			ep_first_map[ep_count] = first_bsp;
+			ep_count++;
+		}
+	}
+
+	if (ep_count == 0) {
+		ep_count = 1;
+		ep_indices[0] = 0;
+		ep_first_map[0] = "e1m1a";
+	}
+
+	mapdb.num_episodes = ep_count;
+	mapdb.episodes = Z_TagMallocz(sizeof(mapdb_episode_t) * ep_count, TAG_MAPDB);
+	for (size_t i = 0; i < ep_count; i++) {
+		size_t e = ep_indices[i];
+		Q_strlcpy(mapdb.episodes[i].id, dk_eps[e].id, sizeof(mapdb.episodes[i].id));
+		Q_strlcpy(mapdb.episodes[i].name, dk_eps[e].name, sizeof(mapdb.episodes[i].name));
+		Q_snprintf(mapdb.episodes[i].command, sizeof(mapdb.episodes[i].command),
+		           "map %s", ep_first_map[i]);
+		mapdb.episodes[i].needsSkillSelect = dk_eps[e].needs_skill;
+	}
+
+	size_t out_count = filter ? available : q_countof(dk_maps);
+	mapdb.num_maps = out_count;
+	mapdb.maps = Z_TagMallocz(sizeof(mapdb_map_t) * out_count, TAG_MAPDB);
+	for (size_t i = 0, dst = 0; i < q_countof(dk_maps) && dst < out_count; i++) {
+		if (filter && !FS_FileExists(va("maps/%s.bsp", dk_maps[i].bsp)))
+			continue;
+		mapdb_map_t *m = &mapdb.maps[dst++];
+		Q_strlcpy(m->bsp, dk_maps[i].bsp, sizeof(m->bsp));
+		Q_strlcpy(m->title, dk_maps[i].title, sizeof(m->title));
+		Q_strlcpy(m->episode, dk_maps[i].episode, sizeof(m->episode));
+		Q_strlcpy(m->short_name, dk_maps[i].short_name, sizeof(m->short_name));
+		m->unit = dk_maps[i].unit;
+		m->sp = !dk_maps[i].dm_only;
+		m->coop = !dk_maps[i].dm_only;
+		m->dm = true;
+		m->tdm = true;
+	}
+
+	Com_DPrintf("Loaded Daikatana mapdb fallback (%zu episodes, %zu maps)\n",
+	            mapdb.num_episodes, mapdb.num_maps);
+}
+
 static void MapDB_PopulateClassicFallback(void)
 {
 	const fntech2_profile_id_t profile_id = Com_ActiveGameProfileId();
@@ -771,6 +892,10 @@ static void MapDB_PopulateClassicFallback(void)
 	}
 	if (profile_id == FNTECH2_PROFILE_HERETIC2) {
 		MapDB_PopulateHeretic2Fallback();
+		return;
+	}
+	if (profile_id == FNTECH2_PROFILE_DAIKATANA) {
+		MapDB_PopulateDaikatanaFallback();
 		return;
 	}
 

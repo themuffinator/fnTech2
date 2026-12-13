@@ -406,7 +406,11 @@ qhandle_t S_RegisterSound(const char *name)
     } else if (*name == '#') {
         len = FS_NormalizePathBuffer(buffer, name + 1, MAX_QPATH);
     } else {
-        len = Q_concat(buffer, MAX_QPATH, "sound/", name);
+        const char *snd_root = Com_GameIsDaikatana() ? "sounds/" : "sound/";
+        if (Com_GameIsDaikatana() && !Q_stricmpn(name, "sounds/", 7))
+            len = FS_NormalizePathBuffer(buffer, name, MAX_QPATH);
+        else
+            len = Q_concat(buffer, MAX_QPATH, snd_root, name);
         if (len < MAX_QPATH)
             len = FS_NormalizePath(buffer);
     }

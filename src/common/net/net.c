@@ -23,7 +23,6 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "shared/shared.h"
 #include "common/common.h"
 #include "common/cvar.h"
-#include "common/game_profile.h"
 #include "common/fifo.h"
 #if USE_DEBUG
 #include "common/files.h"
@@ -1892,6 +1891,17 @@ static const char *NET_EnableIP6(void)
     return "1";
 }
 
+int NET_DefaultPort(void)
+{
+    if (Com_GameIsKingpin())
+        return PORT_SERVER_KINGPIN;
+    if (Com_GameIsHeretic2())
+        return 28910;
+    if (Com_GameIsDaikatana())
+        return 27992;
+    return PORT_SERVER;
+}
+
 /*
 ====================
 NET_Init
@@ -1905,10 +1915,7 @@ void NET_Init(void)
     net_ip->changed = net_udp_param_changed;
     net_ip6 = Cvar_Get("net_ip6", "", 0);
     net_ip6->changed = net_udp_param_changed;
-    net_port = Cvar_Get("net_port",
-                        Com_GameIsKingpin() ? STRINGIFY(PORT_SERVER_KINGPIN) :
-                        Com_GameIsHeretic2() ? "28910" : STRINGIFY(PORT_SERVER),
-                        0);
+    net_port = Cvar_Get("net_port", va("%d", NET_DefaultPort()), 0);
     net_port->changed = net_udp_param_changed;
 
 #if USE_CLIENT

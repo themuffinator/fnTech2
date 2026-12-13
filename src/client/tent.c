@@ -266,6 +266,37 @@ void CL_RegisterTEntSounds(void)
         return;
     }
 
+    if (Com_GameIsDaikatana()) {
+        cl_sfx_ric1 = S_RegisterSound("global/we_swordwclanka.wav");
+        cl_sfx_ric2 = S_RegisterSound("global/we_swordwclankb.wav");
+        cl_sfx_ric3 = S_RegisterSound("global/we_swordwclankc.wav");
+        cl_sfx_lashit = S_RegisterSound("global/we_zapa.wav");
+        cl_sfx_spark5 = S_RegisterSound("global/we_zapa.wav");
+        cl_sfx_spark6 = S_RegisterSound("global/we_zapb.wav");
+        cl_sfx_spark7 = S_RegisterSound("global/we_zapa.wav");
+        cl_sfx_rockexp = S_RegisterSound("global/m_gibexpa.wav");
+        cl_sfx_grenexp = S_RegisterSound("global/m_gibexpb.wav");
+        cl_sfx_watrexp = S_RegisterSound("global/m_gibexpc.wav");
+        cl_sfx_lightning = S_RegisterSound("global/we_zapb.wav");
+        cl_sfx_disrexp = S_RegisterSound("global/m_gibexpa.wav");
+
+        CL_RegisterFootsteps();
+        if (cl_footstep_sfx && cl_num_footsteps > FOOTSTEP_ID_DEFAULT &&
+            cl_footstep_sfx[FOOTSTEP_ID_DEFAULT].num_sfx == 0) {
+            int count = 0;
+            for (int i = 0; i < 4; i++) {
+                char fn[MAX_QPATH];
+                Q_snprintf(fn, sizeof(fn), "sounds/global/p_stp%d.wav", i + 1);
+                if (FS_FileExists(fn)) {
+                    cl_footstep_sfx[FOOTSTEP_ID_DEFAULT].sfx[count++] =
+                        S_RegisterSound(va("global/p_stp%d.wav", i + 1));
+                }
+            }
+            cl_footstep_sfx[FOOTSTEP_ID_DEFAULT].num_sfx = count;
+        }
+        return;
+    }
+
     if (Com_GameIsPaintball2()) {
         cl_sfx_pb2_splat[0] = S_RegisterSound("splat/splat1.wav");
         cl_sfx_pb2_splat[1] = S_RegisterSound("splat/splat2.wav");
@@ -326,6 +357,19 @@ void CL_RegisterTEntModels(void)
 
     if (Com_GameIsHeretic2()) {
         H2_CL_RegisterMedia();
+        cl.need_powerscreen_scale = false;
+        return;
+    }
+
+    if (Com_GameIsDaikatana()) {
+        cl_mod_explode = FS_FileExists("models/global/we_expball.dkm")
+            ? R_RegisterModel("models/global/we_expball.dkm") : 0;
+        cl_mod_explo4 = cl_mod_explode;
+        cl_mod_flash = FS_FileExists("models/global/we_mflash.dkm")
+            ? R_RegisterModel("models/global/we_mflash.dkm") : 0;
+        cl_mod_smoke = FS_FileExists("models/global/we_ioexp.dkm")
+            ? R_RegisterModel("models/global/we_ioexp.dkm") : 0;
+        cl_img_flare = 0;
         cl.need_powerscreen_scale = false;
         return;
     }

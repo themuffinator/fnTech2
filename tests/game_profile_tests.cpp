@@ -99,6 +99,64 @@ bool WritePakFile(const stdfs::path &path, const std::vector<std::pair<std::stri
     return out.good();
 }
 
+bool WriteDkPakFile(const stdfs::path &path, const std::vector<std::pair<std::string, std::string>> &entries)
+{
+    std::error_code ec;
+    stdfs::create_directories(path.parent_path(), ec);
+
+    std::vector<unsigned char> data;
+    data.insert(data.end(), { 'P', 'A', 'C', 'K' });
+    WriteLE32(data, 0);
+    WriteLE32(data, 0);
+
+    struct DirRec {
+        std::string name;
+        uint32_t ofs;
+        uint32_t len;
+    };
+    std::vector<DirRec> recs;
+    for (const auto &kv : entries) {
+        const uint32_t ofs = static_cast<uint32_t>(data.size());
+        data.insert(data.end(), kv.second.begin(), kv.second.end());
+        recs.push_back({ kv.first, ofs, static_cast<uint32_t>(kv.second.size()) });
+    }
+
+    const uint32_t dir_ofs = static_cast<uint32_t>(data.size());
+    const uint32_t dir_len = static_cast<uint32_t>(recs.size() * 72u);
+    for (const auto &r : recs) {
+        unsigned char entry[72] = {};
+        const size_t nlen = r.name.size() < 55u ? r.name.size() : 55u;
+        std::memcpy(entry, r.name.data(), nlen);
+        entry[56] = static_cast<unsigned char>(r.ofs & 0xFFu);
+        entry[57] = static_cast<unsigned char>((r.ofs >> 8) & 0xFFu);
+        entry[58] = static_cast<unsigned char>((r.ofs >> 16) & 0xFFu);
+        entry[59] = static_cast<unsigned char>((r.ofs >> 24) & 0xFFu);
+        entry[60] = static_cast<unsigned char>(r.len & 0xFFu);
+        entry[61] = static_cast<unsigned char>((r.len >> 8) & 0xFFu);
+        entry[62] = static_cast<unsigned char>((r.len >> 16) & 0xFFu);
+        entry[63] = static_cast<unsigned char>((r.len >> 24) & 0xFFu);
+        /* clen = ulen, comp = 0 */
+        entry[64] = entry[60];
+        entry[65] = entry[61];
+        entry[66] = entry[62];
+        entry[67] = entry[63];
+        data.insert(data.end(), entry, entry + 72);
+    }
+
+    data[4] = static_cast<unsigned char>(dir_ofs & 0xFFu);
+    data[5] = static_cast<unsigned char>((dir_ofs >> 8) & 0xFFu);
+    data[6] = static_cast<unsigned char>((dir_ofs >> 16) & 0xFFu);
+    data[7] = static_cast<unsigned char>((dir_ofs >> 24) & 0xFFu);
+    data[8] = static_cast<unsigned char>(dir_len & 0xFFu);
+    data[9] = static_cast<unsigned char>((dir_len >> 8) & 0xFFu);
+    data[10] = static_cast<unsigned char>((dir_len >> 16) & 0xFFu);
+    data[11] = static_cast<unsigned char>((dir_len >> 24) & 0xFFu);
+
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
+    return out.good();
+}
+
 bool WriteZipFile(const stdfs::path &path, const std::vector<std::pair<std::string, std::string>> &entries)
 {
     std::error_code ec;
@@ -223,10 +281,10 @@ bool WriteSpakFile(const stdfs::path &path, const std::vector<std::pair<std::str
 
 int test_catalog_and_titles()
 {
-    CHECK(Com_GameProfileCount() == 14);
-    CHECK(Com_GameManagerProfileCount() == 14);
-    CHECK(Com_GameManagerTitleCount() == 12);
-    CHECK(Com_GameProfileByIndex(14) == nullptr);
+    CHECK(Com_GameProfileCount() == 15);
+    CHECK(Com_GameManagerProfileCount() == 15);
+    CHECK(Com_GameManagerTitleCount() == 13);
+    CHECK(Com_GameProfileByIndex(15) == nullptr);
     CHECK(Com_GameProfileById(FNTECH2_PROFILE_INVALID) == nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1_RERELEASE) != nullptr);
@@ -237,6 +295,7 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_KINGPIN) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_SIN) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_HERETIC2) != nullptr);
+    CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_DAIKATANA) != nullptr);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1_RERELEASE) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2) == 3);
@@ -249,6 +308,7 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_KINGPIN) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_SIN) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_HERETIC2) == 1);
+    CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_DAIKATANA) == 1);
 
     const fntech2_game_profile_t *sinp = Com_FindGameProfile("sin");
     CHECK(sinp != nullptr && sinp->id == FNTECH2_PROFILE_SIN);
@@ -262,6 +322,19 @@ int test_catalog_and_titles()
     CHECK(Com_GameProfileAllowsProtocol(sinp, 1038));
     CHECK(Com_GameProfileAllowsProtocol(sinp, 41));
     CHECK(!Com_GameProfileAllowsProtocol(sinp, 34));
+
+    const fntech2_game_profile_t *dk = Com_FindGameProfile("daikatana");
+    CHECK(dk != nullptr && dk->id == FNTECH2_PROFILE_DAIKATANA);
+    CHECK(dk->module_abi == FNTECH2_MODULE_ABI_DAIKATANA);
+    CHECK(std::strcmp(dk->base_game, "data") == 0);
+    CHECK(std::strcmp(dk->steam_app_id, "242980") == 0);
+    CHECK(std::strcmp(dk->retail_win_module, "builtin") == 0);
+    CHECK((dk->archive_flags & FNTECH2_ARCHIVE_DKPAK) != 0u);
+    CHECK(Com_FindGameProfile("dk") == dk);
+    CHECK(Com_FindGameProfile("dk1") == dk);
+    CHECK(Com_FindGameProfile("john-romeros-daikatana") == dk);
+    CHECK(Com_GameProfileAllowsProtocol(dk, 36));
+    CHECK(!Com_GameProfileAllowsProtocol(dk, 15));
 
     const fntech2_game_profile_t *q1 = Com_FindGameProfile("q1");
     CHECK(q1 != nullptr && q1->id == FNTECH2_PROFILE_Q1);
@@ -1117,6 +1190,36 @@ int test_marker_probing_and_detection()
     CHECK(Com_ProbeGameProfileMarkers(dir_h2_q2.u8string().c_str()) ==
           (FNTECH2_MARKER_HERETIC2 | FNTECH2_MARKER_Q2));
 
+    // 36. Daikatana via 72-byte data/pak1.pak + data/pak2.pak
+    const stdfs::path dir_dk = tmp_root / "daikatana_pak";
+    CHECK(WriteDkPakFile(dir_dk / "data" / "pak1.pak", {
+        { "pics/dkchars.pcx", "PCX" },
+        { "pics/colormap.bmp", "BMP" },
+    }));
+    CHECK(WriteDkPakFile(dir_dk / "data" / "pak2.pak", {
+        { "maps/e1m1a.bsp", "IBSP" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_dk.u8string().c_str()) == FNTECH2_MARKER_DAIKATANA);
+    std::string dk_str = dir_dk.u8string();
+    det_in.base_path = dk_str.c_str();
+    const fntech2_detection_result_t det_dk = Com_DetectGameProfile(&det_in);
+    CHECK(det_dk.status == FNTECH2_DETECTION_OK);
+    CHECK(det_dk.evidence == FNTECH2_EVIDENCE_BASE_PATH);
+    CHECK(det_dk.profile != nullptr && det_dk.profile->id == FNTECH2_PROFILE_DAIKATANA);
+
+    // 37. Mixed Daikatana (data/) + Quake II (baseq2/) -> AMBIGUOUS
+    const stdfs::path dir_dk_q2 = tmp_root / "dk_and_q2";
+    CHECK(WriteDkPakFile(dir_dk_q2 / "data" / "pak1.pak", {
+        { "pics/dkchars.pcx", "PCX" },
+    }));
+    CHECK(WritePakFile(dir_dk_q2 / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/base1.bsp", "IBSP" },
+        { "maps/boss1.bsp", "IBSP" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_dk_q2.u8string().c_str()) ==
+          (FNTECH2_MARKER_DAIKATANA | FNTECH2_MARKER_Q2));
+
     stdfs::remove_all(tmp_root, ec);
     return 0;
 }
@@ -1186,6 +1289,12 @@ int test_resolution_and_immutability()
     CHECK(Com_ResolveGameProfileRequest("h2", 0, false, &resolved, err, sizeof(err)));
     CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_HERETIC2);
 
+    CHECK(Com_ResolveGameProfileRequest("daikatana", 1, true, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_DAIKATANA);
+
+    CHECK(Com_ResolveGameProfileRequest("dk", 0, false, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_DAIKATANA);
+
     CHECK(!Com_ResolveGameProfileRequest("invalid-game", 1, false, &resolved, err, sizeof(err)));
     CHECK(resolved == nullptr);
     CHECK(std::strstr(err, "Unknown com_gameProfile") != nullptr);
@@ -1238,6 +1347,14 @@ int test_resolution_and_immutability()
     CHECK(!Com_GameIsDDay());
     CHECK(!Com_GameIsBlendo());
     CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_paintball2.cfg") == 0);
+    Com_ResetGameProfileForTests();
+
+    CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_DAIKATANA, err, sizeof(err)));
+    CHECK(Com_GameIsDaikatana());
+    CHECK(!Com_GameIsQ2());
+    CHECK(!Com_GameIsQ1());
+    CHECK(!Com_GameIsBlendo());
+    CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_daikatana.cfg") == 0);
     Com_ResetGameProfileForTests();
 
     CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_Q1, err, sizeof(err)));

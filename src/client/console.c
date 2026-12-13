@@ -334,7 +334,7 @@ static void Con_RemoteMode_f(void)
     }
 
     s = Cmd_Argv(1);
-    if (!NET_StringToAdr(s, &adr, PORT_SERVER)) {
+    if (!NET_StringToAdr(s, &adr, NET_DefaultPort())) {
         Com_Printf("Bad address: %s\n", s);
         return;
     }
@@ -464,9 +464,15 @@ void Con_Init(void)
     con_alpha = Cvar_Get("con_alpha", "1", CVAR_ARCHIVE);
     con_scale = Cvar_Get("con_scale", "0", CVAR_ARCHIVE);
     con_scale->changed = con_width_changed;
-    con_font = Cvar_Get("con_font", Com_GameIsHeretic2() ? "misc/conchars" : "conchars", 0);
+    con_font = Cvar_Get("con_font",
+                        Com_GameIsHeretic2() ? "misc/conchars" :
+                        Com_GameIsDaikatana() ? "dkchars" : "conchars",
+                        0);
     con_font->changed = con_media_changed;
-    con_background = Cvar_Get("con_background", Com_GameIsHeretic2() ? "misc/conback" : "conback", 0);
+    con_background = Cvar_Get("con_background",
+                              Com_GameIsHeretic2() ? "misc/conback" :
+                              Com_GameIsDaikatana() ? "dkqcon" : "conback",
+                              0);
     con_background->changed = con_media_changed;
     con_scroll = Cvar_Get("con_scroll", "0", 0);
     con_history = Cvar_Get("con_history", STRINGIFY(HISTORY_SIZE), 0);
@@ -688,6 +694,27 @@ void Con_RegisterMedia(void)
         con.backImage = R_RegisterPic(back_name);
         if (!con.backImage)
             con.backImage = R_RegisterPic("misc/conback");
+        return;
+    }
+
+    if (Com_GameIsDaikatana()) {
+        const char *font_name = con_font->string;
+        if (!Q_stricmp(font_name, "conchars"))
+            font_name = "dkchars";
+        con.charsetImage = R_RegisterFont(font_name);
+        if (!con.charsetImage)
+            con.charsetImage = R_RegisterFont("dkchars");
+        if (!con.charsetImage)
+            con.charsetImage = R_RegisterFont("/fonts/default.tga");
+        if (!con.charsetImage)
+            Com_Error(ERR_FATAL, "%s", Com_GetLastError());
+
+        const char *bg_name = con_background->string;
+        if (!Q_stricmp(bg_name, "conback"))
+            bg_name = "dkqcon";
+        con.backImage = R_RegisterPic(bg_name);
+        if (!con.backImage)
+            con.backImage = R_RegisterPic("dkqcon");
         return;
     }
 

@@ -191,6 +191,7 @@ static inline bool NET_IsLanAddress(const netadr_t *adr)
 
 void        NET_Init(void);
 void        NET_Shutdown(void);
+int         NET_DefaultPort(void);
 void        NET_Config(netflag_t flag);
 void        NET_UpdateStats(void);
 

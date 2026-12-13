@@ -51,6 +51,7 @@ enum class EmblemKind {
     Kingpin,
     SiN,
     Heretic2,
+    Daikatana,
     Q1,
     Q1RE
 };
@@ -80,6 +81,7 @@ EmblemKind EmblemKindForProfile(const fntech2_game_profile_t *profile)
     case FNTECH2_PROFILE_KINGPIN:     return EmblemKind::Kingpin;
     case FNTECH2_PROFILE_SIN:         return EmblemKind::SiN;
     case FNTECH2_PROFILE_HERETIC2:    return EmblemKind::Heretic2;
+    case FNTECH2_PROFILE_DAIKATANA:   return EmblemKind::Daikatana;
     case FNTECH2_PROFILE_Q1:          return EmblemKind::Q1;
     case FNTECH2_PROFILE_Q1RE:        return EmblemKind::Q1RE;
     default:                          return EmblemKind::App;
@@ -180,6 +182,13 @@ PaletteColors GetPalette(EmblemKind kind)
         p.accent  = { 0.24f, 0.86f, 0.48f, 1.0f };
         p.accent2 = { 0.92f, 0.76f, 0.34f, 1.0f };
         p.rim     = { 0.92f, 0.76f, 0.34f, 0.58f };
+        break;
+    case EmblemKind::Daikatana:
+        p.bgTop   = { 0.07f, 0.19f, 0.14f, 1.0f };
+        p.bgBot   = { 0.03f, 0.07f, 0.06f, 1.0f };
+        p.accent  = { 0.22f, 0.88f, 0.46f, 1.0f };
+        p.accent2 = { 0.95f, 0.82f, 0.34f, 1.0f };
+        p.rim     = { 0.22f, 0.88f, 0.46f, 0.58f };
         break;
     case EmblemKind::Q1:
         p.bgTop   = { 0.26f, 0.16f, 0.10f, 1.0f };
@@ -407,6 +416,22 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         out = Blend(out, { accent.r, accent.g, accent.b, SmoothAlpha(orb, aa) });
         const float spec = SdCircle(u, v, -0.04f, -0.26f, 0.045f);
         out = Blend(out, { 0.85f, 1.0f, 0.90f, 0.85f * SmoothAlpha(spec, aa) });
+    } else if (kind == EmblemKind::Daikatana) {
+        // Forged katana blade slicing diagonally + golden tsuba guard + emerald chrono-ring
+        const float ring = std::fabs(SdCircle(u, v, 0.0f, 0.0f, 0.52f)) - 0.036f;
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.75f * SmoothAlpha(ring, aa) });
+        const float bladeGlow = SdSegment(u, v, -0.26f, 0.26f, 0.54f, -0.54f, 0.095f);
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.28f * SmoothAlpha(bladeGlow, aa) });
+        const float blade = SdSegment(u, v, -0.24f, 0.24f, 0.52f, -0.52f, 0.048f);
+        const Color steel = Lerp({ 0.80f, 0.94f, 0.88f, 1.0f }, { 0.98f, 1.0f, 0.98f, 1.0f },
+                                 std::clamp(0.5f + (u - v) * 0.5f, 0.0f, 1.0f));
+        out = Blend(out, { steel.r, steel.g, steel.b, SmoothAlpha(blade, aa) });
+        const float hilt = SdSegment(u, v, -0.54f, 0.54f, -0.26f, 0.26f, 0.046f);
+        out = Blend(out, { 0.16f, 0.18f, 0.17f, SmoothAlpha(hilt, aa) });
+        const float tsuba = SdSegment(u, v, -0.37f, 0.15f, -0.15f, 0.37f, 0.038f);
+        out = Blend(out, { accent2.r, accent2.g, accent2.b, SmoothAlpha(tsuba, aa) });
+        const float pommel = SdCircle(u, v, -0.54f, 0.54f, 0.065f);
+        out = Blend(out, { accent2.r, accent2.g, accent2.b, SmoothAlpha(pommel, aa) });
     } else if (kind == EmblemKind::Q1 || kind == EmblemKind::Q1RE) {
         const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.05f, 0.52f)) - 0.095f;
         const float topCut = (v < -0.25f && std::fabs(u) < 0.30f) ? 1.0f : 0.0f;
@@ -567,6 +592,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     static const char *const kKingpinCandidates[] = { "kingpin.exe", "kingpin_demo.exe", "kingpin.ico", NULL };
     static const char *const kSiNCandidates[] = { "sin.exe", "singold.exe", "sin.ico", NULL };
     static const char *const kHeretic2Candidates[] = { "Heretic2.exe", "heretic2.exe", "heretic2.ico", NULL };
+    static const char *const kDaikatanaCandidates[] = { "daikatana.exe", "daikatana.ico", NULL };
 
     const char *const *candidates = kQ2Candidates;
     switch (profile->id) {
@@ -582,6 +608,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     case FNTECH2_PROFILE_KINGPIN:     candidates = kKingpinCandidates; break;
     case FNTECH2_PROFILE_SIN:         candidates = kSiNCandidates; break;
     case FNTECH2_PROFILE_HERETIC2:    candidates = kHeretic2Candidates; break;
+    case FNTECH2_PROFILE_DAIKATANA:   candidates = kDaikatanaCandidates; break;
     default:                          candidates = kQ2Candidates; break;
     }
 

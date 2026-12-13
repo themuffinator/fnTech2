@@ -64,6 +64,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | `kingpin` | `kp`, `kpin`, `kingpin-life-of-crime` | `main` | Steam App `38430` / GOG / Interplay / local | Kingpin Protocol `31`/`32` (default UDP `31510`, `.dm2` demos) | Kingpin `GetGameAPI` v3 (`main/gamex86.dll`, Retail 49-import & 1999 Demo 48-import auto-detected, Windows x86) |
 | `sin` | `sin-gold`, `singold`, `sin1`, `wages-of-sin` | `base` | Steam App `1313` / local | Extended `1038`, `.dm2` `3436`, retail SiN `41` | SiN `GetGameApi` v13/v14, 90 imports (`gamex86.dll`, Windows x86) |
 | `heretic2` | `h2`, `heretic-2` | `base` | Explicit (`-1`) / local | Protocol `51` codec + `1038` transport (UDP `28910`), `.dm2` (`51`/`3436`) | Heretic II `GetGameAPI` v3, 77 imports (`base/gamex86.dll` + `Player.dll` + `H2Common.dll` via `quake2.dll` shim, Windows x86) |
+| `daikatana` | `dk`, `dk1`, `john-romeros-daikatana` | `data` | Steam App `242980` / GOG / local | Q2PRO `36` (default UDP `27992`), `.dm2` demos | Built-in clean-room GPL runtime (`src/daikatana/`, architecture-neutral x64/x86/Linux/macOS; closed-source `dlls/*.dll` not loaded) |
 
 ### Selection, launcher, and immutability
 
@@ -96,10 +97,11 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
 
 ### Filesystem and archives
 
-[`src/common/files.c`](../../src/common/files.c) mounts `.pak`, `.pkz`, `.kpf`,
+[`src/common/files.c`](../../src/common/files.c) mounts `.pak` (including
+72-byte Daikatana compressed `.pak` archives via `FS_DKMEM`), `.pkz`, `.kpf`,
 and `.sin` (`SPAK`/`SRPK`) archives under the active profile's `FS_BaseGame()`
-directory (`id1`, `baseq2`, `action`, `dday`, `pball`, `main`, or `base`, exposing
-`FS_ServerGameDir()` for server info and downloads) using
+directory (`id1`, `baseq2`, `action`, `dday`, `pball`, `main`, `base`, or `data`,
+exposing `FS_ServerGameDir()` for server info and downloads) using
 natural sorting (`src/common/natsort.c`, matching Rerelease precedence) and
 embeds `fntech2.menu` (with a `q2repro.menu` compatibility alias). `FS_FindBaseDir`
 queries Steam (`src/common/steam.c`), GOG, and Xbox/MS Store paths according to
@@ -209,6 +211,18 @@ and curated `MapDB` fallbacks with bounded BSP `worldspawn` title extraction in
   SiN HUD (`HUD_DrawSiN()` in `src/client/screen.c`), and the isolated 90-slot
   `GetGameApi` v13/v14 server proxy with SiN `Sin_Pmove` and Möller–Trumbore
   `fulltrace` hit-location raycasting.
+- [`inc/format/daikatana.h`](../../inc/format/daikatana.h),
+  [`src/common/daikatana_assets.c`](../../src/common/daikatana_assets.c),
+  [`inc/format/dkm.h`](../../inc/format/dkm.h), and
+  [`src/common/dkm.c`](../../src/common/dkm.c) implement Daikatana's clean-room
+  72-byte PAK decompression, `IBSP` v41 flag remapping, WAL v3, 8/24/32-bit BMP
+  (+ magenta chroma-key), DKF font, `CVSC` XOR `0x96` `.vsc`, Microsoft IMA
+  ADPCM (`0x0011`) WAV, and `DKMD` v1/v2 (11-10-11) multi-surface model baker
+  shared across OpenGL, Vulkan, audio (`src/client/sound/mem.c`), and the
+  architecture-neutral built-in server runtime
+  ([`inc/daikatana/dk_game.h`](../../inc/daikatana/dk_game.h),
+  `src/daikatana/`) plus native HUD
+  ([`src/client/daikatana_hud.c`](../../src/client/daikatana_hud.c)).
 - [`inc/q1/`](../../inc/q1/q1_defs.h) and [`src/q1/`](../../src/q1/q1_progs.c)
   implement the self-contained Quake 1 (`q1`) runtime when the `q1` startup
   profile is selected: WAD2/`palette.lmp`/`QPIC`/`CONCHARS` decoding

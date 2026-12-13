@@ -469,7 +469,8 @@ static void SV_BeginDownload_f(void)
     } else if (FS_pathcmpn(name, CONST_STR_LEN("models/")) == 0 ||
                FS_pathcmpn(name, CONST_STR_LEN("sprites/")) == 0) {
         allow = allow_download_models;
-    } else if (FS_pathcmpn(name, CONST_STR_LEN("sound/")) == 0) {
+    } else if (FS_pathcmpn(name, CONST_STR_LEN("sound/")) == 0 ||
+               (Com_GameIsDaikatana() && FS_pathcmpn(name, CONST_STR_LEN("sounds/")) == 0)) {
         allow = allow_download_sounds;
     } else if (FS_pathcmpn(name, CONST_STR_LEN("maps/")) == 0) {
         allow = allow_download_maps;

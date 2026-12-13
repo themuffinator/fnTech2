@@ -37,6 +37,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "server/server.h"
 #include "format/pak.h"
 #include "format/sin.h"
+#include "format/daikatana.h"
 #include "q1/q1_server.h"
 
 #include <fcntl.h>
@@ -135,6 +136,7 @@ typedef enum {
     FS_FREE,
     FS_REAL,
     FS_PAK,
+    FS_DKMEM,
     FS_BUILTIN,
 #if USE_ZLIB
     FS_ZIP,
@@ -154,6 +156,8 @@ typedef struct {
 typedef struct packfile_s {
     int64_t     filepos;
     int64_t     filelen;
+    int64_t     dk_complen;
+    bool        dk_compressed;
 #if USE_ZLIB
     int64_t     complen;
     uint16_t    compmtd;    // compression method, 0 (stored) or Z_DEFLATED
@@ -192,6 +196,7 @@ typedef struct {
 #endif
     packfile_t  *entry;     // pack entry this handle is tied to
     pack_t      *pack;      // points to the pack entry is from
+    byte        *dk_buf;    // lazily decompressed buffer for FS_DKMEM
     int         error;      // stream error indicator from read/write operation
     int64_t     position;   // reading position for FS_PAK/FS_ZIP/FS_BUILTIN
     int64_t     length;     // total cached file length
@@ -530,6 +535,7 @@ int64_t FS_Tell(qhandle_t f)
         }
         return ret;
     case FS_PAK:
+    case FS_DKMEM:
     case FS_BUILTIN:
         return file->position;
 #if USE_ZLIB
@@ -617,6 +623,7 @@ int FS_Seek(qhandle_t f, int64_t offset, int whence)
         return Q_ERR_SUCCESS;
     case FS_PAK:
         return seek_pak_file(file, offset, whence);
+    case FS_DKMEM:
     case FS_BUILTIN:
         return seek_builtin_file(file, offset, whence);
 #if USE_ZLIB
@@ -712,6 +719,11 @@ int FS_CloseFile(qhandle_t f)
             ret = Q_ERRNO;
         break;
     case FS_PAK:
+    case FS_DKMEM:
+        if (file->dk_buf) {
+            Z_Free(file->dk_buf);
+            file->dk_buf = NULL;
+        }
         if (IS_UNIQUE(file)) {
             fclose(file->fp);
             pack_put(file->pack);
@@ -1235,9 +1247,14 @@ static int64_t open_from_pack(file_t *file, pack_t *pack, packfile_t *entry)
     file->fp = fp;
     file->entry = entry;
     file->pack = pack;
+    file->dk_buf = NULL;
     file->error = Q_ERR_SUCCESS;
     file->position = 0;
     file->length = entry->filelen;
+
+    if (pack->type == FS_PAK && entry->dk_compressed) {
+        file->type = FS_DKMEM;
+    }
 
 #if USE_ZLIB
     if (pack->type == FS_ZIP) {
@@ -1504,6 +1521,53 @@ static int64_t expand_open_file_read(file_t *file, const char *name)
     return ret;
 }
 
+static int read_dkmem_file(file_t *file, void *buf, size_t len)
+{
+    packfile_t *entry = file->entry;
+
+    Q_assert(file->position <= file->length);
+
+    if (!file->dk_buf && file->length > 0) {
+        if (entry->dk_complen <= 0 || entry->dk_complen > MAX_LOADFILE ||
+            file->length > MAX_LOADFILE) {
+            file->error = Q_ERR_INVALID_FORMAT;
+            return file->error;
+        }
+
+        byte *comp = FS_AllocTempMem((size_t)entry->dk_complen);
+        if (os_fseek(file->fp, entry->filepos, SEEK_SET)) {
+            FS_FreeTempMem(comp);
+            file->error = Q_ERRNO;
+            return file->error;
+        }
+        if (fread(comp, 1, (size_t)entry->dk_complen, file->fp) != (size_t)entry->dk_complen) {
+            FS_FreeTempMem(comp);
+            file->error = FS_ERR_READ(file->fp);
+            return file->error;
+        }
+
+        byte *decomp = FS_Malloc((size_t)file->length);
+        size_t written = 0;
+        bool ok = DK_DecompressPakEntry(comp, (size_t)entry->dk_complen,
+                                        decomp, (size_t)file->length, &written);
+        FS_FreeTempMem(comp);
+        if (!ok || written != (size_t)file->length) {
+            Z_Free(decomp);
+            file->error = Q_ERR_INVALID_FORMAT;
+            return file->error;
+        }
+        file->dk_buf = decomp;
+    }
+
+    len = min(len, (size_t)(file->length - file->position));
+    if (!len)
+        return 0;
+
+    memcpy(buf, file->dk_buf + file->position, len);
+    file->position += len;
+    return (int)len;
+}
+
 static int read_pak_file(file_t *file, void *buf, size_t len)
 {
     size_t result;
@@ -1591,6 +1655,8 @@ int FS_Read(void *buf, size_t len, qhandle_t f)
         return read_phys_file(file, buf, len);
     case FS_PAK:
         return read_pak_file(file, buf, len);
+    case FS_DKMEM:
+        return read_dkmem_file(file, buf, len);
     case FS_BUILTIN:
         return read_builtin_file(file, buf, len);
 #if USE_ZLIB
@@ -2541,6 +2607,130 @@ fail1:
     return NULL;
 }
 
+// Loads a Daikatana 72-byte PACK archive (with optional RLE/back-ref compression).
+static pack_t *load_dkpak_file(const char *packfile)
+{
+    dpackheader_t   header;
+    packfile_t      *file;
+    unsigned        i, num_files;
+    char            *name;
+    size_t          len, names_len;
+    pack_t          *pack;
+    FILE            *fp;
+    byte            *raw_dir;
+    int64_t         file_size;
+
+    fp = fopen(packfile, "rb");
+    if (!fp) {
+        Com_SetLastError(strerror(errno));
+        return NULL;
+    }
+
+    if (os_fseek(fp, 0, SEEK_END)) {
+        Com_SetLastError("Seeking to end failed");
+        goto fail1;
+    }
+    file_size = os_ftell(fp);
+    if (file_size < (int64_t)sizeof(header) || os_fseek(fp, 0, SEEK_SET)) {
+        Com_SetLastError("Reading header failed");
+        goto fail1;
+    }
+
+    if (!fread(&header, sizeof(header), 1, fp)) {
+        Com_SetLastError("Reading header failed");
+        goto fail1;
+    }
+
+    if (LittleLong(header.ident) != IDPAKHEADER) {
+        Com_SetLastError("Bad header ident");
+        goto fail1;
+    }
+
+    header.dirlen = LittleLong(header.dirlen);
+    if (header.dirlen == 0 || (header.dirlen % DKPAK_ENTRY_SIZE) != 0) {
+        Com_SetLastError("Bad Daikatana directory length");
+        goto fail1;
+    }
+
+    num_files = header.dirlen / DKPAK_ENTRY_SIZE;
+    if (num_files < 1 || num_files > MAX_FILES_IN_PACK) {
+        Com_SetLastError("Invalid Daikatana file count");
+        goto fail1;
+    }
+
+    header.dirofs = LittleLong(header.dirofs);
+    if (header.dirofs > INT32_MAX || (int64_t)header.dirofs + (int64_t)header.dirlen > file_size) {
+        Com_SetLastError("Bad Daikatana directory offset");
+        goto fail1;
+    }
+    if (os_fseek(fp, header.dirofs, SEEK_SET)) {
+        Com_SetLastError("Seeking to directory failed");
+        goto fail1;
+    }
+
+    raw_dir = FS_AllocTempMem(header.dirlen);
+    if (!fread(raw_dir, header.dirlen, 1, fp)) {
+        Com_SetLastError("Reading directory failed");
+        goto fail2;
+    }
+
+    names_len = 0;
+    for (i = 0; i < num_files; i++) {
+        const byte *rec = raw_dir + (size_t)i * DKPAK_ENTRY_SIZE;
+        uint32_t fpos = RL32(rec + 56);
+        uint32_t flen = RL32(rec + 60);
+        uint32_t clen = RL32(rec + 64);
+        uint32_t comp = RL32(rec + 68);
+        if (comp > 1u || flen > INT32_MAX || clen > INT32_MAX) {
+            Com_SetLastError("Bad Daikatana pak entry header");
+            goto fail2;
+        }
+        uint32_t stored = comp ? clen : flen;
+        if ((int64_t)fpos + (int64_t)stored > file_size) {
+            Com_SetLastError("Daikatana pak entry out of bounds");
+            goto fail2;
+        }
+        names_len += Q_strnlen((const char *)rec, DKPAK_NAME_LEN) + 1;
+    }
+
+    pack = pack_alloc(fp, FS_PAK, packfile, num_files, names_len);
+    file = pack->files;
+    name = pack->names;
+    for (i = 0; i < num_files; i++) {
+        const byte *rec = raw_dir + (size_t)i * DKPAK_ENTRY_SIZE;
+        len = Q_strnlen((const char *)rec, DKPAK_NAME_LEN);
+        memcpy(name, rec, len);
+        name[len] = 0;
+
+        file->namelen = FS_NormalizePath(name);
+        file->nameofs = (uint32_t)(name - pack->names);
+        name += file->namelen + 1;
+
+        file->filepos = RL32(rec + 56);
+        file->filelen = RL32(rec + 60);
+        file->dk_complen = RL32(rec + 64);
+        file->dk_compressed = (RL32(rec + 68) != 0);
+#if USE_ZLIB
+        file->complen = file->dk_compressed ? file->dk_complen : file->filelen;
+        file->compmtd = 0;
+        file->coherent = true;
+#endif
+        file++;
+    }
+
+    pack_calc_hashes(pack);
+    FS_DPrintf("%s (Daikatana 72B): %u files, %u hash\n",
+               packfile, pack->num_files, pack->hash_size);
+    FS_FreeTempMem(raw_dir);
+    return pack;
+
+fail2:
+    FS_FreeTempMem(raw_dir);
+fail1:
+    fclose(fp);
+    return NULL;
+}
+
 // Loads the built-in "pak".
 static pack_t *load_builtin_file(void)
 {
@@ -3009,7 +3199,13 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
             pack = load_zip_file(path);
         else
 #endif
+        if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_DKPAK)) {
+            pack = load_dkpak_file(path);
+            if (!pack && (profile->archive_flags & FNTECH2_ARCHIVE_PAK))
+                pack = load_pak_file(path);
+        } else {
             pack = load_pak_file(path);
+        }
         if (!pack) {
             Com_EPrintf("Couldn't load %s: %s\n", path, Com_GetLastError());
             continue;
@@ -4222,7 +4418,8 @@ static bool fs_mod_dir_is_reserved(const char *name)
         "rerelease", "docs", "manual", "redist", "_commonredist",
         "saves", "save", "screenshots", "scrnshot", "demos", "configs",
         "logs", "cache", "navcache", "navdata", "bots", "bin",
-        "drivers", "gamespy", "help", "music", "sponsors", "user"
+        "drivers", "gamespy", "help", "music", "sponsors", "user",
+        "dlls", "install"
     };
     const char *base = FS_BaseGame();
 
@@ -4651,6 +4848,13 @@ static bool fs_dir_has_profile_data(const char *dir, int rerelease_mode)
     if (Q_snprintf(probe, sizeof(probe), "%s/%s/pak0.pak", dir, FS_BaseGame()) < sizeof(probe) &&
         fs_real_path_exists(probe)) {
         return true;
+    }
+
+    if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_DKPAK)) {
+        if (Q_snprintf(probe, sizeof(probe), "%s/%s/pak1.pak", dir, profile->base_game) < sizeof(probe) &&
+            fs_real_path_exists(probe)) {
+            return true;
+        }
     }
 
     return false;

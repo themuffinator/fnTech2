@@ -98,6 +98,16 @@ remain authoritative.
   (`src/server/kingpin_proxy/`), Protocol `31`/`32` wire & `.dm2` demo codec
   (`inc/common/kingpin_proto.h`, `src/common/kingpin_proto.c`), and Kingpin
   client/HUD/audio/effects subsystem (`src/client/kingpin_client.{h,c}`).
+- [Yamagi Quake II `pakextract`](https://github.com/yquake2/pakextract)
+  (BSD-2-Clause), [Yamagi Quake II `ref_vk`](https://github.com/yquake2/ref_vk)
+  (GPL-2.0-or-later), and [TrenchBroom](https://github.com/TrenchBroom/TrenchBroom)
+  (GPL-3.0, consulted solely as public binary format documentation): used as
+  public format references alongside black-box inspection of official April 2000
+  Daikatana Demo assets for fnTech2's clean-room GPL-2.0-or-later Daikatana
+  codecs (`inc/format/daikatana.h`, `src/common/daikatana_assets.c`,
+  `inc/format/dkm.h`, `src/common/dkm.c`), built-in clean-room server runtime
+  (`src/daikatana/`), and HUD (`src/client/daikatana_hud.c`). No proprietary or
+  unlicensed Daikatana engine/DLL code was consulted or incorporated.
 
 ## Third-party libraries and components
 
@@ -150,6 +160,6 @@ provenance summaries.
 ## Trademarks
 
 Quake, Quake II, Quake II: The Reckoning, Quake II: Ground Zero, Quake II
-Rerelease, Heretic II, Gravity Bone, Thirty Flights of Loving, id Tech, Steam,
+Rerelease, Heretic II, Daikatana, Gravity Bone, Thirty Flights of Loving, id Tech, Steam,
 and GOG are trademarks of their respective owners. fnTech2 is an independent,
 non-affiliated open-source engine project.

@@ -184,6 +184,7 @@ typedef struct {
     int             area;
     int             numleafbrushes;
     mbrush_t        **firstleafbrush;
+    int             dk_brushnum;    // Daikatana IBSP v41 leaf brush index
 #if USE_REF
     mface_t         **firstleafface;
     int             numleaffaces;
@@ -336,6 +337,9 @@ typedef struct {
     bool            has_bspx;   // has BSPX header
     bool            is_sin_rbsp; // Ritual SiN RBSP v1 format
     sin_bsp_texinfo_t *sin_texinfo; // numtexinfo entries (hunk-allocated) when is_sin_rbsp
+    bool            is_dk_bsp;  // Daikatana IBSP v41 format
+    uint32_t        *dk_surf_flags; // numtexinfo raw Daikatana SURF_* flags
+    vec3_t          *dk_surf_colors; // numtexinfo RGB colors from lump 19
 
     struct q1_bsp_data_s *q1_data; // non-NULL for Quake 1 BSP29/BSP2/2PSB
 

@@ -31,6 +31,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/sizebuf.h"
 #include "system/system.h"
 #include "format/heretic2.h"
+#include "format/daikatana.h"
 #include "format/pcx.h"
 #include "format/sin.h"
 #include "format/skm.h"
@@ -441,6 +442,33 @@ IMG_LOAD(M32)
     return Q_ERR_SUCCESS;
 }
 
+IMG_LOAD(BMP)
+{
+    int w = 0, h = 0;
+    byte *rgba = NULL;
+    bool has_alpha = false;
+    if (!DK_DecodeBMP(rawdata, rawlen, Com_GameIsDaikatana(),
+                      &rgba, &w, &h, &has_alpha) || !rgba) {
+        Com_SetLastError("Invalid BMP image");
+        return Q_ERR_INVALID_FORMAT;
+    }
+    if (check_image_size((unsigned)w, (unsigned)h)) {
+        free(rgba);
+        Com_SetLastError("Invalid image dimensions");
+        return Q_ERR_INVALID_FORMAT;
+    }
+
+    const size_t bytes = (size_t)w * (size_t)h * 4;
+    *pic = IMG_AllocPixels(bytes);
+    memcpy(*pic, rgba, bytes);
+    free(rgba);
+
+    image->upload_width = image->width = (uint16_t)w;
+    image->upload_height = image->height = (uint16_t)h;
+    image->flags |= has_alpha ? IF_TRANSPARENT : IF_OPAQUE;
+    return Q_ERR_SUCCESS;
+}
+
 /*
 =================================================================
 
@@ -453,6 +481,29 @@ IMG_LOAD(WAL)
 {
     const miptex_t  *mt;
     unsigned        w, h, offset;
+
+    if (DK_IsWalV3(rawdata, rawlen)) {
+        int dw = 0, dh = 0;
+        byte *rgba = NULL;
+        bool has_alpha = false;
+        if (!DK_DecodeWAL(rawdata, rawlen, &rgba, &dw, &dh, &has_alpha, NULL) || !rgba) {
+            Com_SetLastError("Invalid Daikatana WAL v3 image");
+            return Q_ERR_INVALID_FORMAT;
+        }
+        if (check_image_size((unsigned)dw, (unsigned)dh)) {
+            free(rgba);
+            Com_SetLastError("Invalid image dimensions");
+            return Q_ERR_INVALID_FORMAT;
+        }
+        const size_t bytes = (size_t)dw * (size_t)dh * 4;
+        *pic = IMG_AllocPixels(bytes);
+        memcpy(*pic, rgba, bytes);
+        free(rgba);
+        image->upload_width = image->width = (uint16_t)dw;
+        image->upload_height = image->height = (uint16_t)dh;
+        image->flags |= IF_PALETTED | (has_alpha ? IF_TRANSPARENT : IF_OPAQUE);
+        return Q_ERR_SUCCESS;
+    }
 
     if (rawlen < sizeof(miptex_t))
         return Q_ERR_FILE_TOO_SMALL;
@@ -1734,6 +1785,7 @@ static const struct {
     { "lmp", IMG_LoadLMP },
     { "m8",  IMG_LoadM8 },
     { "m32", IMG_LoadM32 },
+    { "bmp", IMG_LoadBMP },
 #if USE_TGA
     { "tga", IMG_LoadTGA },
 #endif
@@ -1993,13 +2045,32 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
         fmt = Com_GameIsSiN() ? IM_SWL : IM_WAL;
     else
         fmt = IM_PCX;
-    if (fmt == orig)
-        return last_err; // don't retry twice
+    if (fmt != orig) {
+        ret = try_replace_ext(fmt, image, pic);
+        if (ret >= 0)
+            return ret;
+        if (ret != Q_ERR(ENOENT))
+            last_err = ret;
+    }
 
-    ret = try_replace_ext(fmt, image, pic);
-    if (ret >= 0)
-        return ret;
-    return (last_err != Q_ERR(ENOENT)) ? last_err : ret;
+    if (Com_GameIsDaikatana()) {
+        if (orig != IM_BMP) {
+            ret = try_replace_ext(IM_BMP, image, pic);
+            if (ret >= 0)
+                return ret;
+            if (ret != Q_ERR(ENOENT))
+                last_err = ret;
+        }
+        if (orig != IM_WAL && fmt != IM_WAL) {
+            ret = try_replace_ext(IM_WAL, image, pic);
+            if (ret >= 0)
+                return ret;
+            if (ret != Q_ERR(ENOENT))
+                last_err = ret;
+        }
+    }
+
+    return last_err;
 }
 
 static void get_image_dimensions(imageformat_t fmt, image_t *image)
@@ -2023,8 +2094,13 @@ static void get_image_dimensions(imageformat_t fmt, image_t *image)
     if (fmt == IM_WAL) {
         miptex_t mt;
         if (FS_Read(&mt, sizeof(mt), f) == sizeof(mt)) {
-            w = LittleLong(mt.width);
-            h = LittleLong(mt.height);
+            if (Com_GameIsDaikatana() && ((const byte *)&mt)[0] == DK_WAL_VERSION) {
+                w = RL32((const byte *)&mt + 36);
+                h = RL32((const byte *)&mt + 40);
+            } else {
+                w = LittleLong(mt.width);
+                h = LittleLong(mt.height);
+            }
         }
     } else if (fmt == IM_SWL) {
         byte swl_hdr[72];
@@ -2041,7 +2117,7 @@ static void get_image_dimensions(imageformat_t fmt, image_t *image)
             w = (unsigned)iw;
             h = (unsigned)ih;
         }
-    } else {
+    } else if (fmt == IM_PCX) {
         dpcx_t pcx;
         if (FS_Read(&pcx, sizeof(pcx), f) == sizeof(pcx)) {
             w = (LittleShort(pcx.xmax) - LittleShort(pcx.xmin)) + 1;
@@ -2083,7 +2159,7 @@ static void r_texture_formats_changed(cvar_t *self)
         int i;
 
         // handle "png jpg tga dds" format
-        for (i = IM_SWL + 1; i < IM_MAX; i++) {
+        for (i = IM_BMP + 1; i < IM_MAX; i++) {
             if (!Q_stricmp(tok, img_loaders[i].ext)) {
                 add_texture_format(i);
                 break;
@@ -2094,7 +2170,7 @@ static void r_texture_formats_changed(cvar_t *self)
 
         // handle legacy "pjtd" format
         while (*tok) {
-            for (i = IM_SWL + 1; i < IM_MAX; i++) {
+            for (i = IM_BMP + 1; i < IM_MAX; i++) {
                 if (Q_tolower(*tok) == img_loaders[i].ext[0]) {
                     add_texture_format(i);
                     break;
@@ -2109,7 +2185,7 @@ static bool need_override_image(imagetype_t type, imageformat_t fmt)
 {
     if (r_override_textures->integer < 1)
         return false;
-    if (r_override_textures->integer == 1 && fmt > IM_SWL)
+    if (r_override_textures->integer == 1 && fmt > IM_BMP)
         return false;
     return r_texture_overrides->integer & (1 << type);
 }
@@ -2208,7 +2284,7 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
 
     // if we are replacing 8-bit texture with a higher resolution 32-bit
     // texture, we need to recover original image dimensions
-    if (need_dimensions && fmt <= IM_M32 && ret > IM_M32)
+    if (need_dimensions && fmt <= IM_BMP && ret > IM_BMP)
         get_image_dimensions(fmt, image);
 #else
     if (fmt == IM_MAX)
@@ -2830,6 +2906,25 @@ void IMG_GetPalette(void)
         }
         const uint32_t *q1_pal = Q1_Palette_RGBA_Alpha();
         memcpy(d_8to24table, q1_pal, sizeof(d_8to24table));
+        return;
+    }
+
+    if (Com_GameIsDaikatana()) {
+        ret = FS_LoadFile("pics/colormap.bmp", (void **)&data);
+        if (data && ret > 0) {
+            bool ok = DK_ExtractBmpPalette(data, (size_t)ret, pal);
+            FS_FreeFile(data);
+            if (ok) {
+                for (i = 0, src = pal; i < 255; i++, src += 3)
+                    d_8to24table[i] = COLOR_RGB(src[0], src[1], src[2]).u32;
+                d_8to24table[255] = COLOR_RGBA(0, 0, 0, 0).u32;
+                return;
+            }
+        }
+        Com_WPrintf("Couldn't load pics/colormap.bmp; using fallback grayscale palette for daikatana.\n");
+        for (i = 0; i < 255; i++)
+            d_8to24table[i] = COLOR_RGB((byte)i, (byte)i, (byte)i).u32;
+        d_8to24table[255] = COLOR_RGBA(0, 0, 0, 0).u32;
         return;
     }
 

@@ -29,6 +29,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/gamedll.h"
 #include "common/game_profile.h"
 #include "common/q2_expansions.h"
+#include "daikatana/dk_game.h"
 
 #if USE_CLIENT
 #include "client/video.h"
@@ -1196,6 +1197,26 @@ void SV_InitGameProgs(void)
     SV_ShutdownGameProgs();
 
     const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    if (profile && profile->module_abi == FNTECH2_MODULE_ABI_DAIKATANA) {
+        import = game_import;
+        import.tick_rate = SV_FRAMERATE;
+        import.frame_time_s = SV_FRAMETIME * 0.001f;
+        import.frame_time_ms = SV_FRAMETIME;
+
+        ge = DK_GetGameAPI(&import);
+        if (!ge) {
+            Com_Error(ERR_DROP, "Built-in Daikatana game runtime returned NULL exports");
+        }
+        svs.game_api = Q2PROTO_GAME_Q2PRO_EXTENDED_V2;
+        Cvar_SetInteger(g_features,
+                        GMF_CLIENTNUM | GMF_PROPERINUSE | GMF_WANT_ALL_DISCONNECTS |
+                        GMF_ENHANCED_SAVEGAMES | GMF_ALLOW_INDEX_OVERFLOW |
+                        GMF_PROTOCOL_EXTENSIONS,
+                        FROM_CODE);
+        Com_Printf("Daikatana: using built-in clean-room GPL runtime (closed-source dlls/physics.dll is not loaded).\n");
+        goto game_loaded;
+    }
+
     bool use_sin_abi = profile &&
         profile->module_abi == FNTECH2_MODULE_ABI_SIN;
 
@@ -1228,8 +1249,6 @@ void SV_InitGameProgs(void)
         profile->module_abi == FNTECH2_MODULE_ABI_Q2TEST;
     bool use_kingpin_abi = profile &&
         profile->module_abi == FNTECH2_MODULE_ABI_KINGPIN;
-    bool use_sin_abi = profile &&
-        profile->module_abi == FNTECH2_MODULE_ABI_SIN;
     bool use_heretic2_abi = profile &&
         profile->module_abi == FNTECH2_MODULE_ABI_HERETIC2;
     bool use_rerelease_abi = !profile || profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE;
@@ -1338,6 +1357,7 @@ void SV_InitGameProgs(void)
         Cvar_SetInteger(g_features, GMF_PROTOCOL_EXTENSIONS | GMF_ENHANCED_SAVEGAMES | GMF_PROPERINUSE | GMF_WANT_ALL_DISCONNECTS, FROM_CODE);
     }
 
+game_loaded:
     // initialize
     /* Note: Those functions may already call configstring(). They also decide the features...
      * So start with an extended csr, and possible choose a smaller one later. */

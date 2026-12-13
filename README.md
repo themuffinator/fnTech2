@@ -20,8 +20,8 @@
 > **fnTech2 is in active development.** `q2-test` has met its Windows x86
 > compatibility gates, `q2re` has passed `6 / 8` gates on Windows x64, and
 > `q1`, `q1re`, `q2`, `q2-demo`, `gravitybone`, `aqtion`, `dday`, `paintball2`,
-> `kingpin`, and `heretic2` are playable, but full unified sign-off across all
-> initial profiles is not yet complete. Check the
+> `kingpin`, `heretic2`, and `daikatana` are playable, but full unified sign-off
+> across all initial profiles is not yet complete. Check the
 > [compatibility ledger](docs/fntech2/COMPATIBILITY.md) for verified evidence
 > and open gates before relying on any profile.
 
@@ -59,6 +59,7 @@ release) and draws architectural and UX inspiration from
 | Kingpin: Life of Crime (1999 Xatrix / Interplay) | `kingpin` (`kp`, `kpin`, `kingpin-life-of-crime`) | **Playable on 1999 Demo (Win32 x86)** — standalone `main/` `base_game`, isolated Retail/Demo `gamex86.dll` proxy, clean-room `IDPX` v4 MDX multi-subobject actors & viewmodels, embedded-palette PCX & `.tga` textures, pixel-accurate OpenGL & Vulkan parity, Kingpin HUD, OpenAL `voice_pitch`, cross-process saves, Protocol `31` `.dm2` demos, and live UDP `31510` MP verified on 1999 Demo; full retail `v1.00`–`v1.21` campaign & retail `kingpin.exe` interop open ([Games Guide](docs/GAMES.md#kingpin-life-of-crime-kingpin)). |
 | SiN / SiN Gold (1998 Ritual Entertainment / Steam App `1313`) | `sin` (`sin-gold`, `singold`, `sin1`, `wages-of-sin`) | **Assets & ABI verified (Win64 x64 / Win32 x86)** — standalone `base/` `base_game` (`2015`/`ctf` mods), `SPAK`/`SRPK` `.sin` archives, `RBSP` v1, `.swl` textures, `SDEF`+`SBM`+`SAM` animated models, `SPRT`, `.mus` music, SiN HUD on OpenGL & native Vulkan, `.dm2` demos (`3436`), save/load, and 90-slot `GetGameApi` v13/v14 `sin_proxy` verified against real SiN assets (`silo`, `museum`) + synthetic v14 probe DLL; retail 1998/Gold 32-bit `gamex86.dll` & `SPAK` live gates and Protocol `41` interop open ([Games Guide](docs/GAMES.md#sin-sin)). |
 | Heretic II (1998 Raven Software / Activision) | `heretic2` (`h2`, `heretic-2`) | **Playable (Win32 x86)** — standalone `base/` + `Htic2-*.pak`, retail `gamex86.dll` + `Player.dll` + `H2Common.dll` via clean-room `quake2.dll` shim & 77-slot proxy, `.m8`/`.m32`/16-node `.fm` (Corvus mesh hiding)/`.sp2`/`.fnt`/`.bk`/`.smk`/OGG on OpenGL & native Vulkan, third-person camera, Client Effects, native HUD, `.dm2` demos, cross-process retail saves + retail `save0`, and UDP `28910` MP verified; retail `Heretic2.exe` Protocol `51` interop, retail `.dm2`, full campaign & custom menus open ([Games Guide](docs/GAMES.md#heretic-ii-heretic2)). |
+| John Romero's Daikatana (2000 Ion Storm / Steam App `242980`) | `daikatana` (`dk`, `dk1`, `john-romeros-daikatana`) | **Playable (Win64 x64 / Win32 x86)** — standalone `data/` `base_game`, 72-byte compressed PAK, `IBSP` v41, WAL v3, BMP (+ chroma-key), DKF, `CVSC` `.vsc`, Microsoft IMA ADPCM (`0x0011`) WAV, `DKMD` v1/v2 on OpenGL & native Vulkan, architecture-neutral clean-room GPL runtime & native HUD, 9-map official Demo sweep, live GL ↔ VK ↔ GL switch, cross-process JSON saves, `.dm2` demos, and UDP `27992` MP live-verified; full 4-episode retail data & closed-source retail `dlls/*.dll` / `daikatana.exe` interop open ([Games Guide](docs/GAMES.md#daikatana-daikatana)). |
 
 **Unified compatibility across all profiles is still in progress.** The
 [Games Guide](docs/GAMES.md) states plainly what each profile expects and what
@@ -77,7 +78,7 @@ fnTech3 unified feature set:
 
 - **Immutable startup game profiles & native launcher** — one engine for
   multiple id Tech 2 titles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`, `heretic2`), plus the
+  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`), plus the
   standalone SDL3 + Dear ImGui `fntech2-launcher`
   for read-only Steam/GOG/Xbox/local installation discovery. Select a profile
   once at startup via `+set com_gameProfile <key>` (or deterministic
@@ -165,6 +166,9 @@ folder (`basedir`), and isolated writable folder (`homedir`).
 # Heretic II (Windows x86 build for retail base/gamex86.dll + Player.dll + H2Common.dll)
 .\fntech2.exe +set com_gameProfile heretic2 +set basedir "<Heretic II folder>" +set homedir ".\.tmp\h2-home" +set vid_fullscreen 0
 
+# John Romero's Daikatana (Windows x64 or x86 build via built-in clean-room GPL runtime)
+.\fntech2.exe +set com_gameProfile daikatana +set basedir "<Daikatana folder>" +set homedir ".\.tmp\daikatana-home" +set vid_fullscreen 0
+
 # Or launch the native desktop game manager
 .\fntech2-launcher.exe
 ```
@@ -195,7 +199,7 @@ record.
 - [Getting Started](docs/GETTING_STARTED.md) — launching profiles, home
   folders, console basics, and dedicated servers.
 - [Games Guide](docs/GAMES.md) — `q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`, and `heretic2`
+  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`, `heretic2`, and `daikatana`
   requirements, architecture boundaries, and current status.
 
 ### Technical and maintainer docs

@@ -247,6 +247,18 @@ void CL_LoadClientinfo(clientinfo_t *ci, const char *s)
         return;
     }
 
+    if (Com_GameIsDaikatana()) {
+        ci->model = R_RegisterModel("models/global/m_hiro.dkm");
+        ci->skin = 0;
+        Q_strlcpy(ci->icon_name, "statusbar/hiro", sizeof(ci->icon_name));
+        Q_strlcpy(ci->model_name, "hiro", sizeof(ci->model_name));
+        Q_strlcpy(ci->skin_name, "hiro", sizeof(ci->skin_name));
+        ci->dogtag_name[0] = '\0';
+        for (i = 0; i < MAX_CLIENTWEAPONMODELS; i++)
+            ci->weaponmodel[i] = 0;
+        return;
+    }
+
     // model file
     Q_concat(model_filename, sizeof(model_filename),
              "players/", model_name, "/tris.md2");
@@ -845,6 +857,57 @@ static void CS_LoadShadowLight(int index, const char *s)
     }
 }
 
+static void CL_ApplyDaikatanaWorldFog(void)
+{
+    cl_fog_params_t p;
+    memset(&p, 0, sizeof(p));
+
+    if (!cl.bsp || !cl.bsp->entitystring) {
+        V_FogParamsChanged(Q2P_FOG_DENSITY_SKYFACTOR, BIT(0) | BIT(1) | BIT(2), 0, 0, &p, 0);
+        return;
+    }
+
+    const char *s = cl.bsp->entitystring;
+    char *tok = COM_Parse(&s);
+    if (!tok || strcmp(tok, "{") != 0) {
+        V_FogParamsChanged(Q2P_FOG_DENSITY_SKYFACTOR, BIT(0) | BIT(1) | BIT(2), 0, 0, &p, 0);
+        return;
+    }
+
+    int fog_value = 0;
+    float fog_end = 0.0f;
+    vec3_t fog_color = { 0.45f, 0.50f, 0.55f };
+
+    while (s && *s) {
+        char *key = COM_Parse(&s);
+        if (!key[0] || !strcmp(key, "}"))
+            break;
+        char kbuf[64];
+        Q_strlcpy(kbuf, key, sizeof(kbuf));
+        char *val = COM_Parse(&s);
+        if (!Q_stricmp(kbuf, "fog_value")) {
+            fog_value = atoi(val);
+        } else if (!Q_stricmp(kbuf, "fog_end")) {
+            fog_end = (float)atof(val);
+        } else if (!Q_stricmp(kbuf, "_color")) {
+            float r = 0.0f, g = 0.0f, b = 0.0f;
+            if (sscanf(val, "%f %f %f", &r, &g, &b) == 3) {
+                fog_color[0] = Q_clipf(r, 0.0f, 1.0f);
+                fog_color[1] = Q_clipf(g, 0.0f, 1.0f);
+                fog_color[2] = Q_clipf(b, 0.0f, 1.0f);
+            }
+        }
+    }
+
+    if (fog_value > 0 && fog_end > 64.0f) {
+        VectorCopy(fog_color, p.linear.color);
+        p.linear.density = Q_clipf(84.0f / max(fog_end, 256.0f), 0.002f, 0.25f);
+        p.linear.sky_factor = 0.25f;
+    }
+
+    V_FogParamsChanged(Q2P_FOG_DENSITY_SKYFACTOR, BIT(0) | BIT(1) | BIT(2), 0, 0, &p, 0);
+}
+
 /*
 =================
 CL_PrepRefresh
@@ -914,6 +977,9 @@ void CL_PrepRefresh(void)
 
         // set sky textures and speed
         CL_SetSky();
+    }
+    if (Com_GameIsDaikatana()) {
+        CL_ApplyDaikatanaWorldFog();
     }
     // load wheel data
     // az: doesn't make sense to access configstrings that don't exist

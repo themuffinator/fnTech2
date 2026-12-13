@@ -40,3 +40,8 @@ typedef struct {
 extern const char cgame_q2pro_extended_support_ext[];
 
 extern cgame_export_t *GetClassicCGameAPI(cgame_import_t *import);
+
+void DK_TouchHudPics(const cgame_import_t *cgi);
+void DK_DrawHud(const cgame_import_t *cgi,
+                const cgame_q2pro_extended_support_ext_t *cgix,
+                vrect_t hud_vrect, const player_state_t *ps);
