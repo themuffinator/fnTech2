@@ -4857,14 +4857,18 @@ static bool VK_Entity_AddSprite(const entity_t *ent, const vec3_t view_axis[3], 
     color_t color = VK_Entity_LitColor(ent, true, false, 0.0f, 0, NULL);
     VkDescriptorSet set = VK_Entity_SetForImage(sf->image);
     imageflags_t image_flags = VK_UI_GetImageFlags(sf->image);
-    bool cutout = !(ent->flags & RF_TRANSLUCENT) && color.a == 255 &&
+    bool additive = (ent->flags & RF_TRANS_ADDITIVE) != 0;
+    bool cutout = !additive && !(ent->flags & RF_TRANSLUCENT) && color.a == 255 &&
                   (image_flags & (IF_PALETTED | IF_TRANSPARENT)) ==
                       (IF_PALETTED | IF_TRANSPARENT);
-    bool alpha = !cutout && ((ent->flags & RF_TRANSLUCENT) || color.a < 255 ||
-                             (image_flags & IF_TRANSPARENT));
+    bool alpha = additive || (!cutout && ((ent->flags & RF_TRANSLUCENT) || color.a < 255 ||
+                             (image_flags & IF_TRANSPARENT)));
     uint32_t flags = VK_Entity_LightingFlags(ent, true);
     if (cutout) {
         flags |= VK_ENTITY_VERTEX_ALPHATEST;
+    }
+    if (additive) {
+        flags |= VK_ENTITY_VERTEX_NO_FOG;
     }
 
     vk_vertex_t v0 = { .uv = { 0, 1 }, .color = color.u32, .flags = flags, .normal = { 0, 0, 1 } };
@@ -4881,6 +4885,12 @@ static bool VK_Entity_AddSprite(const entity_t *ent, const vec3_t view_axis[3], 
                                        weapon_model) &&
                VK_Entity_EmitTriCutout(&v2, &v1, &v3, set, depth_hack,
                                        weapon_model);
+    }
+    if (additive) {
+        return VK_Entity_EmitTriBlend(&v0, &v1, &v2, set, true, true, depth_hack,
+                                      weapon_model) &&
+               VK_Entity_EmitTriBlend(&v2, &v1, &v3, set, true, true, depth_hack,
+                                      weapon_model);
     }
     // GL keeps depth testing but disables depth writes for every sprite,
     // including completely opaque truecolour sources. Preserve that state
@@ -10996,7 +11006,7 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
             }
         }
 
-        if (!(ent->flags & RF_TRANSLUCENT) && !scripted_trans) {
+        if (!(ent->flags & (RF_TRANSLUCENT | RF_TRANS_ADDITIVE)) && !scripted_trans) {
             vk_entity.current_submit_phase = VK_ENTITY_SUBMIT_OPAQUE;
         } else if (weapon_model ||
                    ent->alpha <= (vk_draworder ? vk_draworder->value : 1.0f)) {
