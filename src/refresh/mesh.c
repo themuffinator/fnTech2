@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "gl.h"
 #include "common/aspect.h"
 #include "common/game_profile.h"
+#include "common/relight.h"
 
 typedef enum {
     SHADOW_NO,
@@ -80,6 +81,21 @@ static void setup_dotshading(void)
         return;
 
     dotshading = true;
+
+    // Prefer directional 6-axis RLIT LIGHTGRIDS/LIGHTGRIDS_HDR dominant vector when present
+    if (gl_static.world.cache && gl_static.world.cache->relight &&
+        gl_static.world.cache->relight->lightgrid.is_directional &&
+        r_lightgrid && r_lightgrid->integer) {
+        vec3_t amb, world_dir;
+        if (RLIT_SampleLightgrid(gl_static.world.cache->relight, glr.ent->origin,
+                                 NULL, 0, amb, world_dir, NULL)) {
+            vec3_t axis[3];
+            AnglesToAxis(glr.ent->angles, axis);
+            RotatePoint(world_dir, axis);
+            VectorCopy(world_dir, shadedir);
+            return;
+        }
+    }
 
     // matches the anormtab.h precalculations
     yaw = -DEG2RAD(glr.ent->angles[YAW]);

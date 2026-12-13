@@ -43,6 +43,7 @@ common_src = [
   'src/common/net/chan.c',
   'src/common/net/net.c',
   'src/common/online.c',
+  'src/common/relight.c',
   'src/common/pmove.c',
   'src/common/prompt.c',
   'src/common/q2_expansions.c',
@@ -1407,7 +1408,7 @@ if get_option('unit-tests')
   )
   test('daikatana_compat_tests', daikatana_compat_tests)
 
-  q1_compat_deps = [cc.find_library('m', required: false)]
+  q1_compat_deps = [zlib, cc.find_library('m', required: false)]
   if win32
     q1_compat_deps += cc.find_library('ws2_32')
   endif
@@ -1430,6 +1431,7 @@ if get_option('unit-tests')
     'src/q1/h2_pr_cmds.c',
     'src/common/crc.c',
     'src/common/math.c',
+    'src/common/relight.c',
     'src/common/sizebuf.c',
     'src/shared/shared.c',
     include_directories: ['inc', 'src', 'version'],
@@ -1517,6 +1519,7 @@ if get_option('unit-tests')
     'src/q1/h2_pr_cmds.c',
     'src/common/crc.c',
     'src/common/math.c',
+    'src/common/relight.c',
     'src/common/sizebuf.c',
     'src/shared/shared.c',
     include_directories: ['inc', 'src', 'version'],
@@ -1532,13 +1535,27 @@ if get_option('unit-tests')
     'src/q1/q1_wad.c',
     'src/common/crc.c',
     'src/common/math.c',
+    'src/common/relight.c',
     'src/shared/shared.c',
     include_directories: ['inc', 'src', 'version'],
     c_args: common_args + ['-DUSE_CLIENT=1', '-DUSE_REF=1'],
-    dependencies: [cc.find_library('m', required: false)],
+    dependencies: [zlib, cc.find_library('m', required: false)],
     install: false,
   )
   test('q1_lightgrid_ref_tests', q1_lightgrid_ref_tests)
+
+  relight_tests = executable('relight_tests',
+    'tests/relight_tests.c',
+    'src/common/relight.c',
+    'src/common/mdfour.c',
+    'src/common/math.c',
+    'src/shared/shared.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + ['-DUSE_CLIENT=1', '-DUSE_REF=1'],
+    dependencies: [zlib, cc.find_library('m', required: false)],
+    install: false,
+  )
+  test('relight_tests', relight_tests)
 
   if sdl3.found()
     sdl3_test_args = sdl3.type_name() == 'internal' ? ['-DFNTECH2_SDL3_INTERNAL=1'] : []

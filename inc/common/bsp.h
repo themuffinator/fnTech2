@@ -347,6 +347,7 @@ typedef struct {
     bool            is_sof_bsp; // Soldier of Fortune IBSP v46
 
     struct q1_bsp_data_s *q1_data; // non-NULL for Quake 1 BSP29/BSP2/2PSB
+    struct bsp_relight_s *relight; // non-NULL when SlopStudio RLIT .relight is loaded
 
     char            name[];
 } bsp_t;

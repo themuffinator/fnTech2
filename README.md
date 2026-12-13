@@ -78,7 +78,7 @@ fnTech2 spans the complete player spectrum out of the box:
 | **Older, 32-Bit & Handheld Systems** | **Low Power / Minimum** preset, truthful 4-tier hardware capability ladder (`r_renderTier`), dynamic pool growth, automatic OpenGL fallback when Vulkan is unavailable, Win32 `/LARGEADDRESSAWARE` + graceful 4-stage OOM fallback, and first-class Linux, Steam Deck / Gamescope, and macOS Apple Silicon portability. |
 | **Competitive & Speedrun Players** | **Performance / Competitive** preset, decoupled high-refresh sub-millisecond frame pacing (zero busy-spin), raw mouse + CPI/power acceleration, exact retail wire & demo parity, multi-master filtered Server Browser, interactive `.dm2`/`.dem` scrubbing (`demo_pause`/`seek`/`rewind`/`speed`), MVD/GTV relay, `libcurl` HTTP fast downloads, and zero visual or UI clutter. |
 | **Modern Desktop & Remaster Players** | **Balanced**, **Quality**, and **Ultra / Remastered** presets, live-switchable GPU-driven **OpenGL** and **Vulkan** renderers (`PERF-01`–`PERF-12`), shadowmaps, clustered dynamic lighting, optical bokeh DOF, spatial **OpenAL Soft** (EFX reverb, HRTF, live device hotplug), **SDL3** gamepads with gravity-aligned **gyro**, **Flick Stick**, and **haptics**, and opt-in HiDPI **RmlUi 6.3 Modern UI** (`ui_backend modern`) with 15-second Keep-or-Revert display safety. |
-| **Modders, Mappers, Admins & Preservationists** | Lifted mega-map limits (`QBSP`, `BSPX`, `BSP2`, `LIT2`, `32768` Q1 edicts, FTE v7 QuakeC + `EXT_CSQC`, `effectinfo.txt`), live `mod_switch` / `game <mod>`, in-game Mods & Maps Browsers, zero-authoring **Recast/Detour** bots (`addbot`), lean server-only `fntech2.ded`, demos back to Oct 1997 Protocol `25`, and strictly clean-room `GPL-2.0-or-later` engine-only packaging. |
+| **Modders, Mappers, Admins & Preservationists** | Lifted mega-map limits (`QBSP`, `BSPX`, `BSP2`, `LIT2`, SlopStudio `slopmap2` `RLIT` `.relight` non-destructive HDR/indirect/lightgrid/atmosphere relighting, `32768` Q1 edicts, FTE v7 QuakeC + `EXT_CSQC`, `effectinfo.txt`), live `mod_switch` / `game <mod>`, in-game Mods & Maps Browsers, zero-authoring **Recast/Detour** bots (`addbot`), lean server-only `fntech2.ded`, demos back to Oct 1997 Protocol `25`, and strictly clean-room `GPL-2.0-or-later` engine-only packaging. |
 
 ### Games and status
 
@@ -142,10 +142,12 @@ reads them without modifying them.
   frustum/backface/Hi-Z culling, double-buffered immutable render-thread frame
   snapshots, `O(1)` loose-dir VFS indexing, cross-map texture LRU, parallel
   archive I/O & Vulkan pipeline warming, bloom, HDR tone mapping, optical bokeh
-  DOF, LUTs, and unified support for `.bsp` (`BSP29`/`2PSB`/`BSP2`/`IBSP`
-  v38/v41/v46/`RBSP` v1/`QBSP`/`BSPX`/BSP v78), `.mdl`/`RAPO`, `.md2` (incl.
-  v15/`MDA1`), `.md3`, `.md5mesh`, `.mdx`, `.sbm`/`.sam`, `.fm`, `.dkm`,
-  `.ghb`, and `.skm`/`.skp` models.
+  DOF, LUTs, non-destructive SlopStudio `slopmap2` `RLIT` (`.relight`) external
+  HDR/indirect/deluxemap/lightgrid/atmosphere relighting (`r_relight*`,
+  `relightinfo`, `relightcheck`), and unified support for `.bsp`
+  (`BSP29`/`2PSB`/`BSP2`/`IBSP` v38/v41/v46/`RBSP` v1/`QBSP`/`BSPX`/BSP v78),
+  `.mdl`/`RAPO`, `.md2` (incl. v15/`MDA1`), `.md3`, `.md5mesh`, `.mdx`,
+  `.sbm`/`.sam`, `.fm`, `.dkm`, `.ghb`, and `.skm`/`.skp` models.
 - **11-tier vanilla-to-modern & era-authentic retro preset spectrum** —
   one-click presets from **Vanilla / Purist**, **Retro CRT**, **Software
   (1997)** (GPU-emulated 256-color palette/Bayer dithering), **3dfx Voodoo2**

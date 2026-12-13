@@ -111,7 +111,11 @@ limits — every enhancement turns cleanly on or off with zero disabled overhead
   affine UVs), `n64` (Nintendo 64 3-point filtering + VI AA), `low_power`,
   `competitive`, `balanced`, `quality`, or `ultra`.
 - **Renderer backend**: switch live between OpenGL and Vulkan via **Video
-  Setup → renderer** or `r_renderer opengl` / `r_renderer vulkan`.
+  Setup → renderer** or `r_renderer opengl` / `r_renderer vulkan`. Non-destructive
+  SlopStudio `slopmap2` `RLIT` (`.relight`) external relight packages load
+  automatically beside maps when `r_relight 1` (supports variant selection via
+  `r_relight_variant`, strict/geometry verification via `r_relight_verify`, and
+  inspection via `relightinfo` / `relightcheck`).
 - **Windowing & displays**: set `vid_fullscreen 0` (windowed), `1` (exclusive
   fullscreen), or `2` (borderless windowed fullscreen), pick your monitor with
   `vid_display`, and enjoy seamless `vid_restart fast` window reuse plus

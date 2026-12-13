@@ -15,6 +15,7 @@ Copyright (C) 2026
 #include "common/hash_map.h"
 #include "common/jobs.h"
 #include "common/kmq2_script.h"
+#include "common/relight.h"
 #define JSMN_HEADER
 #include "common/jsmn.h"
 #include "renderer/gpu_driven.h"

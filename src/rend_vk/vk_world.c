@@ -19,6 +19,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "common/files.h"
 #include "common/game_profile.h"
 #include "common/jobs.h"
+#include "common/relight.h"
 #include "format/sof.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/gpu_driven.h"
@@ -1626,6 +1627,7 @@ struct vk_world_face_lightmap_s {
 };
 
 static bool VK_World_DrawableFace(const mface_t *face);
+static bool vk_world_relight_indirect_cached;
 
 static bool VK_World_BuildGpuLightmapMapData(void)
 {
@@ -1637,6 +1639,10 @@ static bool VK_World_BuildGpuLightmapMapData(void)
     }
 
     const bsp_t *bsp = vk_world.bsp;
+    // Faces with >4 styles/face (RLIT LMSTYLE/LMSTYLE16) compose on CPU so all styles apply.
+    if (bsp->relight && bsp->relight->any_face_exceeds_4_styles) {
+        return false;
+    }
     uint32_t face_count = 0;
     uint32_t anim_count = 0;
     size_t total_luxels = 0;
@@ -1684,7 +1690,9 @@ static bool VK_World_BuildGpuLightmapMapData(void)
         const uint32_t w = flm->width;
         const uint32_t h = flm->height;
         const uint32_t ns = (uint32_t)min(face->numstyles, MAX_LIGHTMAPS);
-        const bool hdr_src = vk_world.lightmap_is_hdr && face->lightmap_hdr != NULL;
+        const uint32_t *hdr_ptr = RLIT_FaceLightmapHDR(bsp, i);
+        const byte *rgb_ptr = RLIT_FaceLightmapRGB(bsp, i);
+        const bool hdr_src = vk_world.lightmap_is_hdr && hdr_ptr != NULL;
         const size_t nlux = (size_t)w * (size_t)h * (size_t)ns;
 
         uint32_t packed = 0xFFFFFFFFu;
@@ -1710,9 +1718,9 @@ static bool VK_World_BuildGpuLightmapMapData(void)
         }
 
         if (hdr_src) {
-            memcpy(luxels + loff, face->lightmap_hdr, nlux * sizeof(uint32_t));
+            memcpy(luxels + loff, hdr_ptr, nlux * sizeof(uint32_t));
         } else {
-            const byte *src = face->lightmap;
+            const byte *src = rgb_ptr ? rgb_ptr : face->lightmap;
             uint32_t *dst = luxels + loff;
             for (size_t k = 0; k < nlux; k++, src += 3) {
                 dst[k] = (uint32_t)src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16);
@@ -3099,7 +3107,13 @@ static void VK_World_BuildFaceLightmapPixels(const mface_t *face,
     int x = (int)face_lm->x - 1;
     int y = (int)face_lm->y - 1;
     const size_t bpp = is_hdr ? 8u : 4u;
-    const bool use_hdr_src = is_hdr && face->lightmap_hdr != NULL;
+    const bsp_t *bsp = vk_world.bsp;
+    const int face_idx = (bsp && bsp->faces && face >= bsp->faces && face < bsp->faces + bsp->numfaces)
+                       ? (int)(face - bsp->faces) : -1;
+    const int nstyles = (face_idx >= 0) ? RLIT_FaceStyleCount(bsp, face_idx) : (int)face->numstyles;
+    const uint32_t *hdr_base = (face_idx >= 0) ? RLIT_FaceLightmapHDR(bsp, face_idx) : face->lightmap_hdr;
+    const byte *rgb_base = (face_idx >= 0) ? RLIT_FaceLightmapRGB(bsp, face_idx) : face->lightmap;
+    const bool use_hdr_src = is_hdr && hdr_base != NULL;
     const size_t style_luxels = (size_t)w * (size_t)h;
 
     size_t style_bytes;
@@ -3119,31 +3133,33 @@ static void VK_World_BuildFaceLightmapPixels(const mface_t *face,
             VectorClear(light);
 
             if (use_hdr_src) {
-                const uint32_t *hstyle = face->lightmap_hdr;
+                const uint32_t *hstyle = hdr_base;
                 const size_t luxel_index = (size_t)ty * (size_t)w + (size_t)tx;
-                for (int s = 0; s < face->numstyles; s++) {
-                    if (face->styles[s] == 255) {
+                for (int s = 0; s < nstyles; s++) {
+                    int st = (face_idx >= 0) ? RLIT_FaceStyleAt(bsp, face_idx, s) : (int)face->styles[s];
+                    if (st == 255) {
                         break;
                     }
                     float sample[3];
                     Q1_BSP_DecodeRGB9E5Float(hstyle[luxel_index], sample);
                     const float weight =
-                        VK_World_LightStyleWhiteForRefdef(fd, face->styles[s]) *
+                        VK_World_LightStyleWhiteForRefdef(fd, (byte)(st < MAX_LIGHTSTYLES ? st : 0)) *
                         hdr_shift_scale;
                     VectorMA(light, weight, sample, light);
                     hstyle += style_luxels;
                 }
             } else {
-                const byte *style_map = face->lightmap;
+                const byte *style_map = rgb_base ? rgb_base : face->lightmap;
                 size_t pixel_index = ((size_t)ty * (size_t)w + (size_t)tx) * 3;
-                for (int s = 0; s < face->numstyles; s++) {
-                    if (face->styles[s] == 255) {
+                for (int s = 0; s < nstyles; s++) {
+                    int st = (face_idx >= 0) ? RLIT_FaceStyleAt(bsp, face_idx, s) : (int)face->styles[s];
+                    if (st == 255) {
                         break;
                     }
 
                     vec3_t sample;
                     VK_World_ShiftLightmapBytes(style_map + pixel_index, sample);
-                    VectorMA(light, VK_World_LightStyleWhiteForRefdef(fd, face->styles[s]), sample, light);
+                    VectorMA(light, VK_World_LightStyleWhiteForRefdef(fd, (byte)(st < MAX_LIGHTSTYLES ? st : 0)), sample, light);
                     style_map += style_bytes;
                 }
             }
@@ -3273,6 +3289,13 @@ static bool VK_World_FaceStyleDirty(const mface_t *face, const refdef_t *fd)
             return true;
         }
     }
+    if (vk_world.bsp && vk_world.bsp->relight &&
+        vk_world.bsp->relight->any_face_exceeds_4_styles) {
+        int fi = (int)(face - vk_world.bsp->faces);
+        if (RLIT_FaceStyleCount(vk_world.bsp, fi) > MAX_LIGHTMAPS) {
+            return true;
+        }
+    }
     return false;
 }
 
@@ -3317,6 +3340,19 @@ static bool VK_World_UpdateLightmapStyles(const refdef_t *fd)
     if (!vk_world.bsp || !vk_world.lightmap_handle || !vk_world.face_lms ||
         vk_world.lightmap_atlas_size < 1) {
         return true;
+    }
+
+    const bool cur_relight_indirect = RLIT_UseIndirectLightmaps();
+    bool relight_indirect_changed = false;
+    if (cur_relight_indirect != vk_world_relight_indirect_cached) {
+        vk_world_relight_indirect_cached = cur_relight_indirect;
+        if (vk_world.bsp->relight && vk_world.bsp->relight->has_indirect_lightmaps) {
+            relight_indirect_changed = true;
+            vk_world.style_cache_valid = false;
+            if (vk_world.gpu_lm.map_ready) {
+                VK_World_BuildGpuLightmapMapData();
+            }
+        }
     }
 
     const bool use_gpu_lm = vk_r_gpu_lightstyles && vk_r_gpu_lightstyles->integer &&
@@ -3443,6 +3479,7 @@ static bool VK_World_UpdateLightmapStyles(const refdef_t *fd)
     }
 
     const bool gains_changed =
+        relight_indirect_changed ||
         vk_world.lightmap_built_shift != VK_World_LightmapShift() ||
         vk_world.lightmap_built_cap != VK_World_LightmapCap();
     const float style0_white = VK_World_LightStyleWhiteForRefdef(fd, 0);
@@ -3662,8 +3699,9 @@ static void VK_World_PrepareLightmapGeometry(bsp_t *bsp)
             continue;
         }
 
+        const int face_nstyles = RLIT_FaceStyleCount(bsp, face_index);
         size_t style_bytes = (size_t)width * (size_t)height * 3u;
-        size_t required_bytes = style_bytes * (size_t)face->numstyles;
+        size_t required_bytes = style_bytes * (size_t)face_nstyles;
         if (!bsp->lightmap) {
             face->lightmap = NULL;
             rejected++;
@@ -3682,7 +3720,7 @@ static void VK_World_PrepareLightmapGeometry(bsp_t *bsp)
 
         if (face->lightmap_hdr) {
             const size_t required_luxels =
-                (size_t)width * (size_t)height * (size_t)face->numstyles;
+                (size_t)width * (size_t)height * (size_t)face_nstyles;
             const ptrdiff_t hdr_offset = bsp->lightmap_hdr
                 ? (face->lightmap_hdr - bsp->lightmap_hdr) : -1;
             if (!bsp->lightmap_hdr || hdr_offset < 0 ||
@@ -4113,7 +4151,10 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         free(pf_paths);
     }
 
+    size_t face_normal_cursor = 0;
     for (int i = 0; i < bsp->numfaces; ++i) {
+        const size_t face_normal_base = face_normal_cursor;
+        face_normal_cursor += bsp->faces[i].numsurfedges;
         if (!VK_World_IsWorldFaceIndex(bsp, i)) {
             continue;
         }
@@ -4337,12 +4378,21 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
                 lm_v = ((float)face_lm->y + lt + 0.5f) / (float)atlas_size;
             }
 
+            vec3_t vert_normal;
+            VectorCopy(face_normal, vert_normal);
+            if (bsp->normals.normals && bsp->normals.normal_indices && bsp->normals.num_normals > 0) {
+                uint32_t nidx = bsp->normals.normal_indices[face_normal_base + (size_t)edge];
+                if (nidx < bsp->normals.num_normals) {
+                    VectorCopy(bsp->normals.normals[nidx], vert_normal);
+                }
+            }
+
             vertices[vert_out++] = (vk_world_vertex_t){
                 .pos = { v->point[0], v->point[1], v->point[2] },
                 .uv = { (float)(tc_s * inv_tex_w), (float)(tc_t * inv_tex_h) },
                 .lm_uv = { lm_u, lm_v },
                 .color = modulate_color.u32,
-                .normal = { face_normal[0], face_normal[1], face_normal[2] },
+                .normal = { vert_normal[0], vert_normal[1], vert_normal[2] },
                 .flags = vertex_flags,
             };
         }
@@ -7658,7 +7708,37 @@ void VK_World_LightPointEx(const vec3_t origin, vec3_t light,
     const bsp_t *bsp = vk_world.bsp;
     bool has_light = false;
 
-    if (bsp->lightgrid.numleafs &&
+    if (bsp->relight && bsp->relight->lightgrid.type != RLIT_LG_NONE &&
+        (!vk_r_lightgrid || vk_r_lightgrid->integer)) {
+        float weights[MAX_LIGHTSTYLES];
+        for (int s = 0; s < MAX_LIGHTSTYLES; s++) {
+            weights[s] = VK_World_LightStyleWhite((byte)s);
+        }
+        vec3_t raw_amb;
+        if (RLIT_SampleLightgrid(bsp->relight, origin, weights, MAX_LIGHTSTYLES, raw_amb, NULL, NULL)) {
+            int shift = VK_World_LightmapShift();
+            float shift_scale = (shift > 0) ? (float)(1 << shift)
+                              : (shift < 0) ? (1.0f / (float)(1 << -shift))
+                              : 1.0f;
+            VectorScale(raw_amb, shift_scale, light);
+            if (!bsp->relight->lightgrid.is_hdr) {
+                int cap = VK_World_LightmapCap();
+                if (cap < 255) {
+                    float fcap = (float)cap;
+                    light[0] = min(light[0], fcap);
+                    light[1] = min(light[1], fcap);
+                    light[2] = min(light[2], fcap);
+                }
+            }
+            VK_World_AdjustLightColor(light);
+            if (include_dynamic_lights) {
+                VK_World_AdjustEntityLightColor(light);
+            }
+            has_light = true;
+        }
+    }
+
+    if (!has_light && bsp->lightgrid.numleafs &&
         (!vk_r_lightgrid || vk_r_lightgrid->integer)) {
         vec3_t point = {
             (origin[0] - bsp->lightgrid.mins[0]) * bsp->lightgrid.scale[0],
@@ -7817,6 +7897,11 @@ void VK_World_LightPointEx(const vec3_t origin, vec3_t light,
             }
             has_light = true;
         }
+    }
+
+    if (!has_light && bsp->relight &&
+        RLIT_SampleReflectionProbes(bsp->relight, origin, light, NULL)) {
+        has_light = true;
     }
 
     if (!has_light) {

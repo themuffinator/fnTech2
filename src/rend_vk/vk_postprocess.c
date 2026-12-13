@@ -9,6 +9,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "vk_postprocess.h"
 #include "common/game_profile.h"
+#include "common/relight.h"
 #include "q1/q1_client.h"
 #include "vk_alloc.h"
 
@@ -2597,18 +2598,38 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     vk_postprocess.display_gamma = display_gamma;
     vk_postprocess.display_gamma_active = !R_Gamma_IsIdentity(display_gamma);
 
+    const bsp_t *rl_bsp = allow_world_postfx ? VK_World_GetBsp() : NULL;
+    const bsp_relight_t *rl = rl_bsp ? rl_bsp->relight : NULL;
+
     vk_postprocess.hdr_active = allow_world_postfx && vk_postprocess.hdr &&
         vk_postprocess.hdr->integer != 0;
-    const int hdr_tonemap = vk_postprocess.hdr_active && vk_postprocess.hdr_tonemap
+    int hdr_tonemap = vk_postprocess.hdr_active && vk_postprocess.hdr_tonemap
         ? R_Hdr_ClampTonemap(vk_postprocess.hdr_tonemap->integer)
         : R_HDR_TONEMAP_ACES;
-    const float hdr_exposure = vk_postprocess.hdr_active && vk_postprocess.hdr_exposure
+    float hdr_exposure = vk_postprocess.hdr_active && vk_postprocess.hdr_exposure
         ? R_Hdr_ClampExposure(vk_postprocess.hdr_exposure->value) : 1.0f;
-    const float hdr_white = vk_postprocess.hdr_active && vk_postprocess.hdr_white
+    float hdr_white = vk_postprocess.hdr_active && vk_postprocess.hdr_white
         ? R_Hdr_ClampWhite(vk_postprocess.hdr_white->value)
         : R_HDR_DEFAULT_WHITE;
     const float hdr_gamma = vk_postprocess.hdr_active && vk_postprocess.hdr_gamma
         ? R_Hdr_ClampGamma(vk_postprocess.hdr_gamma->value) : 1.0f;
+    if (rl && RLIT_ColorPipelineEnabled() && rl->color_pipeline.present && vk_postprocess.hdr_active) {
+        const rlit_color_pipeline_t *cp = &rl->color_pipeline;
+        if (fabsf(cp->exposure) > 0.0001f) {
+            hdr_exposure = R_Hdr_ClampExposure(hdr_exposure * powf(2.0f, Q_clipf(cp->exposure, -8.0f, 8.0f)));
+        }
+        if (cp->whitepoint > 1.01f &&
+            (!vk_postprocess.hdr_white || !(vk_postprocess.hdr_white->flags & CVAR_MODIFIED))) {
+            hdr_white = R_Hdr_ClampWhite(cp->whitepoint);
+        }
+        if (cp->sdr_tonemap[0] &&
+            (!vk_postprocess.hdr_tonemap || !(vk_postprocess.hdr_tonemap->flags & CVAR_MODIFIED))) {
+            if (!Q_stricmp(cp->sdr_tonemap, "aces"))             hdr_tonemap = R_HDR_TONEMAP_ACES;
+            else if (!Q_stricmp(cp->sdr_tonemap, "agx"))         hdr_tonemap = R_HDR_TONEMAP_AGX;
+            else if (!Q_stricmp(cp->sdr_tonemap, "pbr_neutral")) hdr_tonemap = R_HDR_TONEMAP_PBR_NEUTRAL;
+            else if (!Q_stricmp(cp->sdr_tonemap, "reinhard"))    hdr_tonemap = R_HDR_TONEMAP_REINHARD;
+        }
+    }
     const float hdr_inv_white = vk_postprocess.hdr_active
         ? R_Hdr_CalcAcesInvWhite(hdr_white) : 1.0f;
     vk_postprocess.hdr_controls[0] = hdr_exposure;
@@ -2726,8 +2747,13 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     vk_postprocess.bloom_push.sizes[1] = (float)bloom_probe.height[0];
     vk_postprocess.bloom_push.sizes[2] = 1.0f / (float)scene_w;
     vk_postprocess.bloom_push.sizes[3] = 1.0f / (float)scene_h;
-    vk_postprocess.bloom_push.params[0] = Cvar_ClampValue(
-        vk_postprocess.bloom_threshold, 0.0f, 10.0f);
+    float bloom_threshold = Cvar_ClampValue(vk_postprocess.bloom_threshold, 0.0f, 10.0f);
+    if (rl && RLIT_AtmosphereEnabled() && rl->atmosphere.present &&
+        rl->atmosphere.has_post_process && rl->atmosphere.has_bloom_threshold &&
+        (!vk_postprocess.bloom_threshold || !(vk_postprocess.bloom_threshold->flags & CVAR_MODIFIED))) {
+        bloom_threshold = Q_clipf(rl->atmosphere.bloom_threshold, 0.0f, 10.0f);
+    }
+    vk_postprocess.bloom_push.params[0] = bloom_threshold;
     vk_postprocess.bloom_push.params[1] = Cvar_ClampValue(
         vk_postprocess.bloom_knee, 0.0f, 1.0f);
     vk_postprocess.bloom_push.params[2] = Cvar_ClampValue(
@@ -2882,8 +2908,15 @@ void VK_PostProcess_PrepareFrame(void)
         }
     }
 
-    const float bloom_intensity = Cvar_ClampValue(
+    float bloom_intensity = Cvar_ClampValue(
         vk_postprocess.bloom_intensity, 0.0f, 10.0f);
+    const bsp_t *rl_bsp_bi = VK_World_GetBsp();
+    const bsp_relight_t *rl_bi = rl_bsp_bi ? rl_bsp_bi->relight : NULL;
+    if (rl_bi && RLIT_AtmosphereEnabled() && rl_bi->atmosphere.present &&
+        rl_bi->atmosphere.has_post_process && rl_bi->atmosphere.has_bloom_intensity &&
+        (!vk_postprocess.bloom_intensity || !(vk_postprocess.bloom_intensity->flags & CVAR_MODIFIED))) {
+        bloom_intensity = Q_clipf(rl_bi->atmosphere.bloom_intensity, 0.0f, 10.0f);
+    }
     vk_postprocess.bloom_active = vk_postprocess.bloom_requested &&
         vk_postprocess.bloom_supported && frame->bloom_chain.image != VK_NULL_HANDLE;
     vk_postprocess.show_bloom_active = vk_postprocess.bloom_active &&

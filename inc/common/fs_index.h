@@ -58,7 +58,8 @@ typedef enum {
     FS_EXT_BIT_LIT2   = 1u << 17,
     FS_EXT_BIT_JSON   = 1u << 18,
     FS_EXT_BIT_MAT    = 1u << 19,
-    FS_EXT_BIT_OTHER  = 1u << 20
+    FS_EXT_BIT_RELIGHT = 1u << 20,
+    FS_EXT_BIT_OTHER  = 1u << 21
 } fs_ext_bit_t;
 
 typedef struct fs_dir_index_s fs_dir_index_t;

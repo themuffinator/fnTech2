@@ -30,6 +30,7 @@ version.
 #include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "common/math.h"
+#include "common/relight.h"
 #include "common/zone.h"
 #include "system/system.h"
 
@@ -1930,7 +1931,7 @@ void Q1_CL_RenderScene(void)
     int num_dlights = 0;
     int num_parts = 0;
 
-    /* Evaluate Q1 lightstyles */
+    /* Evaluate Q1 lightstyles (plus extended RLIT lightstyles 64..255) */
     int style_tick = (int)(q1_cl.time * 10.0);
     for (int i = 0; i < MAX_LIGHTSTYLES; i++) {
         float val = 1.0f;
@@ -1940,6 +1941,22 @@ void Q1_CL_RenderScene(void)
             val = (float)(ch - 'a') / (float)('m' - 'a');
         }
         r_styles[i].white = val;
+    }
+    if (q1_cl.worldmodel && q1_cl.worldmodel->relight &&
+        q1_cl.worldmodel->relight->has_lightstyles &&
+        q1_cl.worldmodel->relight->lightstyles) {
+        const bsp_relight_t *rl = q1_cl.worldmodel->relight;
+        for (uint32_t li = 0; li < rl->num_lightstyles; li++) {
+            const rlit_lightstyle_entry_t *ls = &rl->lightstyles[li];
+            if (ls->style >= Q1_MAX_LIGHTSTYLES && ls->style < MAX_LIGHTSTYLES && ls->has_pattern) {
+                const char *pat = ls->start_off ? "a" : ls->pattern;
+                size_t len = strlen(pat);
+                if (len > 0) {
+                    char ch = pat[style_tick % (int)len];
+                    r_styles[ls->style].white = (float)(ch - 'a') / (float)('m' - 'a');
+                }
+            }
+        }
     }
 
     /* Dynamic packet entities (submitted before static props so monsters/items are never starved) */
@@ -2084,6 +2101,69 @@ void Q1_CL_RenderScene(void)
         }
     }
 
+    /* SlopStudio RLIT realtime & hybrid stationary entity lights */
+    if (q1_cl.worldmodel && q1_cl.worldmodel->relight &&
+        q1_cl.worldmodel->relight->has_entity_lights &&
+        q1_cl.worldmodel->relight->lights) {
+        const bsp_relight_t *rl = q1_cl.worldmodel->relight;
+        const bool emit_stationary = RLIT_UseIndirectLightmaps();
+        for (uint32_t li = 0; li < rl->num_lights && num_dlights < MAX_DLIGHTS; li++) {
+            const rlit_light_def_t *ld = &rl->lights[li];
+            if (ld->bake_mode != RLIT_BAKE_REALTIME &&
+                !(emit_stationary && ld->bake_mode == RLIT_BAKE_STATIONARY)) {
+                continue;
+            }
+            if (ld->kind == RLIT_LIGHT_SUN || ld->kind == RLIT_LIGHT_SURFACE) {
+                continue;
+            }
+            float rad = (ld->radius > 1.0f) ? ld->radius : fabsf(ld->intensity);
+            if (rad <= 1.0f) continue;
+            float style_w = (ld->style >= 0 && ld->style < MAX_LIGHTSTYLES)
+                          ? r_styles[ld->style].white : 1.0f;
+            if (style_w <= 0.001f) continue;
+            dlight_t *rdl = &r_dlights[num_dlights++];
+            memset(rdl, 0, sizeof(*rdl));
+            VectorCopy(ld->origin, rdl->origin);
+            VectorCopy(ld->color, rdl->color);
+            rdl->radius = rad;
+            rdl->intensity = style_w * (ld->negative ? -1.0f : 1.0f);
+            if (ld->kind == RLIT_LIGHT_SPOT && ld->has_direction && ld->cone_outer_deg > 0.5f) {
+                float outer_deg = Q_clipf(ld->cone_outer_deg, 1.0f, 179.0f);
+                float inner_deg = (ld->cone_inner_deg > 0.0f && ld->cone_inner_deg < outer_deg)
+                                ? ld->cone_inner_deg : (outer_deg * 0.8f);
+                float outer_rad = DEG2RAD(outer_deg * 0.5f);
+                float inner_rad = DEG2RAD(inner_deg * 0.5f);
+                rdl->light_type = DLIGHT_SPOT;
+                VectorCopy(ld->direction, rdl->cone);
+                rdl->cone[3] = outer_rad;
+                rdl->conecos = cosf(outer_rad);
+                VectorCopy(ld->origin, rdl->sphere);
+                rdl->sphere[3] = rad;
+                VectorCopy(ld->direction, rdl->spot.direction);
+                qhandle_t cookie_tex = ld->cookie[0] ? R_RegisterImage(ld->cookie, IT_PIC, IF_OPTIONAL) : 0;
+                if (cookie_tex) {
+                    rdl->spot.emission_profile = DLIGHT_SPOT_EMISSION_PROFILE_AXIS_ANGLE_TEXTURE;
+                    rdl->spot.total_width = outer_rad;
+                    rdl->spot.texture = cookie_tex;
+                } else {
+                    rdl->spot.emission_profile = DLIGHT_SPOT_EMISSION_PROFILE_FALLOFF;
+                    rdl->spot.cos_total_width = rdl->conecos;
+                    rdl->spot.cos_falloff_start = cosf(inner_rad);
+                }
+            } else {
+                rdl->light_type = DLIGHT_SPHERE;
+                VectorCopy(ld->origin, rdl->sphere);
+                rdl->sphere[3] = rad;
+            }
+            if (use_dlight_shadows && !ld->negative) {
+                rdl->shadow = DL_SHADOW_LIGHT;
+                rdl->shadow_resolution = 512;
+                rdl->shadow_lightstyle = ld->style;
+                rdl->shadow_stable_id = 0x524C0000u + li;
+            }
+        }
+    }
+
     /* Particles */
     const uint32_t *pal = Q1_Palette_RGBA_Opaque();
     for (int i = 0; i < Q1_MAX_PARTICLES && num_parts < MAX_PARTICLES; i++) {
@@ -2155,6 +2235,37 @@ void Q1_CL_RenderScene(void)
 
     /* Global exponential fog (FitzQuake/QuakeSpasm/Ironwail EXP2 fog on OpenGL & Vulkan) */
     Q1_CL_EvalFog(&fd.fog.density, fd.fog.color, &fd.fog.sky_factor);
+
+    /* SlopStudio RLIT atmosphere: height fog, sky fog factor, and submerged liquid fog */
+    if (RLIT_AtmosphereEnabled() && q1_cl.worldmodel && q1_cl.worldmodel->relight &&
+        q1_cl.worldmodel->relight->atmosphere.present) {
+        const rlit_atmosphere_t *atm = &q1_cl.worldmodel->relight->atmosphere;
+        if (atm->has_fog && atm->fog_enabled && atm->has_fog_sky_factor) {
+            fd.fog.sky_factor = atm->fog_sky_factor;
+        }
+        if (atm->has_height_fog && atm->height_fog_enabled && atm->hf_density > 0.0f) {
+            VectorCopy(atm->hf_start_color, fd.heightfog.start.color);
+            fd.heightfog.start.dist = atm->hf_start_dist;
+            VectorCopy(atm->hf_end_color, fd.heightfog.end.color);
+            fd.heightfog.end.dist = atm->hf_end_dist;
+            fd.heightfog.density = atm->hf_density;
+            fd.heightfog.falloff = atm->hf_falloff;
+        }
+        if (q1_viewer_underwater && q1_cl.worldmodel->nodes &&
+            (atm->water_fog.present || atm->slime_fog.present || atm->lava_fog.present)) {
+            const mleaf_t *leaf = BSP_PointLeaf(q1_cl.worldmodel->nodes, q1_cl.refdef_vieworg);
+            int c = leaf ? leaf->contents[0] : 0;
+            const rlit_liquid_fog_t *lf = NULL;
+            if ((c & CONTENTS_LAVA) && atm->lava_fog.present)        lf = &atm->lava_fog;
+            else if ((c & CONTENTS_SLIME) && atm->slime_fog.present) lf = &atm->slime_fog;
+            else if ((c & CONTENTS_WATER) && atm->water_fog.present) lf = &atm->water_fog;
+            if (lf && lf->density > 0.0f) {
+                VectorCopy(lf->color, fd.fog.color);
+                fd.fog.density = lf->density;
+                fd.fog.sky_factor = 1.0f;
+            }
+        }
+    }
 
     if (q1_viewer_underwater && (!q1_r_waterwarp || q1_r_waterwarp->integer)) {
         fd.rdflags |= RDF_UNDERWATER;

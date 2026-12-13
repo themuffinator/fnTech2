@@ -13,6 +13,7 @@ GNU General Public License for more details.
 */
 
 #include "renderer/shadow_frontend.h"
+#include "common/relight.h"
 #include "common/jobs.h"
 #include "renderer/cvar_sync.h"
 
@@ -1742,11 +1743,26 @@ static void ShadowFrontend_CollectLights(shadow_frontend_state_t *state,
 
 static void ShadowFrontend_CollectSunLight(shadow_frontend_state_t *state,
                                            const refdef_t *fd,
+                                           const bsp_t *world_bsp,
                                            const shadow_frontend_policy_t *policy)
 {
     if (!state || !fd || !policy || !policy->sun_enabled ||
         state->light_count >= SHADOW_FRONTEND_MAX_LIGHTS) {
         return;
+    }
+
+    vec3_t sun_dir;
+    vec3_t sun_col;
+    VectorCopy(policy->sun_direction, sun_dir);
+    VectorSet(sun_col, 1.0f, 1.0f, 1.0f);
+    if (world_bsp && world_bsp->relight &&
+        world_bsp->relight->atmosphere.present &&
+        world_bsp->relight->atmosphere.has_sun) {
+        cvar_t *atm_cv = Cvar_FindVar("r_relight_atmosphere");
+        if (!atm_cv || atm_cv->integer != 0) {
+            VectorCopy(world_bsp->relight->atmosphere.sun_direction, sun_dir);
+            VectorCopy(world_bsp->relight->atmosphere.sun_color, sun_col);
+        }
     }
 
     shadow_light_desc_t *desc = &state->lights[state->light_count];
@@ -1755,9 +1771,9 @@ static void ShadowFrontend_CollectSunLight(shadow_frontend_state_t *state,
     desc->source_index = UINT32_MAX;
     desc->owner_id = 0x53554e31u;
     desc->source_shadow = DL_SHADOW_LIGHT;
-    VectorMA(fd->vieworg, -policy->sun_distance, policy->sun_direction, desc->origin);
-    VectorSet(desc->color, 1.0f, 1.0f, 1.0f);
-    VectorCopy(policy->sun_direction, desc->direction);
+    VectorMA(fd->vieworg, -policy->sun_distance, sun_dir, desc->origin);
+    VectorCopy(sun_col, desc->color);
+    VectorCopy(sun_dir, desc->direction);
     VectorCopy(desc->origin, desc->influence_sphere);
     desc->influence_sphere[3] = max(policy->sun_size, 1.0f);
     desc->radius = policy->sun_distance;
@@ -3779,7 +3795,7 @@ void ShadowFrontend_BuildFrame(shadow_frontend_state_t *state,
 
     ShadowFrontend_UpdatePVS2(state, fd, world_bsp);
     ShadowFrontend_CollectLights(state, fd, world_bsp, policy, &cam_frustum);
-    ShadowFrontend_CollectSunLight(state, fd, policy);
+    ShadowFrontend_CollectSunLight(state, fd, world_bsp, policy);
     ShadowFrontend_FinalizeLightSelection(state, policy, backend);
     if (policy->freeze_selection) {
         ShadowFrontend_ApplyFrozenSelection(state);

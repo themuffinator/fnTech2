@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "common/relight.h"
 #include "q1/q1_bsp.h"
 
 void GL_SampleLightPoint(vec3_t color)
@@ -194,6 +195,39 @@ static bool GL_BoxIntersectsSphere(const vec3_t mins, const vec3_t maxs,
     return dist2 <= radius * radius;
 }
 
+static bool GL_RelightGridPoint(const bsp_t *bsp, const vec3_t start, vec3_t color)
+{
+    if (!bsp || !bsp->relight || bsp->relight->lightgrid.type == RLIT_LG_NONE ||
+        !r_lightgrid || !r_lightgrid->integer) {
+        return false;
+    }
+
+    float weights[MAX_LIGHTSTYLES];
+    for (int i = 0; i < MAX_LIGHTSTYLES; i++) {
+        const lightstyle_t *st = LIGHT_STYLE(i);
+        weights[i] = st->white;
+    }
+
+    vec3_t raw_amb;
+    if (!RLIT_SampleLightgrid(bsp->relight, start, weights, MAX_LIGHTSTYLES, raw_amb, NULL, NULL)) {
+        return false;
+    }
+
+    int shift = gl_static.lightmap_shift;
+    float shift_scale = (shift > 0) ? (float)(1 << shift)
+                      : (shift < 0) ? (1.0f / (float)(1 << -shift))
+                      : 1.0f;
+    VectorScale(raw_amb, shift_scale, color);
+    if (!bsp->relight->lightgrid.is_hdr && gl_static.map_overbright_cap < 255) {
+        float cap = (float)gl_static.map_overbright_cap;
+        color[0] = min(color[0], cap);
+        color[1] = min(color[1], cap);
+        color[2] = min(color[2], cap);
+    }
+    GL_AdjustColor(color);
+    return true;
+}
+
 static bool GL_LightPoint_(const vec3_t start, vec3_t color, bool need_ground_point)
 {
     const bsp_t     *bsp = gl_static.world.cache;
@@ -204,13 +238,24 @@ static bool GL_LightPoint_(const vec3_t start, vec3_t color, bool need_ground_po
     const mmodel_t  *model;
     const vec_t     *angles;
 
-    if (!bsp || !bsp->lightmap)
+    if (!bsp)
+        return false;
+    if (!bsp->lightmap &&
+        !(bsp->relight && (bsp->relight->lightgrid.type != RLIT_LG_NONE ||
+                           bsp->relight->has_reflection_probes)))
         return false;
 
-    // When planar ground projection is not required, try the BSPX lightgrid
+    // When planar ground projection is not required, try the RLIT / BSPX lightgrid
     // before paying for full BSP + inline-bmodel raytraces.
-    if (!need_ground_point && GL_LightGridPoint(&bsp->lightgrid, start, color))
+    if (!need_ground_point &&
+        (GL_RelightGridPoint(bsp, start, color) || GL_LightGridPoint(&bsp->lightgrid, start, color)))
         return true;
+
+    if (!bsp->lightmap) {
+        if (bsp->relight && RLIT_SampleReflectionProbes(bsp->relight, start, color, NULL))
+            return true;
+        return false;
+    }
 
     end[0] = start[0];
     end[1] = start[1];
@@ -264,11 +309,15 @@ static bool GL_LightPoint_(const vec3_t start, vec3_t color, bool need_ground_po
 
     LerpVector(start, end, glr.lightpoint.fraction, glr.lightpoint.pos);
 
-    if (need_ground_point && GL_LightGridPoint(&bsp->lightgrid, start, color))
+    if (need_ground_point &&
+        (GL_RelightGridPoint(bsp, start, color) || GL_LightGridPoint(&bsp->lightgrid, start, color)))
         return true;
 
-    if (!glr.lightpoint.surf)
+    if (!glr.lightpoint.surf) {
+        if (bsp->relight && RLIT_SampleReflectionProbes(bsp->relight, start, color, NULL))
+            return true;
         return false;
+    }
 
     GL_SampleLightPoint(color);
 

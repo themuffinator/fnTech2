@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "common/aspect.h"
+#include "common/relight.h"
 
 //=============
 //
@@ -861,6 +862,82 @@ void V_RenderView(void)
         // v_forward, etc.
         CL_AddEntities();
 
+        // Inject SlopStudio RLIT realtime (and hybrid stationary) entity lights
+        if (cl_add_lights->integer && cl.bsp && cl.bsp->relight &&
+            cl.bsp->relight->has_entity_lights && cl.bsp->relight->lights) {
+            const bsp_relight_t *rl = cl.bsp->relight;
+            const bool emit_stationary = RLIT_UseIndirectLightmaps();
+            for (uint32_t li = 0; li < rl->num_lights && r_numdlights < MAX_DLIGHTS; li++) {
+                const rlit_light_def_t *ld = &rl->lights[li];
+                if (ld->bake_mode != RLIT_BAKE_REALTIME &&
+                    !(emit_stationary && ld->bake_mode == RLIT_BAKE_STATIONARY)) {
+                    continue;
+                }
+                if (ld->kind == RLIT_LIGHT_SUN || ld->kind == RLIT_LIGHT_SURFACE) {
+                    continue;
+                }
+                float rad = (ld->radius > 1.0f) ? ld->radius : fabsf(ld->intensity);
+                if (rad <= 1.0f) {
+                    continue;
+                }
+                float style_w = 1.0f;
+                if (ld->style >= 0 && ld->style < MAX_LIGHTSTYLES) {
+                    style_w = r_lightstyles[ld->style].white;
+                }
+                if (style_w <= 0.001f) {
+                    continue;
+                }
+                float eff_int = style_w * (ld->negative ? -1.0f : 1.0f);
+                uint32_t key = V_DlightBuildStableKey(0x524C4954u, li, (uint32_t)ld->style, 0u);
+                float score = V_WeightedDlightScore(ld->origin, rad, fabsf(eff_int), true, false,
+                                                    key, r_scene_now_ms ? r_scene_now_ms : Sys_Milliseconds());
+                int slot = V_ReserveDlightSlot(score);
+                if (slot < 0) {
+                    continue;
+                }
+                dlight_t *dl = &r_dlights[slot];
+                memset(dl, 0, sizeof(*dl));
+                r_dlight_scores[slot] = score;
+                r_dlight_keys[slot] = key;
+                VectorCopy(ld->origin, dl->origin);
+                VectorCopy(ld->color, dl->color);
+                dl->radius = rad;
+                dl->intensity = eff_int;
+                if (ld->kind == RLIT_LIGHT_SPOT && ld->has_direction && ld->cone_outer_deg > 0.5f) {
+                    float outer_deg = Q_clipf(ld->cone_outer_deg, 1.0f, 179.0f);
+                    float inner_deg = (ld->cone_inner_deg > 0.0f && ld->cone_inner_deg < outer_deg)
+                                    ? ld->cone_inner_deg : (outer_deg * 0.8f);
+                    float outer_rad = DEG2RAD(outer_deg * 0.5f);
+                    float inner_rad = DEG2RAD(inner_deg * 0.5f);
+                    dl->light_type = DLIGHT_SPOT;
+                    VectorCopy(ld->direction, dl->cone);
+                    dl->cone[3] = outer_rad;
+                    dl->conecos = cosf(outer_rad);
+                    cone_to_bounding_sphere(dl->origin, dl->cone, dl->radius, outer_rad,
+                                            dl->conecos, sinf(outer_rad), dl->sphere);
+                    VectorCopy(ld->direction, dl->spot.direction);
+                    qhandle_t cookie_tex = ld->cookie[0] ? R_RegisterImage(ld->cookie, IT_PIC, IF_OPTIONAL) : 0;
+                    if (cookie_tex) {
+                        dl->spot.emission_profile = DLIGHT_SPOT_EMISSION_PROFILE_AXIS_ANGLE_TEXTURE;
+                        dl->spot.total_width = outer_rad;
+                        dl->spot.texture = cookie_tex;
+                    } else {
+                        dl->spot.emission_profile = DLIGHT_SPOT_EMISSION_PROFILE_FALLOFF;
+                        dl->spot.cos_total_width = dl->conecos;
+                        dl->spot.cos_falloff_start = cosf(inner_rad);
+                    }
+                } else {
+                    dl->light_type = DLIGHT_SPHERE;
+                    VectorCopy(dl->origin, dl->sphere);
+                    dl->sphere[3] = dl->radius;
+                }
+                dl->shadow = (cl_shadowlights && cl_shadowlights->integer && !ld->negative)
+                           ? DL_SHADOW_LIGHT : DL_SHADOW_NONE;
+                dl->shadow_lightstyle = ld->style;
+                dl->shadow_stable_id = key;
+            }
+        }
+
 #if USE_DEBUG
         if (cl_testparticles->integer)
             V_TestParticles();
@@ -961,6 +1038,25 @@ void V_RenderView(void)
             Q_HFP(falloff);
 
 #undef Q_FP
+        }
+
+        // Apply SlopStudio RLIT submerged liquid_fog when camera is inside water/slime/lava
+        if (RLIT_AtmosphereEnabled() && cl.bsp && cl.bsp->relight &&
+            cl.bsp->relight->atmosphere.present && cl.bsp->models && cl.bsp->nummodels > 0) {
+            const rlit_atmosphere_t *atm = &cl.bsp->relight->atmosphere;
+            if (atm->water_fog.present || atm->slime_fog.present || atm->lava_fog.present) {
+                const mleaf_t *leaf = BSP_PointLeaf(cl.bsp->models[0].headnode, cl.refdef.vieworg);
+                int contents = leaf ? leaf->contents[0] : 0;
+                const rlit_liquid_fog_t *lf = NULL;
+                if ((contents & CONTENTS_LAVA) && atm->lava_fog.present)         lf = &atm->lava_fog;
+                else if ((contents & CONTENTS_SLIME) && atm->slime_fog.present)  lf = &atm->slime_fog;
+                else if ((contents & CONTENTS_WATER) && atm->water_fog.present)  lf = &atm->water_fog;
+                if (lf && lf->density > 0.0f) {
+                    VectorCopy(lf->color, cl.refdef.fog.color);
+                    cl.refdef.fog.density = lf->density;
+                    cl.refdef.fog.sky_factor = 1.0f;
+                }
+            }
         }
     } else {
         if (cl.fov_x > 0.0f &&

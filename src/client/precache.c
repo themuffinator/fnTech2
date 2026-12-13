@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client.h"
 #include "kingpin_client.h"
 #include "common/game_profile.h"
+#include "common/relight.h"
 #include "format/skm.h"
 
 #include <errno.h>
@@ -553,6 +554,20 @@ void CL_SetSky(void)
         raw_sky = "sky_";
     }
 
+    if (RLIT_AtmosphereEnabled() && cl.bsp && cl.bsp->relight &&
+        cl.bsp->relight->atmosphere.present && cl.bsp->relight->atmosphere.has_sky) {
+        const rlit_atmosphere_t *atm = &cl.bsp->relight->atmosphere;
+        if (atm->skybox[0]) {
+            raw_sky = atm->skybox;
+        }
+        if (atm->has_rotation_axis) {
+            VectorCopy(atm->rotation_axis, axis);
+        }
+        if (atm->has_rotation_speed) {
+            rotate = atm->rotation_speed;
+        }
+    }
+
     R_SetSky(raw_sky, rotate, autorotate, axis);
 }
 
@@ -1000,6 +1015,50 @@ void CL_PrepRefresh(void)
     }
     if (Com_GameIsDaikatana()) {
         CL_ApplyDaikatanaWorldFog();
+    }
+
+    if (cl.bsp && cl.bsp->relight) {
+        const bsp_relight_t *rl = cl.bsp->relight;
+        if (rl->has_lightstyles && rl->lightstyles) {
+            for (uint32_t li = 0; li < rl->num_lightstyles; li++) {
+                const rlit_lightstyle_entry_t *ls = &rl->lightstyles[li];
+                if (!ls->has_pattern || ls->style < 0 || ls->style >= MAX_LIGHTSTYLES) {
+                    continue;
+                }
+                const char *cs = cl.configstrings[cl.csr.lights + ls->style];
+                if (!cs[0] || !rl->preserved_bsp_styles) {
+                    CL_SetLightStyle(ls->style, ls->start_off ? "a" : ls->pattern);
+                }
+            }
+        }
+        if (RLIT_AtmosphereEnabled() && rl->atmosphere.present) {
+            const rlit_atmosphere_t *atm = &rl->atmosphere;
+            cl_fog_params_t fp;
+            memset(&fp, 0, sizeof(fp));
+            unsigned bits = 0, cbits = 0, hfs_bits = 0, hfe_bits = 0;
+            if (atm->has_fog && atm->fog_enabled && atm->fog_density > 0.0f) {
+                VectorCopy(atm->fog_color, fp.linear.color);
+                fp.linear.density = atm->fog_density;
+                fp.linear.sky_factor = atm->has_fog_sky_factor ? atm->fog_sky_factor : 0.25f;
+                bits |= Q2P_FOG_DENSITY_SKYFACTOR;
+                cbits |= BIT(0) | BIT(1) | BIT(2);
+            }
+            if (atm->has_height_fog && atm->height_fog_enabled && atm->hf_density > 0.0f) {
+                VectorCopy(atm->hf_start_color, fp.height.start.color);
+                fp.height.start.dist = atm->hf_start_dist;
+                VectorCopy(atm->hf_end_color, fp.height.end.color);
+                fp.height.end.dist = atm->hf_end_dist;
+                fp.height.density = atm->hf_density;
+                fp.height.falloff = atm->hf_falloff;
+                bits |= Q2P_HEIGHTFOG_DENSITY | Q2P_HEIGHTFOG_FALLOFF |
+                        Q2P_HEIGHTFOG_START_DIST | Q2P_HEIGHTFOG_END_DIST;
+                hfs_bits |= BIT(0) | BIT(1) | BIT(2);
+                hfe_bits |= BIT(0) | BIT(1) | BIT(2);
+            }
+            if (bits) {
+                V_FogParamsChanged(bits, cbits, hfs_bits, hfe_bits, &fp, 0);
+            }
+        }
     }
     // load wheel data
     // az: doesn't make sense to access configstrings that don't exist

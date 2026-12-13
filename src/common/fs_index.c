@@ -137,8 +137,9 @@ uint32_t FS_DirIndex_ExtBit(const char *ext)
     if (fs_idx_str_eq_ci(ext, "ent"))    return FS_EXT_BIT_ENT;
     if (fs_idx_str_eq_ci(ext, "lit"))    return FS_EXT_BIT_LIT;
     if (fs_idx_str_eq_ci(ext, "lit2"))   return FS_EXT_BIT_LIT2;
-    if (fs_idx_str_eq_ci(ext, "json"))   return FS_EXT_BIT_JSON;
-    if (fs_idx_str_eq_ci(ext, "mat"))    return FS_EXT_BIT_MAT;
+    if (fs_idx_str_eq_ci(ext, "json"))    return FS_EXT_BIT_JSON;
+    if (fs_idx_str_eq_ci(ext, "mat"))     return FS_EXT_BIT_MAT;
+    if (fs_idx_str_eq_ci(ext, "relight")) return FS_EXT_BIT_RELIGHT;
     return FS_EXT_BIT_OTHER;
 }
 

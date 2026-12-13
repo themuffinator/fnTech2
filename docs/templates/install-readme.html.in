@@ -270,7 +270,7 @@
         </article>
         <article class="feature-group">
           <h3>Competitive &amp; Modern Players</h3>
-          <p>High-refresh decoupled pacing, raw/CPI mouse, GPU-driven OpenGL &amp; Vulkan shadowmaps, clustered lights, DOF, OpenAL Soft EFX/HRTF/hotplug, SDL3 gamepads with gyro/Flick Stick/haptics, bots, and opt-in RmlUi modern UI.</p>
+          <p>High-refresh decoupled pacing, raw/CPI mouse, GPU-driven OpenGL &amp; Vulkan shadowmaps, clustered lights, SlopStudio <code>slopmap2</code> <code>RLIT</code> (<code>.relight</code>) external relighting, DOF, OpenAL Soft EFX/HRTF/hotplug, SDL3 gamepads with gyro/Flick Stick/haptics, bots, and opt-in RmlUi modern UI.</p>
         </article>
         <article class="feature-group">
           <h3>Honest Module Boundaries</h3>

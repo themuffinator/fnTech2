@@ -23,6 +23,7 @@ version.
 #include "common/intreadwrite.h"
 #include "common/math.h"
 #include "common/mdfour.h"
+#include "common/relight.h"
 #include "common/utils.h"
 #include "common/zone.h"
 #include "system/hunk.h"
@@ -60,6 +61,7 @@ typedef struct {
     q1_bspx_slice_t lmshift;
     q1_bspx_slice_t lightgrid;
     q1_bspx_slice_t brushlist;
+    q1_bspx_slice_t facenormals;
 } q1_bspx_dir_t;
 
 q1_liquid_type_t Q1_BSP_ClassifyLiquid(const char *texname)
@@ -394,6 +396,7 @@ static void Q1_ScanBSPX(const byte *buf, size_t filelen, uint64_t max_lump_end, 
         else if (!strcmp(lname, "LMSHIFT"))         dst = &out->lmshift;
         else if (!strcmp(lname, "LIGHTGRID_OCTREE")) dst = &out->lightgrid;
         else if (!strcmp(lname, "BRUSHLIST"))       dst = &out->brushlist;
+        else if (!strcmp(lname, "FACENORMALS"))     dst = &out->facenormals;
 
         if (dst && dst->len == 0) {
             dst->ofs = lofs;
@@ -1694,6 +1697,45 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
         }
     }
 
+    if (bspx.facenormals.len >= 4) {
+        const byte *fn = buf + bspx.facenormals.ofs;
+        const size_t fn_len = bspx.facenormals.len;
+        const uint32_t num_n = RL32(fn);
+        size_t num_idx = 0;
+        for (int fi = 0; fi < bsp->numfaces; fi++) {
+            num_idx += bsp->faces[fi].numsurfedges;
+        }
+        if (num_n > 0 &&
+            (uint64_t)num_n * 12ull + 4ull <= (uint64_t)fn_len &&
+            (uint64_t)num_n * 12ull + 4ull + (uint64_t)num_idx * 12ull <= (uint64_t)fn_len) {
+            vec3_t *normals = Z_Malloc((size_t)num_n * sizeof(vec3_t));
+            uint32_t *indices = num_idx ? Z_Malloc(num_idx * sizeof(uint32_t)) : NULL;
+            size_t off = 4u;
+            for (uint32_t ni = 0; ni < num_n; ni++, off += 12u) {
+                normals[ni][0] = LongToFloat(RL32(fn + off + 0));
+                normals[ni][1] = LongToFloat(RL32(fn + off + 4));
+                normals[ni][2] = LongToFloat(RL32(fn + off + 8));
+            }
+            bool ok = true;
+            for (size_t k = 0; k < num_idx; k++, off += 12u) {
+                uint32_t idx = RL32(fn + off);
+                if (idx >= num_n) {
+                    ok = false;
+                    break;
+                }
+                indices[k] = idx;
+            }
+            if (ok) {
+                bsp->normals.num_normals = num_n;
+                bsp->normals.normals = normals;
+                bsp->normals.normal_indices = indices;
+            } else {
+                Z_Free(normals);
+                Z_Free(indices);
+            }
+        }
+    }
+
     // 11. Marksurfaces -> LeafFaces
     bsp->numleaffaces = (int)num_marks;
     bsp->leaffaces = Q1_ALLOC(sizeof(mface_t *) * max(num_marks, 1u));
@@ -2181,6 +2223,11 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     }
 
     Hunk_End(&bsp->hunk);
+
+    // Optional SlopStudio slopmap2 external relight (.relight / RLIT v1.0)
+    // Loaded strictly after bsp->checksum so multiplayer/demo checksums never change.
+    RLIT_TryLoadForBsp(bsp, name, buf, filelen, is_hexen2_bsp);
+
     *bsp_p = bsp;
     return Q_ERR_SUCCESS;
 
@@ -2193,6 +2240,8 @@ fail:
         FS_FreeFile(lit_data);
     }
     if (bsp) {
+        RLIT_Free(bsp->relight);
+        bsp->relight = NULL;
         Q1_BSP_FreeData(bsp->q1_data);
         bsp->q1_data = NULL;
         Z_Freep(&bsp->pvs_matrix);

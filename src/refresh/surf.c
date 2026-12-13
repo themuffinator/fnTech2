@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "gl.h"
 #include "common/game_profile.h"
 #include "common/jobs.h"
+#include "common/relight.h"
 #include "format/heretic2.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
@@ -30,6 +31,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/image_codec.h"
 
 lightmap_builder_t lm;
+static bool gl_lm_cached_relight_indirect;
 #define LM_MAX_TOTAL_BYTES (64u * 1024u * 1024u)
 
 /*
@@ -1271,6 +1273,9 @@ static bool GL_GpuLm_BuildMapData(void)
         return false;
 
     const bsp_t *bsp = gl_static.world.cache;
+    // Faces with >4 styles/face (RLIT LMSTYLE/LMSTYLE16) compose on CPU so all styles apply.
+    if (bsp->relight && bsp->relight->any_face_exceeds_4_styles)
+        return false;
     uint32_t face_count = 0;
     uint32_t anim_count = 0;
     size_t total_luxels = 0;
@@ -1307,7 +1312,9 @@ static bool GL_GpuLm_BuildMapData(void)
         const uint32_t w = (uint32_t)surf->lm_width;
         const uint32_t h = (uint32_t)surf->lm_height;
         const uint32_t ns = (uint32_t)min(surf->numstyles, MAX_LIGHTMAPS);
-        const bool hdr_src = lm.is_hdr && surf->lightmap_hdr != NULL;
+        const uint32_t *hdr_ptr = RLIT_FaceLightmapHDR(bsp, i);
+        const byte *rgb_ptr = RLIT_FaceLightmapRGB(bsp, i);
+        const bool hdr_src = lm.is_hdr && hdr_ptr != NULL;
         const size_t nlux = (size_t)w * (size_t)h * (size_t)ns;
 
         uint32_t packed = 0;
@@ -1330,9 +1337,9 @@ static bool GL_GpuLm_BuildMapData(void)
             anim[ai++] = fi;
 
         if (hdr_src) {
-            memcpy(luxels + loff, surf->lightmap_hdr, nlux * sizeof(uint32_t));
+            memcpy(luxels + loff, hdr_ptr, nlux * sizeof(uint32_t));
         } else {
-            const byte *src = surf->lightmap;
+            const byte *src = rgb_ptr ? rgb_ptr : surf->lightmap;
             uint32_t *dst = luxels + loff;
             for (size_t k = 0; k < nlux; k++, src += 3) {
                 dst[k] = (uint32_t)src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16);
@@ -1750,26 +1757,34 @@ static void add_dynamic_lights(const mface_t *surf)
 
 static void add_light_styles(mface_t *surf)
 {
+    const bsp_t *bsp = gl_static.world.cache;
+    const int face_idx = (bsp && bsp->faces && surf >= bsp->faces && surf < bsp->faces + bsp->numfaces)
+                       ? (int)(surf - bsp->faces) : -1;
+    const int nstyles = (face_idx >= 0) ? RLIT_FaceStyleCount(bsp, face_idx) : (int)surf->numstyles;
     const lightstyle_t *style;
     const byte *src;
     float *bl;
     int i, j, size = surf->lm_width * surf->lm_height;
     int shift = gl_static.lightmap_shift;
 
-    if (!surf->numstyles) {
+    if (nstyles <= 0) {
         // should this ever happen?
         memset(blocklights, 0, sizeof(blocklights[0]) * size * 3);
         return;
     }
 
-    if (lm.is_hdr && surf->lightmap_hdr) {
+    const uint32_t *hdr_src_ptr = (face_idx >= 0) ? RLIT_FaceLightmapHDR(bsp, face_idx) : surf->lightmap_hdr;
+    const byte *rgb_src_ptr = (face_idx >= 0) ? RLIT_FaceLightmapRGB(bsp, face_idx) : surf->lightmap;
+
+    if (lm.is_hdr && hdr_src_ptr) {
         const float shift_scale = (shift > 0) ? (float)(1 << shift)
                                 : (shift < 0) ? (1.0f / (float)(1 << -shift))
                                 : 1.0f;
         const float base_scale = 255.0f * shift_scale;
-        const uint32_t *hsrc = surf->lightmap_hdr;
+        const uint32_t *hsrc = hdr_src_ptr;
 
-        style = LIGHT_STYLE(surf->styles[0]);
+        int st0 = (face_idx >= 0) ? RLIT_FaceStyleAt(bsp, face_idx, 0) : (int)surf->styles[0];
+        style = LIGHT_STYLE((st0 >= 0 && st0 < MAX_LIGHTSTYLES) ? st0 : 0);
         bl = blocklights;
         {
             const float factor = style->white * base_scale;
@@ -1781,8 +1796,9 @@ static void add_light_styles(mface_t *surf)
         }
         surf->stylecache[0] = style->white;
 
-        for (i = 1; i < surf->numstyles; i++) {
-            style = LIGHT_STYLE(surf->styles[i]);
+        for (i = 1; i < nstyles; i++) {
+            int sti = (face_idx >= 0) ? RLIT_FaceStyleAt(bsp, face_idx, i) : (int)surf->styles[i];
+            style = LIGHT_STYLE((sti >= 0 && sti < MAX_LIGHTSTYLES) ? sti : 0);
             bl = blocklights;
             const float factor = style->white * base_scale;
             for (j = 0; j < size; j++, bl += 3, hsrc++) {
@@ -1790,15 +1806,19 @@ static void add_light_styles(mface_t *surf)
                 Q1_BSP_DecodeRGB9E5Float(*hsrc, rgb);
                 VectorMA(bl, factor, rgb, bl);
             }
-            surf->stylecache[i] = style->white;
+            if (i < MAX_LIGHTMAPS)
+                surf->stylecache[i] = style->white;
         }
         return;
     }
 
     // init primary lightmap
-    style = LIGHT_STYLE(surf->styles[0]);
+    {
+        int st0 = (face_idx >= 0) ? RLIT_FaceStyleAt(bsp, face_idx, 0) : (int)surf->styles[0];
+        style = LIGHT_STYLE((st0 >= 0 && st0 < MAX_LIGHTSTYLES) ? st0 : 0);
+    }
 
-    src = surf->lightmap;
+    src = rgb_src_ptr ? rgb_src_ptr : surf->lightmap;
     bl = blocklights;
     if (!shift) {
         if (style->white == 1) {
@@ -1821,9 +1841,10 @@ static void add_light_styles(mface_t *surf)
 
     surf->stylecache[0] = style->white;
 
-    // add remaining lightmaps
-    for (i = 1; i < surf->numstyles; i++) {
-        style = LIGHT_STYLE(surf->styles[i]);
+    // add remaining lightmaps (supports >4 styles/face via RLIT LMSTYLE/LMSTYLE16)
+    for (i = 1; i < nstyles; i++) {
+        int sti = (face_idx >= 0) ? RLIT_FaceStyleAt(bsp, face_idx, i) : (int)surf->styles[i];
+        style = LIGHT_STYLE((sti >= 0 && sti < MAX_LIGHTSTYLES) ? sti : 0);
 
         bl = blocklights;
         if (!shift) {
@@ -1837,7 +1858,8 @@ static void add_light_styles(mface_t *surf)
             }
         }
 
-        surf->stylecache[i] = style->white;
+        if (i < MAX_LIGHTMAPS)
+            surf->stylecache[i] = style->white;
     }
 }
 
@@ -1915,6 +1937,14 @@ void GL_PushLights(mface_t *surf)
             return;
         }
     }
+    if (gl_static.world.cache && gl_static.world.cache->relight &&
+        gl_static.world.cache->relight->any_face_exceeds_4_styles) {
+        int face_idx = (int)(surf - gl_static.world.cache->faces);
+        if (RLIT_FaceStyleCount(gl_static.world.cache, face_idx) > MAX_LIGHTMAPS) {
+            update_dynamic_lightmap(surf);
+            return;
+        }
+    }
 }
 
 static void clear_dirty_region(lightmap_t *m)
@@ -1931,6 +1961,16 @@ void GL_UploadLightmaps(void)
     lightmap_t *m;
     bool any_dirty = false;
     int i;
+
+    const bool cur_indirect = RLIT_UseIndirectLightmaps();
+    if (cur_indirect != gl_lm_cached_relight_indirect) {
+        gl_lm_cached_relight_indirect = cur_indirect;
+        if (gl_static.world.cache && gl_static.world.cache->relight &&
+            gl_static.world.cache->relight->has_indirect_lightmaps) {
+            GL_GpuLm_FreeMapData();
+            LM_RebuildSurfaces();
+        }
+    }
 
     const bool want_gpu = r_gpu_lightstyles && r_gpu_lightstyles->integer &&
                           GL_GpuLm_HardwareSupported() && lm.nummaps > 0 && !no_lightmaps();
@@ -2566,8 +2606,10 @@ static void build_surface_light(mface_t *surf, vec_t *vbo)
 
     // validate lightmap bounds
     size = smax * tmax;
+    int face_idx = (int)(surf - bsp->faces);
+    int nstyles = RLIT_FaceStyleCount(bsp, face_idx);
     ofs = surf->lightmap - bsp->lightmap;
-    if (surf->numstyles * size * 3 > bsp->numlightmapbytes - ofs) {
+    if (nstyles * size * 3 > bsp->numlightmapbytes - ofs) {
         Com_WPrintf("Bad surface lightmap\n");
         surf->lightmap = NULL;  // don't use this lightmap
         surf->lightmap_hdr = NULL;
@@ -2578,7 +2620,7 @@ static void build_surface_light(mface_t *surf, vec_t *vbo)
             ? (surf->lightmap_hdr - bsp->lightmap_hdr) : -1;
         if (!bsp->lightmap_hdr || hdr_ofs < 0 ||
             hdr_ofs > bsp->numlightmap_hdr_luxels ||
-            surf->numstyles * size > bsp->numlightmap_hdr_luxels - hdr_ofs) {
+            nstyles * size > bsp->numlightmap_hdr_luxels - hdr_ofs) {
             surf->lightmap_hdr = NULL;
         }
     }

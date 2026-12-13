@@ -24,6 +24,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "gl.h"
 #include "common/game_profile.h"
 #include "common/mem_budget.h"
+#include "common/relight.h"
 #include "q1/q1_client.h"
 #include "renderer/dof_params.h"
 #include "renderer/load_profiler.h"
@@ -1487,6 +1488,14 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
   float bloom_threshold = Cvar_ClampValue(gl_bloom_threshold, 0.0f, 10.0f);
   float bloom_knee = Cvar_ClampValue(gl_bloom_knee, 0.0f, 1.0f);
   float bloom_intensity = Cvar_ClampValue(gl_bloom_intensity, 0.0f, 10.0f);
+  const bsp_relight_t *rl = (gl_static.world.cache && !(glr.fd.rdflags & RDF_NOWORLDMODEL))
+                          ? gl_static.world.cache->relight : NULL;
+  if (rl && RLIT_AtmosphereEnabled() && rl->atmosphere.present && rl->atmosphere.has_post_process) {
+    if (rl->atmosphere.has_bloom_threshold && !(gl_bloom_threshold->flags & CVAR_MODIFIED))
+      bloom_threshold = Q_clipf(rl->atmosphere.bloom_threshold, 0.0f, 10.0f);
+    if (rl->atmosphere.has_bloom_intensity && !(gl_bloom_intensity->flags & CVAR_MODIFIED))
+      bloom_intensity = Q_clipf(rl->atmosphere.bloom_intensity, 0.0f, 10.0f);
+  }
   float scene_saturation =
       bloom_active ? Cvar_ClampValue(gl_bloom_scene_saturation, 0.0f, 4.0f)
                    : 1.0f;
@@ -1519,6 +1528,21 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
   float hdr_gamma = hdr_enabled
                         ? R_Hdr_ClampGamma(gl_hdr_gamma->value)
                         : 1.0f;
+  if (rl && RLIT_ColorPipelineEnabled() && rl->color_pipeline.present && hdr_enabled) {
+    const rlit_color_pipeline_t *cp = &rl->color_pipeline;
+    if (fabsf(cp->exposure) > 0.0001f) {
+      hdr_exposure = R_Hdr_ClampExposure(hdr_exposure * powf(2.0f, Q_clipf(cp->exposure, -8.0f, 8.0f)));
+    }
+    if (cp->whitepoint > 1.01f && (!gl_hdr_white || !(gl_hdr_white->flags & CVAR_MODIFIED))) {
+      hdr_white = R_Hdr_ClampWhite(cp->whitepoint);
+    }
+    if (cp->sdr_tonemap[0] && (!gl_hdr_tonemap || !(gl_hdr_tonemap->flags & CVAR_MODIFIED))) {
+      if (!Q_stricmp(cp->sdr_tonemap, "aces"))             hdr_tonemap = R_HDR_TONEMAP_ACES;
+      else if (!Q_stricmp(cp->sdr_tonemap, "agx"))         hdr_tonemap = R_HDR_TONEMAP_AGX;
+      else if (!Q_stricmp(cp->sdr_tonemap, "pbr_neutral")) hdr_tonemap = R_HDR_TONEMAP_PBR_NEUTRAL;
+      else if (!Q_stricmp(cp->sdr_tonemap, "reinhard"))    hdr_tonemap = R_HDR_TONEMAP_REINHARD;
+    }
+  }
   bool hdr_auto = hdr_enabled && gl_hdr_auto && gl_hdr_auto->integer;
   float hdr_auto_min = Cvar_ClampValue(gl_hdr_auto_min, 0.0001f, 10000.0f);
   float hdr_auto_max = Cvar_ClampValue(gl_hdr_auto_max, hdr_auto_min, 10000.0f);

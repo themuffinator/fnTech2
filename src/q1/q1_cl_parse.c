@@ -27,6 +27,7 @@ version.
 #include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "common/math.h"
+#include "common/relight.h"
 #include "common/zone.h"
 #include "system/system.h"
 
@@ -130,6 +131,40 @@ void Q1_CL_ReloadMapMedia(void)
         }
         if (ws->has_fog && q1_cl.fog.density <= 0.0f) {
             Q1_CL_SetFog(ws->fog_density, ws->fog_color[0], ws->fog_color[1], ws->fog_color[2], 0.0f);
+        }
+    }
+
+    /* Apply SlopStudio RLIT lightstyle & atmosphere overrides for Quake / Hexen II */
+    if (q1_cl.worldmodel && q1_cl.worldmodel->relight) {
+        const bsp_relight_t *rl = q1_cl.worldmodel->relight;
+        if (rl->has_lightstyles && rl->lightstyles) {
+            for (uint32_t li = 0; li < rl->num_lightstyles; li++) {
+                const rlit_lightstyle_entry_t *ls = &rl->lightstyles[li];
+                if (!ls->has_pattern || ls->style < 0 || ls->style >= Q1_MAX_LIGHTSTYLES) {
+                    continue;
+                }
+                bool is_default = (!q1_cl.lightstyles[ls->style][0] ||
+                                   strcmp(q1_cl.lightstyles[ls->style], "m") == 0);
+                if (is_default || !rl->preserved_bsp_styles) {
+                    Q_strlcpy(q1_cl.lightstyles[ls->style],
+                              ls->start_off ? "a" : ls->pattern,
+                              sizeof(q1_cl.lightstyles[ls->style]));
+                }
+            }
+        }
+        if (RLIT_AtmosphereEnabled() && rl->atmosphere.present) {
+            const rlit_atmosphere_t *atm = &rl->atmosphere;
+            if (atm->has_sky && atm->skybox[0]) {
+                Q1_CL_SetSkybox(atm->skybox);
+                if (atm->has_rotation_axis || atm->has_rotation_speed) {
+                    vec3_t axis = { 0.0f, 0.0f, 1.0f };
+                    if (atm->has_rotation_axis) VectorCopy(atm->rotation_axis, axis);
+                    R_SetSky(atm->skybox, atm->has_rotation_speed ? atm->rotation_speed : 0.0f, 1, axis);
+                }
+            }
+            if (atm->has_fog && atm->fog_enabled && atm->fog_density > 0.0f) {
+                Q1_CL_SetFog(atm->fog_density, atm->fog_color[0], atm->fog_color[1], atm->fog_color[2], 0.0f);
+            }
         }
     }
 }

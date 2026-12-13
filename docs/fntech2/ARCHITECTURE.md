@@ -342,6 +342,28 @@ engine-only distributions (maintainer details in
     and `common/aspect.h` parity. Linear HDR, unified legacy+PBR/IBL, zero-tweak
     realtime lighting/CSM, volumetrics, and optional path tracing remain
     roadmap work.
+  - **External `.relight` (`RLIT` v1.0, `slopmap2`)**:
+    [`inc/common/relight.h`](../../inc/common/relight.h) and
+    [`src/common/relight.c`](../../src/common/relight.c) implement a clean-room
+    `RLIT` v1.0 external relight container loader shared across `BSP_Load`
+    (`src/common/bsp.c`), `BSP_LoadQ1` (`src/q1/q1_bsp.c`), and both OpenGL
+    and Vulkan backends without mutating `.bsp` files or `bsp->checksum`. It
+    verifies header/payload IEEE 802.3 CRC-32, MD4 checksum, FIPS 180-4
+    SHA-256, and canonical `SLOP_GEOM_V1` geometry hashes across all nine
+    `slopmap2` BSP families (`q1_bsp29`, `q1_bsp2`, `q1_bsp2rmq`, `h2_bsp29`,
+    `h2_bsp2`, `h2_bsp2rmq`, `hl_bsp30`, `q2_ibsp38`, `q2_qbism38`),
+    decompresses RFC 1950 zlib lumps, enforces forward-compatibility rules,
+    and applies binary and JSON relight lumps (`LIGHTING`, `RGBLIGHTING`,
+    `LIGHTING_E5BGR9`, `INDIRECT_RGBLIGHTING`, `INDIRECT_HDRLIGHTING`,
+    `LIGHTINGDIR`, `LMOFFSET`, `LMSHIFT`, `DECOUPLED_LM`, `LMSTYLE`/`LMSTYLE16`
+    including >4 styles/face, `FACENORMALS`, `LIGHTGRID_OCTREE`, `LIGHTGRIDS`,
+    `LIGHTGRID_OCTREE_HDR`, `LIGHTGRIDS_HDR`, `ENTITY_LIGHTS`,
+    `LIGHTING_ENTITIES`, `LIGHTSTYLES`, `COLOR_PIPELINE`, `ATMOSPHERE`,
+    `SURFACE_MATERIALS`, `REFLECTION_PROBES`, `METADATA`, `LIGHTING_SETTINGS`).
+    Controlled via `r_relight`, `r_relight_verify`, `r_relight_variant`,
+    `r_relight_indirect`, `r_relight_color_pipeline`, `r_relight_atmosphere`,
+    and `r_relight_deluxemap`, and inspected with `relightinfo`,
+    `relightcheck`, and `bsplist verbose` (`FS_EXT_BIT_RELIGHT`).
 - **UI & 11-tier Experience Presets**: `src/client/presets.c`
   (`inc/client/presets.h`) owns the shared **11-tier** vanilla-to-modern &
   era-authentic retro experience preset ladder (`Vanilla / Purist`, `Retro CRT`,
@@ -427,7 +449,7 @@ engine-only distributions (maintainer details in
   `jobs_tests`, `perf_loading_tests`, `bot_core_tests`, `bot_nav_tests`,
   `bot_combat_tests`, `online_provider_tests`, `presets_tests`,
   `audio_hotplug_tests`, `gamepad_motion_tests`, `core_features_tests`,
-  `rmlui_core_tests`, `libpng:pngtest`);
+  `rmlui_core_tests`, `relight_tests`, `libpng:pngtest`);
   `rmlui_bench` benchmarks RmlUi frame and layout budgets across 720p–4K.
 - `tests/bot_soak_test.py` runs headless multi-bot soak and p95 frame-time
   verification against user-supplied retail installations with isolated

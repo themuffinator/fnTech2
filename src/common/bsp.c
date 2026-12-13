@@ -35,6 +35,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #endif
 #include "common/math.h"
 #include "common/mdfour.h"
+#include "common/relight.h"
 #include "common/sizebuf.h"
 #include "common/utils.h"
 #include "format/sin.h"
@@ -47,6 +48,13 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 extern mtexinfo_t nulltexinfo;
 
 static cvar_t *map_visibility_patch;
+static cvar_t *r_relight;
+static cvar_t *r_relight_verify;
+static cvar_t *r_relight_variant;
+static cvar_t *r_relight_indirect;
+static cvar_t *r_relight_color_pipeline;
+static cvar_t *r_relight_atmosphere;
+static cvar_t *r_relight_deluxemap;
 
 /*
 ===============================================================================
@@ -607,7 +615,7 @@ static void BSP_PrintStats(const bsp_t *bsp)
     }
 #endif
 
-    if (bsp->extended || bsp->has_bspx || bsp->is_sin_rbsp || bsp->is_dk_bsp || bsp->is_anox_bsp || bsp->is_sof_bsp) {
+    if (bsp->extended || bsp->has_bspx || bsp->is_sin_rbsp || bsp->is_dk_bsp || bsp->is_anox_bsp || bsp->is_sof_bsp || bsp->relight) {
         Com_Printf("Features :");
         if (bsp->is_sin_rbsp)
             Com_Printf(" RBSP");
@@ -621,6 +629,8 @@ static void BSP_PrintStats(const bsp_t *bsp)
             Com_Printf(" QBSP");
         if (bsp->has_bspx)
             Com_Printf(" BSPX");
+        if (bsp->relight)
+            Com_Printf(" RLIT");
 #if USE_REF
         if (bsp->lm_decoupled)
             Com_Printf(" DECOUPLED_LM");
@@ -629,6 +639,8 @@ static void BSP_PrintStats(const bsp_t *bsp)
 #endif
         Com_Printf("\n");
     }
+    if (bsp->relight)
+        RLIT_PrintSummary(bsp);
     Com_Printf("Checksum : %#x\n", bsp->checksum);
 
     Com_Printf("------------------\n");
@@ -777,6 +789,8 @@ void BSP_Free(bsp_t *bsp)
     }
     Q_assert(bsp->refcount > 0);
     if (--bsp->refcount == 0) {
+        RLIT_Free(bsp->relight);
+        bsp->relight = NULL;
         Q1_BSP_FreeData(bsp->q1_data);
         bsp->q1_data = NULL;
         Z_Free(bsp->pvs_matrix);
@@ -1210,13 +1224,25 @@ static void BSP_ParseFaceNormals(bsp_t *bsp, const byte *in, size_t filelen)
     // bad normals
     if (off + (sizeof(uint32_t) * 3 * num_indices) > filelen) {
         Z_Free(bsp->normals.normals);
+        bsp->normals.normals = NULL;
+        bsp->normals.num_normals = 0;
         return;
     }
 
     bsp->normals.normal_indices = Z_Malloc(sizeof(uint32_t) * num_indices);
 
     for (size_t i = 0; i < num_indices; i++) {
-        memcpy(&bsp->normals.normal_indices[i], in + off, sizeof(uint32_t));
+        uint32_t idx = RL32(in + off);
+        if (idx >= bsp->normals.num_normals) {
+            Com_WPrintf("Bad FACENORMALS index %u >= %u\n", idx, bsp->normals.num_normals);
+            Z_Free(bsp->normals.normals);
+            Z_Free(bsp->normals.normal_indices);
+            bsp->normals.normals = NULL;
+            bsp->normals.normal_indices = NULL;
+            bsp->normals.num_normals = 0;
+            return;
+        }
+        bsp->normals.normal_indices[i] = idx;
         off += sizeof(uint32_t) * 3;
     }
 }
@@ -1652,6 +1678,12 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
 
     Hunk_End(&bsp->hunk);
 
+    // Optional SlopStudio slopmap2 external relight (.relight / RLIT v1.0)
+    // Loaded strictly after bsp->checksum so multiplayer/demo checksums never change.
+    if (!sin_rbsp && !is_dk_bsp && !is_sof_bsp && !bsp->is_anox_bsp) {
+        RLIT_TryLoadForBsp(bsp, name, buf, filelen, false);
+    }
+
     if (bsp->vis && bsp->visrowsize > 0 && bsp->vis->numclusters > 0 &&
         bsp->vis->numclusters <= MAX_MAP_CLUSTERS) {
         size_t rowsize = (size_t)bsp->visrowsize;
@@ -1995,11 +2027,97 @@ const mmodel_t *BSP_InlineModel(const bsp_t *bsp, const char *name)
     return &bsp->models[num];
 }
 
+static void BSP_SyncRelightConfig(cvar_t *self)
+{
+    (void)self;
+    rlit_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.enabled            = !r_relight || r_relight->integer != 0;
+    cfg.verify_mode        = (r_relight_verify && Q_stricmp(r_relight_verify->string, "geom") == 0)
+                           ? RLIT_VERIFY_GEOM : RLIT_VERIFY_STRICT;
+    Q_strlcpy(cfg.variant, (r_relight_variant && r_relight_variant->string) ? r_relight_variant->string : "", sizeof(cfg.variant));
+    cfg.use_indirect       = r_relight_indirect && r_relight_indirect->integer != 0;
+    cfg.use_color_pipeline = !r_relight_color_pipeline || r_relight_color_pipeline->integer != 0;
+    cfg.use_atmosphere     = !r_relight_atmosphere || r_relight_atmosphere->integer != 0;
+    cfg.use_deluxemap      = !r_relight_deluxemap || r_relight_deluxemap->integer != 0;
+    RLIT_SetConfig(&cfg);
+}
+
+static void BSP_RelightInfo_f(void)
+{
+    if (LIST_EMPTY(&bsp_cache)) {
+        Com_Printf("No BSP loaded\n");
+        return;
+    }
+    bsp_t *bsp;
+    LIST_FOR_EACH(bsp_t, bsp, &bsp_cache, entry) {
+        Com_Printf("Map      : %s\n", bsp->name);
+        RLIT_PrintSummary(bsp);
+    }
+}
+
+static void BSP_RelightCheck_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Usage: relightcheck <map.bsp> [map.relight] [strict|geom]\n");
+        return;
+    }
+
+    const char *bsp_arg = Cmd_Argv(1);
+    const char *rl_arg  = NULL;
+    rlit_verify_mode_t mode = RLIT_GetConfig()->verify_mode;
+
+    if (Cmd_Argc() >= 3) {
+        const char *a2 = Cmd_Argv(2);
+        if (Q_stricmp(a2, "strict") == 0) {
+            mode = RLIT_VERIFY_STRICT;
+        } else if (Q_stricmp(a2, "geom") == 0) {
+            mode = RLIT_VERIFY_GEOM;
+        } else {
+            rl_arg = a2;
+        }
+    }
+    if (Cmd_Argc() >= 4) {
+        const char *a3 = Cmd_Argv(3);
+        if (Q_stricmp(a3, "geom") == 0) {
+            mode = RLIT_VERIFY_GEOM;
+        } else {
+            mode = RLIT_VERIFY_STRICT;
+        }
+    }
+
+    char report[512];
+    bool ok = RLIT_CheckFiles(bsp_arg, rl_arg, mode, Com_GameIsHexen2(), report, sizeof(report));
+    if (ok) {
+        Com_Printf("%s\n", report);
+    } else {
+        Com_WPrintf("%s\n", report);
+    }
+}
+
 void BSP_Init(void)
 {
-    map_visibility_patch = Cvar_Get("map_visibility_patch", "1", 0);
+    map_visibility_patch     = Cvar_Get("map_visibility_patch", "1", 0);
+    r_relight                = Cvar_Get("r_relight", "1", CVAR_ARCHIVE);
+    r_relight_verify         = Cvar_Get("r_relight_verify", "strict", CVAR_ARCHIVE);
+    r_relight_variant        = Cvar_Get("r_relight_variant", "", CVAR_ARCHIVE);
+    r_relight_indirect       = Cvar_Get("r_relight_indirect", "0", CVAR_ARCHIVE);
+    r_relight_color_pipeline = Cvar_Get("r_relight_color_pipeline", "1", CVAR_ARCHIVE);
+    r_relight_atmosphere     = Cvar_Get("r_relight_atmosphere", "1", CVAR_ARCHIVE);
+    r_relight_deluxemap      = Cvar_Get("r_relight_deluxemap", "1", CVAR_ARCHIVE);
+
+    r_relight->changed                = BSP_SyncRelightConfig;
+    r_relight_verify->changed         = BSP_SyncRelightConfig;
+    r_relight_variant->changed        = BSP_SyncRelightConfig;
+    r_relight_indirect->changed       = BSP_SyncRelightConfig;
+    r_relight_color_pipeline->changed = BSP_SyncRelightConfig;
+    r_relight_atmosphere->changed     = BSP_SyncRelightConfig;
+    r_relight_deluxemap->changed      = BSP_SyncRelightConfig;
+    BSP_SyncRelightConfig(NULL);
 
     Cmd_AddCommand("bsplist", BSP_List_f);
+    Cmd_AddCommand("relightinfo", BSP_RelightInfo_f);
+    Cmd_AddCommand("relightcheck", BSP_RelightCheck_f);
 
     List_Init(&bsp_cache);
 }
