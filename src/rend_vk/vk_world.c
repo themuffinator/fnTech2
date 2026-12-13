@@ -1457,7 +1457,7 @@ bool VK_World_SurfaceUsesIntensity(const bsp_t *bsp, const mface_t *face)
         return false;
     }
 
-    const surfflags_t flags = face->texinfo->c.flags;
+    const surfflags_t flags = face->texinfo->draw_flags;
     if (face->lightmap && bsp && bsp->has_bspx) {
         return true;
     }
@@ -1617,7 +1617,7 @@ static bool VK_World_DrawableFace(const mface_t *face)
     if (!face->texinfo)
         return false;
 
-    surfflags_t flags = face->texinfo->c.flags;
+    surfflags_t flags = face->texinfo->draw_flags;
     if ((flags & SURF_NODRAW) && !(flags & SURF_SKY))
         return false;
 
@@ -2327,7 +2327,7 @@ static qhandle_t VK_World_GetFaceTexture(const bsp_t *bsp, const mface_t *face,
 
     char path[MAX_QPATH];
     imageflags_t flags = IF_REPEAT;
-    if (face->texinfo->c.flags & SURF_WARP) {
+    if (face->texinfo->draw_flags & SURF_WARP) {
         flags |= IF_TURBULENT;
     }
 
@@ -2367,7 +2367,8 @@ static qhandle_t VK_World_GetFaceTexture(const bsp_t *bsp, const mface_t *face,
             tex_h = mt->height;
         }
     } else {
-        Q_concat(path, sizeof(path), "textures/", face->texinfo->name, ".wal");
+        Q_concat(path, sizeof(path), "textures/", face->texinfo->name,
+                 Com_GameIsKingpin() ? ".tga" : ".wal");
         handle = VK_UI_RegisterImage(path, IT_WALL, flags);
         if (handle) {
             VK_UI_GetPicSize(&tex_w, &tex_h, handle);
@@ -2572,7 +2573,7 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
             continue;
         }
 
-        const surfflags_t surf_flags = face->texinfo->c.flags;
+        const surfflags_t surf_flags = face->texinfo->draw_flags;
         qhandle_t texture_handle =
             VK_World_GetFaceTexture(bsp, face, texture_handles, texture_inv_sizes);
         VkDescriptorSet descriptor_set = VK_UI_GetDescriptorSetForImage(texture_handle);
@@ -5804,7 +5805,7 @@ bool VK_World_GetFaceShadowMaterial(const mface_t *face,
             *out_descriptor_set = cached_set;
         }
         if (out_inv_size) {
-            const float n64_scale = (face->texinfo->c.flags & SURF_N64_UV) ? 0.5f : 1.0f;
+            const float n64_scale = (face->texinfo->draw_flags & SURF_N64_UV) ? 0.5f : 1.0f;
             out_inv_size[0] = vk_world.texinfo_inv_sizes[tex_index][0] * n64_scale;
             out_inv_size[1] = vk_world.texinfo_inv_sizes[tex_index][1] * n64_scale;
         }
@@ -5813,10 +5814,11 @@ bool VK_World_GetFaceShadowMaterial(const mface_t *face,
 
     char path[MAX_QPATH];
     imageflags_t flags = IF_REPEAT;
-    if (face->texinfo->c.flags & SURF_WARP) {
+    if (face->texinfo->draw_flags & SURF_WARP) {
         flags |= IF_TURBULENT;
     }
-    Q_concat(path, sizeof(path), "textures/", face->texinfo->name, ".wal");
+    Q_concat(path, sizeof(path), "textures/", face->texinfo->name,
+             Com_GameIsKingpin() ? ".tga" : ".wal");
     qhandle_t handle = VK_UI_RegisterImage(path, IT_WALL, flags);
     VkDescriptorSet descriptor_set = VK_UI_GetDescriptorSetForImage(handle);
     if (!handle || !descriptor_set) {
@@ -5834,7 +5836,7 @@ bool VK_World_GetFaceShadowMaterial(const mface_t *face,
         *out_descriptor_set = descriptor_set;
     }
     if (out_inv_size) {
-        const float n64_scale = (face->texinfo->c.flags & SURF_N64_UV) ? 0.5f : 1.0f;
+        const float n64_scale = (face->texinfo->draw_flags & SURF_N64_UV) ? 0.5f : 1.0f;
         out_inv_size[0] = (1.0f / (float)width) * n64_scale;
         out_inv_size[1] = (1.0f / (float)height) * n64_scale;
     }

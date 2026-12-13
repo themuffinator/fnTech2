@@ -2246,7 +2246,8 @@ static bool GL_Shadow_DrawAliasCasterGpu(const model_t *model,
                                          unsigned frame,
                                          unsigned oldframe,
                                          float backlerp,
-                                         float frontlerp) {
+                                         float frontlerp,
+                                         uint8_t subobj_hide_mask) {
   if (!model->buffers[0] || !model->buffers[1]) {
     return false;
   }
@@ -2298,6 +2299,10 @@ static bool GL_Shadow_DrawAliasCasterGpu(const model_t *model,
   GL_Shadow_SetCullState(true, view, transform->reflected);
 
   for (int mesh_index = 0; mesh_index < model->nummeshes; mesh_index++) {
+    if (mesh_index < ENTITY_MAX_SUBOBJ_SKINS &&
+        (subobj_hide_mask & BIT(mesh_index))) {
+      continue;
+    }
     const maliasmesh_t *mesh = &model->meshes[mesh_index];
     if (mesh->numindices < 3 || mesh->numverts <= 0) {
       continue;
@@ -2358,7 +2363,8 @@ static bool GL_Shadow_DrawAliasCaster(int caster_index,
     (void)caster_index;
 #endif
     return GL_Shadow_DrawAliasCasterGpu(model, &transform, view, view_matrix,
-                                        frame, oldframe, backlerp, frontlerp);
+                                        frame, oldframe, backlerp, frontlerp,
+                                        ent->subobj_hide_mask);
   }
 
   // Non-VBO client-VA path (gl_static.use_gpu_lerp == false): mesh->verts and
@@ -2372,6 +2378,10 @@ static bool GL_Shadow_DrawAliasCaster(int caster_index,
 #endif
 
   for (int mesh_index = 0; mesh_index < model->nummeshes; mesh_index++) {
+    if (mesh_index < ENTITY_MAX_SUBOBJ_SKINS &&
+        (ent->subobj_hide_mask & BIT(mesh_index))) {
+      continue;
+    }
     const maliasmesh_t *mesh = &model->meshes[mesh_index];
     if (!mesh->verts || !mesh->indices || mesh->numindices < 3 ||
         mesh->numverts <= 0) {

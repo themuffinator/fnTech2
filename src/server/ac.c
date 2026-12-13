@@ -586,7 +586,7 @@ static void AC_Announce(client_t *client, const char *fmt, ...)
         return;
     }
 
-    MSG_WriteByte(svc_print);
+    MSG_WriteByte(Com_GameIsKingpin() ? KP_SVC_PRINT : svc_print);
     MSG_WriteByte(PRINT_HIGH);
     MSG_WriteData(AC_MESSAGE, sizeof(AC_MESSAGE) - 1);
     MSG_WriteData(string, len + 1);

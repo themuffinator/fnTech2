@@ -17,6 +17,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "client.h"
+#include "kingpin_client.h"
+#include "common/game_profile.h"
 
 /*
 ===================
@@ -219,6 +221,11 @@ void CL_PredictAngles(void)
 
 void CL_PredictMovement(void)
 {
+    if (Com_GameIsKingpin()) {
+        CL_KP_PredictMovement();
+        return;
+    }
+
     unsigned    ack, current, frame;
     pmove_t     pm;
     float       step;

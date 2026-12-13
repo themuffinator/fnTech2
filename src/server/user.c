@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // sv_user.c -- server code for moving users
 
 #include "server.h"
+#include "kingpin_proxy/kingpin_proxy.h"
 #include "common/online.h"
 #include "server/bot.h"
 
@@ -104,6 +105,11 @@ static q2proto_svc_spawnbaseline_t spawnbaselines[MAX_EDICTS];
 
 static void write_gamestate(void)
 {
+    if (Com_GameIsKingpin()) {
+        KP_SV_WriteGamestate(sv_client);
+        return;
+    }
+
     msgEsFlags_t baseline_flags = sv_client->q2proto_ctx.features.has_beam_old_origin_fix ? MSG_ES_BEAMORIGIN : 0;
     q2proto_gamestate_t gamestate = {.num_configstrings = 0, .configstrings = configstrings, .num_spawnbaselines = 0, .spawnbaselines = spawnbaselines};
     memset(spawnbaselines, 0, sizeof(spawnbaselines));
@@ -157,7 +163,11 @@ static void stuff_cmds(const list_t *list)
     LIST_FOR_EACH(stuffcmd_t, stuff, list, entry) {
         q2proto_svc_message_t message = {.type = Q2P_SVC_STUFFTEXT};
         message.stufftext.string = q2proto_make_string(va("%s\n", stuff->string));
-        q2proto_server_write(&sv_client->q2proto_ctx, (uintptr_t)&sv_client->io_data, &message);
+        if (Com_GameIsKingpin()) {
+            KP_SV_WriteSvcMessage(sv_client, &message);
+        } else {
+            q2proto_server_write(&sv_client->q2proto_ctx, (uintptr_t)&sv_client->io_data, &message);
+        }
         SV_ClientAddMessage(sv_client, MSG_RELIABLE | MSG_CLEAR);
     }
 }
@@ -246,39 +256,46 @@ void SV_New_f(void)
     //
 
     // create baselines for this client
-    SV_CreateBaselines();
+    if (Com_GameIsKingpin()) {
+        KP_SV_CreateBaselines(sv_client);
+        KP_SV_WriteServerData(sv_client);
+    } else {
+        SV_CreateBaselines();
 
-    q2proto_svc_message_t message = {.type = Q2P_SVC_SERVERDATA, .serverdata = {0}};
-    q2proto_server_fill_serverdata(&sv_client->q2proto_ctx, &message.serverdata);
-    message.serverdata.servercount = sv_client->spawncount;
-    message.serverdata.attractloop = false;
-    message.serverdata.gamedir = q2proto_make_string(sv_client->gamedir);
-    if (sv.state == ss_pic || sv.state == ss_cinematic)
-        message.serverdata.clientnum = -1;
-    else
-        message.serverdata.clientnum = sv_client->infonum;
-    message.serverdata.levelname = q2proto_make_string(sv_client->configstrings[CS_NAME]);
+        q2proto_svc_message_t message = {.type = Q2P_SVC_SERVERDATA, .serverdata = {0}};
+        q2proto_server_fill_serverdata(&sv_client->q2proto_ctx, &message.serverdata);
+        message.serverdata.servercount = sv_client->spawncount;
+        message.serverdata.attractloop = false;
+        message.serverdata.gamedir = q2proto_make_string(sv_client->gamedir);
+        if (sv.state == ss_pic || sv.state == ss_cinematic)
+            message.serverdata.clientnum = -1;
+        else
+            message.serverdata.clientnum = sv_client->infonum;
+        message.serverdata.levelname = q2proto_make_string(sv_client->configstrings[CS_NAME]);
 
-    message.serverdata.strafejump_hack = sv_client->pmp.strafehack;
+        message.serverdata.strafejump_hack = sv_client->pmp.strafehack;
 
-    message.serverdata.q2pro.server_state = sv.state;
-    message.serverdata.q2pro.qw_mode = sv_client->pmp.qwmode;
-    message.serverdata.q2pro.waterjump_hack = sv_client->pmp.waterhack;
-    message.serverdata.server_fps = SV_FRAMERATE;
+        message.serverdata.q2pro.server_state = sv.state;
+        message.serverdata.q2pro.qw_mode = sv_client->pmp.qwmode;
+        message.serverdata.q2pro.waterjump_hack = sv_client->pmp.waterhack;
+        message.serverdata.server_fps = SV_FRAMERATE;
 
-    q2proto_server_write(&sv_client->q2proto_ctx, (uintptr_t)&sv_client->io_data, &message);
+        q2proto_server_write(&sv_client->q2proto_ctx, (uintptr_t)&sv_client->io_data, &message);
 
-    SV_ClientAddMessage(sv_client, MSG_RELIABLE | MSG_CLEAR);
+        SV_ClientAddMessage(sv_client, MSG_RELIABLE | MSG_CLEAR);
+    }
 
     SV_ClientCommand(sv_client, "\n");
 
-    // send version string request
-    if (oldstate == cs_assigned) {
+    // send version string request (skip for Kingpin protocol clients)
+    if (oldstate == cs_assigned && !Com_GameIsKingpin()) {
         SV_ClientCommand(sv_client, "cmd \177c version $version\n"
 #if USE_AC_SERVER
                          "cmd \177c actoken $actoken\n"
 #endif
                         );
+        stuff_cmds(&sv_cmdlist_connect);
+    } else if (oldstate == cs_assigned) {
         stuff_cmds(&sv_cmdlist_connect);
     }
 
@@ -333,7 +350,7 @@ void SV_Begin_f(void)
         return;
     }
 
-    if (!sv_client->version_string) {
+    if (!sv_client->version_string && !Com_GameIsKingpin()) {
         SV_DropClient(sv_client, "!failed version probe");
         return;
     }
@@ -536,7 +553,11 @@ static void SV_BeginDownload_f(void)
         FS_CloseFile(f);
         q2proto_svc_message_t message = {.type = Q2P_SVC_DOWNLOAD};
         q2proto_server_download_finish(&sv_client->download_state, &message.download);
-        q2proto_server_write(&sv_client->q2proto_ctx, (uintptr_t)&sv_client->io_data, &message);
+        if (Com_GameIsKingpin()) {
+            KP_SV_WriteSvcMessage(sv_client, &message);
+        } else {
+            q2proto_server_write(&sv_client->q2proto_ctx, (uintptr_t)&sv_client->io_data, &message);
+        }
         SV_ClientAddMessage(sv_client, MSG_RELIABLE | MSG_CLEAR);
         q2proto_server_download_end(&sv_client->download_state);
         return;
@@ -567,7 +588,11 @@ fail2:
 fail1:
     q2proto_svc_message_t message = {.type = Q2P_SVC_DOWNLOAD};
     q2proto_server_download_abort(download_state_ptr, &message.download);
-    q2proto_server_write(&sv_client->q2proto_ctx, (uintptr_t)&sv_client->io_data, &message);
+    if (Com_GameIsKingpin()) {
+        KP_SV_WriteSvcMessage(sv_client, &message);
+    } else {
+        q2proto_server_write(&sv_client->q2proto_ctx, (uintptr_t)&sv_client->io_data, &message);
+    }
     SV_ClientAddMessage(sv_client, MSG_RELIABLE | MSG_CLEAR);
     q2proto_server_download_end(download_state_ptr);
 }
@@ -579,7 +604,11 @@ static void SV_StopDownload_f(void)
 
     q2proto_svc_message_t message = {.type = Q2P_SVC_DOWNLOAD};
     q2proto_server_download_abort(&sv_client->download_state, &message.download);
-    q2proto_server_write(&sv_client->q2proto_ctx, (uintptr_t)&sv_client->io_data, &message);
+    if (Com_GameIsKingpin()) {
+        KP_SV_WriteSvcMessage(sv_client, &message);
+    } else {
+        q2proto_server_write(&sv_client->q2proto_ctx, (uintptr_t)&sv_client->io_data, &message);
+    }
     SV_ClientAddMessage(sv_client, MSG_RELIABLE | MSG_CLEAR);
 
     Com_DPrintf("Download of %s to %s stopped by user request\n",
@@ -754,7 +783,11 @@ static bool handle_cvar_ban(const cvarban_t *ban, const char *v)
             message.print.level = PRINT_HIGH;
             message.print.string = q2proto_make_string(va("%s\n", ban->comment));
         }
-        q2proto_server_write(&sv_client->q2proto_ctx, (uintptr_t)&sv_client->io_data, &message);
+        if (Com_GameIsKingpin()) {
+            KP_SV_WriteSvcMessage(sv_client, &message);
+        } else {
+            q2proto_server_write(&sv_client->q2proto_ctx, (uintptr_t)&sv_client->io_data, &message);
+        }
         SV_ClientAddMessage(sv_client, MSG_RELIABLE | MSG_CLEAR);
     }
 
@@ -872,7 +905,11 @@ static void handle_filtercmd(const filtercmd_t *filter)
             message.print.level = PRINT_HIGH;
             message.print.string = q2proto_make_string(va("%s\n", filter->comment));
         }
-        q2proto_server_write(&sv_client->q2proto_ctx, (uintptr_t)&sv_client->io_data, &message);
+        if (Com_GameIsKingpin()) {
+            KP_SV_WriteSvcMessage(sv_client, &message);
+        } else {
+            q2proto_server_write(&sv_client->q2proto_ctx, (uintptr_t)&sv_client->io_data, &message);
+        }
         SV_ClientAddMessage(sv_client, MSG_RELIABLE | MSG_CLEAR);
     }
 

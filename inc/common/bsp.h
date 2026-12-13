@@ -51,6 +51,7 @@ typedef struct mtexinfo_s {  // used internally due to name len probs //ZOID
     char                name[MAX_TEXNAME];
 
 #if USE_REF
+    surfflags_t         draw_flags; // profile-normalized renderer surface flags
     vec3_t              axis[2];
     vec2_t              offset;
     struct image_s      *image; // used for texturing

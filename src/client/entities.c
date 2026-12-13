@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client.h"
 #include "client/gamepad.h"
 #include "sound/qal_hotplug.h"
+#include "kingpin_client.h"
 #include "common/game_profile.h"
 #include "shared/kmq2_game.h"
 
@@ -385,6 +386,11 @@ static void parse_entity_event(int number)
         return;
 #endif
 
+    if (Com_GameIsKingpin()) {
+        CL_KP_EntityEvent(number);
+        return;
+    }
+
     switch (cent->current.event) {
     case EV_ITEM_RESPAWN:
         S_StartSound(NULL, number, CHAN_WEAPON, S_RegisterSound("items/respawn1.wav"), 1, ATTN_IDLE, 0);
@@ -725,6 +731,11 @@ CL_AddPacketEntities
 */
 static void CL_AddPacketEntities(void)
 {
+    if (Com_GameIsKingpin()) {
+        CL_KP_AddPacketEntities();
+        return;
+    }
+
     entity_t                ent;
     const entity_state_t    *s1;
     float                   autorotate, autobob;
@@ -1452,6 +1463,11 @@ CL_AddViewWeapon
 */
 static void CL_AddViewWeapon(void)
 {
+    if (Com_GameIsKingpin()) {
+        CL_KP_AddViewWeapon();
+        return;
+    }
+
     const centity_t *ent;
     const player_state_t *ps, *ops;
     entity_t    gun;        // view model
@@ -1966,6 +1982,9 @@ void CL_CalcViewValues(void)
         if (cl.game_api == Q2PROTO_GAME_RERELEASE) {
             // Rerelease separates crouch/stand viewheight into pmove.viewheight
             VectorClear(viewoffset);
+        } else if (Com_GameIsKingpin()) {
+            VectorClear(viewoffset);
+            viewoffset[2] = (cl.frame.ps.pmove.pm_flags & PMF_DUCKED) ? 18.0f : 36.0f;
         } else {
             // Classic Q2 folds standing/crouching eye height into viewoffset[2];
             // keep clean eye height without walking bob or fall dip

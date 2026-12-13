@@ -25,7 +25,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define MAX_MSGLEN  0x8000      // max length of a message, 32 KiB
 
 #define PROTOCOL_VERSION_OLD            26
+#define PROTOCOL_VERSION_KINGPIN        31
+#define PROTOCOL_VERSION_KINGPIN_EXT    32
 #define PROTOCOL_VERSION_DEFAULT        34
+#define PORT_SERVER_KINGPIN             31510
 #define PROTOCOL_VERSION_R1Q2           35
 #define PROTOCOL_VERSION_Q2PRO          36
 #define PROTOCOL_VERSION_MVD            37      // not used for UDP connections

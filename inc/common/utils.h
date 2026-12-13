@@ -106,6 +106,14 @@ char *UTF8_TranslitString(const char *src);
 // Some mods actually exploit CS_STATUSBAR to take space up to CS_AIRACCEL
 static inline size_t Com_ConfigstringSize(const cs_remap_t *csr, int cs)
 {
+    if (csr->end == 3104) {
+        if (cs >= 7 && cs < 29)
+            return csr->configstring_size * (29 - cs);
+        if (cs >= csr->general && cs < csr->end)
+            return csr->configstring_size * (csr->end - cs);
+        return csr->configstring_size;
+    }
+
     if (cs >= CS_STATUSBAR && cs < csr->airaccel)
         return csr->configstring_size * (csr->airaccel - cs);
 

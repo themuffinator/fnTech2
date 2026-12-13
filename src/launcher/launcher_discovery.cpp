@@ -47,7 +47,7 @@ const char *const kContainerFolders[] = {
 	"infogrames", "lucasarts", "lucasarts entertainment company",
 	"lucasarts entertainment company llc", "origin games", "raven",
 	"raven software", "ritual entertainment", "rogue entertainment",
-	"blendo games", "nightdive studios", "xatrix", "xatrix entertainment", "splash damage"
+	"blendo games", "nightdive studios", "xatrix", "xatrix entertainment", "interplay", "splash damage"
 };
 
 bool IsContainerFolder( const stdfs::path &folder )
@@ -347,7 +347,7 @@ void GatherWindows( CandidateList &list, std::set<std::string> &libraries, const
 			L"GODGames", L"Gray Matter", L"Id", L"id Software", L"LucasArts",
 			L"LucasArts Entertainment Company", L"LucasArts Entertainment Company LLC",
 			L"Raven", L"Raven Software", L"Ritual Entertainment", L"Rogue Entertainment",
-			L"Bethesda Softworks", L"Blendo Games", L"Nightdive Studios", L"Xatrix", L"Xatrix Entertainment"
+			L"Bethesda Softworks", L"Blendo Games", L"Nightdive Studios", L"Xatrix", L"Xatrix Entertainment", L"Interplay"
 		};
 		for ( HKEY hive : { HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER } ) {
 			for ( REGSAM view : kViews ) {

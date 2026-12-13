@@ -1037,10 +1037,11 @@ static void AL_Spatialize(channel_t *ch)
         }
     }
 
+    float base_pitch = (ch->pitch > 0.05f && ch->pitch <= 4.0f) ? ch->pitch : 1.0f;
     if (al_timescale->integer) {
-        qalSourcef(ch->srcnum, AL_PITCH, max(0.75f, CL_Wheel_TimeScale() * Cvar_VariableValue("timescale")));
+        qalSourcef(ch->srcnum, AL_PITCH, max(0.5f, base_pitch * CL_Wheel_TimeScale() * Cvar_VariableValue("timescale")));
     } else {
-        qalSourcef(ch->srcnum, AL_PITCH, 1.0f);
+        qalSourcef(ch->srcnum, AL_PITCH, base_pitch);
     }
 }
 

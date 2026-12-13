@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "shared/list.h"
 #include "shared/game.h"
 #include "shared/gameext.h"
+#include "shared/kingpin_game.h"
 
 #include "common/bsp.h"
 #include "common/cmd.h"
@@ -31,6 +32,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/cvar.h"
 #include "common/error.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "common/msg.h"
 #include "common/net/chan.h"
@@ -102,7 +104,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define MVD_SPAWN_INTERNAL  BIT(31)
 #define MVD_SPAWN_MASK      (MVD_SPAWN_ENABLED | MVD_SPAWN_INTERNAL)
 
-typedef struct {
+typedef struct client_frame_s {
     int         number;
     int         num_entities;
     unsigned    first_entity;

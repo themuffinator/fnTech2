@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "client/gamepad.h"
+#include "kingpin_client.h"
 #include "common/online.h"
 #include "q2proto/q2proto.h"
 #include "shared/m_flash.h"
@@ -1461,6 +1462,11 @@ CL_ParseServerMessage
 */
 void CL_ParseServerMessage(void)
 {
+    if (Com_GameIsKingpin()) {
+        (void)CL_KP_ParseServerMessage(false);
+        return;
+    }
+
     uint32_t    readcount;
 
 #if USE_DEBUG
@@ -1643,6 +1649,10 @@ used for seeking in demos. Returns true if seeking should be aborted (got server
 */
 bool CL_SeekDemoMessage(void)
 {
+    if (Com_GameIsKingpin()) {
+        return CL_KP_ParseServerMessage(true);
+    }
+
     bool        serverdata = false;
 
 #if USE_DEBUG

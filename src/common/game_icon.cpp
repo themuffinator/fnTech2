@@ -48,6 +48,7 @@ enum class EmblemKind {
     AQtion,
     DDay,
     Paintball2,
+    Kingpin,
     Q1,
     Q1RE
 };
@@ -74,6 +75,7 @@ EmblemKind EmblemKindForProfile(const fntech2_game_profile_t *profile)
     case FNTECH2_PROFILE_AQTION:      return EmblemKind::AQtion;
     case FNTECH2_PROFILE_DDAY:        return EmblemKind::DDay;
     case FNTECH2_PROFILE_PAINTBALL2:  return EmblemKind::Paintball2;
+    case FNTECH2_PROFILE_KINGPIN:     return EmblemKind::Kingpin;
     case FNTECH2_PROFILE_Q1:          return EmblemKind::Q1;
     case FNTECH2_PROFILE_Q1RE:        return EmblemKind::Q1RE;
     default:                          return EmblemKind::App;
@@ -153,6 +155,13 @@ PaletteColors GetPalette(EmblemKind kind)
         p.accent  = { 0.18f, 0.82f, 0.98f, 1.0f };
         p.accent2 = { 0.98f, 0.78f, 0.16f, 1.0f };
         p.rim     = { 0.18f, 0.82f, 0.98f, 0.58f };
+        break;
+    case EmblemKind::Kingpin:
+        p.bgTop   = { 0.22f, 0.08f, 0.09f, 1.0f };
+        p.bgBot   = { 0.07f, 0.04f, 0.05f, 1.0f };
+        p.accent  = { 0.92f, 0.20f, 0.18f, 1.0f };
+        p.accent2 = { 0.96f, 0.76f, 0.28f, 1.0f };
+        p.rim     = { 0.96f, 0.76f, 0.28f, 0.62f };
         break;
     case EmblemKind::Q1:
         p.bgTop   = { 0.26f, 0.16f, 0.10f, 1.0f };
@@ -332,6 +341,26 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         out = Blend(out, { ballCol.r, ballCol.g, ballCol.b, SmoothAlpha(ball, aa) });
         const float spec = SdCircle(u, v, -0.07f, -0.05f, 0.055f);
         out = Blend(out, { 1.0f, 1.0f, 1.0f, 0.72f * SmoothAlpha(spec, aa) });
+    } else if (kind == EmblemKind::Kingpin) {
+        // Art-deco noir crown + brass crest bar + crimson jewel (Kingpin: Life of Crime)
+        float crown = 1.0f;
+        crown = std::min(crown, SdSegment(u, v, -0.52f,  0.32f,  0.52f,  0.32f, 0.068f));
+        crown = std::min(crown, SdSegment(u, v, -0.52f,  0.30f, -0.56f, -0.24f, 0.058f));
+        crown = std::min(crown, SdSegment(u, v, -0.56f, -0.24f, -0.22f,  0.04f, 0.055f));
+        crown = std::min(crown, SdSegment(u, v, -0.22f,  0.04f,  0.00f, -0.44f, 0.062f));
+        crown = std::min(crown, SdSegment(u, v,  0.00f, -0.44f,  0.22f,  0.04f, 0.062f));
+        crown = std::min(crown, SdSegment(u, v,  0.22f,  0.04f,  0.56f, -0.24f, 0.055f));
+        crown = std::min(crown, SdSegment(u, v,  0.56f, -0.24f,  0.52f,  0.30f, 0.058f));
+        const Color gold = Lerp(accent2, { 0.74f, 0.48f, 0.14f, 1.0f }, grad * 0.75f);
+        out = Blend(out, { gold.r, gold.g, gold.b, SmoothAlpha(crown, aa) });
+        float tips = SdCircle(u, v, 0.00f, -0.48f, 0.085f);
+        tips = std::min(tips, SdCircle(u, v, -0.57f, -0.28f, 0.070f));
+        tips = std::min(tips, SdCircle(u, v,  0.57f, -0.28f, 0.070f));
+        out = Blend(out, { accent2.r, accent2.g, accent2.b, SmoothAlpha(tips, aa) });
+        const float jewel = SdCircle(u, v, 0.00f, 0.16f, 0.105f);
+        out = Blend(out, { accent.r, accent.g, accent.b, SmoothAlpha(jewel, aa) });
+        const float bar = SdSegment(u, v, -0.46f, 0.50f, 0.46f, 0.50f, 0.042f);
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.90f * SmoothAlpha(bar, aa) });
     } else if (kind == EmblemKind::Q1 || kind == EmblemKind::Q1RE) {
         const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.05f, 0.52f)) - 0.095f;
         const float topCut = (v < -0.25f && std::fabs(u) < 0.30f) ? 1.0f : 0.0f;
@@ -489,6 +518,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     static const char *const kAQtionCandidates[] = { "aqtion.exe", "q2pro.exe", "quake2.exe", NULL };
     static const char *const kDDayCandidates[] = { "dday.exe", "q2pro.exe", "quake2.exe", NULL };
     static const char *const kPB2Candidates[] = { "paintball2.exe", "dpball.ico", NULL };
+    static const char *const kKingpinCandidates[] = { "kingpin.exe", "kingpin_demo.exe", "kingpin.ico", NULL };
 
     const char *const *candidates = kQ2Candidates;
     switch (profile->id) {
@@ -501,6 +531,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     case FNTECH2_PROFILE_AQTION:      candidates = kAQtionCandidates; break;
     case FNTECH2_PROFILE_DDAY:        candidates = kDDayCandidates; break;
     case FNTECH2_PROFILE_PAINTBALL2:  candidates = kPB2Candidates; break;
+    case FNTECH2_PROFILE_KINGPIN:     candidates = kKingpinCandidates; break;
     default:                          candidates = kQ2Candidates; break;
     }
 

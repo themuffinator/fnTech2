@@ -27,6 +27,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #if USE_DEBUG
 #include "common/files.h"
 #endif
+#include "common/game_profile.h"
 #include "common/msg.h"
 #include "common/net/net.h"
 #include "common/online.h"
@@ -1903,7 +1904,9 @@ void NET_Init(void)
     net_ip->changed = net_udp_param_changed;
     net_ip6 = Cvar_Get("net_ip6", "", 0);
     net_ip6->changed = net_udp_param_changed;
-    net_port = Cvar_Get("net_port", STRINGIFY(PORT_SERVER), 0);
+    net_port = Cvar_Get("net_port",
+                        Com_GameIsKingpin() ? STRINGIFY(PORT_SERVER_KINGPIN) : STRINGIFY(PORT_SERVER),
+                        0);
     net_port->changed = net_udp_param_changed;
 
 #if USE_CLIENT

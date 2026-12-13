@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "client/mod_config.h"
+#include "kingpin_client.h"
 #include "client/presets.h"
 #include "client/save_ui.h"
 #include "common/online.h"
@@ -507,6 +508,18 @@ void CL_CheckForResend(void)
 
     Cvar_BitInfo(userinfo, CVAR_USERINFO);
 
+    if (Com_GameIsKingpin()) {
+        cls.quakePort = net_qport->integer & 0xffff;
+        int kp_proto = (cls.serverProtocol == PROTOCOL_VERSION_KINGPIN_EXT)
+                           ? PROTOCOL_VERSION_KINGPIN_EXT
+                           : PROTOCOL_VERSION_KINGPIN;
+        cls.serverProtocol = kp_proto;
+        Netchan_OutOfBand(NS_CLIENT, &cls.serverAddress,
+                          "connect %d %d %d \"%s\"\n",
+                          kp_proto, cls.quakePort, cls.challenge, userinfo);
+        return;
+    }
+
     q2proto_connect_t connect;
     memset(&connect, 0, sizeof(connect));
     connect.protocol = q2proto_protocol_from_netver(cls.serverProtocol);
@@ -638,7 +651,7 @@ static void CL_Connect_f(void)
         }
     }
 
-    if (!NET_StringToAdr(server, &address, PORT_SERVER)) {
+    if (!NET_StringToAdr(server, &address, Com_GameIsKingpin() ? PORT_SERVER_KINGPIN : PORT_SERVER)) {
         Com_Printf("Bad server address\n");
         return;
     }
@@ -757,7 +770,7 @@ static void CL_Rcon_f(void)
                        "to issue rcon commands.\n");
             return;
         }
-        if (!NET_StringToAdr(rcon_address->string, &address, PORT_SERVER)) {
+        if (!NET_StringToAdr(rcon_address->string, &address, Com_GameIsKingpin() ? PORT_SERVER_KINGPIN : PORT_SERVER)) {
             Com_Printf("Bad address: %s\n", rcon_address->string);
             return;
         }
@@ -791,6 +804,9 @@ void CL_ClearState(void)
     BSP_Free(cl.bsp);
     memset(&cl, 0, sizeof(cl));
     memset(&cl_entities, 0, sizeof(cl_entities));
+    if (Com_GameIsKingpin()) {
+        CL_KP_ClearState();
+    }
     CL_Wheel_Reset();
     V_ResetDof();
 
@@ -1239,12 +1255,16 @@ static void CL_PingServers_f(void)
     // send a broadcast packet
     memset(&address, 0, sizeof(address));
     address.type = NA_BROADCAST;
-    address.port = BigShort(PORT_SERVER);
+    address.port = BigShort(Com_GameIsKingpin() ? PORT_SERVER_KINGPIN : PORT_SERVER);
 
     Com_DPrintf("Pinging broadcast...\n");
     CL_AddRequest(&address, REQ_INFO);
 
-    OOB_PRINT(NS_CLIENT, &address, "info 34");
+    if (Com_GameIsKingpin()) {
+        OOB_PRINT(NS_CLIENT, &address, "info 31");
+    } else {
+        OOB_PRINT(NS_CLIENT, &address, "info 34");
+    }
 
     // send a packet to each address book entry
     for (i = 0; i < 64; i++) {
@@ -1255,7 +1275,7 @@ static void CL_PingServers_f(void)
         if (!var->string[0])
             continue;
 
-        if (!NET_StringToAdr(var->string, &address, PORT_SERVER)) {
+        if (!NET_StringToAdr(var->string, &address, Com_GameIsKingpin() ? PORT_SERVER_KINGPIN : PORT_SERVER)) {
             Com_Printf("Bad address: %s\n", var->string);
             continue;
         }
@@ -1263,7 +1283,11 @@ static void CL_PingServers_f(void)
         Com_DPrintf("Pinging %s...\n", var->string);
         CL_AddRequest(&address, REQ_INFO);
 
-        OOB_PRINT(NS_CLIENT, &address, "info 34");
+        if (Com_GameIsKingpin()) {
+            OOB_PRINT(NS_CLIENT, &address, "info 31");
+        } else {
+            OOB_PRINT(NS_CLIENT, &address, "info 34");
+        }
     }
 }
 
@@ -1392,6 +1416,17 @@ static void CL_ConnectionlessPacket(void)
         cls.state = ca_connecting;
         cls.connect_time -= CONNECT_INSTANT; // fire immediately
         //cls.connect_count = 0;
+
+        if (Com_GameIsKingpin()) {
+            cls.challenge = Q_atoi(Cmd_Argv(1));
+            if (cls.serverProtocol != PROTOCOL_VERSION_KINGPIN &&
+                cls.serverProtocol != PROTOCOL_VERSION_KINGPIN_EXT) {
+                cls.serverProtocol = PROTOCOL_VERSION_KINGPIN;
+            }
+            Com_DPrintf("Selected Kingpin protocol %d\n", cls.serverProtocol);
+            CL_CheckForResend();
+            return;
+        }
 
         q2proto_protocol_t accepted_protocols[Q2P_NUM_PROTOCOLS];
         size_t num_accepted_protocols = 0;
@@ -3119,7 +3154,10 @@ static void CL_InitLocal(void)
     info_spectator = Cvar_Get("spectator", "0", CVAR_USERINFO);
     info_name = Cvar_Get("name", "unnamed", CVAR_USERINFO | CVAR_ARCHIVE);
     info_dogtag = Cvar_Get("dogtag", "default", CVAR_USERINFO | CVAR_ARCHIVE);
-    info_skin = Cvar_Get("skin", Com_GameIsPaintball2() ? "male/pb2b" : "male/grunt", CVAR_USERINFO | CVAR_ARCHIVE);
+    info_skin = Cvar_Get("skin",
+                         Com_GameIsKingpin() ? "male_thug/001 001 001"
+                         : (Com_GameIsPaintball2() ? "male/pb2b" : "male/grunt"),
+                         CVAR_USERINFO | CVAR_ARCHIVE);
     if (Com_GameIsPaintball2()) {
         Cvar_Get("build", "48", CVAR_USERINFO | CVAR_SERVERINFO | CVAR_ROM);
     }

@@ -10,9 +10,9 @@ fnTech2 builds one unified id Tech 2 engine distribution using **Meson** and
   (`fntech2-launcher.exe` on Windows, controlled by `-Dlauncher`); and
 - the Meson C/C++ unit test binaries (run via `meson test`).
 
-Every build includes all eleven registered game profiles (`q1`, `q1re`, `q2`,
+Every build includes all twelve registered game profiles (`q1`, `q1re`, `q2`,
 `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`,
-`paintball2`). A successful build proves that the
+`paintball2`, `kingpin`). A successful build proves that the
 engine compiles and links; it does not establish any game's compatibility.
 Check each profile's runtime and interoperability gates in
 [`docs/fntech2/COMPATIBILITY.md`](docs/fntech2/COMPATIBILITY.md).
@@ -51,8 +51,9 @@ Native Quake II game libraries must match the engine's CPU architecture:
   VM), original retail Quake II (`3.05`–`3.20`), mission packs (`xatrix`,
   `rogue`, `ctf`), official Q2 demos, pre-release `q2test` (`gamex86.dll`),
   Gravity Bone (`kmq2gamex86.dll`), 32-bit Thirty Flights of Loving
-  (`kmq2gamex86.dll`), 32-bit AQtion / D-Day, and Digital Paint: Paintball 2
-  Build 48 (`pball/gamex86.dll`).
+  (`kmq2gamex86.dll`), 32-bit AQtion / D-Day, Digital Paint: Paintball 2
+  Build 48 (`pball/gamex86.dll`), and Kingpin: Life of Crime
+  (`main/gamex86.dll`).
 - **Linux (`x86_64` / `aarch64` / `i686`)** — dedicated server, launcher, and
   native client targets for matching Linux game libraries (including 64-bit
   `kmq2gamex64.so`, `gamex86_64.so`, `gameaarch64.so`, and distro `game.so`).

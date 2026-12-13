@@ -3284,7 +3284,7 @@ static const vk_shadow_face_bounds_t *VK_Shadow_WorldFaceBounds(const bsp_t *bsp
         const mface_t *face = &bsp->faces[i];
         ClearBounds(bounds[i].mins, bounds[i].maxs);
         int surf_flags =
-            face->drawflags | (face->texinfo ? face->texinfo->c.flags : 0);
+            face->drawflags | (face->texinfo ? face->texinfo->draw_flags : 0);
         if (!face->firstsurfedge || face->numsurfedges < 3 ||
             (surf_flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK))) {
             bounds[i].flags = VK_SHADOW_FACE_SKIP;
@@ -3945,7 +3945,7 @@ static bool VK_Shadow_EmitCasterRange(const shadow_view_desc_t *view,
                                 continue;
                             }
                             surfflags_t sf =
-                                face->texinfo ? face->texinfo->c.flags : 0;
+                                face->texinfo ? face->texinfo->draw_flags : 0;
                             if ((face->drawflags | sf) &
                                 (SURF_NODRAW | SURF_SKY | SURF_TRANS_MASK)) {
                                 continue;

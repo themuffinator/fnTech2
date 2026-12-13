@@ -109,9 +109,26 @@ BSP_LOAD(Texinfo)
         out->c.value = BSP_Long();
         // Paril: re-release
         out->c.id = i + 1;
+#if USE_REF
+        if (Com_GameIsKingpin()) {
+            // Preserve Kingpin material/specular flags in c.flags for collision &
+            // game DLLs, but translate only visual surface flags into draw_flags
+            // so Kingpin bits (e.g. SURF_SNOW=0x2000000, SURF_REFLECT_FAKE=0x10000000)
+            // never collide with fnTech2's SURF_ALPHATEST or SURF_N64_* bits.
+            out->draw_flags = (out->c.flags & (SURF_LIGHT | SURF_SLICK | SURF_SKY |
+                                               SURF_WARP | SURF_TRANS33 | SURF_TRANS66 |
+                                               SURF_FLOWING | SURF_NODRAW)) |
+                              ((out->c.flags & 0x1000u) ? SURF_ALPHATEST : 0u);
+        } else {
+            out->draw_flags = out->c.flags;
+        }
+#endif
 
         memcpy(out->c.name, in, sizeof(out->c.name) - 1);
         memcpy(out->name, in, sizeof(out->name) - 1);
+        Q_strlcpy(out->c.surface_v3.name, out->c.name, sizeof(out->c.surface_v3.name));
+        out->c.surface_v3.flags = out->c.flags;
+        out->c.surface_v3.value = out->c.value;
         in += MAX_TEXNAME;
 
 #if USE_REF

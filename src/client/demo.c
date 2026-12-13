@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 //
 
 #include "client.h"
+#include "kingpin_client.h"
 #include "common/game_profile.h"
 
 static byte     demo_buffer[MAX_MSGLEN];
@@ -245,6 +246,11 @@ Writes delta from the last frame we got to the current frame.
 */
 void CL_EmitDemoFrame(void)
 {
+    if (Com_GameIsKingpin()) {
+        CL_KP_EmitDemoFrame();
+        return;
+    }
+
     server_frame_t  *oldframe;
     int             lastframe;
 
@@ -516,6 +522,22 @@ static void CL_Record_f(void)
 
     if (cl.csr.extended)
         size = MAX_MSGLEN;
+
+    if (Com_GameIsKingpin()) {
+        f = FS_EasyOpenFile(buffer, sizeof(buffer), mode,
+                            "demos/", cmd_optarg, ".dm2");
+        if (!f) {
+            return;
+        }
+        Com_Printf("Recording Kingpin client demo to %s.\n", buffer);
+        cls.demo.recording = f;
+        cls.demo.paused = false;
+        cls.demo.last_server_frame = -1;
+        SZ_InitWrite(&cls.demo.buffer, demo_buffer, MAX_PACKETLEN_WRITABLE_DEFAULT);
+        memset(cl.dcs, 0, sizeof(cl.dcs));
+        CL_KP_EmitDemoHeader();
+        return;
+    }
 
     // Set up q2proto structures
     memset(&cls.demo.server_info, 0, sizeof(cls.demo.server_info));
@@ -922,8 +944,8 @@ static void CL_PlayDemo_f(void)
     cls.state = ca_connected;
     Q_strlcpy(cls.servername, COM_SkipPath(name), sizeof(cls.servername));
     cls.serverAddress.type = NA_LOOPBACK;
-    cl.csr = cs_remap_old;
-    cl.max_stats = MAX_STATS_OLD;
+    cl.csr = Com_GameIsKingpin() ? cs_remap_kingpin : cs_remap_old;
+    cl.max_stats = Com_GameIsKingpin() ? KP_MAX_STATS : MAX_STATS_OLD;
 
     Con_Popup(true);
     SCR_UpdateScreen();
@@ -932,6 +954,16 @@ static void CL_PlayDemo_f(void)
 
     // parse the first message just read
     CL_ParseServerMessage();
+
+    if (Com_GameIsKingpin()) {
+        SZ_InitWrite(&cls.demo.buffer, demo_buffer, MAX_MSGLEN);
+        demo_q2protoio_ioarg.max_msg_len = MAX_MSGLEN;
+        for (int i = 0; cls.state == ca_connected && i < 1000; i++) {
+            Cbuf_Execute(&cl_cmdbuf);
+            parse_next_message(0);
+        }
+        return;
+    }
 
     // Set up cls.demo.q2proto_context for demo snaps, with same protocol as server.
     // Legacy classic demo protocols 25..33 map to vanilla protocol 34 for the
@@ -1001,7 +1033,7 @@ void CL_EmitDemoSnapshot(void)
     if (cl_demosnaps->integer <= 0 && cls.demo.numsnapshots > 0)
         return;
 
-    if (cls.demo.q2test_proto25)
+    if (cls.demo.q2test_proto25 || Com_GameIsKingpin())
         return;
 
     if (cls.demo.numsnapshots > 0 &&

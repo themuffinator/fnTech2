@@ -252,6 +252,15 @@ void MakeQuake1RE(const stdfs::path &root)
     });
 }
 
+void MakeKingpin(const stdfs::path &root)
+{
+    WritePak(root / "main" / "Pak0.pak", {
+        { "maps/sr1.bsp", "IBSP" },
+        { "pics/hud_0.tga", "TGA" },
+        { "models/actors/thug/head.mdx", "IDPX" },
+    });
+}
+
 const Installation *FindGroup(const std::vector<Installation> &list, const char *group)
 {
     for (const Installation &installation : list) {
@@ -277,7 +286,7 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 11);
+    CHECK(Com_GameManagerProfileCount() == 12);
     CHECK(ModDisplayName("hipnotic") == "Scourge of Armagon (hipnotic)");
     CHECK(ModDisplayName("xatrix") == "The Reckoning (xatrix)");
     CHECK(ModDisplayName("rogue") == "Ground Zero (rogue)");
@@ -348,6 +357,11 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     const auto pb2Probes = ProbeFolder(pb2Dir);
     CHECK(pb2Probes.size() == 1 && pb2Probes[0].markers == FNTECH2_MARKER_PAINTBALL2);
 
+    const stdfs::path kpDir = scratch / "Kingpin";
+    MakeKingpin(kpDir);
+    const auto kpProbes = ProbeFolder(kpDir);
+    CHECK(kpProbes.size() == 1 && kpProbes[0].markers == FNTECH2_MARKER_KINGPIN);
+
     DiscoveryOptions opts;
     opts.scanStores = false;
     opts.scanCommonFolders = false;
@@ -365,6 +379,7 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(FindGroup(res.installations, "aqtion") != nullptr);
     CHECK(FindGroup(res.installations, "dday") != nullptr);
     CHECK(FindGroup(res.installations, "paintball2") != nullptr);
+    CHECK(FindGroup(res.installations, "kingpin") != nullptr);
 
     const Installation *q1Inst = FindGroup(res.installations, "q1");
     const auto q1Mods = FindMods(*q1Inst, Com_GameManagerFindProfile("q1"));
@@ -609,6 +624,6 @@ int main()
     TestZaeroAndJuggernaut(scratch);
 
     stdfs::remove_all(scratch, ec);
-    std::printf("launcher_core_tests: PASS (JSON, VDF, discovery, Q2/Q2RE/Q2Test/GB/TFoL/AQtion/DDay/Paintball2/Zaero/Juggernaut probing, args, settings)\n");
+    std::printf("launcher_core_tests: PASS (JSON, VDF, discovery, Q1/Q1RE/Q2/Q2RE/Q2Test/GB/TFoL/AQtion/DDay/Paintball2/Zaero/Juggernaut/Kingpin probing, args, settings)\n");
     return 0;
 }

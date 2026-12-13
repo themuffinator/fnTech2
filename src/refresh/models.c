@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "gl.h"
 #include "common/game_profile.h"
 #include "format/md2.h"
+#include "format/mdx.h"
 #if USE_MD3
 #include "format/md3.h"
 #endif
@@ -894,6 +895,101 @@ static int MOD_LoadSKM(model_t *model, const void *rawdata, size_t length)
     }
 
     SKM_FreeBaked(&baked);
+    return Q_ERR_SUCCESS;
+}
+
+static int MOD_LoadMDX(model_t *model, const void *rawdata, size_t length)
+{
+    mdx_baked_t baked;
+    int ret = MDX_BakeFromBuffer(model->name, rawdata, length, &baked);
+    if (ret < 0)
+        return ret;
+
+    MOD_HunkBegin(model);
+
+    model->type = MOD_ALIAS;
+    model->numframes = (int)baked.num_frames;
+    model->nummeshes = (int)baked.num_subobjects;
+    model->meshes = MOD_CpuMalloc(sizeof(model->meshes[0]) * baked.num_subobjects);
+    model->frames = MOD_CpuMalloc(sizeof(model->frames[0]) * baked.num_frames);
+    if (!model->meshes || !model->frames) {
+        MDX_FreeBaked(&baked);
+        return Q_ERR(ENOMEM);
+    }
+
+    for (uint32_t f = 0; f < baked.num_frames; f++) {
+        maliasframe_t *df = &model->frames[f];
+        const mdx_baked_frame_t *sf = &baked.frames[f];
+        VectorCopy(sf->scale, df->scale);
+        VectorCopy(sf->translate, df->translate);
+        VectorCopy(sf->mins, df->bounds[0]);
+        VectorCopy(sf->maxs, df->bounds[1]);
+        df->radius = sf->radius;
+    }
+
+    // Resolve embedded skins once and share across non-empty subobjects
+    image_t *loaded_skins[MDX_MAX_SKINS] = { NULL };
+    for (uint32_t s = 0; s < baked.num_skins; s++) {
+        loaded_skins[s] = IMG_Find(baked.skin_names[s], IT_SKIN, IF_NONE);
+    }
+
+    for (uint32_t m = 0; m < baked.num_subobjects; m++) {
+        const mdx_baked_mesh_t *sm = &baked.meshes[m];
+        maliasmesh_t *dm = &model->meshes[m];
+
+        if (sm->num_tris == 0u || sm->num_verts == 0u) {
+            continue;
+        }
+
+        if (sm->num_verts > TESS_MAX_VERTICES || sm->num_tris > TESS_MAX_INDICES / 3u) {
+            Com_SetLastError("MDX subobject exceeds renderer tessellation limits");
+            MDX_FreeBaked(&baked);
+            return Q_ERR_INVALID_FORMAT;
+        }
+
+        dm->numtris = (int)sm->num_tris;
+        dm->numindices = (int)(sm->num_tris * 3u);
+        dm->numverts = (int)sm->num_verts;
+        dm->numskins = (int)baked.num_skins;
+        if (!MOD_AllocMesh(model, dm)) {
+            MDX_FreeBaked(&baked);
+            return Q_ERR(ENOMEM);
+        }
+
+        for (uint32_t s = 0; s < baked.num_skins; s++) {
+#if USE_MD5
+            Q_strlcpy(dm->skinnames[s], baked.skin_names[s], sizeof(dm->skinnames[s]));
+#endif
+            dm->skins[s] = loaded_skins[s];
+        }
+
+        for (uint32_t v = 0; v < sm->num_verts; v++) {
+            dm->tcoords[v].st[0] = sm->tcoords[v][0];
+            dm->tcoords[v].st[1] = sm->tcoords[v][1];
+        }
+
+        memcpy(dm->indices, sm->indices, (size_t)dm->numindices * sizeof(uint16_t));
+
+        for (uint32_t f = 0; f < baked.num_frames; f++) {
+            size_t base = (size_t)f * (size_t)sm->num_verts;
+            for (uint32_t v = 0; v < sm->num_verts; v++) {
+                const dmdxtrivertx_t *sv = &sm->frame_verts[base + v];
+                maliasvert_t *dv = &dm->verts[base + v];
+                dv->pos[0] = sv->v[0];
+                dv->pos[1] = sv->v[1];
+                dv->pos[2] = sv->v[2];
+                if (sv->lightnormalindex >= NUMVERTEXNORMALS) {
+                    dv->norm[0] = 0;
+                    dv->norm[1] = 0;
+                } else {
+                    dv->norm[0] = gl_static.latlngtab[sv->lightnormalindex][0];
+                    dv->norm[1] = gl_static.latlngtab[sv->lightnormalindex][1];
+                }
+            }
+        }
+    }
+
+    MDX_FreeBaked(&baked);
     return Q_ERR_SUCCESS;
 }
 
@@ -1969,6 +2065,9 @@ qhandle_t GL_R_RegisterModel(const char *name)
     switch (LittleLong(*(uint32_t *)rawdata)) {
     case MD2_IDENT:
         load = MOD_LoadMD2;
+        break;
+    case MDX_IDENT:
+        load = MOD_LoadMDX;
         break;
 #if USE_MD3
     case MD3_IDENT:

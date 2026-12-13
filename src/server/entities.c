@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "server.h"
+#include "kingpin_proxy/kingpin_proxy.h"
 
 /*
 =============================================================================
@@ -368,6 +369,10 @@ SV_WriteFrameToClient_Enhanced
 */
 bool SV_WriteFrameToClient_Enhanced(client_t *client, unsigned maxsize)
 {
+    if (Com_GameIsKingpin()) {
+        return KP_SV_WriteFrameToClient(client, maxsize);
+    }
+
     client_frame_t  *frame, *oldframe;
     q2proto_packed_player_state_t *oldstate;
     msgPsFlags_t    psFlags;
@@ -809,5 +814,9 @@ void SV_BuildClientFrame(client_t *client)
 
         frame->num_entities++;
         client->next_entity++;
+    }
+
+    if (Com_GameIsKingpin()) {
+        KP_SV_BuildClientFrame(client, frame);
     }
 }

@@ -2698,6 +2698,7 @@ static void VK_UI_Unpack8ToRgba(uint32_t *out, const uint8_t *in, int width, int
 }
 
 static bool VK_UI_LoadPcxRgba(const byte *raw_data, size_t raw_len,
+                              bool alpha_key,
                               int *out_w, int *out_h, byte **out_rgba)
 {
     if (!raw_data || raw_len < sizeof(dpcx_t) || !out_w || !out_h || !out_rgba) {
@@ -2714,7 +2715,9 @@ static bool VK_UI_LoadPcxRgba(const byte *raw_data, size_t raw_len,
     int height = (LittleShort(pcx->ymax) - LittleShort(pcx->ymin)) + 1;
     int scan = LittleShort(pcx->bytes_per_line);
 
-    if (width < 1 || height < 1 || width > 640 || height > 480 || scan < width) {
+    int max_w = Com_GameIsKingpin() ? VK_UI_MAX_TEXTURE_SIZE : 640;
+    int max_h = Com_GameIsKingpin() ? VK_UI_MAX_TEXTURE_SIZE : 480;
+    if (width < 1 || height < 1 || width > max_w || height > max_h || scan < width) {
         return false;
     }
 
@@ -2772,7 +2775,21 @@ static bool VK_UI_LoadPcxRgba(const byte *raw_data, size_t raw_len,
         return false;
     }
 
-    VK_UI_Unpack8ToRgba(rgba, indexed, width, height);
+    if (Com_GameIsKingpin() && raw_len >= 769 && raw_data[raw_len - 769] == 0x0C) {
+        const byte *pcx_pal = raw_data + raw_len - 768;
+        const size_t npix = (size_t)width * (size_t)height;
+        for (size_t i = 0; i < npix; i++) {
+            byte p = indexed[i];
+            if (alpha_key && p == 255) {
+                rgba[i] = COLOR_RGBA(0, 0, 0, 0).u32;
+            } else {
+                const byte *c = pcx_pal + p * 3;
+                rgba[i] = COLOR_RGB(c[0], c[1], c[2]).u32;
+            }
+        }
+    } else {
+        VK_UI_Unpack8ToRgba(rgba, indexed, width, height);
+    }
     free(indexed);
 
     *out_w = width;
@@ -2899,7 +2916,9 @@ static bool VK_UI_LoadRgbaFromFile(const char *path, int *out_w, int *out_h,
 
     const char *ext = VK_UI_PathExtension(path);
     if (ext && !Q_stricmp(ext, ".pcx")) {
-        if (VK_UI_LoadPcxRgba(file_data, (size_t)file_len, &width, &height, &native_rgba)) {
+        bool alpha_key = !Q_strncasecmp(path, "pics/", 5) ||
+                         !Q_strncasecmp(path, "sprites/", 8);
+        if (VK_UI_LoadPcxRgba(file_data, (size_t)file_len, alpha_key, &width, &height, &native_rgba)) {
             FS_FreeFile(file_data);
             *out_w = width;
             *out_h = height;
@@ -3007,6 +3026,9 @@ static bool VK_UI_NormalizeImagePath(char *out_name, size_t out_size,
     if (type == IT_PIC || type == IT_FONT) {
         if (*name == '/' || *name == '\\') {
             len = FS_NormalizePathBuffer(out_name, name + 1, out_size);
+            if (type == IT_PIC && len < out_size) {
+                len = COM_DefaultExtension(out_name, ".pcx", out_size);
+            }
         } else if (type == IT_FONT && (strchr(name, '/') || strchr(name, '\\'))) {
             len = FS_NormalizePathBuffer(out_name, name, out_size);
         } else {

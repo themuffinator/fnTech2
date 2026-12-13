@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
  *
  */
 #include "gl.h"
+#include "common/game_profile.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 #include "renderer/hdr_params.h"
@@ -1268,7 +1269,7 @@ static const mnode_t *find_face_node(const bsp_t *bsp, const mface_t *face)
 static bool is_removable_sky(const mface_t *face)
 {
     return face->drawflags & SURF_SKY &&
-        face->texinfo->c.flags & (SURF_LIGHT | SURF_NODRAW);
+        face->texinfo->draw_flags & (SURF_LIGHT | SURF_NODRAW);
 }
 
 static void remove_fake_sky_faces(const bsp_t *bsp)
@@ -1406,7 +1407,7 @@ void GL_LoadWorld(const char *name)
         }
     } else {
         for (i = 0, info = bsp->texinfo; i < bsp->numtexinfo; i++, info++) {
-            if (info->c.flags & SURF_SKY) {
+            if (info->draw_flags & SURF_SKY) {
                 if (!gl_static.use_cubemaps) {
                     info->image = R_NOTEXTURE;
                 } else if (Q_stristr(info->name, "env/sky")) {
@@ -1418,11 +1419,12 @@ void GL_LoadWorld(const char *name)
                 } else {
                     info->image = R_SKYTEXTURE;
                 }
-            } else if (info->c.flags & SURF_NODRAW && bsp->has_bspx) {
+            } else if (info->draw_flags & SURF_NODRAW && bsp->has_bspx) {
                 info->image = R_NOTEXTURE;
             } else {
-                imageflags_t flags = (info->c.flags & SURF_WARP) ? IF_TURBULENT : IF_NONE;
-                Q_concat(buffer, sizeof(buffer), "textures/", info->name, ".wal");
+                imageflags_t flags = (info->draw_flags & SURF_WARP) ? IF_TURBULENT : IF_NONE;
+                Q_concat(buffer, sizeof(buffer), "textures/", info->name,
+                         Com_GameIsKingpin() ? ".tga" : ".wal");
                 info->image = IMG_Find(buffer, IT_WALL, flags);
             }
         }
@@ -1433,7 +1435,7 @@ void GL_LoadWorld(const char *name)
     // setup drawflags, etc
     for (i = n64surfs = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
         // hack surface flags into drawflags for faster access
-        surf->drawflags |= surf->texinfo->c.flags & ~DSURF_PLANEBACK;
+        surf->drawflags |= surf->texinfo->draw_flags & ~DSURF_PLANEBACK;
 
         // Apply per-map/cvar Quake 1 liquid translucency (wateralpha/lavaalpha/slimealpha/telealpha)
         if (bsp->q1_data && (surf->drawflags & SURF_WARP) && !(surf->drawflags & SURF_TRANS_MASK)) {

@@ -70,6 +70,7 @@ typedef struct {
     bool        fixed_origin;   // use origin field instead of entnum's origin
     vec3_t      origin;
     int         begin;          // begin on this sample
+    float       pitch;          // playback pitch multiplier (1.0 = normal)
 } playsound_t;
 
 typedef struct {
@@ -83,6 +84,7 @@ typedef struct {
     vec3_t      origin;         // only use if fixed_origin is set
     vec_t       dist_mult;      // distance multiplier (attenuation/clipK)
     float       master_vol;     // 0.0-1.0 master volume
+    float       pitch;          // playback pitch multiplier (1.0 = normal)
     bool        fixed_origin;   // use origin instead of fetching entnum's origin
     bool        autosound;      // from an entity->sound, cleared each frame
 #if USE_OPENAL

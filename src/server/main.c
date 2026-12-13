@@ -27,6 +27,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #endif
 #include "server/nav.h"
 #include "server/bot.h"
+#include "kingpin_proxy/kingpin_proxy.h"
 #include "q2proto/q2proto.h"
 
 master_t    sv_masters[MAX_MASTERS];   // address of group servers
@@ -175,6 +176,9 @@ q2proto_multicast_protocol_t SV_GetMulticastProtocol(void)
 
 int SV_GetAdvertisedProtocol(void)
 {
+    if (Com_GameIsKingpin()) {
+        return PROTOCOL_VERSION_KINGPIN;
+    }
     q2proto_protocol_t accepted[Q2P_NUM_PROTOCOLS];
     size_t count = SV_GetAcceptedProtocols(accepted, q_countof(accepted));
     if (count > 0) {
@@ -320,7 +324,11 @@ void SV_DropClient(client_t *client, const char *reason)
     // add the disconnect
     if (!client->is_bot) {
         q2proto_svc_message_t message = {.type = Q2P_SVC_DISCONNECT};
-        q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+        if (Com_GameIsKingpin()) {
+            KP_SV_WriteSvcMessage(client, &message);
+        } else {
+            q2proto_server_write(&client->q2proto_ctx, (uintptr_t)&client->io_data, &message);
+        }
         SV_ClientAddMessage(client, MSG_RELIABLE | MSG_CLEAR);
     }
 
@@ -702,6 +710,12 @@ static void SVC_GetChallenge(void)
         svs.challenges[i].time = com_eventTime;
     }
 
+    if (Com_GameIsKingpin()) {
+        // Kingpin Protocol 31 uses plain challenge reply without Q2PRO extras
+        Netchan_OutOfBand(NS_SERVER, &net_from, "challenge %u", challenge);
+        return;
+    }
+
     q2proto_protocol_t accepted[Q2P_NUM_PROTOCOLS];
     size_t num_accepted = SV_GetAcceptedProtocols(accepted, q_countof(accepted));
     char challenge_extra[64];
@@ -969,10 +983,10 @@ static client_t *redirect(const char *addr)
     // set up a fake server netchan
     MSG_WriteLong(1);
     MSG_WriteLong(0);
-    MSG_WriteByte(svc_print);
+    MSG_WriteByte(Com_GameIsKingpin() ? KP_SVC_PRINT : svc_print);
     MSG_WriteByte(PRINT_HIGH);
     MSG_WriteString(va("Server is full. Redirecting you to %s...\n", addr));
-    MSG_WriteByte(svc_stufftext);
+    MSG_WriteByte(Com_GameIsKingpin() ? KP_SVC_STUFFTEXT : svc_stufftext);
     MSG_WriteString(va("connect %s\n", addr));
 
     NET_SendPacket(NS_SERVER, msg_write.data, msg_write.cursize, &net_from);
@@ -1082,6 +1096,11 @@ static void send_connect_packet(client_t *newcl, int nctype)
     const char *dlstring1   = "";
     const char *dlstring2   = "";
 
+    if (Com_GameIsKingpin()) {
+        Netchan_OutOfBand(NS_SERVER, &net_from, "client_connect");
+        return;
+    }
+
     if (nctype == NETCHAN_NEW)
         ncstring = " nc=1";
     else
@@ -1127,25 +1146,60 @@ static void SVC_DirectConnect(void)
     qboolean        allow;
     char            *reason;
 
-    q2proto_protocol_t accepted[Q2P_NUM_PROTOCOLS];
-    size_t num_accepted = SV_GetAcceptedProtocols(accepted, q_countof(accepted));
     q2proto_connect_t parsed_connect;
-    q2proto_error_t parse_err = q2proto_parse_connect(Cmd_Args(), accepted, num_accepted, &svs.server_info, &parsed_connect);
-    if (parse_err != Q2P_ERR_SUCCESS) {
-        if (parse_err == Q2P_ERR_PROTOCOL_NOT_SUPPORTED) {
-            reject_printf("Unsupported protocol %d.\n", parsed_connect.protocol);
-            return;
-        } else {
-            reject_printf("'connect' parse error %s.\n", q2proto_error_string(parse_err));
-            return;
-        }
-    }
-
     memset(&params, 0, sizeof(params));
 
-    // parse and validate parameters
-    if (!parse_basic_params(&parsed_connect, &params))
-        return;
+    if (Com_GameIsKingpin()) {
+        // Kingpin connect format: connect <protocol> <qport> <challenge> "<userinfo>"
+        // Accepts Protocol 31 (Kingpin 1.21) and Protocol 32 (extended).
+        // Client->server packets (clc_*) match Vanilla Q2 byte-for-byte.
+        if (Cmd_Argc() < 5) {
+            reject_printf("'connect' requires protocol, qport, challenge, and userinfo.\n");
+            return;
+        }
+        int kp_proto = atoi(Cmd_Argv(1));
+        if (kp_proto != PROTOCOL_VERSION_KINGPIN && kp_proto != PROTOCOL_VERSION_KINGPIN_EXT) {
+            reject_printf("Unsupported protocol %d.\n", kp_proto);
+            return;
+        }
+        memset(&parsed_connect, 0, sizeof(parsed_connect));
+        parsed_connect.protocol = Q2P_PROTOCOL_VANILLA;
+        parsed_connect.qport = atoi(Cmd_Argv(2));
+        parsed_connect.challenge = atoi(Cmd_Argv(3));
+        const char *kp_uinfo = Cmd_Argv(4);
+        parsed_connect.userinfo.str = kp_uinfo;
+        parsed_connect.userinfo.len = strlen(kp_uinfo);
+        parsed_connect.packet_length = MAX_PACKETLEN_WRITABLE_DEFAULT;
+        parsed_connect.q2pro_nctype = NETCHAN_OLD;
+
+        params.protocol = kp_proto;
+        params.qport = parsed_connect.qport;
+        params.challenge = parsed_connect.challenge;
+        const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+        if (profile && !Com_GameProfileAllowsProtocol(profile, params.protocol)) {
+            reject_printf("Protocol %d is not supported by active game profile '%s'.\n",
+                          params.protocol, profile->key);
+            return;
+        }
+    } else {
+        q2proto_protocol_t accepted[Q2P_NUM_PROTOCOLS];
+        size_t num_accepted = SV_GetAcceptedProtocols(accepted, q_countof(accepted));
+        q2proto_error_t parse_err = q2proto_parse_connect(Cmd_Args(), accepted, num_accepted, &svs.server_info, &parsed_connect);
+        if (parse_err != Q2P_ERR_SUCCESS) {
+            if (parse_err == Q2P_ERR_PROTOCOL_NOT_SUPPORTED) {
+                reject_printf("Unsupported protocol %d.\n", parsed_connect.protocol);
+                return;
+            } else {
+                reject_printf("'connect' parse error %s.\n", q2proto_error_string(parse_err));
+                return;
+            }
+        }
+
+        // parse and validate basic parameters
+        if (!parse_basic_params(&parsed_connect, &params))
+            return;
+    }
+
     if (!permit_connection(&params))
         return;
     if (!parse_packet_length(&parsed_connect, &params))
@@ -2334,7 +2388,7 @@ void SV_Init(void)
     sv_timescale_warn = Cvar_Get("sv_timescale_warn", "0", 0);
     sv_timescale_kick = Cvar_Get("sv_timescale_kick", "0", 0);
     sv_allow_nodelta = Cvar_Get("sv_allow_nodelta", "1", 0);
-    sv_fps = Cvar_Get("sv_fps", (Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2()) ? "10" : "40", CVAR_LATCH);
+    sv_fps = Cvar_Get("sv_fps", (Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2() || Com_GameIsKingpin()) ? "10" : "40", CVAR_LATCH);
     sv_force_reconnect = Cvar_Get("sv_force_reconnect", "", CVAR_LATCH);
     sv_show_name_changes = Cvar_Get("sv_show_name_changes", "0", 0);
 
@@ -2453,15 +2507,26 @@ static void SV_FinalMessage(const char *message, error_type_t type)
     if (LIST_EMPTY(&sv_clientlist))
         return;
 
-    if (message) {
-        q2proto_svc_message_t print_msg = {.type = Q2P_SVC_PRINT, .print = {0}};
-        print_msg.print.level = PRINT_HIGH;
-        print_msg.print.string = q2proto_make_string(message);
-        q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &print_msg);
-    }
+    if (Com_GameIsKingpin()) {
+        if (message) {
+            KP_WritePrint(&msg_write, PRINT_HIGH, message, strlen(message));
+        }
+        if (type == ERR_RECONNECT) {
+            KP_WriteReconnect(&msg_write);
+        } else {
+            KP_WriteDisconnect(&msg_write);
+        }
+    } else {
+        if (message) {
+            q2proto_svc_message_t print_msg = {.type = Q2P_SVC_PRINT, .print = {0}};
+            print_msg.print.level = PRINT_HIGH;
+            print_msg.print.string = q2proto_make_string(message);
+            q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &print_msg);
+        }
 
-    q2proto_svc_message_t goodbye_msg = {.type = type == ERR_RECONNECT ? Q2P_SVC_RECONNECT : Q2P_SVC_DISCONNECT};
-    q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &goodbye_msg);
+        q2proto_svc_message_t goodbye_msg = {.type = type == ERR_RECONNECT ? Q2P_SVC_RECONNECT : Q2P_SVC_DISCONNECT};
+        q2proto_server_multicast_write(SV_GetMulticastProtocol(), Q2PROTO_IOARG_SERVER_WRITE_MULTICAST, &goodbye_msg);
+    }
 
     // send it twice
     // stagger the packets to crutch operating system limited buffers

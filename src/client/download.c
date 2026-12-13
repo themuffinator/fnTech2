@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "common/game_profile.h"
+#include "shared/kingpin_game.h"
 #include "format/md2.h"
 #include "format/skm.h"
 #include "format/sp2.h"
@@ -777,6 +778,12 @@ void CL_RequestNextDownload(void)
                 }
                 if (name[0] == '/' || name[0] == '\\') {
                     len = Q_strlcpy(fn, name + 1, sizeof(fn));
+                } else if (Com_GameIsKingpin()) {
+                    if (*COM_FileExtension(name)) {
+                        len = Q_concat(fn, sizeof(fn), "pics/", name);
+                    } else {
+                        len = Q_concat(fn, sizeof(fn), "pics/", name, ".tga");
+                    }
                 } else if (cl.csr.extended && *COM_FileExtension(name) && strchr(name, '/')) {
                     continue;
                 } else {
@@ -786,7 +793,7 @@ void CL_RequestNextDownload(void)
             }
         }
 
-        if (allow_download_players->integer) {
+        if (allow_download_players->integer && !Com_GameIsKingpin()) {
             // find sexed sounds
             precache_sexed_total = 0;
             for (i = 1; i < cl.csr.max_sounds; i++) {
@@ -806,7 +813,7 @@ void CL_RequestNextDownload(void)
 
         if (allow_download_textures->integer) {
             char skyname[MAX_QPATH];
-            const char *raw_sky = cl.configstrings[CS_SKY];
+            const char *raw_sky = Com_GameIsKingpin() ? cl.configstrings[KP_CS_SKY] : cl.configstrings[CS_SKY];
             if (Com_GameIsPaintball2()) {
                 Q_strlcpy(skyname, raw_sky, sizeof(skyname));
                 if (!Q_strncasecmp(skyname, "fog ", 4) || !Q_strncasecmp(skyname, "fogd ", 5)) {
@@ -840,10 +847,11 @@ void CL_RequestNextDownload(void)
         CL_RegisterBspModels();
 
         if (allow_download_textures->integer) {
+            const char *tex_ext = Com_GameIsKingpin() ? ".tga" : ".wal";
             for (i = 0; i < cl.bsp->numtexinfo; i++) {
                 if (cl.bsp->texinfo[i].c.flags & SURF_NODRAW && cl.bsp->has_bspx)
                     continue;
-                len = Q_concat(fn, sizeof(fn), "textures/", cl.bsp->texinfo[i].name, ".wal");
+                len = Q_concat(fn, sizeof(fn), "textures/", cl.bsp->texinfo[i].name, tex_ext);
                 check_file_len(fn, len, DL_OTHER);
             }
         }
