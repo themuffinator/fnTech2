@@ -78,6 +78,10 @@ bool            FS_DirIndex_Insert(fs_dir_index_t *idx, const char *rel_path);
 /* O(1) exact relative-path lookup (case-insensitive, '/' and '\' normalized). */
 bool            FS_DirIndex_Contains(const fs_dir_index_t *idx, const char *rel_path);
 
+/* Pre-normalize and hash once so lookups across multiple searchpaths avoid redundant work. */
+size_t          FS_DirIndex_NormalizeAndHash(const char *rel_path, char *out_norm, size_t out_cap, uint64_t *out_hash);
+bool            FS_DirIndex_ContainsPrehashed(const fs_dir_index_t *idx, const char *norm, size_t len, uint64_t hash);
+
 /* O(1) stem lookup returning bitmask of fs_ext_bit_t extensions present for `stem` (path without extension). */
 uint32_t        FS_DirIndex_QueryStemExts(const fs_dir_index_t *idx, const char *stem);
 

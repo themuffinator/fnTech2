@@ -2043,8 +2043,14 @@ void CL_AddParticles(void)
             VectorCopy(cur_org, p->dir);
         }
 
-        if (r_numparticles >= MAX_PARTICLES)
+        if (r_numparticles >= MAX_PARTICLES) {
+            // Preserve remaining unrendered active particles on the active list (avoid pool leak).
+            if (!tail)
+                active = p;
+            else
+                tail->next = p;
             break;
+        }
         part = &r_particles[r_numparticles++];
 
         p->next = NULL;

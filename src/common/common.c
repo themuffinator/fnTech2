@@ -1475,9 +1475,14 @@ void Qcommon_Frame(void)
                 if (now >= target_usec)
                     break;
                 uint64_t rem = target_usec - now;
-                if (rem > 2000ULL)
-                    rem = 2000ULL;
-                Sys_SleepMicroseconds(rem);
+                if (rem > 2500ULL) {
+                    // Intermediate event-pump slices use pure OS blocking sleep
+                    // with zero busy-spin tail; reserve the precision spin solely
+                    // for the final slice approaching target_usec.
+                    Sys_SleepCoarseMicroseconds(2000ULL);
+                } else {
+                    Sys_SleepMicroseconds(rem);
+                }
             }
         }
     } else

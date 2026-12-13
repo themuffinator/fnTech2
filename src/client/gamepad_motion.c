@@ -901,35 +901,35 @@ in_sfx_haptic_profile_t IN_AnalyzePcmHaptics(
     const uint8_t *u8 = (const uint8_t *)pcm_data;
     const int16_t *s16 = (const int16_t *)pcm_data;
 
-    for (int i = 0; i < max_analyze; i++) {
-        float mono = 0.0f;
-        if (sample_width_bytes == 1) {
-            if (channels == 1) {
-                mono = ((float)u8[i] - 128.0f) / 128.0f;
-            } else {
-                float l = ((float)u8[i * 2] - 128.0f) / 128.0f;
-                float r = ((float)u8[i * 2 + 1] - 128.0f) / 128.0f;
-                mono = 0.5f * (l + r);
-            }
+#define HAPTIC_STEP(MONO_EXPR) \
+    do { \
+        float mono = (MONO_EXPR); \
+        lp += alpha * (mono - lp); \
+        float hp = mono - lp; \
+        low_sq += (double)lp * (double)lp; \
+        high_sq += (double)hp * (double)hp; \
+        float al = fabsf(lp); \
+        if (al > peak_low) peak_low = al; \
+    } while (0)
+
+    if (sample_width_bytes == 1) {
+        if (channels == 1) {
+            for (int i = 0; i < max_analyze; i++)
+                HAPTIC_STEP(((float)u8[i] - 128.0f) * (1.0f / 128.0f));
         } else {
-            if (channels == 1) {
-                mono = (float)s16[i] / 32768.0f;
-            } else {
-                float l = (float)s16[i * 2] / 32768.0f;
-                float r = (float)s16[i * 2 + 1] / 32768.0f;
-                mono = 0.5f * (l + r);
-            }
+            for (int i = 0; i < max_analyze; i++)
+                HAPTIC_STEP(((float)(u8[i * 2] + u8[i * 2 + 1]) - 256.0f) * (1.0f / 256.0f));
         }
-
-        lp += alpha * (mono - lp);
-        float hp = mono - lp;
-
-        low_sq += (double)lp * (double)lp;
-        high_sq += (double)hp * (double)hp;
-        float al = fabsf(lp);
-        if (al > peak_low)
-            peak_low = al;
+    } else {
+        if (channels == 1) {
+            for (int i = 0; i < max_analyze; i++)
+                HAPTIC_STEP((float)s16[i] * (1.0f / 32768.0f));
+        } else {
+            for (int i = 0; i < max_analyze; i++)
+                HAPTIC_STEP((float)(s16[i * 2] + s16[i * 2 + 1]) * (1.0f / 65536.0f));
+        }
     }
+#undef HAPTIC_STEP
 
     float rms_low = sqrtf((float)(low_sq / (double)max_analyze));
     float rms_high = sqrtf((float)(high_sq / (double)max_analyze));

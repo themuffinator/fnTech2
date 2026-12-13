@@ -60,7 +60,7 @@ static q2protoio_ioarg_t deflate_q2protoio_ioarg = {.sz_write = &msg_deflate};
 #define IOARG_DEFLATE      ((uintptr_t)&deflate_q2protoio_ioarg)
 #endif // USE_ZLIB
 
-static byte* io_read_data(uintptr_t io_arg, size_t len, size_t *readcount)
+static inline byte* io_read_data(uintptr_t io_arg, size_t len, size_t *readcount)
 {
 #if !USE_ZLIB
     Q_assert(io_arg == _Q2PROTO_IOARG_DEFAULT);
@@ -70,11 +70,12 @@ static byte* io_read_data(uintptr_t io_arg, size_t len, size_t *readcount)
     sizebuf_t *sz = ((q2protoio_ioarg_t*)io_arg)->sz_read;
 
     if (readcount) {
-        len = min(len, sz->cursize - sz->readcount);
+        size_t avail = sz->readcount <= sz->cursize ? (size_t)(sz->cursize - sz->readcount) : 0;
+        len = min(len, avail);
         *readcount = len;
-        return SZ_ReadData(sz, len);
+        return (byte*)SZ_ReadDataInline(sz, len);
     } else
-        return (byte*)SZ_ReadData(sz, len);
+        return (byte*)SZ_ReadDataInline(sz, len);
 }
 
 uint8_t q2protoio_read_u8(uintptr_t io_arg)
@@ -104,13 +105,21 @@ uint64_t q2protoio_read_u64(uintptr_t io_arg)
 q2proto_string_t q2protoio_read_string(uintptr_t io_arg)
 {
     q2proto_string_t str = {.str = NULL, .len = 0};
-    str.str = (const char*)io_read_data(io_arg, 0, NULL);
-    while (1) {
-        byte *c = io_read_data(io_arg, 1, NULL);
-        if (!c || *c == 0) {
-            break;
-        }
-        str.len++;
+    sizebuf_t *sz = ((q2protoio_ioarg_t*)io_arg)->sz_read;
+    const byte *start = (const byte*)io_read_data(io_arg, 0, NULL);
+    str.str = (const char*)start;
+    if (!start) {
+        return str;
+    }
+    size_t rem = sz->readcount <= sz->cursize ? (size_t)(sz->cursize - sz->readcount) : 0;
+    const byte *nul = rem ? (const byte*)memchr(start, 0, rem) : NULL;
+    if (nul) {
+        str.len = (size_t)(nul - start);
+        sz->readcount += (uint32_t)(str.len + 1);
+    } else {
+        str.len = rem;
+        sz->readcount = sz->cursize;
+        (void)SZ_ReadData(sz, 1); // preserve exact underflow error/readcount semantics
     }
     return str;
 }
@@ -252,10 +261,10 @@ q2proto_error_t q2protoio_deflate_end(uintptr_t deflate_io_arg)
 }
 #endif // USE_ZLIB
 
-static void* io_reserve_data(uintptr_t io_arg, size_t size)
+static inline void* io_reserve_data(uintptr_t io_arg, size_t size)
 {
     sizebuf_t *sz = ((q2protoio_ioarg_t*)io_arg)->sz_write;
-    return SZ_GetSpace(sz, size);
+    return SZ_GetSpaceInline(sz, size);
 }
 
 void q2protoio_write_u8(uintptr_t io_arg, uint8_t x)

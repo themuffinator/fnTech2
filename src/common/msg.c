@@ -1908,21 +1908,30 @@ uint64_t MSG_ReadULong64(void)
 
 size_t MSG_ReadString(char *dest, size_t size)
 {
-    int     c;
-    size_t  len = 0;
+    size_t len = 0;
 
-    while (1) {
-        c = MSG_ReadByte();
-        if (c == -1 || c == 0) {
-            break;
+    if (msg_read.readcount <= msg_read.cursize) {
+        const byte *start = msg_read.data + msg_read.readcount;
+        size_t rem = (size_t)(msg_read.cursize - msg_read.readcount);
+        const byte *nul = rem ? (const byte *)memchr(start, 0, rem) : NULL;
+        if (nul) {
+            len = (size_t)(nul - start);
+            msg_read.readcount += (uint32_t)(len + 1);
+        } else {
+            len = rem;
+            msg_read.readcount = msg_read.cursize;
+            (void)SZ_ReadData(&msg_read, 1);
         }
-        if (len + 1 < size) {
-            *dest++ = c;
+        if (size) {
+            size_t copy = len < size - 1 ? len : size - 1;
+            if (copy)
+                memcpy(dest, start, copy);
+            dest[copy] = 0;
         }
-        len++;
-    }
-    if (size) {
-        *dest = 0;
+    } else {
+        (void)SZ_ReadData(&msg_read, 1);
+        if (size)
+            *dest = 0;
     }
 
     return len;
@@ -1930,21 +1939,32 @@ size_t MSG_ReadString(char *dest, size_t size)
 
 size_t MSG_ReadStringLine(char *dest, size_t size)
 {
-    int     c;
-    size_t  len = 0;
+    size_t len = 0;
 
-    while (1) {
-        c = MSG_ReadByte();
-        if (c == -1 || c == 0 || c == '\n') {
-            break;
+    if (msg_read.readcount <= msg_read.cursize) {
+        const byte *start = msg_read.data + msg_read.readcount;
+        size_t rem = (size_t)(msg_read.cursize - msg_read.readcount);
+        const byte *p = start;
+        const byte *end = start + rem;
+        while (p < end && *p != 0 && *p != '\n')
+            p++;
+        len = (size_t)(p - start);
+        if (p < end) {
+            msg_read.readcount += (uint32_t)(len + 1);
+        } else {
+            msg_read.readcount = msg_read.cursize;
+            (void)SZ_ReadData(&msg_read, 1);
         }
-        if (len + 1 < size) {
-            *dest++ = c;
+        if (size) {
+            size_t copy = len < size - 1 ? len : size - 1;
+            if (copy)
+                memcpy(dest, start, copy);
+            dest[copy] = 0;
         }
-        len++;
-    }
-    if (size) {
-        *dest = 0;
+    } else {
+        (void)SZ_ReadData(&msg_read, 1);
+        if (size)
+            *dest = 0;
     }
 
     return len;

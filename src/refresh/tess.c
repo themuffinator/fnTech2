@@ -339,10 +339,11 @@ void GL_DrawParticles(void)
                         dst++;
                     }
 
-                    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.instance_ssbo);
+                    const GLuint inst_ssbo = GL_CurrentInstanceSsbo();
+                    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, inst_ssbo);
                     qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)total_bytes, staging);
                     qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-                    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_INSTANCE_DATA, gl_static.instance_ssbo);
+                    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_INSTANCE_DATA, inst_ssbo);
 
                     if (staging != stack_buf)
                         free(staging);
@@ -1237,8 +1238,8 @@ void GL_Flush3D(void)
                 state |= GLS_GLOWMAP_ENABLE;
         }
 
-        if ((tess.dlight_bits || GL_Shadow_SunActive()) && glr.ppl_bits) {
-            glr.ppl_dlight_bits = tess.dlight_bits;
+        if ((tess.dlight_bits || glr.clustered_lights_active || GL_Shadow_SunActive()) && glr.ppl_bits) {
+            glr.ppl_dlight_bits = glr.clustered_lights_active ? UINT64_MAX : tess.dlight_bits;
             glr.ppl_dlight_receiver_key = 0;
             state |= glr.ppl_bits;
         }

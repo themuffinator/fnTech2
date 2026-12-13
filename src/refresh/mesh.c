@@ -519,7 +519,9 @@ static float clamp_outline_width(float width)
 static float get_outline_width(void)
 {
     float width = OUTLINE_WIDTH_DEFAULT;
-    cvar_t *var = Cvar_FindVar("cl_player_outline_width");
+    static cvar_t *var = NULL;
+    if (!var)
+        var = Cvar_FindVar("cl_player_outline_width");
 
     if (var)
         width = var->value;
@@ -921,11 +923,29 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
             state |= GLS_BLOOM_SHELL;
     }
 
+    bool single_pass_colorize = false;
     if (glr.ent->flags & RF_ITEM_COLORIZE) {
-        state |= GLS_ITEM_COLORIZE_BASE;
+        const float strength = glr.ent->rgba.a * (1.0f / 255.0f);
+        const float overlay_a = strength * color[3];
+        if (gl_static.use_gpu_lerp && gl_static.use_shaders && (state & GLS_MESH_ANY)) {
+            single_pass_colorize = true;
+            if (overlay_a > 0.0f) {
+                gls.u_block.mesh.pad_0[0] = glr.ent->rgba.r * (1.0f / 255.0f);
+                gls.u_block.mesh.pad_0[1] = glr.ent->rgba.g * (1.0f / 255.0f);
+                gls.u_block.mesh.pad_0[2] = glr.ent->rgba.b * (1.0f / 255.0f);
+                gls.u_block.mesh.pad_0[3] = overlay_a;
+                gls.u_block_dirty = true;
+                GL_ExtBits(GLSEXT_GPU_ITEM_COLORIZE);
+            } else {
+                state |= GLS_ITEM_COLORIZE_BASE;
+            }
+        } else {
+            state |= GLS_ITEM_COLORIZE_BASE;
+        }
     }
 
-    if (!(state & (GLS_MESH_SHELL | GLS_RIMLIGHT)) &&
+    if (!single_pass_colorize &&
+        !(state & (GLS_MESH_SHELL | GLS_RIMLIGHT)) &&
         !(glr.ent->flags & RF_BRIGHTSKIN) &&
         (glr.ppl_dlight_bits || GL_Shadow_SunActive())) {
         state |= glr.ppl_bits;
@@ -934,6 +954,8 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     }
 
     GL_StateBits(state);
+    if (single_pass_colorize && gls.u_block_dirty)
+        GL_LoadUniforms();
 
     if (m_script && m_script->has_tcmod_scroll) {
         gls.u_block.scroll[0] = fmodf(glr.fd.time * m_script->tcmod_scroll[0], 1.0f);
@@ -960,6 +982,9 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     if (!(m_script && m_script->nodiffuse))
         qglDrawElements(GL_TRIANGLES, num_indices, GL_UNSIGNED_SHORT, indices);
 
+    if (single_pass_colorize)
+        GL_ExtBits(GLSEXT_NONE);
+
     /* KMQuake2 / Blendo animated .script glow pass */
     if (use_script_glow_pass && m_script_glow) {
         float wave = Kmq2Script_EvalWave(&m_script->glow_wave, glr.fd.time);
@@ -979,7 +1004,13 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
 
     /* KMQuake2 / Blendo .script spherical envmap pass */
     if ((m_script && m_script->envmap > 0.0f) || (glr.ent->flags & RF_ENVMAP)) {
-        image_t *env_img = IMG_Find("gfx/envmap.tga", IT_SKIN, IF_TURBULENT);
+        static image_t *cached_env_img = NULL;
+        static int cached_env_seq = -1;
+        if (cached_env_seq != r_registration_sequence || !cached_env_img) {
+            cached_env_img = IMG_Find("gfx/envmap.tga", IT_SKIN, IF_TURBULENT);
+            cached_env_seq = r_registration_sequence;
+        }
+        image_t *env_img = cached_env_img;
         if (env_img && env_img != R_NOTEXTURE) {
             float env_a = (m_script && m_script->envmap > 0.0f) ? m_script->envmap : 0.35f;
             float env_alpha = Q_clipf(env_a * draw_color[3], 0.0f, 1.0f);
@@ -1003,7 +1034,7 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
         }
     }
 
-    if (glr.ent->flags & RF_ITEM_COLORIZE) {
+    if (!single_pass_colorize && (glr.ent->flags & RF_ITEM_COLORIZE)) {
         const float strength = glr.ent->rgba.a * (1.0f / 255.0f);
         if (strength > 0.0f) {
             const float tint_r = glr.ent->rgba.r * (1.0f / 255.0f);
@@ -1344,17 +1375,24 @@ static void setup_lights(void)
     glr.ppl_dlight_bits = 0;
     glr.ppl_dlight_receiver_key = 0;
 
+    const bool is_weapon = (glr.ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK)) != 0;
+    if (glr.clustered_lights_active && !is_weapon) {
+        glr.ppl_dlight_bits = UINT64_MAX;
+        return;
+    }
+
     const bool weapon_receiver =
         (glr.ent->flags & RF_WEAPONMODEL) && glr.ent->owner_entity > 0;
-    if (glr.ent->flags & (RF_WEAPONMODEL | RF_DEPTHHACK)) {
+    if (is_weapon) {
         glr.ppl_dlight_receiver_key = GL_DLIGHT_RECEIVER_WEAPON |
             ((uint64_t)(glr.ent->owner_entity > 0 ? glr.ent->owner_entity : 0) &
              GL_DLIGHT_RECEIVER_OWNER_MASK);
     }
 
     const vec4_t ent_sphere = { glr.ent->origin[0], glr.ent->origin[1], glr.ent->origin[2], m_model->frames[newframenum].radius };
+    const int nl = min(glr.fd.num_dlights, (int)MAX_DLIGHTS);
 
-    for (int i = 0; i < glr.fd.num_dlights; i++) {
+    for (int i = 0; i < nl; i++) {
         const dlight_t *dl = &glr.fd.dlights[i];
         vec3_t center;
         float radius = GL_DlightCullRadius(dl, center);
@@ -1744,10 +1782,11 @@ entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
         return NULL;
     }
 
-    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.instance_ssbo);
+    const GLuint inst_ssbo = GL_CurrentInstanceSsbo();
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, inst_ssbo);
     qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)bytes, instances);
     qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_INSTANCE_DATA, gl_static.instance_ssbo);
+    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_INSTANCE_DATA, inst_ssbo);
 
     glr.ent = start_ent;
     glr.ppl_dlight_bits = union_dlight_bits;

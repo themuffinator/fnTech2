@@ -293,16 +293,16 @@ void SV_Multicast(const vec3_t origin, multicast_t to, bool reliable)
         return;
     }
 
+    bool mask_ready = false;
     if (to) {
         leaf1 = CM_PointLeaf(&sv.cm, origin);
-        BSP_ClusterVis(sv.cm.cache, &mask, leaf1->cluster, MULTICAST_PVS - to);
     }
     if (reliable)
         flags |= MSG_RELIABLE;
 
     // send the data to all relevant clients
     FOR_EACH_CLIENT(client) {
-        if (client->state < cs_primed) {
+        if (client->state < cs_primed || client->is_bot) {
             continue;
         }
         // do not send unreliables to connecting clients
@@ -316,6 +316,10 @@ void SV_Multicast(const vec3_t origin, multicast_t to, bool reliable)
                 continue;
             if (leaf2->cluster == -1)
                 continue;
+            if (!mask_ready) {
+                BSP_ClusterVis(sv.cm.cache, &mask, leaf1->cluster, MULTICAST_PVS - to);
+                mask_ready = true;
+            }
             if (!Q_IsBitSet(mask.b, leaf2->cluster))
                 continue;
         }

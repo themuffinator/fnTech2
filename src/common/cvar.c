@@ -33,7 +33,7 @@ int     cvar_modified;
 
 #define Cvar_Malloc(size)   Z_TagMalloc(size, TAG_CVAR)
 
-#define CVARHASH_SIZE    256
+#define CVARHASH_SIZE    1024
 
 static cvar_t *cvarHash[CVARHASH_SIZE];
 

@@ -369,6 +369,19 @@ static void qal_hrtf_changed(cvar_t *self)
     }
 }
 
+static int qal_cached_sample_rate;
+
+static void qal_refresh_sample_rate(void)
+{
+    qal_cached_sample_rate = 0;
+    if (!device || !qalcGetIntegerv)
+        return;
+    ALCint freq = 0;
+    qalcGetIntegerv(device, ALC_FREQUENCY, 1, &freq);
+    if (freq >= 11025 && freq <= 192000)
+        qal_cached_sample_rate = (int)freq;
+}
+
 static int qal_query_output_mode_flag(void)
 {
     if (device && qalcIsExtensionPresent && qalcGetIntegerv &&
@@ -410,6 +423,9 @@ void QAL_Shutdown(void)
     qalcEventIsSupportedSOFT = NULL;
     qalcEventControlSOFT = NULL;
     qalcEventCallbackSOFT = NULL;
+    qalDeferUpdatesSOFT = NULL;
+    qalProcessUpdatesSOFT = NULL;
+    qal_cached_sample_rate = 0;
     qal_has_hrtf = false;
     qal_has_disconnect = false;
     QAL_HotplugInitState(&qal_hotplug);
@@ -629,6 +645,17 @@ int QAL_Init(void)
             al_hrtf->flags |= CVAR_SOUND;
     }
 
+    if (qalIsExtensionPresent && qalGetProcAddress &&
+        qalIsExtensionPresent("AL_SOFT_deferred_updates")) {
+        qalDeferUpdatesSOFT = (LPALDEFERUPDATESSOFT)qalGetProcAddress("alDeferUpdatesSOFT");
+        qalProcessUpdatesSOFT = (LPALPROCESSUPDATESSOFT)qalGetProcAddress("alProcessUpdatesSOFT");
+        if (!qalDeferUpdatesSOFT || !qalProcessUpdatesSOFT) {
+            qalDeferUpdatesSOFT = NULL;
+            qalProcessUpdatesSOFT = NULL;
+        }
+    }
+
+    qal_refresh_sample_rate();
     qal_atomic_inc(&qal_device_list_gen);
 
     return qal_query_output_mode_flag();
@@ -747,17 +774,10 @@ bool QAL_PollHotplug(int *out_output_mode_flag)
 
 int QAL_GetSampleRate(void)
 {
-    if (!device || !qalcGetIntegerv)
-        return 0;
-
-    ALCint freq = 0;
-    qalcGetIntegerv(device, ALC_FREQUENCY, 1, &freq);
-
-    // sanity check
-    if (freq < 11025 || freq > 192000)
-        return 0;
-
-    return freq;
+    if (qal_cached_sample_rate > 0)
+        return qal_cached_sample_rate;
+    qal_refresh_sample_rate();
+    return qal_cached_sample_rate;
 }
 
 const char *QAL_GetDeviceName(void)

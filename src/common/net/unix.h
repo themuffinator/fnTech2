@@ -111,15 +111,14 @@ static int os_udp_recv(qsocket_t sock, void *data,
     int tries;
 
     for (tries = 0; tries < MAX_ERROR_RETRIES; tries++) {
-        memset(&addr, 0, sizeof(addr));
         addrlen = sizeof(addr);
         ret = recvfrom(sock, data, len, 0,
                        (struct sockaddr *)&addr, &addrlen);
 
-        NET_SockadrToNetadr(&addr, from);
-
-        if (ret >= 0)
+        if (ret >= 0) {
+            NET_SockadrToNetadr(&addr, from);
             return ret;
+        }
 
         net_error = errno;
 

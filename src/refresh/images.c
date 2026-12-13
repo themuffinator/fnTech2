@@ -392,11 +392,14 @@ IMG_LOAD(LMP)
     if (ret < 0) {
         return ret;
     }
+    if (check_image_size((unsigned)w, (unsigned)h)) {
+        Z_Free(rgba);
+        Com_SetLastError("Invalid .lmp image dimensions");
+        return Q_ERR_INVALID_FORMAT;
+    }
 
-    const size_t bytes = (size_t)w * (size_t)h * 4;
-    *pic = IMG_AllocPixels(bytes);
-    memcpy(*pic, rgba, bytes);
-    Z_Free(rgba);
+    // Q1_DecodeQPic allocates with Z_Malloc, matching IMG_FreePixels (Z_Free).
+    *pic = rgba;
 
     image->upload_width = image->width = (uint16_t)w;
     image->upload_height = image->height = (uint16_t)h;
@@ -424,10 +427,8 @@ IMG_LOAD(M8)
         info.has_alpha = H2_ApplyAdditivePicAlpha(rgba, info.width, info.height);
     }
 
-    const size_t bytes = (size_t)info.width * (size_t)info.height * 4u;
-    *pic = IMG_AllocPixels(bytes);
-    memcpy(*pic, rgba, bytes);
-    Z_Free(rgba);
+    // H2_DecodeM8 allocates with Z_Malloc, matching IMG_FreePixels (Z_Free).
+    *pic = rgba;
 
     image->upload_width = image->width = (uint16_t)info.width;
     image->upload_height = image->height = (uint16_t)info.height;
@@ -465,10 +466,8 @@ IMG_LOAD(M32)
         return Q_ERR_INVALID_FORMAT;
     }
 
-    const size_t bytes = (size_t)width * (size_t)height * 4u;
-    *pic = IMG_AllocPixels(bytes);
-    memcpy(*pic, rgba, bytes);
-    Z_Free(rgba);
+    // Both SoF_DecodeM32 and H2_DecodeM32 allocate with Z_Malloc (IMG_FreePixels).
+    *pic = rgba;
 
     image->upload_width = image->width = (uint16_t)width;
     image->upload_height = image->height = (uint16_t)height;
@@ -595,10 +594,8 @@ IMG_LOAD(SWL)
         return Q_ERR_INVALID_FORMAT;
     }
 
-    const size_t bytes = (size_t)info.width * (size_t)info.height * 4u;
-    *pic = IMG_AllocPixels(bytes);
-    memcpy(*pic, rgba, bytes);
-    Z_Free(rgba);
+    // Sin_DecodeSWL allocates with Z_Malloc, matching IMG_FreePixels (Z_Free).
+    *pic = rgba;
 
     image->upload_width = image->width = (uint16_t)info.width;
     image->upload_height = image->height = (uint16_t)info.height;
@@ -2198,7 +2195,8 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
             hr4_img.flags = image->flags;
 
             int hr4_ret = Q_ERR(ENOENT);
-            for (int p = 0; p < 2 && hr4_ret == Q_ERR(ENOENT); p++) {
+            const int start_pass = FS_IsModActive() ? 0 : 1;
+            for (int p = start_pass; p < 2 && hr4_ret == Q_ERR(ENOENT); p++) {
                 for (int i = 0; i < img_total; i++) {
                     hr4_ret = try_replace_ext(img_search[i], &hr4_img, pic, path_passes[p]);
                     if (hr4_ret != Q_ERR(ENOENT))
@@ -2226,8 +2224,10 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
 
     // Search active mod paths (FS_PATH_GAME) across override + original formats
     // before falling back to base-game paths (FS_PATH_BASE) so base hi-res packs
-    // never shadow custom mod textures or UI pics.
-    for (int p = 0; p < 2; p++) {
+    // never shadow custom mod textures or UI pics. Skip the mod pass when no mod
+    // is active to avoid redundant miss probes on every texture load.
+    const int start_pass = FS_IsModActive() ? 0 : 1;
+    for (int p = start_pass; p < 2; p++) {
         unsigned pflag = path_passes[p];
         Q_strlcpy(image->name, orig_name, sizeof(image->name));
 
@@ -2299,7 +2299,8 @@ static int load_glow_image_data(image_t *image, byte **pic)
 
     Q_strlcpy(canonical_name, image->name, sizeof(canonical_name));
 
-    for (int p = 0; p < 2; p++) {
+    const int start_pass = FS_IsModActive() ? 0 : 1;
+    for (int p = start_pass; p < 2; p++) {
         unsigned pflag = path_passes[p];
         Q_strlcpy(image->name, canonical_name, sizeof(image->name));
 
@@ -2820,6 +2821,10 @@ void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
         return;
 
     uint32_t unique = 0;
+    int32_t prefetch_head[RIMAGES_HASH];
+    int32_t *prefetch_next = malloc(sizeof(int32_t) * count);
+    if (prefetch_next)
+        memset(prefetch_head, -1, sizeof(prefetch_head));
     for (uint32_t i = 0; i < count; ++i) {
         if (!paths[i] || !*paths[i])
             continue;
@@ -2836,10 +2841,19 @@ void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
         if (lookup_image(norm, IT_WALL, hash, baselen) != NULL)
             continue;
         bool dup = false;
-        for (uint32_t k = 0; k < unique; ++k) {
-            if (items[k].baselen == baselen && !FS_pathcmpn(items[k].name, norm, baselen)) {
-                dup = true;
-                break;
+        if (prefetch_next) {
+            for (int32_t k = prefetch_head[hash]; k >= 0; k = prefetch_next[k]) {
+                if (items[k].baselen == baselen && !FS_pathcmpn(items[k].name, norm, baselen)) {
+                    dup = true;
+                    break;
+                }
+            }
+        } else {
+            for (uint32_t k = 0; k < unique; ++k) {
+                if (items[k].baselen == baselen && !FS_pathcmpn(items[k].name, norm, baselen)) {
+                    dup = true;
+                    break;
+                }
             }
         }
         if (dup)
@@ -2847,8 +2861,13 @@ void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
         memcpy(items[unique].name, norm, len + 1u);
         items[unique].baselen = baselen;
         items[unique].flags = flags_arr ? flags_arr[i] : IF_NONE;
+        if (prefetch_next) {
+            prefetch_next[unique] = prefetch_head[hash];
+            prefetch_head[hash] = (int32_t)unique;
+        }
         unique++;
     }
+    free(prefetch_next);
 
     if (unique >= 2u) {
         uint64_t t_dec = R_LoadPerf_BeginStage();

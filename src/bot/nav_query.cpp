@@ -286,8 +286,12 @@ void NavQueryEngine::SafeStringPull(const bot_world_bridge_t &bridge,
 
         size_t bestNext = anchor + 1;
         const size_t maxLookahead = std::min(waypoints.size() - 1, anchor + 12);
+        int checks = 0;
 
-        for (size_t cand = maxLookahead; cand > anchor + 1; --cand) {
+        for (size_t cand = maxLookahead; cand > anchor + 1 && checks < 8; --cand) {
+            if (Dist2DSq(a.pos, waypoints[cand].pos) > 512.0f * 512.0f) {
+                continue;
+            }
             /* Ensure no portal, hazard, crouch ceiling, or volume transition lies in (anchor..cand] */
             bool segmentEligible = true;
             for (size_t k = anchor + 1; k <= cand; ++k) {
@@ -306,6 +310,7 @@ void NavQueryEngine::SafeStringPull(const bot_world_bridge_t &bridge,
             if (!segmentEligible) {
                 continue;
             }
+            ++checks;
             if (IsShortcutSafe(bridge, a.pos, waypoints[cand].pos)) {
                 bestNext = cand;
                 break;
@@ -587,6 +592,8 @@ bool NavQueryEngine::SelectBestCandidate(const NavGraph &graph,
 
     visitedStamp_[static_cast<size_t>(startNode)] = curStamp_;
     gScore_[static_cast<size_t>(startNode)] = 0.0f;
+    cameFrom_[static_cast<size_t>(startNode)] = kInvalidNode;
+    cameViaPortal_[static_cast<size_t>(startNode)] = -1;
     HeapPush(0.0f, startNode);
 
     uint32_t expanded = 0;
@@ -635,7 +642,7 @@ bool NavQueryEngine::SelectBestCandidate(const NavGraph &graph,
             }
         }
 
-        auto relax = [&](int32_t v, float edgeCost) {
+        auto relax = [&](int32_t v, float edgeCost, int32_t portalIdx) {
             if (v < 0 || v >= N || closedStamp_[static_cast<size_t>(v)] == curStamp_) {
                 return;
             }
@@ -649,6 +656,8 @@ bool NavQueryEngine::SelectBestCandidate(const NavGraph &graph,
             if (visitedStamp_[static_cast<size_t>(v)] != curStamp_ || candG < gScore_[static_cast<size_t>(v)]) {
                 visitedStamp_[static_cast<size_t>(v)] = curStamp_;
                 gScore_[static_cast<size_t>(v)] = candG;
+                cameFrom_[static_cast<size_t>(v)] = u;
+                cameViaPortal_[static_cast<size_t>(v)] = portalIdx;
                 HeapPush(candG, v);
             }
         };
@@ -657,24 +666,26 @@ bool NavQueryEngine::SelectBestCandidate(const NavGraph &graph,
             const NavPoly &poly = graph.Ground().polys[static_cast<size_t>(u)];
             for (uint16_t i = 0; i < poly.neighborCount; ++i) {
                 const NavPolyNeighbor &nb = graph.Ground().neighbors[poly.firstNeighbor + i];
-                relax(nb.targetPoly, nb.cost);
+                relax(nb.targetPoly, nb.cost, -1);
             }
             for (uint16_t i = 0; i < poly.portalCount; ++i) {
-                const NavPortal &portal = graph.Portals()[graph.NodePortalIndices()[poly.firstPortal + i]];
+                const int32_t pIdx = graph.NodePortalIndices()[poly.firstPortal + i];
+                const NavPortal &portal = graph.Portals()[static_cast<size_t>(pIdx)];
                 if (IsPortalPassable(portal, filter)) {
-                    relax(portal.toNode, portal.cost);
+                    relax(portal.toNode, portal.cost, pIdx);
                 }
             }
         } else {
             const NavVolumeCell &cell = graph.Volume().Cells()[static_cast<size_t>(u - groundCount)];
             for (uint16_t i = 0; i < cell.neighborCount; ++i) {
                 const NavVolumeEdge &e = graph.Volume().Edges()[cell.firstNeighbor + i];
-                relax(e.targetNode, e.cost);
+                relax(e.targetNode, e.cost, -1);
             }
             for (uint16_t i = 0; i < cell.portalCount; ++i) {
-                const NavPortal &portal = graph.Portals()[graph.NodePortalIndices()[cell.firstPortal + i]];
+                const int32_t pIdx = graph.NodePortalIndices()[cell.firstPortal + i];
+                const NavPortal &portal = graph.Portals()[static_cast<size_t>(pIdx)];
                 if (IsPortalPassable(portal, filter)) {
-                    relax(portal.toNode, portal.cost);
+                    relax(portal.toNode, portal.cost, pIdx);
                 }
             }
         }
@@ -686,6 +697,84 @@ bool NavQueryEngine::SelectBestCandidate(const NavGraph &graph,
     }
 
     return outBest.candidateIndex >= 0;
+}
+
+bool NavQueryEngine::ReconstructLastCandidatePath(const NavGraph &graph,
+                                                  const bot_world_bridge_t &bridge,
+                                                  const Vec3 &startPos,
+                                                  int32_t startNode,
+                                                  const Vec3 &goalPos,
+                                                  int32_t goalNode,
+                                                  const NavQueryFilter &filter,
+                                                  NavPathResult &outResult) {
+    outResult.waypoints.clear();
+    outResult.totalCost = 0.0f;
+    outResult.returnCode = BOT_PATH_NO_PATH_FOUND;
+
+    const int32_t N = graph.TotalNodeCount();
+    const int32_t groundCount = graph.GroundNodeCount();
+    if (!graph.Ready() || startNode < 0 || startNode >= N || goalNode < 0 || goalNode >= N) {
+        return false;
+    }
+    if (visitedStamp_[static_cast<size_t>(goalNode)] != curStamp_) {
+        return false;
+    }
+
+    scratchNodeChain_.clear();
+    scratchPortalChain_.clear();
+    for (int32_t cur = goalNode; cur != kInvalidNode; cur = cameFrom_[static_cast<size_t>(cur)]) {
+        scratchNodeChain_.push_back(cur);
+        scratchPortalChain_.push_back(cameViaPortal_[static_cast<size_t>(cur)]);
+        if (scratchNodeChain_.size() > static_cast<size_t>(N)) {
+            break;
+        }
+    }
+    if (scratchNodeChain_.empty() || scratchNodeChain_.back() != startNode) {
+        return false;
+    }
+    std::reverse(scratchNodeChain_.begin(), scratchNodeChain_.end());
+    std::reverse(scratchPortalChain_.begin(), scratchPortalChain_.end());
+
+    outResult.totalCost = gScore_[static_cast<size_t>(goalNode)];
+    outResult.waypoints.reserve(scratchNodeChain_.size() + 2u);
+    outResult.waypoints.push_back({startPos, startNode, -1, PortalType::Walk, graph.IsVolumeNode(startNode)});
+
+    for (size_t i = 1; i < scratchNodeChain_.size(); ++i) {
+        const int32_t prevNode = scratchNodeChain_[i - 1];
+        const int32_t curNode = scratchNodeChain_[i];
+        const int32_t pIdx = scratchPortalChain_[i];
+
+        if (pIdx >= 0) {
+            const NavPortal &portal = graph.Portals()[static_cast<size_t>(pIdx)];
+            outResult.waypoints.push_back({portal.start, prevNode, -1, PortalType::Walk, graph.IsVolumeNode(prevNode)});
+            outResult.waypoints.push_back({portal.end, curNode, pIdx, portal.type, graph.IsVolumeNode(curNode)});
+        } else if (prevNode < groundCount && curNode < groundCount) {
+            const NavPoly &prevPoly = graph.Ground().polys[static_cast<size_t>(prevNode)];
+            Vec3 wpPos = graph.NodePosition(curNode);
+            for (uint16_t ni = 0; ni < prevPoly.neighborCount; ++ni) {
+                const NavPolyNeighbor &nb = graph.Ground().neighbors[prevPoly.firstNeighbor + ni];
+                if (nb.targetPoly == curNode) {
+                    wpPos = nb.portalMid;
+                    break;
+                }
+            }
+            outResult.waypoints.push_back({wpPos, curNode, -1, PortalType::Walk, false});
+        } else {
+            outResult.waypoints.push_back({graph.NodePosition(curNode), curNode, -1, PortalType::Walk, graph.IsVolumeNode(curNode)});
+        }
+    }
+
+    if (Dist(outResult.waypoints.back().pos, goalPos) > 12.0f) {
+        outResult.waypoints.push_back({goalPos, goalNode, -1, PortalType::Walk, graph.IsVolumeNode(goalNode)});
+    }
+
+    SafeStringPull(bridge, graph, outResult.waypoints);
+
+    outResult.returnCode = filter.ignoreNodeFlags ? BOT_PATH_RAW_PATH_FOUND : BOT_PATH_IN_PROGRESS;
+    if (!filter.ignoreNodeFlags && outResult.waypoints.size() >= 2 && outResult.waypoints[1].portalIndex >= 0) {
+        outResult.returnCode = BOT_PATH_TRAVERSAL_PENDING;
+    }
+    return true;
 }
 
 void NavQueryEngine::BuildCostField(const NavGraph &graph,
@@ -706,6 +795,8 @@ void NavQueryEngine::BuildCostField(const NavGraph &graph,
 
     visitedStamp_[static_cast<size_t>(startNode)] = curStamp_;
     gScore_[static_cast<size_t>(startNode)] = 0.0f;
+    cameFrom_[static_cast<size_t>(startNode)] = kInvalidNode;
+    cameViaPortal_[static_cast<size_t>(startNode)] = -1;
     HeapPush(0.0f, startNode);
 
     uint32_t expanded = 0;
@@ -812,7 +903,10 @@ bool NavQueryEngine::ExecuteGetPathToGoal(const NavGraph &graph,
         }
     }
 
-    NavPathResult result{};
+    NavPathResult &result = monsterPathScratch_;
+    result.waypoints.clear();
+    result.totalCost = 0.0f;
+    result.returnCode = BOT_PATH_NO_PATH_FOUND;
     const bool ok = FindPath(
         graph, bridge, startPos, goalPos, filter,
         request.radius > 0.0f ? request.radius : 512.0f,

@@ -34,6 +34,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if defined(_MSC_VER) && (defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1))
+#include <xmmintrin.h>
+#endif
 
 #if HAVE_CONFIG_H
 #include "config.h"
@@ -447,6 +450,8 @@ static inline float Q_clipf(float a, float b, float c)
             "minss %2, %0 \n\t"
             : "+&x"(a) : "xm"(b), "xm"(c));
     return a;
+#elif defined(_MSC_VER) && (defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1))
+    return _mm_cvtss_f32(_mm_min_ss(_mm_max_ss(_mm_set_ss(a), _mm_set_ss(b)), _mm_set_ss(c)));
 #else
     if (a < b)
         return b;

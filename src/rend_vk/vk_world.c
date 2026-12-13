@@ -50,8 +50,7 @@ typedef struct {
     float lm_uv[2];
     uint32_t color;
     float normal[3];
-    uint8_t flags;
-    uint8_t padding[3];
+    uint32_t flags;
 } vk_world_vertex_t;
 
 typedef struct {
@@ -69,7 +68,7 @@ typedef struct {
     VkDescriptorSet descriptor_set;
     qhandle_t texture_handle;
     uint32_t flags;
-    uint8_t vertex_flags;
+    uint32_t vertex_flags;
     int32_t unlit_head;
     int32_t unlit_tail;
     int32_t lit_head;
@@ -82,7 +81,7 @@ typedef struct {
     uint32_t num_indices;
     uint32_t material_id;
     uint32_t flags;
-    uint8_t vertex_flags;
+    uint32_t vertex_flags;
     vec3_t center;
     int32_t next_visible;
 } vk_world_face_info_t;
@@ -92,7 +91,7 @@ typedef struct {
     uint32_t index_count;
     VkDescriptorSet descriptor_set;
     uint32_t flags;
-    uint8_t vertex_flags;
+    uint32_t vertex_flags;
     bool has_dlights;
 } vk_world_draw_run_t;
 
@@ -189,11 +188,16 @@ typedef struct {
     int32_t visible_sky_head;
     int32_t visible_sky_tail;
     bool has_trans_warp;
+    bool frame_has_trans_warp;
     bool has_bloom_emission_map;
     bool visible_bloom_emission;
     unsigned visframe;
     unsigned drawframe;
     unsigned dlightframe;
+    unsigned last_ground_drawframe;
+    vec3_t last_ground_origin;
+    lightpoint_t last_ground_point;
+    bool last_ground_valid;
     int viewcluster1;
     int viewcluster2;
     bool last_novis;
@@ -274,6 +278,8 @@ typedef struct {
         VkPipelineLayout cull_pipe_layout;
         VkPipeline cull_pipeline;
         VkPipeline pipeline;
+        VkPipeline pipeline_fast_lit;
+        VkPipeline pipeline_fast_lit_no_fog;
         VkPipeline pipeline_spec[VK_SHADOW_FILTER_SPEC_COUNT];
 
         VkBuffer static_index_buffer;
@@ -294,12 +300,15 @@ typedef struct {
             VkDeviceMemory cmd_memory;
             void *cmd_mapped;
             size_t cmd_bytes;
+            VkBuffer gpu_cmd_buffer;
+            VkDeviceMemory gpu_cmd_memory;
             VkBuffer count_buffer;
             VkDeviceMemory count_memory;
             void *count_mapped;
             VkDescriptorSet cull_desc_set;
         } frames[VK_MAX_FRAMES_IN_FLIGHT];
 
+        uint32_t *pvs_cpu;
         int32_t *face_to_surf;
         uint32_t *surf_mat_indices;
         uint32_t *surf_first_indices;
@@ -1777,6 +1786,7 @@ static bool VK_World_MdiHardwareSupported(const vk_context_t *ctx)
 {
     return ctx && ctx->device &&
            ctx->descriptor_indexing_supported &&
+           ctx->max_bindless_sampled_images >= (VK_WORLD_MDI_MAX_MATERIALS * 2u + 32u) &&
            ctx->multi_draw_indirect_supported &&
            ctx->draw_indirect_first_instance_supported &&
            ctx->compute_supported;
@@ -1835,13 +1845,18 @@ static void VK_World_ClearMdiMapData(void)
         VK_World_DestroyGpuLmBuffer(&vk_world.mdi.frames[i].cmd_buffer,
                                     &vk_world.mdi.frames[i].cmd_memory,
                                     &vk_world.mdi.frames[i].cmd_mapped);
+        VK_World_DestroyGpuLmBuffer(&vk_world.mdi.frames[i].gpu_cmd_buffer,
+                                    &vk_world.mdi.frames[i].gpu_cmd_memory,
+                                    NULL);
         vk_world.mdi.frames[i].cmd_bytes = 0;
     }
 
+    free(vk_world.mdi.pvs_cpu);
     free(vk_world.mdi.face_to_surf);
     free(vk_world.mdi.surf_mat_indices);
     free(vk_world.mdi.surf_first_indices);
     free(vk_world.mdi.surf_index_counts);
+    vk_world.mdi.pvs_cpu = NULL;
     vk_world.mdi.face_to_surf = NULL;
     vk_world.mdi.surf_mat_indices = NULL;
     vk_world.mdi.surf_first_indices = NULL;
@@ -1860,6 +1875,14 @@ static void VK_World_DestroyMdiSwapchainPipelines(vk_context_t *ctx)
     if (vk_world.mdi.pipeline) {
         vkDestroyPipeline(ctx->device, vk_world.mdi.pipeline, NULL);
         vk_world.mdi.pipeline = VK_NULL_HANDLE;
+    }
+    if (vk_world.mdi.pipeline_fast_lit) {
+        vkDestroyPipeline(ctx->device, vk_world.mdi.pipeline_fast_lit, NULL);
+        vk_world.mdi.pipeline_fast_lit = VK_NULL_HANDLE;
+    }
+    if (vk_world.mdi.pipeline_fast_lit_no_fog) {
+        vkDestroyPipeline(ctx->device, vk_world.mdi.pipeline_fast_lit_no_fog, NULL);
+        vk_world.mdi.pipeline_fast_lit_no_fog = VK_NULL_HANDLE;
     }
     for (int s = 0; s < VK_SHADOW_FILTER_SPEC_COUNT; ++s) {
         if (vk_world.mdi.pipeline_spec[s]) {
@@ -1924,10 +1947,11 @@ static bool VK_World_InitMdi(vk_context_t *ctx)
         return false;
     }
 
-    VkDescriptorBindingFlagsEXT bind_flags[2] = {
-        VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
-        VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
-    };
+    const bool use_uab = ctx->descriptor_indexing_update_after_bind_supported;
+    const VkDescriptorBindingFlagsEXT bflag =
+        VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT |
+        (use_uab ? VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT_EXT : 0u);
+    VkDescriptorBindingFlagsEXT bind_flags[2] = { bflag, bflag };
     VkDescriptorSetLayoutBindingFlagsCreateInfoEXT flags_ci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO_EXT,
         .bindingCount = 2,
@@ -1950,6 +1974,7 @@ static bool VK_World_InitMdi(vk_context_t *ctx)
     VkDescriptorSetLayoutCreateInfo bindless_dsl = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
         .pNext = &flags_ci,
+        .flags = use_uab ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT_EXT : 0u,
         .bindingCount = 2,
         .pBindings = bindless_bindings,
     };
@@ -1981,6 +2006,7 @@ static bool VK_World_InitMdi(vk_context_t *ctx)
     };
     VkDescriptorPoolCreateInfo pool_ci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .flags = use_uab ? VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT_EXT : 0u,
         .maxSets = 1u + VK_MAX_FRAMES_IN_FLIGHT,
         .poolSizeCount = q_countof(pool_sizes),
         .pPoolSizes = pool_sizes,
@@ -2096,14 +2122,16 @@ static bool VK_World_InitMdi(vk_context_t *ctx)
         VkBufferCreateInfo cbi = {
             .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
             .size = 16u,
-            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                     VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                     VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         };
         if (vkCreateBuffer(ctx->device, &cbi, NULL, &vk_world.mdi.frames[i].count_buffer) != VK_SUCCESS ||
             !VK_Alloc_BindBufferTracked(ctx, vk_world.mdi.frames[i].count_buffer,
-                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                                         &vk_world.mdi.frames[i].count_memory,
-                                        &vk_world.mdi.frames[i].count_mapped,
+                                        NULL,
                                         "mdi draw count")) {
             goto fail;
         }
@@ -2117,10 +2145,17 @@ fail:
     return false;
 }
 
-static bool VK_World_CreateMdiPipeline(vk_context_t *ctx, int shadow_filter_spec,
-                                       VkPipeline *out_pipeline)
+static bool VK_World_CreateMdiPipelineCached(vk_context_t *ctx,
+                                             VkPipelineCache pipeline_cache,
+                                             int shadow_filter_spec,
+                                             bool fast_lit,
+                                             bool fast_lit_no_fog,
+                                             VkPipeline *out_pipeline,
+                                             VkPipeline *out_single_sample,
+                                             bool deferred_register)
 {
     if (out_pipeline) *out_pipeline = VK_NULL_HANDLE;
+    if (out_single_sample) *out_single_sample = VK_NULL_HANDLE;
     if (!ctx || !ctx->device || !vk_world.mdi.infra_ready || !ctx->scene_render_pass) {
         return false;
     }
@@ -2132,10 +2167,28 @@ static bool VK_World_CreateMdiPipeline(vk_context_t *ctx, int shadow_filter_spec
         .codeSize = vk_world_mdi_vert_spv_size,
         .pCode = vk_world_mdi_vert_spv,
     };
-    const uint32_t *frag_code = ctx->scene_bloom_mrt_active
-        ? vk_world_mdi_mrt_frag_spv : vk_world_mdi_frag_spv;
-    const size_t frag_size = ctx->scene_bloom_mrt_active
-        ? vk_world_mdi_mrt_frag_spv_size : vk_world_mdi_frag_spv_size;
+    const uint32_t *frag_code;
+    size_t frag_size;
+    if (fast_lit_no_fog) {
+        frag_code = ctx->scene_bloom_mrt_active
+            ? vk_world_mdi_fast_lit_no_fog_mrt_frag_spv
+            : vk_world_mdi_fast_lit_no_fog_frag_spv;
+        frag_size = ctx->scene_bloom_mrt_active
+            ? vk_world_mdi_fast_lit_no_fog_mrt_frag_spv_size
+            : vk_world_mdi_fast_lit_no_fog_frag_spv_size;
+    } else if (fast_lit) {
+        frag_code = ctx->scene_bloom_mrt_active
+            ? vk_world_mdi_fast_lit_mrt_frag_spv
+            : vk_world_mdi_fast_lit_frag_spv;
+        frag_size = ctx->scene_bloom_mrt_active
+            ? vk_world_mdi_fast_lit_mrt_frag_spv_size
+            : vk_world_mdi_fast_lit_frag_spv_size;
+    } else {
+        frag_code = ctx->scene_bloom_mrt_active
+            ? vk_world_mdi_mrt_frag_spv : vk_world_mdi_frag_spv;
+        frag_size = ctx->scene_bloom_mrt_active
+            ? vk_world_mdi_mrt_frag_spv_size : vk_world_mdi_frag_spv_size;
+    }
     VkShaderModuleCreateInfo frag_ci = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = frag_size,
@@ -2148,17 +2201,25 @@ static bool VK_World_CreateMdiPipeline(vk_context_t *ctx, int shadow_filter_spec
         return false;
     }
 
-    int32_t spec_val = shadow_filter_spec;
-    VkSpecializationMapEntry spec_entry = {
-        .constantID = 0,
-        .offset = 0,
-        .size = sizeof(spec_val),
+    const int32_t spec_vals[2] = {
+        shadow_filter_spec,
+        ctx->retro_3d_pipelines_active ? 1 : 0,
     };
-    VkSpecializationInfo spec_info = {
+    const VkSpecializationMapEntry spec_entries[2] = {
+        { .constantID = 0, .offset = 0, .size = sizeof(int32_t) },
+        { .constantID = 1, .offset = sizeof(int32_t), .size = sizeof(int32_t) },
+    };
+    const VkSpecializationInfo frag_spec_both = {
+        .mapEntryCount = 2,
+        .pMapEntries = spec_entries,
+        .dataSize = sizeof(spec_vals),
+        .pData = spec_vals,
+    };
+    const VkSpecializationInfo retro_spec_only = {
         .mapEntryCount = 1,
-        .pMapEntries = &spec_entry,
-        .dataSize = sizeof(spec_val),
-        .pData = &spec_val,
+        .pMapEntries = &spec_entries[1],
+        .dataSize = sizeof(spec_vals),
+        .pData = spec_vals,
     };
 
     VkPipelineShaderStageCreateInfo stages[2] = {
@@ -2173,7 +2234,7 @@ static bool VK_World_CreateMdiPipeline(vk_context_t *ctx, int shadow_filter_spec
             .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
             .module = frag_shader,
             .pName = "main",
-            .pSpecializationInfo = (shadow_filter_spec >= 0) ? &spec_info : NULL,
+            .pSpecializationInfo = (shadow_filter_spec >= 0) ? &frag_spec_both : &retro_spec_only,
         },
     };
 
@@ -2187,7 +2248,7 @@ static bool VK_World_CreateMdiPipeline(vk_context_t *ctx, int shadow_filter_spec
         { .location = 1, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT,    .offset = offsetof(vk_world_vertex_t, uv) },
         { .location = 2, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT,    .offset = offsetof(vk_world_vertex_t, lm_uv) },
         { .location = 3, .binding = 0, .format = VK_FORMAT_R8G8B8A8_UNORM,   .offset = offsetof(vk_world_vertex_t, color) },
-        { .location = 4, .binding = 0, .format = VK_FORMAT_R8_UINT,          .offset = offsetof(vk_world_vertex_t, flags) },
+        { .location = 4, .binding = 0, .format = VK_FORMAT_R32_UINT,          .offset = offsetof(vk_world_vertex_t, flags) },
         { .location = 5, .binding = 0, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = offsetof(vk_world_vertex_t, normal) },
     };
     VkPipelineVertexInputStateCreateInfo vi = {
@@ -2255,15 +2316,21 @@ static bool VK_World_CreateMdiPipeline(vk_context_t *ctx, int shadow_filter_spec
         .subpass = 0,
     };
 
-    bool ok = vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+    bool ok = vkCreateGraphicsPipelines(ctx->device, pipeline_cache, 1,
                                         &pci, NULL, out_pipeline) == VK_SUCCESS;
     if (ok && ctx->scene_single_sample_render_pass) {
         VkPipeline single = VK_NULL_HANDLE;
         ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         pci.renderPass = ctx->scene_single_sample_render_pass;
-        if (vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+        if (vkCreateGraphicsPipelines(ctx->device, pipeline_cache, 1,
                                       &pci, NULL, &single) == VK_SUCCESS) {
-            if (!VK_RegisterScenePipelineVariant(ctx, *out_pipeline, single)) {
+            if (deferred_register) {
+                if (out_single_sample) {
+                    *out_single_sample = single;
+                } else {
+                    vkDestroyPipeline(ctx->device, single, NULL);
+                }
+            } else if (!VK_RegisterScenePipelineVariant(ctx, *out_pipeline, single)) {
                 vkDestroyPipeline(ctx->device, single, NULL);
                 vkDestroyPipeline(ctx->device, *out_pipeline, NULL);
                 *out_pipeline = VK_NULL_HANDLE;
@@ -2279,6 +2346,15 @@ static bool VK_World_CreateMdiPipeline(vk_context_t *ctx, int shadow_filter_spec
     vkDestroyShaderModule(ctx->device, vert_shader, NULL);
     vkDestroyShaderModule(ctx->device, frag_shader, NULL);
     return ok;
+}
+
+static bool VK_World_CreateMdiPipeline(vk_context_t *ctx, int shadow_filter_spec,
+                                       bool fast_lit, bool fast_lit_no_fog,
+                                       VkPipeline *out_pipeline)
+{
+    return VK_World_CreateMdiPipelineCached(ctx, ctx ? ctx->pipeline_cache : VK_NULL_HANDLE,
+                                            shadow_filter_spec, fast_lit, fast_lit_no_fog,
+                                            out_pipeline, NULL, false);
 }
 
 static bool VK_World_RefreshMdiBindlessSet(void)
@@ -2345,7 +2421,12 @@ static void VK_World_UpdateMdiCullDescriptorSet(uint32_t slot)
     VkDescriptorBufferInfo b0 = { vk_world.mdi.frames[slot].uniform_buffer, 0, sizeof(r_gpu_cull_uniform_t) };
     VkDescriptorBufferInfo b1 = { vk_world.mdi.surf_buffer, 0, vk_world.mdi.surf_bytes };
     VkDescriptorBufferInfo b2 = { vk_world.mdi.frames[slot].pvs_buffer, 0, vk_world.mdi.frames[slot].pvs_bytes };
-    VkDescriptorBufferInfo b3 = { vk_world.mdi.frames[slot].cmd_buffer, 0, vk_world.mdi.frames[slot].cmd_bytes };
+    VkDescriptorBufferInfo b3 = {
+        vk_world.mdi.frames[slot].gpu_cmd_buffer
+            ? vk_world.mdi.frames[slot].gpu_cmd_buffer
+            : vk_world.mdi.frames[slot].cmd_buffer,
+        0, vk_world.mdi.frames[slot].cmd_bytes
+    };
     VkDescriptorBufferInfo b4 = { vk_world.mdi.frames[slot].count_buffer, 0, 16u };
     VkWriteDescriptorSet writes[5] = {
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = vk_world.mdi.frames[slot].cull_desc_set, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &b0 },
@@ -2494,6 +2575,12 @@ static bool VK_World_BuildMdiMapData(void)
     free(surfs);
 
     if (ok) {
+        vk_world.mdi.pvs_cpu = calloc(pvs_words, sizeof(uint32_t));
+        if (!vk_world.mdi.pvs_cpu) {
+            ok = false;
+        }
+    }
+    if (ok) {
         vk_world.mdi.surf_bytes = surf_bytes;
         for (uint32_t slot = 0; slot < VK_MAX_FRAMES_IN_FLIGHT; ++slot) {
             VkBufferCreateInfo pbi = {
@@ -2519,7 +2606,13 @@ static bool VK_World_BuildMdiMapData(void)
                                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                                             &vk_world.mdi.frames[slot].cmd_memory,
                                             &vk_world.mdi.frames[slot].cmd_mapped,
-                                            "mdi indirect cmds")) {
+                                            "mdi indirect cmds") ||
+                vkCreateBuffer(vk_world.ctx->device, &cbi, NULL, &vk_world.mdi.frames[slot].gpu_cmd_buffer) != VK_SUCCESS ||
+                !VK_Alloc_BindBufferTracked(vk_world.ctx, vk_world.mdi.frames[slot].gpu_cmd_buffer,
+                                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                            &vk_world.mdi.frames[slot].gpu_cmd_memory,
+                                            NULL,
+                                            "mdi gpu indirect cmds")) {
                 ok = false;
                 break;
             }
@@ -4191,7 +4284,7 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         }
 
         uint32_t batch_flags = 0;
-        uint8_t vertex_flags = 0;
+        uint32_t vertex_flags = 0;
 
         if (surf_flags & SURF_SKY) {
             batch_flags |= VK_WORLD_BATCH_SKY;
@@ -4684,17 +4777,25 @@ static bool VK_World_CreatePipelineVariantCached(vk_context_t *ctx,
         return false;
     }
 
-    const int32_t spec_filter_val = shadow_filter_spec;
-    const VkSpecializationMapEntry spec_entry = {
-        .constantID = 0,
-        .offset = 0,
-        .size = sizeof(spec_filter_val),
+    const int32_t spec_vals[2] = {
+        shadow_filter_spec,
+        ctx->retro_3d_pipelines_active ? 1 : 0,
     };
-    const VkSpecializationInfo spec_info = {
+    const VkSpecializationMapEntry spec_entries[2] = {
+        { .constantID = 0, .offset = 0, .size = sizeof(int32_t) },
+        { .constantID = 1, .offset = sizeof(int32_t), .size = sizeof(int32_t) },
+    };
+    const VkSpecializationInfo frag_spec_both = {
+        .mapEntryCount = 2,
+        .pMapEntries = spec_entries,
+        .dataSize = sizeof(spec_vals),
+        .pData = spec_vals,
+    };
+    const VkSpecializationInfo retro_spec_only = {
         .mapEntryCount = 1,
-        .pMapEntries = &spec_entry,
-        .dataSize = sizeof(spec_filter_val),
-        .pData = &spec_filter_val,
+        .pMapEntries = &spec_entries[1],
+        .dataSize = sizeof(spec_vals),
+        .pData = spec_vals,
     };
 
     VkPipelineShaderStageCreateInfo shader_stages[2] = {
@@ -4703,13 +4804,14 @@ static bool VK_World_CreatePipelineVariantCached(vk_context_t *ctx,
             .stage = VK_SHADER_STAGE_VERTEX_BIT,
             .module = vert_shader,
             .pName = "main",
+            .pSpecializationInfo = &retro_spec_only,
         },
         {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
             .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
             .module = frag_shader,
             .pName = "main",
-            .pSpecializationInfo = shadow_filter_spec >= 0 ? &spec_info : NULL,
+            .pSpecializationInfo = shadow_filter_spec >= 0 ? &frag_spec_both : &retro_spec_only,
         },
     };
 
@@ -4754,7 +4856,7 @@ static bool VK_World_CreatePipelineVariantCached(vk_context_t *ctx,
         {
             .location = 4,
             .binding = 0,
-            .format = VK_FORMAT_R8_UINT,
+            .format = VK_FORMAT_R32_UINT,
             .offset = offsetof(vk_world_vertex_t, flags),
         },
         {
@@ -4834,7 +4936,7 @@ static bool VK_World_CreatePipelineVariantCached(vk_context_t *ctx,
         .polygonMode = VK_POLYGON_MODE_FILL,
         .cullMode = cull_mode,
         .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
-        .depthBiasEnable = VK_FALSE,
+        .depthBiasEnable = (!bloom_extract && alpha_blend) ? VK_TRUE : VK_FALSE,
         .lineWidth = 1.0f,
     };
 
@@ -4884,11 +4986,13 @@ static bool VK_World_CreatePipelineVariantCached(vk_context_t *ctx,
     VkDynamicState dynamic_states[] = {
         VK_DYNAMIC_STATE_VIEWPORT,
         VK_DYNAMIC_STATE_SCISSOR,
+        VK_DYNAMIC_STATE_DEPTH_BIAS,
     };
 
     VkPipelineDynamicStateCreateInfo dynamic = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
-        .dynamicStateCount = q_countof(dynamic_states),
+        .dynamicStateCount = (!bloom_extract && alpha_blend)
+            ? q_countof(dynamic_states) : q_countof(dynamic_states) - 1,
         .pDynamicStates = dynamic_states,
     };
 
@@ -5007,37 +5111,6 @@ static bool VK_World_CreatePipelineVariant(vk_context_t *ctx, bool alpha_blend,
         lightmap_debug, -1, out_pipeline);
 }
 
-void VK_World_EnsureShadowSpecPipelines(int filter_spec)
-{
-    if (!vk_world.initialized || !vk_world.swapchain_ready || !vk_world.ctx ||
-        filter_spec < 0 || filter_spec >= VK_SHADOW_FILTER_SPEC_COUNT ||
-        vk_world.shadow_spec_attempted[filter_spec]) {
-        return;
-    }
-
-    vk_world.shadow_spec_attempted[filter_spec] = true;
-    vk_context_t *ctx = vk_world.ctx;
-    const VkCullModeFlags opaque_cull = ctx->opaque_cull_enabled
-        ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
-
-    VK_World_CreatePipelineVariantEx(
-        ctx, false, false, true, opaque_cull, false, false, false, false,
-        false, false, false, false, false, filter_spec,
-        &vk_world.pipeline_opaque_spec[filter_spec]);
-    VK_World_CreatePipelineVariantEx(
-        ctx, false, true, true, VK_CULL_MODE_NONE, false, false, false, false,
-        false, false, false, false, false, filter_spec,
-        &vk_world.pipeline_cutout_spec[filter_spec]);
-    VK_World_CreatePipelineVariantEx(
-        ctx, true, true, true, VK_CULL_MODE_NONE, false, false, false, false,
-        false, false, false, false, false, filter_spec,
-        &vk_world.pipeline_alpha_spec[filter_spec]);
-    if (vk_world.mdi.infra_ready) {
-        (void)VK_World_CreateMdiPipeline(ctx, filter_spec,
-                                         &vk_world.mdi.pipeline_spec[filter_spec]);
-    }
-}
-
 static bool VK_World_CreateDepthPrepassPipelineCached(vk_context_t *ctx,
                                                       VkPipelineCache pipeline_cache,
                                                       VkCullModeFlags cull_mode,
@@ -5075,7 +5148,7 @@ static bool VK_World_CreateDepthPrepassPipelineCached(vk_context_t *ctx,
         { .location = 1, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = offsetof(vk_world_vertex_t, uv) },
         { .location = 2, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = offsetof(vk_world_vertex_t, lm_uv) },
         { .location = 3, .binding = 0, .format = VK_FORMAT_R8G8B8A8_UNORM, .offset = offsetof(vk_world_vertex_t, color) },
-        { .location = 4, .binding = 0, .format = VK_FORMAT_R8_UINT, .offset = offsetof(vk_world_vertex_t, flags) },
+        { .location = 4, .binding = 0, .format = VK_FORMAT_R32_UINT, .offset = offsetof(vk_world_vertex_t, flags) },
         { .location = 5, .binding = 0, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = offsetof(vk_world_vertex_t, normal) },
         { .location = 6, .binding = 1, .format = VK_FORMAT_R32_SFLOAT, .offset = offsetof(vk_world_frame_vertex_t, time) },
         { .location = 7, .binding = 1, .format = VK_FORMAT_R32_SFLOAT, .offset = offsetof(vk_world_frame_vertex_t, refraction_scale) },
@@ -5494,6 +5567,7 @@ void VK_World_DestroySwapchainResources(vk_context_t *ctx)
 
 typedef struct {
     bool            depth_prepass;
+    bool            is_mdi;
     bool            alpha_blend;
     bool            cutout;
     bool            depth_test;
@@ -5507,6 +5581,7 @@ typedef struct {
     bool            texture_replace;
     bool            texture_replace_no_fog;
     bool            lightmap_debug;
+    int             shadow_filter_spec;
     bool            required;
     const char     *warn_msg;
     VkPipeline     *target;
@@ -5535,16 +5610,140 @@ static void VK_World_PipelineWorkerFn(void *user, uint32_t begin, uint32_t end,
         if (j->depth_prepass) {
             j->ok = VK_World_CreateDepthPrepassPipelineCached(
                 b->ctx, cache, j->cull_mode, &j->out_main, &j->out_single, true);
+        } else if (j->is_mdi) {
+            j->ok = VK_World_CreateMdiPipelineCached(
+                b->ctx, cache, j->shadow_filter_spec,
+                j->fast_lit, j->fast_lit_no_fog,
+                &j->out_main, &j->out_single, true);
         } else {
             j->ok = VK_World_CreatePipelineVariantCached(
                 b->ctx, cache, j->alpha_blend, j->cutout, j->depth_test,
                 j->cull_mode, j->sky_array, j->bloom_extract,
                 j->fast_lit, j->fast_lit_glowmap, j->fast_lit_no_fog,
                 j->fast_lit_glowmap_no_fog, j->texture_replace,
-                j->texture_replace_no_fog, j->lightmap_debug, -1,
-                &j->out_main, &j->out_single, true);
+                j->texture_replace_no_fog, j->lightmap_debug,
+                j->shadow_filter_spec, &j->out_main, &j->out_single, true);
         }
     }
+}
+
+static bool VK_World_RunPipelineBatch(vk_context_t *ctx, vk_world_pipe_job_t *jobs,
+                                      uint32_t n, const char *job_name)
+{
+    const bool use_parallel =
+        VK_ParallelPipelinesAllowed(ctx, vk_r_parallel_pipelines) && n > 1u;
+    if (use_parallel) {
+        uint32_t num_workers = min(Jobs_GetWorkerCount(), (uint32_t)JOBS_MAX_WORKERS);
+        uint32_t cache_count = num_workers + 1u;
+        VkPipelineCache caches[JOBS_MAX_WORKERS + 1u];
+        VK_CreateWorkerPipelineCaches(ctx, caches, cache_count);
+
+        vk_world_pipe_batch_t batch = {
+            .ctx = ctx,
+            .jobs = jobs,
+            .worker_caches = caches,
+            .num_workers = num_workers,
+        };
+        Jobs_ParallelFor(job_name, n, 1u, JOB_PRIORITY_HIGH,
+                         VK_World_PipelineWorkerFn, &batch, NULL);
+        R_LoadPerf_RecordParallelJob();
+
+        VK_MergeAndDestroyWorkerPipelineCaches(ctx, caches, cache_count);
+
+        bool failed_required = false;
+        for (uint32_t i = 0; i < n; ++i) {
+            vk_world_pipe_job_t *j = &jobs[i];
+            if (j->ok && j->out_main) {
+                if (j->out_single) {
+                    if (!VK_RegisterScenePipelineVariant(ctx, j->out_main, j->out_single)) {
+                        vkDestroyPipeline(ctx->device, j->out_single, NULL);
+                        vkDestroyPipeline(ctx->device, j->out_main, NULL);
+                        j->out_main = VK_NULL_HANDLE;
+                        j->out_single = VK_NULL_HANDLE;
+                        j->ok = false;
+                    }
+                }
+            } else if (j->out_single) {
+                vkDestroyPipeline(ctx->device, j->out_single, NULL);
+                j->out_single = VK_NULL_HANDLE;
+            }
+            if (j->ok && j->out_main) {
+                *j->target = j->out_main;
+            } else if (j->required) {
+                failed_required = true;
+            } else if (j->warn_msg) {
+                Com_WPrintf("%s", j->warn_msg);
+            }
+        }
+        return !failed_required;
+    }
+
+    for (uint32_t i = 0; i < n; ++i) {
+        vk_world_pipe_job_t *j = &jobs[i];
+        bool ok = j->depth_prepass
+            ? VK_World_CreateDepthPrepassPipeline(ctx, j->cull_mode, j->target)
+            : j->is_mdi
+            ? VK_World_CreateMdiPipeline(ctx, j->shadow_filter_spec,
+                                         j->fast_lit, j->fast_lit_no_fog,
+                                         j->target)
+            : VK_World_CreatePipelineVariantEx(
+                  ctx, j->alpha_blend, j->cutout, j->depth_test, j->cull_mode,
+                  j->sky_array, j->bloom_extract, j->fast_lit, j->fast_lit_glowmap,
+                  j->fast_lit_no_fog, j->fast_lit_glowmap_no_fog,
+                  j->texture_replace, j->texture_replace_no_fog,
+                  j->lightmap_debug, j->shadow_filter_spec, j->target);
+        if (!ok) {
+            if (j->required) {
+                return false;
+            }
+            if (j->warn_msg) {
+                Com_WPrintf("%s", j->warn_msg);
+            }
+        }
+    }
+    return true;
+}
+
+void VK_World_EnsureShadowSpecPipelines(int filter_spec)
+{
+    if (!vk_world.initialized || !vk_world.swapchain_ready || !vk_world.ctx ||
+        filter_spec < 0 || filter_spec >= VK_SHADOW_FILTER_SPEC_COUNT ||
+        vk_world.shadow_spec_attempted[filter_spec]) {
+        return;
+    }
+
+    vk_world.shadow_spec_attempted[filter_spec] = true;
+    vk_context_t *ctx = vk_world.ctx;
+    const VkCullModeFlags opaque_cull = ctx->opaque_cull_enabled
+        ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
+
+    vk_world_pipe_job_t jobs[4];
+    memset(jobs, 0, sizeof(jobs));
+    uint32_t n = 0;
+    jobs[n++] = (vk_world_pipe_job_t){
+        .depth_test = true, .cull_mode = opaque_cull,
+        .shadow_filter_spec = filter_spec,
+        .target = &vk_world.pipeline_opaque_spec[filter_spec],
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .cutout = true, .depth_test = true, .cull_mode = VK_CULL_MODE_NONE,
+        .shadow_filter_spec = filter_spec,
+        .target = &vk_world.pipeline_cutout_spec[filter_spec],
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .alpha_blend = true, .cutout = true, .depth_test = true,
+        .cull_mode = VK_CULL_MODE_NONE,
+        .shadow_filter_spec = filter_spec,
+        .target = &vk_world.pipeline_alpha_spec[filter_spec],
+    };
+    if (vk_world.mdi.infra_ready) {
+        jobs[n++] = (vk_world_pipe_job_t){
+            .is_mdi = true,
+            .shadow_filter_spec = filter_spec,
+            .target = &vk_world.mdi.pipeline_spec[filter_spec],
+        };
+    }
+    (void)VK_World_RunPipelineBatch(ctx, jobs, n, "vk_world_shadow_spec_pipes");
 }
 
 bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
@@ -5559,7 +5758,7 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
     const VkCullModeFlags opaque_cull = ctx->opaque_cull_enabled
         ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
 
-    vk_world_pipe_job_t jobs[16];
+    vk_world_pipe_job_t jobs[24];
     memset(jobs, 0, sizeof(jobs));
     uint32_t n = 0;
 
@@ -5643,104 +5842,31 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
             .target = &vk_world.pipeline_bloom_extract
         };
     }
-
-    const bool use_parallel = (!vk_r_parallel_pipelines || vk_r_parallel_pipelines->integer) &&
-                              Jobs_IsThreaded() && n > 1u;
-    if (use_parallel) {
-        uint32_t num_workers = min(Jobs_GetWorkerCount(), (uint32_t)JOBS_MAX_WORKERS);
-        uint32_t cache_count = num_workers + 1u;
-        VkPipelineCache caches[JOBS_MAX_WORKERS + 1u];
-        memset(caches, 0, sizeof(caches));
-        VkPipelineCacheCreateInfo cinfo = {
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+    if (vk_world.mdi.infra_ready) {
+        jobs[n++] = (vk_world_pipe_job_t){
+            .is_mdi = true,
+            .target = &vk_world.mdi.pipeline
         };
-        for (uint32_t c = 0; c < cache_count; ++c) {
-            (void)vkCreatePipelineCache(ctx->device, &cinfo, NULL, &caches[c]);
-        }
-
-        vk_world_pipe_batch_t batch = {
-            .ctx = ctx,
-            .jobs = jobs,
-            .worker_caches = caches,
-            .num_workers = num_workers,
+        jobs[n++] = (vk_world_pipe_job_t){
+            .is_mdi = true,
+            .fast_lit = true,
+            .target = &vk_world.mdi.pipeline_fast_lit
         };
-        Jobs_ParallelFor("vk_world_pipelines", n, 1u, JOB_PRIORITY_HIGH,
-                         VK_World_PipelineWorkerFn, &batch, NULL);
-        R_LoadPerf_RecordParallelJob();
-
-        if (ctx->pipeline_cache) {
-            VkPipelineCache merge_list[JOBS_MAX_WORKERS + 1u];
-            uint32_t merge_n = 0;
-            for (uint32_t c = 0; c < cache_count; ++c) {
-                if (caches[c]) merge_list[merge_n++] = caches[c];
-            }
-            if (merge_n > 0) {
-                (void)vkMergePipelineCaches(ctx->device, ctx->pipeline_cache,
-                                            merge_n, merge_list);
-            }
-        }
-        for (uint32_t c = 0; c < cache_count; ++c) {
-            if (caches[c]) {
-                vkDestroyPipelineCache(ctx->device, caches[c], NULL);
-            }
-        }
-
-        bool failed_required = false;
-        for (uint32_t i = 0; i < n; ++i) {
-            vk_world_pipe_job_t *j = &jobs[i];
-            if (j->ok && j->out_main) {
-                if (j->out_single) {
-                    if (!VK_RegisterScenePipelineVariant(ctx, j->out_main, j->out_single)) {
-                        vkDestroyPipeline(ctx->device, j->out_single, NULL);
-                        vkDestroyPipeline(ctx->device, j->out_main, NULL);
-                        j->out_main = VK_NULL_HANDLE;
-                        j->out_single = VK_NULL_HANDLE;
-                        j->ok = false;
-                    }
-                }
-            } else if (j->out_single) {
-                vkDestroyPipeline(ctx->device, j->out_single, NULL);
-                j->out_single = VK_NULL_HANDLE;
-            }
-            if (j->ok && j->out_main) {
-                *j->target = j->out_main;
-            } else if (j->required) {
-                failed_required = true;
-            } else if (j->warn_msg) {
-                Com_WPrintf("%s", j->warn_msg);
-            }
-        }
-        if (failed_required) {
-            VK_World_DestroySwapchainResources(ctx);
-            R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
-            return false;
-        }
-    } else {
-        for (uint32_t i = 0; i < n; ++i) {
-            vk_world_pipe_job_t *j = &jobs[i];
-            bool ok = j->depth_prepass
-                ? VK_World_CreateDepthPrepassPipeline(ctx, j->cull_mode, j->target)
-                : VK_World_CreatePipelineVariant(
-                      ctx, j->alpha_blend, j->cutout, j->depth_test, j->cull_mode,
-                      j->sky_array, j->bloom_extract, j->fast_lit, j->fast_lit_glowmap,
-                      j->fast_lit_no_fog, j->fast_lit_glowmap_no_fog,
-                      j->texture_replace, j->texture_replace_no_fog,
-                      j->lightmap_debug, j->target);
-            if (!ok) {
-                if (j->required) {
-                    VK_World_DestroySwapchainResources(ctx);
-                    R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
-                    return false;
-                }
-                if (j->warn_msg) {
-                    Com_WPrintf("%s", j->warn_msg);
-                }
-            }
-        }
+        jobs[n++] = (vk_world_pipe_job_t){
+            .is_mdi = true,
+            .fast_lit = true,
+            .fast_lit_no_fog = true,
+            .target = &vk_world.mdi.pipeline_fast_lit_no_fog
+        };
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        jobs[i].shadow_filter_spec = -1;
     }
 
-    if (vk_world.mdi.infra_ready) {
-        (void)VK_World_CreateMdiPipeline(ctx, -1, &vk_world.mdi.pipeline);
+    if (!VK_World_RunPipelineBatch(ctx, jobs, n, "vk_world_pipelines")) {
+        VK_World_DestroySwapchainResources(ctx);
+        R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
+        return false;
     }
 
     R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
@@ -6712,8 +6838,9 @@ static inline void VK_World_VisitNode(const mnode_t *node)
                     vk_world.mdi.frame_face_count++;
                     vk_world.mdi.frame_index_count += info->num_indices;
                     if (vk_world.mdi.frame_use_gpu_cull) {
-                        uint32_t *pvs = (uint32_t *)vk_world.mdi.frames[slot].pvs_mapped;
-                        pvs[(uint32_t)sidx >> 5u] |= (1u << ((uint32_t)sidx & 31u));
+                        if (vk_world.mdi.pvs_cpu) {
+                            vk_world.mdi.pvs_cpu[(uint32_t)sidx >> 5u] |= (1u << ((uint32_t)sidx & 31u));
+                        }
                     } else if (vk_world.mdi.frame_cpu_cmd_count < vk_world.mdi.num_surfs) {
                         VkDrawIndexedIndirectCommand *cmds =
                             (VkDrawIndexedIndirectCommand *)vk_world.mdi.frames[slot].cmd_mapped;
@@ -6834,6 +6961,7 @@ static bool VK_World_BuildVisibleLists(const refdef_t *fd)
     vk_world.visible_sky_head = -1;
     vk_world.visible_sky_tail = -1;
     vk_world.visible_bloom_emission = false;
+    vk_world.frame_has_trans_warp = false;
 
     vk_world.mdi.use_this_frame = VK_World_ShouldUseMdi();
     vk_world.mdi.frame_use_gpu_cull = false;
@@ -6849,8 +6977,8 @@ static bool VK_World_BuildVisibleLists(const refdef_t *fd)
             vk_world.mdi.frame_use_gpu_cull &&
             vk_world.ctx->draw_indirect_count_supported &&
             vk_world.ctx->cmd_draw_indexed_indirect_count != NULL;
-        if (vk_world.mdi.frame_use_gpu_cull && vk_world.mdi.frames[slot].pvs_mapped) {
-            memset(vk_world.mdi.frames[slot].pvs_mapped, 0, vk_world.mdi.frames[slot].pvs_bytes);
+        if (vk_world.mdi.frame_use_gpu_cull && vk_world.mdi.pvs_cpu) {
+            memset(vk_world.mdi.pvs_cpu, 0, vk_world.mdi.frames[slot].pvs_bytes);
         }
     }
 
@@ -6865,6 +6993,15 @@ static bool VK_World_BuildVisibleLists(const refdef_t *fd)
     const int clip_mode = (!vk_gl_cull_nodes || vk_gl_cull_nodes->integer)
         ? VK_WORLD_NODE_CLIPPED : VK_WORLD_NODE_UNCLIPPED;
     VK_World_WalkNode_r(vk_world.bsp->nodes, clip_mode, fd);
+
+    if (vk_world.mdi.use_this_frame && vk_world.mdi.frame_use_gpu_cull &&
+        vk_world.mdi.frame_face_count > 0 && vk_world.mdi.pvs_cpu) {
+        const uint32_t slot = vk_world.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT;
+        if (vk_world.mdi.frames[slot].pvs_mapped) {
+            memcpy(vk_world.mdi.frames[slot].pvs_mapped, vk_world.mdi.pvs_cpu,
+                   vk_world.mdi.frames[slot].pvs_bytes);
+        }
+    }
 
     uint32_t *dst = frame->index_mapped;
     const uint32_t cap = frame->index_capacity;
@@ -6938,6 +7075,9 @@ static bool VK_World_BuildVisibleLists(const refdef_t *fd)
             break;
         }
         const vk_world_material_t *mat = &vk_world.materials[info->material_id];
+        if (mat->vertex_flags & VK_WORLD_VERTEX_WARP) {
+            vk_world.frame_has_trans_warp = true;
+        }
         const uint32_t start = idx_out;
         const uint32_t fv = info->first_vertex;
         for (uint32_t j = 1; j + 1 < info->num_verts; ++j) {
@@ -7070,12 +7210,31 @@ void VK_World_RecordCullCompute(VkCommandBuffer cmd)
         return;
     }
     const uint32_t slot = vk_world.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT;
+    vkCmdFillBuffer(cmd, vk_world.mdi.frames[slot].count_buffer, 0, 16u, 0u);
+    VkBufferMemoryBarrier fill_barrier = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = vk_world.mdi.frames[slot].count_buffer,
+        .offset = 0,
+        .size = 16u,
+    };
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0, 0, NULL, 1, &fill_barrier, 0, NULL);
+
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_world.mdi.cull_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                             vk_world.mdi.cull_pipe_layout, 0, 1,
                             &vk_world.mdi.frames[slot].cull_desc_set, 0, NULL);
     vkCmdDispatch(cmd, (vk_world.mdi.num_surfs + 63u) / 64u, 1u, 1u);
 
+    VkBuffer active_cmd_buf = vk_world.mdi.frames[slot].gpu_cmd_buffer
+        ? vk_world.mdi.frames[slot].gpu_cmd_buffer
+        : vk_world.mdi.frames[slot].cmd_buffer;
     VkBufferMemoryBarrier barriers[2] = {
         {
             .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
@@ -7083,7 +7242,7 @@ void VK_World_RecordCullCompute(VkCommandBuffer cmd)
             .dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .buffer = vk_world.mdi.frames[slot].cmd_buffer,
+            .buffer = active_cmd_buf,
             .offset = 0,
             .size = vk_world.mdi.frames[slot].cmd_bytes,
         },
@@ -7308,9 +7467,21 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent)
         const uint32_t slot = vk_world.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT;
         VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
         const int shadow_spec = VK_Shadow_ActiveFilterSpec();
+        const bool mdi_fast_lit_enabled =
+            (!vk_world_fast_lit || vk_world_fast_lit->integer) &&
+            !VK_Shadow_HasActiveReceiverLighting() &&
+            !VK_Shadow_HasActiveSunLighting();
+        const bool mdi_fast_lit_no_fog = mdi_fast_lit_enabled &&
+            (!vk_world_fast_lit_no_fog || vk_world_fast_lit_no_fog->integer) &&
+            !VK_Shadow_HasActiveSurfaceFog() &&
+            vk_world.mdi.pipeline_fast_lit_no_fog != VK_NULL_HANDLE;
         VkPipeline mdi_pipe =
-            (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
-             vk_world.mdi.pipeline_spec[shadow_spec])
+            mdi_fast_lit_no_fog
+            ? vk_world.mdi.pipeline_fast_lit_no_fog
+            : (mdi_fast_lit_enabled && vk_world.mdi.pipeline_fast_lit)
+            ? vk_world.mdi.pipeline_fast_lit
+            : (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
+               vk_world.mdi.pipeline_spec[shadow_spec])
             ? vk_world.mdi.pipeline_spec[shadow_spec]
             : vk_world.mdi.pipeline;
         VkPipeline target_mdi = VK_SelectScenePipeline(vk_world.ctx, mdi_pipe);
@@ -7330,9 +7501,13 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent)
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                     vk_world.mdi.graphics_pipe_layout,
                                     0, 3, mdi_sets, 0, NULL);
+            VkBuffer indirect_buf = (vk_world.mdi.frame_use_gpu_cull &&
+                                     vk_world.mdi.frames[slot].gpu_cmd_buffer)
+                ? vk_world.mdi.frames[slot].gpu_cmd_buffer
+                : vk_world.mdi.frames[slot].cmd_buffer;
             if (vk_world.mdi.frame_use_indirect_count) {
                 vk_world.ctx->cmd_draw_indexed_indirect_count(
-                    cmd, vk_world.mdi.frames[slot].cmd_buffer, 0,
+                    cmd, indirect_buf, 0,
                     vk_world.mdi.frames[slot].count_buffer, 0,
                     vk_world.mdi.num_surfs,
                     sizeof(VkDrawIndexedIndirectCommand));
@@ -7340,7 +7515,7 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent)
                 const uint32_t draw_cnt = vk_world.mdi.frame_use_gpu_cull
                     ? vk_world.mdi.num_surfs : vk_world.mdi.frame_cpu_cmd_count;
                 if (draw_cnt > 0) {
-                    vkCmdDrawIndexedIndirect(cmd, vk_world.mdi.frames[slot].cmd_buffer,
+                    vkCmdDrawIndexedIndirect(cmd, indirect_buf,
                                              0, draw_cnt,
                                              sizeof(VkDrawIndexedIndirectCommand));
                 }
@@ -7412,7 +7587,7 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent)
             (run->vertex_flags & VK_WORLD_VERTEX_LIGHTMAPPED) != 0;
         const bool glowmapped =
             (run->vertex_flags & VK_WORLD_VERTEX_GLOWMAP) != 0;
-        const uint8_t compatible_flags = glowmapped
+        const uint32_t compatible_flags = glowmapped
             ? fast_lit_glowmap_vertex_flags : fast_lit_vertex_flags;
         const bool material_eligible = lightmapped &&
             (run->vertex_flags & ~compatible_flags) == 0;
@@ -7657,7 +7832,7 @@ void VK_World_RecordAlpha(VkCommandBuffer cmd, const VkExtent2D *extent,
 
 bool VK_World_UsesRefraction(void)
 {
-    if (!vk_world.frame_active || !vk_world.has_trans_warp ||
+    if (!vk_world.frame_active || !vk_world.frame_has_trans_warp ||
         (vk_shaders && vk_shaders->integer == 0) || !vk_warp_refraction ||
         vk_warp_refraction->value <= 0.0f || !vk_world.ctx ||
         !vk_world.ctx->frame_count) {
@@ -7891,6 +8066,10 @@ void VK_World_LightPointEx(const vec3_t origin, vec3_t light,
                 }
             }
         }
+        vk_world.last_ground_drawframe = vk_world.drawframe;
+        VectorCopy(origin, vk_world.last_ground_origin);
+        vk_world.last_ground_point = point;
+        vk_world.last_ground_valid = true;
         if (point.surf && VK_World_SampleFaceLightmap(point.surf, point.s, point.t, light)) {
             if (include_dynamic_lights) {
                 VK_World_AdjustEntityLightColor(light);
@@ -7932,6 +8111,15 @@ bool VK_World_GroundPoint(const vec3_t origin, lightpoint_t *out_point)
     const bsp_t *bsp = vk_world.bsp;
     if (!origin || !bsp || !bsp->nodes) {
         return false;
+    }
+
+    // Reuse the identical downward trace computed moments earlier by
+    // VK_World_LightPointEx for the same entity in the current frame.
+    if (vk_world.last_ground_valid &&
+        vk_world.last_ground_drawframe == vk_world.drawframe &&
+        VectorCompare(origin, vk_world.last_ground_origin)) {
+        *out_point = vk_world.last_ground_point;
+        return out_point->surf != NULL;
     }
 
     vec3_t end = { origin[0], origin[1], origin[2] - 8192.0f };

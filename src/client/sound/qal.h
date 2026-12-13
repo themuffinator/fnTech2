@@ -80,6 +80,14 @@ QALAPI LPALGENAUXILIARYEFFECTSLOTS qalGenAuxiliaryEffectSlots;
 QALAPI LPALDELETEAUXILIARYEFFECTSLOTS qalDeleteAuxiliaryEffectSlots;
 QALAPI LPALAUXILIARYEFFECTSLOTI qalAuxiliaryEffectSloti;
 
+// AL_SOFT_deferred_updates (optional)
+#ifndef AL_SOFT_deferred_updates
+typedef void (AL_APIENTRY *LPALDEFERUPDATESSOFT)(void);
+typedef void (AL_APIENTRY *LPALPROCESSUPDATESSOFT)(void);
+#endif
+QALAPI LPALDEFERUPDATESSOFT qalDeferUpdatesSOFT;
+QALAPI LPALPROCESSUPDATESSOFT qalProcessUpdatesSOFT;
+
 int QAL_Init(void);
 void QAL_Shutdown(void);
 int QAL_GetSampleRate(void);

@@ -53,8 +53,46 @@ int         s_paintedtime;  // sample PAIRS
 // because we don't want to free anything until we are
 // sure we won't need it.
 #define     MAX_SFX     (MAX_SOUNDS*2)
+#define     SFX_HASH_SIZE 512
 static sfx_t        known_sfx[MAX_SFX];
 static int          num_sfx;
+static int16_t      sfx_hash_head[SFX_HASH_SIZE];
+static int16_t      sfx_hash_next[MAX_SFX];
+static bool         sfx_hash_inited;
+
+static void S_SfxHashReset(void)
+{
+    for (int i = 0; i < SFX_HASH_SIZE; i++)
+        sfx_hash_head[i] = -1;
+    for (int i = 0; i < MAX_SFX; i++)
+        sfx_hash_next[i] = -1;
+    sfx_hash_inited = true;
+}
+
+static void S_SfxHashInsert(int idx, const char *name)
+{
+    if (!sfx_hash_inited)
+        S_SfxHashReset();
+    unsigned b = FS_HashPath(name, SFX_HASH_SIZE);
+    sfx_hash_next[idx] = sfx_hash_head[b];
+    sfx_hash_head[b] = (int16_t)idx;
+}
+
+static void S_SfxHashRemove(int idx, const char *name)
+{
+    if (!sfx_hash_inited || !name[0])
+        return;
+    unsigned b = FS_HashPath(name, SFX_HASH_SIZE);
+    int16_t *pp = &sfx_hash_head[b];
+    while (*pp != -1) {
+        if (*pp == (int16_t)idx) {
+            *pp = sfx_hash_next[idx];
+            sfx_hash_next[idx] = -1;
+            return;
+        }
+        pp = &sfx_hash_next[*pp];
+    }
+}
 
 #define     MAX_PLAYSOUNDS  128
 playsound_t s_playsounds[MAX_PLAYSOUNDS];
@@ -231,6 +269,7 @@ fail:
 
 static void S_FreeSound(sfx_t *sfx)
 {
+    S_SfxHashRemove((int)(sfx - known_sfx), sfx->name);
     if (s_started && s_api->delete_sfx)
         s_api->delete_sfx(sfx);
     Z_Free(sfx->cache);
@@ -251,6 +290,7 @@ void S_FreeAllSounds(void)
     }
 
     num_sfx = 0;
+    S_SfxHashReset();
 }
 
 void S_Shutdown(void)
@@ -348,11 +388,15 @@ S_FindName
 */
 static sfx_t *S_FindName(const char *name, size_t namelen)
 {
-    int     i;
     sfx_t   *sfx;
 
-    // see if already loaded
-    for (i = 0, sfx = known_sfx; i < num_sfx; i++, sfx++) {
+    if (!sfx_hash_inited)
+        S_SfxHashReset();
+
+    // O(1) hash lookup instead of O(N) linear scan over MAX_SFX
+    unsigned b = FS_HashPath(name, SFX_HASH_SIZE);
+    for (int16_t idx = sfx_hash_head[b]; idx != -1; idx = sfx_hash_next[idx]) {
+        sfx = &known_sfx[idx];
         if (!FS_pathcmp(sfx->name, name)) {
             sfx->registration_sequence = s_registration_sequence;
             return sfx;
@@ -364,6 +408,7 @@ static sfx_t *S_FindName(const char *name, size_t namelen)
     if (sfx) {
         memcpy(sfx->name, name, namelen + 1);
         sfx->registration_sequence = s_registration_sequence;
+        S_SfxHashInsert((int)(sfx - known_sfx), sfx->name);
     }
     return sfx;
 }

@@ -473,16 +473,16 @@ static void Q1_PF_findradius(void)
     q1_edict_t *chain = Q1_EDICT_NUM(0);
     const float *org = Q1_G_VECTOR(Q1_OFS_PARM0);
     float rad = Q1_G_FLOAT(Q1_OFS_PARM1);
+    float rad_sq = rad * rad;
 
     for (int i = 1; i < q1_sv.num_edicts; i++) {
         q1_edict_t *ent = Q1_EDICT_NUM(i);
         if (ent->free) continue;
         if (ent->v.solid == Q1_SOLID_NOT) continue;
-        vec3_t eorg;
-        for (int j = 0; j < 3; j++) {
-            eorg[j] = org[j] - (ent->v.origin[j] + (ent->v.mins[j] + ent->v.maxs[j]) * 0.5f);
-        }
-        if (VectorLength(eorg) > rad) continue;
+        float dx = org[0] - (ent->v.origin[0] + (ent->v.mins[0] + ent->v.maxs[0]) * 0.5f);
+        float dy = org[1] - (ent->v.origin[1] + (ent->v.mins[1] + ent->v.maxs[1]) * 0.5f);
+        float dz = org[2] - (ent->v.origin[2] + (ent->v.mins[2] + ent->v.maxs[2]) * 0.5f);
+        if (dx * dx + dy * dy + dz * dz > rad_sq) continue;
         ent->v.chain = Q1_EDICT_TO_PROG(chain);
         chain = ent;
     }
@@ -934,9 +934,8 @@ static void Q1_PF_changepitch(void)
     q1_edict_t *ent = Q1_G_EDICT(Q1_OFS_PARM0);
     float ideal = ent->v.idealpitch;
     float speed = 0.0f;
-    q1_ddef32_t *f_ps = Q1_ED_FindField("pitch_speed");
-    if (f_ps) {
-        q1_eval_t *v = Q1_GetEdictFieldValue(ent, (int)f_ps->ofs);
+    if (q1_pr.ofs_pitch_speed >= 0) {
+        q1_eval_t *v = Q1_GetEdictFieldValue(ent, q1_pr.ofs_pitch_speed);
         if (v) speed = v->_float;
     }
     if (speed <= 0.0f) speed = ent->v.yaw_speed > 0.0f ? ent->v.yaw_speed : 10.0f;

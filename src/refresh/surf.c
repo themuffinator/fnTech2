@@ -64,6 +64,8 @@ typedef struct {
 typedef struct {
     GLuint            program_ldr;
     GLuint            program_hdr;
+    GLint             loc_tile_base_ldr;
+    GLint             loc_tile_base_hdr;
     bool              programs_attempted;
 
     GLuint            face_ssbo;
@@ -119,9 +121,10 @@ static GLuint GL_GpuLm_CompileProgram(bool is_hdr)
         "layout(std430, binding = 7) readonly buffer StyleParams {\n"
         "  float weights[256]; int shift_val; int cap_val; float sat_scale; uint num_tiles;\n"
         "};\n"
+        "uniform int u_tile_base;\n"
         "layout(rgba8, binding = 0) writeonly uniform image2D u_atlas;\n"
         "void main() {\n"
-        "  uint tid = gl_WorkGroupID.x;\n"
+        "  uint tid = uint(u_tile_base) + gl_WorkGroupID.x;\n"
         "  if (tid >= num_tiles) return;\n"
         "  uvec2 tile = tiles[tid];\n"
         "  LmFace f = faces[tile.x];\n"
@@ -177,13 +180,14 @@ static GLuint GL_GpuLm_CompileProgram(bool is_hdr)
         "layout(std430, binding = 7) readonly buffer StyleParams {\n"
         "  float weights[256]; int shift_val; int cap_val; float sat_scale; uint num_tiles;\n"
         "};\n"
+        "uniform int u_tile_base;\n"
         "layout(rgba16f, binding = 0) writeonly uniform image2D u_atlas;\n"
         "vec3 decode_rgb9e5(uint p) {\n"
         "  float sc = exp2(float(int((p >> 27u) & 0x1Fu) - 24));\n"
         "  return vec3(float(p & 0x1FFu), float((p >> 9u) & 0x1FFu), float((p >> 18u) & 0x1FFu)) * sc;\n"
         "}\n"
         "void main() {\n"
-        "  uint tid = gl_WorkGroupID.x;\n"
+        "  uint tid = uint(u_tile_base) + gl_WorkGroupID.x;\n"
         "  if (tid >= num_tiles) return;\n"
         "  uvec2 tile = tiles[tid];\n"
         "  LmFace f = faces[tile.x];\n"
@@ -490,44 +494,101 @@ static void GL_WorldMdi_EnsurePrograms(void)
 
     static const char *const hiz_build_src =
         "#version 430 core\n"
-        "layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;\n"
+        "layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;\n"
         "uniform sampler2D u_src_depth;\n"
-        "layout(r32f, binding = 0) writeonly uniform image2D u_dst_hiz;\n"
+        "layout(r32f, binding = 0) writeonly uniform image2D u_mip0;\n"
+        "layout(r32f, binding = 1) writeonly uniform image2D u_mip1;\n"
+        "layout(r32f, binding = 2) writeonly uniform image2D u_mip2;\n"
+        "layout(r32f, binding = 3) writeonly uniform image2D u_mip3;\n"
+        "layout(r32f, binding = 4) writeonly uniform image2D u_mip4;\n"
+        "shared float s_z[16][16];\n"
         "void main() {\n"
-        "  ivec2 dst_size = imageSize(u_dst_hiz);\n"
+        "  ivec2 dst_size = imageSize(u_mip0);\n"
         "  ivec2 gid = ivec2(gl_GlobalInvocationID.xy);\n"
-        "  if (gid.x >= dst_size.x || gid.y >= dst_size.y) return;\n"
-        "  ivec2 src_size = textureSize(u_src_depth, 0);\n"
-        "  vec2 scale = vec2(src_size) / vec2(dst_size);\n"
-        "  ivec2 s0 = clamp(ivec2(floor(vec2(gid) * scale)), ivec2(0), src_size - ivec2(1));\n"
-        "  ivec2 s1 = clamp(ivec2(ceil(vec2(gid + ivec2(1)) * scale)) - ivec2(1), s0, src_size - ivec2(1));\n"
+        "  uint lx = gl_LocalInvocationID.x;\n"
+        "  uint ly = gl_LocalInvocationID.y;\n"
         "  float max_z = 0.0;\n"
-        "  for (int y = s0.y; y <= s1.y; ++y) {\n"
-        "    for (int x = s0.x; x <= s1.x; ++x) {\n"
-        "      max_z = max(max_z, texelFetch(u_src_depth, ivec2(x, y), 0).r);\n"
+        "  if (gid.x < dst_size.x && gid.y < dst_size.y) {\n"
+        "    ivec2 src_size = textureSize(u_src_depth, 0);\n"
+        "    vec2 scale = vec2(src_size) / vec2(dst_size);\n"
+        "    ivec2 s0 = clamp(ivec2(floor(vec2(gid) * scale)), ivec2(0), src_size - ivec2(1));\n"
+        "    ivec2 s1 = clamp(ivec2(ceil(vec2(gid + ivec2(1)) * scale)) - ivec2(1), s0, src_size - ivec2(1));\n"
+        "    for (int y = s0.y; y <= s1.y; ++y) {\n"
+        "      for (int x = s0.x; x <= s1.x; ++x) {\n"
+        "        max_z = max(max_z, texelFetch(u_src_depth, ivec2(x, y), 0).r);\n"
+        "      }\n"
         "    }\n"
+        "    imageStore(u_mip0, gid, vec4(max_z, 0.0, 0.0, 1.0));\n"
         "  }\n"
-        "  imageStore(u_dst_hiz, gid, vec4(max_z, 0.0, 0.0, 1.0));\n"
+        "  s_z[ly][lx] = max_z;\n"
+        "  barrier();\n"
+        "  if ((lx & 1u) == 0u && (ly & 1u) == 0u) {\n"
+        "    float z = max(max(s_z[ly][lx], s_z[ly][lx + 1u]),\n"
+        "                  max(s_z[ly + 1u][lx], s_z[ly + 1u][lx + 1u]));\n"
+        "    s_z[ly][lx] = z;\n"
+        "    imageStore(u_mip1, gid >> 1, vec4(z, 0.0, 0.0, 1.0));\n"
+        "  }\n"
+        "  barrier();\n"
+        "  if ((lx & 3u) == 0u && (ly & 3u) == 0u) {\n"
+        "    float z = max(max(s_z[ly][lx], s_z[ly][lx + 2u]),\n"
+        "                  max(s_z[ly + 2u][lx], s_z[ly + 2u][lx + 2u]));\n"
+        "    s_z[ly][lx] = z;\n"
+        "    imageStore(u_mip2, gid >> 2, vec4(z, 0.0, 0.0, 1.0));\n"
+        "  }\n"
+        "  barrier();\n"
+        "  if ((lx & 7u) == 0u && (ly & 7u) == 0u) {\n"
+        "    float z = max(max(s_z[ly][lx], s_z[ly][lx + 4u]),\n"
+        "                  max(s_z[ly + 4u][lx], s_z[ly + 4u][lx + 4u]));\n"
+        "    s_z[ly][lx] = z;\n"
+        "    imageStore(u_mip3, gid >> 3, vec4(z, 0.0, 0.0, 1.0));\n"
+        "  }\n"
+        "  barrier();\n"
+        "  if (lx == 0u && ly == 0u) {\n"
+        "    float z = max(max(s_z[0][0], s_z[0][8]),\n"
+        "                  max(s_z[8][0], s_z[8][8]));\n"
+        "    imageStore(u_mip4, ivec2(gl_WorkGroupID.xy), vec4(z, 0.0, 0.0, 1.0));\n"
+        "  }\n"
         "}\n";
 
     static const char *const hiz_mip_src =
         "#version 430 core\n"
-        "layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;\n"
-        "layout(r32f, binding = 0) readonly uniform image2D u_src_mip;\n"
-        "layout(r32f, binding = 1) writeonly uniform image2D u_dst_mip;\n"
+        "layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;\n"
+        "layout(r32f, binding = 0) readonly uniform image2D u_mip4;\n"
+        "layout(r32f, binding = 1) writeonly uniform image2D u_mip5;\n"
+        "layout(r32f, binding = 2) writeonly uniform image2D u_mip6;\n"
+        "layout(r32f, binding = 3) writeonly uniform image2D u_mip7;\n"
+        "layout(r32f, binding = 4) writeonly uniform image2D u_mip8;\n"
+        "shared float s_z[8][16];\n"
         "void main() {\n"
-        "  ivec2 dst_size = imageSize(u_dst_mip);\n"
-        "  ivec2 gid = ivec2(gl_GlobalInvocationID.xy);\n"
-        "  if (gid.x >= dst_size.x || gid.y >= dst_size.y) return;\n"
-        "  ivec2 src_size = imageSize(u_src_mip);\n"
-        "  ivec2 p = gid * 2;\n"
-        "  ivec2 p0 = clamp(p, ivec2(0), src_size - ivec2(1));\n"
-        "  ivec2 p1 = clamp(p + ivec2(1, 0), ivec2(0), src_size - ivec2(1));\n"
-        "  ivec2 p2 = clamp(p + ivec2(0, 1), ivec2(0), src_size - ivec2(1));\n"
-        "  ivec2 p3 = clamp(p + ivec2(1, 1), ivec2(0), src_size - ivec2(1));\n"
-        "  float z = max(max(imageLoad(u_src_mip, p0).r, imageLoad(u_src_mip, p1).r),\n"
-        "                max(imageLoad(u_src_mip, p2).r, imageLoad(u_src_mip, p3).r));\n"
-        "  imageStore(u_dst_mip, gid, vec4(z, 0.0, 0.0, 1.0));\n"
+        "  uint lx = gl_LocalInvocationID.x;\n"
+        "  uint ly = gl_LocalInvocationID.y;\n"
+        "  s_z[ly][lx] = imageLoad(u_mip4, ivec2(lx, ly)).r;\n"
+        "  barrier();\n"
+        "  if ((lx & 1u) == 0u && (ly & 1u) == 0u) {\n"
+        "    float z = max(max(s_z[ly][lx], s_z[ly][lx + 1u]),\n"
+        "                  max(s_z[ly + 1u][lx], s_z[ly + 1u][lx + 1u]));\n"
+        "    s_z[ly][lx] = z;\n"
+        "    imageStore(u_mip5, ivec2(lx >> 1u, ly >> 1u), vec4(z, 0.0, 0.0, 1.0));\n"
+        "  }\n"
+        "  barrier();\n"
+        "  if ((lx & 3u) == 0u && (ly & 3u) == 0u) {\n"
+        "    float z = max(max(s_z[ly][lx], s_z[ly][lx + 2u]),\n"
+        "                  max(s_z[ly + 2u][lx], s_z[ly + 2u][lx + 2u]));\n"
+        "    s_z[ly][lx] = z;\n"
+        "    imageStore(u_mip6, ivec2(lx >> 2u, ly >> 2u), vec4(z, 0.0, 0.0, 1.0));\n"
+        "  }\n"
+        "  barrier();\n"
+        "  if ((lx & 7u) == 0u && ly == 0u) {\n"
+        "    float z = max(max(s_z[0][lx], s_z[0][lx + 4u]),\n"
+        "                  max(s_z[4][lx], s_z[4][lx + 4u]));\n"
+        "    s_z[0][lx] = z;\n"
+        "    imageStore(u_mip7, ivec2(lx >> 3u, 0), vec4(z, 0.0, 0.0, 1.0));\n"
+        "  }\n"
+        "  barrier();\n"
+        "  if (lx == 0u && ly == 0u) {\n"
+        "    float z = max(s_z[0][0], s_z[0][8]);\n"
+        "    imageStore(u_mip8, ivec2(0, 0), vec4(z, 0.0, 0.0, 1.0));\n"
+        "  }\n"
         "}\n";
 
     gl_static.mdi_cull_program = GL_CompileComputeSource(cull_src, "MDI cull");
@@ -550,19 +611,57 @@ static void GL_WorldMdi_EnsurePrograms(void)
     GL_RestoreShaderProgram();
 }
 
+typedef struct {
+    GLuint64 *keys;
+    uint32_t  mask;
+} mdi_handle_set_t;
+
 static GLuint64 GL_WorldMdi_MakeResident(GLuint texnum,
                                          GLuint64 **handles_arr,
                                          uint32_t *num_handles,
-                                         uint32_t *cap_handles)
+                                         uint32_t *cap_handles,
+                                         mdi_handle_set_t *hset)
 {
     if (!texnum)
         return 0;
     GLuint64 h = qglGetTextureHandleARB(texnum);
     if (!h)
         return 0;
-    for (uint32_t i = 0; i < *num_handles; i++) {
-        if ((*handles_arr)[i] == h)
-            return h;
+    if (hset && hset->keys) {
+        uint64_t hv = (h ^ (h >> 33)) * UINT64_C(0xff51afd7ed558ccd);
+        uint32_t slot = (uint32_t)(hv ^ (hv >> 33)) & hset->mask;
+        while (hset->keys[slot] != 0) {
+            if (hset->keys[slot] == h)
+                return h;
+            slot = (slot + 1u) & hset->mask;
+        }
+        if ((*num_handles + 1u) * 2u >= (hset->mask + 1u)) {
+            uint32_t new_size = (hset->mask + 1u) * 2u;
+            uint32_t new_mask = new_size - 1u;
+            GLuint64 *nk = R_Mallocz((size_t)new_size * sizeof(GLuint64));
+            for (uint32_t k = 0; k <= hset->mask; k++) {
+                GLuint64 eh = hset->keys[k];
+                if (!eh)
+                    continue;
+                uint64_t ehv = (eh ^ (eh >> 33)) * UINT64_C(0xff51afd7ed558ccd);
+                uint32_t ns = (uint32_t)(ehv ^ (ehv >> 33)) & new_mask;
+                while (nk[ns] != 0)
+                    ns = (ns + 1u) & new_mask;
+                nk[ns] = eh;
+            }
+            Z_Free(hset->keys);
+            hset->keys = nk;
+            hset->mask = new_mask;
+            slot = (uint32_t)(hv ^ (hv >> 33)) & hset->mask;
+            while (hset->keys[slot] != 0)
+                slot = (slot + 1u) & hset->mask;
+        }
+        hset->keys[slot] = h;
+    } else {
+        for (uint32_t i = 0; i < *num_handles; i++) {
+            if ((*handles_arr)[i] == h)
+                return h;
+        }
     }
     if (*num_handles >= *cap_handles) {
         uint32_t new_cap = (*cap_handles) ? (*cap_handles * 2u) : 256u;
@@ -730,6 +829,16 @@ static void GL_WorldMdi_Build(void)
     glWorldMdiMat_t *mats = R_Mallocz((size_t)mat_cap * sizeof(*mats));
     mdi_mat_key_t *mat_keys = R_Mallocz((size_t)mat_cap * sizeof(*mat_keys));
 
+    uint32_t mat_ht_size = 512u;
+    uint32_t mat_ht_mask = mat_ht_size - 1u;
+    uint32_t *mat_ht = R_Malloc((size_t)mat_ht_size * sizeof(uint32_t));
+    memset(mat_ht, 0xff, (size_t)mat_ht_size * sizeof(uint32_t));
+
+    mdi_handle_set_t res_hset = {
+        .keys = R_Mallocz(512u * sizeof(GLuint64)),
+        .mask = 511u,
+    };
+
     GLuint64 *res_handles = NULL;
     uint32_t res_count = 0;
     uint32_t res_cap = 0;
@@ -765,19 +874,24 @@ static void GL_WorldMdi_Build(void)
             mflags |= 2u;
 
         mdi_mat_key_t mk = { img->texnum, lm.texnums[lm_idx], img->texnum2, mflags };
+        uint32_t kh = mk.tex * 2654435761u ^ mk.lm_tex * 2246822519u ^
+                      mk.glow_tex * 3266489917u ^ mk.flags * 668265263u;
+        uint32_t slot = kh & mat_ht_mask;
         uint32_t mat_idx = UINT32_MAX;
-        for (uint32_t m = 0; m < mat_count; m++) {
+        while (mat_ht[slot] != UINT32_MAX) {
+            uint32_t m = mat_ht[slot];
             if (mat_keys[m].tex == mk.tex && mat_keys[m].lm_tex == mk.lm_tex &&
                 mat_keys[m].glow_tex == mk.glow_tex && mat_keys[m].flags == mk.flags) {
                 mat_idx = m;
                 break;
             }
+            slot = (slot + 1u) & mat_ht_mask;
         }
         if (mat_idx == UINT32_MAX) {
-            GLuint64 h_tex = GL_WorldMdi_MakeResident(mk.tex, &res_handles, &res_count, &res_cap);
-            GLuint64 h_lm = GL_WorldMdi_MakeResident(mk.lm_tex, &res_handles, &res_count, &res_cap);
+            GLuint64 h_tex = GL_WorldMdi_MakeResident(mk.tex, &res_handles, &res_count, &res_cap, &res_hset);
+            GLuint64 h_lm = GL_WorldMdi_MakeResident(mk.lm_tex, &res_handles, &res_count, &res_cap, &res_hset);
             GLuint64 h_glow = mk.glow_tex
-                ? GL_WorldMdi_MakeResident(mk.glow_tex, &res_handles, &res_count, &res_cap) : 0;
+                ? GL_WorldMdi_MakeResident(mk.glow_tex, &res_handles, &res_count, &res_cap, &res_hset) : 0;
             if (!h_tex || !h_lm) {
                 ok = false;
                 break;
@@ -804,6 +918,25 @@ static void GL_WorldMdi_Build(void)
             mats[mat_idx].glow_handle = h_glow;
             mats[mat_idx].flags = mflags;
             mats[mat_idx].pad = 0;
+
+            if (mat_count * 2u >= mat_ht_size) {
+                mat_ht_size *= 2u;
+                mat_ht_mask = mat_ht_size - 1u;
+                Z_Free(mat_ht);
+                mat_ht = R_Malloc((size_t)mat_ht_size * sizeof(uint32_t));
+                memset(mat_ht, 0xff, (size_t)mat_ht_size * sizeof(uint32_t));
+                for (uint32_t m = 0; m < mat_count; m++) {
+                    const mdi_mat_key_t *k = &mat_keys[m];
+                    uint32_t mh = k->tex * 2654435761u ^ k->lm_tex * 2246822519u ^
+                                  k->glow_tex * 3266489917u ^ k->flags * 668265263u;
+                    uint32_t ms = mh & mat_ht_mask;
+                    while (mat_ht[ms] != UINT32_MAX)
+                        ms = (ms + 1u) & mat_ht_mask;
+                    mat_ht[ms] = m;
+                }
+            } else {
+                mat_ht[slot] = mat_idx;
+            }
         }
 
         vec3_t bmin, bmax;
@@ -856,6 +989,8 @@ static void GL_WorldMdi_Build(void)
 
     Z_Free(bmodel_mask);
     Z_Free(mat_keys);
+    Z_Free(mat_ht);
+    Z_Free(res_hset.keys);
 
     if (!ok || out_idx == 0 || mat_count == 0) {
         Com_WPrintf("OpenGL MDI: build aborted (ok=%d surfs=%u mats=%u)\n",
@@ -1067,8 +1202,7 @@ void GL_WorldMdi_FlushPass(void)
         qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, count_buf);
         if (use_hiz) {
             GL_ForceTexture(TMU_TEXTURE, gl_static.hiz_tex);
-            if (qglBindSampler)
-                qglBindSampler(TMU_TEXTURE, 0);
+            GL_BindSampler(TMU_TEXTURE, 0);
         }
 
         qglUseProgram(gl_static.mdi_cull_program);
@@ -1090,8 +1224,8 @@ void GL_WorldMdi_FlushPass(void)
     glStateBits_t state = GLS_TEXTURE_REPLACE | GLS_LIGHTMAP_ENABLE | glr.fog_bits;
     if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt)
         state |= GLS_BLOOM_GENERATE;
-    if ((gl_mdi_pass.dlight_bits || GL_Shadow_SunActive()) && glr.ppl_bits) {
-        glr.ppl_dlight_bits = gl_mdi_pass.dlight_bits;
+    if ((gl_mdi_pass.dlight_bits || glr.clustered_lights_active || GL_Shadow_SunActive()) && glr.ppl_bits) {
+        glr.ppl_dlight_bits = glr.clustered_lights_active ? UINT64_MAX : gl_mdi_pass.dlight_bits;
         glr.ppl_dlight_receiver_key = 0;
         state |= glr.ppl_bits;
     }
@@ -1165,30 +1299,31 @@ void GL_WorldMdi_BuildHiZ(void)
     qglBindFramebuffer(GL_FRAMEBUFFER, 0);
     qglMemoryBarrier(GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_DEPTH);
-    if (qglBindSampler)
-        qglBindSampler(TMU_TEXTURE, 0);
-    qglBindImageTexture(0, gl_static.hiz_tex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
+    GL_BindSampler(TMU_TEXTURE, 0);
+
+    /* Pass 1: downsample scene depth to mip 0 (256x128) and reduce mips 1..4 in LDS */
+    for (int mip = 0; mip <= 4; mip++) {
+        qglBindImageTexture((GLuint)mip, gl_static.hiz_tex, mip, GL_FALSE, 0,
+                            GL_WRITE_ONLY, GL_R32F);
+    }
     qglUseProgram(gl_static.hiz_build_program);
-    qglDispatchCompute((GL_HIZ_WIDTH + 7) / 8, (GL_HIZ_HEIGHT + 7) / 8, 1);
+    qglDispatchCompute((GL_HIZ_WIDTH + 15) / 16, (GL_HIZ_HEIGHT + 15) / 16, 1);
     qglMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
 
-    /* Build conservative MAX depth mip chain (mip 1 .. GL_HIZ_MIPS - 1) */
-    qglUseProgram(gl_static.hiz_mip_program);
-    int w = GL_HIZ_WIDTH >> 1;
-    int h = GL_HIZ_HEIGHT >> 1;
-    for (int mip = 1; mip < GL_HIZ_MIPS; mip++) {
-        qglBindImageTexture(0, gl_static.hiz_tex, mip - 1, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
-        qglBindImageTexture(1, gl_static.hiz_tex, mip, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
-        qglDispatchCompute((w + 7) / 8, (h + 7) / 8, 1);
-        qglMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-        w = max(w >> 1, 1);
-        h = max(h >> 1, 1);
+    /* Pass 2: single 16x8 workgroup reduces mip 4 -> mips 5..8 in LDS */
+    qglBindImageTexture(0, gl_static.hiz_tex, 4, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
+    for (int mip = 5; mip < GL_HIZ_MIPS; mip++) {
+        qglBindImageTexture((GLuint)(mip - 4), gl_static.hiz_tex, mip, GL_FALSE, 0,
+                            GL_WRITE_ONLY, GL_R32F);
     }
+    qglUseProgram(gl_static.hiz_mip_program);
+    qglDispatchCompute(1, 1, 1);
     qglMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
 
     GL_ForceTexture(TMU_TEXTURE, 0);
-    qglBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
-    qglBindImageTexture(1, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
+    for (GLuint u = 0; u < 5; u++) {
+        qglBindImageTexture(u, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
+    }
     qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE);
 
     memcpy(gl_static.hiz_prev_view_proj, gls.u_block.m_view_proj, sizeof(gl_static.hiz_prev_view_proj));
@@ -1197,20 +1332,27 @@ void GL_WorldMdi_BuildHiZ(void)
     GL_RestoreShaderProgram();
 }
 
+GLuint GL_CurrentInstanceSsbo(void)
+{
+    return gl_static.instance_ssbo[glr.drawframe % GL_RING_FRAMES];
+}
+
 bool GL_EnsureInstanceSsbo(size_t required_bytes)
 {
     if (!(gl_config.caps & QGL_CAP_SHADER_STORAGE) || !qglGenBuffers || required_bytes == 0)
         return false;
-    if (!gl_static.instance_ssbo)
-        qglGenBuffers(1, &gl_static.instance_ssbo);
-    if (!gl_static.instance_ssbo)
+    const unsigned ring = glr.drawframe % GL_RING_FRAMES;
+    if (!gl_static.instance_ssbo[0])
+        qglGenBuffers(GL_RING_FRAMES, gl_static.instance_ssbo);
+    GLuint buf = gl_static.instance_ssbo[ring];
+    if (!buf)
         return false;
-    if (required_bytes > gl_static.instance_ssbo_size) {
+    if (required_bytes > gl_static.instance_ssbo_size[ring]) {
         size_t alloc_bytes = (required_bytes + 65535u) & ~((size_t)65535u);
-        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.instance_ssbo);
+        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, buf);
         qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)alloc_bytes, NULL, GL_STREAM_DRAW);
         qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-        gl_static.instance_ssbo_size = alloc_bytes;
+        gl_static.instance_ssbo_size[ring] = alloc_bytes;
     }
     return true;
 }
@@ -1234,10 +1376,10 @@ void GL_ShutdownGpuDriven(void)
         qglDeleteTextures(1, &gl_static.hiz_tex);
         gl_static.hiz_tex = 0;
     }
-    if (gl_static.instance_ssbo) {
-        qglDeleteBuffers(1, &gl_static.instance_ssbo);
-        gl_static.instance_ssbo = 0;
-        gl_static.instance_ssbo_size = 0;
+    if (gl_static.instance_ssbo[0]) {
+        qglDeleteBuffers(GL_RING_FRAMES, gl_static.instance_ssbo);
+        memset(gl_static.instance_ssbo, 0, sizeof(gl_static.instance_ssbo));
+        memset(gl_static.instance_ssbo_size, 0, sizeof(gl_static.instance_ssbo_size));
     }
     gl_static.mdi_programs_attempted = false;
     gl_static.hiz_valid = false;
@@ -1270,6 +1412,10 @@ static bool GL_GpuLm_BuildMapData(void)
         gl_gpu_lm.programs_attempted = true;
         gl_gpu_lm.program_ldr = GL_GpuLm_CompileProgram(false);
         gl_gpu_lm.program_hdr = GL_GpuLm_CompileProgram(true);
+        gl_gpu_lm.loc_tile_base_ldr = gl_gpu_lm.program_ldr
+            ? qglGetUniformLocation(gl_gpu_lm.program_ldr, "u_tile_base") : -1;
+        gl_gpu_lm.loc_tile_base_hdr = gl_gpu_lm.program_hdr
+            ? qglGetUniformLocation(gl_gpu_lm.program_hdr, "u_tile_base") : -1;
     }
 
     GLuint prog = lm.is_hdr ? gl_gpu_lm.program_hdr : gl_gpu_lm.program_ldr;
@@ -1534,9 +1680,26 @@ static void GL_GpuLm_DispatchUpdates(void)
     params.shift = gl_static.lightmap_shift;
     params.cap = gl_static.map_overbright_cap;
     params.scale = lm.scale;
+    params.num_tiles = total_tiles;
 
     GLuint prog = gl_gpu_lm.is_hdr ? gl_gpu_lm.program_hdr : gl_gpu_lm.program_ldr;
+    GLint loc_base = gl_gpu_lm.is_hdr ? gl_gpu_lm.loc_tile_base_hdr : gl_gpu_lm.loc_tile_base_ldr;
     GLenum img_fmt = gl_gpu_lm.is_hdr ? GL_RGBA16F : GL_RGBA8;
+
+    /* Single tile & params upload for all dirty lightmap pages this frame */
+    size_t total_tile_bytes = (size_t)total_tiles * 2u * sizeof(uint32_t);
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_gpu_lm.tile_ssbo);
+    if (total_tile_bytes > gl_gpu_lm.tile_ssbo_cap) {
+        size_t new_cap = max(total_tile_bytes, (size_t)16384u);
+        qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)new_cap, NULL, GL_DYNAMIC_DRAW);
+        gl_gpu_lm.tile_ssbo_cap = new_cap;
+    } else {
+        qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)gl_gpu_lm.tile_ssbo_cap, NULL, GL_DYNAMIC_DRAW);
+    }
+    qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)total_tile_bytes, tiles);
+
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_gpu_lm.params_ssbo);
+    qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)sizeof(params), &params, GL_DYNAMIC_DRAW);
 
     qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, gl_gpu_lm.face_ssbo);
     qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, gl_gpu_lm.luxel_ssbo);
@@ -1548,21 +1711,8 @@ static void GL_GpuLm_DispatchUpdates(void)
         uint32_t nt = page_tile_counts[p];
         if (!nt)
             continue;
-
-        size_t tile_bytes = (size_t)nt * 2u * sizeof(uint32_t);
-        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_gpu_lm.tile_ssbo);
-        if (tile_bytes > gl_gpu_lm.tile_ssbo_cap) {
-            size_t new_cap = max(tile_bytes, (size_t)16384u);
-            qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)new_cap, NULL, GL_DYNAMIC_DRAW);
-            gl_gpu_lm.tile_ssbo_cap = new_cap;
-        }
-        qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)tile_bytes,
-                         tiles + (size_t)page_offsets[p] * 2u);
-
-        params.num_tiles = nt;
-        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_gpu_lm.params_ssbo);
-        qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)sizeof(params), &params);
-
+        if (loc_base != -1)
+            qglUniform1i(loc_base, (GLint)page_offsets[p]);
         qglBindImageTexture(0, lm.texnums[p], 0, GL_FALSE, 0, GL_WRITE_ONLY, img_fmt);
         qglDispatchCompute(nt, 1, 1);
         c.lightTexels += (int)(nt * 64u);

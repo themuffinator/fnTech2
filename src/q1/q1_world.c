@@ -96,6 +96,17 @@ static const q1_hull_t *Q1_SV_HullForBox(const vec3_t mins, const vec3_t maxs)
     return &q1_box_hull;
 }
 
+static const q1_submodel_t *q1_submodel_cache[Q1_MAX_MODELS];
+static bool                 q1_submodel_is_h2[Q1_MAX_MODELS];
+static const bsp_t         *q1_submodel_cache_world;
+
+static void Q1_SV_ResetSubmodelCache(void)
+{
+    memset((void *)q1_submodel_cache, 0, sizeof(q1_submodel_cache));
+    memset(q1_submodel_is_h2, 0, sizeof(q1_submodel_is_h2));
+    q1_submodel_cache_world = q1_sv.worldmodel;
+}
+
 static const q1_hull_t *Q1_SV_HullForEntity(const q1_edict_t *ent,
                                             const vec3_t mins, const vec3_t maxs,
                                             vec3_t offset, int force_hull)
@@ -106,20 +117,32 @@ static const q1_hull_t *Q1_SV_HullForEntity(const q1_edict_t *ent,
         bool is_h2 = false;
 
         if (m_idx >= 1 && m_idx < Q1_MAX_MODELS) {
-            const char *mname = q1_sv.model_precache[m_idx];
-            if (mname[0] == '*' && q1_sv.worldmodel && q1_sv.worldmodel->q1_data) {
-                int sub = atoi(mname + 1);
-                if (sub >= 0 && sub < q1_sv.worldmodel->q1_data->num_submodels) {
-                    sm = &q1_sv.worldmodel->q1_data->submodels[sub];
+            if (q1_submodel_cache_world != q1_sv.worldmodel) {
+                Q1_SV_ResetSubmodelCache();
+            }
+            sm = q1_submodel_cache[m_idx];
+            if (sm) {
+                is_h2 = q1_submodel_is_h2[m_idx];
+            } else {
+                const char *mname = q1_sv.model_precache[m_idx];
+                if (mname[0] == '*' && q1_sv.worldmodel && q1_sv.worldmodel->q1_data) {
+                    int sub = atoi(mname + 1);
+                    if (sub >= 0 && sub < q1_sv.worldmodel->q1_data->num_submodels) {
+                        sm = &q1_sv.worldmodel->q1_data->submodels[sub];
+                        is_h2 = q1_sv.worldmodel->q1_data->is_hexen2;
+                    }
+                } else if (m_idx == 1 && q1_sv.worldmodel && q1_sv.worldmodel->q1_data) {
+                    sm = &q1_sv.worldmodel->q1_data->submodels[0];
                     is_h2 = q1_sv.worldmodel->q1_data->is_hexen2;
+                } else if (q1_sv.models[m_idx] && q1_sv.models[m_idx]->q1_data &&
+                           q1_sv.models[m_idx]->q1_data->num_submodels > 0) {
+                    sm = &q1_sv.models[m_idx]->q1_data->submodels[0];
+                    is_h2 = q1_sv.models[m_idx]->q1_data->is_hexen2;
                 }
-            } else if (m_idx == 1 && q1_sv.worldmodel && q1_sv.worldmodel->q1_data) {
-                sm = &q1_sv.worldmodel->q1_data->submodels[0];
-                is_h2 = q1_sv.worldmodel->q1_data->is_hexen2;
-            } else if (q1_sv.models[m_idx] && q1_sv.models[m_idx]->q1_data &&
-                       q1_sv.models[m_idx]->q1_data->num_submodels > 0) {
-                sm = &q1_sv.models[m_idx]->q1_data->submodels[0];
-                is_h2 = q1_sv.models[m_idx]->q1_data->is_hexen2;
+                if (sm) {
+                    q1_submodel_cache[m_idx] = sm;
+                    q1_submodel_is_h2[m_idx] = is_h2;
+                }
             }
         }
 
@@ -197,6 +220,7 @@ static q1_areanode_t *Q1_SV_CreateAreaNode(int depth, const vec3_t mins, const v
 void Q1_SV_ClearWorld(void)
 {
     Q1_SV_InitBoxHull();
+    Q1_SV_ResetSubmodelCache();
     memset(q1_areanodes, 0, sizeof(q1_areanodes));
     q1_numareanodes = 0;
 
@@ -649,6 +673,9 @@ q1_trace_t Q1_SV_Move(const vec3_t start, const vec3_t mins, const vec3_t maxs,
                     ? (int)H2_E_GetFloat(passedict, q1_pr.h2_f.hull, 0.0f)
                     : 0;
     clip.trace = Q1_SV_ClipMoveToEntity(Q1_EDICT_NUM(0), start, mins, maxs, end, fhull);
+    if (clip.trace.allsolid) {
+        return clip.trace;
+    }
     clip.start = start;
     clip.end = end;
     clip.mins = mins;
@@ -666,7 +693,9 @@ q1_trace_t Q1_SV_Move(const vec3_t start, const vec3_t mins, const vec3_t maxs,
         VectorCopy(maxs, clip.maxs2);
     }
 
-    Q1_SV_MoveBounds(start, clip.mins2, clip.maxs2, end, clip.boxmins, clip.boxmaxs);
+    Q1_SV_MoveBounds(start, clip.mins2, clip.maxs2,
+                     clip.trace.fraction < 1.0f ? clip.trace.endpos : end,
+                     clip.boxmins, clip.boxmaxs);
     Q1_SV_ClipToLinks(q1_areanodes, &clip);
     return clip.trace;
 }

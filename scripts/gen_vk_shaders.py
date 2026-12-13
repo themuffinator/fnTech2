@@ -121,6 +121,20 @@ SHADER_GROUPS = (
             ("vk_world_shadow.frag", "vk_world_mdi_mrt_frag_spv",
              ("VK_WORLD_BINDLESS_MDI=1", "VK_WORLD_NO_DISCARD=1",
               "VK_WORLD_BLOOM_MRT=1")),
+            ("vk_world_shadow.frag", "vk_world_mdi_fast_lit_frag_spv",
+             ("VK_WORLD_BINDLESS_MDI=1", "VK_WORLD_NO_DISCARD=1",
+              "VK_WORLD_MDI_FAST_LIT=1")),
+            ("vk_world_shadow.frag", "vk_world_mdi_fast_lit_mrt_frag_spv",
+             ("VK_WORLD_BINDLESS_MDI=1", "VK_WORLD_NO_DISCARD=1",
+              "VK_WORLD_MDI_FAST_LIT=1", "VK_WORLD_BLOOM_MRT=1")),
+            ("vk_world_shadow.frag", "vk_world_mdi_fast_lit_no_fog_frag_spv",
+             ("VK_WORLD_BINDLESS_MDI=1", "VK_WORLD_NO_DISCARD=1",
+              "VK_WORLD_MDI_FAST_LIT=1", "VK_WORLD_MDI_FAST_LIT_NO_FOG=1")),
+            ("vk_world_shadow.frag",
+             "vk_world_mdi_fast_lit_no_fog_mrt_frag_spv",
+             ("VK_WORLD_BINDLESS_MDI=1", "VK_WORLD_NO_DISCARD=1",
+              "VK_WORLD_MDI_FAST_LIT=1", "VK_WORLD_MDI_FAST_LIT_NO_FOG=1",
+              "VK_WORLD_BLOOM_MRT=1")),
         ),
     ),
     (
@@ -177,6 +191,13 @@ SHADER_GROUPS = (
             ("vk_entity.frag", "vk_entity_bloom_extract_depth_frag_spv",
              ("VK_ENTITY_BLOOM_EXTRACT=1",
               "VK_ENTITY_BLOOM_EXTRACT_DEPTH_SAMPLE=1")),
+            ("vk_entity_unlit_fx.frag", "vk_entity_unlit_fx_frag_spv"),
+            ("vk_entity_unlit_fx.frag", "vk_entity_unlit_fx_mrt_frag_spv",
+             ("VK_ENTITY_BLOOM_MRT=1",)),
+            ("vk_entity_unlit_fx.frag", "vk_entity_unlit_fx_no_discard_frag_spv",
+             ("VK_ENTITY_UNLIT_FX_NO_DISCARD=1",)),
+            ("vk_entity_unlit_fx.frag", "vk_entity_unlit_fx_no_discard_mrt_frag_spv",
+             ("VK_ENTITY_UNLIT_FX_NO_DISCARD=1", "VK_ENTITY_BLOOM_MRT=1")),
         ),
     ),
     (
@@ -234,7 +255,29 @@ SHADER_GROUPS = (
 
 WORDS_PER_LINE = 8
 NATIVE_TARGET_ENV = "vulkan1.0"
-GENERATOR_SCHEMA = b"fntech2-native-vulkan-embedded-shader-v1\0vulkan1.0\0provenance-opstring-v1\0"
+GENERATOR_SCHEMA = b"fntech2-native-vulkan-embedded-shader-v2\0vulkan1.0\0spirv-opt-ssa-v2\0provenance-opstring-v1\0"
+SPIRV_OPT_PASSES = (
+    "--eliminate-dead-branches",
+    "--eliminate-dead-functions",
+    "--scalar-replacement=100",
+    "--convert-local-access-chains",
+    "--eliminate-local-single-block",
+    "--eliminate-local-single-store",
+    "--eliminate-local-multi-store",
+    "--ssa-rewrite",
+    "--eliminate-dead-code-aggressive",
+    "--ccp",
+    "--simplify-instructions",
+    "--redundancy-elimination",
+    "--vector-dce",
+    "--eliminate-dead-inserts",
+    "--eliminate-dead-const",
+    "--reduce-load-size",
+    "--combine-access-chains",
+    "--merge-blocks",
+    "--cfg-cleanup",
+    "--eliminate-dead-code-aggressive",
+)
 PROVENANCE_PREFIX = "fntech2-native-vulkan-input-sha256:"
 PROVENANCE_STRING_LENGTH = 119
 SPIRV_MAGIC = 0x07230203
@@ -296,7 +339,8 @@ def find_sdk_tool(name: str, explicit_path: str | None = None) -> str:
 
 
 def compile_shader(compiler: str, source: Path,
-                   defines: tuple[str, ...] = ()) -> bytes:
+                   defines: tuple[str, ...] = (),
+                   optimizer: str | None = None) -> bytes:
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / (source.name + ".spv")
         cmd = [compiler, "--target-env", NATIVE_TARGET_ENV, "-V",
@@ -307,6 +351,16 @@ def compile_shader(compiler: str, source: Path,
             sys.stderr.write(result.stdout)
             sys.stderr.write(result.stderr)
             raise SystemExit(f"glslangValidator failed for {source.name}")
+        if optimizer is not None:
+            opt_out = Path(tmp) / (source.name + ".opt.spv")
+            opt_cmd = [optimizer, "--target-env=" + NATIVE_TARGET_ENV,
+                       *SPIRV_OPT_PASSES, str(out), "-o", str(opt_out)]
+            opt_res = subprocess.run(opt_cmd, capture_output=True, text=True)
+            if opt_res.returncode != 0:
+                sys.stderr.write(opt_res.stdout)
+                sys.stderr.write(opt_res.stderr)
+                raise SystemExit(f"spirv-opt failed for {source.name}")
+            return opt_out.read_bytes()
         return out.read_bytes()
 
 
@@ -419,7 +473,15 @@ def inject_provenance(blob: bytes, provenance: str) -> bytes:
         None,
     )
     if insertion_word is None:
-        raise SystemExit("compiled SPIR-V has no debug-name section for provenance insertion")
+        # SPIR-V logical layout section 7a: place OpString right after
+        # Capabilities/Extensions/ExtInstImport/MemoryModel/EntryPoint/ExecutionMode/Debug-strings.
+        preamble_ops = {2, 3, 4, 7, 10, 11, 14, 15, 16, 17, 331}
+        insertion_word = next(
+            (index for index, _, opcode, _ in instructions if opcode not in preamble_ops),
+            None,
+        )
+    if insertion_word is None:
+        raise SystemExit("compiled SPIR-V has no valid section for provenance insertion")
     words = list(struct.unpack(f"<{len(blob) // 4}I", blob))
     result_id = words[3]
     if result_id == 0 or result_id == 0xFFFFFFFF:
@@ -598,6 +660,7 @@ def main() -> int:
     mode.add_argument("--write", action="store_true",
                       help="regenerate tracked headers")
     parser.add_argument("--glslang", help="path to glslangValidator")
+    parser.add_argument("--spirv-opt", help="path to spirv-opt")
     parser.add_argument("--spirv-val", help="path to spirv-val")
     parser.add_argument(
         "--skip-spirv-val",
@@ -648,6 +711,12 @@ def main() -> int:
     assert validator is not None
 
     compiler = find_sdk_tool("glslangValidator", args.glslang)
+    optimizer = locate_sdk_tool("spirv-opt", args.spirv_opt)
+    if optimizer is None:
+        raise SystemExit(
+            "native Vulkan shaders: required tool spirv-opt was not found; "
+            "install the Vulkan SDK or pass --spirv-opt"
+        )
 
     rendered_headers: dict[Path, str] = {}
     module_count = 0
@@ -659,7 +728,7 @@ def main() -> int:
             source = SHADER_DIR / source_name
             if not source.is_file():
                 raise SystemExit(f"missing shader source: {source}")
-            blob = compile_shader(compiler, source, defines)
+            blob = compile_shader(compiler, source, defines, optimizer=optimizer)
             blob = inject_provenance(blob, module_provenance(entry))
             validate_spirv(validator, blob, symbol)
             module_count += 1

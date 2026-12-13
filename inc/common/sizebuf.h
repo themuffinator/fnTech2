@@ -45,10 +45,20 @@ void SZ_WriteShort(sizebuf_t *sb, int c);
 void SZ_WriteLong(sizebuf_t *sb, int c);
 void SZ_WriteString(sizebuf_t *sb, const char *s);
 
+static inline void *SZ_GetSpaceInline(sizebuf_t *buf, size_t len)
+{
+    if (q_likely(buf->cursize <= buf->maxsize && len <= (size_t)(buf->maxsize - buf->cursize))) {
+        void *data = buf->data + buf->cursize;
+        buf->cursize += (uint32_t)len;
+        return data;
+    }
+    return SZ_GetSpace(buf, len);
+}
+
 static inline void SZ_Write(sizebuf_t *buf, const void *data, size_t len)
 {
     if (len)
-        memcpy(SZ_GetSpace(buf, len), data, len);
+        memcpy(SZ_GetSpaceInline(buf, len), data, len);
 }
 
 static inline uint32_t SZ_Remaining(const sizebuf_t *buf)
@@ -59,6 +69,16 @@ static inline uint32_t SZ_Remaining(const sizebuf_t *buf)
 }
 
 void *SZ_ReadData(sizebuf_t *buf, size_t len);
+
+static inline void *SZ_ReadDataInline(sizebuf_t *buf, size_t len)
+{
+    if (q_likely(buf->readcount <= buf->cursize && len <= (size_t)(buf->cursize - buf->readcount))) {
+        void *data = buf->data + buf->readcount;
+        buf->readcount += (uint32_t)len;
+        return data;
+    }
+    return SZ_ReadData(buf, len);
+}
 int SZ_ReadByte(sizebuf_t *sb);
 int SZ_ReadShort(sizebuf_t *sb);
 int SZ_ReadWord(sizebuf_t *sb);

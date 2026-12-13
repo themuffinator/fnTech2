@@ -262,6 +262,11 @@ static inline float AL_CalculateReverbFrac(void)
     return f;
 }
 
+static vec3_t   s_reverb_last_pos;
+static unsigned s_reverb_last_trace_time;
+static unsigned s_reverb_last_upload_time;
+static bool     s_reverb_pos_valid;
+
 static void AL_UpdateReverb(void)
 {
     if (!s_reverb_environments)
@@ -272,52 +277,63 @@ static void AL_UpdateReverb(void)
 
     AL_EstimateDimensions();
 
-    trace_t tr;
-    const vec3_t mins = { -16, -16, 0 };
-    const vec3_t maxs = { 16, 16, 0 };
-    const vec3_t listener_start = { listener_origin[0], listener_origin[1], listener_origin[2] + 1.0f };
-    const vec3_t listener_down = { listener_start[0], listener_start[1], listener_start[2] - 256.0f };
-    CL_Trace(&tr, listener_start, mins, maxs, listener_down, NULL, MASK_SOLID);
+    // Throttle world-only floor material probe to ~15Hz or >4 units movement.
+    // Also fixes previously swapped (mins/maxs vs end) arguments to CL_Trace.
+    if (!s_reverb_pos_valid ||
+        cls.realtime - s_reverb_last_trace_time >= 66u ||
+        DistanceSquared(listener_origin, s_reverb_last_pos) > 16.0f) {
+        VectorCopy(listener_origin, s_reverb_last_pos);
+        s_reverb_last_trace_time = cls.realtime;
+        s_reverb_pos_valid = true;
 
-    uint8_t new_preset = s_reverb_current_preset;
+        trace_t tr;
+        const vec3_t mins = { -16, -16, 0 };
+        const vec3_t maxs = { 16, 16, 0 };
+        const vec3_t listener_start = { listener_origin[0], listener_origin[1], listener_origin[2] + 1.0f };
+        const vec3_t listener_down = { listener_start[0], listener_start[1], listener_start[2] - 256.0f };
+        CM_BoxTrace(&tr, listener_start, listener_down, mins, maxs, cl.bsp->nodes, MASK_SOLID, cl.csr.extended);
 
-    if (tr.fraction < 1.0f && tr.surface->id) {
-        const mtexinfo_t *surf_info = cl.bsp->texinfo + (tr.surface->id - 1);
-        int16_t id = surf_info->step_id;
+        uint8_t new_preset = s_reverb_current_preset;
 
-        for (size_t i = 0; i < s_reverb_active_environment->num_reverbs; i++) {
-            const al_reverb_entry_t *entry = &s_reverb_active_environment->reverbs[i];
+        if (tr.fraction < 1.0f && tr.surface->id) {
+            const mtexinfo_t *surf_info = cl.bsp->texinfo + (tr.surface->id - 1);
+            int16_t id = surf_info->step_id;
 
-            if (!entry->num_materials) {
-                new_preset = entry->preset;
-                break;
-            }
+            for (size_t i = 0; i < s_reverb_active_environment->num_reverbs; i++) {
+                const al_reverb_entry_t *entry = &s_reverb_active_environment->reverbs[i];
 
-            size_t m = 0;
-
-            for (; m < entry->num_materials; m++)
-                if (entry->materials[m].step_id == id) {
+                if (!entry->num_materials) {
                     new_preset = entry->preset;
                     break;
                 }
 
-            if (m != entry->num_materials)
-                break;
+                size_t m = 0;
+
+                for (; m < entry->num_materials; m++)
+                    if (entry->materials[m].step_id == id) {
+                        new_preset = entry->preset;
+                        break;
+                    }
+
+                if (m != entry->num_materials)
+                    break;
+            }
+        } else {
+            new_preset = 19;
         }
-    } else {
-        new_preset = 19;
-    }
 
-    if (new_preset != s_reverb_current_preset) {
-        s_reverb_current_preset = new_preset;
+        if (new_preset != s_reverb_current_preset) {
+            s_reverb_current_preset = new_preset;
 
-        if (s_reverb_lerp_time) {
-            memcpy(&s_active_reverb, &s_reverb_lerp_result, sizeof(s_reverb_lerp_result));
+            if (s_reverb_lerp_time) {
+                memcpy(&s_active_reverb, &s_reverb_lerp_result, sizeof(s_reverb_lerp_result));
+            }
+
+            s_reverb_lerp_start = cl.time;
+            s_reverb_lerp_time = cl.time + (al_reverb_lerp_time->value * 1000);
+            s_reverb_last_upload_time = 0;
+            memcpy(&s_reverb_lerp_to, &s_reverb_parameters[s_reverb_current_preset], sizeof(s_active_reverb));
         }
-
-        s_reverb_lerp_start = cl.time;
-        s_reverb_lerp_time = cl.time + (al_reverb_lerp_time->value * 1000);
-        memcpy(&s_reverb_lerp_to, &s_reverb_parameters[s_reverb_current_preset], sizeof(s_active_reverb));
     }
 
     if (s_reverb_lerp_time) {
@@ -325,7 +341,8 @@ static void AL_UpdateReverb(void)
             s_reverb_lerp_time = 0;
             memcpy(&s_active_reverb, &s_reverb_lerp_to, sizeof(s_active_reverb));
             AL_LoadEffect(&s_active_reverb);
-        } else {
+        } else if (cls.realtime - s_reverb_last_upload_time >= 33u) {
+            s_reverb_last_upload_time = cls.realtime;
             float f = AL_CalculateReverbFrac();
 
 #define AL_LERP(prop) \
@@ -842,6 +859,8 @@ fail0:
     return false;
 }
 
+static void AL_StreamFreePool(void);
+
 static void AL_Shutdown(void)
 {
     Com_Printf("Shutting down OpenAL.\n");
@@ -860,6 +879,7 @@ static void AL_Shutdown(void)
         qalDeleteSources(1, &s_stream);
         s_stream = 0;
     }
+    AL_StreamFreePool();
 
     if (s_underwater_filter) {
         qalDeleteFilters(1, &s_underwater_filter);
@@ -1038,10 +1058,17 @@ static void AL_Spatialize(channel_t *ch)
     }
 
     float base_pitch = (ch->pitch > 0.05f && ch->pitch <= 4.0f) ? ch->pitch : 1.0f;
+    float desired_pitch = base_pitch;
     if (al_timescale->integer) {
-        qalSourcef(ch->srcnum, AL_PITCH, max(0.5f, base_pitch * CL_Wheel_TimeScale() * Cvar_VariableValue("timescale")));
-    } else {
-        qalSourcef(ch->srcnum, AL_PITCH, base_pitch);
+        static cvar_t *s_timescale_cvar;
+        if (!s_timescale_cvar)
+            s_timescale_cvar = Cvar_FindVar("timescale");
+        float ts = s_timescale_cvar ? s_timescale_cvar->value : 1.0f;
+        desired_pitch = max(0.5f, base_pitch * CL_Wheel_TimeScale() * ts);
+    }
+    if (desired_pitch != ch->last_pitch) {
+        qalSourcef(ch->srcnum, AL_PITCH, desired_pitch);
+        ch->last_pitch = desired_pitch;
     }
 }
 
@@ -1088,6 +1115,7 @@ static void AL_PlayChannel(channel_t *ch)
     // force update
     ch->fullvolume = -1;
     ch->has_last_origin = false;
+    ch->last_pitch = 0.0f;
     qalSource3f(ch->srcnum, AL_VELOCITY, 0, 0, 0);
     AL_Spatialize(ch);
 
@@ -1145,35 +1173,64 @@ static channel_t *AL_FindLoopingSound(int entnum, const sfx_t *sfx)
     return NULL;
 }
 
+typedef struct {
+    entity_state_t *ent;
+    int             sound;
+} al_loop_item_t;
+
+static int AL_CollectLoopItems(al_loop_item_t *out, int max_items)
+{
+    if (cls.state != ca_active || !s_active || sv_paused->integer || !s_ambient->integer)
+        return 0;
+
+    int count = 0;
+    int amb = s_ambient->integer;
+    for (int i = 0; i < cl.frame.numEntities; i++) {
+        int num = (cl.frame.firstEntity + i) & PARSE_ENTITIES_MASK;
+        entity_state_t *ent = &cl.entityStates[num];
+        if (!ent->sound)
+            continue;
+        if (amb == 2 && !ent->modelindex)
+            continue;
+        if (amb == 3 && ent->number != listener_entnum)
+            continue;
+        if (count < max_items) {
+            out[count].ent = ent;
+            out[count].sound = ent->sound;
+            count++;
+        }
+    }
+    return count;
+}
+
 static void AL_MergeLoopSounds(void)
 {
     int         i, j;
-    int         sounds[MAX_EDICTS];
+    al_loop_item_t items[256];
     float       left, right, left_total, right_total, vol, att;
     float       pan, pan2, gain;
     channel_t   *ch;
     sfx_t       *sfx;
     sfxcache_t  *sc;
-    int         num;
     entity_state_t *ent;
     vec3_t      origin;
 
-    if (!S_BuildSoundList(sounds))
+    int count = AL_CollectLoopItems(items, q_countof(items));
+    if (!count)
         return;
 
-    for (i = 0; i < cl.frame.numEntities; i++) {
-        if (!sounds[i])
+    for (i = 0; i < count; i++) {
+        if (!items[i].sound)
             continue;
 
-        sfx = S_SfxForHandle(cl.sound_precache[sounds[i]]);
+        sfx = S_SfxForHandle(cl.sound_precache[items[i].sound]);
         if (!sfx)
             continue;       // bad sound effect
         sc = sfx->cache;
         if (!sc)
             continue;
 
-        num = (cl.frame.firstEntity + i) & PARSE_ENTITIES_MASK;
-        ent = &cl.entityStates[num];
+        ent = items[i].ent;
 
         vol = S_GetEntityLoopVolume(ent);
         att = S_GetEntityLoopDistMult(ent);
@@ -1183,13 +1240,12 @@ static void AL_MergeLoopSounds(void)
         S_SpatializeOrigin(origin, vol, att,
                            &left_total, &right_total,
                            S_GetEntityLoopStereoPan(ent));
-        for (j = i + 1; j < cl.frame.numEntities; j++) {
-            if (sounds[j] != sounds[i])
+        for (j = i + 1; j < count; j++) {
+            if (items[j].sound != items[i].sound)
                 continue;
-            sounds[j] = 0;  // don't check this again later
+            items[j].sound = 0;  // don't check this again later
 
-            num = (cl.frame.firstEntity + j) & PARSE_ENTITIES_MASK;
-            ent = &cl.entityStates[num];
+            ent = items[j].ent;
 
             CL_GetEntitySoundOrigin(ent->number, origin);
             S_SpatializeOrigin(origin,
@@ -1257,34 +1313,22 @@ static void AL_MergeLoopSounds(void)
 
 static void AL_AddLoopSounds(void)
 {
-    int         i;
-    int         sounds[MAX_EDICTS];
-    channel_t   *ch;
-    sfx_t       *sfx;
-    sfxcache_t  *sc;
-    int         num;
-    entity_state_t *ent;
-
-    if (cls.state != ca_active || sv_paused->integer || !s_ambient->integer)
+    al_loop_item_t items[256];
+    int count = AL_CollectLoopItems(items, q_countof(items));
+    if (!count)
         return;
 
-    S_BuildSoundList(sounds);
-
-    for (i = 0; i < cl.frame.numEntities; i++) {
-        if (!sounds[i])
-            continue;
-
-        sfx = S_SfxForHandle(cl.sound_precache[sounds[i]]);
+    for (int i = 0; i < count; i++) {
+        sfx_t *sfx = S_SfxForHandle(cl.sound_precache[items[i].sound]);
         if (!sfx)
-            continue;       // bad sound effect
-        sc = sfx->cache;
+            continue;
+        sfxcache_t *sc = sfx->cache;
         if (!sc)
             continue;
 
-        num = (cl.frame.firstEntity + i) & PARSE_ENTITIES_MASK;
-        ent = &cl.entityStates[num];
+        entity_state_t *ent = items[i].ent;
 
-        ch = AL_FindLoopingSound(ent->number, sfx);
+        channel_t *ch = AL_FindLoopingSound(ent->number, sfx);
         if (ch) {
             ch->autoframe = s_framecount;
             ch->end = s_paintedtime + sc->length;
@@ -1310,6 +1354,17 @@ static void AL_AddLoopSounds(void)
 
 #define MAX_STREAM_BUFFERS  32
 
+static ALuint s_stream_free_bufs[MAX_STREAM_BUFFERS];
+static int    s_stream_free_count;
+
+static void AL_StreamFreePool(void)
+{
+    if (s_stream_free_count > 0) {
+        qalDeleteBuffers(s_stream_free_count, s_stream_free_bufs);
+        s_stream_free_count = 0;
+    }
+}
+
 static void AL_StreamUpdate(void)
 {
     ALint num_buffers = 0;
@@ -1321,7 +1376,13 @@ static void AL_StreamUpdate(void)
         Q_assert(s_stream_buffers >= n);
 
         qalSourceUnqueueBuffers(s_stream, n, buffers);
-        qalDeleteBuffers(n, buffers);
+        for (ALsizei k = 0; k < n; k++) {
+            if (s_stream_free_count < MAX_STREAM_BUFFERS) {
+                s_stream_free_bufs[s_stream_free_count++] = buffers[k];
+            } else {
+                qalDeleteBuffers(1, &buffers[k]);
+            }
+        }
 
         s_stream_buffers -= n;
         num_buffers -= n;
@@ -1374,9 +1435,13 @@ static bool AL_RawSamples(int samples, int rate, int width, int channels, const 
         ALuint buffer = 0;
 
         qalGetError();
-        qalGenBuffers(1, &buffer);
-        if (qalGetError())
-            return false;
+        if (s_stream_free_count > 0) {
+            buffer = s_stream_free_bufs[--s_stream_free_count];
+        } else {
+            qalGenBuffers(1, &buffer);
+            if (qalGetError())
+                return false;
+        }
 
         qalBufferData(buffer, format, data, samples * width * channels, rate);
         if (qalGetError()) {
@@ -1445,6 +1510,9 @@ static void AL_Update(void)
 
     if (!s_active)
         return;
+
+    if (qalDeferUpdatesSOFT)
+        qalDeferUpdatesSOFT();
 
     // handle time wraparound. FIXME: get rid of this?
     i = cls.realtime & MASK(30);
@@ -1524,10 +1592,16 @@ static void AL_Update(void)
     AL_IssuePlaysounds();
 
     AL_StreamUpdate();
+
+    if (qalProcessUpdatesSOFT)
+        qalProcessUpdatesSOFT();
 }
 
 static void AL_EndRegistration(void)
 {
+    s_reverb_pos_valid = false;
+    s_reverb_last_trace_time = 0;
+    s_reverb_last_upload_time = 0;
     AL_LoadReverbEnvironments();
 
     if (!s_reverb_environments)

@@ -47,20 +47,71 @@ namespace {
 constexpr size_t kMaxVisibleRows = 14;
 constexpr double kPrefetchIdleDelaySec = 0.25;
 
+inline unsigned char AsciiLower(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + ('a' - 'A')) : c;
+}
+
+bool EqualsIcase(const char *a, size_t alen, const char *b, size_t blen)
+{
+    if (alen != blen) return false;
+    for (size_t i = 0; i < alen; ++i) {
+        if (AsciiLower((unsigned char)a[i]) != AsciiLower((unsigned char)b[i]))
+            return false;
+    }
+    return true;
+}
+
+bool EqualsIcase(const std::string &a, const std::string &b)
+{
+    return EqualsIcase(a.data(), a.size(), b.data(), b.size());
+}
+
+bool EqualsIcase(const std::string &a, const char *b)
+{
+    return EqualsIcase(a.data(), a.size(), b, std::strlen(b));
+}
+
 std::string ToLowerAscii(const std::string &s)
 {
     std::string out;
     out.reserve(s.size());
     for (unsigned char c : s) {
-        out.push_back((char)std::tolower(c));
+        out.push_back((char)AsciiLower(c));
     }
     return out;
 }
 
+bool ContainsIcase(const char *haystack, size_t hlen, const std::string &needle)
+{
+    const size_t nlen = needle.size();
+    if (nlen == 0) return true;
+    if (nlen > hlen) return false;
+    const unsigned char first = AsciiLower((unsigned char)needle[0]);
+    const size_t last = hlen - nlen;
+    for (size_t i = 0; i <= last; ++i) {
+        if (AsciiLower((unsigned char)haystack[i]) != first)
+            continue;
+        size_t j = 1;
+        for (; j < nlen; ++j) {
+            if (AsciiLower((unsigned char)haystack[i + j]) != AsciiLower((unsigned char)needle[j]))
+                break;
+        }
+        if (j == nlen) return true;
+    }
+    return false;
+}
+
 bool ContainsIcase(const std::string &haystack, const std::string &needle)
 {
+    return ContainsIcase(haystack.data(), haystack.size(), needle);
+}
+
+bool ContainsIcase(const char *haystack, const std::string &needle)
+{
     if (needle.empty()) return true;
-    return ToLowerAscii(haystack).find(ToLowerAscii(needle)) != std::string::npos;
+    if (!haystack) return false;
+    return ContainsIcase(haystack, std::strlen(haystack), needle);
 }
 
 std::string FormatAudioDeviceLabel(const std::string &raw, size_t max_chars)
@@ -590,7 +641,10 @@ private:
 class FnRenderInterface final : public Rml::RenderInterface {
 public:
     FnRenderInterface(const HostCallbacks &host, PerfStats &stats)
-        : host_(host), stats_(stats) {}
+        : host_(host), stats_(stats)
+    {
+        queued_draws_.reserve(256);
+    }
 
     void BeginFrame()
     {
@@ -602,6 +656,12 @@ public:
         has_prev_batch_ = false;
         scissor_enabled_ = false;
         has_transform_ = false;
+        queued_draws_.clear();
+    }
+
+    void EndFrame()
+    {
+        FlushQueuedDraws();
     }
 
     Rml::CompiledGeometryHandle CompileGeometry(Rml::Span<const Rml::Vertex> vertices,
@@ -609,35 +669,51 @@ public:
     {
         if (vertices.empty() || indices.empty()) return 0;
 
-        std::vector<Vertex2D> vbuf(vertices.size());
+        vbuf_.resize(vertices.size());
+        float min_x = vertices[0].position.x;
+        float max_x = min_x;
+        float min_y = vertices[0].position.y;
+        float max_y = min_y;
         for (size_t i = 0; i < vertices.size(); ++i) {
-            vbuf[i].pos[0] = vertices[i].position.x;
-            vbuf[i].pos[1] = vertices[i].position.y;
-            vbuf[i].uv[0] = vertices[i].tex_coord.x;
-            vbuf[i].uv[1] = vertices[i].tex_coord.y;
+            float x = vertices[i].position.x;
+            float y = vertices[i].position.y;
+            if (x < min_x) min_x = x;
+            if (x > max_x) max_x = x;
+            if (y < min_y) min_y = y;
+            if (y > max_y) max_y = y;
+            vbuf_[i].pos[0] = x;
+            vbuf_[i].pos[1] = y;
+            vbuf_[i].uv[0] = vertices[i].tex_coord.x;
+            vbuf_[i].uv[1] = vertices[i].tex_coord.y;
             const auto &c = vertices[i].colour;
-            vbuf[i].rgba = (uint32_t)c.red |
-                           ((uint32_t)c.green << 8) |
-                           ((uint32_t)c.blue << 16) |
-                           ((uint32_t)c.alpha << 24);
+            vbuf_[i].rgba = (uint32_t)c.red |
+                            ((uint32_t)c.green << 8) |
+                            ((uint32_t)c.blue << 16) |
+                            ((uint32_t)c.alpha << 24);
         }
 
-        std::vector<uint32_t> ibuf(indices.size());
+        ibuf_.resize(indices.size());
         for (size_t i = 0; i < indices.size(); ++i) {
-            ibuf[i] = indices[i] >= 0 ? (uint32_t)indices[i] : 0u;
+            ibuf_[i] = indices[i] >= 0 ? (uint32_t)indices[i] : 0u;
         }
 
         uint32_t h = 0;
         if (host_.compile_geometry) {
-            h = host_.compile_geometry(vbuf.data(), (uint32_t)vbuf.size(),
-                                       ibuf.data(), (uint32_t)ibuf.size());
+            h = host_.compile_geometry(vbuf_.data(), (uint32_t)vbuf_.size(),
+                                       ibuf_.data(), (uint32_t)ibuf_.size());
         } else {
             h = next_dummy_geom_++;
         }
         if (h) {
-            geom_verts_[h] = (uint32_t)vbuf.size();
+            if (h >= geom_meta_.size()) {
+                geom_meta_.resize((size_t)h + 64u);
+            }
+            if (!geom_meta_[h].alive) {
+                active_geoms_++;
+            }
+            geom_meta_[h] = { (uint32_t)vbuf_.size(), min_x, min_y, max_x, max_y, true };
             stats_.geometry_compiles++;
-            stats_.active_geometries = (uint32_t)geom_verts_.size();
+            stats_.active_geometries = active_geoms_;
         }
         return (Rml::CompiledGeometryHandle)h;
     }
@@ -649,25 +725,59 @@ public:
         uint32_t g = (uint32_t)geometry;
         if (!g) return;
         uint32_t tex = (uint32_t)texture;
-        const RectPx *sc = scissor_enabled_ ? &scissor_ : nullptr;
-        const float *mat = has_transform_ ? transform_.data() : nullptr;
+        RectPx cur_sc = scissor_enabled_ ? scissor_ : RectPx{ 0, 0, -1, -1 };
 
-        if (host_.render_geometry) {
-            host_.render_geometry(g, translation.x, translation.y, mat, tex, true, sc);
+        if (has_transform_) {
+            FlushQueuedDraws();
+            EmitDraw(g, translation.x, translation.y, transform_.data(), tex,
+                     scissor_enabled_, cur_sc);
+            return;
         }
 
-        stats_.raw_draw_calls++;
-        auto it = geom_verts_.find(g);
-        if (it != geom_verts_.end()) stats_.vertices += it->second;
+        float min_x = translation.x, min_y = translation.y;
+        float max_x = translation.x, max_y = translation.y;
+        if (g < geom_meta_.size() && geom_meta_[g].alive) {
+            min_x += geom_meta_[g].min_x;
+            min_y += geom_meta_[g].min_y;
+            max_x += geom_meta_[g].max_x;
+            max_y += geom_meta_[g].max_y;
+        }
+        if (scissor_enabled_) {
+            if (min_x < (float)cur_sc.left)   min_x = (float)cur_sc.left;
+            if (min_y < (float)cur_sc.top)    min_y = (float)cur_sc.top;
+            if (max_x > (float)cur_sc.right)  max_x = (float)cur_sc.right;
+            if (max_y > (float)cur_sc.bottom) max_y = (float)cur_sc.bottom;
+        }
 
-        RectPx cur_sc = scissor_enabled_ ? scissor_ : RectPx{ 0, 0, -1, -1 };
-        if (!has_prev_batch_ || prev_tex_ != tex ||
-            prev_sc_.left != cur_sc.left || prev_sc_.top != cur_sc.top ||
-            prev_sc_.right != cur_sc.right || prev_sc_.bottom != cur_sc.bottom) {
-            stats_.coalesced_draw_calls++;
-            has_prev_batch_ = true;
-            prev_tex_ = tex;
-            prev_sc_ = cur_sc;
+        QueuedDraw qd{ g, tex, translation.x, translation.y,
+                       min_x, min_y, max_x, max_y, cur_sc, scissor_enabled_ };
+
+        // Overlap-safe texture batching: coalesce consecutive non-overlapping draws
+        // sharing identical (texture, scissor) without ever altering painter's order
+        // for any pair of overlapping bounding boxes.
+        size_t insert_pos = queued_draws_.size();
+        for (size_t k = queued_draws_.size(); k > 0; --k) {
+            const QueuedDraw &prev = queued_draws_[k - 1];
+            if (prev.scissor_enabled != qd.scissor_enabled ||
+                prev.sc.left != qd.sc.left || prev.sc.top != qd.sc.top ||
+                prev.sc.right != qd.sc.right || prev.sc.bottom != qd.sc.bottom) {
+                break;
+            }
+            if (prev.tex == qd.tex) {
+                insert_pos = k;
+                break;
+            }
+            const bool overlaps = !(qd.max_x <= prev.min_x || prev.max_x <= qd.min_x ||
+                                    qd.max_y <= prev.min_y || prev.max_y <= qd.min_y);
+            if (overlaps) {
+                break;
+            }
+        }
+
+        if (insert_pos == queued_draws_.size()) {
+            queued_draws_.push_back(qd);
+        } else {
+            queued_draws_.insert(queued_draws_.begin() + (ptrdiff_t)insert_pos, qd);
         }
     }
 
@@ -676,8 +786,11 @@ public:
         uint32_t g = (uint32_t)geometry;
         if (!g) return;
         if (host_.release_geometry) host_.release_geometry(g);
-        geom_verts_.erase(g);
-        stats_.active_geometries = (uint32_t)geom_verts_.size();
+        if (g < geom_meta_.size() && geom_meta_[g].alive) {
+            geom_meta_[g].alive = false;
+            if (active_geoms_ > 0) active_geoms_--;
+        }
+        stats_.active_geometries = active_geoms_;
     }
 
     Rml::TextureHandle LoadTexture(Rml::Vector2i &texture_dimensions,
@@ -750,6 +863,49 @@ public:
     }
 
 private:
+    struct GeomMeta {
+        uint32_t verts = 0;
+        float min_x = 0.0f, min_y = 0.0f, max_x = 0.0f, max_y = 0.0f;
+        bool alive = false;
+    };
+
+    struct QueuedDraw {
+        uint32_t geom;
+        uint32_t tex;
+        float tx, ty;
+        float min_x, min_y, max_x, max_y;
+        RectPx sc;
+        bool scissor_enabled;
+    };
+
+    void EmitDraw(uint32_t g, float tx, float ty, const float *mat,
+                  uint32_t tex, bool sc_en, const RectPx &sc)
+    {
+        if (host_.render_geometry) {
+            host_.render_geometry(g, tx, ty, mat, tex, true, sc_en ? &sc : nullptr);
+        }
+        stats_.raw_draw_calls++;
+        if (g < geom_meta_.size() && geom_meta_[g].alive) {
+            stats_.vertices += geom_meta_[g].verts;
+        }
+        if (!has_prev_batch_ || prev_tex_ != tex ||
+            prev_sc_.left != sc.left || prev_sc_.top != sc.top ||
+            prev_sc_.right != sc.right || prev_sc_.bottom != sc.bottom) {
+            stats_.coalesced_draw_calls++;
+            has_prev_batch_ = true;
+            prev_tex_ = tex;
+            prev_sc_ = sc;
+        }
+    }
+
+    void FlushQueuedDraws()
+    {
+        for (const QueuedDraw &qd : queued_draws_) {
+            EmitDraw(qd.geom, qd.tx, qd.ty, nullptr, qd.tex, qd.scissor_enabled, qd.sc);
+        }
+        queued_draws_.clear();
+    }
+
     const HostCallbacks &host_;
     PerfStats &stats_;
     bool scissor_enabled_ = false;
@@ -761,7 +917,11 @@ private:
     RectPx prev_sc_;
     uint32_t next_dummy_geom_ = 1;
     uint32_t next_dummy_tex_ = 1;
-    std::unordered_map<uint32_t, uint32_t> geom_verts_;
+    uint32_t active_geoms_ = 0;
+    std::vector<GeomMeta> geom_meta_;
+    std::vector<Vertex2D> vbuf_;
+    std::vector<uint32_t> ibuf_;
+    std::vector<QueuedDraw> queued_draws_;
     std::unordered_set<uint32_t> textures_;
 };
 
@@ -868,6 +1028,8 @@ struct RmlRuntime::Impl {
     std::string maps_filter;
     std::string prev_maps_filter;
     std::vector<MapItem> all_maps;
+    std::vector<size_t> filtered_maps;
+    bool maps_filter_dirty = true;
     std::vector<MapItem> vis_maps;
     int maps_offset = 0;
     std::string maps_total_label = "0 maps";
@@ -881,6 +1043,9 @@ struct RmlRuntime::Impl {
     bool srv_not_full = false;
     std::string direct_connect_addr = "127.0.0.1:27910";
     std::vector<ServerItem> all_servers;
+    std::unordered_map<std::string, size_t> server_index_by_addr;
+    std::vector<size_t> filtered_servers;
+    bool servers_filter_dirty = true;
     std::vector<ServerItem> vis_servers;
     int servers_offset = 0;
     std::string servers_total_label = "0 servers";
@@ -903,10 +1068,19 @@ struct RmlRuntime::Impl {
     std::string demos_filter;
     std::string prev_demos_filter;
     std::vector<DemoItem> all_demos;
+    std::vector<size_t> filtered_demos;
+    bool demos_filter_dirty = true;
     std::vector<DemoItem> vis_demos;
     int demos_offset = 0;
     std::string demos_total_label = "0 demos";
     std::string demos_window_label = "0 / 0";
+
+    /* Throttling & HUD value caches */
+    double last_gp_poll_sec = -10.0;
+    int last_hud_health = INT_MIN;
+    int last_hud_armor = INT_MIN;
+    int last_hud_ammo = INT_MIN;
+    int last_hud_fps = INT_MIN;
 
     /* Mods */
     std::vector<ModItem> vis_mods;
@@ -1242,12 +1416,17 @@ struct RmlRuntime::Impl {
 
     void RebuildSettingsRows()
     {
+        const bool searching = !settings_filter.empty();
+        if (!searching && (settings_tab < 1 || settings_tab > 6)) {
+            return;
+        }
+
         presets_host_t ph = MakePresetsHost();
         experience_preset_t pid = Presets_FindByKey(preset_key.c_str());
         if (pid == PRESET_INVALID) pid = PRESET_BALANCED;
 
         std::vector<SettingRowView> next;
-        const bool searching = !settings_filter.empty();
+        next.reserve(visible_settings.size() ? visible_settings.size() : 32);
         for (const auto &def : GetSettingDefs()) {
             if (!searching && def.tab != settings_tab) continue;
             if (searching && !ContainsIcase(def.label, settings_filter) &&
@@ -1264,26 +1443,54 @@ struct RmlRuntime::Impl {
             row.modified = Presets_IsRowModifiedWithHost(pid, def.key, &ph);
 
             std::string cur = CurrentSettingValue(def);
-            auto choices = ChoicesForSetting(def, cur);
             row.value_label = cur;
             bool matched = false;
-            for (const auto &ch : choices) {
-                if (ToLowerAscii(cur) == ToLowerAscii(ch.first)) {
-                    row.value_label = ch.second;
-                    matched = true;
-                    break;
+            const bool is_dynamic_choice =
+                (std::strcmp(def.key, "al_device") == 0 ||
+                 std::strcmp(def.key, "vid_display") == 0 ||
+                 std::strcmp(def.key, "in_gamepadIndex") == 0);
+            if (!is_dynamic_choice) {
+                for (const auto &ch : def.choices) {
+                    if (EqualsIcase(cur, ch.first)) {
+                        row.value_label = ch.second;
+                        matched = true;
+                        break;
+                    }
                 }
-            }
-            if (!matched && !cur.empty() && !choices.empty()) {
-                char *endp = nullptr;
-                double v = std::strtod(cur.c_str(), &endp);
-                if (endp && *endp == '\0') {
-                    for (const auto &ch : choices) {
-                        char *cend = nullptr;
-                        double cv = std::strtod(ch.first.c_str(), &cend);
-                        if (cend && *cend == '\0' && std::fabs(v - cv) < 0.005) {
-                            row.value_label = ch.second;
-                            break;
+                if (!matched && !cur.empty() && !def.choices.empty()) {
+                    char *endp = nullptr;
+                    double v = std::strtod(cur.c_str(), &endp);
+                    if (endp && *endp == '\0') {
+                        for (const auto &ch : def.choices) {
+                            char *cend = nullptr;
+                            double cv = std::strtod(ch.first, &cend);
+                            if (cend && *cend == '\0' && std::fabs(v - cv) < 0.005) {
+                                row.value_label = ch.second;
+                                break;
+                            }
+                        }
+                    }
+                }
+            } else {
+                auto choices = ChoicesForSetting(def, cur);
+                for (const auto &ch : choices) {
+                    if (EqualsIcase(cur, ch.first)) {
+                        row.value_label = ch.second;
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched && !cur.empty() && !choices.empty()) {
+                    char *endp = nullptr;
+                    double v = std::strtod(cur.c_str(), &endp);
+                    if (endp && *endp == '\0') {
+                        for (const auto &ch : choices) {
+                            char *cend = nullptr;
+                            double cv = std::strtod(ch.first.c_str(), &cend);
+                            if (cend && *cend == '\0' && std::fabs(v - cv) < 0.005) {
+                                row.value_label = ch.second;
+                                break;
+                            }
                         }
                     }
                 }
@@ -1313,20 +1520,25 @@ struct RmlRuntime::Impl {
 
     void RebuildMapsWindow()
     {
-        std::vector<MapItem> filtered;
-        for (const auto &m : all_maps) {
-            if (ContainsIcase(m.title, maps_filter) || ContainsIcase(m.bsp, maps_filter))
-                filtered.push_back(m);
+        if (maps_filter_dirty) {
+            filtered_maps.clear();
+            filtered_maps.reserve(all_maps.size());
+            for (size_t i = 0; i < all_maps.size(); ++i) {
+                const auto &m = all_maps[i];
+                if (ContainsIcase(m.title, maps_filter) || ContainsIcase(m.bsp, maps_filter))
+                    filtered_maps.push_back(i);
+            }
+            maps_filter_dirty = false;
         }
-        int total = (int)filtered.size();
+        int total = (int)filtered_maps.size();
         if (maps_offset < 0) maps_offset = 0;
         if (total > 0 && maps_offset >= total) maps_offset = std::max(0, total - (int)kMaxVisibleRows);
 
-        std::vector<MapItem> slice;
-        for (int i = maps_offset; i < total && slice.size() < kMaxVisibleRows; ++i)
-            slice.push_back(filtered[i]);
+        vis_maps.clear();
+        vis_maps.reserve(kMaxVisibleRows);
+        for (int i = maps_offset; i < total && vis_maps.size() < kMaxVisibleRows; ++i)
+            vis_maps.push_back(all_maps[filtered_maps[i]]);
 
-        vis_maps = std::move(slice);
         if (model_handle) model_handle.DirtyVariable("vis_maps");
 
         char buf[64];
@@ -1341,28 +1553,36 @@ struct RmlRuntime::Impl {
 
     void RebuildServersWindow()
     {
-        std::vector<ServerItem> filtered;
-        for (const auto &s : all_servers) {
-            if (srv_non_empty && s.num_players <= 0) continue;
-            if (srv_not_full && s.max_players > 0 && s.num_players >= s.max_players) continue;
-            if (!ContainsIcase(s.name, servers_filter) && !ContainsIcase(s.map, servers_filter))
-                continue;
-            filtered.push_back(s);
+        if (servers_filter_dirty) {
+            filtered_servers.clear();
+            filtered_servers.reserve(all_servers.size());
+            for (size_t i = 0; i < all_servers.size(); ++i) {
+                const auto &s = all_servers[i];
+                if (srv_non_empty && s.num_players <= 0) continue;
+                if (srv_not_full && s.max_players > 0 && s.num_players >= s.max_players) continue;
+                if (!ContainsIcase(s.name, servers_filter) && !ContainsIcase(s.map, servers_filter))
+                    continue;
+                filtered_servers.push_back(i);
+            }
+            std::sort(filtered_servers.begin(), filtered_servers.end(),
+                      [this](size_t ia, size_t ib) {
+                          const ServerItem &a = all_servers[ia];
+                          const ServerItem &b = all_servers[ib];
+                          if (a.num_players != b.num_players) return a.num_players > b.num_players;
+                          return a.ping < b.ping;
+                      });
+            servers_filter_dirty = false;
         }
-        std::sort(filtered.begin(), filtered.end(), [](const ServerItem &a, const ServerItem &b) {
-            if (a.num_players != b.num_players) return a.num_players > b.num_players;
-            return a.ping < b.ping;
-        });
 
-        int total = (int)filtered.size();
+        int total = (int)filtered_servers.size();
         if (servers_offset < 0) servers_offset = 0;
         if (total > 0 && servers_offset >= total) servers_offset = std::max(0, total - (int)kMaxVisibleRows);
 
-        std::vector<ServerItem> slice;
-        for (int i = servers_offset; i < total && slice.size() < kMaxVisibleRows; ++i)
-            slice.push_back(filtered[i]);
+        vis_servers.clear();
+        vis_servers.reserve(kMaxVisibleRows);
+        for (int i = servers_offset; i < total && vis_servers.size() < kMaxVisibleRows; ++i)
+            vis_servers.push_back(all_servers[filtered_servers[i]]);
 
-        vis_servers = std::move(slice);
         if (model_handle) model_handle.DirtyVariable("vis_servers");
 
         char buf[64];
@@ -1377,19 +1597,24 @@ struct RmlRuntime::Impl {
 
     void RebuildDemosWindow()
     {
-        std::vector<DemoItem> filtered;
-        for (const auto &d : all_demos) {
-            if (ContainsIcase(d.name, demos_filter)) filtered.push_back(d);
+        if (demos_filter_dirty) {
+            filtered_demos.clear();
+            filtered_demos.reserve(all_demos.size());
+            for (size_t i = 0; i < all_demos.size(); ++i) {
+                if (ContainsIcase(all_demos[i].name, demos_filter))
+                    filtered_demos.push_back(i);
+            }
+            demos_filter_dirty = false;
         }
-        int total = (int)filtered.size();
+        int total = (int)filtered_demos.size();
         if (demos_offset < 0) demos_offset = 0;
         if (total > 0 && demos_offset >= total) demos_offset = std::max(0, total - (int)kMaxVisibleRows);
 
-        std::vector<DemoItem> slice;
-        for (int i = demos_offset; i < total && slice.size() < kMaxVisibleRows; ++i)
-            slice.push_back(filtered[i]);
+        vis_demos.clear();
+        vis_demos.reserve(kMaxVisibleRows);
+        for (int i = demos_offset; i < total && vis_demos.size() < kMaxVisibleRows; ++i)
+            vis_demos.push_back(all_demos[filtered_demos[i]]);
 
-        vis_demos = std::move(slice);
         if (model_handle) model_handle.DirtyVariable("vis_demos");
 
         char buf[64];
@@ -1411,7 +1636,10 @@ struct RmlRuntime::Impl {
             RefreshGamepadStatus(true);
             RebuildSettingsRows();
         } else if (screen == "campaigns") {
-            if (all_maps.empty() && host.fetch_maps) all_maps = host.fetch_maps();
+            if (all_maps.empty() && host.fetch_maps) {
+                all_maps = host.fetch_maps();
+                maps_filter_dirty = true;
+            }
             RebuildMapsWindow();
         } else if (screen == "multiplayer") {
             if (all_servers.empty() && host.request_server_refresh) host.request_server_refresh();
@@ -1427,7 +1655,10 @@ struct RmlRuntime::Impl {
                 dirty_layout = true;
             }
         } else if (screen == "demos") {
-            if (all_demos.empty() && host.fetch_demos) all_demos = host.fetch_demos();
+            if (all_demos.empty() && host.fetch_demos) {
+                all_demos = host.fetch_demos();
+                demos_filter_dirty = true;
+            }
             RebuildDemosWindow();
         } else if (screen == "mods") {
             if (host.fetch_mods) {
@@ -1630,10 +1861,12 @@ struct RmlRuntime::Impl {
         } else if (act == "toggle_srv_non_empty") {
             SetBound(srv_non_empty, !srv_non_empty, "srv_non_empty");
             servers_offset = 0;
+            servers_filter_dirty = true;
             RebuildServersWindow();
         } else if (act == "toggle_srv_not_full") {
             SetBound(srv_not_full, !srv_not_full, "srv_not_full");
             servers_offset = 0;
+            servers_filter_dirty = true;
             RebuildServersWindow();
         } else if (act == "refresh_servers") {
             if (host.request_server_refresh) host.request_server_refresh();
@@ -2262,16 +2495,19 @@ void RmlRuntime::Tick(double now_sec)
     if (impl_->maps_filter != impl_->prev_maps_filter) {
         impl_->prev_maps_filter = impl_->maps_filter;
         impl_->maps_offset = 0;
+        impl_->maps_filter_dirty = true;
         impl_->RebuildMapsWindow();
     }
     if (impl_->servers_filter != impl_->prev_servers_filter) {
         impl_->prev_servers_filter = impl_->servers_filter;
         impl_->servers_offset = 0;
+        impl_->servers_filter_dirty = true;
         impl_->RebuildServersWindow();
     }
     if (impl_->demos_filter != impl_->prev_demos_filter) {
         impl_->prev_demos_filter = impl_->demos_filter;
         impl_->demos_offset = 0;
+        impl_->demos_filter_dirty = true;
         impl_->RebuildDemosWindow();
     }
     if (impl_->player_name != impl_->prev_player_name) {
@@ -2279,7 +2515,9 @@ void RmlRuntime::Tick(double now_sec)
         impl_->SetCvar("name", impl_->player_name.c_str());
     }
 
-    if (impl_->active_screen == "settings" && impl_->settings_tab == 4) {
+    if (impl_->active_screen == "settings" && impl_->settings_tab == 4 &&
+        (now_sec - impl_->last_gp_poll_sec >= 0.05 || now_sec < impl_->last_gp_poll_sec)) {
+        impl_->last_gp_poll_sec = now_sec;
         impl_->RefreshGamepadStatus(false);
     }
 
@@ -2317,6 +2555,7 @@ void RmlRuntime::RenderMenu()
     impl_->render_iface->BeginFrame();
     double t0 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;
     impl_->context->Render();
+    impl_->render_iface->EndFrame();
     double t1 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;
     impl_->stats.cpu_render_ms = (t1 - t0) * 1000.0;
 }
@@ -2337,14 +2576,26 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
     }
 
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "%d", hud.health);
-    impl_->SetBound(impl_->hud_health, std::string(buf), "hud_health");
-    std::snprintf(buf, sizeof(buf), "%d", hud.armor);
-    impl_->SetBound(impl_->hud_armor, std::string(buf), "hud_armor");
-    std::snprintf(buf, sizeof(buf), "%d", hud.ammo);
-    impl_->SetBound(impl_->hud_ammo, std::string(buf), "hud_ammo");
-    std::snprintf(buf, sizeof(buf), "%d FPS", hud.fps);
-    impl_->SetBound(impl_->hud_fps_label, std::string(buf), "hud_fps_label");
+    if (hud.health != impl_->last_hud_health) {
+        impl_->last_hud_health = hud.health;
+        std::snprintf(buf, sizeof(buf), "%d", hud.health);
+        impl_->SetBound(impl_->hud_health, std::string(buf), "hud_health");
+    }
+    if (hud.armor != impl_->last_hud_armor) {
+        impl_->last_hud_armor = hud.armor;
+        std::snprintf(buf, sizeof(buf), "%d", hud.armor);
+        impl_->SetBound(impl_->hud_armor, std::string(buf), "hud_armor");
+    }
+    if (hud.ammo != impl_->last_hud_ammo) {
+        impl_->last_hud_ammo = hud.ammo;
+        std::snprintf(buf, sizeof(buf), "%d", hud.ammo);
+        impl_->SetBound(impl_->hud_ammo, std::string(buf), "hud_ammo");
+    }
+    if (hud.fps != impl_->last_hud_fps) {
+        impl_->last_hud_fps = hud.fps;
+        std::snprintf(buf, sizeof(buf), "%d FPS", hud.fps);
+        impl_->SetBound(impl_->hud_fps_label, std::string(buf), "hud_fps_label");
+    }
     impl_->SetBound(impl_->hud_map_label, hud.map_label, "hud_map_label");
     impl_->SetBound(impl_->hud_now_playing, hud.now_playing, "hud_now_playing");
 
@@ -2363,6 +2614,7 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
     impl_->render_iface->BeginFrame();
     double t0 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;
     impl_->context->Render();
+    impl_->render_iface->EndFrame();
     double t1 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;
     impl_->stats.cpu_render_ms = (t1 - t0) * 1000.0;
 }
@@ -2459,26 +2711,30 @@ void RmlRuntime::OnCharEvent(uint32_t codepoint)
 void RmlRuntime::ClearServers()
 {
     impl_->all_servers.clear();
+    impl_->server_index_by_addr.clear();
+    impl_->filtered_servers.clear();
+    impl_->servers_filter_dirty = true;
     impl_->servers_offset = 0;
     if (impl_->active_screen == "multiplayer") impl_->RebuildServersWindow();
 }
 
 void RmlRuntime::AddOrUpdateServer(const ServerItem &item)
 {
-    for (auto &s : impl_->all_servers) {
-        if (s.address == item.address) {
-            s = item;
-            if (impl_->active_screen == "multiplayer") impl_->RebuildServersWindow();
-            return;
-        }
+    auto it = impl_->server_index_by_addr.find(item.address);
+    if (it != impl_->server_index_by_addr.end()) {
+        impl_->all_servers[it->second] = item;
+    } else {
+        impl_->server_index_by_addr.emplace(item.address, impl_->all_servers.size());
+        impl_->all_servers.push_back(item);
     }
-    impl_->all_servers.push_back(item);
+    impl_->servers_filter_dirty = true;
     if (impl_->active_screen == "multiplayer") impl_->RebuildServersWindow();
 }
 
 void RmlRuntime::SetMapsForTest(std::vector<MapItem> maps)
 {
     impl_->all_maps = std::move(maps);
+    impl_->maps_filter_dirty = true;
     impl_->maps_offset = 0;
     if (impl_->active_screen == "campaigns") impl_->RebuildMapsWindow();
 }
@@ -2486,6 +2742,7 @@ void RmlRuntime::SetMapsForTest(std::vector<MapItem> maps)
 void RmlRuntime::SetDemosForTest(std::vector<DemoItem> demos)
 {
     impl_->all_demos = std::move(demos);
+    impl_->demos_filter_dirty = true;
     impl_->demos_offset = 0;
     if (impl_->active_screen == "demos") impl_->RebuildDemosWindow();
 }

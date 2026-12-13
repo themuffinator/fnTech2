@@ -111,7 +111,7 @@ void SZ_WriteByte(sizebuf_t *sb, int c)
 {
     byte    *buf;
 
-    buf = SZ_GetSpace(sb, 1);
+    buf = SZ_GetSpaceInline(sb, 1);
     buf[0] = c;
 }
 
@@ -119,7 +119,7 @@ void SZ_WriteShort(sizebuf_t *sb, int c)
 {
     byte    *buf;
 
-    buf = SZ_GetSpace(sb, 2);
+    buf = SZ_GetSpaceInline(sb, 2);
     WL16(buf, c);
 }
 
@@ -127,7 +127,7 @@ void SZ_WriteLong(sizebuf_t *sb, int c)
 {
     byte    *buf;
 
-    buf = SZ_GetSpace(sb, 4);
+    buf = SZ_GetSpaceInline(sb, 4);
     WL32(buf, c);
 }
 
@@ -169,30 +169,30 @@ void *SZ_ReadData(sizebuf_t *buf, size_t len)
 
 int SZ_ReadByte(sizebuf_t *sb)
 {
-    byte *buf = SZ_ReadData(sb, 1);
+    byte *buf = SZ_ReadDataInline(sb, 1);
     return buf ? *buf : -1;
 }
 
 int SZ_ReadShort(sizebuf_t *sb)
 {
-    byte *buf = SZ_ReadData(sb, 2);
+    byte *buf = SZ_ReadDataInline(sb, 2);
     return buf ? (int16_t)RL16(buf) : -1;
 }
 
 int SZ_ReadWord(sizebuf_t *sb)
 {
-    byte *buf = SZ_ReadData(sb, 2);
+    byte *buf = SZ_ReadDataInline(sb, 2);
     return buf ? (uint16_t)RL16(buf) : -1;
 }
 
 int SZ_ReadLong(sizebuf_t *sb)
 {
-    byte *buf = SZ_ReadData(sb, 4);
+    byte *buf = SZ_ReadDataInline(sb, 4);
     return buf ? (int32_t)RL32(buf) : -1;
 }
 
 float SZ_ReadFloat(sizebuf_t *sb)
 {
-    byte *buf = SZ_ReadData(sb, 4);
+    byte *buf = SZ_ReadDataInline(sb, 4);
     return buf ? LongToFloat(RL32(buf)) : -1.0f;
 }

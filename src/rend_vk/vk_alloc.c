@@ -38,6 +38,7 @@ typedef struct vk_alloc_block_s {
     vk_alloc_span_t *free_spans;
     uint32_t free_span_count;
     uint32_t free_span_capacity;
+    VkDeviceSize max_free_span_size;
 } vk_alloc_block_t;
 
 typedef struct vk_alloc_entry_s {
@@ -213,14 +214,33 @@ static bool VK_Alloc_EnsureSpanCapacity(vk_alloc_block_t *block, uint32_t needed
     return true;
 }
 
+static void VK_Alloc_RecomputeMaxSpan(vk_alloc_block_t *block)
+{
+    VkDeviceSize best = 0;
+    for (uint32_t i = 0; i < block->free_span_count; ++i) {
+        if (block->free_spans[i].size > best) {
+            best = block->free_spans[i].size;
+        }
+    }
+    block->max_free_span_size = best;
+}
+
 static bool VK_Alloc_TryBlock(vk_alloc_block_t *block,
                               VkDeviceSize size,
                               VkDeviceSize alignment,
                               VkDeviceSize *out_offset)
 {
+    if (block->max_free_span_size < size) {
+        return false;
+    }
+
     for (uint32_t i = 0; i < block->free_span_count; ++i) {
         const VkDeviceSize span_start = block->free_spans[i].offset;
-        const VkDeviceSize span_end = span_start + block->free_spans[i].size;
+        const VkDeviceSize span_orig_size = block->free_spans[i].size;
+        if (span_orig_size < size) {
+            continue;
+        }
+        const VkDeviceSize span_end = span_start + span_orig_size;
         const VkDeviceSize aligned = VK_Alloc_AlignUp(span_start, alignment);
         if (aligned < span_start || aligned > span_end ||
             size > span_end - aligned) {
@@ -256,6 +276,9 @@ static bool VK_Alloc_TryBlock(vk_alloc_block_t *block,
             block->free_span_count--;
         }
 
+        if (span_orig_size == block->max_free_span_size) {
+            VK_Alloc_RecomputeMaxSpan(block);
+        }
         block->used_bytes += size;
         block->empty_since_ms = 0;
         *out_offset = aligned;
@@ -361,6 +384,7 @@ static uint32_t VK_Alloc_CreateBlock(vk_context_t *ctx,
     block->in_use = true;
     block->free_spans[0] = (vk_alloc_span_t){ .offset = 0, .size = block_size };
     block->free_span_count = 1u;
+    block->max_free_span_size = block_size;
 
     alloc->total_vk_allocs++;
     alloc->live_vk_blocks++;
@@ -685,11 +709,17 @@ void VK_Alloc_Free(vk_context_t *ctx, vk_allocation_t *allocation)
 
     const VkDeviceSize start = allocation->offset;
     const VkDeviceSize size = allocation->size;
-    uint32_t insert_pos = 0;
-    while (insert_pos < block->free_span_count &&
-           block->free_spans[insert_pos].offset < start) {
-        insert_pos++;
+    uint32_t lo = 0;
+    uint32_t hi = block->free_span_count;
+    while (lo < hi) {
+        const uint32_t mid = lo + ((hi - lo) >> 1);
+        if (block->free_spans[mid].offset < start) {
+            lo = mid + 1u;
+        } else {
+            hi = mid;
+        }
     }
+    const uint32_t insert_pos = lo;
 
     const bool merge_prev = insert_pos > 0 &&
         block->free_spans[insert_pos - 1u].offset +
@@ -697,9 +727,11 @@ void VK_Alloc_Free(vk_context_t *ctx, vk_allocation_t *allocation)
     const bool merge_next = insert_pos < block->free_span_count &&
         start + size == block->free_spans[insert_pos].offset;
 
+    VkDeviceSize resulting_span_size = size;
     if (merge_prev && merge_next) {
         block->free_spans[insert_pos - 1u].size +=
             size + block->free_spans[insert_pos].size;
+        resulting_span_size = block->free_spans[insert_pos - 1u].size;
         memmove(&block->free_spans[insert_pos],
                 &block->free_spans[insert_pos + 1u],
                 (size_t)(block->free_span_count - (insert_pos + 1u)) *
@@ -707,9 +739,11 @@ void VK_Alloc_Free(vk_context_t *ctx, vk_allocation_t *allocation)
         block->free_span_count--;
     } else if (merge_prev) {
         block->free_spans[insert_pos - 1u].size += size;
+        resulting_span_size = block->free_spans[insert_pos - 1u].size;
     } else if (merge_next) {
         block->free_spans[insert_pos].offset = start;
         block->free_spans[insert_pos].size += size;
+        resulting_span_size = block->free_spans[insert_pos].size;
     } else if (VK_Alloc_EnsureSpanCapacity(block, block->free_span_count + 1u)) {
         memmove(&block->free_spans[insert_pos + 1u],
                 &block->free_spans[insert_pos],
@@ -718,6 +752,9 @@ void VK_Alloc_Free(vk_context_t *ctx, vk_allocation_t *allocation)
         block->free_spans[insert_pos].offset = start;
         block->free_spans[insert_pos].size = size;
         block->free_span_count++;
+    }
+    if (resulting_span_size > block->max_free_span_size) {
+        block->max_free_span_size = resulting_span_size;
     }
 
     memset(allocation, 0, sizeof(*allocation));

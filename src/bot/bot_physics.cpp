@@ -329,6 +329,7 @@ TrajectoryProof ProveJumpLink(const bot_world_bridge_t &bridge,
     const int maxSteps = std::min(120, static_cast<int>((flightTime + 0.4f) / dt));
     Vec3 bestApex = fromGround;
     bool landed = false;
+    const float abortZ = FootToPlayerOrigin(bridge, toGround).z - 48.0f;
     float elapsed = 0.0f;
     float peakZ = pos.z;
 
@@ -384,7 +385,7 @@ TrajectoryProof ProveJumpLink(const bot_world_bridge_t &bridge,
         }
 
         pos = next;
-        if (pos.z < FootToPlayerOrigin(bridge, toGround).z - 48.0f) {
+        if (pos.z < abortZ) {
             return proof;
         }
     }

@@ -145,12 +145,17 @@ typedef struct {
     h2_field_ofs_t      h2_f;
     uint32_t            h2_info_plaque[2];
 
-    int                 edict_size;     // bytes per q1_edict_t slot
+    int                 edict_size;     // power-of-2 bytes per q1_edict_t slot
+    uint32_t            edict_mask;     // edict_size - 1
+    uint32_t            edict_shift;    // log2(edict_size)
+    bool                operands_validated; // true if all non-jump statement operands are in-range
     uint16_t            crc;
 
     /* Known dynamic/engine/zoned strings table (64-bit safe negative string_t indices) */
     char                **known_strings;
     byte                *known_zoned;   // 1 if allocated via strzone
+    int                 *known_free_stack;
+    int                 known_free_top;
     int                 num_known_strings;
     int                 max_known_strings;
 
@@ -163,6 +168,7 @@ typedef struct {
     int                 ofs_glow_color; // DP_ENT_GLOW (float palette index)
     int                 ofs_gravity;    // per-entity gravity multiplier
     int                 ofs_modelflags; // optional modelflags override
+    int                 ofs_pitch_speed; // optional pitch_speed for changepitch
 
     /* Optional mod callback function indices (0 if absent) */
     q1_func_t           fn_SV_ParseClientCommand;

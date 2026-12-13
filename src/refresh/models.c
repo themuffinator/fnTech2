@@ -50,12 +50,40 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // this used to be MAX_MODELS * 2, but not anymore. MAX_MODELS is 8192 now and
 // half of it is implicitly reserved for inline BSP models.
 #define MAX_RMODELS     MAX_MODELS
+#define RMODELS_HASH    256
 
 static model_t      r_models[MAX_RMODELS];
 static int          r_numModels;
+static int          r_model_hash_head[RMODELS_HASH];
+static int          r_model_hash_next[MAX_RMODELS];
 
 static memhunk_t    temp_hunk[2];
 static char         s_skm_load_path[MAX_QPATH];
+
+static void MOD_HashInsert(model_t *model)
+{
+    unsigned hash = FS_HashPath(model->name, RMODELS_HASH);
+    int idx = (int)(model - r_models);
+    r_model_hash_next[idx] = r_model_hash_head[hash];
+    r_model_hash_head[hash] = idx + 1;
+}
+
+static void MOD_HashRemove(model_t *model)
+{
+    if (!model->name[0])
+        return;
+    unsigned hash = FS_HashPath(model->name, RMODELS_HASH);
+    int target = (int)(model - r_models) + 1;
+    int *link = &r_model_hash_head[hash];
+    while (*link) {
+        if (*link == target) {
+            *link = r_model_hash_next[target - 1];
+            r_model_hash_next[target - 1] = 0;
+            return;
+        }
+        link = &r_model_hash_next[*link - 1];
+    }
+}
 
 static model_t *MOD_Alloc(void)
 {
@@ -77,10 +105,9 @@ static model_t *MOD_Alloc(void)
 
 static model_t *MOD_Find(const char *name)
 {
-    model_t *model;
-    int i;
-
-    for (i = 0, model = r_models; i < r_numModels; i++, model++) {
+    unsigned hash = FS_HashPath(name, RMODELS_HASH);
+    for (int idx1 = r_model_hash_head[hash]; idx1; idx1 = r_model_hash_next[idx1 - 1]) {
+        model_t *model = &r_models[idx1 - 1];
         if (!model->type)
             continue;
         if (!FS_pathcmp(model->name, name))
@@ -164,6 +191,7 @@ static void MOD_Free(model_t *model)
         Q_assert(!"bad model type");
     }
 
+    MOD_HashRemove(model);
     memset(model, 0, sizeof(*model));
 }
 
@@ -171,6 +199,11 @@ void MOD_FreeUnused(void)
 {
     model_t *model;
     int i, count = 0;
+
+    if (gl_static.use_gpu_lerp) {
+        Hunk_Free(&temp_hunk[0]);
+        Hunk_Free(&temp_hunk[1]);
+    }
 
     for (i = 0, model = r_models; i < r_numModels; i++, model++) {
         if (!model->type)
@@ -195,6 +228,11 @@ void MOD_FreeAll(void)
     model_t *model;
     int i, count = 0;
 
+    if (gl_static.use_gpu_lerp) {
+        Hunk_Free(&temp_hunk[0]);
+        Hunk_Free(&temp_hunk[1]);
+    }
+
     for (i = 0, model = r_models; i < r_numModels; i++, model++) {
         if (model->type) {
             MOD_Free(model);
@@ -205,6 +243,8 @@ void MOD_FreeAll(void)
     if (count)
         Com_DPrintf("%s: %i models freed\n", __func__, count);
 
+    memset(r_model_hash_head, 0, sizeof(r_model_hash_head));
+    memset(r_model_hash_next, 0, sizeof(r_model_hash_next));
     r_numModels = 0;
 }
 
@@ -311,8 +351,14 @@ static const char *MOD_ValidateMD2(const dmd2header_t *header, size_t length)
 static void MOD_HunkBeginSized(model_t *model, size_t estimated_bytes)
 {
     if (gl_static.use_gpu_lerp) {
-        Hunk_Begin(&temp_hunk[0], MOD_MAXSIZE_GPU);
-        Hunk_Begin(&temp_hunk[1], MOD_MAXSIZE_CPU);
+        if (!temp_hunk[0].base)
+            Hunk_Begin(&temp_hunk[0], MOD_MAXSIZE_GPU);
+        else
+            temp_hunk[0].cursize = 0;
+        if (!temp_hunk[1].base)
+            Hunk_Begin(&temp_hunk[1], MOD_MAXSIZE_CPU);
+        else
+            temp_hunk[1].cursize = 0;
     } else {
         size_t max_reserve = MOD_MAXSIZE_CPU;
         if (sizeof(void *) == 4 && estimated_bytes > 0) {
@@ -1044,12 +1090,20 @@ static int MOD_LoadSiNModel(model_t *model, const void *rawdata, size_t length)
         df->radius = baked->frames[f].radius;
     }
 
+    image_t **resolved_skins = NULL;
+    if (baked->num_skins > 0) {
+        resolved_skins = Z_Malloc(sizeof(resolved_skins[0]) * (size_t)baked->num_skins);
+        for (int s = 0; s < baked->num_skins; s++)
+            resolved_skins[s] = IMG_Find(baked->skins[s].path, IT_SKIN, IF_NONE);
+    }
+
     for (int m = 0; m < baked->num_groups; m++) {
         const sin_baked_mesh_t *sm = &baked->groups[m];
         maliasmesh_t *dm = &model->meshes[m];
 
         if (sm->num_verts > TESS_MAX_VERTICES || sm->num_tris > TESS_MAX_INDICES / 3) {
             Com_SetLastError("SiN SBM mesh exceeds renderer tessellation limits");
+            Z_Free(resolved_skins);
             Sin_FreeBakedModel(baked);
             return Q_ERR_INVALID_FORMAT;
         }
@@ -1059,6 +1113,7 @@ static int MOD_LoadSiNModel(model_t *model, const void *rawdata, size_t length)
         dm->numverts = sm->num_verts;
         dm->numskins = baked->num_skins;
         if (!MOD_AllocMesh(model, dm)) {
+            Z_Free(resolved_skins);
             Sin_FreeBakedModel(baked);
             return Q_ERR(ENOMEM);
         }
@@ -1067,7 +1122,7 @@ static int MOD_LoadSiNModel(model_t *model, const void *rawdata, size_t length)
 #if USE_MD5
             Q_strlcpy(dm->skinnames[s], baked->skins[s].path, sizeof(dm->skinnames[s]));
 #endif
-            dm->skins[s] = IMG_Find(baked->skins[s].path, IT_SKIN, IF_NONE);
+            dm->skins[s] = resolved_skins[s];
         }
 
         for (int v = 0; v < sm->num_verts; v++) {
@@ -1105,6 +1160,7 @@ static int MOD_LoadSiNModel(model_t *model, const void *rawdata, size_t length)
         }
     }
 
+    Z_Free(resolved_skins);
     Sin_FreeBakedModel(baked);
     return Q_ERR_SUCCESS;
 }
@@ -1181,6 +1237,17 @@ static int MOD_LoadFM(model_t *model, const void *rawdata, size_t length)
         df->radius = baked.frames[f].radius;
     }
 
+    image_t **resolved_fm_skins = NULL;
+    if (baked.num_skins > 0) {
+        resolved_fm_skins = Z_Malloc(sizeof(resolved_fm_skins[0]) * (size_t)baked.num_skins);
+        for (uint32_t s = 0; s < baked.num_skins; s++) {
+            const char *sname = baked.skins[s];
+            while (*sname == '/' || *sname == '\\')
+                sname++;
+            resolved_fm_skins[s] = sname[0] ? IMG_Find(sname, IT_SKIN, IF_NONE) : R_NOTEXTURE;
+        }
+    }
+
     for (uint32_t m = 0; m < baked.num_meshes; m++) {
         const h2_fm_baked_mesh_t *sm = &baked.meshes[m];
         maliasmesh_t *dm = &model->meshes[m];
@@ -1195,6 +1262,7 @@ static int MOD_LoadFM(model_t *model, const void *rawdata, size_t length)
 
         if (sm->num_verts > TESS_MAX_VERTICES || sm->num_tris > TESS_MAX_INDICES / 3) {
             Com_SetLastError("FM mesh exceeds renderer tessellation limits");
+            Z_Free(resolved_fm_skins);
             H2_FreeBakedFM(&baked);
             return Q_ERR_INVALID_FORMAT;
         }
@@ -1204,18 +1272,19 @@ static int MOD_LoadFM(model_t *model, const void *rawdata, size_t length)
         dm->numverts = (int)sm->num_verts;
         dm->numskins = (int)baked.num_skins;
         if (!MOD_AllocMesh(model, dm)) {
+            Z_Free(resolved_fm_skins);
             H2_FreeBakedFM(&baked);
             return Q_ERR(ENOMEM);
         }
 
         for (uint32_t s = 0; s < baked.num_skins; s++) {
+#if USE_MD5
             const char *sname = baked.skins[s];
             while (*sname == '/' || *sname == '\\')
                 sname++;
-#if USE_MD5
             Q_strlcpy(dm->skinnames[s], sname, sizeof(dm->skinnames[s]));
 #endif
-            dm->skins[s] = sname[0] ? IMG_Find(sname, IT_SKIN, IF_NONE) : R_NOTEXTURE;
+            dm->skins[s] = resolved_fm_skins[s];
         }
 
         for (uint32_t v = 0; v < sm->num_verts; v++) {
@@ -1253,6 +1322,7 @@ static int MOD_LoadFM(model_t *model, const void *rawdata, size_t length)
         }
     }
 
+    Z_Free(resolved_fm_skins);
     H2_FreeBakedFM(&baked);
     return Q_ERR_SUCCESS;
 }
@@ -1795,6 +1865,7 @@ static void *MD5_HunkAlloc(memhunk_t *hunk, size_t size)
         Com_SetLastError("Out of memory");
         longjmp(md5_jmpbuf, -1);
     }
+    memset(ptr, 0, size);
     return ptr;
 }
 
@@ -1912,7 +1983,7 @@ static void MD5_ComputeNormals(md5_mesh_t *mesh, const baseframe_joint_t *base_s
         CrossProduct(d1, d2, norm);
         VectorNormalize(norm);
 
-        float angle = acosf(DotProduct(d1, d2));
+        float angle = acosf(Q_clipf(DotProduct(d1, d2), -1.0f, 1.0f));
         VectorScale(norm, angle, norm);
 
         for (j = 0; j < 3; j++) {
@@ -2306,8 +2377,28 @@ static bool MD5_ParseAnim(model_t *model, const char *s, const char *path)
     MD5_ParseExpect(&s, "bounds");
     MD5_ParseExpect(&s, "{");
 
-    for (i = 0; i < mdl->num_frames * 2 * 5; i++)
-        COM_SkipToken(&s);
+    // Scan directly to the closing '}' instead of tokenizing 10 tokens per frame.
+    while (*s && *s != '}') {
+        if (*s == '\n') {
+            com_linenum++;
+            s++;
+        } else if (s[0] == '/' && s[1] == '/') {
+            s += 2;
+            while (*s && *s != '\n')
+                s++;
+        } else if (*s == '"') {
+            s++;
+            while (*s && *s != '"') {
+                if (*s == '\n')
+                    com_linenum++;
+                s++;
+            }
+            if (*s == '"')
+                s++;
+        } else {
+            s++;
+        }
+    }
 
     MD5_ParseExpect(&s, "}");
 
@@ -2491,6 +2582,8 @@ static void MOD_LoadMD5(model_t *model)
     }
 
     size_t watermark = model->hunk.cursize;
+    size_t gpu_watermark0 = temp_hunk[0].cursize;
+    size_t gpu_watermark1 = temp_hunk[1].cursize;
 
     if (!MD5_LoadFile(model, mesh_path, md5_fs_flags, MD5_ParseMesh))
         goto fail;
@@ -2510,6 +2603,10 @@ fail:
     MD5_Free(model->skeleton);
     model->skeleton = NULL;
     Hunk_FreeToWatermark(&model->hunk, watermark);
+    if (gl_static.use_gpu_lerp) {
+        temp_hunk[0].cursize = gpu_watermark0;
+        temp_hunk[1].cursize = gpu_watermark1;
+    }
 }
 
 #endif  // USE_MD5
@@ -2550,10 +2647,14 @@ static void MOD_Reference(model_t *model)
 // upload hunk to GPU and free it
 static bool MOD_UploadVertexBuffer(model_t *model, memhunk_t *hunk)
 {
-    GL_ClearErrors();
+    const bool check_errors = (sizeof(void *) == 4) ||
+                              (gl_showerrors && gl_showerrors->integer > 1) ||
+                              (hunk->cursize >= (1024u * 1024u));
+    if (check_errors)
+        GL_ClearErrors();
     GL_BindBuffer(GL_ARRAY_BUFFER, model->buffers[0]);
     qglBufferData(GL_ARRAY_BUFFER, hunk->cursize, hunk->base, GL_STATIC_DRAW);
-    if (GL_ShowErrors(__func__))
+    if (check_errors && GL_ShowErrors(__func__))
         return false;
 
     const uintptr_t base = (uintptr_t)hunk->base;
@@ -2580,17 +2681,24 @@ static bool MOD_UploadVertexBuffer(model_t *model, memhunk_t *hunk)
 #endif
 
     model->hunk.mapped += hunk->cursize; // for statistics
-    Hunk_Free(hunk);
+    if (gl_static.registering)
+        hunk->cursize = 0;
+    else
+        Hunk_Free(hunk);
 
     return true;
 }
 
 static bool MOD_UploadIndexBuffer(model_t *model, memhunk_t *hunk)
 {
-    GL_ClearErrors();
+    const bool check_errors = (sizeof(void *) == 4) ||
+                              (gl_showerrors && gl_showerrors->integer > 1) ||
+                              (hunk->cursize >= (1024u * 1024u));
+    if (check_errors)
+        GL_ClearErrors();
     GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, model->buffers[1]);
     qglBufferData(GL_ELEMENT_ARRAY_BUFFER, hunk->cursize, hunk->base, GL_STATIC_DRAW);
-    if (GL_ShowErrors(__func__))
+    if (check_errors && GL_ShowErrors(__func__))
         return false;
 
     const uintptr_t base = (uintptr_t)hunk->base;
@@ -2608,7 +2716,10 @@ static bool MOD_UploadIndexBuffer(model_t *model, memhunk_t *hunk)
 #endif
 
     model->hunk.mapped += hunk->cursize; // for statistics
-    Hunk_Free(hunk);
+    if (gl_static.registering)
+        hunk->cursize = 0;
+    else
+        Hunk_Free(hunk);
 
     return true;
 }
@@ -2788,6 +2899,8 @@ qhandle_t GL_R_RegisterModel(const char *name)
         }
     }
 
+    MOD_HashInsert(model);
+
 done:
     index = (model - r_models) + 1;
     return index;
@@ -2798,8 +2911,13 @@ fail1:
     MOD_PrintError(normalized, ret);
 
     if (gl_static.use_gpu_lerp) {
-        Hunk_Free(&temp_hunk[0]);
-        Hunk_Free(&temp_hunk[1]);
+        if (gl_static.registering) {
+            temp_hunk[0].cursize = 0;
+            temp_hunk[1].cursize = 0;
+        } else {
+            Hunk_Free(&temp_hunk[0]);
+            Hunk_Free(&temp_hunk[1]);
+        }
     }
     return 0;
 }

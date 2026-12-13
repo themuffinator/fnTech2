@@ -112,6 +112,34 @@ bool IsStepSafeFromFallAndHazard(const bot_world_bridge_t &bridge,
         }
     }
 
+    /* 1-trace downward floor fast path: check slightly past momentum carry-over with
+     * a tight center footprint so ledge edges are never falsely treated as flat ground,
+     * while normal interior floors succeed in 1 trace instead of the 60-step ballistic arc. */
+    {
+        const float carryDist = std::max(speed2D, 180.0f) * 0.14f;
+        const Vec3 fastOrigin = probeOrigin + dir * carryDist;
+        float ps[3], pe[3];
+        const float tightMn[3] = {-4.0f, -4.0f, kPlayerMinsZ};
+        const float tightMx[3] = { 4.0f,  4.0f, kPlayerStandMaxsZ};
+        fastOrigin.ToArray(ps);
+        const Vec3 quickEnd{fastOrigin.x, fastOrigin.y, origin.z - (kStepSize + 14.0f)};
+        quickEnd.ToArray(pe);
+        const bot_trace_t floorTr = bridge.trace(bridge.user_data, ps, tightMn, tightMx, pe,
+                                                 botSnap.entnum, BOT_MASK_DEADSOLID);
+        if (!floorTr.startsolid && !floorTr.allsolid && floorTr.fraction < 1.0f &&
+            floorTr.plane_normal[2] >= kMinStepNormal &&
+            (origin.z - floorTr.endpos[2]) <= kStepSize + 12.0f) {
+            if (bridge.point_contents) {
+                float landPt[3] = {floorTr.endpos[0], floorTr.endpos[1],
+                                   floorTr.endpos[2] + kPlayerMinsZ + 4.0f};
+                if (bridge.point_contents(bridge.user_data, landPt) & BOT_MASK_HAZARD) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
     /* Sample actual landing floor along current/expected horizontal velocity */
     const Vec3 sampleVel{dir.x * std::max(speed2D, 180.0f),
                          dir.y * std::max(speed2D, 180.0f),

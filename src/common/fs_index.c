@@ -346,31 +346,52 @@ bool FS_DirIndex_Insert(fs_dir_index_t *idx, const char *rel_path)
     return true;
 }
 
-bool FS_DirIndex_Contains(const fs_dir_index_t *idx, const char *rel_path)
+size_t FS_DirIndex_NormalizeAndHash(const char *rel_path, char *out_norm, size_t out_cap, uint64_t *out_hash)
 {
-    if (!idx || !idx->valid || !idx->path_count || !rel_path || !*rel_path) {
+    if (!rel_path || !*rel_path || !out_norm || out_cap == 0) {
+        if (out_hash) *out_hash = 0;
+        return 0;
+    }
+    size_t len = fs_idx_normalize(rel_path, out_norm, out_cap);
+    if (out_hash) {
+        *out_hash = len ? fs_idx_hash_bytes(out_norm, len) : 0;
+    }
+    return len;
+}
+
+bool FS_DirIndex_ContainsPrehashed(const fs_dir_index_t *idx, const char *norm, size_t len, uint64_t hash)
+{
+    if (!idx || !idx->valid || !idx->path_count || !norm || len == 0) {
         return false;
     }
-    char norm[FS_INDEX_MAX_PATH];
-    size_t len = fs_idx_normalize(rel_path, norm, sizeof(norm));
-    if (len == 0) {
-        return false;
-    }
-    uint64_t h = fs_idx_hash_bytes(norm, len);
     uint32_t mask = idx->path_cap - 1u;
-    uint32_t pos = (uint32_t)h & mask;
+    uint32_t pos = (uint32_t)hash & mask;
     for (uint32_t probe = 0; probe < idx->path_cap; probe++) {
         const fs_path_slot_t *slot = &idx->path_slots[pos];
         if (!slot->occupied) {
             return false;
         }
-        if (slot->hash == h && slot->str_len == (uint16_t)len &&
+        if (slot->hash == hash && slot->str_len == (uint16_t)len &&
             memcmp(idx->str_pool + slot->str_offset, norm, len) == 0) {
             return true;
         }
         pos = (pos + 1u) & mask;
     }
     return false;
+}
+
+bool FS_DirIndex_Contains(const fs_dir_index_t *idx, const char *rel_path)
+{
+    if (!idx || !idx->valid || !idx->path_count || !rel_path || !*rel_path) {
+        return false;
+    }
+    char norm[FS_INDEX_MAX_PATH];
+    uint64_t h = 0;
+    size_t len = FS_DirIndex_NormalizeAndHash(rel_path, norm, sizeof(norm), &h);
+    if (len == 0) {
+        return false;
+    }
+    return FS_DirIndex_ContainsPrehashed(idx, norm, len, h);
 }
 
 uint32_t FS_DirIndex_QueryStemExts(const fs_dir_index_t *idx, const char *stem)
@@ -470,6 +491,21 @@ static void fs_idx_scan_recursive(fs_dir_index_t *idx,
             if (rn <= 0 || (size_t)rn >= sizeof(child_rel)) continue;
         }
 
+#if defined(DT_DIR) && defined(DT_REG) && defined(DT_UNKNOWN) && defined(DT_LNK)
+        if (ent->d_type == DT_DIR) {
+            if (depth_remaining > 0) {
+                fs_idx_scan_recursive(idx, child_abs, child_rel, depth_remaining - 1);
+            }
+            continue;
+        }
+        if (ent->d_type == DT_REG) {
+            FS_DirIndex_Insert(idx, child_rel);
+            continue;
+        }
+        if (ent->d_type != DT_UNKNOWN && ent->d_type != DT_LNK) {
+            continue;
+        }
+#endif
         struct stat st;
         if (stat(child_abs, &st) != 0) {
             continue;

@@ -330,6 +330,13 @@ static bool emit_packet_entities(client_t               *client,
                 VectorCopy(oldent->e.origin, newent->e.origin);
                 VectorCopy(oldent->e.angles, newent->e.angles);
             }
+            if (flags == 0 && newent->e.event == 0 &&
+                !(newent->e.renderfx & (RF_FRAMELERP | RF_BEAM)) &&
+                memcmp(&oldent->e, &newent->e, sizeof(oldent->e)) == 0) {
+                oldindex++;
+                newindex++;
+                continue;
+            }
             write_entity_delta(client, oldent, newent, flags);
             oldindex++;
             newindex++;
@@ -503,11 +510,11 @@ fix_old_origin(const client_t *client, entity_packed_t *state, const edict_t *en
 }
 #endif
 
-static bool SV_EntityVisible(const client_t *client, const server_entity_t *svent, const visrow_t *mask)
+static bool SV_EntityVisibleBits(const client_t *client, const server_entity_t *svent, const byte *mask)
 {
     if (svent->num_clusters == -1)
         // too many leafs for individual check, go by headnode
-        return CM_HeadnodeVisible(CM_NodeNum(client->cm, svent->headnode), mask->b);
+        return CM_HeadnodeVisible(CM_NodeNum(client->cm, svent->headnode), mask);
 
     // check individual leafs
     for (int i = 0; i < svent->num_clusters; i++)
@@ -568,6 +575,8 @@ static int entnumcmp(const void *p1, const void *p2)
     return a->s.number - b->s.number;
 }
 
+static edict_t *sv_frame_edicts[MAX_EDICTS];
+
 /*
 =============
 SV_BuildClientFrame
@@ -588,11 +597,13 @@ void SV_BuildClientFrame(client_t *client)
     const mleaf_t   *leaf;
     int         clientarea, clientcluster;
     visrow_t    clientphs;
+    bool        clientphs_ready = false;
     visrow_t    clientpvs;
     visrow_t    clientpvs2;
+    const byte  *pvs2_bits = NULL;
     bool        use_shadow_pvs2;
     int         max_packet_entities;
-    edict_t     *edicts[MAX_EDICTS];
+    edict_t     **edicts = sv_frame_edicts;
     int         num_edicts;
     qboolean (*visible)(edict_t *, edict_t *) = NULL;
     qboolean (*customize)(edict_t *, edict_t *, customize_entity_t *) = NULL;
@@ -655,11 +666,14 @@ void SV_BuildClientFrame(client_t *client)
     }
 
     CM_FatPVS(client->cm, &clientpvs, org);
-    BSP_ClusterVis(client->cm->cache, &clientphs, clientcluster, DVIS_PHS);
     use_shadow_pvs2 = client->csr->extended &&
         !(sv_shadow_strict_replication && sv_shadow_strict_replication->integer);
     if (use_shadow_pvs2) {
-        BSP_ClusterVis(client->cm->cache, &clientpvs2, clientcluster, DVIS_PVS2);
+        pvs2_bits = BSP_GetPvs2(client->cm->cache, clientcluster);
+        if (!pvs2_bits) {
+            BSP_ClusterVis(client->cm->cache, &clientpvs2, clientcluster, DVIS_PVS2);
+            pvs2_bits = clientpvs2.b;
+        }
     }
 
     // build up the list of visible entities
@@ -720,12 +734,19 @@ void SV_BuildClientFrame(client_t *client)
             bool shadow_affecting = use_shadow_pvs2 &&
                 ((ent->s.renderfx & RF_CASTSHADOW) ||
                  (ent->s.modelindex && !(ent->s.renderfx & RF_NOSHADOW)));
-            const visrow_t *entity_vis =
-                (beam_cull || sound_cull || (ent->s.renderfx & RF_CASTSHADOW))
-                    ? &clientphs
-                    : (shadow_affecting ? &clientpvs2 : &clientpvs);
+            bool needs_phs = beam_cull || sound_cull || (ent->s.renderfx & RF_CASTSHADOW);
+            const byte *entity_vis;
+            if (needs_phs) {
+                if (!clientphs_ready) {
+                    BSP_ClusterVis(client->cm->cache, &clientphs, clientcluster, DVIS_PHS);
+                    clientphs_ready = true;
+                }
+                entity_vis = clientphs.b;
+            } else {
+                entity_vis = shadow_affecting ? pvs2_bits : clientpvs.b;
+            }
 
-            if (!SV_EntityVisible(client, svent, entity_vis))
+            if (!SV_EntityVisibleBits(client, svent, entity_vis))
                 continue;
 
             // don't send sounds if they will be attenuated away
@@ -733,8 +754,8 @@ void SV_BuildClientFrame(client_t *client)
                 if (SV_EntityAttenuatedAway(org, ent)) {
                     if (!ent->s.modelindex)
                         continue;
-                    const visrow_t *sound_vis = shadow_affecting ? &clientpvs2 : &clientpvs;
-                    if (!beam_cull && !SV_EntityVisible(client, svent, sound_vis))
+                    const byte *sound_vis = shadow_affecting ? pvs2_bits : clientpvs.b;
+                    if (!beam_cull && !SV_EntityVisibleBits(client, svent, sound_vis))
                         continue;
                 }
             } else if (!ent->s.modelindex && !(ent->s.renderfx & RF_CASTSHADOW)) {
@@ -776,6 +797,7 @@ void SV_BuildClientFrame(client_t *client)
 
         // add it to the circular client_entities array
         state = &client->entities[client->next_entity & (client->num_entities - 1)];
+        memset(&state->e, 0, sizeof(state->e));
 
         // optionally customize it
         if (customize && customize(clent, ent, &temp)) {

@@ -569,6 +569,7 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
     scaled_height = height;
     power_of_two = GL_MakePowerOfTwo(&scaled_width, &scaled_height);
 
+    int auto_bias = 0;
     if (gl_should_picmip(type, image)) {
         // round world textures down, if requested
         if (type == IT_WALL && gl_round_down->integer) {
@@ -581,7 +582,6 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
         // let people sample down the world textures for speed, plus automatic
         // memory-pressure mip-bias & max-dimension ceiling on 32-bit / low-VRAM hosts
         cvar_t *picmip = r_picmip ? r_picmip : gl_picmip;
-        int auto_bias = 0;
         int max_budget_dim = gl_config.max_texture_size;
         Com_MemBudget_GetLiveState(&auto_bias, &max_budget_dim);
         int shift = min(Cvar_ClampInteger(picmip, 0, 31) + max(auto_bias, 0), 31);
@@ -638,20 +638,27 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
         qglTexImage2D(upload_target, baselevel, GL_RGBA, scaled_width,
                       scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaled);
     } else {
-        // Clear any stale error, then retry at half resolution on GL_OUT_OF_MEMORY.
-        while (qglGetError() != GL_NO_ERROR)
-            ;
+        const bool check_oom = (sizeof(void *) == 4) || (auto_bias > 0) ||
+            (gl_showerrors && gl_showerrors->integer > 1) ||
+            ((uint64_t)scaled_width * (uint64_t)scaled_height * 4ULL >= (1024ULL * 1024ULL));
+        if (check_oom) {
+            // Clear any stale error, then retry at half resolution on GL_OUT_OF_MEMORY.
+            while (qglGetError() != GL_NO_ERROR)
+                ;
+        }
         qglTexImage2D(GL_TEXTURE_2D, baselevel, comp, scaled_width,
                       scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaled);
-        while (qglGetError() == GL_OUT_OF_MEMORY && (scaled_width > 64 || scaled_height > 64)) {
-            Com_MemBudget_NoteOOMFallback("opengl-texture-downscale");
-            IMG_MipMap(scaled, scaled, scaled_width, scaled_height);
-            scaled_width = max(scaled_width >> 1, 1);
-            scaled_height = max(scaled_height >> 1, 1);
-            upload_width = scaled_width;
-            upload_height = scaled_height;
-            qglTexImage2D(GL_TEXTURE_2D, baselevel, comp, scaled_width,
-                          scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaled);
+        if (check_oom) {
+            while (qglGetError() == GL_OUT_OF_MEMORY && (scaled_width > 64 || scaled_height > 64)) {
+                Com_MemBudget_NoteOOMFallback("opengl-texture-downscale");
+                IMG_MipMap(scaled, scaled, scaled_width, scaled_height);
+                scaled_width = max(scaled_width >> 1, 1);
+                scaled_height = max(scaled_height >> 1, 1);
+                upload_width = scaled_width;
+                upload_height = scaled_height;
+                qglTexImage2D(GL_TEXTURE_2D, baselevel, comp, scaled_width,
+                              scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaled);
+            }
         }
     }
 
@@ -1177,7 +1184,11 @@ bool IMG_LoadCompressed(image_t *image, const r_compressed_image_t *cimg)
         return false;
     }
 
-    GL_ClearErrors();
+    const bool check_err = (sizeof(void *) == 4) ||
+        (gl_showerrors && gl_showerrors->integer > 1) ||
+        ((uint64_t)base_w * (uint64_t)base_h >= (1024ULL * 1024ULL));
+    if (check_err)
+        GL_ClearErrors();
     qglGenTextures(1, &image->texnum);
     GL_ForceTexture(TMU_TEXTURE, image->texnum);
 
@@ -1195,7 +1206,7 @@ bool IMG_LoadCompressed(image_t *image, const r_compressed_image_t *cimg)
         qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)(uploaded_mips - 1u));
     }
 
-    if (GL_ShowErrors("IMG_LoadCompressed")) {
+    if (check_err && GL_ShowErrors("IMG_LoadCompressed")) {
         GL_ForceTexture(TMU_TEXTURE, 0);
         qglDeleteTextures(1, &image->texnum);
         image->texnum = 0;

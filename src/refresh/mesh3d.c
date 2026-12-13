@@ -50,6 +50,15 @@ static struct {
     bool                    in_view;
     r_mesh3d_view_t         view;
     float                   vp_matrix[16];
+
+    /* Cached per-view GL state to avoid redundant binds/uniforms across draws */
+    bool                    state_valid;
+    uint32_t                last_flags;
+    GLuint                  last_tex0;
+    GLuint                  last_tex1;
+    GLuint                  last_vbo;
+    GLuint                  last_ebo;
+    float                   last_color[4];
 } gl_m3d;
 
 static void M3D_Mat4Mul(float out[16], const float a[16], const float b[16])
@@ -228,6 +237,9 @@ static bool M3D_EnsureProgram(void)
 
 static void M3D_BindVertexLayout(GLuint vbo, GLuint ebo)
 {
+    if (gl_m3d.state_valid && gl_m3d.last_vbo == vbo && gl_m3d.last_ebo == ebo)
+        return;
+
     if (gl_m3d.vao && qglBindVertexArray)
         qglBindVertexArray(gl_m3d.vao);
     qglBindBuffer(GL_ARRAY_BUFFER, vbo);
@@ -244,6 +256,8 @@ static void M3D_BindVertexLayout(GLuint vbo, GLuint ebo)
     qglVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, stride, (const void *)offsetof(r_mesh3d_vertex_t, lm_uv));
     qglEnableVertexAttribArray(4);
     qglVertexAttribPointer(4, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, (const void *)offsetof(r_mesh3d_vertex_t, rgba));
+    gl_m3d.last_vbo = vbo;
+    gl_m3d.last_ebo = ebo;
 }
 
 static void M3D_DrawBuffers(GLuint vbo, GLuint ebo, uint32_t num_indices,
@@ -266,16 +280,21 @@ static void M3D_DrawBuffers(GLuint vbo, GLuint ebo, uint32_t num_indices,
         col[3] = color[3];
     }
 
-    qglUseProgram(gl_m3d.program);
+    if (!gl_m3d.state_valid) {
+        qglUseProgram(gl_m3d.program);
+        if (gl_m3d.loc_light_dir >= 0) qglUniform3fv(gl_m3d.loc_light_dir, 1, gl_m3d.view.light_dir);
+        if (gl_m3d.loc_ambient >= 0) qglUniform3fv(gl_m3d.loc_ambient, 1, gl_m3d.view.ambient_rgb);
+        if (gl_m3d.loc_diffuse >= 0) qglUniform3fv(gl_m3d.loc_diffuse, 1, gl_m3d.view.diffuse_rgb);
+        if (gl_m3d.loc_tex0 >= 0) qglUniform1i(gl_m3d.loc_tex0, 0);
+        if (gl_m3d.loc_tex1 >= 0) qglUniform1i(gl_m3d.loc_tex1, 1);
+    }
+
     if (gl_m3d.loc_mvp >= 0) qglUniformMatrix4fv(gl_m3d.loc_mvp, 1, GL_FALSE, mvp);
     if (gl_m3d.loc_model >= 0) qglUniformMatrix4fv(gl_m3d.loc_model, 1, GL_FALSE, model);
-    if (gl_m3d.loc_color >= 0) qglUniform4fv(gl_m3d.loc_color, 1, col);
-    if (gl_m3d.loc_light_dir >= 0) qglUniform3fv(gl_m3d.loc_light_dir, 1, gl_m3d.view.light_dir);
-    if (gl_m3d.loc_ambient >= 0) qglUniform3fv(gl_m3d.loc_ambient, 1, gl_m3d.view.ambient_rgb);
-    if (gl_m3d.loc_diffuse >= 0) qglUniform3fv(gl_m3d.loc_diffuse, 1, gl_m3d.view.diffuse_rgb);
-    if (gl_m3d.loc_flags >= 0) qglUniform1i(gl_m3d.loc_flags, (GLint)flags);
-    if (gl_m3d.loc_tex0 >= 0) qglUniform1i(gl_m3d.loc_tex0, 0);
-    if (gl_m3d.loc_tex1 >= 0) qglUniform1i(gl_m3d.loc_tex1, 1);
+    if (!gl_m3d.state_valid || memcmp(gl_m3d.last_color, col, sizeof(col)) != 0) {
+        if (gl_m3d.loc_color >= 0) qglUniform4fv(gl_m3d.loc_color, 1, col);
+        memcpy(gl_m3d.last_color, col, sizeof(col));
+    }
 
     GLuint tex0 = TEXNUM_WHITE;
     if (texture) {
@@ -290,44 +309,64 @@ static void M3D_DrawBuffers(GLuint vbo, GLuint ebo, uint32_t num_indices,
             tex1 = img->texnum;
     }
 
-    qglActiveTexture(GL_TEXTURE0);
-    qglBindTexture(GL_TEXTURE_2D, tex0);
-    gls.texnums[TMU_TEXTURE] = tex0;
-    qglActiveTexture(GL_TEXTURE1);
-    qglBindTexture(GL_TEXTURE_2D, tex1);
-    gls.texnums[TMU_LIGHTMAP] = tex1;
-    qglActiveTexture(GL_TEXTURE0);
-    gls.server_tmu = TMU_TEXTURE;
-
-    if (flags & R_M3D_DEPTH_TEST) {
-        qglEnable(GL_DEPTH_TEST);
-        qglDepthFunc(GL_LEQUAL);
-    } else {
-        qglDisable(GL_DEPTH_TEST);
+    if (!gl_m3d.state_valid || gl_m3d.last_tex0 != tex0) {
+        qglActiveTexture(GL_TEXTURE0);
+        qglBindTexture(GL_TEXTURE_2D, tex0);
+        gls.texnums[TMU_TEXTURE] = tex0;
+        gls.server_tmu = TMU_TEXTURE;
+        gl_m3d.last_tex0 = tex0;
     }
-    qglDepthMask((flags & R_M3D_DEPTH_WRITE) ? GL_TRUE : GL_FALSE);
-
-    if (flags & (R_M3D_CULL_BACK | R_M3D_CULL_FRONT)) {
-        qglEnable(GL_CULL_FACE);
-        qglCullFace((flags & R_M3D_CULL_FRONT) ? GL_FRONT : GL_BACK);
-    } else {
-        qglDisable(GL_CULL_FACE);
+    if (!gl_m3d.state_valid || gl_m3d.last_tex1 != tex1) {
+        qglActiveTexture(GL_TEXTURE1);
+        qglBindTexture(GL_TEXTURE_2D, tex1);
+        gls.texnums[TMU_LIGHTMAP] = tex1;
+        qglActiveTexture(GL_TEXTURE0);
+        gls.server_tmu = TMU_TEXTURE;
+        gl_m3d.last_tex1 = tex1;
     }
 
-    if (flags & R_M3D_BLEND_ALPHA) {
-        qglEnable(GL_BLEND);
-        qglBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    } else if (flags & R_M3D_BLEND_ADD) {
-        qglEnable(GL_BLEND);
-        qglBlendFunc(GL_SRC_ALPHA, GL_ONE);
-    } else if (flags & R_M3D_BLEND_FILTER) {
-        qglEnable(GL_BLEND);
-        qglBlendFunc(GL_DST_COLOR, GL_ZERO);
-    } else {
-        qglDisable(GL_BLEND);
+    const uint32_t diff = gl_m3d.state_valid ? (flags ^ gl_m3d.last_flags) : ~0u;
+    if (diff) {
+        if (gl_m3d.loc_flags >= 0) qglUniform1i(gl_m3d.loc_flags, (GLint)flags);
+        if (diff & R_M3D_DEPTH_TEST) {
+            if (flags & R_M3D_DEPTH_TEST) {
+                qglEnable(GL_DEPTH_TEST);
+                qglDepthFunc(GL_LEQUAL);
+            } else {
+                qglDisable(GL_DEPTH_TEST);
+            }
+        }
+        if (diff & R_M3D_DEPTH_WRITE)
+            qglDepthMask((flags & R_M3D_DEPTH_WRITE) ? GL_TRUE : GL_FALSE);
+
+        if (diff & (R_M3D_CULL_BACK | R_M3D_CULL_FRONT)) {
+            if (flags & (R_M3D_CULL_BACK | R_M3D_CULL_FRONT)) {
+                qglEnable(GL_CULL_FACE);
+                qglCullFace((flags & R_M3D_CULL_FRONT) ? GL_FRONT : GL_BACK);
+            } else {
+                qglDisable(GL_CULL_FACE);
+            }
+        }
+
+        if (diff & (R_M3D_BLEND_ALPHA | R_M3D_BLEND_ADD | R_M3D_BLEND_FILTER)) {
+            if (flags & R_M3D_BLEND_ALPHA) {
+                qglEnable(GL_BLEND);
+                qglBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            } else if (flags & R_M3D_BLEND_ADD) {
+                qglEnable(GL_BLEND);
+                qglBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            } else if (flags & R_M3D_BLEND_FILTER) {
+                qglEnable(GL_BLEND);
+                qglBlendFunc(GL_DST_COLOR, GL_ZERO);
+            } else {
+                qglDisable(GL_BLEND);
+            }
+        }
+        gl_m3d.last_flags = flags;
     }
 
     M3D_BindVertexLayout(vbo, ebo);
+    gl_m3d.state_valid = true;
     GLenum mode = (flags & R_M3D_LINES) ? GL_LINES : GL_TRIANGLES;
     qglDrawElements(mode, (GLsizei)num_indices, GL_UNSIGNED_INT, NULL);
 }
@@ -347,6 +386,9 @@ void GL_R_Mesh3D_BeginView(const r_mesh3d_view_t *view)
     }
     M3D_Mat4Mul(gl_m3d.vp_matrix, gl_m3d.view.proj_matrix, gl_m3d.view.view_matrix);
     gl_m3d.in_view = true;
+    gl_m3d.state_valid = false;
+    gl_m3d.last_vbo = 0;
+    gl_m3d.last_ebo = 0;
 
     const int gl_y = r_config.height - (view->y + view->height);
     qglViewport(view->x, gl_y, view->width, view->height);
@@ -477,18 +519,20 @@ void GL_R_Mesh3D_DrawImmediate(const r_mesh3d_vertex_t *verts, uint32_t num_vert
     qglBindBuffer(GL_ARRAY_BUFFER, gl_m3d.dyn_vbo);
     if (vbytes > gl_m3d.dyn_vbo_bytes) {
         size_t cap = max(vbytes, (size_t)65536u);
-        qglBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)cap, NULL, GL_STREAM_DRAW);
         gl_m3d.dyn_vbo_bytes = cap;
     }
+    qglBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)gl_m3d.dyn_vbo_bytes, NULL, GL_STREAM_DRAW);
     qglBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)vbytes, verts);
 
     qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_m3d.dyn_ebo);
     if (ibytes > gl_m3d.dyn_ebo_bytes) {
         size_t cap = max(ibytes, (size_t)32768u);
-        qglBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)cap, NULL, GL_STREAM_DRAW);
         gl_m3d.dyn_ebo_bytes = cap;
     }
+    qglBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)gl_m3d.dyn_ebo_bytes, NULL, GL_STREAM_DRAW);
     qglBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, (GLsizeiptr)ibytes, indices);
+    gl_m3d.last_vbo = 0;
+    gl_m3d.last_ebo = 0;
 
     M3D_DrawBuffers(gl_m3d.dyn_vbo, gl_m3d.dyn_ebo, num_indices,
                     model_mat4, texture, lightmap, flags, color);

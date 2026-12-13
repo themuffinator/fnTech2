@@ -332,6 +332,16 @@ int32_t PolySpatialGrid::FindNearestPoly(const std::vector<NavPoly> &polys,
                 if (poly.maxs.z < minZ || poly.mins.z > maxZ) {
                     continue;
                 }
+                if (pos.x < poly.mins.x - r || pos.x > poly.maxs.x + r ||
+                    pos.y < poly.mins.y - r || pos.y > poly.maxs.y + r) {
+                    continue;
+                }
+                const float ax = (pos.x < poly.mins.x) ? (poly.mins.x - pos.x) : ((pos.x > poly.maxs.x) ? (pos.x - poly.maxs.x) : 0.0f);
+                const float ay = (pos.y < poly.mins.y) ? (poly.mins.y - pos.y) : ((pos.y > poly.maxs.y) ? (pos.y - poly.maxs.y) : 0.0f);
+                const float az = (pos.z < poly.mins.z) ? (poly.mins.z - pos.z) : ((pos.z > poly.maxs.z) ? (pos.z - poly.maxs.z) : 0.0f);
+                if (ax * ax + ay * ay + az * az * 3.0f >= bestScore) {
+                    continue;
+                }
 
                 const Vec3 cp = ClosestPointOnPoly(poly, pos);
                 const float d2 = Dist2DSq(pos, cp);

@@ -93,6 +93,7 @@ typedef struct {
     unsigned    srcnum;
     vec3_t      last_origin;
     unsigned    last_time;
+    float       last_pitch;
     bool        has_last_origin;
 #endif
 } channel_t;

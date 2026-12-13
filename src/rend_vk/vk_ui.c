@@ -98,6 +98,7 @@ typedef struct {
 
 typedef struct {
     bool in_use;
+    uint32_t next_free;
     r_ui_vertex_t *verts;
     uint32_t num_verts;
     uint32_t *indices;
@@ -208,6 +209,12 @@ typedef struct {
 
     vk_ui_geom_slot_t *geoms;
     uint32_t geom_capacity;
+    uint32_t geom_free_head;
+
+    bool linear_mipmap_blit_queried;
+    bool linear_mipmap_blit_supported;
+    uint32_t compressed_fmt_queried_mask;
+    VkFormat compressed_fmt_cache[16];
 
     vk_ui_frame_buffers_t frame_buffers[VK_MAX_FRAMES_IN_FLIGHT];
 
@@ -1381,14 +1388,18 @@ static bool VK_UI_SupportsLinearMipmapBlit(void) {
   if (!vk_ui.ctx || !vk_ui.ctx->physical_device) {
     return false;
   }
-
-  VkFormatProperties properties;
-  vkGetPhysicalDeviceFormatProperties(vk_ui.ctx->physical_device,
-                                      VK_FORMAT_R8G8B8A8_UNORM, &properties);
-  const VkFormatFeatureFlags required =
-      VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
-      VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-  return (properties.optimalTilingFeatures & required) == required;
+  if (!vk_ui.linear_mipmap_blit_queried) {
+    VkFormatProperties properties;
+    vkGetPhysicalDeviceFormatProperties(vk_ui.ctx->physical_device,
+                                        VK_FORMAT_R8G8B8A8_UNORM, &properties);
+    const VkFormatFeatureFlags required =
+        VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    vk_ui.linear_mipmap_blit_supported =
+        (properties.optimalTilingFeatures & required) == required;
+    vk_ui.linear_mipmap_blit_queried = true;
+  }
+  return vk_ui.linear_mipmap_blit_supported;
 }
 
 static uint32_t VK_UI_ImageMipLevelCount(const vk_ui_image_t *image, int width,
@@ -1436,6 +1447,11 @@ static VkFormat VK_UI_CompressedVkFormat(r_tex_compressed_fmt_t fmt)
     if (!vk_ui.ctx || !vk_ui.ctx->physical_device || !vk_ui.ctx->bc_compression_supported) {
         return VK_FORMAT_UNDEFINED;
     }
+    const unsigned idx = (unsigned)fmt;
+    if (idx < q_countof(vk_ui.compressed_fmt_cache) &&
+        (vk_ui.compressed_fmt_queried_mask & (1u << idx))) {
+        return vk_ui.compressed_fmt_cache[idx];
+    }
     VkFormat vk_fmt = VK_FORMAT_UNDEFINED;
     switch (fmt) {
     case R_TEX_FMT_BC1_RGB:   vk_fmt = VK_FORMAT_BC1_RGB_UNORM_BLOCK; break;
@@ -1452,7 +1468,11 @@ static VkFormat VK_UI_CompressedVkFormat(r_tex_compressed_fmt_t fmt)
     VkFormatProperties props;
     vkGetPhysicalDeviceFormatProperties(vk_ui.ctx->physical_device, vk_fmt, &props);
     if (!(props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
-        return VK_FORMAT_UNDEFINED;
+        vk_fmt = VK_FORMAT_UNDEFINED;
+    }
+    if (idx < q_countof(vk_ui.compressed_fmt_cache)) {
+        vk_ui.compressed_fmt_cache[idx] = vk_fmt;
+        vk_ui.compressed_fmt_queried_mask |= (1u << idx);
     }
     return vk_fmt;
 }
@@ -2412,7 +2432,13 @@ static bool VK_UI_UploadImageDataCpuMips(vk_ui_image_t *image, int width, int he
         h = max(h >> 1, 1);
     }
 
-    VkBuffer staging_buffer = VK_NULL_HANDLE;
+    if (vk_ui.upload_batch_count) {
+    if (!VK_UI_FlushUploadBatchKeepActive()) {
+      return false;
+    }
+  }
+
+  VkBuffer staging_buffer = VK_NULL_HANDLE;
     VkDeviceMemory staging_memory = VK_NULL_HANDLE;
     void *staging_mapped = NULL;
     if (!VK_UI_CreateBuffer(total_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -2423,12 +2449,32 @@ static bool VK_UI_UploadImageDataCpuMips(vk_ui_image_t *image, int width, int he
     }
 
     byte *base = (byte *)staging_mapped;
-    memcpy(base, rgba, (size_t)width * (size_t)height * 4u);
-    for (uint32_t level = 1; level < mip_levels; ++level) {
-        VK_UI_BoxDownsampleRGBA(base + mip_offsets[level - 1],
-                                mip_w[level - 1], mip_h[level - 1],
-                                base + mip_offsets[level],
-                                mip_w[level], mip_h[level]);
+    const size_t base_bytes = (size_t)width * (size_t)height * 4u;
+    memcpy(base, rgba, base_bytes);
+    if (mip_levels > 1u) {
+        // Generate mip chain in cached system RAM rather than reading back from
+        // uncached write-combined staging memory, then copy sequentially.
+        const size_t tail_bytes = total_bytes - base_bytes;
+        byte *mip_buf = tail_bytes ? malloc(tail_bytes) : NULL;
+        if (mip_buf) {
+            const byte *prev_ptr = rgba;
+            for (uint32_t level = 1; level < mip_levels; ++level) {
+                byte *dst_ptr = mip_buf + (mip_offsets[level] - base_bytes);
+                VK_UI_BoxDownsampleRGBA(prev_ptr,
+                                        mip_w[level - 1], mip_h[level - 1],
+                                        dst_ptr, mip_w[level], mip_h[level]);
+                prev_ptr = dst_ptr;
+            }
+            memcpy(base + base_bytes, mip_buf, tail_bytes);
+            free(mip_buf);
+        } else {
+            for (uint32_t level = 1; level < mip_levels; ++level) {
+                VK_UI_BoxDownsampleRGBA(base + mip_offsets[level - 1],
+                                        mip_w[level - 1], mip_h[level - 1],
+                                        base + mip_offsets[level],
+                                        mip_w[level], mip_h[level]);
+            }
+        }
     }
 
     for (uint32_t level = 0; level < mip_levels; ++level) {
@@ -2565,7 +2611,13 @@ static bool VK_UI_UploadCompressedImageData(vk_ui_image_t *image,
         }
     }
 
-    VkBuffer staging_buffer = VK_NULL_HANDLE;
+    if (vk_ui.upload_batch_count) {
+    if (!VK_UI_FlushUploadBatchKeepActive()) {
+      return false;
+    }
+  }
+
+  VkBuffer staging_buffer = VK_NULL_HANDLE;
     VkDeviceMemory staging_memory = VK_NULL_HANDLE;
     void *staging_mapped = NULL;
     if (!VK_UI_CreateBuffer(total_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -2679,6 +2731,12 @@ static bool VK_UI_UploadImageData(vk_ui_image_t *image, int width, int height,
     }
   }
 
+  if (vk_ui.upload_batch_count) {
+    if (!VK_UI_FlushUploadBatchKeepActive()) {
+      return false;
+    }
+  }
+
   VkBuffer staging_buffer = VK_NULL_HANDLE;
   VkDeviceMemory staging_memory = VK_NULL_HANDLE;
   void *staging_mapped = NULL;
@@ -2728,7 +2786,13 @@ static bool VK_UI_UploadImageDataSubRect(vk_ui_image_t *image, int x, int y,
         return false;
     }
 
-    VkBuffer staging_buffer = VK_NULL_HANDLE;
+    if (vk_ui.upload_batch_count) {
+    if (!VK_UI_FlushUploadBatchKeepActive()) {
+      return false;
+    }
+  }
+
+  VkBuffer staging_buffer = VK_NULL_HANDLE;
     VkDeviceMemory staging_memory = VK_NULL_HANDLE;
     void *staging_mapped = NULL;
 
@@ -5471,6 +5535,7 @@ void VK_UI_Shutdown(vk_context_t *ctx)
         free(vk_ui.geoms);
         vk_ui.geoms = NULL;
         vk_ui.geom_capacity = 0;
+        vk_ui.geom_free_head = 0;
     }
 
     for (uint32_t i = 1; i < vk_ui.image_capacity; ++i) {
@@ -5561,7 +5626,7 @@ void VK_UI_BeginFrame(void)
         return;
     }
 
-    if (vk_ui.upload_batch_count) {
+    if (vk_ui.upload_batch_active || vk_ui.upload_batch_count) {
         VK_UI_FlushUploadBatch();
     }
 
@@ -5738,7 +5803,10 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
     };
 
     bool ui_bound = false;
+    bool scissor_valid = false;
+    VkRect2D last_scissor = { { 0, 0 }, { 0, 0 } };
     VkPipeline bound_pipeline = VK_NULL_HANDLE;
+    VkDescriptorSet last_set = VK_NULL_HANDLE;
     VkDeviceSize offset = 0;
 
     for (uint32_t i = 0; i < vk_ui.draw_count; ++i) {
@@ -5746,7 +5814,9 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
         if (draw->mesh3d_cmd_plus1) {
             VK_Mesh3D_RecordCmd(cmd, extent, multisampled_scene, draw->mesh3d_cmd_plus1 - 1u);
             ui_bound = false;
+            scissor_valid = false;
             bound_pipeline = VK_NULL_HANDLE;
+            last_set = VK_NULL_HANDLE;
             continue;
         }
 
@@ -5779,11 +5849,22 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
             bound_pipeline = wanted;
         }
 
-        vkCmdSetScissor(cmd, 0, 1, &draw->scissor);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                vk_ui.pipeline_layout,
-                                0, 1, &draw->descriptor_set,
-                                0, NULL);
+        if (!scissor_valid ||
+            draw->scissor.offset.x != last_scissor.offset.x ||
+            draw->scissor.offset.y != last_scissor.offset.y ||
+            draw->scissor.extent.width != last_scissor.extent.width ||
+            draw->scissor.extent.height != last_scissor.extent.height) {
+            vkCmdSetScissor(cmd, 0, 1, &draw->scissor);
+            last_scissor = draw->scissor;
+            scissor_valid = true;
+        }
+        if (draw->descriptor_set != last_set) {
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    vk_ui.pipeline_layout,
+                                    0, 1, &draw->descriptor_set,
+                                    0, NULL);
+            last_set = draw->descriptor_set;
+        }
         vkCmdDrawIndexed(cmd, draw->index_count, 1, draw->first_index, 0, 0);
         VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_UI, 0, draw->index_count);
     }
@@ -6885,21 +6966,23 @@ r_ui_geom_t VK_UI_CompileGeometry(const r_ui_vertex_t *verts, uint32_t num_verts
     if (!vk_ui.initialized || !verts || !indices || !num_verts || !num_indices || (num_indices % 3) != 0)
         return out;
 
-    uint32_t slot_idx = 0;
-    for (uint32_t i = 1; i < vk_ui.geom_capacity; ++i) {
-        if (!vk_ui.geoms[i].in_use) {
-            slot_idx = i;
-            break;
-        }
-    }
-    if (!slot_idx) {
-        uint32_t new_cap = vk_ui.geom_capacity ? vk_ui.geom_capacity * 2 : 256;
+    uint32_t slot_idx = vk_ui.geom_free_head;
+    if (slot_idx) {
+        vk_ui.geom_free_head = vk_ui.geoms[slot_idx].next_free;
+        vk_ui.geoms[slot_idx].next_free = 0;
+    } else {
+        uint32_t old_cap = vk_ui.geom_capacity;
+        uint32_t new_cap = old_cap ? old_cap * 2u : 256u;
         vk_ui_geom_slot_t *grown = realloc(vk_ui.geoms, new_cap * sizeof(*grown));
         if (!grown)
             return out;
-        memset(grown + vk_ui.geom_capacity, 0,
-               (new_cap - vk_ui.geom_capacity) * sizeof(*grown));
-        slot_idx = vk_ui.geom_capacity ? vk_ui.geom_capacity : 1;
+        memset(grown + old_cap, 0, (new_cap - old_cap) * sizeof(*grown));
+        uint32_t first_new = old_cap ? old_cap : 1u;
+        for (uint32_t i = first_new + 1u; i < new_cap; ++i) {
+            grown[i].next_free = (i + 1u < new_cap) ? (i + 1u) : 0u;
+        }
+        vk_ui.geom_free_head = (first_new + 1u < new_cap) ? (first_new + 1u) : 0u;
+        slot_idx = first_new;
         vk_ui.geoms = grown;
         vk_ui.geom_capacity = new_cap;
     }
@@ -6909,6 +6992,8 @@ r_ui_geom_t VK_UI_CompileGeometry(const r_ui_vertex_t *verts, uint32_t num_verts
     if (!vcopy || !icopy) {
         free(vcopy);
         free(icopy);
+        vk_ui.geoms[slot_idx].next_free = vk_ui.geom_free_head;
+        vk_ui.geom_free_head = slot_idx;
         return out;
     }
     memcpy(vcopy, verts, (size_t)num_verts * sizeof(*vcopy));
@@ -6933,6 +7018,8 @@ void VK_UI_ReleaseGeometry(r_ui_geom_t geom)
     free(slot->verts);
     free(slot->indices);
     memset(slot, 0, sizeof(*slot));
+    slot->next_free = vk_ui.geom_free_head;
+    vk_ui.geom_free_head = geom.handle;
 }
 
 void VK_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,

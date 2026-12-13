@@ -332,6 +332,11 @@ bool SaveUI_GetSnapshot(save_ui_snapshot_t *out)
     return g_cache.ready;
 }
 
+uint32_t SaveUI_GetGeneration(void)
+{
+    return g_cache.generation;
+}
+
 bool SaveUI_FindSlot(const char *slot, save_ui_entry_t *out)
 {
     if (!slot || !slot[0] || !out)

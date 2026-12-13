@@ -161,7 +161,8 @@ static int Q1_SV_FlyMove(q1_edict_t *ent, float time, q1_trace_t *steptrace)
             return 3;
         }
 
-        VectorCopy(tr.plane.normal, planes[numplanes++]);
+        VectorCopy(tr.plane.normal, planes[numplanes]);
+        numplanes++;
 
         int i, j;
         for (i = 0; i < numplanes; i++) {
@@ -266,11 +267,16 @@ static void Q1_SV_PushMove(q1_edict_t *pusher, float movetime)
         AngleVectors(amove, forward, right, up);
     }
 
-    int max_moved = q1_sv.num_edicts > 0 ? q1_sv.num_edicts : 1;
-    q1_edict_t **moved_edict = Z_Malloc(sizeof(*moved_edict) * (size_t)max_moved);
-    vec3_t *moved_from = Z_Malloc(sizeof(*moved_from) * (size_t)max_moved);
-    vec3_t *moved_angles = Z_Malloc(sizeof(*moved_angles) * (size_t)max_moved);
+    // Reusable static scratch buffers eliminate 3 heap malloc/free pairs per moving door/plat tick.
+    static q1_edict_t *s_moved_edict[Q1_MAX_EDICTS];
+    static vec3_t      s_moved_from[Q1_MAX_EDICTS];
+    static vec3_t      s_moved_angles[Q1_MAX_EDICTS];
+    int max_moved = q1_sv.num_edicts < Q1_MAX_EDICTS ? q1_sv.num_edicts : Q1_MAX_EDICTS;
+    q1_edict_t **moved_edict = s_moved_edict;
+    vec3_t *moved_from = s_moved_from;
+    vec3_t *moved_angles = s_moved_angles;
     int num_moved = 0;
+    const int32_t pusher_prog = Q1_EDICT_TO_PROG(pusher);
 
     for (int e = 1; e < q1_sv.num_edicts; e++) {
         q1_edict_t *check = Q1_EDICT_NUM(e);
@@ -283,7 +289,7 @@ static void Q1_SV_PushMove(q1_edict_t *pusher, float movetime)
 
         // Only move entities standing on the pusher or inside its swept bbox
         if (!(((int)check->v.flags & Q1_FL_ONGROUND) &&
-              Q1_PROG_TO_EDICT(check->v.groundentity) == pusher)) {
+              check->v.groundentity == pusher_prog)) {
             if (check->v.absmin[0] >= maxs[0] || check->v.absmin[1] >= maxs[1] ||
                 check->v.absmin[2] >= maxs[2] || check->v.absmax[0] <= mins[0] ||
                 check->v.absmax[1] <= mins[1] || check->v.absmax[2] <= mins[2]) {
@@ -343,7 +349,7 @@ static void Q1_SV_PushMove(q1_edict_t *pusher, float movetime)
             pusher->v.ltime -= movetime;
 
             if (pusher->v.blocked) {
-                q1_pr.global_struct->self = Q1_EDICT_TO_PROG(pusher);
+                q1_pr.global_struct->self = pusher_prog;
                 q1_pr.global_struct->other = Q1_EDICT_TO_PROG(check);
                 Q1_PR_ExecuteProgram(pusher->v.blocked);
             }
@@ -353,16 +359,9 @@ static void Q1_SV_PushMove(q1_edict_t *pusher, float movetime)
                 VectorCopy(moved_angles[i], moved_edict[i]->v.angles);
                 Q1_SV_LinkEdict(moved_edict[i], false);
             }
-            Z_Free(moved_edict);
-            Z_Free(moved_from);
-            Z_Free(moved_angles);
             return;
         }
     }
-
-    Z_Free(moved_edict);
-    Z_Free(moved_from);
-    Z_Free(moved_angles);
 }
 
 static void Q1_SV_Physics_Pusher(q1_edict_t *ent)

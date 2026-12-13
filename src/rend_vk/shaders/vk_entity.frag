@@ -30,6 +30,7 @@
 // -1 = unspecialized dynamic dispatch, 0 = Hard, 1 = PCF,
 //  2 = Moment (VSM/EVSM), 3 = PCSS (with PCF fallback for secondary lights).
 layout(constant_id = 0) const int SHADOW_FILTER_SPEC = -1;
+layout(constant_id = 1) const int RETRO_3D_SPEC = 0;
 
 struct shadow_page_t {
     mat4 matrix;
@@ -329,26 +330,32 @@ float shadow_moment_factor_pl(int page, int pool, float layer, float texel_size,
     return shadow_chebyshev(moments.xy, depth, vsm_min_var, 0.30);
 }
 
-float shadow_sample_page_covered(int page, vec3 world_pos, vec3 normal,
-                                 out float covered) {
-    covered = 0.0;
+bool shadow_project_page(int page, vec3 world_pos, vec3 normal,
+                         out vec4 out_clip, out vec3 out_tc, out float out_covered) {
+    out_covered = 0.0;
     if (page < 0 || page >= int(shadow_global.x)) {
-        return 1.0;
+        return false;
     }
 
     vec3 sample_pos = world_pos + normal * shadow_pages[page].params.w;
     vec4 clip = shadow_pages[page].matrix * vec4(sample_pos, 1.0);
     if (clip.w <= 0.0) {
-        return 1.0;
+        return false;
     }
 
     float inv_w = 0.5 / clip.w;
     vec3 tc = clip.xyz * inv_w + vec3(0.5);
     if (any(lessThan(tc, vec3(0.0))) || any(greaterThan(tc, vec3(1.0)))) {
-        return 1.0;
+        return false;
     }
 
-    covered = min(min(tc.x, 1.0 - tc.x), min(tc.y, 1.0 - tc.y));
+    out_clip = clip;
+    out_tc = tc;
+    out_covered = min(min(tc.x, 1.0 - tc.x), min(tc.y, 1.0 - tc.y));
+    return true;
+}
+
+float shadow_filter_page(int page, vec4 clip, vec3 tc, vec3 normal) {
     int pool = shadow_page_pool(page);
     float layer = float(shadow_page_layer(page));
     float texel_size = shadow_pages[page].params.y;
@@ -416,47 +423,67 @@ float shadow_sun_factor(vec3 world_pos, vec3 normal) {
     }
     int first_page = int(shadow_sun.x + 0.5);
     int page_count = int(shadow_sun.y + 0.5);
-    bool has_first = false;
-    float first_factor = 1.0;
-    float first_covered = 0.0;
+    int p0 = -1;
+    int p1 = -1;
+    vec4 clip0 = vec4(0.0);
+    vec4 clip1 = vec4(0.0);
+    vec3 tc0 = vec3(0.0);
+    vec3 tc1 = vec3(0.0);
+    float cov0 = 0.0;
     for (int i = 0; i < 4; i++) {
         if (i >= page_count) {
             break;
         }
+        vec4 c;
+        vec3 t;
         float covered = 0.0;
-        float factor = shadow_sample_page_covered(first_page + i, world_pos,
-                                                  normal, covered);
-        if (has_first) {
-            if (covered > 0.0) {
-                return mix(factor, first_factor,
-                           smoothstep(0.0, 0.12, first_covered));
-            }
-            return mix(1.0, first_factor, smoothstep(0.0, 0.10, first_covered));
-        }
+        shadow_project_page(first_page + i, world_pos, normal, c, t, covered);
         if (covered <= 0.0) {
+            if (p0 >= 0) {
+                break;
+            }
             continue;
         }
-        if (i + 1 >= page_count) {
-            return mix(1.0, factor, smoothstep(0.0, 0.10, covered));
+        if (p0 < 0) {
+            p0 = first_page + i;
+            clip0 = c;
+            tc0 = t;
+            cov0 = covered;
+            if (cov0 > 0.12 || i + 1 >= page_count) {
+                break;
+            }
+        } else {
+            p1 = first_page + i;
+            clip1 = c;
+            tc1 = t;
+            break;
         }
-        if (covered > 0.12) {
-            return factor;
-        }
-        has_first = true;
-        first_factor = factor;
-        first_covered = covered;
     }
-    return has_first
-        ? mix(1.0, first_factor, smoothstep(0.0, 0.10, first_covered))
-        : 1.0;
+    if (p0 < 0) {
+        return 1.0;
+    }
+    float f0 = shadow_filter_page(p0, clip0, tc0, normal);
+    if (p1 >= 0) {
+        float f1 = shadow_filter_page(p1, clip1, tc1, normal);
+        return mix(f1, f0, smoothstep(0.0, 0.12, cov0));
+    }
+    if (cov0 > 0.12 && p0 + 1 < first_page + page_count) {
+        return f0;
+    }
+    return mix(1.0, f0, smoothstep(0.0, 0.10, cov0));
 }
 
 float shadow_sample_page(int page, vec3 world_pos, vec3 normal) {
+    vec4 clip;
+    vec3 tc;
     float covered = 0.0;
-    return shadow_sample_page_covered(page, world_pos, normal, covered);
+    if (!shadow_project_page(page, world_pos, normal, clip, tc, covered)) {
+        return 1.0;
+    }
+    return shadow_filter_page(page, clip, tc, normal);
 }
 
-float shadow_point_page(shadow_dlight_t light, vec3 light_to_frag) {
+float shadow_point_page(vec4 pages0, vec4 pages1, vec3 light_to_frag) {
     vec3 adir = abs(light_to_frag);
     int face;
     if (adir.x >= adir.y && adir.x >= adir.z) {
@@ -466,20 +493,21 @@ float shadow_point_page(shadow_dlight_t light, vec3 light_to_frag) {
     } else {
         face = light_to_frag.z >= 0.0 ? 4 : 5;
     }
-    return face < 4 ? light.shadow_pages0[face] : light.shadow_pages1[face - 4];
+    return face < 4 ? pages0[face] : pages1[face - 4];
 }
 
-float shadow_factor_for_light(shadow_dlight_t light, vec3 world_pos,
-                              vec3 normal) {
-    float kind = light.shadow_pages1.z;
+float shadow_factor_for_light(int i, vec3 light_pos, vec4 pages1,
+                              vec3 world_pos, vec3 normal) {
+    float kind = pages1.z;
     if (kind < 0.5 || shadow_global.x <= 0.0 ||
         (in_flags & VK_ENTITY_VERTEX_NO_SHADOW) != 0u) {
         return 1.0;
     }
 
+    vec4 pages0 = light_table.lights[i].shadow_pages0;
     float page = kind < 1.5
-        ? shadow_point_page(light, world_pos - light.position_radius.xyz)
-        : light.shadow_pages0.x;
+        ? shadow_point_page(pages0, pages1, world_pos - light_pos)
+        : pages0.x;
     if (page < 0.0) {
         return 1.0;
     }
@@ -487,9 +515,10 @@ float shadow_factor_for_light(shadow_dlight_t light, vec3 world_pos,
 }
 
 vec3 eval_dynamic_light(int i, vec3 world_pos, vec3 normal) {
-    shadow_dlight_t light = light_table.lights[i];
-    vec3 light_dir = light.position_radius.xyz - world_pos;
-    float light_radius = light.position_radius.w;
+    // Stage SSBO loads behind distance/facing/cone culls to cut bandwidth and VGPRs.
+    vec4 pos_rad = light_table.lights[i].position_radius;
+    vec3 light_dir = pos_rad.xyz - world_pos;
+    float light_radius = pos_rad.w;
     float dist2 = dot(light_dir, light_dir);
     if (dist2 >= light_radius * light_radius) {
         return vec3(0.0);
@@ -501,9 +530,10 @@ vec3 eval_dynamic_light(int i, vec3 world_pos, vec3 normal) {
         return vec3(0.0);
     }
 
+    vec4 col_int = light_table.lights[i].color_intensity;
     vec3 dir = light_dir / max(dist, 1.0);
     float lambert;
-    if (light.color_intensity.r < 0.0) {
+    if (col_int.r < 0.0) {
         lambert = 1.0;
     } else {
         lambert = max(dot(normal, dir), 0.0);
@@ -512,15 +542,16 @@ vec3 eval_dynamic_light(int i, vec3 world_pos, vec3 normal) {
         }
     }
 
-    vec3 result = light.color_intensity.rgb * light.color_intensity.a *
-        atten * lambert;
+    vec3 result = col_int.rgb * (col_int.a * atten * lambert);
 
+    vec4 cone = light_table.lights[i].cone;
+    vec4 pages1 = light_table.lights[i].shadow_pages1;
     bool owner_weapon_spot =
         (in_flags & VK_ENTITY_VERTEX_WEAPON) != 0u &&
-        light.shadow_pages1.w > 0.5;
-    if (light.cone.w != 0.0 && !owner_weapon_spot) {
-        float mag = -dot(dir, light.cone.xyz);
-        float cone_cos = clamp(light.cone.w, -1.0, 0.9999);
+        pages1.w > 0.5;
+    if (cone.w != 0.0 && !owner_weapon_spot) {
+        float mag = -dot(dir, cone.xyz);
+        float cone_cos = clamp(cone.w, -1.0, 0.9999);
         float spot = clamp((mag - cone_cos) /
                            max(1.0 - cone_cos, 0.0001), 0.0, 1.0);
         if (spot <= 0.0) {
@@ -533,7 +564,7 @@ vec3 eval_dynamic_light(int i, vec3 world_pos, vec3 normal) {
         return vec3(0.0);
     }
 
-    return result * shadow_factor_for_light(light, world_pos, normal);
+    return result * shadow_factor_for_light(i, pos_rad.xyz, pages1, world_pos, normal);
 }
 
 vec3 calc_dynamic_lights(vec3 world_pos, vec3 normal) {
@@ -631,6 +662,9 @@ vec3 safe_normal(vec3 normal) {
 }
 
 vec2 retro_resolve_uv(vec2 persp_uv, vec2 aff_uv, float packed_mode) {
+    if (RETRO_3D_SPEC == 0) {
+        return persp_uv;
+    }
     float affine_amt = (packed_mode >= 1.5) ? (packed_mode - 2.0) : packed_mode;
     if (affine_amt > 0.001) {
         return persp_uv + clamp(aff_uv - persp_uv, vec2(-0.5), vec2(0.5)) * affine_amt;
@@ -663,6 +697,9 @@ vec4 sample_n64_3point(sampler2D tex, vec2 uv) {
 }
 
 vec4 sample_retro_base(sampler2D tex, vec2 uv) {
+    if (RETRO_3D_SPEC == 0) {
+        return texture(tex, uv);
+    }
     return (shadow_glowmap_tuning.w >= 1.5) ? sample_n64_3point(tex, uv)
                                             : texture(tex, uv);
 }
@@ -869,6 +906,19 @@ void main() {
         if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
             base.rgb *= texture_intensity;
         }
+        const uint both_colorize =
+            VK_ENTITY_VERTEX_ITEM_COLORIZE | VK_ENTITY_VERTEX_ITEM_COLORIZE_BASE;
+        if ((in_flags & both_colorize) == both_colorize) {
+            // Single-pass opaque item colorize: base+glow blended with luminance-tinted overlay.
+            float lum = dot(base.rgb, vec3(0.299, 0.587, 0.114));
+            float oa = base.a * in_color.a;
+            out_color = vec4(mix(base.rgb + glow_emission, lum * in_color.rgb, oa), base.a);
+            float fog_atten = apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
+#ifdef VK_ENTITY_BLOOM_MRT
+            out_bloom = vec4(glow_emission * (fog_atten * (1.0 - oa)), out_color.a);
+#endif
+            return;
+        }
         if ((in_flags & VK_ENTITY_VERTEX_ITEM_COLORIZE) != 0u) {
             float lum = dot(base.rgb, vec3(0.299, 0.587, 0.114));
             out_color = vec4(lum * in_color.rgb, base.a * in_color.a);
@@ -935,27 +985,23 @@ void main() {
                                lm_glow_sample * glow_scale);
             }
             modulation = in_color.rgb;
-            if ((in_flags & VK_ENTITY_VERTEX_NO_SHADOW) == 0u) {
-                lighting *= shadow_sun_factor(in_world_pos, normal);
-            }
-            if ((in_flags & VK_ENTITY_VERTEX_NO_DLIGHT) == 0u) {
-                lighting += calc_dynamic_lights(in_world_pos, normal);
-            }
-            lighting = max((lighting + vec3(lm_add)) * lm_modulate, vec3(0.0));
-        } else {
+        } else if ((in_flags & VK_ENTITY_VERTEX_NO_ENTITY_MODULATE) == 0u) {
             // CPU-lit models carry unmodulated static light in in_color; the
             // entity modulate applies here so values above 1.0 survive the
-            // UNORM vertex encoding. Per-pixel dynamic lights gain the world
-            // modulate like the GL mesh path.
-            if ((in_flags & VK_ENTITY_VERTEX_NO_ENTITY_MODULATE) == 0u) {
-                lighting *= entity_modulate;
-            }
-            if ((in_flags & VK_ENTITY_VERTEX_NO_SHADOW) == 0u) {
-                lighting *= shadow_sun_factor(in_world_pos, normal);
-            }
-            if ((in_flags & VK_ENTITY_VERTEX_NO_DLIGHT) == 0u) {
-                lighting += calc_dynamic_lights(in_world_pos, normal) * lm_modulate;
-            }
+            // UNORM vertex encoding.
+            lighting *= entity_modulate;
+        }
+        // Single unified sun-shadow and dynamic-light call site avoids
+        // duplicating heavy inlined PCF/PCSS shader code across branches.
+        if ((in_flags & VK_ENTITY_VERTEX_NO_SHADOW) == 0u) {
+            lighting *= shadow_sun_factor(in_world_pos, normal);
+        }
+        if ((in_flags & VK_ENTITY_VERTEX_NO_DLIGHT) == 0u) {
+            vec3 dlight = calc_dynamic_lights(in_world_pos, normal);
+            lighting += lightmapped ? dlight : (dlight * lm_modulate);
+        }
+        if (lightmapped) {
+            lighting = max((lighting + vec3(lm_add)) * lm_modulate, vec3(0.0));
         }
     } else {
         lighting = vec3(1.0);

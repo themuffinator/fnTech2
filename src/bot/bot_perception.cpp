@@ -112,20 +112,23 @@ const VisRowCache::Entry *VisRowCache::FetchRow(const bot_world_bridge_t &bridge
     return &slot;
 }
 
-bool VisRowCache::InVis(const bot_world_bridge_t &bridge,
-                        const Vec3 &p1,
-                        const Vec3 &p2,
-                        bool phs,
-                        bot_nav_stats_t *stats) {
+bool VisRowCache::InVisFromCluster(const bot_world_bridge_t &bridge,
+                                   int32_t c1,
+                                   int32_t area1,
+                                   const Vec3 &p1Fallback,
+                                   const Vec3 &p2,
+                                   bool phs,
+                                   bot_nav_stats_t *stats) {
     if (bridge.cluster_for_point && bridge.cluster_vis_row) {
-        float a1[3], a2[3];
-        p1.ToArray(a1);
+        if (c1 < 0) {
+            return true;
+        }
+        float a2[3];
         p2.ToArray(a2);
-        int32_t area1 = 0, area2 = 0;
-        const int32_t c1 = bridge.cluster_for_point(bridge.user_data, a1, &area1);
+        int32_t area2 = 0;
         const int32_t c2 = bridge.cluster_for_point(bridge.user_data, a2, &area2);
-        if (c1 < 0 || c2 < 0) {
-            return true; /* Outside BSP vis (e.g., synthetic test world) */
+        if (c2 < 0) {
+            return true;
         }
         if (bridge.areas_connected && !bridge.areas_connected(bridge.user_data, area1, area2)) {
             return false;
@@ -139,9 +142,8 @@ bool VisRowCache::InVis(const bot_world_bridge_t &bridge,
         }
     }
 
-    /* Fallback to direct bridge in_pvs/in_phs */
     float a1[3], a2[3];
-    p1.ToArray(a1);
+    p1Fallback.ToArray(a1);
     p2.ToArray(a2);
     if (phs && bridge.in_phs) {
         return bridge.in_phs(bridge.user_data, a1, a2, true);
@@ -152,12 +154,28 @@ bool VisRowCache::InVis(const bot_world_bridge_t &bridge,
     return true;
 }
 
+bool VisRowCache::InVis(const bot_world_bridge_t &bridge,
+                        const Vec3 &p1,
+                        const Vec3 &p2,
+                        bool phs,
+                        bot_nav_stats_t *stats) {
+    int32_t area1 = 0;
+    int32_t c1 = -1;
+    if (bridge.cluster_for_point && bridge.cluster_vis_row) {
+        float a1[3];
+        p1.ToArray(a1);
+        c1 = bridge.cluster_for_point(bridge.user_data, a1, &area1);
+    }
+    return InVisFromCluster(bridge, c1, area1, p1, p2, phs, stats);
+}
+
 void BotSoundRing::Clear() {
     for (auto &e : entries_) {
         e = {};
         e.time = -100.0f;
     }
     head_ = 0;
+    newestTime_ = -100.0f;
 }
 
 void BotSoundRing::Push(const bot_sound_event_t &ev, float now) {
@@ -193,6 +211,9 @@ void BotSoundRing::Push(const bot_sound_event_t &ev, float now) {
     }
     entries_[head_ % kCapacity] = entry;
     ++head_;
+    if (now > newestTime_) {
+        newestTime_ = now;
+    }
 }
 
 bool CheckMultiPointVisibility(const bot_world_bridge_t &bridge,
@@ -369,6 +390,13 @@ void UpdateBotPerception(BotAgent &bot,
     ++bot.losRoundRobin;
 
     const float refreshInterval = 1.0f / std::max(4.0f, bot.traits.losRefreshHz);
+    int32_t myArea = 0;
+    int32_t myCluster = -1;
+    if (bridge.cluster_for_point && bridge.cluster_vis_row) {
+        float eyeArr[3];
+        myEye.ToArray(eyeArr);
+        myCluster = bridge.cluster_for_point(bridge.user_data, eyeArr, &myArea);
+    }
 
     for (uint32_t ci = 0; ci < candCount; ++ci) {
         const bot_entity_snapshot_t *target = cache.Find(candidateEnts[ci]);
@@ -392,8 +420,8 @@ void UpdateBotPerception(BotAgent &bot,
             continue;
         }
 
-        /* PVS gate via 64-slot vis row cache */
-        if (!visCache.InVis(bridge, myEye, tPos + Vec3{0.0f, 0.0f, 16.0f}, false, stats)) {
+        /* PVS gate via 64-slot vis row cache (reusing bot's precomputed eye cluster/area) */
+        if (!visCache.InVisFromCluster(bridge, myCluster, myArea, myEye, tPos + Vec3{0.0f, 0.0f, 16.0f}, false, stats)) {
             continue;
         }
 
@@ -435,36 +463,38 @@ void UpdateBotPerception(BotAgent &bot,
         }
     }
 
-    /* 3. Hearing: scan recent sounds within hearingRange & PHS */
-    for (const HeardSoundEntry &s : soundRing.Entries()) {
-        if ((now - s.time) > 1.25f || s.entnum == bot.entnum) {
-            continue;
-        }
-        const float maxDist = std::min(s.radius, bot.traits.hearingRange);
-        const float dSq = DistSq(myOrigin, s.origin);
-        if (dSq > maxDist * maxDist) {
-            continue;
-        }
-        if (s.entnum > 0) {
-            if (const bot_entity_snapshot_t *src = cache.Find(s.entnum)) {
-                if (IsTeammate(bot.self, *src, mode)) {
-                    continue;
+    /* 3. Hearing: scan recent sounds within hearingRange & PHS (skip ring if quiet) */
+    if ((now - soundRing.NewestTime()) <= 1.25f) {
+        for (const HeardSoundEntry &s : soundRing.Entries()) {
+            if ((now - s.time) > 1.25f || s.entnum == bot.entnum) {
+                continue;
+            }
+            const float maxDist = std::min(s.radius, bot.traits.hearingRange);
+            const float dSq = DistSq(myOrigin, s.origin);
+            if (dSq > maxDist * maxDist) {
+                continue;
+            }
+            if (s.entnum > 0) {
+                if (const bot_entity_snapshot_t *src = cache.Find(s.entnum)) {
+                    if (IsTeammate(bot.self, *src, mode)) {
+                        continue;
+                    }
                 }
             }
-        }
-        if (!visCache.InVis(bridge, myEye, s.origin, true, stats)) {
-            continue;
-        }
-        const float distFactor = 1.0f - std::sqrt(dSq) / std::max(64.0f, maxDist);
-        const float score = s.priority * (0.4f + 0.6f * distFactor);
-        if ((now - bot.heardTime) > 1.5f || score >= bot.heardPriority) {
-            /* Add realistic directional fuzz based on distance so hearing never acts like wallhack */
-            const float fuzz = 24.0f + std::sqrt(dSq) * 0.08f;
-            bot.heardOrigin = s.origin + Vec3{bot.rng.NextSigned() * fuzz,
-                                              bot.rng.NextSigned() * fuzz,
-                                              0.0f};
-            bot.heardTime = now;
-            bot.heardPriority = score;
+            if (!visCache.InVisFromCluster(bridge, myCluster, myArea, myEye, s.origin, true, stats)) {
+                continue;
+            }
+            const float distFactor = 1.0f - std::sqrt(dSq) / std::max(64.0f, maxDist);
+            const float score = s.priority * (0.4f + 0.6f * distFactor);
+            if ((now - bot.heardTime) > 1.5f || score >= bot.heardPriority) {
+                /* Add realistic directional fuzz based on distance so hearing never acts like wallhack */
+                const float fuzz = 24.0f + std::sqrt(dSq) * 0.08f;
+                bot.heardOrigin = s.origin + Vec3{bot.rng.NextSigned() * fuzz,
+                                                  bot.rng.NextSigned() * fuzz,
+                                                  0.0f};
+                bot.heardTime = now;
+                bot.heardPriority = score;
+            }
         }
     }
 

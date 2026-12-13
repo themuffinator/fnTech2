@@ -52,6 +52,7 @@ extern "C" {
 #define GLSEXT_PBR_MATERIAL         (1ULL << 9)  /* Reserved for REND-10 PBR */
 #define GLSEXT_VOLUMETRIC_FOG       (1ULL << 10) /* Reserved for REND-12 volumetrics */
 #define GLSEXT_MESH_ENVMAP          (1ULL << 11) /* KMQuake2 / Blendo spherical envmap UVs */
+#define GLSEXT_RETRO_3D             (1ULL << 12) /* PSX vertex snap/affine UV or N64 3-point filter */
 
 typedef struct {
     uint64_t core_bits;     /* GLS_SHADER_MASK bits (0..63) */

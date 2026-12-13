@@ -35,7 +35,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define ROUND3(a,b,c,d,k,s) a = lshift(a + H(b,c,d) + M[k] + 0x6ED9EBA1, s)
 
 /* this applies md4 to 64 byte chunks */
-static void mdfour64(struct mdfour *md, const uint32_t *M)
+static inline void mdfour64(struct mdfour *md, const uint32_t *M)
 {
     uint32_t A, B, C, D;
 
@@ -71,12 +71,14 @@ static void mdfour64(struct mdfour *md, const uint32_t *M)
     md->A += A; md->B += B; md->C += C; md->D += D;
 }
 
-static void copy64(uint32_t *M, const uint8_t *in)
+static inline void copy64(uint32_t *M, const uint8_t *in)
 {
-    int i;
-
-    for (i = 0; i < 16; i++, in += 4)
+#if USE_LITTLE_ENDIAN
+    memcpy(M, in, 64);
+#else
+    for (int i = 0; i < 16; i++, in += 4)
         M[i] = RL32(in);
+#endif
 }
 
 void mdfour_begin(struct mdfour *md)
@@ -133,6 +135,15 @@ void mdfour_update(struct mdfour *md, const uint8_t *in, size_t n)
         n -= avail;
     }
 
+#if USE_LITTLE_ENDIAN
+    if (((uintptr_t)in & 3u) == 0u) {
+        while (n >= 64) {
+            mdfour64(md, (const uint32_t *)in);
+            in += 64;
+            n -= 64;
+        }
+    } else
+#endif
     while (n >= 64) {
         copy64(M, in);
         mdfour64(md, M);

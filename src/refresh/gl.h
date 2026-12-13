@@ -69,7 +69,7 @@ typedef uint64_t glStateBits_t;
 #define TAB_COS(x)  gl_static.sintab[((x) + 64) & 255]
 
 // auto textures
-#define NUM_AUTO_TEXTURES       28
+#define NUM_AUTO_TEXTURES       31
 #define AUTO_TEX(n)             gl_static.texnums[n]
 
 #define TEXNUM_DEFAULT          AUTO_TEX(0)
@@ -120,6 +120,7 @@ typedef uint64_t glStateBits_t;
 #define FBO_BLOOM_MIP5  gl_static.framebuffers[14]
 #define FBO_LUMA        gl_static.framebuffers[15]
 #define FBO_SCENE_RESOLVE gl_static.framebuffers[16]
+#define FBO_REFLECT     gl_static.framebuffers[17]
 
 typedef struct {
     GLuint query;
@@ -189,16 +190,16 @@ typedef struct {
     bool            mdi_programs_attempted;
     bool            hiz_valid;
     mat4_t          hiz_prev_view_proj;
-    GLuint          instance_ssbo;
-    size_t          instance_ssbo_size;
+    GLuint          instance_ssbo[GL_RING_FRAMES];
+    size_t          instance_ssbo_size[GL_RING_FRAMES];
     GLuint          renderbuffer;
     GLuint          framebuffers[FBO_COUNT];
     GLuint          uniform_buffer;
     GLuint          dlight_buffer;
     GLuint          shadow_buffer;
     GLuint          blur_buffer;
-    GLuint          cluster_buffer;
-    GLuint          dlight_records_buffer;
+    GLuint          cluster_buffer[GL_RING_FRAMES];
+    GLuint          dlight_records_buffer[GL_RING_FRAMES];
     GLuint          cluster_program;
 #if USE_MD5
     GLuint          skeleton_buffer;
@@ -904,6 +905,7 @@ void GL_WorldMdi_AddFace(const mface_t *surf, int32_t mdi_idx);
 void GL_WorldMdi_FlushPass(void);
 void GL_WorldMdi_BuildHiZ(void);
 bool GL_EnsureInstanceSsbo(size_t required_bytes);
+GLuint GL_CurrentInstanceSsbo(void);
 void GL_ShutdownGpuDriven(void);
 entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent);
 
@@ -1269,6 +1271,7 @@ typedef struct {
     glTmu_t             client_tmu;
     glTmu_t             server_tmu;
     GLuint              texnums[MAX_TMUS];
+    GLuint              samplers[MAX_TMUS];
     GLuint              texnumcube;
     glStateBits_t       state_bits;
     glArrayBits_t       array_bits;
@@ -1287,6 +1290,7 @@ typedef struct {
     uint64_t            dlight_receiver_key;
     uint64_t            ext_bits;
     uint64_t            program_ext_bits;
+    bool                retro_3d_active;
 } glState_t;
 
 extern glState_t gls;
@@ -1345,6 +1349,19 @@ static inline void GL_ClientActiveTexture(glTmu_t tmu)
     }
 }
 
+static inline void GL_BindSampler(glTmu_t tmu, GLuint sampler)
+{
+    if (qglBindSampler && gls.samplers[tmu] != sampler) {
+        qglBindSampler(tmu, sampler);
+        gls.samplers[tmu] = sampler;
+    }
+}
+
+static inline uint64_t GL_EffectiveExtBits(void)
+{
+    return gls.ext_bits | (gls.retro_3d_active ? GLSEXT_RETRO_3D : 0ULL);
+}
+
 static inline void GL_ExtBits(uint64_t ext)
 {
     gls.ext_bits = ext;
@@ -1352,7 +1369,7 @@ static inline void GL_ExtBits(uint64_t ext)
 
 static inline void GL_StateBits(glStateBits_t bits)
 {
-    if (gls.state_bits != bits || gls.program_ext_bits != gls.ext_bits) {
+    if (gls.state_bits != bits || gls.program_ext_bits != GL_EffectiveExtBits()) {
         gl_backend->state_bits(bits);
         gls.state_bits = bits;
     }

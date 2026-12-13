@@ -1,0 +1,126 @@
+#version 450
+
+// Lightweight unlit fragment shader for GPU particles, beams, flares, and
+// planar shadows. Keeps shadow/dlight sampler arrays, dynamic-light SSBOs,
+// lightmaps, glowmaps, rimlight, and N64 3-point sampling completely out of
+// high-fillrate FX draws so GPUs stay at maximum SIMD occupancy.
+
+#define VK_ENTITY_VERTEX_INTENSITY 32u
+#define VK_ENTITY_VERTEX_DEFAULT_FLARE 64u
+#define VK_ENTITY_VERTEX_NO_FOG 2048u
+#define VK_ENTITY_VERTEX_BLOOM_SHELL 4096u
+#define VK_FOG_GLOBAL 1u
+#define VK_FOG_HEIGHT 2u
+
+layout(constant_id = 1) const int RETRO_3D_SPEC = 0;
+
+layout(set = 0, binding = 0) uniform sampler2D tex_sampler;
+layout(std140, set = 2, binding = 1) uniform ShadowPages {
+    vec4 shadow_global;
+    vec4 shadow_sun;
+    vec4 shadow_moment_tuning;
+    vec4 shadow_glowmap_tuning;
+    vec4 shadow_dlight_count;
+    vec4 view_origin;
+    vec4 shadow_fog_color_density;
+    vec4 shadow_heightfog_start;
+    vec4 shadow_heightfog_end;
+    vec4 shadow_fog_params;
+};
+
+layout(location = 0) in vec2 in_uv;
+layout(location = 2) in vec4 in_color;
+layout(location = 3) flat in uint in_flags;
+layout(location = 4) in vec3 in_world_pos;
+layout(location = 13) noperspective in vec2 in_uv_affine;
+
+layout(location = 0) out vec4 out_color;
+#ifdef VK_ENTITY_BLOOM_MRT
+layout(location = 1) out vec4 out_bloom;
+#endif
+
+float apply_fog(inout vec3 diffuse, bool no_fog) {
+    if (no_fog) {
+        return 1.0;
+    }
+    uint fog_flags = uint(shadow_fog_params.w + 0.5);
+    if ((fog_flags & (VK_FOG_GLOBAL | VK_FOG_HEIGHT)) == 0u) {
+        return 1.0;
+    }
+    float fog_atten = 1.0;
+    float frag_depth = gl_FragCoord.z / max(gl_FragCoord.w, 1e-6);
+    if ((fog_flags & VK_FOG_GLOBAL) != 0u) {
+        float d = shadow_fog_color_density.a * frag_depth;
+        float exp_d2 = exp(-(d * d));
+        diffuse = mix(diffuse, shadow_fog_color_density.rgb, 1.0 - exp_d2);
+        fog_atten *= exp_d2;
+    }
+    if ((fog_flags & VK_FOG_HEIGHT) != 0u) {
+        float dir_z = normalize(in_world_pos - view_origin.xyz).z;
+        float s = sign(dir_z);
+        dir_z += 0.00001 * (1.0 - s * s);
+        float eye = view_origin.z - shadow_heightfog_start.w;
+        float pos = in_world_pos.z - shadow_heightfog_start.w;
+        float density =
+            (exp(-shadow_fog_params.y * eye) -
+             exp(-shadow_fog_params.y * pos)) /
+            (shadow_fog_params.y * dir_z);
+        float extinction = 1.0 - clamp(exp(-density), 0.0, 1.0);
+        float fraction = clamp((pos - shadow_heightfog_start.w) /
+                                   (shadow_heightfog_end.w -
+                                    shadow_heightfog_start.w),
+                               0.0, 1.0);
+        vec3 fog_color = mix(shadow_heightfog_start.rgb,
+                             shadow_heightfog_end.rgb, fraction) * extinction;
+        float fog = (1.0 - exp(-(shadow_fog_params.x * frag_depth))) * extinction;
+        diffuse = mix(diffuse, fog_color, fog);
+        fog_atten *= 1.0 - fog;
+    }
+    return fog_atten;
+}
+
+void main() {
+#ifdef VK_ENTITY_UNLIT_FX_NO_DISCARD
+    vec4 color = in_color;
+    apply_fog(color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
+    out_color = color;
+#ifdef VK_ENTITY_BLOOM_MRT
+    out_bloom = vec4(0.0, 0.0, 0.0, color.a);
+#endif
+#else
+    vec2 uv = in_uv;
+    if (RETRO_3D_SPEC != 0) {
+        float packed_mode = shadow_glowmap_tuning.w;
+        float affine_amt = (packed_mode >= 1.5) ? (packed_mode - 2.0) : packed_mode;
+        if (affine_amt > 0.001) {
+            uv = in_uv + clamp(in_uv_affine - in_uv, vec2(-0.5), vec2(0.5)) * affine_amt;
+        }
+    }
+    vec4 base = texture(tex_sampler, uv);
+    if (base.a < 0.01) {
+        discard;
+    }
+    if ((in_flags & VK_ENTITY_VERTEX_DEFAULT_FLARE) != 0u) {
+        base.rgb *= (base.r + base.g + base.b) * (1.0 / 3.0);
+        base.rgb *= in_color.a;
+    }
+    vec4 color = vec4(base.rgb * in_color.rgb, base.a * in_color.a);
+    float texture_intensity = max(shadow_moment_tuning.z, 1.0);
+    if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
+        color.rgb *= texture_intensity;
+    }
+    float fog_atten = apply_fog(color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
+    out_color = color;
+#ifdef VK_ENTITY_BLOOM_MRT
+    vec3 mrt_emission = vec3(0.0);
+    if ((in_flags & VK_ENTITY_VERTEX_BLOOM_SHELL) != 0u) {
+        mrt_emission = base.rgb * in_color.rgb;
+        if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
+            mrt_emission *= texture_intensity;
+        }
+        mrt_emission *= fog_atten;
+    }
+    out_bloom = vec4(mrt_emission, color.a);
+#endif
+#endif
+}

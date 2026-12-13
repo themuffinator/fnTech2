@@ -134,6 +134,7 @@ typedef struct vk_scene_pipeline_variant_s {
 } vk_scene_pipeline_variant_t;
 
 #define VK_MAX_SCENE_PIPELINE_VARIANTS 256
+#define VK_SCENE_PIPELINE_HASH_SIZE    512
 
 typedef struct vk_allocator_s vk_allocator_t;
 
@@ -152,6 +153,9 @@ typedef struct vk_context_s {
     VkDevice device;
     vk_allocator_t *allocator;
     VkPipelineCache pipeline_cache;
+    void *pipeline_cache_seed;
+    size_t pipeline_cache_seed_size;
+    bool retro_3d_pipelines_active;
     char device_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
     uint32_t vendor_id;
     VkPhysicalDeviceType device_type;
@@ -168,6 +172,8 @@ typedef struct vk_context_s {
     bool draw_indirect_first_instance_supported;
     bool sampled_image_dynamic_indexing_supported;
     bool descriptor_indexing_supported;
+    bool descriptor_indexing_update_after_bind_supported;
+    uint32_t max_bindless_sampled_images;
     bool draw_indirect_count_supported;
     bool dynamic_rendering_supported;
     bool memory_budget_supported;
@@ -231,6 +237,7 @@ typedef struct vk_context_s {
     bool scene_single_sample_active;
     vk_scene_pipeline_variant_t
         scene_pipeline_variants[VK_MAX_SCENE_PIPELINE_VARIANTS];
+    uint16_t scene_pipeline_hash[VK_SCENE_PIPELINE_HASH_SIZE];
     uint32_t scene_pipeline_variant_count;
     // The 3D scene may render below native presentation resolution. Its
     // frame-slot images stay independent of the swapchain, while UI and the
@@ -286,3 +293,11 @@ float VK_GetZNear(void);
 bool VK_IsMtRecordEnabled(void);
 bool VK_WaitForSubmittedFrames(vk_context_t *ctx, const char *what);
 bool VK_UseNearestUpscale(void);
+bool VK_ParallelPipelinesAllowed(const vk_context_t *ctx,
+                                 const cvar_t *cvar);
+bool VK_CreateWorkerPipelineCaches(vk_context_t *ctx,
+                                   VkPipelineCache *out_caches,
+                                   uint32_t count);
+void VK_MergeAndDestroyWorkerPipelineCaches(vk_context_t *ctx,
+                                            VkPipelineCache *caches,
+                                            uint32_t count);

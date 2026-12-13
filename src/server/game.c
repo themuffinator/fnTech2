@@ -504,21 +504,15 @@ static void PF_WritePos(const vec3_t pos)
 static qboolean PF_inVIS(const vec3_t p1, const vec3_t p2, vis_t vis)
 {
     const mleaf_t *leaf1, *leaf2;
-    visrow_t mask;
 
     leaf1 = CM_PointLeaf(&sv.cm, p1);
-    BSP_ClusterVis(sv.cm.cache, &mask, leaf1->cluster, vis & VIS_PHS);
-
     leaf2 = CM_PointLeaf(&sv.cm, p2);
     if (leaf2->cluster == -1)
         return false;
-    if (!Q_IsBitSet(mask.b, leaf2->cluster))
-        return false;
-    if (vis & VIS_NOAREAS)
-        return true;
-    if (!CM_AreasConnected(&sv.cm, leaf1->area, leaf2->area))
+    if (!(vis & VIS_NOAREAS) && !CM_AreasConnected(&sv.cm, leaf1->area, leaf2->area))
         return false;       // a door blocks it
-    return true;
+    return BSP_ClusterInVis(sv.cm.cache, leaf1->cluster, leaf2->cluster,
+                            (vis & VIS_PHS) ? DVIS_PHS : DVIS_PVS);
 }
 
 
@@ -648,10 +642,7 @@ static void SV_StartSound(const vec3_t origin, edict_t *edict,
     }
 
     leaf1 = NULL;
-    if (!(channel & CHAN_NO_PHS_ADD)) {
-        leaf1 = CM_PointLeaf(&sv.cm, origin);
-        BSP_ClusterVis(sv.cm.cache, &mask, leaf1->cluster, DVIS_PHS);
-    }
+    bool mask_ready = false;
 
     // decide per client if origin needs to be sent
     FOR_EACH_CLIENT(client) {
@@ -660,13 +651,20 @@ static void SV_StartSound(const vec3_t origin, edict_t *edict,
             continue;
         }
 
-        // PHS cull this sound
+        // PHS cull this sound (lazy vis decode so zero-human / blocked-area calls do no vis work)
         if (!(channel & CHAN_NO_PHS_ADD)) {
+            if (!leaf1) {
+                leaf1 = CM_PointLeaf(&sv.cm, origin);
+            }
             leaf2 = CM_PointLeaf(&sv.cm, client->edict->s.origin);
             if (!CM_AreasConnected(&sv.cm, leaf1->area, leaf2->area))
                 continue;
             if (leaf2->cluster == -1)
                 continue;
+            if (!mask_ready) {
+                BSP_ClusterVis(sv.cm.cache, &mask, leaf1->cluster, DVIS_PHS);
+                mask_ready = true;
+            }
             if (!Q_IsBitSet(mask.b, leaf2->cluster))
                 continue;
         }

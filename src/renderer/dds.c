@@ -1083,22 +1083,34 @@ int R_DecodeDDS(const byte *rawdata, size_t rawlen,
     *out_rgba = NULL;
     *out_has_alpha = false;
 
-    /* Handle BC6H via shared R_ParseDDS + software decoder fallback (BC1-BC5/BC7 are decoded natively below). */
-    if (rawlen >= sizeof(dds_header_t)) {
-        r_compressed_image_t parsed;
-        if (R_ParseDDS(rawdata, rawlen, &parsed, malloc, free) == Q_ERR_SUCCESS) {
-            if (parsed.format == R_TEX_FMT_BC6H_UF16 || parsed.format == R_TEX_FMT_BC6H_SF16) {
-                bool has_alpha = parsed.has_alpha;
-                int dret = R_DecodeCompressedToRGBA(&parsed, out_rgba, &has_alpha, alloc_fn);
-                if (dret == Q_ERR_SUCCESS) {
-                    *out_width = (int)parsed.width;
-                    *out_height = (int)parsed.height;
-                    *out_has_alpha = has_alpha;
+    /* Handle BC6H via shared R_ParseDDS + software decoder fallback (BC1-BC5/BC7 are decoded natively below).
+     * Peek the 148-byte DX10 header directly so non-BC6H files skip redundant parse/alloc/copy/free. */
+    if (rawlen >= sizeof(dds_header_t) + sizeof(dds_header_dxt10_t)) {
+        dds_header_t peek_hdr;
+        memcpy(&peek_hdr, rawdata, sizeof(peek_hdr));
+        if (LittleLong(peek_hdr.magic) == DDS_MAGIC &&
+            (LittleLong(peek_hdr.ddspf.flags) & DDS_FOURCC) &&
+            LittleLong(peek_hdr.ddspf.fourCC) == DDS_FOURCC_DX10) {
+            dds_header_dxt10_t peek_dx10;
+            memcpy(&peek_dx10, rawdata + sizeof(dds_header_t), sizeof(peek_dx10));
+            uint32_t dxgi = LittleLong(peek_dx10.dxgi_format);
+            if (dxgi == 95u || dxgi == 96u) { /* DXGI_FORMAT_BC6H_UF16 / SF16 */
+                r_compressed_image_t parsed;
+                if (R_ParseDDS(rawdata, rawlen, &parsed, malloc, free) == Q_ERR_SUCCESS) {
+                    if (parsed.format == R_TEX_FMT_BC6H_UF16 || parsed.format == R_TEX_FMT_BC6H_SF16) {
+                        bool has_alpha = parsed.has_alpha;
+                        int dret = R_DecodeCompressedToRGBA(&parsed, out_rgba, &has_alpha, alloc_fn);
+                        if (dret == Q_ERR_SUCCESS) {
+                            *out_width = (int)parsed.width;
+                            *out_height = (int)parsed.height;
+                            *out_has_alpha = has_alpha;
+                        }
+                        R_FreeCompressedImage(&parsed, free);
+                        return dret;
+                    }
+                    R_FreeCompressedImage(&parsed, free);
                 }
-                R_FreeCompressedImage(&parsed, free);
-                return dret;
             }
-            R_FreeCompressedImage(&parsed, free);
         }
     }
 

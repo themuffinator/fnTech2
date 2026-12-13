@@ -1,5 +1,7 @@
 #version 450
 
+layout(constant_id = 1) const int RETRO_3D_SPEC = 0;
+
 layout(push_constant) uniform Push {
     mat4 view_proj;
 } push_data;
@@ -37,7 +39,7 @@ void main() {
         in_pos.y * in_scaled_axis1.xyz +
         in_pos.z * in_scaled_axis2.xyz;
     vec4 clip = push_data.view_proj * vec4(world_pos, 1.0);
-    if (shadow_glowmap_tuning.y > 0.5 && clip.w > 0.0001) {
+    if (RETRO_3D_SPEC != 0 && shadow_glowmap_tuning.y > 0.5 && clip.w > 0.0001) {
         vec2 snap_grid = shadow_glowmap_tuning.yz * 0.5;
         clip.xy = floor((clip.xy / clip.w) * snap_grid + 0.5) / snap_grid * clip.w;
     }

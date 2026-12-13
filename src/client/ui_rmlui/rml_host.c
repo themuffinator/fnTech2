@@ -903,7 +903,15 @@ bool UI_Modern_OpenScreen(const char *screen_name)
     if (!EnsureRuntime())
         return false;
 
-    RmlBridge_Resize(g_rml, r_config.width, r_config.height, Host_DpiScale());
+    static int s_last_w, s_last_h;
+    static float s_last_dpi;
+    float dpi = Host_DpiScale();
+    if (r_config.width != s_last_w || r_config.height != s_last_h || dpi != s_last_dpi) {
+        s_last_w = r_config.width;
+        s_last_h = r_config.height;
+        s_last_dpi = dpi;
+        RmlBridge_Resize(g_rml, r_config.width, r_config.height, dpi);
+    }
     if (!RmlBridge_OpenScreen(g_rml, screen_name))
         return false;
 
@@ -924,17 +932,16 @@ void UI_Modern_ForceMenuOff(void)
 void UI_Modern_Frame(int msec)
 {
     (void)msec;
-    if (!g_rml)
+    if (!g_rml || !RmlBridge_IsMenuOpen(g_rml))
         return;
     unsigned dev_gen = S_GetOutputDeviceListGeneration();
     unsigned gp_gen = IN_Gamepad_GetTopologyGeneration();
-    save_ui_snapshot_t save_snap;
-    SaveUI_GetSnapshot(&save_snap);
+    uint32_t save_gen = SaveUI_GetGeneration();
     if (dev_gen != g_last_audio_dev_gen || gp_gen != g_last_gamepad_gen ||
-        save_snap.generation != g_last_save_gen) {
+        save_gen != g_last_save_gen) {
         g_last_audio_dev_gen = dev_gen;
         g_last_gamepad_gen = gp_gen;
-        g_last_save_gen = save_snap.generation;
+        g_last_save_gen = save_gen;
         RmlBridge_SyncFromCvars(g_rml);
     }
     RmlBridge_Tick(g_rml, Host_GetTimeSec());
@@ -945,7 +952,6 @@ void UI_Modern_Draw(unsigned realtime)
     if (!g_rml || !RmlBridge_IsMenuOpen(g_rml))
         return;
 
-    RmlBridge_Tick(g_rml, Host_GetTimeSec());
     R_SetScale(1.0f);
     R_SetClipRect(NULL);
     RmlBridge_RenderMenu(g_rml);

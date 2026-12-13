@@ -859,6 +859,9 @@ static const mnode_t    *leaf_topnode;
 static void CM_BoxLeafs_r(const mnode_t *node)
 {
     while (node->plane) {
+        if (leaf_count >= leaf_maxcount) {
+            return;
+        }
         box_plane_t s = BoxOnPlaneSideFast(leaf_mins, leaf_maxs, node->plane);
         if (s == BOX_INFRONT) {
             node = node->children[0];
@@ -870,6 +873,9 @@ static void CM_BoxLeafs_r(const mnode_t *node)
                 leaf_topnode = node;
             }
             CM_BoxLeafs_r(node->children[0]);
+            if (leaf_count >= leaf_maxcount) {
+                return;
+            }
             node = node->children[1];
         }
     }
@@ -977,62 +983,117 @@ static void CM_ClipBoxToBrush(const vec3_t p1, const vec3_t p2, trace_t *trace, 
     leadside[0] = leadside[1] = NULL;
 
     side = brush->firstbrushside;
-    for (i = 0; i < brush->numsides; i++, side++) {
-        plane = side->plane;
+    if (trace_ispoint) {
+        for (i = 0; i < brush->numsides; i++, side++) {
+            plane = side->plane;
 
-        // FIXME: special case for axial
-        if (!trace_ispoint) {
-            // general box case
-            // push the plane out appropriately for mins/maxs
-            dist = DotProduct(trace_offsets[plane->signbits], plane->normal);
-            dist = plane->dist - dist;
-        } else {
-            // special point case
-            dist = plane->dist;
-        }
-
-        d1 = DotProduct(p1, plane->normal) - dist;
-        d2 = DotProduct(p2, plane->normal) - dist;
-
-        if (d2 > 0)
-            getout = true; // endpoint is not in solid
-        if (d1 > 0)
-            startout = true;
-
-		// if completely in front of face, no intersection with the entire brush
-        // Paril: Q3A fix
-        if (d1 > 0 && (d2 >= DIST_EPSILON || d2 >= d1))
-        // Paril
-            return;
-        
-		// if it doesn't cross the plane, the plane isn't relevent
-        if (d1 <= 0 && d2 <= 0)
-            continue;
-
-        // crosses face
-        if (d1 > d2) {
-            // enter
-            // Paril: from Q3A
-            f = max(0.0f, (d1-DIST_EPSILON) / (d1-d2));
-            // Paril
-            // KEX
-            if (f > enterfrac[0]) {
-                enterfrac[0] = f;
-                clipplane[0] = plane;
-                leadside[0] = side;
-            } else if (f > enterfrac[1]) {
-                enterfrac[1] = f;
-                clipplane[1] = plane;
-                leadside[1] = side;
+            if (plane->type < 3) {
+                int axis = plane->type;
+                d1 = p1[axis] - plane->dist;
+                d2 = p2[axis] - plane->dist;
+            } else {
+                d1 = DotProduct(p1, plane->normal) - plane->dist;
+                d2 = DotProduct(p2, plane->normal) - plane->dist;
             }
-            // KEX
-        } else {
-            // leave
-            // Paril: from Q3A
-            f = min(1.0f, (d1+DIST_EPSILON) / (d1-d2));
+
+            if (d2 > 0)
+                getout = true; // endpoint is not in solid
+            if (d1 > 0)
+                startout = true;
+
+            // if completely in front of face, no intersection with the entire brush
+            // Paril: Q3A fix
+            if (d1 > 0 && (d2 >= DIST_EPSILON || d2 >= d1))
             // Paril
-            if (f < leavefrac)
-                leavefrac = f;
+                return;
+
+            // if it doesn't cross the plane, the plane isn't relevent
+            if (d1 <= 0 && d2 <= 0)
+                continue;
+
+            // crosses face
+            if (d1 > d2) {
+                // enter
+                // Paril: from Q3A
+                f = max(0.0f, (d1 - DIST_EPSILON) / (d1 - d2));
+                // Paril
+                // KEX
+                if (f > enterfrac[0]) {
+                    enterfrac[0] = f;
+                    clipplane[0] = plane;
+                    leadside[0] = side;
+                } else if (f > enterfrac[1]) {
+                    enterfrac[1] = f;
+                    clipplane[1] = plane;
+                    leadside[1] = side;
+                }
+                // KEX
+            } else {
+                // leave
+                // Paril: from Q3A
+                f = min(1.0f, (d1 + DIST_EPSILON) / (d1 - d2));
+                // Paril
+                if (f < leavefrac)
+                    leavefrac = f;
+            }
+        }
+    } else {
+        for (i = 0; i < brush->numsides; i++, side++) {
+            plane = side->plane;
+
+            if (plane->type < 3) {
+                // Axial +X/+Y/+Z plane: signbits == 0 and normal[axis] == 1.0f.
+                int axis = plane->type;
+                dist = plane->dist - trace_offsets[0][axis];
+                d1 = p1[axis] - dist;
+                d2 = p2[axis] - dist;
+            } else {
+                // general box case: push the plane out appropriately for mins/maxs
+                dist = plane->dist - DotProduct(trace_offsets[plane->signbits], plane->normal);
+                d1 = DotProduct(p1, plane->normal) - dist;
+                d2 = DotProduct(p2, plane->normal) - dist;
+            }
+
+            if (d2 > 0)
+                getout = true; // endpoint is not in solid
+            if (d1 > 0)
+                startout = true;
+
+            // if completely in front of face, no intersection with the entire brush
+            // Paril: Q3A fix
+            if (d1 > 0 && (d2 >= DIST_EPSILON || d2 >= d1))
+            // Paril
+                return;
+
+            // if it doesn't cross the plane, the plane isn't relevent
+            if (d1 <= 0 && d2 <= 0)
+                continue;
+
+            // crosses face
+            if (d1 > d2) {
+                // enter
+                // Paril: from Q3A
+                f = max(0.0f, (d1 - DIST_EPSILON) / (d1 - d2));
+                // Paril
+                // KEX
+                if (f > enterfrac[0]) {
+                    enterfrac[0] = f;
+                    clipplane[0] = plane;
+                    leadside[0] = side;
+                } else if (f > enterfrac[1]) {
+                    enterfrac[1] = f;
+                    clipplane[1] = plane;
+                    leadside[1] = side;
+                }
+                // KEX
+            } else {
+                // leave
+                // Paril: from Q3A
+                f = min(1.0f, (d1 + DIST_EPSILON) / (d1 - d2));
+                // Paril
+                if (f < leavefrac)
+                    leavefrac = f;
+            }
         }
     }
 
@@ -1082,20 +1143,28 @@ static void CM_TestBoxInBrush(const vec3_t p1, trace_t *trace, const mbrush_t *b
         return;
 
     side = brush->firstbrushside;
-    for (i = 0; i < brush->numsides; i++, side++) {
-        plane = side->plane;
-
-        // FIXME: special case for axial
-        // general box case
-        // push the plane out appropriately for mins/maxs
-        dist = DotProduct(trace_offsets[plane->signbits], plane->normal);
-        dist = plane->dist - dist;
-
-        d1 = DotProduct(p1, plane->normal) - dist;
-
-        // if completely in front of face, no intersection
-        if (d1 > 0)
-            return;
+    if (trace_ispoint) {
+        for (i = 0; i < brush->numsides; i++, side++) {
+            plane = side->plane;
+            d1 = (plane->type < 3) ? (p1[plane->type] - plane->dist)
+                                   : (DotProduct(p1, plane->normal) - plane->dist);
+            if (d1 > 0)
+                return;
+        }
+    } else {
+        for (i = 0; i < brush->numsides; i++, side++) {
+            plane = side->plane;
+            if (plane->type < 3) {
+                int axis = plane->type;
+                dist = plane->dist - trace_offsets[0][axis];
+                d1 = p1[axis] - dist;
+            } else {
+                dist = plane->dist - DotProduct(trace_offsets[plane->signbits], plane->normal);
+                d1 = DotProduct(p1, plane->normal) - dist;
+            }
+            if (d1 > 0)
+                return;
+        }
     }
 
     // inside this brush
@@ -1280,9 +1349,22 @@ void CM_BoxTrace(trace_t *trace,
     trace_extended = extended;
     VectorCopy(start, trace_start);
     VectorCopy(end, trace_end);
-    for (i = 0; i < 8; i++)
-        for (j = 0; j < 3; j++)
-            trace_offsets[i][j] = bounds[(i >> j) & 1][j];
+
+    //
+    // check for point special case before filling trace_offsets[8][3]
+    //
+    if (VectorEmpty(mins) && VectorEmpty(maxs)) {
+        trace_ispoint = true;
+        VectorClear(trace_extents);
+    } else {
+        trace_ispoint = false;
+        for (i = 0; i < 8; i++)
+            for (j = 0; j < 3; j++)
+                trace_offsets[i][j] = bounds[(i >> j) & 1][j];
+        trace_extents[0] = max(-mins[0], maxs[0]);
+        trace_extents[1] = max(-mins[1], maxs[1]);
+        trace_extents[2] = max(-mins[2], maxs[2]);
+    }
 
     //
     // check for position test special case
@@ -1305,19 +1387,6 @@ void CM_BoxTrace(trace_t *trace,
         }
         VectorCopy(start, trace_trace->endpos);
         return;
-    }
-
-    //
-    // check for point special case
-    //
-    if (VectorEmpty(mins) && VectorEmpty(maxs)) {
-        trace_ispoint = true;
-        VectorClear(trace_extents);
-    } else {
-        trace_ispoint = false;
-        trace_extents[0] = max(-mins[0], maxs[0]);
-        trace_extents[1] = max(-mins[1], maxs[1]);
-        trace_extents[2] = max(-mins[2], maxs[2]);
     }
 
     //
@@ -1668,15 +1737,34 @@ void CM_FatPVS(const cm_t *cm, visrow_t *mask, const vec3_t org)
 
     // or in all the other leaf bits
     for (i = 1; i < count; i++) {
+        int c = clusters[i];
+        if (c == -1)
+            continue;
         for (j = 0; j < i; j++) {
-            if (clusters[i] == clusters[j]) {
+            if (c == clusters[j]) {
                 break; // already have the cluster we want
             }
         }
         if (j == i) {
-            BSP_ClusterVis(bsp, &temp, clusters[i], DVIS_PVS);
-            for (j = 0; j < longs; j++) {
-                mask->l[j] |= temp.l[j];
+            const byte *row = (bsp->vis && bsp->pvs_matrix && c >= 0 && c < (int)bsp->vis->numclusters)
+                ? (bsp->pvs_matrix + (size_t)bsp->visrowsize * (size_t)c)
+                : NULL;
+            if (row) {
+                int rbytes = bsp->visrowsize;
+                int k = 0;
+                for (; k + (int)sizeof(unsigned long) <= rbytes; k += (int)sizeof(unsigned long)) {
+                    unsigned long src_word;
+                    memcpy(&src_word, row + k, sizeof(src_word));
+                    mask->l[k / (int)sizeof(unsigned long)] |= src_word;
+                }
+                for (; k < rbytes; k++) {
+                    mask->b[k] |= row[k];
+                }
+            } else {
+                BSP_ClusterVis(bsp, &temp, c, DVIS_PVS);
+                for (j = 0; j < longs; j++) {
+                    mask->l[j] |= temp.l[j];
+                }
             }
         }
     }

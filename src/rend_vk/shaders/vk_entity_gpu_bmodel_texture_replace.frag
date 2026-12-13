@@ -4,6 +4,8 @@
 #define VK_FOG_GLOBAL 1u
 #define VK_FOG_HEIGHT 2u
 
+layout(constant_id = 1) const int RETRO_3D_SPEC = 0;
+
 layout(set = 0, binding = 0) uniform sampler2D tex_sampler;
 
 // This deliberately mirrors the leading std140 fields of the generic entity
@@ -69,6 +71,9 @@ void apply_fog(inout vec3 diffuse) {
 #endif
 
 vec2 retro_resolve_uv(vec2 persp_uv, vec2 aff_uv, float packed_mode) {
+    if (RETRO_3D_SPEC == 0) {
+        return persp_uv;
+    }
     float affine_amt = (packed_mode >= 1.5) ? (packed_mode - 2.0) : packed_mode;
     if (affine_amt > 0.001) {
         return persp_uv + clamp(aff_uv - persp_uv, vec2(-0.5), vec2(0.5)) * affine_amt;
@@ -101,6 +106,9 @@ vec4 sample_n64_3point(sampler2D tex, vec2 uv) {
 }
 
 vec4 sample_retro_base(sampler2D tex, vec2 uv) {
+    if (RETRO_3D_SPEC == 0) {
+        return texture(tex, uv);
+    }
     return (shadow_glowmap_tuning.w >= 1.5) ? sample_n64_3point(tex, uv)
                                             : texture(tex, uv);
 }

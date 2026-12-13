@@ -27,7 +27,7 @@ static trace_t (* q_gameabi current_pmove_trace)(const vec3_t start, const vec3_
 static contents_t (* current_pmove_pointcontents)(const vec3_t point);
 
 static int pm_clipmask;
-static csurface_v3_t trace3_result_surface;
+static csurface_v3_t null_surface_v3;
 
 static game3_trace_t convert_trace(const trace_t* trace)
 {
@@ -37,10 +37,10 @@ static game3_trace_t convert_trace(const trace_t* trace)
     trace3.fraction = trace->fraction;
     VectorCopy(trace->endpos, trace3.endpos);
     trace3.plane = trace->plane;
-    Q_strlcpy(trace3_result_surface.name, trace->surface->name, sizeof(trace3_result_surface.name));
-    trace3_result_surface.flags = trace->surface->flags;
-    trace3_result_surface.value = trace->surface->value;
-    trace3.surface = &trace3_result_surface;
+    // Reference the pre-populated per-surface csurface_v3_t directly so we avoid
+    // a per-trace Q_strlcpy and prevent subsequent traces (e.g. ladder check)
+    // from clobbering pml.groundsurface before PM_Friction inspects SURF_SLICK.
+    trace3.surface = trace->surface ? &trace->surface->surface_v3 : &null_surface_v3;
     trace3.contents = trace->contents;
     /* This looks wrong, but is actually okay:
      * Any entities by "client" traces aren't sensibly useable, anyway, as clients don't keep

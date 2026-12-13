@@ -46,89 +46,116 @@ layout(std430, set = 0, binding = 4) buffer DrawCount {
     uint b_draw_count;
 };
 
+shared uint s_wg_count;
+shared uint s_wg_base;
+
 void main() {
     uint idx = gl_GlobalInvocationID.x;
-    if (idx >= surface_count) {
-        return;
+    uint lid = gl_LocalInvocationIndex;
+    bool compact = (hiz_mip_count & 0x80000000u) != 0u;
+
+    if (compact && lid == 0u) {
+        s_wg_count = 0u;
+    }
+    if (compact) {
+        barrier();
     }
 
-    CullSurf s = b_surfs[idx];
-    uint first_index = floatBitsToUint(s.bounds_min.w);
-    uint index_count = floatBitsToUint(s.bounds_max.w);
+    bool visible = false;
+    uint first_index = 0u;
+    uint index_count = 0u;
+    uint vertex_offset_u = 0u;
+    uint material_index = 0u;
 
-    bool visible = ((b_pvs[idx >> 5u] & (1u << (idx & 31u))) != 0u);
-    int cull_mode = int(view_origin.w + 0.5);
+    if (idx < surface_count) {
+        // Check compact 1-bit PVS mask BEFORE fetching the 64-byte CullSurf record.
+        visible = ((b_pvs[idx >> 5u] & (1u << (idx & 31u))) != 0u);
+        if (visible || !compact) {
+            CullSurf s = b_surfs[idx];
+            first_index = floatBitsToUint(s.bounds_min.w);
+            index_count = floatBitsToUint(s.bounds_max.w);
+            vertex_offset_u = uint(s.vertex_offset);
+            material_index = s.material_index;
 
-    if (visible && cull_mode >= 1 && (s.draw_flags & 4u) == 0u) {
-        if ((s.draw_flags & 1u) != 0u) {
-            if (dot(view_origin.xyz, s.plane.xyz) - s.plane.w < -0.01) {
-                visible = false;
-            }
-        }
-        if (visible) {
-            vec3 bmin = s.bounds_min.xyz;
-            vec3 bmax = s.bounds_max.xyz;
-            for (int p = 0; p < 6; ++p) {
-                vec4 pl = frustum_planes[p];
-                vec3 pos = mix(bmin, bmax, greaterThan(pl.xyz, vec3(0.0)));
-                if (dot(pl.xyz, pos) + pl.w < 0.0) {
-                    visible = false;
-                    break;
-                }
-            }
-        }
-        if (visible && cull_mode >= 2 && hiz_width > 0u && hiz_height > 0u) {
-            /* Conservative sub-pixel screen-space projection cull */
-            vec3 bmin = s.bounds_min.xyz;
-            vec3 bmax = s.bounds_max.xyz;
-            vec2 ndc_min = vec2(1e30);
-            vec2 ndc_max = vec2(-1e30);
-            bool all_in_front = true;
-            for (int c = 0; c < 8; ++c) {
-                vec3 corner = vec3((c & 1) != 0 ? bmax.x : bmin.x,
-                                   (c & 2) != 0 ? bmax.y : bmin.y,
-                                   (c & 4) != 0 ? bmax.z : bmin.z);
-                vec4 clip = view_proj * vec4(corner, 1.0);
-                if (clip.w <= 0.1) {
-                    all_in_front = false;
-                    break;
-                }
-                vec2 ndc = clip.xy / clip.w;
-                ndc_min = min(ndc_min, ndc);
-                ndc_max = max(ndc_max, ndc);
-            }
-            if (all_in_front) {
-                if (ndc_max.x < -1.0 || ndc_min.x > 1.0 ||
-                    ndc_max.y < -1.0 || ndc_min.y > 1.0) {
-                    visible = false;
-                } else {
-                    vec2 px = (ndc_max - ndc_min) * 0.5 * vec2(float(hiz_width), float(hiz_height));
-                    if (px.x < 0.25 && px.y < 0.25) {
+            int cull_mode = int(view_origin.w + 0.5);
+            if (visible && cull_mode >= 1 && (s.draw_flags & 4u) == 0u) {
+                if ((s.draw_flags & 1u) != 0u) {
+                    if (dot(view_origin.xyz, s.plane.xyz) - s.plane.w < -0.01) {
                         visible = false;
+                    }
+                }
+                if (visible) {
+                    vec3 bmin = s.bounds_min.xyz;
+                    vec3 bmax = s.bounds_max.xyz;
+                    for (int p = 0; p < 6; ++p) {
+                        vec4 pl = frustum_planes[p];
+                        vec3 pos = mix(bmin, bmax, greaterThan(pl.xyz, vec3(0.0)));
+                        if (dot(pl.xyz, pos) + pl.w < 0.0) {
+                            visible = false;
+                            break;
+                        }
+                    }
+                }
+                if (visible && cull_mode >= 2 && hiz_width > 0u && hiz_height > 0u) {
+                    /* Conservative sub-pixel screen-space projection cull */
+                    vec3 bmin = s.bounds_min.xyz;
+                    vec3 bmax = s.bounds_max.xyz;
+                    vec2 ndc_min = vec2(1e30);
+                    vec2 ndc_max = vec2(-1e30);
+                    bool all_in_front = true;
+                    for (int c = 0; c < 8; ++c) {
+                        vec3 corner = vec3((c & 1) != 0 ? bmax.x : bmin.x,
+                                           (c & 2) != 0 ? bmax.y : bmin.y,
+                                           (c & 4) != 0 ? bmax.z : bmin.z);
+                        vec4 clip = view_proj * vec4(corner, 1.0);
+                        if (clip.w <= 0.1) {
+                            all_in_front = false;
+                            break;
+                        }
+                        vec2 ndc = clip.xy / clip.w;
+                        ndc_min = min(ndc_min, ndc);
+                        ndc_max = max(ndc_max, ndc);
+                    }
+                    if (all_in_front) {
+                        if (ndc_max.x < -1.0 || ndc_min.x > 1.0 ||
+                            ndc_max.y < -1.0 || ndc_min.y > 1.0) {
+                            visible = false;
+                        } else {
+                            vec2 px = (ndc_max - ndc_min) * 0.5 * vec2(float(hiz_width), float(hiz_height));
+                            if (px.x < 0.25 && px.y < 0.25) {
+                                visible = false;
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    bool compact = (hiz_mip_count & 0x80000000u) != 0u;
     if (compact) {
-        if (!visible) {
-            return;
+        uint local_slot = 0u;
+        if (visible) {
+            local_slot = atomicAdd(s_wg_count, 1u);
         }
-        uint out_slot = atomicAdd(b_draw_count, 1u);
-        uint base = out_slot * 5u;
-        b_cmds[base + 0u] = index_count;
-        b_cmds[base + 1u] = 1u;
-        b_cmds[base + 2u] = first_index;
-        b_cmds[base + 3u] = uint(s.vertex_offset);
-        b_cmds[base + 4u] = s.material_index;
-    } else {
+        barrier();
+        if (lid == 0u && s_wg_count > 0u) {
+            s_wg_base = atomicAdd(b_draw_count, s_wg_count);
+        }
+        barrier();
+        if (visible) {
+            uint base = (s_wg_base + local_slot) * 5u;
+            b_cmds[base + 0u] = index_count;
+            b_cmds[base + 1u] = 1u;
+            b_cmds[base + 2u] = first_index;
+            b_cmds[base + 3u] = vertex_offset_u;
+            b_cmds[base + 4u] = material_index;
+        }
+    } else if (idx < surface_count) {
         uint base = idx * 5u;
         b_cmds[base + 0u] = index_count;
         b_cmds[base + 1u] = visible ? 1u : 0u;
         b_cmds[base + 2u] = first_index;
-        b_cmds[base + 3u] = uint(s.vertex_offset);
-        b_cmds[base + 4u] = s.material_index;
+        b_cmds[base + 3u] = vertex_offset_u;
+        b_cmds[base + 4u] = material_index;
     }
 }

@@ -24,6 +24,7 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd);
 void VK_PostProcess_RefreshCrtState(void);
 void VK_PostProcess_FillRetro3D(const refdef_t *fd, float *out_snap_x,
                                 float *out_snap_y, float *out_tex_mode);
+bool VK_PostProcess_Retro3DActive(void);
 void VK_PostProcess_ResetAutoExposure(void);
 void VK_PostProcess_SetBloomAuthoredEmission(bool active);
 // Returns true only when preparing the next frame would replace all frame

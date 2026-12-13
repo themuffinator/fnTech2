@@ -234,6 +234,9 @@ void GL_R_SetClipRect(const clipRect_t *clip)
     clipRect_t rc;
     float scale;
 
+    if (!clip && !draw.scissor && !gl_ui_scissor_active)
+        return;
+
     GL_Flush2D();
 
     if (!clip) {
@@ -508,6 +511,11 @@ static inline void GL_UI_TransformPoint(float x, float y, float tx, float ty,
     *oy = py;
 }
 
+static uint32_t *gl_ui_free_slots;
+static uint32_t  gl_ui_free_count;
+static uint32_t  gl_ui_free_cap;
+static uint32_t  gl_ui_next_fresh = 1;
+
 r_ui_geom_t GL_R_UI_CompileGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
                                     const uint32_t *indices, uint32_t num_indices)
 {
@@ -516,22 +524,20 @@ r_ui_geom_t GL_R_UI_CompileGeometry(const r_ui_vertex_t *verts, uint32_t num_ver
         return out;
 
     uint32_t slot_idx = 0;
-    for (uint32_t i = 1; i < gl_ui_geom_capacity; i++) {
-        if (!gl_ui_geoms[i].in_use) {
-            slot_idx = i;
-            break;
+    if (gl_ui_free_count > 0) {
+        slot_idx = gl_ui_free_slots[--gl_ui_free_count];
+    } else {
+        if (gl_ui_next_fresh >= gl_ui_geom_capacity) {
+            uint32_t new_cap = gl_ui_geom_capacity ? gl_ui_geom_capacity * 2 : 256;
+            gl_ui_geom_slot_t *grown = realloc(gl_ui_geoms, new_cap * sizeof(*grown));
+            if (!grown)
+                return out;
+            memset(grown + gl_ui_geom_capacity, 0,
+                   (new_cap - gl_ui_geom_capacity) * sizeof(*grown));
+            gl_ui_geoms = grown;
+            gl_ui_geom_capacity = new_cap;
         }
-    }
-    if (!slot_idx) {
-        uint32_t new_cap = gl_ui_geom_capacity ? gl_ui_geom_capacity * 2 : 256;
-        gl_ui_geom_slot_t *grown = realloc(gl_ui_geoms, new_cap * sizeof(*grown));
-        if (!grown)
-            return out;
-        memset(grown + gl_ui_geom_capacity, 0,
-               (new_cap - gl_ui_geom_capacity) * sizeof(*grown));
-        slot_idx = gl_ui_geom_capacity ? gl_ui_geom_capacity : 1;
-        gl_ui_geoms = grown;
-        gl_ui_geom_capacity = new_cap;
+        slot_idx = gl_ui_next_fresh++;
     }
 
     r_ui_vertex_t *vcopy = malloc((size_t)num_verts * sizeof(*vcopy));
@@ -539,6 +545,8 @@ r_ui_geom_t GL_R_UI_CompileGeometry(const r_ui_vertex_t *verts, uint32_t num_ver
     if (!vcopy || !icopy) {
         free(vcopy);
         free(icopy);
+        if (gl_ui_free_count < gl_ui_free_cap)
+            gl_ui_free_slots[gl_ui_free_count++] = slot_idx;
         return out;
     }
     memcpy(vcopy, verts, (size_t)num_verts * sizeof(*vcopy));
@@ -563,6 +571,16 @@ void GL_R_UI_ReleaseGeometry(r_ui_geom_t geom)
     free(slot->verts);
     free(slot->indices);
     memset(slot, 0, sizeof(*slot));
+    if (gl_ui_free_count >= gl_ui_free_cap) {
+        uint32_t new_cap = gl_ui_free_cap ? gl_ui_free_cap * 2 : 256;
+        uint32_t *grown = realloc(gl_ui_free_slots, new_cap * sizeof(*grown));
+        if (grown) {
+            gl_ui_free_slots = grown;
+            gl_ui_free_cap = new_cap;
+        }
+    }
+    if (gl_ui_free_count < gl_ui_free_cap)
+        gl_ui_free_slots[gl_ui_free_count++] = geom.handle;
 }
 
 void GL_UI_ShutdownGeometry(void)
@@ -578,6 +596,11 @@ void GL_UI_ShutdownGeometry(void)
         gl_ui_geoms = NULL;
         gl_ui_geom_capacity = 0;
     }
+    free(gl_ui_free_slots);
+    gl_ui_free_slots = NULL;
+    gl_ui_free_count = 0;
+    gl_ui_free_cap = 0;
+    gl_ui_next_fresh = 1;
     gl_ui_scissor_active = false;
 }
 

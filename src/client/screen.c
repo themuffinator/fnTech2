@@ -2303,6 +2303,16 @@ static void SCR_DrawPOIs(color_t base_color)
     if (!scr_pois->integer)
         return;
 
+    bool any_active = false;
+    for (int i = 0; i < MAX_TRACKED_POIS; i++) {
+        if (scr.pois[i].time > cl.time) {
+            any_active = true;
+            break;
+        }
+    }
+    if (!any_active)
+        return;
+
     float projection_matrix[16];
     Matrix_Frustum(cl.refdef.fov_x, cl.refdef.fov_y, 1.0f, 0.01f, 8192.f, projection_matrix);
 

@@ -1,4 +1,5 @@
 #version 450
+layout(constant_id = 1) const int RETRO_3D_SPEC = 0;
 layout(push_constant) uniform Push { mat4 view_proj; } push_data;
 layout(std140, set = 2, binding = 1) uniform ShadowPages {
     vec4 shadow_global; vec4 shadow_sun; vec4 shadow_moment_tuning;
@@ -15,7 +16,7 @@ layout(location = 4) out vec3 out_world_pos;
 layout(location = 13) noperspective out vec2 out_uv_affine;
 void main() {
     vec4 clip = push_data.view_proj * vec4(in_pos, 1.0);
-    if (shadow_glowmap_tuning.y > 0.5 && clip.w > 0.0001) {
+    if (RETRO_3D_SPEC != 0 && shadow_glowmap_tuning.y > 0.5 && clip.w > 0.0001) {
         vec2 snap_grid = shadow_glowmap_tuning.yz * 0.5;
         clip.xy = floor((clip.xy / clip.w) * snap_grid + 0.5) / snap_grid * clip.w;
     }

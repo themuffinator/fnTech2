@@ -64,7 +64,13 @@ static inline int jobs_cond_broadcast(pthread_cond_t *cond)
 static inline long jobs_atomic_load_long(const volatile long *p)
 {
 #ifdef _WIN32
-    return InterlockedCompareExchange((volatile LONG *)p, 0, 0);
+#if defined(_MSC_VER)
+    long v = *p;
+    _ReadBarrier();
+    return v;
+#else
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+#endif
 #else
     return __atomic_load_n(p, __ATOMIC_ACQUIRE);
 #endif
@@ -198,7 +204,10 @@ typedef struct {
 
     uint64_t            next_list_id;
     uint32_t            active_lists; /* QUEUED or RUNNING */
+    uint32_t            pending_dep_lists; /* QUEUED lists with dep_count > 0 */
     uint32_t            running_workers;
+    uint64_t            active_slot_mask; /* fast bitset when queue_capacity <= 64 */
+    bool                inline_scratch_in_use;
 
     uint64_t            submitted_lists;
     uint64_t            completed_lists;
@@ -227,10 +236,50 @@ static uint32_t jobs_clamp_u32(uint32_t v, uint32_t lo, uint32_t hi)
     return v;
 }
 
+static inline uint32_t jobs_ctz64(uint64_t v)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return (uint32_t)__builtin_ctzll(v);
+#elif defined(_MSC_VER) && defined(_M_X64)
+    unsigned long idx = 0;
+    _BitScanForward64(&idx, v);
+    return (uint32_t)idx;
+#elif defined(_MSC_VER)
+    unsigned long idx = 0;
+    if ((uint32_t)v != 0u) {
+        _BitScanForward(&idx, (uint32_t)v);
+        return (uint32_t)idx;
+    }
+    _BitScanForward(&idx, (uint32_t)(v >> 32));
+    return 32u + (uint32_t)idx;
+#else
+    uint32_t idx = 0;
+    while ((v & 1ULL) == 0ULL) {
+        v >>= 1;
+        idx++;
+    }
+    return idx;
+#endif
+}
+
 static bool jobs_is_id_complete_locked(uint64_t id)
 {
     if (id == 0 || id >= g_jobs.next_list_id) {
         return false;
+    }
+    if (g_jobs.active_lists == 0) {
+        return true;
+    }
+    if (g_jobs.queue_capacity <= 64u) {
+        uint64_t mask = g_jobs.active_slot_mask;
+        while (mask) {
+            uint32_t i = jobs_ctz64(mask);
+            mask &= mask - 1ULL;
+            if (g_jobs.slots[i].id == id) {
+                return false;
+            }
+        }
+        return true;
     }
     for (uint32_t i = 0; i < g_jobs.queue_capacity; i++) {
         const job_list_slot_t *s = &g_jobs.slots[i];
@@ -239,6 +288,64 @@ static bool jobs_is_id_complete_locked(uint64_t id)
         }
     }
     return true;
+}
+
+static job_list_slot_t *jobs_find_slot_by_id_locked(uint64_t id, uint32_t *out_slot_idx)
+{
+    if (g_jobs.active_lists == 0) {
+        return NULL;
+    }
+    if (g_jobs.queue_capacity <= 64u) {
+        uint64_t mask = g_jobs.active_slot_mask;
+        while (mask) {
+            uint32_t i = jobs_ctz64(mask);
+            mask &= mask - 1ULL;
+            if (g_jobs.slots[i].id == id) {
+                if (out_slot_idx) *out_slot_idx = i;
+                return &g_jobs.slots[i];
+            }
+        }
+        return NULL;
+    }
+    for (uint32_t i = 0; i < g_jobs.queue_capacity; i++) {
+        job_list_slot_t *s = &g_jobs.slots[i];
+        if (s->id == id && (s->state == JOB_SLOT_QUEUED || s->state == JOB_SLOT_RUNNING)) {
+            if (out_slot_idx) *out_slot_idx = i;
+            return s;
+        }
+    }
+    return NULL;
+}
+
+static void jobs_release_slot_items_locked(job_list_slot_t *slot);
+static void jobs_pool_free_locked(uint32_t offset, uint32_t count);
+
+static void jobs_complete_slot_locked(job_list_slot_t *slot, uint32_t slot_idx)
+{
+    if (slot->state == JOB_SLOT_QUEUED && slot->dep_count > 0 && g_jobs.pending_dep_lists > 0) {
+        g_jobs.pending_dep_lists--;
+    }
+    slot->state = JOB_SLOT_COMPLETED;
+    if (g_jobs.active_lists > 0) {
+        g_jobs.active_lists--;
+    }
+    if (g_jobs.queue_capacity <= 64u && slot_idx < 64u) {
+        g_jobs.active_slot_mask &= ~(1ULL << slot_idx);
+    }
+    g_jobs.completed_lists++;
+    jobs_pool_free_locked(slot->item_offset, slot->item_count);
+    jobs_release_slot_items_locked(slot);
+    slot->state = JOB_SLOT_FREE;
+    slot->id = 0;
+    slot->age = 0;
+    slot->dep_count = 0;
+    slot->cancel = NULL;
+
+    /* Always wake waiters; only wake workers if dependent lists are queued */
+    jobs_cond_broadcast(&g_jobs.done_cond);
+    if (g_jobs.pending_dep_lists > 0) {
+        jobs_cond_broadcast(&g_jobs.work_cond);
+    }
 }
 
 static bool jobs_slot_deps_ready_locked(const job_list_slot_t *slot)
@@ -368,54 +475,41 @@ static void jobs_pool_free_locked(uint32_t offset, uint32_t count)
     }
 }
 
-static void jobs_reclaim_completed_slots_locked(void)
+static job_list_slot_t *jobs_pick_next_slot_locked(uint32_t *out_slot_idx)
 {
-    for (uint32_t i = 0; i < g_jobs.queue_capacity; i++) {
-        job_list_slot_t *s = &g_jobs.slots[i];
-        if (s->state == JOB_SLOT_COMPLETED) {
-            if (s->item_count > 0) {
-                jobs_pool_free_locked(s->item_offset, s->item_count);
-                jobs_release_slot_items_locked(s);
-            }
-            s->state = JOB_SLOT_FREE;
-            s->id = 0;
-            s->age = 0;
-            s->dep_count = 0;
-            s->cancel = NULL;
-        }
+    if (g_jobs.active_lists == 0) {
+        return NULL;
     }
-}
 
-static job_list_slot_t *jobs_pick_next_slot_locked(void)
-{
     job_list_slot_t *best = NULL;
+    uint32_t best_idx = 0;
     uint32_t best_prio = 0;
     uint64_t best_id = UINT64_MAX;
 
-    for (uint32_t i = 0; i < g_jobs.queue_capacity; i++) {
-        job_list_slot_t *s = &g_jobs.slots[i];
-        if (s->state != JOB_SLOT_QUEUED && s->state != JOB_SLOT_RUNNING) {
-            continue;
+    if (g_jobs.queue_capacity <= 64u) {
+        uint64_t mask = g_jobs.active_slot_mask;
+        while (mask) {
+            uint32_t i = jobs_ctz64(mask);
+            mask &= mask - 1ULL;
+            job_list_slot_t *s = &g_jobs.slots[i];
+            if (s->next_item >= s->item_count) {
+                continue;
+            }
+            if (s->state == JOB_SLOT_QUEUED && !jobs_slot_deps_ready_locked(s)) {
+                continue;
+            }
+            uint32_t eff = jobs_slot_effective_priority(s);
+            if (!best || eff > best_prio || (eff == best_prio && s->id < best_id)) {
+                best = s;
+                best_idx = i;
+                best_prio = eff;
+                best_id = s->id;
+            }
         }
-        if (s->next_item >= s->item_count) {
-            continue;
-        }
-        if (s->state == JOB_SLOT_QUEUED && !jobs_slot_deps_ready_locked(s)) {
-            continue;
-        }
-        uint32_t eff = jobs_slot_effective_priority(s);
-        if (!best || eff > best_prio || (eff == best_prio && s->id < best_id)) {
-            best = s;
-            best_prio = eff;
-            best_id = s->id;
-        }
-    }
-
-    if (best) {
-        /* Starvation-preventing priority aging: age every other ready list passed over */
+    } else {
         for (uint32_t i = 0; i < g_jobs.queue_capacity; i++) {
             job_list_slot_t *s = &g_jobs.slots[i];
-            if (s == best || (s->state != JOB_SLOT_QUEUED && s->state != JOB_SLOT_RUNNING)) {
+            if (s->state != JOB_SLOT_QUEUED && s->state != JOB_SLOT_RUNNING) {
                 continue;
             }
             if (s->next_item >= s->item_count) {
@@ -424,17 +518,66 @@ static job_list_slot_t *jobs_pick_next_slot_locked(void)
             if (s->state == JOB_SLOT_QUEUED && !jobs_slot_deps_ready_locked(s)) {
                 continue;
             }
-            uint32_t prev_eff = jobs_slot_effective_priority(s);
-            if (s->age < UINT32_MAX) {
-                s->age++;
-            }
-            uint32_t new_eff = jobs_slot_effective_priority(s);
-            if (new_eff > prev_eff) {
-                g_jobs.aged_promotions++;
+            uint32_t eff = jobs_slot_effective_priority(s);
+            if (!best || eff > best_prio || (eff == best_prio && s->id < best_id)) {
+                best = s;
+                best_idx = i;
+                best_prio = eff;
+                best_id = s->id;
             }
         }
     }
 
+    if (best && g_jobs.active_lists > 1u) {
+        /* Starvation-preventing priority aging: age every other ready list passed over */
+        if (g_jobs.queue_capacity <= 64u) {
+            uint64_t mask = g_jobs.active_slot_mask & ~(1ULL << best_idx);
+            while (mask) {
+                uint32_t i = jobs_ctz64(mask);
+                mask &= mask - 1ULL;
+                job_list_slot_t *s = &g_jobs.slots[i];
+                if (s->next_item >= s->item_count) {
+                    continue;
+                }
+                if (s->state == JOB_SLOT_QUEUED && !jobs_slot_deps_ready_locked(s)) {
+                    continue;
+                }
+                uint32_t prev_eff = jobs_slot_effective_priority(s);
+                if (s->age < UINT32_MAX) {
+                    s->age++;
+                }
+                uint32_t new_eff = jobs_slot_effective_priority(s);
+                if (new_eff > prev_eff) {
+                    g_jobs.aged_promotions++;
+                }
+            }
+        } else {
+            for (uint32_t i = 0; i < g_jobs.queue_capacity; i++) {
+                job_list_slot_t *s = &g_jobs.slots[i];
+                if (s == best || (s->state != JOB_SLOT_QUEUED && s->state != JOB_SLOT_RUNNING)) {
+                    continue;
+                }
+                if (s->next_item >= s->item_count) {
+                    continue;
+                }
+                if (s->state == JOB_SLOT_QUEUED && !jobs_slot_deps_ready_locked(s)) {
+                    continue;
+                }
+                uint32_t prev_eff = jobs_slot_effective_priority(s);
+                if (s->age < UINT32_MAX) {
+                    s->age++;
+                }
+                uint32_t new_eff = jobs_slot_effective_priority(s);
+                if (new_eff > prev_eff) {
+                    g_jobs.aged_promotions++;
+                }
+            }
+        }
+    }
+
+    if (out_slot_idx) {
+        *out_slot_idx = best_idx;
+    }
     return best;
 }
 
@@ -450,16 +593,20 @@ static void *jobs_worker_main(void *arg)
 
     pthread_mutex_lock(&g_jobs.lock);
     for (;;) {
-        job_list_slot_t *slot = jobs_pick_next_slot_locked();
+        uint32_t slot_idx = 0;
+        job_list_slot_t *slot = jobs_pick_next_slot_locked(&slot_idx);
         while (!slot && !g_jobs.shutting_down) {
             pthread_cond_wait(&g_jobs.work_cond, &g_jobs.lock);
-            slot = jobs_pick_next_slot_locked();
+            slot = jobs_pick_next_slot_locked(&slot_idx);
         }
         if (!slot && g_jobs.shutting_down) {
             break;
         }
 
         if (slot->state == JOB_SLOT_QUEUED) {
+            if (slot->dep_count > 0 && g_jobs.pending_dep_lists > 0) {
+                g_jobs.pending_dep_lists--;
+            }
             slot->state = JOB_SLOT_RUNNING;
         }
         uint32_t local_idx = slot->next_item++;
@@ -488,22 +635,7 @@ static void *jobs_worker_main(void *arg)
         }
 
         if (slot->completed_items >= slot->item_count && slot->in_flight_items == 0) {
-            slot->state = JOB_SLOT_COMPLETED;
-            if (g_jobs.active_lists > 0) {
-                g_jobs.active_lists--;
-            }
-            g_jobs.completed_lists++;
-            jobs_pool_free_locked(slot->item_offset, slot->item_count);
-            jobs_release_slot_items_locked(slot);
-            slot->state = JOB_SLOT_FREE;
-            slot->id = 0;
-            slot->age = 0;
-            slot->dep_count = 0;
-            slot->cancel = NULL;
-
-            /* Unblock waiters and wake workers for newly ready dependent lists */
-            jobs_cond_broadcast(&g_jobs.done_cond);
-            jobs_cond_broadcast(&g_jobs.work_cond);
+            jobs_complete_slot_locked(slot, slot_idx);
         }
     }
     pthread_mutex_unlock(&g_jobs.lock);
@@ -731,13 +863,24 @@ job_submit_result_t Jobs_SubmitList(const job_list_desc_t *desc, job_list_handle
         return JOB_SUBMIT_OK;
     }
 
-    jobs_reclaim_completed_slots_locked();
-
     job_list_slot_t *free_slot = NULL;
-    for (uint32_t i = 0; i < g_jobs.queue_capacity; i++) {
-        if (g_jobs.slots[i].state == JOB_SLOT_FREE) {
-            free_slot = &g_jobs.slots[i];
-            break;
+    uint32_t free_idx = 0;
+    if (g_jobs.queue_capacity <= 64u) {
+        uint64_t cap_mask = (g_jobs.queue_capacity == 64u)
+            ? ~0ULL
+            : ((1ULL << g_jobs.queue_capacity) - 1ULL);
+        uint64_t free_mask = cap_mask & ~g_jobs.active_slot_mask;
+        if (free_mask) {
+            free_idx = jobs_ctz64(free_mask);
+            free_slot = &g_jobs.slots[free_idx];
+        }
+    } else {
+        for (uint32_t i = 0; i < g_jobs.queue_capacity; i++) {
+            if (g_jobs.slots[i].state == JOB_SLOT_FREE) {
+                free_idx = i;
+                free_slot = &g_jobs.slots[i];
+                break;
+            }
         }
     }
     if (!free_slot) {
@@ -777,12 +920,26 @@ job_submit_result_t Jobs_SubmitList(const job_list_desc_t *desc, job_list_handle
 
     g_jobs.next_list_id++;
     g_jobs.active_lists++;
+    if (desc->dep_count > 0) {
+        g_jobs.pending_dep_lists++;
+    }
+    if (g_jobs.queue_capacity <= 64u && free_idx < 64u) {
+        g_jobs.active_slot_mask |= (1ULL << free_idx);
+    }
     g_jobs.submitted_lists++;
 
-    if (desc->item_count == 1u) {
-        pthread_cond_signal(&g_jobs.work_cond);
-    } else {
-        jobs_cond_broadcast(&g_jobs.work_cond);
+    /* Wake only as many idle workers as can usefully claim items */
+    uint32_t idle_workers = (g_jobs.worker_count > g_jobs.running_workers)
+        ? (g_jobs.worker_count - g_jobs.running_workers) : 0u;
+    uint32_t wake_count = (desc->item_count < idle_workers) ? desc->item_count : idle_workers;
+    if (wake_count > 0 && (desc->dep_count == 0 || jobs_slot_deps_ready_locked(free_slot))) {
+        if (wake_count >= idle_workers && idle_workers > 2u) {
+            jobs_cond_broadcast(&g_jobs.work_cond);
+        } else {
+            for (uint32_t w = 0; w < wake_count; w++) {
+                pthread_cond_signal(&g_jobs.work_cond);
+            }
+        }
     }
     pthread_mutex_unlock(&g_jobs.lock);
 
@@ -802,9 +959,63 @@ bool Jobs_WaitList(job_list_handle_t handle)
         pthread_mutex_unlock(&g_jobs.lock);
         return false;
     }
-    while (!jobs_is_id_complete_locked(handle.id)) {
+
+    /* Help execute unclaimed items from the waited list inline so the waiting
+       thread contributes its core instead of sleeping behind a full OS wake
+       round-trip. Claim inline_scratch exclusively while helping. */
+    for (;;) {
+        uint32_t slot_idx = 0;
+        job_list_slot_t *slot = jobs_find_slot_by_id_locked(handle.id, &slot_idx);
+        if (!slot) {
+            break;
+        }
+        if (!g_jobs.inline_scratch_in_use &&
+            slot->next_item < slot->item_count &&
+            (slot->state == JOB_SLOT_RUNNING ||
+             (slot->state == JOB_SLOT_QUEUED && jobs_slot_deps_ready_locked(slot)))) {
+            if (slot->state == JOB_SLOT_QUEUED) {
+                if (slot->dep_count > 0 && g_jobs.pending_dep_lists > 0) {
+                    g_jobs.pending_dep_lists--;
+                }
+                slot->state = JOB_SLOT_RUNNING;
+            }
+            uint32_t local_idx = slot->next_item++;
+            job_item_desc_t item = g_jobs.item_pool[slot->item_offset + local_idx];
+            job_cancel_token_t *cancel = slot->cancel;
+            slot->in_flight_items++;
+            g_jobs.inline_scratch_in_use = true;
+            pthread_mutex_unlock(&g_jobs.lock);
+
+            bool was_cancelled = Jobs_CancelTokenIsCancelled(cancel);
+            if (!was_cancelled && item.fn) {
+                job_exec_ctx_t ctx;
+                memset(&ctx, 0, sizeof(ctx));
+                ctx.worker_index = 0;
+                ctx.is_inline = true;
+                ctx.cancel = cancel;
+                ctx.scratch_base = g_jobs.inline_scratch;
+                ctx.scratch_capacity = g_jobs.scratch_bytes;
+                item.fn(item.user, item.item_index, &ctx);
+            }
+
+            pthread_mutex_lock(&g_jobs.lock);
+            g_jobs.inline_scratch_in_use = false;
+            slot->in_flight_items--;
+            slot->completed_items++;
+            if (was_cancelled) {
+                g_jobs.cancelled_items++;
+            } else {
+                g_jobs.completed_items++;
+            }
+            if (slot->completed_items >= slot->item_count && slot->in_flight_items == 0) {
+                jobs_complete_slot_locked(slot, slot_idx);
+                break;
+            }
+            continue;
+        }
         pthread_cond_wait(&g_jobs.done_cond, &g_jobs.lock);
     }
+
     pthread_mutex_unlock(&g_jobs.lock);
     return true;
 }

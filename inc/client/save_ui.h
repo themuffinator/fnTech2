@@ -42,6 +42,7 @@ void SaveUI_Shutdown(void);
 void SaveUI_Invalidate(void);
 void SaveUI_RequestScan(void);
 bool SaveUI_GetSnapshot(save_ui_snapshot_t *out);
+uint32_t SaveUI_GetGeneration(void);
 
 // Synchronous lookup helper for a single slot name (uses cached snapshot if fresh).
 bool SaveUI_FindSlot(const char *slot, save_ui_entry_t *out);

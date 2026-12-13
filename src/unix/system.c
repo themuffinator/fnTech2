@@ -306,16 +306,37 @@ void Sys_Sleep(int msec)
     nanosleep(&req, NULL);
 }
 
+static inline void sys_cpu_relax(void)
+{
+#if defined(__i386__) || defined(__x86_64__)
+    __asm__ __volatile__("pause" ::: "memory");
+#elif defined(__aarch64__) || defined(__arm__)
+    __asm__ __volatile__("yield" ::: "memory");
+#endif
+}
+
+void Sys_SleepCoarseMicroseconds(uint64_t usec)
+{
+    if (usec == 0)
+        return;
+
+    struct timespec req = {
+        .tv_sec = (time_t)(usec / 1000000ULL),
+        .tv_nsec = (long)((usec % 1000000ULL) * 1000ULL)
+    };
+    nanosleep(&req, NULL);
+}
+
 void Sys_SleepMicroseconds(uint64_t usec)
 {
     if (usec == 0)
         return;
 
-    const uint64_t deadline = Sys_Microseconds() + usec;
+    const uint64_t now = Sys_Microseconds();
+    const uint64_t deadline = now + usec;
     const uint64_t spin_margin_usec = 250ULL;
-    uint64_t now = Sys_Microseconds();
-    if (deadline > now + spin_margin_usec) {
-        const uint64_t sleep_usec = deadline - now - spin_margin_usec;
+    if (usec > spin_margin_usec) {
+        const uint64_t sleep_usec = usec - spin_margin_usec;
         struct timespec req = {
             .tv_sec = (time_t)(sleep_usec / 1000000ULL),
             .tv_nsec = (long)((sleep_usec % 1000000ULL) * 1000ULL)
@@ -324,7 +345,7 @@ void Sys_SleepMicroseconds(uint64_t usec)
     }
 
     while (Sys_Microseconds() < deadline) {
-        /* brief precision tail */
+        sys_cpu_relax();
     }
 }
 

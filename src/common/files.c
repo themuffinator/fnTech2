@@ -162,22 +162,23 @@ typedef struct {
 } zipstream_t;
 #endif
 
+#define PACKFILE_FLAG_COHERENT      (1u << 0)
+#define PACKFILE_FLAG_DK_COMP       (1u << 1)
+#define PACKFILE_FLAG_ADAT_COMP     (1u << 2)
+
 typedef struct packfile_s {
     int64_t     filepos;
     int64_t     filelen;
-    int64_t     dk_complen;
-    bool        dk_compressed;
-    int64_t     adat_complen;
-    bool        adat_compressed;
-#if USE_ZLIB
-    int64_t     complen;
-    uint16_t    compmtd;    // compression method, 0 (stored) or Z_DEFLATED
-    bool        coherent;   // true if local file header has been checked
-#endif
-    uint8_t     namelen;
+    int64_t     complen;    // compressed length (ZIP, Daikatana, or ADAT)
     uint32_t    nameofs;
+    uint32_t    namehash;   // full 32-bit case-insensitive hash
+    uint16_t    compmtd;    // ZIP compression method, 0 (stored) or Z_DEFLATED
+    uint8_t     flags;      // PACKFILE_FLAG_*
+    uint8_t     namelen;
     struct packfile_s *hash_next;
 } packfile_t;
+
+#define FS_PARALLEL_POOL_SLOTS 16
 
 typedef struct {
     filetype_t  type;       // FS_PAK, FS_ZIP or FS_BUILTIN
@@ -188,6 +189,8 @@ typedef struct {
     packfile_t  *files;
     packfile_t  **file_hash;
     char        *names;
+    FILE        *worker_fps[FS_PARALLEL_POOL_SLOTS];
+    volatile long worker_fp_busy[FS_PARALLEL_POOL_SLOTS];
     char        filename[];
 } pack_t;
 
@@ -310,13 +313,85 @@ char *FS_ReplaceSeparators(char *s, int separator)
 }
 #endif
 
+static inline bool fs_try_acquire_slot(volatile long *busy)
+{
+#if defined(_MSC_VER)
+    return InterlockedCompareExchange(busy, 1, 0) == 0;
+#else
+    return __sync_bool_compare_and_swap(busy, 0, 1);
+#endif
+}
+
+static inline void fs_release_slot(volatile long *busy)
+{
+#if defined(_MSC_VER)
+    InterlockedExchange(busy, 0);
+#else
+    __sync_lock_release(busy);
+#endif
+}
+
+#if USE_ZLIB
+typedef struct {
+    z_stream        stream;
+    bool            initialized;
+    volatile long   busy;
+} fs_parallel_zstream_t;
+
+static fs_parallel_zstream_t fs_parallel_zstreams[FS_PARALLEL_POOL_SLOTS];
+
+static int fs_acquire_parallel_zstream(z_stream **out_zs)
+{
+    for (int i = 0; i < FS_PARALLEL_POOL_SLOTS; i++) {
+        if (fs_try_acquire_slot(&fs_parallel_zstreams[i].busy)) {
+            if (!fs_parallel_zstreams[i].initialized) {
+                memset(&fs_parallel_zstreams[i].stream, 0, sizeof(z_stream));
+                if (inflateInit2(&fs_parallel_zstreams[i].stream, -MAX_WBITS) != Z_OK) {
+                    fs_release_slot(&fs_parallel_zstreams[i].busy);
+                    return -1;
+                }
+                fs_parallel_zstreams[i].initialized = true;
+            } else {
+                inflateReset(&fs_parallel_zstreams[i].stream);
+            }
+            *out_zs = &fs_parallel_zstreams[i].stream;
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void fs_release_parallel_zstream(int slot)
+{
+    if (slot >= 0 && slot < FS_PARALLEL_POOL_SLOTS) {
+        fs_release_slot(&fs_parallel_zstreams[slot].busy);
+    }
+}
+
+static void fs_shutdown_parallel_zstreams(void)
+{
+    for (int i = 0; i < FS_PARALLEL_POOL_SLOTS; i++) {
+        if (fs_parallel_zstreams[i].initialized) {
+            inflateEnd(&fs_parallel_zstreams[i].stream);
+            fs_parallel_zstreams[i].initialized = false;
+        }
+        fs_parallel_zstreams[i].busy = 0;
+    }
+}
+#endif
+
 static inline bool validate_char(int c)
 {
-    if (!Q_isprint(c))
+    unsigned char uc = (unsigned char)c;
+    if (uc < 0x20u || uc >= 0x7fu)
         return false;
 
 #ifdef _WIN32
-    if (strchr("<>:\"|?*", c))
+    static const uint8_t win_invalid[128] = {
+        ['<'] = 1, ['>'] = 1, [':'] = 1, ['"'] = 1,
+        ['|'] = 1, ['?'] = 1, ['*'] = 1
+    };
+    if (win_invalid[uc])
         return false;
 #endif
 
@@ -1031,7 +1106,7 @@ static int check_header_coherency(FILE *fp, packfile_t *entry)
     unsigned ofs, flags, comp_mtd, comp_len, file_len, name_size, xtra_size;
     byte header[ZIP_SIZELOCALHEADER];
 
-    if (entry->coherent)
+    if (entry->flags & PACKFILE_FLAG_COHERENT)
         return Q_ERR_SUCCESS;
 
     if (entry->filelen < 0 || entry->complen < 0 || entry->filepos < 0)
@@ -1074,7 +1149,7 @@ static int check_header_coherency(FILE *fp, packfile_t *entry)
         return Q_ERR(EOVERFLOW);
 
     entry->filepos += ofs;
-    entry->coherent = true;
+    entry->flags |= PACKFILE_FLAG_COHERENT;
     return Q_ERR_SUCCESS;
 }
 
@@ -1285,9 +1360,9 @@ static int64_t open_from_pack(file_t *file, pack_t *pack, packfile_t *entry)
     file->position = 0;
     file->length = entry->filelen;
 
-    if (pack->type == FS_PAK && entry->dk_compressed) {
+    if (pack->type == FS_PAK && (entry->flags & PACKFILE_FLAG_DK_COMP)) {
         file->type = FS_DKMEM;
-    } else if (pack->type == FS_PAK && entry->adat_compressed) {
+    } else if (pack->type == FS_PAK && (entry->flags & PACKFILE_FLAG_ADAT_COMP)) {
         file->type = FS_ADAT;
     }
 
@@ -1434,9 +1509,14 @@ fail:
 static int64_t open_file_read(file_t *file, const char *normalized, size_t namelen)
 {
     char            fullpath[MAX_OSPATH];
+    char            lower_norm[MAX_QPATH];
+    char            idx_norm[MAX_OSPATH];
+    uint64_t        idx_hash = 0;
+    size_t          idx_len = 0;
+    bool            idx_prepared = false;
     searchpath_t    *search;
     pack_t          *pak;
-    unsigned        hash;
+    uint32_t        hash;
     packfile_t      *entry;
     int64_t         ret;
     path_valid_t    valid;
@@ -1446,7 +1526,12 @@ static int64_t open_file_read(file_t *file, const char *normalized, size_t namel
     if (!namelen)
         return Q_ERR_INVALID_PATH;
 
-    hash = FS_HashPath(normalized, 0);
+    hash = Com_HashStringLen(normalized, namelen, 0);
+    if (namelen < MAX_QPATH) {
+        for (size_t i = 0; i < namelen; i++)
+            lower_norm[i] = (char)Q_tolower(normalized[i]);
+        lower_norm[namelen] = '\0';
+    }
 
     valid = PATH_NOT_CHECKED;
 
@@ -1470,11 +1555,11 @@ static int64_t open_file_read(file_t *file, const char *normalized, size_t namel
             // look through all the pak file elements
             entry = pak->file_hash[hash & (pak->hash_size - 1)];
             for (; entry; entry = entry->hash_next) {
-                if (entry->namelen != namelen) {
+                if (entry->namehash != hash || entry->namelen != namelen) {
                     continue;
                 }
                 FS_COUNT_STRCMP;
-                if (!FS_pathcmp(pak->names + entry->nameofs, normalized)) {
+                if (!memcmp(pak->names + entry->nameofs, lower_norm, namelen)) {
                     // found it!
                     return open_from_pack(file, pak, entry);
                 }
@@ -1495,7 +1580,11 @@ static int64_t open_file_read(file_t *file, const char *normalized, size_t namel
             // PERF-11: O(1) loose-directory index check eliminates OS fopen() miss storms
             if (fs_dir_index && fs_dir_index->integer &&
                 search->dir_index && FS_DirIndex_IsValid(search->dir_index)) {
-                if (!FS_DirIndex_Contains(search->dir_index, normalized)) {
+                if (!idx_prepared) {
+                    idx_len = FS_DirIndex_NormalizeAndHash(normalized, idx_norm, sizeof(idx_norm), &idx_hash);
+                    idx_prepared = true;
+                }
+                if (!FS_DirIndex_ContainsPrehashed(search->dir_index, idx_norm, idx_len, idx_hash)) {
 #if USE_REF
                     R_LoadPerf_RecordVfsHit(false);
 #endif
@@ -1543,6 +1632,125 @@ static int64_t open_file_read(file_t *file, const char *normalized, size_t namel
 fail:
     FS_DPrintf("%s: %s: %s\n", __func__, normalized, Q_ErrorString(ret));
     return ret;
+}
+
+// Metadata-only lookup for FS_LoadFileEx(path, NULL, ...) / FS_FileExists():
+// avoids allocating a file handle, opening OS descriptors, or reading ZIP local headers.
+static int64_t stat_file_read(unsigned mode, const char *normalized, size_t namelen)
+{
+    char            fullpath[MAX_OSPATH];
+    char            lower_norm[MAX_QPATH];
+    char            idx_norm[MAX_OSPATH];
+    uint64_t        idx_hash = 0;
+    size_t          idx_len = 0;
+    bool            idx_prepared = false;
+    searchpath_t    *search;
+    pack_t          *pak;
+    uint32_t        hash;
+    packfile_t      *entry;
+    file_info_t     info;
+    int             ret;
+    path_valid_t    valid;
+
+    if (!namelen)
+        return Q_ERR_INVALID_PATH;
+
+    hash = Com_HashStringLen(normalized, namelen, 0);
+    if (namelen < MAX_QPATH) {
+        for (size_t i = 0; i < namelen; i++)
+            lower_norm[i] = (char)Q_tolower(normalized[i]);
+        lower_norm[namelen] = '\0';
+    }
+
+    valid = PATH_NOT_CHECKED;
+
+    for (search = fs_searchpaths; search; search = search->next) {
+        if ((mode & search->mode & FS_PATH_MASK) == 0 ||
+            (mode & search->mode & FS_DIR_MASK) == 0) {
+            continue;
+        }
+
+        if (search->pack) {
+            if ((mode & FS_TYPE_MASK) == FS_TYPE_REAL)
+                continue;
+            if (namelen >= MAX_QPATH)
+                continue;
+            pak = search->pack;
+            entry = pak->file_hash[hash & (pak->hash_size - 1)];
+            for (; entry; entry = entry->hash_next) {
+                if (entry->namehash != hash || entry->namelen != namelen)
+                    continue;
+                if (!memcmp(pak->names + entry->nameofs, lower_norm, namelen)) {
+                    if ((mode & FS_FLAG_DEFLATE) && !entry_compmtd(entry))
+                        return Q_ERR_BAD_COMPRESSION;
+                    return (mode & FS_FLAG_DEFLATE) ? entry->complen : entry->filelen;
+                }
+            }
+        } else {
+            if ((mode & FS_TYPE_MASK) == FS_TYPE_PAK)
+                continue;
+            if (valid == PATH_NOT_CHECKED)
+                valid = FS_ValidatePath(normalized);
+            if (valid == PATH_INVALID)
+                continue;
+            if (fs_dir_index && fs_dir_index->integer &&
+                search->dir_index && FS_DirIndex_IsValid(search->dir_index)) {
+                if (!idx_prepared) {
+                    idx_len = FS_DirIndex_NormalizeAndHash(normalized, idx_norm, sizeof(idx_norm), &idx_hash);
+                    idx_prepared = true;
+                }
+                if (!FS_DirIndex_ContainsPrehashed(search->dir_index, idx_norm, idx_len, idx_hash)) {
+#if USE_REF
+                    R_LoadPerf_RecordVfsHit(false);
+#endif
+                    continue;
+                }
+#if USE_REF
+                R_LoadPerf_RecordVfsHit(true);
+#endif
+            }
+            if (Q_concat(fullpath, sizeof(fullpath), search->filename,
+                         "/", normalized) >= sizeof(fullpath)) {
+                return Q_ERR(ENAMETOOLONG);
+            }
+            ret = get_path_info(fullpath, &info);
+            if (ret == Q_ERR_SUCCESS) {
+                if (mode & FS_FLAG_DEFLATE)
+                    return Q_ERR_BAD_COMPRESSION;
+                return info.size;
+            }
+            if (ret != Q_ERR(ENOENT))
+                return ret;
+#ifndef _WIN32
+            if (valid == PATH_MIXED_CASE) {
+                Q_strlwr(fullpath + strlen(search->filename) + 1);
+                ret = get_path_info(fullpath, &info);
+                if (ret == Q_ERR_SUCCESS) {
+                    if (mode & FS_FLAG_DEFLATE)
+                        return Q_ERR_BAD_COMPRESSION;
+                    return info.size;
+                }
+                if (ret != Q_ERR(ENOENT))
+                    return ret;
+            }
+            {
+                char resolved[MAX_OSPATH];
+                if (FS_ResolveCaseInsensitivePath(search->filename, normalized, resolved, sizeof(resolved))) {
+                    ret = get_path_info(resolved, &info);
+                    if (ret == Q_ERR_SUCCESS) {
+                        if (mode & FS_FLAG_DEFLATE)
+                            return Q_ERR_BAD_COMPRESSION;
+                        return info.size;
+                    }
+                    if (ret != Q_ERR(ENOENT))
+                        return ret;
+                }
+            }
+#endif
+        }
+    }
+
+    return valid ? Q_ERR(ENOENT) : Q_ERR_INVALID_PATH;
 }
 
 static bool fs_is_safe_ci_segment(const char *seg, size_t len)
@@ -1740,19 +1948,19 @@ static int read_dkmem_file(file_t *file, void *buf, size_t len)
     Q_assert(file->position <= file->length);
 
     if (!file->dk_buf && file->length > 0) {
-        if (entry->dk_complen <= 0 || entry->dk_complen > MAX_LOADFILE ||
+        if (entry->complen <= 0 || entry->complen > MAX_LOADFILE ||
             file->length > MAX_LOADFILE) {
             file->error = Q_ERR_INVALID_FORMAT;
             return file->error;
         }
 
-        byte *comp = FS_AllocTempMem((size_t)entry->dk_complen);
+        byte *comp = FS_AllocTempMem((size_t)entry->complen);
         if (os_fseek(file->fp, entry->filepos, SEEK_SET)) {
             FS_FreeTempMem(comp);
             file->error = Q_ERRNO;
             return file->error;
         }
-        if (fread(comp, 1, (size_t)entry->dk_complen, file->fp) != (size_t)entry->dk_complen) {
+        if (fread(comp, 1, (size_t)entry->complen, file->fp) != (size_t)entry->complen) {
             FS_FreeTempMem(comp);
             file->error = FS_ERR_READ(file->fp);
             return file->error;
@@ -1760,7 +1968,7 @@ static int read_dkmem_file(file_t *file, void *buf, size_t len)
 
         byte *decomp = FS_Malloc((size_t)file->length);
         size_t written = 0;
-        bool ok = DK_DecompressPakEntry(comp, (size_t)entry->dk_complen,
+        bool ok = DK_DecompressPakEntry(comp, (size_t)entry->complen,
                                         decomp, (size_t)file->length, &written);
         FS_FreeTempMem(comp);
         if (!ok || written != (size_t)file->length) {
@@ -1787,26 +1995,26 @@ static int read_adat_file(file_t *file, void *buf, size_t len)
     Q_assert(file->position <= file->length);
 
     if (!file->adat_buf && file->length > 0) {
-        if (entry->adat_complen <= 0 || entry->adat_complen > MAX_LOADFILE ||
+        if (entry->complen <= 0 || entry->complen > MAX_LOADFILE ||
             file->length > MAX_LOADFILE) {
             file->error = Q_ERR_INVALID_FORMAT;
             return file->error;
         }
 
-        byte *comp = FS_AllocTempMem((size_t)entry->adat_complen);
+        byte *comp = FS_AllocTempMem((size_t)entry->complen);
         if (os_fseek(file->fp, entry->filepos, SEEK_SET)) {
             FS_FreeTempMem(comp);
             file->error = Q_ERRNO;
             return file->error;
         }
-        if (fread(comp, 1, (size_t)entry->adat_complen, file->fp) != (size_t)entry->adat_complen) {
+        if (fread(comp, 1, (size_t)entry->complen, file->fp) != (size_t)entry->complen) {
             FS_FreeTempMem(comp);
             file->error = FS_ERR_READ(file->fp);
             return file->error;
         }
 
         byte *decomp = FS_Malloc((size_t)file->length);
-        bool ok = Anox_DecompressZlib(comp, (size_t)entry->adat_complen,
+        bool ok = Anox_DecompressZlib(comp, (size_t)entry->complen,
                                       decomp, (size_t)file->length);
         FS_FreeTempMem(comp);
         if (!ok) {
@@ -2266,6 +2474,31 @@ int FS_LoadFileEx(const char *path, void **buffer, unsigned flags, memtag_t tag)
         return Q_ERR(EINVAL);
     }
 
+    // Fast metadata-only existence/size probe: avoids handle alloc, OS fopen,
+    // ZIP local-header seek, and inflate setup when caller only wants length/existence.
+    if (!buffer && !(flags & FS_FLAG_GZIP)) {
+        char normalized[MAX_OSPATH];
+        size_t namelen = FS_NormalizePathBuffer(normalized, path, MAX_OSPATH);
+        if (namelen >= MAX_OSPATH)
+            return Q_ERR(ENAMETOOLONG);
+        if (expand_links(&fs_hard_links, normalized, &namelen) && namelen >= MAX_OSPATH)
+            return Q_ERR(ENAMETOOLONG);
+        unsigned mode = default_lookup_flags(flags) | FS_MODE_READ | FS_FLAG_LOADFILE;
+        len = stat_file_read(mode, normalized, namelen);
+        if (len == Q_ERR(ENOENT)) {
+            if (expand_links(&fs_soft_links, normalized, &namelen)) {
+                if (namelen >= MAX_OSPATH)
+                    return Q_ERR(ENAMETOOLONG);
+                len = stat_file_read(mode, normalized, namelen);
+            }
+        }
+        if (len < 0)
+            return (int)len;
+        if (len > MAX_LOADFILE)
+            return Q_ERR(EFBIG);
+        return (int)len;
+    }
+
     // allocate new file handle
     file = alloc_handle(&f);
     if (!file) {
@@ -2499,7 +2732,17 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
         path_mask = FS_PATH_MASK;
     }
 
-    unsigned hash = FS_HashPath(normalized, 0);
+    uint32_t hash = Com_HashStringLen(normalized, namelen, 0);
+    char lower_norm[MAX_QPATH];
+    if (namelen < MAX_QPATH) {
+        for (size_t i = 0; i < namelen; i++)
+            lower_norm[i] = (char)Q_tolower(normalized[i]);
+        lower_norm[namelen] = '\0';
+    }
+    char idx_norm[MAX_OSPATH];
+    uint64_t idx_hash = 0;
+    size_t idx_len = 0;
+    bool idx_prepared = false;
     path_valid_t valid = PATH_NOT_CHECKED;
 
     for (searchpath_t *search = fs_searchpaths; search; search = search->next) {
@@ -2511,9 +2754,9 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
             pack_t *pak = search->pack;
             packfile_t *entry = pak->file_hash[hash & (pak->hash_size - 1)];
             for (; entry; entry = entry->hash_next) {
-                if (entry->namelen != namelen)
+                if (entry->namehash != hash || entry->namelen != namelen)
                     continue;
-                if (!FS_pathcmp(pak->names + entry->nameofs, normalized)) {
+                if (!memcmp(pak->names + entry->nameofs, lower_norm, namelen)) {
                     if (entry->filelen < 0 || entry->filelen > MAX_LOADFILE)
                         return Q_ERR(EFBIG);
                     size_t flen = (size_t)entry->filelen;
@@ -2531,19 +2774,44 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
                         return (int)flen;
                     }
 
-                    FILE *fp = fopen(pak->filename, "rb");
-                    if (!fp) {
-                        free(buf);
-                        return Q_ERRNO;
+                    // Acquire a pooled per-pack worker FILE* handle to avoid repeated OS fopen/fclose
+                    int fp_slot = -1;
+                    FILE *fp = NULL;
+                    for (int s = 0; s < FS_PARALLEL_POOL_SLOTS; s++) {
+                        if (fs_try_acquire_slot(&pak->worker_fp_busy[s])) {
+                            fp_slot = s;
+                            fp = pak->worker_fps[s];
+                            if (!fp) {
+                                fp = fopen(pak->filename, "rb");
+                                pak->worker_fps[s] = fp;
+                            }
+                            if (!fp) {
+                                fs_release_slot(&pak->worker_fp_busy[s]);
+                                fp_slot = -1;
+                            }
+                            break;
+                        }
                     }
+                    if (!fp) {
+                        fp = fopen(pak->filename, "rb");
+                        if (!fp) {
+                            free(buf);
+                            return Q_ERRNO;
+                        }
+                    }
+#define RELEASE_PACK_FP() do { \
+    if (fp_slot >= 0) { fs_release_slot(&pak->worker_fp_busy[fp_slot]); } \
+    else { fclose(fp); } \
+} while (0)
+
                     int64_t data_pos = entry->filepos;
 #if USE_ZLIB
-                    if (pak->type == FS_ZIP && !entry->coherent) {
+                    if (pak->type == FS_ZIP && !(entry->flags & PACKFILE_FLAG_COHERENT)) {
                         byte hdr[ZIP_SIZELOCALHEADER];
                         if (os_fseek(fp, data_pos, SEEK_SET) ||
                             fread(hdr, sizeof(hdr), 1, fp) != 1 ||
                             RL32(&hdr[0]) != ZIP_LOCALHEADERMAGIC) {
-                            fclose(fp);
+                            RELEASE_PACK_FP();
                             free(buf);
                             return Q_ERR_NOT_COHERENT;
                         }
@@ -2553,36 +2821,36 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
                     }
 #endif
                     if (os_fseek(fp, data_pos, SEEK_SET)) {
-                        fclose(fp);
+                        RELEASE_PACK_FP();
                         free(buf);
                         return Q_ERRNO;
                     }
-                    if (pak->type == FS_PAK && entry->dk_compressed) {
+                    if (pak->type == FS_PAK && (entry->flags & PACKFILE_FLAG_DK_COMP)) {
                         if (flen == 0) {
-                            fclose(fp);
+                            RELEASE_PACK_FP();
                             *out_buf = buf;
                             *out_len = 0;
                             return 0;
                         }
-                        if (entry->dk_complen <= 0 || entry->dk_complen > MAX_LOADFILE) {
-                            fclose(fp);
+                        if (entry->complen <= 0 || entry->complen > MAX_LOADFILE) {
+                            RELEASE_PACK_FP();
                             free(buf);
                             return Q_ERR_INVALID_FORMAT;
                         }
-                        size_t clen = (size_t)entry->dk_complen;
+                        size_t clen = (size_t)entry->complen;
                         byte *comp = malloc(clen);
                         if (!comp) {
-                            fclose(fp);
+                            RELEASE_PACK_FP();
                             free(buf);
                             return Q_ERR(ENOMEM);
                         }
                         if (fread(comp, 1, clen, fp) != clen) {
                             free(comp);
-                            fclose(fp);
+                            RELEASE_PACK_FP();
                             free(buf);
                             return Q_ERR_UNEXPECTED_EOF;
                         }
-                        fclose(fp);
+                        RELEASE_PACK_FP();
                         size_t written = 0;
                         bool ok = DK_DecompressPakEntry(comp, clen, buf, flen, &written);
                         free(comp);
@@ -2594,32 +2862,32 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
                         *out_len = flen;
                         return (int)flen;
                     }
-                    if (pak->type == FS_PAK && entry->adat_compressed) {
+                    if (pak->type == FS_PAK && (entry->flags & PACKFILE_FLAG_ADAT_COMP)) {
                         if (flen == 0) {
-                            fclose(fp);
+                            RELEASE_PACK_FP();
                             *out_buf = buf;
                             *out_len = 0;
                             return 0;
                         }
-                        if (entry->adat_complen <= 0 || entry->adat_complen > MAX_LOADFILE) {
-                            fclose(fp);
+                        if (entry->complen <= 0 || entry->complen > MAX_LOADFILE) {
+                            RELEASE_PACK_FP();
                             free(buf);
                             return Q_ERR_INVALID_FORMAT;
                         }
-                        size_t clen = (size_t)entry->adat_complen;
+                        size_t clen = (size_t)entry->complen;
                         byte *comp = malloc(clen);
                         if (!comp) {
-                            fclose(fp);
+                            RELEASE_PACK_FP();
                             free(buf);
                             return Q_ERR(ENOMEM);
                         }
                         if (fread(comp, 1, clen, fp) != clen) {
                             free(comp);
-                            fclose(fp);
+                            RELEASE_PACK_FP();
                             free(buf);
                             return Q_ERR_UNEXPECTED_EOF;
                         }
-                        fclose(fp);
+                        RELEASE_PACK_FP();
                         bool ok = Anox_DecompressZlib(comp, clen, buf, flen);
                         free(comp);
                         if (!ok) {
@@ -2633,38 +2901,47 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
 #if USE_ZLIB
                     if (pak->type == FS_ZIP && entry->compmtd) {
                         if (entry->complen < 0 || entry->complen > MAX_LOADFILE) {
-                            fclose(fp);
+                            RELEASE_PACK_FP();
                             free(buf);
                             return Q_ERR_BAD_COMPRESSION;
                         }
                         size_t clen = (size_t)entry->complen;
                         byte *comp = malloc(clen ? clen : 1u);
                         if (!comp) {
-                            fclose(fp);
+                            RELEASE_PACK_FP();
                             free(buf);
                             return Q_ERR(ENOMEM);
                         }
                         if (clen > 0 && fread(comp, 1, clen, fp) != clen) {
                             free(comp);
-                            fclose(fp);
+                            RELEASE_PACK_FP();
                             free(buf);
                             return Q_ERR_UNEXPECTED_EOF;
                         }
-                        fclose(fp);
-                        z_stream zs;
-                        memset(&zs, 0, sizeof(zs));
-                        if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
-                            free(comp);
-                            free(buf);
-                            return Q_ERR_LIBRARY_ERROR;
+                        RELEASE_PACK_FP();
+                        z_stream local_zs;
+                        z_stream *zs = NULL;
+                        int zs_slot = fs_acquire_parallel_zstream(&zs);
+                        if (zs_slot < 0) {
+                            memset(&local_zs, 0, sizeof(local_zs));
+                            if (inflateInit2(&local_zs, -MAX_WBITS) != Z_OK) {
+                                free(comp);
+                                free(buf);
+                                return Q_ERR_LIBRARY_ERROR;
+                            }
+                            zs = &local_zs;
                         }
-                        zs.next_in = comp;
-                        zs.avail_in = (uInt)clen;
-                        zs.next_out = buf;
-                        zs.avail_out = (uInt)flen;
-                        int zret = inflate(&zs, Z_FINISH);
-                        size_t total_out = (size_t)zs.total_out;
-                        inflateEnd(&zs);
+                        zs->next_in = comp;
+                        zs->avail_in = (uInt)clen;
+                        zs->next_out = buf;
+                        zs->avail_out = (uInt)flen;
+                        int zret = inflate(zs, Z_FINISH);
+                        size_t total_out = (size_t)zs->total_out;
+                        if (zs_slot >= 0) {
+                            fs_release_parallel_zstream(zs_slot);
+                        } else {
+                            inflateEnd(&local_zs);
+                        }
                         free(comp);
                         if ((zret != Z_STREAM_END && zret != Z_OK) || total_out != flen) {
                             free(buf);
@@ -2676,11 +2953,12 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
                     }
 #endif
                     if (flen > 0 && fread(buf, 1, flen, fp) != flen) {
-                        fclose(fp);
+                        RELEASE_PACK_FP();
                         free(buf);
                         return Q_ERR_UNEXPECTED_EOF;
                     }
-                    fclose(fp);
+                    RELEASE_PACK_FP();
+#undef RELEASE_PACK_FP
                     *out_buf = buf;
                     *out_len = flen;
                     return (int)flen;
@@ -2693,7 +2971,11 @@ int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_
                 continue;
             if (fs_dir_index && fs_dir_index->integer &&
                 search->dir_index && FS_DirIndex_IsValid(search->dir_index)) {
-                if (!FS_DirIndex_Contains(search->dir_index, normalized))
+                if (!idx_prepared) {
+                    idx_len = FS_DirIndex_NormalizeAndHash(normalized, idx_norm, sizeof(idx_norm), &idx_hash);
+                    idx_prepared = true;
+                }
+                if (!FS_DirIndex_ContainsPrehashed(search->dir_index, idx_norm, idx_len, idx_hash))
                     continue;
             }
             char fullpath[MAX_OSPATH];
@@ -2761,6 +3043,12 @@ int FS_FPrintf(qhandle_t f, const char *format, ...)
 
 static void pack_free(pack_t *pack)
 {
+    for (int i = 0; i < FS_PARALLEL_POOL_SLOTS; i++) {
+        if (pack->worker_fps[i]) {
+            fclose(pack->worker_fps[i]);
+            pack->worker_fps[i] = NULL;
+        }
+    }
     if (pack->fp)
         fclose(pack->fp);
     Z_Free(pack->names);
@@ -2806,6 +3094,8 @@ static pack_t *pack_alloc(FILE *fp, filetype_t type, const char *name,
     pack->hash_size = 0;
     pack->file_hash = NULL;
     pack->names = FS_Malloc(names_len);
+    memset(pack->worker_fps, 0, sizeof(pack->worker_fps));
+    memset((void *)pack->worker_fp_busy, 0, sizeof(pack->worker_fp_busy));
     memcpy(pack->filename, name, len + 1);
 
     return pack;
@@ -2815,21 +3105,24 @@ static pack_t *pack_alloc(FILE *fp, filetype_t type, const char *name,
 static void pack_calc_hashes(pack_t *pack)
 {
     packfile_t *file;
-    int i;
+    unsigned i;
 
-    pack->hash_size = Q_npot32(pack->num_files / 3);
+    pack->hash_size = Q_npot32(pack->num_files ? pack->num_files : 1u);
     pack->file_hash = FS_Mallocz(pack->hash_size * sizeof(pack->file_hash[0]));
+    unsigned hash_mask = pack->hash_size - 1u;
 
     for (i = 0, file = pack->files; i < pack->num_files; i++, file++) {
         char *name = pack->names + file->nameofs;
-        unsigned hash;
+        uint32_t full_hash;
 
         // force conversion to lower case. mixed case paths are annoying.
         Q_strlwr(name);
 
-        hash = Com_HashString(name, pack->hash_size);
-        file->hash_next = pack->file_hash[hash];
-        pack->file_hash[hash] = file;
+        full_hash = Com_HashStringLen(name, file->namelen, 0);
+        file->namehash = full_hash;
+        unsigned bucket = full_hash & hash_mask;
+        file->hash_next = pack->file_hash[bucket];
+        pack->file_hash[bucket] = file;
     }
 }
 
@@ -2900,11 +3193,9 @@ static pack_t *load_spak_file(FILE *fp, const char *packfile, const dpackheader_
 
         file->filepos = info[i].filepos;
         file->filelen = info[i].filelen;
-#if USE_ZLIB
         file->complen = file->filelen;
         file->compmtd = 0;
-        file->coherent = true;
-#endif
+        file->flags = PACKFILE_FLAG_COHERENT;
         file++;
     }
 
@@ -3003,11 +3294,9 @@ static pack_t *load_srpk_file(FILE *fp, const char *packfile)
 
         file->filepos = (int64_t)fpos;
         file->filelen = (int64_t)flen;
-#if USE_ZLIB
         file->complen = file->filelen;
         file->compmtd = 0;
-        file->coherent = true;
-#endif
+        file->flags = PACKFILE_FLAG_COHERENT;
         file++;
     }
 
@@ -3121,11 +3410,9 @@ static pack_t *load_pak_file(const char *packfile)
 
         file->filepos = dfile->filepos;
         file->filelen = dfile->filelen;
-#if USE_ZLIB
         file->complen = file->filelen;
         file->compmtd = 0;
-        file->coherent = true;
-#endif
+        file->flags = PACKFILE_FLAG_COHERENT;
         file++;
     }
 
@@ -3245,13 +3532,10 @@ static pack_t *load_dkpak_file(const char *packfile)
 
         file->filepos = RL32(rec + 56);
         file->filelen = RL32(rec + 60);
-        file->dk_complen = RL32(rec + 64);
-        file->dk_compressed = (RL32(rec + 68) != 0);
-#if USE_ZLIB
-        file->complen = file->dk_compressed ? file->dk_complen : file->filelen;
+        bool dk_comp = (RL32(rec + 68) != 0);
+        file->complen = dk_comp ? (int64_t)RL32(rec + 64) : file->filelen;
         file->compmtd = 0;
-        file->coherent = true;
-#endif
+        file->flags = PACKFILE_FLAG_COHERENT | (dk_comp ? PACKFILE_FLAG_DK_COMP : 0u);
         file++;
     }
 
@@ -3373,13 +3657,10 @@ static pack_t *load_adat_file(const char *packfile)
 
         file->filepos = entry.filepos;
         file->filelen = entry.uncomp_len;
-        file->adat_complen = entry.comp_len;
-        file->adat_compressed = (entry.comp_len > 0u);
-#if USE_ZLIB
-        file->complen = file->adat_compressed ? file->adat_complen : file->filelen;
+        bool adat_comp = (entry.comp_len > 0u);
+        file->complen = adat_comp ? (int64_t)entry.comp_len : file->filelen;
         file->compmtd = 0;
-        file->coherent = true;
-#endif
+        file->flags = PACKFILE_FLAG_COHERENT | (adat_comp ? PACKFILE_FLAG_ADAT_COMP : 0u);
         file++;
     }
 
@@ -3439,11 +3720,9 @@ static pack_t *load_builtin_file(void)
 
         file->filepos = (int64_t) (ptrdiff_t) dfile->data;
         file->filelen = *dfile->length_ptr;
-#if USE_ZLIB
         file->complen = file->filelen;
         file->compmtd = 0;
-        file->coherent = true;
-#endif
+        file->flags = PACKFILE_FLAG_COHERENT;
         file++;
     }
 
@@ -3547,14 +3826,9 @@ static bool parse_zip64_extra_data(packfile_t *file, const byte *buf, int size)
     return true;
 }
 
-static bool parse_extra_data(const pack_t *pack, packfile_t *file, int xtra_size)
+static bool parse_extra_data_mem(packfile_t *file, const byte *buf, int xtra_size)
 {
-    byte buf[0xffff];
     int pos = 0;
-
-    if (!fread(buf, xtra_size, 1, pack->fp))
-        return false;
-
     while (pos + 4 < xtra_size) {
         int id   = RL16(&buf[pos+0]);
         int size = RL16(&buf[pos+2]);
@@ -3564,8 +3838,76 @@ static bool parse_extra_data(const pack_t *pack, packfile_t *file, int xtra_size
             return parse_zip64_extra_data(file, &buf[pos+4], size);
         pos += 4 + size;
     }
-
     return false;
+}
+
+static bool parse_extra_data(const pack_t *pack, packfile_t *file, int xtra_size)
+{
+    byte buf[0xffff];
+
+    if (!fread(buf, xtra_size, 1, pack->fp))
+        return false;
+
+    return parse_extra_data_mem(file, buf, xtra_size);
+}
+
+static bool get_file_info_mem(const byte **cur_p, const byte *end, packfile_t *file, char *name, size_t *len, bool zip64)
+{
+    const byte *cur = *cur_p;
+    *len = 0;
+
+    if ((size_t)(end - cur) < ZIP_SIZECENTRALDIRITEM) {
+        Com_SetLastError("Reading central directory failed");
+        return false;
+    }
+
+    if (RL32(&cur[0]) != ZIP_CENTRALHEADERMAGIC) {
+        Com_SetLastError("Bad central directory magic");
+        return false;
+    }
+
+    unsigned comp_mtd  = RL16(&cur[10]);
+    unsigned comp_len  = RL32(&cur[20]);
+    unsigned file_len  = RL32(&cur[24]);
+    unsigned name_size = RL16(&cur[28]);
+    unsigned xtra_size = RL16(&cur[30]);
+    unsigned comm_size = RL16(&cur[32]);
+    unsigned file_pos  = RL32(&cur[42]);
+
+    cur += ZIP_SIZECENTRALDIRITEM;
+    size_t tail = (size_t)name_size + (size_t)xtra_size + (size_t)comm_size;
+    if ((size_t)(end - cur) < tail) {
+        Com_SetLastError("Reading central directory failed");
+        return false;
+    }
+
+    if (!file_len || !comp_len || !name_size || name_size >= MAX_QPATH) {
+        *cur_p = cur + tail;
+        return true;
+    }
+
+    file->compmtd = (uint16_t)comp_mtd;
+    file->complen = comp_len;
+    file->filelen = file_len;
+    file->filepos = file_pos;
+    memcpy(name, cur, name_size);
+    name[name_size] = 0;
+
+    if (file_pos == UINT32_MAX || file_len == UINT32_MAX || comp_len == UINT32_MAX) {
+        if (!zip64) {
+            Com_SetLastError("File length or position too big");
+            return false;
+        }
+        if (!parse_extra_data_mem(file, cur + name_size, (int)xtra_size)) {
+            Com_SetLastError("Parsing zip64 extra data failed");
+            return false;
+        }
+    }
+
+    file->namelen = FS_NormalizePath(name);
+    *len = file->namelen + 1;
+    *cur_p = cur + tail;
+    return true;
 }
 
 static bool get_file_info(const pack_t *pack, packfile_t *file, char *name, size_t *len, bool zip64)
@@ -3725,26 +4067,58 @@ static pack_t *load_zip_file(const char *packfile)
 // allocate the pack
     pack = pack_alloc(fp, FS_ZIP, packfile, num_files_cd, num_files_cd * MAX_QPATH);
 
-// parse the directory
+// parse the directory (single bulk fread when central directory fits within 64 MiB)
     file = pack->files;
     name = pack->names;
-    for (i = 0; i < num_files_cd; i++) {
-        if (!get_file_info(pack, file, name, &len, zip64)) {
+    byte *cd_buf = NULL;
+    if (central_size > 0 && central_size <= 64u * 1024u * 1024u) {
+        cd_buf = FS_AllocTempMem((size_t)central_size);
+        if (fread(cd_buf, 1, (size_t)central_size, fp) != (size_t)central_size) {
+            FS_FreeTempMem(cd_buf);
+            Com_SetLastError("Reading central directory failed");
             goto fail1;
         }
-        if (len) {
-            // fix absolute position
-            if (file->filepos > INT64_MAX - extra_bytes) {
-                Com_SetLastError("Bad file position");
+        const byte *cur = cd_buf;
+        const byte *end = cd_buf + (size_t)central_size;
+        for (i = 0; i < (int)num_files_cd; i++) {
+            if (!get_file_info_mem(&cur, end, file, name, &len, zip64 != 0)) {
+                FS_FreeTempMem(cd_buf);
                 goto fail1;
             }
-            file->filepos += extra_bytes;
-            file->coherent = false;
-            file->nameofs = name - pack->names;
+            if (len) {
+                if (file->filepos > INT64_MAX - extra_bytes) {
+                    FS_FreeTempMem(cd_buf);
+                    Com_SetLastError("Bad file position");
+                    goto fail1;
+                }
+                file->filepos += extra_bytes;
+                file->flags = 0;
+                file->nameofs = (uint32_t)(name - pack->names);
 
-            // advance pointers
-            file++;
-            name += len;
+                file++;
+                name += len;
+            }
+        }
+        FS_FreeTempMem(cd_buf);
+    } else {
+        for (i = 0; i < (int)num_files_cd; i++) {
+            if (!get_file_info(pack, file, name, &len, zip64 != 0)) {
+                goto fail1;
+            }
+            if (len) {
+                // fix absolute position
+                if (file->filepos > INT64_MAX - extra_bytes) {
+                    Com_SetLastError("Bad file position");
+                    goto fail1;
+                }
+                file->filepos += extra_bytes;
+                file->flags = 0;
+                file->nameofs = (uint32_t)(name - pack->names);
+
+                // advance pointers
+                file++;
+                name += len;
+            }
         }
     }
 
@@ -4011,7 +4385,7 @@ static int infocmp(const void *p1, const void *p2)
     file_info_t *n1 = *(file_info_t **)p1;
     file_info_t *n2 = *(file_info_t **)p2;
 
-    return FS_pathcmp(n1->name, n2->name);
+    return strnatcasecmp(n1->name, n2->name);
 }
 
 static int alphacmp(const void *p1, const void *p2)
@@ -4019,7 +4393,7 @@ static int alphacmp(const void *p1, const void *p2)
     char *s1 = *(char **)p1;
     char *s2 = *(char **)p2;
 
-    return FS_pathcmp(s1, s2);
+    return strnatcasecmp(s1, s2);
 }
 
 /*
@@ -5069,6 +5443,7 @@ void FS_Shutdown(void)
 
 #if USE_ZLIB
     inflateEnd(&fs_zipstream.stream);
+    fs_shutdown_parallel_zstreams();
 #endif
 
     Z_LeakTest(TAG_FILESYSTEM);

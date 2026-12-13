@@ -588,6 +588,14 @@ if cc.get_argument_syntax() == 'gcc'
   endif
 elif cc.get_id() == 'msvc'
   common_args += ['/wd4146', '/wd4244', '/wd4305', '/D_CRT_SECURE_NO_WARNINGS', '/wd4267', '/wd4018']
+  if get_option('buildtype') != 'debug'
+    common_args += ['/Oi', '/Ot', '/Gy', '/Gw']
+    if get_option('buildtype') == 'release'
+      common_args += '/Ob3'
+    endif
+    exe_link_args += ['/INCREMENTAL:NO', '/OPT:REF', '/OPT:ICF']
+    dll_link_args += ['/INCREMENTAL:NO', '/OPT:REF', '/OPT:ICF']
+  endif
   if cpu == 'x86'
     exe_link_args += '/LARGEADDRESSAWARE'
   endif
@@ -604,7 +612,22 @@ if host_machine.system() in ['darwin', 'ios']
 endif
 
 if cpp.get_argument_syntax() == 'gcc'
-  add_project_arguments(cpp.get_supported_arguments('-fsigned-char'), language: 'cpp')
+  if x86
+    add_global_arguments('-msse2', '-mfpmath=sse', language: 'cpp')
+  endif
+  add_project_arguments(cpp.get_supported_arguments([
+    '-fsigned-char',
+    '-fno-math-errno',
+    '-fno-trapping-math',
+  ]), language: 'cpp')
+elif cpp.get_id() == 'msvc'
+  if get_option('buildtype') != 'debug'
+    msvc_cpp_opt_args = ['/Oi', '/Ot', '/Gy', '/Gw']
+    if get_option('buildtype') == 'release'
+      msvc_cpp_opt_args += '/Ob3'
+    endif
+    add_project_arguments(msvc_cpp_opt_args, language: 'cpp')
+  endif
 endif
 
 add_project_arguments(common_args, language: 'c')

@@ -112,12 +112,34 @@ uint32_t R_RG_PoolEvictIdle(r_rg_pool_t *pool,
     return evicted;
 }
 
+static inline void rg_copy_name(char *dst, size_t dst_size, const char *src)
+{
+    if (!dst || !dst_size) {
+        return;
+    }
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t len = strlen(src);
+    if (len >= dst_size) {
+        len = dst_size - 1;
+    }
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+}
+
 void R_RG_BeginFrame(r_rg_t *rg)
 {
     if (!rg) {
         return;
     }
-    memset(rg, 0, sizeof(*rg));
+    rg->resource_count = 0;
+    rg->pass_count = 0;
+    rg->barrier_count = 0;
+    rg->aliased_resources = 0;
+    rg->transient_resources = 0;
+    rg->compiled = false;
 }
 
 static uint32_t rg_add_resource(r_rg_t *rg, const char *name,
@@ -130,9 +152,7 @@ static uint32_t rg_add_resource(r_rg_t *rg, const char *name,
     uint32_t id = rg->resource_count++;
     r_rg_resource_t *r = &rg->resources[id];
     memset(r, 0, sizeof(*r));
-    if (name) {
-        snprintf(r->name, sizeof(r->name), "%s", name);
-    }
+    rg_copy_name(r->name, sizeof(r->name), name);
     r->desc = *desc;
     if (r->desc.samples == 0) {
         r->desc.samples = 1u;
@@ -166,9 +186,7 @@ uint32_t R_RG_AddPass(r_rg_t *rg, const char *name, r_rg_pass_kind_t kind,
     uint32_t idx = rg->pass_count++;
     r_rg_pass_t *p = &rg->passes[idx];
     memset(p, 0, sizeof(*p));
-    if (name) {
-        snprintf(p->name, sizeof(p->name), "%s", name);
-    }
+    rg_copy_name(p->name, sizeof(p->name), name);
     p->kind = kind;
     p->uses_dynamic_rendering = uses_dynamic_rendering;
     return idx;

@@ -42,8 +42,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define FS_AllocTempMem(size)   FS_Malloc(size)
 #define FS_FreeTempMem(buf)     Z_Free(buf)
 
-#define FS_pathcmp      strnatcasecmp
-#define FS_pathcmpn     strnatcasencmp
+#define FS_pathcmp      Q_strcasecmp
+#define FS_pathcmpn     Q_strncasecmp
 
 #define FS_HashPath(s, size)            Com_HashStringLen(s, SIZE_MAX, size)
 #define FS_HashPathLen(s, len, size)    Com_HashStringLen(s, len, size)

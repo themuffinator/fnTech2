@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "renderer/render_scale.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
 #include "common/sizebuf.h"
@@ -35,7 +36,7 @@ cvar_t *gl_per_pixel_lighting;
 static glUniformDlights_t gl_clustered_dlights_cache;
 
 #define GL_SHADER_CACHE_MAGIC           0x32544E46u // "FNT2"
-#define GL_SHADER_CACHE_VERSION         3u
+#define GL_SHADER_CACHE_VERSION         4u
 #define GL_SHADER_CACHE_MAX_ENTRIES     2048u
 #define GL_SHADER_CACHE_MAX_ENTRY_BYTES (8u * 1024u * 1024u)
 #define GL_SHADER_CACHE_MAX_TOTAL_BYTES (32u * 1024u * 1024u)
@@ -393,9 +394,15 @@ static void write_header(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) 
   }
 
   if (gl_config.ver_es) {
-    GLSL(precision mediump float;)
-    if (bits & GLS_MESH_ANY)
-      GLSL(precision mediump int;)
+    GLSL(precision highp float;)
+    GLSL(precision highp int;)
+    GLSL(precision highp sampler2D;)
+    GLSL(precision highp sampler2DArray;)
+    GLSL(precision highp sampler2DArrayShadow;)
+    GLSL(precision highp sampler3D;)
+    GLSL(precision highp samplerCube;)
+    GLSL(precision highp sampler2DShadow;)
+    GLSL(precision highp samplerCubeShadow;)
   }
 }
 
@@ -405,7 +412,7 @@ static void write_block(sizebuf_t *buf, glStateBits_t bits) {
 
   if (bits & GLS_MESH_ANY) {
     GLSL(vec3 u_old_scale; vec3 u_new_scale; vec3 u_translate; vec3 u_shadedir;
-         vec4 u_color; vec4 pad_0; float pad_1; float pad_2; float pad_3;
+         vec4 u_color; vec4 u_colorize; float pad_1; float pad_2; float pad_3;
          uint u_weight_ofs; uint u_jointnum_ofs; float u_shellscale;
          float u_backlerp; float u_frontlerp;)
   } else {
@@ -437,7 +444,7 @@ static void write_dynamic_light_block(sizebuf_t *buf, glStateBits_t bits) {
     vec4 shadow_pages0;
     vec4 shadow_pages1;
   };)
-  GLSF("#define DLIGHT_CUTOFF 64\n");
+  GLSF("#define DLIGHT_CUTOFF 64.0\n");
   GLSF("layout(std140) uniform DynamicLights {\n");
   GLSF("#define MAX_DLIGHTS " STRINGIFY(MAX_DLIGHTS) "\n");
   GLSL(int num_dlights; int receiver_flags; int dpad_2; int dpad_3;
@@ -899,8 +906,9 @@ static void write_shadedot(sizebuf_t *buf) {
 #if USE_MD5
 static void write_normal_transform(sizebuf_t *buf);
 
-static void write_skel_shader(sizebuf_t *buf, glStateBits_t bits) {
+static void write_skel_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) {
   const bool shadow = false;
+  const bool retro_3d = (ext_bits & GLSEXT_RETRO_3D) != 0;
 
   GLSL(
       struct Joint {
@@ -924,10 +932,12 @@ static void write_skel_shader(sizebuf_t *buf, glStateBits_t bits) {
 
   if (!shadow) {
     GLSL(in vec2 a_tc; out vec2 v_tc; out vec4 v_color;)
-    if (gl_config.ver_es)
-      GLSL(out vec3 v_tc_affine;)
-    else
-      GLSL(noperspective out vec2 v_tc_affine;)
+    if (retro_3d) {
+      if (gl_config.ver_es)
+        GLSL(out vec3 v_tc_affine;)
+      else
+        GLSL(noperspective out vec2 v_tc_affine;)
+    }
   }
 
   if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
@@ -986,18 +996,20 @@ static void write_skel_shader(sizebuf_t *buf, glStateBits_t bits) {
   } else {
     GLSL(vec4 clip_pos = m_mvp * vec4(out_pos, 1.0);)
   }
-  GLSL(if (u_retro_3d.x > 0.5 && clip_pos.w > 0.0001) {
-         vec2 snap_grid = u_retro_3d.xy * 0.5;
-         clip_pos.xy = floor((clip_pos.xy / clip_pos.w) * snap_grid + 0.5) /
-                       snap_grid * clip_pos.w;
-       }
-       gl_Position = clip_pos;)
-  if (!shadow) {
-    if (gl_config.ver_es)
-      GLSL(v_tc_affine = vec3(v_tc * clip_pos.w, clip_pos.w);)
-    else
-      GLSL(v_tc_affine = v_tc;)
+  if (retro_3d) {
+    GLSL(if (u_retro_3d.x > 0.5 && clip_pos.w > 0.0001) {
+           vec2 snap_grid = u_retro_3d.xy * 0.5;
+           clip_pos.xy = floor((clip_pos.xy / clip_pos.w) * snap_grid + 0.5) /
+                         snap_grid * clip_pos.w;
+         })
+    if (!shadow) {
+      if (gl_config.ver_es)
+        GLSL(v_tc_affine = vec3(v_tc * clip_pos.w, clip_pos.w);)
+      else
+        GLSL(v_tc_affine = v_tc;)
+    }
   }
+  GLSL(gl_Position = clip_pos;)
   GLSF("}\n");
 }
 #endif
@@ -1036,6 +1048,7 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
   const bool shadow = false;
   const bool instanced = (ext_bits & GLSEXT_INSTANCED_MESH) != 0;
   const bool envmap = !instanced && ((ext_bits & GLSEXT_MESH_ENVMAP) != 0);
+  const bool retro_3d = (ext_bits & GLSEXT_RETRO_3D) != 0;
 
   if (instanced) {
     GLSL(struct MeshInstance {
@@ -1058,10 +1071,12 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
 
   if (!shadow) {
     GLSL(in vec2 a_tc; out vec2 v_tc; out vec4 v_color;)
-    if (gl_config.ver_es)
-      GLSL(out vec3 v_tc_affine;)
-    else
-      GLSL(noperspective out vec2 v_tc_affine;)
+    if (retro_3d) {
+      if (gl_config.ver_es)
+        GLSL(out vec3 v_tc_affine;)
+      else
+        GLSL(noperspective out vec2 v_tc_affine;)
+    }
   }
 
   if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
@@ -1172,7 +1187,21 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
     GLSL(vec4 world_pos = inst.m_model * vec4(pos, 1.0);)
     if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
       GLSL(v_world_pos = world_pos.xyz;)
-    GLSL(gl_Position = m_view_proj * world_pos;)
+    GLSL(vec4 clip_pos = m_view_proj * world_pos;)
+    if (retro_3d) {
+      GLSL(if (u_retro_3d.x > 0.5 && clip_pos.w > 0.0001) {
+             vec2 snap_grid = u_retro_3d.xy * 0.5;
+             clip_pos.xy = floor((clip_pos.xy / clip_pos.w) * snap_grid + 0.5) /
+                           snap_grid * clip_pos.w;
+           })
+      if (!shadow) {
+        if (gl_config.ver_es)
+          GLSL(v_tc_affine = vec3(v_tc * clip_pos.w, clip_pos.w);)
+        else
+          GLSL(v_tc_affine = v_tc;)
+      }
+    }
+    GLSL(gl_Position = clip_pos;)
     GLSF("}\n");
     return;
   }
@@ -1246,22 +1275,25 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
   } else {
     GLSL(vec4 clip_pos = m_mvp * vec4(pos, 1.0);)
   }
-  GLSL(if (u_retro_3d.x > 0.5 && clip_pos.w > 0.0001) {
-         vec2 snap_grid = u_retro_3d.xy * 0.5;
-         clip_pos.xy = floor((clip_pos.xy / clip_pos.w) * snap_grid + 0.5) /
-                       snap_grid * clip_pos.w;
-       }
-       gl_Position = clip_pos;)
-  if (!shadow) {
-    if (gl_config.ver_es)
-      GLSL(v_tc_affine = vec3(v_tc * clip_pos.w, clip_pos.w);)
-    else
-      GLSL(v_tc_affine = v_tc;)
+  if (retro_3d) {
+    GLSL(if (u_retro_3d.x > 0.5 && clip_pos.w > 0.0001) {
+           vec2 snap_grid = u_retro_3d.xy * 0.5;
+           clip_pos.xy = floor((clip_pos.xy / clip_pos.w) * snap_grid + 0.5) /
+                         snap_grid * clip_pos.w;
+         })
+    if (!shadow) {
+      if (gl_config.ver_es)
+        GLSL(v_tc_affine = vec3(v_tc * clip_pos.w, clip_pos.w);)
+      else
+        GLSL(v_tc_affine = v_tc;)
+    }
   }
+  GLSL(gl_Position = clip_pos;)
   GLSF("}\n");
 }
 
-static void write_instanced_particle_shader(sizebuf_t *buf, glStateBits_t bits) {
+static void write_instanced_particle_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) {
+  const bool retro_3d = (ext_bits & GLSEXT_RETRO_3D) != 0;
   GLSL(struct ParticleInst {
     vec4 origin_scale;
     vec4 color;
@@ -1275,6 +1307,12 @@ static void write_instanced_particle_shader(sizebuf_t *buf, glStateBits_t bits) 
   };
   out vec2 v_tc;
   out vec4 v_color;)
+  if (retro_3d) {
+    if (gl_config.ver_es)
+      GLSL(out vec3 v_tc_affine;)
+    else
+      GLSL(noperspective out vec2 v_tc_affine;)
+  }
   if (bits & GLS_FOG_HEIGHT)
     GLSL(out vec3 v_world_pos;)
 
@@ -1303,17 +1341,25 @@ static void write_instanced_particle_shader(sizebuf_t *buf, glStateBits_t bits) 
        v_color = p.color;)
   if (bits & GLS_FOG_HEIGHT)
     GLSL(v_world_pos = pos;)
-  GLSL(gl_Position = m_view_proj * vec4(pos, 1.0);)
+  GLSL(vec4 clip_pos = m_view_proj * vec4(pos, 1.0);)
+  if (retro_3d) {
+    if (gl_config.ver_es)
+      GLSL(v_tc_affine = vec3(v_tc * clip_pos.w, clip_pos.w);)
+    else
+      GLSL(v_tc_affine = v_tc;)
+  }
+  GLSL(gl_Position = clip_pos;)
   GLSF("}\n");
 }
 
 static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) {
+  const bool retro_3d = (ext_bits & GLSEXT_RETRO_3D) != 0;
   write_header(buf, bits, ext_bits);
   write_block(buf, bits);
 
 #if USE_MD5
   if (bits & GLS_MESH_MD5) {
-    write_skel_shader(buf, bits);
+    write_skel_shader(buf, bits, ext_bits);
     return;
   }
 #endif
@@ -1324,7 +1370,7 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
   }
 
   if (ext_bits & GLSEXT_INSTANCED_PARTICLE) {
-    write_instanced_particle_shader(buf, bits);
+    write_instanced_particle_shader(buf, bits, ext_bits);
     return;
   }
 
@@ -1334,10 +1380,12 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
   } else {
     GLSL(in vec2 a_tc;)
     GLSL(out vec2 v_tc;)
-    if (gl_config.ver_es)
-      GLSL(out vec3 v_tc_affine;)
-    else
-      GLSL(noperspective out vec2 v_tc_affine;)
+    if (retro_3d) {
+      if (gl_config.ver_es)
+        GLSL(out vec3 v_tc_affine;)
+      else
+        GLSL(noperspective out vec2 v_tc_affine;)
+    }
   }
 
   if (bits & GLS_LIGHTMAP_ENABLE) {
@@ -1389,7 +1437,7 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
   } else {
     GLSL(vec4 clip_pos = m_mvp * a_pos;)
   }
-  if (!(bits & GLS_SKY_MASK)) {
+  if (retro_3d && !(bits & GLS_SKY_MASK)) {
     GLSL(if (u_retro_3d.x > 0.5 && clip_pos.w > 0.0001) {
            vec2 snap_grid = u_retro_3d.xy * 0.5;
            clip_pos.xy = floor((clip_pos.xy / clip_pos.w) * snap_grid + 0.5) /
@@ -1476,7 +1524,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
 #ifdef GLS_LUMA_DOWNSAMPLE
   non_3d_tex_mask |= GLS_LUMA_DOWNSAMPLE;
 #endif
-  const bool retro_3d_tex = (bits & non_3d_tex_mask) == 0;
+  const bool retro_3d_tex =
+      ((ext_bits & GLSEXT_RETRO_3D) != 0) && ((bits & non_3d_tex_mask) == 0);
   const bool bindless_world = (ext_bits & GLSEXT_BINDLESS_WORLD) != 0;
 
   write_header(buf, bits, ext_bits);
@@ -1484,7 +1533,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     GLSF("#extension GL_ARB_bindless_texture : require\n");
   }
 
-  if ((bits & GLS_UNIFORM_MASK) || retro_3d_tex)
+  if ((bits & GLS_UNIFORM_MASK) || retro_3d_tex ||
+      ((ext_bits & GLSEXT_GPU_ITEM_COLORIZE) && (bits & GLS_MESH_ANY)))
     write_block(buf, bits);
 
   if (bits & GLS_DYNAMIC_LIGHTS) {
@@ -2361,6 +2411,9 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     GLSL(float lum = dot(diffuse.rgb, vec3(0.299, 0.587, 0.114));)
     GLSL(vec3 shaded = lum * v_color.rgb;)
     GLSL(diffuse = vec4(shaded, diffuse.a * v_color.a);)
+  } else if ((ext_bits & GLSEXT_GPU_ITEM_COLORIZE) && (bits & GLS_MESH_ANY)) {
+    GLSL(float lum = dot(diffuse.rgb, vec3(0.299, 0.587, 0.114));)
+    GLSL(diffuse.rgb = mix(diffuse.rgb, lum * u_colorize.rgb, clamp(diffuse.a * u_colorize.a, 0.0, 1.0));)
   } else if (!(bits & GLS_TEXTURE_REPLACE)) {
     if (!(bits & GLS_ITEM_COLORIZE_BASE))
       GLSL(diffuse *= color;)
@@ -2832,6 +2885,21 @@ static glStateBits_t shader_normalize_bits(glStateBits_t key) {
 
 static void shader_use_program_key(glProgramKey_t pkey) {
   pkey.core_bits = shader_normalize_bits(pkey.core_bits);
+  if ((pkey.ext_bits & GLSEXT_GPU_ITEM_COLORIZE) &&
+      !(pkey.core_bits & GLS_LIGHTMAP_ENABLE)) {
+    pkey.core_bits &= ~GLS_DYNAMIC_LIGHT_MASK;
+  }
+  if (pkey.ext_bits & GLSEXT_RETRO_3D) {
+    glStateBits_t non_3d_mask =
+        GLS_SKY_MASK | GLS_CRT | GLS_DOF_MASK | GLS_BLOOM_PREFILTER |
+        GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW |
+        GLS_BLUR_MASK | GLS_EXPOSURE_UPDATE | GLS_POSTFX;
+#ifdef GLS_LUMA_DOWNSAMPLE
+    non_3d_mask |= GLS_LUMA_DOWNSAMPLE;
+#endif
+    if (pkey.core_bits & non_3d_mask)
+      pkey.ext_bits &= ~GLSEXT_RETRO_3D;
+  }
   pkey.key_version = GL_PROGRAM_KEY_VERSION;
   GLuint *prog = HashMap_Lookup(GLuint, gl_static.programs, &pkey);
 
@@ -2847,7 +2915,7 @@ static void shader_use_program_key(glProgramKey_t pkey) {
 }
 
 static void shader_use_program(glStateBits_t key) {
-  shader_use_program_key(GL_MakeProgramKey(key, gls.ext_bits, 0u));
+  shader_use_program_key(GL_MakeProgramKey(key, GL_EffectiveExtBits(), 0u));
 }
 
 static void shader_state_bits(glStateBits_t bits) {
@@ -2868,20 +2936,19 @@ static void shader_state_bits(glStateBits_t bits) {
     if (shadow_tex) {
       GL_BindTexture(TMU_SHADOW, shadow_tex);
       GL_BindTexture(TMU_SHADOW_CMP, shadow_tex);
-      if (qglBindSampler) {
-        qglBindSampler(TMU_SHADOW, GL_Shadow_RawSampler());
-        qglBindSampler(TMU_SHADOW_CMP, GL_Shadow_CompareSampler());
-      }
+      GL_BindSampler(TMU_SHADOW, GL_Shadow_RawSampler());
+      GL_BindSampler(TMU_SHADOW_CMP, GL_Shadow_CompareSampler());
     }
     GLuint moment_tex = GL_Shadow_MomentTexture();
     if (moment_tex)
       GL_BindTexture(TMU_SHADOW_MOMENT, moment_tex);
   }
 
-  const bool ext_changed = (gls.program_ext_bits != gls.ext_bits);
+  const uint64_t effective_ext = GL_EffectiveExtBits();
+  const bool ext_changed = (gls.program_ext_bits != effective_ext);
   if ((diff & GLS_SHADER_MASK) || ext_changed) {
     shader_use_program(bits & GLS_SHADER_MASK);
-    gls.program_ext_bits = gls.ext_bits;
+    gls.program_ext_bits = effective_ext;
   }
 
   if (diff & GLS_SCROLL_MASK && bits & GLS_SCROLL_ENABLE) {
@@ -2937,10 +3004,8 @@ static void shader_load_lights(void) {
   if (shadow_tex) {
     GL_BindTexture(TMU_SHADOW, shadow_tex);
     GL_BindTexture(TMU_SHADOW_CMP, shadow_tex);
-    if (qglBindSampler) {
-      qglBindSampler(TMU_SHADOW, GL_Shadow_RawSampler());
-      qglBindSampler(TMU_SHADOW_CMP, GL_Shadow_CompareSampler());
-    }
+    GL_BindSampler(TMU_SHADOW, GL_Shadow_RawSampler());
+    GL_BindSampler(TMU_SHADOW_CMP, GL_Shadow_CompareSampler());
   }
   GLuint moment_tex = GL_Shadow_MomentTexture();
   if (moment_tex)
@@ -2949,12 +3014,13 @@ static void shader_load_lights(void) {
   const bool weapon_receiver =
       (glr.ppl_dlight_receiver_key & GL_DLIGHT_RECEIVER_WEAPON) != 0;
   if (glr.clustered_lights_active && !weapon_receiver) {
-    gls.u_dlights = gl_clustered_dlights_cache;
-    const size_t upload_bytes =
-        offsetof(glUniformDlights_t, lights) +
-        sizeof(gls.u_dlights.lights[0]) * (size_t)gls.u_dlights.num_dlights;
+    /* Clustered fragment shaders read lights from SSBO_LIGHT_RECORDS, so only
+     * the 144-byte header (num_dlights + cluster metadata) needs uploading. */
+    memcpy(&gls.u_dlights, &gl_clustered_dlights_cache,
+           offsetof(glUniformDlights_t, lights));
     GL_RingUploadUniform(UBO_DLIGHTS, gl_static.dlight_buffer, &gls.u_dlights,
-                         upload_bytes, sizeof(gls.u_dlights));
+                         offsetof(glUniformDlights_t, lights),
+                         sizeof(gls.u_dlights));
     c.uniformUploads++;
     c.dlightUploads++;
     return;
@@ -3028,8 +3094,8 @@ static void shader_load_lights(void) {
 
 static void shader_cluster_init(void) {
   gl_static.cluster_program = 0;
-  gl_static.cluster_buffer = 0;
-  gl_static.dlight_records_buffer = 0;
+  memset(gl_static.cluster_buffer, 0, sizeof(gl_static.cluster_buffer));
+  memset(gl_static.dlight_records_buffer, 0, sizeof(gl_static.dlight_records_buffer));
   if (!(gl_config.caps & QGL_CAP_COMPUTE_SHADER) ||
       !(gl_config.caps & QGL_CAP_SHADER_STORAGE) ||
       !qglDispatchCompute || !qglMemoryBarrier) {
@@ -3068,6 +3134,7 @@ static void shader_cluster_init(void) {
       "};\n"
       "shared vec4 s_light_view[256];\n"
       "shared vec4 s_light_cone[256];\n"
+      "shared float s_light_cone_sin[256];\n"
       "void main() {\n"
       "  int count = clamp(num_dlights, 0, 256);\n"
       "  uint lid = gl_LocalInvocationIndex;\n"
@@ -3088,11 +3155,14 @@ static void shader_cluster_init(void) {
       "        dot(cluster_view_up.xyz, cn.xyz),\n"
       "        dot(cluster_view_forward.xyz, cn.xyz));\n"
       "      float len = length(dir_v);\n"
+      "      float cc = clamp(cn.w, 0.0, 0.9999);\n"
       "      s_light_cone[idx] = (len > 1e-4)\n"
-      "        ? vec4(dir_v / len, clamp(cn.w, 0.0, 0.9999))\n"
+      "        ? vec4(dir_v / len, cc)\n"
       "        : vec4(0.0, 0.0, 1.0, 0.0);\n"
+      "      s_light_cone_sin[idx] = (len > 1e-4) ? sqrt(max(0.0, 1.0 - cc * cc)) : 0.0;\n"
       "    } else {\n"
       "      s_light_cone[idx] = vec4(0.0);\n"
+      "      s_light_cone_sin[idx] = 0.0;\n"
       "    }\n"
       "  }\n"
       "  barrier();\n"
@@ -3106,9 +3176,9 @@ static void shader_cluster_init(void) {
       "  }\n"
       "  float z_near = cluster_depth.x;\n"
       "  float z_far = cluster_depth.y;\n"
-      "  float ratio = z_far / max(z_near, 1e-4);\n"
-      "  float d_min = (gid.z == 0u) ? 0.0 : z_near * pow(ratio, float(gid.z) / 24.0);\n"
-      "  float d_max = (gid.z == 23u) ? max(z_far * 4.0, 65536.0) : z_near * pow(ratio, float(gid.z + 1u) / 24.0);\n"
+      "  float log2_ratio = log2(z_far / max(z_near, 1e-4)) * (1.0 / 24.0);\n"
+      "  float d_min = (gid.z == 0u) ? 0.0 : z_near * exp2(log2_ratio * float(gid.z));\n"
+      "  float d_max = (gid.z == 23u) ? max(z_far * 4.0, 65536.0) : z_near * exp2(log2_ratio * float(gid.z + 1u));\n"
       "  float ndc_x0 = (float(gid.x) / 16.0) * 2.0 - 1.0;\n"
       "  float ndc_x1 = (float(gid.x + 1u) / 16.0) * 2.0 - 1.0;\n"
       "  float ndc_y0 = (float(gid.y) / 8.0) * 2.0 - 1.0;\n"
@@ -3141,7 +3211,7 @@ static void shader_cluster_init(void) {
       "          float d_len = sqrt(v2);\n"
       "          float sin_a = bradius / d_len;\n"
       "          float cos_a = sqrt(max(0.0, 1.0 - sin_a * sin_a));\n"
-      "          float sin_t = sqrt(max(0.0, 1.0 - cn.w * cn.w));\n"
+      "          float sin_t = s_light_cone_sin[i];\n"
       "          if (dot(v, cn.xyz) < d_len * (cn.w * cos_a - sin_t * sin_a)) continue;\n"
       "        }\n"
       "      }\n"
@@ -3179,20 +3249,21 @@ static void shader_cluster_init(void) {
     return;
   }
 
-  qglGenBuffers(1, &gl_static.cluster_buffer);
-  qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.cluster_buffer);
-  qglBufferData(GL_SHADER_STORAGE_BUFFER, R_LIGHT_CLUSTER_BUFFER_BYTES_SSBO, NULL,
-                GL_DYNAMIC_DRAW);
+  qglGenBuffers(GL_RING_FRAMES, gl_static.cluster_buffer);
+  qglGenBuffers(GL_RING_FRAMES, gl_static.dlight_records_buffer);
+  for (unsigned s = 0; s < GL_RING_FRAMES; s++) {
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.cluster_buffer[s]);
+    qglBufferData(GL_SHADER_STORAGE_BUFFER, R_LIGHT_CLUSTER_BUFFER_BYTES_SSBO, NULL,
+                  GL_DYNAMIC_DRAW);
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.dlight_records_buffer[s]);
+    qglBufferData(GL_SHADER_STORAGE_BUFFER,
+                  sizeof(glDlight_t) * R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO, NULL,
+                  GL_DYNAMIC_DRAW);
+  }
   qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_LIGHT_CLUSTERS,
-                    gl_static.cluster_buffer);
-
-  qglGenBuffers(1, &gl_static.dlight_records_buffer);
-  qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.dlight_records_buffer);
-  qglBufferData(GL_SHADER_STORAGE_BUFFER,
-                sizeof(glDlight_t) * R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO, NULL,
-                GL_DYNAMIC_DRAW);
+                    gl_static.cluster_buffer[0]);
   qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_LIGHT_RECORDS,
-                    gl_static.dlight_records_buffer);
+                    gl_static.dlight_records_buffer[0]);
   qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
   gl_static.cluster_program = prog;
@@ -3205,7 +3276,7 @@ bool GL_ClusteredLights_Active(void) {
 void GL_RestoreShaderProgram(void) {
   if (gl_static.use_shaders && gl_static.programs) {
     shader_use_program(gls.state_bits & GLS_SHADER_MASK);
-    gls.program_ext_bits = gls.ext_bits;
+    gls.program_ext_bits = GL_EffectiveExtBits();
   } else if (qglUseProgram) {
     qglUseProgram(0);
   }
@@ -3215,8 +3286,12 @@ void GL_ClusteredLights_BeginFrame(int orig_dlights) {
   glr.clustered_lights_active = false;
   glr.ppl_bits &= ~GLS_CLUSTERED_LIGHTS;
 
+  const unsigned ring = glr.drawframe % GL_RING_FRAMES;
+  const GLuint cluster_buf = gl_static.cluster_buffer[ring];
+  const GLuint records_buf = gl_static.dlight_records_buffer[ring];
+
   if (!gl_static.use_shaders || !gl_static.cluster_program ||
-      !gl_static.cluster_buffer || !gl_static.dlight_records_buffer ||
+      !cluster_buf || !records_buf ||
       gl_config.hw_caps.effective_tier < R_TIER_MODERN ||
       !gl_clustered_lights || !gl_clustered_lights->integer ||
       !(glr.ppl_bits & GLS_DYNAMIC_LIGHTS) ||
@@ -3291,24 +3366,22 @@ void GL_ClusteredLights_BeginFrame(int orig_dlights) {
 
   gl_clustered_dlights_cache = gls.u_dlights;
 
-  const size_t upload_bytes =
-      offsetof(glUniformDlights_t, lights) +
-      sizeof(gls.u_dlights.lights[0]) * (size_t)min(count, MAX_DLIGHTS);
+  const size_t upload_bytes = offsetof(glUniformDlights_t, lights);
   GL_RingUploadUniform(UBO_DLIGHTS, gl_static.dlight_buffer, &gls.u_dlights,
                        upload_bytes, sizeof(gls.u_dlights));
   c.uniformUploads++;
   c.dlightUploads++;
 
-  qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.dlight_records_buffer);
+  qglBindBuffer(GL_SHADER_STORAGE_BUFFER, records_buf);
   qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                    (GLsizeiptr)((size_t)count * sizeof(glDlight_t)),
                    ssbo_lights);
   qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
   qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_LIGHT_CLUSTERS,
-                    gl_static.cluster_buffer);
+                    cluster_buf);
   qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_LIGHT_RECORDS,
-                    gl_static.dlight_records_buffer);
+                    records_buf);
   qglUseProgram(gl_static.cluster_program);
   qglDispatchCompute(R_LIGHT_CLUSTER_DISPATCH_X,
                      R_LIGHT_CLUSTER_DISPATCH_Y,
@@ -3320,10 +3393,8 @@ void GL_ClusteredLights_BeginFrame(int orig_dlights) {
   if (shadow_tex) {
     GL_BindTexture(TMU_SHADOW, shadow_tex);
     GL_BindTexture(TMU_SHADOW_CMP, shadow_tex);
-    if (qglBindSampler) {
-      qglBindSampler(TMU_SHADOW, GL_Shadow_RawSampler());
-      qglBindSampler(TMU_SHADOW_CMP, GL_Shadow_CompareSampler());
-    }
+    GL_BindSampler(TMU_SHADOW, GL_Shadow_RawSampler());
+    GL_BindSampler(TMU_SHADOW_CMP, GL_Shadow_CompareSampler());
   }
   GLuint moment_tex = GL_Shadow_MomentTexture();
   if (moment_tex)
@@ -3643,13 +3714,13 @@ static void shader_shutdown(void) {
     qglDeleteProgram(gl_static.cluster_program);
     gl_static.cluster_program = 0;
   }
-  if (gl_static.cluster_buffer) {
-    qglDeleteBuffers(1, &gl_static.cluster_buffer);
-    gl_static.cluster_buffer = 0;
+  if (gl_static.cluster_buffer[0]) {
+    qglDeleteBuffers(GL_RING_FRAMES, gl_static.cluster_buffer);
+    memset(gl_static.cluster_buffer, 0, sizeof(gl_static.cluster_buffer));
   }
-  if (gl_static.dlight_records_buffer) {
-    qglDeleteBuffers(1, &gl_static.dlight_records_buffer);
-    gl_static.dlight_records_buffer = 0;
+  if (gl_static.dlight_records_buffer[0]) {
+    qglDeleteBuffers(GL_RING_FRAMES, gl_static.dlight_records_buffer);
+    memset(gl_static.dlight_records_buffer, 0, sizeof(gl_static.dlight_records_buffer));
   }
 
 #if USE_MD5

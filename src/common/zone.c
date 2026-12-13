@@ -48,7 +48,10 @@ typedef struct {
     size_t      bytes;
 } zstats_t;
 
-static list_t       z_chain;
+// Per-tag chains for built-in tags [0..TAG_MAX-1] plus bucket [TAG_MAX] for
+// custom game-DLL tags (>= TAG_MAX), so Z_FreeTags/Z_LeakTest avoid scanning
+// unrelated engine allocations.
+static list_t       z_chains[TAG_MAX + 1];
 static zstats_t     z_stats[TAG_MAX];
 
 #define S(d) \
@@ -78,7 +81,8 @@ static const char *const z_tagnames[TAG_MAX] = {
     "bot"
 };
 
-#define TAG_INDEX(tag)  ((tag) < TAG_MAX ? (tag) : TAG_FREE)
+#define TAG_INDEX(tag)      ((tag) < TAG_MAX ? (tag) : TAG_FREE)
+#define TAG_CHAIN_INDEX(t)  ((t) < TAG_MAX ? (t) : TAG_MAX)
 
 static inline void Z_CountFree(const zhead_t *z)
 {
@@ -101,8 +105,9 @@ void Z_LeakTest(memtag_t tag)
 {
     zhead_t *z;
     size_t numLeaks = 0, numBytes = 0;
+    list_t *chain = (tag == TAG_FREE) ? &z_chains[TAG_MAX] : &z_chains[TAG_CHAIN_INDEX(tag)];
 
-    LIST_FOR_EACH(zhead_t, z, &z_chain, entry) {
+    LIST_FOR_EACH(zhead_t, z, chain, entry) {
         Z_Validate(z);
         if (z->tag == tag || (tag == TAG_FREE && z->tag >= TAG_MAX)) {
             numLeaks++;
@@ -256,8 +261,9 @@ Z_FreeTags
 void Z_FreeTags(memtag_t tag)
 {
     zhead_t *z, *n;
+    list_t *chain = &z_chains[TAG_CHAIN_INDEX(tag)];
 
-    LIST_FOR_EACH_SAFE(zhead_t, z, n, &z_chain, entry) {
+    LIST_FOR_EACH_SAFE(zhead_t, z, n, chain, entry) {
         Z_Validate(z);
         if (z->tag == tag) {
             Z_Free(z + 1);
@@ -295,7 +301,7 @@ static void *Z_TagMallocInternal(size_t size, memtag_t tag, bool init)
     Sys_BackTrace(z->trace, q_countof(z->trace), 3);
 #endif
 
-    List_Insert(&z_chain, &z->entry);
+    List_Insert(&z_chains[TAG_CHAIN_INDEX(tag)], &z->entry);
 
 #if USE_TESTS
     if (!init && z_perturb && z_perturb->integer) {
@@ -335,7 +341,9 @@ Z_Init
 */
 void Z_Init(void)
 {
-    List_Init(&z_chain);
+    for (int i = 0; i <= TAG_MAX; i++) {
+        List_Init(&z_chains[i]);
+    }
 }
 
 /*

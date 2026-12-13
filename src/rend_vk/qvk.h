@@ -100,6 +100,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
     X(vkCmdEndQuery) \
     X(vkCmdEndRenderPass) \
     X(vkCmdExecuteCommands) \
+    X(vkCmdFillBuffer) \
     X(vkCmdPipelineBarrier) \
     X(vkCmdPushConstants) \
     X(vkCmdResetQueryPool) \
@@ -251,6 +252,7 @@ bool QVK_IsLoaded(void);
 #define vkCmdEndQuery                             qvkCmdEndQuery
 #define vkCmdEndRenderPass                        qvkCmdEndRenderPass
 #define vkCmdExecuteCommands                      qvkCmdExecuteCommands
+#define vkCmdFillBuffer                           qvkCmdFillBuffer
 #define vkCmdPipelineBarrier                      qvkCmdPipelineBarrier
 #define vkCmdPushConstants                        qvkCmdPushConstants
 #define vkCmdResetQueryPool                       qvkCmdResetQueryPool

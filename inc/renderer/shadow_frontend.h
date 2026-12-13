@@ -386,10 +386,19 @@ typedef struct {
     int caster_capacity;
 
     shadow_view_desc_t views[SHADOW_FRONTEND_MAX_VIEWS];
+    int view_light_slots[SHADOW_FRONTEND_MAX_VIEWS];
     int view_count;
     int *view_caster_indices;
     int view_caster_index_count;
     int view_caster_index_capacity;
+
+    // Persistent scratch buffers for parallel view culling (eliminates per-frame calloc/free).
+    void *mt_work;
+    int mt_work_capacity;
+    int *mt_light_casters;
+    int mt_light_casters_capacity;
+    int *mt_view_caster_buf;
+    int mt_view_caster_buf_capacity;
 
     size_t visrow_bytes;
     uint8_t *light_vis_slab;         // SHADOW_FRONTEND_MAX_LIGHTS * visrow_bytes

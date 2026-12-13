@@ -299,6 +299,7 @@ typedef struct {
     bool pool_reallocated_this_frame[VK_SHADOW_RESOLUTION_POOL_COUNT];
     uint64_t swapchain_frame_id;
     bool world_rendered_this_frame;
+    bool uniform_dirty;
     uint32_t sun_cascade_mask;
 
     VkFormat depth_format;
@@ -595,8 +596,13 @@ static void VK_Shadow_UploadUniform(void)
 {
     vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
     if (frame && frame->uniform_mapped) {
-        memcpy(frame->uniform_mapped, &vk_shadow.uniform,
-               sizeof(vk_shadow.uniform));
+        // Skip copying the 5 KiB legacy UBO dlight array when clustered SSBO
+        // lights are active or there are zero dynamic lights.
+        const size_t copy_bytes =
+            (vk_shadow.cluster_active || vk_shadow.dlights_ssbo_count == 0)
+                ? offsetof(vk_shadow_uniform_t, dlights)
+                : sizeof(vk_shadow.uniform);
+        memcpy(frame->uniform_mapped, &vk_shadow.uniform, copy_bytes);
     }
     if (frame && frame->dlight_ssbo_mapped && vk_shadow.dlights_ssbo_count > 0) {
         int n = min(vk_shadow.dlights_ssbo_count,
@@ -604,6 +610,7 @@ static void VK_Shadow_UploadUniform(void)
         memcpy(frame->dlight_ssbo_mapped, vk_shadow.dlights_ssbo_cpu,
                (size_t)n * sizeof(*vk_shadow.dlights_ssbo_cpu));
     }
+    vk_shadow.uniform_dirty = false;
 }
 
 static bool VK_Shadow_Check(VkResult result, const char *what)
@@ -4515,12 +4522,8 @@ bool VK_Shadow_WorldRenderedThisFrame(void)
 
 void VK_Shadow_UpdateDlights(const refdef_t *fd)
 {
-    for (int i = 0; i < MAX_DLIGHTS; i++) {
-        memset(&vk_shadow.uniform.dlights[i], 0,
-               sizeof(vk_shadow.uniform.dlights[i]));
-        VK_Shadow_FillDlightPages(-1, &vk_shadow.uniform.dlights[i]);
-    }
     vk_shadow.uniform.dlight_count[0] = 0.0f;
+    vk_shadow.dlights_ssbo_count = 0;
     vk_shadow.cluster_active = false;
     memset(&vk_shadow.uniform.cluster, 0, sizeof(vk_shadow.uniform.cluster));
     if (fd) {
@@ -4534,25 +4537,17 @@ void VK_Shadow_UpdateDlights(const refdef_t *fd)
                                &vk_shadow.uniform.glowmap_tuning[3]);
 
     if (!fd) {
-        VK_Shadow_UploadUniform();
+        vk_shadow.uniform_dirty = true;
         return;
     }
 
-    cvar_t *gl_dynamic_var = Cvar_FindVar("gl_dynamic");
-    if (gl_dynamic_var && !gl_dynamic_var->integer) {
-        VK_Shadow_UploadUniform();
-        return;
+    static cvar_t *s_gl_dynamic_var = NULL;
+    if (!s_gl_dynamic_var) {
+        s_gl_dynamic_var = Cvar_FindVar("gl_dynamic");
     }
-
-    int local_weapon_owner = 0;
-    if (fd->entities && fd->num_entities > 0) {
-        for (int e = 0; e < fd->num_entities; e++) {
-            const entity_t *ent = &fd->entities[e];
-            if ((ent->flags & RF_WEAPONMODEL) && ent->owner_entity > 0) {
-                local_weapon_owner = ent->owner_entity;
-                break;
-            }
-        }
+    if (s_gl_dynamic_var && !s_gl_dynamic_var->integer) {
+        vk_shadow.uniform_dirty = true;
+        return;
     }
 
     const bool tier_ssbo_lights = vk_shadow.ctx &&
@@ -4572,6 +4567,22 @@ void VK_Shadow_UpdateDlights(const refdef_t *fd)
     const int stress_target = (vk_dlight_stress &&
                                !(fd->rdflags & RDF_NOWORLDMODEL))
         ? Q_clip(vk_dlight_stress->integer, 0, max_lights) : 0;
+    if (orig_count <= 0 && stress_target <= 0) {
+        vk_shadow.uniform_dirty = true;
+        return;
+    }
+
+    int local_weapon_owner = 0;
+    if (fd->entities && fd->num_entities > 0) {
+        for (int e = 0; e < fd->num_entities; e++) {
+            const entity_t *ent = &fd->entities[e];
+            if ((ent->flags & RF_WEAPONMODEL) && ent->owner_entity > 0) {
+                local_weapon_owner = ent->owner_entity;
+                break;
+            }
+        }
+    }
+
     dlight_t dlight_buf[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
     const dlight_t *dlights_src = fd->dlights;
     int count = orig_count;
@@ -4579,9 +4590,8 @@ void VK_Shadow_UpdateDlights(const refdef_t *fd)
         count = R_BuildStressDlights(fd, stress_target, dlight_buf, max_lights);
         dlights_src = dlight_buf;
     }
-    vk_shadow.dlights_ssbo_count = 0;
     if (!dlights_src || count <= 0) {
-        VK_Shadow_UploadUniform();
+        vk_shadow.uniform_dirty = true;
         return;
     }
 
@@ -4634,7 +4644,7 @@ void VK_Shadow_UpdateDlights(const refdef_t *fd)
         vk_shadow.cluster_active = true;
     }
 
-    VK_Shadow_UploadUniform();
+    vk_shadow.uniform_dirty = true;
 }
 
 static void VK_Shadow_RunTestHooks(void)
@@ -5271,7 +5281,7 @@ void VK_Shadow_EndFrame(void *userdata,
     vk_shadow.uniform.moment_tuning[2] = VK_World_Intensity();
     vk_shadow.uniform.moment_tuning[3] = VK_World_Fullbright() ? 1.0f : 0.0f;
     vk_shadow.uniform.glowmap_tuning[0] = VK_World_GlowmapIntensity();
-    VK_Shadow_UploadUniform();
+    vk_shadow.uniform_dirty = true;
 
     vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
     if (!frame) {
@@ -5354,6 +5364,9 @@ void VK_Shadow_EndFrame(void *userdata,
 
 void VK_Shadow_RecordUploads(VkCommandBuffer cmd)
 {
+    if (vk_shadow.initialized && vk_shadow.uniform_dirty) {
+        VK_Shadow_UploadUniform();
+    }
     vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
     if (!cmd || !vk_shadow.initialized || !frame ||
         !frame->vertex_upload_bytes || !frame->vertex_staging_buffer ||

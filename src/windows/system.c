@@ -1171,16 +1171,8 @@ void Sys_Sleep(int msec)
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
 
-void Sys_SleepMicroseconds(uint64_t usec)
+static HANDLE sys_get_hires_timer(void)
 {
-    if (usec == 0)
-        return;
-
-    const uint64_t deadline = Sys_Microseconds() + usec;
-
-    /* Use a reusable high-resolution waitable timer (Windows 10 1803+) for the
-     * bulk of the wait, leaving a short spin margin for sub-millisecond pacing
-     * without burning 100% CPU. */
     static HANDLE hires_timer = NULL;
     static bool hires_timer_init = false;
     if (!hires_timer_init) {
@@ -1189,11 +1181,43 @@ void Sys_SleepMicroseconds(uint64_t usec)
                                              CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                              TIMER_ALL_ACCESS);
     }
+    return hires_timer;
+}
+
+void Sys_SleepCoarseMicroseconds(uint64_t usec)
+{
+    if (usec == 0)
+        return;
+
+    HANDLE hires_timer = sys_get_hires_timer();
+    if (hires_timer) {
+        LARGE_INTEGER due;
+        due.QuadPart = -(LONGLONG)(usec * 10ULL);
+        if (SetWaitableTimer(hires_timer, &due, 0, NULL, NULL, FALSE)) {
+            WaitForSingleObject(hires_timer, INFINITE);
+            return;
+        }
+    }
+    DWORD sleep_ms = (DWORD)(usec / 1000ULL);
+    Sleep(sleep_ms > 0 ? sleep_ms : 1);
+}
+
+void Sys_SleepMicroseconds(uint64_t usec)
+{
+    if (usec == 0)
+        return;
+
+    const uint64_t now = Sys_Microseconds();
+    const uint64_t deadline = now + usec;
+
+    /* Use a reusable high-resolution waitable timer (Windows 10 1803+) for the
+     * bulk of the wait, leaving a short spin margin for sub-millisecond pacing
+     * without burning 100% CPU. */
+    HANDLE hires_timer = sys_get_hires_timer();
 
     const uint64_t spin_margin_usec = hires_timer ? 400ULL : 1500ULL;
-    uint64_t now = Sys_Microseconds();
-    if (deadline > now + spin_margin_usec) {
-        const uint64_t sleep_usec = deadline - now - spin_margin_usec;
+    if (usec > spin_margin_usec) {
+        const uint64_t sleep_usec = usec - spin_margin_usec;
         if (hires_timer) {
             LARGE_INTEGER due;
             due.QuadPart = -(LONGLONG)(sleep_usec * 10ULL);

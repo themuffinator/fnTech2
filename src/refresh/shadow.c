@@ -3309,18 +3309,14 @@ void GL_Shadow_Shutdown(void) {
 #endif
   GL_Shadow_DestroyResources(true);
   if (gl_shadow.raw_sampler) {
-    if (qglBindSampler) {
-      qglBindSampler(TMU_SHADOW, 0);
-    }
+    GL_BindSampler(TMU_SHADOW, 0);
     if (qglDeleteSamplers) {
       qglDeleteSamplers(1, &gl_shadow.raw_sampler);
     }
     gl_shadow.raw_sampler = 0;
   }
   if (gl_shadow.compare_sampler) {
-    if (qglBindSampler) {
-      qglBindSampler(TMU_SHADOW_CMP, 0);
-    }
+    GL_BindSampler(TMU_SHADOW_CMP, 0);
     if (qglDeleteSamplers) {
       qglDeleteSamplers(1, &gl_shadow.compare_sampler);
     }

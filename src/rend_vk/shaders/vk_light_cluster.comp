@@ -54,6 +54,7 @@ layout(std430, set = 0, binding = 5) readonly buffer LightTable {
 
 shared vec4 s_light_view[VK_SHADOW_MAX_SSBO_DLIGHTS];
 shared vec4 s_light_cone[VK_SHADOW_MAX_SSBO_DLIGHTS];
+shared float s_light_cone_sin[VK_SHADOW_MAX_SSBO_DLIGHTS];
 
 void main() {
     int count = clamp(int(shadow_dlight_count.x + 0.5), 0, VK_SHADOW_MAX_SSBO_DLIGHTS);
@@ -77,11 +78,17 @@ void main() {
                 dot(cluster_view_up.xyz, cn.xyz),
                 dot(cluster_view_forward.xyz, cn.xyz));
             float len = length(dir_v);
-            s_light_cone[idx] = (len > 1e-4)
-                ? vec4(dir_v / len, clamp(cn.w, 0.0, 0.9999))
-                : vec4(0.0, 0.0, 1.0, 0.0);
+            float ccos = clamp(cn.w, 0.0, 0.9999);
+            if (len > 1e-4) {
+                s_light_cone[idx] = vec4(dir_v / len, ccos);
+                s_light_cone_sin[idx] = sqrt(max(1.0 - ccos * ccos, 0.0));
+            } else {
+                s_light_cone[idx] = vec4(0.0, 0.0, 1.0, 0.0);
+                s_light_cone_sin[idx] = 0.0;
+            }
         } else {
             s_light_cone[idx] = vec4(0.0);
+            s_light_cone_sin[idx] = 0.0;
         }
     }
     barrier();
@@ -102,13 +109,13 @@ void main() {
 
     float z_near = cluster_depth.x;
     float z_far = cluster_depth.y;
-    float ratio = z_far / max(z_near, 1e-4);
+    float log_ratio_step = log2(z_far / max(z_near, 1e-4)) * (1.0 / float(R_LIGHT_CLUSTER_Z));
     float d_min = (gid.z == 0u)
         ? 0.0
-        : z_near * pow(ratio, float(gid.z) / float(R_LIGHT_CLUSTER_Z));
+        : z_near * exp2(log_ratio_step * float(gid.z));
     float d_max = (gid.z == R_LIGHT_CLUSTER_Z - 1u)
         ? max(z_far * 4.0, 65536.0)
-        : z_near * pow(ratio, float(gid.z + 1u) / float(R_LIGHT_CLUSTER_Z));
+        : z_near * exp2(log_ratio_step * float(gid.z + 1u));
 
     float ndc_x0 = (float(gid.x) / float(R_LIGHT_CLUSTER_X)) * 2.0 - 1.0;
     float ndc_x1 = (float(gid.x + 1u) / float(R_LIGHT_CLUSTER_X)) * 2.0 - 1.0;
@@ -159,7 +166,7 @@ void main() {
                     float d_len = sqrt(d2);
                     float sin_a = bradius / d_len;
                     float cos_a = sqrt(max(1.0 - sin_a * sin_a, 0.0));
-                    float sin_t = sqrt(max(1.0 - cn.w * cn.w, 0.0));
+                    float sin_t = s_light_cone_sin[i];
                     if (dot(v, cn.xyz) < d_len * (cn.w * cos_a - sin_t * sin_a)) {
                         continue;
                     }

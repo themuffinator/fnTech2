@@ -41,6 +41,14 @@ public:
                bool phs,
                bot_nav_stats_t *stats);
 
+    bool InVisFromCluster(const bot_world_bridge_t &bridge,
+                          int32_t c1,
+                          int32_t area1,
+                          const Vec3 &p1Fallback,
+                          const Vec3 &p2,
+                          bool phs,
+                          bot_nav_stats_t *stats);
+
 private:
     struct Entry {
         int32_t     cluster = -1;
@@ -78,10 +86,12 @@ public:
     void Push(const bot_sound_event_t &ev, float now);
 
     const std::array<HeardSoundEntry, kCapacity> &Entries() const { return entries_; }
+    float NewestTime() const { return newestTime_; }
 
 private:
     std::array<HeardSoundEntry, kCapacity> entries_{};
     uint32_t head_ = 0;
+    float newestTime_ = -100.0f;
 };
 
 /*

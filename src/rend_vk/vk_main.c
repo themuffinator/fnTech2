@@ -175,6 +175,15 @@ static void VK_ClearColorChanged(cvar_t *self)
     vk_clearcolor_rgba[3] = color.u8[3] / 255.0f;
 }
 
+static inline uint32_t VK_HashPipelineHandle(VkPipeline pipeline)
+{
+    uint64_t x = (uint64_t)(uintptr_t)pipeline;
+    x ^= x >> 33;
+    x *= UINT64_C(0xff51afd7ed558ccd);
+    x ^= x >> 33;
+    return (uint32_t)x & (VK_SCENE_PIPELINE_HASH_SIZE - 1u);
+}
+
 bool VK_RegisterScenePipelineVariant(vk_context_t *ctx,
                                      VkPipeline multisample_pipeline,
                                      VkPipeline single_sample_pipeline)
@@ -184,13 +193,18 @@ bool VK_RegisterScenePipelineVariant(vk_context_t *ctx,
         return false;
     }
 
-    for (uint32_t i = 0; i < ctx->scene_pipeline_variant_count; ++i) {
-        vk_scene_pipeline_variant_t *variant =
-            &ctx->scene_pipeline_variants[i];
-        if (variant->multisample_pipeline == multisample_pipeline) {
+    uint32_t slot = VK_HashPipelineHandle(multisample_pipeline);
+    for (uint32_t probe = 0; probe < VK_SCENE_PIPELINE_HASH_SIZE; ++probe) {
+        uint16_t entry = ctx->scene_pipeline_hash[slot];
+        if (!entry) {
+            break;
+        }
+        if (ctx->scene_pipeline_variants[entry - 1u].multisample_pipeline ==
+            multisample_pipeline) {
             Com_SetLastError("Vulkan: duplicate scene pipeline variant");
             return false;
         }
+        slot = (slot + 1u) & (VK_SCENE_PIPELINE_HASH_SIZE - 1u);
     }
 
     if (ctx->scene_pipeline_variant_count >=
@@ -199,11 +213,12 @@ bool VK_RegisterScenePipelineVariant(vk_context_t *ctx,
         return false;
     }
 
-    ctx->scene_pipeline_variants[ctx->scene_pipeline_variant_count++] =
-        (vk_scene_pipeline_variant_t) {
-            .multisample_pipeline = multisample_pipeline,
-            .single_sample_pipeline = single_sample_pipeline,
-        };
+    const uint32_t idx = ctx->scene_pipeline_variant_count++;
+    ctx->scene_pipeline_variants[idx] = (vk_scene_pipeline_variant_t) {
+        .multisample_pipeline = multisample_pipeline,
+        .single_sample_pipeline = single_sample_pipeline,
+    };
+    ctx->scene_pipeline_hash[slot] = (uint16_t)(idx + 1u);
     return true;
 }
 
@@ -214,12 +229,18 @@ VkPipeline VK_SelectScenePipeline(const vk_context_t *ctx,
         return multisample_pipeline;
     }
 
-    for (uint32_t i = 0; i < ctx->scene_pipeline_variant_count; ++i) {
+    uint32_t slot = VK_HashPipelineHandle(multisample_pipeline);
+    for (uint32_t probe = 0; probe < VK_SCENE_PIPELINE_HASH_SIZE; ++probe) {
+        uint16_t entry = ctx->scene_pipeline_hash[slot];
+        if (!entry) {
+            break;
+        }
         const vk_scene_pipeline_variant_t *variant =
-            &ctx->scene_pipeline_variants[i];
+            &ctx->scene_pipeline_variants[entry - 1u];
         if (variant->multisample_pipeline == multisample_pipeline) {
             return variant->single_sample_pipeline;
         }
+        slot = (slot + 1u) & (VK_SCENE_PIPELINE_HASH_SIZE - 1u);
     }
 
     // A scene pass cannot bind an MSAA pipeline against its single-sample
@@ -245,6 +266,7 @@ static void VK_DestroyScenePipelineVariants(vk_context_t *ctx)
     }
     memset(ctx->scene_pipeline_variants, 0,
            sizeof(ctx->scene_pipeline_variants));
+    memset(ctx->scene_pipeline_hash, 0, sizeof(ctx->scene_pipeline_hash));
     ctx->scene_pipeline_variant_count = 0;
     ctx->scene_single_sample_active = false;
 }
@@ -1504,6 +1526,8 @@ static bool VK_CreateDevice(void)
     void *device_pnext = NULL;
 
     vk_state.ctx.descriptor_indexing_supported = false;
+    vk_state.ctx.descriptor_indexing_update_after_bind_supported = false;
+    vk_state.ctx.max_bindless_sampled_images = 0;
     vk_state.ctx.dynamic_rendering_supported = false;
     vk_state.ctx.draw_indirect_count_supported = false;
 
@@ -1536,10 +1560,39 @@ static bool VK_CreateDevice(void)
             desc_idx_features.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
             if (queried.descriptorBindingSampledImageUpdateAfterBind) {
                 desc_idx_features.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+                vk_state.ctx.descriptor_indexing_update_after_bind_supported = true;
             }
             desc_idx_features.pNext = device_pnext;
             device_pnext = &desc_idx_features;
             vk_state.ctx.descriptor_indexing_supported = true;
+
+            VkPhysicalDeviceProperties base_props;
+            vkGetPhysicalDeviceProperties(vk_state.ctx.physical_device, &base_props);
+            uint32_t max_samplers = base_props.limits.maxPerStageDescriptorSamplers;
+            uint32_t max_images = base_props.limits.maxPerStageDescriptorSampledImages;
+            uint32_t max_res = base_props.limits.maxPerStageResources;
+            if (vk_state.ctx.descriptor_indexing_update_after_bind_supported) {
+                PFN_vkGetPhysicalDeviceProperties2KHR get_props2 =
+                    (PFN_vkGetPhysicalDeviceProperties2KHR)vkGetInstanceProcAddr(
+                        vk_state.ctx.instance, "vkGetPhysicalDeviceProperties2KHR");
+                if (get_props2) {
+                    VkPhysicalDeviceDescriptorIndexingPropertiesEXT di_props = {
+                        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES_EXT,
+                    };
+                    VkPhysicalDeviceProperties2KHR props2 = {
+                        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2_KHR,
+                        .pNext = &di_props,
+                    };
+                    get_props2(vk_state.ctx.physical_device, &props2);
+                    max_samplers = di_props.maxPerStageDescriptorUpdateAfterBindSamplers;
+                    max_images = di_props.maxPerStageDescriptorUpdateAfterBindSampledImages;
+                    max_res = di_props.maxPerStageUpdateAfterBindResources;
+                }
+            }
+            uint32_t lim = max_samplers;
+            if (max_images < lim) lim = max_images;
+            if (max_res < lim) lim = max_res;
+            vk_state.ctx.max_bindless_sampled_images = lim;
         }
     }
 
@@ -1715,15 +1768,117 @@ static void VK_InitPipelineCache(vk_context_t *ctx)
     if (vkCreatePipelineCache(ctx->device, &cache_info, NULL,
                               &ctx->pipeline_cache) != VK_SUCCESS) {
         ctx->pipeline_cache = VK_NULL_HANDLE;
-    } else if (initial_size) {
-        Com_DPrintf("Vulkan: loaded pipeline cache (%zu bytes)\n", initial_size);
+        free(initial_data);
+    } else {
+        if (initial_size) {
+            Com_DPrintf("Vulkan: loaded pipeline cache (%zu bytes)\n", initial_size);
+        }
+        // Keep the loaded cache blob so parallel worker VkPipelineCache handles
+        // are seeded from disk on warm launch rather than starting empty.
+        ctx->pipeline_cache_seed = initial_data;
+        ctx->pipeline_cache_seed_size = initial_size;
     }
-    free(initial_data);
+}
+
+bool VK_ParallelPipelinesAllowed(const vk_context_t *ctx,
+                                 const cvar_t *cvar)
+{
+    if (!ctx || !Jobs_IsThreaded()) {
+        return false;
+    }
+    if (cvar && cvar->integer <= 0) {
+        return false;
+    }
+    if (cvar && cvar->integer >= 2) {
+        return true;
+    }
+#if defined(_WIN32)
+    // Intel Windows Vulkan IGC (igc1464.dll) has unsynchronized global compiler
+    // state under concurrent vkCreateGraphicsPipelines across worker threads,
+    // causing intermittent heap corruption (0xC0000374) / AVs in CIFCreateMain.
+    if (ctx->vendor_id == 0x8086u) {
+        return false;
+    }
+#endif
+    return true;
+}
+
+bool VK_CreateWorkerPipelineCaches(vk_context_t *ctx,
+                                   VkPipelineCache *out_caches,
+                                   uint32_t count)
+{
+    if (!ctx || !ctx->device || !out_caches || !count) {
+        return false;
+    }
+    memset(out_caches, 0, (size_t)count * sizeof(*out_caches));
+
+    void *temp_seed = NULL;
+    const void *seed_data = ctx->pipeline_cache_seed;
+    size_t seed_size = ctx->pipeline_cache_seed_size;
+    if (!seed_data && ctx->pipeline_cache) {
+        size_t cur_size = 0;
+        if (vkGetPipelineCacheData(ctx->device, ctx->pipeline_cache, &cur_size, NULL) == VK_SUCCESS &&
+            cur_size > 0 && cur_size <= 64u * 1024u * 1024u) {
+            temp_seed = malloc(cur_size);
+            if (temp_seed &&
+                vkGetPipelineCacheData(ctx->device, ctx->pipeline_cache, &cur_size, temp_seed) == VK_SUCCESS) {
+                seed_data = temp_seed;
+                seed_size = cur_size;
+            }
+        }
+    }
+
+    VkPipelineCacheCreateInfo cinfo = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+        .initialDataSize = seed_size,
+        .pInitialData = seed_data,
+    };
+    for (uint32_t c = 0; c < count; ++c) {
+        if (vkCreatePipelineCache(ctx->device, &cinfo, NULL, &out_caches[c]) != VK_SUCCESS) {
+            out_caches[c] = VK_NULL_HANDLE;
+        }
+    }
+    free(temp_seed);
+    return true;
+}
+
+void VK_MergeAndDestroyWorkerPipelineCaches(vk_context_t *ctx,
+                                            VkPipelineCache *caches,
+                                            uint32_t count)
+{
+    if (!ctx || !ctx->device || !caches || !count) {
+        return;
+    }
+    if (ctx->pipeline_cache) {
+        VkPipelineCache merge_list[JOBS_MAX_WORKERS + 1u];
+        uint32_t merge_n = 0;
+        for (uint32_t c = 0; c < count && merge_n < q_countof(merge_list); ++c) {
+            if (caches[c]) {
+                merge_list[merge_n++] = caches[c];
+            }
+        }
+        if (merge_n > 0) {
+            (void)vkMergePipelineCaches(ctx->device, ctx->pipeline_cache,
+                                        merge_n, merge_list);
+        }
+    }
+    for (uint32_t c = 0; c < count; ++c) {
+        if (caches[c]) {
+            vkDestroyPipelineCache(ctx->device, caches[c], NULL);
+            caches[c] = VK_NULL_HANDLE;
+        }
+    }
 }
 
 static void VK_SaveAndDestroyPipelineCache(vk_context_t *ctx)
 {
-    if (!ctx || !ctx->device || !ctx->pipeline_cache) {
+    if (!ctx) {
+        return;
+    }
+    free(ctx->pipeline_cache_seed);
+    ctx->pipeline_cache_seed = NULL;
+    ctx->pipeline_cache_seed_size = 0;
+    if (!ctx->device || !ctx->pipeline_cache) {
         return;
     }
 
@@ -2385,7 +2540,7 @@ static bool VK_CreateSceneDepthAndMsaaResources(vk_context_t *ctx)
                                        &frame->depth_image,
                                        &frame->depth_memory,
                                        "vkCreateImage(scene depth)")) {
-            VK_DestroySceneDepthAndMsaaResources(ctx);
+    VK_DestroySceneDepthAndMsaaResources(ctx);
             return false;
         }
 
@@ -2393,7 +2548,7 @@ static bool VK_CreateSceneDepthAndMsaaResources(vk_context_t *ctx)
         VkResult result = vkCreateImageView(ctx->device, &depth_view_info, NULL,
                                             &frame->depth_view);
         if (result != VK_SUCCESS) {
-            VK_DestroySceneDepthAndMsaaResources(ctx);
+    VK_DestroySceneDepthAndMsaaResources(ctx);
             return VK_Check(result, "vkCreateImageView(depth)");
         }
         if (scene_multisampled) {
@@ -2401,7 +2556,7 @@ static bool VK_CreateSceneDepthAndMsaaResources(vk_context_t *ctx)
                                            &frame->msaa_color_image,
                                            &frame->msaa_color_memory,
                                            "vkCreateImage(scene MSAA color)")) {
-                VK_DestroySceneDepthAndMsaaResources(ctx);
+    VK_DestroySceneDepthAndMsaaResources(ctx);
                 return false;
             }
             VkImageViewCreateInfo color_view_info = {
@@ -2418,21 +2573,21 @@ static bool VK_CreateSceneDepthAndMsaaResources(vk_context_t *ctx)
             result = vkCreateImageView(ctx->device, &color_view_info, NULL,
                                        &frame->msaa_color_view);
             if (result != VK_SUCCESS) {
-                VK_DestroySceneDepthAndMsaaResources(ctx);
+    VK_DestroySceneDepthAndMsaaResources(ctx);
                 return VK_Check(result, "vkCreateImageView(scene MSAA color)");
             }
             if (!VK_CreateDeviceLocalImage(ctx, &msaa_depth_image_info,
                                            &frame->msaa_depth_image,
                                            &frame->msaa_depth_memory,
                                            "vkCreateImage(scene MSAA depth)")) {
-                VK_DestroySceneDepthAndMsaaResources(ctx);
+    VK_DestroySceneDepthAndMsaaResources(ctx);
                 return false;
             }
             depth_view_info.image = frame->msaa_depth_image;
             result = vkCreateImageView(ctx->device, &depth_view_info, NULL,
                                        &frame->msaa_depth_view);
             if (result != VK_SUCCESS) {
-                VK_DestroySceneDepthAndMsaaResources(ctx);
+    VK_DestroySceneDepthAndMsaaResources(ctx);
                 return VK_Check(result, "vkCreateImageView(scene MSAA depth)");
             }
         }
@@ -4185,6 +4340,8 @@ static bool VK_RecreateSwapchain(uint32_t width, uint32_t height)
         vk_state.surface_lost = false;
     }
 
+    ctx->retro_3d_pipelines_active = VK_PostProcess_Retro3DActive();
+
     if (!VK_CreateSwapchain(width, height)) {
         return false;
     }
@@ -4197,6 +4354,15 @@ static bool VK_RecreateSwapchain(uint32_t width, uint32_t height)
     if (!VK_Entity_CreateSwapchainResources(ctx)) {
         VK_DestroySwapchain(ctx);
         return false;
+    }
+
+    // Pre-warm active shadow-filter specialized pipelines during swapchain
+    // creation (in parallel using seeded caches) so the first 3D frame never
+    // stalls for seconds compiling shader variants synchronously.
+    const int prewarm_spec = VK_Shadow_ActiveFilterSpec();
+    if (prewarm_spec >= 0) {
+        VK_World_EnsureShadowSpecPipelines(prewarm_spec);
+        VK_Entity_EnsureShadowSpecPipelines(prewarm_spec);
     }
 
     if (!VK_Debug_CreateSwapchainResources(ctx)) {
@@ -5444,10 +5610,10 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         return VK_Check(result, "vkBeginCommandBuffer");
     }
     for (uint32_t w = 0; w < frame->worker_pool_count; ++w) {
-        if (frame->worker_cmd_pools[w]) {
+        if (frame->worker_cmd_used[w] > 0 && frame->worker_cmd_pools[w]) {
             vkResetCommandPool(ctx->device, frame->worker_cmd_pools[w], 0);
+            frame->worker_cmd_used[w] = 0;
         }
-        frame->worker_cmd_used[w] = 0;
     }
     VK_Debug_BeginGpuFrame(cmd, ctx->current_frame);
     if (linear_scene) {
@@ -5578,8 +5744,13 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         VK_Debug_RecordMSAADepthResolveElision();
     }
 
-    /* Compile lightweight zero-allocation frame render-graph (PERF-12) */
-    {
+    /* Compile lightweight diagnostic frame render-graph only when requested
+       (avoids per-frame graph construction/compilation overhead on hot frames). */
+    static cvar_t *vk_rg_trace = NULL;
+    if (!vk_rg_trace) {
+        vk_rg_trace = Cvar_Get("r_vk_rendergraph_trace", "0", 0);
+    }
+    if ((vk_rg_trace && vk_rg_trace->integer) || ctx->frame_rg.pass_count == 0) {
         static uint64_t vk_rg_frame_id = 0;
         const uint64_t rg_now_ms = Sys_Milliseconds();
         r_rg_t *rg = &ctx->frame_rg;
@@ -6235,6 +6406,24 @@ static void VK_DestroyContext(void)
     }
 
     VK_DestroySurfaceHandle(ctx);
+
+#if defined(_WIN32)
+    if (ctx->vendor_id == 0x8086u) {
+        // Pin Intel's Windows Vulkan ICD/IGC DLLs for the remainder of the
+        // process so vkDestroyInstance() / igvk's FreeLibraryAndExitThread
+        // background worker cannot trigger igc1464.dll's DllMain unload AV.
+        HMODULE pinned = NULL;
+#if defined(_WIN64)
+        static const wchar_t *const intel_dlls[] = { L"igvk64.dll", L"igc64.dll" };
+#else
+        static const wchar_t *const intel_dlls[] = { L"igvk32.dll", L"igc32.dll" };
+#endif
+        for (size_t i = 0; i < q_countof(intel_dlls); ++i) {
+            (void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN,
+                                     intel_dlls[i], &pinned);
+        }
+    }
+#endif
 
     if (ctx->instance) {
         vkDestroyInstance(ctx->instance, NULL);
@@ -6898,8 +7087,15 @@ static void VK_R_RenderFrame(const refdef_t *fd)
         min(shadow_policy.default_resolution, tier_max_shadow_res);
     shadow_policy.sun_resolution =
         min(shadow_policy.sun_resolution, tier_max_shadow_res);
-    cvar_t *gl_dynamic_var = Cvar_FindVar("gl_dynamic");
-    const bool gl_dynamic_enabled = !gl_dynamic_var || gl_dynamic_var->integer != 0;
+    static cvar_t *vk_gl_dynamic_var = NULL;
+    if (!vk_gl_dynamic_var) {
+        vk_gl_dynamic_var = Cvar_FindVar("gl_dynamic");
+    }
+    const bool gl_dynamic_enabled = !vk_gl_dynamic_var || vk_gl_dynamic_var->integer != 0;
+    const bool want_retro_3d = VK_PostProcess_Retro3DActive();
+    if (want_retro_3d != vk_state.ctx.retro_3d_pipelines_active) {
+        vk_state.swapchain_dirty = true;
+    }
     const bool preserve_world_shadows =
         (fd->rdflags & RDF_NOWORLDMODEL) && VK_Shadow_WorldRenderedThisFrame();
 

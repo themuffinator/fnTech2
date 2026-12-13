@@ -142,7 +142,7 @@ typedef struct {
     // float-scene presentation path so that inactive binding still names the
     // scene image actually transitioned to shader-read layout.
     VkDescriptorSet direct_scene_kernel_descriptor_set;
-    VkDescriptorSet auto_exposure_kernel_descriptor_set;
+    VkDescriptorSet auto_exposure_kernel_descriptor_sets[2];
     float blur_kernel_sigma;
     int blur_kernel_tap_count;
     bool blur_kernel_initialized;
@@ -426,7 +426,8 @@ static void VK_PostProcess_DestroyBlurKernelResources(void)
         frame->blur_kernel_memory = VK_NULL_HANDLE;
         frame->blur_kernel_descriptor_set = VK_NULL_HANDLE;
         frame->direct_scene_kernel_descriptor_set = VK_NULL_HANDLE;
-        frame->auto_exposure_kernel_descriptor_set = VK_NULL_HANDLE;
+        frame->auto_exposure_kernel_descriptor_sets[0] = VK_NULL_HANDLE;
+        frame->auto_exposure_kernel_descriptor_sets[1] = VK_NULL_HANDLE;
         frame->blur_kernel_sigma = 0.0f;
         frame->blur_kernel_tap_count = 0;
         frame->blur_kernel_initialized = false;
@@ -520,16 +521,16 @@ static bool VK_PostProcess_CreateBlurKernelResources(void)
     VkDescriptorPoolSize pool_sizes[] = {
         {
             .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-            .descriptorCount = VK_MAX_FRAMES_IN_FLIGHT * 3,
+            .descriptorCount = VK_MAX_FRAMES_IN_FLIGHT * 4,
         },
         {
             .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .descriptorCount = VK_MAX_FRAMES_IN_FLIGHT * 3,
+            .descriptorCount = VK_MAX_FRAMES_IN_FLIGHT * 4,
         },
     };
     VkDescriptorPoolCreateInfo pool_info = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        .maxSets = VK_MAX_FRAMES_IN_FLIGHT * 3,
+        .maxSets = VK_MAX_FRAMES_IN_FLIGHT * 4,
         .poolSizeCount = q_countof(pool_sizes),
         .pPoolSizes = pool_sizes,
     };
@@ -541,11 +542,11 @@ static bool VK_PostProcess_CreateBlurKernelResources(void)
         return false;
     }
 
-    VkDescriptorSetLayout layouts[VK_MAX_FRAMES_IN_FLIGHT * 3];
+    VkDescriptorSetLayout layouts[VK_MAX_FRAMES_IN_FLIGHT * 4];
     for (uint32_t i = 0; i < q_countof(layouts); ++i) {
         layouts[i] = vk_postprocess.blur_kernel_descriptor_set_layout;
     }
-    VkDescriptorSet descriptor_sets[VK_MAX_FRAMES_IN_FLIGHT * 3];
+    VkDescriptorSet descriptor_sets[VK_MAX_FRAMES_IN_FLIGHT * 4];
     VkDescriptorSetAllocateInfo allocation_info = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
         .descriptorPool = vk_postprocess.blur_kernel_descriptor_pool,
@@ -564,10 +565,12 @@ static bool VK_PostProcess_CreateBlurKernelResources(void)
         vk_postprocess_frame_resources_t *frame =
             &vk_postprocess.frame_resources[i];
         frame->blur_kernel_descriptor_set = descriptor_sets[i];
-        frame->auto_exposure_kernel_descriptor_set =
+        frame->auto_exposure_kernel_descriptor_sets[0] =
             descriptor_sets[VK_MAX_FRAMES_IN_FLIGHT + i];
-        frame->direct_scene_kernel_descriptor_set =
+        frame->auto_exposure_kernel_descriptor_sets[1] =
             descriptor_sets[VK_MAX_FRAMES_IN_FLIGHT * 2 + i];
+        frame->direct_scene_kernel_descriptor_set =
+            descriptor_sets[VK_MAX_FRAMES_IN_FLIGHT * 3 + i];
         if (!VK_PostProcess_CreateBlurKernelBuffer(frame)) {
             VK_PostProcess_DestroyBlurKernelResources();
             return false;
@@ -577,7 +580,7 @@ static bool VK_PostProcess_CreateBlurKernelResources(void)
             .buffer = frame->blur_kernel_buffer,
             .range = sizeof(vk_postprocess_blur_kernel_t),
         };
-        VkWriteDescriptorSet writes[3] = {
+        VkWriteDescriptorSet writes[4] = {
             {
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                 .dstSet = frame->blur_kernel_descriptor_set,
@@ -588,9 +591,11 @@ static bool VK_PostProcess_CreateBlurKernelResources(void)
             },
         };
         writes[1] = writes[0];
-        writes[1].dstSet = frame->auto_exposure_kernel_descriptor_set;
+        writes[1].dstSet = frame->auto_exposure_kernel_descriptor_sets[0];
         writes[2] = writes[0];
-        writes[2].dstSet = frame->direct_scene_kernel_descriptor_set;
+        writes[2].dstSet = frame->auto_exposure_kernel_descriptor_sets[1];
+        writes[3] = writes[0];
+        writes[3].dstSet = frame->direct_scene_kernel_descriptor_set;
         vkUpdateDescriptorSets(ctx->device, q_countof(writes), writes, 0, NULL);
     }
     VkSamplerCreateInfo sampler_info = {
@@ -1059,6 +1064,42 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                         vk_postprocess.auto_exposure_luma.view,
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            }
+            if (frame->auto_exposure_kernel_descriptor_sets[0] &&
+                frame->auto_exposure_kernel_descriptor_sets[1] &&
+                vk_postprocess.auto_exposure_sampler) {
+                VkDescriptorImageInfo ae_infos[2] = {
+                    {
+                        .sampler = vk_postprocess.auto_exposure_sampler,
+                        .imageView = vk_postprocess.auto_exposure[0].view,
+                        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    },
+                    {
+                        .sampler = vk_postprocess.auto_exposure_sampler,
+                        .imageView = vk_postprocess.auto_exposure[1].view,
+                        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    },
+                };
+                VkWriteDescriptorSet ae_writes[2] = {
+                    {
+                        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                        .dstSet = frame->auto_exposure_kernel_descriptor_sets[0],
+                        .dstBinding = 1,
+                        .descriptorCount = 1,
+                        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                        .pImageInfo = &ae_infos[0],
+                    },
+                    {
+                        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                        .dstSet = frame->auto_exposure_kernel_descriptor_sets[1],
+                        .dstBinding = 1,
+                        .descriptorCount = 1,
+                        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                        .pImageInfo = &ae_infos[1],
+                    },
+                };
+                vkUpdateDescriptorSets(vk_postprocess.ctx->device,
+                                       q_countof(ae_writes), ae_writes, 0, NULL);
             }
             if (!frame->auto_exposure_scene_descriptor_set ||
                 !frame->auto_exposure_descriptor_sets[0] ||
@@ -2428,6 +2469,20 @@ void VK_PostProcess_FillRetro3D(const refdef_t *fd, float *out_snap_x,
     *out_tex_mode = p.packed_tex_mode;
 }
 
+bool VK_PostProcess_Retro3DActive(void)
+{
+    if (!vk_postprocess.initialized) {
+        return false;
+    }
+    const bool psx_on = vk_postprocess.psx && vk_postprocess.psx->integer != 0;
+    const bool psx_snap = !vk_postprocess.psx_snap || vk_postprocess.psx_snap->integer != 0;
+    const float psx_affine = vk_postprocess.psx_affine
+        ? vk_postprocess.psx_affine->value : R_PSX_DEFAULT_AFFINE;
+    const bool n64_on = vk_postprocess.n64 && vk_postprocess.n64->integer != 0;
+    const bool n64_3pt = !vk_postprocess.n64_3point || vk_postprocess.n64_3point->integer != 0;
+    return (psx_on && (psx_snap || psx_affine > 0.001f)) || (n64_on && n64_3pt);
+}
+
 void VK_PostProcess_RefreshCrtState(void)
 {
     if (!vk_postprocess.initialized) {
@@ -3311,7 +3366,8 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
         !frame->auto_exposure_descriptor_sets[0] ||
         !frame->auto_exposure_descriptor_sets[1] ||
         !frame->blur_kernel_descriptor_set ||
-        !frame->auto_exposure_kernel_descriptor_set ||
+        !frame->auto_exposure_kernel_descriptor_sets[0] ||
+        !frame->auto_exposure_kernel_descriptor_sets[1] ||
         !vk_postprocess.auto_exposure_luma.framebuffer ||
         !vk_postprocess.auto_exposure_pipeline ||
         !vk_postprocess.auto_exposure_sampler) {
@@ -3345,27 +3401,13 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
         vk_postprocess.auto_exposure_images_initialized = true;
     }
 
-    const uint32_t target_index = 1 - vk_postprocess.auto_exposure_index;
+    const uint32_t prev_index = vk_postprocess.auto_exposure_index;
+    const uint32_t target_index = 1 - prev_index;
     vk_postprocess_bloom_image_t *luma = &vk_postprocess.auto_exposure_luma;
-    vk_postprocess_bloom_image_t *previous =
-        &vk_postprocess.auto_exposure[vk_postprocess.auto_exposure_index];
     vk_postprocess_bloom_image_t *target =
         &vk_postprocess.auto_exposure[target_index];
-    VkDescriptorImageInfo previous_info = {
-        .sampler = vk_postprocess.auto_exposure_sampler,
-        .imageView = previous->view,
-        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    };
-    VkWriteDescriptorSet previous_write = {
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        .dstSet = frame->auto_exposure_kernel_descriptor_set,
-        .dstBinding = 1,
-        .descriptorCount = 1,
-        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        .pImageInfo = &previous_info,
-    };
-    vkUpdateDescriptorSets(vk_postprocess.ctx->device, 1, &previous_write,
-                           0, NULL);
+    VkDescriptorSet prev_kernel_set =
+        frame->auto_exposure_kernel_descriptor_sets[prev_index];
 
     // Pass 1: 16x16 linear-light log-luminance reduction directly from mip 0.
     VK_PostProcess_ImageBarrier(
@@ -3395,7 +3437,7 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
     vkCmdSetScissor(cmd, 0, 1, &luma_scissor);
     VkDescriptorSet luma_descriptor_sets[] = {
         frame->auto_exposure_scene_descriptor_set,
-        frame->auto_exposure_kernel_descriptor_set,
+        prev_kernel_set,
     };
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             vk_postprocess.pipeline_layout, 0,
@@ -3434,8 +3476,8 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     VkDescriptorSet descriptor_sets[] = {
-        frame->auto_exposure_descriptor_sets[vk_postprocess.auto_exposure_index],
-        frame->auto_exposure_kernel_descriptor_set,
+        frame->auto_exposure_descriptor_sets[prev_index],
+        prev_kernel_set,
     };
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             vk_postprocess.pipeline_layout, 0,
@@ -3451,20 +3493,6 @@ void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd)
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
 
-    VkDescriptorImageInfo exposure_info = {
-        .sampler = vk_postprocess.auto_exposure_sampler,
-        .imageView = target->view,
-        .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    };
-    VkWriteDescriptorSet write = {
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        .dstSet = frame->blur_kernel_descriptor_set,
-        .dstBinding = 1,
-        .descriptorCount = 1,
-        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        .pImageInfo = &exposure_info,
-    };
-    vkUpdateDescriptorSets(vk_postprocess.ctx->device, 1, &write, 0, NULL);
     vk_postprocess.auto_exposure_index = target_index;
     vk_postprocess.auto_exposure_valid = true;
     VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_POSTPROCESS, 6, 0);
@@ -3670,9 +3698,12 @@ void VK_PostProcess_RecordFinal(VkCommandBuffer cmd, const VkExtent2D *extent,
     VkDescriptorSet descriptor_set = frame && frame->final_scene_descriptor_set
         ? frame->final_scene_descriptor_set : scene_descriptor_set;
     VkDescriptorSet kernel_descriptor_set =
-        frame && direct_linear_scene && !vk_postprocess.hdr_auto_active
-            ? frame->direct_scene_kernel_descriptor_set
-            : (frame ? frame->blur_kernel_descriptor_set : VK_NULL_HANDLE);
+        frame && vk_postprocess.hdr_auto_active &&
+        frame->auto_exposure_kernel_descriptor_sets[vk_postprocess.auto_exposure_index]
+            ? frame->auto_exposure_kernel_descriptor_sets[vk_postprocess.auto_exposure_index]
+            : (frame && direct_linear_scene && !vk_postprocess.hdr_auto_active
+                   ? frame->direct_scene_kernel_descriptor_set
+                   : (frame ? frame->blur_kernel_descriptor_set : VK_NULL_HANDLE));
     if (!VK_PostProcess_UsesCompositePass() || !cmd || !extent ||
         !descriptor_set || !frame || !kernel_descriptor_set) {
         return;

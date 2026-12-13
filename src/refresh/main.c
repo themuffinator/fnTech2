@@ -1537,6 +1537,9 @@ void GL_UpdateRetro3DUniforms(bool enable_3d) {
   gls.u_block.retro_3d[1] = retro3d.snap_y;
   gls.u_block.retro_3d[2] = retro3d.affine_strength;
   gls.u_block.retro_3d[3] = retro3d.n64_3point;
+  gls.retro_3d_active = (retro3d.snap_x > 0.5f ||
+                         retro3d.affine_strength > 0.001f ||
+                         retro3d.n64_3point > 0.5f);
   gls.u_block_dirty = true;
 }
 
@@ -2262,7 +2265,9 @@ void GL_R_RenderFrame(const refdef_t *fd) {
 
   const int orig_dlights = glr.fd.num_dlights;
   static dlight_t gl_stress_dlights[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
-  cvar_t *dlight_stress = Cvar_Get("r_dlight_stress", "0", CVAR_NOARCHIVE);
+  static cvar_t *dlight_stress = NULL;
+  if (!dlight_stress)
+    dlight_stress = Cvar_Get("r_dlight_stress", "0", CVAR_NOARCHIVE);
   if (dlight_stress && dlight_stress->integer > 0 &&
       !(glr.fd.rdflags & RDF_NOWORLDMODEL) && gl_dynamic &&
       gl_dynamic->integer) {

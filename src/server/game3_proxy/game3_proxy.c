@@ -208,8 +208,29 @@ static const game_q2pro_customize_entity_t game_q2pro_customize_entity = {
 // doesn't enable protocol extensions by itself.
 #define IS_NEW_GAME_API    (game3_export->apiversion == GAME3_API_VERSION_NEW)
 
+static size_t   game3_cached_edict_size;
+static uint64_t game3_edict_size_rcp;
+
+static inline int game3_num_for_edict(const game3_edict_t *e)
+{
+    size_t sz = (size_t)game3_edict_size_val();
+    size_t diff = (size_t)((const byte *)e - (const byte *)game3_edicts_ptr());
+    if (q_likely(sz == game3_cached_edict_size && game3_edict_size_rcp != 0)) {
+        // Exact division by constant via 64-bit reciprocal (valid for diff < 2^32, sz >= 1)
+        uint64_t q = (diff * game3_edict_size_rcp) >> 32;
+        if (q_unlikely((q + 1u) * sz <= diff))
+            q++;
+        return (int)q;
+    }
+    if (sz > 0) {
+        game3_cached_edict_size = sz;
+        game3_edict_size_rcp = (1ULL << 32) / sz;
+    }
+    return (int)(diff / sz);
+}
+
 #define GAME_EDICT_NUM(n) ((game3_edict_t *)((byte *)game3_edicts_ptr() + game3_edict_size_val()*(n)))
-#define NUM_FOR_GAME_EDICT(e) ((int)(((byte *)(e) - (byte *)game3_edicts_ptr()) / game3_edict_size_val()))
+#define NUM_FOR_GAME_EDICT(e) game3_num_for_edict(e)
 
 typedef struct {
     edict_t edict;
@@ -1179,10 +1200,26 @@ static void wrap_ClientDisconnect(edict_t *ent)
     game_export.num_edicts = game3_num_edicts_val();
 }
 
+// Fast ping-only sync for ClientThink / ClientCommand where the server only updates client pings.
+static void sync_client_pings_server_to_game(void)
+{
+    int limit = min(sv_maxclients->integer + 1, game_export.num_edicts);
+    for (int i = 1; i < limit; i++) {
+        edict_t *server_edict = &server_edicts[i].edict;
+        game3_edict_t *game_edict = GAME_EDICT_NUM(i);
+        if (game_edict->client && server_edict->client) {
+            if (IS_NEW_GAME_API)
+                ((struct game3_gclient_new_s *)game_edict->client)->ping = server_edict->client->ping;
+            else
+                ((struct game3_gclient_old_s *)game_edict->client)->ping = server_edict->client->ping;
+        }
+    }
+}
+
 static void wrap_ClientCommand(edict_t *ent)
 {
-    // ClientCommand() may spawn new entitities, so sync them all
-    sync_edicts_server_to_game();
+    // Server only mutates client pings between calls; linkentity/setmodel sync inline.
+    sync_client_pings_server_to_game();
     bool pushed_cwd = game3_push_basedir_cwd();
     game3_export->ClientCommand(translate_edict_to_game(ent));
     game3_pop_basedir_cwd(pushed_cwd);
@@ -1191,8 +1228,7 @@ static void wrap_ClientCommand(edict_t *ent)
 
 static void wrap_ClientThink(edict_t *ent, usercmd_t *cmd)
 {
-    // ClientThink() may spawn new entitities, so sync them all
-    sync_edicts_server_to_game();
+    sync_client_pings_server_to_game();
     game3_usercmd_t game_cmd;
     ConvertToGame3_usercmd(&game_cmd, cmd);
     game3_export->ClientThink(translate_edict_to_game(ent), &game_cmd);

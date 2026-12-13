@@ -76,6 +76,16 @@ public:
                              bot_nav_stats_t *stats,
                              NavCandidateResult &outBest);
 
+    /* Reconstruct waypoint corridor from the most recent SelectBestCandidate() Dijkstra tree */
+    bool ReconstructLastCandidatePath(const NavGraph &graph,
+                                      const bot_world_bridge_t &bridge,
+                                      const Vec3 &startPos,
+                                      int32_t startNode,
+                                      const Vec3 &goalPos,
+                                      int32_t goalNode,
+                                      const NavQueryFilter &filter,
+                                      NavPathResult &outResult);
+
     /* Bounded single-source cost field (reads costs directly via LastRouteCost(node)) */
     void BuildCostField(const NavGraph &graph,
                         int32_t startNode,
@@ -131,6 +141,7 @@ private:
     std::vector<HeapItem>   openHeap_;
     std::vector<int32_t>    scratchNodeChain_;
     std::vector<int32_t>    scratchPortalChain_;
+    NavPathResult           monsterPathScratch_;
     uint32_t                curStamp_ = 0;
     uint32_t                curCandStamp_ = 0;
 };

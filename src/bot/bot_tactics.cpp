@@ -400,6 +400,13 @@ void UpdateBotTactics(BotAgent &bot,
                 bot.goalNode = bestItem.node;
                 bot.goalExpireTime = now + 8.0f;
                 bot.nextReplanTime = now + 1.1f;
+                if (query.ReconstructLastCandidatePath(graph, bridge, origin, startNode,
+                                                       bot.goalPos, bestItem.node, filter, bot.path)) {
+                    bot.waypointIdx = (bot.path.waypoints.size() > 1 && Dist2D(origin, bot.path.waypoints[0].pos) < 32.0f) ? 1u : 0u;
+                    bot.needsPathSearch = false;
+                    if (searchBudgetRemaining > 0) --searchBudgetRemaining;
+                    return;
+                }
                 if (PlanPathTo(bot, graph, query, bridge, bot.goalPos, 32.0f, searchBudgetRemaining, stats)) {
                     return;
                 }

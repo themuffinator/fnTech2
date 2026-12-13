@@ -60,19 +60,17 @@ const char *Q1_PR_GetString(q1_string_t num)
 
 static q1_string_t Q1_PR_AddKnownString(char *owned, bool zoned)
 {
-    if (zoned && q1_pr.known_strings) {
-        for (int i = 0; i < q1_pr.num_known_strings; i++) {
-            if (!q1_pr.known_strings[i]) {
-                q1_pr.known_strings[i] = owned;
-                q1_pr.known_zoned[i] = 1;
-                return -1 - (Q1_TEMP_STRINGS + i);
-            }
-        }
+    if (zoned && q1_pr.known_free_top > 0) {
+        int idx = q1_pr.known_free_stack[--q1_pr.known_free_top];
+        q1_pr.known_strings[idx] = owned;
+        q1_pr.known_zoned[idx] = 1;
+        return -1 - (Q1_TEMP_STRINGS + idx);
     }
     if (q1_pr.num_known_strings >= q1_pr.max_known_strings) {
         int new_max = q1_pr.max_known_strings ? q1_pr.max_known_strings * 2 : 1024;
         q1_pr.known_strings = Z_Realloc(q1_pr.known_strings, sizeof(char *) * (size_t)new_max);
         q1_pr.known_zoned   = Z_Realloc(q1_pr.known_zoned, sizeof(byte) * (size_t)new_max);
+        q1_pr.known_free_stack = Z_Realloc(q1_pr.known_free_stack, sizeof(int) * (size_t)new_max);
         q1_pr.max_known_strings = new_max;
     }
     int idx = q1_pr.num_known_strings++;
@@ -110,6 +108,9 @@ void Q1_PR_UnzoneString(q1_string_t num)
     if (q1_pr.known_zoned && q1_pr.known_zoned[idx] && q1_pr.known_strings[idx]) {
         Z_Freep(&q1_pr.known_strings[idx]);
         q1_pr.known_zoned[idx] = 0;
+        if (q1_pr.known_free_stack && q1_pr.known_free_top < q1_pr.max_known_strings) {
+            q1_pr.known_free_stack[q1_pr.known_free_top++] = idx;
+        }
     }
 }
 
@@ -246,8 +247,8 @@ int Q1_NUM_FOR_EDICT(const q1_edict_t *e)
         return 0;
     }
     ptrdiff_t diff = (const byte *)e - q1_sv.edicts;
-    int n = (int)(diff / q1_pr.edict_size);
-    if (n < 0 || n >= q1_sv.max_edicts) {
+    int n = (int)((size_t)diff >> q1_pr.edict_shift);
+    if (diff < 0 || n >= q1_sv.max_edicts) {
         Com_Error(ERR_DROP, "Q1_NUM_FOR_EDICT: bad pointer");
     }
     return n;
@@ -255,11 +256,11 @@ int Q1_NUM_FOR_EDICT(const q1_edict_t *e)
 
 q1_edict_t *Q1_PROG_TO_EDICT(int32_t e)
 {
-    if (!q1_sv.edicts || q1_pr.edict_size <= 0) {
+    if (q_unlikely(!q1_sv.edicts || q1_pr.edict_size <= 0)) {
         Com_Error(ERR_DROP, "Q1_PROG_TO_EDICT: no edicts allocated");
     }
-    if (e < 0 || (size_t)e >= (size_t)q1_sv.max_edicts * (size_t)q1_pr.edict_size ||
-        (e % q1_pr.edict_size) != 0) {
+    if (q_unlikely((uint32_t)e >= (uint32_t)((size_t)q1_sv.max_edicts << q1_pr.edict_shift) ||
+                   ((uint32_t)e & q1_pr.edict_mask) != 0)) {
         Com_Error(ERR_DROP, "Q1_PROG_TO_EDICT: invalid offset %d", e);
     }
     return (q1_edict_t *)(q1_sv.edicts + (size_t)e);
@@ -399,6 +400,7 @@ void Q1_PR_Shutdown(void)
         Z_Freep(&q1_pr.known_strings);
     }
     Z_Freep(&q1_pr.known_zoned);
+    Z_Freep(&q1_pr.known_free_stack);
     Z_Freep(&q1_pr.statements);
     Z_Freep(&q1_pr.globaldefs);
     Z_Freep(&q1_pr.fielddefs);
@@ -412,6 +414,7 @@ void Q1_PR_Shutdown(void)
     q1_pr.ofs_glow_color = -1;
     q1_pr.ofs_gravity    = -1;
     q1_pr.ofs_modelflags = -1;
+    q1_pr.ofs_pitch_speed = -1;
     memset(&q1_pr.h2_g, -1, sizeof(q1_pr.h2_g));
     q1_pr.h2_g.fn_ClassChangeWeapon = 0;
     q1_pr.h2_g.fn_ClientReEnter = 0;
@@ -636,7 +639,13 @@ static void H2_PR_RemapFields(void)
 
     q1_pr.progs->entityfields = next_free;
     size_t raw_ed_sz = offsetof(q1_edict_t, v) + (size_t)q1_pr.progs->entityfields * 4;
-    q1_pr.edict_size = (int)((raw_ed_sz + 7) & ~((size_t)7));
+    uint32_t pow2_sz = Q_npot32((uint32_t)((raw_ed_sz + 7) & ~((size_t)7)));
+    if (pow2_sz < 64u) pow2_sz = 64u;
+    q1_pr.edict_size = (int)pow2_sz;
+    q1_pr.edict_mask = pow2_sz - 1u;
+    uint32_t shift = 0;
+    while ((1u << shift) < pow2_sz) shift++;
+    q1_pr.edict_shift = shift;
 
     Z_Free(is_local_slot);
     Z_Free(is_field_global);
@@ -936,9 +945,8 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
 
     uint16_t crc = CRC_Block(raw, len);
 
-    byte *copy = Z_Malloc(len + 1);
+    byte *copy = Z_Mallocz(len + 16);
     memcpy(copy, raw, len);
-    copy[len] = '\0';
 
     q1_dprograms_t *hdr = (q1_dprograms_t *)copy;
     int32_t *hdr_ints = (int32_t *)hdr;
@@ -1110,9 +1118,15 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
         q1_pr.strings[q1_pr.strings_size - 1] = '\0';
     }
 
-    // Align edict size to 8 bytes
+    // Round edict_size up to next power of 2 so PROG_TO_EDICT / NUM_FOR_EDICT use bitmask/shift instead of idiv.
     size_t raw_ed_sz = offsetof(q1_edict_t, v) + (size_t)hdr->entityfields * 4;
-    q1_pr.edict_size = (int)((raw_ed_sz + 7) & ~((size_t)7));
+    uint32_t pow2_sz = Q_npot32((uint32_t)((raw_ed_sz + 7) & ~((size_t)7)));
+    if (pow2_sz < 64u) pow2_sz = 64u;
+    q1_pr.edict_size = (int)pow2_sz;
+    q1_pr.edict_mask = pow2_sz - 1u;
+    uint32_t shift = 0;
+    while ((1u << shift) < pow2_sz) shift++;
+    q1_pr.edict_shift = shift;
 
 #if USE_BIG_ENDIAN
     for (int i = 0; i < hdr->numfunctions; i++) {
@@ -1143,6 +1157,28 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
         H2_PR_BindSymbols();
     }
 
+    // Validate whether all statement non-jump operand indices are within [0, numglobals)
+    // (including 3-slot vector head-room on vector ops) so the VM hot loop can skip 3 bounds checks/insn.
+    bool all_valid = (hdr->numglobals >= 4);
+    if (all_valid) {
+        uint32_t ng = (uint32_t)hdr->numglobals;
+        for (int i = 0; i < hdr->numstatements; i++) {
+            const q1_dstatement32_t *st = &q1_pr.statements[i];
+            uint32_t op = st->op;
+            bool a_is_jump = (op == Q1_OP_GOTO);
+            bool b_is_jump = (op == Q1_OP_IF || op == Q1_OP_IFNOT ||
+                              op == Q1_OP_IF_S || op == Q1_OP_IFNOT_S ||
+                              op == Q1_OP_IF_F || op == Q1_OP_IFNOT_F ||
+                              (op >= Q1_OP_SWITCH_F && op <= Q1_OP_SWITCH_FNC) ||
+                              op == Q1_OP_SWITCH_I || op == Q1_OP_CASE);
+            bool c_is_jump = (op == Q1_OP_CASERANGE);
+            if (!a_is_jump && (uint32_t)st->a >= ng) { all_valid = false; break; }
+            if (!b_is_jump && (uint32_t)st->b >= ng) { all_valid = false; break; }
+            if (!c_is_jump && (uint32_t)st->c >= ng) { all_valid = false; break; }
+        }
+    }
+    q1_pr.operands_validated = all_valid;
+
     // Probe optional mod fields & callbacks
     q1_ddef32_t *f_alpha      = Q1_ED_FindField("alpha");
     q1_ddef32_t *f_scale      = Q1_ED_FindField("scale");
@@ -1152,6 +1188,7 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
     q1_ddef32_t *f_glow_color = Q1_ED_FindField("glow_color");
     q1_ddef32_t *f_gravity    = Q1_ED_FindField("gravity");
     q1_ddef32_t *f_modelflags = Q1_ED_FindField("modelflags");
+    q1_ddef32_t *f_pitch_spd  = Q1_ED_FindField("pitch_speed");
     q1_pr.ofs_alpha      = f_alpha      ? (int)f_alpha->ofs      : -1;
     q1_pr.ofs_scale      = f_scale      ? (int)f_scale->ofs      : -1;
     q1_pr.ofs_items2     = f_items2     ? (int)f_items2->ofs     : -1;
@@ -1160,6 +1197,7 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
     q1_pr.ofs_glow_color = f_glow_color ? (int)f_glow_color->ofs : -1;
     q1_pr.ofs_gravity    = f_gravity    ? (int)f_gravity->ofs    : -1;
     q1_pr.ofs_modelflags = f_modelflags ? (int)f_modelflags->ofs : -1;
+    q1_pr.ofs_pitch_speed = f_pitch_spd ? (int)f_pitch_spd->ofs  : -1;
 
     q1_dfunction_t *fn_pcc = Q1_ED_FindFunction("SV_ParseClientCommand");
     q1_pr.fn_SV_ParseClientCommand = fn_pcc ? (q1_func_t)(fn_pcc - q1_pr.functions) : 0;
@@ -1641,10 +1679,12 @@ static int Q1_PR_EnterFunction(q1_dfunction_t *f)
         Q1_PR_RunError("function locals out of globals range");
     }
 
-    for (int i = 0; i < c; i++) {
-        q1_pr.localstack[q1_pr.localstack_used + i] = ((int32_t *)q1_pr.globals)[f->parm_start + i];
+    if (c > 0) {
+        memcpy(&q1_pr.localstack[q1_pr.localstack_used],
+               &((const int32_t *)q1_pr.globals)[f->parm_start],
+               (size_t)c * sizeof(int32_t));
+        q1_pr.localstack_used += c;
     }
-    q1_pr.localstack_used += c;
 
     int o = f->parm_start;
     for (int i = 0; i < f->numparms && i < Q1_MAX_PARMS; i++) {
@@ -1667,14 +1707,51 @@ static int Q1_PR_LeaveFunction(void)
     if (q1_pr.localstack_used < 0) {
         Q1_PR_RunError("locals stack underflow");
     }
-    for (int i = 0; i < c; i++) {
-        ((int32_t *)q1_pr.globals)[q1_pr.xfunction->parm_start + i] =
-            q1_pr.localstack[q1_pr.localstack_used + i];
+    if (c > 0) {
+        memcpy(&((int32_t *)q1_pr.globals)[q1_pr.xfunction->parm_start],
+               &q1_pr.localstack[q1_pr.localstack_used],
+               (size_t)c * sizeof(int32_t));
     }
 
     q1_pr.depth--;
     q1_pr.xfunction = q1_pr.stack[q1_pr.depth].f;
     return q1_pr.stack[q1_pr.depth].s;
+}
+
+static inline bool H2_BuiltinNeedsGlobalSync(int idx)
+{
+    switch (idx) {
+    case 0:   /* ignore */
+    case 7:   /* random */
+    case 9:   /* normalize */
+    case 12:  /* vlen */
+    case 13:  /* vectoyaw */
+    case 26:  /* ftos */
+    case 27:  /* vtos */
+    case 36:  /* rint */
+    case 37:  /* floor */
+    case 38:  /* ceil */
+    case 39:  /* ignore */
+    case 43:  /* fabs */
+    case 45:  /* cvar */
+    case 50:  /* vhlen */
+    case 51:  /* vectoangles */
+    case 61:  /* cos */
+    case 62:  /* sin */
+    case 71:  /* lightstylevalue */
+    case 84:  /* sqrt */
+    case 91:  /* concatv */
+    case 92:  /* getstring */
+    case 94:  /* v_factor */
+    case 95:  /* v_factorrange */
+    case 107: /* ignore */
+    case 108: /* ignore */
+    case 109: /* strhash */
+    case 111: case 112: case 113: case 114: case 115:
+        return false;
+    default:
+        return true;
+    }
 }
 
 void Q1_PR_ExecuteProgram(q1_func_t fnum)
@@ -1697,10 +1774,14 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
     int runaway = Q1_PR_RUNAWAY_LIMIT;
     int exitdepth = q1_pr.depth;
     int s = Q1_PR_EnterFunction(f);
+    int local_profile = 0;
 
     const int numglobals = q1_pr.progs->numglobals;
     const int numstatements = q1_pr.progs->numstatements;
-    const size_t edicts_bytes = (size_t)q1_sv.max_edicts * (size_t)q1_pr.edict_size;
+    const q1_dstatement32_t *const statements = q1_pr.statements;
+    float *const globals = q1_pr.globals;
+    const bool operands_validated = q1_pr.operands_validated;
+    const size_t edicts_bytes = (size_t)q1_sv.max_edicts << q1_pr.edict_shift;
     q1_eval_t switch_ref;
     int switch_type = Q1_EV_FLOAT;
     memset(&switch_ref, 0, sizeof(switch_ref));
@@ -1709,22 +1790,32 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
 
     while (1) {
         s++;
-        if (s < 0 || s >= numstatements) {
+        if (q_unlikely((uint32_t)s >= (uint32_t)numstatements)) {
+            q1_pr.xstatement = s;
+            q1_pr.xfunction->profile += local_profile;
             Q1_PR_RunError("statement %d out of range", s);
         }
 
-        const q1_dstatement32_t *st = &q1_pr.statements[s];
+        const q1_dstatement32_t *st = &statements[s];
         const uint32_t op = st->op;
-        q1_eval_t *a = ((uint32_t)st->a < (uint32_t)numglobals) ? (q1_eval_t *)&q1_pr.globals[(uint32_t)st->a] : &zero_eval;
-        q1_eval_t *b = ((uint32_t)st->b < (uint32_t)numglobals) ? (q1_eval_t *)&q1_pr.globals[(uint32_t)st->b] : &zero_eval;
-        q1_eval_t *c = ((uint32_t)st->c < (uint32_t)numglobals) ? (q1_eval_t *)&q1_pr.globals[(uint32_t)st->c] : &zero_eval;
+        q1_eval_t *a, *b, *c;
+        if (q_likely(operands_validated)) {
+            a = (q1_eval_t *)&globals[(uint32_t)st->a];
+            b = (q1_eval_t *)&globals[(uint32_t)st->b];
+            c = (q1_eval_t *)&globals[(uint32_t)st->c];
+        } else {
+            a = ((uint32_t)st->a < (uint32_t)numglobals) ? (q1_eval_t *)&globals[(uint32_t)st->a] : &zero_eval;
+            b = ((uint32_t)st->b < (uint32_t)numglobals) ? (q1_eval_t *)&globals[(uint32_t)st->b] : &zero_eval;
+            c = ((uint32_t)st->c < (uint32_t)numglobals) ? (q1_eval_t *)&globals[(uint32_t)st->c] : &zero_eval;
+        }
 
-        if (--runaway <= 0) {
+        if (q_unlikely(--runaway <= 0)) {
+            q1_pr.xstatement = s;
+            q1_pr.xfunction->profile += local_profile;
             Q1_PR_RunError("runaway loop error");
         }
 
-        q1_pr.xfunction->profile++;
-        q1_pr.xstatement = s;
+        local_profile++;
 
         switch (op) {
         case Q1_OP_ADD_F:
@@ -1817,7 +1908,8 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
                          a->vector[2] == b->vector[2]) ? 1.0f : 0.0f;
             break;
         case Q1_OP_EQ_S:
-            c->_float = (!strcmp(Q1_PR_GetString(a->string), Q1_PR_GetString(b->string))) ? 1.0f : 0.0f;
+            c->_float = (a->string == b->string ||
+                         !strcmp(Q1_PR_GetString(a->string), Q1_PR_GetString(b->string))) ? 1.0f : 0.0f;
             break;
         case Q1_OP_EQ_E:
             c->_float = (a->_int == b->_int) ? 1.0f : 0.0f;
@@ -1835,7 +1927,8 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
                          a->vector[2] != b->vector[2]) ? 1.0f : 0.0f;
             break;
         case Q1_OP_NE_S:
-            c->_float = (strcmp(Q1_PR_GetString(a->string), Q1_PR_GetString(b->string)) != 0) ? 1.0f : 0.0f;
+            c->_float = (a->string != b->string &&
+                         strcmp(Q1_PR_GetString(a->string), Q1_PR_GetString(b->string)) != 0) ? 1.0f : 0.0f;
             break;
         case Q1_OP_NE_E:
             c->_float = (a->_int != b->_int) ? 1.0f : 0.0f;
@@ -1982,6 +2075,9 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
             if (!a->function || a->function < 0 || a->function >= q1_pr.progs->numfunctions) {
                 Q1_PR_RunError("NULL or invalid function call (%d)", a->function);
             }
+            q1_pr.xstatement = s;
+            q1_pr.xfunction->profile += local_profile;
+            local_profile = 0;
             q1_dfunction_t *newf = &q1_pr.functions[a->function];
             if (newf->first_statement < 0) {
                 int builtin_idx = -newf->first_statement;
@@ -1989,9 +2085,13 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
                     if (builtin_idx >= h2_pr_numbuiltins || !h2_pr_builtins[builtin_idx]) {
                         Q1_PR_RunError("Bad Hexen II builtin call number %d", builtin_idx);
                     }
-                    Q1_PR_SyncH2GlobalsOut();
-                    h2_pr_builtins[builtin_idx]();
-                    Q1_PR_SyncH2GlobalsIn();
+                    if (H2_BuiltinNeedsGlobalSync(builtin_idx)) {
+                        Q1_PR_SyncH2GlobalsOut();
+                        h2_pr_builtins[builtin_idx]();
+                        Q1_PR_SyncH2GlobalsIn();
+                    } else {
+                        h2_pr_builtins[builtin_idx]();
+                    }
                 } else {
                     if (builtin_idx >= q1_pr_numbuiltins || !q1_pr_builtins[builtin_idx]) {
                         Q1_PR_RunError("Bad builtin call number %d", builtin_idx);
@@ -2006,7 +2106,7 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
 
         case Q1_OP_DONE:
         case Q1_OP_RETURN: {
-            int32_t *g = (int32_t *)q1_pr.globals;
+            int32_t *g = (int32_t *)globals;
             uint32_t ra = (uint32_t)st->a;
             if (ra + 2 < (uint32_t)numglobals) {
                 g[Q1_OFS_RETURN + 0] = g[ra + 0];
@@ -2017,6 +2117,9 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
                 g[Q1_OFS_RETURN + 1] = 0;
                 g[Q1_OFS_RETURN + 2] = 0;
             }
+            q1_pr.xstatement = s;
+            q1_pr.xfunction->profile += local_profile;
+            local_profile = 0;
             s = Q1_PR_LeaveFunction();
             if (q1_pr.depth == exitdepth) {
                 if (q1_pr.is_hexen2) {

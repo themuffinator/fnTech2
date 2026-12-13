@@ -40,6 +40,7 @@ void Hunk_Begin(memhunk_t *hunk, size_t maxsize)
     // On 32-bit VA pressure, gracefully step down the reservation size by
     // halves before failing fatally so large maps/packs degrade instead of crashing.
     hunk->cursize = 0;
+    hunk->mapped = 0;
     size_t attempt = Q_ALIGN(maxsize, (size_t)pagesize);
     const size_t min_floor = min(attempt, (size_t)Q_ALIGN(256u * 1024u, (size_t)pagesize));
     hunk->base = NULL;
@@ -73,8 +74,6 @@ void Hunk_Begin(memhunk_t *hunk, size_t maxsize)
 
 void *Hunk_TryAlloc(memhunk_t *hunk, size_t size, size_t align)
 {
-    void *buf;
-
     Q_assert(size <= SIZE_MAX - (align - 1));
     Q_assert(hunk->cursize <= hunk->maxsize);
 
@@ -83,17 +82,25 @@ void *Hunk_TryAlloc(memhunk_t *hunk, size_t size, size_t align)
     if (size > hunk->maxsize - hunk->cursize)
         return NULL;
 
-    hunk->cursize += size;
+    size_t new_cur = hunk->cursize + size;
 
-    // commit pages as needed; roll back cleanly on OOM instead of crashing
-    buf = VirtualAlloc(hunk->base, hunk->cursize, MEM_COMMIT, PAGE_READWRITE);
-    if (!buf) {
-        hunk->cursize -= size;
-        Com_MemBudget_NoteOOMFallback("win32-hunk-commit");
-        return NULL;
+    // Commit pages only when crossing the committed high-water mark so
+    // repeated allocations within already-committed pages skip kernel syscalls.
+    if (new_cur > hunk->mapped) {
+        size_t commit_to = Q_ALIGN(new_cur, (size_t)pagesize);
+        if (commit_to > hunk->maxsize)
+            commit_to = hunk->maxsize;
+        if (!VirtualAlloc((byte *)hunk->base + hunk->mapped,
+                          commit_to - hunk->mapped, MEM_COMMIT, PAGE_READWRITE)) {
+            Com_MemBudget_NoteOOMFallback("win32-hunk-commit");
+            return NULL;
+        }
+        hunk->mapped = commit_to;
     }
 
-    return (byte *)hunk->base + hunk->cursize - size;
+    void *buf = (byte *)hunk->base + hunk->cursize;
+    hunk->cursize = new_cur;
+    return buf;
 }
 
 void *Hunk_Alloc(memhunk_t *hunk, size_t size, size_t align)
@@ -109,10 +116,11 @@ void Hunk_FreeToWatermark(memhunk_t *hunk, size_t size)
     Q_assert(size <= hunk->cursize);
 
     size_t newsize = Q_ALIGN(size, (size_t)pagesize);
-    if (newsize < hunk->cursize) {
+    if (newsize < hunk->mapped) {
         Q_assert(hunk->base);
         Q_assert(newsize <= hunk->maxsize);
-        VirtualFree((byte *)hunk->base + newsize, hunk->maxsize - newsize, MEM_DECOMMIT);
+        VirtualFree((byte *)hunk->base + newsize, hunk->mapped - newsize, MEM_DECOMMIT);
+        hunk->mapped = newsize;
     }
 
     hunk->cursize = size;

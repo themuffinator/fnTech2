@@ -375,6 +375,11 @@ static void GL_MarkLights(void)
         glr.dlightframe = 1;
     glr.world_dlightframe = glr.dlightframe;
 
+    if (glr.clustered_lights_active && ppl) {
+        GL_ProfileCpuEnd(&cpu);
+        return;
+    }
+
     for (i = 0, light = glr.fd.dlights; i < nl; i++, light++) {
         vec3_t cull_center;
         float cull_radius = GL_DlightCullRadius(light, cull_center);
@@ -403,6 +408,9 @@ static void GL_TransformLights(const mmodel_t *model)
 
     if (!++glr.dlightframe)
         glr.dlightframe = 1;
+
+    if (glr.clustered_lights_active && ppl)
+        return;
 
     if (!glr.entrotated) {
         VectorAdd(model->mins, glr.ent->origin, bmins);

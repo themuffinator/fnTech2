@@ -80,6 +80,21 @@ static void CL_ClipMoveToEntities(trace_t *tr, const vec3_t start, const vec3_t 
     const mnode_t   *headnode;
     const centity_t *ent;
     const mmodel_t  *cmodel;
+    vec3_t      boxmins, boxmaxs;
+
+    if (tr->allsolid)
+        return;
+
+    const vec_t *cur_end = (tr->fraction < 1.0f) ? tr->endpos : end;
+    for (int a = 0; a < 3; a++) {
+        if (cur_end[a] > start[a]) {
+            boxmins[a] = start[a] + mins[a] - 1.0f;
+            boxmaxs[a] = cur_end[a] + maxs[a] + 1.0f;
+        } else {
+            boxmins[a] = cur_end[a] + mins[a] - 1.0f;
+            boxmaxs[a] = start[a] + maxs[a] + 1.0f;
+        }
+    }
 
     for (i = 0; i < cl.numSolidEntities; i++) {
         ent = cl.solidEntities[i];
@@ -92,20 +107,47 @@ static void CL_ClipMoveToEntities(trace_t *tr, const vec3_t start, const vec3_t 
             cmodel = cl.model_clip[ent->current.modelindex];
             if (!cmodel)
                 continue;
+            if (VectorEmpty(ent->current.angles)) {
+                if (ent->current.origin[0] + cmodel->mins[0] > boxmaxs[0] ||
+                    ent->current.origin[1] + cmodel->mins[1] > boxmaxs[1] ||
+                    ent->current.origin[2] + cmodel->mins[2] > boxmaxs[2] ||
+                    ent->current.origin[0] + cmodel->maxs[0] < boxmins[0] ||
+                    ent->current.origin[1] + cmodel->maxs[1] < boxmins[1] ||
+                    ent->current.origin[2] + cmodel->maxs[2] < boxmins[2])
+                    continue;
+            }
             headnode = cmodel->headnode;
         } else {
+            if (ent->current.origin[0] + ent->mins[0] > boxmaxs[0] ||
+                ent->current.origin[1] + ent->mins[1] > boxmaxs[1] ||
+                ent->current.origin[2] + ent->mins[2] > boxmaxs[2] ||
+                ent->current.origin[0] + ent->maxs[0] < boxmins[0] ||
+                ent->current.origin[1] + ent->maxs[1] < boxmins[1] ||
+                ent->current.origin[2] + ent->maxs[2] < boxmins[2])
+                continue;
             headnode = CM_HeadnodeForBox(ent->mins, ent->maxs);
         }
 
-        if (tr->allsolid)
-            return;
-
+        float prev_frac = tr->fraction;
         CM_TransformedBoxTrace(&trace, start, end,
                                mins, maxs, headnode, contentmask,
                                ent->current.origin, ent->current.angles,
                                cl.csr.extended);
 
         CM_ClipEntity(tr, &trace, (struct edict_s *)ent);
+        if (tr->allsolid)
+            return;
+        if (tr->fraction < prev_frac) {
+            for (int a = 0; a < 3; a++) {
+                if (tr->endpos[a] > start[a]) {
+                    boxmins[a] = start[a] + mins[a] - 1.0f;
+                    boxmaxs[a] = tr->endpos[a] + maxs[a] + 1.0f;
+                } else {
+                    boxmins[a] = tr->endpos[a] + mins[a] - 1.0f;
+                    boxmaxs[a] = start[a] + maxs[a] + 1.0f;
+                }
+            }
+        }
     }
 }
 
@@ -178,8 +220,8 @@ static contents_t CL_PointContents(const vec3_t point)
 
 	        // rotate start and end into the models frame of reference
 	        if (!VectorEmpty(ent->current.angles)) {
-	            vec3_t angles, axis[3];
-	            AnglesToAxis(angles, axis);
+	            vec3_t axis[3];
+	            AnglesToAxis(ent->current.angles, axis);
 	            RotatePoint(pos_l, axis);
 	        }
         
@@ -274,23 +316,57 @@ void CL_PredictMovement(void)
         return;
     }
 
-    // copy current state to pmove
-    memset(&pm, 0, sizeof(pm));
-    pm.trace = CL_PMTrace;
-    pm.clip = CL_Clip;
-    pm.pointcontents = CL_PointContents;
-    pm.s = cl.frame.ps.pmove;
-    VectorCopy(cl.frame.ps.viewoffset, pm.viewoffset);
-    pm.snapinitial = qtrue;
+    // Cache post-`current` predicted pmove_t across high-FPS render frames that share
+    // the exact same server snapshot, ack, and committed cmdNumber so we only simulate
+    // the single pending cl.cmd rather than re-running the entire unacked command history.
+    static struct {
+        bool        valid;
+        int64_t     server_frame;
+        unsigned    ack_start;
+        unsigned    cmd_current;
+        int         servercount;
+        const void *cgame_ptr;
+        pmove_t     pm;
+    } cl_pm_cache;
 
-    // run framesgit 
-    while (++ack <= current) {
-        pm.cmd = cl.cmds[ack & CMD_MASK];
-        cgame->Pmove(&pm);
-        pm.snapinitial = qfalse;
+    unsigned ack_start = ack;
+    if (cl_pm_cache.valid &&
+        cl_pm_cache.server_frame == cl.frame.number &&
+        cl_pm_cache.ack_start == ack_start &&
+        cl_pm_cache.cmd_current == current &&
+        cl_pm_cache.servercount == cl.servercount &&
+        cl_pm_cache.cgame_ptr == cgame) {
+        pm = cl_pm_cache.pm;
+        pm.trace = CL_PMTrace;
+        pm.clip = CL_Clip;
+        pm.pointcontents = CL_PointContents;
+    } else {
+        // copy current state to pmove
+        memset(&pm, 0, sizeof(pm));
+        pm.trace = CL_PMTrace;
+        pm.clip = CL_Clip;
+        pm.pointcontents = CL_PointContents;
+        pm.s = cl.frame.ps.pmove;
+        VectorCopy(cl.frame.ps.viewoffset, pm.viewoffset);
+        pm.snapinitial = qtrue;
 
-        // save for debug checking
-        VectorCopy(pm.s.origin, cl.predicted_origins[ack & CMD_MASK]);
+        // run frames
+        while (++ack <= current) {
+            pm.cmd = cl.cmds[ack & CMD_MASK];
+            cgame->Pmove(&pm);
+            pm.snapinitial = qfalse;
+
+            // save for debug checking
+            VectorCopy(pm.s.origin, cl.predicted_origins[ack & CMD_MASK]);
+        }
+
+        cl_pm_cache.valid = true;
+        cl_pm_cache.server_frame = cl.frame.number;
+        cl_pm_cache.ack_start = ack_start;
+        cl_pm_cache.cmd_current = current;
+        cl_pm_cache.servercount = cl.servercount;
+        cl_pm_cache.cgame_ptr = cgame;
+        cl_pm_cache.pm = pm;
     }
 
     // run pending cmd

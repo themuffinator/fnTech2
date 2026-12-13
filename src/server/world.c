@@ -509,6 +509,96 @@ contents_t SV_PointContents(const vec3_t p)
     return contents;
 }
 
+typedef struct {
+    trace_t         *tr;
+    const vec_t     *start;
+    const vec_t     *end;
+    const vec_t     *mins;
+    const vec_t     *maxs;
+    vec3_t          boxmins;
+    vec3_t          boxmaxs;
+    edict_t         *passedict;
+    int             contentmask;
+} sv_clip_move_t;
+
+static inline void SV_UpdateClipBounds(sv_clip_move_t *clip, const vec3_t end)
+{
+    for (int i = 0; i < 3; i++) {
+        if (end[i] > clip->start[i]) {
+            clip->boxmins[i] = clip->start[i] + clip->mins[i] - 1;
+            clip->boxmaxs[i] = end[i] + clip->maxs[i] + 1;
+        } else {
+            clip->boxmins[i] = end[i] + clip->mins[i] - 1;
+            clip->boxmaxs[i] = clip->start[i] + clip->maxs[i] + 1;
+        }
+    }
+}
+
+static void SV_ClipToAreaNode_r(areanode_t *node, sv_clip_move_t *clip)
+{
+    server_entity_t *sent, *next;
+    trace_t trace;
+
+    if (clip->tr->allsolid)
+        return;
+
+    LIST_FOR_EACH_SAFE(server_entity_t, sent, next, &node->solid_edicts, area) {
+        edict_t *touch = EDICT_NUM(sent - sv.entities);
+        if (touch->solid == SOLID_NOT)
+            continue;
+        if (touch->absmin[0] > clip->boxmaxs[0] ||
+            touch->absmin[1] > clip->boxmaxs[1] ||
+            touch->absmin[2] > clip->boxmaxs[2] ||
+            touch->absmax[0] < clip->boxmins[0] ||
+            touch->absmax[1] < clip->boxmins[1] ||
+            touch->absmax[2] < clip->boxmins[2])
+            continue;
+
+        if (clip->passedict) {
+            if (touch == clip->passedict)
+                continue;
+            if (touch->owner == clip->passedict)
+                continue;    // don't clip against own missiles
+            if (clip->passedict->owner == touch)
+                continue;    // don't clip against owner
+        }
+
+        if (!(clip->contentmask & CONTENTS_DEADMONSTER)
+            && (touch->svflags & SVF_DEADMONSTER))
+            continue;
+
+        if (svs.csr.extended) {
+            if (!(clip->contentmask & CONTENTS_PROJECTILE)
+                && (touch->svflags & SVF_PROJECTILE))
+                continue;
+            if (!(clip->contentmask & CONTENTS_PLAYER)
+                && (touch->svflags & SVF_PLAYER))
+                continue;
+        }
+
+        float prev_frac = clip->tr->fraction;
+        CM_TransformedBoxTrace(&trace, clip->start, clip->end, clip->mins, clip->maxs,
+                               SV_HullForEntity(touch, false), clip->contentmask,
+                               touch->s.origin, touch->s.angles,
+                               svs.csr.extended);
+
+        CM_ClipEntity(clip->tr, &trace, touch);
+        if (clip->tr->allsolid)
+            return;
+        if (clip->tr->fraction < prev_frac) {
+            SV_UpdateClipBounds(clip, clip->tr->endpos);
+        }
+    }
+
+    if (node->axis == -1)
+        return;
+
+    if (clip->boxmaxs[node->axis] > node->dist)
+        SV_ClipToAreaNode_r(node->children[0], clip);
+    if (!clip->tr->allsolid && clip->boxmins[node->axis] < node->dist)
+        SV_ClipToAreaNode_r(node->children[1], clip);
+}
+
 /*
 ====================
 SV_ClipMoveToEntities
@@ -519,62 +609,23 @@ static void SV_ClipMoveToEntities(trace_t *tr,
                                   const vec3_t mins, const vec3_t maxs,
                                   edict_t *passedict, int contentmask)
 {
-    vec3_t      boxmins, boxmaxs;
-    int         i, num;
-    edict_t     *touchlist[MAX_EDICTS], *touch;
-    trace_t     trace;
+    sv_clip_move_t clip;
 
-    // create the bounding box of the entire move
-    for (i = 0; i < 3; i++) {
-        if (end[i] > start[i]) {
-            boxmins[i] = start[i] + mins[i] - 1;
-            boxmaxs[i] = end[i] + maxs[i] + 1;
-        } else {
-            boxmins[i] = end[i] + mins[i] - 1;
-            boxmaxs[i] = start[i] + maxs[i] + 1;
-        }
-    }
+    if (tr->allsolid)
+        return;
 
-    num = SV_AreaEdicts(boxmins, boxmaxs, touchlist, q_countof(touchlist), AREA_SOLID, NULL, NULL);
+    clip.tr = tr;
+    clip.start = start;
+    clip.end = end;
+    clip.mins = mins;
+    clip.maxs = maxs;
+    clip.passedict = passedict;
+    clip.contentmask = contentmask;
 
-    // be careful, it is possible to have an entity in this
-    // list removed before we get to it (killtriggered)
-    for (i = 0; i < num; i++) {
-        touch = touchlist[i];
-        if (touch->solid == SOLID_NOT)
-            continue;
-        if (tr->allsolid)
-            return;
-        if (passedict) {
-            if (touch == passedict)
-                continue;
-            if (touch->owner == passedict)
-                continue;    // don't clip against own missiles
-            if (passedict->owner == touch)
-                continue;    // don't clip against owner
-        }
+    // Tighten initial swept AABB to the world trace's endpos (already clipped to world).
+    SV_UpdateClipBounds(&clip, tr->fraction < 1.0f ? tr->endpos : end);
 
-        if (!(contentmask & CONTENTS_DEADMONSTER)
-            && (touch->svflags & SVF_DEADMONSTER))
-            continue;
-
-        if (svs.csr.extended) {
-            if (!(contentmask & CONTENTS_PROJECTILE)
-                && (touch->svflags & SVF_PROJECTILE))
-                continue;
-            if (!(contentmask & CONTENTS_PLAYER)
-                && (touch->svflags & SVF_PLAYER))
-                continue;
-        }
-
-        // might intersect, so do an exact clip
-        CM_TransformedBoxTrace(&trace, start, end, mins, maxs,
-                               SV_HullForEntity(touch, false), contentmask,
-                               touch->s.origin, touch->s.angles,
-                               svs.csr.extended);
-
-        CM_ClipEntity(tr, &trace, touch);
-    }
+    SV_ClipToAreaNode_r(sv_areanodes, &clip);
 }
 
 /*

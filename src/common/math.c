@@ -643,16 +643,17 @@ void Quat_Conjugate(const quat_t in, quat_t out)
 
 void Quat_RotatePoint(const quat_t q, const vec3_t in, vec3_t out)
 {
-    quat_t tmp, inv, output;
+    // Unit quaternion rotation: v' = v + w * t + cross(q.xyz, t), where t = 2 * cross(q.xyz, v).
+    // Algebraically identical to q * (0, v) * conj(q) with ~half the FLOPs and safe when in == out.
+    const float qx = q[X], qy = q[Y], qz = q[Z], qw = q[W];
+    const float ix = in[X], iy = in[Y], iz = in[Z];
+    const float tx = 2.0f * (qy * iz - qz * iy);
+    const float ty = 2.0f * (qz * ix - qx * iz);
+    const float tz = 2.0f * (qx * iy - qy * ix);
 
-    // Assume q is unit quaternion
-    Quat_Conjugate(q, inv);
-    Quat_MultiplyVector(q, in, tmp);
-    Quat_MultiplyQuat(tmp, inv, output);
-
-    out[X] = output[X];
-    out[Y] = output[Y];
-    out[Z] = output[Z];
+    out[X] = ix + qw * tx + (qy * tz - qz * ty);
+    out[Y] = iy + qw * ty + (qz * tx - qx * tz);
+    out[Z] = iz + qw * tz + (qx * ty - qy * tx);
 }
 
 void Quat_ToAxis(const quat_t q, vec3_t axis[3])

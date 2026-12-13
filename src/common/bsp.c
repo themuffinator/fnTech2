@@ -44,6 +44,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "format/sof.h"
 #include "q1/q1_bsp.h"
 #include "system/hunk.h"
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 extern mtexinfo_t nulltexinfo;
 
@@ -812,29 +815,54 @@ void BSP_Free(bsp_t *bsp)
 int BSP_LoadMaterials(bsp_t *bsp)
 {
     char path[MAX_QPATH];
-    mtexinfo_t *out, *tex;
-    int i, j, step_id = FOOTSTEP_RESERVED_COUNT;
+    mtexinfo_t *out;
+    int i, step_id = FOOTSTEP_RESERVED_COUNT;
     qhandle_t f;
 
+    if (bsp->numtexinfo <= 0)
+        return step_id;
+
+    // Open-addressed hash tables replace the two O(N^2) backward texinfo scans
+    // (texinfo->name deduplication and material->step_id deduplication).
+    uint32_t cap = 64u;
+    while (cap < (uint32_t)bsp->numtexinfo * 2u)
+        cap <<= 1;
+    uint32_t mask = cap - 1u;
+    int *name_ht = Z_Malloc(cap * sizeof(*name_ht));
+    int *mat_ht  = Z_Malloc(cap * sizeof(*mat_ht));
+    for (uint32_t k = 0; k < cap; k++) {
+        name_ht[k] = -1;
+        mat_ht[k] = -1;
+    }
+
     for (i = 0, out = bsp->texinfo; i < bsp->numtexinfo; i++, out++) {
-        // see if already loaded material for this texinfo
-        for (j = i - 1; j >= 0; j--) {
-            tex = &bsp->texinfo[j];
-            if (!Q_stricmp(tex->name, out->name)) {
-                strcpy(out->c.material, tex->c.material);
-                out->step_id = tex->step_id;
+        // See if we already loaded a material for this texinfo name
+        uint32_t nh = Com_HashStringLen(out->name, SIZE_MAX, 0);
+        uint32_t slot = nh & mask;
+        int prev_idx = -1;
+        while (name_ht[slot] != -1) {
+            int idx = name_ht[slot];
+            if (!Q_stricmp(bsp->texinfo[idx].name, out->name)) {
+                prev_idx = idx;
                 break;
             }
+            slot = (slot + 1u) & mask;
         }
-        if (j != -1)
+        if (prev_idx != -1) {
+            strcpy(out->c.material, bsp->texinfo[prev_idx].c.material);
+            out->step_id = bsp->texinfo[prev_idx].step_id;
             continue;
+        }
+        name_ht[slot] = i;
 
-        // load material file
+        // load material file (only open when metadata check confirms existence)
         Q_concat(path, sizeof(path), "textures/", out->name, ".mat");
-        FS_OpenFile(path, &f, FS_MODE_READ | FS_FLAG_LOADFILE);
-        if (f) {
-            FS_Read(out->c.material, sizeof(out->c.material) - 1, f);
-            FS_CloseFile(f);
+        if (FS_FileExists(path)) {
+            FS_OpenFile(path, &f, FS_MODE_READ | FS_FLAG_LOADFILE);
+            if (f) {
+                FS_Read(out->c.material, sizeof(out->c.material) - 1, f);
+                FS_CloseFile(f);
+            }
         }
 
         if (out->c.material[0] && !COM_IsPath(out->c.material)) {
@@ -852,19 +880,28 @@ int BSP_LoadMaterials(bsp_t *bsp)
             continue;
         }
 
-        // see if already allocated step_id for this material
-        for (j = i - 1; j >= 0; j--) {
-            tex = &bsp->texinfo[j];
-            if (!Q_stricmp(tex->c.material, out->c.material)) {
-                out->step_id = tex->step_id;
+        // See if we already allocated a step_id for this material
+        uint32_t mh = Com_HashStringLen(out->c.material, SIZE_MAX, 0);
+        uint32_t mslot = mh & mask;
+        int mat_idx = -1;
+        while (mat_ht[mslot] != -1) {
+            int idx = mat_ht[mslot];
+            if (!Q_stricmp(bsp->texinfo[idx].c.material, out->c.material)) {
+                mat_idx = idx;
                 break;
             }
+            mslot = (mslot + 1u) & mask;
         }
-
-        // allocate new step_id
-        if (j == -1)
+        if (mat_idx != -1) {
+            out->step_id = bsp->texinfo[mat_idx].step_id;
+        } else {
             out->step_id = step_id++;
+            mat_ht[mslot] = i;
+        }
     }
+
+    Z_Free(name_ht);
+    Z_Free(mat_ht);
 
     Com_DPrintf("%s: %d materials loaded\n", __func__, step_id);
     return step_id;
@@ -1333,6 +1370,24 @@ typedef struct {
     uint32_t     numclusters;
 } bsp_pvs2_job_t;
 
+static inline unsigned bsp_ctz32(uint32_t v)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return (unsigned)__builtin_ctz(v);
+#elif defined(_MSC_VER)
+    unsigned long idx = 0;
+    _BitScanForward(&idx, v);
+    return (unsigned)idx;
+#else
+    unsigned idx = 0;
+    while ((v & 1u) == 0u) {
+        v >>= 1;
+        idx++;
+    }
+    return idx;
+#endif
+}
+
 static void bsp_build_pvs2_range(void *user, uint32_t begin, uint32_t end, job_exec_ctx_t *ctx)
 {
     bsp_pvs2_job_t *job = (bsp_pvs2_job_t *)user;
@@ -1346,14 +1401,11 @@ static void bsp_build_pvs2_range(void *user, uint32_t begin, uint32_t end, job_e
         memcpy(dst, src, rowsize);
 
         for (size_t byte_idx = 0; byte_idx < rowsize; byte_idx++) {
-            byte bits = src[byte_idx];
-            if (!bits)
-                continue;
-
-            for (int bit = 0; bit < 8; bit++) {
-                if (!(bits & (1u << bit)))
-                    continue;
-                uint32_t other = (uint32_t)(byte_idx * 8 + (size_t)bit);
+            uint32_t bits = src[byte_idx];
+            while (bits) {
+                unsigned bit = bsp_ctz32(bits);
+                bits &= bits - 1u;
+                uint32_t other = (uint32_t)(byte_idx * 8u + bit);
                 if (other >= numclusters || other == cluster)
                     continue;
                 const byte *other_row = job->pvs_matrix + rowsize * other;
@@ -1688,32 +1740,36 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
         bsp->vis->numclusters <= MAX_MAP_CLUSTERS) {
         size_t rowsize = (size_t)bsp->visrowsize;
         size_t numclusters = (size_t)bsp->vis->numclusters;
-        if (rowsize <= SIZE_MAX / numclusters) {
+        // Mirror Q1 BSP bounded-memory discipline: cap eager dense PVS at 16 MiB
+        // and PVS2 at 4096 clusters so giant QBSP maps never blow 32-bit VA space.
+        const size_t max_dense_bytes = 16u * 1024u * 1024u;
+        if (rowsize <= SIZE_MAX / numclusters && rowsize * numclusters <= max_dense_bytes) {
             size_t matrix_size = rowsize * numclusters;
-            byte *pvs_matrix = Z_Mallocz(matrix_size);
-            byte *pvs2_matrix = Z_Mallocz(matrix_size);
+            byte *pvs_matrix = Z_Malloc(matrix_size);
             visrow_t row;
 
             for (uint32_t cluster = 0; cluster < bsp->vis->numclusters; cluster++) {
                 BSP_ClusterVis(bsp, &row, (int)cluster, DVIS_PVS);
                 memcpy(pvs_matrix + rowsize * cluster, row.b, rowsize);
             }
-
-            // Build 2-hop PVS (PVS2): union of PVS(k) for every cluster k in PVS(c).
-            // Parallelized across PERF-12 workers for large maps; byte-identical to serial.
-            bsp_pvs2_job_t pvs2_job = {
-                .bsp = bsp,
-                .pvs_matrix = pvs_matrix,
-                .pvs2_matrix = pvs2_matrix,
-                .rowsize = rowsize,
-                .numclusters = bsp->vis->numclusters,
-            };
-            Jobs_ParallelFor("bsp_pvs2", bsp->vis->numclusters, 32u,
-                             JOB_PRIORITY_HIGH, bsp_build_pvs2_range,
-                             &pvs2_job, NULL);
-
             bsp->pvs_matrix = pvs_matrix;
-            bsp->pvs2_matrix = pvs2_matrix;
+
+            if (numclusters <= 4096u) {
+                byte *pvs2_matrix = Z_Malloc(matrix_size);
+                // Build 2-hop PVS (PVS2): union of PVS(k) for every cluster k in PVS(c).
+                // Parallelized across PERF-12 workers for large maps; byte-identical to serial.
+                bsp_pvs2_job_t pvs2_job = {
+                    .bsp = bsp,
+                    .pvs_matrix = pvs_matrix,
+                    .pvs2_matrix = pvs2_matrix,
+                    .rowsize = rowsize,
+                    .numclusters = bsp->vis->numclusters,
+                };
+                Jobs_ParallelFor("bsp_pvs2", bsp->vis->numclusters, 32u,
+                                 JOB_PRIORITY_HIGH, bsp_build_pvs2_range,
+                                 &pvs2_job, NULL);
+                bsp->pvs2_matrix = pvs2_matrix;
+            }
         }
     }
 
@@ -1949,8 +2005,9 @@ void BSP_ClusterVis(const bsp_t *bsp, visrow_t *mask, int cluster, int vis)
 overrun:
             c = out_end - out;
         }
-        while (c--) {
-            *out++ = 0;
+        if (c > 0) {
+            memset(out, 0, (size_t)c);
+            out += c;
         }
     } while (out < out_end);
 
@@ -1992,6 +2049,81 @@ overrun:
             Q_SetBit(mask, 217);
         }
     }
+}
+
+static bool bsp_vis_patch_matches(const bsp_t *bsp, int cluster, int target)
+{
+    if (!map_visibility_patch || !map_visibility_patch->integer)
+        return false;
+
+    if (bsp->checksum == 0x1e5b50c5) {
+        if (cluster == 345 || cluster == 384)
+            return target == 466 || target == 484 || target == 692;
+    } else if (bsp->checksum == 0x04cfa792) {
+        if (cluster == 395)
+            return target == 176 || target == 183;
+    } else if (bsp->checksum == 0x2c3ab9b0) {
+        if (cluster == 629 || cluster == 631 ||
+            cluster == 633 || cluster == 639) {
+            return target == 908 || target == 909 || target == 910 ||
+                   target == 915 || target == 923 || target == 924 ||
+                   target == 927 || target == 930 || target == 938 ||
+                   target == 939 || target == 947;
+        }
+    } else if (bsp->checksum == 0x1ebe8001) {
+        return target == 213 || target == 214 || target == 217;
+    }
+    return false;
+}
+
+bool BSP_ClusterInVis(const bsp_t *bsp, int c1, int c2, int vis)
+{
+    Q_assert(vis == DVIS_PVS || vis == DVIS_PHS || vis == DVIS_PVS2);
+
+    if (!bsp || !bsp->vis)
+        return true;
+    if (c1 < 0 || c2 < 0 ||
+        c1 >= (int)bsp->vis->numclusters || c2 >= (int)bsp->vis->numclusters)
+        return false;
+
+    if (vis == DVIS_PVS2) {
+        const byte *row = BSP_GetPvs2((bsp_t *)bsp, c1);
+        if (row)
+            return (row[c2 >> 3] & (1 << (c2 & 7))) != 0;
+        vis = DVIS_PVS;
+    }
+
+    if (vis == DVIS_PVS) {
+        const byte *row = BSP_GetPvs((bsp_t *)bsp, c1);
+        if (row)
+            return (row[c2 >> 3] & (1 << (c2 & 7))) != 0;
+    }
+
+    if (bsp_vis_patch_matches(bsp, c1, c2))
+        return true;
+
+    // Early-exit RLE decode: stop as soon as we reach the byte holding bit c2.
+    const byte *in_end = (const byte *)bsp->vis + bsp->numvisibility;
+    const byte *in = (const byte *)bsp->vis + bsp->vis->bitofs[c1][vis];
+    int target_byte = c2 >> 3;
+    int out_byte = 0;
+
+    while (in < in_end) {
+        byte v = *in++;
+        if (v) {
+            if (out_byte == target_byte)
+                return (v & (1 << (c2 & 7))) != 0;
+            out_byte++;
+        } else {
+            if (in >= in_end)
+                return false;
+            int run = *in++;
+            out_byte += run;
+            if (out_byte > target_byte)
+                return false;
+        }
+    }
+    return false;
 }
 
 const mleaf_t *BSP_PointLeaf(const mnode_t *node, const vec3_t p)

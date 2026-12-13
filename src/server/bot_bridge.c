@@ -480,6 +480,45 @@ static const char *classic_classname_from_model(const char *model, uint32_t *out
     return NULL;
 }
 
+typedef struct {
+    char        model[MAX_QPATH];
+    const char  *classname;
+    uint32_t    extra_cat;
+    int32_t     item_id;
+    bool        valid;
+} classic_model_cache_entry_t;
+
+static classic_model_cache_entry_t s_classic_model_cache[MAX_MODELS];
+
+static const char *classic_classname_from_model_cached(int modelindex, const char *model,
+                                                       uint32_t *out_extra_cat, int32_t *out_item_id)
+{
+    if (!model || !*model)
+        return NULL;
+    if (modelindex >= 0 && modelindex < MAX_MODELS) {
+        classic_model_cache_entry_t *c = &s_classic_model_cache[modelindex];
+        if (c->valid && strcmp(c->model, model) == 0) {
+            *out_extra_cat |= c->extra_cat;
+            if (c->item_id > 0)
+                *out_item_id = c->item_id;
+            return c->classname;
+        }
+        uint32_t extra = 0;
+        int32_t iid = 0;
+        const char *cls = classic_classname_from_model(model, &extra, &iid);
+        Q_strlcpy(c->model, model, sizeof(c->model));
+        c->classname = cls;
+        c->extra_cat = extra;
+        c->item_id = iid;
+        c->valid = true;
+        *out_extra_cat |= extra;
+        if (iid > 0)
+            *out_item_id = iid;
+        return cls;
+    }
+    return classic_classname_from_model(model, out_extra_cat, out_item_id);
+}
+
 static uint32_t classify_entity(const edict_t *ent, bool is_rerelease, int32_t entnum,
                                 const char **out_classic_cls, int32_t *out_classic_item)
 {
@@ -557,7 +596,7 @@ static uint32_t classify_entity(const edict_t *ent, bool is_rerelease, int32_t e
             const char *mname = sv.configstrings[svs.csr.models + ent->s.modelindex];
             uint32_t extra = 0;
             int32_t iid = 0;
-            const char *inferred = classic_classname_from_model(mname, &extra, &iid);
+            const char *inferred = classic_classname_from_model_cached(ent->s.modelindex, mname, &extra, &iid);
             cat |= extra;
             if (out_classic_cls && inferred)
                 *out_classic_cls = inferred;
@@ -746,24 +785,38 @@ static void bridge_get_gamemode(void *ud, bot_gamemode_info_t *out)
     if (!out)
         return;
 
+    static cvar_t *cv_deathmatch, *cv_coop, *cv_ctf, *cv_teamplay;
+    static cvar_t *cv_freezetag, *cv_horde, *cv_dmflags, *cv_gravity;
+    static cvar_t *cv_fraglimit, *cv_timelimit;
+    if (!cv_deathmatch) cv_deathmatch = Cvar_FindVar("deathmatch");
+    if (!cv_coop)       cv_coop       = Cvar_FindVar("coop");
+    if (!cv_ctf)        cv_ctf        = Cvar_FindVar("ctf");
+    if (!cv_teamplay)   cv_teamplay   = Cvar_FindVar("teamplay");
+    if (!cv_freezetag)  cv_freezetag  = Cvar_FindVar("freezetag");
+    if (!cv_horde)      cv_horde      = Cvar_FindVar("horde");
+    if (!cv_dmflags)    cv_dmflags    = Cvar_FindVar("dmflags");
+    if (!cv_gravity)    cv_gravity    = Cvar_FindVar("sv_gravity");
+    if (!cv_fraglimit)  cv_fraglimit  = Cvar_FindVar("fraglimit");
+    if (!cv_timelimit)  cv_timelimit  = Cvar_FindVar("timelimit");
+
     memset(out, 0, sizeof(*out));
     out->is_rerelease = (svs.game_api == Q2PROTO_GAME_RERELEASE);
-    out->deathmatch = Cvar_VariableInteger("deathmatch") != 0;
-    out->coop = Cvar_VariableInteger("coop") != 0;
-    out->ctf = Cvar_VariableInteger("ctf") != 0;
-    out->teamplay = out->ctf || (Cvar_VariableInteger("teamplay") != 0);
-    out->freeze_tag = Cvar_VariableInteger("freezetag") != 0;
-    out->horde = Cvar_VariableInteger("horde") != 0;
-    out->dmflags = (uint32_t)Cvar_VariableInteger("dmflags");
+    out->deathmatch = cv_deathmatch && cv_deathmatch->integer != 0;
+    out->coop = cv_coop && cv_coop->integer != 0;
+    out->ctf = cv_ctf && cv_ctf->integer != 0;
+    out->teamplay = out->ctf || (cv_teamplay && cv_teamplay->integer != 0);
+    out->freeze_tag = cv_freezetag && cv_freezetag->integer != 0;
+    out->horde = cv_horde && cv_horde->integer != 0;
+    out->dmflags = cv_dmflags ? (uint32_t)cv_dmflags->integer : 0u;
     out->maxclients = svs.maxclients;
     out->server_frame = (uint32_t)sv.framenum;
     out->frame_time_ms = (uint32_t)SV_FRAMETIME;
     out->server_time_ms = svs.realtime;
-    float grav = Cvar_VariableValue("sv_gravity");
+    float grav = cv_gravity ? cv_gravity->value : 0.0f;
     out->gravity = (grav > 0.0f) ? grav : 800.0f;
     out->air_accelerate = sv_airaccelerate ? sv_airaccelerate->value : 0.0f;
-    out->fraglimit = Cvar_VariableInteger("fraglimit");
-    out->timelimit = Cvar_VariableInteger("timelimit");
+    out->fraglimit = cv_fraglimit ? cv_fraglimit->integer : 0;
+    out->timelimit = cv_timelimit ? cv_timelimit->integer : 0;
 
     int humans = 0;
     int bots = 0;

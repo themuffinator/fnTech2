@@ -867,7 +867,27 @@ void NavGraph::BindLiveEntities(const bot_world_bridge_t &bridge) {
         return;
     }
 
+    struct LiveBindEnt {
+        int32_t     entnum;
+        uint32_t    categories;
+        Vec3        mid;
+        const char  *targetname;
+    };
     const int32_t numEdicts = bridge.get_num_edicts(bridge.user_data);
+    std::vector<LiveBindEnt> liveEnts;
+    liveEnts.reserve(64);
+    for (int32_t e = 1; e < numEdicts; ++e) {
+        bot_entity_snapshot_t snap{};
+        if (!bridge.read_entity(bridge.user_data, e, &snap) || !snap.inuse) {
+            continue;
+        }
+        if (snap.categories & (BOT_ENTCAT_DOOR | BOT_ENTCAT_PLAT)) {
+            liveEnts.push_back({e, snap.categories,
+                                (Vec3{snap.absmin} + Vec3{snap.absmax}) * 0.5f,
+                                snap.targetname});
+        }
+    }
+
     for (NavPortal &p : portals_) {
         p.entnum = -1;
         p.triggerEntnum = -1;
@@ -875,22 +895,16 @@ void NavGraph::BindLiveEntities(const bot_world_bridge_t &bridge) {
             continue;
         }
         const Vec3 pMid = (p.entityMins + p.entityMaxs) * 0.5f;
-        for (int32_t e = 1; e < numEdicts; ++e) {
-            bot_entity_snapshot_t snap{};
-            if (!bridge.read_entity(bridge.user_data, e, &snap) || !snap.inuse) {
-                continue;
-            }
-            if (p.type == PortalType::Door && (snap.categories & BOT_ENTCAT_DOOR)) {
-                const Vec3 eMid = (Vec3{snap.absmin} + Vec3{snap.absmax}) * 0.5f;
-                if (Dist(pMid, eMid) < 96.0f ||
-                    (p.targetName[0] && snap.targetname && std::strcmp(p.targetName, snap.targetname) == 0)) {
-                    p.entnum = e;
+        for (const LiveBindEnt &le : liveEnts) {
+            if (p.type == PortalType::Door && (le.categories & BOT_ENTCAT_DOOR)) {
+                if (Dist(pMid, le.mid) < 96.0f ||
+                    (p.targetName[0] && le.targetname && std::strcmp(p.targetName, le.targetname) == 0)) {
+                    p.entnum = le.entnum;
                     break;
                 }
-            } else if (p.type == PortalType::Plat && (snap.categories & BOT_ENTCAT_PLAT)) {
-                const Vec3 eMid = (Vec3{snap.absmin} + Vec3{snap.absmax}) * 0.5f;
-                if (Dist2D(pMid, eMid) < 96.0f) {
-                    p.entnum = e;
+            } else if (p.type == PortalType::Plat && (le.categories & BOT_ENTCAT_PLAT)) {
+                if (Dist2D(pMid, le.mid) < 96.0f) {
+                    p.entnum = le.entnum;
                     break;
                 }
             }

@@ -1090,8 +1090,6 @@ static void CL_AddPacketEntities(void)
                 VectorCopy(ent.origin, start);
             }
 
-            CL_Trace(&trace, start, end, vec3_origin, vec3_origin, NULL, mask);
-
             if (is_per_pixel) {
                 cl_shadow_light_t light;
                 memset(&light, 0, sizeof(light));
@@ -1111,6 +1109,7 @@ static void CL_AddPacketEntities(void)
                 VectorCopy(start, light.origin);
                 V_AddLightEx(&light);
             } else {
+                CL_Trace(&trace, start, end, vec3_origin, vec3_origin, NULL, mask);
                 // smooth out distance "jumps"
                 LerpVector(start, end, cent->flashlightfrac, end);
                 CL_AddEntityLight(s1, effects, end, 256, 1, 1, 1);

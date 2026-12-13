@@ -65,15 +65,19 @@ static int      r_dlight_dropped;
 static int      r_dlight_shadow_requested;
 static int      r_dlight_shadow_strict_requested;
 
-#define DLIGHT_STICKY_CACHE_SIZE 256
+#define DLIGHT_STICKY_SETS  128
+#define DLIGHT_STICKY_WAYS  4
+#define DLIGHT_STICKY_CACHE_SIZE (DLIGHT_STICKY_SETS * DLIGHT_STICKY_WAYS)
 typedef struct {
     uint32_t key;
     uint32_t last_seen_ms;
 } dlight_sticky_entry_t;
 static dlight_sticky_entry_t r_dlight_sticky[DLIGHT_STICKY_CACHE_SIZE];
+static uint32_t r_scene_now_ms;
 
 int         r_numentities;
 entity_t    r_entities[MAX_ENTITIES];
+static entity_t r_entities_sorted[MAX_ENTITIES];
 static int  r_next_entity_id;
 
 int         r_numparticles;
@@ -98,6 +102,7 @@ Specifies the model that will be used as the world
 */
 static void V_ClearScene(void)
 {
+    r_scene_now_ms = Sys_Milliseconds();
     r_numdlights = 0;
     r_numentities = 0;
     r_numparticles = 0;
@@ -158,8 +163,9 @@ static float V_DlightStickyMultiplier(uint32_t key, uint32_t now_ms)
         return 1.0f;
     }
 
-    for (int i = 0; i < DLIGHT_STICKY_CACHE_SIZE; i++) {
-        const dlight_sticky_entry_t *entry = &r_dlight_sticky[i];
+    int base = (int)((key & (DLIGHT_STICKY_SETS - 1u)) * DLIGHT_STICKY_WAYS);
+    for (int w = 0; w < DLIGHT_STICKY_WAYS; w++) {
+        const dlight_sticky_entry_t *entry = &r_dlight_sticky[base + w];
         if (entry->key != key) {
             continue;
         }
@@ -178,23 +184,25 @@ static void V_DlightStickyTouch(uint32_t key, uint32_t now_ms)
         return;
     }
 
+    int base = (int)((key & (DLIGHT_STICKY_SETS - 1u)) * DLIGHT_STICKY_WAYS);
     int empty = -1;
-    int oldest = 0;
+    int oldest = base;
     uint32_t oldest_age = 0;
-    for (int i = 0; i < DLIGHT_STICKY_CACHE_SIZE; i++) {
-        dlight_sticky_entry_t *entry = &r_dlight_sticky[i];
+    for (int w = 0; w < DLIGHT_STICKY_WAYS; w++) {
+        int idx = base + w;
+        dlight_sticky_entry_t *entry = &r_dlight_sticky[idx];
         if (entry->key == key) {
             entry->last_seen_ms = now_ms;
             return;
         }
         if (!entry->key && empty < 0) {
-            empty = i;
+            empty = idx;
             continue;
         }
         uint32_t age = now_ms - entry->last_seen_ms;
         if (age > oldest_age) {
             oldest_age = age;
-            oldest = i;
+            oldest = idx;
         }
     }
 
@@ -369,7 +377,7 @@ void V_AddLightExVis(cl_shadow_light_t *light, bool strict_pvs)
 
     const bool shadowlight =
         light->radius > 0.0f && cl_shadowlights && cl_shadowlights->integer;
-    const uint32_t now_ms = Sys_Milliseconds();
+    const uint32_t now_ms = r_scene_now_ms ? r_scene_now_ms : Sys_Milliseconds();
     const bool has_stable_shadow_source =
         shadowlight && light->dynamic_shadow &&
         (light->owner_entity > 0 || light->source_index >= 0);
@@ -473,7 +481,7 @@ void V_AddLightWithKey(const vec3_t org, float intensity, float r, float g, floa
     if (!isfinite(intensity) || intensity <= 0.0f)
         return;
 
-    const uint32_t now_ms = Sys_Milliseconds();
+    const uint32_t now_ms = r_scene_now_ms ? r_scene_now_ms : Sys_Milliseconds();
     const uint32_t key = stable_key
         ? V_DlightBuildStableKey(0x53494d50u, stable_key, 0u, 0u)
         : V_DlightBuildKey(org, intensity, 1.0f,
@@ -709,31 +717,35 @@ static void V_Gun_Model_f(void)
 
 //============================================================================
 
-// renderer will iterate the list backwards, so sorting order must be reversed
-static int entitycmpfnc(const void *_a, const void *_b)
-{
-    const entity_t *a = (const entity_t *)_a;
-    const entity_t *b = (const entity_t *)_b;
+typedef struct {
+    qhandle_t   model;
+    qhandle_t   skin;
+    float       dist2;
+    uint16_t    index;
+    uint8_t     trans;
+    uint8_t     shell;
+} r_entity_sort_key_t;
 
-    bool a_trans = a->flags & RF_TRANSLUCENT;
-    bool b_trans = b->flags & RF_TRANSLUCENT;
-    if (a_trans != b_trans)
-        return b_trans - a_trans;
-    if (a_trans) {
-        float dist_a = DistanceSquared(a->origin, cl.refdef.vieworg);
-        float dist_b = DistanceSquared(b->origin, cl.refdef.vieworg);
-        if (dist_a > dist_b)
+static r_entity_sort_key_t r_entity_sort_keys[MAX_ENTITIES];
+
+// renderer will iterate the list backwards, so sorting order must be reversed
+static int entitykeycmpfnc(const void *_a, const void *_b)
+{
+    const r_entity_sort_key_t *a = (const r_entity_sort_key_t *)_a;
+    const r_entity_sort_key_t *b = (const r_entity_sort_key_t *)_b;
+
+    if (a->trans != b->trans)
+        return (int)b->trans - (int)a->trans;
+    if (a->trans) {
+        if (a->dist2 > b->dist2)
             return 1;
-        if (dist_a < dist_b)
+        if (a->dist2 < b->dist2)
             return -1;
     }
 
-    bool a_shell = a->flags & RF_SHELL_MASK;
-    bool b_shell = b->flags & RF_SHELL_MASK;
-    if (a_shell != b_shell)
-        return b_shell - a_shell;
+    if (a->shell != b->shell)
+        return (int)b->shell - (int)a->shell;
 
-    // all other models are sorted by model then skin
     if (a->model > b->model)
         return -1;
     if (a->model < b->model)
@@ -1003,8 +1015,24 @@ void V_RenderView(void)
         cl.refdef.rdflags = cl.frame.ps.rdflags | cl.predicted_rdflags;
         cl.refdef.extended = cl.csr.extended;
 
-        // sort entities for better cache locality
-        qsort(cl.refdef.entities, cl.refdef.num_entities, sizeof(cl.refdef.entities[0]), entitycmpfnc);
+        // sort compact 16-byte entity keys then scatter once instead of swapping 152-byte entity_t structs
+        if (cl.refdef.num_entities > 1) {
+            for (int i = 0; i < cl.refdef.num_entities; i++) {
+                const entity_t *e = &r_entities[i];
+                uint8_t trans = (e->flags & RF_TRANSLUCENT) ? 1u : 0u;
+                r_entity_sort_keys[i].model = e->model;
+                r_entity_sort_keys[i].skin = e->skin;
+                r_entity_sort_keys[i].dist2 = trans ? DistanceSquared(e->origin, cl.refdef.vieworg) : 0.0f;
+                r_entity_sort_keys[i].index = (uint16_t)i;
+                r_entity_sort_keys[i].trans = trans;
+                r_entity_sort_keys[i].shell = (e->flags & RF_SHELL_MASK) ? 1u : 0u;
+            }
+            qsort(r_entity_sort_keys, cl.refdef.num_entities, sizeof(r_entity_sort_keys[0]), entitykeycmpfnc);
+            for (int i = 0; i < cl.refdef.num_entities; i++) {
+                r_entities_sorted[i] = r_entities[r_entity_sort_keys[i].index];
+            }
+            cl.refdef.entities = r_entities_sorted;
+        }
 
         if (cl.fog.lerp_time == 0 || cl.time > cl.fog.lerp_time_start + cl.fog.lerp_time) {
             cl.refdef.fog = cl.fog.end.linear;
