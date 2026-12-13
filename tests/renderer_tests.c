@@ -1519,6 +1519,216 @@ static int test_shadow_frontend_filter_recycle_and_compact_pages(void)
     return 0;
 }
 
+static int test_shadow_frontend_csm_invariance_lod_hysteresis_and_moving_static_skip(void)
+{
+    shadow_frontend_state_t *state = calloc(1, sizeof(*state));
+    CHECK(state != NULL);
+    ShadowFrontend_Init(state);
+
+    mock_shadow_backend_t mock;
+    memset(&mock, 0, sizeof(mock));
+    shadow_backend_ops_t ops = {
+        .backend_name = "mock-r3",
+        .supports_depth_compare_pages = true,
+        .supports_moment_pages = true,
+        .supports_array_2d_pages = true,
+        .max_pages = 64,
+        .max_resolution = 1024,
+        .userdata = &mock,
+        .begin_frame = mock_shadow_begin_frame,
+        .resolve_caster_bounds = mock_shadow_resolve_bounds,
+        .model_name = mock_shadow_model_name,
+        .ensure_page = mock_shadow_ensure_page,
+        .render_view = mock_shadow_render_view,
+        .end_frame = mock_shadow_end_frame,
+        .describe_materialization = mock_shadow_describe,
+    };
+
+    // 1. Analytic sun CSM sizing is bit-for-bit rotation-invariant across
+    // arbitrary camera yaw/pitch/roll angles (eliminates shadow edge shimmer).
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 128.0f, -64.0f, 32.0f);
+    fd.fov_x = 90.0f;
+    fd.fov_y = 60.0f;
+
+    shadow_frontend_policy_t policy = make_shadow_policy(6);
+    policy.sun_enabled = true;
+    policy.sun_cascades = 3;
+    policy.sun_resolution = 1024;
+    policy.sun_distance = 4096.0f;
+    policy.sun_size = 128.0f; // small floor so frustum bounding sphere governs size
+
+    float ref_ortho[3] = {0};
+    float ref_far[3] = {0};
+    const vec3_t test_angles[4] = {
+        {   0.0f,    0.0f,   0.0f },
+        {  37.0f,   53.0f,   0.0f },
+        { -60.0f,  142.0f,  15.0f },
+        {  85.0f, -123.0f, -20.0f },
+    };
+    for (int a = 0; a < 4; a++) {
+        VectorCopy(test_angles[a], fd.viewangles);
+        ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+        CHECK(state->view_count == 3);
+        for (int c = 0; c < 3; c++) {
+            CHECK(state->views[c].view_type == SHADOW_VIEW_SUN_CASCADE);
+            if (a == 0) {
+                ref_ortho[c] = state->views[c].ortho_size;
+                ref_far[c] = state->views[c].far_z;
+                CHECK(ref_ortho[c] > 128.0f);
+            } else {
+                CHECK(fabsf(state->views[c].ortho_size - ref_ortho[c]) < 1e-4f);
+                CHECK(fabsf(state->views[c].far_z - ref_far[c]) < 1e-4f);
+            }
+        }
+    }
+
+    // 2. Continuously moving views skip static-layer copy/split; once settled,
+    // they skip rendering when idle and re-enable static caching on the next
+    // dynamic-caster update.
+    ShadowFrontend_Reset(state);
+    memset(&fd, 0, sizeof(fd));
+    VectorSet(fd.vieworg, 0.0f, 0.0f, 0.0f);
+    fd.fov_x = 90.0f;
+    fd.fov_y = 60.0f;
+
+    policy = make_shadow_policy(6);
+    policy.sun_enabled = false;
+    policy.distance_lod = false;
+
+    dlight_t mover = make_spot_dlight(0, 0.0f, 0.0f, 0.0f, 45.0f, 10.0f);
+    mover.shadow = DL_SHADOW_DYNAMIC;
+    entity_t anim_ent;
+    memset(&anim_ent, 0, sizeof(anim_ent));
+    anim_ent.id = 77;
+    anim_ent.model = 1;
+    anim_ent.frame = 0;
+    anim_ent.oldframe = 0;
+    VectorSet(anim_ent.origin, 160.0f, 0.0f, 0.0f);
+    VectorCopy(anim_ent.origin, anim_ent.oldorigin);
+    fd.dlights = &mover;
+    fd.num_dlights = 1;
+    fd.entities = &anim_ent;
+    fd.num_entities = 1;
+
+    // Frame 1: initial page caches static layer.
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->view_count == 1);
+    CHECK(!state->views[0].skip_static_save);
+    CHECK(state->views[0].static_dirty);
+
+    // Frame 2: first move (consecutive_light_moves == 1) still saves static.
+    mover.origin[0] += 16.0f;
+    mover.sphere[0] = mover.origin[0];
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(!state->views[0].skip_static_save);
+
+    // Frame 3 & 4: continuous motion skips static-layer split & copy.
+    mover.origin[0] += 16.0f;
+    mover.sphere[0] = mover.origin[0];
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->views[0].skip_static_save);
+    CHECK(state->views[0].static_dirty);
+
+    mover.origin[0] += 16.0f;
+    mover.sphere[0] = mover.origin[0];
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->views[0].skip_static_save);
+
+    // Frame 5: light stops with nothing changing -> zero render work!
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->views[0].dirty_reasons == SHADOW_DIRTY_NONE);
+    CHECK(mock.rendered_views == 0);
+
+    // Frame 6: caster animates while light is settled -> saves static once.
+    anim_ent.oldframe = 0;
+    anim_ent.frame = 1;
+    anim_ent.backlerp = 0.5f;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(!state->views[0].skip_static_save);
+    CHECK(state->views[0].static_dirty);
+    CHECK(!state->views[0].dynamic_only);
+    CHECK(mock.rendered_views == 1);
+
+    // Frame 7: caster keeps animating -> dynamic_only reuses static cache!
+    anim_ent.oldframe = 1;
+    anim_ent.frame = 2;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(!state->views[0].skip_static_save);
+    CHECK(!state->views[0].static_dirty);
+    CHECK(state->views[0].dynamic_only);
+    CHECK(mock.rendered_views == 1);
+
+    // 3. Distance-LOD hysteresis prevents resolution thrashing across 2.5*r.
+    ShadowFrontend_Reset(state);
+    memset(&fd, 0, sizeof(fd));
+    fd.fov_x = 90.0f;
+    fd.fov_y = 60.0f;
+    policy = make_shadow_policy(6);
+    policy.distance_lod = true;
+    policy.cull_cube_faces = false;
+
+    dlight_t lod_light = make_spot_dlight(0, 0.0f, 0.0f, 0.0f, 45.0f, 10.0f);
+    lod_light.radius = 100.0f;
+    lod_light.sphere[3] = 100.0f;
+    lod_light.shadow_resolution = 512;
+    fd.dlights = &lod_light;
+    fd.num_dlights = 1;
+
+    VectorSet(fd.vieworg, 200.0f, 0.0f, 0.0f); // 2.0 * r -> 512
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->views[0].resolution == 512);
+
+    VectorSet(fd.vieworg, 260.0f, 0.0f, 0.0f); // 2.6 * r (< 2.75 * r) -> stays 512
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->views[0].resolution == 512);
+
+    VectorSet(fd.vieworg, 285.0f, 0.0f, 0.0f); // 2.85 * r (> 2.75 * r) -> drops to 256
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->views[0].resolution == 256);
+
+    VectorSet(fd.vieworg, 240.0f, 0.0f, 0.0f); // 2.4 * r (> 2.25 * r) -> stays 256
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->views[0].resolution == 256);
+
+    VectorSet(fd.vieworg, 215.0f, 0.0f, 0.0f); // 2.15 * r (< 2.25 * r) -> returns to 512
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->views[0].resolution == 512);
+
+    // 4. Filter-aware cube-face guard band widens for PCSS vs PCF.
+    ShadowFrontend_Reset(state);
+    memset(&fd, 0, sizeof(fd));
+    fd.fov_x = 90.0f;
+    fd.fov_y = 60.0f;
+    policy = make_shadow_policy(6);
+    policy.distance_lod = false;
+    policy.cull_cube_faces = false;
+    policy.pcss_max_lights = 1;
+    policy.softness = 1.0f;
+
+    dlight_t pt = make_point_dlight(0, 128.0f, 0.0f, 0.0f, 10.0f);
+    pt.shadow_resolution = 256;
+    fd.dlights = &pt;
+    fd.num_dlights = 1;
+
+    policy.filter_family = SHADOW_FILTER_PCF;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->view_count == 6);
+    float pcf_fov = state->views[0].fov_x;
+
+    policy.filter_family = SHADOW_FILTER_PCSS;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->view_count == 6);
+    float pcss_fov = state->views[0].fov_x;
+    CHECK(pcss_fov > pcf_fov);
+    CHECK(pcss_fov >= 94.0f && pcss_fov <= 106.0f);
+
+    ShadowFrontend_Shutdown(state);
+    free(state);
+    return 0;
+}
+
 static int test_dof_dispatch_math(void)
 {
     // Spec resolution divisor: max(1, (uint32_t)(height / 400.0 + 0.5))
@@ -2127,6 +2337,8 @@ int main(void)
     if (test_shadow_frontend_sun_slots_cone_twophase_and_robustness())
         return 1;
     if (test_shadow_frontend_filter_recycle_and_compact_pages())
+        return 1;
+    if (test_shadow_frontend_csm_invariance_lod_hysteresis_and_moving_static_skip())
         return 1;
     if (test_perf07_view_proj_and_push_equivalence())
         return 1;

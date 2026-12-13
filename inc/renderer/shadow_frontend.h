@@ -198,6 +198,7 @@ typedef struct {
     uint32_t content_hash;
     bool static_dirty;
     bool dynamic_only;
+    bool skip_static_save;
     const uint8_t *light_pvs;
     int light_pvs_bytes;
 } shadow_view_desc_t;
@@ -363,6 +364,7 @@ typedef struct {
     uint64_t dynamic_caster_hash;
     uint32_t content_hash;
     bool has_static_layer;
+    uint8_t consecutive_light_moves;
 } shadow_resident_view_t;
 
 typedef struct {
@@ -417,6 +419,7 @@ typedef struct {
     // selection hysteresis boost so shadows do not pop in and out as the
     // camera moves across the score boundary.
     uint32_t prev_selected_ids[SHADOW_FRONTEND_MAX_LIGHTS];
+    int prev_selected_lod_res[SHADOW_FRONTEND_MAX_LIGHTS];
     int prev_selected_id_count;
 
     shadow_resident_view_t resident[SHADOW_FRONTEND_MAX_RESIDENT_PAGES];

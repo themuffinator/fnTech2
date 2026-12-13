@@ -538,43 +538,48 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
       vec3 tu = cross(gv, normal);
       vec3 tv = cross(normal, gu);
       float denom = dot(gu, tu);
-      if (abs(denom) <= 1e-7)
+      float scale = length(gu) * length(gv);
+      if (abs(denom) <= max(scale * 1e-3, 1e-12))
         return vec2(0.0);
       return vec2(dot(gz, tu), dot(gz, tv)) / denom;
     })
 
-    GLSL(float shadow_pcf_depth_rot(int page, vec3 tc, float bias,
+    GLSL(float shadow_pcf_depth_rot(int page, vec2 uv, vec2 uv_min, vec2 uv_max,
+                                    float uv_scale, float tc_z, float bias,
                                     float radius_texels, mat2 rot,
                                     vec2 rp_bias, int tap_count) {
       float layer = shadow_pages[page].location.x;
-      float depth = tc.z - bias;
+      float depth = tc_z - bias;
       float radius_uv = shadow_pages[page].params.y * radius_texels * 1.6;
-      float max_rp_shift = min(max(bias * 12.0, radius_uv * 2.5), 0.015);
+      float max_rp_shift = min(max(bias * 12.0, (radius_uv / uv_scale) * 2.5), 0.015);
       mat2 scaled_rot = rot * radius_uv;
       float result = 0.0;
       for (int i = 0; i < tap_count; i++) {
-        vec2 ofs = scaled_rot * k_shadow_poisson[i];
-        float tap_z = depth + clamp(dot(ofs, rp_bias), -max_rp_shift, 0.0);
-        result += shadow_compare_depth(layer, tc.xy + ofs, tap_z);
+        vec2 tap_uv = clamp(uv + scaled_rot * k_shadow_poisson[i], uv_min, uv_max);
+        float tap_z = depth + clamp(dot(tap_uv - uv, rp_bias), -max_rp_shift, 0.0);
+        result += shadow_compare_depth(layer, tap_uv, tap_z);
       }
       return result / float(tap_count);
     })
   }
 
   if (filter_spec == GLS_SHADOW_FILTER_PCSS) {
-    GLSL(float shadow_pcss_depth(int page, vec3 tc, float bias, vec2 rp_bias) {
+    GLSL(float shadow_pcss_depth(int page, vec2 uv, vec2 uv_min, vec2 uv_max,
+                                 float uv_scale, float tc_z, float bias,
+                                 vec2 rp_bias) {
       float layer = shadow_pages[page].location.x;
-      float receiver = tc.z - bias;
+      float texel_uv = shadow_pages[page].params.y;
+      float receiver = tc_z - bias;
       mat2 rot = shadow_disk_rotation();
-      float search_uv = shadow_pages[page].params.y * 4.5;
-      float max_rp_shift = min(max(bias * 16.0, search_uv * 2.5), 0.02);
+      float search_uv = texel_uv * 4.5;
+      float max_rp_shift = min(max(bias * 16.0, (search_uv / uv_scale) * 2.5), 0.02);
       mat2 search_rot = rot * search_uv;
       float blockers = 0.0;
       float blocker_depth = 0.0;
       for (int i = 0; i < 12; i++) {
-        vec2 ofs = search_rot * k_shadow_poisson[i];
-        float sample_depth = shadow_raw_depth(layer, tc.xy + ofs);
-        float rp_ofs = clamp(dot(ofs, rp_bias), -max_rp_shift, 0.0);
+        vec2 tap_uv = clamp(uv + search_rot * k_shadow_poisson[i], uv_min, uv_max);
+        float sample_depth = shadow_raw_depth(layer, tap_uv);
+        float rp_ofs = clamp(dot(tap_uv - uv, rp_bias), -max_rp_shift, 0.0);
         float tap_receiver = receiver + rp_ofs;
         if (sample_depth < tap_receiver) {
           blocker_depth += sample_depth - rp_ofs;
@@ -591,11 +596,16 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
         float proj_a = 0.5 * (1.0 + length(vec3(m[0][2], m[1][2], m[2][2])));
         penumbra_ratio = (receiver - blocker_depth) / max(proj_a - receiver, 0.0005) * 10.0;
       } else {
-        penumbra_ratio = (receiver - blocker_depth) * 42.0;
+        float inv_ortho = 0.5 * length(vec3(m[0][0], m[1][0], m[2][0]));
+        float inv_depth = max(0.5 * length(vec3(m[0][2], m[1][2], m[2][2])), 1e-6);
+        float world_dist = (receiver - blocker_depth) / inv_depth;
+        float view_res = uv_scale / max(texel_uv, 1e-6);
+        penumbra_ratio = world_dist * 0.015 * inv_ortho * view_res;
       }
       float penumbra = clamp(penumbra_ratio, 0.45, 6.0);
       penumbra = min(penumbra * max(shadow_global.z, 0.25), 9.0);
-      return shadow_pcf_depth_rot(page, tc, bias, penumbra, rot, rp_bias, 16);
+      return shadow_pcf_depth_rot(page, uv, uv_min, uv_max, uv_scale, tc_z,
+                                  bias, penumbra, rot, rp_bias, 16);
     })
   }
 
@@ -609,9 +619,11 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
       return clamp((p - bleed) / (1.0 - bleed), 0.0, 1.0);
     })
 
-    GLSL(float shadow_moment_factor(int page, vec3 tc, float clip_w, float bias,
+    GLSL(float shadow_moment_factor(int page, vec2 uv, float uv_scale,
+                                    float tc_z, float clip_w, float bias,
                                     float filter_mode) {
       float layer = shadow_pages[page].location.x;
+      float texel_uv = shadow_pages[page].params.y;
       float near_z = shadow_pages[page].location.z;
       float inv_range = shadow_pages[page].location.w;
       float depth;
@@ -619,19 +631,22 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
         float lin_bias = max(0.0004, inv_range * 0.25);
         depth = clamp((clip_w - near_z) * inv_range - lin_bias, 0.0, 1.0);
       } else {
-        depth = clamp(tc.z - min(bias, 0.0012), 0.0, 1.0);
+        depth = clamp(tc_z - min(bias, 0.0012), 0.0, 1.0);
       }
       float softness = max(shadow_global.z, 0.25);
       float lod = clamp(log2(max(softness, 1.0)) * 0.5, 0.0, 1.5);
-      float r = shadow_pages[page].params.y * softness * 0.85;
+      float r = texel_uv * softness * 0.85;
+      float pad = (uv_scale < 0.999) ? (2.0 * texel_uv) : (0.5 * texel_uv);
+      vec2 m_min = vec2(min(pad, 0.5 * uv_scale));
+      vec2 m_max = vec2(max(uv_scale - pad, m_min.x));
       vec2 o1 = vec2( r,  r * 0.5);
       vec2 o2 = vec2(-r * 0.5,  r);
       vec4 moments =
-          textureLod(u_shadowmoments, vec3(tc.xy,      layer), lod) * 0.28 +
-          textureLod(u_shadowmoments, vec3(tc.xy + o1, layer), lod) * 0.18 +
-          textureLod(u_shadowmoments, vec3(tc.xy - o1, layer), lod) * 0.18 +
-          textureLod(u_shadowmoments, vec3(tc.xy + o2, layer), lod) * 0.18 +
-          textureLod(u_shadowmoments, vec3(tc.xy - o2, layer), lod) * 0.18;
+          textureLod(u_shadowmoments, vec3(clamp(uv,      m_min, m_max), layer), lod) * 0.28 +
+          textureLod(u_shadowmoments, vec3(clamp(uv + o1, m_min, m_max), layer), lod) * 0.18 +
+          textureLod(u_shadowmoments, vec3(clamp(uv - o1, m_min, m_max), layer), lod) * 0.18 +
+          textureLod(u_shadowmoments, vec3(clamp(uv + o2, m_min, m_max), layer), lod) * 0.18 +
+          textureLod(u_shadowmoments, vec3(clamp(uv - o2, m_min, m_max), layer), lod) * 0.18;
 
       float min_var_scale = max(shadow_moment_tuning.x, 1e-6);
       float fp_eps = max(shadow_moment_tuning.z, 1e-6);
@@ -671,28 +686,38 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
       return 1.0;
 
     covered = min(min(tc.x, 1.0 - tc.x), min(tc.y, 1.0 - tc.y));
+    float uv_scale = shadow_pages[page].location.y;
+    if (uv_scale <= 0.0)
+      uv_scale = 1.0;
+    float texel_uv = shadow_pages[page].params.y;
+    vec2 uv = tc.xy * uv_scale;
+    vec2 uv_min = vec2(min(0.5 * texel_uv, 0.5 * uv_scale));
+    vec2 uv_max = vec2(max(uv_scale - 0.5 * texel_uv, uv_min.x));
     float bias = shadow_pages[page].params.z;)
   if (filter_spec == GLS_SHADOW_FILTER_HARD) {
     GLSL(float result = shadow_compare_depth(shadow_pages[page].location.x,
-                                             tc.xy, tc.z - bias);)
+                                             clamp(uv, uv_min, uv_max),
+                                             tc.z - bias);)
   } else if (filter_spec == GLS_SHADOW_FILTER_PCF) {
     GLSL(vec2 rp_bias = shadow_receiver_plane_bias(shadow_pages[page].matrix,
-                                                   clip, normal);
-         float result = shadow_pcf_depth_rot(page, tc, bias,
+                                                   clip, normal) / uv_scale;
+         float result = shadow_pcf_depth_rot(page, uv, uv_min, uv_max, uv_scale,
+                                             tc.z, bias,
                                              max(shadow_global.z, 0.25),
                                              shadow_disk_rotation(),
                                              rp_bias, 12);)
   } else if (filter_spec == GLS_SHADOW_FILTER_MOMENT) {
-    GLSL(float result = shadow_moment_factor(page, tc, clip.w, bias,
-                                             shadow_pages[page].params.x);)
+    GLSL(float result = shadow_moment_factor(page, uv, uv_scale, tc.z, clip.w,
+                                             bias, shadow_pages[page].params.x);)
   } else {
     GLSL(float filter_mode = shadow_pages[page].params.x;
          vec2 rp_bias = shadow_receiver_plane_bias(shadow_pages[page].matrix,
-                                                   clip, normal);
+                                                   clip, normal) / uv_scale;
          float result = (filter_mode > 3.5)
-             ? shadow_pcss_depth(page, tc, bias, rp_bias)
-             : shadow_pcf_depth_rot(page, tc, bias,
-                                    max(shadow_global.z, 0.25),
+             ? shadow_pcss_depth(page, uv, uv_min, uv_max, uv_scale, tc.z,
+                                 bias, rp_bias)
+             : shadow_pcf_depth_rot(page, uv, uv_min, uv_max, uv_scale, tc.z,
+                                    bias, max(shadow_global.z, 0.25),
                                     shadow_disk_rotation(),
                                     rp_bias, 12);)
   }
@@ -747,7 +772,9 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
                                                 normal, covered);
       if (covered <= 0.0)
         continue;
-      if (covered > 0.12 || i + 1 >= page_count)
+      if (i + 1 >= page_count)
+        return mix(1.0, factor, smoothstep(0.0, 0.10, covered));
+      if (covered > 0.12)
         return factor;
       float next_covered = 0.0;
       float next_factor =
@@ -755,7 +782,7 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
                                      normal, next_covered);
       if (next_covered > 0.0)
         return mix(next_factor, factor, smoothstep(0.0, 0.12, covered));
-      return factor;
+      return mix(1.0, factor, smoothstep(0.0, 0.10, covered));
     }
     return 1.0;
   })
@@ -793,6 +820,9 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
         return vec3(0.0);
       result *= spot;
     }
+
+    if (dot(result, result) < 1e-6)
+      return vec3(0.0);
 
     return result * shadow_factor_for_light(i, v_world_pos, normal);
   })
@@ -1805,7 +1835,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
     GLSL(vec4 bloom = vec4(0.0);)
 
   if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
-    GLSL(vec3 frag_normal = normalize(v_norm);)
+    GLSL(float nlen2 = dot(v_norm, v_norm);
+         vec3 frag_normal = (nlen2 > 1e-6) ? v_norm * inversesqrt(nlen2) : vec3(0.0, 0.0, 1.0);)
 
   if (bits & GLS_LIGHTMAP_ENABLE) {
     GLSL(vec4 lightmap = texture(u_lightmap, v_lmtc);)

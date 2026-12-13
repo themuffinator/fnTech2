@@ -1416,15 +1416,21 @@ static uint32_t ShadowFrontend_LightStableId(const shadow_light_desc_t *light)
     return light->owner_id;
 }
 
-static bool ShadowFrontend_WasSelectedLastFrame(const shadow_frontend_state_t *state,
+static int ShadowFrontend_FindPrevSelectedIndex(const shadow_frontend_state_t *state,
                                                 uint32_t stable_id)
 {
     for (int i = 0; i < state->prev_selected_id_count; i++) {
         if (state->prev_selected_ids[i] == stable_id) {
-            return true;
+            return i;
         }
     }
-    return false;
+    return -1;
+}
+
+static bool ShadowFrontend_WasSelectedLastFrame(const shadow_frontend_state_t *state,
+                                                uint32_t stable_id)
+{
+    return ShadowFrontend_FindPrevSelectedIndex(state, stable_id) >= 0;
 }
 
 static void ShadowFrontend_RecordSelectedIds(shadow_frontend_state_t *state)
@@ -1436,8 +1442,10 @@ static void ShadowFrontend_RecordSelectedIds(shadow_frontend_state_t *state)
         if (light_index < 0 || light_index >= state->light_count) {
             continue;
         }
-        state->prev_selected_ids[count++] =
+        state->prev_selected_ids[count] =
             ShadowFrontend_LightStableId(&state->lights[light_index]);
+        state->prev_selected_lod_res[count] = state->lights[light_index].resolution;
+        count++;
     }
     state->prev_selected_id_count = count;
 }
@@ -1473,11 +1481,23 @@ static float ShadowFrontend_LightScore(const refdef_t *fd,
     return score;
 }
 
+static int ShadowFrontend_SnapPotResolution(int requested,
+                                            const shadow_frontend_policy_t *policy)
+{
+    int clamped = Q_clip(requested, policy->min_resolution, policy->max_resolution);
+    int pot = 64;
+    while ((pot << 1) <= clamped && pot < 4096) {
+        pot <<= 1;
+    }
+    return Q_clip(pot, policy->min_resolution, policy->max_resolution);
+}
+
 static int ShadowFrontend_ApplyDistanceLod(const refdef_t *fd,
                                            const shadow_frontend_policy_t *policy,
                                            const vec3_t light_origin,
                                            float light_radius,
-                                           int base_resolution)
+                                           int base_resolution,
+                                           int prev_resolution)
 {
     int res = base_resolution;
     if (!policy || !policy->distance_lod || !fd ||
@@ -1486,18 +1506,49 @@ static int ShadowFrontend_ApplyDistanceLod(const refdef_t *fd,
     }
     float dist = VectorDistance(light_origin, fd->vieworg);
     float r = max(light_radius, 32.0f);
+
+    int res_near = ShadowFrontend_SnapPotResolution(base_resolution, policy);
+    int res_mid  = ShadowFrontend_SnapPotResolution(base_resolution >> 1, policy);
+    int res_far  = ShadowFrontend_SnapPotResolution(base_resolution >> 2, policy);
+
+    if (prev_resolution > 0) {
+        // Apply a +/-10% distance hysteresis band around the 2.5*r and 5.0*r
+        // thresholds so walking back and forth across an LOD boundary never
+        // thrashes resolution pools or evicts cached shadow pages.
+        if (prev_resolution >= res_near) {
+            if (dist > r * 5.5f) {
+                return res_far;
+            }
+            if (dist > r * 2.75f) {
+                return res_mid;
+            }
+            return res_near;
+        }
+        if (prev_resolution >= res_mid) {
+            if (dist < r * 2.25f) {
+                return res_near;
+            }
+            if (dist > r * 5.5f) {
+                return res_far;
+            }
+            return res_mid;
+        }
+        if (dist < r * 2.25f) {
+            return res_near;
+        }
+        if (dist < r * 4.5f) {
+            return res_mid;
+        }
+        return res_far;
+    }
+
     if (dist > r * 5.0f) {
-        res >>= 2;
-    } else if (dist > r * 2.5f) {
-        res >>= 1;
+        return res_far;
     }
-    // Snap down to power of two within [min_resolution, max_resolution].
-    int clamped = Q_clip(res, policy->min_resolution, policy->max_resolution);
-    int pot = 64;
-    while ((pot << 1) <= clamped && pot < 4096) {
-        pot <<= 1;
+    if (dist > r * 2.5f) {
+        return res_mid;
     }
-    return Q_clip(pot, policy->min_resolution, policy->max_resolution);
+    return res_near;
 }
 
 static void ShadowFrontend_InsertSelected(shadow_frontend_state_t *state,
@@ -1657,16 +1708,18 @@ static void ShadowFrontend_CollectLights(shadow_frontend_state_t *state,
         int base_res = dl->shadow_resolution > 0
             ? dl->shadow_resolution
             : policy->default_resolution;
+        uint32_t stable_id = ShadowFrontend_LightStableId(desc);
+        int prev_idx = ShadowFrontend_FindPrevSelectedIndex(state, stable_id);
+        int prev_lod_res = prev_idx >= 0 ? state->prev_selected_lod_res[prev_idx] : 0;
         desc->resolution = ShadowFrontend_ApplyDistanceLod(
-            fd, policy, desc->origin, desc->radius, base_res);
+            fd, policy, desc->origin, desc->radius, base_res, prev_lod_res);
         desc->lightstyle = dl->shadow_lightstyle;
         desc->strict_pvs2 = dl->shadow_strict_pvs;
         desc->influence_clusters_valid = clusters_valid;
         desc->world_pvs_cluster = -1;
         desc->world_pvs_valid = false;
         desc->score = ShadowFrontend_LightScore(fd, cam, dl, (dlight_shadow_t)dl->shadow);
-        if (ShadowFrontend_WasSelectedLastFrame(state,
-                                                ShadowFrontend_LightStableId(desc))) {
+        if (prev_idx >= 0) {
             desc->score *= SHADOW_SELECT_HYSTERESIS;
         }
         if (desc->tracked_entity) {
@@ -2746,6 +2799,7 @@ static int ShadowFrontend_AllocResident(shadow_frontend_state_t *state,
         state->resident[slot].dynamic_caster_hash = 0;
         state->resident[slot].content_hash = 0;
         state->resident[slot].has_static_layer = false;
+        state->resident[slot].consecutive_light_moves = 0;
         if (was_valid) {
             state->stats.evictions++;
             *dirty_reasons |= SHADOW_DIRTY_EVICTION;
@@ -2772,6 +2826,7 @@ static int ShadowFrontend_AllocResident(shadow_frontend_state_t *state,
             state->resident[i].dynamic_caster_hash = 0;
             state->resident[i].content_hash = 0;
             state->resident[i].has_static_layer = false;
+            state->resident[i].consecutive_light_moves = 0;
             *dirty_reasons |= SHADOW_DIRTY_NEW_PAGE;
             return i;
         }
@@ -2794,6 +2849,7 @@ static int ShadowFrontend_AllocResident(shadow_frontend_state_t *state,
     state->resident[victim].dynamic_caster_hash = 0;
     state->resident[victim].content_hash = 0;
     state->resident[victim].has_static_layer = false;
+    state->resident[victim].consecutive_light_moves = 0;
     state->stats.evictions++;
     *dirty_reasons |= SHADOW_DIRTY_EVICTION;
     return victim;
@@ -2840,52 +2896,21 @@ static void ShadowFrontend_FitSunCascade(shadow_view_desc_t *view,
     float tan_x = tanf(DEG2RAD(max(fd->fov_x, 1.0f)) * 0.5f);
     float tan_y = tanf(DEG2RAD(max(fd->fov_y, 1.0f)) * 0.5f);
 
-    vec3_t corners[8];
-    const float splits[2] = { split0, split1 };
-    for (int s = 0; s < 2; s++) {
-        float dist = splits[s];
-        float half_x = dist * tan_x;
-        float half_y = dist * tan_y;
-        for (int ix = 0; ix < 2; ix++) {
-            float sx = ix ? 1.0f : -1.0f;
-            for (int iy = 0; iy < 2; iy++) {
-                float sy = iy ? 1.0f : -1.0f;
-                vec3_t point;
-                VectorCopy(fd->vieworg, point);
-                VectorMA(point, dist, view_axis[0], point);
-                VectorMA(point, sx * half_x, view_axis[1], point);
-                VectorMA(point, sy * half_y, view_axis[2], point);
-                VectorCopy(point, corners[s * 4 + ix * 2 + iy]);
-            }
-        }
-    }
+    // Analytic frustum slice centroid and rotation-invariant bounding sphere
+    // radius: guarantees ortho_size, texel size, and depth span never oscillate
+    // under camera yaw/pitch/roll (eliminating CSM edge shimmering).
+    float mid_dist = 0.5f * (split0 + split1);
+    float half_len = 0.5f * (split1 - split0);
+    float far_hx = split1 * tan_x;
+    float far_hy = split1 * tan_y;
+    float sphere_radius = sqrtf(half_len * half_len +
+                                far_hx * far_hx +
+                                far_hy * far_hy);
 
-    vec3_t center = {0.0f, 0.0f, 0.0f};
-    for (int i = 0; i < 8; i++) {
-        VectorAdd(center, corners[i], center);
-    }
-    VectorScale(center, 1.0f / 8.0f, center);
+    vec3_t center;
+    VectorMA(fd->vieworg, mid_dist, view_axis[0], center);
 
-    float min_side = FLT_MAX, max_side = -FLT_MAX;
-    float min_up = FLT_MAX, max_up = -FLT_MAX;
-    float min_depth = FLT_MAX, max_depth = -FLT_MAX;
-    for (int i = 0; i < 8; i++) {
-        vec3_t delta;
-        VectorSubtract(corners[i], center, delta);
-        float side = DotProduct(delta, axis[1]);
-        float up = DotProduct(delta, axis[2]);
-        float depth = -DotProduct(delta, axis[0]);
-        min_side = min(min_side, side);
-        max_side = max(max_side, side);
-        min_up = min(min_up, up);
-        max_up = max(max_up, up);
-        min_depth = min(min_depth, depth);
-        max_depth = max(max_depth, depth);
-    }
-
-    float half_side = max(fabsf(min_side), fabsf(max_side));
-    float half_up = max(fabsf(min_up), fabsf(max_up));
-    float half = max(half_side, half_up) + 64.0f;
+    float half = ceilf((sphere_radius + 64.0f) * 0.0625f) * 16.0f;
     float ortho_size = max(half * 2.0f, 128.0f);
     if (policy->sun_size > 0.0f) {
         float policy_min_size =
@@ -2894,7 +2919,7 @@ static void ShadowFrontend_FitSunCascade(shadow_view_desc_t *view,
         ortho_size = max(ortho_size, policy_min_size);
     }
 
-    float depth_radius = max(fabsf(min_depth), fabsf(max_depth)) + 512.0f;
+    float depth_radius = ceilf((sphere_radius + 512.0f) * 0.0625f) * 16.0f;
     depth_radius = Q_clipf(depth_radius, 128.0f, policy->sun_distance);
 
     vec3_t origin;
@@ -2904,16 +2929,32 @@ static void ShadowFrontend_FitSunCascade(shadow_view_desc_t *view,
     if (texel > 0.0f) {
         float side = DotProduct(origin, axis[1]);
         float up = DotProduct(origin, axis[2]);
+        float fwd = DotProduct(origin, axis[0]);
+        float depth_snap = min(texel, 32.0f);
         float snapped_side = floorf(side / texel + 0.5f) * texel;
         float snapped_up = floorf(up / texel + 0.5f) * texel;
+        float snapped_fwd = floorf(fwd / depth_snap + 0.5f) * depth_snap;
         VectorMA(origin, snapped_side - side, axis[1], origin);
         VectorMA(origin, snapped_up - up, axis[2], origin);
+        VectorMA(origin, snapped_fwd - fwd, axis[0], origin);
     }
 
     VectorCopy(origin, view->origin);
     view->ortho_size = ortho_size;
     view->near_z = 0.0f;
     view->far_z = max(depth_radius * 2.0f, 256.0f);
+}
+
+static float ShadowFrontend_CubeFaceGuardDeg(int resolution,
+                                             shadow_filter_family_t filter_family,
+                                             float softness)
+{
+    float texel_deg = 90.0f / (float)max(resolution, 64);
+    float s = Q_clipf(softness, 0.25f, 4.0f);
+    if (filter_family == SHADOW_FILTER_PCSS) {
+        return Q_clipf(texel_deg * (4.5f * s + 4.0f), 1.0f, 7.5f);
+    }
+    return Q_clipf(texel_deg * (2.2f * s + 2.0f), 0.5f, 4.5f);
 }
 
 static void ShadowFrontend_AssignPage(shadow_frontend_state_t *state,
@@ -2934,6 +2975,10 @@ static void ShadowFrontend_AssignPage(shadow_frontend_state_t *state,
     slot->last_used_frame = state->frame_number;
 
     bool static_changed = (view->dirty_reasons != SHADOW_DIRTY_NONE);
+    const bool fresh_page = (view->dirty_reasons & (SHADOW_DIRTY_NEW_PAGE |
+                                                    SHADOW_DIRTY_EVICTION |
+                                                    SHADOW_DIRTY_WORLD_BSP |
+                                                    SHADOW_DIRTY_FILTER_FAMILY)) != 0;
     if (policy->cache_mode == SHADOW_CACHE_NONE) {
         view->dirty_reasons |= SHADOW_DIRTY_LIGHT_PARAMS;
         static_changed = true;
@@ -2943,6 +2988,12 @@ static void ShadowFrontend_AssignPage(shadow_frontend_state_t *state,
         if (slot->content_hash != view->content_hash) {
             view->dirty_reasons |= SHADOW_DIRTY_LIGHT_PARAMS;
             static_changed = true;
+            if (!fresh_page && slot->content_hash != 0 &&
+                slot->consecutive_light_moves < 255u) {
+                slot->consecutive_light_moves++;
+            }
+        } else if (!fresh_page) {
+            slot->consecutive_light_moves = 0;
         }
         if (slot->static_caster_hash != view->static_caster_hash) {
             view->dirty_reasons |= SHADOW_DIRTY_MOVED_CASTER;
@@ -2969,6 +3020,14 @@ static void ShadowFrontend_AssignPage(shadow_frontend_state_t *state,
     view->static_dirty = static_changed || !slot->has_static_layer;
     view->dynamic_only = (view->dirty_reasons != SHADOW_DIRTY_NONE) &&
                          !view->static_dirty;
+    // Continuously moving views (camera-following sun cascades, player
+    // flashlights, flying projectiles) invalidate their static copy every
+    // frame; skip splitting into two render passes + static layer blit until
+    // the view settles for a frame.
+    view->skip_static_save =
+        !policy->freeze_dirtying &&
+        policy->cache_mode == SHADOW_CACHE_STATIC_REUSE &&
+        slot->consecutive_light_moves >= 2u;
     if (view->dynamic_only) {
         state->stats.dynamic_only_views++;
     }
@@ -3028,16 +3087,15 @@ static void ShadowFrontend_AddView(shadow_frontend_state_t *state,
     } else if (view_type == SHADOW_VIEW_CONE) {
         float base_fov = RAD2DEG(max(light->cone_angle, DEG2RAD(1.0f))) * 2.0f;
         float texel_deg = base_fov / (float)max(view->resolution, 64);
-        float guard = Q_clipf(texel_deg * (2.0f * policy->softness + 2.0f),
-                              0.5f, 3.0f);
+        float guard = Q_clipf(texel_deg * (2.2f * policy->softness + 2.0f),
+                              0.5f, 4.5f);
         view->fov_x = min(base_fov + 2.0f * guard, 176.0f);
     } else {
-        // Cube faces get a small guard band beyond 90 degrees so PCF taps
-        // near a face boundary stay inside the page instead of clamping,
+        // Cube faces get a filter-aware guard band beyond 90 degrees so PCF and
+        // PCSS taps near a face boundary stay inside the page instead of clamping,
         // which otherwise shows up as seams along the 45-degree planes.
-        float texel_deg = 90.0f / (float)max(view->resolution, 64);
-        float guard = Q_clipf(texel_deg * (2.0f * policy->softness + 2.0f),
-                              0.5f, 3.0f);
+        float guard = ShadowFrontend_CubeFaceGuardDeg(
+            view->resolution, filter_family, policy->softness);
         view->fov_x = 90.0f + 2.0f * guard;
     }
     view->fov_y = view->fov_x;
@@ -3151,6 +3209,7 @@ static void ShadowFrontend_BuildViews(shadow_frontend_state_t *state,
         if (!filter_ok || slot->key.storage_family != (uint8_t)active_storage) {
             slot->valid = false;
             slot->has_static_layer = false;
+            slot->consecutive_light_moves = 0;
             slot->dirty_reasons = SHADOW_DIRTY_NONE;
         }
     }
@@ -3210,9 +3269,11 @@ static void ShadowFrontend_BuildViews(shadow_frontend_state_t *state,
                                    light_casters, light_caster_count,
                                    SHADOW_VIEW_CONE, 0, -1, (const vec3_t *)axis);
         } else {
-            float texel_deg = 90.0f / (float)max(light->resolution, 64);
-            float guard = Q_clipf(texel_deg * (2.0f * policy->softness + 2.0f),
-                                  0.5f, 3.0f);
+            int view_res = Q_clip(light->resolution,
+                                  policy->min_resolution,
+                                  policy->max_resolution);
+            float guard = ShadowFrontend_CubeFaceGuardDeg(
+                view_res, filter_family, policy->softness);
             float face_fov = 90.0f + 2.0f * guard;
             for (int face = 0; face < SHADOW_FRONTEND_POINT_FACES; face++) {
                 if (policy->cull_cube_faces && cam && cam->valid &&
@@ -3384,7 +3445,7 @@ static void ShadowFrontend_RunBackend(shadow_frontend_state_t *state,
                     state->resident[idx].static_caster_hash = view->static_caster_hash;
                     state->resident[idx].dynamic_caster_hash = view->dynamic_caster_hash;
                     state->resident[idx].content_hash = view->content_hash;
-                    state->resident[idx].has_static_layer = true;
+                    state->resident[idx].has_static_layer = !view->skip_static_save;
                 }
             }
         }
@@ -3751,6 +3812,9 @@ void ShadowFrontend_Dump(const shadow_frontend_state_t *state,
                s->pcss_fallback_views, s->tracked_entity_lights,
                s->configstring_lights, s->model_excluded_casters,
                s->owner_excluded_casters);
+    Com_Printf("stats culled_faces=%d deferred_budget=%d dynamic_only=%d\n",
+               s->culled_cube_faces, s->deferred_budget_views,
+               s->dynamic_only_views);
 
     Com_Printf("lights (%d):\n", state->light_count);
     for (int i = 0; i < state->light_count; i++) {
@@ -3778,14 +3842,16 @@ void ShadowFrontend_Dump(const shadow_frontend_state_t *state,
             continue;
         }
         char dirty[128];
-        Com_Printf("  [%d] light=%u type=%s face=%d cascade=%d page=%u:%u filter=%s storage=%s casters=%d dynamic=%d dirty=%s\n",
+        Com_Printf("  [%d] light=%u type=%s face=%d cascade=%d res=%d page=%u:%u filter=%s storage=%s casters=%d dynamic=%d save_static=%d dirty=%s\n",
                    i, view->light_index,
                    ShadowFrontend_ViewTypeName(view->view_type),
-                   view->face, view->cascade, view->page.index,
+                   view->face, view->cascade, view->resolution,
+                   view->page.index,
                    view->page.generation,
                    ShadowFrontend_FilterName(view->filter_family),
                    ShadowFrontend_StorageName(view->storage_family),
                    view->caster_count, view->dynamic_caster_count,
+                   view->skip_static_save ? 0 : 1,
                    ShadowFrontend_DirtyReasonString(view->dirty_reasons,
                                                     dirty, sizeof(dirty)));
         if (focus_light >= 0) {

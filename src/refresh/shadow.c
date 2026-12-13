@@ -46,12 +46,15 @@ typedef struct {
 typedef struct {
   uint32_t generation;
   uint32_t layer;
+  int view_res;
   uint64_t last_used_frame;
   bool valid;
 } glShadowPageMapping_t;
 
 typedef struct {
   GLuint fbo;
+  GLuint mip_src_fbo;
+  GLuint mip_dst_fbo;
   GLuint depth_array;
   GLuint dummy_depth_array;
   GLuint dummy_moment_array;
@@ -62,6 +65,8 @@ typedef struct {
   GLuint static_depth_array;
   GLuint static_moment_array;
   bool static_layer_valid[GL_SHADOW_MAX_PAGES];
+  int layer_res[GL_SHADOW_MAX_PAGES];
+  uint64_t dirty_moment_layers_mask;
   glShadowPageMapping_t page_mappings[GL_SHADOW_MAX_PAGES];
   GLuint program;
   GLuint moment_program;
@@ -108,6 +113,12 @@ typedef struct {
   uint32_t sun_cascade_mask;
   bool reallocated_this_frame;
   bool moment_rendered;
+  bool pass_entered;
+  bool pass_moment;
+  int pass_viewport_res;
+  bool pass_polygon_offset_set;
+  float pass_slope_bias;
+  float pass_const_bias;
   GLuint active_program;
   bool matrix_is_identity;
   const shadow_view_desc_t *current_view;
@@ -245,6 +256,18 @@ static float GL_Shadow_ViewReceiverBias(const shadow_view_desc_t *view) {
   return max(min_bias, bias_scale * base);
 }
 
+static int GL_Shadow_ClampResolution(int requested);
+
+static int GL_Shadow_ViewResolution(const shadow_view_desc_t *view) {
+  if (!gl_shadow.resources_ok || gl_shadow.resolution <= 0) {
+    return 64;
+  }
+  if (!view || !qglBlitFramebuffer) {
+    return gl_shadow.resolution;
+  }
+  return min(GL_Shadow_ClampResolution(view->resolution), gl_shadow.resolution);
+}
+
 static float GL_Shadow_ViewNormalOffset(const shadow_view_desc_t *view) {
   float normal_offset = max(gl_shadow.policy.normal_offset, 0.0f);
   if (!view) {
@@ -256,7 +279,8 @@ static float GL_Shadow_ViewNormalOffset(const shadow_view_desc_t *view) {
              view->ortho_size > 0.0f && gl_shadow.resolution > 0) {
     // Scale sun cascade normal offset gently with world-space texel size so
     // distant cascades stay free of grazing acne without detaching Cascade 0.
-    float texel_world = view->ortho_size / (float)gl_shadow.resolution;
+    int view_res = GL_Shadow_ViewResolution(view);
+    float texel_world = view->ortho_size / (float)max(view_res, 1);
     normal_offset = max(normal_offset,
                         normal_offset * Q_clipf(texel_world * 0.75f, 1.0f, 3.0f));
   }
@@ -1010,8 +1034,19 @@ static void GL_Shadow_DestroyStaticCache(void) {
   GL_Shadow_InvalidateTextureBindings();
 }
 
+static void GL_Shadow_ExitPass(void);
+
 static void GL_Shadow_DestroyResources(bool reset_mappings) {
+  GL_Shadow_ExitPass();
   GL_Shadow_DestroyStaticCache();
+  if (gl_shadow.mip_src_fbo) {
+    qglDeleteFramebuffers(1, &gl_shadow.mip_src_fbo);
+    gl_shadow.mip_src_fbo = 0;
+  }
+  if (gl_shadow.mip_dst_fbo) {
+    qglDeleteFramebuffers(1, &gl_shadow.mip_dst_fbo);
+    gl_shadow.mip_dst_fbo = 0;
+  }
   if (gl_shadow.moment_array) {
     qglDeleteTextures(1, &gl_shadow.moment_array);
     gl_shadow.moment_array = 0;
@@ -1035,6 +1070,8 @@ static void GL_Shadow_DestroyResources(bool reset_mappings) {
   gl_shadow.moment_upload_type = 0;
   gl_shadow.moment_format_name = NULL;
   gl_shadow.resources_ok = false;
+  gl_shadow.dirty_moment_layers_mask = 0;
+  memset(gl_shadow.layer_res, 0, sizeof(gl_shadow.layer_res));
   if (reset_mappings) {
     memset(gl_shadow.page_mappings, 0, sizeof(gl_shadow.page_mappings));
   }
@@ -1051,9 +1088,16 @@ static bool GL_Shadow_EnsurePageMapping(const shadow_view_desc_t *view,
     return false;
   }
 
+  const int view_res = GL_Shadow_ClampResolution(view->resolution);
   glShadowPageMapping_t *mapping = &gl_shadow.page_mappings[view->page.index];
   if (mapping->valid && mapping->generation == view->page.generation) {
     mapping->last_used_frame = gl_shadow.frame_counter;
+    if (mapping->view_res != view_res) {
+      mapping->view_res = view_res;
+      if (mapping->layer < GL_SHADOW_MAX_PAGES) {
+        gl_shadow.static_layer_valid[mapping->layer] = false;
+      }
+    }
     *out_layer = mapping->layer;
     return true;
   }
@@ -1072,6 +1116,7 @@ static bool GL_Shadow_EnsurePageMapping(const shadow_view_desc_t *view,
     }
     mapping->generation = view->page.generation;
     mapping->layer = layer;
+    mapping->view_res = view_res;
     mapping->last_used_frame = gl_shadow.frame_counter;
     mapping->valid = true;
     gl_shadow.static_layer_valid[layer] = false;
@@ -1340,6 +1385,40 @@ static bool GL_Shadow_EnsureResources(int resolution,
   gl_shadow.resources_ok = true;
   gl_shadow.reallocated_this_frame = true;
   gl_shadow.shrink_idle_frames = 0;
+
+  if (storage == SHADOW_STORAGE_MOMENT && gl_shadow.mip_levels > 1 &&
+      qglBlitFramebuffer) {
+    GLenum color_buf = GL_COLOR_ATTACHMENT0;
+    qglGenFramebuffers(1, &gl_shadow.mip_src_fbo);
+    qglGenFramebuffers(1, &gl_shadow.mip_dst_fbo);
+    qglBindFramebuffer(GL_FRAMEBUFFER, gl_shadow.mip_src_fbo);
+    qglDrawBuffers(1, &color_buf);
+    if (qglReadBuffer) {
+      qglReadBuffer(GL_COLOR_ATTACHMENT0);
+    }
+    qglFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               gl_shadow.moment_array, 0, 0);
+    GLenum src_status = qglCheckFramebufferStatus(GL_FRAMEBUFFER);
+
+    qglBindFramebuffer(GL_FRAMEBUFFER, gl_shadow.mip_dst_fbo);
+    qglDrawBuffers(1, &color_buf);
+    if (qglReadBuffer) {
+      qglReadBuffer(GL_COLOR_ATTACHMENT0);
+    }
+    qglFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               gl_shadow.moment_array, 1, 0);
+    GLenum dst_status = qglCheckFramebufferStatus(GL_FRAMEBUFFER);
+    qglBindFramebuffer(GL_FRAMEBUFFER, glr.framebuffer_bound ? FBO_SCENE : 0);
+
+    if (src_status != GL_FRAMEBUFFER_COMPLETE ||
+        dst_status != GL_FRAMEBUFFER_COMPLETE) {
+      qglDeleteFramebuffers(1, &gl_shadow.mip_src_fbo);
+      qglDeleteFramebuffers(1, &gl_shadow.mip_dst_fbo);
+      gl_shadow.mip_src_fbo = 0;
+      gl_shadow.mip_dst_fbo = 0;
+    }
+  }
+
   GL_Shadow_EnsureStaticCache();
   if (allocated) {
     *allocated = true;
@@ -1427,6 +1506,7 @@ static void GL_Shadow_RegisterView(const shadow_view_desc_t *view,
   float linear_inv_range = 0.0f;
   GL_Shadow_ViewLinearDepthParams(view, &linear_near, &linear_inv_range);
 
+  const int view_res = GL_Shadow_ViewResolution(view);
   glShadowPage_t *page = &gls.u_shadows.pages[view->page.index];
   GL_Shadow_MultiplyMatrix(proj_matrix, view_matrix, page->matrix);
   page->params[0] = (float)view->filter_family;
@@ -1434,7 +1514,7 @@ static void GL_Shadow_RegisterView(const shadow_view_desc_t *view,
   page->params[2] = GL_Shadow_ViewReceiverBias(view);
   page->params[3] = GL_Shadow_ViewNormalOffset(view);
   page->location[0] = (float)physical_layer;
-  page->location[1] = 0.0f;
+  page->location[1] = (float)view_res / (float)max(gl_shadow.resolution, 1);
   page->location[2] = linear_near;
   page->location[3] = linear_inv_range;
 
@@ -2324,7 +2404,8 @@ static void GL_Shadow_QueueWorldFaceGpu(const mface_t *face) {
   if ((size_t)face->firstindex + num_indices > gl_static.world.num_indices) {
     return;
   }
-  if ((face->drawflags & SURF_ALPHATEST) && face->texinfo &&
+  if (face->texinfo &&
+      ((face->drawflags | face->texinfo->c.flags) & SURF_ALPHATEST) &&
       face->texinfo->image && face->texinfo->image->texnum) {
     if (GL_Shadow_EnsureAlphaFaces(gl_shadow.alpha_faces_count + 1u)) {
       glShadowAlphaFace_t *entry =
@@ -2767,8 +2848,9 @@ static void GL_Shadow_SetupViewMatrices(const shadow_view_desc_t *view,
 }
 
 static void GL_Shadow_BlitStaticLayer(GLuint src_fbo, GLuint dst_fbo,
-                                      int page_index, bool moment) {
-  const int res = gl_shadow.resolution;
+                                      int page_index, int view_res,
+                                      bool moment) {
+  const int res = Q_clip(view_res, 1, gl_shadow.resolution);
   qglBindFramebuffer(GL_FRAMEBUFFER, gl_shadow.static_fbo);
   qglFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
                              gl_shadow.static_depth_array, 0, page_index);
@@ -2793,6 +2875,198 @@ static void GL_Shadow_BlitStaticLayer(GLuint src_fbo, GLuint dst_fbo,
   GLbitfield mask = GL_DEPTH_BUFFER_BIT | (moment ? GL_COLOR_BUFFER_BIT : 0);
   qglBlitFramebuffer(0, 0, res, res, 0, 0, res, res, mask, GL_NEAREST);
   qglBindFramebuffer(GL_FRAMEBUFFER, gl_shadow.fbo);
+}
+
+static void GL_Shadow_EnterPass(bool moment) {
+  if (gl_shadow.pass_entered) {
+    if (gl_shadow.pass_moment != moment) {
+      GLenum draw_buffer = moment ? GL_COLOR_ATTACHMENT0 : GL_NONE;
+      qglDrawBuffers(1, &draw_buffer);
+      if (qglReadBuffer) {
+        qglReadBuffer(moment ? GL_COLOR_ATTACHMENT0 : GL_NONE);
+      }
+      if (moment) {
+        qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+      } else {
+        qglColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+      }
+      gl_shadow.pass_moment = moment;
+      gl_shadow.active_program = 0;
+    }
+    return;
+  }
+
+  qglBindFramebuffer(GL_FRAMEBUFFER, gl_shadow.fbo);
+  GLenum draw_buffer = moment ? GL_COLOR_ATTACHMENT0 : GL_NONE;
+  qglDrawBuffers(1, &draw_buffer);
+  if (qglReadBuffer) {
+    qglReadBuffer(moment ? GL_COLOR_ATTACHMENT0 : GL_NONE);
+  }
+  if (moment) {
+    qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  } else {
+    qglColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+  }
+  GL_ClearDepth(1.0f);
+  GL_DepthRange(0.0f, 1.0f);
+  qglDepthMask(GL_TRUE);
+  qglEnable(GL_DEPTH_TEST);
+  qglDepthFunc(GL_LEQUAL);
+  qglDisable(GL_STENCIL_TEST);
+  qglDisable(GL_BLEND);
+  qglEnable(GL_POLYGON_OFFSET_FILL);
+  glr.shadow_pass_active = true;
+  gl_shadow.active_program = 0;
+  gl_shadow.pass_entered = true;
+  gl_shadow.pass_moment = moment;
+  gl_shadow.pass_viewport_res = 0;
+  gl_shadow.pass_polygon_offset_set = false;
+}
+
+static void GL_Shadow_ExitPass(void) {
+  if (!gl_shadow.pass_entered) {
+    return;
+  }
+  qglDisable(GL_POLYGON_OFFSET_FILL);
+  qglFrontFace(GL_CW);
+  qglCullFace(GL_BACK);
+  qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  if (draw.scissor) {
+    qglEnable(GL_SCISSOR_TEST);
+  } else {
+    qglDisable(GL_SCISSOR_TEST);
+  }
+  glr.shadow_pass_active = false;
+  gl_shadow.current_view = NULL;
+  gl_shadow.pass_entered = false;
+  gl_shadow.pass_viewport_res = 0;
+  gl_shadow.pass_polygon_offset_set = false;
+  qglBindFramebuffer(GL_FRAMEBUFFER, glr.framebuffer_bound ? FBO_SCENE : 0);
+  GL_Shadow_InvalidateState();
+}
+
+static void GL_Shadow_GenerateDirtyMomentMips(void) {
+  if (gl_shadow.storage_family != SHADOW_STORAGE_MOMENT ||
+      !gl_shadow.moment_array || !gl_shadow.moment_rendered ||
+      gl_shadow.mip_levels <= 1) {
+    return;
+  }
+
+  if (gl_shadow.mip_src_fbo && gl_shadow.mip_dst_fbo && qglBlitFramebuffer &&
+      gl_shadow.dirty_moment_layers_mask != 0) {
+    qglDisable(GL_SCISSOR_TEST);
+    qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    uint64_t mask = gl_shadow.dirty_moment_layers_mask;
+    for (int layer = 0; layer < gl_shadow.page_capacity && mask; layer++) {
+      if (!(mask & BIT_ULL(layer))) {
+        continue;
+      }
+      mask &= ~BIT_ULL(layer);
+      int src_size = gl_shadow.layer_res[layer];
+      if (src_size <= 0 || src_size > gl_shadow.resolution) {
+        src_size = gl_shadow.resolution;
+      }
+      for (int level = 1; level < gl_shadow.mip_levels; level++) {
+        int dst_size = max(src_size >> 1, 1);
+        qglBindFramebuffer(GL_READ_FRAMEBUFFER, gl_shadow.mip_src_fbo);
+        qglFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                   gl_shadow.moment_array, level - 1, layer);
+        qglBindFramebuffer(GL_DRAW_FRAMEBUFFER, gl_shadow.mip_dst_fbo);
+        qglFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                   gl_shadow.moment_array, level, layer);
+        qglBlitFramebuffer(0, 0, src_size, src_size, 0, 0, dst_size, dst_size,
+                           GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        src_size = dst_size;
+      }
+    }
+    qglBindFramebuffer(GL_FRAMEBUFFER,
+                       gl_shadow.pass_entered
+                           ? gl_shadow.fbo
+                           : (glr.framebuffer_bound ? FBO_SCENE : 0));
+    return;
+  }
+
+  if (qglGenerateMipmap) {
+    GL_Shadow_ExitPass();
+    GL_ForceTexture(TMU_SHADOW_MOMENT, gl_shadow.moment_array);
+    qglGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+  }
+}
+
+static uint8_t GL_Shadow_ClassifyCasterBucket(const shadow_caster_t *caster) {
+  if (!caster || !caster->model) {
+    return 3u;
+  }
+  if (caster->model & BIT(31)) {
+    return 0u;
+  }
+  const model_t *model = MOD_ForHandle(caster->model);
+  if (!model || model->type != MOD_ALIAS) {
+    return 3u;
+  }
+#if USE_MD5
+  if (model->skeleton && model->buffers[0] && model->buffers[1]) {
+    return 2u;
+  }
+#endif
+  if (model->buffers[0] && model->buffers[1]) {
+    return 1u;
+  }
+  return 3u;
+}
+
+static void GL_Shadow_DrawCasterRange(const shadow_caster_t *casters,
+                                      const int *caster_indices,
+                                      int start, int end,
+                                      const shadow_view_desc_t *view,
+                                      const mat4_t view_matrix) {
+  if (!casters || !caster_indices || end <= start) {
+    return;
+  }
+  const int count = end - start;
+  if (count <= 2) {
+    for (int i = start; i < end; i++) {
+      int caster_index = caster_indices[i];
+      if (caster_index >= 0) {
+        GL_Shadow_DrawCasterGeometry(&casters[caster_index], view, view_matrix);
+      }
+    }
+    return;
+  }
+
+  // Bucket casters by shader/VAO pipeline (bmodel -> MD2 -> MD5 -> CPU) in
+  // fixed-size chunks so each view minimizes GL program and buffer switches
+  // without heap allocations.
+  for (int chunk = start; chunk < end; chunk += 256) {
+    int chunk_end = min(chunk + 256, end);
+    uint8_t kinds[256];
+    uint8_t present_mask = 0;
+    for (int i = chunk; i < chunk_end; i++) {
+      int caster_index = caster_indices[i];
+      uint8_t bucket = caster_index >= 0
+          ? GL_Shadow_ClassifyCasterBucket(&casters[caster_index])
+          : 4u;
+      kinds[i - chunk] = bucket;
+      if (bucket < 4u) {
+        present_mask |= (uint8_t)(1u << bucket);
+      }
+    }
+    for (uint8_t bucket = 0; bucket < 4u; bucket++) {
+      if (!(present_mask & (1u << bucket))) {
+        continue;
+      }
+      for (int i = chunk; i < chunk_end; i++) {
+        if (kinds[i - chunk] != bucket) {
+          continue;
+        }
+        int caster_index = caster_indices[i];
+        if (caster_index >= 0) {
+          GL_Shadow_DrawCasterGeometry(&casters[caster_index], view,
+                                       view_matrix);
+        }
+      }
+    }
+  }
 }
 
 void GL_Shadow_Init(void) {
@@ -2916,6 +3190,7 @@ void GL_Shadow_BeginFrame(void *userdata,
   gl_shadow.active_light_sphere_count = 0;
   gl_shadow.reallocated_this_frame = false;
   gl_shadow.moment_rendered = false;
+  gl_shadow.dirty_moment_layers_mask = 0;
   gl_shadow.world_faces_considered = 0;
   gl_shadow.world_faces_submitted = 0;
 
@@ -3019,6 +3294,7 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
 
   const bool moment = view->storage_family == SHADOW_STORAGE_MOMENT;
   const int physical_layer = (int)mapping->layer;
+  const int view_res = GL_Shadow_ViewResolution(view);
   const bool has_static_cache =
       gl_shadow.policy.cache_mode == SHADOW_CACHE_STATIC_REUSE &&
       gl_shadow.static_fbo && gl_shadow.static_depth_array &&
@@ -3026,45 +3302,33 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
   const bool can_reuse_static =
       has_static_cache && view->dynamic_only &&
       !gl_shadow.reallocated_this_frame &&
-      gl_shadow.static_layer_valid[physical_layer];
+      gl_shadow.static_layer_valid[physical_layer] &&
+      gl_shadow.layer_res[physical_layer] == view_res;
 
-  qglBindFramebuffer(GL_FRAMEBUFFER, gl_shadow.fbo);
-  GLenum draw_buffer = moment ? GL_COLOR_ATTACHMENT0 : GL_NONE;
-  qglDrawBuffers(1, &draw_buffer);
-  if (qglReadBuffer) {
-    qglReadBuffer(moment ? GL_COLOR_ATTACHMENT0 : GL_NONE);
-  }
+  GL_Shadow_EnterPass(moment);
   qglFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
                              gl_shadow.depth_array, 0, physical_layer);
   if (moment) {
     qglFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                gl_shadow.moment_array, 0, physical_layer);
   }
-  qglViewport(0, 0, gl_shadow.resolution, gl_shadow.resolution);
-  if (draw.scissor) {
-    qglDisable(GL_SCISSOR_TEST);
+  if (gl_shadow.pass_viewport_res != view_res) {
+    qglViewport(0, 0, view_res, view_res);
+    if (view_res < gl_shadow.resolution) {
+      qglEnable(GL_SCISSOR_TEST);
+      qglScissor(0, 0, view_res, view_res);
+    } else {
+      qglDisable(GL_SCISSOR_TEST);
+    }
+    gl_shadow.pass_viewport_res = view_res;
   }
-  if (moment) {
-    qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-  } else {
-    qglColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-  }
-  GL_ClearDepth(1.0f);
-  GL_DepthRange(0.0f, 1.0f);
-  qglDepthMask(GL_TRUE);
-  qglEnable(GL_DEPTH_TEST);
-  qglDepthFunc(GL_LEQUAL);
-  qglDisable(GL_STENCIL_TEST);
-  qglDisable(GL_BLEND);
-  glr.shadow_pass_active = true;
-  gl_shadow.active_program = 0;
   gl_shadow.current_view = view;
   memcpy(gl_shadow.current_view_matrix, view_matrix, sizeof(mat4_t));
   gl_shadow.matrix_is_identity = true;
 
   if (can_reuse_static) {
     GL_Shadow_BlitStaticLayer(gl_shadow.static_fbo, gl_shadow.fbo,
-                              physical_layer, moment);
+                              physical_layer, view_res, moment);
   } else {
     if (moment) {
       GLfloat clear_color[4] = {1.0f, 1.0f, 0.0f, 1.0f};
@@ -3093,9 +3357,21 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
   }
 
   GL_Shadow_SetCullState(true, view, false);
-  qglEnable(GL_POLYGON_OFFSET_FILL);
-  qglPolygonOffset(GL_Shadow_ViewSlopeBias(view),
-                   GL_Shadow_ViewConstantBias(view));
+  const float slope_bias = GL_Shadow_ViewSlopeBias(view);
+  const float const_bias = GL_Shadow_ViewConstantBias(view);
+  if (!gl_shadow.pass_polygon_offset_set ||
+      gl_shadow.pass_slope_bias != slope_bias ||
+      gl_shadow.pass_const_bias != const_bias) {
+    qglPolygonOffset(slope_bias, const_bias);
+    gl_shadow.pass_slope_bias = slope_bias;
+    gl_shadow.pass_const_bias = const_bias;
+    gl_shadow.pass_polygon_offset_set = true;
+  }
+  // Reset active_program on moment views so per-view linear-depth uniforms
+  // (near_z, inv_range) are always refreshed for the new view.
+  if (moment) {
+    gl_shadow.active_program = 0;
+  }
   GL_Shadow_UseOpaqueProgram(view);
 
   GL_ForceMatrix(gl_identity, view_matrix);
@@ -3116,44 +3392,30 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
     ShadowFrontend_InitViewCull(view, &view_cull);
     GL_Shadow_DrawWorldDepth(view, &view_cull);
 
-    for (int i = 0; i < split; i++) {
-      int caster_index = caster_indices ? caster_indices[i] : -1;
-      if (caster_index < 0 || !casters) {
-        continue;
-      }
-      GL_Shadow_DrawCasterGeometry(&casters[caster_index], view, view_matrix);
-    }
+    GL_Shadow_DrawCasterRange(casters, caster_indices, 0, split, view,
+                              view_matrix);
     GL_Shadow_FlushPositions();
 
     if (has_static_cache) {
-      GL_Shadow_BlitStaticLayer(gl_shadow.fbo, gl_shadow.static_fbo,
-                                physical_layer, moment);
-      gl_shadow.static_layer_valid[physical_layer] = true;
+      if (!view->skip_static_save) {
+        GL_Shadow_BlitStaticLayer(gl_shadow.fbo, gl_shadow.static_fbo,
+                                  physical_layer, view_res, moment);
+        gl_shadow.static_layer_valid[physical_layer] = true;
+      } else {
+        gl_shadow.static_layer_valid[physical_layer] = false;
+      }
     }
   }
 
-  for (int i = split; i < caster_count; i++) {
-    int caster_index = caster_indices ? caster_indices[i] : -1;
-    if (caster_index < 0 || !casters) {
-      continue;
-    }
-    GL_Shadow_DrawCasterGeometry(&casters[caster_index], view, view_matrix);
-  }
+  GL_Shadow_DrawCasterRange(casters, caster_indices, split, caster_count, view,
+                            view_matrix);
   GL_Shadow_FlushPositions();
 
-  qglDisable(GL_POLYGON_OFFSET_FILL);
-  qglFrontFace(GL_CW);
-  qglCullFace(GL_BACK);
-  qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-  if (draw.scissor) {
-    qglEnable(GL_SCISSOR_TEST);
-  }
-  glr.shadow_pass_active = false;
   gl_shadow.current_view = NULL;
-  qglBindFramebuffer(GL_FRAMEBUFFER, glr.framebuffer_bound ? FBO_SCENE : 0);
-  GL_Shadow_InvalidateState();
+  gl_shadow.layer_res[physical_layer] = view_res;
   if (moment) {
     gl_shadow.moment_rendered = true;
+    gl_shadow.dirty_moment_layers_mask |= BIT_ULL(physical_layer);
   }
   return true;
 }
@@ -3207,12 +3469,8 @@ void GL_Shadow_EndFrame(void *userdata,
     }
   }
 
-  if (gl_shadow.storage_family == SHADOW_STORAGE_MOMENT &&
-      gl_shadow.moment_array && gl_shadow.moment_rendered &&
-      gl_shadow.mip_levels > 1 && qglGenerateMipmap) {
-    GL_ForceTexture(TMU_SHADOW_MOMENT, gl_shadow.moment_array);
-    qglGenerateMipmap(GL_TEXTURE_2D_ARRAY);
-  }
+  GL_Shadow_GenerateDirtyMomentMips();
+  GL_Shadow_ExitPass();
 
   gl_shadow.sun_active =
       gls.u_shadows.params[0] > 0.0f && gls.u_shadows.sun[0] >= 0.0f &&

@@ -4708,6 +4708,85 @@ bool VK_Shadow_EnsurePage(void *userdata, const shadow_view_desc_t *view)
            vk_shadow.pool_reallocated_this_frame[pool_index];
 }
 
+static uint32_t VK_Shadow_DrawKindSortKey(vk_shadow_draw_kind_t kind)
+{
+    switch (kind) {
+    case VK_SHADOW_DRAW_WORLD_OPAQUE:  return 0u;
+    case VK_SHADOW_DRAW_BMODEL_OPAQUE: return 1u;
+    case VK_SHADOW_DRAW_MD2:           return 2u;
+    case VK_SHADOW_DRAW_MD5:           return 3u;
+    case VK_SHADOW_DRAW_CPU_OPAQUE:    return 4u;
+    case VK_SHADOW_DRAW_WORLD_ALPHA:   return 5u;
+    case VK_SHADOW_DRAW_BMODEL_ALPHA:  return 6u;
+    case VK_SHADOW_DRAW_CPU_ALPHA:     return 7u;
+    default:                           return 8u;
+    }
+}
+
+static int VK_Shadow_CompareDraws(const void *lhs, const void *rhs)
+{
+    const vk_shadow_draw_t *a = lhs;
+    const vk_shadow_draw_t *b = rhs;
+    uint32_t ka = VK_Shadow_DrawKindSortKey(a->kind);
+    uint32_t kb = VK_Shadow_DrawKindSortKey(b->kind);
+    if (ka != kb) {
+        return ka < kb ? -1 : 1;
+    }
+    if (a->two_sided != b->two_sided) {
+        return a->two_sided ? 1 : -1;
+    }
+    uintptr_t da = (uintptr_t)a->descriptor_set;
+    uintptr_t db = (uintptr_t)b->descriptor_set;
+    if (da != db) {
+        return da < db ? -1 : 1;
+    }
+    uintptr_t va = (uintptr_t)a->vertex_buffer;
+    uintptr_t vb = (uintptr_t)b->vertex_buffer;
+    if (va != vb) {
+        return va < vb ? -1 : 1;
+    }
+    uintptr_t ia = (uintptr_t)a->index_buffer;
+    uintptr_t ib = (uintptr_t)b->index_buffer;
+    if (ia != ib) {
+        return ia < ib ? -1 : 1;
+    }
+    if (a->new_frame_offset != b->new_frame_offset) {
+        return a->new_frame_offset < b->new_frame_offset ? -1 : 1;
+    }
+    if (a->old_frame_offset != b->old_frame_offset) {
+        return a->old_frame_offset < b->old_frame_offset ? -1 : 1;
+    }
+    if (a->instance_index != b->instance_index) {
+        return a->instance_index < b->instance_index ? -1 : 1;
+    }
+    if (a->first != b->first) {
+        return a->first < b->first ? -1 : 1;
+    }
+    return 0;
+}
+
+static void VK_Shadow_SortDrawRange(uint32_t first_draw, uint32_t draw_count)
+{
+    if (draw_count <= 1u || first_draw >= vk_shadow.draw_count ||
+        draw_count > vk_shadow.draw_count - first_draw) {
+        return;
+    }
+    vk_shadow_draw_t *base = vk_shadow.draws + first_draw;
+    if (draw_count <= 32u) {
+        for (uint32_t i = 1u; i < draw_count; i++) {
+            vk_shadow_draw_t key = base[i];
+            uint32_t j = i;
+            while (j > 0u && VK_Shadow_CompareDraws(&key, &base[j - 1u]) < 0) {
+                base[j] = base[j - 1u];
+                j--;
+            }
+            base[j] = key;
+        }
+        return;
+    }
+    qsort(base, draw_count, sizeof(*base), VK_Shadow_CompareDraws);
+}
+
 bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
                           const shadow_caster_t *casters,
                           const int *caster_indices, int caster_count)
@@ -4771,7 +4850,8 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
     job->bias_scale = VK_Shadow_ViewConstantBias(view);
     job->storage_family = view->storage_family;
     job->load_static = can_reuse_static;
-    job->save_static = !can_reuse_static && has_static_cache;
+    job->save_static = !can_reuse_static && has_static_cache &&
+                       !view->skip_static_save;
     VK_Shadow_BuildPush(view, job->push.view_proj);
     job->push.filter = (float)view->filter_family;
     job->push.evsm_exponent = VK_Shadow_EvsmExponent();
@@ -4828,6 +4908,7 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
                                        &job->static_draw_count)) {
             goto fail;
         }
+        VK_Shadow_SortDrawRange(job->static_first_draw, job->static_draw_count);
     }
 
     job->dynamic_first_draw = vk_shadow.draw_count;
@@ -4836,10 +4917,16 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
                                    allow_cull, &job->dynamic_draw_count)) {
         goto fail;
     }
+    VK_Shadow_SortDrawRange(job->dynamic_first_draw, job->dynamic_draw_count);
 
     if (sync_only) {
         mapping->slot_version[slot] = mapping->latest_version;
-        mapping->slot_static_version[slot] = mapping->latest_static_version;
+        if (!can_reuse_static && !job->save_static) {
+            s->static_layer_valid[pool_layer] = false;
+            mapping->slot_static_version[slot] = 0;
+        } else {
+            mapping->slot_static_version[slot] = mapping->latest_static_version;
+        }
     } else {
         const bool static_truly_dirty = !view->dynamic_only &&
             (!slot_first_init ||
@@ -4851,10 +4938,16 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
         mapping->latest_version++;
         mapping->slot_version[slot] = mapping->latest_version;
         if (!can_reuse_static) {
-            if (static_truly_dirty || mapping->latest_static_version == 0) {
-                mapping->latest_static_version++;
+            if (job->save_static) {
+                if (static_truly_dirty || mapping->latest_static_version == 0) {
+                    mapping->latest_static_version++;
+                }
+                mapping->slot_static_version[slot] =
+                    mapping->latest_static_version;
+            } else {
+                s->static_layer_valid[pool_layer] = false;
+                mapping->slot_static_version[slot] = 0;
             }
-            mapping->slot_static_version[slot] = mapping->latest_static_version;
         }
     }
 
@@ -5530,10 +5623,11 @@ static void VK_Shadow_GenerateMomentMips(VkCommandBuffer cmd,
                                          const uint32_t *pages,
                                          uint32_t page_count)
 {
-    if (!moment_image || !page_count) {
+    if (!moment_image || !page_count || page_count > VK_SHADOW_MAX_PAGES) {
         return;
     }
-    if (vk_shadow.mip_levels <= 1) {
+    const uint32_t mip_levels = (uint32_t)vk_shadow.mip_levels;
+    if (mip_levels <= 1u) {
         VK_Shadow_MomentBarrierPages(
             cmd, moment_image, pages, page_count, 0, 1,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -5545,36 +5639,51 @@ static void VK_Shadow_GenerateMomentMips(VkCommandBuffer cmd,
         return;
     }
 
-    int src_size = vk_shadow.resolution;
-    for (uint32_t level = 1; level < (uint32_t)vk_shadow.mip_levels; level++) {
-        VK_Shadow_MomentBarrierPages(
-            cmd, moment_image, pages, page_count, level - 1, 1,
-            level == 1 ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
-                       : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            level == 1 ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
-                       : VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK_ACCESS_TRANSFER_READ_BIT,
-            level == 1 ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
-                       : VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT);
-
-        VK_Shadow_MomentBarrierPages(
-            cmd, moment_image, pages, page_count, level, 1,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            VK_ACCESS_SHADER_READ_BIT,
-            VK_ACCESS_TRANSFER_WRITE_BIT,
+    // Batch mip 0 (COLOR_ATTACHMENT -> TRANSFER_SRC) and mips 1..M-1
+    // (SHADER_READ_ONLY -> TRANSFER_DST) into a single pre-blit barrier.
+    VkImageMemoryBarrier barriers[VK_SHADOW_MAX_PAGES * 2];
+    uint32_t barrier_count = 0;
+    for (uint32_t i = 0; i < page_count; i++) {
+        barriers[barrier_count++] = (VkImageMemoryBarrier){
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = moment_image,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, pages[i], 1 },
+        };
+        barriers[barrier_count++] = (VkImageMemoryBarrier){
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = moment_image,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 1, mip_levels - 1u,
+                                  pages[i], 1 },
+        };
+    }
+    vkCmdPipelineBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL,
+        barrier_count, barriers);
 
+    int src_size = vk_shadow.resolution;
+    for (uint32_t level = 1; level < mip_levels; level++) {
         int dst_size = max(src_size >> 1, 1);
         VkImageBlit blits[VK_SHADOW_MAX_PAGES];
         for (uint32_t i = 0; i < page_count; i++) {
-            blits[i] = (VkImageBlit) {
+            blits[i] = (VkImageBlit){
                 .srcSubresource = {
                     .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                    .mipLevel = level - 1,
+                    .mipLevel = level - 1u,
                     .baseArrayLayer = pages[i],
                     .layerCount = 1,
                 },
@@ -5599,26 +5708,52 @@ static void VK_Shadow_GenerateMomentMips(VkCommandBuffer cmd,
                        moment_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                        page_count, blits, VK_FILTER_LINEAR);
 
-        VK_Shadow_MomentBarrierPages(
-            cmd, moment_image, pages, page_count, level - 1, 1,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_ACCESS_TRANSFER_READ_BIT,
-            VK_ACCESS_SHADER_READ_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        if (level + 1u < mip_levels) {
+            VK_Shadow_MomentBarrierPages(
+                cmd, moment_image, pages, page_count, level, 1,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT);
+        }
         src_size = dst_size;
     }
 
-    VK_Shadow_MomentBarrierPages(
-        cmd, moment_image, pages, page_count,
-        (uint32_t)vk_shadow.mip_levels - 1, 1,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_ACCESS_SHADER_READ_BIT,
-        VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    // Batch mips 0..M-2 (TRANSFER_SRC) and mip M-1 (TRANSFER_DST) back to
+    // SHADER_READ_ONLY_OPTIMAL in a single post-blit barrier.
+    barrier_count = 0;
+    for (uint32_t i = 0; i < page_count; i++) {
+        barriers[barrier_count++] = (VkImageMemoryBarrier){
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = moment_image,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_levels - 1u,
+                                  pages[i], 1 },
+        };
+        barriers[barrier_count++] = (VkImageMemoryBarrier){
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = moment_image,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, mip_levels - 1u, 1,
+                                  pages[i], 1 },
+        };
+    }
+    vkCmdPipelineBarrier(
+        cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL,
+        barrier_count, barriers);
 }
 
 static void VK_Shadow_RecordDrawRange(VkCommandBuffer cmd,
@@ -5890,25 +6025,44 @@ static void VK_Shadow_RecordResolutionPool(
     }
 
     // Transition only the layers being rendered this frame instead of the
-    // entire texture array, preserving untouched cached pages without barrier
-    // stalls across the full layer range.
-    VK_Shadow_DepthBarrierPages(
-        cmd, slot->image, depth_aspect, dirty_pages, dirty_page_count,
-        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
-        VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-        VK_ACCESS_SHADER_READ_BIT,
-        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT);
-    if (moment) {
-        VK_Shadow_MomentBarrierPages(
-            cmd, slot->moment_image, dirty_pages, dirty_page_count, 0, 1,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    // entire texture array, batching depth and moment attachment barriers into
+    // a single command when moment shadows are active.
+    {
+        VkImageMemoryBarrier pre_barriers[VK_SHADOW_MAX_PAGES * 2];
+        uint32_t pre_count = 0;
+        for (uint32_t i = 0; i < dirty_page_count; i++) {
+            pre_barriers[pre_count++] = (VkImageMemoryBarrier){
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                .newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                .srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
+                .dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = slot->image,
+                .subresourceRange = { depth_aspect, 0, 1, dirty_pages[i], 1 },
+            };
+            if (moment && slot->moment_image) {
+                pre_barriers[pre_count++] = (VkImageMemoryBarrier){
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                    .oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    .newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    .srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
+                    .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = slot->moment_image,
+                    .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1,
+                                          dirty_pages[i], 1 },
+                };
+            }
+        }
+        vkCmdPipelineBarrier(
+            cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                (moment ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : 0),
+            0, 0, NULL, 0, NULL, pre_count, pre_barriers);
     }
     if (vk_shadow.has_static_cache) {
         VK_Shadow_InitializeStaticLayouts(cmd, slot);
@@ -6004,6 +6158,7 @@ static void VK_Shadow_RecordResolutionPool(
             VK_Shadow_RecordDrawRange(cmd, frame, job, job->dynamic_first_draw,
                                       job->dynamic_draw_count);
             vkCmdEndRenderPass(cmd);
+            slot->static_layer_valid[job->pool_layer] = false;
             continue;
         }
         vkCmdEndRenderPass(cmd);
