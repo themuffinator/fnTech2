@@ -24,6 +24,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_client.h"
 #include "ufoai/ufoai_bridge.h"
 #include "shared/kmq2_game.h"
+#include "shared/kingpin_game.h"
+#include "shared/sin_game.h"
 
 static cvar_t   *scr_viewsize;
 static cvar_t   *scr_showpause;
@@ -1310,6 +1312,60 @@ static void SCR_TimeRefresh_f(void)
 
 //============================================================================
 
+static const char *SCR_DefaultCrosshairString(void)
+{
+    if (Com_GameIsQ2RE())
+        return "3";
+    if (Com_GameIsQ2Test() || Com_GameIsAnachronox() || Com_GameIsUfoAI())
+        return "0";
+    return "1";
+}
+
+static float SCR_CrosshairBaseScale(int w, int h)
+{
+    int max_dim = max(w, h);
+    if (max_dim <= 0)
+        return 1.0f;
+
+    if (Com_GameIsBlendo()) {
+        /* Blendo ships 16x16 pics/ch1.tga and uses crosshair_scale 0.5 in
+         * retail kmq2config.cfg so the center dot renders at 8x8 virtual units. */
+        return (max_dim > 8) ? (8.0f / (float)max_dim) : 1.0f;
+    }
+
+    if (Com_GameIsHeretic2()) {
+        /* Heretic II sprites/fx/crosshair_0..2.m8 are 32x32 additive sprites
+         * spanning nearly the full canvas; normalize to 16 virtual units
+         * (32x32 physical px = 1:1 native texels at 720p/1080p). */
+        return (max_dim > 16) ? (16.0f / (float)max_dim) : 1.0f;
+    }
+
+    /* Normalize high-resolution crosshair assets (Q2RE 64x64 ch1..ch19 PNGs
+     * alongside 32x32 ch6/ch20..ch29, Paintball 2 128x128 ch4/ch9, or HD
+     * crosshair packs) into 32-unit virtual HUD space while preserving classic
+     * 8x8 / 16x16 / 32x32 assets at their native virtual size. */
+    if (max_dim > 32)
+        return 32.0f / (float)max_dim;
+
+    return 1.0f;
+}
+
+static float SCR_HitMarkerBaseScale(int w, int h)
+{
+    int max_dim = max(w, h);
+    if (max_dim > 24)
+        return 24.0f / (float)max_dim;
+    return 1.0f;
+}
+
+static float SCR_DamageDisplayBaseScale(int w, int h)
+{
+    int max_dim = max(w, h);
+    if (max_dim > 48)
+        return 48.0f / (float)max_dim;
+    return 1.0f;
+}
+
 static void ch_scale_changed(cvar_t *self)
 {
     int w, h;
@@ -1318,13 +1374,37 @@ static void ch_scale_changed(cvar_t *self)
     scale = Cvar_ClampValue(self, 0.1f, 9.0f);
 
     // prescale
-    R_GetPicSize(&w, &h, scr.crosshair_pic);
-    scr.crosshair_width = Q_rint(w * scale);
-    scr.crosshair_height = Q_rint(h * scale);
+    if (scr.crosshair_pic) {
+        w = h = 0;
+        R_GetPicSize(&w, &h, scr.crosshair_pic);
+        if (w > 0 && h > 0) {
+            float base = SCR_CrosshairBaseScale(w, h);
+            scr.crosshair_width = max(1, Q_rint((float)w * base * scale));
+            scr.crosshair_height = max(1, Q_rint((float)h * base * scale));
+        } else {
+            scr.crosshair_width = 0;
+            scr.crosshair_height = 0;
+        }
+    } else {
+        scr.crosshair_width = 0;
+        scr.crosshair_height = 0;
+    }
 
-    R_GetPicSize(&w, &h, scr.hit_marker_pic);
-    scr.hit_marker_width = Q_rint(w * scale);
-    scr.hit_marker_height = Q_rint(h * scale);
+    if (scr.hit_marker_pic) {
+        w = h = 0;
+        R_GetPicSize(&w, &h, scr.hit_marker_pic);
+        if (w > 0 && h > 0) {
+            float base = SCR_HitMarkerBaseScale(w, h);
+            scr.hit_marker_width = max(1, Q_rint((float)w * base * scale));
+            scr.hit_marker_height = max(1, Q_rint((float)h * base * scale));
+        } else {
+            scr.hit_marker_width = 0;
+            scr.hit_marker_height = 0;
+        }
+    } else {
+        scr.hit_marker_width = 0;
+        scr.hit_marker_height = 0;
+    }
 }
 
 static void ch_color_changed(cvar_t *self)
@@ -1341,9 +1421,11 @@ static void ch_color_changed(cvar_t *self)
 
 static void scr_crosshair_changed(cvar_t *self)
 {
-    if (Com_GameIsSoF()) {
-        /* Soldier of Fortune renders its tactical crosshair & sniper reticle in HUD_DrawSoF. */
+    if (Com_GameIsSoF() || Com_GameIsAnachronox() || Com_GameIsUfoAI() || Com_GameUsesQ1Runtime()) {
+        /* SoF draws its tactical reticle in HUD_DrawSoF; Q1/Q1RE/Hexen II draw
+         * in Q1_CL_Draw2D; Anachronox and UFO:AI do not use Q2 crosshair pics. */
         scr.crosshair_pic = 0;
+        ch_scale_changed(ch_scale);
         return;
     }
     if (self->integer > 0) {
@@ -1354,15 +1436,30 @@ static void scr_crosshair_changed(cvar_t *self)
             ch_scale_changed(ch_scale);
             return;
         }
+        if (Com_GameIsHeretic2()) {
+            /* Heretic II Menus.cfg: 1=Cross (crosshair_0), 2=Circle (crosshair_1), 3=Symbol (crosshair_2). */
+            int idx = self->integer - 1;
+            if (idx < 0 || idx > 2)
+                idx = 0;
+            scr.crosshair_pic = R_RegisterImage(va("/sprites/fx/crosshair_%i.m8", idx), IT_PIC,
+                                                IF_PERMANENT | IF_OPTIONAL);
+            if (!scr.crosshair_pic && idx != 0)
+                scr.crosshair_pic = R_RegisterImage("/sprites/fx/crosshair_0.m8", IT_PIC,
+                                                    IF_PERMANENT | IF_OPTIONAL);
+            ch_scale_changed(ch_scale);
+            return;
+        }
         int flags = IF_PERMANENT | ((Com_GameIsQ2Test() || Com_GameIsAQtion() || Com_GameIsDDay() ||
-                                     Com_GameIsPaintball2() || Com_GameIsKingpin() || Com_GameIsSiN() ||
-                                     Com_GameIsHeretic2()) ? IF_OPTIONAL : 0);
+                                     Com_GameIsPaintball2() || Com_GameIsKingpin() || Com_GameIsSiN()) ? IF_OPTIONAL : 0);
         scr.crosshair_pic = R_RegisterImage(va("ch%i", self->integer), IT_PIC, flags);
-        if (!scr.crosshair_pic && (Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2() || Com_GameIsSiN()) && self->integer != 1)
+        if (!scr.crosshair_pic && (Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay() ||
+                                   Com_GameIsPaintball2() || Com_GameIsKingpin() || Com_GameIsSiN()) &&
+            self->integer != 1)
             scr.crosshair_pic = R_RegisterImage("ch1", IT_PIC, flags);
         ch_scale_changed(ch_scale);
     } else {
         scr.crosshair_pic = 0;
+        ch_scale_changed(ch_scale);
     }
 }
 
@@ -1374,7 +1471,7 @@ void SCR_SetCrosshairColor(void)
         return;
     }
 
-    health = cl.frame.ps.stats[STAT_HEALTH];
+    health = Com_GameIsSiN() ? cl.frame.ps.stats[SIN_STAT_HEALTH] : cl.frame.ps.stats[STAT_HEALTH];
     if (health <= 0) {
         VectorSet(scr.crosshair_color.u8, 0, 0, 0);
         return;
@@ -1522,7 +1619,19 @@ void SCR_RegisterMedia(void)
     scr.loading_pic = R_RegisterPic("loading");
 
     scr.damage_display_pic = R_RegisterPic("damage_indicator");
-    R_GetPicSize(&scr.damage_display_width, &scr.damage_display_height, scr.damage_display_pic);
+    {
+        int dw = 0, dh = 0;
+        if (scr.damage_display_pic) {
+            R_GetPicSize(&dw, &dh, scr.damage_display_pic);
+            if (dw > 0 && dh > 0) {
+                float dscale = SCR_DamageDisplayBaseScale(dw, dh);
+                dw = max(1, Q_rint((float)dw * dscale));
+                dh = max(1, Q_rint((float)dh * dscale));
+            }
+        }
+        scr.damage_display_width = dw;
+        scr.damage_display_height = dh;
+    }
 
     scr.net_pic = R_RegisterPic("net");
     scr.hit_marker_pic = R_RegisterImage("marker", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
@@ -1716,7 +1825,7 @@ void SCR_Init(void)
     scr_font->changed = scr_font_changed;
     scr_scale = Cvar_Get("scr_scale", "0", CVAR_ARCHIVE);
     scr_scale->changed = scr_scale_changed;
-    scr_crosshair = Cvar_Get("crosshair", Com_GameIsBlendo() ? "1" : "3", CVAR_ARCHIVE);
+    scr_crosshair = Cvar_Get("crosshair", SCR_DefaultCrosshairString(), CVAR_ARCHIVE);
     scr_crosshair->changed = scr_crosshair_changed;
 
     scr_netgraph = Cvar_Get("netgraph", "0", 0);
@@ -2478,8 +2587,14 @@ static void SCR_DrawCrosshair(color_t base_color)
 
     if (!scr_crosshair->integer)
         return;
-    if (cl.frame.ps.stats[STAT_LAYOUTS] & (LAYOUTS_HIDE_HUD | LAYOUTS_HIDE_CROSSHAIR))
-        return;
+    if (Com_GameIsKingpin()) {
+        if (cl.frame.ps.stats[KP_STAT_HIDE_HUD])
+            return;
+    } else if (!Com_GameIsHeretic2() && !Com_GameIsSiN() && !Com_GameIsDaikatana() &&
+               !Com_GameIsAnachronox() && !Com_GameIsSoF()) {
+        if (cl.frame.ps.stats[STAT_LAYOUTS] & (LAYOUTS_HIDE_HUD | LAYOUTS_HIDE_CROSSHAIR))
+            return;
+    }
 
     if (Com_GameIsBlendo()) {
         const player_state_t *ps = &cl.frame.ps;

@@ -92,6 +92,14 @@ typedef struct {
 int H2_DecodeM8(const void *rawdata, size_t length, bool alpha_key_zero,
                 byte **out_rgba, h2_tex_info_t *out_info);
 
+/*
+ * Convert an additive black-background Heretic II .m8 RGBA buffer (such as
+ * sprites/fx/crosshair_0..2.m8 when drawn as a 2D HUD IT_PIC) into a
+ * transparent alpha-blended pic by deriving alpha from peak channel intensity.
+ * Returns true if any transparent pixels were produced.
+ */
+bool H2_ApplyAdditivePicAlpha(byte *rgba, int width, int height);
+
 /* Decode an .m32 buffer into a newly Z_Malloc'd RGBA8888 buffer (*out_rgba). */
 int H2_DecodeM32(const void *rawdata, size_t length,
                  byte **out_rgba, h2_tex_info_t *out_info);

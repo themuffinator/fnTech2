@@ -657,6 +657,26 @@ static int test_heretic2_pmove(void)
     return 0;
 }
 
+static int test_heretic2_additive_crosshair_alpha(void)
+{
+    /* Simulate a 2x2 Heretic II additive crosshair_1.m8 (black background + dim red peak 78) */
+    byte rgba[4 * 4] = {
+        0,  0, 0, 255,   78, 0, 0, 255,
+        39, 0, 0, 255,   0,  0, 0, 255,
+    };
+    CHECK(H2_ApplyAdditivePicAlpha(rgba, 2, 2));
+    CHECK(rgba[0 * 4 + 3] == 0);   /* black background becomes transparent */
+    CHECK(rgba[1 * 4 + 3] == 255); /* peak becomes opaque */
+    CHECK(rgba[1 * 4 + 0] == 255); /* normalized peak red */
+    CHECK(rgba[2 * 4 + 3] >= 126 && rgba[2 * 4 + 3] <= 129);
+    CHECK(rgba[3 * 4 + 3] == 0);
+
+    /* All-black buffer produces false without dividing by zero */
+    byte empty[4] = { 0, 0, 0, 255 };
+    CHECK(!H2_ApplyAdditivePicAlpha(empty, 1, 1));
+    return 0;
+}
+
 int main(void)
 {
     if (test_m8_and_m32() != 0) return 1;
@@ -665,7 +685,8 @@ int main(void)
     if (test_protocol_51_codec() != 0) return 1;
     if (test_heretic2_savegames() != 0) return 1;
     if (test_heretic2_pmove() != 0) return 1;
+    if (test_heretic2_additive_crosshair_alpha() != 0) return 1;
 
-    printf("heretic2_compat_tests: PASS (.m8/.m32/.fm/.fnt/.bk, surf flags, Protocol 51, saves, pmove verified)\n");
+    printf("heretic2_compat_tests: PASS (.m8/.m32/.fm/.fnt/.bk, surf flags, Protocol 51, saves, pmove, additive crosshair verified)\n");
     return 0;
 }

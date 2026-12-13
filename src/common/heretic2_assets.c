@@ -159,6 +159,49 @@ int H2_DecodeM8(const void *rawdata, size_t length, bool alpha_key_zero,
     return Q_ERR_SUCCESS;
 }
 
+bool H2_ApplyAdditivePicAlpha(byte *rgba, int width, int height)
+{
+    if (!rgba || width < 1 || height < 1)
+        return false;
+
+    size_t npixels = (size_t)width * (size_t)height;
+    int peak = 0;
+    for (size_t i = 0; i < npixels; i++) {
+        const byte *px = rgba + i * 4u;
+        int v = max((int)px[0], max((int)px[1], (int)px[2]));
+        if (v > peak)
+            peak = v;
+    }
+    if (peak <= 0)
+        return false;
+
+    bool has_alpha = false;
+    for (size_t i = 0; i < npixels; i++) {
+        byte *px = rgba + i * 4u;
+        int v = max((int)px[0], max((int)px[1], (int)px[2]));
+        if (v <= 0) {
+            px[0] = 0;
+            px[1] = 0;
+            px[2] = 0;
+            px[3] = 0;
+            has_alpha = true;
+        } else {
+            int a = (v * 255 + peak / 2) / peak;
+            px[0] = (byte)min(255, ((int)px[0] * 255 + peak / 2) / peak);
+            px[1] = (byte)min(255, ((int)px[1] * 255 + peak / 2) / peak);
+            px[2] = (byte)min(255, ((int)px[2] * 255 + peak / 2) / peak);
+            px[3] = (byte)Q_clip(a, 1, 255);
+            if (px[3] < 255)
+                has_alpha = true;
+        }
+    }
+
+    if (has_alpha)
+        h2_bleed_transparent_rgb(rgba, width, height);
+
+    return has_alpha;
+}
+
 int H2_DecodeM32(const void *rawdata, size_t length,
                  byte **out_rgba, h2_tex_info_t *out_info)
 {

@@ -419,6 +419,11 @@ IMG_LOAD(M8)
         return Q_ERR_INVALID_FORMAT;
     }
 
+    if (image->type == IT_PIC && !info.has_alpha &&
+        Q_stristr(image->name, "sprites/fx/crosshair_")) {
+        info.has_alpha = H2_ApplyAdditivePicAlpha(rgba, info.width, info.height);
+    }
+
     const size_t bytes = (size_t)info.width * (size_t)info.height * 4u;
     *pic = IMG_AllocPixels(bytes);
     memcpy(*pic, rgba, bytes);

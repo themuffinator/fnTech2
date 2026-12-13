@@ -2300,10 +2300,41 @@ void Q1_CL_Draw2D(void)
         if (draw_crosshair && q1_crosshair && q1_crosshair->integer && !Q1_Menu_IsOpen()) {
             qhandle_t font = Q1_GetConcharsFont();
             if (font) {
-                int scale = max(1, r_config.height / 360);
-                int cx = (r_config.width - 8 * scale) / 2;
-                int cy = (r_config.height - 8 * scale) / 2;
-                R_DrawStretchChar(cx, cy, 8 * scale, 8 * scale, 0, '+', COLOR_WHITE, font);
+                int base_scale = max(1, r_config.height / 360);
+                cvar_t *cv_scale  = Cvar_FindVar("ch_scale");
+                cvar_t *cv_x      = Cvar_FindVar("ch_x");
+                cvar_t *cv_y      = Cvar_FindVar("ch_y");
+                cvar_t *cv_health = Cvar_FindVar("ch_health");
+                cvar_t *cv_red    = Cvar_FindVar("ch_red");
+                cvar_t *cv_green  = Cvar_FindVar("ch_green");
+                cvar_t *cv_blue   = Cvar_FindVar("ch_blue");
+                cvar_t *cv_alpha  = Cvar_FindVar("ch_alpha");
+
+                float scale_mult = cv_scale ? Q_clipf(cv_scale->value, 0.1f, 9.0f) : 1.0f;
+                int size = max(4, Q_rint(8.0f * (float)base_scale * scale_mult));
+                int ox = cv_x ? Q_rint((float)cv_x->integer * (float)base_scale) : 0;
+                int oy = cv_y ? Q_rint((float)cv_y->integer * (float)base_scale) : 0;
+                int cx = (r_config.width - size) / 2 + ox;
+                int cy = (r_config.height - size) / 2 + oy;
+
+                color_t col = COLOR_WHITE;
+                if (cv_health && cv_health->integer) {
+                    int hp = q1_cl.stats[Q1_STAT_HEALTH];
+                    if (hp <= 0) {
+                        col.r = col.g = col.b = 0;
+                    } else {
+                        col.r = 255;
+                        col.g = (hp >= 66) ? 255 : (hp < 33 ? 0 : (byte)((255 * (hp - 33)) / 33));
+                        col.b = (hp >= 99) ? 255 : (hp < 66 ? 0 : (byte)((255 * (hp - 66)) / 33));
+                    }
+                } else {
+                    col.r = cv_red   ? (byte)Q_rint(Q_clipf(cv_red->value,   0.0f, 1.0f) * 255.0f) : 255;
+                    col.g = cv_green ? (byte)Q_rint(Q_clipf(cv_green->value, 0.0f, 1.0f) * 255.0f) : 255;
+                    col.b = cv_blue  ? (byte)Q_rint(Q_clipf(cv_blue->value,  0.0f, 1.0f) * 255.0f) : 255;
+                }
+                col.a = cv_alpha ? (byte)Q_rint(Q_clipf(cv_alpha->value, 0.0f, 1.0f) * 255.0f) : 255;
+
+                R_DrawStretchChar(cx, cy, size, size, 0, '+', col, font);
             }
         }
         if (draw_engine_sbar) {

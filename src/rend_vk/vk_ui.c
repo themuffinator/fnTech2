@@ -3699,6 +3699,10 @@ static bool VK_UI_LoadRgbaFromFileEx(const char *path, imagetype_t type, bool al
         if (H2_DecodeM8(file_data, file_size, alpha_key_zero, &z_rgba, &info) == Q_ERR_SUCCESS &&
             z_rgba && info.width > 0 && info.height > 0 &&
             info.width <= VK_UI_MAX_TEXTURE_SIZE && info.height <= VK_UI_MAX_TEXTURE_SIZE) {
+            if (type == IT_PIC && !info.has_alpha &&
+                Q_stristr(path, "sprites/fx/crosshair_")) {
+                info.has_alpha = H2_ApplyAdditivePicAlpha(z_rgba, info.width, info.height);
+            }
             size_t bytes = (size_t)info.width * (size_t)info.height * 4u;
             native_rgba = (byte *)malloc(bytes);
             if (native_rgba) {

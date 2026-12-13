@@ -482,4 +482,48 @@ def test_gravitybone_waiter_and_briefcase_renderer_guards() -> None:
     assert "const bool has_glowmap = !shell && !script_glow_handle && VK_UI_HasGlowmap(skin);" in vk_ent
 
 
+def test_crosshair_defaults_and_scaling_across_profiles() -> None:
+    screen_c = (ROOT / "src/client/screen.c").read_text(encoding="utf-8")
+    q1_cl_c = (ROOT / "src/q1/q1_cl_main.c").read_text(encoding="utf-8")
+    sof_hud_c = (ROOT / "src/client/sof_hud.c").read_text(encoding="utf-8")
+    menu_c = (ROOT / "src/client/ui/menu.c").read_text(encoding="utf-8")
+    images_c = (ROOT / "src/refresh/images.c").read_text(encoding="utf-8")
+    vk_ui_c = (ROOT / "src/rend_vk/vk_ui.c").read_text(encoding="utf-8")
+
+    # Per-profile crosshair defaults: q2re -> "3", q2-test/anachronox/ufoai -> "0", others -> "1"
+    assert "static const char *SCR_DefaultCrosshairString(void)" in screen_c
+    assert 'if (Com_GameIsQ2RE())\n        return "3";' in screen_c
+    assert 'if (Com_GameIsQ2Test() || Com_GameIsAnachronox() || Com_GameIsUfoAI())\n        return "0";' in screen_c
+    assert 'scr_crosshair = Cvar_Get("crosshair", SCR_DefaultCrosshairString(), CVAR_ARCHIVE);' in screen_c
+
+    # Base normalization for Q2RE 64x64 / PB2 128x128 / Blendo 16x16 / Heretic II 32x32 + markers/indicators
+    assert "static float SCR_CrosshairBaseScale(int w, int h)" in screen_c
+    assert "static float SCR_HitMarkerBaseScale(int w, int h)" in screen_c
+    assert "static float SCR_DamageDisplayBaseScale(int w, int h)" in screen_c
+    assert 'R_RegisterImage(va("/sprites/fx/crosshair_%i.m8", idx)' in screen_c
+
+    # Heretic II additive crosshair M8 alpha parity in both OpenGL and Vulkan
+    assert "H2_ApplyAdditivePicAlpha(" in images_c
+    assert "H2_ApplyAdditivePicAlpha(" in vk_ui_c
+
+    # Q1/Q1RE/Hexen II crosshair honors ch_scale / color / offset / health tint
+    assert 'Cvar_FindVar("ch_scale")' in q1_cl_c
+    assert 'Cvar_FindVar("ch_health")' in q1_cl_c
+    assert 'Cvar_FindVar("ch_alpha")' in q1_cl_c
+
+    # SoF tactical hipfire crosshair honors crosshair / ch_scale / ch_alpha / offset
+    assert 'Cvar_FindVar("crosshair")' in sof_hud_c
+    assert 'Cvar_FindVar("ch_scale")' in sof_hud_c
+
+    # Menu crosshair spinner filters strictly numeric ch<N> stems, sorts numerically, and clamps preview size
+    assert "ImageSpinControl_ParseCrosshairId(" in menu_c
+    assert "R_DrawStretchPic(" in menu_c
+
+    # Non-Q2 profiles with incompatible stats[13] (Heretic II, SiN, Kingpin) must not test Q2RE LAYOUTS_HIDE_HUD
+    assert "if (Com_GameIsKingpin()) {" in screen_c
+    assert "!Com_GameIsHeretic2() && !Com_GameIsSiN()" in screen_c
+    assert "Com_GameIsSiN() ? cl.frame.ps.stats[SIN_STAT_HEALTH] : cl.frame.ps.stats[STAT_HEALTH]" in screen_c
+
+
+
 

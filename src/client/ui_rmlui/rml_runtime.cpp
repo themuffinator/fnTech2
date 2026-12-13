@@ -393,7 +393,7 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0", "Disabled" }, { "1", "Static Left" }, { "2", "Static Right" },
             { "3", "Static Center" }, { "4", "Timed Q3" }, { "5", "Timed Q2R" } } },
         { "ch_scale", "Crosshair Scale", "Crosshair size multiplier", 5, false, false, SETTINGS_DEP_ALWAYS,
-          { { "0.5", "0.5x" }, { "1", "1.0x" }, { "1.5", "1.5x" }, { "2", "2.0x" } } },
+          { { "0.5", "0.5x" }, { "0.75", "0.75x" }, { "1", "1.0x" }, { "1.25", "1.25x" }, { "1.5", "1.5x" }, { "2", "2.0x" } } },
         { "ch_health", "Color Crosshair by Health", "Tint crosshair as player health drops", 5, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } } },
         { "cl_run", "Always Run", "Default movement speed without holding Shift", 5, false, false, SETTINGS_DEP_ALWAYS,

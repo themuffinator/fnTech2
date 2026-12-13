@@ -155,14 +155,34 @@ static void SoF_DrawTacticalCrosshair(vrect_t r, bool scoped, bool reloading)
         return;
     }
 
-    color_t ch = reloading ? COLOR_RGBA(230, 170, 50, 200) : COLOR_RGBA(180, 235, 165, 210);
-    int gap = reloading ? 7 : 4;
-    int len = 6;
-    R_DrawFill32(cx - gap - len, cy, len, 1, ch);
-    R_DrawFill32(cx + gap + 1, cy, len, 1, ch);
-    R_DrawFill32(cx, cy - gap - len, 1, len, ch);
-    R_DrawFill32(cx, cy + gap + 1, 1, len, ch);
-    R_DrawFill32(cx, cy, 1, 1, COLOR_RGBA(240, 255, 220, 230));
+    cvar_t *cv_xh = Cvar_FindVar("crosshair");
+    if (cv_xh && !cv_xh->integer)
+        return;
+
+    cvar_t *cv_scale = Cvar_FindVar("ch_scale");
+    cvar_t *cv_x     = Cvar_FindVar("ch_x");
+    cvar_t *cv_y     = Cvar_FindVar("ch_y");
+    cvar_t *cv_alpha = Cvar_FindVar("ch_alpha");
+
+    float scale = cv_scale ? Q_clipf(cv_scale->value, 0.1f, 9.0f) : 1.0f;
+    float alpha = cv_alpha ? Q_clipf(cv_alpha->value, 0.0f, 1.0f) : 1.0f;
+    if (cv_x)
+        cx += cv_x->integer;
+    if (cv_y)
+        cy += cv_y->integer;
+
+    color_t ch = reloading ? COLOR_RGBA(230, 170, 50, (byte)Q_rint(200.0f * alpha))
+                           : COLOR_RGBA(180, 235, 165, (byte)Q_rint(210.0f * alpha));
+    color_t dot = COLOR_RGBA(240, 255, 220, (byte)Q_rint(230.0f * alpha));
+    int gap = max(1, Q_rint((reloading ? 7.0f : 4.0f) * scale));
+    int len = max(2, Q_rint(6.0f * scale));
+    int thick = max(1, Q_rint(scale));
+    int half = thick / 2;
+    R_DrawFill32(cx - gap - len, cy - half, len, thick, ch);
+    R_DrawFill32(cx + gap + 1, cy - half, len, thick, ch);
+    R_DrawFill32(cx - half, cy - gap - len, thick, len, ch);
+    R_DrawFill32(cx - half, cy + gap + 1, thick, len, ch);
+    R_DrawFill32(cx - half, cy - half, thick, thick, dot);
 }
 
 void HUD_DrawSoF(vrect_t hud_vrect, const player_state_t *ps)

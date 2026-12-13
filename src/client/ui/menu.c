@@ -686,6 +686,31 @@ static void ImageSpinControl_Push(menuSpinControl_t *s)
 {
 }
 
+static bool ImageSpinControl_ParseCrosshairId(const char *item, size_t path_offset, int *out_id)
+{
+    if (!item || strlen(item) <= path_offset)
+        return false;
+
+    const char *file_value = item + path_offset;
+    const char *dot = strchr(file_value, '.');
+    size_t len = dot ? (size_t)(dot - file_value) : strlen(file_value);
+    if (len == 0 || len > 6)
+        return false;
+
+    int id = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (!Q_isdigit(file_value[i]))
+            return false;
+        id = id * 10 + (file_value[i] - '0');
+    }
+    if (id <= 0)
+        return false;
+
+    if (out_id)
+        *out_id = id;
+    return true;
+}
+
 /*
 =================
 ImageSpinControl_Pop
@@ -697,7 +722,7 @@ void ImageSpinControl_Pop(menuSpinControl_t *s)
         size_t path_offset = strlen(s->path) + (strchr(s->filter, '*') - s->filter) + 1;
         const char *file_value = s->itemnames[s->curvalue] + path_offset;
         const char *dot = strchr(file_value, '.');
-        size_t file_name_length = dot - file_value;
+        size_t file_name_length = dot ? (size_t)(dot - file_value) : strlen(file_value);
         Cvar_SetEx(s->cvar->name, va("%.*s", (int)file_name_length, file_value), FROM_MENU);
     }
 
@@ -733,10 +758,24 @@ static void ImageSpinControl_Draw(menuSpinControl_t *s)
 
     if (in_range) {
         qhandle_t pic = R_RegisterTempPic(va("/%s", s->itemnames[s->curvalue]));
-        int w, h;
+        int w = 0, h = 0;
         R_GetPicSize(&w, &h, pic);
-
-        R_DrawPic(s->generic.x + LCOLUMN_OFFSET + ((s->generic.width / 2) - (w / 2)), s->generic.y + MENU_SPACING + ((s->generic.height / 2) - (h / 2)), COLOR_WHITE, pic);
+        if (w > 0 && h > 0) {
+            int max_w = s->generic.width > 0 ? s->generic.width : 64;
+            int max_h = s->generic.height > 0 ? s->generic.height : 64;
+            int dw = w;
+            int dh = h;
+            if (dw > max_w || dh > max_h) {
+                float sx = (float)max_w / (float)dw;
+                float sy = (float)max_h / (float)dh;
+                float fit = min(sx, sy);
+                dw = max(1, Q_rint((float)dw * fit));
+                dh = max(1, Q_rint((float)dh * fit));
+            }
+            R_DrawStretchPic(s->generic.x + LCOLUMN_OFFSET + ((max_w - dw) / 2),
+                             s->generic.y + MENU_SPACING + ((max_h - dh) / 2),
+                             dw, dh, COLOR_WHITE, pic);
+        }
     }
 }
 
@@ -750,6 +789,51 @@ void ImageSpinControl_Init(menuSpinControl_t *s)
     s->numItems = 0;
     s->itemnames = (char **) FS_ListFiles(NULL, va("%s/%s", s->path, s->filter), FS_SEARCH_BYFILTER, &s->numItems);
 
+    size_t path_offset = strlen(s->path) + (strchr(s->filter, '*') - s->filter) + 1;
+
+    // For crosshair pickers, filter to strictly numeric ch<N> stems, deduplicate
+    // mixed extensions (e.g., ch2.pcx + ch2.tga), and sort numerically (ch1..ch29).
+    if (s->itemnames && s->numItems > 0 && s->cvar && !Q_stricmp(s->cvar->name, "crosshair")) {
+        int out = 0;
+        for (int i = 0; i < s->numItems; i++) {
+            int id = 0;
+            bool keep = ImageSpinControl_ParseCrosshairId(s->itemnames[i], path_offset, &id);
+            if (keep) {
+                for (int j = 0; j < out; j++) {
+                    int prev_id = 0;
+                    if (ImageSpinControl_ParseCrosshairId(s->itemnames[j], path_offset, &prev_id) && prev_id == id) {
+                        keep = false;
+                        break;
+                    }
+                }
+            }
+            if (keep) {
+                s->itemnames[out++] = s->itemnames[i];
+            } else {
+                Z_Free(s->itemnames[i]);
+            }
+        }
+        s->itemnames[out] = NULL;
+        s->numItems = out;
+
+        // Insertion sort numerically by crosshair index
+        for (int i = 1; i < s->numItems; i++) {
+            char *key_item = s->itemnames[i];
+            int key_id = 0;
+            ImageSpinControl_ParseCrosshairId(key_item, path_offset, &key_id);
+            int j = i - 1;
+            while (j >= 0) {
+                int j_id = 0;
+                ImageSpinControl_ParseCrosshairId(s->itemnames[j], path_offset, &j_id);
+                if (j_id <= key_id)
+                    break;
+                s->itemnames[j + 1] = s->itemnames[j];
+                j--;
+            }
+            s->itemnames[j + 1] = key_item;
+        }
+    }
+
     SpinControl_Init(s);
 
     // find the selected value
@@ -758,12 +842,10 @@ void ImageSpinControl_Init(menuSpinControl_t *s)
 
     s->curvalue = -1;
 
-    size_t path_offset = strlen(s->path) + (strchr(s->filter, '*') - s->filter) + 1;
-
     for (int i = 0; i < s->numItems; i++) {
         const char *file_value = s->itemnames[i] + path_offset;
         const char *dot = strchr(file_value, '.');
-        size_t file_name_length = dot - file_value;
+        size_t file_name_length = dot ? (size_t)(dot - file_value) : strlen(file_value);
 
         if (!Q_strncasecmp(val, file_value, max(val_len, file_name_length))) {
             s->curvalue = i;
