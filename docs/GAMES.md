@@ -331,7 +331,8 @@ behind each gate.
   `SOF_SURF_ALPHA_TEXTURE` → `SURF_ALPHATEST`), `.m32` v4 textures, `.ifl`
   animated image lists, `.adp` 4-bit IMA ADPCM audio, `pics/sky/*.txt` 6-face
   skybox scripts, `.fnt` bitmap fonts, `.rof` ROFF v1 motion scripts, `.sp`
-  Strip localization packages, uncompressed `.ghb` GHOUL 3D meshes, native
+  Strip localization packages, full uncompressed & compressed multi-frame `.ghb`
+  GHOUL 3D models (including all 12 animated first-person viewmodels), native
   `pics/interface2` HUD, cross-process JSON saves, `.dm2` demos, and Protocol
   `36` multiplayer.
 - **Module boundary**: Architecture-neutral clean-room built-in server runtime
@@ -346,7 +347,7 @@ behind each gate.
   (OpenAL Soft WASAPI & DirectSound), cross-process JSON save/load, `.dm2`
   demo record/playback, Protocol `36` UDP multiplayer (`dm/nycdm1`), official
   2000 Demo (`tsr1` GL/VK & `tut1` ded), and launcher discovery are
-  live-verified. Retail `gamex86.dll` / Protocol `3434`–`3436` interop,
-  compressed `.ghb` skeletal animation curves (`100 / 477` retail models),
-  `.rmf` menus, `.os` Behave scripting, `.dms` dynamic music, and an official
-  2000 Demo `tut1` graphical OpenGL timeout remain open in the ledger.
+  live-verified. Retail `gamex86.dll` / Protocol `3434`–`3436` interop, runtime
+  GHOUL bolt-on attachment transforms, `.rmf` menus, `.os` Behave scripting,
+  `.dms` dynamic music, and an official 2000 Demo `tut1` graphical OpenGL
+  timeout remain open in the ledger.

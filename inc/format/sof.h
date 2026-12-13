@@ -126,42 +126,66 @@ bool SoF_ResolveIFLFirstFrame(const char *ifl_text, size_t ifl_len,
 #define SOF_GHB_TAG_PARTS           0x05DC159Eu
 #define SOF_GHB_TAG_END             0x05DC159Fu
 #define SOF_GHB_MAX_MATERIALS       64u
-#define SOF_GHB_MAX_PARTS           128u
+#define SOF_GHB_MAX_PARTS           256u
+#define SOF_GHB_MAX_SUBMESHES       512u
+#define SOF_GHB_MAX_SEQUENCES       256u
+#define SOF_GHB_MAX_FRAMES          4096u
 #define SOF_GHB_MAX_VERTS           65536u
 #define SOF_GHB_MAX_INDICES         131072u
 
 typedef struct {
+    char        name[64];
+    uint32_t    first_frame;
+    uint32_t    num_frames;
+    float       fps;
+} sof_ghb_seq_t;
+
+typedef struct {
     uint32_t    num_verts;
     uint32_t    num_indices;
-    float       (*positions)[3];    /* [num_verts][3] */
-    float       (*normals)[3];      /* [num_verts][3] */
+    float       (*positions)[3];    /* [num_frames * num_verts][3] */
+    float       (*normals)[3];      /* [num_frames * num_verts][3] */
     float       (*tcoords)[2];      /* [num_verts][2] */
-    uint16_t    *indices;           /* [num_indices] (triangle list) */
+    uint16_t    *indices;           /* [num_indices] (CW outward triangle list) */
     char        skin[MAX_QPATH];    /* resolved VFS skin path */
     char        part_name[64];
+    bool        translucent;        /* material pass translucency flag */
 } sof_ghb_mesh_t;
 
 typedef struct {
     uint32_t        num_meshes;
     uint32_t        num_frames;
     uint32_t        num_parts;
+    uint32_t        num_sequences;
     bool            is_compressed;
     vec3_t          mins;
     vec3_t          maxs;
     float           radius;
-    sof_ghb_mesh_t  *meshes;
+    vec3_t          *frame_mins;    /* [num_frames] */
+    vec3_t          *frame_maxs;    /* [num_frames] */
+    float           *frame_radius;  /* [num_frames] */
+    sof_ghb_seq_t   *sequences;     /* [num_sequences] */
+    sof_ghb_mesh_t  *meshes;        /* [num_meshes] */
 } sof_baked_ghb_t;
 
 bool SoF_IsGHBBuffer(const void *rawdata, size_t length);
 
 /*
- * Parse and bake a Soldier of Fortune .ghb model into renderable triangle
- * meshes with resolved skin paths. model_path is used to resolve relative
- * material skin references (e.g. "ghoul/items/pick-ups/ammo/box.ghb").
+ * Parse and bake a Soldier of Fortune .ghb model (both uncompressed props and
+ * compressed multi-frame animated characters / first-person viewmodels) into
+ * renderable multi-frame triangle meshes with resolved skin paths, sequences,
+ * per-frame bounds, and per-frame part visibility.
  */
 int SoF_BakeGHB(const void *rawdata, size_t length,
                 const char *model_path, sof_baked_ghb_t *out);
 void SoF_FreeBakedGHB(sof_baked_ghb_t *baked);
+
+const sof_ghb_seq_t *SoF_GHBFindSequence(const sof_baked_ghb_t *baked,
+                                         const char *name);
+bool SoF_GHBReadSequence(const void *rawdata, size_t length,
+                         const char *seq_name,
+                         uint32_t *out_first_frame,
+                         uint32_t *out_num_frames);
 
 /* -------------------------------------------------------------------------
  * Raven .adp IMA ADPCM audio format (uint32 sample_rate + high-nibble IMA)

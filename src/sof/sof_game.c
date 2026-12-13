@@ -27,6 +27,7 @@ version.
  */
 
 #include "sof/sof_game.h"
+#include "format/sof.h"
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
@@ -48,20 +49,36 @@ version.
  * Weapon & equipment metadata tables
  * ------------------------------------------------------------------------- */
 static const sof_weapon_def_t g_sof_weapons[SOF_WEAP_COUNT] = {
-    { SOF_WEAP_NONE,       "None",            "NONE",   "",                        "",                                      0,   0,   0,  200, 0, 0.00f, false, false },
-    { SOF_WEAP_KNIFE,      "Combat Knife",    "KNIFE",  "menus/weapons/w_knife",   "ghoul/enemy/bolt/w_knife.ghb",          0,   6,  45,  320, 1, 0.00f, false, false },
-    { SOF_WEAP_PISTOL1,    "9mm Pistol",      "9MM",    "menus/weapons/w_pistol1", "ghoul/enemy/bolt/w_pistol1.ghb",       15, 120,  24,  220, 1, 0.015f, true, false },
-    { SOF_WEAP_PISTOL2,    ".44 Magnum",      ".44",    "menus/weapons/w_pistol2", "ghoul/enemy/bolt/w_pistol2.ghb",        9,  72,  58,  420, 1, 0.012f, true, false },
-    { SOF_WEAP_SHOTGUN,    "Combat Shotgun",  "SHOTGN", "menus/weapons/w_shotgun", "ghoul/enemy/bolt/w_shotgun.ghb",        8,  64,  16,  650, 8, 0.065f, true, false },
-    { SOF_WEAP_SMG,        "Submachine Gun",  "SMG",    "menus/weapons/w_mpistol", "ghoul/enemy/bolt/w_machinepistol.ghb", 30, 180,  18,   95, 1, 0.030f, true, false },
-    { SOF_WEAP_ASSAULT,    "Assault Rifle",   "M-75",   "menus/weapons/w_assault", "ghoul/enemy/bolt/w_assault_rifle.ghb", 30, 210,  26,  110, 1, 0.020f, true, false },
-    { SOF_WEAP_SNIPER,     "Sniper Rifle",    "SNIPER", "menus/weapons/w_sniper",  "ghoul/enemy/bolt/w_sniperrifle.ghb",    6,  48,  95,  850, 1, 0.002f, true, false },
-    { SOF_WEAP_SLUGGER,    "Slugthrower",     "SLUGGR", "menus/weapons/w_slugger", "ghoul/enemy/bolt/w_autoshotgun.ghb",   12,  72,  48,  260, 1, 0.025f, true, true  },
-    { SOF_WEAP_MPG,        "Microwave Gun",   "MPG",    "menus/weapons/w_mpg",     "ghoul/enemy/bolt/w_mpg.ghb",           50, 200,  34,  150, 1, 0.008f, true, false },
-    { SOF_WEAP_FLAMEGUN,   "Flamegun",        "FLAME",  "menus/weapons/w_flamegun","ghoul/enemy/bolt/w_flamethrower.ghb",  50, 200,  22,  100, 1, 0.045f, true, false },
-    { SOF_WEAP_ROCKET,     "Rocket Launcher", "ROCKET", "menus/weapons/w_rocket",  "ghoul/enemy/bolt/w_rocket.ghb",         4,  24, 120,  900, 1, 0.005f, true, true  },
-    { SOF_WEAP_MACHINEGUN, "Heavy MG",        "HMG",    "menus/weapons/w_machinegun","ghoul/enemy/bolt/w_machinegun.ghb",  50, 250,  28,  100, 1, 0.028f, true, false },
+    { SOF_WEAP_NONE,       "None",            "NONE",   "",                        "",                                                     0,   0,   0,  200, 0, 0.00f, false, false },
+    { SOF_WEAP_KNIFE,      "Combat Knife",    "KNIFE",  "menus/weapons/w_knife",   "ghoul/weapon/inview/knife/knife.ghb",                  0,   6,  45,  320, 1, 0.00f, false, false },
+    { SOF_WEAP_PISTOL1,    "9mm Pistol",      "9MM",    "menus/weapons/w_pistol1", "ghoul/weapon/inview/pistol1/pistol1.ghb",             15, 120,  24,  220, 1, 0.015f, true, false },
+    { SOF_WEAP_PISTOL2,    ".44 Magnum",      ".44",    "menus/weapons/w_pistol2", "ghoul/weapon/inview/pistol2/pistol2.ghb",              9,  72,  58,  420, 1, 0.012f, true, false },
+    { SOF_WEAP_SHOTGUN,    "Combat Shotgun",  "SHOTGN", "menus/weapons/w_shotgun", "ghoul/weapon/inview/shotgun/shotgun.ghb",              8,  64,  16,  650, 8, 0.065f, true, false },
+    { SOF_WEAP_SMG,        "Submachine Gun",  "SMG",    "menus/weapons/w_mpistol", "ghoul/weapon/inview/mpistol/mpistol.ghb",             30, 180,  18,   95, 1, 0.030f, true, false },
+    { SOF_WEAP_ASSAULT,    "Assault Rifle",   "M-75",   "menus/weapons/w_assault", "ghoul/weapon/inview/assaultrifle/assaultrifle.ghb",   30, 210,  26,  110, 1, 0.020f, true, false },
+    { SOF_WEAP_SNIPER,     "Sniper Rifle",    "SNIPER", "menus/weapons/w_sniper",  "ghoul/weapon/inview/sniperrifle/sniperrifle.ghb",      6,  48,  95,  850, 1, 0.002f, true, false },
+    { SOF_WEAP_SLUGGER,    "Slugthrower",     "SLUGGR", "menus/weapons/w_slugger", "ghoul/weapon/inview/autoshotgun/autoshotgun.ghb",     12,  72,  48,  260, 1, 0.025f, true, true  },
+    { SOF_WEAP_MPG,        "Microwave Gun",   "MPG",    "menus/weapons/w_mpg",     "ghoul/weapon/inview/mpg/mpg.ghb",                     50, 200,  34,  150, 1, 0.008f, true, false },
+    { SOF_WEAP_FLAMEGUN,   "Flamegun",        "FLAME",  "menus/weapons/w_flamegun","ghoul/weapon/inview/flamegun/flamegun.ghb",           50, 200,  22,  100, 1, 0.045f, true, false },
+    { SOF_WEAP_ROCKET,     "Rocket Launcher", "ROCKET", "menus/weapons/w_rocket",  "ghoul/weapon/inview/rocket/rocket.ghb",                4,  24, 120,  900, 1, 0.005f, true, true  },
+    { SOF_WEAP_MACHINEGUN, "Heavy MG",        "HMG",    "menus/weapons/w_machinegun","ghoul/weapon/inview/machinegun/machinegun.ghb",     50, 250,  28,  100, 1, 0.028f, true, false },
 };
+
+typedef enum {
+    SOF_WANIM_IDLE = 0,
+    SOF_WANIM_FIRE,
+    SOF_WANIM_RELOAD,
+    SOF_WANIM_READY
+} sof_wanim_kind_t;
+
+typedef struct {
+    uint32_t    idle_first,   idle_count;
+    uint32_t    fire_first,   fire_count;
+    uint32_t    reload_first, reload_count;
+    uint32_t    ready_first,  ready_count;
+} sof_weapon_anims_t;
+
+static sof_weapon_anims_t g_sof_weapon_anims[SOF_WEAP_COUNT];
 
 const sof_weapon_def_t *SoF_GetWeaponDef(sof_weapon_id_t id)
 {
@@ -173,6 +190,8 @@ typedef struct sof_client_s {
 
     int         old_buttons;
     int         view_model_index;
+    sof_wanim_kind_t wanim_kind;
+    int64_t     wanim_start_ms;
 } sof_client_t;
 
 typedef struct sof_edict_s {
@@ -356,12 +375,117 @@ static void sof_play_sound(sof_edict_t *ent, int channel, int sound_idx, float v
     g_sof.gi.sound(&ent->e, channel, sound_idx, vol, ATTN_NORM, 0.0f);
 }
 
+static bool sof_find_first_seq(const void *raw, size_t len,
+                               const char *const *names,
+                               uint32_t *out_first, uint32_t *out_count)
+{
+    for (int i = 0; names[i]; i++) {
+        if (SoF_GHBReadSequence(raw, len, names[i], out_first, out_count) && *out_count > 0)
+            return true;
+    }
+    return false;
+}
+
+static void sof_precache_weapon_anims(void)
+{
+    static const char *const kIdle[]   = { "IDLE_B", "IDLE_A", "IDLE", NULL };
+    static const char *const kFire[]   = { "FIRE1_B", "FIRE1_A", "FIRE1", "FIRE1_1A", "FIRE1_1", "FIRE2_1", NULL };
+    static const char *const kReload[] = { "RELOAD_B", "RELOAD_A", "RELOAD", "RELOAD_1", NULL };
+    static const char *const kReady[]  = { "READY_A", "READY", NULL };
+
+    memset(g_sof_weapon_anims, 0, sizeof(g_sof_weapon_anims));
+    for (int w = 1; w < SOF_WEAP_COUNT; w++) {
+        const char *path = g_sof_weapons[w].view_model;
+        if (!path || !path[0])
+            continue;
+        sof_try_modelindex(path);
+
+        void *raw = NULL;
+        int len = FS_LoadFile(path, &raw);
+        if (!raw || len <= 0) {
+            if (raw) FS_FreeFile(raw);
+            continue;
+        }
+        sof_weapon_anims_t *a = &g_sof_weapon_anims[w];
+        sof_find_first_seq(raw, (size_t)len, kIdle,   &a->idle_first,   &a->idle_count);
+        sof_find_first_seq(raw, (size_t)len, kFire,   &a->fire_first,   &a->fire_count);
+        sof_find_first_seq(raw, (size_t)len, kReload, &a->reload_first, &a->reload_count);
+        sof_find_first_seq(raw, (size_t)len, kReady,  &a->ready_first,  &a->ready_count);
+        FS_FreeFile(raw);
+    }
+}
+
+static void sof_set_weapon_anim(sof_client_t *cl, sof_wanim_kind_t kind)
+{
+    cl->wanim_kind = kind;
+    cl->wanim_start_ms = g_sof.time_ms;
+    const sof_weapon_anims_t *a = &g_sof_weapon_anims[cl->weapon];
+    switch (kind) {
+    case SOF_WANIM_FIRE:
+        cl->gc.ps.gunframe = (int)(a->fire_count ? a->fire_first : a->idle_first);
+        break;
+    case SOF_WANIM_RELOAD:
+        cl->gc.ps.gunframe = (int)(a->reload_count ? a->reload_first : a->idle_first);
+        break;
+    case SOF_WANIM_READY:
+        cl->gc.ps.gunframe = (int)(a->ready_count ? a->ready_first : a->idle_first);
+        break;
+    default:
+        cl->gc.ps.gunframe = (int)a->idle_first;
+        break;
+    }
+}
+
+static void sof_step_weapon_anim(sof_client_t *cl)
+{
+    if (!cl || cl->weapon <= SOF_WEAP_NONE || cl->weapon >= SOF_WEAP_COUNT)
+        return;
+    const sof_weapon_anims_t *a = &g_sof_weapon_anims[cl->weapon];
+    int64_t elapsed = g_sof.time_ms - cl->wanim_start_ms;
+    if (elapsed < 0)
+        elapsed = 0;
+    uint32_t step = (uint32_t)((elapsed * 15) / 1000);
+
+    uint32_t first = a->idle_first;
+    uint32_t count = a->idle_count;
+    bool loop = true;
+
+    if (cl->wanim_kind == SOF_WANIM_FIRE && a->fire_count > 0) {
+        first = a->fire_first;
+        count = a->fire_count;
+        loop = false;
+    } else if (cl->wanim_kind == SOF_WANIM_RELOAD && a->reload_count > 0) {
+        first = a->reload_first;
+        count = a->reload_count;
+        loop = false;
+    } else if (cl->wanim_kind == SOF_WANIM_READY && a->ready_count > 0) {
+        first = a->ready_first;
+        count = a->ready_count;
+        loop = false;
+    }
+
+    if (count == 0) {
+        cl->gc.ps.gunframe = 0;
+        return;
+    }
+
+    if (loop) {
+        cl->gc.ps.gunframe = (int)(first + (step % count));
+    } else if (step >= count) {
+        cl->wanim_kind = SOF_WANIM_IDLE;
+        cl->wanim_start_ms = g_sof.time_ms;
+        cl->gc.ps.gunframe = (int)a->idle_first;
+    } else {
+        cl->gc.ps.gunframe = (int)(first + step);
+    }
+}
+
 static void sof_update_viewmodel(sof_client_t *cl)
 {
     const sof_weapon_def_t *w = SoF_GetWeaponDef(cl->weapon);
     cl->view_model_index = sof_try_modelindex(w->view_model);
     cl->gc.ps.gunindex = cl->view_model_index;
-    cl->gc.ps.gunframe = 0;
+    sof_set_weapon_anim(cl, SOF_WANIM_IDLE);
 }
 
 static void sof_select_weapon(sof_client_t *cl, sof_weapon_id_t id)
@@ -412,6 +536,7 @@ static void sof_start_reload(sof_edict_t *player, sof_client_t *cl)
         return;
     cl->reload_end_ms = g_sof.time_ms + 750;
     cl->next_fire_ms = cl->reload_end_ms;
+    sof_set_weapon_anim(cl, SOF_WANIM_RELOAD);
     sof_play_sound(player, CHAN_WEAPON, g_sof.snd_reload, 0.85f);
 }
 
@@ -664,6 +789,7 @@ static void sof_fire_weapon(sof_edict_t *player, sof_client_t *cl, bool alt_fire
 
     cl->next_fire_ms = g_sof.time_ms + def->fire_ms;
     cl->noise_level = (def->id == SOF_WEAP_KNIFE) ? 20 : 95;
+    sof_set_weapon_anim(cl, SOF_WANIM_FIRE);
 
     /* Sound feedback */
     int snd = g_sof.snd_pistol;
@@ -1410,9 +1536,8 @@ static void SoF_SpawnEntities(const char *mapname, const char *entstring, const 
     g_sof.gi.configstring(CS_AIRACCEL, "2");
     g_sof.gi.configstring(CS_MAXCLIENTS, va("%d", g_sof.max_clients));
 
-    /* Precache all weapon viewmodels so switching is instantaneous */
-    for (int w = 1; w < SOF_WEAP_COUNT; w++)
-        sof_try_modelindex(g_sof_weapons[w].view_model);
+    /* Precache all weapon viewmodels and sequence ranges so switching is instantaneous */
+    sof_precache_weapon_anims();
 
     Com_Printf("SoF: Spawned '%s' (sky=%s, enemies=%d, edicts=%d)\n",
                g_sof.mapname, g_sof.sky, g_sof.total_enemies, g_sof.ge.num_edicts);
@@ -1691,6 +1816,12 @@ static void SoF_RunFrame(bool main_loop)
     float dt = g_sof.gi.frame_time_s > 0.0f ? g_sof.gi.frame_time_s : 0.1f;
     g_sof.time_ms += (int64_t)(dt * 1000.0f);
     g_sof.frame_num++;
+
+    /* Step player viewmodel animation frames */
+    for (int i = 0; i < g_sof.max_clients; i++) {
+        if (g_sof.clients[i].in_game)
+            sof_step_weapon_anim(&g_sof.clients[i]);
+    }
 
     /* Find first active player for AI sight & door proximity */
     sof_edict_t *player = NULL;

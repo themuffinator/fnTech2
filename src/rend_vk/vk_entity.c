@@ -8491,7 +8491,8 @@ static bool VK_Entity_LoadGHB(vk_model_t *model, const char *ghb_path,
         return false;
 
     const uint32_t num_meshes = baked.num_meshes;
-    if (!num_meshes) {
+    const uint32_t num_frames = baked.num_frames;
+    if (!num_meshes || !num_frames) {
         SoF_FreeBakedGHB(&baked);
         return false;
     }
@@ -8499,7 +8500,7 @@ static bool VK_Entity_LoadGHB(vk_model_t *model, const char *ghb_path,
 #if USE_MD3
     vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "GHB meshes");
     vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
-        1, sizeof(*model_bounds), "GHB model bounds");
+        num_frames, sizeof(*model_bounds), "GHB model bounds");
     if (!meshes || !model_bounds) {
         free(meshes);
         free(model_bounds);
@@ -8507,27 +8508,33 @@ static bool VK_Entity_LoadGHB(vk_model_t *model, const char *ghb_path,
         return false;
     }
 
-    VectorCopy(baked.mins, model_bounds[0].mins);
-    VectorCopy(baked.maxs, model_bounds[0].maxs);
+    for (uint32_t f = 0; f < num_frames; f++) {
+        const float *fmin = baked.frame_mins ? baked.frame_mins[f] : baked.mins;
+        const float *fmax = baked.frame_maxs ? baked.frame_maxs[f] : baked.maxs;
+        VectorCopy(fmin, model_bounds[f].mins);
+        VectorCopy(fmax, model_bounds[f].maxs);
+    }
 
     for (uint32_t m = 0; m < num_meshes; m++) {
         const sof_ghb_mesh_t *sm = &baked.meshes[m];
         vk_md2_t *mesh = &meshes[m];
         const uint32_t num_verts = sm->num_verts;
         const uint32_t num_indices = sm->num_indices;
+        size_t frame_verts = 0;
         size_t vec_comp = 0;
         size_t uv_comp = 0;
 
         if (!num_verts || num_indices < 3 || num_verts > UINT16_MAX ||
-            !VK_Entity_ArrayBytes(num_verts, 3, &vec_comp, "GHB vectors") ||
+            !VK_Entity_ArrayBytes(num_frames, num_verts, &frame_verts, "GHB frame vertices") ||
+            !VK_Entity_ArrayBytes(frame_verts, 3, &vec_comp, "GHB vectors") ||
             !VK_Entity_ArrayBytes(num_verts, 2, &uv_comp, "GHB UVs")) {
             goto fail_ghb;
         }
 
         mesh->positions = VK_Entity_CallocArray(vec_comp, sizeof(float), "GHB positions");
         mesh->normals = VK_Entity_CallocArray(vec_comp, sizeof(float), "GHB normals");
-        mesh->frame_radii = VK_Entity_CallocArray(1, sizeof(float), "GHB frame radii");
-        mesh->frame_bounds = VK_Entity_CallocArray(1, sizeof(*mesh->frame_bounds), "GHB bounds");
+        mesh->frame_radii = VK_Entity_CallocArray(num_frames, sizeof(float), "GHB frame radii");
+        mesh->frame_bounds = VK_Entity_CallocArray(num_frames, sizeof(*mesh->frame_bounds), "GHB bounds");
         mesh->uv = VK_Entity_CallocArray(uv_comp, sizeof(float), "GHB UVs");
         mesh->indices = VK_Entity_CallocArray(num_indices, sizeof(uint16_t), "GHB indices");
         mesh->skins = VK_Entity_CallocArray(1, sizeof(qhandle_t), "GHB skins");
@@ -8536,7 +8543,7 @@ static bool VK_Entity_LoadGHB(vk_model_t *model, const char *ghb_path,
             goto fail_ghb;
         }
 
-        mesh->num_frames = 1;
+        mesh->num_frames = num_frames;
         mesh->num_vertices = num_verts;
         mesh->num_indices = num_indices;
         mesh->num_skins = 1;
@@ -8544,28 +8551,43 @@ static bool VK_Entity_LoadGHB(vk_model_t *model, const char *ghb_path,
         const char *skin_path = sm->skin[0] ? sm->skin : "ghoul/comskin/default.tga";
         mesh->skins[0] = VK_UI_RegisterImage(skin_path, IT_SKIN, IF_NONE);
 
-        vec3_t mins, maxs;
-        ClearBounds(mins, maxs);
         for (uint32_t v = 0; v < num_verts; v++) {
-            VectorCopy(sm->positions[v], &mesh->positions[v * 3u]);
-            VectorCopy(sm->normals[v], &mesh->normals[v * 3u]);
             mesh->uv[v * 2u + 0] = sm->tcoords[v][0];
             mesh->uv[v * 2u + 1] = sm->tcoords[v][1];
-            AddPointToBounds(sm->positions[v], mins, maxs);
         }
         for (uint32_t i = 0; i < num_indices; i++)
             mesh->indices[i] = sm->indices[i];
 
-        mesh->frame_radii[0] = RadiusFromBounds(mins, maxs);
-        VectorCopy(mins, mesh->frame_bounds[0].mins);
-        VectorCopy(maxs, mesh->frame_bounds[0].maxs);
+        for (uint32_t f = 0; f < num_frames; f++) {
+            vec3_t mins, maxs;
+            ClearBounds(mins, maxs);
+            size_t base = (size_t)f * (size_t)num_verts;
+            for (uint32_t v = 0; v < num_verts; v++) {
+                float *dst_p = &mesh->positions[(base + v) * 3u];
+                float *dst_n = &mesh->normals[(base + v) * 3u];
+                VectorCopy(sm->positions[base + v], dst_p);
+                VectorCopy(sm->normals[base + v], dst_n);
+                AddPointToBounds(dst_p, mins, maxs);
+            }
+            mesh->frame_radii[f] = RadiusFromBounds(mins, maxs);
+            VectorCopy(mins, mesh->frame_bounds[f].mins);
+            VectorCopy(maxs, mesh->frame_bounds[f].maxs);
+        }
     }
 
     SoF_FreeBakedGHB(&baked);
+    if (num_meshes == 1) {
+        model->type = VK_MODEL_MD2;
+        model->md2 = meshes[0];
+        free(meshes);
+        free(model_bounds);
+        return true;
+    }
+
     model->type = VK_MODEL_MD3;
     model->md3.meshes = meshes;
     model->md3.num_meshes = num_meshes;
-    model->md3.num_frames = 1;
+    model->md3.num_frames = num_frames;
     model->md3.frame_bounds = model_bounds;
     return true;
 

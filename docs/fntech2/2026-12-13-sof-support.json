@@ -148,6 +148,16 @@
       "result": "pass"
     },
     {
+      "name": "sof_inview_ghb_multiframe_visual_parity",
+      "arch": "x86_64",
+      "renderers": ["vulkan", "opengl"],
+      "weapons": ["pistol1", "shotgun", "assaultrifle", "knife"],
+      "maps": ["irq1a", "jpn1", "ger1", "tsr1"],
+      "compressed_blocks_verified": 15618,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
       "name": "multi_profile_non_regression",
       "profiles": ["q2re (Win64 Vulkan)", "q2 (Win32 OpenGL)"],
       "exit_code": 0,
@@ -157,7 +167,7 @@
   "open_limits": [
     "Built-in clean-room GetSoFGameAPI runtime is used instead of retail 2000 gamex86.dll / player.dll binaries (no public SDK).",
     "Retail Protocol 3434-3436 wire interoperability against retail 2000 SoF.exe peers remains open (fnTech2-to-fnTech2 Protocol 36 UDP MP is live-verified).",
-    "100 of 477 retail .ghb models use compressed skeletal animation data and currently render via oriented part bounding boxes (377 of 477 uncompressed .ghb models render exact triangle meshes).",
+    "Dynamic runtime GHOUL bolt-on attachment transforms (bolting separate weapon or gore-cap .ghb models onto character bones) remain open (all 477/477 uncompressed and compressed multi-frame .ghb models decode exact geometry, sequences, and per-frame visibility).",
     "SoF-specific .rmf menu files, .os Behave scripts, and .dms dynamic music playback are not yet implemented.",
     "Official 2000 Demo pak0.pak tut1 graphical OpenGL startup timeout remains open."
   ]

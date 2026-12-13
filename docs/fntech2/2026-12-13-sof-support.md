@@ -76,11 +76,18 @@ of Fortune** (`sof`, aliases `soldieroffortune`, `sof1`, `sof-platinum`,
      (`SoF_ParseFnt`), ROFF v1 `.rof` motion scripts (`SoF_ParseRoff`), and
      `.sp` Strip localization packages (`SoF_ParseStripPackage`, supporting
      `TEXT_ENGLISH` and `TEXT_LANGUAGE1`).
-   - Implemented `.ghb` GHOUL model loading (`SoF_LoadGhoulFromBuffer`):
-     uncompressed `.ghb` (`377/477` retail models) bakes exact indexed triangle
-     meshes with per-part UV and `.tga`/`.m32`/`.ifl` skin resolution;
-     compressed `.ghb` (`100/477` retail models) validates headers and falls
-     back safely to oriented per-part bounding geometry.
+   - Implemented full clean-room `.ghb` GHOUL model decoding (`SoF_BakeGHB`,
+     `SoF_GHBFindSequence`, `SoF_GHBReadSequence`): decodes BOTH uncompressed
+     (`377/477`) AND compressed multi-frame (`100/477`, verified across all
+     `15,618 / 15,618` retail compressed blocks) `.ghb` files — including
+     Section 1 sequences, materials (`diffuse_skin`, translucency & gore-zone
+     flags), parts & per-frame visibility bitmasks, exact `(pos, norm, uv)`
+     combo indexing, material-group → submesh → part batching with vertex
+     compaction, exact LSB-first quantized vertex bitstream decoding (`fc == 1`,
+     `mode == 0` biased cumulative deltas, `mode == 1` reference-vertex
+     sign-magnitude deltas + unsigned residuals), smooth area-weighted per-frame
+     vertex normals, and right-handed `+90°` yaw GHOUL-to-Q2 conversion with CW
+     outward triangle winding.
    - Extended `BSP_Load` for `IBSP` v46 (`44 B` faces with `lm_decoupled`
      lightmap projection, `32 B` leaves) and `SoF_NormalizeSurfFlags` mapping
      `SOF_SURF_ALPHA_TEXTURE` → `SURF_ALPHATEST` while stripping SoF-specific
@@ -89,8 +96,9 @@ of Fortune** (`sof`, aliases `soldieroffortune`, `sof1`, `sof-platinum`,
    `src/refresh/models.c`, `src/refresh/gl.h`, `src/refresh/texture.c`,
    `src/refresh/sky.c`, `src/rend_vk/vk_ui.c`, `src/rend_vk/vk_entity.c`,
    `src/rend_vk/vk_world.c`, `src/client/sound/mem.c`)**:
-   - Wired `.m32`, `.ifl`, and `.ghb` loading symmetrically across OpenGL and
-     Vulkan.
+   - Wired `.m32`, `.ifl`, and full multi-frame `.ghb` alias loading
+     symmetrically across OpenGL (`MOD_LoadGHB`) and Vulkan
+     (`VK_Entity_LoadGHB`).
    - Added `GL_UploadSoFSkyFace` so SoF `pics/sky/*.txt` faces upload directly
      into cubemap slots `0..5` without relying on Quake II's `rt`/`bk`/`lf`/
      `ft`/`up`/`dn` filename suffixes or colliding when a sky script repeats a
@@ -104,13 +112,15 @@ of Fortune** (`sof`, aliases `soldieroffortune`, `sof1`, `sof-platinum`,
    console.c,download.c,entities.c,keys.c,main.c,precache.c,screen.c,tent.c,
    ui/ui.c}`)**:
    - Implemented `GetSoFGameAPI` (architecture-neutral on both x64 and x86):
-     12 weapons using exact uncompressed 3D `ghoul/enemy/bolt/w_*.ghb` models,
-     5 equipment items, 7 regional hit zones, real BSP entity spawning
-     (`info_player_start`, `info_player_deathmatch`, doors/buttons/triggers,
-     pickups, enemies), `sv_fps 20`, and JSON save/load persistence.
+     all 12 weapons using real animated first-person
+     `ghoul/weapon/inview/*/*.ghb` viewmodels with `IDLE`/`FIRE`/`RELOAD`/`READY`
+     sequence playback queried directly from `.ghb` Section 1, 5 equipment
+     items, 7 regional hit zones, real BSP entity spawning (`info_player_start`,
+     `info_player_deathmatch`, doors/buttons/triggers, pickups, enemies),
+     `sv_fps 20`, and JSON save/load persistence.
    - Implemented the native SoF HUD (`pics/interface2/*.m32` status framing
-     and `pics/menus/Weapons/w_*.m32` weapon icons) and right-handed
-     first-person weapon placement for bolt `.ghb` viewmodels.
+     and `pics/menus/Weapons/w_*.m32` weapon icons) and clean native-camera-space
+     first-person weapon animation & cross-weapon frame-switch handling.
    - Populated `MapDB_PopulateSoFFallback` with all 52 retail campaign and
      DM/CTF maps filtered dynamically against mounted VFS `.bsp` entries.
    - Fixed three profile-scoped/shared runtime edge cases:
@@ -142,16 +152,20 @@ of Fortune** (`sof`, aliases `soldieroffortune`, `sof1`, `sof-platinum`,
 1. **52-map retail dedicated sweep (Win64 `fntech2.ded.exe`)**: All `52 / 52`
    retail maps (32 campaign + 20 DM/CTF) loaded and spawned with `0` errors.
 2. **OpenGL & Vulkan visual parity (Win64 & Win32 `fntech2.exe`)**:
-   - Iraq (`irq1a`, Vulkan `sof_vk_irq1a.png` & OpenGL `sof_gl_irq1a.png`):
-     matching golden skybox (`pics/sky/irq.txt`), `IBSP` v46 decoupled
-     lightmaps, stonework, positioned 3D `W_PISTOL1.ghb`, and native HUD.
-   - Tokyo (`jpn1`, Vulkan `sof_vk_jpn1.png`): alpha-tested chain-link fence
-     (`SOF_SURF_ALPHA_TEXTURE` → `SURF_ALPHATEST`) and glowing neon signage.
-   - Germany (`ger1`, Vulkan `sof_vk_ger1.png`): castle moat, water, ladder,
-     dock, and stonework.
-   - New York Subway (`tsr1`, Win64 OpenGL `sof_gl_tsr1.png` & Win32 OpenGL
-     `sof_win32_gl_tsr1.png`), Kosovo (`kos1`, VK & GL), Siberia (`sib1`, GL),
-     and Tutorial (`tut1`, DirectSound `22050 Hz` + `play
+   - Iraq (`irq1a`, Vulkan `sof_vk_irq1a_pistol1.png` & OpenGL
+     `sof_gl_irq1a_pistol1.png`): matching golden skybox (`pics/sky/irq.txt`),
+     `IBSP` v46 decoupled lightmaps, stonework, real two-handed animated
+     `ghoul/weapon/inview/pistol1/pistol1.ghb` with gloved hands & detailed
+     slide/sights, world medkit crates, and native HUD.
+   - Tokyo (`jpn1`, Vulkan `sof_vk_jpn1_shotgun.png`): alpha-tested chain-link
+     fence (`SOF_SURF_ALPHA_TEXTURE` → `SURF_ALPHATEST`), glowing neon signage,
+     and animated `ghoul/weapon/inview/shotgun/shotgun.ghb`.
+   - Germany (`ger1`, Vulkan `sof_vk_ger1_assault.png`): castle moat, water,
+     ladder, dock, stonework, and animated `ghoul/weapon/inview/assaultrifle/assaultrifle.ghb`.
+   - New York Subway (`tsr1`, Win64 OpenGL `sof_gl_tsr1_knife.png` showing
+     `ghoul/weapon/inview/knife/knife.ghb` with hidden slash-blur parts & Win32
+     OpenGL `sof_win32_gl_tsr1.png`), Kosovo (`kos1`, VK & GL), Siberia (`sib1`,
+     GL), and Tutorial (`tut1`, DirectSound `22050 Hz` + `play
      weapons/pistol1/fire.adp`, exit `0`).
 3. **Official 2000 Demo (`sof-demo`)**:
    - `tsr1` verified on Vulkan (`exit 0`) and OpenGL + OpenAL Soft WASAPI +
@@ -186,10 +200,11 @@ of Fortune** (`sof`, aliases `soldieroffortune`, `sof1`, `sof-platinum`,
 - **Retail wire protocol (`3434`–`3436`)**: Protocol `36` multiplayer between
   fnTech2 peers is live-verified; wire interoperability against retail 2000
   `SoF.exe` servers/clients remains open.
-- **Compressed `.ghb` animation & skeletal skinning**: `377 / 477` retail
-  uncompressed `.ghb` models render exact triangle meshes; `100 / 477`
-  compressed `.ghb` models currently fall back to oriented per-part bounding
-  boxes rather than decoding compressed skeletal animation curves.
+- **GHOUL runtime bolt-on attachment transforms**: Full uncompressed (`377 /
+  477`) and compressed multi-frame (`100 / 477`) `.ghb` geometry, sequences,
+  and per-frame visibility bitmasks are decoded and rendered; dynamic runtime
+  part bolting (attaching separate world-weapon or gore-cap `.ghb` models onto
+  character bolt matrices) remains open.
 - **Additional SoF-specific formats**: `.rmf` Raven menu files, `.os` Behave
   AI scripting, and `.dms` dynamic music scripts are not yet implemented, and
   Demo `pak0.pak` `tut1` graphical OpenGL startup timeout remains open.

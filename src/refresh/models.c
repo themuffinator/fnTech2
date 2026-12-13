@@ -904,44 +904,51 @@ static int MOD_LoadGHB(model_t *model, const void *rawdata, size_t length)
     int ret = SoF_BakeGHB(rawdata, length, model->name, &baked);
     if (ret < 0)
         return ret;
-    if (!baked.num_meshes) {
+    if (!baked.num_meshes || !baked.num_frames) {
         SoF_FreeBakedGHB(&baked);
         return Q_ERR_INVALID_FORMAT;
     }
 
-    MOD_HunkBeginSized(model, length);
+    size_t est_bytes = sizeof(model->meshes[0]) * baked.num_meshes +
+                       sizeof(model->frames[0]) * baked.num_frames + 4096u;
+    for (uint32_t m = 0; m < baked.num_meshes; m++) {
+        const sof_ghb_mesh_t *sm = &baked.meshes[m];
+        est_bytes += (size_t)sm->num_verts * (size_t)baked.num_frames * sizeof(maliasvert_t);
+        est_bytes += (size_t)sm->num_verts * sizeof(maliastc_t);
+        est_bytes += (size_t)sm->num_indices * sizeof(QGL_INDEX_TYPE);
+        est_bytes += 512u;
+    }
+    MOD_HunkBeginSized(model, est_bytes > length ? est_bytes : length);
 
     model->type = MOD_ALIAS;
-    model->numframes = 1;
+    model->numframes = (int)baked.num_frames;
     model->nummeshes = (int)baked.num_meshes;
     model->meshes = MOD_CpuMalloc(sizeof(model->meshes[0]) * baked.num_meshes);
-    model->frames = MOD_CpuMalloc(sizeof(model->frames[0]));
+    model->frames = MOD_CpuMalloc(sizeof(model->frames[0]) * baked.num_frames);
     if (!model->meshes || !model->frames) {
         SoF_FreeBakedGHB(&baked);
         return Q_ERR(ENOMEM);
     }
 
-    maliasframe_t *df = &model->frames[0];
-    for (int k = 0; k < 3; k++) {
-        float lo = baked.mins[k];
-        float hi = baked.maxs[k];
-        float mid = 0.5f * (lo + hi);
-        float span = hi - lo;
-        float sc = span / 65530.0f;
-        if (sc < (1.0f / 64.0f))
-            sc = 1.0f / 64.0f;
-        df->translate[k] = mid;
-        df->scale[k] = sc;
-        df->bounds[0][k] = lo;
-        df->bounds[1][k] = hi;
+    for (uint32_t f = 0; f < baked.num_frames; f++) {
+        maliasframe_t *df = &model->frames[f];
+        const float *fmin = baked.frame_mins ? baked.frame_mins[f] : baked.mins;
+        const float *fmax = baked.frame_maxs ? baked.frame_maxs[f] : baked.maxs;
+        for (int k = 0; k < 3; k++) {
+            float lo = fmin[k];
+            float hi = fmax[k];
+            float mid = 0.5f * (lo + hi);
+            float span = hi - lo;
+            float sc = span / 65530.0f;
+            if (sc < (1.0f / 2048.0f))
+                sc = 1.0f / 2048.0f;
+            df->translate[k] = mid;
+            df->scale[k] = sc;
+            df->bounds[0][k] = lo;
+            df->bounds[1][k] = hi;
+        }
+        df->radius = baked.frame_radius ? baked.frame_radius[f] : baked.radius;
     }
-    df->radius = baked.radius;
-
-    float inv_scale[3] = {
-        1.0f / df->scale[0],
-        1.0f / df->scale[1],
-        1.0f / df->scale[2]
-    };
 
     for (uint32_t m = 0; m < baked.num_meshes; m++) {
         const sof_ghb_mesh_t *sm = &baked.meshes[m];
@@ -976,20 +983,29 @@ static int MOD_LoadGHB(model_t *model, const void *rawdata, size_t length)
         for (uint32_t i = 0; i < sm->num_indices; i++)
             dm->indices[i] = sm->indices[i];
 
-        for (uint32_t v = 0; v < sm->num_verts; v++) {
-            maliasvert_t *dv = &dm->verts[v];
-            const float *p = sm->positions[v];
-            const float *n = sm->normals[v];
-            for (int k = 0; k < 3; k++) {
-                float q = (p[k] - df->translate[k]) * inv_scale[k];
-                if (q < -32767.0f) q = -32767.0f;
-                if (q >  32767.0f) q =  32767.0f;
-                dv->pos[k] = (int16_t)lroundf(q);
+        for (uint32_t f = 0; f < baked.num_frames; f++) {
+            const maliasframe_t *df = &model->frames[f];
+            float inv_scale[3] = {
+                1.0f / df->scale[0],
+                1.0f / df->scale[1],
+                1.0f / df->scale[2]
+            };
+            size_t base = (size_t)f * (size_t)sm->num_verts;
+            for (uint32_t v = 0; v < sm->num_verts; v++) {
+                maliasvert_t *dv = &dm->verts[base + v];
+                const float *p = sm->positions[base + v];
+                const float *n = sm->normals[base + v];
+                for (int k = 0; k < 3; k++) {
+                    float q = (p[k] - df->translate[k]) * inv_scale[k];
+                    if (q < -32767.0f) q = -32767.0f;
+                    if (q >  32767.0f) q =  32767.0f;
+                    dv->pos[k] = (int16_t)lroundf(q);
+                }
+                float lat = acosf(Q_clipf(n[2], -1.0f, 1.0f));
+                float lng = atan2f(n[1], n[0]);
+                dv->norm[0] = (uint8_t)((int)(lat * (255.0f / (2.0f * M_PIf))) & 255);
+                dv->norm[1] = (uint8_t)((int)(lng * (255.0f / (2.0f * M_PIf))) & 255);
             }
-            float lat = acosf(Q_clipf(n[2], -1.0f, 1.0f));
-            float lng = atan2f(n[1], n[0]);
-            dv->norm[0] = (uint8_t)((int)(lat * (255.0f / (2.0f * M_PIf))) & 255);
-            dv->norm[1] = (uint8_t)((int)(lng * (255.0f / (2.0f * M_PIf))) & 255);
         }
     }
 
