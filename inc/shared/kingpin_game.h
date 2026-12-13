@@ -77,6 +77,7 @@ extern "C" {
 #define KP_SVF_DEADMONSTER          0x00000002
 #define KP_SVF_MONSTER              0x00000004
 #define KP_SVF_PROP                 0x00000008
+#define KP_SVF_ENGINE_MASK          (KP_SVF_NOCLIENT | KP_SVF_DEADMONSTER | KP_SVF_MONSTER)
 
 #define KP_CONTENTS_ALPHA           128
 
@@ -134,6 +135,7 @@ extern "C" {
 #define KP_RDF_SKINPLUS             16
 #define KP_RDF_SKINPLUSPLUS         32
 #define KP_RDF_NOWORLDMODELALPHA    64
+#define KP_RDF_ENGINE_MASK          (RDF_UNDERWATER | RDF_NOWORLDMODEL)
 
 /* Kingpin pmtype_t */
 typedef enum {

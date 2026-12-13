@@ -348,7 +348,7 @@ static void sync_single_edict_game_to_server(int idx)
         VectorCopy(gps->viewoffset, dps->viewoffset);
         VectorCopy(gps->offsetangles, dps->kick_angles);
         dps->fov = (gps->fov > 1.0f && gps->fov < 179.0f) ? gps->fov : 90.0f;
-        dps->rdflags = gps->rdflags;
+        dps->rdflags = (refdef_flags_t)(gps->rdflags & (RDF_UNDERWATER | RDF_NOWORLDMODEL));
         memcpy(dps->screen_blend, gps->blend, sizeof(dps->screen_blend));
         memcpy(dps->stats, gps->stats, sizeof(gps->stats));
 

@@ -350,7 +350,8 @@ static void sync_single_edict_game_to_server(int index)
         se->s.event = (entity_event_t)de->s.event;
 
         se->inuse = de->inuse != 0;
-        se->svflags = (svflags_t)de->svflags;
+        /* Keep Kingpin KP_SVF_PROP (0x08) private to game DLL so it never collides with KEX SVF_PLAYER. */
+        se->svflags = (svflags_t)((uint32_t)de->svflags & KP_SVF_ENGINE_MASK);
         VectorCopy(de->mins, se->mins);
         VectorCopy(de->maxs, se->maxs);
         VectorCopy(de->absmin, se->absmin);
@@ -387,7 +388,8 @@ static void sync_single_edict_game_to_server(int index)
         se->s.event = (entity_event_t)ke->s.event;
 
         se->inuse = ke->inuse != 0;
-        se->svflags = (svflags_t)ke->svflags;
+        /* Keep Kingpin KP_SVF_PROP (0x08) private to game DLL so it never collides with KEX SVF_PLAYER. */
+        se->svflags = (svflags_t)((uint32_t)ke->svflags & KP_SVF_ENGINE_MASK);
         VectorCopy(ke->mins, se->mins);
         VectorCopy(ke->maxs, se->maxs);
         VectorCopy(ke->absmin, se->absmin);
@@ -421,7 +423,9 @@ static void sync_single_edict_game_to_server(int index)
         sc->ps.gunframe = kps->gunframe;
         Vector4Copy(kps->blend, sc->ps.screen_blend);
         sc->ps.fov = kps->fov;
-        sc->ps.rdflags = (refdef_flags_t)kps->rdflags;
+        /* Strip Kingpin-private rdflags (PAUSED=4, NOLERP=8, SKINPLUS=16) so they never
+         * collide with Q2/KEX RDF_IRGOGGLES, RDF_UVGOGGLES, or RDF_TELEPORT_BIT. */
+        sc->ps.rdflags = (refdef_flags_t)(kps->rdflags & KP_RDF_ENGINE_MASK);
         for (int i = 0; i < KP_MAX_STATS; i++) {
             sc->ps.stats[i] = kps->stats[i];
         }

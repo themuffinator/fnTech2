@@ -54,6 +54,7 @@ typedef struct {
     float               light_radius;
     float               light_radius_fade;
     vec3_t              light_color;
+    bool                blend_add;
     bool                underwater_only;
     bool                not_underwater;
 } q1_effect_stage_t;

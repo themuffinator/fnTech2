@@ -2483,11 +2483,13 @@ static void SCR_DrawCrosshair(color_t base_color)
 
     if (Com_GameIsBlendo()) {
         const player_state_t *ps = &cl.frame.ps;
+        const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
+        bool is_tfol = prof && !Q_stricmp(prof->key, "tfol");
         if (ps->stats[STAT_HEALTH] <= 0 ||
             ps->stats[KMQ2_STAT_HUDMSG] == 1 ||
             ps->stats[STAT_SELECTED_ITEM] == 12 ||
             ps->stats[KMQ2_STAT_HINTTITLE] > 0 ||
-            (ps->rdflags & (KMQ2_RDF_LETTERBOX | KMQ2_RDF_CAMERAEFFECT))) {
+            (is_tfol && (ps->rdflags & (KMQ2_RDF_LETTERBOX | KMQ2_RDF_CAMERAEFFECT)))) {
             return;
         }
 

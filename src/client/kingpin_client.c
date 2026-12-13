@@ -1337,7 +1337,7 @@ static void kp_mirror_ps_to_cl(const kp_net_player_state_t *kps, player_state_t 
     VectorCopy(kps->gunangles, ps->gunangles);
     Vector4Copy(kps->blend, ps->screen_blend);
     ps->fov = kps->fov > 0.0f ? kps->fov : 90.0f;
-    ps->rdflags = kps->rdflags;
+    ps->rdflags = kps->rdflags & KP_RDF_ENGINE_MASK;
     for (int i = 0; i < KP_MAX_STATS; i++) {
         ps->stats[i] = kps->stats[i];
     }
@@ -2363,12 +2363,12 @@ void CL_KP_AddPacketEntities(void)
         }
         VectorSet(ent.scale, scale, scale, scale);
 
-        // Render flags mapping
+        // Render flags mapping (exclude Kingpin bits 13..16: REFL_MAP/FACING/FACINGUP/DIMLIGHT,
+        // which collide with Q2 RF_NOSHADOW/CASTSHADOW/IR_VISIBLE/SHELL_DOUBLE)
         ent.flags = (renderfx_t)(renderfx & (RF_MINLIGHT | RF_VIEWERMODEL | RF_WEAPONMODEL |
                                              RF_FULLBRIGHT | RF_DEPTHHACK | RF_TRANSLUCENT |
                                              RF_FRAMELERP | RF_BEAM | RF_GLOW |
-                                             RF_SHELL_RED | RF_SHELL_GREEN | RF_SHELL_BLUE |
-                                             RF_IR_VISIBLE | RF_SHELL_DOUBLE | RF_SHELL_HALF_DAM));
+                                             RF_SHELL_RED | RF_SHELL_GREEN | RF_SHELL_BLUE));
         if (renderfx2 & KP_RF2_NOSHADOW) {
             ent.flags |= RF_NOSHADOW;
         }

@@ -118,6 +118,13 @@ static int test_abi_constants(void)
     CHECK(sizeof(dmdxheader_t) == 92u);
     CHECK(sizeof(dmdxtrivertx_t) == 4u);
     CHECK(sizeof(mdx_frame_bbox_t) == 24u);
+
+    /* Kingpin SVF/RDF isolation: KP_SVF_PROP (0x08) must not cross into KEX SVF_PLAYER,
+     * and Kingpin rdflags (PAUSED/NOLERP/SKINPLUS) must not cross into Q2 RDF_IR/UV/TELEPORT. */
+    CHECK((KP_SVF_ENGINE_MASK & KP_SVF_PROP) == 0);
+    CHECK(KP_SVF_ENGINE_MASK == (KP_SVF_NOCLIENT | KP_SVF_DEADMONSTER | KP_SVF_MONSTER));
+    CHECK(KP_RDF_ENGINE_MASK == (RDF_UNDERWATER | RDF_NOWORLDMODEL));
+    CHECK((KP_RDF_ENGINE_MASK & (KP_RDF_PAUSED | KP_RDF_NOLERP | KP_RDF_SKINPLUS)) == 0);
     return 0;
 }
 

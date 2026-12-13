@@ -906,7 +906,7 @@ void Q1_CL_CustomFlash(const vec3_t org, float radius, float lifetime, const vec
 
 static void Q1_CL_SpawnEffectStage(const q1_effect_stage_t *st, const vec3_t org, const vec3_t vel, int mult)
 {
-    if (!st || st->type == Q1_EFF_TYPE_DECAL) {
+    if (!st) {
         return;
     }
     if (st->light_radius > 1.0f) {
@@ -921,6 +921,33 @@ static void Q1_CL_SpawnEffectStage(const q1_effect_stage_t *st, const vec3_t org
                 VectorSet(dl->color, 1.0f, 0.85f, 0.65f);
             }
         }
+    }
+
+    if (st->type == Q1_EFF_TYPE_DECAL) {
+        vec3_t normal;
+        VectorCopy(vel, normal);
+        if (VectorNormalize(normal) < 0.001f) {
+            return;
+        }
+        q1_particle_t *p = Q1_AllocParticle();
+        float frac = (float)(rand() & 255) / 255.0f;
+        byte r = (byte)Q_clip((int)(st->color_min[0] + frac * (float)(st->color_max[0] - st->color_min[0])), 0, 255);
+        byte g = (byte)Q_clip((int)(st->color_min[1] + frac * (float)(st->color_max[1] - st->color_min[1])), 0, 255);
+        byte b = (byte)Q_clip((int)(st->color_min[2] + frac * (float)(st->color_max[2] - st->color_min[2])), 0, 255);
+        float a_val = st->alpha_min + frac * (st->alpha_max - st->alpha_min);
+        float life = (st->alpha_fade > 0.5f) ? (a_val / st->alpha_fade) : 10.0f;
+        p->use_rgba = true;
+        p->rgba = COLOR_RGBA(r, g, b, 255).u32;
+        p->alpha = Q_clipf(a_val / 255.0f, 0.15f, 1.0f);
+        p->scale = Q_clipf(0.5f * (st->size_min + st->size_max), 2.0f, 64.0f);
+        p->die = q1_cl.time + (double)Q_clipf(life, 1.0f, 30.0f);
+        p->type = Q1_PT_STATIC;
+        p->part_flags = PART_FLAG_DECAL | (st->blend_add ? PART_FLAG_ADDITIVE : 0);
+        VectorAdd(org, st->origin_offset, p->org);
+        VectorClear(p->vel);
+        VectorCopy(normal, p->dir);
+        p->angle = (float)(rand() % 360);
+        return;
     }
 
     float fcount = st->count_abs + st->count * (float)max(mult, 1);
@@ -940,6 +967,7 @@ static void Q1_CL_SpawnEffectStage(const q1_effect_stage_t *st, const vec3_t org
         p->rgba = COLOR_RGBA(r, g, b, 255).u32;
         p->alpha = a_norm;
         p->scale = Q_clipf(0.5f * (st->size_min + st->size_max) * 0.35f, 0.4f, 2.5f);
+        p->part_flags = st->blend_add ? PART_FLAG_ADDITIVE : 0;
         p->die = q1_cl.time + (double)life;
         if (st->gravity > 0.25f)       p->type = Q1_PT_GRAV;
         else if (st->gravity > 0.01f)  p->type = Q1_PT_SLOWGRAV;
@@ -1887,6 +1915,9 @@ void Q1_CL_RenderScene(void)
             rp->scale = 1.25f;
             rp->brightness = (ci >= 224) ? 1.5f : 1.0f;
         }
+        rp->flags = p->part_flags;
+        VectorCopy(p->dir, rp->dir);
+        rp->angle = p->angle;
     }
 
     /* Compute viewport height respecting Q1 viewsize & Status Bar */

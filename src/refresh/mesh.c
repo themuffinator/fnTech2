@@ -950,19 +950,27 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
         }
     }
 
-    /* KMQuake2 / Blendo .script envmap sheen pass */
+    /* KMQuake2 / Blendo .script spherical envmap pass */
     if ((m_script && m_script->envmap > 0.0f) || (glr.ent->flags & RF_ENVMAP)) {
         image_t *env_img = IMG_Find("gfx/envmap.tga", IT_SKIN, IF_TURBULENT);
         if (env_img && env_img != R_NOTEXTURE) {
             float env_a = (m_script && m_script->envmap > 0.0f) ? m_script->envmap : 0.35f;
-            float env_strength = Q_clipf(env_a * 0.45f * draw_color[3], 0.0f, 1.0f);
-            glStateBits_t env_bits = (state & ~(GLS_BLEND_MASK | GLS_GLOWMAP_ENABLE | GLS_DYNAMIC_LIGHT_MASK)) |
-                                     GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
+            float env_alpha = Q_clipf(env_a * draw_color[3], 0.0f, 1.0f);
+            glStateBits_t env_bits = (state & ~(GLS_BLEND_MASK | GLS_GLOWMAP_ENABLE |
+                                                GLS_DYNAMIC_LIGHT_MASK | GLS_SCROLL_MASK |
+                                                GLS_WARP_ENABLE | GLS_MESH_SHADE)) |
+                                     GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE;
+            bool use_shader_envmap = gl_static.use_gpu_lerp && gl_static.use_shaders &&
+                                     (env_bits & GLS_MESH_MD2);
+            if (use_shader_envmap)
+                GL_ExtBits(GLSEXT_MESH_ENVMAP);
             GL_StateBits(env_bits);
             GL_BindTexture(TMU_TEXTURE, env_img->texnum);
-            uniform_mesh_color(env_strength, env_strength, env_strength, env_strength);
+            uniform_mesh_color(1.0f, 1.0f, 1.0f, env_alpha);
             GL_LoadUniforms();
             qglDrawElements(GL_TRIANGLES, num_indices, GL_UNSIGNED_SHORT, indices);
+            if (use_shader_envmap)
+                GL_ExtBits(GLSEXT_NONE);
             uniform_mesh_color(draw_color[0], draw_color[1], draw_color[2], draw_color[3]);
             GL_LoadUniforms();
         }
@@ -1487,6 +1495,8 @@ void GL_DrawAliasModel(const model_t *model)
 
     if (ent->flags & RF_WEAPONMODEL)
         setup_weaponmodel();
+    else if (ent->flags & RF_MIRRORMODEL)
+        qglFrontFace(GL_CCW);
 
     if (ent->flags & RF_DEPTHHACK)
         GL_DepthRange(0, 0.25f);
@@ -1529,6 +1539,8 @@ void GL_DrawAliasModel(const model_t *model)
     if (ent->flags & RF_WEAPONMODEL) {
         GL_Frustum(glr.fd.fov_x, glr.fd.fov_y, 1.0f);
         qglFrontFace(GL_CW);
+    } else if (ent->flags & RF_MIRRORMODEL) {
+        qglFrontFace(GL_CW);
     }
     GL_DebugGroupEnd(&debug_group);
     GL_ProfileCpuEnd(&cpu);
@@ -1567,7 +1579,8 @@ static bool entity_instancing_eligible(const entity_t *ent, const model_t *model
     if (ent->flags & (RF_VIEWERMODEL | RF_WEAPONMODEL | RF_DEPTHHACK |
                       RF_OUTLINE | RF_OUTLINE_NODEPTH | RF_TRANSLUCENT |
                       RF_TRANS_ADDITIVE | RF_SHELL_MASK | RF_RIMLIGHT |
-                      RF_BRIGHTSKIN | RF_ITEM_COLORIZE | RF_ENVMAP))
+                      RF_BRIGHTSKIN | RF_ITEM_COLORIZE | RF_ENVMAP |
+                      RF_MIRRORMODEL))
         return false;
     if (ent->hidden_mesh_mask || ent->subobj_hide_mask)
         return false;

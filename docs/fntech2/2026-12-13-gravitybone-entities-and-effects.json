@@ -1,0 +1,105 @@
+{
+  "record": "2026-12-13-gravitybone-entities-and-effects",
+  "record_id": "2026-12-13-gravitybone-entities-and-effects",
+  "date": "2026-12-13",
+  "base_commit": "e2fe806d6f9655653018a6e3a45e5995d400d9de",
+  "platform": "Windows 11",
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "profiles_verified": [
+    "gravitybone",
+    "q2",
+    "q2re"
+  ],
+  "builds": [
+    {
+      "dir": "meson/build/win32-dev",
+      "arch": "x86",
+      "compiler": "MSVC 19.44.35222 (VS 2022 17.14)",
+      "strict_warnings": true,
+      "meson_tests_passed": 23,
+      "meson_tests_total": 23
+    },
+    {
+      "dir": "meson/build/win64-dev",
+      "arch": "x64",
+      "compiler": "MSVC 19.50.35724 (VS 2026 18.4)",
+      "strict_warnings": false,
+      "meson_tests_passed": 23,
+      "meson_tests_total": 23
+    }
+  ],
+  "pytest": {
+    "passed": 113,
+    "failed": 0
+  },
+  "live_runs": [
+    {
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "arch": "x86",
+      "profile": "gravitybone",
+      "renderer": "opengl",
+      "maps": ["parlo1", "hof1"],
+      "geometry": "1280x720",
+      "fullscreen": false,
+      "fixture": "Steam retail gravitybone (baseq2/pak0.pk3, 544 files, kmq2gamex86.dll)",
+      "verified_features": [
+        "TE_EXPLOSION1_NP waterfall mist/torrent/droplets",
+        "EF_GRENADE airplane smoke contrails",
+        "TE_FREONHIT mist and freonbasic.tga frost decals",
+        "win_32x64.md2 tcmod scroll + turb + GLSEXT_MESH_ENVMAP spherical reflections",
+        "SLR camera viewfinder HUD and RDF_BLOOM crosshair guard",
+        "SVF_ENGINE_MASK isolation and EV_LOUDSTEP..EV_PLAYER_TELEPORT2 audio routing"
+      ],
+      "exit_code": 0,
+      "outcome": "pass"
+    },
+    {
+      "executable": "meson/build/win32-dev/fntech2.exe",
+      "arch": "x86",
+      "profile": "gravitybone",
+      "renderer": "vulkan",
+      "maps": ["parlo1", "hof1"],
+      "geometry": "1280x720",
+      "fullscreen": false,
+      "fixture": "Steam retail gravitybone (baseq2/pak0.pk3, 544 files, kmq2gamex86.dll)",
+      "verified_features": [
+        "TE_EXPLOSION1_NP waterfall mist/torrent/droplets matching OpenGL",
+        "EF_GRENADE airplane smoke contrails matching OpenGL",
+        "TE_FREONHIT mist and freonbasic.tga frost decals matching OpenGL",
+        "win_32x64.md2 tcmod scroll + turb + spherical envmap + non-twosided backface culling matching OpenGL",
+        "chrome item_doorknob spherical envmap reflection",
+        "SLR camera viewfinder HUD"
+      ],
+      "exit_code": 0,
+      "outcome": "pass"
+    },
+    {
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "arch": "x86",
+      "profile": "gravitybone",
+      "maps": ["parlo1", "hof1"],
+      "exit_code": 0,
+      "outcome": "pass"
+    },
+    {
+      "executable": "meson/build/win32-dev/fntech2.ded.exe",
+      "arch": "x86",
+      "profile": "q2",
+      "maps": ["base1"],
+      "exit_code": 0,
+      "outcome": "pass"
+    },
+    {
+      "executable": "meson/build/win64-dev/fntech2.ded.exe",
+      "arch": "x64",
+      "profile": "q2re",
+      "maps": ["base1"],
+      "exit_code": 0,
+      "outcome": "pass"
+    }
+  ],
+  "open_items": [
+    "Full end-to-end manual campaign playthrough of parlo1 and hof1",
+    "Subjective OpenAL audio mix listening check"
+  ]
+}

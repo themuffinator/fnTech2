@@ -260,6 +260,8 @@ bool Q1_EffectInfo_ParseMemory(const char *text, size_t len)
             cur->light_color[0] = (float)atof(argv[1]);
             cur->light_color[1] = (float)atof(argv[2]);
             cur->light_color[2] = (float)atof(argv[3]);
+        } else if (!Q_stricmp(cmd, "blend") && argc >= 2) {
+            cur->blend_add = !Q_stricmp(argv[1], "add");
         } else if (!Q_stricmp(cmd, "underwater")) {
             cur->underwater_only = true;
         } else if (!Q_stricmp(cmd, "notunderwater")) {

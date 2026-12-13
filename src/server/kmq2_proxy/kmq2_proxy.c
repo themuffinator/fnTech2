@@ -994,7 +994,16 @@ static void kmq2_client_to_server(struct gclient_s *server_client, const kmq2_gc
     Vector4Copy(gps->blend, sps->screen_blend);
     Vector4Clear(sps->damage_blend);
     sps->fov     = gps->fov;
-    sps->rdflags = (refdef_flags_t)gps->rdflags;
+    if (kmq2_is_tfol) {
+        sps->rdflags = (refdef_flags_t)(gps->rdflags & (RDF_UNDERWATER | RDF_NOWORLDMODEL |
+                                                        RDF_IRGOGGLES | RDF_UVGOGGLES |
+                                                        KMQ2_RDF_CAMERAEFFECT | KMQ2_RDF_LETTERBOX));
+    } else {
+        /* Gravity Bone uses bit 4 for RDF_BLOOM; strip it so it never collides
+         * with RDF_TELEPORT_BIT / RDF_NO_WEAPON_LERP or TFoL's KMQ2_RDF_CAMERAEFFECT. */
+        sps->rdflags = (refdef_flags_t)(gps->rdflags & (RDF_UNDERWATER | RDF_NOWORLDMODEL |
+                                                        RDF_IRGOGGLES | RDF_UVGOGGLES));
+    }
 
     size_t copy_stats = min(sizeof(sps->stats), sizeof(gps->stats));
     memset(sps->stats, 0, sizeof(sps->stats));
@@ -1067,7 +1076,8 @@ static void sync_single_edict_server_to_game(int index)
     game_edict->headnode     = sent->headnode;
     game_edict->areanum      = server_edict->areanum;
     game_edict->areanum2     = server_edict->areanum2;
-    game_edict->svflags      = (int)server_edict->svflags;
+    game_edict->svflags      = (game_edict->svflags & ~(int)KMQ2_SVF_ENGINE_MASK) |
+                               (int)(server_edict->svflags & KMQ2_SVF_ENGINE_MASK);
 
     VectorCopy(server_edict->mins, game_edict->mins);
     VectorCopy(server_edict->maxs, game_edict->maxs);
@@ -1117,7 +1127,10 @@ static void sync_single_edict_game_to_server(int index)
     if (!game_edict->area.next && !game_edict->area.prev && (sent->area.next || sent->area.prev))
         PF_UnlinkEdict(server_edict);
 
-    server_edict->svflags  = (svflags_t)game_edict->svflags;
+    /* Only expose shared Q2 SVF bits to the server so KMQuake2/Lazarus flags
+     * (SVF_DAMAGEABLE=0x08, SVF_TRIGGER_CAMOWNER=0x10, SVF_MUD=0x20, SVF_GIB=0x40)
+     * never collide with fnTech2/KEX SVF_PLAYER/SVF_BOT/SVF_NOBOTS/SVF_RESPAWNING. */
+    server_edict->svflags  = (svflags_t)((uint32_t)game_edict->svflags & KMQ2_SVF_ENGINE_MASK);
     VectorCopy(game_edict->mins, server_edict->mins);
     VectorCopy(game_edict->maxs, server_edict->maxs);
     VectorCopy(game_edict->absmin, server_edict->absmin);

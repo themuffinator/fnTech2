@@ -91,6 +91,169 @@ void GL_Flush2D(void)
 #define PARTICLE_SIZE   (1 + M_SQRT1_2f)
 #define PARTICLE_SCALE  (1 / (2 * PARTICLE_SIZE))
 
+static void GL_FlushCustomParticles(GLuint texnum, glStateBits_t state, bool decal, int numverts)
+{
+    if (!numverts)
+        return;
+
+    GL_BindTexture(TMU_TEXTURE, texnum);
+    GL_StateBits(state);
+    GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR);
+
+    if (decal) {
+        qglEnable(GL_POLYGON_OFFSET_FILL);
+        qglPolygonOffset(-1.0f, -2.0f);
+    }
+
+    GL_LockArrays(numverts);
+    qglDrawArrays(GL_TRIANGLES, 0, numverts);
+    if (gl_showtris->integer & SHOWTRIS_FX)
+        GL_DrawOutlines(numverts, 0, NULL);
+    GL_UnlockArrays();
+
+    if (decal)
+        qglDisable(GL_POLYGON_OFFSET_FILL);
+
+    c.trisDrawn += numverts / 3;
+    c.batchesDrawn++;
+}
+
+static void GL_DrawCustomParticles(void)
+{
+    GLuint cur_tex = 0;
+    glStateBits_t cur_state = 0;
+    bool cur_decal = false;
+    int numverts = 0;
+    vec_t *dst_vert = tess.vertices;
+
+    for (int i = 0; i < glr.fd.num_particles; i++) {
+        const particle_t *p = &glr.fd.particles[i];
+        if (!p->image && !p->flags)
+            continue;
+        if (p->alpha <= 0.0f || p->scale <= 0.0f)
+            continue;
+
+        color_t color;
+        if (p->color == -1)
+            color = p->rgba;
+        else
+            color.u32 = d_8to24table[p->color & 0xff];
+        if (p->brightness > 0.0f && p->brightness != 1.0f) {
+            color.r = (byte)min(255, (int)(color.r * p->brightness + 0.5f));
+            color.g = (byte)min(255, (int)(color.g * p->brightness + 0.5f));
+            color.b = (byte)min(255, (int)(color.b * p->brightness + 0.5f));
+        }
+        color.a = (byte)Q_clipf((float)color.a * Q_clipf(p->alpha, 0.0f, 1.0f), 0.0f, 255.0f);
+        if (!color.a)
+            continue;
+
+        GLuint texnum = TEXNUM_PARTICLE;
+        if (p->image) {
+            const image_t *img = IMG_ForHandle(p->image);
+            if (img && img != R_NOTEXTURE)
+                texnum = img->texnum;
+        }
+
+        const bool decal = (p->flags & PART_FLAG_DECAL) != 0;
+        const bool additive = (p->flags & PART_FLAG_ADDITIVE) != 0;
+        glStateBits_t state = (additive ? GLS_BLEND_ADD : GLS_BLEND_BLEND) |
+                              GLS_DEPTHMASK_FALSE | glr.fog_bits;
+        if (decal)
+            state |= GLS_CULL_DISABLE;
+
+        if (numverts && (texnum != cur_tex || state != cur_state || decal != cur_decal ||
+                         numverts + 6 > TESS_MAX_VERTICES)) {
+            GL_FlushCustomParticles(cur_tex, cur_state, cur_decal, numverts);
+            numverts = 0;
+            dst_vert = tess.vertices;
+        }
+
+        cur_tex = texnum;
+        cur_state = state;
+        cur_decal = decal;
+
+        vec3_t origin, right, up;
+        VectorCopy(p->origin, origin);
+
+        float half;
+        if (p->flags & (PART_FLAG_WORLD_SCALE | PART_FLAG_DECAL)) {
+            half = max(p->scale, 0.1f) * 0.75f;
+        } else {
+            vec3_t transformed;
+            VectorSubtract(p->origin, glr.fd.vieworg, transformed);
+            float dist = DotProduct(transformed, glr.viewaxis[0]);
+            float scale = 1.0f;
+            if (dist > 20.0f)
+                scale += dist * 0.004f;
+            half = scale * gl_partscale->value * p->scale * 0.5f;
+        }
+
+        if (decal) {
+            vec3_t n, ref, t1, t2;
+            VectorCopy(p->dir, n);
+            if (VectorNormalize(n) < 0.001f)
+                VectorSet(n, 0.0f, 0.0f, 1.0f);
+            VectorMA(origin, 0.5f, n, origin);
+            if (fabsf(n[2]) > 0.9f)
+                VectorSet(ref, 1.0f, 0.0f, 0.0f);
+            else
+                VectorSet(ref, 0.0f, 0.0f, 1.0f);
+            CrossProduct(n, ref, t1);
+            VectorNormalize(t1);
+            CrossProduct(n, t1, t2);
+            if (p->angle != 0.0f) {
+                float rad = DEG2RAD(p->angle);
+                float cs = cosf(rad), sn = sinf(rad);
+                for (int j = 0; j < 3; j++) {
+                    right[j] = (t1[j] * cs + t2[j] * sn) * half;
+                    up[j]    = (-t1[j] * sn + t2[j] * cs) * half;
+                }
+            } else {
+                VectorScale(t1, half, right);
+                VectorScale(t2, half, up);
+            }
+        } else {
+            /* viewaxis[1] is left, viewaxis[2] is up */
+            vec3_t base_r, base_u;
+            VectorNegate(glr.viewaxis[1], base_r);
+            VectorCopy(glr.viewaxis[2], base_u);
+            if (p->angle != 0.0f) {
+                float rad = DEG2RAD(p->angle);
+                float cs = cosf(rad), sn = sinf(rad);
+                for (int j = 0; j < 3; j++) {
+                    right[j] = (base_r[j] * cs + base_u[j] * sn) * half;
+                    up[j]    = (-base_r[j] * sn + base_u[j] * cs) * half;
+                }
+            } else {
+                VectorScale(base_r, half, right);
+                VectorScale(base_u, half, up);
+            }
+        }
+
+        vec3_t v0, v1, v2, v3;
+        for (int j = 0; j < 3; j++) {
+            v0[j] = origin[j] - right[j] - up[j]; /* bottom-left  (0, 1) */
+            v1[j] = origin[j] - right[j] + up[j]; /* top-left     (0, 0) */
+            v2[j] = origin[j] + right[j] + up[j]; /* top-right    (1, 0) */
+            v3[j] = origin[j] + right[j] - up[j]; /* bottom-right (1, 1) */
+        }
+
+        /* Triangle 0: v0, v1, v2 */
+        VectorCopy(v0, dst_vert +  0); dst_vert[ 3] = 0.0f; dst_vert[ 4] = 1.0f; WN32(dst_vert +  5, color.u32);
+        VectorCopy(v1, dst_vert +  6); dst_vert[ 9] = 0.0f; dst_vert[10] = 0.0f; WN32(dst_vert + 11, color.u32);
+        VectorCopy(v2, dst_vert + 12); dst_vert[15] = 1.0f; dst_vert[16] = 0.0f; WN32(dst_vert + 17, color.u32);
+        /* Triangle 1: v0, v2, v3 */
+        VectorCopy(v0, dst_vert + 18); dst_vert[21] = 0.0f; dst_vert[22] = 1.0f; WN32(dst_vert + 23, color.u32);
+        VectorCopy(v2, dst_vert + 24); dst_vert[27] = 1.0f; dst_vert[28] = 0.0f; WN32(dst_vert + 29, color.u32);
+        VectorCopy(v3, dst_vert + 30); dst_vert[33] = 1.0f; dst_vert[34] = 1.0f; WN32(dst_vert + 35, color.u32);
+
+        dst_vert += 36;
+        numverts += 6;
+    }
+
+    GL_FlushCustomParticles(cur_tex, cur_state, cur_decal, numverts);
+}
+
 void GL_DrawParticles(void)
 {
     glCpuProfileGuard_t cpu = GL_ProfileCpuBegin(GL_CPU_PROFILE_PARTICLES);
@@ -114,122 +277,145 @@ void GL_DrawParticles(void)
     GL_LoadUniforms();
     GL_BindArrays(VA_EFFECT);
 
+    int std_count = 0;
+    int custom_count = 0;
+    for (int i = 0; i < glr.fd.num_particles; i++) {
+        if (glr.fd.particles[i].image || glr.fd.particles[i].flags)
+            custom_count++;
+        else
+            std_count++;
+    }
+
     bits = (gl_partstyle->integer ? GLS_BLEND_ADD : GLS_BLEND_BLEND) | GLS_DEPTHMASK_FALSE | glr.fog_bits;
 
-    /* PERF-09: GPU-instanced particle path (1 draw call, zero CPU billboard expansion) */
-    if (r_gl_instancing && r_gl_instancing->integer && gl_static.use_shaders &&
-        (gl_config.caps & (QGL_CAP_SHADER_STORAGE | QGL_CAP_DRAW_INSTANCED)) ==
-            (QGL_CAP_SHADER_STORAGE | QGL_CAP_DRAW_INSTANCED) &&
-        qglDrawArraysInstanced && !(gl_showtris->integer & SHOWTRIS_FX)) {
-        const size_t hdr_bytes = sizeof(glParticleHeader_t);
-        const size_t total_bytes = hdr_bytes + (size_t)glr.fd.num_particles * sizeof(glParticleInstance_t);
-        if (GL_EnsureInstanceSsbo(total_bytes)) {
-            byte stack_buf[sizeof(glParticleHeader_t) + 1024u * sizeof(glParticleInstance_t)];
-            byte *staging = (total_bytes <= sizeof(stack_buf)) ? stack_buf : malloc(total_bytes);
-            if (staging) {
-                glParticleHeader_t *hdr = (glParticleHeader_t *)staging;
-                VectorCopy(glr.viewaxis[1], hdr->view_right);
-                hdr->view_right[3] = gl_partscale->value;
-                VectorCopy(glr.viewaxis[2], hdr->view_up);
-                hdr->view_up[3] = 0.0f;
-                VectorCopy(glr.viewaxis[0], hdr->view_forward);
-                hdr->view_forward[3] = 0.0f;
-                VectorCopy(glr.fd.vieworg, hdr->view_origin);
-                hdr->view_origin[3] = 0.0f;
+    if (std_count > 0) {
+        /* PERF-09: GPU-instanced particle path (1 draw call, zero CPU billboard expansion) */
+        if (r_gl_instancing && r_gl_instancing->integer && gl_static.use_shaders &&
+            (gl_config.caps & (QGL_CAP_SHADER_STORAGE | QGL_CAP_DRAW_INSTANCED)) ==
+                (QGL_CAP_SHADER_STORAGE | QGL_CAP_DRAW_INSTANCED) &&
+            qglDrawArraysInstanced && !(gl_showtris->integer & SHOWTRIS_FX)) {
+            const size_t hdr_bytes = sizeof(glParticleHeader_t);
+            const size_t total_bytes = hdr_bytes + (size_t)std_count * sizeof(glParticleInstance_t);
+            if (GL_EnsureInstanceSsbo(total_bytes)) {
+                byte stack_buf[sizeof(glParticleHeader_t) + 1024u * sizeof(glParticleInstance_t)];
+                byte *staging = (total_bytes <= sizeof(stack_buf)) ? stack_buf : malloc(total_bytes);
+                if (staging) {
+                    glParticleHeader_t *hdr = (glParticleHeader_t *)staging;
+                    VectorCopy(glr.viewaxis[1], hdr->view_right);
+                    hdr->view_right[3] = gl_partscale->value;
+                    VectorCopy(glr.viewaxis[2], hdr->view_up);
+                    hdr->view_up[3] = 0.0f;
+                    VectorCopy(glr.viewaxis[0], hdr->view_forward);
+                    hdr->view_forward[3] = 0.0f;
+                    VectorCopy(glr.fd.vieworg, hdr->view_origin);
+                    hdr->view_origin[3] = 0.0f;
 
-                glParticleInstance_t *dst = (glParticleInstance_t *)(staging + hdr_bytes);
-                p = glr.fd.particles;
-                for (int i = 0; i < glr.fd.num_particles; i++, p++, dst++) {
-                    VectorCopy(p->origin, dst->origin_scale);
-                    dst->origin_scale[3] = p->scale;
-                    if (p->color == -1)
-                        color = p->rgba;
-                    else
-                        color.u32 = d_8to24table[p->color & 0xff];
-                    dst->color[0] = color.r * (1.0f / 255.0f);
-                    dst->color[1] = color.g * (1.0f / 255.0f);
-                    dst->color[2] = color.b * (1.0f / 255.0f);
-                    dst->color[3] = (color.a * p->alpha) * (1.0f / 255.0f);
+                    glParticleInstance_t *dst = (glParticleInstance_t *)(staging + hdr_bytes);
+                    p = glr.fd.particles;
+                    for (int i = 0; i < glr.fd.num_particles; i++, p++) {
+                        if (p->image || p->flags)
+                            continue;
+                        VectorCopy(p->origin, dst->origin_scale);
+                        dst->origin_scale[3] = p->scale;
+                        if (p->color == -1)
+                            color = p->rgba;
+                        else
+                            color.u32 = d_8to24table[p->color & 0xff];
+                        dst->color[0] = color.r * (1.0f / 255.0f);
+                        dst->color[1] = color.g * (1.0f / 255.0f);
+                        dst->color[2] = color.b * (1.0f / 255.0f);
+                        dst->color[3] = (color.a * p->alpha) * (1.0f / 255.0f);
+                        dst++;
+                    }
+
+                    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.instance_ssbo);
+                    qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)total_bytes, staging);
+                    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+                    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_INSTANCE_DATA, gl_static.instance_ssbo);
+
+                    if (staging != stack_buf)
+                        free(staging);
+
+                    GL_BindTexture(TMU_TEXTURE, TEXNUM_PARTICLE);
+                    GL_ExtBits(GLSEXT_INSTANCED_PARTICLE);
+                    GL_StateBits(bits);
+                    GL_ArrayBits(GLA_NONE);
+                    GL_LoadUniforms();
+                    qglDrawArraysInstanced(GL_TRIANGLES, 0, 3, std_count);
+                    GL_ExtBits(GLSEXT_NONE);
+
+                    c.trisDrawn += std_count;
+                    c.batchesDrawn++;
+                    goto draw_custom;
                 }
+            }
+        }
 
-                qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.instance_ssbo);
-                qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)total_bytes, staging);
-                qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-                qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_INSTANCE_DATA, gl_static.instance_ssbo);
+        p = glr.fd.particles;
+        total = glr.fd.num_particles;
+        int idx = 0;
+        while (idx < total) {
+            GL_BindTexture(TMU_TEXTURE, TEXNUM_PARTICLE);
+            GL_StateBits(bits);
+            GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR);
 
-                if (staging != stack_buf)
-                    free(staging);
+            dst_vert = tess.vertices;
+            numverts = 0;
+            count = TESS_MAX_VERTICES / 3;
+            while (idx < total && count > 0) {
+                const particle_t *cur = &p[idx++];
+                if (cur->image || cur->flags)
+                    continue;
 
-                GL_BindTexture(TMU_TEXTURE, TEXNUM_PARTICLE);
-                GL_ExtBits(GLSEXT_INSTANCED_PARTICLE);
-                GL_StateBits(bits);
-                GL_ArrayBits(GLA_NONE);
-                GL_LoadUniforms();
-                qglDrawArraysInstanced(GL_TRIANGLES, 0, 3, glr.fd.num_particles);
-                GL_ExtBits(GLSEXT_NONE);
+                VectorSubtract(cur->origin, glr.fd.vieworg, transformed);
+                dist = DotProduct(transformed, glr.viewaxis[0]);
 
-                c.trisDrawn += glr.fd.num_particles;
-                c.batchesDrawn++;
-                GL_DebugGroupEnd(&debug_group);
-                GL_ProfileCpuEnd(&cpu);
-                return;
+                scale = 1.0f;
+                if (dist > 20)
+                    scale += dist * 0.004f;
+                scale *= gl_partscale->value * cur->scale;
+                scale2 = scale * PARTICLE_SCALE;
+
+                VectorMA(cur->origin, scale2, glr.viewaxis[1], dst_vert);
+                VectorMA(dst_vert, -scale2, glr.viewaxis[2], dst_vert);
+                VectorMA(dst_vert,  scale,  glr.viewaxis[2], dst_vert +  6);
+                VectorMA(dst_vert, -scale,  glr.viewaxis[1], dst_vert + 12);
+
+                dst_vert[ 3] = 0;               dst_vert[ 4] = 0;
+                dst_vert[ 9] = 0;               dst_vert[10] = PARTICLE_SIZE;
+                dst_vert[15] = PARTICLE_SIZE;   dst_vert[16] = 0;
+
+                if (cur->color == -1)
+                    color = cur->rgba;
+                else
+                    color.u32 = d_8to24table[cur->color & 0xff];
+                color.a *= cur->alpha;
+
+                WN32(dst_vert +  5, color.u32);
+                WN32(dst_vert + 11, color.u32);
+                WN32(dst_vert + 17, color.u32);
+
+                dst_vert += 18;
+                numverts += 3;
+                count--;
+            }
+
+            if (numverts > 0) {
+                GL_LockArrays(numverts);
+                qglDrawArrays(GL_TRIANGLES, 0, numverts);
+
+                if (gl_showtris->integer & SHOWTRIS_FX)
+                    GL_DrawOutlines(numverts, 0, NULL);
+
+                GL_UnlockArrays();
             }
         }
     }
 
-    p = glr.fd.particles;
-    total = glr.fd.num_particles;
-    do {
-        GL_BindTexture(TMU_TEXTURE, TEXNUM_PARTICLE);
-        GL_StateBits(bits);
-        GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR);
+draw_custom:
+    if (custom_count > 0)
+        GL_DrawCustomParticles();
 
-        count = min(total, TESS_MAX_VERTICES / 3);
-        total -= count;
-
-        dst_vert = tess.vertices;
-        numverts = count * 3;
-        do {
-            VectorSubtract(p->origin, glr.fd.vieworg, transformed);
-            dist = DotProduct(transformed, glr.viewaxis[0]);
-
-            scale = 1.0f;
-            if (dist > 20)
-                scale += dist * 0.004f;
-            scale *= gl_partscale->value * p->scale;
-            scale2 = scale * PARTICLE_SCALE;
-
-            VectorMA(p->origin, scale2, glr.viewaxis[1], dst_vert);
-            VectorMA(dst_vert, -scale2, glr.viewaxis[2], dst_vert);
-            VectorMA(dst_vert,  scale,  glr.viewaxis[2], dst_vert +  6);
-            VectorMA(dst_vert, -scale,  glr.viewaxis[1], dst_vert + 12);
-
-            dst_vert[ 3] = 0;               dst_vert[ 4] = 0;
-            dst_vert[ 9] = 0;               dst_vert[10] = PARTICLE_SIZE;
-            dst_vert[15] = PARTICLE_SIZE;   dst_vert[16] = 0;
-
-            if (p->color == -1)
-                color = p->rgba;
-            else
-                color.u32 = d_8to24table[p->color & 0xff];
-            color.a *= p->alpha;
-
-            WN32(dst_vert +  5, color.u32);
-            WN32(dst_vert + 11, color.u32);
-            WN32(dst_vert + 17, color.u32);
-
-            dst_vert += 18;
-            p++;
-        } while (--count);
-
-        GL_LockArrays(numverts);
-        qglDrawArrays(GL_TRIANGLES, 0, numverts);
-
-        if (gl_showtris->integer & SHOWTRIS_FX)
-            GL_DrawOutlines(numverts, 0, NULL);
-
-        GL_UnlockArrays();
-    } while (total);
     GL_DebugGroupEnd(&debug_group);
     GL_ProfileCpuEnd(&cpu);
 }

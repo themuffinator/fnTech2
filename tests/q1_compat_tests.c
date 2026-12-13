@@ -2259,6 +2259,7 @@ static int test_q1_05_06_07_ecosystem(void)
         "effect AD_PLASMA_HIT\n"
         "count 24\n"
         "type spark\n"
+        "blend add\n"
         "color 0x40c0ff 0xffffff\n"
         "alpha 200 255 400\n"
         "size 2 5\n"
@@ -2269,7 +2270,11 @@ static int test_q1_05_06_07_ecosystem(void)
         "count 8\n"
         "type smoke\n"
         "color 0x808080 0x404040\n"
-        "trailspacing 4\n";
+        "trailspacing 4\n"
+        "effect AD_PLASMA_HIT\n"
+        "type decal\n"
+        "size 8 12\n"
+        "color 0x202020 0x101010\n";
     CHECK(Q1_EffectInfo_ParseMemory(eff_txt, strlen(eff_txt)));
     CHECK(Q1_EffectInfo_Count() == 1);
     int eff_id = Q1_EffectInfo_Find("effectinfo.AD_PLASMA_HIT");
@@ -2277,13 +2282,15 @@ static int test_q1_05_06_07_ecosystem(void)
     CHECK(Q1_EffectInfo_Find("AD_PLASMA_HIT") == eff_id);
     CHECK(Q1_EffectInfo_Find("particles.AD_PLASMA_HIT") == eff_id);
     const q1_effect_def_t *edef = Q1_EffectInfo_Get(eff_id);
-    CHECK(edef != NULL && edef->num_stages == 2 && edef->first_stage >= 0);
+    CHECK(edef != NULL && edef->num_stages == 3 && edef->first_stage >= 0);
     const q1_effect_stage_t *st0 = Q1_EffectInfo_GetStage(edef->first_stage);
-    CHECK(st0 != NULL && st0->count == 24.0f &&
+    CHECK(st0 != NULL && st0->count == 24.0f && st0->blend_add &&
           st0->color_min[0] == 0x40 && st0->color_min[1] == 0xc0 && st0->color_min[2] == 0xff);
     CHECK(st0->light_radius == 180.0f && st0->next_stage >= 0);
     const q1_effect_stage_t *st1 = Q1_EffectInfo_GetStage(st0->next_stage);
-    CHECK(st1 != NULL && st1->count == 8.0f && st1->trail_spacing == 4.0f);
+    CHECK(st1 != NULL && st1->count == 8.0f && !st1->blend_add && st1->trail_spacing == 4.0f && st1->next_stage >= 0);
+    const q1_effect_stage_t *st2 = Q1_EffectInfo_GetStage(st1->next_stage);
+    CHECK(st2 != NULL && st2->type == Q1_EFF_TYPE_DECAL && st2->size_min == 8.0f && st2->size_max == 12.0f);
     CHECK(Q1_EffectInfo_FindExact("DOES_NOT_EXIST") < 0);
     Q1_EffectInfo_Clear();
 

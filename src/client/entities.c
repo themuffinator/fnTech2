@@ -392,6 +392,21 @@ static void parse_entity_event(int number)
         return;
     }
 
+    if (Com_GameIsBlendo()) {
+        switch (cent->current.event) {
+        case KMQ2_EV_LOUDSTEP:
+        case KMQ2_EV_SLOSH:
+        case KMQ2_EV_WADE:
+        case KMQ2_EV_WADE_MUD:
+        case KMQ2_EV_CLIMB_LADDER:
+        case KMQ2_EV_PLAYER_TELEPORT2:
+            CL_BlendoPlayEventSound(cent->current.event, number);
+            return;
+        default:
+            break;
+        }
+    }
+
     switch (cent->current.event) {
     case EV_ITEM_RESPAWN:
         S_StartSound(NULL, number, CHAN_WEAPON, S_RegisterSound("items/respawn1.wav"), 1, ATTN_IDLE, 0);
@@ -1140,6 +1155,29 @@ static void CL_AddPacketEntities(void)
                 CL_BlendoFreonTrail(cent->lerp_origin, ent.origin);
                 goto skip;
             }
+            if (!(effects & EF_BLASTER)) {
+                if (!Q_strcasecmp(mname, "models/objects/laser/tris.md2")) {
+                    if (Com_GameIsGravityBone())
+                        CL_BlendoFreonTrail(cent->lerp_origin, ent.origin);
+                    else
+                        CL_BlendoBlasterGlow(ent.origin, s1->angles, 255, 150, 50);
+                    goto skip;
+                }
+                if (!Q_strcasecmp(mname, "models/objects/laser2/tris.md2") ||
+                    !Q_strcasecmp(mname, "models/proj/laser2/tris.md2") ||
+                    !Q_strcasecmp(mname, "models/objects/glaser/tris.md2")) {
+                    CL_BlendoBlasterGlow(ent.origin, s1->angles, 50, 235, 50);
+                    goto skip;
+                }
+                if (!Q_strcasecmp(mname, "models/objects/blaser/tris.md2")) {
+                    CL_BlendoBlasterGlow(ent.origin, s1->angles, 50, 50, 235);
+                    goto skip;
+                }
+                if (!Q_strcasecmp(mname, "models/objects/rlaser/tris.md2")) {
+                    CL_BlendoBlasterGlow(ent.origin, s1->angles, 235, 50, 50);
+                    goto skip;
+                }
+            }
         }
 
         if (ent.flags & RF_TRANS_ADDITIVE)
@@ -1274,6 +1312,9 @@ static void CL_AddPacketEntities(void)
                 ent.flags = RF_TRANSLUCENT;
             }
 
+            if (renderfx & RF_MIRRORMODEL)
+                ent.flags |= RF_MIRRORMODEL;
+
             V_AddEntity(&ent);
 
             //PGM - make sure these get reset.
@@ -1282,13 +1323,19 @@ static void CL_AddPacketEntities(void)
         }
 
         if (!Com_GameIsHeretic2() && s1->modelindex3) {
+            if (renderfx & RF_MIRRORMODEL)
+                ent.flags |= RF_MIRRORMODEL;
             ent.model = cl.model_draw[s1->modelindex3];
             V_AddEntity(&ent);
+            ent.flags = custom_flags;
         }
 
         if (!Com_GameIsHeretic2() && s1->modelindex4) {
+            if (renderfx & RF_MIRRORMODEL)
+                ent.flags |= RF_MIRRORMODEL;
             ent.model = cl.model_draw[s1->modelindex4];
             V_AddEntity(&ent);
+            ent.flags = custom_flags;
         }
 
         if (effects & EF_POWERSCREEN) {
@@ -1338,21 +1385,41 @@ static void CL_AddPacketEntities(void)
                 CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 1, 0);
         } else if (effects & EF_BLASTER) {
             if (effects & EF_TRACKER) {
-                CL_BlasterTrail2(cent, ent.origin);
-                CL_AddEntityLight(s1, effects, ent.origin, 200, 0, 1, 0);
+                if (Com_GameIsBlendo())
+                    CL_BlendoBlasterTrail(cent, ent.origin, 50, 235, 50, -10, 0, -10);
+                else
+                    CL_BlasterTrail2(cent, ent.origin);
+                CL_AddEntityLight(s1, effects, ent.origin, 200, 0.15f, 1, 0.15f);
+                has_trail = true;
+            } else if (Com_GameIsBlendo() && (effects & EF_BLUEHYPERBLASTER)) {
+                CL_BlendoBlasterTrail(cent, ent.origin, 50, 50, 235, -10, 0, -10);
+                CL_AddEntityLight(s1, effects, ent.origin, 200, 0.15f, 0.15f, 1);
+                has_trail = true;
+            } else if (Com_GameIsBlendo() && (effects & EF_IONRIPPER)) {
+                CL_BlendoBlasterTrail(cent, ent.origin, 235, 50, 50, 0, -90, -30);
+                CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 0.15f, 0.15f);
+                has_trail = true;
+            } else if (Com_GameIsBlendo() && (effects & EF_GREENGIB)) {
+                CL_DiminishingTrail(cent, ent.origin, DT_GREENGIB);
+                CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 1, 0.15f);
                 has_trail = true;
             } else {
                 if (!(cl_disable_particles->integer & NOPART_BLASTER_TRAIL)) {
-                    CL_BlasterTrail(cent, ent.origin);
+                    if (Com_GameIsBlendo())
+                        CL_BlendoBlasterTrail(cent, ent.origin, 255, 150, 50, 0, -90, -30);
+                    else
+                        CL_BlasterTrail(cent, ent.origin);
                     has_trail = true;
                 }
-                CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 1, 0);
+                CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 1, Com_GameIsBlendo() ? 0.15f : 0);
             }
         } else if (effects & EF_HYPERBLASTER) {
             if (effects & EF_TRACKER)
-                CL_AddEntityLight(s1, effects, ent.origin, 200, 0, 1, 0);
+                CL_AddEntityLight(s1, effects, ent.origin, 200, 0.15f, 1, 0.15f);
+            else if (Com_GameIsBlendo() && (effects & EF_IONRIPPER))
+                CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 0.15f, 0.15f);
             else
-                CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 1, 0);
+                CL_AddEntityLight(s1, effects, ent.origin, 200, 1, 1, Com_GameIsBlendo() ? 0.15f : 0);
         } else if (effects & EF_GIB) {
             CL_DiminishingTrail(cent, ent.origin, DT_GIB);
             has_trail = true;
@@ -1381,8 +1448,13 @@ static void CL_AddPacketEntities(void)
             i = (Com_SlowRand() % 100) + 100;
             CL_AddEntityLight(s1, effects, ent.origin, i, 1, 0.8f, 0.1f);
         } else if (effects & EF_FLAG1) {
-            CL_FlagTrail(cent, ent.origin, 242);
-            CL_AddEntityLight(s1, effects, ent.origin, 225, 1, 0.1f, 0.1f);
+            if (Com_GameIsBlendo() && (effects & EF_FLAG2)) {
+                CL_FlagTrail(cent, ent.origin, 209);
+                CL_AddEntityLight(s1, effects, ent.origin, 255, 0.1f, 1.0f, 0.1f);
+            } else {
+                CL_FlagTrail(cent, ent.origin, 242);
+                CL_AddEntityLight(s1, effects, ent.origin, 225, 1, 0.1f, 0.1f);
+            }
             has_trail = true;
         } else if (effects & EF_FLAG2) {
             CL_FlagTrail(cent, ent.origin, 115);

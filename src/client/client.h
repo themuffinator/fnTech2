@@ -1030,18 +1030,34 @@ void CL_Trace(trace_t *tr, const vec3_t start, const vec3_t end, const vec3_t mi
 #define PARTICLE_GRAVITY    40
 #define INSTANT_PARTICLE    -10000.0f
 
+#define CPART_WORLD_SCALE       PART_FLAG_WORLD_SCALE
+#define CPART_ADDITIVE          PART_FLAG_ADDITIVE
+#define CPART_DECAL             PART_FLAG_DECAL
+#define CPART_BLOOD_SPLAT       BIT(3)  /* trace motion; splat into blood decal + misc/fhit3.wav */
+#define CPART_OVERBRIGHT_ALPHA  BIT(4)  /* 3x clamped alpha (KMQuake2 explosion flipbook) */
+#define CPART_COLOR_VEL         BIT(5)  /* apply colorvel RGB deltas over time */
+
 typedef struct cparticle_s {
     struct cparticle_s    *next;
 
-    int     time;
-    vec3_t  org;
-    vec3_t  vel;
-    vec3_t  accel;
-    int     color;      // -1 => use rgba
-    float   scale;
-    float   alpha;
-    float   alphavel;
-    color_t rgba;
+    int         time;
+    vec3_t      org;
+    vec3_t      vel;
+    vec3_t      accel;
+    int         color;      // -1 => use rgba
+    float       scale;
+    float       scalevel;
+    float       alpha;
+    float       alphavel;
+    color_t     rgba;
+    vec3_t      colorvel;
+    float       angle;
+    float       anglevel;
+    qhandle_t   image;
+    qhandle_t   anim_images[7];
+    uint8_t     anim_count;
+    uint8_t     flags;
+    vec3_t      dir;        // decal normal or previous position for blood splat
 } cparticle_t;
 
 typedef struct {
@@ -1123,6 +1139,9 @@ void CL_PowerSplash(void);
 void CL_TeleporterParticles2(const vec3_t org);
 void CL_HologramParticles(const vec3_t org);
 void CL_BarrelExplodingParticles(const vec3_t org);
+void CL_RegisterBlendoMedia(void);
+void CL_BlendoRegisterSounds(void);
+void CL_BlendoPlayEventSound(int event, int entnum);
 void CL_BlendoFreonParticles(const vec3_t org, const vec3_t dir);
 void CL_BlendoFreonTrail(const vec3_t start, const vec3_t end);
 void CL_BlendoSmokeParticles(const vec3_t org, const vec3_t dir, bool big, bool green_tint);
@@ -1132,6 +1151,20 @@ void CL_BlendoShredParticles(const vec3_t org, const vec3_t dir);
 void CL_BlendoMusicParticles(const vec3_t org);
 void CL_BlendoHeartParticles(const vec3_t org, const vec3_t dir);
 void CL_BlendoWaterfallParticles(const vec3_t org);
+void CL_BlendoLavaParticles(const vec3_t org, const vec3_t dir);
+void CL_BlendoExplosion(const vec3_t org, float size, bool big, bool rocket, bool decal);
+void CL_BlendoGunSmokeEffect(const vec3_t org, const vec3_t dir);
+void CL_BlendoBulletDecal(const vec3_t org, const vec3_t dir, float size);
+void CL_BlendoBlasterImpact(const vec3_t org, const vec3_t dir,
+                            uint8_t r, uint8_t g, uint8_t b,
+                            int rvel, int gvel, int bvel, bool decal);
+void CL_BlendoBlasterTrail(centity_t *ent, const vec3_t end,
+                           uint8_t r, uint8_t g, uint8_t b,
+                           int rvel, int gvel, int bvel);
+void CL_BlendoBlasterGlow(const vec3_t org, const vec3_t angles,
+                          uint8_t r, uint8_t g, uint8_t b);
+void CL_BlendoBloodHit(const vec3_t org, const vec3_t dir, bool green, int count);
+void CL_BlendoSteamParticles(const vec3_t org, const vec3_t dir, int count, int magnitude);
 void CL_BlendoShockSplash(const vec3_t org, const vec3_t dir);
 void CL_BlendoSparkParticles(const vec3_t org, const vec3_t dir, uint8_t r, uint8_t g, uint8_t b, int count);
 void CL_BlendoElectricSparks(const vec3_t org, const vec3_t dir);

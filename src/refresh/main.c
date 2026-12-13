@@ -725,6 +725,11 @@ void GL_SetEntityAxis(void) {
     scaled |= scale[i] != 1.0f;
   }
 
+  if (e->flags & RF_MIRRORMODEL) {
+    scale[1] = -scale[1];
+    scaled = true;
+  }
+
   if (scaled) {
     VectorScale(glr.entaxis[0], scale[0], glr.entaxis[0]);
     VectorScale(glr.entaxis[1], scale[1], glr.entaxis[1]);
@@ -777,6 +782,8 @@ static void GL_DrawSpriteModel(const model_t *model) {
   const entity_t *e = glr.ent;
   const mspriteframe_t *frame =
       &model->spriteframes[e->frame % model->numframes];
+  if (frame->width <= 0 || frame->height <= 0)
+    return;
   const image_t *image = frame->image;
   const bool additive = (e->flags & RF_TRANS_ADDITIVE) != 0;
   const float alpha = (e->flags & RF_TRANSLUCENT)

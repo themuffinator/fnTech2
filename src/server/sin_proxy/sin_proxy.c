@@ -1702,6 +1702,7 @@ static renderfx_t translate_sin_renderfx_to_server(int sin_rf)
     if (sin_rf & SIN_RF_CUSTOMSKIN)   out |= RF_CUSTOMSKIN;
     if (sin_rf & SIN_RF_GLOW)         out |= RF_GLOW;
     if (sin_rf & SIN_RF_ENVMAPPED)    out |= RF_ENVMAP;
+    if (sin_rf & SIN_RF_XFLIP)        out |= RF_MIRRORMODEL;
     return out;
 }
 
@@ -1851,7 +1852,7 @@ static void sin_client_to_server(struct gclient_s *dst_client, const sin_edict_t
     Vector4Copy(gps->blend, sps->screen_blend);
     Vector4Clear(sps->damage_blend);
     sps->fov     = (gps->fov >= 10.0f && gps->fov <= 160.0f) ? gps->fov : 90.0f;
-    sps->rdflags = (refdef_flags_t)gps->rdflags;
+    sps->rdflags = (refdef_flags_t)(gps->rdflags & (RDF_UNDERWATER | RDF_NOWORLDMODEL));
 
     memset(sps->stats, 0, sizeof(sps->stats));
     memcpy(sps->stats, gps->stats, min(sizeof(sps->stats), sizeof(gps->stats)));

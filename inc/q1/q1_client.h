@@ -146,6 +146,9 @@ typedef struct {
     uint32_t            rgba;
     float               alpha;
     float               scale;
+    uint8_t             part_flags;
+    vec3_t              dir;
+    float               angle;
 } q1_particle_t;
 
 typedef struct {
