@@ -1,0 +1,151 @@
+{
+  "date": "2026-12-13",
+  "record": "2026-12-13-yamagi-kmquake2-ux-scrutiny",
+  "version": "0.1.0",
+  "audited_commit": "0a71b7670302259bfb6af6a8ffa13f53b4c91156",
+  "evidence_level": "Source",
+  "architectural_references": [
+    {
+      "name": "Yamagi Quake II",
+      "url": "https://github.com/yquake2/yquake2",
+      "license": "GPL-2.0-or-later",
+      "usage": "ux-and-architectural-reference-only",
+      "areas": [
+        "sdl-gyro-aiming-and-flick-stick",
+        "sound-driven-haptics-with-gyro-dampening",
+        "software-renderer-aesthetic-and-gles3-reach",
+        "singleplayer-qol-loadpaused-borderless-multimonitor-ent-fixes",
+        "openal-hotplug-device-and-hrtf-ui",
+        "native-64bit-posix-module-ergonomics"
+      ]
+    },
+    {
+      "name": "KMQuake2",
+      "url": "https://github.com/Knightmare66/kmquake2",
+      "license": "GPL-2.0-or-later",
+      "usage": "ux-and-architectural-reference-only",
+      "areas": [
+        "general-kmq2-lazarus-campaign-and-mod-ecosystem",
+        "world-material-scripts-pk3-savz-arena-metadata",
+        "bsp-clipped-world-decals-and-enhanced-particles",
+        "underwater-caustics-and-planar-mirrors-reflective-water",
+        "ultrawide-hud-aspect-anchoring-and-4digit-hd-hud-scaling"
+      ]
+    }
+  ],
+  "shortfalls": [
+    {
+      "id": "Y1-GYRO-FLICK-HAPTICS",
+      "source_port": "Yamagi Quake II",
+      "files": [
+        "src/client/gamepad.c",
+        "src/client/ui_rmlui/rml_runtime.cpp"
+      ],
+      "summary": "No SDL3 gyro aiming, Flick Stick, outer-rim stick acceleration, calibration UI, or combat/audio-driven rumble; IN_Gamepad_Rumble is only called by joy_rumble_test and rml_runtime.cpp binds in_gamepad_rumble instead of joy_rumble.",
+      "roadmap_tasks": ["INP-02"]
+    },
+    {
+      "id": "Y2-SOFTWARE-LOOK-ZFIX-GLES3",
+      "source_port": "Yamagi Quake II",
+      "files": [
+        "src/q1/q1_cl_main.c",
+        "src/client/presets.c",
+        "src/refresh/main.c",
+        "src/rend_vk/vk_main.c"
+      ],
+      "summary": "No 1997 Software Quake II colormap/dither/low-res aesthetic on Q2 profiles, no gl_zfix coplanar Z-fighting fix, gl_znear locked behind CVAR_CHEAT, and gl_profile es3.0 / CPU software-GL fallback unqualified.",
+      "roadmap_tasks": ["REND-07"]
+    },
+    {
+      "id": "Y3-SP-QOL-DISPLAY-SAVES-ENT",
+      "source_port": "Yamagi Quake II",
+      "files": [
+        "src/windows/client.c",
+        "src/unix/video/sdl.c",
+        "src/server/save.c",
+        "src/client/main.c",
+        "src/common/cmodel.c"
+      ],
+      "summary": "Missing true borderless windowed fullscreen, multi-monitor display picker, cl_loadpaused, first-class F6/F9 rotating quicksave/autosave ring, opt-in CRC-verified retail Q2 map entity softlock fixes, and per-mod config isolation.",
+      "roadmap_tasks": ["CORE-03"]
+    },
+    {
+      "id": "Y4-AUDIO-HOTPLUG-UI-SPATIAL",
+      "source_port": "Yamagi Quake II",
+      "files": [
+        "src/client/sound/qal.c",
+        "src/client/sound/al.c",
+        "src/client/entities.c",
+        "src/client/ui/q2pro.menu",
+        "src/client/ui_rmlui/rml_runtime.cpp"
+      ],
+      "summary": "No OpenAL Soft live device hotplug recovery (ALC_SOFT_system_events/alcReopenDeviceSOFT), al_device and al_hrtf absent from both classic and modern Settings UI, and classic Q2 bmodels lack nearest-point sound origin option.",
+      "roadmap_tasks": ["AUD-02"]
+    },
+    {
+      "id": "Y5-NATIVE-POSIX-MODULE-UX",
+      "source_port": "Yamagi Quake II",
+      "files": [
+        "src/launcher/launcher_app.cpp",
+        "src/common/gamedll.c"
+      ],
+      "summary": "Engine-only packages leave Linux/macOS/ARM64/Steam Deck users without pre-installed yamagi-quake2 facing manual module discovery; needs guided engine-only Companion GPL Game-Module Manager in launcher.",
+      "roadmap_tasks": ["UXLN-08"]
+    },
+    {
+      "id": "K1-KMQ2-LAZARUS-ECOSYSTEM",
+      "source_port": "KMQuake2",
+      "files": [
+        "src/server/game.c",
+        "src/server/kmq2_proxy/kmq2_proxy.c",
+        "src/common/game_profile.cpp",
+        "inc/common/kmq2_script.h"
+      ],
+      "summary": "kmq2_proxy is hard-locked exclusively to gravitybone/tfol; general KMQuake2/Lazarus campaigns (The Citadel, Lazarus, etc.), .pk3 archives in Q2, .savz saves, scripts/*.arena levelshots, and world material .script shaders are unsupported.",
+      "roadmap_tasks": ["Q2CL-03"]
+    },
+    {
+      "id": "K2-DECALS-PARTICLES-CAUSTICS-REFLECTIONS",
+      "source_port": "KMQuake2",
+      "files": [
+        "src/refresh/tess.c",
+        "src/refresh/world.c",
+        "src/rend_vk/vk_world.c",
+        "src/rend_vk/vk_entity.c",
+        "src/client/tent.c"
+      ],
+      "summary": "Zero BSP-clipped persistent world decals, no tiered procedural/textured particle FX, no procedural underwater caustics, no planar mirrors/reflective water (func_reflect/r_reflectivewater), and no opt-in dynamic-light shadowmaps for classic Q2.",
+      "roadmap_tasks": ["REND-06"]
+    },
+    {
+      "id": "K3-ULTRAWIDE-HUD-VIEWMODEL-CROSSHAIR",
+      "source_port": "KMQuake2",
+      "files": [
+        "src/client/screen.c",
+        "src/client/main.c",
+        "src/client/presets.c",
+        "src/client/ui_rmlui/rml_runtime.cpp",
+        "src/launcher/launcher_app.cpp"
+      ],
+      "summary": "Missing ultrawide/surround HUD aspect clamping, 4-digit HUD auto-squeeze & HD icon auto-scaling, UI exposure for cl_gunfov/hand/cl_gun/bobskip, built-in procedural vector crosshairs, Q2 SP HUD telemetry, launcher drag-and-drop mod install, and r_crt vs r_crtmode preset mismatch.",
+      "roadmap_tasks": ["UXLN-08"]
+    }
+  ],
+  "roadmap_tasks_added": [
+    "CORE-03",
+    "Q2CL-03",
+    "REND-06",
+    "REND-07",
+    "AUD-02",
+    "INP-02",
+    "UXLN-08"
+  ],
+  "unrelated_defects_discovered": [
+    "r_crt vs r_crtmode mismatch in src/client/presets.c and src/client/ui_rmlui/rml_runtime.cpp",
+    "in_gamepad_rumble vs joy_rumble mismatch in src/client/ui_rmlui/rml_runtime.cpp and unwired gameplay IN_Gamepad_Rumble calls",
+    "Modern UI 'save quick' slot invisible in classic q2pro.menu loadgame (save0..save15)",
+    "al_device and al_hrtf missing from both classic Sound Setup and Modern RmlUi Audio settings"
+  ],
+  "gates_updated": [],
+  "gates_closed": []
+}
