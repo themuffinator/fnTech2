@@ -489,10 +489,10 @@ static void load_entstring_override(cm_t *cm)
     const bsp_t *bsp = cm->cache;
     // Priority 1: Explicit server-admin map_override_path or Yamagi-compatible sv_entfile
     // (supports @crc and unhashed fallback with FS_PATH_GAME mod isolation).
-    // Keep sv_entfile scoped away from Q1, Q2RE (remaster maps), and UFO:AI so
+    // Keep sv_entfile scoped away from Q1/Hexen II, Q2RE (remaster maps), and UFO:AI so
     // unhashed maps/<map>.ent files never override remaster or non-Q2 maps.
     const bool allow_entfile = sv_entfile && sv_entfile->integer &&
-                               !Com_GameIsQ1() && !Com_GameIsQ2RE() && !Com_GameIsUfoAI();
+                               !Com_GameUsesQ1Runtime() && !Com_GameIsQ2RE() && !Com_GameIsUfoAI();
     const char *path = (map_override_path && map_override_path->string[0])
                            ? map_override_path->string
                            : (allow_entfile ? "maps" : "");

@@ -2197,8 +2197,10 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
     // Soldier of Fortune stores wall, HUD, and sky textures as .m32
     if (Com_GameIsSoF() && orig != IM_M32) {
         ret = try_replace_ext(IM_M32, image, pic);
-        if (ret != Q_ERR(ENOENT))
+        if (ret >= 0)
             return ret;
+        if (ret != Q_ERR(ENOENT))
+            last_err = ret;
     }
 
     // search through all the 32-bit formats

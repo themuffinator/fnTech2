@@ -2373,6 +2373,7 @@ static qhandle_t VK_World_GetFaceTexture(const bsp_t *bsp, const mface_t *face,
             flags |= IF_TRANSPARENT;
         }
         const char *wal_ext = bsp->is_sin_rbsp ? ".swl"
+                              : bsp->is_sof_bsp ? ".m32"
                               : Com_GameIsHeretic2() ? ".m8"
                               : Com_GameIsKingpin() ? ".tga" : ".wal";
         Q_concat(path, sizeof(path), "textures/", face->texinfo->name, wal_ext);
@@ -5957,6 +5958,7 @@ bool VK_World_GetFaceShadowMaterial(const mface_t *face,
         flags |= IF_TRANSPARENT;
     }
     const char *wal_ext = (vk_world.bsp && vk_world.bsp->is_sin_rbsp) ? ".swl"
+                          : (vk_world.bsp && vk_world.bsp->is_sof_bsp) ? ".m32"
                           : Com_GameIsHeretic2() ? ".m8"
                           : Com_GameIsKingpin() ? ".tga" : ".wal";
     Q_concat(path, sizeof(path), "textures/", face->texinfo->name, wal_ext);

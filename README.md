@@ -12,7 +12,7 @@
   <a href="LICENSE"><img alt="GPL-2.0 License" src="https://img.shields.io/badge/License-GPL--2.0-c2410c?style=for-the-badge"></a>
 </p>
 
-*Initial targets: Quake, Quake Rerelease, Quake II (retail, mission packs, demos, and Q2Test), Quake II Rerelease, Gravity Bone, Thirty Flights of Loving, AQtion, D-Day: Normandy, Paintball 2, Kingpin: Life of Crime, SiN / SiN Gold, Heretic II, Daikatana, Anachronox, and UFO: Alien Invasion · Base version: `0.1.0` · Current build: `0.1.0`*
+*Initial targets: Quake, Quake Rerelease, Hexen II, Quake II (retail, mission packs, demos, and Q2Test), Quake II Rerelease, Gravity Bone, Thirty Flights of Loving, AQtion, D-Day: Normandy, Paintball 2, Kingpin: Life of Crime, SiN / SiN Gold, Heretic II, Daikatana, Anachronox, UFO: Alien Invasion, and Soldier of Fortune · Base version: `0.1.0` · Current build: `0.1.0`*
 
 </div>
 

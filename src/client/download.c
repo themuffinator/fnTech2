@@ -925,10 +925,14 @@ void CL_RequestNextDownload(void)
 
         if (allow_download_textures->integer) {
             const char *tex_ext = cl.bsp->is_sin_rbsp ? ".swl"
+                                  : cl.bsp->is_sof_bsp ? ".m32"
                                   : Com_GameIsHeretic2() ? ".m8"
                                   : Com_GameIsKingpin() ? ".tga" : ".wal";
             for (i = 0; i < cl.bsp->numtexinfo; i++) {
-                if (cl.bsp->texinfo[i].c.flags & SURF_NODRAW && cl.bsp->has_bspx)
+                if ((cl.bsp->texinfo[i].c.flags & SURF_NODRAW) &&
+                    (cl.bsp->has_bspx || cl.bsp->is_sin_rbsp || cl.bsp->is_dk_bsp ||
+                     cl.bsp->is_anox_bsp || cl.bsp->is_sof_bsp ||
+                     Com_GameIsKingpin() || Com_GameIsHeretic2()))
                     continue;
                 len = Q_concat(fn, sizeof(fn), "textures/", cl.bsp->texinfo[i].name, tex_ext);
                 check_file_len(fn, len, DL_OTHER);

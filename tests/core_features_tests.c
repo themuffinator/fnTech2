@@ -190,7 +190,7 @@ static int test_game_icons_and_themes(void)
     uint8_t buf_engine[64 * 64 * 4];
     uint8_t buf_builtin[64 * 64 * 4];
 
-    CHECK(Com_GameProfileCount() == 17);
+    CHECK(Com_GameProfileCount() == 19);
     for (size_t i = 0; i < Com_GameProfileCount(); i++) {
         const fntech2_game_profile_t *p = Com_GameProfileByIndex(i);
         CHECK(p != NULL);

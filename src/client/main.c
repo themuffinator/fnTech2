@@ -2947,8 +2947,8 @@ static void CL_ModSwitch_f(void)
     }
 
     Cvar_FullSet("game", target_buf,
-                 Com_GameIsQ1() ? (CVAR_SERVERINFO | CVAR_NOARCHIVE)
-                                : (CVAR_LATCH | CVAR_SERVERINFO | CVAR_NOARCHIVE),
+                 Com_GameUsesQ1Runtime() ? (CVAR_SERVERINFO | CVAR_NOARCHIVE)
+                                         : (CVAR_LATCH | CVAR_SERVERINFO | CVAR_NOARCHIVE),
                  FROM_CONSOLE);
     Com_Printf("Active mod switched to: %s (profile '%s' unchanged)\n",
                target_buf[0] ? target_buf : FS_BaseGame(),

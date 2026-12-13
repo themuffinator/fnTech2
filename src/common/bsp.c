@@ -603,7 +603,7 @@ static void BSP_PrintStats(const bsp_t *bsp)
     }
 #endif
 
-    if (bsp->extended || bsp->has_bspx || bsp->is_sin_rbsp || bsp->is_dk_bsp || bsp->is_anox_bsp) {
+    if (bsp->extended || bsp->has_bspx || bsp->is_sin_rbsp || bsp->is_dk_bsp || bsp->is_anox_bsp || bsp->is_sof_bsp) {
         Com_Printf("Features :");
         if (bsp->is_sin_rbsp)
             Com_Printf(" RBSP");
@@ -611,6 +611,8 @@ static void BSP_PrintStats(const bsp_t *bsp)
             Com_Printf(" DK_IBSP41");
         if (bsp->is_anox_bsp)
             Com_Printf(" ANOX_IBSP38");
+        if (bsp->is_sof_bsp)
+            Com_Printf(" SOF_IBSP46");
         if (bsp->extended)
             Com_Printf(" QBSP");
         if (bsp->has_bspx)

@@ -675,12 +675,12 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(!reason.empty());
 
     // Hexen II (HexenC bytecode) is architecture-neutral and launches on 64-bit engines directly.
-    Installation h2Inst;
-    h2Inst.title = FNTECH2_TITLE_HEXEN2;
-    h2Inst.group = "hexen2";
-    h2Inst.root = scratch / "hexen2_fake";
-    h2Inst.rootUtf8 = h2Inst.root.u8string();
-    CHECK(ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("hexen2"), &h2Inst, "", false, &resolved, &reason));
+    Installation hx2Inst;
+    hx2Inst.title = FNTECH2_TITLE_HEXEN2;
+    hx2Inst.group = "hexen2";
+    hx2Inst.root = scratch / "hexen2_fake";
+    hx2Inst.rootUtf8 = hx2Inst.root.u8string();
+    CHECK(ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("hexen2"), &hx2Inst, "", false, &resolved, &reason));
     CHECK(resolved.archTag == "HexenC");
     CHECK(ModDisplayName("portals").find("Portal of Praevus") != std::string::npos);
 #endif

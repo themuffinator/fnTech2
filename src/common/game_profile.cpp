@@ -637,7 +637,7 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_module         */ "progs.dat",
         /* retail_win_arch           */ "any",
         /* protocols_summary         */ "18 (Hexen II 1.11), 19 (Portal of Praevus 1.12), .dem demos",
-        /* status_summary            */ "Supported (HexenC VM on x64/x86, 8-hull BSP29, IDPO/RAPO v50 MDL, SPR, Portal of Praevus, hubs, proto 18/19, .sav & .dem)",
+        /* status_summary            */ "Fixture-verified (HexenC VM on x64/x86, 8-hull BSP29, IDPO/RAPO v50 MDL, SPR, Portal of Praevus, hubs, proto 18/19; retail data check open)",
     },
 };
 

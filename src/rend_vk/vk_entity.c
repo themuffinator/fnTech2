@@ -5571,6 +5571,7 @@ static bool VK_Entity_GetBspTexinfoTexture(const bsp_t *bsp,
     } else {
         char path[MAX_QPATH];
         const char *wal_ext = bsp->is_sin_rbsp ? ".swl"
+                              : bsp->is_sof_bsp ? ".m32"
                               : Com_GameIsHeretic2() ? ".m8"
                               : Com_GameIsKingpin() ? ".tga" : ".wal";
         if (Q_concat(path, sizeof(path), "textures/", texinfo->name, wal_ext) >= sizeof(path)) {
