@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>io.github.themuffinator.fnTech2</id>
   <name>fnTech2</name>
-  <summary>One unified modern engine for the entire id Tech 2 lineage</summary>
+  <summary>Unified id Tech 2 engine — from 1996 purism to modern play</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-2.0-or-later</project_license>
   <developer id="io.github.themuffinator">
@@ -10,12 +10,13 @@
   </developer>
   <description>
     <p>
-      fnTech2 is a unified, engine-only GPL-2.0-or-later source port for the entire id Tech 2
-      lineage, supporting nineteen profiles across seventeen titles: Quake, Quake Rerelease,
-      Hexen II, classic Quake II (including official mission packs, Zaero, Juggernaut, demos,
-      and Q2Test), Quake II Rerelease, SiN, Heretic II, Kingpin: Life of Crime, Daikatana,
-      Soldier of Fortune, Anachronox, Gravity Bone, Thirty Flights of Loving, AQtion,
-      D-Day: Normandy, Digital Paint: Paintball 2, and UFO: Alien Invasion.
+      fnTech2 is a unified, engine-only GPL-2.0-or-later source port for id Tech 2 games,
+      built to appeal equally to 1996–1998 purists and modern players alike. Currently
+      supporting nineteen profiles across seventeen titles: Quake, Quake Rerelease, Hexen II,
+      classic Quake II (including official mission packs, Zaero, Juggernaut, demos, and Q2Test),
+      Quake II Rerelease, SiN, Heretic II, Kingpin: Life of Crime, Daikatana, Soldier of Fortune,
+      Anachronox, Gravity Bone, Thirty Flights of Loving, AQtion, D-Day: Normandy,
+      Digital Paint: Paintball 2, and UFO: Alien Invasion.
     </p>
     <p>
       Featuring live-switchable OpenGL and Vulkan renderers, eleven vanilla-to-modern and

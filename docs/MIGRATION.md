@@ -1,11 +1,14 @@
 # Migrating to fnTech2
 
-This guide helps players moving from **any existing id Tech 2 engine or source
-port** — **Steam Quake II Rerelease (KEX)**, **Yamagi Quake II**, **Q2PRO**,
+This guide helps players moving from **existing id Tech 2 engines and source
+ports** — **Steam Quake II Rerelease (KEX)**, **Yamagi Quake II**, **Q2PRO**,
 **KMQuake2**, **QuakeSpasm / Ironwail / vkQuake / FTEQW / Steam Quake
 Rerelease**, **Hammer of Thyrion (Hexen II)**, or **retail licensee /
 standalone installs** — switch to **fnTech2** without modifying or risking
-their existing installations, configs, saves, or demos.
+their existing installations, configs, saves, or demos. Whether you prefer a
+strict 1996–1998 purist/retro setup, a stripped-down competitive config, or a
+modern remastered desktop experience, fnTech2 lets you keep your preferred
+style with zero forced compromises.
 
 fnTech2 is **engine-only**: it reads your legitimate Steam, GOG, Xbox, or CD
 game folders read-only and stores all writable configs, saves, logs, and

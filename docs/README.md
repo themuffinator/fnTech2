@@ -1,13 +1,14 @@
 # fnTech2 Documentation
 
-fnTech2 is a unified, engine-only, everything-to-everyone source port for the
-**entire id Tech 2 lineage**, built on
+fnTech2 is a unified, engine-only source port for **id Tech 2 games**, built on
 [Paril/q2repro](https://github.com/Paril/q2repro) and organized after
-[fnTech3](https://github.com/themuffinator/fnTech3). One distribution — one
-client (`fntech2`), one dedicated server (`fntech2.ded`), and one native
-desktop launcher (`fntech2-launcher`) — locks an immutable game profile at
-startup and adapts seamlessly across every visual aesthetic, input device, OS,
-and hardware tier.
+[fnTech3](https://github.com/themuffinator/fnTech3). Designed to appeal equally
+to **1996–1998 purists, retro-hardware fans, competitive/speedrun players,
+low-spec/handheld users, and modern high-refresh remaster enthusiasts**, one
+distribution — one client (`fntech2`), one dedicated server (`fntech2.ded`),
+and one native desktop launcher (`fntech2-launcher`) — locks an immutable game
+profile at startup and lets every player choose how each game looks, sounds,
+and controls without compromise.
 
 The active catalog covers **nineteen registered profiles across seventeen
 titles**: **Quake** (`q1`), **Quake Rerelease** (`q1re`), **Hexen II**

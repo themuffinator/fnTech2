@@ -2,7 +2,7 @@
 Type=Application
 Name=fnTech2
 GenericName=Unified id Tech 2 Engine
-Comment=One unified modern engine for Quake, Hexen II, Quake II, Rereleases, and id Tech 2 games
+Comment=Unified id Tech 2 engine for purists and modern players alike (Quake, Hexen II, Quake II, Rereleases & licensees)
 Exec=fntech2-launcher %U
 Terminal=false
 Categories=Game;ActionGame;

@@ -2,19 +2,20 @@
 
 > **Development status:** Active `0.1.0` implementation. **`UXLN-04`** (vanilla-to-modern experience presets & transactional settings engine) and **`UXLN-05`** (MIT `RmlUi 6.3` + FreeType 2 runtime, `-Drmlui`, symmetric OpenGL/Vulkan `refexport_t` 2D geometry bridge, and zero-cost `ui_backend classic|modern` gate) are implemented and verified on Windows x64 OpenGL & Vulkan ([2026-12-12 record](2026-12-12-rmlui-modern-ui.md)). **`UXLN-06`** and **`UXLN-07`** have initial implementations verified by `rmlui_core_tests`, `rmlui_bench`, and live OpenGL/Vulkan captures while remaining optimization and breadth items stay open in [`roadmap/ux-audio-input.md`](roadmap/ux-audio-input.md). `ui_backend` remains `"classic"` by default.
 
-## 1. Strategic goal: the de facto id Tech 2 source port for every player
+## 1. Strategic goal: one id Tech 2 port for purists and modern players alike
 
-fnTech2 aims to be the single, de facto modern source port for the **entire id
-Tech 2 ecosystem** — spanning all nineteen registered profiles across seventeen
-titles: Quake (`q1`), Quake Rerelease (`q1re`), Hexen II (`hexen2`), classic
-Quake II (`q2` + `xatrix`/`rogue`/`ctf`/*Zaero*/*Juggernaut*), Quake II Demo
-(`q2-demo`), October 1997 `q2-test`, Quake II Rerelease (`q2re`), commercial
-licensees (`sin`, `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`), and
-standalone indie/community titles (`gravitybone`, `tfol`, `aqtion`, `dday`,
-`paintball2`, `ufoai`).
+fnTech2 aims to be the single, de facto modern source port across a broad,
+growing catalog of id Tech 2 games — currently nineteen registered profiles
+across seventeen titles: Quake (`q1`), Quake Rerelease (`q1re`), Hexen II
+(`hexen2`), classic Quake II (`q2` + `xatrix`/`rogue`/`ctf`/*Zaero*/*Juggernaut*),
+Quake II Demo (`q2-demo`), October 1997 `q2-test`, Quake II Rerelease (`q2re`),
+commercial licensees (`sin`, `heretic2`, `kingpin`, `daikatana`, `sof`,
+`anachronox`), and standalone indie/community titles (`gravitybone`, `tfol`,
+`aqtion`, `dday`, `paintball2`, `ufoai`).
 
-Being everything to everyone from an id Tech 2 perspective requires catering
-cleanly to **the entire spectrum of players without forcing one aesthetic or
+Being everything to everyone from an id Tech 2 perspective requires appealing
+genuinely to **the full spectrum of players — from strict 1996–1998 purists to
+modern high-refresh remaster enthusiasts — without forcing one aesthetic or
 workflow on everyone**:
 
 | Player cohort | Core expectations | How fnTech2 caters to them |

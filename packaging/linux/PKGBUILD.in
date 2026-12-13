@@ -2,7 +2,7 @@
 pkgname=fntech2
 pkgver=@VERSION@
 pkgrel=1
-pkgdesc='Unified modern engine-only source port for the entire id Tech 2 lineage (Quake, Hexen II, Quake II, Rereleases & licensees)'
+pkgdesc='Unified engine-only id Tech 2 source port for purists and modern players alike (19 profiles across 17 titles)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/themuffinator/fnTech2'
 license=('GPL-2.0-or-later')

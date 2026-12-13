@@ -2,7 +2,7 @@
 
 <h1>fnTech2</h1>
 
-### One unified modern engine for the entire id Tech 2 lineage
+### One unified id Tech 2 engine — from 1996 purism to modern play
 
 <p>
   <a href="docs/fntech2/COMPATIBILITY.md"><img alt="Compatibility Status" src="https://img.shields.io/badge/Compatibility-In%20Progress-2563eb?style=for-the-badge"></a>
@@ -31,23 +31,33 @@
 ## 1. Introduction
 
 **fnTech2** is a free, engine-only, profile-driven source port
-designed to be **one modern home for the entire id Tech 2 ecosystem** — the id
-Tech 2 counterpart to [fnTech3](https://github.com/themuffinator/fnTech3). One
-distribution — one client (`fntech2`), one dedicated server
+built to appeal to **every id Tech 2 player — from strict 1996–1998 purists to
+modern high-refresh remaster enthusiasts**, without making either side
+compromise. It is the id Tech 2 counterpart to
+[fnTech3](https://github.com/themuffinator/fnTech3): one unified distribution
+— one client (`fntech2`), one dedicated server
 (`fntech2.ded`), and one native desktop launcher
-(`fntech2-launcher`) — spans the full lineage from 1996 *Quake*
-and 1997 *Hexen II* and *Q2Test* through classic *Quake II*, official mission
-packs and commercial expansions (*Zaero*, *Juggernaut*), commercial id Tech 2
-licensees (*SiN*, *Heretic II*, *Kingpin*, *Daikatana*, *Soldier of Fortune*,
-*Anachronox*), indie and standalone community titles (*Gravity Bone*, *Thirty
-Flights of Loving*, *AQtion*, *D-Day: Normandy*, *Paintball 2*, *UFO: Alien
-Invasion*), and the 2021 *Quake* and 2023 *Quake II* Rereleases.
+(`fntech2-launcher`) — currently spanning nineteen registered
+profiles across seventeen id Tech 2 titles, from *Quake*, *Hexen II*, and
+*Q2Test* through classic *Quake II*, official mission packs and commercial
+expansions (*Zaero*, *Juggernaut*), commercial licensees (*SiN*, *Heretic II*,
+*Kingpin*, *Daikatana*, *Soldier of Fortune*, *Anachronox*), indie and
+standalone community titles (*Gravity Bone*, *Thirty Flights of Loving*,
+*AQtion*, *D-Day: Normandy*, *Paintball 2*, *UFO: Alien Invasion*), and the
+2021 *Quake* and 2023 *Quake II* Rereleases.
 
 You keep your own legitimate copies of each game untouched on disk.
 fnTech2 locks a single immutable game profile at startup —
 preserving each game's exact archive precedence, module ABI, wire protocol,
-demos, saves, and gameplay timing — while letting every player choose how that
-game looks, sounds, and feels.
+demos, saves, and gameplay timing — while putting **you** completely in control
+of how every game looks, sounds, and plays. Want authentic 1997 256-color
+software rendering, 3dfx Voodoo2, PlayStation 1, Nintendo 64, or CRT
+presentation with classic menus and zero modern overhead? One click. Want
+stripped-down competitive high-FPS clarity and speedrun demo scrubbing? One
+click. Want GPU-driven Vulkan shadowmaps, clustered lighting, optical bokeh
+DOF, spatial OpenAL HRTF/EFX, gyro/Flick Stick/haptics, zero-authoring bots,
+and a crisp HiDPI modern UI? One click — and every enhancement turns cleanly
+off with zero penalty for purists and older hardware.
 
 fnTech2 is built on
 [Paril/q2repro](https://github.com/Paril/q2repro) (descended from
@@ -57,17 +67,17 @@ wire/demo protocols, and incorporates GPL-2.0-or-later renderer and UX work
 from [WORR](https://github.com/DarkMatter-Productions/WORR) and
 [fnTech3](https://github.com/themuffinator/fnTech3).
 
-### Built for every id Tech 2 player
+### From purists to modern players — built for everyone
 
-Rather than forcing one aesthetic, hardware baseline, or workflow on everyone,
-fnTech2 adapts cleanly across the full spectrum of players:
+No single aesthetic, hardware baseline, or control scheme is forced on anyone.
+fnTech2 spans the complete player spectrum out of the box:
 
-| Player cohort | How fnTech2 caters to you |
+| Player cohort | How fnTech2 appeals to you |
 | --- | --- |
-| **Purists & Retro Hardware Fans** | Authentic **Vanilla / Purist** preset, GPU-emulated **Software (1997)** 256-color palette/dither pipeline, era-authentic **3dfx Voodoo2**, **PlayStation 1**, **Nintendo 64**, and **Retro CRT** display modes, classic menus (`fntech2.menu` / Q1 `gfx/*.lmp`), classic HUD, `sv_map_fixes 0`, and authentic retail simulation timing (`72 Hz` Quake 1, stock Quake II `10 Hz`/`40 Hz`). |
+| **Strict Purists & Retro Hardware Fans** | Authentic **Vanilla / Purist** preset, GPU-emulated **Software (1997)** 256-color palette & Bayer dithering, era-authentic **3dfx Voodoo2** (RGB565 + 4×1 DAC filter), **PlayStation 1** (GTE snap & affine UVs), **Nintendo 64** (3-point filtering & VI AA), and **Retro CRT** display modes; classic menus (`fntech2.menu` / Q1 `gfx/*.lmp`) with `0.00 ms` modern-UI cost, classic HUD, `sv_map_fixes 0`, and authentic retail simulation timing (`72 Hz` Quake 1, stock Quake II `10 Hz`/`40 Hz`), saves, demos, and peer interop. |
 | **Older, 32-Bit & Handheld Systems** | **Low Power / Minimum** preset, truthful 4-tier hardware capability ladder (`r_renderTier`), dynamic pool growth, automatic OpenGL fallback when Vulkan is unavailable, Win32 `/LARGEADDRESSAWARE` + graceful 4-stage OOM fallback, and first-class Linux, Steam Deck / Gamescope, and macOS Apple Silicon portability. |
-| **Competitive & Speedrun Players** | **Performance / Competitive** preset, decoupled high-refresh sub-millisecond frame pacing (zero busy-spin), raw mouse + CPI/power acceleration, exact retail wire & demo parity, multi-master filtered Server Browser, interactive `.dm2`/`.dem` scrubbing (`demo_pause`/`seek`/`rewind`/`speed`), MVD/GTV relay, `libcurl` HTTP fast downloads, and `0.00 ms` classic UI overhead. |
-| **Modern Desktop & Remaster Enthusiasts** | **Balanced**, **Quality**, and **Ultra / Remastered** presets, live-switchable **OpenGL** and **Vulkan** renderers with GPU-driven rendering (`PERF-01`–`PERF-12`), shadowmaps, clustered dynamic lighting, optical bokeh DOF, spatial **OpenAL Soft** (EFX reverb, HRTF, live device hotplug), **SDL3** gamepad + gravity-aligned **gyro** + **Flick Stick** + **haptics**, and opt-in HiDPI **RmlUi 6.3 Modern UI** (`ui_backend modern`) with 15-second Keep-or-Revert display safety. |
+| **Competitive & Speedrun Players** | **Performance / Competitive** preset, decoupled high-refresh sub-millisecond frame pacing (zero busy-spin), raw mouse + CPI/power acceleration, exact retail wire & demo parity, multi-master filtered Server Browser, interactive `.dm2`/`.dem` scrubbing (`demo_pause`/`seek`/`rewind`/`speed`), MVD/GTV relay, `libcurl` HTTP fast downloads, and zero visual or UI clutter. |
+| **Modern Desktop & Remaster Players** | **Balanced**, **Quality**, and **Ultra / Remastered** presets, live-switchable GPU-driven **OpenGL** and **Vulkan** renderers (`PERF-01`–`PERF-12`), shadowmaps, clustered dynamic lighting, optical bokeh DOF, spatial **OpenAL Soft** (EFX reverb, HRTF, live device hotplug), **SDL3** gamepads with gravity-aligned **gyro**, **Flick Stick**, and **haptics**, and opt-in HiDPI **RmlUi 6.3 Modern UI** (`ui_backend modern`) with 15-second Keep-or-Revert display safety. |
 | **Modders, Mappers, Admins & Preservationists** | Lifted mega-map limits (`QBSP`, `BSPX`, `BSP2`, `LIT2`, `32768` Q1 edicts, FTE v7 QuakeC + `EXT_CSQC`, `effectinfo.txt`), live `mod_switch` / `game <mod>`, in-game Mods & Maps Browsers, zero-authoring **Recast/Detour** bots (`addbot`), lean server-only `fntech2.ded`, demos back to Oct 1997 Protocol `25`, and strictly clean-room `GPL-2.0-or-later` engine-only packaging. |
 
 ### Games and status

@@ -3,20 +3,21 @@
 ## Mission
 
 fnTech2 is a unified, modern, everything-to-everyone source port for the
-**entire id Tech 2 lineage**: one engine distribution whose shared client
-(`fntech2`), dedicated server (`fntech2.ded`), and desktop launcher
-(`fntech2-launcher`) select the installed game profile at startup and serve
-every player cohort — from 1996–1998 software/retro-hardware purists and
-low-power/32-bit systems to competitive multiplayer/speedrun players, modern
-desktop/handheld remaster enthusiasts, modders, and server operators.
+**id Tech 2 lineage**: one engine distribution whose shared client (`fntech2`),
+dedicated server (`fntech2.ded`), and desktop launcher (`fntech2-launcher`)
+select the installed game profile at startup and appeal equally to every player
+cohort — from 1996–1998 software/retro-hardware purists and low-power/32-bit
+systems to competitive multiplayer/speedrun players, modern desktop/handheld
+remaster enthusiasts, modders, and server operators — without forcing anyone
+to compromise between retail authenticity and modern capabilities.
 
 It is the id Tech 2 counterpart to
 [fnTech3](https://github.com/themuffinator/fnTech3), built on
 [q2repro](https://github.com/Paril/q2repro) (which descends from
 [Q2PRO](https://github.com/skullernet/q2pro) and id Software's GPL Quake II
 release), informed by [WORR](https://github.com/DarkMatter-Productions/WORR),
-and expanded cleanly across nineteen registered profiles spanning seventeen
-titles:
+and currently spans nineteen registered profiles across seventeen id Tech 2
+titles (with room to grow cleanly over time):
 
 - **Quake & Hexen II family (id Tech 2 / Quake engine lineage)**:
   - **Quake** (`q1` / `quake` / `quake1` / `id1`) — original retail Quake

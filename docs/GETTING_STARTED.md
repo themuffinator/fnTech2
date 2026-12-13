@@ -1,10 +1,10 @@
 # Getting Started with fnTech2
 
-fnTech2 is a unified, engine-only source port for the entire **id Tech 2
-lineage** — spanning nineteen profiles across seventeen titles, from 1996
-*Quake*, *Hexen II*, and classic *Quake II* to commercial licensees, indie
-standalones, and modern Nightdive rereleases. It includes no game data, maps,
-models, sounds, or retail game modules — point it at your own legitimate
+fnTech2 is a unified, engine-only source port built to appeal to **every id Tech
+2 player — from strict 1996–1998 purists and retro-hardware fans to competitive
+speedrunners and modern high-refresh remaster enthusiasts**. Currently spanning
+nineteen profiles across seventeen id Tech 2 titles, it includes no game data,
+maps, models, sounds, or retail game modules — point it at your own legitimate
 installations (or run [`fntech2-launcher`](LAUNCHER.md) to discover them
 automatically) and fnTech2 reads them without modifying them.
 
@@ -99,10 +99,10 @@ create an empty `portable.txt` file in the same directory as `fntech2`. When
 local game data is present in the default directory, fnTech2 prefers it over
 Steam/GOG/Xbox auto-discovery.
 
-## 4. Tailor the experience to your taste
+## 4. Play your way: from 1996 purism to modern play
 
-fnTech2 adapts to every play style and system without locking you into one look
-or UI:
+fnTech2 never forces purists into modern effects or modern players into 1997
+limits — every enhancement turns cleanly on or off with zero disabled overhead:
 
 - **11-tier experience presets**: open **Video / Settings → Presets** or run
   `preset <key>` in the console — choose from `vanilla` (1996–1998 purist),

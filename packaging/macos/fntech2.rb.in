@@ -4,7 +4,7 @@ cask "fntech2" do
 
   url "https://github.com/themuffinator/fnTech2/releases/download/v#{version}/fntech2-#{version}-macos-arm64.tar.gz"
   name "fnTech2"
-  desc "One unified modern engine-only source port for the entire id Tech 2 lineage"
+  desc "Unified engine-only id Tech 2 source port for purists and modern players alike"
   homepage "https://github.com/themuffinator/fnTech2"
 
   depends_on arch: :arm64

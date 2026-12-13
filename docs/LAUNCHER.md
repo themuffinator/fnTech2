@@ -2,11 +2,12 @@
 
 `fntech2-launcher` is a standalone, native SDL3 + Dear ImGui desktop hub
 modeled after [fnTech3](https://github.com/themuffinator/fnTech3)'s launcher.
-It serves as one unified front door for your entire id Tech 2 library —
+It serves as one unified front door for your supported id Tech 2 games —
 discovering legitimate local installations across all nineteen registered
 profiles without modifying their game folders, explaining native-module
 architecture boundaries honestly, and launching `fntech2` with an explicit,
-immutable `+set com_gameProfile <key>` and `+set basedir <path>`.
+immutable `+set com_gameProfile <key>` and `+set basedir <path>` so purists and
+modern players alike can jump straight into any title, mod, or map.
 
 ## What the launcher discovers
 

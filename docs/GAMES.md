@@ -6,9 +6,13 @@ spanning seventeen titles (`q1`, `q1re`, `hexen2`, `q2`, `q2-demo`, `q2-test`,
 `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, and `ufoai`) and, when
 built with Vulkan headers (`-Dvulkan=auto`, enabled by default when available),
 both the **OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
-`+set r_renderer vulkan`, or via **Video Setup -> renderer**), alongside all
-eleven vanilla-to-modern and era-authentic retro experience presets (`preset`).
-You can discover and launch installed copies through the standalone
+`+set r_renderer vulkan`, or via **Video Setup -> renderer**). Every profile
+honors its own retail module, archive, save, demo, and gameplay rules while
+giving every player the full purist-to-modern spectrum — from 1997 Software,
+3dfx Voodoo2, PSX, N64, and CRT purism with classic menus (`0.00 ms` modern-UI
+overhead) to competitive high-FPS play and modern GPU-driven visuals, spatial
+OpenAL Soft audio, SDL3 gyro/haptics, and opt-in RmlUi menus. You can discover
+and launch installed copies through the standalone
 [fnTech2 Launcher](LAUNCHER.md) (`fntech2-launcher`). No build flag hides a
 game.
 
