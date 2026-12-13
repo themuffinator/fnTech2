@@ -3155,6 +3155,9 @@ static GLuint create_and_use_program(glProgramKey_t pkey) {
   if (bits & GLS_POSTFX)
     bind_texture_unit(program, "u_lut", TMU_LUT);
 
+  if (bits & GLS_CRT)
+    bind_texture_unit(program, "u_crt_history", TMU_LIGHTMAP);
+
   if (bits & GLS_DYNAMIC_LIGHTS) {
     const glStateBits_t filter_spec = bits & GLS_SHADOW_FILTER_MASK;
     const bool hw_cmp = GL_Shadow_HasHardwareCompare();
@@ -3241,9 +3244,6 @@ static void shader_state_bits(glStateBits_t bits) {
     qglDrawBuffers(
         n, (const GLenum[]){GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1});
   }
-
-  if (bits & GLS_CRT)
-    bind_texture_unit(program, "u_crt_history", TMU_LIGHTMAP);
 
   if (bits & GLS_DYNAMIC_LIGHTS) {
     GLuint shadow_tex = GL_Shadow_DepthTexture();
