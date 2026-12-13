@@ -51,6 +51,7 @@ extern "C" {
 #define GLSEXT_LINEAR_HDR           (1ULL << 8)  /* Reserved for REND-09 linear HDR */
 #define GLSEXT_PBR_MATERIAL         (1ULL << 9)  /* Reserved for REND-10 PBR */
 #define GLSEXT_VOLUMETRIC_FOG       (1ULL << 10) /* Reserved for REND-12 volumetrics */
+#define GLSEXT_MESH_ENVMAP          (1ULL << 11) /* KMQuake2 / Blendo spherical envmap UVs */
 
 typedef struct {
     uint64_t core_bits;     /* GLS_SHADER_MASK bits (0..63) */

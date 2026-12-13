@@ -135,13 +135,21 @@ typedef struct {
     } spot;
 } dlight_t;
 
+#define PART_FLAG_WORLD_SCALE   BIT(0)  /* scale is in world units (half-extent = scale * 0.75) */
+#define PART_FLAG_ADDITIVE      BIT(1)  /* additive blend (SRC_ALPHA, ONE) */
+#define PART_FLAG_DECAL         BIT(2)  /* surface-oriented quad along dir normal */
+
 typedef struct {
-    vec3_t  origin;
-    int     color;              // -1 => use rgba
-    float   scale;
-    float   alpha;
-    color_t rgba;
-    float   brightness;
+    vec3_t      origin;
+    int         color;              // -1 => use rgba
+    float       scale;
+    float       alpha;
+    color_t     rgba;
+    float       brightness;
+    qhandle_t   image;              // 0 => default procedural particle
+    uint8_t     flags;              // PART_FLAG_*
+    vec3_t      dir;                // surface normal for PART_FLAG_DECAL
+    float       angle;              // billboard/decal roll rotation in degrees
 } particle_t;
 
 typedef struct {

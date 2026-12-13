@@ -551,6 +551,7 @@ static void V_TestParticles(void)
     float       d, r, u;
 
     r_numparticles = MAX_PARTICLES;
+    memset(r_particles, 0, sizeof(r_particles));
     for (i = 0; i < r_numparticles; i++) {
         d = i * 0.25f;
         r = 4 * ((i & 7) - 3.5f);

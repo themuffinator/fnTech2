@@ -4581,6 +4581,8 @@ static void VK_Entity_BuildTransform(const entity_t *ent, vk_entity_transform_t 
         float scale = (isfinite(ent->scale[i]) && ent->scale[i] != 0.0f)
             ? ent->scale[i]
             : 1.0f;
+        if (i == 1 && (ent->flags & RF_MIRRORMODEL))
+            scale = -scale;
         out_transform->inv_scale[i] = fabsf(scale) > 0.0001f ? (1.0f / scale) : 1.0f;
         VectorScale(out_transform->axis[i], scale, out_transform->scaled_axis[i]);
     }
@@ -4976,7 +4978,7 @@ static bool VK_Entity_AddSprite(const entity_t *ent, const vec3_t view_axis[3], 
 
     uint32_t frame = ent->frame % model->sprite.num_frames;
     const vk_sprite_frame_t *sf = &model->sprite.frames[frame];
-    if (!sf->image) {
+    if (!sf->image || sf->width <= 0 || sf->height <= 0) {
         return true;
     }
 
@@ -6625,6 +6627,79 @@ static bool VK_Entity_AddParticles(const refdef_t *fd, const vec3_t view_axis[3]
             continue;
         }
 
+        if (p->image || p->flags) {
+            VkDescriptorSet custom_set = p->image ? VK_Entity_SetForImage(p->image) : set;
+            if (!custom_set)
+                custom_set = set;
+            const bool decal = (p->flags & PART_FLAG_DECAL) != 0;
+            const bool custom_add = (p->flags & PART_FLAG_ADDITIVE) != 0;
+            const float half = (p->flags & (PART_FLAG_WORLD_SCALE | PART_FLAG_DECAL))
+                ? (max(p->scale, 0.1f) * 0.75f)
+                : (scale * 0.5f);
+
+            vec3_t origin, right, up;
+            VectorCopy(p->origin, origin);
+            if (decal) {
+                vec3_t n, ref, t1, t2;
+                VectorCopy(p->dir, n);
+                if (VectorNormalize(n) < 0.001f)
+                    VectorSet(n, 0.0f, 0.0f, 1.0f);
+                VectorMA(origin, 0.5f, n, origin);
+                if (fabsf(n[2]) > 0.9f)
+                    VectorSet(ref, 1.0f, 0.0f, 0.0f);
+                else
+                    VectorSet(ref, 0.0f, 0.0f, 1.0f);
+                CrossProduct(n, ref, t1);
+                VectorNormalize(t1);
+                CrossProduct(n, t1, t2);
+                if (p->angle != 0.0f) {
+                    float rad = DEG2RAD(p->angle);
+                    float cs = cosf(rad), sn = sinf(rad);
+                    for (int j = 0; j < 3; j++) {
+                        right[j] = (t1[j] * cs + t2[j] * sn) * half;
+                        up[j]    = (-t1[j] * sn + t2[j] * cs) * half;
+                    }
+                } else {
+                    VectorScale(t1, half, right);
+                    VectorScale(t2, half, up);
+                }
+            } else {
+                vec3_t base_r, base_u;
+                VectorNegate(view_axis[1], base_r);
+                VectorCopy(view_axis[2], base_u);
+                if (p->angle != 0.0f) {
+                    float rad = DEG2RAD(p->angle);
+                    float cs = cosf(rad), sn = sinf(rad);
+                    for (int j = 0; j < 3; j++) {
+                        right[j] = (base_r[j] * cs + base_u[j] * sn) * half;
+                        up[j]    = (-base_r[j] * sn + base_u[j] * cs) * half;
+                    }
+                } else {
+                    VectorScale(base_r, half, right);
+                    VectorScale(base_u, half, up);
+                }
+            }
+
+            uint32_t qflags = VK_ENTITY_VERTEX_FULLBRIGHT |
+                              VK_ENTITY_VERTEX_NO_SHADOW |
+                              VK_ENTITY_VERTEX_NO_DLIGHT;
+            vk_vertex_t q0 = { .uv = { 0.0f, 1.0f }, .color = color.u32, .flags = qflags, .normal = { 0, 0, 1 } };
+            vk_vertex_t q1 = { .uv = { 0.0f, 0.0f }, .color = color.u32, .flags = qflags, .normal = { 0, 0, 1 } };
+            vk_vertex_t q2 = { .uv = { 1.0f, 0.0f }, .color = color.u32, .flags = qflags, .normal = { 0, 0, 1 } };
+            vk_vertex_t q3 = { .uv = { 1.0f, 1.0f }, .color = color.u32, .flags = qflags, .normal = { 0, 0, 1 } };
+            for (int j = 0; j < 3; j++) {
+                q0.pos[j] = origin[j] - right[j] - up[j];
+                q1.pos[j] = origin[j] - right[j] + up[j];
+                q2.pos[j] = origin[j] + right[j] + up[j];
+                q3.pos[j] = origin[j] + right[j] - up[j];
+            }
+            if (!VK_Entity_EmitTriBlend(&q0, &q1, &q2, custom_set, true, custom_add, false, false) ||
+                !VK_Entity_EmitTriBlend(&q0, &q2, &q3, custom_set, true, custom_add, false, false)) {
+                return false;
+            }
+            continue;
+        }
+
         if (gpu_particles) {
             if (!VK_Entity_EnsureParticleInstanceCapacity(
                     vk_entity.particle_instance_count + 1)) {
@@ -6709,7 +6784,7 @@ static bool VK_Entity_ShouldUseGpuAliasMesh(const entity_t *ent,
     return ent && md2 && vk_md2_gpu_lerp && vk_md2_gpu_lerp->integer &&
            vk_entity.gpu_md2_available && md2->gpu_ready &&
            !VK_Debug_ShowTris(VK_DEBUG_SHOWTRIS_MESH) &&
-           !(ent->flags & (RF_OUTLINE | RF_TRANS_ADDITIVE | RF_ENVMAP)) &&
+           !(ent->flags & (RF_OUTLINE | RF_TRANS_ADDITIVE | RF_ENVMAP | RF_MIRRORMODEL)) &&
            Kmq2Script_ForSkin(&md2->script, ent->skinnum) == NULL;
 }
 
@@ -6935,6 +7010,7 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
     VK_Entity_SetupDotShading(ent, shell, &dotshade, shadedir);
 
     const bool twosided = sc && sc->twosided;
+    const bool mirrored = (ent->flags & RF_MIRRORMODEL) != 0;
     const bool has_tcmod = sc && (sc->has_tcmod_scroll || sc->has_tcmod_turb);
     const bool has_envmap = !shell && ((sc && sc->envmap > 0.0f) || (ent->flags & RF_ENVMAP));
     const bool has_extra_pass = (script_glow_handle != 0) || has_envmap || (sc && sc->nodiffuse);
@@ -7018,13 +7094,24 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
                 i2 >= md2->num_vertices) {
                 continue;
             }
-            vk_entity.indices[vk_entity.index_count++] = (uint16_t)i0;
-            vk_entity.indices[vk_entity.index_count++] = (uint16_t)i1;
-            vk_entity.indices[vk_entity.index_count++] = (uint16_t)i2;
-            if (twosided) {
+            if (mirrored) {
                 vk_entity.indices[vk_entity.index_count++] = (uint16_t)i0;
                 vk_entity.indices[vk_entity.index_count++] = (uint16_t)i2;
                 vk_entity.indices[vk_entity.index_count++] = (uint16_t)i1;
+                if (twosided) {
+                    vk_entity.indices[vk_entity.index_count++] = (uint16_t)i0;
+                    vk_entity.indices[vk_entity.index_count++] = (uint16_t)i1;
+                    vk_entity.indices[vk_entity.index_count++] = (uint16_t)i2;
+                }
+            } else {
+                vk_entity.indices[vk_entity.index_count++] = (uint16_t)i0;
+                vk_entity.indices[vk_entity.index_count++] = (uint16_t)i1;
+                vk_entity.indices[vk_entity.index_count++] = (uint16_t)i2;
+                if (twosided) {
+                    vk_entity.indices[vk_entity.index_count++] = (uint16_t)i0;
+                    vk_entity.indices[vk_entity.index_count++] = (uint16_t)i2;
+                    vk_entity.indices[vk_entity.index_count++] = (uint16_t)i1;
+                }
             }
         }
 
@@ -7048,13 +7135,21 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
 
     VkDescriptorSet env_set = VK_NULL_HANDLE;
     color_t env_color = COLOR_RGBA(0, 0, 0, 0);
+    vec3_t env_cam_fwd = { 1.0f, 0.0f, 0.0f };
+    vec3_t env_cam_right = { 0.0f, -1.0f, 0.0f };
+    vec3_t env_cam_up = { 0.0f, 0.0f, 1.0f };
+    vec3_t env_vieworg = { 0.0f, 0.0f, 0.0f };
     if (has_envmap) {
         qhandle_t env_handle = VK_UI_RegisterImage("gfx/envmap.tga", IT_SKIN, IF_OPTIONAL | IF_TURBULENT);
         if (env_handle) {
             env_set = VK_Entity_SetForImage(env_handle);
             float env_a = (sc && sc->envmap > 0.0f) ? sc->envmap : 0.35f;
-            byte ec = (byte)Q_clip((int)(env_a * 0.45f * (float)color.a + 0.5f), 0, 255);
-            env_color = COLOR_RGBA(ec, ec, ec, ec);
+            byte ec = (byte)Q_clip((int)(env_a * (float)color.a + 0.5f), 0, 255);
+            env_color = COLOR_RGBA(255, 255, 255, ec);
+            if (fd) {
+                VectorCopy(fd->vieworg, env_vieworg);
+                AngleVectors(fd->viewangles, env_cam_fwd, env_cam_right, env_cam_up);
+            }
         }
     }
 
@@ -7119,14 +7214,31 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
             continue;
         }
 
+        const int i1 = mirrored ? 2 : 1;
+        const int i2 = mirrored ? 1 : 2;
+
+        /* Match OpenGL's default backface culling for scripted translucent meshes
+         * (e.g., Gravity Bone's win_32x64 rain windows) that do not declare
+         * 'twosided', since Vulkan's alpha pipeline uses VK_CULL_MODE_NONE. */
+        if (sc && alpha && !twosided && !weapon_model && fd) {
+            vec3_t e1, e2, fn, view_to_tri;
+            VectorSubtract(tri[i1].pos, tri[0].pos, e1);
+            VectorSubtract(tri[i2].pos, tri[0].pos, e2);
+            CrossProduct(e1, e2, fn);
+            VectorSubtract(tri[0].pos, fd->vieworg, view_to_tri);
+            if (DotProduct(fn, view_to_tri) <= 0.0f) {
+                continue;
+            }
+        }
+
         if (!(sc && sc->nodiffuse)) {
-            if (!VK_Entity_EmitTriBlend(&tri[0], &tri[1], &tri[2], set,
+            if (!VK_Entity_EmitTriBlend(&tri[0], &tri[i1], &tri[i2], set,
                                         alpha, additive, depth_hack,
                                         weapon_model)) {
                 return false;
             }
             if (twosided) {
-                if (!VK_Entity_EmitTriBlend(&tri[0], &tri[2], &tri[1], set,
+                if (!VK_Entity_EmitTriBlend(&tri[0], &tri[i2], &tri[i1], set,
                                             alpha, additive, depth_hack,
                                             weapon_model)) {
                     return false;
@@ -7141,11 +7253,11 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
                 gtri[k].flags = (flags & ~VK_ENTITY_VERTEX_GLOWMAP) |
                                 VK_ENTITY_VERTEX_FULLBRIGHT | VK_ENTITY_VERTEX_NO_SHADOW | VK_ENTITY_VERTEX_NO_DLIGHT;
             }
-            if (!VK_Entity_EmitTriBlend(&gtri[0], &gtri[1], &gtri[2], script_glow_set,
+            if (!VK_Entity_EmitTriBlend(&gtri[0], &gtri[i1], &gtri[i2], script_glow_set,
                                         true, true, depth_hack, weapon_model)) {
                 return false;
             }
-            if (twosided && !VK_Entity_EmitTriBlend(&gtri[0], &gtri[2], &gtri[1], script_glow_set,
+            if (twosided && !VK_Entity_EmitTriBlend(&gtri[0], &gtri[i2], &gtri[i1], script_glow_set,
                                                     true, true, depth_hack, weapon_model)) {
                 return false;
             }
@@ -7154,18 +7266,33 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
         if (env_set && env_color.a > 0) {
             vk_vertex_t etri[3] = { tri[0], tri[1], tri[2] };
             for (int k = 0; k < 3; k++) {
-                etri[k].uv[0] = 0.5f + 0.5f * etri[k].normal[0];
-                etri[k].uv[1] = 0.5f - 0.5f * etri[k].normal[1];
+                vec3_t u, n, refl;
+                VectorSubtract(etri[k].pos, env_vieworg, u);
+                if (VectorNormalize(u) < 1e-4f)
+                    VectorCopy(env_cam_fwd, u);
+                VectorCopy(etri[k].normal, n);
+                if (VectorNormalize(n) < 1e-4f)
+                    VectorSet(n, 0.0f, 0.0f, 1.0f);
+                float ndotu = DotProduct(n, u);
+                VectorMA(u, -2.0f * ndotu, n, refl);
+                float rx = DotProduct(refl, env_cam_right);
+                float ry = DotProduct(refl, env_cam_up);
+                float rz = -DotProduct(refl, env_cam_fwd);
+                float m = 2.0f * sqrtf(rx * rx + ry * ry + (rz + 1.0f) * (rz + 1.0f));
+                if (m < 1e-4f)
+                    m = 1e-4f;
+                etri[k].uv[0] = rx / m + 0.5f;
+                etri[k].uv[1] = 0.5f - ry / m;
                 etri[k].color = env_color.u32;
                 etri[k].flags = (flags & ~VK_ENTITY_VERTEX_GLOWMAP) |
                                 VK_ENTITY_VERTEX_FULLBRIGHT | VK_ENTITY_VERTEX_NO_SHADOW | VK_ENTITY_VERTEX_NO_DLIGHT;
             }
-            if (!VK_Entity_EmitTriBlend(&etri[0], &etri[1], &etri[2], env_set,
-                                        true, true, depth_hack, weapon_model)) {
+            if (!VK_Entity_EmitTriBlend(&etri[0], &etri[i1], &etri[i2], env_set,
+                                        true, false, depth_hack, weapon_model)) {
                 return false;
             }
-            if (twosided && !VK_Entity_EmitTriBlend(&etri[0], &etri[2], &etri[1], env_set,
-                                                    true, true, depth_hack, weapon_model)) {
+            if (twosided && !VK_Entity_EmitTriBlend(&etri[0], &etri[i2], &etri[i1], env_set,
+                                                    true, false, depth_hack, weapon_model)) {
                 return false;
             }
         }

@@ -1035,6 +1035,7 @@ static void write_normal_transform(sizebuf_t *buf) {
 static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_bits) {
   const bool shadow = false;
   const bool instanced = (ext_bits & GLSEXT_INSTANCED_MESH) != 0;
+  const bool envmap = !instanced && ((ext_bits & GLSEXT_MESH_ENVMAP) != 0);
 
   if (instanced) {
     GLSL(struct MeshInstance {
@@ -1068,8 +1069,8 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
   if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
     GLSL(out vec3 v_norm;)
 
-  if (bits &
-      (GLS_MESH_SHELL | GLS_MESH_SHADE | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
+  if (envmap ||
+      (bits & (GLS_MESH_SHELL | GLS_MESH_SHADE | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
     write_getnormal(buf);
 
   if (bits & GLS_MESH_SHADE) {
@@ -1085,7 +1086,7 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
     }
   }
 
-  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)) {
+  if (envmap || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))) {
     if (instanced) {
       GLSL(vec3 transform_normal_mat(vec3 normal, mat4 mat) {
         vec3 axis_x = mat[0].xyz;
@@ -1105,8 +1106,12 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
   }
 
   GLSF("void main() {\n");
-  if (!shadow)
-    GLSL(v_tc = a_tc;)
+  if (!shadow && !envmap) {
+    if (bits & GLS_SCROLL_ENABLE)
+      GLSL(v_tc = a_tc + u_scroll;)
+    else
+      GLSL(v_tc = a_tc;)
+  }
 
   if (instanced) {
     GLSL(MeshInstance inst = b_instances[gl_InstanceID];
@@ -1173,8 +1178,8 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
   }
 
   if (bits & GLS_MESH_LERP) {
-    if (bits &
-        (GLS_MESH_SHELL | GLS_MESH_SHADE | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
+    if (envmap ||
+        (bits & (GLS_MESH_SHELL | GLS_MESH_SHADE | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
       GLSL(vec3 old_norm = get_normal(a_old_pos.w);
            vec3 new_norm = get_normal(a_new_pos.w);
            vec3 norm =
@@ -1198,8 +1203,8 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
     if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
       GLSL(v_norm = transform_normal(norm);)
   } else {
-    if (bits &
-        (GLS_MESH_SHELL | GLS_MESH_SHADE | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
+    if (envmap ||
+        (bits & (GLS_MESH_SHELL | GLS_MESH_SHADE | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
       GLSL(vec3 norm = get_normal(a_new_pos.w);)
 
     GLSL(vec3 pos = vec3(a_new_pos.xyz) * u_new_scale + u_translate;)
@@ -1216,6 +1221,22 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
 
     if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
       GLSL(v_norm = transform_normal(norm);)
+  }
+
+  if (envmap) {
+    GLSL(vec4 env_world_pos = m_model * vec4(pos, 1.0);
+         vec3 env_n = transform_normal(norm);
+         vec3 env_u = normalize(env_world_pos.xyz - u_vieworg.xyz);
+         vec3 env_r = reflect(env_u, env_n);
+         vec3 cam_fwd = normalize(u_viewdir.xyz);
+         vec3 cam_ref = (abs(cam_fwd.z) > 0.99) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
+         vec3 cam_right = normalize(cross(cam_fwd, cam_ref));
+         vec3 cam_up = cross(cam_right, cam_fwd);
+         float rx = dot(env_r, cam_right);
+         float ry = dot(env_r, cam_up);
+         float rz = -dot(env_r, cam_fwd);
+         float m = 2.0 * sqrt(rx * rx + ry * ry + (rz + 1.0) * (rz + 1.0));
+         v_tc = vec2(rx / max(m, 1e-4) + 0.5, 0.5 - ry / max(m, 1e-4));)
   }
 
   if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)) {

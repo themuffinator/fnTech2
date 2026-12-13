@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_newfx.c -- MORE entity effects parsing and management
 
 #include "client.h"
+#include "common/game_profile.h"
 
 void CL_Flashlight(int ent, const vec3_t pos)
 {
@@ -240,6 +241,11 @@ Puffs with velocity along direction, with some randomness thrown in
 */
 void CL_ParticleSteamEffect(const vec3_t org, const vec3_t dir, int color, int count, int magnitude)
 {
+    if (Com_GameIsBlendo()) {
+        CL_BlendoSteamParticles(org, dir, count, magnitude);
+        return;
+    }
+
     int         i, j;
     cparticle_t *p;
     float       d;

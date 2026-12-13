@@ -44,11 +44,95 @@ def test_proxy_write_dir_and_pos_guard_null() -> None:
 def test_blendo_padlock_and_freon_temp_entities() -> None:
     tent_c = (ROOT / "src/client/tent.c").read_text(encoding="utf-8")
     effects_c = (ROOT / "src/client/effects.c").read_text(encoding="utf-8")
-    assert "if (Com_GameIsBlendo() && te.type == TE_BLASTER2)" in tent_c
-    assert "if (Com_GameIsBlendo() && te.type == TE_SPARKS)" in tent_c
+    newfx_c = (ROOT / "src/client/newfx.c").read_text(encoding="utf-8")
+    assert "if (te.type == TE_BLASTER2)" in tent_c
+    assert "if (te.type == TE_FLECHETTE && Com_GameIsGravityBone())" in tent_c
+    assert "CL_BlendoWaterfallParticles(te.pos1);" in tent_c
+    assert "CL_BlendoLavaParticles(te.pos1, te.dir);" in tent_c
+    assert "CL_BlendoExplosion(" in tent_c
     assert "CL_BlendoElectricSparks(te.pos1, te.dir);" in tent_c
+    assert "CL_BlendoBulletDecal(" in tent_c
+    assert "CL_BlendoBloodHit(" in tent_c
+    assert "CL_BlendoSteamParticles(" in newfx_c
     assert "void CL_BlendoSparkParticles(" in effects_c
     assert "void CL_BlendoElectricSparks(" in effects_c
+    assert "void CL_BlendoFreonParticles(" in effects_c
+    assert "void CL_BlendoWaterfallParticles(" in effects_c
+    assert "void CL_BlendoLavaParticles(" in effects_c
+    assert "void CL_BlendoExplosion(" in effects_c
+
+
+def test_gravitybone_entity_abi_events_and_hud_guards() -> None:
+    proxy_c = (ROOT / "src/server/kmq2_proxy/kmq2_proxy.c").read_text(encoding="utf-8")
+    entities_c = (ROOT / "src/client/entities.c").read_text(encoding="utf-8")
+    effects_c = (ROOT / "src/client/effects.c").read_text(encoding="utf-8")
+    screen_c = (ROOT / "src/client/screen.c").read_text(encoding="utf-8")
+
+    # SVF isolation and Gravity Bone RDF_BLOOM isolation in kmq2_proxy
+    assert "KMQ2_SVF_ENGINE_MASK" in proxy_c
+    assert "if (kmq2_is_tfol)" in proxy_c
+    assert "KMQ2_RDF_CAMERAEFFECT | KMQ2_RDF_LETTERBOX" in proxy_c
+
+    # Entity events (EV_LOUDSTEP..EV_PLAYER_TELEPORT2) and KMQuake2 EF/RF handling
+    for ev in (
+        "KMQ2_EV_LOUDSTEP",
+        "KMQ2_EV_SLOSH",
+        "KMQ2_EV_WADE",
+        "KMQ2_EV_WADE_MUD",
+        "KMQ2_EV_CLIMB_LADDER",
+        "KMQ2_EV_PLAYER_TELEPORT2",
+    ):
+        assert ev in entities_c
+    assert "CL_BlendoPlayEventSound(cent->current.event, number);" in entities_c
+    assert "CL_BlendoBlasterGlow(" in entities_c
+    assert "if (renderfx & RF_MIRRORMODEL)" in entities_c
+
+    # Gravity Bone MZ2 silence & KMQuake2 MZ_* blaster variants
+    for mz in (
+        "KMQ2_MZ_BLUEBLASTER",
+        "KMQ2_MZ_GREENHYPERBLASTER",
+        "KMQ2_MZ_REDBLASTER",
+        "KMQ2_MZ_REDHYPERBLASTER",
+    ):
+        assert mz in effects_c
+    mz2_fn = effects_c.split("void CL_MuzzleFlash2(void)", 1)[1].split("void CL_TeleporterParticles", 1)[0]
+    assert "if (Com_GameIsBlendo())\n            break;" in mz2_fn
+
+    # Crosshair / +use prompt must not be hidden by Gravity Bone's RDF_BLOOM bit (16)
+    assert "bool is_tfol =" in screen_c
+    assert "(is_tfol && (ps->rdflags & (KMQ2_RDF_LETTERBOX | KMQ2_RDF_CAMERAEFFECT)))" in screen_c
+
+
+def test_gravitybone_gl_and_vk_renderer_feature_parity() -> None:
+    gl_main = (ROOT / "src/refresh/main.c").read_text(encoding="utf-8")
+    gl_shader = (ROOT / "src/refresh/shader.c").read_text(encoding="utf-8")
+    gl_mesh = (ROOT / "src/refresh/mesh.c").read_text(encoding="utf-8")
+    gl_tess = (ROOT / "src/refresh/tess.c").read_text(encoding="utf-8")
+    vk_ent = (ROOT / "src/rend_vk/vk_entity.c").read_text(encoding="utf-8")
+
+    # OpenGL + Vulkan RF_MIRRORMODEL support
+    assert "RF_MIRRORMODEL" in gl_main
+    assert "RF_MIRRORMODEL" in gl_mesh
+    assert "RF_MIRRORMODEL" in vk_ent
+
+    # OpenGL + Vulkan zero-size sprite elision (sprites/point.sp2, freonparticle.sp2)
+    assert "frame->width <= 0 || frame->height <= 0" in gl_main
+    assert "sf->width <= 0 || sf->height <= 0" in vk_ent
+
+    # OpenGL MD2 tcmod scroll & spherical envmap + Vulkan spherical envmap
+    assert "GLSEXT_MESH_ENVMAP" in gl_shader
+    assert "v_tc = a_tc + u_scroll;" in gl_shader
+    assert "GLSEXT_MESH_ENVMAP" in gl_mesh
+    assert "reflect(" in gl_shader
+    assert "VectorMA(u, -2.0f * ndotu, n, refl);" in vk_ent
+
+    # OpenGL + Vulkan textured/world-scaled/additive/decal particle parity
+    assert "PART_FLAG_DECAL" in gl_tess
+    assert "PART_FLAG_WORLD_SCALE" in gl_tess
+    assert "PART_FLAG_ADDITIVE" in gl_tess
+    assert "PART_FLAG_DECAL" in vk_ent
+    assert "PART_FLAG_WORLD_SCALE" in vk_ent
+    assert "PART_FLAG_ADDITIVE" in vk_ent
 
 
 def test_kpf_mounts_below_base_game_dir_lifo() -> None:

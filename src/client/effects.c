@@ -19,9 +19,51 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "client/gamepad.h"
+#include "common/game_profile.h"
+#include "shared/kmq2_game.h"
 #include "shared/m_flash.h"
 
 static void CL_LogoutEffect(const vec3_t org, int color);
+
+typedef struct {
+    qhandle_t   smoke;
+    qhandle_t   basic;
+    qhandle_t   freonbasic;
+    qhandle_t   glass;
+    qhandle_t   glass2;
+    qhandle_t   r_flash;
+    qhandle_t   blaster;
+    qhandle_t   blood;
+    qhandle_t   blood_drip;
+    qhandle_t   blood_red;
+    qhandle_t   bubble;
+    qhandle_t   r_explod[7];
+    qhandle_t   decal_blood[5];
+    qhandle_t   decal_bullet;
+    qhandle_t   decal_shadow;
+    qhandle_t   music[4];
+    qhandle_t   heart;
+    qhandle_t   shred[4];
+} cl_blendo_media_t;
+
+typedef struct {
+    qhandle_t   fhit3;
+    qhandle_t   land0;
+    qhandle_t   step_fallback;
+    qhandle_t   slosh[4];
+    int         num_slosh;
+    qhandle_t   wade[4];
+    int         num_wade;
+    qhandle_t   mud_wade[2];
+    int         num_mud_wade;
+    qhandle_t   ladder[4];
+    int         num_ladder;
+} cl_blendo_sfx_t;
+
+static cl_blendo_media_t cl_blendo_media;
+static cl_blendo_sfx_t   cl_blendo_sfx;
+
+static void CL_BlendoSpawnBloodDecal(const vec3_t pos, const vec3_t normal, bool green);
 
 static vec3_t avelocities[NUMVERTEXNORMALS];
 
@@ -420,6 +462,30 @@ void CL_MuzzleFlash(void)
         VectorSet(dl->color, 0, 1, 1);
         dl->die = cl.time + 100;
         break;
+    case KMQ2_MZ_BLUEBLASTER:
+        if (Com_GameIsBlendo()) {
+            VectorSet(dl->color, 0.15f, 0.15f, 1.0f);
+            S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/blastf1a.wav"), volume, ATTN_NORM, 0);
+        }
+        break;
+    case KMQ2_MZ_GREENHYPERBLASTER:
+        if (Com_GameIsBlendo()) {
+            VectorSet(dl->color, 0.15f, 1.0f, 0.15f);
+            S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/hyprbf1a.wav"), volume, ATTN_NORM, 0);
+        }
+        break;
+    case KMQ2_MZ_REDBLASTER:
+        if (Com_GameIsBlendo()) {
+            VectorSet(dl->color, 1.0f, 0.15f, 0.15f);
+            S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/blastf1a.wav"), volume, ATTN_NORM, 0);
+        }
+        break;
+    case KMQ2_MZ_REDHYPERBLASTER:
+        if (Com_GameIsBlendo()) {
+            VectorSet(dl->color, 1.0f, 0.15f, 0.15f);
+            S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("weapons/hyprbf1a.wav"), volume, ATTN_NORM, 0);
+        }
+        break;
     }
 
     if (cl_dlight_hacks->integer & DLHACK_NO_MUZZLEFLASH) {
@@ -524,6 +590,10 @@ void CL_MuzzleFlash2(void)
     case MZ2_GUNNER_MACHINEGUN_7:
     case MZ2_GUNNER_MACHINEGUN_8:
         VectorSet(dl->color, 1, 1, 0);
+        if (Com_GameIsBlendo()) {
+            CL_BlendoGunSmokeEffect(origin, vec3_origin);
+            break;
+        }
         CL_ParticleEffect(origin, vec3_origin, 0, 40);
         CL_SmokeAndFlash(origin);
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("gunner/gunatck2.wav"), 1, ATTN_NORM, 0);
@@ -694,6 +764,8 @@ void CL_MuzzleFlash2(void)
 //  case MZ2_CARRIER_ROCKET_3:
 //  case MZ2_CARRIER_ROCKET_4:
         VectorSet(dl->color, 1, 0.5f, 0.2f);
+        if (Com_GameIsBlendo())
+            break;
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("tank/rocket.wav"), 1, ATTN_NORM, 0);
         CL_AddMuzzleFX(flash_origin, ent->current.angles, MFLASH_ROCKET, 0, 28.0f * scale);
         break;
@@ -709,6 +781,8 @@ void CL_MuzzleFlash2(void)
     case MZ2_SUPERTANK_GRENADE_1:
     case MZ2_SUPERTANK_GRENADE_2:
         VectorSet(dl->color, 1, 0.5f, 0);
+        if (Com_GameIsBlendo())
+            break;
         S_StartSound(NULL, mz.entity, CHAN_WEAPON, S_RegisterSound("gunner/gunatck3.wav"), 1, ATTN_NORM, 0);
         CL_AddMuzzleFX(flash_origin, ent->current.angles, MFLASH_LAUNCH, 0, 18.0f * scale);
         break;
@@ -977,6 +1051,14 @@ cparticle_t *CL_AllocParticle(void)
     active_particles = p;
 
     p->scale = 1.0f;
+    p->scalevel = 0.0f;
+    p->angle = 0.0f;
+    p->anglevel = 0.0f;
+    p->image = 0;
+    p->anim_count = 0;
+    p->flags = 0;
+    VectorClear(p->dir);
+    VectorClear(p->colorvel);
     return p;
 }
 
@@ -1368,7 +1450,8 @@ void CL_DiminishingTrail(centity_t *ent, const vec3_t end, diminishing_trail_t t
     vec3_t      vec;
     int         i, j, count;
     cparticle_t *p;
-    const float dec = 0.5f;
+    const bool  blendo = Com_GameIsBlendo();
+    const float dec = blendo ? 1.0f : 0.5f;
     float       orgscale;
     float       velscale;
 
@@ -1393,7 +1476,7 @@ void CL_DiminishingTrail(centity_t *ent, const vec3_t end, diminishing_trail_t t
 
     for (i = 0; i < count; i++) {
         // drop less particles as it flies
-        if ((Q_rand() & 1023) < ent->trailcount) {
+        if ((Q_rand() & (blendo ? 511 : 1023)) < ent->trailcount) {
             p = CL_AllocParticle();
             if (!p)
                 break;
@@ -1401,27 +1484,107 @@ void CL_DiminishingTrail(centity_t *ent, const vec3_t end, diminishing_trail_t t
             VectorClear(p->accel);
             p->time = cl.time;
 
-            p->alpha = 1.0f;
-            p->alphavel = -1.0f / (1 + frand() * alphas[type]);
+            if (blendo && (type == DT_GIB || type == DT_GREENGIB)) {
+                p->color = -1;
+                if (type == DT_GREENGIB) {
+                    p->rgba = COLOR_RGBA(255, 180, 50, 255);
+                    p->alpha = 1.0f;
+                    p->alphavel = -0.5f / (1.0f + frand() * 0.4f);
+                    p->scale = 5.0f;
+                    p->scalevel = -1.0f;
+                    p->image = cl_blendo_media.blood;
+                    p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE;
+                } else {
+                    p->rgba = COLOR_RGBA(255, 0, 0, 255);
+                    p->alpha = 0.85f;
+                    p->alphavel = -0.75f / (1.0f + frand() * 0.4f);
+                    p->scale = 3.0f + frand() * 2.0f;
+                    p->scalevel = 0.0f;
+                    p->angle = frand() * 360.0f;
+                    p->image = cl_blendo_media.blood_red ? cl_blendo_media.blood_red : cl_blendo_media.blood;
+                    p->flags = CPART_WORLD_SCALE;
+                }
+                for (j = 0; j < 3; j++) {
+                    p->org[j] = move[j] + crand() * orgscale;
+                    p->vel[j] = crand() * velscale;
+                }
+                p->accel[2] = -PARTICLE_GRAVITY;
+                if ((Q_rand() & 3) == 0) {
+                    p->flags |= CPART_BLOOD_SPLAT;
+                    VectorCopy(p->org, p->dir);
+                }
+            } else if (blendo && type == DT_GRENADE) {
+                bool in_water = cl.bsp && cl.bsp->nodes &&
+                                (CM_PointContents(move, cl.bsp->nodes, cl.csr.extended) & MASK_WATER);
+                p->color = -1;
+                p->rgba = COLOR_RGBA(255, 255, 255, 255);
+                if (in_water) {
+                    p->alpha = 0.75f;
+                    p->alphavel = -0.2f / (1.0f + frand() * 0.2f);
+                    VectorCopy(move, p->org);
+                    p->vel[0] = crand() * 9.0f;
+                    p->vel[1] = crand() * 9.0f;
+                    p->vel[2] = crand() * 9.0f + 5.0f;
+                    p->scale = 1.0f + frand() * 3.0f;
+                    p->scalevel = 1.0f;
+                    p->angle = crand() * 360.0f;
+                    p->image = cl_blendo_media.bubble;
+                    p->flags = CPART_WORLD_SCALE;
+                } else {
+                    /* Gravity Bone airplane contrail / grenade smoke (//bcccc) */
+                    p->alpha = 0.5f;
+                    p->alphavel = -0.35f;
+                    for (j = 0; j < 3; j++) {
+                        p->org[j] = move[j] + crand() * orgscale;
+                        p->vel[j] = crand() * velscale;
+                    }
+                    p->accel[2] = 20.0f;
+                    p->scale = 5.0f;
+                    p->scalevel = 5.0f;
+                    p->angle = crand() * 180.0f;
+                    p->anglevel = crand() * 50.0f;
+                    p->image = cl_blendo_media.smoke;
+                    p->flags = CPART_WORLD_SCALE;
+                }
+            } else if (blendo && type == DT_ROCKET) {
+                p->color = -1;
+                p->rgba = COLOR_RGBA(255, 255, 255, 255);
+                p->alpha = 0.5f;
+                p->alphavel = -0.5f;
+                for (j = 0; j < 3; j++) {
+                    p->org[j] = move[j] + crand() * orgscale;
+                    p->vel[j] = crand() * velscale;
+                }
+                p->accel[2] = 20.0f;
+                p->scale = 5.0f;
+                p->scalevel = 5.0f;
+                p->angle = crand() * 180.0f;
+                p->anglevel = crand() * 50.0f;
+                p->image = cl_blendo_media.smoke;
+                p->flags = CPART_WORLD_SCALE;
+            } else {
+                p->alpha = 1.0f;
+                p->alphavel = -1.0f / (1 + frand() * alphas[type]);
 
-            for (j = 0; j < 3; j++) {
-                p->org[j] = move[j] + crand() * orgscale;
-                p->vel[j] = crand() * velscale;
+                for (j = 0; j < 3; j++) {
+                    p->org[j] = move[j] + crand() * orgscale;
+                    p->vel[j] = crand() * velscale;
+                }
+
+                if (type >= DT_ROCKET)
+                    p->accel[2] = 20;
+                else
+                    p->vel[2] -= PARTICLE_GRAVITY;
+
+                if (type == DT_FIREBALL)
+                    p->color = colors[type] + (1024 - ent->trailcount) / 64;
+                else
+                    p->color = colors[type] + (Q_rand() & 7);
             }
-
-            if (type >= DT_ROCKET)
-                p->accel[2] = 20;
-            else
-                p->vel[2] -= PARTICLE_GRAVITY;
-
-            if (type == DT_FIREBALL)
-                p->color = colors[type] + (1024 - ent->trailcount) / 64;
-            else
-                p->color = colors[type] + (Q_rand() & 7);
         }
 
         // rocket fire (non-diminishing)
-        if (type == DT_ROCKET && (Q_rand() & 15) == 0) {
+        if (type == DT_ROCKET && (Q_rand() & (blendo ? 7 : 15)) == 0) {
             p = CL_AllocParticle();
             if (!p)
                 break;
@@ -1429,14 +1592,29 @@ void CL_DiminishingTrail(centity_t *ent, const vec3_t end, diminishing_trail_t t
             VectorClear(p->accel);
             p->time = cl.time;
 
-            p->alpha = 1.0f;
-            p->alphavel = -1.0f / (1 + frand() * 0.2f);
-            p->color = 0xdc + (Q_rand() & 3);
-            for (j = 0; j < 3; j++) {
-                p->org[j] = move[j] + crand() * 5;
-                p->vel[j] = crand() * 20;
+            if (blendo) {
+                p->color = -1;
+                p->rgba = COLOR_RGBA(255, 140, 35, 255);
+                p->alpha = 0.9f;
+                p->alphavel = -2.2f / (0.5f + frand() * 0.25f);
+                for (j = 0; j < 3; j++) {
+                    p->org[j] = move[j] + crand() * 4.0f;
+                    p->vel[j] = crand() * 16.0f;
+                }
+                p->scale = 6.0f;
+                p->scalevel = -8.0f;
+                p->image = cl_blendo_media.blaster ? cl_blendo_media.blaster : cl_blendo_media.basic;
+                p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE;
+            } else {
+                p->alpha = 1.0f;
+                p->alphavel = -1.0f / (1 + frand() * 0.2f);
+                p->color = 0xdc + (Q_rand() & 3);
+                for (j = 0; j < 3; j++) {
+                    p->org[j] = move[j] + crand() * 5;
+                    p->vel[j] = crand() * 20;
+                }
+                p->accel[2] = -PARTICLE_GRAVITY;
             }
-            p->accel[2] = -PARTICLE_GRAVITY;
         }
 
         ent->trailcount -= 5;
@@ -1803,10 +1981,16 @@ CL_AddParticles
 void CL_AddParticles(void)
 {
     cparticle_t     *p, *next;
-    float           alpha;
+    float           alpha, scale;
     float           time, time2;
     cparticle_t     *active, *tail;
     particle_t      *part;
+    struct {
+        vec3_t  pos;
+        vec3_t  normal;
+        bool    green;
+    } splats[16];
+    int num_splats = 0;
 
     active = NULL;
     tail = NULL;
@@ -1828,6 +2012,37 @@ void CL_AddParticles(void)
             alpha = p->alpha;
         }
 
+        scale = p->scale + time * p->scalevel;
+        if (p->scalevel != 0.0f && scale <= 0.05f) {
+            p->next = free_particles;
+            free_particles = p;
+            continue;
+        }
+
+        time2 = time * time;
+        vec3_t cur_org;
+        cur_org[0] = p->org[0] + p->vel[0] * time + p->accel[0] * time2;
+        cur_org[1] = p->org[1] + p->vel[1] * time + p->accel[1] * time2;
+        cur_org[2] = p->org[2] + p->vel[2] * time + p->accel[2] * time2;
+
+        if ((p->flags & CPART_BLOOD_SPLAT) && cl.bsp && cl.bsp->nodes &&
+            !VectorCompare(p->dir, cur_org)) {
+            trace_t tr;
+            CL_Trace(&tr, p->dir, cur_org, vec3_origin, vec3_origin, NULL, CONTENTS_SOLID);
+            if (tr.fraction < 1.0f && !VectorEmpty(tr.plane.normal)) {
+                if (num_splats < (int)q_countof(splats)) {
+                    VectorCopy(tr.endpos, splats[num_splats].pos);
+                    VectorCopy(tr.plane.normal, splats[num_splats].normal);
+                    splats[num_splats].green = (p->rgba.g > 100);
+                    num_splats++;
+                }
+                p->next = free_particles;
+                free_particles = p;
+                continue;
+            }
+            VectorCopy(cur_org, p->dir);
+        }
+
         if (r_numparticles >= MAX_PARTICLES)
             break;
         part = &r_particles[r_numparticles++];
@@ -1840,16 +2055,40 @@ void CL_AddParticles(void)
             tail = p;
         }
 
-        time2 = time * time;
+        VectorCopy(cur_org, part->origin);
 
-        part->origin[0] = p->org[0] + p->vel[0] * time + p->accel[0] * time2;
-        part->origin[1] = p->org[1] + p->vel[1] * time + p->accel[1] * time2;
-        part->origin[2] = p->org[2] + p->vel[2] * time + p->accel[2] * time2;
-
-        part->rgba = p->rgba;
+        color_t out_rgba = p->rgba;
+        if (p->flags & CPART_COLOR_VEL) {
+            out_rgba.r = (byte)Q_clip((int)((float)out_rgba.r + p->colorvel[0] * time), 0, 255);
+            out_rgba.g = (byte)Q_clip((int)((float)out_rgba.g + p->colorvel[1] * time), 0, 255);
+            out_rgba.b = (byte)Q_clip((int)((float)out_rgba.b + p->colorvel[2] * time), 0, 255);
+        }
+        part->rgba = out_rgba;
         part->color = p->color;
-        part->alpha = min(alpha, 1.0f);
-        part->scale = p->scale;
+        if (p->flags & CPART_OVERBRIGHT_ALPHA)
+            part->alpha = min(alpha * 3.0f, 1.0f);
+        else
+            part->alpha = min(alpha, 1.0f);
+        part->scale = scale;
+        part->brightness = 1.0f;
+
+        qhandle_t img = p->image;
+        if (p->anim_count == 7) {
+            int frame;
+            if (alpha > 0.85f)      frame = 0;
+            else if (alpha > 0.70f) frame = 1;
+            else if (alpha > 0.50f) frame = 2;
+            else if (alpha > 0.40f) frame = 3;
+            else if (alpha > 0.25f) frame = 4;
+            else if (alpha > 0.10f) frame = 5;
+            else                    frame = 6;
+            if (p->anim_images[frame])
+                img = p->anim_images[frame];
+        }
+        part->image = img;
+        part->flags = p->flags & (PART_FLAG_WORLD_SCALE | PART_FLAG_ADDITIVE | PART_FLAG_DECAL);
+        VectorCopy(p->dir, part->dir);
+        part->angle = p->angle + time * p->anglevel;
 
         if (p->alphavel == INSTANT_PARTICLE) {
             p->alphavel = 0.0f;
@@ -1858,6 +2097,14 @@ void CL_AddParticles(void)
     }
 
     active_particles = active;
+
+    for (int i = 0; i < num_splats; i++) {
+        CL_BlendoSpawnBloodDecal(splats[i].pos, splats[i].normal, splats[i].green);
+        if (cl_blendo_sfx.fhit3 && (Q_rand() & 1)) {
+            S_StartSound(splats[i].pos, 0, CHAN_BODY, cl_blendo_sfx.fhit3,
+                         frand() * 0.6f + 0.4f, ATTN_NORM, 0);
+        }
+    }
 }
 
 /*
@@ -1920,104 +2167,349 @@ void CL_AddShadowLights(void)
 }
 
 /*
- * Blendo Games (Gravity Bone / Thirty Flights of Loving) custom particle effects
+ * Blendo Games (Gravity Bone / Thirty Flights of Loving) media, events & custom FX
  */
+
+void CL_RegisterBlendoMedia(void)
+{
+    memset(&cl_blendo_media, 0, sizeof(cl_blendo_media));
+
+    cl_blendo_media.smoke        = R_RegisterImage("gfx/particles/smoke.tga",        IT_SPRITE, IF_OPTIONAL);
+    cl_blendo_media.basic        = R_RegisterImage("gfx/particles/basic.tga",        IT_SPRITE, IF_OPTIONAL);
+    cl_blendo_media.freonbasic   = R_RegisterImage("gfx/particles/freonbasic.tga",   IT_SPRITE, IF_OPTIONAL);
+    cl_blendo_media.glass        = R_RegisterImage("gfx/particles/glass.tga",        IT_SPRITE, IF_OPTIONAL);
+    cl_blendo_media.glass2       = R_RegisterImage("gfx/particles/glass2.tga",       IT_SPRITE, IF_OPTIONAL);
+    cl_blendo_media.r_flash      = R_RegisterImage("gfx/particles/r_flash.tga",      IT_SPRITE, IF_OPTIONAL);
+    cl_blendo_media.blaster      = R_RegisterImage("gfx/particles/blaster.tga",      IT_SPRITE, IF_OPTIONAL);
+    cl_blendo_media.blood        = R_RegisterImage("gfx/particles/blood.tga",        IT_SPRITE, IF_OPTIONAL);
+    cl_blendo_media.blood_drip   = R_RegisterImage("gfx/particles/blood_drip.tga",   IT_SPRITE, IF_OPTIONAL);
+    cl_blendo_media.blood_red    = R_RegisterImage("gfx/particles/blood_red.tga",    IT_SPRITE, IF_OPTIONAL);
+    cl_blendo_media.bubble       = R_RegisterImage("gfx/particles/bubble.tga",       IT_SPRITE, IF_OPTIONAL);
+    cl_blendo_media.decal_bullet = R_RegisterImage("gfx/decals/bulletmark.tga",      IT_SPRITE, IF_OPTIONAL);
+    cl_blendo_media.decal_shadow = R_RegisterImage("gfx/decals/shadow.tga",          IT_SPRITE, IF_OPTIONAL);
+    cl_blendo_media.heart        = R_RegisterImage("gfx/particles/heart.tga",        IT_SPRITE, IF_OPTIONAL);
+
+    for (int i = 0; i < 7; i++) {
+        cl_blendo_media.r_explod[i] = R_RegisterImage(va("gfx/particles/r_explod_%d.tga", i + 1),
+                                                      IT_SPRITE, IF_OPTIONAL);
+    }
+    for (int i = 0; i < 5; i++) {
+        cl_blendo_media.decal_blood[i] = R_RegisterImage(va("gfx/decals/blood_%d.tga", i + 1),
+                                                         IT_SPRITE, IF_OPTIONAL);
+    }
+    for (int i = 0; i < 4; i++) {
+        cl_blendo_media.music[i] = R_RegisterImage(va("gfx/particles/music%d.tga", i + 1),
+                                                   IT_SPRITE, IF_OPTIONAL);
+        cl_blendo_media.shred[i] = R_RegisterImage(va("gfx/particles/shred%d.tga", i + 1),
+                                                   IT_SPRITE, IF_OPTIONAL);
+    }
+}
+
+static qhandle_t CL_BlendoRegisterOptionalSfx(const char *path)
+{
+    char full[MAX_QPATH];
+    Q_snprintf(full, sizeof(full), "sound/%s", path);
+    if (!FS_FileExists(full))
+        return 0;
+    return S_RegisterSound(path);
+}
+
+void CL_BlendoRegisterSounds(void)
+{
+    memset(&cl_blendo_sfx, 0, sizeof(cl_blendo_sfx));
+
+    cl_blendo_sfx.fhit3         = CL_BlendoRegisterOptionalSfx("misc/fhit3.wav");
+    cl_blendo_sfx.land0         = CL_BlendoRegisterOptionalSfx("player/land0.wav");
+    cl_blendo_sfx.step_fallback = CL_BlendoRegisterOptionalSfx("player/step1.wav");
+
+    for (int i = 0; i < 4; i++) {
+        qhandle_t s = CL_BlendoRegisterOptionalSfx(va("player/pl_slosh%d.wav", i + 1));
+        if (s)
+            cl_blendo_sfx.slosh[cl_blendo_sfx.num_slosh++] = s;
+        s = CL_BlendoRegisterOptionalSfx(va("player/pl_wade%d.wav", i + 1));
+        if (s)
+            cl_blendo_sfx.wade[cl_blendo_sfx.num_wade++] = s;
+        s = CL_BlendoRegisterOptionalSfx(va("player/pl_ladder%d.wav", i + 1));
+        if (s)
+            cl_blendo_sfx.ladder[cl_blendo_sfx.num_ladder++] = s;
+    }
+    for (int i = 0; i < 2; i++) {
+        qhandle_t s = CL_BlendoRegisterOptionalSfx(va("mud/wade_mud%d.wav", i + 1));
+        if (s)
+            cl_blendo_sfx.mud_wade[cl_blendo_sfx.num_mud_wade++] = s;
+    }
+}
+
+void CL_BlendoPlayEventSound(int event, int entnum)
+{
+    qhandle_t sfx = 0;
+
+    switch (event) {
+    case KMQ2_EV_LOUDSTEP:
+        sfx = cl_blendo_sfx.land0 ? cl_blendo_sfx.land0 : cl_blendo_sfx.step_fallback;
+        break;
+    case KMQ2_EV_SLOSH:
+        if (cl_blendo_sfx.num_slosh > 0)
+            sfx = cl_blendo_sfx.slosh[Q_rand() % cl_blendo_sfx.num_slosh];
+        break;
+    case KMQ2_EV_WADE:
+        if (cl_blendo_sfx.num_wade > 0)
+            sfx = cl_blendo_sfx.wade[Q_rand() % cl_blendo_sfx.num_wade];
+        else if (cl_blendo_sfx.num_slosh > 0)
+            sfx = cl_blendo_sfx.slosh[Q_rand() % cl_blendo_sfx.num_slosh];
+        break;
+    case KMQ2_EV_WADE_MUD:
+        if (cl_blendo_sfx.num_mud_wade > 0)
+            sfx = cl_blendo_sfx.mud_wade[Q_rand() % cl_blendo_sfx.num_mud_wade];
+        else if (cl_blendo_sfx.num_slosh > 0)
+            sfx = cl_blendo_sfx.slosh[Q_rand() % cl_blendo_sfx.num_slosh];
+        break;
+    case KMQ2_EV_CLIMB_LADDER:
+        if (cl_blendo_sfx.num_ladder > 0)
+            sfx = cl_blendo_sfx.ladder[Q_rand() % cl_blendo_sfx.num_ladder];
+        else
+            sfx = cl_blendo_sfx.step_fallback;
+        break;
+    case KMQ2_EV_PLAYER_TELEPORT2:
+    default:
+        return;
+    }
+
+    if (sfx)
+        S_StartSound(NULL, entnum, CHAN_BODY, sfx, 1.0f, ATTN_NORM, 0);
+}
+
+static void CL_BlendoSpawnDecal(const vec3_t org, const vec3_t dir, float size,
+                                qhandle_t image, color_t rgba, float alpha,
+                                float alphavel, bool additive)
+{
+    if (!image || !cl.bsp || !cl.bsp->nodes)
+        return;
+
+    vec3_t n;
+    VectorCopy(dir, n);
+    if (VectorNormalize(n) < 0.001f)
+        return;
+
+    vec3_t start, end;
+    VectorMA(org, 2.0f, n, start);
+    VectorMA(org, -4.0f, n, end);
+
+    trace_t tr;
+    CL_Trace(&tr, start, end, vec3_origin, vec3_origin, NULL, MASK_SOLID);
+    if (tr.fraction >= 1.0f || VectorEmpty(tr.plane.normal))
+        return;
+
+    cparticle_t *p = CL_AllocParticle();
+    if (!p)
+        return;
+    p->time = cl.time;
+    VectorCopy(tr.endpos, p->org);
+    VectorClear(p->vel);
+    VectorClear(p->accel);
+    p->color = -1;
+    p->rgba = rgba;
+    p->scale = size;
+    p->alpha = alpha;
+    p->alphavel = alphavel;
+    p->angle = (float)(Q_rand() % 360);
+    p->image = image;
+    p->flags = CPART_DECAL | (additive ? CPART_ADDITIVE : 0);
+    VectorCopy(tr.plane.normal, p->dir);
+}
+
+static void CL_BlendoSpawnBloodDecal(const vec3_t pos, const vec3_t normal, bool green)
+{
+    qhandle_t img = cl_blendo_media.decal_blood[Q_rand() % 5];
+    if (!img)
+        img = cl_blendo_media.blood_red ? cl_blendo_media.blood_red : cl_blendo_media.blood;
+    if (!img)
+        return;
+
+    cparticle_t *p = CL_AllocParticle();
+    if (!p)
+        return;
+    p->time = cl.time;
+    VectorCopy(pos, p->org);
+    VectorClear(p->vel);
+    VectorClear(p->accel);
+    p->color = -1;
+    p->rgba = green ? COLOR_RGBA(180, 220, 40, 230) : COLOR_RGBA(220, 20, 20, 235);
+    p->scale = 10.0f + frand() * 8.0f;
+    p->alpha = 0.95f;
+    p->alphavel = -0.05f;
+    p->angle = (float)(Q_rand() % 360);
+    p->image = img;
+    p->flags = CPART_DECAL;
+    VectorCopy(normal, p->dir);
+}
+
+static void CL_BlendoBlasterDecal(const vec3_t org, const vec3_t dir, float size,
+                                  uint8_t r, uint8_t g, uint8_t b)
+{
+    qhandle_t img = cl_blendo_media.freonbasic ? cl_blendo_media.freonbasic : cl_blendo_media.basic;
+    if (!img)
+        return;
+    CL_BlendoSpawnDecal(org, dir, size * 0.4f, img, COLOR_RGBA(r, g, b, 255), 0.35f, -0.15f, true);
+    CL_BlendoSpawnDecal(org, dir, size * 0.3f, img, COLOR_RGBA(r, g, b, 255), 0.25f, -0.45f, true);
+}
+
+void CL_BlendoBulletDecal(const vec3_t org, const vec3_t dir, float size)
+{
+    CL_BlendoSpawnDecal(org, dir, size, cl_blendo_media.decal_bullet,
+                        COLOR_RGBA(255, 255, 255, 230), 0.85f, -0.04f, false);
+}
 
 void CL_BlendoFreonParticles(const vec3_t org, const vec3_t dir)
 {
-    for (int i = 0; i < 20; i++) {
-        cparticle_t *p = CL_AllocParticle();
-        if (!p)
-            return;
-        p->time = cl.time;
-        p->color = -1;
-        p->rgba = COLOR_RGBA(110 + (Q_rand() & 31), 220 + (Q_rand() & 31), 250, 220);
-        p->scale = 2.0f + frand() * 2.0f;
-        for (int j = 0; j < 3; j++) {
-            p->org[j] = org[j] + crand() * 4.0f + dir[j] * (frand() * 8.0f);
-            p->vel[j] = dir[j] * 40.0f + crand() * 24.0f;
-        }
-        p->accel[0] = p->accel[1] = 0.0f;
-        p->accel[2] = -20.0f;
-        p->alpha = 0.85f;
-        p->alphavel = -0.9f / (0.6f + frand() * 0.4f);
+    /* Gravity Bone TE_FREONHIT: frost decal (size 7) + single quick mist puff */
+    CL_BlendoBlasterDecal(org, dir, 7.0f, 100, 230, 250);
+
+    cparticle_t *p = CL_AllocParticle();
+    if (!p)
+        return;
+    p->time = cl.time;
+    p->color = -1;
+    p->rgba = COLOR_RGBA(100, 230, 250, 255);
+    VectorSet(p->colorvel, 0.0f, -90.0f, -30.0f);
+    p->scale = 2.5f + frand() * 1.5f;
+    p->scalevel = -0.5f;
+    for (int j = 0; j < 3; j++) {
+        p->org[j] = org[j] + dir[j] * (2.0f + frand() * 3.0f);
+        p->vel[j] = (dir[j] * 7.0f + crand() * 4.0f) * 0.75f;
     }
+    VectorClear(p->accel);
+    p->alpha = 0.85f;
+    p->alphavel = -3.0f;
+    p->image = cl_blendo_media.smoke;
+    p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE | CPART_COLOR_VEL;
 }
 
 void CL_BlendoFreonTrail(const vec3_t start, const vec3_t end)
 {
+    /* Gravity Bone CL_FreonTrail: tight, fast-vanishing cyan frost stream */
     vec3_t move, vec;
     VectorCopy(start, move);
     VectorSubtract(end, start, vec);
+    VectorMA(move, 0.5f, vec, move);
     float len = VectorNormalize(vec);
-    float dec = 6.0f;
+    float dec = 1.5f;
     VectorScale(vec, dec, vec);
 
-    for (int steps = 0; len > 0.0f && steps < 16; len -= dec, steps++) {
+    int steps = (len > 0.0f) ? min(14, max(4, (int)(len / dec))) : 6;
+    for (int i = 0; i < steps; i++) {
         cparticle_t *p = CL_AllocParticle();
         if (!p)
             return;
         p->time = cl.time;
         p->color = -1;
-        p->rgba = COLOR_RGBA(160, 235, 255, 210);
-        p->scale = 2.5f + frand() * 1.5f;
+        p->rgba = COLOR_RGBA(100, 210, 250, 255);
+        VectorSet(p->colorvel, 0.0f, -90.0f, -30.0f);
+        p->scale = 0.8f + frand() * 0.4f;
+        p->scalevel = -4.0f;
         for (int j = 0; j < 3; j++) {
-            p->org[j] = move[j] + crand() * 3.0f;
-            p->vel[j] = crand() * 14.0f;
+            p->org[j] = move[j] + crand() * 0.5f;
+            p->vel[j] = crand() * 3.0f;
         }
-        p->accel[0] = p->accel[1] = 0.0f;
-        p->accel[2] = 8.0f;
+        VectorClear(p->accel);
         p->alpha = 0.75f;
-        p->alphavel = -1.4f / (0.4f + frand() * 0.3f);
+        p->alphavel = -12.0f / (0.5f + frand() * 0.3f);
+        p->image = cl_blendo_media.smoke;
+        p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE | CPART_COLOR_VEL;
         VectorAdd(move, vec, move);
     }
 }
 
 void CL_BlendoSmokeParticles(const vec3_t org, const vec3_t dir, bool big, bool green_tint)
 {
-    int count = big ? 12 : 5;
-    for (int i = 0; i < count; i++) {
-        cparticle_t *p = CL_AllocParticle();
-        if (!p)
-            return;
-        p->time = cl.time;
-        p->color = -1;
-        if (green_tint)
-            p->rgba = COLOR_RGBA(120, 200, 140, 180);
-        else
-            p->rgba = COLOR_RGBA(190, 190, 190, 170);
-        p->scale = big ? (3.5f + frand() * 2.5f) : (1.5f + frand() * 1.5f);
-        for (int j = 0; j < 3; j++) {
-            p->org[j] = org[j] + crand() * (big ? 5.0f : 2.0f);
-            p->vel[j] = dir[j] * (big ? 16.0f : 8.0f) + crand() * 8.0f;
+    if (green_tint) {
+        /* Gravity Bone CL_burpgas: 8 expanding green smoke clouds */
+        const float speed = 6.0f;
+        for (int i = 0; i < 8; i++) {
+            cparticle_t *p = CL_AllocParticle();
+            if (!p)
+                return;
+            p->time = cl.time;
+            p->color = -1;
+            p->rgba = COLOR_RGBA(128, 255, 128, 255);
+            VectorCopy(org, p->org);
+            p->vel[0] = (dir[0] * 0.2f + crand() * 0.2f) * speed;
+            p->vel[1] = (dir[1] * 0.2f + crand() * 0.2f) * speed;
+            p->vel[2] = (dir[2] * 2.0f + crand() * 1.0f) * speed;
+            VectorClear(p->accel);
+            p->alpha = 0.4f;
+            p->alphavel = -0.06f;
+            p->scale = 0.8f + crand() * 0.2f;
+            p->scalevel = 8.0f + crand() * 0.1f;
+            p->image = cl_blendo_media.smoke;
+            p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE;
         }
-        p->vel[2] += big ? 22.0f : 14.0f;
-        p->accel[0] = p->accel[1] = 0.0f;
-        p->accel[2] = 6.0f;
-        p->alpha = 0.7f;
-        p->alphavel = -0.45f / (0.8f + frand() * 0.6f);
+        return;
     }
+
+    /* Gravity Bone CL_cigsmoke / CL_cigbigsmoke */
+    const float speed = 0.75f;
+    cparticle_t *p = CL_AllocParticle();
+    if (!p)
+        return;
+    p->time = cl.time;
+    p->color = -1;
+    p->rgba = COLOR_RGBA(190, 190, 190, 255);
+    VectorCopy(org, p->org);
+    VectorClear(p->accel);
+    if (big) {
+        p->vel[0] = (dir[0] * 0.2f + crand() * 0.9f) * speed;
+        p->vel[1] = (dir[1] * 0.2f + crand() * 0.9f) * speed;
+        p->vel[2] = (dir[2] * 6.0f + crand() * 4.0f) * speed;
+        p->alpha = 0.7f;
+        p->alphavel = -0.3f;
+        p->scale = 0.6f + frand() * 0.5f;
+        p->scalevel = 2.0f + frand() * 1.5f;
+    } else {
+        p->vel[0] = (dir[0] * 0.2f + crand() * 0.2f) * speed;
+        p->vel[1] = (dir[1] * 0.2f + crand() * 0.2f) * speed;
+        p->vel[2] = (dir[2] * 2.0f + crand() * 1.0f) * speed;
+        p->alpha = 0.5f;
+        p->alphavel = -0.06f;
+        p->scale = 0.3f + frand() * 0.2f;
+        p->scalevel = 0.35f + frand() * 0.15f;
+    }
+    p->image = cl_blendo_media.smoke;
+    p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE;
 }
 
 void CL_BlendoGlassParticles(const vec3_t org, const vec3_t dir, int count)
 {
+    /* Gravity Bone CL_wineglassbreak: count pairs of glass.tga + glass2.tga shards */
+    const float speed = 7.0f;
+    vec3_t d;
+    VectorCopy(dir, d);
+    d[2] += 5.0f;
+
     for (int i = 0; i < count; i++) {
-        cparticle_t *p = CL_AllocParticle();
-        if (!p)
-            return;
-        p->time = cl.time;
-        p->color = -1;
-        p->rgba = COLOR_RGBA(230 + (Q_rand() & 15), 242 + (Q_rand() & 12), 255, 230);
-        p->scale = 1.2f + frand() * 1.4f;
-        for (int j = 0; j < 3; j++) {
-            p->org[j] = org[j] + crand() * 6.0f;
-            p->vel[j] = dir[j] * 45.0f + crand() * 80.0f;
+        for (int variant = 0; variant < 2; variant++) {
+            cparticle_t *p = CL_AllocParticle();
+            if (!p)
+                return;
+            p->time = cl.time;
+            p->color = -1;
+            p->rgba = COLOR_RGBA(255, 255, 255, 255);
+            for (int j = 0; j < 3; j++)
+                p->org[j] = org[j] + crand() * 0.3f;
+            float spread = variant ? 3.9f : 2.9f;
+            p->vel[0] = (d[0] * 0.2f + crand() * spread) * speed;
+            p->vel[1] = (d[1] * 0.2f + crand() * spread) * speed;
+            p->vel[2] = (d[2] * 2.0f + crand() * (variant ? 2.0f : 1.0f)) * speed;
+            p->accel[0] = p->accel[1] = 0.0f;
+            p->accel[2] = -PARTICLE_GRAVITY;
+            p->alpha = 0.8f;
+            p->alphavel = -0.06f;
+            p->scale = max(0.3f, 0.9f + crand() * 0.7f);
+            p->angle = (float)(Q_rand() % 360);
+            p->anglevel = crand() * 180.0f;
+            p->image = variant ? cl_blendo_media.glass2 : cl_blendo_media.glass;
+            p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE;
         }
-        p->vel[2] += 40.0f + frand() * 40.0f;
-        p->accel[0] = p->accel[1] = 0.0f;
-        p->accel[2] = -PARTICLE_GRAVITY * 1.4f;
-        p->alpha = 1.0f;
-        p->alphavel = -0.6f / (0.7f + frand() * 0.5f);
     }
 }
 
@@ -2030,7 +2522,7 @@ void CL_BlendoBloodCough(const vec3_t org, const vec3_t dir)
         p->time = cl.time;
         p->color = -1;
         p->rgba = COLOR_RGBA(180 + (Q_rand() & 47), 18, 22, 235);
-        p->scale = 1.4f + frand() * 1.2f;
+        p->scale = 2.0f + frand() * 1.6f;
         for (int j = 0; j < 3; j++) {
             p->org[j] = org[j] + crand() * 4.0f;
             p->vel[j] = dir[j] * 60.0f + crand() * 45.0f;
@@ -2039,6 +2531,8 @@ void CL_BlendoBloodCough(const vec3_t org, const vec3_t dir)
         p->accel[2] = -PARTICLE_GRAVITY * 0.9f;
         p->alpha = 1.0f;
         p->alphavel = -0.8f / (0.6f + frand() * 0.4f);
+        p->image = cl_blendo_media.blood;
+        p->flags = CPART_WORLD_SCALE;
     }
 }
 
@@ -2057,7 +2551,8 @@ void CL_BlendoShredParticles(const vec3_t org, const vec3_t dir)
         p->time = cl.time;
         p->color = -1;
         p->rgba = palette[i & 3];
-        p->scale = 1.6f + frand() * 1.4f;
+        qhandle_t img = cl_blendo_media.shred[i & 3];
+        p->scale = img ? (2.4f + frand() * 1.8f) : (1.6f + frand() * 1.4f);
         for (int j = 0; j < 3; j++) {
             p->org[j] = org[j] + crand() * 8.0f;
             p->vel[j] = dir[j] * 40.0f + crand() * 55.0f;
@@ -2067,6 +2562,12 @@ void CL_BlendoShredParticles(const vec3_t org, const vec3_t dir)
         p->accel[2] = -PARTICLE_GRAVITY * 0.35f;
         p->alpha = 1.0f;
         p->alphavel = -0.4f / (0.8f + frand() * 0.7f);
+        if (img) {
+            p->image = img;
+            p->angle = (float)(Q_rand() % 360);
+            p->anglevel = crand() * 140.0f;
+            p->flags = CPART_WORLD_SCALE;
+        }
     }
 }
 
@@ -2078,8 +2579,9 @@ void CL_BlendoMusicParticles(const vec3_t org)
             return;
         p->time = cl.time;
         p->color = -1;
-        p->rgba = COLOR_RGBA(255, 230, 120, 245);
-        p->scale = 2.6f + frand() * 1.2f;
+        qhandle_t img = cl_blendo_media.music[i & 3];
+        p->rgba = img ? COLOR_RGBA(255, 255, 255, 245) : COLOR_RGBA(255, 230, 120, 245);
+        p->scale = img ? (4.0f + frand() * 2.0f) : (2.6f + frand() * 1.2f);
         p->org[0] = org[0] + crand() * 10.0f;
         p->org[1] = org[1] + crand() * 10.0f;
         p->org[2] = org[2] + frand() * 8.0f;
@@ -2090,6 +2592,10 @@ void CL_BlendoMusicParticles(const vec3_t org)
         p->accel[2] = 6.0f;
         p->alpha = 1.0f;
         p->alphavel = -0.55f / (0.8f + frand() * 0.5f);
+        if (img) {
+            p->image = img;
+            p->flags = CPART_WORLD_SCALE;
+        }
     }
 }
 
@@ -2101,8 +2607,10 @@ void CL_BlendoHeartParticles(const vec3_t org, const vec3_t dir)
             return;
         p->time = cl.time;
         p->color = -1;
-        p->rgba = COLOR_RGBA(255, 90 + (Q_rand() & 63), 130 + (Q_rand() & 63), 245);
-        p->scale = 2.8f + frand() * 1.2f;
+        qhandle_t img = cl_blendo_media.heart;
+        p->rgba = img ? COLOR_RGBA(255, 255, 255, 245)
+                      : COLOR_RGBA(255, 90 + (Q_rand() & 63), 130 + (Q_rand() & 63), 245);
+        p->scale = img ? (4.5f + frand() * 2.0f) : (2.8f + frand() * 1.2f);
         for (int j = 0; j < 3; j++) {
             p->org[j] = org[j] + crand() * 8.0f;
             p->vel[j] = dir[j] * 18.0f + crand() * 14.0f;
@@ -2112,29 +2620,435 @@ void CL_BlendoHeartParticles(const vec3_t org, const vec3_t dir)
         p->accel[2] = 8.0f;
         p->alpha = 1.0f;
         p->alphavel = -0.5f / (0.8f + frand() * 0.6f);
+        if (img) {
+            p->image = img;
+            p->flags = CPART_WORLD_SCALE;
+        }
     }
 }
 
 void CL_BlendoWaterfallParticles(const vec3_t org)
 {
-    for (int i = 0; i < 16; i++) {
+    /* Gravity Bone CL_WaterfallParticles (TE_EXPLOSION1_NP in maps/parlo1.bsp) */
+    const float speed = 0.75f;
+    const color_t wf_col = COLOR_RGBA(190, 170, 255, 255);
+
+    /* 1. Top wash mist */
+    cparticle_t *p = CL_AllocParticle();
+    if (p) {
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = wf_col;
+        p->org[0] = org[0] + (-32.0f + frand() * 64.0f);
+        p->org[1] = org[1] + (-32.0f + frand() * 64.0f);
+        p->org[2] = org[2] + (-8.0f + frand() * 16.0f);
+        p->vel[0] = crand() * 64.0f * speed;
+        p->vel[1] = crand() * 64.0f * speed;
+        p->vel[2] = crand() * 64.0f * speed;
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -PARTICLE_GRAVITY;
+        p->alpha = 0.4f;
+        p->alphavel = -0.3f / (0.5f + frand() * 0.3f);
+        p->scale = 16.0f;
+        p->scalevel = 96.0f;
+        p->image = cl_blendo_media.smoke;
+        p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE;
+    }
+
+    /* 2. Main falling torrent */
+    for (int i = 0; i < 2; i++) {
+        p = CL_AllocParticle();
+        if (!p)
+            return;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = wf_col;
+        p->org[0] = org[0] + (-6.0f + frand() * 12.0f);
+        p->org[1] = org[1] + (-6.0f + frand() * 12.0f);
+        p->org[2] = org[2] + (-6.0f + frand() * 12.0f);
+        p->vel[0] = crand() * 8.0f * speed;
+        p->vel[1] = crand() * 8.0f * speed;
+        p->vel[2] = crand() * 128.0f * speed;
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -PARTICLE_GRAVITY;
+        p->alpha = 0.3f;
+        p->alphavel = -0.1f;
+        p->scale = 32.0f;
+        p->scalevel = 16.0f;
+        p->image = cl_blendo_media.smoke;
+        p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE;
+    }
+
+    /* 3. Falling spray droplets */
+    float drop_speed = speed * (frand() * 2.9f);
+    for (int i = 0; i < 2; i++) {
+        p = CL_AllocParticle();
+        if (!p)
+            return;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = wf_col;
+        p->org[0] = org[0] + (-12.0f + frand() * 24.0f);
+        p->org[1] = org[1] + (-12.0f + frand() * 24.0f);
+        p->org[2] = org[2] + (-12.0f + frand() * 24.0f);
+        p->vel[0] = crand() * 8.0f * drop_speed;
+        p->vel[1] = crand() * 8.0f * drop_speed;
+        p->vel[2] = crand() * 40.0f * drop_speed;
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -PARTICLE_GRAVITY;
+        p->alpha = 1.0f;
+        p->alphavel = -0.15f;
+        p->scale = 1.8f;
+        p->scalevel = 0.1f;
+        p->image = cl_blendo_media.basic;
+        p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE;
+    }
+}
+
+void CL_BlendoLavaParticles(const vec3_t org, const vec3_t dir)
+{
+    /* Gravity Bone CL_LavaParticles (TE_FLECHETTE from func_lavashooter) */
+    const float speed = 0.75f;
+    const color_t lava_col = COLOR_RGBA(255, 50, 10, 255);
+
+    cparticle_t *p = CL_AllocParticle();
+    if (p) {
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = lava_col;
+        p->org[0] = org[0] + dir[0] * (1.0f + frand() * 64.0f);
+        p->org[1] = org[1] + dir[1] * (1.0f + frand() * 64.0f);
+        p->org[2] = org[2] + dir[2] * (1.0f + frand() * 16.0f);
+        for (int j = 0; j < 3; j++)
+            p->vel[j] = (dir[j] * 75.0f + crand() * 40.0f) * speed;
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -PARTICLE_GRAVITY;
+        p->alpha = 1.0f;
+        p->alphavel = -0.5f / (0.5f + frand() * 0.3f);
+        p->scale = 96.0f;
+        p->scalevel = -0.01f;
+        p->image = cl_blendo_media.smoke;
+        p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE;
+    }
+
+    p = CL_AllocParticle();
+    if (p) {
+        float ember_speed = speed * 1.7f;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = lava_col;
+        p->org[0] = org[0] + dir[0] * (1.0f + frand() * 48.0f);
+        p->org[1] = org[1] + dir[1] * (1.0f + frand() * 48.0f);
+        p->org[2] = org[2] + dir[2] * (1.0f + frand() * 16.0f);
+        for (int j = 0; j < 3; j++)
+            p->vel[j] = (dir[j] * 75.0f + crand() * 40.0f) * ember_speed;
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -PARTICLE_GRAVITY;
+        p->alpha = 1.0f;
+        p->alphavel = -0.3f;
+        p->scale = 14.0f;
+        p->scalevel = -5.0f;
+        p->image = cl_blendo_media.basic;
+        p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE;
+    }
+}
+
+void CL_BlendoExplosion(const vec3_t org, float size, bool big, bool rocket, bool decal)
+{
+    /* Gravity Bone / KMQuake2 particle explosion: 7-frame fireball + flash + sparks + dlight */
+    float fire_size = (size > 0.0f) ? size : (rocket ? 150.0f : 75.0f);
+    float flash_size = big ? 150.0f : 50.0f;
+    int spark_spread = big ? 96 : 32;
+    int spark_count = big ? 64 : 32;
+
+    cparticle_t *p = CL_AllocParticle();
+    if (p) {
+        p->time = cl.time;
+        VectorCopy(org, p->org);
+        VectorClear(p->vel);
+        VectorClear(p->accel);
+        p->color = -1;
+        p->rgba = COLOR_RGBA(255, 255, 255, 255);
+        p->alpha = 1.0f;
+        p->alphavel = rocket ? -2.0f : -1.5f;
+        p->scale = fire_size;
+        p->scalevel = 0.0f;
+        p->image = cl_blendo_media.r_explod[0] ? cl_blendo_media.r_explod[0] : cl_blendo_media.smoke;
+        if (cl_blendo_media.r_explod[0]) {
+            p->anim_count = 7;
+            for (int i = 0; i < 7; i++)
+                p->anim_images[i] = cl_blendo_media.r_explod[i];
+        }
+        p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE | CPART_OVERBRIGHT_ALPHA;
+    }
+
+    p = CL_AllocParticle();
+    if (p) {
+        p->time = cl.time;
+        VectorCopy(org, p->org);
+        VectorClear(p->vel);
+        VectorClear(p->accel);
+        p->color = -1;
+        p->rgba = COLOR_RGBA(255, 175, 100, 255);
+        p->alpha = 1.0f;
+        p->alphavel = -1.75f;
+        p->scale = flash_size;
+        p->scalevel = -10.0f;
+        p->image = (big && cl_blendo_media.r_flash) ? cl_blendo_media.r_flash :
+                   (cl_blendo_media.blaster ? cl_blendo_media.blaster : cl_blendo_media.basic);
+        p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE;
+    }
+
+    for (int i = 0; i < spark_count; i++) {
+        p = CL_AllocParticle();
+        if (!p)
+            break;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = COLOR_RGBA(255, 100, 25, 255);
+        for (int j = 0; j < 3; j++) {
+            p->org[j] = org[j] + (float)((Q_rand() % spark_spread) - (spark_spread / 2));
+            p->vel[j] = (float)((Q_rand() % 150) - 75);
+        }
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -PARTICLE_GRAVITY;
+        p->alpha = 1.0f;
+        p->alphavel = -0.8f / (0.5f + frand() * 0.3f);
+        p->scale = 6.0f;
+        p->scalevel = -9.0f;
+        p->image = cl_blendo_media.blaster ? cl_blendo_media.blaster : cl_blendo_media.basic;
+        p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE;
+    }
+
+    cdlight_t *dl = CL_AllocDlight(0);
+    VectorCopy(org, dl->origin);
+    dl->radius = big ? 400.0f : 300.0f;
+    dl->die = cl.time + 450;
+    dl->color[0] = 1.0f;
+    dl->color[1] = 0.514f;
+    dl->color[2] = 0.0f;
+    dl->fade = true;
+
+    if (decal && cl_blendo_media.decal_shadow && cl.bsp && cl.bsp->nodes) {
+        static const vec3_t dirs[6] = {
+            { 0, 0, -1 }, { 0, 0, 1 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }
+        };
+        for (int d = 0; d < 6; d++) {
+            vec3_t end;
+            VectorMA(org, 40.0f, dirs[d], end);
+            trace_t tr;
+            CL_Trace(&tr, org, end, vec3_origin, vec3_origin, NULL, MASK_SOLID);
+            if (tr.fraction < 1.0f && !VectorEmpty(tr.plane.normal)) {
+                cparticle_t *dp = CL_AllocParticle();
+                if (dp) {
+                    dp->time = cl.time;
+                    VectorCopy(tr.endpos, dp->org);
+                    VectorClear(dp->vel);
+                    VectorClear(dp->accel);
+                    dp->color = -1;
+                    dp->rgba = COLOR_RGBA(20, 20, 20, 200);
+                    dp->scale = big ? 75.0f : 50.0f;
+                    dp->alpha = 0.7f;
+                    dp->alphavel = -0.04f;
+                    dp->angle = (float)(Q_rand() % 360);
+                    dp->image = cl_blendo_media.decal_shadow;
+                    dp->flags = CPART_DECAL;
+                    VectorCopy(tr.plane.normal, dp->dir);
+                }
+                break;
+            }
+        }
+    }
+}
+
+void CL_BlendoGunSmokeEffect(const vec3_t org, const vec3_t dir)
+{
+    for (int i = 0; i < 4; i++) {
         cparticle_t *p = CL_AllocParticle();
         if (!p)
             return;
         p->time = cl.time;
         p->color = -1;
-        p->rgba = COLOR_RGBA(190, 215, 255, 200);
-        p->scale = 2.4f + frand() * 1.8f;
-        p->org[0] = org[0] + crand() * 14.0f;
-        p->org[1] = org[1] + crand() * 14.0f;
-        p->org[2] = org[2] + crand() * 8.0f;
-        p->vel[0] = crand() * 24.0f;
-        p->vel[1] = crand() * 24.0f;
-        p->vel[2] = 16.0f + frand() * 26.0f;
+        p->rgba = COLOR_RGBA(200, 200, 200, 220);
+        for (int j = 0; j < 3; j++) {
+            p->org[j] = org[j] + dir[j] * (2.0f + frand() * 4.0f) + crand() * 2.0f;
+            p->vel[j] = dir[j] * 14.0f + crand() * 10.0f;
+        }
+        p->vel[2] += 10.0f;
         p->accel[0] = p->accel[1] = 0.0f;
-        p->accel[2] = -PARTICLE_GRAVITY * 0.4f;
-        p->alpha = 0.85f;
-        p->alphavel = -0.65f / (0.7f + frand() * 0.5f);
+        p->accel[2] = 12.0f;
+        p->alpha = 0.55f;
+        p->alphavel = -0.8f / (0.6f + frand() * 0.3f);
+        p->scale = 4.0f + frand() * 2.0f;
+        p->scalevel = 12.0f;
+        p->angle = crand() * 180.0f;
+        p->anglevel = crand() * 60.0f;
+        p->image = cl_blendo_media.smoke;
+        p->flags = CPART_WORLD_SCALE;
+    }
+}
+
+void CL_BlendoBlasterImpact(const vec3_t org, const vec3_t dir,
+                            uint8_t r, uint8_t g, uint8_t b,
+                            int rvel, int gvel, int bvel, bool decal)
+{
+    const float speed = 0.75f;
+    for (int i = 0; i < 24; i++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            break;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = COLOR_RGBA(r, g, b, 255);
+        VectorSet(p->colorvel, (float)rvel, (float)gvel, (float)bvel);
+        for (int j = 0; j < 3; j++) {
+            p->org[j] = org[j] + dir[j] * (2.0f + frand() * 4.0f);
+            p->vel[j] = (dir[j] * 75.0f + crand() * 40.0f) * speed;
+        }
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -PARTICLE_GRAVITY;
+        p->alpha = 1.0f;
+        p->alphavel = -0.5f / (0.5f + frand() * 0.3f);
+        p->scale = 4.0f;
+        p->scalevel = -0.5f;
+        p->image = cl_blendo_media.basic;
+        p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE | CPART_COLOR_VEL;
+    }
+
+    if (decal)
+        CL_BlendoBlasterDecal(org, dir, 10.0f, r, g, b);
+
+    cdlight_t *dl = CL_AllocDlight(0);
+    VectorCopy(org, dl->origin);
+    dl->radius = 150.0f;
+    dl->die = cl.time + 180;
+    dl->color[0] = (float)r * (1.0f / 255.0f);
+    dl->color[1] = (float)g * (1.0f / 255.0f);
+    dl->color[2] = (float)b * (1.0f / 255.0f);
+    dl->fade = true;
+}
+
+void CL_BlendoBlasterTrail(centity_t *ent, const vec3_t end,
+                           uint8_t r, uint8_t g, uint8_t b,
+                           int rvel, int gvel, int bvel)
+{
+    vec3_t move, vec;
+    VectorSubtract(end, ent->lerp_origin, vec);
+    int count = (int)(VectorNormalize(vec) / 5.0f);
+    if (count <= 0)
+        return;
+
+    VectorCopy(ent->lerp_origin, move);
+    VectorScale(vec, 5.0f, vec);
+
+    for (int i = 0; i < count; i++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            break;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = COLOR_RGBA(r, g, b, 255);
+        VectorSet(p->colorvel, (float)rvel, (float)gvel, (float)bvel);
+        VectorClear(p->accel);
+        for (int j = 0; j < 3; j++) {
+            p->org[j] = move[j] + crand();
+            p->vel[j] = crand() * 5.0f;
+        }
+        p->alpha = 1.0f;
+        p->alphavel = -1.0f / (0.3f + frand() * 0.2f);
+        p->scale = 3.0f;
+        p->scalevel = -4.0f;
+        p->image = cl_blendo_media.basic;
+        p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE | CPART_COLOR_VEL;
+        VectorAdd(move, vec, move);
+    }
+
+    VectorCopy(move, ent->lerp_origin);
+}
+
+void CL_BlendoBlasterGlow(const vec3_t org, const vec3_t angles,
+                          uint8_t r, uint8_t g, uint8_t b)
+{
+    vec3_t fwd;
+    AngleVectors(angles, fwd, NULL, NULL);
+    for (int i = -1; i <= 1; i++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            return;
+        p->time = cl.time;
+        VectorMA(org, (float)i * 4.0f, fwd, p->org);
+        VectorClear(p->vel);
+        VectorClear(p->accel);
+        p->color = -1;
+        p->rgba = COLOR_RGBA(r, g, b, 255);
+        p->alpha = 1.0f;
+        p->alphavel = INSTANT_PARTICLE;
+        p->scale = 3.5f;
+        p->image = cl_blendo_media.blaster ? cl_blendo_media.blaster : cl_blendo_media.basic;
+        p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE;
+    }
+}
+
+void CL_BlendoBloodHit(const vec3_t org, const vec3_t dir, bool green, int count)
+{
+    for (int i = 0; i < count; i++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            return;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = green ? COLOR_RGBA(255, 180, 50, 255) : COLOR_RGBA(255, 0, 0, 255);
+        float d = (float)(Q_rand() & 15);
+        for (int j = 0; j < 3; j++) {
+            p->org[j] = org[j] + (float)((Q_rand() & 7) - 4) + d * dir[j];
+            p->vel[j] = dir[j] * (25.0f + frand() * 35.0f) + crand() * 30.0f;
+        }
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -PARTICLE_GRAVITY;
+        p->alpha = 0.9f;
+        p->alphavel = -0.8f / (0.6f + frand() * 0.3f);
+        p->scale = (i == 0) ? 9.0f : (3.5f + frand() * 2.5f);
+        p->angle = crand() * 180.0f;
+        p->anglevel = crand() * 100.0f;
+        p->image = (i == 0 && cl_blendo_media.blood_red) ? cl_blendo_media.blood_red : cl_blendo_media.blood;
+        p->flags = CPART_WORLD_SCALE | (i == 0 ? 0 : CPART_ADDITIVE);
+        if ((i & 1) == 0) {
+            p->flags |= CPART_BLOOD_SPLAT;
+            VectorCopy(p->org, p->dir);
+        }
+    }
+}
+
+void CL_BlendoSteamParticles(const vec3_t org, const vec3_t dir, int count, int magnitude)
+{
+    /* Gravity Bone CL_ParticleSteamEffect2 (26 target_effect style 40 vents in hof1.bsp) */
+    vec3_t r, u;
+    MakeNormalVectors(dir, r, u);
+
+    int clamped = min(count, 24);
+    for (int i = 0; i < clamped; i++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            return;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = COLOR_RGBA(255, 255, 255, 255);
+        VectorSet(p->colorvel, -50.0f, -50.0f, -50.0f);
+        for (int j = 0; j < 3; j++)
+            p->org[j] = org[j] + (float)magnitude * 0.1f * crand();
+        VectorScale(dir, (float)magnitude, p->vel);
+        float d = crand() * (float)magnitude / 3.0f;
+        VectorMA(p->vel, d, r, p->vel);
+        d = crand() * (float)magnitude / 3.0f;
+        VectorMA(p->vel, d, u, p->vel);
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -PARTICLE_GRAVITY;
+        p->alpha = 1.0f;
+        p->alphavel = -1.0f / (0.9f + frand() * 0.3f);
+        p->scale = 8.0f;
+        p->scalevel = 32.0f;
+        p->image = cl_blendo_media.smoke;
+        p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE | CPART_COLOR_VEL;
     }
 }
 
@@ -2147,7 +3061,7 @@ void CL_BlendoShockSplash(const vec3_t org, const vec3_t dir)
         p->time = cl.time;
         p->color = -1;
         p->rgba = COLOR_RGBA(140, 220, 255, 235);
-        p->scale = 1.8f + frand() * 1.4f;
+        p->scale = 3.0f + frand() * 2.0f;
         for (int j = 0; j < 3; j++) {
             p->org[j] = org[j] + dir[j] * (float)(i & 7) * 4.0f + crand() * 8.0f;
             p->vel[j] = dir[j] * 60.0f + crand() * 70.0f;
@@ -2156,6 +3070,8 @@ void CL_BlendoShockSplash(const vec3_t org, const vec3_t dir)
         p->accel[2] = -PARTICLE_GRAVITY * 0.3f;
         p->alpha = 1.0f;
         p->alphavel = -1.2f / (0.4f + frand() * 0.3f);
+        p->image = cl_blendo_media.basic;
+        p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE;
     }
 }
 
@@ -2168,21 +3084,23 @@ void CL_BlendoSparkParticles(const vec3_t org, const vec3_t dir, uint8_t r, uint
         p->time = cl.time;
         p->color = -1;
         p->rgba = COLOR_RGBA(r, g, b, 235);
-        p->scale = 0.75f + frand() * 0.55f;
+        p->scale = 2.8f + frand() * 1.6f;
         for (int j = 0; j < 3; j++) {
             p->org[j] = org[j] + (float)((Q_rand() & 3) - 2);
             p->vel[j] = crand() * 26.0f + dir[j] * 40.0f;
         }
         p->accel[0] = p->accel[1] = 0.0f;
         p->accel[2] = -PARTICLE_GRAVITY;
-        p->alpha = 0.9f;
-        p->alphavel = -1.0f / (0.45f + frand() * 0.3f);
+        p->alpha = 0.85f;
+        p->alphavel = -1.0f / (0.5f + frand() * 0.3f);
+        p->image = cl_blendo_media.basic;
+        p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE;
     }
 
     if (count > 0) {
         cdlight_t *dl = CL_AllocDlight(0);
         VectorCopy(org, dl->origin);
-        dl->radius = (count > 8) ? 95.0f : 45.0f;
+        dl->radius = (count > 8) ? 130.0f : 65.0f;
         dl->die = cl.time + 120;
         dl->color[0] = (float)r * (1.0f / 255.0f);
         dl->color[1] = (float)g * (1.0f / 255.0f);
@@ -2200,7 +3118,7 @@ void CL_BlendoElectricSparks(const vec3_t org, const vec3_t dir)
         p->time = cl.time;
         p->color = -1;
         p->rgba = COLOR_RGBA(60 + (Q_rand() & 31), 150 + (Q_rand() & 63), 255, 240);
-        p->scale = 0.7f + frand() * 0.5f;
+        p->scale = 2.5f + frand() * 1.5f;
         for (int j = 0; j < 3; j++) {
             p->org[j] = org[j] + (float)(Q_rand() & 2) - 1.0f;
             p->vel[j] = crand() * 24.0f + dir[j] * 12.0f;
@@ -2209,6 +3127,8 @@ void CL_BlendoElectricSparks(const vec3_t org, const vec3_t dir)
         p->accel[2] = -PARTICLE_GRAVITY;
         p->alpha = 1.0f;
         p->alphavel = -2.2f / (0.45f + frand() * 0.25f);
+        p->image = cl_blendo_media.basic;
+        p->flags = CPART_WORLD_SCALE | CPART_ADDITIVE;
     }
 
     cdlight_t *dl = CL_AllocDlight(0);

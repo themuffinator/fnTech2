@@ -21,7 +21,7 @@ immutable startup profiles:
 | Quake II Demo (all official shareware/demo versions) | `q2-demo` (`q2demo`) | Playable on `3.20` demo subset (Win32 x86, `auto` marker detection, OpenGL & Vulkan, classic saves, proto `26`–`34` demos, pre-3.20 root-dir `gamex86.dll` fallback); standalone `3.05`–`3.20` shareware installer probes remain `PARTIAL`. |
 | Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`) | **Supported (Win32 x86)** — all four `q2-test` gates `PASS` against October 1997 `E:\Games\Q2TEST` (root-dir `gamex86.dll`, `demo1`–`demo3`, classic saves + Oct 1997 `save0`, Protocol `25` `demos/demo1.dm2`, OpenGL & Vulkan). |
 | Quake II Rerelease (2023 Nightdive / id Software) | `q2re` (`quake2re`) | **Playable (Win64 x64, 6 / 8 gates `PASS`)** — live-verified with stock retail `game_x64.dll` across `Q2Game.kpf`/`mapdb.json`/`.nav`, all 5 campaigns (Base, *The Reckoning*, *Ground Zero*, *Call of the Machine* up to `35.6 MB` `QBSP`, *Quake II 64*) on Vulkan & OpenGL, 20-weapon radial wheel + DOF, cross-process `SSV2` saves, KEX `2022`/`2023` + Q2REPRO `1038` + `.mvd2` demos (`#22`), bidirectional Protocol `1038` `Q2REPRO` interop, and quiet optional online-services boundary; physical audio/controller sign-off and live `ONL-02` verification remain `PARTIAL`. |
-| Gravity Bone (2008 Blendo Games / KMQuake2) | `gravitybone` (`gb`) | Playable (Win32 x86 native retail `kmq2gamex86.dll`). Live-verified on OpenGL & Vulkan (`parlo1`, `hof1`, `b01.roq+hof1`, `music/elena.ogg`, `menu_main`, HUD, `.script` materials, in-session save/load); full end-to-end playthrough & audio balance gates remain `PARTIAL`. |
+| Gravity Bone (2008 Blendo Games / KMQuake2) | `gravitybone` (`gb`) | Playable (Win32 x86 native retail `kmq2gamex86.dll`). Live-verified on OpenGL & Vulkan across `parlo1` and `hof1` (full entity/TE/EF/RF/EV/MZ/decal/textured-particle support, `TE_EXPLOSION1_NP` waterfall, `EF_GRENADE` contrails, `TE_FREONHIT` frost decals, `win_32x64` scrolling rain & spherical `envmap` reflections, `SVF`/`RDF_BLOOM` isolation, `b01.roq+hof1`, `music/elena.ogg`, `menu_main`, HUD, camera viewfinder, in-session save/load); full manual end-to-end playthrough & audio balance gates remain `PARTIAL`. |
 | Thirty Flights of Loving (2012 Blendo Games / KMQuake2) | `tfol` (`thirtyflightsofloving`) | ABI-verified (Win64 x64 59-import probe DLL + unit tests + launcher discovery). Awaiting live retail TFoL asset & campaign verification against a user-supplied installation. |
 | AQtion (Action Quake 2 Standalone / Steam App `1978800`) | `aqtion` (`aq2`, `action`) | Playable (Win64 `gamex86_64.dll` & Win32 `gamex86.dll` via AQ2-TNG ABI). Live-verified standalone `action/` `base_game` on Win64 & Win32 OpenGL, `action/win64/` subfolder lookup, `teamplay 1` menu, `aq2rtx.pkz` MD3 viewmodels, and Win64 Protocol `36` MP; Steam AQtion content pack & Vulkan re-check remain `PARTIAL`. |
 | D-Day: Normandy (Standalone WWII Q2PRO FPS) | `dday` (`dday-normandy`, `normandy`) | Playable (Win64 `gamex86_64.dll` / `.real.dll` & Win32 `gamex86.dll` via `InFerYes/dday` ABI). Live-verified standalone `dday/` `base_game` on Win64 OpenGL & native Vulkan and Win32 OpenGL, `dday/ents/*.ent` & `dday/motd.txt` scoped CWD loading, Team & Class menus, and Win64 Protocol `36` MP; full upstream `DDaynormandyFPS` asset pack & public servers remain `PARTIAL`. |
@@ -58,6 +58,28 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-13 (Gravity Bone full entity, temp-entity, decal, and OpenGL/Vulkan effect parity)**:
+  Completed an exhaustive audit and implementation of every Gravity Bone
+  entity, `TE_*`, `EF_*`, `RF_*`, `EV_*`, `MZ_*`/`MZ2_*`, `SVF_*`/`RDF_*`,
+  textured particle, surface decal, beam, and `.script` shader contract across
+  both OpenGL and Vulkan: isolated `KMQ2_SVF_ENGINE_MASK` and Gravity Bone
+  `KMQ2_RDF_BLOOM` in `kmq2_proxy.c` and `screen.c`; added zero-default
+  textured/world-scaled/rotated/additive/`PART_FLAG_DECAL` particles across
+  OpenGL (`tess.c`) and Vulkan (`vk_entity.c`); implemented OpenGL MD2
+  `GLS_SCROLL_ENABLE` (`tcmod scroll`), view-space `GLSEXT_MESH_ENVMAP`
+  spherical reflections matching Vulkan, Vulkan non-`twosided` scripted
+  translucent backface culling, `RF_MIRRORMODEL`, and zero-size `.sp2` elision;
+  and wired `TE_EXPLOSION1_NP` waterfall, `TE_FLECHETTE` lava plumes,
+  `TE_FREONHIT` frost decals, `models/objects/laser/tris.md2` Freon trails,
+  7-frame `r_explod_1..7.tga` particle explosions, `TE_STEAM`, `TE_BURPGAS`/
+  `TE_CIGSMOKE`/`TE_CIGBIGSMOKE`, `TE_WINEGLASSBREAK` shards, blood/bullet
+  decals, `EF_GRENADE` airplane contrails, `KMQ2_EV_*` event audio, and
+  `CL_MuzzleFlash2` silence. Verified clean `win32-dev` (`23/23`, `/W2 /WX`)
+  and `win64-dev` (`23/23`) builds, `113/113` Python tests, live windowed
+  retail `parlo1` and `hof1` screenshots on both OpenGL and Vulkan (visual
+  parity confirmed on waterfall, contrails, Freon decals, camera viewfinder,
+  and scrolling rain windows), plus `q2` Win32 and `q2re` Win64 dedicated
+  non-regression ([record](2026-12-13-gravitybone-entities-and-effects.md)).
 - **2026-12-12 (Quake II Rerelease `q2re`, classic `q2`, community mods & MVD/HTTP verification)**:
   Fixed `cgame` session lifecycle tracking (`CG_InitSession`/`CG_ShutdownSession`,
   `cl.attractloop` in `CG_CL_InAutoDemoLoop`), `cgame.c` KFont `scale` metrics
@@ -401,9 +423,9 @@ unresolved regressions.
 | --- | --- | --- | --- |
 | Identity, marker probing & startup profile isolation | Unit + Fixture + Live | `PASS` | Deterministic `pak0.pk3` marker probing, `com_gameProfile=gravitybone`/auto selection, `single_player_only` enforcement, and `fntech2-launcher` Steam discovery verified in [2026-12-11 Blendo verification](2026-12-11-game-management-and-blendo-verification.md). |
 | Filesystem & `.pk3` archive precedence | Fixture + Live | `PASS` | Retail `baseq2/pak0.pk3` (544 files), `default.cfg`, `maps.lst`, VFS music (`music/elena.ogg`), and VFS cinematics (`video/b01.roq`) mounted and verified read-only. |
-| Native module ABI (`kmq2gamex86.dll`, 47 imports, `LARGE_MAP_SIZE`) | Build (x86) + Unit + Live | `PASS` | `kmq2_abi_tests` (`win32-dev` & `win64-dev`) + retail `kmq2gamex86.dll` live execution across headless `fntech2.ded.exe` and windowed `fntech2.exe` (`parlo1`, `hof1`, `b01.roq+hof1`). |
+| Native module ABI (`kmq2gamex86.dll`, 47 imports, `LARGE_MAP_SIZE`) | Build (x86) + Unit + Live | `PASS` | `kmq2_abi_tests` (`win32-dev` & `win64-dev`, including `KMQ2_SVF_ENGINE_MASK`, `KMQ2_EV_*`, `KMQ2_MZ_*`, and `KMQ2_RDF_BLOOM` isolation) + retail `kmq2gamex86.dll` live execution across headless `fntech2.ded.exe` and windowed `fntech2.exe` (`parlo1`, `hof1`, `b01.roq+hof1`) ([2026-12-13 record](2026-12-13-gravitybone-entities-and-effects.md)). |
 | Savegames & load/save round-trip | Live | `PARTIAL` | In-session `save`/`load` round-trip verified on both OpenGL and Vulkan (`gb_gl_load.png`, `gb_vk_load.png`); cross-process OpenGL load verified. Retail 2008 `kmq2gamex86.dll` stores raw callback pointers in some fields, so cross-process restart fails if Windows relocates the DLL (e.g. under Vulkan ICD address layout). |
-| Rendering (OpenGL & Vulkan `.script` materials), HUD, menus, cinematics & audio | Live | `PARTIAL` | OpenGL and Vulkan parity verified across `parlo1`, `hof1`, `menu_main`, `b01.roq+hof1`, `STAT_HINTTITLE`, `STAT_WEAPBOX`, `ch1.tga` crosshair, vignette, and VFS `music/elena.ogg`. Complete end-to-end interactive playthrough (camera viewfinder photos, freon/wineglass TEs, audio mix) remains open. |
+| Rendering (OpenGL & Vulkan `.script` materials), entities, effects, HUD, menus, cinematics & audio | Live | `PARTIAL` | OpenGL and Vulkan visual parity verified across `parlo1` and `hof1` (`TE_EXPLOSION1_NP` waterfall, `EF_GRENADE` airplane contrails, `TE_FREONHIT` frost decals, `win_32x64` scrolling rain + spherical `envmap`, chrome doorknobs, `RF_MIRRORMODEL`, zero-size `.sp2` elision, `r_explod_1..7` explosions, `TE_STEAM`/lava/glass/blood/bullet effects, `EV_*` event audio, `menu_main`, `b01.roq+hof1`, SLR camera viewfinder, `STAT_HINTTITLE`, `STAT_WEAPBOX`, `ch1.tga` crosshair, vignette, and VFS `music/elena.ogg`) ([2026-12-13 record](2026-12-13-gravitybone-entities-and-effects.md)). Full manual end-to-end playthrough & subjective audio balance check remain open. |
 
 ## Thirty Flights of Loving (`tfol`) gate matrix
 

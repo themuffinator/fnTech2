@@ -289,6 +289,9 @@ void CL_RegisterTEntSounds(void)
 
     CL_RegisterFootsteps();
 
+    if (Com_GameIsBlendo())
+        CL_BlendoRegisterSounds();
+
     cl_sfx_lightning = S_RegisterSound("weapons/tesla.wav");
     cl_sfx_disrexp = S_RegisterSound("weapons/disrupthit.wav");
 }
@@ -353,6 +356,9 @@ void CL_RegisterTEntModels(void)
     cl_mod_marker = R_RegisterModel("models/objects/pointer/tris.md2");
 
     cl_img_flare = R_RegisterImage("misc/flare.tga", IT_SPRITE, IF_DEFAULT_FLARE);
+
+    if (Com_GameIsBlendo())
+        CL_RegisterBlendoMedia();
 
     // check for remaster powerscreen model (ugly!)
     len = FS_LoadFile("models/items/armor/effect/tris.md2", &data);
@@ -907,7 +913,10 @@ void CL_DrawBeam(const vec3_t start, const vec3_t end, float model_length, qhand
 
     VectorCopy(start, ent.origin);
     while (d > 0.0f) {
-        ent.angles[2] = Com_SlowRand() % 360;
+        if (Com_GameIsBlendo() && model != cl_mod_lightning)
+            ent.angles[2] = 24.0f * sinf(anglemod((float)cl.time * 0.0015f));
+        else
+            ent.angles[2] = Com_SlowRand() % 360;
 
         VectorSet(ent.scale, 1.f, 1.f, 1.f);
 
@@ -1377,15 +1386,34 @@ void CL_ParseTEnt(void)
 
     switch (te.type) {
     case TE_BLOOD:          // bullet hitting flesh
-        if (!(cl_disable_particles->integer & NOPART_BLOOD))
-            CL_ParticleEffect(te.pos1, te.dir, 0xe8, 60);
+        if (!(cl_disable_particles->integer & NOPART_BLOOD)) {
+            if (Com_GameIsBlendo())
+                CL_BlendoBloodHit(te.pos1, te.dir, false, 6);
+            else
+                CL_ParticleEffect(te.pos1, te.dir, 0xe8, 60);
+        }
         break;
 
     case TE_GUNSHOT:            // bullet hitting wall
     case TE_SPARKS:
     case TE_BULLET_SPARKS:
-        if (Com_GameIsBlendo() && te.type == TE_SPARKS) {
-            CL_BlendoSparkParticles(te.pos1, te.dir, 255, 135, 20, 10);
+        if (Com_GameIsBlendo()) {
+            vec3_t spark_dir;
+            VectorCopy(te.dir, spark_dir);
+            if (te.type == TE_BULLET_SPARKS)
+                VectorScale(spark_dir, 2.0f, spark_dir);
+            CL_BlendoSparkParticles(te.pos1, spark_dir, 255, 125, 10, (te.type == TE_GUNSHOT) ? 5 : 10);
+            if (te.type != TE_SPARKS) {
+                CL_BlendoGunSmokeEffect(te.pos1, te.dir);
+                CL_BlendoBulletDecal(te.pos1, te.dir, 2.5f);
+                r = Q_rand() & 15;
+                if (r == 1 && cl_sfx_ric1)
+                    S_StartSound(te.pos1, 0, 0, cl_sfx_ric1, 1, ATTN_NORM, 0);
+                else if (r == 2 && cl_sfx_ric2)
+                    S_StartSound(te.pos1, 0, 0, cl_sfx_ric2, 1, ATTN_NORM, 0);
+                else if (r == 3 && cl_sfx_ric3)
+                    S_StartSound(te.pos1, 0, 0, cl_sfx_ric3, 1, ATTN_NORM, 0);
+            }
             break;
         }
         if (te.type == TE_GUNSHOT)
@@ -1418,6 +1446,12 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_SHOTGUN:            // bullet hitting wall
+        if (Com_GameIsBlendo()) {
+            CL_BlendoGunSmokeEffect(te.pos1, te.dir);
+            CL_BlendoBulletDecal(te.pos1, te.dir, 2.8f);
+            CL_BlendoSparkParticles(te.pos1, te.dir, 200, 100, 10, 8);
+            break;
+        }
         CL_ParticleEffect(te.pos1, te.dir, 0, 20);
         CL_SmokeAndFlash(te.pos1);
         break;
@@ -1456,8 +1490,9 @@ void CL_ParseTEnt(void)
                 CL_BlendoShockSplash(te.pos1, te.dir);
                 break;
             case KMQ2_TE_REDBLASTER:
-                CL_BlasterParticles2(te.pos1, te.dir, 0xe8);
-                S_StartSound(te.pos1, 0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
+                CL_BlendoBlasterImpact(te.pos1, te.dir, 235, 50, 50, 0, -90, -30, true);
+                if (cl_sfx_lashit)
+                    S_StartSound(te.pos1, 0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
                 break;
             default:
                 break;
@@ -1522,6 +1557,12 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_BLUEHYPERBLASTER:   // broken version
+        if (Com_GameIsBlendo()) {
+            CL_BlendoBlasterImpact(te.pos1, te.pos2, 50, 50, 235, -10, 0, -10, true);
+            if (cl_sfx_lashit)
+                S_StartSound(te.pos1, 0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
+            break;
+        }
         CL_BlasterParticles(te.pos1, te.pos2);
         break;
 
@@ -1529,11 +1570,32 @@ void CL_ParseTEnt(void)
     case TE_BLASTER:            // blaster hitting wall
     case TE_BLASTER2:           // green blaster hitting wall
     case TE_FLECHETTE:          // flechette
-        if (Com_GameIsBlendo() && te.type == TE_BLASTER2) {
-            /* Blendo Games overrides TE_BLASTER2 for hammer impacts on unfrozen
-             * padlocks: subtle grey metallic sparks with no blaster flash or sound. */
-            CL_BlendoSparkParticles(te.pos1, te.dir, 145, 150, 160, 4);
-            break;
+        if (Com_GameIsBlendo()) {
+            if (te.type == TE_BLASTER2) {
+                /* Blendo Games overrides TE_BLASTER2 for hammer impacts on unfrozen
+                 * padlocks: subtle grey metallic sparks with no blaster flash or sound. */
+                CL_BlendoSparkParticles(te.pos1, te.dir, 64, 64, 64, 4);
+                break;
+            }
+            if (te.type == TE_FLECHETTE && Com_GameIsGravityBone()) {
+                /* Gravity Bone overrides TE_FLECHETTE for func_lavashooter lava plumes. */
+                CL_BlendoLavaParticles(te.pos1, te.dir);
+                if (cl_sfx_lashit)
+                    S_StartSound(te.pos1, 0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
+                break;
+            }
+            if (te.type == TE_BLASTER) {
+                CL_BlendoBlasterImpact(te.pos1, te.dir, 255, 150, 50, 0, -90, -30, true);
+                if (cl_sfx_lashit)
+                    S_StartSound(te.pos1, 0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
+                break;
+            }
+            if (te.type == TE_BLUEHYPERBLASTER_2) {
+                CL_BlendoBlasterImpact(te.pos1, te.dir, 50, 50, 235, -10, 0, -10, true);
+                if (cl_sfx_lashit)
+                    S_StartSound(te.pos1, 0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
+                break;
+            }
         }
         ex = CL_AllocExplosion();
         VectorCopy(te.pos1, ex->ent.origin);
@@ -1578,6 +1640,15 @@ void CL_ParseTEnt(void)
 
     case TE_GRENADE_EXPLOSION:
     case TE_GRENADE_EXPLOSION_WATER:
+        if (Com_GameIsBlendo()) {
+            CL_BlendoExplosion(te.pos1, 0.0f, false, false, true);
+            if (te.type == TE_GRENADE_EXPLOSION_WATER && cl_sfx_watrexp)
+                S_StartSound(te.pos1, 0, 0, cl_sfx_watrexp, 1, ATTN_NORM, 0);
+            else if (te.type != TE_GRENADE_EXPLOSION_WATER && cl_sfx_grenexp)
+                S_StartSound(te.pos1, 0, 0, cl_sfx_grenexp, 1, ATTN_NORM, 0);
+            IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 640.0f, 0.90f);
+            break;
+        }
         ex = CL_PlainExplosion();
         ex->frames = 19;
         ex->baseframe = 30;
@@ -1599,6 +1670,13 @@ void CL_ParseTEnt(void)
 
     case TE_EXPLOSION2:
     case TE_EXPLOSION2_NL:
+        if (Com_GameIsBlendo()) {
+            CL_BlendoExplosion(te.pos1, 0.0f, false, false, false);
+            if (cl_sfx_grenexp)
+                S_StartSound(te.pos1, 0, 0, cl_sfx_grenexp, 1, ATTN_NORM, 0);
+            IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 640.0f, 0.85f);
+            break;
+        }
         ex = CL_PlainExplosion();
         ex->frames = 19;
         ex->baseframe = 30;
@@ -1611,6 +1689,15 @@ void CL_ParseTEnt(void)
 
     case TE_ROCKET_EXPLOSION:
     case TE_ROCKET_EXPLOSION_WATER:
+        if (Com_GameIsBlendo()) {
+            CL_BlendoExplosion(te.pos1, 0.0f, false, true, true);
+            if (te.type == TE_ROCKET_EXPLOSION_WATER && cl_sfx_watrexp)
+                S_StartSound(te.pos1, 0, 0, cl_sfx_watrexp, 1, ATTN_NORM, 0);
+            else if (te.type != TE_ROCKET_EXPLOSION_WATER && cl_sfx_rockexp)
+                S_StartSound(te.pos1, 0, 0, cl_sfx_rockexp, 1, ATTN_NORM, 0);
+            IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 720.0f, 1.0f);
+            break;
+        }
         ex = CL_PlainExplosion();
         if (cl_disable_explosions->integer & NOEXP_ROCKET)
             ex->type = ex_light;
@@ -1631,6 +1718,13 @@ void CL_ParseTEnt(void)
     case TE_EXPLOSION1:
     case TE_EXPLOSION1_NL:
     case TE_PLASMA_EXPLOSION:
+        if (Com_GameIsBlendo()) {
+            CL_BlendoExplosion(te.pos1, 0.0f, false, true, te.type == TE_PLASMA_EXPLOSION);
+            if (cl_sfx_rockexp)
+                S_StartSound(te.pos1, 0, 0, cl_sfx_rockexp, 1, ATTN_NORM, 0);
+            IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 680.0f, 0.92f);
+            break;
+        }
         ex = CL_PlainExplosion();
         if (te.type == TE_EXPLOSION1_NL)
             ex->light = 0;
@@ -1640,7 +1734,7 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_EXPLOSION1_NP:
-        if (Com_ActiveGameProfile() && !Q_stricmp(Com_ActiveGameProfile()->key, "tfol")) {
+        if (Com_GameIsBlendo()) {
             CL_BlendoWaterfallParticles(te.pos1);
             break;
         }
@@ -1650,6 +1744,13 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_EXPLOSION1_BIG:
+        if (Com_GameIsBlendo()) {
+            CL_BlendoExplosion(te.pos1, 150.0f, true, true, false);
+            if (cl_sfx_rockexp)
+                S_StartSound(te.pos1, 0, 0, cl_sfx_rockexp, 1, ATTN_NORM, 0);
+            IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 900.0f, 1.0f);
+            break;
+        }
         ex = CL_PlainExplosion();
         ex->ent.model = cl_mod_explo4;
         VectorSet(ex->ent.scale, 2.0f, 2.0f, 2.0f);
@@ -1714,7 +1815,10 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_GREENBLOOD:
-        CL_ParticleEffect2(te.pos1, te.dir, 0xdf, 30);
+        if (Com_GameIsBlendo())
+            CL_BlendoBloodHit(te.pos1, te.dir, true, 5);
+        else
+            CL_ParticleEffect2(te.pos1, te.dir, 0xdf, 30);
         break;
 
     case TE_TUNNEL_SPARKS:
@@ -1731,6 +1835,12 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_PLAIN_EXPLOSION:
+        if (Com_GameIsBlendo()) {
+            CL_BlendoExplosion(te.pos1, 0.0f, false, true, false);
+            if (cl_sfx_rockexp)
+                S_StartSound(te.pos1, 0, 0, cl_sfx_rockexp, 1, ATTN_NORM, 0);
+            break;
+        }
         CL_PlainExplosion();
         break;
 
@@ -1776,7 +1886,10 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_MOREBLOOD:
-        CL_ParticleEffect(te.pos1, te.dir, 0xe8, 250);
+        if (Com_GameIsBlendo())
+            CL_BlendoBloodHit(te.pos1, te.dir, false, 16);
+        else
+            CL_ParticleEffect(te.pos1, te.dir, 0xe8, 250);
         break;
 
     case TE_CHAINFIST_SMOKE:

@@ -11,8 +11,13 @@ version.
 ===========================================================================
 */
 
+#define USE_CLIENT 1
+#define USE_SERVER 1
+
 #include "server/kmq2_proxy/kmq2_proxy.h"
 #include "common/kmq2_script.h"
+#include "refresh/refresh.h"
+#include "renderer/program_key.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -80,6 +85,56 @@ static void test_abi_layouts(void)
     CHECK(offsetof(kmq2_cvar_t, default_string) == offsetof(kmq2_cvar_t, next) + sizeof(void *));
     CHECK(offsetof(kmq2_cvar_t, integer) == offsetof(kmq2_cvar_t, default_string) + sizeof(void *));
     CHECK(KMQ2_FS_SEEK_CUR == 0 && KMQ2_FS_SEEK_SET == 1 && KMQ2_FS_SEEK_END == 2);
+
+    /* SVF isolation: only classic Q2 SVF bits (0x01..0x04) cross into server edicts.
+     * KMQuake2/Lazarus game-private bits (DAMAGEABLE=0x08, TRIGGER_CAMOWNER=0x10,
+     * MUD=0x20, GIB=0x40) must not collide with fnTech2/KEX SVF_PLAYER/BOT/etc. */
+    CHECK(KMQ2_SVF_ENGINE_MASK == (SVF_NOCLIENT | SVF_DEADMONSTER | SVF_MONSTER));
+    CHECK((KMQ2_SVF_ENGINE_MASK & 0x08) == 0);
+    CHECK((KMQ2_SVF_ENGINE_MASK & 0x10) == 0);
+    CHECK((KMQ2_SVF_ENGINE_MASK & 0x20) == 0);
+    CHECK((KMQ2_SVF_ENGINE_MASK & 0x40) == 0);
+    CHECK((KMQ2_SVF_ENGINE_MASK & SVF_PLAYER) == 0);
+
+    /* KMQuake2/Blendo events, muzzleflashes, renderfx, refdef, and temp entities */
+    CHECK(KMQ2_EV_LOUDSTEP == 8);
+    CHECK(KMQ2_EV_SLOSH == 9);
+    CHECK(KMQ2_EV_WADE == 10);
+    CHECK(KMQ2_EV_WADE_MUD == 11);
+    CHECK(KMQ2_EV_CLIMB_LADDER == 12);
+    CHECK(KMQ2_EV_PLAYER_TELEPORT2 == 13);
+
+    CHECK(KMQ2_MZ_BLUEBLASTER == 40);
+    CHECK(KMQ2_MZ_GREENHYPERBLASTER == 41);
+    CHECK(KMQ2_MZ_REDBLASTER == 42);
+    CHECK(KMQ2_MZ_REDHYPERBLASTER == 43);
+
+    CHECK(KMQ2_RF_TRANS_ADDITIVE == 8192);
+    CHECK(KMQ2_RF_MIRRORMODEL == 16384);
+    CHECK(KMQ2_RF_NOSHADOW == 0x00080000);
+    CHECK(KMQ2_RF_ENVMAP == 0x00100000);
+
+    CHECK(KMQ2_RDF_BLOOM == 16);
+    CHECK(KMQ2_RDF_CAMERAEFFECT == 16);
+    CHECK(KMQ2_RDF_LETTERBOX == 32);
+
+    CHECK(KMQ2_TE_REDBLASTER == 56);
+    CHECK(KMQ2_TE_FREONHIT == 70);
+    CHECK(KMQ2_TE_CIGSMOKE == 71);
+    CHECK(KMQ2_TE_CIGBIGSMOKE == 72);
+    CHECK(KMQ2_TE_BURPGAS == 73);
+    CHECK(KMQ2_TE_WINEGLASSBREAK == 74);
+
+    /* Particle extension flags and OpenGL envmap program key bit */
+    CHECK(PART_FLAG_WORLD_SCALE != 0);
+    CHECK(PART_FLAG_ADDITIVE != 0);
+    CHECK(PART_FLAG_DECAL != 0);
+    CHECK((PART_FLAG_WORLD_SCALE & PART_FLAG_ADDITIVE) == 0);
+    CHECK((PART_FLAG_WORLD_SCALE & PART_FLAG_DECAL) == 0);
+    CHECK((PART_FLAG_ADDITIVE & PART_FLAG_DECAL) == 0);
+    particle_t default_part = { 0 };
+    CHECK(default_part.image == 0 && default_part.flags == 0 && default_part.angle == 0.0f);
+    CHECK(GLSEXT_MESH_ENVMAP == (1ULL << 11));
 }
 
 static void test_configstring_remap(void)
