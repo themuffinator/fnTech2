@@ -12,11 +12,13 @@ version.
 ===========================================================================
 */
 
+#include "q1/h2_defs.h"
 #include "q1/q1_server.h"
 #include "client/client.h"
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 #include "common/zone.h"
 #include "server/server.h"
 
@@ -187,7 +189,10 @@ bool Q1_SV_SaveGame(const char *name)
     }
 
     CL_InvalidateSaveScan();
-    Com_Printf("Saved Quake 1 game to %s.\n", path);
+    if (Com_GameIsHexen2() && Q_strncasecmp(name, "h2hub_", 6) != 0) {
+        H2_Hub_CopyTempToSlot(name);
+    }
+    Com_Printf("Saved %s game to %s.\n", Com_GameIsHexen2() ? "Hexen II" : "Quake 1", path);
     return true;
 }
 
@@ -443,7 +448,193 @@ bool Q1_SV_LoadGame(const char *name)
     q1_svs.serverflags = (int)q1_pr.global_struct->serverflags;
 
     Z_Free(text);
-    Com_Printf("Loaded Quake 1 savegame %s (map=%s, time=%.2f, edicts=%d).\n",
+    if (Com_GameIsHexen2() && Q_strncasecmp(name, "h2hub_", 6) != 0) {
+        H2_Hub_CopySlotToTemp(name);
+    }
+    Com_Printf("Loaded %s savegame %s (map=%s, time=%.2f, edicts=%d).\n",
+               Com_GameIsHexen2() ? "Hexen II" : "Quake 1",
                path, mapname, savetime, q1_sv.num_edicts);
+    return true;
+}
+
+/* =========================================================================
+ * Hexen II Multi-Level Hub Persistence (temp hub snapshots + slot copies)
+ * ========================================================================= */
+
+#define H2_HUB_MAX_MAPS 32
+
+static char h2_hub_visited[H2_HUB_MAX_MAPS][64];
+static int  h2_hub_visited_count;
+
+static bool H2_Hub_ValidateName(const char *name)
+{
+    return name && name[0] &&
+           !strstr(name, "..") && !strchr(name, '/') && !strchr(name, '\\') && !strchr(name, ':');
+}
+
+static bool H2_Hub_CopyFile(const char *src, const char *dst)
+{
+    byte *raw = NULL;
+    int len = FS_LoadFileEx(src, (void **)&raw, FS_TYPE_REAL | FS_PATH_GAME, TAG_GENERAL);
+    if (!raw || len <= 0) {
+        if (raw) FS_FreeFile(raw);
+        return false;
+    }
+    qhandle_t f = 0;
+    int64_t ret = FS_OpenFile(dst, &f, FS_MODE_WRITE);
+    if (ret < 0 || !f) {
+        FS_FreeFile(raw);
+        return false;
+    }
+    FS_Write(raw, (size_t)len, f);
+    FS_CloseFile(f);
+    FS_FreeFile(raw);
+    return true;
+}
+
+void H2_Hub_ClearTempSaves(void)
+{
+    for (int i = 0; i < h2_hub_visited_count; i++) {
+        char path[MAX_QPATH];
+        Q_snprintf(path, sizeof(path), "h2hub_%s.sav", h2_hub_visited[i]);
+        FS_RemoveFile(path);
+    }
+    h2_hub_visited_count = 0;
+}
+
+bool H2_Hub_SaveCurrentLevel(void)
+{
+    if (!q1_sv.active || !q1_sv.name[0] || !H2_Hub_ValidateName(q1_sv.name)) {
+        return false;
+    }
+    char hub_name[MAX_QPATH];
+    Q_snprintf(hub_name, sizeof(hub_name), "h2hub_%s", q1_sv.name);
+
+    /* Temporarily bypass CopyTempToSlot recursion by writing via standard save file */
+    char path[MAX_QPATH];
+    if (!Q1_BuildSavePath(hub_name, path, sizeof(path))) {
+        return false;
+    }
+    qhandle_t f = 0;
+    if (FS_OpenFile(path, &f, FS_MODE_WRITE) < 0 || !f) {
+        return false;
+    }
+
+    char comment[Q1_SAVEGAME_COMMENT_LEN + 1];
+    Q1_MakeSaveComment(comment);
+    FS_FPrintf(f, "%i\n", Q1_SAVEGAME_VERSION);
+    FS_FPrintf(f, "%s\n", comment);
+    for (int i = 0; i < Q1_NUM_SPAWN_PARMS; i++) {
+        float p = q1_svs.clients ? q1_svs.clients[0].spawn_parms[i] : 0.0f;
+        FS_FPrintf(f, "%f\n", p);
+    }
+    FS_FPrintf(f, "%d\n", (int)(q1_skill ? q1_skill->value : 1.0f));
+    FS_FPrintf(f, "%s\n", q1_sv.name);
+    FS_FPrintf(f, "%f\n", (float)q1_sv.time);
+    for (int i = 0; i < Q1_MAX_LIGHTSTYLES; i++) {
+        FS_FPrintf(f, "%s\n", q1_sv.lightstyles[i][0] ? q1_sv.lightstyles[i] : "m");
+    }
+    Q1_ED_WriteGlobals(f);
+    for (int i = 0; i < q1_sv.num_edicts; i++) {
+        q1_edict_t *ent = Q1_EDICT_NUM(i);
+        if (!ent->free && ((int)ent->v.flags & H2_FL_HUBSAVERESET)) {
+            continue;
+        }
+        Q1_ED_Write(f, ent);
+    }
+    FS_CloseFile(f);
+
+    bool known = false;
+    for (int i = 0; i < h2_hub_visited_count; i++) {
+        if (!Q_stricmp(h2_hub_visited[i], q1_sv.name)) {
+            known = true;
+            break;
+        }
+    }
+    if (!known && h2_hub_visited_count < H2_HUB_MAX_MAPS) {
+        Q_strlcpy(h2_hub_visited[h2_hub_visited_count++], q1_sv.name, sizeof(h2_hub_visited[0]));
+    }
+    return true;
+}
+
+bool H2_Hub_LoadLevelIfExists(const char *mapname)
+{
+    if (!H2_Hub_ValidateName(mapname)) {
+        return false;
+    }
+    char hub_name[MAX_QPATH], path[MAX_QPATH];
+    Q_snprintf(hub_name, sizeof(hub_name), "h2hub_%s", mapname);
+    if (!Q1_BuildSavePath(hub_name, path, sizeof(path))) {
+        return false;
+    }
+    if (!FS_FileExistsEx(path, FS_TYPE_REAL | FS_PATH_GAME)) {
+        return false;
+    }
+
+    char saved_spot[64];
+    Q_strlcpy(saved_spot, q1_sv.h2_startspot, sizeof(saved_spot));
+    if (!Q1_SV_LoadGame(hub_name)) {
+        return false;
+    }
+    Q_strlcpy(q1_sv.h2_startspot, saved_spot, sizeof(q1_sv.h2_startspot));
+    if (q1_pr.is_hexen2 && q1_pr.h2_g.startspot > 0) {
+        ((int32_t *)q1_pr.globals)[q1_pr.h2_g.startspot] = Q1_PR_SetEngineString(q1_sv.h2_startspot);
+    }
+    if (q1_pr.is_hexen2 && q1_pr.h2_g.fn_ClientReEnter > 0 && q1_svs.clients && q1_svs.clients[0].edict) {
+        q1_pr.global_struct->self = Q1_EDICT_TO_PROG(q1_svs.clients[0].edict);
+        Q1_PR_ExecuteProgram(q1_pr.h2_g.fn_ClientReEnter);
+    }
+    q1_sv.paused = false;
+    return true;
+}
+
+bool H2_Hub_CopyTempToSlot(const char *slot_name)
+{
+    if (!H2_Hub_ValidateName(slot_name)) return false;
+    char manifest_path[MAX_QPATH];
+    Q_snprintf(manifest_path, sizeof(manifest_path), "%s.hub", slot_name);
+    qhandle_t mf = 0;
+    if (FS_OpenFile(manifest_path, &mf, FS_MODE_WRITE) < 0 || !mf) {
+        return false;
+    }
+    for (int i = 0; i < h2_hub_visited_count; i++) {
+        char src[MAX_QPATH], dst[MAX_QPATH];
+        Q_snprintf(src, sizeof(src), "h2hub_%s.sav", h2_hub_visited[i]);
+        Q_snprintf(dst, sizeof(dst), "h2slot_%s_%s.sav", slot_name, h2_hub_visited[i]);
+        if (H2_Hub_CopyFile(src, dst)) {
+            FS_FPrintf(mf, "%s\n", h2_hub_visited[i]);
+        }
+    }
+    FS_CloseFile(mf);
+    return true;
+}
+
+bool H2_Hub_CopySlotToTemp(const char *slot_name)
+{
+    if (!H2_Hub_ValidateName(slot_name)) return false;
+    H2_Hub_ClearTempSaves();
+
+    char manifest_path[MAX_QPATH];
+    Q_snprintf(manifest_path, sizeof(manifest_path), "%s.hub", slot_name);
+    byte *raw = NULL;
+    int len = FS_LoadFileEx(manifest_path, (void **)&raw, FS_TYPE_REAL | FS_PATH_GAME, TAG_GENERAL);
+    if (!raw || len <= 0) {
+        if (raw) FS_FreeFile(raw);
+        return false;
+    }
+
+    const char *p = (const char *)raw;
+    const char *end = p + len;
+    char mapline[64];
+    while (Q1_ReadSaveLine(&p, end, mapline, sizeof(mapline))) {
+        if (!H2_Hub_ValidateName(mapline)) continue;
+        char src[MAX_QPATH], dst[MAX_QPATH];
+        Q_snprintf(src, sizeof(src), "h2slot_%s_%s.sav", slot_name, mapline);
+        Q_snprintf(dst, sizeof(dst), "h2hub_%s.sav", mapline);
+        if (H2_Hub_CopyFile(src, dst) && h2_hub_visited_count < H2_HUB_MAX_MAPS) {
+            Q_strlcpy(h2_hub_visited[h2_hub_visited_count++], mapline, sizeof(h2_hub_visited[0]));
+        }
+    }
+    FS_FreeFile(raw);
     return true;
 }

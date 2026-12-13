@@ -1428,7 +1428,7 @@ void SCR_RegisterMedia(void)
 {
     int     i;
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         Q1_CL_RegisterMedia();
         scr.font_pic = Q1_GetConcharsFont();
         if (!scr.font_pic) {
@@ -2581,7 +2581,7 @@ static void SCR_Draw2D(void)
 
 static void SCR_DrawActive(void)
 {
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         Q1_CL_RenderScene();
         if (scr_draw2d->integer > 0) {
             bool q1_modern = !(cls.key_dest & KEY_MENU) && UI_Modern_DrawHud(cls.realtime);

@@ -499,7 +499,7 @@ void GL_R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t a
     if (gl_static.use_cubemaps) {
         TransposeAxis(skymatrix);
 
-        if (!Com_GameIsQ1()) {
+        if (!Com_GameUsesQ1Runtime()) {
             if (Q_concat(pathname, sizeof(pathname), "sky/", name, ".tga") >= sizeof(pathname)) {
                 R_UnsetSky();
                 return;
@@ -514,7 +514,7 @@ void GL_R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t a
         flags = IF_CUBEMAP | IF_TURBULENT;  // hack for IMG_Load()
     }
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         char face_paths[6][MAX_QPATH];
         for (i = 0; i < 6; i++) {
             if (!GL_ResolveQ1SkyFace(name, com_env_suf[i], face_paths[i], sizeof(face_paths[i]))) {

@@ -1,7 +1,7 @@
 # Games Guide
 
-Every build of fnTech2 includes all eleven registered game profiles (`q1`,
-`q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`,
+Every build of fnTech2 includes all twelve registered game profiles (`q1`,
+`q1re`, `hexen2`, `q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`,
 `dday`, and `paintball2`) and,
 when built with
 Vulkan headers (`-Dvulkan=auto`, enabled by default when available), both the
@@ -82,6 +82,40 @@ behind each gate.
   `mg1` (`start`) live switching, OGG soundtrack playback, and live-toggleable
   `r_q1_md5` MD5 ↔ MDL rendering on both OpenGL and Vulkan are live-verified.
   Full campaign playthroughs remain open in the ledger.
+
+## Hexen II (`hexen2`)
+
+- **Canonical key**: `hexen2` (aliases: `h2`, `hexen-2`, `hexenii`)
+- **Base directory**: `data1` (*Portal of Praevus* expansion selected with
+  `-portals` / `-game portals`; also supports Hexen II Demo and custom mods
+  mounting `.pak`, `.pk3`, and `.zip` archives)
+- **Scope**: Raven Software's *Hexen II* (`v1.03` / `v1.11`, Steam App `9060`)
+  and *Portal of Praevus* (`portals`, `v1.12`), including 8-hull BSP29
+  (`80 B` `dmodel_t`, base vs. `portals` hull 4 bounds, `"MIDI"`/`"CD"`
+  worldspawn keys), `RAPO` v50 alias models (separate `num_st`, 16-byte
+  triangles, `H2_MF_HOLEY`/T7G1/T4A4 transparency), `IDSP` v2 sprites,
+  `strings.txt`, `puzzles.txt`, `infolist.txt`, `maplist.txt` (`progs2.dat`
+  hub selector), `gfx/menu/conchars.lmp`, 6-hull physics (`ent.hull`,
+  `H2_SOLID_PHASE`, `H2_MOVETYPE_*`, `movechain`), hub level persistence
+  (`changelevel <map> [startspot]`), `H2_CE_*` client effects, Hexen II HUD
+  (`+showinfo`, `+infoplaque`, `invleft`/`invright`/`invuse`), and native
+  class/difficulty menus (Paladin, Crusader, Necromancer, Assassin, plus
+  Demoness in *Portal of Praevus*).
+- **Module boundary**: Architecture-neutral 64-bit-safe HexenC v6 bytecode VM
+  (`progs.dat` / `progs2.dat`, CRCs `38488`, `26905`, and `14046`, dynamic
+  field remapping, `CALL1H..8H`, `FETCH_GBL_*`, `CSTATE`/`CWSTATE`, `OP_RAND*`,
+  and all 118 Hexen II builtins), supported identically on Windows x64
+  (`win64-dev`), Windows x86 (`win32-dev`), Linux, and macOS builds without
+  native DLL architecture constraints.
+- **Protocols**: Raven Protocol `18` (v1.11) and Protocol `19` (v1.12 / *Portal
+  of Praevus*) over loopback and UDP (default port `26900`, `"HEXENII"`
+  control-packet handshake).
+- **Current status**: Fixture-verified on Windows x64 (`win64-dev`) and Windows
+  x86 (`win32-dev`) via `hexen2_compat_tests`, headless `fntech2.ded.exe`, and
+  windowed OpenGL & Vulkan visual parity captures against a clean-room
+  synthetic `data1/` fixture. Live retail verification against user-supplied
+  `data1/pak0.pak`, `pak1.pak`, and `portals/pak3.pak` installations and
+  bidirectional retail peer interop remain open in the compatibility ledger.
 
 ## Quake II (`q2`)
 

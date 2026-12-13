@@ -411,6 +411,19 @@ static void MapDB_PopulateClassicFallback(void)
 		MapDB_PopulateQ1Fallback();
 		return;
 	}
+	if (profile_id == FNTECH2_PROFILE_HEXEN2) {
+		static const classic_mapdb_entry_t h2_hubs[] = {
+			{ "demo1",    "Hub 1: Blackmarsh",             1 },
+			{ "meso2",    "Hub 2: Mazaera",                2 },
+			{ "egypt1",   "Hub 3: Thysis",                 3 },
+			{ "romeric1", "Hub 4: Septimus",               4 },
+			{ "cath",     "Hub 5: Cathedral",              5 },
+			{ "keep1",    "Portal of Praevus: Tulku",      6 },
+		};
+		MapDB_PopulateStandaloneMapsFallback("data1", "Hexen II", "H2",
+		                                     h2_hubs, q_countof(h2_hubs), "map demo1");
+		return;
+	}
 
 	static const classic_mapdb_entry_t q2_units[] = {
 		{ "base1",   "Unit 1: Base",            1 },

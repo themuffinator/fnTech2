@@ -49,3 +49,12 @@ def test_blendo_padlock_and_freon_temp_entities() -> None:
     assert "CL_BlendoElectricSparks(te.pos1, te.dir);" in tent_c
     assert "void CL_BlendoSparkParticles(" in effects_c
     assert "void CL_BlendoElectricSparks(" in effects_c
+
+
+def test_hexen2_profile_and_runtime_isolation() -> None:
+    profile_cpp = (ROOT / "src/common/game_profile.cpp").read_text(encoding="utf-8")
+    cl_parse_c = (ROOT / "src/q1/q1_cl_parse.c").read_text(encoding="utf-8")
+    assert "FNTECH2_PROFILE_HEXEN2" in profile_cpp
+    assert "FNTECH2_MODULE_ABI_HEXENC" in profile_cpp
+    assert "H2_CL_IsHexen2Protocol(q1_cl.protocol)" in cl_parse_c
+    assert "H2_CL_ParseServerSubMessage" in cl_parse_c

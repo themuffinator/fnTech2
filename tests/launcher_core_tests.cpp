@@ -277,7 +277,7 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 11);
+    CHECK(Com_GameManagerProfileCount() == 12);
     CHECK(ModDisplayName("hipnotic") == "Scourge of Armagon (hipnotic)");
     CHECK(ModDisplayName("xatrix") == "The Reckoning (xatrix)");
     CHECK(ModDisplayName("rogue") == "Ground Zero (rogue)");
@@ -420,6 +420,16 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("q2re"), q2reInst, "", false, &resolved, &reason));
     CHECK(!ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("q2"), q2Inst, "", false, &resolved, &reason));
     CHECK(!reason.empty());
+
+    // Hexen II (HexenC bytecode) is architecture-neutral and launches on 64-bit engines directly.
+    Installation h2Inst;
+    h2Inst.title = FNTECH2_TITLE_HEXEN2;
+    h2Inst.group = "hexen2";
+    h2Inst.root = scratch / "hexen2_fake";
+    h2Inst.rootUtf8 = h2Inst.root.u8string();
+    CHECK(ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("hexen2"), &h2Inst, "", false, &resolved, &reason));
+    CHECK(resolved.archTag == "HexenC");
+    CHECK(ModDisplayName("portals").find("Portal of Praevus") != std::string::npos);
 #endif
 }
 

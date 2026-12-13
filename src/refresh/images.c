@@ -2651,7 +2651,7 @@ void IMG_GetPalette(void)
     byte        pal[PCX_PALETTE_SIZE], *src, *data;
     int         i, ret;
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         if (!Q1_Palette_Load()) {
             Com_WPrintf("Couldn't load gfx/palette.lmp; using fallback grayscale palette for q1.\n");
         }

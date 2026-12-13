@@ -2770,7 +2770,7 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
     memset(&list, 0, sizeof(list));
     const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
 #if USE_ZLIB
-    if (Com_GameIsQ1())
+    if (Com_GameUsesQ1Runtime())
         list.filter = ".pak;.pk3;.zip";
     else if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_PK3))
         list.filter = ".pak;.pk3";
@@ -2790,7 +2790,7 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
     for (i = 0; i < list.count; i++) {
         const char *fname = list.files[i];
         size_t flen = strlen(fname);
-        bool is_q1_zip = Com_GameIsQ1() && flen > 4 && !Q_stricmp(fname + flen - 4, ".zip");
+        bool is_q1_zip = Com_GameUsesQ1Runtime() && flen > 4 && !Q_stricmp(fname + flen - 4, ".zip");
         if (profile && !is_q1_zip && !Com_GameManagerAllowsPak(profile, fname))
             continue;
         len = Q_concat(path, sizeof(path), fs_gamedir, "/", fname);
@@ -3795,7 +3795,7 @@ static void setup_game_paths(void)
     const char *home = sys_homedir->string;
 
     if (fs_game->string[0]) {
-        if (Com_GameIsQ1() && (strchr(fs_game->string, ',') || strchr(fs_game->string, ';'))) {
+        if (Com_GameUsesQ1Runtime() && (strchr(fs_game->string, ',') || strchr(fs_game->string, ';'))) {
             char copy[256];
             Q_strlcpy(copy, fs_game->string, sizeof(copy));
             char *p = copy;
@@ -4021,6 +4021,8 @@ static bool fs_mod_dir_is_reserved(const char *name)
         return true;
     if (Q_stricmp(base, "baseq2") && !Q_stricmp(name, "baseq2"))
         return true;
+    if (Q_stricmp(base, "data1") && !Q_stricmp(name, "data1"))
+        return true;
     return false;
 }
 
@@ -4103,6 +4105,9 @@ static const char *fs_mod_friendly_title(const char *dir)
     if (!Q_stricmp(dir, "dday"))     return "D-Day: Normandy (dday)";
     if (!Q_stricmp(dir, "pball"))    return "Paintball 2 (pball)";
     if (!Q_stricmp(dir, "hipnotic")) return "Scourge of Armagon (hipnotic)";
+    if (!Q_stricmp(dir, "portals"))  return "Portal of Praevus (portals)";
+    if (!Q_stricmp(dir, "hw"))       return "HexenWorld (hw)";
+    if (!Q_stricmp(dir, "siege"))    return "HexenWorld: Siege (siege)";
     return dir;
 }
 
@@ -4275,7 +4280,7 @@ static void fs_game_changed(cvar_t *self)
     if (*s) {
         if (!Q_stricmp(s, FS_BaseGame())) {
             Cvar_SetByVar(self, "", FROM_CODE);
-        } else if (Com_GameIsQ1() && (strchr(s, ',') || strchr(s, ';'))) {
+        } else if (Com_GameUsesQ1Runtime() && (strchr(s, ',') || strchr(s, ';'))) {
             char copy[256];
             Q_strlcpy(copy, s, sizeof(copy));
             bool ok = true;
@@ -4317,7 +4322,7 @@ static void fs_game_changed(cvar_t *self)
     }
 
     // otherwise, restart the filesystem
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         Q1_SV_PrepareGameSwitch();
     }
 
@@ -4325,7 +4330,7 @@ static void fs_game_changed(cvar_t *self)
 
     FS_AddConfigFiles(false);
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         Q1_SV_FinishGameSwitch(self->string);
     }
 }
@@ -4517,8 +4522,8 @@ void FS_Init(void)
 
     // get the game cvar and start the filesystem (Q1 allows live `game <mod>` switching)
     fs_game = Cvar_Get("game", DEFGAME,
-                       Com_GameIsQ1() ? (CVAR_SERVERINFO | CVAR_NOARCHIVE)
-                                      : (CVAR_LATCH | CVAR_SERVERINFO | CVAR_NOARCHIVE));
+                       Com_GameUsesQ1Runtime() ? (CVAR_SERVERINFO | CVAR_NOARCHIVE)
+                                               : (CVAR_LATCH | CVAR_SERVERINFO | CVAR_NOARCHIVE));
 
     if (com_rerelease->integer != RERELEASE_MODE_NEVER) {
         FS_FindBaseDir();

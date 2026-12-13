@@ -26,6 +26,7 @@ Copyright (C) 2026
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 #include "q1/q1_model.h"
+#include "q1/h2_defs.h"
 #include "q1/q1_wad.h"
 
 #include <math.h>
@@ -1759,7 +1760,7 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
     }
 
     if (!FS_FileExists(mesh_path) || !FS_FileExists(anim_path)) {
-        if (!Com_GameIsQ1()) {
+        if (!Com_GameUsesQ1Runtime()) {
             return false;
         }
         if (Q_concat(mesh_path, sizeof(mesh_path), base_path, model_name, ".md5mesh") >= sizeof(mesh_path) ||
@@ -10646,7 +10647,7 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
 #endif
         } else if (ident == SKM_IDENT) {
             loaded = VK_Entity_LoadSKM(slot, load_path, raw, (size_t)filelen);
-        } else if (ident == Q1_MDL_IDENT) {
+        } else if (ident == Q1_MDL_IDENT || ident == H2_MDL_IDENT) {
             loaded = VK_Entity_LoadQ1MDL(slot, raw, (size_t)filelen);
         } else if (ident == Q1_SPR_IDENT) {
             loaded = VK_Entity_LoadQ1SPR(slot, raw, (size_t)filelen);

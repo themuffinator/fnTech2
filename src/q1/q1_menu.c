@@ -12,6 +12,7 @@ version.
 ===========================================================================
 */
 
+#include "q1/h2_defs.h"
 #include "q1/q1_client.h"
 #include "q1/q1_server.h"
 #include "q1/q1_slist.h"
@@ -22,6 +23,7 @@ version.
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 #include "system/system.h"
 
 #include <ctype.h>
@@ -362,11 +364,19 @@ static void Q1_Menu_ScanSaves(void)
 
 void Q1_Menu_Init(void)
 {
+    if (Com_GameIsHexen2()) {
+        H2_Menu_Init();
+        return;
+    }
     m_state = Q1_M_NONE;
 }
 
 void Q1_Menu_RegisterMedia(void)
 {
+    if (Com_GameIsHexen2()) {
+        H2_Menu_RegisterMedia();
+        return;
+    }
     pic_qplaque  = Q1_RegisterLmpPic("gfx/qplaque.lmp", true);
     pic_ttl_main = Q1_RegisterLmpPic("gfx/ttl_main.lmp", true);
     pic_ttl_sgl  = Q1_RegisterLmpPic("gfx/ttl_sgl.lmp", true);
@@ -391,6 +401,10 @@ void Q1_Menu_RegisterMedia(void)
 
 void Q1_Menu_Open(int menu_id)
 {
+    if (Com_GameIsHexen2()) {
+        H2_Menu_Open(menu_id);
+        return;
+    }
     m_bind_grab = false;
     m_state = (q1_menu_state_t)menu_id;
 
@@ -420,6 +434,10 @@ void Q1_Menu_Open(int menu_id)
 
 void Q1_Menu_Close(void)
 {
+    if (Com_GameIsHexen2()) {
+        H2_Menu_Close();
+        return;
+    }
     m_state = Q1_M_NONE;
     m_bind_grab = false;
     Key_SetDest(Key_GetDest() & ~KEY_MENU);
@@ -427,6 +445,9 @@ void Q1_Menu_Close(void)
 
 bool Q1_Menu_IsOpen(void)
 {
+    if (Com_GameIsHexen2()) {
+        return H2_Menu_IsOpen() && (Key_GetDest() & KEY_MENU) != 0;
+    }
     return m_state != Q1_M_NONE && (Key_GetDest() & KEY_MENU) != 0;
 }
 
@@ -437,6 +458,10 @@ bool Q1_Menu_IsTransparent(void)
 
 void Q1_Menu_Draw(void)
 {
+    if (Com_GameIsHexen2()) {
+        H2_Menu_Draw();
+        return;
+    }
     if (!Q1_Menu_IsOpen()) return;
 
     int sc = Q1_Menu_Scale();
@@ -690,6 +715,10 @@ void Q1_Menu_Draw(void)
 
 void Q1_Menu_CharEvent(int ch)
 {
+    if (Com_GameIsHexen2()) {
+        H2_Menu_CharEvent(ch);
+        return;
+    }
     if (!Q1_Menu_IsOpen()) return;
     if (ch < 32 || ch >= 127) return;
 
@@ -710,6 +739,10 @@ void Q1_Menu_CharEvent(int ch)
 
 void Q1_Menu_KeyEvent(int key, bool down)
 {
+    if (Com_GameIsHexen2()) {
+        H2_Menu_KeyEvent(key, down);
+        return;
+    }
     if (!down || !Q1_Menu_IsOpen()) return;
 
     if (m_state == Q1_M_KEYS && m_bind_grab) {

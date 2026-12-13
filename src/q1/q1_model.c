@@ -13,11 +13,13 @@ version.
 */
 
 #include "q1/q1_model.h"
+#include "q1/h2_defs.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_wad.h"
 #include "common/common.h"
 #include "common/error.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "common/math.h"
 #include "common/zone.h"
@@ -224,8 +226,12 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
 
     const uint32_t ident = RL32(raw + 0);
     const uint32_t version = RL32(raw + 4);
-    if (ident != Q1_MDL_IDENT || version != Q1_MDL_VERSION) {
+    const bool is_rapo = (ident == H2_MDL_IDENT && version == H2_MDL_VERSION);
+    if (!is_rapo && (ident != Q1_MDL_IDENT || version != Q1_MDL_VERSION)) {
         return Q_ERR_UNKNOWN_FORMAT;
+    }
+    if (is_rapo && len < 88) {
+        return Q_ERR_FILE_TOO_SMALL;
     }
 
     if (!Q1_Palette_IsLoaded()) {
@@ -247,19 +253,21 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
     const int32_t numtris    = (int32_t)RL32(raw + 64);
     const int32_t numframes  = (int32_t)RL32(raw + 68);
     const int32_t mdl_flags  = (int32_t)RL32(raw + 76);
+    const int32_t num_st     = is_rapo ? (int32_t)RL32(raw + 84) : numverts;
 
     if (numskins < 1 || numskins > Q1_MAX_MDL_SKINS ||
         skinwidth < 1 || skinwidth > Q1_MAX_SKIN_DIM ||
         skinheight < 1 || skinheight > Q1_MAX_SKIN_DIM ||
         numverts < 1 || numverts > Q1_MAX_MDL_VERTS ||
+        num_st < 1 || num_st > Q1_MAX_MDL_VERTS * 2 ||
         numtris < 1 || numtris > Q1_MAX_MDL_TRIS ||
         numframes < 1 || numframes > Q1_MAX_MDL_FRAMES) {
-        Com_SetLastError("Q1 MDL header counts out of range");
+        Com_SetLastError("Q1/H2 MDL header counts out of range");
         return Q_ERR_INVALID_FORMAT;
     }
 
     const size_t skin_bytes = (size_t)skinwidth * (size_t)skinheight;
-    size_t pos = 84;
+    size_t pos = is_rapo ? 88u : 84u;
 
     // Pass 1: parse skins (single or group)
     uint32_t total_skins = 0;
@@ -307,8 +315,8 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
         }
     }
 
-    // Pass 2: ST verts and triangles
-    const size_t st_size = (size_t)numverts * 12;
+    // Pass 2: ST verts and triangles (IDPO: numverts STs + 16B tris; RAPO v50: num_st STs + 16B dh2triangle_t)
+    const size_t st_size = (size_t)num_st * 12;
     const size_t tri_size = (size_t)numtris * 16;
     if (pos + st_size + tri_size > len) {
         goto fail_skins;
@@ -369,62 +377,124 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
     }
 
     // Build deduplicated vertex/ST list handling onseam backface s += skinwidth/2
-    int32_t *back_remap = Z_Malloc(sizeof(int32_t) * (size_t)numverts);
-    for (int i = 0; i < numverts; i++) back_remap[i] = -1;
-
-    uint32_t out_num_verts = (uint32_t)numverts;
+    uint32_t out_num_verts = 0;
     uint32_t *indices = Z_Malloc(sizeof(uint32_t) * (size_t)numtris * 3);
-
-    for (int t = 0; t < numtris; t++) {
-        const byte *tr = tri_raw + (size_t)t * 16;
-        const int32_t facesfront = (int32_t)RL32(tr + 0);
-        for (int k = 0; k < 3; k++) {
-            const uint32_t v = RL32(tr + 4 + (size_t)k * 4);
-            if (v >= (uint32_t)numverts) {
-                Z_Free(back_remap);
-                Z_Free(indices);
-                goto fail_frames;
-            }
-            const int32_t onseam = (int32_t)RL32(st_raw + (size_t)v * 12);
-            if (onseam && !facesfront) {
-                if (back_remap[v] < 0) {
-                    back_remap[v] = (int32_t)(out_num_verts++);
-                }
-                indices[t * 3 + k] = (uint32_t)back_remap[v];
-            } else {
-                indices[t * 3 + k] = v;
-            }
-        }
-    }
-
-    if (out_num_verts > UINT16_MAX) {
-        Z_Free(back_remap);
-        Z_Free(indices);
-        goto fail_frames;
-    }
-
-    // Source-vertex mapping for all out_num_verts
-    uint32_t *src_vert = Z_Malloc(sizeof(uint32_t) * out_num_verts);
-    vec2_t *tcoords = Z_Malloc(sizeof(vec2_t) * out_num_verts);
+    uint32_t *src_vert = NULL;
+    vec2_t *tcoords = NULL;
     const float inv_w = 1.0f / (float)skinwidth;
     const float inv_h = 1.0f / (float)skinheight;
 
-    for (int v = 0; v < numverts; v++) {
-        const byte *st = st_raw + (size_t)v * 12;
-        const int32_t s = (int32_t)RL32(st + 4);
-        const int32_t t = (int32_t)RL32(st + 8);
-        src_vert[v] = (uint32_t)v;
-        tcoords[v][0] = ((float)s + 0.5f) * inv_w;
-        tcoords[v][1] = ((float)t + 0.5f) * inv_h;
+    if (is_rapo) {
+        // RAPO v50 (Hexen II Portal of Praevus): separate uint16 vertindex[3] & stindex[3] per triangle
+        uint32_t max_pairs = (uint32_t)numtris * 3;
+        uint32_t *pair_v = Z_Malloc(sizeof(uint32_t) * max_pairs);
+        uint32_t *pair_t = Z_Malloc(sizeof(uint32_t) * max_pairs);
 
-        if (back_remap[v] >= 0) {
-            int bv = back_remap[v];
-            src_vert[bv] = (uint32_t)v;
-            tcoords[bv][0] = ((float)(s + skinwidth / 2) + 0.5f) * inv_w;
-            tcoords[bv][1] = ((float)t + 0.5f) * inv_h;
+        for (int t = 0; t < numtris; t++) {
+            const byte *tr = tri_raw + (size_t)t * 16;
+            const int32_t facesfront = (int32_t)RL32(tr + 0);
+            for (int k = 0; k < 3; k++) {
+                const uint32_t v = RL16(tr + 4 + (size_t)k * 2);
+                uint32_t st_idx = RL16(tr + 10 + (size_t)k * 2);
+                if (v >= (uint32_t)numverts || st_idx >= (uint32_t)num_st) {
+                    Z_Free(pair_v);
+                    Z_Free(pair_t);
+                    Z_Free(indices);
+                    goto fail_frames;
+                }
+                const int32_t onseam = (int32_t)RL32(st_raw + (size_t)st_idx * 12);
+                if (onseam && !facesfront) {
+                    st_idx += (uint32_t)num_st;
+                }
+                uint32_t found = out_num_verts;
+                for (uint32_t m = 0; m < out_num_verts; m++) {
+                    if (pair_v[m] == v && pair_t[m] == st_idx) {
+                        found = m;
+                        break;
+                    }
+                }
+                if (found == out_num_verts) {
+                    pair_v[out_num_verts] = v;
+                    pair_t[out_num_verts] = st_idx;
+                    out_num_verts++;
+                }
+                indices[t * 3 + k] = found;
+            }
         }
+
+        if (out_num_verts > UINT16_MAX) {
+            Z_Free(pair_v);
+            Z_Free(pair_t);
+            Z_Free(indices);
+            goto fail_frames;
+        }
+
+        src_vert = Z_Malloc(sizeof(uint32_t) * out_num_verts);
+        tcoords  = Z_Malloc(sizeof(vec2_t) * out_num_verts);
+        for (uint32_t i = 0; i < out_num_verts; i++) {
+            src_vert[i] = pair_v[i];
+            bool back = pair_t[i] >= (uint32_t)num_st;
+            uint32_t raw_st = back ? (pair_t[i] - (uint32_t)num_st) : pair_t[i];
+            const byte *st = st_raw + (size_t)raw_st * 12;
+            const int32_t s = (int32_t)RL32(st + 4);
+            const int32_t tc_t = (int32_t)RL32(st + 8);
+            tcoords[i][0] = ((float)(back ? (s + skinwidth / 2) : s) + 0.5f) * inv_w;
+            tcoords[i][1] = ((float)tc_t + 0.5f) * inv_h;
+        }
+        Z_Free(pair_v);
+        Z_Free(pair_t);
+    } else {
+        int32_t *back_remap = Z_Malloc(sizeof(int32_t) * (size_t)numverts);
+        for (int i = 0; i < numverts; i++) back_remap[i] = -1;
+
+        out_num_verts = (uint32_t)numverts;
+        for (int t = 0; t < numtris; t++) {
+            const byte *tr = tri_raw + (size_t)t * 16;
+            const int32_t facesfront = (int32_t)RL32(tr + 0);
+            for (int k = 0; k < 3; k++) {
+                const uint32_t v = RL32(tr + 4 + (size_t)k * 4);
+                if (v >= (uint32_t)numverts) {
+                    Z_Free(back_remap);
+                    Z_Free(indices);
+                    goto fail_frames;
+                }
+                const int32_t onseam = (int32_t)RL32(st_raw + (size_t)v * 12);
+                if (onseam && !facesfront) {
+                    if (back_remap[v] < 0) {
+                        back_remap[v] = (int32_t)(out_num_verts++);
+                    }
+                    indices[t * 3 + k] = (uint32_t)back_remap[v];
+                } else {
+                    indices[t * 3 + k] = v;
+                }
+            }
+        }
+
+        if (out_num_verts > UINT16_MAX) {
+            Z_Free(back_remap);
+            Z_Free(indices);
+            goto fail_frames;
+        }
+
+        src_vert = Z_Malloc(sizeof(uint32_t) * out_num_verts);
+        tcoords = Z_Malloc(sizeof(vec2_t) * out_num_verts);
+        for (int v = 0; v < numverts; v++) {
+            const byte *st = st_raw + (size_t)v * 12;
+            const int32_t s = (int32_t)RL32(st + 4);
+            const int32_t tc_t = (int32_t)RL32(st + 8);
+            src_vert[v] = (uint32_t)v;
+            tcoords[v][0] = ((float)s + 0.5f) * inv_w;
+            tcoords[v][1] = ((float)tc_t + 0.5f) * inv_h;
+
+            if (back_remap[v] >= 0) {
+                int bv = back_remap[v];
+                src_vert[bv] = (uint32_t)v;
+                tcoords[bv][0] = ((float)(s + skinwidth / 2) + 0.5f) * inv_w;
+                tcoords[bv][1] = ((float)tc_t + 0.5f) * inv_h;
+            }
+        }
+        Z_Free(back_remap);
     }
-    Z_Free(back_remap);
 
     // Build baked positions, normals, frame bounds
     vec3_t *positions = Z_Malloc(sizeof(vec3_t) * (size_t)total_frames * (size_t)out_num_verts);
@@ -457,14 +527,21 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
     }
     Z_Free(src_vert);
 
-    // Unpack embedded skins (opaque RGBA + optional fullbright glow)
+    // Unpack embedded skins (opaque or Hexen II T7G1/T4A4/Holey RGBA + optional fullbright glow)
     q1_baked_skin_t *skins = Z_Mallocz(sizeof(q1_baked_skin_t) * (size_t)total_skins);
+    const bool use_h2_trans = (Com_GameIsHexen2() || is_rapo) &&
+                              ((mdl_flags & (H2_MF_TRANSPARENT | H2_MF_HOLEY | H2_MF_SPECIAL_TRANS)) != 0);
     for (uint32_t s = 0; s < total_skins; s++) {
         skins[s].width = skinwidth;
         skins[s].height = skinheight;
         skins[s].rgba = Z_Malloc(skin_bytes * 4);
-        Q1_UnpackIndexedRGBA(skin_ptrs[s], skinwidth, skinheight,
-                             false, false, skins[s].rgba, NULL);
+        if (use_h2_trans) {
+            H2_UnpackSkinRGBA(skin_ptrs[s], skinwidth, skinheight,
+                              mdl_flags, skins[s].rgba, &skins[s].transparent);
+        } else {
+            Q1_UnpackIndexedRGBA(skin_ptrs[s], skinwidth, skinheight,
+                                 false, false, skins[s].rgba, NULL);
+        }
 
         byte *glow = Z_Malloc(skin_bytes * 4);
         if (Q1_ExtractFullbrightRGBA(skin_ptrs[s], skinwidth, skinheight, false, glow)) {
@@ -688,7 +765,7 @@ int Q1_LoadBakedSPR(const char *path, const byte *raw, size_t len, q1_baked_spr_
 
     const uint32_t ident = RL32(raw + 0);
     const uint32_t version = RL32(raw + 4);
-    if (ident != Q1_SPR_IDENT || version != Q1_SPR_VERSION) {
+    if (ident != Q1_SPR_IDENT || (version != Q1_SPR_VERSION && version != H2_SPR_VERSION_2)) {
         return Q_ERR_UNKNOWN_FORMAT;
     }
 

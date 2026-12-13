@@ -125,7 +125,7 @@ void UI_ForceMenuOff(void)
 {
     UI_Modern_ForceMenuOff();
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         Q1_Menu_Close();
         Key_SetDest(Key_GetDest() & ~KEY_MENU);
         return;
@@ -186,7 +186,7 @@ bool UI_IsTransparent(void)
         return UI_Modern_IsTransparent();
     }
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         return Q1_Menu_IsTransparent();
     }
 
@@ -232,7 +232,7 @@ void UI_OpenMenu(uiMenu_t type)
         }
     }
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         if (type == UIMENU_NONE) {
             Q1_Menu_Close();
         } else if (type == UIMENU_DEFAULT) {
@@ -486,7 +486,7 @@ void UI_Draw(unsigned realtime)
         return;
     }
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         Q1_Menu_Draw();
         return;
     }
@@ -576,7 +576,7 @@ void UI_KeyEvent(int key, bool down)
         return;
     }
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         Q1_Menu_KeyEvent(key, down);
         return;
     }
@@ -612,7 +612,7 @@ void UI_CharEvent(int key)
         return;
     }
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         Q1_Menu_CharEvent(key);
         return;
     }
@@ -743,7 +743,7 @@ UI_Init
 */
 void UI_Init(void)
 {
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         ui_debug = Cvar_Get("ui_debug", "0", 0);
         ui_open = Cvar_Get("ui_open", "0", 0);
         UI_Modern_Init();
@@ -807,7 +807,7 @@ void UI_Shutdown(void)
     if (!uis.initialized) {
         return;
     }
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         UI_Modern_Shutdown();
         Q1_Menu_Close();
         if (ui_scale) ui_scale->changed = NULL;

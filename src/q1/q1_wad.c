@@ -16,6 +16,7 @@ version.
 #include "common/common.h"
 #include "common/error.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "common/zone.h"
 
@@ -32,6 +33,7 @@ static bool     q1_pal_loaded;
 
 static q1_wad_t q1_default_wad;
 static bool     q1_default_wad_loaded;
+static bool     q1_default_wad_attempted;
 
 static void Q1_RebuildPaletteTables(void)
 {
@@ -475,11 +477,14 @@ bool Q1_Wad_InitDefault(void)
 {
     Q1_Wad_ShutdownDefault();
     Q1_Palette_Load();
+    q1_default_wad_attempted = true;
 
     byte *data = NULL;
     int len = FS_LoadFile("gfx.wad", (void **)&data);
     if (!data || len <= 0) {
-        Com_WPrintf("Q1_Wad_InitDefault: couldn't load gfx.wad (%s)\n", Q_ErrorString(len));
+        if (!Com_GameIsHexen2()) {
+            Com_WPrintf("Q1_Wad_InitDefault: couldn't load gfx.wad (%s)\n", Q_ErrorString(len));
+        }
         return false;
     }
 
@@ -501,6 +506,7 @@ void Q1_Wad_ShutdownDefault(void)
         Q1_Wad_Free(&q1_default_wad);
         q1_default_wad_loaded = false;
     }
+    q1_default_wad_attempted = false;
 }
 
 const q1_wad_t *Q1_Wad_Default(void)
@@ -511,7 +517,7 @@ const q1_wad_t *Q1_Wad_Default(void)
 bool Q1_Wad_DecodeLumpPic(const char *name, int *out_w, int *out_h,
                           byte **out_rgba, bool *out_has_alpha)
 {
-    if (!q1_default_wad_loaded && !Q1_Wad_InitDefault()) {
+    if (!q1_default_wad_loaded && (q1_default_wad_attempted || !Q1_Wad_InitDefault())) {
         return false;
     }
     const q1_wad_lump_t *lump = Q1_Wad_FindLump(&q1_default_wad, name);

@@ -2041,7 +2041,7 @@ static void CL_SendReliable(void)
 
 void CL_SendCmd(void)
 {
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         return;
     }
 

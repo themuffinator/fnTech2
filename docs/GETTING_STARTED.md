@@ -14,6 +14,8 @@ command line:
 | Profile | Aliases | Target game |
 | --- | --- | --- |
 | `q1` | `quake`, `quake1`, `id1` | Retail Quake (`id1`), official mission packs (`hipnotic`, `rogue`), and QuakeC mods |
+| `q1re` | `quake1re`, `q1-rerelease`, `quake-rerelease` | 2021 Quake Rerelease (`QuakeEX.kpf` + `id1/`, `dopa`, `mg1`) |
+| `hexen2` | `h2`, `hexen-2`, `hexenii` | Hexen II (`data1`), *Portal of Praevus* (`portals`), Hexen II Demo, and HexenC mods |
 | `q2` | `quake2`, `q2-retail` | Classic retail Quake II (`3.05`–`3.20`/`3.21`) and official mission packs (`xatrix`, `rogue`, `ctf`) |
 | `q2-demo` | `q2demo`, `quake2-demo` | Official Quake II shareware / demo releases (`3.05`–`3.20`) |
 | `q2-test` | `q2test`, `quake2-test` | October 1997 pre-release `q2test` |
@@ -41,6 +43,9 @@ the read-only game installation using `basedir` and `homedir`:
 ```powershell
 # Quake 1 retail (Windows x64 or x86 build; add -hipnotic or -rogue for mission packs)
 .\fntech2.exe +set com_gameProfile q1 +set basedir "<Quake 1 folder>" +set homedir ".\.tmp\q1-home" +set vid_fullscreen 0
+
+# Hexen II retail (Windows x64 or x86 build; add -portals for Portal of Praevus)
+.\fntech2.exe +set com_gameProfile hexen2 +set basedir "<Hexen II folder>" +set homedir ".\.tmp\hexen2-home" +set vid_fullscreen 0
 
 # Quake II Rerelease (Windows x64 build; add +set r_renderer vulkan to start on Vulkan)
 .\fntech2.exe +set com_gameProfile q2re +set basedir "C:\Program Files (x86)\Steam\steamapps\common\Quake 2\rerelease" +set homedir ".\.tmp\q2re-home" +set vid_fullscreen 0

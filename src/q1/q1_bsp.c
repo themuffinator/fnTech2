@@ -13,11 +13,13 @@ version.
 */
 
 #include "q1/q1_bsp.h"
+#include "q1/h2_defs.h"
 #include "q1/q1_wad.h"
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/error.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "common/math.h"
 #include "common/mdfour.h"
@@ -336,6 +338,10 @@ void Q1_BSP_ParseWorldspawnMeta(const char *entitystring, q1_worldspawn_meta_t *
         } else if (!Q_stricmp(key, "telealpha") || !Q_stricmp(key, "tele_alpha")) {
             out->has_telealpha = true;
             out->telealpha = Q_clipf((float)atof(val), 0.0f, 1.0f);
+        } else if (!Q_stricmp(key, "midi")) {
+            Q_strlcpy(out->midi, val, sizeof(out->midi));
+        } else if (!Q_stricmp(key, "cd")) {
+            out->cd_track = atoi(val);
         }
     }
 
@@ -975,6 +981,21 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     const size_t edge_disk_sz     = (fmt == Q1_FMT_BSP29) ? 4 : 8;
     const size_t mark_disk_sz     = (fmt == Q1_FMT_BSP29) ? 2 : 4;
 
+    bool is_hexen2_bsp = false;
+    if (lump_len[Q1_LUMP_MODELS] >= 80 && (lump_len[Q1_LUMP_MODELS] % 80) == 0) {
+        const byte *m0 = buf + lump_ofs[Q1_LUMP_MODELS];
+        const uint32_t q1_numfaces_slot = RL32(m0 + 60);
+        const uint32_t h2_numfaces_slot = RL32(m0 + 76);
+        if ((lump_len[Q1_LUMP_MODELS] % 64) != 0) {
+            is_hexen2_bsp = true;
+        } else if (Com_GameIsHexen2() && h2_numfaces_slot > 0) {
+            is_hexen2_bsp = true;
+        } else if (q1_numfaces_slot == 0 && h2_numfaces_slot > 0) {
+            is_hexen2_bsp = true;
+        }
+    }
+    const size_t model_disk_sz = is_hexen2_bsp ? H2_DMODEL_DISK_SIZE : 64u;
+
     if ((lump_len[Q1_LUMP_PLANES]       % 20) != 0 ||
         (lump_len[Q1_LUMP_VERTEXES]     % 12) != 0 ||
         (lump_len[Q1_LUMP_NODES]        % node_disk_sz) != 0 ||
@@ -985,7 +1006,7 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
         (lump_len[Q1_LUMP_MARKSURFACES] % mark_disk_sz) != 0 ||
         (lump_len[Q1_LUMP_EDGES]        % edge_disk_sz) != 0 ||
         (lump_len[Q1_LUMP_SURFEDGES]    % 4) != 0 ||
-        (lump_len[Q1_LUMP_MODELS]       % 64) != 0) {
+        (lump_len[Q1_LUMP_MODELS]       % model_disk_sz) != 0) {
         Com_SetLastError("BSP_LoadQ1: lump has invalid alignment/size");
         return Q_ERR_INVALID_FORMAT;
     }
@@ -995,7 +1016,7 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     const uint32_t num_texinfo   = lump_len[Q1_LUMP_TEXINFO] / 40;
     const uint32_t num_clipnodes = (uint32_t)(lump_len[Q1_LUMP_CLIPNODES] / clipnode_disk_sz);
     const uint32_t num_leafs     = (uint32_t)(lump_len[Q1_LUMP_LEAFS] / leaf_disk_sz);
-    const uint32_t num_models    = lump_len[Q1_LUMP_MODELS] / 64;
+    const uint32_t num_models    = (uint32_t)(lump_len[Q1_LUMP_MODELS] / model_disk_sz);
     const uint32_t num_entchars  = lump_len[Q1_LUMP_ENTITIES];
     const uint32_t num_verts     = lump_len[Q1_LUMP_VERTEXES] / 12;
     const uint32_t num_faces     = (uint32_t)(lump_len[Q1_LUMP_FACES] / face_disk_sz);
@@ -1767,13 +1788,18 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     }
 
     // 15. Submodels + hull setup
+    q1->is_hexen2 = is_hexen2_bsp;
     bsp->nummodels = (int)num_models;
     bsp->models = Q1_ALLOC(sizeof(mmodel_t) * num_models);
     q1->num_submodels = (int)num_models;
     q1->submodels = Z_Mallocz(sizeof(q1_submodel_t) * num_models);
     {
         const byte *in = buf + lump_ofs[Q1_LUMP_MODELS];
-        for (uint32_t i = 0; i < num_models; i++, in += 64) {
+        const int disk_hulls = is_hexen2_bsp ? H2_MAX_MAP_HULLS : 4;
+        const size_t tail_ofs = is_hexen2_bsp ? 68u : 52u;
+        const bool is_h2_mp = is_hexen2_bsp && fs_game && !Q_stricmp(fs_game->string, "portals");
+
+        for (uint32_t i = 0; i < num_models; i++, in += model_disk_sz) {
             mmodel_t *m = &bsp->models[i];
             q1_submodel_t *sm = &q1->submodels[i];
 
@@ -1793,12 +1819,15 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
                 m->maxs[k] = hi;
                 m->origin[k] = sm->origin[k];
             }
-            for (int h = 0; h < Q1_MAX_MAP_HULLS; h++) {
+            for (int h = 0; h < disk_hulls; h++) {
                 sm->headnode[h] = (int32_t)RL32(in + 36 + h * 4);
             }
-            sm->visleafs  = (int32_t)RL32(in + 52);
-            sm->firstface = (int32_t)RL32(in + 56);
-            sm->numfaces  = (int32_t)RL32(in + 60);
+            for (int h = disk_hulls; h < Q1_MAX_MAP_HULLS; h++) {
+                sm->headnode[h] = 0;
+            }
+            sm->visleafs  = (int32_t)RL32(in + tail_ofs + 0);
+            sm->firstface = (int32_t)RL32(in + tail_ofs + 4);
+            sm->numfaces  = (int32_t)RL32(in + tail_ofs + 8);
 
             if (sm->headnode[0] < 0) {
                 uint32_t lf = (uint32_t)(-(sm->headnode[0] + 1));
@@ -1809,7 +1838,6 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
                 m->headnode = bsp->nodes + sm->headnode[0];
             }
 
-            // Build the 4 Quake 1 collision hulls for this submodel
             // Hull 0: point hull (from BSP nodes)
             sm->hulls[0].clipnodes = q1->hull0_nodes;
             sm->hulls[0].planes = bsp->planes;
@@ -1818,29 +1846,46 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
             VectorClear(sm->hulls[0].clip_mins);
             VectorClear(sm->hulls[0].clip_maxs);
 
-            // Hull 1: player / normal monster [-16,-16,-24]..[16,16,32]
-            sm->hulls[1].clipnodes = q1->clipnodes;
-            sm->hulls[1].planes = bsp->planes;
-            sm->hulls[1].firstclipnode = sm->headnode[1];
-            sm->hulls[1].lastclipnode = q1->num_clipnodes - 1;
-            VectorSet(sm->hulls[1].clip_mins, -16, -16, -24);
-            VectorSet(sm->hulls[1].clip_maxs, 16, 16, 32);
+            for (int h = 1; h < Q1_MAX_MAP_HULLS; h++) {
+                sm->hulls[h].clipnodes = q1->clipnodes;
+                sm->hulls[h].planes = bsp->planes;
+                sm->hulls[h].firstclipnode = sm->headnode[h];
+                sm->hulls[h].lastclipnode = q1->num_clipnodes - 1;
+                VectorClear(sm->hulls[h].clip_mins);
+                VectorClear(sm->hulls[h].clip_maxs);
+            }
 
-            // Hull 2: shambler / large monster [-32,-32,-24]..[32,32,64]
-            sm->hulls[2].clipnodes = q1->clipnodes;
-            sm->hulls[2].planes = bsp->planes;
-            sm->hulls[2].firstclipnode = sm->headnode[2];
-            sm->hulls[2].lastclipnode = q1->num_clipnodes - 1;
-            VectorSet(sm->hulls[2].clip_mins, -32, -32, -24);
-            VectorSet(sm->hulls[2].clip_maxs, 32, 32, 64);
+            if (is_hexen2_bsp) {
+                // Hexen II 6 active collision hulls
+                VectorSet(sm->hulls[1].clip_mins, -16, -16, -24);
+                VectorSet(sm->hulls[1].clip_maxs,  16,  16,  32);
 
-            // Hull 3: unused in stock Q1 (some mods use crouched hull)
-            sm->hulls[3].clipnodes = q1->clipnodes;
-            sm->hulls[3].planes = bsp->planes;
-            sm->hulls[3].firstclipnode = sm->headnode[3];
-            sm->hulls[3].lastclipnode = q1->num_clipnodes - 1;
-            VectorClear(sm->hulls[3].clip_mins);
-            VectorClear(sm->hulls[3].clip_maxs);
+                VectorSet(sm->hulls[2].clip_mins, -24, -24, -20);
+                VectorSet(sm->hulls[2].clip_maxs,  24,  24,  20);
+
+                VectorSet(sm->hulls[3].clip_mins, -16, -16, -12);
+                VectorSet(sm->hulls[3].clip_maxs,  16,  16,  16);
+
+                if (is_h2_mp) {
+                    // Portal of Praevus pentacle hull [-8,-8,-8]..[8,8,8]
+                    VectorSet(sm->hulls[4].clip_mins, -8, -8, -8);
+                    VectorSet(sm->hulls[4].clip_maxs,  8,  8,  8);
+                } else {
+                    // Original Hexen II hydra/boss hull [-40,-40,-42]..[40,40,42]
+                    VectorSet(sm->hulls[4].clip_mins, -40, -40, -42);
+                    VectorSet(sm->hulls[4].clip_maxs,  40,  40,  42);
+                }
+
+                VectorSet(sm->hulls[5].clip_mins, -48, -48, -50);
+                VectorSet(sm->hulls[5].clip_maxs,  48,  48,  50);
+            } else {
+                // Quake 1 hulls
+                VectorSet(sm->hulls[1].clip_mins, -16, -16, -24);
+                VectorSet(sm->hulls[1].clip_maxs,  16,  16,  32);
+
+                VectorSet(sm->hulls[2].clip_mins, -32, -32, -24);
+                VectorSet(sm->hulls[2].clip_maxs,  32,  32,  64);
+            }
 
 #if USE_REF
             if (i > 0) {

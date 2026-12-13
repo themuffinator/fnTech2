@@ -595,6 +595,7 @@ std::vector<std::string> FindMods(const Installation &installation,
         // Avoid treating another profile's standalone base directory as a mod under non-baseq2 installs.
         if (base != "baseq2" && lower == "baseq2") continue;
         if (base != "id1" && lower == "id1") continue;
+        if (base != "data1" && lower == "data1") continue;
         bool hasContent = false;
         try {
             std::error_code error;
@@ -623,7 +624,9 @@ std::vector<std::string> FindMaps(const Installation &installation,
 {
     std::vector<std::string> maps;
     if (!profile || !profile->base_game || installation.missing || limit == 0) return maps;
-    const bool isQ1 = profile->id == FNTECH2_PROFILE_Q1;
+    const bool isQ1 = profile->id == FNTECH2_PROFILE_Q1 ||
+                      profile->id == FNTECH2_PROFILE_Q1RE ||
+                      profile->id == FNTECH2_PROFILE_HEXEN2;
 
     std::map<std::string, std::string> modMaps;
     if (!mod.empty() && profile->supports_mods) {
@@ -675,6 +678,9 @@ std::string ModDisplayName(const std::string &folder, const fntech2_game_profile
     if (fs::EqualsNoCase(folder, "honey")) return "Honey (honey)";
     if (fs::EqualsNoCase(folder, "mg3")) return "Dimension of the Machine Extras (mg3)";
     if (fs::EqualsNoCase(folder, "slayers")) return "Slayers Testaments (slayers)";
+    if (fs::EqualsNoCase(folder, "portals")) return "Portal of Praevus (portals)";
+    if (fs::EqualsNoCase(folder, "hw")) return "HexenWorld (hw)";
+    if (fs::EqualsNoCase(folder, "siege")) return "HexenWorld: Siege (siege)";
     return folder;
 }
 
@@ -736,7 +742,8 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
             return false;
         }
         if (out) {
-            out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) ? "QuakeC" : BinaryArchLabel(
+            out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) ? "QuakeC" :
+                           (profile->module_abi == FNTECH2_MODULE_ABI_HEXENC) ? "HexenC" : BinaryArchLabel(
 #if defined(_M_AMD64) || defined(__x86_64__) || defined(__amd64__)
                 FNTECH2_ARCH_X64
 #elif defined(_M_IX86) || defined(__i386__)
@@ -751,15 +758,16 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
         return true;
     }
 
-    // QuakeC VM profiles are architecture-neutral: use the primary discovered binary.
-    if (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) {
+    // QuakeC / HexenC VM profiles are architecture-neutral: use the primary discovered binary.
+    if (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC ||
+        profile->module_abi == FNTECH2_MODULE_ABI_HEXENC) {
         for (const EngineBinary &entry : binaries.entries) {
             const stdfs::path &exe = dedicated ? entry.dedicated : entry.client;
             if (exe.empty()) continue;
             if (out) {
                 out->executable = exe;
                 out->arch = entry.arch;
-                out->archTag = "QuakeC";
+                out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_HEXENC) ? "HexenC" : "QuakeC";
             }
             return true;
         }

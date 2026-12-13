@@ -2019,7 +2019,7 @@ Returns amount of extra frametime available for sleeping on IO.
 */
 unsigned SV_Frame(unsigned msec)
 {
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         if (COM_DEDICATED) {
             Cbuf_Execute(&cmd_buffer);
         }
@@ -2278,7 +2278,7 @@ Only called at quake2.exe startup, not for each game
 */
 void SV_Init(void)
 {
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         Q1_SV_Init();
         sv_registered = true;
         return;
@@ -2502,7 +2502,7 @@ void SV_Shutdown(const char *finalmsg, error_type_t type)
     if (!sv_registered)
         return;
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         Q1_SV_Shutdown(type == ERR_FATAL);
         if (type == ERR_FATAL) {
             sv_registered = false;

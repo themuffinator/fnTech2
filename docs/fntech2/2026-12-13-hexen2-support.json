@@ -1,0 +1,74 @@
+{
+  "record": "2026-12-13-hexen2-support",
+  "schema_version": 1,
+  "date": "2026-12-13",
+  "title": "Hexen II (hexen2) profile isolation, 8-hull BSP29, RAPO v50 MDL, HexenC VM, Protocol 18/19, HUD/menus, and OpenGL/Vulkan verification",
+  "base_commit": "f5b60bbb",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "toolchain": "MSVC 19.44 (Visual Studio 2022 17.14)",
+    "opengl_device": "Intel(R) Iris(R) Xe Graphics",
+    "vulkan_device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "architectures_built": ["x86_64", "x86"]
+  },
+  "retail_install": {
+    "present_on_host": false,
+    "fixture_used": "Clean-room synthetic data1/ fixture (8-hull BSP29, RAPO v50 MDL, HexenC CRC 38488 progs.dat, gfx/palette.lmp, gfx/menu/conchars.lmp, strings.txt, puzzles.txt, infolist.txt, maplist.txt)"
+  },
+  "automated_tests": {
+    "win64_meson_passed": 21,
+    "win64_meson_total": 21,
+    "win32_meson_passed": 21,
+    "win32_meson_total": 21,
+    "pytest_passed": 100,
+    "pytest_total": 100
+  },
+  "probes": [
+    {
+      "name": "hexen2_win64_dedicated_synthetic_spawn",
+      "arch": "x86_64",
+      "profile": "hexen2",
+      "protocol": 19,
+      "udp_port": 26900,
+      "map": "demo1",
+      "models_loaded": 2,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "hexen2_win64_opengl_synthetic_visual",
+      "arch": "x86_64",
+      "profile": "hexen2",
+      "renderer": "opengl",
+      "protocol": 19,
+      "resolution": "1280x720",
+      "screenshots": ["h2_gl_hud.png", "h2_gl_rpg.png"],
+      "rapo_v50_rendered": true,
+      "hud_rpg_objectives_verified": true,
+      "console_warnings": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "hexen2_win64_vulkan_synthetic_visual",
+      "arch": "x86_64",
+      "profile": "hexen2",
+      "renderer": "vulkan",
+      "protocol": 19,
+      "resolution": "1280x720",
+      "screenshots": ["h2_vk_hud.png", "h2_vk_menu.png"],
+      "rapo_v50_rendered": true,
+      "native_menu_verified": true,
+      "opengl_vulkan_parity": true,
+      "console_warnings": 0,
+      "exit_code": 0,
+      "result": "pass"
+    }
+  ],
+  "open_limits": [
+    "No retail Hexen II (data1/pak0.pak, pak1.pak) or Portal of Praevus (portals/pak3.pak, progs2.dat) files are present on the test host; live retail campaign, expansion, and retail asset gates remain OPEN awaiting user-supplied retail files.",
+    "Bidirectional Protocol 18/19 multiplayer, .dem demo playback/recording, and hub savegame interoperability against retail h2.exe/glh2.exe or Hammer of Thyrion (uhexen2) remain OPEN.",
+    "Native MIDI synthesis for embedded .mid tracks inside pak0.pak (beyond external music/<track>.ogg/.wav overrides) and physical audio/controller checks remain OPEN."
+  ]
+}

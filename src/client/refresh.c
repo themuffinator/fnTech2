@@ -599,7 +599,7 @@ void CL_InitRefresh(void)
     // Initialize the rest of graphics subsystems
     V_Init();
     SCR_Init();
-    if (!Com_GameIsQ1()) {
+    if (!Com_GameUsesQ1Runtime()) {
         CG_Init();
     }
     UI_Init();

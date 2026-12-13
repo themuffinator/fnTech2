@@ -36,7 +36,7 @@ typedef struct {
     byte            data[Q1_SIGNON_CHUNK_SIZE];
 } q1_signon_chunk_t;
 
-typedef struct {
+typedef struct q1_client_s {
     bool            active;
     bool            spawned;
     bool            dropasap;
@@ -63,6 +63,12 @@ typedef struct {
     int             old_frags;
     int             last_custom_stats[Q1_MAX_CL_STATS];
     bool            custom_stats_init;
+
+    /* Hexen II per-client class & delta inventory tracking */
+    int             h2_playerclass;
+    int             h2_last_inv[48];
+    char            h2_last_puzzles[8][32];
+    bool            h2_inv_init;
 } q1_client_t;
 
 typedef struct {
@@ -104,6 +110,11 @@ typedef struct {
     int                 max_signon_chunks;
 
     q1_custom_stat_t    custom_stats[Q1_MAX_CL_STATS];
+
+    /* Hexen II server hub & soundtrack state */
+    char                h2_startspot[64];
+    char                h2_midi_name[64];
+    int                 h2_cd_track;
 } q1_server_t;
 
 typedef struct {

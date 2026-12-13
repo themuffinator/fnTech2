@@ -52,6 +52,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | --- | --- | --- | --- | --- | --- |
 | `q1` | `quake`, `quake1`, `id1` | `id1` | Steam App `2310` / local | NetQuake `15`, FitzQuake `666`, RMQ `999`, `.dem` demos | QuakeC v6 bytecode VM (`progs.dat`, architecture-neutral x64/x86/Linux/macOS) |
 | `q1re` | `quake1re`, `q1-rerelease`, `quake-rerelease` | `id1` | Steam App `2310` (`rerelease/`) / local | NetQuake `15`, FitzQuake `666`, RMQ `999`, `.dem` demos | QuakeC bytecode VM (`progs.dat`) + `QuakeEX.kpf` + optional online boundary |
+| `hexen2` | `h2`, `hexen-2`, `hexenii` | `data1` | Steam App `9060` / local | Raven `18` (v1.11), Raven `19` (v1.12 / *Portal of Praevus*), UDP `26900` | HexenC v6 bytecode VM (`progs.dat` / `progs2.dat`, architecture-neutral x64/x86/Linux/macOS) |
 | `q2` | `quake2`, `q2-retail` | `baseq2` | Classic Steam/GOG/local | Vanilla `34` (R1Q2 `35`, Q2PRO `36`, classic `26`–`34` demos) | Classic `GetGameAPI` v1/v2/v3 (`gamex86.dll`, Windows x86) |
 | `q2-demo` | `q2demo`, `quake2-demo` | `baseq2` | Explicit (`-1`) | Legacy demo `26`–`34` | Classic demo `GetGameAPI` v1/v2/v3 + root-dir fallback (`gamex86.dll`, Windows x86) |
 | `q2-test` | `q2test`, `quake2-test` | `baseq2` | Explicit (`-1`) | Protocol `25` demos, loopback `34` SP | Pre-release `GetGameAPI` v1, 42 imports (`gamex86.dll`, Windows x86) |
@@ -95,7 +96,7 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
 
 [`src/common/files.c`](../../src/common/files.c) mounts `.pak`, `.pkz`, and
 `.kpf` archives under the active profile's `FS_BaseGame()` directory (`id1`,
-`baseq2`, `action`, `dday`, or `pball`, exposing `FS_ServerGameDir()` for
+`data1`, `baseq2`, `action`, `dday`, or `pball`, exposing `FS_ServerGameDir()` for
 server info and downloads) using
 natural sorting (`src/common/natsort.c`, matching Rerelease precedence) and
 embeds `fntech2.menu` (with a `q2repro.menu` compatibility alias). `FS_FindBaseDir`

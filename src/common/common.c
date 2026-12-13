@@ -1194,12 +1194,16 @@ void Qcommon_Init(int argc, char **argv)
     logfile_name->changed = logfile_param_changed;
     logfile_enable_changed(logfile_enable);
 
-    if (Com_GameIsQ1()) {
-        // Retail id1/default.cfg sets these cvars before CL_Init runs.
+    if (Com_GameUsesQ1Runtime()) {
+        // Retail id1/default.cfg & data1/default.cfg set these cvars before CL_Init runs.
         Cvar_Get("viewsize", "100", CVAR_ARCHIVE);
         Cvar_Get("gamma", "1", CVAR_ARCHIVE);
         Cvar_Get("volume", "0.7", CVAR_ARCHIVE);
         Cvar_Get("sensitivity", "3", CVAR_ARCHIVE);
+        if (Com_GameIsHexen2()) {
+            Cvar_Get("cl_playerclass", "1", CVAR_ARCHIVE | CVAR_USERINFO);
+            Cvar_Get("bgmtype", "cd", CVAR_ARCHIVE);
+        }
     }
 
     FS_AddConfigFiles(true);
@@ -1232,9 +1236,12 @@ void Qcommon_Init(int argc, char **argv)
 
     // add + commands from command line
     if (!Com_AddLateCommands()) {
-        if (Com_GameIsQ1()) {
+        if (Com_GameUsesQ1Runtime()) {
             if (!COM_DEDICATED) {
-                if (FS_FileExists("quake.rc")) {
+                if (Com_GameIsHexen2() && FS_FileExists("hexen.rc")) {
+                    Cbuf_AddText(&cmd_buffer, "exec hexen.rc\n");
+                    Cbuf_Execute(&cmd_buffer);
+                } else if (FS_FileExists("quake.rc")) {
                     Cbuf_AddText(&cmd_buffer, "exec quake.rc\n");
                     Cbuf_Execute(&cmd_buffer);
                 } else {
@@ -1273,9 +1280,10 @@ void Qcommon_Init(int argc, char **argv)
     // listening for rcon commands (create socket after all configs
     // are executed to make sure port number is properly set)
     if (COM_DEDICATED) {
-        if (Com_GameIsQ1()) {
+        if (Com_GameUsesQ1Runtime()) {
             cvar_t *q1port = Cvar_FindVar("port");
-            Q1_NET_Listen(true, q1port ? q1port->integer : Q1_DEFAULT_PORT);
+            int def_port = Com_GameIsHexen2() ? 26900 : Q1_DEFAULT_PORT;
+            Q1_NET_Listen(true, q1port ? q1port->integer : def_port);
         } else {
             NET_Config(NET_SERVER);
         }

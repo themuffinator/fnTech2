@@ -1,6 +1,6 @@
 # fnTech2 compatibility ledger
 
-All eleven registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+All twelve registered profiles (`q1`, `q1re`, `hexen2`, `q2`, `q2-demo`, `q2-test`, `q2re`,
 `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`) are accessible in every build.
 Experimental status describes incomplete compatibility evidence, not a startup
 restriction.
@@ -17,6 +17,7 @@ immutable startup profiles:
 | --- | --- | --- |
 | Quake (retail `id1` + mission packs `hipnotic`, `rogue` & mods) | `q1` (`quake`, `quake1`, `id1`) | Playable (Win64 x64 & Win32 x86 via 64-bit-safe QuakeC v6/v7 + CSQC VM). Live-verified on OpenGL & Vulkan (`id1`, `hipnotic`, `rogue`, Arcane Dimensions 1.80 with `csprogs.dat` & `effectinfo.txt`, live `game <mod>` switching, Mods/Maps/Server Browsers, widescreen HUD, speedrun demo tooling, `.dem` playback/recording, cross-process `.sav`, UDP `slist` & Protocol `15`, and bidirectional Protocol `15` + `.sav` interop with `QuakeSpasm-Spiked` 0.93.2); direct interactive desktop interop with 1997 `Winquake.exe` and full campaign playthroughs remain `PARTIAL`. |
 | Quake Rerelease (2021 Nightdive / id Software) | `q1re` (`quake1re`, `q1-rerelease`, `quake-rerelease`) | Playable (Win64 x64 & Win32 x86). Immutable `q1re` profile (`auto` → `QuakeEX.kpf` + `id1/`), launcher discovery, `localization/loc_english.txt` (`$qc_*` + `{0}`..`{7}`), `dopa` (`e5m1`), `mg1` (`start`), Nine Inch Nails OGG music, live-toggleable GPU-skinned MD5 + `.lmp` glowmap overrides (`r_q1_md5`) on OpenGL & Vulkan, and quiet optional online-services boundary verified; full Remaster campaign playthroughs and live `ONL-02` sign-off remain open. |
+| Hexen II (retail `data1` + *Portal of Praevus* `portals` & demo) | `hexen2` (`h2`, `hexen-2`, `hexenii`) | Fixture-verified (Win64 x64 & Win32 x86 via architecture-neutral HexenC VM). Immutable `hexen2` profile (`data1`, Steam App `9060`), 8-hull BSP29, `RAPO` v50 MDL + T7G1/T4A4/HOLEY alpha, `IDSP` v2 SPR, HexenC VM (CRCs `38488`/`26905`/`14046`, `CALL1H..8H`, `FETCH_GBL_*`, `CSTATE`/`CWSTATE`, 118 builtins), 6-hull physics & `movechain`, Protocol `18`/`19` (UDP `26900`, `"HEXENII"`, `svc_update_inv`/`svc_reference`), `H2_CE_*` effects, hub saves, HUD/RPG sheet/objectives, and gothic native menus verified via `hexen2_compat_tests` and live OpenGL/Vulkan synthetic fixture captures; retail `data1/pak0.pak`/`pak1.pak`/`portals/pak3.pak` and retail peer interop gates await user-supplied retail files. |
 | Quake II (retail `3.05`–`3.20`/`3.21` + mission packs) | `q2` (`quake2`) | Playable (Win32 x86 retail `3.20` `baseq2`, `xatrix`, `rogue`, `ctf` on OpenGL & Vulkan, 17-map multi-unit sweep, bidirectional retail 1998 `quake2.exe` classic saves, demos `26`–`34` + MVD/GTV, 8 classic community mods, bidirectional proto `34` interop with retail `quake2.exe`, and Linux `libcurl` HTTP downloads); standalone `3.05`–`3.19` DLL probes, full manual campaign playthroughs, and physical audio/input checks remain `PARTIAL`. |
 | Quake II Demo (all official shareware/demo versions) | `q2-demo` (`q2demo`) | Playable on `3.20` demo subset (Win32 x86, `auto` marker detection, OpenGL & Vulkan, classic saves, proto `26`–`34` demos, pre-3.20 root-dir `gamex86.dll` fallback); standalone `3.05`–`3.20` shareware installer probes remain `PARTIAL`. |
 | Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`) | **Supported (Win32 x86)** — all four `q2-test` gates `PASS` against October 1997 `E:\Games\Q2TEST` (root-dir `gamex86.dll`, `demo1`–`demo3`, classic saves + Oct 1997 `save0`, Protocol `25` `demos/demo1.dm2`, OpenGL & Vulkan). |
@@ -58,6 +59,33 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-13 (Hexen II `hexen2` full profile, HexenC VM, 8-hull BSP29, RAPO v50, Protocol 18/19 & OpenGL/Vulkan verification)**:
+  Registered the 12th immutable startup profile `hexen2` (`base_game = "data1"`,
+  aliases `h2`/`hexen-2`/`hexenii`, Steam App `9060`, `fntech2_hexen2.cfg`,
+  launcher `data1` discovery, `"HexenC"` architecture-neutral module resolution,
+  `portals`/*Portal of Praevus* mod naming, and procedural gothic `"H2"` crest
+  emblem). Implemented clean-room Hexen II support behind `Com_GameIsHexen2()`
+  and `Com_GameUsesQ1Runtime()`: 8-hull BSP29 (`80 B` `dmodel_t`, base vs.
+  `portals` hull 4 bounds, `"MIDI"`/`"CD"` worldspawn keys), `RAPO` v50 MDL
+  (separate `num_st`, 16-byte `dnewtriangle_t`, `H2_MF_HOLEY`/T7G1/T4A4 skin
+  transparency) and `IDSP` v2 SPR across OpenGL & Vulkan, HexenC v6 VM
+  (CRCs `38488`/`26905`/`14046`, dynamic field remapping, `CALL1H..8H`,
+  `FETCH_GBL_*`, `CSTATE`/`CWSTATE` 20 Hz, `OP_RAND*`, 118-slot builtin table),
+  6-hull collision/`H2_SOLID_PHASE`/movetypes/`movechain`, Protocol `18`/`19`
+  (UDP `26900`, `"HEXENII"`, `svc_spawnbaseline`, `svc_clientdata`,
+  `svc_update_inv`, `svc_reference` + `H2_U_*` + `svc_clear_edicts`,
+  `H2_TE_STREAM_*`, `clc_move` + `light_level`, `H2_CLC_*`), `H2_CE_*` client
+  effects, hub level transition persistence (`H2_Hub_*`), `strings.txt`/
+  `puzzles.txt`/`infolist.txt`/`maplist.txt` (`progs2.dat`), `gfx/menu/conchars.lmp`
+  font fallback with quiet `gfx.wad` absence, Hexen II HUD (`+showinfo`,
+  `+infoplaque`, `invleft`/`invright`/`invuse`), and native class/difficulty
+  menus. Verified clean `win64-dev` (`21/21` Meson tests including
+  `hexen2_compat_tests`) and `win32-dev` (`21/21` Meson tests) builds,
+  `100/100` Python tests, headless `fntech2.ded.exe` (UDP `26900`, Protocol
+  `19`), and windowed OpenGL + Vulkan visual parity captures against a
+  clean-room synthetic `data1/` fixture ([record](2026-12-13-hexen2-support.md)).
+  Live retail `data1/pak0.pak`/`pak1.pak`/`portals/pak3.pak` and retail peer
+  interop gates remain open awaiting user-supplied retail files.
 - **2026-12-12 (Quake II Rerelease `q2re`, classic `q2`, community mods & MVD/HTTP verification)**:
   Fixed `cgame` session lifecycle tracking (`CG_InitSession`/`CG_ShutdownSession`,
   `cl.attractloop` in `CG_CL_InAutoDemoLoop`), `cgame.c` KFont `scale` metrics
@@ -444,3 +472,14 @@ unresolved regressions.
 | Wire protocol (`34` PB2 extensions) & retail multiplayer interop | Live + Interop | `PARTIAL` | Interop Direction A (fnTech2 Win32 Vulkan → retail `paintball2.exe` Build 48 dedicated server on UDP `27922`, Protocol `34`, `0` spurious downloads) and `fntech2.exe` ↔ `fntech2.ded.exe` UDP `27923` Protocol `34` verified in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). Interop Direction B (retail graphical `paintball2.exe` client → `fntech2.ded`) blocked on this host inside retail `ref_pbgl.dll` startup. |
 | Demo playback & recording (`.dm2`, Protocol `34`) | Fixture + Live | `PASS` | Protocol `34` `record` → `stop` → `demo` round-trip (`8,727 B` `pb2_test.dm2`) verified on `arenaball` in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). |
 | Rendering (OpenGL & Vulkan SKM/skybox parity), HUD, menus & audio | Live | `PARTIAL` | OpenGL & native Vulkan visual parity (`arenaball`, `castle1`, `pb2dm1`, `1024×1024` `env/hr4/*.jpg` skyboxes with `CS_SKY` fog-suffix stripping and Vulkan `SURF_SKY \| SURF_NODRAW` portal fix, 7-mesh SKM1+SKP team players & weapons, native Paintball 2 HUD, OpenAL Soft WASAPI) verified in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). Custom Paintball 2 `.txt` menus, scoreboard/vote UI, 3D world flag indicators, `char_colors.tga` colored text, and `CS_SKY` fog activation remain open. |
+
+## Hexen II (`hexen2`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, `data1/` marker probing & startup profile isolation | Unit + Fixture | `PASS` | `hexen2` profile catalog (`FNTECH2_PROFILE_HEXEN2`, aliases `h2`/`hexen-2`/`hexenii`, Steam App `9060`), `data1/` marker probing (`strings.txt`/`progs.dat`/`pak0.pak`), strict Protocol `18`/`19` isolation, `fntech2_hexen2.cfg` scoping, launcher discovery, `"HexenC"` arch-neutral dispatch, and gothic `"H2"` emblem verified in `game_profile_tests`, `launcher_core_tests`, `hexen2_compat_tests`, and [2026-12-13 Hexen II support](2026-12-13-hexen2-support.md). |
+| Filesystem, 8-hull BSP29, `RAPO` v50 MDL, `IDSP` v2 SPR & text tables | Unit + Fixture + Live | `PARTIAL` | 8-hull `80 B` `dmodel_t`, base vs. `portals` hull 4 bounds, `RAPO` v50 (`num_st`, 16-byte `dnewtriangle_t`, T7G1/T4A4/HOLEY transparency), `IDSP` v2, `strings.txt`/`puzzles.txt`/`infolist.txt`/`maplist.txt` (`progs2.dat`), and `gfx/menu/conchars.lmp` verified via `hexen2_compat_tests` and synthetic fixture on OpenGL & Vulkan in [2026-12-13 Hexen II support](2026-12-13-hexen2-support.md). Live retail `data1/pak0.pak`, `pak1.pak`, and `portals/pak3.pak` probes await user-supplied retail files. |
+| HexenC VM (`progs.dat` / `progs2.dat`) & 6-hull physics | Build (x64/x86) + Unit + Live | `PARTIAL` | Win64 & Win32 clean builds (`21/21` Meson tests each), HexenC CRCs `38488`/`26905`/`14046`, dynamic field remapping, `CALL1H..8H`, `FETCH_GBL_*`, `CSTATE`/`CWSTATE`, `OP_RAND*`, 118 builtins, 6-hull selection, `H2_SOLID_PHASE`, `H2_MOVETYPE_*`, and `movechain` verified via `hexen2_compat_tests` and synthetic live runtime in [2026-12-13 Hexen II support](2026-12-13-hexen2-support.md). Retail `progs.dat`/`progs2.dat` campaign execution awaits user-supplied retail files. |
+| Wire protocol (`18`/`19`), UDP `26900` & retail multiplayer interop | Fixture + Live + Interop | `PARTIAL` | Protocol `19` loopback & UDP `26900` (`"HEXENII"`) server/client (`svc_spawnbaseline`, `svc_clientdata`, `svc_update_inv`, `svc_reference` + `H2_U_*` + `svc_clear_edicts`, `H2_TE_STREAM_*`, `clc_move` + `light_level`) verified in `hexen2_compat_tests`, headless `fntech2.ded.exe`, and windowed OpenGL/Vulkan runs in [2026-12-13 Hexen II support](2026-12-13-hexen2-support.md). Bidirectional interop with retail `h2.exe`/`glh2.exe` or *Hammer of Thyrion* awaits retail data. |
+| Hub saves, campaign, demos (`.dem`) & *Portal of Praevus* | Live + Interop | `OPEN` | Hub level snapshot persistence (`H2_Hub_*` on `changelevel <map> [startspot]`), `maplist.txt` (`progs2.dat`), and 5th-class Demoness support are implemented and unit-tested; live multi-map hub playthroughs, `.dem` demo playback/recording, and retail save exchange await user-supplied retail installations. |
+| Rendering (OpenGL & Vulkan), HUD, menus, `H2_CE_*` effects & audio | Live | `PARTIAL` | Windowed OpenGL & Vulkan pixel-parity renders of 8-hull BSP29, rotating `RAPO` v50 crystal relic, Hexen II HUD (`+showinfo`, `+infoplaque`, `invleft`/`invright`/`invuse`), and gothic native menu (`menu_singleplayer`) verified against the synthetic fixture with zero console warnings in [2026-12-13 Hexen II support](2026-12-13-hexen2-support.md). Retail `.lmp` HUD/menu artwork, native `.mid` synthesis (beyond external `music/<track>.ogg`), and physical audio/input checks remain open. |

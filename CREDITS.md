@@ -83,6 +83,12 @@ remain authoritative.
   protocol reference specifications for fnTech2's SKM1+SKP skeletal baker
   (`inc/format/skm.h`, `src/common/skm.c`), Paintball 2 `hr4/` texture scaling,
   Protocol 34 print/temp-entity extensions, and client HUD layout.
+- Raven Software's GPL-2.0-or-later *Hexen II* source release and the
+  GPL-2.0-or-later [FTEQW](https://github.com/fte-team/fteqw) engine (reference
+  observations only): consulted for exact Hexen II (`hexen2`) file format,
+  8-hull BSP29, `RAPO` v50 MDL, HexenC opcode/builtin table, and Protocol
+  `18`/`19` wire contracts implemented clean-room in `inc/q1/h2_defs.h` and
+  `src/q1/h2_*.c`.
 
 ## Third-party libraries and components
 

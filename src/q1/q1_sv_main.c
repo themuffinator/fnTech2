@@ -12,6 +12,7 @@ version.
 ===========================================================================
 */
 
+#include "q1/h2_defs.h"
 #include "q1/q1_server.h"
 #include "q1/q1_client.h"
 #include "q1/q1_effectinfo.h"
@@ -117,6 +118,14 @@ int Q1_SV_ChooseProtocol(const bsp_t *world, int requested_proto, int entity_blo
                          bool has_alpha_field, bool has_scale_field, uint32_t *out_flags)
 {
     uint32_t flags = 0;
+    if (Com_GameIsHexen2() ||
+        requested_proto == H2_PROTOCOL_RAVEN_111 ||
+        requested_proto == H2_PROTOCOL_RAVEN_112) {
+        if (out_flags) *out_flags = 0;
+        return (requested_proto == H2_PROTOCOL_RAVEN_111)
+                   ? H2_PROTOCOL_RAVEN_111
+                   : H2_PROTOCOL_RAVEN_112;
+    }
     if (requested_proto == Q1_PROTOCOL_NETQUAKE) {
         if (out_flags) *out_flags = 0;
         return Q1_PROTOCOL_NETQUAKE;
@@ -210,7 +219,9 @@ bool Q1_IsRogue(void)
 void Q1_NET_GetServerInfoCallback(q1_net_server_info_t *out)
 {
     if (!out) return;
-    out->hostname = (q1_hostname && q1_hostname->string[0]) ? q1_hostname->string : "fnTech2 Quake";
+    out->hostname = (q1_hostname && q1_hostname->string[0])
+                        ? q1_hostname->string
+                        : (Com_GameIsHexen2() ? "fnTech2 Hexen II" : "fnTech2 Quake");
     out->mapname = q1_sv.name;
     out->max_players = q1_svs.maxclients;
     out->server_active = q1_sv.active;
@@ -379,10 +390,19 @@ void Q1_SV_StartSound(q1_edict_t *entity, int channel, const char *sample,
  * Client signon, spawn & drop
  * ========================================================================= */
 
+static bool H2_SV_IsHexen2Protocol(int proto)
+{
+    return proto == H2_PROTOCOL_RAVEN_111 || proto == H2_PROTOCOL_RAVEN_112;
+}
+
 static void Q1_SV_SendServerinfo(q1_client_t *client)
 {
+    const bool is_h2 = H2_SV_IsHexen2Protocol(q1_sv.protocol);
+
     SZ_WriteByte(&client->message, Q1_SVC_PRINT);
-    SZ_WriteString(&client->message, va("\002\nfnTech2 Quake 1 server (protocol %d)\n", q1_sv.protocol));
+    SZ_WriteString(&client->message,
+                   va("\002\nfnTech2 %s server (protocol %d)\n",
+                      is_h2 ? "Hexen II" : "Quake 1", q1_sv.protocol));
 
     SZ_WriteByte(&client->message, Q1_SVC_SERVERINFO);
     SZ_WriteLong(&client->message, q1_sv.protocol);
@@ -407,10 +427,15 @@ static void Q1_SV_SendServerinfo(q1_client_t *client)
     }
     SZ_WriteByte(&client->message, 0);
 
-    // Send CD music track
+    // Send CD / MIDI soundtrack metadata
+    int cd_track = is_h2 && q1_sv.h2_cd_track > 0 ? q1_sv.h2_cd_track : (int)Q1_EDICT_NUM(0)->v.sounds;
     SZ_WriteByte(&client->message, Q1_SVC_CDTRACK);
-    SZ_WriteByte(&client->message, (int)Q1_EDICT_NUM(0)->v.sounds);
-    SZ_WriteByte(&client->message, (int)Q1_EDICT_NUM(0)->v.sounds);
+    SZ_WriteByte(&client->message, cd_track);
+    SZ_WriteByte(&client->message, cd_track);
+    if (is_h2 && q1_sv.h2_midi_name[0]) {
+        SZ_WriteByte(&client->message, H2_SVC_MIDI_NAME);
+        SZ_WriteString(&client->message, q1_sv.h2_midi_name);
+    }
 
     // Set view entity
     SZ_WriteByte(&client->message, Q1_SVC_SETVIEW);
@@ -542,6 +567,38 @@ static void Q1_SV_CreateBaseline(void)
             svent->baseline.modelindex = (uint16_t)Q1_SV_ModelIndex(Q1_PR_GetString(svent->v.model));
         }
 
+        const bool is_h2 = H2_SV_IsHexen2Protocol(q1_sv.protocol);
+        if (is_h2) {
+            byte h2_scale = 0;
+            byte h2_df = (byte)Q_clip((int)H2_E_GetFloat(svent, q1_pr.h2_f.drawflags, 0.0f), 0, 255);
+            byte h2_al = (byte)Q_clip((int)H2_E_GetFloat(svent, q1_pr.h2_f.abslight, 0.0f), 0, 255);
+            if (q1_pr.ofs_scale >= 0) {
+                float scf = H2_E_GetFloat(svent, q1_pr.ofs_scale, 0.0f);
+                if (scf > 0.0f && fabsf(scf - 1.0f) > 0.01f) {
+                    h2_scale = (byte)Q_clip((int)roundf(scf * 100.0f), 1, 255);
+                }
+            }
+            svent->baseline.scale = h2_scale;
+            svent->baseline.drawflags = h2_df;
+            svent->baseline.abslight = h2_al;
+
+            sizebuf_t *sb = Q1_SV_SignonWriteBuf(48);
+            SZ_WriteByte(sb, Q1_SVC_SPAWNBASELINE);
+            SZ_WriteShort(sb, entnum);
+            SZ_WriteShort(sb, svent->baseline.modelindex);
+            SZ_WriteByte(sb, svent->baseline.frame & 255);
+            SZ_WriteByte(sb, svent->baseline.colormap);
+            SZ_WriteByte(sb, svent->baseline.skin);
+            SZ_WriteByte(sb, svent->baseline.scale);
+            SZ_WriteByte(sb, svent->baseline.drawflags);
+            SZ_WriteByte(sb, svent->baseline.abslight);
+            for (int i = 0; i < 3; i++) {
+                Q1_MSG_WriteCoord(sb, svent->baseline.origin[i], q1_sv.protocol_flags);
+                Q1_MSG_WriteAngle(sb, svent->baseline.angles[i], q1_sv.protocol_flags);
+            }
+            continue;
+        }
+
         byte alpha = svent->alpha;
         if (q1_pr.ofs_alpha >= 0) {
             q1_eval_t *va = Q1_GetEdictFieldValue(svent, q1_pr.ofs_alpha);
@@ -625,6 +682,41 @@ static void Q1_SV_WriteClientdataToMessage(q1_edict_t *ent, sizebuf_t *msg)
             Q1_MSG_WriteAngle(msg, ent->v.angles[i], q1_sv.protocol_flags);
         }
         ent->v.fixangle = 0.0f;
+    }
+
+    if (H2_SV_IsHexen2Protocol(q1_sv.protocol)) {
+        uint32_t h2_bits = 0;
+        if (ent->v.view_ofs[2] != Q1_DEFAULT_VIEWHEIGHT) h2_bits |= Q1_SU_VIEWHEIGHT;
+        if (ent->v.idealpitch)                           h2_bits |= Q1_SU_IDEALPITCH;
+        float idealroll = H2_E_GetFloat(ent, q1_pr.h2_f.idealroll, 0.0f);
+        if (idealroll != 0.0f)                           h2_bits |= H2_SU_IDEALROLL;
+
+        h2_bits |= Q1_SU_ITEMS;
+        if ((int)ent->v.flags & Q1_FL_ONGROUND) h2_bits |= Q1_SU_ONGROUND;
+        if (ent->v.waterlevel >= 2.0f)          h2_bits |= Q1_SU_INWATER;
+        for (int i = 0; i < 3; i++) {
+            if (ent->v.punchangle[i]) h2_bits |= (Q1_SU_PUNCH1 << i);
+            if (ent->v.velocity[i])   h2_bits |= (Q1_SU_VELOCITY1 << i);
+        }
+        int weaponframe = (int)ent->v.weaponframe;
+        int armorvalue  = (int)ent->v.armorvalue;
+        int weaponmodel = Q1_SV_ModelIndex(Q1_PR_GetString(ent->v.weaponmodel));
+        h2_bits |= Q1_SU_WEAPONFRAME | Q1_SU_ARMOR | Q1_SU_WEAPON;
+
+        SZ_WriteByte(msg, Q1_SVC_CLIENTDATA);
+        SZ_WriteShort(msg, (int)(h2_bits & 0xffffu));
+        if (h2_bits & Q1_SU_VIEWHEIGHT) SZ_WriteByte(msg, (int)ent->v.view_ofs[2] & 0xff);
+        if (h2_bits & Q1_SU_IDEALPITCH) SZ_WriteByte(msg, (int)ent->v.idealpitch & 0xff);
+        if (h2_bits & H2_SU_IDEALROLL)  SZ_WriteByte(msg, (int)idealroll & 0xff);
+        for (int i = 0; i < 3; i++) {
+            if (h2_bits & (Q1_SU_PUNCH1 << i))    SZ_WriteByte(msg, (int)ent->v.punchangle[i] & 0xff);
+            if (h2_bits & (Q1_SU_VELOCITY1 << i)) SZ_WriteByte(msg, (int)(ent->v.velocity[i] / 16.0f) & 0xff);
+        }
+        SZ_WriteLong(msg, (int32_t)ent->v.items);
+        if (h2_bits & Q1_SU_WEAPONFRAME) SZ_WriteByte(msg, weaponframe & 0xff);
+        if (h2_bits & Q1_SU_ARMOR)       SZ_WriteByte(msg, armorvalue & 0xff);
+        if (h2_bits & Q1_SU_WEAPON)      SZ_WriteShort(msg, weaponmodel & 0xffff);
+        return;
     }
 
     uint32_t bits = 0;
@@ -720,8 +812,239 @@ static void Q1_SV_WriteClientdataToMessage(q1_edict_t *ent, sizebuf_t *msg)
     if (bits & Q1_SU_WEAPONALPHA)  SZ_WriteByte(msg, weaponalpha);
 }
 
+void H2_SV_WriteInventoryUpdate(q1_client_t *cl, sizebuf_t *msg, bool force_all)
+{
+    if (!cl || !cl->edict || !msg) return;
+    const q1_edict_t *ent = cl->edict;
+
+    int cur[46];
+    memset(cur, 0, sizeof(cur));
+    cur[0]  = (int)ent->v.health;
+    cur[1]  = (int)H2_E_GetFloat(ent, q1_pr.h2_f.level, 1.0f);
+    cur[2]  = (int)H2_E_GetFloat(ent, q1_pr.h2_f.intelligence, 0.0f);
+    cur[3]  = (int)H2_E_GetFloat(ent, q1_pr.h2_f.wisdom, 0.0f);
+    cur[4]  = (int)H2_E_GetFloat(ent, q1_pr.h2_f.strength, 0.0f);
+    cur[5]  = (int)H2_E_GetFloat(ent, q1_pr.h2_f.dexterity, 0.0f);
+    cur[6]  = (int)ent->v.weapon;
+    cur[7]  = (int)H2_E_GetFloat(ent, q1_pr.h2_f.bluemana, 0.0f);
+    cur[8]  = (int)H2_E_GetFloat(ent, q1_pr.h2_f.greenmana, 0.0f);
+    cur[9]  = (int)H2_E_GetFloat(ent, q1_pr.h2_f.experience, 0.0f);
+    for (int i = 0; i < H2_NUM_ARTIFACTS; i++) {
+        cur[10 + i] = (int)H2_E_GetFloat(ent, q1_pr.h2_f.cnt_artifacts[i], 0.0f);
+    }
+    cur[25] = (int)H2_E_GetFloat(ent, q1_pr.h2_f.artifact_active, 0.0f);
+    cur[26] = (int)H2_E_GetFloat(ent, q1_pr.h2_f.artifact_low, 0.0f);
+    cur[27] = (int)ent->v.movetype;
+    cur[28] = (int)H2_E_GetFloat(ent, q1_pr.h2_f.cameramode, 0.0f);
+    cur[29] = (int)(H2_E_GetFloat(ent, q1_pr.h2_f.hasted, 1.0f) * 100.0f);
+    cur[30] = (int)H2_E_GetFloat(ent, q1_pr.h2_f.inventory, 0.0f);
+    cur[31] = (int)H2_E_GetFloat(ent, q1_pr.h2_f.rings_active, 0.0f);
+
+    cur[32] = (int)H2_E_GetFloat(ent, q1_pr.h2_f.rings_low, 0.0f);
+    for (int i = 0; i < 4; i++) {
+        cur[33 + i] = (int)H2_E_GetFloat(ent, q1_pr.h2_f.armor[i], 0.0f);
+        cur[37 + i] = (int)H2_E_GetFloat(ent, q1_pr.h2_f.ring_t[i], 0.0f);
+    }
+    cur[41] = (int)ent->v.max_health;
+    cur[42] = (int)H2_E_GetFloat(ent, q1_pr.h2_f.max_mana, 100.0f);
+    cur[43] = (int)ent->v.flags;
+    cur[44] = (int)q1_pr.h2_info_plaque[0];
+    cur[45] = (int)q1_pr.h2_info_plaque[1];
+
+    uint32_t sc1 = 0, sc2 = 0;
+    for (int i = 0; i < 32; i++) {
+        if (force_all || !cl->h2_inv_init || cl->h2_last_inv[i] != cur[i]) {
+            sc1 |= (1u << i);
+        }
+    }
+    for (int i = 0; i < 9; i++) { /* rings_low + 4 armor + 4 ring_t */
+        if (force_all || !cl->h2_inv_init || cl->h2_last_inv[32 + i] != cur[32 + i]) {
+            sc2 |= (1u << i);
+        }
+    }
+    const char *puz_str[8];
+    for (int i = 0; i < 8; i++) {
+        puz_str[i] = H2_E_GetString(ent, q1_pr.h2_f.puzzle_inv[i]);
+        if (!puz_str[i]) puz_str[i] = "";
+        if (force_all || !cl->h2_inv_init || strcmp(cl->h2_last_puzzles[i], puz_str[i]) != 0) {
+            sc2 |= (1u << (11 + i));
+        }
+    }
+    if (force_all || !cl->h2_inv_init || cl->h2_last_inv[41] != cur[41]) sc2 |= (1u << 19);
+    if (force_all || !cl->h2_inv_init || cl->h2_last_inv[42] != cur[42]) sc2 |= (1u << 20);
+    if (force_all || !cl->h2_inv_init || cl->h2_last_inv[43] != cur[43]) sc2 |= (1u << 21);
+    if (force_all || !cl->h2_inv_init || cl->h2_last_inv[44] != cur[44]) sc2 |= (1u << 22);
+    if (force_all || !cl->h2_inv_init || cl->h2_last_inv[45] != cur[45]) sc2 |= (1u << 23);
+
+    if (!sc1 && !sc2) {
+        return;
+    }
+
+    byte test = 0;
+    if (sc1 & 0x000000ffu) test |= (1u << 0);
+    if (sc1 & 0x0000ff00u) test |= (1u << 1);
+    if (sc1 & 0x00ff0000u) test |= (1u << 2);
+    if (sc1 & 0xff000000u) test |= (1u << 3);
+    if (sc2 & 0x000000ffu) test |= (1u << 4);
+    if (sc2 & 0x0000ff00u) test |= (1u << 5);
+    if (sc2 & 0x00ff0000u) test |= (1u << 6);
+    if (sc2 & 0xff000000u) test |= (1u << 7);
+
+    SZ_WriteByte(msg, H2_SVC_UPDATE_INV);
+    SZ_WriteByte(msg, test);
+    if (test & (1u << 0)) SZ_WriteByte(msg, (int)((sc1 >> 0) & 0xffu));
+    if (test & (1u << 1)) SZ_WriteByte(msg, (int)((sc1 >> 8) & 0xffu));
+    if (test & (1u << 2)) SZ_WriteByte(msg, (int)((sc1 >> 16) & 0xffu));
+    if (test & (1u << 3)) SZ_WriteByte(msg, (int)((sc1 >> 24) & 0xffu));
+    if (test & (1u << 4)) SZ_WriteByte(msg, (int)((sc2 >> 0) & 0xffu));
+    if (test & (1u << 5)) SZ_WriteByte(msg, (int)((sc2 >> 8) & 0xffu));
+    if (test & (1u << 6)) SZ_WriteByte(msg, (int)((sc2 >> 16) & 0xffu));
+    if (test & (1u << 7)) SZ_WriteByte(msg, (int)((sc2 >> 24) & 0xffu));
+
+    if (sc1 & (1u <<  0)) SZ_WriteShort(msg, cur[0]);
+    for (int i = 1; i <= 8; i++) {
+        if (sc1 & (1u << i)) SZ_WriteByte(msg, cur[i] & 0xff);
+    }
+    if (sc1 & (1u <<  9)) SZ_WriteLong(msg, cur[9]);
+    for (int i = 10; i <= 24; i++) {
+        if (sc1 & (1u << i)) SZ_WriteByte(msg, cur[i] & 0xff);
+    }
+    if (sc1 & (1u << 25)) Q1_MSG_WriteFloat(msg, (float)cur[25]);
+    if (sc1 & (1u << 26)) Q1_MSG_WriteFloat(msg, (float)cur[26]);
+    if (sc1 & (1u << 27)) SZ_WriteByte(msg, cur[27] & 0xff);
+    if (sc1 & (1u << 28)) SZ_WriteByte(msg, cur[28] & 0xff);
+    if (sc1 & (1u << 29)) Q1_MSG_WriteFloat(msg, (float)cur[29] * 0.01f);
+    if (sc1 & (1u << 30)) SZ_WriteByte(msg, cur[30] & 0xff);
+    if (sc1 & (1u << 31)) Q1_MSG_WriteFloat(msg, (float)cur[31]);
+
+    if (sc2 & (1u <<  0)) Q1_MSG_WriteFloat(msg, (float)cur[32]);
+    for (int i = 1; i <= 8; i++) {
+        if (sc2 & (1u << i)) SZ_WriteByte(msg, cur[32 + i] & 0xff);
+    }
+    for (int i = 0; i < 8; i++) {
+        if (sc2 & (1u << (11 + i))) {
+            SZ_WriteString(msg, puz_str[i]);
+            Q_strlcpy(cl->h2_last_puzzles[i], puz_str[i], sizeof(cl->h2_last_puzzles[i]));
+        }
+    }
+    if (sc2 & (1u << 19)) SZ_WriteShort(msg, cur[41]);
+    if (sc2 & (1u << 20)) SZ_WriteByte(msg, cur[42] & 0xff);
+    if (sc2 & (1u << 21)) Q1_MSG_WriteFloat(msg, (float)cur[43]);
+    if (sc2 & (1u << 22)) SZ_WriteLong(msg, cur[44]);
+    if (sc2 & (1u << 23)) SZ_WriteLong(msg, cur[45]);
+
+    memcpy(cl->h2_last_inv, cur, sizeof(cur));
+    cl->h2_inv_init = true;
+}
+
+static void H2_SV_WriteEntitiesToClient(q1_edict_t *clent, sizebuf_t *msg)
+{
+    vec3_t org;
+    VectorAdd(clent->v.origin, clent->v.view_ofs, org);
+
+    const byte *pvs = NULL;
+    if (q1_sv.worldmodel && q1_sv.worldmodel->nodes) {
+        const mleaf_t *leaf = BSP_PointLeaf(q1_sv.worldmodel->nodes, org);
+        if (leaf && leaf->cluster >= 0) {
+            pvs = BSP_GetPvs(q1_sv.worldmodel, leaf->cluster);
+        }
+    }
+
+    static byte h2_frame_seq = 0;
+    SZ_WriteByte(msg, H2_SVC_REFERENCE);
+    SZ_WriteByte(msg, 0);
+    SZ_WriteByte(msg, ++h2_frame_seq);
+
+    const size_t max_datagram_sz = Q1_MAX_DATAGRAM - 64;
+    for (int e = 1; e < q1_sv.num_edicts; e++) {
+        q1_edict_t *ent = Q1_EDICT_NUM(e);
+        if (ent->free) continue;
+        if (ent != clent && (!ent->v.modelindex || !*Q1_PR_GetString(ent->v.model))) continue;
+        int effects = (int)ent->v.effects;
+        if (ent != clent && (effects & H2_EF_NODRAW)) continue;
+
+        if (ent != clent && pvs && ent->num_leafs > 0 && ent->num_leafs < Q1_MAX_ENT_LEAFS) {
+            bool visible = false;
+            for (int i = 0; i < ent->num_leafs; i++) {
+                if (Q_IsBitSet(pvs, ent->leafnums[i])) {
+                    visible = true;
+                    break;
+                }
+            }
+            if (!visible) continue;
+        }
+        if (msg->cursize >= max_datagram_sz) break;
+
+        int modelidx = (int)ent->v.modelindex;
+        int frame    = (int)ent->v.frame;
+        int colormap = (int)ent->v.colormap;
+        int skin     = (int)ent->v.skin;
+        byte drawflags = (byte)Q_clip((int)H2_E_GetFloat(ent, q1_pr.h2_f.drawflags, 0.0f), 0, 255);
+        byte abslight  = (byte)Q_clip((int)H2_E_GetFloat(ent, q1_pr.h2_f.abslight, 0.0f), 0, 255);
+        byte h2_scale  = 0;
+        if (q1_pr.ofs_scale >= 0) {
+            float scf = H2_E_GetFloat(ent, q1_pr.ofs_scale, 0.0f);
+            if (scf > 0.0f && fabsf(scf - 1.0f) > 0.01f) {
+                h2_scale = (byte)Q_clip((int)roundf(scf * 100.0f), 1, 255);
+            }
+        }
+
+        uint32_t bits = 0;
+        for (int i = 0; i < 3; i++) {
+            float miss = ent->v.origin[i] - ent->baseline.origin[i];
+            if (miss < -0.1f || miss > 0.1f) bits |= (H2_U_ORIGIN1 << i);
+        }
+        if (ent->v.angles[0] != ent->baseline.angles[0]) bits |= H2_U_ANGLE1;
+        if (ent->v.angles[1] != ent->baseline.angles[1]) bits |= H2_U_ANGLE2;
+        if (ent->v.angles[2] != ent->baseline.angles[2]) bits |= H2_U_ANGLE3;
+        if (ent->v.movetype == Q1_MOVETYPE_STEP)         bits |= H2_U_NOLERP;
+        if (ent->baseline.modelindex != modelidx)        bits |= H2_U_MODEL;
+        if (ent->baseline.frame != frame)                bits |= H2_U_FRAME;
+        if (ent->baseline.colormap != colormap)          bits |= H2_U_COLORMAP;
+        if (ent->baseline.skin != skin || ent->baseline.drawflags != drawflags) bits |= H2_U_SKIN;
+        if ((ent->baseline.effects & 0xff) != (effects & 0xff)) bits |= H2_U_EFFECTS;
+        if (ent->baseline.scale != h2_scale || ent->baseline.abslight != abslight) bits |= H2_U_SCALE;
+        if (e >= 256) bits |= H2_U_LONGENTITY;
+
+        if (bits >= 65536u) bits |= H2_U_EVENMORE;
+        if (bits >= 256u)   bits |= H2_U_MOREBITS;
+
+        SZ_WriteByte(msg, (int)(bits | H2_U_SIGNAL));
+        if (bits & H2_U_MOREBITS) SZ_WriteByte(msg, (int)((bits >> 8) & 0xffu));
+        if (bits & H2_U_EVENMORE) SZ_WriteByte(msg, (int)((bits >> 16) & 0xffu));
+        if (bits & H2_U_LONGENTITY) SZ_WriteShort(msg, e);
+        else                        SZ_WriteByte(msg, e & 0xff);
+
+        if (bits & H2_U_MODEL)    SZ_WriteShort(msg, modelidx & 0xffff);
+        if (bits & H2_U_FRAME)    SZ_WriteByte(msg, frame & 0xff);
+        if (bits & H2_U_COLORMAP) SZ_WriteByte(msg, colormap & 0xff);
+        if (bits & H2_U_SKIN) {
+            SZ_WriteByte(msg, skin & 0xff);
+            SZ_WriteByte(msg, drawflags);
+        }
+        if (bits & H2_U_EFFECTS)  SZ_WriteByte(msg, effects & 0xff);
+        if (bits & H2_U_ORIGIN1)  Q1_MSG_WriteCoord(msg, ent->v.origin[0], q1_sv.protocol_flags);
+        if (bits & H2_U_ANGLE1)   Q1_MSG_WriteAngle(msg, ent->v.angles[0], q1_sv.protocol_flags);
+        if (bits & H2_U_ORIGIN2)  Q1_MSG_WriteCoord(msg, ent->v.origin[1], q1_sv.protocol_flags);
+        if (bits & H2_U_ANGLE2)   Q1_MSG_WriteAngle(msg, ent->v.angles[1], q1_sv.protocol_flags);
+        if (bits & H2_U_ORIGIN3)  Q1_MSG_WriteCoord(msg, ent->v.origin[2], q1_sv.protocol_flags);
+        if (bits & H2_U_ANGLE3)   Q1_MSG_WriteAngle(msg, ent->v.angles[2], q1_sv.protocol_flags);
+        if (bits & H2_U_SCALE) {
+            SZ_WriteByte(msg, h2_scale);
+            SZ_WriteByte(msg, abslight);
+        }
+    }
+
+    SZ_WriteByte(msg, H2_SVC_CLEAR_EDICTS);
+    SZ_WriteByte(msg, 0);
+}
+
 static void Q1_SV_WriteEntitiesToClient(q1_edict_t *clent, sizebuf_t *msg)
 {
+    if (H2_SV_IsHexen2Protocol(q1_sv.protocol)) {
+        H2_SV_WriteEntitiesToClient(clent, msg);
+        return;
+    }
     vec3_t org;
     VectorAdd(clent->v.origin, clent->v.view_ofs, org);
 
@@ -897,8 +1220,12 @@ static bool Q1_SV_SendClientDatagram(q1_client_t *client)
 
     Q1_SV_WriteClientdataToMessage(client->edict, &msg);
 
+    if (H2_SV_IsHexen2Protocol(q1_sv.protocol)) {
+        H2_SV_WriteInventoryUpdate(client, &msg, false);
+    }
+
     /* Emit custom CSQC stats (addstat #232) on FitzQuake 666 / RMQ 999 */
-    if (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE && client->edict && q1_pr.progs) {
+    if (!H2_SV_IsHexen2Protocol(q1_sv.protocol) && q1_sv.protocol != Q1_PROTOCOL_NETQUAKE && client->edict && q1_pr.progs) {
         const float *ef = (const float *)&client->edict->v;
         for (int s = 32; s < Q1_MAX_CL_STATS; s++) {
             const q1_custom_stat_t *cs = &q1_sv.custom_stats[s];
@@ -1103,6 +1430,11 @@ void Q1_SV_ExecuteClientStringCmdDefault(const char *s)
             SZ_WriteByte(&q1_host_client->message, Q1_SVC_UPDATECOLORS);
             SZ_WriteByte(&q1_host_client->message, i);
             SZ_WriteByte(&q1_host_client->message, cl->colors);
+            if (H2_SV_IsHexen2Protocol(q1_sv.protocol)) {
+                SZ_WriteByte(&q1_host_client->message, H2_SVC_UPDATECLASS);
+                SZ_WriteByte(&q1_host_client->message, i);
+                SZ_WriteByte(&q1_host_client->message, cl->h2_playerclass ? cl->h2_playerclass : H2_CLASS_PALADIN);
+            }
         }
 
         // Send all 64 lightstyles
@@ -1136,6 +1468,19 @@ void Q1_SV_ExecuteClientStringCmdDefault(const char *s)
             ent->v.colormap = (float)Q1_NUM_FOR_EDICT(ent);
             ent->v.team = (float)((q1_host_client->colors & 15) + 1);
             ent->v.netname = Q1_PR_SetEngineString(q1_host_client->name);
+            if (q1_pr.is_hexen2) {
+                int pcls = q1_host_client->h2_playerclass;
+                if (pcls < H2_CLASS_PALADIN || pcls > H2_CLASS_DEMONESS) {
+                    cvar_t *pc = Cvar_FindVar("cl_playerclass");
+                    pcls = (pc && pc->integer >= H2_CLASS_PALADIN && pc->integer <= H2_CLASS_DEMONESS)
+                               ? pc->integer : H2_CLASS_PALADIN;
+                    q1_host_client->h2_playerclass = pcls;
+                }
+                H2_E_SetFloat(ent, q1_pr.h2_f.playerclass, (float)pcls);
+                if (q1_pr.h2_g.cl_playerclass > 0) {
+                    q1_pr.globals[q1_pr.h2_g.cl_playerclass] = (float)pcls;
+                }
+            }
 
             for (int i = 0; i < Q1_NUM_SPAWN_PARMS; i++) {
                 (&q1_pr.global_struct->parm1)[i] = q1_host_client->spawn_parms[i];
@@ -1160,6 +1505,10 @@ void Q1_SV_ExecuteClientStringCmdDefault(const char *s)
         }
 
         Q1_SV_WriteClientdataToMessage(ent, &q1_host_client->message);
+        if (H2_SV_IsHexen2Protocol(q1_sv.protocol)) {
+            q1_host_client->h2_inv_init = false;
+            H2_SV_WriteInventoryUpdate(q1_host_client, &q1_host_client->message, true);
+        }
 
         SZ_WriteByte(&q1_host_client->message, Q1_SVC_SIGNONNUM);
         SZ_WriteByte(&q1_host_client->message, 3);
@@ -1195,6 +1544,26 @@ void Q1_SV_ExecuteClientStringCmdDefault(const char *s)
         SZ_WriteByte(&q1_sv.reliable_datagram, Q1_SVC_UPDATENAME);
         SZ_WriteByte(&q1_sv.reliable_datagram, cidx);
         SZ_WriteString(&q1_sv.reliable_datagram, q1_host_client->name);
+        return;
+    }
+
+    if (!Q_stricmp(cmd, "playerclass") && q1_pr.is_hexen2) {
+        int cls = (Cmd_Argc() >= 2) ? atoi(Cmd_Argv(1)) : H2_CLASS_PALADIN;
+        cls = Q_clip(cls, H2_CLASS_PALADIN, H2_CLASS_DEMONESS);
+        q1_host_client->h2_playerclass = cls;
+        if (q1_host_client->edict) {
+            H2_E_SetFloat(q1_host_client->edict, q1_pr.h2_f.playerclass, (float)cls);
+            if (q1_host_client->spawned && q1_pr.h2_g.fn_ClassChangeWeapon > 0) {
+                int32_t save_self = q1_pr.global_struct->self;
+                q1_pr.global_struct->self = Q1_EDICT_TO_PROG(q1_host_client->edict);
+                Q1_PR_ExecuteProgram(q1_pr.h2_g.fn_ClassChangeWeapon);
+                q1_pr.global_struct->self = save_self;
+            }
+        }
+        int cidx = (int)(q1_host_client - q1_svs.clients);
+        SZ_WriteByte(&q1_sv.reliable_datagram, H2_SVC_UPDATECLASS);
+        SZ_WriteByte(&q1_sv.reliable_datagram, cidx);
+        SZ_WriteByte(&q1_sv.reliable_datagram, cls);
         return;
     }
 
@@ -1400,8 +1769,10 @@ static bool Q1_SV_ReadClientMessage(void)
             case Q1_CLC_MOVE: {
                 q1_host_client->last_message = Q1_MSG_ReadFloat(&r);
                 vec3_t angle;
+                const bool use_8bit_angles = (q1_sv.protocol == Q1_PROTOCOL_NETQUAKE ||
+                                              H2_SV_IsHexen2Protocol(q1_sv.protocol));
                 for (int i = 0; i < 3; i++) {
-                    if (q1_sv.protocol == Q1_PROTOCOL_NETQUAKE) {
+                    if (use_8bit_angles) {
                         angle[i] = Q1_MSG_ReadAngle(&r, q1_sv.protocol_flags);
                     } else {
                         angle[i] = Q1_MSG_ReadAngle16(&r, q1_sv.protocol_flags);
@@ -1416,6 +1787,13 @@ static bool Q1_SV_ReadClientMessage(void)
                 int impulse = SZ_ReadByte(&r);
                 if (bits < 0 || impulse < 0) return false;
 
+                if (H2_SV_IsHexen2Protocol(q1_sv.protocol)) {
+                    int light_lvl = SZ_ReadByte(&r);
+                    if (light_lvl >= 0 && q1_pr.is_hexen2) {
+                        H2_E_SetFloat(q1_host_client->edict, q1_pr.h2_f.light_level, (float)light_lvl);
+                    }
+                }
+
                 q1_host_client->edict->v.button0 = (bits & 1) ? 1.0f : 0.0f;
                 q1_host_client->edict->v.button2 = (bits & 2) ? 1.0f : 0.0f;
                 if (impulse) {
@@ -1423,6 +1801,19 @@ static bool Q1_SV_ReadClientMessage(void)
                 }
                 break;
             }
+
+            case H2_CLC_INV_SELECT: {
+                int inv_slot = SZ_ReadByte(&r);
+                if (inv_slot >= 0 && q1_pr.is_hexen2 && q1_host_client->edict) {
+                    H2_E_SetFloat(q1_host_client->edict, q1_pr.h2_f.inventory, (float)inv_slot);
+                }
+                break;
+            }
+
+            case H2_CLC_GET_EFFECT:
+            case H2_CLC_FRAME:
+                (void)SZ_ReadByte(&r);
+                break;
 
             case Q1_CLC_STRINGCMD: {
                 char str[1024];
@@ -1536,14 +1927,34 @@ bool Q1_SV_SpawnServer(const char *mapname)
         return false;
     }
 
-    if (!Q1_PR_LoadProgs("progs.dat")) {
-        BSP_Free(world);
-        return false;
+    char saved_startspot[64];
+    Q_strlcpy(saved_startspot, q1_sv.h2_startspot, sizeof(saved_startspot));
+
+    if (Com_GameIsHexen2()) {
+        H2_Strings_Init();
+    }
+
+    const char *progs_file = Com_GameIsHexen2() ? H2_MapList_ProgsForMap(mapname) : "progs.dat";
+    if (!Q1_PR_LoadProgs(progs_file)) {
+        if (Com_GameIsHexen2() && Q_stricmp(progs_file, "progs.dat") != 0) {
+            if (!Q1_PR_LoadProgs("progs.dat")) {
+                BSP_Free(world);
+                return false;
+            }
+        } else {
+            BSP_Free(world);
+            return false;
+        }
     }
 
     memset(&q1_sv, 0, sizeof(q1_sv));
     Q_strlcpy(q1_sv.name, mapname, sizeof(q1_sv.name));
     Q_strlcpy(q1_sv.modelname, bsp_path, sizeof(q1_sv.modelname));
+    Q_strlcpy(q1_sv.h2_startspot, saved_startspot, sizeof(q1_sv.h2_startspot));
+    if (world->q1_data) {
+        Q_strlcpy(q1_sv.h2_midi_name, world->q1_data->worldspawn.midi, sizeof(q1_sv.h2_midi_name));
+        q1_sv.h2_cd_track = world->q1_data->worldspawn.cd_track;
+    }
     q1_sv.worldmodel = world;
     q1_sv.models[1] = world;
     q1_sv.state = Q1_SS_LOADING;
@@ -1604,6 +2015,9 @@ bool Q1_SV_SpawnServer(const char *mapname)
     q1_pr.global_struct->teamplay = q1_teamplay ? q1_teamplay->value : 0.0f;
     q1_pr.global_struct->mapname = Q1_PR_SetEngineString(q1_sv.name);
     q1_pr.global_struct->serverflags = (float)q1_svs.serverflags;
+    if (q1_pr.is_hexen2 && q1_pr.h2_g.startspot > 0) {
+        ((int32_t *)q1_pr.globals)[q1_pr.h2_g.startspot] = Q1_PR_SetEngineString(q1_sv.h2_startspot);
+    }
 
     // Spawn all map entities via progs.dat
     Q1_ED_LoadFromFile(world->entitystring);
@@ -1648,7 +2062,8 @@ bool Q1_SV_SpawnServer(const char *mapname)
         }
     }
 
-    Com_Printf("Quake 1 server spawned '%s' (protocol %d, flags 0x%x, %d/%d edicts, %d models, %d sounds, %d signon chunks).\n",
+    Com_Printf("%s server spawned '%s' (protocol %d, flags 0x%x, %d/%d edicts, %d models, %d sounds, %d signon chunks).\n",
+               Com_GameIsHexen2() ? "Hexen II" : "Quake 1",
                q1_sv.name, q1_sv.protocol, q1_sv.protocol_flags,
                q1_sv.num_edicts, q1_sv.max_edicts, model_count, sound_count, q1_sv.num_signon_chunks);
     return true;
@@ -1671,6 +2086,9 @@ void Q1_SV_Shutdown(bool crash)
     Q1_SV_ResetSignon();
     Z_Freep(&q1_sv.edicts);
     Q1_PR_Shutdown();
+    if (Com_GameIsHexen2()) {
+        H2_Strings_Shutdown();
+    }
     Q1_EffectInfo_Clear();
     Q1_Loc_Clear();
     memset(&q1_sv, 0, sizeof(q1_sv));
@@ -1755,6 +2173,10 @@ static void Q1_Cmd_Map_f(void)
     }
 
     q1_svs.serverflags = 0;
+    if (Com_GameIsHexen2()) {
+        q1_sv.h2_startspot[0] = '\0';
+        H2_Hub_ClearTempSaves();
+    }
 
     // Disconnect active remote/local client and clear server client slots first
 #if USE_CLIENT
@@ -1791,7 +2213,7 @@ static void Q1_Cmd_Map_f(void)
 static void Q1_Cmd_Changelevel_f(void)
 {
     if (Cmd_Argc() < 2) {
-        Com_Printf("Usage: changelevel <mapname>\n");
+        Com_Printf("Usage: changelevel <mapname> [startspot]\n");
         return;
     }
     if (!q1_sv.active) {
@@ -1803,6 +2225,23 @@ static void Q1_Cmd_Changelevel_f(void)
     Q_strlcpy(clean, Cmd_Argv(1), sizeof(clean));
     char *dot = strrchr(clean, '.');
     if (dot && !Q_stricmp(dot, ".bsp")) *dot = '\0';
+
+    if (Com_GameIsHexen2()) {
+        const char *spot = (Cmd_Argc() >= 3) ? Cmd_Argv(2) : "";
+        Q_strlcpy(q1_sv.h2_startspot, spot, sizeof(q1_sv.h2_startspot));
+        Q1_SV_SaveSpawnparms();
+        if (spot[0]) {
+            /* Hub transition: persist current level state and restore target if visited */
+            H2_Hub_SaveCurrentLevel();
+            if (H2_Hub_LoadLevelIfExists(clean)) {
+                return;
+            }
+        } else {
+            H2_Hub_ClearTempSaves();
+        }
+        Q1_SV_SpawnServer(clean);
+        return;
+    }
 
     Q1_SV_SaveSpawnparms();
     Q1_SV_SpawnServer(clean);
@@ -2087,7 +2526,11 @@ void Q1_SV_PrepareGameSwitch(void)
 
 void Q1_SV_FinishGameSwitch(const char *mod_name)
 {
-    const char *m = (mod_name && mod_name[0]) ? mod_name : "id1";
+    const char *m = (mod_name && mod_name[0]) ? mod_name : (Com_GameIsHexen2() ? "data1" : "id1");
+    if (Com_GameIsHexen2()) {
+        H2_Strings_Shutdown();
+        H2_Strings_Init();
+    }
     if (q1_hipnotic) {
         Cvar_SetByVar(q1_hipnotic, !Q_stricmp(m, "hipnotic") ? "1" : "0", FROM_CODE);
     }
@@ -2182,7 +2625,11 @@ void Q1_SV_Init(void)
     q1_samelevel        = Cvar_Get("samelevel", "0", 0);
     q1_noexit           = Cvar_Get("noexit", "0", 0);
     q1_nomonsters       = Cvar_Get("nomonsters", "0", 0);
-    q1_registered       = Cvar_Get("registered", FS_FileExists("gfx/pop.lmp") ? "1" : "0", CVAR_ROM);
+    q1_registered       = Cvar_Get("registered",
+                                   (FS_FileExists("gfx/pop.lmp") ||
+                                    (Com_GameIsHexen2() && (FS_FileExists("maps/meso1.bsp") || FS_FileExists("maps/keep1.bsp"))))
+                                       ? "1" : "0",
+                                   CVAR_ROM);
     q1_temp1            = Cvar_Get("temp1", "0", 0);
     q1_saved1           = Cvar_Get("saved1", "0", CVAR_ARCHIVE);
     q1_saved2           = Cvar_Get("saved2", "0", CVAR_ARCHIVE);
@@ -2207,11 +2654,11 @@ void Q1_SV_Init(void)
     q1_sv_protocol      = Cvar_Get("sv_protocol", "0", 0);
     q1_sv_ticrate       = Cvar_Get("sv_ticrate", "0.0138889", CVAR_ARCHIVE);
     q1_max_edicts       = Cvar_Get("max_edicts", "8192", CVAR_ARCHIVE);
-    q1_hostname         = Cvar_Get("hostname", "fnTech2 Quake", CVAR_ARCHIVE);
+    q1_hostname         = Cvar_Get("hostname", Com_GameIsHexen2() ? "fnTech2 Hexen II" : "fnTech2 Quake", CVAR_ARCHIVE);
     q1_pausable         = Cvar_Get("pausable", "1", 0);
     q1_hipnotic         = Cvar_Get("q1_hipnotic", "0", 0);
     q1_rogue            = Cvar_Get("q1_rogue", "0", 0);
-    q1_port_cvar        = Cvar_Get("port", "26000", 0);
+    q1_port_cvar        = Cvar_Get("port", Com_GameIsHexen2() ? "26900" : "26000", 0);
     Cvar_Get("pr_checkextension", "1", CVAR_ROM);
     q1_requested_maxplayers = COM_DEDICATED ? 8 : 1;
     cvar_t *cmdline_mp  = Cvar_FindVar("maxplayers");

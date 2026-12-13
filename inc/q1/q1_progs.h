@@ -15,6 +15,7 @@ version.
 #pragma once
 
 #include "q1/q1_defs.h"
+#include "q1/h2_defs.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -53,6 +54,81 @@ typedef struct {
 } q1_prstack_t;
 
 typedef struct {
+    int32_t     self;
+    int32_t     other;
+    int32_t     world;
+    int32_t     time;
+    int32_t     frametime;
+    int32_t     newmis;
+    int32_t     force_retouch;
+    int32_t     mapname;
+    int32_t     startspot;
+    int32_t     deathmatch;
+    int32_t     randomclass;
+    int32_t     coop;
+    int32_t     teamplay;
+    int32_t     serverflags;
+    int32_t     total_secrets;
+    int32_t     total_monsters;
+    int32_t     found_secrets;
+    int32_t     killed_monsters;
+    int32_t     parm[Q1_NUM_SPAWN_PARMS];
+    int32_t     v_forward;
+    int32_t     v_up;
+    int32_t     v_right;
+    int32_t     trace_allsolid;
+    int32_t     trace_startsolid;
+    int32_t     trace_fraction;
+    int32_t     trace_endpos;
+    int32_t     trace_plane_normal;
+    int32_t     trace_plane_dist;
+    int32_t     trace_ent;
+    int32_t     trace_inopen;
+    int32_t     trace_inwater;
+    int32_t     msg_entity;
+    int32_t     cycle_wrapped;
+    int32_t     cl_playerclass;
+    q1_func_t   fn_ClassChangeWeapon;
+    q1_func_t   fn_ClientReEnter;
+} h2_global_ofs_t;
+
+typedef struct {
+    int         drawflags;
+    int         abslight;
+    int         scale;
+    int         hull;
+    int         movechain;
+    int         chainmoved;
+    int         playerclass;
+    int         level;
+    int         intelligence;
+    int         wisdom;
+    int         strength;
+    int         dexterity;
+    int         bluemana;
+    int         greenmana;
+    int         experience;
+    int         cnt_artifacts[H2_NUM_ARTIFACTS];
+    int         artifact_active;
+    int         artifact_low;
+    int         cameramode;
+    int         hasted;
+    int         inventory;
+    int         rings_active;
+    int         rings_low;
+    int         armor[4];
+    int         ring_t[4];
+    int         puzzle_inv[8];
+    int         max_mana;
+    int         friction;
+    int         idealroll;
+    int         light_level;
+    int         flags2;
+    int         rings;
+    int         thingtype;
+} h2_field_ofs_t;
+
+typedef struct {
     q1_dprograms_t      *progs;
     q1_dfunction_t      *functions;
     char                *strings;
@@ -63,6 +139,11 @@ typedef struct {
     q1_globalvars_t     *global_struct;
     float               *globals;
     bool                is_32bit;
+    bool                is_hexen2;
+    q1_globalvars_t     h2_shadow_globals;
+    h2_global_ofs_t     h2_g;
+    h2_field_ofs_t      h2_f;
+    uint32_t            h2_info_plaque[2];
 
     int                 edict_size;     // bytes per q1_edict_t slot
     uint16_t            crc;
@@ -160,9 +241,24 @@ void Q1_ED_Print(q1_edict_t *ed);
 void Q1_PR_ExecuteProgram(q1_func_t fnum);
 void Q1_PR_RunError(const char *fmt, ...) q_printf(1, 2);
 
-/* Builtins table (defined in q1_pr_cmds.c) */
+/* Builtins tables (defined in q1_pr_cmds.c and h2_pr_cmds.c) */
 extern q1_builtin_t q1_pr_builtins[];
 extern const int    q1_pr_numbuiltins;
+extern q1_builtin_t h2_pr_builtins[];
+extern const int    h2_pr_numbuiltins;
+
+/* Hexen II global shadow sync & entity field helpers */
+void        Q1_PR_SyncH2GlobalsIn(void);
+void        Q1_PR_SyncH2GlobalsOut(void);
+float       H2_E_GetFloat(const q1_edict_t *ed, int field_ofs, float def_val);
+void        H2_E_SetFloat(q1_edict_t *ed, int field_ofs, float val);
+int32_t     H2_E_GetInt(const q1_edict_t *ed, int field_ofs);
+void        H2_E_SetInt(q1_edict_t *ed, int field_ofs, int32_t val);
+const char *H2_E_GetString(const q1_edict_t *ed, int field_ofs);
+
+/* Shared helpers exported by q1_pr_cmds.c for h2_pr_cmds.c */
+q1_builtin_t Q1_PR_GetCoreBuiltin(int num);
+sizebuf_t   *Q1_PR_WriteDest(int dest);
 
 /* Builtin parameter accessors */
 #define Q1_G_FLOAT(o)       (q1_pr.globals[o])

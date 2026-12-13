@@ -13,7 +13,9 @@ version.
 */
 
 #include "q1/q1_net.h"
+#include "q1/h2_defs.h"
 #include "common/common.h"
+#include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "common/zone.h"
 #include "system/system.h"
@@ -444,6 +446,16 @@ static void Q1_NET_SendControlReply(intptr_t sock_fd, const struct sockaddr_in *
  * Transport lifecycle
  * ========================================================================= */
 
+static inline int Q1_NET_DefaultPort(void)
+{
+    return Com_GameIsHexen2() ? H2_DEFAULT_PORT : Q1_DEFAULT_PORT;
+}
+
+static inline const char *Q1_NET_GameToken(void)
+{
+    return Com_GameIsHexen2() ? H2_NET_GAME_NAME : "QUAKE";
+}
+
 void Q1_NET_Init(void)
 {
     if (q1_net_initialized) return;
@@ -455,7 +467,7 @@ void Q1_NET_Init(void)
     q1_loop_pending_server = NULL;
     q1_udp_accept_sock = Q1_INVALID_SOCK;
     q1_udp_listening = false;
-    q1_udp_listen_port = Q1_DEFAULT_PORT;
+    q1_udp_listen_port = Q1_NET_DefaultPort();
 
 #ifdef _WIN32
     WSADATA wsa;
@@ -493,7 +505,7 @@ void Q1_NET_Shutdown(void)
 void Q1_NET_Listen(bool enable, int port)
 {
     if (!q1_net_initialized) Q1_NET_Init();
-    if (port <= 0 || port > 65535) port = Q1_DEFAULT_PORT;
+    if (port <= 0 || port > 65535) port = Q1_NET_DefaultPort();
 
     if (!enable) {
         if (q1_udp_accept_sock != Q1_INVALID_SOCK) {
@@ -703,7 +715,7 @@ q1_qsocket_t *Q1_NET_Connect(const char *host)
 
     /* UDP connection via NetQuake Protocol 3 CCREQ_CONNECT handshake */
     struct sockaddr_in dst;
-    if (!Q1_NET_ResolveHost(host, Q1_DEFAULT_PORT, &dst)) {
+    if (!Q1_NET_ResolveHost(host, Q1_NET_DefaultPort(), &dst)) {
         Com_Printf("Q1_NET: could not resolve host '%s'\n", host);
         return NULL;
     }
@@ -718,7 +730,7 @@ q1_qsocket_t *Q1_NET_Connect(const char *host)
     sizebuf_t req;
     SZ_InitWrite(&req, req_body, sizeof(req_body));
     SZ_WriteByte(&req, Q1_CCREQ_CONNECT);
-    SZ_WriteString(&req, "QUAKE");
+    SZ_WriteString(&req, Q1_NET_GameToken());
     SZ_WriteByte(&req, Q1_NET_PROTOCOL_VERSION);
 
     bool accepted = false;
@@ -847,7 +859,7 @@ q1_qsocket_t *Q1_NET_CheckNewConnections(void)
         if (command == Q1_CCREQ_SERVER_INFO) {
             char game[32];
             Q1_MSG_ReadString(&sb, game, sizeof(game));
-            if (strcmp(game, "QUAKE") != 0) continue;
+            if (strcmp(game, Q1_NET_GameToken()) != 0) continue;
 
             q1_net_server_info_t info;
             memset(&info, 0, sizeof(info));
@@ -911,7 +923,7 @@ q1_qsocket_t *Q1_NET_CheckNewConnections(void)
 
         char game[32];
         Q1_MSG_ReadString(&sb, game, sizeof(game));
-        if (strcmp(game, "QUAKE") != 0) continue;
+        if (strcmp(game, Q1_NET_GameToken()) != 0) continue;
 
         int ver = SZ_ReadByte(&sb);
         if (ver != Q1_NET_PROTOCOL_VERSION) {

@@ -170,13 +170,14 @@ bool WriteZipFile(const stdfs::path &path, const std::vector<std::pair<std::stri
 
 int test_catalog_and_titles()
 {
-    CHECK(Com_GameProfileCount() == 11);
-    CHECK(Com_GameManagerProfileCount() == 11);
-    CHECK(Com_GameManagerTitleCount() == 9);
-    CHECK(Com_GameProfileByIndex(11) == nullptr);
+    CHECK(Com_GameProfileCount() == 12);
+    CHECK(Com_GameManagerProfileCount() == 12);
+    CHECK(Com_GameManagerTitleCount() == 10);
+    CHECK(Com_GameProfileByIndex(12) == nullptr);
     CHECK(Com_GameProfileById(FNTECH2_PROFILE_INVALID) == nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1_RERELEASE) != nullptr);
+    CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_HEXEN2) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE2) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_AQTION) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_DDAY) != nullptr);
@@ -898,6 +899,50 @@ int test_marker_probing_and_detection()
     CHECK(Com_ProbeGameProfileMarkers(dir_q1re_q2re.u8string().c_str()) ==
           (FNTECH2_MARKER_Q1RE | FNTECH2_MARKER_Q2RE));
 
+    // 29. Retail Hexen II via data1/pak0.pak (strings.txt + progs.dat + maps/demo1.bsp)
+    const stdfs::path dir_h2_pak = tmp_root / "h2_pak";
+    CHECK(WritePakFile(dir_h2_pak / "data1" / "pak0.pak", {
+        { "strings.txt", "Test string\n" },
+        { "progs.dat", "H2QC" },
+        { "maps/demo1.bsp", "BSP" },
+        { "gfx/palette.lmp", "PAL" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_h2_pak.u8string().c_str()) == FNTECH2_MARKER_HEXEN2);
+    std::string h2_str = dir_h2_pak.u8string();
+    det_in.base_path = h2_str.c_str();
+    const fntech2_detection_result_t det_h2 = Com_DetectGameProfile(&det_in);
+    CHECK(det_h2.status == FNTECH2_DETECTION_OK);
+    CHECK(det_h2.evidence == FNTECH2_EVIDENCE_BASE_PATH);
+    CHECK(det_h2.profile != nullptr && det_h2.profile->id == FNTECH2_PROFILE_HEXEN2);
+
+    // 30. Loose Hexen II data1/strings.txt + data1/progs.dat
+    const stdfs::path dir_h2_loose = tmp_root / "h2_loose";
+    stdfs::create_directories(dir_h2_loose / "data1", ec);
+    {
+        std::ofstream s(dir_h2_loose / "data1" / "strings.txt", std::ios::binary);
+        s << "Hexen II\n";
+        std::ofstream p(dir_h2_loose / "data1" / "progs.dat", std::ios::binary);
+        p << "H2QC";
+    }
+    CHECK(Com_ProbeGameProfileMarkers(dir_h2_loose.u8string().c_str()) == FNTECH2_MARKER_HEXEN2);
+
+    // 31. Mixed Hexen II data1/ + Quake 1 id1/ -> AMBIGUOUS
+    const stdfs::path dir_h2_q1 = tmp_root / "h2_and_q1";
+    CHECK(WritePakFile(dir_h2_q1 / "data1" / "pak0.pak", {
+        { "strings.txt", "Hexen II\n" },
+        { "progs.dat", "H2QC" },
+    }));
+    CHECK(WritePakFile(dir_h2_q1 / "id1" / "pak0.pak", {
+        { "gfx.wad", "WAD2" },
+        { "progs.dat", "QC" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_h2_q1.u8string().c_str()) ==
+          (FNTECH2_MARKER_HEXEN2 | FNTECH2_MARKER_Q1));
+    std::string h2_q1_str = dir_h2_q1.u8string();
+    det_in.base_path = h2_q1_str.c_str();
+    const fntech2_detection_result_t det_h2_q1 = Com_DetectGameProfile(&det_in);
+    CHECK(det_h2_q1.status == FNTECH2_DETECTION_AMBIGUOUS);
+
     stdfs::remove_all(tmp_root, ec);
     return 0;
 }
@@ -1013,8 +1058,28 @@ int test_resolution_and_immutability()
     CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_Q1RE, err, sizeof(err)));
     CHECK(Com_GameIsQ1());
     CHECK(Com_GameIsQ1RE());
+    CHECK(Com_GameUsesQ1Runtime());
+    CHECK(!Com_GameIsHexen2());
     CHECK(!Com_GameIsQ2RE());
     CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_q1re.cfg") == 0);
+    Com_ResetGameProfileForTests();
+
+    CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_HEXEN2, err, sizeof(err)));
+    CHECK(Com_GameIsHexen2());
+    CHECK(Com_GameUsesQ1Runtime());
+    CHECK(!Com_GameIsQ1());
+    CHECK(!Com_GameIsQ1RE());
+    CHECK(!Com_GameIsQ2());
+    CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_hexen2.cfg") == 0);
+    CHECK(Com_GameManagerFindProfile("h2") != nullptr);
+    CHECK(Com_GameManagerFindProfile("hexenii") != nullptr);
+    CHECK(Com_GameManagerFindProfile("hexen2")->id == FNTECH2_PROFILE_HEXEN2);
+    CHECK(Com_GameManagerFindProfile("hexen2")->preferred_protocol == 19);
+    CHECK(Com_GameManagerFindProfile("hexen2")->module_abi == FNTECH2_MODULE_ABI_HEXENC);
+    CHECK(Com_GameProfileAllowsProtocol(Com_GameManagerFindProfile("hexen2"), 18));
+    CHECK(Com_GameProfileAllowsProtocol(Com_GameManagerFindProfile("hexen2"), 19));
+    CHECK(!Com_GameProfileAllowsProtocol(Com_GameManagerFindProfile("hexen2"), 15));
+    CHECK(!Com_GameProfileAllowsProtocol(Com_GameManagerFindProfile("hexen2"), 34));
     Com_ResetGameProfileForTests();
     return 0;
 }

@@ -13,6 +13,7 @@ version.
 */
 
 #include "q1/q1_world.h"
+#include "q1/h2_defs.h"
 #include "q1/q1_server.h"
 #include "common/common.h"
 #include "common/math.h"
@@ -97,11 +98,12 @@ static const q1_hull_t *Q1_SV_HullForBox(const vec3_t mins, const vec3_t maxs)
 
 static const q1_hull_t *Q1_SV_HullForEntity(const q1_edict_t *ent,
                                             const vec3_t mins, const vec3_t maxs,
-                                            vec3_t offset)
+                                            vec3_t offset, int force_hull)
 {
     if (ent->v.solid == Q1_SOLID_BSP) {
         int m_idx = (int)ent->v.modelindex;
         const q1_submodel_t *sm = NULL;
+        bool is_h2 = false;
 
         if (m_idx >= 1 && m_idx < Q1_MAX_MODELS) {
             const char *mname = q1_sv.model_precache[m_idx];
@@ -109,25 +111,46 @@ static const q1_hull_t *Q1_SV_HullForEntity(const q1_edict_t *ent,
                 int sub = atoi(mname + 1);
                 if (sub >= 0 && sub < q1_sv.worldmodel->q1_data->num_submodels) {
                     sm = &q1_sv.worldmodel->q1_data->submodels[sub];
+                    is_h2 = q1_sv.worldmodel->q1_data->is_hexen2;
                 }
             } else if (m_idx == 1 && q1_sv.worldmodel && q1_sv.worldmodel->q1_data) {
                 sm = &q1_sv.worldmodel->q1_data->submodels[0];
+                is_h2 = q1_sv.worldmodel->q1_data->is_hexen2;
             } else if (q1_sv.models[m_idx] && q1_sv.models[m_idx]->q1_data &&
                        q1_sv.models[m_idx]->q1_data->num_submodels > 0) {
                 sm = &q1_sv.models[m_idx]->q1_data->submodels[0];
+                is_h2 = q1_sv.models[m_idx]->q1_data->is_hexen2;
             }
         }
 
         if (sm) {
             vec3_t size;
             VectorSubtract(maxs, mins, size);
-            const q1_hull_t *hull;
-            if (size[0] < 3.0f) {
-                hull = &sm->hulls[0];
-            } else if (size[0] <= 32.0f) {
-                hull = &sm->hulls[1];
+            const q1_hull_t *hull = NULL;
+            if (is_h2 && force_hull >= H2_HULL_POINT && force_hull <= H2_HULL_GOLEM) {
+                hull = &sm->hulls[force_hull - 1];
+            } else if (is_h2) {
+                if (size[0] < 3.0f) {
+                    hull = &sm->hulls[0];
+                } else if (size[0] <= 8.1f && sm->hulls[4].clip_maxs[0] <= 8.1f && sm->hulls[4].clip_maxs[0] > 0.0f) {
+                    hull = &sm->hulls[4];
+                } else if (size[0] <= 32.1f && size[2] <= 28.1f) {
+                    hull = &sm->hulls[3];
+                } else if (size[0] <= 32.1f) {
+                    hull = &sm->hulls[1];
+                } else if (size[0] <= 48.1f) {
+                    hull = &sm->hulls[2];
+                } else {
+                    hull = &sm->hulls[5];
+                }
             } else {
-                hull = &sm->hulls[2];
+                if (size[0] < 3.0f) {
+                    hull = &sm->hulls[0];
+                } else if (size[0] <= 32.0f) {
+                    hull = &sm->hulls[1];
+                } else {
+                    hull = &sm->hulls[2];
+                }
             }
             VectorSubtract(hull->clip_mins, mins, offset);
             VectorAdd(offset, ent->v.origin, offset);
@@ -464,7 +487,7 @@ bool Q1_SV_RecursiveHullCheck(const q1_hull_t *hull, int num, float p1f, float p
 
 static q1_trace_t Q1_SV_ClipMoveToEntity(q1_edict_t *ent,
                                          const vec3_t start, const vec3_t mins, const vec3_t maxs,
-                                         const vec3_t end)
+                                         const vec3_t end, int force_hull)
 {
     q1_trace_t trace;
     memset(&trace, 0, sizeof(trace));
@@ -473,7 +496,7 @@ static q1_trace_t Q1_SV_ClipMoveToEntity(q1_edict_t *ent,
     VectorCopy(end, trace.endpos);
 
     vec3_t offset;
-    const q1_hull_t *hull = Q1_SV_HullForEntity(ent, mins, maxs, offset);
+    const q1_hull_t *hull = Q1_SV_HullForEntity(ent, mins, maxs, offset, force_hull);
 
     vec3_t start_l, end_l;
     VectorSubtract(start, offset, start_l);
@@ -560,13 +583,24 @@ static void Q1_SV_ClipToLinks(q1_areanode_t *node, q1_moveclip_t *clip)
         if (clip->passedict) {
             if (Q1_PROG_TO_EDICT(touch->v.owner) == clip->passedict) continue;
             if (Q1_PROG_TO_EDICT(clip->passedict->v.owner) == touch) continue;
+            if (q1_pr.is_hexen2) {
+                bool p_phase = ((int)clip->passedict->v.solid == H2_SOLID_PHASE);
+                bool t_phase = ((int)touch->v.solid == H2_SOLID_PHASE);
+                if (p_phase && (((int)touch->v.flags & Q1_FL_MONSTER) || (int)touch->v.movetype == Q1_MOVETYPE_WALK))
+                    continue;
+                if (t_phase && (((int)clip->passedict->v.flags & Q1_FL_MONSTER) || (int)clip->passedict->v.movetype == Q1_MOVETYPE_WALK))
+                    continue;
+            }
         }
 
         q1_trace_t tr;
+        int fhull = (q1_pr.is_hexen2 && clip->passedict)
+                        ? (int)H2_E_GetFloat(clip->passedict, q1_pr.h2_f.hull, 0.0f)
+                        : 0;
         if ((int)touch->v.flags & Q1_FL_MONSTER) {
-            tr = Q1_SV_ClipMoveToEntity(touch, clip->start, clip->mins2, clip->maxs2, clip->end);
+            tr = Q1_SV_ClipMoveToEntity(touch, clip->start, clip->mins2, clip->maxs2, clip->end, fhull);
         } else {
-            tr = Q1_SV_ClipMoveToEntity(touch, clip->start, clip->mins, clip->maxs, clip->end);
+            tr = Q1_SV_ClipMoveToEntity(touch, clip->start, clip->mins, clip->maxs, clip->end, fhull);
         }
 
         if (tr.allsolid || tr.startsolid || tr.fraction < clip->trace.fraction) {
@@ -611,7 +645,10 @@ q1_trace_t Q1_SV_Move(const vec3_t start, const vec3_t mins, const vec3_t maxs,
     q1_moveclip_t clip;
     memset(&clip, 0, sizeof(clip));
 
-    clip.trace = Q1_SV_ClipMoveToEntity(Q1_EDICT_NUM(0), start, mins, maxs, end);
+    int fhull = (q1_pr.is_hexen2 && passedict)
+                    ? (int)H2_E_GetFloat(passedict, q1_pr.h2_f.hull, 0.0f)
+                    : 0;
+    clip.trace = Q1_SV_ClipMoveToEntity(Q1_EDICT_NUM(0), start, mins, maxs, end, fhull);
     clip.start = start;
     clip.end = end;
     clip.mins = mins;

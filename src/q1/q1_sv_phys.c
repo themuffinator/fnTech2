@@ -13,6 +13,7 @@ version.
 */
 
 #include "q1/q1_server.h"
+#include "q1/h2_defs.h"
 #include "common/common.h"
 #include "common/math.h"
 #include "common/zone.h"
@@ -566,7 +567,9 @@ static void Q1_SV_Physics_Toss(q1_edict_t *ent)
     if ((int)ent->v.flags & Q1_FL_ONGROUND) return;
 
     Q1_SV_CheckVelocity(ent);
-    if (ent->v.movetype != Q1_MOVETYPE_FLY && ent->v.movetype != Q1_MOVETYPE_FLYMISSILE) {
+    if (ent->v.movetype != Q1_MOVETYPE_FLY &&
+        ent->v.movetype != Q1_MOVETYPE_FLYMISSILE &&
+        ent->v.movetype != H2_MOVETYPE_BOUNCEMISSILE) {
         Q1_SV_AddGravity(ent);
     }
 
@@ -581,10 +584,11 @@ static void Q1_SV_Physics_Toss(q1_edict_t *ent)
         return;
     }
 
-    float backoff = (ent->v.movetype == Q1_MOVETYPE_BOUNCE) ? 1.5f : 1.0f;
+    float backoff = (ent->v.movetype == H2_MOVETYPE_BOUNCEMISSILE) ? 2.0f
+                    : (ent->v.movetype == Q1_MOVETYPE_BOUNCE) ? 1.5f : 1.0f;
     Q1_ClipVelocity(ent->v.velocity, tr.plane.normal, ent->v.velocity, backoff);
 
-    if (tr.plane.normal[2] > 0.7f) {
+    if (tr.plane.normal[2] > 0.7f && ent->v.movetype != H2_MOVETYPE_BOUNCEMISSILE) {
         if (ent->v.velocity[2] < 60.0f || ent->v.movetype != Q1_MOVETYPE_BOUNCE) {
             ent->v.flags = (float)((int)ent->v.flags | Q1_FL_ONGROUND);
             ent->v.groundentity = Q1_EDICT_TO_PROG(tr.ent ? tr.ent : Q1_EDICT_NUM(0));
@@ -593,6 +597,98 @@ static void Q1_SV_Physics_Toss(q1_edict_t *ent)
         }
     }
 
+    Q1_SV_CheckWaterTransition(ent);
+}
+
+static void H2_SV_PropagateMovechain(q1_edict_t *ent, const vec3_t old_org, const vec3_t old_ang)
+{
+    if (!q1_pr.is_hexen2 || q1_pr.h2_f.movechain < 0) return;
+    int32_t chain_prog = H2_E_GetInt(ent, q1_pr.h2_f.movechain);
+    if (!chain_prog) return;
+
+    vec3_t dorg, dang;
+    VectorSubtract(ent->v.origin, old_org, dorg);
+    VectorSubtract(ent->v.angles, old_ang, dang);
+    if (VectorEmpty(dorg) && VectorEmpty(dang)) return;
+
+    int depth = 0;
+    while (chain_prog && depth++ < 32) {
+        q1_edict_t *child = Q1_PROG_TO_EDICT(chain_prog);
+        if (!child || child->free || child == ent) break;
+        VectorAdd(child->v.origin, dorg, child->v.origin);
+        if ((int)child->v.flags & (int)H2_FL_MOVECHAIN_ANGLE) {
+            VectorAdd(child->v.angles, dang, child->v.angles);
+        }
+        Q1_SV_LinkEdict(child, false);
+        if (q1_pr.h2_f.chainmoved >= 0) {
+            q1_func_t fn = (q1_func_t)H2_E_GetInt(child, q1_pr.h2_f.chainmoved);
+            if (fn > 0 && fn < q1_pr.progs->numfunctions) {
+                int32_t old_self = q1_pr.global_struct->self;
+                int32_t old_other = q1_pr.global_struct->other;
+                q1_pr.global_struct->self = Q1_EDICT_TO_PROG(child);
+                q1_pr.global_struct->other = Q1_EDICT_TO_PROG(ent);
+                Q1_PR_ExecuteProgram(fn);
+                q1_pr.global_struct->self = old_self;
+                q1_pr.global_struct->other = old_other;
+            }
+        }
+        chain_prog = H2_E_GetInt(child, q1_pr.h2_f.movechain);
+    }
+}
+
+static void H2_SV_Physics_Follow(q1_edict_t *ent)
+{
+    if (!Q1_SV_RunThink(ent)) return;
+    if (ent->v.aiment) {
+        q1_edict_t *target = Q1_PROG_TO_EDICT(ent->v.aiment);
+        if (target && !target->free) {
+            VectorAdd(target->v.origin, ent->v.view_ofs, ent->v.origin);
+            VectorCopy(target->v.angles, ent->v.angles);
+            Q1_SV_LinkEdict(ent, false);
+        }
+    }
+}
+
+static void H2_SV_Physics_PushPull(q1_edict_t *ent)
+{
+    if (!Q1_SV_RunThink(ent)) return;
+    Q1_SV_CheckVelocity(ent);
+    if (!((int)ent->v.flags & Q1_FL_ONGROUND)) {
+        Q1_SV_AddGravity(ent);
+    }
+    vec3_t move;
+    VectorScale(ent->v.velocity, (float)q1_host_frametime, move);
+    q1_trace_t tr = Q1_SV_PushEntity(ent, move);
+    if (tr.fraction < 1.0f) {
+        Q1_ClipVelocity(ent->v.velocity, tr.plane.normal, ent->v.velocity, 1.0f);
+        if (tr.plane.normal[2] > 0.7f) {
+            ent->v.flags = (float)((int)ent->v.flags | Q1_FL_ONGROUND);
+            ent->v.groundentity = Q1_EDICT_TO_PROG(tr.ent ? tr.ent : Q1_EDICT_NUM(0));
+        }
+    }
+    float fric = H2_E_GetFloat(ent, q1_pr.h2_f.friction, 1.0f);
+    if (fric <= 0.0f) fric = 1.0f;
+    float damp = 1.0f - (float)q1_host_frametime * 4.0f * fric;
+    if (damp < 0.0f) damp = 0.0f;
+    ent->v.velocity[0] *= damp;
+    ent->v.velocity[1] *= damp;
+    Q1_SV_CheckWaterTransition(ent);
+}
+
+static void H2_SV_Physics_Swim(q1_edict_t *ent)
+{
+    if (!Q1_SV_RunThink(ent)) return;
+    Q1_SV_CheckVelocity(ent);
+    vec3_t old_org;
+    VectorCopy(ent->v.origin, old_org);
+    vec3_t move;
+    VectorScale(ent->v.velocity, (float)q1_host_frametime, move);
+    Q1_SV_PushEntity(ent, move);
+    if (Q1_SV_PointContents(ent->v.origin) > Q1_CONTENTS_WATER) {
+        VectorCopy(old_org, ent->v.origin);
+        ent->v.velocity[2] = 0.0f;
+        Q1_SV_LinkEdict(ent, false);
+    }
     Q1_SV_CheckWaterTransition(ent);
 }
 
@@ -907,6 +1003,10 @@ void Q1_SV_Physics(void)
             continue;
         }
 
+        vec3_t old_org, old_ang;
+        VectorCopy(ent->v.origin, old_org);
+        VectorCopy(ent->v.angles, old_ang);
+
         switch ((int)ent->v.movetype) {
         case Q1_MOVETYPE_PUSH:
             Q1_SV_Physics_Pusher(ent);
@@ -924,11 +1024,25 @@ void Q1_SV_Physics(void)
         case Q1_MOVETYPE_BOUNCE:
         case Q1_MOVETYPE_FLY:
         case Q1_MOVETYPE_FLYMISSILE:
+        case H2_MOVETYPE_BOUNCEMISSILE:
             Q1_SV_Physics_Toss(ent);
+            break;
+        case H2_MOVETYPE_FOLLOW:
+            H2_SV_Physics_Follow(ent);
+            break;
+        case H2_MOVETYPE_PUSHPULL:
+            H2_SV_Physics_PushPull(ent);
+            break;
+        case H2_MOVETYPE_SWIM:
+            H2_SV_Physics_Swim(ent);
             break;
         default:
             Q1_SV_RunThink(ent);
             break;
+        }
+
+        if (!ent->free) {
+            H2_SV_PropagateMovechain(ent, old_org, old_ang);
         }
     }
 

@@ -57,6 +57,8 @@ typedef struct {
     int                 effects;
     byte                alpha;
     byte                scale;
+    byte                drawflags;
+    byte                abslight;
     byte                colormod[3];
     byte                glow_size;
     byte                glow_color;
@@ -75,6 +77,7 @@ typedef struct {
     qhandle_t           translated_skin;
     int                 translated_colors;
     int                 translated_skin_index;
+    int                 h2_playerclass;
 } q1_scoreboard_t;
 
 typedef struct {
@@ -307,6 +310,16 @@ typedef struct {
     qhandle_t           sfx_ric2;
     qhandle_t           sfx_ric3;
     qhandle_t           sfx_r_exp3;
+
+    /* Hexen II client state (inventory puzzles, plaque, MIDI, view tint/flags) */
+    char                h2_puzzles[8][32];
+    char                h2_midi_name[64];
+    char                h2_plaque_text[1024];
+    double              h2_plaque_time;
+    int                 h2_view_flags;
+    byte                h2_view_tint;
+    int                 h2_kingofhill;
+    bool                h2_statbar_hidden;
 } q1_client_state_t;
 
 extern q1_client_static_t   q1_cls;
@@ -351,6 +364,7 @@ q1_static_sound_t *Q1_CL_AllocStaticSound(void);
 void Q1_CL_SetFog(float density, float r, float g, float b, float fade_time);
 void Q1_CL_SetSkybox(const char *name);
 void Q1_CL_PlayCDTrack(int track, bool looping);
+void Q1_CL_PlayMidiTrack(const char *name);
 void Q1_CL_StopCDTrack(void);
 float Q1_CL_LiquidAlpha(q1_liquid_type_t type);
 bool Q1_CL_OverbrightEnabled(void);

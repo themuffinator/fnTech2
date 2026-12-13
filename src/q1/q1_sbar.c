@@ -12,11 +12,13 @@ version.
 ===========================================================================
 */
 
+#include "q1/h2_defs.h"
 #include "q1/q1_client.h"
 #include "q1/q1_loc.h"
 #include "q1/q1_server.h"
 #include "common/common.h"
 #include "common/cvar.h"
+#include "common/game_profile.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -439,6 +441,10 @@ static void Q1_Sbar_DrawModernWidescreen(int scale)
 
 void Q1_Sbar_Draw(void)
 {
+    if (Com_GameIsHexen2()) {
+        H2_Sbar_Draw();
+        return;
+    }
     int scale = Q1_Sbar_Scale();
 
     cvar_t *vs = Cvar_FindVar("viewsize");

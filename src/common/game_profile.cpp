@@ -39,6 +39,7 @@ const fntech2_game_title_t g_titles[] = {
     { FNTECH2_TITLE_PAINTBALL2,       "paintball2",  "Digital Paint: Paintball 2" },
     { FNTECH2_TITLE_QUAKE1,           "q1",          "Quake" },
     { FNTECH2_TITLE_QUAKE1_RERELEASE, "q1re",        "Quake Rerelease" },
+    { FNTECH2_TITLE_HEXEN2,           "hexen2",      "Hexen II" },
 };
 
 const fntech2_game_profile_t g_profiles[] = {
@@ -382,6 +383,37 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_arch           */ "any",
         /* protocols_summary         */ "15 (NetQuake), 666 (FitzQuake), 999 (RMQ), .dem demos",
         /* status_summary            */ "Experimental (2021 Quake Rerelease rerelease/ + QuakeEX.kpf profile; full Q1-06 content parity open)",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_HEXEN2,
+        /* title_id                  */ FNTECH2_TITLE_HEXEN2,
+        /* key                       */ "hexen2",
+        /* aliases                   */ { "h2", "hexen-2", "hexenii", nullptr },
+        /* title                     */ "Hexen II",
+        /* base_game                 */ "data1",
+        /* config_file               */ "fntech2_hexen2.cfg",
+        /* server_config_file        */ "fntech2_hexen2_server.cfg",
+        /* steam_app_id              */ "9060",
+        /* steam_install_dir         */ "Hexen 2",
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_STEAM_APP,
+        /* module_abi                */ FNTECH2_MODULE_ABI_HEXENC,
+        /* install_marker            */ FNTECH2_MARKER_HEXEN2,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PK3,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_HEXEN2,
+        /* preferred_protocol        */ 19,
+        /* max_clients               */ 16,
+        /* max_edicts                */ 8192,
+        /* max_models                */ 2048,
+        /* max_sounds                */ 2048,
+        /* max_images                */ 256,
+        /* max_stats                 */ 64,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "progs.dat",
+        /* retail_win_arch           */ "any",
+        /* protocols_summary         */ "18 (Hexen II 1.11), 19 (Portal of Praevus 1.12), .dem demos",
+        /* status_summary            */ "Supported (HexenC VM on x64/x86, 8-hull BSP29, IDPO/RAPO v50 MDL, SPR, Portal of Praevus, hubs, proto 18/19, .sav & .dem)",
     },
 };
 
@@ -977,6 +1009,82 @@ unsigned ClassifyQ1Dir(const stdfs::path &id1_dir)
             saw_archive = true;
             if (ReadZipDirectory(it->path(), entries) && EntriesHaveQ1Markers(entries)) {
                 return FNTECH2_MARKER_Q1;
+            }
+        }
+    }
+
+    return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
+}
+
+bool EntriesHaveHexen2Markers(const std::vector<ArchiveEntryInfo> &entries)
+{
+    if (HasEntry(entries, "strings.txt") ||
+        HasEntry(entries, "puzzles.txt") ||
+        HasEntry(entries, "gfx/tinttab.lmp") ||
+        HasEntry(entries, "gfx/tinttab2.lmp") ||
+        HasEntry(entries, "gfx/topbar1.lmp") ||
+        HasEntry(entries, "maps/demo1.bsp") ||
+        HasEntry(entries, "maps/village1.bsp") ||
+        HasEntry(entries, "maps/keep1.bsp") ||
+        HasEntry(entries, "maps/tibet1.bsp") ||
+        HasEntry(entries, "models/paladin.mdl") ||
+        HasEntry(entries, "models/crusader.mdl") ||
+        HasEntry(entries, "models/necro.mdl") ||
+        HasEntry(entries, "models/assassin.mdl") ||
+        HasEntry(entries, "models/succubus.mdl")) {
+        return true;
+    }
+    return false;
+}
+
+unsigned ClassifyHexen2Dir(const stdfs::path &data1_dir)
+{
+    if (data1_dir.empty() || !IsDirectory(data1_dir)) {
+        return FNTECH2_MARKER_NONE;
+    }
+
+    // Loose Hexen II retail files in data1/
+    if (!ResolveCaseInsensitiveEntry(data1_dir, "strings.txt", false).empty() ||
+        !ResolveCaseInsensitiveEntry(data1_dir, "puzzles.txt", false).empty() ||
+        !ResolveCaseInsensitiveEntry(data1_dir, "hexen.rc", false).empty()) {
+        return FNTECH2_MARKER_HEXEN2;
+    }
+
+    const stdfs::path gfx_dir = ResolveCaseInsensitiveEntry(data1_dir, "gfx", true);
+    if (!gfx_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(gfx_dir, "tinttab.lmp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(gfx_dir, "topbar1.lmp", false).empty())) {
+        return FNTECH2_MARKER_HEXEN2;
+    }
+
+    const stdfs::path maps_dir = ResolveCaseInsensitiveEntry(data1_dir, "maps", true);
+    if (!maps_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(maps_dir, "demo1.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "village1.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "keep1.bsp", false).empty())) {
+        return FNTECH2_MARKER_HEXEN2;
+    }
+
+    // Inspect .pak and .pk3 archives inside data1/
+    bool saw_archive = false;
+    std::error_code ec;
+    stdfs::directory_iterator it(data1_dir, stdfs::directory_options::skip_permission_denied, ec);
+    const stdfs::directory_iterator end;
+    for (unsigned seen = 0; !ec && it != end && seen < 64u; it.increment(ec), ++seen) {
+        if (!IsRegularFile(it->path())) {
+            continue;
+        }
+        const std::string leaf = it->path().filename().u8string();
+        std::vector<ArchiveEntryInfo> entries;
+        if (EndsWithIgnoreCase(leaf.c_str(), ".pak")) {
+            saw_archive = true;
+            if (ReadPakDirectory(it->path(), entries) && EntriesHaveHexen2Markers(entries)) {
+                return FNTECH2_MARKER_HEXEN2;
+            }
+        } else if (EndsWithIgnoreCase(leaf.c_str(), ".pk3")) {
+            saw_archive = true;
+            if (ReadZipDirectory(it->path(), entries) && EntriesHaveHexen2Markers(entries)) {
+                return FNTECH2_MARKER_HEXEN2;
             }
         }
     }
@@ -1679,7 +1787,8 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
     }
 
     case FNTECH2_MODULE_ABI_QUAKEC:
-        // Quake 1 executes architecture-independent QuakeC bytecode (progs.dat),
+    case FNTECH2_MODULE_ABI_HEXENC:
+        // Quake 1 and Hexen II execute architecture-independent bytecode (progs.dat),
         // not a native shared library.
         return false;
 
@@ -1773,6 +1882,7 @@ bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *pro
         return (is_dll && (is_x64 || is_x86)) ||
                ((is_so || is_dylib) && (is_x64 || is_arm64 || is_x86));
     case FNTECH2_MODULE_ABI_QUAKEC:
+    case FNTECH2_MODULE_ABI_HEXENC:
         return is_dll || is_so || is_dylib;
     default:
         return false;
@@ -1884,6 +1994,14 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
             } else {
                 markers |= q1_marker;
             }
+        }
+
+        // Hexen II uses data1/ (and portals/ for Portal of Praevus), which never
+        // collides with Quake 1 (id1/) or Quake II (baseq2/); probe unconditionally
+        // so mixed roots report AMBIGUOUS.
+        const stdfs::path data1_dir = ResolveCaseInsensitiveEntry(root, "data1", true);
+        if (!data1_dir.empty()) {
+            markers |= ClassifyHexen2Dir(data1_dir);
         }
 
         // Only probe standalone non-baseq2 titles when baseq2/ did not yield a
@@ -2108,6 +2226,16 @@ bool Com_GameIsQ1RE(void)
     return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_Q1RE;
 }
 
+bool Com_GameIsHexen2(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_HEXEN2;
+}
+
+bool Com_GameUsesQ1Runtime(void)
+{
+    return Com_GameIsQ1() || Com_GameIsHexen2();
+}
+
 unsigned Com_ProtocolFamilyForVersion(int protocol)
 {
     unsigned families = 0u;
@@ -2116,6 +2244,10 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
     case 666:
     case 999:
         families |= FNTECH2_PROTO_FAMILY_Q1;
+        break;
+    case 18:
+    case 19:
+        families |= FNTECH2_PROTO_FAMILY_HEXEN2;
         break;
     case 25:
         families |= FNTECH2_PROTO_FAMILY_Q2_TEST;

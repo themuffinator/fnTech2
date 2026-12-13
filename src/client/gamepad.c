@@ -625,7 +625,7 @@ static void IN_Gamepad_RegisterCvarsAndCmds(void)
 
 static void IN_Gamepad_UpdateClassicHealthHaptics(void)
 {
-    if (cls.state != ca_active || !cl.frame.valid || Com_GameIsQ1()) {
+    if (cls.state != ca_active || !cl.frame.valid || Com_GameUsesQ1Runtime()) {
         gp.classic_stats_valid = false;
         return;
     }
@@ -943,7 +943,7 @@ static void IN_Gamepad_UpdateLightbar(void)
     gp.last_led_update_ms = com_eventTime;
 
     uint8_t r = 36, g = 96, b = 180; // Calm blue in menus / idle
-    if (cls.state == ca_active && !(cls.key_dest & (KEY_MENU | KEY_CONSOLE)) && !Com_GameIsQ1()) {
+    if (cls.state == ca_active && !(cls.key_dest & (KEY_MENU | KEY_CONSOLE)) && !Com_GameUsesQ1Runtime()) {
         int hp = cl.frame.ps.stats[STAT_HEALTH];
         float dmg = cl.refdef.damage_blend[3];
         if (dmg > 0.18f) {

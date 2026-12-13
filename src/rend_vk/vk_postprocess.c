@@ -2561,7 +2561,7 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         vk_postprocess.color_split_strength, 0.0f, 1.0f);
     vk_postprocess.push.split_params[1] = Cvar_ClampValue(
         vk_postprocess.color_split_balance, -1.0f, 1.0f);
-    const bool q1_dither = Com_GameIsQ1() && Q1_CL_DitherEnabled();
+    const bool q1_dither = Com_GameUsesQ1Runtime() && Q1_CL_DitherEnabled();
     vk_postprocess.push.split_params[2] = q1_dither ? 1.0f : 0.0f;
     vk_postprocess.push.split_params[3] = 0.0f;
     memcpy(vk_postprocess.push.split_shadow, vk_postprocess.split_shadow,

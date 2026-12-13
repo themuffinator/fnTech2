@@ -278,7 +278,9 @@ char *Z_TagCopyString(const char *in, memtag_t tag)
 }
 
 cvar_t *developer = NULL;
+cvar_t *fs_game = NULL;
 char fs_gamedir[MAX_OSPATH] = "";
+bool Com_GameIsHexen2(void) { return false; }
 const char *Q_ErrorString(int error) { (void)error; return "err"; }
 void Com_SetLastError(const char *msg) { (void)msg; }
 int strnatcasecmp(const char *s1, const char *s2) { return Q_stricmp(s1, s2); }

@@ -307,7 +307,7 @@ void SaveUI_RequestScan(void)
     g_cache.scanning = true;
 
     save_ui_job_t *job = Z_Mallocz(sizeof(*job));
-    job->is_q1       = Com_GameIsQ1();
+    job->is_q1       = Com_GameUsesQ1Runtime();
     job->quick_slots = SV_GetQuicksaveSlots();
     job->auto_slots  = SV_GetAutosaveSlots();
     Q_strlcpy(job->gamedir, fs_gamedir, sizeof(job->gamedir));
