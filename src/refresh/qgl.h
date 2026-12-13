@@ -127,6 +127,18 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #ifndef GL_DRAW_FRAMEBUFFER
 #define GL_DRAW_FRAMEBUFFER 0x8CA9
 #endif
+#ifndef GL_MAX_SAMPLES
+#define GL_MAX_SAMPLES 0x8D57
+#endif
+#ifndef GL_MAX_RENDERBUFFER_SIZE
+#define GL_MAX_RENDERBUFFER_SIZE 0x84E8
+#endif
+#ifndef GL_TEXTURE_2D_MULTISAMPLE
+#define GL_TEXTURE_2D_MULTISAMPLE 0x9100
+#endif
+#ifndef GL_MULTISAMPLE
+#define GL_MULTISAMPLE 0x809D
+#endif
 #ifndef GL_TEXTURE_MAX_LEVEL
 #define GL_TEXTURE_MAX_LEVEL 0x813D
 #endif
@@ -342,6 +354,7 @@ QGLAPI void *(APIENTRYP qglMapBufferRange)(GLenum target, GLintptr offset, GLsiz
 QGLAPI GLboolean (APIENTRYP qglUnmapBuffer)(GLenum target);
 QGLAPI void (APIENTRYP qglCopyTexSubImage3D)(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLint x, GLint y, GLsizei width, GLsizei height);
 QGLAPI void (APIENTRYP qglRenderbufferStorage)(GLenum target, GLenum internalformat, GLsizei width, GLsizei height);
+QGLAPI void (APIENTRYP qglRenderbufferStorageMultisample)(GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height);
 QGLAPI void (APIENTRYP qglTexImage3D)(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLsizei depth, GLint border, GLenum format, GLenum type, const void *pixels);
 QGLAPI void (APIENTRYP qglVertexAttribIPointer)(GLuint index, GLint size, GLenum type, GLsizei stride, const void *pointer);
 
@@ -361,6 +374,7 @@ QGLAPI GLenum (APIENTRYP qglClientWaitSync)(GLsync sync, GLbitfield flags, GLuin
 QGLAPI void (APIENTRYP qglDeleteSync)(GLsync sync);
 QGLAPI GLsync (APIENTRYP qglFenceSync)(GLenum condition, GLbitfield flags);
 QGLAPI void (APIENTRYP qglDrawElementsInstancedBaseVertex)(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLint basevertex);
+QGLAPI void (APIENTRYP qglTexImage2DMultisample)(GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height, GLboolean fixedsamplelocations);
 
 // GL 4.2 / ARB_shader_image_load_store
 QGLAPI void (APIENTRYP qglBindImageTexture)(GLuint unit, GLuint texture, GLint level, GLboolean layered, GLint layer, GLenum access, GLenum format);

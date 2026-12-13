@@ -28,6 +28,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_client.h"
 #include "renderer/dof_params.h"
 #include "renderer/load_profiler.h"
+#include "renderer/render_scale.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/cvar_sync.h"
 #include "system/system.h"
@@ -305,6 +306,7 @@ static cvar_t *r_retro_software_legacy;
 static cvar_t *r_psx_legacy;
 cvar_t *r_resolutionscale;
 cvar_t *r_resolutionscale_aggressive;
+cvar_t *r_resolutionscale_filter;
 cvar_t *r_resolutionscale_fixedscale_h;
 cvar_t *r_resolutionscale_fixedscale_w;
 cvar_t *r_resolutionscale_gooddrawtime;
@@ -313,6 +315,7 @@ cvar_t *r_resolutionscale_lowerspeed;
 cvar_t *r_resolutionscale_numframesbeforelowering;
 cvar_t *r_resolutionscale_numframesbeforeraising;
 cvar_t *r_resolutionscale_targetdrawtime;
+cvar_t *gl_resolution_scale;
 
 // development variables
 cvar_t *gl_znear;
@@ -394,6 +397,7 @@ static float gl_resolutionscale_current_w = 1.0f;
 static float gl_resolutionscale_current_h = 1.0f;
 static float gl_resolutionscale_session_draw_ms = 0.0f;
 static unsigned gl_resolutionscale_draw_samples = 0;
+static uint64_t gl_resolutionscale_last_gpu_sample_id = 0;
 static int gl_resolutionscale_good_frames = 0;
 static int gl_resolutionscale_bad_frames = 0;
 static int gl_resolutionscale_last_mode = -1;
@@ -414,16 +418,32 @@ static bool gl_retro_palette_lut_active = false;
 static int gl_auto_exposure_index = 0;
 static bool gl_auto_exposure_valid = false;
 
-#define RESOLUTION_SCALE_MIN 0.1f
-#define RESOLUTION_SCALE_MAX 1.0f
-
-// ==============================================================================
-
 static void GL_ResetResolutionScaleHistory(void) {
+  uint64_t gpu_sample_id = 0;
   gl_resolutionscale_session_draw_ms = 0.0f;
   gl_resolutionscale_draw_samples = 0;
+  GL_ProfileGetLastGpuFrameTime(NULL, &gpu_sample_id);
+  gl_resolutionscale_last_gpu_sample_id = gpu_sample_id;
   gl_resolutionscale_good_frames = 0;
   gl_resolutionscale_bad_frames = 0;
+}
+
+static void gl_resolution_scale_changed(cvar_t *self) {
+  if (!self)
+    return;
+
+  const float scale = R_ResolutionScale_Clamp(self->value);
+  const char *scale_str = va("%.4g", scale);
+  if (!self->string || strcmp(self->string, scale_str) != 0)
+    Cvar_SetByVar(self, scale_str, FROM_CODE);
+  if (r_resolutionscale) {
+    if (fabsf(scale - 1.0f) > 0.001f) {
+      if (r_resolutionscale->integer != 1)
+        Cvar_SetByVar(r_resolutionscale, "1", FROM_CODE);
+    } else if (r_resolutionscale->integer == 1) {
+      Cvar_SetByVar(r_resolutionscale, "0", FROM_CODE);
+    }
+  }
 }
 
 static int GL_GetResolutionScaleMode(void) {
@@ -434,10 +454,18 @@ static int GL_GetResolutionScaleMode(void) {
 }
 
 static float GL_ClampResolutionScale(float scale) {
-  return Q_clipf(scale, RESOLUTION_SCALE_MIN, RESOLUTION_SCALE_MAX);
+  return R_ResolutionScale_Clamp(scale);
 }
 
 static void GL_UpdateResolutionScale(void) {
+  if (glr.fd.rdflags & RDF_NOWORLDMODEL) {
+    glr.render_scale_w = 1.0f;
+    glr.render_scale_h = 1.0f;
+    glr.render_width = max(1, glr.fd.width);
+    glr.render_height = max(1, glr.fd.height);
+    return;
+  }
+
   int mode = GL_GetResolutionScaleMode();
 
   if (mode != gl_resolutionscale_last_mode) {
@@ -459,11 +487,11 @@ static void GL_UpdateResolutionScale(void) {
     gl_resolutionscale_current_h = 1.0f;
   } else if (mode == 1) {
     gl_resolutionscale_current_w =
-        Cvar_ClampValue(r_resolutionscale_fixedscale_w, RESOLUTION_SCALE_MIN,
-                        RESOLUTION_SCALE_MAX);
+        Cvar_ClampValue(r_resolutionscale_fixedscale_w, R_RESOLUTION_SCALE_MIN,
+                        R_RESOLUTION_SCALE_MAX);
     gl_resolutionscale_current_h =
-        Cvar_ClampValue(r_resolutionscale_fixedscale_h, RESOLUTION_SCALE_MIN,
-                        RESOLUTION_SCALE_MAX);
+        Cvar_ClampValue(r_resolutionscale_fixedscale_h, R_RESOLUTION_SCALE_MIN,
+                        R_RESOLUTION_SCALE_MAX);
     gl_resolutionscale_good_frames = 0;
     gl_resolutionscale_bad_frames = 0;
   } else {
@@ -502,12 +530,12 @@ static void GL_UpdateResolutionScale(void) {
 
       if (gl_resolutionscale_bad_frames >= lower_frames) {
         float next_scale = gl_resolutionscale_current_w - lower;
-        gl_resolutionscale_current_w = GL_ClampResolutionScale(next_scale);
+        gl_resolutionscale_current_w = R_ResolutionScale_ClampAdaptive(next_scale);
         gl_resolutionscale_current_h = gl_resolutionscale_current_w;
         gl_resolutionscale_bad_frames = 0;
       } else if (gl_resolutionscale_good_frames >= raise_frames) {
         float next_scale = gl_resolutionscale_current_w + increase;
-        gl_resolutionscale_current_w = GL_ClampResolutionScale(next_scale);
+        gl_resolutionscale_current_w = R_ResolutionScale_ClampAdaptive(next_scale);
         gl_resolutionscale_current_h = gl_resolutionscale_current_w;
         gl_resolutionscale_good_frames = 0;
       }
@@ -519,15 +547,43 @@ static void GL_UpdateResolutionScale(void) {
   gl_resolutionscale_current_h =
       GL_ClampResolutionScale(gl_resolutionscale_current_h);
 
+  uint32_t max_dim = (uint32_t)max(gl_config.max_texture_size, 0);
+  if (gl_config.max_renderbuffer_size > 0 &&
+      (max_dim == 0u || (uint32_t)gl_config.max_renderbuffer_size < max_dim)) {
+    max_dim = (uint32_t)gl_config.max_renderbuffer_size;
+  }
+
+  uint32_t rw = 1u, rh = 1u;
+  R_ResolutionScale_CalcExtent((uint32_t)max(glr.fd.width, 1),
+                               (uint32_t)max(glr.fd.height, 1),
+                               gl_resolutionscale_current_w,
+                               gl_resolutionscale_current_h,
+                               max_dim, max_dim, &rw, &rh);
+
   glr.render_scale_w = gl_resolutionscale_current_w;
   glr.render_scale_h = gl_resolutionscale_current_h;
-  glr.render_width = max(1, Q_rint(glr.fd.width * glr.render_scale_w));
-  glr.render_height = max(1, Q_rint(glr.fd.height * glr.render_scale_h));
+  glr.render_width = (int)rw;
+  glr.render_height = (int)rh;
 }
 
-static void GL_RecordResolutionScaleTime(unsigned start_ms) {
-  unsigned end_ms = Sys_Milliseconds();
-  float frame_ms = (float)(end_ms - start_ms);
+static void GL_RecordResolutionScaleTime(uint64_t start_us) {
+  if (glr.fd.rdflags & RDF_NOWORLDMODEL)
+    return;
+
+  float frame_ms = 0.0f;
+  uint64_t gpu_sample_id = 0;
+  if (GL_ProfileGetLastGpuFrameTime(&frame_ms, &gpu_sample_id)) {
+    if (gpu_sample_id == gl_resolutionscale_last_gpu_sample_id)
+      return;
+    gl_resolutionscale_last_gpu_sample_id = gpu_sample_id;
+  } else {
+    // Timestamp-capable GL contexts wait for completed PERF-01 GPU samples
+    // instead of feeding CPU submission time into the adaptive controller.
+    if (GL_ProfileGpuTimingSupported() && GL_GetResolutionScaleMode() == 2)
+      return;
+    uint64_t end_us = Sys_Microseconds();
+    frame_ms = end_us >= start_us ? (float)(end_us - start_us) * 0.001f : 0.0f;
+  }
 
   if (gl_resolutionscale_draw_samples == 0)
     gl_resolutionscale_session_draw_ms = frame_ms;
@@ -1763,6 +1819,20 @@ static void GL_DrawPostProcess(pp_flags_t flags, GLuint base_tex,
     }
   }
 
+  const bool use_nearest_upscale =
+      !(q_unlikely(gl_showbloom->integer) && bloom && bloom_built) &&
+      R_ResolutionScale_UseNearestUpscale(
+          r_resolutionscale_filter ? r_resolutionscale_filter->integer : 0,
+          (uint32_t)max(glr.render_width, 1),
+          (uint32_t)max(glr.render_height, 1),
+          (uint32_t)max(glr.fd.width, 1),
+          (uint32_t)max(glr.fd.height, 1));
+  if (use_nearest_upscale) {
+    GL_ForceTexture(TMU_TEXTURE, base_tex);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  }
+
   qglBindFramebuffer(GL_FRAMEBUFFER, target_fbo);
   int vx, vy, vw, vh;
   gl_pixel_rect_to_virtual(glr.fd.x, glr.fd.y, glr.fd.width, glr.fd.height, &vx,
@@ -1773,6 +1843,12 @@ static void GL_DrawPostProcess(pp_flags_t flags, GLuint base_tex,
   gls.u_block.crt_texel[3] = (float)max(vh, 1);
   gls.u_block_dirty = true;
   GL_PostProcess(bits, vx, vy, vw, vh);
+
+  if (use_nearest_upscale) {
+    GL_ForceTexture(TMU_TEXTURE, base_tex);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  }
 }
 
 static int32_t gl_waterwarp_modified = 0;
@@ -1789,6 +1865,7 @@ static int32_t gl_color_lut_intensity_modified = 0;
 static int32_t r_dof_allow_stencil_modified = 0;
 static bool gl_crt_allocated = false;
 static int32_t gl_warp_refraction_modified = 0;
+static int32_t gl_multisamples_modified = 0;
 
 static r_crt_params_t GL_BuildCrtParams(int width, int height) {
   return R_Crt_BuildParams(
@@ -1915,6 +1992,9 @@ static pp_flags_t GL_BindFramebuffer(void) {
   if (postfx_enabled)
     flags |= PP_POSTFX;
 
+  if (!flags && (glr.fd.rdflags & RDF_NOWORLDMODEL))
+    return PP_NONE;
+
   if (flags)
     resized = glr.render_width != glr.framebuffer_width ||
               glr.render_height != glr.framebuffer_height;
@@ -1925,14 +2005,16 @@ static pp_flags_t GL_BindFramebuffer(void) {
   bool dof_fb_needed =
       (dof_enabled && (dof_requested || gl_static.postfx_dof_allocated)) ||
       (r_gpu_cull && r_gpu_cull->integer >= 2 && allow_world_postfx);
+  const bool hdr_changed =
+      (gl_hdr && gl_hdr->modified_count != gl_hdr_modified) ||
+      (gl_hdr_auto && gl_hdr_auto->modified_count != gl_hdr_auto_modified);
   if (resized || gl_waterwarp->modified_count != gl_waterwarp_modified ||
       gl_bloom->modified_count != gl_bloom_modified ||
       gl_bloom_iterations->modified_count != gl_bloom_iterations_modified ||
       (gl_bloom_levels &&
        gl_bloom_levels->modified_count != gl_bloom_levels_modified) ||
       gl_bloom_downscale->modified_count != gl_bloom_downscale_modified ||
-      (gl_hdr && gl_hdr->modified_count != gl_hdr_modified) ||
-      (gl_hdr_auto && gl_hdr_auto->modified_count != gl_hdr_auto_modified) ||
+      hdr_changed ||
       (postfx_enabled != gl_postfx_allocated) ||
       (gl_color_split_strength && gl_color_split_strength->modified_count !=
                                       gl_color_split_strength_modified) ||
@@ -1942,6 +2024,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
       (r_dof_allow_stencil &&
        r_dof_allow_stencil->modified_count != r_dof_allow_stencil_modified) ||
       gl_warp_refraction->modified_count != gl_warp_refraction_modified ||
+      (r_multisamples &&
+       r_multisamples->modified_count != gl_multisamples_modified) ||
       dof_fb_needed != gl_static.postfx_dof_allocated) {
     glr.framebuffer_ok =
         GL_InitFramebuffers(dof_fb_needed, false, refract_active,
@@ -1954,8 +2038,10 @@ static pp_flags_t GL_BindFramebuffer(void) {
     if (gl_bloom_levels)
       gl_bloom_levels_modified = gl_bloom_levels->modified_count;
     gl_bloom_downscale_modified = gl_bloom_downscale->modified_count;
-    gl_auto_exposure_valid = false;
-    gl_auto_exposure_index = 0;
+    if (hdr_changed || !glr.framebuffer_ok) {
+      gl_auto_exposure_valid = false;
+      gl_auto_exposure_index = 0;
+    }
     if (gl_hdr)
       gl_hdr_modified = gl_hdr->modified_count;
     if (gl_hdr_auto)
@@ -1971,6 +2057,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
     if (r_dof_allow_stencil)
       r_dof_allow_stencil_modified = r_dof_allow_stencil->modified_count;
     gl_warp_refraction_modified = gl_warp_refraction->modified_count;
+    if (r_multisamples)
+      gl_multisamples_modified = r_multisamples->modified_count;
     gl_crt_allocated = false;
     gl_static.postfx_dof_allocated = dof_fb_needed;
     if (gl_bloom->integer)
@@ -2012,7 +2100,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
 
 void GL_R_RenderFrame(const refdef_t *fd) {
   GL_Flush2D();
-  unsigned draw_start_ms = Sys_Milliseconds();
+  uint64_t draw_start_us = Sys_Microseconds();
   glCpuProfileGuard_t cpu_frame = GL_ProfileCpuBegin(GL_CPU_PROFILE_FRAME);
   glDebugGroup_t render_group = GL_DebugGroupBegin("render frame");
 
@@ -2094,9 +2182,12 @@ void GL_R_RenderFrame(const refdef_t *fd) {
         .width = rw,
         .height = rh,
         .format_key = gl_static.hdr_active ? 0x881Au : 0x8058u,
-        .samples = 1u,
+        .samples = gl_static.postfx_msaa_samples > 0
+            ? (uint32_t)gl_static.postfx_msaa_samples : 1u,
         .usage = R_RG_USAGE_COLOR_ATTACH | R_RG_USAGE_SAMPLED,
-        .estimated_bytes = scene_bytes,
+        .estimated_bytes = scene_bytes *
+            (gl_static.postfx_msaa_samples > 0
+                ? (uint64_t)gl_static.postfx_msaa_samples : 1ULL),
     };
     uint32_t res_back = R_RG_ImportExternal(rg, "backbuffer", &back_desc, R_RG_STATE_PRESENT);
     uint32_t res_scene = (pp_flags != PP_NONE)
@@ -2248,6 +2339,12 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   }
 
   if (glr.framebuffer_bound) {
+    if (gl_static.postfx_msaa_samples > 0) {
+      GL_ResolveSceneFramebuffer(
+          true,
+          (pp_flags & PP_BLOOM) != 0 && gl_static.postfx_bloom_mrt,
+          (pp_flags & PP_DOF) != 0);
+    }
     qglBindFramebuffer(GL_FRAMEBUFFER, 0);
     glr.framebuffer_bound = false;
   }
@@ -2295,7 +2392,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   if (gl_showerrors->integer > 1)
     GL_ShowErrors(__func__);
 
-  GL_RecordResolutionScaleTime(draw_start_ms);
+  GL_RecordResolutionScaleTime(draw_start_us);
   GL_DebugGroupEnd(&render_group);
   GL_ProfileCpuEnd(&cpu_frame);
 }
@@ -2484,13 +2581,18 @@ static void GL_GfxInfo_f(void) {
       (gl_config.caps & QGL_CAP_TEXTURE_BITS) ? "yes" : "no");
 
   Com_Printf("PostFX: shaders(%s) hdr_active(%s) framebuffer_ok(%s) fb(%dx%d) "
-             "render(%dx%d) bloom_mrt(%s) dof_depth(%s)\n",
+             "render(%dx%d) bloom_mrt(%s) dof_depth(%s) msaa(%dx) "
+             "scale(%.2fx%.2f filter=%s)\n",
              gl_static.use_shaders ? "on" : "off",
              gl_static.hdr_active ? "yes" : "no",
              glr.framebuffer_ok ? "yes" : "no", glr.framebuffer_width,
              glr.framebuffer_height, render_w, render_h,
              gl_static.postfx_bloom_mrt ? "yes" : "no",
-             gl_static.postfx_dof ? "yes" : "no");
+             gl_static.postfx_dof ? "yes" : "no",
+             gl_static.postfx_msaa_samples,
+             glr.render_scale_w, glr.render_scale_h,
+             (r_resolutionscale_filter && r_resolutionscale_filter->integer)
+                 ? "nearest" : "linear");
 
   {
     char tier_buf[512];
@@ -2670,6 +2772,10 @@ static void gl_multisample_changed(cvar_t *self) {
   const char *string = va("%d", value);
   if (!self->string || strcmp(self->string, string) != 0)
     Cvar_SetByVar(self, string, FROM_CODE);
+}
+
+int GL_GetRequestedMsaaSamples(void) {
+  return r_multisamples ? Cvar_ClampInteger(r_multisamples, 0, 32) : 0;
 }
 
 static void gl_register_multisample_cvars(void) {
@@ -2982,6 +3088,8 @@ static void GL_Register(void) {
   r_resolutionscale = Cvar_Get("r_resolutionscale", "0", CVAR_ARCHIVE);
   r_resolutionscale_aggressive =
       Cvar_Get("r_resolutionscale_aggressive", "0", CVAR_ARCHIVE);
+  r_resolutionscale_filter =
+      Cvar_Get("r_resolutionscale_filter", "0", CVAR_ARCHIVE);
   r_resolutionscale_fixedscale_h =
       Cvar_Get("r_resolutionscale_fixedscale_h", "1.0", CVAR_ARCHIVE);
   r_resolutionscale_fixedscale_w =
@@ -2998,6 +3106,26 @@ static void GL_Register(void) {
       "r_resolutionscale_numframesbeforeraising", "200", CVAR_ARCHIVE);
   r_resolutionscale_targetdrawtime =
       Cvar_Get("r_resolutionscale_targetdrawtime", "1.125", CVAR_ARCHIVE);
+  gl_resolution_scale =
+      Cvar_Get("gl_resolution_scale", "1.0", CVAR_ARCHIVE);
+  R_CvarSync_Register(gl_resolution_scale, r_resolutionscale_fixedscale_w,
+                      gl_resolution_scale_changed);
+  R_CvarSync_Register(gl_resolution_scale, r_resolutionscale_fixedscale_h,
+                      NULL);
+  if (fabsf(gl_resolution_scale->value - 1.0f) > 0.001f &&
+      r_resolutionscale->integer == 0 &&
+      fabsf(r_resolutionscale_fixedscale_w->value - 1.0f) <= 0.001f &&
+      fabsf(r_resolutionscale_fixedscale_h->value - 1.0f) <= 0.001f) {
+    Cvar_SetByVar(gl_resolution_scale, va("%.4g", R_ResolutionScale_Clamp(gl_resolution_scale->value)), FROM_CODE);
+  } else if (r_resolutionscale->integer == 1 &&
+             fabsf(r_resolutionscale_fixedscale_w->value -
+                   r_resolutionscale_fixedscale_h->value) <= 0.001f &&
+             fabsf(r_resolutionscale_fixedscale_w->value -
+                   gl_resolution_scale->value) > 0.001f) {
+    Cvar_SetByVar(r_resolutionscale_fixedscale_w,
+                  va("%.4g", R_ResolutionScale_Clamp(r_resolutionscale_fixedscale_w->value)),
+                  FROM_CODE);
+  }
   gl_swapinterval = Cvar_Get("gl_swapinterval", "1", CVAR_NOARCHIVE);
   r_vsync = Cvar_Get("r_vsync", gl_swapinterval->string, CVAR_ARCHIVE);
   R_CvarSync_Register(r_vsync, gl_swapinterval, gl_swapinterval_changed);
@@ -3082,6 +3210,8 @@ static void GL_Unregister(void) {
   R_CvarSync_Unregister(r_multisamples, gl_multisamples);
   gl_multisamples = NULL;
   r_multisamples = NULL;
+  R_CvarSync_Unregister(gl_resolution_scale, r_resolutionscale_fixedscale_w);
+  R_CvarSync_Unregister(gl_resolution_scale, r_resolutionscale_fixedscale_h);
   R_CvarSync_Unregister(r_lightmap, gl_lightmap);
   R_CvarSync_Unregister(r_lightgrid, gl_lightgrid);
   r_lightgrid = NULL;
@@ -3259,6 +3389,21 @@ static void GL_SetupConfig(void) {
 
   if (gl_config.caps & QGL_CAP_TEXTURE_ANISOTROPY) {
     qglGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &gl_config.max_anisotropy);
+  }
+
+  gl_config.max_samples = 0;
+  gl_config.max_renderbuffer_size = gl_config.max_texture_size;
+  if (qglRenderbufferStorageMultisample) {
+    GLint max_samples = 0;
+    qglGetIntegerv(GL_MAX_SAMPLES, &max_samples);
+    if (max_samples > 1)
+      gl_config.max_samples = max_samples;
+  }
+  if (qglRenderbufferStorage) {
+    GLint max_rb = 0;
+    qglGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &max_rb);
+    if (max_rb > 0)
+      gl_config.max_renderbuffer_size = max_rb;
   }
 
   // Report the realized default framebuffer rather than only the requested

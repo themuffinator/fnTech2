@@ -194,8 +194,7 @@ reads them without modifying them.
 ### On the roadmap
 
 Active post-`1.0` and qualification tracks in the
-[Development Roadmap](docs/fntech2/ROADMAP.md) include: true MSAA with GLSL
-post-processing (`REND-03`), supersampling (`REND-04`), general `kmq2`/Lazarus
+[Development Roadmap](docs/fntech2/ROADMAP.md) include: general `kmq2`/Lazarus
 profile (`Q2CL-03`), lit BSP decals/caustics/mirrors (`REND-06`), true
 scene-referred linear HDR + OS HDR output (`REND-08`–`REND-09`), unified legacy
 + PBR/IBL materials (`REND-10`), zero-tweak realtime lighting & Sun CSM

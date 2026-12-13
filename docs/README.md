@@ -68,6 +68,14 @@ open gates.
 
 ## Dated evidence records
 
+- [2026-12-13 REND-03 & REND-04 MSAA, render scaling & supersampling](fntech2/2026-12-13-rend03-rend04-msaa-and-scaling.md)
+  ([JSON](fntech2/2026-12-13-rend03-rend04-msaa-and-scaling.json)) — OpenGL
+  multisampled `FBO_SCENE` + `FBO_SCENE_RESOLVE`, Vulkan `VK_RecreateSceneTargets`
+  depth/MSAA resizing & continuous MSAA under DOF/scaling, bridged
+  `gl_resolution_scale` (`0.1..2.0` SSAA) & `r_resolutionscale_filter`
+  (`linear`/`nearest`), full-swapchain Vulkan UI/CRT scaling, and `PERF-01`
+  GPU-timed OpenGL adaptive scaling (`24/24` live GL/VK cases, `0` GL errors,
+  `0` VUIDs).
 - [2026-12-13 Gravity Bone full entity, temp-entity, decal & OpenGL/Vulkan effect parity](fntech2/2026-12-13-gravitybone-entities-and-effects.md)
   ([JSON](fntech2/2026-12-13-gravitybone-entities-and-effects.json)) —
   exhaustive Blendo/KMQuake2 `TE_*`/`EF_*`/`RF_*`/`EV_*`/`MZ_*`/`SVF_*`/`RDF_*`

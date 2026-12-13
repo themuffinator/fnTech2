@@ -1,0 +1,57 @@
+{
+  "record": "2026-12-13-rend03-rend04-msaa-and-scaling",
+  "date": "2026-12-13",
+  "tasks_closed": [
+    "REND-03",
+    "REND-04"
+  ],
+  "issues_addressed": [
+    "#25",
+    "#26"
+  ],
+  "gpu": {
+    "opengl": "NVIDIA GeForce RTX 4060 Laptop GPU/PCIe/SSE2",
+    "vulkan": "NVIDIA GeForce RTX 4060 Laptop GPU (vendor=0x10de api=1.4.325)"
+  },
+  "builds": [
+    {
+      "dir": "meson/build/win64-dev",
+      "arch": "x64",
+      "status": "pass",
+      "renderer_tests": "pass"
+    },
+    {
+      "dir": "meson/build/win32-dev",
+      "arch": "x86",
+      "werror": true,
+      "status": "pass",
+      "renderer_tests": "pass"
+    }
+  ],
+  "runtime_matrix": {
+    "total_cases": 24,
+    "passed_cases": 24,
+    "failed_cases": 0,
+    "gl_debug_errors": 0,
+    "vulkan_validation_vuids": 0,
+    "profiles": [
+      "q2re",
+      "q2"
+    ],
+    "output_extent": [
+      1280,
+      720
+    ],
+    "diffs": {
+      "opengl_msaa0_vs_msaa2": { "rms": 5.6752, "diff_pct": 53.3351 },
+      "opengl_msaa0_vs_msaa4": { "rms": 5.7526, "diff_pct": 55.4859 },
+      "opengl_msaa0_vs_msaa8": { "rms": 6.0180, "diff_pct": 58.9922 },
+      "opengl_scale05_linear_vs_nearest": { "rms": 5.7457, "diff_pct": 83.1564 },
+      "vulkan_msaa0_vs_msaa2": { "rms": 2.6381, "diff_pct": 27.5959 },
+      "vulkan_msaa0_vs_msaa4": { "rms": 1.6734, "diff_pct": 23.7903 },
+      "vulkan_msaa0_vs_msaa8": { "rms": 1.7050, "diff_pct": 26.4099 },
+      "vulkan_scale05_linear_vs_nearest": { "rms": 3.9083, "diff_pct": 83.3311 },
+      "vulkan_blit_scale05_linear_vs_nearest": { "rms": 3.9277, "diff_pct": 82.8651 }
+    }
+  }
+}

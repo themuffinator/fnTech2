@@ -1584,10 +1584,21 @@ VkDescriptorSet VK_UI_CreateExternalImageTripleDescriptor(
     VkImageView second_view, VkImageLayout second_layout,
     VkImageView third_view, VkImageLayout third_layout)
 {
+    return VK_UI_CreateExternalImageTripleDescriptorEx(
+        first_view, first_layout, second_view, second_layout,
+        third_view, third_layout, false);
+}
+
+VkDescriptorSet VK_UI_CreateExternalImageTripleDescriptorEx(
+    VkImageView first_view, VkImageLayout first_layout,
+    VkImageView second_view, VkImageLayout second_layout,
+    VkImageView third_view, VkImageLayout third_layout,
+    bool first_nearest)
+{
     if (!vk_ui.initialized || !vk_ui.ctx || !vk_ui.ctx->device || !first_view ||
         !second_view || !third_view ||
         !vk_ui.descriptor_pool || !vk_ui.descriptor_set_layout ||
-        !vk_ui.sampler_clamp) {
+        !vk_ui.sampler_clamp || !vk_ui.sampler_nearest_clamp) {
         return VK_NULL_HANDLE;
     }
 
@@ -1605,7 +1616,7 @@ VkDescriptorSet VK_UI_CreateExternalImageTripleDescriptor(
     }
 
     VkDescriptorImageInfo first_info = {
-        .sampler = vk_ui.sampler_clamp,
+        .sampler = first_nearest ? vk_ui.sampler_nearest_clamp : vk_ui.sampler_clamp,
         .imageView = first_view,
         .imageLayout = first_layout,
     };

@@ -1572,7 +1572,16 @@ static void GL_UpdateRefractionTexture(void)
     GL_Flush3D();
     GL_EnsureRefractionTexture(w, h);
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_REFRACT);
-    qglCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+    if (glr.framebuffer_bound && gl_static.postfx_msaa_samples > 0) {
+        GL_ResolveSceneFramebuffer(true, false, false);
+        qglBindFramebuffer(GL_READ_FRAMEBUFFER, FBO_SCENE_RESOLVE);
+        if (qglReadBuffer)
+            qglReadBuffer(GL_COLOR_ATTACHMENT0);
+        qglCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+        qglBindFramebuffer(GL_READ_FRAMEBUFFER, FBO_SCENE);
+    } else {
+        qglCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+    }
 }
 
 static int GL_CompareAlphaFacesDesc(const void *a, const void *b)

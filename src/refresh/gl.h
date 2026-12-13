@@ -102,7 +102,7 @@ typedef uint64_t glStateBits_t;
 #define TEXNUM_PP_LUMA          AUTO_TEX(27)
 
 // framebuffers
-#define FBO_COUNT       16
+#define FBO_COUNT       17
 #define FBO_SCENE       gl_static.framebuffers[0]
 #define FBO_BLUR_0      gl_static.framebuffers[1]
 #define FBO_BLUR_1      gl_static.framebuffers[2]
@@ -119,6 +119,7 @@ typedef uint64_t glStateBits_t;
 #define FBO_BLOOM_MIP4  gl_static.framebuffers[13]
 #define FBO_BLOOM_MIP5  gl_static.framebuffers[14]
 #define FBO_LUMA        gl_static.framebuffers[15]
+#define FBO_SCENE_RESOLVE gl_static.framebuffers[16]
 
 typedef struct {
     GLuint query;
@@ -245,6 +246,12 @@ typedef struct {
     r_rg_pool_t     rg_pool;
     uint64_t        rg_frame_counter;
     uint64_t        last_idle_check_ms;
+    GLuint          msaa_color_rbo;
+    GLuint          msaa_bloom_rbo;
+    GLuint          msaa_depth_rbo;
+    GLuint          msaa_stencil_rbo;
+    int             postfx_msaa_samples;
+    bool            postfx_msaa_depth_stencil;
 } glStatic_t;
 
 typedef struct {
@@ -338,6 +345,8 @@ typedef struct {
     int     stencilbits;
     int     max_texture_size_log2;
     int     max_texture_size;
+    int     max_renderbuffer_size;
+    int     max_samples;
     int     ssbo_align;
     int     ubo_align;
     int     max_ubo_bytes;
@@ -501,6 +510,8 @@ void GL_DebugGroupEnd(glDebugGroup_t *group);
 float GL_ProfileCpuMilliseconds(glCpuProfileScope_t scope);
 float GL_ProfileGpuMilliseconds(glGpuProfileScope_t scope);
 float GL_ProfileGpuFrameMilliseconds(void);
+bool GL_ProfileGpuTimingSupported(void);
+bool GL_ProfileGetLastGpuFrameTime(float *out_ms, uint64_t *out_sample_id);
 
 // regular variables
 extern cvar_t *gl_partscale;
@@ -1521,8 +1532,15 @@ void GL_ShutdownImages(void);
 
 bool GL_InitFramebuffers(bool dof_active, bool crt_active, bool refract_active,
                          bool postfx_active, bool hdr_requested);
+void GL_ResolveSceneFramebuffer(bool resolve_color, bool resolve_bloom,
+                                bool resolve_depth);
 void GL_EnsureRefractionTexture(int w, int h);
 bool GL_EnsureCrtFramebuffer(int w, int h);
+
+extern cvar_t *r_resolutionscale;
+extern cvar_t *r_resolutionscale_filter;
+extern cvar_t *gl_resolution_scale;
+int GL_GetRequestedMsaaSamples(void);
 
 extern cvar_t *gl_intensity;
 

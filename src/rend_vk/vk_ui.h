@@ -71,6 +71,11 @@ VkDescriptorSet VK_UI_CreateExternalImageTripleDescriptor(
     VkImageView first_view, VkImageLayout first_layout,
     VkImageView second_view, VkImageLayout second_layout,
     VkImageView third_view, VkImageLayout third_layout);
+VkDescriptorSet VK_UI_CreateExternalImageTripleDescriptorEx(
+    VkImageView first_view, VkImageLayout first_layout,
+    VkImageView second_view, VkImageLayout second_layout,
+    VkImageView third_view, VkImageLayout third_layout,
+    bool first_nearest);
 void VK_UI_DestroyExternalImageDescriptor(VkDescriptorSet *set);
 VkImageView VK_UI_GetImageView(qhandle_t pic);
 VkImage VK_UI_GetImage(qhandle_t pic);

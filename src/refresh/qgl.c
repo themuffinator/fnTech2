@@ -321,6 +321,7 @@ static const glsection_t sections[] = {
             QGL_FN(GenVertexArrays),
             QGL_FN(GetStringi),
             QGL_FN(MapBufferRange),
+            QGL_FN(RenderbufferStorageMultisample),
             QGL_FN(TexImage3D),
             QGL_FN(UnmapBuffer),
             QGL_FN(VertexAttribIPointer),
@@ -479,6 +480,16 @@ static const glsection_t sections[] = {
         .ver_gl = QGL_VER(3, 2),
         .functions = (const glfunction_t []) {
             QGL_FN(DrawElementsInstancedBaseVertex),
+            { NULL }
+        }
+    },
+
+    // GL 3.2 - ARB_texture_multisample
+    {
+        .extension = "GL_ARB_texture_multisample",
+        .ver_gl = QGL_VER(3, 2),
+        .functions = (const glfunction_t []) {
+            QGL_FN(TexImage2DMultisample),
             { NULL }
         }
     },

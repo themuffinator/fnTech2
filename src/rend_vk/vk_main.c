@@ -37,6 +37,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/cvar_sync.h"
 #include "renderer/frame_snapshot.h"
 #include "renderer/load_profiler.h"
+#include "renderer/render_scale.h"
 #include "refresh/debug.h"
 #include "refresh/refresh.h"
 #include "system/system.h"
@@ -99,6 +100,7 @@ static cvar_t *vk_screenshot_compression;
 static cvar_t *vk_screenshot_template;
 static cvar_t *vk_resolutionscale;
 static cvar_t *vk_resolutionscale_aggressive;
+static cvar_t *vk_resolutionscale_filter;
 static cvar_t *vk_resolutionscale_fixedscale_h;
 static cvar_t *vk_resolutionscale_fixedscale_w;
 static cvar_t *vk_resolutionscale_gooddrawtime;
@@ -107,6 +109,7 @@ static cvar_t *vk_resolutionscale_lowerspeed;
 static cvar_t *vk_resolutionscale_numframesbeforelowering;
 static cvar_t *vk_resolutionscale_numframesbeforeraising;
 static cvar_t *vk_resolutionscale_targetdrawtime;
+static cvar_t *vk_gl_resolution_scale;
 static cvar_t *vk_r_vsync;
 static cvar_t *vk_gl_swapinterval;
 static cvar_t *vk_r_multisamples;
@@ -246,12 +249,10 @@ static void VK_DestroyScenePipelineVariants(vk_context_t *ctx)
     ctx->scene_single_sample_active = false;
 }
 
-// Keep the shared r_resolutionscale contract identical to OpenGL. The
-// full-resolution compositor/UI remains native, while the 3D scene may drop
-// as low as ten percent of each output dimension on constrained hardware.
-#define VK_RESOLUTION_SCALE_MIN 0.1f
-#define VK_RESOLUTION_SCALE_MAX 1.0f
-
+// Keep the shared r_resolutionscale / gl_resolution_scale contract identical
+// to OpenGL. The full-resolution compositor/UI remains native, while the 3D
+// scene scales from 0.1x downscaling up to 2.0x supersampling (clamped to
+// maxImageDimension2D and maxFramebufferWidth/Height).
 static float vk_resolutionscale_current_w = 1.0f;
 static float vk_resolutionscale_current_h = 1.0f;
 static float vk_resolutionscale_session_draw_ms;
@@ -308,7 +309,27 @@ static void VK_ResetResolutionScaleHistory(void) {
 }
 
 static float VK_ClampResolutionScale(float scale) {
-  return Q_clipf(scale, VK_RESOLUTION_SCALE_MIN, VK_RESOLUTION_SCALE_MAX);
+  return R_ResolutionScale_Clamp(scale);
+}
+
+static void VK_ResolutionScaleAliasChanged(cvar_t *self) {
+  if (!self) {
+    return;
+  }
+  const float scale = R_ResolutionScale_Clamp(self->value);
+  const char *scale_str = va("%.4g", scale);
+  if (!self->string || strcmp(self->string, scale_str) != 0) {
+    Cvar_SetByVar(self, scale_str, FROM_CODE);
+  }
+  if (vk_resolutionscale) {
+    if (fabsf(scale - 1.0f) > 0.001f) {
+      if (vk_resolutionscale->integer != 1) {
+        Cvar_SetByVar(vk_resolutionscale, "1", FROM_CODE);
+      }
+    } else if (vk_resolutionscale->integer == 1) {
+      Cvar_SetByVar(vk_resolutionscale, "0", FROM_CODE);
+    }
+  }
 }
 
 static int VK_GetResolutionScaleMode(void) {
@@ -336,10 +357,10 @@ static void VK_UpdateResolutionScale(int width, int height) {
   } else if (mode == 1) {
     vk_resolutionscale_current_w =
         Cvar_ClampValue(vk_resolutionscale_fixedscale_w,
-                        VK_RESOLUTION_SCALE_MIN, VK_RESOLUTION_SCALE_MAX);
+                        R_RESOLUTION_SCALE_MIN, R_RESOLUTION_SCALE_MAX);
     vk_resolutionscale_current_h =
         Cvar_ClampValue(vk_resolutionscale_fixedscale_h,
-                        VK_RESOLUTION_SCALE_MIN, VK_RESOLUTION_SCALE_MAX);
+                        R_RESOLUTION_SCALE_MIN, R_RESOLUTION_SCALE_MAX);
     vk_resolutionscale_good_frames = 0;
     vk_resolutionscale_bad_frames = 0;
   } else {
@@ -377,12 +398,12 @@ static void VK_UpdateResolutionScale(int width, int height) {
       }
       if (vk_resolutionscale_bad_frames >= lower_frames) {
         vk_resolutionscale_current_w =
-            VK_ClampResolutionScale(vk_resolutionscale_current_w - lower);
+            R_ResolutionScale_ClampAdaptive(vk_resolutionscale_current_w - lower);
         vk_resolutionscale_current_h = vk_resolutionscale_current_w;
         vk_resolutionscale_bad_frames = 0;
       } else if (vk_resolutionscale_good_frames >= raise_frames) {
         vk_resolutionscale_current_w =
-            VK_ClampResolutionScale(vk_resolutionscale_current_w + increase);
+            R_ResolutionScale_ClampAdaptive(vk_resolutionscale_current_w + increase);
         vk_resolutionscale_current_h = vk_resolutionscale_current_w;
         vk_resolutionscale_good_frames = 0;
       }
@@ -395,15 +416,24 @@ static void VK_UpdateResolutionScale(int width, int height) {
 }
 
 static VkExtent2D VK_ResolutionScaleExtent(VkExtent2D output_extent) {
-  VkExtent2D extent = {
-      .width = max(
-          1u, (uint32_t)(output_extent.width * vk_resolutionscale_current_w +
-                         0.5f)),
-      .height = max(
-          1u, (uint32_t)(output_extent.height * vk_resolutionscale_current_h +
-                         0.5f)),
-  };
+  vk_context_t *ctx = &vk_state.ctx;
+  uint32_t rw = 1u, rh = 1u;
+  R_ResolutionScale_CalcExtent(output_extent.width, output_extent.height,
+                               vk_resolutionscale_current_w,
+                               vk_resolutionscale_current_h,
+                               ctx->max_framebuffer_width,
+                               ctx->max_framebuffer_height,
+                               &rw, &rh);
+  VkExtent2D extent = { .width = rw, .height = rh };
   return extent;
+}
+
+bool VK_UseNearestUpscale(void) {
+  const vk_context_t *ctx = &vk_state.ctx;
+  return R_ResolutionScale_UseNearestUpscale(
+      vk_resolutionscale_filter ? vk_resolutionscale_filter->integer : 0,
+      ctx->scene_extent.width, ctx->scene_extent.height,
+      ctx->swapchain.extent.width, ctx->swapchain.extent.height);
 }
 
 static void VK_RecordResolutionScaleTime(void) {
@@ -1321,6 +1351,10 @@ static bool VK_SelectPhysicalDevice(void)
     vk_state.ctx.device_type = props.deviceType;
     vk_state.ctx.api_version = props.apiVersion;
     vk_state.ctx.max_texture_size = props.limits.maxImageDimension2D;
+    vk_state.ctx.max_framebuffer_width =
+        min(props.limits.maxImageDimension2D, props.limits.maxFramebufferWidth);
+    vk_state.ctx.max_framebuffer_height =
+        min(props.limits.maxImageDimension2D, props.limits.maxFramebufferHeight);
     vk_state.ctx.max_ubo_bytes = props.limits.maxUniformBufferRange;
     vk_state.ctx.max_ssbo_bytes = props.limits.maxStorageBufferRange;
     {
@@ -1892,6 +1926,8 @@ static void VK_UnregisterMultisampleCvars(void)
     R_CvarSync_Unregister(vk_r_multisamples, vk_gl_multisamples);
     vk_gl_multisamples = NULL;
     vk_r_multisamples = NULL;
+    R_CvarSync_Unregister(vk_gl_resolution_scale, vk_resolutionscale_fixedscale_w);
+    R_CvarSync_Unregister(vk_gl_resolution_scale, vk_resolutionscale_fixedscale_h);
 }
 
 static VkPresentModeKHR VK_ChoosePresentMode(const VkPresentModeKHR *modes,
@@ -2218,6 +2254,215 @@ static bool VK_CreateMSAASceneRenderPass(
     };
     return VK_Check(ctx->create_render_pass2(ctx->device, &create_info, NULL,
                                              out_render_pass), what);
+}
+
+static void VK_DestroySceneDepthAndMsaaResources(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->device) {
+        return;
+    }
+
+    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+        vk_frame_context_t *frame = &ctx->frames[i];
+        VK_UI_DestroyExternalImageDescriptor(
+            &frame->bloom_depth_descriptor_set);
+        // VK_UI can already be shut down during final renderer teardown.
+        frame->bloom_depth_descriptor_set = VK_NULL_HANDLE;
+        if (frame->depth_sample_view) {
+            vkDestroyImageView(ctx->device, frame->depth_sample_view, NULL);
+            frame->depth_sample_view = VK_NULL_HANDLE;
+        }
+        if (frame->msaa_color_view) {
+            vkDestroyImageView(ctx->device, frame->msaa_color_view, NULL);
+            frame->msaa_color_view = VK_NULL_HANDLE;
+        }
+        if (frame->msaa_color_image) {
+            VkImage img = frame->msaa_color_image;
+            vkDestroyImage(ctx->device, img, NULL);
+            VK_Alloc_FreeImage(ctx, img);
+            frame->msaa_color_image = VK_NULL_HANDLE;
+        }
+        frame->msaa_color_memory = VK_NULL_HANDLE;
+        if (frame->msaa_depth_view) {
+            vkDestroyImageView(ctx->device, frame->msaa_depth_view, NULL);
+            frame->msaa_depth_view = VK_NULL_HANDLE;
+        }
+        if (frame->msaa_depth_image) {
+            VkImage img = frame->msaa_depth_image;
+            vkDestroyImage(ctx->device, img, NULL);
+            VK_Alloc_FreeImage(ctx, img);
+            frame->msaa_depth_image = VK_NULL_HANDLE;
+        }
+        frame->msaa_depth_memory = VK_NULL_HANDLE;
+        if (frame->depth_view) {
+            vkDestroyImageView(ctx->device, frame->depth_view, NULL);
+            frame->depth_view = VK_NULL_HANDLE;
+        }
+        if (frame->depth_image) {
+            VkImage img = frame->depth_image;
+            vkDestroyImage(ctx->device, img, NULL);
+            VK_Alloc_FreeImage(ctx, img);
+            frame->depth_image = VK_NULL_HANDLE;
+        }
+        frame->depth_memory = VK_NULL_HANDLE;
+    }
+}
+
+static bool VK_CreateSceneDepthAndMsaaResources(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->device || !ctx->frame_count ||
+        !ctx->scene_extent.width || !ctx->scene_extent.height ||
+        ctx->swapchain.depth_format == VK_FORMAT_UNDEFINED) {
+        return false;
+    }
+
+    const bool scene_multisampled =
+        ctx->scene_samples != VK_SAMPLE_COUNT_1_BIT;
+
+    VkImageCreateInfo depth_image_info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = ctx->swapchain.depth_format,
+        .extent = {
+            .width = ctx->scene_extent.width,
+            .height = ctx->scene_extent.height,
+            .depth = 1,
+        },
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                 (vk_dof_supported ? VK_IMAGE_USAGE_SAMPLED_BIT : 0),
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    VkImageCreateInfo msaa_color_image_info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = ctx->scene_format,
+        .extent = {
+            .width = ctx->scene_extent.width,
+            .height = ctx->scene_extent.height,
+            .depth = 1,
+        },
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = ctx->scene_samples,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                 VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    VkImageCreateInfo msaa_depth_image_info = depth_image_info;
+    msaa_depth_image_info.samples = ctx->scene_samples;
+    msaa_depth_image_info.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                                  VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+
+    VkImageAspectFlags depth_aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
+    if (ctx->swapchain.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+        ctx->swapchain.depth_format == VK_FORMAT_D24_UNORM_S8_UINT) {
+        depth_aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
+    }
+
+    VkImageViewCreateInfo depth_view_info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = ctx->swapchain.depth_format,
+        .subresourceRange = {
+            .aspectMask = depth_aspect,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        },
+    };
+
+    for (uint32_t i = 0; i < ctx->frame_count; ++i) {
+        vk_frame_context_t *frame = &ctx->frames[i];
+        if (!VK_CreateDeviceLocalImage(ctx, &depth_image_info,
+                                       &frame->depth_image,
+                                       &frame->depth_memory,
+                                       "vkCreateImage(scene depth)")) {
+            VK_DestroySceneDepthAndMsaaResources(ctx);
+            return false;
+        }
+
+        depth_view_info.image = frame->depth_image;
+        VkResult result = vkCreateImageView(ctx->device, &depth_view_info, NULL,
+                                            &frame->depth_view);
+        if (result != VK_SUCCESS) {
+            VK_DestroySceneDepthAndMsaaResources(ctx);
+            return VK_Check(result, "vkCreateImageView(depth)");
+        }
+        if (scene_multisampled) {
+            if (!VK_CreateDeviceLocalImage(ctx, &msaa_color_image_info,
+                                           &frame->msaa_color_image,
+                                           &frame->msaa_color_memory,
+                                           "vkCreateImage(scene MSAA color)")) {
+                VK_DestroySceneDepthAndMsaaResources(ctx);
+                return false;
+            }
+            VkImageViewCreateInfo color_view_info = {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                .image = frame->msaa_color_image,
+                .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                .format = ctx->scene_format,
+                .subresourceRange = {
+                    .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                    .levelCount = 1,
+                    .layerCount = 1,
+                },
+            };
+            result = vkCreateImageView(ctx->device, &color_view_info, NULL,
+                                       &frame->msaa_color_view);
+            if (result != VK_SUCCESS) {
+                VK_DestroySceneDepthAndMsaaResources(ctx);
+                return VK_Check(result, "vkCreateImageView(scene MSAA color)");
+            }
+            if (!VK_CreateDeviceLocalImage(ctx, &msaa_depth_image_info,
+                                           &frame->msaa_depth_image,
+                                           &frame->msaa_depth_memory,
+                                           "vkCreateImage(scene MSAA depth)")) {
+                VK_DestroySceneDepthAndMsaaResources(ctx);
+                return false;
+            }
+            depth_view_info.image = frame->msaa_depth_image;
+            result = vkCreateImageView(ctx->device, &depth_view_info, NULL,
+                                       &frame->msaa_depth_view);
+            if (result != VK_SUCCESS) {
+                VK_DestroySceneDepthAndMsaaResources(ctx);
+                return VK_Check(result, "vkCreateImageView(scene MSAA depth)");
+            }
+        }
+        if (vk_dof_supported) {
+            depth_view_info.image = frame->depth_image;
+            VkImageViewCreateInfo sample_view_info = depth_view_info;
+            sample_view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+            result = vkCreateImageView(ctx->device, &sample_view_info, NULL,
+                                       &frame->depth_sample_view);
+            if (result != VK_SUCCESS) {
+                Com_WPrintf("Vulkan: depth sample view unavailable (%s); depth-aware DOF disabled.\n",
+                            VK_ResultString(result));
+                vk_dof_supported = false;
+            } else {
+                frame->bloom_depth_descriptor_set =
+                    VK_UI_CreateExternalImageTripleDescriptor(
+                        frame->depth_sample_view,
+                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                        frame->depth_sample_view,
+                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                        frame->depth_sample_view,
+                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+                if (!frame->bloom_depth_descriptor_set) {
+                    Com_WPrintf("Vulkan: rim bloom depth descriptor unavailable; using depth fallback.\n");
+                }
+            }
+        }
+    }
+
+    return true;
 }
 
 static void VK_DestroyLiquidSceneResources(vk_context_t *ctx)
@@ -2917,14 +3162,6 @@ static void VK_DestroySwapchain(vk_context_t *ctx)
             Z_Free(frame->msaa_framebuffers);
             frame->msaa_framebuffers = NULL;
         }
-        VK_UI_DestroyExternalImageDescriptor(
-            &frame->bloom_depth_descriptor_set);
-        // VK_UI can already be shut down during final renderer teardown.
-        frame->bloom_depth_descriptor_set = VK_NULL_HANDLE;
-        if (frame->depth_sample_view) {
-            vkDestroyImageView(ctx->device, frame->depth_sample_view, NULL);
-            frame->depth_sample_view = VK_NULL_HANDLE;
-        }
         if (frame->presentation_depth_view) {
             vkDestroyImageView(ctx->device, frame->presentation_depth_view,
                                NULL);
@@ -2937,39 +3174,6 @@ static void VK_DestroySwapchain(vk_context_t *ctx)
             frame->presentation_depth_image = VK_NULL_HANDLE;
         }
         frame->presentation_depth_memory = VK_NULL_HANDLE;
-        if (frame->msaa_color_view) {
-            vkDestroyImageView(ctx->device, frame->msaa_color_view, NULL);
-            frame->msaa_color_view = VK_NULL_HANDLE;
-        }
-        if (frame->msaa_color_image) {
-            VkImage img = frame->msaa_color_image;
-            vkDestroyImage(ctx->device, img, NULL);
-            VK_Alloc_FreeImage(ctx, img);
-            frame->msaa_color_image = VK_NULL_HANDLE;
-        }
-        frame->msaa_color_memory = VK_NULL_HANDLE;
-        if (frame->msaa_depth_view) {
-            vkDestroyImageView(ctx->device, frame->msaa_depth_view, NULL);
-            frame->msaa_depth_view = VK_NULL_HANDLE;
-        }
-        if (frame->msaa_depth_image) {
-            VkImage img = frame->msaa_depth_image;
-            vkDestroyImage(ctx->device, img, NULL);
-            VK_Alloc_FreeImage(ctx, img);
-            frame->msaa_depth_image = VK_NULL_HANDLE;
-        }
-        frame->msaa_depth_memory = VK_NULL_HANDLE;
-        if (frame->depth_view) {
-            vkDestroyImageView(ctx->device, frame->depth_view, NULL);
-            frame->depth_view = VK_NULL_HANDLE;
-        }
-        if (frame->depth_image) {
-            VkImage img = frame->depth_image;
-            vkDestroyImage(ctx->device, img, NULL);
-            VK_Alloc_FreeImage(ctx, img);
-            frame->depth_image = VK_NULL_HANDLE;
-        }
-        frame->depth_memory = VK_NULL_HANDLE;
         if (frame->in_flight_fence) {
             vkDestroyFence(ctx->device, frame->in_flight_fence, NULL);
             frame->in_flight_fence = VK_NULL_HANDLE;
@@ -2985,6 +3189,8 @@ static void VK_DestroySwapchain(vk_context_t *ctx)
         }
         frame->submitted = false;
     }
+
+    VK_DestroySceneDepthAndMsaaResources(ctx);
 
     if (ctx->swapchain.render_finished) {
         for (uint32_t i = 0; i < ctx->swapchain.image_count; ++i) {
@@ -3304,6 +3510,7 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
     ctx->scene_extent = extent;
     ctx->scene_format = chosen_format.format;
     ctx->scene_is_float = false;
+    VK_UpdateResolutionScale((int)extent.width, (int)extent.height);
     const VkExtent2D scaled_extent = VK_ResolutionScaleExtent(extent);
     const bool scale_requested = scaled_extent.width != extent.width ||
         scaled_extent.height != extent.height;
@@ -3394,130 +3601,53 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
                    VK_SampleCountValue(ctx->scene_samples));
     }
 
-    VkImageCreateInfo depth_image_info = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-        .imageType = VK_IMAGE_TYPE_2D,
-        .format = ctx->swapchain.depth_format,
-        .extent = {
-            .width = ctx->scene_extent.width,
-            .height = ctx->scene_extent.height,
-            .depth = 1,
-        },
-        .mipLevels = 1,
-        .arrayLayers = 1,
-        .samples = VK_SAMPLE_COUNT_1_BIT,
-        .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                 (vk_dof_supported ? VK_IMAGE_USAGE_SAMPLED_BIT : 0),
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-    };
-    VkImageCreateInfo presentation_depth_image_info = depth_image_info;
-    presentation_depth_image_info.extent.width = ctx->swapchain.extent.width;
-    presentation_depth_image_info.extent.height = ctx->swapchain.extent.height;
-    presentation_depth_image_info.usage =
-        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-    VkImageCreateInfo msaa_color_image_info = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-        .imageType = VK_IMAGE_TYPE_2D,
-        .format = ctx->scene_format,
-        .extent = {
-            .width = ctx->scene_extent.width,
-            .height = ctx->scene_extent.height,
-            .depth = 1,
-        },
-        .mipLevels = 1,
-        .arrayLayers = 1,
-        .samples = ctx->scene_samples,
-        .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                 VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-    };
-    VkImageCreateInfo msaa_depth_image_info = depth_image_info;
-    msaa_depth_image_info.samples = ctx->scene_samples;
-    msaa_depth_image_info.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                                  VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
-
-    VkImageAspectFlags depth_aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
-    if (ctx->swapchain.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
-        ctx->swapchain.depth_format == VK_FORMAT_D24_UNORM_S8_UINT) {
-        depth_aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
+    if (!VK_CreateSceneDepthAndMsaaResources(ctx)) {
+        VK_DestroySwapchain(ctx);
+        return false;
     }
 
-    VkImageViewCreateInfo depth_view_info = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-        .viewType = VK_IMAGE_VIEW_TYPE_2D,
-        .format = ctx->swapchain.depth_format,
-        .subresourceRange = {
-            .aspectMask = depth_aspect,
-            .baseMipLevel = 0,
-            .levelCount = 1,
-            .baseArrayLayer = 0,
-            .layerCount = 1,
-        },
-    };
-
-    for (uint32_t i = 0; i < ctx->frame_count; ++i) {
-        vk_frame_context_t *frame = &ctx->frames[i];
-        if (!VK_CreateDeviceLocalImage(ctx, &depth_image_info,
-                                       &frame->depth_image,
-                                       &frame->depth_memory,
-                                       "vkCreateImage(scene depth)")) {
-            VK_DestroySwapchain(ctx);
-            return false;
+    // Decouple presentation depth from scene depth whenever an offscreen scene
+    // target exists so VK_RecreateSceneTargets can resize scene depth and MSAA
+    // attachments freely without touching swapchain presentation framebuffers.
+    if (ctx->frames[0].linear_scene_image != VK_NULL_HANDLE ||
+        ctx->scene_extent.width != ctx->swapchain.extent.width ||
+        ctx->scene_extent.height != ctx->swapchain.extent.height) {
+        VkImageCreateInfo presentation_depth_image_info = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            .imageType = VK_IMAGE_TYPE_2D,
+            .format = ctx->swapchain.depth_format,
+            .extent = {
+                .width = ctx->swapchain.extent.width,
+                .height = ctx->swapchain.extent.height,
+                .depth = 1,
+            },
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = VK_SAMPLE_COUNT_1_BIT,
+            .tiling = VK_IMAGE_TILING_OPTIMAL,
+            .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        };
+        VkImageAspectFlags depth_aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
+        if (ctx->swapchain.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+            ctx->swapchain.depth_format == VK_FORMAT_D24_UNORM_S8_UINT) {
+            depth_aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
         }
-
-        depth_view_info.image = frame->depth_image;
-        result = vkCreateImageView(ctx->device, &depth_view_info, NULL,
-                                   &frame->depth_view);
-        if (result != VK_SUCCESS) {
-            VK_DestroySwapchain(ctx);
-            return VK_Check(result, "vkCreateImageView(depth)");
-        }
-        if (scene_multisampled) {
-            if (!VK_CreateDeviceLocalImage(ctx, &msaa_color_image_info,
-                                           &frame->msaa_color_image,
-                                           &frame->msaa_color_memory,
-                                           "vkCreateImage(scene MSAA color)")) {
-                VK_DestroySwapchain(ctx);
-                return false;
-            }
-            VkImageViewCreateInfo color_view_info = {
-                .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                .image = frame->msaa_color_image,
-                .viewType = VK_IMAGE_VIEW_TYPE_2D,
-                .format = ctx->scene_format,
-                .subresourceRange = {
-                    .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                    .levelCount = 1,
-                    .layerCount = 1,
-                },
-            };
-            result = vkCreateImageView(ctx->device, &color_view_info, NULL,
-                                       &frame->msaa_color_view);
-            if (result != VK_SUCCESS) {
-                VK_DestroySwapchain(ctx);
-                return VK_Check(result, "vkCreateImageView(scene MSAA color)");
-            }
-            if (!VK_CreateDeviceLocalImage(ctx, &msaa_depth_image_info,
-                                           &frame->msaa_depth_image,
-                                           &frame->msaa_depth_memory,
-                                           "vkCreateImage(scene MSAA depth)")) {
-                VK_DestroySwapchain(ctx);
-                return false;
-            }
-            depth_view_info.image = frame->msaa_depth_image;
-            result = vkCreateImageView(ctx->device, &depth_view_info, NULL,
-                                       &frame->msaa_depth_view);
-            if (result != VK_SUCCESS) {
-                VK_DestroySwapchain(ctx);
-                return VK_Check(result, "vkCreateImageView(scene MSAA depth)");
-            }
-        }
-        if (ctx->scene_extent.width != ctx->swapchain.extent.width ||
-            ctx->scene_extent.height != ctx->swapchain.extent.height) {
+        VkImageViewCreateInfo depth_view_info = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            .viewType = VK_IMAGE_VIEW_TYPE_2D,
+            .format = ctx->swapchain.depth_format,
+            .subresourceRange = {
+                .aspectMask = depth_aspect,
+                .baseMipLevel = 0,
+                .levelCount = 1,
+                .baseArrayLayer = 0,
+                .layerCount = 1,
+            },
+        };
+        for (uint32_t i = 0; i < ctx->frame_count; ++i) {
+            vk_frame_context_t *frame = &ctx->frames[i];
             if (!VK_CreateDeviceLocalImage(ctx,
                                            &presentation_depth_image_info,
                                            &frame->presentation_depth_image,
@@ -3533,30 +3663,6 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
                 VK_DestroySwapchain(ctx);
                 return VK_Check(result,
                                 "vkCreateImageView(presentation depth)");
-            }
-        }
-        if (vk_dof_supported) {
-            depth_view_info.image = frame->depth_image;
-            VkImageViewCreateInfo sample_view_info = depth_view_info;
-            sample_view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-            result = vkCreateImageView(ctx->device, &sample_view_info, NULL,
-                                       &frame->depth_sample_view);
-            if (result != VK_SUCCESS) {
-                Com_WPrintf("Vulkan: depth sample view unavailable (%s); depth-aware DOF disabled.\n",
-                            VK_ResultString(result));
-                vk_dof_supported = false;
-            } else {
-                frame->bloom_depth_descriptor_set =
-                    VK_UI_CreateExternalImageTripleDescriptor(
-                        frame->depth_sample_view,
-                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
-                        frame->depth_sample_view,
-                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
-                        frame->depth_sample_view,
-                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
-                if (!frame->bloom_depth_descriptor_set) {
-                    Com_WPrintf("Vulkan: rim bloom depth descriptor unavailable; using depth fallback.\n");
-                }
             }
         }
     }
@@ -4745,7 +4851,9 @@ static bool VK_BlitScaledSceneToPresentation(VkCommandBuffer cmd,
         vkCmdBlitImage(cmd, frame->linear_scene_image,
                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        presentation_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                       1, &blit, VK_FILTER_LINEAR);
+                       1, &blit,
+                       VK_UseNearestUpscale() ? VK_FILTER_NEAREST
+                                              : VK_FILTER_LINEAR);
     }
 
     // Restore the frame-slot target for a later reuse. The presentation image
@@ -5414,33 +5522,11 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     const bool entity_overlay = VK_Entity_IsNoWorldSubview();
 
     const bool depth_dof = !entity_overlay && VK_PostProcess_UsesDof();
-    const bool scene_scaled = ctx->scene_extent.width != ctx->swapchain.extent.width ||
-        ctx->scene_extent.height != ctx->swapchain.extent.height;
-    // OpenGL's post-process scene textures are single-sample even when its
-    // presentation context has MSAA. Select a native Vulkan companion for
-    // depth-aware DOF and for resolution-scaled offscreen scenes; direct
-    // native presentation still retains the requested MSAA path.
-    const bool single_sample_dof_scene = scene_multisampled && depth_dof &&
-        ctx->scene_single_sample_render_pass &&
-        (!linear_scene || frame->linear_scene_single_sample_framebuffer);
-    const bool single_sample_scaled_scene = scene_multisampled && scene_scaled &&
-        ctx->scene_single_sample_render_pass &&
-        (!linear_scene || frame->linear_scene_single_sample_framebuffer);
-    const bool single_sample_postprocess_scene = single_sample_dof_scene ||
-        single_sample_scaled_scene;
-    ctx->scene_single_sample_active = single_sample_postprocess_scene;
-    if (single_sample_postprocess_scene) {
-        if (single_sample_dof_scene) {
-            VK_Debug_RecordMSAASingleSampleDofScene();
-        }
-        if (single_sample_scaled_scene) {
-            VK_Debug_RecordMSAASingleSampleScaledScene();
-        }
-        render_info.renderPass = ctx->scene_single_sample_render_pass;
-        render_info.framebuffer = linear_scene
-            ? frame->linear_scene_single_sample_framebuffer
-            : frame->framebuffers[image_index];
-    }
+    // Preserve native MSAA continuously across DOF, bloom, color correction,
+    // and resolution scaling (downscale and supersampling): the MSAA scene pass
+    // resolves both color and depth/stencil via VK_KHR_depth_stencil_resolve
+    // into the single-sample linear_scene_image and depth_image at scene_extent.
+    ctx->scene_single_sample_active = false;
     const bool draw_world = !vk_draw_world || vk_draw_world->integer;
     const bool draw_entities = (!entity_overlay || linear_scene) &&
         (!vk_draw_entities || vk_draw_entities->integer);
@@ -5595,7 +5681,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         }
         VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
         VK_Debug_Record(cmd, &ctx->scene_extent);
-        if (!final_postprocess && (!vk_draw_ui || vk_draw_ui->integer)) {
+        if (!final_postprocess && !linear_scene && (!vk_draw_ui || vk_draw_ui->integer)) {
             VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
         }
         if (entity_overlay && !linear_scene && scene_multisampled &&
@@ -5640,7 +5726,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         }
         VK_Debug_RecordShowTris(cmd, &ctx->scene_extent);
         VK_Debug_Record(cmd, &ctx->scene_extent);
-        if (!final_postprocess && (!vk_draw_ui || vk_draw_ui->integer)) {
+        if (!final_postprocess && !linear_scene && (!vk_draw_ui || vk_draw_ui->integer)) {
             VK_UI_RecordScene(cmd, &ctx->swapchain.extent);
         }
         vkCmdEndRenderPass(cmd);
@@ -5656,9 +5742,10 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     ctx->scene_single_sample_active = false;
 
     bool ui_recorded = false;
-    if (scaled_scene_blit && VK_BlitScaledSceneToPresentation(cmd, image_index)) {
+    if ((scaled_scene_blit || (linear_scene && !final_postprocess && ctx->scaled_scene_blit_supported)) &&
+        VK_BlitScaledSceneToPresentation(cmd, image_index)) {
         // The native transfer path already prepared presentation for the
-        // standard UI overlay render pass below.
+        // standard full-swapchain UI overlay render pass below.
     } else if (final_postprocess) {
         // Sample the completed 3D scene directly when possible (avoiding a
         // full-res copy), run bloom/DOF, and overwrite the swapchain through
@@ -5719,7 +5806,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         }
     }
 
-    if (final_postprocess && !ui_recorded) {
+    if ((final_postprocess || linear_scene) && !ui_recorded) {
         VkRenderPassBeginInfo ui_overlay_info = {
             .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
             .renderPass = ctx->presentation_overlay_render_pass,
@@ -5872,16 +5959,19 @@ static bool VK_RecreateSceneTargets(void)
     }
 
     // All retained render passes remain attachment-compatible: resolution is
-    // dynamic, while color/depth formats stay fixed. Rebuild just the images
-    // and framebuffers that name the old scene extent.
+    // dynamic, while color/depth formats and sample count stay fixed. Rebuild
+    // every image and framebuffer that tracks scene_extent (linear scene,
+    // resolved scene depth, MSAA color/depth, and bloom emission).
     VK_DestroyBloomEmissionImages(ctx);
     VK_DestroyLinearSceneResources(ctx);
+    VK_DestroySceneDepthAndMsaaResources(ctx);
     ctx->scene_extent = requested_extent;
     VK_UpdateLinearSceneMipLevels(ctx);
 
-    // Recreate bloom emission images before linear scene framebuffers when
-    // MRT bloom is attached directly to the scene framebuffer.
-    if (!VK_CreateLinearSceneResources(ctx) ||
+    // Recreate depth/MSAA and bloom emission images before linear scene
+    // framebuffers because those attachments bind directly to the scene FBO.
+    if (!VK_CreateSceneDepthAndMsaaResources(ctx) ||
+        !VK_CreateLinearSceneResources(ctx) ||
         (ctx->scene_bloom_mrt_active && !VK_CreateBloomEmissionResources(ctx)) ||
         !VK_CreateLinearSceneFramebuffers(ctx)) {
         Com_WPrintf("Vulkan: scaled scene target refresh failed; rebuilding the full swapchain.\n");
@@ -6169,11 +6259,13 @@ static void VK_GfxInfo_f(void)
                VK_VERSION_MAJOR(ctx->api_version),
                VK_VERSION_MINOR(ctx->api_version),
                VK_VERSION_PATCH(ctx->api_version));
-    Com_Printf("Swapchain: %ux%u format=%d msaa=%dx scene=%ux%u\n",
+    Com_Printf("Swapchain: %ux%u format=%d msaa=%dx scene=%ux%u filter=%s\n",
                ctx->swapchain.extent.width, ctx->swapchain.extent.height,
                (int)ctx->swapchain.format,
                (int)VK_SampleCountValue(ctx->scene_samples),
-               ctx->scene_extent.width, ctx->scene_extent.height);
+               ctx->scene_extent.width, ctx->scene_extent.height,
+               (vk_resolutionscale_filter && vk_resolutionscale_filter->integer)
+                   ? "nearest" : "linear");
     Com_Printf("Allocator: total_vk_allocs=%u live_blocks=%u live_mb=%.1f slabs=%llu/%llu MiB\n",
                VK_Alloc_GetTotalVkAllocations(ctx),
                VK_Alloc_GetLiveVkBlocks(ctx),
@@ -6288,6 +6380,8 @@ static bool VK_R_Init(bool total)
         vk_resolutionscale = Cvar_Get("r_resolutionscale", "0", CVAR_ARCHIVE);
         vk_resolutionscale_aggressive = Cvar_Get(
             "r_resolutionscale_aggressive", "0", CVAR_ARCHIVE);
+        vk_resolutionscale_filter = Cvar_Get(
+            "r_resolutionscale_filter", "0", CVAR_ARCHIVE);
         vk_resolutionscale_fixedscale_h = Cvar_Get(
             "r_resolutionscale_fixedscale_h", "1.0", CVAR_ARCHIVE);
         vk_resolutionscale_fixedscale_w = Cvar_Get(
@@ -6304,6 +6398,28 @@ static bool VK_R_Init(bool total)
             "r_resolutionscale_numframesbeforeraising", "200", CVAR_ARCHIVE);
         vk_resolutionscale_targetdrawtime = Cvar_Get(
             "r_resolutionscale_targetdrawtime", "1.125", CVAR_ARCHIVE);
+        vk_gl_resolution_scale = Cvar_Get(
+            "gl_resolution_scale", "1.0", CVAR_ARCHIVE);
+    }
+    R_CvarSync_Register(vk_gl_resolution_scale, vk_resolutionscale_fixedscale_w,
+                        VK_ResolutionScaleAliasChanged);
+    R_CvarSync_Register(vk_gl_resolution_scale, vk_resolutionscale_fixedscale_h,
+                        NULL);
+    if (fabsf(vk_gl_resolution_scale->value - 1.0f) > 0.001f &&
+        vk_resolutionscale->integer == 0 &&
+        fabsf(vk_resolutionscale_fixedscale_w->value - 1.0f) <= 0.001f &&
+        fabsf(vk_resolutionscale_fixedscale_h->value - 1.0f) <= 0.001f) {
+        Cvar_SetByVar(vk_gl_resolution_scale,
+                      va("%.4g", R_ResolutionScale_Clamp(vk_gl_resolution_scale->value)),
+                      FROM_CODE);
+    } else if (vk_resolutionscale->integer == 1 &&
+               fabsf(vk_resolutionscale_fixedscale_w->value -
+                     vk_resolutionscale_fixedscale_h->value) <= 0.001f &&
+               fabsf(vk_resolutionscale_fixedscale_w->value -
+                     vk_gl_resolution_scale->value) > 0.001f) {
+        Cvar_SetByVar(vk_resolutionscale_fixedscale_w,
+                      va("%.4g", R_ResolutionScale_Clamp(vk_resolutionscale_fixedscale_w->value)),
+                      FROM_CODE);
     }
     if (!vk_shadow_frontend_cvars_registered) {
         ShadowFrontend_RegisterCvars(&vk_shadow_frontend_cvars, "vk");

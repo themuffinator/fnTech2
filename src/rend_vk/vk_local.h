@@ -159,6 +159,8 @@ typedef struct vk_context_s {
     uint32_t local_vram_mib;
     uint32_t vram_budget_mib;
     uint32_t max_texture_size;
+    uint32_t max_framebuffer_width;
+    uint32_t max_framebuffer_height;
     uint32_t max_ubo_bytes;
     uint32_t max_ssbo_bytes;
     bool bc_compression_supported;
@@ -283,3 +285,4 @@ VkPipeline VK_SelectScenePipeline(const vk_context_t *ctx,
 float VK_GetZNear(void);
 bool VK_IsMtRecordEnabled(void);
 bool VK_WaitForSubmittedFrames(vk_context_t *ctx, const char *what);
+bool VK_UseNearestUpscale(void);

@@ -13561,6 +13561,21 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
         int64_t right = left + (int64_t)vk_entity.frame_view_rect.extent.width;
         int64_t bottom = top + (int64_t)vk_entity.frame_view_rect.extent.height;
 
+        if (vk_entity.ctx &&
+            vk_entity.ctx->swapchain.extent.width > 0 &&
+            vk_entity.ctx->swapchain.extent.height > 0 &&
+            (extent->width != vk_entity.ctx->swapchain.extent.width ||
+             extent->height != vk_entity.ctx->swapchain.extent.height)) {
+            const double sx = (double)extent->width /
+                              (double)vk_entity.ctx->swapchain.extent.width;
+            const double sy = (double)extent->height /
+                              (double)vk_entity.ctx->swapchain.extent.height;
+            left = (int64_t)llround((double)left * sx);
+            right = (int64_t)llround((double)right * sx);
+            top = (int64_t)llround((double)top * sy);
+            bottom = (int64_t)llround((double)bottom * sy);
+        }
+
         left = Q_clip(left, 0, (int64_t)extent->width);
         top = Q_clip(top, 0, (int64_t)extent->height);
         right = Q_clip(right, left, (int64_t)extent->width);

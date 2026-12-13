@@ -1156,6 +1156,10 @@ void GL_WorldMdi_BuildHiZ(void)
         qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, GL_HIZ_MIPS - 1);
     }
 
+    if (gl_static.postfx_msaa_samples > 0) {
+        GL_ResolveSceneFramebuffer(false, false, true);
+    }
+
     /* Unbind FBO_SCENE before sampling TEXNUM_PP_DEPTH so drivers resolve
      * hardware depth compression cleanly without an FBO attachment feedback hazard. */
     qglBindFramebuffer(GL_FRAMEBUFFER, 0);

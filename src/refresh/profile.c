@@ -23,6 +23,7 @@ typedef struct {
     bool frame_started[GL_GPU_TIMER_LATENCY];
     unsigned frame_timer_frame[GL_GPU_TIMER_LATENCY];
     uint64_t last_frame_ns;
+    uint64_t frame_sample_id;
     bool initialized;
     bool active;
     glGpuProfileScope_t active_scope;
@@ -66,7 +67,12 @@ static bool GL_ProfileGpuEnabled(void)
 
 static bool GL_ProfileGpuFrameEnabled(void)
 {
-    return GL_ProfileGpuEnabled() && qglQueryCounter;
+    bool adaptive_scale = r_resolutionscale && r_resolutionscale->integer == 2;
+    return (GL_ProfileGpuEnabled() ||
+            (adaptive_scale && gl_gpu_profile.initialized &&
+             (gl_config.caps & QGL_CAP_TIMER_QUERY) &&
+             qglGetQueryObjectuiv && qglGetQueryObjectui64v)) &&
+           qglQueryCounter;
 }
 
 void GL_ProfileInit(void)
@@ -162,6 +168,7 @@ static void GL_ProfilePollGpuQueries(void)
         }
 
         gl_gpu_profile.last_frame_ns = timestamps[1] - timestamps[0];
+        gl_gpu_profile.frame_sample_id++;
         gl_profile_gpu_frame_available = true;
     }
 }
@@ -513,4 +520,22 @@ float GL_ProfileGpuMilliseconds(glGpuProfileScope_t scope)
 float GL_ProfileGpuFrameMilliseconds(void)
 {
     return GL_ProfileNsToMs(gl_telemetry.gpu_frame_ns);
+}
+
+bool GL_ProfileGpuTimingSupported(void)
+{
+    return gl_gpu_profile.initialized &&
+           (gl_config.caps & QGL_CAP_TIMER_QUERY) &&
+           qglQueryCounter && qglGetQueryObjectuiv && qglGetQueryObjectui64v;
+}
+
+bool GL_ProfileGetLastGpuFrameTime(float *out_ms, uint64_t *out_sample_id)
+{
+    if (!GL_ProfileGpuTimingSupported() || !gl_gpu_profile.frame_sample_id)
+        return false;
+    if (out_ms)
+        *out_ms = GL_ProfileNsToMs(gl_gpu_profile.last_frame_ns);
+    if (out_sample_id)
+        *out_sample_id = gl_gpu_profile.frame_sample_id;
+    return true;
 }

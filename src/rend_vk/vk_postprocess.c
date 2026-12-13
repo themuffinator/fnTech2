@@ -131,6 +131,7 @@ typedef struct {
     bool descriptor_bloom_emission_active;
     bool descriptor_dof_active;
     bool descriptor_hdr_auto_active;
+    bool descriptor_nearest_upscale;
     uint32_t descriptor_generation;
     VkBuffer blur_kernel_buffer;
     VkDeviceMemory blur_kernel_memory;
@@ -851,6 +852,7 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
     if (!frame) {
         return;
     }
+    const bool nearest_upscale = VK_UseNearestUpscale();
     if (frame->descriptor_generation == vk_postprocess.descriptor_generation &&
         frame->descriptor_lut_active == vk_postprocess.lut_active &&
         frame->descriptor_retro_palette_lut_active ==
@@ -863,7 +865,8 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
         frame->descriptor_bloom_emission_active ==
             vk_postprocess.bloom_authored_emission &&
         frame->descriptor_dof_active == vk_postprocess.dof_active &&
-        frame->descriptor_hdr_auto_active == vk_postprocess.hdr_auto_active) {
+        frame->descriptor_hdr_auto_active == vk_postprocess.hdr_auto_active &&
+        frame->descriptor_nearest_upscale == nearest_upscale) {
         return;
     }
 
@@ -961,12 +964,14 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
                              bloom_level0_view
         ? bloom_level0_view : source_scene_view;
     if (vk_postprocess.lut_active || vk_postprocess.retro_palette_lut_active ||
-        vk_postprocess.bloom_active || vk_postprocess.dof_active) {
+        vk_postprocess.bloom_active || vk_postprocess.dof_active ||
+        nearest_upscale) {
         frame->final_scene_descriptor_set =
-            VK_UI_CreateExternalImageTripleDescriptor(
+            VK_UI_CreateExternalImageTripleDescriptorEx(
                 source_scene_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 lut_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                bloom_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                bloom_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                nearest_upscale && !vk_postprocess.show_bloom_active);
         if (!frame->final_scene_descriptor_set) {
             Com_WPrintf("Vulkan post-process final descriptor could not be allocated\n");
             VK_PostProcess_DestroyExternalDescriptors(frame);
@@ -1077,6 +1082,7 @@ static void VK_PostProcess_UpdateExternalDescriptors(void)
         vk_postprocess.bloom_authored_emission;
     frame->descriptor_dof_active = vk_postprocess.dof_active;
     frame->descriptor_hdr_auto_active = vk_postprocess.hdr_auto_active;
+    frame->descriptor_nearest_upscale = nearest_upscale;
     frame->descriptor_generation = vk_postprocess.descriptor_generation;
 }
 

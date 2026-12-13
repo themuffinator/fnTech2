@@ -27,6 +27,7 @@ version.
 #include "renderer/light_cluster.h"
 #include "renderer/program_key.h"
 #include "renderer/render_graph.h"
+#include "renderer/render_scale.h"
 #include "renderer/retro_params.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/view_setup.h"
@@ -3299,6 +3300,63 @@ static int test_perf08_dds_bcn_mip_chains(void)
     return 0;
 }
 
+static int test_rend03_rend04_msaa_and_render_scale(void)
+{
+    /* MSAA sample sanitization */
+    CHECK(R_Msaa_SanitizeSamples(0, 8) == 0);
+    CHECK(R_Msaa_SanitizeSamples(1, 8) == 0);
+    CHECK(R_Msaa_SanitizeSamples(-4, 8) == 0);
+    CHECK(R_Msaa_SanitizeSamples(4, 0) == 0);
+    CHECK(R_Msaa_SanitizeSamples(4, 1) == 0);
+    CHECK(R_Msaa_SanitizeSamples(2, 8) == 2);
+    CHECK(R_Msaa_SanitizeSamples(3, 8) == 2);
+    CHECK(R_Msaa_SanitizeSamples(4, 8) == 4);
+    CHECK(R_Msaa_SanitizeSamples(6, 8) == 4);
+    CHECK(R_Msaa_SanitizeSamples(8, 8) == 8);
+    CHECK(R_Msaa_SanitizeSamples(16, 8) == 8);
+    CHECK(R_Msaa_SanitizeSamples(16, 16) == 16);
+
+    /* Resolution scale clamping (supports supersampling up to 2.0x) */
+    CHECK_NEAR(R_ResolutionScale_Clamp(0.01f), R_RESOLUTION_SCALE_MIN, 1e-6);
+    CHECK_NEAR(R_ResolutionScale_Clamp(0.5f), 0.5f, 1e-6);
+    CHECK_NEAR(R_ResolutionScale_Clamp(1.0f), 1.0f, 1e-6);
+    CHECK_NEAR(R_ResolutionScale_Clamp(1.5f), 1.5f, 1e-6);
+    CHECK_NEAR(R_ResolutionScale_Clamp(2.0f), 2.0f, 1e-6);
+    CHECK_NEAR(R_ResolutionScale_Clamp(4.0f), R_RESOLUTION_SCALE_MAX, 1e-6);
+    CHECK_NEAR(R_ResolutionScale_Clamp(NAN), 1.0f, 1e-6);
+    CHECK_NEAR(R_ResolutionScale_Clamp(INFINITY), 1.0f, 1e-6);
+
+    /* Adaptive mode ceiling stays <= 1.0x */
+    CHECK_NEAR(R_ResolutionScale_ClampAdaptive(1.5f), 1.0f, 1e-6);
+    CHECK_NEAR(R_ResolutionScale_ClampAdaptive(0.75f), 0.75f, 1e-6);
+
+    /* Extent calculation: downscale, native, supersampling, hardware limit clamp */
+    uint32_t rw = 0, rh = 0;
+    R_ResolutionScale_CalcExtent(1280, 720, 0.5f, 0.5f, 16384, 16384, &rw, &rh);
+    CHECK(rw == 640 && rh == 360);
+
+    R_ResolutionScale_CalcExtent(1280, 720, 1.5f, 1.5f, 16384, 16384, &rw, &rh);
+    CHECK(rw == 1920 && rh == 1080);
+
+    R_ResolutionScale_CalcExtent(1280, 720, 2.0f, 2.0f, 16384, 16384, &rw, &rh);
+    CHECK(rw == 2560 && rh == 1440);
+
+    /* Clamping to maxImageDimension2D / GL_MAX_TEXTURE_SIZE preserves aspect */
+    R_ResolutionScale_CalcExtent(3840, 2160, 2.0f, 2.0f, 4096, 4096, &rw, &rh);
+    CHECK(rw == 4096 && rh == 2304);
+
+    R_ResolutionScale_CalcExtent(0, 0, 1.0f, 1.0f, 4096, 4096, &rw, &rh);
+    CHECK(rw == 1 && rh == 1);
+
+    /* Nearest vs linear upscale predicate: crisp only for sub-native upscale */
+    CHECK(!R_ResolutionScale_UseNearestUpscale(0, 640, 360, 1280, 720));
+    CHECK(R_ResolutionScale_UseNearestUpscale(1, 640, 360, 1280, 720));
+    CHECK(!R_ResolutionScale_UseNearestUpscale(1, 1280, 720, 1280, 720));
+    CHECK(!R_ResolutionScale_UseNearestUpscale(1, 1920, 1080, 1280, 720));
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -3350,6 +3408,8 @@ int main(void)
     if (test_perf12_hw_caps_program_key_rg_and_clusters())
         return 1;
     if (test_perf08_dds_bcn_mip_chains())
+        return 1;
+    if (test_rend03_rend04_msaa_and_render_scale())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

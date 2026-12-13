@@ -15,11 +15,11 @@ Status reconciled on 13 December 2026 against the task checkboxes, dated evidenc
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **33 / 71** (38 open) |
+| Roadmap tasks closed | **35 / 71** (36 open) |
 | Categories | 9: 2 complete, 7 partial, 0 not started; the remaining OPT decisions are not scored |
 | Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2-test` 4/4 `PASS` on Win32 x86; `q2re` 6/8 `PASS` on Win64 x64 across all 5 campaigns, weapon wheel, `SSV2` saves, KEX `2022`/`2023` + `1038` + `.mvd2` demos, and bidirectional `Q2REPRO` interop; `q1` & `q1re` playable on Win64/Win32 OpenGL & Vulkan with `id1`/`hipnotic`/`rogue`/AD 1.80/`QuakeEX.kpf`/CSQC & `QuakeSpasm-Spiked` proto `15`/`.sav` interop; `q2` & `q2-demo` playable on Win32 x86 with full *Zaero* (20/20) & *Juggernaut* (25/25), bidirectional retail `quake2.exe` saves & proto 34 interop, demos `26`–`34`, 8 classic mods, MVD/GTV, and Linux `libcurl` HTTP downloads; `gravitybone`, `aqtion`, `dday`, `paintball2`, `kingpin` (1999 Demo), `heretic2`, `daikatana`, `anachronox`, `ufoai`, and `sof` playable; `sin` assets & v14 ABI verified; `hexen2` fixture-verified awaiting retail data) |
 | Renderer performance audit | Completed 11 December 2026 ([audit](2026-12-11-renderer-performance-audit.md)); `PERF-01` baseline recorded ([baseline](2026-12-11-renderer-performance-baseline.md)) |
-| [1.0 gate](roadmap/version-1.md#the-10-gate) | 15 / 24 gate tasks closed (proposed, not yet approved) |
+| [1.0 gate](roadmap/version-1.md#the-10-gate) | 16 / 24 gate tasks closed (proposed, not yet approved) |
 
 Completion estimates are engineering judgments, accurate to about ±10 points, not measured effort; do not average them. See [completion estimates](roadmap/maintaining.md#completion-estimates).
 
@@ -28,7 +28,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | [Profiles (PROF) and core runtime (CORE)](#profiles-and-core-runtime) | 100% / 100% | 4 / 4, 4 / 4 | Complete across Win64, Win32 x86, and Linux x64 (SDL3/X11/Wayland); preserve invariants across future platform/renderer work |
 | [Initial game profiles (Q2CL/Q2DT/Q2RE/Q2MP)](#initial-game-profiles-and-compatibility) | 75% | 0 / 3, 1 / 2, 0 / 1, 0 / 1 | `q2re` physical audio/controller sign-off (`AUD-01`/`INP-01`), classic `3.05`–`3.19` installers & full manual campaigns, external classic mods (`Q2CL-02`), general KMQuake2/Lazarus profile & world `.script`/`.pk3`/`.savz`/`.arena` (`Q2CL-03`), and live public internet MP servers (`Q2MP-01`) |
 | [Quake 1 and community ecosystem (Q1)](#quake-1-and-community-ecosystem) | 92% | 6 / 7 | 1997 WinQuake interactive interop, full retail campaign playthroughs & physical audio/controller checks (`Q1-01`) |
-| [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 30% | 2 / 13 | MSAA with GLSL post-processing (`#25`), supersampling (`#26`), AMD & Linux driver qualification, decals/particles/caustics/mirrors (`REND-06`), 1997 Software-Look/`gl_zfix`/GLES 3.0 (`REND-07`), fnTech3 presentation/HDR/visibility (`REND-08`), holistic linear HDR/color, unified legacy+PBR/IBL, zero-tweak realtime lighting + openQ4-inspired shadowing/CSM, scalable volumetric lighting & fog (`REND-09`–`REND-12`), and era-authentic retro hardware & display rendering modes (`REND-13`: 3dfx Voodoo2, PSX, N64, early accelerators, analog/LCD/phosphor) |
+| [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 42% | 4 / 13 | AMD & Linux driver qualification (`REND-05`), decals/particles/caustics/mirrors (`REND-06`), 1997 Software-Look/`gl_zfix`/GLES 3.0 (`REND-07`), fnTech3 presentation/HDR/visibility (`REND-08`), holistic linear HDR/color, unified legacy+PBR/IBL, zero-tweak realtime lighting + openQ4-inspired shadowing/CSM, scalable volumetric lighting & fog (`REND-09`–`REND-12`), and era-authentic retro hardware & display rendering modes (`REND-13`: 3dfx Voodoo2, PSX, N64, early accelerators, analog/LCD/phosphor) |
 | [Renderer performance and optimization (PERF)](#renderer-performance-and-optimization) | 100% | 12 / 12 | Complete (`PERF-01`–`PERF-12` closed across OpenGL & Vulkan) |
 | [Bots and runtime navigation (BOT)](#bots-and-runtime-navigation) | 65% | 0 / 2 | Dated `q2re`/`q2` soak & p95 qualification records, gametype breadth (CTF, Horde, Co-op, mission packs) & Start Server bot UI |
 | [Audio (AUD), input (INP) and UX (UXLN)](#audio-input-ui-and-launcher) | 45% / 75% / 45% | 0 / 3, 0 / 2, 3 / 10 | OpenAL listening & Linux hotplug qualification (`AUD-01`/`AUD-02`), wall occlusion/air absorption/Doppler/`.azb` zones (`AUD-03`), physical gamepad & gyro/Flick Stick/haptics hardware sign-off (`INP-01`/`INP-02`), KFont/RmlUi/ultrawide HUD (`UXLN-01`–`08`), 3D Entity Editor (`UXLN-09`), and interactive console + pro screenshot/cubemap/FFmpeg capture (`UXLN-10`) |
@@ -42,8 +42,8 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 
 1. **Bootstrap and baseline**, complete: version SSOT, immutable profile catalog, dual GL/VK boundary, and static renderer audit exist (`PROF-01`, `REND-01`, `REND-02`).
 2. **Isolation, correctness, and measurement**, mostly complete: installation markers, strict module/protocol walls, core pacing, and baseline/streaming renderer telemetry are closed (`PROF-02..04`, `CORE-01..02`, `PERF-01..02`); multi-vendor Linux/AMD driver qualification stays open (`REND-05`).
-3. **Core game compatibility and frame-time budgets**: `PERF-03..07` and `Q2DT-01` are closed; remaining work closes `q2`/`q2-demo`/`q2re` compatibility, MSAA with post-processing, and physical audio/controller sign-off (`Q2CL-01`, `Q2DT-02`, `Q2RE-01`, `REND-03`, `AUD-01`, `INP-01`).
-4. **Ironwail-style GPU modernization and player UX**: `PERF-08..10` and `UXLN-04..05` are closed; remaining work closes supersampling, bots qualification, KFont/classic menu exposure, and remaining RmlUi optimization & breadth (`REND-04`, `BOT-01..02`, `UXLN-01..02`, `UXLN-06..07`).
+3. **Core game compatibility and frame-time budgets**: `PERF-03..07`, `Q2DT-01`, and `REND-03` are closed; remaining work closes `q2`/`q2-demo`/`q2re` compatibility and physical audio/controller sign-off (`Q2CL-01`, `Q2DT-02`, `Q2RE-01`, `AUD-01`, `INP-01`).
+4. **Ironwail-style GPU modernization and player UX**: `PERF-08..10`, `REND-04`, and `UXLN-04..05` are closed; remaining work closes bots qualification, KFont/classic menu exposure, and remaining RmlUi optimization & breadth (`BOT-01..02`, `UXLN-01..02`, `UXLN-06..07`).
 5. **Platform and release qualification**: exact engine-only packages pass Windows x64, Windows x86, and Linux x64 compatibility gates (`PLAT-01`, `REL-01`).
 6. **De facto id Tech 2 ecosystem and turnkey distribution**: `CORE-03..04`, `PERF-11`, `UXLN-03`, `ONL-01`, and `Q1-02..07` are closed, alongside all nineteen registered id Tech 2 profiles (`q1`, `q1re`, `hexen2`, `q2`, `q2-demo`, `q2-test`, `q2re`, `sin`, `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `ufoai`); remaining work closes classic/Rerelease/KMQuake2-Lazarus mods, Q2PRO multiplayer, opt-in FX & retro/GLES/HDR modes, acoustic occlusion/hotplug, gyro/Flick Stick/haptics physical sign-off, 3D Entity Editor, pro console/capture, native POSIX/Steam Deck/macOS/ARM64 qualification, and turnkey packages + `fntech2-pkg.fnz`/offline manual (`Q1-01`, `Q2CL-02..03`, `Q2MP-01`, `REND-06..08`, `REND-13`, `AUD-02..03`, `INP-02`, `UXLN-08..10`, `ONL-02`, `PLAT-02`, `REL-02..03`).
 7. **Next-generation modern rendering & multi-core jobbing**: `PERF-12` (bounded parallel job system, truthful 4-tier hardware capability ladder & renderer hardening) is closed; remaining work delivers true scene-referred linear HDR (`REND-09`), unified legacy + PBR materials & IBL (`REND-10`), zero-tweak realtime modern lighting & openQ4-inspired shadowing/Sun CSM (`REND-11`), and scalable compute-froxel / Tier 1 raymarched volumetric lighting & fog (`REND-12`).
@@ -52,7 +52,7 @@ Dependencies between workstreams are recorded in [delivery sequence and dependen
 
 ## The road to 1.0
 
-Proposed 11 December 2026, awaiting project-owner approval. While fnTech2 ships all nineteen registered id Tech 2 profiles in every build toward its full unified ecosystem vision, **fnTech2 1.0** establishes the foundational milestone: a complete, engine-only, high-performance replacement for classic Quake II (`q2` + mission packs), Quake II Demo (`q2-demo`), Quake II Test (`q2-test`), and Quake II Rerelease (`q2re`) on Windows (x64 + x86) and Linux x64, meeting every applicable gate in [`COMPATIBILITY.md`](COMPATIBILITY.md) on both OpenGL and Vulkan. 24 tasks form the 1.0 gate (15 already closed); every other open task and all sibling id Tech 2 profiles continue cleanly alongside and after 1.0. Releases keep `0.x` numbering and publish as ordinary releases (never GitHub prereleases).
+Proposed 11 December 2026, awaiting project-owner approval. While fnTech2 ships all nineteen registered id Tech 2 profiles in every build toward its full unified ecosystem vision, **fnTech2 1.0** establishes the foundational milestone: a complete, engine-only, high-performance replacement for classic Quake II (`q2` + mission packs), Quake II Demo (`q2-demo`), Quake II Test (`q2-test`), and Quake II Rerelease (`q2re`) on Windows (x64 + x86) and Linux x64, meeting every applicable gate in [`COMPATIBILITY.md`](COMPATIBILITY.md) on both OpenGL and Vulkan. 24 tasks form the 1.0 gate (16 already closed); every other open task and all sibling id Tech 2 profiles continue cleanly alongside and after 1.0. Releases keep `0.x` numbering and publish as ordinary releases (never GitHub prereleases).
 
 Gate, open decisions, and version-number policy: [roadmap/version-1.md](roadmap/version-1.md).
 
@@ -91,10 +91,8 @@ Checkpoints, acceptance and evidence: [roadmap/quake1.md](roadmap/quake1.md).
 
 ## Rendering architecture and feature parity
 
-The pluggable OpenGL/Vulkan boundary (`REND-01`) and end-to-end `q2re` dynamic lighting and shadowmapping pipeline (`REND-02`, `#28` core) are closed on Windows x64 and x86. Open: true MSAA under GLSL post-processing (`#25`), supersampling and `gl_resolution_scale` (`#26`), correctness and Vulkan 1.0 spec defects surfaced by the 11 December audit, and Linux/multi-vendor driver breadth.
+The pluggable OpenGL/Vulkan boundary (`REND-01`), end-to-end `q2re` dynamic lighting and shadowmapping pipeline (`REND-02`, `#28` core), true MSAA with GLSL post-processing & Vulkan MSAA continuity (`REND-03`, `#25`), and unified render scaling, supersampling (`gl_resolution_scale`, `#26`), upscale filtering, & GPU-timed OpenGL adaptive scaling (`REND-04`) are closed on Windows x64 and x86. Open: AMD & Linux multi-vendor driver breadth (`REND-05`), optional combat/atmospheric FX, 1997 Software-Look/`gl_zfix`/GLES 3.0, fnTech3 presentation/HDR/visibility, four-track modern renderer modernization, and remaining era-authentic retro modes.
 
-- **REND-03** True MSAA anti-aliasing with GLSL post-processing (`#25`) and Vulkan MSAA continuity. *P1, not started.*
-- **REND-04** Unified render scaling, supersampling (`gl_resolution_scale`, `#26`), and upscale filtering. *P2, partial.*
 - **REND-05** Renderer correctness, Vulkan 1.0 spec compliance, and cross-platform driver breadth. *P1, partial.*
 - **REND-06** Optional atmospheric & combat visual FX suite (lit BSP-clipped decals, tiered GPU particles, procedural caustics, planar water/mirrors, classic-`q2` dynamic shadows). *P2, not started.*
 - **REND-07** Authentic 1997 Software-Look GPU pipeline, `gl_zfix` Z-fighting mitigation, and OpenGL ES 3.0 / CPU software-GL fallback. *P2, partial.*
@@ -105,7 +103,7 @@ The pluggable OpenGL/Vulkan boundary (`REND-01`) and end-to-end `q2re` dynamic l
 - **REND-12** Scalable volumetric lighting and volumetric fog (Tier 2/3 compute 3D froxels + Tier 1 analytical raymarch fallback, unified fog media, exposure-preserving radiometry). *P2, not started.*
 - **REND-13** Era-authentic retro hardware & display rendering modes (3dfx Voodoo2, PSX, N64, early 1996–1997 accelerators, and composable analog/LCD/phosphor signal stages). *P2, partial.*
 
-Closed: REND-01, REND-02.
+Closed: REND-01, REND-02, REND-03, REND-04.
 
 Checkpoints, acceptance and evidence: [roadmap/rendering.md](roadmap/rendering.md).
 

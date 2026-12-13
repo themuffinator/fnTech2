@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/mem_budget.h"
 #include "common/prompt.h"
 #include "renderer/dof_params.h"
+#include "renderer/render_scale.h"
 
 static int gl_filter_min;
 static int gl_filter_max;
@@ -40,6 +41,10 @@ static GLenum gl_post_depth_type;
 static bool gl_hdr_warned;
 static bool gl_bloom_mrt_warned;
 static bool gl_dof_warned;
+static bool gl_msaa_warned;
+static int gl_exposure_alloc_w;
+static GLenum gl_exposure_alloc_format;
+static GLenum gl_bloom_alloc_format;
 
 static int upload_width;
 static int upload_height;
@@ -1739,10 +1744,10 @@ static bool GL_InitBloomTargets(bool bloom_effect, int render_w, int render_h,
                                 GLenum fallback_internal, GLenum fallback_format,
                                 GLenum fallback_type)
 {
-    memset(&gl_static.bloom_chain, 0, sizeof(gl_static.bloom_chain));
-    gl_static.bloom_scratch_allocated = false;
-
     if (!bloom_effect || render_w <= 0 || render_h <= 0) {
+        memset(&gl_static.bloom_chain, 0, sizeof(gl_static.bloom_chain));
+        gl_static.bloom_scratch_allocated = false;
+        gl_bloom_alloc_format = 0;
         for (uint32_t i = 0; i < R_BLOOM_MAX_LEVELS; i++) {
             GL_ForceTexture(TMU_TEXTURE, GL_BloomMipTex(i));
             GL_InitPostProcTexture(0, 0);
@@ -1772,6 +1777,18 @@ static bool GL_InitBloomTargets(bool bloom_effect, int render_w, int render_h,
     R_Bloom_CalcMipChain((uint32_t)render_w, (uint32_t)render_h,
                          downscale, levels, &chain);
     const bool need_scratch = (chain.level_count <= 1u) || (iterations > 1);
+
+    if (gl_bloom_alloc_format != 0 &&
+        gl_static.bloom_scratch_allocated == need_scratch &&
+        gl_static.bloom_chain.level_count == chain.level_count &&
+        memcmp(gl_static.bloom_chain.width, chain.width, sizeof(chain.width)) == 0 &&
+        memcmp(gl_static.bloom_chain.height, chain.height, sizeof(chain.height)) == 0) {
+        return true;
+    }
+
+    memset(&gl_static.bloom_chain, 0, sizeof(gl_static.bloom_chain));
+    gl_static.bloom_scratch_allocated = false;
+    gl_bloom_alloc_format = 0;
 
     /* Probe floating-point bloom pyramid format:
      * 1) RGBA16F (64 bpp half-float RGBA — guaranteed color-renderable in GL 3+,
@@ -1863,11 +1880,96 @@ static bool GL_InitBloomTargets(bool bloom_effect, int render_w, int render_h,
 
     gl_static.bloom_chain = chain;
     gl_static.bloom_scratch_allocated = need_scratch;
+    gl_bloom_alloc_format = chosen_internal;
     return true;
+}
+
+static void GL_DeleteMsaaRenderbuffers(void)
+{
+    if (gl_static.msaa_color_rbo) {
+        qglDeleteRenderbuffers(1, &gl_static.msaa_color_rbo);
+        gl_static.msaa_color_rbo = 0;
+    }
+    if (gl_static.msaa_bloom_rbo) {
+        qglDeleteRenderbuffers(1, &gl_static.msaa_bloom_rbo);
+        gl_static.msaa_bloom_rbo = 0;
+    }
+    if (gl_static.msaa_depth_rbo) {
+        qglDeleteRenderbuffers(1, &gl_static.msaa_depth_rbo);
+        gl_static.msaa_depth_rbo = 0;
+    }
+    if (gl_static.msaa_stencil_rbo) {
+        qglDeleteRenderbuffers(1, &gl_static.msaa_stencil_rbo);
+        gl_static.msaa_stencil_rbo = 0;
+    }
+    gl_static.postfx_msaa_samples = 0;
+    gl_static.postfx_msaa_depth_stencil = false;
+}
+
+static void GL_EnsureMsaaRenderbuffers(void)
+{
+    if (!gl_static.msaa_color_rbo)
+        qglGenRenderbuffers(1, &gl_static.msaa_color_rbo);
+    if (!gl_static.msaa_bloom_rbo)
+        qglGenRenderbuffers(1, &gl_static.msaa_bloom_rbo);
+    if (!gl_static.msaa_depth_rbo)
+        qglGenRenderbuffers(1, &gl_static.msaa_depth_rbo);
+    if (!gl_static.msaa_stencil_rbo)
+        qglGenRenderbuffers(1, &gl_static.msaa_stencil_rbo);
+}
+
+void GL_ResolveSceneFramebuffer(bool resolve_color, bool resolve_bloom,
+                                bool resolve_depth)
+{
+    if (gl_static.postfx_msaa_samples <= 0 || !qglBlitFramebuffer ||
+        glr.framebuffer_width <= 0 || glr.framebuffer_height <= 0)
+        return;
+
+    const int w = glr.framebuffer_width;
+    const int h = glr.framebuffer_height;
+    const GLboolean scissor_was_enabled = qglIsEnabled(GL_SCISSOR_TEST);
+    if (scissor_was_enabled)
+        qglDisable(GL_SCISSOR_TEST);
+
+    qglBindFramebuffer(GL_READ_FRAMEBUFFER, FBO_SCENE);
+    qglBindFramebuffer(GL_DRAW_FRAMEBUFFER, FBO_SCENE_RESOLVE);
+
+    if (resolve_color) {
+        static const GLenum att0[1] = { GL_COLOR_ATTACHMENT0 };
+        if (qglReadBuffer)
+            qglReadBuffer(GL_COLOR_ATTACHMENT0);
+        if (qglDrawBuffers)
+            qglDrawBuffers(1, att0);
+        qglBlitFramebuffer(0, 0, w, h, 0, 0, w, h,
+                           GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+
+    if (resolve_bloom && gl_static.postfx_bloom_mrt) {
+        static const GLenum att1[1] = { GL_COLOR_ATTACHMENT1 };
+        if (qglReadBuffer)
+            qglReadBuffer(GL_COLOR_ATTACHMENT1);
+        if (qglDrawBuffers)
+            qglDrawBuffers(1, att1);
+        qglBlitFramebuffer(0, 0, w, h, 0, 0, w, h,
+                           GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        if (qglReadBuffer)
+            qglReadBuffer(GL_COLOR_ATTACHMENT0);
+    }
+
+    if (resolve_depth && gl_static.postfx_dof) {
+        qglBlitFramebuffer(0, 0, w, h, 0, 0, w, h,
+                           GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    }
+
+    if (scissor_was_enabled)
+        qglEnable(GL_SCISSOR_TEST);
+
+    qglBindFramebuffer(GL_FRAMEBUFFER, glr.framebuffer_bound ? FBO_SCENE : 0);
 }
 
 static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool refract_active,
                                           bool postfx_active, bool bloom_mrt,
+                                          int msaa_samples,
                                           GLenum internal_format, GLenum format, GLenum type,
                                           GLenum depth_internal_format, GLenum depth_format,
                                           GLenum depth_type)
@@ -1930,15 +2032,19 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_BLOOM);
     GL_InitPostProcTexture(bloom_w, bloom_h);
 
-    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_EXPOSURE_0);
-    GL_InitExposureTexture(exposure_w, exposure_h);
+    const bool exposure_changed = (exposure_w != gl_exposure_alloc_w) ||
+        (exposure_w > 0 && gl_exposure_alloc_format != internal_format);
+    if (exposure_changed) {
+        GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_EXPOSURE_0);
+        GL_InitExposureTexture(exposure_w, exposure_h);
 
-    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_EXPOSURE_1);
-    GL_InitExposureTexture(exposure_w, exposure_h);
+        GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_EXPOSURE_1);
+        GL_InitExposureTexture(exposure_w, exposure_h);
 
-    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_LUMA);
-    GL_InitFloatTexture(exposure_w ? 16 : 0, exposure_h ? 16 : 0,
-                        gl_post_internal_format, gl_post_format, gl_post_type);
+        GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_LUMA);
+        GL_InitFloatTexture(exposure_w ? 16 : 0, exposure_h ? 16 : 0,
+                            gl_post_internal_format, gl_post_format, gl_post_type);
+    }
 
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_POST);
     GL_InitPostProcTexture(post_w, post_h);
@@ -1960,44 +2066,27 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
     GL_EnsureRefractionTexture(refract_active ? scene_w : 0,
                                refract_active ? scene_h : 0);
 
-    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE);
-    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, scene_w ? TEXNUM_PP_SCENE : GL_NONE, 0);
-    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, bloom_w ? TEXNUM_PP_BLOOM : GL_NONE, 0);
+    const bool use_msaa = msaa_samples >= 2 && scene_w > 0 && scene_h > 0 &&
+                          qglRenderbufferStorageMultisample && qglBlitFramebuffer;
 
-    if (dof_active) {
-        const bool allow_stencil = r_dof_allow_stencil && r_dof_allow_stencil->integer;
-
+    if (use_msaa) {
+        // Configure single-sample resolve target FBO_SCENE_RESOLVE backed by
+        // TEXNUM_PP_SCENE, optional TEXNUM_PP_BLOOM, and optional TEXNUM_PP_DEPTH.
+        qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE_RESOLVE);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, TEXNUM_PP_SCENE, 0);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, bloom_w ? TEXNUM_PP_BLOOM : GL_NONE, 0);
         qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
         qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, GL_NONE, 0);
         qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
-        if (depth_format == GL_DEPTH_STENCIL) {
-            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
-                                    scene_w ? TEXNUM_PP_DEPTH : GL_NONE, 0);
-        } else {
-            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
-                                    scene_w ? TEXNUM_PP_DEPTH : GL_NONE, 0);
-
-            if (allow_stencil && gl_config.stencilbits) {
-                qglBindRenderbuffer(GL_RENDERBUFFER, gl_static.renderbuffer);
-                qglRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, scene_w, scene_h);
-                qglBindRenderbuffer(GL_RENDERBUFFER, 0);
-                qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
-                                           scene_w ? gl_static.renderbuffer : GL_NONE);
+        if (dof_active) {
+            if (depth_format == GL_DEPTH_STENCIL) {
+                qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
+                                        TEXNUM_PP_DEPTH, 0);
             } else {
-                qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
+                qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
+                                        TEXNUM_PP_DEPTH, 0);
             }
         }
-    } else {
-        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, GL_NONE, 0);
-        qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
-        qglBindRenderbuffer(GL_RENDERBUFFER, gl_static.renderbuffer);
-        qglRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, scene_w, scene_h);
-        qglBindRenderbuffer(GL_RENDERBUFFER, 0);
-
-        qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, scene_w ? gl_static.renderbuffer : GL_NONE);
-    }
-
-    if (scene_w) {
         if (bloom_mrt) {
             static const GLenum buffers[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
             qglDrawBuffers(2, buffers);
@@ -2005,9 +2094,125 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
             static const GLenum buffers[1] = { GL_COLOR_ATTACHMENT0 };
             qglDrawBuffers(1, buffers);
         }
-    }
+        CHECK_FB(scene_w, "FBO_SCENE_RESOLVE", scene_w, scene_h);
 
-    CHECK_FB(scene_w, "FBO_SCENE", scene_w, scene_h);
+        // Configure multisampled FBO_SCENE backed by multisampled renderbuffers.
+        GL_EnsureMsaaRenderbuffers();
+
+        qglBindRenderbuffer(GL_RENDERBUFFER, gl_static.msaa_color_rbo);
+        qglRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa_samples, internal_format, scene_w, scene_h);
+
+        if (bloom_w) {
+            qglBindRenderbuffer(GL_RENDERBUFFER, gl_static.msaa_bloom_rbo);
+            qglRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa_samples, internal_format, bloom_w, bloom_h);
+        }
+
+        qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE);
+        qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, gl_static.msaa_color_rbo);
+        qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_RENDERBUFFER,
+                                   bloom_w ? gl_static.msaa_bloom_rbo : GL_NONE);
+        qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, GL_NONE, 0);
+        qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
+
+        if (dof_active) {
+            const bool allow_stencil = r_dof_allow_stencil && r_dof_allow_stencil->integer;
+            qglBindRenderbuffer(GL_RENDERBUFFER, gl_static.msaa_depth_rbo);
+            qglRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa_samples, depth_internal_format, scene_w, scene_h);
+            if (depth_format == GL_DEPTH_STENCIL) {
+                qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
+                                           gl_static.msaa_depth_rbo);
+                gl_static.postfx_msaa_depth_stencil = true;
+            } else {
+                qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
+                                           gl_static.msaa_depth_rbo);
+                gl_static.postfx_msaa_depth_stencil = false;
+                if (allow_stencil && gl_config.stencilbits) {
+                    qglBindRenderbuffer(GL_RENDERBUFFER, gl_static.msaa_stencil_rbo);
+                    qglRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa_samples, GL_STENCIL_INDEX8, scene_w, scene_h);
+                    qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
+                                               gl_static.msaa_stencil_rbo);
+                }
+            }
+        } else {
+            qglBindRenderbuffer(GL_RENDERBUFFER, gl_static.msaa_depth_rbo);
+            qglRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa_samples, GL_DEPTH24_STENCIL8, scene_w, scene_h);
+            qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
+                                       gl_static.msaa_depth_rbo);
+            gl_static.postfx_msaa_depth_stencil = true;
+        }
+        qglBindRenderbuffer(GL_RENDERBUFFER, 0);
+
+        if (bloom_mrt) {
+            static const GLenum buffers[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+            qglDrawBuffers(2, buffers);
+        } else {
+            static const GLenum buffers[1] = { GL_COLOR_ATTACHMENT0 };
+            qglDrawBuffers(1, buffers);
+        }
+
+        CHECK_FB(scene_w, "FBO_SCENE(MSAA)", scene_w, scene_h);
+        gl_static.postfx_msaa_samples = msaa_samples;
+    } else {
+        // Single-sample zero-overhead path: detach resolve FBO and free MSAA RBOs.
+        if (gl_static.postfx_msaa_samples > 0 || gl_static.msaa_color_rbo) {
+            qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE_RESOLVE);
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, GL_NONE, 0);
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, GL_NONE, 0);
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, GL_NONE, 0);
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, GL_NONE, 0);
+            GL_DeleteMsaaRenderbuffers();
+        }
+
+        qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, scene_w ? TEXNUM_PP_SCENE : GL_NONE, 0);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, bloom_w ? TEXNUM_PP_BLOOM : GL_NONE, 0);
+
+        if (dof_active) {
+            const bool allow_stencil = r_dof_allow_stencil && r_dof_allow_stencil->integer;
+
+            qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, GL_NONE, 0);
+            qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
+            if (depth_format == GL_DEPTH_STENCIL) {
+                qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
+                                        scene_w ? TEXNUM_PP_DEPTH : GL_NONE, 0);
+            } else {
+                qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
+                                        scene_w ? TEXNUM_PP_DEPTH : GL_NONE, 0);
+
+                if (allow_stencil && gl_config.stencilbits) {
+                    qglBindRenderbuffer(GL_RENDERBUFFER, gl_static.renderbuffer);
+                    qglRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, scene_w, scene_h);
+                    qglBindRenderbuffer(GL_RENDERBUFFER, 0);
+                    qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
+                                               scene_w ? gl_static.renderbuffer : GL_NONE);
+                } else {
+                    qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
+                }
+            }
+        } else {
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, GL_NONE, 0);
+            qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
+            qglBindRenderbuffer(GL_RENDERBUFFER, gl_static.renderbuffer);
+            qglRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, scene_w, scene_h);
+            qglBindRenderbuffer(GL_RENDERBUFFER, 0);
+
+            qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, scene_w ? gl_static.renderbuffer : GL_NONE);
+        }
+
+        if (scene_w) {
+            if (bloom_mrt) {
+                static const GLenum buffers[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+                qglDrawBuffers(2, buffers);
+            } else {
+                static const GLenum buffers[1] = { GL_COLOR_ATTACHMENT0 };
+                qglDrawBuffers(1, buffers);
+            }
+        }
+
+        CHECK_FB(scene_w, "FBO_SCENE", scene_w, scene_h);
+    }
 
     if (!GL_InitBloomTargets(bloom_effect, render_w, render_h,
                              internal_format, format, type)) {
@@ -2026,23 +2231,28 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
 
     CHECK_FB(post_w, "FBO_POST", post_w, post_h);
 
-    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_EXPOSURE_0);
-    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                            exposure_w ? TEXNUM_PP_EXPOSURE_0 : GL_NONE, 0);
+    if (exposure_changed) {
+        qglBindFramebuffer(GL_FRAMEBUFFER, FBO_EXPOSURE_0);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                exposure_w ? TEXNUM_PP_EXPOSURE_0 : GL_NONE, 0);
 
-    CHECK_FB(exposure_w, "FBO_EXPOSURE_0", exposure_w, exposure_h);
+        CHECK_FB(exposure_w, "FBO_EXPOSURE_0", exposure_w, exposure_h);
 
-    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_EXPOSURE_1);
-    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                            exposure_w ? TEXNUM_PP_EXPOSURE_1 : GL_NONE, 0);
+        qglBindFramebuffer(GL_FRAMEBUFFER, FBO_EXPOSURE_1);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                exposure_w ? TEXNUM_PP_EXPOSURE_1 : GL_NONE, 0);
 
-    CHECK_FB(exposure_w, "FBO_EXPOSURE_1", exposure_w, exposure_h);
+        CHECK_FB(exposure_w, "FBO_EXPOSURE_1", exposure_w, exposure_h);
 
-    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_LUMA);
-    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                            exposure_w ? TEXNUM_PP_LUMA : GL_NONE, 0);
+        qglBindFramebuffer(GL_FRAMEBUFFER, FBO_LUMA);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                exposure_w ? TEXNUM_PP_LUMA : GL_NONE, 0);
 
-    CHECK_FB(exposure_w, "FBO_LUMA", exposure_w ? 16 : 0, exposure_h ? 16 : 0);
+        CHECK_FB(exposure_w, "FBO_LUMA", exposure_w ? 16 : 0, exposure_h ? 16 : 0);
+
+        gl_exposure_alloc_w = exposure_w;
+        gl_exposure_alloc_format = exposure_w ? internal_format : 0;
+    }
 
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_DOF_COC);
     if (dof_coc_w) {
@@ -2094,6 +2304,7 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
 static bool GL_InitFramebuffersForColorFormat(bool dof_active, bool crt_active,
                                               bool refract_active,
                                               bool postfx_active, bool bloom_mrt,
+                                              int msaa_samples,
                                               GLenum internal_format,
                                               GLenum format, GLenum type)
 {
@@ -2117,7 +2328,7 @@ static bool GL_InitFramebuffersForColorFormat(bool dof_active, bool crt_active,
     if (!dof_active) {
         return GL_InitFramebuffersWithFormat(
             false, crt_active, refract_active, postfx_active, bloom_mrt,
-            internal_format, format, type, GL_DEPTH_COMPONENT24,
+            msaa_samples, internal_format, format, type, GL_DEPTH_COMPONENT24,
             GL_DEPTH_COMPONENT, GL_UNSIGNED_INT);
     }
 
@@ -2130,8 +2341,8 @@ static bool GL_InitFramebuffersForColorFormat(bool dof_active, bool crt_active,
 
         if (GL_InitFramebuffersWithFormat(
                 true, crt_active, refract_active, postfx_active, bloom_mrt,
-                internal_format, format, type, depth->internal_format,
-                depth->format, depth->type)) {
+                msaa_samples, internal_format, format, type,
+                depth->internal_format, depth->format, depth->type)) {
             if (preferred_depth && strcmp(preferred_depth, depth->name)) {
                 Com_WPrintf("PostFX: depth format %s unsupported, using %s.\n",
                             preferred_depth, depth->name);
@@ -2145,7 +2356,8 @@ static bool GL_InitFramebuffersForColorFormat(bool dof_active, bool crt_active,
 
 static bool GL_InitFramebuffersVariant(bool dof_active, bool crt_active,
                                        bool refract_active, bool postfx_active,
-                                       bool bloom_mrt, bool hdr_requested)
+                                       bool bloom_mrt, int msaa_samples,
+                                       bool hdr_requested)
 {
     if (!hdr_requested)
         gl_hdr_warned = false;
@@ -2153,7 +2365,7 @@ static bool GL_InitFramebuffersVariant(bool dof_active, bool crt_active,
     if (hdr_requested) {
         if (GL_InitFramebuffersForColorFormat(
                 dof_active, crt_active, refract_active, postfx_active,
-                bloom_mrt, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT)) {
+                bloom_mrt, msaa_samples, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT)) {
             gl_static.hdr_active = true;
             gl_hdr_warned = false;
             return true;
@@ -2168,7 +2380,70 @@ static bool GL_InitFramebuffersVariant(bool dof_active, bool crt_active,
     gl_static.hdr_active = false;
     return GL_InitFramebuffersForColorFormat(
         dof_active, crt_active, refract_active, postfx_active, bloom_mrt,
-        GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE);
+        msaa_samples, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE);
+}
+
+static bool GL_InitFramebuffersForSamples(bool dof_active, bool crt_active,
+                                          bool refract_active, bool postfx_active,
+                                          bool bloom_mrt, int msaa_samples,
+                                          bool hdr_requested)
+{
+    if (GL_InitFramebuffersVariant(dof_active, crt_active, refract_active,
+                                   postfx_active, bloom_mrt, msaa_samples,
+                                   hdr_requested)) {
+        gl_static.postfx_bloom_mrt = bloom_mrt;
+        gl_static.postfx_dof = dof_active;
+        if (dof_active)
+            gl_dof_warned = false;
+        return true;
+    }
+
+    if (bloom_mrt &&
+        GL_InitFramebuffersVariant(dof_active, crt_active, refract_active,
+                                   postfx_active, false, msaa_samples,
+                                   hdr_requested)) {
+        if (!gl_bloom_mrt_warned) {
+            Com_WPrintf("PostFX: bloom MRT unsupported, using scene-only bloom.\n");
+            gl_bloom_mrt_warned = true;
+        }
+        gl_static.postfx_bloom_mrt = false;
+        gl_static.postfx_dof = dof_active;
+        if (dof_active)
+            gl_dof_warned = false;
+        return true;
+    }
+
+    if (dof_active &&
+        GL_InitFramebuffersVariant(false, crt_active, refract_active,
+                                   postfx_active, bloom_mrt, msaa_samples,
+                                   hdr_requested)) {
+        if (!gl_dof_warned) {
+            Com_WPrintf("PostFX: DOF depth unsupported, disabling DOF.\n");
+            gl_dof_warned = true;
+        }
+        gl_static.postfx_bloom_mrt = bloom_mrt;
+        gl_static.postfx_dof = false;
+        return true;
+    }
+
+    if (bloom_mrt && dof_active &&
+        GL_InitFramebuffersVariant(false, crt_active, refract_active,
+                                   postfx_active, false, msaa_samples,
+                                   hdr_requested)) {
+        if (!gl_bloom_mrt_warned) {
+            Com_WPrintf("PostFX: bloom MRT unsupported, using scene-only bloom.\n");
+            gl_bloom_mrt_warned = true;
+        }
+        if (!gl_dof_warned) {
+            Com_WPrintf("PostFX: DOF depth unsupported, disabling DOF.\n");
+            gl_dof_warned = true;
+        }
+        gl_static.postfx_bloom_mrt = false;
+        gl_static.postfx_dof = false;
+        return true;
+    }
+
+    return false;
 }
 
 bool GL_InitFramebuffers(bool dof_active, bool crt_active, bool refract_active,
@@ -2186,60 +2461,34 @@ bool GL_InitFramebuffers(bool dof_active, bool crt_active, bool refract_active,
     if (!dof_active)
         gl_dof_warned = false;
 
-    if (GL_InitFramebuffersVariant(dof_active, crt_active, refract_active,
-                                   postfx_active, bloom_mrt, hdr_requested)) {
-        gl_static.postfx_bloom_mrt = bloom_mrt;
-        gl_static.postfx_dof = dof_active;
-        if (dof_active)
-            gl_dof_warned = false;
-        return true;
-    }
+    const int requested_msaa = GL_GetRequestedMsaaSamples();
+    int msaa_samples = (qglRenderbufferStorageMultisample && qglBlitFramebuffer)
+        ? R_Msaa_SanitizeSamples(requested_msaa, gl_config.max_samples) : 0;
 
-    if (bloom_mrt &&
-        GL_InitFramebuffersVariant(dof_active, crt_active, refract_active,
-                                   postfx_active, false, hdr_requested)) {
-        if (!gl_bloom_mrt_warned) {
-            Com_WPrintf("PostFX: bloom MRT unsupported, using scene-only bloom.\n");
-            gl_bloom_mrt_warned = true;
-        }
-        gl_static.postfx_bloom_mrt = false;
-        gl_static.postfx_dof = dof_active;
-        if (dof_active)
-            gl_dof_warned = false;
-        return true;
-    }
+    if (requested_msaa < 2)
+        gl_msaa_warned = false;
 
-    if (dof_active &&
-        GL_InitFramebuffersVariant(false, crt_active, refract_active,
-                                   postfx_active, bloom_mrt, hdr_requested)) {
-        if (!gl_dof_warned) {
-            Com_WPrintf("PostFX: DOF depth unsupported, disabling DOF.\n");
-            gl_dof_warned = true;
+    for (int try_samples = msaa_samples; ; try_samples = (try_samples > 2) ? (try_samples >> 1) : 0) {
+        if (GL_InitFramebuffersForSamples(dof_active, crt_active, refract_active,
+                                          postfx_active, bloom_mrt, try_samples,
+                                          hdr_requested)) {
+            if (requested_msaa >= 2 && try_samples < requested_msaa && !gl_msaa_warned) {
+                Com_WPrintf("PostFX: requested %dx MSAA unsupported, using %dx.\n",
+                            requested_msaa, try_samples);
+                gl_msaa_warned = true;
+            } else if (try_samples >= requested_msaa) {
+                gl_msaa_warned = false;
+            }
+            return true;
         }
-        gl_static.postfx_bloom_mrt = bloom_mrt;
-        gl_static.postfx_dof = false;
-        return true;
-    }
-
-    if (bloom_mrt && dof_active &&
-        GL_InitFramebuffersVariant(false, crt_active, refract_active,
-                                   postfx_active, false, hdr_requested)) {
-        if (!gl_bloom_mrt_warned) {
-            Com_WPrintf("PostFX: bloom MRT unsupported, using scene-only bloom.\n");
-            gl_bloom_mrt_warned = true;
-        }
-        if (!gl_dof_warned) {
-            Com_WPrintf("PostFX: DOF depth unsupported, disabling DOF.\n");
-            gl_dof_warned = true;
-        }
-        gl_static.postfx_bloom_mrt = false;
-        gl_static.postfx_dof = false;
-        return true;
+        if (try_samples == 0)
+            break;
     }
 
     gl_static.hdr_active = false;
     gl_static.postfx_bloom_mrt = false;
     gl_static.postfx_dof = false;
+    gl_static.postfx_msaa_samples = 0;
     return false;
 }
 
@@ -2260,6 +2509,10 @@ void GL_InitImages(void)
     crt_fb_width = 0;
     crt_fb_height = 0;
     crt_fb_ready = false;
+    gl_exposure_alloc_w = 0;
+    gl_exposure_alloc_format = 0;
+    gl_bloom_alloc_format = 0;
+    gl_msaa_warned = false;
 
     gl_bilerp_chars = Cvar_Get("gl_bilerp_chars", "0", 0);
     gl_bilerp_chars->changed = gl_bilerp_chars_changed;
@@ -2416,6 +2669,10 @@ void GL_ShutdownImages(void)
     crt_fb_width = 0;
     crt_fb_height = 0;
     crt_fb_ready = false;
+    gl_exposure_alloc_w = 0;
+    gl_exposure_alloc_format = 0;
+    gl_bloom_alloc_format = 0;
+    gl_msaa_warned = false;
 
     // delete framebuffers
     if (gl_static.use_shaders) {
@@ -2424,6 +2681,7 @@ void GL_ShutdownImages(void)
 
         qglDeleteRenderbuffers(1, &gl_static.renderbuffer);
         gl_static.renderbuffer = 0;
+        GL_DeleteMsaaRenderbuffers();
     }
 
     gl_static.postfx_dof = false;

@@ -17,7 +17,7 @@ Part of the [fnTech2 development roadmap](../ROADMAP.md). It defines what fnTech
 
 ## The 1.0 gate
 
-**15 / 24 gate tasks closed.** A gate task closes 1.0 to the scope stated in its row; any broader ambition inside the task continues after 1.0.
+**16 / 24 gate tasks closed.** A gate task closes 1.0 to the scope stated in its row; any broader ambition inside the task continues after 1.0.
 
 | Task | Area | Scope for 1.0 |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ Part of the [fnTech2 development roadmap](../ROADMAP.md). It defines what fnTech
 | **Q2RE-01** | Games | `q2re` retail `game_x64.dll`, campaigns, expansions, saves, KEX demos (`#22`), and bidirectional `quake2ex_steam.exe` interop. |
 | **REND-01** | Rendering | Modular in-process `refexport_t` boundary, dynamic `VK_NO_PROTOTYPES` Vulkan backend, and Windows x64/x86 GL/VK parity. *(Closed.)* |
 | **REND-02** | Rendering | End-to-end `q2re` dynamic lighting and shadowmapping pipeline across BSP `pvs2`, client, shared frontend, OpenGL, and Vulkan. *(Closed.)* |
-| **REND-03** | Rendering | True MSAA with GLSL post-processing (`#25`) and Vulkan MSAA continuity across DOF and resolution scaling. |
+| **REND-03** | Rendering | True MSAA with GLSL post-processing (`#25`) and Vulkan MSAA continuity across DOF and resolution scaling. *(Closed.)* |
 | **REND-05** | Rendering | Resolution of every audit spec/correctness defect (64-bit `statebits`, GL shadow FBO, VK 128 B push constants, sync/LIFO hazards) plus Linux & multi-vendor Vulkan/GL driver breadth. |
 | **PERF-01** | Performance | Unified OpenGL/Vulkan GPU/CPU telemetry, profiling bug fixes, repeatable benchmark suite, and declared frame-time budgets. *(Closed.)* |
 | **PERF-02** | Performance | Elimination of mid-frame Vulkan `vkQueueWaitIdle` stalls, OpenGL stale `dlightbits`, and per-draw upload stalls via persistent/ring buffers. *(Closed.)* |
@@ -72,7 +72,7 @@ Every other open task, keeping its assigned priority. These remain scheduled on 
 
 - **Quake II ecosystem, KMQuake2/Lazarus mods, and multiplayer:** `Q2CL-02`, `Q2CL-03`, `Q2MP-01`.
 - **Quake 1 and community ecosystem:** `Q1-01`.
-- **Rendering (supersampling, combat/atmospheric FX, 1997 Software-Look & GLES 3.0, fnTech3 presentation/visibility, linear HDR/color, legacy+PBR/IBL, zero-tweak realtime lighting/CSM, volumetrics, and era-authentic retro hardware/display modes):** `REND-04`, `REND-06`, `REND-07`, `REND-08`, `REND-09`, `REND-10`, `REND-11`, `REND-12`, `REND-13`.
+- **Rendering (combat/atmospheric FX, 1997 Software-Look & GLES 3.0, fnTech3 presentation/visibility, linear HDR/color, legacy+PBR/IBL, zero-tweak realtime lighting/CSM, volumetrics, and era-authentic retro hardware/display modes):** `REND-06`, `REND-07`, `REND-08`, `REND-09`, `REND-10`, `REND-11`, `REND-12`, `REND-13`.
 - **Bots and navigation:** `BOT-01`, `BOT-02`.
 - **Audio, motion input, UX, KFont, RmlUi modern UI, Entity Editor, console/capture tools, and launcher:** `AUD-02`, `AUD-03`, `INP-02`, `UXLN-01`, `UXLN-02`, `UXLN-06`, `UXLN-07`, `UXLN-08`, `UXLN-09`, `UXLN-10`.
 - **Optional online services (`q1re` / `q2re`):** `ONL-02`.
