@@ -51,6 +51,28 @@ typedef struct vid_native_window_s {
     } handle;
 } vid_native_window_t;
 
+typedef enum {
+    VID_MODE_WINDOWED = 0,
+    VID_MODE_BORDERLESS = 1,
+    VID_MODE_EXCLUSIVE = 2,
+} vid_display_mode_t;
+
+#define VID_MAX_DISPLAYS 16
+
+typedef struct {
+    int  index;
+    int  x;
+    int  y;
+    int  width;
+    int  height;
+    int  work_x;
+    int  work_y;
+    int  work_width;
+    int  work_height;
+    bool primary;
+    char name[64];
+} vid_display_info_t;
+
 typedef struct {
     const char *name;
 
@@ -61,9 +83,11 @@ typedef struct {
     void (*pump_events)(void);
 
     char *(*get_mode_list)(void);
+    int (*get_displays)(vid_display_info_t *out, int max_displays);
     int (*get_dpi_scale)(void);
     void (*set_mode)(void);
     void (*update_gamma)(const byte *table);
+    void (*update_icon)(void);
 
     void *(*get_proc_addr)(const char *sym);
     void (*swap_buffers)(void);
@@ -91,11 +115,25 @@ extern cvar_t       *vid_geometry;
 extern cvar_t       *vid_modelist;
 extern cvar_t       *vid_fullscreen;
 extern cvar_t       *_vid_fullscreen;
+extern cvar_t       *vid_display;
+extern cvar_t       *cl_gameIcon;
+extern cvar_t       *r_ignorehwgamma;
+extern cvar_t       *r_noFastRestart;
 
 extern const vid_driver_t   *vid;
 
+vid_display_mode_t VID_GetDisplayMode(void);
 bool VID_GetFullscreen(vrect_t *rc, int *freq_p, int *depth_p);
 bool VID_GetGeometry(vrect_t *rc);
 void VID_SetGeometry(const vrect_t *rc);
+int  VID_GetDisplayIndex(void);
+int  VID_GetDisplays(vid_display_info_t *out, int max_displays);
+void VID_ClampWindowRectToWorkAreas(vrect_t *rc,
+                                    const vid_display_info_t *displays,
+                                    int display_count,
+                                    int preferred_display);
+bool VID_ShouldUseHardwareGamma(int vid_hwgamma_val, int r_ignorehwgamma_val);
+bool VID_TryFastRestart(void);
+void VID_UpdateIcon(void);
 void VID_ToggleFullscreen(void);
 bool VID_IsVulkanRenderer(void);

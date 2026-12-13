@@ -1877,8 +1877,23 @@ void Q1_CL_Draw2D(void)
         Q1_Sbar_DrawCenterPrint();
     }
 
-    if (q1_cl.paused && !Q1_Menu_IsOpen()) {
+    if ((q1_cl.paused || CL_IsLoadPausedWaiting()) && !Q1_Menu_IsOpen()) {
         Q1_Sbar_DrawPause();
+        if (CL_IsLoadPausedWaiting()) {
+            qhandle_t font = Q1_GetConcharsFont();
+            if (font) {
+                const char *prompt = "LOAD PAUSED - PRESS ANY KEY TO CONTINUE";
+                int scale = max(1, r_config.height / 360);
+                int plen = (int)strlen(prompt);
+                int cw = 8 * scale;
+                int px = (r_config.width - plen * cw) / 2;
+                int py = (r_config.height / 2) + 32 * scale;
+                for (int i = 0; i < plen; i++) {
+                    R_DrawStretchChar(px + i * cw, py, cw, cw, 0,
+                                      (unsigned char)prompt[i], COLOR_WHITE, font);
+                }
+            }
+        }
     }
 }
 

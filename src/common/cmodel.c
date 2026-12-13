@@ -25,6 +25,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/crc.h"
 #include "common/cvar.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 #include "common/math.h"
 #include "common/sizebuf.h"
 #include "common/zone.h"
@@ -39,6 +40,11 @@ static unsigned     checkcount;
 
 static cvar_t       *map_noareas;
 static cvar_t       *map_override_path;
+static cvar_t       *sv_map_fixes;
+
+static char          last_loaded_mapname[MAX_QPATH];
+static uint16_t      last_loaded_ent_crc;
+static bool          last_loaded_ent_valid;
 
 static void    FloodAreaConnections(const cm_t *cm);
 
@@ -51,49 +57,504 @@ enum {
     OVERRIDE_ALL    = MASK(3)
 };
 
+#define CM_MAX_ENTSTRING_BYTES (4u * 1024u * 1024u)
+
+uint16_t CM_EntityStringCRC(const char *entitystring, size_t numentitychars)
+{
+    if (!entitystring || numentitychars == 0)
+        return 0;
+    size_t count = numentitychars;
+    if (count > 0 && entitystring[count - 1] == '\0')
+        count--;
+    if (count == 0)
+        return 0;
+    return CRC_Block((const byte *)entitystring, count);
+}
+
+bool CM_FormatMapFixEntPath(const char *mapname, uint16_t crc,
+                            char *out, size_t out_size)
+{
+    if (!mapname || !mapname[0] || !out || out_size == 0)
+        return false;
+    if (strstr(mapname, "..") || strchr(mapname, '\\') || strchr(mapname, ':') ||
+        mapname[0] == '/' || strchr(mapname, '@')) {
+        return false;
+    }
+
+    const char *base = mapname;
+    if (!Q_strncasecmp(base, "maps/", 5))
+        base += 5;
+    if (!base[0])
+        return false;
+
+    char stem[MAX_QPATH];
+    size_t len = strlen(base);
+    if (len > 4 && !Q_strcasecmp(base + len - 4, ".bsp"))
+        len -= 4;
+    if (len == 0 || len >= sizeof(stem))
+        return false;
+    memcpy(stem, base, len);
+    stem[len] = '\0';
+
+    int n = Q_snprintf(out, out_size, "maps/%s@%04x.ent", stem, (unsigned)crc);
+    return n > 0 && (size_t)n < out_size;
+}
+
+static void cm_set_err(char *errbuf, size_t errbuf_size, const char *msg)
+{
+    if (errbuf && errbuf_size > 0)
+        Q_strlcpy(errbuf, msg ? msg : "", errbuf_size);
+}
+
+bool CM_ValidateEntityString(const char *entitystring, size_t len,
+                             unsigned nummodels,
+                             char *errbuf, size_t errbuf_size)
+{
+    cm_set_err(errbuf, errbuf_size, "");
+    if (!entitystring || len < 2 || len > CM_MAX_ENTSTRING_BYTES) {
+        cm_set_err(errbuf, errbuf_size, "entity string empty or out of bounds");
+        return false;
+    }
+
+    const char *p = entitystring;
+    const char *end = entitystring + len;
+    int entities = 0;
+
+    while (p < end) {
+        // Skip whitespace and // line comments
+        while (p < end) {
+            if ((unsigned char)*p <= ' ') {
+                p++;
+            } else if (*p == '/' && p + 1 < end && p[1] == '/') {
+                p += 2;
+                while (p < end && *p != '\n')
+                    p++;
+            } else {
+                break;
+            }
+        }
+        if (p >= end || *p == '\0')
+            break;
+
+        if (*p != '{') {
+            cm_set_err(errbuf, errbuf_size, "expected '{' at start of entity block");
+            return false;
+        }
+        p++;
+        entities++;
+
+        for (;;) {
+            while (p < end) {
+                if ((unsigned char)*p <= ' ') {
+                    p++;
+                } else if (*p == '/' && p + 1 < end && p[1] == '/') {
+                    p += 2;
+                    while (p < end && *p != '\n')
+                        p++;
+                } else {
+                    break;
+                }
+            }
+            if (p >= end || *p == '\0') {
+                cm_set_err(errbuf, errbuf_size, "unterminated entity block (missing '}')");
+                return false;
+            }
+            if (*p == '}') {
+                p++;
+                break;
+            }
+
+            // Parse key quoted string
+            if (*p != '"') {
+                cm_set_err(errbuf, errbuf_size, "expected quoted key inside entity block");
+                return false;
+            }
+            p++;
+            const char *kstart = p;
+            while (p < end && *p != '"' && *p != '\0')
+                p++;
+            if (p >= end || *p != '"') {
+                cm_set_err(errbuf, errbuf_size, "unterminated key string");
+                return false;
+            }
+            size_t klen = (size_t)(p - kstart);
+            p++;
+
+            while (p < end && (unsigned char)*p <= ' ')
+                p++;
+
+            // Parse value quoted string
+            if (p >= end || *p != '"') {
+                cm_set_err(errbuf, errbuf_size, "expected quoted value for entity key");
+                return false;
+            }
+            p++;
+            const char *vstart = p;
+            while (p < end && *p != '"' && *p != '\0')
+                p++;
+            if (p >= end || *p != '"') {
+                cm_set_err(errbuf, errbuf_size, "unterminated value string");
+                return false;
+            }
+            size_t vlen = (size_t)(p - vstart);
+            p++;
+
+            // Validate submodel bounds ("model" "*N")
+            if (nummodels > 0 && klen == 5 && !Q_strncasecmp(kstart, "model", 5) &&
+                vlen >= 2 && vstart[0] == '*') {
+                char numbuf[16];
+                size_t copy_len = min(vlen - 1, sizeof(numbuf) - 1);
+                memcpy(numbuf, vstart + 1, copy_len);
+                numbuf[copy_len] = '\0';
+                char *numend = NULL;
+                long idx = strtol(numbuf, &numend, 10);
+                if (!numend || *numend != '\0' || idx < 1 || (unsigned long)idx >= (unsigned long)nummodels) {
+                    cm_set_err(errbuf, errbuf_size, "inline submodel index out of range");
+                    return false;
+                }
+            }
+        }
+    }
+
+    if (entities == 0) {
+        cm_set_err(errbuf, errbuf_size, "no entity blocks found");
+        return false;
+    }
+
+    return true;
+}
+
+typedef struct {
+    const char *mapname;
+    uint16_t    crc16;
+    const char *match_classname;
+    const char *match_key;
+    const char *match_val;
+    const char *remove_key;
+    const char *set_key;
+    const char *set_val;
+    const char *note;
+} cm_ent_patch_rule_t;
+
+// Clean-room declarative delta rules for verified classic retail Quake II map bugs.
+// Zero retail map data is stored here: each rule only edits an already-loaded
+// retail BSP entity string when both map name and exact BSP entity-string CRC match.
+static const cm_ent_patch_rule_t cm_builtin_map_fixes[] = {
+    // Retail Quake II 3.20 hangar1 (crc=0x09a0): trigger_once *1 carries
+    // targetname "t82", which is also the target_changelevel target, making the
+    // escape-pod target_secret "t86" unreachable before level exit. Removing
+    // targetname "t82" restores touch activation on *1.
+    {
+        .mapname         = "hangar1",
+        .crc16           = 0x09a0u,
+        .match_classname = "trigger_once",
+        .match_key       = "model",
+        .match_val       = "*1",
+        .remove_key      = "targetname",
+        .set_key         = NULL,
+        .set_val         = NULL,
+        .note            = "fix unreachable hangar1 *1 secret trigger",
+    },
+};
+
+static bool block_has_kv(const char *block, size_t block_len, const char *key, const char *val)
+{
+    if (!key || !key[0])
+        return true;
+
+    const char *p = block;
+    const char *end = block + block_len;
+    while (p < end) {
+        while (p < end && *p != '"')
+            p++;
+        if (p >= end)
+            break;
+        p++;
+        const char *ks = p;
+        while (p < end && *p != '"')
+            p++;
+        if (p >= end)
+            break;
+        size_t kl = (size_t)(p - ks);
+        p++;
+        while (p < end && *p != '"')
+            p++;
+        if (p >= end)
+            break;
+        p++;
+        const char *vs = p;
+        while (p < end && *p != '"')
+            p++;
+        if (p >= end)
+            break;
+        size_t vl = (size_t)(p - vs);
+        p++;
+
+        if (kl == strlen(key) && !Q_strncasecmp(ks, key, kl)) {
+            if (!val)
+                return true;
+            if (vl == strlen(val) && !Q_strncasecmp(vs, val, vl))
+                return true;
+        }
+    }
+    return false;
+}
+
+static char *apply_single_ent_rule(const char *src, const cm_ent_patch_rule_t *rule, bool *did_apply)
+{
+    *did_apply = false;
+    size_t src_len = strlen(src);
+    size_t out_cap = src_len + 256u;
+    char *out = Z_TagMalloc(out_cap, TAG_CMODEL);
+    size_t out_len = 0;
+
+    const char *p = src;
+    const char *end = src + src_len;
+
+    while (p < end) {
+        const char *brace = strchr(p, '{');
+        if (!brace) {
+            size_t tail = (size_t)(end - p);
+            memcpy(out + out_len, p, tail);
+            out_len += tail;
+            break;
+        }
+        const char *close = strchr(brace + 1, '}');
+        if (!close) {
+            size_t tail = (size_t)(end - p);
+            memcpy(out + out_len, p, tail);
+            out_len += tail;
+            break;
+        }
+
+        // Copy text before '{'
+        size_t prefix = (size_t)(brace - p);
+        memcpy(out + out_len, p, prefix);
+        out_len += prefix;
+
+        const char *body = brace + 1;
+        size_t body_len = (size_t)(close - body);
+        bool matched = block_has_kv(body, body_len, "classname", rule->match_classname) &&
+                       block_has_kv(body, body_len, rule->match_key, rule->match_val);
+
+        if (!matched) {
+            size_t blen = (size_t)(close - brace) + 1;
+            memcpy(out + out_len, brace, blen);
+            out_len += blen;
+        } else {
+            out[out_len++] = '{';
+            out[out_len++] = '\n';
+            const char *q = body;
+            const char *bend = close;
+            bool replaced_set = false;
+            while (q < bend) {
+                while (q < bend && *q != '"')
+                    q++;
+                if (q >= bend)
+                    break;
+                q++;
+                const char *ks = q;
+                while (q < bend && *q != '"')
+                    q++;
+                if (q >= bend)
+                    break;
+                size_t kl = (size_t)(q - ks);
+                q++;
+                while (q < bend && *q != '"')
+                    q++;
+                if (q >= bend)
+                    break;
+                q++;
+                const char *vs = q;
+                while (q < bend && *q != '"')
+                    q++;
+                if (q >= bend)
+                    break;
+                size_t vl = (size_t)(q - vs);
+                q++;
+
+                if (rule->remove_key && kl == strlen(rule->remove_key) &&
+                    !Q_strncasecmp(ks, rule->remove_key, kl)) {
+                    *did_apply = true;
+                    continue;
+                }
+                if (rule->set_key && kl == strlen(rule->set_key) &&
+                    !Q_strncasecmp(ks, rule->set_key, kl)) {
+                    size_t needed = kl + strlen(rule->set_val ? rule->set_val : "") + 8u;
+                    if (out_len + needed >= out_cap) {
+                        out_cap = (out_len + needed) * 2u;
+                        out = Z_Realloc(out, out_cap);
+                    }
+                    out_len += Q_scnprintf(out + out_len, out_cap - out_len,
+                                           "\"%.*s\" \"%s\"\n", (int)kl, ks,
+                                           rule->set_val ? rule->set_val : "");
+                    replaced_set = true;
+                    *did_apply = true;
+                    continue;
+                }
+
+                size_t needed = kl + vl + 8u;
+                if (out_len + needed >= out_cap) {
+                    out_cap = (out_len + needed) * 2u;
+                    out = Z_Realloc(out, out_cap);
+                }
+                out_len += Q_scnprintf(out + out_len, out_cap - out_len,
+                                       "\"%.*s\" \"%.*s\"\n",
+                                       (int)kl, ks, (int)vl, vs);
+            }
+            if (rule->set_key && !replaced_set) {
+                size_t needed = strlen(rule->set_key) + strlen(rule->set_val ? rule->set_val : "") + 8u;
+                if (out_len + needed >= out_cap) {
+                    out_cap = (out_len + needed) * 2u;
+                    out = Z_Realloc(out, out_cap);
+                }
+                out_len += Q_scnprintf(out + out_len, out_cap - out_len,
+                                       "\"%s\" \"%s\"\n",
+                                       rule->set_key, rule->set_val ? rule->set_val : "");
+                *did_apply = true;
+            }
+            out[out_len++] = '}';
+        }
+
+        p = close + 1;
+    }
+
+    out[out_len] = '\0';
+    return out;
+}
+
+char *CM_ApplyBuiltinMapFixes(const char *mapname, uint16_t crc,
+                              const char *entitystring,
+                              unsigned nummodels,
+                              int *out_applied)
+{
+    if (out_applied)
+        *out_applied = 0;
+    if (!mapname || !mapname[0] || !entitystring || !entitystring[0])
+        return NULL;
+
+    char *working = NULL;
+    int applied = 0;
+
+    for (size_t i = 0; i < q_countof(cm_builtin_map_fixes); i++) {
+        const cm_ent_patch_rule_t *rule = &cm_builtin_map_fixes[i];
+        if (rule->crc16 != crc || Q_stricmp(rule->mapname, mapname) != 0)
+            continue;
+
+        bool changed = false;
+        char *next = apply_single_ent_rule(working ? working : entitystring, rule, &changed);
+        if (changed) {
+            Z_Free(working);
+            working = next;
+            applied++;
+        } else {
+            Z_Free(next);
+        }
+    }
+
+    if (!working || applied == 0) {
+        Z_Free(working);
+        return NULL;
+    }
+
+    char err[128];
+    if (!CM_ValidateEntityString(working, strlen(working), nummodels, err, sizeof(err))) {
+        Com_WPrintf("Rejected built-in map fix for %s@%04x: %s\n", mapname, (unsigned)crc, err);
+        Z_Free(working);
+        return NULL;
+    }
+
+    if (out_applied)
+        *out_applied = applied;
+    return working;
+}
+
 static void load_entstring_override(cm_t *cm)
 {
     char buffer[MAX_QPATH], name[MAX_QPATH], *data = NULL;
+    char err[128];
     const bsp_t *bsp = cm->cache;
     const char *path = map_override_path->string;
-    int ret, crc = 0;
-
-    if (!*path)
-        return;
+    int ret;
+    uint16_t crc = 0;
 
     if (!Com_ParseMapName(name, bsp->name, sizeof(name)))
         return;
 
-    // last byte is excluded from CRC (why?)
-    if (bsp->numentitychars > 0)
-        crc = CRC_Block((const byte *)bsp->entitystring, bsp->numentitychars - 1);
+    crc = CM_EntityStringCRC(bsp->entitystring, (size_t)bsp->numentitychars);
+    Q_strlcpy(last_loaded_mapname, name, sizeof(last_loaded_mapname));
+    last_loaded_ent_crc = crc;
+    last_loaded_ent_valid = true;
 
-    // load entity string from `<mapname>@<hash>.ent'
-    if (Q_snprintf(buffer, sizeof(buffer), "%s/%s@%04x.ent", path, name, crc) >= sizeof(buffer)) {
-        ret = Q_ERR(ENAMETOOLONG);
-        goto fail;
-    }
-    ret = FS_LoadFileEx(buffer, (void **)&data, 0, TAG_CMODEL);
-
-    // fall back to no hash
-    if (ret == Q_ERR(ENOENT)) {
-        Q_snprintf(buffer, sizeof(buffer), "%s/%s.ent", path, name);
+    // Priority 1: Explicit server-admin map_override_path (supports @crc and unhashed fallback).
+    if (*path) {
+        if (Q_snprintf(buffer, sizeof(buffer), "%s/%s@%04x.ent", path, name, (unsigned)crc) >= sizeof(buffer)) {
+            ret = Q_ERR(ENAMETOOLONG);
+            goto fail;
+        }
         ret = FS_LoadFileEx(buffer, (void **)&data, 0, TAG_CMODEL);
+
+        if (ret == Q_ERR(ENOENT)) {
+            Q_snprintf(buffer, sizeof(buffer), "%s/%s.ent", path, name);
+            ret = FS_LoadFileEx(buffer, (void **)&data, 0, TAG_CMODEL);
+        }
+        if (ret != Q_ERR(ENOENT)) {
+            if (ret < 0)
+                goto fail;
+            if (ret < 2) {
+                ret = Q_ERR_FILE_TOO_SMALL;
+                goto fail;
+            }
+            if (!CM_ValidateEntityString(data, (size_t)ret, bsp->nummodels, err, sizeof(err))) {
+                Com_EPrintf("Rejected entity string %s: %s\n", buffer, err);
+                FS_FreeFile(data);
+                return;
+            }
+            Com_Printf("Loaded entity string from %s\n", buffer);
+            cm->entitystring = data;
+            cm->override_bits |= OVERRIDE_ENTS;
+            return;
+        }
     }
-    if (ret == Q_ERR(ENOENT))
+
+    // Priority 2: Opt-in CRC-verified classic map fix layer (sv_map_fixes 1).
+    // Strictly requires exact BSP entity-string CRC match; never falls back to
+    // unhashed maps/<map>.ent so modified or remaster maps are never corrupted.
+    if (!sv_map_fixes || !sv_map_fixes->integer)
         return;
 
-    if (ret < 0)
-        goto fail;
-
-    if (ret < 2) {
-        ret = Q_ERR_FILE_TOO_SMALL;
-        goto fail;
+    if (CM_FormatMapFixEntPath(name, crc, buffer, sizeof(buffer))) {
+        ret = FS_LoadFileEx(buffer, (void **)&data, 0, TAG_CMODEL);
+        if (ret >= 2 && data) {
+            if (CM_ValidateEntityString(data, (size_t)ret, bsp->nummodels, err, sizeof(err))) {
+                Com_Printf("Applied CRC-verified map fix from %s\n", buffer);
+                cm->entitystring = data;
+                cm->override_bits |= OVERRIDE_ENTS;
+                return;
+            }
+            Com_WPrintf("Rejected malformed map fix %s: %s\n", buffer, err);
+            FS_FreeFile(data);
+            data = NULL;
+        } else if (data) {
+            FS_FreeFile(data);
+            data = NULL;
+        }
     }
 
-    Com_Printf("Loaded entity string from %s\n", buffer);
-    cm->entitystring = data;
-    cm->override_bits |= OVERRIDE_ENTS;
+    // Clean-room built-in declarative entity delta fixes (classic q2 / q2-demo only).
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    if (profile && (profile->id == FNTECH2_PROFILE_Q2 || profile->id == FNTECH2_PROFILE_Q2_DEMO)) {
+        int applied = 0;
+        char *patched = CM_ApplyBuiltinMapFixes(name, crc, bsp->entitystring,
+                                                bsp->nummodels, &applied);
+        if (patched && applied > 0) {
+            Com_Printf("Applied %d built-in sv_map_fixes patch(es) to %s (crc=%04x)\n",
+                       applied, name, (unsigned)crc);
+            cm->entitystring = patched;
+            cm->override_bits |= OVERRIDE_ENTS;
+            return;
+        }
+    }
     return;
 
 fail:
@@ -1187,6 +1648,19 @@ void CM_FatPVS(const cm_t *cm, visrow_t *mask, const vec3_t org)
     }
 }
 
+static void CM_MapFixCRC_f(void)
+{
+    if (!last_loaded_ent_valid) {
+        Com_Printf("No map loaded yet.\n");
+        return;
+    }
+    char entpath[MAX_QPATH];
+    CM_FormatMapFixEntPath(last_loaded_mapname, last_loaded_ent_crc, entpath, sizeof(entpath));
+    Com_Printf("Map '%s' entity CRC: %04x (fix path: %s, sv_map_fixes=%d)\n",
+               last_loaded_mapname, (unsigned)last_loaded_ent_crc, entpath,
+               sv_map_fixes ? sv_map_fixes->integer : 0);
+}
+
 /*
 =============
 CM_Init
@@ -1198,4 +1672,6 @@ void CM_Init(void)
 
     map_noareas = Cvar_Get("map_noareas", "0", 0);
     map_override_path = Cvar_Get("map_override_path", "", 0);
+    sv_map_fixes = Cvar_Get("sv_map_fixes", "0", CVAR_ARCHIVE);
+    Cmd_AddCommand("mapfix_crc", CM_MapFixCRC_f);
 }

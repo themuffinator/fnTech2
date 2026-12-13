@@ -49,6 +49,9 @@ bool VK_Alloc_BindImageTracked(vk_context_t *ctx,
                                const char *what);
 void VK_Alloc_FreeImage(vk_context_t *ctx, VkImage image);
 
+uint32_t VK_Alloc_Trim(vk_context_t *ctx);
+
 uint32_t VK_Alloc_GetTotalVkAllocations(const vk_context_t *ctx);
 uint32_t VK_Alloc_GetLiveVkBlocks(const vk_context_t *ctx);
 uint64_t VK_Alloc_GetLiveAllocatedBytes(const vk_context_t *ctx);
+uint32_t VK_Alloc_GetOomFallbackCount(const vk_context_t *ctx);

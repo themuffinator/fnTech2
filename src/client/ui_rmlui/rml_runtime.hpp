@@ -75,6 +75,10 @@ struct ServerItem {
 struct SaveItem {
     std::string slot;
     std::string comment;
+    std::string label;
+    bool occupied = false;
+    bool writable = true;
+    bool deletable = false;
 };
 
 struct DemoItem {
@@ -173,6 +177,7 @@ struct HostCallbacks {
     std::function<std::vector<std::string>()> fetch_player_models;
     std::function<std::vector<std::string>(const std::string &model)> fetch_player_skins;
     std::function<std::vector<std::string>()> fetch_audio_devices;
+    std::function<std::vector<std::pair<int, std::string>>()> fetch_displays;
     std::function<std::string(bool &out_paused)> get_now_playing;
     std::function<std::vector<std::pair<int, std::string>>()> fetch_gamepads;
     std::function<bool(GamepadTelemetry &out)> get_gamepad_telemetry;

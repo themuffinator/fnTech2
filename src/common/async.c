@@ -64,6 +64,7 @@ static void *work_func(void *arg)
 void Com_QueueAsyncWork(asyncwork_t *work)
 {
     if (!work_initialized) {
+        work_terminate = false;
         pthread_mutex_init(&work_lock, NULL);
         pthread_cond_init(&work_cond, NULL);
         if (pthread_create(&work_thread, NULL, work_func, NULL))

@@ -17,6 +17,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "ui.h"
+#include "client/save_ui.h"
+#include "client/video.h"
 #include "server/server.h"
 #include "common/files.h"
 #include "client/gamepad.h"
@@ -2023,23 +2025,101 @@ SAVEGAME CONTROL
 ===================================================================
 */
 
+static void DisplayDevice_Push(menuSpinControl_t *s)
+{
+    AudioDevice_ClearItems(s);
+
+    audio_device_enum_t ctx = { 0 };
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int count = VID_GetDisplays(displays, VID_MAX_DISPLAYS);
+    for (int i = 0; i < count; i++) {
+        char label[64];
+        char val[16];
+        Q_snprintf(label, sizeof(label), "%d: %dx%d%s",
+                   i + 1, displays[i].width, displays[i].height,
+                   displays[i].primary ? "*" : "");
+        Q_snprintf(val, sizeof(val), "%d", i);
+        AudioDevice_AddEntry(&ctx, label, val);
+    }
+    if (ctx.count == 0) {
+        AudioDevice_AddEntry(&ctx, "1: Primary", "0");
+    }
+
+    int cur = s->cvar ? s->cvar->integer : 0;
+    s->itemnames  = ctx.names;
+    s->itemvalues = ctx.values;
+    s->numItems   = ctx.count;
+    s->curvalue   = (cur >= 0 && cur < ctx.count) ? cur : 0;
+    s->generic.change = AudioDevice_Change;
+}
+
 static void Savegame_Push(menuAction_t *a)
 {
-    char *info;
+    save_ui_entry_t entry;
 
     Z_Free(a->generic.name);
 
-    info = SV_GetSaveInfo(a->cmd);
-    if (info) {
-        a->generic.name = info;
-        a->generic.flags &= ~QMF_GRAYED;
+    if (SaveUI_FindSlot(a->cmd, &entry)) {
+        if (entry.occupied) {
+            a->generic.name = UI_CopyString(entry.comment);
+            a->generic.flags &= ~QMF_GRAYED;
+        } else {
+            a->generic.name = UI_CopyString("<EMPTY>");
+            if (a->generic.type == MTYPE_LOADGAME)
+                a->generic.flags |= QMF_GRAYED;
+        }
     } else {
-        a->generic.name = UI_CopyString("<EMPTY>");
-        if (a->generic.type == MTYPE_LOADGAME)
-            a->generic.flags |= QMF_GRAYED;
+        // First open before background scan completes: query directly once and
+        // schedule async scan so subsequent frames stay non-blocking.
+        SaveUI_RequestScan();
+        char *info = SV_GetSaveInfo(a->cmd);
+        if (info) {
+            a->generic.name = info;
+            a->generic.flags &= ~QMF_GRAYED;
+        } else {
+            a->generic.name = UI_CopyString("<EMPTY>");
+            if (a->generic.type == MTYPE_LOADGAME)
+                a->generic.flags |= QMF_GRAYED;
+        }
     }
 
     UI_StringDimensions(&a->generic.rect, a->generic.uiFlags, a->generic.name);
+}
+
+static menuSound_t Savegame_Key(menuAction_t *a, int key)
+{
+    static char pending_delete[64];
+
+    if (key != K_DEL && key != K_BACKSPACE) {
+        pending_delete[0] = '\0';
+        return QMS_NOTHANDLED;
+    }
+
+    if (!a->cmd || !a->cmd[0] || !a->generic.name || !strcmp(a->generic.name, "<EMPTY>"))
+        return QMS_BEEP;
+
+    if (Q_stricmp(pending_delete, a->cmd) != 0) {
+        Q_strlcpy(pending_delete, a->cmd, sizeof(pending_delete));
+        if (a->generic.parent) {
+            a->generic.parent->status = va("Press DEL again to delete '%s'", a->cmd);
+        }
+        return QMS_BEEP;
+    }
+
+    pending_delete[0] = '\0';
+    if (SV_DeleteSaveSlot(a->cmd)) {
+        SaveUI_Invalidate();
+        SaveUI_RequestScan();
+        Z_Free(a->generic.name);
+        a->generic.name = UI_CopyString("<EMPTY>");
+        if (a->generic.type == MTYPE_LOADGAME)
+            a->generic.flags |= QMF_GRAYED;
+        UI_StringDimensions(&a->generic.rect, a->generic.uiFlags, a->generic.name);
+        if (a->generic.parent)
+            a->generic.parent->status = va("Deleted '%s'", a->cmd);
+        return QMS_OUT;
+    }
+    return QMS_BEEP;
 }
 
 /*
@@ -2243,6 +2323,7 @@ void Menu_Init(menuFrameWork_t *menu)
         case MTYPE_TOGGLE:
         case MTYPE_AUDIO_DEVICE:
         case MTYPE_GAMEPAD_DEVICE:
+        case MTYPE_DISPLAY_DEVICE:
             SpinControl_Init(item);
             break;
         case MTYPE_EPISODE:
@@ -2746,6 +2827,7 @@ void Menu_Draw(menuFrameWork_t *menu)
         case MTYPE_UNIT:
         case MTYPE_AUDIO_DEVICE:
         case MTYPE_GAMEPAD_DEVICE:
+        case MTYPE_DISPLAY_DEVICE:
             SpinControl_Draw(item);
             break;
         case MTYPE_ACTION:
@@ -2817,6 +2899,7 @@ menuSound_t Menu_SelectItem(menuFrameWork_t *s)
     case MTYPE_UNIT:
     case MTYPE_AUDIO_DEVICE:
     case MTYPE_GAMEPAD_DEVICE:
+    case MTYPE_DISPLAY_DEVICE:
         return SpinControl_DoEnter((menuSpinControl_t *)item);
     case MTYPE_KEYBIND:
         return Keybind_DoEnter((menuKeybind_t *)item);
@@ -2854,6 +2937,7 @@ menuSound_t Menu_SlideItem(menuFrameWork_t *s, int dir)
     case MTYPE_UNIT:
     case MTYPE_AUDIO_DEVICE:
     case MTYPE_GAMEPAD_DEVICE:
+    case MTYPE_DISPLAY_DEVICE:
         return SpinControl_DoSlide((menuSpinControl_t *)item, dir);
     default:
         return QMS_NOTHANDLED;
@@ -2878,6 +2962,9 @@ menuSound_t Menu_KeyEvent(menuCommon_t *item, int key)
         return Slider_Key((menuSlider_t *)item, key);
     case MTYPE_KEYBIND:
         return Keybind_Key((menuKeybind_t *)item, key);
+    case MTYPE_SAVEGAME:
+    case MTYPE_LOADGAME:
+        return Savegame_Key((menuAction_t *)item, key);
     default:
         return QMS_NOTHANDLED;
     }
@@ -3079,6 +3166,9 @@ bool Menu_Push(menuFrameWork_t *menu)
         case MTYPE_GAMEPAD_DEVICE:
             GamepadDevice_Push(item);
             break;
+        case MTYPE_DISPLAY_DEVICE:
+            DisplayDevice_Push(item);
+            break;
         default:
             break;
         }
@@ -3130,6 +3220,7 @@ void Menu_Pop(menuFrameWork_t *menu)
             break;
         case MTYPE_AUDIO_DEVICE:
         case MTYPE_GAMEPAD_DEVICE:
+        case MTYPE_DISPLAY_DEVICE:
             AudioDevice_Pop(item);
             break;
         default:
@@ -3164,6 +3255,7 @@ void Menu_Free(menuFrameWork_t *menu)
             break;
         case MTYPE_AUDIO_DEVICE:
         case MTYPE_GAMEPAD_DEVICE:
+        case MTYPE_DISPLAY_DEVICE:
             AudioDevice_Free(item);
             break;
         case MTYPE_SPINCONTROL:

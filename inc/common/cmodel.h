@@ -42,6 +42,17 @@ void        CM_FreeMap(cm_t *cm);
 int         CM_LoadMap(cm_t *cm, const char *name);
 void        CM_LoadOverride(cm_t *cm, char *server, size_t server_size);
 
+uint16_t    CM_EntityStringCRC(const char *entitystring, size_t numentitychars);
+bool        CM_FormatMapFixEntPath(const char *mapname, uint16_t crc,
+                                   char *out, size_t out_size);
+bool        CM_ValidateEntityString(const char *entitystring, size_t len,
+                                    unsigned nummodels,
+                                    char *errbuf, size_t errbuf_size);
+char       *CM_ApplyBuiltinMapFixes(const char *mapname, uint16_t crc,
+                                    const char *entitystring,
+                                    unsigned nummodels,
+                                    int *out_applied);
+
 const mnode_t   *CM_NodeNum(const cm_t *cm, int number);
 const mleaf_t   *CM_LeafNum(const cm_t *cm, int number);
 

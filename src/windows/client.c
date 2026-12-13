@@ -17,7 +17,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "client.h"
+#include "common/game_icon.h"
+#include "common/game_profile.h"
 #include <hidusage.h>
+#include <stdlib.h>
 
 win_state_t     win;
 
@@ -38,6 +41,371 @@ COMMON WIN32 VIDEO RELATED ROUTINES
 ===============================================================================
 */
 
+/*
+===============================================================================
+
+MULTI-MONITOR & SAFE HARDWARE GAMMA HELPERS
+
+===============================================================================
+*/
+
+#define WIN_GAMMA_READBACK_TOLERANCE 0x0400
+
+typedef struct {
+    vid_display_info_t *out;
+    int count;
+    int max_count;
+} win_enum_displays_ctx_t;
+
+static BOOL CALLBACK win_enum_monitor_proc(HMONITOR mon, HDC hdc, LPRECT rc, LPARAM lParam)
+{
+    win_enum_displays_ctx_t *ctx = (win_enum_displays_ctx_t *)lParam;
+    if (!ctx || ctx->count >= ctx->max_count)
+        return FALSE;
+
+    MONITORINFOEXA mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoA(mon, (LPMONITORINFO)&mi))
+        return TRUE;
+
+    vid_display_info_t *d = &ctx->out[ctx->count];
+    memset(d, 0, sizeof(*d));
+    d->index       = ctx->count;
+    d->x           = mi.rcMonitor.left;
+    d->y           = mi.rcMonitor.top;
+    d->width       = mi.rcMonitor.right - mi.rcMonitor.left;
+    d->height      = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    d->work_x      = mi.rcWork.left;
+    d->work_y      = mi.rcWork.top;
+    d->work_width  = mi.rcWork.right - mi.rcWork.left;
+    d->work_height = mi.rcWork.bottom - mi.rcWork.top;
+    d->primary     = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    Q_strlcpy(d->name, mi.szDevice, sizeof(d->name));
+
+    ctx->count++;
+    return TRUE;
+}
+
+int Win_GetDisplays(vid_display_info_t *out, int max_displays)
+{
+    if (!out || max_displays <= 0)
+        return 0;
+
+    win_enum_displays_ctx_t ctx = {
+        .out = out,
+        .count = 0,
+        .max_count = max_displays,
+    };
+    EnumDisplayMonitors(NULL, NULL, win_enum_monitor_proc, (LPARAM)&ctx);
+
+    // Put primary display at index 0 for predictable vid_display 0 behavior.
+    for (int i = 1; i < ctx.count; i++) {
+        if (out[i].primary) {
+            vid_display_info_t tmp = out[0];
+            out[0] = out[i];
+            out[i] = tmp;
+            break;
+        }
+    }
+    for (int i = 0; i < ctx.count; i++)
+        out[i].index = i;
+
+    return ctx.count;
+}
+
+static bool Win_GetSelectedDisplay(vid_display_info_t *out)
+{
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int count = Win_GetDisplays(displays, VID_MAX_DISPLAYS);
+    if (count <= 0)
+        return false;
+
+    int idx = VID_GetDisplayIndex();
+    if (idx < 0 || idx >= count)
+        idx = 0;
+
+    if (out)
+        *out = displays[idx];
+    return true;
+}
+
+static bool Win_IsRemoteSession(void)
+{
+    if (GetSystemMetrics(SM_REMOTESESSION))
+        return true;
+
+    HKEY hkey = NULL;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE,
+                      "SYSTEM\\CurrentControlSet\\Control\\Terminal Server\\",
+                      0, KEY_READ, &hkey) == ERROR_SUCCESS) {
+        DWORD glass_id = 0;
+        DWORD cb = sizeof(glass_id);
+        DWORD type = 0;
+        bool remote = false;
+        if (RegQueryValueExA(hkey, "GlassSessionId", NULL, &type,
+                             (BYTE *)&glass_id, &cb) == ERROR_SUCCESS &&
+            type == REG_DWORD) {
+            typedef BOOL (WINAPI *pfnProcessIdToSessionId)(DWORD, DWORD *);
+            HMODULE k32 = GetModuleHandleA("kernel32.dll");
+            if (k32) {
+                pfnProcessIdToSessionId fn =
+                    (pfnProcessIdToSessionId)(uintptr_t)GetProcAddress(k32, "ProcessIdToSessionId");
+                DWORD cur_id = 0;
+                if (fn && fn(GetCurrentProcessId(), &cur_id) && cur_id != glass_id)
+                    remote = true;
+            }
+        }
+        RegCloseKey(hkey);
+        if (remote)
+            return true;
+    }
+
+    return false;
+}
+
+static HDC Win_OpenDisplayDC(const char *device_name, bool *need_delete)
+{
+    if (device_name && device_name[0]) {
+        HDC dc = CreateDCA("DISPLAY", device_name, NULL, NULL);
+        if (dc) {
+            *need_delete = true;
+            return dc;
+        }
+    }
+    *need_delete = false;
+    return GetDC(NULL);
+}
+
+static void Win_CloseDisplayDC(HDC dc, bool need_delete)
+{
+    if (!dc)
+        return;
+    if (need_delete)
+        DeleteDC(dc);
+    else
+        ReleaseDC(NULL, dc);
+}
+
+static bool Win_GammaRampIsSane(const SHORT ramp[3][256])
+{
+    // Verify the ramp isn't flat-black/corrupt (white end must exceed black end).
+    for (int ch = 0; ch < 3; ch++) {
+        unsigned lo = (unsigned)(WORD)ramp[ch][0];
+        unsigned hi = (unsigned)(WORD)ramp[ch][255];
+        if (hi <= lo || hi < 0x4000u)
+            return false;
+    }
+    return true;
+}
+
+static bool Win_GammaRampsClose(const SHORT a[3][256], const SHORT b[3][256])
+{
+    for (int ch = 0; ch < 3; ch++) {
+        for (int i = 0; i < 256; i++) {
+            int diff = (int)(WORD)a[ch][i] - (int)(WORD)b[ch][i];
+            if (diff < -WIN_GAMMA_READBACK_TOLERANCE || diff > WIN_GAMMA_READBACK_TOLERANCE)
+                return false;
+        }
+    }
+    return true;
+}
+
+static bool Win_GetWindowMonitorDevice(HWND wnd, char *out_dev, size_t out_size)
+{
+    if (!out_dev || out_size == 0)
+        return false;
+    out_dev[0] = '\0';
+
+    HMONITOR mon = wnd ? MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST) : NULL;
+    if (mon) {
+        MONITORINFOEXA mi;
+        memset(&mi, 0, sizeof(mi));
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoA(mon, (LPMONITORINFO)&mi)) {
+            Q_strlcpy(out_dev, mi.szDevice, out_size);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void Win_RestoreHardwareGamma(void)
+{
+    if (!win.gamma_baseline_valid)
+        return;
+
+    bool del = false;
+    HDC dc = Win_OpenDisplayDC(win.gamma_device, &del);
+    if (dc) {
+        if (win.gamma_applied)
+            SetDeviceGammaRamp(dc, win.gamma_orig);
+        Win_CloseDisplayDC(dc, del);
+    }
+    win.gamma_applied = false;
+}
+
+static void Win_EmergencyRestoreGamma(void)
+{
+    Win_RestoreHardwareGamma();
+    if (win.exclusive_fullscreen) {
+        ChangeDisplaySettingsExA(win.fullscreen_device[0] ? win.fullscreen_device : NULL,
+                                 NULL, NULL, 0, NULL);
+        win.exclusive_fullscreen = false;
+    }
+}
+
+static bool Win_SampleHardwareGammaBaseline(const char *device_name)
+{
+    bool del = false;
+    HDC dc = Win_OpenDisplayDC(device_name, &del);
+    if (!dc)
+        return false;
+
+    SHORT probe[3][256];
+    bool ok = GetDeviceGammaRamp(dc, probe) != FALSE && Win_GammaRampIsSane(probe);
+    Win_CloseDisplayDC(dc, del);
+
+    if (!ok)
+        return false;
+
+    memcpy(win.gamma_orig, probe, sizeof(win.gamma_orig));
+    Q_strlcpy(win.gamma_device, device_name ? device_name : "", sizeof(win.gamma_device));
+    win.gamma_baseline_valid = true;
+    win.gamma_applied = false;
+    return true;
+}
+
+static void Win_HandleMonitorChangeGamma(void)
+{
+    if (!(win.flags & QVF_GAMMARAMP) || !win.wnd)
+        return;
+
+    char cur_dev[CCHDEVICENAME];
+    if (!Win_GetWindowMonitorDevice(win.wnd, cur_dev, sizeof(cur_dev)))
+        return;
+
+    if (!Q_stricmp(cur_dev, win.gamma_device))
+        return;
+
+    // Window moved to another monitor: restore previous monitor's LUT immediately,
+    // sample the new monitor's baseline, and re-apply only if focused.
+    Win_RestoreHardwareGamma();
+    if (!Win_SampleHardwareGammaBaseline(cur_dev)) {
+        Com_WPrintf("Hardware gamma disabled on display %s (unsupported or invalid LUT); using shader gamma.\n",
+                    cur_dev);
+        win.flags &= ~QVF_GAMMARAMP;
+        return;
+    }
+
+    if (win.active == ACT_ACTIVATED) {
+        bool del = false;
+        HDC dc = Win_OpenDisplayDC(win.gamma_device, &del);
+        if (dc) {
+            if (SetDeviceGammaRamp(dc, win.gamma_cust))
+                win.gamma_applied = true;
+            Win_CloseDisplayDC(dc, del);
+        }
+    }
+}
+
+static HICON Win_CreateHIconFromRGBA(const uint8_t *rgba, int size)
+{
+    if (!rgba || size <= 0)
+        return NULL;
+
+    BITMAPV5HEADER bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bV5Size        = sizeof(bi);
+    bi.bV5Width       = size;
+    bi.bV5Height      = -size;
+    bi.bV5Planes      = 1;
+    bi.bV5BitCount    = 32;
+    bi.bV5Compression = BI_BITFIELDS;
+    bi.bV5RedMask     = 0x00FF0000u;
+    bi.bV5GreenMask   = 0x0000FF00u;
+    bi.bV5BlueMask    = 0x000000FFu;
+    bi.bV5AlphaMask   = 0xFF000000u;
+
+    HDC hdc = GetDC(NULL);
+    if (!hdc)
+        return NULL;
+
+    void *bits = NULL;
+    HBITMAP color_bmp = CreateDIBSection(hdc, (const BITMAPINFO *)&bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    ReleaseDC(NULL, hdc);
+    if (!color_bmp || !bits) {
+        if (color_bmp)
+            DeleteObject(color_bmp);
+        return NULL;
+    }
+
+    uint8_t *dst = (uint8_t *)bits;
+    size_t count = (size_t)size * (size_t)size;
+    for (size_t i = 0; i < count; i++) {
+        dst[i * 4 + 0] = rgba[i * 4 + 2];
+        dst[i * 4 + 1] = rgba[i * 4 + 1];
+        dst[i * 4 + 2] = rgba[i * 4 + 0];
+        dst[i * 4 + 3] = rgba[i * 4 + 3];
+    }
+
+    HBITMAP mask_bmp = CreateBitmap(size, size, 1, 1, NULL);
+    ICONINFO ii;
+    memset(&ii, 0, sizeof(ii));
+    ii.fIcon    = TRUE;
+    ii.hbmColor = color_bmp;
+    ii.hbmMask  = mask_bmp;
+    HICON icon = mask_bmp ? CreateIconIndirect(&ii) : NULL;
+
+    if (mask_bmp)
+        DeleteObject(mask_bmp);
+    DeleteObject(color_bmp);
+    return icon;
+}
+
+void Win_UpdateIcon(void)
+{
+    if (!win.wnd)
+        return;
+
+    int mode = cl_gameIcon ? cl_gameIcon->integer : FNTECH2_ICON_MODE_BUILTIN;
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    const char *install_dir = (sys_basedir && sys_basedir->string[0]) ? sys_basedir->string : NULL;
+
+    char title[128];
+    Com_GameIcon_FormatWindowTitle(profile, mode, false, title, sizeof(title));
+    SetWindowTextA(win.wnd, title);
+
+    int small_size = Q_clip(16 * Win_GetDpiScale(), 16, 48);
+    int big_size   = Q_clip(64 * Win_GetDpiScale(), 64, 128);
+
+    uint8_t *rgba_big = Z_Malloc((size_t)big_size * (size_t)big_size * 4u);
+    uint8_t *rgba_sm  = Z_Malloc((size_t)small_size * (size_t)small_size * 4u);
+
+    if (Com_GameIcon_RenderRGBA(profile, mode, install_dir, big_size, rgba_big)) {
+        HICON hbig = Win_CreateHIconFromRGBA(rgba_big, big_size);
+        if (hbig) {
+            if (win.icon_big)
+                DestroyIcon(win.icon_big);
+            win.icon_big = hbig;
+            SendMessageA(win.wnd, WM_SETICON, ICON_BIG, (LPARAM)hbig);
+        }
+    }
+
+    if (Com_GameIcon_RenderRGBA(profile, mode, install_dir, small_size, rgba_sm)) {
+        HICON hsm = Win_CreateHIconFromRGBA(rgba_sm, small_size);
+        if (hsm) {
+            if (win.icon_small)
+                DestroyIcon(win.icon_small);
+            win.icon_small = hsm;
+            SendMessageA(win.wnd, WM_SETICON, ICON_SMALL, (LPARAM)hsm);
+        }
+    }
+
+    Z_Free(rgba_big);
+    Z_Free(rgba_sm);
+}
+
 static void Win_SetPosition(void)
 {
     RECT            r;
@@ -51,7 +419,7 @@ static void Win_SetPosition(void)
 
     // set new style bits
     if (win.flags & QVF_FULLSCREEN) {
-        after = HWND_TOPMOST;
+        after = win.exclusive_fullscreen ? HWND_TOPMOST : HWND_TOP;
         style |= WS_POPUP;
     } else {
         if (win_alwaysontop->integer) {
@@ -90,19 +458,26 @@ static void Win_SetPosition(void)
     w = r.right - r.left;
     h = r.bottom - r.top;
 
-    // clip to monitor work area
+    // clamp windowed rect strictly within reachable monitor work areas
     if (!(win.flags & QVF_FULLSCREEN)) {
-        OffsetRect(&r, x, y);
-        MONITORINFO mi = { .cbSize = sizeof(mi) };
-        if (GetMonitorInfoA(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi)) {
-            x = max(mi.rcWork.left, min(mi.rcWork.right  - w, x));
-            y = max(mi.rcWork.top,  min(mi.rcWork.bottom - h, y));
+        vid_display_info_t displays[VID_MAX_DISPLAYS];
+        int display_count = Win_GetDisplays(displays, VID_MAX_DISPLAYS);
+        if (display_count > 0) {
+            vrect_t outer = { .x = x, .y = y, .width = w, .height = h };
+            int pref = (vid_display && vid_display->integer > 0) ? VID_GetDisplayIndex() : -1;
+            VID_ClampWindowRectToWorkAreas(&outer, displays, display_count, pref);
+            x = outer.x;
+            y = outer.y;
+            w = outer.width;
+            h = outer.height;
         }
     }
 
     // set new window style and position
     SetWindowLong(win.wnd, GWL_STYLE, style);
     if (Com_IsHeadless()) {
+        // Focus-free windowless / headless mode: keep window unshown and unactivated
+        // so graphical probes and screenshots never steal OS desktop focus.
         SetWindowPos(win.wnd, HWND_BOTTOM, x, y, w, h,
                      SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER);
         return;
@@ -198,11 +573,13 @@ char *Win_GetModeList(void)
     int i, j, num_modes, max_modes;
     size_t size, len;
     char *buf;
+    vid_display_info_t target;
+    const char *dev_name = Win_GetSelectedDisplay(&target) && target.name[0] ? target.name : NULL;
 
     memset(&desktop, 0, sizeof(desktop));
     desktop.dmSize = sizeof(desktop);
 
-    if (!EnumDisplaySettings(NULL, ENUM_REGISTRY_SETTINGS, &desktop))
+    if (!EnumDisplaySettingsA(dev_name, ENUM_REGISTRY_SETTINGS, &desktop))
         return Z_CopyString(VID_MODELIST);
 
     modes = NULL;
@@ -211,7 +588,7 @@ char *Win_GetModeList(void)
     for (i = 0; i < 4096; i++) {
         memset(&dm, 0, sizeof(dm));
         dm.dmSize = sizeof(dm);
-        if (!EnumDisplaySettings(NULL, i, &dm))
+        if (!EnumDisplaySettingsA(dev_name, i, &dm))
             break;
 
         // sanity check
@@ -259,35 +636,83 @@ char *Win_GetModeList(void)
     return buf;
 }
 
-// avoid doing CDS to the same fullscreen mode to reduce flickering
-static bool mode_is_current(const DEVMODE *dm)
+static bool mode_is_current_on(const char *dev_name, const DEVMODE *dm)
 {
     DEVMODE current;
 
     memset(&current, 0, sizeof(current));
     current.dmSize = sizeof(current);
 
-    if (!EnumDisplaySettings(NULL, ENUM_CURRENT_SETTINGS, &current))
+    if (!EnumDisplaySettingsA(dev_name, ENUM_CURRENT_SETTINGS, &current))
         return false;
 
     return modes_are_equal(&current, dm);
 }
 
-static LONG set_fullscreen_mode(void)
+static void Win_ResetExclusiveDisplay(void)
+{
+    if (win.exclusive_fullscreen) {
+        ChangeDisplaySettingsExA(win.fullscreen_device[0] ? win.fullscreen_device : NULL,
+                                 NULL, NULL, 0, NULL);
+        win.exclusive_fullscreen = false;
+        win.fullscreen_device[0] = '\0';
+    }
+}
+
+static void set_borderless_mode(void)
+{
+    vid_display_info_t target;
+
+    Win_ResetExclusiveDisplay();
+
+    if (Win_GetSelectedDisplay(&target)) {
+        win.rc.x      = target.x;
+        win.rc.y      = target.y;
+        win.rc.width  = target.width;
+        win.rc.height = target.height;
+    } else {
+        win.rc.x      = 0;
+        win.rc.y      = 0;
+        win.rc.width  = GetSystemMetrics(SM_CXSCREEN);
+        win.rc.height = GetSystemMetrics(SM_CYSCREEN);
+    }
+
+    Com_DPrintf("...setting borderless fullscreen mode on display %d: %dx%d%+d%+d\n",
+                VID_GetDisplayIndex(), win.rc.width, win.rc.height, win.rc.x, win.rc.y);
+
+    memset(&win.dm, 0, sizeof(win.dm));
+    win.exclusive_fullscreen = false;
+    win.flags |= QVF_FULLSCREEN;
+    Win_SetPosition();
+    Win_ModeChanged();
+    Win_HandleMonitorChangeGamma();
+    win.mode_changed = 0;
+}
+
+static LONG set_exclusive_fullscreen_mode(void)
 {
     DEVMODE desktop, dm;
     LONG ret;
     int freq, depth;
+    vid_display_info_t target;
+    bool has_target = Win_GetSelectedDisplay(&target);
+    const char *dev_name = (has_target && target.name[0]) ? target.name : NULL;
+
+    // If switching exclusive fullscreen between displays, reset previous display first.
+    if (win.exclusive_fullscreen &&
+        ((dev_name && Q_stricmp(win.fullscreen_device, dev_name)) || (!dev_name && win.fullscreen_device[0]))) {
+        Win_ResetExclusiveDisplay();
+    }
 
     memset(&desktop, 0, sizeof(desktop));
     desktop.dmSize = sizeof(desktop);
 
-    EnumDisplaySettings(NULL, ENUM_REGISTRY_SETTINGS, &desktop);
+    EnumDisplaySettingsA(dev_name, ENUM_REGISTRY_SETTINGS, &desktop);
 
     // parse vid_modelist specification
     if (VID_GetFullscreen(&win.rc, &freq, &depth)) {
-        Com_DPrintf("...setting fullscreen mode: %dx%d\n",
-                    win.rc.width, win.rc.height);
+        Com_DPrintf("...setting exclusive fullscreen mode on %s: %dx%d\n",
+                    dev_name ? dev_name : "primary", win.rc.width, win.rc.height);
     } else if (mode_is_sane(&desktop)) {
         win.rc.width = desktop.dmPelsWidth;
         win.rc.height = desktop.dmPelsHeight;
@@ -324,12 +749,12 @@ static LONG set_fullscreen_mode(void)
         Com_DPrintf("...using desktop bitdepth of %lu\n", desktop.dmBitsPerPel);
     }
 
-    if (mode_is_current(&dm)) {
+    if (mode_is_current_on(dev_name, &dm)) {
         Com_DPrintf("...skipping CDS\n");
         ret = DISP_CHANGE_SUCCESSFUL;
     } else {
-        Com_DPrintf("...calling CDS: ");
-        ret = ChangeDisplaySettings(&dm, CDS_FULLSCREEN);
+        Com_DPrintf("...calling CDSEx: ");
+        ret = ChangeDisplaySettingsExA(dev_name, &dm, NULL, CDS_FULLSCREEN, NULL);
         if (ret != DISP_CHANGE_SUCCESSFUL) {
             Com_DPrintf("failed with error %ld\n", ret);
             return ret;
@@ -337,10 +762,22 @@ static LONG set_fullscreen_mode(void)
         Com_DPrintf("ok\n");
     }
 
+    // Re-query monitor origin after mode switch so multi-monitor offsets stay exact.
+    if (Win_GetSelectedDisplay(&target)) {
+        win.rc.x = target.x;
+        win.rc.y = target.y;
+    } else {
+        win.rc.x = 0;
+        win.rc.y = 0;
+    }
+
     win.dm = dm;
+    win.exclusive_fullscreen = true;
+    Q_strlcpy(win.fullscreen_device, dev_name ? dev_name : "", sizeof(win.fullscreen_device));
     win.flags |= QVF_FULLSCREEN;
     Win_SetPosition();
     Win_ModeChanged();
+    Win_HandleMonitorChangeGamma();
     win.mode_changed = 0;
 
     return ret;
@@ -365,41 +802,48 @@ Win_SetMode
 */
 void Win_SetMode(void)
 {
-    // set full screen mode if requested (never switch display modes in headless runs)
-    if (vid_fullscreen->integer > 0 && !Com_IsHeadless()) {
-        LONG ret;
+    vid_display_mode_t mode = VID_GetDisplayMode();
 
-        ret = set_fullscreen_mode();
-        switch (ret) {
-        case DISP_CHANGE_SUCCESSFUL:
+    // Never switch display modes or enter fullscreen in headless/windowless runs.
+    if (!Com_IsHeadless()) {
+        if (mode == VID_MODE_BORDERLESS) {
+            set_borderless_mode();
             return;
-        case DISP_CHANGE_FAILED:
-            Com_EPrintf("Display driver failed the %dx%d video mode.\n", win.rc.width, win.rc.height);
-            break;
-        case DISP_CHANGE_BADMODE:
-            Com_EPrintf("Video mode %dx%d is not supported.\n", win.rc.width, win.rc.height);
-            break;
-        default:
-            Com_EPrintf("Video mode %dx%d failed with error %ld.\n",  win.rc.width, win.rc.height, ret);
-            break;
         }
+        if (mode == VID_MODE_EXCLUSIVE) {
+            LONG ret = set_exclusive_fullscreen_mode();
+            switch (ret) {
+            case DISP_CHANGE_SUCCESSFUL:
+                return;
+            case DISP_CHANGE_FAILED:
+                Com_EPrintf("Display driver failed the %dx%d video mode.\n", win.rc.width, win.rc.height);
+                break;
+            case DISP_CHANGE_BADMODE:
+                Com_EPrintf("Video mode %dx%d is not supported.\n", win.rc.width, win.rc.height);
+                break;
+            default:
+                Com_EPrintf("Video mode %dx%d failed with error %ld.\n", win.rc.width, win.rc.height, ret);
+                break;
+            }
 
-        // fall back to windowed mode
-        Cvar_Reset(vid_fullscreen);
+            // fall back to windowed mode
+            Cvar_Reset(vid_fullscreen);
+        }
     }
 
-    ChangeDisplaySettings(NULL, 0);
+    Win_ResetExclusiveDisplay();
 
     // parse vid_geometry specification
     VID_GetGeometry(&win.rc);
 
-    Com_DPrintf("...setting windowed mode: %dx%d%+d%+d\n",
-                win.rc.width, win.rc.height, win.rc.x, win.rc.y);
+    Com_DPrintf("...setting windowed mode: %dx%d%+d%+d (display %d)\n",
+                win.rc.width, win.rc.height, win.rc.x, win.rc.y, VID_GetDisplayIndex());
 
     memset(&win.dm, 0, sizeof(win.dm));
     win.flags &= ~QVF_FULLSCREEN;
     Win_SetPosition();
     Win_ModeChanged();
+    Win_HandleMonitorChangeGamma();
     win.mode_changed = 0;
 }
 
@@ -413,18 +857,49 @@ void Win_UpdateGamma(const byte *table)
     WORD v;
     int i;
 
-    if (win.flags & QVF_GAMMARAMP) {
-        for (i = 0; i < 256; i++) {
-            // Map 0..255 across the full 16-bit DAC range 0..65535 (table[i]*257)
-            // instead of << 8 which capped pure white at 65280.
-            v = (WORD)((unsigned)table[i] * 257u);
-            win.gamma_cust[0][i] = v;
-            win.gamma_cust[1][i] = v;
-            win.gamma_cust[2][i] = v;
-        }
+    if (!(win.flags & QVF_GAMMARAMP) || !win.gamma_baseline_valid)
+        return;
 
-        SetDeviceGammaRamp(win.dc, win.gamma_cust);
+    for (i = 0; i < 256; i++) {
+        // Map 0..255 across the full 16-bit DAC range 0..65535 (table[i]*257)
+        // instead of << 8 which capped pure white at 65280.
+        v = (WORD)((unsigned)table[i] * 257u);
+        win.gamma_cust[0][i] = v;
+        win.gamma_cust[1][i] = v;
+        win.gamma_cust[2][i] = v;
     }
+
+    if (win.active != ACT_ACTIVATED)
+        return;
+
+    bool del = false;
+    HDC dc = Win_OpenDisplayDC(win.gamma_device, &del);
+    if (!dc)
+        return;
+
+    if (!SetDeviceGammaRamp(dc, win.gamma_cust)) {
+        Com_WPrintf("SetDeviceGammaRamp failed on display %s; falling back to shader gamma.\n",
+                    win.gamma_device[0] ? win.gamma_device : "primary");
+        SetDeviceGammaRamp(dc, win.gamma_orig);
+        Win_CloseDisplayDC(dc, del);
+        win.flags &= ~QVF_GAMMARAMP;
+        win.gamma_applied = false;
+        return;
+    }
+
+    SHORT readback[3][256];
+    if (!GetDeviceGammaRamp(dc, readback) || !Win_GammaRampsClose(readback, win.gamma_cust)) {
+        Com_WPrintf("Hardware gamma readback mismatch on display %s (broken LUT); restoring desktop gamma and using shader gamma.\n",
+                    win.gamma_device[0] ? win.gamma_device : "primary");
+        SetDeviceGammaRamp(dc, win.gamma_orig);
+        Win_CloseDisplayDC(dc, del);
+        win.flags &= ~QVF_GAMMARAMP;
+        win.gamma_applied = false;
+        return;
+    }
+
+    Win_CloseDisplayDC(dc, del);
+    win.gamma_applied = true;
 }
 
 static void Win_DisableAltTab(void)
@@ -475,21 +950,27 @@ static void Win_Activate(WPARAM wParam)
 
     if (win_noalttab->integer) {
         if (active == ACT_ACTIVATED) {
-            Win_EnableAltTab();
-        } else {
             Win_DisableAltTab();
+        } else {
+            Win_EnableAltTab();
         }
     }
 
     if (win.flags & QVF_GAMMARAMP) {
         if (active == ACT_ACTIVATED) {
-            SetDeviceGammaRamp(win.dc, win.gamma_cust);
+            bool del = false;
+            HDC dc = Win_OpenDisplayDC(win.gamma_device, &del);
+            if (dc) {
+                if (SetDeviceGammaRamp(dc, win.gamma_cust))
+                    win.gamma_applied = true;
+                Win_CloseDisplayDC(dc, del);
+            }
         } else {
-            SetDeviceGammaRamp(win.dc, win.gamma_orig);
+            Win_RestoreHardwareGamma();
         }
     }
 
-    if (win.flags & QVF_FULLSCREEN) {
+    if (win.exclusive_fullscreen) {
         if (active == ACT_ACTIVATED) {
             ShowWindow(win.wnd, SW_RESTORE);
         } else {
@@ -497,12 +978,13 @@ static void Win_Activate(WPARAM wParam)
         }
 
         if (vid_flip_on_switch->integer) {
+            const char *dev = win.fullscreen_device[0] ? win.fullscreen_device : NULL;
             if (active == ACT_ACTIVATED) {
-                if (!mode_is_current(&win.dm)) {
-                    ChangeDisplaySettings(&win.dm, CDS_FULLSCREEN);
+                if (!mode_is_current_on(dev, &win.dm)) {
+                    ChangeDisplaySettingsExA(dev, &win.dm, NULL, CDS_FULLSCREEN, NULL);
                 }
             } else {
-                ChangeDisplaySettings(NULL, 0);
+                ChangeDisplaySettingsExA(dev, NULL, NULL, 0, NULL);
             }
         }
     }
@@ -994,8 +1476,10 @@ static void pos_changed_event(HWND wnd, const WINDOWPOS *pos)
     if (!(pos->flags & SWP_NOSIZE))
         win.mode_changed |= MODE_SIZE;
 
-    if (!(pos->flags & SWP_NOMOVE))
+    if (!(pos->flags & SWP_NOMOVE)) {
         win.mode_changed |= MODE_POS;
+        Win_HandleMonitorChangeGamma();
+    }
 }
 
 // main window procedure
@@ -1198,7 +1682,14 @@ static LRESULT WINAPI Win_MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
         break;
 
     case WM_DPICHANGED:
-        win.mode_changed |= MODE_SIZE;
+        win.mode_changed |= MODE_SIZE | MODE_REPOSITION;
+        Win_UpdateIcon();
+        break;
+
+    case WM_DISPLAYCHANGE:
+        if (!(win.flags & QVF_FULLSCREEN))
+            win.mode_changed |= MODE_REPOSITION;
+        Win_HandleMonitorChangeGamma();
         break;
 
     default:
@@ -1307,9 +1798,10 @@ void Win_Init(void)
         Com_Error(ERR_FATAL, "Couldn't register main window class");
     }
 
-    // create the window
-    win.wnd = CreateWindowA(WINDOW_CLASS_NAME, PRODUCT, 0, 0, 0, 0, 0, NULL,
-                            NULL, hGlobalInstance, NULL);
+    // create the window (never steal focus or appear on desktop in headless/windowless mode)
+    DWORD ex_style = win.headless ? (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) : 0;
+    win.wnd = CreateWindowExA(ex_style, WINDOW_CLASS_NAME, PRODUCT, 0, 0, 0, 0, 0, NULL,
+                              NULL, hGlobalInstance, NULL);
     if (!win.wnd) {
         Com_Error(ERR_FATAL, "Couldn't create main window");
     }
@@ -1319,17 +1811,37 @@ void Win_Init(void)
         Com_Error(ERR_FATAL, "Couldn't get DC of the main window");
     }
 
-    // init gamma ramp
-    if (vid_hwgamma->integer) {
-        if (GetDeviceGammaRamp(win.dc, win.gamma_orig)) {
-            Com_DPrintf("...enabling hardware gamma\n");
-            win.flags |= QVF_GAMMARAMP;
-            memcpy(win.gamma_cust, win.gamma_orig, sizeof(win.gamma_cust));
-        } else {
-            Com_DPrintf("...hardware gamma not supported\n");
+    static bool gamma_atexit_registered;
+    if (!gamma_atexit_registered) {
+        atexit(Win_EmergencyRestoreGamma);
+        gamma_atexit_registered = true;
+    }
+
+    // init hardware gamma ONLY when explicitly requested (vid_hwgamma 1 and r_ignorehwgamma 0)
+    int ignore_hw = r_ignorehwgamma ? r_ignorehwgamma->integer : 1;
+    if (VID_ShouldUseHardwareGamma(vid_hwgamma->integer, ignore_hw)) {
+        if (Win_IsRemoteSession()) {
+            Com_Printf("...skipping hardware gamma on remote desktop (RDP) session; using shader gamma\n");
             Cvar_Set("vid_hwgamma", "0");
+        } else {
+            char mon_dev[CCHDEVICENAME];
+            Win_GetWindowMonitorDevice(win.wnd, mon_dev, sizeof(mon_dev));
+            if (Win_SampleHardwareGammaBaseline(mon_dev)) {
+                Com_DPrintf("...enabling hardware gamma on display %s\n",
+                            mon_dev[0] ? mon_dev : "primary");
+                win.flags |= QVF_GAMMARAMP;
+                memcpy(win.gamma_cust, win.gamma_orig, sizeof(win.gamma_cust));
+            } else {
+                Com_Printf("...hardware gamma unsupported or broken LUT; using shader gamma\n");
+                Cvar_Set("vid_hwgamma", "0");
+            }
         }
     }
+}
+
+void Win_FatalShutdown(void)
+{
+    Win_EmergencyRestoreGamma();
 }
 
 /*
@@ -1339,8 +1851,15 @@ Win_Shutdown
 */
 void Win_Shutdown(void)
 {
-    if (win.flags & QVF_GAMMARAMP) {
-        SetDeviceGammaRamp(win.dc, win.gamma_orig);
+    Win_RestoreHardwareGamma();
+
+    if (win.icon_big) {
+        DestroyIcon(win.icon_big);
+        win.icon_big = NULL;
+    }
+    if (win.icon_small) {
+        DestroyIcon(win.icon_small);
+        win.icon_small = NULL;
     }
 
     if (win.dc) {
@@ -1357,9 +1876,7 @@ void Win_Shutdown(void)
         UnhookWindowsHookEx(win.kbdHook);
     }
 
-    if (win.flags & QVF_FULLSCREEN) {
-        ChangeDisplaySettings(NULL, 0);
-    }
+    Win_ResetExclusiveDisplay();
 
     memset(&win, 0, sizeof(win));
 }

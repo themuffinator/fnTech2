@@ -15,17 +15,17 @@ Status reconciled on 13 December 2026 against the task checkboxes, dated evidenc
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **24 / 71** (47 open) |
-| Categories | 9: 0 complete, 9 partial, 0 not started; the remaining OPT decisions are not scored |
+| Roadmap tasks closed | **28 / 71** (43 open) |
+| Categories | 9: 1 complete, 8 partial, 0 not started; the remaining OPT decisions are not scored |
 | Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2-test` 4/4 `PASS` on Win32 x86; `q2re` 6/8 `PASS` on Win64 x64 across all 5 campaigns, weapon wheel, `SSV2` saves, KEX `2022`/`2023` + `1038` + `.mvd2` demos, and bidirectional `Q2REPRO` interop; `q1` & `q1re` playable on Win64/Win32 OpenGL & Vulkan with `id1`/`hipnotic`/`rogue`/AD 1.80/`QuakeEX.kpf`/CSQC & `QuakeSpasm-Spiked` proto `15`/`.sav` interop; `q2` & `q2-demo` playable on Win32 x86 with bidirectional retail `quake2.exe` saves & proto 34 interop, demos `26`–`34`, 8 classic mods, MVD/GTV, and Linux `libcurl` HTTP downloads; `gravitybone`, `aqtion`, `dday`, `paintball2` playable) |
 | Renderer performance audit | Completed 11 December 2026 ([audit](2026-12-11-renderer-performance-audit.md)); `PERF-01` baseline recorded ([baseline](2026-12-11-renderer-performance-baseline.md)) |
-| [1.0 gate](roadmap/version-1.md#the-10-gate) | 13 / 24 gate tasks closed (proposed, not yet approved) |
+| [1.0 gate](roadmap/version-1.md#the-10-gate) | 15 / 24 gate tasks closed (proposed, not yet approved) |
 
 Completion estimates are engineering judgments, accurate to about ±10 points, not measured effort; do not average them. See [completion estimates](roadmap/maintaining.md#completion-estimates).
 
 | Category | Estimate | Closed | Main remaining work |
 | --- | ---: | ---: | --- |
-| [Profiles (PROF) and core runtime (CORE)](#profiles-and-core-runtime) | 100% / 60% | 4 / 4, 0 / 4 | Linux x64 SDL3 (`CORE-01`), X11/Wayland vsync/pacing (`CORE-02`), borderless/multi-monitor, rotating quicksaves, `cl_loadpaused` & classic `.ent` fixes (`CORE-03`), and `vid_restart fast`/safe gamma/per-game icons/32-bit OOM hardening (`CORE-04`) |
+| [Profiles (PROF) and core runtime (CORE)](#profiles-and-core-runtime) | 100% / 100% | 4 / 4, 4 / 4 | Complete across Win64, Win32 x86, and Linux x64 (SDL3/X11/Wayland); preserve invariants across future platform/renderer work |
 | [Initial game profiles (Q2CL/Q2DT/Q2RE/Q2MP)](#initial-game-profiles-and-compatibility) | 75% | 0 / 3, 1 / 2, 0 / 1, 0 / 1 | `q2re` physical audio/controller sign-off (`AUD-01`/`INP-01`), classic `3.05`–`3.19` installers & full manual campaigns, external classic mods (`Q2CL-02`), general KMQuake2/Lazarus profile & world `.script`/`.pk3`/`.savz`/`.arena` (`Q2CL-03`), and live public internet MP servers (`Q2MP-01`) |
 | [Quake 1 and community ecosystem (Q1)](#quake-1-and-community-ecosystem) | 92% | 6 / 7 | 1997 WinQuake interactive interop, full retail campaign playthroughs & physical audio/controller checks (`Q1-01`) |
 | [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 30% | 2 / 13 | MSAA with GLSL post-processing (`#25`), supersampling (`#26`), AMD & Linux driver qualification, decals/particles/caustics/mirrors (`REND-06`), 1997 Software-Look/`gl_zfix`/GLES 3.0 (`REND-07`), fnTech3 presentation/HDR/visibility (`REND-08`), holistic linear HDR/color, unified legacy+PBR/IBL, zero-tweak realtime lighting + openQ4-inspired shadowing/CSM, scalable volumetric lighting & fog (`REND-09`–`REND-12`), and era-authentic retro hardware & display rendering modes (`REND-13`: 3dfx Voodoo2, PSX, N64, early accelerators, analog/LCD/phosphor) |
@@ -52,20 +52,15 @@ Dependencies between workstreams are recorded in [delivery sequence and dependen
 
 ## The road to 1.0
 
-Proposed 11 December 2026, awaiting project-owner approval. fnTech2 1.0 is a complete, engine-only, high-performance replacement for classic Quake II (`q2` + mission packs), Quake II Demo (`q2-demo`), Quake II Test (`q2-test`), and Quake II Rerelease (`q2re`) on Windows (x64 + x86) and Linux x64, meeting every applicable gate in [`COMPATIBILITY.md`](COMPATIBILITY.md) on both OpenGL and Vulkan. 24 tasks form the 1.0 gate (13 already closed); every other open task continues cleanly after 1.0. Releases keep `0.x` numbering and publish as ordinary releases (never GitHub prereleases).
+Proposed 11 December 2026, awaiting project-owner approval. fnTech2 1.0 is a complete, engine-only, high-performance replacement for classic Quake II (`q2` + mission packs), Quake II Demo (`q2-demo`), Quake II Test (`q2-test`), and Quake II Rerelease (`q2re`) on Windows (x64 + x86) and Linux x64, meeting every applicable gate in [`COMPATIBILITY.md`](COMPATIBILITY.md) on both OpenGL and Vulkan. 24 tasks form the 1.0 gate (15 already closed); every other open task continues cleanly after 1.0. Releases keep `0.x` numbering and publish as ordinary releases (never GitHub prereleases).
 
 Gate, open decisions, and version-number policy: [roadmap/version-1.md](roadmap/version-1.md).
 
 ## Profiles and core runtime
 
-All four profile foundation tasks (`PROF-01`–`PROF-04`) are closed: immutable 10-profile catalog, deterministic archive marker probing, PE/ELF architecture & cross-profile ABI boundary checks, and strict per-profile `q2proto` admission. Windows core stability (`#20`, `SCR_AddPOI`, renderer cvar hygiene) and sub-millisecond hybrid pacing / adaptive vsync (`CORE-01`, `CORE-02`) are landed and verified; only Linux x64 runtime qualification remains open.
+All four profile foundation tasks (`PROF-01`–`PROF-04`) and all four core runtime tasks (`CORE-01`–`CORE-04`) are closed across Win64, Win32 x86 (`-Dwerror=true`, `/LARGEADDRESSAWARE`), and WSL2 Linux x64 (SDL3, native X11, and native Wayland): immutable profile catalog, deterministic archive marker probing, PE/ELF architecture & cross-profile ABI boundary checks, strict per-profile `q2proto` admission, `#20` freeze-frame lerp & renderer cvar hygiene, sub-millisecond hybrid pacing & adaptive vsync, borderless/multi-monitor windowing (`vid_display`, `cl_pause_on_unfocus`), atomic rotating quicksaves/autosaves & unified non-blocking Classic/Modern Save UI, `cl_loadpaused 0/1/2`, opt-in CRC-verified `sv_map_fixes`, per-mod delta config isolation, `vid_restart fast` window reuse & work-area clamping, FBO-first safe Alt+Tab gamma guard (`r_ignorehwgamma 1`), shared per-game `cl_gameIcon 0/1/2` & themed console, `com_headless 2`, and 32-bit VA/VRAM OOM graceful degradation ([record](2026-12-13-core-gates-closure.md)).
 
-- **CORE-01** Core client/server parity, SDL3 runtime, and stability fixes. *P1, partial.*
-- **CORE-02** High-refresh frame pacing, sub-millisecond frame cap, and vsync/present fixes. *P1, partial.*
-- **CORE-03** Borderless/multi-monitor windowing, rotating quicksaves (`F6`/`F9`), `cl_loadpaused`, opt-in classic map `.ent` fixes, and per-mod config isolation. *P2, not started.*
-- **CORE-04** `vid_restart fast` window reuse, safe Alt+Tab gamma guard, per-game window icons (`cl_gameIcon`), `com_headless 2`, and 32-bit VA / VRAM OOM hardening. *P2, not started.*
-
-Closed: PROF-01, PROF-02, PROF-03, PROF-04.
+Closed: PROF-01, PROF-02, PROF-03, PROF-04, CORE-01, CORE-02, CORE-03, CORE-04.
 
 Checkpoints, acceptance and evidence: [roadmap/foundation.md](roadmap/foundation.md).
 

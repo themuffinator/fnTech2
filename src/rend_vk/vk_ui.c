@@ -8,6 +8,7 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "vk_ui.h"
+#include "common/mem_budget.h"
 #include "vk_alloc.h"
 #include "vk_debug.h"
 
@@ -418,13 +419,20 @@ static bool VK_UI_ApplyPicmip(const vk_ui_image_t *image, int *width,
         return true;
     }
 
-    const int shift = Cvar_ClampInteger(r_picmip, 0, 31);
-    if (!shift || (*width == 1 && *height == 1)) {
-        return true;
+    int auto_bias = 0;
+    int max_dim = VK_UI_MAX_TEXTURE_SIZE;
+    Com_MemBudget_GetLiveState(&auto_bias, &max_dim);
+    if (max_dim <= 0 || max_dim > VK_UI_MAX_TEXTURE_SIZE) {
+        max_dim = VK_UI_MAX_TEXTURE_SIZE;
     }
 
+    const int shift = min(Cvar_ClampInteger(r_picmip, 0, 31) + max(auto_bias, 0), 31);
     int target_width = max(*width >> shift, 1);
     int target_height = max(*height >> shift, 1);
+    while (target_width > max_dim || target_height > max_dim) {
+        target_width = max(target_width >> 1, 1);
+        target_height = max(target_height >> 1, 1);
+    }
     if (target_width == *width && target_height == *height) {
         return true;
     }
@@ -2576,20 +2584,50 @@ static bool VK_UI_SetImagePixels(vk_ui_image_t *image, int width, int height, co
             VK_UI_DestroyImageResources(image);
         }
 
-        if (!VK_UI_CreateImageStorage(image, width, height)) {
-            return false;
+        byte *fallback_buf = NULL;
+        const byte *upload_rgba = rgba;
+        int upload_w = width;
+        int upload_h = height;
+
+        while (!VK_UI_CreateImageStorage(image, upload_w, upload_h)) {
+            if (VK_UI_ImageBytesPerPixel(image) != 4u || (upload_w <= 64 && upload_h <= 64)) {
+                free(fallback_buf);
+                return false;
+            }
+            int next_w = max(upload_w >> 1, 1);
+            int next_h = max(upload_h >> 1, 1);
+            size_t next_bytes = 0;
+            if (!VK_UI_TextureByteSize(next_w, next_h, 4, &next_bytes)) {
+                free(fallback_buf);
+                return false;
+            }
+            byte *next_buf = malloc(next_bytes);
+            if (!next_buf) {
+                free(fallback_buf);
+                return false;
+            }
+            VK_UI_MipMapRgba(upload_rgba, upload_w, upload_h, next_buf);
+            free(fallback_buf);
+            fallback_buf = next_buf;
+            upload_rgba = fallback_buf;
+            upload_w = next_w;
+            upload_h = next_h;
+            Com_MemBudget_NoteOOMFallback("vulkan-texture-downscale");
         }
 
         if (!VK_UI_AllocDescriptorSet(image)) {
+            free(fallback_buf);
             VK_UI_DestroyImageResources(image);
             return false;
         }
 
-        if (!VK_UI_UploadImageData(image, width, height, rgba, VK_IMAGE_LAYOUT_UNDEFINED)) {
+        if (!VK_UI_UploadImageData(image, upload_w, upload_h, upload_rgba, VK_IMAGE_LAYOUT_UNDEFINED)) {
+            free(fallback_buf);
             VK_UI_DestroyImageResources(image);
             return false;
         }
 
+        free(fallback_buf);
         VK_UI_UpdateDescriptorSet(image);
         return true;
     }

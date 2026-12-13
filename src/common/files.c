@@ -29,11 +29,19 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/steam.h"
 #include "system/system.h"
 #include "client/client.h"
+#if USE_CLIENT
+#include "client/keys.h"
+#include "client/mod_config.h"
+#endif
 #include "server/server.h"
 #include "format/pak.h"
 #include "q1/q1_server.h"
 
 #include <fcntl.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 #if USE_ZLIB
 #include <zlib.h>
@@ -1995,12 +2003,40 @@ int FS_WriteFile(const char *path, const void *data, size_t len)
     qhandle_t f;
     int ret;
 
-    // TODO: write to temp file perhaps?
     ret = FS_OpenFile(path, &f, FS_MODE_WRITE);
     if (f) {
         ret = write_and_close(data, len, f);
     }
     return ret;
+}
+
+int FS_WriteFileAtomic(const char *path, const void *data, size_t len)
+{
+    char tmp_path[MAX_QPATH];
+    if (!path || !path[0])
+        return Q_ERR_INVALID_PATH;
+
+    if (Q_snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path) >= sizeof(tmp_path))
+        return FS_WriteFile(path, data, len);
+
+    qhandle_t f = 0;
+    int ret = (int)FS_OpenFile(tmp_path, &f, FS_MODE_WRITE);
+    if (ret < 0 || !f)
+        return ret < 0 ? ret : Q_ERR(EIO);
+
+    ret = write_and_close(data, len, f);
+    if (ret < 0) {
+        FS_RemoveFile(tmp_path);
+        return ret;
+    }
+
+    ret = FS_RenameFile(tmp_path, path);
+    if (ret < 0) {
+        FS_RemoveFile(tmp_path);
+        return ret;
+    }
+
+    return Q_ERR_SUCCESS;
 }
 
 /*
@@ -2034,8 +2070,6 @@ bool FS_EasyWriteFile(char *buf, size_t size, unsigned mode,
     return true;
 }
 
-#if USE_CLIENT
-
 static int build_absolute_path(char *buffer, const char *path)
 {
     char normalized[MAX_OSPATH];
@@ -2067,13 +2101,36 @@ int FS_RenameFile(const char *from, const char *to)
         return ret;
     if ((ret = build_absolute_path(topath, to)))
         return ret;
+#ifdef _WIN32
+    if (!MoveFileExA(frompath, topath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return Q_ERR(EIO);
+#else
     if (rename(frompath, topath))
+        return Q_ERRNO;
+#endif
+
+    return Q_ERR_SUCCESS;
+}
+
+int FS_RemoveFile(const char *path)
+{
+    char fullpath[MAX_OSPATH];
+    int ret;
+
+    if ((ret = build_absolute_path(fullpath, path)))
+        return ret;
+    if (remove(fullpath))
         return Q_ERRNO;
 
     return Q_ERR_SUCCESS;
 }
 
-#endif // USE_CLIENT
+bool FS_IsModActive(void)
+{
+    if (!fs_game || !fs_game->string[0])
+        return false;
+    return Q_stricmp(fs_game->string, FS_BaseGame()) != 0;
+}
 
 /*
 ================
@@ -3898,8 +3955,6 @@ FS_AddConfigFiles
 */
 void FS_AddConfigFiles(bool init)
 {
-    int flag = init ? FS_PATH_ANY : FS_PATH_GAME;
-
     if (!init && !fs_autoexec->integer)
         return;
 
@@ -3907,18 +3962,43 @@ void FS_AddConfigFiles(bool init)
     // must be real files within the game directory. Paintball 2 places its
     // default bindings under configs/default.cfg.
     const char *config_file = Com_GameConfigFile();
-    if (Com_GameIsPaintball2())
-        Com_AddConfigFile("configs/" COM_DEFAULT_CFG, flag);
-    Com_AddConfigFile(COM_DEFAULT_CFG, flag);
-    Com_AddConfigFile(config_file ? config_file : COM_CONFIG_CFG, FS_TYPE_REAL | flag);
+    const char *cfg = config_file ? config_file : COM_CONFIG_CFG;
 
-    // autoexec.cfg is executed twice, first from basedir and then from
-    // gamedir. This ensures user settings configured in baseq2/autoexec.cfg
-    // override those in default.cfg and config.cfg.
+    if (init) {
+        // Load base-game configs first and capture the base snapshot so active
+        // mods inherit base settings cleanly and only persist mod-scoped deltas.
+        if (Com_GameIsPaintball2())
+            Com_AddConfigFile("configs/" COM_DEFAULT_CFG, FS_PATH_BASE);
+        Com_AddConfigFile(COM_DEFAULT_CFG, FS_PATH_BASE);
+        Com_AddConfigFile(cfg, FS_TYPE_REAL | FS_PATH_BASE);
+        Com_AddConfigFile(COM_AUTOEXEC_CFG, FS_TYPE_REAL | FS_PATH_BASE);
+#if USE_CLIENT
+        Key_ApplyDefaultUtilityBinds();
+        ModCfg_CaptureBaseSnapshot();
+#endif
+        if (*fs_game->string) {
+            if (Com_GameIsPaintball2())
+                Com_AddConfigFile("configs/" COM_DEFAULT_CFG, FS_PATH_GAME);
+            Com_AddConfigFile(COM_DEFAULT_CFG, FS_PATH_GAME);
+            Com_AddConfigFile(cfg, FS_TYPE_REAL | FS_PATH_GAME);
+            Com_AddConfigFile(COM_AUTOEXEC_CFG, FS_TYPE_REAL | FS_PATH_GAME);
+        }
+        Com_AddConfigFile(COM_POSTEXEC_CFG, FS_TYPE_REAL);
+        return;
+    }
+
+    // Switching mods or returning to base game: restore clean base snapshot
+    // first so a previous mod's binds/HUD cvars never leak or clobber base config.
+#if USE_CLIENT
+    ModCfg_RestoreBaseSnapshot();
+#endif
+    if (Com_GameIsPaintball2())
+        Com_AddConfigFile("configs/" COM_DEFAULT_CFG, FS_PATH_GAME);
+    Com_AddConfigFile(COM_DEFAULT_CFG, FS_PATH_GAME);
+    Com_AddConfigFile(cfg, FS_TYPE_REAL | FS_PATH_GAME);
     if (*fs_game->string)
         Com_AddConfigFile(COM_AUTOEXEC_CFG, FS_TYPE_REAL | FS_PATH_BASE);
     Com_AddConfigFile(COM_AUTOEXEC_CFG, FS_TYPE_REAL | FS_PATH_GAME);
-
     Com_AddConfigFile(COM_POSTEXEC_CFG, FS_TYPE_REAL);
 }
 

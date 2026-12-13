@@ -70,6 +70,11 @@ void CL_SetFrameDeltaUsec(uint64_t usec);
 uint64_t CL_NextWakeupUsec(void);
 void CL_RestartFilesystem(bool total);
 void CL_Activate(active_t active);
+void CL_NotifySaveLoadStarting(void);
+void CL_NotifySaveLoadFrameRendered(void);
+bool CL_IsLoadPausedWaiting(void);
+bool CL_TryDismissLoadPause(int key, bool down);
+void CL_InvalidateSaveScan(void);
 void CL_UpdateUserinfo(cvar_t *var, from_t from);
 void CL_SendStatusRequest(const netadr_t *address);
 bool CL_GetDemoInfo(const char *path, demoInfo_t *info);
@@ -161,6 +166,11 @@ int CL_ServerTime(void);
 
 #define SCR_BeginLoadingPlaque()        (void)0
 #define SCR_EndLoadingPlaque()          (void)0
+#define CL_NotifySaveLoadStarting()     (void)0
+#define CL_NotifySaveLoadFrameRendered() (void)0
+#define CL_IsLoadPausedWaiting()        false
+#define CL_TryDismissLoadPause(k, d)    false
+#define CL_InvalidateSaveScan()         (void)0
 
 #endif // !USE_CLIENT
 

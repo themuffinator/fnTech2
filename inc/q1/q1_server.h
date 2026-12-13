@@ -200,6 +200,9 @@ void Q1_SV_DropToFloor(q1_edict_t *ent);
 /* Retail savegame (.sav) codec */
 bool Q1_SV_SaveGame(const char *name);
 bool Q1_SV_LoadGame(const char *name);
+bool Q1_SV_Quicksave(void);
+bool Q1_SV_Quickload(int index);
+bool Q1_SV_DeleteSave(const char *name);
 bool Q1_SV_ReadSaveComment(const char *name, char out_comment[40]);
 
 /* Mission pack helpers */

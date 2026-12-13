@@ -18,8 +18,16 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "server.h"
 #include "save_classic.h"
+#include "client/client.h"
 #include "common/game_profile.h"
 #include "common/mapdb.h"
+#ifdef _WIN32
+#include <direct.h>
+#define sv_rmdir(p) _rmdir(p)
+#else
+#include <unistd.h>
+#define sv_rmdir(p) rmdir(p)
+#endif
 
 #define SAVE_MAGIC1     MakeLittleLong('S','S','V','2')
 #define SAVE_MAGIC2     MakeLittleLong('S','A','V','2')
@@ -45,6 +53,8 @@ typedef enum {
 } loadtype_t;
 
 static cvar_t   *sv_noreload;
+static cvar_t   *sv_quicksave_slots;
+static cvar_t   *sv_autosave_slots;
 
 static bool have_enhanced_savegames(void);
 
@@ -141,7 +151,7 @@ static int write_classic_level_file(void)
         Z_Free(sv2_buf);
         return -1;
     }
-    int ret = FS_WriteFile(name, sv2_buf, CLASSIC_SAVE_SV2_SIZE);
+    int ret = FS_WriteFileAtomic(name, sv2_buf, CLASSIC_SAVE_SV2_SIZE);
     Z_Free(sv2_buf);
     if (ret < 0)
         return -1;
@@ -192,23 +202,23 @@ static int write_server_file(savetype_t autosave)
         return -1;
     }
 
-    // write server state
-    ret = FS_WriteFile("save/" SAVE_CURRENT "/server.ssv",
-                       msg_write.data, msg_write.cursize);
+    // write server state atomically
+    ret = FS_WriteFileAtomic("save/" SAVE_CURRENT "/server.ssv",
+                             msg_write.data, msg_write.cursize);
 
     SZ_Clear(&msg_write);
 
     if (ret < 0)
         return -1;
 
-    // write game state
+    // write game state atomically
     size_t json_size = 0;
     char *game_json = ge->WriteGameJson(autosave == SAVE_LEVEL_START, &json_size);
     if (!game_json)
         return -1;
 
-    ret = FS_WriteFile("save/" SAVE_CURRENT "/game.ssv",
-                       game_json, json_size);
+    ret = FS_WriteFileAtomic("save/" SAVE_CURRENT "/game.ssv",
+                             game_json, json_size);
     Z_Free(game_json);
     if (ret < 0)
         return -1;
@@ -276,7 +286,7 @@ static int write_level_file(bool transition)
     if (Q_snprintf(name, MAX_QPATH, "save/" SAVE_CURRENT "/%s.sav", sv.name) >= MAX_QPATH)
         ret = -1;
     else
-        ret = FS_WriteFile(name, level_json, json_size);
+        ret = FS_WriteFileAtomic(name, level_json, json_size);
     Z_Free(level_json);
 
     if (ret < 0)
@@ -286,26 +296,31 @@ static int write_level_file(bool transition)
 
 static int copy_file(const char *src, const char *dst, const char *name)
 {
-    char    path[MAX_OSPATH];
+    char    srcpath[MAX_OSPATH];
+    char    dstpath[MAX_OSPATH];
+    char    tmppath[MAX_OSPATH];
     byte    buf[0x10000];
     FILE    *ifp, *ofp;
     size_t  len, res;
     int     ret = -1;
 
-    if (Q_snprintf(path, MAX_OSPATH, "%s/save/%s/%s", fs_gamedir, src, name) >= MAX_OSPATH)
+    if (Q_snprintf(srcpath, MAX_OSPATH, "%s/save/%s/%s", fs_gamedir, src, name) >= MAX_OSPATH)
         goto fail0;
 
-    ifp = fopen(path, "rb");
+    ifp = fopen(srcpath, "rb");
     if (!ifp)
         goto fail0;
 
-    if (Q_snprintf(path, MAX_OSPATH, "%s/save/%s/%s", fs_gamedir, dst, name) >= MAX_OSPATH)
+    if (Q_snprintf(dstpath, MAX_OSPATH, "%s/save/%s/%s", fs_gamedir, dst, name) >= MAX_OSPATH)
         goto fail1;
 
-    if (FS_CreatePath(path))
+    if (Q_snprintf(tmppath, MAX_OSPATH, "%s.tmp", dstpath) >= MAX_OSPATH)
         goto fail1;
 
-    ofp = fopen(path, "wb");
+    if (FS_CreatePath(tmppath))
+        goto fail1;
+
+    ofp = fopen(tmppath, "wb");
     if (!ofp)
         goto fail1;
 
@@ -320,9 +335,21 @@ static int copy_file(const char *src, const char *dst, const char *name)
     if (ferror(ofp))
         goto fail2;
 
+    if (fflush(ofp))
+        goto fail2;
+
     ret = 0;
 fail2:
     ret |= fclose(ofp);
+    if (ret == 0) {
+        remove(dstpath);
+        if (rename(tmppath, dstpath) != 0) {
+            remove(tmppath);
+            ret = -1;
+        }
+    } else {
+        remove(tmppath);
+    }
 fail1:
     ret |= fclose(ifp);
 fail0:
@@ -349,14 +376,17 @@ static int wipe_save_dir(const char *dir)
 {
     void **list;
     int i, count, ret = 0;
+    char dirpath[MAX_OSPATH];
 
-    if ((list = list_save_dir(dir, &count)) == NULL)
-        return 0;
+    if ((list = list_save_dir(dir, &count)) != NULL) {
+        for (i = 0; i < count; i++)
+            ret |= remove_file(dir, list[i]);
+        FS_FreeList(list);
+    }
 
-    for (i = 0; i < count; i++)
-        ret |= remove_file(dir, list[i]);
+    if (Q_snprintf(dirpath, sizeof(dirpath), "%s/save/%s", fs_gamedir, dir) < sizeof(dirpath))
+        sv_rmdir(dirpath);
 
-    FS_FreeList(list);
     return ret;
 }
 
@@ -373,6 +403,131 @@ static int copy_save_dir(const char *src, const char *dst)
 
     FS_FreeList(list);
     return ret;
+}
+
+static bool save_slot_exists(const char *dir)
+{
+    return FS_FileExistsEx(va("save/%s/server.ssv", dir), SAVE_LOOKUP_FLAGS) &&
+           FS_FileExistsEx(va("save/%s/game.ssv", dir), SAVE_LOOKUP_FLAGS);
+}
+
+// Atomically stage into a sibling directory, verify required files, then swap
+// over destination (rolling back if the final rename fails so an existing save
+// is never lost or half-written).
+static int commit_save_dir_atomic(const char *src, const char *dst)
+{
+    char stage[MAX_QPATH];
+    char backup[MAX_QPATH];
+    char stage_os[MAX_OSPATH];
+    char backup_os[MAX_OSPATH];
+    char dst_os[MAX_OSPATH];
+
+    if (Q_snprintf(stage, sizeof(stage), ".stage_%s", dst) >= sizeof(stage) ||
+        Q_snprintf(backup, sizeof(backup), ".bak_%s", dst) >= sizeof(backup) ||
+        Q_snprintf(stage_os, sizeof(stage_os), "%s/save/%s", fs_gamedir, stage) >= sizeof(stage_os) ||
+        Q_snprintf(backup_os, sizeof(backup_os), "%s/save/%s", fs_gamedir, backup) >= sizeof(backup_os) ||
+        Q_snprintf(dst_os, sizeof(dst_os), "%s/save/%s", fs_gamedir, dst) >= sizeof(dst_os)) {
+        return -1;
+    }
+
+    wipe_save_dir(stage);
+    wipe_save_dir(backup);
+
+    if (copy_save_dir(src, stage) != 0) {
+        wipe_save_dir(stage);
+        return -1;
+    }
+
+    if (!save_slot_exists(stage)) {
+        wipe_save_dir(stage);
+        return -1;
+    }
+
+    bool had_existing = false;
+    if (rename(dst_os, backup_os) == 0) {
+        had_existing = true;
+    }
+
+    if (rename(stage_os, dst_os) != 0) {
+        if (had_existing)
+            rename(backup_os, dst_os);
+        wipe_save_dir(stage);
+        return -1;
+    }
+
+    if (had_existing)
+        wipe_save_dir(backup);
+
+    return 0;
+}
+
+void SV_FormatRotatingSlotName(const char *prefix, int index, char *out, size_t out_size)
+{
+    if (!out || out_size == 0)
+        return;
+    if (!prefix || !prefix[0]) {
+        out[0] = '\0';
+        return;
+    }
+    if (index <= 0)
+        Q_strlcpy(out, prefix, out_size);
+    else
+        Q_snprintf(out, out_size, "%s%d", prefix, index);
+}
+
+int SV_GetQuicksaveSlots(void)
+{
+    if (!sv_quicksave_slots)
+        return 3;
+    return Cvar_ClampInteger(sv_quicksave_slots, 1, 10);
+}
+
+int SV_GetAutosaveSlots(void)
+{
+    if (!sv_autosave_slots)
+        return 3;
+    return Cvar_ClampInteger(sv_autosave_slots, 1, 10);
+}
+
+static void rotate_save_ring(const char *prefix, int max_slots)
+{
+    if (!prefix || !prefix[0] || max_slots <= 1)
+        return;
+
+    char oldest[MAX_QPATH];
+    SV_FormatRotatingSlotName(prefix, max_slots - 1, oldest, sizeof(oldest));
+    wipe_save_dir(oldest);
+
+    for (int i = max_slots - 2; i >= 0; i--) {
+        char from_slot[MAX_QPATH], to_slot[MAX_QPATH];
+        char from_os[MAX_OSPATH], to_os[MAX_OSPATH];
+        SV_FormatRotatingSlotName(prefix, i, from_slot, sizeof(from_slot));
+        SV_FormatRotatingSlotName(prefix, i + 1, to_slot, sizeof(to_slot));
+        if (!save_slot_exists(from_slot))
+            continue;
+        if (Q_snprintf(from_os, sizeof(from_os), "%s/save/%s", fs_gamedir, from_slot) >= sizeof(from_os) ||
+            Q_snprintf(to_os, sizeof(to_os), "%s/save/%s", fs_gamedir, to_slot) >= sizeof(to_os))
+            continue;
+        wipe_save_dir(to_slot);
+        if (rename(from_os, to_os) != 0) {
+            if (commit_save_dir_atomic(from_slot, to_slot) == 0)
+                wipe_save_dir(from_slot);
+        }
+    }
+}
+
+bool SV_DeleteSaveSlot(const char *dir)
+{
+    if (!dir || !dir[0] || !COM_IsPath(dir))
+        return false;
+    if (!strcmp(dir, SAVE_CURRENT) || !strcmp(dir, SAVE_RESTART) || dir[0] == '.')
+        return false;
+    if (!save_slot_exists(dir))
+        return false;
+
+    int ret = wipe_save_dir(dir);
+    CL_InvalidateSaveScan();
+    return ret == 0;
 }
 
 static int read_binary_file(const char *name)
@@ -878,23 +1033,24 @@ void SV_AutoSaveEnd(void)
         return;
     }
 
-    // clear whatever savegames are there
-    if (wipe_save_dir(SAVE_AUTO)) {
-        Com_EPrintf("Couldn't wipe '%s' directory.\n", SAVE_AUTO);
-        return;
+    // rotate autosave ring ("auto" -> "auto1" -> ...) and keep retail "save0"
+    rotate_save_ring("auto", SV_GetAutosaveSlots());
+    if (commit_save_dir_atomic(SAVE_CURRENT, "auto")) {
+        Com_WPrintf("Couldn't write 'auto' directory.\n");
     }
 
-    // copy off the level to the autosave slot
-    if (copy_save_dir(SAVE_CURRENT, SAVE_AUTO)) {
+    // copy off the level to retail level-entry slot save0 atomically
+    if (commit_save_dir_atomic(SAVE_CURRENT, SAVE_AUTO)) {
         Com_EPrintf("Couldn't write '%s' directory.\n", SAVE_AUTO);
         return;
     }
 
     // refresh the level-start restart snapshot for restart_level
-    wipe_save_dir(SAVE_RESTART);
-    if (copy_save_dir(SAVE_CURRENT, SAVE_RESTART)) {
+    if (commit_save_dir_atomic(SAVE_CURRENT, SAVE_RESTART)) {
         Com_WPrintf("Couldn't write '%s' directory.\n", SAVE_RESTART);
     }
+
+    CL_InvalidateSaveScan();
 }
 
 void SV_CheckForSavegame(const mapcmd_t *cmd)
@@ -993,94 +1149,98 @@ static void SV_Loadgame_f(void)
     }
 
     // read server state
+    CL_NotifySaveLoadStarting();
     if (read_server_file()) {
         Com_Printf("Couldn't read server file.\n");
         return;
     }
 }
 
-static void SV_Savegame_f(void)
+static bool sv_save_to_slot(const char *dir, savetype_t type, bool rotate_quick, bool rotate_auto)
 {
-    char *dir;
-    savetype_t type;
-
     if (sv.state != ss_game) {
         Com_Printf("You must be in a game to save.\n");
-        return;
+        return false;
     }
 
     // don't bother saving if we can't read them back!
     if (!have_enhanced_savegames()) {
         Com_Printf("Game does not support enhanced savegames.\n");
-        return;
+        return false;
     }
 
     if (Cvar_VariableInteger("deathmatch")) {
         Com_Printf("Can't savegame in a deathmatch.\n");
-        return;
+        return false;
     }
 
     if (!ge->CanSave())
-        return;
+        return false;
 
     // Preserve the pre-save level-start state for restart_level once per level
-    if (!FS_FileExistsEx("save/" SAVE_RESTART "/server.ssv", SAVE_LOOKUP_FLAGS) &&
-        FS_FileExistsEx("save/" SAVE_CURRENT "/server.ssv", SAVE_LOOKUP_FLAGS) &&
-        FS_FileExistsEx("save/" SAVE_CURRENT "/game.ssv", SAVE_LOOKUP_FLAGS)) {
-        wipe_save_dir(SAVE_RESTART);
-        copy_save_dir(SAVE_CURRENT, SAVE_RESTART);
+    if (!save_slot_exists(SAVE_RESTART) && save_slot_exists(SAVE_CURRENT)) {
+        commit_save_dir_atomic(SAVE_CURRENT, SAVE_RESTART);
     }
 
-    if (!strcmp(Cmd_Argv(0), "autosave")) {
-        dir = "save1";
-        type = SAVE_AUTOSAVE;
-    } else {
-    if (Cmd_Argc() != 2) {
-        Com_Printf("Usage: %s <directory>\n", Cmd_Argv(0));
-        return;
-    }
-
-    dir = Cmd_Argv(1);
-    if (!COM_IsPath(dir)) {
-        Com_Printf("Bad savedir.\n");
-        return;
-    }
-        type = SAVE_MANUAL;
-    }
-
-    // archive current level, including all client edicts.
-    // when the level is reloaded, they will be shells awaiting
-    // a connecting client
+    // archive current level, including all client edicts
     if (write_level_file(false)) {
         Com_Printf("Couldn't write level file.\n");
-        return;
+        return false;
     }
 
     // save server state
     if (write_server_file(type)) {
         Com_Printf("Couldn't write server file.\n");
-        return;
+        return false;
     }
 
-    // clear whatever savegames are there
-    if (wipe_save_dir(dir)) {
-        Com_Printf("Couldn't wipe '%s' directory.\n", dir);
-        return;
-    }
+    if (rotate_quick)
+        rotate_save_ring("quick", SV_GetQuicksaveSlots());
+    else if (rotate_auto)
+        rotate_save_ring("auto", SV_GetAutosaveSlots());
 
-    // copy it off
-    if (copy_save_dir(SAVE_CURRENT, dir)) {
+    if (commit_save_dir_atomic(SAVE_CURRENT, dir)) {
         Com_Printf("Couldn't write '%s' directory.\n", dir);
+        return false;
+    }
+
+    CL_InvalidateSaveScan();
+    Com_Printf("Game saved (%s).\n", dir);
+    return true;
+}
+
+static void SV_Savegame_f(void)
+{
+    if (!strcmp(Cmd_Argv(0), "autosave")) {
+        sv_save_to_slot("auto", SAVE_AUTOSAVE, false, true);
         return;
     }
 
-    Com_Printf("Game saved.\n");
+    if (Cmd_Argc() != 2) {
+        Com_Printf("Usage: %s <directory>\n", Cmd_Argv(0));
+        return;
+    }
+
+    const char *dir = Cmd_Argv(1);
+    if (!COM_IsPath(dir)) {
+        Com_Printf("Bad savedir.\n");
+        return;
+    }
+
+    // Retail default.cfg binds F6 to "save quick": rotate the quicksave ring
+    // automatically when saving to "quick" so bad F6 saves never softlock a run.
+    bool is_quick = !Q_stricmp(dir, "quick");
+    sv_save_to_slot(dir, SAVE_MANUAL, is_quick, false);
+}
+
+static void SV_Quicksave_f(void)
+{
+    sv_save_to_slot("quick", SAVE_MANUAL, true, false);
 }
 
 static bool load_save_slot(const char *dir)
 {
-    if (!FS_FileExistsEx(va("save/%s/server.ssv", dir), SAVE_LOOKUP_FLAGS) ||
-        !FS_FileExistsEx(va("save/%s/game.ssv", dir), SAVE_LOOKUP_FLAGS)) {
+    if (!save_slot_exists(dir)) {
         return false;
     }
 
@@ -1094,11 +1254,37 @@ static bool load_save_slot(const char *dir)
         return true;
     }
 
+    CL_NotifySaveLoadStarting();
     if (read_server_file()) {
         Com_Printf("Couldn't read server file.\n");
     }
 
     return true;
+}
+
+static void SV_Quickload_f(void)
+{
+    int idx = 0;
+    if (Cmd_Argc() >= 2)
+        idx = Q_clip(atoi(Cmd_Argv(1)), 0, 9);
+
+    char slot[MAX_QPATH];
+    SV_FormatRotatingSlotName("quick", idx, slot, sizeof(slot));
+    if (!load_save_slot(slot))
+        Com_Printf("No quicksave found (%s).\n", slot);
+}
+
+static void SV_DeleteSave_f(void)
+{
+    if (Cmd_Argc() != 2) {
+        Com_Printf("Usage: %s <directory>\n", Cmd_Argv(0));
+        return;
+    }
+    const char *dir = Cmd_Argv(1);
+    if (SV_DeleteSaveSlot(dir))
+        Com_Printf("Deleted savegame '%s'.\n", dir);
+    else
+        Com_Printf("Couldn't delete savegame '%s'.\n", dir);
 }
 
 static void SV_RestartLevel_f(void)
@@ -1122,6 +1308,9 @@ static void SV_RestartLevel_f(void)
 
 static const cmdreg_t c_savegames[] = {
     { "autosave", SV_Savegame_f },
+    { "quicksave", SV_Quicksave_f },
+    { "quickload", SV_Quickload_f },
+    { "deletesave", SV_DeleteSave_f, SV_Savegame_c },
     { "save", SV_Savegame_f, SV_Savegame_c },
     { "load", SV_Loadgame_f, SV_Savegame_c },
     { "restart_level", SV_RestartLevel_f },
@@ -1131,6 +1320,8 @@ static const cmdreg_t c_savegames[] = {
 void SV_RegisterSavegames(void)
 {
     sv_noreload = Cvar_Get("sv_noreload", "0", 0);
+    sv_quicksave_slots = Cvar_Get("sv_quicksave_slots", "3", CVAR_ARCHIVE);
+    sv_autosave_slots = Cvar_Get("sv_autosave_slots", "3", CVAR_ARCHIVE);
 
     Cmd_Register(c_savegames);
 }

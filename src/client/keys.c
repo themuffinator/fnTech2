@@ -531,6 +531,21 @@ void Key_SetBinding(int keynum, const char *binding)
     keybindings[keynum] = Z_CopyString(binding);
 }
 
+const char *Key_GetBindingForKey(int keynum)
+{
+    if (keynum < 0 || keynum >= K_MAX_KEYS)
+        return NULL;
+    return keybindings[keynum];
+}
+
+void Key_ApplyDefaultUtilityBinds(void)
+{
+    if (!keybindings[K_F6] || !keybindings[K_F6][0])
+        Key_SetBinding(K_F6, "quicksave");
+    if (!keybindings[K_F9] || !keybindings[K_F9][0])
+        Key_SetBinding(K_F9, "quickload");
+}
+
 static void Key_Name_g(genctx_t *ctx)
 {
     const keyname_t *k;
@@ -1009,6 +1024,12 @@ void Key_Event(unsigned key, bool down, unsigned time)
         } else {
             UI_OpenMenu(UIMENU_MAIN);
         }
+        return;
+    }
+
+    // If cl_loadpaused 2 is waiting for a keypress after save load, any non-escape /
+    // non-console / non-modifier press resumes gameplay without firing a stray action.
+    if (cls.key_dest == KEY_GAME && CL_TryDismissLoadPause((int)key, down)) {
         return;
     }
 

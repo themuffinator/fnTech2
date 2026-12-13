@@ -64,8 +64,10 @@ def test_sdl3_video_driver_uses_idiomatic_sdl3_apis() -> None:
     video_sdl = (ROOT / "src" / "unix" / "video" / "sdl.c").read_text(encoding="utf-8")
     assert "SDL_WindowFlags flags = SDL_GetWindowFlags(" in video_sdl
     assert "Uint32 flags = SDL_GetWindowFlags(" not in video_sdl
-    assert "SDL_CreateSurfacePalette(" in video_sdl
-    assert "SDL_ALPHA_OPAQUE" in video_sdl
+    assert "SDL_PIXELFORMAT_RGBA32" in video_sdl
+    assert "SDL_CreateSurface(" in video_sdl
+    assert "SDL_AddSurfaceAlternateImage(" in video_sdl
+    assert "SDL_SetWindowIcon(" in video_sdl
     assert "SDL_CreateWindowWithProperties(" in video_sdl
     assert "SDL_GetWindowDisplayScale(" in video_sdl
     assert "SDL_GetPrimarySelectionText(" in video_sdl

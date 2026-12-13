@@ -9,12 +9,19 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "vk_alloc.h"
 #include "vk_debug.h"
+#include "common/mem_budget.h"
 
 #include <stdlib.h>
 #include <string.h>
 
+// Keep 32-bit host-visible mapped slabs compact so Win32 x86 VA stays healthy.
+#if UINTPTR_MAX <= 0xffffffffu
+#define VK_ALLOC_DEVICE_BLOCK_SIZE (16ULL * 1024ULL * 1024ULL)
+#define VK_ALLOC_HOST_BLOCK_SIZE   (4ULL * 1024ULL * 1024ULL)
+#else
 #define VK_ALLOC_DEVICE_BLOCK_SIZE (32ULL * 1024ULL * 1024ULL)
 #define VK_ALLOC_HOST_BLOCK_SIZE   (16ULL * 1024ULL * 1024ULL)
+#endif
 
 typedef struct vk_alloc_span_s {
     VkDeviceSize offset;
@@ -58,6 +65,7 @@ struct vk_allocator_s {
     uint32_t total_vk_allocs;
     uint32_t live_vk_blocks;
     uint64_t live_allocated_bytes;
+    uint32_t oom_fallback_count;
 };
 
 static uint64_t VK_Alloc_HashHandle(uint64_t x)
@@ -395,6 +403,119 @@ void VK_Alloc_Shutdown(vk_context_t *ctx)
     ctx->allocator = NULL;
 }
 
+uint32_t VK_Alloc_Trim(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->allocator) {
+        return 0;
+    }
+
+    vk_allocator_t *alloc = ctx->allocator;
+    uint32_t freed = 0;
+    for (uint32_t i = 0; i < alloc->block_count; ++i) {
+        vk_alloc_block_t *block = &alloc->blocks[i];
+        if (!block->in_use || block->used_bytes != 0) {
+            continue;
+        }
+        if (alloc->live_allocated_bytes >= (uint64_t)block->size) {
+            alloc->live_allocated_bytes -= (uint64_t)block->size;
+        } else {
+            alloc->live_allocated_bytes = 0;
+        }
+        if (alloc->live_vk_blocks) {
+            alloc->live_vk_blocks--;
+        }
+        VK_Alloc_DestroyBlock(ctx, block);
+        freed++;
+    }
+    return freed;
+}
+
+static bool VK_Alloc_TryExistingBlocks(vk_allocator_t *alloc,
+                                       uint32_t mem_type,
+                                       bool is_image,
+                                       bool host_visible,
+                                       VkDeviceSize size,
+                                       VkDeviceSize align,
+                                       vk_allocation_t *out_alloc)
+{
+    for (uint32_t i = 0; i < alloc->block_count; ++i) {
+        vk_alloc_block_t *block = &alloc->blocks[i];
+        if (!block->in_use || block->dedicated ||
+            block->memory_type_index != mem_type ||
+            block->is_image != is_image ||
+            (host_visible != (block->mapped != NULL))) {
+            continue;
+        }
+        VkDeviceSize offset = 0;
+        if (VK_Alloc_TryBlock(block, size, align, &offset)) {
+            out_alloc->memory = block->memory;
+            out_alloc->offset = offset;
+            out_alloc->size = size;
+            out_alloc->mapped = block->mapped
+                ? (byte *)block->mapped + offset : NULL;
+            out_alloc->block_index = i;
+            out_alloc->valid = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint32_t VK_Alloc_CreateBlockWithStepDown(vk_context_t *ctx,
+                                                 uint32_t mem_type,
+                                                 VkDeviceSize req_size,
+                                                 VkDeviceSize default_block,
+                                                 bool is_image,
+                                                 bool host_visible,
+                                                 bool dedicated,
+                                                 const char *what)
+{
+    VkDeviceSize attempt = dedicated ? req_size : default_block;
+    uint32_t block_index = VK_Alloc_CreateBlock(ctx, mem_type, attempt,
+                                                is_image, host_visible,
+                                                dedicated, what);
+    if (block_index != UINT32_MAX) {
+        return block_index;
+    }
+
+    // Step 1: reclaim idle pooled blocks before retrying.
+    if (VK_Alloc_Trim(ctx) > 0) {
+        block_index = VK_Alloc_CreateBlock(ctx, mem_type, attempt,
+                                           is_image, host_visible,
+                                           dedicated, what);
+        if (block_index != UINT32_MAX) {
+            return block_index;
+        }
+    }
+
+    // Step 2: step pooled block size down by halves down to exact dedicated size.
+    if (!dedicated && attempt > req_size) {
+        VkDeviceSize step = attempt / 2u;
+        while (step >= req_size && step >= (1024ULL * 1024ULL)) {
+            block_index = VK_Alloc_CreateBlock(ctx, mem_type, step,
+                                               is_image, host_visible,
+                                               false, what);
+            if (block_index != UINT32_MAX) {
+                ctx->allocator->oom_fallback_count++;
+                Com_MemBudget_NoteOOMFallback("vulkan-pool-stepdown");
+                return block_index;
+            }
+            step /= 2u;
+        }
+
+        block_index = VK_Alloc_CreateBlock(ctx, mem_type, req_size,
+                                           is_image, host_visible,
+                                           true, what);
+        if (block_index != UINT32_MAX) {
+            ctx->allocator->oom_fallback_count++;
+            Com_MemBudget_NoteOOMFallback("vulkan-dedicated-fallback");
+            return block_index;
+        }
+    }
+
+    return UINT32_MAX;
+}
+
 bool VK_Alloc_Memory(vk_context_t *ctx,
                      const VkMemoryRequirements *requirements,
                      VkMemoryPropertyFlags properties,
@@ -411,7 +532,7 @@ bool VK_Alloc_Memory(vk_context_t *ctx,
     }
 
     vk_allocator_t *alloc = ctx->allocator;
-    const uint32_t mem_type = VK_Alloc_FindMemoryType(
+    uint32_t mem_type = VK_Alloc_FindMemoryType(
         alloc, requirements->memoryTypeBits, properties);
     if (mem_type == UINT32_MAX) {
         Com_SetLastError(va("Vulkan allocator: no memory type for %s",
@@ -419,45 +540,49 @@ bool VK_Alloc_Memory(vk_context_t *ctx,
         return false;
     }
 
-    const bool host_visible =
-        (properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+    bool host_visible = (properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
     const VkDeviceSize default_block = host_visible
         ? VK_ALLOC_HOST_BLOCK_SIZE : VK_ALLOC_DEVICE_BLOCK_SIZE;
     const VkDeviceSize align = max(requirements->alignment, (VkDeviceSize)256);
     const bool dedicated = requirements->size > (default_block / 2u);
 
-    if (!dedicated) {
-        for (uint32_t i = 0; i < alloc->block_count; ++i) {
-            vk_alloc_block_t *block = &alloc->blocks[i];
-            if (!block->in_use || block->dedicated ||
-                block->memory_type_index != mem_type ||
-                block->is_image != is_image ||
-                (host_visible != (block->mapped != NULL))) {
-                continue;
-            }
-            VkDeviceSize offset = 0;
-            if (VK_Alloc_TryBlock(block, requirements->size, align, &offset)) {
-                out_alloc->memory = block->memory;
-                out_alloc->offset = offset;
-                out_alloc->size = requirements->size;
-                out_alloc->mapped = block->mapped
-                    ? (byte *)block->mapped + offset : NULL;
-                out_alloc->block_index = i;
-                out_alloc->valid = true;
+    if (!dedicated && VK_Alloc_TryExistingBlocks(alloc, mem_type, is_image, host_visible,
+                                                 requirements->size, align, out_alloc)) {
+        return true;
+    }
+
+    uint32_t block_index = VK_Alloc_CreateBlockWithStepDown(
+        ctx, mem_type, requirements->size, default_block,
+        is_image, host_visible, dedicated, what);
+
+    // Step 3: if DEVICE_LOCAL VRAM is exhausted, fall back to a non-device-local
+    // system-memory heap compatible with requirements->memoryTypeBits.
+    if (block_index == UINT32_MAX &&
+        (properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0) {
+        VkMemoryPropertyFlags fallback_props =
+            properties & ~(VkMemoryPropertyFlags)VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        uint32_t fallback_type = VK_Alloc_FindMemoryType(
+            alloc, requirements->memoryTypeBits, fallback_props);
+        if (fallback_type != UINT32_MAX && fallback_type != mem_type) {
+            bool fb_host_visible = (fallback_props & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+            if (!dedicated && VK_Alloc_TryExistingBlocks(alloc, fallback_type, is_image,
+                                                         fb_host_visible, requirements->size,
+                                                         align, out_alloc)) {
+                alloc->oom_fallback_count++;
+                Com_MemBudget_NoteOOMFallback("vulkan-sysram-fallback");
                 return true;
+            }
+            block_index = VK_Alloc_CreateBlockWithStepDown(
+                ctx, fallback_type, requirements->size,
+                fb_host_visible ? VK_ALLOC_HOST_BLOCK_SIZE : default_block,
+                is_image, fb_host_visible, true, what);
+            if (block_index != UINT32_MAX) {
+                alloc->oom_fallback_count++;
+                Com_MemBudget_NoteOOMFallback("vulkan-sysram-fallback");
             }
         }
     }
 
-    const VkDeviceSize block_size = dedicated ? requirements->size : default_block;
-    uint32_t block_index = VK_Alloc_CreateBlock(ctx, mem_type, block_size,
-                                                is_image, host_visible,
-                                                dedicated, what);
-    if (block_index == UINT32_MAX && !dedicated && block_size > requirements->size) {
-        // Retry with an exact-sized dedicated block under VRAM pressure.
-        block_index = VK_Alloc_CreateBlock(ctx, mem_type, requirements->size,
-                                           is_image, host_visible, true, what);
-    }
     if (block_index == UINT32_MAX) {
         return false;
     }
@@ -508,16 +633,39 @@ void VK_Alloc_Free(vk_context_t *ctx, vk_allocation_t *allocation)
         block->used_bytes = 0;
     }
 
-    if (block->dedicated && block->used_bytes == 0) {
-        if (alloc->live_allocated_bytes >= (uint64_t)block->size) {
-            alloc->live_allocated_bytes -= (uint64_t)block->size;
+    if (block->used_bytes == 0) {
+        bool release_block = block->dedicated;
+        if (!release_block) {
+            // Reclaim empty mapped host slabs immediately on 32-bit to preserve VA,
+            // and keep at most one idle pooled block per (memory_type, is_image) bucket.
+            if (sizeof(void *) == 4 && block->mapped != NULL) {
+                release_block = true;
+            } else {
+                for (uint32_t i = 0; i < alloc->block_count; ++i) {
+                    if (i == allocation->block_index)
+                        continue;
+                    const vk_alloc_block_t *other = &alloc->blocks[i];
+                    if (other->in_use && !other->dedicated && other->used_bytes == 0 &&
+                        other->memory_type_index == block->memory_type_index &&
+                        other->is_image == block->is_image &&
+                        (other->mapped != NULL) == (block->mapped != NULL)) {
+                        release_block = true;
+                        break;
+                    }
+                }
+            }
         }
-        if (alloc->live_vk_blocks) {
-            alloc->live_vk_blocks--;
+        if (release_block) {
+            if (alloc->live_allocated_bytes >= (uint64_t)block->size) {
+                alloc->live_allocated_bytes -= (uint64_t)block->size;
+            }
+            if (alloc->live_vk_blocks) {
+                alloc->live_vk_blocks--;
+            }
+            VK_Alloc_DestroyBlock(ctx, block);
+            memset(allocation, 0, sizeof(*allocation));
+            return;
         }
-        VK_Alloc_DestroyBlock(ctx, block);
-        memset(allocation, 0, sizeof(*allocation));
-        return;
     }
 
     const VkDeviceSize start = allocation->offset;
@@ -713,4 +861,9 @@ uint32_t VK_Alloc_GetLiveVkBlocks(const vk_context_t *ctx)
 uint64_t VK_Alloc_GetLiveAllocatedBytes(const vk_context_t *ctx)
 {
     return (ctx && ctx->allocator) ? ctx->allocator->live_allocated_bytes : 0u;
+}
+
+uint32_t VK_Alloc_GetOomFallbackCount(const vk_context_t *ctx)
+{
+    return (ctx && ctx->allocator) ? ctx->allocator->oom_fallback_count : 0u;
 }

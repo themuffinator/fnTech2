@@ -260,10 +260,18 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
     cb.fetch_saves = [h]() -> std::vector<SaveItem> {
         std::vector<SaveItem> out;
         if (h.enum_saves) {
-            h.enum_saves([](const char *slot, const char *comment, void *ctx) {
+            h.enum_saves([](const char *slot, const char *label, const char *comment,
+                            bool occupied, bool writable, bool deletable, void *ctx) {
                 auto *vec = static_cast<std::vector<SaveItem> *>(ctx);
                 if (slot && *slot) {
-                    vec->push_back(SaveItem{ slot, comment ? comment : "Empty" });
+                    SaveItem item;
+                    item.slot = slot;
+                    item.label = (label && *label) ? label : slot;
+                    item.comment = comment ? comment : "Empty";
+                    item.occupied = occupied;
+                    item.writable = writable;
+                    item.deletable = deletable;
+                    vec->push_back(std::move(item));
                 }
             }, &out);
         }
@@ -319,6 +327,16 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
             h.enum_audio_devices([](const char *dev, void *ctx) {
                 auto *vec = static_cast<std::vector<std::string> *>(ctx);
                 if (dev && *dev) vec->emplace_back(dev);
+            }, &out);
+        }
+        return out;
+    };
+    cb.fetch_displays = [h]() -> std::vector<std::pair<int, std::string>> {
+        std::vector<std::pair<int, std::string>> out;
+        if (h.enum_displays) {
+            h.enum_displays([](int index, const char *label, void *ctx) {
+                auto *vec = static_cast<std::vector<std::pair<int, std::string>> *>(ctx);
+                vec->emplace_back(index, (label && *label) ? std::string(label) : ("Display " + std::to_string(index + 1)));
             }, &out);
         }
         return out;

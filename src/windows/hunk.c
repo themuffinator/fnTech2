@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "shared/shared.h"
+#include "common/mem_budget.h"
 #include "system/hunk.h"
 #include <windows.h>
 
@@ -35,14 +36,39 @@ void Hunk_Begin(memhunk_t *hunk, size_t maxsize)
 {
     Q_assert(maxsize <= SIZE_MAX - (pagesize - 1));
 
-    // reserve a huge chunk of memory, but don't commit any yet
+    // reserve a huge chunk of memory, but don't commit any yet.
+    // On 32-bit VA pressure, gracefully step down the reservation size by
+    // halves before failing fatally so large maps/packs degrade instead of crashing.
     hunk->cursize = 0;
-    hunk->maxsize = Q_ALIGN(maxsize, (size_t)pagesize);
-    hunk->base = VirtualAlloc(NULL, hunk->maxsize, MEM_RESERVE, PAGE_NOACCESS);
+    size_t attempt = Q_ALIGN(maxsize, (size_t)pagesize);
+    const size_t min_floor = min(attempt, (size_t)Q_ALIGN(256u * 1024u, (size_t)pagesize));
+    hunk->base = NULL;
+
+    for (;;) {
+        hunk->maxsize = attempt;
+        hunk->base = VirtualAlloc(NULL, hunk->maxsize, MEM_RESERVE, PAGE_NOACCESS);
+        if (hunk->base)
+            break;
+        if (attempt <= min_floor)
+            break;
+        size_t next = Q_ALIGN(attempt / 2u, (size_t)pagesize);
+        if (next < min_floor)
+            next = min_floor;
+        if (next == attempt)
+            break;
+        attempt = next;
+    }
+
     if (!hunk->base)
         Com_Error(ERR_FATAL,
                   "VirtualAlloc reserve %zu bytes failed with error %lu",
                   hunk->maxsize, GetLastError());
+
+    if (hunk->maxsize < Q_ALIGN(maxsize, (size_t)pagesize)) {
+        Com_MemBudget_NoteOOMFallback("win32-hunk");
+        Com_WPrintf("Hunk_Begin: stepped down VA reservation from %zu to %zu bytes under address-space pressure.\n",
+                    maxsize, hunk->maxsize);
+    }
 }
 
 void *Hunk_TryAlloc(memhunk_t *hunk, size_t size, size_t align)
@@ -59,12 +85,13 @@ void *Hunk_TryAlloc(memhunk_t *hunk, size_t size, size_t align)
 
     hunk->cursize += size;
 
-    // commit pages as needed
+    // commit pages as needed; roll back cleanly on OOM instead of crashing
     buf = VirtualAlloc(hunk->base, hunk->cursize, MEM_COMMIT, PAGE_READWRITE);
-    if (!buf)
-        Com_Error(ERR_FATAL,
-                  "VirtualAlloc commit %zu bytes failed with error %lu",
-                  hunk->cursize, GetLastError());
+    if (!buf) {
+        hunk->cursize -= size;
+        Com_MemBudget_NoteOOMFallback("win32-hunk-commit");
+        return NULL;
+    }
 
     return (byte *)hunk->base + hunk->cursize - size;
 }

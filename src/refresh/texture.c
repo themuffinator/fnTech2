@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "gl.h"
 #include "renderer/cvar_sync.h"
 #include "common/game_profile.h"
+#include "common/mem_budget.h"
 #include "common/prompt.h"
 #include "renderer/dof_params.h"
 
@@ -568,11 +569,21 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
                 scaled_height >>= 1;
         }
 
-        // let people sample down the world textures for speed
+        // let people sample down the world textures for speed, plus automatic
+        // memory-pressure mip-bias & max-dimension ceiling on 32-bit / low-VRAM hosts
         cvar_t *picmip = r_picmip ? r_picmip : gl_picmip;
-        int shift = Cvar_ClampInteger(picmip, 0, 31);
+        int auto_bias = 0;
+        int max_budget_dim = gl_config.max_texture_size;
+        Com_MemBudget_GetLiveState(&auto_bias, &max_budget_dim);
+        int shift = min(Cvar_ClampInteger(picmip, 0, 31) + max(auto_bias, 0), 31);
         scaled_width >>= shift;
         scaled_height >>= shift;
+        if (max_budget_dim > 0) {
+            while (scaled_width > max_budget_dim || scaled_height > max_budget_dim) {
+                scaled_width >>= 1;
+                scaled_height >>= 1;
+            }
+        }
     }
 
     // don't ever bother with >256 textures
@@ -614,12 +625,26 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
     if (upload_alpha)
         comp = gl_tex_alpha_format;
 
-    if (flags & IF_CUBEMAP)
+    if (flags & IF_CUBEMAP) {
         qglTexImage2D(upload_target, baselevel, GL_RGBA, scaled_width,
                       scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaled);
-    else
+    } else {
+        // Clear any stale error, then retry at half resolution on GL_OUT_OF_MEMORY.
+        while (qglGetError() != GL_NO_ERROR)
+            ;
         qglTexImage2D(GL_TEXTURE_2D, baselevel, comp, scaled_width,
                       scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaled);
+        while (qglGetError() == GL_OUT_OF_MEMORY && (scaled_width > 64 || scaled_height > 64)) {
+            Com_MemBudget_NoteOOMFallback("opengl-texture-downscale");
+            IMG_MipMap(scaled, scaled, scaled_width, scaled_height);
+            scaled_width = max(scaled_width >> 1, 1);
+            scaled_height = max(scaled_height >> 1, 1);
+            upload_width = scaled_width;
+            upload_height = scaled_height;
+            qglTexImage2D(GL_TEXTURE_2D, baselevel, comp, scaled_width,
+                          scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaled);
+        }
+    }
 
     c.texUploads++;
     c.textureUploadBytes += (uint64_t)scaled_width * (uint64_t)scaled_height * 4ULL;

@@ -24,6 +24,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/cvar.h"
 #include "common/common.h"
 #include "common/files.h"
+#include "common/game_icon.h"
+#include "common/game_profile.h"
 #include "common/zone.h"
 #include "client/client.h"
 #include "client/gamepad.h"
@@ -34,7 +36,6 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/video.h"
 #include "refresh/refresh.h"
 #include "system/system.h"
-#include "../res/q2pro.xbm"
 #include <SDL3/SDL.h>
 
 static struct {
@@ -159,10 +160,121 @@ VIDEO
 ===============================================================================
 */
 
-static SDL_DisplayID get_window_display(void)
+static SDL_DisplayID get_target_display(void)
 {
+    int count = 0;
+    SDL_DisplayID *ids = SDL_GetDisplays(&count);
+    SDL_DisplayID chosen = 0;
+    if (ids && count > 0) {
+        int idx = VID_GetDisplayIndex();
+        if (idx >= 0 && idx < count)
+            chosen = ids[idx];
+        else
+            chosen = ids[0];
+        SDL_free(ids);
+        if (chosen)
+            return chosen;
+    } else if (ids) {
+        SDL_free(ids);
+    }
+
     SDL_DisplayID display = sdl.window ? SDL_GetDisplayForWindow(sdl.window) : 0;
     return display ? display : SDL_GetPrimaryDisplay();
+}
+
+static int get_displays(vid_display_info_t *out, int max_displays)
+{
+    if (!out || max_displays <= 0)
+        return 0;
+
+    int count = 0;
+    SDL_DisplayID *ids = SDL_GetDisplays(&count);
+    if (!ids || count <= 0) {
+        SDL_free(ids);
+        return 0;
+    }
+
+    SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+    int written = 0;
+    for (int i = 0; i < count && written < max_displays; i++) {
+        SDL_Rect bounds = { 0 };
+        SDL_Rect usable = { 0 };
+        if (!SDL_GetDisplayBounds(ids[i], &bounds))
+            continue;
+        if (!SDL_GetDisplayUsableBounds(ids[i], &usable))
+            usable = bounds;
+
+        vid_display_info_t *d = &out[written];
+        memset(d, 0, sizeof(*d));
+        d->index       = written;
+        d->x           = bounds.x;
+        d->y           = bounds.y;
+        d->width       = bounds.w;
+        d->height      = bounds.h;
+        d->work_x      = usable.x;
+        d->work_y      = usable.y;
+        d->work_width  = usable.w;
+        d->work_height = usable.h;
+        d->primary     = (ids[i] == primary) || (written == 0 && !primary);
+
+        const char *name = SDL_GetDisplayName(ids[i]);
+        if (name && name[0])
+            Q_strlcpy(d->name, name, sizeof(d->name));
+        else
+            Q_snprintf(d->name, sizeof(d->name), "Display %d", written + 1);
+        written++;
+    }
+
+    SDL_free(ids);
+    return written;
+}
+
+static void update_icon(void)
+{
+    if (!sdl.window)
+        return;
+
+    int mode = cl_gameIcon ? cl_gameIcon->integer : FNTECH2_ICON_MODE_BUILTIN;
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    const char *install_dir = (sys_basedir && sys_basedir->string[0]) ? sys_basedir->string : NULL;
+
+    char title[128];
+    Com_GameIcon_FormatWindowTitle(profile, mode, false, title, sizeof(title));
+    SDL_SetWindowTitle(sdl.window, title);
+
+    // Primary 64x64 high-DPI RGBA surface + 32x32 and 128x128 alternates
+    uint8_t *rgba64 = Z_Malloc(64u * 64u * 4u);
+    if (Com_GameIcon_RenderRGBA(profile, mode, install_dir, 64, rgba64)) {
+        SDL_Surface *icon = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+        if (icon) {
+            for (int row = 0; row < 64; row++) {
+                memcpy((uint8_t *)icon->pixels + (size_t)row * (size_t)icon->pitch,
+                       rgba64 + (size_t)row * 64u * 4u, 64u * 4u);
+            }
+
+            static const int alt_sizes[] = { 32, 128 };
+            for (size_t i = 0; i < q_countof(alt_sizes); i++) {
+                int sz = alt_sizes[i];
+                uint8_t *alt_rgba = Z_Malloc((size_t)sz * (size_t)sz * 4u);
+                if (Com_GameIcon_RenderRGBA(profile, mode, install_dir, sz, alt_rgba)) {
+                    SDL_Surface *alt = SDL_CreateSurface(sz, sz, SDL_PIXELFORMAT_RGBA32);
+                    if (alt) {
+                        for (int row = 0; row < sz; row++) {
+                            memcpy((uint8_t *)alt->pixels + (size_t)row * (size_t)alt->pitch,
+                                   alt_rgba + (size_t)row * (size_t)sz * 4u, (size_t)sz * 4u);
+                        }
+                        SDL_AddSurfaceAlternateImage(icon, alt);
+                        SDL_DestroySurface(alt);
+                    }
+                }
+                Z_Free(alt_rgba);
+            }
+
+            SDL_SetWindowIcon(sdl.window, icon);
+            SDL_DestroySurface(icon);
+        }
+    }
+    Z_Free(rgba64);
 }
 
 static void mode_changed(void)
@@ -184,21 +296,35 @@ static void set_mode(void)
 {
     vrect_t rc;
     int freq;
+    vid_display_mode_t dmode = VID_GetDisplayMode();
+    SDL_DisplayID target_display = get_target_display();
 
-    if (vid_fullscreen->integer && !sdl.headless && !Com_IsHeadless()) {
-        if (VID_GetFullscreen(&rc, &freq, NULL)) {
+    if (dmode != VID_MODE_WINDOWED && !sdl.headless && !Com_IsHeadless()) {
+        // Place window on the target display before entering fullscreen so multi-monitor
+        // vid_display selection lands on the intended monitor reliably.
+        SDL_Rect target_bounds = { 0 };
+        if (target_display && SDL_GetDisplayBounds(target_display, &target_bounds)) {
+            if (!(SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_FULLSCREEN)) {
+                SDL_SetWindowPosition(sdl.window,
+                                      target_bounds.x + max(0, (target_bounds.w - max(sdl.win_width, 640)) / 2),
+                                      target_bounds.y + max(0, (target_bounds.h - max(sdl.win_height, 480)) / 2));
+            }
+        }
+
+        if (dmode == VID_MODE_EXCLUSIVE && VID_GetFullscreen(&rc, &freq, NULL)) {
             SDL_DisplayMode mode;
-            if (SDL_GetClosestFullscreenDisplayMode(get_window_display(),
+            if (SDL_GetClosestFullscreenDisplayMode(target_display,
                                                     rc.width, rc.height,
                                                     (float)freq, true, &mode)) {
                 if (!SDL_SetWindowFullscreenMode(sdl.window, &mode))
                     Com_EPrintf("Couldn't set fullscreen mode: %s\n", SDL_GetError());
             } else {
-                Com_WPrintf("Couldn't find fullscreen mode for %dx%d@%d (%s), using desktop mode.\n",
+                Com_WPrintf("Couldn't find fullscreen mode for %dx%d@%d (%s), using borderless desktop mode.\n",
                             rc.width, rc.height, freq, SDL_GetError());
                 SDL_SetWindowFullscreenMode(sdl.window, NULL);
             }
         } else {
+            // Borderless windowed fullscreen (no display mode switch)
             SDL_SetWindowFullscreenMode(sdl.window, NULL);
         }
 
@@ -209,8 +335,15 @@ static void set_mode(void)
             Com_EPrintf("Couldn't leave fullscreen mode: %s\n", SDL_GetError());
 
         if (VID_GetGeometry(&rc)) {
+            vid_display_info_t displays[VID_MAX_DISPLAYS];
+            int display_count = get_displays(displays, VID_MAX_DISPLAYS);
+            if (display_count > 0) {
+                int pref = (vid_display && vid_display->integer > 0) ? VID_GetDisplayIndex() : -1;
+                VID_ClampWindowRectToWorkAreas(&rc, displays, display_count, pref);
+            }
             SDL_SetWindowSize(sdl.window, rc.width, rc.height);
-            SDL_SetWindowPosition(sdl.window, rc.x, rc.y);
+            if (!sdl.wayland)
+                SDL_SetWindowPosition(sdl.window, rc.x, rc.y);
         }
     }
 
@@ -289,7 +422,7 @@ static char *get_mode_list(void)
     char *buf;
     int i, j, num_modes = 0;
 
-    SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(get_window_display(), &num_modes);
+    SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(get_target_display(), &num_modes);
     if (!modes || num_modes < 1) {
         SDL_free(modes);
         return Z_CopyString(VID_MODELIST);
@@ -438,27 +571,12 @@ static bool init(void)
 
     SDL_SetWindowMinimumSize(sdl.window, 320, 240);
 
-    SDL_Surface *icon = SDL_CreateSurfaceFrom(q2icon_width, q2icon_height,
-                                              SDL_PIXELFORMAT_INDEX1LSB,
-                                              q2icon_bits, q2icon_width / 8);
-    if (icon) {
-        SDL_Palette *palette = SDL_CreateSurfacePalette(icon);
-        if (palette) {
-            const SDL_Color colors[2] = {
-                { 255, 255, 255, SDL_ALPHA_OPAQUE },
-                {   0, 128, 128, SDL_ALPHA_OPAQUE }
-            };
-            SDL_SetPaletteColors(palette, colors, 0, 2);
-            SDL_SetSurfaceColorKey(icon, true, 0);
-            SDL_SetWindowIcon(sdl.window, icon);
-        }
-        SDL_DestroySurface(icon);
-    }
+    update_icon();
 
     cvar_t *vid_hwgamma = Cvar_Get("vid_hwgamma", "0", CVAR_REFRESH);
-    if (vid_hwgamma->integer) {
+    if (VID_ShouldUseHardwareGamma(vid_hwgamma->integer, r_ignorehwgamma ? r_ignorehwgamma->integer : 1)) {
         // SDL3 dropped gamma ramp support: https://github.com/libsdl-org/SDL/pull/6617
-        Com_Printf("...hardware gamma not supported\n");
+        Com_Printf("...hardware gamma not supported; using shader gamma\n");
         Cvar_Reset(vid_hwgamma);
     }
 
@@ -1085,8 +1203,10 @@ const vid_driver_t vid_sdl = {
     .pump_events = pump_events,
 
     .get_mode_list = get_mode_list,
+    .get_displays = get_displays,
     .get_dpi_scale = get_dpi_scale,
     .set_mode = set_mode,
+    .update_icon = update_icon,
 
     .get_proc_addr = get_proc_addr,
     .swap_buffers = swap_buffers,

@@ -17,15 +17,15 @@ Part of the [fnTech2 development roadmap](../ROADMAP.md). It defines what fnTech
 
 ## The 1.0 gate
 
-**13 / 24 gate tasks closed.** A gate task closes 1.0 to the scope stated in its row; any broader ambition inside the task continues after 1.0.
+**15 / 24 gate tasks closed.** A gate task closes 1.0 to the scope stated in its row; any broader ambition inside the task continues after 1.0.
 
 | Task | Area | Scope for 1.0 |
 | --- | --- | --- |
 | **PROF-02** | Profiles | Deterministic marker probing and unambiguous `auto` detection across `q2`, `q2-demo`, `q2-test`, and `q2re`, rejecting mixed installs cleanly. *(Closed.)* |
 | **PROF-03** | Profiles | Strict per-profile module ABI isolation and clear x86/x64 mismatch diagnostics (`gamex86.dll` vs. `game_x64.dll`). *(Closed.)* |
 | **PROF-04** | Profiles | Profile-scoped `q2proto` handshake, server advertisement, and demo admission with zero cross-profile leakage. *(Closed.)* |
-| **CORE-01** | Core | Core stability parity (`#20` freeze-frame lerp, `SCR_AddPOI` NULL guard, removal of renderer `CVAR_USERINFO`/`CVAR_SERVERINFO` pollution, Linux SDL3 check). |
-| **CORE-02** | Core | High-refresh frame pacing without client 100% CPU busy-spin, accurate `r_maxfps`, adaptive vsync / `FIFO_RELAXED`, and X11/Wayland vsync fixes. |
+| **CORE-01** | Core | Core stability parity (`#20` freeze-frame lerp, `SCR_AddPOI` NULL guard, removal of renderer `CVAR_USERINFO`/`CVAR_SERVERINFO` pollution, Linux SDL3 check). *(Closed.)* |
+| **CORE-02** | Core | High-refresh frame pacing without client 100% CPU busy-spin, accurate `r_maxfps`, adaptive vsync / `FIFO_RELAXED`, and X11/Wayland vsync fixes. *(Closed.)* |
 | **Q2CL-01** | Games | Classic `q2` (`baseq2`, `xatrix`, `rogue`, `ctf`) retail `gamex86.dll` play, retail `3.20` saves, demos, and bidirectional peer interop. |
 | **Q2DT-01** | Games | `q2-test` October 1997 pre-release retail contract audit, isolated x86 boundary adapter, single-player play, saves, and demos. *(Closed.)* |
 | **Q2DT-02** | Games | `q2-demo` official shareware/demo (`3.05`–`3.20`, protocols `26`–`34`) archive, module, and demo-loop coverage. |
@@ -70,7 +70,6 @@ Windows x64/x86 parity is currently verified on NVIDIA RTX 4060 and Intel Iris X
 
 Every other open task, keeping its assigned priority. These remain scheduled on the roadmap but do not block 1.0:
 
-- **Core singleplayer, window lifecycle, & 32-bit OOM QoL:** `CORE-03`, `CORE-04`.
 - **Quake II ecosystem, KMQuake2/Lazarus mods, and multiplayer:** `Q2CL-02`, `Q2CL-03`, `Q2MP-01`.
 - **Quake 1 and community ecosystem:** `Q1-01`.
 - **Rendering (supersampling, combat/atmospheric FX, 1997 Software-Look & GLES 3.0, fnTech3 presentation/visibility, linear HDR/color, legacy+PBR/IBL, zero-tweak realtime lighting/CSM, volumetrics, and era-authentic retro hardware/display modes):** `REND-04`, `REND-06`, `REND-07`, `REND-08`, `REND-09`, `REND-10`, `REND-11`, `REND-12`, `REND-13`.

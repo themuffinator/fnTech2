@@ -19,6 +19,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client.h"
 #include "common/cvar.h"
 #include "common/field.h"
+#include "common/game_icon.h"
+#include "common/game_profile.h"
 #include "common/prompt.h"
 #include "common/steam.h"
 #include "shared/atomic.h"
@@ -641,6 +643,132 @@ void Sys_SetConsoleTitle(const char *title)
     }
 }
 
+static HICON sys_console_icon_big;
+static HICON sys_console_icon_small;
+
+static HICON sys_create_hicon_from_rgba(const uint8_t *rgba, int size)
+{
+    if (!rgba || size <= 0)
+        return NULL;
+
+    BITMAPV5HEADER bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bV5Size        = sizeof(bi);
+    bi.bV5Width       = size;
+    bi.bV5Height      = -size;
+    bi.bV5Planes      = 1;
+    bi.bV5BitCount    = 32;
+    bi.bV5Compression = BI_BITFIELDS;
+    bi.bV5RedMask     = 0x00FF0000u;
+    bi.bV5GreenMask   = 0x0000FF00u;
+    bi.bV5BlueMask    = 0x000000FFu;
+    bi.bV5AlphaMask   = 0xFF000000u;
+
+    HDC hdc = GetDC(NULL);
+    if (!hdc)
+        return NULL;
+
+    void *bits = NULL;
+    HBITMAP color_bmp = CreateDIBSection(hdc, (const BITMAPINFO *)&bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    ReleaseDC(NULL, hdc);
+    if (!color_bmp || !bits) {
+        if (color_bmp)
+            DeleteObject(color_bmp);
+        return NULL;
+    }
+
+    uint8_t *dst = (uint8_t *)bits;
+    size_t count = (size_t)size * (size_t)size;
+    for (size_t i = 0; i < count; i++) {
+        dst[i * 4 + 0] = rgba[i * 4 + 2];
+        dst[i * 4 + 1] = rgba[i * 4 + 1];
+        dst[i * 4 + 2] = rgba[i * 4 + 0];
+        dst[i * 4 + 3] = rgba[i * 4 + 3];
+    }
+
+    HBITMAP mask_bmp = CreateBitmap(size, size, 1, 1, NULL);
+    ICONINFO ii;
+    memset(&ii, 0, sizeof(ii));
+    ii.fIcon    = TRUE;
+    ii.hbmColor = color_bmp;
+    ii.hbmMask  = mask_bmp;
+    HICON icon = mask_bmp ? CreateIconIndirect(&ii) : NULL;
+
+    if (mask_bmp)
+        DeleteObject(mask_bmp);
+    DeleteObject(color_bmp);
+    return icon;
+}
+
+void Sys_ApplyConsoleTheme(void)
+{
+    if (!gotConsole)
+        return;
+
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    fntech2_console_theme_t theme;
+    Com_GameIcon_GetProfileTheme(profile, &theme);
+
+    char title[128];
+    Com_GameIcon_FormatWindowTitle(profile, FNTECH2_ICON_MODE_BUILTIN, COM_DEDICATED,
+                                   title, sizeof(title));
+    SetConsoleTitleA(title);
+
+    HWND con_wnd = GetConsoleWindow();
+    if (con_wnd) {
+        // Apply high-DPI profile emblem to the console titlebar and taskbar.
+        uint8_t *rgba_big = Z_Malloc(64u * 64u * 4u);
+        uint8_t *rgba_sm  = Z_Malloc(32u * 32u * 4u);
+        const char *install_dir = (sys_basedir && sys_basedir->string[0]) ? sys_basedir->string : NULL;
+        if (Com_GameIcon_RenderRGBA(profile, FNTECH2_ICON_MODE_BUILTIN, install_dir, 64, rgba_big)) {
+            HICON hbig = sys_create_hicon_from_rgba(rgba_big, 64);
+            if (hbig) {
+                if (sys_console_icon_big)
+                    DestroyIcon(sys_console_icon_big);
+                sys_console_icon_big = hbig;
+                SendMessageA(con_wnd, WM_SETICON, ICON_BIG, (LPARAM)hbig);
+            }
+        }
+        if (Com_GameIcon_RenderRGBA(profile, FNTECH2_ICON_MODE_BUILTIN, install_dir, 32, rgba_sm)) {
+            HICON hsm = sys_create_hicon_from_rgba(rgba_sm, 32);
+            if (hsm) {
+                if (sys_console_icon_small)
+                    DestroyIcon(sys_console_icon_small);
+                sys_console_icon_small = hsm;
+                SendMessageA(con_wnd, WM_SETICON, ICON_SMALL, (LPARAM)hsm);
+            }
+        }
+        Z_Free(rgba_big);
+        Z_Free(rgba_sm);
+
+        // Apply Windows 10/11 dark titlebar & subtle profile-colored caption accent when available.
+        typedef HRESULT (WINAPI *pfnDwmSetWindowAttribute)(HWND, DWORD, LPCVOID, DWORD);
+        HMODULE dwm = LoadLibraryA("dwmapi.dll");
+        if (dwm) {
+            pfnDwmSetWindowAttribute set_attr =
+                (pfnDwmSetWindowAttribute)(uintptr_t)GetProcAddress(dwm, "DwmSetWindowAttribute");
+            if (set_attr) {
+                BOOL dark = TRUE;
+                set_attr(con_wnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+                COLORREF caption = RGB(theme.caption_rgb[0], theme.caption_rgb[1], theme.caption_rgb[2]);
+                COLORREF border  = RGB(theme.accent_rgb[0],  theme.accent_rgb[1],  theme.accent_rgb[2]);
+                set_attr(con_wnd, 35 /* DWMWA_CAPTION_COLOR */, &caption, sizeof(caption));
+                set_attr(con_wnd, 34 /* DWMWA_BORDER_COLOR */,  &border,  sizeof(border));
+            }
+            FreeLibrary(dwm);
+        }
+    }
+
+    // Enable subtle VT truecolor styling on real consoles (never on redirected pipes).
+    DWORD out_mode = 0;
+    if (houtput != INVALID_HANDLE_VALUE && GetConsoleMode(houtput, &out_mode)) {
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#endif
+        SetConsoleMode(houtput, out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    }
+}
+
 static BOOL WINAPI Sys_ConsoleCtrlHandler(DWORD dwCtrlType)
 {
     if (atomic_load(&errorEntered)) {
@@ -946,6 +1074,21 @@ bool Sys_IsHeadlessSession(void)
     }
 
     return false;
+}
+
+bool Sys_GetProcessAvailableVirtualBytes(uint64_t *avail_va, uint64_t *total_va)
+{
+    MEMORYSTATUSEX ms;
+    memset(&ms, 0, sizeof(ms));
+    ms.dwLength = sizeof(ms);
+    if (!GlobalMemoryStatusEx(&ms))
+        return false;
+
+    if (avail_va)
+        *avail_va = (uint64_t)ms.ullAvailVirtual;
+    if (total_va)
+        *total_va = (uint64_t)ms.ullTotalVirtual;
+    return true;
 }
 
 bool Sys_GetExecutableDir(char *out, size_t size)

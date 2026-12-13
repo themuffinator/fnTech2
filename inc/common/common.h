@@ -174,7 +174,9 @@ extern cvar_t   *com_gameProfile;
 extern cvar_t   *com_rerelease;
 extern cvar_t   *com_headless;
 
+int  Com_HeadlessMode(void);
 bool Com_IsHeadless(void);
+bool Com_IsWindowless(void);
 void Com_SetRuntimeHeadless(bool headless);
 
 extern cvar_t   *allow_download;

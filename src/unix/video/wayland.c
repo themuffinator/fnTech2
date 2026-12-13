@@ -21,6 +21,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "common/cvar.h"
 #include "common/cmd.h"
 #include "common/common.h"
+#include "common/game_icon.h"
+#include "common/game_profile.h"
 #include "common/zone.h"
 #include "client/client.h"
 #include "client/input.h"
@@ -54,6 +56,11 @@ struct output {
     struct wl_list surf;
     uint32_t id;
     int scale;
+    int x;
+    int y;
+    int width;
+    int height;
+    char name[64];
     struct wl_output *wl_output;
 };
 
@@ -560,11 +567,23 @@ static void output_handle_geometry(void *data, struct wl_output *wl_output, int3
                                    int32_t physical_width, int32_t physical_height, int32_t subpixel,
                                    const char *make, const char *model, int32_t transform)
 {
+    struct output *output = data;
+    output->x = x;
+    output->y = y;
+    if (make && make[0] && model && model[0])
+        Q_snprintf(output->name, sizeof(output->name), "%s %s", make, model);
+    else if (model && model[0])
+        Q_strlcpy(output->name, model, sizeof(output->name));
 }
 
 static void output_handle_mode(void *data, struct wl_output *wl_output, uint32_t flags,
                                int32_t width, int32_t height, int32_t refresh)
 {
+    struct output *output = data;
+    if (flags & WL_OUTPUT_MODE_CURRENT) {
+        output->width = width;
+        output->height = height;
+    }
 }
 
 static void output_handle_done(void *data, struct wl_output *wl_output)
@@ -617,7 +636,7 @@ static void registry_global(void *data, struct wl_registry *wl_registry,
     }
 
     if (!strcmp(interface, wl_output_interface.name)) {
-        struct output *output = Z_Malloc(sizeof(*output));
+        struct output *output = Z_Mallocz(sizeof(*output));
         output->id = name;
         output->scale = 1;
         output->wl_output = wl_registry_bind(wl_registry, name, &wl_output_interface, 2);
@@ -880,10 +899,74 @@ static void swap_interval(int val)
     Com_EPrintf("eglSwapInterval(%d) failed with error %#x\n", val, eglGetError());
 }
 
+static int get_displays(vid_display_info_t *out, int max_displays)
+{
+    if (!out || max_displays <= 0)
+        return 0;
+
+    int count = 0;
+    struct output *output;
+    wl_list_for_each(output, &wl.outputs, link) {
+        if (count >= max_displays)
+            break;
+        vid_display_info_t *d = &out[count];
+        memset(d, 0, sizeof(*d));
+        d->index       = count;
+        d->x           = output->x;
+        d->y           = output->y;
+        d->width       = output->width > 0 ? output->width : wl.width;
+        d->height      = output->height > 0 ? output->height : wl.height;
+        d->work_x      = d->x;
+        d->work_y      = d->y;
+        d->work_width  = d->width;
+        d->work_height = d->height;
+        d->primary     = (count == 0);
+        if (output->name[0])
+            Q_strlcpy(d->name, output->name, sizeof(d->name));
+        else
+            Q_snprintf(d->name, sizeof(d->name), "Wayland Output %d", count + 1);
+        count++;
+    }
+    return count;
+}
+
+static struct wl_output *get_selected_wl_output(void)
+{
+    int target = VID_GetDisplayIndex();
+    int idx = 0;
+    struct output *output;
+    wl_list_for_each(output, &wl.outputs, link) {
+        if (idx == target)
+            return output->wl_output;
+        idx++;
+    }
+    return NULL;
+}
+
+static void update_icon(void)
+{
+    if (!wl.frame)
+        return;
+
+    int mode = cl_gameIcon ? cl_gameIcon->integer : FNTECH2_ICON_MODE_BUILTIN;
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    char title[128], app_id[96];
+
+    Com_GameIcon_FormatWindowTitle(profile, mode, false, title, sizeof(title));
+    Com_GameIcon_FormatAppId(profile, mode, app_id, sizeof(app_id));
+    libdecor_frame_set_title(wl.frame, title);
+    libdecor_frame_set_app_id(wl.frame, app_id);
+}
+
+static bool is_headless(void)
+{
+    return Com_IsWindowless();
+}
+
 static void set_mode(void)
 {
-    if (vid_fullscreen->integer)
-        libdecor_frame_set_fullscreen(wl.frame, NULL);
+    if (VID_GetDisplayMode() != VID_MODE_WINDOWED && !Com_IsHeadless())
+        libdecor_frame_set_fullscreen(wl.frame, get_selected_wl_output());
     else
         libdecor_frame_unset_fullscreen(wl.frame);
 }
@@ -1327,7 +1410,9 @@ const vid_driver_t vid_wayland = {
 
     .set_mode = set_mode,
     .get_mode_list = get_mode_list,
+    .get_displays = get_displays,
     .get_dpi_scale = get_dpi_scale,
+    .update_icon = update_icon,
 
     .get_proc_addr = get_proc_addr,
     .swap_buffers = swap_buffers,
@@ -1345,4 +1430,5 @@ const vid_driver_t vid_wayland = {
     .warp_mouse = warp_mouse,
     .get_mouse_motion = get_mouse_motion,
     .get_native_window = get_native_window,
+    .is_headless = is_headless,
 };

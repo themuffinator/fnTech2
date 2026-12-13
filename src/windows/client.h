@@ -104,6 +104,15 @@ typedef struct {
 
     SHORT   gamma_cust[3][256];
     SHORT   gamma_orig[3][256];
+    char    gamma_device[CCHDEVICENAME];
+    bool    gamma_baseline_valid;
+    bool    gamma_applied;
+
+    char    fullscreen_device[CCHDEVICENAME];
+    bool    exclusive_fullscreen;
+
+    HICON   icon_big;
+    HICON   icon_small;
 
     // x and y specify position of non-client area on the screen
     // width and height specify size of client area
@@ -153,10 +162,13 @@ extern win_state_t      win;
 
 void Win_Init(void);
 void Win_Shutdown(void);
+void Win_FatalShutdown(void);
 char *Win_GetModeList(void);
-int Win_GetDpiScale(void);
+int  Win_GetDisplays(vid_display_info_t *out, int max_displays);
+int  Win_GetDpiScale(void);
 void Win_SetMode(void);
 void Win_UpdateGamma(const byte *table);
+void Win_UpdateIcon(void);
 void Win_PumpEvents(void);
 char *Win_GetClipboardData(void);
 void Win_SetClipboardData(const char *data);

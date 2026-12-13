@@ -295,14 +295,28 @@ static const char *MOD_ValidateMD2(const dmd2header_t *header, size_t length)
     return NULL;
 }
 
-static void MOD_HunkBegin(model_t *model)
+static void MOD_HunkBeginSized(model_t *model, size_t estimated_bytes)
 {
     if (gl_static.use_gpu_lerp) {
         Hunk_Begin(&temp_hunk[0], MOD_MAXSIZE_GPU);
         Hunk_Begin(&temp_hunk[1], MOD_MAXSIZE_CPU);
     } else {
-        Hunk_Begin(&model->hunk, MOD_MAXSIZE_CPU);
+        size_t max_reserve = MOD_MAXSIZE_CPU;
+        if (sizeof(void *) == 4 && estimated_bytes > 0) {
+            // Avoid reserving 4 MiB of Win32 virtual address space per tiny model.
+            size_t scaled = estimated_bytes * 6u + (256u * 1024u);
+            if (scaled < 256u * 1024u)
+                scaled = 256u * 1024u;
+            if (scaled < max_reserve)
+                max_reserve = scaled;
+        }
+        Hunk_Begin(&model->hunk, max_reserve);
     }
+}
+
+static void MOD_HunkBegin(model_t *model)
+{
+    MOD_HunkBeginSized(model, 0);
 }
 
 static bool MOD_AllocMesh(model_t *model, maliasmesh_t *mesh)
@@ -449,7 +463,7 @@ static int MOD_LoadMD2(model_t *model, const void *rawdata, size_t length)
         return Q_ERR_INVALID_FORMAT;
     }
 
-    MOD_HunkBegin(model);
+    MOD_HunkBeginSized(model, length);
 
     model->type = MOD_ALIAS;
     model->nummeshes = 1;
@@ -729,7 +743,7 @@ static int MOD_LoadMD3(model_t *model, const void *rawdata, size_t length)
         return Q_ERR_INVALID_FORMAT;
     }
 
-    MOD_HunkBegin(model);
+    MOD_HunkBeginSized(model, length);
 
     model->type = MOD_ALIAS;
     model->numframes = header.num_frames;
@@ -788,7 +802,7 @@ static int MOD_LoadSKM(model_t *model, const void *rawdata, size_t length)
     if (ret < 0)
         return ret;
 
-    MOD_HunkBegin(model);
+    MOD_HunkBeginSized(model, length);
 
     model->type = MOD_ALIAS;
     model->numframes = (int)baked.num_frames;

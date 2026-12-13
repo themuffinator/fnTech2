@@ -111,12 +111,14 @@ typedef struct {
     void        (*release_texture)(uint32_t tex);
 
     void        (*enum_maps)(void (*sink)(const char *title, const char *bsp, void *ctx), void *ctx);
-    void        (*enum_saves)(void (*sink)(const char *slot, const char *comment, void *ctx), void *ctx);
+    void        (*enum_saves)(void (*sink)(const char *slot, const char *label, const char *comment,
+                                           bool occupied, bool writable, bool deletable, void *ctx), void *ctx);
     void        (*enum_demos)(void (*sink)(const char *name, const char *ext, void *ctx), void *ctx);
     void        (*enum_mods)(void (*sink)(const char *title, const char *dir, void *ctx), void *ctx);
     void        (*enum_player_models)(void (*sink)(const char *model, void *ctx), void *ctx);
     void        (*enum_player_skins)(const char *model, void (*sink)(const char *skin, void *ctx), void *ctx);
     void        (*enum_audio_devices)(void (*sink)(const char *device_name, void *ctx), void *ctx);
+    void        (*enum_displays)(void (*sink)(int index, const char *label, void *ctx), void *ctx);
     bool        (*get_now_playing)(char *out_buf, size_t buf_size, bool *out_paused);
     void        (*enum_gamepads)(void (*sink)(int index, const char *name, void *ctx), void *ctx);
     bool        (*get_gamepad_telemetry)(rml_bridge_gamepad_telemetry_t *out);

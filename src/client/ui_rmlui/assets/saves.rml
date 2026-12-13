@@ -13,7 +13,8 @@
                 <div class="pill pill-accent">{{profile_title}}</div>
             </div>
             <div class="toolbar">
-                <div class="btn btn-primary btn-sm" data-if="in_game" data-event-click="action('quicksave')">Quick Save</div>
+                <div class="btn btn-primary btn-sm" data-if="in_game" data-event-click="action('quicksave')">Quick Save (F6)</div>
+                <div class="btn btn-sm" data-event-click="action('quickload')">Quick Load (F9)</div>
                 <div class="btn btn-sm" data-event-click="action('back')">Back</div>
             </div>
         </div>
@@ -24,19 +25,33 @@
                 <div class="col-grow">MAP / DESCRIPTION</div>
                 <div class="col-sm">LOAD</div>
                 <div class="col-sm" data-if="in_game">SAVE</div>
+                <div class="col-sm">DELETE</div>
             </div>
             <div class="table-row" data-for="sv : vis_saves">
-                <div class="col-md">{{sv.slot}}</div>
+                <div class="col-md">{{sv.label}}</div>
                 <div class="col-grow">{{sv.comment}}</div>
-                <div class="col-sm"><span class="btn btn-sm" data-event-click="load_save(sv.slot)">Load</span></div>
-                <div class="col-sm" data-if="in_game"><span class="btn btn-primary btn-sm" data-event-click="write_save(sv.slot)">Save</span></div>
+                <div class="col-sm"><span class="btn btn-sm" data-if="sv.occupied" data-event-click="load_save(sv.slot)">Load</span></div>
+                <div class="col-sm" data-if="in_game"><span class="btn btn-primary btn-sm" data-if="sv.writable" data-event-click="write_save(sv.slot)">Save</span></div>
+                <div class="col-sm"><span class="btn btn-danger btn-sm" data-if="sv.deletable" data-event-click="delete_save(sv.slot)">Delete</span></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Save Overwrite / Delete Confirmation Modal -->
+    <div class="modal-scrim" data-if="save_modal_open">
+        <div class="modal-box">
+            <div class="card-title">{{save_modal_title}}</div>
+            <div class="card-meta">{{save_modal_body}}</div>
+            <div class="modal-actions">
+                <div class="btn btn-sm" data-event-click="action('cancel_save_modal')">Cancel</div>
+                <div class="btn btn-danger btn-sm" data-event-click="action('confirm_save_modal')">{{save_modal_confirm_label}}</div>
             </div>
         </div>
     </div>
 
     <div class="prompt-bar">
         <div class="prompt-items">
-            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Load / Save</span></div>
+            <div class="prompt-item"><span class="glyph">{{prompt_select}}</span><span>Load / Save / Delete</span></div>
             <div class="prompt-item"><span class="glyph">{{prompt_back}}</span><span>Back</span></div>
         </div>
         <div>{{status_notice}}</div>

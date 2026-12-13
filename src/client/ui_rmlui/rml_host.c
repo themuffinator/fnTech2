@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "../ui/ui.h"
 #include "../client.h"
 #include "client/gamepad.h"
+#include "client/save_ui.h"
 #include "client/ui_modern.h"
 #include "client/presets.h"
 #include "client/video.h"
@@ -45,6 +46,7 @@ static unsigned g_hud_last_ms;
 static int      g_hud_frames;
 static unsigned g_last_audio_dev_gen;
 static unsigned g_last_gamepad_gen;
+static uint32_t g_last_save_gen;
 
 static cvar_t   *ui_backend;
 static cvar_t   *ui_rmlui;
@@ -324,30 +326,52 @@ static void Host_EnumMaps(void (*sink)(const char *title, const char *bsp, void 
     }
 }
 
-static void Host_EnumSaves(void (*sink)(const char *slot, const char *comment, void *ctx), void *ctx)
+static void Host_EnumSaves(void (*sink)(const char *slot, const char *label, const char *comment,
+                                        bool occupied, bool writable, bool deletable, void *ctx), void *ctx)
 {
     if (!sink) return;
 
-    if (Com_GameIsQ1()) {
-        for (int i = 0; i < 8; ++i) {
-            char slot[16];
-            char path[32];
-            Q_snprintf(slot, sizeof(slot), "s%d", i);
-            Q_snprintf(path, sizeof(path), "s%d.sav", i);
-            const char *comment = FS_FileExists(path) ? "Quake Save Slot" : "Empty";
-            sink(slot, comment, ctx);
-        }
+    save_ui_snapshot_t snap;
+    bool ready = SaveUI_GetSnapshot(&snap);
+    g_last_save_gen = snap.generation;
+
+    if (!ready && snap.count == 0) {
+        sink("...", "Scanning...", "Scanning save directory...", false, false, false, ctx);
         return;
     }
 
-    static const char *const kSlots[] = {
-        "quick", "save0", "save1", "save2", "save3",
-        "save4", "save5", "save6", "save7"
-    };
-    for (size_t i = 0; i < q_countof(kSlots); ++i) {
-        char *info = SV_GetSaveInfo(kSlots[i]);
-        sink(kSlots[i], info ? info : "Empty", ctx);
-        if (info) Z_Free(info);
+    for (int i = 0; i < snap.count; ++i) {
+        const save_ui_entry_t *e = &snap.entries[i];
+        const char *comment = e->occupied ? e->comment : "Empty";
+        sink(e->slot, e->label[0] ? e->label : e->slot, comment,
+             e->occupied, e->writable, e->deletable, ctx);
+    }
+}
+
+static void Host_EnumDisplays(void (*sink)(int index, const char *label, void *ctx), void *ctx)
+{
+    if (!sink) return;
+
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int count = VID_GetDisplays(displays, VID_MAX_DISPLAYS);
+    if (count <= 0) {
+        sink(0, "Display 1 (Primary)", ctx);
+        return;
+    }
+
+    for (int i = 0; i < count; ++i) {
+        char label[128];
+        int w = displays[i].width;
+        int h = displays[i].height;
+        const char *name = displays[i].name[0] ? displays[i].name : "Display";
+        if (w > 0 && h > 0) {
+            Q_snprintf(label, sizeof(label), "%d: %s (%dx%d)%s",
+                       i + 1, name, w, h, displays[i].primary ? " [Primary]" : "");
+        } else {
+            Q_snprintf(label, sizeof(label), "%d: %s%s",
+                       i + 1, name, displays[i].primary ? " [Primary]" : "");
+        }
+        sink(i, label, ctx);
     }
 }
 
@@ -550,6 +574,7 @@ static bool EnsureRuntime(void)
     host.enum_player_models     = Host_EnumPlayerModels;
     host.enum_player_skins      = Host_EnumPlayerSkins;
     host.enum_audio_devices     = Host_EnumAudioDevices;
+    host.enum_displays          = Host_EnumDisplays;
     host.get_now_playing        = Host_GetNowPlaying;
     host.enum_gamepads          = Host_EnumGamepads;
     host.get_gamepad_telemetry  = Host_GetGamepadTelemetry;
@@ -894,9 +919,13 @@ void UI_Modern_Frame(int msec)
         return;
     unsigned dev_gen = S_GetOutputDeviceListGeneration();
     unsigned gp_gen = IN_Gamepad_GetTopologyGeneration();
-    if (dev_gen != g_last_audio_dev_gen || gp_gen != g_last_gamepad_gen) {
+    save_ui_snapshot_t save_snap;
+    SaveUI_GetSnapshot(&save_snap);
+    if (dev_gen != g_last_audio_dev_gen || gp_gen != g_last_gamepad_gen ||
+        save_snap.generation != g_last_save_gen) {
         g_last_audio_dev_gen = dev_gen;
         g_last_gamepad_gen = gp_gen;
+        g_last_save_gen = save_snap.generation;
         RmlBridge_SyncFromCvars(g_rml);
     }
     RmlBridge_Tick(g_rml, Host_GetTimeSec());

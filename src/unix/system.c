@@ -21,6 +21,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
+#include "common/game_icon.h"
+#include "common/game_profile.h"
 #include "common/steam.h"
 #if USE_REF
 #include "client/video.h"
@@ -89,8 +91,63 @@ bool Sys_IsMainThread(void)
 
 bool Sys_IsHeadlessSession(void)
 {
+    const char *disp = getenv("DISPLAY");
+    const char *wl   = getenv("WAYLAND_DISPLAY");
+    if ((!disp || !disp[0]) && (!wl || !wl[0]))
+        return true;
     return false;
 }
+
+bool Sys_GetProcessAvailableVirtualBytes(uint64_t *avail_va, uint64_t *total_va)
+{
+    uint64_t total = (sizeof(void *) == 4) ? (3ULL * 1024ULL * 1024ULL * 1024ULL)
+                                           : (128ULL * 1024ULL * 1024ULL * 1024ULL);
+    uint64_t used = 0;
+
+    FILE *fp = fopen("/proc/self/status", "r");
+    if (fp) {
+        char line[256];
+        while (fgets(line, sizeof(line), fp)) {
+            unsigned long long kb = 0;
+            if (sscanf(line, "VmSize: %llu kB", &kb) == 1) {
+                used = (uint64_t)kb * 1024ULL;
+                break;
+            }
+        }
+        fclose(fp);
+    }
+
+    if (total_va)
+        *total_va = total;
+    if (avail_va)
+        *avail_va = (total > used) ? (total - used) : 0;
+    return true;
+}
+
+#if USE_SYSCON
+void Sys_ApplyConsoleTheme(void)
+{
+    if (!isatty(STDOUT_FILENO))
+        return;
+
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    char title[128];
+    Com_GameIcon_FormatWindowTitle(profile, FNTECH2_ICON_MODE_BUILTIN, COM_DEDICATED,
+                                   title, sizeof(title));
+    Sys_SetConsoleTitle(title);
+
+    if (!getenv("NO_COLOR")) {
+        fntech2_console_theme_t theme;
+        Com_GameIcon_GetProfileTheme(profile, &theme);
+        fprintf(stdout, "\033[38;2;%u;%u;%um[%s]\033[0m\n",
+                (unsigned)theme.accent_rgb[0],
+                (unsigned)theme.accent_rgb[1],
+                (unsigned)theme.accent_rgb[2],
+                title);
+        fflush(stdout);
+    }
+}
+#endif
 
 bool Sys_GetExecutableDir(char *out, size_t size)
 {

@@ -13,10 +13,12 @@ version.
 */
 
 #include "q1/q1_server.h"
+#include "client/client.h"
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
 #include "common/zone.h"
+#include "server/server.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -127,14 +129,19 @@ bool Q1_SV_SaveGame(const char *name)
     }
 
     char path[MAX_QPATH];
+    char tmp_path[MAX_QPATH];
     if (!Q1_BuildSavePath(name, path, sizeof(path))) {
+        return false;
+    }
+    if (Q_snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path) >= sizeof(tmp_path)) {
+        Com_EPrintf("ERROR: save path too long: %s\n", path);
         return false;
     }
 
     qhandle_t f = 0;
-    int64_t ret = FS_OpenFile(path, &f, FS_MODE_WRITE);
+    int64_t ret = FS_OpenFile(tmp_path, &f, FS_MODE_WRITE);
     if (ret < 0 || !f) {
-        Com_EPrintf("ERROR: couldn't open %s for writing.\n", path);
+        Com_EPrintf("ERROR: couldn't open %s for writing.\n", tmp_path);
         return false;
     }
 
@@ -167,8 +174,65 @@ bool Q1_SV_SaveGame(const char *name)
         Q1_ED_Write(f, Q1_EDICT_NUM(i));
     }
 
-    FS_CloseFile(f);
+    if (FS_CloseFile(f) < 0) {
+        FS_RemoveFile(tmp_path);
+        Com_EPrintf("ERROR: failed closing %s.\n", tmp_path);
+        return false;
+    }
+
+    if (FS_RenameFile(tmp_path, path) < 0) {
+        FS_RemoveFile(tmp_path);
+        Com_EPrintf("ERROR: couldn't atomically replace %s.\n", path);
+        return false;
+    }
+
+    CL_InvalidateSaveScan();
     Com_Printf("Saved Quake 1 game to %s.\n", path);
+    return true;
+}
+
+bool Q1_SV_Quicksave(void)
+{
+    int slots = SV_GetQuicksaveSlots();
+    if (slots > 1) {
+        char oldest[MAX_QPATH], oldest_path[MAX_QPATH];
+        SV_FormatRotatingSlotName("quick", slots - 1, oldest, sizeof(oldest));
+        if (Q1_BuildSavePath(oldest, oldest_path, sizeof(oldest_path)))
+            FS_RemoveFile(oldest_path);
+
+        for (int i = slots - 2; i >= 0; i--) {
+            char from_slot[MAX_QPATH], to_slot[MAX_QPATH];
+            char from_path[MAX_QPATH], to_path[MAX_QPATH];
+            SV_FormatRotatingSlotName("quick", i, from_slot, sizeof(from_slot));
+            SV_FormatRotatingSlotName("quick", i + 1, to_slot, sizeof(to_slot));
+            if (Q1_BuildSavePath(from_slot, from_path, sizeof(from_path)) &&
+                Q1_BuildSavePath(to_slot, to_path, sizeof(to_path)) &&
+                FS_FileExistsEx(from_path, FS_TYPE_REAL | FS_PATH_GAME)) {
+                FS_RenameFile(from_path, to_path);
+            }
+        }
+    }
+
+    return Q1_SV_SaveGame("quick");
+}
+
+bool Q1_SV_Quickload(int index)
+{
+    char slot[MAX_QPATH];
+    SV_FormatRotatingSlotName("quick", Q_clip(index, 0, 9), slot, sizeof(slot));
+    return Q1_SV_LoadGame(slot);
+}
+
+bool Q1_SV_DeleteSave(const char *name)
+{
+    char path[MAX_QPATH];
+    if (!Q1_BuildSavePath(name, path, sizeof(path)))
+        return false;
+    if (!FS_FileExistsEx(path, FS_TYPE_REAL | FS_PATH_GAME))
+        return false;
+    if (FS_RemoveFile(path) < 0)
+        return false;
+    CL_InvalidateSaveScan();
     return true;
 }
 
@@ -202,6 +266,8 @@ bool Q1_SV_LoadGame(const char *name)
     if (!Q1_BuildSavePath(name, path, sizeof(path))) {
         return false;
     }
+
+    CL_NotifySaveLoadStarting();
 
     byte *raw = NULL;
     int len = FS_LoadFileEx(path, (void **)&raw, FS_TYPE_REAL | FS_PATH_GAME, TAG_GENERAL);

@@ -77,3 +77,74 @@ def test_profile_protocol_and_abi_boundaries() -> None:
 
     gamedll_c = (ROOT / "src" / "common" / "gamedll.c").read_text(encoding="utf-8")
     assert "Com_ProbeBinaryArchitecture(" in gamedll_c
+
+
+def test_core03_qol_contracts() -> None:
+    cl_main_c = (ROOT / "src" / "client" / "main.c").read_text(encoding="utf-8")
+    assert '"cl_pause_on_unfocus"' in cl_main_c
+    assert '"cl_loadpaused"' in cl_main_c
+    assert "CL_NotifySaveLoadStarting" in cl_main_c
+    assert "CL_TryDismissLoadPause" in cl_main_c
+
+    save_c = (ROOT / "src" / "server" / "save.c").read_text(encoding="utf-8")
+    assert '"sv_quicksave_slots"' in save_c
+    assert '"sv_autosave_slots"' in save_c
+    assert '"quicksave"' in save_c
+    assert '"quickload"' in save_c
+    assert '"deletesave"' in save_c
+    assert "commit_save_dir_atomic(" in save_c
+    assert "FS_WriteFileAtomic(" in save_c
+
+    q1_save_c = (ROOT / "src" / "q1" / "q1_save.c").read_text(encoding="utf-8")
+    assert "Q1_SV_Quicksave(" in q1_save_c
+    assert "Q1_SV_Quickload(" in q1_save_c
+    assert "Q1_SV_DeleteSave(" in q1_save_c
+
+    cmodel_c = (ROOT / "src" / "common" / "cmodel.c").read_text(encoding="utf-8")
+    assert '"sv_map_fixes"' in cmodel_c
+    assert "CM_FormatMapFixEntPath(" in cmodel_c
+    assert "CM_ValidateEntityString(" in cmodel_c
+    assert "CM_ApplyBuiltinMapFixes(" in cmodel_c
+
+    mod_cfg_c = (ROOT / "src" / "client" / "mod_config.c").read_text(encoding="utf-8")
+    assert '"fs_mod_config_isolation"' in mod_cfg_c
+    assert "ModCfg_CaptureBaseSnapshot(" in mod_cfg_c
+    assert "ModCfg_RestoreBaseSnapshot(" in mod_cfg_c
+    assert "ModCfg_FormatDeltaBuffer(" in mod_cfg_c
+
+    saves_rml = (ROOT / "src" / "client" / "ui_rmlui" / "assets" / "saves.rml").read_text(encoding="utf-8")
+    assert "save_modal_open" in saves_rml
+    assert "delete_save(sv.slot)" in saves_rml
+    assert "action('quickload')" in saves_rml
+
+
+def test_core04_polish_and_oom_contracts() -> None:
+    refresh_c = (ROOT / "src" / "client" / "refresh.c").read_text(encoding="utf-8")
+    assert '"r_ignorehwgamma", "1"' in refresh_c
+    assert '"r_noFastRestart"' in refresh_c
+    assert '"vid_display"' in refresh_c
+    assert '"cl_gameIcon"' in refresh_c
+    assert "VID_TryFastRestart(" in refresh_c
+
+    win_client_c = (ROOT / "src" / "windows" / "client.c").read_text(encoding="utf-8")
+    assert "SM_REMOTESESSION" in win_client_c
+    assert "WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW" in win_client_c
+    assert "VID_ClampWindowRectToWorkAreas(" in win_client_c
+    assert "VID_ShouldUseHardwareGamma(" in win_client_c
+
+    meson_build = (ROOT / "meson.build").read_text(encoding="utf-8")
+    assert "/LARGEADDRESSAWARE" in meson_build
+    assert "--large-address-aware" in meson_build
+
+    vk_alloc_c = (ROOT / "src" / "rend_vk" / "vk_alloc.c").read_text(encoding="utf-8")
+    assert "VK_Alloc_Trim(" in vk_alloc_c
+    assert "Com_MemBudget_NoteOOMFallback(" in vk_alloc_c
+
+    texture_c = (ROOT / "src" / "refresh" / "texture.c").read_text(encoding="utf-8")
+    assert "Com_MemBudget_GetLiveState(" in texture_c
+    assert "GL_OUT_OF_MEMORY" in texture_c
+
+    common_c = (ROOT / "src" / "common" / "common.c").read_text(encoding="utf-8")
+    assert "Com_HeadlessMode(void)" in common_c
+    assert "Sys_ApplyConsoleTheme()" in common_c
+

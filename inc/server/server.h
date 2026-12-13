@@ -52,6 +52,14 @@ bool MVD_GetDemoStatus(float *progress, bool *paused, int *framenum);
 
 #if USE_SAVEGAMES
 char *SV_GetSaveInfo(const char *dir);
+void  SV_FormatRotatingSlotName(const char *prefix, int index, char *out, size_t out_size);
+int   SV_GetQuicksaveSlots(void);
+int   SV_GetAutosaveSlots(void);
+bool  SV_DeleteSaveSlot(const char *dir);
 #else
 #define SV_GetSaveInfo(dir) NULL
+#define SV_FormatRotatingSlotName(prefix, index, out, out_size) ((void)0)
+#define SV_GetQuicksaveSlots() 3
+#define SV_GetAutosaveSlots()  3
+#define SV_DeleteSaveSlot(dir) false
 #endif

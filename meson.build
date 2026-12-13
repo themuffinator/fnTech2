@@ -21,6 +21,7 @@ common_src = [
   'src/common/field.c',
   'src/common/fifo.c',
   'src/common/files.c',
+  'src/common/game_icon.cpp',
   'src/common/game_profile.cpp',
   'src/common/game_profile_engine.c',
   'src/common/game3_convert.c',
@@ -32,6 +33,7 @@ common_src = [
   'src/common/loc.c',
   'src/common/math.c',
   'src/common/mdfour.c',
+  'src/common/mem_budget.c',
   'src/common/msg.c',
   'src/common/net/chan.c',
   'src/common/net/net.c',
@@ -126,6 +128,7 @@ common_src = [
   'inc/common/field.h',
   'inc/common/fifo.h',
   'inc/common/files.h',
+  'inc/common/game_icon.h',
   'inc/common/game_manager.h',
   'inc/common/game_profile.h',
   'inc/common/gamedll.h',
@@ -134,6 +137,7 @@ common_src = [
   'inc/common/loc.h',
   'inc/common/math.h',
   'inc/common/mdfour.h',
+  'inc/common/mem_budget.h',
   'inc/common/msg.h',
   'inc/common/online.h',
   'inc/common/online_provider_api.h',
@@ -180,13 +184,16 @@ client_src = [
   'src/client/keys.c',
   'src/client/locs.c',
   'src/client/main.c',
+  'src/client/mod_config.c',
   'src/client/newfx.c',
   'src/client/parse.c',
   'src/client/precache.c',
   'src/client/predict.c',
   'src/client/presets.c',
   'src/client/refresh.c',
+  'src/client/save_ui.c',
   'src/client/screen.c',
+  'src/client/vid_policy.c',
   'src/client/sound/main.c',
   'src/client/sound/mem.c',
   'src/client/sound/qal_hotplug.c',
@@ -483,12 +490,17 @@ if cc.get_argument_syntax() == 'gcc'
     if cpu == 'x86_64'
       exe_link_args += '-Wl,--high-entropy-va,--image-base=0x140000000'
       dll_link_args += '-Wl,--high-entropy-va,--image-base=0x180000000'
+    elif cpu == 'x86'
+      exe_link_args += '-Wl,--large-address-aware'
     endif
 
     dll_link_args += '-static-libgcc'
   endif
 elif cc.get_id() == 'msvc'
   common_args += ['/wd4146', '/wd4244', '/wd4305', '/D_CRT_SECURE_NO_WARNINGS', '/wd4267', '/wd4018']
+  if cpu == 'x86'
+    exe_link_args += '/LARGEADDRESSAWARE'
+  endif
 endif
 
 # MacOS linker warning fix taken from ffmpeg meson wrapper
@@ -1027,6 +1039,7 @@ if get_option('build-server')
 endif
 
 launcher_core_src = [
+  'src/common/game_icon.cpp',
   'src/common/game_profile.cpp',
   'src/launcher/launcher_catalog.cpp',
   'src/launcher/launcher_discovery.cpp',
@@ -1381,6 +1394,33 @@ if get_option('unit-tests')
     install: false,
   )
   test('gamepad_motion_tests', gamepad_motion_tests)
+
+  core_features_deps = [cc.find_library('m', required: false)]
+  if win32
+    core_features_deps += [
+      cc.find_library('user32'),
+      cc.find_library('gdi32'),
+      cc.find_library('shell32'),
+    ]
+  endif
+  core_features_tests = executable('core_features_tests',
+    'tests/core_features_tests.c',
+    'src/client/vid_policy.c',
+    'src/client/mod_config.c',
+    'src/common/cmodel.c',
+    'src/common/crc.c',
+    'src/common/game_icon.cpp',
+    'src/common/game_profile.cpp',
+    'src/common/math.c',
+    'src/common/mem_budget.c',
+    'src/shared/shared.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + ['-DUSE_CLIENT=1'],
+    cpp_args: ['-DFNTECH2_GAME_PROFILE_TEST_ONLY=1'],
+    dependencies: core_features_deps,
+    install: false,
+  )
+  test('core_features_tests', core_features_tests)
 
   if rmlui_built
     rmlui_core_tests = executable('rmlui_core_tests',

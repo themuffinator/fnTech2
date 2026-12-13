@@ -53,9 +53,10 @@ void    FS_Shutdown(void);
 void    FS_Restart(bool total);
 void    FS_AddConfigFiles(bool init);
 
-#if USE_CLIENT
 int FS_RenameFile(const char *from, const char *to);
-#endif
+int FS_RemoveFile(const char *path);
+int FS_WriteFileAtomic(const char *path, const void *data, size_t len);
+bool FS_IsModActive(void);
 
 int FS_CreatePath(char *path);
 

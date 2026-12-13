@@ -1,0 +1,58 @@
+{
+  "record": "2026-12-13-core-gates-closure",
+  "date": "2026-12-13",
+  "tasks_closed": [
+    "CORE-01",
+    "CORE-02",
+    "CORE-03",
+    "CORE-04"
+  ],
+  "builds": {
+    "win64": {
+      "build_dir": "meson/build/win64-dev",
+      "compiler": "msvc 19.50.35724 x64",
+      "unit_tests_passed": 20,
+      "unit_tests_total": 20
+    },
+    "win32": {
+      "build_dir": "meson/build/win32-dev",
+      "compiler": "msvc 19.44.35222 x86",
+      "werror": true,
+      "large_address_aware": true,
+      "unit_tests_passed": 20,
+      "unit_tests_total": 20
+    },
+    "linux_x64_wsl2": {
+      "build_dir": "/var/tmp/fntech2-linux-build",
+      "compiler": "gcc 13.3.0 x86_64",
+      "sdl3_version": "3.4.22",
+      "unit_tests_passed": 19,
+      "unit_tests_total": 19
+    }
+  },
+  "runtime_probes": {
+    "win64_q2re_gl_headless2": "PASS",
+    "win64_q1_gl_headless2": "PASS",
+    "win64_q2re_mod_config_isolation": "PASS",
+    "win64_q2re_vulkan_headless2": "PASS",
+    "win64_q2re_classic_ui": "PASS",
+    "win32_pe_large_address_aware": "PASS",
+    "win32_q2_sv_map_fixes_hangar1_09a0": "PASS",
+    "win32_q2_oom_stress_256mb_gl": "PASS",
+    "win32_q2_oom_stress_256mb_vk": "PASS",
+    "linux_x64_sdl3_x11_q2": "PASS",
+    "linux_x64_sv_map_fixes_hangar1_09a0": "PASS",
+    "linux_x64_sdl3_wayland_q1": "PASS",
+    "linux_x64_native_x11_swap_and_pacing": "PASS",
+    "linux_x64_native_wayland_swap_and_pacing": "PASS",
+    "linux_x64_mod_config_isolation": "PASS"
+  },
+  "linux_pacing_measurements": {
+    "x11_120f_60fps": { "wall_sec": 2.628, "cpu_sec": 1.121, "cpu_ratio": 0.43 },
+    "x11_180f_120fps": { "wall_sec": 3.632, "cpu_sec": 1.590, "cpu_ratio": 0.44 },
+    "wayland_120f_60fps": { "wall_sec": 2.846, "cpu_sec": 0.971, "cpu_ratio": 0.34 },
+    "wayland_180f_120fps": { "wall_sec": 3.664, "cpu_sec": 1.288, "cpu_ratio": 0.35 },
+    "sdl_120f_60fps": { "wall_sec": 2.631, "cpu_sec": 1.063, "cpu_ratio": 0.40 },
+    "sdl_180f_120fps": { "wall_sec": 3.605, "cpu_sec": 1.544, "cpu_ratio": 0.43 }
+  }
+}

@@ -169,8 +169,10 @@ const std::vector<SettingDef> &GetSettingDefs()
         /* Tab 1: Display */
         { "r_renderer", "Rendering Backend", "Switch live between OpenGL and Vulkan", 1, true, false, SETTINGS_DEP_VULKAN_COMPILED,
           { { "opengl", "OpenGL" }, { "vulkan", "Vulkan" } } },
-        { "vid_fullscreen", "Display Mode", "Windowed or Fullscreen output", 1, true, false, SETTINGS_DEP_ALWAYS,
-          { { "0", "Windowed" }, { "1", "Fullscreen" } } },
+        { "vid_fullscreen", "Display Mode", "Windowed, Borderless Fullscreen, or Exclusive Fullscreen", 1, true, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Windowed" }, { "1", "Borderless Fullscreen" }, { "2", "Exclusive Fullscreen" } } },
+        { "vid_display", "Display Monitor", "Target monitor for windowed and fullscreen placement", 1, true, false, SETTINGS_DEP_ALWAYS,
+          {} },
         { "gl_swapinterval", "Vertical Sync", "Frame presentation pacing (-1 Adaptive, 0 Off, 1 On)", 1, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" }, { "-1", "Adaptive" } } },
         { "r_maxfps", "Frame Rate Cap", "Target client framerate ceiling", 1, false, false, SETTINGS_DEP_ALWAYS,
@@ -181,6 +183,14 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0", "Fixed Hor" }, { "1", "Hor+ / Vert+" }, { "2", "Fixed Vert" } } },
         { "r_gamma", "Display Gamma", "Live full-scene gamma curve (<1.0 brighter, >1.0 darker)", 1, false, false, SETTINGS_DEP_ALWAYS,
           { { "0.6", "0.6 (Bright)" }, { "0.8", "0.8" }, { "1.0", "1.0 (Default)" }, { "1.2", "1.2" }, { "1.4", "1.4 (Dark)" } } },
+        { "r_ignorehwgamma", "Gamma Method", "Safe shader/FBO gamma (recommended) vs legacy OS LUT gamma", 1, false, false, SETTINGS_DEP_ALWAYS,
+          { { "1", "Shader / FBO (Safe)" }, { "0", "Allow HW Gamma" } } },
+        { "cl_gameIcon", "Window / Taskbar Icon", "High-DPI fnTech2 emblem, per-game remake, or installed game icon", 1, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "fnTech2 Emblem" }, { "1", "Game Remake" }, { "2", "Install Icon" } } },
+        { "cl_pause_on_unfocus", "Pause When Unfocused", "Automatically pause single-player when window loses focus", 1, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "r_noFastRestart", "Window Reuse on Restart", "Reuse existing window seamlessly during mode changes", 1, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Fast Reuse" }, { "1", "Always Recreate" } } },
 
         /* Tab 2: Graphics */
         { "gl_texturemode", "Texture Filtering", "Nearest-mipmap pixel-art through Trilinear", 2, false, false, SETTINGS_DEP_ALWAYS,
@@ -384,6 +394,16 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0", "Off" }, { "1", "On" } } },
         { "cl_run", "Always Run", "Default movement speed without holding Shift", 5, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Walk Default" }, { "1", "Always Run" } } },
+        { "cl_loadpaused", "Pause on Save / Level Load", "Prevent unfair hits during load or wait for keypress after load", 5, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off (Retail)" }, { "1", "Pause During Load" }, { "2", "Pause Until Keypress" } } },
+        { "sv_map_fixes", "Classic Map Entity Fixes", "Opt-in CRC-verified fixes for known retail campaign map bugs", 5, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off (1997 Vanilla)" }, { "1", "On (CRC-Verified)" } } },
+        { "sv_quicksave_slots", "Rotating Quicksave Slots", "Number of rolling quicksave backups kept on disk", 5, false, false, SETTINGS_DEP_ALWAYS,
+          { { "1", "1 Slot" }, { "3", "3 Slots (Default)" }, { "5", "5 Slots" }, { "10", "10 Slots" } } },
+        { "sv_autosave_slots", "Rotating Autosave Slots", "Number of rolling autosave backups kept on disk", 5, false, false, SETTINGS_DEP_ALWAYS,
+          { { "1", "1 Slot" }, { "3", "3 Slots (Default)" }, { "5", "5 Slots" } } },
+        { "fs_mod_config_isolation", "Per-Mod Config Isolation", "Keep mod keybinds and settings separate from the base game", 5, false, false, SETTINGS_DEP_ALWAYS,
+          { { "1", "Isolated (Default)" }, { "0", "Shared Base Config" } } },
 
         /* Tab 6: Accessibility */
         { "ui_text_scale", "Text Size", "Independent typography scaling (100% - 200%)", 6, false, false, SETTINGS_DEP_ALWAYS,
@@ -823,6 +843,7 @@ struct RmlRuntime::Impl {
     std::string prev_settings_filter;
     std::vector<SettingRowView> visible_settings;
     std::vector<std::string> audio_devices;
+    std::vector<std::pair<int, std::string>> displays;
     std::string now_playing_label = "No track playing";
     bool now_playing_paused = false;
     std::vector<std::pair<int, std::string>> gamepads;
@@ -867,6 +888,12 @@ struct RmlRuntime::Impl {
 
     /* Saves (virtualized) */
     std::vector<SaveItem> vis_saves;
+    bool save_modal_open = false;
+    std::string save_modal_action;
+    std::string save_modal_slot;
+    std::string save_modal_title;
+    std::string save_modal_body;
+    std::string save_modal_confirm_label = "Confirm";
 
     /* Demos (virtualized) */
     std::string demos_filter;
@@ -1080,6 +1107,20 @@ struct RmlRuntime::Impl {
             }
             return out;
         }
+        if (std::strcmp(def.key, "vid_display") == 0) {
+            if (displays.empty()) {
+                out.emplace_back("0", "Display 1 (Primary)");
+                return out;
+            }
+            for (const auto &d : displays) {
+                char idx_buf[16];
+                std::snprintf(idx_buf, sizeof(idx_buf), "%d", d.first);
+                std::string label = d.second;
+                if (label.size() > 38) label = label.substr(0, 35) + "...";
+                out.emplace_back(idx_buf, label);
+            }
+            return out;
+        }
         if (std::strcmp(def.key, "in_gamepadIndex") == 0) {
             if (gamepads.empty()) {
                 out.emplace_back("0", "No Controller Detected");
@@ -1099,6 +1140,13 @@ struct RmlRuntime::Impl {
             out.emplace_back(ch.first, ch.second);
         }
         return out;
+    }
+
+    void RefreshDisplayList()
+    {
+        if (host.fetch_displays) {
+            displays = host.fetch_displays();
+        }
     }
 
     void RefreshAudioStatus()
@@ -1354,6 +1402,7 @@ struct RmlRuntime::Impl {
     {
         RefreshCoreState();
         if (screen == "settings") {
+            RefreshDisplayList();
             RefreshAudioStatus();
             RefreshGamepadStatus(true);
             RebuildSettingsRows();
@@ -1366,6 +1415,10 @@ struct RmlRuntime::Impl {
         } else if (screen == "saves") {
             if (host.fetch_saves) {
                 vis_saves = host.fetch_saves();
+                for (auto &sv : vis_saves) {
+                    if (sv.label.empty())
+                        sv.label = sv.slot;
+                }
                 if (model_handle) model_handle.DirtyVariable("vis_saves");
                 dirty_layout = true;
             }
@@ -1458,9 +1511,32 @@ struct RmlRuntime::Impl {
             }
             if (host.on_close_menu) host.on_close_menu();
         } else if (act == "quicksave") {
-            if (host.exec_cmd) host.exec_cmd("save quick\n");
+            if (host.exec_cmd) host.exec_cmd("quicksave\n");
             SetBound(status_notice, std::string("Quicksave requested."), "status_notice");
             if (host.on_close_menu) host.on_close_menu();
+        } else if (act == "quickload") {
+            if (host.exec_cmd) host.exec_cmd("quickload\n");
+            SetBound(status_notice, std::string("Quickload requested."), "status_notice");
+            if (host.on_close_menu) host.on_close_menu();
+        } else if (act == "cancel_save_modal") {
+            SetBound(save_modal_open, false, "save_modal_open");
+        } else if (act == "confirm_save_modal") {
+            std::string modal_act = save_modal_action;
+            std::string modal_slot = save_modal_slot;
+            SetBound(save_modal_open, false, "save_modal_open");
+            if (!modal_slot.empty() && host.exec_cmd) {
+                if (modal_act == "delete") {
+                    std::string cmd = "deletesave \"" + modal_slot + "\"\n";
+                    host.exec_cmd(cmd.c_str());
+                    SetBound(status_notice, "Deleted save slot '" + modal_slot + "'.", "status_notice");
+                    RefreshScreenData("saves");
+                } else if (modal_act == "overwrite") {
+                    std::string cmd = "save \"" + modal_slot + "\"\n";
+                    host.exec_cmd(cmd.c_str());
+                    SetBound(status_notice, "Saved to slot '" + modal_slot + "'.", "status_notice");
+                    if (host.on_close_menu) host.on_close_menu();
+                }
+            }
         } else if (act == "disconnect") {
             if (host.exec_cmd) host.exec_cmd("disconnect\n");
             SetBound(status_notice, std::string("Disconnected to title."), "status_notice");
@@ -1474,7 +1550,9 @@ struct RmlRuntime::Impl {
         } else if (act == "confirm_quit") {
             if (host.exec_cmd) host.exec_cmd("quit\n");
         } else if (act == "back") {
-            if (quit_modal_open) {
+            if (save_modal_open) {
+                SetBound(save_modal_open, false, "save_modal_open");
+            } else if (quit_modal_open) {
                 SetBound(quit_modal_open, false, "quit_modal_open");
             } else if (!screen_stack.empty()) {
                 std::string prev = screen_stack.back();
@@ -1593,6 +1671,7 @@ struct RmlRuntime::Impl {
     {
         for (const auto &def : GetSettingDefs()) {
             if (key != def.key) continue;
+            if (key == "vid_display") RefreshDisplayList();
             if (key == "al_device") RefreshAudioStatus();
             if (key == "in_gamepadIndex") RefreshGamepadStatus(true);
             std::string cur = CurrentSettingValue(def);
@@ -1715,7 +1794,11 @@ struct RmlRuntime::Impl {
 
         if (auto sah = ctor.RegisterStruct<SaveItem>()) {
             sah.RegisterMember("slot", &SaveItem::slot);
+            sah.RegisterMember("label", &SaveItem::label);
             sah.RegisterMember("comment", &SaveItem::comment);
+            sah.RegisterMember("occupied", &SaveItem::occupied);
+            sah.RegisterMember("writable", &SaveItem::writable);
+            sah.RegisterMember("deletable", &SaveItem::deletable);
         }
         ctor.RegisterArray<std::vector<SaveItem>>();
 
@@ -1792,6 +1875,10 @@ struct RmlRuntime::Impl {
         ctor.Bind("host_bot_skill", &host_bot_skill);
 
         ctor.Bind("vis_saves", &vis_saves);
+        ctor.Bind("save_modal_open", &save_modal_open);
+        ctor.Bind("save_modal_title", &save_modal_title);
+        ctor.Bind("save_modal_body", &save_modal_body);
+        ctor.Bind("save_modal_confirm_label", &save_modal_confirm_label);
 
         ctor.Bind("demos_filter", &demos_filter);
         ctor.Bind("vis_demos", &vis_demos);
@@ -1825,6 +1912,7 @@ struct RmlRuntime::Impl {
         ctor.BindEventCallback("set_settings_tab", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty()) {
                 SetBound(settings_tab, args[0].Get<int>(), "settings_tab");
+                if (settings_tab == 1) RefreshDisplayList();
                 if (settings_tab == 3) RefreshAudioStatus();
                 if (settings_tab == 4) RefreshGamepadStatus(true);
                 RebuildSettingsRows();
@@ -1881,11 +1969,52 @@ struct RmlRuntime::Impl {
             }
         });
         ctor.BindEventCallback("write_save", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
-            if (!args.empty() && host.exec_cmd) {
-                std::string cmd = "save \"" + args[0].Get<Rml::String>() + "\"\n";
-                host.exec_cmd(cmd.c_str());
-                if (host.on_close_menu) host.on_close_menu();
+            if (args.empty() || !host.exec_cmd) return;
+            std::string slot = args[0].Get<Rml::String>();
+            if (slot.empty()) return;
+            bool is_occupied = false;
+            std::string label = slot;
+            std::string comment;
+            for (const auto &sv : vis_saves) {
+                if (sv.slot == slot) {
+                    is_occupied = sv.occupied;
+                    if (!sv.label.empty()) label = sv.label;
+                    comment = sv.comment;
+                    break;
+                }
             }
+            if (is_occupied) {
+                save_modal_action = "overwrite";
+                save_modal_slot = slot;
+                SetBound(save_modal_title, "Overwrite " + label + "?", "save_modal_title");
+                SetBound(save_modal_body, "Replace existing save \"" + comment + "\" in slot '" + slot + "'? Writes are atomic and protect against half-written corruption.", "save_modal_body");
+                SetBound(save_modal_confirm_label, std::string("Overwrite"), "save_modal_confirm_label");
+                SetBound(save_modal_open, true, "save_modal_open");
+                return;
+            }
+            std::string cmd = "save \"" + slot + "\"\n";
+            host.exec_cmd(cmd.c_str());
+            if (host.on_close_menu) host.on_close_menu();
+        });
+        ctor.BindEventCallback("delete_save", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
+            if (args.empty()) return;
+            std::string slot = args[0].Get<Rml::String>();
+            if (slot.empty()) return;
+            std::string label = slot;
+            std::string comment;
+            for (const auto &sv : vis_saves) {
+                if (sv.slot == slot) {
+                    if (!sv.label.empty()) label = sv.label;
+                    comment = sv.comment;
+                    break;
+                }
+            }
+            save_modal_action = "delete";
+            save_modal_slot = slot;
+            SetBound(save_modal_title, "Delete " + label + "?", "save_modal_title");
+            SetBound(save_modal_body, "Permanently delete save \"" + comment + "\" (" + slot + ") from disk?", "save_modal_body");
+            SetBound(save_modal_confirm_label, std::string("Delete"), "save_modal_confirm_label");
+            SetBound(save_modal_open, true, "save_modal_open");
         });
         ctor.BindEventCallback("play_demo", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty() && host.exec_cmd) {
@@ -2077,6 +2206,7 @@ bool RmlRuntime::OpenScreen(const std::string &screen_name)
     if (!impl_->initialized) return false;
     impl_->screen_stack.clear();
     impl_->SetBound(impl_->quit_modal_open, false, "quit_modal_open");
+    impl_->SetBound(impl_->save_modal_open, false, "save_modal_open");
     return impl_->SwitchScreen(screen_name, false);
 }
 
@@ -2090,6 +2220,7 @@ void RmlRuntime::CloseMenu()
     impl_->active_screen.clear();
     impl_->screen_stack.clear();
     impl_->SetBound(impl_->quit_modal_open, false, "quit_modal_open");
+    impl_->SetBound(impl_->save_modal_open, false, "save_modal_open");
     impl_->dirty_layout = true;
 }
 

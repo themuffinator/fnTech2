@@ -48,6 +48,7 @@ void    Sys_RunConsole(void);
 void    Sys_ConsoleOutput(const char *text, size_t len);
 void    Sys_SetConsoleTitle(const char *title);
 void    Sys_SetConsoleColor(color_index_t color);
+void    Sys_ApplyConsoleTheme(void);
 void    Sys_LoadHistory(void);
 void    Sys_SaveHistory(void);
 #else
@@ -55,6 +56,7 @@ void    Sys_SaveHistory(void);
 #define Sys_ConsoleOutput(text, len)    (void)0
 #define Sys_SetConsoleTitle(title)      (void)0
 #define Sys_SetConsoleColor(color)      (void)0
+#define Sys_ApplyConsoleTheme()         (void)0
 #define Sys_LoadHistory()               (void)0
 #define Sys_SaveHistory()               (void)0
 #endif
@@ -82,6 +84,7 @@ bool    Sys_IsMainThread(void);
 bool    Sys_IsHeadlessSession(void);
 bool    Sys_GetExecutableDir(char *out, size_t size);
 bool    Sys_IsSteamDeck(void);
+bool    Sys_GetProcessAvailableVirtualBytes(uint64_t *avail_va, uint64_t *total_va);
 
 #if USE_AC_CLIENT
 bool    Sys_GetAntiCheatAPI(void);

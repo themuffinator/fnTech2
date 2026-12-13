@@ -31,9 +31,22 @@ static menuSound_t Activate(menuCommon_t *self)
         Cbuf_AddText(&cmd_buffer, ((menuBitmap_t *)self)->cmd);
         Cbuf_AddText(&cmd_buffer, "\n");
         break;
-    case MTYPE_SAVEGAME:
-        Cbuf_AddText(&cmd_buffer, va("save \"%s\"; forcemenuoff\n", ((menuAction_t *)self)->cmd));
+    case MTYPE_SAVEGAME: {
+        menuAction_t *a = (menuAction_t *)self;
+        static char pending_overwrite[64];
+        bool occupied = a->generic.name && strcmp(a->generic.name, "<EMPTY>") != 0 &&
+                        strcmp(a->generic.name, "<SCANNING...>") != 0;
+        if (occupied && Q_stricmp(pending_overwrite, a->cmd) != 0) {
+            Q_strlcpy(pending_overwrite, a->cmd, sizeof(pending_overwrite));
+            if (self->parent) {
+                self->parent->status = va("Press ENTER again to overwrite '%s'", a->cmd);
+            }
+            return QMS_BEEP;
+        }
+        pending_overwrite[0] = '\0';
+        Cbuf_AddText(&cmd_buffer, va("save \"%s\"; forcemenuoff\n", a->cmd));
         break;
+    }
     case MTYPE_LOADGAME:
         Cbuf_AddText(&cmd_buffer, va("load \"%s\"\n", ((menuAction_t *)self)->cmd));
         break;
@@ -338,6 +351,36 @@ static void Parse_GamepadDevice(menuFrameWork_t *menu)
 
     s = UI_Mallocz(sizeof(*s));
     s->generic.type = MTYPE_GAMEPAD_DEVICE;
+    s->generic.name = UI_CopyString(Cmd_Argv(cmd_optind));
+    s->generic.status = UI_CopyString(status);
+    s->cvar = Cvar_WeakGet(Cmd_Argv(cmd_optind + 1));
+
+    Menu_AddItem(menu, s);
+}
+
+static void Parse_DisplayDevice(menuFrameWork_t *menu)
+{
+    menuSpinControl_t *s;
+    int c;
+    char *status = NULL;
+
+    while ((c = Cmd_ParseOptions(o_common)) != -1) {
+        switch (c) {
+        case 's':
+            status = cmd_optarg;
+            break;
+        default:
+            return;
+        }
+    }
+
+    if (Cmd_Argc() - cmd_optind < 2) {
+        Com_Printf("Usage: %s <name> <cvar>\n", Cmd_Argv(0));
+        return;
+    }
+
+    s = UI_Mallocz(sizeof(*s));
+    s->generic.type = MTYPE_DISPLAY_DEVICE;
     s->generic.name = UI_CopyString(Cmd_Argv(cmd_optind));
     s->generic.status = UI_CopyString(status);
     s->cvar = Cvar_WeakGet(Cmd_Argv(cmd_optind + 1));
@@ -873,6 +916,8 @@ static bool Parse_File(const char *path, int depth)
                     Parse_AudioDevice(menu);
                 } else if (!strcmp(cmd, "gamepaddevice")) {
                     Parse_GamepadDevice(menu);
+                } else if (!strcmp(cmd, "displaydevice")) {
+                    Parse_DisplayDevice(menu);
                 } else {
                     Com_WPrintf("Unknown keyword '%s'\n", cmd);
                 }

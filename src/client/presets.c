@@ -782,7 +782,7 @@ bool SettingsTx_Apply(settings_tx_t *tx,
 
     if (host->exec_cmd) {
         if (vid_restart)
-            host->exec_cmd("vid_restart force\n", host->user);
+            host->exec_cmd("vid_restart fast\n", host->user);
         if (snd_restart)
             host->exec_cmd("snd_restart\n", host->user);
     }
@@ -815,7 +815,7 @@ bool SettingsTx_Revert(settings_tx_t *tx, const presets_host_t *host)
 
     if (host->exec_cmd) {
         if (vid_restart)
-            host->exec_cmd("vid_restart force\n", host->user);
+            host->exec_cmd("vid_restart fast\n", host->user);
         if (snd_restart)
             host->exec_cmd("snd_restart\n", host->user);
     }

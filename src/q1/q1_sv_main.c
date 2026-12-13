@@ -1147,7 +1147,10 @@ void Q1_SV_ExecuteClientStringCmdDefault(const char *s)
             Q1_PR_ExecuteProgram(q1_pr.global_struct->PutClientInServer);
         } else {
             ent->v.netname = Q1_PR_SetEngineString(q1_host_client->name);
-            q1_sv.paused = false;
+            int loadpaused = Cvar_VariableInteger("cl_loadpaused");
+            if (loadpaused <= 0) {
+                q1_sv.paused = false;
+            }
         }
 
         // Send initial view angle
@@ -1822,7 +1825,53 @@ static void Q1_Cmd_Save_f(void)
         Com_Printf("Usage: save <savename>\n");
         return;
     }
+    if (!Q_stricmp(Cmd_Argv(1), "quick")) {
+        Q1_SV_Quicksave();
+        return;
+    }
     Q1_SV_SaveGame(Cmd_Argv(1));
+}
+
+static void Q1_Cmd_Quicksave_f(void)
+{
+    Q1_SV_Quicksave();
+}
+
+static void Q1_Cmd_Quickload_f(void)
+{
+    int idx = (Cmd_Argc() >= 2) ? Q_clip(atoi(Cmd_Argv(1)), 0, 9) : 0;
+#if USE_CLIENT
+    if (!COM_DEDICATED) {
+        Q1_CL_Disconnect();
+    }
+#endif
+    if (q1_sv.active && q1_svs.clients) {
+        for (int i = 0; i < q1_svs.maxclients; i++) {
+            if (q1_svs.clients[i].active) {
+                q1_host_client = &q1_svs.clients[i];
+                Q1_SV_DropClient(false);
+            }
+        }
+    }
+    if (Q1_SV_Quickload(idx)) {
+#if USE_CLIENT
+        if (!COM_DEDICATED) {
+            Q1_CL_EstablishConnection("local");
+        }
+#endif
+    }
+}
+
+static void Q1_Cmd_DeleteSave_f(void)
+{
+    if (Cmd_Argc() < 2) {
+        Com_Printf("Usage: deletesave <savename>\n");
+        return;
+    }
+    if (Q1_SV_DeleteSave(Cmd_Argv(1)))
+        Com_Printf("Deleted Quake 1 save '%s'.\n", Cmd_Argv(1));
+    else
+        Com_Printf("Couldn't delete Quake 1 save '%s'.\n", Cmd_Argv(1));
 }
 
 static void Q1_Cmd_Load_f(void)
@@ -2099,6 +2148,9 @@ static const cmdreg_t q1_sv_cmds[] = {
     { "restart",    Q1_Cmd_Restart_f },
     { "save",       Q1_Cmd_Save_f },
     { "load",       Q1_Cmd_Load_f },
+    { "quicksave",  Q1_Cmd_Quicksave_f },
+    { "quickload",  Q1_Cmd_Quickload_f },
+    { "deletesave", Q1_Cmd_DeleteSave_f },
     { "maxplayers", Q1_Cmd_Maxplayers_f },
     { "listen",     Q1_Cmd_Listen_f },
     { "status",     Q1_Cmd_Status_f },

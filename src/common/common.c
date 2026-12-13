@@ -38,6 +38,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_online.h"
 #include "common/math.h"
 #include "common/mdfour.h"
+#include "common/mem_budget.h"
 #include "common/msg.h"
 #include "common/net/chan.h"
 #include "common/net/net.h"
@@ -123,26 +124,31 @@ cvar_t  *com_headless;
 
 static bool com_runtime_headless;
 
-static bool Com_EnvRequestsHeadless(void)
+static int Com_EnvHeadlessMode(void)
 {
     const char *env = getenv("FNTECH2_HEADLESS");
     if (env && env[0]) {
-        return atoi(env) != 0 ||
-               !Q_stricmp(env, "true") ||
-               !Q_stricmp(env, "yes") ||
-               !Q_stricmp(env, "on");
+        int val = atoi(env);
+        if (val == 2)
+            return 2;
+        if (val != 0 ||
+            !Q_stricmp(env, "true") ||
+            !Q_stricmp(env, "yes") ||
+            !Q_stricmp(env, "on"))
+            return 1;
+        return 0;
     }
 
     const char *sdl_drv = getenv("SDL_VIDEO_DRIVER");
     if (!sdl_drv || !sdl_drv[0])
         sdl_drv = getenv("SDL_VIDEODRIVER");
     if (sdl_drv && (!Q_stricmp(sdl_drv, "dummy") || !Q_stricmp(sdl_drv, "offscreen")))
-        return true;
+        return 1;
 
     if (Sys_IsHeadlessSession())
-        return true;
+        return 1;
 
-    return false;
+    return 0;
 }
 
 void Com_SetRuntimeHeadless(bool headless)
@@ -150,19 +156,33 @@ void Com_SetRuntimeHeadless(bool headless)
     com_runtime_headless = headless;
 }
 
-bool Com_IsHeadless(void)
+int Com_HeadlessMode(void)
 {
     if (COM_DEDICATED)
-        return true;
-    if (com_headless && com_headless->integer != 0)
-        return true;
+        return 1;
+    if (com_headless) {
+        if (com_headless->integer == 2)
+            return 2;
+        if (com_headless->integer != 0)
+            return 1;
+    }
     if (com_runtime_headless)
-        return true;
+        return 1;
 #if USE_CLIENT
     if (vid && vid->is_headless && vid->is_headless())
-        return true;
+        return 1;
 #endif
-    return false;
+    return 0;
+}
+
+bool Com_IsHeadless(void)
+{
+    return Com_HeadlessMode() != 0;
+}
+
+bool Com_IsWindowless(void)
+{
+    return Com_HeadlessMode() != 0;
 }
 
 cvar_t  *allow_download;
@@ -1104,7 +1124,8 @@ void Qcommon_Init(int argc, char **argv)
     com_fatal_error = Cvar_Get("com_fatal_error", "0", 0);
     com_gameProfile = Cvar_Get("com_gameProfile", "auto", CVAR_NOSET);
     com_rerelease = Cvar_Get("com_rerelease", "auto", CVAR_NOSET);
-    com_headless = Cvar_Get("com_headless", Com_EnvRequestsHeadless() ? "1" : "0", CVAR_NOSET);
+    int env_headless = Com_EnvHeadlessMode();
+    com_headless = Cvar_Get("com_headless", env_headless == 2 ? "2" : (env_headless ? "1" : "0"), CVAR_NOSET);
 #if USE_CLIENT
     Cvar_Get("in_synthetic", "0", CVAR_NOSET);
 #endif
@@ -1156,6 +1177,8 @@ void Qcommon_Init(int argc, char **argv)
 
     Com_InitGameProfile();
 
+    Sys_ApplyConsoleTheme();
+
     Sys_RunConsole();
 
     FS_Init();
@@ -1192,6 +1215,7 @@ void Qcommon_Init(int argc, char **argv)
     Cmd_AddCommand("recycle", Com_Recycle_f);
 #endif
 
+    Com_MemBudget_Init();
     Netchan_Init();
     NET_Init();
     Online_Init();

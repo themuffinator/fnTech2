@@ -21,6 +21,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "shared/shared.h"
 #include "common/cvar.h"
 #include "common/common.h"
+#include "common/game_icon.h"
+#include "common/game_profile.h"
 #include "common/zone.h"
 #include "client/client.h"
 #include "client/input.h"
@@ -41,6 +43,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <GL/glx.h>
 
 #include <poll.h>
+#include <dlfcn.h>
 
 #define XA(x)   XInternAtom(x11.dpy, #x, False)
 #define XAs(x)  XGetAtomName(x11.dpy, x)
@@ -513,22 +516,198 @@ static void set_fullscreen(bool fs)
     XSendEvent(x11.dpy, x11.root, False, SubstructureRedirectMask | SubstructureNotifyMask, &event);
 }
 
+typedef struct {
+    Atom name;
+    Bool primary;
+    Bool automatic;
+    int noutput;
+    int x, y;
+    int width, height;
+    int mwidth, mheight;
+    XID *outputs;
+} x11_rr_monitor_info_t;
+
+static int get_displays(vid_display_info_t *out, int max_displays)
+{
+    if (!out || max_displays <= 0 || !x11.dpy)
+        return 0;
+
+    int count = 0;
+    void *rr = dlopen("libXrandr.so.2", RTLD_LAZY | RTLD_LOCAL);
+    if (rr) {
+        typedef x11_rr_monitor_info_t *(*pfnXRRGetMonitors)(Display *, Window, Bool, int *);
+        typedef void (*pfnXRRFreeMonitors)(x11_rr_monitor_info_t *);
+        pfnXRRGetMonitors fn_get = (pfnXRRGetMonitors)dlsym(rr, "XRRGetMonitors");
+        pfnXRRFreeMonitors fn_free = (pfnXRRFreeMonitors)dlsym(rr, "XRRFreeMonitors");
+        if (fn_get && fn_free) {
+            int nmon = 0;
+            x11_rr_monitor_info_t *mons = fn_get(x11.dpy, x11.root, True, &nmon);
+            if (mons && nmon > 0) {
+                for (int i = 0; i < nmon && count < max_displays; i++) {
+                    vid_display_info_t *d = &out[count];
+                    memset(d, 0, sizeof(*d));
+                    d->index       = count;
+                    d->x           = mons[i].x;
+                    d->y           = mons[i].y;
+                    d->width       = mons[i].width;
+                    d->height      = mons[i].height;
+                    d->work_x      = mons[i].x;
+                    d->work_y      = mons[i].y;
+                    d->work_width  = mons[i].width;
+                    d->work_height = mons[i].height;
+                    d->primary     = mons[i].primary != False;
+                    char *aname = mons[i].name ? XGetAtomName(x11.dpy, mons[i].name) : NULL;
+                    if (aname) {
+                        Q_strlcpy(d->name, aname, sizeof(d->name));
+                        XFree(aname);
+                    } else {
+                        Q_snprintf(d->name, sizeof(d->name), "X11 Display %d", count + 1);
+                    }
+                    count++;
+                }
+                fn_free(mons);
+            }
+        }
+        dlclose(rr);
+    }
+
+    if (count == 0) {
+        vid_display_info_t *d = &out[0];
+        memset(d, 0, sizeof(*d));
+        d->index       = 0;
+        d->width       = DisplayWidth(x11.dpy, x11.screen);
+        d->height      = DisplayHeight(x11.dpy, x11.screen);
+        d->work_width  = d->width;
+        d->work_height = d->height;
+        d->primary     = true;
+        Q_strlcpy(d->name, "X11 Default Screen", sizeof(d->name));
+        count = 1;
+    }
+
+    // Put primary display at index 0 for predictable vid_display 0 behavior.
+    for (int i = 1; i < count; i++) {
+        if (out[i].primary) {
+            vid_display_info_t tmp = out[0];
+            out[0] = out[i];
+            out[i] = tmp;
+            break;
+        }
+    }
+    for (int i = 0; i < count; i++)
+        out[i].index = i;
+
+    return count;
+}
+
+static void update_icon(void)
+{
+    if (!x11.dpy || !x11.win)
+        return;
+
+    int mode = cl_gameIcon ? cl_gameIcon->integer : FNTECH2_ICON_MODE_BUILTIN;
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    const char *install_dir = (sys_basedir && sys_basedir->string[0]) ? sys_basedir->string : NULL;
+
+    char title[128], app_id[96];
+    Com_GameIcon_FormatWindowTitle(profile, mode, false, title, sizeof(title));
+    Com_GameIcon_FormatAppId(profile, mode, app_id, sizeof(app_id));
+
+    XStoreName(x11.dpy, x11.win, title);
+    XSetIconName(x11.dpy, x11.win, title);
+
+    XClassHint *ch = XAllocClassHint();
+    if (ch) {
+        ch->res_name  = app_id;
+        ch->res_class = (char *)PRODUCT;
+        XSetClassHint(x11.dpy, x11.win, ch);
+        XFree(ch);
+    }
+
+    // Encode 32x32 + 64x64 ARGB frames for EWMH _NET_WM_ICON.
+    static const int sizes[2] = { 32, 64 };
+    size_t total_longs = (2u + 32u * 32u) + (2u + 64u * 64u);
+    unsigned long *prop = Z_Malloc(total_longs * sizeof(*prop));
+    size_t pos = 0;
+    for (int s = 0; s < 2; s++) {
+        int sz = sizes[s];
+        uint8_t *rgba = Z_Malloc((size_t)sz * (size_t)sz * 4u);
+        if (Com_GameIcon_RenderRGBA(profile, mode, install_dir, sz, rgba)) {
+            prop[pos++] = (unsigned long)sz;
+            prop[pos++] = (unsigned long)sz;
+            size_t pixels = (size_t)sz * (size_t)sz;
+            for (size_t i = 0; i < pixels; i++) {
+                prop[pos++] = ((unsigned long)rgba[i * 4 + 3] << 24) |
+                              ((unsigned long)rgba[i * 4 + 0] << 16) |
+                              ((unsigned long)rgba[i * 4 + 1] << 8)  |
+                              ((unsigned long)rgba[i * 4 + 2]);
+            }
+        }
+        Z_Free(rgba);
+    }
+
+    if (pos > 0) {
+        XChangeProperty(x11.dpy, x11.win, XA(_NET_WM_ICON), XA_CARDINAL, 32,
+                        PropModeReplace, (unsigned char *)prop, (int)pos);
+    }
+    Z_Free(prop);
+    XFlush(x11.dpy);
+}
+
+static bool is_headless(void)
+{
+    return Com_IsWindowless();
+}
+
 static void set_mode(void)
 {
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int display_count = get_displays(displays, VID_MAX_DISPLAYS);
+    int target_idx = VID_GetDisplayIndex();
+    if (target_idx < 0 || target_idx >= display_count)
+        target_idx = 0;
+
+    bool want_fs = (VID_GetDisplayMode() != VID_MODE_WINDOWED) && !Com_IsHeadless();
+
     x11.configured = false;
+
+    if (Com_IsWindowless()) {
+        // Focus-free windowless probe mode: keep window unmapped so it never
+        // steals X11 desktop focus while still keeping GLX/Vulkan drawable valid.
+        VID_GetGeometry(&x11.rc);
+        XResizeWindow(x11.dpy, x11.win, x11.rc.width, x11.rc.height);
+        R_ModeChanged(x11.rc.width, x11.rc.height, x11.flags);
+        SCR_ModeChanged();
+        return;
+    }
+
     if (!x11.mapped) {
-        if (vid_fullscreen->integer && x11.atom.fs) {
+        if (want_fs && display_count > 0) {
+            XMoveWindow(x11.dpy, x11.win, displays[target_idx].x, displays[target_idx].y);
+        } else if (display_count > 0) {
+            VID_GetGeometry(&x11.rc);
+            int pref = (vid_display && vid_display->integer > 0) ? target_idx : -1;
+            VID_ClampWindowRectToWorkAreas(&x11.rc, displays, display_count, pref);
+            XMoveResizeWindow(x11.dpy, x11.win, x11.rc.x, x11.rc.y, x11.rc.width, x11.rc.height);
+        }
+        if (want_fs && x11.atom.fs) {
             XChangeProperty(x11.dpy, x11.win, x11.atom.wm_state, XA_ATOM, 32,
                             PropModeAppend, (unsigned char *)&x11.atom.fs, 1);
         }
         XMapWindow(x11.dpy, x11.win);
         x11.mapped = true;
-    } else if (vid_fullscreen->integer) {
+    } else if (want_fs) {
+        if (display_count > 0 && !(x11.flags & QVF_FULLSCREEN)) {
+            XMoveWindow(x11.dpy, x11.win, displays[target_idx].x, displays[target_idx].y);
+        }
         set_fullscreen(true);
     } else if (x11.flags & QVF_FULLSCREEN) {
         set_fullscreen(false);
     } else {
         VID_GetGeometry(&x11.rc);
+        if (display_count > 0) {
+            int pref = (vid_display && vid_display->integer > 0) ? target_idx : -1;
+            VID_ClampWindowRectToWorkAreas(&x11.rc, displays, display_count, pref);
+        }
         XMoveResizeWindow(x11.dpy, x11.win, x11.rc.x, x11.rc.y, x11.rc.width, x11.rc.height);
     }
 }
@@ -1082,7 +1261,9 @@ const vid_driver_t vid_x11 = {
 
     .set_mode = set_mode,
     .get_mode_list = get_mode_list,
+    .get_displays = get_displays,
     .get_dpi_scale = get_dpi_scale,
+    .update_icon = update_icon,
 
     .get_proc_addr = get_proc_addr,
     .swap_buffers = swap_buffers,
@@ -1100,4 +1281,5 @@ const vid_driver_t vid_x11 = {
     .warp_mouse = warp_mouse,
     .get_mouse_motion = get_mouse_motion,
     .get_native_window = get_native_window,
+    .is_headless = is_headless,
 };

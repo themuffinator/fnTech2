@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "gl.h"
 #include "common/game_profile.h"
+#include "common/mem_budget.h"
 #include "q1/q1_client.h"
 #include "renderer/dof_params.h"
 #include "renderer/shadow_frontend.h"
@@ -3043,6 +3044,10 @@ static void GL_SetupConfig(void) {
     Q_strlcpy(gl_config.renderer, renderer ? renderer : "",
               sizeof(gl_config.renderer));
     gl_config.dedicated_vram_mib = gl_query_dedicated_vram_mib();
+    if (gl_config.dedicated_vram_mib > 0) {
+      Com_MemBudget_UpdateGPU((uint64_t)gl_config.dedicated_vram_mib * 1024ULL * 1024ULL, 0);
+    }
+    Com_MemBudget_ResetSession();
   }
   Com_Printf("GL_RENDERER: %s\n", gl_config.renderer);
   Com_Printf("OpenGL: framebuffer MSAA %dx%s.\n",

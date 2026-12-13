@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "vk_local.h"
+#include "common/mem_budget.h"
 #include "vk_alloc.h"
 #include "vk_debug.h"
 #include "vk_entity.h"
@@ -6025,8 +6026,64 @@ static void VK_R_Shutdown(bool total)
     memset(&vk_state, 0, sizeof(vk_state));
 }
 
+static void VK_UpdateMemoryBudgetStats(void)
+{
+    if (!vk_state.initialized || !vk_state.ctx.physical_device) {
+        return;
+    }
+
+    uint64_t budget = 0;
+    uint64_t usage  = 0;
+
+    bool got_ext = false;
+#if defined(VK_EXT_memory_budget)
+    if (VK_DeviceHasExtension(vk_state.ctx.physical_device, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
+        PFN_vkGetPhysicalDeviceMemoryProperties2 fn =
+            (PFN_vkGetPhysicalDeviceMemoryProperties2)vkGetInstanceProcAddr(
+                vk_state.ctx.instance, "vkGetPhysicalDeviceMemoryProperties2");
+        if (!fn) {
+            fn = (PFN_vkGetPhysicalDeviceMemoryProperties2)vkGetInstanceProcAddr(
+                vk_state.ctx.instance, "vkGetPhysicalDeviceMemoryProperties2KHR");
+        }
+        if (fn) {
+            VkPhysicalDeviceMemoryBudgetPropertiesEXT budget_props = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
+            };
+            VkPhysicalDeviceMemoryProperties2 props2 = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+                .pNext = &budget_props,
+            };
+            fn(vk_state.ctx.physical_device, &props2);
+            for (uint32_t h = 0; h < props2.memoryProperties.memoryHeapCount; ++h) {
+                if (props2.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+                    budget += (uint64_t)budget_props.heapBudget[h];
+                    usage  += (uint64_t)budget_props.heapUsage[h];
+                }
+            }
+            got_ext = (budget > 0);
+        }
+    }
+#endif
+
+    if (!got_ext) {
+        VkPhysicalDeviceMemoryProperties mem_props;
+        vkGetPhysicalDeviceMemoryProperties(vk_state.ctx.physical_device, &mem_props);
+        for (uint32_t h = 0; h < mem_props.memoryHeapCount; ++h) {
+            if (mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+                budget += (uint64_t)mem_props.memoryHeaps[h].size;
+            }
+        }
+        usage = VK_Alloc_GetLiveAllocatedBytes(&vk_state.ctx);
+    }
+
+    Com_MemBudget_UpdateGPU(budget, usage);
+}
+
 static void VK_R_BeginRegistration(const char *map)
 {
+    Com_MemBudget_ResetSession();
+    VK_Alloc_Trim(&vk_state.ctx);
+    VK_UpdateMemoryBudgetStats();
     ShadowFrontend_Reset(vk_shadow_frontend);
     VK_PostProcess_ResetAutoExposure();
     VK_UI_BeginUploadBatch();
@@ -6081,10 +6138,13 @@ static void VK_R_EndRegistration(void)
     }
     VK_World_EndRegistration();
     VK_Entity_EndRegistration();
-    Com_DPrintf("Vulkan: registration complete (vkAllocateMemory=%u, live_blocks=%u, live_mb=%.1f)\n",
+    VK_Alloc_Trim(&vk_state.ctx);
+    VK_UpdateMemoryBudgetStats();
+    Com_DPrintf("Vulkan: registration complete (vkAllocateMemory=%u, live_blocks=%u, live_mb=%.1f, oom_fallbacks=%u)\n",
                 VK_Alloc_GetTotalVkAllocations(&vk_state.ctx),
                 VK_Alloc_GetLiveVkBlocks(&vk_state.ctx),
-                (double)VK_Alloc_GetLiveAllocatedBytes(&vk_state.ctx) / (1024.0 * 1024.0));
+                (double)VK_Alloc_GetLiveAllocatedBytes(&vk_state.ctx) / (1024.0 * 1024.0),
+                VK_Alloc_GetOomFallbackCount(&vk_state.ctx));
 }
 
 static void VK_R_RenderFrame(const refdef_t *fd)

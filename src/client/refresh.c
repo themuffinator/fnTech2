@@ -31,14 +31,20 @@ cvar_t      *vid_geometry;
 cvar_t      *vid_modelist;
 cvar_t      *vid_fullscreen;
 cvar_t      *_vid_fullscreen;
+cvar_t      *vid_display;
+cvar_t      *cl_gameIcon;
+cvar_t      *r_ignorehwgamma;
+cvar_t      *r_noFastRestart;
 
 const vid_driver_t  *vid;
 
 #define MODE_GEOMETRY   1
 #define MODE_FULLSCREEN 2
 #define MODE_MODELIST   4
+#define MODE_DISPLAY    8
 
 static int  mode_changed;
+static bool vid_cmds_registered;
 
 /*
 ==========================================================================
@@ -69,7 +75,7 @@ bool VID_GetFullscreen(vrect_t *rc, int *freq_p, int *depth_p)
     if (depth_p)
         *depth_p = 0;
 
-    if (!vid_modelist || !vid_fullscreen)
+    if (!vid_modelist || !vid_fullscreen || vid_fullscreen->integer <= 0)
         return false;
 
     s = vid_modelist->string;
@@ -80,12 +86,11 @@ bool VID_GetFullscreen(vrect_t *rc, int *freq_p, int *depth_p)
 
     mode = 1;
     while (1) {
-        if (!strncmp(s, "desktop", 7)) {
+        if (!strncmp(s, "desktop", 7) && (!s[7] || Q_isspace(s[7]))) {
             s += 7;
-            if (*s && !Q_isspace(*s)) {
-                Com_DPrintf("Mode %d is malformed\n", mode);
-                return false;
-            }
+            w = h = freq = depth = 0;
+        } else if (!strncmp(s, "borderless", 10) && (!s[10] || Q_isspace(s[10]))) {
+            s += 10;
             w = h = freq = depth = 0;
         } else {
             w = strtoul(s, &s, 10);
@@ -134,6 +139,122 @@ bool VID_GetFullscreen(vrect_t *rc, int *freq_p, int *depth_p)
         *depth_p = depth;
 
     return true;
+}
+
+vid_display_mode_t VID_GetDisplayMode(void)
+{
+    if (!vid_fullscreen || vid_fullscreen->integer == 0)
+        return VID_MODE_WINDOWED;
+    if (vid_fullscreen->integer < 0)
+        return VID_MODE_BORDERLESS;
+
+    vrect_t rc;
+    if (VID_GetFullscreen(&rc, NULL, NULL))
+        return VID_MODE_EXCLUSIVE;
+
+    return VID_MODE_BORDERLESS;
+}
+
+int VID_GetDisplayIndex(void)
+{
+    if (!vid_display || vid_display->integer < 0)
+        return 0;
+    return vid_display->integer;
+}
+
+int VID_GetDisplays(vid_display_info_t *out, int max_displays)
+{
+    if (!out || max_displays <= 0)
+        return 0;
+
+    if (vid && vid->get_displays) {
+        int count = vid->get_displays(out, max_displays);
+        if (count > 0)
+            return count;
+    }
+
+    memset(&out[0], 0, sizeof(out[0]));
+    out[0].index = 0;
+    out[0].width = 1920;
+    out[0].height = 1080;
+    out[0].work_width = 1920;
+    out[0].work_height = 1080;
+    out[0].primary = true;
+    Q_strlcpy(out[0].name, "Primary Display", sizeof(out[0].name));
+    return 1;
+}
+
+void VID_UpdateIcon(void)
+{
+    if (vid && vid->update_icon)
+        vid->update_icon();
+}
+
+static void VID_RefreshModelistForDisplay(void)
+{
+    if (!vid || !vid->get_mode_list || !vid_modelist)
+        return;
+
+    char *modelist = vid->get_mode_list();
+    if (modelist) {
+        xchanged_t saved = vid_modelist->changed;
+        vid_modelist->changed = NULL;
+        Cvar_SetByVar(vid_modelist, modelist, FROM_CODE);
+        vid_modelist->changed = saved;
+        Z_Free(modelist);
+    }
+}
+
+bool VID_TryFastRestart(void)
+{
+    if (!cls.ref_initialized || !vid || !vid->set_mode)
+        return false;
+
+    if (r_noFastRestart && r_noFastRestart->integer)
+        return false;
+
+    // If any CVAR_REFRESH variable changed (renderer backend, video driver,
+    // MSAA/pixel format, hardware gamma, HDR swapchain, etc.), require a full
+    // window/context recreate.
+    if (cvar_modified & CVAR_REFRESH)
+        return false;
+
+    if (mode_changed & MODE_DISPLAY)
+        VID_RefreshModelistForDisplay();
+
+    vid->set_mode();
+    if (vid_fullscreen && vid_fullscreen->integer)
+        Cvar_Set("_vid_fullscreen", vid_fullscreen->string);
+
+    VID_UpdateIcon();
+    mode_changed = 0;
+
+    const char *mode_name = "windowed";
+    vid_display_mode_t dm = VID_GetDisplayMode();
+    if (dm == VID_MODE_BORDERLESS)
+        mode_name = "borderless";
+    else if (dm == VID_MODE_EXCLUSIVE)
+        mode_name = "exclusive";
+
+    Com_Printf("vid_restart fast: reused existing window (mode=%s, display=%d).\n",
+               mode_name, VID_GetDisplayIndex());
+    return true;
+}
+
+static void VID_Displays_f(void)
+{
+    vid_display_info_t displays[VID_MAX_DISPLAYS];
+    int count = VID_GetDisplays(displays, VID_MAX_DISPLAYS);
+    Com_Printf("Detected %d display(s) (active vid_display=%d):\n",
+               count, VID_GetDisplayIndex());
+    for (int i = 0; i < count; i++) {
+        const vid_display_info_t *d = &displays[i];
+        Com_Printf("  [%d] %s%s: bounds=%dx%d%+d%+d work=%dx%d%+d%+d\n",
+                   d->index, d->name[0] ? d->name : "Display",
+                   d->primary ? " (primary)" : "",
+                   d->width, d->height, d->x, d->y,
+                   d->work_width, d->work_height, d->work_x, d->work_y);
+    }
 }
 
 // 640x480
@@ -275,7 +396,10 @@ void CL_RunRefresh(void)
     vid->pump_events();
 
     if (mode_changed) {
-        if (mode_changed & MODE_FULLSCREEN) {
+        if (mode_changed & MODE_DISPLAY) {
+            VID_RefreshModelistForDisplay();
+            vid->set_mode();
+        } else if (mode_changed & MODE_FULLSCREEN) {
             vid->set_mode();
             if (vid_fullscreen->integer) {
                 Cvar_Set("_vid_fullscreen", vid_fullscreen->string);
@@ -316,6 +440,18 @@ static void vid_fullscreen_changed(cvar_t *self)
 static void vid_modelist_changed(cvar_t *self)
 {
     mode_changed |= MODE_MODELIST;
+}
+
+static void vid_display_changed(cvar_t *self)
+{
+    Cvar_ClampInteger(self, 0, VID_MAX_DISPLAYS - 1);
+    mode_changed |= MODE_DISPLAY;
+}
+
+static void cl_gameIcon_changed(cvar_t *self)
+{
+    Cvar_ClampInteger(self, 0, 2);
+    VID_UpdateIcon();
 }
 
 static void vid_driver_g(genctx_t *ctx)
@@ -405,6 +541,17 @@ void CL_InitRefresh(void)
     vid_fullscreen = Cvar_Get("vid_fullscreen", "0", CVAR_ARCHIVE);
     _vid_fullscreen = Cvar_Get("_vid_fullscreen", "1", CVAR_ARCHIVE);
     vid_geometry = Cvar_Get("vid_geometry", VID_GEOMETRY, CVAR_ARCHIVE);
+    vid_display = Cvar_Get("vid_display", "0", CVAR_ARCHIVE);
+    Cvar_ClampInteger(vid_display, 0, VID_MAX_DISPLAYS - 1);
+    cl_gameIcon = Cvar_Get("cl_gameIcon", "1", CVAR_ARCHIVE);
+    Cvar_ClampInteger(cl_gameIcon, 0, 2);
+    r_ignorehwgamma = Cvar_Get("r_ignorehwgamma", "1", CVAR_ARCHIVE | CVAR_REFRESH);
+    r_noFastRestart = Cvar_Get("r_noFastRestart", "0", CVAR_ARCHIVE);
+
+    if (!vid_cmds_registered) {
+        Cmd_AddCommand("vid_displays", VID_Displays_f);
+        vid_cmds_registered = true;
+    }
 
     if (vid_fullscreen->integer) {
         Cvar_Set("_vid_fullscreen", vid_fullscreen->string);
@@ -437,12 +584,15 @@ void CL_InitRefresh(void)
     Z_Free(modelist);
 
     vid->set_mode();
+    VID_UpdateIcon();
 
     cls.ref_initialized = true;
 
     vid_geometry->changed = vid_geometry_changed;
     vid_fullscreen->changed = vid_fullscreen_changed;
     vid_modelist->changed = vid_modelist_changed;
+    vid_display->changed = vid_display_changed;
+    cl_gameIcon->changed = cl_gameIcon_changed;
 
     mode_changed = 0;
 
@@ -482,6 +632,10 @@ void CL_ShutdownRefresh(void)
     vid_geometry->changed = NULL;
     vid_fullscreen->changed = NULL;
     vid_modelist->changed = NULL;
+    if (vid_display)
+        vid_display->changed = NULL;
+    if (cl_gameIcon)
+        cl_gameIcon->changed = NULL;
 
     R_Shutdown(true);
     R_CvarSync_ClearAll();

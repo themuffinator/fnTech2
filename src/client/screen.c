@@ -1801,19 +1801,34 @@ static void SCR_TileClear(void)
 static void SCR_DrawPause(color_t base_color)
 {
     int x, y, w, h;
+    bool load_waiting = CL_IsLoadPausedWaiting();
 
-    if (!sv_paused->integer)
-        return;
-    if (!cl_paused->integer)
-        return;
-    if (scr_showpause->integer != 1)
-        return;
+    if (!load_waiting) {
+        if (!sv_paused->integer)
+            return;
+        if (!cl_paused->integer)
+            return;
+        if (scr_showpause->integer != 1)
+            return;
+    }
 
     R_GetPicSize(&w, &h, scr.pause_pic);
     x = (scr.hud_width - w) / 2;
     y = (scr.hud_height - h) / 2;
 
-    R_DrawPic(x, y, base_color, scr.pause_pic);
+    if (scr_showpause->integer == 1 && !load_waiting)
+        R_DrawPic(x, y, base_color, scr.pause_pic);
+
+    if (load_waiting) {
+        const char *prompt = "LOAD PAUSED - PRESS ANY KEY TO CONTINUE";
+        int pw = (int)strlen(prompt) * CONCHAR_WIDTH + 24;
+        int ph = CONCHAR_HEIGHT + 16;
+        int px = (scr.hud_width - pw) / 2;
+        int py = (scr.hud_height * 3) / 4 - ph / 2;
+        R_DrawFill32(px, py, pw, ph, COLOR_RGBA(12, 16, 22, 208));
+        SCR_DrawString(scr.hud_width / 2, py + 8, UI_CENTER | UI_DROPSHADOW,
+                       COLOR_WHITE, prompt);
+    }
 }
 
 static void SCR_DrawBlendoLoading(void)
@@ -2671,6 +2686,10 @@ void SCR_UpdateScreen(void)
     SCR_DrawLoading();
 
     R_EndFrame();
+
+    if (cls.state == ca_active) {
+        CL_NotifySaveLoadFrameRendered();
+    }
 
     recursive--;
 }
