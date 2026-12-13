@@ -2154,6 +2154,68 @@ void CL_BlendoShockSplash(const vec3_t org, const vec3_t dir)
     }
 }
 
+void CL_BlendoSparkParticles(const vec3_t org, const vec3_t dir, uint8_t r, uint8_t g, uint8_t b, int count)
+{
+    for (int i = 0; i < count; i++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            break;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = COLOR_RGBA(r, g, b, 235);
+        p->scale = 0.75f + frand() * 0.55f;
+        for (int j = 0; j < 3; j++) {
+            p->org[j] = org[j] + (float)((Q_rand() & 3) - 2);
+            p->vel[j] = crand() * 26.0f + dir[j] * 40.0f;
+        }
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -PARTICLE_GRAVITY;
+        p->alpha = 0.9f;
+        p->alphavel = -1.0f / (0.45f + frand() * 0.3f);
+    }
+
+    if (count > 0) {
+        cdlight_t *dl = CL_AllocDlight(0);
+        VectorCopy(org, dl->origin);
+        dl->radius = (count > 8) ? 95.0f : 45.0f;
+        dl->die = cl.time + 120;
+        dl->color[0] = (float)r * (1.0f / 255.0f);
+        dl->color[1] = (float)g * (1.0f / 255.0f);
+        dl->color[2] = (float)b * (1.0f / 255.0f);
+        dl->fade = true;
+    }
+}
+
+void CL_BlendoElectricSparks(const vec3_t org, const vec3_t dir)
+{
+    for (int i = 0; i < 40; i++) {
+        cparticle_t *p = CL_AllocParticle();
+        if (!p)
+            break;
+        p->time = cl.time;
+        p->color = -1;
+        p->rgba = COLOR_RGBA(60 + (Q_rand() & 31), 150 + (Q_rand() & 63), 255, 240);
+        p->scale = 0.7f + frand() * 0.5f;
+        for (int j = 0; j < 3; j++) {
+            p->org[j] = org[j] + (float)(Q_rand() & 2) - 1.0f;
+            p->vel[j] = crand() * 24.0f + dir[j] * 12.0f;
+        }
+        p->accel[0] = p->accel[1] = 0.0f;
+        p->accel[2] = -PARTICLE_GRAVITY;
+        p->alpha = 1.0f;
+        p->alphavel = -2.2f / (0.45f + frand() * 0.25f);
+    }
+
+    cdlight_t *dl = CL_AllocDlight(0);
+    VectorCopy(org, dl->origin);
+    dl->radius = 65.0f;
+    dl->die = cl.time + 120;
+    dl->color[0] = 0.15f;
+    dl->color[1] = 0.55f;
+    dl->color[2] = 1.0f;
+    dl->fade = true;
+}
+
 /*
 ==============
 CL_ClearEffects

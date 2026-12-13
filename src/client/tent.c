@@ -1383,6 +1383,10 @@ void CL_ParseTEnt(void)
     case TE_GUNSHOT:            // bullet hitting wall
     case TE_SPARKS:
     case TE_BULLET_SPARKS:
+        if (Com_GameIsBlendo() && te.type == TE_SPARKS) {
+            CL_BlendoSparkParticles(te.pos1, te.dir, 255, 135, 20, 10);
+            break;
+        }
         if (te.type == TE_GUNSHOT)
             CL_ParticleEffect(te.pos1, te.dir, 0, 40);
         else
@@ -1524,6 +1528,12 @@ void CL_ParseTEnt(void)
     case TE_BLASTER:            // blaster hitting wall
     case TE_BLASTER2:           // green blaster hitting wall
     case TE_FLECHETTE:          // flechette
+        if (Com_GameIsBlendo() && te.type == TE_BLASTER2) {
+            /* Blendo Games overrides TE_BLASTER2 for hammer impacts on unfrozen
+             * padlocks: subtle grey metallic sparks with no blaster flash or sound. */
+            CL_BlendoSparkParticles(te.pos1, te.dir, 145, 150, 160, 4);
+            break;
+        }
         ex = CL_AllocExplosion();
         VectorCopy(te.pos1, ex->ent.origin);
         dirtoangles(ex->ent.angles);
@@ -1766,6 +1776,10 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_ELECTRIC_SPARKS:
+        if (Com_GameIsBlendo()) {
+            CL_BlendoElectricSparks(te.pos1, te.dir);
+            break;
+        }
         CL_ParticleEffect(te.pos1, te.dir, 0x75, 40);
         //FIXME : replace or remove this sound
         S_StartSound(te.pos1, 0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);

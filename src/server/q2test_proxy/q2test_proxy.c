@@ -377,13 +377,23 @@ static void wrap_WriteString(const char *s)
 static void wrap_WritePosition(const vec3_t pos)
 {
     q2test_write_op_t *op = push_staged_op(Q2T_OP_POS);
-    if (op) VectorCopy(pos, op->v);
+    if (op) {
+        if (pos)
+            VectorCopy(pos, op->v);
+        else
+            VectorClear(op->v);
+    }
 }
 
 static void wrap_WriteDir(const vec3_t dir)
 {
     q2test_write_op_t *op = push_staged_op(Q2T_OP_DIR);
-    if (op) VectorCopy(dir, op->v);
+    if (op) {
+        if (dir)
+            VectorCopy(dir, op->v);
+        else
+            VectorClear(op->v);
+    }
 }
 
 static void wrap_WriteAngle(float f)

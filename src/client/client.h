@@ -1133,6 +1133,8 @@ void CL_BlendoMusicParticles(const vec3_t org);
 void CL_BlendoHeartParticles(const vec3_t org, const vec3_t dir);
 void CL_BlendoWaterfallParticles(const vec3_t org);
 void CL_BlendoShockSplash(const vec3_t org, const vec3_t dir);
+void CL_BlendoSparkParticles(const vec3_t org, const vec3_t dir, uint8_t r, uint8_t g, uint8_t b, int count);
+void CL_BlendoElectricSparks(const vec3_t org, const vec3_t dir);
 
 
 //
