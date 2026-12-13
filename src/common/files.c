@@ -933,7 +933,7 @@ static int64_t open_file_write_gzip(file_t *file, const char *fullpath, const ch
 
 static int64_t open_file_write(file_t *file, const char *name)
 {
-    char normalized[MAX_OSPATH], fullpath[MAX_OSPATH];
+    char normalized[MAX_OSPATH], fullpath[MAX_OSPATH], target_dir[MAX_OSPATH];
     char mode_str[8];
     size_t len;
     int64_t pos;
@@ -953,16 +953,18 @@ static int64_t open_file_write(file_t *file, const char *name)
     // expand the path
     if ((file->mode & FS_PATH_MASK) == FS_PATH_BASE) {
         const char *base_game = FS_BaseGame();
-        if (sys_homedir->string[0]) {
-            len = Q_concat(fullpath, sizeof(fullpath),
-                           sys_homedir->string, "/", base_game, "/", normalized);
-        } else {
-            len = Q_concat(fullpath, sizeof(fullpath),
-                           sys_basedir->string, "/", base_game, "/", normalized);
+        const char *root = sys_homedir->string[0] ? sys_homedir->string : sys_basedir->string;
+        if (Q_concat(target_dir, sizeof(target_dir), root, "/", base_game) >= sizeof(target_dir)) {
+            ret = Q_ERR(ENAMETOOLONG);
+            goto fail;
         }
+#ifdef _WIN32
+        FS_ReplaceSeparators(target_dir, '/');
+#endif
     } else {
-        len = Q_concat(fullpath, sizeof(fullpath), fs_gamedir, "/", normalized);
+        Q_strlcpy(target_dir, fs_gamedir, sizeof(target_dir));
     }
+    len = Q_concat(fullpath, sizeof(fullpath), target_dir, "/", normalized);
     if (len >= sizeof(fullpath)) {
         ret = Q_ERR(ENAMETOOLONG);
         goto fail;
@@ -1008,7 +1010,8 @@ static int64_t open_file_write(file_t *file, const char *name)
 
     // PERF-11: Keep loose-directory searchpath indices coherent with writes
     for (searchpath_t *sp = fs_searchpaths; sp; sp = sp->next) {
-        if (!sp->pack && sp->dir_index && !FS_pathcmp(sp->filename, fs_gamedir)) {
+        if (!sp->pack && sp->dir_index && FS_DirIndex_IsValid(sp->dir_index) &&
+            !FS_pathcmp(sp->filename, target_dir)) {
             FS_DirIndex_Insert(sp->dir_index, normalized);
         }
     }
@@ -2411,6 +2414,15 @@ static int build_absolute_path(char *buffer, const char *path)
     return Q_ERR_SUCCESS;
 }
 
+void FS_InvalidateGameDirIndex(void)
+{
+    for (searchpath_t *sp = fs_searchpaths; sp; sp = sp->next) {
+        if (!sp->pack && sp->dir_index && !FS_pathcmp(sp->filename, fs_gamedir)) {
+            FS_DirIndex_Invalidate(sp->dir_index);
+        }
+    }
+}
+
 /*
 ================
 FS_RenameFile
@@ -2434,6 +2446,9 @@ int FS_RenameFile(const char *from, const char *to)
         return Q_ERRNO;
 #endif
 
+    // PERF-11: Invalidate gamedir loose-directory index after rename
+    FS_InvalidateGameDirIndex();
+
     return Q_ERR_SUCCESS;
 }
 
@@ -2447,12 +2462,8 @@ int FS_RemoveFile(const char *path)
     if (remove(fullpath))
         return Q_ERRNO;
 
-    // PERF-11: Invalidate gamedir loose-directory index after rename
-    for (searchpath_t *sp = fs_searchpaths; sp; sp = sp->next) {
-        if (!sp->pack && sp->dir_index && !FS_pathcmp(sp->filename, fs_gamedir)) {
-            FS_DirIndex_Invalidate(sp->dir_index);
-        }
-    }
+    // PERF-11: Invalidate gamedir loose-directory index after removal
+    FS_InvalidateGameDirIndex();
 
     return Q_ERR_SUCCESS;
 }

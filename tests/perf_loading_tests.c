@@ -86,6 +86,8 @@ static void test_vfs_dir_index(void)
     FS_DirIndex_Invalidate(idx);
     CHECK(!FS_DirIndex_IsValid(idx), "invalidation marks index invalid");
     CHECK(!FS_DirIndex_Contains(idx, "textures/e1u1/wall01.dds"), "invalidated index returns false");
+    CHECK(!FS_DirIndex_Insert(idx, "logs/console.log"), "insert into invalidated index is rejected");
+    CHECK(!FS_DirIndex_IsValid(idx), "insert must not re-validate invalidated index");
 
     FS_DirIndex_Clear(idx);
     CHECK(FS_DirIndex_Count(idx) == 0 && FS_DirIndex_IsValid(idx), "clear resets valid empty index");

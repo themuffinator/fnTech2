@@ -580,7 +580,11 @@ static void IN_Gamepad_RegisterCvarsAndCmds(void)
         gp.registered = true;
     }
 
-    in_gamepad = Cvar_Get("in_gamepad", USE_SDL ? "1" : "0", CVAR_ARCHIVE);
+#if USE_SDL
+    in_gamepad = Cvar_Get("in_gamepad", "1", CVAR_ARCHIVE);
+#else
+    in_gamepad = Cvar_Get("in_gamepad", "0", CVAR_ARCHIVE);
+#endif
     in_gamepadIndex = Cvar_Get("in_gamepadIndex", "0", CVAR_ARCHIVE);
     in_availableGamepads = Cvar_Get("in_availableGamepads", "", CVAR_ROM);
 

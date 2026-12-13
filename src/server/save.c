@@ -130,6 +130,7 @@ static int write_classic_server_file(savetype_t autosave)
         if (FS_CreatePath(game_path))
             return -1;
         g_classic_save->WriteGameFile(game_path, autosave == SAVE_LEVEL_START);
+        FS_InvalidateGameDirIndex();
         return 0;
     }
 
@@ -180,6 +181,7 @@ static int write_classic_server_file(savetype_t autosave)
     if (FS_CreatePath(game_path))
         return -1;
     g_classic_save->WriteGameFile(game_path, autosave == SAVE_LEVEL_START);
+    FS_InvalidateGameDirIndex();
     return 0;
 }
 
@@ -228,6 +230,7 @@ static int write_classic_level_file(void)
         if (FS_CreatePath(sav_path))
             return -1;
         g_classic_save->WriteLevelFile(sav_path);
+        FS_InvalidateGameDirIndex();
         return 0;
     }
 
@@ -257,6 +260,7 @@ static int write_classic_level_file(void)
     if (FS_CreatePath(sav_path))
         return -1;
     g_classic_save->WriteLevelFile(sav_path);
+    FS_InvalidateGameDirIndex();
     return 0;
 }
 
@@ -482,6 +486,7 @@ static int wipe_save_dir(const char *dir)
     if (Q_snprintf(dirpath, sizeof(dirpath), "%s/save/%s", fs_gamedir, dir) < sizeof(dirpath))
         sv_rmdir(dirpath);
 
+    FS_InvalidateGameDirIndex();
     return ret;
 }
 
@@ -497,6 +502,7 @@ static int copy_save_dir(const char *src, const char *dst)
         ret |= copy_file(src, dst, list[i]);
 
     FS_FreeList(list);
+    FS_InvalidateGameDirIndex();
     return ret;
 }
 
@@ -553,6 +559,7 @@ static int commit_save_dir_atomic(const char *src, const char *dst)
     if (had_existing)
         wipe_save_dir(backup);
 
+    FS_InvalidateGameDirIndex();
     return 0;
 }
 
@@ -607,6 +614,8 @@ static void rotate_save_ring(const char *prefix, int max_slots)
         if (rename(from_os, to_os) != 0) {
             if (commit_save_dir_atomic(from_slot, to_slot) == 0)
                 wipe_save_dir(from_slot);
+        } else {
+            FS_InvalidateGameDirIndex();
         }
     }
 }

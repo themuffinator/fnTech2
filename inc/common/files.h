@@ -55,6 +55,7 @@ void    FS_AddConfigFiles(bool init);
 
 int FS_RenameFile(const char *from, const char *to);
 int FS_RemoveFile(const char *path);
+void FS_InvalidateGameDirIndex(void);
 int FS_WriteFileAtomic(const char *path, const void *data, size_t len);
 bool FS_IsModActive(void);
 

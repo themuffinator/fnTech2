@@ -263,7 +263,7 @@ void FS_DirIndex_Clear(fs_dir_index_t *idx)
 
 bool FS_DirIndex_Insert(fs_dir_index_t *idx, const char *rel_path)
 {
-    if (!idx || !rel_path || !*rel_path) {
+    if (!idx || !idx->valid || !rel_path || !*rel_path) {
         return false;
     }
     char norm[FS_INDEX_MAX_PATH];
@@ -342,7 +342,6 @@ bool FS_DirIndex_Insert(fs_dir_index_t *idx, const char *rel_path)
         }
     }
 
-    idx->valid = true;
     return true;
 }
 
