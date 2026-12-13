@@ -858,13 +858,19 @@ static bool Parse_File(const char *path, int depth)
                         uis.transparent = R_GetPicSize(NULL, NULL, uis.backgroundHandle);
                     }
                 } else if (!strcmp(cmd, "font")) {
-                    qhandle_t font = R_RegisterFont(Cmd_Argv(1));
+                    const char *fname = Cmd_Argv(1);
+                    if (Com_GameIsDaikatana() && !Q_stricmp(fname, "conchars"))
+                        fname = "dkchars";
+                    qhandle_t font = R_RegisterFont(fname);
                     if (!font)
                         font = R_RegisterFont("/fonts/default.tga");
                     if (font)
                         uis.fontHandle = font;
                 } else if (!strcmp(cmd, "cursor")) {
-                    uis.cursorHandle = R_RegisterPic(Cmd_Argv(1));
+                    const char *cname = Cmd_Argv(1);
+                    if (Com_GameIsDaikatana() && !Q_stricmp(cname, "ch1"))
+                        cname = "crosshair/ch_center";
+                    uis.cursorHandle = R_RegisterPic(cname);
                     R_GetPicSize(&uis.cursorWidth,
                                  &uis.cursorHeight, uis.cursorHandle);
                 } else if (!strcmp(cmd, "weapon")) {

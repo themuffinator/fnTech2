@@ -19,8 +19,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "sound.h"
 #include "common/intreadwrite.h"
+#include "format/daikatana.h"
 
-#define FORMAT_PCM  1
+#define FORMAT_PCM          1
+#define FORMAT_IMA_ADPCM    DK_WAV_FORMAT_IMA_ADPCM
 
 wavinfo_t s_info;
 
@@ -349,7 +351,7 @@ static bool GetWavinfo(sizebuf_t *sz)
     }
 
     s_info.format = SZ_ReadShort(sz);
-    if (s_info.format != FORMAT_PCM) {
+    if (s_info.format != FORMAT_PCM && s_info.format != FORMAT_IMA_ADPCM) {
         Com_SetLastError("Unsupported PCM format");
         return false;
     }
@@ -366,17 +368,26 @@ static bool GetWavinfo(sizebuf_t *sz)
         return false;
     }
 
-    sz->readcount += 6;
+    sz->readcount += 4; /* avgBytesPerSec */
+    int block_align = SZ_ReadShort(sz);
     width = SZ_ReadShort(sz);
-    switch (width) {
-    case 8:
-    case 16:
-    case 24:
-        s_info.width = width / 8;
-        break;
-    default:
-        Com_SetLastError("Unsupported number of bits per sample");
-        return false;
+    if (s_info.format == FORMAT_IMA_ADPCM) {
+        if (width != 4 || block_align < s_info.channels * 4) {
+            Com_SetLastError("Unsupported IMA ADPCM parameters");
+            return false;
+        }
+        s_info.width = 2;
+    } else {
+        switch (width) {
+        case 8:
+        case 16:
+        case 24:
+            s_info.width = width / 8;
+            break;
+        default:
+            Com_SetLastError("Unsupported number of bits per sample");
+            return false;
+        }
     }
 
 // find "data" chunk
@@ -385,6 +396,30 @@ static bool GetWavinfo(sizebuf_t *sz)
     if (!chunk_len) {
         Com_SetLastError("Missing data chunk");
         return false;
+    }
+
+    if (s_info.format == FORMAT_IMA_ADPCM) {
+        int16_t *pcm = NULL;
+        int dec_samples = 0;
+        if (!DK_DecodeImaAdpcm(sz->data + sz->readcount, (size_t)chunk_len,
+                               s_info.channels, block_align, &pcm, &dec_samples) ||
+            !pcm || dec_samples < 1) {
+            free(pcm);
+            Com_SetLastError("Failed to decode IMA ADPCM stream");
+            return false;
+        }
+        if (dec_samples > MAX_SFX_SAMPLES) {
+            free(pcm);
+            Com_SetLastError("Too many samples");
+            return false;
+        }
+        size_t pcm_bytes = (size_t)dec_samples * (size_t)s_info.channels * sizeof(int16_t);
+        s_info.data = FS_AllocTempMem(pcm_bytes);
+        memcpy(s_info.data, pcm, pcm_bytes);
+        free(pcm);
+        s_info.samples = dec_samples;
+        s_info.loopstart = -1;
+        return true;
     }
 
 // calculate length in samples
@@ -520,10 +555,8 @@ sfxcache_t *S_LoadSound(sfx_t *s)
 
     sc = s_api->upload_sfx(s);
 
-#if USE_AVCODEC
-    if (s_info.format != FORMAT_PCM)
+    if (s_info.format != FORMAT_PCM && s_info.data)
         FS_FreeTempMem(s_info.data);
-#endif
 
 fail:
     if (!sc)

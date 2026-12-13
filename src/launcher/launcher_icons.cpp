@@ -86,7 +86,8 @@ enum class EmblemKind {
     AQtion,
     DDay,
     Paintball2,
-    Q1
+    Q1,
+    Daikatana
 };
 
 Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
@@ -170,6 +171,13 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         accent = { 0.76f, 0.45f, 0.20f, 1.0f };
         accent2 = { 0.94f, 0.74f, 0.44f, 1.0f };
         rim = { 0.82f, 0.52f, 0.24f, 0.56f };
+        break;
+    case EmblemKind::Daikatana:
+        bgTop = { 0.07f, 0.19f, 0.14f, 1.0f };
+        bgBot = { 0.03f, 0.07f, 0.06f, 1.0f };
+        accent = { 0.22f, 0.88f, 0.46f, 1.0f };
+        accent2 = { 0.95f, 0.82f, 0.34f, 1.0f };
+        rim = { 0.22f, 0.88f, 0.46f, 0.58f };
         break;
     }
 
@@ -293,6 +301,22 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         const float spike = std::min(nail, nailCap);
         const Color spikeCol = Lerp(accent2, accent, std::clamp((v + 0.4f) * 0.7f, 0.0f, 1.0f));
         out = Blend(out, { spikeCol.r, spikeCol.g, spikeCol.b, SmoothAlpha(spike, aa) });
+    } else if (kind == EmblemKind::Daikatana) {
+        // Forged katana blade slicing diagonally + golden tsuba guard + emerald chrono-ring
+        const float ring = std::fabs(SdCircle(u, v, 0.0f, 0.0f, 0.52f)) - 0.036f;
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.75f * SmoothAlpha(ring, aa) });
+        const float bladeGlow = SdSegment(u, v, -0.26f, 0.26f, 0.54f, -0.54f, 0.095f);
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.28f * SmoothAlpha(bladeGlow, aa) });
+        const float blade = SdSegment(u, v, -0.24f, 0.24f, 0.52f, -0.52f, 0.048f);
+        const Color steel = Lerp({ 0.80f, 0.94f, 0.88f, 1.0f }, { 0.98f, 1.0f, 0.98f, 1.0f },
+                                 std::clamp(0.5f + (u - v) * 0.5f, 0.0f, 1.0f));
+        out = Blend(out, { steel.r, steel.g, steel.b, SmoothAlpha(blade, aa) });
+        const float hilt = SdSegment(u, v, -0.54f, 0.54f, -0.26f, 0.26f, 0.046f);
+        out = Blend(out, { 0.16f, 0.18f, 0.17f, SmoothAlpha(hilt, aa) });
+        const float tsuba = SdSegment(u, v, -0.37f, 0.15f, -0.15f, 0.37f, 0.038f);
+        out = Blend(out, { accent2.r, accent2.g, accent2.b, SmoothAlpha(tsuba, aa) });
+        const float pommel = SdCircle(u, v, -0.54f, 0.54f, 0.065f);
+        out = Blend(out, { accent2.r, accent2.g, accent2.b, SmoothAlpha(pommel, aa) });
     } else {
         // Industrial id Tech 2 emblem: forged crescent arc + twin vertical pillars ("II")
         const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.06f, 0.52f)) - 0.085f;
@@ -384,6 +408,7 @@ IconImage RenderProfileIcon(const fntech2_game_profile_t *profile, int size)
     case FNTECH2_PROFILE_PAINTBALL2:  return RenderEmblem(EmblemKind::Paintball2, size);
     case FNTECH2_PROFILE_Q1:          return RenderEmblem(EmblemKind::Q1, size);
     case FNTECH2_PROFILE_Q1RE:        return RenderEmblem(EmblemKind::Q1, size);
+    case FNTECH2_PROFILE_DAIKATANA:   return RenderEmblem(EmblemKind::Daikatana, size);
     default:                          return RenderEmblem(EmblemKind::App, size);
     }
 }

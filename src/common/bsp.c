@@ -31,6 +31,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/mdfour.h"
 #include "common/sizebuf.h"
 #include "common/utils.h"
+#include "format/daikatana.h"
 #include "q1/q1_bsp.h"
 #include "system/hunk.h"
 
@@ -62,6 +63,76 @@ static cvar_t *map_visibility_patch;
 
 #define BSP_EXTENDED 1
 #include "bsp_template.c"
+
+/* Daikatana IBSP v41 leaf loader (32-byte dleaf_t = 28B Q2 leaf + 4B brushnum). */
+static int BSP_LoadLeafsDK(bsp_t *const bsp, const byte *in, const size_t count)
+{
+    mleaf_t *out;
+
+    BSP_ENSURE(count > 0, "Map with no leafs");
+
+    bsp->numleafs = (int)count;
+    bsp->leafs = out = BSP_ALLOC(sizeof(*out) * count);
+
+    for (size_t i = 0; i < count; i++, out++) {
+        out->plane = NULL;
+        uint32_t raw_contents = RL32(in);
+        in += 4;
+        out->contents[0] = out->contents[1] = (int)DK_MapContentsFlags(raw_contents);
+
+        uint16_t cluster = RL16(in);
+        in += 2;
+        if (cluster == (uint16_t)-1) {
+            out->cluster = -1;
+        } else if (bsp->vis == NULL) {
+            out->cluster = 0;
+        } else {
+            BSP_ENSURE(cluster < bsp->vis->numclusters, "Bad cluster");
+            out->cluster = cluster;
+        }
+
+        uint16_t area = RL16(in);
+        in += 2;
+        BSP_ENSURE(area < (uint32_t)bsp->numareas, "Bad area");
+        out->area = area;
+
+#if USE_REF
+        out->mins[0] = (int16_t)RL16(in + 0);
+        out->mins[1] = (int16_t)RL16(in + 2);
+        out->mins[2] = (int16_t)RL16(in + 4);
+        out->maxs[0] = (int16_t)RL16(in + 6);
+        out->maxs[1] = (int16_t)RL16(in + 8);
+        out->maxs[2] = (int16_t)RL16(in + 10);
+        in += 12;
+
+        uint16_t firstleafface = RL16(in + 0);
+        uint16_t numleaffaces = RL16(in + 2);
+        in += 4;
+        BSP_ENSURE((uint64_t)firstleafface + numleaffaces <= (uint64_t)bsp->numleaffaces, "Bad leaffaces");
+        out->firstleafface = bsp->leaffaces + firstleafface;
+        out->numleaffaces = numleaffaces;
+
+        out->parent = NULL;
+        out->visframe = -1;
+#else
+        in += 16;
+#endif
+
+        uint16_t firstleafbrush = RL16(in + 0);
+        uint16_t numleafbrushes = RL16(in + 2);
+        in += 4;
+        BSP_ENSURE((uint64_t)firstleafbrush + numleafbrushes <= (uint64_t)bsp->numleafbrushes, "Bad leafbrushes");
+        out->firstleafbrush = bsp->leafbrushes + firstleafbrush;
+        out->numleafbrushes = numleafbrushes;
+
+        out->dk_brushnum = (int32_t)RL32(in);
+        in += 4;
+    }
+
+    BSP_ENSURE(bsp->leafs[0].contents[0] == CONTENTS_SOLID, "Map leaf 0 is not CONTENTS_SOLID");
+
+    return Q_ERR_SUCCESS;
+}
 
 /*
 ===============================================================================
@@ -171,8 +242,10 @@ static void BSP_PrintStats(const bsp_t *bsp)
     }
 #endif
 
-    if (bsp->extended || bsp->has_bspx) {
+    if (bsp->extended || bsp->has_bspx || bsp->is_dk_bsp) {
         Com_Printf("Features :");
+        if (bsp->is_dk_bsp)
+            Com_Printf(" DK_IBSP41");
         if (bsp->extended)
             Com_Printf(" QBSP");
         if (bsp->has_bspx)
@@ -829,6 +902,8 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
     uint32_t        lump_count[q_countof(bsp_lumps)];
     size_t          memsize;
     bool            extended = false;
+    bool            is_dk_bsp = false;
+    uint32_t        dk_col_ofs = 0, dk_col_len = 0;
 
     Q_assert(name);
     Q_assert(bsp_p);
@@ -889,7 +964,14 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
         ret = Q_ERR_UNKNOWN_FORMAT;
         goto fail2;
     }
-    if (LittleLong(header->version) != BSPVERSION) {
+    uint32_t bsp_ver = LittleLong(header->version);
+    if (!extended && bsp_ver == BSPVERSION_DAIKATANA) {
+        if (filelen < 8u + DK_HEADER_LUMPS * sizeof(lump_t)) {
+            ret = Q_ERR_FILE_TOO_SMALL;
+            goto fail2;
+        }
+        is_dk_bsp = true;
+    } else if (bsp_ver != BSPVERSION) {
         ret = Q_ERR_UNKNOWN_FORMAT;
         goto fail2;
     }
@@ -898,6 +980,10 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
     memsize = 0;
     maxpos = 0;
     for (i = 0, info = bsp_lumps; i < q_countof(bsp_lumps); i++, info++) {
+        uint32_t disksize = info->disksize[extended];
+        if (is_dk_bsp && info->lump == 8) {
+            disksize = DK_DLEAF_DISKSIZE;
+        }
         ofs = LittleLong(header->lumps[info->lump].fileofs);
         len = LittleLong(header->lumps[info->lump].filelen);
         if ((uint64_t)ofs + len > filelen) {
@@ -911,12 +997,12 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
                 goto fail2;
             }
         }
-        if (len % info->disksize[extended]) {
+        if (len % disksize) {
             Com_SetLastError(va("%s lump has odd size", info->name));
             ret = Q_ERR_INVALID_FORMAT;
             goto fail2;
         }
-        count = len / info->disksize[extended];
+        count = len / disksize;
         Q_assert(count <= INT_MAX / info->memsize);
 
         lump_ofs[i] = ofs;
@@ -931,12 +1017,45 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
         maxpos = max(maxpos, ofs + len);
     }
 
+    if (is_dk_bsp) {
+        const lump_t *dk_lumps = (const lump_t *)(buf + 8);
+        dk_col_ofs = LittleLong(dk_lumps[DK_LUMP_EXTENDED_SURFINFO].fileofs);
+        dk_col_len = LittleLong(dk_lumps[DK_LUMP_EXTENDED_SURFINFO].filelen);
+        if (dk_col_len > 0) {
+            if ((uint64_t)dk_col_ofs + dk_col_len > filelen || (dk_col_len % (3u * sizeof(float))) != 0) {
+                Com_SetLastError("Daikatana extended surfinfo lump out of bounds");
+                ret = Q_ERR_INVALID_FORMAT;
+                goto fail2;
+            }
+            maxpos = max(maxpos, dk_col_ofs + dk_col_len);
+        }
+        uint32_t pf_ofs = LittleLong(dk_lumps[DK_LUMP_PLANE_FACES].fileofs);
+        uint32_t pf_len = LittleLong(dk_lumps[DK_LUMP_PLANE_FACES].filelen);
+        if (pf_len > 0) {
+            if ((uint64_t)pf_ofs + pf_len > filelen || (pf_len % sizeof(int32_t)) != 0) {
+                Com_SetLastError("Daikatana plane faces lump out of bounds");
+                ret = Q_ERR_INVALID_FORMAT;
+                goto fail2;
+            }
+            maxpos = max(maxpos, pf_ofs + pf_len);
+        }
+        // Reserve hunk space for raw Daikatana texinfo flags + RGB colors
+        for (i = 0; i < q_countof(bsp_lumps); i++) {
+            if (bsp_lumps[i].lump == 5) {
+                memsize += Q_ALIGN((size_t)lump_count[i] * sizeof(uint32_t), BSP_ALIGN);
+                memsize += Q_ALIGN((size_t)lump_count[i] * sizeof(vec3_t), BSP_ALIGN);
+                break;
+            }
+        }
+    }
+
     // load into hunk
     len = strlen(name);
     bsp = Z_Mallocz(sizeof(*bsp) + len);
     memcpy(bsp->name, name, len + 1);
     bsp->refcount = 1;
     bsp->extended = extended;
+    bsp->is_dk_bsp = is_dk_bsp;
 
 #if USE_REF
     lump_t ext[q_countof(bspx_lumps)] = { 0 };
@@ -950,9 +1069,37 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
 
     // load all lumps
     for (i = 0; i < q_countof(bsp_lumps); i++) {
-        ret = bsp_lumps[i].load[extended](bsp, buf + lump_ofs[i], lump_count[i]);
+        if (is_dk_bsp && bsp_lumps[i].lump == 8) {
+            ret = BSP_LoadLeafsDK(bsp, buf + lump_ofs[i], lump_count[i]);
+        } else {
+            ret = bsp_lumps[i].load[extended](bsp, buf + lump_ofs[i], lump_count[i]);
+        }
         if (ret) {
             goto fail1;
+        }
+    }
+
+    if (is_dk_bsp) {
+        if (bsp->numtexinfo > 0) {
+            bsp->dk_surf_flags = BSP_ALLOC((size_t)bsp->numtexinfo * sizeof(uint32_t));
+            bsp->dk_surf_colors = BSP_ALLOC((size_t)bsp->numtexinfo * sizeof(vec3_t));
+            size_t col_count = dk_col_len / (3u * sizeof(float));
+            for (int t = 0; t < bsp->numtexinfo; t++) {
+                uint32_t raw_flags = (uint32_t)bsp->texinfo[t].c.flags;
+                bsp->dk_surf_flags[t] = raw_flags;
+                bsp->texinfo[t].c.flags = (int)DK_MapSurfFlags(raw_flags);
+                if ((size_t)t < col_count) {
+                    const byte *cp = buf + dk_col_ofs + (size_t)t * 12u;
+                    bsp->dk_surf_colors[t][0] = LongToFloat(RL32(cp + 0));
+                    bsp->dk_surf_colors[t][1] = LongToFloat(RL32(cp + 4));
+                    bsp->dk_surf_colors[t][2] = LongToFloat(RL32(cp + 8));
+                } else {
+                    VectorSet(bsp->dk_surf_colors[t], 1.0f, 1.0f, 1.0f);
+                }
+            }
+        }
+        for (int b = 0; b < bsp->numbrushes; b++) {
+            bsp->brushes[b].contents = (int)DK_MapContentsFlags((uint32_t)bsp->brushes[b].contents);
         }
     }
 

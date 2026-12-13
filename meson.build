@@ -70,6 +70,8 @@ common_src = [
   'q2proto/src/q2proto_sound.c',
   'q2proto/src/q2proto_string.c',
 
+  'src/common/daikatana_assets.c',
+  'src/common/dkm.c',
   'src/common/q2proto-glue.c',
   'src/common/q2proto-packing.c',
   'src/common/skm.c',
@@ -150,6 +152,8 @@ common_src = [
   'inc/common/net/net.h',
 
   'inc/format/bsp.h',
+  'inc/format/daikatana.h',
+  'inc/format/dkm.h',
   'inc/format/md2.h',
   'inc/format/md3.h',
   'inc/format/pak.h',
@@ -167,6 +171,7 @@ client_src = [
   'src/client/ascii.c',
   'src/client/cgame.c',
   'src/client/cgame_classic.c',
+  'src/client/daikatana_hud.c',
   'src/client/console.c',
   'src/client/demo.c',
   'src/client/demo_q2test.c',
@@ -210,6 +215,11 @@ client_src = [
   'src/server/kmq2_proxy/kmq2_pmove.c',
   'src/server/kmq2_proxy/kmq2_proxy.c',
   'src/server/q2test_proxy/q2test_proxy.c',
+  'src/daikatana/dk_tables.c',
+  'src/daikatana/dk_weapons.c',
+  'src/daikatana/dk_entities.c',
+  'src/daikatana/dk_game.c',
+  'inc/daikatana/dk_game.h',
   'src/server/init.c',
   'src/server/main.c',
   'src/server/send.c',
@@ -305,6 +315,11 @@ server_src = [
   'src/server/kmq2_proxy/kmq2_pmove.c',
   'src/server/kmq2_proxy/kmq2_proxy.c',
   'src/server/q2test_proxy/q2test_proxy.c',
+  'src/daikatana/dk_tables.c',
+  'src/daikatana/dk_weapons.c',
+  'src/daikatana/dk_entities.c',
+  'src/daikatana/dk_game.c',
+  'inc/daikatana/dk_game.h',
   'src/server/init.c',
   'src/server/main.c',
   'src/server/send.c',
@@ -1136,6 +1151,19 @@ if get_option('unit-tests')
     install: false,
   )
   test('skm_tests', skm_tests)
+
+  daikatana_compat_tests = executable('daikatana_compat_tests',
+    'tests/daikatana_compat_tests.c',
+    'src/common/daikatana_assets.c',
+    'src/common/dkm.c',
+    'src/common/math.c',
+    'src/shared/shared.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + ['-DFNTECH2_DKM_NO_VFS'],
+    dependencies: [cc.find_library('m', required: false)],
+    install: false,
+  )
+  test('daikatana_compat_tests', daikatana_compat_tests)
 
   q1_compat_deps = [cc.find_library('m', required: false)]
   if win32

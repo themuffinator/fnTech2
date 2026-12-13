@@ -39,6 +39,7 @@ const fntech2_game_title_t g_titles[] = {
     { FNTECH2_TITLE_PAINTBALL2,       "paintball2",  "Digital Paint: Paintball 2" },
     { FNTECH2_TITLE_QUAKE1,           "q1",          "Quake" },
     { FNTECH2_TITLE_QUAKE1_RERELEASE, "q1re",        "Quake Rerelease" },
+    { FNTECH2_TITLE_DAIKATANA,        "daikatana",   "Daikatana" },
 };
 
 const fntech2_game_profile_t g_profiles[] = {
@@ -383,6 +384,37 @@ const fntech2_game_profile_t g_profiles[] = {
         /* protocols_summary         */ "15 (NetQuake), 666 (FitzQuake), 999 (RMQ), .dem demos",
         /* status_summary            */ "Experimental (2021 Quake Rerelease rerelease/ + QuakeEX.kpf profile; full Q1-06 content parity open)",
     },
+    {
+        /* id                        */ FNTECH2_PROFILE_DAIKATANA,
+        /* title_id                  */ FNTECH2_TITLE_DAIKATANA,
+        /* key                       */ "daikatana",
+        /* aliases                   */ { "dk", "dk1", "john-romeros-daikatana", nullptr },
+        /* title                     */ "Daikatana",
+        /* base_game                 */ "data",
+        /* config_file               */ "fntech2_daikatana.cfg",
+        /* server_config_file        */ "fntech2_daikatana_server.cfg",
+        /* steam_app_id              */ "242980",
+        /* steam_install_dir         */ "Daikatana",
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_STEAM_APP,
+        /* module_abi                */ FNTECH2_MODULE_ABI_DAIKATANA,
+        /* install_marker            */ FNTECH2_MARKER_DAIKATANA,
+        /* archive_flags             */ FNTECH2_ARCHIVE_DKPAK | FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PKZ,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_DAIKATANA,
+        /* preferred_protocol        */ 36,
+        /* max_clients               */ 64,
+        /* max_edicts                */ 8192,
+        /* max_models                */ 8192,
+        /* max_sounds                */ 2048,
+        /* max_images                */ 2048,
+        /* max_stats                 */ 64,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "builtin",
+        /* retail_win_arch           */ "any",
+        /* protocols_summary         */ "36 (fnTech2 Q2PRO extended v2 on UDP 27992 & .dm2 demos); closed-source retail Daikatana wire open",
+        /* status_summary            */ "Playable (x64/x86 clean-room runtime, 72-byte DK PAK, IBSP v41, WAL v3, BMP, DKM v1/v2, OpenGL & Vulkan)",
+    },
 };
 
 constexpr size_t g_title_count = sizeof(g_titles) / sizeof(g_titles[0]);
@@ -566,6 +598,73 @@ bool ReadPakDirectory(const stdfs::path &path, std::vector<ArchiveEntryInfo> &ou
         const uint32_t entry_ofs = LE32(rec + 56);
         const uint32_t entry_len = LE32(rec + 60);
         if (static_cast<uint64_t>(entry_ofs) + entry_len > file_size) {
+            return false;
+        }
+        size_t nlen = 0;
+        while (nlen < 56u && rec[nlen] != '\0') {
+            ++nlen;
+        }
+        if (nlen == 0) {
+            continue;
+        }
+        std::string raw(reinterpret_cast<const char *>(rec), nlen);
+        out.push_back({ NormalizeLowerAscii(raw), entry_len, 0u });
+    }
+    return !out.empty();
+}
+
+/*
+ * Bounded Daikatana PACK (.pak) directory reader.
+ * Layout: 12-byte header ("PACK", uint32 dirofs, uint32 dirlen) followed by
+ * 72-byte entries (char name[56], uint32 filepos, uint32 filelen,
+ * uint32 compresslen, uint32 is_compressed).
+ */
+bool ReadDkPakDirectory(const stdfs::path &path, std::vector<ArchiveEntryInfo> &out)
+{
+    out.clear();
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const std::streamoff end = file.tellg();
+    if (!file || end < 12 || end > static_cast<std::streamoff>(UINT32_MAX)) {
+        return false;
+    }
+    const uint32_t file_size = static_cast<uint32_t>(end);
+    unsigned char header[12];
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char *>(header), sizeof(header))) {
+        return false;
+    }
+    if (header[0] != 'P' || header[1] != 'A' || header[2] != 'C' || header[3] != 'K') {
+        return false;
+    }
+    const uint32_t dir_ofs = LE32(header + 4);
+    const uint32_t dir_len = LE32(header + 8);
+    if (dir_len == 0 || (dir_len % 72u) != 0 || dir_len > 16u * 1024u * 1024u) {
+        return false;
+    }
+    if (static_cast<uint64_t>(dir_ofs) + dir_len > file_size) {
+        return false;
+    }
+    const uint32_t count = dir_len / 72u;
+    if (count == 0 || count > 65535u) {
+        return false;
+    }
+    std::vector<unsigned char> dir(dir_len);
+    file.seekg(static_cast<std::streamoff>(dir_ofs));
+    if (!file.read(reinterpret_cast<char *>(dir.data()), static_cast<std::streamsize>(dir_len))) {
+        return false;
+    }
+    out.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        const unsigned char *rec = dir.data() + static_cast<size_t>(i) * 72u;
+        const uint32_t entry_ofs = LE32(rec + 56);
+        const uint32_t entry_len = LE32(rec + 60);
+        const uint32_t comp_len = LE32(rec + 64);
+        const uint32_t is_comp = LE32(rec + 68);
+        if (is_comp > 1u) {
+            return false;
+        }
+        const uint32_t stored_len = is_comp ? comp_len : entry_len;
+        if (static_cast<uint64_t>(entry_ofs) + stored_len > file_size) {
             return false;
         }
         size_t nlen = 0;
@@ -1213,6 +1312,98 @@ unsigned ClassifyPaintball2Dir(const stdfs::path &pball_dir)
     return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
 }
 
+bool EntriesHaveDaikatanaMarkers(const std::vector<ArchiveEntryInfo> &entries)
+{
+    if (HasEntry(entries, "maps/e1m1a.bsp") ||
+        HasEntry(entries, "maps/e1m1b.bsp") ||
+        HasEntry(entries, "maps/e1dm1.bsp") ||
+        HasEntry(entries, "maps/e2m2a.bsp") ||
+        HasEntry(entries, "maps/e3m2a.bsp") ||
+        HasEntry(entries, "maps/e3dm2.bsp") ||
+        HasEntry(entries, "maps/e4m1a.bsp") ||
+        HasEntry(entries, "models/characters/hiro.dkm") ||
+        HasEntry(entries, "models/characters/mikiko.dkm") ||
+        HasEntry(entries, "models/characters/superfly.dkm") ||
+        HasEntry(entries, "models/e1/w_daikatana.dkm") ||
+        HasEntry(entries, "models/e1/w_ionblaster.dkm") ||
+        HasEntry(entries, "models/e1/m_frog.dkm") ||
+        HasEntry(entries, "pics/dkchars.pcx") ||
+        HasEntry(entries, "pics/dkqcon.pcx") ||
+        HasEntry(entries, "fonts/con_font.dkf") ||
+        HasEntry(entries, "pics/statusbar/hiro.tga") ||
+        HasEntry(entries, "env/32bit/e1m1bk.tga") ||
+        HasAnyPrefix(entries, "models/characters/hiro.")) {
+        return true;
+    }
+    return false;
+}
+
+/*
+ * Classify an Ion Storm Daikatana `data/` directory.
+ * Checks loose Daikatana VSC/config/map/deco markers and 72-byte DK `.pak`
+ * archives (pak1.pak..pak6.pak, pak0.pak) as well as `.pkz` packs.
+ */
+unsigned ClassifyDaikatanaDir(const stdfs::path &data_dir)
+{
+    if (data_dir.empty() || !IsDirectory(data_dir)) {
+        return FNTECH2_MARKER_NONE;
+    }
+
+    if (!ResolveCaseInsensitiveEntry(data_dir, "daikatana.cfg", false).empty() ||
+        !ResolveCaseInsensitiveEntry(data_dir, "aidata.vsc", false).empty() ||
+        !ResolveCaseInsensitiveEntry(data_dir, "weapons.vsc", false).empty() ||
+        !ResolveCaseInsensitiveEntry(data_dir, "mapnames.vsc", false).empty() ||
+        !ResolveCaseInsensitiveEntry(data_dir, "multiplayermaps.vsc", false).empty() ||
+        !ResolveCaseInsensitiveEntry(data_dir, "monstersounds.vsc", false).empty()) {
+        return FNTECH2_MARKER_DAIKATANA;
+    }
+
+    const stdfs::path maps_dir = ResolveCaseInsensitiveEntry(data_dir, "maps", true);
+    if (!maps_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(maps_dir, "e1m1a.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "e1dm1.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "e2m2a.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "e3m2a.bsp", false).empty() ||
+         !ResolveCaseInsensitiveEntry(maps_dir, "e4m1a.bsp", false).empty())) {
+        return FNTECH2_MARKER_DAIKATANA;
+    }
+
+    const stdfs::path models_dir = ResolveCaseInsensitiveEntry(data_dir, "models", true);
+    if (!models_dir.empty()) {
+        const stdfs::path e1_dir = ResolveCaseInsensitiveEntry(models_dir, "e1", true);
+        if (!e1_dir.empty() &&
+            !ResolveCaseInsensitiveEntry(e1_dir, "e1decoinfo.csv", false).empty()) {
+            return FNTECH2_MARKER_DAIKATANA;
+        }
+    }
+
+    bool saw_archive = false;
+    std::error_code ec;
+    stdfs::directory_iterator it(data_dir, stdfs::directory_options::skip_permission_denied, ec);
+    const stdfs::directory_iterator end;
+    for (unsigned seen = 0; !ec && it != end && seen < 64u; it.increment(ec), ++seen) {
+        if (!IsRegularFile(it->path())) {
+            continue;
+        }
+        const std::string leaf = it->path().filename().u8string();
+        std::vector<ArchiveEntryInfo> entries;
+        if (EndsWithIgnoreCase(leaf.c_str(), ".pak")) {
+            saw_archive = true;
+            if ((ReadDkPakDirectory(it->path(), entries) || ReadPakDirectory(it->path(), entries)) &&
+                EntriesHaveDaikatanaMarkers(entries)) {
+                return FNTECH2_MARKER_DAIKATANA;
+            }
+        } else if (EndsWithIgnoreCase(leaf.c_str(), ".pkz")) {
+            saw_archive = true;
+            if (ReadZipDirectory(it->path(), entries) && EntriesHaveDaikatanaMarkers(entries)) {
+                return FNTECH2_MARKER_DAIKATANA;
+            }
+        }
+    }
+
+    return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
+}
+
 fntech2_detection_result_t MakeDetectionResult(fntech2_detection_status_t status,
                                                fntech2_detection_evidence_t evidence,
                                                const fntech2_game_profile_t *profile,
@@ -1447,7 +1638,7 @@ bool Com_GameManagerAllowsPak(const fntech2_game_profile_t *profile, const char 
         return false;
     }
     if (EndsWithIgnoreCase(filename, ".pak")) {
-        return (profile->archive_flags & FNTECH2_ARCHIVE_PAK) != 0u;
+        return (profile->archive_flags & (FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_DKPAK)) != 0u;
     }
     if (EndsWithIgnoreCase(filename, ".pkz")) {
         return (profile->archive_flags & FNTECH2_ARCHIVE_PKZ) != 0u;
@@ -1679,8 +1870,9 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
     }
 
     case FNTECH2_MODULE_ABI_QUAKEC:
-        // Quake 1 executes architecture-independent QuakeC bytecode (progs.dat),
-        // not a native shared library.
+    case FNTECH2_MODULE_ABI_DAIKATANA:
+        // Quake 1 executes QuakeC bytecode (progs.dat) and Daikatana uses
+        // fnTech2's built-in architecture-neutral clean-room game runtime.
         return false;
 
     case FNTECH2_MODULE_ABI_CLASSIC_V3:
@@ -1773,6 +1965,7 @@ bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *pro
         return (is_dll && (is_x64 || is_x86)) ||
                ((is_so || is_dylib) && (is_x64 || is_arm64 || is_x86));
     case FNTECH2_MODULE_ABI_QUAKEC:
+    case FNTECH2_MODULE_ABI_DAIKATANA:
         return is_dll || is_so || is_dylib;
     default:
         return false;
@@ -1886,6 +2079,13 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
             }
         }
 
+        // Daikatana uses data/, which never collides with Quake I/II mods;
+        // probe unconditionally so mixed data/ + baseq2/ roots report AMBIGUOUS.
+        const stdfs::path data_dir = ResolveCaseInsensitiveEntry(root, "data", true);
+        if (!data_dir.empty()) {
+            markers |= ClassifyDaikatanaDir(data_dir);
+        }
+
         // Only probe standalone non-baseq2 titles when baseq2/ did not yield a
         // recognized installation so classic Quake II installs containing an
         // AQ2, D-Day, or Paintball 2 mod subfolder stay q2.
@@ -1986,7 +2186,7 @@ bool Com_ResolveGameProfileRequest(const char *requested,
     if (!found) {
         if (err_buf && err_size > 0) {
             std::snprintf(err_buf, err_size,
-                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2 (or auto).",
+                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2, daikatana (or auto).",
                           requested);
         }
         return false;
@@ -2108,6 +2308,11 @@ bool Com_GameIsQ1RE(void)
     return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_Q1RE;
 }
 
+bool Com_GameIsDaikatana(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_DAIKATANA;
+}
+
 unsigned Com_ProtocolFamilyForVersion(int protocol)
 {
     unsigned families = 0u;
@@ -2148,14 +2353,15 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
     case 3435:
     case 3436:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_AQTION |
-                    FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2;
+                    FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2 |
+                    FNTECH2_PROTO_FAMILY_DAIKATANA;
         break;
     case 57:
         families |= FNTECH2_PROTO_FAMILY_KMQ2_TFOL;
         break;
     case 1038:
         families |= FNTECH2_PROTO_FAMILY_Q2RE | FNTECH2_PROTO_FAMILY_KMQ2_GB |
-                    FNTECH2_PROTO_FAMILY_KMQ2_TFOL;
+                    FNTECH2_PROTO_FAMILY_KMQ2_TFOL | FNTECH2_PROTO_FAMILY_DAIKATANA;
         break;
     case 2022:
     case 2023:

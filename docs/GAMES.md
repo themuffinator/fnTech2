@@ -1,8 +1,8 @@
 # Games Guide
 
-Every build of fnTech2 includes all eleven registered game profiles (`q1`,
+Every build of fnTech2 includes all twelve registered game profiles (`q1`,
 `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`,
-`dday`, and `paintball2`) and,
+`dday`, `paintball2`, and `daikatana`) and,
 when built with
 Vulkan headers (`-Dvulkan=auto`, enabled by default when available), both the
 **OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
@@ -317,3 +317,40 @@ behind each gate.
   UDP Protocol `34` are live-verified. Interop Direction B (retail graphical
   `paintball2.exe` client → `fntech2.ded`), custom Paintball 2 `.txt` menus,
   client-side scoreboard/vote UI, and 3D world flag indicators remain open.
+
+## Daikatana (`daikatana`)
+
+- **Canonical key**: `daikatana` (aliases: `dk`, `dk1`, `john-romeros-daikatana`)
+- **Base directory**: `data` (standalone — does not require `baseq2/`; mounts
+  72-byte Daikatana `.pak` archives with RLE/back-reference decompression plus
+  `.pkz` and loose `data/` content, Steam App `242980` / GOG / local discovery)
+- **Scope**: *John Romero's Daikatana* (2000 Ion Storm / Eidos, retail &
+  official April 2000 Demo), including `data/pak1..6.pak`, `IBSP` v41 maps
+  (`21` lumps including RGB light-color and plane-face lumps, `32 B` leafs,
+  remapped surface/content flags), WAL v3 (`892 B` header + embedded `768 B`
+  palette), 8/24/32-bit BMP (with index `255` and magenta `RGB(255,0,255)`
+  chroma-key transparency + `pics/colormap.bmp`), DKF fonts, `CVSC` XOR `0x96`
+  `.vsc` data tables (`weapons.vsc`, `aidata.vsc`, `monstersounds.vsc`,
+  `mapnames.vsc`), `e*decoinfo.csv` decorations, `DKMD` v1 (8-bit) and v2
+  (11-10-11 packed) multi-surface models, `env/32bit/` skyboxes, worldspawn
+  fog, plural `sounds/` resolution with Microsoft IMA ADPCM (`0x0011`) WAV
+  decoding and `music/*.mp3` streaming, authentic `pics/statusbar/` HUD
+  (portraits, 4-window bar, 7-slot weapon strip, save gems, XP/boosts), and
+  `dkchars`/`dkqcon` console art.
+- **Module boundary**: Retail Daikatana ships closed-source Windows DLLs
+  (`dlls/physics.dll`, `world.dll`, `weapons.dll`, `gce.dll`) without a public
+  GPL-compatible SDK; fnTech2 never reverse-engineers or loads them. Instead,
+  fnTech2 runs an architecture-neutral **clean-room GPL built-in Daikatana
+  server runtime** (`src/daikatana/`) driven directly by the user's retail/demo
+  asset tables, running identically on Windows x64 (`win64-dev`), Windows x86
+  (`win32-dev`), Linux, and macOS builds over Protocol `36` (default UDP port
+  `27992`) with `.dm2` demos and cross-process JSON saves.
+- **Current status**: Playable on both Windows x64 (`win64-dev`) and Windows
+  x86 (`win32-dev`). Auto-detection, 9-map official Demo sweep (`e1m1a`–`e3dm2`),
+  OpenGL and native Vulkan visual parity (`e1m1a` + Daikatana + Superfly &
+  Mikiko, `e2m2a`, `e3m2a`, `e1dm1`), live GL ↔ VK ↔ GL switching, IMA ADPCM
+  SFX decoding (`0` errors across `1,441` demo WAVs), cross-process save/load,
+  `.dm2` demo record/playback, and live UDP `27992` multiplayer (`0` download
+  failures) are live-verified. Full 4-episode retail campaign data/cutscenes,
+  closed-source retail `dlls/*.dll` loading, and closed-source `daikatana.exe`
+  wire/save interoperability remain open in the ledger.

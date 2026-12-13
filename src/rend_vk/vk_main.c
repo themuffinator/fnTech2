@@ -26,6 +26,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "vk_world.h"
 #include "common/game_profile.h"
 #include "common/utils.h"
+#include "format/daikatana.h"
 #include "format/pcx.h"
 #include "q1/q1_wad.h"
 #include "renderer/shadow_frontend.h"
@@ -522,6 +523,29 @@ static void VK_InitPalette(void)
             Com_WPrintf("Vulkan: couldn't load gfx/palette.lmp; using fallback grayscale palette for q1.\n");
         }
         memcpy(d_8to24table, Q1_Palette_RGBA_Alpha(), sizeof(d_8to24table));
+        return;
+    }
+
+    if (Com_GameIsDaikatana()) {
+        byte *data = NULL;
+        byte pal[768];
+        int len = FS_LoadFile("pics/colormap.bmp", (void **)&data);
+        if (data && len > 0) {
+            bool ok = DK_ExtractBmpPalette(data, (size_t)len, pal);
+            FS_FreeFile(data);
+            if (ok) {
+                for (int i = 0; i < 255; i++) {
+                    d_8to24table[i] = COLOR_RGB(pal[i * 3 + 0], pal[i * 3 + 1], pal[i * 3 + 2]).u32;
+                }
+                d_8to24table[255] = COLOR_RGBA(0, 0, 0, 0).u32;
+                return;
+            }
+        }
+        for (int i = 0; i < 255; i++) {
+            d_8to24table[i] = COLOR_RGB(i, i, i).u32;
+        }
+        d_8to24table[255] = COLOR_RGBA(0, 0, 0, 0).u32;
+        Com_WPrintf("Vulkan: couldn't load pics/colormap.bmp; using fallback grayscale palette for daikatana.\n");
         return;
     }
 

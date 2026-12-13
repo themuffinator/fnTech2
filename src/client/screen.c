@@ -1340,6 +1340,13 @@ static void ch_color_changed(cvar_t *self)
 static void scr_crosshair_changed(cvar_t *self)
 {
     if (self->integer > 0) {
+        if (Com_GameIsDaikatana()) {
+            scr.crosshair_pic = R_RegisterImage("crosshair/ch_center", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+            if (!scr.crosshair_pic)
+                scr.crosshair_pic = R_RegisterImage("ch1", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+            ch_scale_changed(ch_scale);
+            return;
+        }
         int flags = IF_PERMANENT | ((Com_GameIsQ2Test() || Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2()) ? IF_OPTIONAL : 0);
         scr.crosshair_pic = R_RegisterImage(va("ch%i", self->integer), IT_PIC, flags);
         if (!scr.crosshair_pic && (Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2()) && self->integer != 1)
@@ -1434,6 +1441,14 @@ void SCR_RegisterMedia(void)
         if (!scr.font_pic) {
             scr.font_pic = R_RegisterFont("/fonts/default.tga");
         }
+        return;
+    }
+
+    if (Com_GameIsDaikatana()) {
+        scr.net_pic = R_RegisterImage("connect", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+        scr.hit_marker_pic = 0;
+        scr_crosshair_changed(scr_crosshair);
+        scr_font_changed(scr_font);
         return;
     }
 
@@ -1639,7 +1654,7 @@ void SCR_Init(void)
     scr_viewsize = Cvar_Get("viewsize", "100", CVAR_ARCHIVE);
     scr_showpause = Cvar_Get("scr_showpause", "1", 0);
     scr_demobar = Cvar_Get("scr_demobar", "1", 0);
-    scr_font = Cvar_Get("scr_font", "conchars", 0);
+    scr_font = Cvar_Get("scr_font", Com_GameIsDaikatana() ? "dkchars" : "conchars", 0);
     scr_font->changed = scr_font_changed;
     scr_scale = Cvar_Get("scr_scale", "0", CVAR_ARCHIVE);
     scr_scale->changed = scr_scale_changed;

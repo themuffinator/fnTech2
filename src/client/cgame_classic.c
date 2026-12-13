@@ -981,6 +981,11 @@ static void draw_stats(vrect_t hud_vrect, int32_t playernum, const player_state_
     if (ps->stats[STAT_LAYOUTS] & LAYOUTS_HIDE_HUD)
         return;
 
+    if (Com_GameIsDaikatana()) {
+        DK_DrawHud(&cgi, &cgix, hud_vrect, ps);
+        return;
+    }
+
     if (Com_GameIsPaintball2() && (!cl_hudstyle || cl_hudstyle->integer != 0)) {
         HUD_DrawPaintball2(hud_vrect, ps);
         return;
@@ -1116,6 +1121,11 @@ static void CGC_DrawHUD (int32_t isplit, const cg_server_data_t *data, vrect_t h
 
 static void CGC_TouchPics(void)
 {
+    if (Com_GameIsDaikatana()) {
+        DK_TouchHudPics(&cgi);
+        return;
+    }
+
     if (Com_GameIsPaintball2()) {
         for (int j = 0; j < STAT_PICS; j++)
             cgi.Draw_RegisterPic(sb_nums[1][j]);

@@ -1,0 +1,108 @@
+{
+  "record": "2026-12-13-daikatana-support",
+  "schema_version": 1,
+  "date": "2026-12-13",
+  "title": "John Romero's Daikatana clean-room profile, 72-byte PAK / IBSP v41 / WAL v3 / BMP / DKF / VSC / IMA ADPCM / DKM v1-v2 codecs, built-in GPL runtime, HUD, and OpenGL/Vulkan parity",
+  "base_commit": "960ccb3d",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "toolchain": "MSVC 19.44.35222 (VS 2022)",
+    "opengl_device": "Intel(R) Iris(R) Xe Graphics",
+    "vulkan_device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "audio": "OpenAL Soft WASAPI",
+    "architectures_built": ["x86_64", "x86"]
+  },
+  "fixture_install": {
+    "edition": "Official April 2000 Eidos / Ion Storm Daikatana Demo (read-only, gitignored)",
+    "base_game": "data",
+    "runtime_module": "builtin clean-room GPL runtime (src/daikatana/; closed-source dlls/*.dll not loaded)",
+    "pak_entries": 3657,
+    "maps": ["e1m1a", "e1m1b", "e1m1c", "e1dm1", "e2m2a", "e2m2b", "e2m2c", "e3m2a", "e3dm2"],
+    "dkm_models": 292,
+    "ima_adpcm_wavs": 1441
+  },
+  "automated_tests": {
+    "win64_meson_passed": 18,
+    "win64_meson_total": 18,
+    "win64_werror": true,
+    "win32_meson_passed": 18,
+    "win32_meson_total": 18,
+    "win32_werror": true,
+    "python_suites_all_passed": true
+  },
+  "live_probes": [
+    {
+      "name": "daikatana_dedicated_9map_sweep",
+      "arch": ["x86_64", "x86"],
+      "profile": "daikatana",
+      "auto_detected": true,
+      "maps": ["e1m1a", "e1m1b", "e1m1c", "e1dm1", "e2m2a", "e2m2b", "e2m2c", "e3m2a", "e3dm2"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "daikatana_win64_opengl_and_vulkan_ep1_ep2_ep3_parity",
+      "arch": "x86_64",
+      "profile": "daikatana",
+      "renderers": ["opengl", "vulkan"],
+      "maps": ["e1m1a", "e2m2a", "e3m2a"],
+      "dkm_origin_fix_verified": true,
+      "bmp_magenta_chromakey_verified": true,
+      "ima_adpcm_wav_decode_errors": 0,
+      "sidekicks_verified": ["superfly", "mikiko"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "daikatana_live_gl_vk_gl_renderer_switch",
+      "arch": "x86_64",
+      "profile": "daikatana",
+      "transitions": ["opengl", "vulkan", "opengl"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "daikatana_cross_process_save_load",
+      "arch": "x86_64",
+      "profile": "daikatana",
+      "map": "e1m1a",
+      "save_slot": "dktest",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "daikatana_dm2_demo_record_and_playback",
+      "arch": "x86_64",
+      "profile": "daikatana",
+      "protocol": 36,
+      "demo_bytes": 4851,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "daikatana_udp_27992_multiplayer_e1dm1",
+      "arch": "x86_64",
+      "profile": "daikatana",
+      "renderer": "vulkan",
+      "protocol": 36,
+      "udp_port": 27992,
+      "map": "e1dm1",
+      "udp_download_failures": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "sibling_profile_non_regression",
+      "profiles": ["q2re", "q2", "q2-test"],
+      "exit_code": 0,
+      "result": "pass"
+    }
+  ],
+  "open_limits": [
+    "Closed-source retail dlls/physics.dll, world.dll, weapons.dll, and gce.dll have no public GPL-compatible SDK and are not reverse-engineered or loaded; fnTech2 executes its built-in clean-room GPL runtime instead.",
+    "Closed-source retail daikatana.exe wire protocol and binary savegame interoperability remain open; fnTech2 uses Q2PRO Protocol 36 on UDP 27992 and clean-room JSON saves.",
+    "Full 4-episode retail campaign verification (including Episode 4, scripted GCE cinematics, and boss encounters) awaits a user-supplied full retail Steam/GOG Daikatana installation.",
+    "Custom Daikatana menu layout and proportional DKF text rendering remain open."
+  ]
+}

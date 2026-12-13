@@ -68,7 +68,7 @@ static cgame_q2pro_extended_support_ext_t cgame_q2pro_extended_support = {
 void CG_Init(void)
 {
     scr_alpha = Cvar_Get("scr_alpha", "1", 0);
-    scr_font = Cvar_Get("scr_font", "conchars", 0);
+    scr_font = Cvar_Get("scr_font", Com_GameIsDaikatana() ? "dkchars" : "conchars", 0);
     scr_font->changed = scr_font_changed;
     scr_font_changed(scr_font);
 }

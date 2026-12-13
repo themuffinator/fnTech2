@@ -40,6 +40,17 @@ replace, [`LICENSE`](LICENSE) or the licenses shipped with each dependency.
   source release (including Victor Luchits' GPL-2.0-or-later QFusion SKM1 format)
   as format and behavior references. No Paintball 2 game data, maps, models,
   textures, or game modules are redistributed.
+- **Daikatana format references (clean-room implementation)**:
+  `inc/format/daikatana.h`, `src/common/daikatana_assets.c`,
+  `inc/format/dkm.h`, `src/common/dkm.c`, `src/daikatana/`, and
+  `src/client/daikatana_hud.c` are implemented cleanly in fnTech2 under
+  `GPL-2.0-or-later` using public format specifications from
+  [yquake2/pakextract](https://github.com/yquake2/pakextract) (BSD-2-Clause),
+  [yquake2/ref_vk](https://github.com/yquake2/ref_vk) (GPL-2.0-or-later), and
+  [TrenchBroom](https://github.com/TrenchBroom/TrenchBroom) (format documentation
+  only) alongside black-box observation of official free Daikatana Demo assets.
+  No proprietary Daikatana game data, retail DLLs, or unlicensed source code are
+  used or redistributed.
 - **WORR renderer & client UX adaptation**: `src/rend_vk/` (Vulkan backend and
   GLSL shaders), shared `inc/renderer/` + `src/renderer/` front-end helpers,
   OpenGL parity updates in `src/refresh/`, and weapon/inventory wheel,

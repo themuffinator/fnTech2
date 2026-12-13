@@ -61,6 +61,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | `aqtion` | `aq2`, `action`, `actionquake2` | `action` | Steam App `1978800` / local | Q2PRO `36`, R1Q2 `35`, Vanilla `34`, `26`–`34` demos | Classic `GetGameAPI` v3 (`gamex86_64`/`gamex64`/`gamex86` in `action/` or `action/<platform>/`, x64/x86) |
 | `dday` | `dday-normandy`, `ddaynormandy`, `normandy` | `dday` | Explicit (`-1`) / local | Q2PRO `36`, R1Q2 `35`, Vanilla `34`, `26`–`34` demos | Classic `GetGameAPI` v3 (`gamex86_64`/`gamex86` + `.real` fallback in `dday/` or `dday/<platform>/`, x64/x86) |
 | `paintball2` | `pb2`, `pball`, `dpball` | `pball` | Explicit (`-1`) / local | Vanilla `34` (PB2 extensions), Q2PRO `36`, `26`–`34` demos | Classic `GetGameAPI` v3 (`pball/gamex86.dll` + `dp_botlib.dll`, Windows x86) |
+| `daikatana` | `dk`, `dk1`, `john-romeros-daikatana` | `data` | Steam App `242980` / GOG / local | Q2PRO `36` (default UDP `27992`), `.dm2` demos | Built-in clean-room GPL runtime (`src/daikatana/`, architecture-neutral x64/x86/Linux/macOS; closed-source `dlls/*.dll` not loaded) |
 
 ### Selection, launcher, and immutability
 
@@ -93,9 +94,10 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
 
 ### Filesystem and archives
 
-[`src/common/files.c`](../../src/common/files.c) mounts `.pak`, `.pkz`, and
+[`src/common/files.c`](../../src/common/files.c) mounts `.pak` (including
+72-byte Daikatana compressed `.pak` archives via `FS_DKMEM`), `.pkz`, and
 `.kpf` archives under the active profile's `FS_BaseGame()` directory (`id1`,
-`baseq2`, `action`, `dday`, or `pball`, exposing `FS_ServerGameDir()` for
+`baseq2`, `action`, `dday`, `pball`, or `data`, exposing `FS_ServerGameDir()` for
 server info and downloads) using
 natural sorting (`src/common/natsort.c`, matching Rerelease precedence) and
 embeds `fntech2.menu` (with a `q2repro.menu` compatibility alias). `FS_FindBaseDir`
@@ -144,6 +146,18 @@ without overwriting it with the Windows `Saved Games` rerelease path.
   dimension helpers shared across OpenGL (`src/refresh/models.c`,
   `src/refresh/images.c`) and Vulkan (`src/rend_vk/vk_entity.c`,
   `src/rend_vk/vk_ui.c`).
+- [`inc/format/daikatana.h`](../../inc/format/daikatana.h),
+  [`src/common/daikatana_assets.c`](../../src/common/daikatana_assets.c),
+  [`inc/format/dkm.h`](../../inc/format/dkm.h), and
+  [`src/common/dkm.c`](../../src/common/dkm.c) implement Daikatana's clean-room
+  72-byte PAK decompression, `IBSP` v41 flag remapping, WAL v3, 8/24/32-bit BMP
+  (+ magenta chroma-key), DKF font, `CVSC` XOR `0x96` `.vsc`, Microsoft IMA
+  ADPCM (`0x0011`) WAV, and `DKMD` v1/v2 (11-10-11) multi-surface model baker
+  shared across OpenGL, Vulkan, audio (`src/client/sound/mem.c`), and the
+  architecture-neutral built-in server runtime
+  ([`inc/daikatana/dk_game.h`](../../inc/daikatana/dk_game.h),
+  `src/daikatana/`) plus native HUD
+  ([`src/client/daikatana_hud.c`](../../src/client/daikatana_hud.c)).
 - [`inc/q1/`](../../inc/q1/q1_defs.h) and [`src/q1/`](../../src/q1/q1_progs.c)
   implement the self-contained Quake 1 (`q1`) runtime when the `q1` startup
   profile is selected: WAD2/`palette.lmp`/`QPIC`/`CONCHARS` decoding

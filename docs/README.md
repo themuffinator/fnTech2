@@ -6,15 +6,15 @@ fnTech2 is a unified, engine-only source port for id Tech 2 games, built on
 client (`fntech2`) and one dedicated server (`fntech2.ded`) — selects an
 immutable game profile at startup and keeps it for the lifetime of the process.
 
-The current profile scope covers all eleven registered profiles: **Quake**
+The current profile scope covers all twelve registered profiles: **Quake**
 (`q1`, retail `id1` + mission packs `hipnotic`/`rogue` & QuakeC mods), **Quake
 Rerelease** (`q1re`, 2021 Nightdive / id Software), **Quake II** (`q2`, retail
 releases, official mission packs `xatrix`/`rogue`/`ctf`, and community mods),
 **Quake II Demo** (`q2-demo`, all official shareware and demo versions), **Quake
 II Test** (`q2-test`, October 1997 pre-release), **Quake II Rerelease** (`q2re`),
 **Gravity Bone** (`gravitybone`), **Thirty Flights of Loving** (`tfol`),
-**AQtion** (`aqtion`), **D-Day: Normandy** (`dday`), and **Digital Paint:
-Paintball 2** (`paintball2`). **`q2-test` has passed all four of its Windows x86
+**AQtion** (`aqtion`), **D-Day: Normandy** (`dday`), **Digital Paint:
+Paintball 2** (`paintball2`), and **Daikatana** (`daikatana`). **`q2-test` has passed all four of its Windows x86
 compatibility gates and `q2re` has passed `6 / 8` Windows x64 gates, while
 unified sign-off across all initial profiles is still in progress.** Check the
 [compatibility ledger](fntech2/COMPATIBILITY.md) for observed evidence and open
@@ -29,8 +29,8 @@ gates.
   Deck, and macOS).
 - [Getting Started](GETTING_STARTED.md) — installing, choosing a profile,
   setting `basedir` and `homedir`, console basics, and dedicated servers.
-- [Games Guide](GAMES.md) — `q1`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-  `gravitybone`, `tfol`, `aqtion`, `dday`, and `paintball2` requirements,
+- [Games Guide](GAMES.md) — `q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, and `daikatana` requirements,
   native module architecture notes, and current compatibility status.
 
 ## Building, releasing, and maintaining
@@ -56,6 +56,13 @@ gates.
 
 ## Dated evidence records
 
+- [2026-12-13 John Romero's Daikatana (`daikatana`) clean-room support](fntech2/2026-12-13-daikatana-support.md)
+  ([JSON](fntech2/2026-12-13-daikatana-support.json)) — `data/` `base_game`,
+  72-byte compressed PAK, `IBSP` v41, WAL v3, BMP (+ magenta chroma-key), DKF,
+  `CVSC` `.vsc`, Microsoft IMA ADPCM (`0x0011`) WAV, `DKMD` v1/v2 on OpenGL &
+  Vulkan, architecture-neutral clean-room GPL runtime & native HUD, 9-map
+  official Demo sweep, live GL ↔ VK ↔ GL switch, cross-process JSON saves,
+  `.dm2` demos, and live UDP `27992` MP.
 - [2026-12-12 Quake II Rerelease (`q2re`), classic `q2`, community mods & MVD/HTTP verification](fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.md)
   ([JSON](fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.json)) —
   `cgame` lifecycle, KFont scaling (`#23` partial), KEX `2023` demo seek (`#22`),

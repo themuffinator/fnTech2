@@ -13,9 +13,11 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "common/aspect.h"
 #include "common/game_profile.h"
+#include "common/intreadwrite.h"
 #include "renderer/dds.h"
 #include "renderer/hdr_params.h"
 #include "renderer/image_codec.h"
+#include "format/daikatana.h"
 #include "format/pcx.h"
 #include "format/skm.h"
 #include "format/wal.h"
@@ -2853,7 +2855,27 @@ static bool VK_UI_LoadPcxRgba(const byte *raw_data, size_t raw_len,
 static bool VK_UI_LoadWalRgba(const byte *raw_data, size_t raw_len,
                               int *out_w, int *out_h, byte **out_rgba)
 {
-    if (!raw_data || raw_len < sizeof(miptex_t) || !out_w || !out_h || !out_rgba) {
+    if (!raw_data || !out_w || !out_h || !out_rgba) {
+        return false;
+    }
+
+    if (DK_IsWalV3(raw_data, raw_len)) {
+        int dw = 0, dh = 0;
+        byte *rgba = NULL;
+        bool has_alpha = false;
+        if (!DK_DecodeWAL(raw_data, raw_len, &rgba, &dw, &dh, &has_alpha, NULL) ||
+            !rgba || dw < 1 || dh < 1 ||
+            dw > VK_UI_MAX_TEXTURE_SIZE || dh > VK_UI_MAX_TEXTURE_SIZE) {
+            free(rgba);
+            return false;
+        }
+        *out_w = dw;
+        *out_h = dh;
+        *out_rgba = rgba;
+        return true;
+    }
+
+    if (raw_len < sizeof(miptex_t)) {
         return false;
     }
 
@@ -3010,6 +3032,23 @@ static bool VK_UI_LoadRgbaFromFile(const char *path, int *out_w, int *out_h,
             }
             Z_Free(z_rgba);
         }
+    } else if (ext && !Q_stricmp(ext, ".bmp")) {
+        bool has_alpha = false;
+        byte *bmp_rgba = NULL;
+        if (DK_DecodeBMP(file_data, (size_t)file_len, Com_GameIsDaikatana(),
+                         &bmp_rgba, &width, &height, &has_alpha) &&
+            bmp_rgba && width > 0 && height > 0 &&
+            width <= VK_UI_MAX_TEXTURE_SIZE && height <= VK_UI_MAX_TEXTURE_SIZE) {
+            FS_FreeFile(file_data);
+            *out_w = width;
+            *out_h = height;
+            *out_rgba = bmp_rgba;
+            if (out_flags) {
+                *out_flags = encoded_flags | (has_alpha ? IF_TRANSPARENT : IF_OPAQUE);
+            }
+            return true;
+        }
+        free(bmp_rgba);
     } else if (ext && !Q_stricmp(ext, ".dds")) {
         bool has_alpha = false;
         int dds_ret = R_DecodeDDS(file_data, (size_t)file_len,
@@ -3147,8 +3186,13 @@ static void VK_UI_ReadPalettedDimensions(const char *path, bool is_wal,
     if (is_wal) {
         miptex_t mt;
         if (FS_Read(&mt, sizeof(mt), f) == sizeof(mt)) {
-            w = LittleLong(mt.width);
-            h = LittleLong(mt.height);
+            if (Com_GameIsDaikatana() && ((const byte *)&mt)[0] == DK_WAL_VERSION) {
+                w = RL32((const byte *)&mt + 36);
+                h = RL32((const byte *)&mt + 40);
+            } else {
+                w = LittleLong(mt.width);
+                h = LittleLong(mt.height);
+            }
         }
     } else {
         dpcx_t pcx;
@@ -3251,7 +3295,7 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
     }
 
     const char *fallback_exts[] = {
-        ".wal", ".dds", ".png", ".tga", ".jpg", ".jpeg", ".pcx"
+        ".wal", ".bmp", ".dds", ".png", ".tga", ".jpg", ".jpeg", ".pcx"
     };
 
     for (size_t i = 0; i < q_countof(fallback_exts); ++i) {

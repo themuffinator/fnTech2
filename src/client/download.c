@@ -763,7 +763,8 @@ void CL_RequestNextDownload(void)
                 if (name[0] == '#') {
                     len = Q_strlcpy(fn, name + 1, sizeof(fn));
                 } else {
-                    len = Q_concat(fn, sizeof(fn), "sound/", name);
+                    const char *snd_root = Com_GameIsDaikatana() ? "sounds/" : "sound/";
+                    len = Q_concat(fn, sizeof(fn), snd_root, name);
                 }
                 check_file_len(fn, len, DL_OTHER);
             }
@@ -786,7 +787,7 @@ void CL_RequestNextDownload(void)
             }
         }
 
-        if (allow_download_players->integer) {
+        if (allow_download_players->integer && !Com_GameIsDaikatana()) {
             // find sexed sounds
             precache_sexed_total = 0;
             for (i = 1; i < cl.csr.max_sounds; i++) {
@@ -820,6 +821,11 @@ void CL_RequestNextDownload(void)
             }
             if (raw_sky[0]) {
                 for (i = 0; i < 6; i++) {
+                    if (Com_GameIsDaikatana()) {
+                        len = Q_concat(fn, sizeof(fn), "env/32bit/", raw_sky, com_env_suf[i], ".tga");
+                        if (len < sizeof(fn) && FS_FileExists(fn))
+                            continue;
+                    }
                     len = Q_concat(fn, sizeof(fn), "env/", raw_sky, com_env_suf[i], ".tga");
                     check_file_len(fn, len, DL_OTHER);
                 }

@@ -760,11 +760,18 @@ void UI_Init(void)
     UI_Modern_Init();
     UI_ModeChanged();
 
-    uis.fontHandle = R_RegisterFont("conchars");
+    if (Com_GameIsDaikatana()) {
+        uis.fontHandle = R_RegisterFont("dkchars");
+    }
+    if (!uis.fontHandle) {
+        uis.fontHandle = R_RegisterFont("conchars");
+    }
     if (!uis.fontHandle) {
         uis.fontHandle = R_RegisterFont("/fonts/default.tga");
     }
-    uis.cursorHandle = R_RegisterPic("ch1");
+    uis.cursorHandle = Com_GameIsDaikatana()
+        ? R_RegisterImage("crosshair/ch_center", IT_PIC, IF_PERMANENT | IF_OPTIONAL)
+        : R_RegisterPic("ch1");
     R_GetPicSize(&uis.cursorWidth, &uis.cursorHeight, uis.cursorHandle);
 
     for (int i = 0; i < NUM_CURSOR_FRAMES; i++) {

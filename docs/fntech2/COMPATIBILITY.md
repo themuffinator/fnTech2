@@ -1,7 +1,7 @@
 # fnTech2 compatibility ledger
 
-All eleven registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`) are accessible in every build.
+All twelve registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `daikatana`) are accessible in every build.
 Experimental status describes incomplete compatibility evidence, not a startup
 restriction.
 Native-module architecture requirements (32-bit x86 vs 64-bit x64) and every
@@ -26,6 +26,7 @@ immutable startup profiles:
 | AQtion (Action Quake 2 Standalone / Steam App `1978800`) | `aqtion` (`aq2`, `action`) | Playable (Win64 `gamex86_64.dll` & Win32 `gamex86.dll` via AQ2-TNG ABI). Live-verified standalone `action/` `base_game` on Win64 & Win32 OpenGL, `action/win64/` subfolder lookup, `teamplay 1` menu, `aq2rtx.pkz` MD3 viewmodels, and Win64 Protocol `36` MP; Steam AQtion content pack & Vulkan re-check remain `PARTIAL`. |
 | D-Day: Normandy (Standalone WWII Q2PRO FPS) | `dday` (`dday-normandy`, `normandy`) | Playable (Win64 `gamex86_64.dll` / `.real.dll` & Win32 `gamex86.dll` via `InFerYes/dday` ABI). Live-verified standalone `dday/` `base_game` on Win64 OpenGL & native Vulkan and Win32 OpenGL, `dday/ents/*.ent` & `dday/motd.txt` scoped CWD loading, Team & Class menus, and Win64 Protocol `36` MP; full upstream `DDaynormandyFPS` asset pack & public servers remain `PARTIAL`. |
 | Digital Paint: Paintball 2 (Standalone Q2 FPS) | `paintball2` (`pb2`, `pball`, `dpball`) | Playable (Win32 x86 official Build 48 `pball\gamex86.dll` + `dp_botlib.dll`). Live-verified standalone `pball/` `base_game` on OpenGL & native Vulkan (`arenaball`, `castle1`, `pb2dm1`, 6-map ded sweep), SKM1+SKP multi-mesh skeletal players & weapons, `hr4/` textures & HD skyboxes, native Paintball 2 HUD, Protocol `34` `.dm2` demos, and live Protocol `34` retail server interop (Direction A); retail graphical client Direction B & custom `.txt` menus/scoreboard UI remain `PARTIAL`. |
+| John Romero's Daikatana (2000 Ion Storm / Steam App `242980`) | `daikatana` (`dk`, `dk1`, `john-romeros-daikatana`) | Playable (Win64 x64 & Win32 x86 via architecture-neutral clean-room GPL runtime). Live-verified on official April 2000 Daikatana Demo (`data/pak1..3.pak`, 9-map sweep `e1m1a`–`e3dm2`), 72-byte compressed PAK, IBSP v41 (`21` lumps), WAL v3, BMP (8/24/32-bit + magenta chroma-key), DKF, VSC (`CVSC` XOR `0x96`), DKM v1 & v2 (11-10-11), Microsoft IMA ADPCM (`0x0011`) WAV + MP3 soundtrack, OpenGL & native Vulkan parity (`e1m1a`, `e2m2a`, `e3m2a`, `e1dm1`) with live GL ↔ VK ↔ GL switching, native Daikatana HUD & Superfly/Mikiko sidekicks, cross-process JSON saves, `.dm2` demos, and live UDP `27992` MP; full 4-episode retail campaign data & closed-source retail `dlls/physics.dll` / `daikatana.exe` interop remain `OPEN`/`PARTIAL`. |
 
 **Full unified compatibility across all four initial profiles is not yet
 complete** (`q2-test` has closed its profile gates on Windows x86, while `q2`,
@@ -58,6 +59,41 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-13 (John Romero's Daikatana `daikatana` clean-room support & OpenGL/Vulkan parity)**:
+  Registered the immutable `daikatana` startup profile (`base_game = "data"`,
+  aliases `dk`/`dk1`/`john-romeros-daikatana`, Steam App `242980`,
+  `fntech2_daikatana.cfg`, default UDP port `27992`, launcher Steam/GOG/local
+  discovery with 72-byte PAK map scanning and katana emblem). Implemented
+  bounds-checked clean-room codecs (`inc/format/daikatana.h`,
+  `src/common/daikatana_assets.c`, `inc/format/dkm.h`, `src/common/dkm.c`):
+  72-byte Daikatana `.pak` archives with RLE/back-reference decompression
+  (`FS_DKMEM`), `IBSP` v41 (`21` lumps, `32 B` `dleaf_t`, surface/content flag
+  remapping avoiding `DK_SURF_SAND` ↔ `SURF_ALPHATEST` and `DK_SURF_FULLBRIGHT`
+  ↔ `SURF_SLICK` collisions), WAL v3 (`892 B` header + `768 B` embedded RGB
+  palette), 8/24/32-bit BMP (with index `255` and magenta `RGB(255,0,255)`
+  chroma-key transparency + `pics/colormap.bmp` palette), DKF fonts, `CVSC` XOR
+  `0x96` `.vsc` tables, Microsoft IMA ADPCM (`0x0011`) 4-bit mono/stereo WAV
+  decoding (`src/client/sound/mem.c`, unlocking all `1,441` ADPCM sounds in
+  `pak1.pak`), and the DKM v1/v2 (`DKMD`, full 11-10-11 packed precision,
+  hardpoint surface stripping) multi-surface model baker wired into both OpenGL
+  and Vulkan alongside `env/32bit/` skyboxes, worldspawn fog, and plural
+  `sounds/` path resolution (client audio, MP downloader, and server download
+  policy). Implemented the architecture-neutral clean-room built-in Daikatana
+  server runtime (`inc/daikatana/dk_game.h`, `src/daikatana/`) driven by
+  `weapons.vsc`/`aidata.vsc`/`monstersounds.vsc`/`mapnames.vsc`/`e*decoinfo.csv`
+  (all E1–E4 + Daikatana weapons, XP/Boost progression, Superfly/Mikiko
+  sidekicks, movers/triggers/healthtree/pickups/AI, JSON cross-process saves)
+  and native statusbar HUD (`src/client/daikatana_hud.c`, `dkchars`, `dkqcon`).
+  Verified clean `win64-dev` and `win32-dev` builds (`-Dwerror=true`, `18/18`
+  Meson tests each including `daikatana_compat_tests`), live official Daikatana
+  Demo 9-map sweep (`e1m1a`–`e3dm2`), OpenGL & native Vulkan visual parity
+  (`e1m1a` + Daikatana + Superfly/Mikiko, `e2m2a`, `e3m2a`, `e1dm1`), live
+  GL ↔ VK ↔ GL switching, cross-process `save`/`load`, `.dm2` demo
+  record/playback, live UDP `27992` MP (`0` download failures), and `q2re` /
+  classic non-regression ([record](2026-12-13-daikatana-support.md)). Closed-source
+  retail `dlls/physics.dll`/`world.dll`/`weapons.dll`/`gce.dll` loading,
+  closed-source retail `daikatana.exe` wire/save interoperability, and full
+  4-episode retail campaign verification remain honestly recorded as open.
 - **2026-12-12 (Quake II Rerelease `q2re`, classic `q2`, community mods & MVD/HTTP verification)**:
   Fixed `cgame` session lifecycle tracking (`CG_InitSession`/`CG_ShutdownSession`,
   `cl.attractloop` in `CG_CL_InAutoDemoLoop`), `cgame.c` KFont `scale` metrics
@@ -444,3 +480,14 @@ unresolved regressions.
 | Wire protocol (`34` PB2 extensions) & retail multiplayer interop | Live + Interop | `PARTIAL` | Interop Direction A (fnTech2 Win32 Vulkan → retail `paintball2.exe` Build 48 dedicated server on UDP `27922`, Protocol `34`, `0` spurious downloads) and `fntech2.exe` ↔ `fntech2.ded.exe` UDP `27923` Protocol `34` verified in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). Interop Direction B (retail graphical `paintball2.exe` client → `fntech2.ded`) blocked on this host inside retail `ref_pbgl.dll` startup. |
 | Demo playback & recording (`.dm2`, Protocol `34`) | Fixture + Live | `PASS` | Protocol `34` `record` → `stop` → `demo` round-trip (`8,727 B` `pb2_test.dm2`) verified on `arenaball` in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). |
 | Rendering (OpenGL & Vulkan SKM/skybox parity), HUD, menus & audio | Live | `PARTIAL` | OpenGL & native Vulkan visual parity (`arenaball`, `castle1`, `pb2dm1`, `1024×1024` `env/hr4/*.jpg` skyboxes with `CS_SKY` fog-suffix stripping and Vulkan `SURF_SKY \| SURF_NODRAW` portal fix, 7-mesh SKM1+SKP team players & weapons, native Paintball 2 HUD, OpenAL Soft WASAPI) verified in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). Custom Paintball 2 `.txt` menus, scoreboard/vote UI, 3D world flag indicators, `char_colors.tga` colored text, and `CS_SKY` fog activation remain open. |
+
+## Daikatana (`daikatana`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, `data/` 72-byte PAK probing & startup profile isolation | Unit + Fixture + Live | `PASS` | `daikatana` profile catalog, 72-byte `PACK` directory probing (`pak1.pak`..`pak3.pak`), mixed-install ambiguity rejection, `fntech2_daikatana.cfg` isolation, and `fntech2-launcher` Steam App `242980` / GOG / local discovery & katana emblem verified in `game_profile_tests`, `launcher_core_tests`, and [2026-12-13 Daikatana support](2026-12-13-daikatana-support.md). |
+| Filesystem, 72-byte compressed PAK, BSP v41, WAL v3, BMP, DKF, VSC, DKM v1/v2 & IMA ADPCM codecs | Unit + Fixture + Live | `PASS` | Bounds-checked clean-room codecs (`daikatana_compat_tests` happy-path + corrupt/truncated input checks), official Demo `data/pak1..3.pak` (`3,657` entries, `9` `IBSP` v41 maps, `292` `.dkm` v1/v2 models, `1,441` Microsoft IMA ADPCM `0x0011` `.wav` files decoded with `0` errors) verified on Win64 & Win32 in [2026-12-13 Daikatana support](2026-12-13-daikatana-support.md). |
+| Clean-room gameplay runtime & cross-process savegames | Build (x64/x86) + Live | `PARTIAL` | Architecture-neutral GPL runtime (`src/daikatana/`) verified across all 9 official Demo maps (`e1m1a`–`e3dm2`), Episode 1–3 weapons + Daikatana, Superfly/Mikiko sidekicks, XP/Boosts, and cross-process JSON `save`/`load` round-trip in [2026-12-13 Daikatana support](2026-12-13-daikatana-support.md). Full 4-episode retail scripted cutscenes/boss encounters and full retail installation verification remain open. |
+| Retail closed-source modules (`dlls/physics.dll`, `world.dll`, `weapons.dll`, `gce.dll`) | Build + Live | `OPEN` | Retail Daikatana game DLLs are closed-source proprietary binaries without a public GPL-compatible SDK; fnTech2 does not reverse-engineer or load them and runs its built-in clean-room GPL runtime instead. |
+| Wire protocol (UDP `27992`, Protocol `36`) & `.dm2` demos | Live + Interop | `PARTIAL` | Live `fntech2.exe` (Vulkan) ↔ `fntech2.ded.exe` UDP `27992` multiplayer on `e1dm1` (`0` download failures) and `.dm2` `record` → `stop` → `demo` playback verified in [2026-12-13 Daikatana support](2026-12-13-daikatana-support.md). Closed-source retail `daikatana.exe` wire/save interoperability remains open. |
+| Rendering (OpenGL & Vulkan DKM/WALv3/skybox/fog parity), HUD & audio | Live | `PARTIAL` | Windowed OpenGL & native Vulkan visual parity (`e1m1a` + Daikatana + Superfly/Mikiko, `e2m2a`, `e3m2a`, `e1dm1`), live GL ↔ VK ↔ GL switching, authentic `pics/statusbar/` HUD (`bottom_1..3.tga`, `rnum0..9.bmp` chroma-key, Hiro/Superfly/Mikiko portraits, 7-slot weapon strip), `dkchars`/`dkqcon` console, OpenAL Soft + IMA ADPCM SFX (`0` decode errors), and MP3 music indexing verified in [2026-12-13 Daikatana support](2026-12-13-daikatana-support.md). Subjective physical audio/controller sign-off and custom Daikatana menu/DKF proportional text layout remain open. |

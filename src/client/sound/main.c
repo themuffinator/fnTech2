@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // snd_main.c -- common sound functions
 
 #include "sound.h"
+#include "common/game_profile.h"
 
 // =======================================================================
 // Internal sound data & structures
@@ -389,7 +390,11 @@ qhandle_t S_RegisterSound(const char *name)
     } else if (*name == '#') {
         len = FS_NormalizePathBuffer(buffer, name + 1, MAX_QPATH);
     } else {
-        len = Q_concat(buffer, MAX_QPATH, "sound/", name);
+        const char *snd_root = Com_GameIsDaikatana() ? "sounds/" : "sound/";
+        if (Com_GameIsDaikatana() && !Q_stricmpn(name, "sounds/", 7))
+            len = FS_NormalizePathBuffer(buffer, name, MAX_QPATH);
+        else
+            len = Q_concat(buffer, MAX_QPATH, snd_root, name);
         if (len < MAX_QPATH)
             len = FS_NormalizePath(buffer);
     }

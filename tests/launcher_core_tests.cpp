@@ -277,7 +277,7 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 11);
+    CHECK(Com_GameManagerProfileCount() == 12);
     CHECK(ModDisplayName("hipnotic") == "Scourge of Armagon (hipnotic)");
     CHECK(ModDisplayName("xatrix") == "The Reckoning (xatrix)");
     CHECK(ModDisplayName("rogue") == "Ground Zero (rogue)");
@@ -348,6 +348,43 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     const auto pb2Probes = ProbeFolder(pb2Dir);
     CHECK(pb2Probes.size() == 1 && pb2Probes[0].markers == FNTECH2_MARKER_PAINTBALL2);
 
+    const stdfs::path dkDir = scratch / "Daikatana";
+    {
+        std::vector<unsigned char> data = { 'P', 'A', 'C', 'K', 0,0,0,0, 0,0,0,0 };
+        const std::pair<std::string, std::string> ents[2] = {
+            { "pics/dkchars.pcx", "PCX" },
+            { "maps/e1m1a.bsp", "IBSP" },
+        };
+        uint32_t ofs[2], len[2];
+        for (int i = 0; i < 2; ++i) {
+            ofs[i] = static_cast<uint32_t>(data.size());
+            len[i] = static_cast<uint32_t>(ents[i].second.size());
+            data.insert(data.end(), ents[i].second.begin(), ents[i].second.end());
+        }
+        const uint32_t dir_ofs = static_cast<uint32_t>(data.size());
+        const uint32_t dir_len = 2u * 72u;
+        for (int i = 0; i < 2; ++i) {
+            unsigned char rec[72] = {};
+            std::memcpy(rec, ents[i].first.data(), ents[i].first.size());
+            rec[56] = static_cast<unsigned char>(ofs[i] & 0xFFu);
+            rec[57] = static_cast<unsigned char>((ofs[i] >> 8) & 0xFFu);
+            rec[60] = static_cast<unsigned char>(len[i] & 0xFFu);
+            rec[64] = rec[60];
+            data.insert(data.end(), rec, rec + 72);
+        }
+        data[4] = static_cast<unsigned char>(dir_ofs & 0xFFu);
+        data[5] = static_cast<unsigned char>((dir_ofs >> 8) & 0xFFu);
+        data[8] = static_cast<unsigned char>(dir_len & 0xFFu);
+        data[9] = static_cast<unsigned char>((dir_len >> 8) & 0xFFu);
+        std::error_code ec;
+        stdfs::create_directories(dkDir / "data", ec);
+        std::ofstream pak(dkDir / "data" / "pak1.pak", std::ios::binary | std::ios::trunc);
+        pak.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
+        WriteText(dkDir / "dlls" / "physics.dll", "MZ");
+    }
+    const auto dkProbes = ProbeFolder(dkDir);
+    CHECK(dkProbes.size() == 1 && dkProbes[0].markers == FNTECH2_MARKER_DAIKATANA);
+
     DiscoveryOptions opts;
     opts.scanStores = false;
     opts.scanCommonFolders = false;
@@ -365,6 +402,14 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(FindGroup(res.installations, "aqtion") != nullptr);
     CHECK(FindGroup(res.installations, "dday") != nullptr);
     CHECK(FindGroup(res.installations, "paintball2") != nullptr);
+    CHECK(FindGroup(res.installations, "daikatana") != nullptr);
+
+    const Installation *dkInst = FindGroup(res.installations, "daikatana");
+    CHECK(dkInst != nullptr);
+    const auto dkMods = FindMods(*dkInst, Com_GameManagerFindProfile("daikatana"));
+    CHECK(std::find(dkMods.begin(), dkMods.end(), "dlls") == dkMods.end());
+    const auto dkMaps = FindMaps(*dkInst, Com_GameManagerFindProfile("daikatana"), "");
+    CHECK(std::find(dkMaps.begin(), dkMaps.end(), "e1m1a") != dkMaps.end());
 
     const Installation *q1Inst = FindGroup(res.installations, "q1");
     const auto q1Mods = FindMods(*q1Inst, Com_GameManagerFindProfile("q1"));
@@ -412,6 +457,9 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     // q1 (QuakeC VM) works on either and tags as QuakeC
     CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("q1"), q1Inst, "", false, &resolved, &reason));
     CHECK(resolved.archTag == "QuakeC");
+    // daikatana (built-in clean-room runtime) works on either and tags as Native
+    CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("daikatana"), dkInst, "", false, &resolved, &reason));
+    CHECK(resolved.archTag == "Native");
 
     // Single-arch launcher honestly rejects opposite-arch retail profiles.
     const stdfs::path x64OnlyDir = scratch / "x64-only-launcher";

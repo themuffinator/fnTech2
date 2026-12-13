@@ -47,7 +47,8 @@ const char *const kContainerFolders[] = {
 	"infogrames", "lucasarts", "lucasarts entertainment company",
 	"lucasarts entertainment company llc", "origin games", "raven",
 	"raven software", "ritual entertainment", "rogue entertainment",
-	"blendo games", "nightdive studios", "xatrix", "xatrix entertainment", "splash damage"
+	"blendo games", "nightdive studios", "xatrix", "xatrix entertainment", "splash damage",
+	"ion storm", "eidos", "eidos interactive"
 };
 
 bool IsContainerFolder( const stdfs::path &folder )

@@ -17,6 +17,7 @@ Copyright (C) 2026
 #define JSMN_HEADER
 #include "common/jsmn.h"
 #include "renderer/view_setup.h"
+#include "format/dkm.h"
 #include "format/md2.h"
 #if USE_MD3
 #include "format/md3.h"
@@ -5724,9 +5725,11 @@ static bool VK_Entity_EnsureBspGpuGeometry(const bsp_t *bsp)
         float inv_tex_w = 1.0f;
         float inv_tex_h = 1.0f;
         VkDescriptorSet set = VK_NULL_HANDLE;
+        bool texture_transparent = false;
         bool has_glowmap = false;
         if (!VK_Entity_GetBspFaceTexture(bsp, face, &set, &inv_tex_w,
-                                         &inv_tex_h, NULL, &has_glowmap) ||
+                                         &inv_tex_h, &texture_transparent,
+                                         &has_glowmap) ||
             !set) {
             continue;
         }
@@ -5755,7 +5758,8 @@ static bool VK_Entity_EnsureBspGpuGeometry(const bsp_t *bsp)
                 flags |= VK_ENTITY_VERTEX_GLOWMAP;
             }
         }
-        if (surf_flags & SURF_ALPHATEST) {
+        if ((surf_flags & SURF_ALPHATEST) ||
+            (bsp->is_dk_bsp && texture_transparent && !(surf_flags & SURF_TRANS_MASK))) {
             flags |= VK_ENTITY_VERTEX_ALPHATEST;
         }
         if (VK_World_SurfaceUsesIntensity(bsp, face)) {
@@ -6044,9 +6048,11 @@ static bool VK_Entity_AddGpuBspModel(const entity_t *ent, const refdef_t *fd,
         }
         const uint8_t alpha_u8 = (uint8_t)Q_clipf(
             face_alpha * 255.0f + 0.5f, 0.0f, 255.0f);
+        const bool dk_alphatest = bsp->is_dk_bsp && texture_transparent &&
+                                  !(surf_flags & SURF_TRANS_MASK);
         const bool alpha = (ent->flags & RF_TRANSLUCENT) || alpha_u8 < 255 ||
                            (surf_flags & SURF_TRANS_MASK) ||
-                           ((surf_flags & SURF_ALPHATEST) == 0 &&
+                           ((surf_flags & SURF_ALPHATEST) == 0 && !dk_alphatest &&
                             texture_transparent);
 
         if (instance_index == UINT32_MAX) {
@@ -6215,9 +6221,12 @@ static bool VK_Entity_AddBspModel(const entity_t *ent, const refdef_t *fd, const
         }
         uint8_t alpha_u8 = (uint8_t)Q_clipf(alpha_f * 255.0f + 0.5f, 0.0f, 255.0f);
 
+        const bool dk_alphatest = bsp->is_dk_bsp && texture_transparent &&
+                                  !(surf_flags & SURF_TRANS_MASK);
         bool alpha = (ent->flags & RF_TRANSLUCENT) || (alpha_u8 < 255) ||
                      (surf_flags & SURF_TRANS_MASK) ||
-                     ((surf_flags & SURF_ALPHATEST) == 0 && texture_transparent);
+                     ((surf_flags & SURF_ALPHATEST) == 0 && !dk_alphatest &&
+                      texture_transparent);
 
         vec3_t face_normal = { 0.0f, 0.0f, 1.0f };
         VectorCopy(face->plane->normal, face_normal);
@@ -6250,7 +6259,7 @@ static bool VK_Entity_AddBspModel(const entity_t *ent, const refdef_t *fd, const
                 flags |= VK_ENTITY_VERTEX_GLOWMAP;
             }
         }
-        if (surf_flags & SURF_ALPHATEST) {
+        if ((surf_flags & SURF_ALPHATEST) || dk_alphatest) {
             flags |= VK_ENTITY_VERTEX_ALPHATEST;
         }
         if (VK_World_SurfaceUsesIntensity(bsp, face)) {
@@ -8478,6 +8487,127 @@ fail:
 #endif
 }
 
+static bool VK_Entity_LoadDKM(vk_model_t *model, const char *dkm_path,
+                              const byte *raw, size_t len)
+{
+    dkm_baked_t baked;
+    if (DKM_LoadBaked(dkm_path, raw, len, &baked) < 0) {
+        return false;
+    }
+
+    const uint32_t num_frames = baked.num_frames;
+    const uint32_t num_meshes = baked.num_meshes;
+    if (!num_frames || !num_meshes) {
+        DKM_FreeBaked(&baked);
+        return false;
+    }
+
+#if USE_MD3
+    vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "DKM meshes");
+    vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
+        num_frames, sizeof(*model_bounds), "DKM model bounds");
+    if (!meshes || !model_bounds) {
+        free(meshes);
+        free(model_bounds);
+        DKM_FreeBaked(&baked);
+        return false;
+    }
+
+    for (uint32_t f = 0; f < num_frames; f++) {
+        VectorCopy(baked.frame_mins[f], model_bounds[f].mins);
+        VectorCopy(baked.frame_maxs[f], model_bounds[f].maxs);
+    }
+
+    for (uint32_t m = 0; m < num_meshes; m++) {
+        const dkm_baked_mesh_t *sm = &baked.meshes[m];
+        vk_md2_t *mesh = &meshes[m];
+        const uint32_t num_verts = sm->num_verts;
+        const uint32_t num_indices = sm->num_tris * 3u;
+        size_t frame_vertices = 0;
+        size_t vector_components = 0;
+        size_t uv_components = 0;
+
+        if (!VK_Entity_ArrayBytes(num_frames, num_verts, &frame_vertices, "DKM frame vertices") ||
+            !VK_Entity_ArrayBytes(frame_vertices, 3, &vector_components, "DKM vectors") ||
+            !VK_Entity_ArrayBytes(num_verts, 2, &uv_components, "DKM UVs") ||
+            num_verts > UINT16_MAX) {
+            goto fail;
+        }
+
+        mesh->positions = VK_Entity_CallocArray(vector_components, sizeof(float), "DKM positions");
+        mesh->normals = VK_Entity_CallocArray(vector_components, sizeof(float), "DKM normals");
+        mesh->frame_radii = VK_Entity_CallocArray(num_frames, sizeof(float), "DKM frame radii");
+        mesh->frame_bounds = VK_Entity_CallocArray(num_frames, sizeof(*mesh->frame_bounds), "DKM mesh bounds");
+        mesh->uv = VK_Entity_CallocArray(uv_components, sizeof(float), "DKM UVs");
+        mesh->indices = VK_Entity_CallocArray(num_indices, sizeof(uint16_t), "DKM indices");
+        mesh->skins = sm->num_skins
+            ? VK_Entity_CallocArray(sm->num_skins, sizeof(qhandle_t), "DKM skins")
+            : NULL;
+        if (!mesh->positions || !mesh->normals || !mesh->frame_radii ||
+            !mesh->frame_bounds || !mesh->uv || !mesh->indices ||
+            (sm->num_skins && !mesh->skins)) {
+            goto fail;
+        }
+
+        mesh->num_frames = num_frames;
+        mesh->num_vertices = num_verts;
+        mesh->num_indices = num_indices;
+        mesh->num_skins = sm->num_skins;
+
+        for (uint32_t s = 0; s < sm->num_skins; s++) {
+            mesh->skins[s] = sm->skin_names[s][0]
+                ? VK_UI_RegisterImage(sm->skin_names[s], IT_SKIN, IF_NONE)
+                : 0;
+        }
+
+        for (uint32_t v = 0; v < num_verts; v++) {
+            mesh->uv[v * 2 + 0] = sm->tcoords[v][0];
+            mesh->uv[v * 2 + 1] = sm->tcoords[v][1];
+        }
+
+        for (uint32_t i = 0; i < num_indices; i++) {
+            mesh->indices[i] = (uint16_t)sm->indices[i];
+        }
+
+        for (uint32_t f = 0; f < num_frames; f++) {
+            vec3_t mins, maxs;
+            ClearBounds(mins, maxs);
+            size_t base = (size_t)f * (size_t)num_verts;
+            for (uint32_t v = 0; v < num_verts; v++) {
+                float *dst_pos = &mesh->positions[(base + v) * 3u];
+                float *dst_nrm = &mesh->normals[(base + v) * 3u];
+                VectorCopy(sm->positions[base + v], dst_pos);
+                VectorCopy(sm->normals[base + v], dst_nrm);
+                AddPointToBounds(dst_pos, mins, maxs);
+            }
+            mesh->frame_radii[f] = RadiusFromBounds(mins, maxs);
+            VectorCopy(mins, mesh->frame_bounds[f].mins);
+            VectorCopy(maxs, mesh->frame_bounds[f].maxs);
+        }
+    }
+
+    DKM_FreeBaked(&baked);
+    model->type = VK_MODEL_MD3;
+    model->md3.meshes = meshes;
+    model->md3.num_meshes = num_meshes;
+    model->md3.num_frames = num_frames;
+    model->md3.frame_bounds = model_bounds;
+    return true;
+
+fail:
+    for (uint32_t m = 0; m < num_meshes; m++) {
+        VK_Entity_FreeMd2Mesh(&meshes[m]);
+    }
+    free(meshes);
+    free(model_bounds);
+    DKM_FreeBaked(&baked);
+    return false;
+#else
+    DKM_FreeBaked(&baked);
+    return false;
+#endif
+}
+
 static bool VK_Entity_BuildQ1Alias(vk_model_t *model, q1_baked_alias_t *baked)
 {
     const uint32_t num_frames = baked->num_frames;
@@ -10639,6 +10769,8 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
 #endif
         } else if (ident == SKM_IDENT) {
             loaded = VK_Entity_LoadSKM(slot, load_path, raw, (size_t)filelen);
+        } else if (ident == DKM_IDENT) {
+            loaded = VK_Entity_LoadDKM(slot, load_path, raw, (size_t)filelen);
         } else if (ident == Q1_MDL_IDENT) {
             loaded = VK_Entity_LoadQ1MDL(slot, raw, (size_t)filelen);
         } else if (ident == Q1_SPR_IDENT) {

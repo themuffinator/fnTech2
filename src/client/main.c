@@ -629,7 +629,7 @@ static void CL_Connect_f(void)
         }
     }
 
-    if (!NET_StringToAdr(server, &address, PORT_SERVER)) {
+    if (!NET_StringToAdr(server, &address, NET_DefaultPort())) {
         Com_Printf("Bad server address\n");
         return;
     }
@@ -748,7 +748,7 @@ static void CL_Rcon_f(void)
                        "to issue rcon commands.\n");
             return;
         }
-        if (!NET_StringToAdr(rcon_address->string, &address, PORT_SERVER)) {
+        if (!NET_StringToAdr(rcon_address->string, &address, NET_DefaultPort())) {
             Com_Printf("Bad address: %s\n", rcon_address->string);
             return;
         }
@@ -924,7 +924,7 @@ static void CL_ServerStatus_f(void)
         }
     } else {
         s = Cmd_Argv(1);
-        if (!NET_StringToAdr(s, &adr, PORT_SERVER)) {
+        if (!NET_StringToAdr(s, &adr, NET_DefaultPort())) {
             Com_Printf("Bad address: %s\n", s);
             return;
         }
@@ -1225,7 +1225,7 @@ static void CL_PingServers_f(void)
     // send a broadcast packet
     memset(&address, 0, sizeof(address));
     address.type = NA_BROADCAST;
-    address.port = BigShort(PORT_SERVER);
+    address.port = BigShort(NET_DefaultPort());
 
     Com_DPrintf("Pinging broadcast...\n");
     CL_AddRequest(&address, REQ_INFO);
@@ -1241,7 +1241,7 @@ static void CL_PingServers_f(void)
         if (!var->string[0])
             continue;
 
-        if (!NET_StringToAdr(var->string, &address, PORT_SERVER)) {
+        if (!NET_StringToAdr(var->string, &address, NET_DefaultPort())) {
             Com_Printf("Bad address: %s\n", var->string);
             continue;
         }

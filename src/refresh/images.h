@@ -41,6 +41,7 @@ typedef enum {
     IM_PCX,
     IM_WAL,
     IM_LMP,
+    IM_BMP,
 #if USE_TGA
     IM_TGA,
 #endif

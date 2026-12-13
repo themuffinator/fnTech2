@@ -193,7 +193,7 @@ void RecordMapEntry(const std::string &rawPath, bool isQ1, std::map<std::string,
     if (seen.find(stemLower) == seen.end()) seen.emplace(stemLower, stem);
 }
 
-void ScanPakMaps(const stdfs::path &pakPath, bool isQ1, std::map<std::string, std::string> &seen)
+void ScanPakMaps(const stdfs::path &pakPath, bool isQ1, bool isDkPak, std::map<std::string, std::string> &seen)
 {
     std::ifstream file(pakPath, std::ios::binary);
     if (!file) return;
@@ -202,19 +202,30 @@ void ScanPakMaps(const stdfs::path &pakPath, bool isQ1, std::map<std::string, st
     if (std::memcmp(header, "PACK", 4) != 0) return;
     const std::uint32_t dirOfs = ReadLE32(header + 4);
     const std::uint32_t dirLen = ReadLE32(header + 8);
-    if (dirLen == 0 || (dirLen % 64u) != 0 || dirLen > 64u * 1024u * 64u) return;
+    if (dirLen == 0 || dirLen > 64u * 1024u * 72u) return;
 
     file.seekg(0, std::ios::end);
     const std::streamoff totalSize = file.tellg();
     if (totalSize < 0 || std::uint64_t(dirOfs) + std::uint64_t(dirLen) > std::uint64_t(totalSize)) return;
 
+    std::uint32_t stride = 64u;
+    if (isDkPak && (dirLen % 72u) == 0) {
+        stride = 72u;
+    } else if ((dirLen % 64u) != 0) {
+        if ((dirLen % 72u) == 0) {
+            stride = 72u;
+        } else {
+            return;
+        }
+    }
+
     file.seekg(std::streamoff(dirOfs), std::ios::beg);
-    const std::uint32_t count = std::min<std::uint32_t>(dirLen / 64u, 32768u);
-    std::vector<unsigned char> buf(std::size_t(count) * 64u);
+    const std::uint32_t count = std::min<std::uint32_t>(dirLen / stride, 32768u);
+    std::vector<unsigned char> buf(std::size_t(count) * stride);
     if (!file.read(reinterpret_cast<char *>(buf.data()), std::streamsize(buf.size()))) return;
 
     for (std::uint32_t i = 0; i < count; ++i) {
-        const char *entryName = reinterpret_cast<const char *>(buf.data() + std::size_t(i) * 64u);
+        const char *entryName = reinterpret_cast<const char *>(buf.data() + std::size_t(i) * stride);
         std::size_t len = 0;
         while (len < 56 && entryName[len] != '\0') ++len;
         if (len > 0) RecordMapEntry(std::string(entryName, len), isQ1, seen);
@@ -270,7 +281,7 @@ void ScanZipMaps(const stdfs::path &zipPath, bool isQ1, std::map<std::string, st
     }
 }
 
-void ScanGameDirMaps(const stdfs::path &gameDir, bool isQ1, std::map<std::string, std::string> &seen)
+void ScanGameDirMaps(const stdfs::path &gameDir, bool isQ1, bool isDkPak, std::map<std::string, std::string> &seen)
 {
     if (gameDir.empty() || !fs::IsDirectory(gameDir)) return;
 
@@ -296,7 +307,7 @@ void ScanGameDirMaps(const stdfs::path &gameDir, bool isQ1, std::map<std::string
         for (unsigned count = 0; !ec && it != end && count < 1024; it.increment(ec), ++count) {
             const stdfs::path &p = it->path();
             if (HasExtension(p, ".pak")) {
-                ScanPakMaps(p, isQ1, seen);
+                ScanPakMaps(p, isQ1, isDkPak, seen);
             } else if (HasExtension(p, ".pkz") || HasExtension(p, ".pk3") || HasExtension(p, ".kpf")) {
                 ScanZipMaps(p, isQ1, seen);
             }
@@ -591,7 +602,8 @@ std::vector<std::string> FindMods(const Installation &installation,
         if (name.empty() || name[0] == '.' || lower == base || lower == "rerelease" ||
             lower == "docs" || lower == "manual" || lower == "redist" || lower == "_commonredist" ||
             lower == "saves" || lower == "save" || lower == "screenshots" || lower == "scrnshot" ||
-            lower == "demos" || lower == "configs" || lower == "logs" || lower == "cache") continue;
+            lower == "demos" || lower == "configs" || lower == "logs" || lower == "cache" ||
+            lower == "dlls" || lower == "install") continue;
         // Avoid treating another profile's standalone base directory as a mod under non-baseq2 installs.
         if (base != "baseq2" && lower == "baseq2") continue;
         if (base != "id1" && lower == "id1") continue;
@@ -623,15 +635,16 @@ std::vector<std::string> FindMaps(const Installation &installation,
 {
     std::vector<std::string> maps;
     if (!profile || !profile->base_game || installation.missing || limit == 0) return maps;
-    const bool isQ1 = profile->id == FNTECH2_PROFILE_Q1;
+    const bool isQ1 = profile->id == FNTECH2_PROFILE_Q1 || profile->id == FNTECH2_PROFILE_Q1RE;
+    const bool isDkPak = (profile->archive_flags & FNTECH2_ARCHIVE_DKPAK) != 0u;
 
     std::map<std::string, std::string> modMaps;
     if (!mod.empty() && profile->supports_mods) {
-        ScanGameDirMaps(fs::FindChild(installation.root, mod.c_str()), isQ1, modMaps);
+        ScanGameDirMaps(fs::FindChild(installation.root, mod.c_str()), isQ1, isDkPak, modMaps);
     }
 
     std::map<std::string, std::string> baseMaps;
-    ScanGameDirMaps(fs::FindChild(installation.root, profile->base_game), isQ1, baseMaps);
+    ScanGameDirMaps(fs::FindChild(installation.root, profile->base_game), isQ1, isDkPak, baseMaps);
 
     // Mod maps first, then base maps (deduplicated case-insensitively).
     for (const auto &[key, name] : modMaps) {
@@ -736,7 +749,8 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
             return false;
         }
         if (out) {
-            out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) ? "QuakeC" : BinaryArchLabel(
+            out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) ? "QuakeC" :
+                           (profile->module_abi == FNTECH2_MODULE_ABI_DAIKATANA) ? "Native" : BinaryArchLabel(
 #if defined(_M_AMD64) || defined(__x86_64__) || defined(__amd64__)
                 FNTECH2_ARCH_X64
 #elif defined(_M_IX86) || defined(__i386__)
@@ -751,15 +765,16 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
         return true;
     }
 
-    // QuakeC VM profiles are architecture-neutral: use the primary discovered binary.
-    if (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) {
+    // QuakeC VM and Daikatana built-in runtime profiles are architecture-neutral: use the primary discovered binary.
+    if (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC ||
+        profile->module_abi == FNTECH2_MODULE_ABI_DAIKATANA) {
         for (const EngineBinary &entry : binaries.entries) {
             const stdfs::path &exe = dedicated ? entry.dedicated : entry.client;
             if (exe.empty()) continue;
             if (out) {
                 out->executable = exe;
                 out->arch = entry.arch;
-                out->archTag = "QuakeC";
+                out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) ? "QuakeC" : "Native";
             }
             return true;
         }

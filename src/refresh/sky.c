@@ -469,6 +469,32 @@ static bool GL_ResolveQ1SkyFace(const char *name, const char *suf, char *out, si
     return false;
 }
 
+static bool GL_ResolveDaikatanaSkyFace(const char *name, const char *suf, char *out, size_t out_sz)
+{
+    static const char *const prefixes[] = { "env/32bit/", "env/" };
+    static const char *const exts[] = { ".tga", ".bmp", ".png", ".pcx" };
+
+    while (*name == '/' || *name == '\\')
+        name++;
+    if (!Q_stricmpn(name, "env/32bit/", 10))
+        name += 10;
+    else if (!Q_stricmpn(name, "env/", 4))
+        name += 4;
+
+    for (size_t p = 0; p < q_countof(prefixes); p++) {
+        for (size_t e = 0; e < q_countof(exts); e++) {
+            char cand[MAX_QPATH];
+            if (Q_snprintf(cand, sizeof(cand), "%s%s%s%s",
+                           prefixes[p], name, suf, exts[e]) < sizeof(cand) &&
+                FS_FileExists(cand)) {
+                Q_strlcpy(out, cand, out_sz);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void GL_R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t axis)
 {
     int             i;
@@ -499,7 +525,7 @@ void GL_R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t a
     if (gl_static.use_cubemaps) {
         TransposeAxis(skymatrix);
 
-        if (!Com_GameIsQ1()) {
+        if (!Com_GameIsQ1() && !Com_GameIsDaikatana()) {
             if (Q_concat(pathname, sizeof(pathname), "sky/", name, ".tga") >= sizeof(pathname)) {
                 R_UnsetSky();
                 return;
@@ -533,6 +559,25 @@ void GL_R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t a
             sky_images[i] = image->texnum;
         }
         gl_static.q1_custom_skybox = true;
+        return;
+    }
+
+    if (Com_GameIsDaikatana()) {
+        char face_paths[6][MAX_QPATH];
+        for (i = 0; i < 6; i++) {
+            if (!GL_ResolveDaikatanaSkyFace(name, com_env_suf[i], face_paths[i], sizeof(face_paths[i]))) {
+                R_UnsetSky();
+                return;
+            }
+        }
+        for (i = 0; i < 6; i++) {
+            image = IMG_Find(face_paths[i], IT_SKY, flags | IF_KEEP_EXTENSION);
+            if (image == R_SKYTEXTURE) {
+                R_UnsetSky();
+                return;
+            }
+            sky_images[i] = image->texnum;
+        }
         return;
     }
 

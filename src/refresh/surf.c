@@ -1346,6 +1346,14 @@ void GL_LoadWorld(const char *name)
         // hack surface flags into drawflags for faster access
         surf->drawflags |= surf->texinfo->c.flags & ~DSURF_PLANEBACK;
 
+        // Daikatana WAL v3 textures with index-255 transparency render cutout
+        // alpha-tested when not already translucent/sky/nodraw.
+        if (bsp->is_dk_bsp && surf->texinfo->image &&
+            (surf->texinfo->image->flags & IF_TRANSPARENT) &&
+            !(surf->drawflags & (SURF_TRANS_MASK | SURF_SKY | SURF_NODRAW))) {
+            surf->drawflags |= SURF_ALPHATEST;
+        }
+
         // Apply per-map/cvar Quake 1 liquid translucency (wateralpha/lavaalpha/slimealpha/telealpha)
         if (bsp->q1_data && (surf->drawflags & SURF_WARP) && !(surf->drawflags & SURF_TRANS_MASK)) {
             int ti = (int)(surf->texinfo - bsp->texinfo);
@@ -1373,7 +1381,7 @@ void GL_LoadWorld(const char *name)
 
         // ignore NODRAW bit in vanilla maps for compatibility
         if (surf->drawflags & SURF_NODRAW) {
-            if (bsp->has_bspx)
+            if (bsp->has_bspx || bsp->is_dk_bsp)
                 continue;
             surf->drawflags &= ~SURF_NODRAW;
         }
@@ -1385,8 +1393,8 @@ void GL_LoadWorld(const char *name)
             gl_static.world.has_trans_warp = true;
     }
 
-    // remove fake sky faces in vanilla maps (not Quake 1 BSPs)
-    if (!bsp->has_bspx && !bsp->q1_data && gl_static.use_cubemaps)
+    // remove fake sky faces in vanilla maps (not Quake 1 or Daikatana BSPs)
+    if (!bsp->has_bspx && !bsp->q1_data && !bsp->is_dk_bsp && gl_static.use_cubemaps)
         remove_fake_sky_faces(bsp);
 
     // calculate vertex buffer size in bytes
