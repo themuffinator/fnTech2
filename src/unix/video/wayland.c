@@ -42,6 +42,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "relative-pointer-unstable-v1.h"
 #include "pointer-constraints-unstable-v1.h"
 #include "primary-selection-unstable-v1.h"
+#if USE_WAYLAND_CURSOR_SHAPE
+#include "cursor-shape-v1.h"
+#endif
 
 #include <linux/input-event-codes.h>
 
@@ -78,6 +81,13 @@ static struct {
     struct wl_shm *shm;
     struct wl_cursor_theme *cursor_theme;
     struct wl_surface *cursor_surface;
+    struct wl_buffer *cursor_buffer;
+    int cursor_width;
+    int cursor_height;
+#if USE_WAYLAND_CURSOR_SHAPE
+    struct wp_cursor_shape_manager_v1 *cursor_shape_manager;
+    struct wp_cursor_shape_device_v1 *cursor_shape_device;
+#endif
     struct wl_data_device_manager *data_device_manager;
     struct wl_data_device *data_device;
     struct wl_data_offer *data_offer;
@@ -141,12 +151,32 @@ SEAT
 
 static void set_cursor(void)
 {
-    if (!wl.pointer)
+    if (!wl.pointer || !wl.pointer_focus)
         return;
 
     if (!wl.pointer_mode.show_system_cursor) {
         wl_pointer_set_cursor(wl.pointer, wl.pointer_enter_serial, NULL, 0, 0);
-    } else if (wl.cursor_surface) {
+        return;
+    }
+
+#if USE_WAYLAND_CURSOR_SHAPE
+    if (wl.cursor_shape_manager && !wl.cursor_shape_device) {
+        wl.cursor_shape_device = wp_cursor_shape_manager_v1_get_pointer(
+            wl.cursor_shape_manager, wl.pointer);
+    }
+    if (wl.cursor_shape_device) {
+        wp_cursor_shape_device_v1_set_shape(
+            wl.cursor_shape_device, wl.pointer_enter_serial,
+            WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
+        return;
+    }
+#endif
+
+    if (wl.cursor_surface && wl.cursor_buffer) {
+        wl_surface_set_buffer_scale(wl.cursor_surface, wl.scale_factor);
+        wl_surface_attach(wl.cursor_surface, wl.cursor_buffer, 0, 0);
+        wl_surface_damage(wl.cursor_surface, 0, 0, wl.cursor_width, wl.cursor_height);
+        wl_surface_commit(wl.cursor_surface);
         wl_pointer_set_cursor(wl.pointer, wl.pointer_enter_serial, wl.cursor_surface,
                               wl.cursor_hotspot_x, wl.cursor_hotspot_y);
     }
@@ -351,7 +381,19 @@ static void seat_handle_caps(void *data, struct wl_seat *seat, enum wl_seat_capa
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !wl.pointer) {
         wl.pointer = wl_seat_get_pointer(seat);
         wl_pointer_add_listener(wl.pointer, &pointer_listener, NULL);
+#if USE_WAYLAND_CURSOR_SHAPE
+        if (wl.cursor_shape_manager && !wl.cursor_shape_device) {
+            wl.cursor_shape_device = wp_cursor_shape_manager_v1_get_pointer(
+                wl.cursor_shape_manager, wl.pointer);
+        }
+#endif
     } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && wl.pointer) {
+#if USE_WAYLAND_CURSOR_SHAPE
+        if (wl.cursor_shape_device) {
+            wp_cursor_shape_device_v1_destroy(wl.cursor_shape_device);
+            wl.cursor_shape_device = NULL;
+        }
+#endif
         wl_pointer_destroy(wl.pointer);
         wl.pointer = NULL;
     }
@@ -392,15 +434,24 @@ static void reload_cursor(void)
             size = s;
     }
 
-    if (wl.cursor_theme)
+    if (wl.cursor_theme) {
         wl_cursor_theme_destroy(wl.cursor_theme);
+        wl.cursor_theme = NULL;
+    }
+    wl.cursor_buffer = NULL;
+    wl.cursor_width = 0;
+    wl.cursor_height = 0;
 
     const char *theme = getenv("XCURSOR_THEME");
     if (!(wl.cursor_theme = wl_cursor_theme_load(theme, size * wl.scale_factor, wl.shm)))
         return;
 
-    struct wl_cursor *cursor = wl_cursor_theme_get_cursor(wl.cursor_theme, "left_ptr");
-    if (!cursor)
+    static const char *const cursor_names[] = { "default", "left_ptr", "arrow" };
+    struct wl_cursor *cursor = NULL;
+    for (size_t i = 0; i < q_countof(cursor_names) && !cursor; i++) {
+        cursor = wl_cursor_theme_get_cursor(wl.cursor_theme, cursor_names[i]);
+    }
+    if (!cursor || !cursor->image_count)
         return;
 
     struct wl_cursor_image *image = cursor->images[0];
@@ -411,10 +462,16 @@ static void reload_cursor(void)
     if (!buffer)
         return;
 
+    wl.cursor_buffer = buffer;
+    wl.cursor_width = image->width;
+    wl.cursor_height = image->height;
     wl_surface_set_buffer_scale(wl.cursor_surface, wl.scale_factor);
     wl_surface_attach(wl.cursor_surface, buffer, 0, 0);
     wl_surface_damage(wl.cursor_surface, 0, 0, image->width, image->height);
     wl_surface_commit(wl.cursor_surface);
+    if (wl.pointer_focus && wl.pointer_mode.show_system_cursor) {
+        set_cursor();
+    }
 }
 
 static void mode_changed(void)
@@ -673,6 +730,13 @@ static void registry_global(void *data, struct wl_registry *wl_registry,
         wl.selection_device_manager = wl_registry_bind(wl_registry, name, &zwp_primary_selection_device_manager_v1_interface, 1);
         return;
     }
+
+#if USE_WAYLAND_CURSOR_SHAPE
+    if (!strcmp(interface, wp_cursor_shape_manager_v1_interface.name)) {
+        wl.cursor_shape_manager = wl_registry_bind(wl_registry, name, &wp_cursor_shape_manager_v1_interface, 1);
+        return;
+    }
+#endif
 }
 
 static void registry_global_remove(void *data, struct wl_registry *wl_registry, uint32_t name)
@@ -752,6 +816,10 @@ static void shutdown(void)
     DESTROY(wl.selection_offer, zwp_primary_selection_offer_v1_destroy);
     DESTROY(wl.selection_device, zwp_primary_selection_device_v1_destroy);
     DESTROY(wl.selection_device_manager, zwp_primary_selection_device_manager_v1_destroy);
+#if USE_WAYLAND_CURSOR_SHAPE
+    DESTROY(wl.cursor_shape_device, wp_cursor_shape_device_v1_destroy);
+    DESTROY(wl.cursor_shape_manager, wp_cursor_shape_manager_v1_destroy);
+#endif
     DESTROY(wl.pointer, wl_pointer_destroy);
     DESTROY(wl.keyboard, wl_keyboard_destroy);
     DESTROY(wl.seat, wl_seat_destroy);
@@ -1106,6 +1174,8 @@ static void shutdown_mouse(void)
     memset(&wl.pointer_mode, 0, sizeof(wl.pointer_mode));
     wl.pointer_mode.show_system_cursor = true;
     set_cursor();
+    if (wl.display)
+        wl_display_flush(wl.display);
 }
 
 static void apply_pointer_mode(const in_pointer_mode_t *mode)
@@ -1161,6 +1231,8 @@ static void apply_pointer_mode(const in_pointer_mode_t *mode)
     }
 
     set_cursor();
+    if (wl.display)
+        wl_display_flush(wl.display);
 }
 
 static void grab_mouse(bool grab)

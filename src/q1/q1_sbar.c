@@ -176,21 +176,31 @@ void Q1_Sbar_RegisterMedia(void)
  * Scaled 320x200 virtual HUD drawing helpers
  * ========================================================================= */
 
-static int Q1_Sbar_Scale(void)
+static inline int Q1_Sbar_Px(float v, float scale)
 {
+    return (int)floorf(v * scale + 0.5f);
+}
+
+static float Q1_Sbar_Scale(void)
+{
+    float max_fit = min((float)r_config.width / 320.0f,
+                        (float)r_config.height / 200.0f);
+    if (max_fit < 0.5f) {
+        max_fit = 0.5f;
+    }
+
     cvar_t *sc = Cvar_FindVar("scr_sbarscale");
-    if (sc && sc->value >= 0.5f) {
-        int custom = (int)(sc->value + 0.5f);
-        return Q_clip(custom, 1, 6);
+    if (sc && sc->value > 0.0f) {
+        return Q_clipf(sc->value, 0.5f, min(6.0f, max(max_fit, 0.5f)));
     }
     int sx = r_config.width / 320;
     int sy = r_config.height / 240;
     int s = (sx < sy) ? sx : sy;
     if (s < 1) s = 1;
-    return s;
+    return (float)s;
 }
 
-static void Q1_DrawScaledPic(int base_x, int base_y, int x, int y, int scale, qhandle_t pic)
+static void Q1_DrawScaledPic(int base_x, int base_y, int x, int y, float scale, qhandle_t pic)
 {
     if (!pic) return;
     int w = 0, h = 0;
@@ -201,24 +211,32 @@ static void Q1_DrawScaledPic(int base_x, int base_y, int x, int y, int scale, qh
     if (sba && sba->value < 0.999f) {
         col.a = (byte)Q_clipf(sba->value * 255.0f + 0.5f, 0.0f, 255.0f);
     }
-    R_DrawStretchPic(base_x + x * scale, base_y + y * scale, w * scale, h * scale, col, pic);
+    int x0 = base_x + Q1_Sbar_Px((float)x, scale);
+    int y0 = base_y + Q1_Sbar_Px((float)y, scale);
+    int x1 = base_x + Q1_Sbar_Px((float)(x + w), scale);
+    int y1 = base_y + Q1_Sbar_Px((float)(y + h), scale);
+    R_DrawStretchPic(x0, y0, max(1, x1 - x0), max(1, y1 - y0), col, pic);
 }
 
-static void Q1_DrawScaledString(int base_x, int base_y, int x, int y, int scale, const char *s, bool alt)
+static void Q1_DrawScaledString(int base_x, int base_y, int x, int y, float scale, const char *s, bool alt)
 {
     qhandle_t font = Q1_GetConcharsFont();
     if (!font || !s) return;
-    int px = base_x + x * scale;
-    int py = base_y + y * scale;
+    int y0 = base_y + Q1_Sbar_Px((float)y, scale);
+    int y1 = base_y + Q1_Sbar_Px((float)(y + 8), scale);
+    int ch_h = max(1, y1 - y0);
+    int col = 0;
     while (*s) {
         unsigned char c = (unsigned char)*s++;
         if (alt) c |= 128;
-        R_DrawStretchChar(px, py, 8 * scale, 8 * scale, 0, c, COLOR_WHITE, font);
-        px += 8 * scale;
+        int x0 = base_x + Q1_Sbar_Px((float)(x + col * 8), scale);
+        int x1 = base_x + Q1_Sbar_Px((float)(x + (col + 1) * 8), scale);
+        R_DrawStretchChar(x0, y0, max(1, x1 - x0), ch_h, 0, c, COLOR_WHITE, font);
+        col++;
     }
 }
 
-static void Q1_DrawNum(int base_x, int base_y, int x, int y, int scale, int num, int digits, int color)
+static void Q1_DrawNum(int base_x, int base_y, int x, int y, float scale, int num, int digits, int color)
 {
     char str[16];
     Q_snprintf(str, sizeof(str), "%d", num);
@@ -235,23 +253,27 @@ static void Q1_DrawNum(int base_x, int base_y, int x, int y, int scale, int num,
     }
 }
 
-static void Q1_DrawSmallAmmoNum(int base_x, int base_y, int x, int y, int scale, int val)
+static void Q1_DrawSmallAmmoNum(int base_x, int base_y, int x, int y, float scale, int val)
 {
     char str[16];
     Q_snprintf(str, sizeof(str), "%3d", Q_clip(val, 0, 999));
     qhandle_t font = Q1_GetConcharsFont();
     if (!font) return;
+    int y0 = base_y + Q1_Sbar_Px((float)y, scale);
+    int y1 = base_y + Q1_Sbar_Px((float)(y + 8), scale);
+    int ch_h = max(1, y1 - y0);
     for (int i = 0; i < 3; i++) {
         if (str[i] != ' ') {
             /* Q1 gold small digits live at conchars indices 18..27 */
             int ch = 18 + (str[i] - '0');
-            R_DrawStretchChar(base_x + (x + i * 8) * scale, base_y + y * scale,
-                              8 * scale, 8 * scale, 0, ch, COLOR_WHITE, font);
+            int x0 = base_x + Q1_Sbar_Px((float)(x + i * 8), scale);
+            int x1 = base_x + Q1_Sbar_Px((float)(x + (i + 1) * 8), scale);
+            R_DrawStretchChar(x0, y0, max(1, x1 - x0), ch_h, 0, ch, COLOR_WHITE, font);
         }
     }
 }
 
-static void Q1_DrawFace(int base_x, int base_y, int scale)
+static void Q1_DrawFace(int base_x, int base_y, float scale)
 {
     if ((q1_cl.items & (Q1_IT_INVISIBILITY | Q1_IT_INVULNERABILITY)) ==
         (Q1_IT_INVISIBILITY | Q1_IT_INVULNERABILITY)) {
@@ -279,7 +301,7 @@ static void Q1_DrawFace(int base_x, int base_y, int scale)
     Q1_DrawScaledPic(base_x, base_y, 112, 0, scale, sb_faces[f][anim]);
 }
 
-static void Q1_DrawSoloScoreboard(int base_x, int base_y, int scale)
+static void Q1_DrawSoloScoreboard(int base_x, int base_y, float scale)
 {
     char str[80];
     Q1_DrawScaledPic(base_x, base_y, 0, 0, scale, sb_scorebar);
@@ -303,10 +325,10 @@ static void Q1_DrawSoloScoreboard(int base_x, int base_y, int scale)
     Q1_DrawScaledString(base_x, base_y, 232 - l * 4, 12, scale, q1_cl.levelname, false);
 }
 
-static void Q1_DrawDeathmatchOverlay(int scale)
+static void Q1_DrawDeathmatchOverlay(float scale)
 {
-    int base_x = (r_config.width - 320 * scale) / 2;
-    int base_y = (r_config.height - 200 * scale) / 2;
+    int base_x = (r_config.width - Q1_Sbar_Px(320.0f, scale)) / 2;
+    int base_y = (r_config.height - Q1_Sbar_Px(200.0f, scale)) / 2;
 
     if (pic_ranking) {
         int w = 0, h = 0;
@@ -337,8 +359,13 @@ static void Q1_DrawDeathmatchOverlay(int scale)
         int bot = (sc->colors & 15) * 16 + 8;
         color_t ctop = { .u32 = pal[Q_clip(top, 0, 255)] };
         color_t cbot = { .u32 = pal[Q_clip(bot, 0, 255)] };
-        R_DrawFill32(base_x + 80 * scale, base_y + y * scale, 40 * scale, 4 * scale, ctop);
-        R_DrawFill32(base_x + 80 * scale, base_y + (y + 4) * scale, 40 * scale, 4 * scale, cbot);
+        int bar_x = base_x + Q1_Sbar_Px(80.0f, scale);
+        int bar_w = max(1, Q1_Sbar_Px(40.0f, scale));
+        int bar_y0 = base_y + Q1_Sbar_Px((float)y, scale);
+        int bar_y1 = base_y + Q1_Sbar_Px((float)(y + 4), scale);
+        int bar_y2 = base_y + Q1_Sbar_Px((float)(y + 8), scale);
+        R_DrawFill32(bar_x, bar_y0, bar_w, max(1, bar_y1 - bar_y0), ctop);
+        R_DrawFill32(bar_x, bar_y1, bar_w, max(1, bar_y2 - bar_y1), cbot);
 
         char num[16];
         Q_snprintf(num, sizeof(num), "%3d", sc->frags);
@@ -353,10 +380,11 @@ static void Q1_DrawDeathmatchOverlay(int scale)
 
 void Q1_Sbar_DrawSpeedrunOverlays(void)
 {
-    int scale = Q1_Sbar_Scale();
+    float scale = Q1_Sbar_Scale();
     cvar_t *show_timer = Cvar_FindVar("scr_showtimer");
     cvar_t *show_speed = Cvar_FindVar("scr_showspeed");
-    int top_y = 8 * scale;
+    int top_y = Q1_Sbar_Px(8.0f, scale);
+    int line_step = max(1, Q1_Sbar_Px(10.0f, scale));
 
     if (show_timer && show_timer->integer) {
         double t = q1_cl.time;
@@ -369,9 +397,9 @@ void Q1_Sbar_DrawSpeedrunOverlays(void)
         if (secs >= 60) { secs -= 60; mins++; }
         char tbuf[32];
         Q_snprintf(tbuf, sizeof(tbuf), "%02d:%02d.%03d", mins, secs, ms);
-        int x = r_config.width - (int)strlen(tbuf) * 8 * scale - 8 * scale;
+        int x = r_config.width - Q1_Sbar_Px((float)((int)strlen(tbuf) * 8 + 8), scale);
         Q1_DrawScaledString(x, top_y, 0, 0, scale, tbuf, false);
-        top_y += 10 * scale;
+        top_y += line_step;
     }
 
     if (show_speed && show_speed->integer) {
@@ -379,9 +407,9 @@ void Q1_Sbar_DrawSpeedrunOverlays(void)
                              q1_cl.velocity[1] * q1_cl.velocity[1]);
         char sbuf[32];
         Q_snprintf(sbuf, sizeof(sbuf), "%4.0f ups", hspeed);
-        int x = r_config.width - (int)strlen(sbuf) * 8 * scale - 8 * scale;
+        int x = r_config.width - Q1_Sbar_Px((float)((int)strlen(sbuf) * 8 + 8), scale);
         Q1_DrawScaledString(x, top_y, 0, 0, scale, sbuf, true);
-        top_y += 10 * scale;
+        top_y += line_step;
     }
 
     if (q1_cls.demoplayback && (q1_cls.demo_paused || fabsf((float)q1_cls.demo_speed - 1.0f) > 0.01f)) {
@@ -391,19 +419,21 @@ void Q1_Sbar_DrawSpeedrunOverlays(void)
         } else {
             Q_snprintf(dbuf, sizeof(dbuf), "DEMO %.2fx", q1_cls.demo_speed);
         }
-        int x = r_config.width - (int)strlen(dbuf) * 8 * scale - 8 * scale;
+        int x = r_config.width - Q1_Sbar_Px((float)((int)strlen(dbuf) * 8 + 8), scale);
         Q1_DrawScaledString(x, top_y, 0, 0, scale, dbuf, true);
     }
 }
 
-static void Q1_Sbar_DrawModernWidescreen(int scale)
+static void Q1_Sbar_DrawModernWidescreen(float scale)
 {
-    int pad = 12 * scale;
-    int y = r_config.height - 28 * scale;
+    int pad = Q1_Sbar_Px(12.0f, scale);
+    int y = r_config.height - Q1_Sbar_Px(28.0f, scale);
 
     /* Bottom-left: Health + Armor */
-    R_DrawFill32(pad - 4 * scale, y - 4 * scale, 196 * scale, 30 * scale, COLOR_RGBA(0, 0, 0, 128));
-    Q1_DrawFace(pad - 112 * scale, y, scale);
+    R_DrawFill32(pad - Q1_Sbar_Px(4.0f, scale), y - Q1_Sbar_Px(4.0f, scale),
+                 max(1, Q1_Sbar_Px(196.0f, scale)), max(1, Q1_Sbar_Px(30.0f, scale)),
+                 COLOR_RGBA(0, 0, 0, 128));
+    Q1_DrawFace(pad - Q1_Sbar_Px(112.0f, scale), y, scale);
     Q1_DrawNum(pad, y, 26, 0, scale, q1_cl.stats[Q1_STAT_HEALTH], 3,
                q1_cl.stats[Q1_STAT_HEALTH] <= 25);
 
@@ -419,8 +449,10 @@ static void Q1_Sbar_DrawModernWidescreen(int scale)
     }
 
     /* Bottom-right: Ammo + Keys/Powerups */
-    int rx = r_config.width - pad - 104 * scale;
-    R_DrawFill32(rx - 4 * scale, y - 4 * scale, 108 * scale, 30 * scale, COLOR_RGBA(0, 0, 0, 128));
+    int rx = r_config.width - pad - Q1_Sbar_Px(104.0f, scale);
+    R_DrawFill32(rx - Q1_Sbar_Px(4.0f, scale), y - Q1_Sbar_Px(4.0f, scale),
+                 max(1, Q1_Sbar_Px(108.0f, scale)), max(1, Q1_Sbar_Px(30.0f, scale)),
+                 COLOR_RGBA(0, 0, 0, 128));
     if (q1_cl.items & Q1_IT_SHELLS)       Q1_DrawScaledPic(rx, y, 0, 0, scale, sb_ammo[0]);
     else if (q1_cl.items & Q1_IT_NAILS)   Q1_DrawScaledPic(rx, y, 0, 0, scale, sb_ammo[1]);
     else if (q1_cl.items & Q1_IT_ROCKETS) Q1_DrawScaledPic(rx, y, 0, 0, scale, sb_ammo[2]);
@@ -428,18 +460,19 @@ static void Q1_Sbar_DrawModernWidescreen(int scale)
     Q1_DrawNum(rx, y, 26, 0, scale, q1_cl.stats[Q1_STAT_AMMO], 3,
                q1_cl.stats[Q1_STAT_AMMO] <= 10);
 
-    int kx = rx - 20 * scale;
+    int kx = rx - Q1_Sbar_Px(20.0f, scale);
+    int kstep = Q1_Sbar_Px(18.0f, scale);
     for (int i = 0; i < 6; i++) {
         if (q1_cl.items & (1 << (17 + i))) {
-            Q1_DrawScaledPic(kx, y + 4 * scale, 0, 0, scale, sb_items[i]);
-            kx -= 18 * scale;
+            Q1_DrawScaledPic(kx, y + Q1_Sbar_Px(4.0f, scale), 0, 0, scale, sb_items[i]);
+            kx -= kstep;
         }
     }
 }
 
 void Q1_Sbar_Draw(void)
 {
-    int scale = Q1_Sbar_Scale();
+    float scale = Q1_Sbar_Scale();
 
     cvar_t *vs = Cvar_FindVar("viewsize");
     int viewsize = vs ? vs->integer : 100;
@@ -451,9 +484,9 @@ void Q1_Sbar_Draw(void)
         return;
     }
 
-    int sbar_x = (r_config.width - 320 * scale) / 2;
-    int sbar_y = r_config.height - 24 * scale;
-    int ibar_y = r_config.height - 48 * scale;
+    int sbar_x = (r_config.width - Q1_Sbar_Px(320.0f, scale)) / 2;
+    int sbar_y = r_config.height - Q1_Sbar_Px(24.0f, scale);
+    int ibar_y = r_config.height - Q1_Sbar_Px(48.0f, scale);
 
     bool hipnotic = Q1_IsHipnotic();
     bool rogue = Q1_IsRogue();
@@ -587,10 +620,11 @@ void Q1_Sbar_DrawCenterPrint(void)
     qhandle_t font = Q1_GetConcharsFont();
     if (!font) return;
 
-    int scale = Q1_Sbar_Scale();
+    float scale = Q1_Sbar_Scale();
+    int row_h = max(1, Q1_Sbar_Px(8.0f, scale));
     int y = (q1_cl.center_lines <= 4)
                 ? (int)(r_config.height * 0.35f)
-                : (r_config.height - q1_cl.center_lines * 8 * scale) / 2;
+                : (r_config.height - Q1_Sbar_Px((float)(q1_cl.center_lines * 8), scale)) / 2;
 
     char expanded[1024];
     Q1_Loc_Expand(q1_cl.centerstring, expanded, sizeof(expanded));
@@ -598,12 +632,14 @@ void Q1_Sbar_DrawCenterPrint(void)
     while (*start) {
         int len = 0;
         while (start[len] && start[len] != '\n' && len < 40) len++;
-        int x = (r_config.width - len * 8 * scale) / 2;
+        int x = (r_config.width - Q1_Sbar_Px((float)(len * 8), scale)) / 2;
         for (int i = 0; i < len; i++) {
-            R_DrawStretchChar(x + i * 8 * scale, y, 8 * scale, 8 * scale, 0,
+            int cx0 = x + Q1_Sbar_Px((float)(i * 8), scale);
+            int cx1 = x + Q1_Sbar_Px((float)((i + 1) * 8), scale);
+            R_DrawStretchChar(cx0, y, max(1, cx1 - cx0), row_h, 0,
                               (unsigned char)start[i], COLOR_WHITE, font);
         }
-        y += 8 * scale;
+        y += row_h;
         start += len;
         if (*start == '\n') start++;
     }
@@ -611,9 +647,9 @@ void Q1_Sbar_DrawCenterPrint(void)
 
 void Q1_Sbar_DrawIntermission(void)
 {
-    int scale = Q1_Sbar_Scale();
-    int base_x = (r_config.width - 320 * scale) / 2;
-    int base_y = (r_config.height - 200 * scale) / 2;
+    float scale = Q1_Sbar_Scale();
+    int base_x = (r_config.width - Q1_Sbar_Px(320.0f, scale)) / 2;
+    int base_y = (r_config.height - Q1_Sbar_Px(200.0f, scale)) / 2;
 
     Q1_DrawScaledPic(base_x, base_y, 64, 24, scale, pic_complete);
     Q1_DrawScaledPic(base_x, base_y, 0, 56, scale, pic_inter);
@@ -636,9 +672,9 @@ void Q1_Sbar_DrawIntermission(void)
 
 void Q1_Sbar_DrawFinale(void)
 {
-    int scale = Q1_Sbar_Scale();
-    int base_x = (r_config.width - 320 * scale) / 2;
-    int base_y = (r_config.height - 200 * scale) / 2;
+    float scale = Q1_Sbar_Scale();
+    int base_x = (r_config.width - Q1_Sbar_Px(320.0f, scale)) / 2;
+    int base_y = (r_config.height - Q1_Sbar_Px(200.0f, scale)) / 2;
 
     if (pic_finale) {
         int w = 0, h = 0;
@@ -652,19 +688,22 @@ void Q1_Sbar_DrawFinale(void)
     int remaining = (int)((q1_cl.time - q1_cl.completed_time) * 20.0);
     if (remaining < 0) remaining = 0;
 
-    int y = base_y + 56 * scale;
+    int row_h = max(1, Q1_Sbar_Px(8.0f, scale));
+    int y = base_y + Q1_Sbar_Px(56.0f, scale);
     char expanded[1024];
     Q1_Loc_Expand(q1_cl.centerstring, expanded, sizeof(expanded));
     const char *start = expanded;
     while (*start && remaining > 0) {
         int len = 0;
         while (start[len] && start[len] != '\n' && len < 40) len++;
-        int x = (r_config.width - len * 8 * scale) / 2;
+        int x = (r_config.width - Q1_Sbar_Px((float)(len * 8), scale)) / 2;
         for (int i = 0; i < len && remaining > 0; i++, remaining--) {
-            R_DrawStretchChar(x + i * 8 * scale, y, 8 * scale, 8 * scale, 0,
+            int cx0 = x + Q1_Sbar_Px((float)(i * 8), scale);
+            int cx1 = x + Q1_Sbar_Px((float)((i + 1) * 8), scale);
+            R_DrawStretchChar(cx0, y, max(1, cx1 - cx0), row_h, 0,
                               (unsigned char)start[i], COLOR_WHITE, font);
         }
-        y += 8 * scale;
+        y += row_h;
         start += len;
         if (*start == '\n') start++;
     }
@@ -673,21 +712,25 @@ void Q1_Sbar_DrawFinale(void)
 void Q1_Sbar_DrawPause(void)
 {
     if (!pic_pause) return;
-    int scale = Q1_Sbar_Scale();
+    float scale = Q1_Sbar_Scale();
     int w = 0, h = 0;
     R_GetPicSize(&w, &h, pic_pause);
-    int x = (r_config.width - w * scale) / 2;
-    int y = (r_config.height - h * scale) / 2;
-    R_DrawStretchPic(x, y, w * scale, h * scale, COLOR_WHITE, pic_pause);
+    int sw = max(1, Q1_Sbar_Px((float)w, scale));
+    int sh = max(1, Q1_Sbar_Px((float)h, scale));
+    int x = (r_config.width - sw) / 2;
+    int y = (r_config.height - sh) / 2;
+    R_DrawStretchPic(x, y, sw, sh, COLOR_WHITE, pic_pause);
 }
 
 void Q1_Sbar_DrawLoading(void)
 {
     if (!pic_loading) return;
-    int scale = Q1_Sbar_Scale();
+    float scale = Q1_Sbar_Scale();
     int w = 0, h = 0;
     R_GetPicSize(&w, &h, pic_loading);
-    int x = (r_config.width - w * scale) / 2;
-    int y = (r_config.height - h * scale) / 2;
-    R_DrawStretchPic(x, y, w * scale, h * scale, COLOR_WHITE, pic_loading);
+    int sw = max(1, Q1_Sbar_Px((float)w, scale));
+    int sh = max(1, Q1_Sbar_Px((float)h, scale));
+    int x = (r_config.width - sw) / 2;
+    int y = (r_config.height - sh) / 2;
+    R_DrawStretchPic(x, y, sw, sh, COLOR_WHITE, pic_loading);
 }

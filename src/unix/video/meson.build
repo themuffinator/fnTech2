@@ -58,6 +58,16 @@ if not wl_scanner.found()
 endif
 
 wl_protocols_dir = wayland_deps[3].get_variable('pkgdatadir')
+wl_fs = import('fs')
+wl_cursor_shape_xml = wl_protocols_dir / 'staging/cursor-shape/cursor-shape-v1.xml'
+wl_tablet_xml = wl_protocols_dir / 'unstable/tablet/tablet-unstable-v2.xml'
+if wl_fs.exists(wl_cursor_shape_xml) and wl_fs.exists(wl_tablet_xml)
+  wayland_protocols += [
+    'unstable/tablet/tablet-unstable-v2.xml',
+    'staging/cursor-shape/cursor-shape-v1.xml',
+  ]
+  config.set10('USE_WAYLAND_CURSOR_SHAPE', true)
+endif
 wl_protocols_source = []
 wl_protocols_headers = []
 

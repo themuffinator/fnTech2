@@ -2641,7 +2641,7 @@ static void GL_Register(void) {
   gl_md5_distance = Cvar_Get("gl_md5_distance", "2048", 0);
 #endif
   gl_damageblend_frac = Cvar_Get("gl_damageblend_frac", "0.2", 0);
-  gl_waterwarp = Cvar_Get("gl_waterwarp", "1", 0);
+  gl_waterwarp = Cvar_Get("gl_waterwarp", "1", CVAR_ARCHIVE);
   gl_warp_refraction = Cvar_Get("gl_warp_refraction", "0.1", 0);
   gl_fog = Cvar_Get("gl_fog", "1", 0);
   gl_bloom = Cvar_Get("gl_bloom", "1", CVAR_ARCHIVE);
