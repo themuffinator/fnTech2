@@ -8,7 +8,7 @@ Part of the [fnTech2 development roadmap](../ROADMAP.md). It defines what fnTech
 
 ## What 1.0 is
 
-**fnTech2 1.0 is a complete, engine-only, modern replacement for the original and remastered Quake II engines** across all four initial startup profiles — Quake II (`q2`, including `xatrix`, `rogue`, and `ctf`), Quake II Demo (`q2-demo`), Quake II Test (`q2-test`), and Quake II Rerelease (`q2re`) — running from the player's own legitimate installations on first-class platforms with both OpenGL and Vulkan renderers performing smoothly under default settings.
+**fnTech2's overarching mission is to serve the entire id Tech 2 lineage** across all nineteen registered profiles, and **fnTech2 1.0** establishes its first full-sign-off milestone: a complete, engine-only, modern replacement for the original and remastered Quake II engines across the core four Quake II profiles — Quake II (`q2`, including `xatrix`, `rogue`, and `ctf`), Quake II Demo (`q2-demo`), Quake II Test (`q2-test`), and Quake II Rerelease (`q2re`) — running from the player's own legitimate installations on first-class platforms with both OpenGL and Vulkan renderers performing smoothly under default settings. Every sibling id Tech 2 profile (`q1`, `q1re`, `hexen2`, `sin`, `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `ufoai`) remains accessible in every `1.0` build with its documented status in [`COMPATIBILITY.md`](../COMPATIBILITY.md) and advances independently without blocking `1.0`.
 
 - **Platforms:** Windows x64 (`q2re` and 64-bit play), Windows x86 (native 32-bit retail `gamex86.dll` support for `q2`, `q2-demo`, `q2-test`), and Linux x64 are the 1.0 platforms. macOS and ARM64 targets do not block 1.0.
 - **Default-on features block 1.0; opt-in features do not.** Everything enabled by default (OpenGL and Vulkan renderers, shadow mapping, bloom/post-processing, MSAA, OpenAL spatial audio, SDL3 input) must pass its correctness and performance gates. Opt-in or experimental features (standalone launcher, Ironwail-style indirect/bindless fast paths if optional, runtime bots beyond core compatibility, deferred `OPT` tracks) continue after 1.0.
@@ -57,10 +57,10 @@ Windows x64/x86 parity is currently verified on NVIDIA RTX 4060 and Intel Iris X
 
 ### D2. Demo and `q2-test` breadth vs. 1.0
 
-`AGENTS.md` defines the initial unified goal as all four profiles (`q2`, `q2-demo`, `q2-test`, `q2re`).
+`AGENTS.md` defines the `1.0` core milestone around all four foundational Quake II profiles (`q2`, `q2-demo`, `q2-test`, `q2re`), with `q2-test` (`Q2DT-01`) already closed (`4 / 4` `PASS`).
 
-- **Option A (proposed):** Keep `Q2DT-01` (`q2-test`) and `Q2DT-02` (`q2-demo`) inside the 1.0 gate, honoring `AGENTS.md`'s initial unified goal in full.
-- **Option B:** Allow an intermediate `0.x` milestone with `q2` + `q2re` complete while keeping `1.0.0` gated on all four profiles.
+- **Option A (proposed):** Keep `Q2DT-01` (`q2-test`, closed) and `Q2DT-02` (`q2-demo`) inside the 1.0 gate, honoring the full core Quake II milestone.
+- **Option B:** Allow an intermediate `0.x` milestone with `q2` + `q2re` complete while keeping `1.0.0` gated on all four core Quake II profiles.
 
 ### D3. Windows release signing
 

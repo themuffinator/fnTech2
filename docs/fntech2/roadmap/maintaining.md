@@ -14,7 +14,7 @@ Rules for keeping the [fnTech2 development roadmap](../ROADMAP.md) accurate, tid
 
 ## Planning authority
 
-The roadmap is the single active development plan for fnTech2. It coordinates outstanding implementation, integration, compatibility, performance, and release work across all profiles, renderers, platforms, and subsystems while preserving the twelve architecture invariants in [`AGENTS.md`](../../../AGENTS.md).
+The roadmap is the single active development plan for fnTech2. It coordinates outstanding implementation, integration, compatibility, performance, and release work across all nineteen profiles, renderers, platforms, and subsystems while preserving the thirteen architecture invariants in [`AGENTS.md`](../../../AGENTS.md).
 
 - Keep [`COMPATIBILITY.md`](../COMPATIBILITY.md) authoritative for per-profile compatibility gates. Closing a roadmap task does not automatically close a compatibility gate; update the ledger explicitly with the matching evidence level (`Source`, `Unit`, `Build`, `Fixture`, `Live`, `Interop`).
 - Keep completed user-visible release history in [`CHANGELOG.md`](../../../CHANGELOG.md), not here. Planned work belongs in the roadmap, not the changelog.

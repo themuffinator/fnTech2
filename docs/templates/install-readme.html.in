@@ -142,7 +142,7 @@
       background: linear-gradient(90deg, var(--accent), var(--ember));
     }
     .subtitle {
-      max-width: 720px;
+      max-width: 760px;
       margin: 16px 0 0;
       color: var(--text-soft);
       font-size: 1.08rem;
@@ -153,8 +153,11 @@
       gap: 14px;
     }
     .stats {
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      grid-template-columns: minmax(320px, 2.4fr) minmax(160px, 1fr) minmax(180px, 1fr);
       margin-top: 18px;
+    }
+    @media (max-width: 760px) {
+      .stats { grid-template-columns: 1fr; }
     }
     .card, .feature-group, .step {
       padding: 18px 20px;
@@ -193,7 +196,7 @@
       color: var(--text-soft);
     }
     .feature-grid {
-      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
       margin-top: 20px;
     }
     .steps {
@@ -224,13 +227,13 @@
     <section class="hero">
       <p class="eyebrow">Read me first &middot; version ${version}</p>
       <h1>${project_name_short}</h1>
-      <p class="tagline">Unified source port for id Tech 2</p>
-      <p class="subtitle"><strong>${project_name_short}</strong> is a free, modern, profile-driven engine for classic and remastered id Tech 2 games, built on <code>q2repro</code> and modeled after <code>fnTech3</code>. It plays the copies you already own without modifying them.</p>
+      <p class="tagline">One unified modern engine for the entire id Tech 2 lineage</p>
+      <p class="subtitle"><strong>${project_name_short}</strong> is a free, engine-only, profile-driven source port covering nineteen id Tech 2 profiles across seventeen titles &mdash; from 1996 Quake, Hexen II, and classic Quake II to commercial licensees, indie standalones, and modern Nightdive rereleases. Play the copies you already own untouched on disk, tuned to any aesthetic from 1997 Software/Voodoo2/PSX/N64/CRT purism to modern OpenGL &amp; Vulkan.</p>
     </section>
 
     <div class="stats">
       <article class="card">
-        <strong>Initial Targets</strong>
+        <strong>Supported Lineage (19 Profiles)</strong>
         <p>${compatibility_target}</p>
       </article>
       <article class="card">
@@ -239,42 +242,56 @@
       </article>
       <article class="card">
         <strong>License</strong>
-        <p><a href="../LICENSE">GPL version 2</a></p>
+        <p><a href="../LICENSE">GPL version 2</a> (engine-only)</p>
       </article>
     </div>
 
     <section class="section" id="getting-started">
       <h2><span>1.</span> Getting Started</h2>
-      <p class="lead">${project_name_short} contains no game files or retail game modules. Supply your own legitimate installation and select its profile at startup.</p>
+      <p class="lead">${project_name_short} contains no game files, retail game modules, or proprietary runtimes. Point it at your own legitimate installations or launch the desktop game manager to discover them automatically.</p>
       <div class="steps">
         <article class="step">
-          <h3>Choose a profile (or run the launcher)</h3>
-          <p>Run <code>${executable_basename}-launcher.exe</code> to auto-discover installed titles, or pass <code>+set com_gameProfile</code> with <code>q1</code>, <code>q1re</code>, <code>hexen2</code>, <code>q2re</code>, <code>q2</code>, <code>q2-demo</code>, <code>q2-test</code>, <code>gravitybone</code>, <code>tfol</code>, <code>aqtion</code>, <code>dday</code>, <code>paintball2</code>, <code>kingpin</code>, <code>sin</code>, <code>heretic2</code>, <code>daikatana</code>, <code>anachronox</code>, <code>ufoai</code>, or <code>sof</code>.</p>
+          <h3>Launch via <code>${executable_basename}-launcher</code></h3>
+          <p>Run <code>${executable_basename}-launcher.exe</code> to discover Steam, GOG, Xbox/MS Store, and local folders read-only, choose mods/maps/skill inline, and auto-dispatch <code>win64</code> or <code>win32</code> binaries in a unified package.</p>
         </article>
         <article class="step">
-          <h3>Point to your game folder</h3>
-          <p>Pass <code>+set basedir "&lt;game folder&gt;"</code> and keep configs/saves separate with <code>+set homedir "&lt;writable folder&gt;"</code>.</p>
+          <h3>Or pick a profile by CLI</h3>
+          <p>Pass <code>+set com_gameProfile &lt;key&gt;</code> (or <code>auto</code>) with <code>q1</code>, <code>q1re</code>, <code>hexen2</code>, <code>q2</code>, <code>q2-demo</code>, <code>q2-test</code>, <code>q2re</code>, <code>sin</code>, <code>heretic2</code>, <code>kingpin</code>, <code>daikatana</code>, <code>sof</code>, <code>anachronox</code>, <code>gravitybone</code>, <code>tfol</code>, <code>aqtion</code>, <code>dday</code>, <code>paintball2</code>, or <code>ufoai</code>, plus <code>+set basedir</code> and <code>+set homedir</code>.</p>
         </article>
         <article class="step">
-          <h3>Launch client or server</h3>
-          <p>Run <code>${executable_basename}.exe</code> for the client (switch between OpenGL and Vulkan via <strong>Video Setup &rarr; renderer</strong> or <code>+set r_renderer vulkan</code>; pass <code>-zaero</code> or <code>-juggernaut</code> for classic Quake II commercial expansions) or <code>${executable_basename}.ded.exe</code> for a dedicated server. Use <code>gameList</code> in the console to inspect profiles.</p>
+          <h3>Tune to your style</h3>
+          <p>Switch <code>r_renderer opengl|vulkan</code> live, pick any of 11 presets (<code>Vanilla</code>, <code>Software (1997)</code>, <code>Voodoo2</code>, <code>PSX</code>, <code>N64</code>, <code>CRT</code>, <code>Low Power</code>, <code>Competitive</code>, <code>Balanced</code>, <code>Quality</code>, <code>Ultra</code>), toggle <code>ui_backend classic|modern</code>, or host with <code>${executable_basename}.ded.exe</code>.</p>
         </article>
       </div>
-      <p class="note"><strong>Compatibility status:</strong> All nineteen profiles are selectable in every build. Retail Quake 1 (<code>q1</code>), Quake Rerelease (<code>q1re</code>, <code>QuakeEX.kpf</code>, QuakeC VM <code>progs.dat</code>), Hexen II (<code>hexen2</code>, <code>data1/</code>, HexenC VM <code>progs.dat</code>/<code>progs2.dat</code>, fixture-verified awaiting retail files), Daikatana (<code>daikatana</code>, clean-room GPL runtime), Anachronox (<code>anachronox</code>, <code>anoxdata/*.dat</code>, architecture-neutral built-in clean-room RPG runtime), and Soldier of Fortune (<code>sof</code>, architecture-neutral built-in <code>GetSoFGameAPI</code>) run on both Windows x64 and Windows x86 across OpenGL and Vulkan, and Quake II Rerelease (<code>q2re</code>, <code>game_x64.dll</code>) has passed <code>6 / 8</code> compatibility gates on Windows x64 across all five retail campaigns, weapon wheel, saves, and KEX/Q2REPRO/MVD demos. On Windows x86, <code>q2-test</code> has closed all four of its compatibility gates and <code>q2</code>, <code>q2-demo</code>, <code>gravitybone</code>, <code>aqtion</code>, <code>dday</code>, <code>paintball2</code>, <code>kingpin</code> (1999 Demo), <code>heretic2</code>, and <code>ufoai</code> are playable (with <code>aqtion</code> and <code>dday</code> also playable on Windows x64, and <code>sin</code> assets + v14 ABI verified on both x64 and x86 awaiting a retail 32-bit <code>gamex86.dll</code> probe); full unified compatibility across all profiles is still in progress. Classic retail Q2/demo/test (<code>gamex86.dll</code>), Paintball 2 Build 48 (<code>pball/gamex86.dll</code>), Kingpin: Life of Crime (<code>main/gamex86.dll</code>), retail SiN / SiN Gold (<code>gamex86.dll</code>), Heretic II (<code>base/gamex86.dll</code> + <code>Player.dll</code> + <code>H2Common.dll</code>), UFO: Alien Invasion 2.5 (<code>base/game.dll</code>), and Gravity Bone (<code>kmq2gamex86.dll</code>) modules are 32-bit x86; Quake II Rerelease (<code>game_x64.dll</code>) is 64-bit x64; Thirty Flights of Loving (<code>kmq2gamex64</code>/<code>x86</code>), AQtion (<code>gamex86_64</code>/<code>gamex86</code>), and D-Day: Normandy (<code>gamex86_64</code>/<code>gamex86</code>) support both x64 and x86; Daikatana, Anachronox, and Soldier of Fortune use architecture-neutral built-in clean-room runtimes (closed-source retail modules are not loaded).</p>
+      <div class="feature-grid">
+        <article class="feature-group">
+          <h3>Every Era &amp; Aesthetic</h3>
+          <p>From authentic 1996&ndash;1999 software, 3dfx Voodoo2, PSX, N64, and CRT looks to modern GPU-driven OpenGL &amp; Vulkan shadowmaps, clustered lights, DOF, and HiDPI RmlUi menus.</p>
+        </article>
+        <article class="feature-group">
+          <h3>Every System &amp; Controller</h3>
+          <p>Scales from low-power/iGPU and 32-bit x86 builds to 4K high-refresh desktops, Steam Deck, Linux, and macOS &mdash; with OpenAL Soft EFX/HRTF/hotplug, raw mouse, SDL3 gamepads, gyro, Flick Stick, haptics, and zero-authoring bots.</p>
+        </article>
+        <article class="feature-group">
+          <h3>Honest Module Boundaries</h3>
+          <p>QuakeC/HexenC VMs (<code>q1</code>, <code>q1re</code>, <code>hexen2</code>) and built-in clean-room runtimes (<code>daikatana</code>, <code>anachronox</code>, <code>sof</code>) run on both x64 &amp; x86. Retail 32-bit DLL titles use <code>win32</code>; 64-bit <code>q2re</code> uses <code>win64</code>; dual-arch standalones support both.</p>
+        </article>
+      </div>
+      <p class="note"><strong>Compatibility status:</strong> All nineteen profiles are selectable in every build. <code>q2-test</code> has passed all <code>4 / 4</code> Windows x86 gates, <code>q2re</code> has passed <code>6 / 8</code> Windows x64 gates across all five campaigns, and <code>q1</code>, <code>q1re</code>, <code>q2</code> (including <em>Zaero</em> and <em>Juggernaut</em>), <code>q2-demo</code>, <code>gravitybone</code>, <code>aqtion</code>, <code>dday</code>, <code>paintball2</code>, <code>kingpin</code> (1999 Demo), <code>heretic2</code>, <code>daikatana</code>, <code>anachronox</code>, <code>ufoai</code>, and <code>sof</code> are playable; <code>sin</code> assets + v14 ABI are verified, <code>tfol</code> is ABI-verified, and <code>hexen2</code> is fixture-verified awaiting retail data. Full compatibility sign-off across all profiles is still in progress &mdash; see the <a href="../docs/fntech2/COMPATIBILITY.md">Compatibility Ledger</a>.</p>
     </section>
 
     <section class="section" id="documentation">
       <h2><span>2.</span> Documentation</h2>
       <ul>
-        <li><a href="../docs/LAUNCHER.md">Launcher Guide</a> &mdash; discovering installations with <code>fntech2-launcher</code>.</li>
-        <li><a href="../docs/MIGRATION.md">Migration Guide</a> &mdash; switching from Steam KEX, Yamagi Quake II, or Q2PRO.</li>
-        <li><a href="../docs/GETTING_STARTED.md">Getting Started</a> &mdash; startup profiles, paths, and console basics.</li>
-        <li><a href="../docs/GAMES.md">Games Guide</a> &mdash; requirements and status for <code>q1</code>, <code>q1re</code>, <code>hexen2</code>, <code>q2</code>, <code>q2-demo</code>, <code>q2-test</code>, <code>q2re</code>, <code>gravitybone</code>, <code>tfol</code>, <code>aqtion</code>, <code>dday</code>, <code>paintball2</code>, <code>kingpin</code>, <code>sin</code>, <code>heretic2</code>, <code>daikatana</code>, <code>anachronox</code>, <code>ufoai</code>, and <code>sof</code>.</li>
-        <li><a href="../docs/fntech2/COMPATIBILITY.md">Compatibility Ledger</a> &mdash; verified evidence and open gates.</li>
-        <li><a href="../docs/fntech2/ARCHITECTURE.md">Architecture Overview</a> &mdash; how profiles, boundaries, and subsystems fit together.</li>
-        <li><a href="../docs/fntech2/ROADMAP.md">Development Roadmap</a> &mdash; active engineering tracks and 1.0 gate.</li>
-        <li><a href="../docs/fntech2/RMLUI_MODERN_UI.md">RmlUi Modern UI Guide</a> &mdash; vanilla-to-modern presets and opt-in RmlUi modern UI architecture.</li>
-        <li><a href="../BUILD.md">Build Guide</a> &mdash; compiling with Meson and Ninja.</li>
+        <li><a href="../docs/LAUNCHER.md">Launcher Guide</a> &mdash; discovering installations and unified multi-arch dispatch with <code>fntech2-launcher</code>.</li>
+        <li><a href="../docs/GETTING_STARTED.md">Getting Started</a> &mdash; startup profiles, 11-tier presets, renderers, paths, bots, and console basics.</li>
+        <li><a href="../docs/GAMES.md">Games Guide</a> &mdash; requirements, architecture boundaries, and status for all nineteen profiles.</li>
+        <li><a href="../docs/MIGRATION.md">Migration Guide</a> &mdash; switching from Steam KEX, Yamagi, Q2PRO, KMQuake2, QuakeSpasm/Ironwail/vkQuake/FTEQW, Hammer of Thyrion, or standalone retail installs.</li>
+        <li><a href="../docs/fntech2/COMPATIBILITY.md">Compatibility Ledger</a> &mdash; verified evidence and open gates across all profiles.</li>
+        <li><a href="../docs/fntech2/ARCHITECTURE.md">Architecture Overview</a> &mdash; how profiles, boundaries, renderers, bots, audio, and input fit together.</li>
+        <li><a href="../docs/fntech2/ROADMAP.md">Development Roadmap</a> &mdash; active engineering tracks, 1.0 gate, and modernization roadmap.</li>
+        <li><a href="../docs/fntech2/RMLUI_MODERN_UI.md">Presets &amp; RmlUi Modern UI Guide</a> &mdash; vanilla-to-modern presets and opt-in RmlUi 6.3 architecture.</li>
+        <li><a href="../BUILD.md">Build Guide</a> &mdash; compiling on Windows, Linux, and macOS with Meson and Ninja.</li>
         <li><a href="../CREDITS.md">Credits</a> and <a href="../THIRD_PARTY_NOTICES.md">Third-party notices</a>.</li>
       </ul>
     </section>

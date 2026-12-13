@@ -7,7 +7,7 @@ PackageName: fnTech2
 PackageUrl: https://github.com/themuffinator/fnTech2
 License: GPL-2.0-or-later
 LicenseUrl: https://github.com/themuffinator/fnTech2/blob/main/LICENSE
-ShortDescription: Unified modern engine-only source port for Quake II, Quake II Rerelease, and id Tech 2 games.
+ShortDescription: One unified modern engine-only source port for the entire id Tech 2 lineage (19 profiles across 17 titles).
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:

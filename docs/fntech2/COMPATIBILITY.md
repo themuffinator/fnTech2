@@ -9,9 +9,12 @@ open compatibility gate remain in force.
 
 ## Unified goal and supported-game scope
 
-fnTech2's unified goal is one modern id Tech 2 engine distribution and shared
-executable set (`fntech2`, `fntech2.ded`, and `fntech2-launcher`) supporting
-immutable startup profiles:
+fnTech2's unified goal is one modern, everything-to-everyone id Tech 2 engine
+distribution and shared executable set (`fntech2`, `fntech2.ded`, and
+`fntech2-launcher`) supporting all nineteen immutable startup profiles across
+seventeen titles (with the `1.0` core milestone gating `q2`, `q2-demo`,
+`q2-test`, and `q2re` across Windows x64/x86 and Linux x64 while all nineteen
+profiles progress independently through this ledger):
 
 | Game / edition | Startup profile | Current availability & status |
 | --- | --- | --- |
@@ -35,11 +38,12 @@ immutable startup profiles:
 | UFO: Alien Invasion 2.5 (Standalone Tactical Strategy) | `ufoai` (`ufo`, `ufo-ai`, `ufoalieninvasion`) | Playable (Win32 x86 official 32-bit `base/game.dll` API v10). Live-verified standalone `base/` (`11` `0*.pk3` / `8,092` files), BSP v78 multi-tile RMA, Main Menu, 3D Earth Geoscape & 2D flat map, PHALANX Base, Equipment, cross-process gzipped XML `.savx` saves, 3D Battlescape (`+africa` with bilinear lightmaps, soldiers, and Ortnok), live OpenGL ↔ Vulkan switching, FreeType 2 fonts + GNU `.mo` i18n, launcher discovery/emblem, Win64 honest PE mismatch diagnostic, and bidirectional TCP Protocol `18` interop against official `ufoded.exe` & `ufo.exe`; full campaign playthrough, Equipment soldier portrait clip offset, and physical audio/controller checks remain `PARTIAL`. |
 | Soldier of Fortune (2000 Raven Software / Activision) | `sof` (`soldieroffortune`, `sof1`, `sof-platinum`, `sof-gold`) | Playable (Win64 x64 & Win32 x86 via clean-room built-in `GetSoFGameAPI`). Live-verified standalone `base/` `base_game` on OpenGL & native Vulkan across all 52 retail maps (dedicated sweep), `IBSP` v46 decoupled lightmaps & `SOF_SURF_ALPHA_TEXTURE`, `.m32`/`.ifl`/`.adp`/`pics/sky/*.txt`/`.sp`/`.fnt`/`.rof`, full uncompressed & compressed multi-frame `.ghb` GHOUL models (`477 / 477`, including all 12 animated first-person `ghoul/weapon/inview/*` viewmodels with per-frame part visibility), native `pics/interface2` HUD, cross-process JSON saves, `.dm2` demos, Protocol `36` UDP MP, and launcher discovery; retail `gamex86.dll`/Protocol `3434`–`3436` interop, `.rmf`/`.os`/`.dms`, and Demo `tut1` GL timeout remain `PARTIAL`. |
 
-**Full unified compatibility across all four initial profiles is not yet
-complete** (`q2-test` has closed its profile gates on Windows x86, while `q2`,
-`q2-demo`, and `q2re` still carry open or partial gates). Inheriting code from
-`q2repro` or compiling cleanly does not close any runtime or interoperability
-gate.
+**Full unified compatibility across both the `1.0` core milestone (`q2`,
+`q2-demo`, `q2-test`, `q2re`) and the complete nineteen-profile catalog is not
+yet complete** (`q2-test` has closed all four of its Windows x86 gates and
+`q2re` has passed `6 / 8` Windows x64 gates, while every other profile still
+carries open or partial gates). Inheriting code from `q2repro` or compiling
+cleanly does not close any runtime or interoperability gate.
 
 ## Evidence levels and gate sign-off
 
@@ -642,6 +646,16 @@ unresolved regressions.
 | Demo playback & recording (`.dem`) | Fixture + Live | `PASS` | Retail `demo1.dem` (`the Necropolis`) on OpenGL & Vulkan, `record` → `stop` → `playdemo` round-trip (`testrec.dem`), and speedrun demo tooling (`demo_setspeed`, `demo_pause`, `demo_seek`, `demo_rewind`, `scr_showtimer`, `scr_showspeed`) verified in [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md) and [2026-12-12 Q1 ecosystem](2026-12-12-q1-ecosystem-complete.md). |
 | Savegames (`.sav`, `SAVEGAME_VERSION = 5`) & campaign | Live + Interop | `PARTIAL` | Cross-process `save`/`load` round-trip and bidirectional `.sav` exchange with `QuakeSpasm-Spiked` 0.93.2 verified in [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md). Full 4-episode + mission-pack playthroughs remain open. |
 | Rendering (OpenGL & Vulkan), HUD, menus & audio | Live | `PARTIAL` | Visual OpenGL & Vulkan parity on retail `id1`/`hipnotic`/`rogue`, 2021 Remaster `id1`/`dopa`/`mg1` (with live-toggleable `r_q1_md5` MD5 models + glowmaps), and Arcane Dimensions 1.80 (`start`, `ad_sepulcher`, `ad_azad`, `ad_tears` with CSQC HUD & `effectinfo.txt`), `2x` `gl_overbright`, pixel-art preset, EXP2 fog, 6-face custom skyboxes, liquid alpha, Vulkan Q1 inline-bmodel miptex/glowmap/`SURF_ALPHATEST`, portable `r_dither`/`r_scale`, Mods/Maps/Server Browsers, `scr_sbarstyle 1` widescreen HUD & scaling, live GL ↔ VK ↔ GL switching, VFS/loose OGG music, `leaf_ambients`, and underwater EFX verified in [2026-12-12 Q1 retail support](2026-12-12-q1-retail-support.md), [2026-12-12 Q1 mega-map & visual parity](2026-12-12-q1-megamap-and-visual-parity.md), and [2026-12-12 Q1 ecosystem](2026-12-12-q1-ecosystem-complete.md). Subjective physical audio listening and controller checks remain open. |
+
+## Quake Rerelease (`q1re`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, `QuakeEX.kpf` + `id1/` probing & startup profile isolation | Unit + Fixture + Live | `PASS` | Immutable `q1re` profile (`Com_GameIsQ1RE()`, aliases `quake1re`/`q1-rerelease`/`quake-rerelease`, Steam App `2310` `rerelease/`), deterministic `auto` → `q1re` detection separating 2021 Remaster from classic `q1`, `fntech2_q1re.cfg` isolation, and `fntech2-launcher` dual-install discovery verified in `game_profile_tests`, `launcher_core_tests`, [2026-12-12 online services boundary](2026-12-12-online-services-provider-boundary.md), and [2026-12-12 Q1 ecosystem](2026-12-12-q1-ecosystem-complete.md). |
+| Filesystem (`QuakeEX.kpf`, `dopa`, `mg1`), localization & MD5 assets | Unit + Fixture + Live | `PASS` | LIFO mounting of `id1/` above `QuakeEX.kpf` (`612` files), `localization/loc_english.txt` (`1,646` `$qc_*` entries + `{0}`..`{7}` expansion), `dopa` (*Dimension of the Past* `e5m1`), `mg1` (*Dimension of the Machine* `start`), Nine Inch Nails `id1/music/track*.ogg` streaming, and `Q1_DecodeLmpSkin` + live-toggleable GPU-skinned `.md5mesh`/`.md5anim` overrides (`r_q1_md5 1|0`) verified on OpenGL & Vulkan in [2026-12-12 Q1 ecosystem](2026-12-12-q1-ecosystem-complete.md). |
+| QuakeC VM (`progs.dat`), campaign, saves & `.dem` demos | Build (x64/x86) + Live | `PARTIAL` | Architecture-neutral 64-bit-safe QuakeC VM running retail `id1`/`dopa`/`mg1` and `Q1_SVC_ACHIEVEMENT` (`52`) verified on Win64 & Win32 in [2026-12-12 Q1 ecosystem](2026-12-12-q1-ecosystem-complete.md). Full Remaster campaign playthroughs across `id1`, `dopa`, `mg1`, and official Add-Ons remain open. |
+| Rendering (OpenGL & Vulkan MD5 ↔ MDL parity), audio & input | Live | `PARTIAL` | Pixel-verified OpenGL & Vulkan parity and live `r_q1_md5` MD5 ↔ MDL switching (`e1m1`, `dopa` `e5m1`, `mg1` `start`) plus OGG music verified in [2026-12-12 Q1 ecosystem](2026-12-12-q1-ecosystem-complete.md). Subjective physical audio listening and physical controller sign-off remain open. |
+| Optional online services boundary | Unit + Live | `PARTIAL` | Clean-room dual-slot C provider ABI, quiet absence loader (`0` console noise, `0` synthesized state), `Q1_NET` relay transport, and `Q1_Online_NotifyAchievement` hooks verified via `online_provider_tests`, `online_provider_source_tests.py`, and quiet-absence live probes in [2026-12-12 online services boundary](2026-12-12-online-services-provider-boundary.md). Cross-platform `ONL-02` verification remains open. |
 
 ## Quake II (`q2`) gate matrix
 

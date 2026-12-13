@@ -4,13 +4,22 @@
 
 ## 1. Strategic goal: the de facto id Tech 2 source port for every player
 
-fnTech2 aims to be the single, de facto modern source port for the id Tech 2 ecosystem — spanning classic retail Quake II (`q2` + `xatrix`/`rogue`/`ctf`), Quake II Demo (`q2-demo`), October 1997 `q2-test`, Quake II Rerelease (`q2re`), Quake 1 (`q1` + mission packs and community mega-maps), and standalone id Tech 2 titles (`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`).
+fnTech2 aims to be the single, de facto modern source port for the **entire id
+Tech 2 ecosystem** — spanning all nineteen registered profiles across seventeen
+titles: Quake (`q1`), Quake Rerelease (`q1re`), Hexen II (`hexen2`), classic
+Quake II (`q2` + `xatrix`/`rogue`/`ctf`/*Zaero*/*Juggernaut*), Quake II Demo
+(`q2-demo`), October 1997 `q2-test`, Quake II Rerelease (`q2re`), commercial
+licensees (`sin`, `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`), and
+standalone indie/community titles (`gravitybone`, `tfol`, `aqtion`, `dday`,
+`paintball2`, `ufoai`).
 
-Being the de facto port requires catering cleanly to **the entire spectrum of players without forcing one aesthetic or workflow on everyone**:
+Being everything to everyone from an id Tech 2 perspective requires catering
+cleanly to **the entire spectrum of players without forcing one aesthetic or
+workflow on everyone**:
 
 | Player cohort | Core expectations | How fnTech2 caters to them |
 | --- | --- | --- |
-| **Vanilla / Purist** | Authentic 1996–1998 look, feel, and low overhead; classic menus (`fntech2.menu` / Q1 `gfx/*.lmp`) and classic HUD; unfiltered or crisp pixel-art textures; classic lighting without bloom/DOF/shadowmaps; optional software/CRT feel. | One-click **Vanilla / Purist** and **Retro CRT** presets; `ui_backend classic` keeps RmlUi completely uninitialized (`0.00 ms` CPU, `0 B` GPU/RAM); classic menu/HUD/mod paths remain first-class forever. |
+| **Vanilla / Purist & Retro Hardware** | Authentic 1996–2001 look, feel, and low overhead; classic menus (`fntech2.menu` / Q1 `gfx/*.lmp` / Hexen II gothic menus) and classic HUD; unfiltered or crisp pixel-art textures; classic lighting without bloom/DOF/shadowmaps; optional 1997 Software, 3dfx Voodoo2, PSX, N64, or CRT hardware looks. | One-click **Vanilla / Purist**, **Retro CRT**, **Software (1997)**, **3dfx Voodoo2**, **PlayStation 1**, and **Nintendo 64** presets; `ui_backend classic` keeps RmlUi completely uninitialized (`0.00 ms` CPU, `0 B` GPU/RAM); classic menu/HUD/mod paths remain first-class forever. |
 | **Constrained / Legacy / Portable** | Runs smoothly on older integrated GPUs, 32-bit x86 builds, low-RAM laptops, and battery-powered handhelds without requiring bleeding-edge extensions (`AGENTS.md` invariant 13). | **Low Power / Minimum** preset; dynamic pool growth; automatic OpenGL fallback when Vulkan is absent; opaque scrim fallback when offscreen blur/composition targets are disabled; optional `-Drmlui=disabled` build flag. |
 | **Competitive / Speedrun** | Zero visual clutter, minimal input latency, high-refresh decoupled frame pacing (`CORE-02`), exact `72 Hz` Q1 / stock Q2 physics, raw input + CPI/power mouse acceleration, bright/clean HUD, multi-master filtered Server Browser, and `.dm2`/MVD/`.dem` demo scrubbing. | **Performance / Competitive** preset; zero UI animation overhead (`ui_reduced_motion 1`, opaque backing); virtualized high-speed server/demo browsers; competitive HUD/crosshair/netgraph/hitsound options; exact retail wire & demo parity. |
 | **Balanced / Modern Default** | Plug-and-play polish matching modern PC and Steam Deck expectations: crisp HiDPI typography, responsive settings with search/descriptions/keep-or-revert safety, seamless KB/M ↔ SDL3 controller handoff with live button glyphs, modern shadows/audio/widescreen. | **Balanced** modern preset + opt-in-then-default **Modern RmlUi UI** (`ui_backend modern`, once all performance & parity gates close) with instant one-click rollback to `classic`. |
@@ -77,21 +86,25 @@ flowchart TD
 
 Inspired by openQ4's `PerformancePreset` + `SettingsTransaction` + `SettingsEffectPlan` architecture, fnTech2 centralizes configuration presets and safe settings editing in client core so **both** the classic menu/console and the modern RmlUi UI share one authoritative engine:
 
-### 4.1 The preset ladder
+### 4.1 The 11-tier preset ladder
 
-Every preset is an immutable, unit-tested data table mapping explicit engine cvars — never touching user keybinds, display resolution/monitor choice, or render scale unless explicitly reset:
+Every preset is an immutable, unit-tested data table (`inc/client/presets.h`, `src/client/presets.c`) mapping explicit engine cvars — never touching user keybinds, display resolution/monitor choice, or render scale unless explicitly reset:
 
 | Preset | Target player & hardware | Key visual, audio & UI traits |
 | --- | --- | --- |
 | **Vanilla / Purist** | Original 1996–1998 aesthetic purists | `ui_backend classic`; classic 4:3 HUD (`conchars` / `gfx.wad`); crisp `GL_NEAREST` or `GL_NEAREST_MIPMAP_LINEAR` texture filtering; `r_shadowmaps 0` & classic planar/off shadows; bloom, HDR, LUT, and DOF off; classic lightmaps (`2x` overbright on `q1`); optional palette dithering & classic waterwarp; optional non-EFX audio. |
-| **Retro CRT** | Classic aesthetic with CRT display character | Vanilla / Purist visual baseline paired with fnTech2's built-in CRT filter, optional nearest-neighbor integer render scaling, and subtle curvature/scanline defaults. |
+| **Retro CRT** | Classic aesthetic with CRT display character | Vanilla / Purist visual baseline paired with fnTech2's built-in full-screen post-UI CRT emulation (`r_crt*`), optional nearest-neighbor integer render scaling, and subtle curvature/scanline defaults. |
+| **Software (1997)** | Authentic 1997 `ref_soft` CPU software-renderer look at modern framerates | GPU-emulated 256-color quantization driven by the active game's palette LUT (`r_retro_software*`), ordered 4×4/2×2 Bayer dithering, aspect-preserving virtual pixel grid, monochrome lightmaps, nearest mipmaps, and square particles across OpenGL & Vulkan. |
+| **3dfx Voodoo2** | 1997–1998 `3dfxgl` / Glide accelerator aesthetic | 16-bit RGB565 quantization with SST-2 ordered dithering, symmetric 22-bit 4×1 horizontal video DAC post-filter (`r_voodoo*`), 3dfx RAMDAC gamma lift, virtual Voodoo2 pixel grid (`480p`/`600p`/`768p` SLI) with crisp HUD, and non-anisotropic bilinear textures. |
+| **PlayStation 1** | 1999 *Quake II PSX* / HammerHead console aesthetic | Clip-space GTE vertex snapping (`240p`), `noperspective` affine UV interpolation blend (`r_psx*`), RGB555 15-bit Bayer dithering, nearest unmipmapped textures, and keyframe animation stepping (`r_lerpmodels 0`). |
+| **Nintendo 64** | 1999 *Quake II N64* / Midway console aesthetic | 3-point barycentric texture filtering (`r_n64*`), RDP Magic Square RGB555 dithering, VI anti-alias blur, and N64 atmospheric tuning. |
 | **Low Power / Minimum** | Older integrated GPUs, low-RAM laptops, handheld battery life | Shadows off; bloom/DOF/MSAA off; low-memory texture/atlas ceilings; `r_clustered_lights` auto-gated; reduced UI layer pool & opaque backing; automatic OpenGL fallback where Vulkan is unsupported. |
 | **Performance / Competitive** | Q2PRO / AQ2 / PB2 / QuakeDoneQuick competitive & speedrun play | High-FPS decoupled pacing; bloom, DOF, fog, screen-shake, and weapon bob off; clean visibility; high-contrast crosshair & optional minimal/competitive HUD, speedometer, netgraph, and hitsounds; `ui_reduced_motion 1` and opaque menu backing for instant menu transitions. |
 | **Balanced** *(Modern default)* | Broad modern desktops & Steam Deck | Native resolution; `8x` anisotropy; medium GPU-resident shadow maps with static-layer reuse (`PERF-06`); clustered dynamic lighting (`PERF-07`); `2x` MSAA; subtle bloom + tone mapping; OpenAL Soft spatial audio + EFX reverb; Hor+/Vert+ widescreen; modern RmlUi UI (once qualified). |
 | **Quality** | Mid-to-high discrete GPUs (`1080p`–`1440p`) | High shadow maps (PCF/EVSM), `16x` anisotropy, `4x` MSAA, full post-processing, HRTF/EFX audio, full modern UI effects. |
 | **Ultra / Remastered** | High-end discrete GPUs (`1440p`–`4K`) | Maximum supported shadow resolution & filtering (PCSS/EVSM), MD5/HD override admission, optical bokeh DOF, HDR/wide-gamut output where supported, optional supersampling (`gl_resolution_scale > 1.0`). |
 
-Each startup profile (`q1`, `q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`) selects profile-authentic defaults for profile-specific nuances (such as Q1's `2x` overbright and crisp pixel-art default vs. `q2re`'s shadowmaps, MD5 models, and weapon wheel) while keeping every preset from **Vanilla** to **Ultra** selectable in every profile.
+Every one of the nineteen startup profiles (`q1`, `q1re`, `hexen2`, `q2`, `q2-demo`, `q2-test`, `q2re`, `sin`, `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `ufoai`) selects profile-authentic defaults for profile-specific nuances (such as Q1's `2x` overbright and crisp pixel-art default vs. `q2re`'s shadowmaps, MD5 models, and weapon wheel) while keeping every preset from **Vanilla** and era-authentic retro modes through **Ultra** selectable in every profile.
 
 ### 4.2 Transactional editing, capability gating, and hardware auto-detect
 
@@ -204,8 +217,8 @@ Drawing directly from the four measured RmlUi optimization rounds documented in 
 All modern UI styling is driven by a shared RCSS design-token layer (`--ui-bg`, `--ui-surface`, `--ui-surface-elevated`, `--ui-border`, `--ui-text`, `--ui-text-muted`, `--ui-accent`, `--ui-danger`, `--ui-radius`, `--ui-font-display`, `--ui-font-body`) with profile-specific theme overlays — built strictly from clean-room CSS/SDF geometry plus the player's own installed levelshots:
 
 - **Quake II / Stroggos Industrial** (`q2`, `q2-demo`, `q2-test`, `q2re`): dark olive-slate gunmetal surfaces, crisp chamfered borders, warm Strogg amber/orange active focus accents, high-legibility geometric/technical typography.
-- **Quake I / Gothic Slipgate** (`q1`): deep obsidian stone panels, tarnished bronze/parchment highlights, optional pixel-accent headings.
-- **Standalone / Tactical Profiles** (`aqtion`, `dday`, `paintball2`, `gravitybone`, `tfol`): restrained neutral-tactical tokens tuned per profile while letting each game's native mod menus (AQ2 teamplay, D-Day Team/Class, PB2 `.txt` menus) operate unmodified.
+- **Quake I & Dark Fantasy** (`q1`, `q1re`, `hexen2`, `heretic2`): deep obsidian stone panels, tarnished bronze/parchment highlights, optional pixel-accent headings.
+- **Licensee & Standalone Tactical Profiles** (`sin`, `kingpin`, `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `ufoai`): restrained neutral-tactical tokens tuned per profile while letting each game's native mod menus (AQ2 teamplay, D-Day Team/Class, PB2 `.txt` menus, UFO:AI `.ufo` screens) operate unmodified.
 - **Mod/user theme override**: Players and mods can drop a lightweight RCSS theme override file into their mod/homedir without breaking layout contracts or engine security.
 
 ## 8. Phased delivery and verification plan

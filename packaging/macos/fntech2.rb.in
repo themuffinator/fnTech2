@@ -4,7 +4,7 @@ cask "fntech2" do
 
   url "https://github.com/themuffinator/fnTech2/releases/download/v#{version}/fntech2-#{version}-macos-arm64.tar.gz"
   name "fnTech2"
-  desc "Unified modern engine-only source port for Quake II and id Tech 2 games"
+  desc "One unified modern engine-only source port for the entire id Tech 2 lineage"
   homepage "https://github.com/themuffinator/fnTech2"
 
   depends_on arch: :arm64
@@ -15,7 +15,9 @@ cask "fntech2" do
 
   caveats <<~EOS
     fnTech2 is engine-only and does not ship retail game data or game libraries.
-    Point fnTech2 at your own legitimate game installations and native arm64
-    game modules (see BUILD.md and MIGRATION.md).
+    Architecture-neutral titles (Quake, Quake Rerelease, Hexen II, Daikatana,
+    Anachronox, Soldier of Fortune) run directly with your legitimate retail
+    assets; native-module titles require matching arm64 .dylib modules
+    (see BUILD.md and MIGRATION.md).
   EOS
 end

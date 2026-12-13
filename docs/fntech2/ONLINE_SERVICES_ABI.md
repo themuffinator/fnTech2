@@ -26,8 +26,10 @@
      lobbies, friend lists, or achievement unlocks (`AGENTS.md` invariant 10).
 4. **Strict profile scoping:** Only profiles that explicitly declare online
    rerelease support (`q1re` and `q2re`) activate the optional provider loader.
-   Classic profiles (`q1`, `q2`, `q2-demo`, `q2-test`, `gravitybone`, `tfol`,
-   `aqtion`, `dday`, `paintball2`) never load or invoke online providers.
+   All other profiles (`q1`, `hexen2`, `q2`, `q2-demo`, `q2-test`, `sin`,
+   `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`, `gravitybone`,
+   `tfol`, `aqtion`, `dday`, `paintball2`, `ufoai`) never load or invoke online
+   providers.
 5. **User documentation silence:** Player-facing documentation (`README.md`,
    `docs/templates/*`, `.install/README.html`, `docs/GAMES.md`,
    `docs/GETTING_STARTED.md`, `docs/LAUNCHER.md`, `BUILD.md`, `CHANGELOG.md`)

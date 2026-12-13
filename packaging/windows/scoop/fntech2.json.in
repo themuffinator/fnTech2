@@ -1,6 +1,6 @@
 {
   "version": "@VERSION@",
-  "description": "Unified modern engine-only source port for Quake II, Quake II Rerelease, and id Tech 2 games.",
+  "description": "One unified modern engine-only source port for the entire id Tech 2 lineage (19 profiles across 17 titles).",
   "homepage": "https://github.com/themuffinator/fnTech2",
   "license": "GPL-2.0-or-later",
   "architecture": {

@@ -1,6 +1,6 @@
 ---
 name: 'Report a bug'
-about: 'Create a bug report'
+about: 'Create a bug report for fnTech2'
 title: ''
 labels: ''
 assignees: ''
@@ -9,24 +9,22 @@ assignees: ''
 
 ### Before reporting bugs
 
-Make sure the bug is reproducible with latest Q2PRO version. If you compile
-Q2PRO yourself, update to the latest version from git master. If you are using
-prebuilt Windows binaries, update to the latest nightly build.
+Please verify the issue reproduces on the latest fnTech2 build and check the
+[Compatibility Ledger](../../docs/fntech2/COMPATIBILITY.md) to see whether it
+is an already tracked limitation for your game profile.
 
-### Important information
+### Environment & profile information
 
-Provide the following information:
-- Q2PRO version
-- OS version
-- GPU driver and version
-
-For Linux:
-- Linux distribution and version
-- Window manager version
+Provide the following details:
+- **fnTech2 version / commit**: (output of `version` in console)
+- **Game profile (`com_gameProfile`) & mod/expansion**: (e.g., `q1`, `q1re`, `hexen2`, `q2` + `xatrix`/`zaero`, `q2-demo`, `q2-test`, `q2re`, `sin`, `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `ufoai`)
+- **Executable & CPU architecture**: (`fntech2` / `fntech2.ded` / `fntech2-launcher`; Windows x64, Windows x86, Linux x64/ARM64, Steam Deck, or macOS ARM64)
+- **Renderer & preset**: (`r_renderer opengl` or `vulkan`, active preset, `ui_backend classic` or `modern`)
+- **OS, GPU & driver version** (on Linux, also note distribution and X11/Wayland/SDL3 session)
 
 ### Reproduction steps
 
-Steps to reproduce the behavior.
+Steps (and exact command line, if applicable) to reproduce the behavior.
 
 ### Expected behavior
 
@@ -38,20 +36,20 @@ A clear and concise description of what actually happened.
 
 ### Screenshots
 
-If reporting graphics glitches, provide screenshot or video.
+If reporting visual or UI glitches, include engine `screenshot` captures (OpenGL
+and Vulkan side by side if relevant).
 
 ### Log file
 
-Provide a link to the log file created by launching `q2pro +set developer 1
-+set logfile 1`.
+Attach the log created by launching `fntech2 +set developer 1 +set logfile 1`
+(with an isolated `+set homedir`).
 
 ### Crash reports
 
-If Q2PRO crashes, provide a crash report (Windows) or a backtrace (Linux). On
-Linux, backtrace can be created by launching Q2PRO with `gdb q2pro --args
-[...]` and typing `bt` after the crash.
+If fnTech2 crashes, provide a crash dump/stack trace (Windows) or a backtrace
+(Linux/macOS via `gdb ./fntech2 --args [...]` and `bt`).
 
 ### Compilation issues
 
-If reporting a building / compilation issue, provide `meson setup` command
-line and full console output.
+If reporting a build issue, provide your `meson setup` command line, compiler
+version, and full build output.

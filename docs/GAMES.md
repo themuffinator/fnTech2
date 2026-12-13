@@ -1,20 +1,47 @@
 # Games Guide
 
-Every build of fnTech2 includes all nineteen registered game profiles (`q1`,
-`q1re`, `hexen2`, `q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`,
-`aqtion`, `dday`, `paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`,
-`anachronox`, `ufoai`, and `sof`) and,
-when built with
-Vulkan headers (`-Dvulkan=auto`, enabled by default when available), both the
-**OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
-`+set r_renderer vulkan`, or via **Video Setup -> renderer**). You can also
-discover and launch installed copies through the standalone
+Every build of fnTech2 includes all nineteen registered id Tech 2 profiles
+spanning seventeen titles (`q1`, `q1re`, `hexen2`, `q2`, `q2-demo`, `q2-test`,
+`q2re`, `sin`, `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`,
+`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, and `ufoai`) and, when
+built with Vulkan headers (`-Dvulkan=auto`, enabled by default when available),
+both the **OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
+`+set r_renderer vulkan`, or via **Video Setup -> renderer**), alongside all
+eleven vanilla-to-modern and era-authentic retro experience presets (`preset`).
+You can discover and launch installed copies through the standalone
 [fnTech2 Launcher](LAUNCHER.md) (`fntech2-launcher`). No build flag hides a
-game. **Full unified compatibility across all initial profiles is not yet
-complete** (`q2-test` has met all four of its compatibility gates on Windows
-x86, while `q2`, `q2-demo`, and `q2re` still carry open or partial gates) — see
-the [compatibility ledger](fntech2/COMPATIBILITY.md) for the exact evidence
+game.
+
+**Full unified compatibility across the `1.0` core milestone and the complete
+nineteen-profile catalog is not yet complete** (`q2-test` has met all four of
+its compatibility gates on Windows x86 and `q2re` has passed `6 / 8` gates on
+Windows x64, while every other profile still carries open or partial gates) —
+see the [compatibility ledger](fntech2/COMPATIBILITY.md) for the exact evidence
 behind each gate.
+
+## At a glance: lineage and module boundaries
+
+| Lineage | Profile | Base dir | Module model / retail Windows arch | Quick jump |
+| --- | --- | --- | --- | --- |
+| Quake | `q1` | `id1` | Architecture-neutral QuakeC v6/v7 + CSQC VM (x64 / x86 / Linux / macOS) | [Quake (`q1`)](#quake-q1) |
+| Quake | `q1re` | `id1` | Architecture-neutral QuakeC VM + `QuakeEX.kpf` (x64 / x86 / Linux / macOS) | [Quake Rerelease (`q1re`)](#quake-rerelease-q1re) |
+| Quake | `hexen2` | `data1` | Architecture-neutral HexenC v6 VM (x64 / x86 / Linux / macOS) | [Hexen II (`hexen2`)](#hexen-ii-hexen2) |
+| Quake II | `q2` | `baseq2` | Native classic API v1/v2/v3 (`gamex86.dll` Win32 x86; native `.so`/`.dylib` on POSIX) | [Quake II (`q2`)](#quake-ii-q2) |
+| Quake II | `q2-demo` | `baseq2` | Native classic demo API (`gamex86.dll` Win32 x86) | [Quake II Demo (`q2-demo`)](#quake-ii-demo-q2-demo) |
+| Quake II | `q2-test` | `baseq2` | Isolated Oct 1997 API v1 proxy (`gamex86.dll` Win32 x86) | [Quake II Test (`q2-test`)](#quake-ii-test-q2-test) |
+| Quake II | `q2re` | `baseq2` | Native Rerelease `GetGameAPI` + `GetCGameAPI` (`game_x64.dll` Win64 x64) | [Quake II Rerelease (`q2re`)](#quake-ii-rerelease-q2re) |
+| Licensee | `sin` | `base` | Isolated SiN `GetGameApi` v13/v14 proxy (`gamex86.dll` Win32 x86) | [SiN (`sin`)](#sin-sin) |
+| Licensee | `heretic2` | `base` | Isolated 77-import proxy + `quake2.dll` shim (`gamex86.dll` Win32 x86) | [Heretic II (`heretic2`)](#heretic-ii-heretic2) |
+| Licensee | `kingpin` | `main` | Isolated Retail/Demo proxy (`main/gamex86.dll` Win32 x86) | [Kingpin: Life of Crime (`kingpin`)](#kingpin-life-of-crime-kingpin) |
+| Licensee | `daikatana` | `data` | Architecture-neutral clean-room GPL runtime (x64 / x86 / Linux / macOS) | [Daikatana (`daikatana`)](#daikatana-daikatana) |
+| Licensee | `sof` | `base` | Architecture-neutral clean-room `GetSoFGameAPI` (x64 / x86 / Linux / macOS) | [Soldier of Fortune (`sof`)](#soldier-of-fortune-sof) |
+| Licensee | `anachronox` | `anoxdata` | Architecture-neutral clean-room RPG runtime (x64 / x86 / Linux / macOS) | [Anachronox (`anachronox`)](#anachronox-anachronox) |
+| Standalone | `gravitybone` | `baseq2` | Isolated KMQuake2 proxy (`kmq2gamex86.dll` Win32 x86) | [Gravity Bone (`gravitybone`)](#gravity-bone-gravitybone) |
+| Standalone | `tfol` | `baseq2` | Isolated KMQuake2 0.20 proxy (`kmq2gamex64`/`x86`, x64 & x86) | [Thirty Flights of Loving (`tfol`)](#thirty-flights-of-loving-tfol) |
+| Standalone | `aqtion` | `action` | Native classic API v3 (`gamex86_64`/`gamex86`, x64 & x86) | [AQtion (`aqtion`)](#aqtion-aqtion) |
+| Standalone | `dday` | `dday` | Native classic API v3 + `.real` fallback (`gamex86_64`/`gamex86`, x64 & x86) | [D-Day: Normandy (`dday`)](#d-day-normandy-dday) |
+| Standalone | `paintball2` | `pball` | Native classic API v3 (`pball/gamex86.dll` + `dp_botlib.dll` Win32 x86) | [Digital Paint: Paintball 2 (`paintball2`)](#digital-paint-paintball-2-paintball2) |
+| Standalone | `ufoai` | `base` | Native UFO:AI 2.5 API v10 (`base/game.dll` Win32 x86; matching `.so` on POSIX) | [UFO: Alien Invasion (`ufoai`)](#ufo-alien-invasion-ufoai) |
 
 ## Quake (`q1`)
 

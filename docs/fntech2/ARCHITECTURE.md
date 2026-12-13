@@ -244,17 +244,20 @@ and curated `MapDB` fallbacks with bounded BSP `worldspawn` title extraction in
   architecture-neutral `GetSoFGameAPI` server runtime, and the native
   `pics/interface2` HUD across OpenGL and Vulkan.
 - [`inc/q1/`](../../inc/q1/q1_defs.h) and [`src/q1/`](../../src/q1/q1_progs.c)
-  implement the self-contained Quake 1 (`q1`) runtime when the `q1` startup
-  profile is selected: WAD2/`palette.lmp`/`QPIC`/`CONCHARS` decoding
-  (`q1_wad.c`), BSP29/`2PSB`/`BSP2` + `.lit` + scrolling sky & Vulkan sky
-  cubemap baking (`q1_bsp.c`), MDL `IDPO` v6 / SPR `IDSP` v1 / standalone item
-  `.bsp` bakers (`q1_model.c`), 64-bit-safe QuakeC v6 VM (`q1_progs.c`,
-  `q1_pr_cmds.c`), hull collision & physics (`q1_world.c`, `q1_sv_move.c`,
-  `q1_sv_phys.c`, `q1_sv_main.c`), retail `SAVEGAME_VERSION = 5` `.sav`
-  savegames (`q1_save.c`), NetQuake `15`/`666`/`999` loopback & UDP transport
-  (`q1_net.c`), and Q1 client/demos/Status Bar/Menus (`q1_cl_parse.c`,
-  `q1_cl_main.c`, `q1_sbar.c`, `q1_menu.c`) feeding both the OpenGL and Vulkan
-  renderers.
+  implement the self-contained **Quake 1** (`q1`), **Quake Rerelease** (`q1re`),
+  and **Hexen II** (`hexen2`) bytecode-VM runtimes when selected at startup:
+  WAD2/`palette.lmp`/`QPIC`/`CONCHARS` decoding (`q1_wad.c`),
+  BSP29/`2PSB`/`BSP2`/`BSPX`/`.lit`/HDR `LIT2` + scrolling sky & Vulkan sky
+  cubemap baking (`q1_bsp.c`), MDL `IDPO` v6 / `RAPO` v50 / SPR `IDSP` v1 & v2 /
+  standalone item `.bsp` / Remaster `.md5mesh`+`.lmp` bakers (`q1_model.c`),
+  64-bit-safe QuakeC v6 / FTE v7 (`PR_EXT_QC_32BIT`) + isolated CSQC
+  (`q1_csqc.c`) + HexenC v6 (`h2_defs.h`, `h2_*.c`, 118 builtins, 8-hull BSP29,
+  6-hull physics & `movechain`, hub persistence, `H2_CE_*`, Raven Protocols
+  `18`/`19`, UDP `26900`) VMs, `effectinfo.txt` (`q1_effectinfo.c`),
+  `q1_loc.c` (`$qc_*` localization), retail `SAVEGAME_VERSION = 5` `.sav`
+  savegames (`q1_save.c`), NetQuake `15`/`666`/`999` loopback, UDP & relay
+  transport (`q1_net.c`), and native Status Bars/HUDs/Menus (`q1_sbar.c`,
+  `q1_menu.c`, `q1_slist.c`) feeding both the OpenGL and Vulkan renderers.
 - [`inc/format/anachronox.h`](../../inc/format/anachronox.h),
   [`inc/format/anox_model.h`](../../inc/format/anox_model.h),
   [`src/common/anox_assets.c`](../../src/common/anox_assets.c),
@@ -303,43 +306,78 @@ that stays quietly unavailable with zero console noise or synthesized state in
 engine-only distributions (maintainer details in
 [`ONLINE_SERVICES_ABI.md`](ONLINE_SERVICES_ABI.md)).
 
-### Renderer, UI, and audio
+### Renderer, UI, audio, input, and desktop runtime
 
-- **Renderer**: `src/renderer/` provides the modular in-process `refexport_t`
-  dispatch layer (`r_renderer` = `opengl` or `vulkan`, selectable from Video
-  Setup or console with live switching and automatic fallback to OpenGL),
-  shared view setup, shadow front-end, DDS/PNG/JPG/TGA image codec helpers, and
-  bidirectional `gl_*`/`vk_*`/`r_*` cvar synchronization.
-  - **OpenGL** (`src/refresh/`): unified GLSL + legacy renderer with per-pixel
-    lighting, shadow maps, bloom, HDR/auto-exposure, color correction/LUT,
-    MD2/MD3/MD5 models, classic planar `gl_shadows`, and `common/aspect.h`
-    FOV/UI scaling.
+- **Renderer (`PERF-01`–`PERF-12`)**: `src/renderer/` provides the modular
+  in-process `refexport_t` dispatch layer (`r_renderer` = `opengl` or `vulkan`,
+  selectable from Video Setup or console with live switching and automatic
+  OpenGL fallback), shared view setup, shadow front-end (`shadow_frontend.c`),
+  `16×8×24` compute clustered dynamic lighting (`light_cluster.c`), truthful
+  4-tier hardware capability ladder (`hw_caps.c`, `r_renderTier`), shared frame
+  render-graph (`render_graph.c`), double-buffered immutable frame snapshot
+  (`frame_snapshot.c`), cross-map texture LRU (`tex_lru.c`), load-stage
+  profiler (`load_profiler.c`), DDS BC1–BC7 / KTX2 / PNG / JPG / TGA image
+  codecs (`dds.c`, `ktx2.c`, `image_codec.c`), era-authentic retro/CRT
+  parameters (`inc/renderer/retro_params.h`, `inc/renderer/crt_params.h`), and
+  unified `gl_*`/`vk_*`/`r_*` cvar synchronization (`cvar_sync.c`).
+  `src/common/jobs.c` supplies the bounded parallel job system (parallel
+  `pvs2`, archive I/O, Vulkan secondary shadow recording, and cold pipeline
+  warming), while `src/common/fs_index.c` supplies the `O(1)` loose-dir VFS
+  index.
+  - **OpenGL** (`src/refresh/`): unified GLSL + legacy renderer with persistent
+    coherent rings, disk-cached shader binaries, GPU compute lightstyles, GPU
+    instancing, bindless MDI & compute culling, GPU-resident shadowmaps +
+    classic planar `gl_shadows`, bloom, HDR/auto-exposure, optical bokeh DOF,
+    color correction/LUT, era-authentic retro/CRT stages, `R_Mesh3D` (`mesh3d.c`),
+    and `common/aspect.h` FOV/UI scaling.
   - **Vulkan** (`src/rend_vk/`): dynamic `VK_NO_PROTOTYPES` Vulkan 1.0 backend
     (`qvk.{h,c}`, loading `vulkan-1.dll` / `libvulkan.so.1` / `libvulkan.1.dylib`
-    on both x64 and x86 without static loader linkage) with embedded SPIR-V
-    shaders, GPU MD2/MD3/MD5/bmodel/particle/beam paths, shadow maps + classic
-    planar `gl_shadows` stencil projection, bloom/DOF/HDR/color correction/CRT
-    post-processing, logical `.wal`/`.pcx` override dimensions, and
-    `common/aspect.h` parity. Optional path tracing remains future roadmap work.
-- **UI & Presets**: `src/client/presets.c` (`inc/client/presets.h`) owns the
-  shared 7-tier vanilla-to-modern experience preset ladder (`Vanilla / Purist`
-  through `Ultra`), truthful live hardware auto-detect, 15-second Keep-or-Revert
-  transactional display guard, per-row reset marks, and dependent-row
-  capability gates across console, classic UI, and modern UI. `src/client/ui/`
-  provides the classic built-in menu framework (`fntech2.menu`, `mapdb.json`
-  episode/level browser, demo/server browsers) alongside `src/client/wheel.c`
-  (rerelease weapon wheel and carousel) and `src/q1/q1_menu.c` (`q1` retail
-  `gfx/*.lmp` menus). When built with `-Drmlui`, `src/client/ui_rmlui/`
-  exposes an opt-in MIT `RmlUi 6.3` + FreeType 2 modern UI alternative behind a
-  narrow `extern "C"` client facade (`inc/client/ui_modern.h`, `ui_backend
-  classic|modern`, defaulting to `classic` with zero overhead when inactive)
-  driven by symmetric OpenGL (`src/refresh/draw.c`) and Vulkan
-  (`src/rend_vk/vk_ui.c`) `refexport_t` 2D geometry and sub-rect upload hooks
-  ([`RMLUI_MODERN_UI.md`](RMLUI_MODERN_UI.md),
+    on both x64 and x86 without static loader linkage) with slab VRAM
+    suballocation (`vk_alloc.c`, 4-stage 32-bit OOM fallback), disk-persisted &
+    parallel-warmed `VkPipelineCache`, embedded SPIR-V shaders, concurrent
+    render-thread shadow/world prep, descriptor-indexed bindless MDI & compute
+    culling, GPU compute lightstyles, GPU-resident shadowmaps + classic planar
+    `gl_shadows`, bloom/DOF/HDR/color correction/retro/CRT post-processing,
+    `R_Mesh3D` (`vk_mesh3d.{h,c}`), logical `.wal`/`.pcx` override dimensions,
+    and `common/aspect.h` parity. Linear HDR, unified legacy+PBR/IBL, zero-tweak
+    realtime lighting/CSM, volumetrics, and optional path tracing remain
+    roadmap work.
+- **UI & 11-tier Experience Presets**: `src/client/presets.c`
+  (`inc/client/presets.h`) owns the shared **11-tier** vanilla-to-modern &
+  era-authentic retro experience preset ladder (`Vanilla / Purist`, `Retro CRT`,
+  `Software (1997)`, `3dfx Voodoo2`, `PlayStation 1`, `Nintendo 64`,
+  `Low Power`, `Competitive`, `Balanced`, `Quality`, `Ultra`), truthful live
+  hardware auto-detect, 15-second Keep-or-Revert transactional display guard,
+  per-row reset marks, and dependent-row capability gates across console,
+  classic UI, and modern UI. `src/client/ui/` provides the classic built-in
+  menu framework (`fntech2.menu`, `mapdb.json` episode/level browser,
+  Mods/Maps/Demo/Server browsers) alongside `src/client/wheel.c` (rerelease
+  weapon wheel and carousel), `src/q1/q1_menu.c` (`q1`/`q1re`/`hexen2` native
+  menus), and `src/ufoai/` declarative UI. When built with `-Drmlui`,
+  `src/client/ui_rmlui/` exposes an opt-in MIT `RmlUi 6.3` + FreeType 2 modern
+  UI alternative behind a narrow `extern "C"` client facade
+  (`inc/client/ui_modern.h`, `ui_backend classic|modern`, defaulting to
+  `classic` with zero overhead when inactive) driven by symmetric OpenGL
+  (`src/refresh/draw.c`) and Vulkan (`src/rend_vk/vk_ui.c`) `refexport_t` 2D
+  geometry and sub-rect upload hooks ([`RMLUI_MODERN_UI.md`](RMLUI_MODERN_UI.md),
   [2026-12-12 record](2026-12-12-rmlui-modern-ui.md)).
-- **Audio**: `src/client/sound/` provides OpenAL Soft with EFX reverb
-  (`al_reverb`), software DMA fallback (`src/client/sound/dma.c`), and
-  FFmpeg-backed Ogg Vorbis / PCM music (`src/client/sound/ogg.c`).
+- **Audio & Input**: `src/client/sound/` provides OpenAL Soft with EFX reverb
+  (`al_reverb`), live device hotplug & disconnect recovery (`qal_hotplug.c`),
+  selectable output devices, HRTF, Doppler, `s_bsp_soundpos`, classic Software
+  DMA fallback (`dma.c`), and FFmpeg-backed music/cinematics (`ogg.c`,
+  `.ogg`/`.mp3`/`.wav`/IMA ADPCM/`.adp`/`.cin`/`.roq`/`.smk`/`.ogv`).
+  `src/client/input_policy.c`, `gamepad.c`, and `gamepad_motion.c` implement
+  low-latency raw/CPI mouse input, cross-backend SDL3 gamepads, gravity-aligned
+  RWS gyro aiming, Flick Stick, outer-rim boost, and 12-voice combat/audio
+  haptics with gyro dampening.
+- **Desktop & Core Lifecycle (`CORE-01`–`CORE-04`)**: `src/client/vid_policy.c`,
+  `save_ui.c`, `mod_config.c`, `src/common/game_icon.cpp`, and
+  `src/common/mem_budget.c` provide borderless windowed fullscreen
+  (`vid_fullscreen 0/1/2`), multi-monitor `vid_display`, `vid_restart fast`
+  window reuse, Alt+Tab-safe FBO gamma (`r_ignorehwgamma 1`), atomic rotating
+  quicksaves/autosaves, `cl_loadpaused`, CRC-verified `sv_map_fixes`, per-mod
+  delta config isolation, high-DPI per-game window icons (`cl_gameIcon`),
+  `com_headless 2`, and Win32 `/LARGEADDRESSAWARE` + graceful OOM budgets.
 
 ### Bots and runtime navigation
 
@@ -379,14 +417,17 @@ engine-only distributions (maintainer details in
 
 ## Verification
 
-- `meson test -C <builddir>` runs C/C++ unit tests (`game_profile_tests`,
-  `q2_classic_compat_tests`, `kmq2_abi_tests`, `skm_tests`, `q1_compat_tests`,
-  `kingpin_compat_tests`, `sin_compat_tests`, `heretic2_compat_tests`,
-  `daikatana_compat_tests`, `anachronox_compat_tests`, `ufoai_compat_tests`,
-  `sof_compat_tests`, `core_features_tests`, `input_policy_tests`, `presets_tests`,
-  `rmlui_core_tests`, `aspect_tests`, `sdl3_tests`, `renderer_tests`,
-  `launcher_core_tests`, `bot_core_tests`, `bot_nav_tests`, `bot_combat_tests`,
-  `libpng:pngtest`);
+- `meson test -C <builddir>` runs C/C++ unit tests (`aspect_tests`,
+  `input_policy_tests`, `game_profile_tests`, `launcher_core_tests`,
+  `kmq2_abi_tests`, `sin_compat_tests`, `q2_classic_compat_tests`,
+  `zaero_juggernaut_compat_tests`, `skm_tests`, `kingpin_compat_tests`,
+  `daikatana_compat_tests`, `q1_compat_tests`, `q1_lightgrid_ref_tests`,
+  `heretic2_compat_tests`, `anachronox_compat_tests`, `ufoai_compat_tests`,
+  `sof_compat_tests`, `hexen2_compat_tests`, `sdl3_tests`, `renderer_tests`,
+  `jobs_tests`, `perf_loading_tests`, `bot_core_tests`, `bot_nav_tests`,
+  `bot_combat_tests`, `online_provider_tests`, `presets_tests`,
+  `audio_hotplug_tests`, `gamepad_motion_tests`, `core_features_tests`,
+  `rmlui_core_tests`, `libpng:pngtest`);
   `rmlui_bench` benchmarks RmlUi frame and layout budgets across 720p–4K.
 - `tests/bot_soak_test.py` runs headless multi-bot soak and p95 frame-time
   verification against user-supplied retail installations with isolated

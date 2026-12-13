@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=fnTech2
-GenericName=id Tech 2 Source Port
-Comment=Unified modern source port for Quake II, Quake II Rerelease, and id Tech 2 games
+GenericName=Unified id Tech 2 Engine
+Comment=One unified modern engine for Quake, Hexen II, Quake II, Rereleases, and id Tech 2 games
 Exec=fntech2-launcher %U
 Terminal=false
 Categories=Game;ActionGame;
-Keywords=Quake;Quake2;idTech2;FPS;Shooter;
+Keywords=Quake;Quake2;Hexen2;Heretic2;Kingpin;SiN;Daikatana;Anachronox;SoldierOfFortune;idTech2;FPS;Shooter;
 StartupNotify=true

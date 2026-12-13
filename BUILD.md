@@ -42,40 +42,44 @@ git submodule update --init q2proto
 
 ## Architecture and native module boundaries
 
-Native Quake II game libraries must match the engine's CPU architecture:
+fnTech2 separates architecture-neutral games from platform-specific native game
+libraries so every system gets honest, predictable behavior:
 
-- **Windows x64 (`win64-dev`)** — matches retail Quake 1 and Quake Rerelease
-  (`q1`, `q1re`, `progs.dat` QuakeC VM), Hexen II (`hexen2`, `progs.dat` /
-  `progs2.dat` HexenC VM), Daikatana (architecture-neutral
-  built-in clean-room GPL runtime), Anachronox (architecture-neutral built-in
-  clean-room RPG runtime), Soldier of Fortune (architecture-neutral built-in
-  `GetSoFGameAPI`), retail Quake II Rerelease (`game_x64.dll`), 64-bit
-  Thirty Flights of Loving (`kmq2gamex64.dll`), 64-bit AQtion / D-Day, and
+- **Architecture-neutral across every OS and CPU (`x64`, `x86`, `ARM64` on
+  Windows, Linux, Steam Deck, and macOS)** — Quake (`q1`) and Quake Rerelease
+  (`q1re`, 64-bit-safe QuakeC v6/v7 + CSQC VM), Hexen II (`hexen2`, 64-bit-safe
+  HexenC v6 VM), Daikatana (`daikatana`, clean-room GPL runtime), Anachronox
+  (`anachronox`, clean-room RPG runtime), and Soldier of Fortune (`sof`,
+  clean-room `GetSoFGameAPI`) run identically without native DLL architecture
+  constraints.
+- **Windows x64 (`win64-dev`)** — runs all architecture-neutral profiles above
+  plus 64-bit retail Quake II Rerelease (`game_x64.dll`), 64-bit Thirty Flights
+  of Loving (`kmq2gamex64.dll`), 64-bit AQtion / D-Day (`gamex86_64.dll`), and
   64-bit source-port mods.
-- **Windows x86 (`win32-dev`)** — matches retail Quake 1 and Quake Rerelease
-  (`q1`, `q1re`, `progs.dat` QuakeC VM), Hexen II (`hexen2`, `progs.dat` /
-  `progs2.dat` HexenC VM), Daikatana (architecture-neutral
-  built-in clean-room GPL runtime), Anachronox (architecture-neutral built-in
-  clean-room RPG runtime), Soldier of Fortune (architecture-neutral built-in
-  `GetSoFGameAPI`), original retail Quake II (`3.05`–`3.20`), mission
-  packs (`xatrix`, `rogue`, `ctf`), official Q2 demos, pre-release `q2test`
+- **Windows x86 (`win32-dev`)** — runs all architecture-neutral profiles above
+  plus every 32-bit Windows retail module: original retail Quake II
+  (`3.05`–`3.20`), mission packs (`xatrix`, `rogue`, `ctf`), commercial
+  expansions (*Zaero*, *Juggernaut*), official Q2 demos, pre-release `q2test`
   (`gamex86.dll`), Gravity Bone (`kmq2gamex86.dll`), 32-bit Thirty Flights of
   Loving (`kmq2gamex86.dll`), 32-bit AQtion / D-Day, Digital Paint: Paintball 2
   Build 48 (`pball/gamex86.dll`), Kingpin: Life of Crime (`main/gamex86.dll`),
   retail SiN / SiN Gold (`gamex86.dll`, `GetGameApi` API v13/v14), Heretic II
   (`base/gamex86.dll`, `base/Player.dll`, `H2Common.dll` via fnTech2's
-  clean-room `quake2.dll` bridge), and UFO: Alien Invasion 2.5
+  clean-room `quake2.dll` bridge), and official UFO: Alien Invasion 2.5
   (`base/game.dll`).
-- **Linux (`x86_64` / `aarch64` / `i686`)** — dedicated server, launcher, and
-  native client targets for matching Linux game libraries (including 64-bit
+- **Linux (`x86_64` / `aarch64` / `i686`)** — runs all architecture-neutral
+  profiles above out of the box plus native client, dedicated server, and
+  launcher targets for matching Linux game libraries (including 64-bit
   `kmq2gamex64.so`, `gamex86_64.so`, `gameaarch64.so`, and distro `game.so`).
-- **macOS (`arm64` Apple Silicon / `x86_64`)** — native SDL3 client, dedicated
-  server, launcher, OpenGL, and MoltenVK Vulkan support for matching Mach-O
-  (`.dylib` / Universal) game libraries.
+- **macOS (`arm64` Apple Silicon / `x86_64`)** — runs all architecture-neutral
+  profiles above out of the box plus native SDL3 client, dedicated server,
+  launcher, OpenGL, and MoltenVK Vulkan support for matching Mach-O (`.dylib` /
+  Universal) game libraries.
 
-Because retail classic Q2 modules are 32-bit Windows DLLs and retail Q2RE
-modules are 64-bit Windows DLLs, fnTech2 explicitly documents which build
-architecture loads which retail modules rather than hiding the boundary.
+Because retail classic Q2 and several commercial licensee modules are 32-bit
+Windows DLLs while retail Q2RE modules are 64-bit Windows DLLs, fnTech2
+documents each architecture boundary plainly and ships a unified Windows
+x64+x86 package whose launcher dispatches the matching build automatically.
 
 ## POSIX companion native game libraries (Linux, Steam Deck & macOS)
 
@@ -209,7 +213,7 @@ The fnTech2-specific options are:
 | `-Drmlui=auto\|enabled\|disabled` | `auto` | Compile in the optional RmlUi `6.3` + FreeType 2 modern client UI (`ui_backend modern`, `USE_RMLUI`, client-only, never linked into `fntech2.ded`; uses `subprojects/rmlui.wrap` and `subprojects/freetype2.wrap` fallbacks). |
 | `-Dbuild-game=true\|false` | `false` | Opt-in build of the bundled classic reference `game<cpu>` shared library (`src/game/`). Off by default so builds stay engine-only. |
 | `-Dbuild-rerelease-game=true\|false` | `false` | Opt-in build of the `subprojects/rerelease-game` submodule (requires `git submodule update --init subprojects/rerelease-game`). Off by default so builds stay engine-only. |
-| `-Dunit-tests=true\|false` | `true` | Build and register Meson C/C++ unit tests (`game_profile_tests`, `q1_compat_tests`, `q2_classic_compat_tests`, `kmq2_abi_tests`, `skm_tests`, `kingpin_compat_tests`, `sin_compat_tests`, `heretic2_compat_tests`, `daikatana_compat_tests`, `anachronox_compat_tests`, `ufoai_compat_tests`, `input_policy_tests`, `presets_tests`, `rmlui_core_tests`, `aspect_tests`, `sdl3_tests`, `renderer_tests`, `launcher_core_tests`, `bot_*_tests`, etc.) plus the standalone `rmlui_bench` microbenchmark when `-Drmlui` is enabled. |
+| `-Dunit-tests=true\|false` | `true` | Build and register Meson C/C++ unit tests (`aspect_tests`, `input_policy_tests`, `game_profile_tests`, `launcher_core_tests`, `kmq2_abi_tests`, `sin_compat_tests`, `q2_classic_compat_tests`, `zaero_juggernaut_compat_tests`, `skm_tests`, `kingpin_compat_tests`, `daikatana_compat_tests`, `q1_compat_tests`, `q1_lightgrid_ref_tests`, `heretic2_compat_tests`, `anachronox_compat_tests`, `ufoai_compat_tests`, `sof_compat_tests`, `hexen2_compat_tests`, `sdl3_tests`, `renderer_tests`, `jobs_tests`, `perf_loading_tests`, `bot_core_tests`, `bot_nav_tests`, `bot_combat_tests`, `online_provider_tests`, `presets_tests`, `audio_hotplug_tests`, `gamepad_motion_tests`, `core_features_tests`, `rmlui_core_tests`) plus `rmlui_bench` when `-Drmlui` is enabled. |
 | `-Dbase-game=baseq2` | `baseq2` | Default base game directory name. |
 | `-Dsdl3=auto\|enabled\|disabled` | `auto` | SDL3 video, input, launcher, and audio backend. |
 | `-Dopenal=auto\|enabled\|disabled` | `auto` | OpenAL spatial sound backend (with reverb support). |

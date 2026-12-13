@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>io.github.themuffinator.fnTech2</id>
   <name>fnTech2</name>
-  <summary>Unified modern source port for Quake II, Quake II Rerelease, and id Tech 2 games</summary>
+  <summary>One unified modern engine for the entire id Tech 2 lineage</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-2.0-or-later</project_license>
   <developer id="io.github.themuffinator">
@@ -10,13 +10,20 @@
   </developer>
   <description>
     <p>
-      fnTech2 is a unified, engine-only GPL-2.0-or-later source port for id Tech 2 games,
-      supporting classic Quake II, official mission packs, demos, Q2Test, Quake II Rerelease,
-      Quake, Gravity Bone, Thirty Flights of Loving, AQtion, D-Day: Normandy, and Paintball 2.
+      fnTech2 is a unified, engine-only GPL-2.0-or-later source port for the entire id Tech 2
+      lineage, supporting nineteen profiles across seventeen titles: Quake, Quake Rerelease,
+      Hexen II, classic Quake II (including official mission packs, Zaero, Juggernaut, demos,
+      and Q2Test), Quake II Rerelease, SiN, Heretic II, Kingpin: Life of Crime, Daikatana,
+      Soldier of Fortune, Anachronox, Gravity Bone, Thirty Flights of Loving, AQtion,
+      D-Day: Normandy, Digital Paint: Paintball 2, and UFO: Alien Invasion.
     </p>
     <p>
-      Bring your own legitimate game files: fnTech2 discovers read-only Steam, GOG, and local
-      installations without redistributing proprietary assets or game modules.
+      Featuring live-switchable OpenGL and Vulkan renderers, eleven vanilla-to-modern and
+      era-authentic retro presets (Software 1997, 3dfx Voodoo2, PSX, N64, CRT through Ultra),
+      spatial OpenAL Soft audio with live device hotplug, SDL3 gamepads with gyro and haptics,
+      opt-in RmlUi modern UI, and zero-authoring bots. Bring your own legitimate game files:
+      fnTech2 discovers read-only Steam, GOG, and local installations without redistributing
+      proprietary assets or game modules.
     </p>
   </description>
   <launchable type="desktop-id">io.github.themuffinator.fnTech2.desktop</launchable>
@@ -31,7 +38,7 @@
   <releases>
     <release version="0.1.0" date="2026-12-12">
       <description>
-        <p>Initial engine-only fnTech2 release candidate packaging.</p>
+        <p>Initial engine-only fnTech2 release packaging.</p>
       </description>
     </release>
   </releases>

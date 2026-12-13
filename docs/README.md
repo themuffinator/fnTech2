@@ -1,53 +1,62 @@
 # fnTech2 Documentation
 
-fnTech2 is a unified, engine-only source port for id Tech 2 games, built on
+fnTech2 is a unified, engine-only, everything-to-everyone source port for the
+**entire id Tech 2 lineage**, built on
 [Paril/q2repro](https://github.com/Paril/q2repro) and organized after
 [fnTech3](https://github.com/themuffinator/fnTech3). One distribution — one
-client (`fntech2`) and one dedicated server (`fntech2.ded`) — selects an
-immutable game profile at startup and keeps it for the lifetime of the process.
+client (`fntech2`), one dedicated server (`fntech2.ded`), and one native
+desktop launcher (`fntech2-launcher`) — locks an immutable game profile at
+startup and adapts seamlessly across every visual aesthetic, input device, OS,
+and hardware tier.
 
-The current profile scope covers all nineteen registered profiles: **Quake**
-(`q1`, retail `id1` + mission packs `hipnotic`/`rogue` & QuakeC mods), **Quake
-Rerelease** (`q1re`, 2021 Nightdive / id Software), **Hexen II** (`hexen2`,
-retail `data1` + *Portal of Praevus* `portals` & HexenC mods), **Quake II** (`q2`, retail
-releases, official mission packs `xatrix`/`rogue`/`ctf`, and community mods),
-**Quake II Demo** (`q2-demo`, all official shareware and demo versions), **Quake
-II Test** (`q2-test`, October 1997 pre-release), **Quake II Rerelease** (`q2re`),
-**Gravity Bone** (`gravitybone`), **Thirty Flights of Loving** (`tfol`),
-**AQtion** (`aqtion`), **D-Day: Normandy** (`dday`), **Digital Paint:
-Paintball 2** (`paintball2`), **Kingpin: Life of Crime** (`kingpin`), **SiN / SiN Gold** (`sin`), **Heretic II** (`heretic2`), **Daikatana** (`daikatana`), **Anachronox** (`anachronox`), **UFO: Alien Invasion** (`ufoai`), and **Soldier of Fortune** (`sof`). **`q2-test` has passed all four of its Windows x86
-compatibility gates and `q2re` has passed `6 / 8` Windows x64 gates, while
-unified sign-off across all initial profiles is still in progress.** Check the
-[compatibility ledger](fntech2/COMPATIBILITY.md) for observed evidence and open
-gates.
+The active catalog covers **nineteen registered profiles across seventeen
+titles**: **Quake** (`q1`), **Quake Rerelease** (`q1re`), **Hexen II**
+(`hexen2`), **Quake II** (`q2`, including `xatrix`, `rogue`, `ctf`, *Zaero*,
+*Juggernaut*, and community mods), **Quake II Demo** (`q2-demo`), **Quake II
+Test** (`q2-test`), **Quake II Rerelease** (`q2re`), **SiN / SiN Gold**
+(`sin`), **Heretic II** (`heretic2`), **Kingpin: Life of Crime** (`kingpin`),
+**Daikatana** (`daikatana`), **Soldier of Fortune** (`sof`), **Anachronox**
+(`anachronox`), **Gravity Bone** (`gravitybone`), **Thirty Flights of Loving**
+(`tfol`), **AQtion** (`aqtion`), **D-Day: Normandy** (`dday`), **Digital Paint:
+Paintball 2** (`paintball2`), and **UFO: Alien Invasion** (`ufoai`). **`q2-test`
+has passed all four of its Windows x86 compatibility gates and `q2re` has
+passed `6 / 8` Windows x64 gates, while unified sign-off across the `1.0` core
+milestone and the full nineteen-profile catalog is still in progress.** Check
+the [compatibility ledger](fntech2/COMPATIBILITY.md) for observed evidence and
+open gates.
 
 ## Player guides
 
 - [Launcher Guide](LAUNCHER.md) — discovering local game installations and
-  launching profiles with the standalone SDL3 + Dear ImGui `fntech2-launcher`.
-- [Migration Guide](MIGRATION.md) — switching cleanly from Steam Quake II
-  Rerelease (KEX), Yamagi Quake II, or Q2PRO (configs, saves, demos, Steam
-  Deck, and macOS).
+  auto-dispatching 64-bit/32-bit profiles with `fntech2-launcher`.
 - [Getting Started](GETTING_STARTED.md) — installing, choosing a profile,
-  setting `basedir` and `homedir`, console basics, and dedicated servers.
-- [Games Guide](GAMES.md) — `q1`, `q1re`, `hexen2`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`,
-  `heretic2`, `daikatana`, `anachronox`, `ufoai`, and `sof` requirements, native module
-  architecture notes, and current compatibility status.
+  11-tier presets, renderers, `basedir`/`homedir`, bots, console basics, and
+  dedicated servers.
+- [Games Guide](GAMES.md) — all nineteen profiles (`q1`, `q1re`, `hexen2`,
+  `q2`, `q2-demo`, `q2-test`, `q2re`, `sin`, `heretic2`, `kingpin`,
+  `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`,
+  `paintball2`, and `ufoai`), native-module architecture notes, and current
+  compatibility status.
+- [Migration Guide](MIGRATION.md) — switching cleanly from Steam Quake II
+  Rerelease (KEX), Yamagi Quake II, Q2PRO, KMQuake2, QuakeSpasm / Ironwail /
+  vkQuake / FTEQW / Quake Rerelease, Hammer of Thyrion, or standalone retail
+  installs (plus Steam Deck and macOS).
 
 ## Building, releasing, and maintaining
 
-- [Build Guide](../BUILD.md) — toolchains, Meson options, Windows x64/x86 and
-  Linux builds, and testing.
+- [Build Guide](../BUILD.md) — toolchains, Meson options, Windows x64/x86,
+  Linux x64/ARM64, and macOS Apple Silicon builds and testing.
 - [Architecture Overview](fntech2/ARCHITECTURE.md) — how immutable profiles,
-  module boundaries, `q2proto`, filesystem, renderer, and audio fit together.
+  module boundaries, `q2proto`, filesystem, renderers, bots, audio, and input
+  fit together.
 - [Vanilla-to-Modern Presets & RmlUi Modern UI](fntech2/RMLUI_MODERN_UI.md) —
-  experience preset ladder (`Vanilla / Purist` through `Ultra`), transactional
-  settings engine (`UXLN-04`), and opt-in MIT `RmlUi 6.3` modern UI
-  architecture and optimization budgets (`UXLN-05`–`UXLN-07`).
+  11-tier experience preset ladder (`Vanilla / Purist` and era-authentic retro
+  hardware modes through `Ultra`), transactional settings engine (`UXLN-04`),
+  and opt-in MIT `RmlUi 6.3` modern UI architecture and budgets
+  (`UXLN-05`–`UXLN-07`).
 - [Compatibility Ledger](fntech2/COMPATIBILITY.md) — unified goal, evidence
   levels, per-profile gate matrices, and release sign-off rules.
-- [Development Roadmap](fntech2/ROADMAP.md) — active development index, 1.0
+- [Development Roadmap](fntech2/ROADMAP.md) — active development index, `1.0`
   gate, and category checklists under [`docs/fntech2/roadmap/`](fntech2/roadmap/maintaining.md).
 - [Releasing Guide](fntech2/RELEASING.md) — versioning, changelog rules, and
   ordinary draft releases.
@@ -57,6 +66,43 @@ gates.
 - [Credits](../CREDITS.md) and [Third-Party Notices](../THIRD_PARTY_NOTICES.md).
 
 ## Dated evidence records
+
+- [2026-12-13 Gravity Bone full entity, temp-entity, decal & OpenGL/Vulkan effect parity](fntech2/2026-12-13-gravitybone-entities-and-effects.md)
+  ([JSON](fntech2/2026-12-13-gravitybone-entities-and-effects.json)) —
+  exhaustive Blendo/KMQuake2 `TE_*`/`EF_*`/`RF_*`/`EV_*`/`MZ_*`/`SVF_*`/`RDF_*`
+  audit, textured/decal/additive particles, GL MD2 `tcmod scroll` + view-space
+  spherical `envmap`, `RF_MIRRORMODEL`, zero-size `.sp2` elision, and paired
+  OpenGL/Vulkan verification on `parlo1` & `hof1`.
+- [2026-12-13 CORE-01 through CORE-04 closure](fntech2/2026-12-13-core-gates-closure.md)
+  ([JSON](fntech2/2026-12-13-core-gates-closure.json)) — Linux SDL3/X11/Wayland
+  runtime & pacing, Borderless Fullscreen, `vid_display`, `cl_pause_on_unfocus`,
+  atomic rotating quicksaves & unified Save UI, `cl_loadpaused`, CRC-verified
+  `sv_map_fixes`, per-mod config isolation, `vid_restart fast`, safe FBO gamma,
+  `cl_gameIcon`, `com_headless 2`, and 32-bit VA/VRAM OOM hardening.
+- [2026-12-13 AUD-02 OpenAL hotplug, Audio Settings UI & soundtrack UX](fntech2/2026-12-13-aud02-hotplug-audio-ux.md)
+  ([JSON](fntech2/2026-12-13-aud02-hotplug-audio-ux.json)) — live
+  `ALC_SOFT_system_events` / `ALC_EXT_disconnect` & `alcReopenDeviceSOFT`
+  recovery, HRTF, Doppler, classic `s_bsp_soundpos`, `ogg_ignoretrack0` / Now
+  Playing HUD, and Classic & Modern Audio Settings UIs.
+- [2026-12-13 INP-02 SDL3 gyro, Flick Stick, haptics & input UX](fntech2/2026-12-13-inp02-gyro-flickstick-haptics.md)
+  ([JSON](fntech2/2026-12-13-inp02-gyro-flickstick-haptics.json)) —
+  gravity-aligned RWS gyro fusion, Flick Stick, outer-rim boost, dual-motor +
+  impulse-trigger combat & audio-envelope haptics with gyro dampening,
+  hardware glyph auto-detection, and Classic/Modern Controls & Gyro UIs.
+- [2026-12-13 Modern renderer architecture & feature modernization plan](fntech2/2026-12-13-modern-renderer-architecture-plan.md)
+  ([JSON](fntech2/2026-12-13-modern-renderer-architecture-plan.json)) — static
+  renderer audit and four-track modernization plan (`PERF-12`, `REND-09` linear
+  HDR, `REND-10` unified legacy+PBR/IBL, `REND-11` zero-tweak realtime lighting
+  & Sun CSM, `REND-12` compute-froxel / Tier 1 raymarch volumetrics).
+- [2026-12-13 fnTech3 sister-engine advancements review](fntech2/2026-12-13-fntech3-advancements-review.md)
+  ([JSON](fntech2/2026-12-13-fntech3-advancements-review.json)) — review of
+  `fnTech3` advancements mapped into `CORE-04`, `REND-08`, `PERF-11`, `AUD-03`,
+  `UXLN-09`, `UXLN-10`, `REL-03`, and refined `OPT-01`.
+- [2026-12-13 Yamagi Quake II & KMQuake2 UX scrutiny](fntech2/2026-12-13-yamagi-kmquake2-ux-scrutiny.md)
+  ([JSON](fntech2/2026-12-13-yamagi-kmquake2-ux-scrutiny.json)) — player-UX
+  scrutiny identifying everyday QoL, retro-look, audio, gyro, and Lazarus mod
+  gaps mapped into `CORE-03`, `Q2CL-03`, `REND-06`, `REND-07`, `AUD-02`,
+  `INP-02`, and `UXLN-08`.
 
 - [2026-12-13 PERF-10 render-thread decoupling & immutable frame snapshot](fntech2/2026-12-13-perf10-render-thread-snapshot.md)
   ([JSON](fntech2/2026-12-13-perf10-render-thread-snapshot.json)) —
@@ -176,6 +222,26 @@ gates.
   (`UXLN-05`, `0` VUIDs, `0` leaks, zero `fntech2.ded` linkage), `rmlui_bench`,
   9 screens, 3 profile themes, live 3D Player Setup, and opt-in Modern HUD on
   Win64 `q2re` & `q1`.
+- [2026-12-12 Quake 1 ecosystem, 2021 Remaster (`q1re`), CSQC & tooling (`Q1-05`–`Q1-07`)](fntech2/2026-12-12-q1-ecosystem-complete.md)
+  ([JSON](fntech2/2026-12-12-q1-ecosystem-complete.json)) — `effectinfo.txt`,
+  live `game <mod>` switching, multi-mod stacking, `.pk3`/`.zip`, Mods/Maps
+  Browsers, widescreen HUD & scaling, 2021 Remaster (`QuakeEX.kpf`, `$qc_*`,
+  `dopa`, `mg1`, live-toggleable `r_q1_md5` MD5 overrides), isolated
+  `csprogs.dat` (`EXT_CSQC`), speedrun demo tooling, and `slist` Server Browser.
+- [2026-12-12 `q1re` profile & quiet optional online-services boundary (`ONL-01`)](fntech2/2026-12-12-online-services-provider-boundary.md)
+  ([JSON](fntech2/2026-12-12-online-services-provider-boundary.json)) —
+  immutable `q1re` startup profile (`QuakeEX.kpf`, Steam App `2310`, launcher
+  dual-install discovery) and strict clean-room engine-only offline boundary
+  with zero console noise or synthesized state.
+- [2026-12-12 Quake 1 extended QuakeC VM & community builtins (`Q1-04`)](fntech2/2026-12-12-q1-quakec-extensions.md)
+  ([JSON](fntech2/2026-12-12-q1-quakec-extensions.json)) — FTE v7 16/32-bit
+  `progs.dat`, `DP_*`/`FTE_*`/`KRIMZON_*`/sandboxed `FRIK_FILE` builtins,
+  rotating bmodels, weather TEs, and Arcane Dimensions 1.80 verification.
+- [2026-12-12 Quake 1 mega-map limits & visual/audio/`72 Hz` parity (`Q1-02`, `Q1-03`)](fntech2/2026-12-12-q1-megamap-and-visual-parity.md)
+  ([JSON](fntech2/2026-12-12-q1-megamap-and-visual-parity.json)) — `32768`
+  edicts, `4096` precaches, auto-promoting Protocol `15 → 666 → 999`,
+  `BSPX`/`LIT2`/`.ent`/external textures, `2x` overbright, EXP2 fog, skyboxes,
+  OGG soundtrack + underwater EFX, and fixed `72 Hz` physics.
 - [2026-12-12 Retail Quake 1 (`q1`) support](fntech2/2026-12-12-q1-retail-support.md)
   ([JSON](fntech2/2026-12-12-q1-retail-support.json)) — immutable `q1` profile,
   WAD2/BSP29/`2PSB`/`BSP2`/MDL/SPR on OpenGL & Vulkan, 64-bit-safe QuakeC v6

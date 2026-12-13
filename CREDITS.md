@@ -104,6 +104,13 @@ remain authoritative.
   (`src/server/kingpin_proxy/`), Protocol `31`/`32` wire & `.dm2` demo codec
   (`inc/common/kingpin_proto.h`, `src/common/kingpin_proto.c`), and Kingpin
   client/HUD/audio/effects subsystem (`src/client/kingpin_client.{h,c}`).
+- **SiN clean-room interoperability subsystem**: `inc/format/sin.h`,
+  `src/common/sin_assets.c`, `src/common/sin_model.c`, `inc/shared/sin_game.h`,
+  and `src/server/sin_proxy/` are clean-room `GPL-2.0-or-later` implementations
+  built from published id Tech 2 / SiN format specifications, Ritual
+  Entertainment's published SiN mod SDK conventions, and lawful black-box
+  interoperability observation of user-supplied SiN installations. No retail
+  SiN game data, `.sin` archives, or DLLs are redistributed.
 - **Heretic II clean-room interoperability subsystem**: `inc/format/heretic2.h`,
   `src/common/heretic2_assets.c`, `inc/shared/heretic2_game.h`,
   `src/common/h2_quake2_shim.c`, `src/common/h2_shim_host.c`,
@@ -122,6 +129,14 @@ remain authoritative.
   `inc/format/dkm.h`, `src/common/dkm.c`), built-in clean-room server runtime
   (`src/daikatana/`), and HUD (`src/client/daikatana_hud.c`). No proprietary or
   unlicensed Daikatana engine/DLL code was consulted or incorporated.
+- **Anachronox clean-room interoperability subsystem**: `inc/format/anachronox.h`,
+  `inc/format/anox_model.h`, `src/common/anox_assets.c`,
+  `src/common/anox_model.c`, `src/anachronox/`, and `src/client/anox_hud.c` are
+  clean-room `GPL-2.0-or-later` implementations built from published id Tech 2 /
+  Anachronox format specifications and lawful black-box interoperability
+  observation of user-supplied retail and official demo installations. No
+  proprietary Anachronox game data, `.dat` archives, or retail DLLs are
+  redistributed.
 - [UFO: Alien Invasion](https://github.com/ufoaiorg/ufoai) (`ufoai_2.5` branch,
   by the UFO:AI team and contributors, GPL-2.0-or-later, pinned reference
   [`59e97870caaab03960e4ea7d16b2de3c18898c94`](https://github.com/ufoaiorg/ufoai/commit/59e97870caaab03960e4ea7d16b2de3c18898c94)):
@@ -138,13 +153,17 @@ remain authoritative.
   GNU `.mo` reader (`src/ufoai/client/cl_i18n.cpp`). No UFO:AI game data,
   archives, or native `game.dll` modules are redistributed.
 - **Soldier of Fortune clean-room interoperability subsystem**:
-  `inc/format/sof.h`, `src/common/sof_assets.c`, `inc/format/ghb.h`,
-  `src/common/ghb.c`, `src/sof/`, and `src/client/sof_hud.c` are clean-room
-  `GPL-2.0-or-later` implementations built from published id Tech 2 format
-  specifications and lawful black-box interoperability observation of
-  user-supplied retail and official demo installations. No proprietary or
-  unlicensed Soldier of Fortune engine or DLL code was consulted or
-  incorporated.
+  `inc/format/sof.h`, `src/common/sof_assets.c`, `src/common/sof_ghoul.c`,
+  `src/sof/`, and `src/client/sof_hud.c` are clean-room `GPL-2.0-or-later`
+  implementations built from published id Tech 2 format specifications and
+  lawful black-box interoperability observation of user-supplied retail and
+  official demo installations. No proprietary or unlicensed Soldier of Fortune
+  engine or DLL code was consulted or incorporated.
+- [Ironwail](https://github.com/andrei-drexler/ironwail) (GPL-2.0-or-later,
+  architectural reference only — no code copied): inspired fnTech2's clean-room
+  GPU-driven rendering optimizations (persistent coherent rings, compute
+  clustered dynamic lighting, GPU compute lightstyles, bindless MDI, and
+  compute culling across OpenGL and Vulkan).
 
 ## Third-party libraries and components
 
@@ -197,8 +216,11 @@ provenance summaries.
 
 ## Trademarks
 
-Quake, Quake II, Quake II: The Reckoning, Quake II: Ground Zero, Quake II
-Rerelease, Kingpin, SiN, Heretic II, Daikatana, Anachronox, Gravity Bone, Thirty
-Flights of Loving, UFO: Alien Invasion, id Tech, Steam, and GOG are trademarks
-of their respective owners. fnTech2 is an independent, non-affiliated
-open-source engine project.
+Quake, Quake Rerelease, Hexen II, Portal of Praevus, Quake II, Quake II: The
+Reckoning, Quake II: Ground Zero, Quake II Rerelease, Zaero, Juggernaut: The
+New Story, SiN, Wages of Sin, Heretic II, Kingpin: Life of Crime, Daikatana,
+Soldier of Fortune, Anachronox, Gravity Bone, Thirty Flights of Loving, AQtion,
+D-Day: Normandy, Digital Paint: Paintball 2, UFO: Alien Invasion, id Tech,
+Steam, GOG, Xbox, 3dfx Voodoo, PlayStation, and Nintendo 64 are trademarks of
+their respective owners. fnTech2 is an independent, non-affiliated open-source
+engine project.

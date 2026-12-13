@@ -50,6 +50,19 @@ replace, [`LICENSE`](LICENSE) or the licenses shipped with each dependency.
   observation of the official 1999 Kingpin Demo as format, ABI, and wire
   references. No retail or demo Kingpin game data, archives, or native DLLs are
   redistributed.
+- **Quake 1 & Hexen II clean-room runtimes**: `inc/q1/` and `src/q1/` (QuakeC
+  v6 / FTE v7 / CSQC VMs, HexenC v6 VM, WAD2, BSP29/2PSB/BSP2/BSPX, MDL/RAPO/
+  SPR, NetQuake `15`/`666`/`999`, Raven `18`/`19`) are authored cleanly under
+  `GPL-2.0-or-later` using id Software's GPL-2.0-or-later Quake source release,
+  Raven Software's GPL-2.0-or-later Hexen II source release, and FTEQW
+  reference observations. No retail Quake or Hexen II game data, `QuakeEX.kpf`,
+  or `progs.dat` binaries are redistributed.
+- **SiN clean-room interoperability subsystem**: `inc/format/sin.h`,
+  `src/common/sin_assets.c`, `src/common/sin_model.c`, `inc/shared/sin_game.h`,
+  and `src/server/sin_proxy/` are authored cleanly under `GPL-2.0-or-later`
+  from published format specifications, Ritual Entertainment's published SiN
+  mod SDK conventions, and lawful black-box observation of user-supplied SiN
+  installations. No retail SiN data, `.sin` archives, or DLLs are redistributed.
 - **Heretic II clean-room interoperability subsystem**: `inc/format/heretic2.h`,
   `src/common/heretic2_assets.c`, `inc/shared/heretic2_game.h`,
   `src/common/h2_quake2_shim.c`, `src/common/h2_shim_host.c`,
@@ -71,6 +84,20 @@ replace, [`LICENSE`](LICENSE) or the licenses shipped with each dependency.
   only) alongside black-box observation of official free Daikatana Demo assets.
   No proprietary Daikatana game data, retail DLLs, or unlicensed source code are
   used or redistributed.
+- **Anachronox clean-room interoperability subsystem**: `inc/format/anachronox.h`,
+  `inc/format/anox_model.h`, `src/common/anox_assets.c`,
+  `src/common/anox_model.c`, `src/anachronox/`, and `src/client/anox_hud.c` are
+  authored cleanly under `GPL-2.0-or-later` from published format
+  specifications and lawful black-box observation of user-supplied retail and
+  official demo installations. No Anachronox `.dat` archives or retail DLLs are
+  redistributed.
+- **Soldier of Fortune clean-room interoperability subsystem**:
+  `inc/format/sof.h`, `src/common/sof_assets.c`, `src/common/sof_ghoul.c`,
+  `src/sof/`, and `src/client/sof_hud.c` are authored cleanly under
+  `GPL-2.0-or-later` from published id Tech 2 format specifications and lawful
+  black-box observation of user-supplied retail and official demo
+  installations. No Soldier of Fortune game data, `.pak` archives, or retail
+  DLLs are redistributed.
 - **UFO: Alien Invasion 2.5 runtime adaptation**: `src/ufoai/` and
   `inc/ufoai/ufoai_bridge.h` adapt UFO:AI's `GPL-2.0-or-later` 2.5 engine
   sources from [ufoaiorg/ufoai](https://github.com/ufoaiorg/ufoai) (`ufoai_2.5`

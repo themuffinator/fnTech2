@@ -20,8 +20,10 @@ a fourth version component.
   series.
 - **Minor**: new functionality or new game-profile milestones during `0.x`.
 - **Major**: `1.0.0` requires passing the unified compatibility gates and
-  release sign-off in [`COMPATIBILITY.md`](COMPATIBILITY.md) for all initial
-  profiles (`q2`, `q2-demo`, `q2-test`, `q2re`).
+  release sign-off in [`COMPATIBILITY.md`](COMPATIBILITY.md) for the `1.0`
+  core Quake II milestone (`q2`, `q2-demo`, `q2-test`, `q2re`), while all
+  nineteen registered id Tech 2 profiles remain included in every release build
+  with their honest status recorded in the ledger.
 
 Once published, never reuse a version or move a published tag.
 
