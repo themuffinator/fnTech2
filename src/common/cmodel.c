@@ -91,13 +91,19 @@ static void load_entstring_override(cm_t *cm)
     }
     ret = FS_LoadFileEx(buffer, (void **)&data, 0, TAG_CMODEL);
 
-    // fall back to unhashed `<path>/<mapname>.ent'
+    // fall back to unhashed `<path>/<mapname>.ent'.
+    // When the BSP belongs to the active mod directory (e.g. jugfull/maps/base1.bsp),
+    // restrict unhashed .ent lookup to FS_PATH_GAME so an unhashed baseq2/maps/base1.ent
+    // never bleeds onto a mod's replacement map.
     if (ret == Q_ERR(ENOENT)) {
+        unsigned unhashed_flags = 0;
+        if (fs_game && fs_game->string[0] && FS_FileExistsEx(bsp->name, FS_PATH_GAME))
+            unhashed_flags = FS_PATH_GAME;
         if (Q_snprintf(buffer, sizeof(buffer), "%s/%s.ent", path, name) >= sizeof(buffer)) {
             ret = Q_ERR(ENAMETOOLONG);
             goto fail;
         }
-        ret = FS_LoadFileEx(buffer, (void **)&data, 0, TAG_CMODEL);
+        ret = FS_LoadFileEx(buffer, (void **)&data, unhashed_flags, TAG_CMODEL);
     }
     if (ret == Q_ERR(ENOENT))
         return;

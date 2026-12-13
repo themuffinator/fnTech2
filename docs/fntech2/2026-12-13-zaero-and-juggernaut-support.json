@@ -90,16 +90,33 @@
         "ui_badge": "kmq2 ABI",
         "gamedll_diagnostic": true
       },
-      "juggernaut_synthetic_fixture_and_ent_mapfix": {
+      "juggernaut_retail_1998_cd_25_map_sweep": {
         "status": "pass",
-        "evidence_level": "Fixture",
-        "retail_media_available": false,
+        "evidence_level": "Live",
+        "retail_media": "Juggernaut (USA) 1998 CD (DATA1.CAB -> JUGFULL/)",
+        "maps_loaded": 25,
+        "sp_maps": 21,
+        "dm_maps": 4,
         "cli_auto_dir": "jugfull",
         "baseq2_dll_inheritance": true,
-        "ent_crc_loaded": "maps/jug13@0da2.ent",
-        "ent_malformed_rejected": "maps/jug19@50c5.ent (*999 out of range)",
-        "vfs_cin_streamed": "video/jugintro.cin",
-        "save_load_roundtrip": true,
+        "unhashed_base1_ent_isolated": true,
+        "coop_jugend_pcx_nextserver": "gamemap \"!*base1\""
+      },
+      "juggernaut_retail_yamagi_ent_mapfixes": {
+        "status": "pass",
+        "evidence_level": "Live",
+        "loaded_crc_mapfixes": ["maps/jug13@7ed4.ent", "maps/jug19@a903.ent"],
+        "malformed_ent_rejected": "maps/jug19@50c5.ent (*999 out of range, synthetic fixture)"
+      },
+      "juggernaut_retail_opengl_vulkan_demos_cin_saves_mp": {
+        "status": "pass",
+        "evidence_level": "Live",
+        "maps_rendered": ["base1", "jug2", "jug3", "jug13", "jug19", "jug21", "jdm1"],
+        "custom_assets_verified": ["models/monsters/infantry (Behemoth)", "models/monsters/berserk (Chimp)", "models/weapons/v_hyperb & g_hyperb (Blender)", "766 WAL textures", "env1_-env4_ skies"],
+        "cinematic_verified": "video/ntro.cin -> base1",
+        "retail_protocol26_demos": ["demos/demo1.dm2", "demos/demo2.dm2"],
+        "save_load_roundtrip": "jug13 (with jug13@7ed4.ent)",
+        "multiplayer_maps": ["jdm1", "jug13"],
         "protocols": [34, 36]
       },
       "non_regression_q2re_win64_and_q2_win32": {
@@ -113,7 +130,6 @@
     { "task": "Q2CL-02", "status": "Partial" }
   ],
   "open_external_items": [
-    "Juggernaut: Live runtime verification against a user-supplied retail 1998 Juggernaut CD pak0.pak (synthetic fixture and Yamagi .ent mechanisms are verified)",
     "Q2CL-02: Remaining external classic mods not present in local fixtures (Chaos DM, LMCTF, Weapons Factory, Rocket Arena 2, Freeze Tag)"
   ]
 }

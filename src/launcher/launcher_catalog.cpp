@@ -656,15 +656,9 @@ bool ParseUnsignedSuffix(const std::string &s, std::size_t pos, int &out)
 
 int JuggernautCampaignRank(const std::string &lower)
 {
-    static const char *const kOrder[] = {
-        "jug1", "jug11", "jug9", "jug16", "jug18",
-        "jug8", "jug3", "jug17", "jug10", "jug19", "jug13"
-    };
-    for (std::size_t i = 0; i < sizeof(kOrder) / sizeof(kOrder[0]); ++i) {
-        if (lower == kOrder[i]) return int(i);
-    }
+    if (lower == "base1") return 0;
     int num = 0;
-    if (lower.rfind("jug", 0) == 0 && ParseUnsignedSuffix(lower, 3, num)) return 100 + num;
+    if (lower.rfind("jug", 0) == 0 && ParseUnsignedSuffix(lower, 3, num) && num > 0) return num;
     if (lower.rfind("jdm", 0) == 0 && ParseUnsignedSuffix(lower, 3, num)) return 500 + num;
     if (lower.rfind("jugdm", 0) == 0 && ParseUnsignedSuffix(lower, 5, num)) return 500 + num;
     return 10000;
@@ -693,6 +687,7 @@ std::vector<std::string> FindMaps(const Installation &installation,
     const bool isJuggernaut =
         modLower == "juggernaut" || modLower == "jugfull" ||
         modLower == "jugg" || modLower == "jug" || modLower == "canopy" ||
+        modMaps.find("jug2") != modMaps.end() ||
         modMaps.find("jug1") != modMaps.end();
     if (isZaero) {
         std::stable_sort(orderedModMaps.begin(), orderedModMaps.end(),

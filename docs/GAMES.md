@@ -114,19 +114,21 @@ behind each gate.
   `server.ssv` savegames are enabled by default for `q2` (auto-detecting
   `SSV2`/`SAV2` vs retail binary on load).
 - **Current status**: Playable on Windows x86 (`win32-dev`). Retail `3.20`
-  `baseq2`, `xatrix`, `rogue`, `ctf`, and full retail *Zaero* (`zaero/gamex86.dll`,
+  `baseq2`, `xatrix`, `rogue`, `ctf`, full retail *Zaero* (`zaero/gamex86.dll`,
   20/20 maps, VFS `elogo.cin`+`zlogo.cin`, Visor HUD, 4 Protocol `31` demos,
-  classic saves, live Vulkan `mod_switch`, Protocol `34`/`36` MP) on OpenGL &
-  Vulkan, 8 classic community mods (`oblivion`, `lithium`, `3tctf`, `opentdm`,
-  `coopordie`, `stroggdm`, `gladiator`, `tourney`), *Juggernaut* fixture/Yamagi
-  `.ent` mapfixes, archive precedence & corrupt `.pak` rejection, bidirectional
-  retail 1998 `quake2.exe` ↔ `fnTech2` OpenGL classic saves, multi-protocol
-  demos (`26`, `31`, `32`, `33`, `34` + `record` + `.mvd2`/GTV), bidirectional
-  Protocol `34` multiplayer interop against retail `quake2.exe`, and Linux
-  `libcurl` HTTP asset downloads are verified. Live verification against a
-  retail 1998 *Juggernaut* CD `pak0.pak`, standalone `3.05`–`3.19` retail DLL
-  probes, full manual campaign playthroughs, and physical audio/controller
-  sign-off remain open.
+  classic saves, live Vulkan `mod_switch`, Protocol `34`/`36` MP), and full
+  retail 1998 *Juggernaut* CD (`jugfull/`, 25/25 maps `base1`–`jug21` +
+  `jdm1`/`2`/`4`/`5`, real Yamagi `jug13@7ed4.ent`/`jug19@a903.ent` mapfixes,
+  `ntro.cin`, 2 Protocol `26` demos, custom models/textures/skies, classic
+  saves, Protocol `34`/`36` MP) on OpenGL & Vulkan, 8 classic community mods
+  (`oblivion`, `lithium`, `3tctf`, `opentdm`, `coopordie`, `stroggdm`,
+  `gladiator`, `tourney`), archive precedence & corrupt `.pak` rejection,
+  bidirectional retail 1998 `quake2.exe` ↔ `fnTech2` OpenGL classic saves,
+  multi-protocol demos (`26`, `31`, `32`, `33`, `34` + `record` + `.mvd2`/GTV),
+  bidirectional Protocol `34` multiplayer interop against retail `quake2.exe`,
+  and Linux `libcurl` HTTP asset downloads are live-verified. Standalone
+  `3.05`–`3.19` retail DLL probes, full manual campaign playthroughs, and
+  physical audio/controller sign-off remain open.
 
 ## Quake II Demo (`q2-demo`)
 

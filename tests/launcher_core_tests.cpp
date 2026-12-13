@@ -507,11 +507,11 @@ void TestZaeroAndJuggernaut(const stdfs::path &scratch)
     WritePak(q2Root / "jugfull" / "pak0.pak", {
         { "maps/jug13.bsp", "x" },
         { "maps/jug19.bsp", "x" },
-        { "maps/jug1.bsp", "x" },
-        { "maps/jug11.bsp", "x" },
+        { "maps/base1.bsp", "x" },
+        { "maps/jug21.bsp", "x" },
         { "maps/jug9.bsp", "x" },
         { "maps/jug2.bsp", "x" },
-        { "maps/jdm2.bsp", "x" },
+        { "maps/jdm5.bsp", "x" },
         { "maps/jdm1.bsp", "x" },
     });
     WritePak(q2Root / "zaero_kmq2" / "pak0.pak", {
@@ -547,17 +547,17 @@ void TestZaeroAndJuggernaut(const stdfs::path &scratch)
     CHECK(zaeroMaps[5] == "zdm1");
     CHECK(zaeroMaps[6] == "zdm6");
 
-    // Campaign map sorting for Juggernaut (jug1, jug11, jug9, jug19, jug13, jug2, jdm1, jdm2, then base maps).
+    // Campaign map sorting for Juggernaut (base1, jug2, jug9, jug13, jug19, jug21, jdm1, jdm5, then base maps).
     const auto jugMaps = FindMaps(inst, q2, "jugfull");
     CHECK(jugMaps.size() >= 8);
-    CHECK(jugMaps[0] == "jug1");
-    CHECK(jugMaps[1] == "jug11");
+    CHECK(jugMaps[0] == "base1");
+    CHECK(jugMaps[1] == "jug2");
     CHECK(jugMaps[2] == "jug9");
-    CHECK(jugMaps[3] == "jug19");
-    CHECK(jugMaps[4] == "jug13");
-    CHECK(jugMaps[5] == "jug2");
+    CHECK(jugMaps[3] == "jug13");
+    CHECK(jugMaps[4] == "jug19");
+    CHECK(jugMaps[5] == "jug21");
     CHECK(jugMaps[6] == "jdm1");
-    CHECK(jugMaps[7] == "jdm2");
+    CHECK(jugMaps[7] == "jdm5");
 
 #ifdef _WIN32
     // Verify multi-arch engine dispatch across retail Zaero (x86), x64 Zaero,

@@ -75,6 +75,13 @@ const char *Q2Exp_ModFriendlyTitle(const char *mod, bool is_q1)
     return mod;
 }
 
+bool Q2Exp_IsCoopEndScreenPic(const char *name)
+{
+    if (!name || !name[0])
+        return false;
+    return !Q_stricmp(name, "victory.pcx") || !Q_stricmp(name, "jugend.pcx");
+}
+
 const char *Q2Exp_CoopVictoryNextMap(const char *mod, bool has_jug1_bsp)
 {
     if (Q2Exp_IsZaeroMod(mod))
@@ -168,23 +175,18 @@ static bool q2exp_parse_positive_suffix(const char *s, int *out_num)
 
 int Q2Exp_JuggernautMapSortKey(const char *stem)
 {
-    // Verified campaign progression from Juggernaut: The New Story for Quake II
-    static const char *const sp_order[] = {
-        "jug1", "jug11", "jug9", "jug16", "jug18",
-        "jug8", "jug3", "jug17", "jug10", "jug19", "jug13"
-    };
-
+    // Verified directly from retail 1998 Juggernaut CD target_changelevel graph:
+    // base1 ("THE DESCENT") -> jug2 ("ICE CAVES") -> ... -> jug21 ("Bauth Chamber")
+    // followed by deathmatch arenas jdm1, jdm2, jdm4, jdm5.
     if (!stem || !stem[0])
         return -1;
 
-    for (size_t i = 0; i < q_countof(sp_order); i++) {
-        if (!Q_stricmp(stem, sp_order[i]))
-            return (int)i;
-    }
+    if (!Q_stricmp(stem, "base1"))
+        return 0;
 
     int num = 0;
-    if (!Q_strncasecmp(stem, "jug", 3) && q2exp_parse_positive_suffix(stem + 3, &num))
-        return 100 + num;
+    if (!Q_strncasecmp(stem, "jug", 3) && q2exp_parse_positive_suffix(stem + 3, &num) && num > 0)
+        return num;
     if (!Q_strncasecmp(stem, "jdm", 3) && q2exp_parse_positive_suffix(stem + 3, &num))
         return 500 + num;
     if (!Q_strncasecmp(stem, "jugdm", 5) && q2exp_parse_positive_suffix(stem + 5, &num))

@@ -313,9 +313,38 @@ static bool MapDB_PopulateZaeroFallback(const char *mod_dir)
 
 static bool MapDB_PopulateJuggernautFallback(const char *mod_dir)
 {
-	static const char *const default_jug_order[] = {
-		"jug1", "jug11", "jug9", "jug16", "jug18",
-		"jug8", "jug3", "jug17", "jug10", "jug19", "jug13"
+	typedef struct {
+		const char *bsp;
+		const char *title;
+	} jug_default_entry_t;
+
+	// Verified directly from retail 1998 Juggernaut CD (JUGFULL/MAPS/*.BSP)
+	static const jug_default_entry_t default_jug_maps[] = {
+		{ "base1", "THE DESCENT" },
+		{ "jug2",  "ICE CAVES" },
+		{ "jug3",  "THE JUNGLE" },
+		{ "jug4",  "THE DESCENT WALL" },
+		{ "jug5",  "PROCESSING PLANT" },
+		{ "jug6",  "LIVING QUARTERS" },
+		{ "jug7",  "THE REC DECK" },
+		{ "jug8",  "THE LABS" },
+		{ "jug9",  "MEMORY CORE" },
+		{ "jug10", "THE COMMAND TOWER" },
+		{ "jug11", "THE FLIGHT DECK" },
+		{ "jug12", "BORDER TOWN" },
+		{ "jug13", "THE CIVIC CENTER" },
+		{ "jug14", "THE SEWERS" },
+		{ "jug15", "THE POWER PLANT" },
+		{ "jug16", "THE LANDING SITE" },
+		{ "jug17", "THE PRISON" },
+		{ "jug18", "BIOCHAMBERS" },
+		{ "jug19", "THE HEART OF DARKNESS" },
+		{ "jug20", "ENGINEERING" },
+		{ "jug21", "Bauth Chamber" },
+		{ "jdm1",  "Deathmatch 1" },
+		{ "jdm2",  "Deathmatch 2" },
+		{ "jdm4",  "Deathmatch 4" },
+		{ "jdm5",  "Deathmatch 5" },
 	};
 
 	const char *ep_id = (mod_dir && mod_dir[0]) ? mod_dir : "juggernaut";
@@ -341,9 +370,9 @@ static bool MapDB_PopulateJuggernautFallback(const char *mod_dir)
 		FS_FreeList(mod_bsps);
 
 	if (out_count == 0) {
-		for (size_t i = 0; i < q_countof(default_jug_order) && out_count < q_countof(sorted); i++) {
-			Q_strlcpy(sorted[out_count].stem, default_jug_order[i], sizeof(sorted[out_count].stem));
-			sorted[out_count].sort_key = (int)i;
+		for (size_t i = 0; i < q_countof(default_jug_maps) && out_count < q_countof(sorted); i++) {
+			Q_strlcpy(sorted[out_count].stem, default_jug_maps[i].bsp, sizeof(sorted[out_count].stem));
+			sorted[out_count].sort_key = Q2Exp_JuggernautMapSortKey(default_jug_maps[i].bsp);
 			out_count++;
 		}
 	}
@@ -371,12 +400,15 @@ static bool MapDB_PopulateJuggernautFallback(const char *mod_dir)
 		Q_strlcpy(m->bsp, stem, sizeof(m->bsp));
 		if (MapDB_ReadBspWorldspawnTitle(stem, title, sizeof(title))) {
 			Q_strlcpy(m->title, title, sizeof(m->title));
-		} else if (!Q_stricmp(stem, "jug13")) {
-			Q_strlcpy(m->title, "The Civic Center", sizeof(m->title));
-		} else if (!Q_stricmp(stem, "jug19")) {
-			Q_strlcpy(m->title, "The Heart of Darkness", sizeof(m->title));
 		} else {
-			Q_strlcpy(m->title, stem, sizeof(m->title));
+			const char *fallback_title = stem;
+			for (size_t d = 0; d < q_countof(default_jug_maps); d++) {
+				if (!Q_stricmp(stem, default_jug_maps[d].bsp)) {
+					fallback_title = default_jug_maps[d].title;
+					break;
+				}
+			}
+			Q_strlcpy(m->title, fallback_title, sizeof(m->title));
 		}
 		Q_strlcpy(m->episode, ep_id, sizeof(m->episode));
 		Q_strlcpy(m->short_name, "JUG", sizeof(m->short_name));
@@ -729,7 +761,8 @@ static void MapDB_PopulateClassicFallback(void)
 		MapDB_PopulateZaeroFallback(fs_game->string);
 		return;
 	} else if (fs_game && (Q2Exp_IsJuggernautMod(fs_game->string) ||
-	                       (fs_game->string[0] && FS_FileExistsEx("maps/jug1.bsp", FS_PATH_GAME)))) {
+	                       (fs_game->string[0] && (FS_FileExistsEx("maps/jug2.bsp", FS_PATH_GAME) ||
+	                                               FS_FileExistsEx("maps/jug1.bsp", FS_PATH_GAME))))) {
 		MapDB_PopulateJuggernautFallback(fs_game->string);
 		return;
 	} else if (fs_game && fs_game->string[0]) {

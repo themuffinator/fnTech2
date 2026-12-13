@@ -81,6 +81,14 @@ static void test_mod_recognition_and_titles(void)
 
 static void test_coop_victory_next_map(void)
 {
+    CHECK(Q2Exp_IsCoopEndScreenPic("victory.pcx"));
+    CHECK(Q2Exp_IsCoopEndScreenPic("VICTORY.PCX"));
+    CHECK(Q2Exp_IsCoopEndScreenPic("jugend.pcx"));
+    CHECK(Q2Exp_IsCoopEndScreenPic("JUGEND.PCX"));
+    CHECK(!Q2Exp_IsCoopEndScreenPic("help.pcx"));
+    CHECK(!Q2Exp_IsCoopEndScreenPic(""));
+    CHECK(!Q2Exp_IsCoopEndScreenPic(NULL));
+
     CHECK(!strcmp(Q2Exp_CoopVictoryNextMap("zaero", false), "zbase1"));
     CHECK(!strcmp(Q2Exp_CoopVictoryNextMap("zaereo", false), "zbase1"));
     CHECK(!strcmp(Q2Exp_CoopVictoryNextMap("jugfull", true), "jug1"));
@@ -150,15 +158,15 @@ static void test_map_ordering_and_worldspawn_parsing(void)
     CHECK(Q2Exp_ZaeroMapSortKey("zdm1") < Q2Exp_ZaeroMapSortKey("zdm6"));
     CHECK(Q2Exp_ZaeroMapSortKey("base1") < 0);
 
-    CHECK(Q2Exp_JuggernautMapSortKey("jug1") == 0);
-    CHECK(Q2Exp_JuggernautMapSortKey("jug1") < Q2Exp_JuggernautMapSortKey("jug11"));
-    CHECK(Q2Exp_JuggernautMapSortKey("jug11") < Q2Exp_JuggernautMapSortKey("jug9"));
-    CHECK(Q2Exp_JuggernautMapSortKey("jug19") < Q2Exp_JuggernautMapSortKey("jug13"));
-    CHECK(Q2Exp_JuggernautMapSortKey("jug13") < Q2Exp_JuggernautMapSortKey("jug2"));
-    CHECK(Q2Exp_JuggernautMapSortKey("jug2") < Q2Exp_JuggernautMapSortKey("jug20"));
-    CHECK(Q2Exp_JuggernautMapSortKey("jug20") < Q2Exp_JuggernautMapSortKey("jdm1"));
-    CHECK(Q2Exp_JuggernautMapSortKey("jdm1") < Q2Exp_JuggernautMapSortKey("jdm2"));
-    CHECK(Q2Exp_JuggernautMapSortKey("base1") < 0);
+    CHECK(Q2Exp_JuggernautMapSortKey("base1") == 0);
+    CHECK(Q2Exp_JuggernautMapSortKey("base1") < Q2Exp_JuggernautMapSortKey("jug2"));
+    CHECK(Q2Exp_JuggernautMapSortKey("jug2") < Q2Exp_JuggernautMapSortKey("jug3"));
+    CHECK(Q2Exp_JuggernautMapSortKey("jug9") < Q2Exp_JuggernautMapSortKey("jug13"));
+    CHECK(Q2Exp_JuggernautMapSortKey("jug13") < Q2Exp_JuggernautMapSortKey("jug19"));
+    CHECK(Q2Exp_JuggernautMapSortKey("jug19") < Q2Exp_JuggernautMapSortKey("jug21"));
+    CHECK(Q2Exp_JuggernautMapSortKey("jug21") < Q2Exp_JuggernautMapSortKey("jdm1"));
+    CHECK(Q2Exp_JuggernautMapSortKey("jdm1") < Q2Exp_JuggernautMapSortKey("jdm5"));
+    CHECK(Q2Exp_JuggernautMapSortKey("q2dm1") < 0);
 
     CHECK(Q2Exp_IsJuggernautDmMap("jdm1"));
     CHECK(Q2Exp_IsJuggernautDmMap("JDM2"));

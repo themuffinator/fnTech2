@@ -377,11 +377,13 @@ bool SV_ParseMapCmd(mapcmd_t *cmd)
             else
                 Cvar_Set("nextserver", "");
 
-            // special hack for end game screen in coop mode
-            if (Cvar_VariableInteger("coop") && !Q_stricmp(s, "victory.pcx")) {
+            // special hack for end game screen in coop mode (victory.pcx / Juggernaut jugend.pcx)
+            if (Cvar_VariableInteger("coop") && Q2Exp_IsCoopEndScreenPic(s)) {
+                const bool has_jug1_only = FS_FileExistsEx("maps/jug1.bsp", FS_PATH_GAME) &&
+                                           !FS_FileExistsEx("maps/base1.bsp", FS_PATH_GAME);
                 const char *next_map = Q2Exp_CoopVictoryNextMap(
                     fs_game ? fs_game->string : "",
-                    FS_FileExists("maps/jug1.bsp"));
+                    has_jug1_only);
                 Cvar_Set("nextserver", va("gamemap \"!*%s\"", next_map));
             }
             return true;

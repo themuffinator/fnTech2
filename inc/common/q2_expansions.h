@@ -27,6 +27,7 @@ bool        Q2Exp_IsClassicZaeroMod(const char *mod);
 bool        Q2Exp_IsJuggernautMod(const char *mod);
 
 const char *Q2Exp_ModFriendlyTitle(const char *mod, bool is_q1);
+bool        Q2Exp_IsCoopEndScreenPic(const char *name);
 const char *Q2Exp_CoopVictoryNextMap(const char *mod, bool has_jug1_bsp);
 
 bool        Q2Exp_ShouldAllowIndexOverflow(int cvar_val, int g_features_val,
