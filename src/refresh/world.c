@@ -739,6 +739,8 @@ void GL_DrawWorld(void)
 
     GL_Flush3D();
 
+    GL_WorldMdi_BuildHiZ();
+
     R_DrawSkyBox();
     GL_DebugGroupEnd(&debug_group);
 }

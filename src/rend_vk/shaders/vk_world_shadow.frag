@@ -1,4 +1,7 @@
 #version 450
+#ifdef VK_WORLD_BINDLESS_MDI
+#extension GL_EXT_nonuniform_qualifier : require
+#endif
 
 #define VK_WORLD_VERTEX_FULLBRIGHT 2u
 #define VK_WORLD_VERTEX_ALPHATEST 4u
@@ -34,7 +37,11 @@ struct shadow_dlight_t {
     vec4 shadow_pages1;
 };
 
+#ifdef VK_WORLD_BINDLESS_MDI
+layout(set = 0, binding = 0) uniform sampler2D tex_samplers[2048];
+#else
 layout(set = 0, binding = 0) uniform sampler2D tex_sampler;
+#endif
 layout(set = 1, binding = 0) uniform sampler2D lm_sampler;
 layout(set = 2, binding = 0) uniform sampler2DArray shadow_sampler[VK_SHADOW_RESOLUTION_POOL_COUNT];
 layout(set = 2, binding = 3) uniform sampler2DArrayShadow shadow_sampler_cmp[VK_SHADOW_RESOLUTION_POOL_COUNT];
@@ -60,9 +67,20 @@ layout(std140, set = 2, binding = 1) uniform ShadowPages {
 };
 layout(set = 2, binding = 2) uniform sampler2DArray shadow_moments[VK_SHADOW_RESOLUTION_POOL_COUNT];
 layout(std430, set = 2, binding = 4) readonly buffer LightClusters {
-    uvec2 masks[];
+    uvec4 masks[];
 } light_clusters;
+layout(std430, set = 2, binding = 5) readonly buffer LightTable {
+    shadow_dlight_t lights[];
+} light_table;
+#ifdef VK_WORLD_BINDLESS_MDI
+layout(set = 0, binding = 1) uniform sampler2D glow_samplers[2048];
+#define VK_SAMPLE_DIFFUSE(uv) sample_retro_base(tex_samplers[nonuniformEXT(in_mat_index)], (uv))
+#define VK_SAMPLE_GLOW(uv)    texture(glow_samplers[nonuniformEXT(in_mat_index)], (uv))
+#else
 layout(set = 0, binding = 1) uniform sampler2D glow_sampler;
+#define VK_SAMPLE_DIFFUSE(uv) sample_retro_base(tex_sampler, (uv))
+#define VK_SAMPLE_GLOW(uv)    texture(glow_sampler, (uv))
+#endif
 #ifdef VK_WORLD_ANIMATED
 layout(set = 3, binding = 0) uniform sampler2D refract_sampler;
 #endif
@@ -73,6 +91,9 @@ layout(location = 2) in vec4 in_color;
 layout(location = 3) flat in uint in_flags;
 layout(location = 4) in vec3 in_world_pos;
 layout(location = 5) in vec3 in_normal;
+#ifdef VK_WORLD_BINDLESS_MDI
+layout(location = 6) flat in uint in_mat_index;
+#endif
 #ifdef VK_WORLD_ANIMATED
 layout(location = 6) flat in float in_time;
 layout(location = 7) flat in float in_refraction_scale;
@@ -482,7 +503,7 @@ float shadow_factor_for_light(shadow_dlight_t light, vec3 world_pos,
 }
 
 vec3 eval_dynamic_light(int i, vec3 world_pos, vec3 normal) {
-    shadow_dlight_t light = shadow_dlights[i];
+    shadow_dlight_t light = light_table.lights[i];
     vec3 light_dir = light.position_radius.xyz - world_pos;
     float light_radius = light.position_radius.w;
     float dist2 = dot(light_dir, light_dir);
@@ -534,7 +555,8 @@ vec3 calc_dynamic_lights(vec3 world_pos, vec3 normal) {
         return vec3(0.0);
     }
 
-    uvec2 mask;
+    uvec4 m0 = uvec4(0u);
+    uvec4 m1 = uvec4(0u);
     if (cluster_view_origin.w > 0.5) {
         int tx = clamp(int((gl_FragCoord.x - cluster_viewport.x) *
                            cluster_viewport.z * 16.0), 0, 15);
@@ -543,23 +565,26 @@ vec3 calc_dynamic_lights(vec3 world_pos, vec3 normal) {
         float depth = 1.0 / max(gl_FragCoord.w, 1e-6);
         int tz = clamp(int(floor(log2(max(depth, cluster_depth.x)) *
                                  cluster_depth.z + cluster_depth.w)), 0, 23);
-        mask = light_clusters.masks[tx + ty * 16 + tz * 128];
+        int base = (tx + ty * 16 + tz * 128) * 2;
+        m0 = light_clusters.masks[base];
+        m1 = light_clusters.masks[base + 1];
     } else {
         uint c = uint(clamp(count, 0, VK_SHADOW_MAX_DLIGHTS));
-        mask.x = (c >= 32u) ? 0xFFFFFFFFu : ((1u << c) - 1u);
-        mask.y = (c > 32u) ? ((c >= 64u) ? 0xFFFFFFFFu : ((1u << (c - 32u)) - 1u)) : 0u;
+        m0.x = (c >= 32u) ? 0xFFFFFFFFu : ((1u << c) - 1u);
+        m0.y = (c > 32u) ? ((c >= 64u) ? 0xFFFFFFFFu : ((1u << (c - 32u)) - 1u)) : 0u;
     }
 
     vec3 shade = vec3(0.0);
-    while ((mask.x | mask.y) != 0u) {
+    while ((m0.x | m0.y | m0.z | m0.w | m1.x | m1.y | m1.z | m1.w) != 0u) {
         int idx;
-        if (mask.x != 0u) {
-            idx = findLSB(mask.x);
-            mask.x &= mask.x - 1u;
-        } else {
-            idx = 32 + findLSB(mask.y);
-            mask.y &= mask.y - 1u;
-        }
+        if (m0.x != 0u)      { idx =       findLSB(m0.x); m0.x &= m0.x - 1u; }
+        else if (m0.y != 0u) { idx =  32 + findLSB(m0.y); m0.y &= m0.y - 1u; }
+        else if (m0.z != 0u) { idx =  64 + findLSB(m0.z); m0.z &= m0.z - 1u; }
+        else if (m0.w != 0u) { idx =  96 + findLSB(m0.w); m0.w &= m0.w - 1u; }
+        else if (m1.x != 0u) { idx = 128 + findLSB(m1.x); m1.x &= m1.x - 1u; }
+        else if (m1.y != 0u) { idx = 160 + findLSB(m1.y); m1.y &= m1.y - 1u; }
+        else if (m1.z != 0u) { idx = 192 + findLSB(m1.z); m1.z &= m1.z - 1u; }
+        else                 { idx = 224 + findLSB(m1.w); m1.w &= m1.w - 1u; }
         shade += eval_dynamic_light(idx, world_pos, normal);
     }
 
@@ -761,7 +786,7 @@ void main() {
         uv += warp_ofs;
     }
 #endif
-    vec4 base = sample_retro_base(tex_sampler, uv);
+    vec4 base = VK_SAMPLE_DIFFUSE(uv);
 #ifdef VK_WORLD_LIGHTMAP_DEBUG
     // r_lightmap mirrors OpenGL's diagnostic view: render the combined
     // authored lightmap on a white base without material emission or scene
@@ -813,7 +838,7 @@ void main() {
 #ifndef VK_WORLD_LIGHTMAP_DEBUG
             // GL's wall glow map uses alpha, not RGB, to raise the authored
             // lightmap toward white before dynamic lighting/modulate is applied.
-            glow_sample = texture(glow_sampler, uv).a;
+            glow_sample = VK_SAMPLE_GLOW(uv).a;
             has_glowmap = true;
             float glow_scale = shadow_glowmap_tuning.x;
             if ((in_flags & VK_WORLD_VERTEX_INTENSITY) != 0u) {
@@ -874,7 +899,7 @@ void main() {
         }
         mrt_emission = base.rgb * (glow_alpha * fog_atten);
     } else if ((in_flags & VK_WORLD_VERTEX_GLOWMAP) != 0u) {
-        float glow_alpha = texture(glow_sampler, uv).a * shadow_glowmap_tuning.x;
+        float glow_alpha = VK_SAMPLE_GLOW(uv).a * shadow_glowmap_tuning.x;
         if ((in_flags & VK_WORLD_VERTEX_INTENSITY) != 0u) {
             glow_alpha *= max(shadow_moment_tuning.z, 1.0);
         }

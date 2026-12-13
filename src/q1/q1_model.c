@@ -537,7 +537,13 @@ int Q1_LoadBakedBSPItem(const char *path, const byte *raw, size_t len, q1_baked_
     memset(out, 0, sizeof(*out));
 
     bsp_t *bsp = NULL;
-    int ret = BSP_LoadQ1(path ? path : "*q1item.bsp", raw, len, &bsp);
+    int ret = Q_ERR_FAILURE;
+    if (path && path[0] && path[0] != '*') {
+        ret = BSP_Load(path, &bsp);
+    }
+    if (ret < 0 || !bsp) {
+        ret = BSP_LoadQ1(path ? path : "*q1item.bsp", raw, len, &bsp);
+    }
     if (ret < 0 || !bsp || !bsp->q1_data) {
         return ret < 0 ? ret : Q_ERR_INVALID_FORMAT;
     }

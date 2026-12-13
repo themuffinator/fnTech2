@@ -8,7 +8,7 @@ Copyright (C) 2026
 #include "renderer/shadow_frontend.h"
 
 #define VK_SHADOW_MAX_PAGES 64
-#define VK_SHADOW_MAX_RESOLUTION 1024
+#define VK_SHADOW_MAX_RESOLUTION 2048
 #define VK_SHADOW_FILTER_SPEC_COUNT 4
 
 bool VK_Shadow_Init(vk_context_t *ctx);
@@ -41,3 +41,4 @@ const char *VK_Shadow_DescribeMaterialization(void *userdata);
 void VK_Shadow_RecordUploads(VkCommandBuffer cmd);
 void VK_Shadow_Record(VkCommandBuffer cmd);
 void VK_Shadow_RecordClusterCompute(VkCommandBuffer cmd);
+void VK_Shadow_InvalidateMd5Descriptors(void);

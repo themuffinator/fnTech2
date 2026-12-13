@@ -244,3 +244,102 @@ void R_LightClusterComputeCpu(const renderer_light_cluster_uniform_t *u,
         }
     }
 }
+
+void R_LightClusterComputeCpu256(
+    const renderer_light_cluster_uniform_t *u,
+    const float (*light_pos_radius)[4],
+    int num_lights,
+    uint32_t out_masks[R_LIGHT_CLUSTER_COUNT][R_LIGHT_CLUSTER_MASK_WORDS_SSBO])
+{
+    if (!u || !out_masks) {
+        return;
+    }
+
+    memset(out_masks, 0, R_LIGHT_CLUSTER_BUFFER_BYTES_SSBO);
+    const int count = Q_clip(num_lights, 0, (int)R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO);
+    if (count <= 0 || !light_pos_radius) {
+        return;
+    }
+
+    const float z_near = u->depth_params[0];
+    const float z_far = u->depth_params[1];
+    const float ratio = z_far / max(z_near, 1e-4f);
+    const float tan_x = u->view_right[3];
+    const float tan_y = u->view_up[3];
+    const bool y_flip = u->view_forward[3] > 0.5f;
+
+    float light_view[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO][4];
+    for (int i = 0; i < count; i++) {
+        vec3_t delta;
+        VectorSubtract(light_pos_radius[i], u->view_origin, delta);
+        light_view[i][0] = DotProduct(u->view_right, delta);
+        light_view[i][1] = DotProduct(u->view_up, delta);
+        light_view[i][2] = DotProduct(u->view_forward, delta);
+        light_view[i][3] = light_pos_radius[i][3];
+    }
+
+    for (uint32_t tz = 0; tz < R_LIGHT_CLUSTER_Z; tz++) {
+        const float d_min = (tz == 0u)
+            ? 0.0f
+            : z_near * powf(ratio, (float)tz / (float)R_LIGHT_CLUSTER_Z);
+        const float d_max = (tz == R_LIGHT_CLUSTER_Z - 1u)
+            ? max(z_far * 4.0f, 65536.0f)
+            : z_near * powf(ratio, (float)(tz + 1u) / (float)R_LIGHT_CLUSTER_Z);
+
+        for (uint32_t ty = 0; ty < R_LIGHT_CLUSTER_Y; ty++) {
+            float ndc_y0, ndc_y1;
+            if (y_flip) {
+                ndc_y0 = 1.0f - ((float)(ty + 1u) / (float)R_LIGHT_CLUSTER_Y) * 2.0f;
+                ndc_y1 = 1.0f - ((float)ty / (float)R_LIGHT_CLUSTER_Y) * 2.0f;
+            } else {
+                ndc_y0 = ((float)ty / (float)R_LIGHT_CLUSTER_Y) * 2.0f - 1.0f;
+                ndc_y1 = ((float)(ty + 1u) / (float)R_LIGHT_CLUSTER_Y) * 2.0f - 1.0f;
+            }
+            const float y0_near = ndc_y0 * tan_y * d_min;
+            const float y0_far = ndc_y0 * tan_y * d_max;
+            const float y1_near = ndc_y1 * tan_y * d_min;
+            const float y1_far = ndc_y1 * tan_y * d_max;
+            const float box_min_y = min(y0_near, y0_far) - 1.0f;
+            const float box_max_y = max(y1_near, y1_far) + 1.0f;
+
+            for (uint32_t tx = 0; tx < R_LIGHT_CLUSTER_X; tx++) {
+                const float ndc_x0 =
+                    ((float)tx / (float)R_LIGHT_CLUSTER_X) * 2.0f - 1.0f;
+                const float ndc_x1 =
+                    ((float)(tx + 1u) / (float)R_LIGHT_CLUSTER_X) * 2.0f - 1.0f;
+                const float x0_near = ndc_x0 * tan_x * d_min;
+                const float x0_far = ndc_x0 * tan_x * d_max;
+                const float x1_near = ndc_x1 * tan_x * d_min;
+                const float x1_far = ndc_x1 * tan_x * d_max;
+                const float box_min_x = min(x0_near, x0_far) - 1.0f;
+                const float box_max_x = max(x1_near, x1_far) + 1.0f;
+                const float box_min_z = d_min - 1.0f;
+                const float box_max_z = d_max + 1.0f;
+
+                const uint32_t idx =
+                    tx + ty * R_LIGHT_CLUSTER_X +
+                    tz * (R_LIGHT_CLUSTER_X * R_LIGHT_CLUSTER_Y);
+                uint32_t words[R_LIGHT_CLUSTER_MASK_WORDS_SSBO] = { 0 };
+                for (int i = 0; i < count; i++) {
+                    const float cx = light_view[i][0];
+                    const float cy = light_view[i][1];
+                    const float cz = light_view[i][2];
+                    const float r = light_view[i][3];
+                    if (r <= 0.0f) {
+                        continue;
+                    }
+                    const float qx = Q_clipf(cx, box_min_x, box_max_x);
+                    const float qy = Q_clipf(cy, box_min_y, box_max_y);
+                    const float qz = Q_clipf(cz, box_min_z, box_max_z);
+                    const float dx = cx - qx;
+                    const float dy = cy - qy;
+                    const float dz = cz - qz;
+                    if (dx * dx + dy * dy + dz * dz <= r * r) {
+                        words[(uint32_t)i >> 5] |= 1u << ((uint32_t)i & 31u);
+                    }
+                }
+                memcpy(out_masks[idx], words, sizeof(words));
+            }
+        }
+    }
+}

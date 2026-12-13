@@ -22,6 +22,10 @@ void VK_World_EndRegistration(void);
 void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3_t axis);
 
 void VK_World_RenderFrame(const refdef_t *fd);
+bool VK_World_CanPrepAsync(void);
+void VK_World_EnsureMdiDescriptors(void);
+void VK_World_RecordLightmapCompute(VkCommandBuffer cmd);
+void VK_World_RecordCullCompute(VkCommandBuffer cmd);
 void VK_World_EnsureShadowSpecPipelines(int filter_spec);
 void VK_World_Record(VkCommandBuffer cmd, const VkExtent2D *extent);
 void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent);

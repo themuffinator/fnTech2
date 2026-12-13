@@ -2685,6 +2685,11 @@ void SCR_UpdateScreen(void)
     // draw loading plaque
     SCR_DrawLoading();
 
+    // PERF-10: draw stats overlay on client thread before R_EndFrame submission
+    if (SCR_StatActive()) {
+        SCR_DrawStats();
+    }
+
     R_EndFrame();
 
     if (cls.state == ca_active) {

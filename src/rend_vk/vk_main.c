@@ -26,14 +26,18 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "vk_ui.h"
 #include "vk_world.h"
 #include "common/game_profile.h"
+#include "common/jobs.h"
 #include "common/utils.h"
 #include "format/pcx.h"
 #include "q1/q1_wad.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/image_codec.h"
 #include "renderer/cvar_sync.h"
+#include "renderer/frame_snapshot.h"
+#include "renderer/load_profiler.h"
 #include "refresh/debug.h"
 #include "refresh/refresh.h"
+#include "system/system.h"
 
 #include <limits.h>
 #include <stdint.h>
@@ -1265,6 +1269,10 @@ static bool VK_SelectPhysicalDevice(void)
               sizeof(vk_state.ctx.device_name));
     vk_state.ctx.vendor_id = props.vendorID;
     vk_state.ctx.device_type = props.deviceType;
+    vk_state.ctx.api_version = props.apiVersion;
+    vk_state.ctx.max_texture_size = props.limits.maxImageDimension2D;
+    vk_state.ctx.max_ubo_bytes = props.limits.maxUniformBufferRange;
+    vk_state.ctx.max_ssbo_bytes = props.limits.maxStorageBufferRange;
     {
         VkPhysicalDeviceMemoryProperties picked_mem;
         vkGetPhysicalDeviceMemoryProperties(picked, &picked_mem);
@@ -1275,6 +1283,34 @@ static bool VK_SelectPhysicalDevice(void)
             }
         }
         vk_state.ctx.local_vram_mib = (uint32_t)min(picked_vram_mib, (uint64_t)UINT32_MAX);
+        vk_state.ctx.vram_budget_mib = vk_state.ctx.local_vram_mib;
+
+        PFN_vkGetPhysicalDeviceMemoryProperties2KHR get_mem2 =
+            (PFN_vkGetPhysicalDeviceMemoryProperties2KHR)vkGetInstanceProcAddr(
+                vk_state.ctx.instance, "vkGetPhysicalDeviceMemoryProperties2KHR");
+        vk_state.ctx.get_phys_mem_props2 = get_mem2;
+        vk_state.ctx.memory_budget_supported =
+            get_mem2 != NULL &&
+            VK_DeviceHasExtension(picked, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+        if (vk_state.ctx.memory_budget_supported) {
+            VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
+            };
+            VkPhysicalDeviceMemoryProperties2KHR mem2 = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2_KHR,
+                .pNext = &budget,
+            };
+            get_mem2(picked, &mem2);
+            uint64_t budget_mib = 0;
+            for (uint32_t h = 0; h < mem2.memoryProperties.memoryHeapCount; ++h) {
+                if (mem2.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+                    budget_mib += budget.heapBudget[h] / (1024ULL * 1024ULL);
+                }
+            }
+            if (budget_mib > 0) {
+                vk_state.ctx.vram_budget_mib = (uint32_t)min(budget_mib, (uint64_t)UINT32_MAX);
+            }
+        }
     }
     VkPhysicalDeviceFeatures features;
     vkGetPhysicalDeviceFeatures(picked, &features);
@@ -1291,6 +1327,14 @@ static bool VK_SelectPhysicalDevice(void)
         features.fillModeNonSolid == VK_TRUE && features.wideLines == VK_TRUE;
     vk_state.ctx.independent_blend_supported =
         features.independentBlend == VK_TRUE;
+    vk_state.ctx.bc_compression_supported =
+        features.textureCompressionBC == VK_TRUE;
+    vk_state.ctx.multi_draw_indirect_supported =
+        features.multiDrawIndirect == VK_TRUE;
+    vk_state.ctx.draw_indirect_first_instance_supported =
+        features.drawIndirectFirstInstance == VK_TRUE;
+    vk_state.ctx.sampled_image_dynamic_indexing_supported =
+        features.shaderSampledImageArrayDynamicIndexing == VK_TRUE;
     vk_state.ctx.min_line_width = props.limits.lineWidthRange[0];
     vk_state.ctx.max_line_width = props.limits.lineWidthRange[1];
     vk_state.ctx.scene_sample_counts =
@@ -1304,6 +1348,21 @@ static bool VK_SelectPhysicalDevice(void)
 }
 
 static void VK_InitPipelineCache(vk_context_t *ctx);
+static void VK_UpdateHwCaps(void);
+static cvar_t *vk_render_tier;
+static cvar_t *vk_mt_record;
+static cvar_t *vk_dynamic_rendering;
+
+static void VK_RenderTierChanged(cvar_t *self)
+{
+    (void)self;
+    VK_UpdateHwCaps();
+}
+
+bool VK_IsMtRecordEnabled(void)
+{
+    return vk_mt_record && vk_mt_record->integer != 0 && Jobs_IsThreaded();
+}
 
 static bool VK_CreateDevice(void)
 {
@@ -1315,7 +1374,7 @@ static bool VK_CreateDevice(void)
         .pQueuePriorities = &queue_priority,
     };
 
-    const char *extensions[12] = {
+    const char *extensions[20] = {
         VK_KHR_SWAPCHAIN_EXTENSION_NAME,
     };
     uint32_t enabled_ext_count = 1;
@@ -1347,6 +1406,79 @@ static bool VK_CreateDevice(void)
         vk_state.ctx.depth_stencil_resolve_supported = false;
     }
 
+    /* Probe optional Tier 3 extensions cleanly through vkGetPhysicalDeviceFeatures2KHR */
+    PFN_vkGetPhysicalDeviceFeatures2KHR get_feat2 =
+        (PFN_vkGetPhysicalDeviceFeatures2KHR)vkGetInstanceProcAddr(
+            vk_state.ctx.instance, "vkGetPhysicalDeviceFeatures2KHR");
+
+    VkPhysicalDeviceDescriptorIndexingFeaturesEXT desc_idx_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT,
+    };
+    VkPhysicalDeviceDynamicRenderingFeaturesKHR dyn_rend_features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR,
+    };
+    void *device_pnext = NULL;
+
+    vk_state.ctx.descriptor_indexing_supported = false;
+    vk_state.ctx.dynamic_rendering_supported = false;
+    vk_state.ctx.draw_indirect_count_supported = false;
+
+    if (VK_DeviceHasExtension(vk_state.ctx.physical_device,
+                              VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME)) {
+        extensions[enabled_ext_count++] = VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME;
+        vk_state.ctx.draw_indirect_count_supported = true;
+    }
+
+    if (get_feat2 &&
+        VK_DeviceHasExtension(vk_state.ctx.physical_device,
+                              VK_KHR_MAINTENANCE3_EXTENSION_NAME) &&
+        VK_DeviceHasExtension(vk_state.ctx.physical_device,
+                              VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME)) {
+        VkPhysicalDeviceDescriptorIndexingFeaturesEXT queried = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT,
+        };
+        VkPhysicalDeviceFeatures2KHR feat2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR,
+            .pNext = &queried,
+        };
+        get_feat2(vk_state.ctx.physical_device, &feat2);
+        if (queried.descriptorBindingPartiallyBound &&
+            queried.runtimeDescriptorArray &&
+            queried.shaderSampledImageArrayNonUniformIndexing) {
+            extensions[enabled_ext_count++] = VK_KHR_MAINTENANCE3_EXTENSION_NAME;
+            extensions[enabled_ext_count++] = VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME;
+            desc_idx_features.descriptorBindingPartiallyBound = VK_TRUE;
+            desc_idx_features.runtimeDescriptorArray = VK_TRUE;
+            desc_idx_features.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+            if (queried.descriptorBindingSampledImageUpdateAfterBind) {
+                desc_idx_features.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+            }
+            desc_idx_features.pNext = device_pnext;
+            device_pnext = &desc_idx_features;
+            vk_state.ctx.descriptor_indexing_supported = true;
+        }
+    }
+
+    if (get_feat2 && vk_state.ctx.depth_stencil_resolve_supported &&
+        VK_DeviceHasExtension(vk_state.ctx.physical_device,
+                              VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)) {
+        VkPhysicalDeviceDynamicRenderingFeaturesKHR queried = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR,
+        };
+        VkPhysicalDeviceFeatures2KHR feat2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR,
+            .pNext = &queried,
+        };
+        get_feat2(vk_state.ctx.physical_device, &feat2);
+        if (queried.dynamicRendering) {
+            extensions[enabled_ext_count++] = VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME;
+            dyn_rend_features.dynamicRendering = VK_TRUE;
+            dyn_rend_features.pNext = device_pnext;
+            device_pnext = &dyn_rend_features;
+            vk_state.ctx.dynamic_rendering_supported = true;
+        }
+    }
+
     VkPhysicalDeviceFeatures enabled_features = { 0 };
     if (vk_state.ctx.sampler_anisotropy_supported) {
         enabled_features.samplerAnisotropy = VK_TRUE;
@@ -1358,9 +1490,22 @@ static bool VK_CreateDevice(void)
     if (vk_state.ctx.independent_blend_supported) {
         enabled_features.independentBlend = VK_TRUE;
     }
+    if (vk_state.ctx.bc_compression_supported) {
+        enabled_features.textureCompressionBC = VK_TRUE;
+    }
+    if (vk_state.ctx.multi_draw_indirect_supported) {
+        enabled_features.multiDrawIndirect = VK_TRUE;
+    }
+    if (vk_state.ctx.draw_indirect_first_instance_supported) {
+        enabled_features.drawIndirectFirstInstance = VK_TRUE;
+    }
+    if (vk_state.ctx.sampled_image_dynamic_indexing_supported) {
+        enabled_features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
+    }
 
     VkDeviceCreateInfo create_info = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .pNext = device_pnext,
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &queue_info,
         .enabledExtensionCount = enabled_ext_count,
@@ -1394,12 +1539,34 @@ static bool VK_CreateDevice(void)
             vk_state.ctx.depth_stencil_resolve_supported = false;
         }
     }
+    if (vk_state.ctx.draw_indirect_count_supported) {
+        vk_state.ctx.cmd_draw_indexed_indirect_count =
+            (PFN_vkCmdDrawIndexedIndirectCountKHR)vkGetDeviceProcAddr(
+                vk_state.ctx.device, "vkCmdDrawIndexedIndirectCountKHR");
+        if (!vk_state.ctx.cmd_draw_indexed_indirect_count) {
+            vk_state.ctx.draw_indirect_count_supported = false;
+        }
+    }
+    if (vk_state.ctx.dynamic_rendering_supported) {
+        vk_state.ctx.cmd_begin_rendering =
+            (PFN_vkCmdBeginRenderingKHR)vkGetDeviceProcAddr(
+                vk_state.ctx.device, "vkCmdBeginRenderingKHR");
+        vk_state.ctx.cmd_end_rendering =
+            (PFN_vkCmdEndRenderingKHR)vkGetDeviceProcAddr(
+                vk_state.ctx.device, "vkCmdEndRenderingKHR");
+        if (!vk_state.ctx.cmd_begin_rendering || !vk_state.ctx.cmd_end_rendering) {
+            vk_state.ctx.dynamic_rendering_supported = false;
+        }
+    }
 
     if (!VK_Alloc_Init(&vk_state.ctx)) {
         vkDestroyDevice(vk_state.ctx.device, NULL);
         vk_state.ctx.device = VK_NULL_HANDLE;
         return false;
     }
+    R_RG_PoolInit(&vk_state.ctx.rg_pool, 32u,
+                  (sizeof(void *) <= 4) ? (128ULL * 1024ULL * 1024ULL)
+                                        : (512ULL * 1024ULL * 1024ULL));
     VK_InitPipelineCache(&vk_state.ctx);
 
     return true;
@@ -1518,7 +1685,50 @@ static bool VK_CreateCommandPool(vk_context_t *ctx)
     };
 
     VkResult result = vkCreateCommandPool(ctx->device, &pool_info, NULL, &ctx->command_pool);
-    return VK_Check(result, "vkCreateCommandPool");
+    if (!VK_Check(result, "vkCreateCommandPool")) {
+        return false;
+    }
+
+    /* Allocate per-frame-in-flight worker secondary command pools & buffers
+       for multi-threaded Vulkan secondary command buffer recording (PERF-12). */
+    uint32_t worker_pools = Jobs_GetWorkerCount();
+    if (worker_pools < 2u) {
+        worker_pools = 2u;
+    }
+    if (worker_pools > VK_MAX_RECORD_WORKERS) {
+        worker_pools = VK_MAX_RECORD_WORKERS;
+    }
+    for (uint32_t f = 0; f < VK_MAX_FRAMES_IN_FLIGHT; ++f) {
+        vk_frame_context_t *frame = &ctx->frames[f];
+        frame->worker_pool_count = 0;
+        for (uint32_t w = 0; w < worker_pools; ++w) {
+            VkCommandPoolCreateInfo wpool_info = {
+                .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+                .queueFamilyIndex = ctx->graphics_queue_family,
+                .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT |
+                         VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+            };
+            if (vkCreateCommandPool(ctx->device, &wpool_info, NULL,
+                                    &frame->worker_cmd_pools[w]) != VK_SUCCESS) {
+                break;
+            }
+            VkCommandBufferAllocateInfo alloc_info = {
+                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                .commandPool = frame->worker_cmd_pools[w],
+                .level = VK_COMMAND_BUFFER_LEVEL_SECONDARY,
+                .commandBufferCount = VK_WORKER_SECONDARY_CMDS_PER_POOL,
+            };
+            if (vkAllocateCommandBuffers(ctx->device, &alloc_info,
+                                         frame->worker_secondary_cmds[w]) != VK_SUCCESS) {
+                vkDestroyCommandPool(ctx->device, frame->worker_cmd_pools[w], NULL);
+                frame->worker_cmd_pools[w] = VK_NULL_HANDLE;
+                break;
+            }
+            frame->worker_cmd_used[w] = 0;
+            frame->worker_pool_count++;
+        }
+    }
+    return true;
 }
 
 static VkSurfaceFormatKHR VK_ChooseSurfaceFormat(const VkSurfaceFormatKHR *formats,
@@ -3857,7 +4067,7 @@ static bool VK_RecreateSwapchain(uint32_t width, uint32_t height)
     return true;
 }
 
-static bool VK_WaitForSubmittedFrames(vk_context_t *ctx, const char *what);
+/* VK_WaitForSubmittedFrames declared in vk_local.h */
 
 static void VK_Screenshot_DestroyBuffer(void)
 {
@@ -4995,6 +5205,44 @@ static void VK_RecordTearingDiagnostic(VkCommandBuffer cmd,
             .depthStencil = { 1.0f, 0 },
         },
     };
+    const bool use_dyn_rend = ctx->dynamic_rendering_supported &&
+        ctx->cmd_begin_rendering && ctx->cmd_end_rendering &&
+        (!vk_dynamic_rendering || vk_dynamic_rendering->integer) &&
+        ctx->swapchain.images && ctx->swapchain.views &&
+        ctx->swapchain.images[image_index] && ctx->swapchain.views[image_index];
+    if (use_dyn_rend) {
+        VK_ImageBarrier(cmd, ctx->swapchain.images[image_index],
+                        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+        VkRenderingAttachmentInfoKHR color_att = {
+            .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR,
+            .imageView = ctx->swapchain.views[image_index],
+            .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+            .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+            .clearValue = clear_values[0],
+        };
+        VkRenderingInfoKHR rend_info = {
+            .sType = VK_STRUCTURE_TYPE_RENDERING_INFO_KHR,
+            .renderArea = { .extent = ctx->swapchain.extent },
+            .layerCount = 1,
+            .colorAttachmentCount = 1,
+            .pColorAttachments = &color_att,
+        };
+        ctx->cmd_begin_rendering(cmd, &rend_info);
+        ctx->cmd_end_rendering(cmd);
+        VK_ImageBarrier(cmd, ctx->swapchain.images[image_index],
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+        return;
+    }
+
     VkRenderPassBeginInfo tearing_info = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = ctx->presentation_render_pass,
@@ -5036,6 +5284,12 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     VkResult result = vkBeginCommandBuffer(cmd, &begin_info);
     if (result != VK_SUCCESS) {
         return VK_Check(result, "vkBeginCommandBuffer");
+    }
+    for (uint32_t w = 0; w < frame->worker_pool_count; ++w) {
+        if (frame->worker_cmd_pools[w]) {
+            vkResetCommandPool(ctx->device, frame->worker_cmd_pools[w], 0);
+        }
+        frame->worker_cmd_used[w] = 0;
     }
     VK_Debug_BeginGpuFrame(cmd, ctx->current_frame);
     if (linear_scene) {
@@ -5095,6 +5349,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     VK_Entity_RecordUploads(cmd);
     VK_Shadow_RecordUploads(cmd);
     VK_UI_RecordUploads(cmd);
+    VK_World_RecordLightmapCompute(cmd);
+    VK_World_RecordCullCompute(cmd);
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_UPLOAD);
     VK_Shadow_Record(cmd);
     VK_Shadow_RecordClusterCompute(cmd);
@@ -5184,6 +5440,84 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     if (elide_msaa_depth_resolve) {
         render_info.renderPass = ctx->scene_no_depth_resolve_render_pass;
         VK_Debug_RecordMSAADepthResolveElision();
+    }
+
+    /* Compile lightweight zero-allocation frame render-graph (PERF-12) */
+    {
+        static uint64_t vk_rg_frame_id = 0;
+        const uint64_t rg_now_ms = Sys_Milliseconds();
+        r_rg_t *rg = &ctx->frame_rg;
+        R_RG_BeginFrame(rg);
+        const uint32_t sw = max(ctx->swapchain.extent.width, 1u);
+        const uint32_t sh = max(ctx->swapchain.extent.height, 1u);
+        const uint32_t cw = max(ctx->scene_extent.width, 1u);
+        const uint32_t ch = max(ctx->scene_extent.height, 1u);
+        const uint32_t smps = (uint32_t)VK_SampleCountValue(ctx->scene_samples);
+
+        r_rg_image_desc_t swap_desc = {
+            .width = sw,
+            .height = sh,
+            .format_key = (uint32_t)ctx->swapchain.format,
+            .samples = 1u,
+            .usage = R_RG_USAGE_COLOR_ATTACH,
+            .estimated_bytes = (uint64_t)sw * sh * 4ULL,
+        };
+        r_rg_image_desc_t scene_desc = {
+            .width = cw,
+            .height = ch,
+            .format_key = (uint32_t)ctx->scene_format,
+            .samples = smps,
+            .usage = R_RG_USAGE_COLOR_ATTACH | R_RG_USAGE_SAMPLED,
+            .estimated_bytes = (uint64_t)cw * ch * (ctx->scene_is_float ? 8ULL : 4ULL) * smps,
+        };
+        r_rg_image_desc_t depth_desc = {
+            .width = cw,
+            .height = ch,
+            .format_key = (uint32_t)ctx->swapchain.depth_format,
+            .samples = smps,
+            .usage = R_RG_USAGE_DEPTH_ATTACH | R_RG_USAGE_SAMPLED,
+            .estimated_bytes = (uint64_t)cw * ch * 4ULL * smps,
+        };
+        uint32_t res_swap = R_RG_ImportExternal(rg, "swapchain", &swap_desc, R_RG_STATE_PRESENT);
+        uint32_t res_scene = linear_scene
+            ? R_RG_DeclareTransient(rg, "linear_scene", &scene_desc)
+            : res_swap;
+        uint32_t res_depth = R_RG_DeclareTransient(rg, "scene_depth", &depth_desc);
+        uint32_t res_bloom = R_RG_INVALID_RESOURCE;
+        uint32_t res_dof = R_RG_INVALID_RESOURCE;
+
+        R_RG_AddPass(rg, "shadows", R_RG_PASS_GRAPHICS, false);
+        if (VK_Shadow_ClusteredLightsActive()) {
+            R_RG_AddPass(rg, "light_clusters", R_RG_PASS_COMPUTE, false);
+        }
+        uint32_t p_scene = R_RG_AddPass(rg, "scene_opaque", R_RG_PASS_GRAPHICS, false);
+        R_RG_PassWrite(rg, p_scene, res_scene, R_RG_STATE_COLOR_WRITE);
+        R_RG_PassWrite(rg, p_scene, res_depth, R_RG_STATE_DEPTH_WRITE);
+        if (ctx->scene_bloom_mrt_active || bloom_emission) {
+            res_bloom = R_RG_DeclareTransient(rg, "bloom_emission", &scene_desc);
+            R_RG_PassWrite(rg, p_scene, res_bloom, R_RG_STATE_COLOR_WRITE);
+        }
+        if (depth_dof) {
+            r_rg_image_desc_t dof_desc = scene_desc;
+            dof_desc.samples = 1u;
+            dof_desc.estimated_bytes = (uint64_t)cw * ch * (ctx->scene_is_float ? 8ULL : 4ULL);
+            res_dof = R_RG_DeclareTransient(rg, "dof_temp", &dof_desc);
+            uint32_t p_dof = R_RG_AddPass(rg, "dof", R_RG_PASS_GRAPHICS, false);
+            R_RG_PassRead(rg, p_dof, res_scene, R_RG_STATE_SHADER_READ);
+            R_RG_PassRead(rg, p_dof, res_depth, R_RG_STATE_SHADER_READ);
+            R_RG_PassWrite(rg, p_dof, res_dof, R_RG_STATE_COLOR_WRITE);
+        }
+        if (final_postprocess) {
+            uint32_t p_post = R_RG_AddPass(rg, "postprocess_ui", R_RG_PASS_GRAPHICS, false);
+            R_RG_PassRead(rg, p_post,
+                          res_dof != R_RG_INVALID_RESOURCE ? res_dof : res_scene,
+                          R_RG_STATE_SHADER_READ);
+            if (res_bloom != R_RG_INVALID_RESOURCE) {
+                R_RG_PassRead(rg, p_post, res_bloom, R_RG_STATE_SHADER_READ);
+            }
+            R_RG_PassWrite(rg, p_post, res_swap, R_RG_STATE_COLOR_WRITE);
+        }
+        R_RG_Compile(rg, &ctx->rg_pool, ++vk_rg_frame_id, rg_now_ms, NULL, NULL);
     }
 
     vkCmdBeginRenderPass(cmd, &render_info, VK_SUBPASS_CONTENTS_INLINE);
@@ -5433,7 +5767,7 @@ static bool VK_WaitForFrame(vk_context_t *ctx, uint32_t frame_index,
     return VK_Check(result, what);
 }
 
-static bool VK_WaitForSubmittedFrames(vk_context_t *ctx, const char *what)
+bool VK_WaitForSubmittedFrames(vk_context_t *ctx, const char *what)
 {
     if (!ctx) {
         return false;
@@ -5733,6 +6067,20 @@ static void VK_DestroyContext(void)
     vk_screenshot_pending = false;
     VK_DestroySwapchain(ctx);
 
+    for (uint32_t f = 0; f < VK_MAX_FRAMES_IN_FLIGHT; ++f) {
+        vk_frame_context_t *frame = &ctx->frames[f];
+        for (uint32_t w = 0; w < VK_MAX_RECORD_WORKERS; ++w) {
+            if (frame->worker_cmd_pools[w]) {
+                vkDestroyCommandPool(ctx->device, frame->worker_cmd_pools[w], NULL);
+                frame->worker_cmd_pools[w] = VK_NULL_HANDLE;
+                memset(frame->worker_secondary_cmds[w], 0,
+                       sizeof(frame->worker_secondary_cmds[w]));
+                frame->worker_cmd_used[w] = 0;
+            }
+        }
+        frame->worker_pool_count = 0;
+    }
+
     if (ctx->command_pool) {
         vkDestroyCommandPool(ctx->device, ctx->command_pool, NULL);
         ctx->command_pool = VK_NULL_HANDLE;
@@ -5758,6 +6106,48 @@ static void VK_DestroyContext(void)
     ctx->graphics_queue_family = 0;
 
     QVK_Shutdown();
+}
+
+static void VK_GfxInfo_f(void)
+{
+    vk_context_t *ctx = &vk_state.ctx;
+    Com_Printf("\nGFXINFO\n");
+    Com_Printf("Renderer: vulkan (native Vulkan backend)\n");
+    Com_Printf("VK_DEVICE: %s (vendor=0x%04x api=%u.%u.%u)\n",
+               ctx->device_name,
+               ctx->vendor_id,
+               VK_VERSION_MAJOR(ctx->api_version),
+               VK_VERSION_MINOR(ctx->api_version),
+               VK_VERSION_PATCH(ctx->api_version));
+    Com_Printf("Swapchain: %ux%u format=%d msaa=%dx scene=%ux%u\n",
+               ctx->swapchain.extent.width, ctx->swapchain.extent.height,
+               (int)ctx->swapchain.format,
+               (int)VK_SampleCountValue(ctx->scene_samples),
+               ctx->scene_extent.width, ctx->scene_extent.height);
+    Com_Printf("Allocator: total_vk_allocs=%u live_blocks=%u live_mb=%.1f slabs=%llu/%llu MiB\n",
+               VK_Alloc_GetTotalVkAllocations(ctx),
+               VK_Alloc_GetLiveVkBlocks(ctx),
+               (double)VK_Alloc_GetLiveAllocatedBytes(ctx) / (1024.0 * 1024.0),
+               (unsigned long long)(VK_Alloc_GetDeviceSlabBytes(ctx) / (1024ULL * 1024ULL)),
+               (unsigned long long)(VK_Alloc_GetHostSlabBytes(ctx) / (1024ULL * 1024ULL)));
+    {
+        char tier_buf[512];
+        R_FormatHwCapsSummary(&ctx->hw_caps, tier_buf, sizeof(tier_buf));
+        if (tier_buf[0]) {
+            Com_Printf("%s\n", tier_buf);
+        }
+        Com_Printf("RenderGraph: passes=%u transients=%u aliased=%u pool_live=%u/%u reuse_hits=%llu idle_evicts=%llu dyn_render=%d mt_record=%d workers=%u\n",
+                   ctx->frame_rg.pass_count,
+                   ctx->frame_rg.transient_resources,
+                   ctx->frame_rg.aliased_resources,
+                   ctx->rg_pool.live_count,
+                   ctx->rg_pool.max_slots,
+                   (unsigned long long)ctx->rg_pool.reuse_hits,
+                   (unsigned long long)ctx->rg_pool.idle_evictions,
+                   (ctx->dynamic_rendering_supported && (!vk_dynamic_rendering || vk_dynamic_rendering->integer)) ? 1 : 0,
+                   (vk_mt_record && vk_mt_record->integer && Jobs_IsThreaded()) ? 1 : 0,
+                   ctx->frames[0].worker_pool_count);
+    }
 }
 
 static void VK_ShadowDump_f(void)
@@ -6001,6 +6391,11 @@ static bool VK_R_Init(bool total)
     R_RegisterSharedCvarSync(true);
 
     if (!vk_commands_registered) {
+        vk_render_tier = Cvar_Get("r_renderTier", "auto", CVAR_ARCHIVE);
+        vk_render_tier->changed = VK_RenderTierChanged;
+        vk_mt_record = Cvar_Get("r_vk_mt_record", "1", CVAR_ARCHIVE);
+        vk_dynamic_rendering = Cvar_Get("r_vk_dynamic_rendering", "1", CVAR_ARCHIVE);
+        Cmd_AddCommand("gfxinfo", VK_GfxInfo_f);
         Cmd_AddCommand("r_shadow_dump", VK_ShadowDump_f);
         Cmd_AddCommand("vk_shadow_dump", VK_ShadowDump_f);
         Cmd_AddCommand("screenshot", VK_ScreenShot_f);
@@ -6012,6 +6407,7 @@ static bool VK_R_Init(bool total)
 
     vk_state.initialized = true;
     vk_state.swapchain_dirty = true;
+    VK_UpdateHwCaps();
 
     if (!VK_RecreateSwapchain(r_config.width, r_config.height)) {
         vk_state.swapchain_dirty = true;
@@ -6022,8 +6418,11 @@ static bool VK_R_Init(bool total)
     return true;
 }
 
+static void VK_DiscardPendingThreadedFrame(void);
+
 static void VK_R_Shutdown(bool total)
 {
+    VK_DiscardPendingThreadedFrame();
     if (!vk_state.initialized) {
         if (total) {
             VK_UnregisterVSyncCvars();
@@ -6082,6 +6481,7 @@ static void VK_R_Shutdown(bool total)
         vk_shadow_frontend = NULL;
     }
     if (vk_commands_registered) {
+        Cmd_RemoveCommand("gfxinfo");
         Cmd_RemoveCommand("r_shadow_dump");
         Cmd_RemoveCommand("vk_shadow_dump");
         Cmd_RemoveCommand("screenshot");
@@ -6152,9 +6552,11 @@ static void VK_UpdateMemoryBudgetStats(void)
 
 static void VK_R_BeginRegistration(const char *map)
 {
+    VK_DiscardPendingThreadedFrame();
     Com_MemBudget_ResetSession();
     VK_Alloc_Trim(&vk_state.ctx);
     VK_UpdateMemoryBudgetStats();
+    R_LoadPerf_BeginMap(map, "vulkan");
     ShadowFrontend_Reset(vk_shadow_frontend);
     VK_PostProcess_ResetAutoExposure();
     VK_UI_BeginRegistration();
@@ -6213,6 +6615,8 @@ static void VK_R_EndRegistration(void)
     VK_UI_EndRegistration();
     VK_Alloc_Trim(&vk_state.ctx);
     VK_UpdateMemoryBudgetStats();
+    Sys_ReleaseFreeHeapMemory();
+    R_LoadPerf_EndMap();
     Com_DPrintf("Vulkan: registration complete (vkAllocateMemory=%u, live_blocks=%u, live_mb=%.1f, oom_fallbacks=%u)\n",
                 VK_Alloc_GetTotalVkAllocations(&vk_state.ctx),
                 VK_Alloc_GetLiveVkBlocks(&vk_state.ctx),
@@ -6220,8 +6624,98 @@ static void VK_R_EndRegistration(void)
                 VK_Alloc_GetOomFallbackCount(&vk_state.ctx));
 }
 
+typedef struct {
+    const r_frame_snapshot_t *snap;
+    refdef_t                  shadow_fd;
+    shadow_frontend_policy_t  shadow_policy;
+    bool                      preserve_world_shadows;
+    bool                      gl_dynamic_enabled;
+    bool                      pending_finish;
+    uint64_t                  t0;
+    uint64_t                  t1;
+    uint64_t                  t2;
+} vk_threaded_frame_t;
+
+static vk_threaded_frame_t vk_rt_frame;
+
+static void VK_DiscardPendingThreadedFrame(void)
+{
+    R_RenderQueue_WaitIdle();
+    vk_rt_frame.pending_finish = false;
+    vk_rt_frame.snap = NULL;
+}
+
+static void VK_ThreadedPrepWorker(const r_frame_snapshot_t *snap, void *userdata)
+{
+    vk_threaded_frame_t *rt = (vk_threaded_frame_t *)userdata;
+    if (!snap || !rt) {
+        return;
+    }
+
+    rt->shadow_fd = snap->fd;
+    if (!rt->gl_dynamic_enabled) {
+        rt->shadow_fd.num_dlights = 0;
+    }
+
+    rt->t0 = VK_HighResMicroseconds();
+    if (!rt->preserve_world_shadows) {
+        VK_Shadow_SetRefdef(&rt->shadow_fd);
+        ShadowFrontend_BuildFrame(vk_shadow_frontend, &rt->shadow_fd,
+                                  VK_World_GetBsp(), &rt->shadow_policy,
+                                  &vk_shadow_backend_ops);
+        VK_Shadow_UpdateDlights(&rt->shadow_fd);
+    }
+    rt->t1 = VK_HighResMicroseconds();
+
+    VK_World_RenderFrame(&snap->fd);
+    rt->t2 = VK_HighResMicroseconds();
+
+    /* Refresh lightpoint cache for client V_SetLightLevel without stalling main thread */
+    vec3_t lp_color;
+    VK_World_LightPoint(snap->fd.vieworg, lp_color);
+    R_RenderQueue_CacheLightPoint(snap->fd.vieworg, lp_color, snap->frame_id);
+}
+
+static void VK_FinishPendingThreadedFrame(void)
+{
+    if (!vk_rt_frame.pending_finish) {
+        return;
+    }
+    R_RenderQueue_WaitIdle();
+    const r_frame_snapshot_t *snap = vk_rt_frame.snap;
+    vk_rt_frame.pending_finish = false;
+    vk_rt_frame.snap = NULL;
+    if (!snap || !snap->valid) {
+        return;
+    }
+
+    /* Main-thread VK_UI / pipeline-cache completion strictly after worker join */
+    VK_World_EnsureMdiDescriptors();
+    const int active_shadow_spec = VK_Shadow_ActiveFilterSpec();
+    if (active_shadow_spec >= 0) {
+        VK_World_EnsureShadowSpecPipelines(active_shadow_spec);
+        VK_Entity_EnsureShadowSpecPipelines(active_shadow_spec);
+    }
+
+    const uint64_t t_ent0 = VK_HighResMicroseconds();
+    VK_PostProcess_RenderFrame(&snap->fd);
+    VK_Entity_RenderFrame(&snap->fd);
+    const uint64_t t_ent1 = VK_HighResMicroseconds();
+
+    VK_Debug_AddCpuPhaseMs(
+        (float)(vk_rt_frame.t1 >= vk_rt_frame.t0 ? vk_rt_frame.t1 - vk_rt_frame.t0 : 0) / 1000.0f,
+        (float)(vk_rt_frame.t2 >= vk_rt_frame.t1 ? vk_rt_frame.t2 - vk_rt_frame.t1 : 0) / 1000.0f,
+        (float)(t_ent1 >= t_ent0 ? t_ent1 - t_ent0 : 0) / 1000.0f,
+        0.0f);
+    VK_PostProcess_SetBloomAuthoredEmission(
+        vk_state.ctx.scene_bloom_mrt_active ||
+        VK_World_HasBloomEmission() || VK_Entity_HasBloomEmission());
+}
+
 static void VK_R_RenderFrame(const refdef_t *fd)
 {
+    VK_FinishPendingThreadedFrame();
+
     VK_Debug_SetRefdef(fd);
     VK_Debug_SetSceneCounts((uint32_t)max(fd->num_entities, 0),
                             (uint32_t)max(fd->num_dlights, 0),
@@ -6229,20 +6723,51 @@ static void VK_R_RenderFrame(const refdef_t *fd)
 
     shadow_frontend_policy_t shadow_policy;
     ShadowFrontend_PolicyFromCvars(&vk_shadow_frontend_cvars, &shadow_policy);
+    const int tier_max_shadow_res = vk_state.ctx.hw_caps.max_shadow_resolution
+        ? min((int)vk_state.ctx.hw_caps.max_shadow_resolution, VK_SHADOW_MAX_RESOLUTION)
+        : 1024;
     shadow_policy.max_resolution =
-        min(shadow_policy.max_resolution, VK_SHADOW_MAX_RESOLUTION);
+        min(shadow_policy.max_resolution, tier_max_shadow_res);
     shadow_policy.default_resolution =
-        min(shadow_policy.default_resolution, VK_SHADOW_MAX_RESOLUTION);
+        min(shadow_policy.default_resolution, tier_max_shadow_res);
     shadow_policy.sun_resolution =
-        min(shadow_policy.sun_resolution, VK_SHADOW_MAX_RESOLUTION);
-    refdef_t shadow_fd = *fd;
+        min(shadow_policy.sun_resolution, tier_max_shadow_res);
     cvar_t *gl_dynamic_var = Cvar_FindVar("gl_dynamic");
-    if (gl_dynamic_var && !gl_dynamic_var->integer) {
+    const bool gl_dynamic_enabled = !gl_dynamic_var || gl_dynamic_var->integer != 0;
+    const bool preserve_world_shadows =
+        (fd->rdflags & RDF_NOWORLDMODEL) && VK_Shadow_WorldRenderedThisFrame();
+
+    if (R_RenderQueue_IsThreaded() && !(fd->rdflags & RDF_NOWORLDMODEL) &&
+        VK_World_CanPrepAsync()) {
+        vk_rt_frame.shadow_policy = shadow_policy;
+        vk_rt_frame.preserve_world_shadows = preserve_world_shadows;
+        vk_rt_frame.gl_dynamic_enabled = gl_dynamic_enabled;
+        vk_rt_frame.pending_finish = true;
+        vk_rt_frame.snap = R_RenderQueue_CaptureAndSubmit(fd, VK_ThreadedPrepWorker,
+                                                          &vk_rt_frame);
+        if (!vk_rt_frame.snap) {
+            vk_rt_frame.pending_finish = false;
+        } else {
+            // Queue screen blend on main thread while worker runs shadow + world prep
+            if (!vk_r_polyblend || vk_r_polyblend->integer) {
+                VK_UI_DrawScreenBlend(fd, vk_damageblend_frac
+                                      ? Cvar_ClampValue(vk_damageblend_frac, 0.0f,
+                                                        0.5f)
+                                      : 0.2f);
+            }
+            return;
+        }
+    }
+
+    const r_frame_snapshot_t *snap = R_RenderQueue_IsThreaded()
+        ? R_RenderQueue_CaptureAndSubmit(fd, NULL, NULL) : NULL;
+    const refdef_t *src_fd = snap ? &snap->fd : fd;
+
+    refdef_t shadow_fd = *src_fd;
+    if (!gl_dynamic_enabled) {
         shadow_fd.num_dlights = 0;
     }
     const uint64_t t0 = VK_HighResMicroseconds();
-    const bool preserve_world_shadows =
-        (fd->rdflags & RDF_NOWORLDMODEL) && VK_Shadow_WorldRenderedThisFrame();
     if (!preserve_world_shadows) {
         VK_Shadow_SetRefdef(&shadow_fd);
         ShadowFrontend_BuildFrame(vk_shadow_frontend, &shadow_fd,
@@ -6257,11 +6782,12 @@ static void VK_R_RenderFrame(const refdef_t *fd)
     }
     const uint64_t t1 = VK_HighResMicroseconds();
 
-    VK_World_RenderFrame(fd);
+    VK_World_EnsureMdiDescriptors();
+    VK_World_RenderFrame(src_fd);
     const uint64_t t2 = VK_HighResMicroseconds();
 
-    VK_PostProcess_RenderFrame(fd);
-    VK_Entity_RenderFrame(fd);
+    VK_PostProcess_RenderFrame(src_fd);
+    VK_Entity_RenderFrame(src_fd);
     const uint64_t t3 = VK_HighResMicroseconds();
 
     VK_Debug_AddCpuPhaseMs(
@@ -6276,7 +6802,7 @@ static void VK_R_RenderFrame(const refdef_t *fd)
     // Full-screen liquid/powerup and damage blends layer between the 3D view
     // and the HUD, mirroring the GL renderer's GL_Blend pass.
     if (!vk_r_polyblend || vk_r_polyblend->integer) {
-        VK_UI_DrawScreenBlend(fd, vk_damageblend_frac
+        VK_UI_DrawScreenBlend(src_fd, vk_damageblend_frac
                               ? Cvar_ClampValue(vk_damageblend_frac, 0.0f,
                                                 0.5f)
                               : 0.2f);
@@ -6559,6 +7085,8 @@ static void VK_R_EndFrame(void)
     if (!vk_state.initialized || vk_state.device_lost)
         return;
 
+    VK_FinishPendingThreadedFrame();
+
     if (vk_state.swapchain_dirty || vk_state.surface_lost) {
         if (!VK_RecreateSwapchain(r_config.width, r_config.height))
             return;
@@ -6582,10 +7110,20 @@ static void VK_R_EndFrame(void)
                       (float)(frame_total_us - frame_sync_wait_us) / 1000.0f,
                       (float)frame_sync_wait_us / 1000.0f);
     VK_RecordResolutionScaleTime();
+
+    /* Periodic 30-second idle reclamation for empty Vulkan slabs & RG pool slots */
+    uint64_t now_ms = Sys_Milliseconds();
+    if (vk_state.ctx.last_idle_check_ms == 0 ||
+        now_ms - vk_state.ctx.last_idle_check_ms >= 5000ULL) {
+        vk_state.ctx.last_idle_check_ms = now_ms;
+        VK_Alloc_ReclaimIdleBlocks(&vk_state.ctx, now_ms, R_RG_IDLE_EVICT_MS);
+        R_RG_PoolEvictIdle(&vk_state.ctx.rg_pool, now_ms, R_RG_IDLE_EVICT_MS, NULL, NULL);
+    }
 }
 
 static void VK_R_ModeChanged(int width, int height, int flags)
 {
+    VK_DiscardPendingThreadedFrame();
     r_config.width = width;
     r_config.height = height;
     r_config.flags = flags;
@@ -6743,6 +7281,32 @@ static bool VK_R_GetHardwareInfo(r_hw_info_t *out)
     }
 
     return true;
+}
+
+static void VK_UpdateHwCaps(void)
+{
+    vk_context_t *ctx = &vk_state.ctx;
+    r_hw_caps_t caps;
+    memset(&caps, 0, sizeof(caps));
+    VK_R_GetHardwareInfo(&caps.info);
+    caps.is_64bit_process = sizeof(void *) >= 8;
+    caps.ssbo_supported = true; /* Vulkan 1.0 core always supports storage buffers */
+    caps.bindless_supported = ctx->descriptor_indexing_supported;
+    caps.mdi_supported = ctx->multi_draw_indirect_supported;
+    caps.draw_indirect_count_supported = ctx->draw_indirect_count_supported;
+    caps.dynamic_rendering_supported = ctx->dynamic_rendering_supported;
+    caps.bc_compression_supported = ctx->bc_compression_supported;
+    caps.bptc_supported = ctx->bc_compression_supported; /* Vulkan textureCompressionBC covers BC1-BC7 */
+    caps.vram_budget_mib = ctx->vram_budget_mib ? ctx->vram_budget_mib : ctx->local_vram_mib;
+    caps.max_texture_size = ctx->max_texture_size;
+    caps.max_ubo_bytes = ctx->max_ubo_bytes;
+    caps.max_ssbo_bytes = ctx->max_ssbo_bytes;
+
+    r_render_tier_t req = vk_render_tier ? R_ParseRenderTier(vk_render_tier->string)
+                                         : R_TIER_AUTO;
+    R_EvaluateHwCaps(&caps, req);
+    ctx->hw_caps = caps;
+    R_SetActiveHwCaps(&caps);
 }
 
 static bool VK_R_SupportsDebugLines(void)

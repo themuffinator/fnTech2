@@ -28,6 +28,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/files.h"
 #include "common/game_profile.h"
 #include "common/intreadwrite.h"
+#include "common/jobs.h"
 #include "common/sizebuf.h"
 #include "system/system.h"
 #include "format/pcx.h"
@@ -37,7 +38,11 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "images.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/dds.h"
+#include "renderer/image_codec.h"
+#include "renderer/ktx2.h"
+#include "renderer/load_profiler.h"
 #include "renderer/renderer_backend.h"
+#include "renderer/tex_lru.h"
 
 #if USE_PNG
 #define PNG_SKIP_SETJMP_CHECK
@@ -73,6 +78,11 @@ static bool check_image_size(unsigned w, unsigned h)
 static void *img_alloc_pixels(size_t size)
 {
     return IMG_AllocPixels(size);
+}
+
+static void img_free_pixels(void *ptr)
+{
+    IMG_FreePixels(ptr);
 }
 
 /*
@@ -425,10 +435,39 @@ IMG_LOAD(DDS)
     return Q_ERR_SUCCESS;
 }
 
+IMG_LOAD(KTX2)
+{
+    r_compressed_image_t cimg;
+    memset(&cimg, 0, sizeof(cimg));
+    int ret = R_ParseKTX2(rawdata, rawlen, &cimg, img_alloc_pixels, img_free_pixels);
+    if (ret < 0)
+        return ret;
+
+    bool has_alpha = false;
+    ret = R_DecodeCompressedToRGBA(&cimg, pic, &has_alpha, img_alloc_pixels);
+    uint32_t width = cimg.width;
+    uint32_t height = cimg.height;
+    R_FreeCompressedImage(&cimg, img_free_pixels);
+    if (ret < 0)
+        return ret;
+
+    if (check_image_size(width, height)) {
+        IMG_FreePixels(*pic);
+        *pic = NULL;
+        return Q_ERR_INVALID_FORMAT;
+    }
+
+    image->upload_width = image->width = (uint16_t)width;
+    image->upload_height = image->height = (uint16_t)height;
+    image->flags |= has_alpha ? IF_TRANSPARENT : IF_OPAQUE;
+
+    return Q_ERR_SUCCESS;
+}
+
 /*
 =========================================================
 
-TARGA IMAGES
+TARGA IMAGES (consolidated onto shared R_ImageCodec, PERF-08)
 
 =========================================================
 */
@@ -437,309 +476,30 @@ TARGA IMAGES
 
 #define TARGA_HEADER_SIZE  18
 
-enum {
-    TGA_Colormap = 1,
-    TGA_RGB = 2,
-    TGA_Mono = 3,
-    TGA_RLE = 8
-};
-
-enum {
-    TGA_RIGHTTOLEFT     = BIT(4),
-    TGA_TOPTOBOTTOM     = BIT(5),
-    TGA_INTERLEAVE_2    = BIT(6),
-    TGA_INTERLEAVE_4    = BIT(7),
-};
-
-static uint32_t tga_unpack_pixel(const byte *in, int bpp)
-{
-    int r, g, b;
-
-    switch (bpp) {
-    case 1:
-        r = in[0];
-        return COLOR_RGB(r, r, r).u32;
-    case 2:
-        r = (in[1] & 0x7C) >> 2;
-        g = ((in[1] & 0x03) << 3) | ((in[0] & 0xE0) >> 5);
-        b = (in[0] & 0x1F);
-        return COLOR_RGB(r << 3, g << 3, b << 3).u32;
-    case 3:
-        return COLOR_RGB(in[2], in[1], in[0]).u32;
-    case 4:
-        return COLOR_RGBA(in[2], in[1], in[0], in[3]).u32;
-    default:
-        q_unreachable();
-    }
-}
-
-static int tga_decode_raw(sizebuf_t *s, uint32_t **row_pointers,
-                          int cols, int rows, int bpp,
-                          const uint32_t *palette)
-{
-    int col, row;
-    uint32_t *out_row;
-    const byte *in;
-
-    in = SZ_ReadData(s, cols * rows * bpp);
-    if (!in)
-        return Q_ERR_UNEXPECTED_EOF;
-
-    for (row = 0; row < rows; row++) {
-        out_row = row_pointers[row];
-        if (palette) {
-            for (col = 0; col < cols; col++, in++)
-                *out_row++ = palette[*in];
-        } else {
-            for (col = 0; col < cols; col++, in += bpp)
-                *out_row++ = tga_unpack_pixel(in, bpp);
-        }
-    }
-
-    return Q_ERR_SUCCESS;
-}
-
-static int tga_decode_rle(sizebuf_t *s, uint32_t **row_pointers,
-                          int cols, int rows, int bpp,
-                          const uint32_t *palette)
-{
-    int col, row;
-    uint32_t *out_row;
-    uint32_t color;
-    const byte *in;
-    int packet_header, packet_size;
-
-    col = row = 0;
-    out_row = row_pointers[row];
-
-    while (1) {
-        packet_header = SZ_ReadByte(s);
-        packet_size = 1 + (packet_header & 0x7f);
-
-        if (packet_header & 0x80) {
-            in = SZ_ReadData(s, bpp);
-            if (!in)
-                return Q_ERR_UNEXPECTED_EOF;
-
-            if (palette)
-                color = palette[*in];
-            else
-                color = tga_unpack_pixel(in, bpp);
-            do {
-                *out_row++ = color;
-                packet_size--;
-
-                if (++col == cols) {
-                    col = 0;
-                    if (++row == rows)
-                        goto done;
-                    out_row = row_pointers[row];
-                }
-            } while (packet_size);
-        } else {
-            in = SZ_ReadData(s, bpp * packet_size);
-            if (!in)
-                return Q_ERR_UNEXPECTED_EOF;
-
-            do {
-                if (palette)
-                    color = palette[*in];
-                else
-                    color = tga_unpack_pixel(in, bpp);
-                *out_row++ = color;
-                in += bpp;
-                packet_size--;
-
-                if (++col == cols) {
-                    col = 0;
-                    if (++row == rows)
-                        goto done;
-                    out_row = row_pointers[row];
-                }
-            } while (packet_size);
-        }
-    }
-
-done:
-    if (packet_size)
-        return Q_ERR_OVERRUN;
-
-    return Q_ERR_SUCCESS;
-}
-
 IMG_LOAD(TGA)
 {
-    byte *pixels, *start;
-    uint32_t *row_pointers[MAX_TEXTURE_SIZE];
-    uint32_t colormap[256];
-    const uint32_t *pal;
-    sizebuf_t s;
-    unsigned id_length, colormap_type, image_type, colormap_start,
-             colormap_length, colormap_size, w, h, pixel_size, attributes;
-    bool rle;
-    int i, j, ret, bpp, stride, interleave;
-
     if (rawlen < TARGA_HEADER_SIZE)
         return Q_ERR_FILE_TOO_SMALL;
 
-    SZ_InitRead(&s, rawdata, rawlen);
-
-    id_length       = SZ_ReadByte(&s);
-    colormap_type   = SZ_ReadByte(&s);
-    image_type      = SZ_ReadByte(&s);
-    colormap_start  = SZ_ReadWord(&s);
-    colormap_length = SZ_ReadWord(&s);
-    colormap_size   = SZ_ReadByte(&s);
-    s.readcount     += 4;
-    w               = SZ_ReadWord(&s);
-    h               = SZ_ReadWord(&s);
-    pixel_size      = SZ_ReadByte(&s);
-    attributes      = SZ_ReadByte(&s);
-
-    rle = image_type & TGA_RLE;
-    image_type &= ~TGA_RLE;
-
-    switch (image_type) {
-    case TGA_Colormap:
-    case TGA_RGB:
-    case TGA_Mono:
-        break;
-    default:
-        Com_SetLastError("Unsupported targa image type");
+    int w = 0, h = 0;
+    byte *pixels = NULL;
+    bool has_alpha = false;
+    if (!R_ImageCodec_DecodeMemory(rawdata, rawlen, ".tga", &w, &h, &pixels, &has_alpha)) {
         return Q_ERR_INVALID_FORMAT;
     }
-
-    if (check_image_size(w, h)) {
+    if (check_image_size((unsigned)w, (unsigned)h)) {
+        Z_Free(pixels);
         Com_SetLastError("Invalid image dimensions");
         return Q_ERR_INVALID_FORMAT;
     }
 
-    switch (pixel_size) {
-    case 8:
-    case 15:
-    case 16:
-    case 24:
-    case 32:
-        break;
-    default:
-        Com_SetLastError("Unsupported number of bits per pixel");
-        return Q_ERR_INVALID_FORMAT;
-    }
-
-    switch (attributes & (TGA_INTERLEAVE_2 | TGA_INTERLEAVE_4)) {
-    case 0:
-        interleave = 1;
-        break;
-    case TGA_INTERLEAVE_2:
-        interleave = 2;
-        break;
-    case TGA_INTERLEAVE_4:
-        interleave = 4;
-        break;
-    default:
-        Com_SetLastError("Unsupported interleaving flag");
-        return Q_ERR_INVALID_FORMAT;
-    }
-
-    if (image_type == TGA_Colormap) {
-        if (!colormap_type) {
-            Com_SetLastError("Colormapped image but no colormap present");
-            return Q_ERR_INVALID_FORMAT;
-        }
-        if (pixel_size != 8) {
-            Com_SetLastError("Only 8-bit colormaps are supported");
-            return Q_ERR_INVALID_FORMAT;
-        }
-    }
-
-    // skip TARGA image comment
-    if (!SZ_ReadData(&s, id_length))
-        return Q_ERR_UNEXPECTED_EOF;
-
-    // read the colormap
-    if (colormap_type) {
-        int colormap_bpp = (colormap_size + 1) / 8;
-        const byte *in;
-
-        switch (colormap_size) {
-        case 15:
-        case 16:
-        case 24:
-        case 32:
-            break;
-        default:
-            Com_SetLastError("Unsupported number of bits per colormap pixel");
-            return Q_ERR_INVALID_FORMAT;
-        }
-
-        if (colormap_start + colormap_length > 256) {
-            Com_SetLastError("Too many colormap entries");
-            return Q_ERR_INVALID_FORMAT;
-        }
-
-        in = SZ_ReadData(&s, colormap_length * colormap_bpp);
-        if (!in)
-            return Q_ERR_UNEXPECTED_EOF;
-
-        // don't bother unpacking palette unless we need it
-        if (image_type == TGA_Colormap) {
-            if (colormap_length != 256)
-                memset(colormap, 0, sizeof(colormap));
-
-            for (i = 0; i < colormap_length; i++) {
-                colormap[colormap_start + i] = tga_unpack_pixel(in, colormap_bpp);
-                in += colormap_bpp;
-            }
-        }
-    }
-
-    stride = w * 4;
-    start = pixels = IMG_AllocPixels(h * stride);
-
-    if (!(attributes & TGA_TOPTOBOTTOM)) {
-        start += (h - 1) * stride;
-        stride = -stride;
-    }
-
-    for (i = j = 0; i < h; i++) {
-        row_pointers[i] = (uint32_t *)(start + j * stride);
-        j += interleave;
-        if (j >= h)
-            j = (j + 1) & (interleave - 1);
-    }
-
-    bpp = (pixel_size + 1) / 8;
-    pal = image_type == TGA_Colormap ? colormap : NULL;
-
-    if (rle)
-        ret = tga_decode_rle(&s, row_pointers, w, h, bpp, pal);
-    else
-        ret = tga_decode_raw(&s, row_pointers, w, h, bpp, pal);
-    if (ret < 0) {
-        IMG_FreePixels(pixels);
-        return ret;
-    }
-
-    if (attributes & TGA_RIGHTTOLEFT)
-        for (i = 0; i < h; i++)
-            for (j = 0; j < w / 2; j++)
-                SWAP(uint32_t, row_pointers[i][j], row_pointers[i][w - j - 1]);
-
     *pic = pixels;
+    image->upload_width = image->width = (uint16_t)w;
+    image->upload_height = image->height = (uint16_t)h;
 
-    image->upload_width = image->width = w;
-    image->upload_height = image->height = h;
-
-    if (image_type == TGA_Colormap) {
+    if (rawdata[2] == 1 || rawdata[2] == 9)
         image->flags |= IF_PALETTED;
-        pixel_size = colormap_size;
-    }
-
-    if (pixel_size == 8)
-        image->flags |= IF_TRANSPARENT;
-    else if (pixel_size != 32)
-        image->flags |= IF_OPAQUE;
-
+    image->flags |= has_alpha ? IF_TRANSPARENT : IF_OPAQUE;
     return Q_ERR_SUCCESS;
 }
 
@@ -826,90 +586,26 @@ static void my_error_exit(j_common_ptr cinfo)
     longjmp(jerr->setjmp_buffer, 1);
 }
 
-static int my_jpeg_start_decompress(j_decompress_ptr cinfo, const byte *rawdata, size_t rawlen)
+IMG_LOAD(JPG)
 {
-    my_error_ptr jerr = (my_error_ptr)cinfo->err;
-
-    if (setjmp(jerr->setjmp_buffer))
+    int w = 0, h = 0;
+    byte *pixels = NULL;
+    bool has_alpha = false;
+    if (rawlen < 3 || rawdata[0] != 0xff || rawdata[1] != 0xd8)
+        return Q_ERR_UNKNOWN_FORMAT;
+    if (!R_ImageCodec_DecodeMemory(rawdata, rawlen, ".jpg", &w, &h, &pixels, &has_alpha))
         return Q_ERR_LIBRARY_ERROR;
-
-    jpeg_create_decompress(cinfo);
-    jpeg_mem_src(cinfo, rawdata, rawlen);
-    jpeg_read_header(cinfo, TRUE);
-
-    if (cinfo->out_color_space != JCS_RGB && cinfo->out_color_space != JCS_GRAYSCALE) {
-        Com_SetLastError("Invalid image color space");
-        return Q_ERR_INVALID_FORMAT;
-    }
-
-    cinfo->out_color_space = JCS_EXT_RGBA;
-
-    jpeg_start_decompress(cinfo);
-
-    if (cinfo->output_components != 4) {
-        Com_SetLastError("Invalid number of color components");
-        return Q_ERR_INVALID_FORMAT;
-    }
-
-    if (check_image_size(cinfo->output_width, cinfo->output_height)) {
+    if (check_image_size((unsigned)w, (unsigned)h)) {
+        Z_Free(pixels);
         Com_SetLastError("Invalid image dimensions");
         return Q_ERR_INVALID_FORMAT;
     }
 
-    return Q_ERR_SUCCESS;
-}
-
-static int my_jpeg_finish_decompress(j_decompress_ptr cinfo, JSAMPARRAY row_pointers)
-{
-    my_error_ptr jerr = (my_error_ptr)cinfo->err;
-
-    if (setjmp(jerr->setjmp_buffer))
-        return Q_ERR_LIBRARY_ERROR;
-
-    while (cinfo->output_scanline < cinfo->output_height)
-        jpeg_read_scanlines(cinfo, &row_pointers[cinfo->output_scanline], cinfo->output_height - cinfo->output_scanline);
-
-    jpeg_finish_decompress(cinfo);
-    return Q_ERR_SUCCESS;
-}
-
-IMG_LOAD(JPG)
-{
-    JSAMPROW row_pointers[MAX_TEXTURE_SIZE];
-    struct jpeg_decompress_struct cinfo;
-    struct my_error_mgr jerr;
-    byte *pixels;
-    int ret, row, rowbytes;
-
-    cinfo.err = jpeg_std_error(&jerr.pub);
-    jerr.pub.error_exit = my_error_exit;
-    jerr.pub.output_message = my_output_message;
-    jerr.filename = image->name;
-
-    ret = my_jpeg_start_decompress(&cinfo, rawdata, rawlen);
-    if (ret < 0)
-        goto fail;
-
-    image->upload_width = image->width = cinfo.output_width;
-    image->upload_height = image->height = cinfo.output_height;
+    image->upload_width = image->width = (uint16_t)w;
+    image->upload_height = image->height = (uint16_t)h;
     image->flags |= IF_OPAQUE;
-
-    rowbytes = cinfo.output_width * 4;
-    pixels = IMG_AllocPixels(cinfo.output_height * rowbytes);
-
-    for (row = 0; row < cinfo.output_height; row++)
-        row_pointers[row] = (JSAMPROW)(pixels + row * rowbytes);
-
-    ret = my_jpeg_finish_decompress(&cinfo, row_pointers);
-    if (ret < 0) {
-        IMG_FreePixels(pixels);
-        goto fail;
-    }
-
     *pic = pixels;
-fail:
-    jpeg_destroy_decompress(&cinfo);
-    return ret;
+    return Q_ERR_SUCCESS;
 }
 
 static int my_jpeg_compress(j_compress_ptr cinfo, JSAMPARRAY row_pointers, const screenshot_t *s)
@@ -975,27 +671,9 @@ PNG IMAGES
 #if USE_PNG
 
 typedef struct {
-    png_const_bytep next_in;
-    png_size_t avail_in;
-} my_png_io;
-
-typedef struct {
     jmp_buf setjmp_buffer;
     png_const_charp filename;
 } my_png_error;
-
-static void my_png_read_fn(png_structp png_ptr, png_bytep buf, png_size_t size)
-{
-    my_png_io *io = png_get_io_ptr(png_ptr);
-
-    if (size > io->avail_in) {
-        png_error(png_ptr, "read error");
-    } else {
-        memcpy(buf, io->next_in, size);
-        io->next_in += size;
-        io->avail_in -= size;
-    }
-}
 
 static void my_png_error_fn(png_structp png_ptr, png_const_charp error_msg)
 {
@@ -1015,135 +693,31 @@ static void my_png_warning_fn(png_structp png_ptr, png_const_charp warning_msg)
         Com_WPrintf("libpng: %s: %s\n", err->filename, warning_msg);
 }
 
-static int my_png_read_header(png_structp png_ptr, png_infop info_ptr,
-                              png_voidp io_ptr, image_t *image)
+IMG_LOAD(PNG)
 {
-    my_png_error *err = png_get_error_ptr(png_ptr);
-    png_uint_32 w, h, has_tRNS;
-    int bitdepth, colortype;
+    if (rawlen < 8)
+        return Q_ERR_FILE_TOO_SMALL;
+    if (png_sig_cmp(rawdata, 0, 8))
+        return Q_ERR_UNKNOWN_FORMAT;
 
-    if (setjmp(err->setjmp_buffer))
+    int w = 0, h = 0;
+    byte *pixels = NULL;
+    bool has_alpha = false;
+    if (!R_ImageCodec_DecodeMemory(rawdata, rawlen, ".png", &w, &h, &pixels, &has_alpha))
         return Q_ERR_LIBRARY_ERROR;
-
-    png_set_read_fn(png_ptr, io_ptr, my_png_read_fn);
-
-    png_read_info(png_ptr, info_ptr);
-
-    if (!png_get_IHDR(png_ptr, info_ptr, &w, &h, &bitdepth, &colortype, NULL, NULL, NULL))
-        return Q_ERR_FAILURE;
-
-    if (check_image_size(w, h)) {
+    if (check_image_size((unsigned)w, (unsigned)h)) {
+        Z_Free(pixels);
         Com_SetLastError("Invalid image dimensions");
         return Q_ERR_INVALID_FORMAT;
     }
 
-    switch (colortype) {
-    case PNG_COLOR_TYPE_PALETTE:
-        png_set_palette_to_rgb(png_ptr);
-        break;
-    case PNG_COLOR_TYPE_GRAY:
-        if (bitdepth < 8)
-            png_set_expand_gray_1_2_4_to_8(png_ptr);
-        // fall through
-    case PNG_COLOR_TYPE_GRAY_ALPHA:
-        png_set_gray_to_rgb(png_ptr);
-        break;
-    }
-
-    if (bitdepth < 8)
-        png_set_packing(png_ptr);
-    else if (bitdepth == 16)
-        png_set_strip_16(png_ptr);
-
-    has_tRNS = png_get_valid(png_ptr, info_ptr, PNG_INFO_tRNS);
-    if (has_tRNS)
-        png_set_tRNS_to_alpha(png_ptr);
-
-    png_set_filler(png_ptr, 0xff, PNG_FILLER_AFTER);
-
-    png_set_interlace_handling(png_ptr);
-
-    png_read_update_info(png_ptr, info_ptr);
-
-    image->upload_width = image->width = w;
-    image->upload_height = image->height = h;
-
-    if (colortype == PNG_COLOR_TYPE_PALETTE)
+    image->upload_width = image->width = (uint16_t)w;
+    image->upload_height = image->height = (uint16_t)h;
+    if (rawlen >= 26 && rawdata[25] == 3)
         image->flags |= IF_PALETTED;
-
-    if (!has_tRNS && !(colortype & PNG_COLOR_MASK_ALPHA))
-        image->flags |= IF_OPAQUE;
-
-    return Q_ERR_SUCCESS;
-}
-
-static int my_png_read_image(png_structp png_ptr, png_infop info_ptr, png_bytepp row_pointers)
-{
-    my_png_error *err = png_get_error_ptr(png_ptr);
-
-    if (setjmp(err->setjmp_buffer))
-        return Q_ERR_LIBRARY_ERROR;
-
-    png_read_image(png_ptr, row_pointers);
-    png_read_end(png_ptr, info_ptr);
-    return Q_ERR_SUCCESS;
-}
-
-IMG_LOAD(PNG)
-{
-    byte *pixels;
-    png_bytep row_pointers[MAX_TEXTURE_SIZE];
-    png_structp png_ptr;
-    png_infop info_ptr;
-    my_png_error my_err;
-    my_png_io my_io;
-    int h, ret, row, rowbytes;
-
-    if (rawlen < 8)
-        return Q_ERR_FILE_TOO_SMALL;
-
-    if (png_sig_cmp(rawdata, 0, 8))
-        return Q_ERR_UNKNOWN_FORMAT;
-
-    my_err.filename = image->name;
-    png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING,
-                                     (png_voidp)&my_err, my_png_error_fn, my_png_warning_fn);
-    if (!png_ptr) {
-        Com_SetLastError("png_create_read_struct failed");
-        return Q_ERR_LIBRARY_ERROR;
-    }
-
-    png_set_option(png_ptr, PNG_SKIP_sRGB_CHECK_PROFILE, PNG_OPTION_ON);
-
-    info_ptr = png_create_info_struct(png_ptr);
-    if (!info_ptr) {
-        ret = Q_ERR_FAILURE;
-        goto fail;
-    }
-
-    my_io.next_in = rawdata;
-    my_io.avail_in = rawlen;
-    ret = my_png_read_header(png_ptr, info_ptr, (png_voidp)&my_io, image);
-    if (ret < 0)
-        goto fail;
-
-    h = image->height;
-    rowbytes = image->width * 4;
-    pixels = IMG_AllocPixels(h * rowbytes);
-
-    for (row = 0; row < h; row++)
-        row_pointers[row] = (png_bytep)(pixels + row * rowbytes);
-
-    ret = my_png_read_image(png_ptr, info_ptr, row_pointers);
-    if (ret < 0) {
-        IMG_FreePixels(pixels);
-        goto fail;
-    }
-
+    image->flags |= has_alpha ? IF_TRANSPARENT : IF_OPAQUE;
     *pic = pixels;
-fail:
-    png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
-    return ret;
+    return Q_ERR_SUCCESS;
 }
 
 static int my_png_write_image(png_structp png_ptr, png_infop info_ptr,
@@ -1624,7 +1198,7 @@ int         r_numImages;
 // d_8to24table is defined in src/renderer/renderer.c
 
 static const struct {
-    char    ext[4];
+    char    ext[5];
     int     (*load)(const byte *, size_t, image_t *, byte **);
 } img_loaders[IM_MAX] = {
     { "pcx", IMG_LoadPCX },
@@ -1640,7 +1214,75 @@ static const struct {
     { "png", IMG_LoadPNG },
 #endif
     { "dds", IMG_LoadDDS },
+    { "ktx2", IMG_LoadKTX2 },
 };
+
+/* PERF-08: Negative glowmap lookup cache to avoid repeated FS misses per load */
+#define GL_GLOW_MISS_SLOTS 2048u
+typedef struct {
+    uint64_t hash;
+    uint8_t  type;
+    bool     occupied;
+} gl_glow_miss_entry_t;
+
+static gl_glow_miss_entry_t gl_glow_miss_cache[GL_GLOW_MISS_SLOTS];
+static uint64_t             gl_glow_miss_fs_gen;
+
+static uint64_t gl_glow_miss_hash(const char *path, imagetype_t type)
+{
+    uint64_t h = UINT64_C(14695981039346656037) ^ (uint64_t)type;
+    for (const unsigned char *p = (const unsigned char *)path; *p; p++) {
+        unsigned char c = *p;
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        if (c == '\\') c = '/';
+        h ^= (uint64_t)c;
+        h *= UINT64_C(1099511628211);
+    }
+    return h ? h : 1u;
+}
+
+static bool gl_glow_miss_check(const char *path, imagetype_t type)
+{
+    uint64_t gen = R_TexLru_GetFsGeneration();
+    if (gen != gl_glow_miss_fs_gen) {
+        memset(gl_glow_miss_cache, 0, sizeof(gl_glow_miss_cache));
+        gl_glow_miss_fs_gen = gen;
+        return false;
+    }
+    uint64_t h = gl_glow_miss_hash(path, type);
+    uint32_t mask = GL_GLOW_MISS_SLOTS - 1u;
+    for (uint32_t probe = 0; probe < 16u; probe++) {
+        uint32_t idx = ((uint32_t)h + probe) & mask;
+        if (!gl_glow_miss_cache[idx].occupied)
+            return false;
+        if (gl_glow_miss_cache[idx].hash == h && gl_glow_miss_cache[idx].type == (uint8_t)type)
+            return true;
+    }
+    return false;
+}
+
+static void gl_glow_miss_record(const char *path, imagetype_t type)
+{
+    uint64_t gen = R_TexLru_GetFsGeneration();
+    if (gen != gl_glow_miss_fs_gen) {
+        memset(gl_glow_miss_cache, 0, sizeof(gl_glow_miss_cache));
+        gl_glow_miss_fs_gen = gen;
+    }
+    uint64_t h = gl_glow_miss_hash(path, type);
+    uint32_t mask = GL_GLOW_MISS_SLOTS - 1u;
+    uint32_t slot = (uint32_t)h & mask;
+    for (uint32_t probe = 0; probe < 16u; probe++) {
+        uint32_t idx = ((uint32_t)h + probe) & mask;
+        if (!gl_glow_miss_cache[idx].occupied ||
+            (gl_glow_miss_cache[idx].hash == h && gl_glow_miss_cache[idx].type == (uint8_t)type)) {
+            slot = idx;
+            break;
+        }
+    }
+    gl_glow_miss_cache[slot].hash = h;
+    gl_glow_miss_cache[slot].type = (uint8_t)type;
+    gl_glow_miss_cache[slot].occupied = true;
+}
 
 #if USE_PNG || USE_JPG || USE_TGA || USE_DDS
 static imageformat_t    img_search[IM_MAX];
@@ -1652,6 +1294,7 @@ static cvar_t   *r_texture_overrides;
 #endif
 
 static cvar_t   *r_glowmaps;
+static cvar_t   *r_texture_lru_mb;
 
 static const cmd_option_t o_imagelist[] = {
     { "8", "pal", "list paletted images" },
@@ -1786,6 +1429,26 @@ static image_t *alloc_image(void)
         return placeholder;
     }
 
+    // PERF-11: If full, evict oldest unused cross-map LRU texture
+    image_t *oldest_lru = NULL;
+    for (i = R_NUM_AUTO_IMG, image = r_images + i; i < r_numImages; i++, image++) {
+        if (!image->name[0])
+            continue;
+        if (image->registration_sequence == r_registration_sequence)
+            continue;
+        if (image->flags & (IF_PERMANENT | IF_SCRAP))
+            continue;
+        if (!oldest_lru || image->registration_sequence < oldest_lru->registration_sequence) {
+            oldest_lru = image;
+        }
+    }
+    if (oldest_lru) {
+        List_Remove(&oldest_lru->entry);
+        IMG_Unload(oldest_lru);
+        memset(oldest_lru, 0, sizeof(*oldest_lru));
+        return oldest_lru;
+    }
+
     return NULL;
 }
 
@@ -1809,7 +1472,8 @@ static image_t *lookup_image(const char *name,
     return NULL;
 }
 
-static int try_image_format(imageformat_t fmt, image_t *image, byte **pic, unsigned fs_flags)
+static int try_image_format_ex(imageformat_t fmt, image_t *image, byte **pic,
+                               unsigned fs_flags, bool allow_compressed)
 {
     void    *data;
     int     ret;
@@ -1819,25 +1483,69 @@ static int try_image_format(imageformat_t fmt, image_t *image, byte **pic, unsig
     if (!data)
         return ret;
 
+    // PERF-08/PERF-11: Native GPU BC1-BC7 direct upload for DDS and KTX2
+    if (allow_compressed && (fmt == IM_DDS || fmt == IM_KTX2)) {
+        uint64_t t_dec = R_LoadPerf_BeginStage();
+        r_compressed_image_t cimg;
+        memset(&cimg, 0, sizeof(cimg));
+        int pret = (fmt == IM_DDS)
+            ? R_ParseDDS((const byte *)data, (size_t)ret, &cimg, img_alloc_pixels, img_free_pixels)
+            : R_ParseKTX2((const byte *)data, (size_t)ret, &cimg, img_alloc_pixels, img_free_pixels);
+        R_LoadPerf_EndStage(LOAD_STAGE_IMAGE_DECODE, t_dec);
+        if (pret == Q_ERR_SUCCESS && R_CompressedFormat_IsBC(cimg.format)) {
+            uint64_t t_up = R_LoadPerf_BeginStage();
+            if (!check_image_size(cimg.width, cimg.height) && IMG_LoadCompressed(image, &cimg)) {
+                R_LoadPerf_EndStage(LOAD_STAGE_GPU_UPLOAD, t_up);
+                R_LoadPerf_RecordBcnUpload();
+                if (fmt == IM_KTX2)
+                    R_LoadPerf_RecordKtx2Load();
+                R_FreeCompressedImage(&cimg, img_free_pixels);
+                FS_FreeFile(data);
+                *pic = NULL;
+                return fmt;
+            }
+        }
+        R_FreeCompressedImage(&cimg, img_free_pixels);
+    }
+
     // decompress the image
+    uint64_t t_dec = R_LoadPerf_BeginStage();
     ret = img_loaders[fmt].load(data, ret, image, pic);
+    R_LoadPerf_EndStage(LOAD_STAGE_IMAGE_DECODE, t_dec);
+    if (ret >= 0 && fmt == IM_KTX2)
+        R_LoadPerf_RecordKtx2Load();
 
     FS_FreeFile(data);
 
     return ret < 0 ? ret : fmt;
 }
 
+static int try_image_format(imageformat_t fmt, image_t *image, byte **pic, unsigned fs_flags)
+{
+    return try_image_format_ex(fmt, image, pic, fs_flags, false);
+}
+
 #if USE_PNG || USE_JPG || USE_TGA || USE_DDS
+
+static int try_replace_ext_ex(imageformat_t fmt, image_t *image, byte **pic,
+                              unsigned fs_flags, bool allow_compressed)
+{
+    // replace the extension safely (supports 3- and 4-char extensions like ktx2)
+    size_t extlen = strlen(img_loaders[fmt].ext);
+    if ((size_t)image->baselen + 1u + extlen >= sizeof(image->name))
+        return Q_ERR(ENAMETOOLONG);
+    memcpy(image->name + image->baselen + 1, img_loaders[fmt].ext, extlen + 1u);
+    return try_image_format_ex(fmt, image, pic, fs_flags, allow_compressed);
+}
 
 static int try_replace_ext(imageformat_t fmt, image_t *image, byte **pic, unsigned fs_flags)
 {
-    // replace the extension
-    memcpy(image->name + image->baselen + 1, img_loaders[fmt].ext, 4);
-    return try_image_format(fmt, image, pic, fs_flags);
+    return try_replace_ext_ex(fmt, image, pic, fs_flags, false);
 }
 
 // tries to load the image with a different extension
-static int try_other_formats(imageformat_t orig, image_t *image, byte **pic, unsigned fs_flags)
+static int try_other_formats(imageformat_t orig, image_t *image, byte **pic,
+                             unsigned fs_flags, bool allow_compressed)
 {
     imageformat_t   fmt;
     int             i, ret;
@@ -1848,7 +1556,7 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic, uns
         if (fmt == orig)
             continue;   // don't retry twice
 
-        ret = try_replace_ext(fmt, image, pic, fs_flags);
+        ret = try_replace_ext_ex(fmt, image, pic, fs_flags, allow_compressed);
         if (ret != Q_ERR(ENOENT))
             return ret; // found something
     }
@@ -1858,7 +1566,7 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic, uns
     if (fmt == orig)
         return Q_ERR(ENOENT); // don't retry twice
 
-    return try_replace_ext(fmt, image, pic, fs_flags);
+    return try_replace_ext_ex(fmt, image, pic, fs_flags, false);
 }
 
 static void get_image_dimensions(imageformat_t fmt, image_t *image, unsigned winning_path)
@@ -1866,9 +1574,13 @@ static void get_image_dimensions(imageformat_t fmt, image_t *image, unsigned win
     char        buffer[MAX_QPATH];
     qhandle_t   f = 0;
     unsigned    w, h;
+    size_t      extlen = strlen(img_loaders[fmt].ext);
+
+    if ((size_t)image->baselen + 1u + extlen >= sizeof(buffer))
+        return;
 
     memcpy(buffer, image->name, image->baselen + 1);
-    memcpy(buffer + image->baselen + 1, img_loaders[fmt].ext, 4);
+    memcpy(buffer + image->baselen + 1, img_loaders[fmt].ext, extlen + 1u);
 
     if (winning_path) {
         FS_OpenFile(buffer, &f, FS_MODE_READ | FS_FLAG_LOADFILE | winning_path);
@@ -1992,7 +1704,8 @@ static void print_error(const char *name, imageflags_t flags, int err)
     Com_LPrintf(level, "Couldn't load %s: %s\n", Com_MakePrintable(name), msg);
 }
 
-static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensions, byte **pic)
+static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensions,
+                           byte **pic, bool allow_compressed)
 {
     int ret = Q_ERR(ENOENT);
     unsigned winning_path = 0;
@@ -2048,16 +1761,16 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
 
         if (fmt == IM_MAX) {
             // unknown extension, but give it a chance to load anyway
-            ret = try_other_formats(IM_MAX, image, pic, pflag);
+            ret = try_other_formats(IM_MAX, image, pic, pflag, allow_compressed);
         } else if (need_override_image(image->type, fmt)) {
             // forcibly replace the extension within this search-path tier
-            ret = try_other_formats(IM_MAX, image, pic, pflag);
+            ret = try_other_formats(IM_MAX, image, pic, pflag, allow_compressed);
         } else {
             // first try with original extension
-            ret = try_image_format(fmt, image, pic, pflag);
+            ret = try_image_format_ex(fmt, image, pic, pflag, allow_compressed);
             if (ret == Q_ERR(ENOENT)) {
                 // retry with remaining extensions within this search-path tier
-                ret = try_other_formats(fmt, image, pic, pflag);
+                ret = try_other_formats(fmt, image, pic, pflag, allow_compressed);
             }
         }
 
@@ -2080,7 +1793,7 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
     if (fmt == IM_MAX)
         ret = Q_ERR_INVALID_PATH;
     else
-        ret = try_image_format(fmt, image, pic, FS_PATH_ANY);
+        ret = try_image_format_ex(fmt, image, pic, FS_PATH_ANY, allow_compressed);
 #endif
 
     if (ret >= 0 && need_dimensions && Com_GameIsPaintball2()) {
@@ -2159,11 +1872,16 @@ static void check_for_glow_map(image_t *image)
         return;
     temporary.baselen = len - 4;
 
+    if (gl_glow_miss_check(temporary.name, type))
+        return;
+
     // load the pic from disk
     glow_pic = NULL;
 
     ret = load_glow_image_data(&temporary, &glow_pic);
     if (ret < 0) {
+        if (ret == Q_ERR(ENOENT))
+            gl_glow_miss_record(temporary.name, type);
         print_error(temporary.name, -1, ret);
         return;
     }
@@ -2301,6 +2019,10 @@ static image_t *find_or_load_image(const char *name, size_t len,
 
     // look for it
     if ((image = lookup_image(name, type, hash, baselen)) != NULL) {
+        if (image->registration_sequence != r_registration_sequence &&
+            image->upload_width && image->upload_height) {
+            R_LoadPerf_RecordLruHit(true);
+        }
         image->registration_sequence = r_registration_sequence;
         if (image->upload_width && image->upload_height) {
             image->flags |= flags & IF_PERMANENT;
@@ -2308,6 +2030,7 @@ static image_t *find_or_load_image(const char *name, size_t len,
         }
         return NULL;
     }
+    R_LoadPerf_RecordLruHit(false);
 
     // allocate image slot
     image = alloc_image();
@@ -2331,15 +2054,16 @@ static image_t *find_or_load_image(const char *name, size_t len,
 
         // load the pic from disk
         pic = NULL;
+        bool allow_compressed = !(flags & (IF_CUBEMAP | IF_CLASSIC_SKY));
 
         if (flags & IF_KEEP_EXTENSION) {
             // direct load requested (for testing code)
             if (fmt == IM_MAX)
                 ret = Q_ERR_INVALID_PATH;
             else
-                ret = try_image_format(fmt, image, &pic, FS_PATH_ANY);
+                ret = try_image_format_ex(fmt, image, &pic, FS_PATH_ANY, allow_compressed);
         } else {
-            ret = load_image_data(image, fmt, true, &pic);
+            ret = load_image_data(image, fmt, true, &pic, allow_compressed);
         }
 
         if (ret < 0) {
@@ -2355,8 +2079,10 @@ static image_t *find_or_load_image(const char *name, size_t len,
         }
 
         image->aspect = (float)image->upload_width / image->upload_height;
+        image->fs_generation = R_TexLru_GetFsGeneration();
     } else {
         load_special_image(image, &pic);
+        image->fs_generation = R_TexLru_GetFsGeneration();
     }
 
     List_Append(&r_imageHash[hash], &image->entry);
@@ -2367,7 +2093,9 @@ static image_t *find_or_load_image(const char *name, size_t len,
             check_for_glow_map(image);
     }
 
-    if (type == IT_SKY && flags & IF_CLASSIC_SKY) {
+    if (image->texnum) {
+        // Already uploaded directly on GPU via IMG_LoadCompressed (PERF-08).
+    } else if (type == IT_SKY && flags & IF_CLASSIC_SKY) {
         // upload the top half of the image (solid)
         image->height /= 2;
         image->upload_height /= 2;
@@ -2424,6 +2152,287 @@ image_t *IMG_Find(const char *name, imagetype_t type, imageflags_t flags)
     if (!image)
         return R_NOTEXTURE;
     return image;
+}
+
+typedef struct {
+    char                 name[MAX_QPATH];
+    size_t               baselen;
+    imageflags_t         flags;
+    uint16_t             width;
+    uint16_t             height;
+    uint16_t             upload_width;
+    uint16_t             upload_height;
+    imageflags_t         loaded_flags;
+    imageformat_t        loaded_fmt;
+    byte                *rgba;
+    r_compressed_image_t cimg;
+    bool                 ok;
+} img_prefetch_item_t;
+
+typedef struct {
+    img_prefetch_item_t *items;
+    bool                 override_walls;
+} img_prefetch_ctx_t;
+
+static bool img_prefetch_try_fmt(img_prefetch_item_t *it, imageformat_t fmt)
+{
+    char candidate[MAX_QPATH];
+    size_t extlen = strlen(img_loaders[fmt].ext);
+    if (it->baselen + 1u + extlen >= sizeof(candidate))
+        return false;
+    memcpy(candidate, it->name, it->baselen + 1u);
+    memcpy(candidate + it->baselen + 1u, img_loaders[fmt].ext, extlen + 1u);
+
+    byte *raw = NULL;
+    size_t rawlen = 0;
+    if (FS_LoadFileMallocParallel(candidate, &raw, &rawlen) < 0 || !raw)
+        return false;
+
+    if (fmt == IM_DDS || fmt == IM_KTX2) {
+        r_compressed_image_t cimg;
+        memset(&cimg, 0, sizeof(cimg));
+        int pret = (fmt == IM_DDS)
+            ? R_ParseDDS(raw, rawlen, &cimg, malloc, free)
+            : R_ParseKTX2(raw, rawlen, &cimg, malloc, free);
+        if (pret == Q_ERR_SUCCESS && R_CompressedFormat_IsBC(cimg.format) &&
+            !check_image_size(cimg.width, cimg.height)) {
+            free(raw);
+            it->cimg = cimg;
+            it->width = it->upload_width = (uint16_t)cimg.width;
+            it->height = it->upload_height = (uint16_t)cimg.height;
+            it->loaded_flags = cimg.has_alpha ? IF_TRANSPARENT : IF_OPAQUE;
+            it->loaded_fmt = fmt;
+            Q_strlcpy(it->name, candidate, sizeof(it->name));
+            return true;
+        }
+        R_FreeCompressedImage(&cimg, free);
+    }
+
+    if (fmt == IM_WAL) {
+        if (rawlen >= sizeof(miptex_t)) {
+            const miptex_t *mt = (const miptex_t *)raw;
+            uint32_t w = LittleLong(mt->width);
+            uint32_t h = LittleLong(mt->height);
+            uint32_t ofs = LittleLong(mt->offsets[0]);
+            if (!check_image_size(w, h)) {
+                size_t npix = (size_t)w * (size_t)h;
+                if (ofs <= rawlen && npix <= rawlen - ofs) {
+                    byte *rgba = malloc(npix * 4u);
+                    if (rgba) {
+                        const byte *src = raw + ofs;
+                        uint32_t *dst = (uint32_t *)rgba;
+                        for (size_t k = 0; k < npix; ++k) {
+                            dst[k] = d_8to24table[src[k]];
+                        }
+                        free(raw);
+                        it->rgba = rgba;
+                        it->width = it->upload_width = (uint16_t)w;
+                        it->height = it->upload_height = (uint16_t)h;
+                        it->loaded_flags = IF_PALETTED | IF_OPAQUE;
+                        it->loaded_fmt = IM_WAL;
+                        Q_strlcpy(it->name, candidate, sizeof(it->name));
+                        return true;
+                    }
+                }
+            }
+        }
+        free(raw);
+        return false;
+    }
+
+    int w = 0, h = 0;
+    byte *rgba = NULL;
+    bool has_alpha = false;
+    char ext_dot[16];
+    Q_snprintf(ext_dot, sizeof(ext_dot), ".%s", img_loaders[fmt].ext);
+    bool ok = R_ImageCodec_DecodeMemoryMalloc(raw, rawlen, ext_dot,
+                                              &w, &h, &rgba, &has_alpha);
+    free(raw);
+    if (!ok || !rgba || check_image_size((uint32_t)w, (uint32_t)h)) {
+        free(rgba);
+        return false;
+    }
+    it->rgba = rgba;
+    it->width = it->upload_width = (uint16_t)w;
+    it->height = it->upload_height = (uint16_t)h;
+    it->loaded_flags = has_alpha ? IF_TRANSPARENT : IF_OPAQUE;
+    it->loaded_fmt = fmt;
+    Q_strlcpy(it->name, candidate, sizeof(it->name));
+    return true;
+}
+
+static void img_prefetch_worker_fn(void *user, uint32_t begin, uint32_t end,
+                                   job_exec_ctx_t *ctx)
+{
+    img_prefetch_ctx_t *p = (img_prefetch_ctx_t *)user;
+    (void)ctx;
+    for (uint32_t i = begin; i < end; ++i) {
+        img_prefetch_item_t *it = &p->items[i];
+        bool found = false;
+        if (!p->override_walls) {
+            found = img_prefetch_try_fmt(it, IM_WAL);
+        }
+        if (!found) {
+            for (int k = 0; k < img_total; ++k) {
+                if (img_prefetch_try_fmt(it, img_search[k])) {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found && p->override_walls) {
+            found = img_prefetch_try_fmt(it, IM_WAL);
+        }
+        if (found && it->loaded_fmt > IM_WAL) {
+            /* Recover original .wal logical dimensions for BSP UV scaling */
+            char wal_path[MAX_QPATH];
+            if (it->baselen + 5u < sizeof(wal_path)) {
+                memcpy(wal_path, it->name, it->baselen + 1u);
+                memcpy(wal_path + it->baselen + 1u, "wal", 4u);
+                byte *wbuf = NULL;
+                size_t wlen = 0;
+                if (FS_LoadFileMallocParallel(wal_path, &wbuf, &wlen) >= 0 && wbuf) {
+                    if (wlen >= sizeof(miptex_t)) {
+                        const miptex_t *mt = (const miptex_t *)wbuf;
+                        uint32_t w = LittleLong(mt->width);
+                        uint32_t h = LittleLong(mt->height);
+                        if (!check_image_size(w, h)) {
+                            it->width = (uint16_t)w;
+                            it->height = (uint16_t)h;
+                        }
+                    }
+                    free(wbuf);
+                }
+            }
+        }
+        it->ok = found;
+    }
+}
+
+void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
+                       uint32_t count)
+{
+    if (!paths || count < 2u || !FS_ParallelIoEnabled() || !Jobs_IsThreaded() ||
+        Com_GameIsPaintball2()) {
+        return;
+    }
+
+    img_prefetch_item_t *items = calloc(count, sizeof(*items));
+    if (!items)
+        return;
+
+    uint32_t unique = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!paths[i] || !*paths[i])
+            continue;
+        char norm[MAX_QPATH];
+        size_t len = FS_NormalizePathBuffer(norm, paths[i], sizeof(norm));
+        if (len == 0 || len >= sizeof(norm))
+            continue;
+        if (img_path_has_invalid_chars(norm, len))
+            continue;
+        size_t baselen = (size_t)(COM_FileExtension(norm) - norm);
+        if (baselen < 1 || norm[baselen] != '.')
+            continue;
+        unsigned hash = FS_HashPathLen(norm, baselen, RIMAGES_HASH);
+        if (lookup_image(norm, IT_WALL, hash, baselen) != NULL)
+            continue;
+        bool dup = false;
+        for (uint32_t k = 0; k < unique; ++k) {
+            if (items[k].baselen == baselen && !FS_pathcmpn(items[k].name, norm, baselen)) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup)
+            continue;
+        memcpy(items[unique].name, norm, len + 1u);
+        items[unique].baselen = baselen;
+        items[unique].flags = flags_arr ? flags_arr[i] : IF_NONE;
+        unique++;
+    }
+
+    if (unique >= 2u) {
+        uint64_t t_dec = R_LoadPerf_BeginStage();
+        img_prefetch_ctx_t pctx = {
+            .items = items,
+            .override_walls = need_override_image(IT_WALL, IM_WAL),
+        };
+        Jobs_ParallelFor("gl_wall_tex_prefetch", unique, 2u, JOB_PRIORITY_HIGH,
+                         img_prefetch_worker_fn, &pctx, NULL);
+        R_LoadPerf_RecordParallelJob();
+        R_LoadPerf_EndStage(LOAD_STAGE_IMAGE_DECODE, t_dec);
+
+        const uint64_t cur_fs_gen = R_TexLru_GetFsGeneration();
+        for (uint32_t i = 0; i < unique; ++i) {
+            img_prefetch_item_t *it = &items[i];
+            if (!it->ok) {
+                R_FreeCompressedImage(&it->cimg, free);
+                free(it->rgba);
+                continue;
+            }
+            unsigned hash = FS_HashPathLen(it->name, it->baselen, RIMAGES_HASH);
+            if (lookup_image(it->name, IT_WALL, hash, it->baselen) != NULL) {
+                R_FreeCompressedImage(&it->cimg, free);
+                free(it->rgba);
+                continue;
+            }
+            image_t *image = alloc_image();
+            if (!image) {
+                R_FreeCompressedImage(&it->cimg, free);
+                free(it->rgba);
+                continue;
+            }
+            R_LoadPerf_RecordLruHit(false);
+            Q_strlcpy(image->name, it->name, sizeof(image->name));
+            image->baselen = it->baselen;
+            image->type = IT_WALL;
+            image->flags = it->flags | it->loaded_flags;
+            image->width = it->width;
+            image->height = it->height;
+            image->upload_width = it->upload_width;
+            image->upload_height = it->upload_height;
+            image->aspect = (float)image->upload_width / (float)max((int)image->upload_height, 1);
+            image->registration_sequence = r_registration_sequence;
+            image->fs_generation = cur_fs_gen;
+            List_Append(&r_imageHash[hash], &image->entry);
+
+            if (r_glowmaps->integer) {
+                check_for_glow_map(image);
+            }
+
+            uint64_t t_up = R_LoadPerf_BeginStage();
+            if (it->cimg.data) {
+                if (IMG_LoadCompressed(image, &it->cimg)) {
+                    R_LoadPerf_RecordBcnUpload();
+                    if (it->loaded_fmt == IM_KTX2)
+                        R_LoadPerf_RecordKtx2Load();
+                } else {
+                    byte *fallback_rgba = NULL;
+                    bool has_alpha = false;
+                    if (R_DecodeCompressedToRGBA(&it->cimg, &fallback_rgba, &has_alpha, malloc) == Q_ERR_SUCCESS &&
+                        fallback_rgba) {
+                        image->flags = (image->flags & ~(IF_OPAQUE | IF_TRANSPARENT)) |
+                                       (has_alpha ? IF_TRANSPARENT : IF_OPAQUE);
+                        IMG_Load(image, fallback_rgba);
+                        free(fallback_rgba);
+                    } else {
+                        List_Remove(&image->entry);
+                        memset(image, 0, sizeof(*image));
+                    }
+                }
+                R_FreeCompressedImage(&it->cimg, free);
+            } else if (it->rgba) {
+                if (it->loaded_fmt == IM_KTX2)
+                    R_LoadPerf_RecordKtx2Load();
+                IMG_Load(image, it->rgba);
+                free(it->rgba);
+            }
+            R_LoadPerf_EndStage(LOAD_STAGE_GPU_UPLOAD, t_up);
+        }
+    }
+
+    free(items);
 }
 
 /*
@@ -2631,6 +2640,22 @@ void IMG_FreeUnused(void)
 {
     image_t *image;
     int i, count = 0;
+    const uint64_t cur_fs_gen = R_TexLru_GetFsGeneration();
+
+    uint64_t lru_budget = 0;
+    if (r_texture_lru_mb) {
+        if (r_texture_lru_mb->integer < 0) {
+            lru_budget = R_TexLru_DefaultBudgetBytes(sizeof(void *) == 8, 0u);
+        } else if (r_texture_lru_mb->integer > 0) {
+            lru_budget = (uint64_t)r_texture_lru_mb->integer * 1024ULL * 1024ULL;
+        }
+    }
+
+    r_lru_candidate_t *cands = NULL;
+    uint32_t cand_count = 0;
+    if (lru_budget > 0 && r_numImages > R_NUM_AUTO_IMG) {
+        cands = malloc((size_t)(r_numImages - R_NUM_AUTO_IMG) * sizeof(*cands));
+    }
 
     for (i = R_NUM_AUTO_IMG, image = r_images + i; i < r_numImages; i++, image++) {
         if (!image->name[0])
@@ -2640,18 +2665,46 @@ void IMG_FreeUnused(void)
         if (image->flags & (IF_PERMANENT | IF_SCRAP))
             continue;        // don't free pics
 
-        // delete it from hash table
-        List_Remove(&image->entry);
-
-        // free it
-        IMG_Unload(image);
-
-        memset(image, 0, sizeof(*image));
-        count++;
+        bool force_evict = (image->registration_sequence == (unsigned)-1) ||
+                           (image->fs_generation != cur_fs_gen) ||
+                           !image->upload_width || !image->upload_height ||
+                           !cands;
+        if (force_evict) {
+            List_Remove(&image->entry);
+            IMG_Unload(image);
+            memset(image, 0, sizeof(*image));
+            count++;
+        } else {
+            uint64_t est = image->gpu_bytes
+                ? (uint64_t)image->gpu_bytes
+                : (uint64_t)image->upload_width * (uint64_t)image->upload_height * 4ULL;
+            cands[cand_count++] = (r_lru_candidate_t) {
+                .item_index = (uint32_t)i,
+                .last_registration_seq = image->registration_sequence,
+                .estimated_bytes = est,
+                .keep = false,
+            };
+        }
     }
 
-    if (count)
-        Com_DPrintf("%s: %i images freed\n", __func__, count);
+    uint32_t retained = 0, evicted = 0;
+    if (cands && cand_count > 0) {
+        R_TexLru_SelectRetained(cands, cand_count, lru_budget, &retained, &evicted);
+        for (uint32_t k = 0; k < cand_count; k++) {
+            if (!cands[k].keep) {
+                image = &r_images[cands[k].item_index];
+                List_Remove(&image->entry);
+                IMG_Unload(image);
+                memset(image, 0, sizeof(*image));
+                count++;
+            }
+        }
+    }
+    free(cands);
+
+    if (count || retained)
+        Com_DPrintf("%s: %i images freed, %u retained in cross-map LRU\n",
+                    __func__, count, retained);
 }
 
 void IMG_FreeAll(void)
@@ -2805,6 +2858,7 @@ void IMG_Init(void)
 #endif // USE_PNG || USE_JPG || USE_TGA
 
     r_glowmaps = Cvar_Get("r_glowmaps", "1", CVAR_FILES);
+    r_texture_lru_mb = Cvar_Get("r_texture_lru_mb", "-1", CVAR_ARCHIVE);
 
     Cmd_Register(img_cmd);
 
@@ -2828,6 +2882,8 @@ void IMG_Shutdown(void)
     r_screenshot_alias_unregister();
 #endif
     Cmd_Deregister(img_cmd);
+    memset(gl_glow_miss_cache, 0, sizeof(gl_glow_miss_cache));
+    gl_glow_miss_fs_gen = 0;
     memset(r_images, 0, R_NUM_AUTO_IMG * sizeof(r_images[0]));   // clear R_NOTEXTURE
     r_numImages = 0;
 }

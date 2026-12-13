@@ -1,0 +1,151 @@
+#version 450
+
+// PERF-08: GPU compute lightmap style compositor (Vulkan)
+// Matches VK_World_BuildFaceLightmapPixels (including 1-texel clamped border)
+// bit-for-bit on both LDR RGBA8 and HDR RGBA16F lightmap atlases.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+struct VkGpuLmFace {
+    uint atlas_x;
+    uint atlas_y;
+    uint width;
+    uint height;
+    uint luxel_offset;
+    uint num_styles_flags; // bits 0..7 = numstyles, bit 31 = hdr RGB9E5 source
+    uint packed_styles;    // styles[0..3] packed 8 bits each
+    uint pad;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer FaceTable {
+    VkGpuLmFace faces[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer LuxelData {
+    uint luxels[];
+};
+
+layout(std430, set = 0, binding = 2) readonly buffer TileList {
+    uvec2 tiles[];
+};
+
+layout(std430, set = 0, binding = 3) readonly buffer StyleParams {
+    float weights[256];
+    int   shift_val;
+    int   cap_val;
+    float sat_scale;
+    uint  num_tiles;
+};
+
+#if VK_LM_HDR
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D u_atlas;
+#else
+layout(set = 0, binding = 4, rgba8) uniform writeonly image2D u_atlas;
+#endif
+
+vec3 decode_rgb9e5(uint packed)
+{
+    int exp_val = int((packed >> 27u) & 0x1Fu) - 24;
+    float sc = exp2(float(exp_val));
+    return vec3(
+        float(packed & 0x1FFu),
+        float((packed >> 9u) & 0x1FFu),
+        float((packed >> 18u) & 0x1FFu)
+    ) * sc;
+}
+
+vec3 shift_lightmap_bytes(uint raw)
+{
+    int r = int(raw & 0xFFu);
+    int g = int((raw >> 8u) & 0xFFu);
+    int b = int((raw >> 16u) & 0xFFu);
+
+    if (shift_val > 0) {
+        r <<= shift_val;
+        g <<= shift_val;
+        b <<= shift_val;
+        if ((r | g | b) > 255) {
+            int m = max(r, max(g, b));
+            r = (r * 255) / m;
+            g = (g * 255) / m;
+            b = (b * 255) / m;
+        }
+    }
+
+    if (cap_val < 255) {
+        r = min(r, cap_val);
+        g = min(g, cap_val);
+        b = min(b, cap_val);
+    }
+
+    return vec3(float(r), float(g), float(b));
+}
+
+void main()
+{
+    uint tid = gl_WorkGroupID.x;
+    if (tid >= num_tiles) {
+        return;
+    }
+
+    uvec2 tile = tiles[tid];
+    VkGpuLmFace f = faces[tile.x];
+    int ox = int((tile.y >> 16u) * 8u + gl_LocalInvocationID.x);
+    int oy = int((tile.y & 0xFFFFu) * 8u + gl_LocalInvocationID.y);
+    int w = int(f.width);
+    int h = int(f.height);
+
+    // Cover (w + 2) x (h + 2) so the 1-texel clamped border is written atomically in the same pass.
+    if (ox >= w + 2 || oy >= h + 2) {
+        return;
+    }
+
+    int tx = clamp(ox - 1, 0, w - 1);
+    int ty = clamp(oy - 1, 0, h - 1);
+    uint nstyles = f.num_styles_flags & 0xFFu;
+    uint stride = f.width * f.height;
+    uint local_idx = uint(ty) * f.width + uint(tx);
+
+    vec3 light = vec3(0.0);
+#if VK_LM_HDR
+    bool use_hdr_src = (f.num_styles_flags & 0x80000000u) != 0u;
+    float hdr_shift_scale = (shift_val > 0) ? float(1 << shift_val)
+                          : (shift_val < 0) ? (1.0 / float(1 << (-shift_val)))
+                          : 1.0;
+    for (uint s = 0u; s < nstyles; ++s) {
+        uint st = (f.packed_styles >> (s * 8u)) & 0xFFu;
+        if (st == 255u) {
+            break;
+        }
+        uint raw = luxels[f.luxel_offset + s * stride + local_idx];
+        if (use_hdr_src) {
+            light += decode_rgb9e5(raw) * (weights[st] * hdr_shift_scale);
+        } else {
+            light += shift_lightmap_bytes(raw) * weights[st];
+        }
+    }
+    light = max(light, vec3(0.0));
+#else
+    for (uint s = 0u; s < nstyles; ++s) {
+        uint st = (f.packed_styles >> (s * 8u)) & 0xFFu;
+        if (st == 255u) {
+            break;
+        }
+        uint raw = luxels[f.luxel_offset + s * stride + local_idx];
+        light += shift_lightmap_bytes(raw) * weights[st];
+    }
+    light *= (1.0 / 255.0);
+#endif
+
+    if (sat_scale != 1.0) {
+        float lum = dot(light, vec3(0.2126, 0.7152, 0.0722));
+        light = mix(vec3(lum), light, sat_scale);
+    }
+
+    ivec2 dst = ivec2(int(f.atlas_x) - 1 + ox, int(f.atlas_y) - 1 + oy);
+#if VK_LM_HDR
+    imageStore(u_atlas, dst, vec4(clamp(light, vec3(0.0), vec3(65000.0)), 1.0));
+#else
+    imageStore(u_atlas, dst, vec4(clamp(light, vec3(0.0), vec3(1.0)), 1.0));
+#endif
+}

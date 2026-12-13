@@ -21,12 +21,14 @@ common_src = [
   'src/common/field.c',
   'src/common/fifo.c',
   'src/common/files.c',
+  'src/common/fs_index.c',
   'src/common/game_icon.cpp',
   'src/common/game_profile.cpp',
   'src/common/game_profile_engine.c',
   'src/common/game3_convert.c',
   'src/common/game3_pmove/new.c',
   'src/common/game3_pmove/old.c',
+  'src/common/jobs.c',
   'src/common/kmq2_script.c',
   'src/common/natsort.c',
   'src/common/hash_map.c',
@@ -128,12 +130,14 @@ common_src = [
   'inc/common/field.h',
   'inc/common/fifo.h',
   'inc/common/files.h',
+  'inc/common/fs_index.h',
   'inc/common/game_icon.h',
   'inc/common/game_manager.h',
   'inc/common/game_profile.h',
   'inc/common/gamedll.h',
   'inc/common/hash_map.h',
   'inc/common/intreadwrite.h',
+  'inc/common/jobs.h',
   'inc/common/loc.h',
   'inc/common/math.h',
   'inc/common/mdfour.h',
@@ -266,10 +270,17 @@ refresh_src = [
   'src/renderer/cvar_sync.c',
   'src/renderer/dds.c',
   'src/renderer/debug_common.c',
+  'src/renderer/frame_snapshot.c',
+  'src/renderer/gpu_driven.c',
+  'src/renderer/hw_caps.c',
   'src/renderer/image_codec.c',
+  'src/renderer/ktx2.c',
   'src/renderer/light_cluster.c',
+  'src/renderer/load_profiler.c',
+  'src/renderer/render_graph.c',
   'src/renderer/renderer.c',
   'src/renderer/shadow_frontend.c',
+  'src/renderer/tex_lru.c',
   'src/renderer/view_setup.c',
   'src/refresh/draw.c',
   'src/refresh/hq2x.c',
@@ -299,9 +310,17 @@ refresh_src = [
   'inc/refresh/refresh.h',
   'inc/renderer/cvar_sync.h',
   'inc/renderer/dds.h',
+  'inc/renderer/frame_snapshot.h',
+  'inc/renderer/gpu_driven.h',
+  'inc/renderer/hw_caps.h',
   'inc/renderer/image_codec.h',
+  'inc/renderer/ktx2.h',
+  'inc/renderer/load_profiler.h',
+  'inc/renderer/program_key.h',
+  'inc/renderer/render_graph.h',
   'inc/renderer/renderer_backend.h',
   'inc/renderer/shadow_frontend.h',
+  'inc/renderer/tex_lru.h',
   'inc/renderer/view_setup.h',
 ]
 
@@ -689,6 +708,7 @@ if get_option('tga')
 endif
 
 texture_formats += 'dds'
+texture_formats += 'ktx2'
 
 openal = dependency('openal',
   version:         '>= 1.23.1',
@@ -1285,17 +1305,23 @@ if get_option('unit-tests')
 
   renderer_test_src = [
     'tests/renderer_tests.c',
+    'src/common/jobs.c',
     'src/common/math.c',
     'src/renderer/cvar_sync.c',
     'src/renderer/dds.c',
+    'src/renderer/frame_snapshot.c',
+    'src/renderer/gpu_driven.c',
+    'src/renderer/hw_caps.c',
+    'src/renderer/ktx2.c',
     'src/renderer/light_cluster.c',
+    'src/renderer/render_graph.c',
     'src/renderer/shadow_frontend.c',
     'src/renderer/view_setup.c',
     'src/shared/shared.c',
   ]
-  renderer_test_deps = [cc.find_library('m', required: false)]
+  renderer_test_deps = [zlib, cc.find_library('m', required: false)]
   if not win32
-    renderer_test_deps += cc.find_library('dl', required: false)
+    renderer_test_deps += [cc.find_library('dl', required: false), dependency('threads')]
   endif
   if vulkan_found
     renderer_test_src += 'src/rend_vk/qvk.c'
@@ -1303,12 +1329,44 @@ if get_option('unit-tests')
   endif
   renderer_tests = executable('renderer_tests',
     renderer_test_src,
-    c_args: ['-DUSE_CLIENT=1', '-DUSE_REF=1'],
+    c_args: ['-DUSE_CLIENT=1', '-DUSE_REF=1', '-DFNTECH2_JOBS_TEST_ONLY=1'],
     dependencies: renderer_test_deps,
     include_directories: ['inc', 'version'],
     install: false,
   )
   test('renderer_tests', renderer_tests)
+
+  jobs_test_deps = []
+  if not win32
+    jobs_test_deps += dependency('threads')
+  endif
+  jobs_tests = executable('jobs_tests',
+    'tests/jobs_tests.c',
+    'src/common/jobs.c',
+    dependencies: jobs_test_deps,
+    include_directories: ['inc', 'version'],
+    c_args: ['-DFNTECH2_JOBS_TEST_ONLY=1'],
+    install: false,
+  )
+  test('jobs_tests', jobs_tests)
+
+  perf_loading_test_deps = [zlib, cc.find_library('m', required: false)]
+  if not win32
+    perf_loading_test_deps += dependency('threads')
+  endif
+  perf_loading_tests = executable('perf_loading_tests',
+    'tests/perf_loading_tests.c',
+    'src/common/fs_index.c',
+    'src/common/jobs.c',
+    'src/renderer/ktx2.c',
+    'src/renderer/tex_lru.c',
+    'src/shared/shared.c',
+    dependencies: perf_loading_test_deps,
+    include_directories: ['inc', 'version'],
+    c_args: ['-DFNTECH2_JOBS_TEST_ONLY=1'],
+    install: false,
+  )
+  test('perf_loading_tests', perf_loading_tests)
 
   bot_core_tests = executable('bot_core_tests',
     'tests/bot_core_tests.cpp',

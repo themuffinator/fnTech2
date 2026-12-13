@@ -55,3 +55,6 @@ uint32_t VK_Alloc_GetTotalVkAllocations(const vk_context_t *ctx);
 uint32_t VK_Alloc_GetLiveVkBlocks(const vk_context_t *ctx);
 uint64_t VK_Alloc_GetLiveAllocatedBytes(const vk_context_t *ctx);
 uint32_t VK_Alloc_GetOomFallbackCount(const vk_context_t *ctx);
+uint32_t VK_Alloc_ReclaimIdleBlocks(vk_context_t *ctx, uint64_t now_ms, uint64_t idle_timeout_ms);
+uint64_t VK_Alloc_GetDeviceSlabBytes(const vk_context_t *ctx);
+uint64_t VK_Alloc_GetHostSlabBytes(const vk_context_t *ctx);

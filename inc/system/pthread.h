@@ -24,6 +24,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <windows.h>
 #include <process.h>
 #include <errno.h>
+#include <stdlib.h>
 
 #define PTHREAD_MUTEX_INITIALIZER   {0}
 #define PTHREAD_COND_INITIALIZER    {0}
@@ -117,6 +118,12 @@ static inline int pthread_cond_init(pthread_cond_t *cond, pthread_condattr_t *co
 static inline int pthread_cond_signal(pthread_cond_t *cond)
 {
     WakeConditionVariable(&cond->cond);
+    return 0;
+}
+
+static inline int pthread_cond_broadcast(pthread_cond_t *cond)
+{
+    WakeAllConditionVariable(&cond->cond);
     return 0;
 }
 

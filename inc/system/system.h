@@ -85,6 +85,7 @@ bool    Sys_IsHeadlessSession(void);
 bool    Sys_GetExecutableDir(char *out, size_t size);
 bool    Sys_IsSteamDeck(void);
 bool    Sys_GetProcessAvailableVirtualBytes(uint64_t *avail_va, uint64_t *total_va);
+void    Sys_ReleaseFreeHeapMemory(void);
 
 #if USE_AC_CLIENT
 bool    Sys_GetAntiCheatAPI(void);

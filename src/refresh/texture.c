@@ -43,8 +43,12 @@ static bool gl_dof_warned;
 
 static int upload_width;
 static int upload_height;
+static uint32_t upload_bytes;
 static bool upload_alpha;
 static GLenum upload_target;
+
+static cvar_t *r_gpu_compressed_textures;
+static cvar_t *r_gpu_mipmaps;
 
 static cvar_t *gl_noscrap;
 static cvar_t *gl_round_down;
@@ -115,7 +119,7 @@ static void update_image_params(unsigned mask)
         if (image->flags & IF_CUBEMAP) {
             GL_ForceCubemap(image->texnum);
             GL_SetCubemapFilterAndRepeat();
-        } else {
+        } else if (!image->bindless_locked) {
             GL_ForceTexture(TMU_TEXTURE, image->texnum);
             GL_SetFilterAndRepeat(image->type, image->flags);
 
@@ -647,11 +651,14 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
     }
 
     c.texUploads++;
-    c.textureUploadBytes += (uint64_t)scaled_width * (uint64_t)scaled_height * 4ULL;
+    uint64_t level0_bytes = (uint64_t)scaled_width * (uint64_t)scaled_height * 4ULL;
+    c.textureUploadBytes += level0_bytes;
+    upload_bytes = (uint32_t)min(level0_bytes, (uint64_t)UINT32_MAX);
 
     if (type == IT_WALL || type == IT_SKIN) {
-        if (qglGenerateMipmap) {
+        if (qglGenerateMipmap && (!r_gpu_mipmaps || r_gpu_mipmaps->integer)) {
             qglGenerateMipmap(GL_TEXTURE_2D);
+            upload_bytes = (uint32_t)min((level0_bytes * 4ULL) / 3ULL, (uint64_t)UINT32_MAX);
         } else {
             int miplevel = 0;
 
@@ -666,8 +673,9 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
                 miplevel++;
                 qglTexImage2D(GL_TEXTURE_2D, miplevel, comp, scaled_width,
                               scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaled);
-                c.textureUploadBytes += (uint64_t)scaled_width *
-                                        (uint64_t)scaled_height * 4ULL;
+                uint64_t mip_b = (uint64_t)scaled_width * (uint64_t)scaled_height * 4ULL;
+                c.textureUploadBytes += mip_b;
+                upload_bytes = (uint32_t)min((uint64_t)upload_bytes + mip_b, (uint64_t)UINT32_MAX);
             }
         }
     }
@@ -1000,11 +1008,160 @@ void IMG_Load(image_t *image, byte *pic)
             image->flags |= IF_TRANSPARENT;
         image->upload_width = upload_width << maxlevel;     // after power of 2 and scales
         image->upload_height = upload_height << maxlevel;
+        image->gpu_bytes = upload_bytes;
         image->sl = 0;
         image->sh = 1;
         image->tl = 0;
         image->th = 1;
     }
+}
+
+/*
+================
+IMG_LoadCompressed (PERF-08 / PERF-11)
+
+Uploads a pre-compressed BC1-BC7 mip chain directly via glCompressedTexImage2D,
+avoiding CPU block decompression, RGBA expansion, and mipmap generation.
+Returns false if the GPU lacks the format extension or CPU post-processing is
+required, so the caller cleanly falls back to software RGBA decode.
+================
+*/
+static GLenum GL_CompressedFormatForImg(r_tex_compressed_fmt_t fmt)
+{
+    switch (fmt) {
+    case R_TEX_FMT_BC1_RGB:
+        return (gl_config.caps & QGL_CAP_COMPRESSED_S3TC) ? GL_COMPRESSED_RGB_S3TC_DXT1_EXT : 0;
+    case R_TEX_FMT_BC1_RGBA:
+        return (gl_config.caps & QGL_CAP_COMPRESSED_S3TC) ? GL_COMPRESSED_RGBA_S3TC_DXT1_EXT : 0;
+    case R_TEX_FMT_BC2:
+        return (gl_config.caps & QGL_CAP_COMPRESSED_S3TC) ? GL_COMPRESSED_RGBA_S3TC_DXT3_EXT : 0;
+    case R_TEX_FMT_BC3:
+        return (gl_config.caps & QGL_CAP_COMPRESSED_S3TC) ? GL_COMPRESSED_RGBA_S3TC_DXT5_EXT : 0;
+    case R_TEX_FMT_BC4_UNORM:
+        return (gl_config.caps & QGL_CAP_COMPRESSED_RGTC) ? GL_COMPRESSED_RED_RGTC1 : 0;
+    case R_TEX_FMT_BC5_UNORM:
+        return (gl_config.caps & QGL_CAP_COMPRESSED_RGTC) ? GL_COMPRESSED_RG_RGTC2 : 0;
+    case R_TEX_FMT_BC6H_UF16:
+        return (gl_config.caps & QGL_CAP_COMPRESSED_BPTC) ? GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT : 0;
+    case R_TEX_FMT_BC6H_SF16:
+        return (gl_config.caps & QGL_CAP_COMPRESSED_BPTC) ? GL_COMPRESSED_RGB_BPTC_SIGNED_FLOAT : 0;
+    case R_TEX_FMT_BC7:
+        return (gl_config.caps & QGL_CAP_COMPRESSED_BPTC) ? GL_COMPRESSED_RGBA_BPTC_UNORM : 0;
+    default:
+        return 0;
+    }
+}
+
+bool IMG_LoadCompressed(image_t *image, const r_compressed_image_t *cimg)
+{
+    if (!image || !cimg || !cimg->data || cimg->mip_count == 0)
+        return false;
+    if (!r_gpu_compressed_textures || !r_gpu_compressed_textures->integer)
+        return false;
+    if (!qglCompressedTexImage2D)
+        return false;
+    if (image->flags & (IF_CUBEMAP | IF_CLASSIC_SKY))
+        return false;
+    // If CPU texture post-processing (desaturation, invert, or legacy gamma/intensity bake)
+    // is active on this material, fall back to uncompressed RGBA path so color matches exactly.
+    if (gl_invert && gl_invert->integer && !(image->flags & IF_TURBULENT) &&
+        (image->type == IT_WALL || image->type == IT_SKIN))
+        return false;
+    if (colorscale != 1.0f && image->type == IT_WALL &&
+        !(image->flags & (IF_TURBULENT | IF_NO_COLOR_ADJUST)))
+        return false;
+    if (lightscale && !(image->flags & IF_TURBULENT) &&
+        (image->type == IT_WALL || image->type == IT_SKIN))
+        return false;
+
+    const GLenum gl_fmt = GL_CompressedFormatForImg(cimg->format);
+    if (!gl_fmt)
+        return false;
+
+    uint32_t start_mip = 0;
+    if (gl_should_picmip(image->type, image)) {
+        cvar_t *picmip = r_picmip ? r_picmip : gl_picmip;
+        int shift = picmip ? Cvar_ClampInteger(picmip, 0, 31) : 0;
+        if (shift > 0 && cimg->mip_count > 1) {
+            start_mip = min((uint32_t)shift, cimg->mip_count - 1u);
+        } else if (shift > 0) {
+            // Single-mip compressed texture cannot be picmipped without decode.
+            return false;
+        }
+    }
+
+    while (start_mip + 1u < cimg->mip_count &&
+           ((int)cimg->mips[start_mip].width > gl_config.max_texture_size ||
+            (int)cimg->mips[start_mip].height > gl_config.max_texture_size)) {
+        start_mip++;
+    }
+
+    if ((int)cimg->mips[start_mip].width > gl_config.max_texture_size ||
+        (int)cimg->mips[start_mip].height > gl_config.max_texture_size) {
+        return false;
+    }
+
+    // Wall/skin textures require either a full pre-authored mip chain or GL_TEXTURE_MAX_LEVEL
+    // support so mipmap filtering never samples incomplete levels.
+    const uint32_t uploaded_mips = cimg->mip_count - start_mip;
+    if ((image->type == IT_WALL || image->type == IT_SKIN) &&
+        uploaded_mips == 1 && !(gl_config.caps & QGL_CAP_TEXTURE_MAX_LEVEL)) {
+        return false;
+    }
+
+    // Legacy NPOT restriction: fall back to CPU resample if GPU lacks NPOT support.
+    const uint32_t base_w = cimg->mips[start_mip].width;
+    const uint32_t base_h = cimg->mips[start_mip].height;
+    if (!(gl_config.caps & QGL_CAP_TEXTURE_NON_POWER_OF_TWO) &&
+        ((base_w & (base_w - 1u)) || (base_h & (base_h - 1u)))) {
+        return false;
+    }
+
+    GL_ClearErrors();
+    qglGenTextures(1, &image->texnum);
+    GL_ForceTexture(TMU_TEXTURE, image->texnum);
+
+    uint64_t total_bytes = 0;
+    for (uint32_t m = 0; m < uploaded_mips; m++) {
+        const r_tex_mip_level_t *mip = &cimg->mips[start_mip + m];
+        qglCompressedTexImage2D(GL_TEXTURE_2D, (GLint)m, gl_fmt,
+                                (GLsizei)mip->width, (GLsizei)mip->height,
+                                0, (GLsizei)mip->size,
+                                cimg->data + mip->offset);
+        total_bytes += (uint64_t)mip->size;
+    }
+
+    if (gl_config.caps & QGL_CAP_TEXTURE_MAX_LEVEL) {
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)(uploaded_mips - 1u));
+    }
+
+    if (GL_ShowErrors("IMG_LoadCompressed")) {
+        GL_ForceTexture(TMU_TEXTURE, 0);
+        qglDeleteTextures(1, &image->texnum);
+        image->texnum = 0;
+        return false;
+    }
+
+    if (cimg->has_alpha)
+        image->flags |= IF_TRANSPARENT;
+    else
+        image->flags |= IF_OPAQUE;
+
+    GL_SetFilterAndRepeat(image->type, image->flags);
+
+    image->width = (uint16_t)cimg->width;
+    image->height = (uint16_t)cimg->height;
+    image->upload_width = (uint16_t)base_w;
+    image->upload_height = (uint16_t)base_h;
+    image->gpu_bytes = (uint32_t)min(total_bytes, (uint64_t)UINT32_MAX);
+    image->sl = 0;
+    image->sh = 1;
+    image->tl = 0;
+    image->th = 1;
+
+    c.texUploads++;
+    c.textureUploadBytes += total_bytes;
+    return true;
 }
 
 void IMG_Unload(image_t *image)
@@ -1022,6 +1179,7 @@ void IMG_Unload(image_t *image)
 
         qglDeleteTextures(tex[1] ? 2 : 1, tex);
         image->texnum = image->texnum2 = 0;
+        image->bindless_locked = false;
     }
 }
 
@@ -1755,11 +1913,11 @@ static bool GL_InitFramebuffersWithFormat(bool dof_active, bool crt_active, bool
         const bool allow_stencil = r_dof_allow_stencil && r_dof_allow_stencil->integer;
 
         qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, GL_NONE, 0);
+        qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
         if (depth_format == GL_DEPTH_STENCIL) {
             qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
                                     scene_w ? TEXNUM_PP_DEPTH : GL_NONE, 0);
-            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, GL_NONE, 0);
-            qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, GL_NONE);
         } else {
             qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
                                     scene_w ? TEXNUM_PP_DEPTH : GL_NONE, 0);
@@ -2091,6 +2249,8 @@ void GL_InitImages(void)
     gl_partshape = Cvar_Get("gl_partshape", "0", 0);
     gl_partshape->changed = gl_partshape_changed;
     gl_cubemaps = Cvar_Get("gl_cubemaps", "1", CVAR_FILES);
+    r_gpu_compressed_textures = Cvar_Get("r_gpu_compressed_textures", "1", CVAR_ARCHIVE | CVAR_FILES);
+    r_gpu_mipmaps = Cvar_Get("r_gpu_mipmaps", "1", CVAR_ARCHIVE | CVAR_FILES);
 
     // Modern shader path applies display gamma in real-time post-processing
     // (or hardware ramp when vid_hwgamma 1), so changing r_gamma / vid_gamma

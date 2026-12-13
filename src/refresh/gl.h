@@ -35,6 +35,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/bloom_params.h"
 #include "renderer/crt_params.h"
 #include "renderer/hdr_params.h"
+#include "renderer/gpu_driven.h"
+#include "renderer/hw_caps.h"
+#include "renderer/program_key.h"
+#include "renderer/render_graph.h"
 #include "renderer/retro_params.h"
 #include "renderer/light_cluster.h"
 #include "renderer/renderer_backend.h"
@@ -152,10 +156,40 @@ typedef struct {
         size_t      num_indices;
         uint32_t    num_buckets;
         GLuint      buffer;
+        GLuint      index_buffer;
         size_t      buffer_size;
         vec_t       size;
         bool        has_trans_warp;
+
+        /* PERF-09: Bindless Multi-Draw Indirect + GPU compute culling */
+        GLuint      mdi_mat_ssbo;
+        GLuint      mdi_surf_ssbo;
+        GLuint      mdi_cmd_buf[GL_RING_FRAMES];
+        GLuint      mdi_count_buf[GL_RING_FRAMES];
+        GLuint      mdi_pvs_ssbo[GL_RING_FRAMES];
+        GLuint      mdi_uniform_ssbo[GL_RING_FRAMES];
+        uint32_t    mdi_num_surfs;
+        uint32_t    mdi_num_mats;
+        uint32_t    mdi_pvs_words;
+        int32_t     *mdi_face_map;
+        uint32_t    *mdi_vis_ids;
+        r_draw_indexed_indirect_cmd_t *mdi_cpu_cmds;
+        uint32_t    *mdi_surf_mat_indices;
+        uint32_t    *mdi_surf_first_indices;
+        uint32_t    *mdi_surf_index_counts;
+        GLuint64    *mdi_resident_handles;
+        uint32_t    mdi_num_resident;
+        bool        mdi_ready;
     } world;
+    GLuint          mdi_cull_program;
+    GLuint          hiz_build_program;
+    GLuint          hiz_mip_program;
+    GLuint          hiz_tex;
+    bool            mdi_programs_attempted;
+    bool            hiz_valid;
+    mat4_t          hiz_prev_view_proj;
+    GLuint          instance_ssbo;
+    size_t          instance_ssbo_size;
     GLuint          renderbuffer;
     GLuint          framebuffers[FBO_COUNT];
     GLuint          uniform_buffer;
@@ -163,6 +197,7 @@ typedef struct {
     GLuint          shadow_buffer;
     GLuint          blur_buffer;
     GLuint          cluster_buffer;
+    GLuint          dlight_records_buffer;
     GLuint          cluster_program;
 #if USE_MD5
     GLuint          skeleton_buffer;
@@ -206,6 +241,10 @@ typedef struct {
     bool            q1_custom_skybox;
     r_bloom_mip_chain_t bloom_chain;
     bool            bloom_scratch_allocated;
+    r_rg_t          frame_rg;
+    r_rg_pool_t     rg_pool;
+    uint64_t        rg_frame_counter;
+    uint64_t        last_idle_check_ms;
 } glStatic_t;
 
 typedef struct {
@@ -276,6 +315,13 @@ typedef enum {
     QGL_CAP_PARALLEL_SHADER_COMPILE     = BIT(20),
     QGL_CAP_SAMPLER_OBJECTS             = BIT(21),
     QGL_CAP_COMPUTE_SHADER              = BIT(22),
+    QGL_CAP_BINDLESS_TEXTURE            = BIT(23),
+    QGL_CAP_MULTI_DRAW_INDIRECT         = BIT(24),
+    QGL_CAP_DRAW_INSTANCED              = BIT(25),
+    QGL_CAP_IMAGE_LOAD_STORE            = BIT(26),
+    QGL_CAP_COMPRESSED_S3TC             = BIT(27),
+    QGL_CAP_COMPRESSED_RGTC             = BIT(28),
+    QGL_CAP_COMPRESSED_BPTC             = BIT(29),
     QGL_CAP_SKELETON_MASK               = QGL_CAP_BUFFER_TEXTURE | QGL_CAP_SHADER_STORAGE,
 } glcap_t;
 
@@ -294,8 +340,11 @@ typedef struct {
     int     max_texture_size;
     int     ssbo_align;
     int     ubo_align;
+    int     max_ubo_bytes;
+    int     max_ssbo_bytes;
     float   max_anisotropy;
     uint32_t dedicated_vram_mib;
+    r_hw_caps_t hw_caps;
     char    vendor[128];
     char    renderer[128];
     bool    webgl;
@@ -470,6 +519,11 @@ extern cvar_t *r_mapOverBrightCap;
 extern cvar_t *gl_brightness;
 extern cvar_t *r_lightmap_brightness;
 extern cvar_t *gl_dynamic;
+extern cvar_t *r_gpu_lightstyles;
+extern cvar_t *r_entity_sort;
+extern cvar_t *r_gl_instancing;
+extern cvar_t *r_gl_mdi;
+extern cvar_t *r_gpu_cull;
 extern cvar_t *gl_dlight_falloff;
 extern cvar_t *gl_modulate_entities;
 extern cvar_t *gl_glowmap_intensity;
@@ -818,6 +872,7 @@ typedef struct {
     int         nummaps, maxmaps, block_bytes;
     uint16_t    inuse[LM_MAX_BLOCK_WIDTH];
     GLuint      texnums[LM_MAX_LIGHTMAPS];
+    bool        bindless_locked[LM_MAX_LIGHTMAPS];
     lightmap_t  lightmaps[LM_MAX_LIGHTMAPS];
 } lightmap_builder_t;
 
@@ -826,6 +881,20 @@ extern lightmap_builder_t lm;
 void GL_AdjustColor(vec3_t color);
 void GL_PushLights(mface_t *surf);
 void GL_UploadLightmaps(void);
+void GL_ShutdownGpuLightmaps(void);
+void GL_RestoreShaderProgram(void);
+
+/* PERF-09: Bindless world MDI, compute culling, Hi-Z, and GPU instancing */
+void GL_WorldMdi_Free(void);
+bool GL_WorldMdi_IsReady(void);
+int32_t GL_WorldMdi_FaceIndex(const mface_t *surf);
+void GL_WorldMdi_BeginPass(void);
+void GL_WorldMdi_AddFace(const mface_t *surf, int32_t mdi_idx);
+void GL_WorldMdi_FlushPass(void);
+void GL_WorldMdi_BuildHiZ(void);
+bool GL_EnsureInstanceSsbo(size_t required_bytes);
+void GL_ShutdownGpuDriven(void);
+entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent);
 
 void GL_RebuildLighting(void);
 void GL_FreeWorld(void);
@@ -1022,10 +1091,19 @@ typedef enum {
 } glBufferBinding_t;
 
 enum { UBO_UNIFORMS, UBO_SKELETON, UBO_DLIGHTS, UBO_SHADOWS, UBO_BLUR };
-enum { SSBO_WEIGHTS, SSBO_JOINTNUMS, SSBO_LIGHT_CLUSTERS };
+enum {
+    SSBO_WEIGHTS,
+    SSBO_JOINTNUMS,
+    SSBO_LIGHT_CLUSTERS,
+    SSBO_LIGHT_RECORDS,
+    SSBO_SHADOW_PAGES,
+    SSBO_LIGHTMAP_STYLES,
+    SSBO_WORLD_BINDLESS,
+    SSBO_INSTANCE_DATA
+};
 
 #define GL_SHADOW_MAX_PAGES 64
-#define GL_SHADOW_MAX_RESOLUTION 1024
+#define GL_SHADOW_MAX_RESOLUTION 2048
 
 // GL receiver opacity curve for filtered visibility. Values above 1 darken
 // partial PCF/PCSS/VSM/EVSM coverage without changing fully lit or fully
@@ -1067,6 +1145,38 @@ typedef struct {
     GLfloat     backlerp;
     GLfloat     frontlerp;
 } glMeshBlock_t;
+
+/* PERF-09: GPU-instanced MD2/MD3 alias mesh record (SSBO_INSTANCE_DATA, std430, 144 bytes) */
+typedef struct {
+    mat4_t      m_model;
+    vec4_t      old_scale; /* xyz = oldscale, w = backlerp */
+    vec4_t      new_scale; /* xyz = newscale, w = frontlerp */
+    vec4_t      translate; /* xyz = translate, w = shellscale */
+    vec4_t      shadedir;  /* xyz = shadedir, w = 0 */
+    vec4_t      color;     /* rgba */
+} glMeshInstance_t;
+
+/* PERF-09: GPU-instanced particle batch header + instance record (SSBO_INSTANCE_DATA, std430) */
+typedef struct {
+    vec4_t      view_right;   /* xyz = viewaxis[1], w = partscale */
+    vec4_t      view_up;      /* xyz = viewaxis[2], w = 0 */
+    vec4_t      view_forward; /* xyz = viewaxis[0], w = 0 */
+    vec4_t      view_origin;  /* xyz = vieworg,     w = 0 */
+} glParticleHeader_t;
+
+typedef struct {
+    vec4_t      origin_scale; /* xyz = origin, w = particle scale */
+    vec4_t      color;        /* rgba */
+} glParticleInstance_t;
+
+/* PERF-09: Bindless world material descriptor (SSBO_WORLD_BINDLESS, std430, 32 bytes) */
+typedef struct {
+    uint64_t    tex_handle;
+    uint64_t    lm_handle;
+    uint64_t    glow_handle;
+    uint32_t    flags;        /* BIT(0)=has_glowmap, BIT(1)=intensity_enable */
+    uint32_t    pad;
+} glWorldMdiMat_t;
 
 typedef struct {
     mat4_t     m_model;
@@ -1164,6 +1274,8 @@ typedef struct {
     glUniformBlur_t     u_blur;
     uint64_t            dlight_bits;
     uint64_t            dlight_receiver_key;
+    uint64_t            ext_bits;
+    uint64_t            program_ext_bits;
 } glState_t;
 
 extern glState_t gls;
@@ -1222,9 +1334,14 @@ static inline void GL_ClientActiveTexture(glTmu_t tmu)
     }
 }
 
+static inline void GL_ExtBits(uint64_t ext)
+{
+    gls.ext_bits = ext;
+}
+
 static inline void GL_StateBits(glStateBits_t bits)
 {
-    if (gls.state_bits != bits) {
+    if (gls.state_bits != bits || gls.program_ext_bits != gls.ext_bits) {
         gl_backend->state_bits(bits);
         gls.state_bits = bits;
     }

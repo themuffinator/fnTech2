@@ -74,6 +74,12 @@ int FS_LoadFileEx(const char *path, void **buffer, unsigned flags, memtag_t tag)
 // a NULL buffer will just return the file length without loading
 // length < 0 indicates error
 
+// Thread-safe read-only file load for worker threads (PERF-11).
+// Allocates *out_buf via malloc() (caller must free()). Returns byte length or negative Q_ERR_*.
+int FS_LoadFileMallocParallel(const char *path, byte **out_buf, size_t *out_len);
+int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_buf, size_t *out_len);
+bool FS_ParallelIoEnabled(void);
+
 int FS_WriteFile(const char *path, const void *data, size_t len);
 
 bool FS_EasyWriteFile(char *buf, size_t size, unsigned mode,

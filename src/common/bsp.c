@@ -27,6 +27,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/cvar.h"
 #include "common/files.h"
 #include "common/intreadwrite.h"
+#include "common/jobs.h"
+#if USE_REF
+#include "renderer/load_profiler.h"
+#endif
 #include "common/math.h"
 #include "common/mdfour.h"
 #include "common/sizebuf.h"
@@ -855,6 +859,53 @@ static void BSP_MergeLeafContents(bsp_t *bsp)
             leaf->contents[1] |= leaf->firstleafbrush[j]->contents;
 }
 
+typedef struct {
+    const bsp_t *bsp;
+    byte        *pvs_matrix;
+    byte        *pvs2_matrix;
+    size_t       rowsize;
+    uint32_t     numclusters;
+} bsp_pvs2_job_t;
+
+static void bsp_build_pvs2_range(void *user, uint32_t begin, uint32_t end, job_exec_ctx_t *ctx)
+{
+    bsp_pvs2_job_t *job = (bsp_pvs2_job_t *)user;
+    const size_t rowsize = job->rowsize;
+    const uint32_t numclusters = job->numclusters;
+    (void)ctx;
+
+    for (uint32_t cluster = begin; cluster < end; cluster++) {
+        const byte *src = job->pvs_matrix + rowsize * cluster;
+        byte *dst = job->pvs2_matrix + rowsize * cluster;
+        memcpy(dst, src, rowsize);
+
+        for (size_t byte_idx = 0; byte_idx < rowsize; byte_idx++) {
+            byte bits = src[byte_idx];
+            if (!bits)
+                continue;
+
+            for (int bit = 0; bit < 8; bit++) {
+                if (!(bits & (1u << bit)))
+                    continue;
+                uint32_t other = (uint32_t)(byte_idx * 8 + (size_t)bit);
+                if (other >= numclusters || other == cluster)
+                    continue;
+                const byte *other_row = job->pvs_matrix + rowsize * other;
+                size_t j = 0;
+                for (; j + sizeof(uint64_t) <= rowsize; j += sizeof(uint64_t)) {
+                    uint64_t a, b;
+                    memcpy(&a, dst + j, sizeof(a));
+                    memcpy(&b, other_row + j, sizeof(b));
+                    a |= b;
+                    memcpy(dst + j, &a, sizeof(a));
+                }
+                for (; j < rowsize; j++)
+                    dst[j] |= other_row[j];
+            }
+        }
+    }
+}
+
 /*
 ==================
 BSP_Load
@@ -884,12 +935,18 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
         return Q_ERR(ENOENT);
 
     if ((bsp = BSP_Find(name)) != NULL) {
+#if USE_REF
+        R_LoadPerf_RecordBspCacheHit();
+#endif
         Com_PageInMemory(bsp->hunk.base, bsp->hunk.cursize);
         bsp->refcount++;
         *bsp_p = bsp;
         return Q_ERR_SUCCESS;
     }
 
+#if USE_REF
+    uint64_t bsp_t0 = R_LoadPerf_BeginStage();
+#endif
     //
     // load the file
     //
@@ -906,6 +963,9 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
                 List_Append(&bsp_cache, &bsp->entry);
                 *bsp_p = bsp;
             }
+#if USE_REF
+            R_LoadPerf_EndStage(LOAD_STAGE_BSP_LOAD, bsp_t0);
+#endif
             return ret;
         }
         ret = Q_ERR_FILE_TOO_SMALL;
@@ -919,6 +979,9 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
             List_Append(&bsp_cache, &bsp->entry);
             *bsp_p = bsp;
         }
+#if USE_REF
+        R_LoadPerf_EndStage(LOAD_STAGE_BSP_LOAD, bsp_t0);
+#endif
         return ret;
     }
 
@@ -1040,38 +1103,17 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
             }
 
             // Build 2-hop PVS (PVS2): union of PVS(k) for every cluster k in PVS(c).
-            // Used by the shadow frontend so local lights around doorways and corners
-            // stay active while their influence sphere touches the viewer's PVS.
-            for (uint32_t cluster = 0; cluster < bsp->vis->numclusters; cluster++) {
-                const byte *src = pvs_matrix + rowsize * cluster;
-                byte *dst = pvs2_matrix + rowsize * cluster;
-                memcpy(dst, src, rowsize);
-
-                for (size_t byte_idx = 0; byte_idx < rowsize; byte_idx++) {
-                    byte bits = src[byte_idx];
-                    if (!bits)
-                        continue;
-
-                    for (int bit = 0; bit < 8; bit++) {
-                        if (!(bits & (1u << bit)))
-                            continue;
-                        uint32_t other = (uint32_t)(byte_idx * 8 + (size_t)bit);
-                        if (other >= bsp->vis->numclusters || other == cluster)
-                            continue;
-                        const byte *other_row = pvs_matrix + rowsize * other;
-                        size_t j = 0;
-                        for (; j + sizeof(uint64_t) <= rowsize; j += sizeof(uint64_t)) {
-                            uint64_t a, b;
-                            memcpy(&a, dst + j, sizeof(a));
-                            memcpy(&b, other_row + j, sizeof(b));
-                            a |= b;
-                            memcpy(dst + j, &a, sizeof(a));
-                        }
-                        for (; j < rowsize; j++)
-                            dst[j] |= other_row[j];
-                    }
-                }
-            }
+            // Parallelized across PERF-12 workers for large maps; byte-identical to serial.
+            bsp_pvs2_job_t pvs2_job = {
+                .bsp = bsp,
+                .pvs_matrix = pvs_matrix,
+                .pvs2_matrix = pvs2_matrix,
+                .rowsize = rowsize,
+                .numclusters = bsp->vis->numclusters,
+            };
+            Jobs_ParallelFor("bsp_pvs2", bsp->vis->numclusters, 32u,
+                             JOB_PRIORITY_HIGH, bsp_build_pvs2_range,
+                             &pvs2_job, NULL);
 
             bsp->pvs_matrix = pvs_matrix;
             bsp->pvs2_matrix = pvs2_matrix;
@@ -1083,6 +1125,9 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
     FS_FreeFile(buf);
 
     *bsp_p = bsp;
+#if USE_REF
+    R_LoadPerf_EndStage(LOAD_STAGE_BSP_LOAD, bsp_t0);
+#endif
     return Q_ERR_SUCCESS;
 
 fail1:

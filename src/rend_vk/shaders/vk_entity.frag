@@ -74,8 +74,11 @@ layout(std140, set = 2, binding = 1) uniform ShadowPages {
 };
 layout(set = 2, binding = 2) uniform sampler2DArray shadow_moments[VK_SHADOW_RESOLUTION_POOL_COUNT];
 layout(std430, set = 2, binding = 4) readonly buffer LightClusters {
-    uvec2 masks[];
+    uvec4 masks[];
 } light_clusters;
+layout(std430, set = 2, binding = 5) readonly buffer LightTable {
+    shadow_dlight_t lights[];
+} light_table;
 layout(set = 0, binding = 1) uniform sampler2D glow_sampler;
 
 layout(location = 0) in vec2 in_uv;
@@ -484,7 +487,7 @@ float shadow_factor_for_light(shadow_dlight_t light, vec3 world_pos,
 }
 
 vec3 eval_dynamic_light(int i, vec3 world_pos, vec3 normal) {
-    shadow_dlight_t light = shadow_dlights[i];
+    shadow_dlight_t light = light_table.lights[i];
     vec3 light_dir = light.position_radius.xyz - world_pos;
     float light_radius = light.position_radius.w;
     float dist2 = dot(light_dir, light_dir);
@@ -539,7 +542,8 @@ vec3 calc_dynamic_lights(vec3 world_pos, vec3 normal) {
         return vec3(0.0);
     }
 
-    uvec2 mask;
+    uvec4 m0 = uvec4(0u);
+    uvec4 m1 = uvec4(0u);
     // Keep view-weapon entities (which may use custom cl_gunfov and
     // owner_weapon_spot overrides) on the exact full bitmask range.
     if (cluster_view_origin.w > 0.5 &&
@@ -551,23 +555,26 @@ vec3 calc_dynamic_lights(vec3 world_pos, vec3 normal) {
         float depth = 1.0 / max(gl_FragCoord.w, 1e-6);
         int tz = clamp(int(floor(log2(max(depth, cluster_depth.x)) *
                                  cluster_depth.z + cluster_depth.w)), 0, 23);
-        mask = light_clusters.masks[tx + ty * 16 + tz * 128];
+        int base = (tx + ty * 16 + tz * 128) * 2;
+        m0 = light_clusters.masks[base];
+        m1 = light_clusters.masks[base + 1];
     } else {
         uint c = uint(clamp(count, 0, VK_SHADOW_MAX_DLIGHTS));
-        mask.x = (c >= 32u) ? 0xFFFFFFFFu : ((1u << c) - 1u);
-        mask.y = (c > 32u) ? ((c >= 64u) ? 0xFFFFFFFFu : ((1u << (c - 32u)) - 1u)) : 0u;
+        m0.x = (c >= 32u) ? 0xFFFFFFFFu : ((1u << c) - 1u);
+        m0.y = (c > 32u) ? ((c >= 64u) ? 0xFFFFFFFFu : ((1u << (c - 32u)) - 1u)) : 0u;
     }
 
     vec3 shade = vec3(0.0);
-    while ((mask.x | mask.y) != 0u) {
+    while ((m0.x | m0.y | m0.z | m0.w | m1.x | m1.y | m1.z | m1.w) != 0u) {
         int idx;
-        if (mask.x != 0u) {
-            idx = findLSB(mask.x);
-            mask.x &= mask.x - 1u;
-        } else {
-            idx = 32 + findLSB(mask.y);
-            mask.y &= mask.y - 1u;
-        }
+        if (m0.x != 0u)      { idx =       findLSB(m0.x); m0.x &= m0.x - 1u; }
+        else if (m0.y != 0u) { idx =  32 + findLSB(m0.y); m0.y &= m0.y - 1u; }
+        else if (m0.z != 0u) { idx =  64 + findLSB(m0.z); m0.z &= m0.z - 1u; }
+        else if (m0.w != 0u) { idx =  96 + findLSB(m0.w); m0.w &= m0.w - 1u; }
+        else if (m1.x != 0u) { idx = 128 + findLSB(m1.x); m1.x &= m1.x - 1u; }
+        else if (m1.y != 0u) { idx = 160 + findLSB(m1.y); m1.y &= m1.y - 1u; }
+        else if (m1.z != 0u) { idx = 192 + findLSB(m1.z); m1.z &= m1.z - 1u; }
+        else                 { idx = 224 + findLSB(m1.w); m1.w &= m1.w - 1u; }
         shade += eval_dynamic_light(idx, world_pos, normal);
     }
 

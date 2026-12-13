@@ -1,0 +1,37 @@
+{
+  "record": "2026-12-13-perf11-loading-pipeline",
+  "date": "2026-12-13",
+  "task_id": "PERF-11",
+  "status": "closed",
+  "platform": "windows",
+  "architectures": ["x64", "x86"],
+  "gpus": [
+    "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "Intel(R) Iris(R) Xe Graphics"
+  ],
+  "builds": {
+    "win64_dev_werror": {"meson_tests": "20/20"},
+    "win32_dev_werror": {"meson_tests": "20/20"},
+    "pytest": "91 passed"
+  },
+  "measurements_ms": {
+    "gl_cold_base1": {"off": 1134.2, "on": 778.4, "delta_pct": -31.4},
+    "gl_warm_base1": {"off": 288.6, "on": 49.8, "speedup": 5.8, "lru_hits": 367, "lru_misses": 0},
+    "vk_cold_base1": {"off": 20829.8, "on": 449.0, "wall_off": 24531, "wall_on": 2499, "speedup": 46.4},
+    "vk_warm_base1": {"off": 4456.4, "on": 99.8, "speedup": 44.7}
+  },
+  "parity": {
+    "gl_5map_on_vs_off_mae": 2.1611,
+    "vk_5map_on_vs_off_mae": 1.3049
+  },
+  "validation": {
+    "vk_vuids": 0,
+    "gl_errors": 0
+  },
+  "rollbacks": {
+    "fs_dir_index": 0,
+    "fs_parallel_io": 0,
+    "r_texture_lru_mb": 0,
+    "r_vk_parallel_pipelines": 0
+  }
+}

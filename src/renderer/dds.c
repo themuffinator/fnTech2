@@ -14,6 +14,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "common/intreadwrite.h"
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define DDS_MAX_TEXTURE_SIZE 4096
@@ -884,6 +885,191 @@ static bool dds_validate_dimensions(uint32_t width, uint32_t height)
            height <= DDS_MAX_TEXTURE_SIZE;
 }
 
+static bool dds_bc1_has_transparent_blocks(const byte *src, uint32_t width, uint32_t height)
+{
+    uint32_t blocks_x = (width + 3u) / 4u;
+    uint32_t blocks_y = (height + 3u) / 4u;
+    size_t count = (size_t)blocks_x * (size_t)blocks_y;
+    for (size_t i = 0; i < count; i++) {
+        const byte *block = src + i * 8u;
+        uint16_t c0 = dds_read_u16(block + 0);
+        uint16_t c1 = dds_read_u16(block + 2);
+        if (c0 <= c1) {
+            uint32_t indices = dds_read_u32(block + 4);
+            for (int p = 0; p < 16; p++) {
+                if ((indices & 3u) == 3u) {
+                    return true;
+                }
+                indices >>= 2;
+            }
+        }
+    }
+    return false;
+}
+
+int R_ParseDDS(const byte *rawdata, size_t rawlen,
+               r_compressed_image_t *out_img,
+               r_dds_alloc_fn alloc_fn,
+               void (*free_fn)(void *))
+{
+    if (!rawdata || !out_img || !alloc_fn) {
+        return Q_ERR_INVALID_FORMAT;
+    }
+    memset(out_img, 0, sizeof(*out_img));
+
+    if (rawlen < sizeof(dds_header_t)) {
+        return Q_ERR_FILE_TOO_SMALL;
+    }
+
+    dds_header_t header;
+    memcpy(&header, rawdata, sizeof(header));
+
+    uint32_t magic = LittleLong(header.magic);
+    uint32_t header_size = LittleLong(header.size);
+    uint32_t width = LittleLong(header.width);
+    uint32_t height = LittleLong(header.height);
+    uint32_t depth = LittleLong(header.depth);
+    uint32_t mip_count = LittleLong(header.mipMapCount);
+    uint32_t caps2 = LittleLong(header.caps2);
+    uint32_t pf_size = LittleLong(header.ddspf.size);
+    uint32_t pf_flags = LittleLong(header.ddspf.flags);
+    uint32_t pf_fourcc = LittleLong(header.ddspf.fourCC);
+
+    if (magic != DDS_MAGIC) {
+        return Q_ERR_UNKNOWN_FORMAT;
+    }
+    if (header_size != 124u || pf_size != 32u || !dds_validate_dimensions(width, height)) {
+        return Q_ERR_INVALID_FORMAT;
+    }
+    if ((caps2 & DDS_CUBEMAP) || (caps2 & DDS_FLAGS_VOLUME) || depth > 1u) {
+        return Q_ERR_INVALID_FORMAT;
+    }
+
+    size_t data_offset = sizeof(dds_header_t);
+    r_tex_compressed_fmt_t fmt = R_TEX_FMT_UNKNOWN;
+    bool is_srgb = false;
+    bool has_alpha = false;
+
+    if ((pf_flags & DDS_FOURCC) && pf_fourcc == DDS_FOURCC_DX10) {
+        if (rawlen < data_offset + sizeof(dds_header_dxt10_t)) {
+            return Q_ERR_FILE_TOO_SMALL;
+        }
+        dds_header_dxt10_t dx10;
+        memcpy(&dx10, rawdata + data_offset, sizeof(dx10));
+        data_offset += sizeof(dds_header_dxt10_t);
+
+        uint32_t dxgi = LittleLong(dx10.dxgi_format);
+        uint32_t dim = LittleLong(dx10.resource_dimension);
+        uint32_t misc = LittleLong(dx10.misc_flag);
+        uint32_t arr = LittleLong(dx10.array_size);
+        if (dim != DDS_RESOURCE_DIMENSION_TEXTURE2D || arr != 1u ||
+            (misc & DDS_RESOURCE_MISC_TEXTURECUBE)) {
+            return Q_ERR_INVALID_FORMAT;
+        }
+        switch (dxgi) {
+        case 71: fmt = R_TEX_FMT_BC1_RGBA; is_srgb = false; break;
+        case 72: fmt = R_TEX_FMT_BC1_RGBA; is_srgb = true;  break;
+        case 74: fmt = R_TEX_FMT_BC2;      is_srgb = false; has_alpha = true; break;
+        case 75: fmt = R_TEX_FMT_BC2;      is_srgb = true;  has_alpha = true; break;
+        case 77: fmt = R_TEX_FMT_BC3;      is_srgb = false; has_alpha = true; break;
+        case 78: fmt = R_TEX_FMT_BC3;      is_srgb = true;  has_alpha = true; break;
+        case 80: fmt = R_TEX_FMT_BC4_UNORM; is_srgb = false; break;
+        case 83: fmt = R_TEX_FMT_BC5_UNORM; is_srgb = false; break;
+        case 95: fmt = R_TEX_FMT_BC6H_UF16; is_srgb = false; break;
+        case 96: fmt = R_TEX_FMT_BC6H_SF16; is_srgb = false; break;
+        case 98: fmt = R_TEX_FMT_BC7;      is_srgb = false; has_alpha = true; break;
+        case 99: fmt = R_TEX_FMT_BC7;      is_srgb = true;  has_alpha = true; break;
+        default:
+            return Q_ERR_UNKNOWN_FORMAT;
+        }
+    } else if (pf_flags & DDS_FOURCC) {
+        switch (pf_fourcc) {
+        case DDS_FOURCC_DXT1: fmt = R_TEX_FMT_BC1_RGBA; break;
+        case DDS_FOURCC_DXT3: fmt = R_TEX_FMT_BC2; has_alpha = true; break;
+        case DDS_FOURCC_DXT5: fmt = R_TEX_FMT_BC3; has_alpha = true; break;
+        case DDS_FOURCC_ATI1:
+        case DDS_FOURCC_BC4U: fmt = R_TEX_FMT_BC4_UNORM; break;
+        case DDS_FOURCC_ATI2:
+        case DDS_FOURCC_BC5U: fmt = R_TEX_FMT_BC5_UNORM; break;
+        default:
+            return Q_ERR_UNKNOWN_FORMAT;
+        }
+    } else {
+        return Q_ERR_UNKNOWN_FORMAT;
+    }
+
+    if (data_offset >= rawlen) {
+        return Q_ERR_FILE_TOO_SMALL;
+    }
+
+    const byte *src = rawdata + data_offset;
+    size_t avail = rawlen - data_offset;
+
+    if (mip_count == 0u) {
+        mip_count = 1u;
+    }
+    if (mip_count > R_KTX2_MAX_MIP_LEVELS) {
+        mip_count = R_KTX2_MAX_MIP_LEVELS;
+    }
+
+    size_t total_bytes = 0;
+    uint32_t valid_mips = 0;
+    uint32_t mw = width;
+    uint32_t mh = height;
+
+    for (uint32_t l = 0; l < mip_count; l++) {
+        size_t msize = 0;
+        if (!R_CompressedFormat_CalcMipSize(fmt, mw, mh, &msize)) {
+            return Q_ERR_INVALID_FORMAT;
+        }
+        if (total_bytes > avail || msize > avail - total_bytes) {
+            if (l == 0) {
+                return Q_ERR_FILE_TOO_SMALL;
+            }
+            break;
+        }
+        out_img->mips[l].width = mw;
+        out_img->mips[l].height = mh;
+        out_img->mips[l].offset = total_bytes;
+        out_img->mips[l].size = msize;
+        total_bytes += msize;
+        valid_mips++;
+        if (mw == 1u && mh == 1u) {
+            break;
+        }
+        mw = (mw > 1u) ? (mw >> 1) : 1u;
+        mh = (mh > 1u) ? (mh >> 1) : 1u;
+    }
+
+    if (valid_mips == 0u || total_bytes == 0u) {
+        return Q_ERR_FILE_TOO_SMALL;
+    }
+
+    if (fmt == R_TEX_FMT_BC1_RGBA) {
+        has_alpha = dds_bc1_has_transparent_blocks(src, width, height);
+        if (!has_alpha) {
+            fmt = R_TEX_FMT_BC1_RGB;
+        }
+    }
+
+    byte *buf = (byte *)alloc_fn(total_bytes);
+    if (!buf) {
+        return Q_ERR(ENOMEM);
+    }
+    memcpy(buf, src, total_bytes);
+
+    out_img->format = fmt;
+    out_img->is_srgb = is_srgb;
+    out_img->has_alpha = has_alpha;
+    out_img->width = width;
+    out_img->height = height;
+    out_img->mip_count = valid_mips;
+    out_img->data = buf;
+    out_img->data_size = total_bytes;
+    (void)free_fn;
+    return Q_ERR_SUCCESS;
+}
+
 int R_DecodeDDS(const byte *rawdata, size_t rawlen,
                 int *out_width, int *out_height,
                 byte **out_rgba, bool *out_has_alpha,
@@ -896,6 +1082,25 @@ int R_DecodeDDS(const byte *rawdata, size_t rawlen,
     *out_height = 0;
     *out_rgba = NULL;
     *out_has_alpha = false;
+
+    /* Handle BC6H via shared R_ParseDDS + software decoder fallback (BC1-BC5/BC7 are decoded natively below). */
+    if (rawlen >= sizeof(dds_header_t)) {
+        r_compressed_image_t parsed;
+        if (R_ParseDDS(rawdata, rawlen, &parsed, malloc, free) == Q_ERR_SUCCESS) {
+            if (parsed.format == R_TEX_FMT_BC6H_UF16 || parsed.format == R_TEX_FMT_BC6H_SF16) {
+                bool has_alpha = parsed.has_alpha;
+                int dret = R_DecodeCompressedToRGBA(&parsed, out_rgba, &has_alpha, alloc_fn);
+                if (dret == Q_ERR_SUCCESS) {
+                    *out_width = (int)parsed.width;
+                    *out_height = (int)parsed.height;
+                    *out_has_alpha = has_alpha;
+                }
+                R_FreeCompressedImage(&parsed, free);
+                return dret;
+            }
+            R_FreeCompressedImage(&parsed, free);
+        }
+    }
 
     if (rawlen < sizeof(dds_header_t)) {
         Com_SetLastError("DDS: file too small");

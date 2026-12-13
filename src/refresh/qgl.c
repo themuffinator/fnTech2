@@ -185,6 +185,7 @@ static const glsection_t sections[] = {
         .ver_es = QGL_VER(1, 0),
         .functions = (const glfunction_t []) {
             QGL_FN(ActiveTexture),
+            QGL_FN(CompressedTexImage2D),
             { NULL }
         }
     },
@@ -456,6 +457,81 @@ static const glsection_t sections[] = {
         }
     },
 
+    // GL 3.1, ES 3.0 - Draw Instanced
+    {
+        .extension = "GL_ARB_draw_instanced",
+        .suffix = "ARB",
+        .ver_gl = QGL_VER(3, 1),
+        .ver_es = QGL_VER(3, 0),
+        .caps = QGL_CAP_DRAW_INSTANCED,
+        .functions = (const glfunction_t []) {
+            QGL_FN(DrawArraysInstanced),
+            QGL_FN(DrawElementsInstanced),
+            { NULL }
+        }
+    },
+
+    // GL 3.2 - DrawElementsInstancedBaseVertex
+    {
+        .ver_gl = QGL_VER(3, 2),
+        .functions = (const glfunction_t []) {
+            QGL_FN(DrawElementsInstancedBaseVertex),
+            { NULL }
+        }
+    },
+
+    // GL 4.2, ES 3.1 - ARB_shader_image_load_store
+    {
+        .extension = "GL_ARB_shader_image_load_store",
+        .ver_gl = QGL_VER(4, 2),
+        .ver_es = QGL_VER(3, 1),
+        .caps = QGL_CAP_IMAGE_LOAD_STORE,
+        .functions = (const glfunction_t []) {
+            QGL_FN(BindImageTexture),
+            { NULL }
+        }
+    },
+
+    // GL 4.3 - ARB_multi_draw_indirect
+    {
+        .extension = "GL_ARB_multi_draw_indirect",
+        .ver_gl = QGL_VER(4, 3),
+        .caps = QGL_CAP_MULTI_DRAW_INDIRECT,
+        .functions = (const glfunction_t []) {
+            QGL_FN(MultiDrawElementsIndirect),
+            { NULL }
+        }
+    },
+
+    // GL_ARB_bindless_texture
+    {
+        .extension = "GL_ARB_bindless_texture",
+        .caps = QGL_CAP_BINDLESS_TEXTURE,
+        .functions = (const glfunction_t []) {
+            QGL_FN(GetTextureHandleARB),
+            QGL_FN(MakeTextureHandleResidentARB),
+            QGL_FN(MakeTextureHandleNonResidentARB),
+            QGL_FN(UniformHandleui64ARB),
+            { NULL }
+        }
+    },
+
+    // Block-compressed texture formats (BC1-BC3 S3TC, BC4-BC5 RGTC, BC6H-BC7 BPTC)
+    {
+        .extension = "GL_EXT_texture_compression_s3tc",
+        .caps = QGL_CAP_COMPRESSED_S3TC,
+    },
+    {
+        .extension = "GL_ARB_texture_compression_rgtc",
+        .ver_gl = QGL_VER(3, 0),
+        .caps = QGL_CAP_COMPRESSED_RGTC,
+    },
+    {
+        .extension = "GL_ARB_texture_compression_bptc",
+        .ver_gl = QGL_VER(4, 2),
+        .caps = QGL_CAP_COMPRESSED_BPTC,
+    },
+
     // GL 4.3
     // ES 3.1
     {
@@ -537,6 +613,17 @@ static const glsection_t sections[] = {
         .extension = "GL_EXT_texture_filter_anisotropic",
         .ver_gl = QGL_VER(4, 6),
         .caps = QGL_CAP_TEXTURE_ANISOTROPY
+    },
+
+    // GL 4.6 / ARB_indirect_parameters
+    {
+        .extension = "GL_ARB_indirect_parameters",
+        .suffix = "ARB",
+        .ver_gl = QGL_VER(4, 6),
+        .functions = (const glfunction_t []) {
+            QGL_FN(MultiDrawElementsIndirectCount),
+            { NULL }
+        }
     },
 
     // ARB_fragment_program

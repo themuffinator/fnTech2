@@ -56,6 +56,35 @@ gates.
 
 ## Dated evidence records
 
+- [2026-12-13 PERF-10 render-thread decoupling & immutable frame snapshot](fntech2/2026-12-13-perf10-render-thread-snapshot.md)
+  ([JSON](fntech2/2026-12-13-perf10-render-thread-snapshot.json)) —
+  double-buffered immutable `r_frame_snapshot_t` (`1.1 us` capture),
+  `R_LightPoint` cache (`99.4–99.7%` hits), concurrent Vulkan shadow+world prep
+  worker (`r_render_thread 1`), multi-map `Md5Weights` lifetime fix, and final
+  cumulative 12-case `PERF-01` sweep (`qwi = 0`, closing the `PERF` track
+  `12 / 12`).
+- [2026-12-13 PERF-09 GPU-driven submission, bindless MDI & compute culling](fntech2/2026-12-13-perf09-gpu-driven-submission.md)
+  ([JSON](fntech2/2026-12-13-perf09-gpu-driven-submission.json)) — opaque
+  entity sorting, `O(B)` VK bmodel coalescing, GL alias/particle GPU
+  instancing, GL/VK bindless Multi-Draw Indirect, and compute
+  frustum/backface/Hi-Z culling (`-79.1%` GL / `-41.9%` VK draw collapse,
+  `13/13` cases `0` VUIDs / `0` GL errors).
+- [2026-12-13 PERF-11 loading & asset pipeline acceleration](fntech2/2026-12-13-perf11-loading-pipeline.md)
+  ([JSON](fntech2/2026-12-13-perf11-loading-pipeline.json)) — `r_load_perf_log`
+  stage profiler, `O(1)` loose-dir VFS index, shared local BSP cache,
+  cross-map texture LRU, KTX2 parser, parallel archive I/O, and multi-threaded
+  cold Vulkan pipeline warming (`46.4×` VK cold, `5.80×` GL warm).
+- [2026-12-13 PERF-08 GPU compute lightstyles & native BC1–BC7 DDS](fntech2/2026-12-13-perf08-lightstyles-and-bcn.md)
+  ([JSON](fntech2/2026-12-13-perf08-lightstyles-and-bcn.json)) — OpenGL &
+  Vulkan GPU compute lightstyles (`r_gpu_lightstyles 1`), native GPU BC1–BC7
+  `.dds` passthrough preserving mips, shared `R_ImageCodec`, and elimination
+  of fresh-image `vkDeviceWaitIdle`.
+- [2026-12-13 PERF-12 foundations: parallel jobs, hardware ladder & renderer hardening](fntech2/2026-12-13-perf12-foundations.md)
+  ([JSON](fntech2/2026-12-13-perf12-foundations.json)) — bounded parallel job
+  system (`jobs.c`, MT VK secondary shadow recording), truthful 4-tier
+  `r_hw_caps_t`/`r_renderTier` ladder, 32-bit VA/VRAM hardening,
+  `glProgramKey_t`, shared frame render-graph & LRU transient pool, Tier 2+
+  256-light SSBO scaling, and unified `cvar_sync.c`.
 - [2026-12-12 Quake II Rerelease (`q2re`), classic `q2`, community mods & MVD/HTTP verification](fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.md)
   ([JSON](fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.json)) —
   `cgame` lifecycle, KFont scaling (`#23` partial), KEX `2023` demo seek (`#22`),

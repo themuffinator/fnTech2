@@ -14,13 +14,19 @@ version.
 #include "shared/shared.h"
 #include "common/common.h"
 #include "common/cvar.h"
+#include "common/intreadwrite.h"
 #include "renderer/bloom_params.h"
 #include "renderer/crt_params.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/dds.h"
 #include "renderer/dof_params.h"
+#include "renderer/frame_snapshot.h"
+#include "renderer/gpu_driven.h"
 #include "renderer/hdr_params.h"
+#include "renderer/hw_caps.h"
 #include "renderer/light_cluster.h"
+#include "renderer/program_key.h"
+#include "renderer/render_graph.h"
 #include "renderer/retro_params.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/view_setup.h"
@@ -76,6 +82,13 @@ const char *Com_GetLastError(void)
     return stub_last_error;
 }
 
+uint64_t Sys_Microseconds(void)
+{
+    static uint64_t stub_us = 1000000ULL;
+    stub_us += 10ULL;
+    return stub_us;
+}
+
 void Com_LPrintf(print_type_t type, const char *fmt, ...)
 {
     (void)type;
@@ -105,6 +118,18 @@ void Cvar_SetByVar(cvar_t *var, const char *value, from_t from)
 
 static cvar_t stub_cvars[64];
 static int stub_cvar_count;
+
+cvar_t *Cvar_FindVar(const char *name)
+{
+    if (!name)
+        return NULL;
+    for (int i = 0; i < stub_cvar_count; i++) {
+        if (stub_cvars[i].name && strcmp(stub_cvars[i].name, name) == 0) {
+            return &stub_cvars[i];
+        }
+    }
+    return NULL;
+}
 
 cvar_t *Cvar_Get(const char *name, const char *value, int flags)
 {
@@ -3051,6 +3076,229 @@ static int test_retro_modes_params_and_palette_lut(void)
     return 0;
 }
 
+static int test_perf12_hw_caps_program_key_rg_and_clusters(void)
+{
+    /* 1. 4-tier hardware capability ladder & 32-bit VA/VRAM caps */
+    r_hw_caps_t c32 = { 0 };
+    c32.info.valid = true;
+    c32.info.is_vulkan = true;
+    c32.info.gpu_class = R_GPU_CLASS_DISCRETE;
+    c32.info.dedicated_vram_mib = 8192;
+    c32.info.compute_supported = true;
+    c32.is_64bit_process = false;
+    c32.ssbo_supported = true;
+    c32.bindless_supported = true;
+    c32.mdi_supported = true;
+    R_EvaluateHwCaps(&c32, R_TIER_AUTO);
+    CHECK(c32.max_tier == R_TIER_GPU_DRIVEN);
+    CHECK(c32.effective_tier == R_TIER_GPU_DRIVEN);
+    CHECK(c32.max_shadow_resolution <= 1024u);
+    CHECK(c32.max_shadow_pages <= 64u);
+    CHECK(c32.vk_device_slab_bytes == 8ULL * 1024ULL * 1024ULL);
+
+    r_hw_caps_t c64 = c32;
+    c64.is_64bit_process = true;
+    R_EvaluateHwCaps(&c64, R_TIER_AUTO);
+    CHECK(c64.effective_tier == R_TIER_GPU_DRIVEN);
+    CHECK(c64.max_shadow_resolution == 2048u);
+    CHECK(c64.max_shadow_pages == 128u);
+    CHECK(c64.max_lights == 256u);
+    CHECK(c64.vk_device_slab_bytes == 32ULL * 1024ULL * 1024ULL);
+
+    /* Downgrade override via r_renderTier baseline must cap budgets */
+    R_EvaluateHwCaps(&c64, R_TIER_BASELINE);
+    CHECK(c64.effective_tier == R_TIER_BASELINE);
+    CHECK(c64.max_lights == 64u);
+    CHECK(c64.max_shadow_resolution == 1024u);
+
+    /* Never claim a higher tier than detected hardware supports */
+    r_hw_caps_t legacy = { 0 };
+    legacy.info.valid = true;
+    legacy.info.dedicated_vram_mib = 512;
+    legacy.is_64bit_process = true;
+    R_EvaluateHwCaps(&legacy, R_TIER_GPU_DRIVEN);
+    CHECK(legacy.max_tier == R_TIER_LEGACY);
+    CHECK(legacy.effective_tier == R_TIER_LEGACY);
+
+    /* 2. Packed versioned glProgramKey_t */
+    glProgramKey_t k1 = GL_MakeProgramKey(0x1234ULL, GLSEXT_GPU_LIGHTSTYLES, 0u);
+    glProgramKey_t k2 = GL_MakeProgramKey(0x1234ULL, GLSEXT_GPU_LIGHTSTYLES, 0u);
+    glProgramKey_t k3 = GL_MakeProgramKey(0x1234ULL, GLSEXT_BINDLESS_WORLD, 0u);
+    CHECK(GL_ProgramKey_Equal(&k1, &k2));
+    CHECK(GL_ProgramKey_Hash(&k1) == GL_ProgramKey_Hash(&k2));
+    CHECK(!GL_ProgramKey_Equal(&k1, &k3));
+    CHECK(k1.key_version == GL_PROGRAM_KEY_VERSION);
+
+    /* 3. Frame render-graph lifetime aliasing & 30s idle pool eviction */
+    r_rg_pool_t pool;
+    R_RG_PoolInit(&pool, 4, 32ULL * 1024ULL * 1024ULL);
+    r_rg_t rg;
+    R_RG_BeginFrame(&rg);
+    r_rg_image_desc_t desc = { 1280, 720, 1u, 1u,
+                               R_RG_USAGE_COLOR_ATTACH | R_RG_USAGE_SAMPLED,
+                               4ULL * 1024ULL * 1024ULL };
+    uint32_t t0 = R_RG_DeclareTransient(&rg, "temp_a", &desc);
+    uint32_t t1 = R_RG_DeclareTransient(&rg, "temp_b", &desc);
+    uint32_t t2 = R_RG_DeclareTransient(&rg, "temp_c", &desc);
+    uint32_t p0 = R_RG_AddPass(&rg, "p0", R_RG_PASS_GRAPHICS, false);
+    R_RG_PassWrite(&rg, p0, t0, R_RG_STATE_COLOR_WRITE);
+    uint32_t p1 = R_RG_AddPass(&rg, "p1", R_RG_PASS_GRAPHICS, false);
+    R_RG_PassRead(&rg, p1, t0, R_RG_STATE_SHADER_READ);
+    R_RG_PassWrite(&rg, p1, t1, R_RG_STATE_COLOR_WRITE);
+    uint32_t p2 = R_RG_AddPass(&rg, "p2", R_RG_PASS_GRAPHICS, false);
+    R_RG_PassRead(&rg, p2, t1, R_RG_STATE_SHADER_READ);
+    R_RG_PassWrite(&rg, p2, t2, R_RG_STATE_COLOR_WRITE);
+    CHECK(R_RG_Compile(&rg, &pool, 1, 1000, NULL, NULL));
+    CHECK(rg.transient_resources == 3u);
+    CHECK(rg.aliased_resources >= 1u);
+    CHECK(rg.resources[t2].physical_slot == rg.resources[t0].physical_slot);
+    CHECK(pool.live_count == 2u);
+    CHECK(R_RG_PoolEvictIdle(&pool, 1000 + R_RG_IDLE_EVICT_MS + 1, R_RG_IDLE_EVICT_MS, NULL, NULL) == 2u);
+    CHECK(pool.live_count == 0u && pool.idle_evictions == 2u);
+
+    /* 4. Tier 2+ 256-light SSBO cluster mask parity with 64-light UBO */
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    fd.fov_x = 90.0f;
+    fd.fov_y = 60.0f;
+    fd.width = 1280;
+    fd.height = 720;
+    renderer_light_cluster_uniform_t u;
+    R_BuildLightClusterUniform(&fd, 2.0f, 4096.0f, 0.0f, 0.0f, 1280.0f, 720.0f, 1.0f, true, true, &u);
+    float lights[128][4];
+    for (int i = 0; i < 128; i++) {
+        lights[i][0] = 128.0f + (float)(i % 16) * 12.0f;
+        lights[i][1] = ((float)(i % 8) - 3.5f) * 32.0f;
+        lights[i][2] = ((float)((i / 8) % 4) - 1.5f) * 24.0f;
+        lights[i][3] = 96.0f;
+    }
+    static uint32_t m64[R_LIGHT_CLUSTER_COUNT][2];
+    static uint32_t m256[R_LIGHT_CLUSTER_COUNT][R_LIGHT_CLUSTER_MASK_WORDS_SSBO];
+    R_LightClusterComputeCpu(&u, lights, 64, m64);
+    R_LightClusterComputeCpu256(&u, lights, 64, m256);
+    for (uint32_t c = 0; c < R_LIGHT_CLUSTER_COUNT; c++) {
+        CHECK(m256[c][0] == m64[c][0]);
+        CHECK(m256[c][1] == m64[c][1]);
+        CHECK(m256[c][2] == 0u && m256[c][3] == 0u);
+    }
+    R_LightClusterComputeCpu256(&u, lights, 128, m256);
+    uint32_t high_or = 0;
+    for (uint32_t c = 0; c < R_LIGHT_CLUSTER_COUNT; c++) {
+        high_or |= m256[c][2] | m256[c][3];
+    }
+    CHECK(high_or != 0u);
+
+    /* 5. PERF-09 GPU culling CPU reference & PERF-10 immutable snapshot */
+    r_gpu_cull_uniform_t cu;
+    memset(&cu, 0, sizeof(cu));
+    /* Identity VP: clip box [-1,1]^3 */
+    float ident[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+    memcpy(cu.view_proj, ident, sizeof(ident));
+    R_GpuCull_ExtractFrustumPlanes(ident, cu.frustum_planes);
+    cu.view_origin[3] = 1.0f; /* frustum + backface */
+    cu.surface_count = 2;
+    r_gpu_cull_surface_t surfs[2];
+    memset(surfs, 0, sizeof(surfs));
+    uint32_t idx_count = 6u;
+    surfs[0].bounds_min[0] = -0.2f; surfs[0].bounds_min[1] = -0.2f; surfs[0].bounds_min[2] = -0.2f;
+    surfs[0].bounds_max[0] =  0.2f; surfs[0].bounds_max[1] =  0.2f; surfs[0].bounds_max[2] =  0.2f;
+    memcpy(&surfs[0].bounds_max[3], &idx_count, sizeof(idx_count));
+    surfs[1].bounds_min[0] = 5.0f;  surfs[1].bounds_min[1] = 5.0f;  surfs[1].bounds_min[2] = 5.0f;
+    surfs[1].bounds_max[0] = 6.0f;  surfs[1].bounds_max[1] = 6.0f;  surfs[1].bounds_max[2] = 6.0f;
+    memcpy(&surfs[1].bounds_max[3], &idx_count, sizeof(idx_count));
+    r_draw_indexed_indirect_cmd_t cmds[2];
+    uint32_t kept = R_GpuCull_EvaluateCpu(&cu, surfs, NULL, cmds, 2);
+    CHECK(kept == 1u && cmds[0].index_count == 6u);
+
+    /* Double-buffered immutable snapshot isolation */
+    CHECK(R_RenderQueue_Init(false));
+    entity_t src_ent;
+    memset(&src_ent, 0, sizeof(src_ent));
+    src_ent.model = 42;
+    src_ent.origin[0] = 100.0f;
+    dlight_t src_dl;
+    memset(&src_dl, 0, sizeof(src_dl));
+    src_dl.radius = 250.0f;
+    fd.entities = &src_ent;
+    fd.num_entities = 1;
+    fd.dlights = &src_dl;
+    fd.num_dlights = 1;
+    const r_frame_snapshot_t *snap = R_RenderQueue_CaptureAndSubmit(&fd, NULL, NULL);
+    CHECK(snap != NULL && snap->valid);
+    /* Mutate caller memory after capture — snapshot must be untouched */
+    src_ent.model = 999;
+    src_dl.radius = 1.0f;
+    CHECK(snap->fd.entities[0].model == 42);
+    CHECK_NEAR(snap->fd.dlights[0].radius, 250.0f, 1e-6);
+    vec3_t lp_pos = { 10.0f, 20.0f, 30.0f }, lp_col = { 0.5f, 0.6f, 0.7f }, lp_out = { 0 };
+    R_RenderQueue_CacheLightPoint(lp_pos, lp_col, snap->frame_id);
+    CHECK(R_RenderQueue_QueryCachedLightPoint(lp_pos, lp_out, 64.0f));
+    CHECK_NEAR(lp_out[1], 0.6f, 1e-6);
+    R_RenderQueue_Shutdown();
+    return 0;
+}
+
+static int test_perf08_dds_bcn_mip_chains(void)
+{
+    /* 1. Legacy DXT5 8x8 with 3 mip levels (8x8=64B, 4x4=16B, 2x2=16B => 96B payload) */
+    byte dds_dxt5[128 + 96];
+    memset(dds_dxt5, 0, sizeof(dds_dxt5));
+    memcpy(dds_dxt5, "DDS ", 4);
+    WL32(dds_dxt5 + 4, 124);       /* dwSize */
+    WL32(dds_dxt5 + 8, 0x21007u);  /* CAPS|HEIGHT|WIDTH|PIXELFORMAT|MIPMAPCOUNT */
+    WL32(dds_dxt5 + 12, 8);        /* height */
+    WL32(dds_dxt5 + 16, 8);        /* width */
+    WL32(dds_dxt5 + 28, 3);        /* mipMapCount */
+    WL32(dds_dxt5 + 76, 32);       /* pf.dwSize */
+    WL32(dds_dxt5 + 80, 0x4u);     /* DDPF_FOURCC */
+    memcpy(dds_dxt5 + 84, "DXT5", 4);
+    for (size_t i = 0; i < 96; ++i) dds_dxt5[128 + i] = (byte)(i * 7 + 3);
+
+    r_compressed_image_t img;
+    memset(&img, 0, sizeof(img));
+    CHECK(R_ParseDDS(dds_dxt5, sizeof(dds_dxt5), &img, malloc, free) == Q_ERR_SUCCESS);
+    CHECK(img.format == R_TEX_FMT_BC3);
+    CHECK(img.width == 8 && img.height == 8);
+    CHECK(img.mip_count == 3);
+    CHECK(img.mips[0].width == 8 && img.mips[0].size == 64 && img.mips[0].offset == 0);
+    CHECK(img.mips[1].width == 4 && img.mips[1].size == 16 && img.mips[1].offset == 64);
+    CHECK(img.mips[2].width == 2 && img.mips[2].size == 16 && img.mips[2].offset == 80);
+    CHECK(img.has_alpha);
+    R_FreeCompressedImage(&img, free);
+
+    /* 2. DX10 BC7 8x8 with 2 mip levels (8x8=64B, 4x4=16B => 80B payload) */
+    byte dds_bc7[128 + 20 + 80];
+    memset(dds_bc7, 0, sizeof(dds_bc7));
+    memcpy(dds_bc7, "DDS ", 4);
+    WL32(dds_bc7 + 4, 124);
+    WL32(dds_bc7 + 8, 0x21007u);
+    WL32(dds_bc7 + 12, 8);
+    WL32(dds_bc7 + 16, 8);
+    WL32(dds_bc7 + 28, 2);
+    WL32(dds_bc7 + 76, 32);
+    WL32(dds_bc7 + 80, 0x4u);
+    memcpy(dds_bc7 + 84, "DX10", 4);
+    WL32(dds_bc7 + 128, 98); /* DXGI_FORMAT_BC7_UNORM */
+    WL32(dds_bc7 + 132, 3);  /* D3D10_RESOURCE_DIMENSION_TEXTURE2D */
+    WL32(dds_bc7 + 140, 1);  /* arraySize */
+
+    CHECK(R_ParseDDS(dds_bc7, sizeof(dds_bc7), &img, malloc, free) == Q_ERR_SUCCESS);
+    CHECK(img.format == R_TEX_FMT_BC7);
+    CHECK(img.mip_count == 2);
+    CHECK(img.mips[0].size == 64 && img.mips[1].size == 16);
+    R_FreeCompressedImage(&img, free);
+
+    /* 3. Truncated mip chain must reject cleanly or clamp to valid mips without overrun */
+    CHECK(R_ParseDDS(dds_bc7, 128 + 20 + 64, &img, malloc, free) == Q_ERR_SUCCESS);
+    CHECK(img.mip_count == 1);
+    R_FreeCompressedImage(&img, free);
+
+    /* 4. Truncated below mip 0 must fail */
+    CHECK(R_ParseDDS(dds_bc7, 128 + 20 + 32, &img, malloc, free) < 0);
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -3098,6 +3346,10 @@ int main(void)
     if (test_perf07_view_proj_and_push_equivalence())
         return 1;
     if (test_perf07_light_cluster_frustum_and_stress())
+        return 1;
+    if (test_perf12_hw_caps_program_key_rg_and_clusters())
+        return 1;
+    if (test_perf08_dds_bcn_mip_chains())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

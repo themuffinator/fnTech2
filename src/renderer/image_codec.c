@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "renderer/image_codec.h"
 #include "renderer/dds.h"
+#include "renderer/ktx2.h"
 #include "common/common.h"
 #include "common/error.h"
 #include "common/intreadwrite.h"
@@ -71,6 +72,7 @@ typedef struct {
 
 typedef struct {
     jmp_buf jmp;
+    bool    suppress_last_error;
 } codec_png_err_t;
 
 static void codec_png_read_fn(png_structp png_ptr, png_bytep buf, png_size_t size)
@@ -88,7 +90,7 @@ static void codec_png_read_fn(png_structp png_ptr, png_bytep buf, png_size_t siz
 static void codec_png_error_fn(png_structp png_ptr, png_const_charp msg)
 {
     codec_png_err_t *err = png_get_error_ptr(png_ptr);
-    if (msg) {
+    if (msg && !err->suppress_last_error) {
         Com_SetLastError(msg);
     }
     longjmp(err->jmp, 1);
@@ -164,13 +166,16 @@ static bool codec_png_decode_rows(png_structp png_ptr, png_infop info_ptr, png_b
 }
 
 static bool codec_decode_png(const byte *data, size_t len,
-                             int *out_w, int *out_h, byte **out_rgba, bool *out_has_alpha)
+                             int *out_w, int *out_h, byte **out_rgba, bool *out_has_alpha,
+                             void *(*alloc_fn)(size_t), void (*free_fn)(void *),
+                             bool suppress_last_error)
 {
     if (len < 8 || png_sig_cmp(data, 0, 8) != 0) {
         return false;
     }
 
     codec_png_err_t err;
+    err.suppress_last_error = suppress_last_error;
     png_structp png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING,
                                                  &err, codec_png_error_fn, codec_png_warn_fn);
     if (!png_ptr) {
@@ -193,11 +198,11 @@ static bool codec_decode_png(const byte *data, size_t len,
     }
 
     size_t rowbytes = (size_t)w * 4u;
-    byte *pixels = codec_alloc_renderer(rowbytes * (size_t)h);
+    byte *pixels = alloc_fn(rowbytes * (size_t)h);
     png_bytepp rows = malloc(sizeof(png_bytep) * (size_t)h);
     if (!pixels || !rows) {
         free(rows);
-        Z_Free(pixels);
+        if (pixels) free_fn(pixels);
         png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
         return false;
     }
@@ -211,7 +216,7 @@ static bool codec_decode_png(const byte *data, size_t len,
     png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
 
     if (!ok) {
-        Z_Free(pixels);
+        free_fn(pixels);
         return false;
     }
 
@@ -256,6 +261,7 @@ bool R_ImageCodec_WritePNG(const char *path, int width, int height,
     }
 
     codec_png_err_t err;
+    err.suppress_last_error = false;
     png_structp png_ptr = png_create_write_struct(PNG_LIBPNG_VER_STRING,
                                                   &err, codec_png_error_fn, codec_png_warn_fn);
     if (!png_ptr) {
@@ -307,14 +313,17 @@ bool R_ImageCodec_WritePNG(const char *path, int width, int height,
 typedef struct {
     struct jpeg_error_mgr pub;
     jmp_buf jmp;
+    bool    suppress_last_error;
 } codec_jpg_err_t;
 
 static void codec_jpg_error_exit(j_common_ptr cinfo)
 {
     codec_jpg_err_t *jerr = (codec_jpg_err_t *)cinfo->err;
-    char buf[JMSG_LENGTH_MAX];
-    (*cinfo->err->format_message)(cinfo, buf);
-    Com_SetLastError(buf);
+    if (!jerr->suppress_last_error) {
+        char buf[JMSG_LENGTH_MAX];
+        (*cinfo->err->format_message)(cinfo, buf);
+        Com_SetLastError(buf);
+    }
     longjmp(jerr->jmp, 1);
 }
 
@@ -359,7 +368,9 @@ static bool codec_jpg_finish(j_decompress_ptr cinfo, JSAMPARRAY rows)
 }
 
 static bool codec_decode_jpg(const byte *data, size_t len,
-                             int *out_w, int *out_h, byte **out_rgba, bool *out_has_alpha)
+                             int *out_w, int *out_h, byte **out_rgba, bool *out_has_alpha,
+                             void *(*alloc_fn)(size_t), void (*free_fn)(void *),
+                             bool suppress_last_error)
 {
     if (len < 3 || data[0] != 0xff || data[1] != 0xd8) {
         return false;
@@ -368,6 +379,8 @@ static bool codec_decode_jpg(const byte *data, size_t len,
     struct jpeg_decompress_struct cinfo;
     codec_jpg_err_t jerr;
     memset(&cinfo, 0, sizeof(cinfo));
+    memset(&jerr, 0, sizeof(jerr));
+    jerr.suppress_last_error = suppress_last_error;
     cinfo.err = jpeg_std_error(&jerr.pub);
     jerr.pub.error_exit = codec_jpg_error_exit;
     jerr.pub.output_message = codec_jpg_output_msg;
@@ -380,11 +393,11 @@ static bool codec_decode_jpg(const byte *data, size_t len,
     int w = (int)cinfo.output_width;
     int h = (int)cinfo.output_height;
     size_t rowbytes = (size_t)w * 4u;
-    byte *pixels = codec_alloc_renderer(rowbytes * (size_t)h);
+    byte *pixels = alloc_fn(rowbytes * (size_t)h);
     JSAMPARRAY rows = malloc(sizeof(JSAMPROW) * (size_t)h);
     if (!pixels || !rows) {
         free(rows);
-        Z_Free(pixels);
+        if (pixels) free_fn(pixels);
         jpeg_destroy_decompress(&cinfo);
         return false;
     }
@@ -398,7 +411,7 @@ static bool codec_decode_jpg(const byte *data, size_t len,
     jpeg_destroy_decompress(&cinfo);
 
     if (!ok) {
-        Z_Free(pixels);
+        free_fn(pixels);
         return false;
     }
 
@@ -448,6 +461,7 @@ bool R_ImageCodec_WriteJPG(const char *path, int width, int height,
     struct jpeg_compress_struct cinfo;
     codec_jpg_err_t jerr;
     memset(&cinfo, 0, sizeof(cinfo));
+    memset(&jerr, 0, sizeof(jerr));
     cinfo.err = jpeg_std_error(&jerr.pub);
     jerr.pub.error_exit = codec_jpg_error_exit;
     jerr.pub.output_message = codec_jpg_output_msg;
@@ -520,7 +534,8 @@ static uint32_t codec_tga_unpack(const byte *in, int bpp)
 }
 
 static bool codec_decode_tga(const byte *rawdata, size_t rawlen,
-                             int *out_w, int *out_h, byte **out_rgba, bool *out_has_alpha)
+                             int *out_w, int *out_h, byte **out_rgba, bool *out_has_alpha,
+                             void *(*alloc_fn)(size_t), void (*free_fn)(void *))
 {
     if (rawlen < CODEC_TGA_HEADER_SIZE) {
         return false;
@@ -596,11 +611,11 @@ static bool codec_decode_tga(const byte *rawdata, size_t rawlen,
     }
 
     int stride = (int)w * 4;
-    byte *pixels = codec_alloc_renderer((size_t)h * (size_t)stride);
+    byte *pixels = alloc_fn((size_t)h * (size_t)stride);
     uint32_t **row_pointers = malloc(sizeof(uint32_t *) * (size_t)h);
     if (!pixels || !row_pointers) {
         free(row_pointers);
-        Z_Free(pixels);
+        if (pixels) free_fn(pixels);
         return false;
     }
 
@@ -681,7 +696,7 @@ static bool codec_decode_tga(const byte *rawdata, size_t rawlen,
 
     free(row_pointers);
     if (!ok) {
-        Z_Free(pixels);
+        free_fn(pixels);
         return false;
     }
 
@@ -739,9 +754,11 @@ bool R_ImageCodec_WriteTGA(const char *path, int width, int height, const byte *
     return ok;
 }
 
-bool R_ImageCodec_DecodeMemory(const byte *data, size_t len, const char *ext_hint,
-                               int *out_w, int *out_h, byte **out_rgba,
-                               bool *out_has_alpha)
+static bool codec_decode_memory_impl(const byte *data, size_t len, const char *ext_hint,
+                                     int *out_w, int *out_h, byte **out_rgba,
+                                     bool *out_has_alpha,
+                                     void *(*alloc_fn)(size_t), void (*free_fn)(void *),
+                                     bool suppress_last_error)
 {
     if (!data || !len || !out_w || !out_h || !out_rgba) {
         return false;
@@ -757,7 +774,7 @@ bool R_ImageCodec_DecodeMemory(const byte *data, size_t len, const char *ext_hin
     // DDS magic ("DDS ")
     if (len >= 4 && data[0] == 'D' && data[1] == 'D' && data[2] == 'S' && data[3] == ' ') {
         bool has_alpha = false;
-        if (R_DecodeDDS(data, len, out_w, out_h, out_rgba, &has_alpha, codec_alloc_renderer) == Q_ERR_SUCCESS) {
+        if (R_DecodeDDS(data, len, out_w, out_h, out_rgba, &has_alpha, alloc_fn) == Q_ERR_SUCCESS) {
             if (out_has_alpha) {
                 *out_has_alpha = has_alpha;
             }
@@ -766,22 +783,67 @@ bool R_ImageCodec_DecodeMemory(const byte *data, size_t len, const char *ext_hin
         return false;
     }
 
+    // KTX2 magic (0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, '\r', '\n', 0x1A, '\n')
+    static const byte ktx2_magic[12] = {
+        0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A
+    };
+    if (len >= 12 && memcmp(data, ktx2_magic, 12) == 0) {
+        r_compressed_image_t cimg;
+        memset(&cimg, 0, sizeof(cimg));
+        if (R_ParseKTX2(data, len, &cimg, alloc_fn, free_fn) == Q_ERR_SUCCESS) {
+            bool has_alpha = false;
+            int dec = R_DecodeCompressedToRGBA(&cimg, out_rgba, &has_alpha, alloc_fn);
+            int cw = (int)cimg.width;
+            int ch = (int)cimg.height;
+            R_FreeCompressedImage(&cimg, free_fn);
+            if (dec == Q_ERR_SUCCESS && *out_rgba && cw > 0 && ch > 0) {
+                *out_w = cw;
+                *out_h = ch;
+                if (out_has_alpha) {
+                    *out_has_alpha = has_alpha;
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
 #if USE_PNG
     if (len >= 8 && png_sig_cmp(data, 0, 8) == 0) {
-        return codec_decode_png(data, len, out_w, out_h, out_rgba, out_has_alpha);
+        return codec_decode_png(data, len, out_w, out_h, out_rgba, out_has_alpha,
+                                alloc_fn, free_fn, suppress_last_error);
     }
 #endif
 
 #if USE_JPG
     if (len >= 3 && data[0] == 0xff && data[1] == 0xd8) {
-        return codec_decode_jpg(data, len, out_w, out_h, out_rgba, out_has_alpha);
+        return codec_decode_jpg(data, len, out_w, out_h, out_rgba, out_has_alpha,
+                                alloc_fn, free_fn, suppress_last_error);
     }
 #endif
 
     if (ext_hint && !Q_strcasecmp(ext_hint, ".tga")) {
-        return codec_decode_tga(data, len, out_w, out_h, out_rgba, out_has_alpha);
+        return codec_decode_tga(data, len, out_w, out_h, out_rgba, out_has_alpha,
+                                alloc_fn, free_fn);
     }
 
     // Fallback to TGA if magic wasn't DDS/PNG/JPG
-    return codec_decode_tga(data, len, out_w, out_h, out_rgba, out_has_alpha);
+    return codec_decode_tga(data, len, out_w, out_h, out_rgba, out_has_alpha,
+                            alloc_fn, free_fn);
+}
+
+bool R_ImageCodec_DecodeMemory(const byte *data, size_t len, const char *ext_hint,
+                               int *out_w, int *out_h, byte **out_rgba,
+                               bool *out_has_alpha)
+{
+    return codec_decode_memory_impl(data, len, ext_hint, out_w, out_h, out_rgba,
+                                    out_has_alpha, codec_alloc_renderer, Z_Free, false);
+}
+
+bool R_ImageCodec_DecodeMemoryMalloc(const byte *data, size_t len, const char *ext_hint,
+                                     int *out_w, int *out_h, byte **out_rgba,
+                                     bool *out_has_alpha)
+{
+    return codec_decode_memory_impl(data, len, ext_hint, out_w, out_h, out_rgba,
+                                    out_has_alpha, malloc, free, true);
 }

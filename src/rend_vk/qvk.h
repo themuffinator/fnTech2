@@ -95,8 +95,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
     X(vkCmdDispatch) \
     X(vkCmdDraw) \
     X(vkCmdDrawIndexed) \
+    X(vkCmdDrawIndexedIndirect) \
     X(vkCmdEndQuery) \
     X(vkCmdEndRenderPass) \
+    X(vkCmdExecuteCommands) \
     X(vkCmdPipelineBarrier) \
     X(vkCmdPushConstants) \
     X(vkCmdResetQueryPool) \
@@ -153,10 +155,12 @@ with this program; if not, write to the Free Software Foundation, Inc.,
     X(vkGetQueryPoolResults) \
     X(vkGetSwapchainImagesKHR) \
     X(vkMapMemory) \
+    X(vkMergePipelineCaches) \
     X(vkQueuePresentKHR) \
     X(vkQueueSubmit) \
     X(vkQueueWaitIdle) \
     X(vkResetCommandBuffer) \
+    X(vkResetCommandPool) \
     X(vkResetFences) \
     X(vkUnmapMemory) \
     X(vkUpdateDescriptorSets) \
@@ -241,8 +245,10 @@ bool QVK_IsLoaded(void);
 #define vkCmdDispatch                             qvkCmdDispatch
 #define vkCmdDraw                                 qvkCmdDraw
 #define vkCmdDrawIndexed                          qvkCmdDrawIndexed
+#define vkCmdDrawIndexedIndirect                  qvkCmdDrawIndexedIndirect
 #define vkCmdEndQuery                             qvkCmdEndQuery
 #define vkCmdEndRenderPass                        qvkCmdEndRenderPass
+#define vkCmdExecuteCommands                      qvkCmdExecuteCommands
 #define vkCmdPipelineBarrier                      qvkCmdPipelineBarrier
 #define vkCmdPushConstants                        qvkCmdPushConstants
 #define vkCmdResetQueryPool                       qvkCmdResetQueryPool
@@ -299,10 +305,12 @@ bool QVK_IsLoaded(void);
 #define vkGetQueryPoolResults                     qvkGetQueryPoolResults
 #define vkGetSwapchainImagesKHR                   qvkGetSwapchainImagesKHR
 #define vkMapMemory                               qvkMapMemory
+#define vkMergePipelineCaches                     qvkMergePipelineCaches
 #define vkQueuePresentKHR                         qvkQueuePresentKHR
 #define vkQueueSubmit                             qvkQueueSubmit
 #define vkQueueWaitIdle                           qvkQueueWaitIdle
 #define vkResetCommandBuffer                      qvkResetCommandBuffer
+#define vkResetCommandPool                        qvkResetCommandPool
 #define vkResetFences                             qvkResetFences
 #define vkUnmapMemory                             qvkUnmapMemory
 #define vkUpdateDescriptorSets                    qvkUpdateDescriptorSets

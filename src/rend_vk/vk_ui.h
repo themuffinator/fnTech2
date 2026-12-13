@@ -23,6 +23,9 @@ void VK_UI_BeginRegistration(void);
 void VK_UI_TouchImage(qhandle_t handle);
 void VK_UI_EndRegistration(void);
 uint32_t VK_UI_GetActiveImageCount(void);
+void VK_UI_PrefetchMapImages(const char *const *paths,
+                             const imageflags_t *flags_arr,
+                             uint32_t count, imagetype_t type);
 void VK_UI_RecordUploads(VkCommandBuffer cmd);
 void VK_UI_Record(VkCommandBuffer cmd, const VkExtent2D *extent);
 void VK_UI_RecordScene(VkCommandBuffer cmd, const VkExtent2D *extent);
@@ -38,6 +41,11 @@ qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *
 qhandle_t VK_UI_RegisterRawImageRGBA16F(const char *name, int width, int height,
                                         const uint16_t *pic_rgba16f,
                                         imagetype_t type, imageflags_t flags);
+qhandle_t VK_UI_RegisterLightmapAtlas(const char *name, int width, int height,
+                                      const void *pixels, bool is_rgba16f,
+                                      bool request_storage);
+bool VK_UI_ImageHasStorageUsage(qhandle_t pic);
+VkFormat VK_UI_GetImageFormat(qhandle_t pic);
 void VK_UI_AttachRawGlowmap(qhandle_t base_handle, int width, int height, const byte *glow_rgba);
 void VK_UI_AttachGlowmapPath(qhandle_t base_handle, const char *glow_path);
 void VK_UI_UnregisterImage(qhandle_t handle);
@@ -49,6 +57,10 @@ bool VK_UI_IsImageTransparent(qhandle_t pic);
 imageflags_t VK_UI_GetImageFlags(qhandle_t pic);
 VkDescriptorSetLayout VK_UI_GetDescriptorSetLayout(void);
 VkDescriptorSet VK_UI_GetDescriptorSetForImage(qhandle_t pic);
+bool VK_UI_GetMaterialImageInfos(qhandle_t pic,
+                                 VkDescriptorImageInfo *out_diffuse,
+                                 VkDescriptorImageInfo *out_glow);
+uint32_t VK_UI_GetSamplerGeneration(void);
 bool VK_UI_HasGlowmap(qhandle_t pic);
 VkDescriptorSet VK_UI_CreateExternalImageDescriptor(VkImageView view,
                                                      VkImageLayout layout);

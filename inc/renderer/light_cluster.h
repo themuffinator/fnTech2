@@ -28,10 +28,16 @@ the Free Software Foundation; either version 2 of the License, or
 #define R_LIGHT_CLUSTER_DISPATCH_Y (R_LIGHT_CLUSTER_Y / R_LIGHT_CLUSTER_WORKGROUP_Y)
 #define R_LIGHT_CLUSTER_DISPATCH_Z (R_LIGHT_CLUSTER_Z / R_LIGHT_CLUSTER_WORKGROUP_Z)
 
-// 64-bit (uvec2) bitmask per cluster covers MAX_DLIGHTS (64) with zero atomics
-// and zero per-cluster list overflow.
+// 64-bit (uvec2) bitmask per cluster covers MAX_DLIGHTS (64) on Tier 1 UBO.
+// Tier 2+ SSBO path expands to 256-bit (uvec4[2]) masks for up to 256 lights
+// with zero atomics and zero per-cluster list overflow.
+#define R_LIGHT_CLUSTER_MAX_LIGHTS_UBO   64u
+#define R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO  256u
+#define R_LIGHT_CLUSTER_MASK_WORDS_SSBO  8u
 #define R_LIGHT_CLUSTER_BUFFER_BYTES \
     ((size_t)R_LIGHT_CLUSTER_COUNT * 2u * sizeof(uint32_t))
+#define R_LIGHT_CLUSTER_BUFFER_BYTES_SSBO \
+    ((size_t)R_LIGHT_CLUSTER_COUNT * R_LIGHT_CLUSTER_MASK_WORDS_SSBO * sizeof(uint32_t))
 
 // std140-compatible 96-byte uniform block shared by both the OpenGL and Vulkan
 // light-clustering compute shaders and receiver fragment shaders.
@@ -71,3 +77,10 @@ void R_LightClusterComputeCpu(const renderer_light_cluster_uniform_t *u,
                               const float (*light_pos_radius)[4],
                               int num_lights,
                               uint32_t out_masks[R_LIGHT_CLUSTER_COUNT][2]);
+
+// Tier 2+ 256-light SSBO CPU reference (low 2 words match R_LightClusterComputeCpu
+// bit-for-bit when num_lights <= 64).
+void R_LightClusterComputeCpu256(const renderer_light_cluster_uniform_t *u,
+                                 const float (*light_pos_radius)[4],
+                                 int num_lights,
+                                 uint32_t out_masks[R_LIGHT_CLUSTER_COUNT][R_LIGHT_CLUSTER_MASK_WORDS_SSBO]);

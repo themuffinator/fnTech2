@@ -33,6 +33,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #if defined(_WIN32)
 #include <appmodel.h>
 #include <knownfolders.h>
+#include <malloc.h>
 #include <shlobj.h>
 #include <versionhelpers.h>
 #endif
@@ -1132,6 +1133,11 @@ bool Sys_IsSteamDeck(void)
     if (gpui && (!strcmp(gpui, "1") || !Q_stricmp(gpui, "true")))
         return true;
     return false;
+}
+
+void Sys_ReleaseFreeHeapMemory(void)
+{
+    (void)_heapmin();
 }
 
 unsigned Sys_Milliseconds(void)

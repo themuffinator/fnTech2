@@ -24,6 +24,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "common/async.h"
 #include "common/bsp.h"
+#include "common/jobs.h"
+#if USE_REF
+#include "renderer/load_profiler.h"
+#endif
 #include "common/cmd.h"
 #include "common/cmodel.h"
 #include "common/common.h"
@@ -749,6 +753,7 @@ void Com_Quit(const char *reason, error_type_t type)
     NET_Shutdown();
     Sys_SaveHistory();
     logfile_close();
+    Jobs_Shutdown();
     FS_Shutdown();
     Com_ShutdownAsyncWork();
 
@@ -1222,6 +1227,10 @@ void Qcommon_Init(int argc, char **argv)
     if (Com_GameIsQ1RE())
         Q1_Online_Init();
     BSP_Init();
+    Jobs_Init();
+#if USE_REF
+    R_LoadPerf_Init();
+#endif
     CM_Init();
     SV_Init();
     CL_Init();
