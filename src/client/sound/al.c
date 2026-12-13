@@ -32,6 +32,13 @@ static cvar_t       *al_reverb_lerp_time;
 
 static cvar_t       *al_timescale;
 static cvar_t       *al_merge_looping;
+static cvar_t       *s_doppler;
+static cvar_t       *s_doppler_factor;
+static cvar_t       *s_doppler_speed;
+
+static vec3_t       s_listener_last_origin;
+static unsigned     s_listener_last_time;
+static bool         s_listener_has_last_origin;
 
 static ALuint       *s_srcnums;
 static int          s_numalsources;
@@ -626,11 +633,74 @@ static void AL_SoundInfo(void)
         Com_Printf("AL_DEVICE: %s\n", device_name);
     if (sample_rate > 0)
         Com_Printf("AL_SAMPLE_RATE: %d\n", sample_rate);
+    Com_Printf("AL_HRTF_STATUS: %s\n", QAL_GetHrtfStatus());
+    Com_Printf("AL_HOTPLUG: %s\n",
+               QAL_HasHotplugSupport() ? "enabled (seamless reopen)" :
+               (QAL_HasDisconnectSupport() ? "disconnect-poll" : "unavailable"));
+    Com_Printf("AL_DOPPLER: %s\n",
+               (s_doppler && s_doppler->integer) ? "enabled" : "disabled");
     Com_Printf("AL_VENDOR: %s\n", qalGetString(AL_VENDOR));
     Com_Printf("AL_RENDERER: %s\n", qalGetString(AL_RENDERER));
     Com_Printf("AL_VERSION: %s\n", qalGetString(AL_VERSION));
     Com_Printf("AL_EXTENSIONS: %s\n", qalGetString(AL_EXTENSIONS));
     Com_Printf("Number of sources: %d\n", s_numchannels);
+}
+
+static void AL_Devices_f(void)
+{
+    QAL_PrintDeviceList();
+}
+
+static const cmdreg_t c_openal[] = {
+    { "al_devices", AL_Devices_f },
+    { NULL }
+};
+
+static void AL_ComputeClampedVelocity(const vec3_t cur, const vec3_t prev,
+                                      unsigned dt_ms, vec3_t out_vel)
+{
+    VectorClear(out_vel);
+    if (dt_ms == 0 || dt_ms > 250)
+        return;
+
+    vec3_t delta;
+    VectorSubtract(cur, prev, delta);
+    float dist = VectorLength(delta);
+    if (dist > 256.0f)
+        return;
+
+    float inv_dt = 1000.0f / (float)dt_ms;
+    VectorScale(delta, inv_dt, out_vel);
+    float speed = VectorLength(out_vel);
+    if (speed > 4000.0f)
+        VectorScale(out_vel, 4000.0f / speed, out_vel);
+}
+
+static void AL_ApplyDopplerParams(void)
+{
+    if (!qalDopplerFactor || !qalSpeedOfSound)
+        return;
+
+    if (s_doppler && s_doppler->integer) {
+        float factor = s_doppler_factor ? Cvar_ClampValue(s_doppler_factor, 0.0f, 4.0f) : 1.0f;
+        float speed = s_doppler_speed ? Cvar_ClampValue(s_doppler_speed, 1000.0f, 100000.0f) : 13500.0f;
+        qalDopplerFactor(factor);
+        qalSpeedOfSound(speed);
+    } else {
+        qalDopplerFactor(0.0f);
+        qalListener3f(AL_VELOCITY, 0.0f, 0.0f, 0.0f);
+        if (s_srcnums) {
+            for (int i = 0; i < s_numchannels; i++)
+                qalSource3f(s_srcnums[i], AL_VELOCITY, 0.0f, 0.0f, 0.0f);
+        }
+        s_listener_has_last_origin = false;
+    }
+}
+
+static void s_doppler_changed(cvar_t *self)
+{
+    (void)self;
+    AL_ApplyDopplerParams();
 }
 
 static void s_underwater_gain_hf_changed(cvar_t *self)
@@ -744,12 +814,22 @@ static bool AL_Init(void)
         qalEffecti(s_reverb_effect, AL_EFFECT_TYPE, AL_EFFECT_EAXREVERB);
     }
 
-    al_reverb = Cvar_Get("al_reverb", "1", 0);
+    al_reverb = Cvar_Get("al_reverb", "1", CVAR_ARCHIVE);
     al_reverb->changed = al_reverb_changed;
     al_reverb_lerp_time = Cvar_Get("al_reverb_lerp_time", "3.0", 0);
 
     al_timescale = Cvar_Get("al_timescale", "1", 0);
 
+    s_doppler = Cvar_Get("s_doppler", "0", CVAR_ARCHIVE);
+    s_doppler->changed = s_doppler_changed;
+    s_doppler_factor = Cvar_Get("s_doppler_factor", "1.0", CVAR_ARCHIVE);
+    s_doppler_factor->changed = s_doppler_changed;
+    s_doppler_speed = Cvar_Get("s_doppler_speed", "13500", CVAR_ARCHIVE);
+    s_doppler_speed->changed = s_doppler_changed;
+    s_listener_has_last_origin = false;
+    AL_ApplyDopplerParams();
+
+    Cmd_Register(c_openal);
     SCR_RegisterStat("al_reverb", AL_Reverb_stat);
 
     Com_Printf("OpenAL initialized.\n");
@@ -810,8 +890,19 @@ static void AL_Shutdown(void)
     s_underwater_flag = false;
     s_underwater_gain_hf->changed = NULL;
     s_volume->changed = NULL;
-    al_merge_looping->changed = NULL;
+    if (al_merge_looping)
+        al_merge_looping->changed = NULL;
+    if (al_reverb)
+        al_reverb->changed = NULL;
+    if (s_doppler)
+        s_doppler->changed = NULL;
+    if (s_doppler_factor)
+        s_doppler_factor->changed = NULL;
+    if (s_doppler_speed)
+        s_doppler_speed->changed = NULL;
+    s_listener_has_last_origin = false;
 
+    Cmd_Deregister(c_openal);
     SCR_UnregisterStat("al_reverb");
 
     QAL_Shutdown();
@@ -914,17 +1005,36 @@ static void AL_Spatialize(channel_t *ch)
         qalSourcei(ch->srcnum, AL_SOURCE_RELATIVE, fullvolume);
         if (fullvolume) {
             qalSource3f(ch->srcnum, AL_POSITION, 0, 0, 0);
+            qalSource3f(ch->srcnum, AL_VELOCITY, 0, 0, 0);
+            ch->has_last_origin = false;
         } else if (ch->fixed_origin) {
             qalSource3f(ch->srcnum, AL_POSITION, AL_UnpackVector(ch->origin));
+            qalSource3f(ch->srcnum, AL_VELOCITY, 0, 0, 0);
+            ch->has_last_origin = false;
         }
         ch->fullvolume = fullvolume;
     }
 
-    // update position if needed
+    // update position and optional Doppler velocity if needed
     if (!ch->fixed_origin && !ch->fullvolume) {
         vec3_t origin;
         CL_GetEntitySoundOrigin(ch->entnum, origin);
         qalSource3f(ch->srcnum, AL_POSITION, AL_UnpackVector(origin));
+        if (s_doppler && s_doppler->integer) {
+            vec3_t vel;
+            if (ch->has_last_origin && cls.realtime >= ch->last_time) {
+                AL_ComputeClampedVelocity(origin, ch->last_origin, cls.realtime - ch->last_time, vel);
+            } else {
+                VectorClear(vel);
+            }
+            qalSource3f(ch->srcnum, AL_VELOCITY, AL_UnpackVector(vel));
+            VectorCopy(origin, ch->last_origin);
+            ch->last_time = cls.realtime;
+            ch->has_last_origin = true;
+        } else {
+            qalSource3f(ch->srcnum, AL_VELOCITY, 0, 0, 0);
+            ch->has_last_origin = false;
+        }
     }
 
     if (al_timescale->integer) {
@@ -976,6 +1086,8 @@ static void AL_PlayChannel(channel_t *ch)
 
     // force update
     ch->fullvolume = -1;
+    ch->has_last_origin = false;
+    qalSource3f(ch->srcnum, AL_VELOCITY, 0, 0, 0);
     AL_Spatialize(ch);
 
     // play it
@@ -1124,6 +1236,7 @@ static void AL_MergeLoopSounds(void)
         qalSourcef(ch->srcnum, AL_ROLLOFF_FACTOR, 0.0f);
         qalSourcef(ch->srcnum, AL_GAIN, gain);
         qalSource3f(ch->srcnum, AL_POSITION, pan, 0.0f, pan2);
+        qalSource3f(ch->srcnum, AL_VELOCITY, 0.0f, 0.0f, 0.0f);
 
         ch->autosound = true;   // remove next frame
         ch->autoframe = s_framecount;
@@ -1282,9 +1395,8 @@ static bool AL_RawSamples(int samples, int rate, int width, int channels, const 
 
     ALint state = AL_PLAYING;
     qalGetSourcei(s_stream, AL_SOURCE_STATE, &state);
-    if (state != AL_PLAYING) {
+    if (s_active && !s_stream_paused && state != AL_PLAYING) {
         qalSourcePlay(s_stream);
-        s_stream_paused = false;
     }
     return true;
 }
@@ -1321,6 +1433,15 @@ static void AL_Update(void)
     channel_t   *ch;
     ALfloat     orientation[6];
 
+    // Poll hotplug/disconnect/device-reopen events even when unfocused so switching
+    // OS playback devices while Alt+Tabbed migrates audio immediately.
+    int out_mode_flag = 0;
+    if (QAL_PollHotplug(&out_mode_flag)) {
+        s_merge_looping_minval = out_mode_flag + 1;
+        AL_ApplyDopplerParams();
+        AL_StreamPause(s_stream_paused);
+    }
+
     if (!s_active)
         return;
 
@@ -1335,6 +1456,23 @@ static void AL_Update(void)
     AL_CopyVector(listener_forward, orientation);
     AL_CopyVector(listener_up, orientation + 3);
     qalListenerfv(AL_ORIENTATION, orientation);
+
+    if (s_doppler && s_doppler->integer) {
+        vec3_t lvel;
+        if (s_listener_has_last_origin && cls.realtime >= s_listener_last_time) {
+            AL_ComputeClampedVelocity(listener_origin, s_listener_last_origin,
+                                      cls.realtime - s_listener_last_time, lvel);
+        } else {
+            VectorClear(lvel);
+        }
+        qalListener3f(AL_VELOCITY, AL_UnpackVector(lvel));
+        VectorCopy(listener_origin, s_listener_last_origin);
+        s_listener_last_time = cls.realtime;
+        s_listener_has_last_origin = true;
+    } else {
+        qalListener3f(AL_VELOCITY, 0.0f, 0.0f, 0.0f);
+        s_listener_has_last_origin = false;
+    }
 
     AL_UpdateUnderWater();
     

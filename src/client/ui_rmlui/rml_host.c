@@ -42,6 +42,7 @@ static uint32_t g_perf_frame_counter;
 static int      g_hud_fps = 60;
 static unsigned g_hud_last_ms;
 static int      g_hud_frames;
+static unsigned g_last_audio_dev_gen;
 
 static cvar_t   *ui_backend;
 static cvar_t   *ui_rmlui;
@@ -413,6 +414,36 @@ static void Host_EnumPlayerSkins(const char *model, void (*sink)(const char *ski
     }
 }
 
+static void Host_EnumAudioDevices(void (*sink)(const char *device_name, void *ctx), void *ctx)
+{
+    if (!sink) return;
+    S_EnumOutputDevices(sink, ctx);
+}
+
+static bool Host_GetNowPlaying(char *out_buf, size_t buf_size, bool *out_paused)
+{
+    if (!out_buf || buf_size == 0)
+        return false;
+
+    char title[128];
+    char fmt[16];
+    bool paused = false;
+    if (!OGG_GetNowPlaying(title, sizeof(title), fmt, sizeof(fmt), &paused, NULL)) {
+        out_buf[0] = '\0';
+        if (out_paused) *out_paused = false;
+        return false;
+    }
+
+    if (fmt[0]) {
+        Q_snprintf(out_buf, buf_size, "%s [%s]", title, fmt);
+    } else {
+        Q_strlcpy(out_buf, title, buf_size);
+    }
+    if (out_paused)
+        *out_paused = paused;
+    return true;
+}
+
 static void Host_RequestServerRefresh(void)
 {
     if (Com_GameIsQ1()) return;
@@ -475,7 +506,11 @@ static bool EnsureRuntime(void)
     host.enum_mods              = Host_EnumMods;
     host.enum_player_models     = Host_EnumPlayerModels;
     host.enum_player_skins      = Host_EnumPlayerSkins;
+    host.enum_audio_devices     = Host_EnumAudioDevices;
+    host.get_now_playing        = Host_GetNowPlaying;
     host.request_server_refresh = Host_RequestServerRefresh;
+
+    g_last_audio_dev_gen = S_GetOutputDeviceListGeneration();
 
     g_rml = RmlBridge_Create(&host, r_config.width, r_config.height, Host_DpiScale());
     if (!g_rml) {
@@ -811,6 +846,11 @@ void UI_Modern_Frame(int msec)
     (void)msec;
     if (!g_rml)
         return;
+    unsigned dev_gen = S_GetOutputDeviceListGeneration();
+    if (dev_gen != g_last_audio_dev_gen) {
+        g_last_audio_dev_gen = dev_gen;
+        RmlBridge_SyncFromCvars(g_rml);
+    }
     RmlBridge_Tick(g_rml, Host_GetTimeSec());
 }
 
@@ -881,6 +921,24 @@ bool UI_Modern_DrawHud(unsigned realtime)
     memset(&hud, 0, sizeof(hud));
     hud.fps = g_hud_fps;
     hud.show_hud = true;
+
+    char np_title[128];
+    char np_fmt[16];
+    char np_line[192];
+    bool np_paused = false;
+    float np_alpha = 0.0f;
+    np_line[0] = '\0';
+    if (OGG_GetNowPlaying(np_title, sizeof(np_title), np_fmt, sizeof(np_fmt), &np_paused, &np_alpha) &&
+        np_alpha > 0.01f) {
+        if (np_fmt[0]) {
+            Q_snprintf(np_line, sizeof(np_line), "%s %s [%s]",
+                       np_paused ? "PAUSED:" : "NOW PLAYING:", np_title, np_fmt);
+        } else {
+            Q_snprintf(np_line, sizeof(np_line), "%s %s",
+                       np_paused ? "PAUSED:" : "NOW PLAYING:", np_title);
+        }
+        hud.now_playing = np_line;
+    }
 
     if (Com_GameIsQ1()) {
         hud.health = q1_cl.stats[Q1_STAT_HEALTH];

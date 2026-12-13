@@ -45,6 +45,7 @@ typedef struct {
     int         ammo;
     int         fps;
     const char  *map_label;
+    const char  *now_playing;
     bool        show_hud;
 } rml_bridge_hud_t;
 
@@ -86,6 +87,8 @@ typedef struct {
     void        (*enum_mods)(void (*sink)(const char *title, const char *dir, void *ctx), void *ctx);
     void        (*enum_player_models)(void (*sink)(const char *model, void *ctx), void *ctx);
     void        (*enum_player_skins)(const char *model, void (*sink)(const char *skin, void *ctx), void *ctx);
+    void        (*enum_audio_devices)(void (*sink)(const char *device_name, void *ctx), void *ctx);
+    bool        (*get_now_playing)(char *out_buf, size_t buf_size, bool *out_paused);
     void        (*request_server_refresh)(void);
 } rml_bridge_host_t;
 

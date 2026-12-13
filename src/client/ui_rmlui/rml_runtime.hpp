@@ -102,6 +102,7 @@ struct HudSnapshot {
     int ammo = 0;
     int fps = 60;
     std::string map_label;
+    std::string now_playing;
     bool show_hud = false;
 };
 
@@ -142,6 +143,8 @@ struct HostCallbacks {
     std::function<std::vector<ModItem>()> fetch_mods;
     std::function<std::vector<std::string>()> fetch_player_models;
     std::function<std::vector<std::string>(const std::string &model)> fetch_player_skins;
+    std::function<std::vector<std::string>()> fetch_audio_devices;
+    std::function<std::string(bool &out_paused)> get_now_playing;
     std::function<void()> request_server_refresh;
 };
 

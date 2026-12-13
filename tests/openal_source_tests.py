@@ -58,3 +58,38 @@ def test_sound_channels_are_zero_initialized_before_stop_all_sounds() -> None:
     sound_main = (ROOT / "src" / "client" / "sound" / "main.c").read_text(encoding="utf-8")
     assert "s_channels = Z_TagMallocz(sizeof(*s_channels) * s_maxchannels, TAG_SOUND);" in sound_main
     assert "s_channels = Z_TagMalloc(" not in sound_main
+
+
+def test_aud02_openal_hotplug_spatial_and_soundtrack_contracts() -> None:
+    qal_c = (ROOT / "src" / "client" / "sound" / "qal.c").read_text(encoding="utf-8")
+    al_c = (ROOT / "src" / "client" / "sound" / "al.c").read_text(encoding="utf-8")
+    ogg_c = (ROOT / "src" / "client" / "sound" / "ogg.c").read_text(encoding="utf-8")
+    entities_c = (ROOT / "src" / "client" / "entities.c").read_text(encoding="utf-8")
+    menu = (ROOT / "src" / "client" / "ui" / "q2pro.menu").read_text(encoding="utf-8")
+    rml_cpp = (ROOT / "src" / "client" / "ui_rmlui" / "rml_runtime.cpp").read_text(encoding="utf-8")
+
+    # Live hotplug extensions and clean unregister on shutdown
+    assert "ALC_SOFT_system_events" in qal_c
+    assert "ALC_EXT_disconnect" in qal_c
+    assert "alcReopenDeviceSOFT" in qal_c
+    assert "alcResetDeviceSOFT" in qal_c
+    assert "qal_unregister_system_events();" in qal_c
+    assert "QAL_PollHotplug(" in al_c
+
+    # Spatial controls: Doppler + classic BSP nearest-point sound origin
+    assert 's_doppler = Cvar_Get("s_doppler"' in al_c
+    assert "qalDopplerFactor(" in al_c
+    assert "S_ComputeBModelSoundOrigin(" in entities_c
+    assert "S_UseNearestBspSoundOrigin()" in entities_c
+
+    # Soundtrack ergonomics: ogg_ignoretrack0, ogg_showtrack, prev/next/list, Now Playing
+    assert 'ogg_ignoretrack0 = Cvar_Get("ogg_ignoretrack0"' in ogg_c
+    assert 'ogg_showtrack = Cvar_Get("ogg_showtrack"' in ogg_c
+    assert "OGG_GetNowPlaying(" in ogg_c
+    assert '"prev"' in ogg_c and '"list"' in ogg_c
+
+    # Exposed in both Classic and Modern Settings UIs
+    for token in ('audiodevice "output device" al_device', "al_hrtf", "al_reverb", "s_doppler", "s_bsp_soundpos", "ogg_ignoretrack0", "ogg_showtrack"):
+        assert token in menu, f"Classic Sound Setup missing {token}"
+    for token in ('"al_device"', '"al_hrtf"', '"al_reverb"', '"s_doppler"', '"s_bsp_soundpos"', '"ogg_ignoretrack0"', '"ogg_showtrack"'):
+        assert token in rml_cpp, f"Modern RmlUi Settings missing {token}"

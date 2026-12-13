@@ -63,6 +63,24 @@ bool ContainsIcase(const std::string &haystack, const std::string &needle)
     return ToLowerAscii(haystack).find(ToLowerAscii(needle)) != std::string::npos;
 }
 
+std::string FormatAudioDeviceLabel(const std::string &raw, size_t max_chars)
+{
+    if (raw.empty())
+        return "System Default";
+
+    static const std::string kPrefix = "openal soft on ";
+    std::string view = raw;
+    if (view.size() > kPrefix.size() && ToLowerAscii(view.substr(0, kPrefix.size())) == kPrefix) {
+        view = view.substr(kPrefix.size());
+    }
+    if (view.empty())
+        return "System Default";
+    if (max_chars > 3 && view.size() > max_chars) {
+        return view.substr(0, max_chars - 3) + "...";
+    }
+    return view;
+}
+
 bool LooksLikeFontBytes(const std::vector<uint8_t> &buf)
 {
     if (buf.size() < 12) return false;
@@ -172,10 +190,10 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "1", "Off" }, { "2", "2x" }, { "4", "4x" }, { "8", "8x" }, { "16", "16x" } } },
         { "r_shadowmaps", "Dynamic Shadow Maps", "GPU shadow mapping for dynamic lights", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } } },
-        { "r_shadow_res", "Shadow Map Resolution", "Per-light shadow atlas resolution", 2, false, false, SETTINGS_DEP_SHADOWMAPS,
-          { { "512", "512 px" }, { "1024", "1024 px" }, { "2048", "2048 px" } } },
+        { "r_shadowmap_size", "Shadow Map Resolution", "Per-light shadow atlas resolution", 2, false, false, SETTINGS_DEP_SHADOWMAPS,
+          { { "256", "256 px" }, { "512", "512 px" }, { "1024", "1024 px" } } },
         { "r_shadow_filter", "Shadow Filter Quality", "Shadow edge filtering algorithm", 2, false, false, SETTINGS_DEP_SHADOWMAPS,
-          { { "0", "Hard" }, { "1", "PCF Soft" }, { "2", "EVSM" }, { "3", "PCSS Ultra" } } },
+          { { "0", "Hard" }, { "1", "PCF Soft" }, { "2", "VSM" }, { "3", "EVSM" }, { "4", "PCSS Ultra" } } },
         { "gl_shadows", "Classic Planar Shadows", "Original stencil/planar ground shadows", 2, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" }, { "2", "Fade" } } },
         { "r_clustered_lights", "Clustered Dynamic Lights", "Compute-clustered multi-light shading", 2, false, false, SETTINGS_DEP_ALWAYS,
@@ -210,18 +228,36 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0", "Off" }, { "1", "On" } } },
 
         /* Tab 3: Audio */
-        { "s_enable", "Sound Engine", "Audio mixer backend (OpenAL Soft or Software)", 3, false, true, SETTINGS_DEP_ALWAYS,
+        { "s_enable", "Sound Engine", "Audio mixer backend (OpenAL Soft or Software DMA)", 3, false, true, SETTINGS_DEP_ALWAYS,
           { { "0", "Disabled" }, { "1", "Software DMA" }, { "2", "OpenAL Soft" } } },
+        { "al_device", "Audio Output Device", "Live playback endpoint (switches seamlessly on OpenAL Soft)", 3, false, false, SETTINGS_DEP_OPENAL,
+          {} },
+        { "al_hrtf", "HRTF 3D Audio", "Headphone binaural spatialization (Off, Auto-Detect, or Force)", 3, false, false, SETTINGS_DEP_OPENAL,
+          { { "0", "Off" }, { "1", "Auto" }, { "2", "Force Headphones" } } },
         { "s_volume", "Master Volume", "Sound effects output gain", 3, false, false, SETTINGS_DEP_ALWAYS,
-          { { "0.0", "Mute" }, { "0.2", "20%" }, { "0.4", "40%" }, { "0.6", "60%" }, { "0.8", "80%" }, { "1.0", "100%" } } },
-        { "ogg_volume", "Music Volume", "Ogg Vorbis / soundtrack playback gain", 3, false, false, SETTINGS_DEP_ALWAYS,
-          { { "0.0", "Mute" }, { "0.2", "20%" }, { "0.4", "40%" }, { "0.6", "60%" }, { "0.8", "80%" }, { "1.0", "100%" } } },
+          { { "0.0", "Mute" }, { "0.1", "10%" }, { "0.2", "20%" }, { "0.3", "30%" }, { "0.4", "40%" },
+            { "0.5", "50%" }, { "0.6", "60%" }, { "0.7", "70%" }, { "0.8", "80%" }, { "0.9", "90%" }, { "1.0", "100%" } } },
+        { "ogg_volume", "Music Volume", "Soundtrack playback gain (OGG / FLAC / Opus / MP3 / WAV)", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0.0", "Mute" }, { "0.1", "10%" }, { "0.2", "20%" }, { "0.3", "30%" }, { "0.4", "40%" },
+            { "0.5", "50%" }, { "0.6", "60%" }, { "0.7", "70%" }, { "0.8", "80%" }, { "0.9", "90%" }, { "1.0", "100%" } } },
         { "ogg_enable", "Music Playback", "Enable soundtrack streaming", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } } },
+        { "ogg_shuffle", "Shuffle Soundtrack", "Randomize discovered music tracks during gameplay", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "ogg_ignoretrack0", "Keep Music on Track 0", "Continue playing soundtrack on maps that request track 0", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "ogg_showtrack", "Now Playing Indicator", "Show track name toast or corner badge when music plays", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "Toast" }, { "2", "Always On" } } },
         { "al_reverb", "OpenAL EFX Reverb", "Per-map spatial environmental reverb", 3, false, false, SETTINGS_DEP_OPENAL,
           { { "0", "Off" }, { "1", "On" } } },
         { "s_underwater", "Underwater Audio Filter", "Low-pass muffling while submerged", 3, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Off" }, { "1", "On" } } },
+        { "s_doppler", "Doppler Pitch Shift", "Velocity-based pitch shift on moving entities and projectiles", 3, false, false, SETTINGS_DEP_OPENAL,
+          { { "0", "Off" }, { "1", "On" } } },
+        { "s_bsp_soundpos", "BSP Brush Sound Origin", "Nearest-point AABB vs classic midpoint on doors & machinery", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Classic Center" }, { "1", "Nearest Point" } } },
+        { "s_auto_focus", "Background Audio", "Pause sound & music when window loses focus or minimizes", 3, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Always Play" }, { "1", "When Visible" }, { "2", "When Focused" } } },
 
         /* Tab 4: Controls */
         { "sensitivity", "Mouse Sensitivity", "Aim turning speed multiplier", 4, false, false, SETTINGS_DEP_ALWAYS,
@@ -684,6 +720,9 @@ struct RmlRuntime::Impl {
     std::string settings_filter;
     std::string prev_settings_filter;
     std::vector<SettingRowView> visible_settings;
+    std::vector<std::string> audio_devices;
+    std::string now_playing_label = "No track playing";
+    bool now_playing_paused = false;
     settings_tx_t tx;
     bool tx_dirty = false;
     bool tx_awaiting_confirm = false;
@@ -749,6 +788,7 @@ struct RmlRuntime::Impl {
     std::string hud_ammo = "0";
     std::string hud_fps_label = "60 FPS";
     std::string hud_map_label;
+    std::string hud_now_playing;
 
     presets_host_t MakePresetsHost()
     {
@@ -904,12 +944,56 @@ struct RmlRuntime::Impl {
         UpdatePromptGlyphs();
     }
 
+    std::vector<std::pair<std::string, std::string>> ChoicesForSetting(const SettingDef &def, const std::string &cur) const
+    {
+        std::vector<std::pair<std::string, std::string>> out;
+        if (std::strcmp(def.key, "al_device") == 0) {
+            out.emplace_back("", "System Default");
+            bool found_cur = cur.empty();
+            for (const auto &dev : audio_devices) {
+                if (dev.empty()) continue;
+                out.emplace_back(dev, FormatAudioDeviceLabel(dev, 38));
+                if (ToLowerAscii(dev) == ToLowerAscii(cur))
+                    found_cur = true;
+            }
+            if (!found_cur) {
+                out.emplace_back(cur, FormatAudioDeviceLabel(cur, 26) + " (Unplugged)");
+            }
+            return out;
+        }
+        out.reserve(def.choices.size());
+        for (const auto &ch : def.choices) {
+            out.emplace_back(ch.first, ch.second);
+        }
+        return out;
+    }
+
+    void RefreshAudioStatus()
+    {
+        if (host.fetch_audio_devices) {
+            audio_devices = host.fetch_audio_devices();
+        }
+        bool paused = false;
+        std::string np = host.get_now_playing ? host.get_now_playing(paused) : std::string();
+        if (np.empty()) {
+            SetBound(now_playing_label, std::string("No track playing"), "now_playing_label");
+            SetBound(now_playing_paused, false, "now_playing_paused");
+        } else {
+            std::string full = paused ? (np + " (Paused)") : np;
+            SetBound(now_playing_label, full, "now_playing_label");
+            SetBound(now_playing_paused, paused, "now_playing_paused");
+        }
+    }
+
     std::string CurrentSettingValue(const SettingDef &def) const
     {
         /* Show staged draft value if one exists in the display transaction. */
         for (size_t i = 0; i < tx.count; ++i) {
             if (std::strcmp(tx.entries[i].cvar_name, def.key) == 0)
                 return tx.entries[i].new_value;
+        }
+        if (std::strcmp(def.key, "al_device") == 0) {
+            return host.get_cvar ? host.get_cvar(def.key) : std::string();
         }
         return GetCvar(def.key, def.choices.empty() ? "" : def.choices[0].first);
     }
@@ -938,11 +1022,28 @@ struct RmlRuntime::Impl {
             row.modified = Presets_IsRowModifiedWithHost(pid, def.key, &ph);
 
             std::string cur = CurrentSettingValue(def);
+            auto choices = ChoicesForSetting(def, cur);
             row.value_label = cur;
-            for (const auto &ch : def.choices) {
+            bool matched = false;
+            for (const auto &ch : choices) {
                 if (ToLowerAscii(cur) == ToLowerAscii(ch.first)) {
                     row.value_label = ch.second;
+                    matched = true;
                     break;
+                }
+            }
+            if (!matched && !cur.empty() &&
+                (std::strcmp(def.key, "s_volume") == 0 || std::strcmp(def.key, "ogg_volume") == 0)) {
+                char *endp = nullptr;
+                double v = std::strtod(cur.c_str(), &endp);
+                if (endp && *endp == '\0') {
+                    for (const auto &ch : choices) {
+                        double cv = std::strtod(ch.first.c_str(), nullptr);
+                        if (std::fabs(v - cv) < 0.005) {
+                            row.value_label = ch.second;
+                            break;
+                        }
+                    }
                 }
             }
             next.push_back(std::move(row));
@@ -1063,6 +1164,7 @@ struct RmlRuntime::Impl {
     {
         RefreshCoreState();
         if (screen == "settings") {
+            RefreshAudioStatus();
             RebuildSettingsRows();
         } else if (screen == "campaigns") {
             if (all_maps.empty() && host.fetch_maps) all_maps = host.fetch_maps();
@@ -1221,6 +1323,18 @@ struct RmlRuntime::Impl {
             SettingsTx_Revert(&tx, &ph);
             SetBound(status_notice, std::string("Display settings reverted."), "status_notice");
             RefreshScreenData(active_screen);
+        } else if (act == "music_prev") {
+            if (host.exec_cmd) host.exec_cmd("ogg prev\n");
+            SetBound(status_notice, std::string("Switched to previous soundtrack track."), "status_notice");
+            RefreshAudioStatus();
+        } else if (act == "music_toggle") {
+            if (host.exec_cmd) host.exec_cmd("ogg pause\n");
+            SetBound(status_notice, std::string("Toggled soundtrack playback."), "status_notice");
+            RefreshAudioStatus();
+        } else if (act == "music_next") {
+            if (host.exec_cmd) host.exec_cmd("ogg next\n");
+            SetBound(status_notice, std::string("Switched to next soundtrack track."), "status_notice");
+            RefreshAudioStatus();
         } else if (act == "toggle_srv_non_empty") {
             SetBound(srv_non_empty, !srv_non_empty, "srv_non_empty");
             servers_offset = 0;
@@ -1268,25 +1382,39 @@ struct RmlRuntime::Impl {
     void StepSetting(const std::string &key, int dir)
     {
         for (const auto &def : GetSettingDefs()) {
-            if (key != def.key || def.choices.empty()) continue;
+            if (key != def.key) continue;
+            if (key == "al_device") RefreshAudioStatus();
             std::string cur = CurrentSettingValue(def);
+            auto choices = ChoicesForSetting(def, cur);
+            if (choices.empty()) continue;
             int idx = 0;
-            for (size_t i = 0; i < def.choices.size(); ++i) {
-                if (ToLowerAscii(cur) == ToLowerAscii(def.choices[i].first)) {
+            bool matched = false;
+            for (size_t i = 0; i < choices.size(); ++i) {
+                if (ToLowerAscii(cur) == ToLowerAscii(choices[i].first)) {
                     idx = (int)i;
+                    matched = true;
                     break;
                 }
             }
-            int next = (idx + dir + (int)def.choices.size()) % (int)def.choices.size();
-            const char *nval = def.choices[next].first;
+            if (!matched && !cur.empty() &&
+                (std::strcmp(def.key, "s_volume") == 0 || std::strcmp(def.key, "ogg_volume") == 0)) {
+                double v = std::strtod(cur.c_str(), nullptr);
+                double best_d = 1e9;
+                for (size_t i = 0; i < choices.size(); ++i) {
+                    double d = std::fabs(v - std::strtod(choices[i].first.c_str(), nullptr));
+                    if (d < best_d) { best_d = d; idx = (int)i; }
+                }
+            }
+            int next = (idx + dir + (int)choices.size()) % (int)choices.size();
+            const std::string &nval = choices[next].first;
             if (def.display_tx) {
                 presets_host_t ph = MakePresetsHost();
-                SettingsTx_Stage(&tx, def.key, nval, true, def.snd_restart, &ph);
+                SettingsTx_Stage(&tx, def.key, nval.c_str(), true, def.snd_restart, &ph);
                 SetBound(status_notice, std::string("Staged ") + def.label + " — click Apply Display.", "status_notice");
             } else {
-                SetCvar(def.key, nval);
+                SetCvar(def.key, nval.c_str());
                 if (def.snd_restart && host.exec_cmd) host.exec_cmd("snd_restart\n");
-                SetBound(status_notice, std::string(def.label) + " = " + def.choices[next].second, "status_notice");
+                SetBound(status_notice, std::string(def.label) + " = " + choices[next].second, "status_notice");
             }
             RefreshScreenData(active_screen);
             return;
@@ -1414,6 +1542,8 @@ struct RmlRuntime::Impl {
         ctor.Bind("settings_tab", &settings_tab);
         ctor.Bind("settings_filter", &settings_filter);
         ctor.Bind("visible_settings", &visible_settings);
+        ctor.Bind("now_playing_label", &now_playing_label);
+        ctor.Bind("now_playing_paused", &now_playing_paused);
         ctor.Bind("tx_dirty", &tx_dirty);
         ctor.Bind("tx_awaiting_confirm", &tx_awaiting_confirm);
         ctor.Bind("tx_countdown", &tx_countdown);
@@ -1458,6 +1588,7 @@ struct RmlRuntime::Impl {
         ctor.Bind("hud_ammo", &hud_ammo);
         ctor.Bind("hud_fps_label", &hud_fps_label);
         ctor.Bind("hud_map_label", &hud_map_label);
+        ctor.Bind("hud_now_playing", &hud_now_playing);
 
         ctor.BindEventCallback("action", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty()) HandleAction(args[0].Get<Rml::String>());
@@ -1471,6 +1602,7 @@ struct RmlRuntime::Impl {
         ctor.BindEventCallback("set_settings_tab", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty()) {
                 SetBound(settings_tab, args[0].Get<int>(), "settings_tab");
+                if (settings_tab == 3) RefreshAudioStatus();
                 RebuildSettingsRows();
             }
         });
@@ -1851,6 +1983,7 @@ void RmlRuntime::RenderHud(const HudSnapshot &hud)
     std::snprintf(buf, sizeof(buf), "%d FPS", hud.fps);
     impl_->SetBound(impl_->hud_fps_label, std::string(buf), "hud_fps_label");
     impl_->SetBound(impl_->hud_map_label, hud.map_label, "hud_map_label");
+    impl_->SetBound(impl_->hud_now_playing, hud.now_playing, "hud_now_playing");
 
     if (impl_->dirty_layout) {
         double t0 = impl_->host.get_time_sec ? impl_->host.get_time_sec() : 0.0;
@@ -1919,6 +2052,7 @@ bool RmlRuntime::OnKeyEvent(int rml_key, int modifiers, bool down, bool is_gamep
             Rml::Element *foc = impl_->context->GetFocusElement();
             if (!foc || foc->GetTagName() != "input") {
                 impl_->SetBound(impl_->settings_tab, rml_key - Rml::Input::KI_1, "settings_tab");
+                if (impl_->settings_tab == 3) impl_->RefreshAudioStatus();
                 impl_->RebuildSettingsRows();
                 return true;
             }
@@ -1992,6 +2126,7 @@ void RmlRuntime::SetSettingsFilter(const std::string &filter)
 void RmlRuntime::SetSettingsTab(int tab)
 {
     impl_->SetBound(impl_->settings_tab, std::clamp(tab, 0, 6), "settings_tab");
+    if (impl_->settings_tab == 3) impl_->RefreshAudioStatus();
     impl_->RebuildSettingsRows();
 }
 

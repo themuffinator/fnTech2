@@ -1,0 +1,82 @@
+{
+  "record": "2026-12-13-aud02-hotplug-audio-ux",
+  "date": "2026-12-13",
+  "title": "AUD-02 Implementation and Windows Live Verification Record",
+  "task_id": "AUD-02",
+  "status": "partial",
+  "evidence_level": "live_windows_plus_unit_tests",
+  "profiles_tested": [
+    "q2re",
+    "q2"
+  ],
+  "builds_verified": [
+    {
+      "dir": "meson/build/win64-dev",
+      "arch": "x86_64",
+      "platform": "windows",
+      "compiler": "MSVC 19.50.35724 x64",
+      "meson_tests_passed": 18,
+      "meson_tests_failed": 0
+    },
+    {
+      "dir": "meson/build/win32-dev",
+      "arch": "x86",
+      "platform": "windows",
+      "compiler": "MSVC 19.44.35222 x86",
+      "meson_tests_passed": 18,
+      "meson_tests_failed": 0
+    }
+  ],
+  "live_probes": [
+    {
+      "profile": "q2re",
+      "binary": "meson/build/win64-dev/fntech2.exe",
+      "renderer": "opengl",
+      "ui_backend": "modern",
+      "openal_version": "1.1 ALSOFT 1.24.3",
+      "hotplug_status": "enabled (seamless reopen)",
+      "devices_enumerated": 4,
+      "checks": [
+        "live_hrtf_reset_0_1_2_0",
+        "live_device_reopen_headphones_to_speakers",
+        "unavailable_device_fallback_to_default",
+        "ogg_list_play_next_prev_37_tracks",
+        "modern_audio_settings_screenshot",
+        "modern_hud_now_playing_screenshot"
+      ],
+      "exit_code": 0
+    },
+    {
+      "profile": "q2",
+      "binary": "meson/build/win32-dev/fntech2.exe",
+      "renderer": "opengl",
+      "ui_backend": "classic",
+      "retail_module": "gamex86.dll",
+      "hotplug_status": "enabled (seamless reopen)",
+      "checks": [
+        "live_hrtf_reset_0_2_1",
+        "live_device_reopen_speakers_and_default",
+        "s_bsp_soundpos_toggle_0_1",
+        "classic_sound_setup_screenshot",
+        "classic_hud_now_playing_wav_screenshot"
+      ],
+      "exit_code": 0
+    },
+    {
+      "profile": "q2re",
+      "binary": "meson/build/win64-dev/fntech2.exe",
+      "renderer": "vulkan",
+      "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "checks": [
+        "openal_to_software_dma_restart",
+        "dma_ogg_pause_resume",
+        "software_dma_to_openal_restart",
+        "zero_sound_zone_leaks"
+      ],
+      "exit_code": 0
+    }
+  ],
+  "remaining_for_closure": [
+    "Linux live OpenAL hotplug, device-switch, and HRTF verification across q2 and q2re"
+  ]
+}

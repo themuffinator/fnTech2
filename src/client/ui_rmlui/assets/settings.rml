@@ -71,6 +71,21 @@
                     </div>
                 </div>
 
+                <!-- TAB 3: SOUNDTRACK QUICK CONTROLS -->
+                <div class="card" data-if="settings_tab == 3 &amp;&amp; settings_filter == ''">
+                    <div class="header" style="padding-bottom: 0dp; margin-bottom: 0dp; border-bottom: 0dp transparent;">
+                        <div class="brand-group">
+                            <div class="pill pill-accent">NOW PLAYING</div>
+                            <div class="card-title">{{now_playing_label}}</div>
+                        </div>
+                        <div class="toolbar">
+                            <div class="btn btn-sm" data-event-click="action('music_prev')">Prev</div>
+                            <div class="btn btn-sm" data-event-click="action('music_toggle')">Play / Pause</div>
+                            <div class="btn btn-sm" data-event-click="action('music_next')">Next</div>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- Dynamic filtered settings rows for active tab (1..6) or search results -->
                 <div class="settings-list" data-if="settings_tab > 0 || settings_filter != ''">
                     <div data-for="row : visible_settings">

@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // cl_ents.c -- entity parsing and management
 
 #include "client.h"
+#include "sound/qal_hotplug.h"
 #include "common/game_profile.h"
 #include "shared/kmq2_game.h"
 
@@ -2025,7 +2026,6 @@ void CL_GetEntitySoundOrigin(unsigned entnum, vec3_t org)
 {
     const centity_t *ent;
     const mmodel_t  *mod;
-    vec3_t          mid;
 
     if (entnum >= cl.csr.max_edicts)
         Com_Error(ERR_DROP, "%s: bad entity", __func__);
@@ -2040,44 +2040,29 @@ void CL_GetEntitySoundOrigin(unsigned entnum, vec3_t org)
     ent = &cl_entities[entnum];
     LerpVector(ent->prev.origin, ent->current.origin, cl.lerpfrac, org);
 
-    // use re-releases algorithm for bmodels & beams
-    if (cl.csr.extended) {
-        // for BSP models, we want the nearest point from
-        // the bmodel to the listener; if we're "inside"
-        // the bmodel we want it full strength.
-        if (ent->current.solid == PACKED_BSP) {
-            mod = cl.model_clip[ent->current.modelindex];
-            if (mod) {
-                vec3_t absmin, absmax;
-                VectorAdd(org, mod->mins, absmin);
-                VectorAdd(org, mod->maxs, absmax);
-
-                for (int i = 0; i < 3; i++)
-                    org[i] = (listener_origin[i] < absmin[i]) ? absmin[i] :
-                             (listener_origin[i] > absmax[i]) ? absmax[i] :
-                             listener_origin[i];
-            }
-        } else if (ent->current.renderfx & RF_BEAM) {
-            // for beams, we use the nearest point on the line
-            // between the two origins
-            vec3_t old_origin;
-            LerpVector(ent->prev.old_origin, ent->current.old_origin, cl.lerpfrac, old_origin);
-
-            vec3_t vec, p;
-            VectorSubtract(old_origin, org, vec);
-            VectorSubtract(listener_origin, org, p);
-
-            float frac = Q_clipf(DotProduct(p, vec) / DotProduct(vec, vec), 0.0f, 1.0f);
-            VectorMA(org, frac, vec, org);
+    // For BSP brush models: q2re (cl.csr.extended) always uses nearest-point AABB
+    // distance per retail contract; classic q2 uses s_bsp_soundpos (default 1 =
+    // nearest point, 0 = original 1997 bounding-box center).
+    if (ent->current.solid == PACKED_BSP) {
+        mod = cl.model_clip[ent->current.modelindex];
+        if (mod) {
+            bool nearest = cl.csr.extended || S_UseNearestBspSoundOrigin();
+            S_ComputeBModelSoundOrigin(org, mod->mins, mod->maxs, listener_origin, nearest, org);
         }
-    } else {
-        // offset the origin for BSP models
-        if (ent->current.solid == PACKED_BSP) {
-            mod = cl.model_clip[ent->current.modelindex];
-            if (mod) {
-                VectorAvg(mod->mins, mod->maxs, mid);
-                VectorAdd(org, mid, org);
-            }
+    } else if (cl.csr.extended && (ent->current.renderfx & RF_BEAM)) {
+        // for beams, we use the nearest point on the line
+        // between the two origins
+        vec3_t old_origin;
+        LerpVector(ent->prev.old_origin, ent->current.old_origin, cl.lerpfrac, old_origin);
+
+        vec3_t vec, p;
+        VectorSubtract(old_origin, org, vec);
+        VectorSubtract(listener_origin, org, p);
+
+        float len_sq = DotProduct(vec, vec);
+        if (len_sq > 0.0f) {
+            float frac = Q_clipf(DotProduct(p, vec) / len_sq, 0.0f, 1.0f);
+            VectorMA(org, frac, vec, org);
         }
     }
 }

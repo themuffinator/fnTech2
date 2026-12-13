@@ -8,6 +8,7 @@
 <div class="hud-root">
     <div class="hud-top">
         <div class="hud-chip" data-if="hud_map_label != ''">{{hud_map_label}}</div>
+        <div class="hud-chip" data-if="hud_now_playing != ''">{{hud_now_playing}}</div>
         <div class="hud-chip">{{hud_fps_label}}</div>
     </div>
     <div class="hud-bottom">

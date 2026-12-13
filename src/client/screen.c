@@ -2450,6 +2450,51 @@ static void SCR_DrawCrosshair(color_t base_color)
     SCR_DrawDamageDisplays(crosshair_color);
 }
 
+static void SCR_DrawNowPlaying(color_t base_color)
+{
+    char title[128];
+    char fmt[16];
+    bool paused = false;
+    float toast_alpha = 0.0f;
+
+    if (!OGG_GetNowPlaying(title, sizeof(title), fmt, sizeof(fmt), &paused, &toast_alpha))
+        return;
+    if (toast_alpha <= 0.01f)
+        return;
+
+    char line[192];
+    if (fmt[0]) {
+        Q_snprintf(line, sizeof(line), "%s %s [%s]",
+                   paused ? "PAUSED:" : "NOW PLAYING:", title, fmt);
+    } else {
+        Q_snprintf(line, sizeof(line), "%s %s",
+                   paused ? "PAUSED:" : "NOW PLAYING:", title);
+    }
+
+    int text_w = (int)strlen(line) * CONCHAR_WIDTH;
+    int pad_x = 8;
+    int pad_y = 4;
+    int box_w = text_w + pad_x * 2 + 3;
+    int box_h = CONCHAR_HEIGHT + pad_y * 2;
+    int margin = 8;
+    int box_x = scr.hud_width - box_w - margin;
+    int box_y = margin;
+
+    if (box_x < margin)
+        box_x = margin;
+
+    float a = toast_alpha * (base_color.a / 255.0f);
+    color_t bg = COLOR_RGBA(12, 16, 22, (int)Q_rint(196.0f * a));
+    color_t accent = paused
+        ? COLOR_RGBA(148, 163, 184, (int)Q_rint(235.0f * a))
+        : COLOR_RGBA(245, 158, 11, (int)Q_rint(240.0f * a));
+    color_t fg = COLOR_RGBA(242, 246, 250, (int)Q_rint(255.0f * a));
+
+    R_DrawFill32(box_x, box_y, box_w, box_h, bg);
+    R_DrawFill32(box_x, box_y, 3, box_h, accent);
+    SCR_DrawString(box_x + 3 + pad_x, box_y + pad_y, UI_DROPSHADOW, fg, line);
+}
+
 static void SCR_Draw2D(void)
 {
     if (scr_draw2d->integer <= 0)
@@ -2506,6 +2551,9 @@ static void SCR_Draw2D(void)
 
     SCR_DrawPause(color);
 
+    if (!modern_hud)
+        SCR_DrawNowPlaying(color);
+
     // debug stats have no alpha
 
 #if USE_DEBUG
@@ -2521,8 +2569,17 @@ static void SCR_DrawActive(void)
     if (Com_GameIsQ1()) {
         Q1_CL_RenderScene();
         if (scr_draw2d->integer > 0) {
-            if ((cls.key_dest & KEY_MENU) || !UI_Modern_DrawHud(cls.realtime)) {
+            bool q1_modern = !(cls.key_dest & KEY_MENU) && UI_Modern_DrawHud(cls.realtime);
+            if (!q1_modern) {
                 Q1_CL_Draw2D();
+                if (!(cls.key_dest & KEY_MENU)) {
+                    R_SetScale(scr.hud_scale);
+                    scr.hud_height = Q_rint(r_config.height * scr.hud_scale);
+                    scr.hud_width = Q_rint(r_config.width * scr.hud_scale);
+                    color_t color = COLOR_SETA_F(COLOR_WHITE, Cvar_ClampValue(scr_alpha, 0, 1));
+                    SCR_DrawNowPlaying(color);
+                    R_SetScale(1.0f);
+                }
             }
         }
         return;

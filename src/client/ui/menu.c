@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "ui.h"
 #include "server/server.h"
 #include "common/files.h"
+#include "../sound/qal_hotplug.h"
 
 /*
 ===================================================================
@@ -844,6 +845,127 @@ static void Pairs_Free(menuSpinControl_t *s)
     }
     Z_Free(s->itemnames);
     Z_Free(s->itemvalues);
+    Z_Free(s);
+}
+
+/*
+===================================================================
+
+AUDIO DEVICE CONTROL
+
+===================================================================
+*/
+
+typedef struct {
+    char **names;
+    char **values;
+    int count;
+    int cap;
+} audio_device_enum_t;
+
+static void AudioDevice_AddEntry(audio_device_enum_t *ctx, const char *label, const char *value)
+{
+    if (ctx->count + 1 >= ctx->cap) {
+        int next_cap = ctx->cap ? ctx->cap * 2 : 16;
+        ctx->names = ctx->names
+            ? Z_Realloc(ctx->names, (size_t)next_cap * sizeof(char *))
+            : UI_Malloc((size_t)next_cap * sizeof(char *));
+        ctx->values = ctx->values
+            ? Z_Realloc(ctx->values, (size_t)next_cap * sizeof(char *))
+            : UI_Malloc((size_t)next_cap * sizeof(char *));
+        ctx->cap = next_cap;
+    }
+    ctx->names[ctx->count] = UI_CopyString(label);
+    ctx->values[ctx->count] = UI_CopyString(value);
+    ctx->count++;
+    ctx->names[ctx->count] = NULL;
+    ctx->values[ctx->count] = NULL;
+}
+
+static void AudioDevice_EnumSink(const char *device_name, void *user)
+{
+    audio_device_enum_t *ctx = (audio_device_enum_t *)user;
+    if (!ctx || !device_name || !device_name[0])
+        return;
+
+    char label[64];
+    QAL_FormatDeviceDisplayName(device_name, label, sizeof(label), 28);
+    AudioDevice_AddEntry(ctx, label, device_name);
+}
+
+static void AudioDevice_ClearItems(menuSpinControl_t *s)
+{
+    if (s->itemnames) {
+        for (int i = 0; i < s->numItems; i++)
+            Z_Free(s->itemnames[i]);
+        Z_Free(s->itemnames);
+        s->itemnames = NULL;
+    }
+    if (s->itemvalues) {
+        for (int i = 0; i < s->numItems; i++)
+            Z_Free(s->itemvalues[i]);
+        Z_Free(s->itemvalues);
+        s->itemvalues = NULL;
+    }
+    s->numItems = 0;
+}
+
+static menuSound_t AudioDevice_Change(menuCommon_t *self)
+{
+    menuSpinControl_t *s = (menuSpinControl_t *)self;
+    if (s->cvar && s->itemvalues && s->curvalue >= 0 && s->curvalue < s->numItems) {
+        Cvar_SetByVar(s->cvar, s->itemvalues[s->curvalue], FROM_MENU);
+    }
+    return QMS_MOVE;
+}
+
+static void AudioDevice_Push(menuSpinControl_t *s)
+{
+    AudioDevice_ClearItems(s);
+
+    audio_device_enum_t ctx = { 0 };
+    AudioDevice_AddEntry(&ctx, "System Default", "");
+    S_EnumOutputDevices(AudioDevice_EnumSink, &ctx);
+
+    const char *cur = (s->cvar && s->cvar->string) ? s->cvar->string : "";
+    int match = -1;
+    for (int i = 0; i < ctx.count; i++) {
+        if (!Q_stricmp(ctx.values[i], cur)) {
+            match = i;
+            break;
+        }
+    }
+
+    if (match < 0 && cur[0]) {
+        char label[64];
+        char unplugged[80];
+        QAL_FormatDeviceDisplayName(cur, label, sizeof(label), 20);
+        Q_snprintf(unplugged, sizeof(unplugged), "%s (unplugged)", label);
+        match = ctx.count;
+        AudioDevice_AddEntry(&ctx, unplugged, cur);
+    }
+
+    s->itemnames = ctx.names;
+    s->itemvalues = ctx.values;
+    s->numItems = ctx.count;
+    s->curvalue = (match >= 0) ? match : 0;
+    s->generic.change = AudioDevice_Change;
+}
+
+static void AudioDevice_Pop(menuSpinControl_t *s)
+{
+    if (s->cvar && s->itemvalues && s->curvalue >= 0 && s->curvalue < s->numItems) {
+        if (Q_stricmp(s->cvar->string, s->itemvalues[s->curvalue]) != 0) {
+            Cvar_SetByVar(s->cvar, s->itemvalues[s->curvalue], FROM_MENU);
+        }
+    }
+}
+
+static void AudioDevice_Free(menuSpinControl_t *s)
+{
+    Z_Free(s->generic.name);
+    Z_Free(s->generic.status);
+    AudioDevice_ClearItems(s);
     Z_Free(s);
 }
 
@@ -2083,6 +2205,7 @@ void Menu_Init(menuFrameWork_t *menu)
         case MTYPE_VALUES:
         case MTYPE_STRINGS:
         case MTYPE_TOGGLE:
+        case MTYPE_AUDIO_DEVICE:
             SpinControl_Init(item);
             break;
         case MTYPE_EPISODE:
@@ -2584,6 +2707,7 @@ void Menu_Draw(menuFrameWork_t *menu)
         case MTYPE_TOGGLE:
         case MTYPE_EPISODE:
         case MTYPE_UNIT:
+        case MTYPE_AUDIO_DEVICE:
             SpinControl_Draw(item);
             break;
         case MTYPE_ACTION:
@@ -2653,6 +2777,7 @@ menuSound_t Menu_SelectItem(menuFrameWork_t *s)
     case MTYPE_IMAGESPINCONTROL:
     case MTYPE_EPISODE:
     case MTYPE_UNIT:
+    case MTYPE_AUDIO_DEVICE:
         return SpinControl_DoEnter((menuSpinControl_t *)item);
     case MTYPE_KEYBIND:
         return Keybind_DoEnter((menuKeybind_t *)item);
@@ -2688,6 +2813,7 @@ menuSound_t Menu_SlideItem(menuFrameWork_t *s, int dir)
     case MTYPE_IMAGESPINCONTROL:
     case MTYPE_EPISODE:
     case MTYPE_UNIT:
+    case MTYPE_AUDIO_DEVICE:
         return SpinControl_DoSlide((menuSpinControl_t *)item, dir);
     default:
         return QMS_NOTHANDLED;
@@ -2907,6 +3033,9 @@ bool Menu_Push(menuFrameWork_t *menu)
         case MTYPE_UNIT:
             Unit_Push(item);
             break;
+        case MTYPE_AUDIO_DEVICE:
+            AudioDevice_Push(item);
+            break;
         default:
             break;
         }
@@ -2956,6 +3085,9 @@ void Menu_Pop(menuFrameWork_t *menu)
         case MTYPE_UNIT:
             Unit_Pop(item);
             break;
+        case MTYPE_AUDIO_DEVICE:
+            AudioDevice_Pop(item);
+            break;
         default:
             break;
         }
@@ -2985,6 +3117,9 @@ void Menu_Free(menuFrameWork_t *menu)
             break;
         case MTYPE_PAIRS:
             Pairs_Free(item);
+            break;
+        case MTYPE_AUDIO_DEVICE:
+            AudioDevice_Free(item);
             break;
         case MTYPE_SPINCONTROL:
         case MTYPE_STRINGS:

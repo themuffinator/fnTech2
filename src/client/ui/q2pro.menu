@@ -138,14 +138,22 @@ end
 begin sound
     title "Sound Setup"
     values "sound engine" s_enable "no sound" "software" "OpenAL"
-    range "sound latency" s_mixahead 0.05 0.2
+    audiodevice "output device" al_device
+    values "HRTF 3D audio" al_hrtf "off" "auto" "force headphones"
+    toggle "EFX reverb" al_reverb
+    toggle "underwater effect" s_underwater
+    toggle "Doppler effect" s_doppler
+    toggle "BSP nearest sound" s_bsp_soundpos
+    values "background audio" s_auto_focus "always" "when visible" "when focused"
     range "sound volume" s_volume 0 1
     range "music volume" ogg_volume 0 1
     toggle "enable music" ogg_enable
     toggle "shuffle tracks" ogg_shuffle
-    toggle "underwater effect" s_underwater
+    toggle "ignore track 0" ogg_ignoretrack0
+    values "now playing HUD" ogg_showtrack "off" "toast" "always"
     values "ambient sounds" s_ambient "no" "yes" "only player's own"
     values "chat beep" cl_chat_sound "disabled" "default" "alternative"
+    range "sound latency" s_mixahead 0.05 0.2
 end
 
 begin railtrail

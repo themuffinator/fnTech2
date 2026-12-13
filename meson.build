@@ -188,6 +188,8 @@ client_src = [
   'src/client/screen.c',
   'src/client/sound/main.c',
   'src/client/sound/mem.c',
+  'src/client/sound/qal_hotplug.c',
+  'src/client/sound/qal_hotplug.h',
   'src/client/sound/qal.h',
   'src/client/sound/sound.h',
   'src/client/tent.c',
@@ -1285,6 +1287,15 @@ if get_option('unit-tests')
     install: false,
   )
   test('presets_tests', presets_tests)
+
+  audio_hotplug_tests = executable('audio_hotplug_tests',
+    'tests/audio_hotplug_tests.c',
+    'src/client/sound/qal_hotplug.c',
+    include_directories: ['inc', 'src', 'version'],
+    dependencies: [cc.find_library('m', required: false)],
+    install: false,
+  )
+  test('audio_hotplug_tests', audio_hotplug_tests)
 
   if rmlui_built
     rmlui_core_tests = executable('rmlui_core_tests',

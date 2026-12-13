@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "sound.h"
+#include "qal_hotplug.h"
 #include "common/hash_map.h"
 #include "common/game_profile.h"
 
@@ -34,6 +35,11 @@ typedef struct {
     int                 stream_index;
     char                autotrack[MAX_QPATH];
     char                pending_loop_vfs[MAX_QPATH];
+    char                current_path[MAX_OSPATH];
+    char                display_title[128];
+    char                display_format[16];
+    uint64_t            toast_start_ms;
+    int                 playlist_pos;
     int                 loops_remaining;
     bool                playing_ambient;
 } ogg_state_t;
@@ -55,6 +61,8 @@ static cvar_t   *ogg_menu_track;
 static cvar_t   *ogg_remap_tracks;
 static cvar_t   *ogg_loop_count;
 static cvar_t   *ogg_ambient_track;
+static cvar_t   *ogg_ignoretrack0;
+static cvar_t   *ogg_showtrack;
 
 static hash_map_t   *trackmap;
 static const char   **tracklist;
@@ -152,6 +160,54 @@ static void ogg_close(void)
     memset(&ogg, 0, sizeof(ogg));
 }
 
+static const char *ogg_lookup_tag(const AVDictionary *dict, const char *key)
+{
+    if (!dict)
+        return NULL;
+    const AVDictionaryEntry *e = av_dict_get(dict, key, NULL, 0);
+    return (e && e->value && e->value[0]) ? e->value : NULL;
+}
+
+static void ogg_capture_now_playing(const char *label)
+{
+    const AVStream *st = (ogg.fmt_ctx && ogg.stream_index >= 0 &&
+                          ogg.stream_index < (int)ogg.fmt_ctx->nb_streams)
+                         ? ogg.fmt_ctx->streams[ogg.stream_index]
+                         : NULL;
+
+    const char *artist = ogg_lookup_tag(ogg.fmt_ctx ? ogg.fmt_ctx->metadata : NULL, "artist");
+    if (!artist && st)
+        artist = ogg_lookup_tag(st->metadata, "artist");
+
+    const char *title = ogg_lookup_tag(ogg.fmt_ctx ? ogg.fmt_ctx->metadata : NULL, "title");
+    if (!title && st)
+        title = ogg_lookup_tag(st->metadata, "title");
+
+    S_FormatMusicDisplayTitle(artist, title, label, ogg.display_title, sizeof(ogg.display_title));
+
+    const char *ext = COM_FileExtension(label);
+    if (ext && ext[0] == '.' && ext[1]) {
+        size_t i = 0;
+        for (const char *p = ext + 1; *p && i + 1 < sizeof(ogg.display_format); p++)
+            ogg.display_format[i++] = (char)Q_toupper((unsigned char)*p);
+        ogg.display_format[i] = '\0';
+    } else {
+        ogg.display_format[0] = '\0';
+    }
+
+    Q_strlcpy(ogg.current_path, label ? label : "", sizeof(ogg.current_path));
+    ogg.toast_start_ms = Sys_Milliseconds();
+    ogg.playlist_pos = -1;
+    if (label && tracklist && trackcount > 0) {
+        for (int i = 0; i < trackcount; i++) {
+            if (!Q_stricmp(tracklist[i], label)) {
+                ogg.playlist_pos = i;
+                break;
+            }
+        }
+    }
+}
+
 static bool ogg_open_decoder_from_fmt_ctx(const char *label)
 {
     const AVStream  *st;
@@ -206,7 +262,8 @@ static bool ogg_open_decoder_from_fmt_ctx(const char *label)
 
     ogg.dec_ctx->pkt_timebase = st->time_base;
 
-    Com_DPrintf("Playing %s\n", label);
+    ogg_capture_now_playing(label);
+    Com_DPrintf("Playing %s (%s)\n", label, ogg.display_title);
     return true;
 }
 
@@ -449,12 +506,19 @@ void OGG_Play(void)
     }
 
     if (!*s || !strcmp(s, "0")) {
-        OGG_Stop();
-        return;
+        if (!force && ogg_ignoretrack0 && ogg_ignoretrack0->integer) {
+            if (ogg.fmt_ctx)
+                return;
+            if (!ogg_enable->integer || !ogg_shuffle->integer || !trackcount)
+                return;
+        } else {
+            OGG_Stop();
+            return;
+        }
     }
 
     // don't restart the same track
-    if (!Q_stricmp(ogg.autotrack, s))
+    if (*s && strcmp(s, "0") && !Q_stricmp(ogg.autotrack, s))
         return;
 
     // drop samples if server is changing tracks
@@ -564,6 +628,8 @@ bool OGG_PlayTrackByName(const char *track_name, bool loop)
         return false;
 
     if (!track_name || !track_name[0] || !strcmp(track_name, "0")) {
+        if (ogg_ignoretrack0 && ogg_ignoretrack0->integer && ogg.fmt_ctx)
+            return true;
         OGG_Stop();
         return false;
     }
@@ -847,6 +913,18 @@ drain:
             return ret;
     }
 
+    // If OpenAL reopened onto an output device with a different native sample rate,
+    // reconfigure the resampler seamlessly so playback pitch stays accurate.
+    int cur_rate = S_GetSampleRate();
+    if (cur_rate > 0 && swr_is_initialized(ogg_swr_ctx) &&
+        out->sample_rate > 0 && out->sample_rate != cur_rate) {
+        Com_DPrintf("Music output rate changed (%d -> %d Hz), reconfiguring resampler\n",
+                    out->sample_rate, cur_rate);
+        ret = reconfigure_swr();
+        if (ret < 0)
+            return ret;
+    }
+
     // see how much we buffered
     if (swr_is_initialized(ogg_swr_ctx)) {
         have = swr_get_out_samples(ogg_swr_ctx, 0);
@@ -979,6 +1057,13 @@ static void free_track_list(void)
     trackcount = trackindex = 0;
 }
 
+static int tracklist_cmp(const void *a, const void *b)
+{
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return Q_stricmp(sa, sb);
+}
+
 void OGG_LoadTrackList(void)
 {
     if (!*extensions)
@@ -998,12 +1083,15 @@ void OGG_LoadTrackList(void)
 
     add_music_dir(sys_basedir->string, 0);
 
-    // prepare tracklist for shuffling
+    // prepare deterministic sorted tracklist for prev/next browsing and shuffling
     trackcount = HashMap_Size(trackmap);
     tracklist  = Z_Malloc(trackcount * sizeof(tracklist[0]));
 
     for (int i = 0; i < trackcount; i++)
         tracklist[i] = *HashMap_GetValue(const char *, trackmap, i);
+
+    if (trackcount > 1)
+        qsort(tracklist, trackcount, sizeof(tracklist[0]), tracklist_cmp);
 
     Com_DPrintf("Found %d music tracks.\n", trackcount);
 }
@@ -1044,19 +1132,47 @@ static void OGG_Play_f(void)
 
 static void OGG_Info_f(void)
 {
-    if (ogg.fmt_ctx)
+    if (ogg.fmt_ctx) {
+        Com_Printf("Now playing: %s%s%s%s%s\n",
+                   ogg.display_title[0] ? ogg.display_title : "(unknown)",
+                   ogg.display_format[0] ? " [" : "",
+                   ogg.display_format,
+                   ogg.display_format[0] ? "]" : "",
+                   ogg_paused ? " (paused)" : "");
         av_dump_format(ogg.fmt_ctx, 0, ogg.fmt_ctx->url, 0);
-    else
+    } else {
         Com_Printf("Playback stopped.\n");
+    }
+}
+
+static void OGG_List_f(void)
+{
+    if (!trackcount || !tracklist) {
+        Com_Printf("No music tracks found.\n");
+        return;
+    }
+
+    Com_Printf("Available music tracks (%d):\n", trackcount);
+    for (int i = 0; i < trackcount; i++) {
+        bool is_active = ogg.current_path[0] && !Q_stricmp(ogg.current_path, tracklist[i]);
+        char title[128];
+        S_FormatMusicDisplayTitle(NULL, NULL, tracklist[i], title, sizeof(title));
+        const char *ext = COM_FileExtension(tracklist[i]);
+        Com_Printf("  %c [%2d] %s (%s)\n",
+                   is_active ? '*' : ' ', i + 1, title,
+                   (ext && ext[0] == '.') ? ext + 1 : "audio");
+    }
 }
 
 static void OGG_Cmd_c(genctx_t *ctx, int argnum)
 {
     if (argnum == 1) {
         Prompt_AddMatch(ctx, "info");
+        Prompt_AddMatch(ctx, "list");
         Prompt_AddMatch(ctx, "play");
         Prompt_AddMatch(ctx, "stop");
         Prompt_AddMatch(ctx, "next");
+        Prompt_AddMatch(ctx, "prev");
         Prompt_AddMatch(ctx, "pause");
         return;
     }
@@ -1068,7 +1184,7 @@ static void OGG_Cmd_c(genctx_t *ctx, int argnum)
     }
 }
 
-static void OGG_Next_f(void)
+static void OGG_StepTrack(int delta)
 {
     if (!s_started) {
         Com_Printf("Sound system not started.\n");
@@ -1080,10 +1196,46 @@ static void OGG_Next_f(void)
         return;
     }
 
-    ogg_manual_play = false;
-    ogg.autotrack[0] = 0;
+    if (trackcount <= 0 || !tracklist) {
+        ogg_manual_play = false;
+        ogg.autotrack[0] = 0;
+        OGG_Play();
+        return;
+    }
 
-    OGG_Play();
+    int next_idx = ogg.playlist_pos;
+    if (next_idx < 0 || next_idx >= trackcount) {
+        next_idx = (delta >= 0) ? 0 : (trackcount - 1);
+    } else {
+        next_idx = (next_idx + delta + trackcount) % trackcount;
+    }
+
+    OGG_Stop();
+    for (int tries = 0; tries < trackcount; tries++) {
+        int idx = (next_idx + tries * (delta >= 0 ? 1 : -1) + trackcount) % trackcount;
+        if (ogg_play(tracklist[idx])) {
+            ogg.playlist_pos = idx;
+            ogg.loops_remaining = -1;
+            ogg_manual_play = true;
+            ogg_paused = false;
+            Com_Printf("Now playing: %s%s%s%s\n",
+                       ogg.display_title,
+                       ogg.display_format[0] ? " [" : "",
+                       ogg.display_format,
+                       ogg.display_format[0] ? "]" : "");
+            return;
+        }
+    }
+}
+
+static void OGG_Next_f(void)
+{
+    OGG_StepTrack(1);
+}
+
+static void OGG_Prev_f(void)
+{
+    OGG_StepTrack(-1);
 }
 
 static void OGG_Pause_f(void)
@@ -1094,10 +1246,11 @@ static void OGG_Pause_f(void)
     }
 
     if (Cmd_Argc() > 2)
-        ogg_paused = Q_atoi(Cmd_Argv(2));
+        ogg_paused = Q_atoi(Cmd_Argv(2)) != 0;
     else
         ogg_paused ^= true;
 
+    ogg.toast_start_ms = Sys_Milliseconds();
     S_PauseRawSamples(ogg_paused);
 }
 
@@ -1107,16 +1260,50 @@ static void OGG_Cmd_f(void)
 
     if (!strcmp(cmd, "info"))
         OGG_Info_f();
+    else if (!strcmp(cmd, "list"))
+        OGG_List_f();
     else if (!strcmp(cmd, "play"))
         OGG_Play_f();
     else if (!strcmp(cmd, "stop"))
         OGG_Stop();
     else if (!strcmp(cmd, "next"))
         OGG_Next_f();
+    else if (!strcmp(cmd, "prev") || !strcmp(cmd, "previous"))
+        OGG_Prev_f();
     else if (!strcmp(cmd, "pause") || !strcmp(cmd, "toggle"))
         OGG_Pause_f();
     else
-        Com_Printf("Usage: %s <info|play|stop|next|pause>\n", Cmd_Argv(0));
+        Com_Printf("Usage: %s <info|list|play|stop|next|prev|pause>\n", Cmd_Argv(0));
+}
+
+bool OGG_GetNowPlaying(char *out_title, size_t title_size,
+                       char *out_format, size_t format_size,
+                       bool *out_paused, float *out_toast_alpha)
+{
+    if (out_title && title_size > 0)
+        out_title[0] = '\0';
+    if (out_format && format_size > 0)
+        out_format[0] = '\0';
+    if (out_paused)
+        *out_paused = false;
+    if (out_toast_alpha)
+        *out_toast_alpha = 0.0f;
+
+    if (!ogg.dec_ctx || !ogg.display_title[0])
+        return false;
+
+    if (out_title && title_size > 0)
+        Q_strlcpy(out_title, ogg.display_title, title_size);
+    if (out_format && format_size > 0)
+        Q_strlcpy(out_format, ogg.display_format, format_size);
+    if (out_paused)
+        *out_paused = ogg_paused || !s_active;
+    if (out_toast_alpha) {
+        int mode = ogg_showtrack ? ogg_showtrack->integer : 1;
+        *out_toast_alpha = S_ComputeToastAlpha(mode, Sys_Milliseconds(), ogg.toast_start_ms, 4500ULL);
+    }
+
+    return true;
 }
 
 static void ogg_enable_changed(cvar_t *self)
@@ -1195,6 +1382,8 @@ void OGG_Init(void)
     ogg_remap_tracks->changed = ogg_remap_tracks_changed;
     ogg_loop_count = Cvar_Get("ogg_loop_count", "0", CVAR_ARCHIVE);
     ogg_ambient_track = Cvar_Get("ogg_ambient_track", "", CVAR_ARCHIVE);
+    ogg_ignoretrack0 = Cvar_Get("ogg_ignoretrack0", "0", CVAR_ARCHIVE);
+    ogg_showtrack = Cvar_Get("ogg_showtrack", "1", CVAR_ARCHIVE);
 
     Cmd_Register(c_ogg);
 

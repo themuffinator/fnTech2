@@ -18,6 +18,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // snd_main.c -- common sound functions
 
 #include "sound.h"
+#if USE_OPENAL
+#include "qal.h"
+#endif
 
 // =======================================================================
 // Internal sound data & structures
@@ -64,6 +67,7 @@ cvar_t      *s_show;
 cvar_t      *s_underwater;
 cvar_t      *s_underwater_gain_hf;
 cvar_t      *s_num_channels;
+cvar_t      *s_bsp_soundpos;
 
 static cvar_t   *s_enable;
 static cvar_t   *s_auto_focus;
@@ -114,10 +118,20 @@ static void S_SoundList_f(void)
     Com_Printf("Total resident: %zu\n", total);
 }
 
+static void S_SoundDevices_f(void)
+{
+#if USE_OPENAL
+    QAL_PrintDeviceList();
+#else
+    Com_Printf("OpenAL support is not compiled in.\n");
+#endif
+}
+
 static const cmdreg_t c_sound[] = {
     { "stopsound", S_StopAllSounds },
     { "soundlist", S_SoundList_f },
     { "soundinfo", S_SoundInfo_f },
+    { "snd_devices", S_SoundDevices_f },
 
     { NULL }
 };
@@ -138,7 +152,7 @@ S_Init
 */
 void S_Init(void)
 {
-    s_enable = Cvar_Get("s_enable", "2", CVAR_SOUND);
+    s_enable = Cvar_Get("s_enable", "2", CVAR_SOUND | CVAR_ARCHIVE);
     if (s_enable->integer <= SS_NOT) {
         Com_Printf("Sound initialization disabled.\n");
         return;
@@ -147,14 +161,15 @@ void S_Init(void)
     Com_Printf("------- S_Init -------\n");
 
     s_volume = Cvar_Get("s_volume", "0.7", CVAR_ARCHIVE);
-    s_ambient = Cvar_Get("s_ambient", "1", 0);
+    s_ambient = Cvar_Get("s_ambient", "1", CVAR_ARCHIVE);
 #if USE_DEBUG
     s_show = Cvar_Get("s_show", "0", 0);
 #endif
-    s_auto_focus = Cvar_Get("s_auto_focus", "2", 0);
-    s_underwater = Cvar_Get("s_underwater", "1", 0);
-    s_underwater_gain_hf = Cvar_Get("s_underwater_gain_hf", "0.25", 0);
+    s_auto_focus = Cvar_Get("s_auto_focus", "2", CVAR_ARCHIVE);
+    s_underwater = Cvar_Get("s_underwater", "1", CVAR_ARCHIVE);
+    s_underwater_gain_hf = Cvar_Get("s_underwater_gain_hf", "0.25", CVAR_ARCHIVE);
     s_num_channels = Cvar_Get("s_num_channels", "64", CVAR_SOUND);
+    s_bsp_soundpos = Cvar_Get("s_bsp_soundpos", "1", CVAR_ARCHIVE);
 
     s_maxchannels = Cvar_ClampInteger(s_num_channels, 16, 256);
     s_channels = Z_TagMallocz(sizeof(*s_channels) * s_maxchannels, TAG_SOUND);
@@ -817,6 +832,49 @@ void S_PauseRawSamples(bool paused)
 {
     if (s_api && s_api->pause_raw_samples)
         s_api->pause_raw_samples(paused);
+}
+
+void S_EnumOutputDevices(void (*sink)(const char *device_name, void *ctx), void *ctx)
+{
+    if (!sink)
+        return;
+#if USE_OPENAL
+    QAL_EnumDevices(sink, ctx);
+#else
+    (void)ctx;
+#endif
+}
+
+const char *S_GetActiveOutputDevice(void)
+{
+#if USE_OPENAL
+    if (s_started == SS_OAL)
+        return QAL_GetDeviceName();
+#endif
+    return NULL;
+}
+
+const char *S_GetHrtfStatusString(void)
+{
+#if USE_OPENAL
+    if (s_started == SS_OAL)
+        return QAL_GetHrtfStatus();
+#endif
+    return "unsupported";
+}
+
+unsigned S_GetOutputDeviceListGeneration(void)
+{
+#if USE_OPENAL
+    return QAL_GetDeviceListGeneration();
+#else
+    return 0;
+#endif
+}
+
+bool S_UseNearestBspSoundOrigin(void)
+{
+    return s_bsp_soundpos ? (s_bsp_soundpos->integer != 0) : true;
 }
 
 // =======================================================================

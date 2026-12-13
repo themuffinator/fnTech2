@@ -40,6 +40,7 @@ QALAPI LPALDELETEBUFFERS qalDeleteBuffers;
 QALAPI LPALDELETESOURCES qalDeleteSources;
 QALAPI LPALDISABLE qalDisable;
 QALAPI LPALDISTANCEMODEL qalDistanceModel;
+QALAPI LPALDOPPLERFACTOR qalDopplerFactor;
 QALAPI LPALENABLE qalEnable;
 QALAPI LPALGENBUFFERS qalGenBuffers;
 QALAPI LPALGENSOURCES qalGenSources;
@@ -62,6 +63,7 @@ QALAPI LPALSOURCEUNQUEUEBUFFERS qalSourceUnqueueBuffers;
 QALAPI LPALSOURCEF qalSourcef;
 QALAPI LPALSOURCEI qalSourcei;
 QALAPI LPALSOURCE3I qalSource3i;
+QALAPI LPALSPEEDOFSOUND qalSpeedOfSound;
 
 // ALC_EXT_EFX
 QALAPI LPALDELETEFILTERS qalDeleteFilters;
@@ -82,3 +84,10 @@ int QAL_Init(void);
 void QAL_Shutdown(void);
 int QAL_GetSampleRate(void);
 const char *QAL_GetDeviceName(void);
+const char *QAL_GetHrtfStatus(void);
+bool QAL_HasHotplugSupport(void);
+bool QAL_HasDisconnectSupport(void);
+bool QAL_PollHotplug(int *out_output_mode_flag);
+void QAL_EnumDevices(void (*sink)(const char *device_name, void *ctx), void *ctx);
+void QAL_PrintDeviceList(void);
+unsigned QAL_GetDeviceListGeneration(void);

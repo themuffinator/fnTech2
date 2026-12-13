@@ -38,6 +38,7 @@ static cvar_t       *s_mixahead;
 static float    snd_vol;
 
 static int          s_rawend;
+static bool         s_raw_paused;
 static samplepair_t s_rawsamples[MAX_RAW_SAMPLES];
 
 /*
@@ -188,6 +189,16 @@ static void DMA_DropRawSamples(void)
 {
     memset(s_rawsamples, 0, sizeof(s_rawsamples));
     s_rawend = s_paintedtime;
+    s_raw_paused = false;
+}
+
+static void DMA_PauseRawSamples(bool paused)
+{
+    s_raw_paused = paused;
+    if (paused) {
+        memset(s_rawsamples, 0, sizeof(s_rawsamples));
+        s_rawend = s_paintedtime;
+    }
 }
 
 /*
@@ -498,12 +509,14 @@ static void PaintChannels(int endtime)
             underwater_filter(paintbuffer, end - s_paintedtime);
 
         // add from the streaming sound source
-        int count = min(end, s_rawend) - s_paintedtime;
+        if (!s_raw_paused) {
+            int count = min(end, s_rawend) - s_paintedtime;
 
-        for (i = 0; i < count; i++) {
-            int s = (s_paintedtime + i) & (MAX_RAW_SAMPLES - 1);
-            paintbuffer[i].left  += s_rawsamples[s].left;
-            paintbuffer[i].right += s_rawsamples[s].right;
+            for (i = 0; i < count; i++) {
+                int s = (s_paintedtime + i) & (MAX_RAW_SAMPLES - 1);
+                paintbuffer[i].left  += s_rawsamples[s].left;
+                paintbuffer[i].right += s_rawsamples[s].right;
+            }
         }
 
         // transfer out according to DMA format
@@ -797,6 +810,9 @@ static void DMA_Update(void)
     int         samples, soundtime, endtime;
     float       sec;
 
+    if (!s_active)
+        return;
+
     // update spatialization for dynamic sounds
     for (i = 0, ch = s_channels; i < s_numchannels; i++, ch++) {
         if (!ch->sfx)
@@ -880,6 +896,7 @@ const sndapi_t snd_dma = {
     .need_raw_samples = DMA_NeedRawSamples,
     .have_raw_samples = DMA_HaveRawSamples,
     .drop_raw_samples = DMA_DropRawSamples,
+    .pause_raw_samples = DMA_PauseRawSamples,
     .get_begin_ofs = DMA_DriftBeginofs,
     .play_channel = DMA_Spatialize,
     .stop_all_sounds = DMA_ClearBuffer,

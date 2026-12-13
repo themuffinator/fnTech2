@@ -86,6 +86,9 @@ typedef struct {
     byte        fullvolume;
     unsigned    autoframe;
     unsigned    srcnum;
+    vec3_t      last_origin;
+    unsigned    last_time;
+    bool        has_last_origin;
 #endif
 } channel_t;
 
@@ -171,6 +174,7 @@ extern cvar_t       *s_show;
 extern cvar_t       *s_underwater;
 extern cvar_t       *s_underwater_gain_hf;
 extern cvar_t       *s_num_channels;
+extern cvar_t       *s_bsp_soundpos;
 
 #define S_IsFullVolume(ch) \
     ((ch)->entnum == -1 || (ch)->entnum == listener_entnum || (ch)->dist_mult == 0)

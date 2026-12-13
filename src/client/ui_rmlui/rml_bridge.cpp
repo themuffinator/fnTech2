@@ -313,6 +313,24 @@ HostCallbacks BuildCallbacks(rml_bridge_host_t h)
         }
         return out;
     };
+    cb.fetch_audio_devices = [h]() -> std::vector<std::string> {
+        std::vector<std::string> out;
+        if (h.enum_audio_devices) {
+            h.enum_audio_devices([](const char *dev, void *ctx) {
+                auto *vec = static_cast<std::vector<std::string> *>(ctx);
+                if (dev && *dev) vec->emplace_back(dev);
+            }, &out);
+        }
+        return out;
+    };
+    cb.get_now_playing = [h](bool &out_paused) -> std::string {
+        out_paused = false;
+        if (!h.get_now_playing) return {};
+        char buf[192] = { 0 };
+        if (!h.get_now_playing(buf, sizeof(buf), &out_paused))
+            return {};
+        return std::string(buf);
+    };
     cb.request_server_refresh = [h]() {
         if (h.request_server_refresh) h.request_server_refresh();
     };
@@ -405,6 +423,7 @@ void RmlBridge_RenderHud(void *handle, const rml_bridge_hud_t *hud)
     snap.ammo = hud->ammo;
     snap.fps = hud->fps;
     snap.map_label = hud->map_label ? hud->map_label : "";
+    snap.now_playing = hud->now_playing ? hud->now_playing : "";
     snap.show_hud = hud->show_hud;
     rt->RenderHud(snap);
 }

@@ -61,6 +61,7 @@ typedef enum {
     MTYPE_IMAGESPINCONTROL,
     MTYPE_EPISODE,
     MTYPE_UNIT,
+    MTYPE_AUDIO_DEVICE,
 } menuType_t;
 
 #define QMF_LEFT_JUSTIFY    BIT(0)

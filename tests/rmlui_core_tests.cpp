@@ -132,6 +132,16 @@ struct MockHost {
         };
         cb.fetch_player_models = []() { return std::vector<std::string>{ "male", "female", "cyborg" }; };
         cb.fetch_player_skins = [](const std::string &) { return std::vector<std::string>{ "grunt", "viper" }; };
+        cb.fetch_audio_devices = []() {
+            return std::vector<std::string>{
+                "OpenAL Soft on Speakers (Realtek)",
+                "OpenAL Soft on Headphones (USB DAC)",
+            };
+        };
+        cb.get_now_playing = [](bool &paused) {
+            paused = false;
+            return std::string("Sonic Mayhem - Quad Machine [OGG]");
+        };
         return cb;
     }
 };
@@ -362,6 +372,28 @@ int TestResponsiveLayoutsAndAccessibility()
     std::string perf = rt.FormatPerfJson();
     CHECK(perf.find("FNTECH2_UI_PERF_JSON") == 0);
     CHECK(perf.find("\"screen\":\"title\"") != std::string::npos);
+
+    /* Audio tab (tab 3): live output devices, HRTF, Doppler, BSP soundpos, soundtrack controls, HUD Now Playing */
+    host.cvars["s_enable"] = "2";
+    host.cvars["al_device"] = "";
+    host.cvars["al_hrtf"] = "1";
+    CHECK(rt.OpenScreen("settings"));
+    rt.SetSettingsTab(3);
+    rt.Tick(host.now_sec);
+    rt.RenderMenu();
+    CHECK(rt.Stats().raw_draw_calls > 0);
+    rt.CloseMenu();
+
+    HudSnapshot hud;
+    hud.health = 100;
+    hud.armor = 50;
+    hud.ammo = 25;
+    hud.fps = 144;
+    hud.map_label = "Outer Base";
+    hud.now_playing = "NOW PLAYING: Sonic Mayhem - Quad Machine [OGG]";
+    hud.show_hud = true;
+    rt.RenderHud(hud);
+    CHECK(rt.Stats().raw_draw_calls > 0);
 
     rt.Shutdown();
     CHECK(host.errors == 0);
