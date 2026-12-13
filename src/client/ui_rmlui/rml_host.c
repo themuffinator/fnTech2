@@ -369,19 +369,28 @@ static void Host_EnumMods(void (*sink)(const char *title, const char *dir, void 
 {
     if (!sink) return;
 
+    fs_mod_info_t *mods = NULL;
+    int count = FS_ListMods(&mods);
+    if (mods && count > 0) {
+        const char *base = FS_BaseGame();
+        for (int i = 0; i < count; ++i) {
+            const char *dir = mods[i].is_base ? base : mods[i].dir;
+            char label[128];
+            if (!mods[i].is_base && mods[i].arch_note[0]) {
+                Q_snprintf(label, sizeof(label), "%s [%s]", mods[i].title, mods[i].arch_note);
+            } else {
+                Q_strlcpy(label, mods[i].title, sizeof(label));
+            }
+            sink(label, dir, ctx);
+        }
+        FS_FreeMods(mods);
+        return;
+    }
+    if (mods)
+        FS_FreeMods(mods);
+
     const char *base = FS_BaseGame();
     sink(Com_GameIsQ1() ? "Quake (id1)" : "Base Game", base, ctx);
-
-    if (Com_GameIsQ1()) {
-        sink("Scourge of Armagon (hipnotic)", "hipnotic", ctx);
-        sink("Dissolution of Eternity (rogue)", "rogue", ctx);
-        sink("Dimension of the Past (dopa)", "dopa", ctx);
-        sink("Dimension of the Machine (mg1)", "mg1", ctx);
-    } else if (Com_GameIsQ2() || Com_GameIsQ2RE()) {
-        sink("The Reckoning (xatrix)", "xatrix", ctx);
-        sink("Ground Zero (rogue)", "rogue", ctx);
-        sink("Threewave CTF (ctf)", "ctf", ctx);
-    }
 }
 
 static void Host_EnumPlayerModels(void (*sink)(const char *model, void *ctx), void *ctx)

@@ -410,7 +410,12 @@ static const char *lookup_track_path(const char *name)
         return NULL;
 
     if (COM_IsUint(name)) {
-        int track = remap_track(Q_atoi(name));
+        int raw_track = Q_atoi(name);
+        // On classic Quake II CDs, track 1 is the CD-ROM data track (silence).
+        // Some expansion maps (e.g. Zaero zdm6) set worldspawn "sounds" "1".
+        if (raw_track <= 0 || (raw_track == 1 && Com_GameIsQ2()))
+            return NULL;
+        int track = remap_track(raw_track);
         if (track <= 0)
             return NULL;
         const char *path = lookup_track(va("track%02d", track));

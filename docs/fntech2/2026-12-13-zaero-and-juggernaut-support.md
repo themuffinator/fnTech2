@@ -1,0 +1,71 @@
+# Zaero and Juggernaut Commercial Expansion Support (2026-12-13)
+
+- **Date**: 2026-12-13
+- **Version**: `0.1.0`
+- **Branch**: `feat/zaero-juggernaut-support` (based on `main` `960ccb3d`)
+- **Platform / Compiler**: Windows 11 x64 (`MSVC 19.50.35724`, Meson `1.10.2`, `-Dwerror=true`)
+- **GPUs verified**: Intel Iris Xe Graphics (OpenGL `win32wgl` GLSL backend) and NVIDIA GeForce RTX 4060 Laptop GPU (Vulkan)
+
+## Architectural summary
+
+Both *Quake II Mission Pack: Zaero* (Team Evolve, 1998) and *Juggernaut: The New Story for Quake II* (Canopy Games / Head Games, 1998) are commercial Quake II expansions layered over `baseq2/pak0.pak` (matching *The Reckoning* `xatrix` and *Ground Zero* `rogue`). They remain first-class expansions under the `q2` profile (and mod-aware under `q2re`, e.g. `zaereo`) rather than separate startup profiles, preserving unambiguous `com_gameProfile=auto` detection (`AGENTS.md` Invariant 2).
+
+### Changes implemented
+
+1. **Shared expansion helpers & `.ent` validation (`inc/common/q2_expansions.h`, `src/common/q2_expansions.c`)**:
+   - Mod recognition and friendly titles for `zaero`, `zaereo`, `juggernaut`, `jugfull`, `jugg`, `jug`, and `canopy`.
+   - Mod-aware co-op `victory.pcx` loop target (`zbase1`, `jug1` when `maps/jug1.bsp` exists, `xswamp`, `rmine1`, fallback `base1`) wired into `src/server/init.c`.
+   - Bounded BSP `worldspawn` `"message"` extraction and Yamagi/Q2PRO CRC-16 + strict external `.ent` validator (rejecting empty, oversized `> 4 MiB`, embedded NUL, unbalanced `{}`/quotes, missing key values, and out-of-range `"model" "*N"` inline submodels while permitting `//` comments).
+2. **VFS `.cin` streaming from archives (`src/client/cin.c`)**:
+   - Replaced whole-file `FS_LoadFile` VFS buffering with streaming `FS_OpenFile` / `FS_Read` / `FS_Seek` / `FS_CloseFile` via custom `AVIOContext`, avoiding `MAX_LOADFILE` (`EFBIG`) failures and multi-megabyte RAM spikes.
+   - Loose files (`FS_TYPE_REAL`) remain highest priority; VFS fallback is enabled for `.cin` (`AV_CODEC_ID_IDCIN`) across all profiles (fixing `zaero/pak0.pak:video/elogo.cin`, `video/zlogo.cin`, `baseq2/pak0.pak:video/idlog.cin`, and Juggernaut `.pak`-packed cinematics) and `.roq` for Blendo `.pk3` profiles while keeping `.ogv`/`.mkv`/`.mp4` strictly `FS_TYPE_REAL`.
+3. **Yamagi-compatible `.ent` mapfixes (`inc/common/cmodel.h`, `src/common/cmodel.c`)**:
+   - Added archived `sv_entfile` (default `1`), falling back to `maps/<map>@<crc>.ent` then `maps/<map>.ent` on non-Q1 profiles when `map_override_path` is empty.
+   - Every external `.ent` file is validated via `CM_ValidateExternalEntityString` against the loaded BSP's `nummodels`; invalid files log a warning and fall back cleanly to the embedded BSP entity lump.
+4. **Zaero classic sound-table overflow resilience (`src/server/game.c`, `src/server/main.c`, `src/server/init.c`)**:
+   - Added `sv_allow_index_overflow` (`0` = auto, `1` = allow all, `-1` = strict `ERR_DROP`). Auto mode protects classic `q2` + `zaero` against 256-sound configstring exhaustion on dense hubs (`zdef1`, `zdef4`, `ztomb1`, `ztomb3`) with retail `gamex86.dll` (compiled without `CACHE_SOUND`), logging a warning and returning `0` instead of dropping the server.
+5. **`gl_polyblend` userinfo, CD track 1 silence, safe `mod_switch` config fallback, CLI shortcuts, and KMQuake2 ABI honesty**:
+   - `src/client/main.c` (`CL_SyncModUserinfo`): keeps `CVAR_USERINFO` on `gl_polyblend` strictly while classic `zaero` is active (without touching renderer code) and strips it when leaving `zaero`.
+   - `src/client/sound/ogg.c`: treats numeric CD track `1` as silence on `q2` (CD-ROM data track, fixing Zaero `zdm6`).
+   - `src/common/files.c`: loads `fntech2config.cfg` with `FS_TYPE_REAL | FS_PATH_ANY` after `default.cfg` so live `mod_switch` into a mod without its own config restores base user bindings and `vid_fullscreen 0` instead of letting mod `default.cfg` (`unbindall`, `vid_fullscreen 1`) clobber them.
+   - `src/common/files.c` & `src/common/gamedll.c`: matches candidate mod DLLs against `Com_GameManagerNativeModuleFilename`, flagging `kmq2game*` modules under classic `q2` honestly as `kmq2 ABI` in UI and emitting an actionable ABI diagnostic in `GameDll_Load`.
+   - `src/common/common.c`: added `-zaero` and `-juggernaut` / `-jugfull` / `-jugg` / `-jug` CLI shortcuts (`-juggernaut` probes existing `juggernaut`/`jugfull`/`jugg`/`jug`/`canopy` folders under `basedir`).
+6. **Curated `MapDB`, menus, RmlUi, and `fntech2-launcher` (`src/common/mapdb.c`, `src/client/ui/q2pro.menu`, `src/client/ui_rmlui/`, `src/launcher/launcher_catalog.cpp`)**:
+   - Added curated Zaero (14 SP units + 6 DM maps verified from retail `pak0.pak`/`pak2.pak`) and Juggernaut campaign fallbacks (`jug1`, `jug11`, `jug9`, `jug16`, `jug18`, `jug8`, `jug3`, `jug17`, `jug10`, `jug19`, `jug13`, additional `jug*`, `jdm*`) with bounded BSP `worldspawn` `"message"` title extraction; expanded `mapdb_episode_t.command` to 64 bytes.
+   - Added 9 Zaero weapon/item bindings (`Flare Gun`, `Sniper Rifle`, `Sonic Cannon`, `Push`, `Visor`, `Plasma Shield`, `IRED`, `EMPNuke`, `A2K`) to `src/client/ui/q2pro.menu`.
+   - Updated Modern RmlUi `Host_EnumMods()` to enumerate installed mods dynamically via `FS_ListMods()` (with arch/ABI tags) and `load_mod` to invoke `mod_switch`.
+   - Updated `fntech2-launcher` display names, `ManualProbeOrder()` climb-out for expansion subfolders, and campaign map sorting for Zaero and Juggernaut.
+
+## Build & automated test results
+
+- **Win64 (`meson/build/win64-dev`, `-Dwerror=true`)**: Clean build (`fntech2.exe`, `fntech2.ded.exe`, `fntech2-launcher.exe`); **`18 / 18`** Meson tests pass (including new `zaero_juggernaut_compat_tests` and extended `launcher_core_tests`).
+- **Win32 (`meson/build/win32-dev`, `-Dwerror=true`)**: Clean build (`fntech2.exe`, `fntech2.ded.exe`, `fntech2-launcher.exe`); **`18 / 18`** Meson tests pass.
+- **Python suite (`pytest`)**: **`86 / 86`** passed (including `core_pacing_isolation_source_tests`, `docs_links_tests`, `generate_docs_tests`, `roadmap_contract_tests`, `q2_defacto_gates_tests`).
+
+## Runtime verification evidence
+
+### Retail Zaero (full legitimate retail assets, Win32 x86)
+
+Fixture: read-only `baseq2` (`E:\Games\q2Clean\baseq2`) + full retail Zaero (`E:\_SOURCE\_ASSETS\Zaero`: `pak0.pak` 958 files, `pak1.pak` 1 file, `pak2.pak` 12 files, retail `gamex86.dll` 461,312 B x86, loose `video/intro.cin` & `video/outro.cin`, sprites).
+
+- **20/20 map sweep (`fntech2.ded.exe -zaero`)**: All 14 SP maps (`zbase1`, `zbase2`, `zdef1`–`4`, `zwaste1`–`3`, `ztomb1`–`4`, `zboss`) and all 6 DM maps (`zdm1`–`6`) loaded cleanly with retail `zaero/gamex86.dll` and `sv_allow_index_overflow = 0`.
+- **VFS `.cin` streaming**: `map *elogo.cin+zlogo.cin+zbase1` streamed both `video/elogo.cin` (`1.0 MB`) and `video/zlogo.cin` (`4.1 MB`) directly from `zaero/pak0.pak` with zero `Couldn't load` errors and transitioned cleanly into `zbase1` ("Outer Perimeter"); `newgame` likewise streamed `elogo.cin` and advanced to loose `video/intro.cin`.
+- **OpenGL & Vulkan rendering**: Verified via engine `screenshotpng` captures on `zbase1`, `zdef1` (Visor HUD `Tracking Shield Generator` + countdown `29` + icon, Sniper Rifle on Vulkan & Sonic Cannon on OpenGL), `ztomb1`, `zboss`, and `zdm1`.
+- **Retail demos**: All four retail Protocol `31` demos (`zdemo1.dm2`–`zdemo4.dm2`) played cleanly.
+- **Audio (`zdm6` CD track 1)**: Confirmed track `1` maps to silence on `q2`.
+- **Classic save/load**: Cross-process retail classic save (`save zaero_rt` on `zbase1` -> restart -> `load zaero_rt`) restored `zbase1` cleanly.
+- **Live Vulkan `mod_switch`**: Switched `baseq2 -> zaero -> jugfull -> baseq2`; confirmed custom keybind (`bind k`) and `vid_fullscreen 0` survived `zaero/default.cfg`, while `gl_polyblend 1` appeared in `userinfo` strictly while in `zaero` and cleared upon leaving.
+- **Multiplayer interop**: `fntech2.exe` connected to `fntech2.ded.exe` on `zdm1` ("Abandoned Stronghold") over both vanilla Protocol `34` and Q2PRO Protocol `36`.
+- **UI & KMQuake2 ABI honesty**: Classic **Mods & Expansions**, Classic **Weapon Bindings** (all 9 Zaero items), and Modern RmlUi **Mods** & **Zaero Campaigns** (20 maps in authentic unit order) verified via screenshots; KMQuake2-only `zaero_kmq2` (`kmq2gamex86.dll` / `kmq2gamex64.dll`) displayed `kmq2 ABI` in UI and logged the explicit KMQuake2 ABI diagnostic in `GameDll_Load`.
+
+### Juggernaut (synthetic fixture + real retail `baseq2/gamex86.dll`, Win32 x86)
+
+> **Honest scope note**: No retail 1998 *Juggernaut* CD `pak0.pak` is present on this machine. All engine mechanisms, Yamagi `.ent` mapfix conventions (verified against `yquake2` `jug13@7ed4.ent` / `jug19@a903.ent` structure), data-only `baseq2/gamex86.dll` inheritance, VFS `.cin`, CLI `-juggernaut`, `MapDB`, launcher sorting, save/load, and Protocol `34`/`36` MP were verified using a synthetic `jugfull/pak0.pak` fixture built from real playable Q2 BSPs and real retail `baseq2/gamex86.dll`. Live verification against a user-supplied retail 1998 Juggernaut CD `pak0.pak` remains open until retail media is available.
+
+- **`-juggernaut` auto-resolution**: Automatically resolved `jugfull/`, mounted `jugfull/pak0.pak`, and inherited retail `baseq2/gamex86.dll`.
+- **Yamagi `.ent` mapfixes**: `jug13` loaded `maps/jug13@0da2.ent` (`THE CIVIC CENTER`); `jug19` rejected deliberately malformed `maps/jug19@50c5.ent` (`inline model '*999' out of range (BSP has 35 models)`) and loaded cleanly from embedded BSP entities.
+- **VFS `.cin`, `MapDB`, OpenGL & Vulkan, Save/Load, and MP**: `newgame` streamed `video/jugintro.cin` from `jugfull/pak0.pak` into `jug1`; Modern RmlUi Campaigns displayed `jug1 -> jug19 -> jug13` with extracted BSP worldspawn titles; OpenGL & Vulkan renders, cross-process SP save/load on `jug13`, and Protocol `34`/`36` MP connections all succeeded.
+
+### Non-regression
+
+- Win64 `fntech2.ded.exe` (`q2re`, retail `game_x64.dll`, `base1`) and Win32 `fntech2.ded.exe` (`q2`, retail `baseq2/gamex86.dll`, `base1`) verified clean.

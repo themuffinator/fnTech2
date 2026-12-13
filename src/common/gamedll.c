@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "shared/shared.h"
 #include "common/gamedll.h"
 #include "common/game_manager.h"
+#include "common/q2_expansions.h"
 #include "system/system.h"
 #include "common/common.h"
 
@@ -216,6 +217,28 @@ static void ReportArchitectureMismatchHint(const fntech2_game_profile_t *profile
             if (Q_concat(retail_path, sizeof(retail_path), libdir,
                          PATH_SEP_STRING, cand->retail_win_module) < sizeof(retail_path)) {
                 ReportMismatchForFile(profile, cand, retail_path);
+            }
+        }
+    }
+
+    if (profile->module_abi == FNTECH2_MODULE_ABI_CLASSIC_V3 &&
+        gamedir && gamedir[0]) {
+        static const char *const kmq2_bins[] = {
+            "kmq2gamex86.dll",
+            "kmq2gamex64.dll",
+            "kmq2gamex86_64.dll",
+            "kmq2gamei386.so",
+            "kmq2gamex86_64.so",
+            "kmq2game.dylib"
+        };
+        for (size_t k = 0; k < q_countof(kmq2_bins); k++) {
+            if (Q_concat(retail_path, sizeof(retail_path), libdir,
+                         PATH_SEP_STRING, gamedir, PATH_SEP_STRING,
+                         kmq2_bins[k]) < sizeof(retail_path) &&
+                os_access(retail_path, F_OK) == 0) {
+                Com_EPrintf("Found KMQuake2 module '%s', which uses the KMQuake2 game ABI and cannot be loaded under classic Quake II profile '%s'. "
+                            "Install a classic Quake II API v3 game module (e.g. gamex86.dll on 32-bit Windows or a matching 64-bit classic module).\n",
+                            retail_path, profile->key);
             }
         }
     }
@@ -419,6 +442,13 @@ void *GameDll_Load(void)
     if (fs_game->string[0] && profile->supports_mods) {
         for (size_t i = 0; i < roots.count && !gamelib; i++)
             gamelib = LoadGameLibraryForProfile(profile, roots.paths[i], fs_game->string);
+        if (!gamelib) {
+            // If the active mod directory ships an incompatible-arch or KMQuake2-ABI
+            // module, warn clearly before falling back to base_game (whereas data-only
+            // expansions like Juggernaut cleanly inherit baseq2's game library).
+            for (size_t i = 0; i < roots.count; i++)
+                ReportArchitectureMismatchHint(profile, roots.paths[i], fs_game->string);
+        }
     }
 
     // then try base game directory

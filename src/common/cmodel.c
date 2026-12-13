@@ -25,7 +25,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/crc.h"
 #include "common/cvar.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 #include "common/math.h"
+#include "common/q2_expansions.h"
 #include "common/sizebuf.h"
 #include "common/zone.h"
 #include "system/hunk.h"
@@ -39,6 +41,7 @@ static unsigned     checkcount;
 
 static cvar_t       *map_noareas;
 static cvar_t       *map_override_path;
+static cvar_t       *sv_entfile;
 
 static void    FloodAreaConnections(const cm_t *cm);
 
@@ -51,12 +54,27 @@ enum {
     OVERRIDE_ALL    = MASK(3)
 };
 
+uint16_t CM_EntityStringCrc16(const char *entstring, size_t numentitychars)
+{
+    return Q2Exp_EntityStringCrc16(entstring, numentitychars);
+}
+
+bool CM_ValidateExternalEntityString(const char *data, size_t len,
+                                     unsigned num_models,
+                                     char *err_buf, size_t err_size)
+{
+    return Q2Exp_ValidateExternalEntityString(data, len, num_models, err_buf, err_size);
+}
+
 static void load_entstring_override(cm_t *cm)
 {
-    char buffer[MAX_QPATH], name[MAX_QPATH], *data = NULL;
+    char buffer[MAX_QPATH], name[MAX_QPATH], err_buf[160], *data = NULL;
     const bsp_t *bsp = cm->cache;
-    const char *path = map_override_path->string;
-    int ret, crc = 0;
+    const char *path = (map_override_path && map_override_path->string[0])
+                           ? map_override_path->string
+                           : ((sv_entfile && sv_entfile->integer && !Com_GameIsQ1()) ? "maps" : "");
+    int ret;
+    uint16_t crc;
 
     if (!*path)
         return;
@@ -64,20 +82,21 @@ static void load_entstring_override(cm_t *cm)
     if (!Com_ParseMapName(name, bsp->name, sizeof(name)))
         return;
 
-    // last byte is excluded from CRC (why?)
-    if (bsp->numentitychars > 0)
-        crc = CRC_Block((const byte *)bsp->entitystring, bsp->numentitychars - 1);
+    crc = CM_EntityStringCrc16(bsp->entitystring, (size_t)bsp->numentitychars);
 
-    // load entity string from `<mapname>@<hash>.ent'
+    // load entity string from `<path>/<mapname>@<hash>.ent' (Yamagi / Q2PRO convention)
     if (Q_snprintf(buffer, sizeof(buffer), "%s/%s@%04x.ent", path, name, crc) >= sizeof(buffer)) {
         ret = Q_ERR(ENAMETOOLONG);
         goto fail;
     }
     ret = FS_LoadFileEx(buffer, (void **)&data, 0, TAG_CMODEL);
 
-    // fall back to no hash
+    // fall back to unhashed `<path>/<mapname>.ent'
     if (ret == Q_ERR(ENOENT)) {
-        Q_snprintf(buffer, sizeof(buffer), "%s/%s.ent", path, name);
+        if (Q_snprintf(buffer, sizeof(buffer), "%s/%s.ent", path, name) >= sizeof(buffer)) {
+            ret = Q_ERR(ENAMETOOLONG);
+            goto fail;
+        }
         ret = FS_LoadFileEx(buffer, (void **)&data, 0, TAG_CMODEL);
     }
     if (ret == Q_ERR(ENOENT))
@@ -86,9 +105,12 @@ static void load_entstring_override(cm_t *cm)
     if (ret < 0)
         goto fail;
 
-    if (ret < 2) {
-        ret = Q_ERR_FILE_TOO_SMALL;
-        goto fail;
+    if (!CM_ValidateExternalEntityString(data, (size_t)ret, (unsigned)bsp->nummodels,
+                                         err_buf, sizeof(err_buf))) {
+        FS_FreeFile(data);
+        Com_WPrintf("Rejected entity override %s: %s (using embedded BSP entities)\n",
+                    buffer, err_buf[0] ? err_buf : "invalid entity syntax");
+        return;
     }
 
     Com_Printf("Loaded entity string from %s\n", buffer);
@@ -1198,4 +1220,5 @@ void CM_Init(void)
 
     map_noareas = Cvar_Get("map_noareas", "0", 0);
     map_override_path = Cvar_Get("map_override_path", "", 0);
+    sv_entfile = Cvar_Get("sv_entfile", "1", CVAR_ARCHIVE);
 }

@@ -115,6 +115,16 @@ begin weapons
     bind "ionripper" "use Ionripper"
     bind "phalanx" "use Phalanx"
     bind "disruptor" "use Disruptor"
+    blank
+    bind "flare gun" "use Flare Gun"
+    bind "sniper rifle" "use Sniper Rifle"
+    bind "sonic cannon" "use Sonic Cannon"
+    bind "push" "use Push"
+    bind "visor" "use Visor"
+    bind "plasma shield" "use Plasma Shield"
+    bind "ired" "use IRED"
+    bind "empnuke" "use EMPNuke"
+    bind "a2k" "use A2K"
 end
 
 begin options

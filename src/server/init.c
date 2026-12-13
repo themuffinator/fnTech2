@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "server.h"
+#include "common/q2_expansions.h"
 #include "server/nav.h"
 #include "server/bot.h"
 #include "common/game_profile.h"
@@ -200,6 +201,7 @@ void SV_SpawnServer(const mapcmd_t *cmd)
 
     // precache and static commands can be issued during
     // map initialization
+    SV_ResetIndexOverflowCounters();
     SV_SetState(ss_loading);
 
     // load and spawn all other entities
@@ -376,8 +378,12 @@ bool SV_ParseMapCmd(mapcmd_t *cmd)
                 Cvar_Set("nextserver", "");
 
             // special hack for end game screen in coop mode
-            if (Cvar_VariableInteger("coop") && !Q_stricmp(s, "victory.pcx"))
-                Cvar_Set("nextserver", "gamemap \"!*base1\"");
+            if (Cvar_VariableInteger("coop") && !Q_stricmp(s, "victory.pcx")) {
+                const char *next_map = Q2Exp_CoopVictoryNextMap(
+                    fs_game ? fs_game->string : "",
+                    FS_FileExists("maps/jug1.bsp"));
+                Cvar_Set("nextserver", va("gamemap \"!*%s\"", next_map));
+            }
             return true;
         }
 

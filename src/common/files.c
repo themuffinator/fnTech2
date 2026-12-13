@@ -26,6 +26,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/prompt.h"
 #include "common/intreadwrite.h"
 #include "common/mapdb.h"
+#include "common/q2_expansions.h"
 #include "common/steam.h"
 #include "system/system.h"
 #include "client/client.h"
@@ -3904,13 +3905,15 @@ void FS_AddConfigFiles(bool init)
         return;
 
     // default.cfg may come from packfile, but profile config and autoexec.cfg
-    // must be real files within the game directory. Paintball 2 places its
-    // default bindings under configs/default.cfg.
+    // must be real files. Use FS_PATH_ANY for the profile config so a live
+    // mod_switch into a mod without its own config file restores the base
+    // profile config instead of leaving default.cfg's unbindall/vid_fullscreen
+    // active. Paintball 2 places its default bindings under configs/default.cfg.
     const char *config_file = Com_GameConfigFile();
     if (Com_GameIsPaintball2())
         Com_AddConfigFile("configs/" COM_DEFAULT_CFG, flag);
     Com_AddConfigFile(COM_DEFAULT_CFG, flag);
-    Com_AddConfigFile(config_file ? config_file : COM_CONFIG_CFG, FS_TYPE_REAL | flag);
+    Com_AddConfigFile(config_file ? config_file : COM_CONFIG_CFG, FS_TYPE_REAL | FS_PATH_ANY);
 
     // autoexec.cfg is executed twice, first from basedir and then from
     // gamedir. This ensures user settings configured in baseq2/autoexec.cfg
@@ -4008,27 +4011,34 @@ bool FS_ValidateModDirectory(const char *mod_name, char *reason, size_t reason_s
 
 static const char *fs_mod_friendly_title(const char *dir)
 {
-    if (!Q_stricmp(dir, "xatrix"))   return "The Reckoning (xatrix)";
-    if (!Q_stricmp(dir, "rogue"))    return Com_GameIsQ1() ? "Dissolution of Eternity (rogue)" : "Ground Zero (rogue)";
-    if (!Q_stricmp(dir, "ctf"))      return "Threewave CTF (ctf)";
-    if (!Q_stricmp(dir, "zaero"))    return "Zaero (zaero)";
-    if (!Q_stricmp(dir, "oblivion")) return "Oblivion (oblivion)";
-    if (!Q_stricmp(dir, "arena"))    return "Rocket Arena 2 (arena)";
-    if (!Q_stricmp(dir, "lithium"))  return "Lithium II (lithium)";
-    if (!Q_stricmp(dir, "opentdm"))  return "OpenTDM (opentdm)";
-    if (!Q_stricmp(dir, "tourney"))  return "OSP Tourney (tourney)";
-    if (!Q_stricmp(dir, "lazarus"))  return "Lazarus (lazarus)";
-    if (!Q_stricmp(dir, "3tctf"))    return "Three Team CTF (3tctf)";
-    if (!Q_stricmp(dir, "action"))   return "Action Quake 2 (action)";
-    if (!Q_stricmp(dir, "dday"))     return "D-Day: Normandy (dday)";
-    if (!Q_stricmp(dir, "pball"))    return "Paintball 2 (pball)";
-    if (!Q_stricmp(dir, "hipnotic")) return "Scourge of Armagon (hipnotic)";
-    return dir;
+    return Q2Exp_ModFriendlyTitle(dir, Com_GameIsQ1());
+}
+
+static bool fs_filename_matches_profile_module(const fntech2_game_profile_t *profile,
+                                               const char *filename,
+                                               const char *ext)
+{
+    static const char *const probe_arches[] = { "x86", "x86_64", "arm64" };
+    char expected[MAX_QPATH];
+
+    if (!profile || !filename || !filename[0] || !ext || !ext[0])
+        return false;
+
+    for (size_t a = 0; a < q_countof(probe_arches); a++) {
+        for (unsigned c = 0;
+             Com_GameManagerNativeModuleFilename(profile, probe_arches[a], ext, c, expected, sizeof(expected));
+             c++) {
+            if (!Q_stricmp(filename, expected))
+                return true;
+        }
+    }
+    return false;
 }
 
 static void fs_inspect_mod_root(const char *root, const char *mod_name,
                                 bool *has_content, fs_mod_info_t *info)
 {
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
     char mod_dir[MAX_OSPATH];
     if (!root || !root[0])
         return;
@@ -4056,13 +4066,25 @@ static void fs_inspect_mod_root(const char *root, const char *mod_name,
         if (!Q_stricmp(ext, ".dll") || !Q_stricmp(ext, ".so") || !Q_stricmp(ext, ".dylib")) {
             char lib_path[MAX_OSPATH];
             if (Q_concat(lib_path, sizeof(lib_path), mod_dir, PATH_SEP_STRING, f) < sizeof(lib_path)) {
-                fntech2_binary_arch_t arch = Com_ProbeBinaryArchitecture(lib_path);
-                if (arch != FNTECH2_ARCH_UNKNOWN) {
-                    if (!info->has_native_lib || Com_BinaryArchMatchesHost(arch, CPUSTRING)) {
-                        info->has_native_lib = true;
-                        info->lib_arch = arch;
-                        info->arch_compatible = Com_BinaryArchMatchesHost(arch, CPUSTRING);
+                const bool matches_profile = !profile || fs_filename_matches_profile_module(profile, f, ext);
+                if (matches_profile) {
+                    fntech2_binary_arch_t arch = Com_ProbeBinaryArchitecture(lib_path);
+                    if (arch != FNTECH2_ARCH_UNKNOWN) {
+                        bool host_match = Com_BinaryArchMatchesHost(arch, CPUSTRING);
+                        bool prev_is_foreign_abi = info->has_native_lib && !info->arch_compatible && info->arch_note[0];
+                        if (!info->has_native_lib || prev_is_foreign_abi || host_match) {
+                            info->has_native_lib = true;
+                            info->lib_arch = arch;
+                            info->arch_compatible = host_match;
+                            info->arch_note[0] = '\0';
+                        }
                     }
+                } else if (Q2Exp_IsKmq2ModuleFilename(f) && !info->has_native_lib) {
+                    fntech2_binary_arch_t arch = Com_ProbeBinaryArchitecture(lib_path);
+                    info->has_native_lib = true;
+                    info->lib_arch = arch;
+                    info->arch_compatible = false;
+                    Q_strlcpy(info->arch_note, "kmq2 ABI", sizeof(info->arch_note));
                 }
             }
         }
@@ -4148,7 +4170,7 @@ int FS_ListMods(fs_mod_info_t **out_mods)
                         if (tmp.arch_compatible) {
                             Q_snprintf(tmp.arch_note, sizeof(tmp.arch_note), "%s",
                                        Com_BinaryArchName(tmp.lib_arch));
-                        } else {
+                        } else if (!tmp.arch_note[0]) {
                             Q_snprintf(tmp.arch_note, sizeof(tmp.arch_note), "needs %s",
                                        Com_BinaryArchName(tmp.lib_arch));
                         }

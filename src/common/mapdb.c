@@ -17,11 +17,14 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "shared/shared.h"
+#include "common/cmd.h"
 #include "common/common.h"
 #include "common/files.h"
 #include "common/game_profile.h"
 #include "common/json.h"
 #include "common/mapdb.h"
+#include "common/q2_expansions.h"
+#include "format/bsp.h"
 
 #define MapDB_Mallocz(size) Z_TagMallocz((size), TAG_MAPDB)
 
@@ -170,6 +173,224 @@ typedef struct {
 	const char *title;
 	uint8_t     unit;
 } classic_mapdb_entry_t;
+
+static bool MapDB_ReadBspWorldspawnTitle(const char *bsp_stem, char *out, size_t out_size)
+{
+	char path[MAX_QPATH];
+	qhandle_t f = 0;
+	dheader_t hdr;
+	int64_t file_len;
+
+	if (!bsp_stem || !bsp_stem[0] || !out || out_size == 0)
+		return false;
+	out[0] = '\0';
+
+	if (Q_snprintf(path, sizeof(path), "maps/%s.bsp", bsp_stem) >= sizeof(path))
+		return false;
+
+	file_len = FS_OpenFile(path, &f, FS_MODE_READ);
+	if (file_len < (int64_t)sizeof(hdr) || !f) {
+		if (f)
+			FS_CloseFile(f);
+		return false;
+	}
+
+	bool ok = false;
+	if (FS_Read(&hdr, sizeof(hdr), f) == (int)sizeof(hdr)) {
+		uint32_t ident = LittleLong(hdr.ident);
+		uint32_t version = LittleLong(hdr.version);
+		if ((ident == IDBSPHEADER || ident == IDBSPHEADER_EXT) && version == BSPVERSION) {
+			uint32_t ent_ofs = LittleLong(hdr.lumps[0].fileofs);
+			uint32_t ent_len = LittleLong(hdr.lumps[0].filelen);
+			if (ent_len > 0 && (int64_t)ent_ofs < file_len) {
+				int64_t avail = file_len - (int64_t)ent_ofs;
+				int64_t cap = min((int64_t)ent_len, min(avail, (int64_t)4096));
+				if (cap >= 2 && FS_Seek(f, (int64_t)ent_ofs, SEEK_SET) == Q_ERR_SUCCESS) {
+					char buf[4096];
+					int got = FS_Read(buf, (size_t)cap, f);
+					if (got > 1)
+						ok = Q2Exp_ParseWorldspawnMessage(buf, (size_t)got, out, out_size);
+				}
+			}
+		}
+	}
+
+	FS_CloseFile(f);
+	return ok;
+}
+
+typedef struct {
+	char stem[MAX_QPATH];
+	int  sort_key;
+} jug_map_sort_entry_t;
+
+static int MapDB_CompareJuggernautEntries(const void *a, const void *b)
+{
+	const jug_map_sort_entry_t *ma = (const jug_map_sort_entry_t *)a;
+	const jug_map_sort_entry_t *mb = (const jug_map_sort_entry_t *)b;
+	const int ka = (ma->sort_key >= 0) ? ma->sort_key : 10000;
+	const int kb = (mb->sort_key >= 0) ? mb->sort_key : 10000;
+	if (ka != kb)
+		return (ka < kb) ? -1 : 1;
+	return Q_stricmp(ma->stem, mb->stem);
+}
+
+static bool MapDB_PopulateZaeroFallback(const char *mod_dir)
+{
+	typedef struct {
+		const char *bsp;
+		const char *title;
+		uint8_t     unit;
+		bool        dm_only;
+	} zaero_entry_t;
+
+	// Verified directly from retail Zaero pak0.pak (14 SP) and pak2.pak (6 DM).
+	static const zaero_entry_t zaero_maps[] = {
+		{ "zbase1",  "Outer Perimeter",       1, false },
+		{ "zbase2",  "Installation",          1, false },
+		{ "zdef1",   "Shield Control",        2, false },
+		{ "zdef2",   "Mining Depot",          2, false },
+		{ "zdef3",   "Research Lab",          2, false },
+		{ "zdef4",   "Administration Center", 2, false },
+		{ "zwaste1", "Pipeline Junction",     3, false },
+		{ "zwaste2", "Flow Control Station",  3, false },
+		{ "zwaste3", "Extraction Pump",       3, false },
+		{ "ztomb1",  "The Gateway",           4, false },
+		{ "ztomb2",  "Waste Combustion",      4, false },
+		{ "ztomb3",  "Energy Transformation", 4, false },
+		{ "ztomb4",  "The Gathering",         4, false },
+		{ "zboss",   "Filtration System",     5, false },
+		{ "zdm1",    "Abandoned Stronghold",  6, true  },
+		{ "zdm2",    "Damned!",               6, true  },
+		{ "zdm3",    "Palefaced",             6, true  },
+		{ "zdm4",    "Astray",                6, true  },
+		{ "zdm5",    "Num: The Becoming",     6, true  },
+		{ "zdm6",    "The Decay of Num",      6, true  },
+	};
+
+	size_t available = 0;
+	for (size_t i = 0; i < q_countof(zaero_maps); i++) {
+		if (FS_FileExists(va("maps/%s.bsp", zaero_maps[i].bsp)))
+			available++;
+	}
+	bool filter_by_fs = available > 0;
+	size_t out_count = filter_by_fs ? available : q_countof(zaero_maps);
+
+	const char *ep_id = (mod_dir && mod_dir[0]) ? mod_dir : "zaero";
+	const char *ep_name = (!Q_stricmp(ep_id, "zaereo")) ? "ZaeREo" : "Zaero";
+	const char *ep_cmd = Cmd_AliasCommand("newgame")
+	                         ? "newgame"
+	                         : "map *elogo.cin+intro.cin+zlogo.cin+zbase1";
+
+	mapdb.num_episodes = 1;
+	mapdb.episodes = Z_TagMallocz(sizeof(mapdb_episode_t), TAG_MAPDB);
+	Q_strlcpy(mapdb.episodes[0].id, ep_id, sizeof(mapdb.episodes[0].id));
+	Q_strlcpy(mapdb.episodes[0].command, ep_cmd, sizeof(mapdb.episodes[0].command));
+	Q_strlcpy(mapdb.episodes[0].name, ep_name, sizeof(mapdb.episodes[0].name));
+	mapdb.episodes[0].needsSkillSelect = true;
+
+	mapdb.num_maps = out_count;
+	mapdb.maps = Z_TagMallocz(sizeof(mapdb_map_t) * out_count, TAG_MAPDB);
+
+	for (size_t i = 0, dst = 0; i < q_countof(zaero_maps) && dst < out_count; i++) {
+		if (filter_by_fs && !FS_FileExists(va("maps/%s.bsp", zaero_maps[i].bsp)))
+			continue;
+		mapdb_map_t *m = &mapdb.maps[dst++];
+		Q_strlcpy(m->bsp, zaero_maps[i].bsp, sizeof(m->bsp));
+		Q_strlcpy(m->title, zaero_maps[i].title, sizeof(m->title));
+		Q_strlcpy(m->episode, ep_id, sizeof(m->episode));
+		Q_strlcpy(m->short_name, "ZAE", sizeof(m->short_name));
+		m->unit = zaero_maps[i].unit;
+		m->sp = !zaero_maps[i].dm_only;
+		m->coop = !zaero_maps[i].dm_only;
+		m->dm = zaero_maps[i].dm_only;
+	}
+
+	Com_DPrintf("mapdb.json not found; using built-in %s campaign fallback (%zu maps)\n",
+	            ep_name, mapdb.num_maps);
+	return true;
+}
+
+static bool MapDB_PopulateJuggernautFallback(const char *mod_dir)
+{
+	static const char *const default_jug_order[] = {
+		"jug1", "jug11", "jug9", "jug16", "jug18",
+		"jug8", "jug3", "jug17", "jug10", "jug19", "jug13"
+	};
+
+	const char *ep_id = (mod_dir && mod_dir[0]) ? mod_dir : "juggernaut";
+	int mod_count = 0;
+	void **mod_bsps = FS_ListFiles("maps", ".bsp", FS_PATH_GAME, &mod_count);
+
+	jug_map_sort_entry_t sorted[128];
+	size_t out_count = 0;
+
+	if (mod_bsps && mod_count > 0) {
+		for (int i = 0; i < mod_count && out_count < q_countof(sorted); i++) {
+			char stem[MAX_QPATH];
+			COM_StripExtension(stem, (const char *)mod_bsps[i], sizeof(stem));
+			if (!stem[0])
+				continue;
+			Q_strlcpy(sorted[out_count].stem, stem, sizeof(sorted[out_count].stem));
+			sorted[out_count].sort_key = Q2Exp_JuggernautMapSortKey(stem);
+			out_count++;
+		}
+		qsort(sorted, out_count, sizeof(sorted[0]), MapDB_CompareJuggernautEntries);
+	}
+	if (mod_bsps)
+		FS_FreeList(mod_bsps);
+
+	if (out_count == 0) {
+		for (size_t i = 0; i < q_countof(default_jug_order) && out_count < q_countof(sorted); i++) {
+			Q_strlcpy(sorted[out_count].stem, default_jug_order[i], sizeof(sorted[out_count].stem));
+			sorted[out_count].sort_key = (int)i;
+			out_count++;
+		}
+	}
+
+	mapdb.num_episodes = 1;
+	mapdb.episodes = Z_TagMallocz(sizeof(mapdb_episode_t), TAG_MAPDB);
+	Q_strlcpy(mapdb.episodes[0].id, ep_id, sizeof(mapdb.episodes[0].id));
+	Q_strlcpy(mapdb.episodes[0].name, "Juggernaut: The New Story", sizeof(mapdb.episodes[0].name));
+	mapdb.episodes[0].needsSkillSelect = true;
+	if (Cmd_AliasCommand("newgame")) {
+		Q_strlcpy(mapdb.episodes[0].command, "newgame", sizeof(mapdb.episodes[0].command));
+	} else {
+		Q_snprintf(mapdb.episodes[0].command, sizeof(mapdb.episodes[0].command),
+		           "map %s", sorted[0].stem);
+	}
+
+	mapdb.num_maps = out_count;
+	mapdb.maps = Z_TagMallocz(sizeof(mapdb_map_t) * out_count, TAG_MAPDB);
+
+	for (size_t i = 0; i < out_count; i++) {
+		mapdb_map_t *m = &mapdb.maps[i];
+		const char *stem = sorted[i].stem;
+		char title[64];
+
+		Q_strlcpy(m->bsp, stem, sizeof(m->bsp));
+		if (MapDB_ReadBspWorldspawnTitle(stem, title, sizeof(title))) {
+			Q_strlcpy(m->title, title, sizeof(m->title));
+		} else if (!Q_stricmp(stem, "jug13")) {
+			Q_strlcpy(m->title, "The Civic Center", sizeof(m->title));
+		} else if (!Q_stricmp(stem, "jug19")) {
+			Q_strlcpy(m->title, "The Heart of Darkness", sizeof(m->title));
+		} else {
+			Q_strlcpy(m->title, stem, sizeof(m->title));
+		}
+		Q_strlcpy(m->episode, ep_id, sizeof(m->episode));
+		Q_strlcpy(m->short_name, "JUG", sizeof(m->short_name));
+		m->unit = (uint8_t)((i < 255) ? (i + 1) : 255);
+		bool dm_only = Q2Exp_IsJuggernautDmMap(stem);
+		m->sp = !dm_only;
+		m->coop = !dm_only;
+		m->dm = dm_only;
+	}
+
+	Com_DPrintf("mapdb.json not found; using built-in Juggernaut campaign fallback (%zu maps)\n",
+	            mapdb.num_maps);
+	return true;
+}
 
 static bool MapDB_PopulateBlendoFallback(fntech2_profile_id_t profile_id)
 {
@@ -504,6 +725,13 @@ static void MapDB_PopulateClassicFallback(void)
 		entries = ctf_maps;
 		num_entries = q_countof(ctf_maps);
 		is_dm_episode = true;
+	} else if (fs_game && Q2Exp_IsZaeroMod(fs_game->string)) {
+		MapDB_PopulateZaeroFallback(fs_game->string);
+		return;
+	} else if (fs_game && (Q2Exp_IsJuggernautMod(fs_game->string) ||
+	                       (fs_game->string[0] && FS_FileExistsEx("maps/jug1.bsp", FS_PATH_GAME)))) {
+		MapDB_PopulateJuggernautFallback(fs_game->string);
+		return;
 	} else if (fs_game && fs_game->string[0]) {
 		// Community mod without mapdb.json: populate its own maps/*.bsp dynamically
 		// instead of silently falling back to stock base1..boss1.
@@ -523,10 +751,14 @@ static void MapDB_PopulateClassicFallback(void)
 			mapdb.maps = Z_TagMallocz(sizeof(mapdb_map_t) * out_n, TAG_MAPDB);
 			for (size_t i = 0; i < out_n; i++) {
 				char stem[MAX_QPATH];
+				char title[64];
 				COM_StripExtension(stem, (const char *)mod_bsps[i], sizeof(stem));
 				mapdb_map_t *m = &mapdb.maps[i];
 				Q_strlcpy(m->bsp, stem, sizeof(m->bsp));
-				Q_strlcpy(m->title, stem, sizeof(m->title));
+				if (MapDB_ReadBspWorldspawnTitle(stem, title, sizeof(title)))
+					Q_strlcpy(m->title, title, sizeof(m->title));
+				else
+					Q_strlcpy(m->title, stem, sizeof(m->title));
 				Q_strlcpy(m->episode, fs_game->string, sizeof(m->episode));
 				Q_strlcpy(m->short_name, "MOD", sizeof(m->short_name));
 				m->unit = (uint8_t)((i < 255) ? (i + 1) : 255);

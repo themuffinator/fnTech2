@@ -20,7 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 typedef struct {
 	char		id[32];
-	char		command[32];
+	char		command[64];
 	char		name[64];
 	bool		needsSkillSelect;
 } mapdb_episode_t;

@@ -17,7 +17,7 @@ immutable startup profiles:
 | --- | --- | --- |
 | Quake (retail `id1` + mission packs `hipnotic`, `rogue` & mods) | `q1` (`quake`, `quake1`, `id1`) | Playable (Win64 x64 & Win32 x86 via 64-bit-safe QuakeC v6/v7 + CSQC VM). Live-verified on OpenGL & Vulkan (`id1`, `hipnotic`, `rogue`, Arcane Dimensions 1.80 with `csprogs.dat` & `effectinfo.txt`, live `game <mod>` switching, Mods/Maps/Server Browsers, widescreen HUD, speedrun demo tooling, `.dem` playback/recording, cross-process `.sav`, UDP `slist` & Protocol `15`, and bidirectional Protocol `15` + `.sav` interop with `QuakeSpasm-Spiked` 0.93.2); direct interactive desktop interop with 1997 `Winquake.exe` and full campaign playthroughs remain `PARTIAL`. |
 | Quake Rerelease (2021 Nightdive / id Software) | `q1re` (`quake1re`, `q1-rerelease`, `quake-rerelease`) | Playable (Win64 x64 & Win32 x86). Immutable `q1re` profile (`auto` → `QuakeEX.kpf` + `id1/`), launcher discovery, `localization/loc_english.txt` (`$qc_*` + `{0}`..`{7}`), `dopa` (`e5m1`), `mg1` (`start`), Nine Inch Nails OGG music, live-toggleable GPU-skinned MD5 + `.lmp` glowmap overrides (`r_q1_md5`) on OpenGL & Vulkan, and quiet optional online-services boundary verified; full Remaster campaign playthroughs and live `ONL-02` sign-off remain open. |
-| Quake II (retail `3.05`–`3.20`/`3.21` + mission packs) | `q2` (`quake2`) | Playable (Win32 x86 retail `3.20` `baseq2`, `xatrix`, `rogue`, `ctf` on OpenGL & Vulkan, 17-map multi-unit sweep, bidirectional retail 1998 `quake2.exe` classic saves, demos `26`–`34` + MVD/GTV, 8 classic community mods, bidirectional proto `34` interop with retail `quake2.exe`, and Linux `libcurl` HTTP downloads); standalone `3.05`–`3.19` DLL probes, full manual campaign playthroughs, and physical audio/input checks remain `PARTIAL`. |
+| Quake II (retail `3.05`–`3.20`/`3.21` + mission packs & expansions) | `q2` (`quake2`) | Playable (Win32 x86 retail `3.20` `baseq2`, `xatrix`, `rogue`, `ctf`, and full retail *Zaero* 20/20 maps + VFS `.cin` + Protocol `31` demos on OpenGL & Vulkan; *Juggernaut* engine/launcher/Yamagi `.ent` support fixture-verified; 17-map multi-unit sweep, bidirectional retail 1998 `quake2.exe` classic saves, demos `26`–`34` + MVD/GTV, 8 classic community mods, bidirectional proto `34` interop with retail `quake2.exe`, and Linux `libcurl` HTTP downloads); retail 1998 *Juggernaut* CD `pak0.pak` probe, standalone `3.05`–`3.19` DLL probes, full manual campaign playthroughs, and physical audio/input checks remain `PARTIAL`. |
 | Quake II Demo (all official shareware/demo versions) | `q2-demo` (`q2demo`) | Playable on `3.20` demo subset (Win32 x86, `auto` marker detection, OpenGL & Vulkan, classic saves, proto `26`–`34` demos, pre-3.20 root-dir `gamex86.dll` fallback); standalone `3.05`–`3.20` shareware installer probes remain `PARTIAL`. |
 | Quake II Test (October 1997 pre-release `q2test`) | `q2-test` (`q2test`) | **Supported (Win32 x86)** — all four `q2-test` gates `PASS` against October 1997 `E:\Games\Q2TEST` (root-dir `gamex86.dll`, `demo1`–`demo3`, classic saves + Oct 1997 `save0`, Protocol `25` `demos/demo1.dm2`, OpenGL & Vulkan). |
 | Quake II Rerelease (2023 Nightdive / id Software) | `q2re` (`quake2re`) | **Playable (Win64 x64, 6 / 8 gates `PASS`)** — live-verified with stock retail `game_x64.dll` across `Q2Game.kpf`/`mapdb.json`/`.nav`, all 5 campaigns (Base, *The Reckoning*, *Ground Zero*, *Call of the Machine* up to `35.6 MB` `QBSP`, *Quake II 64*) on Vulkan & OpenGL, 20-weapon radial wheel + DOF, cross-process `SSV2` saves, KEX `2022`/`2023` + Q2REPRO `1038` + `.mvd2` demos (`#22`), bidirectional Protocol `1038` `Q2REPRO` interop, and quiet optional online-services boundary; physical audio/controller sign-off and live `ONL-02` verification remain `PARTIAL`. |
@@ -58,6 +58,35 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-13 (Zaero and Juggernaut commercial expansion support — `Q2CL-02`)**:
+  Implemented first-class *Zaero* (`zaero`/`zaereo`) and *Juggernaut: The New Story*
+  (`juggernaut`/`jugfull`/`jugg`/`jug`/`canopy`) expansion support under the `q2`
+  profile without weakening `com_gameProfile=auto` isolation: streaming VFS `.cin`
+  playback from `.pak` archives (`src/client/cin.c`, fixing `elogo.cin`/`zlogo.cin`
+  and `idlog.cin` while keeping `.ogv`/`.mkv`/`.mp4` real-FS only), Yamagi-compatible
+  `sv_entfile` (`maps/<map>@<crc>.ent` with strict syntax and inline `*N` submodel
+  validation in `src/common/cmodel.c` & `src/common/q2_expansions.c`), classic Zaero
+  256-sound table overflow resilience (`sv_allow_index_overflow`, `src/server/game.c`),
+  mod-aware co-op `victory.pcx` restart (`src/server/init.c`), client-scoped
+  `gl_polyblend` userinfo for Zaero (`src/client/main.c`), CD track `1` silence on
+  `q2` (`src/client/sound/ogg.c`, fixing `zdm6`), base-config fallback after mod
+  `default.cfg` during live `mod_switch` (`src/common/files.c`), honest `kmq2 ABI`
+  detection and diagnostics under classic `q2` (`src/common/files.c`,
+  `src/common/gamedll.c`), CLI shortcuts (`-zaero`, `-juggernaut`/`-jugfull`/
+  `-jugg`/`-jug`), curated Zaero/Juggernaut `MapDB` fallbacks with bounded BSP
+  `worldspawn` title extraction (`src/common/mapdb.c`), 9 Zaero weapon/item menu
+  bindings (`src/client/ui/q2pro.menu`), dynamic `FS_ListMods` + `mod_switch` in
+  Modern RmlUi (`src/client/ui_rmlui/`), and launcher expansion discovery, climb-out,
+  and campaign map ordering (`src/launcher/launcher_catalog.cpp`). Verified clean
+  `win64-dev` (`18/18`) and `win32-dev` (`18/18`) `-Dwerror=true` builds, `86/86`
+  `pytest` checks, full live Win32 retail *Zaero* verification (20/20 maps, VFS
+  `elogo.cin`+`zlogo.cin` chain, OpenGL & Vulkan screenshots including `zdef1` Visor
+  HUD, all 4 Protocol `31` demos, cross-process classic save/load, live Vulkan
+  `mod_switch`, Protocol `34`/`36` MP, Classic & Modern RmlUi screenshots), and
+  synthetic *Juggernaut* `jugfull` fixture verification (CRC `.ent` load & malformed
+  `.ent` rejection, `baseq2/gamex86.dll` inheritance, VFS `.cin`, save/load, MP).
+  Live verification against a user-supplied retail 1998 *Juggernaut* CD `pak0.pak`
+  remains open ([record](2026-12-13-zaero-and-juggernaut-support.md)).
 - **2026-12-12 (Quake II Rerelease `q2re`, classic `q2`, community mods & MVD/HTTP verification)**:
   Fixed `cgame` session lifecycle tracking (`CG_InitSession`/`CG_ShutdownSession`,
   `cl.attractloop` in `CG_CL_InAutoDemoLoop`), `cgame.c` KFont `scale` metrics

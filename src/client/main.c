@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/online.h"
 #include "common/game_manager.h"
 #include "common/game_profile.h"
+#include "common/q2_expansions.h"
 #include "q1/q1_client.h"
 
 #include "q2proto/q2proto.h"
@@ -2488,6 +2489,27 @@ static void CL_WriteConfig(void)
         Com_EPrintf("Error writing %s\n", cfg_name);
 }
 
+static void CL_SyncModUserinfo(void)
+{
+    // Retail Zaero checks Info_ValueForKey(userinfo, "gl_polyblend") to detect
+    // clients disabling screen-flash blends (Flash Grenades / Visor effects).
+    // Keep CVAR_USERINFO synced strictly in client code (never in renderer code).
+    const bool zaero_active = Com_GameIsQ2() && fs_game && Q2Exp_IsClassicZaeroMod(fs_game->string);
+    cvar_t *polyblend = Cvar_FindVar("gl_polyblend");
+
+    if (zaero_active) {
+        if (!polyblend) {
+            polyblend = Cvar_Get("gl_polyblend", "1", CVAR_USERINFO);
+        } else if (!(polyblend->flags & CVAR_USERINFO)) {
+            polyblend->flags |= CVAR_USERINFO;
+            cvar_modified |= CVAR_USERINFO;
+        }
+    } else if (polyblend && (polyblend->flags & CVAR_USERINFO)) {
+        polyblend->flags &= ~CVAR_USERINFO;
+        cvar_modified |= CVAR_USERINFO;
+    }
+}
+
 /*
 ====================
 CL_RestartFilesystem
@@ -2560,6 +2582,7 @@ void CL_RestartFilesystem(bool total)
         SCR_ReloadCinematic();
     }
 
+    CL_SyncModUserinfo();
     CL_LoadDownloadIgnores();
     CL_LoadStuffTextWhiteList();
     OGG_LoadTrackList();
@@ -3919,6 +3942,7 @@ void CL_Init(void)
 
     CL_InitLocal();
     CL_InitRefresh();
+    CL_SyncModUserinfo();
 
     OGG_Init();
     S_Init();   // sound must be initialized after window is created

@@ -25,6 +25,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/loc.h"
 #include "common/gamedll.h"
 #include "common/game_profile.h"
+#include "common/q2_expansions.h"
 
 #if USE_CLIENT
 #include "client/video.h"
@@ -40,6 +41,12 @@ const game_q2pro_customize_entity_t   *g_customize_entity;
 const game_classic_save_t             *g_classic_save;
 
 static void PF_configstring(int index, const char *val);
+static unsigned sv_index_overflow_count;
+
+void SV_ResetIndexOverflowCounters(void)
+{
+    sv_index_overflow_count = 0;
+}
 
 /*
 ================
@@ -69,8 +76,20 @@ static int PF_FindIndex(const char *name, int start, int max, int skip, const ch
     }
 
     if (i == max) {
-        if (g_features->integer & GMF_ALLOW_INDEX_OVERFLOW) {
-            Com_DPrintf("%s(%s): overflow\n", func, name);
+        bool allow = Q2Exp_ShouldAllowIndexOverflow(
+            sv_allow_index_overflow ? sv_allow_index_overflow->integer : 0,
+            g_features ? g_features->integer : 0,
+            start == svs.csr.sounds,
+            Com_GameIsQ2(),
+            fs_game ? fs_game->string : "");
+        if (allow) {
+            sv_index_overflow_count++;
+            if (sv_index_overflow_count == 1) {
+                Com_WPrintf("%s(%s): configstring table full (%d/%d); returning 0 for overflow entries on '%s'\n",
+                            func, name, max, max, sv.name);
+            } else {
+                Com_DPrintf("%s(%s): overflow (#%u)\n", func, name, sv_index_overflow_count);
+            }
             return 0;
         }
         Com_Error(ERR_DROP, "%s(%s): overflow", func, name);

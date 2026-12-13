@@ -41,6 +41,10 @@ void        CM_Init(void);
 void        CM_FreeMap(cm_t *cm);
 int         CM_LoadMap(cm_t *cm, const char *name);
 void        CM_LoadOverride(cm_t *cm, char *server, size_t server_size);
+uint16_t    CM_EntityStringCrc16(const char *entstring, size_t numentitychars);
+bool        CM_ValidateExternalEntityString(const char *data, size_t len,
+                                            unsigned num_models,
+                                            char *err_buf, size_t err_size);
 
 const mnode_t   *CM_NodeNum(const cm_t *cm, int number);
 const mleaf_t   *CM_LeafNum(const cm_t *cm, int number);

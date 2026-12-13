@@ -38,6 +38,7 @@ common_src = [
   'src/common/online.c',
   'src/common/pmove.c',
   'src/common/prompt.c',
+  'src/common/q2_expansions.c',
   'src/common/q2proto_shared.c',
   'src/common/sizebuf.c',
   'src/common/steam.c',
@@ -1124,6 +1125,18 @@ if get_option('unit-tests')
     install: false,
   )
   test('q2_classic_compat_tests', q2_classic_compat_tests)
+
+  zaero_juggernaut_compat_tests = executable('zaero_juggernaut_compat_tests',
+    'tests/zaero_juggernaut_compat_tests.c',
+    'src/common/q2_expansions.c',
+    'src/common/crc.c',
+    'src/shared/shared.c',
+    dependencies: [cc.find_library('m', required: false)],
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args,
+    install: false,
+  )
+  test('zaero_juggernaut_compat_tests', zaero_juggernaut_compat_tests)
 
   skm_tests = executable('skm_tests',
     'tests/skm_tests.c',

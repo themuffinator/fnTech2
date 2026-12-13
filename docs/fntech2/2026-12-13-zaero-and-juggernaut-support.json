@@ -1,0 +1,119 @@
+{
+  "date": "2026-12-13",
+  "record": "2026-12-13-zaero-and-juggernaut-support",
+  "version": "0.1.0",
+  "branch": "feat/zaero-juggernaut-support",
+  "base_commit": "960ccb3d",
+  "host": {
+    "platform": "Windows",
+    "arch": "x86_64",
+    "gpus": [
+      "Intel(R) Iris(R) Xe Graphics (OpenGL)",
+      "NVIDIA GeForce RTX 4060 Laptop GPU (Vulkan)"
+    ]
+  },
+  "builds": [
+    {
+      "build_dir": "meson/build/win64-dev",
+      "platform": "windows",
+      "arch": "x86_64",
+      "compiler": "MSVC 19.50.35724",
+      "werror": true,
+      "targets": ["fntech2.exe", "fntech2.ded.exe", "fntech2-launcher.exe"],
+      "meson_tests_passed": 18,
+      "meson_tests_failed": 0,
+      "status": "pass"
+    },
+    {
+      "build_dir": "meson/build/win32-dev",
+      "platform": "windows",
+      "arch": "x86",
+      "compiler": "MSVC 19.50.35724",
+      "werror": true,
+      "targets": ["fntech2.exe", "fntech2.ded.exe", "fntech2-launcher.exe"],
+      "meson_tests_passed": 18,
+      "meson_tests_failed": 0,
+      "status": "pass"
+    }
+  ],
+  "checks": {
+    "pytest": {
+      "passed": 86,
+      "failed": 0
+    },
+    "runtime_probes": {
+      "zaero_retail_ded_20_map_sweep": {
+        "status": "pass",
+        "evidence_level": "Live",
+        "maps_loaded": 20,
+        "module": "zaero/gamex86.dll (x86, retail 1998)"
+      },
+      "zaero_vfs_cinematic_chain": {
+        "status": "pass",
+        "evidence_level": "Live",
+        "sequence": ["elogo.cin (pak0.pak)", "zlogo.cin (pak0.pak)", "zbase1"]
+      },
+      "zaero_opengl_vulkan_visor_gameplay": {
+        "status": "pass",
+        "evidence_level": "Live",
+        "maps": ["zbase1", "zdef1", "ztomb1", "zboss", "zdm1", "zdm6"],
+        "visor_layout_verified": true,
+        "zdm6_track1_silence": true
+      },
+      "zaero_retail_protocol31_demos": {
+        "status": "pass",
+        "evidence_level": "Live",
+        "demos": ["zdemo1.dm2", "zdemo2.dm2", "zdemo3.dm2", "zdemo4.dm2"]
+      },
+      "zaero_classic_save_load_roundtrip": {
+        "status": "pass",
+        "evidence_level": "Live",
+        "map": "zbase1"
+      },
+      "vulkan_live_mod_switch_config_and_polyblend": {
+        "status": "pass",
+        "evidence_level": "Live",
+        "sequence": ["baseq2", "zaero", "jugfull", "baseq2"],
+        "custom_bind_preserved": true,
+        "vid_fullscreen_preserved": true,
+        "gl_polyblend_userinfo_scoped_to_zaero": true
+      },
+      "zaero_multiplayer_proto34_and_36": {
+        "status": "pass",
+        "evidence_level": "Live",
+        "map": "zdm1",
+        "protocols": [34, 36]
+      },
+      "kmq2_abi_honest_rejection_under_q2": {
+        "status": "pass",
+        "evidence_level": "Fixture",
+        "ui_badge": "kmq2 ABI",
+        "gamedll_diagnostic": true
+      },
+      "juggernaut_synthetic_fixture_and_ent_mapfix": {
+        "status": "pass",
+        "evidence_level": "Fixture",
+        "retail_media_available": false,
+        "cli_auto_dir": "jugfull",
+        "baseq2_dll_inheritance": true,
+        "ent_crc_loaded": "maps/jug13@0da2.ent",
+        "ent_malformed_rejected": "maps/jug19@50c5.ent (*999 out of range)",
+        "vfs_cin_streamed": "video/jugintro.cin",
+        "save_load_roundtrip": true,
+        "protocols": [34, 36]
+      },
+      "non_regression_q2re_win64_and_q2_win32": {
+        "status": "pass",
+        "evidence_level": "Live",
+        "profiles": ["q2re", "q2"]
+      }
+    }
+  },
+  "roadmap_updates": [
+    { "task": "Q2CL-02", "status": "Partial" }
+  ],
+  "open_external_items": [
+    "Juggernaut: Live runtime verification against a user-supplied retail 1998 Juggernaut CD pak0.pak (synthetic fixture and Yamagi .ent mechanisms are verified)",
+    "Q2CL-02: Remaining external classic mods not present in local fixtures (Chaos DM, LMCTF, Weapons Factory, Rocket Arena 2, Freeze Tag)"
+  ]
+}
