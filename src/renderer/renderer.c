@@ -299,9 +299,12 @@ void SCR_LoadKFont(kfont_t *font, const char *filename)
     }
 
     int pic_w = 0, pic_h = 0;
-    if (font->pic && R_GetPicSize(&pic_w, &pic_h, font->pic) && pic_w > 0 && pic_h > 0) {
-        font->sw = 1.0f / (float)pic_w;
-        font->sh = 1.0f / (float)pic_h;
+    if (font->pic) {
+        R_GetPicSize(&pic_w, &pic_h, font->pic);
+        if (pic_w > 0 && pic_h > 0) {
+            font->sw = 1.0f / (float)pic_w;
+            font->sh = 1.0f / (float)pic_h;
+        }
     }
 
     FS_FreeFile(buffer);

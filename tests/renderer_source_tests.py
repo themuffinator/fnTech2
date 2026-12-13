@@ -155,3 +155,33 @@ def test_q2re_dlight_and_shadowmapping_contracts():
     assert "owner_weapon_spot" in vk_entity_frag
     assert "shadow_disk_rotation" in vk_world_frag
     assert "dist2 >= light_radius * light_radius" in vk_world_frag
+
+
+def test_bmodel_texture_mapping_and_getpicsize_contracts():
+    import re
+
+    # VK_UI_GetPicSize / R_GetPicSize return image->transparent (NOT success).
+    # Treating a false return as failure breaks opaque bmodel textures, opaque
+    # 2D pics, and opaque LUTs (forcing 64x64 fallback UV scaling on doors/switches).
+    bad_getpicsize = re.compile(
+        r"(?:!\s*|&&\s*|\|\|\s*|if\s*\(\s*)(?:VK_UI_GetPicSize|R_GetPicSize)\s*\("
+    )
+    for root in (REPO_ROOT / "src" / "rend_vk", REPO_ROOT / "src" / "renderer"):
+        for path in sorted(root.glob("*.c")):
+            text = path.read_text(encoding="utf-8")
+            match = bad_getpicsize.search(text)
+            assert match is None, (
+                f"{path.relative_to(REPO_ROOT)} treats GetPicSize transparency "
+                f"return as success: {match.group(0)!r}"
+            )
+
+    vk_entity = (REPO_ROOT / "src" / "rend_vk" / "vk_entity.c").read_text(encoding="utf-8")
+    vk_world = (REPO_ROOT / "src" / "rend_vk" / "vk_world.c").read_text(encoding="utf-8")
+    gl_tess = (REPO_ROOT / "src" / "refresh" / "tess.c").read_text(encoding="utf-8")
+
+    assert "VK_Entity_ResolveBspFaceTexinfo(" in vk_entity
+    assert "VK_Entity_CanUseGpuBspModel(" in vk_entity
+    assert vk_entity.count("SURF_N64_UV") >= 2
+    assert vk_world.count("SURF_N64_UV") >= 3
+    assert "texinfo_alt" in gl_tess
+    assert "texinfo_alt" in vk_entity

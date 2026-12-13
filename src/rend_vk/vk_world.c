@@ -2614,6 +2614,10 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
                 texture_ds[tex_index] = VK_UI_GetDescriptorSetForImage(texture_handle);
             }
         }
+        if (surf_flags & SURF_N64_UV) {
+            inv_tex_w *= 0.5f;
+            inv_tex_h *= 0.5f;
+        }
 
         uint32_t batch_flags = 0;
         uint8_t vertex_flags = 0;
@@ -2780,8 +2784,14 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
             const mvertex_t *v = &bsp->vertices[vi];
             VectorAdd(face_center, v->point, face_center);
 
-            float u = DotProduct(v->point, face->texinfo->axis[0]) + face->texinfo->offset[0];
-            float t = DotProduct(v->point, face->texinfo->axis[1]) + face->texinfo->offset[1];
+            const double tc_s = (double)v->point[0] * face->texinfo->axis[0][0] +
+                                (double)v->point[1] * face->texinfo->axis[0][1] +
+                                (double)v->point[2] * face->texinfo->axis[0][2] +
+                                face->texinfo->offset[0];
+            const double tc_t = (double)v->point[0] * face->texinfo->axis[1][0] +
+                                (double)v->point[1] * face->texinfo->axis[1][1] +
+                                (double)v->point[2] * face->texinfo->axis[1][2] +
+                                face->texinfo->offset[1];
             float lm_u = fallback_lm_u;
             float lm_v = fallback_lm_v;
             if (!(batch_flags & VK_WORLD_BATCH_SKY) && face_lm->has_lightmap) {
@@ -2795,7 +2805,7 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
 
             vertices[vert_out++] = (vk_world_vertex_t){
                 .pos = { v->point[0], v->point[1], v->point[2] },
-                .uv = { u * inv_tex_w, t * inv_tex_h },
+                .uv = { (float)(tc_s * inv_tex_w), (float)(tc_t * inv_tex_h) },
                 .lm_uv = { lm_u, lm_v },
                 .color = modulate_color.u32,
                 .normal = { face_normal[0], face_normal[1], face_normal[2] },
@@ -5808,8 +5818,9 @@ bool VK_World_GetFaceShadowMaterial(const mface_t *face,
             *out_descriptor_set = cached_set;
         }
         if (out_inv_size) {
-            out_inv_size[0] = vk_world.texinfo_inv_sizes[tex_index][0];
-            out_inv_size[1] = vk_world.texinfo_inv_sizes[tex_index][1];
+            const float n64_scale = (face->texinfo->c.flags & SURF_N64_UV) ? 0.5f : 1.0f;
+            out_inv_size[0] = vk_world.texinfo_inv_sizes[tex_index][0] * n64_scale;
+            out_inv_size[1] = vk_world.texinfo_inv_sizes[tex_index][1] * n64_scale;
         }
         return true;
     }
@@ -5837,8 +5848,9 @@ bool VK_World_GetFaceShadowMaterial(const mface_t *face,
         *out_descriptor_set = descriptor_set;
     }
     if (out_inv_size) {
-        out_inv_size[0] = 1.0f / (float)width;
-        out_inv_size[1] = 1.0f / (float)height;
+        const float n64_scale = (face->texinfo->c.flags & SURF_N64_UV) ? 0.5f : 1.0f;
+        out_inv_size[0] = (1.0f / (float)width) * n64_scale;
+        out_inv_size[1] = (1.0f / (float)height) * n64_scale;
     }
     return true;
 }

@@ -5157,7 +5157,8 @@ void VK_UI_DrawPic(int x, int y, color_t color, qhandle_t pic)
 {
     int w = 0;
     int h = 0;
-    if (!VK_UI_GetPicSize(&w, &h, pic) || w <= 0 || h <= 0) {
+    VK_UI_GetPicSize(&w, &h, pic);
+    if (w <= 0 || h <= 0) {
         return;
     }
 

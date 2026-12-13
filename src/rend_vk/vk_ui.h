@@ -33,6 +33,8 @@ qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *
 void VK_UI_AttachRawGlowmap(qhandle_t base_handle, int width, int height, const byte *glow_rgba);
 void VK_UI_AttachGlowmapPath(qhandle_t base_handle, const char *glow_path);
 void VK_UI_UnregisterImage(qhandle_t handle);
+// Matches GL_R_GetPicSize: writes logical/upload dimensions to *w/*h (0 on
+// invalid handle) and returns whether the image has transparency, NOT success.
 bool VK_UI_GetPicSize(int *w, int *h, qhandle_t pic);
 bool VK_UI_GetUploadSize(int *w, int *h, qhandle_t pic);
 bool VK_UI_IsImageTransparent(qhandle_t pic);

@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "q1/q1_bsp.h"
 
 tesselator_t tess;
 
@@ -1051,6 +1052,24 @@ static int GL_CopyVerts(const mface_t *surf)
 
 static const image_t *GL_TextureAnimation(const mtexinfo_t *tex)
 {
+    const bsp_t *bsp = gl_static.world.cache;
+    if (q_unlikely(bsp && bsp->q1_data)) {
+        if (glr.ent && glr.ent != &gl_world && glr.ent->frame != 0 &&
+            bsp->q1_data->texinfo_alt) {
+            int ti = (int)(tex - bsp->texinfo);
+            if (ti >= 0 && ti < bsp->numtexinfo && bsp->q1_data->texinfo_alt[ti])
+                tex = bsp->q1_data->texinfo_alt[ti];
+        }
+        if (tex->next && tex->numframes > 1) {
+            int c = (int)(glr.fd.time * 5.0f) % tex->numframes;
+            if (c < 0)
+                c = 0;
+            while (c-- && tex->next)
+                tex = tex->next;
+        }
+        return tex->image;
+    }
+
     if (q_unlikely(tex->next)) {
         int c = glr.ent->frame % tex->numframes;
         while (c--)

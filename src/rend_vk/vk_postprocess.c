@@ -744,7 +744,8 @@ static void VK_PostProcess_ColorLutChanged(cvar_t *self)
 
     int width = 0;
     int height = 0;
-    if (!VK_UI_GetPicSize(&width, &height, image) || width <= 0 || height <= 0) {
+    VK_UI_GetPicSize(&width, &height, image);
+    if (width <= 0 || height <= 0) {
         Com_WPrintf("Vulkan color LUT '%s' has invalid dimensions\n", self->string);
         return;
     }

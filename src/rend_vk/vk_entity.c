@@ -5399,11 +5399,51 @@ static inline uint32_t VK_Entity_SurfEdgeVertexIndex(const bsp_t *bsp, const msu
     return surfedge->vert ? edge->v[1] : edge->v[0];
 }
 
-static bool VK_Entity_GetBspFaceTexture(const bsp_t *bsp, const mface_t *face,
-                                        VkDescriptorSet *out_set,
-                                        float *out_inv_w, float *out_inv_h,
-                                        bool *out_is_transparent,
-                                        bool *out_has_glowmap)
+static const mtexinfo_t *VK_Entity_ResolveBspFaceTexinfo(const bsp_t *bsp,
+                                                         const mface_t *face,
+                                                         const entity_t *ent,
+                                                         const refdef_t *fd)
+{
+    if (!bsp || !face || !face->texinfo) {
+        return NULL;
+    }
+
+    const mtexinfo_t *tex = face->texinfo;
+    if (bsp->q1_data) {
+        if (ent && ent->frame != 0 && bsp->q1_data->texinfo_alt) {
+            int ti = (int)(tex - bsp->texinfo);
+            if (ti >= 0 && ti < bsp->numtexinfo && bsp->q1_data->texinfo_alt[ti]) {
+                tex = bsp->q1_data->texinfo_alt[ti];
+            }
+        }
+        if (tex->next && tex->numframes > 1) {
+            int step = fd ? ((int)(fd->time * 5.0f) % tex->numframes) : 0;
+            if (step < 0) {
+                step = 0;
+            }
+            while (step-- > 0 && tex->next) {
+                tex = tex->next;
+            }
+        }
+        return tex;
+    }
+
+    if (tex->next && tex->numframes > 0) {
+        unsigned step = (ent ? ent->frame : 0u) % (unsigned)tex->numframes;
+        while (step-- > 0 && tex->next) {
+            tex = tex->next;
+        }
+    }
+
+    return tex;
+}
+
+static bool VK_Entity_GetBspTexinfoTexture(const bsp_t *bsp,
+                                           const mtexinfo_t *texinfo,
+                                           VkDescriptorSet *out_set,
+                                           float *out_inv_w, float *out_inv_h,
+                                           bool *out_is_transparent,
+                                           bool *out_has_glowmap)
 {
     if (out_set) {
         *out_set = VK_NULL_HANDLE;
@@ -5421,7 +5461,7 @@ static bool VK_Entity_GetBspFaceTexture(const bsp_t *bsp, const mface_t *face,
         *out_has_glowmap = false;
     }
 
-    if (!bsp || !face || !face->texinfo || !face->texinfo->name[0] || !out_set) {
+    if (!bsp || !texinfo || !texinfo->name[0] || !out_set) {
         return false;
     }
 
@@ -5429,7 +5469,7 @@ static bool VK_Entity_GetBspFaceTexture(const bsp_t *bsp, const mface_t *face,
         return false;
     }
 
-    int tex_index = (int)(face->texinfo - bsp->texinfo);
+    int tex_index = (int)(texinfo - bsp->texinfo);
     if (tex_index < 0 || tex_index >= vk_entity.bmodel_texture_count) {
         return false;
     }
@@ -5454,12 +5494,12 @@ static bool VK_Entity_GetBspFaceTexture(const bsp_t *bsp, const mface_t *face,
     }
 
     imageflags_t flags = IF_REPEAT;
-    if (face->texinfo->c.flags & SURF_TRANS_MASK) {
+    if (texinfo->c.flags & SURF_TRANS_MASK) {
         flags |= IF_TRANSPARENT;
-    } else if (!(face->texinfo->c.flags & SURF_WARP)) {
+    } else if (!(texinfo->c.flags & SURF_WARP)) {
         flags |= IF_OPAQUE;
     }
-    if (face->texinfo->c.flags & SURF_WARP) {
+    if (texinfo->c.flags & SURF_WARP) {
         flags |= IF_TURBULENT;
     }
 
@@ -5509,7 +5549,7 @@ static bool VK_Entity_GetBspFaceTexture(const bsp_t *bsp, const mface_t *face,
         tex_h = mt->height;
     } else {
         char path[MAX_QPATH];
-        if (Q_concat(path, sizeof(path), "textures/", face->texinfo->name, ".wal") >= sizeof(path)) {
+        if (Q_concat(path, sizeof(path), "textures/", texinfo->name, ".wal") >= sizeof(path)) {
             return false;
         }
 
@@ -5525,7 +5565,8 @@ static bool VK_Entity_GetBspFaceTexture(const bsp_t *bsp, const mface_t *face,
     }
 
     if (tex_w <= 0 || tex_h <= 0) {
-        if (!VK_UI_GetPicSize(&tex_w, &tex_h, handle) || tex_w <= 0 || tex_h <= 0) {
+        VK_UI_GetPicSize(&tex_w, &tex_h, handle);
+        if (tex_w <= 0 || tex_h <= 0) {
             tex_w = 64;
             tex_h = 64;
         }
@@ -5552,6 +5593,17 @@ static bool VK_Entity_GetBspFaceTexture(const bsp_t *bsp, const mface_t *face,
     }
     *out_set = set;
     return true;
+}
+
+static bool VK_Entity_GetBspFaceTexture(const bsp_t *bsp, const mface_t *face,
+                                        VkDescriptorSet *out_set,
+                                        float *out_inv_w, float *out_inv_h,
+                                        bool *out_is_transparent,
+                                        bool *out_has_glowmap)
+{
+    return VK_Entity_GetBspTexinfoTexture(
+        bsp, face ? face->texinfo : NULL, out_set, out_inv_w, out_inv_h,
+        out_is_transparent, out_has_glowmap);
 }
 
 static bool VK_Entity_EnsureBspGpuGeometry(const bsp_t *bsp)
@@ -5673,6 +5725,10 @@ static bool VK_Entity_EnsureBspGpuGeometry(const bsp_t *bsp)
             !set) {
             continue;
         }
+        if (surf_flags & SURF_N64_UV) {
+            inv_tex_w *= 0.5f;
+            inv_tex_h *= 0.5f;
+        }
 
         const msurfedge_t *surfedges = face->firstsurfedge;
         if (surfedges[0].edge >= (uint32_t)bsp->numedges) {
@@ -5751,10 +5807,16 @@ static bool VK_Entity_EnsureBspGpuGeometry(const bsp_t *bsp)
                     source_vertices[k]->point[2],
                 };
                 VectorCopy(local, out->pos);
-                out->uv[0] = (DotProduct(local, face->texinfo->axis[0]) +
-                              face->texinfo->offset[0]) * inv_tex_w;
-                out->uv[1] = (DotProduct(local, face->texinfo->axis[1]) +
-                              face->texinfo->offset[1]) * inv_tex_h;
+                const double tc_s = (double)local[0] * face->texinfo->axis[0][0] +
+                                    (double)local[1] * face->texinfo->axis[0][1] +
+                                    (double)local[2] * face->texinfo->axis[0][2] +
+                                    face->texinfo->offset[0];
+                const double tc_t = (double)local[0] * face->texinfo->axis[1][0] +
+                                    (double)local[1] * face->texinfo->axis[1][1] +
+                                    (double)local[2] * face->texinfo->axis[1][2] +
+                                    face->texinfo->offset[1];
+                out->uv[0] = (float)(tc_s * inv_tex_w);
+                out->uv[1] = (float)(tc_t * inv_tex_h);
                 if (face_lightmapped) {
                     vec2_t lm_uv;
                     VK_World_GetFaceLightmapUV(face, local, lm_uv);
@@ -5828,6 +5890,69 @@ fail:
     return false;
 }
 
+static bool VK_Entity_CanUseGpuBspModel(const entity_t *ent, const refdef_t *fd,
+                                        const bsp_t *bsp, const mmodel_t *model)
+{
+    if (!ent || !bsp || !model || !vk_entity.bmodel_gpu_ready ||
+        vk_entity.bmodel_gpu_bsp != bsp || !vk_entity.bmodel_gpu_faces ||
+        vk_entity.bmodel_gpu_face_count != bsp->numfaces) {
+        return false;
+    }
+
+    // In Quake II, frame 0 always selects face->texinfo directly; only active
+    // animation frames (or Q1 time-animated/alt textures) can differ from the
+    // baked GPU face flags or inverse texture dimensions.
+    if (ent->frame == 0 && !bsp->q1_data) {
+        return true;
+    }
+
+    for (int i = 0; i < model->numfaces; i++) {
+        const mface_t *face = &model->firstface[i];
+        const ptrdiff_t face_index = face - bsp->faces;
+        if (face_index < 0 || face_index >= vk_entity.bmodel_gpu_face_count ||
+            !face->texinfo) {
+            continue;
+        }
+        const vk_bmodel_gpu_face_t *gpu_face =
+            &vk_entity.bmodel_gpu_faces[face_index];
+        if (!gpu_face->vertex_count) {
+            continue;
+        }
+        const mtexinfo_t *anim_tex =
+            VK_Entity_ResolveBspFaceTexinfo(bsp, face, ent, fd);
+        if (!anim_tex || anim_tex == face->texinfo) {
+            continue;
+        }
+
+        VkDescriptorSet base_set = VK_NULL_HANDLE;
+        VkDescriptorSet anim_set = VK_NULL_HANDLE;
+        float base_inv_w = 1.0f, base_inv_h = 1.0f;
+        float anim_inv_w = 1.0f, anim_inv_h = 1.0f;
+        bool anim_has_glowmap = false;
+        if (!VK_Entity_GetBspTexinfoTexture(bsp, face->texinfo, &base_set,
+                                            &base_inv_w, &base_inv_h, NULL,
+                                            NULL) ||
+            !VK_Entity_GetBspTexinfoTexture(bsp, anim_tex, &anim_set,
+                                            &anim_inv_w, &anim_inv_h, NULL,
+                                            &anim_has_glowmap) ||
+            !anim_set) {
+            return false;
+        }
+        if (anim_inv_w != base_inv_w || anim_inv_h != base_inv_h) {
+            return false;
+        }
+        if (gpu_face->flags & VK_ENTITY_VERTEX_LIGHTMAP) {
+            const bool baked_glowmap =
+                (gpu_face->flags & VK_ENTITY_VERTEX_GLOWMAP) != 0;
+            if (anim_has_glowmap != baked_glowmap) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
 static bool VK_Entity_AddGpuBspModel(const entity_t *ent, const refdef_t *fd,
                                      const bsp_t *bsp, const mmodel_t *model)
 {
@@ -5887,10 +6012,12 @@ static bool VK_Entity_AddGpuBspModel(const entity_t *ent, const refdef_t *fd,
             }
         }
 
+        const mtexinfo_t *anim_tex =
+            VK_Entity_ResolveBspFaceTexinfo(bsp, face, ent, fd);
         VkDescriptorSet set = VK_NULL_HANDLE;
         bool texture_transparent = false;
-        if (!VK_Entity_GetBspFaceTexture(bsp, face, &set, NULL, NULL,
-                                         &texture_transparent, NULL) || !set) {
+        if (!VK_Entity_GetBspTexinfoTexture(bsp, anim_tex, &set, NULL, NULL,
+                                            &texture_transparent, NULL) || !set) {
             continue;
         }
         float face_alpha = entity_alpha;
@@ -6007,7 +6134,8 @@ static bool VK_Entity_AddBspModel(const entity_t *ent, const refdef_t *fd, const
     if (vk_entity.gpu_bmodel_available &&
         !VK_Debug_ShowTris(VK_DEBUG_SHOWTRIS_WORLD) &&
         !(ent->flags & unsupported_gpu_flags) &&
-        VK_Entity_EnsureBspGpuGeometry(bsp)) {
+        VK_Entity_EnsureBspGpuGeometry(bsp) &&
+        VK_Entity_CanUseGpuBspModel(ent, fd, bsp, model)) {
         return VK_Entity_AddGpuBspModel(ent, fd, bsp, model);
     }
 
@@ -6042,19 +6170,25 @@ static bool VK_Entity_AddBspModel(const entity_t *ent, const refdef_t *fd, const
             }
         }
 
+        const mtexinfo_t *anim_tex =
+            VK_Entity_ResolveBspFaceTexinfo(bsp, face, ent, fd);
         float inv_tex_w = 1.0f;
         float inv_tex_h = 1.0f;
         VkDescriptorSet set = VK_NULL_HANDLE;
         bool texture_transparent = false;
         bool has_glowmap = false;
-        if (!VK_Entity_GetBspFaceTexture(bsp, face, &set,
-                                         &inv_tex_w, &inv_tex_h,
-                                         &texture_transparent,
-                                         &has_glowmap)) {
+        if (!VK_Entity_GetBspTexinfoTexture(bsp, anim_tex, &set,
+                                            &inv_tex_w, &inv_tex_h,
+                                            &texture_transparent,
+                                            &has_glowmap)) {
             continue;
         }
         if (!set) {
             continue;
+        }
+        if (surf_flags & SURF_N64_UV) {
+            inv_tex_w *= 0.5f;
+            inv_tex_h *= 0.5f;
         }
 
         float alpha_f = VK_Entity_Alpha(ent);
@@ -6148,10 +6282,16 @@ static bool VK_Entity_AddBspModel(const entity_t *ent, const refdef_t *fd, const
                 };
                 VK_Entity_TransformPointWithTransform(&transform, local, tri[k].pos);
 
-                float u = DotProduct(local, face->texinfo->axis[0]) + face->texinfo->offset[0];
-                float v = DotProduct(local, face->texinfo->axis[1]) + face->texinfo->offset[1];
-                tri[k].uv[0] = u * inv_tex_w;
-                tri[k].uv[1] = v * inv_tex_h;
+                const double tc_s = (double)local[0] * face->texinfo->axis[0][0] +
+                                    (double)local[1] * face->texinfo->axis[0][1] +
+                                    (double)local[2] * face->texinfo->axis[0][2] +
+                                    face->texinfo->offset[0];
+                const double tc_t = (double)local[0] * face->texinfo->axis[1][0] +
+                                    (double)local[1] * face->texinfo->axis[1][1] +
+                                    (double)local[2] * face->texinfo->axis[1][2] +
+                                    face->texinfo->offset[1];
+                tri[k].uv[0] = (float)(tc_s * inv_tex_w);
+                tri[k].uv[1] = (float)(tc_t * inv_tex_h);
                 if (face_lightmapped) {
                     vec2_t lm_uv;
                     VK_World_GetFaceLightmapUV(face, local, lm_uv);
