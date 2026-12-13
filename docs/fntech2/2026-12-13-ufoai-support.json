@@ -1,0 +1,139 @@
+{
+  "record": "2026-12-13-ufoai-support",
+  "schema_version": 1,
+  "date": "2026-12-13",
+  "title": "UFO: Alien Invasion 2.5 (ufoai) full support, unified OpenGL/Vulkan R_Mesh3D parity, official 32-bit game.dll hosting, XML .savx saves, and bidirectional TCP Protocol 18 interop",
+  "base_commit": "960ccb3d",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "ufoai_reference_commit": "59e97870caaab03960e4ea7d16b2de3c18898c94",
+  "host": {
+    "os": "Windows 11",
+    "toolchain": "MSVC 19.50.35724 (VS 18 Insiders)",
+    "opengl_device": "Intel(R) Iris(R) Xe Graphics",
+    "vulkan_device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "audio": "OpenAL Soft WASAPI",
+    "architectures_built": ["x86", "x86_64"]
+  },
+  "retail_install": {
+    "edition": "UFO: Alien Invasion 2.5 official Windows release",
+    "base_game": "base",
+    "native_module": "base/game.dll (Win32 x86, GAME_API_VERSION = 10, sizeof(game_import_t) = 332, offsetof(Trace) = 0x2c)",
+    "pk3_archives_mounted": 11,
+    "pk3_files_mounted": 8092
+  },
+  "automated_tests": {
+    "win32_meson_passed": 18,
+    "win32_meson_total": 18,
+    "win64_meson_passed": 18,
+    "win64_meson_total": 18,
+    "vk_shaders_validated": 75,
+    "vk_shader_headers": 9,
+    "pytest_passed": 86,
+    "pytest_total": 86
+  },
+  "live_probes": [
+    {
+      "name": "ufoai_win32_dedicated_rma_village2",
+      "arch": "x86",
+      "profile": "ufoai",
+      "module": "base/game.dll",
+      "map": "+village2",
+      "rma_tiles": 26,
+      "scripts_parsed": 58,
+      "ai_actors_spawned": 10,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "ufoai_win32_main_menu_gl_vk_parity",
+      "arch": "x86",
+      "profile": "ufoai",
+      "renderers": ["opengl", "vulkan"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "ufoai_win32_campaign_geoscape_base_equipment_savx_live_switch",
+      "arch": "x86",
+      "profile": "ufoai",
+      "renderers": ["opengl", "vulkan"],
+      "live_renderer_switches": ["opengl->vulkan", "vulkan->opengl"],
+      "savx_file": "slot0.savx",
+      "savx_xml_bytes": 97199,
+      "savx_gzip_bytes": 8641,
+      "subsystems_restored": 21,
+      "cross_process_load": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "ufoai_win32_battlescape_africa_gl_to_vk_live_switch",
+      "arch": "x86",
+      "profile": "ufoai",
+      "module": "base/game.dll",
+      "map": "+africa",
+      "triangles": 16706,
+      "renderers": ["opengl", "vulkan"],
+      "bilinear_lightmaps_verified": true,
+      "submodels_verified": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "ufoai_interop_dirA_fntech2_vk_to_official_ufoded",
+      "arch": "x86",
+      "profile": "ufoai",
+      "renderer": "vulkan",
+      "protocol": 18,
+      "transport": "tcp",
+      "tcp_port": 27915,
+      "peer": "official UFO:AI 2.5 ufoded.exe",
+      "map": "+village2",
+      "triangles": 47502,
+      "team_joined": 2,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "ufoai_interop_dirB_official_ufo_to_fntech2_ded",
+      "arch": "x86",
+      "profile": "ufoai",
+      "module": "base/game.dll",
+      "protocol": 18,
+      "transport": "tcp",
+      "tcp_port": 27910,
+      "peer": "official UFO:AI 2.5 ufo.exe",
+      "team_assigned": 1,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "ufoai_win64_pe_architecture_mismatch_diagnostic",
+      "arch": "x86_64",
+      "profile": "ufoai",
+      "module": "base/game.dll",
+      "expected_error": "Win32 error 193 (32-bit x86 PE in 64-bit x64 process)",
+      "exit_code": 1,
+      "result": "pass"
+    },
+    {
+      "name": "ufoai_win32_launcher_discovery_and_emblem",
+      "arch": "x86",
+      "profile": "ufoai",
+      "executable": "fntech2-launcher.exe",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "multi_profile_non_regression",
+      "profiles": ["q2re", "q2", "q2-test", "q1"],
+      "exit_code": 0,
+      "result": "pass"
+    }
+  ],
+  "open_limits": [
+    "Official Windows UFO:AI 2.5 ships 32-bit x86 base/game.dll (requires win32-dev on Windows; 64-bit builds require a matching 64-bit game.dll/game.so).",
+    "Equipment UI soldier portrait model exhibits a minor vertical offset relative to its UI clip rectangle (3D weapons/magazines/medikit render cleanly).",
+    "Full end-to-end multi-month campaign playthrough (interception, base defense, research tree completion, alien base assault), subjective physical audio checks, and Linux/macOS live builds remain open."
+  ]
+}

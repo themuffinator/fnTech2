@@ -33,6 +33,7 @@ typedef enum fntech2_profile_id_e {
     FNTECH2_PROFILE_PAINTBALL2,
     FNTECH2_PROFILE_Q1,
     FNTECH2_PROFILE_Q1RE,
+    FNTECH2_PROFILE_UFOAI,
     FNTECH2_PROFILE_COUNT
 } fntech2_profile_id_t;
 
@@ -46,7 +47,8 @@ typedef enum fntech2_title_id_e {
     FNTECH2_TITLE_DDAY,
     FNTECH2_TITLE_PAINTBALL2,
     FNTECH2_TITLE_QUAKE1,
-    FNTECH2_TITLE_QUAKE1_RERELEASE
+    FNTECH2_TITLE_QUAKE1_RERELEASE,
+    FNTECH2_TITLE_UFOAI
 } fntech2_title_id_t;
 
 typedef enum fntech2_module_abi_e {
@@ -58,7 +60,8 @@ typedef enum fntech2_module_abi_e {
     FNTECH2_MODULE_ABI_AQTION,
     FNTECH2_MODULE_ABI_DDAY,
     FNTECH2_MODULE_ABI_PAINTBALL2,
-    FNTECH2_MODULE_ABI_QUAKEC
+    FNTECH2_MODULE_ABI_QUAKEC,
+    FNTECH2_MODULE_ABI_UFOAI
 } fntech2_module_abi_t;
 
 typedef enum fntech2_discovery_mode_e {
@@ -97,7 +100,8 @@ enum {
     FNTECH2_MARKER_PAINTBALL2       = 1u << 8,
     FNTECH2_MARKER_Q1               = 1u << 9,
     FNTECH2_MARKER_Q1RE             = 1u << 10,
-    FNTECH2_MARKER_UNRECOGNIZED_PAK = 1u << 11
+    FNTECH2_MARKER_UFOAI            = 1u << 11,
+    FNTECH2_MARKER_UNRECOGNIZED_PAK = 1u << 12
 };
 
 enum {
@@ -117,7 +121,8 @@ enum {
     FNTECH2_PROTO_FAMILY_AQTION     = 1u << 6,
     FNTECH2_PROTO_FAMILY_DDAY       = 1u << 7,
     FNTECH2_PROTO_FAMILY_PAINTBALL2 = 1u << 8,
-    FNTECH2_PROTO_FAMILY_Q1         = 1u << 9
+    FNTECH2_PROTO_FAMILY_Q1         = 1u << 9,
+    FNTECH2_PROTO_FAMILY_UFOAI      = 1u << 10
 };
 
 #define FNTECH2_MAX_PROFILE_ALIASES 4
@@ -220,6 +225,7 @@ bool Com_GameIsDDay(void);
 bool Com_GameIsPaintball2(void);
 bool Com_GameIsQ1(void);
 bool Com_GameIsQ1RE(void);
+bool Com_GameIsUfoAI(void);
 
 unsigned Com_ProtocolFamilyForVersion(int protocol);
 bool Com_GameProfileAllowsProtocol(const fntech2_game_profile_t *profile, int protocol);

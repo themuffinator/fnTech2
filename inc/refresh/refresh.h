@@ -370,6 +370,65 @@ void        R_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
                               qhandle_t texture, r_ui_blend_t blend,
                               const clipRect_t *scissor_px);
 
+// Unified 3D batched mesh API (OpenGL + Vulkan parity) used by multi-tile
+// tactical/geoscape/UI-3D renderers such as UFO: Alien Invasion.
+typedef struct {
+    float       pos[3];
+    float       normal[3];
+    float       uv[2];
+    float       lm_uv[2];
+    uint32_t    rgba;
+} r_mesh3d_vertex_t;
+
+typedef enum {
+    R_M3D_NONE         = 0,
+    R_M3D_DEPTH_TEST   = BIT(0),
+    R_M3D_DEPTH_WRITE  = BIT(1),
+    R_M3D_CULL_BACK    = BIT(2),
+    R_M3D_CULL_FRONT   = BIT(3),
+    R_M3D_BLEND_ALPHA  = BIT(4),
+    R_M3D_BLEND_ADD    = BIT(5),
+    R_M3D_BLEND_FILTER = BIT(6),
+    R_M3D_LIGHTMAP     = BIT(7),
+    R_M3D_LIT          = BIT(8),
+    R_M3D_ALPHA_TEST   = BIT(9),
+    R_M3D_LINES        = BIT(10),
+    R_M3D_DOUBLE_LIGHT = BIT(11),
+    R_M3D_SECOND_ALPHA = BIT(12),
+} r_mesh3d_flags_t;
+
+typedef struct {
+    int         x, y, width, height; // viewport in physical pixels (top-left origin)
+    float       proj_matrix[16];     // OpenGL column-major 4x4 (perspective or ortho)
+    float       view_matrix[16];     // OpenGL column-major 4x4
+    float       light_dir[3];        // world-space directional light vector
+    float       ambient_rgb[3];
+    float       diffuse_rgb[3];
+    bool        clear_color;
+    bool        clear_depth;
+    float       clear_rgba[4];
+    bool        enable_scissor;
+    clipRect_t  scissor_px;          // top-left origin physical pixels
+} r_mesh3d_view_t;
+
+typedef struct {
+    uint32_t    handle;
+} r_mesh3d_geom_t;
+
+void            R_Mesh3D_BeginView(const r_mesh3d_view_t *view);
+r_mesh3d_geom_t R_Mesh3D_Compile(const r_mesh3d_vertex_t *verts, uint32_t num_verts,
+                                 const uint32_t *indices, uint32_t num_indices);
+void            R_Mesh3D_DrawCompiled(r_mesh3d_geom_t geom, const float *model_mat4,
+                                      qhandle_t texture, qhandle_t lightmap,
+                                      uint32_t flags, const float color[4]);
+void            R_Mesh3D_Release(r_mesh3d_geom_t geom);
+void            R_Mesh3D_DrawImmediate(const r_mesh3d_vertex_t *verts, uint32_t num_verts,
+                                       const uint32_t *indices, uint32_t num_indices,
+                                       const float *model_mat4, qhandle_t texture,
+                                       qhandle_t lightmap, uint32_t flags,
+                                       const float color[4]);
+void            R_Mesh3D_EndView(void);
+
 // video mode and refresh state management entry points
 void    R_BeginFrame(void);
 void    R_EndFrame(void);

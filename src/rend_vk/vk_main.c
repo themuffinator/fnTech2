@@ -20,6 +20,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "vk_alloc.h"
 #include "vk_debug.h"
 #include "vk_entity.h"
+#include "vk_mesh3d.h"
 #include "vk_postprocess.h"
 #include "vk_shadow.h"
 #include "vk_ui.h"
@@ -517,6 +518,14 @@ static bool VK_LoadPaletteFromColormap(void)
 
 static void VK_InitPalette(void)
 {
+    if (Com_GameIsUfoAI()) {
+        for (int i = 0; i < 255; i++) {
+            d_8to24table[i] = COLOR_RGB(i, i, i).u32;
+        }
+        d_8to24table[255] = COLOR_RGBA(0, 0, 0, 0).u32;
+        return;
+    }
+
     if (Com_GameIsQ1()) {
         if (!Q1_Palette_Load()) {
             Com_WPrintf("Vulkan: couldn't load gfx/palette.lmp; using fallback grayscale palette for q1.\n");
@@ -6430,6 +6439,44 @@ static void VK_R_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
                        tx, ty, transform_4x4, texture, blend, scissor_px);
 }
 
+static void VK_R_Mesh3D_BeginView(const r_mesh3d_view_t *view)
+{
+    VK_Mesh3D_BeginView(view);
+}
+
+static r_mesh3d_geom_t VK_R_Mesh3D_Compile(const r_mesh3d_vertex_t *verts, uint32_t num_verts,
+                                           const uint32_t *indices, uint32_t num_indices)
+{
+    return VK_Mesh3D_Compile(verts, num_verts, indices, num_indices);
+}
+
+static void VK_R_Mesh3D_DrawCompiled(r_mesh3d_geom_t geom, const float *model_mat4,
+                                     qhandle_t texture, qhandle_t lightmap,
+                                     uint32_t flags, const float color[4])
+{
+    VK_Mesh3D_DrawCompiled(geom, model_mat4, texture, lightmap, flags, color);
+}
+
+static void VK_R_Mesh3D_Release(r_mesh3d_geom_t geom)
+{
+    VK_Mesh3D_Release(geom);
+}
+
+static void VK_R_Mesh3D_DrawImmediate(const r_mesh3d_vertex_t *verts, uint32_t num_verts,
+                                      const uint32_t *indices, uint32_t num_indices,
+                                      const float *model_mat4, qhandle_t texture,
+                                      qhandle_t lightmap, uint32_t flags,
+                                      const float color[4])
+{
+    VK_Mesh3D_DrawImmediate(verts, num_verts, indices, num_indices,
+                            model_mat4, texture, lightmap, flags, color);
+}
+
+static void VK_R_Mesh3D_EndView(void)
+{
+    VK_Mesh3D_EndView();
+}
+
 static void VK_R_TileClear(int x, int y, int w, int h, qhandle_t pic)
 {
     VK_UI_TileClear(x, y, w, h, pic);
@@ -6670,6 +6717,12 @@ static const refexport_t vk_ref_export = {
     .UI_RenderGeometry = VK_R_UI_RenderGeometry,
     .UI_ReleaseGeometry = VK_R_UI_ReleaseGeometry,
     .UI_DrawGeometry = VK_R_UI_DrawGeometry,
+    .Mesh3D_BeginView = VK_R_Mesh3D_BeginView,
+    .Mesh3D_Compile = VK_R_Mesh3D_Compile,
+    .Mesh3D_DrawCompiled = VK_R_Mesh3D_DrawCompiled,
+    .Mesh3D_Release = VK_R_Mesh3D_Release,
+    .Mesh3D_DrawImmediate = VK_R_Mesh3D_DrawImmediate,
+    .Mesh3D_EndView = VK_R_Mesh3D_EndView,
     .BeginFrame = VK_R_BeginFrame,
     .EndFrame = VK_R_EndFrame,
     .ModeChanged = VK_R_ModeChanged,

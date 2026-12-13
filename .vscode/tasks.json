@@ -51,7 +51,7 @@
         "$gcc",
         "$msCompile"
       ],
-      "detail": "Configure Windows x86 development build (classic q2, q2-demo, q2-test, gravitybone, paintball2, q1/q1re)."
+      "detail": "Configure Windows x86 development build (classic q2, q2-demo, q2-test, gravitybone, paintball2, ufoai, q1/q1re)."
     },
     {
       "label": "meson: build win32-dev",
@@ -458,6 +458,36 @@
         "reveal": "always",
         "panel": "dedicated"
       }
+    },
+    {
+      "label": "run: ufoai listen",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.exe",
+      "args": ["+set", "dedicated", "0", "+set", "com_gameProfile", "ufoai", "+set", "basedir", "${input:ufoaiInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/ufoai/${input:renderer}", "+set", "vid_fullscreen", "0", "+set", "r_renderer", "${input:renderer}", "+set", "vid_geometry", "${input:windowGeometry}", "+set", "s_enable", "${input:audioBackend}", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win32-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x86 development binary for UFO: Alien Invasion 2.5 with an isolated home.",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
+    },
+    {
+      "label": "run: ufoai dedicated",
+      "type": "process",
+      "command": "${workspaceFolder}\\meson\\build\\win32-dev\\fntech2.ded.exe",
+      "args": ["+set", "com_gameProfile", "ufoai", "+set", "basedir", "${input:ufoaiInstallPath}", "+set", "homedir", "${workspaceFolder}/.tmp/vscode/ufoai/dedicated", "+set", "logfile", "${input:launchLog}", "+set", "logfile_flush", "1", "+set", "developer", "${input:launchDeveloper}"],
+      "options": {
+        "cwd": "${workspaceFolder}\\meson\\build\\win32-dev"
+      },
+      "problemMatcher": [],
+      "detail": "Launch already-built Windows x86 dedicated server for UFO: Alien Invasion 2.5 (TCP Protocol 18).",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      }
     }
   ],
   "inputs": [
@@ -526,6 +556,12 @@
       "type": "promptString",
       "description": "Read-only Digital Paint: Paintball 2 Build 48 installation containing pball",
       "default": "E:\\Games\\Paintball2"
+    },
+    {
+      "id": "ufoaiInstallPath",
+      "type": "promptString",
+      "description": "Read-only UFO: Alien Invasion 2.5 installation containing base/0*.pk3 and base/game.dll",
+      "default": "C:\\Program Files (x86)\\UFOAI-2.5"
     },
     {
       "id": "renderer",

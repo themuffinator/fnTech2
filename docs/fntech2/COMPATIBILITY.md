@@ -1,7 +1,7 @@
 # fnTech2 compatibility ledger
 
-All eleven registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`) are accessible in every build.
+All twelve registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `ufoai`) are accessible in every build.
 Experimental status describes incomplete compatibility evidence, not a startup
 restriction.
 Native-module architecture requirements (32-bit x86 vs 64-bit x64) and every
@@ -26,6 +26,7 @@ immutable startup profiles:
 | AQtion (Action Quake 2 Standalone / Steam App `1978800`) | `aqtion` (`aq2`, `action`) | Playable (Win64 `gamex86_64.dll` & Win32 `gamex86.dll` via AQ2-TNG ABI). Live-verified standalone `action/` `base_game` on Win64 & Win32 OpenGL, `action/win64/` subfolder lookup, `teamplay 1` menu, `aq2rtx.pkz` MD3 viewmodels, and Win64 Protocol `36` MP; Steam AQtion content pack & Vulkan re-check remain `PARTIAL`. |
 | D-Day: Normandy (Standalone WWII Q2PRO FPS) | `dday` (`dday-normandy`, `normandy`) | Playable (Win64 `gamex86_64.dll` / `.real.dll` & Win32 `gamex86.dll` via `InFerYes/dday` ABI). Live-verified standalone `dday/` `base_game` on Win64 OpenGL & native Vulkan and Win32 OpenGL, `dday/ents/*.ent` & `dday/motd.txt` scoped CWD loading, Team & Class menus, and Win64 Protocol `36` MP; full upstream `DDaynormandyFPS` asset pack & public servers remain `PARTIAL`. |
 | Digital Paint: Paintball 2 (Standalone Q2 FPS) | `paintball2` (`pb2`, `pball`, `dpball`) | Playable (Win32 x86 official Build 48 `pball\gamex86.dll` + `dp_botlib.dll`). Live-verified standalone `pball/` `base_game` on OpenGL & native Vulkan (`arenaball`, `castle1`, `pb2dm1`, 6-map ded sweep), SKM1+SKP multi-mesh skeletal players & weapons, `hr4/` textures & HD skyboxes, native Paintball 2 HUD, Protocol `34` `.dm2` demos, and live Protocol `34` retail server interop (Direction A); retail graphical client Direction B & custom `.txt` menus/scoreboard UI remain `PARTIAL`. |
+| UFO: Alien Invasion 2.5 (Standalone Tactical Strategy) | `ufoai` (`ufo`, `ufo-ai`, `ufoalieninvasion`) | Playable (Win32 x86 official 32-bit `base/game.dll` API v10). Live-verified standalone `base/` (`11` `0*.pk3` / `8,092` files), BSP v78 multi-tile RMA, Main Menu, 3D Earth Geoscape & 2D flat map, PHALANX Base, Equipment, cross-process gzipped XML `.savx` saves, 3D Battlescape (`+africa` with bilinear lightmaps, soldiers, and Ortnok), live OpenGL ↔ Vulkan switching, FreeType 2 fonts + GNU `.mo` i18n, launcher discovery/emblem, Win64 honest PE mismatch diagnostic, and bidirectional TCP Protocol `18` interop against official `ufoded.exe` & `ufo.exe`; full campaign playthrough, Equipment soldier portrait clip offset, and physical audio/controller checks remain `PARTIAL`. |
 
 **Full unified compatibility across all four initial profiles is not yet
 complete** (`q2-test` has closed its profile gates on Windows x86, while `q2`,
@@ -58,6 +59,32 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-13 (UFO: Alien Invasion 2.5 `ufoai` full support, unified OpenGL/Vulkan `R_Mesh3D` parity & bidirectional TCP Protocol `18` interop)**:
+  Registered the immutable `ufoai` startup profile (`base_game = "base"`,
+  aliases `ufo`/`ufo-ai`/`ufoalieninvasion`, `fntech2_ufoai.cfg`, `base/0*.pk3`
+  probing/mounting, launcher discovery + emerald saucer emblem), implemented
+  symmetric OpenGL (`src/refresh/mesh3d.c`) and Vulkan
+  (`src/rend_vk/vk_mesh3d.{h,c}`, `75` validated SPIR-V modules) `R_Mesh3D`
+  bridges with live `r_renderer` switching and zero direct OpenGL calls in
+  `src/ufoai/`, and adapted the complete GPL-2.0-or-later UFO:AI 2.5 runtime
+  (`ufoaiorg/ufoai` `59e97870`) onto fnTech2's shared OpenGL/Vulkan, OpenAL
+  Soft + FFmpeg, FreeType 2, SDL3/native input, self-contained XML DOM
+  (`src/ufoai/common/xml.cpp`), and self-contained GNU `.mo` i18n
+  (`src/ufoai/client/cl_i18n.cpp`) subsystems (zero `SDL 1.2`, `SDL_mixer`,
+  `SDL_ttf`, `mxml`, or `libintl`). Verified clean `win32-dev` and `win64-dev`
+  builds (`18/18` Meson tests each including `ufoai_compat_tests`, `86/86`
+  pytest), Win32 dedicated RMA (`+village2`, `26` tiles, `8,092` files, `58`
+  scripts, official 32-bit `base/game.dll`), OpenGL ↔ Vulkan visual parity and
+  live switching across Main Menu, 3D Earth Geoscape, 2D flat map, PHALANX Base,
+  Equipment, cross-process `.savx` (`slot0.savx`, `21` subsystems), and 3D
+  Battlescape (`+africa`, `16,706` tris, bilinear lightmaps, soldiers +
+  Ortnok), bidirectional TCP Protocol `18` interop against official `ufoded.exe`
+  (Direction A, Vulkan client) and `ufo.exe` (Direction B, `fntech2.ded.exe`),
+  Win64 honest PE mismatch diagnostic, `fntech2-launcher` discovery, and
+  `q2re`/`q2`/`q2-test`/`q1` non-regression
+  ([record](2026-12-13-ufoai-support.md)). Full end-to-end campaign playthrough,
+  Equipment soldier portrait clip alignment, and physical audio/controller
+  sign-off remain open.
 - **2026-12-12 (Quake II Rerelease `q2re`, classic `q2`, community mods & MVD/HTTP verification)**:
   Fixed `cgame` session lifecycle tracking (`CG_InitSession`/`CG_ShutdownSession`,
   `cl.attractloop` in `CG_CL_InAutoDemoLoop`), `cgame.c` KFont `scale` metrics
@@ -444,3 +471,14 @@ unresolved regressions.
 | Wire protocol (`34` PB2 extensions) & retail multiplayer interop | Live + Interop | `PARTIAL` | Interop Direction A (fnTech2 Win32 Vulkan → retail `paintball2.exe` Build 48 dedicated server on UDP `27922`, Protocol `34`, `0` spurious downloads) and `fntech2.exe` ↔ `fntech2.ded.exe` UDP `27923` Protocol `34` verified in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). Interop Direction B (retail graphical `paintball2.exe` client → `fntech2.ded`) blocked on this host inside retail `ref_pbgl.dll` startup. |
 | Demo playback & recording (`.dm2`, Protocol `34`) | Fixture + Live | `PASS` | Protocol `34` `record` → `stop` → `demo` round-trip (`8,727 B` `pb2_test.dm2`) verified on `arenaball` in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). |
 | Rendering (OpenGL & Vulkan SKM/skybox parity), HUD, menus & audio | Live | `PARTIAL` | OpenGL & native Vulkan visual parity (`arenaball`, `castle1`, `pb2dm1`, `1024×1024` `env/hr4/*.jpg` skyboxes with `CS_SKY` fog-suffix stripping and Vulkan `SURF_SKY \| SURF_NODRAW` portal fix, 7-mesh SKM1+SKP team players & weapons, native Paintball 2 HUD, OpenAL Soft WASAPI) verified in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). Custom Paintball 2 `.txt` menus, scoreboard/vote UI, 3D world flag indicators, `char_colors.tga` colored text, and `CS_SKY` fog activation remain open. |
+
+## UFO: Alien Invasion (`ufoai`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, `base/0*.pk3` marker probing & startup profile isolation | Unit + Fixture + Live | `PASS` | `ufoai` profile catalog, aliases, immutability, deterministic `base/` (`0base.pk3`/`0ufos.pk3`/`0maps.pk3`) probing without colliding with Q1/Q2 profiles, `fntech2_ufoai.cfg` isolation, and `fntech2-launcher` discovery & alien saucer emblem verified in `game_profile_tests`, `launcher_core_tests`, and [2026-12-13 UFO:AI support](2026-12-13-ufoai-support.md). |
+| Filesystem (`0*.pk3`), BSP v78 multi-tile RMA, `.ufo` scripts & i18n | Unit + Fixture + Live | `PASS` | Official `11` `0*.pk3` archives (`8,092` files), `58` `.ufo` scripts, `26`-tile `+village2` & `+africa` BSP v78 RMA assembly and 3D grid routing, FreeType 2 TrueType fonts, and self-contained GNU `.mo` catalog reader (LE/BE + corrupt rejection + `"en"` fallback) verified in `ufoai_compat_tests` and [2026-12-13 UFO:AI support](2026-12-13-ufoai-support.md). |
+| Native module ABI (`base/game.dll`, `GAME_API_VERSION = 10`) | Build (x86/x64) + Unit + Live | `PASS` | Win32 x86 `sizeof(game_import_t) == 332` and `offsetof(Trace) == 0x2c` invariants verified in `ufoai_compat_tests`; unmodified official 32-bit `base/game.dll` executed cleanly in `fntech2.ded.exe` and `fntech2.exe` (Battlescape & Multiplayer), and Win64 `fntech2.ded.exe` rejected 32-bit `base/game.dll` cleanly with an actionable `Win32 error 193` diagnostic in [2026-12-13 UFO:AI support](2026-12-13-ufoai-support.md). |
+| Wire protocol (TCP Protocol `18`) & bidirectional official interop | Unit + Live + Interop | `PASS` | `dbuffer` / `NET_Write*` / `NET_Read*` codecs verified in `ufoai_compat_tests`, and live bidirectional TCP Protocol `18` multiplayer interop verified in both Direction A (fnTech2 Win32 Vulkan client ↔ official `ufoded.exe` on `127.0.0.1:27915`, `26`-tile `+village2`) and Direction B (official `ufo.exe` ↔ fnTech2 Win32 `fntech2.ded.exe` hosting official `base/game.dll` on `127.0.0.1:27910`) in [2026-12-13 UFO:AI support](2026-12-13-ufoai-support.md). |
+| Campaign, Geoscape, Bases, Equipment & XML `.savx` saves | Unit + Live | `PARTIAL` | Self-contained C++ XML DOM (serialization, escaping, child-before-parent delete safety, malformed XML rejection) verified in `ufoai_compat_tests`; live 3D Earth Geoscape, 2D flat map, PHALANX Base, Equipment, and cross-process gzipped `slot0.savx` (`97,199 B` XML / `8,641 B` gzipped, `21` subsystems restored) verified in [2026-12-13 UFO:AI support](2026-12-13-ufoai-support.md). Full multi-month campaign playthrough (interception, base defense, research completion, alien base assault) remains open. |
+| Rendering (OpenGL & Vulkan `R_Mesh3D` parity), UI, audio & input | Live | `PARTIAL` | Pixel-identical OpenGL (Intel Iris Xe) and native Vulkan (NVIDIA RTX 4060) rendering and zero-leak live `r_renderer` switching verified across Main Menu, 3D Earth Geoscape, 2D map, PHALANX Base, Equipment, 3D Battlescape (`+africa`, `16,706` tris, bilinear lightmaps, submodels, soldiers & Ortnok), and MP lobby, plus OpenAL Soft + FFmpeg audio init, in [2026-12-13 UFO:AI support](2026-12-13-ufoai-support.md). Minor Equipment soldier portrait vertical clip offset and subjective physical audio/controller checks remain open. |

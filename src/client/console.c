@@ -663,6 +663,12 @@ Con_RegisterMedia
 */
 void Con_RegisterMedia(void)
 {
+    if (Com_GameIsUfoAI()) {
+        con.charsetImage = R_RegisterFont("/fonts/default.tga");
+        con.backImage = 0;
+        return;
+    }
+
     if (Com_GameIsQ1()) {
         con.charsetImage = Q1_GetConcharsFont();
         con.backImage = Q1_GetConbackPic();
@@ -845,8 +851,12 @@ static void Con_DrawSolidConsole(void)
 
 // draw the background
     if (cls.state < ca_active || (cls.key_dest & KEY_MENU) || con_alpha->value) {
-        R_DrawKeepAspectPic(0, vislines - con.vidHeight,
-                            con.vidWidth, con.vidHeight, color, con.backImage);
+        if (con.backImage) {
+            R_DrawKeepAspectPic(0, vislines - con.vidHeight,
+                                con.vidWidth, con.vidHeight, color, con.backImage);
+        } else {
+            R_DrawFill32(0, 0, con.vidWidth, vislines, COLOR_RGBA(12, 18, 16, 224));
+        }
     }
 
 // draw the text
@@ -1017,7 +1027,7 @@ void Con_RunConsole(void)
         return;
     }
 
-    if (!(cls.key_dest & KEY_MENU)) {
+    if (!(cls.key_dest & KEY_MENU) && !Com_GameIsUfoAI()) {
         if (cls.state == ca_disconnected) {
             // draw fullscreen console
             con.destHeight = con.currentHeight = 1;
@@ -1052,9 +1062,14 @@ SCR_DrawConsole
 */
 void Con_DrawConsole(void)
 {
+    if (Com_GameIsUfoAI() && !(cls.key_dest & KEY_CONSOLE) && con.currentHeight <= 0.0f) {
+        return;
+    }
     R_SetScale(con.scale);
     Con_DrawSolidConsole();
-    Con_DrawNotify();
+    if (!Com_GameIsUfoAI()) {
+        Con_DrawNotify();
+    }
     R_SetScale(1.0f);
 }
 

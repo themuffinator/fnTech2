@@ -61,6 +61,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | `aqtion` | `aq2`, `action`, `actionquake2` | `action` | Steam App `1978800` / local | Q2PRO `36`, R1Q2 `35`, Vanilla `34`, `26`–`34` demos | Classic `GetGameAPI` v3 (`gamex86_64`/`gamex64`/`gamex86` in `action/` or `action/<platform>/`, x64/x86) |
 | `dday` | `dday-normandy`, `ddaynormandy`, `normandy` | `dday` | Explicit (`-1`) / local | Q2PRO `36`, R1Q2 `35`, Vanilla `34`, `26`–`34` demos | Classic `GetGameAPI` v3 (`gamex86_64`/`gamex86` + `.real` fallback in `dday/` or `dday/<platform>/`, x64/x86) |
 | `paintball2` | `pb2`, `pball`, `dpball` | `pball` | Explicit (`-1`) / local | Vanilla `34` (PB2 extensions), Q2PRO `36`, `26`–`34` demos | Classic `GetGameAPI` v3 (`pball/gamex86.dll` + `dp_botlib.dll`, Windows x86) |
+| `ufoai` | `ufo`, `ufo-ai`, `ufoalieninvasion` | `base` | Explicit (`-1`) / local | UFO:AI TCP Protocol `18` (port `27910`) | UFO:AI 2.5 `GetGameAPI` v10 (`base/game.dll`, Windows x86; 64-bit `game.dll`/`game.so` on x64) |
 
 ### Selection, launcher, and immutability
 
@@ -95,7 +96,7 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
 
 [`src/common/files.c`](../../src/common/files.c) mounts `.pak`, `.pkz`, and
 `.kpf` archives under the active profile's `FS_BaseGame()` directory (`id1`,
-`baseq2`, `action`, `dday`, or `pball`, exposing `FS_ServerGameDir()` for
+`baseq2`, `action`, `dday`, `pball`, or `base`, exposing `FS_ServerGameDir()` for
 server info and downloads) using
 natural sorting (`src/common/natsort.c`, matching Rerelease precedence) and
 embeds `fntech2.menu` (with a `q2repro.menu` compatibility alias). `FS_FindBaseDir`
@@ -156,6 +157,18 @@ without overwriting it with the Windows `Saved Games` rerelease path.
   (`q1_net.c`), and Q1 client/demos/Status Bar/Menus (`q1_cl_parse.c`,
   `q1_cl_main.c`, `q1_sbar.c`, `q1_menu.c`) feeding both the OpenGL and Vulkan
   renderers.
+- [`inc/ufoai/ufoai_bridge.h`](../../inc/ufoai/ufoai_bridge.h) and
+  `src/ufoai/` implement the UFO: Alien Invasion 2.5 (`ufoai`) runtime when the
+  `ufoai` startup profile is selected: BSP v78 multi-tile loading, Random Map
+  Assembly (`sv_rma`), 3D grid routing/tracing, `.ufo` script parser, native
+  `base/game.dll` (`GAME_API_VERSION = 10`) server boundary with PE/ELF
+  architecture checking, TCP Protocol `18` networking, Battlescape, Campaign
+  (`HARD_LINKED_CGAME=1`: 3D Earth Geoscape, 2D map, PHALANX bases, research,
+  equipment, and self-contained C++ XML `.savx` saves), self-contained GNU `.mo`
+  i18n (`cl_i18n.cpp`), FreeType 2 TrueType font rasterizer, OpenAL Soft +
+  FFmpeg audio bridge, and declarative UI engine driving fnTech2's unified
+  OpenGL (`src/refresh/mesh3d.c`) and Vulkan (`src/rend_vk/vk_mesh3d.{h,c}`)
+  `R_Mesh3D`/`R_UI` renderer bridge with live `r_renderer` switching.
 - [`src/client/cgame.c`](../../src/client/cgame.c) and
   [`src/client/cgame_classic.c`](../../src/client/cgame_classic.c) host
   rerelease `GetCGameAPI` and classic/Blendo client-side presentation
@@ -258,10 +271,10 @@ engine-only distributions (maintainer details in
 
 - `meson test -C <builddir>` runs C/C++ unit tests (`game_profile_tests`,
   `q2_classic_compat_tests`, `kmq2_abi_tests`, `skm_tests`, `q1_compat_tests`,
-  `input_policy_tests`, `presets_tests`, `rmlui_core_tests`, `aspect_tests`,
-  `sdl3_tests`, `renderer_tests`, `launcher_core_tests`, `bot_core_tests`,
-  `bot_nav_tests`, `bot_combat_tests`, `libpng:pngtest`); `rmlui_bench`
-  benchmarks RmlUi frame and layout budgets across 720p–4K.
+  `ufoai_compat_tests`, `input_policy_tests`, `presets_tests`, `rmlui_core_tests`,
+  `aspect_tests`, `sdl3_tests`, `renderer_tests`, `launcher_core_tests`,
+  `bot_core_tests`, `bot_nav_tests`, `bot_combat_tests`, `libpng:pngtest`);
+  `rmlui_bench` benchmarks RmlUi frame and layout budgets across 720p–4K.
 - `tests/bot_soak_test.py` runs headless multi-bot soak and p95 frame-time
   verification against user-supplied retail installations with isolated
   `.tmp/` home directories.

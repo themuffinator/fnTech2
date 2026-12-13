@@ -87,6 +87,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
     X(vkCmdBindPipeline) \
     X(vkCmdBindVertexBuffers) \
     X(vkCmdBlitImage) \
+    X(vkCmdClearAttachments) \
     X(vkCmdClearColorImage) \
     X(vkCmdCopyBuffer) \
     X(vkCmdCopyBufferToImage) \
@@ -233,6 +234,7 @@ bool QVK_IsLoaded(void);
 #define vkCmdBindPipeline                         qvkCmdBindPipeline
 #define vkCmdBindVertexBuffers                    qvkCmdBindVertexBuffers
 #define vkCmdBlitImage                            qvkCmdBlitImage
+#define vkCmdClearAttachments                     qvkCmdClearAttachments
 #define vkCmdClearColorImage                      qvkCmdClearColorImage
 #define vkCmdCopyBuffer                           qvkCmdCopyBuffer
 #define vkCmdCopyBufferToImage                    qvkCmdCopyBufferToImage

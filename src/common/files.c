@@ -3909,7 +3909,8 @@ void FS_AddConfigFiles(bool init)
     const char *config_file = Com_GameConfigFile();
     if (Com_GameIsPaintball2())
         Com_AddConfigFile("configs/" COM_DEFAULT_CFG, flag);
-    Com_AddConfigFile(COM_DEFAULT_CFG, flag);
+    if (!Com_GameIsUfoAI())
+        Com_AddConfigFile(COM_DEFAULT_CFG, flag);
     Com_AddConfigFile(config_file ? config_file : COM_CONFIG_CFG, FS_TYPE_REAL | flag);
 
     // autoexec.cfg is executed twice, first from basedir and then from

@@ -39,6 +39,7 @@ const fntech2_game_title_t g_titles[] = {
     { FNTECH2_TITLE_PAINTBALL2,       "paintball2",  "Digital Paint: Paintball 2" },
     { FNTECH2_TITLE_QUAKE1,           "q1",          "Quake" },
     { FNTECH2_TITLE_QUAKE1_RERELEASE, "q1re",        "Quake Rerelease" },
+    { FNTECH2_TITLE_UFOAI,            "ufoai",       "UFO: Alien Invasion" },
 };
 
 const fntech2_game_profile_t g_profiles[] = {
@@ -382,6 +383,37 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_arch           */ "any",
         /* protocols_summary         */ "15 (NetQuake), 666 (FitzQuake), 999 (RMQ), .dem demos",
         /* status_summary            */ "Experimental (2021 Quake Rerelease rerelease/ + QuakeEX.kpf profile; full Q1-06 content parity open)",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_UFOAI,
+        /* title_id                  */ FNTECH2_TITLE_UFOAI,
+        /* key                       */ "ufoai",
+        /* aliases                   */ { "ufo", "ufo-ai", "ufoalieninvasion", nullptr },
+        /* title                     */ "UFO: Alien Invasion",
+        /* base_game                 */ "base",
+        /* config_file               */ "fntech2_ufoai.cfg",
+        /* server_config_file        */ "fntech2_ufoai_server.cfg",
+        /* steam_app_id              */ nullptr,
+        /* steam_install_dir         */ nullptr,
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_EXPLICIT,
+        /* module_abi                */ FNTECH2_MODULE_ABI_UFOAI,
+        /* install_marker            */ FNTECH2_MARKER_UFOAI,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PK3,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_UFOAI,
+        /* preferred_protocol        */ 18,
+        /* max_clients               */ 32,
+        /* max_edicts                */ 1024,
+        /* max_models                */ 256,
+        /* max_sounds                */ 256,
+        /* max_images                */ 256,
+        /* max_stats                 */ 32,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "game.dll",
+        /* retail_win_arch           */ "x86",
+        /* protocols_summary         */ "18 (UFO:AI 2.5 TCP stream protocol on port 27910)",
+        /* status_summary            */ "Playable (UFO:AI 2.5 Campaign Geoscape, Skirmish, Battlescape, UI, XML saves, Win32 official game.dll / native game module, OpenGL & Vulkan)",
     },
 };
 
@@ -1213,6 +1245,64 @@ unsigned ClassifyPaintball2Dir(const stdfs::path &pball_dir)
     return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
 }
 
+bool EntriesHaveUfoAIMarkers(const std::vector<ArchiveEntryInfo> &entries)
+{
+    return HasEntry(entries, "ufos/campaign.ufo") ||
+           HasEntry(entries, "ufos/weapons.ufo") ||
+           HasEntry(entries, "ufos/ui/main.ufo") ||
+           HasEntry(entries, "ufos/basemanagement.ufo") ||
+           HasEntry(entries, "ufos/research.ufo") ||
+           HasEntry(entries, "ufos/version.ufo");
+}
+
+/*
+ * Classify a standalone UFO: Alien Invasion `base/` directory.
+ * Official UFO:AI 2.5 distributes `0ufos.pk3` (and `0base.pk3`, `0maps.pk3`,
+ * `0models.pk3`, etc.) or loose `base/ufos/*.ufo` scripts.
+ */
+unsigned ClassifyUfoAIDir(const stdfs::path &base_dir)
+{
+    if (base_dir.empty() || !IsDirectory(base_dir)) {
+        return FNTECH2_MARKER_NONE;
+    }
+
+    const stdfs::path ufos_dir = ResolveCaseInsensitiveEntry(base_dir, "ufos", true);
+    if (!ufos_dir.empty() &&
+        (!ResolveCaseInsensitiveEntry(ufos_dir, "campaign.ufo", false).empty() ||
+         !ResolveCaseInsensitiveEntry(ufos_dir, "weapons.ufo", false).empty() ||
+         !ResolveCaseInsensitiveEntry(ufos_dir, "research.ufo", false).empty() ||
+         !ResolveCaseInsensitiveEntry(ufos_dir, "version.ufo", false).empty())) {
+        return FNTECH2_MARKER_UFOAI;
+    }
+
+    const stdfs::path pk3_ufos = ResolveCaseInsensitiveEntry(base_dir, "0ufos.pk3", false);
+    if (!pk3_ufos.empty() && IsRegularFile(pk3_ufos)) {
+        std::vector<ArchiveEntryInfo> entries;
+        if (ReadZipDirectory(pk3_ufos, entries) && EntriesHaveUfoAIMarkers(entries)) {
+            return FNTECH2_MARKER_UFOAI;
+        }
+    }
+
+    std::error_code ec;
+    stdfs::directory_iterator it(base_dir, stdfs::directory_options::skip_permission_denied, ec);
+    const stdfs::directory_iterator end;
+    for (unsigned seen = 0; !ec && it != end && seen < 64u; it.increment(ec), ++seen) {
+        if (!IsRegularFile(it->path())) {
+            continue;
+        }
+        const std::string leaf = it->path().filename().u8string();
+        if (!EndsWithIgnoreCase(leaf.c_str(), ".pk3")) {
+            continue;
+        }
+        std::vector<ArchiveEntryInfo> entries;
+        if (ReadZipDirectory(it->path(), entries) && EntriesHaveUfoAIMarkers(entries)) {
+            return FNTECH2_MARKER_UFOAI;
+        }
+    }
+
+    return FNTECH2_MARKER_NONE;
+}
+
 fntech2_detection_result_t MakeDetectionResult(fntech2_detection_status_t status,
                                                fntech2_detection_evidence_t evidence,
                                                const fntech2_game_profile_t *profile,
@@ -1683,6 +1773,31 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
         // not a native shared library.
         return false;
 
+    case FNTECH2_MODULE_ABI_UFOAI: {
+        if (is_dll) {
+            if (is_x64) {
+                if (candidate == 0) return CopyName("game_x64.dll", destination, capacity);
+                if (candidate == 1) return CopyName("gamex86_64.dll", destination, capacity);
+                if (candidate == 2) return CopyName("game.dll", destination, capacity);
+                return false;
+            }
+            if (is_arm64) {
+                if (candidate == 0) return CopyName("game_arm64.dll", destination, capacity);
+                if (candidate == 1) return CopyName("game.dll", destination, capacity);
+                return false;
+            }
+            if (candidate == 0) return CopyName("game.dll", destination, capacity);
+            return false;
+        }
+        if (candidate == 0) {
+            return CopyName(std::string("game") + extension, destination, capacity);
+        }
+        if (candidate == 1) {
+            return CopyName(std::string("game_") + architecture + extension, destination, capacity);
+        }
+        return false;
+    }
+
     case FNTECH2_MODULE_ABI_CLASSIC_V3:
     case FNTECH2_MODULE_ABI_Q2TEST:
     case FNTECH2_MODULE_ABI_AQTION:
@@ -1774,6 +1889,8 @@ bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *pro
                ((is_so || is_dylib) && (is_x64 || is_arm64 || is_x86));
     case FNTECH2_MODULE_ABI_QUAKEC:
         return is_dll || is_so || is_dylib;
+    case FNTECH2_MODULE_ABI_UFOAI:
+        return (is_dll && is_x86) || ((is_so || is_dylib) && (is_x64 || is_arm64 || is_x86));
     default:
         return false;
     }
@@ -1886,6 +2003,14 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
             }
         }
 
+        // UFO: Alien Invasion uses base/ with 0ufos.pk3 or ufos/campaign.ufo,
+        // distinct from baseq2/ and id1/; probe unconditionally so mixed roots
+        // report AMBIGUOUS.
+        const stdfs::path ufoai_base = ResolveCaseInsensitiveEntry(root, "base", true);
+        if (!ufoai_base.empty()) {
+            markers |= ClassifyUfoAIDir(ufoai_base);
+        }
+
         // Only probe standalone non-baseq2 titles when baseq2/ did not yield a
         // recognized installation so classic Quake II installs containing an
         // AQ2, D-Day, or Paintball 2 mod subfolder stay q2.
@@ -1986,7 +2111,7 @@ bool Com_ResolveGameProfileRequest(const char *requested,
     if (!found) {
         if (err_buf && err_size > 0) {
             std::snprintf(err_buf, err_size,
-                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2 (or auto).",
+                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2, ufoai (or auto).",
                           requested);
         }
         return false;
@@ -2108,6 +2233,11 @@ bool Com_GameIsQ1RE(void)
     return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_Q1RE;
 }
 
+bool Com_GameIsUfoAI(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_UFOAI;
+}
+
 unsigned Com_ProtocolFamilyForVersion(int protocol)
 {
     unsigned families = 0u;
@@ -2116,6 +2246,9 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
     case 666:
     case 999:
         families |= FNTECH2_PROTO_FAMILY_Q1;
+        break;
+    case 18:
+        families |= FNTECH2_PROTO_FAMILY_UFOAI;
         break;
     case 25:
         families |= FNTECH2_PROTO_FAMILY_Q2_TEST;

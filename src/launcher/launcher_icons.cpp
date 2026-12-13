@@ -86,7 +86,8 @@ enum class EmblemKind {
     AQtion,
     DDay,
     Paintball2,
-    Q1
+    Q1,
+    UfoAI
 };
 
 Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
@@ -170,6 +171,13 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         accent = { 0.76f, 0.45f, 0.20f, 1.0f };
         accent2 = { 0.94f, 0.74f, 0.44f, 1.0f };
         rim = { 0.82f, 0.52f, 0.24f, 0.56f };
+        break;
+    case EmblemKind::UfoAI:
+        bgTop = { 0.06f, 0.16f, 0.19f, 1.0f };
+        bgBot = { 0.03f, 0.07f, 0.10f, 1.0f };
+        accent = { 0.22f, 0.90f, 0.54f, 1.0f };
+        accent2 = { 0.68f, 0.96f, 0.88f, 1.0f };
+        rim = { 0.22f, 0.90f, 0.54f, 0.58f };
         break;
     }
 
@@ -293,6 +301,29 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         const float spike = std::min(nail, nailCap);
         const Color spikeCol = Lerp(accent2, accent, std::clamp((v + 0.4f) * 0.7f, 0.0f, 1.0f));
         out = Blend(out, { spikeCol.r, spikeCol.g, spikeCol.b, SmoothAlpha(spike, aa) });
+    } else if (kind == EmblemKind::UfoAI) {
+        // Tactical radar rings + glowing alien saucer silhouette + emerald tractor beam
+        const float ring1 = std::fabs(SdCircle(u, v, 0.0f, 0.05f, 0.58f)) - 0.020f;
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.35f * SmoothAlpha(ring1, aa) });
+        if (v > 0.02f && v < 0.64f) {
+            const float halfW = 0.10f + (v - 0.02f) * 0.45f;
+            const float beamAlpha = SmoothAlpha(std::fabs(u) - halfW, aa) * (1.0f - (v - 0.02f) / 0.66f);
+            out = Blend(out, { accent.r, accent.g, accent.b, 0.36f * beamAlpha });
+        }
+        // Upper glass dome
+        const float dome = SdCircle(u * 1.15f, (v + 0.14f) * 1.45f, 0.0f, 0.0f, 0.36f);
+        out = Blend(out, { accent2.r, accent2.g, accent2.b, SmoothAlpha(dome, aa) });
+        // Wide metallic saucer hull
+        const float hull = SdCircle(u * 0.85f, (v + 0.02f) * 2.75f, 0.0f, 0.0f, 0.54f);
+        const Color hullCol = Lerp({ 0.72f, 0.82f, 0.86f, 1.0f }, { 0.28f, 0.40f, 0.46f, 1.0f },
+                                   std::clamp((v + 0.18f) * 2.5f, 0.0f, 1.0f));
+        out = Blend(out, { hullCol.r, hullCol.g, hullCol.b, SmoothAlpha(hull, aa) });
+        // Three glowing green hull portholes
+        float lights = 1.0f;
+        lights = std::min(lights, SdCircle(u, v, -0.32f, -0.02f, 0.055f));
+        lights = std::min(lights, SdCircle(u, v,  0.00f,  0.01f, 0.060f));
+        lights = std::min(lights, SdCircle(u, v,  0.32f, -0.02f, 0.055f));
+        out = Blend(out, { accent.r, accent.g, accent.b, SmoothAlpha(lights, aa) });
     } else {
         // Industrial id Tech 2 emblem: forged crescent arc + twin vertical pillars ("II")
         const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.06f, 0.52f)) - 0.085f;
@@ -384,6 +415,7 @@ IconImage RenderProfileIcon(const fntech2_game_profile_t *profile, int size)
     case FNTECH2_PROFILE_PAINTBALL2:  return RenderEmblem(EmblemKind::Paintball2, size);
     case FNTECH2_PROFILE_Q1:          return RenderEmblem(EmblemKind::Q1, size);
     case FNTECH2_PROFILE_Q1RE:        return RenderEmblem(EmblemKind::Q1, size);
+    case FNTECH2_PROFILE_UFOAI:       return RenderEmblem(EmblemKind::UfoAI, size);
     default:                          return RenderEmblem(EmblemKind::App, size);
     }
 }

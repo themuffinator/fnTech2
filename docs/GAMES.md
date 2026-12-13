@@ -1,8 +1,8 @@
 # Games Guide
 
-Every build of fnTech2 includes all eleven registered game profiles (`q1`,
+Every build of fnTech2 includes all twelve registered game profiles (`q1`,
 `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`,
-`dday`, and `paintball2`) and,
+`dday`, `paintball2`, and `ufoai`) and,
 when built with
 Vulkan headers (`-Dvulkan=auto`, enabled by default when available), both the
 **OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
@@ -317,3 +317,41 @@ behind each gate.
   UDP Protocol `34` are live-verified. Interop Direction B (retail graphical
   `paintball2.exe` client → `fntech2.ded`), custom Paintball 2 `.txt` menus,
   client-side scoreboard/vote UI, and 3D world flag indicators remain open.
+
+## UFO: Alien Invasion (`ufoai`)
+
+- **Canonical key**: `ufoai` (aliases: `ufo`, `ufo-ai`, `ufoalieninvasion`)
+- **Base directory**: `base` (standalone — does not require `baseq2/`; mounts
+  `base/0*.pk3` archives plus loose `base/` files, with `fntech2_ufoai.cfg`
+  profile-scoped configs)
+- **Scope**: Standalone GPL *UFO: Alien Invasion* 2.5 turn-based tactical
+  strategy and global defense campaign (`ufoaiorg/ufoai` `ufoai_2.5`),
+  including BSP v78 multi-tile loading, Random Map Assembly (`sv_rma`) and 3D
+  grid pathfinding/tracing, `.ufo` script engine, declarative UI framework
+  (`base/ufos/ui/*.ufo`), Campaign (`HARD_LINKED_CGAME=1`: 3D Earth Geoscape
+  and 2D flat map, PHALANX bases, facilities, research, aircraft, equipment,
+  and gzipped XML `.savx` saves), Battlescape tactical combat, Skirmish, and
+  Multiplayer. Built directly on fnTech2's unified OpenGL & Vulkan
+  `R_Mesh3D`/`R_UI` renderers (live-switchable via `r_renderer`), OpenAL Soft +
+  FFmpeg audio, FreeType 2 TrueType font rasterizer, SDL3/native input,
+  self-contained C++ XML DOM, and self-contained GNU `.mo` localization loader
+  (zero `SDL 1.2`, `SDL_mixer`, `SDL_ttf`, `mxml`, or `libintl` dependencies).
+- **Native module boundary**: Official Windows UFO:AI 2.5 ships 32-bit x86
+  `base/game.dll` (`GAME_API_VERSION = 10`, `sizeof(game_import_t) == 332`,
+  `offsetof(game_import_t, Trace) == 0x2c`). Loading the official Windows 2.5
+  `base/game.dll` requires a 32-bit Windows x86 build (`win32-dev`); 64-bit
+  builds (`win64-dev`) reject 32-bit PE modules honestly with a clear
+  architecture diagnostic and require a matching 64-bit `game.dll` / `game.so`.
+- **Protocols**: UFO:AI TCP Protocol `18` (default port `27910`), interoperable
+  in both directions with official UFO:AI 2.5 `ufo.exe` and `ufoded.exe`.
+- **Current status**: Playable on Windows x86 (`win32-dev`) against the
+  official UFO:AI 2.5 release (`11` `0*.pk3` archives / `8,092` files and
+  unmodified 32-bit `base/game.dll`). Dedicated server RMA (`+village2`),
+  Main Menu, 3D Earth Geoscape & 2D flat map, PHALANX Base view, Equipment UI,
+  cross-process XML `.savx` save/load round-trip, 3D Battlescape tactical
+  combat (`16,706`-triangle African village with bilinear lightmaps, soldiers,
+  and spotted Ortnok alien), live OpenGL ↔ Vulkan switching on all views, and
+  bidirectional TCP Protocol `18` multiplayer interop against official
+  `ufoded.exe` and `ufo.exe` are live-verified. Full end-to-end campaign
+  playthrough, Equipment soldier portrait clip alignment, and physical
+  audio/controller checks remain open in the ledger.

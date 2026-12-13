@@ -711,6 +711,9 @@ std::string ProfileUnavailableReason(const fntech2_game_profile_t *profile, cons
     if (profile->module_abi == FNTECH2_MODULE_ABI_DDAY) {
         return "D-Day: Normandy ships x64/x86 game modules (gamex86_64 / gamex86), which do not match this host architecture.";
     }
+    if (profile->module_abi == FNTECH2_MODULE_ABI_UFOAI) {
+        return "Official Windows UFO: Alien Invasion 2.5 ships 32-bit base/game.dll (requiring the 32-bit Windows build of fnTech2, or a matching 64-bit base/game.dll).";
+    }
     return std::string("Retail ") + (profile->title ? profile->title : profile->key) +
            " ships 32-bit Windows game code (" + (profile->retail_win_module ? profile->retail_win_module : "gamex86.dll") +
            "), which requires the 32-bit (x86) Windows build of fnTech2.";

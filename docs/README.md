@@ -6,15 +6,15 @@ fnTech2 is a unified, engine-only source port for id Tech 2 games, built on
 client (`fntech2`) and one dedicated server (`fntech2.ded`) — selects an
 immutable game profile at startup and keeps it for the lifetime of the process.
 
-The current profile scope covers all eleven registered profiles: **Quake**
+The current profile scope covers all twelve registered profiles: **Quake**
 (`q1`, retail `id1` + mission packs `hipnotic`/`rogue` & QuakeC mods), **Quake
 Rerelease** (`q1re`, 2021 Nightdive / id Software), **Quake II** (`q2`, retail
 releases, official mission packs `xatrix`/`rogue`/`ctf`, and community mods),
 **Quake II Demo** (`q2-demo`, all official shareware and demo versions), **Quake
 II Test** (`q2-test`, October 1997 pre-release), **Quake II Rerelease** (`q2re`),
 **Gravity Bone** (`gravitybone`), **Thirty Flights of Loving** (`tfol`),
-**AQtion** (`aqtion`), **D-Day: Normandy** (`dday`), and **Digital Paint:
-Paintball 2** (`paintball2`). **`q2-test` has passed all four of its Windows x86
+**AQtion** (`aqtion`), **D-Day: Normandy** (`dday`), **Digital Paint:
+Paintball 2** (`paintball2`), and **UFO: Alien Invasion** (`ufoai`). **`q2-test` has passed all four of its Windows x86
 compatibility gates and `q2re` has passed `6 / 8` Windows x64 gates, while
 unified sign-off across all initial profiles is still in progress.** Check the
 [compatibility ledger](fntech2/COMPATIBILITY.md) for observed evidence and open
@@ -29,9 +29,10 @@ gates.
   Deck, and macOS).
 - [Getting Started](GETTING_STARTED.md) — installing, choosing a profile,
   setting `basedir` and `homedir`, console basics, and dedicated servers.
-- [Games Guide](GAMES.md) — `q1`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-  `gravitybone`, `tfol`, `aqtion`, `dday`, and `paintball2` requirements,
-  native module architecture notes, and current compatibility status.
+- [Games Guide](GAMES.md) — `q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, and `ufoai`
+  requirements, native module architecture notes, and current compatibility
+  status.
 
 ## Building, releasing, and maintaining
 
@@ -56,6 +57,14 @@ gates.
 
 ## Dated evidence records
 
+- [2026-12-13 UFO: Alien Invasion 2.5 (`ufoai`) full support, OpenGL/Vulkan `R_Mesh3D` parity & TCP Protocol `18` interop](fntech2/2026-12-13-ufoai-support.md)
+  ([JSON](fntech2/2026-12-13-ufoai-support.json)) — immutable `ufoai` profile,
+  `base/0*.pk3` mounting, unified OpenGL & Vulkan `R_Mesh3D` bridge with live
+  `r_renderer` switching, official 32-bit `base/game.dll` (API v10) hosting &
+  Win64 PE mismatch diagnostics, BSP v78 RMA, 3D Earth Geoscape / PHALANX Base /
+  Equipment / 3D Battlescape, cross-process XML `.savx` saves, FreeType 2 + GNU
+  `.mo` i18n, and bidirectional TCP Protocol `18` interop with official
+  `ufoded.exe` & `ufo.exe`.
 - [2026-12-12 Quake II Rerelease (`q2re`), classic `q2`, community mods & MVD/HTTP verification](fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.md)
   ([JSON](fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.json)) —
   `cgame` lifecycle, KFont scaling (`#23` partial), KEX `2023` demo seek (`#22`),

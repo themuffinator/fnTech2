@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "q1/q1_server.h"
+#include "ufoai/ufoai_bridge.h"
 #include "client/input.h"
 #if USE_CLIENT
 #include "refresh/refresh.h"
@@ -2019,6 +2020,19 @@ Returns amount of extra frametime available for sleeping on IO.
 */
 unsigned SV_Frame(unsigned msec)
 {
+    if (Com_GameIsUfoAI()) {
+        if (COM_DEDICATED) {
+            Cbuf_Execute(&cmd_buffer);
+        }
+        if (UFOAI_IsInitialized() && !UFOAI_Frame((int)msec)) {
+            Com_Quit("UFO:AI quit", ERR_DISCONNECT);
+        }
+        if (COM_DEDICATED) {
+            Cbuf_Frame(&cmd_buffer);
+        }
+        return 10;
+    }
+
     if (Com_GameIsQ1()) {
         if (COM_DEDICATED) {
             Cbuf_Execute(&cmd_buffer);
@@ -2278,6 +2292,11 @@ Only called at quake2.exe startup, not for each game
 */
 void SV_Init(void)
 {
+    if (Com_GameIsUfoAI()) {
+        sv_registered = true;
+        return;
+    }
+
     if (Com_GameIsQ1()) {
         Q1_SV_Init();
         sv_registered = true;
@@ -2501,6 +2520,13 @@ void SV_Shutdown(const char *finalmsg, error_type_t type)
 {
     if (!sv_registered)
         return;
+
+    if (Com_GameIsUfoAI()) {
+        if (type == ERR_FATAL) {
+            sv_registered = false;
+        }
+        return;
+    }
 
     if (Com_GameIsQ1()) {
         Q1_SV_Shutdown(type == ERR_FATAL);

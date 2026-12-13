@@ -40,6 +40,17 @@ replace, [`LICENSE`](LICENSE) or the licenses shipped with each dependency.
   source release (including Victor Luchits' GPL-2.0-or-later QFusion SKM1 format)
   as format and behavior references. No Paintball 2 game data, maps, models,
   textures, or game modules are redistributed.
+- **UFO: Alien Invasion 2.5 runtime adaptation**: `src/ufoai/` and
+  `inc/ufoai/ufoai_bridge.h` adapt UFO:AI's `GPL-2.0-or-later` 2.5 engine
+  sources from [ufoaiorg/ufoai](https://github.com/ufoaiorg/ufoai) (`ufoai_2.5`
+  branch, pinned at `59e97870caaab03960e4ea7d16b2de3c18898c94`). All original
+  copyright and `GPL-2.0-or-later` license headers are preserved. Legacy
+  `SDL 1.2`, direct OpenGL, `SDL_mixer`, `SDL_ttf`, `mxml`, and `libintl`
+  dependencies are omitted in favor of fnTech2's shared OpenGL/Vulkan renderer,
+  OpenAL Soft/FFmpeg audio, FreeType 2, SDL3/native input, self-contained XML
+  DOM (`src/ufoai/common/xml.cpp`), and GNU `.mo` catalog reader
+  (`src/ufoai/client/cl_i18n.cpp`). No UFO:AI `base/0*.pk3` archives, maps,
+  models, sounds, music, or retail `base/game.dll` modules are redistributed.
 - **WORR renderer & client UX adaptation**: `src/rend_vk/` (Vulkan backend and
   GLSL shaders), shared `inc/renderer/` + `src/renderer/` front-end helpers,
   OpenGL parity updates in `src/refresh/`, and weapon/inventory wheel,
@@ -90,7 +101,7 @@ in `subprojects/`:
 - `khr-headers.wrap` (Apache-2.0 / MIT Khronos registry headers)
 - `imgui.wrap` (MIT License, Dear ImGui `v1.92.9b` from [ocornut/imgui](https://github.com/ocornut/imgui), used by `fntech2-launcher`)
 - `rmlui.wrap` (MIT License, RmlUi `6.3` from [mikke89/RmlUi](https://github.com/mikke89/RmlUi), with clean-room Meson build definition in `subprojects/packagefiles/rmlui/meson.build`; used exclusively by the optional `fntech2` modern UI when `-Drmlui` is enabled and never linked into `fntech2.ded`; openQ4 is referenced solely for architectural/UX inspiration with zero copied code or assets)
-- `freetype2.wrap` (FreeType License / GPL-2.0-or-later, FreeType `2.15.0` from [freetype.org](https://freetype.org/) via Meson WrapDB; used exclusively by the optional `fntech2` RmlUi font engine and never linked into `fntech2.ded`)
+- `freetype2.wrap` (FreeType License / GPL-2.0-or-later, FreeType `2.15.0` from [freetype.org](https://freetype.org/) via Meson WrapDB; used by the `fntech2` client for RmlUi and UFO: Alien Invasion (`ufoai`) TrueType font rendering and never linked into `fntech2.ded`)
 - `recastnavigation.wrap` (zlib License, `Recast` and `Detour` libraries from [recastnavigation/recastnavigation](https://github.com/recastnavigation/recastnavigation))
 - `fmt.wrap` / `jsoncpp.wrap` (used only when optional `build-rerelease-game`
   is explicitly enabled)

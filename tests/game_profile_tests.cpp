@@ -170,10 +170,10 @@ bool WriteZipFile(const stdfs::path &path, const std::vector<std::pair<std::stri
 
 int test_catalog_and_titles()
 {
-    CHECK(Com_GameProfileCount() == 11);
-    CHECK(Com_GameManagerProfileCount() == 11);
-    CHECK(Com_GameManagerTitleCount() == 9);
-    CHECK(Com_GameProfileByIndex(11) == nullptr);
+    CHECK(Com_GameProfileCount() == 12);
+    CHECK(Com_GameManagerProfileCount() == 12);
+    CHECK(Com_GameManagerTitleCount() == 10);
+    CHECK(Com_GameProfileByIndex(12) == nullptr);
     CHECK(Com_GameProfileById(FNTECH2_PROFILE_INVALID) == nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1_RERELEASE) != nullptr);
@@ -181,6 +181,7 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_AQTION) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_DDAY) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_PAINTBALL2) != nullptr);
+    CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_UFOAI) != nullptr);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1_RERELEASE) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2) == 3);
@@ -190,6 +191,7 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_AQTION) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_DDAY) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_PAINTBALL2) == 1);
+    CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_UFOAI) == 1);
 
     const fntech2_game_profile_t *q1 = Com_FindGameProfile("q1");
     CHECK(q1 != nullptr && q1->id == FNTECH2_PROFILE_Q1);
@@ -280,6 +282,17 @@ int test_catalog_and_titles()
     CHECK(Com_FindGameProfile("pball") == pb2);
     CHECK(Com_FindGameProfile("DPBall") == pb2);
 
+    const fntech2_game_profile_t *ufoai = Com_FindGameProfile("ufoai");
+    CHECK(ufoai != nullptr && ufoai->id == FNTECH2_PROFILE_UFOAI);
+    CHECK(ufoai->module_abi == FNTECH2_MODULE_ABI_UFOAI);
+    CHECK(std::strcmp(ufoai->base_game, "base") == 0);
+    CHECK(ufoai->discovery_mode == FNTECH2_DISCOVERY_EXPLICIT);
+    CHECK(std::strcmp(ufoai->retail_win_module, "game.dll") == 0);
+    CHECK(Com_FindGameProfile("ufo") == ufoai);
+    CHECK(Com_FindGameProfile("ufo-ai") == ufoai);
+    CHECK(Com_FindGameProfile("UFOAlienInvasion") == ufoai);
+    CHECK(Com_GameManagerCanActivate(ufoai));
+
     CHECK(Com_FindGameProfile(nullptr) == nullptr);
     CHECK(Com_FindGameProfile("") == nullptr);
     CHECK(Com_FindGameProfile("q3") == nullptr);
@@ -298,6 +311,7 @@ int test_module_and_archive_policies()
     const fntech2_game_profile_t *aqtion = Com_FindGameProfile("aqtion");
     const fntech2_game_profile_t *dday = Com_FindGameProfile("dday");
     const fntech2_game_profile_t *pb2 = Com_FindGameProfile("paintball2");
+    const fntech2_game_profile_t *ufoai = Com_FindGameProfile("ufoai");
 
     // Native module naming strictly per profile & host architecture
     CHECK(Com_GameManagerNativeModuleFilename(q2, "x86", ".dll", 0, name, sizeof(name)));
@@ -415,6 +429,24 @@ int test_module_and_archive_policies()
     CHECK(Com_GameManagerAllowsPak(pb2, "pball.pkz"));
     CHECK(!Com_GameManagerAllowsPak(pb2, "pak0.pk3"));
     CHECK(!Com_GameManagerAllowsPak(pb2, "Q2Game.kpf"));
+
+    CHECK(Com_GameManagerNativeModuleFilename(ufoai, "x86", ".dll", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "game.dll") == 0);
+    CHECK(Com_GameManagerNativeModuleFilename(ufoai, "x86_64", ".dll", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "game_x64.dll") == 0);
+    CHECK(Com_GameManagerNativeModuleFilename(ufoai, "x86_64", ".dll", 2, name, sizeof(name)));
+    CHECK(std::strcmp(name, "game.dll") == 0);
+    CHECK(Com_GameManagerNativeModuleFilename(ufoai, "x86_64", ".so", 0, name, sizeof(name)));
+    CHECK(std::strcmp(name, "game.so") == 0);
+    CHECK(Com_GameManagerSupportsRetailNativeModule(ufoai, "x86", ".dll"));
+    CHECK(!Com_GameManagerSupportsRetailNativeModule(ufoai, "x86_64", ".dll"));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(ufoai, "x86_64", ".so"));
+    CHECK(Com_GameManagerAllowsPak(ufoai, "0ufos.pk3"));
+    CHECK(!Com_GameManagerAllowsPak(ufoai, "pak0.pak"));
+    CHECK(!Com_GameManagerAllowsPak(ufoai, "Q2Game.kpf"));
+    CHECK(Com_GameProfileAllowsProtocol(ufoai, 18));
+    CHECK(!Com_GameProfileAllowsProtocol(ufoai, 34));
+    CHECK(!Com_GameProfileAllowsProtocol(q2, 18));
 
     // KMQuake2 archive precedence: pak0.pak < pak0.pk3 < pak1.pk3 < custom.pak < pak3_deck.pk3
     CHECK(Com_GameManagerComparePaks(tfol, "pak0.pak", "pak0.pk3") < 0);
@@ -898,6 +930,42 @@ int test_marker_probing_and_detection()
     CHECK(Com_ProbeGameProfileMarkers(dir_q1re_q2re.u8string().c_str()) ==
           (FNTECH2_MARKER_Q1RE | FNTECH2_MARKER_Q2RE));
 
+    // 29. UFO: Alien Invasion via base/0ufos.pk3
+    const stdfs::path dir_ufo_pk3 = tmp_root / "ufoai_pk3";
+    CHECK(WriteZipFile(dir_ufo_pk3 / "base" / "0ufos.pk3", {
+        { "ufos/campaign.ufo", "campaign main {}\n" },
+        { "ufos/weapons.ufo", "item assault {}\n" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_ufo_pk3.u8string().c_str()) == FNTECH2_MARKER_UFOAI);
+    std::string ufo_str = dir_ufo_pk3.u8string();
+    det_in.base_path = ufo_str.c_str();
+    const fntech2_detection_result_t det_ufo = Com_DetectGameProfile(&det_in);
+    CHECK(det_ufo.status == FNTECH2_DETECTION_OK);
+    CHECK(det_ufo.evidence == FNTECH2_EVIDENCE_BASE_PATH);
+    CHECK(det_ufo.profile != nullptr && det_ufo.profile->id == FNTECH2_PROFILE_UFOAI);
+
+    // 30. UFO: Alien Invasion via loose base/ufos/campaign.ufo
+    const stdfs::path dir_ufo_loose = tmp_root / "ufoai_loose";
+    stdfs::create_directories(dir_ufo_loose / "base" / "ufos", ec);
+    {
+        std::ofstream cf(dir_ufo_loose / "base" / "ufos" / "campaign.ufo", std::ios::binary);
+        cf << "campaign main {}\n";
+    }
+    CHECK(Com_ProbeGameProfileMarkers(dir_ufo_loose.u8string().c_str()) == FNTECH2_MARKER_UFOAI);
+
+    // 31. Mixed UFO:AI (base/) + Q2 (baseq2/) -> AMBIGUOUS
+    const stdfs::path dir_ufo_q2 = tmp_root / "ufoai_and_q2";
+    CHECK(WriteZipFile(dir_ufo_q2 / "base" / "0ufos.pk3", {
+        { "ufos/campaign.ufo", "campaign main {}\n" },
+    }));
+    CHECK(WritePakFile(dir_ufo_q2 / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/base1.bsp", "IBSP" },
+        { "maps/boss1.bsp", "IBSP" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_ufo_q2.u8string().c_str()) ==
+          (FNTECH2_MARKER_UFOAI | FNTECH2_MARKER_Q2));
+
     stdfs::remove_all(tmp_root, ec);
     return 0;
 }
@@ -1158,6 +1226,6 @@ int main()
     if (test_resolution_and_immutability() != 0) return 1;
     if (test_binary_arch_probing() != 0) return 1;
 
-    std::printf("game_profile_tests: PASS (10 profiles, 8 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
+    std::printf("game_profile_tests: PASS (12 profiles, 10 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
     return 0;
 }

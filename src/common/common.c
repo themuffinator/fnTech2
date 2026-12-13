@@ -36,6 +36,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/online.h"
 #include "q1/q1_net.h"
 #include "q1/q1_online.h"
+#include "ufoai/ufoai_bridge.h"
 #include "common/math.h"
 #include "common/mdfour.h"
 #include "common/msg.h"
@@ -641,6 +642,8 @@ void Com_Error(error_type_t code, const char *fmt, ...)
         FS_FPrintf(com_logFile, "FATAL: %s\n", com_errorMsg);
     }
 
+    if (Com_GameIsUfoAI())
+        UFOAI_Shutdown();
     SV_Shutdown(va("Server fatal crashed: %s\n", com_errorMsg), ERR_FATAL);
     CL_Shutdown();
     if (Com_GameIsQ1RE())
@@ -719,6 +722,8 @@ void Com_Quit(const char *reason, error_type_t type)
                    "Server %s\n", what);
     }
 
+    if (Com_GameIsUfoAI())
+        UFOAI_Shutdown();
     SV_Shutdown(buffer, type);
     SV_Bot_Shutdown();
     CL_Shutdown();
@@ -739,6 +744,18 @@ void Com_Quit(const char *reason, error_type_t type)
 static void Com_Quit_f(void)
 {
     Com_Quit(Cmd_Args(), ERR_DISCONNECT);
+}
+
+static void Com_UfoCmd_f(void)
+{
+    if (!Com_GameIsUfoAI() || !UFOAI_IsInitialized()) {
+        Com_Printf("ufo_cmd: UFO: Alien Invasion runtime is not active.\n");
+        return;
+    }
+    const char *args = Cmd_Args();
+    if (args && *args) {
+        UFOAI_ExecuteCommand(args);
+    }
 }
 
 #if USE_SERVER
@@ -1044,6 +1061,12 @@ void Qcommon_Init(int argc, char **argv)
         Sys_Error("Error during initialization: %s", com_errorMsg);
     }
 
+    static char *com_orig_argv[256];
+    int com_orig_argc = min(argc, (int)q_countof(com_orig_argv));
+    for (int ai = 0; ai < com_orig_argc; ai++) {
+        com_orig_argv[ai] = argv[ai];
+    }
+
     com_argc = argc;
     com_argv = argv;
 
@@ -1188,6 +1211,9 @@ void Qcommon_Init(int argc, char **argv)
     Cmd_AddCommand("lasterror", Com_LastError_f);
 
     Cmd_AddCommand("quit", Com_Quit_f);
+    if (Com_GameIsUfoAI()) {
+        Cmd_AddCommand("ufo_cmd", Com_UfoCmd_f);
+    }
 #if USE_SERVER
     Cmd_AddCommand("recycle", Com_Recycle_f);
 #endif
@@ -1201,6 +1227,13 @@ void Qcommon_Init(int argc, char **argv)
     CM_Init();
     SV_Init();
     CL_Init();
+    if (Com_GameIsUfoAI()) {
+        const char *u_base = Cvar_VariableString("basedir");
+        const char *u_home = Cvar_VariableString("homedir");
+        if (!UFOAI_Init(COM_DEDICATED, u_base, u_home, com_orig_argc, com_orig_argv)) {
+            Com_Error(ERR_FATAL, "Failed to initialize UFO: Alien Invasion runtime.");
+        }
+    }
     TST_Init();
     Sys_LoadHistory();
 
@@ -1208,7 +1241,9 @@ void Qcommon_Init(int argc, char **argv)
 
     // add + commands from command line
     if (!Com_AddLateCommands()) {
-        if (Com_GameIsQ1()) {
+        if (Com_GameIsUfoAI()) {
+            // UFO:AI runs its own main menu / campaign / server flow on startup.
+        } else if (Com_GameIsQ1()) {
             if (!COM_DEDICATED) {
                 if (FS_FileExists("quake.rc")) {
                     Cbuf_AddText(&cmd_buffer, "exec quake.rc\n");
@@ -1249,7 +1284,9 @@ void Qcommon_Init(int argc, char **argv)
     // listening for rcon commands (create socket after all configs
     // are executed to make sure port number is properly set)
     if (COM_DEDICATED) {
-        if (Com_GameIsQ1()) {
+        if (Com_GameIsUfoAI()) {
+            // UFO:AI server manages TCP stream protocol 18 listening sockets itself.
+        } else if (Com_GameIsQ1()) {
             cvar_t *q1port = Cvar_FindVar("port");
             Q1_NET_Listen(true, q1port ? q1port->integer : Q1_DEFAULT_PORT);
         } else {

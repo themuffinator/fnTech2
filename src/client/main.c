@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game_manager.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
+#include "ufoai/ufoai_bridge.h"
 
 #include "q2proto/q2proto.h"
 
@@ -2512,7 +2513,9 @@ void CL_RestartFilesystem(bool total)
         cls.state = ca_loading;
     }
 
-    Con_Popup(false);
+    if (!Com_GameIsUfoAI()) {
+        Con_Popup(false);
+    }
 
     UI_Shutdown();
 
@@ -2588,9 +2591,15 @@ void CL_RestartRefresh(bool total)
         cls.state = ca_loading;
     }
 
-    Con_Popup(false);
+    if (!Com_GameIsUfoAI()) {
+        Con_Popup(false);
+    }
 
     S_StopAllSounds();
+
+    if (Com_GameIsUfoAI()) {
+        UFOAI_OnRendererRestart(true);
+    }
 
     if (total) {
         IN_Shutdown();
@@ -2604,6 +2613,16 @@ void CL_RestartRefresh(bool total)
         SCR_RegisterMedia();
         Con_RegisterMedia();
         UI_Init();
+    }
+
+    if (Com_GameIsUfoAI()) {
+        UFOAI_OnVideoModeChanged(r_config.width, r_config.height);
+        UFOAI_OnRendererRestart(false);
+        cls.state = cls_state;
+        Con_Close(true);
+        CL_UpdateFrameTimes();
+        cvar_modified &= ~CVAR_FILES;
+        return;
     }
 
     if (Com_GameIsQ1()) {
@@ -2962,7 +2981,17 @@ static void CL_InitLocal(void)
     }
     Presets_Init();
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameIsUfoAI()) {
+        for (const cmdreg_t *reg = c_client; reg->name; reg++) {
+            if (!strcmp(reg->name, "vid_restart") ||
+                !strcmp(reg->name, "r_reload") ||
+                !strcmp(reg->name, "snd_restart") ||
+                !strcmp(reg->name, "writeconfig")) {
+                cmdreg_t single[2] = { *reg, { NULL } };
+                Cmd_Register(single);
+            }
+        }
+    } else if (Com_GameIsQ1()) {
         for (const cmdreg_t *reg = c_client; reg->name; reg++) {
             if (!strcmp(reg->name, "pause") || !strcmp(reg->name, "say") ||
                 !strcmp(reg->name, "say_team") || !strcmp(reg->name, "kill") ||
@@ -3674,6 +3703,30 @@ unsigned CL_Frame(unsigned msec)
 #endif
     }
 
+    if (Com_GameIsUfoAI()) {
+        if (ref_frame) {
+            Cbuf_Frame(&cmd_buffer);
+            Cbuf_Frame(&cl_cmdbuf);
+            Con_RunConsole();
+            if (host_speeds->integer)
+                time_before_ref = Sys_Milliseconds();
+            SCR_UpdateScreen();
+            if (host_speeds->integer)
+                time_after_ref = Sys_Milliseconds();
+            cls.frametime = 0.0f;
+            if (ref_usec > 0) {
+                ref_extra_usec = (ref_extra_usec >= ref_usec) ? (ref_extra_usec - ref_usec) : 0;
+            }
+            R_FRAMES++;
+            S_Update();
+        }
+        C_FRAMES++;
+        CL_MeasureStats();
+        main_extra = 0;
+        main_extra_usec = 0;
+        return (unsigned)(CL_NextWakeupUsec() / 1000ULL);
+    }
+
     if (Com_GameIsQ1()) {
         // read user intentions
         CL_UpdateCmd(main_extra);
@@ -3821,7 +3874,7 @@ bool CL_ProcessEvents(void)
 
     IN_Frame();
 
-    if (!Com_GameIsQ1()) {
+    if (!Com_GameIsQ1() && !Com_GameIsUfoAI()) {
         NET_GetPackets(NS_CLIENT, CL_PacketEvent);
     }
 
@@ -3829,7 +3882,7 @@ bool CL_ProcessEvents(void)
     Cbuf_Execute(&cmd_buffer);
     Cbuf_Execute(&cl_cmdbuf);
 
-    if (!Com_GameIsQ1()) {
+    if (!Com_GameIsQ1() && !Com_GameIsUfoAI()) {
         HTTP_RunDownloads();
 
         CL_GTV_Run();
@@ -3940,12 +3993,18 @@ void CL_Init(void)
 
     HTTP_Init();
 
-    UI_OpenMenu(UIMENU_DEFAULT);
+    if (!Com_GameIsUfoAI()) {
+        UI_OpenMenu(UIMENU_DEFAULT);
 
-    OGG_Play();
+        OGG_Play();
 
-    Con_PostInit();
-    Con_RunConsole();
+        Con_PostInit();
+        Con_RunConsole();
+    } else {
+        cls.key_dest = KEY_GAME;
+        Con_PostInit();
+        Con_Close(true);
+    }
 
     cl_cmdbuf.from = FROM_STUFFTEXT;
     cl_cmdbuf.text = cl_cmdbuf_text;
@@ -3985,7 +4044,9 @@ void CL_Shutdown(void)
         Online_RemoveEventObserver(CL_Q2RE_OnlineEventObserver, NULL);
     }
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameIsUfoAI()) {
+        UFOAI_Shutdown();
+    } else if (Com_GameIsQ1()) {
         Q1_CL_Shutdown();
     } else {
         CL_Disconnect(ERR_FATAL);

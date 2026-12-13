@@ -1,0 +1,610 @@
+/* Adapted for fnTech2 from UFO: Alien Invasion 2.5 (https://github.com/ufoaiorg/ufoai, GPL-2.0-or-later). */
+/**
+ * @file
+ */
+
+/*
+Copyright (C) 1997-2001 Id Software, Inc.
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+
+*/
+
+#include "../../ufoai_platform.h"
+#include "r_local.h"
+#include "r_matrix.h"
+#include "r_entity.h"
+#include "r_mesh.h"
+#include "r_mesh_anim.h"
+#include "r_draw.h"
+#include "r_matrix.h"
+
+#define	MAX_ENTITIES	2048*2
+
+
+namespace ufoai {
+
+void R_FnTech2_DrawWorldQuad(const float* model_mat4, const vec3_t pts[4], const vec2_t uvs[4],
+                             int texnum, const vec4_t color, bool depth_test, bool additive);
+void R_FnTech2_DrawWorldTriFan(const float* model_mat4, const vec3_t* pts, int count,
+                               const vec4_t color, bool depth_test);
+
+static entity_t r_entities[MAX_ENTITIES];
+
+entity_t* r_opaque_mesh_entities;
+entity_t* r_blend_mesh_entities;
+entity_t* r_null_entities;
+entity_t* r_special_entities;
+
+/**
+ * @brief setter for entity origin
+ * @param[out] ent The entity to set the origin for
+ * @param[in] origin The new origin for the given entity
+ */
+void R_EntitySetOrigin (entity_t* ent, const vec3_t origin)
+{
+	VectorCopy(origin, ent->origin);
+}
+
+/**
+ * @brief Translates the origin of the given entity by the given offset vector
+ * @param[in,out] ent The entity to translate
+ * @param[in] offset The translation vector
+ */
+void R_EntityAddToOrigin (entity_t* ent, const vec3_t offset)
+{
+	VectorAdd(ent->origin, offset, ent->origin);
+}
+
+/**
+ * @brief Draws the field marker entity is specified in CL_AddTargeting
+ * @sa CL_AddTargeting
+ * @sa RF_BOX
+ */
+static void R_DrawBox (const entity_t* e)
+{
+	const vec4_t color = {e->color[0], e->color[1], e->color[2], e->alpha};
+
+	if (e->texture) {
+		R_Color(color);
+		R_BindTexture(e->texture->texnum);
+		if (VectorNotEmpty(e->eBox.mins) && VectorNotEmpty(e->eBox.maxs)) {
+			R_DrawTexturedBox(e->eBox.mins, e->eBox.maxs);
+		} else {
+			R_DrawTexturedBox(e->oldorigin, e->origin);
+		}
+		R_Color(nullptr);
+		return;
+	}
+
+	R_Color(color);
+	if (VectorNotEmpty(e->eBox.mins) && VectorNotEmpty(e->eBox.maxs)) {
+		R_DrawBoundingBox(e->eBox.mins, e->eBox.maxs);
+	} else {
+		R_DrawBoundingBox(e->oldorigin, e->origin);
+	}
+	R_Color(nullptr);
+}
+
+
+/**
+ * @brief Draws a marker on the ground to indicate pathing CL_AddPathingBox
+ * @sa CL_AddPathing
+ * @sa RF_BOX
+ */
+static void R_DrawFloor (const entity_t* e)
+{
+	image_t* cellIndicator = R_FindImage("pics/sfx/cell", it_pic);
+	if (!cellIndicator) return;
+	const float dx = PLAYER_WIDTH * 2;
+	const vec4_t color = {e->color[0], e->color[1], e->color[2], e->alpha};
+	const float size = 4.0f;
+	const vec2_t texcoords[4] = { { 0.0f, 1.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f }, { 0.0f, 0.0f } };
+	const vec3_t points[4] = {
+		{ e->origin[0] - size, e->origin[1] + dx + size, e->origin[2] },
+		{ e->origin[0] + dx + size, e->origin[1] + dx + size, e->origin[2] },
+		{ e->origin[0] + dx + size, e->origin[1] - size, e->origin[2] },
+		{ e->origin[0] - size, e->origin[1] - size, e->origin[2] }
+	};
+	R_FnTech2_DrawWorldQuad(nullptr, points, texcoords, cellIndicator->texnum, color, true, false);
+	vec4_t faint = { color[0], color[1], color[2], color[3] * 0.25f };
+	R_FnTech2_DrawWorldQuad(nullptr, points, texcoords, cellIndicator->texnum, faint, false, false);
+}
+
+/**
+ * @brief Draws an arrow between two points
+ * @sa CL_AddArrow
+ * @sa RF_BOX
+ */
+static void R_DrawArrow (const entity_t* e)
+{
+	const vec3_t upper = { e->origin[0] + 2, e->origin[1], e->origin[2] };
+	const vec3_t mid = { e->origin[0], e->origin[1] + 2, e->origin[2] };
+	const vec3_t lower = { e->origin[0], e->origin[1], e->origin[2] + 2 };
+	const vec4_t color = { e->color[0], e->color[1], e->color[2], e->alpha };
+	const vec3_t points[4] = {
+		{ e->oldorigin[0], e->oldorigin[1], e->oldorigin[2] },
+		{ upper[0], upper[1], upper[2] },
+		{ mid[0], mid[1], mid[2] },
+		{ lower[0], lower[1], lower[2] }
+	};
+	R_FnTech2_DrawWorldTriFan(nullptr, points, 4, color, true);
+}
+
+static image_t* selectedActorIndicator;
+static image_t* actorIndicator;
+
+/**
+ * @brief Draws shadow and highlight effects for the entities (actors)
+ * @note The origins are already transformed
+ */
+void R_DrawEntityEffects (void)
+{
+	const int mask = r_stencilshadows->integer ? RF_BLOOD : (RF_SHADOW | RF_BLOOD);
+
+	if (actorIndicator == nullptr) {
+		selectedActorIndicator = R_FindImage("pics/sfx/actor_selected", it_effect);
+		actorIndicator = R_FindImage("pics/sfx/actor", it_effect);
+	}
+
+	const vec2_t texcoords[4] = { { 0.0f, 1.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f }, { 0.0f, 0.0f } };
+
+	for (int i = 0; i < refdef.numEntities; i++) {
+		const entity_t* e = &r_entities[i];
+		if (e->flags <= RF_BOX)
+			continue;
+
+		if (e->flags & mask) {
+			const vec3_t points[4] = {
+				{ -18.0f, 14.0f, -28.5f },
+				{ 10.0f, 14.0f, -28.5f },
+				{ 10.0f, -14.0f, -28.5f },
+				{ -18.0f, -14.0f, -28.5f }
+			};
+			int texnum = (e->flags & RF_SHADOW) ? (shadow ? shadow->texnum : 0)
+			                                    : (e->texture ? e->texture->texnum : 0);
+			if (texnum) {
+				const vec4_t white = { 1.0f, 1.0f, 1.0f, 1.0f };
+				R_FnTech2_DrawWorldQuad(e->transform.matrix, points, texcoords, texnum, white, true, false);
+			}
+		}
+
+		if (e->flags & RF_ACTOR) {
+			const float size = 15.0f;
+			vec4_t color = { 1, 1, 1, 1 };
+			const vec3_t points[4] = {
+				{ -size, size, -SELECTION_DELTA },
+				{ size, size, -SELECTION_DELTA },
+				{ size, -size, -SELECTION_DELTA },
+				{ -size, -size, -SELECTION_DELTA }
+			};
+
+			if (e->flags & RF_SELECTED)
+				Vector4Set(color, 0, 1, 0, 0.5f);
+			else if (e->flags & RF_MEMBER)
+				Vector4Set(color, 0, 0.8f, 0, 0.5f);
+			else if (e->flags & RF_ALLIED)
+				Vector4Set(color, 0, 1, 0.5f, 0.5f);
+			else if (e->flags & RF_NEUTRAL)
+				Vector4Set(color, 1, 1, 0, 0.5f);
+			else if (e->flags & RF_OPPONENT)
+				Vector4Set(color, 1, 0, 0, 0.5f);
+			else
+				Vector4Set(color, 0.3f, 0.3f, 0.3f, 0.5f);
+
+			image_t* ind = (e->flags & RF_SELECTED) ? selectedActorIndicator : actorIndicator;
+			if (ind && ind->texnum) {
+				R_FnTech2_DrawWorldQuad(e->transform.matrix, points, texcoords, ind->texnum, color, true, false);
+				color[3] *= 0.25f;
+				R_FnTech2_DrawWorldQuad(e->transform.matrix, points, texcoords, ind->texnum, color, false, false);
+			}
+		}
+	}
+}
+
+/**
+ * @brief Draws the list of entities
+ * @param[in,out] ents The list of entities that are going to get rendered
+ * @sa R_GetEntityLists
+ */
+void R_DrawMeshEntities (entity_t* ents)
+{
+	entity_t* e;
+
+	e = ents;
+
+	while (e) {
+		switch (e->model->type) {
+		case mod_alias_md2:
+		case mod_alias_md3:
+		case mod_obj:
+			R_DrawAliasModel(e);
+			break;
+		default:
+			break;
+		}
+		e = e->next;
+	}
+}
+
+/**
+ * @sa R_GetEntityLists
+ */
+void R_DrawOpaqueMeshEntities (entity_t* ents)
+{
+	if (!ents)
+		return;
+
+	if (!(refdef.rendererFlags & RDF_NOWORLDMODEL)) {
+		R_EnableLighting(r_state.model_program, true);
+	}
+	R_DrawMeshEntities(ents);
+	if (!(refdef.rendererFlags & RDF_NOWORLDMODEL)) {
+		R_EnableLighting(nullptr, false);
+		R_EnableGlowMap(nullptr);
+	}
+}
+
+/**
+ * Merge sort merge helper function.
+ */
+static entity_t* R_MergeSortMerge (entity_t* a, entity_t* b)
+{
+	entity_t* c;
+
+	if (a == nullptr)
+		return b;
+
+	if (b == nullptr)
+		return a;
+
+	if (a->distanceFromViewOrigin > b->distanceFromViewOrigin) {
+		c = a;
+		c->next = R_MergeSortMerge(a->next, b);
+	} else {
+		c = b;
+		c->next = R_MergeSortMerge(a, b->next);
+	}
+
+	return c;
+}
+
+/**
+ * @brief Merge sort for the entity list
+ *
+ * @note We can't use in-place merging of the entities array because there are references
+ * in this array that must stay intact (references for tagged models e.g.).
+ *
+ * @return the first entity to render
+ */
+static entity_t* R_MergeSortEntList (entity_t* c)
+{
+	entity_t* a, *b;
+
+	/* list containing one or no entities is already sorted by definition */
+	if (c == nullptr || c->next == nullptr)
+		return c;
+
+	/* two element or longer lists are bisected */
+	a = c;
+	b = c->next;
+	while (b != nullptr && b->next != nullptr) {
+		c = c->next;
+		b = b->next->next;
+	}
+	b = c->next;
+	c->next = nullptr;
+
+	/* these halves are sorted recursively, and merged into one sorted list */
+	return R_MergeSortMerge(R_MergeSortEntList(a), R_MergeSortEntList(b));
+}
+
+/**
+ * @sa R_GetEntityLists
+ */
+void R_DrawBlendMeshEntities (entity_t* ents)
+{
+	if (!ents)
+		return;
+
+	if (!(refdef.rendererFlags & RDF_NOWORLDMODEL)) {
+		R_EnableLighting(r_state.model_program, true);
+	}
+	R_EnableBlend(true);
+
+	R_DrawMeshEntities(R_MergeSortEntList(ents));
+
+	R_EnableBlend(false);
+	if (!(refdef.rendererFlags & RDF_NOWORLDMODEL)) {
+		R_EnableLighting(nullptr, false);
+		R_EnableGlowMap(nullptr);
+	}
+}
+
+/**
+ * @brief Draw replacement model (e.g. when model wasn't found)
+ * @sa R_DrawNullEntities
+ */
+static void R_DrawNullModel (const entity_t* e)
+{
+	vec3_t points[6];
+	const vec4_t col = { 1.0f, 0.2f, 0.8f, 0.8f };
+	VectorSet(points[0], 0, 0, -16);
+	for (int i = 0; i <= 4; i++) {
+		points[i + 1][0] = 16.0f * cosf((float)i * ((float)M_PI / 2.0f));
+		points[i + 1][1] = 16.0f * sinf((float)i * ((float)M_PI / 2.0f));
+		points[i + 1][2] = 0.0f;
+	}
+	R_FnTech2_DrawWorldTriFan(e->transform.matrix, points, 6, col, true);
+
+	VectorSet(points[0], 0, 0, 16);
+	for (int i = 4; i >= 0; i--) {
+		points[i + 1][0] = 16.0f * cosf((float)i * ((float)M_PI / 2.0f));
+		points[i + 1][1] = 16.0f * sinf((float)i * ((float)M_PI / 2.0f));
+		points[i + 1][2] = 0.0f;
+	}
+	R_FnTech2_DrawWorldTriFan(e->transform.matrix, points, 6, col, true);
+}
+
+void R_DrawSpecialEntities (const entity_t* ents)
+{
+	const entity_t* e;
+
+	if (!ents)
+		return;
+
+	e = ents;
+
+	R_EnableBlend(true);
+	R_EnableDrawAsGlow(true);
+
+	while (e) {
+		if (e->flags & RF_BOX) {
+			R_DrawBox(e);
+		} else if (e->flags & RF_PATH) {
+			R_DrawFloor(e);
+		} else if (e->flags & RF_ARROW) {
+			R_DrawArrow(e);
+		}
+		e = e->next;
+	}
+
+	R_EnableDrawAsGlow(false);
+	R_EnableBlend(false);
+}
+
+/**
+ * @brief Draw entities which models couldn't be loaded
+ */
+void R_DrawNullEntities (const entity_t* ents)
+{
+	const entity_t* e;
+
+	if (!ents)
+		return;
+
+	e = ents;
+
+	while (e) {
+		R_DrawNullModel(e);
+		e = e->next;
+	}
+}
+
+/**
+ * Transforms a point by the inverse of the world-model matrix for the
+ * specified entity.
+ */
+void R_TransformForEntity (const entity_t* e, const vec3_t in, vec3_t out)
+{
+	matrix4x4_t tmp, mat;
+
+	Matrix4x4_CreateFromQuakeEntity(&tmp, e->origin[0], e->origin[1], e->origin[2], e->angles[0], e->angles[1],
+			e->angles[2], e->scale[0]);
+
+	Matrix4x4_Invert_Simple(&mat, &tmp);
+	Matrix4x4_Transform(&mat, in, out);
+}
+
+/**
+ * @brief Calculates transformation matrix for the model and its tags
+ * @note The transformation matrix is only calculated once
+ */
+static float* R_CalcTransform (entity_t* e)
+{
+	transform_t* t;
+	float* mp;
+	float mt[16], mc[16];
+
+	/* check if this entity is already transformed */
+	t = &e->transform;
+
+	if (t->processing)
+		Com_Error(ERR_DROP, "Ring in entity transformations!");
+
+	if (t->done)
+		return t->matrix;
+
+	/* process this matrix */
+	t->processing = true;
+	mp = nullptr;
+
+	/* do parent object transformations first */
+	if (e->tagent) {
+		/* tag transformation */
+		const model_t* model = e->tagent->model;
+		const mAliasTagOrientation_t* current = nullptr;
+		const mAliasTagOrientation_t* old = nullptr;
+		const animState_t* as = &e->tagent->as;
+
+		R_GetTags(model, e->tagname, as->frame, as->oldframe, &current, &old);
+		if (current != nullptr && old != nullptr) {
+			float interpolated[16];
+
+			/* parent transformation */
+			mp = R_CalcTransform(e->tagent);
+
+			/* do interpolation */
+			R_InterpolateTransform(as->backlerp, model->alias.num_frames, current, old, interpolated);
+
+			/* transform */
+			GLMatrixMultiply(mp, interpolated, mt);
+			mp = mt;
+		}
+	}
+
+	GLMatrixAssemble(e->origin, e->angles, mc);
+
+	/* combine transformations */
+	if (mp)
+		GLMatrixMultiply(mp, mc, t->matrix);
+	else
+		memcpy(t->matrix, mc, sizeof(float) * 16);
+
+	/* matrix elements 12..14 contain (forward) translation vector, which is also the origin of model after transform */
+	e->distanceFromViewOrigin = VectorDist(&t->matrix[12], refdef.viewOrigin);
+
+	/* we're done */
+	t->done = true;
+	t->processing = false;
+
+	return t->matrix;
+}
+
+/**
+ * @brief Perform a frustum cull check for a given entity
+ * @param[in,out] e The entity to perform the frustum cull check for
+ * @return @c false if visible, @c true is the origin of the entity is outside the
+ * current frustum view
+ */
+static bool R_CullEntity (entity_t* e)
+{
+	if (refdef.rendererFlags & RDF_NOWORLDMODEL)
+		return false;
+
+	if (r_nocull->integer)
+		return false;
+
+	if (!e->model)  /* don't bother culling null model ents */
+		return false;
+
+	if (e->model->type == mod_bsp_submodel)
+		return R_CullBspModel(e);
+	else
+		return R_CullMeshModel(e);
+}
+
+/**
+ * @brief Primary entry point for drawing all entities.
+ * @sa R_RenderFrame
+ */
+void R_GetEntityLists (void)
+{
+	int i;
+	entity_t** chain;
+
+	if (!r_drawentities->integer)
+		return;
+
+	r_opaque_mesh_entities = r_special_entities =
+		r_blend_mesh_entities = r_null_entities = nullptr;
+
+	for (i = 0; i < refdef.numEntities; i++) {
+		entity_t* e = &r_entities[i];
+
+		/* frustum cull check */
+		if (R_CullEntity(e))
+			continue;
+
+		R_CalcTransform(e);
+
+		if (!e->model) {
+			if ((e->flags & RF_BOX) || (e->flags & RF_PATH) || (e->flags & RF_ARROW))
+				chain = &r_special_entities;
+			else
+				chain = &r_null_entities;
+		} else {
+			const image_t* skin;
+			switch (e->model->type) {
+			case mod_bsp_submodel:
+				R_AddBspRRef(&(e->model->bsp), e->origin, e->angles, true);
+				continue;
+			case mod_alias_md2:
+			case mod_alias_md3:
+			case mod_obj:
+				skin = R_AliasModelState(e->model, &e->as.mesh, &e->as.frame, &e->as.oldframe, &e->skinnum);
+				if (skin == nullptr || skin->texnum == 0)
+					Com_Error(ERR_DROP, "Model '%s' has no skin assigned", e->model->name);
+				if (skin->has_alpha || (e->flags & RF_TRANSLUCENT))
+					chain = &r_blend_mesh_entities;
+				else
+					chain = &r_opaque_mesh_entities;
+				break;
+			default:
+				Com_Error(ERR_DROP, "Unknown model type in R_GetEntityLists entity chain: %i (%s)",
+						e->model->type, e->model->name);
+				break;
+			}
+		}
+		e->next = *chain;
+		*chain = e;
+	}
+}
+
+/**
+ * @brief Get the next free entry in the entity list (the last one)
+ * @note This can't overflow, because R_AddEntity checks the bounds
+ * @sa R_AddEntity
+ */
+entity_t* R_GetFreeEntity (void)
+{
+	if (refdef.numEntities >= MAX_ENTITIES)
+		Com_Error(ERR_DROP, "R_GetFreeEntity: MAX_ENTITIES exceeded");
+	return &r_entities[refdef.numEntities];
+}
+
+/**
+ * @brief Returns a specific entity from the list
+ */
+entity_t* R_GetEntity (int id)
+{
+	if (id < 0 || id >= refdef.numEntities)
+		return nullptr;
+	return &r_entities[id];
+}
+
+/**
+ * @brief Adds a copy of the specified entity to the list of all known render entities.
+ * @sa R_GetFreeEntity
+ * @return The position of the entity in the render entity array or @c -1 in case the entity wasn't added.
+ */
+int R_AddEntity (const entity_t* ent)
+{
+	if (refdef.numEntities >= MAX_ENTITIES)
+		Com_Error(ERR_DROP, "R_AddEntity: MAX_ENTITIES exceeded");
+
+	/* don't add the bsp tiles from random map assemblies */
+	if (ent->model && ent->model->type == mod_bsp)
+		return -1;
+
+	r_entities[refdef.numEntities] = *ent;
+
+	refdef.numEntities++;
+
+	return refdef.numEntities - 1;
+}
+
+} // namespace ufoai

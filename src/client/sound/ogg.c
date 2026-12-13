@@ -434,7 +434,7 @@ void OGG_Play(void)
     const char *s, *path;
     bool force = cls.state < ca_connected;
 
-    if (!s_started || cls.state == ca_cinematic || ogg_manual_play || Com_GameIsQ1())
+    if (!s_started || cls.state == ca_cinematic || ogg_manual_play || Com_GameIsQ1() || Com_GameIsUfoAI())
         return;
 
     if (cls.state >= ca_connected) {
