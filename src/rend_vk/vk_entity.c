@@ -346,6 +346,10 @@ typedef struct {
     // Fully opaque sprites also disable depth writes. This is a distinct
     // native pipeline state: unlike cutouts it keeps blending disabled.
     bool no_depth_write;
+    // Scripted 'blendfunc blend' on opaque entities (e.g. Gravity Bone waiters
+    // and glassware) keeps depth writes enabled while alpha-blending, matching
+    // OpenGL and retail KMQuake2/Gravity Bone.
+    bool alpha_depth_write;
     bool planar_shadow;
     bool indexed;
     bool gpu_md2;
@@ -3667,6 +3671,7 @@ static bool VK_Entity_AppendIndexedBatch(uint32_t first_vertex,
     uint32_t index_vertex_offset = 0;
     if (!batch || !batch->indexed || batch->set != set ||
         batch->alpha != alpha || batch->additive != additive ||
+        batch->alpha_depth_write != alpha_depth_write ||
         batch->depth_hack != depth_hack || batch->weapon_model != weapon_model ||
         batch->flare || batch->occlusion ||
         batch->submit_phase != vk_entity.current_submit_phase ||
@@ -3694,6 +3699,7 @@ static bool VK_Entity_AppendIndexedBatch(uint32_t first_vertex,
             .query_index = UINT32_MAX,
             .alpha = alpha,
             .additive = additive,
+            .alpha_depth_write = alpha_depth_write,
             .depth_hack = depth_hack,
             .weapon_model = weapon_model,
             .indexed = true,
@@ -4092,7 +4098,7 @@ static bool VK_Entity_EmitTriMode(const vk_vertex_t *a, const vk_vertex_t *b,
                                   bool alpha, bool additive, bool depth_hack,
                                   bool weapon_model, uint32_t query_index,
                                   bool flare, bool occlusion, bool cutout,
-                                  bool no_depth_write)
+                                  bool no_depth_write, bool alpha_depth_write)
 {
     if (!set) {
         return true;
@@ -4121,7 +4127,8 @@ static bool VK_Entity_EmitTriMode(const vk_vertex_t *a, const vk_vertex_t *b,
         batch->depth_hack != depth_hack ||
         batch->weapon_model != weapon_model || batch->flare != flare ||
         batch->occlusion != occlusion || batch->cutout != cutout ||
-        batch->no_depth_write != no_depth_write || batch->planar_shadow ||
+        batch->no_depth_write != no_depth_write ||
+        batch->alpha_depth_write != alpha_depth_write || batch->planar_shadow ||
         batch->submit_phase != vk_entity.current_submit_phase ||
         batch->outline_stage != VK_ENTITY_OUTLINE_NONE ||
         ((batch->vertex_flags &
@@ -4146,6 +4153,7 @@ static bool VK_Entity_EmitTriMode(const vk_vertex_t *a, const vk_vertex_t *b,
             .occlusion = occlusion,
             .cutout = cutout,
             .no_depth_write = no_depth_write,
+            .alpha_depth_write = alpha_depth_write,
             .submit_phase = vk_entity.current_submit_phase,
             .vertex_flags = a->flags &
                 (VK_ENTITY_VERTEX_CELSHADING | VK_ENTITY_VERTEX_ALPHATEST),
@@ -4211,7 +4219,19 @@ static bool VK_Entity_EmitTriBlend(const vk_vertex_t *a, const vk_vertex_t *b,
 {
     return VK_Entity_EmitTriMode(a, b, c, set, alpha, additive, depth_hack,
                                  weapon_model, UINT32_MAX, false, false, false,
-                                 false);
+                                 false, false);
+}
+
+static bool VK_Entity_EmitTriAlphaDepthWrite(const vk_vertex_t *a,
+                                             const vk_vertex_t *b,
+                                             const vk_vertex_t *c,
+                                             VkDescriptorSet set,
+                                             bool depth_hack,
+                                             bool weapon_model)
+{
+    return VK_Entity_EmitTriMode(a, b, c, set, true, false, depth_hack,
+                                 weapon_model, UINT32_MAX, false, false, false,
+                                 false, true);
 }
 
 static bool VK_Entity_EmitTriCutout(const vk_vertex_t *a, const vk_vertex_t *b,
@@ -4220,7 +4240,7 @@ static bool VK_Entity_EmitTriCutout(const vk_vertex_t *a, const vk_vertex_t *b,
 {
     return VK_Entity_EmitTriMode(a, b, c, set, true, false, depth_hack,
                                  weapon_model, UINT32_MAX, false, false, true,
-                                 true);
+                                 true, false);
 }
 
 static bool VK_Entity_EmitTriOpaqueNoDepth(const vk_vertex_t *a,
@@ -4232,7 +4252,7 @@ static bool VK_Entity_EmitTriOpaqueNoDepth(const vk_vertex_t *a,
 {
     return VK_Entity_EmitTriMode(a, b, c, set, false, false, depth_hack,
                                  weapon_model, UINT32_MAX, false, false,
-                                 false, true);
+                                 false, true, false);
 }
 
 // OpenGL renders item colorization as an untinted base followed by a
@@ -4375,7 +4395,7 @@ static bool VK_Entity_EmitTriSpecial(const vk_vertex_t *a, const vk_vertex_t *b,
                                      bool occlusion)
 {
     return VK_Entity_EmitTriMode(a, b, c, set, flare, flare, false, false, query_index,
-                                 flare, occlusion, false, false);
+                                 flare, occlusion, false, false, false);
 }
 
 static inline float VK_Entity_Alpha(const entity_t *ent)
@@ -7027,7 +7047,10 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
     const qhandle_t script_glow_handle =
         (sc && ent->skinnum >= 0 && ent->skinnum < KMQ2_MAX_SCRIPT_SKINS)
             ? md2->glow_skins[ent->skinnum] : 0;
-    const bool has_glowmap = !shell && VK_UI_HasGlowmap(skin);
+    /* Suppress the auto-loaded static glowmap when a scripted glow pass is
+     * active (e.g. Gravity Bone's suitcase VU meter) so the glow texture is
+     * not added twice. */
+    const bool has_glowmap = !shell && !script_glow_handle && VK_UI_HasGlowmap(skin);
     bool alpha = shell || (ent->flags & (RF_TRANSLUCENT | RF_TRANS_ADDITIVE)) ||
                  VK_Entity_Alpha(ent) < 1.0f ||
                  (sc && (sc->blend_alpha || sc->blend_add || sc->alpha < 1.0f));
@@ -7084,11 +7107,20 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
     VK_Entity_BuildTransform(ent, &transform);
     bool additive = alpha && ((ent->flags & (RF_RIMLIGHT | RF_BRIGHTSKIN | RF_TRANS_ADDITIVE)) ||
                               (sc && sc->blend_add));
+    const bool alpha_depth_write =
+        alpha && !additive && !shell &&
+        !(ent->flags & (RF_TRANSLUCENT | RF_TRANS_ADDITIVE)) &&
+        VK_Entity_Alpha(ent) >= 1.0f &&
+        (sc && sc->blend_alpha && sc->alpha >= 1.0f);
     bool dotshade = false;
     vec3_t shadedir = { 0.0f, 0.0f, 1.0f };
     VK_Entity_SetupDotShading(ent, shell, &dotshade, shadedir);
 
     const bool twosided = (sc && sc->twosided) || anox_alphatest;
+    /* Vulkan alpha pipelines already use VK_CULL_MODE_NONE; duplicating
+     * reversed triangles on alpha passes would double-blend translucent
+     * surfaces (such as Gravity Bone's waiter glassware). */
+    const bool emit_backfaces = twosided && !alpha;
     const bool mirrored = (ent->flags & RF_MIRRORMODEL) != 0;
     const bool has_tcmod = sc && (sc->has_tcmod_scroll || sc->has_tcmod_turb);
     const bool has_envmap = !shell && ((sc && sc->envmap > 0.0f) || (ent->flags & RF_ENVMAP));
@@ -7101,7 +7133,7 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
     // vertex per source vertex and submit the native index list directly.
     if (!(ent->flags & (RF_ITEM_COLORIZE | RF_OUTLINE)) &&
         !has_extra_pass && md2->num_vertices && md2->num_indices) {
-        const uint32_t needed_indices = twosided ? (md2->num_indices * 2u) : md2->num_indices;
+        const uint32_t needed_indices = emit_backfaces ? (md2->num_indices * 2u) : md2->num_indices;
         if (md2->num_vertices > UINT32_MAX - vk_entity.vertex_count ||
             needed_indices > UINT32_MAX - vk_entity.index_count) {
             Com_SetLastError("Vulkan entity: indexed MD2 stream count overflow");
@@ -7177,7 +7209,7 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
                 vk_entity.indices[vk_entity.index_count++] = (uint16_t)i0;
                 vk_entity.indices[vk_entity.index_count++] = (uint16_t)i2;
                 vk_entity.indices[vk_entity.index_count++] = (uint16_t)i1;
-                if (twosided) {
+                if (emit_backfaces) {
                     vk_entity.indices[vk_entity.index_count++] = (uint16_t)i0;
                     vk_entity.indices[vk_entity.index_count++] = (uint16_t)i1;
                     vk_entity.indices[vk_entity.index_count++] = (uint16_t)i2;
@@ -7186,7 +7218,7 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
                 vk_entity.indices[vk_entity.index_count++] = (uint16_t)i0;
                 vk_entity.indices[vk_entity.index_count++] = (uint16_t)i1;
                 vk_entity.indices[vk_entity.index_count++] = (uint16_t)i2;
-                if (twosided) {
+                if (emit_backfaces) {
                     vk_entity.indices[vk_entity.index_count++] = (uint16_t)i0;
                     vk_entity.indices[vk_entity.index_count++] = (uint16_t)i2;
                     vk_entity.indices[vk_entity.index_count++] = (uint16_t)i1;
@@ -7201,8 +7233,8 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
         }
         return VK_Entity_AppendIndexedBatch(first_vertex, md2->num_vertices,
                                             first_index, index_count, set,
-                                            alpha, additive, depth_hack,
-                                            weapon_model);
+                                            alpha, additive, alpha_depth_write,
+                                            depth_hack, weapon_model);
     }
 
     uint32_t model_first_vertex = vk_entity.vertex_count;
@@ -7311,16 +7343,24 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
         }
 
         if (!(sc && sc->nodiffuse)) {
-            if (!VK_Entity_EmitTriBlend(&tri[0], &tri[i1], &tri[i2], set,
-                                        alpha, additive, depth_hack,
-                                        weapon_model)) {
-                return false;
-            }
-            if (twosided) {
-                if (!VK_Entity_EmitTriBlend(&tri[0], &tri[i2], &tri[i1], set,
+            if (alpha_depth_write) {
+                if (!VK_Entity_EmitTriAlphaDepthWrite(&tri[0], &tri[i1], &tri[i2],
+                                                      set, depth_hack,
+                                                      weapon_model)) {
+                    return false;
+                }
+            } else {
+                if (!VK_Entity_EmitTriBlend(&tri[0], &tri[i1], &tri[i2], set,
                                             alpha, additive, depth_hack,
                                             weapon_model)) {
                     return false;
+                }
+                if (emit_backfaces) {
+                    if (!VK_Entity_EmitTriBlend(&tri[0], &tri[i2], &tri[i1], set,
+                                                alpha, additive, depth_hack,
+                                                weapon_model)) {
+                        return false;
+                    }
                 }
             }
         }
@@ -7334,10 +7374,6 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
             }
             if (!VK_Entity_EmitTriBlend(&gtri[0], &gtri[i1], &gtri[i2], script_glow_set,
                                         true, true, depth_hack, weapon_model)) {
-                return false;
-            }
-            if (twosided && !VK_Entity_EmitTriBlend(&gtri[0], &gtri[i2], &gtri[i1], script_glow_set,
-                                                    true, true, depth_hack, weapon_model)) {
                 return false;
             }
         }
@@ -7368,10 +7404,6 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
             }
             if (!VK_Entity_EmitTriBlend(&etri[0], &etri[i1], &etri[i2], env_set,
                                         true, false, depth_hack, weapon_model)) {
-                return false;
-            }
-            if (twosided && !VK_Entity_EmitTriBlend(&etri[0], &etri[i2], &etri[i1], env_set,
-                                                    true, false, depth_hack, weapon_model)) {
                 return false;
             }
         }
@@ -8286,9 +8318,13 @@ static bool VK_Entity_LoadMD2(vk_model_t *model, const byte *raw, size_t len)
         return false;
     }
 
+    /* Match OpenGL's MOD_ValidateMD2 (MAX_TEXTURE_SIZE = 8192) rather than
+     * 1997's 640x480 MD2_MAX_SKIN* constants; KMQuake2/Blendo MD2 assets such
+     * as Gravity Bone's suitcase (512x1024), wineglass (512x512), and drink
+     * platters (512x512) use high-resolution skins. */
     if (hdr.num_tris > MD2_MAX_TRIANGLES || hdr.num_xyz > MD2_MAX_VERTS || hdr.num_frames > MD2_MAX_FRAMES ||
-        hdr.num_skins > MD2_MAX_SKINS || hdr.skinwidth < 1 || hdr.skinwidth > MD2_MAX_SKINWIDTH ||
-        hdr.skinheight < 1 || hdr.skinheight > MD2_MAX_SKINHEIGHT) {
+        hdr.num_skins > MD2_MAX_SKINS || hdr.skinwidth < 1 || hdr.skinwidth > 8192 ||
+        hdr.skinheight < 1 || hdr.skinheight > 8192) {
         return false;
     }
 
@@ -9821,6 +9857,7 @@ typedef enum {
     VK_ENTITY_BLEND_OPAQUE_GPU_BMODEL_TEXTURE_REPLACE_NO_FOG,
     VK_ENTITY_BLEND_CUTOUT,
     VK_ENTITY_BLEND_ALPHA,
+    VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE,
     VK_ENTITY_BLEND_ADDITIVE,
     VK_ENTITY_BLEND_CELSHADING,
     VK_ENTITY_BLEND_FLARE,
@@ -9886,6 +9923,8 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
     bool opaque_alphatest = blend_mode == VK_ENTITY_BLEND_OPAQUE_ALPHATEST;
     bool opaque_no_depth_write =
         blend_mode == VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE;
+    bool alpha_depth_write =
+        blend_mode == VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE;
     bool celshading = blend_mode == VK_ENTITY_BLEND_CELSHADING;
     bool flare = blend_mode == VK_ENTITY_BLEND_FLARE;
     bool occlusion = blend_mode == VK_ENTITY_BLEND_OCCLUSION;
@@ -10359,7 +10398,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
     VkPipelineDepthStencilStateCreateInfo depth = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
         .depthTestEnable = (flare || no_depth) ? VK_FALSE : VK_TRUE,
-        .depthWriteEnable = (!outline && !planar_shadow && !alpha && !cutout &&
+        .depthWriteEnable = (!outline && !planar_shadow && (!alpha || alpha_depth_write) && !cutout &&
                              !opaque_no_depth_write && !occlusion && !bloom_extract)
             ? VK_TRUE : VK_FALSE,
         .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
@@ -10440,6 +10479,7 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
          gpu_bmodel_texture_replace_no_fog ? "vkCreateGraphicsPipelines(entity inline-BSP texture replace no fog)" :
          gpu_bmodel_texture_replace ? "vkCreateGraphicsPipelines(entity inline-BSP texture replace)" :
          additive ? "vkCreateGraphicsPipelines(entity additive)" :
+         alpha_depth_write ? "vkCreateGraphicsPipelines(entity alpha depth write)" :
          alpha ? "vkCreateGraphicsPipelines(entity alpha)" :
          opaque_no_depth_write ? "vkCreateGraphicsPipelines(entity opaque no depth write)" :
          "vkCreateGraphicsPipelines(entity opaque)");
@@ -11074,6 +11114,10 @@ void VK_Entity_DestroySwapchainResources(vk_context_t *ctx)
         vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_alpha, NULL);
         vk_entity.pipeline_alpha = VK_NULL_HANDLE;
     }
+    if (vk_entity.pipeline_alpha_depth_write) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_alpha_depth_write, NULL);
+        vk_entity.pipeline_alpha_depth_write = VK_NULL_HANDLE;
+    }
     if (vk_entity.pipeline_cutout) {
         vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_cutout, NULL);
         vk_entity.pipeline_cutout = VK_NULL_HANDLE;
@@ -11098,6 +11142,10 @@ void VK_Entity_DestroySwapchainResources(vk_context_t *ctx)
     if (vk_entity.pipeline_depthhack_alpha) {
         vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_depthhack_alpha, NULL);
         vk_entity.pipeline_depthhack_alpha = VK_NULL_HANDLE;
+    }
+    if (vk_entity.pipeline_depthhack_alpha_depth_write) {
+        vkDestroyPipeline(vk_entity.ctx->device, vk_entity.pipeline_depthhack_alpha_depth_write, NULL);
+        vk_entity.pipeline_depthhack_alpha_depth_write = VK_NULL_HANDLE;
     }
     if (vk_entity.pipeline_depthhack_cutout) {
         vkDestroyPipeline(vk_entity.ctx->device,
@@ -11338,6 +11386,7 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
         ADD_JOB(VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_opaque_no_depth_write);
         ADD_JOB(VK_ENTITY_BLEND_CUTOUT, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_cutout);
         ADD_JOB(VK_ENTITY_BLEND_ALPHA, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_alpha);
+        ADD_JOB(VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_alpha_depth_write);
         ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_additive);
         ADD_JOB(VK_ENTITY_BLEND_FLARE, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_flare);
         ADD_JOB(VK_ENTITY_BLEND_OCCLUSION, false, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_occlusion);
@@ -11346,6 +11395,7 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
         ADD_JOB(VK_ENTITY_BLEND_OPAQUE_NO_DEPTH_WRITE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_opaque_no_depth_write);
         ADD_JOB(VK_ENTITY_BLEND_CUTOUT, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_cutout);
         ADD_JOB(VK_ENTITY_BLEND_ALPHA, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_alpha);
+        ADD_JOB(VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_alpha_depth_write);
         ADD_JOB(VK_ENTITY_BLEND_ADDITIVE, true, VK_ENTITY_STENCIL_NONE, VK_ENTITY_VERTEX_LAYOUT_DYNAMIC, false, false, VK_ENT_GRP_REQUIRED, NULL, &vk_entity.pipeline_depthhack_additive);
 
         /* Optional dynamic pipelines */
@@ -11712,7 +11762,11 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
         !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA, false,
                                   VK_ENTITY_STENCIL_NONE,
                                   VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_alpha)) {
+                                  &vk_entity.pipeline_alpha) ||
+        !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE, false,
+                                  VK_ENTITY_STENCIL_NONE,
+                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
+                                  &vk_entity.pipeline_alpha_depth_write)) {
         VK_Entity_DestroySwapchainResources(ctx);
         return false;
     }
@@ -11768,7 +11822,11 @@ bool VK_Entity_CreateSwapchainResources(vk_context_t *ctx)
         !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA, true,
                                   VK_ENTITY_STENCIL_NONE,
                                   VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
-                                  &vk_entity.pipeline_depthhack_alpha)) {
+                                  &vk_entity.pipeline_depthhack_alpha) ||
+        !VK_Entity_CreatePipeline(ctx, VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE, true,
+                                  VK_ENTITY_STENCIL_NONE,
+                                  VK_ENTITY_VERTEX_LAYOUT_DYNAMIC,
+                                  &vk_entity.pipeline_depthhack_alpha_depth_write)) {
         VK_Entity_DestroySwapchainResources(ctx);
         return false;
     }
@@ -13447,12 +13505,13 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
     vk_entity_frame_buffer_t *frame = VK_Entity_CurrentFrameBuffer();
     if (!vk_entity.initialized || !vk_entity.swapchain_ready ||
         !vk_entity.pipeline_opaque || !vk_entity.pipeline_opaque_no_depth_write ||
-        !vk_entity.pipeline_alpha ||
+        !vk_entity.pipeline_alpha || !vk_entity.pipeline_alpha_depth_write ||
         !vk_entity.pipeline_additive || !vk_entity.pipeline_flare ||
         !vk_entity.pipeline_occlusion || !VK_Entity_CurrentFlareQueryPool(NULL) ||
         !vk_entity.pipeline_depthhack_opaque ||
         !vk_entity.pipeline_depthhack_opaque_no_depth_write ||
         !vk_entity.pipeline_depthhack_alpha ||
+        !vk_entity.pipeline_depthhack_alpha_depth_write ||
         !vk_entity.pipeline_depthhack_additive ||
         (vk_entity.stencil_available &&
          (!vk_entity.pipeline_outline_mask ||
@@ -13784,6 +13843,8 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                     : batch->cutout ? vk_entity.pipeline_cutout
                     : batch->no_depth_write
                         ? vk_entity.pipeline_opaque_no_depth_write
+                    : batch->alpha_depth_write
+                        ? vk_entity.pipeline_alpha_depth_write
                     : alpha ? vk_entity.pipeline_alpha
                     : ((vertex_flags & VK_ENTITY_VERTEX_ALPHATEST) != 0 &&
                        vk_entity.pipeline_opaque_alphatest)
@@ -13915,6 +13976,8 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                             ? vk_entity.pipeline_depthhack_cutout
                         : batch->no_depth_write
                             ? vk_entity.pipeline_depthhack_opaque_no_depth_write
+                        : batch->alpha_depth_write
+                            ? vk_entity.pipeline_depthhack_alpha_depth_write
                         : batch->alpha
                             ? vk_entity.pipeline_depthhack_alpha
                         : ((vertex_flags & VK_ENTITY_VERTEX_ALPHATEST) != 0 &&

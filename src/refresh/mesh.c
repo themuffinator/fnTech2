@@ -873,12 +873,21 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
 
     if ((glr.ent->flags & RF_TRANS_ADDITIVE) || (m_script && m_script->blend_add)) {
         state |= GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
-    } else if ((glr.ent->flags & RF_TRANSLUCENT) ||
-               (m_script && (m_script->blend_alpha || m_script->alpha < 1.0f))) {
+    } else if ((glr.ent->flags & RF_TRANSLUCENT) || (m_script && m_script->alpha < 1.0f)) {
         if (glr.ent->flags & (RF_RIMLIGHT | RF_BRIGHTSKIN))
             state |= GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
         else
             state |= GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE;
+    } else if (m_script && m_script->blend_alpha) {
+        /* KMQuake2 / Gravity Bone scripted 'blendfunc blend' on opaque
+         * entities enables alpha blending while keeping depth writes enabled
+         * (matching retail R_SetBlendModeOn / R_DrawAliasMesh), so solid parts
+         * of two-sided mixed-alpha models like Gravity Bone's waiter do not
+         * overdraw inside-out. */
+        if (glr.ent->flags & (RF_RIMLIGHT | RF_BRIGHTSKIN))
+            state |= GLS_BLEND_ADD | GLS_DEPTHMASK_FALSE;
+        else
+            state |= GLS_BLEND_BLEND;
     }
 
     if (m_script) {
