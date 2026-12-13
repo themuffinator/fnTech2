@@ -450,7 +450,8 @@ common_args = ['-DHAVE_CONFIG_H', '-DQ2PROTO_CONFIG_H="common/q2proto_config.h"'
 if win32
   common_args += '-D_USE_MATH_DEFINES'
 else
-  common_args += '-D_GNU_SOURCE'
+  common_args += ['-D_GNU_SOURCE', '-D_FILE_OFFSET_BITS=64']
+  add_project_arguments('-D_FILE_OFFSET_BITS=64', language: 'cpp')
 endif
 
 engine_args = []

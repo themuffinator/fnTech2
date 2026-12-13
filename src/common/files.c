@@ -173,14 +173,14 @@ typedef struct {
     packfile_t  *files;
     packfile_t  **file_hash;
     char        *names;
-    char        filename[1];
+    char        filename[];
 } pack_t;
 
 typedef struct searchpath_s {
     struct searchpath_s *next;
     pack_t      *pack;        // only one of filename / pack will be used
     unsigned    mode;
-    char        filename[1];
+    char        filename[];
 } searchpath_t;
 
 typedef struct {
@@ -202,7 +202,7 @@ typedef struct {
     unsigned    targlen;
     unsigned    namelen;
     char        *target;
-    char        name[1];
+    char        name[];
 } symlink_t;
 
 // these point to user home directory
@@ -2358,7 +2358,7 @@ static pack_t *pack_alloc(FILE *fp, filetype_t type, const char *name,
     size_t len;
 
     len = strlen(name);
-    pack = FS_Malloc(sizeof(*pack) + len);
+    pack = FS_Malloc(sizeof(*pack) + len + 1);
     pack->type = type;
     pack->refcount = 0;
     pack->fp = fp;
@@ -2934,7 +2934,7 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
 #endif
 
     // add the directory to the search path
-    search = FS_Malloc(sizeof(*search) + len);
+    search = FS_Malloc(sizeof(*search) + len + 1);
     search->mode = mode;
     search->pack = NULL;
     memcpy(search->filename, fs_gamedir, len + 1);
@@ -2983,7 +2983,7 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
             Com_EPrintf("Couldn't load %s: %s\n", path, Com_GetLastError());
             continue;
         }
-        search = FS_Malloc(sizeof(*search));
+        search = FS_Malloc(sizeof(*search) + 1);
         search->mode = mode;
         search->filename[0] = 0;
         search->pack = pack_get(pack);
@@ -3033,7 +3033,7 @@ file_info_t *FS_CopyInfo(const char *name, int64_t size, time_t ctime, time_t mt
     }
 
     len = strlen(name);
-    out = FS_Mallocz(sizeof(*out) + len);
+    out = FS_Mallocz(sizeof(*out) + len + 1);
     out->size = size;
     out->ctime = ctime;
     out->mtime = mtime;
@@ -3859,7 +3859,7 @@ static void FS_Link_f(void)
     }
 
     // create new link
-    link = FS_Malloc(sizeof(*link) + namelen);
+    link = FS_Malloc(sizeof(*link) + namelen + 1);
     memcpy(link->name, name, namelen + 1);
     link->namelen = namelen;
     List_Append(list, &link->entry);
@@ -3908,7 +3908,7 @@ static void add_builtin_content(void)
     pack = load_builtin_file();
     if (!pack)
         return;
-    search = FS_Malloc(sizeof(*search));
+    search = FS_Malloc(sizeof(*search) + 1);
     search->mode = FS_PATH_BASE | FS_DIR_BASE;
     search->filename[0] = 0;
     search->pack = pack_get(pack);
@@ -3942,7 +3942,7 @@ static void add_game_kpf(unsigned mode, const char *dir)
     if (!pack)
         return;
 
-    search = FS_Malloc(sizeof(*search));
+    search = FS_Malloc(sizeof(*search) + 1);
     search->mode = mode;
     search->filename[0] = 0;
     search->pack = pack_get(pack);

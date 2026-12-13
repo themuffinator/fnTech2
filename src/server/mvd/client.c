@@ -635,7 +635,7 @@ static void demo_emit_snapshot(mvd_t *mvd)
     if (msg_write.overflowed) {
         Com_DWPrintf("%s: message buffer overflowed\n", __func__);
     } else {
-        snap = MVD_Malloc(sizeof(*snap) + msg_write.cursize - 1);
+        snap = MVD_Malloc(offsetof(mvd_snap_t, data) + msg_write.cursize);
         snap->framenum = mvd->framenum;
         snap->filepos = pos;
         snap->msglen = msg_write.cursize;
@@ -2603,7 +2603,7 @@ static void MVD_Play_f(void)
         FS_CloseFile(f);
 
         len = strlen(buffer);
-        entry = MVD_Malloc(sizeof(*entry) + len);
+        entry = MVD_Malloc(sizeof(*entry) + len + 1);
         memcpy(entry->string, buffer, len + 1);
         entry->next = head;
         head = entry;

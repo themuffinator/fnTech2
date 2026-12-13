@@ -39,7 +39,7 @@ typedef struct {
     bool        arch_compatible;
     char        arch_note[64];
     color_t     color;
-    char        name[1];
+    char        name[];
 } modEntry_t;
 
 #define MOD_EXTRASIZE offsetof(modEntry_t, name)
@@ -254,7 +254,7 @@ typedef struct {
     char        title[64];
     bool        from_mod;
     color_t     color;
-    char        name[1];
+    char        name[];
 } mapEntry_t;
 
 #define MAP_EXTRASIZE offsetof(mapEntry_t, name)

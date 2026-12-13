@@ -60,7 +60,7 @@ typedef enum {
 typedef struct mvd_cs_s {
     struct mvd_cs_s *next;
     int index;
-    char string[1];
+    char string[];
 } mvd_cs_t;
 
 typedef struct {
@@ -120,7 +120,7 @@ typedef struct {
     int framenum;
     unsigned msglen;
     int64_t filepos;
-    byte data[1];
+    byte data[];
 } mvd_snap_t;
 
 struct gtv_s;

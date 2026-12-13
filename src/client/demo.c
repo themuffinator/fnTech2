@@ -1099,7 +1099,7 @@ void CL_EmitDemoSnapshot(void)
     if (!snap_ok || cls.demo.buffer.overflowed) {
         Com_DWPrintf("%s: snapshot write failed or message buffer overflowed\n", __func__);
     } else {
-        snap = Z_Malloc(sizeof(*snap) + cls.demo.buffer.cursize - 1);
+        snap = Z_Malloc(offsetof(demosnap_t, data) + cls.demo.buffer.cursize);
         snap->framenum = cls.demo.frames_read;
         snap->filepos = pos;
         snap->msglen = cls.demo.buffer.cursize;

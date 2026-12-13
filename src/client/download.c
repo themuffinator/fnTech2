@@ -62,7 +62,7 @@ int CL_QueueDownload(const char *path, dltype_t type)
     len = strlen(path);
     Q_assert(len < MAX_QPATH);
 
-    q = Z_Malloc(sizeof(*q) + len);
+    q = Z_Malloc(sizeof(*q) + len + 1);
     memcpy(q->path, path, len + 1);
     q->type = type;
     q->state = DL_PENDING;
