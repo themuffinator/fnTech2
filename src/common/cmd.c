@@ -28,6 +28,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/prompt.h"
 #include "common/utils.h"
 #include "client/client.h"
+#if USE_CLIENT
+#include "q1/q1_csqc.h"
+#endif
 #include "ufoai/ufoai_bridge.h"
 
 #define Cmd_Malloc(size)        Z_TagMalloc(size, TAG_CMD)
@@ -1705,6 +1708,16 @@ void Cmd_ExecuteCommand(cmdbuf_t *buf)
             return;
         }
     }
+
+#if USE_CLIENT
+    // Route unrecognized console commands to active Q1 CSQC_ConsoleCommand()
+    if (Com_GameIsQ1() && Q1_CSQC_IsActive()) {
+        const char *raw = Cmd_RawArgsFrom(0);
+        if (raw && *raw && Q1_CSQC_ConsoleCommand(raw)) {
+            return;
+        }
+    }
+#endif
 
     // send it as a server command if we are connected
     if (!CL_ForwardToServer()) {

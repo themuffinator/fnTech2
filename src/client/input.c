@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/input_policy.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
+#include "q1/q1_csqc.h"
 #include "ufoai/ufoai_bridge.h"
 #include "shared/kmq2_game.h"
 #include "common/crc.h"
@@ -873,6 +874,12 @@ static void CL_MouseMove(int msec)
     }
 
     if (!got_motion) {
+        return;
+    }
+
+    if (Com_GameIsQ1() && cls.key_dest == KEY_GAME && (dx || dy) &&
+        Q1_CSQC_IsActive() &&
+        Q1_CSQC_InputEvent(Q1_IE_MOUSEDELTA, (float)dx, (float)dy, 0)) {
         return;
     }
 

@@ -34,9 +34,16 @@ void Q1_CSQC_InvalidatePics(void);
 bool Q1_CSQC_UpdateView(int fb_width, int fb_height, bool not_menu,
                         bool *out_draw_engine_sbar, bool *out_draw_crosshair);
 
+/* Standard EXT_CSQC / DP / FTE input event types for CSQC_InputEvent() */
+#define Q1_IE_KEYDOWN       0
+#define Q1_IE_KEYUP         1
+#define Q1_IE_MOUSEDELTA    2
+#define Q1_IE_MOUSEABS      3
+#define Q1_IE_JOYAXIS       6
+
 /* Optional CSQC event hooks */
 bool Q1_CSQC_ConsoleCommand(const char *cmd);
-bool Q1_CSQC_InputEvent(int evtype, int scanx, int chary, int devid);
+bool Q1_CSQC_InputEvent(int evtype, float scanx, float chary, int devid);
 void Q1_CSQC_ParseDamage(int armor, int blood, const vec3_t from);
 bool Q1_CSQC_ParsePrint(const char *text, int level);
 

@@ -2172,15 +2172,15 @@ bool Q1_CSQC_ConsoleCommand(const char *cmd)
     return CS_G_FLOAT(Q1_OFS_RETURN) != 0.0f;
 }
 
-bool Q1_CSQC_InputEvent(int evtype, int scanx, int chary, int devid)
+bool Q1_CSQC_InputEvent(int evtype, float scanx, float chary, int devid)
 {
     if (!Q1_CSQC_IsActive() || !q1_csqc.fn_InputEvent) {
         return false;
     }
     Q1_CS_SyncGlobals();
     CS_G_FLOAT(Q1_OFS_PARM0) = (float)evtype;
-    CS_G_FLOAT(Q1_OFS_PARM1) = (float)scanx;
-    CS_G_FLOAT(Q1_OFS_PARM2) = (float)chary;
+    CS_G_FLOAT(Q1_OFS_PARM1) = scanx;
+    CS_G_FLOAT(Q1_OFS_PARM2) = chary;
     CS_G_FLOAT(Q1_OFS_PARM3) = (float)devid;
     if (!Q1_CS_ExecuteProgram(q1_csqc.fn_InputEvent)) {
         return false;

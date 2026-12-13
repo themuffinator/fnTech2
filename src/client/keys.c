@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client.h"
 #include "client/input_policy.h"
 #include "common/game_profile.h"
+#include "q1/q1_csqc.h"
 #include "ufoai/ufoai_bridge.h"
 
 static keywaitcb_t  key_wait_cb;
@@ -1073,6 +1074,15 @@ void Key_Event(unsigned key, bool down, unsigned time)
     // non-console / non-modifier press resumes gameplay without firing a stray action.
     if (cls.key_dest == KEY_GAME && CL_TryDismissLoadPause((int)key, down)) {
         return;
+    }
+
+    // Forward gameplay key/button transitions to active Q1 CSQC_InputEvent()
+    if (Com_GameIsQ1() && cls.key_dest == KEY_GAME && Q1_CSQC_IsActive()) {
+        int ch = (key >= 32 && key < 127) ? (int)key : 0;
+        if (Q1_CSQC_InputEvent(down ? Q1_IE_KEYDOWN : Q1_IE_KEYUP,
+                               (float)key, (float)ch, 0)) {
+            return;
+        }
     }
 
     // track if any key is down for BUTTON_ANY

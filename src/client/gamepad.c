@@ -24,6 +24,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/gamepad_motion.h"
 #include "client/input_policy.h"
 #include "common/game_profile.h"
+#include "q1/q1_csqc.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1453,6 +1454,23 @@ static void IN_Gamepad_PollActiveDevice(float dt_sec)
         raw_ly = IN_NormalizeSignedAxis16(SDL_GetGamepadAxis(gp.gamepad, SDL_GAMEPAD_AXIS_LEFTY));
         raw_rx = IN_NormalizeSignedAxis16(SDL_GetGamepadAxis(gp.gamepad, SDL_GAMEPAD_AXIS_RIGHTX));
         raw_ry = IN_NormalizeSignedAxis16(SDL_GetGamepadAxis(gp.gamepad, SDL_GAMEPAD_AXIS_RIGHTY));
+
+        // Forward SDL3 analog gamepad axes to Q1 CSQC_InputEvent(IE_JOYAXIS)
+        if (Com_GameIsQ1() && cls.key_dest == KEY_GAME && Q1_CSQC_IsActive()) {
+            static float last_csqc_axes[6] = { 0 };
+            float cur_axes[6] = { raw_lx, raw_ly, raw_rx, raw_ry, lt, rt };
+            for (int ax = 0; ax < 6; ax++) {
+                if (fabsf(cur_axes[ax] - last_csqc_axes[ax]) > 0.001f) {
+                    last_csqc_axes[ax] = cur_axes[ax];
+                    if (Q1_CSQC_InputEvent(Q1_IE_JOYAXIS, (float)ax, cur_axes[ax], 0)) {
+                        if (ax == 0) raw_lx = 0.0f;
+                        else if (ax == 1) raw_ly = 0.0f;
+                        else if (ax == 2) raw_rx = 0.0f;
+                        else if (ax == 3) raw_ry = 0.0f;
+                    }
+                }
+            }
+        }
 
         // Poll sensors as fallback if no SDL_EVENT_GAMEPAD_SENSOR_UPDATE arrived yet
         if (gp.has_accel && gp.last_accel_sensor_ns == 0) {

@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game_profile.h"
 #include "common/prompt.h"
 #include "q1/q1_client.h"
+#include "q1/q1_csqc.h"
 #include "ufoai/ufoai_bridge.h"
 
 uiStatic_t    uis;
@@ -456,6 +457,10 @@ void UI_MouseEvent(int x, int y)
             UFOAI_MouseMove(x, y, rel_x, rel_y);
         }
         return;
+    }
+
+    if (Com_GameIsQ1() && Key_GetDest() == KEY_GAME && Q1_CSQC_IsActive()) {
+        Q1_CSQC_InputEvent(Q1_IE_MOUSEABS, (float)x, (float)y, 0);
     }
 
     SCR_DemoBar_MouseMove(x, y);
