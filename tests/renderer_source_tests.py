@@ -310,3 +310,34 @@ def test_hdr_gamma_and_bloom_parity_contracts():
     assert '"gl_hdr"' in rml_cpp
     assert '"gl_hdr_tonemap"' in rml_cpp
     assert '"gl_hdr_auto_exposure"' in rml_cpp
+
+
+def test_opengl_intel_shader_recompile_prevention_contracts():
+    gl_main = (REPO_ROOT / "src" / "refresh" / "main.c").read_text(encoding="utf-8")
+    gl_shader = (REPO_ROOT / "src" / "refresh" / "shader.c").read_text(encoding="utf-8")
+    gl_texture = (REPO_ROOT / "src" / "refresh" / "texture.c").read_text(encoding="utf-8")
+
+    # Prefer RGBA16F over alpha-less R11G11B10F for OpenGL bloom targets so
+    # transitioning back to 4-channel RGBA FBO_SCENE MRT does not trigger
+    # Intel OpenGL API_ID_RECOMPILE_FRAGMENT_SHADER warnings on every MRT shader.
+    bloom_fn_start = gl_texture.index("static bool GL_InitBloomTargets(")
+    bloom_fn_end = gl_texture.index("static bool GL_InitFramebuffersWithFormat(", bloom_fn_start)
+    bloom_fn = gl_texture[bloom_fn_start:bloom_fn_end]
+    assert bloom_fn.index("GL_RGBA16F") < bloom_fn.index("GL_R11F_G11F_B10F")
+
+    # Avoid gl_FragCoord.xy in default-framebuffer postfx/CRT passes (which
+    # triggers Y-orientation fragment shader recompiles on Intel OpenGL).
+    assert "floor(mod(v_tc * u_crt_texel.zw, 4.0))" in gl_shader
+    assert "floor(mod(gl_FragCoord.xy, 4.0))" not in gl_shader
+    assert "vec2 crt_pos = v_tc * u_crt_texel.zw;" in gl_shader
+    assert "crt_mask(gl_FragCoord.xy" not in gl_shader
+    assert "crt_scanline_mod(float pos_y)" in gl_shader
+    assert "gls.u_block.crt_texel[2] = (float)max(vw, 1);" in gl_main
+
+    # Sync MRT draw buffers and shadow bindings before lazy shader linking.
+    state_fn_start = gl_shader.index("static void shader_state_bits(")
+    state_fn_end = gl_shader.index("static void shader_array_bits(", state_fn_start)
+    state_fn = gl_shader[state_fn_start:state_fn_end]
+    assert state_fn.index("qglDrawBuffers(") < state_fn.index("shader_use_program(")
+    assert state_fn.index("GL_Shadow_DepthTexture()") < state_fn.index("shader_use_program(")
+

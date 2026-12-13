@@ -1418,10 +1418,10 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
           }
 
           return out_mask;
-        } float crt_scanline_mod() {
+        } float crt_scanline_mod(float pos_y) {
           float scan_dark = u_viewdir.w;
           float scale = max(u_crt_params2.w, 1.0);
-          float line = mod(floor(gl_FragCoord.y / scale), 2.0);
+          float line = mod(floor(pos_y / scale), 2.0);
           return mix(scan_dark, 1.0, line);
         })
   }
@@ -1616,11 +1616,12 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits) {
 
     if (bits & GLS_CRT) {
       GLSL(float hard_pix = u_crt_params.x; float hard_scan = u_crt_params.y;
+           vec2 crt_pos = v_tc * u_crt_texel.zw;
            vec3 color = crt_tri(tc, hard_pix, hard_scan);
-           color *= crt_scanline_mod();
+           color *= crt_scanline_mod(crt_pos.y);
 
            if (u_crt_params2.z > 0.0) color *=
-           crt_mask(gl_FragCoord.xy * 1.000001);
+           crt_mask(crt_pos * 1.000001);
 
            color = min(color, vec3(1.0)); color = crt_to_srgb(color);
            vec4 diffuse = vec4(color, 1.0);)
@@ -2046,7 +2047,7 @@ if (bits & GLS_POSTFX) {
        }
        postfx_color = postfx_apply_display_gamma(postfx_color, u_postfx_hdr2.z);
        if (u_postfx_split_params.z > 0.5) {
-         vec2 bp = floor(mod(gl_FragCoord.xy, 4.0));
+         vec2 bp = floor(mod(v_tc * u_crt_texel.zw, 4.0));
          float b2 = mod(bp.x, 2.0) * 2.0 + mod(bp.y, 2.0);
          float b4 = floor(bp.x * 0.5) * 2.0 + floor(bp.y * 0.5);
          float d = (mod(b2 * 3.0, 4.0) * 4.0 + mod(b4 * 3.0, 4.0) + 0.5) / 16.0 - 0.5;
@@ -2370,8 +2371,12 @@ static void shader_state_bits(glStateBits_t bits) {
   if (diff & GLS_COMMON_MASK)
     GL_CommonStateBits(bits);
 
-  if (diff & GLS_SHADER_MASK)
-    shader_use_program(bits & GLS_SHADER_MASK);
+  if (diff & GLS_BLOOM_GENERATE && glr.framebuffer_bound &&
+      !glr.shadow_pass_active) {
+    int n = (bits & GLS_BLOOM_GENERATE) ? 2 : 1;
+    qglDrawBuffers(
+        n, (const GLenum[]){GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1});
+  }
 
   if (bits & GLS_DYNAMIC_LIGHTS) {
     GLuint shadow_tex = GL_Shadow_DepthTexture();
@@ -2388,16 +2393,12 @@ static void shader_state_bits(glStateBits_t bits) {
       GL_BindTexture(TMU_SHADOW_MOMENT, moment_tex);
   }
 
+  if (diff & GLS_SHADER_MASK)
+    shader_use_program(bits & GLS_SHADER_MASK);
+
   if (diff & GLS_SCROLL_MASK && bits & GLS_SCROLL_ENABLE) {
     GL_ScrollPos(gls.u_block.scroll, bits);
     gls.u_block_dirty = true;
-  }
-
-  if (diff & GLS_BLOOM_GENERATE && glr.framebuffer_bound &&
-      !glr.shadow_pass_active) {
-    int n = (bits & GLS_BLOOM_GENERATE) ? 2 : 1;
-    qglDrawBuffers(
-        n, (const GLenum[]){GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1});
   }
 }
 

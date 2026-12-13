@@ -1668,17 +1668,19 @@ static bool GL_InitBloomTargets(bool bloom_effect, int render_w, int render_h,
     const bool need_scratch = (chain.level_count <= 1u) || (iterations > 1);
 
     /* Probe floating-point bloom pyramid format:
-     * 1) R11G11B10F (32 bpp unsigned float — same bandwidth as RGBA8, zero 8-bit
-     *    banding and HDR headroom without negative values)
-     * 2) RGBA16F (64 bpp float fallback)
+     * 1) RGBA16F (64 bpp half-float RGBA — guaranteed color-renderable in GL 3+,
+     *    uniform 10-bit RGB mantissa precision, and matches the 4-channel RGBA
+     *    layout of FBO_SCENE without triggering Intel OpenGL MRT fragment
+     *    shader recompiles on transitions from alpha-less R11G11B10F targets)
+     * 2) R11G11B10F (32 bpp unsigned float fallback)
      * 3) Scene post-process format fallback (e.g. RGBA8 on restricted GL/GLES). */
     const struct {
         GLenum internal_format;
         GLenum format;
         GLenum type;
     } candidates[] = {
-        { GL_R11F_G11F_B10F, GL_RGB, GL_UNSIGNED_INT_10F_11F_11F_REV },
         { GL_RGBA16F,        GL_RGBA, GL_HALF_FLOAT },
+        { GL_R11F_G11F_B10F, GL_RGB,  GL_UNSIGNED_INT_10F_11F_11F_REV },
         { fallback_internal, fallback_format, fallback_type },
     };
 

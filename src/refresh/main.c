@@ -1609,6 +1609,11 @@ static void GL_DrawPostProcess(pp_flags_t flags, GLuint base_tex,
   int vx, vy, vw, vh;
   gl_pixel_rect_to_virtual(glr.fd.x, glr.fd.y, glr.fd.width, glr.fd.height, &vx,
                            &vy, &vw, &vh);
+  gls.u_block.crt_texel[0] = vw > 0 ? (1.0f / (float)vw) : 0.0f;
+  gls.u_block.crt_texel[1] = vh > 0 ? (1.0f / (float)vh) : 0.0f;
+  gls.u_block.crt_texel[2] = (float)max(vw, 1);
+  gls.u_block.crt_texel[3] = (float)max(vh, 1);
+  gls.u_block_dirty = true;
   GL_PostProcess(bits, vx, vy, vw, vh);
 }
 
