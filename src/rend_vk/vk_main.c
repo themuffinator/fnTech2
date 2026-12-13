@@ -6086,6 +6086,7 @@ static void VK_R_BeginRegistration(const char *map)
     VK_UpdateMemoryBudgetStats();
     ShadowFrontend_Reset(vk_shadow_frontend);
     VK_PostProcess_ResetAutoExposure();
+    VK_UI_BeginRegistration();
     VK_UI_BeginUploadBatch();
     VK_Entity_BeginRegistration();
     VK_World_BeginRegistration(map);
@@ -6138,6 +6139,7 @@ static void VK_R_EndRegistration(void)
     }
     VK_World_EndRegistration();
     VK_Entity_EndRegistration();
+    VK_UI_EndRegistration();
     VK_Alloc_Trim(&vk_state.ctx);
     VK_UpdateMemoryBudgetStats();
     Com_DPrintf("Vulkan: registration complete (vkAllocateMemory=%u, live_blocks=%u, live_mb=%.1f, oom_fallbacks=%u)\n",

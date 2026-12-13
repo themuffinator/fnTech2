@@ -52,6 +52,7 @@ typedef struct {
     bool internal_glowmap;
     imagetype_t type;
     imageflags_t flags;
+    int registration_sequence;
     int width;
     int height;
     int logical_width;
@@ -3248,6 +3249,7 @@ static qhandle_t VK_UI_CreateImage(const char *name, imagetype_t type, imageflag
     image->in_use = true;
     image->type = type;
     image->flags = flags;
+    image->registration_sequence = vk_ui.registration_sequence;
     image->width = width;
     image->height = height;
     image->logical_width = width;
@@ -4654,6 +4656,10 @@ qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t f
     vk_ui_image_t *existing = VK_UI_FindImageByName(normalized, type);
     if (existing) {
         existing->flags |= (flags & IF_PERMANENT);
+        existing->registration_sequence = vk_ui.registration_sequence;
+        if (existing->glow_image) {
+            VK_UI_TouchImage(existing->glow_image);
+        }
         return (qhandle_t)(existing - vk_ui.images);
     }
 
@@ -4717,6 +4723,10 @@ qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *
         }
 
         existing->flags = flags;
+        existing->registration_sequence = vk_ui.registration_sequence;
+        if (existing->glow_image) {
+            VK_UI_TouchImage(existing->glow_image);
+        }
         existing->transparent = VK_UI_ImageHasTransparency(pic, (size_t)width * (size_t)height);
         if (existing->transparent) {
             existing->flags |= IF_TRANSPARENT;
@@ -4754,6 +4764,7 @@ qhandle_t VK_UI_RegisterRawImageRGBA16F(const char *name, int width, int height,
             return 0;
         }
         existing->flags = flags | IF_OPAQUE;
+        existing->registration_sequence = vk_ui.registration_sequence;
         existing->transparent = false;
         return (qhandle_t)(existing - vk_ui.images);
     }
@@ -4768,6 +4779,7 @@ qhandle_t VK_UI_RegisterRawImageRGBA16F(const char *name, int width, int height,
     image->in_use = true;
     image->type = type;
     image->flags = flags | IF_OPAQUE;
+    image->registration_sequence = vk_ui.registration_sequence;
     image->width = width;
     image->height = height;
     image->logical_width = width;
@@ -4878,6 +4890,83 @@ void VK_UI_UnregisterImage(qhandle_t handle)
         VK_UI_DestroyImageResources(glow);
         memset(glow, 0, sizeof(*glow));
     }
+}
+
+void VK_UI_BeginRegistration(void)
+{
+    if (!vk_ui.initialized) {
+        return;
+    }
+    vk_ui.registration_sequence++;
+    if (vk_ui.registration_sequence <= 0) {
+        vk_ui.registration_sequence = 1;
+    }
+}
+
+void VK_UI_TouchImage(qhandle_t handle)
+{
+    vk_ui_image_t *image = VK_UI_ImageForHandle(handle);
+    if (!image) {
+        return;
+    }
+    image->registration_sequence = vk_ui.registration_sequence;
+    if (image->glow_image) {
+        vk_ui_image_t *glow = VK_UI_ImageForHandle(image->glow_image);
+        if (glow) {
+            glow->registration_sequence = vk_ui.registration_sequence;
+        }
+    }
+}
+
+void VK_UI_EndRegistration(void)
+{
+    if (!vk_ui.initialized || !vk_ui.images) {
+        return;
+    }
+
+    uint32_t freed = 0;
+    for (uint32_t i = 1; i < vk_ui.image_capacity; i++) {
+        vk_ui_image_t *image = &vk_ui.images[i];
+        if (!image->in_use) {
+            continue;
+        }
+        if (image->internal_glowmap) {
+            continue;
+        }
+        if ((qhandle_t)i == vk_ui.white_image ||
+            (qhandle_t)i == vk_ui.missing_image ||
+            (qhandle_t)i == vk_ui.raw_image) {
+            continue;
+        }
+        if (image->flags & (IF_PERMANENT | IF_SCRAP)) {
+            continue;
+        }
+        if (image->registration_sequence == vk_ui.registration_sequence) {
+            continue;
+        }
+
+        VK_UI_UnregisterImage((qhandle_t)i);
+        freed++;
+    }
+
+    if (freed) {
+        Com_DPrintf("VK_UI_EndRegistration: %u images freed (%u active)\n",
+                    freed, VK_UI_GetActiveImageCount());
+    }
+}
+
+uint32_t VK_UI_GetActiveImageCount(void)
+{
+    if (!vk_ui.initialized || !vk_ui.images) {
+        return 0;
+    }
+    uint32_t count = 0;
+    for (uint32_t i = 1; i < vk_ui.image_capacity; i++) {
+        if (vk_ui.images[i].in_use) {
+            count++;
+        }
+    }
+    return count;
 }
 
 bool VK_UI_GetPicSize(int *w, int *h, qhandle_t pic)

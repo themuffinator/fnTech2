@@ -1257,6 +1257,20 @@ if get_option('unit-tests')
   )
   test('q1_compat_tests', q1_compat_tests)
 
+  q1_lightgrid_ref_tests = executable('q1_lightgrid_ref_tests',
+    'tests/q1_lightgrid_ref_tests.c',
+    'src/q1/q1_bsp.c',
+    'src/q1/q1_wad.c',
+    'src/common/crc.c',
+    'src/common/math.c',
+    'src/shared/shared.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + ['-DUSE_CLIENT=1', '-DUSE_REF=1'],
+    dependencies: [cc.find_library('m', required: false)],
+    install: false,
+  )
+  test('q1_lightgrid_ref_tests', q1_lightgrid_ref_tests)
+
   if sdl3.found()
     sdl3_test_args = sdl3.type_name() == 'internal' ? ['-DFNTECH2_SDL3_INTERNAL=1'] : []
     sdl3_tests = executable('sdl3_tests',

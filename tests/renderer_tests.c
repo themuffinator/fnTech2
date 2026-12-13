@@ -433,6 +433,145 @@ static int test_dds_decoder(void)
     CHECK(R_DecodeDDS(dds, 132, &w, &h, &pixels, &has_alpha, malloc) < 0);
     CHECK(pixels == NULL);
 
+    // BC4_UNORM (ATI1 legacy FourCC): 128-byte header + 8-byte block = 136 bytes.
+    // red0 = 200, red1 = 40, pixel 0 idx=0 (200), pixel 1 idx=1 (40), pixel 2 idx=2 (~177).
+    {
+        byte bc4[136];
+        memset(bc4, 0, sizeof(bc4));
+        memcpy(bc4, "DDS ", 4);
+        write_u32_le(bc4 + 4, 124);
+        write_u32_le(bc4 + 8, 0x1007);
+        write_u32_le(bc4 + 12, 4);
+        write_u32_le(bc4 + 16, 4);
+        write_u32_le(bc4 + 76, 32);
+        write_u32_le(bc4 + 80, 0x4);
+        memcpy(bc4 + 84, "ATI1", 4);
+        bc4[128] = 200;
+        bc4[129] = 40;
+        // 3-bit indices packed LSB-first: p0=0 (000), p1=1 (001), p2=2 (010) -> bits = 0b010_001_000 = 0x88
+        bc4[130] = 0x88;
+        bc4[131] = 0x00;
+
+        CHECK(R_DecodeDDS(bc4, sizeof(bc4), &w, &h, &pixels, &has_alpha, malloc) >= 0);
+        CHECK(w == 4 && h == 4 && pixels != NULL && !has_alpha);
+        CHECK(pixels[0] == 200 && pixels[1] == 200 && pixels[2] == 200 && pixels[3] == 255);
+        CHECK(pixels[4] == 40 && pixels[5] == 40 && pixels[6] == 40 && pixels[7] == 255);
+        CHECK(pixels[8] >= 176 && pixels[8] <= 178 && pixels[11] == 255);
+        free(pixels);
+        pixels = NULL;
+
+        // Truncated BC4 fails cleanly.
+        CHECK(R_DecodeDDS(bc4, 134, &w, &h, &pixels, &has_alpha, malloc) < 0);
+        CHECK(pixels == NULL);
+    }
+
+    // BC4_SNORM (DX10 header, DXGI_FORMAT_BC4_SNORM = 81): 148-byte header + 8-byte block = 156 bytes.
+    // red0 = +127 (mapped to 255), red1 = -127 (mapped to 0), pixel 0 idx=0 -> 255, pixel 1 idx=1 -> 0.
+    {
+        byte bc4s[156];
+        memset(bc4s, 0, sizeof(bc4s));
+        memcpy(bc4s, "DDS ", 4);
+        write_u32_le(bc4s + 4, 124);
+        write_u32_le(bc4s + 8, 0x1007);
+        write_u32_le(bc4s + 12, 4);
+        write_u32_le(bc4s + 16, 4);
+        write_u32_le(bc4s + 76, 32);
+        write_u32_le(bc4s + 80, 0x4);
+        memcpy(bc4s + 84, "DX10", 4);
+        write_u32_le(bc4s + 128, 81); // DXGI_FORMAT_BC4_SNORM
+        write_u32_le(bc4s + 132, 3);  // D3D10_RESOURCE_DIMENSION_TEXTURE2D
+        write_u32_le(bc4s + 140, 1);  // arraySize
+        bc4s[148] = 127;              // +127
+        bc4s[149] = (byte)(int8_t)-127;
+        bc4s[150] = 0x08;             // p0=0 (+127), p1=1 (-127)
+
+        CHECK(R_DecodeDDS(bc4s, sizeof(bc4s), &w, &h, &pixels, &has_alpha, malloc) >= 0);
+        CHECK(w == 4 && h == 4 && pixels != NULL && !has_alpha);
+        CHECK(pixels[0] == 255 && pixels[4] == 0 && pixels[3] == 255);
+        free(pixels);
+        pixels = NULL;
+    }
+
+    // BC5_UNORM (ATI2 legacy FourCC): 128-byte header + 16-byte block = 144 bytes.
+    // Standard RGTC2 / BC5 decodes two independent 8-bit channels as (R, G, 0, 255).
+    {
+        byte bc5[144];
+        memset(bc5, 0, sizeof(bc5));
+        memcpy(bc5, "DDS ", 4);
+        write_u32_le(bc5 + 4, 124);
+        write_u32_le(bc5 + 8, 0x1007);
+        write_u32_le(bc5 + 12, 4);
+        write_u32_le(bc5 + 16, 4);
+        write_u32_le(bc5 + 76, 32);
+        write_u32_le(bc5 + 80, 0x4);
+        memcpy(bc5 + 84, "ATI2", 4);
+        bc5[128] = 180; bc5[129] = 60;  // R channel: p0=180, p1=60
+        bc5[130] = 0x08;                // p0 idx=0, p1 idx=1
+        bc5[136] = 90;  bc5[137] = 220; // G channel: p0=90, p1=220
+        bc5[138] = 0x08;                // p0 idx=0, p1 idx=1
+
+        CHECK(R_DecodeDDS(bc5, sizeof(bc5), &w, &h, &pixels, &has_alpha, malloc) >= 0);
+        CHECK(w == 4 && h == 4 && pixels != NULL && !has_alpha);
+        CHECK(pixels[0] == 180 && pixels[1] == 90 && pixels[2] == 0 && pixels[3] == 255);
+        CHECK(pixels[4] == 60 && pixels[5] == 220 && pixels[6] == 0 && pixels[7] == 255);
+        free(pixels);
+        pixels = NULL;
+
+        CHECK(R_DecodeDDS(bc5, 140, &w, &h, &pixels, &has_alpha, malloc) < 0);
+        CHECK(pixels == NULL);
+    }
+
+    // BC7_UNORM (DXGI_FORMAT_BC7_UNORM = 98): 148-byte DX10 header + 16-byte block = 164 bytes.
+    // Mode 6 (LSB byte bit 6 set = 0x40): 1 subset, 7-bit RGBA endpoints + unique p-bits, 4-bit indices.
+    {
+        byte bc7[164];
+        memset(bc7, 0, sizeof(bc7));
+        memcpy(bc7, "DDS ", 4);
+        write_u32_le(bc7 + 4, 124);
+        write_u32_le(bc7 + 8, 0x1007);
+        write_u32_le(bc7 + 12, 4);
+        write_u32_le(bc7 + 16, 4);
+        write_u32_le(bc7 + 76, 32);
+        write_u32_le(bc7 + 80, 0x4);
+        memcpy(bc7 + 84, "DX10", 4);
+        write_u32_le(bc7 + 128, 98); // DXGI_FORMAT_BC7_UNORM
+        write_u32_le(bc7 + 132, 3);
+        write_u32_le(bc7 + 140, 1);
+
+        // Pack Mode 6 block: bit 6 = 1 (7 mode bits: 0000001),
+        // R0=127 (bits 7..13), R1=0 (14..20), G0=64 (21..27), G1=0 (28..34),
+        // B0=32 (35..41), B1=0 (42..48), A0=100 (49..55), A1=127 (56..62),
+        // P0=1 (bit 63), P1=0 (bit 64), indices all 0 (bits 65..127 -> pixel == EP0!).
+        uint64_t lo = (1ULL << 6) | (127ULL << 7) | (64ULL << 21) | (32ULL << 35) |
+                      (100ULL << 49) | (127ULL << 56) | (1ULL << 63);
+        uint64_t hi = 0ULL;
+        for (int b = 0; b < 8; b++) {
+            bc7[148 + b]     = (byte)((lo >> (b * 8)) & 0xffu);
+            bc7[148 + 8 + b] = (byte)((hi >> (b * 8)) & 0xffu);
+        }
+
+        CHECK(R_DecodeDDS(bc7, sizeof(bc7), &w, &h, &pixels, &has_alpha, malloc) >= 0);
+        CHECK(w == 4 && h == 4 && pixels != NULL && has_alpha);
+        // Expected EP0 with p0=1: R=(127<<1)|1=255, G=(64<<1)|1=129, B=(32<<1)|1=65, A=(100<<1)|1=201
+        CHECK(pixels[0] == 255 && pixels[1] == 129 && pixels[2] == 65 && pixels[3] == 201);
+        CHECK(pixels[60] == 255 && pixels[61] == 129 && pixels[62] == 65 && pixels[63] == 201);
+        free(pixels);
+        pixels = NULL;
+
+        // Reserved BC7 mode byte 0x00 must decode cleanly to (0,0,0,0) without crash.
+        memset(bc7 + 148, 0, 16);
+        write_u32_le(bc7 + 128, 99); // DXGI_FORMAT_BC7_UNORM_SRGB
+        CHECK(R_DecodeDDS(bc7, sizeof(bc7), &w, &h, &pixels, &has_alpha, malloc) >= 0);
+        CHECK(w == 4 && h == 4 && pixels != NULL);
+        CHECK(pixels[0] == 0 && pixels[1] == 0 && pixels[2] == 0 && pixels[3] == 0);
+        free(pixels);
+        pixels = NULL;
+
+        // Truncated BC7 payload must fail cleanly.
+        CHECK(R_DecodeDDS(bc7, 160, &w, &h, &pixels, &has_alpha, malloc) < 0);
+        CHECK(pixels == NULL);
+    }
+
     return 0;
 }
 

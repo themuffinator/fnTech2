@@ -466,6 +466,9 @@ static void BSP_ParseDecoupledLM(bsp_t *bsp, const byte *in, size_t filelen)
 
 const lightgrid_sample_t *BSP_LookupLightgrid(const lightgrid_t *grid, const uint32_t point[3])
 {
+    if (!grid || !grid->leafs || !grid->samples || !grid->numstyles)
+        return NULL;
+
     uint32_t nodenum = grid->rootnode;
 
     while (1) {
@@ -473,19 +476,40 @@ const lightgrid_sample_t *BSP_LookupLightgrid(const lightgrid_t *grid, const uin
             return NULL;
 
         if (nodenum & FLAG_LEAF) {
-            const lightgrid_leaf_t *leaf = &grid->leafs[nodenum & ~FLAG_LEAF];
+            uint32_t leafnum = nodenum & ~FLAG_LEAF;
+            if (leafnum >= grid->numleafs)
+                return NULL;
+
+            const lightgrid_leaf_t *leaf = &grid->leafs[leafnum];
+
+            if (point[0] < leaf->mins[0] ||
+                point[1] < leaf->mins[1] ||
+                point[2] < leaf->mins[2])
+                return NULL;
 
             uint32_t pos[3];
             VectorSubtract(point, leaf->mins, pos);
 
             uint32_t w = leaf->size[0];
             uint32_t h = leaf->size[1];
-            uint32_t index = w * (h * pos[2] + pos[1]) + pos[0];
-            if (index >= leaf->numsamples)
+            uint32_t d = leaf->size[2];
+            if (pos[0] >= w || pos[1] >= h || pos[2] >= d)
                 return NULL;
 
-            return &grid->samples[leaf->firstsample + index * grid->numstyles];
+            uint64_t index64 = (uint64_t)w * ((uint64_t)h * pos[2] + pos[1]) + pos[0];
+            if (index64 >= leaf->numsamples)
+                return NULL;
+
+            uint64_t sample_ofs = (uint64_t)leaf->firstsample + index64 * (uint64_t)grid->numstyles;
+            uint64_t total_slots = (uint64_t)grid->numsamples * (uint64_t)grid->numstyles;
+            if (sample_ofs + grid->numstyles > total_slots)
+                return NULL;
+
+            return &grid->samples[sample_ofs];
         }
+
+        if (!grid->nodes || nodenum >= grid->numnodes)
+            return NULL;
 
         const lightgrid_node_t *node = &grid->nodes[nodenum];
         nodenum = node->children[
@@ -523,19 +547,35 @@ static bool BSP_ParseLightgridHeader_(lightgrid_t *grid, sizebuf_t *s)
         return false;
 
     for (i = 0; i < grid->numleafs; i++) {
-        uint32_t x, y, z, numsamples;
+        uint32_t x, y, z;
+        uint64_t numsamples64;
+
+        if (SZ_Remaining(s) < 24)
+            return false;
 
         s->readcount += 12;
         x = SZ_ReadLong(s);
         y = SZ_ReadLong(s);
         z = SZ_ReadLong(s);
 
-        numsamples = x * y * z;
+        if (x > 1024 || y > 1024 || z > 1024)
+            return false;
+
+        numsamples64 = (uint64_t)x * (uint64_t)y * (uint64_t)z;
+        if (numsamples64 > (1ULL << 22) ||
+            numsamples64 > (uint64_t)UINT32_MAX - (uint64_t)grid->numsamples)
+            return false;
+
+        uint32_t numsamples = (uint32_t)numsamples64;
         grid->numsamples += numsamples;
+        if ((uint64_t)grid->numsamples * (uint64_t)grid->numstyles > (1ULL << 26))
+            return false;
 
         while (numsamples--) {
+            if (SZ_Remaining(s) < 1)
+                return false;
             unsigned numstyles = SZ_ReadByte(s);
-            if (numstyles == 255)
+            if (numstyles == LIGHTGRID_STYLE_OCCLUDED)
                 continue;
             if (numstyles > grid->numstyles)
                 return false;
@@ -662,10 +702,15 @@ static void BSP_ParseLightgrid(bsp_t *bsp, const byte *in, size_t filelen)
 
         for (j = 0; j < leaf->numsamples; j++, sample += grid->numstyles) {
             unsigned numstyles = SZ_ReadByte(&s);
-            if (numstyles == 255)
+            if (numstyles == LIGHTGRID_STYLE_OCCLUDED)
                 continue;
 
             Q_assert(numstyles <= grid->numstyles);
+            if (numstyles == 0) {
+                sample[0].style = LIGHTGRID_STYLE_UNLIT;
+                sample[0].rgb[0] = sample[0].rgb[1] = sample[0].rgb[2] = 0;
+                continue;
+            }
             data = SZ_ReadData(&s, sizeof(*sample) * numstyles);
             Q_assert(data);
             memcpy(sample, data, sizeof(*sample) * numstyles);

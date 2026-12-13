@@ -397,18 +397,60 @@ static void Q1_ScanBSPX(const byte *buf, size_t filelen, uint64_t max_lump_end, 
 }
 
 #if USE_REF
+#define Q1_LG_FLAG_OCCLUDED BIT(30)
+#define Q1_LG_FLAG_LEAF     BIT(31)
+#define Q1_LG_HEADER_SIZE   45u
+
+static bool Q1_ValidateLightgrid_r(lightgrid_t *grid, uint32_t nodenum)
+{
+    if (nodenum & Q1_LG_FLAG_OCCLUDED)
+        return true;
+
+    if (nodenum & Q1_LG_FLAG_LEAF)
+        return (nodenum & ~Q1_LG_FLAG_LEAF) < grid->numleafs;
+
+    if (nodenum >= grid->numnodes)
+        return false;
+
+    lightgrid_node_t *node = &grid->nodes[nodenum];
+    /* point[0] is zero-initialized prior to loading points; use as visited marker */
+    if (node->point[0])
+        return false;
+    node->point[0] = 1;
+
+    for (int i = 0; i < 8; i++) {
+        if (!Q1_ValidateLightgrid_r(grid, node->children[i]))
+            return false;
+    }
+
+    return true;
+}
+
 static size_t Q1_LightgridHunkBytes(const byte *in, size_t len)
 {
-    if (!in || len < 44) return 0;
-    const uint32_t numnodes = RL32(in + 40);
-    if (numnodes == 0 || numnodes > (len - 44) / 44) return 0;
-    size_t pos = 44 + (size_t)numnodes * 44;
+    if (!in || len < Q1_LG_HEADER_SIZE) return 0;
+
+    for (int i = 0; i < 3; i++) {
+        float step = LongToFloat(RL32(in + i * 4));
+        if (!isfinite(step) || step <= 0.0f) return 0;
+        if (RL32(in + 12 + i * 4) == 0) return 0;
+        if (!isfinite(LongToFloat(RL32(in + 24 + i * 4)))) return 0;
+    }
+
+    const uint32_t numstyles = in[36];
+    if (numstyles == 0 || numstyles > MAX_LIGHTMAPS) return 0;
+
+    const uint32_t numnodes = RL32(in + 41);
+    if (numnodes > (len - Q1_LG_HEADER_SIZE) / 44) return 0;
+
+    size_t pos = Q1_LG_HEADER_SIZE + (size_t)numnodes * 44;
     if (pos + 4 > len) return 0;
+
     const uint32_t numleafs = RL32(in + pos);
     pos += 4;
-    if (numleafs == 0 || numleafs > 1u << 20) return 0;
+    if (numleafs == 0 || numleafs > (len - pos) / 24 || numleafs > (1u << 20)) return 0;
 
-    size_t total_samples = 0;
+    uint64_t total_cells = 0;
     for (uint32_t i = 0; i < numleafs; i++) {
         if (pos + 24 > len) return 0;
         uint32_t sx = RL32(in + pos + 12);
@@ -417,45 +459,66 @@ static size_t Q1_LightgridHunkBytes(const byte *in, size_t len)
         pos += 24;
         if (sx > 1024 || sy > 1024 || sz > 1024) return 0;
         uint64_t cells = (uint64_t)sx * (uint64_t)sy * (uint64_t)sz;
-        if (cells > 1ULL << 22) return 0;
+        if (cells > (1ULL << 22) || cells > (uint64_t)UINT32_MAX - total_cells) return 0;
+        total_cells += cells;
+        if (total_cells * (uint64_t)numstyles > (1ULL << 26)) return 0;
         for (uint64_t c = 0; c < cells; c++) {
             if (pos >= len) return 0;
             byte cnt = in[pos++];
-            if (cnt == 255) continue;
+            if (cnt == LIGHTGRID_STYLE_OCCLUDED) continue;
+            if (cnt > numstyles) return 0;
             if ((uint64_t)cnt * 4ULL > len - pos) return 0;
             pos += (size_t)cnt * 4;
-            total_samples += 4; /* fixed 4-style stride matching BSP_LookupLightgrid */
         }
     }
 
+    const uint64_t total_slots = total_cells * (uint64_t)numstyles;
     return Q_ALIGN((size_t)numnodes * sizeof(lightgrid_node_t), Q1_BSP_ALIGN) +
            Q_ALIGN((size_t)numleafs * sizeof(lightgrid_leaf_t), Q1_BSP_ALIGN) +
-           Q_ALIGN(total_samples * sizeof(lightgrid_sample_t), Q1_BSP_ALIGN) + 256;
+           Q_ALIGN((size_t)total_slots * sizeof(lightgrid_sample_t), Q1_BSP_ALIGN) + 256;
 }
 
 static bool Q1_ParseLightgridOctree(bsp_t *bsp, const byte *in, size_t len)
 {
-    if (!in || len < 44) return false;
+    if (!in || len < Q1_LG_HEADER_SIZE) return false;
     lightgrid_t *grid = &bsp->lightgrid;
     memset(grid, 0, sizeof(*grid));
 
-    for (int i = 0; i < 3; i++) grid->scale[i] = 1.0f / LongToFloat(RL32(in + i * 4));
-    for (int i = 0; i < 3; i++) grid->size[i]  = RL32(in + 12 + i * 4);
-    for (int i = 0; i < 3; i++) grid->mins[i]  = LongToFloat(RL32(in + 24 + i * 4));
-    grid->numstyles = 4;
-    grid->rootnode  = RL32(in + 36);
-    grid->numnodes  = RL32(in + 40);
-    if (grid->numnodes == 0 || grid->numnodes > (len - 44) / 44) {
+    for (int i = 0; i < 3; i++) {
+        float step = LongToFloat(RL32(in + i * 4));
+        float minv = LongToFloat(RL32(in + 24 + i * 4));
+        uint32_t sz = RL32(in + 12 + i * 4);
+        if (!isfinite(step) || step <= 0.0f || !isfinite(minv) || sz == 0) {
+            memset(grid, 0, sizeof(*grid));
+            return false;
+        }
+        grid->scale[i] = 1.0f / step;
+        grid->size[i]  = sz;
+        grid->mins[i]  = minv;
+    }
+
+    grid->numstyles = in[36];
+    if (grid->numstyles == 0 || grid->numstyles > MAX_LIGHTMAPS) {
+        memset(grid, 0, sizeof(*grid));
+        return false;
+    }
+    grid->rootnode = RL32(in + 37);
+    grid->numnodes = RL32(in + 41);
+    if (grid->numnodes > (len - Q1_LG_HEADER_SIZE) / 44) {
         memset(grid, 0, sizeof(*grid));
         return false;
     }
 
-    size_t pos = 44;
-    grid->nodes = Q1_ALLOC((size_t)grid->numnodes * sizeof(lightgrid_node_t));
-    for (uint32_t i = 0; i < grid->numnodes; i++) {
-        for (int k = 0; k < 3; k++) grid->nodes[i].point[k] = RL32(in + pos + k * 4);
-        for (int k = 0; k < 8; k++) grid->nodes[i].children[k] = RL32(in + pos + 12 + k * 4);
-        pos += 44;
+    size_t pos = Q1_LG_HEADER_SIZE;
+    if (grid->numnodes > 0) {
+        grid->nodes = Q1_ALLOC((size_t)grid->numnodes * sizeof(lightgrid_node_t));
+        memset(grid->nodes, 0, (size_t)grid->numnodes * sizeof(lightgrid_node_t));
+        /* Load child links first so Q1_ValidateLightgrid_r can use point[0] as visited mark */
+        for (uint32_t i = 0; i < grid->numnodes; i++) {
+            for (int k = 0; k < 8; k++)
+                grid->nodes[i].children[k] = RL32(in + pos + 12 + k * 4);
+            pos += 44;
+        }
     }
 
     if (pos + 4 > len) {
@@ -464,12 +527,28 @@ static bool Q1_ParseLightgridOctree(bsp_t *bsp, const byte *in, size_t len)
     }
     grid->numleafs = RL32(in + pos);
     pos += 4;
-    if (grid->numleafs == 0 || grid->numleafs > 1u << 20) {
+    if (grid->numleafs == 0 || grid->numleafs > (len - pos) / 24 || grid->numleafs > (1u << 20)) {
         memset(grid, 0, sizeof(*grid));
         return false;
     }
 
-    // Count total samples first
+    if (!Q1_ValidateLightgrid_r(grid, grid->rootnode)) {
+        Com_WPrintf("Q1 BSPX: bad LIGHTGRID_OCTREE structure\n");
+        memset(grid, 0, sizeof(*grid));
+        return false;
+    }
+
+    /* Populate node split points now that cycle validation is complete */
+    if (grid->numnodes > 0) {
+        size_t node_pos = Q1_LG_HEADER_SIZE;
+        for (uint32_t i = 0; i < grid->numnodes; i++) {
+            for (int k = 0; k < 3; k++)
+                grid->nodes[i].point[k] = RL32(in + node_pos + k * 4);
+            node_pos += 44;
+        }
+    }
+
+    /* Count total cells and validate leaf payload bounds before allocating */
     size_t scan = pos;
     uint64_t total_cells = 0;
     for (uint32_t i = 0; i < grid->numleafs; i++) {
@@ -478,20 +557,33 @@ static bool Q1_ParseLightgridOctree(bsp_t *bsp, const byte *in, size_t len)
         uint32_t sy = RL32(in + scan + 16);
         uint32_t sz = RL32(in + scan + 20);
         scan += 24;
+        if (sx > 1024 || sy > 1024 || sz > 1024) { memset(grid, 0, sizeof(*grid)); return false; }
         uint64_t cells = (uint64_t)sx * (uint64_t)sy * (uint64_t)sz;
+        if (cells > (1ULL << 22) || cells > (uint64_t)UINT32_MAX - total_cells) {
+            memset(grid, 0, sizeof(*grid));
+            return false;
+        }
         total_cells += cells;
+        if (total_cells * (uint64_t)grid->numstyles > (1ULL << 26)) {
+            memset(grid, 0, sizeof(*grid));
+            return false;
+        }
         for (uint64_t c = 0; c < cells; c++) {
             if (scan >= len) { memset(grid, 0, sizeof(*grid)); return false; }
             byte cnt = in[scan++];
-            if (cnt == 255) continue;
+            if (cnt == LIGHTGRID_STYLE_OCCLUDED) continue;
+            if (cnt > grid->numstyles) { memset(grid, 0, sizeof(*grid)); return false; }
             if ((uint64_t)cnt * 4ULL > len - scan) { memset(grid, 0, sizeof(*grid)); return false; }
             scan += (size_t)cnt * 4;
         }
     }
 
-    grid->numsamples = (uint32_t)(total_cells * 4ULL);
+    /* grid->numsamples stores total cell count (matching src/common/bsp.c and BSP_LookupLightgrid) */
+    grid->numsamples = (uint32_t)total_cells;
+    size_t sample_bytes = (size_t)(total_cells * (uint64_t)grid->numstyles) * sizeof(lightgrid_sample_t);
     grid->leafs = Q1_ALLOC((size_t)grid->numleafs * sizeof(lightgrid_leaf_t));
-    grid->samples = Q1_ALLOC((size_t)grid->numsamples * sizeof(lightgrid_sample_t));
+    grid->samples = Q1_ALLOC(sample_bytes);
+    memset(grid->samples, LIGHTGRID_STYLE_OCCLUDED, sample_bytes);
 
     uint32_t sample_cursor = 0;
     for (uint32_t i = 0; i < grid->numleafs; i++) {
@@ -506,26 +598,19 @@ static bool Q1_ParseLightgridOctree(bsp_t *bsp, const byte *in, size_t len)
         for (uint32_t c = 0; c < cells; c++) {
             byte cnt = in[pos++];
             lightgrid_sample_t *dst = &grid->samples[sample_cursor];
-            for (int s = 0; s < 4; s++) {
-                dst[s].style = 255;
-                dst[s].rgb[0] = dst[s].rgb[1] = dst[s].rgb[2] = 0;
-            }
-            if (cnt != 255) {
+            if (cnt == 0) {
+                dst[0].style = LIGHTGRID_STYLE_UNLIT;
+                dst[0].rgb[0] = dst[0].rgb[1] = dst[0].rgb[2] = 0;
+            } else if (cnt != LIGHTGRID_STYLE_OCCLUDED) {
                 for (byte s = 0; s < cnt; s++) {
-                    byte st = in[pos + 0];
-                    byte r  = in[pos + 1];
-                    byte g  = in[pos + 2];
-                    byte b  = in[pos + 3];
+                    dst[s].style  = in[pos + 0];
+                    dst[s].rgb[0] = in[pos + 1];
+                    dst[s].rgb[1] = in[pos + 2];
+                    dst[s].rgb[2] = in[pos + 3];
                     pos += 4;
-                    if (s < 4) {
-                        dst[s].style = st;
-                        dst[s].rgb[0] = r;
-                        dst[s].rgb[1] = g;
-                        dst[s].rgb[2] = b;
-                    }
                 }
             }
-            sample_cursor += 4;
+            sample_cursor += grid->numstyles;
         }
     }
 
@@ -1516,9 +1601,13 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     if (bspx.lmshift.len >= num_faces) {
         q1->has_bspx_lmshift = true;
     }
-    if (bspx.lightgrid.len >= 44) {
+#if !USE_REF
+    if (bspx.lightgrid.len >= 45 &&
+        buf[bspx.lightgrid.ofs + 36] >= 1 &&
+        buf[bspx.lightgrid.ofs + 36] <= MAX_LIGHTMAPS) {
         q1->has_bspx_lightgrid = true;
     }
+#endif
 
     // Build lightweight headless surface geometry so dedicated servers support DP_QC_GETSURFACE
     if (num_faces > 0 && num_verts > 0 && num_edges > 0 && num_surfedges > 0) {

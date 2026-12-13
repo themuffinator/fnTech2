@@ -208,6 +208,9 @@ typedef struct {
     uint32_t children[8];
 } lightgrid_node_t;
 
+#define LIGHTGRID_STYLE_UNLIT       254
+#define LIGHTGRID_STYLE_OCCLUDED    255
+
 typedef struct {
     byte style;
     byte rgb[3];

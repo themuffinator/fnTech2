@@ -4352,6 +4352,28 @@ static bool VK_World_ResolveQ1SkyFace(const char *name, const char *suf, char *o
 
 void VK_World_EndRegistration(void)
 {
+    if (!vk_world.initialized) {
+        return;
+    }
+
+    if (vk_world.lightmap_handle) {
+        VK_UI_TouchImage(vk_world.lightmap_handle);
+    }
+    if (vk_world.sky_lightmap_white_image) {
+        VK_UI_TouchImage(vk_world.sky_lightmap_white_image);
+    }
+    for (int i = 0; i < VK_WORLD_SKY_FACE_COUNT; i++) {
+        if (vk_world.sky_images[i]) {
+            VK_UI_TouchImage(vk_world.sky_images[i]);
+        }
+    }
+    if (vk_world.texinfo_handles) {
+        for (int i = 0; i < vk_world.texinfo_cache_count; i++) {
+            if (vk_world.texinfo_handles[i]) {
+                VK_UI_TouchImage(vk_world.texinfo_handles[i]);
+            }
+        }
+    }
 }
 
 void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3_t axis)
@@ -5520,25 +5542,25 @@ void VK_World_LightPointEx(const vec3_t origin, vec3_t light,
 
                 const lightgrid_sample_t *s =
                     BSP_LookupLightgrid(&bsp->lightgrid, p);
-                if (!s)
+                if (!s || s->style == LIGHTGRID_STYLE_OCCLUDED)
                     continue;
 
                 VectorClear(samples[i]);
-                int style_count = 0;
-                for (; style_count < (int)bsp->lightgrid.numstyles &&
-                       s->style != 255;
-                     style_count++, s++) {
-                    vec3_t shifted;
-                    VK_World_ShiftLightmapBytes(s->rgb, shifted);
-                    VectorMA(samples[i], VK_World_LightStyleWhite(s->style),
-                             shifted, samples[i]);
+                if (s->style != LIGHTGRID_STYLE_UNLIT) {
+                    for (int style_count = 0;
+                         style_count < (int)bsp->lightgrid.numstyles &&
+                         s->style < LIGHTGRID_STYLE_UNLIT;
+                         style_count++, s++) {
+                        vec3_t shifted;
+                        VK_World_ShiftLightmapBytes(s->rgb, shifted);
+                        VectorMA(samples[i], VK_World_LightStyleWhite(s->style),
+                                 shifted, samples[i]);
+                    }
                 }
 
-                if (style_count > 0) {
-                    mask |= BIT(i);
-                    VectorAdd(avg, samples[i], avg);
-                    numsamples++;
-                }
+                mask |= BIT(i);
+                VectorAdd(avg, samples[i], avg);
+                numsamples++;
             }
 
             if (mask) {

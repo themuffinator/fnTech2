@@ -115,24 +115,24 @@ static bool GL_LightGridPoint(const lightgrid_t *grid, const vec3_t start, vec3_
         tmp[2] = (i & BIT(2)) ? point_next[2] : point_i[2];
 
         const lightgrid_sample_t *s = BSP_LookupLightgrid(grid, tmp);
-        if (!s)
+        if (!s || s->style == LIGHTGRID_STYLE_OCCLUDED)
             continue;
 
         VectorClear(samples[i]);
 
-        for (j = 0; j < grid->numstyles && s->style != 255; j++, s++) {
-            const lightstyle_t *style = LIGHT_STYLE(s->style);
-            vec3_t shifted;
-            GL_ShiftLightmapBytes(s->rgb, shifted);
-            VectorMA(samples[i], style->white, shifted, samples[i]);
+        if (s->style != LIGHTGRID_STYLE_UNLIT) {
+            for (j = 0; j < grid->numstyles && s->style < LIGHTGRID_STYLE_UNLIT; j++, s++) {
+                const lightstyle_t *style = LIGHT_STYLE(s->style);
+                vec3_t shifted;
+                GL_ShiftLightmapBytes(s->rgb, shifted);
+                VectorMA(samples[i], style->white, shifted, samples[i]);
+            }
         }
 
-        // count non-occluded samples
-        if (j) {
-            mask |= BIT(i);
-            VectorAdd(avg, samples[i], avg);
-            numsamples++;
-        }
+        // count non-occluded samples (including valid zero-style unlit cells)
+        mask |= BIT(i);
+        VectorAdd(avg, samples[i], avg);
+        numsamples++;
     }
 
     if (!mask)

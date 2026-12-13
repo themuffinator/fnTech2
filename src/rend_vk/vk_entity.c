@@ -6380,7 +6380,7 @@ static void VK_Entity_InitParticleTexture(void)
     vk_entity.particle_image = VK_UI_RegisterRawImage("**vk_entity_particle**",
                                                        VK_ENTITY_PARTICLE_TEX_SIZE,
                                                        VK_ENTITY_PARTICLE_TEX_SIZE,
-                                                       pixels, IT_SPRITE, flags);
+                                                       pixels, IT_SPRITE, flags | IF_PERMANENT);
     if (!vk_entity.particle_image) {
         vk_entity.particle_set = vk_entity.white_set;
         return;
@@ -10524,6 +10524,69 @@ void VK_Entity_Shutdown(vk_context_t *ctx)
     memset(&vk_entity, 0, sizeof(vk_entity));
 }
 
+static void VK_Entity_TouchMd2MeshImages(const vk_md2_t *md2)
+{
+    if (!md2) {
+        return;
+    }
+    if (md2->skins) {
+        for (uint32_t i = 0; i < md2->num_skins; i++) {
+            if (md2->skins[i]) {
+                VK_UI_TouchImage(md2->skins[i]);
+            }
+        }
+    }
+    for (int i = 0; i < KMQ2_MAX_SCRIPT_SKINS; i++) {
+        if (md2->glow_skins[i]) {
+            VK_UI_TouchImage(md2->glow_skins[i]);
+        }
+    }
+}
+
+static void VK_Entity_TouchModelImages(const vk_model_t *model)
+{
+    if (!model || !model->type) {
+        return;
+    }
+    if (model->type == VK_MODEL_SPRITE) {
+        if (model->sprite.frames) {
+            for (uint32_t i = 0; i < model->sprite.num_frames; i++) {
+                if (model->sprite.frames[i].image) {
+                    VK_UI_TouchImage(model->sprite.frames[i].image);
+                }
+            }
+        }
+    } else if (model->type == VK_MODEL_MD2) {
+        VK_Entity_TouchMd2MeshImages(&model->md2);
+#if USE_MD3
+    } else if (model->type == VK_MODEL_MD3) {
+        if (model->md3.meshes) {
+            for (uint32_t i = 0; i < model->md3.num_meshes; i++) {
+                VK_Entity_TouchMd2MeshImages(&model->md3.meshes[i]);
+            }
+        }
+#endif
+    }
+#if USE_MD5
+    if (model->md5.loaded) {
+        if (model->md5.meshes) {
+            for (uint32_t i = 0; i < model->md5.num_meshes; i++) {
+                if (model->md5.meshes[i].shader_image) {
+                    VK_UI_TouchImage(model->md5.meshes[i].shader_image);
+                }
+            }
+        }
+        if (model->md5.skins) {
+            for (uint32_t i = 0; i < model->md5.num_skins; i++) {
+                if (model->md5.skins[i]) {
+                    VK_UI_TouchImage(model->md5.skins[i]);
+                }
+            }
+        }
+    }
+#endif
+}
+
 void VK_Entity_BeginRegistration(void)
 {
     if (!vk_entity.initialized) {
@@ -10534,6 +10597,7 @@ void VK_Entity_BeginRegistration(void)
     if (vk_entity.registration_sequence <= 0) {
         vk_entity.registration_sequence = 1;
     }
+    VK_Entity_ClearBspTextureCache();
 }
 
 void VK_Entity_EndRegistration(void)
@@ -10554,9 +10618,18 @@ void VK_Entity_EndRegistration(void)
             continue;
         }
         if (model->registration_sequence == vk_entity.registration_sequence) {
+            VK_Entity_TouchModelImages(model);
             continue;
         }
         VK_Entity_FreeModel(model);
+    }
+
+    if (vk_entity.bmodel_texture_handles) {
+        for (int i = 0; i < vk_entity.bmodel_texture_count; i++) {
+            if (vk_entity.bmodel_texture_handles[i]) {
+                VK_UI_TouchImage(vk_entity.bmodel_texture_handles[i]);
+            }
+        }
     }
 }
 
