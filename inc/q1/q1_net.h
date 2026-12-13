@@ -73,6 +73,10 @@ typedef struct q1_qsocket_s {
 
     /* UDP socket state */
     intptr_t    udp_sock;
+    bool        shared_udp_sock;
+    byte        *mux_buf;
+    size_t      mux_buf_cap;
+    size_t      mux_buf_len;
     netadr_t    remote_addr;
 
     uint32_t    send_sequence;
@@ -112,6 +116,7 @@ void Q1_NET_Shutdown(void);
 void Q1_NET_Listen(bool enable, int port);
 bool Q1_NET_IsListening(void);
 int  Q1_NET_ListenPort(void);
+void Q1_NET_GetListenAddress(char *out, size_t out_size);
 
 /* Connections */
 q1_qsocket_t *Q1_NET_Connect(const char *host);

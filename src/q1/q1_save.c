@@ -380,6 +380,23 @@ bool Q1_SV_LoadGame(const char *name)
         return false;
     }
 
+    /* Unlink all map-spawned edicts and reset q1_areanodes before restoring
+     * saved edicts, preventing dangling/cyclic area links or ghost triggers
+     * when saved edicts are freed or fewer than the initial map spawn. */
+    for (int i = 0; i < q1_sv.num_edicts; i++) {
+        q1_edict_t *old_ent = Q1_EDICT_NUM(i);
+        Q1_SV_UnlinkEdict(old_ent);
+        if (i > 0) {
+            memset(&old_ent->v, 0, (size_t)q1_pr.progs->entityfields * 4);
+            old_ent->free = true;
+            old_ent->freetime = 0.0f;
+            old_ent->alpha = 0;
+            old_ent->scale = 0;
+            old_ent->sendinterval = false;
+        }
+    }
+    Q1_SV_ClearWorld();
+
     q1_sv.paused = true;
     q1_sv.loadgame = true;
 
@@ -424,8 +441,13 @@ bool Q1_SV_LoadGame(const char *name)
         }
 
         q1_edict_t *ent = Q1_EDICT_NUM(entnum);
+        Q1_SV_UnlinkEdict(ent);
         memset(&ent->v, 0, (size_t)q1_pr.progs->entityfields * 4);
         ent->free = false;
+        ent->freetime = 0.0f;
+        ent->alpha = 0;
+        ent->scale = 0;
+        ent->sendinterval = false;
         p = Q1_ED_ParseEdict(p, ent);
 
         if (!ent->free) {

@@ -40,6 +40,8 @@ typedef enum {
     Q1_CA_CONNECTED = 2
 } q1_cactive_t;
 
+#define Q1_MAX_STATIC_CLUSTERS  16
+
 typedef struct {
     q1_entity_state_t   baseline;
     double              msgtime;
@@ -52,6 +54,14 @@ typedef struct {
     int                 oldframe;
     double              frame_start_time;
     float               frame_interval;
+    /* Smooth MOVETYPE_STEP (U_STEP) / U_LERPFINISH transform interpolation */
+    double              movelerp_start;
+    float               movelerp_interval;
+    float               lerpfinish;
+    vec3_t              step_origin_old;
+    vec3_t              step_origin_new;
+    vec3_t              step_angles_old;
+    vec3_t              step_angles_new;
     int                 colormap;
     int                 skinnum;
     int                 effects;
@@ -60,9 +70,10 @@ typedef struct {
     byte                colormod[3];
     byte                glow_size;
     byte                glow_color;
-    int                 leaf_cluster;
+    int                 num_clusters; /* -1 = unculled; >0 = static entity box leaf clusters */
+    int                 leaf_clusters[Q1_MAX_STATIC_CLUSTERS];
     bool                forcelink;
-    bool                nolerp;
+    bool                is_step;
     vec3_t              trail_origin;
     bool                trail_valid;
 } q1_cl_entity_t;
@@ -79,7 +90,7 @@ typedef struct {
 
 typedef struct {
     int                 destcolor[3];
-    int                 percent;
+    float               percent;
 } q1_cshift_t;
 
 typedef enum {
@@ -87,7 +98,8 @@ typedef enum {
     Q1_CSHIFT_DAMAGE   = 1,
     Q1_CSHIFT_BONUS    = 2,
     Q1_CSHIFT_POWERUP  = 3,
-    Q1_NUM_CSHIFTS     = 4
+    Q1_CSHIFT_VCSHIFT  = 4,
+    Q1_NUM_CSHIFTS     = 5
 } q1_cshift_slot_t;
 
 typedef struct {
@@ -275,6 +287,7 @@ typedef struct {
     int                 viewmodel_frame;
     int                 viewmodel_oldframe;
     double              viewmodel_frame_time;
+    float               viewmodel_frame_interval;
     byte                viewmodel_alpha;
 
     /* HUD / centerprint / finale state */

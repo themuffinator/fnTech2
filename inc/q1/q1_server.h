@@ -63,7 +63,20 @@ typedef struct {
     int             old_frags;
     int             last_custom_stats[Q1_MAX_CL_STATS];
     bool            custom_stats_init;
+    int             last_ent_cursor;
 } q1_client_t;
+
+#define Q1_MAX_PENDING_SOUNDS   128
+
+typedef struct {
+    int             ent;
+    int             channel;
+    int             sound_num;
+    int             volume;
+    float           attenuation;
+    vec3_t          origin;
+    int             cluster;
+} q1_pending_sound_t;
 
 typedef struct {
     uint8_t         type;       /* 0 = unused, 1 = string, 2 = float, 8 = int */
@@ -97,6 +110,8 @@ typedef struct {
 
     sizebuf_t           datagram;
     byte                datagram_buf[Q1_MAX_DATAGRAM];
+    q1_pending_sound_t  pending_sounds[Q1_MAX_PENDING_SOUNDS];
+    int                 num_pending_sounds;
     sizebuf_t           reliable_datagram;
     byte                reliable_datagram_buf[Q1_MAX_DATAGRAM];
     q1_signon_chunk_t   **signon_chunks;

@@ -326,22 +326,11 @@ void Q1_SV_StartParticle(const vec3_t org, const vec3_t dir, int color, int coun
     SZ_WriteByte(&q1_sv.datagram, color & 0xff);
 }
 
-void Q1_SV_StartSound(q1_edict_t *entity, int channel, const char *sample,
-                      int volume, float attenuation)
+static void Q1_SV_WriteSoundToMsg(sizebuf_t *dst, int ent, int channel, int sound_num,
+                                  int volume, float attenuation, const vec3_t origin)
 {
-    if (volume < 0 || volume > 255) volume = Q_clip(volume, 0, 255);
-    if (attenuation < 0.0f || attenuation > 4.0f) attenuation = Q_clipf(attenuation, 0.0f, 4.0f);
-    if (channel < 0 || channel > 7) channel &= 7;
+    if (!dst || dst->cursize + 24 > dst->maxsize) return;
 
-    if (q1_sv.datagram.cursize > (size_t)(Q1_MAX_DATAGRAM - 20)) return;
-
-    int sound_num = Q1_SV_SoundIndex(sample);
-    if (sound_num <= 0) {
-        Com_DPrintf("Q1_SV_StartSound: %s not precached\n", sample ? sample : "");
-        return;
-    }
-
-    int ent = Q1_NUM_FOR_EDICT(entity);
     uint32_t field_mask = 0;
     if (volume != 255) field_mask |= Q1_SND_VOLUME;
     if (attenuation != 1.0f) field_mask |= Q1_SND_ATTENUATION;
@@ -351,28 +340,68 @@ void Q1_SV_StartSound(q1_edict_t *entity, int channel, const char *sample,
         if (sound_num >= 256) field_mask |= Q1_SND_LARGESOUND;
     }
 
-    SZ_WriteByte(&q1_sv.datagram, Q1_SVC_SOUND);
-    SZ_WriteByte(&q1_sv.datagram, (int)field_mask);
-    if (field_mask & Q1_SND_VOLUME) SZ_WriteByte(&q1_sv.datagram, volume);
-    if (field_mask & Q1_SND_ATTENUATION) SZ_WriteByte(&q1_sv.datagram, (int)(attenuation * 64.0f));
+    SZ_WriteByte(dst, Q1_SVC_SOUND);
+    SZ_WriteByte(dst, (int)field_mask);
+    if (field_mask & Q1_SND_VOLUME) SZ_WriteByte(dst, volume);
+    if (field_mask & Q1_SND_ATTENUATION) SZ_WriteByte(dst, (int)(attenuation * 64.0f));
 
     if (field_mask & Q1_SND_LARGEENTITY) {
-        SZ_WriteShort(&q1_sv.datagram, ent);
-        SZ_WriteByte(&q1_sv.datagram, channel);
+        SZ_WriteShort(dst, ent);
+        SZ_WriteByte(dst, channel);
     } else {
-        SZ_WriteShort(&q1_sv.datagram, (ent << 3) | channel);
+        SZ_WriteShort(dst, (ent << 3) | channel);
     }
 
     if (field_mask & Q1_SND_LARGESOUND) {
-        SZ_WriteShort(&q1_sv.datagram, sound_num);
+        SZ_WriteShort(dst, sound_num);
     } else {
-        SZ_WriteByte(&q1_sv.datagram, sound_num & 255);
+        SZ_WriteByte(dst, sound_num & 255);
     }
 
     for (int i = 0; i < 3; i++) {
-        float pos = entity->v.origin[i] + 0.5f * (entity->v.mins[i] + entity->v.maxs[i]);
-        Q1_MSG_WriteCoord(&q1_sv.datagram, pos, q1_sv.protocol_flags);
+        Q1_MSG_WriteCoord(dst, origin[i], q1_sv.protocol_flags);
     }
+}
+
+void Q1_SV_StartSound(q1_edict_t *entity, int channel, const char *sample,
+                      int volume, float attenuation)
+{
+    if (volume < 0 || volume > 255) volume = Q_clip(volume, 0, 255);
+    if (attenuation < 0.0f || attenuation > 4.0f) attenuation = Q_clipf(attenuation, 0.0f, 4.0f);
+    if (channel < 0 || channel > 7) channel &= 7;
+
+    int sound_num = Q1_SV_SoundIndex(sample);
+    if (sound_num <= 0) {
+        Com_DPrintf("Q1_SV_StartSound: %s not precached\n", sample ? sample : "");
+        return;
+    }
+
+    int ent = Q1_NUM_FOR_EDICT(entity);
+    vec3_t origin;
+    for (int i = 0; i < 3; i++) {
+        origin[i] = entity->v.origin[i] + 0.5f * (entity->v.mins[i] + entity->v.maxs[i]);
+    }
+
+    if (q1_sv.num_pending_sounds < Q1_MAX_PENDING_SOUNDS) {
+        q1_pending_sound_t *ps = &q1_sv.pending_sounds[q1_sv.num_pending_sounds++];
+        ps->ent = ent;
+        ps->channel = channel;
+        ps->sound_num = sound_num;
+        ps->volume = volume;
+        ps->attenuation = attenuation;
+        VectorCopy(origin, ps->origin);
+        ps->cluster = -1;
+        if (q1_sv.worldmodel && q1_sv.worldmodel->nodes) {
+            const mleaf_t *leaf = BSP_PointLeaf(q1_sv.worldmodel->nodes, origin);
+            if (leaf) {
+                ps->cluster = leaf->cluster;
+            }
+        }
+        return;
+    }
+
+    /* Queue saturated: fall back to shared datagram if space remains */
+    Q1_SV_WriteSoundToMsg(&q1_sv.datagram, ent, channel, sound_num, volume, attenuation, origin);
 }
 
 /* =========================================================================
@@ -720,167 +749,229 @@ static void Q1_SV_WriteClientdataToMessage(q1_edict_t *ent, sizebuf_t *msg)
     if (bits & Q1_SU_WEAPONALPHA)  SZ_WriteByte(msg, weaponalpha);
 }
 
-static void Q1_SV_WriteEntitiesToClient(q1_edict_t *clent, sizebuf_t *msg)
+static void Q1_SV_WriteEntityUpdate(int e, q1_edict_t *ent, sizebuf_t *msg)
 {
-    vec3_t org;
-    VectorAdd(clent->v.origin, clent->v.view_ofs, org);
+    uint32_t bits = 0;
+    for (int i = 0; i < 3; i++) {
+        float miss = ent->v.origin[i] - ent->baseline.origin[i];
+        if (miss < -0.1f || miss > 0.1f) bits |= (Q1_U_ORIGIN1 << i);
+    }
 
-    const byte *pvs = NULL;
-    if (q1_sv.worldmodel && q1_sv.worldmodel->nodes) {
-        const mleaf_t *leaf = BSP_PointLeaf(q1_sv.worldmodel->nodes, org);
-        if (leaf && leaf->cluster >= 0) {
-            pvs = BSP_GetPvs(q1_sv.worldmodel, leaf->cluster);
+    if (ent->v.angles[0] != ent->baseline.angles[0]) bits |= Q1_U_ANGLE1;
+    if (ent->v.angles[1] != ent->baseline.angles[1]) bits |= Q1_U_ANGLE2;
+    if (ent->v.angles[2] != ent->baseline.angles[2]) bits |= Q1_U_ANGLE3;
+    if (ent->v.movetype == Q1_MOVETYPE_STEP)         bits |= Q1_U_NOLERP;
+
+    int modelidx = (int)ent->v.modelindex;
+    int frame    = (int)ent->v.frame;
+    int colormap = (int)ent->v.colormap;
+    int skin     = (int)ent->v.skin;
+    int effects  = (int)ent->v.effects;
+    if (effects & Q1_EF_NODRAW) {
+        return;
+    }
+
+    // Check optional progs.dat alpha, scale, colormod, and glow fields
+    byte alpha = ent->alpha;
+    if (q1_pr.ofs_alpha >= 0) {
+        q1_eval_t *va = Q1_GetEdictFieldValue(ent, q1_pr.ofs_alpha);
+        if (va && va->_float > 0.0f && va->_float < 1.0f) {
+            alpha = (byte)Q_clip((int)(va->_float * 254.0f + 1.0f), 1, 255);
+        }
+    }
+    byte scale = ent->scale;
+    if (q1_pr.ofs_scale >= 0) {
+        q1_eval_t *vs = Q1_GetEdictFieldValue(ent, q1_pr.ofs_scale);
+        if (vs && vs->_float > 0.0f && fabsf(vs->_float - 1.0f) > 0.01f) {
+            scale = (byte)Q_clip((int)roundf(vs->_float * 16.0f), 1, 255);
+        }
+    }
+    byte colormod[3] = { 0, 0, 0 };
+    if (q1_pr.ofs_colormod >= 0 && q1_pr.ofs_colormod + 2 < q1_pr.progs->entityfields) {
+        q1_eval_t *vc = Q1_GetEdictFieldValue(ent, q1_pr.ofs_colormod);
+        if (vc && (vc->vector[0] > 0.0f || vc->vector[1] > 0.0f || vc->vector[2] > 0.0f)) {
+            for (int k = 0; k < 3; k++) {
+                colormod[k] = (byte)Q_clip((int)roundf(vc->vector[k] * 128.0f), 1, 255);
+            }
+        }
+    }
+    byte glow_size = 0, glow_color = 0;
+    if (q1_pr.ofs_glow_size >= 0) {
+        q1_eval_t *vg = Q1_GetEdictFieldValue(ent, q1_pr.ofs_glow_size);
+        if (vg && vg->_float > 0.0f) {
+            glow_size = (byte)Q_clip((int)roundf(vg->_float * 0.25f), 1, 255);
+            if (q1_pr.ofs_glow_color >= 0) {
+                q1_eval_t *vgc = Q1_GetEdictFieldValue(ent, q1_pr.ofs_glow_color);
+                if (vgc) glow_color = (byte)Q_clip((int)vgc->_float, 0, 255);
+            }
         }
     }
 
-    const size_t max_datagram_sz = (q1_sv.protocol == Q1_PROTOCOL_NETQUAKE)
-                                       ? (Q1_NQ_MAX_DATAGRAM - 32)
-                                       : (Q1_MAX_DATAGRAM - 64);
+    if (ent->baseline.colormap != colormap)   bits |= Q1_U_COLORMAP;
+    if (ent->baseline.skin != skin)           bits |= Q1_U_SKIN;
+    if (ent->baseline.frame != frame)         bits |= Q1_U_FRAME;
+    if ((ent->baseline.effects & 0xff) != (effects & 0xff)) bits |= Q1_U_EFFECTS;
+    if (ent->baseline.modelindex != modelidx) bits |= Q1_U_MODEL;
 
-    for (int e = 1; e < q1_sv.num_edicts; e++) {
+    if (e >= 256) bits |= Q1_U_LONGENTITY;
+
+    byte lerpfinish_byte = 0;
+    if (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE) {
+        if (ent->baseline.alpha != alpha) bits |= Q1_U_ALPHA;
+        if (ent->v.nextthink > 0.0f) {
+            float lf_dt = ent->v.nextthink - (float)q1_sv.time;
+            if (lf_dt > 0.0f && lf_dt < 1.0f &&
+                (ent->v.movetype == Q1_MOVETYPE_STEP || fabsf(lf_dt - 0.1f) > 0.005f)) {
+                int lf_enc = (int)roundf(lf_dt * 255.0f);
+                if (lf_enc > 0 && lf_enc < 255) {
+                    lerpfinish_byte = (byte)lf_enc;
+                    bits |= Q1_U_LERPFINISH;
+                }
+            }
+        }
+        if (q1_sv.protocol == Q1_PROTOCOL_RMQ) {
+            if ((q1_sv.protocol_flags & Q1_PRFL_EDICTSCALE) &&
+                ent->baseline.scale != scale) {
+                bits |= Q1_U_SCALE;
+            }
+            if ((effects >> 8) & 0xff) {
+                bits |= Q1_U_EFFECTS2;
+            }
+            if (colormod[0] || colormod[1] || colormod[2]) {
+                bits |= Q1_U_COLORMOD;
+            }
+            if (glow_size) {
+                bits |= Q1_U_GLOW;
+            }
+        }
+        if ((bits & Q1_U_FRAME) && (frame & 0xff00)) bits |= Q1_U_FRAME2;
+        if ((bits & Q1_U_MODEL) && (modelidx & 0xff00)) bits |= Q1_U_MODEL2;
+        if (bits >= (1u << 24)) bits |= Q1_U_EXTEND2;
+        if (bits >= 65536u) bits |= Q1_U_EXTEND1;
+    }
+
+    if (bits >= 256u) bits |= Q1_U_MOREBITS;
+
+    SZ_WriteByte(msg, (int)(bits | Q1_U_SIGNAL));
+    if (bits & Q1_U_MOREBITS) SZ_WriteByte(msg, (int)((bits >> 8) & 0xffu));
+    if (bits & Q1_U_EXTEND1)  SZ_WriteByte(msg, (int)((bits >> 16) & 0xffu));
+    if (bits & Q1_U_EXTEND2)  SZ_WriteByte(msg, (int)((bits >> 24) & 0xffu));
+
+    if (bits & Q1_U_LONGENTITY) SZ_WriteShort(msg, e);
+    else                        SZ_WriteByte(msg, e & 0xff);
+
+    if (bits & Q1_U_MODEL)    SZ_WriteByte(msg, modelidx & 0xff);
+    if (bits & Q1_U_FRAME)    SZ_WriteByte(msg, frame & 0xff);
+    if (bits & Q1_U_COLORMAP) SZ_WriteByte(msg, colormap & 0xff);
+    if (bits & Q1_U_SKIN)     SZ_WriteByte(msg, skin & 0xff);
+    if (bits & Q1_U_EFFECTS)  SZ_WriteByte(msg, effects & 0xff);
+
+    if (bits & Q1_U_ORIGIN1) Q1_MSG_WriteCoord(msg, ent->v.origin[0], q1_sv.protocol_flags);
+    if (bits & Q1_U_ANGLE1)  Q1_MSG_WriteAngle(msg, ent->v.angles[0], q1_sv.protocol_flags);
+    if (bits & Q1_U_ORIGIN2) Q1_MSG_WriteCoord(msg, ent->v.origin[1], q1_sv.protocol_flags);
+    if (bits & Q1_U_ANGLE2)  Q1_MSG_WriteAngle(msg, ent->v.angles[1], q1_sv.protocol_flags);
+    if (bits & Q1_U_ORIGIN3) Q1_MSG_WriteCoord(msg, ent->v.origin[2], q1_sv.protocol_flags);
+    if (bits & Q1_U_ANGLE3)  Q1_MSG_WriteAngle(msg, ent->v.angles[2], q1_sv.protocol_flags);
+
+    if (bits & Q1_U_ALPHA)      SZ_WriteByte(msg, alpha);
+    if (bits & Q1_U_SCALE)      SZ_WriteByte(msg, scale);
+    if (bits & Q1_U_FRAME2)     SZ_WriteByte(msg, (frame >> 8) & 0xff);
+    if (bits & Q1_U_MODEL2)     SZ_WriteByte(msg, (modelidx >> 8) & 0xff);
+    if (bits & Q1_U_LERPFINISH) SZ_WriteByte(msg, lerpfinish_byte);
+    if (bits & Q1_U_EFFECTS2)   SZ_WriteByte(msg, (effects >> 8) & 0xff);
+    if (bits & Q1_U_COLORMOD) {
+        SZ_WriteByte(msg, colormod[0]);
+        SZ_WriteByte(msg, colormod[1]);
+        SZ_WriteByte(msg, colormod[2]);
+    }
+    if (bits & Q1_U_GLOW) {
+        SZ_WriteByte(msg, glow_size);
+        SZ_WriteByte(msg, glow_color);
+    }
+}
+
+static bool Q1_SV_EntityInPVS(const q1_edict_t *ent, const q1_edict_t *clent, const byte *pvs)
+{
+    if (ent == clent || !pvs || ent->num_leafs <= 0 || ent->num_leafs >= Q1_MAX_ENT_LEAFS) {
+        return true;
+    }
+    for (int i = 0; i < ent->num_leafs; i++) {
+        if (Q_IsBitSet(pvs, ent->leafnums[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void Q1_SV_WriteEntitiesToClient(q1_client_t *client, sizebuf_t *msg,
+                                        const byte *pvs, size_t max_entity_bytes)
+{
+    q1_edict_t *clent = client->edict;
+    const size_t max_ent_record = 48;
+
+    /* Pass 1: always prioritize active player entities (1..maxclients) */
+    int first_world = q1_svs.maxclients + 1;
+    int player_limit = min(q1_svs.maxclients, q1_sv.num_edicts - 1);
+    for (int e = 1; e <= player_limit; e++) {
         q1_edict_t *ent = Q1_EDICT_NUM(e);
         if (ent->free) continue;
         if (!ent->v.modelindex || !*Q1_PR_GetString(ent->v.model)) continue;
-
-        // PVS culling (never cull the viewer or entities with no leafs)
-        if (ent != clent && pvs && ent->num_leafs > 0 && ent->num_leafs < Q1_MAX_ENT_LEAFS) {
-            bool visible = false;
-            for (int i = 0; i < ent->num_leafs; i++) {
-                if (Q_IsBitSet(pvs, ent->leafnums[i])) {
-                    visible = true;
-                    break;
-                }
-            }
-            if (!visible) continue;
+        if (!Q1_SV_EntityInPVS(ent, clent, pvs)) continue;
+        if (msg->cursize + max_ent_record > max_entity_bytes) {
+            return;
         }
+        Q1_SV_WriteEntityUpdate(e, ent, msg);
+    }
 
-        if (msg->cursize >= max_datagram_sz) {
-            break;
-        }
+    /* Pass 2: round-robin world entities so dense maps never permanently starve high-index edicts */
+    int world_count = q1_sv.num_edicts - first_world;
+    if (world_count <= 0) {
+        client->last_ent_cursor = 0;
+        return;
+    }
 
-        uint32_t bits = 0;
-        for (int i = 0; i < 3; i++) {
-            float miss = ent->v.origin[i] - ent->baseline.origin[i];
-            if (miss < -0.1f || miss > 0.1f) bits |= (Q1_U_ORIGIN1 << i);
-        }
+    int start_off = client->last_ent_cursor;
+    if (start_off < 0 || start_off >= world_count) {
+        start_off = 0;
+    }
 
-        if (ent->v.angles[0] != ent->baseline.angles[0]) bits |= Q1_U_ANGLE1;
-        if (ent->v.angles[1] != ent->baseline.angles[1]) bits |= Q1_U_ANGLE2;
-        if (ent->v.angles[2] != ent->baseline.angles[2]) bits |= Q1_U_ANGLE3;
-        if (ent->v.movetype == Q1_MOVETYPE_STEP)         bits |= Q1_U_NOLERP;
+    for (int step = 0; step < world_count; step++) {
+        int off = (start_off + step) % world_count;
+        int e = first_world + off;
+        q1_edict_t *ent = Q1_EDICT_NUM(e);
+        if (ent->free) continue;
+        if (!ent->v.modelindex || !*Q1_PR_GetString(ent->v.model)) continue;
+        if (!Q1_SV_EntityInPVS(ent, clent, pvs)) continue;
 
-        int modelidx = (int)ent->v.modelindex;
-        int frame    = (int)ent->v.frame;
-        int colormap = (int)ent->v.colormap;
-        int skin     = (int)ent->v.skin;
-        int effects  = (int)ent->v.effects;
-        if (effects & Q1_EF_NODRAW) {
-            continue;
+        if (msg->cursize + max_ent_record > max_entity_bytes) {
+            client->last_ent_cursor = off;
+            return;
         }
+        Q1_SV_WriteEntityUpdate(e, ent, msg);
+    }
 
-        // Check optional progs.dat alpha, scale, colormod, and glow fields
-        byte alpha = ent->alpha;
-        if (q1_pr.ofs_alpha >= 0) {
-            q1_eval_t *va = Q1_GetEdictFieldValue(ent, q1_pr.ofs_alpha);
-            if (va && va->_float > 0.0f && va->_float < 1.0f) {
-                alpha = (byte)Q_clip((int)(va->_float * 254.0f + 1.0f), 1, 255);
-            }
-        }
-        byte scale = ent->scale;
-        if (q1_pr.ofs_scale >= 0) {
-            q1_eval_t *vs = Q1_GetEdictFieldValue(ent, q1_pr.ofs_scale);
-            if (vs && vs->_float > 0.0f && fabsf(vs->_float - 1.0f) > 0.01f) {
-                scale = (byte)Q_clip((int)roundf(vs->_float * 16.0f), 1, 255);
-            }
-        }
-        byte colormod[3] = { 0, 0, 0 };
-        if (q1_pr.ofs_colormod >= 0 && q1_pr.ofs_colormod + 2 < q1_pr.progs->entityfields) {
-            q1_eval_t *vc = Q1_GetEdictFieldValue(ent, q1_pr.ofs_colormod);
-            if (vc && (vc->vector[0] > 0.0f || vc->vector[1] > 0.0f || vc->vector[2] > 0.0f)) {
-                for (int k = 0; k < 3; k++) {
-                    colormod[k] = (byte)Q_clip((int)roundf(vc->vector[k] * 128.0f), 1, 255);
+    client->last_ent_cursor = 0;
+}
+
+static void Q1_SV_BuildClientSounds(q1_edict_t *clent, const vec3_t vieworg,
+                                    const byte *pvs, sizebuf_t *out_sounds)
+{
+    int client_ent = clent ? Q1_NUM_FOR_EDICT(clent) : -1;
+    for (int i = 0; i < q1_sv.num_pending_sounds; i++) {
+        const q1_pending_sound_t *ps = &q1_sv.pending_sounds[i];
+        bool keep = (ps->attenuation <= 0.0f) || (ps->ent == client_ent);
+        if (!keep) {
+            float dist = VectorDistance(vieworg, ps->origin);
+            float max_audible = (1000.0f / ps->attenuation) + 512.0f;
+            if (dist <= max_audible) {
+                if (!pvs || ps->cluster < 0 || dist <= 512.0f || Q_IsBitSet(pvs, ps->cluster)) {
+                    keep = true;
                 }
             }
         }
-        byte glow_size = 0, glow_color = 0;
-        if (q1_pr.ofs_glow_size >= 0) {
-            q1_eval_t *vg = Q1_GetEdictFieldValue(ent, q1_pr.ofs_glow_size);
-            if (vg && vg->_float > 0.0f) {
-                glow_size = (byte)Q_clip((int)roundf(vg->_float * 0.25f), 1, 255);
-                if (q1_pr.ofs_glow_color >= 0) {
-                    q1_eval_t *vgc = Q1_GetEdictFieldValue(ent, q1_pr.ofs_glow_color);
-                    if (vgc) glow_color = (byte)Q_clip((int)vgc->_float, 0, 255);
-                }
-            }
-        }
-
-        if (ent->baseline.colormap != colormap)   bits |= Q1_U_COLORMAP;
-        if (ent->baseline.skin != skin)           bits |= Q1_U_SKIN;
-        if (ent->baseline.frame != frame)         bits |= Q1_U_FRAME;
-        if ((ent->baseline.effects & 0xff) != (effects & 0xff)) bits |= Q1_U_EFFECTS;
-        if (ent->baseline.modelindex != modelidx) bits |= Q1_U_MODEL;
-
-        if (e >= 256) bits |= Q1_U_LONGENTITY;
-
-        if (q1_sv.protocol != Q1_PROTOCOL_NETQUAKE) {
-            if (ent->baseline.alpha != alpha) bits |= Q1_U_ALPHA;
-            if (q1_sv.protocol == Q1_PROTOCOL_RMQ) {
-                if ((q1_sv.protocol_flags & Q1_PRFL_EDICTSCALE) &&
-                    ent->baseline.scale != scale) {
-                    bits |= Q1_U_SCALE;
-                }
-                if ((effects >> 8) & 0xff) {
-                    bits |= Q1_U_EFFECTS2;
-                }
-                if (colormod[0] || colormod[1] || colormod[2]) {
-                    bits |= Q1_U_COLORMOD;
-                }
-                if (glow_size) {
-                    bits |= Q1_U_GLOW;
-                }
-            }
-            if ((bits & Q1_U_FRAME) && (frame & 0xff00)) bits |= Q1_U_FRAME2;
-            if ((bits & Q1_U_MODEL) && (modelidx & 0xff00)) bits |= Q1_U_MODEL2;
-            if (bits >= (1u << 24)) bits |= Q1_U_EXTEND2;
-            if (bits >= 65536u) bits |= Q1_U_EXTEND1;
-        }
-
-        if (bits >= 256u) bits |= Q1_U_MOREBITS;
-
-        SZ_WriteByte(msg, (int)(bits | Q1_U_SIGNAL));
-        if (bits & Q1_U_MOREBITS) SZ_WriteByte(msg, (int)((bits >> 8) & 0xffu));
-        if (bits & Q1_U_EXTEND1)  SZ_WriteByte(msg, (int)((bits >> 16) & 0xffu));
-        if (bits & Q1_U_EXTEND2)  SZ_WriteByte(msg, (int)((bits >> 24) & 0xffu));
-
-        if (bits & Q1_U_LONGENTITY) SZ_WriteShort(msg, e);
-        else                        SZ_WriteByte(msg, e & 0xff);
-
-        if (bits & Q1_U_MODEL)    SZ_WriteByte(msg, modelidx & 0xff);
-        if (bits & Q1_U_FRAME)    SZ_WriteByte(msg, frame & 0xff);
-        if (bits & Q1_U_COLORMAP) SZ_WriteByte(msg, colormap & 0xff);
-        if (bits & Q1_U_SKIN)     SZ_WriteByte(msg, skin & 0xff);
-        if (bits & Q1_U_EFFECTS)  SZ_WriteByte(msg, effects & 0xff);
-
-        if (bits & Q1_U_ORIGIN1) Q1_MSG_WriteCoord(msg, ent->v.origin[0], q1_sv.protocol_flags);
-        if (bits & Q1_U_ANGLE1)  Q1_MSG_WriteAngle(msg, ent->v.angles[0], q1_sv.protocol_flags);
-        if (bits & Q1_U_ORIGIN2) Q1_MSG_WriteCoord(msg, ent->v.origin[1], q1_sv.protocol_flags);
-        if (bits & Q1_U_ANGLE2)  Q1_MSG_WriteAngle(msg, ent->v.angles[1], q1_sv.protocol_flags);
-        if (bits & Q1_U_ORIGIN3) Q1_MSG_WriteCoord(msg, ent->v.origin[2], q1_sv.protocol_flags);
-        if (bits & Q1_U_ANGLE3)  Q1_MSG_WriteAngle(msg, ent->v.angles[2], q1_sv.protocol_flags);
-
-        if (bits & Q1_U_ALPHA)    SZ_WriteByte(msg, alpha);
-        if (bits & Q1_U_SCALE)    SZ_WriteByte(msg, scale);
-        if (bits & Q1_U_FRAME2)   SZ_WriteByte(msg, (frame >> 8) & 0xff);
-        if (bits & Q1_U_MODEL2)   SZ_WriteByte(msg, (modelidx >> 8) & 0xff);
-        if (bits & Q1_U_EFFECTS2) SZ_WriteByte(msg, (effects >> 8) & 0xff);
-        if (bits & Q1_U_COLORMOD) {
-            SZ_WriteByte(msg, colormod[0]);
-            SZ_WriteByte(msg, colormod[1]);
-            SZ_WriteByte(msg, colormod[2]);
-        }
-        if (bits & Q1_U_GLOW) {
-            SZ_WriteByte(msg, glow_size);
-            SZ_WriteByte(msg, glow_color);
+        if (keep) {
+            Q1_SV_WriteSoundToMsg(out_sounds, ps->ent, ps->channel, ps->sound_num,
+                                  ps->volume, ps->attenuation, ps->origin);
         }
     }
 }
@@ -917,9 +1008,38 @@ static bool Q1_SV_SendClientDatagram(q1_client_t *client)
         client->custom_stats_init = true;
     }
 
-    Q1_SV_WriteEntitiesToClient(client->edict, &msg);
+    vec3_t vieworg;
+    VectorAdd(client->edict->v.origin, client->edict->v.view_ofs, vieworg);
+    const byte *pvs = NULL;
+    if (q1_sv.worldmodel && q1_sv.worldmodel->nodes) {
+        const mleaf_t *leaf = BSP_PointLeaf(q1_sv.worldmodel->nodes, vieworg);
+        if (leaf && leaf->cluster >= 0) {
+            pvs = BSP_GetPvs(q1_sv.worldmodel, leaf->cluster);
+        }
+    }
 
-    if (msg.cursize + q1_sv.datagram.cursize < msg.maxsize) {
+    /* Filter per-client sounds by PVS/distance and reserve datagram headroom so
+     * dense maps never silently drop svc_sound / svc_temp_entity / svc_particle. */
+    byte snd_buf[4096];
+    sizebuf_t client_sounds;
+    size_t snd_cap = min(sizeof(snd_buf), maxsz / 2);
+    SZ_InitWrite(&client_sounds, snd_buf, snd_cap);
+    Q1_SV_BuildClientSounds(client->edict, vieworg, pvs, &client_sounds);
+
+    size_t desired_reserved = client_sounds.cursize + q1_sv.datagram.cursize;
+    size_t max_reserved = maxsz / 2;
+    size_t reserved = min(desired_reserved, max_reserved);
+    size_t entity_budget = (maxsz > reserved) ? (maxsz - reserved) : msg.cursize;
+    if (entity_budget < msg.cursize) {
+        entity_budget = msg.cursize;
+    }
+
+    Q1_SV_WriteEntitiesToClient(client, &msg, pvs, entity_budget);
+
+    if (client_sounds.cursize > 0 && msg.cursize + client_sounds.cursize <= msg.maxsize) {
+        SZ_Write(&msg, client_sounds.data, client_sounds.cursize);
+    }
+    if (q1_sv.datagram.cursize > 0 && msg.cursize + q1_sv.datagram.cursize <= msg.maxsize) {
         SZ_Write(&msg, q1_sv.datagram.data, q1_sv.datagram.cursize);
     }
 
@@ -1023,6 +1143,7 @@ void Q1_SV_SendClientMessages(void)
 void Q1_SV_ClearDatagram(void)
 {
     SZ_Clear(&q1_sv.datagram);
+    q1_sv.num_pending_sounds = 0;
 }
 
 /* =========================================================================

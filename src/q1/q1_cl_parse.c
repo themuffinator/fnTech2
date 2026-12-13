@@ -36,6 +36,8 @@ version.
 
 static bool q1_demo_seeking = false;
 
+static void Q1_CL_AssignStaticEntityClusters(q1_cl_entity_t *se);
+
 static void Q1_ExtractBareMapName(const char *model_path, char *out, size_t out_size)
 {
     if (!model_path || !out || out_size == 0) return;
@@ -106,8 +108,7 @@ void Q1_CL_ReloadMapMedia(void)
     /* Refresh static entity leaf clusters against the active worldmodel */
     if (q1_cl.worldmodel && q1_cl.worldmodel->nodes && q1_cl.static_entities) {
         for (int i = 0; i < q1_cl.num_static_entities; i++) {
-            const mleaf_t *lf = BSP_PointLeaf(q1_cl.worldmodel->nodes, q1_cl.static_entities[i].origin);
-            q1_cl.static_entities[i].leaf_cluster = lf ? lf->cluster : -1;
+            Q1_CL_AssignStaticEntityClusters(&q1_cl.static_entities[i]);
         }
     }
 
@@ -145,6 +146,7 @@ void Q1_CL_ClearState(void)
     q1_cl.conback_pic  = saved_conback;
     q1_cl.viewheight = Q1_DEFAULT_VIEWHEIGHT;
     q1_cl.viewmodel_alpha = Q1_ENTALPHA_DEFAULT;
+    q1_cl.viewmodel_frame_interval = 0.1f;
     q1_cl.protocol = Q1_PROTOCOL_NETQUAKE;
 
     for (int i = 0; i < Q1_MAX_SCOREBOARD; i++) {
@@ -216,7 +218,7 @@ void Q1_CL_NextDemo(void)
 {
     if (q1_cls.demonum < 0) return;
 
-    if (!q1_cls.demos[q1_cls.demonum][0] || q1_cls.demonum >= Q1_MAX_DEMOS) {
+    if (q1_cls.demonum >= Q1_MAX_DEMOS || !q1_cls.demos[q1_cls.demonum][0]) {
         q1_cls.demonum = 0;
         if (!q1_cls.demos[0][0]) {
             q1_cls.demonum = -1;
@@ -224,10 +226,13 @@ void Q1_CL_NextDemo(void)
         }
     }
 
-    char cmd[128];
-    Q_snprintf(cmd, sizeof(cmd), "playdemo %s\n", q1_cls.demos[q1_cls.demonum]);
-    Cbuf_InsertText(&cmd_buffer, cmd);
+    char demo_name[64];
+    Q_strlcpy(demo_name, q1_cls.demos[q1_cls.demonum], sizeof(demo_name));
     q1_cls.demonum++;
+
+    /* Invoke Q1_CL_PlayDemo directly so Q1_PlayDemo_f does not reset demonum = -1 */
+    cvar_t *td = Cvar_FindVar("timedemo");
+    Q1_CL_PlayDemo(demo_name, td && td->integer != 0);
 }
 
 void Q1_CL_PlayDemo(const char *name, bool timedemo)
@@ -697,7 +702,14 @@ static void Q1_CL_ParseClientdata(sizebuf_t *msg)
         q1_cl.viewmodel_frame = weaponframe;
         q1_cl.viewmodel_oldframe = weaponframe;
         q1_cl.viewmodel_frame_time = q1_cl.time;
+        q1_cl.viewmodel_frame_interval = 0.1f;
     } else if (weaponframe != q1_cl.viewmodel_frame) {
+        double elapsed = q1_cl.time - q1_cl.viewmodel_frame_time;
+        if (elapsed >= 0.01 && elapsed <= 0.15) {
+            q1_cl.viewmodel_frame_interval = (float)elapsed;
+        } else {
+            q1_cl.viewmodel_frame_interval = 0.1f;
+        }
         q1_cl.viewmodel_oldframe = q1_cl.viewmodel_frame;
         q1_cl.viewmodel_frame = weaponframe;
         q1_cl.viewmodel_frame_time = q1_cl.time;
@@ -813,12 +825,18 @@ static void Q1_CL_ParseUpdate(sizebuf_t *msg, uint32_t bits)
     byte scale = ent->baseline.scale ? ent->baseline.scale : Q1_ENTSCALE_DEFAULT;
     byte colormod[3] = { 0, 0, 0 };
     byte glow_size = 0, glow_color = 0;
+    float lerpfinish = 0.0f;
     if (q1_cl.protocol != Q1_PROTOCOL_NETQUAKE) {
         if (bits & Q1_U_ALPHA)      alpha = (byte)SZ_ReadByte(msg);
         if (bits & Q1_U_SCALE)      scale = (byte)SZ_ReadByte(msg);
         if (bits & Q1_U_FRAME2)     frame |= (SZ_ReadByte(msg) << 8);
         if (bits & Q1_U_MODEL2)     modelidx |= (SZ_ReadByte(msg) << 8);
-        if (bits & Q1_U_LERPFINISH) (void)SZ_ReadByte(msg);
+        if (bits & Q1_U_LERPFINISH) {
+            int lf_byte = SZ_ReadByte(msg);
+            if (lf_byte > 0) {
+                lerpfinish = (float)lf_byte / 255.0f;
+            }
+        }
         if (q1_cl.protocol == Q1_PROTOCOL_RMQ) {
             if (bits & Q1_U_EFFECTS2) effects |= (SZ_ReadByte(msg) << 8);
             if (bits & Q1_U_COLORMOD) {
@@ -833,17 +851,24 @@ static void Q1_CL_ParseUpdate(sizebuf_t *msg, uint32_t bits)
         }
     }
 
+    float interval = (lerpfinish > 0.001f) ? lerpfinish : 0.1f;
+
     if (modelidx != ent->modelindex) {
         forcelink = true;
         ent->oldframe = frame;
         ent->frame = frame;
         ent->frame_start_time = q1_cl.time;
-        ent->frame_interval = 0.1f;
+        ent->frame_interval = interval;
     } else if (frame != ent->frame) {
+        if (lerpfinish > 0.001f) {
+            ent->frame_interval = lerpfinish;
+        } else {
+            double dt_frame = q1_cl.time - ent->frame_start_time;
+            ent->frame_interval = (dt_frame >= 0.01 && dt_frame <= 0.15) ? (float)dt_frame : 0.1f;
+        }
         ent->oldframe = ent->frame;
         ent->frame = frame;
         ent->frame_start_time = q1_cl.time;
-        ent->frame_interval = 0.1f;
     }
 
     ent->modelindex  = modelidx;
@@ -857,15 +882,32 @@ static void Q1_CL_ParseUpdate(sizebuf_t *msg, uint32_t bits)
     ent->colormod[2] = colormod[2];
     ent->glow_size   = glow_size;
     ent->glow_color  = glow_color;
-    ent->nolerp      = (bits & Q1_U_NOLERP) != 0;
+    ent->lerpfinish  = lerpfinish;
+    ent->is_step     = (bits & Q1_U_STEP) != 0;
 
     if (forcelink) {
         VectorCopy(ent->msg_origins[0], ent->msg_origins[1]);
         VectorCopy(ent->msg_origins[0], ent->origin);
+        VectorCopy(ent->msg_origins[0], ent->step_origin_old);
+        VectorCopy(ent->msg_origins[0], ent->step_origin_new);
         VectorCopy(ent->msg_angles[0], ent->msg_angles[1]);
         VectorCopy(ent->msg_angles[0], ent->angles);
+        VectorCopy(ent->msg_angles[0], ent->step_angles_old);
+        VectorCopy(ent->msg_angles[0], ent->step_angles_new);
+        ent->movelerp_start = q1_cl.time;
+        ent->movelerp_interval = interval;
         ent->forcelink = true;
         ent->trail_valid = false;
+    } else if (ent->is_step) {
+        if (!VectorCompare(ent->msg_origins[0], ent->step_origin_new) ||
+            !VectorCompare(ent->msg_angles[0], ent->step_angles_new)) {
+            VectorCopy(ent->origin, ent->step_origin_old);
+            VectorCopy(ent->msg_origins[0], ent->step_origin_new);
+            VectorCopy(ent->angles, ent->step_angles_old);
+            VectorCopy(ent->msg_angles[0], ent->step_angles_new);
+            ent->movelerp_start = q1_cl.time;
+            ent->movelerp_interval = interval;
+        }
     }
 }
 
@@ -1128,6 +1170,97 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
     }
 }
 
+static void Q1_CollectBoxClusters_r(const mnode_t *node, const vec3_t absmin, const vec3_t absmax,
+                                    q1_cl_entity_t *se)
+{
+    if (!node || se->num_clusters < 0) {
+        return;
+    }
+
+    while (node->plane) {
+        int sides = BoxOnPlaneSide(absmin, absmax, node->plane);
+        if (sides == BOX_INFRONT) {
+            node = node->children[0];
+        } else if (sides == BOX_BEHIND) {
+            node = node->children[1];
+        } else {
+            Q1_CollectBoxClusters_r(node->children[0], absmin, absmax, se);
+            if (se->num_clusters < 0) return;
+            node = node->children[1];
+        }
+    }
+
+    const mleaf_t *leaf = (const mleaf_t *)node;
+    int clu = leaf->cluster;
+    if (clu < 0) {
+        return;
+    }
+    for (int i = 0; i < se->num_clusters; i++) {
+        if (se->leaf_clusters[i] == clu) {
+            return;
+        }
+    }
+    if (se->num_clusters >= Q1_MAX_STATIC_CLUSTERS) {
+        se->num_clusters = -1; /* Spans many leaves: keep unculled */
+        return;
+    }
+    se->leaf_clusters[se->num_clusters++] = clu;
+}
+
+static void Q1_CL_AssignStaticEntityClusters(q1_cl_entity_t *se)
+{
+    if (!se) {
+        return;
+    }
+    se->num_clusters = -1;
+    if (!q1_cl.worldmodel || !q1_cl.worldmodel->nodes) {
+        return;
+    }
+
+    vec3_t absmin, absmax;
+    const char *mname = (se->modelindex > 0 && se->modelindex < Q1_MAX_MODELS)
+                            ? q1_cl.model_names[se->modelindex]
+                            : "";
+    if (mname[0] == '*') {
+        /* Inline brush submodel (e.g. func_illusionary): use submodel bounds + origin,
+         * never point-lookup at (0,0,0)! */
+        int subidx = Q_atoi(mname + 1);
+        if (subidx <= 0 || subidx >= q1_cl.worldmodel->nummodels || !q1_cl.worldmodel->models) {
+            return; /* Keep unculled */
+        }
+        const mmodel_t *sm = &q1_cl.worldmodel->models[subidx];
+        if (!VectorEmpty(se->angles)) {
+            float rad = RadiusFromBounds(sm->mins, sm->maxs) + 1.0f;
+            for (int i = 0; i < 3; i++) {
+                absmin[i] = se->origin[i] - rad;
+                absmax[i] = se->origin[i] + rad;
+            }
+        } else {
+            VectorAdd(se->origin, sm->mins, absmin);
+            VectorAdd(se->origin, sm->maxs, absmax);
+            for (int i = 0; i < 3; i++) {
+                absmin[i] -= 1.0f;
+                absmax[i] += 1.0f;
+            }
+        }
+    } else {
+        float pad = 32.0f;
+        if (se->scale && se->scale != Q1_ENTSCALE_DEFAULT) {
+            pad *= max((float)se->scale / (float)Q1_ENTSCALE_DEFAULT, 1.0f);
+        }
+        for (int i = 0; i < 3; i++) {
+            absmin[i] = se->origin[i] - pad;
+            absmax[i] = se->origin[i] + pad;
+        }
+    }
+
+    se->num_clusters = 0;
+    Q1_CollectBoxClusters_r(q1_cl.worldmodel->nodes, absmin, absmax, se);
+    if (se->num_clusters == 0) {
+        se->num_clusters = -1; /* Outside world / solid leaf: don't silently hide */
+    }
+}
+
 void Q1_CL_ParseServerMessage(sizebuf_t *msg)
 {
     if (!msg) return;
@@ -1336,11 +1469,7 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
                 se->skinnum = st.skin;
                 se->alpha = st.alpha;
                 se->scale = st.scale ? st.scale : Q1_ENTSCALE_DEFAULT;
-                se->leaf_cluster = -1;
-                if (q1_cl.worldmodel && q1_cl.worldmodel->nodes) {
-                    const mleaf_t *lf = BSP_PointLeaf(q1_cl.worldmodel->nodes, se->origin);
-                    if (lf) se->leaf_cluster = lf->cluster;
-                }
+                Q1_CL_AssignStaticEntityClusters(se);
             }
             break;
         }

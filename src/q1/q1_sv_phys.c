@@ -470,6 +470,37 @@ static void Q1_SV_WallFriction(q1_edict_t *ent, const q1_trace_t *trace)
     ent->v.velocity[1] = side[1] * (1.0f + d);
 }
 
+static int Q1_SV_TryUnstick(q1_edict_t *ent, const vec3_t oldvel)
+{
+    static const float offsets[8][2] = {
+        {  2.0f,  0.0f }, {  0.0f,  2.0f }, { -2.0f,  0.0f }, {  0.0f, -2.0f },
+        {  2.0f,  2.0f }, { -2.0f,  2.0f }, {  2.0f, -2.0f }, { -2.0f, -2.0f },
+    };
+
+    vec3_t oldorg;
+    VectorCopy(ent->v.origin, oldorg);
+
+    for (int i = 0; i < 8; i++) {
+        vec3_t dir = { offsets[i][0], offsets[i][1], 0.0f };
+        Q1_SV_PushEntity(ent, dir);
+        ent->v.velocity[0] = oldvel[0];
+        ent->v.velocity[1] = oldvel[1];
+        ent->v.velocity[2] = 0.0f;
+
+        q1_trace_t steptrace;
+        memset(&steptrace, 0, sizeof(steptrace));
+        int clip = Q1_SV_FlyMove(ent, (float)q1_host_frametime, &steptrace);
+        if (fabsf(oldorg[0] - ent->v.origin[0]) > 0.03125f ||
+            fabsf(oldorg[1] - ent->v.origin[1]) > 0.03125f) {
+            return clip;
+        }
+        VectorCopy(oldorg, ent->v.origin);
+    }
+
+    VectorClear(ent->v.velocity);
+    return 7;
+}
+
 static void Q1_SV_WalkMovePlayer(q1_edict_t *ent)
 {
     int oldonground = (int)ent->v.flags & Q1_FL_ONGROUND;
@@ -479,9 +510,9 @@ static void Q1_SV_WalkMovePlayer(q1_edict_t *ent)
     VectorCopy(ent->v.origin, oldorg);
     VectorCopy(ent->v.velocity, oldvel);
 
-    q1_trace_t steptrace;
-    memset(&steptrace, 0, sizeof(steptrace));
-    int clip = Q1_SV_FlyMove(ent, (float)q1_host_frametime, &steptrace);
+    q1_trace_t nostep_trace;
+    memset(&nostep_trace, 0, sizeof(nostep_trace));
+    int clip = Q1_SV_FlyMove(ent, (float)q1_host_frametime, &nostep_trace);
 
     if (!(clip & 2)) {
         return; // didn't hit a step
@@ -502,6 +533,9 @@ static void Q1_SV_WalkMovePlayer(q1_edict_t *ent)
     vec3_t nosteporg, nostepvel;
     VectorCopy(ent->v.origin, nosteporg);
     VectorCopy(ent->v.velocity, nostepvel);
+    float nostep_flags = ent->v.flags;
+    int32_t nostep_ground = ent->v.groundentity;
+    int nostep_clip = clip;
 
     // Try stepping up Q1_STEPSIZE and moving forward again
     VectorCopy(oldorg, ent->v.origin);
@@ -512,28 +546,45 @@ static void Q1_SV_WalkMovePlayer(q1_edict_t *ent)
     ent->v.velocity[0] = oldvel[0];
     ent->v.velocity[1] = oldvel[1];
     ent->v.velocity[2] = 0.0f;
+
+    q1_trace_t steptrace;
+    memset(&steptrace, 0, sizeof(steptrace));
     clip = Q1_SV_FlyMove(ent, (float)q1_host_frametime, &steptrace);
 
-    if (fabsf(oldorg[1] - ent->v.origin[1]) < 0.03125f &&
-        fabsf(oldorg[0] - ent->v.origin[0]) < 0.03125f) {
-        // Blocked even on step up: wall-slide
-        clip = 0;
+    float nostep_dx = nosteporg[0] - oldorg[0];
+    float nostep_dy = nosteporg[1] - oldorg[1];
+    float nostep_d2 = nostep_dx * nostep_dx + nostep_dy * nostep_dy;
+
+    if (clip &&
+        fabsf(oldorg[1] - ent->v.origin[1]) < 0.03125f &&
+        fabsf(oldorg[0] - ent->v.origin[0]) < 0.03125f &&
+        nostep_d2 < (0.03125f * 0.03125f)) {
+        // Blocked both normally and on step up: nudge free of clip hull seam
+        clip = Q1_SV_TryUnstick(ent, oldvel);
     }
+
+    float step_dx = ent->v.origin[0] - oldorg[0];
+    float step_dy = ent->v.origin[1] - oldorg[1];
+    float step_d2 = step_dx * step_dx + step_dy * step_dy;
 
     q1_trace_t downtrace = Q1_SV_PushEntity(ent, downmove);
-    if (downtrace.plane.normal[2] > 0.7f) {
-        if (ent->v.solid == Q1_SOLID_BSP) {
+    if (downtrace.plane.normal[2] > 0.7f && step_d2 + 1e-4f >= nostep_d2) {
+        if (downtrace.ent && downtrace.ent->v.solid == Q1_SOLID_BSP) {
             ent->v.flags = (float)((int)ent->v.flags | Q1_FL_ONGROUND);
-            ent->v.groundentity = Q1_EDICT_TO_PROG(downtrace.ent ? downtrace.ent : Q1_EDICT_NUM(0));
+            ent->v.groundentity = Q1_EDICT_TO_PROG(downtrace.ent);
+        }
+        if ((clip & 2) && steptrace.plane.normal[2] == 0.0f) {
+            Q1_SV_WallFriction(ent, &steptrace);
         }
     } else {
-        // Not a valid flat step top; restore original move
+        // Not a valid step top or step-up lost progress (e.g. doorway lintel): restore original move
         VectorCopy(nosteporg, ent->v.origin);
         VectorCopy(nostepvel, ent->v.velocity);
-    }
-
-    if ((clip & 2) && steptrace.plane.normal[2] == 0.0f) {
-        Q1_SV_WallFriction(ent, &steptrace);
+        ent->v.flags = nostep_flags;
+        ent->v.groundentity = nostep_ground;
+        if ((nostep_clip & 2) && nostep_trace.plane.normal[2] == 0.0f) {
+            Q1_SV_WallFriction(ent, &nostep_trace);
+        }
     }
 }
 
