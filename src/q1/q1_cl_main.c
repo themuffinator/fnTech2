@@ -71,6 +71,8 @@ static cvar_t      *q1_r_wateralpha;
 static cvar_t      *q1_r_lavaalpha;
 static cvar_t      *q1_r_slimealpha;
 static cvar_t      *q1_r_telealpha;
+static cvar_t      *q1_r_unvised_water;
+static cvar_t      *q1_gl_load24bit;
 static cvar_t      *q1_r_skyfog;
 static cvar_t      *q1_r_waterwarp;
 static cvar_t      *q1_r_pixelart;
@@ -87,6 +89,7 @@ static cvar_t      *q1_r_md5;
 static bool         q1_cd_enabled = true;
 static bool         q1_viewer_underwater = false;
 
+static void Q1_Load24Bit_Changed(cvar_t *self);
 static void Q1_MD5_Changed(cvar_t *self);
 
 q1_cl_entity_t *Q1_CL_EnsureEntity(int num)
@@ -261,13 +264,34 @@ float Q1_CL_LiquidAlpha(q1_liquid_type_t type)
         return 1.0f;
     }
 
+    float alpha = 1.0f;
     if (cv && (cv->flags & CVAR_MODIFIED)) {
-        return Q_clipf(cv->value, 0.0f, 1.0f);
+        alpha = Q_clipf(cv->value, 0.0f, 1.0f);
+    } else if (has_ws) {
+        alpha = Q_clipf(ws_val, 0.0f, 1.0f);
+    } else if (cv) {
+        alpha = Q_clipf(cv->value, 0.0f, 1.0f);
     }
-    if (has_ws) {
-        return Q_clipf(ws_val, 0.0f, 1.0f);
+
+    /* On un-watervised Q1 BSPs, translucent liquids cause PVS void smearing unless
+     * kept opaque (default) or explicitly allowed with PVS bypass (r_q1_unvised_water 1, #54). */
+    if (alpha < 0.99f &&
+        (type == Q1_LIQUID_WATER || type == Q1_LIQUID_SLIME || type == Q1_LIQUID_LAVA) &&
+        q1_cl.worldmodel && q1_cl.worldmodel->q1_data &&
+        q1_cl.worldmodel->q1_data->has_liquid_leafs &&
+        !q1_cl.worldmodel->q1_data->is_watervised &&
+        (!q1_r_unvised_water || !q1_r_unvised_water->integer)) {
+        static uint32_t last_warned_checksum = 0;
+        if (last_warned_checksum != q1_cl.worldmodel->checksum) {
+            last_warned_checksum = q1_cl.worldmodel->checksum;
+            Com_Printf("Q1: '%s' is not water-vised; keeping liquids opaque to prevent PVS void smearing "
+                       "(set r_q1_unvised_water 1 to allow translucent liquids with PVS bypass).\n",
+                       q1_cl.worldmodel->name);
+        }
+        return 1.0f;
     }
-    return cv ? Q_clipf(cv->value, 0.0f, 1.0f) : 1.0f;
+
+    return alpha;
 }
 
 bool Q1_CL_OverbrightEnabled(void)
@@ -2462,6 +2486,15 @@ static void Q1_ConScale_Changed(cvar_t *self)
     }
 }
 
+static void Q1_Load24Bit_Changed(cvar_t *self)
+{
+    if (!self) return;
+    cvar_t *ov = Cvar_FindVar("r_override_textures");
+    if (ov && (ov->integer != 0) != (self->integer != 0)) {
+        Cvar_SetByVar(ov, self->integer ? "1" : "0", FROM_CODE);
+    }
+}
+
 static void Q1_MD5_Changed(cvar_t *self)
 {
     if (!self) return;
@@ -2625,10 +2658,21 @@ void Q1_CL_Init(void)
     q1_r_lavaalpha     = Cvar_Get("r_lavaalpha", "1", CVAR_ARCHIVE);
     q1_r_slimealpha    = Cvar_Get("r_slimealpha", "1", CVAR_ARCHIVE);
     q1_r_telealpha     = Cvar_Get("r_telealpha", "1", CVAR_ARCHIVE);
-    q1_r_wateralpha->changed = Q1_LiquidAlpha_Changed;
-    q1_r_lavaalpha->changed  = Q1_LiquidAlpha_Changed;
-    q1_r_slimealpha->changed = Q1_LiquidAlpha_Changed;
-    q1_r_telealpha->changed  = Q1_LiquidAlpha_Changed;
+    q1_r_unvised_water = Cvar_Get("r_q1_unvised_water", "0", CVAR_ARCHIVE);
+    q1_r_wateralpha->changed    = Q1_LiquidAlpha_Changed;
+    q1_r_lavaalpha->changed     = Q1_LiquidAlpha_Changed;
+    q1_r_slimealpha->changed    = Q1_LiquidAlpha_Changed;
+    q1_r_telealpha->changed     = Q1_LiquidAlpha_Changed;
+    q1_r_unvised_water->changed = Q1_LiquidAlpha_Changed;
+    {
+        cvar_t *ov = Cvar_FindVar("r_override_textures");
+        const char *def24 = (ov && !ov->integer) ? "0" : "1";
+        q1_gl_load24bit = Cvar_Get("gl_load24bit", def24, CVAR_ARCHIVE);
+        q1_gl_load24bit->changed = Q1_Load24Bit_Changed;
+        if (!q1_gl_load24bit->integer && ov && ov->integer) {
+            Cvar_SetByVar(ov, "0", FROM_CODE);
+        }
+    }
     q1_r_skyfog        = Cvar_Get("r_skyfog", "0.5", CVAR_ARCHIVE);
     q1_r_waterwarp     = Cvar_Get("r_waterwarp", "1", CVAR_ARCHIVE);
     q1_r_pixelart      = Cvar_Get("r_q1_pixelart", "1", CVAR_ARCHIVE);

@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "gl.h"
 #include "q1/q1_bsp.h"
+#include "q1/q1_client.h"
 
 tesselator_t tess;
 
@@ -28,6 +29,16 @@ static uint32_t faces_active_count;
 static uint32_t faces_bucket_count;
 static uint32_t faces_bucket_capacity;
 static mface_t  *faces_alpha;
+static bool     tess_const_color;
+static float    tess_const_alpha = 1.0f;
+
+typedef struct {
+    const mface_t *face;
+    float          dist2;
+} gl_alpha_sort_t;
+
+static gl_alpha_sort_t *alpha_sort_buf;
+static uint32_t         alpha_sort_cap;
 
 void GL_ResetFaceBuckets(uint32_t num_buckets)
 {
@@ -1164,6 +1175,8 @@ void GL_InitArrays(void)
 void GL_ShutdownArrays(void)
 {
     GL_ResetFaceBuckets(0);
+    Z_Freep(&alpha_sort_buf);
+    alpha_sort_cap = 0;
 
     if (gl_config.caps & QGL_CAP_CLIENT_VA)
         return;
@@ -1235,8 +1248,13 @@ void GL_Flush3D(void)
     if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt)
         state |= GLS_BLOOM_GENERATE;
 
-    if (!(state & GLS_TEXTURE_REPLACE))
-        array |= GLA_COLOR;
+    if (!(state & GLS_TEXTURE_REPLACE)) {
+        if (tess_const_color) {
+            GL_Color(1.0f, 1.0f, 1.0f, tess_const_alpha);
+        } else {
+            array |= GLA_COLOR;
+        }
+    }
 
     if (state & GLS_SKY_MASK)
         state |= glr.fog_bits_sky;
@@ -1279,6 +1297,8 @@ void GL_Flush3D(void)
     tess.numverts = 0;
     tess.flags = 0;
     tess.dlight_bits = 0;
+    tess_const_color = false;
+    tess_const_alpha = 1.0f;
 }
 
 static int GL_CopyVerts(const mface_t *surf)
@@ -1336,6 +1356,42 @@ static void GL_DrawFace(const mface_t *surf)
     const image_t *image = GL_TextureAnimation(surf->texinfo);
     glStateBits_t state = surf->statebits;
     GLuint texnum[MAX_TMUS] = { 0 };
+    bool want_const_color = false;
+    float want_const_alpha = 1.0f;
+
+    /* Honor entity-level translucency/additive on inline bmodels (#53) and
+     * continuous Q1 liquid alpha (r_wateralpha / r_lavaalpha / etc.) */
+    const bsp_t *bsp = gl_static.world.cache;
+    float base_alpha = 1.0f;
+    if (bsp && bsp->q1_data && (surf->drawflags & SURF_WARP) && (surf->drawflags & SURF_TRANS_MASK)) {
+        int ti = (int)(surf->texinfo - bsp->texinfo);
+        int mt_idx = (ti >= 0 && ti < bsp->numtexinfo && bsp->q1_data->texinfo_miptex)
+                         ? bsp->q1_data->texinfo_miptex[ti] : -1;
+        q1_liquid_type_t lt = (mt_idx >= 0 && mt_idx < bsp->q1_data->num_miptex)
+                                  ? bsp->q1_data->miptex[mt_idx].liquid_type
+                                  : Q1_LIQUID_WATER;
+        base_alpha = Q1_CL_LiquidAlpha(lt);
+        want_const_color = true;
+        want_const_alpha = base_alpha;
+        state &= ~GLS_TEXTURE_REPLACE;
+    } else if (surf->drawflags & SURF_TRANS33) {
+        base_alpha = 0.33f;
+    } else if (surf->drawflags & SURF_TRANS66) {
+        base_alpha = 0.66f;
+    }
+
+    if (glr.ent && glr.ent != &gl_world) {
+        bool ent_add = (glr.ent->flags & RF_TRANS_ADDITIVE) != 0;
+        bool ent_trans = ent_add || (glr.ent->flags & RF_TRANSLUCENT) != 0 ||
+                         (glr.ent->alpha > 0.0f && glr.ent->alpha < 0.999f);
+        if (ent_trans) {
+            float ea = (glr.ent->alpha > 0.0f) ? Q_clipf(glr.ent->alpha, 0.0f, 1.0f) : 1.0f;
+            want_const_color = true;
+            want_const_alpha = Q_clipf(base_alpha * ea, 0.0f, 1.0f);
+            state &= ~(GLS_TEXTURE_REPLACE | GLS_BLEND_MASK);
+            state |= (ent_add ? GLS_BLEND_ADD : GLS_BLEND_BLEND) | GLS_DEPTHMASK_FALSE;
+        }
+    }
 
     if ((state & GLS_CLASSIC_SKY) && gl_static.q1_custom_skybox) {
         state = (state & ~GLS_CLASSIC_SKY) | GLS_DEFAULT_SKY;
@@ -1364,9 +1420,13 @@ static void GL_DrawFace(const mface_t *surf)
 
     if (memcmp(tess.texnum, texnum, sizeof(texnum)) ||
         tess.flags != state ||
+        tess_const_color != want_const_color ||
+        (want_const_color && fabsf(tess_const_alpha - want_const_alpha) > 0.002f) ||
         tess.numindices + numindices > TESS_MAX_INDICES) {
         GL_Flush3D();
     }
+    tess_const_color = want_const_color;
+    tess_const_alpha = want_const_alpha;
 
     if (q_likely(!gl_static.world.vertices && gl_static.world.indices)) {
         memcpy(tess.indices + tess.numindices,
@@ -1515,11 +1575,52 @@ static void GL_UpdateRefractionTexture(void)
     qglCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
 }
 
+static int GL_CompareAlphaFacesDesc(const void *a, const void *b)
+{
+    const gl_alpha_sort_t *ea = (const gl_alpha_sort_t *)a;
+    const gl_alpha_sort_t *eb = (const gl_alpha_sort_t *)b;
+    if (ea->dist2 < eb->dist2) return 1;
+    if (ea->dist2 > eb->dist2) return -1;
+    return 0;
+}
+
+static void GL_ComputeAlphaFaceCenter(const bsp_t *bsp, const mface_t *face, vec3_t out_center)
+{
+    VectorClear(out_center);
+    if (bsp && bsp->edges && bsp->vertices && face && face->numsurfedges > 0 && face->firstsurfedge) {
+        int count = 0;
+        for (int i = 0; i < face->numsurfedges; i++) {
+            const msurfedge_t *se = &face->firstsurfedge[i];
+            if ((int)se->edge < bsp->numedges) {
+                uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+                if ((int)vidx < bsp->numvertices) {
+                    VectorAdd(out_center, bsp->vertices[vidx].point, out_center);
+                    count++;
+                }
+            }
+        }
+        if (count > 0) {
+            VectorScale(out_center, 1.0f / (float)count, out_center);
+        }
+    }
+    if (face && face->entity && face->entity != &gl_world) {
+        if (!VectorEmpty(face->entity->angles)) {
+            vec3_t axis[3], rot;
+            AnglesToAxis(face->entity->angles, axis);
+            rot[0] = out_center[0] * axis[0][0] + out_center[1] * axis[1][0] + out_center[2] * axis[2][0];
+            rot[1] = out_center[0] * axis[0][1] + out_center[1] * axis[1][1] + out_center[2] * axis[2][1];
+            rot[2] = out_center[0] * axis[0][2] + out_center[1] * axis[1][2] + out_center[2] * axis[2][2];
+            VectorCopy(rot, out_center);
+        }
+        VectorAdd(out_center, face->entity->origin, out_center);
+    }
+}
+
 void GL_DrawAlphaFaces(void)
 {
     if (!faces_alpha)
         return;
-    
+
     tess.dlight_bits = 0;
     glr.active_dlightframe = glr.world_dlightframe;
 
@@ -1532,7 +1633,33 @@ void GL_DrawAlphaFaces(void)
         GL_UpdateRefractionTexture();
     }
 
+    /* Sort translucent world and inline-bmodel faces back-to-front (#53) */
+    uint32_t count = 0;
     for (const mface_t *face = faces_alpha; face; face = face->next) {
+        count++;
+    }
+    if (count > alpha_sort_cap) {
+        uint32_t new_cap = max(count, alpha_sort_cap ? alpha_sort_cap * 2u : 128u);
+        Z_Freep(&alpha_sort_buf);
+        alpha_sort_buf = R_Malloc(sizeof(*alpha_sort_buf) * new_cap);
+        alpha_sort_cap = new_cap;
+    }
+
+    const bsp_t *bsp = gl_static.world.cache;
+    uint32_t idx = 0;
+    for (const mface_t *face = faces_alpha; face; face = face->next) {
+        vec3_t center;
+        GL_ComputeAlphaFaceCenter(bsp, face, center);
+        alpha_sort_buf[idx].face = face;
+        alpha_sort_buf[idx].dist2 = DistanceSquared(center, glr.fd.vieworg);
+        idx++;
+    }
+    if (count > 1) {
+        qsort(alpha_sort_buf, count, sizeof(*alpha_sort_buf), GL_CompareAlphaFacesDesc);
+    }
+
+    for (uint32_t i = 0; i < count; i++) {
+        const mface_t *face = alpha_sort_buf[i].face;
         if (glr.ent != face->entity) {
             glr.ent = face->entity;
             GL_Flush3D();
@@ -1543,7 +1670,7 @@ void GL_DrawAlphaFaces(void)
     }
 
     faces_alpha = NULL;
-    
+
     GL_Flush3D();
 }
 

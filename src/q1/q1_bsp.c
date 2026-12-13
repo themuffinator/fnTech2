@@ -637,9 +637,30 @@ static bool Q1_ProbeImageFile(const char *stem, char *out_path, size_t out_sz)
     return false;
 }
 
+bool Q1_BSP_AllowExternalTextures(void)
+{
+    cvar_t *ov = Cvar_FindVar("r_override_textures");
+    if (ov && !ov->integer) {
+        return false;
+    }
+    cvar_t *l24 = Cvar_FindVar("gl_load24bit");
+    if (l24 && !l24->integer) {
+        return false;
+    }
+    return true;
+}
+
 static void Q1_ProbeExternalTexture(const char *map_bare, q1_miptex_t *mt)
 {
-    if (!fs_gamedir[0] || !mt || !mt->name[0] || mt->is_sky) {
+    if (!mt) {
+        return;
+    }
+    mt->ext_path[0] = '\0';
+    mt->ext_glow_path[0] = '\0';
+    mt->ext_sky_solid_path[0] = '\0';
+    mt->ext_sky_alpha_path[0] = '\0';
+
+    if (!fs_gamedir[0] || !mt->name[0] || !Q1_BSP_AllowExternalTextures()) {
         return;
     }
 
@@ -666,6 +687,29 @@ static void Q1_ProbeExternalTexture(const char *map_bare, q1_miptex_t *mt)
         }
     }
 
+    if (mt->is_sky) {
+        /* Probe optional external 24-bit classic sky _solid / _alpha layer pairs (#55) */
+        for (int pass = 0; pass < 2 && !mt->ext_sky_solid_path[0]; pass++) {
+            if (pass == 0 && (!map_bare || !map_bare[0])) continue;
+            int n = (pass == 0)
+                        ? Q_snprintf(stem, sizeof(stem), "textures/%s/%s_solid", map_bare, safe)
+                        : Q_snprintf(stem, sizeof(stem), "textures/%s_solid", safe);
+            if (n > 0 && (size_t)n < sizeof(stem)) {
+                Q1_ProbeImageFile(stem, mt->ext_sky_solid_path, sizeof(mt->ext_sky_solid_path));
+            }
+        }
+        for (int pass = 0; pass < 2 && !mt->ext_sky_alpha_path[0]; pass++) {
+            if (pass == 0 && (!map_bare || !map_bare[0])) continue;
+            int n = (pass == 0)
+                        ? Q_snprintf(stem, sizeof(stem), "textures/%s/%s_alpha", map_bare, safe)
+                        : Q_snprintf(stem, sizeof(stem), "textures/%s_alpha", safe);
+            if (n > 0 && (size_t)n < sizeof(stem)) {
+                Q1_ProbeImageFile(stem, mt->ext_sky_alpha_path, sizeof(mt->ext_sky_alpha_path));
+            }
+        }
+        return;
+    }
+
     // Probe optional _glow / _luma fullbright override
     static const char *const glow_sufs[] = { "_glow", "_luma" };
     for (int pass = 0; pass < 2 && !mt->ext_glow_path[0]; pass++) {
@@ -679,6 +723,38 @@ static void Q1_ProbeExternalTexture(const char *map_bare, q1_miptex_t *mt)
             }
         }
     }
+}
+
+void Q1_BSP_RefreshExternalTextures(const bsp_t *bsp)
+{
+    if (!bsp || !bsp->q1_data || !bsp->q1_data->miptex) {
+        return;
+    }
+    char map_bare[64];
+    const char *base = COM_SkipPath(bsp->name);
+    COM_StripExtension(map_bare, base, sizeof(map_bare));
+    q1_bsp_data_t *q1 = bsp->q1_data;
+    for (int i = 0; i < q1->num_miptex; i++) {
+        Q1_ProbeExternalTexture(map_bare, &q1->miptex[i]);
+    }
+}
+#else
+bool Q1_BSP_AllowExternalTextures(void)
+{
+    cvar_t *ov = Cvar_FindVar("r_override_textures");
+    if (ov && !ov->integer) {
+        return false;
+    }
+    cvar_t *l24 = Cvar_FindVar("gl_load24bit");
+    if (l24 && !l24->integer) {
+        return false;
+    }
+    return true;
+}
+
+void Q1_BSP_RefreshExternalTextures(const bsp_t *bsp)
+{
+    (void)bsp;
 }
 #endif
 
@@ -792,6 +868,10 @@ static void Q1_LoadMiptex(q1_bsp_data_t *q1, const char *map_bare, const byte *l
         for (int c = 0; c < 15 && mt->name[c]; c++) {
             mt->name[c] = (char)tolower((unsigned char)mt->name[c]);
         }
+        /* Synthesize unnamed<index> fallback for empty miptex names (#70, FitzQuake/QSS parity) */
+        if (!mt->name[0]) {
+            Q_snprintf(mt->name, sizeof(mt->name), "unnamed%d", i);
+        }
 
         const uint32_t w = RL32(m + 16);
         const uint32_t h = RL32(m + 20);
@@ -822,25 +902,38 @@ static void Q1_LoadMiptex(q1_bsp_data_t *q1, const char *map_bare, const byte *l
         const bool have_pixels = (mip0_ofs >= 40 && (uint64_t)ofs + (uint64_t)mip0_ofs + pix_count <= lumplen);
         const byte *src = have_pixels ? (m + mip0_ofs) : NULL;
 
-        if (mt->is_sky && src && w == 256 && h == 128) {
-            // Pack Q1 horizontal 256x128 sky (left 128x128 = alpha clouds, idx 0 trans;
-            // right 128x128 = opaque background) into 128x256 vertical [alpha; solid]
-            // matching fnTech2's IF_CLASSIC_SKY contract in OpenGL and Vulkan.
-            mt->rgba = Z_Malloc(128 * 256 * 4);
-            uint32_t *alpha_dst = (uint32_t *)mt->rgba;                 // top 128x128 (alpha clouds)
-            uint32_t *solid_dst = (uint32_t *)mt->rgba + (128 * 128);   // bottom 128x128 (opaque sky)
+        if (mt->is_sky && src) {
+            if (w == 2 * h && h >= 8 && h <= 2048) {
+                // Pack Q1 horizontal 2:1 classic sky (left h x h = alpha clouds, idx 0 trans;
+                // right h x h = opaque background) into h x (2*h) vertical [alpha; solid]
+                // matching fnTech2's IF_CLASSIC_SKY contract across arbitrary dimensions (#55).
+                const uint32_t lw = h;
+                const uint32_t lh = h;
+                const size_t layer_px = (size_t)lw * (size_t)lh;
+                mt->sky_layer_w = (int)lw;
+                mt->sky_layer_h = (int)lh;
+                mt->rgba = Z_Malloc(layer_px * 2u * 4u);
+                uint32_t *alpha_dst = (uint32_t *)mt->rgba;
+                uint32_t *solid_dst = (uint32_t *)mt->rgba + layer_px;
 
-            for (int y = 0; y < 128; y++) {
-                const byte *row = src + y * 256;
-                for (int x = 0; x < 128; x++) {
-                    byte p = row[x];
-                    if (p == 0) {
-                        alpha_dst[y * 128 + x] = COLOR_RGBA(0, 0, 0, 0).u32;
-                    } else {
-                        alpha_dst[y * 128 + x] = pal_opaque[p];
+                for (uint32_t y = 0; y < lh; y++) {
+                    const byte *row = src + (size_t)y * (size_t)w;
+                    for (uint32_t x = 0; x < lw; x++) {
+                        byte p = row[x];
+                        alpha_dst[(size_t)y * lw + x] =
+                            (p == 0) ? COLOR_RGBA(0, 0, 0, 0).u32 : pal_opaque[p];
+                        solid_dst[(size_t)y * lw + x] = pal_opaque[row[x + lw]];
                     }
-                    solid_dst[y * 128 + x] = pal_opaque[row[x + 128]];
                 }
+            } else {
+                // Graceful single-layer classic sky for non-2:1 dimensions (e.g. 128x128):
+                // transparent top layer + opaque bottom layer in w x (2*h) layout (#55).
+                const size_t layer_px = (size_t)w * (size_t)h;
+                mt->sky_layer_w = (int)w;
+                mt->sky_layer_h = (int)h;
+                mt->rgba = Z_Mallocz(layer_px * 2u * 4u);
+                Q1_UnpackIndexedRGBA(src, (int)w, (int)h, false, false,
+                                     mt->rgba + layer_px * 4u, NULL);
             }
             if (q1->sky_miptex_index < 0) {
                 q1->sky_miptex_index = i;
@@ -2066,6 +2159,19 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
         }
     }
 
+    // Detect cross-liquid visibility (water-vised heuristic, #54)
+    q1->has_liquid_leafs = false;
+    if (q1->leaf_contents) {
+        for (int li = 1; li < bsp->numleafs; li++) {
+            int c = q1->leaf_contents[li];
+            if (c == Q1_CONTENTS_WATER || c == Q1_CONTENTS_SLIME || c == Q1_CONTENTS_LAVA) {
+                q1->has_liquid_leafs = true;
+                break;
+            }
+        }
+    }
+    q1->is_watervised = Q1_BSP_DetectWaterVis(bsp, q1);
+
     Z_Free(leaf_visofs);
     if (ext_ent_data) {
         FS_FreeFile(ext_ent_data);
@@ -2097,6 +2203,210 @@ fail:
     return ret;
 }
 
+bool Q1_BSP_DetectWaterVis(const bsp_t *bsp, const q1_bsp_data_t *q1)
+{
+    if (!bsp || !q1 || !q1->leaf_contents || !bsp->vis || bsp->numleafs <= 1) {
+        return true;
+    }
+
+    int num_clusters = (int)bsp->vis->numclusters;
+    if (num_clusters <= 0 || bsp->visrowsize <= 0) {
+        return true;
+    }
+
+    /* Only inspect world visleafs (1..max_visleaf); inline submodel leafs beyond
+     * world visleafs have visofs == -1 and decompress to all-0xFF PVS rows (#54). */
+    int max_visleaf = bsp->numleafs - 1;
+    if (q1->num_submodels > 0 && q1->submodels &&
+        q1->submodels[0].visleafs > 0 && q1->submodels[0].visleafs < max_visleaf) {
+        max_visleaf = q1->submodels[0].visleafs;
+    }
+
+    /* Track which world visleaf clusters are liquid vs empty air */
+    bool any_liquid = false;
+    bool any_air = false;
+    for (int i = 1; i <= max_visleaf; i++) {
+        int c = q1->leaf_contents[i];
+        int cl = bsp->leafs[i].cluster;
+        if (cl < 0 || cl >= num_clusters) continue;
+        if (c == Q1_CONTENTS_WATER || c == Q1_CONTENTS_SLIME || c == Q1_CONTENTS_LAVA) {
+            any_liquid = true;
+        } else if (c == Q1_CONTENTS_EMPTY) {
+            any_air = true;
+        }
+    }
+    if (!any_liquid || !any_air) {
+        return true;
+    }
+
+    /* Build compact bitset of liquid clusters so each air leaf check is O(visrowsize / 8) */
+    size_t rowsize = (size_t)bsp->visrowsize;
+    byte *liquid_mask = Z_Mallocz(rowsize);
+    for (int i = 1; i <= max_visleaf; i++) {
+        int c = q1->leaf_contents[i];
+        int cl = bsp->leafs[i].cluster;
+        if (cl >= 0 && cl < num_clusters &&
+            (c == Q1_CONTENTS_WATER || c == Q1_CONTENTS_SLIME || c == Q1_CONTENTS_LAVA)) {
+            Q_SetBit(liquid_mask, cl);
+        }
+    }
+
+    byte *row_scratch = bsp->pvs_matrix ? NULL : Z_Malloc(rowsize);
+    const byte *vis_base = (const byte *)bsp->vis;
+    const size_t vis_total = (size_t)bsp->numvisibility;
+    bool found_cross_vis = false;
+
+    for (int i = 1; i <= max_visleaf && !found_cross_vis; i++) {
+        if (q1->leaf_contents[i] != Q1_CONTENTS_EMPTY) {
+            continue;
+        }
+        int cl = bsp->leafs[i].cluster;
+        if (cl < 0 || cl >= num_clusters) {
+            continue;
+        }
+        const byte *pvs = NULL;
+        if (bsp->pvs_matrix) {
+            pvs = bsp->pvs_matrix + rowsize * (size_t)cl;
+        } else {
+            uint32_t ofs = bsp->vis->bitofs[cl][DVIS_PVS];
+            if (ofs < vis_total) {
+                Q1_DecompressPVSRow(vis_base + ofs, vis_total - ofs, 0, row_scratch, (int)rowsize);
+                pvs = row_scratch;
+            }
+        }
+        if (!pvs) {
+            continue;
+        }
+        for (size_t b = 0; b < rowsize; b++) {
+            if (pvs[b] & liquid_mask[b]) {
+                found_cross_vis = true;
+                break;
+            }
+        }
+    }
+
+    Z_Free(row_scratch);
+    Z_Free(liquid_mask);
+    return found_cross_vis;
+}
+
+bool Q1_BSP_ShouldBypassPVSForUnvisedWater(const bsp_t *bsp)
+{
+    if (!bsp || !bsp->q1_data || bsp->q1_data->is_watervised || !bsp->q1_data->has_liquid_leafs) {
+        return false;
+    }
+    cvar_t *policy = Cvar_FindVar("r_q1_unvised_water");
+    if (!policy || !policy->integer) {
+        return false;
+    }
+    const q1_worldspawn_meta_t *ws = &bsp->q1_data->worldspawn;
+    static const char *const cvars[3] = { "r_wateralpha", "r_slimealpha", "r_lavaalpha" };
+    const bool ws_has[3] = { ws->has_wateralpha, ws->has_slimealpha, ws->has_lavaalpha };
+    const float ws_val[3] = { ws->wateralpha, ws->slimealpha, ws->lavaalpha };
+    for (int i = 0; i < 3; i++) {
+        cvar_t *cv = Cvar_FindVar(cvars[i]);
+        float alpha = 1.0f;
+        if (cv && (cv->flags & CVAR_MODIFIED)) {
+            alpha = cv->value;
+        } else if (ws_has[i]) {
+            alpha = ws_val[i];
+        } else if (cv) {
+            alpha = cv->value;
+        }
+        if (alpha < 0.99f) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Q1_BSP_PackSkySheetRGBA(const byte *src_rgba, int src_w, int src_h,
+                             int *out_layer_w, int *out_layer_h, byte **out_packed)
+{
+    if (!src_rgba || src_w <= 0 || src_h <= 0 || src_w > 4096 || src_h > 4096 ||
+        !out_layer_w || !out_layer_h || !out_packed) {
+        return false;
+    }
+
+    if (src_w == 2 * src_h && src_h >= 8) {
+        const int lw = src_h;
+        const int lh = src_h;
+        const size_t layer_bytes = (size_t)lw * (size_t)lh * 4u;
+        byte *packed = Z_Malloc(layer_bytes * 2u);
+        byte *alpha_dst = packed;
+        byte *solid_dst = packed + layer_bytes;
+
+        for (int y = 0; y < lh; y++) {
+            const byte *row = src_rgba + (size_t)y * (size_t)src_w * 4u;
+            memcpy(alpha_dst + (size_t)y * (size_t)lw * 4u, row, (size_t)lw * 4u);
+            memcpy(solid_dst + (size_t)y * (size_t)lw * 4u, row + (size_t)lw * 4u, (size_t)lw * 4u);
+        }
+        /* If the external 24-bit left half is opaque RGB (all alpha==255), treat pure black
+         * texels (rgb==0) as transparent sky holes matching Quake 1 palette index 0. */
+        bool has_any_alpha = false;
+        const size_t layer_px = (size_t)lw * (size_t)lh;
+        for (size_t i = 0; i < layer_px; i++) {
+            if (alpha_dst[i * 4u + 3u] < 255u) {
+                has_any_alpha = true;
+                break;
+            }
+        }
+        if (!has_any_alpha) {
+            for (size_t i = 0; i < layer_px; i++) {
+                byte *px = alpha_dst + i * 4u;
+                if (px[0] == 0 && px[1] == 0 && px[2] == 0) {
+                    px[3] = 0;
+                }
+            }
+        }
+        *out_layer_w = lw;
+        *out_layer_h = lh;
+        *out_packed = packed;
+        return true;
+    }
+
+    /* Non-2:1 external sky: treat as single opaque background layer with transparent top layer */
+    const size_t layer_bytes = (size_t)src_w * (size_t)src_h * 4u;
+    byte *packed = Z_Mallocz(layer_bytes * 2u);
+    memcpy(packed + layer_bytes, src_rgba, layer_bytes);
+    *out_layer_w = src_w;
+    *out_layer_h = src_h;
+    *out_packed = packed;
+    return true;
+}
+
+bool Q1_BSP_PackSkyLayersRGBA(const byte *solid_rgba, int solid_w, int solid_h,
+                              const byte *alpha_rgba, int alpha_w, int alpha_h,
+                              int *out_layer_w, int *out_layer_h, byte **out_packed)
+{
+    if (!solid_rgba || solid_w <= 0 || solid_h <= 0 || solid_w > 4096 || solid_h > 4096 ||
+        !out_layer_w || !out_layer_h || !out_packed) {
+        return false;
+    }
+    const size_t layer_bytes = (size_t)solid_w * (size_t)solid_h * 4u;
+    byte *packed = Z_Mallocz(layer_bytes * 2u);
+    memcpy(packed + layer_bytes, solid_rgba, layer_bytes);
+    if (alpha_rgba && alpha_w > 0 && alpha_h > 0) {
+        if (alpha_w == solid_w && alpha_h == solid_h) {
+            memcpy(packed, alpha_rgba, layer_bytes);
+        } else {
+            /* Nearest-neighbor resample alpha layer to match solid layer dimensions */
+            for (int y = 0; y < solid_h; y++) {
+                int sy = (y * alpha_h) / solid_h;
+                for (int x = 0; x < solid_w; x++) {
+                    int sx = (x * alpha_w) / solid_w;
+                    memcpy(packed + ((size_t)y * (size_t)solid_w + (size_t)x) * 4u,
+                           alpha_rgba + ((size_t)sy * (size_t)alpha_w + (size_t)sx) * 4u, 4u);
+                }
+            }
+        }
+    }
+    *out_layer_w = solid_w;
+    *out_layer_h = solid_h;
+    *out_packed = packed;
+    return true;
+}
+
 bool Q1_BSP_SynthesizeSkyCubemap(const q1_miptex_t *mt, int face_size,
                                  byte *out_faces[6])
 {
@@ -2114,8 +2424,13 @@ bool Q1_BSP_SynthesizeSkyCubemap(const q1_miptex_t *mt, int face_size,
         {  2, -1, -3 },
     };
 
-    const byte *fg = mt->rgba;                    // 128x128 alpha clouds
-    const byte *bg = mt->rgba + (128 * 128 * 4);  // 128x128 solid sky
+    const int lw = (mt->sky_layer_w > 0) ? mt->sky_layer_w : 128;
+    const int lh = (mt->sky_layer_h > 0) ? mt->sky_layer_h : 128;
+    const size_t layer_bytes = (size_t)lw * (size_t)lh * 4u;
+    const byte *fg = mt->rgba;                  // lw x lh alpha clouds
+    const byte *bg = mt->rgba + layer_bytes;    // lw x lh solid sky
+    const float u_ratio = (float)lw / 128.0f;
+    const float v_ratio = (float)lh / 128.0f;
 
     for (int f = 0; f < 6; f++) {
         byte *dst = out_faces[f];
@@ -2142,19 +2457,30 @@ bool Q1_BSP_SynthesizeSkyCubemap(const q1_miptex_t *mt, int face_size,
                 const float su = dir[0] * scale;
                 const float sv = dir[1] * scale;
 
-                const int bu = ((int)floorf(su)) & 127;
-                const int bv = ((int)floorf(sv)) & 127;
-                const int fu = ((int)floorf(su * 1.0f + 24.0f)) & 127;
-                const int fv = ((int)floorf(sv * 1.0f + 16.0f)) & 127;
+                int bu = ((int)floorf(su * u_ratio)) % lw;
+                if (bu < 0) bu += lw;
+                int bv = ((int)floorf(sv * v_ratio)) % lh;
+                if (bv < 0) bv += lh;
+                int fu = ((int)floorf((su + 24.0f) * u_ratio)) % lw;
+                if (fu < 0) fu += lw;
+                int fv = ((int)floorf((sv + 16.0f) * v_ratio)) % lh;
+                if (fv < 0) fv += lh;
 
-                const byte *bpx = bg + (bv * 128 + bu) * 4;
-                const byte *fpx = fg + (fv * 128 + fu) * 4;
+                const byte *bpx = bg + ((size_t)bv * (size_t)lw + (size_t)bu) * 4u;
+                const byte *fpx = fg + ((size_t)fv * (size_t)lw + (size_t)fu) * 4u;
 
-                byte *out = dst + (y * face_size + x) * 4;
-                if (fpx[3] > 0) {
+                byte *out = dst + ((size_t)y * (size_t)face_size + (size_t)x) * 4u;
+                if (fpx[3] >= 255) {
                     out[0] = fpx[0];
                     out[1] = fpx[1];
                     out[2] = fpx[2];
+                    out[3] = 255;
+                } else if (fpx[3] > 0) {
+                    unsigned a = fpx[3];
+                    unsigned inv = 255u - a;
+                    out[0] = (byte)((fpx[0] * a + bpx[0] * inv) / 255u);
+                    out[1] = (byte)((fpx[1] * a + bpx[1] * inv) / 255u);
+                    out[2] = (byte)((fpx[2] * a + bpx[2] * inv) / 255u);
                     out[3] = 255;
                 } else {
                     out[0] = bpx[0];
@@ -2167,3 +2493,99 @@ bool Q1_BSP_SynthesizeSkyCubemap(const q1_miptex_t *mt, int face_size,
     }
     return true;
 }
+
+#if USE_REF
+static bool Q1_BSP_RecursiveLightPoint(lightpoint_t *point, int nolm_mask,
+                                       const mnode_t *node, float p1f, float p2f,
+                                       const vec3_t p1, const vec3_t p2)
+{
+    while (node && node->plane) {
+        vec_t d1 = PlaneDiffFast(p1, node->plane);
+        vec_t d2 = PlaneDiffFast(p2, node->plane);
+        int side = (d1 < 0);
+
+        if ((d2 < 0) == side) {
+            node = node->children[side];
+            continue;
+        }
+
+        vec_t frac = d1 / (d1 - d2);
+        vec_t midf = p1f + (p2f - p1f) * frac;
+        vec3_t mid;
+        LerpVector(p1, p2, frac, mid);
+
+        if (Q1_BSP_RecursiveLightPoint(point, nolm_mask, node->children[side], p1f, midf, p1, mid)) {
+            return true;
+        }
+
+        mface_t *surf = node->firstface;
+        for (int i = 0; i < node->numfaces; i++, surf++) {
+            if (!surf->lightmap) {
+                continue;
+            }
+            if (Q1_BSP_ShouldSkipLightPointFace(surf->drawflags, side, nolm_mask)) {
+                continue;
+            }
+
+            vec_t s = DotProduct(surf->lm_axis[0], mid) + surf->lm_offset[0];
+            vec_t t = DotProduct(surf->lm_axis[1], mid) + surf->lm_offset[1];
+            if (s < 0 || s > surf->lm_width - 1) {
+                continue;
+            }
+            if (t < 0 || t > surf->lm_height - 1) {
+                continue;
+            }
+
+            point->surf = surf;
+            point->plane = *surf->plane;
+            point->s = s;
+            point->t = t;
+            point->fraction = midf;
+            return true;
+        }
+
+        return Q1_BSP_RecursiveLightPoint(point, nolm_mask, node->children[side ^ 1], midf, p2f, mid, p2);
+    }
+    return false;
+}
+
+void Q1_BSP_LightPoint(lightpoint_t *point, const vec3_t start, const vec3_t end,
+                       const mnode_t *headnode, int nolm_mask)
+{
+    point->surf = NULL;
+    point->fraction = 1.0f;
+    Q1_BSP_RecursiveLightPoint(point, nolm_mask, headnode, 0.0f, 1.0f, start, end);
+    LerpVector(start, end, point->fraction, point->pos);
+}
+
+void Q1_BSP_TransformedLightPoint(lightpoint_t *point, const vec3_t start, const vec3_t end,
+                                  const mnode_t *headnode, int nolm_mask,
+                                  const vec3_t origin, const vec3_t angles)
+{
+    vec3_t start_l, end_l;
+    vec3_t axis[3];
+
+    point->surf = NULL;
+    point->fraction = 1.0f;
+
+    VectorSubtract(start, origin, start_l);
+    VectorSubtract(end, origin, end_l);
+
+    if (angles) {
+        AnglesToAxis(angles, axis);
+        RotatePoint(start_l, axis);
+        RotatePoint(end_l, axis);
+    }
+
+    if (!Q1_BSP_RecursiveLightPoint(point, nolm_mask, headnode, 0.0f, 1.0f, start_l, end_l)) {
+        return;
+    }
+
+    if (angles) {
+        TransposeAxis(axis);
+        RotatePoint(point->plane.normal, axis);
+    }
+    point->plane.dist += DotProduct(point->plane.normal, origin);
+    LerpVector(start, end, point->fraction, point->pos);
+}
+#endif

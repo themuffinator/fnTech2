@@ -61,13 +61,15 @@ void Q1_CL_ReloadMapMedia(void)
     char bare_map[MAX_QPATH];
     Q1_ExtractBareMapName(q1_cl.model_names[1], bare_map, sizeof(bare_map));
 
-    R_BeginRegistration(bare_map);
-
+    /* Load worldmodel BEFORE R_BeginRegistration so GL_LoadWorld / VK_World_Load
+     * can inspect worldspawn liquid alpha and un-watervised metadata (#54). */
     if (q1_cl.worldmodel) {
         BSP_Free(q1_cl.worldmodel);
         q1_cl.worldmodel = NULL;
     }
     BSP_Load(q1_cl.model_names[1], &q1_cl.worldmodel);
+
+    R_BeginRegistration(bare_map);
 
     q1_cl.model_precache[1] = 0; /* World is rendered via R_BeginRegistration */
     for (int i = 2; i < Q1_MAX_MODELS && q1_cl.model_names[i][0]; i++) {

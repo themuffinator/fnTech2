@@ -27,6 +27,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 #include "renderer/hdr_params.h"
+#include "renderer/image_codec.h"
 
 lightmap_builder_t lm;
 #define LM_MAX_TOTAL_BYTES (64u * 1024u * 1024u)
@@ -2931,6 +2932,67 @@ static void remove_fake_sky_faces(const bsp_t *bsp)
         Com_DPrintf("Removed %d fake sky faces\n", count);
 }
 
+static image_t *GL_LoadQ1ExternalClassicSky(const q1_miptex_t *mt, const char *key)
+{
+    if (!mt || !mt->is_sky || !Q1_BSP_AllowExternalTextures()) {
+        return NULL;
+    }
+
+    int lw = 0, lh = 0;
+    byte *packed = NULL;
+
+    if (mt->ext_sky_solid_path[0]) {
+        void *sraw = NULL;
+        int slen = FS_LoadFile(mt->ext_sky_solid_path, &sraw);
+        if (sraw && slen > 0) {
+            byte *srgba = NULL;
+            int sw = 0, sh = 0;
+            const char *sext = COM_FileExtension(mt->ext_sky_solid_path);
+            if (R_ImageCodec_DecodeMemoryMalloc(sraw, (size_t)slen, sext, &sw, &sh, &srgba, NULL)) {
+                byte *argba = NULL;
+                int aw = 0, ah = 0;
+                if (mt->ext_sky_alpha_path[0]) {
+                    void *araw = NULL;
+                    int alen = FS_LoadFile(mt->ext_sky_alpha_path, &araw);
+                    if (araw && alen > 0) {
+                        const char *aext = COM_FileExtension(mt->ext_sky_alpha_path);
+                        (void)R_ImageCodec_DecodeMemoryMalloc(araw, (size_t)alen, aext, &aw, &ah, &argba, NULL);
+                        FS_FreeFile(araw);
+                    }
+                }
+                Q1_BSP_PackSkyLayersRGBA(srgba, sw, sh, argba, aw, ah, &lw, &lh, &packed);
+                free(argba);
+                free(srgba);
+            }
+            FS_FreeFile(sraw);
+        }
+    }
+
+    if (!packed && mt->ext_path[0]) {
+        void *raw = NULL;
+        int len = FS_LoadFile(mt->ext_path, &raw);
+        if (raw && len > 0) {
+            byte *rgba = NULL;
+            int w = 0, h = 0;
+            const char *ext = COM_FileExtension(mt->ext_path);
+            if (R_ImageCodec_DecodeMemoryMalloc(raw, (size_t)len, ext, &w, &h, &rgba, NULL)) {
+                Q1_BSP_PackSkySheetRGBA(rgba, w, h, &lw, &lh, &packed);
+                free(rgba);
+            }
+            FS_FreeFile(raw);
+        }
+    }
+
+    if (!packed || lw <= 0 || lh <= 0) {
+        Z_Free(packed);
+        return NULL;
+    }
+
+    qhandle_t h = GL_R_RegisterRawImage(key, lw, lh * 2, packed, IT_SKY, IF_REPEAT | IF_CLASSIC_SKY);
+    Z_Free(packed);
+    return h ? IMG_ForHandle(h) : NULL;
+}
+
 void GL_LoadWorld(const char *name)
 {
     char buffer[MAX_QPATH];
@@ -2979,7 +3041,9 @@ void GL_LoadWorld(const char *name)
 
     // register all texinfo
     if (bsp->q1_data) {
+        Q1_BSP_RefreshExternalTextures(bsp);
         const q1_bsp_data_t *q1 = bsp->q1_data;
+        const bool allow_ext = Q1_BSP_AllowExternalTextures();
         for (i = 0, info = bsp->texinfo; i < bsp->numtexinfo; i++, info++) {
             int mt_idx = q1->texinfo_miptex ? q1->texinfo_miptex[i] : -1;
             const q1_miptex_t *mt = (mt_idx >= 0 && mt_idx < q1->num_miptex)
@@ -2990,16 +3054,21 @@ void GL_LoadWorld(const char *name)
             }
             Q_snprintf(buffer, sizeof(buffer), "*q1tex_%08x_%d_%s",
                        bsp->checksum, mt_idx, mt->name);
-            if (mt->is_sky && mt->width == 256 && mt->height == 128) {
-                qhandle_t h = GL_R_RegisterRawImage(buffer, 128, 256, mt->rgba,
-                                                    IT_SKY, IF_REPEAT | IF_CLASSIC_SKY);
-                info->image = h ? IMG_ForHandle(h) : R_SKYTEXTURE;
+            if (mt->is_sky) {
+                info->image = allow_ext ? GL_LoadQ1ExternalClassicSky(mt, buffer) : NULL;
+                if (!info->image) {
+                    int lw = (mt->sky_layer_w > 0) ? mt->sky_layer_w : 128;
+                    int lh = (mt->sky_layer_h > 0) ? mt->sky_layer_h : 128;
+                    qhandle_t h = GL_R_RegisterRawImage(buffer, lw, lh * 2, mt->rgba,
+                                                        IT_SKY, IF_REPEAT | IF_CLASSIC_SKY);
+                    info->image = h ? IMG_ForHandle(h) : R_SKYTEXTURE;
+                }
             } else {
                 imageflags_t flags = IF_REPEAT | (mt->is_warp ? IF_TURBULENT : IF_NONE);
                 if (mt->is_fence) {
                     flags |= IF_TRANSPARENT;
                 }
-                if (mt->ext_path[0]) {
+                if (allow_ext && mt->ext_path[0]) {
                     image_t *ext_img = IMG_Find(mt->ext_path, IT_WALL, flags | IF_KEEP_EXTENSION | IF_OPTIONAL);
                     info->image = (ext_img && ext_img != R_NOTEXTURE) ? ext_img : NULL;
                 } else {
@@ -3011,7 +3080,7 @@ void GL_LoadWorld(const char *name)
                     info->image = h ? IMG_ForHandle(h) : R_NOTEXTURE;
                 }
                 if (info->image != R_NOTEXTURE) {
-                    if (mt->ext_glow_path[0]) {
+                    if (allow_ext && mt->ext_glow_path[0]) {
                         GL_R_AttachGlowmapFile(info->image, mt->ext_glow_path);
                     } else if (mt->glow_rgba) {
                         GL_R_AttachRawGlowmap(info->image, mt->width, mt->height, mt->glow_rgba);
@@ -3100,7 +3169,8 @@ void GL_LoadWorld(const char *name)
             surf->drawflags |= SURF_ALPHATEST;
         }
 
-        // Apply per-map/cvar Quake 1 liquid translucency (wateralpha/lavaalpha/slimealpha/telealpha)
+        // Apply per-map/cvar Quake 1 liquid translucency (continuous alpha applied in
+        // color_for_surface & GL_DrawFace; SURF_TRANS66 marks translucent pass, #53).
         if (bsp->q1_data && (surf->drawflags & SURF_WARP) && !(surf->drawflags & SURF_TRANS_MASK)) {
             int ti = (int)(surf->texinfo - bsp->texinfo);
             int mt_idx = (ti >= 0 && ti < bsp->numtexinfo && bsp->q1_data->texinfo_miptex)
@@ -3108,7 +3178,7 @@ void GL_LoadWorld(const char *name)
             if (mt_idx >= 0 && mt_idx < bsp->q1_data->num_miptex) {
                 float la = Q1_CL_LiquidAlpha(bsp->q1_data->miptex[mt_idx].liquid_type);
                 if (la < 0.99f) {
-                    surf->drawflags |= (la <= 0.45f) ? SURF_TRANS33 : SURF_TRANS66;
+                    surf->drawflags |= SURF_TRANS66;
                 }
             }
         }

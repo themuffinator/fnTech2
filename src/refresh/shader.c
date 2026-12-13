@@ -2025,12 +2025,23 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   if (bits & GLS_REFRACT_ENABLE)
     GLSL(vec2 warp_ofs = vec2(0.0);)
   if (bits & GLS_CLASSIC_SKY) {
-    GLSL(float len = length(v_dir); vec2 dir = v_dir.xy * (3.0 / len);
-         vec2 tc1 = dir + vec2(u_time * 0.0625);
-         vec2 tc2 = dir + vec2(u_time * 0.1250);
-         vec4 solid = texture(u_texture1, tc1);
-         vec4 alpha = texture(u_texture2, tc2);
-         vec4 diffuse = vec4((solid.rgb - alpha.rgb * 0.25) * 0.65, 1.0);)
+    if (Com_GameUsesQ1Runtime()) {
+      GLSL(vec3 sdir = vec3(v_dir.x, v_dir.y, v_dir.z * 3.0);
+           float len = length(sdir);
+           vec2 dir = sdir.xy * (6.0 / max(len, 0.0001));
+           vec2 tc1 = dir + vec2(u_time * 0.0625);
+           vec2 tc2 = dir + vec2(u_time * 0.1250);
+           vec4 solid = texture(u_texture1, tc1);
+           vec4 alpha = texture(u_texture2, tc2);
+           vec4 diffuse = vec4(mix(solid.rgb, alpha.rgb, alpha.a), 1.0);)
+    } else {
+      GLSL(float len = length(v_dir); vec2 dir = v_dir.xy * (3.0 / len);
+           vec2 tc1 = dir + vec2(u_time * 0.0625);
+           vec2 tc2 = dir + vec2(u_time * 0.1250);
+           vec4 solid = texture(u_texture1, tc1);
+           vec4 alpha = texture(u_texture2, tc2);
+           vec4 diffuse = vec4((solid.rgb - alpha.rgb * 0.25) * 0.65, 1.0);)
+    }
   } else if (bits & GLS_DEFAULT_SKY) {
     GLSL(vec4 diffuse = texture(u_texture, v_dir);)
   } else {

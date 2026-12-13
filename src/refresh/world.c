@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "q1/q1_bsp.h"
 
 void GL_SampleLightPoint(vec3_t color)
 {
@@ -215,8 +216,12 @@ static bool GL_LightPoint_(const vec3_t start, vec3_t color, bool need_ground_po
     end[1] = start[1];
     end[2] = start[2] - 8192;
 
-    // get base lightpoint from world
-    BSP_LightPoint(&glr.lightpoint, start, end, bsp->nodes, gl_static.nolm_mask | SURF_TRANS_MASK);
+    // get base lightpoint from world (Q1 skips back-facing & SURF_ALPHATEST grate faces, #56)
+    if (bsp->q1_data) {
+        Q1_BSP_LightPoint(&glr.lightpoint, start, end, bsp->nodes, gl_static.nolm_mask | SURF_TRANS_MASK);
+    } else {
+        BSP_LightPoint(&glr.lightpoint, start, end, bsp->nodes, gl_static.nolm_mask | SURF_TRANS_MASK);
+    }
 
     // trace to other BSP models
     for (ent = glr.ents.bmodels; ent; ent = ent->next) {
@@ -245,8 +250,13 @@ static bool GL_LightPoint_(const vec3_t start, vec3_t color, bool need_ground_po
             angles = NULL;
         }
 
-        BSP_TransformedLightPoint(&pt, start, end, model->headnode,
-                                  gl_static.nolm_mask | SURF_TRANS_MASK, ent->origin, angles);
+        if (bsp->q1_data) {
+            Q1_BSP_TransformedLightPoint(&pt, start, end, model->headnode,
+                                         gl_static.nolm_mask | SURF_TRANS_MASK, ent->origin, angles);
+        } else {
+            BSP_TransformedLightPoint(&pt, start, end, model->headnode,
+                                      gl_static.nolm_mask | SURF_TRANS_MASK, ent->origin, angles);
+        }
 
         if (pt.fraction < glr.lightpoint.fraction)
             glr.lightpoint = pt;
@@ -443,6 +453,14 @@ static void GL_MarkLeaves(void)
     if (!(leaf->contents[0] & CONTENTS_SOLID))
         cluster2 = leaf->cluster;
 
+    static bool last_unvised_bypass = false;
+    const bool unvised_bypass = Q1_BSP_ShouldBypassPVSForUnvisedWater(bsp);
+    if (unvised_bypass != last_unvised_bypass) {
+        last_unvised_bypass = unvised_bypass;
+        glr.viewcluster1 = -2;
+        glr.viewcluster2 = -2;
+    }
+
     if (cluster1 == glr.viewcluster1 && cluster2 == glr.viewcluster2) {
         GL_ProfileCpuEnd(&cpu);
         return;
@@ -452,7 +470,7 @@ static void GL_MarkLeaves(void)
     glr.viewcluster1 = cluster1;
     glr.viewcluster2 = cluster2;
 
-    if (!bsp->vis || gl_novis->integer || cluster1 == -1) {
+    if (!bsp->vis || gl_novis->integer || unvised_bypass || cluster1 == -1) {
         // mark everything visible
         for (i = 0; i < bsp->numnodes; i++)
             bsp->nodes[i].visframe = glr.visframe;
@@ -566,6 +584,9 @@ void GL_DrawBspModel(mmodel_t *model)
 
     GL_ClearSolidFaces();
 
+    const bool ent_translucent = (ent->flags & (RF_TRANSLUCENT | RF_TRANS_ADDITIVE)) != 0 ||
+                                 (ent->alpha > 0.0f && ent->alpha < 0.999f);
+
     // draw visible faces
     for (i = 0, face = model->firstface; i < model->numfaces; i++, face++) {
         // sky faces don't have their polygon built
@@ -583,7 +604,7 @@ void GL_DrawBspModel(mmodel_t *model)
         if (gl_dynamic->integer)
             GL_PushLights(face);
 
-        if (face->drawflags & SURF_TRANS_MASK) {
+        if (ent_translucent || (face->drawflags & SURF_TRANS_MASK)) {
             if (model->drawframe != glr.drawframe)
                 GL_AddAlphaFace(face);
             continue;

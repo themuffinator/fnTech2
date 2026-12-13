@@ -759,6 +759,7 @@ static bool VK_Entity_AppendIndexedBatch(uint32_t first_vertex,
                                          uint32_t index_count,
                                          VkDescriptorSet set,
                                          bool alpha, bool additive,
+                                         bool alpha_depth_write,
                                          bool depth_hack, bool weapon_model);
 static void VK_Entity_QueueIndexedShowTris(uint32_t first_vertex,
                                            uint32_t first_index,
@@ -1085,6 +1086,19 @@ static void VK_Entity_SetupDotShading(const entity_t *ent, bool shell,
     }
     if (ent->flags & (RF_SHELL_MASK | RF_TRACKER | RF_RIMLIGHT | RF_BRIGHTSKIN)) {
         return;
+    }
+
+    const bsp_t *rl_bsp = VK_World_GetBsp();
+    if (rl_bsp && rl_bsp->relight && rl_bsp->relight->lightgrid.is_directional) {
+        vec3_t amb, world_dir;
+        if (RLIT_SampleLightgrid(rl_bsp->relight, ent->origin, NULL, 0, amb, world_dir, NULL)) {
+            vec3_t axis[3];
+            AnglesToAxis(ent->angles, axis);
+            RotatePoint(world_dir, axis);
+            VectorCopy(world_dir, out_shadedir);
+            *out_enabled = true;
+            return;
+        }
     }
 
     float yaw = -DEG2RAD(ent->angles[YAW]);

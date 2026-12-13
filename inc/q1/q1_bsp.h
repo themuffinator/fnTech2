@@ -101,10 +101,14 @@ typedef struct {
     char        name[16];
     int         width;
     int         height;
-    byte        *rgba;          // RGBA32 base pixels (for sky: 128x256 vertical [alpha; solid])
+    int         sky_layer_w;    // Per-layer width for packed classic sky (default 128)
+    int         sky_layer_h;    // Per-layer height for packed classic sky (default 128)
+    byte        *rgba;          // RGBA32 base pixels (for sky: sky_layer_w x (2*sky_layer_h) vertical [alpha; solid])
     byte        *glow_rgba;     // RGBA32 fullbright glow pixels (NULL if none)
-    char        ext_path[MAX_QPATH];       // Optional external texture override path
-    char        ext_glow_path[MAX_QPATH];  // Optional external _glow/_luma override path
+    char        ext_path[MAX_QPATH];           // Optional external texture override path
+    char        ext_glow_path[MAX_QPATH];      // Optional external _glow/_luma override path
+    char        ext_sky_solid_path[MAX_QPATH]; // Optional external classic sky _solid layer
+    char        ext_sky_alpha_path[MAX_QPATH]; // Optional external classic sky _alpha layer
     bool        is_sky;
     bool        is_warp;
     bool        is_fence;
@@ -187,6 +191,10 @@ typedef struct q1_bsp_data_s {
     bool            has_bspx_lmshift;
     bool            has_bspx_lightgrid;
     bool            has_bspx_brushlist;
+
+    // Water-vis heuristic (#54): true when PVS allows air-to-liquid visibility (or map has no liquids)
+    bool            has_liquid_leafs;
+    bool            is_watervised;
 } q1_bsp_data_t;
 
 bool BSP_IsQ1Header(const byte *buf, size_t len);
@@ -211,9 +219,56 @@ void Q1_BSP_DecodeRGB9E5(uint32_t packed, byte out_rgb[3]);
 q1_liquid_type_t Q1_BSP_ClassifyLiquid(const char *texname);
 
 /* Synthesize 6 RGBA32 cubemap faces (face_size x face_size) from a Q1 sky miptex
- * (mt->rgba is 128x256 vertical [alpha clouds; solid sky]) for Vulkan skybox parity. */
+ * (mt->rgba is sky_layer_w x (2*sky_layer_h) vertical [alpha clouds; solid sky]). */
 bool Q1_BSP_SynthesizeSkyCubemap(const q1_miptex_t *mt, int face_size,
                                  byte *out_faces[6]);
+
+/* Pack a decoded external 24-bit classic sky sheet (2:1 horizontal [alpha | solid]
+ * or arbitrary single-layer image) into vertical [alpha; solid] RGBA32 layout (#55). */
+bool Q1_BSP_PackSkySheetRGBA(const byte *src_rgba, int src_w, int src_h,
+                             int *out_layer_w, int *out_layer_h, byte **out_packed);
+
+/* Pack separate external _solid and optional _alpha 24-bit sky layers into vertical [alpha; solid] RGBA32 (#55). */
+bool Q1_BSP_PackSkyLayersRGBA(const byte *solid_rgba, int solid_w, int solid_h,
+                              const byte *alpha_rgba, int alpha_w, int alpha_h,
+                              int *out_layer_w, int *out_layer_h, byte **out_packed);
+
+/* Check whether external 24-bit Q1 texture overrides are permitted (honors r_override_textures and gl_load24bit, #69). */
+bool Q1_BSP_AllowExternalTextures(void);
+
+/* Re-probe external texture override paths on a loaded Q1 BSP (e.g. after toggling gl_load24bit/r_override_textures). */
+void Q1_BSP_RefreshExternalTextures(const bsp_t *bsp);
+
+/* Detect whether a loaded Q1 BSP visibility lump includes cross-liquid (water-vised) leaf visibility (#54). */
+bool Q1_BSP_DetectWaterVis(const bsp_t *bsp, const q1_bsp_data_t *q1);
+
+/* Determine whether an un-watervised Q1 BSP currently needs PVS bypass for translucent water (#54). */
+bool Q1_BSP_ShouldBypassPVSForUnvisedWater(const bsp_t *bsp);
+
+/* Q1 lightpoint face filter predicate (#56): skips back-facing surfaces and SURF_ALPHATEST grates. */
+static inline bool Q1_BSP_ShouldSkipLightPointFace(int drawflags, int side, int nolm_mask)
+{
+#ifdef DSURF_PLANEBACK
+    const int planeback_bit = DSURF_PLANEBACK;
+#else
+    const int planeback_bit = 1;
+#endif
+    if (drawflags & (nolm_mask | SURF_ALPHATEST)) {
+        return true;
+    }
+    if (((drawflags & planeback_bit) != 0) != (side != 0)) {
+        return true;
+    }
+    return false;
+}
+
+#if USE_REF
+void Q1_BSP_LightPoint(lightpoint_t *point, const vec3_t start, const vec3_t end,
+                       const mnode_t *headnode, int nolm_mask);
+void Q1_BSP_TransformedLightPoint(lightpoint_t *point, const vec3_t start, const vec3_t end,
+                                  const mnode_t *headnode, int nolm_mask,
+                                  const vec3_t origin, const vec3_t angles);
+#endif
 
 #ifdef __cplusplus
 }

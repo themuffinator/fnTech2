@@ -23,6 +23,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/cvar_sync.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/hdr_params.h"
+#include "renderer/image_codec.h"
 #include "format/heretic2.h"
 #include "renderer/load_profiler.h"
 #include "renderer/view_setup.h"
@@ -3849,21 +3850,23 @@ static qhandle_t VK_World_GetFaceTexture(const bsp_t *bsp, const mface_t *face,
         if (mt && mt->rgba) {
             Q_snprintf(path, sizeof(path), "*q1tex_%08x_%d_%s",
                        bsp->checksum, mt_idx, mt->name);
-            int reg_w = (mt->is_sky && mt->width == 256 && mt->height == 128) ? 128 : mt->width;
-            int reg_h = (mt->is_sky && mt->width == 256 && mt->height == 128) ? 128 : mt->height;
-            byte *reg_px = (mt->is_sky && mt->width == 256 && mt->height == 128)
-                               ? (mt->rgba + 128 * 128 * 4) : mt->rgba;
+            int lw = (mt->sky_layer_w > 0) ? mt->sky_layer_w : 128;
+            int lh = (mt->sky_layer_h > 0) ? mt->sky_layer_h : 128;
+            int reg_w = mt->is_sky ? lw : mt->width;
+            int reg_h = mt->is_sky ? lh : mt->height;
+            byte *reg_px = mt->is_sky ? (mt->rgba + (size_t)lw * (size_t)lh * 4u) : mt->rgba;
             if (mt->is_fence) {
                 flags |= IF_TRANSPARENT;
             }
-            if (!mt->is_sky && mt->ext_path[0]) {
+            const bool allow_ext = Q1_BSP_AllowExternalTextures();
+            if (!mt->is_sky && allow_ext && mt->ext_path[0]) {
                 handle = VK_UI_RegisterImage(mt->ext_path, IT_WALL, flags | IF_KEEP_EXTENSION | IF_OPTIONAL);
             }
             if (!handle) {
                 handle = VK_UI_RegisterRawImage(path, reg_w, reg_h, reg_px, IT_WALL, flags);
             }
             if (handle) {
-                if (mt->ext_glow_path[0]) {
+                if (allow_ext && mt->ext_glow_path[0]) {
                     VK_UI_AttachGlowmapPath(handle, mt->ext_glow_path);
                 } else if (mt->glow_rgba) {
                     VK_UI_AttachRawGlowmap(handle, mt->width, mt->height, mt->glow_rgba);
@@ -3975,6 +3978,9 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
     }
 
     const bsp_t *bsp = vk_world.bsp;
+    if (bsp->q1_data) {
+        Q1_BSP_RefreshExternalTextures(bsp);
+    }
     if (bsp->numtexinfo <= 0) {
         Com_SetLastError("Vulkan world: map has no texinfo");
         return false;
@@ -5736,6 +5742,8 @@ void VK_World_Shutdown(vk_context_t *ctx)
     memset(&vk_world, 0, sizeof(vk_world));
 }
 
+static void VK_World_SetupQ1ClassicSky(void);
+
 void VK_World_BeginRegistration(const char *map)
 {
     if (!vk_world.initialized || !map || !*map) {
@@ -5991,49 +5999,8 @@ void VK_World_BeginRegistration(const char *map)
     }
     (void)VK_World_BuildMdiMapData();
 
-    // Synthesize 6-face Vulkan sky cubemap directly from embedded Quake 1 sky miptex
-    if (vk_world.bsp && vk_world.bsp->q1_data &&
-        vk_world.bsp->q1_data->sky_miptex_index >= 0 &&
-        vk_world.bsp->q1_data->sky_miptex_index < vk_world.bsp->q1_data->num_miptex) {
-        const q1_miptex_t *sky_mt = &vk_world.bsp->q1_data->miptex[vk_world.bsp->q1_data->sky_miptex_index];
-        const int face_sz = 128;
-        byte *faces[VK_WORLD_SKY_FACE_COUNT] = { 0 };
-        bool alloc_ok = true;
-        for (int s = 0; s < VK_WORLD_SKY_FACE_COUNT; s++) {
-            faces[s] = malloc((size_t)face_sz * (size_t)face_sz * 4);
-            if (!faces[s]) alloc_ok = false;
-        }
-        if (alloc_ok && Q1_BSP_SynthesizeSkyCubemap(sky_mt, face_sz, faces)) {
-            VK_World_UnsetSky();
-            VectorSet(vk_world.sky_axis, 0.0f, 0.0f, 1.0f);
-            bool all_ok = true;
-            for (int s = 0; s < VK_WORLD_SKY_FACE_COUNT; s++) {
-                char sky_key[MAX_QPATH];
-                Q_snprintf(sky_key, sizeof(sky_key), "*q1sky_%08x_%d",
-                           vk_world.bsp->checksum, s);
-                vk_world.sky_images[s] = VK_UI_RegisterRawImage(sky_key, face_sz, face_sz,
-                                                                faces[s], IT_SKY, IF_NONE);
-                vk_world.sky_descriptor_sets[s] = VK_UI_GetDescriptorSetForImage(vk_world.sky_images[s]);
-                vk_world.sky_uv_inset[s][0] = 0.5f / (float)face_sz;
-                vk_world.sky_uv_inset[s][1] = 0.5f / (float)face_sz;
-                if (!vk_world.sky_images[s] || !vk_world.sky_descriptor_sets[s]) {
-                    all_ok = false;
-                }
-            }
-            if (all_ok) {
-                VK_World_CreateSkyTextureArray();
-                vk_world.sky_rotate = 3.0f;
-                vk_world.sky_autorotate = true;
-                vk_world.sky_enabled = true;
-                vk_world.sky_geometry_dirty = true;
-            } else {
-                VK_World_UnsetSky();
-            }
-        }
-        for (int s = 0; s < VK_WORLD_SKY_FACE_COUNT; s++) {
-            free(faces[s]);
-        }
-    }
+    // Synthesize 6-face Vulkan sky cubemap from embedded or external 24-bit Q1 classic sky (#55)
+    VK_World_SetupQ1ClassicSky();
 
     Com_DPrintf("VK_World_BeginRegistration: map=%s vertices=%u indices=%u materials=%u\n",
                 map, vertex_count, total_indices, material_count);
@@ -6048,7 +6015,62 @@ static void VK_World_SetupQ1ClassicSky(void)
     }
 
     const q1_miptex_t *sky_mt = &vk_world.bsp->q1_data->miptex[vk_world.bsp->q1_data->sky_miptex_index];
-    const int face_sz = 128;
+    q1_miptex_t ext_mt = *sky_mt;
+    byte *ext_packed = NULL;
+
+    /* Probe external 24-bit classic sky (_solid/_alpha or combined sheet, honoring #69) */
+    if (Q1_BSP_AllowExternalTextures()) {
+        int lw = 0, lh = 0;
+        if (sky_mt->ext_sky_solid_path[0]) {
+            void *sraw = NULL;
+            int slen = FS_LoadFile(sky_mt->ext_sky_solid_path, &sraw);
+            if (sraw && slen > 0) {
+                byte *srgba = NULL;
+                int sw = 0, sh = 0;
+                const char *sext = COM_FileExtension(sky_mt->ext_sky_solid_path);
+                if (R_ImageCodec_DecodeMemoryMalloc(sraw, (size_t)slen, sext, &sw, &sh, &srgba, NULL)) {
+                    byte *argba = NULL;
+                    int aw = 0, ah = 0;
+                    if (sky_mt->ext_sky_alpha_path[0]) {
+                        void *araw = NULL;
+                        int alen = FS_LoadFile(sky_mt->ext_sky_alpha_path, &araw);
+                        if (araw && alen > 0) {
+                            const char *aext = COM_FileExtension(sky_mt->ext_sky_alpha_path);
+                            (void)R_ImageCodec_DecodeMemoryMalloc(araw, (size_t)alen, aext, &aw, &ah, &argba, NULL);
+                            FS_FreeFile(araw);
+                        }
+                    }
+                    Q1_BSP_PackSkyLayersRGBA(srgba, sw, sh, argba, aw, ah, &lw, &lh, &ext_packed);
+                    free(argba);
+                    free(srgba);
+                }
+                FS_FreeFile(sraw);
+            }
+        }
+        if (!ext_packed && sky_mt->ext_path[0]) {
+            void *raw = NULL;
+            int len = FS_LoadFile(sky_mt->ext_path, &raw);
+            if (raw && len > 0) {
+                byte *rgba = NULL;
+                int w = 0, h = 0;
+                const char *ext = COM_FileExtension(sky_mt->ext_path);
+                if (R_ImageCodec_DecodeMemoryMalloc(raw, (size_t)len, ext, &w, &h, &rgba, NULL)) {
+                    Q1_BSP_PackSkySheetRGBA(rgba, w, h, &lw, &lh, &ext_packed);
+                    free(rgba);
+                }
+                FS_FreeFile(raw);
+            }
+        }
+        if (ext_packed && lw > 0 && lh > 0) {
+            ext_mt.rgba = ext_packed;
+            ext_mt.sky_layer_w = lw;
+            ext_mt.sky_layer_h = lh;
+            sky_mt = &ext_mt;
+        }
+    }
+
+    int base_dim = (sky_mt->sky_layer_w > sky_mt->sky_layer_h) ? sky_mt->sky_layer_w : sky_mt->sky_layer_h;
+    const int face_sz = Q_clip(base_dim > 0 ? base_dim : 128, 128, 256);
     byte *faces[VK_WORLD_SKY_FACE_COUNT] = { 0 };
     bool alloc_ok = true;
     for (int s = 0; s < VK_WORLD_SKY_FACE_COUNT; s++) {
@@ -6085,12 +6107,13 @@ static void VK_World_SetupQ1ClassicSky(void)
     for (int s = 0; s < VK_WORLD_SKY_FACE_COUNT; s++) {
         free(faces[s]);
     }
+    Z_Free(ext_packed);
 }
 
 static bool VK_World_ResolveQ1SkyFace(const char *name, const char *suf, char *out, size_t out_sz)
 {
     static const char *const prefixes[] = { "gfx/env/", "env/" };
-    static const char *const exts[] = { ".tga", ".png", ".jpg", ".pcx" };
+    static const char *const exts[] = { ".tga", ".png", ".jpg", ".dds", ".pcx" };
     const size_t nlen = strlen(name);
     const bool has_us = (nlen > 0 && name[nlen - 1] == '_');
 
@@ -6423,7 +6446,8 @@ static void VK_World_MarkLeaves(const refdef_t *fd)
         return;
     }
 
-    const bool novis = vk_gl_novis && vk_gl_novis->integer != 0;
+    const bool novis = (vk_gl_novis && vk_gl_novis->integer != 0) ||
+                       Q1_BSP_ShouldBypassPVSForUnvisedWater(bsp);
     if (novis != vk_world.last_novis) {
         vk_world.last_novis = novis;
         vk_world.viewcluster1 = -2;
@@ -7736,7 +7760,11 @@ void VK_World_LightPointEx(const vec3_t origin, vec3_t light,
         int nolm_mask = (bsp->has_bspx ? SURF_NOLM_MASK_REMASTER : SURF_NOLM_MASK_DEFAULT) |
                         SURF_TRANS_MASK;
         lightpoint_t point;
-        BSP_LightPoint(&point, origin, end, bsp->nodes, nolm_mask);
+        if (bsp->q1_data) {
+            Q1_BSP_LightPoint(&point, origin, end, bsp->nodes, nolm_mask);
+        } else {
+            BSP_LightPoint(&point, origin, end, bsp->nodes, nolm_mask);
+        }
         if (vk_world.current_fd && vk_world.current_fd->entities) {
             for (int i = 0; i < vk_world.current_fd->num_entities; i++) {
                 const entity_t *ent = &vk_world.current_fd->entities[i];
@@ -7769,9 +7797,15 @@ void VK_World_LightPointEx(const vec3_t origin, vec3_t light,
                 }
 
                 lightpoint_t transformed;
-                BSP_TransformedLightPoint(&transformed, origin, end,
-                                          model->headnode, nolm_mask,
-                                          ent->origin, angles);
+                if (bsp->q1_data) {
+                    Q1_BSP_TransformedLightPoint(&transformed, origin, end,
+                                                 model->headnode, nolm_mask,
+                                                 ent->origin, angles);
+                } else {
+                    BSP_TransformedLightPoint(&transformed, origin, end,
+                                              model->headnode, nolm_mask,
+                                              ent->origin, angles);
+                }
                 if (transformed.fraction < point.fraction) {
                     point = transformed;
                 }
@@ -7819,7 +7853,11 @@ bool VK_World_GroundPoint(const vec3_t origin, lightpoint_t *out_point)
     int nolm_mask = (bsp->has_bspx ? SURF_NOLM_MASK_REMASTER : SURF_NOLM_MASK_DEFAULT) |
                     SURF_TRANS_MASK;
     lightpoint_t point;
-    BSP_LightPoint(&point, origin, end, bsp->nodes, nolm_mask);
+    if (bsp->q1_data) {
+        Q1_BSP_LightPoint(&point, origin, end, bsp->nodes, nolm_mask);
+    } else {
+        BSP_LightPoint(&point, origin, end, bsp->nodes, nolm_mask);
+    }
 
     if (vk_world.current_fd && vk_world.current_fd->entities) {
         for (int i = 0; i < vk_world.current_fd->num_entities; i++) {
@@ -7853,9 +7891,15 @@ bool VK_World_GroundPoint(const vec3_t origin, lightpoint_t *out_point)
             }
 
             lightpoint_t transformed;
-            BSP_TransformedLightPoint(&transformed, origin, end,
-                                      model->headnode, nolm_mask,
-                                      ent->origin, angles);
+            if (bsp->q1_data) {
+                Q1_BSP_TransformedLightPoint(&transformed, origin, end,
+                                             model->headnode, nolm_mask,
+                                             ent->origin, angles);
+            } else {
+                BSP_TransformedLightPoint(&transformed, origin, end,
+                                          model->headnode, nolm_mask,
+                                          ent->origin, angles);
+            }
             if (transformed.fraction < point.fraction) {
                 point = transformed;
             }

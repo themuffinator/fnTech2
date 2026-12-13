@@ -449,7 +449,7 @@ R_SetSky
 static bool GL_ResolveQ1SkyFace(const char *name, const char *suf, char *out, size_t out_sz)
 {
     static const char *const prefixes[] = { "gfx/env/", "env/" };
-    static const char *const exts[] = { ".tga", ".png", ".jpg", ".pcx" };
+    static const char *const exts[] = { ".tga", ".png", ".jpg", ".dds", ".pcx" };
     const size_t nlen = strlen(name);
     const bool has_us = (nlen > 0 && name[nlen - 1] == '_');
 
