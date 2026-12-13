@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "game3_proxy/game3_proxy.h"
 #include "kmq2_proxy/kmq2_proxy.h"
 #include "q2test_proxy/q2test_proxy.h"
+#include "sin_proxy/sin_proxy.h"
 #include "common/loc.h"
 #include "common/gamedll.h"
 #include "common/game_profile.h"
@@ -1144,9 +1145,20 @@ void SV_InitGameProgs(void)
     // unload anything we have now
     SV_ShutdownGameProgs();
 
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    bool use_sin_abi = profile &&
+        profile->module_abi == FNTECH2_MODULE_ABI_SIN;
+
     game_library = GameDll_Load();
-    if (game_library)
-        entry = Sys_GetProcAddress(game_library, "GetGameAPI");
+    if (game_library) {
+        if (use_sin_abi) {
+            entry = Sys_GetProcAddress(game_library, "GetGameApi");
+            if (!entry)
+                entry = Sys_GetProcAddress(game_library, "GetGameAPI");
+        } else {
+            entry = Sys_GetProcAddress(game_library, "GetGameAPI");
+        }
+    }
     if (!entry)
         Com_Error(ERR_DROP, "Failed to load game library");
 
@@ -1159,7 +1171,6 @@ void SV_InitGameProgs(void)
     // get extended api if present
     void *entry_ex = Sys_GetProcAddress(game_library, "GetGameAPIEx");
 
-    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
     bool use_kmq2_abi = profile &&
         (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_GB ||
          profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL);
@@ -1167,7 +1178,19 @@ void SV_InitGameProgs(void)
         profile->module_abi == FNTECH2_MODULE_ABI_Q2TEST;
     bool use_rerelease_abi = !profile || profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE;
 
-    if (use_kmq2_abi) {
+    if (use_sin_abi) {
+        int sin_apiversion = 0;
+        ge = GetSinProxy(&import, entry, &sin_apiversion);
+        Com_DPrintf("SiN game API version: %d (profile %s)\n", sin_apiversion, profile->key);
+        if (!ge) {
+            Com_Error(ERR_DROP,
+                      "Active profile '%s' expects SiN Game API %d or %d, but loaded module exported API %d",
+                      profile->key, SIN_GAME_API_VERSION_110, SIN_GAME_API_VERSION_GOLD, sin_apiversion);
+        }
+        Com_DPrintf("... using sin proxy game\n");
+        svs.game_api = Q2PROTO_GAME_Q2PRO_EXTENDED_V2;
+        Cvar_SetInteger(g_features, GMF_PROTOCOL_EXTENSIONS | GMF_ENHANCED_SAVEGAMES, FROM_CODE);
+    } else if (use_kmq2_abi) {
         int kmq2_apiversion = 0;
         bool is_tfol = (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL);
         ge = GetKmq2Proxy(&import, entry, is_tfol, &kmq2_apiversion);

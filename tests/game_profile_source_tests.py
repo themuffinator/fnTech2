@@ -33,10 +33,21 @@ def test_proxy_write_dir_and_pos_guard_null() -> None:
     for rel in (
         Path("src/server/kmq2_proxy/kmq2_proxy.c"),
         Path("src/server/q2test_proxy/q2test_proxy.c"),
+        Path("src/server/sin_proxy/sin_proxy.c"),
     ):
         src = (ROOT / rel).read_text(encoding="utf-8")
-        dir_fn = src.split("static void wrap_WriteDir(const vec3_t dir)", 1)[1].split("}", 1)[0]
-        pos_fn = src.split("static void wrap_WritePosition(const vec3_t pos)", 1)[1].split("}", 1)[0]
+        dir_marker = (
+            "static void wrap_WriteDir(const vec3_t dir)"
+            if "static void wrap_WriteDir(const vec3_t dir)" in src
+            else "static void wrap_WriteDir(vec3_t dir)"
+        )
+        pos_marker = (
+            "static void wrap_WritePosition(const vec3_t pos)"
+            if "static void wrap_WritePosition(const vec3_t pos)" in src
+            else "static void wrap_WritePosition(vec3_t pos)"
+        )
+        dir_fn = src.split(dir_marker, 1)[1].split("}", 1)[0]
+        pos_fn = src.split(pos_marker, 1)[1].split("}", 1)[0]
         assert "if (dir)" in dir_fn and "VectorClear(op->v)" in dir_fn, str(rel)
         assert "if (pos)" in pos_fn and "VectorClear(op->v)" in pos_fn, str(rel)
 

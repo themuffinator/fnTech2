@@ -25,6 +25,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game3_convert.h"
 #include "common/game3_pmove.h"
 #include "common/utils.h"
+#include "shared/sin_game.h"
 
 #if HAVE_MALLOC_H
 #include <malloc.h>
@@ -75,7 +76,7 @@ static void CGC_Init(void)
 
     scr_centertime = cgi.cvar("scr_centertime", "2.5", 0);
     scr_draw2d = cgi.cvar("scr_draw2d", "2", 0);
-    cl_hudstyle = cgi.cvar("cl_hudstyle", Com_GameIsPaintball2() ? "1" : "0", CVAR_ARCHIVE);
+    cl_hudstyle = cgi.cvar("cl_hudstyle", (Com_GameIsPaintball2() || Com_GameIsSiN()) ? "1" : "0", CVAR_ARCHIVE);
 
     ch_scale = cgi.cvar("ch_scale", "1", 0);
     ch_x = cgi.cvar("ch_x", "0", 0);
@@ -213,8 +214,8 @@ static void HUD_DrawNumber(int x, int y, int color, int width, int value)
         width = 5;
 
     color &= 1;
-    if (Com_GameIsPaintball2())
-        color = 1; // Paintball 2 ships anum_0..9 / anum_minus only
+    if (Com_GameIsPaintball2() || Com_GameIsSiN())
+        color = 1; // Paintball 2 and SiN ship anum_0..9 / anum_minus only
 
     l = Q_scnprintf(num, sizeof(num), "%i", value);
     if (l > width)
@@ -973,6 +974,122 @@ static void HUD_DrawPaintball2(vrect_t hud_vrect, const player_state_t *ps)
     }
 }
 
+static bool SiN_HasPic(const char *pic)
+{
+    int w = 0, h = 0;
+    cgi.Draw_GetPicSize(&w, &h, pic);
+    return w > 0 && h > 0;
+}
+
+static void SiN_DrawMetric(int x, int y, const char *label, int value, color_t accent)
+{
+    char buf[32];
+    if (SiN_HasPic("anum_0")) {
+        CG_DrawStringEx(x, y - 10, UI_DROPSHADOW, 32, label, accent);
+        HUD_DrawNumber(x, y, 1, 3, value);
+    } else {
+        Q_snprintf(buf, sizeof(buf), "%s %3d", label, value);
+        CG_DrawStringEx(x, y, UI_DROPSHADOW, sizeof(buf), buf, accent);
+    }
+}
+
+static void HUD_DrawSiN(vrect_t hud_vrect, const player_state_t *ps)
+{
+    const int left   = hud_vrect.x + 8;
+    const int right  = hud_vrect.x + hud_vrect.width - 8;
+    const int top    = hud_vrect.y + 8;
+    const int bottom = hud_vrect.y + hud_vrect.height;
+    const int cx     = hud_vrect.x + hud_vrect.width / 2;
+
+    const color_t sin_gold   = COLOR_RGB(232, 188, 72);
+    const color_t sin_red    = COLOR_RGB(232, 72, 60);
+    const color_t sin_cyan   = COLOR_RGB(96, 212, 232);
+    const color_t sin_green  = COLOR_RGB(116, 224, 128);
+
+    ui_color = COLOR_WHITE;
+
+    int health = ps->stats[SIN_STAT_HEALTH];
+    int armor  = ps->stats[SIN_STAT_ARMOR];
+    int a_head = ps->stats[SIN_STAT_ARMOR_HEAD];
+    int a_body = ps->stats[SIN_STAT_ARMOR_BODY];
+    int a_legs = ps->stats[SIN_STAT_ARMOR_LEGS];
+    int ammo   = ps->stats[SIN_STAT_AMMO];
+    int clip   = ps->stats[SIN_STAT_CLIPAMMO];
+
+    /* Bottom-left: Health & Armor (with head/body/legs breakdown) */
+    int hx = left;
+    int hy = bottom - 34;
+    if (SiN_HasPic("p_health_50")) {
+        cgi.SCR_DrawPic(hx, hy - 2, 24, 24, "p_health_50");
+        hx += 28;
+    }
+    SiN_DrawMetric(hx, hy, "HEALTH", health, health <= 25 ? sin_red : sin_green);
+
+    int ax = left + 104;
+    if (armor > 0 || a_head > 0 || a_body > 0 || a_legs > 0) {
+        if (SiN_HasPic("a_vest")) {
+            cgi.SCR_DrawPic(ax, hy - 2, 24, 24, "a_vest");
+            ax += 28;
+        }
+        SiN_DrawMetric(ax, hy, "ARMOR", armor, sin_cyan);
+
+        char zones[64];
+        Q_snprintf(zones, sizeof(zones), "H:%d B:%d L:%d", a_head, a_body, a_legs);
+        CG_DrawStringEx(ax, bottom - 11, UI_DROPSHADOW, sizeof(zones), zones, sin_cyan);
+    }
+
+    /* Bottom-right: Clip / Reserve Ammo */
+    if (ammo >= 0 || clip > 0) {
+        int rx = right - 72;
+        if (clip > 0) {
+            SiN_DrawMetric(rx - 76, hy, "CLIP", clip, sin_gold);
+        }
+        SiN_DrawMetric(rx, hy, "AMMO", max(0, ammo), sin_gold);
+    }
+
+    /* Bottom-center: Selected item icon & count */
+    int sel_icon = ps->stats[SIN_STAT_SELECTED_ICON];
+    int sel_amt  = ps->stats[SIN_STAT_SELECTED_AMOUNT];
+    if (sel_icon > 0 && sel_icon < csr->max_images) {
+        const char *pic = cgi.get_configstring(csr->images + sel_icon);
+        if (pic && pic[0] && SiN_HasPic(pic)) {
+            cgi.SCR_DrawPic(cx - 12, bottom - 38, 24, 24, pic);
+        }
+    }
+    if (sel_amt > 0) {
+        char amt_buf[24];
+        Q_snprintf(amt_buf, sizeof(amt_buf), "x%d", sel_amt);
+        CG_DrawStringEx(cx, bottom - 12, UI_CENTER | UI_DROPSHADOW, sizeof(amt_buf), amt_buf, sin_gold);
+    }
+
+    /* Top-right: Powerup timer, exit sign, and frags */
+    int ty = top;
+    int ptimer = ps->stats[SIN_STAT_POWERUPTIMER];
+    if (ptimer > 0) {
+        char pbuf[32];
+        Q_snprintf(pbuf, sizeof(pbuf), "POWERUP %d", ptimer);
+        CG_DrawStringEx(right, ty, UI_RIGHT | UI_DROPSHADOW, sizeof(pbuf), pbuf, sin_gold);
+        ty += 12;
+    }
+
+    int exitsign = ps->stats[SIN_STAT_EXITSIGN];
+    if (exitsign > 0) {
+        int frame = Q_clip(exitsign, 1, 8);
+        const char *epic = va("exitsign_%d", frame);
+        if (SiN_HasPic(epic)) {
+            cgi.SCR_DrawPic(right - 40, ty, 32, 32, epic);
+            ty += 36;
+        }
+    }
+
+    int frags = ps->stats[SIN_STAT_FRAGS];
+    if (frags != 0) {
+        char fbuf[32];
+        Q_snprintf(fbuf, sizeof(fbuf), "FRAGS %d", frags);
+        CG_DrawStringEx(right, ty, UI_RIGHT | UI_DROPSHADOW, sizeof(fbuf), fbuf, sin_gold);
+    }
+}
+
 // The status bar is a small layout program that is based on the stats array
 static void draw_stats(vrect_t hud_vrect, int32_t playernum, const player_state_t *ps)
 {
@@ -980,6 +1097,11 @@ static void draw_stats(vrect_t hud_vrect, int32_t playernum, const player_state_
         return;
     if (ps->stats[STAT_LAYOUTS] & LAYOUTS_HIDE_HUD)
         return;
+
+    if (Com_GameIsSiN() && (!cl_hudstyle || cl_hudstyle->integer != 0)) {
+        HUD_DrawSiN(hud_vrect, ps);
+        return;
+    }
 
     if (Com_GameIsPaintball2() && (!cl_hudstyle || cl_hudstyle->integer != 0)) {
         HUD_DrawPaintball2(hud_vrect, ps);
@@ -1116,6 +1238,16 @@ static void CGC_DrawHUD (int32_t isplit, const cg_server_data_t *data, vrect_t h
 
 static void CGC_TouchPics(void)
 {
+    if (Com_GameIsSiN()) {
+        for (int j = 0; j < STAT_PICS; j++)
+            cgi.Draw_RegisterPic(sb_nums[1][j]);
+        cgi.Draw_RegisterPic("p_health_50");
+        cgi.Draw_RegisterPic("a_helmet");
+        cgi.Draw_RegisterPic("a_vest");
+        cgi.Draw_RegisterPic("a_pants");
+        return;
+    }
+
     if (Com_GameIsPaintball2()) {
         for (int j = 0; j < STAT_PICS; j++)
             cgi.Draw_RegisterPic(sb_nums[1][j]);

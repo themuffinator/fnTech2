@@ -1331,8 +1331,14 @@ void GL_LoadWorld(const char *name)
                 info->image = R_NOTEXTURE;
             } else {
                 imageflags_t flags = (info->c.flags & SURF_WARP) ? IF_TURBULENT : IF_NONE;
-                Q_concat(buffer, sizeof(buffer), "textures/", info->name, ".wal");
+                const char *wal_ext = bsp->is_sin_rbsp ? ".swl" : ".wal";
+                Q_concat(buffer, sizeof(buffer), "textures/", info->name, wal_ext);
                 info->image = IMG_Find(buffer, IT_WALL, flags);
+                if (bsp->is_sin_rbsp && info->image &&
+                    (info->image->flags & IF_TRANSPARENT) &&
+                    !(info->c.flags & (SURF_TRANS_MASK | SURF_WARP))) {
+                    info->c.flags |= SURF_ALPHATEST;
+                }
             }
         }
     }

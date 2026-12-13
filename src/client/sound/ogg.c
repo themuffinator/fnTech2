@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "sound.h"
+#include "format/sin.h"
 #include "common/hash_map.h"
 #include "common/game_profile.h"
 
@@ -429,6 +430,8 @@ static const char *lookup_track_path(const char *name)
     }
 }
 
+static bool ogg_play_q1_vfs(const char *name);
+
 void OGG_Play(void)
 {
     const char *s, *path;
@@ -494,6 +497,8 @@ void OGG_Play(void)
             ogg_play(path);
         } else if (Com_GameIsBlendo() && ogg_play_blendo_track(s)) {
             /* opened directly from .pk3 archive */
+        } else if (Com_GameIsSiN() && ogg_play_q1_vfs(s)) {
+            /* opened directly from .sin archive / .mus script */
         } else {
             Com_DPrintf("No such track: %s\n", s);
         }
@@ -540,6 +545,27 @@ static bool ogg_play_q1_vfs(const char *name)
 
     if (FS_FileExists(base))
         return ogg_play_vfs(base);
+
+    if (Com_GameIsSiN()) {
+        if (Q_snprintf(path, sizeof(path), "sound/%s", base) < sizeof(path) &&
+            FS_FileExists(path)) {
+            return ogg_play_vfs(path);
+        }
+        sin_music_script_t mus;
+        if (Sin_LoadMusicScript(base, &mus)) {
+            static const int mood_order[] = { 1, 2, 4, 3, 7, 5, 6 };
+            for (size_t m = 0; m < q_countof(mood_order); m++) {
+                const sin_music_track_t *tr = &mus.moods[mood_order[m]];
+                if (!tr->path[0])
+                    continue;
+                if (FS_FileExists(tr->path))
+                    return ogg_play_vfs(tr->path);
+                if (Q_snprintf(path, sizeof(path), "sound/%s", tr->path) < sizeof(path) &&
+                    FS_FileExists(path))
+                    return ogg_play_vfs(path);
+            }
+        }
+    }
 
     char *ext = COM_FileExtension(base);
     if (find_format(ext))

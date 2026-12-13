@@ -31,6 +31,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/mdfour.h"
 #include "common/sizebuf.h"
 #include "common/utils.h"
+#include "format/sin.h"
 #include "q1/q1_bsp.h"
 #include "system/hunk.h"
 
@@ -63,6 +64,189 @@ static cvar_t *map_visibility_patch;
 #define BSP_EXTENDED 1
 #include "bsp_template.c"
 
+bool BSP_IsSiNHeader(const byte *buf, size_t len)
+{
+    if (!buf || len < 8 + SIN_BSP_HEADER_LUMPS * sizeof(lump_t))
+        return false;
+    return RL32(buf) == SIN_RBSP_IDENT && RL32(buf + 4) == SIN_RBSP_VERSION;
+}
+
+static uint32_t BSP_MapSiNSurfFlags(uint32_t sin_flags, float translucence)
+{
+    uint32_t out = 0;
+
+    if (sin_flags & SIN_SURF_LIGHT)
+        out |= SURF_LIGHT;
+    if (sin_flags & SIN_SURF_SLICK)
+        out |= SURF_SLICK;
+    if (sin_flags & SIN_SURF_SKY)
+        out |= SURF_SKY;
+    if (sin_flags & SIN_SURF_WARP)
+        out |= SURF_WARP;
+    if (sin_flags & (SIN_SURF_CONVEYOR | SIN_SURF_TRANSLATE))
+        out |= SURF_FLOWING;
+    if (sin_flags & SIN_SURF_NODRAW)
+        out |= SURF_NODRAW;
+    if (sin_flags & SIN_SURF_ADD)
+        out |= SURF_TRANS66;
+    else if (translucence > 0.01f && translucence < 0.99f)
+        out |= (translucence < 0.5f) ? SURF_TRANS33 : SURF_TRANS66;
+
+    return out;
+}
+
+static int BSP_LoadTexinfoSiN(bsp_t *const bsp, const byte *in, const size_t count)
+{
+    mtexinfo_t *out;
+    sin_bsp_texinfo_t *sin_out;
+
+    bsp->numtexinfo = (int)count;
+    bsp->texinfo = out = BSP_ALLOC(sizeof(*out) * count);
+    bsp->sin_texinfo = sin_out = BSP_ALLOC(sizeof(*sin_out) * count);
+
+    for (size_t i = 0; i < count; i++, out++, sin_out++, in += SIN_BSP_TEXINFO_SIZE) {
+#if USE_REF
+        for (int j = 0; j < 2; j++) {
+            const byte *vp = in + (size_t)j * 16;
+            out->axis[j][0] = LongToFloat(RL32(vp + 0));
+            out->axis[j][1] = LongToFloat(RL32(vp + 4));
+            out->axis[j][2] = LongToFloat(RL32(vp + 8));
+            out->offset[j]  = LongToFloat(RL32(vp + 12));
+        }
+#endif
+        uint32_t raw_flags = RL32(in + 32);
+        char texname[64];
+        size_t tlen = Q_strnlen((const char *)(in + 36), 63);
+        memcpy(texname, in + 36, tlen);
+        texname[tlen] = '\0';
+
+        int32_t next = (int32_t)RL32(in + 100);
+
+        sin_out->raw_flags    = raw_flags;
+        sin_out->trans_mag    = LongToFloat(RL32(in + 104));
+        sin_out->trans_angle  = LongToFloat(RL32(in + 108));
+        sin_out->translucence = LongToFloat(RL32(in + 112));
+        sin_out->animtime     = LongToFloat(RL32(in + 116));
+        sin_out->nonlit       = LongToFloat(RL32(in + 120));
+        sin_out->restitution  = LongToFloat(RL32(in + 124));
+        sin_out->friction     = LongToFloat(RL32(in + 128));
+        sin_out->direct       = LongToFloat(RL32(in + 132));
+        sin_out->color[0]     = LongToFloat(RL32(in + 136));
+        sin_out->color[1]     = LongToFloat(RL32(in + 140));
+        sin_out->color[2]     = LongToFloat(RL32(in + 144));
+
+        size_t glen = Q_strnlen((const char *)(in + 148), 31);
+        memcpy(sin_out->groupname, in + 148, glen);
+        sin_out->groupname[glen] = '\0';
+
+        out->c.flags = (int)BSP_MapSiNSurfFlags(raw_flags, sin_out->translucence);
+        out->c.value = (int)sin_out->direct;
+        out->c.id = (int)i + 1;
+
+        Q_strlcpy(out->c.name, texname, sizeof(out->c.name));
+        Q_strlcpy(out->name, texname, sizeof(out->name));
+
+#if USE_REF
+        if (next > 0) {
+            BSP_ENSURE((size_t)next < count, "Bad anim chain");
+            out->next = bsp->texinfo + next;
+        } else {
+            out->next = NULL;
+        }
+#endif
+    }
+
+#if USE_REF
+    out = bsp->texinfo;
+    for (size_t i = 0; i < count; i++, out++) {
+        out->numframes = 1;
+        for (mtexinfo_t *step = out->next; step && step != out; step = step->next) {
+            if (out->numframes == (int)count) {
+                BSP_ERROR("Infinite anim chain");
+                return Q_ERR_INFINITE_LOOP;
+            }
+            out->numframes++;
+        }
+    }
+#endif
+
+    return Q_ERR_SUCCESS;
+}
+
+static int BSP_LoadBrushSidesSiN(bsp_t *const bsp, const byte *in, const size_t count)
+{
+    mbrushside_t *out;
+
+    bsp->numbrushsides = (int)count;
+    bsp->brushsides = out = BSP_ALLOC(sizeof(*out) * count);
+
+    for (size_t i = 0; i < count; i++, out++, in += SIN_BSP_BRUSHSIDE_SIZE) {
+        uint32_t planenum = RL16(in + 0);
+        BSP_ENSURE(planenum < (uint32_t)bsp->numplanes, "Bad planenum");
+        out->plane = bsp->planes + planenum;
+
+        uint16_t texinfo = RL16(in + 2);
+        if (texinfo == (uint16_t)-1) {
+            out->texinfo = &nulltexinfo;
+        } else {
+            BSP_ENSURE(texinfo < (uint32_t)bsp->numtexinfo, "Bad texinfo");
+            out->texinfo = bsp->texinfo + texinfo;
+        }
+    }
+
+    return Q_ERR_SUCCESS;
+}
+
+#if USE_REF
+static int BSP_LoadFacesSiN(bsp_t *const bsp, const byte *in, const size_t count)
+{
+    mface_t *out;
+
+    bsp->numfaces = (int)count;
+    bsp->faces = out = BSP_ALLOC(sizeof(*out) * count);
+
+    for (size_t i = 0; i < count; i++, out++, in += SIN_BSP_FACE_SIZE) {
+        uint32_t planenum = RL16(in + 0);
+        BSP_ENSURE(planenum < (uint32_t)bsp->numplanes, "Bad planenum");
+        out->plane = bsp->planes + planenum;
+
+        out->drawflags = RL16(in + 2) & DSURF_PLANEBACK;
+
+        uint32_t firstedge = RL32(in + 4);
+        uint32_t numedges = RL16(in + 8);
+        BSP_ENSURE(numedges >= 3 && numedges <= 4096 &&
+                   (uint64_t)firstedge + numedges <= (uint64_t)bsp->numsurfedges, "Bad surfedges");
+        out->firstsurfedge = bsp->surfedges + firstedge;
+        out->numsurfedges = (uint16_t)numedges;
+
+        uint32_t texinfo = RL16(in + 10);
+        BSP_ENSURE(texinfo < (uint32_t)bsp->numtexinfo, "Bad texinfo");
+        out->texinfo = bsp->texinfo + texinfo;
+
+        int j = 0;
+        for (int s = 0; s < SIN_BSP_MAX_LIGHTMAPS && j < MAX_LIGHTMAPS; s++) {
+            byte st = in[12 + s];
+            if (st == 255)
+                break;
+            out->styles[j++] = st;
+        }
+        out->numstyles = (byte)j;
+        for (; j < MAX_LIGHTMAPS; j++)
+            out->styles[j] = 255;
+
+        uint32_t lightofs = RL32(in + 28);
+        if (lightofs == (uint32_t)-1 || bsp->numlightmapbytes == 0) {
+            out->lightmap = NULL;
+        } else {
+            BSP_ENSURE(lightofs < (uint32_t)bsp->numlightmapbytes, "Bad lightofs");
+            out->lightmap = bsp->lightmap + lightofs;
+        }
+    }
+
+    return Q_ERR_SUCCESS;
+}
+#endif
+
 /*
 ===============================================================================
 
@@ -78,10 +262,10 @@ typedef struct {
 } xlump_info_t;
 
 typedef struct {
-    int (*load[2])(bsp_t *const, const byte *, const size_t);
+    int (*load[3])(bsp_t *const, const byte *, const size_t);
     const char *name;
     uint8_t lump;
-    uint8_t disksize[2];
+    uint8_t disksize[3];
     uint32_t memsize;
 } lump_info_t;
 
@@ -91,16 +275,22 @@ typedef struct {
 } bsp_stat_t;
 
 #define L(name, lump, mem_t, disksize1, disksize2) \
-    { { BSP_Load##name, BSP_Load##name      }, #name, lump, { disksize1, disksize2 }, sizeof(mem_t) }
+    { { BSP_Load##name, BSP_Load##name, BSP_Load##name }, #name, lump, { disksize1, disksize2, disksize1 }, sizeof(mem_t) }
 
 #define E(name, lump, mem_t, disksize1, disksize2) \
-    { { BSP_Load##name, BSP_Load##name##Ext }, #name, lump, { disksize1, disksize2 }, sizeof(mem_t) }
+    { { BSP_Load##name, BSP_Load##name##Ext, BSP_Load##name }, #name, lump, { disksize1, disksize2, disksize1 }, sizeof(mem_t) }
+
+#define S(name, lump, mem_t, disksize1, disksize2, disksizesin) \
+    { { BSP_Load##name, BSP_Load##name, BSP_Load##name##SiN }, #name, lump, { disksize1, disksize2, disksizesin }, sizeof(mem_t) }
+
+#define ES(name, lump, mem_t, disksize1, disksize2, disksizesin) \
+    { { BSP_Load##name, BSP_Load##name##Ext, BSP_Load##name##SiN }, #name, lump, { disksize1, disksize2, disksizesin }, sizeof(mem_t) }
 
 static const lump_info_t bsp_lumps[] = {
     L(Visibility,    3, byte,            1,  1),
-    L(Texinfo,       5, mtexinfo_t,     76, 76),
+    S(Texinfo,       5, mtexinfo_t,     76, 76, SIN_BSP_TEXINFO_SIZE),
     L(Planes,        1, cplane_t,       20, 20),
-    E(BrushSides,   15, mbrushside_t,    4,  8),
+    ES(BrushSides,  15, mbrushside_t,    4,  8, SIN_BSP_BRUSHSIDE_SIZE),
     L(Brushes,      14, mbrush_t,       12, 12),
     E(LeafBrushes,  10, mbrush_t *,      2,  4),
     L(AreaPortals,  18, mareaportal_t,   8,  8),
@@ -110,7 +300,7 @@ static const lump_info_t bsp_lumps[] = {
     L(Vertices,      2, mvertex_t,      12, 12),
     E(Edges,        11, medge_t,         4,  8),
     L(SurfEdges,    12, msurfedge_t,     4,  4),
-    E(Faces,         6, mface_t,        20, 28),
+    ES(Faces,        6, mface_t,        20, 28, SIN_BSP_FACE_SIZE),
     E(LeafFaces,     9, mface_t *,       2,  4),
 #endif
     E(Leafs,         8, mleaf_t,        28, 52),
@@ -121,6 +311,8 @@ static const lump_info_t bsp_lumps[] = {
 
 #undef L
 #undef E
+#undef S
+#undef ES
 
 #define F(x) { offsetof(bsp_t, num##x), #x }
 
@@ -171,8 +363,10 @@ static void BSP_PrintStats(const bsp_t *bsp)
     }
 #endif
 
-    if (bsp->extended || bsp->has_bspx) {
+    if (bsp->extended || bsp->has_bspx || bsp->is_sin_rbsp) {
         Com_Printf("Features :");
+        if (bsp->is_sin_rbsp)
+            Com_Printf(" RBSP");
         if (bsp->extended)
             Com_Printf(" QBSP");
         if (bsp->has_bspx)
@@ -829,6 +1023,8 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
     uint32_t        lump_count[q_countof(bsp_lumps)];
     size_t          memsize;
     bool            extended = false;
+    bool            sin_rbsp = false;
+    int             fmt_idx = 0;
 
     Q_assert(name);
     Q_assert(bsp_p);
@@ -881,15 +1077,30 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
     header = (dheader_t *)buf;
     switch (LittleLong(header->ident)) {
     case IDBSPHEADER:
+        if (LittleLong(header->version) != BSPVERSION) {
+            ret = Q_ERR_UNKNOWN_FORMAT;
+            goto fail2;
+        }
+        fmt_idx = 0;
         break;
     case IDBSPHEADER_EXT:
+        if (LittleLong(header->version) != BSPVERSION) {
+            ret = Q_ERR_UNKNOWN_FORMAT;
+            goto fail2;
+        }
         extended = true;
+        fmt_idx = 1;
+        break;
+    case SIN_RBSP_IDENT:
+        if (LittleLong(header->version) != SIN_RBSP_VERSION ||
+            filelen < 8 + SIN_BSP_HEADER_LUMPS * sizeof(lump_t)) {
+            ret = Q_ERR_UNKNOWN_FORMAT;
+            goto fail2;
+        }
+        sin_rbsp = true;
+        fmt_idx = 2;
         break;
     default:
-        ret = Q_ERR_UNKNOWN_FORMAT;
-        goto fail2;
-    }
-    if (LittleLong(header->version) != BSPVERSION) {
         ret = Q_ERR_UNKNOWN_FORMAT;
         goto fail2;
     }
@@ -911,12 +1122,12 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
                 goto fail2;
             }
         }
-        if (len % info->disksize[extended]) {
+        if (len % info->disksize[fmt_idx]) {
             Com_SetLastError(va("%s lump has odd size", info->name));
             ret = Q_ERR_INVALID_FORMAT;
             goto fail2;
         }
-        count = len / info->disksize[extended];
+        count = len / info->disksize[fmt_idx];
         Q_assert(count <= INT_MAX / info->memsize);
 
         lump_ofs[i] = ofs;
@@ -928,7 +1139,21 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
 
         // round to cacheline
         memsize += Q_ALIGN(count * info->memsize, BSP_ALIGN);
+        if (sin_rbsp && info->lump == 5)
+            memsize += Q_ALIGN(count * sizeof(sin_bsp_texinfo_t), BSP_ALIGN);
         maxpos = max(maxpos, ofs + len);
+    }
+
+    // Account for POP (16) and SiN LIGHTINFO (19) when locating trailing BSPX header
+    {
+        int extra_lumps = sin_rbsp ? SIN_BSP_HEADER_LUMPS : HEADER_LUMPS;
+        const byte *lump_table = buf + 8;
+        for (int li = 0; li < extra_lumps; li++) {
+            uint32_t lofs = RL32(lump_table + (size_t)li * 8);
+            uint32_t llen = RL32(lump_table + (size_t)li * 8 + 4);
+            if ((uint64_t)lofs + llen <= filelen)
+                maxpos = max(maxpos, lofs + llen);
+        }
     }
 
     // load into hunk
@@ -937,6 +1162,7 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
     memcpy(bsp->name, name, len + 1);
     bsp->refcount = 1;
     bsp->extended = extended;
+    bsp->is_sin_rbsp = sin_rbsp;
 
 #if USE_REF
     lump_t ext[q_countof(bspx_lumps)] = { 0 };
@@ -950,7 +1176,7 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
 
     // load all lumps
     for (i = 0; i < q_countof(bsp_lumps); i++) {
-        ret = bsp_lumps[i].load[extended](bsp, buf + lump_ofs[i], lump_count[i]);
+        ret = bsp_lumps[i].load[fmt_idx](bsp, buf + lump_ofs[i], lump_count[i]);
         if (ret) {
             goto fail1;
         }

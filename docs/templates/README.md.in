@@ -55,6 +55,7 @@ release) and draws architectural and UX inspiration from
 | AQtion (Action Quake 2 Standalone / Steam App `1978800`) | `aqtion` (`aq2`, `action`) | **Playable (Win64 x64 / Win32 x86)** — standalone `action/` `base_game`, x64/x86 `aq2-tng` ABI, `action/<platform>/` search, OpenGL HUD/teamplay menu, and Protocol `36` MP live-verified; Steam AQtion content pack & Vulkan re-check open ([Games Guide](docs/GAMES.md#aqtion-aqtion)). |
 | D-Day: Normandy (Standalone WWII Q2PRO FPS) | `dday` (`dday-normandy`, `normandy`) | **Playable (Win64 x64 / Win32 x86)** — standalone `dday/` `base_game`, x64/x86 `InFerYes/dday` ABI + `.real.dll` fallback, scoped `basedir` CWD (`ents/`, `motd.txt`), OpenGL & native Vulkan Team/Class menus, and Protocol `36` MP live-verified; full upstream `DDaynormandyFPS` asset pack & public servers open ([Games Guide](docs/GAMES.md#d-day-normandy-dday)). |
 | Digital Paint: Paintball 2 (Standalone Q2 FPS) | `paintball2` (`pb2`, `pball`, `dpball`) | **Playable (Win32 x86)** — standalone `pball/` `base_game`, official Build 48 `gamex86.dll` + `dp_botlib.dll`, SKM1+SKP multi-mesh team players & weapons, `hr4/` textures & HD skyboxes, native HUD on OpenGL & native Vulkan, Protocol `34` `.dm2` demos, and live Protocol `34` retail server interop (Direction A) verified; retail client Direction B & custom `.txt` menus/scoreboard UI open ([Games Guide](docs/GAMES.md#digital-paint-paintball-2-paintball2)). |
+| SiN / SiN Gold (1998 Ritual Entertainment / Steam App `1313`) | `sin` (`sin-gold`, `singold`, `sin1`, `wages-of-sin`) | **Assets & ABI verified (Win64 x64 / Win32 x86)** — standalone `base/` `base_game` (`2015`/`ctf` mods), `SPAK`/`SRPK` `.sin` archives, `RBSP` v1, `.swl` textures, `SDEF`+`SBM`+`SAM` animated models, `SPRT`, `.mus` music, SiN HUD on OpenGL & native Vulkan, `.dm2` demos (`3436`), save/load, and 90-slot `GetGameApi` v13/v14 `sin_proxy` verified against real SiN assets (`silo`, `museum`) + synthetic v14 probe DLL; retail 1998/Gold 32-bit `gamex86.dll` & `SPAK` live gates and Protocol `41` interop open ([Games Guide](docs/GAMES.md#sin-sin)). |
 
 **Unified compatibility across all profiles is still in progress.** The
 [Games Guide](docs/GAMES.md) states plainly what each profile expects and what
@@ -73,7 +74,7 @@ fnTech3 unified feature set:
 
 - **Immutable startup game profiles & native launcher** — one engine for
   multiple id Tech 2 titles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`), plus the standalone SDL3 + Dear
+  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `sin`), plus the standalone SDL3 + Dear
   ImGui `fntech2-launcher`
   for read-only Steam/GOG/Xbox/local installation discovery. Select a profile
   once at startup via `+set com_gameProfile <key>` (or deterministic
@@ -152,6 +153,9 @@ folder (`basedir`), and isolated writable folder (`homedir`).
 # Digital Paint: Paintball 2 (Windows x86 build for official Build 48 pball/gamex86.dll)
 .\${executable_basename}.exe +set com_gameProfile paintball2 +set basedir "<Paintball 2 folder>" +set homedir ".\.tmp\pb2-home" +set vid_fullscreen 0
 
+# SiN / SiN Gold (Windows x86 build for retail 1998/Gold gamex86.dll; add +set game 2015 for Wages of Sin)
+.\${executable_basename}.exe +set com_gameProfile sin +set basedir "<SiN folder>" +set homedir ".\.tmp\sin-home" +set vid_fullscreen 0
+
 # Or launch the native desktop game manager
 .\${executable_basename}-launcher.exe
 ```
@@ -181,8 +185,8 @@ record.
   Yamagi Quake II, or Q2PRO.
 - [Getting Started](docs/GETTING_STARTED.md) — launching profiles, home
   folders, console basics, and dedicated servers.
-- [Games Guide](docs/GAMES.md) — `q1`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-  `gravitybone`, `tfol`, `aqtion`, `dday`, and `paintball2` requirements,
+- [Games Guide](docs/GAMES.md) — `q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, and `sin` requirements,
   architecture boundaries, and current status.
 
 ### Technical and maintainer docs

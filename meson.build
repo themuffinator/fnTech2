@@ -72,6 +72,8 @@ common_src = [
 
   'src/common/q2proto-glue.c',
   'src/common/q2proto-packing.c',
+  'src/common/sin_assets.c',
+  'src/common/sin_model.c',
   'src/common/skm.c',
 
   'src/q1/q1_wad.c',
@@ -113,6 +115,7 @@ common_src = [
   'inc/shared/m_flash.h',
   'inc/shared/platform.h',
   'inc/shared/shared.h',
+  'inc/shared/sin_game.h',
 
   'inc/common/aspect.h',
   'inc/common/natsort.h',
@@ -154,6 +157,7 @@ common_src = [
   'inc/format/md3.h',
   'inc/format/pak.h',
   'inc/format/pcx.h',
+  'inc/format/sin.h',
   'inc/format/skm.h',
   'inc/format/sp2.h',
   'inc/format/wal.h',
@@ -210,6 +214,8 @@ client_src = [
   'src/server/kmq2_proxy/kmq2_pmove.c',
   'src/server/kmq2_proxy/kmq2_proxy.c',
   'src/server/q2test_proxy/q2test_proxy.c',
+  'src/server/sin_proxy/sin_pmove.c',
+  'src/server/sin_proxy/sin_proxy.c',
   'src/server/init.c',
   'src/server/main.c',
   'src/server/send.c',
@@ -305,6 +311,8 @@ server_src = [
   'src/server/kmq2_proxy/kmq2_pmove.c',
   'src/server/kmq2_proxy/kmq2_proxy.c',
   'src/server/q2test_proxy/q2test_proxy.c',
+  'src/server/sin_proxy/sin_pmove.c',
+  'src/server/sin_proxy/sin_proxy.c',
   'src/server/init.c',
   'src/server/main.c',
   'src/server/send.c',
@@ -1087,6 +1095,29 @@ if get_option('unit-tests')
     install: false,
   )
   test('kmq2_abi_tests', kmq2_abi_tests)
+
+  sin_compat_tests = executable('sin_compat_tests',
+    'tests/sin_compat_tests.c',
+    'src/common/sin_assets.c',
+    'src/common/sin_model.c',
+    'src/server/sin_proxy/sin_pmove.c',
+    'src/common/math.c',
+    'src/shared/shared.c',
+    dependencies: [cc.find_library('m', required: false)],
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + ['-DUSE_SERVER=1'],
+    install: false,
+  )
+  test('sin_compat_tests', sin_compat_tests)
+
+  sin_probe_game = shared_module('sin_probe_game',
+    'tests/sin_probe_game.c',
+    'src/shared/shared.c',
+    dependencies: [cc.find_library('m', required: false)],
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args,
+    install: false,
+  )
 
   q2_classic_compat_tests = executable('q2_classic_compat_tests',
     'tests/q2_classic_compat_tests.c',

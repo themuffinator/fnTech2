@@ -40,6 +40,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 typedef enum {
     IM_PCX,
     IM_WAL,
+    IM_SWL,
     IM_LMP,
 #if USE_TGA
     IM_TGA,

@@ -10,13 +10,14 @@ honestly, and launches `fntech2` with an explicit, immutable
 ## What the launcher discovers
 
 On startup (and whenever you click **Rescan**), `fntech2-launcher` probes
-read-only archive markers (`pak0.pak`, `pak0.pk3`, `Q2Game.kpf`, `gfx.wad`,
-`progs.dat`) across all ten registered profiles (`q1`, `q2`, `q2-demo`,
-`q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`, and `paintball2`):
+read-only archive markers (`pak0.pak`, `pak0.pk3`, `pak0.sin`, `Q2Game.kpf`,
+`gfx.wad`, `progs.dat`) across all twelve registered profiles (`q1`, `q1re`,
+`q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`,
+`paintball2`, and `sin`):
 
 - **Steam** libraries (`libraryfolders.vdf` + `appmanifest_*.acf` for Quake
   `2310`, Quake II `2320`, Quake II RTX `1089130`, Gravity Bone `974090`,
-  Thirty Flights of Loving `214700`, and AQtion `1978800`);
+  Thirty Flights of Loving `214700`, AQtion `1978800`, and SiN Gold `1313`);
 - **GOG Galaxy** installations (Windows registry and common GOG paths);
 - **Xbox / Microsoft Store** installations (`BethesdaSoftworks.Quake2` and
   `BethesdaSoftworks.ProjAthena` packages);
@@ -29,7 +30,7 @@ Each discovered folder is classified through the same deterministic marker
 prober (`Com_ProbeGameProfileMarkers` in `src/common/game_profile.cpp`) that
 `fntech2` and `fntech2.ded` use at startup. Selecting a playable card reveals
 inline **Mod**, **Map** (scanned across loose `maps/*.bsp` and `.pak`/`.pkz`/
-`.pk3`/`.kpf` archives), and **Skill** pickers directly on the card as well as
+`.pk3`/`.kpf`/`.sin` archives), and **Skill** pickers directly on the card as well as
 in **Name, mod and options…**.
 
 ## Unified multi-architecture dispatch

@@ -168,12 +168,65 @@ bool WriteZipFile(const stdfs::path &path, const std::vector<std::pair<std::stri
     return out.good();
 }
 
+bool WriteSpakFile(const stdfs::path &path, const std::vector<std::pair<std::string, std::string>> &entries)
+{
+    std::error_code ec;
+    stdfs::create_directories(path.parent_path(), ec);
+
+    std::vector<unsigned char> data;
+    data.insert(data.end(), { 'S', 'P', 'A', 'K' });
+    WriteLE32(data, 0);
+    WriteLE32(data, 0);
+
+    struct DirRec {
+        std::string name;
+        uint32_t ofs;
+        uint32_t len;
+    };
+    std::vector<DirRec> recs;
+    for (const auto &kv : entries) {
+        const uint32_t ofs = static_cast<uint32_t>(data.size());
+        data.insert(data.end(), kv.second.begin(), kv.second.end());
+        recs.push_back({ kv.first, ofs, static_cast<uint32_t>(kv.second.size()) });
+    }
+
+    const uint32_t dir_ofs = static_cast<uint32_t>(data.size());
+    const uint32_t dir_len = static_cast<uint32_t>(recs.size() * 128u);
+    for (const auto &r : recs) {
+        unsigned char entry[128] = {};
+        const size_t nlen = r.name.size() < 119u ? r.name.size() : 119u;
+        std::memcpy(entry, r.name.data(), nlen);
+        entry[120] = static_cast<unsigned char>(r.ofs & 0xFFu);
+        entry[121] = static_cast<unsigned char>((r.ofs >> 8) & 0xFFu);
+        entry[122] = static_cast<unsigned char>((r.ofs >> 16) & 0xFFu);
+        entry[123] = static_cast<unsigned char>((r.ofs >> 24) & 0xFFu);
+        entry[124] = static_cast<unsigned char>(r.len & 0xFFu);
+        entry[125] = static_cast<unsigned char>((r.len >> 8) & 0xFFu);
+        entry[126] = static_cast<unsigned char>((r.len >> 16) & 0xFFu);
+        entry[127] = static_cast<unsigned char>((r.len >> 24) & 0xFFu);
+        data.insert(data.end(), entry, entry + 128);
+    }
+
+    data[4] = static_cast<unsigned char>(dir_ofs & 0xFFu);
+    data[5] = static_cast<unsigned char>((dir_ofs >> 8) & 0xFFu);
+    data[6] = static_cast<unsigned char>((dir_ofs >> 16) & 0xFFu);
+    data[7] = static_cast<unsigned char>((dir_ofs >> 24) & 0xFFu);
+    data[8] = static_cast<unsigned char>(dir_len & 0xFFu);
+    data[9] = static_cast<unsigned char>((dir_len >> 8) & 0xFFu);
+    data[10] = static_cast<unsigned char>((dir_len >> 16) & 0xFFu);
+    data[11] = static_cast<unsigned char>((dir_len >> 24) & 0xFFu);
+
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
+    return out.good();
+}
+
 int test_catalog_and_titles()
 {
-    CHECK(Com_GameProfileCount() == 11);
-    CHECK(Com_GameManagerProfileCount() == 11);
-    CHECK(Com_GameManagerTitleCount() == 9);
-    CHECK(Com_GameProfileByIndex(11) == nullptr);
+    CHECK(Com_GameProfileCount() == 12);
+    CHECK(Com_GameManagerProfileCount() == 12);
+    CHECK(Com_GameManagerTitleCount() == 10);
+    CHECK(Com_GameProfileByIndex(12) == nullptr);
     CHECK(Com_GameProfileById(FNTECH2_PROFILE_INVALID) == nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1_RERELEASE) != nullptr);
@@ -181,6 +234,7 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_AQTION) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_DDAY) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_PAINTBALL2) != nullptr);
+    CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_SIN) != nullptr);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1_RERELEASE) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2) == 3);
@@ -190,6 +244,20 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_AQTION) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_DDAY) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_PAINTBALL2) == 1);
+    CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_SIN) == 1);
+
+    const fntech2_game_profile_t *sinp = Com_FindGameProfile("sin");
+    CHECK(sinp != nullptr && sinp->id == FNTECH2_PROFILE_SIN);
+    CHECK(sinp->module_abi == FNTECH2_MODULE_ABI_SIN);
+    CHECK(std::strcmp(sinp->base_game, "base") == 0);
+    CHECK(std::strcmp(sinp->steam_app_id, "1313") == 0);
+    CHECK((sinp->archive_flags & FNTECH2_ARCHIVE_SIN) != 0u);
+    CHECK(Com_FindGameProfile("singold") == sinp);
+    CHECK(Com_FindGameProfile("sin-gold") == sinp);
+    CHECK(Com_GameManagerCanActivate(sinp));
+    CHECK(Com_GameProfileAllowsProtocol(sinp, 1038));
+    CHECK(Com_GameProfileAllowsProtocol(sinp, 41));
+    CHECK(!Com_GameProfileAllowsProtocol(sinp, 34));
 
     const fntech2_game_profile_t *q1 = Com_FindGameProfile("q1");
     CHECK(q1 != nullptr && q1->id == FNTECH2_PROFILE_Q1);
@@ -500,6 +568,16 @@ int test_module_and_archive_policies()
     CHECK(!Com_GameProfileAllowsProtocol(pb2, 1038));
     CHECK(!Com_GameProfileAllowsProtocol(pb2, 2022));
     CHECK(!Com_GameProfileAllowsProtocol(pb2, 2023));
+
+    const fntech2_game_profile_t *sin_p = Com_FindGameProfile("sin");
+    CHECK(sin_p != nullptr);
+    CHECK(sin_p->preferred_protocol == 1038);
+    CHECK(Com_GameProfileAllowsProtocol(sin_p, 41));
+    CHECK(Com_GameProfileAllowsProtocol(sin_p, 1038));
+    CHECK(Com_GameProfileAllowsProtocol(sin_p, 3436));
+    CHECK(!Com_GameProfileAllowsProtocol(sin_p, 25));
+    CHECK(!Com_GameProfileAllowsProtocol(sin_p, 34));
+    CHECK(!Com_GameProfileAllowsProtocol(sin_p, 2023));
     return 0;
 }
 
@@ -898,6 +976,20 @@ int test_marker_probing_and_detection()
     CHECK(Com_ProbeGameProfileMarkers(dir_q1re_q2re.u8string().c_str()) ==
           (FNTECH2_MARKER_Q1RE | FNTECH2_MARKER_Q2RE));
 
+    // 29. SiN via base/pak0.sin (SPAK)
+    const stdfs::path dir_sin = tmp_root / "sin_spak";
+    CHECK(WriteSpakFile(dir_sin / "base" / "pak0.sin", {
+        { "maps/silo.bsp", "RBSP" },
+        { "models/10mm.def", "SDEF" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_sin.u8string().c_str()) == FNTECH2_MARKER_SIN);
+    std::string sin_str = dir_sin.u8string();
+    det_in.base_path = sin_str.c_str();
+    const fntech2_detection_result_t det_sin = Com_DetectGameProfile(&det_in);
+    CHECK(det_sin.status == FNTECH2_DETECTION_OK);
+    CHECK(det_sin.evidence == FNTECH2_EVIDENCE_BASE_PATH);
+    CHECK(det_sin.profile != nullptr && det_sin.profile->id == FNTECH2_PROFILE_SIN);
+
     stdfs::remove_all(tmp_root, ec);
     return 0;
 }
@@ -948,6 +1040,12 @@ int test_resolution_and_immutability()
 
     CHECK(Com_ResolveGameProfileRequest("quake-rerelease", 0, false, &resolved, err, sizeof(err)));
     CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_Q1RE);
+
+    CHECK(Com_ResolveGameProfileRequest("sin", 1, true, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_SIN);
+
+    CHECK(Com_ResolveGameProfileRequest("singold", 0, false, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_SIN);
 
     CHECK(!Com_ResolveGameProfileRequest("invalid-game", 1, false, &resolved, err, sizeof(err)));
     CHECK(resolved == nullptr);
@@ -1015,6 +1113,13 @@ int test_resolution_and_immutability()
     CHECK(Com_GameIsQ1RE());
     CHECK(!Com_GameIsQ2RE());
     CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_q1re.cfg") == 0);
+    Com_ResetGameProfileForTests();
+
+    CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_SIN, err, sizeof(err)));
+    CHECK(Com_GameIsSiN());
+    CHECK(!Com_GameIsQ2());
+    CHECK(!Com_GameIsQ1());
+    CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_sin.cfg") == 0);
     Com_ResetGameProfileForTests();
     return 0;
 }

@@ -31,6 +31,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/client.h"
 #include "server/server.h"
 #include "format/pak.h"
+#include "format/sin.h"
 #include "q1/q1_server.h"
 
 #include <fcntl.h>
@@ -2171,6 +2172,191 @@ static void pack_calc_hashes(pack_t *pack)
     }
 }
 
+static pack_t *load_spak_file(FILE *fp, const char *packfile, const dpackheader_t *hdr)
+{
+    uint32_t dirofs = LittleLong(hdr->dirofs);
+    uint32_t dirlen = LittleLong(hdr->dirlen);
+    int64_t filesize;
+
+    if (os_fseek(fp, 0, SEEK_END) || (filesize = os_ftell(fp)) < (int64_t)sizeof(*hdr)) {
+        Com_SetLastError("Determining archive size failed");
+        return NULL;
+    }
+
+    if (dirlen == 0 || (dirlen % SIN_SPAK_ENTRY_SIZE) != 0) {
+        Com_SetLastError("Bad SPAK directory length");
+        return NULL;
+    }
+
+    unsigned num_files = dirlen / SIN_SPAK_ENTRY_SIZE;
+    if (num_files < 1 || num_files > SIN_MAX_PACK_FILES) {
+        Com_SetLastError("Bad SPAK file count");
+        return NULL;
+    }
+
+    if ((uint64_t)dirofs + dirlen > (uint64_t)filesize) {
+        Com_SetLastError("SPAK directory out of bounds");
+        return NULL;
+    }
+
+    if (os_fseek(fp, (int64_t)dirofs, SEEK_SET)) {
+        Com_SetLastError("Seeking to SPAK directory failed");
+        return NULL;
+    }
+
+    sin_spak_entry_t *info = FS_AllocTempMem(dirlen);
+    if (!fread(info, dirlen, 1, fp)) {
+        Com_SetLastError("Reading SPAK directory failed");
+        FS_FreeTempMem(info);
+        return NULL;
+    }
+
+    size_t names_len = 0;
+    for (unsigned i = 0; i < num_files; i++) {
+        uint32_t fpos = LittleLong(info[i].filepos);
+        uint32_t flen = LittleLong(info[i].filelen);
+        if ((uint64_t)fpos + flen > (uint64_t)filesize) {
+            Com_SetLastError("SPAK entry out of bounds");
+            FS_FreeTempMem(info);
+            return NULL;
+        }
+        info[i].filepos = fpos;
+        info[i].filelen = flen;
+        names_len += Q_strnlen(info[i].name, sizeof(info[i].name)) + 1;
+    }
+
+    pack_t *pack = pack_alloc(fp, FS_PAK, packfile, num_files, names_len);
+    packfile_t *file = pack->files;
+    char *name = pack->names;
+    for (unsigned i = 0; i < num_files; i++) {
+        size_t len = Q_strnlen(info[i].name, sizeof(info[i].name));
+        memcpy(name, info[i].name, len);
+        name[len] = 0;
+
+        file->namelen = FS_NormalizePath(name);
+        file->nameofs = name - pack->names;
+        name += file->namelen + 1;
+
+        file->filepos = info[i].filepos;
+        file->filelen = info[i].filelen;
+#if USE_ZLIB
+        file->complen = file->filelen;
+        file->compmtd = 0;
+        file->coherent = true;
+#endif
+        file++;
+    }
+
+    pack_calc_hashes(pack);
+    FS_DPrintf("%s (SPAK): %u files, %u hash\n", packfile, pack->num_files, pack->hash_size);
+    FS_FreeTempMem(info);
+    return pack;
+}
+
+static pack_t *load_srpk_file(FILE *fp, const char *packfile)
+{
+    byte hdr[SIN_SRPK_HEADER_SIZE];
+    int64_t filesize;
+
+    if (os_fseek(fp, 0, SEEK_END) || (filesize = os_ftell(fp)) < SIN_SRPK_HEADER_SIZE) {
+        Com_SetLastError("SRPK archive too small");
+        return NULL;
+    }
+    if (os_fseek(fp, 0, SEEK_SET) || !fread(hdr, sizeof(hdr), 1, fp)) {
+        Com_SetLastError("Reading SRPK header failed");
+        return NULL;
+    }
+
+    uint32_t version = RL32(hdr + 4);
+    uint64_t entries_ofs = RL64(hdr + 8);
+    uint64_t names_ofs = RL64(hdr + 16);
+    uint32_t entry_count = RL32(hdr + 24);
+    uint32_t names_size = RL32(hdr + 28);
+
+    if (version != 0 || entry_count < 1 || entry_count > SIN_MAX_PACK_FILES ||
+        names_size < 2 || names_size > 16u * 1024u * 1024u) {
+        Com_SetLastError("Invalid SRPK header fields");
+        return NULL;
+    }
+
+    uint64_t entries_bytes = (uint64_t)entry_count * SIN_SRPK_ENTRY_SIZE;
+    if (entries_ofs > (uint64_t)filesize || entries_bytes > (uint64_t)filesize - entries_ofs ||
+        names_ofs > (uint64_t)filesize || (uint64_t)names_size > (uint64_t)filesize - names_ofs) {
+        Com_SetLastError("SRPK directory out of bounds");
+        return NULL;
+    }
+
+    char *raw_names = FS_AllocTempMem(names_size);
+    if (os_fseek(fp, (int64_t)names_ofs, SEEK_SET) || !fread(raw_names, names_size, 1, fp)) {
+        Com_SetLastError("Reading SRPK names failed");
+        FS_FreeTempMem(raw_names);
+        return NULL;
+    }
+
+    byte *raw_entries = FS_AllocTempMem((size_t)entries_bytes);
+    if (os_fseek(fp, (int64_t)entries_ofs, SEEK_SET) || !fread(raw_entries, (size_t)entries_bytes, 1, fp)) {
+        Com_SetLastError("Reading SRPK entries failed");
+        FS_FreeTempMem(raw_entries);
+        FS_FreeTempMem(raw_names);
+        return NULL;
+    }
+
+    size_t names_len = 0;
+    for (uint32_t i = 0; i < entry_count; i++) {
+        const byte *rec = raw_entries + (size_t)i * SIN_SRPK_ENTRY_SIZE;
+        uint64_t fpos = RL64(rec + 0);
+        uint32_t flen = RL32(rec + 8);
+        uint32_t nofs = RL32(rec + 12);
+        if (fpos > (uint64_t)filesize || (uint64_t)flen > (uint64_t)filesize - fpos ||
+            nofs >= names_size) {
+            Com_SetLastError("SRPK entry out of bounds");
+            FS_FreeTempMem(raw_entries);
+            FS_FreeTempMem(raw_names);
+            return NULL;
+        }
+        size_t max_nlen = names_size - nofs;
+        size_t nlen = Q_strnlen(raw_names + nofs, max_nlen);
+        if (nlen == 0 || nlen >= max_nlen || nlen > 250) {
+            Com_SetLastError("Bad SRPK entry name");
+            FS_FreeTempMem(raw_entries);
+            FS_FreeTempMem(raw_names);
+            return NULL;
+        }
+        names_len += nlen + 1;
+    }
+
+    pack_t *pack = pack_alloc(fp, FS_PAK, packfile, entry_count, names_len);
+    packfile_t *file = pack->files;
+    char *name = pack->names;
+    for (uint32_t i = 0; i < entry_count; i++) {
+        const byte *rec = raw_entries + (size_t)i * SIN_SRPK_ENTRY_SIZE;
+        uint64_t fpos = RL64(rec + 0);
+        uint32_t flen = RL32(rec + 8);
+        uint32_t nofs = RL32(rec + 12);
+        size_t len = strlen(raw_names + nofs);
+        memcpy(name, raw_names + nofs, len + 1);
+
+        file->namelen = FS_NormalizePath(name);
+        file->nameofs = name - pack->names;
+        name += file->namelen + 1;
+
+        file->filepos = (int64_t)fpos;
+        file->filelen = (int64_t)flen;
+#if USE_ZLIB
+        file->complen = file->filelen;
+        file->compmtd = 0;
+        file->coherent = true;
+#endif
+        file++;
+    }
+
+    pack_calc_hashes(pack);
+    FS_DPrintf("%s (SRPK): %u files, %u hash\n", packfile, pack->num_files, pack->hash_size);
+    FS_FreeTempMem(raw_entries);
+    FS_FreeTempMem(raw_names);
+    return pack;
+}
+
 // Loads the header and directory, adding the files at the beginning
 // of the list so they override previous pack files.
 static pack_t *load_pak_file(const char *packfile)
@@ -2196,7 +2382,21 @@ static pack_t *load_pak_file(const char *packfile)
         goto fail1;
     }
 
-    if (LittleLong(header.ident) != IDPAKHEADER) {
+    uint32_t ident = LittleLong(header.ident);
+    if (ident == SIN_SPAK_IDENT || ident == SIN_SRPK_IDENT) {
+        const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+        if (!profile || (profile->archive_flags & FNTECH2_ARCHIVE_SIN) == 0u) {
+            Com_SetLastError("SiN archive rejected by active game profile");
+            goto fail1;
+        }
+        pack = (ident == SIN_SPAK_IDENT) ? load_spak_file(fp, packfile, &header)
+                                         : load_srpk_file(fp, packfile);
+        if (!pack)
+            goto fail1;
+        return pack;
+    }
+
+    if (ident != IDPAKHEADER) {
         Com_SetLastError("Bad header ident");
         goto fail1;
     }
@@ -2715,12 +2915,17 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
 #if USE_ZLIB
     if (Com_GameIsQ1())
         list.filter = ".pak;.pk3;.zip";
+    else if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_SIN))
+        list.filter = ".sin;.pak;.pkz";
     else if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_PK3))
         list.filter = ".pak;.pk3";
     else
         list.filter = ".pak;.pkz";
 #else
-    list.filter = ".pak";
+    if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_SIN))
+        list.filter = ".sin;.pak";
+    else
+        list.filter = ".pak";
 #endif
     list.baselen = len + 1;
     Sys_ListFiles_r(&list, fs_gamedir, 0);
@@ -3941,6 +4146,8 @@ static bool fs_mod_dir_is_reserved(const char *name)
         return true;
     if (Q_stricmp(base, "baseq2") && !Q_stricmp(name, "baseq2"))
         return true;
+    if (Q_stricmp(base, "base") && !Q_stricmp(name, "base"))
+        return true;
     return false;
 }
 
@@ -4307,6 +4514,13 @@ static bool fs_dir_has_profile_data(const char *dir, int rerelease_mode)
         unsigned markers = Com_ProbeGameProfileMarkers(dir);
         if (markers & profile->install_marker)
             return true;
+        if (profile->archive_flags & FNTECH2_ARCHIVE_SIN) {
+            if (Q_snprintf(probe, sizeof(probe), "%s/%s/pak0.sin", dir, profile->base_game) < sizeof(probe) &&
+                fs_real_path_exists(probe)) {
+                return true;
+            }
+            return false;
+        }
         if (profile->archive_flags & FNTECH2_ARCHIVE_PK3) {
             if (Q_snprintf(probe, sizeof(probe), "%s/%s/pak0.pk3", dir, profile->base_game) < sizeof(probe) &&
                 fs_real_path_exists(probe)) {

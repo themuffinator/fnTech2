@@ -111,7 +111,8 @@ BSP_LOAD(Texinfo)
         out->c.id = i + 1;
 
         memcpy(out->c.name, in, sizeof(out->c.name) - 1);
-        memcpy(out->name, in, sizeof(out->name) - 1);
+        memcpy(out->name, in, MAX_TEXNAME - 1);
+        out->name[MAX_TEXNAME - 1] = '\0';
         in += MAX_TEXNAME;
 
 #if USE_REF

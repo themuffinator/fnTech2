@@ -23,9 +23,10 @@ command line:
 | `aqtion` | `aq2`, `action`, `actionquake2` | AQtion / Action Quake 2 Standalone |
 | `dday` | `dday-normandy`, `ddaynormandy`, `normandy` | D-Day: Normandy Standalone |
 | `paintball2` | `pb2`, `pball`, `dpball` | Digital Paint: Paintball 2 |
+| `sin` | `sin-gold`, `singold`, `sin1`, `wages-of-sin` | SiN / SiN Gold (1998 Ritual Entertainment) |
 
 If you omit `com_gameProfile` (or pass `auto`), fnTech2 probes deterministic
-archive markers (`pak0.pak`, `pak0.pk3`, `Q2Game.kpf`) via
+archive markers (`pak0.pak`, `pak0.pk3`, `pak0.sin`, `Q2Game.kpf`) via
 `Com_ProbeGameProfileMarkers` in `basedir`, application directories, and store
 paths, rejecting missing or mixed-game folders with an actionable error. Legacy
 `+set com_rerelease` is bridged into startup selection and locked read-only.
@@ -52,7 +53,7 @@ the read-only game installation using `basedir` and `homedir`:
 .\fntech2.exe +set com_gameProfile q2-demo +set basedir "<Quake II Demo folder>" +set homedir ".\.tmp\q2demo-home" +set vid_fullscreen 0
 .\fntech2.exe +set com_gameProfile q2-test +set basedir "<Q2Test folder>" +set homedir ".\.tmp\q2test-home" +set vid_fullscreen 0
 
-# Standalone titles (Gravity Bone, TFoL, AQtion, D-Day, Paintball 2) — or use the desktop launcher
+# Standalone titles (Gravity Bone, TFoL, AQtion, D-Day, Paintball 2, SiN) — or use the desktop launcher
 .\fntech2-launcher.exe
 ```
 

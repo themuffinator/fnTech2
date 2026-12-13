@@ -86,7 +86,8 @@ enum class EmblemKind {
     AQtion,
     DDay,
     Paintball2,
-    Q1
+    Q1,
+    SiN
 };
 
 Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
@@ -170,6 +171,13 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         accent = { 0.76f, 0.45f, 0.20f, 1.0f };
         accent2 = { 0.94f, 0.74f, 0.44f, 1.0f };
         rim = { 0.82f, 0.52f, 0.24f, 0.56f };
+        break;
+    case EmblemKind::SiN:
+        bgTop = { 0.24f, 0.08f, 0.08f, 1.0f };
+        bgBot = { 0.09f, 0.04f, 0.06f, 1.0f };
+        accent = { 0.95f, 0.22f, 0.18f, 1.0f };
+        accent2 = { 0.98f, 0.78f, 0.26f, 1.0f };
+        rim = { 0.95f, 0.22f, 0.18f, 0.58f };
         break;
     }
 
@@ -293,6 +301,18 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         const float spike = std::min(nail, nailCap);
         const Color spikeCol = Lerp(accent2, accent, std::clamp((v + 0.4f) * 0.7f, 0.0f, 1.0f));
         out = Blend(out, { spikeCol.r, spikeCol.g, spikeCol.b, SmoothAlpha(spike, aa) });
+    } else if (kind == EmblemKind::SiN) {
+        // SiN (1998) corporate crimson-gold mutagenic chevron ring + bold angular S-blade
+        const float ring = std::fabs(SdCircle(u, v, 0.0f, 0.0f, 0.58f)) - 0.050f;
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.90f * SmoothAlpha(ring, aa) });
+        float sShape = 1.0f;
+        sShape = std::min(sShape, SdSegment(u, v,  0.30f, -0.36f, -0.22f, -0.36f, 0.072f));
+        sShape = std::min(sShape, SdSegment(u, v, -0.22f, -0.36f, -0.28f, -0.04f, 0.072f));
+        sShape = std::min(sShape, SdSegment(u, v, -0.28f, -0.04f,  0.28f,  0.04f, 0.072f));
+        sShape = std::min(sShape, SdSegment(u, v,  0.28f,  0.04f,  0.22f,  0.36f, 0.072f));
+        sShape = std::min(sShape, SdSegment(u, v,  0.22f,  0.36f, -0.30f,  0.36f, 0.072f));
+        const Color sCol = Lerp(accent2, accent, grad * 0.45f);
+        out = Blend(out, { sCol.r, sCol.g, sCol.b, SmoothAlpha(sShape, aa) });
     } else {
         // Industrial id Tech 2 emblem: forged crescent arc + twin vertical pillars ("II")
         const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.06f, 0.52f)) - 0.085f;
@@ -384,6 +404,7 @@ IconImage RenderProfileIcon(const fntech2_game_profile_t *profile, int size)
     case FNTECH2_PROFILE_PAINTBALL2:  return RenderEmblem(EmblemKind::Paintball2, size);
     case FNTECH2_PROFILE_Q1:          return RenderEmblem(EmblemKind::Q1, size);
     case FNTECH2_PROFILE_Q1RE:        return RenderEmblem(EmblemKind::Q1, size);
+    case FNTECH2_PROFILE_SIN:         return RenderEmblem(EmblemKind::SiN, size);
     default:                          return RenderEmblem(EmblemKind::App, size);
     }
 }

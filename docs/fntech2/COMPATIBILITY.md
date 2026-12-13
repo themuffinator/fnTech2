@@ -1,7 +1,7 @@
 # fnTech2 compatibility ledger
 
-All eleven registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`) are accessible in every build.
+All twelve registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `sin`) are accessible in every build.
 Experimental status describes incomplete compatibility evidence, not a startup
 restriction.
 Native-module architecture requirements (32-bit x86 vs 64-bit x64) and every
@@ -26,6 +26,7 @@ immutable startup profiles:
 | AQtion (Action Quake 2 Standalone / Steam App `1978800`) | `aqtion` (`aq2`, `action`) | Playable (Win64 `gamex86_64.dll` & Win32 `gamex86.dll` via AQ2-TNG ABI). Live-verified standalone `action/` `base_game` on Win64 & Win32 OpenGL, `action/win64/` subfolder lookup, `teamplay 1` menu, `aq2rtx.pkz` MD3 viewmodels, and Win64 Protocol `36` MP; Steam AQtion content pack & Vulkan re-check remain `PARTIAL`. |
 | D-Day: Normandy (Standalone WWII Q2PRO FPS) | `dday` (`dday-normandy`, `normandy`) | Playable (Win64 `gamex86_64.dll` / `.real.dll` & Win32 `gamex86.dll` via `InFerYes/dday` ABI). Live-verified standalone `dday/` `base_game` on Win64 OpenGL & native Vulkan and Win32 OpenGL, `dday/ents/*.ent` & `dday/motd.txt` scoped CWD loading, Team & Class menus, and Win64 Protocol `36` MP; full upstream `DDaynormandyFPS` asset pack & public servers remain `PARTIAL`. |
 | Digital Paint: Paintball 2 (Standalone Q2 FPS) | `paintball2` (`pb2`, `pball`, `dpball`) | Playable (Win32 x86 official Build 48 `pball\gamex86.dll` + `dp_botlib.dll`). Live-verified standalone `pball/` `base_game` on OpenGL & native Vulkan (`arenaball`, `castle1`, `pb2dm1`, 6-map ded sweep), SKM1+SKP multi-mesh skeletal players & weapons, `hr4/` textures & HD skyboxes, native Paintball 2 HUD, Protocol `34` `.dm2` demos, and live Protocol `34` retail server interop (Direction A); retail graphical client Direction B & custom `.txt` menus/scoreboard UI remain `PARTIAL`. |
+| SiN / SiN Gold (1998 Ritual Entertainment / Steam App `1313`) | `sin` (`sin-gold`, `singold`, `sin1`, `wages-of-sin`) | Assets & ABI verified (Win64 x64 & Win32 x86). Live-verified standalone `base/` `base_game` (`com_gameProfile auto`, `2015`/`ctf` mod discovery), `SRPK` `pak0.sin` (`3,954` files) & `SPAK` archive parsers, `RBSP` v1 (`silo` `8,018` surfs, `museum` `3,520` surfs, `BSPX` `DECOUPLED_LM`/`FACENORMALS`), `.swl` 256-slot magenta color-key transparency, `SDEF`+`SBM`+`SAM` multi-frame animated characters & viewmodels on OpenGL & native Vulkan, `.mus` OpenAL playback, SiN HUD, save/load round-trip, `.dm2` (`3436`) demo playback + live GL -> VK switch, and 90-slot `GetGameApi` v14 `sin_proxy` + `Sin_Pmove` + `fulltrace` via clean-room probe DLL (`base/gamex86.dll` & root-dir fallback); live retail 1998/Gold 32-bit `gamex86.dll`, retail `SPAK` `pak0.sin`, *Wages of Sin* (`2015/`), and retail Protocol `41` interop remain `OPEN`/`PARTIAL`. |
 
 **Full unified compatibility across all four initial profiles is not yet
 complete** (`q2-test` has closed its profile gates on Windows x86, while `q2`,
@@ -58,6 +59,38 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-13 (SiN / SiN Gold `sin` profile, asset pipeline & v13/v14 ABI proxy)**:
+  Registered the immutable `sin` profile (`base_game = "base"`, aliases
+  `sin-gold`/`singold`/`sin1`/`wages-of-sin`, Steam App `1313`, `2015` *Wages of
+  Sin* & `ctf` mod labels, `fntech2_sin.cfg`, root-dir `gamex86.dll` fallback,
+  protocols `1038` / `.dm2` `3436` / retail `41`, launcher `EmblemKind::SiN` &
+  `.sin` map scanning). Implemented clean-room GPL-2.0-or-later SiN formats and
+  subsystems: bounds-checked `SPAK` & `SRPK` `.sin` archive loaders (`files.c`),
+  `RBSP` v1 (`180 B` texinfo, `36 B` faces, `16` lightmap styles, `8 B`
+  brushsides, `20`-lump `BSPX` `DECOUPLED_LM`/`FACENORMALS` support in
+  `bsp_template.c`/`bsp.c`), `.swl` mipmapped paletted texture decoder with full
+  256-entry magenta `(255, 0, 255)` color-key transparency + neighbor RGB bleed
+  and DX10 `.dds` fallback into `.swl` across OpenGL & Vulkan (`sin_assets.c`,
+  `images.c`, `surf.c`, `vk_ui.c`, `vk_world.c`, `vk_entity.c`), `SDEF` (`.def`)
+  + `SBM` + `SAM` animated model baker (with frame-header-relative `fh_ofs +
+  ofs_verts` multi-frame decoding, bones, frame commands, and weighted aliases)
+  and `SPRT` (`.spr`) sprites across OpenGL & Vulkan (`sin_model.c`, `models.c`,
+  `vk_entity.c`), `.mus` interactive soundtracks (`ogg.c`), SiN HUD
+  (`HUD_DrawSiN()` in `screen.c`), and the isolated 90-slot `GetGameApi` v13/v14
+  server proxy (`inc/shared/sin_game.h`, `src/server/sin_proxy/`, `Sin_Pmove`,
+  Möller–Trumbore `fulltrace` hit-location raycasting, `Surf_*`, `CalcCRC`,
+  `SoundLength`, and ASCII85/JSON savegame bridging). Verified clean `win64-dev`
+  and `win32-dev` builds (`17/17` Meson tests each including `sin_compat_tests`),
+  real SiN `SRPK` `pak0.sin` (`3,954` files) `silo` & `museum` live OpenGL &
+  native Vulkan parity (animated `tech_guard_museum.def` & `grunt_ass.def`,
+  `view_asrifle.def`, razor-wire `.swl` alpha cutouts, `silonorm.wav` `.mus`
+  audio, SiN HUD), save/load round-trip, `.dm2` (`3436`) demo playback + live
+  GL -> VK switch, `com_gameProfile auto`, Win32 `base/gamex86.dll` & root-dir
+  fallback via clean-room v14 probe DLL (`fulltrace=1`), and `q2re`/`q2`/
+  `q2-test`/`q1` non-regression ([record](2026-12-13-sin-support.md)). Live
+  verification against a retail 1998 *SiN* / *SiN Gold* 32-bit `gamex86.dll`,
+  retail `SPAK` `pak0.sin`, *Wages of Sin* (`2015/`), and retail Protocol `41`
+  multiplayer interop remain open.
 - **2026-12-12 (Quake II Rerelease `q2re`, classic `q2`, community mods & MVD/HTTP verification)**:
   Fixed `cgame` session lifecycle tracking (`CG_InitSession`/`CG_ShutdownSession`,
   `cl.attractloop` in `CG_CL_InAutoDemoLoop`), `cgame.c` KFont `scale` metrics
@@ -444,3 +477,13 @@ unresolved regressions.
 | Wire protocol (`34` PB2 extensions) & retail multiplayer interop | Live + Interop | `PARTIAL` | Interop Direction A (fnTech2 Win32 Vulkan → retail `paintball2.exe` Build 48 dedicated server on UDP `27922`, Protocol `34`, `0` spurious downloads) and `fntech2.exe` ↔ `fntech2.ded.exe` UDP `27923` Protocol `34` verified in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). Interop Direction B (retail graphical `paintball2.exe` client → `fntech2.ded`) blocked on this host inside retail `ref_pbgl.dll` startup. |
 | Demo playback & recording (`.dm2`, Protocol `34`) | Fixture + Live | `PASS` | Protocol `34` `record` → `stop` → `demo` round-trip (`8,727 B` `pb2_test.dm2`) verified on `arenaball` in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). |
 | Rendering (OpenGL & Vulkan SKM/skybox parity), HUD, menus & audio | Live | `PARTIAL` | OpenGL & native Vulkan visual parity (`arenaball`, `castle1`, `pb2dm1`, `1024×1024` `env/hr4/*.jpg` skyboxes with `CS_SKY` fog-suffix stripping and Vulkan `SURF_SKY \| SURF_NODRAW` portal fix, 7-mesh SKM1+SKP team players & weapons, native Paintball 2 HUD, OpenAL Soft WASAPI) verified in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). Custom Paintball 2 `.txt` menus, scoreboard/vote UI, 3D world flag indicators, `char_colors.tga` colored text, and `CS_SKY` fog activation remain open. |
+
+## SiN (`sin`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, `base/` marker probing & startup profile isolation | Unit + Fixture + Live | `PASS` | `sin` profile catalog (`12` profiles), aliases, immutability, `SPAK`/`SRPK`/`RBSP`/`SDEF` marker probing, `com_gameProfile auto` on `SiN Reloaded Demo`, `fntech2_sin.cfg` isolation, `2015`/`ctf` mod discovery, and `fntech2-launcher` Steam App `1313` discovery + emblem verified in `game_profile_tests`, `launcher_core_tests`, and [2026-12-13 SiN support](2026-12-13-sin-support.md). |
+| Filesystem, `.sin` (`SPAK`/`SRPK`), `RBSP` v1, `.swl`, `SDEF`/`SBM`/`SAM`, `SPRT` & `.mus` assets | Unit + Fixture + Live | `PARTIAL` | `SPAK` & `SRPK` bounds-checked parsers (`sin_compat_tests`, corrupt/truncated rejection), real `SRPK` `pak0.sin` (`3,954` files), real `RBSP` v1 (`silo` `8,018` surfaces, `museum` `3,520` surfaces, `BSPX` `DECOUPLED_LM`/`FACENORMALS`), `.swl` 256-slot magenta color-key transparency, multi-frame `SDEF`+`SBM`+`SAM` animation (`fh_ofs + ofs_verts`), `SPRT`, and `.mus` (`silonorm.wav`) verified in [2026-12-13 SiN support](2026-12-13-sin-support.md). Live probe against a retail 1998/Gold `SPAK` `pak0.sin` and *Wages of Sin* (`2015/`) archive remains open. |
+| Native module ABI (`gamex86.dll` `GetGameApi` v13/v14, 90 imports, `sin_proxy`) | Build (x86/x64) + Unit + Live | `PARTIAL` | Frozen 90-slot `sin_game_import_t` (`_Static_assert`) and 29-field `sin_game_export_t`, `Sin_Pmove`, Möller–Trumbore `fulltrace` (`fulltrace=1`), `CreateSurfaces`/`Surf_*`, `CalcCRC` (`0x29B1`), `SoundLength`, bones/aliases, and `base/gamex86.dll` + root-dir fallback verified on both `win64-dev` and `win32-dev` via `sin_compat_tests` and clean-room v14 probe DLL (`sin_probe_game`) in [2026-12-13 SiN support](2026-12-13-sin-support.md). Live execution with retail 1998 *SiN* / *SiN Gold* 32-bit `gamex86.dll` remains open. |
+| Wire protocol (`1038` / retail `41`), demos (`.dm2` `3436`) & savegames | Fixture + Live + Interop | `PARTIAL` | Protocol `1038` local client/server, `.dm2` (`3436`) record → playback round-trip (`sinmuseum.dm2`, `sindemo.dm2`), and ASCII85/JSON `save`/`load` round-trip (`WriteGame`/`WriteLevel`/`ReadGame`/`ReadLevel`) verified in [2026-12-13 SiN support](2026-12-13-sin-support.md). Retail SiN Protocol `41` wire interop and retail `.ssv`/`.sav` exchange with `sin.exe` remain open. |
+| Rendering (OpenGL & Vulkan), HUD, menus & audio | Live | `PARTIAL` | Pixel-verified OpenGL & native Vulkan parity on real SiN `silo` and `museum` (world `.swl` + `DECOUPLED_LM`, razor-wire alpha cutouts, skyboxes, multi-frame animated `tech_guard_museum.def` & `grunt_ass.def`, `view_asrifle.def`, live GL -> VK switching on Win64 & Win32, SiN HUD with `p_health_50`/`a_vest`/`anum_*`/`exitsign_*`/H-B-L armor zones, and OpenAL Soft `.mus` audio) verified in [2026-12-13 SiN support](2026-12-13-sin-support.md). Retail 1998/Gold campaign playthrough, interactive 3D computer consoles (`SIN_SVC_CONSOLE_COMMAND`), and physical audio/controller sign-off remain open. |

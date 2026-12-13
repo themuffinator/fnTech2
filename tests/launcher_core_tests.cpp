@@ -252,6 +252,57 @@ void MakeQuake1RE(const stdfs::path &root)
     });
 }
 
+void WriteSpak(const stdfs::path &path, const std::vector<std::pair<std::string, std::string>> &entries)
+{
+    std::string data = "SPAK";
+    Put32(data, 0);
+    Put32(data, 0);
+    struct Rec { std::string name; std::uint32_t ofs; std::uint32_t len; };
+    std::vector<Rec> recs;
+    for (const auto &kv : entries) {
+        const std::uint32_t ofs = std::uint32_t(data.size());
+        data += kv.second;
+        recs.push_back({ kv.first, ofs, std::uint32_t(kv.second.size()) });
+    }
+    const std::uint32_t dirOfs = std::uint32_t(data.size());
+    const std::uint32_t dirLen = std::uint32_t(recs.size() * 128u);
+    for (const Rec &r : recs) {
+        char block[128] = {};
+        std::memcpy(block, r.name.data(), std::min<std::size_t>(r.name.size(), 119u));
+        block[120] = char(r.ofs & 0xffu);
+        block[121] = char((r.ofs >> 8) & 0xffu);
+        block[122] = char((r.ofs >> 16) & 0xffu);
+        block[123] = char((r.ofs >> 24) & 0xffu);
+        block[124] = char(r.len & 0xffu);
+        block[125] = char((r.len >> 8) & 0xffu);
+        block[126] = char((r.len >> 16) & 0xffu);
+        block[127] = char((r.len >> 24) & 0xffu);
+        data.append(block, 128);
+    }
+    data[4] = char(dirOfs & 0xffu);
+    data[5] = char((dirOfs >> 8) & 0xffu);
+    data[6] = char((dirOfs >> 16) & 0xffu);
+    data[7] = char((dirOfs >> 24) & 0xffu);
+    data[8] = char(dirLen & 0xffu);
+    data[9] = char((dirLen >> 8) & 0xffu);
+    data[10] = char((dirLen >> 16) & 0xffu);
+    data[11] = char((dirLen >> 24) & 0xffu);
+    stdfs::create_directories(path.parent_path());
+    std::ofstream file(path, std::ios::binary);
+    file.write(data.data(), std::streamsize(data.size()));
+}
+
+void MakeSiN(const stdfs::path &root)
+{
+    WriteSpak(root / "base" / "pak0.sin", {
+        { "maps/silo.bsp", "RBSP" },
+        { "models/10mm.def", "SDEF" },
+    });
+    WriteSpak(root / "2015" / "pak0.sin", {
+        { "maps/wages1.bsp", "RBSP" },
+    });
+}
+
 const Installation *FindGroup(const std::vector<Installation> &list, const char *group)
 {
     for (const Installation &installation : list) {
@@ -277,7 +328,9 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 11);
+    CHECK(Com_GameManagerProfileCount() == 12);
+    CHECK(ModDisplayName("2015", Com_GameManagerFindProfile("sin")) == "Wages of Sin (2015)");
+    CHECK(ModDisplayName("ctf", Com_GameManagerFindProfile("sin")) == "SiN Capture the Flag (ctf)");
     CHECK(ModDisplayName("hipnotic") == "Scourge of Armagon (hipnotic)");
     CHECK(ModDisplayName("xatrix") == "The Reckoning (xatrix)");
     CHECK(ModDisplayName("rogue") == "Ground Zero (rogue)");
@@ -348,6 +401,11 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     const auto pb2Probes = ProbeFolder(pb2Dir);
     CHECK(pb2Probes.size() == 1 && pb2Probes[0].markers == FNTECH2_MARKER_PAINTBALL2);
 
+    const stdfs::path sinDir = scratch / "SiN 1";
+    MakeSiN(sinDir);
+    const auto sinProbes = ProbeFolder(sinDir);
+    CHECK(sinProbes.size() == 1 && sinProbes[0].markers == FNTECH2_MARKER_SIN);
+
     DiscoveryOptions opts;
     opts.scanStores = false;
     opts.scanCommonFolders = false;
@@ -365,6 +423,13 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(FindGroup(res.installations, "aqtion") != nullptr);
     CHECK(FindGroup(res.installations, "dday") != nullptr);
     CHECK(FindGroup(res.installations, "paintball2") != nullptr);
+    CHECK(FindGroup(res.installations, "sin") != nullptr);
+
+    const Installation *sinInst = FindGroup(res.installations, "sin");
+    const auto sinMods = FindMods(*sinInst, Com_GameManagerFindProfile("sin"));
+    CHECK(sinMods.size() == 1 && sinMods[0] == "2015");
+    const auto sinMaps = FindMaps(*sinInst, Com_GameManagerFindProfile("sin"), "");
+    CHECK(std::find(sinMaps.begin(), sinMaps.end(), "silo") != sinMaps.end());
 
     const Installation *q1Inst = FindGroup(res.installations, "q1");
     const auto q1Mods = FindMods(*q1Inst, Com_GameManagerFindProfile("q1"));

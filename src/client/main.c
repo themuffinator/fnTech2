@@ -439,7 +439,8 @@ void CL_CheckForResend(void)
         strcpy(cls.servername, "localhost");
         cls.serverAddress.type = NA_LOOPBACK;
         cls.serverProtocol = cl_protocol->integer;
-        if (profile && profile->module_abi != FNTECH2_MODULE_ABI_RERELEASE && !Com_GameIsKMQ2()) {
+        if (profile && profile->module_abi != FNTECH2_MODULE_ABI_RERELEASE &&
+            !Com_GameIsKMQ2() && !Com_GameIsSiN()) {
             if (Com_GameIsPaintball2() && !cls.serverProtocol) {
                 cls.serverProtocol = profile->preferred_protocol;
             } else if (!Com_GameProfileAllowsProtocol(profile, cls.serverProtocol) ||

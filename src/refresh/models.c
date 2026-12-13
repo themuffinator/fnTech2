@@ -23,6 +23,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #if USE_MD3
 #include "format/md3.h"
 #endif
+#include "format/sin.h"
 #include "format/skm.h"
 #include "format/sp2.h"
 #include "q1/q1_bsp.h"
@@ -880,6 +881,139 @@ static int MOD_LoadSKM(model_t *model, const void *rawdata, size_t length)
     }
 
     SKM_FreeBaked(&baked);
+    return Q_ERR_SUCCESS;
+}
+
+static int MOD_LoadSiNModel(model_t *model, const void *rawdata, size_t length)
+{
+    sin_baked_model_t *baked = NULL;
+    if (!Sin_LoadBakedModelFromMemory(s_skm_load_path[0] ? s_skm_load_path : model->name,
+                                      (const byte *)rawdata, length, &baked) || !baked) {
+        Com_SetLastError("Invalid SiN SDEF/SBM model");
+        return Q_ERR_INVALID_FORMAT;
+    }
+
+    MOD_HunkBegin(model);
+
+    model->type = MOD_ALIAS;
+    model->numframes = baked->num_frames;
+    model->nummeshes = baked->num_groups;
+    model->meshes = MOD_CpuMalloc(sizeof(model->meshes[0]) * (size_t)baked->num_groups);
+    model->frames = MOD_CpuMalloc(sizeof(model->frames[0]) * (size_t)baked->num_frames);
+    if (!model->meshes || !model->frames) {
+        Sin_FreeBakedModel(baked);
+        return Q_ERR(ENOMEM);
+    }
+
+    for (int f = 0; f < baked->num_frames; f++) {
+        maliasframe_t *df = &model->frames[f];
+        for (int k = 0; k < 3; k++) {
+            float lo = baked->frames[f].mins[k];
+            float hi = baked->frames[f].maxs[k];
+            float mid = 0.5f * (lo + hi);
+            float span = hi - lo;
+            float sc = span / 65530.0f;
+            if (sc < (1.0f / 64.0f))
+                sc = 1.0f / 64.0f;
+            df->translate[k] = mid;
+            df->scale[k] = sc;
+            df->bounds[0][k] = lo;
+            df->bounds[1][k] = hi;
+        }
+        df->radius = baked->frames[f].radius;
+    }
+
+    for (int m = 0; m < baked->num_groups; m++) {
+        const sin_baked_mesh_t *sm = &baked->groups[m];
+        maliasmesh_t *dm = &model->meshes[m];
+
+        if (sm->num_verts > TESS_MAX_VERTICES || sm->num_tris > TESS_MAX_INDICES / 3) {
+            Com_SetLastError("SiN SBM mesh exceeds renderer tessellation limits");
+            Sin_FreeBakedModel(baked);
+            return Q_ERR_INVALID_FORMAT;
+        }
+
+        dm->numtris = sm->num_tris;
+        dm->numindices = sm->num_indices;
+        dm->numverts = sm->num_verts;
+        dm->numskins = baked->num_skins;
+        if (!MOD_AllocMesh(model, dm)) {
+            Sin_FreeBakedModel(baked);
+            return Q_ERR(ENOMEM);
+        }
+
+        for (int s = 0; s < baked->num_skins; s++) {
+#if USE_MD5
+            Q_strlcpy(dm->skinnames[s], baked->skins[s].path, sizeof(dm->skinnames[s]));
+#endif
+            dm->skins[s] = IMG_Find(baked->skins[s].path, IT_SKIN, IF_NONE);
+        }
+
+        for (int v = 0; v < sm->num_verts; v++) {
+            dm->tcoords[v].st[0] = sm->texcoords[v * 2 + 0];
+            dm->tcoords[v].st[1] = sm->texcoords[v * 2 + 1];
+        }
+
+        for (int i = 0; i < sm->num_indices; i++) {
+            dm->indices[i] = sm->indices[i];
+        }
+
+        for (int f = 0; f < baked->num_frames; f++) {
+            const maliasframe_t *df = &model->frames[f];
+            float inv_scale[3] = {
+                1.0f / df->scale[0],
+                1.0f / df->scale[1],
+                1.0f / df->scale[2]
+            };
+            size_t base = (size_t)f * (size_t)sm->num_verts;
+            for (int v = 0; v < sm->num_verts; v++) {
+                maliasvert_t *dv = &dm->verts[base + (size_t)v];
+                vec3_t p, n;
+                Sin_EvaluateVertex(baked, f, sm->vert_map[v], p, n);
+                for (int k = 0; k < 3; k++) {
+                    float q = (p[k] - df->translate[k]) * inv_scale[k];
+                    if (q < -32767.0f) q = -32767.0f;
+                    if (q >  32767.0f) q =  32767.0f;
+                    dv->pos[k] = (int16_t)lroundf(q);
+                }
+                float lat = acosf(Q_clipf(n[2], -1.0f, 1.0f));
+                float lng = atan2f(n[1], n[0]);
+                dv->norm[0] = (uint8_t)((int)(lat * (255.0f / (2.0f * M_PIf))) & 255);
+                dv->norm[1] = (uint8_t)((int)(lng * (255.0f / (2.0f * M_PIf))) & 255);
+            }
+        }
+    }
+
+    Sin_FreeBakedModel(baked);
+    return Q_ERR_SUCCESS;
+}
+
+static int MOD_LoadSiNSprite(model_t *model, const void *rawdata, size_t length)
+{
+    sin_sprite_data_t spr;
+    if (!Sin_ParseSpriteText((const byte *)rawdata, length, &spr) || spr.num_frames < 1) {
+        Com_SetLastError("Invalid SiN SPRT sprite");
+        return Q_ERR_INVALID_FORMAT;
+    }
+
+    model->type = MOD_SPRITE;
+    model->spriteframes = R_Malloc(sizeof(model->spriteframes[0]) * (size_t)spr.num_frames);
+    model->numframes = spr.num_frames;
+
+    for (int i = 0; i < spr.num_frames; i++) {
+        mspriteframe_t *df = &model->spriteframes[i];
+        image_t *img = IMG_Find(spr.frames[i], IT_SPRITE, IF_NONE);
+        df->image = img ? img : R_NOTEXTURE;
+        int w = (img && img->width > 0) ? (int)lroundf((float)img->width * spr.scale) : 32;
+        int h = (img && img->height > 0) ? (int)lroundf((float)img->height * spr.scale) : 32;
+        if (w < 1) w = 1;
+        if (h < 1) h = 1;
+        df->width = w;
+        df->height = h;
+        df->origin_x = w / 2;
+        df->origin_y = h / 2;
+    }
+
     return Q_ERR_SUCCESS;
 }
 
@@ -1943,6 +2077,15 @@ qhandle_t GL_R_RegisterModel(const char *name)
     if (!rawdata) {
         ret = FS_LoadFile(normalized, (void **)&rawdata);
     }
+    if (!rawdata && Com_GameIsSiN()) {
+        char sin_resolved[MAX_QPATH];
+        Sin_ResolveModelPath(normalized, sin_resolved, sizeof(sin_resolved));
+        if (sin_resolved[0] && FS_pathcmp(sin_resolved, normalized)) {
+            ret = FS_LoadFile(sin_resolved, (void **)&rawdata);
+            if (rawdata)
+                Q_strlcpy(s_skm_load_path, sin_resolved, sizeof(s_skm_load_path));
+        }
+    }
     if (!rawdata)
         goto fail1;
 
@@ -1963,6 +2106,13 @@ qhandle_t GL_R_RegisterModel(const char *name)
 #endif
     case SKM_IDENT:
         load = MOD_LoadSKM;
+        break;
+    case SIN_SDEF_IDENT:
+    case SIN_SBM_IDENT:
+        load = MOD_LoadSiNModel;
+        break;
+    case SIN_SPRT_IDENT:
+        load = MOD_LoadSiNSprite;
         break;
     case SP2_IDENT:
         load = MOD_LoadSP2;
