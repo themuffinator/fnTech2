@@ -56,7 +56,8 @@ enum class EmblemKind {
     UfoAI,
     Q1,
     Q1RE,
-    SoF
+    SoF,
+    Hexen2
 };
 
 struct PaletteColors {
@@ -90,6 +91,7 @@ EmblemKind EmblemKindForProfile(const fntech2_game_profile_t *profile)
     case FNTECH2_PROFILE_Q1:          return EmblemKind::Q1;
     case FNTECH2_PROFILE_Q1RE:        return EmblemKind::Q1RE;
     case FNTECH2_PROFILE_SOF:         return EmblemKind::SoF;
+    case FNTECH2_PROFILE_HEXEN2:      return EmblemKind::Hexen2;
     default:                          return EmblemKind::App;
     }
 }
@@ -230,6 +232,13 @@ PaletteColors GetPalette(EmblemKind kind)
         p.accent  = { 0.86f, 0.22f, 0.16f, 1.0f };
         p.accent2 = { 0.86f, 0.76f, 0.44f, 1.0f };
         p.rim     = { 0.86f, 0.22f, 0.16f, 0.58f };
+        break;
+    case EmblemKind::Hexen2:
+        p.bgTop   = { 0.24f, 0.09f, 0.10f, 1.0f };
+        p.bgBot   = { 0.09f, 0.04f, 0.05f, 1.0f };
+        p.accent  = { 0.86f, 0.68f, 0.22f, 1.0f };
+        p.accent2 = { 0.98f, 0.88f, 0.52f, 1.0f };
+        p.rim     = { 0.86f, 0.24f, 0.22f, 0.60f };
         break;
     }
     return p;
@@ -534,6 +543,20 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         out = Blend(out, { accent.r, accent.g, accent.b, SmoothAlpha(reticle, aa) });
         const float centerDot = SdCircle(u, v, 0.0f, 0.08f, 0.055f);
         out = Blend(out, { accent2.r, accent2.g, accent2.b, SmoothAlpha(centerDot, aa) });
+    } else if (kind == EmblemKind::Hexen2) {
+        // Stylized medieval Serpent Rider "H2" crest: gothic twin pillars + cross-trident + crimson diamond
+        const float shieldRing = std::fabs(SdCircle(u, v, 0.0f, 0.0f, 0.60f)) - 0.045f;
+        out = Blend(out, { rim.r, rim.g, rim.b, 0.85f * SmoothAlpha(shieldRing, aa) });
+        const float leftPillar  = SdSegment(u, v, -0.26f, -0.44f, -0.26f, 0.46f, 0.075f);
+        const float rightPillar = SdSegment(u, v,  0.26f, -0.44f,  0.26f, 0.46f, 0.075f);
+        const float crossBar    = SdSegment(u, v, -0.26f, -0.02f,  0.26f, -0.02f, 0.065f);
+        const float crownL      = SdSegment(u, v, -0.34f, -0.44f, -0.18f, -0.44f, 0.042f);
+        const float crownR      = SdSegment(u, v,  0.18f, -0.44f,  0.34f, -0.44f, 0.042f);
+        const float glyph = std::min({ leftPillar, rightPillar, crossBar, crownL, crownR });
+        const Color glyphCol = Lerp(accent2, accent, grad);
+        out = Blend(out, { glyphCol.r, glyphCol.g, glyphCol.b, SmoothAlpha(glyph, aa) });
+        const float gem = (std::fabs(u) + std::fabs(v + 0.02f)) - 0.14f;
+        out = Blend(out, { 0.92f, 0.16f, 0.18f, 0.95f * SmoothAlpha(gem, aa) });
     } else {
         const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.06f, 0.52f)) - 0.085f;
         const float topCut = (v < -0.26f && std::fabs(u) < 0.28f) ? 1.0f : 0.0f;
@@ -669,6 +692,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     static const char *const kQ2RECandidates[] = { "quake2ex_steam.exe", "quake2ex_gog.exe", "quake2ex_ms.exe", "quake2ex.exe", NULL };
     static const char *const kQ1Candidates[] = { "winquake.exe", "glquake.exe", "quake.ico", NULL };
     static const char *const kQ1RECandidates[] = { "Quake_x64_steam.exe", "Quake_x64_gog.exe", "Quake_x64_ms.exe", "quake_x64.exe", NULL };
+    static const char *const kHexen2Candidates[] = { "h2.exe", "glh2.exe", "hexen2.exe", "h2mp.exe", "glh2mp.exe", "hexen2.ico", NULL };
     static const char *const kGBCandidates[] = { "gravitybone.exe", "kmquake2.exe", NULL };
     static const char *const kTFOLCandidates[] = { "thirtyflightsofloving.exe", "kmquake2.exe", NULL };
     static const char *const kAQtionCandidates[] = { "aqtion.exe", "q2pro.exe", "quake2.exe", NULL };
@@ -688,6 +712,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     case FNTECH2_PROFILE_Q2RE:        candidates = kQ2RECandidates; break;
     case FNTECH2_PROFILE_Q1:          candidates = kQ1Candidates; break;
     case FNTECH2_PROFILE_Q1RE:        candidates = kQ1RECandidates; break;
+    case FNTECH2_PROFILE_HEXEN2:      candidates = kHexen2Candidates; break;
     case FNTECH2_PROFILE_GRAVITYBONE: candidates = kGBCandidates; break;
     case FNTECH2_PROFILE_TFOL:        candidates = kTFOLCandidates; break;
     case FNTECH2_PROFILE_AQTION:      candidates = kAQtionCandidates; break;

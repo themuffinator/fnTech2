@@ -1868,7 +1868,7 @@ static void VK_UI_UnregisterAnisotropyCvars(void)
 
 static void VK_UI_RegisterTextureFilterCvars(void)
 {
-    const char *default_filter = Com_GameIsQ1() ? "GL_NEAREST_MIPMAP_LINEAR" : "GL_LINEAR_MIPMAP_LINEAR";
+    const char *default_filter = Com_GameUsesQ1Runtime() ? "GL_NEAREST_MIPMAP_LINEAR" : "GL_LINEAR_MIPMAP_LINEAR";
     vk_gl_texturemode_legacy = Cvar_Get("gl_texturemode",
                                         default_filter,
                                         CVAR_ARCHIVE);

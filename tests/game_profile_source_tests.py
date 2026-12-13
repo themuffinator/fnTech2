@@ -118,3 +118,12 @@ def test_sof_profile_runtime_and_renderers_wired() -> None:
     assert "HUD_DrawSoF(hud_vrect, ps);" in cgame
     assert "SOF_GHB_MAGIC" in gl_models
     assert "SOF_GHB_MAGIC" in vk_entity
+
+
+def test_hexen2_profile_and_runtime_isolation() -> None:
+    profile_cpp = (ROOT / "src/common/game_profile.cpp").read_text(encoding="utf-8")
+    cl_parse_c = (ROOT / "src/q1/q1_cl_parse.c").read_text(encoding="utf-8")
+    assert "FNTECH2_PROFILE_HEXEN2" in profile_cpp
+    assert "FNTECH2_MODULE_ABI_HEXENC" in profile_cpp
+    assert "H2_CL_IsHexen2Protocol(q1_cl.protocol)" in cl_parse_c
+    assert "H2_CL_ParseServerSubMessage" in cl_parse_c

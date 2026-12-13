@@ -83,6 +83,12 @@ remain authoritative.
   protocol reference specifications for fnTech2's SKM1+SKP skeletal baker
   (`inc/format/skm.h`, `src/common/skm.c`), Paintball 2 `hr4/` texture scaling,
   Protocol 34 print/temp-entity extensions, and client HUD layout.
+- Raven Software's GPL-2.0-or-later *Hexen II* source release and the
+  GPL-2.0-or-later [FTEQW](https://github.com/fte-team/fteqw) engine (reference
+  observations only): consulted for exact Hexen II (`hexen2`) file format,
+  8-hull BSP29, `RAPO` v50 MDL, HexenC opcode/builtin table, and Protocol
+  `18`/`19` wire contracts implemented clean-room in `inc/q1/h2_defs.h` and
+  `src/q1/h2_*.c`.
 - [Yamagi Quake II](https://github.com/yquake2/yquake2) (GPL-2.0-or-later) and
   Team Evolve's GPL-2.0-or-later *Zaero* game source release: used strictly as
   compatibility reference observations (no code copied) for the `sv_entfile`
@@ -131,6 +137,14 @@ remain authoritative.
   self-contained C++ XML DOM (`src/ufoai/common/xml.cpp`), and self-contained
   GNU `.mo` reader (`src/ufoai/client/cl_i18n.cpp`). No UFO:AI game data,
   archives, or native `game.dll` modules are redistributed.
+- **Soldier of Fortune clean-room interoperability subsystem**:
+  `inc/format/sof.h`, `src/common/sof_assets.c`, `inc/format/ghb.h`,
+  `src/common/ghb.c`, `src/sof/`, and `src/client/sof_hud.c` are clean-room
+  `GPL-2.0-or-later` implementations built from published id Tech 2 format
+  specifications and lawful black-box interoperability observation of
+  user-supplied retail and official demo installations. No proprietary or
+  unlicensed Soldier of Fortune engine or DLL code was consulted or
+  incorporated.
 
 ## Third-party libraries and components
 

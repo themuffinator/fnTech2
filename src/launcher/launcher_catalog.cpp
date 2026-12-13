@@ -718,6 +718,7 @@ std::vector<std::string> FindMods(const Installation &installation,
         if (base != "base" && lower == "base") continue;
         if (base != "anoxdata" && lower == "anoxdata") continue;
         if (base != "data" && lower == "data") continue;
+        if (base != "data1" && lower == "data1") continue;
         bool hasContent = false;
         try {
             std::error_code error;
@@ -789,7 +790,9 @@ std::vector<std::string> FindMaps(const Installation &installation,
 {
     std::vector<std::string> maps;
     if (!profile || !profile->base_game || installation.missing || limit == 0) return maps;
-    const bool isQ1 = profile->id == FNTECH2_PROFILE_Q1 || profile->id == FNTECH2_PROFILE_Q1RE;
+    const bool isQ1 = profile->id == FNTECH2_PROFILE_Q1 ||
+                      profile->id == FNTECH2_PROFILE_Q1RE ||
+                      profile->id == FNTECH2_PROFILE_HEXEN2;
     const bool isDkPak = (profile->archive_flags & FNTECH2_ARCHIVE_DKPAK) != 0u;
 
     std::map<std::string, std::string> modMaps;
@@ -875,6 +878,9 @@ std::string ModDisplayName(const std::string &folder, const fntech2_game_profile
     if (fs::EqualsNoCase(folder, "honey")) return "Honey (honey)";
     if (fs::EqualsNoCase(folder, "mg3")) return "Dimension of the Machine Extras (mg3)";
     if (fs::EqualsNoCase(folder, "slayers")) return "Slayers Testaments (slayers)";
+    if (fs::EqualsNoCase(folder, "portals")) return "Portal of Praevus (portals)";
+    if (fs::EqualsNoCase(folder, "hw")) return "HexenWorld (hw)";
+    if (fs::EqualsNoCase(folder, "siege")) return "HexenWorld: Siege (siege)";
     return folder;
 }
 
@@ -940,6 +946,7 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
         }
         if (out) {
             out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) ? "QuakeC"
+                         : (profile->module_abi == FNTECH2_MODULE_ABI_HEXENC) ? "HexenC"
                          : (profile->module_abi == FNTECH2_MODULE_ABI_DAIKATANA) ? "Native"
                          : (profile->module_abi == FNTECH2_MODULE_ABI_ANACHRONOX ||
                             profile->module_abi == FNTECH2_MODULE_ABI_SOF) ? "Built-in"
@@ -958,8 +965,9 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
         return true;
     }
 
-    // QuakeC VM and built-in runtime profiles are architecture-neutral: use the primary discovered binary.
+    // QuakeC / HexenC VM and built-in runtime profiles are architecture-neutral: use the primary discovered binary.
     if (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC ||
+        profile->module_abi == FNTECH2_MODULE_ABI_HEXENC ||
         profile->module_abi == FNTECH2_MODULE_ABI_DAIKATANA ||
         profile->module_abi == FNTECH2_MODULE_ABI_ANACHRONOX ||
         profile->module_abi == FNTECH2_MODULE_ABI_SOF) {
@@ -970,6 +978,7 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
                 out->executable = exe;
                 out->arch = entry.arch;
                 out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) ? "QuakeC"
+                             : (profile->module_abi == FNTECH2_MODULE_ABI_HEXENC) ? "HexenC"
                              : (profile->module_abi == FNTECH2_MODULE_ABI_DAIKATANA) ? "Native"
                              : "Built-in";
             }

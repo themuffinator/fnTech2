@@ -531,7 +531,7 @@ static void VK_InitPalette(void)
         return;
     }
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         if (!Q1_Palette_Load()) {
             Com_WPrintf("Vulkan: couldn't load gfx/palette.lmp; using fallback grayscale palette for q1.\n");
         }

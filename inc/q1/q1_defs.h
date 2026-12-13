@@ -825,6 +825,8 @@ typedef struct {
     byte        skin;
     byte        alpha;
     byte        scale;
+    byte        drawflags;
+    byte        abslight;
     int         effects;
     byte        colormod[3];
     byte        glow_size;

@@ -42,7 +42,7 @@ extern "C" {
 #define Q1_LUMP_MODELS          14
 #define Q1_HEADER_LUMPS         15
 
-#define Q1_MAX_MAP_HULLS        4
+#define Q1_MAX_MAP_HULLS        8
 #define Q1_NUM_AMBIENTS         4
 
 #define Q1_CONTENTS_EMPTY       -1
@@ -93,6 +93,8 @@ typedef struct {
     float       slimealpha;
     bool        has_telealpha;
     float       telealpha;
+    char        midi[64];
+    int         cd_track;
 } q1_worldspawn_meta_t;
 
 typedef struct {
@@ -172,6 +174,7 @@ typedef struct q1_bsp_data_s {
 
     // World BSP checksum (for Q1 serverinfo/client matching)
     uint32_t        bsp_version_raw;
+    bool            is_hexen2;
 
     // Worldspawn visual metadata (sky, fog, liquid alphas)
     q1_worldspawn_meta_t worldspawn;

@@ -53,6 +53,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | --- | --- | --- | --- | --- | --- |
 | `q1` | `quake`, `quake1`, `id1` | `id1` | Steam App `2310` / local | NetQuake `15`, FitzQuake `666`, RMQ `999`, `.dem` demos | QuakeC v6 bytecode VM (`progs.dat`, architecture-neutral x64/x86/Linux/macOS) |
 | `q1re` | `quake1re`, `q1-rerelease`, `quake-rerelease` | `id1` | Steam App `2310` (`rerelease/`) / local | NetQuake `15`, FitzQuake `666`, RMQ `999`, `.dem` demos | QuakeC bytecode VM (`progs.dat`) + `QuakeEX.kpf` + optional online boundary |
+| `hexen2` | `hx2`, `hexen-2`, `hexenii`, `hexen-ii` | `data1` | Steam App `9060` / local | Raven `18` (v1.11), Raven `19` (v1.12 / *Portal of Praevus*), UDP `26900` | HexenC v6 bytecode VM (`progs.dat` / `progs2.dat`, architecture-neutral x64/x86/Linux/macOS) |
 | `q2` | `quake2`, `q2-retail` | `baseq2` | Classic Steam/GOG/local | Vanilla `34` (R1Q2 `35`, Q2PRO `36`, classic `26`–`34` demos) | Classic `GetGameAPI` v1/v2/v3 (`gamex86.dll`, Windows x86) |
 | `q2-demo` | `q2demo`, `quake2-demo` | `baseq2` | Explicit (`-1`) | Legacy demo `26`–`34` | Classic demo `GetGameAPI` v1/v2/v3 + root-dir fallback (`gamex86.dll`, Windows x86) |
 | `q2-test` | `q2test`, `quake2-test` | `baseq2` | Explicit (`-1`) | Protocol `25` demos, loopback `34` SP | Pre-release `GetGameAPI` v1, 42 imports (`gamex86.dll`, Windows x86) |
@@ -64,7 +65,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | `paintball2` | `pb2`, `pball`, `dpball` | `pball` | Explicit (`-1`) / local | Vanilla `34` (PB2 extensions), Q2PRO `36`, `26`–`34` demos | Classic `GetGameAPI` v3 (`pball/gamex86.dll` + `dp_botlib.dll`, Windows x86) |
 | `kingpin` | `kp`, `kpin`, `kingpin-life-of-crime` | `main` | Steam App `38430` / GOG / Interplay / local | Kingpin Protocol `31`/`32` (default UDP `31510`, `.dm2` demos) | Kingpin `GetGameAPI` v3 (`main/gamex86.dll`, Retail 49-import & 1999 Demo 48-import auto-detected, Windows x86) |
 | `sin` | `sin1`, `singold`, `sin-gold`, `sin_gold` | `base` | Steam App `1313` / local | Extended `1038`, `.dm2` `3436`, retail SiN `41` | SiN `GetGameApi` v13/v14, 90 imports (`gamex86.dll`, Windows x86) |
-| `heretic2` | `h2`, `htic2`, `heretic-ii`, `heretic-2` | `base` | Explicit (`-1`) / local | Protocol `51` codec + `1038` transport (UDP `28910`), `.dm2` (`51`/`3436`) | Heretic II `GetGameAPI` v3, 77 imports (`base/gamex86.dll` + `Player.dll` + `H2Common.dll` via `quake2.dll` shim, Windows x86) |
+| `heretic2` | `htic2`, `heretic-ii`, `heretic-2`, `hereticii` | `base` | Explicit (`-1`) / local | Protocol `51` codec + `1038` transport (UDP `28910`), `.dm2` (`51`/`3436`) | Heretic II `GetGameAPI` v3, 77 imports (`base/gamex86.dll` + `Player.dll` + `H2Common.dll` via `quake2.dll` shim, Windows x86) |
 | `daikatana` | `dk`, `dk1`, `john-romeros-daikatana` | `data` | Steam App `242980` / GOG / local | Q2PRO `36` (default UDP `27992`), `.dm2` demos | Built-in clean-room GPL runtime (`src/daikatana/`, architecture-neutral x64/x86/Linux/macOS; closed-source `dlls/*.dll` not loaded) |
 | `anachronox` | `anox`, `anoxdata` | `anoxdata` | Steam App `242940` / local | Loopback Q2PRO `36` (SP-only), `.dm2` demos | Built-in clean-room RPG runtime (`FNTECH2_MODULE_ABI_ANACHRONOX`, architecture-neutral x64/x86/Linux/macOS) |
 | `ufoai` | `ufo`, `ufo-ai`, `ufoalieninvasion` | `base` | Explicit (`-1`) / local | UFO:AI TCP Protocol `18` (port `27910`) | UFO:AI 2.5 `GetGameAPI` v10 (`base/game.dll`, Windows x86; 64-bit `game.dll`/`game.so` on x64) |
@@ -82,7 +83,8 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
    immediately with `ERR_FATAL` listing valid profiles.
 2. With `"auto"`, fnTech2 probes archive markers (`pak0.pak`, `pak0.pk3`,
    `pak0.sin`, `Htic2-0.pak`, `data/pak1.pak`, `anoxdata/*.dat`,
-   `base/0ufos.pk3`, `QuakeEX.kpf`, `Q2Game.kpf`, `gfx.wad`, `progs.dat`) in
+   `base/0ufos.pk3`, `QuakeEX.kpf`, `Q2Game.kpf`, `gfx.wad`, `strings.txt`,
+   `progs.dat`) in
    `basedir`, application directories, and store paths via
    `Com_DetectGameProfile`, rejecting mixed or contradictory installations
    explicitly. Legacy `+set com_rerelease` is bridged into startup selection
@@ -106,9 +108,9 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
 [`src/common/files.c`](../../src/common/files.c) mounts `.pak` (including
 72-byte Daikatana compressed `.pak` archives via `FS_DKMEM`), `.pkz`, `.pk3`,
 `.kpf`, `.sin` (`SPAK`/`SRPK`), and Anachronox `ADAT` v9 `.dat` (`FS_ADAT`)
-archives under the active profile's `FS_BaseGame()` directory (`id1`, `baseq2`,
-`action`, `dday`, `pball`, `main`, `base`, `data`, or `anoxdata`, exposing
-`FS_ServerGameDir()` for server info and downloads) using
+archives under the active profile's `FS_BaseGame()` directory (`id1`, `data1`,
+`baseq2`, `action`, `dday`, `pball`, `main`, `base`, `data`, or `anoxdata`,
+exposing `FS_ServerGameDir()` for server info and downloads) using
 natural sorting (`src/common/natsort.c`, matching Rerelease precedence) and
 embeds `fntech2.menu` (with a `q2repro.menu` compatibility alias). `FS_FindBaseDir`
 queries Steam (`src/common/steam.c`), GOG, and Xbox/MS Store paths according to

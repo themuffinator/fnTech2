@@ -169,7 +169,7 @@ static const char *Host_GetActiveGameDir(void)
 
 static bool Host_IsInGame(void)
 {
-    if (Com_GameIsQ1())
+    if (Com_GameUsesQ1Runtime())
         return Q1_CL_IsActive();
     return cls.state == ca_active;
 }
@@ -232,7 +232,7 @@ static void Host_OnSwitchClassic(void)
 static void Host_PlaySound(const char *sound)
 {
     if (!sound || !*sound) return;
-    if (Com_GameIsQ1()) return;
+    if (Com_GameUsesQ1Runtime()) return;
     S_StartLocalSound(sound);
 }
 
@@ -378,7 +378,7 @@ static void Host_EnumDisplays(void (*sink)(int index, const char *label, void *c
 static void Host_EnumDemos(void (*sink)(const char *name, const char *ext, void *ctx), void *ctx)
 {
     if (!sink) return;
-    const char *ext = Com_GameIsQ1() ? ".dem" : ".dm2";
+    const char *ext = Com_GameUsesQ1Runtime() ? ".dem" : ".dm2";
     int count = 0;
     void **list = FS_ListFiles("demos", ext, 0, &count);
     if (list) {
@@ -417,12 +417,12 @@ static void Host_EnumMods(void (*sink)(const char *title, const char *dir, void 
         FS_FreeMods(mods);
 
     const char *base = FS_BaseGame();
-    sink(Com_GameIsQ1() ? "Quake (id1)" : "Base Game", base, ctx);
+    sink(Com_GameIsHexen2() ? "Hexen II (data1)" : Com_GameIsQ1() ? "Quake (id1)" : "Base Game", base, ctx);
 }
 
 static void Host_EnumPlayerModels(void (*sink)(const char *model, void *ctx), void *ctx)
 {
-    if (!sink || Com_GameIsQ1()) return;
+    if (!sink || Com_GameUsesQ1Runtime()) return;
     if (!uis.numPlayerModels) {
         PlayerModel_Load();
     }
@@ -434,7 +434,7 @@ static void Host_EnumPlayerModels(void (*sink)(const char *model, void *ctx), vo
 
 static void Host_EnumPlayerSkins(const char *model, void (*sink)(const char *skin, void *ctx), void *ctx)
 {
-    if (!sink || !model || Com_GameIsQ1()) return;
+    if (!sink || !model || Com_GameUsesQ1Runtime()) return;
     if (!uis.numPlayerModels) {
         PlayerModel_Load();
     }
@@ -522,7 +522,7 @@ static bool Host_GetGamepadTelemetry(rml_bridge_gamepad_telemetry_t *out)
 
 static void Host_RequestServerRefresh(void)
 {
-    if (Com_GameIsQ1()) return;
+    if (Com_GameUsesQ1Runtime()) return;
     netadr_t broadcast;
     memset(&broadcast, 0, sizeof(broadcast));
     broadcast.type = NA_BROADCAST;
@@ -611,7 +611,7 @@ static void DestroyRuntime(void)
 
 static void RenderPlayerPreview3D(unsigned realtime)
 {
-    if (!g_rml || Com_GameIsQ1())
+    if (!g_rml || Com_GameUsesQ1Runtime())
         return;
 
     rml_bridge_rect_t rect;
@@ -907,7 +907,7 @@ bool UI_Modern_OpenScreen(const char *screen_name)
     if (!RmlBridge_OpenScreen(g_rml, screen_name))
         return false;
 
-    if (!Com_GameIsQ1()) {
+    if (!Com_GameUsesQ1Runtime()) {
         S_StartLocalSound("misc/menu1.wav");
     }
     return true;
@@ -977,7 +977,7 @@ bool UI_Modern_DrawHud(unsigned realtime)
         return false;
 
     /* Respect game-DLL layout/scoreboard/inventory screens */
-    if (!Com_GameIsQ1()) {
+    if (!Com_GameUsesQ1Runtime()) {
         if (cl.frame.ps.stats[STAT_LAYOUTS] & (LAYOUTS_LAYOUT | LAYOUTS_INVENTORY | LAYOUTS_HELP | LAYOUTS_HIDE_HUD))
             return false;
     } else if (q1_cl.intermission || q1_cl.showscores || Q1_CSQC_IsActive()) {
@@ -1026,7 +1026,7 @@ bool UI_Modern_DrawHud(unsigned realtime)
         hud.now_playing = np_line;
     }
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         hud.health = q1_cl.stats[Q1_STAT_HEALTH];
         hud.armor = q1_cl.stats[Q1_STAT_ARMOR];
         hud.ammo = q1_cl.stats[Q1_STAT_AMMO];

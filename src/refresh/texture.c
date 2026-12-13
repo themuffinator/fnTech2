@@ -2109,7 +2109,7 @@ void GL_InitImages(void)
     gl_bilerp_pics->changed = gl_bilerp_pics_changed;
     gl_bilerp_skies = Cvar_Get("gl_bilerp_skies", "1", 0);
     gl_bilerp_skies->changed = gl_bilerp_skies_changed;
-    const char *default_filter = Com_GameIsQ1() ? "GL_NEAREST_MIPMAP_LINEAR" : "GL_LINEAR_MIPMAP_LINEAR";
+    const char *default_filter = Com_GameUsesQ1Runtime() ? "GL_NEAREST_MIPMAP_LINEAR" : "GL_LINEAR_MIPMAP_LINEAR";
     gl_texturemode = Cvar_Get("gl_texturemode", default_filter, CVAR_ARCHIVE);
     r_texture_filter = Cvar_Get("r_texture_filter", gl_texturemode->string,
                                 CVAR_ARCHIVE);
@@ -2212,9 +2212,10 @@ void GL_InitImages(void)
     GL_InitCubemaps();
 
 #if USE_DEBUG
-    if (!Com_GameIsQ1()) {
+    if (!Com_GameUsesQ1Runtime()) {
         r_charset = R_RegisterFont(Com_GameIsHeretic2() ? "misc/conchars" :
-                                   Com_GameIsDaikatana() ? "dkchars" : "conchars");
+                                   Com_GameIsDaikatana() ? "dkchars" :
+                                   Com_GameIsSoF() ? "/pics/console/conchars.m32" : "conchars");
     }
 #endif
 

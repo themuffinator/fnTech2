@@ -2115,7 +2115,7 @@ unsigned SV_Frame(unsigned msec)
         return 10;
     }
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         if (COM_DEDICATED) {
             Cbuf_Execute(&cmd_buffer);
         }
@@ -2379,7 +2379,7 @@ void SV_Init(void)
         return;
     }
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         Q1_SV_Init();
         sv_registered = true;
         return;
@@ -2626,7 +2626,7 @@ void SV_Shutdown(const char *finalmsg, error_type_t type)
         return;
     }
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         Q1_SV_Shutdown(type == ERR_FATAL);
         if (type == ERR_FATAL) {
             sv_registered = false;

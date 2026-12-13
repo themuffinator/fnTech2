@@ -33,6 +33,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "format/anox_model.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_model.h"
+#include "q1/h2_defs.h"
 #include "q1/q1_wad.h"
 
 #define MOD_GpuMalloc(size) \
@@ -2465,7 +2466,7 @@ static void MOD_LoadMD5(model_t *model)
 
     // don't bother if we don't have both
     if (!FS_FileExists(mesh_path) || !FS_FileExists(anim_path)) {
-        if (!Com_GameIsQ1())
+        if (!Com_GameUsesQ1Runtime())
             return;
         if (Q_concat(mesh_path, sizeof(mesh_path), base_path, model_name, ".md5mesh") >= sizeof(mesh_path) ||
             Q_concat(anim_path, sizeof(anim_path), base_path, model_name, ".md5anim") >= sizeof(anim_path))
@@ -2711,6 +2712,7 @@ qhandle_t GL_R_RegisterModel(const char *name)
         load = MOD_LoadSP2;
         break;
     case Q1_MDL_IDENT:
+    case H2_MDL_IDENT:
         load = MOD_LoadQ1MDL;
         break;
     case Q1_SPR_IDENT:

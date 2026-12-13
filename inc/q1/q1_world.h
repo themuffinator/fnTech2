@@ -48,6 +48,7 @@ bool Q1_SV_RecursiveHullCheck(const q1_hull_t *hull, int num, float p1f, float p
                               const vec3_t p1, const vec3_t p2, q1_trace_t *trace);
 q1_trace_t Q1_SV_Move(const vec3_t start, const vec3_t mins, const vec3_t maxs,
                       const vec3_t end, int type, q1_edict_t *passedict);
+void       Q1_PR_SetTraceGlobals(const q1_trace_t *tr);
 
 #ifdef __cplusplus
 }

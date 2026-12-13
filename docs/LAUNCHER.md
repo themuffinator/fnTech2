@@ -12,15 +12,16 @@ honestly, and launches `fntech2` with an explicit, immutable
 On startup (and whenever you click **Rescan**), `fntech2-launcher` probes
 read-only archive markers (`pak0.pak`, `pak0.pk3`, `pak0.sin`, `Htic2-0.pak`,
 `data/pak1.pak`, `anoxdata/*.dat` `ADAT` v9 archives, `base/0ufos.pk3` /
-`0base.pk3`, `QuakeEX.kpf`, `Q2Game.kpf`, `gfx.wad`, `progs.dat`) across all eighteen
-registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`,
-`heretic2`, `daikatana`, `anachronox`, `ufoai`, and `sof`):
+`0base.pk3`, `QuakeEX.kpf`, `Q2Game.kpf`, `gfx.wad`, `strings.txt`,
+`progs.dat`) across all nineteen registered profiles (`q1`, `q1re`, `hexen2`,
+`q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`, `dday`,
+`paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`, `anachronox`, `ufoai`,
+and `sof`):
 
 - **Steam** libraries (`libraryfolders.vdf` + `appmanifest_*.acf` for Quake
-  `2310`, Quake II `2320`, Quake II RTX `1089130`, Gravity Bone `974090`,
-  Thirty Flights of Loving `214700`, AQtion `1978800`, Kingpin `38430`,
-  SiN Gold `1313`, Daikatana `242980`, and Anachronox `242940`);
+  `2310`, Hexen II `9060`, Quake II `2320`, Quake II RTX `1089130`, Gravity Bone
+  `974090`, Thirty Flights of Loving `214700`, AQtion `1978800`, Kingpin
+  `38430`, SiN Gold `1313`, Daikatana `242980`, and Anachronox `242940`);
 - **GOG Galaxy** installations (Windows registry and common GOG paths);
 - **Xbox / Microsoft Store** installations (`BethesdaSoftworks.Quake2` and
   `BethesdaSoftworks.ProjAthena` packages);
@@ -42,7 +43,8 @@ Retail id Tech 2 games ship platform-specific native game modules (while
 Quake 1 uses an architecture-neutral QuakeC bytecode VM):
 
 - **Both Windows x64 (`win64/`) and Windows x86 (`win32/`)** run retail Quake 1
-  (`q1`) and Quake Rerelease (`q1re`, `progs.dat` QuakeC VM, labeled `QuakeC`),
+  (`q1`), Quake Rerelease (`q1re`, `progs.dat` QuakeC VM, labeled `QuakeC`),
+  Hexen II (`hexen2`, `progs.dat`/`progs2.dat` HexenC VM, labeled `HexenC`),
   Daikatana (`daikatana`, built-in clean-room GPL runtime, labeled `Native`),
   Anachronox (`anachronox`, built-in clean-room RPG runtime, labeled
   `Built-in`), Soldier of Fortune (`sof`, built-in clean-room `GetSoFGameAPI`,

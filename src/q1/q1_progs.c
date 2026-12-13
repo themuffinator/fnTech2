@@ -13,10 +13,12 @@ version.
 */
 
 #include "q1/q1_progs.h"
+#include "q1/h2_defs.h"
 #include "q1/q1_server.h"
 #include "common/common.h"
 #include "common/crc.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "common/zone.h"
 
@@ -410,6 +412,510 @@ void Q1_PR_Shutdown(void)
     q1_pr.ofs_glow_color = -1;
     q1_pr.ofs_gravity    = -1;
     q1_pr.ofs_modelflags = -1;
+    memset(&q1_pr.h2_g, -1, sizeof(q1_pr.h2_g));
+    q1_pr.h2_g.fn_ClassChangeWeapon = 0;
+    q1_pr.h2_g.fn_ClientReEnter = 0;
+    memset(&q1_pr.h2_f, -1, sizeof(q1_pr.h2_f));
+}
+
+/* =========================================================================
+ * Hexen II Field Remapping & Global Shadow Synchronization
+ * ========================================================================= */
+
+typedef struct {
+    const char *name;
+    int         ofs;
+    bool        is_vec;
+} h2_q1_field_map_t;
+
+static const h2_q1_field_map_t h2_q1_canonical_fields[] = {
+#define H2_F_SCALAR(f) { #f, (int)(offsetof(q1_entvars_t, f) / 4), false }
+#define H2_F_VEC(f)    { #f, (int)(offsetof(q1_entvars_t, f) / 4), true  }
+    H2_F_SCALAR(modelindex),
+    H2_F_VEC(absmin),
+    H2_F_VEC(absmax),
+    H2_F_SCALAR(ltime),
+    H2_F_SCALAR(movetype),
+    H2_F_SCALAR(solid),
+    H2_F_VEC(origin),
+    H2_F_VEC(oldorigin),
+    H2_F_VEC(velocity),
+    H2_F_VEC(angles),
+    H2_F_VEC(avelocity),
+    H2_F_VEC(punchangle),
+    H2_F_SCALAR(classname),
+    H2_F_SCALAR(model),
+    H2_F_SCALAR(frame),
+    H2_F_SCALAR(skin),
+    H2_F_SCALAR(effects),
+    H2_F_VEC(mins),
+    H2_F_VEC(maxs),
+    H2_F_VEC(size),
+    H2_F_SCALAR(touch),
+    H2_F_SCALAR(use),
+    H2_F_SCALAR(think),
+    H2_F_SCALAR(blocked),
+    H2_F_SCALAR(nextthink),
+    H2_F_SCALAR(groundentity),
+    H2_F_SCALAR(health),
+    H2_F_SCALAR(frags),
+    H2_F_SCALAR(weapon),
+    H2_F_SCALAR(weaponmodel),
+    H2_F_SCALAR(weaponframe),
+    H2_F_SCALAR(currentammo),
+    H2_F_SCALAR(ammo_shells),
+    H2_F_SCALAR(ammo_nails),
+    H2_F_SCALAR(ammo_rockets),
+    H2_F_SCALAR(ammo_cells),
+    H2_F_SCALAR(items),
+    H2_F_SCALAR(takedamage),
+    H2_F_SCALAR(chain),
+    H2_F_SCALAR(deadflag),
+    H2_F_VEC(view_ofs),
+    H2_F_SCALAR(button0),
+    H2_F_SCALAR(button1),
+    H2_F_SCALAR(button2),
+    H2_F_SCALAR(impulse),
+    H2_F_SCALAR(fixangle),
+    H2_F_VEC(v_angle),
+    H2_F_SCALAR(idealpitch),
+    H2_F_SCALAR(netname),
+    H2_F_SCALAR(enemy),
+    H2_F_SCALAR(flags),
+    H2_F_SCALAR(colormap),
+    H2_F_SCALAR(team),
+    H2_F_SCALAR(max_health),
+    H2_F_SCALAR(teleport_time),
+    H2_F_SCALAR(armortype),
+    H2_F_SCALAR(armorvalue),
+    H2_F_SCALAR(waterlevel),
+    H2_F_SCALAR(watertype),
+    H2_F_SCALAR(ideal_yaw),
+    H2_F_SCALAR(yaw_speed),
+    H2_F_SCALAR(aiment),
+    H2_F_SCALAR(goalentity),
+    H2_F_SCALAR(spawnflags),
+    H2_F_SCALAR(target),
+    H2_F_SCALAR(targetname),
+    H2_F_SCALAR(dmg_take),
+    H2_F_SCALAR(dmg_save),
+    H2_F_SCALAR(dmg_inflictor),
+    H2_F_SCALAR(owner),
+    H2_F_VEC(movedir),
+    H2_F_SCALAR(message),
+    H2_F_SCALAR(sounds),
+    H2_F_SCALAR(noise),
+    H2_F_SCALAR(noise1),
+    H2_F_SCALAR(noise2),
+    H2_F_SCALAR(noise3),
+#undef H2_F_SCALAR
+#undef H2_F_VEC
+};
+
+static int H2_LookupCanonicalField(const char *name, bool *out_is_vec)
+{
+    if (!name || !name[0]) return -1;
+    for (size_t i = 0; i < q_countof(h2_q1_canonical_fields); i++) {
+        if (!strcmp(h2_q1_canonical_fields[i].name, name)) {
+            if (out_is_vec) *out_is_vec = h2_q1_canonical_fields[i].is_vec;
+            return h2_q1_canonical_fields[i].ofs;
+        }
+    }
+    return -1;
+}
+
+static void H2_PR_RemapFields(void)
+{
+    const int old_fields = q1_pr.progs->entityfields;
+    if (old_fields <= 0 || old_fields > 16384) {
+        return;
+    }
+
+    int *old_to_new = Z_Malloc(sizeof(int) * (size_t)old_fields);
+    for (int i = 0; i < old_fields; i++) {
+        old_to_new[i] = -1;
+    }
+
+    int next_free = (int)(sizeof(q1_entvars_t) / 4);
+
+    // Pass 1: map EV_VECTOR fields (keeping _x/_y/_z contiguous)
+    for (int i = 0; i < q1_pr.progs->numfielddefs; i++) {
+        q1_ddef32_t *d = &q1_pr.fielddefs[i];
+        int type = (int)(d->type & ~Q1_DEF_SAVEGLOBAL);
+        if (type != Q1_EV_VECTOR) continue;
+        int o = (int)d->ofs;
+        if (o < 0 || o + 2 >= old_fields) continue;
+        if (old_to_new[o] >= 0) continue;
+
+        bool is_vec = false;
+        int canon = H2_LookupCanonicalField(Q1_PR_GetString(d->s_name), &is_vec);
+        int target = (canon >= 0 && is_vec) ? canon : next_free;
+        if (target == next_free) {
+            next_free += 3;
+        }
+        old_to_new[o + 0] = target + 0;
+        old_to_new[o + 1] = target + 1;
+        old_to_new[o + 2] = target + 2;
+    }
+
+    // Pass 2: map remaining scalar fields
+    for (int i = 0; i < q1_pr.progs->numfielddefs; i++) {
+        q1_ddef32_t *d = &q1_pr.fielddefs[i];
+        int o = (int)d->ofs;
+        if (o < 0 || o >= old_fields) continue;
+        if (old_to_new[o] >= 0) continue;
+
+        bool is_vec = false;
+        int canon = H2_LookupCanonicalField(Q1_PR_GetString(d->s_name), &is_vec);
+        if (canon >= 0 && !is_vec) {
+            old_to_new[o] = canon;
+        } else {
+            old_to_new[o] = next_free++;
+        }
+    }
+
+    // Pass 3: ensure any unnamed/unreferenced slots also get valid remaps
+    for (int i = 0; i < old_fields; i++) {
+        if (old_to_new[i] < 0) {
+            old_to_new[i] = next_free++;
+        }
+    }
+
+    // Rewrite fielddefs
+    for (int i = 0; i < q1_pr.progs->numfielddefs; i++) {
+        int o = (int)q1_pr.fielddefs[i].ofs;
+        if (o >= 0 && o < old_fields) {
+            q1_pr.fielddefs[i].ofs = (uint32_t)old_to_new[o];
+        }
+    }
+
+    // Identify all EV_FIELD global slots (both declared globaldefs & static OP_LOAD/OP_ADDRESS constants)
+    const int numglobals = q1_pr.progs->numglobals;
+    byte *is_field_global = Z_Mallocz((size_t)numglobals);
+    byte *is_local_slot   = Z_Mallocz((size_t)numglobals);
+
+    for (int i = 0; i < q1_pr.progs->numfunctions; i++) {
+        const q1_dfunction_t *f = &q1_pr.functions[i];
+        if (f->first_statement < 0) continue;
+        int start = f->parm_start;
+        int end   = start + f->locals;
+        if (start < 0) start = 0;
+        if (end > numglobals) end = numglobals;
+        for (int g = start; g < end; g++) {
+            is_local_slot[g] = 1;
+        }
+    }
+
+    for (int i = 0; i < q1_pr.progs->numglobaldefs; i++) {
+        const q1_ddef32_t *gd = &q1_pr.globaldefs[i];
+        int type = (int)(gd->type & ~Q1_DEF_SAVEGLOBAL);
+        if (type == Q1_EV_FIELD && (int)gd->ofs >= 0 && (int)gd->ofs < numglobals) {
+            is_field_global[gd->ofs] = 1;
+        }
+    }
+
+    for (int i = 0; i < q1_pr.progs->numstatements; i++) {
+        const q1_dstatement32_t *st = &q1_pr.statements[i];
+        if ((st->op >= Q1_OP_LOAD_F && st->op <= Q1_OP_LOAD_FNC) ||
+            st->op == Q1_OP_LOAD_I || st->op == Q1_OP_ADDRESS) {
+            int b = st->b;
+            if (b >= Q1_RESERVED_OFS && b < numglobals && !is_local_slot[b]) {
+                is_field_global[b] = 1;
+            }
+        }
+    }
+
+    int32_t *gints = (int32_t *)q1_pr.globals;
+    for (int g = 0; g < numglobals; g++) {
+        if (!is_field_global[g]) continue;
+        int val = gints[g];
+        if (val >= 0 && val < old_fields) {
+            gints[g] = old_to_new[val];
+        }
+    }
+
+    q1_pr.progs->entityfields = next_free;
+    size_t raw_ed_sz = offsetof(q1_edict_t, v) + (size_t)q1_pr.progs->entityfields * 4;
+    q1_pr.edict_size = (int)((raw_ed_sz + 7) & ~((size_t)7));
+
+    Z_Free(is_local_slot);
+    Z_Free(is_field_global);
+    Z_Free(old_to_new);
+}
+
+static int32_t H2_FindGlobalOfs(const char *name)
+{
+    q1_ddef32_t *d = Q1_ED_FindGlobal(name);
+    return d ? (int32_t)d->ofs : -1;
+}
+
+static int H2_FindFieldOfs(const char *name)
+{
+    q1_ddef32_t *d = Q1_ED_FindField(name);
+    return d ? (int)d->ofs : -1;
+}
+
+static q1_func_t H2_FindFuncIdx(const char *name)
+{
+    q1_dfunction_t *f = Q1_ED_FindFunction(name);
+    return f ? (q1_func_t)(f - q1_pr.functions) : 0;
+}
+
+static void H2_PR_BindSymbols(void)
+{
+    memset(&q1_pr.h2_g, -1, sizeof(q1_pr.h2_g));
+    q1_pr.h2_g.fn_ClassChangeWeapon = 0;
+    q1_pr.h2_g.fn_ClientReEnter = 0;
+    memset(&q1_pr.h2_f, -1, sizeof(q1_pr.h2_f));
+    memset(&q1_pr.h2_shadow_globals, 0, sizeof(q1_pr.h2_shadow_globals));
+
+    q1_pr.h2_g.self               = H2_FindGlobalOfs("self");
+    q1_pr.h2_g.other              = H2_FindGlobalOfs("other");
+    q1_pr.h2_g.world              = H2_FindGlobalOfs("world");
+    q1_pr.h2_g.time               = H2_FindGlobalOfs("time");
+    q1_pr.h2_g.frametime          = H2_FindGlobalOfs("frametime");
+    q1_pr.h2_g.newmis             = H2_FindGlobalOfs("newmis");
+    q1_pr.h2_g.force_retouch      = H2_FindGlobalOfs("force_retouch");
+    q1_pr.h2_g.mapname            = H2_FindGlobalOfs("mapname");
+    q1_pr.h2_g.startspot          = H2_FindGlobalOfs("startspot");
+    q1_pr.h2_g.deathmatch         = H2_FindGlobalOfs("deathmatch");
+    q1_pr.h2_g.randomclass        = H2_FindGlobalOfs("randomclass");
+    q1_pr.h2_g.coop               = H2_FindGlobalOfs("coop");
+    q1_pr.h2_g.teamplay           = H2_FindGlobalOfs("teamplay");
+    q1_pr.h2_g.serverflags        = H2_FindGlobalOfs("serverflags");
+    q1_pr.h2_g.total_secrets      = H2_FindGlobalOfs("total_secrets");
+    q1_pr.h2_g.total_monsters     = H2_FindGlobalOfs("total_monsters");
+    q1_pr.h2_g.found_secrets      = H2_FindGlobalOfs("found_secrets");
+    q1_pr.h2_g.killed_monsters    = H2_FindGlobalOfs("killed_monsters");
+    for (int i = 0; i < Q1_NUM_SPAWN_PARMS; i++) {
+        char pname[16];
+        Q_snprintf(pname, sizeof(pname), "parm%d", i + 1);
+        q1_pr.h2_g.parm[i] = H2_FindGlobalOfs(pname);
+    }
+    q1_pr.h2_g.v_forward          = H2_FindGlobalOfs("v_forward");
+    q1_pr.h2_g.v_up               = H2_FindGlobalOfs("v_up");
+    q1_pr.h2_g.v_right            = H2_FindGlobalOfs("v_right");
+    q1_pr.h2_g.trace_allsolid     = H2_FindGlobalOfs("trace_allsolid");
+    q1_pr.h2_g.trace_startsolid   = H2_FindGlobalOfs("trace_startsolid");
+    q1_pr.h2_g.trace_fraction     = H2_FindGlobalOfs("trace_fraction");
+    q1_pr.h2_g.trace_endpos       = H2_FindGlobalOfs("trace_endpos");
+    q1_pr.h2_g.trace_plane_normal = H2_FindGlobalOfs("trace_plane_normal");
+    q1_pr.h2_g.trace_plane_dist   = H2_FindGlobalOfs("trace_plane_dist");
+    q1_pr.h2_g.trace_ent          = H2_FindGlobalOfs("trace_ent");
+    q1_pr.h2_g.trace_inopen       = H2_FindGlobalOfs("trace_inopen");
+    q1_pr.h2_g.trace_inwater      = H2_FindGlobalOfs("trace_inwater");
+    q1_pr.h2_g.msg_entity         = H2_FindGlobalOfs("msg_entity");
+    q1_pr.h2_g.cycle_wrapped      = H2_FindGlobalOfs("cycle_wrapped");
+    q1_pr.h2_g.cl_playerclass     = H2_FindGlobalOfs("cl_playerclass");
+
+    q1_pr.h2_shadow_globals.main              = H2_FindFuncIdx("main");
+    q1_pr.h2_shadow_globals.StartFrame        = H2_FindFuncIdx("StartFrame");
+    q1_pr.h2_shadow_globals.PlayerPreThink    = H2_FindFuncIdx("PlayerPreThink");
+    q1_pr.h2_shadow_globals.PlayerPostThink   = H2_FindFuncIdx("PlayerPostThink");
+    q1_pr.h2_shadow_globals.ClientKill        = H2_FindFuncIdx("ClientKill");
+    q1_pr.h2_shadow_globals.ClientConnect     = H2_FindFuncIdx("ClientConnect");
+    q1_pr.h2_shadow_globals.PutClientInServer = H2_FindFuncIdx("PutClientInServer");
+    q1_pr.h2_shadow_globals.ClientDisconnect  = H2_FindFuncIdx("ClientDisconnect");
+    q1_pr.h2_shadow_globals.SetNewParms       = H2_FindFuncIdx("SetNewParms");
+    q1_pr.h2_shadow_globals.SetChangeParms    = H2_FindFuncIdx("SetChangeParms");
+    q1_pr.h2_g.fn_ClassChangeWeapon           = H2_FindFuncIdx("ClassChangeWeapon");
+    q1_pr.h2_g.fn_ClientReEnter               = H2_FindFuncIdx("ClientReEnter");
+
+    /* Bind Hexen II extra entity fields */
+    q1_pr.h2_f.drawflags        = H2_FindFieldOfs("drawflags");
+    q1_pr.h2_f.abslight         = H2_FindFieldOfs("abslight");
+    q1_pr.h2_f.scale            = H2_FindFieldOfs("scale");
+    q1_pr.h2_f.hull             = H2_FindFieldOfs("hull");
+    q1_pr.h2_f.movechain        = H2_FindFieldOfs("movechain");
+    q1_pr.h2_f.chainmoved       = H2_FindFieldOfs("chainmoved");
+    q1_pr.h2_f.playerclass      = H2_FindFieldOfs("playerclass");
+    q1_pr.h2_f.level            = H2_FindFieldOfs("level");
+    q1_pr.h2_f.intelligence     = H2_FindFieldOfs("intelligence");
+    q1_pr.h2_f.wisdom           = H2_FindFieldOfs("wisdom");
+    q1_pr.h2_f.strength         = H2_FindFieldOfs("strength");
+    q1_pr.h2_f.dexterity        = H2_FindFieldOfs("dexterity");
+    q1_pr.h2_f.bluemana         = H2_FindFieldOfs("bluemana");
+    q1_pr.h2_f.greenmana        = H2_FindFieldOfs("greenmana");
+    q1_pr.h2_f.experience       = H2_FindFieldOfs("experience");
+
+    static const char *const kArtiFields[H2_NUM_ARTIFACTS] = {
+        "cnt_torch", "cnt_h_boost", "cnt_sh_boost", "cnt_mana_boost", "cnt_teleport",
+        "cnt_tome", "cnt_summon", "cnt_invisibility", "cnt_glyph", "cnt_haste",
+        "cnt_blast", "cnt_polymorph", "cnt_flight", "cnt_cubeofforce", "cnt_invincibility"
+    };
+    for (int i = 0; i < H2_NUM_ARTIFACTS; i++) {
+        q1_pr.h2_f.cnt_artifacts[i] = H2_FindFieldOfs(kArtiFields[i]);
+    }
+    q1_pr.h2_f.artifact_active  = H2_FindFieldOfs("artifact_active");
+    q1_pr.h2_f.artifact_low     = H2_FindFieldOfs("artifact_low");
+    q1_pr.h2_f.cameramode       = H2_FindFieldOfs("cameramode");
+    q1_pr.h2_f.hasted           = H2_FindFieldOfs("hasted");
+    q1_pr.h2_f.inventory        = H2_FindFieldOfs("inventory");
+    q1_pr.h2_f.rings_active     = H2_FindFieldOfs("rings_active");
+    q1_pr.h2_f.rings_low        = H2_FindFieldOfs("rings_low");
+    q1_pr.h2_f.armor[0]         = H2_FindFieldOfs("armor_helmet");
+    q1_pr.h2_f.armor[1]         = H2_FindFieldOfs("armor_amulet");
+    q1_pr.h2_f.armor[2]         = H2_FindFieldOfs("armor_breastplate");
+    q1_pr.h2_f.armor[3]         = H2_FindFieldOfs("armor_bracer");
+    q1_pr.h2_f.ring_t[0]        = H2_FindFieldOfs("ring_flight");
+    q1_pr.h2_f.ring_t[1]        = H2_FindFieldOfs("ring_water");
+    q1_pr.h2_f.ring_t[2]        = H2_FindFieldOfs("ring_turning");
+    q1_pr.h2_f.ring_t[3]        = H2_FindFieldOfs("ring_regeneration");
+    for (int i = 0; i < 8; i++) {
+        char pname[20];
+        Q_snprintf(pname, sizeof(pname), "puzzle_inv%d", i + 1);
+        q1_pr.h2_f.puzzle_inv[i] = H2_FindFieldOfs(pname);
+    }
+    q1_pr.h2_f.max_mana         = H2_FindFieldOfs("max_mana");
+    q1_pr.h2_f.friction         = H2_FindFieldOfs("friction");
+    q1_pr.h2_f.idealroll        = H2_FindFieldOfs("idealroll");
+    q1_pr.h2_f.light_level      = H2_FindFieldOfs("light_level");
+    q1_pr.h2_f.flags2           = H2_FindFieldOfs("flags2");
+    q1_pr.h2_f.rings            = H2_FindFieldOfs("rings");
+    q1_pr.h2_f.thingtype        = H2_FindFieldOfs("thingtype");
+
+    q1_pr.global_struct = &q1_pr.h2_shadow_globals;
+    Q1_PR_SyncH2GlobalsOut();
+}
+
+void Q1_PR_SyncH2GlobalsIn(void)
+{
+    if (!q1_pr.is_hexen2 || !q1_pr.globals || !q1_pr.progs) return;
+    const int n = q1_pr.progs->numglobals;
+    const q1_globalvars_t *s = &q1_pr.h2_shadow_globals;
+    const h2_global_ofs_t *g = &q1_pr.h2_g;
+    int32_t *gi = (int32_t *)q1_pr.globals;
+    float   *gf = q1_pr.globals;
+
+#define H2_IN_I(ofs, val) do { if ((ofs) >= 0 && (ofs) < n) gi[(ofs)] = (val); } while (0)
+#define H2_IN_F(ofs, val) do { if ((ofs) >= 0 && (ofs) < n) gf[(ofs)] = (val); } while (0)
+#define H2_IN_V(ofs, vec) do { if ((ofs) >= 0 && (ofs) + 2 < n) { gf[(ofs)+0] = (vec)[0]; gf[(ofs)+1] = (vec)[1]; gf[(ofs)+2] = (vec)[2]; } } while (0)
+
+    H2_IN_I(g->self, s->self);
+    H2_IN_I(g->other, s->other);
+    H2_IN_I(g->world, s->world);
+    H2_IN_F(g->time, s->time);
+    H2_IN_F(g->frametime, s->frametime);
+    H2_IN_F(g->force_retouch, s->force_retouch);
+    H2_IN_I(g->mapname, s->mapname);
+    H2_IN_F(g->deathmatch, s->deathmatch);
+    H2_IN_F(g->coop, s->coop);
+    H2_IN_F(g->teamplay, s->teamplay);
+    H2_IN_F(g->serverflags, s->serverflags);
+    H2_IN_F(g->total_secrets, s->total_secrets);
+    H2_IN_F(g->total_monsters, s->total_monsters);
+    H2_IN_F(g->found_secrets, s->found_secrets);
+    H2_IN_F(g->killed_monsters, s->killed_monsters);
+    const float *sp = &s->parm1;
+    for (int i = 0; i < Q1_NUM_SPAWN_PARMS; i++) {
+        H2_IN_F(g->parm[i], sp[i]);
+    }
+    H2_IN_V(g->v_forward, s->v_forward);
+    H2_IN_V(g->v_up, s->v_up);
+    H2_IN_V(g->v_right, s->v_right);
+    H2_IN_F(g->trace_allsolid, s->trace_allsolid);
+    H2_IN_F(g->trace_startsolid, s->trace_startsolid);
+    H2_IN_F(g->trace_fraction, s->trace_fraction);
+    H2_IN_V(g->trace_endpos, s->trace_endpos);
+    H2_IN_V(g->trace_plane_normal, s->trace_plane_normal);
+    H2_IN_F(g->trace_plane_dist, s->trace_plane_dist);
+    H2_IN_I(g->trace_ent, s->trace_ent);
+    H2_IN_F(g->trace_inopen, s->trace_inopen);
+    H2_IN_F(g->trace_inwater, s->trace_inwater);
+    H2_IN_I(g->msg_entity, s->msg_entity);
+
+#undef H2_IN_I
+#undef H2_IN_F
+#undef H2_IN_V
+}
+
+void Q1_PR_SyncH2GlobalsOut(void)
+{
+    if (!q1_pr.is_hexen2 || !q1_pr.globals || !q1_pr.progs) return;
+    const int n = q1_pr.progs->numglobals;
+    q1_globalvars_t *s = &q1_pr.h2_shadow_globals;
+    const h2_global_ofs_t *g = &q1_pr.h2_g;
+    const int32_t *gi = (const int32_t *)q1_pr.globals;
+    const float   *gf = q1_pr.globals;
+
+#define H2_OUT_I(ofs, dst) do { if ((ofs) >= 0 && (ofs) < n) (dst) = gi[(ofs)]; } while (0)
+#define H2_OUT_F(ofs, dst) do { if ((ofs) >= 0 && (ofs) < n) (dst) = gf[(ofs)]; } while (0)
+#define H2_OUT_V(ofs, vec) do { if ((ofs) >= 0 && (ofs) + 2 < n) { (vec)[0] = gf[(ofs)+0]; (vec)[1] = gf[(ofs)+1]; (vec)[2] = gf[(ofs)+2]; } } while (0)
+
+    H2_OUT_I(g->self, s->self);
+    H2_OUT_I(g->other, s->other);
+    H2_OUT_I(g->world, s->world);
+    H2_OUT_F(g->time, s->time);
+    H2_OUT_F(g->frametime, s->frametime);
+    H2_OUT_F(g->force_retouch, s->force_retouch);
+    H2_OUT_I(g->mapname, s->mapname);
+    H2_OUT_F(g->deathmatch, s->deathmatch);
+    H2_OUT_F(g->coop, s->coop);
+    H2_OUT_F(g->teamplay, s->teamplay);
+    H2_OUT_F(g->serverflags, s->serverflags);
+    H2_OUT_F(g->total_secrets, s->total_secrets);
+    H2_OUT_F(g->total_monsters, s->total_monsters);
+    H2_OUT_F(g->found_secrets, s->found_secrets);
+    H2_OUT_F(g->killed_monsters, s->killed_monsters);
+    float *sp = &s->parm1;
+    for (int i = 0; i < Q1_NUM_SPAWN_PARMS; i++) {
+        H2_OUT_F(g->parm[i], sp[i]);
+    }
+    H2_OUT_V(g->v_forward, s->v_forward);
+    H2_OUT_V(g->v_up, s->v_up);
+    H2_OUT_V(g->v_right, s->v_right);
+    H2_OUT_F(g->trace_allsolid, s->trace_allsolid);
+    H2_OUT_F(g->trace_startsolid, s->trace_startsolid);
+    H2_OUT_F(g->trace_fraction, s->trace_fraction);
+    H2_OUT_V(g->trace_endpos, s->trace_endpos);
+    H2_OUT_V(g->trace_plane_normal, s->trace_plane_normal);
+    H2_OUT_F(g->trace_plane_dist, s->trace_plane_dist);
+    H2_OUT_I(g->trace_ent, s->trace_ent);
+    H2_OUT_F(g->trace_inopen, s->trace_inopen);
+    H2_OUT_F(g->trace_inwater, s->trace_inwater);
+    H2_OUT_I(g->msg_entity, s->msg_entity);
+
+#undef H2_OUT_I
+#undef H2_OUT_F
+#undef H2_OUT_V
+}
+
+float H2_E_GetFloat(const q1_edict_t *ed, int field_ofs, float def_val)
+{
+    if (!ed || field_ofs < 0 || !q1_pr.progs || field_ofs >= q1_pr.progs->entityfields) {
+        return def_val;
+    }
+    return ((const float *)&ed->v)[field_ofs];
+}
+
+void H2_E_SetFloat(q1_edict_t *ed, int field_ofs, float val)
+{
+    if (!ed || field_ofs < 0 || !q1_pr.progs || field_ofs >= q1_pr.progs->entityfields) {
+        return;
+    }
+    ((float *)&ed->v)[field_ofs] = val;
+}
+
+int32_t H2_E_GetInt(const q1_edict_t *ed, int field_ofs)
+{
+    if (!ed || field_ofs < 0 || !q1_pr.progs || field_ofs >= q1_pr.progs->entityfields) {
+        return 0;
+    }
+    return ((const int32_t *)&ed->v)[field_ofs];
+}
+
+void H2_E_SetInt(q1_edict_t *ed, int field_ofs, int32_t val)
+{
+    if (!ed || field_ofs < 0 || !q1_pr.progs || field_ofs >= q1_pr.progs->entityfields) {
+        return;
+    }
+    ((int32_t *)&ed->v)[field_ofs] = val;
+}
+
+const char *H2_E_GetString(const q1_edict_t *ed, int field_ofs)
+{
+    int32_t s = H2_E_GetInt(ed, field_ofs);
+    return s ? Q1_PR_GetString(s) : "";
 }
 
 static bool Q1_CheckSection(int32_t ofs, int32_t count, size_t elem_size, size_t total_len)
@@ -475,7 +981,19 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
         return false;
     }
 
-    if (hdr->crc != Q1_PROGHEADER_CRC) {
+    const bool is_hexen2 = Com_GameIsHexen2() ||
+                           hdr->crc == H2_PROGHEADER_CRC_111 ||
+                           hdr->crc == H2_PROGHEADER_CRC_MP ||
+                           hdr->crc == H2_PROGHEADER_CRC_103;
+
+    if (is_hexen2) {
+        if (hdr->crc != H2_PROGHEADER_CRC_111 &&
+            hdr->crc != H2_PROGHEADER_CRC_MP &&
+            hdr->crc != H2_PROGHEADER_CRC_103) {
+            Com_WPrintf("Q1_PR_LoadProgs: Hexen II progs.dat CRC %d differs from standard 38488/26905/14046 (continuing)\n",
+                        hdr->crc);
+        }
+    } else if (hdr->crc != Q1_PROGHEADER_CRC) {
         Com_WPrintf("Q1_PR_LoadProgs: progs.dat header CRC %d differs from standard %d (continuing)\n",
                     hdr->crc, Q1_PROGHEADER_CRC);
     }
@@ -494,8 +1012,8 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
         return false;
     }
 
-    if (hdr->numglobals < (int32_t)(sizeof(q1_globalvars_t) / 4) ||
-        hdr->entityfields < (int32_t)(sizeof(q1_entvars_t) / 4) ||
+    if (hdr->numglobals < (is_hexen2 ? 32 : (int32_t)(sizeof(q1_globalvars_t) / 4)) ||
+        hdr->entityfields < (is_hexen2 ? 16 : (int32_t)(sizeof(q1_entvars_t) / 4)) ||
         hdr->entityfields > 16384 ||
         hdr->numfunctions < 1 || hdr->numstatements < 1) {
         Com_EPrintf("Q1_PR_LoadProgs: invalid global/entity field counts\n");
@@ -577,6 +1095,7 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
     q1_pr.progs = hdr;
     q1_pr.crc = crc;
     q1_pr.is_32bit = is_32bit;
+    q1_pr.is_hexen2 = is_hexen2;
     q1_pr.functions = (q1_dfunction_t *)(copy + hdr->ofs_functions);
     q1_pr.strings = (char *)(copy + hdr->ofs_strings);
     q1_pr.strings_size = hdr->numstrings;
@@ -584,7 +1103,7 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
     q1_pr.fielddefs = fdefs32;
     q1_pr.statements = stmts32;
     q1_pr.global_struct = (q1_globalvars_t *)(copy + hdr->ofs_globals);
-    q1_pr.globals = (float *)q1_pr.global_struct;
+    q1_pr.globals = (float *)(copy + hdr->ofs_globals);
 
     // Ensure strings lump is NUL-terminated at end
     if (q1_pr.strings_size > 0) {
@@ -608,6 +1127,21 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
         ((int32_t *)q1_pr.globals)[i] = (int32_t)LittleLong(((uint32_t *)q1_pr.globals)[i]);
     }
 #endif
+
+    if (is_hexen2) {
+        // Normalize HexenC calling convention (OP_CALL1..8 pass inline b/c -> PARM0/PARM1)
+        // and HexenC RAND0..RANDV2 default destination (c==0 -> OFS_RETURN).
+        for (int i = 0; i < hdr->numstatements; i++) {
+            uint32_t op = q1_pr.statements[i].op;
+            if (op >= Q1_OP_CALL1 && op <= Q1_OP_CALL8) {
+                q1_pr.statements[i].op = H2_OP_CALL1H + (op - Q1_OP_CALL1);
+            } else if (op >= Q1_OP_RAND0 && op <= Q1_OP_RANDV2 && q1_pr.statements[i].c == 0) {
+                q1_pr.statements[i].c = Q1_OFS_RETURN;
+            }
+        }
+        H2_PR_RemapFields();
+        H2_PR_BindSymbols();
+    }
 
     // Probe optional mod fields & callbacks
     q1_ddef32_t *f_alpha      = Q1_ED_FindField("alpha");
@@ -859,6 +1393,9 @@ const char *Q1_ED_ParseGlobals(const char *data)
             Com_Error(ERR_DROP, "Q1_ED_ParseGlobals: EOF without closing brace");
         }
         if (token[0] == '}') {
+            if (q1_pr.is_hexen2) {
+                Q1_PR_SyncH2GlobalsOut();
+            }
             return data;
         }
         Q_strlcpy(keyname, token, sizeof(keyname));
@@ -996,6 +1533,9 @@ static const char *Q1_PR_UglyValueString(int type, const q1_eval_t *val, char *b
 void Q1_ED_WriteGlobals(qhandle_t f)
 {
     char valbuf[512];
+    if (q1_pr.is_hexen2) {
+        Q1_PR_SyncH2GlobalsIn();
+    }
     FS_FPrintf(f, "{\n");
     for (int i = 0; i < q1_pr.progs->numglobaldefs; i++) {
         q1_ddef32_t *def = &q1_pr.globaldefs[i];
@@ -1147,6 +1687,10 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
             Q1_ED_Print(Q1_PROG_TO_EDICT(q1_pr.global_struct->self));
         }
         Q1_PR_RunError("NULL or invalid function %d", fnum);
+    }
+
+    if (q1_pr.is_hexen2) {
+        Q1_PR_SyncH2GlobalsIn();
     }
 
     q1_dfunction_t *f = &q1_pr.functions[fnum];
@@ -1387,6 +1931,40 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
             s += st->a - 1;
             break;
 
+        case H2_OP_CALL8H:
+        case H2_OP_CALL7H:
+        case H2_OP_CALL6H:
+        case H2_OP_CALL5H:
+        case H2_OP_CALL4H:
+        case H2_OP_CALL3H:
+        case H2_OP_CALL2H: {
+            int32_t *g = (int32_t *)q1_pr.globals;
+            uint32_t rc = (uint32_t)st->c;
+            if (rc + 2 < (uint32_t)numglobals) {
+                g[Q1_OFS_PARM1 + 0] = g[rc + 0];
+                g[Q1_OFS_PARM1 + 1] = g[rc + 1];
+                g[Q1_OFS_PARM1 + 2] = g[rc + 2];
+            } else if (rc < (uint32_t)numglobals) {
+                g[Q1_OFS_PARM1 + 0] = g[rc + 0];
+                g[Q1_OFS_PARM1 + 1] = 0;
+                g[Q1_OFS_PARM1 + 2] = 0;
+            }
+        }
+        /* fallthrough */
+        case H2_OP_CALL1H: {
+            int32_t *g = (int32_t *)q1_pr.globals;
+            uint32_t rb = (uint32_t)st->b;
+            if (rb + 2 < (uint32_t)numglobals) {
+                g[Q1_OFS_PARM0 + 0] = g[rb + 0];
+                g[Q1_OFS_PARM0 + 1] = g[rb + 1];
+                g[Q1_OFS_PARM0 + 2] = g[rb + 2];
+            } else if (rb < (uint32_t)numglobals) {
+                g[Q1_OFS_PARM0 + 0] = g[rb + 0];
+                g[Q1_OFS_PARM0 + 1] = 0;
+                g[Q1_OFS_PARM0 + 2] = 0;
+            }
+        }
+        /* fallthrough */
         case Q1_OP_CALL0:
         case Q1_OP_CALL1:
         case Q1_OP_CALL2:
@@ -1396,17 +1974,30 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
         case Q1_OP_CALL6:
         case Q1_OP_CALL7:
         case Q1_OP_CALL8: {
-            q1_pr.argc = (int)(op - Q1_OP_CALL0);
+            if (op >= H2_OP_CALL1H && op <= H2_OP_CALL8H) {
+                q1_pr.argc = (int)(op - H2_OP_CALL1H + 1);
+            } else {
+                q1_pr.argc = (int)(op - Q1_OP_CALL0);
+            }
             if (!a->function || a->function < 0 || a->function >= q1_pr.progs->numfunctions) {
                 Q1_PR_RunError("NULL or invalid function call (%d)", a->function);
             }
             q1_dfunction_t *newf = &q1_pr.functions[a->function];
             if (newf->first_statement < 0) {
                 int builtin_idx = -newf->first_statement;
-                if (builtin_idx >= q1_pr_numbuiltins || !q1_pr_builtins[builtin_idx]) {
-                    Q1_PR_RunError("Bad builtin call number %d", builtin_idx);
+                if (q1_pr.is_hexen2) {
+                    if (builtin_idx >= h2_pr_numbuiltins || !h2_pr_builtins[builtin_idx]) {
+                        Q1_PR_RunError("Bad Hexen II builtin call number %d", builtin_idx);
+                    }
+                    Q1_PR_SyncH2GlobalsOut();
+                    h2_pr_builtins[builtin_idx]();
+                    Q1_PR_SyncH2GlobalsIn();
+                } else {
+                    if (builtin_idx >= q1_pr_numbuiltins || !q1_pr_builtins[builtin_idx]) {
+                        Q1_PR_RunError("Bad builtin call number %d", builtin_idx);
+                    }
+                    q1_pr_builtins[builtin_idx]();
                 }
-                q1_pr_builtins[builtin_idx]();
                 break;
             }
             s = Q1_PR_EnterFunction(newf);
@@ -1428,18 +2019,96 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
             }
             s = Q1_PR_LeaveFunction();
             if (q1_pr.depth == exitdepth) {
+                if (q1_pr.is_hexen2) {
+                    Q1_PR_SyncH2GlobalsOut();
+                }
                 return;
             }
             break;
         }
 
         case Q1_OP_STATE: {
-            q1_edict_t *ed = Q1_PROG_TO_EDICT(q1_pr.global_struct->self);
-            ed->v.nextthink = q1_pr.global_struct->time + 0.1f;
+            int32_t self_ofs = q1_pr.is_hexen2 && q1_pr.h2_g.self >= 0
+                                   ? ((int32_t *)q1_pr.globals)[q1_pr.h2_g.self]
+                                   : q1_pr.global_struct->self;
+            float cur_time = q1_pr.is_hexen2 && q1_pr.h2_g.time >= 0
+                                 ? q1_pr.globals[q1_pr.h2_g.time]
+                                 : q1_pr.global_struct->time;
+            q1_edict_t *ed = Q1_PROG_TO_EDICT(self_ofs);
+            ed->v.nextthink = cur_time + (q1_pr.is_hexen2 ? 0.05f : 0.1f);
             if (a->_float != ed->v.frame) {
                 ed->v.frame = a->_float;
             }
             ed->v.think = b->function;
+            break;
+        }
+
+        case H2_OP_CSTATE:
+        case H2_OP_CWSTATE: {
+            int32_t self_ofs = q1_pr.is_hexen2 && q1_pr.h2_g.self >= 0
+                                   ? ((int32_t *)q1_pr.globals)[q1_pr.h2_g.self]
+                                   : q1_pr.global_struct->self;
+            float cur_time = q1_pr.is_hexen2 && q1_pr.h2_g.time >= 0
+                                 ? q1_pr.globals[q1_pr.h2_g.time]
+                                 : q1_pr.global_struct->time;
+            q1_edict_t *ed = Q1_PROG_TO_EDICT(self_ofs);
+            float first = a->_float;
+            float last  = b->_float;
+            float lo = (first < last) ? first : last;
+            float hi = (first < last) ? last  : first;
+            float step = (first > last) ? -1.0f : 1.0f;
+            float *frame_ptr = (op == H2_OP_CWSTATE) ? &ed->v.weaponframe : &ed->v.frame;
+            float fr = *frame_ptr;
+            float wrapped = 0.0f;
+
+            ed->v.nextthink = cur_time + (q1_pr.is_hexen2 ? 0.05f : 0.1f);
+            ed->v.think = (q1_func_t)(q1_pr.xfunction - q1_pr.functions);
+
+            if (fr < lo || fr > hi) {
+                fr = first;
+            } else {
+                fr += step;
+                if (fr < lo || fr > hi) {
+                    wrapped = 1.0f;
+                    fr = first;
+                }
+            }
+            *frame_ptr = fr;
+            if (q1_pr.is_hexen2 && q1_pr.h2_g.cycle_wrapped >= 0 && q1_pr.h2_g.cycle_wrapped < numglobals) {
+                q1_pr.globals[q1_pr.h2_g.cycle_wrapped] = wrapped;
+            }
+            break;
+        }
+
+        case H2_OP_FETCH_GBL_F:
+        case H2_OP_FETCH_GBL_S:
+        case H2_OP_FETCH_GBL_E:
+        case H2_OP_FETCH_GBL_FNC: {
+            int idx = (int)b->_float;
+            int base = st->a;
+            if (base < 1 || base >= numglobals) {
+                Q1_PR_RunError("FETCH_GBL base %d out of range", base);
+            }
+            uint32_t max_idx = (uint32_t)((int32_t *)q1_pr.globals)[base - 1];
+            if ((uint32_t)idx > max_idx || base + idx >= numglobals) {
+                Q1_PR_RunError("FETCH_GBL index %d out of bounds (max %u)", idx, max_idx);
+            }
+            c->_int = ((int32_t *)q1_pr.globals)[base + idx];
+            break;
+        }
+        case H2_OP_FETCH_GBL_V: {
+            int idx = (int)b->_float;
+            int base = st->a;
+            if (base < 1 || base >= numglobals) {
+                Q1_PR_RunError("FETCH_GBL_V base %d out of range", base);
+            }
+            uint32_t max_idx = (uint32_t)((int32_t *)q1_pr.globals)[base - 1];
+            if ((uint32_t)idx > max_idx || base + idx * 3 + 2 >= numglobals) {
+                Q1_PR_RunError("FETCH_GBL_V index %d out of bounds (max %u)", idx, max_idx);
+            }
+            c->vector[0] = q1_pr.globals[base + idx * 3 + 0];
+            c->vector[1] = q1_pr.globals[base + idx * 3 + 1];
+            c->vector[2] = q1_pr.globals[base + idx * 3 + 2];
             break;
         }
 
@@ -1504,7 +2173,10 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
         }
         case Q1_OP_THINKTIME: {
             q1_edict_t *ed = Q1_PROG_TO_EDICT(a->edict);
-            ed->v.nextthink = q1_pr.global_struct->time + b->_float;
+            float cur_time = q1_pr.is_hexen2 && q1_pr.h2_g.time >= 0
+                                 ? q1_pr.globals[q1_pr.h2_g.time]
+                                 : q1_pr.global_struct->time;
+            ed->v.nextthink = cur_time + b->_float;
             break;
         }
         case Q1_OP_BITSETSTORE_F:  b->_float = (float)((int32_t)b->_float | (int32_t)a->_float); break;

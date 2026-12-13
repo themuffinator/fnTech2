@@ -60,6 +60,7 @@ unsigned Sys_Milliseconds(void)
     return (unsigned)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
 #endif
 }
+bool Com_GameIsHexen2(void) { return false; }
 void Q1_NET_GetServerInfoCallback(q1_net_server_info_t *out) { if (out) memset(out, 0, sizeof(*out)); }
 void Q1_NET_GetPlayerInfoCallback(int p, char *n, size_t nc, int *c, int *f, int *t,
                                   char *a, size_t ac, bool *found)

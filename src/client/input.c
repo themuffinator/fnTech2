@@ -2077,7 +2077,7 @@ static void CL_SendReliable(void)
 
 void CL_SendCmd(void)
 {
-    if (Com_GameIsQ1() || Com_GameIsUfoAI()) {
+    if (Com_GameUsesQ1Runtime() || Com_GameIsUfoAI()) {
         return;
     }
 

@@ -1395,7 +1395,7 @@ float VK_World_LightmapModulate(void)
     }
     float mod = Cvar_ClampValue(vk_gl_modulate, 0, 1e6f) *
                 Cvar_ClampValue(vk_gl_modulate_world, 0, 1e6f);
-    if (Com_GameIsQ1() && !Q1_CL_OverbrightEnabled()) {
+    if (Com_GameUsesQ1Runtime() && !Q1_CL_OverbrightEnabled()) {
         mod *= 0.5f;
     }
     return mod;
@@ -1416,7 +1416,7 @@ float VK_World_EntityModulate(void)
     }
     float mod = Cvar_ClampValue(vk_gl_modulate, 0, 1e6f) *
                 Cvar_ClampValue(vk_gl_modulate_entities, 0, 1e6f);
-    if (Com_GameIsQ1() && !Q1_CL_OverbrightEnabled()) {
+    if (Com_GameUsesQ1Runtime() && !Q1_CL_OverbrightEnabled()) {
         mod *= 0.5f;
     }
     return mod;
@@ -4429,7 +4429,7 @@ void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3
             vkDeviceWaitIdle(vk_world.ctx->device);
         }
         VK_World_UnsetSky();
-        if (Com_GameIsQ1() && (!vk_drawsky || vk_drawsky->integer)) {
+        if (Com_GameUsesQ1Runtime() && (!vk_drawsky || vk_drawsky->integer)) {
             VK_World_SetupQ1ClassicSky();
         }
         return;
@@ -4445,7 +4445,7 @@ void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3
     }
 
     char resolved_face_paths[VK_WORLD_SKY_FACE_COUNT][MAX_QPATH];
-    const bool is_q1 = Com_GameIsQ1();
+    const bool is_q1 = Com_GameUsesQ1Runtime();
     const bool is_dk = Com_GameIsDaikatana();
     const bool is_anox = Com_GameIsAnachronox();
     bool is_sof_sky = false;

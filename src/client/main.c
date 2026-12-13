@@ -841,7 +841,7 @@ This is also called on Com_Error, so it shouldn't cause any errors
 */
 void CL_Disconnect(error_type_t type)
 {
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         Q1_CL_Disconnect();
         return;
     }
@@ -2616,7 +2616,7 @@ void CL_RestartFilesystem(bool total)
         UI_OpenMenu(UIMENU_DEFAULT);
         OGG_Play();
     } else if (cls_state >= ca_loading && cls_state <= ca_active) {
-        if (Com_GameIsQ1()) {
+        if (Com_GameUsesQ1Runtime()) {
             Q1_CL_RegisterMedia();
         } else {
             CL_LoadState(LOAD_MAP);
@@ -2692,7 +2692,7 @@ void CL_RestartRefresh(bool total)
         return;
     }
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         Q1_CL_RegisterMedia();
     }
 
@@ -2700,7 +2700,7 @@ void CL_RestartRefresh(bool total)
         UI_OpenMenu(UIMENU_DEFAULT);
         OGG_Play();
     } else if (cls_state >= ca_loading && cls_state <= ca_active) {
-        if (!Com_GameIsQ1()) {
+        if (!Com_GameUsesQ1Runtime()) {
             CL_LoadState(LOAD_MAP);
             CL_PrepRefresh();
             CL_LoadState(LOAD_NONE);
@@ -3077,7 +3077,7 @@ static void CL_InitLocal(void)
                 Cmd_Register(single);
             }
         }
-    } else if (Com_GameIsQ1()) {
+    } else if (Com_GameUsesQ1Runtime()) {
         for (const cmdreg_t *reg = c_client; reg->name; reg++) {
             if (!strcmp(reg->name, "pause") || !strcmp(reg->name, "say") ||
                 !strcmp(reg->name, "say_team") || !strcmp(reg->name, "kill") ||
@@ -3475,7 +3475,7 @@ void CL_InvalidateSaveScan(void)
 
 static void CL_SetQ1PausedState(bool paused)
 {
-    if (!Com_GameIsQ1() || !q1_sv.active)
+    if (!Com_GameUsesQ1Runtime() || !q1_sv.active)
         return;
     q1_sv.paused = paused;
     q1_cl.paused = paused;
@@ -3496,7 +3496,7 @@ void CL_NotifySaveLoadStarting(void)
     cl_loadpause_active = true;
     cl_loadpause_waiting_key = false;
 
-    if (Com_GameIsQ1() && q1_sv.active) {
+    if (Com_GameUsesQ1Runtime() && q1_sv.active) {
         q1_sv.paused = true;
     }
     // For Q2/Q2RE/standalone, keep sv_paused=0 while connecting/precaching so
@@ -3513,13 +3513,13 @@ void CL_NotifySaveLoadFrameRendered(void)
     if (mode <= 1 || Com_HeadlessMode() == 1) {
         cl_loadpause_active = false;
         cl_loadpause_waiting_key = false;
-        if (Com_GameIsQ1())
+        if (Com_GameUsesQ1Runtime())
             CL_SetQ1PausedState(false);
         else
             CL_CheckForPause();
     } else {
         cl_loadpause_waiting_key = true;
-        if (Com_GameIsQ1()) {
+        if (Com_GameUsesQ1Runtime()) {
             CL_SetQ1PausedState(true);
         } else if (!cl_paused->integer || !sv_paused->integer) {
             Cvar_Set("cl_paused", "1");
@@ -3551,7 +3551,7 @@ bool CL_TryDismissLoadPause(int key, bool down)
 
     cl_loadpause_active = false;
     cl_loadpause_waiting_key = false;
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         CL_SetQ1PausedState(false);
     } else {
         Cvar_Set("cl_paused", "0");
@@ -3580,14 +3580,14 @@ void CL_CheckForPause(void)
         if (cl_paused->integer == 0) {
             Cvar_Set("cl_paused", "1");
         }
-        if (Com_GameIsQ1() && q1_sv.active && !q1_sv.paused &&
+        if (Com_GameUsesQ1Runtime() && q1_sv.active && !q1_sv.paused &&
             (cl_loadpause_active || unfocus_pause)) {
             CL_SetQ1PausedState(true);
         }
     } else if (cl_paused->integer == 1) {
         // only resume after automatic pause
         Cvar_Set("cl_paused", "0");
-        if (Com_GameIsQ1() && q1_sv.active && q1_sv.paused && !cl_loadpause_active) {
+        if (Com_GameUsesQ1Runtime() && q1_sv.active && q1_sv.paused && !cl_loadpause_active) {
             CL_SetQ1PausedState(false);
         }
     }
@@ -3933,7 +3933,7 @@ unsigned CL_Frame(unsigned msec)
         return (unsigned)(CL_NextWakeupUsec() / 1000ULL);
     }
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         // read user intentions
         CL_UpdateCmd(main_extra);
 
@@ -4080,7 +4080,7 @@ bool CL_ProcessEvents(void)
 
     IN_Frame();
 
-    if (!Com_GameIsQ1() && !Com_GameIsUfoAI()) {
+    if (!Com_GameUsesQ1Runtime() && !Com_GameIsUfoAI()) {
         NET_GetPackets(NS_CLIENT, CL_PacketEvent);
     }
 
@@ -4088,7 +4088,7 @@ bool CL_ProcessEvents(void)
     Cbuf_Execute(&cmd_buffer);
     Cbuf_Execute(&cl_cmdbuf);
 
-    if (!Com_GameIsQ1() && !Com_GameIsUfoAI()) {
+    if (!Com_GameUsesQ1Runtime() && !Com_GameIsUfoAI()) {
         HTTP_RunDownloads();
 
         CL_GTV_Run();
@@ -4185,7 +4185,7 @@ void CL_Init(void)
 
     IN_Init();
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         Q1_CL_Init();
     } else if (Com_GameIsHeretic2()) {
         H2_CL_Init();
@@ -4255,7 +4255,7 @@ void CL_Shutdown(void)
 
     if (Com_GameIsUfoAI()) {
         UFOAI_Shutdown();
-    } else if (Com_GameIsQ1()) {
+    } else if (Com_GameUsesQ1Runtime()) {
         Q1_CL_Shutdown();
     } else {
         if (Com_GameIsHeretic2()) {

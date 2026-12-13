@@ -104,7 +104,10 @@ common_src = [
   'src/q1/q1_sv_main.c',
   'src/q1/q1_effectinfo.c',
   'src/q1/q1_loc.c',
+  'src/q1/h2_strings.c',
+  'src/q1/h2_pr_cmds.c',
 
+  'inc/q1/h2_defs.h',
   'inc/q1/q1_bsp.h',
   'inc/q1/q1_client.h',
   'inc/q1/q1_defs.h',
@@ -240,6 +243,9 @@ client_src = [
   'src/q1/q1_menu.c',
   'src/q1/q1_sbar.c',
   'src/q1/q1_slist.c',
+  'src/q1/h2_effects.c',
+  'src/q1/h2_sbar.c',
+  'src/q1/h2_menu.c',
   'src/client/client.h',
   'src/client/cgame_classic.h',
   'src/common/async.c',
@@ -1399,6 +1405,8 @@ if get_option('unit-tests')
     'src/q1/q1_loc.c',
     'src/q1/q1_csqc.c',
     'src/q1/q1_slist.c',
+    'src/q1/h2_strings.c',
+    'src/q1/h2_pr_cmds.c',
     'src/common/crc.c',
     'src/common/math.c',
     'src/common/sizebuf.c',
@@ -1470,6 +1478,32 @@ if get_option('unit-tests')
     install: false,
   )
   test('sof_compat_tests', sof_compat_tests)
+
+  hexen2_compat_tests = executable('hexen2_compat_tests',
+    'tests/hexen2_compat_tests.c',
+    'src/q1/q1_bsp.c',
+    'src/q1/q1_wad.c',
+    'src/q1/q1_model.c',
+    'src/q1/q1_net.c',
+    'src/q1/q1_progs.c',
+    'src/q1/q1_pr_cmds.c',
+    'src/q1/q1_world.c',
+    'src/q1/q1_sv_phys.c',
+    'src/q1/q1_sv_move.c',
+    'src/q1/q1_effectinfo.c',
+    'src/q1/q1_loc.c',
+    'src/q1/h2_strings.c',
+    'src/q1/h2_pr_cmds.c',
+    'src/common/crc.c',
+    'src/common/math.c',
+    'src/common/sizebuf.c',
+    'src/shared/shared.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + ['-DUSE_SERVER=1'],
+    dependencies: q1_compat_deps,
+    install: false,
+  )
+  test('hexen2_compat_tests', hexen2_compat_tests)
 
   if sdl3.found()
     sdl3_test_args = sdl3.type_name() == 'internal' ? ['-DFNTECH2_SDL3_INTERNAL=1'] : []

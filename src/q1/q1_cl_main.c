@@ -12,6 +12,7 @@ version.
 ===========================================================================
 */
 
+#include "q1/h2_defs.h"
 #include "q1/q1_client.h"
 #include "q1/q1_csqc.h"
 #include "q1/q1_effectinfo.h"
@@ -26,6 +27,7 @@ version.
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "common/math.h"
 #include "common/zone.h"
@@ -218,6 +220,17 @@ void Q1_CL_StopCDTrack(void)
     OGG_Stop();
 }
 
+void H2_CL_PlayMidiTrack(const char *midi_name)
+{
+    if (!q1_cd_enabled || !midi_name || !midi_name[0] ||
+        (q1_bgmvolume && q1_bgmvolume->value <= 0.0f)) {
+        OGG_Stop();
+        return;
+    }
+    /* Route Hexen II MIDI track names (e.g. "casa1") to modern OGG/FLAC/MP3/WAV soundtracks */
+    OGG_PlayTrackByName(midi_name, true);
+}
+
 float Q1_CL_LiquidAlpha(q1_liquid_type_t type)
 {
     cvar_t *cv = NULL;
@@ -368,6 +381,37 @@ qhandle_t Q1_GetConcharsFont(void)
                 Z_Free(rgba);
             }
         }
+        /* Hexen II stores its 128x128 console font in gfx/menu/conchars.lmp or gfx/conchars.lmp */
+        if (!q1_cl.conchars_pic && Com_GameIsHexen2()) {
+            static const char *const h2_con_paths[] = {
+                "gfx/menu/conchars.lmp",
+                "gfx/conchars.lmp",
+            };
+            for (size_t i = 0; i < q_countof(h2_con_paths) && !q1_cl.conchars_pic; i++) {
+                byte *raw = NULL;
+                int len = FS_LoadFile(h2_con_paths[i], (void **)&raw);
+                if (raw && len >= 128 * 128) {
+                    const byte *pixels = raw;
+                    size_t plen = (size_t)len;
+                    if (len >= 8 + 128 * 128 && RL32(raw) == 128 && RL32(raw + 4) == 128) {
+                        pixels = raw + 8;
+                        plen = (size_t)(len - 8);
+                    }
+                    byte *rgba = NULL;
+                    if (Q1_DecodeConchars(pixels, plen, &rgba) == Q_ERR_SUCCESS && rgba) {
+                        q1_cl.conchars_pic = R_RegisterRawImage(
+                            "*h2/conchars", 128, 128, rgba, IT_FONT,
+                            IF_PERMANENT | IF_TRANSPARENT | IF_NEAREST | IF_NOSCRAP);
+                        Z_Free(rgba);
+                    }
+                }
+                if (raw) FS_FreeFile(raw);
+            }
+        }
+        /* Clean fallback to built-in 8x8 conchars when fixture has neither gfx.wad nor conchars.lmp */
+        if (!q1_cl.conchars_pic && Com_GameIsHexen2()) {
+            q1_cl.conchars_pic = R_RegisterFont("conchars");
+        }
     }
     return q1_cl.conchars_pic;
 }
@@ -393,6 +437,9 @@ void Q1_CL_RegisterMedia(void)
 
     Q1_Sbar_RegisterMedia();
     Q1_Menu_RegisterMedia();
+    if (Com_GameIsHexen2()) {
+        H2_Sbar_RegisterMedia();
+    }
     Q1_CSQC_InvalidatePics();
     if (q1_r_md5) {
         Q1_MD5_Changed(q1_r_md5);
@@ -1046,7 +1093,7 @@ static void Q1_CL_RelinkEntities(float frac)
     for (int i = 1; i < q1_cl.num_entities && i < q1_cl.entities_cap; i++) {
         q1_cl_entity_t *ent = &q1_cl.entities[i];
         if (ent->msgtime != q1_cl.mtime[0]) continue;
-        if (!ent->modelindex) continue;
+        if (!ent->modelindex && i != q1_cl.viewentity) continue;
 
         if (ent->forcelink) {
             VectorCopy(ent->msg_origins[0], ent->origin);
@@ -1476,8 +1523,10 @@ static void Q1_CL_SendMove(void)
         SZ_WriteByte(&msg, Q1_CLC_MOVE);
         Q1_MSG_WriteFloat(&msg, (float)q1_cl.mtime[0]);
 
+        const bool is_h2_proto = (q1_cl.protocol == H2_PROTOCOL_RAVEN_111 ||
+                                  q1_cl.protocol == H2_PROTOCOL_RAVEN_112);
         for (int i = 0; i < 3; i++) {
-            if (q1_cl.protocol == Q1_PROTOCOL_NETQUAKE) {
+            if (q1_cl.protocol == Q1_PROTOCOL_NETQUAKE || is_h2_proto) {
                 Q1_MSG_WriteAngle(&msg, angles[i], q1_cl.protocol_flags);
             } else {
                 Q1_MSG_WriteAngle16(&msg, angles[i], q1_cl.protocol_flags);
@@ -1489,6 +1538,9 @@ static void Q1_CL_SendMove(void)
         SZ_WriteShort(&msg, (int)Q_clipf(up, -32000.0f, 32000.0f));
         SZ_WriteByte(&msg, buttons & 0xff);
         SZ_WriteByte(&msg, impulse & 0xff);
+        if (is_h2_proto) {
+            SZ_WriteByte(&msg, 128); /* light_level */
+        }
 
         if (Q1_NET_SendUnreliableMessage(q1_cls.netcon, &msg) == -1) {
             Com_Printf("Q1_CL_SendMove: lost server connection\n");
@@ -1544,10 +1596,15 @@ static void Q1_AddRenderEntity(entity_t *out_list, int *out_count, int max_ents,
         re->angles[PITCH] = -re->angles[PITCH];
     }
 
-    /* Rotating pickup items (Q1_MF_ROTATE) */
+    /* Rotating pickup items (Q1_MF_ROTATE) and Hexen II face-view billboarding */
     int mflags = Q1_ModelMeta_Flags(mname);
     if (mflags & Q1_MF_ROTATE) {
         re->angles[YAW] = fmodf((float)(q1_cl.time * 100.0), 360.0f);
+    }
+    if (Com_GameIsHexen2() && (mflags & H2_MF_FACE_VIEW)) {
+        re->angles[PITCH] = -q1_cl.refdef_viewangles[PITCH];
+        re->angles[YAW]   = q1_cl.refdef_viewangles[YAW] + 180.0f;
+        re->angles[ROLL]  = 0.0f;
     }
 
     /* Resolve MDL/SPR frame & skin groups */
@@ -1573,8 +1630,30 @@ static void Q1_AddRenderEntity(entity_t *out_list, int *out_count, int max_ents,
         re->skin = Q1_CL_GetPlayerSkin(src->colormap - 1, re->skinnum);
     }
 
-    /* Alpha translucency (FitzQuake/RMQ U_ALPHA) */
-    if (src->alpha != Q1_ENTALPHA_DEFAULT && src->alpha != Q1_ENTALPHA_OPAQUE) {
+    /* Alpha translucency (FitzQuake/RMQ U_ALPHA or Hexen II DRF_TRANSLUCENT / MLS_*) */
+    if (Com_GameIsHexen2()) {
+        if (src->drawflags & H2_DRF_TRANSLUCENT) {
+            re->flags |= RF_TRANSLUCENT;
+            re->alpha = 0.6f;
+        }
+        int mls = src->drawflags & H2_MLS_MASK;
+        if (mls == H2_MLS_FULLBRIGHT || mls == H2_MLS_TORCH || mls == H2_MLS_FIREFLICKER) {
+            re->flags |= RF_FULLBRIGHT;
+        } else if (mls == H2_MLS_ABSLIGHT && src->abslight > 0) {
+            re->flags |= RF_FULLBRIGHT;
+            byte l = src->abslight;
+            re->rgba = COLOR_RGBA(l, l, l, 255);
+        }
+        if (src->effects & (H2_EF_BRIGHTLIGHT | H2_EF_DIMLIGHT | H2_EF_LIGHT)) {
+            q1_dlight_t *dl = Q1_CL_AllocDlight(ent_id);
+            if (dl) {
+                VectorCopy(src->origin, dl->origin);
+                dl->radius = (src->effects & H2_EF_BRIGHTLIGHT) ? 400.0f : 200.0f;
+                dl->die = q1_cl.time + 0.05;
+                VectorSet(dl->color, 1.0f, 0.85f, 0.55f);
+            }
+        }
+    } else if (src->alpha != Q1_ENTALPHA_DEFAULT && src->alpha != Q1_ENTALPHA_OPAQUE) {
         re->flags |= RF_TRANSLUCENT;
         re->alpha = (src->alpha == Q1_ENTALPHA_ZERO)
                         ? 0.0f
@@ -2008,6 +2087,9 @@ void Q1_CL_Frame(double frametime)
         float frac = Q1_CL_LerpPoint();
         Q1_CL_RelinkEntities(frac);
         Q1_CL_UpdateParticlesAndEffects(dt);
+        if (Com_GameIsHexen2()) {
+            H2_CL_RunEffects();
+        }
         Q1_CL_CalcViewValues();
         Q1_CL_SendMove();
     } else if (q1_cls.state == Q1_CA_CONNECTED) {
@@ -2564,6 +2646,10 @@ void Q1_CL_Init(void)
 
     Q1_Sbar_Init();
     Q1_Menu_Init();
+    if (Com_GameIsHexen2()) {
+        H2_CL_InitEffects();
+        H2_Sbar_Init();
+    }
     Q1_SList_Init();
     Q1_EffectInfo_LoadFromVFS();
     Q1_Loc_LoadFromVFS();

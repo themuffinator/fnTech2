@@ -6,9 +6,10 @@ fnTech2 is a unified, engine-only source port for id Tech 2 games, built on
 client (`fntech2`) and one dedicated server (`fntech2.ded`) — selects an
 immutable game profile at startup and keeps it for the lifetime of the process.
 
-The current profile scope covers all eighteen registered profiles: **Quake**
+The current profile scope covers all nineteen registered profiles: **Quake**
 (`q1`, retail `id1` + mission packs `hipnotic`/`rogue` & QuakeC mods), **Quake
-Rerelease** (`q1re`, 2021 Nightdive / id Software), **Quake II** (`q2`, retail
+Rerelease** (`q1re`, 2021 Nightdive / id Software), **Hexen II** (`hexen2`,
+retail `data1` + *Portal of Praevus* `portals` & HexenC mods), **Quake II** (`q2`, retail
 releases, official mission packs `xatrix`/`rogue`/`ctf`, and community mods),
 **Quake II Demo** (`q2-demo`, all official shareware and demo versions), **Quake
 II Test** (`q2-test`, October 1997 pre-release), **Quake II Rerelease** (`q2re`),
@@ -29,7 +30,7 @@ gates.
   Deck, and macOS).
 - [Getting Started](GETTING_STARTED.md) — installing, choosing a profile,
   setting `basedir` and `homedir`, console basics, and dedicated servers.
-- [Games Guide](GAMES.md) — `q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+- [Games Guide](GAMES.md) — `q1`, `q1re`, `hexen2`, `q2`, `q2-demo`, `q2-test`, `q2re`,
   `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`,
   `heretic2`, `daikatana`, `anachronox`, `ufoai`, and `sof` requirements, native module
   architecture notes, and current compatibility status.
@@ -115,6 +116,13 @@ gates.
   `GetSoFGameAPI`, native `pics/interface2` HUD, OpenGL & Vulkan parity,
   52-map retail sweep, saves, `.dm2` demos, Protocol `36` MP, and launcher
   discovery.
+- [2026-12-13 Hexen II (`hexen2`) full profile, HexenC VM, 8-hull BSP29, RAPO v50 & Protocol 18/19 support](fntech2/2026-12-13-hexen2-support.md)
+  ([JSON](fntech2/2026-12-13-hexen2-support.json)) — `data1/` `base_game`
+  (`portals` *Portal of Praevus* mod), 8-hull BSP29, `RAPO` v50 MDL, `IDSP` v2
+  SPR, 64-bit-safe HexenC v6 VM (`progs.dat`/`progs2.dat`, 118 builtins),
+  6-hull physics & `movechain`, Protocol `18`/`19` (UDP `26900`, `"HEXENII"`),
+  `H2_CE_*` effects, hub persistence, Hexen II HUD & native menus, and OpenGL /
+  Vulkan synthetic fixture verification.
 - [2026-12-12 Quake II Rerelease (`q2re`), classic `q2`, community mods & MVD/HTTP verification](fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.md)
   ([JSON](fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.json)) —
   `cgame` lifecycle, KFont scaling (`#23` partial), KEX `2023` demo seek (`#22`),

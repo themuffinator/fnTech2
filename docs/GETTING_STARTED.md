@@ -14,7 +14,8 @@ command line:
 | Profile | Aliases | Target game |
 | --- | --- | --- |
 | `q1` | `quake`, `quake1`, `id1` | Retail Quake (`id1`), official mission packs (`hipnotic`, `rogue`), and QuakeC mods |
-| `q1re` | `quake1re`, `q1-rerelease`, `quake-rerelease` | 2021 Quake Rerelease (`QuakeEX.kpf`, `dopa`, `mg1`) |
+| `q1re` | `quake1re`, `q1-rerelease`, `quake-rerelease` | 2021 Quake Rerelease (`QuakeEX.kpf` + `id1/`, `dopa`, `mg1`) |
+| `hexen2` | `hx2`, `hexen-2`, `hexenii`, `hexen-ii` | Hexen II (`data1`), *Portal of Praevus* (`portals`), Hexen II Demo, and HexenC mods |
 | `q2` | `quake2`, `q2-retail` | Classic retail Quake II (`3.05`–`3.20`/`3.21`) and official mission packs (`xatrix`, `rogue`, `ctf`) |
 | `q2-demo` | `q2demo`, `quake2-demo` | Official Quake II shareware / demo releases (`3.05`–`3.20`) |
 | `q2-test` | `q2test`, `quake2-test` | October 1997 pre-release `q2test` |
@@ -26,7 +27,7 @@ command line:
 | `paintball2` | `pb2`, `pball`, `dpball` | Digital Paint: Paintball 2 |
 | `kingpin` | `kp`, `kpin`, `kingpin-life-of-crime` | Kingpin: Life of Crime (1999 Xatrix / Interplay) |
 | `sin` | `sin1`, `singold`, `sin-gold`, `sin_gold` | SiN / SiN Gold (1998 Ritual Entertainment) |
-| `heretic2` | `h2`, `htic2`, `heretic-ii`, `heretic-2` | Heretic II (1998 Raven Software / Activision) |
+| `heretic2` | `htic2`, `heretic-ii`, `heretic-2`, `hereticii` | Heretic II (1998 Raven Software / Activision) |
 | `daikatana` | `dk`, `dk1`, `john-romeros-daikatana` | John Romero's Daikatana (2000 Ion Storm) |
 | `anachronox` | `anox`, `anoxdata` | Anachronox (2001 Ion Storm) |
 | `ufoai` | `ufo`, `ufo-ai`, `ufoalieninvasion` | UFO: Alien Invasion 2.5 |
@@ -35,7 +36,7 @@ command line:
 If you omit `com_gameProfile` (or pass `auto`), fnTech2 probes deterministic
 archive markers (`pak0.pak`, `pak0.pk3`, `pak0.sin`, `Htic2-0.pak`,
 `data/pak1.pak`, `anoxdata/*.dat`, `base/0ufos.pk3`, `QuakeEX.kpf`,
-`Q2Game.kpf`, `gfx.wad`, `progs.dat`) via
+`Q2Game.kpf`, `gfx.wad`, `strings.txt`, `progs.dat`) via
 `Com_ProbeGameProfileMarkers` in `basedir`, application directories, and store
 paths, rejecting missing or mixed-game folders with an actionable error. Legacy
 `+set com_rerelease` is bridged into startup selection and locked read-only.
@@ -51,6 +52,9 @@ the read-only game installation using `basedir` and `homedir`:
 ```powershell
 # Quake 1 retail (Windows x64 or x86 build; add -hipnotic or -rogue for mission packs)
 .\fntech2.exe +set com_gameProfile q1 +set basedir "<Quake 1 folder>" +set homedir ".\.tmp\q1-home" +set vid_fullscreen 0
+
+# Hexen II retail (Windows x64 or x86 build; add -portals for Portal of Praevus)
+.\fntech2.exe +set com_gameProfile hexen2 +set basedir "<Hexen II folder>" +set homedir ".\.tmp\hexen2-home" +set vid_fullscreen 0
 
 # Quake II Rerelease (Windows x64 build; add +set r_renderer vulkan to start on Vulkan)
 .\fntech2.exe +set com_gameProfile q2re +set basedir "C:\Program Files (x86)\Steam\steamapps\common\Quake 2\rerelease" +set homedir ".\.tmp\q2re-home" +set vid_fullscreen 0

@@ -3082,7 +3082,7 @@ static void shader_setup_fog(void) {
 static void shader_setup_3d(void) {
   float modulate = Cvar_ClampValue(gl_modulate, 0.0f, 1e6f);
   float world_modulate = Cvar_ClampValue(gl_modulate_world, 0.0f, 1e6f);
-  if (Com_GameIsQ1() && !Q1_CL_OverbrightEnabled()) {
+  if (Com_GameUsesQ1Runtime() && !Q1_CL_OverbrightEnabled()) {
     world_modulate *= 0.5f;
   }
   float intensity = Cvar_ClampValue(gl_intensity, 1.0f, 5.0f);

@@ -676,7 +676,7 @@ void Con_RegisterMedia(void)
         return;
     }
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameUsesQ1Runtime()) {
         con.charsetImage = Q1_GetConcharsFont();
         con.backImage = Q1_GetConbackPic();
         if (!con.charsetImage) {

@@ -142,6 +142,13 @@ static void Q1_PF_setmodel(void)
         return;
     }
 
+    if (q1_pr.is_hexen2 && idx > 0) {
+        vec3_t h2_min = { -10.0f, -10.0f, -10.0f };
+        vec3_t h2_max = {  10.0f,  10.0f,  10.0f };
+        Q1_SetMinMaxSize(e, h2_min, h2_max);
+        return;
+    }
+
     Q1_SetMinMaxSize(e, vec3_origin, vec3_origin);
 }
 
@@ -764,9 +771,8 @@ static void Q1_PF_changeyaw(void)
     ent->v.angles[1] = anglemod(current + move);
 }
 
-static sizebuf_t *Q1_WriteDest(void)
+sizebuf_t *Q1_PR_WriteDest(int dest)
 {
-    int dest = (int)Q1_G_FLOAT(Q1_OFS_PARM0);
     switch (dest) {
     case Q1_MSG_BROADCAST:
         return &q1_sv.datagram;
@@ -786,6 +792,11 @@ static sizebuf_t *Q1_WriteDest(void)
         Q1_PR_RunError("WriteDest: bad destination %d", dest);
         return &q1_sv.datagram;
     }
+}
+
+static sizebuf_t *Q1_WriteDest(void)
+{
+    return Q1_PR_WriteDest((int)Q1_G_FLOAT(Q1_OFS_PARM0));
 }
 
 static void Q1_PF_WriteByte(void)   { SZ_WriteByte(Q1_WriteDest(), (int)Q1_G_FLOAT(Q1_OFS_PARM1)); }
@@ -2935,6 +2946,13 @@ static void Q1_PF_setmodelindex(void)
         Q1_SetMinMaxSize(e, sm->mins, sm->maxs);
         return;
     }
+    if (q1_pr.is_hexen2 && idx > 0) {
+        vec3_t h2_min = { -10.0f, -10.0f, -10.0f };
+        vec3_t h2_max = {  10.0f,  10.0f,  10.0f };
+        Q1_SetMinMaxSize(e, h2_min, h2_max);
+        return;
+    }
+
     Q1_SetMinMaxSize(e, vec3_origin, vec3_origin);
 }
 
@@ -3329,3 +3347,26 @@ q1_builtin_t q1_pr_builtins[640] = {
 };
 
 const int q1_pr_numbuiltins = (int)q_countof(q1_pr_builtins);
+
+q1_builtin_t Q1_PR_GetCoreBuiltin(int num)
+{
+    if (num < 0 || num >= q1_pr_numbuiltins) {
+        return NULL;
+    }
+    return q1_pr_builtins[num];
+}
+
+void Q1_PR_SetTraceGlobals(const q1_trace_t *tr)
+{
+    if (!tr || !q1_pr.global_struct) return;
+    q1_pr.global_struct->trace_allsolid = tr->allsolid ? 1.0f : 0.0f;
+    q1_pr.global_struct->trace_startsolid = tr->startsolid ? 1.0f : 0.0f;
+    q1_pr.global_struct->trace_fraction = tr->fraction;
+    q1_pr.global_struct->trace_inwater = tr->inwater ? 1.0f : 0.0f;
+    q1_pr.global_struct->trace_inopen = tr->inopen ? 1.0f : 0.0f;
+    VectorCopy(tr->endpos, q1_pr.global_struct->trace_endpos);
+    VectorCopy(tr->plane.normal, q1_pr.global_struct->trace_plane_normal);
+    q1_pr.global_struct->trace_plane_dist = tr->plane.dist;
+    q1_pr.global_struct->trace_ent = tr->ent ? Q1_EDICT_TO_PROG(tr->ent)
+                                             : Q1_EDICT_TO_PROG(Q1_EDICT_NUM(0));
+}
