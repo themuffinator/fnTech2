@@ -12,6 +12,7 @@ version.
 */
 
 #include "q1/q1_bsp.h"
+#include "q1/q1_client.h"
 #include "q1/q1_csqc.h"
 #include "q1/q1_defs.h"
 #include "q1/q1_effectinfo.h"
@@ -2805,6 +2806,303 @@ static int test_high_priority_bug_regressions(void)
     return 0;
 }
 
+/* =========================================================================
+ * 10. Round 3 Q1/Q1RE Client, UI, Saves & Protocol Regressions
+ *     (#51, #52, #59, #61, #62, #64, #65)
+ * ========================================================================= */
+
+static size_t build_test_csqc_input_cmd_dat(byte *out, size_t cap)
+{
+    /* Minimal v6 csprogs.dat with:
+     *   func 1: CSQC_InputEvent(evtype, scanx, chary, devid)
+     *     - If evtype == Q1_IE_JOYAXIS (6), returns (chary == 0.75f)
+     *     - Else if evtype == Q1_IE_KEYDOWN (0), returns (scanx == 105.0f)
+     *     - Else if evtype == Q1_IE_MOUSEDELTA (2), returns (scanx == -12.5f)
+     *     - Else returns 0
+     *   func 2: CSQC_ConsoleCommand(cmd)
+     *     - Returns (cmd == "csqc_ping 42")
+     */
+    const char strings[] =
+        "\0CSQC_InputEvent\0CSQC_ConsoleCommand\0csqc_ping 42\0";
+    const int s_input = 1;
+    const int s_cmd   = 17;
+    const int s_ping  = 37;
+
+    /* Globals layout (56 floats):
+     *   0..27:  OFS_NULL/RETURN/PARM0..PARM7
+     *   28: const Q1_IE_JOYAXIS (6.0f)
+     *   29: const 0.75f
+     *   30: const Q1_IE_KEYDOWN (0.0f)
+     *   31: const 105.0f ('i')
+     *   32: const Q1_IE_MOUSEDELTA (2.0f)
+     *   33: const -12.5f
+     *   34: const string "csqc_ping 42"
+     *   35: const 0.0f
+     *   36: temp cond
+     *   37: temp result
+     *   40..43: CSQC_InputEvent locals (evtype, scanx, chary, devid)
+     *   44:     CSQC_ConsoleCommand local (cmd)
+     */
+    float globals[56];
+    memset(globals, 0, sizeof(globals));
+    globals[28] = (float)Q1_IE_JOYAXIS;
+    globals[29] = 0.75f;
+    globals[30] = (float)Q1_IE_KEYDOWN;
+    globals[31] = 105.0f;
+    globals[32] = (float)Q1_IE_MOUSEDELTA;
+    globals[33] = -12.5f;
+    ((int32_t *)globals)[34] = s_ping;
+    globals[35] = 0.0f;
+
+    q1_dstatement_t stmts[32];
+    memset(stmts, 0, sizeof(stmts));
+    int ns = 1;
+
+    /* CSQC_InputEvent */
+    int input_first = ns;
+    /* if (evtype != Q1_IE_JOYAXIS) goto +3 */
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_EQ_F, 40, 28, 36 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_IFNOT, 36, 3, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_EQ_F, 42, 29, 37 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_RETURN, 37, 0, 0 };
+    /* if (evtype != Q1_IE_KEYDOWN) goto +3 */
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_EQ_F, 40, 30, 36 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_IFNOT, 36, 3, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_EQ_F, 41, 31, 37 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_RETURN, 37, 0, 0 };
+    /* if (evtype != Q1_IE_MOUSEDELTA) goto +3 */
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_EQ_F, 40, 32, 36 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_IFNOT, 36, 3, 0 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_EQ_F, 41, 33, 37 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_RETURN, 37, 0, 0 };
+    /* return 0.0f */
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_RETURN, 35, 0, 0 };
+
+    /* CSQC_ConsoleCommand */
+    int cmd_first = ns;
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_EQ_S, 44, 34, 37 };
+    stmts[ns++] = (q1_dstatement_t){ Q1_OP_RETURN, 37, 0, 0 };
+
+    q1_dfunction_t funcs[3];
+    memset(funcs, 0, sizeof(funcs));
+    funcs[1].first_statement = input_first;
+    funcs[1].parm_start = 40;
+    funcs[1].locals = 4;
+    funcs[1].s_name = s_input;
+    funcs[1].numparms = 4;
+    funcs[1].parm_size[0] = 1;
+    funcs[1].parm_size[1] = 1;
+    funcs[1].parm_size[2] = 1;
+    funcs[1].parm_size[3] = 1;
+
+    funcs[2].first_statement = cmd_first;
+    funcs[2].parm_start = 44;
+    funcs[2].locals = 1;
+    funcs[2].s_name = s_cmd;
+    funcs[2].numparms = 1;
+    funcs[2].parm_size[0] = 1;
+
+    size_t pos = sizeof(q1_dprograms_t);
+    q1_dprograms_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.version = 6;
+    hdr.crc = 54321;
+    hdr.ofs_statements = (int32_t)pos; hdr.numstatements = ns;                     pos += (size_t)ns * sizeof(q1_dstatement_t);
+    hdr.ofs_globaldefs = (int32_t)pos; hdr.numglobaldefs = 0;
+    hdr.ofs_fielddefs  = (int32_t)pos; hdr.numfielddefs  = 0;
+    hdr.ofs_functions  = (int32_t)pos; hdr.numfunctions  = 3;                      pos += sizeof(funcs);
+    hdr.ofs_strings    = (int32_t)pos; hdr.numstrings    = (int32_t)sizeof(strings); pos += sizeof(strings);
+    hdr.ofs_globals    = (int32_t)pos; hdr.numglobals    = 56;                     pos += sizeof(globals);
+    hdr.entityfields   = 128;
+
+    if (pos > cap) return 0;
+    memcpy(out, &hdr, sizeof(hdr));
+    memcpy(out + hdr.ofs_statements, stmts, (size_t)ns * sizeof(q1_dstatement_t));
+    memcpy(out + hdr.ofs_functions,  funcs, sizeof(funcs));
+    memcpy(out + hdr.ofs_strings,    strings, sizeof(strings));
+    memcpy(out + hdr.ofs_globals,    globals, sizeof(globals));
+    return pos;
+}
+
+static int test_round3_q1_client_ui_save_protocol_regressions(void)
+{
+    /* 1. #51: CSQC_InputEvent (keys, mouse delta, fractional float joyaxis) & CSQC_ConsoleCommand */
+    {
+        byte csqc_buf[4096];
+        size_t csqc_len = build_test_csqc_input_cmd_dat(csqc_buf, sizeof(csqc_buf));
+        CHECK(csqc_len > 60);
+        CHECK(Q1_CSQC_LoadFromMemory(csqc_buf, csqc_len, "input_cmd_csprogs.dat"));
+        CHECK(Q1_CSQC_IsActive() && !Q1_CSQC_Faulted());
+
+        /* Keyboard consume vs pass-through */
+        CHECK(Q1_CSQC_InputEvent(Q1_IE_KEYDOWN, 105.0f, 105.0f, 0));
+        CHECK(!Q1_CSQC_InputEvent(Q1_IE_KEYDOWN, 119.0f, 119.0f, 0));
+        CHECK(!Q1_CSQC_InputEvent(Q1_IE_KEYUP, 105.0f, 0.0f, 0));
+
+        /* Fractional mouse delta & analog gamepad axis [-1..1] preserved without int truncation */
+        CHECK(Q1_CSQC_InputEvent(Q1_IE_MOUSEDELTA, -12.5f, 3.0f, 0));
+        CHECK(!Q1_CSQC_InputEvent(Q1_IE_MOUSEDELTA, -12.0f, 3.0f, 0));
+        CHECK(Q1_CSQC_InputEvent(Q1_IE_JOYAXIS, 2.0f, 0.75f, 0));
+        CHECK(!Q1_CSQC_InputEvent(Q1_IE_JOYAXIS, 2.0f, 0.25f, 0));
+
+        /* Console command dispatch */
+        CHECK(Q1_CSQC_ConsoleCommand("csqc_ping 42"));
+        CHECK(!Q1_CSQC_ConsoleCommand("unhandled_cmd"));
+
+        Q1_CSQC_Shutdown();
+    }
+
+    /* 2. #52: Continuous Q1 view bobbing (no onground snap), bobskip, and classic oldz stair smoothing */
+    {
+        vec3_t vel = { 320.0f, 0.0f, 0.0f };
+        /* At t=0.15s with cycle=0.6s, up=0.5: phase = 0.25/0.5 = 0.5 -> sin(pi*0.5) = 1.0 -> bob = 0.02*320 = 6.4 (clamped to 4.0) */
+        float bob = Q1_CalcViewBob(0.15, vel, 0.02f, 0.6f, 0.5f, true, false);
+        CHECK(fabsf(bob - 4.0f) < 1e-4f);
+        /* Low speed stays unclamped: 100 * 0.02 = 2.0 */
+        vec3_t slow_vel = { 100.0f, 0.0f, 0.0f };
+        float slow_bob = Q1_CalcViewBob(0.15, slow_vel, 0.02f, 0.6f, 0.5f, true, false);
+        CHECK(fabsf(slow_bob - 2.0f) < 1e-4f);
+        /* bobskip zeroes bob unconditionally */
+        CHECK(Q1_CalcViewBob(0.15, vel, 0.02f, 0.6f, 0.5f, true, true) == 0.0f);
+        /* Dead player or zero bob disables safely without NaN */
+        CHECK(Q1_CalcViewBob(0.15, vel, 0.02f, 0.6f, 0.5f, false, false) == 0.0f);
+        CHECK(Q1_CalcViewBob(0.15, vel, 0.0f, 0.6f, 0.5f, true, false) == 0.0f);
+        /* Zero cycle falls back safely to 0.6s without division by zero */
+        CHECK(fabsf(Q1_CalcViewBob(0.15, slow_vel, 0.02f, 0.0f, 0.5f, true, false) - 2.0f) < 1e-4f);
+
+        /* Classic stair-step vertical smoothing (returns delta = oldz - cur_z, oldz += dt * 80, clamped to 12u, snap on >36u teleport) */
+        double oldz = 0.0;
+        bool valid = false;
+        /* First sample initializes oldz directly (delta = 0) */
+        CHECK(fabsf(Q1_SmoothStairZ(24.0, true, 0.05, &oldz, &valid)) < 1e-4f);
+        CHECK(valid && fabs(oldz - 24.0) < 1e-4);
+        /* Climb a 16-unit step (24 -> 40) while onground: oldz += 4 -> 28, clamped to 40-12=28 -> delta = -12 */
+        float d1 = Q1_SmoothStairZ(40.0, true, 0.05, &oldz, &valid);
+        CHECK(fabsf(d1 - (-12.0f)) < 1e-4f && fabs(oldz - 28.0) < 1e-4);
+        /* Next 0.05s tick: oldz += 4 -> 32 -> delta = -8 */
+        float d2 = Q1_SmoothStairZ(40.0, true, 0.05, &oldz, &valid);
+        CHECK(fabsf(d2 - (-8.0f)) < 1e-4f && fabs(oldz - 32.0) < 1e-4);
+        /* Teleport > 36u snaps immediately (delta = 0, oldz = 200) */
+        float d3 = Q1_SmoothStairZ(200.0, true, 0.05, &oldz, &valid);
+        CHECK(fabsf(d3) < 1e-4f && fabs(oldz - 200.0) < 1e-4);
+        /* Airborne snaps directly to target Z (delta = 0) */
+        float d4 = Q1_SmoothStairZ(212.0, false, 0.05, &oldz, &valid);
+        CHECK(fabsf(d4) < 1e-4f && fabs(oldz - 212.0) < 1e-4);
+    }
+
+    /* 3. #59: Safe subdirectory map names in saves */
+    {
+        CHECK(Q1_SV_IsValidSaveMapName("e1m1"));
+        CHECK(Q1_SV_IsValidSaveMapName("vault/tim14"));
+        CHECK(Q1_SV_IsValidSaveMapName("pack/sub/map01"));
+        CHECK(!Q1_SV_IsValidSaveMapName(NULL));
+        CHECK(!Q1_SV_IsValidSaveMapName(""));
+        CHECK(!Q1_SV_IsValidSaveMapName("/e1m1"));
+        CHECK(!Q1_SV_IsValidSaveMapName("vault/"));
+        CHECK(!Q1_SV_IsValidSaveMapName("vault//tim14"));
+        CHECK(!Q1_SV_IsValidSaveMapName("../e1m1"));
+        CHECK(!Q1_SV_IsValidSaveMapName("vault/../e1m1"));
+        CHECK(!Q1_SV_IsValidSaveMapName("vault/."));
+        CHECK(!Q1_SV_IsValidSaveMapName("vault\\tim14"));
+        CHECK(!Q1_SV_IsValidSaveMapName("c:e1m1"));
+        CHECK(!Q1_SV_IsValidSaveMapName("e1m1\n"));
+    }
+
+    /* 4. #61: 4+ digit HUD counters & non-overlapping solo scoreboard map title */
+    {
+        CHECK(Q1_CountDecimalChars(0) == 1);
+        CHECK(Q1_CountDecimalChars(99) == 2);
+        CHECK(Q1_CountDecimalChars(999) == 3);
+        CHECK(Q1_CountDecimalChars(1234) == 4);
+        CHECK(Q1_CountDecimalChars(12345) == 5);
+        CHECK(Q1_CountDecimalChars(-42) == 3);
+
+        char title[64];
+        Q1_FormatScoreboardMapName("Slipgate Complex", 22, title, sizeof(title));
+        CHECK(strcmp(title, "Slipgate Complex") == 0);
+        Q1_FormatScoreboardMapName("The Extremely Long Arcane Dimensions Mega Map Title", 22, title, sizeof(title));
+        CHECK(strlen(title) == 22);
+        CHECK(strcmp(title + 19, "...") == 0);
+    }
+
+    /* 5. #62: Long (>2KB) centerprint/finale word-boundary wrapping & tall finale vertical layout */
+    {
+        char big_text[Q1_CENTERSTRING_SIZE];
+        big_text[0] = '\0';
+        for (int i = 0; i < 45; i++) {
+            Q_strlcat(big_text, "Arcane Dimensions mega finale lore paragraph text ", sizeof(big_text));
+        }
+        CHECK(strlen(big_text) > 2000);
+
+        q1_wrapped_line_t lines[128];
+        int nlines = Q1_WrapTextLines(big_text, 40, lines, 128);
+        CHECK(nlines > 50 && nlines < 128);
+        for (int i = 0; i < nlines; i++) {
+            CHECK(lines[i].len <= 40);
+            /* Must not split mid-word: next char after a wrapped line (if non-NUL) is whitespace or '\n' */
+            char after = lines[i].start[lines[i].len];
+            CHECK(after == '\0' || after == ' ' || after == '\t' || after == '\n');
+        }
+
+        /* Explicit newlines preserved */
+        const char *explicit_nl = "Line one\n\nLine three";
+        int nl_count = Q1_WrapTextLines(explicit_nl, 40, lines, 128);
+        CHECK(nl_count == 3);
+        CHECK(lines[0].len == 8 && lines[1].len == 0 && lines[2].len == 10);
+
+        /* Tall finale layout: short 10-line finale preserves classic 56*scale offset; 35-line finale fits inside 720p */
+        int y_short = 0;
+        float scale_short = 0.0f;
+        Q1_CalcFinaleVerticalLayout(720, 60, 3.0f, 10, 120, &y_short, &scale_short);
+        CHECK(fabsf(scale_short - 3.0f) < 1e-4f);
+        CHECK(y_short == 60 + 168);
+        CHECK(y_short + (int)(10 * 8.0f * scale_short) <= 720);
+
+        int y_tall = 0;
+        float scale_tall = 0.0f;
+        Q1_CalcFinaleVerticalLayout(720, 60, 3.0f, 35, 120, &y_tall, &scale_tall);
+        CHECK(y_tall >= 120);
+        CHECK(y_tall + (int)floorf(35.0f * 8.0f * scale_tall + 0.5f) <= 720);
+        CHECK(scale_tall >= 0.5f && scale_tall < 3.0f);
+    }
+
+    /* 6. #64: RMQ Protocol 999 protocol_flags validation */
+    {
+        uint32_t bad = 0;
+        CHECK(Q1_ValidateRMQProtocolFlags(0u, &bad) && bad == 0u);
+        CHECK(Q1_ValidateRMQProtocolFlags(Q1_PRFL_24BITCOORD | Q1_PRFL_SHORTANGLE, &bad) && bad == 0u);
+        CHECK(Q1_ValidateRMQProtocolFlags(Q1_PRFL_SUPPORTED_MASK, &bad) && bad == 0u);
+        CHECK(!Q1_ValidateRMQProtocolFlags(Q1_PRFL_24BITCOORD | Q1_PRFL_MOREFLAGS, &bad));
+        CHECK(bad == Q1_PRFL_MOREFLAGS);
+        CHECK(!Q1_ValidateRMQProtocolFlags(Q1_PRFL_SHORTANGLE | (1u << 0) | (1u << 8), &bad));
+        CHECK(bad == ((1u << 0) | (1u << 8)));
+    }
+
+    /* 7. #65: Coop savegame global pre-peek prior to server spawn */
+    {
+        const char *coop_globals =
+            "{\n"
+            "// saved globals\n"
+            "/* comment */ \"deathmatch\" \"0\"\n"
+            "\"coop\" \"1\"\n"
+            "\"skill\" \"2\"\n"
+            "}\n";
+        float coop_val = -1.0f;
+        CHECK(Q1_SV_PeekSaveGlobalFloat(coop_globals, coop_globals + strlen(coop_globals), "coop", &coop_val));
+        CHECK(coop_val == 1.0f);
+
+        const char *sp_globals = "{ \"coop\" \"0\" \"skill\" \"1\" }";
+        CHECK(Q1_SV_PeekSaveGlobalFloat(sp_globals, sp_globals + strlen(sp_globals), "coop", &coop_val));
+        CHECK(coop_val == 0.0f);
+
+        const char *no_coop = "{ \"skill\" \"1\" }";
+        CHECK(!Q1_SV_PeekSaveGlobalFloat(no_coop, no_coop + strlen(no_coop), "coop", &coop_val));
+        CHECK(!Q1_SV_PeekSaveGlobalFloat("not_a_brace", "not_a_brace" + 11, "coop", &coop_val));
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_palette_and_wad2() != 0) return 1;
@@ -2817,7 +3115,8 @@ int main(void)
     if (test_q1_05_06_07_ecosystem() != 0) return 1;
     if (test_external_ent_validation() != 0) return 1;
     if (test_high_priority_bug_regressions() != 0) return 1;
+    if (test_round3_q1_client_ui_save_protocol_regressions() != 0) return 1;
 
-    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist, external .ent, vectoangles/NAT-mux/stair-phys/loadgame-area verified)\n");
+    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist, external .ent, Round1+Round3 regressions verified)\n");
     return 0;
 }

@@ -74,10 +74,14 @@ void Q1_CL_ReloadMapMedia(void)
         q1_cl.model_precache[i] = R_RegisterModel(q1_cl.model_names[i]);
     }
 
-    /* Beam models for lightning/temp entities */
+    /* Beam models for lightning/temp entities (slot 3 = TE_BEAM progs/beam.mdl with bolt2 fallback) */
     q1_cl.beam_models[0] = R_RegisterModel("progs/bolt.mdl");
     q1_cl.beam_models[1] = R_RegisterModel("progs/bolt2.mdl");
     q1_cl.beam_models[2] = R_RegisterModel("progs/bolt3.mdl");
+    q1_cl.beam_models[3] = R_RegisterModel("progs/beam.mdl");
+    if (!q1_cl.beam_models[3]) {
+        q1_cl.beam_models[3] = q1_cl.beam_models[1];
+    }
 
     R_EndRegistration();
 
@@ -560,7 +564,20 @@ static void Q1_CL_ParseServerInfo(sizebuf_t *msg)
         return;
     }
     q1_cl.protocol = proto;
-    q1_cl.protocol_flags = (proto == Q1_PROTOCOL_RMQ) ? (uint32_t)SZ_ReadLong(msg) : 0u;
+    if (proto == Q1_PROTOCOL_RMQ) {
+        uint32_t pflags = (uint32_t)SZ_ReadLong(msg);
+        uint32_t unsupported = 0u;
+        if (!Q1_ValidateRMQProtocolFlags(pflags, &unsupported)) {
+            Q1_CL_Disconnect();
+            Com_Error(ERR_DROP,
+                      "Q1_CL_ParseServerInfo: unsupported RMQ protocol 999 flags 0x%08x (full=0x%08x)",
+                      unsupported, pflags);
+            return;
+        }
+        q1_cl.protocol_flags = pflags;
+    } else {
+        q1_cl.protocol_flags = 0u;
+    }
 
     q1_cl.maxclients = SZ_ReadByte(msg);
     if (q1_cl.maxclients < 1 || q1_cl.maxclients > Q1_MAX_SCOREBOARD) {
@@ -1117,7 +1134,7 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         Q1_CL_ParseBeam(2, msg);
         break;
     case Q1_TE_BEAM:
-        Q1_CL_ParseBeam(1, msg);
+        Q1_CL_ParseBeam(3, msg);
         break;
 
     case Q1_TE_LAVASPLASH:
@@ -1794,8 +1811,8 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
             return;
 
         case Q1_SVC_PRINT: {
-            char text[1024];
-            char expanded[1536];
+            char text[Q1_CENTERSTRING_SIZE];
+            char expanded[Q1_CENTERSTRING_SIZE];
             Q1_MSG_ReadString(msg, text, sizeof(text));
             if (text[0] == 1) {
                 /* Talk message prefix */
@@ -1813,8 +1830,8 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
         }
 
         case Q1_SVC_CENTERPRINT: {
-            char text[1024];
-            char expanded[1536];
+            char text[Q1_CENTERSTRING_SIZE];
+            char expanded[Q1_CENTERSTRING_SIZE];
             Q1_MSG_ReadString(msg, text, sizeof(text));
             Q1_Loc_Expand(text, expanded, sizeof(expanded));
             Q1_CL_CenterPrint(expanded);
@@ -2054,8 +2071,8 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
         case Q1_SVC_FINALE: {
             q1_cl.intermission = 2;
             q1_cl.completed_time = q1_cl.time;
-            char text[1024];
-            char expanded[1536];
+            char text[Q1_CENTERSTRING_SIZE];
+            char expanded[Q1_CENTERSTRING_SIZE];
             Q1_MSG_ReadString(msg, text, sizeof(text));
             Q1_Loc_Expand(text, expanded, sizeof(expanded));
             Q1_CL_CenterPrint(expanded);
@@ -2065,8 +2082,8 @@ void Q1_CL_ParseServerMessage(sizebuf_t *msg)
         case Q1_SVC_CUTSCENE: {
             q1_cl.intermission = 3;
             q1_cl.completed_time = q1_cl.time;
-            char text[1024];
-            char expanded[1536];
+            char text[Q1_CENTERSTRING_SIZE];
+            char expanded[Q1_CENTERSTRING_SIZE];
             Q1_MSG_ReadString(msg, text, sizeof(text));
             Q1_Loc_Expand(text, expanded, sizeof(expanded));
             Q1_CL_CenterPrint(expanded);

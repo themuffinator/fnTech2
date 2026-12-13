@@ -56,13 +56,14 @@ static qhandle_t rsb_items[2];
 static qhandle_t rsb_ammo[3];
 static qhandle_t rsb_teambord;
 
-/* Full-screen / overlay LMP graphics */
+/* Full-screen / overlay LMP graphics & optional Q1RE KFont */
 static qhandle_t pic_pause;
 static qhandle_t pic_loading;
 static qhandle_t pic_complete;
 static qhandle_t pic_inter;
 static qhandle_t pic_finale;
 static qhandle_t pic_ranking;
+static kfont_t   q1_kfont;
 
 void Q1_Sbar_Init(void)
 {
@@ -172,6 +173,9 @@ void Q1_Sbar_RegisterMedia(void)
     pic_inter    = Q1_RegisterLmpPic("gfx/inter.lmp", true);
     pic_finale   = Q1_RegisterLmpPic("gfx/finale.lmp", true);
     pic_ranking  = Q1_RegisterLmpPic("gfx/ranking.lmp", true);
+
+    memset(&q1_kfont, 0, sizeof(q1_kfont));
+    SCR_LoadKFont(&q1_kfont, "fonts/qconfont.kfont");
 }
 
 /* =========================================================================
@@ -220,22 +224,72 @@ static void Q1_DrawScaledPic(int base_x, int base_y, int x, int y, float scale, 
     R_DrawStretchPic(x0, y0, max(1, x1 - x0), max(1, y1 - y0), col, pic);
 }
 
-static void Q1_DrawScaledString(int base_x, int base_y, int x, int y, float scale, const char *s, bool alt)
+static bool Q1_Sbar_UseKFont(bool alt)
 {
-    qhandle_t font = Q1_GetConcharsFont();
-    if (!font || !s) return;
+    if (alt || !q1_kfont.pic || q1_kfont.line_height == 0) {
+        return false;
+    }
+    cvar_t *uk = Cvar_FindVar("scr_usekfont");
+    return uk && uk->integer != 0;
+}
+
+static int Q1_Sbar_MeasureKFontLen(const char *s, int len, int kscale)
+{
+    int w = 0;
+    for (int i = 0; i < len && s[i]; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == ' ') {
+            w += 5 * kscale;
+            continue;
+        }
+        const kfont_char_t *ch = SCR_KFontLookup(&q1_kfont, c);
+        if (ch && ch->w > 0) {
+            w += (int)ch->w * kscale;
+        } else {
+            w += 8 * kscale;
+        }
+    }
+    return w;
+}
+
+static void Q1_DrawScaledStringLen(int base_x, int base_y, int x, int y, float scale,
+                                   const char *s, int max_len, bool alt)
+{
+    if (!s || max_len <= 0) return;
     int y0 = base_y + Q1_Sbar_Px((float)y, scale);
     int y1 = base_y + Q1_Sbar_Px((float)(y + 8), scale);
     int ch_h = max(1, y1 - y0);
-    int col = 0;
-    while (*s) {
-        unsigned char c = (unsigned char)*s++;
+
+    if (Q1_Sbar_UseKFont(alt)) {
+        int kscale = max(1, (int)floorf((float)ch_h / (float)max(1, (int)q1_kfont.line_height) + 0.5f));
+        int px = base_x + Q1_Sbar_Px((float)x, scale);
+        int py = y0 + (ch_h - (int)q1_kfont.line_height * kscale) / 2;
+        for (int i = 0; i < max_len && s[i]; i++) {
+            unsigned char c = (unsigned char)s[i];
+            if (c == ' ') {
+                px += 5 * kscale;
+            } else {
+                px += R_DrawKFontChar(px, py, kscale, 0, c, COLOR_WHITE, &q1_kfont);
+            }
+        }
+        return;
+    }
+
+    qhandle_t font = Q1_GetConcharsFont();
+    if (!font) return;
+    for (int col = 0; col < max_len && s[col]; col++) {
+        unsigned char c = (unsigned char)s[col];
         if (alt) c |= 128;
         int x0 = base_x + Q1_Sbar_Px((float)(x + col * 8), scale);
         int x1 = base_x + Q1_Sbar_Px((float)(x + (col + 1) * 8), scale);
         R_DrawStretchChar(x0, y0, max(1, x1 - x0), ch_h, 0, c, COLOR_WHITE, font);
-        col++;
     }
+}
+
+static void Q1_DrawScaledString(int base_x, int base_y, int x, int y, float scale, const char *s, bool alt)
+{
+    if (!s) return;
+    Q1_DrawScaledStringLen(base_x, base_y, x, y, scale, s, (int)strlen(s), alt);
 }
 
 static void Q1_DrawNum(int base_x, int base_y, int x, int y, float scale, int num, int digits, int color)
@@ -243,7 +297,6 @@ static void Q1_DrawNum(int base_x, int base_y, int x, int y, float scale, int nu
     char str[16];
     Q_snprintf(str, sizeof(str), "%d", num);
     int len = (int)strlen(str);
-    if (len > digits) len = digits;
     if (len < digits) x += (digits - len) * 24;
 
     for (int i = 0; i < len; i++) {
@@ -305,26 +358,57 @@ static void Q1_DrawFace(int base_x, int base_y, float scale)
 
 static void Q1_DrawSoloScoreboard(int base_x, int base_y, float scale)
 {
-    char str[80];
+    char mon_str[48];
+    char sec_str[48];
+    char time_str[32];
+    char name_str[48];
+
     Q1_DrawScaledPic(base_x, base_y, 0, 0, scale, sb_scorebar);
 
-    Q_snprintf(str, sizeof(str), "Monsters:%3d /%3d",
-               q1_cl.stats[Q1_STAT_MONSTERS], q1_cl.stats[Q1_STAT_TOTALMONSTERS]);
-    Q1_DrawScaledString(base_x, base_y, 8, 4, scale, str, false);
+    int mon_cur = q1_cl.stats[Q1_STAT_MONSTERS];
+    int mon_tot = q1_cl.stats[Q1_STAT_TOTALMONSTERS];
+    if (mon_cur >= 1000 || mon_tot >= 1000) {
+        Q_snprintf(mon_str, sizeof(mon_str), "Monsters:%d/%d", mon_cur, mon_tot);
+    } else {
+        Q_snprintf(mon_str, sizeof(mon_str), "Monsters:%3d /%3d", mon_cur, mon_tot);
+    }
+    Q1_DrawScaledString(base_x, base_y, 8, 4, scale, mon_str, false);
 
-    Q_snprintf(str, sizeof(str), "Secrets :%3d /%3d",
-               q1_cl.stats[Q1_STAT_SECRETS], q1_cl.stats[Q1_STAT_TOTALSECRETS]);
-    Q1_DrawScaledString(base_x, base_y, 8, 12, scale, str, false);
+    int sec_cur = q1_cl.stats[Q1_STAT_SECRETS];
+    int sec_tot = q1_cl.stats[Q1_STAT_TOTALSECRETS];
+    if (sec_cur >= 1000 || sec_tot >= 1000) {
+        Q_snprintf(sec_str, sizeof(sec_str), "Secrets :%d/%d", sec_cur, sec_tot);
+    } else {
+        Q_snprintf(sec_str, sizeof(sec_str), "Secrets :%3d /%3d", sec_cur, sec_tot);
+    }
+    Q1_DrawScaledString(base_x, base_y, 8, 12, scale, sec_str, false);
 
     int minutes = (int)(q1_cl.time / 60.0);
     int seconds = (int)q1_cl.time - 60 * minutes;
     int tens = seconds / 10;
     int units = seconds - 10 * tens;
-    Q_snprintf(str, sizeof(str), "Time :%3d:%d%d", minutes, tens, units);
-    Q1_DrawScaledString(base_x, base_y, 184, 4, scale, str, false);
+    Q_snprintf(time_str, sizeof(time_str), "Time :%3d:%d%d", minutes, tens, units);
+    int time_x = max(184, 8 + (int)strlen(mon_str) * 8 + 8);
+    if (time_x + (int)strlen(time_str) * 8 > 316) {
+        time_x = max(8, 316 - (int)strlen(time_str) * 8);
+    }
+    Q1_DrawScaledString(base_x, base_y, time_x, 4, scale, time_str, false);
 
-    int l = (int)strlen(q1_cl.levelname);
-    Q1_DrawScaledString(base_x, base_y, 232 - l * 4, 12, scale, q1_cl.levelname, false);
+    int sec_end_x = 8 + (int)strlen(sec_str) * 8 + 8;
+    int avail_w = 316 - sec_end_x;
+    int max_name_chars = avail_w / 8;
+    if (max_name_chars > 0) {
+        Q1_FormatScoreboardMapName(q1_cl.levelname, max_name_chars, name_str, sizeof(name_str));
+        int l = (int)strlen(name_str);
+        int name_x = 232 - l * 4;
+        if (name_x < sec_end_x) {
+            name_x = sec_end_x;
+        }
+        if (name_x + l * 8 > 316) {
+            name_x = max(sec_end_x, 316 - l * 8);
+        }
+        Q1_DrawScaledString(base_x, base_y, name_x, 12, scale, name_str, false);
+    }
 }
 
 static void Q1_DrawDeathmatchOverlay(float scale)
@@ -620,35 +704,97 @@ void Q1_Sbar_Draw(void)
     (void)rsb_teambord;
 }
 
+static void Q1_Sbar_DrawCenteredWrappedLine(int y, float scale, const char *s, int len)
+{
+    if (!s || len <= 0) return;
+    int row_h = max(1, Q1_Sbar_Px(8.0f, scale));
+    if (Q1_Sbar_UseKFont(false)) {
+        int kscale = max(1, (int)floorf((float)row_h / (float)max(1, (int)q1_kfont.line_height) + 0.5f));
+        int line_w = Q1_Sbar_MeasureKFontLen(s, len, kscale);
+        int x = (r_config.width - line_w) / 2;
+        int py = y + (row_h - (int)q1_kfont.line_height * kscale) / 2;
+        for (int i = 0; i < len; i++) {
+            unsigned char c = (unsigned char)s[i];
+            if (c == ' ') {
+                x += 5 * kscale;
+            } else {
+                x += R_DrawKFontChar(x, py, kscale, 0, c, COLOR_WHITE, &q1_kfont);
+            }
+        }
+        return;
+    }
+
+    qhandle_t font = Q1_GetConcharsFont();
+    if (!font) return;
+    int x = (r_config.width - Q1_Sbar_Px((float)(len * 8), scale)) / 2;
+    for (int i = 0; i < len; i++) {
+        int cx0 = x + Q1_Sbar_Px((float)(i * 8), scale);
+        int cx1 = x + Q1_Sbar_Px((float)((i + 1) * 8), scale);
+        R_DrawStretchChar(cx0, y, max(1, cx1 - cx0), row_h, 0,
+                          (unsigned char)s[i], COLOR_WHITE, font);
+    }
+}
+
 void Q1_Sbar_DrawCenterPrint(void)
 {
     if (q1_cl.centertime_off <= 0.0 || !q1_cl.centerstring[0]) return;
-    qhandle_t font = Q1_GetConcharsFont();
-    if (!font) return;
+    if (!Q1_GetConcharsFont() && !Q1_Sbar_UseKFont(false)) return;
 
     float scale = Q1_Sbar_Scale();
-    int row_h = max(1, Q1_Sbar_Px(8.0f, scale));
-    int y = (q1_cl.center_lines <= 4)
-                ? (int)(r_config.height * 0.35f)
-                : (r_config.height - Q1_Sbar_Px((float)(q1_cl.center_lines * 8), scale)) / 2;
-
-    char expanded[1024];
+    char expanded[Q1_CENTERSTRING_SIZE];
     Q1_Loc_Expand(q1_cl.centerstring, expanded, sizeof(expanded));
-    const char *start = expanded;
-    while (*start) {
-        int len = 0;
-        while (start[len] && start[len] != '\n' && len < 40) len++;
-        int x = (r_config.width - Q1_Sbar_Px((float)(len * 8), scale)) / 2;
-        for (int i = 0; i < len; i++) {
-            int cx0 = x + Q1_Sbar_Px((float)(i * 8), scale);
-            int cx1 = x + Q1_Sbar_Px((float)((i + 1) * 8), scale);
-            R_DrawStretchChar(cx0, y, max(1, cx1 - cx0), row_h, 0,
-                              (unsigned char)start[i], COLOR_WHITE, font);
-        }
-        y += row_h;
-        start += len;
-        if (*start == '\n') start++;
+
+    int max_cols = Q_clip((int)((float)r_config.width / max(scale * 8.0f, 1.0f)) - 2, 20, 40);
+    q1_wrapped_line_t lines[96];
+    int line_count = Q1_WrapTextLines(expanded, max_cols, lines, (int)q_countof(lines));
+    if (line_count <= 0) return;
+
+    int row_h = max(1, Q1_Sbar_Px(8.0f, scale));
+    int total_h = line_count * row_h;
+    int margin = max(4, Q1_Sbar_Px(8.0f, scale));
+    int y = (line_count <= 4)
+                ? (int)(r_config.height * 0.35f)
+                : (r_config.height - total_h) / 2;
+    if (y + total_h > r_config.height - margin) {
+        y = r_config.height - margin - total_h;
     }
+    if (y < margin) {
+        y = margin;
+    }
+
+    for (int i = 0; i < line_count; i++) {
+        if (y + row_h > r_config.height) break;
+        Q1_Sbar_DrawCenteredWrappedLine(y, scale, lines[i].start, lines[i].len);
+        y += row_h;
+    }
+}
+
+static void Q1_Sbar_DrawIntermissionPair(int base_x, int base_y, int y, float scale,
+                                         int cur_val, int tot_val)
+{
+    int cur_d = max(3, Q1_CountDecimalChars(cur_val));
+    int tot_d = max(3, Q1_CountDecimalChars(tot_val));
+    if (cur_d == 3 && tot_d == 3) {
+        Q1_DrawNum(base_x, base_y, 160, y, scale, cur_val, 3, 0);
+        Q1_DrawScaledPic(base_x, base_y, 232, y, scale, sb_slash);
+        Q1_DrawNum(base_x, base_y, 240, y, scale, tot_val, 3, 0);
+        return;
+    }
+
+    /* Dynamically shift left/right when counts reach 4+ digits so all digits stay visible */
+    int num_x = 160 - (cur_d - 3) * 12;
+    int slash_x = num_x + cur_d * 24;
+    int tot_x = slash_x + 16;
+    int right_edge = tot_x + tot_d * 24;
+    if (right_edge > 320) {
+        int shift = right_edge - 320;
+        num_x -= shift;
+        slash_x -= shift;
+        tot_x -= shift;
+    }
+    Q1_DrawNum(base_x, base_y, num_x, y, scale, cur_val, cur_d, 0);
+    Q1_DrawScaledPic(base_x, base_y, slash_x, y, scale, sb_slash);
+    Q1_DrawNum(base_x, base_y, tot_x, y, scale, tot_val, tot_d, 0);
 }
 
 void Q1_Sbar_DrawIntermission(void)
@@ -661,19 +807,18 @@ void Q1_Sbar_DrawIntermission(void)
     Q1_DrawScaledPic(base_x, base_y, 0, 56, scale, pic_inter);
 
     int dig = (int)(q1_cl.completed_time / 60.0);
-    Q1_DrawNum(base_x, base_y, 160, 64, scale, dig, 3, 0);
+    int min_d = max(3, Q1_CountDecimalChars(dig));
+    int min_x = 160 - (min_d - 3) * 24;
+    Q1_DrawNum(base_x, base_y, min_x, 64, scale, dig, min_d, 0);
     int num = (int)q1_cl.completed_time - dig * 60;
     Q1_DrawScaledPic(base_x, base_y, 234, 64, scale, sb_colon);
     Q1_DrawScaledPic(base_x, base_y, 246, 64, scale, sb_nums[0][Q_clip(num / 10, 0, 9)]);
     Q1_DrawScaledPic(base_x, base_y, 266, 64, scale, sb_nums[0][Q_clip(num % 10, 0, 9)]);
 
-    Q1_DrawNum(base_x, base_y, 160, 104, scale, q1_cl.stats[Q1_STAT_SECRETS], 3, 0);
-    Q1_DrawScaledPic(base_x, base_y, 232, 104, scale, sb_slash);
-    Q1_DrawNum(base_x, base_y, 240, 104, scale, q1_cl.stats[Q1_STAT_TOTALSECRETS], 3, 0);
-
-    Q1_DrawNum(base_x, base_y, 160, 144, scale, q1_cl.stats[Q1_STAT_MONSTERS], 3, 0);
-    Q1_DrawScaledPic(base_x, base_y, 232, 144, scale, sb_slash);
-    Q1_DrawNum(base_x, base_y, 240, 144, scale, q1_cl.stats[Q1_STAT_TOTALMONSTERS], 3, 0);
+    Q1_Sbar_DrawIntermissionPair(base_x, base_y, 104, scale,
+                                 q1_cl.stats[Q1_STAT_SECRETS], q1_cl.stats[Q1_STAT_TOTALSECRETS]);
+    Q1_Sbar_DrawIntermissionPair(base_x, base_y, 144, scale,
+                                 q1_cl.stats[Q1_STAT_MONSTERS], q1_cl.stats[Q1_STAT_TOTALMONSTERS]);
 }
 
 void Q1_Sbar_DrawFinale(void)
@@ -682,36 +827,40 @@ void Q1_Sbar_DrawFinale(void)
     int base_x = (r_config.width - Q1_Sbar_Px(320.0f, scale)) / 2;
     int base_y = (r_config.height - Q1_Sbar_Px(200.0f, scale)) / 2;
 
+    int header_bottom = base_y + Q1_Sbar_Px(16.0f, scale);
     if (pic_finale) {
         int w = 0, h = 0;
         R_GetPicSize(&w, &h, pic_finale);
         Q1_DrawScaledPic(base_x, base_y, (320 - w) / 2, 16, scale, pic_finale);
+        header_bottom = base_y + Q1_Sbar_Px((float)(16 + h), scale);
     }
 
-    /* Typewriter reveal of finale text */
-    qhandle_t font = Q1_GetConcharsFont();
-    if (!font) return;
+    /* Typewriter reveal of word-wrapped finale text, fitting tall finales cleanly */
+    if (!Q1_GetConcharsFont() && !Q1_Sbar_UseKFont(false)) return;
     int remaining = (int)((q1_cl.time - q1_cl.completed_time) * 20.0);
     if (remaining < 0) remaining = 0;
 
-    int row_h = max(1, Q1_Sbar_Px(8.0f, scale));
-    int y = base_y + Q1_Sbar_Px(56.0f, scale);
-    char expanded[1024];
+    char expanded[Q1_CENTERSTRING_SIZE];
     Q1_Loc_Expand(q1_cl.centerstring, expanded, sizeof(expanded));
-    const char *start = expanded;
-    while (*start && remaining > 0) {
-        int len = 0;
-        while (start[len] && start[len] != '\n' && len < 40) len++;
-        int x = (r_config.width - Q1_Sbar_Px((float)(len * 8), scale)) / 2;
-        for (int i = 0; i < len && remaining > 0; i++, remaining--) {
-            int cx0 = x + Q1_Sbar_Px((float)(i * 8), scale);
-            int cx1 = x + Q1_Sbar_Px((float)((i + 1) * 8), scale);
-            R_DrawStretchChar(cx0, y, max(1, cx1 - cx0), row_h, 0,
-                              (unsigned char)start[i], COLOR_WHITE, font);
+
+    int max_cols = Q_clip((int)((float)r_config.width / max(scale * 8.0f, 1.0f)) - 2, 24, 40);
+    q1_wrapped_line_t lines[128];
+    int line_count = Q1_WrapTextLines(expanded, max_cols, lines, (int)q_countof(lines));
+    if (line_count <= 0) return;
+
+    int y = 0;
+    float text_scale = scale;
+    Q1_CalcFinaleVerticalLayout(r_config.height, base_y, scale, line_count,
+                                header_bottom, &y, &text_scale);
+    int row_h = max(1, Q1_Sbar_Px(8.0f, text_scale));
+
+    for (int i = 0; i < line_count && remaining > 0; i++) {
+        int draw_len = min(lines[i].len, remaining);
+        if (draw_len > 0) {
+            Q1_Sbar_DrawCenteredWrappedLine(y, text_scale, lines[i].start, draw_len);
+            remaining -= draw_len;
         }
         y += row_h;
-        start += len;
-        if (*start == '\n') start++;
     }
 }
 

@@ -350,3 +350,64 @@ def test_cross_profile_proxy_flag_isolation_and_mirrormodel_parity() -> None:
     # Q1 effectinfo additive + decal particle integration
     assert "PART_FLAG_DECAL" in q1_cl
     assert "PART_FLAG_ADDITIVE" in q1_cl
+
+
+def test_round3_q1_client_ui_save_protocol_guards() -> None:
+    # #51: CSQC input event and console command dispatch
+    keys_c = (ROOT / "src/client/keys.c").read_text(encoding="utf-8")
+    input_c = (ROOT / "src/client/input.c").read_text(encoding="utf-8")
+    gamepad_c = (ROOT / "src/client/gamepad.c").read_text(encoding="utf-8")
+    ui_c = (ROOT / "src/client/ui/ui.c").read_text(encoding="utf-8")
+    cmd_c = (ROOT / "src/common/cmd.c").read_text(encoding="utf-8")
+    assert "Q1_CSQC_InputEvent(down ? Q1_IE_KEYDOWN : Q1_IE_KEYUP" in keys_c
+    assert "Q1_CSQC_InputEvent(Q1_IE_MOUSEDELTA" in input_c
+    assert "Q1_CSQC_InputEvent(Q1_IE_JOYAXIS" in gamepad_c
+    assert "Q1_CSQC_InputEvent(Q1_IE_MOUSEABS" in ui_c
+    assert "Q1_CSQC_ConsoleCommand(" in cmd_c
+
+    # #52: Q1 view bobbing, viewmodel vertical bob, stair smoothing, bobskip, archived cvars
+    q1_cl_h = (ROOT / "inc/q1/q1_client.h").read_text(encoding="utf-8")
+    q1_cl_c = (ROOT / "src/q1/q1_cl_main.c").read_text(encoding="utf-8")
+    assert "Q1_CalcViewBob(" in q1_cl_h
+    assert "Q1_SmoothStairZ(" in q1_cl_h
+    assert "vm->origin[2] += q1_cl.bob;" in q1_cl_c
+    for cv in ("cl_bob", "cl_bobcycle", "cl_bobup"):
+        line = [ln for ln in q1_cl_c.splitlines() if f'Cvar_Get("{cv}"' in ln][0]
+        assert "CVAR_ARCHIVE" in line, f"{cv} missing CVAR_ARCHIVE"
+
+    # #58: Q1RE MD5 mod precedence and frame-count mismatch fallback
+    gl_models = (ROOT / "src/refresh/models.c").read_text(encoding="utf-8")
+    vk_ent = (ROOT / "src/rend_vk/vk_entity.c").read_text(encoding="utf-8")
+    assert "FS_FileExistsEx(model->name, FS_PATH_GAME)" in gl_models
+    assert "FS_FileExistsEx(model->name, FS_PATH_GAME)" in vk_ent
+    assert "q1_md5 && q1_md5->integer >= 2" in gl_models
+    assert "q1_md5 && q1_md5->integer >= 2" in vk_ent
+    assert "model->skeleton->num_frames < (uint32_t)model->numframes" in gl_models
+    assert "parsed.num_frames < model->md2.num_frames" in vk_ent
+
+    # #59 & #60: Subdirectory maps and homedir+basedir Q1 mods browser
+    q1_menu = (ROOT / "src/q1/q1_menu.c").read_text(encoding="utf-8")
+    q1_sv = (ROOT / "src/q1/q1_sv_main.c").read_text(encoding="utf-8")
+    q1_save = (ROOT / "src/q1/q1_save.c").read_text(encoding="utf-8")
+    assert "FS_SEARCH_RECURSIVE" in q1_menu
+    assert "FS_SEARCH_RECURSIVE" in q1_sv
+    assert "Q1_SV_IsValidSaveMapName(" in q1_save
+    assert "Q1_Menu_ScanModsDir(base)" in q1_menu
+    assert "Q1_Menu_ScanModsDir(hd->string)" in q1_menu
+
+    # #61, #62, #66: 4+ digit HUD, long centerprint/finale wrapping, scr_usekfont
+    q1_sbar = (ROOT / "src/q1/q1_sbar.c").read_text(encoding="utf-8")
+    q1_parse = (ROOT / "src/q1/q1_cl_parse.c").read_text(encoding="utf-8")
+    assert "Q1_CENTERSTRING_SIZE" in q1_sbar
+    assert "Q1_WrapTextLines(" in q1_sbar
+    assert "Q1_CalcFinaleVerticalLayout(" in q1_sbar
+    assert "Q1_Sbar_DrawIntermissionPair(" in q1_sbar
+    assert "Q1_FormatScoreboardMapName(" in q1_sbar
+    assert 'Cvar_Get("scr_usekfont"' in q1_cl_c
+    assert "fonts/qconfont.kfont" in q1_sbar
+
+    # #63, #64, #65: TE_BEAM progs/beam.mdl, RMQ protocol_flags validation, coop save preservation
+    assert 'R_RegisterModel("progs/beam.mdl")' in q1_parse
+    assert "Q1_ValidateRMQProtocolFlags(" in q1_parse
+    assert 'Q1_SV_PeekSaveGlobalFloat(p, end, "coop", &saved_coop)' in q1_save
+

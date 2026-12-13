@@ -296,8 +296,10 @@ typedef struct {
     float               viewmodel_frame_interval;
     byte                viewmodel_alpha;
 
+#define Q1_CENTERSTRING_SIZE 4096
+
     /* HUD / centerprint / finale state */
-    char                centerstring[1024];
+    char                centerstring[Q1_CENTERSTRING_SIZE];
     double              centertime_off;
     double              centertime_start;
     int                 center_lines;
@@ -314,11 +316,12 @@ typedef struct {
     double              bob_time;
     float               bob;
     double              oldz;
+    bool                oldz_valid;
 
     /* Cached media handles */
     qhandle_t           conchars_pic;
     qhandle_t           conback_pic;
-    qhandle_t           beam_models[3];
+    qhandle_t           beam_models[4];
     qhandle_t           sfx_wizhit;
     qhandle_t           sfx_knighthit;
     qhandle_t           sfx_tink1;
@@ -445,6 +448,199 @@ void CL_Q1_SampleInput(vec3_t out_viewangles, float *out_forward, float *out_sid
 void CL_Q1_SetViewAngles(const vec3_t angles);
 void CL_Q1_SyncState(bool active, bool demo_playback, int client_num);
 void CL_Q1_SetUnderwater(bool underwater);
+
+static inline float Q1_CalcViewBob(double time, const vec3_t velocity,
+                                   float bob_cvar, float bobcycle, float bobup,
+                                   bool alive, bool bobskip)
+{
+    if (bobskip || !alive || bob_cvar <= 0.0f) {
+        return 0.0f;
+    }
+    if (bobcycle <= 0.01f) {
+        bobcycle = 0.6f;
+    }
+    if (bobup <= 0.01f || bobup >= 0.99f) {
+        bobup = 0.5f;
+    }
+    double cycle = fmod(time, (double)bobcycle) / (double)bobcycle;
+    if (cycle < 0.0) {
+        cycle += 1.0;
+    }
+    if (cycle < (double)bobup) {
+        cycle = M_PI * cycle / (double)bobup;
+    } else {
+        cycle = M_PI + M_PI * (cycle - (double)bobup) / (1.0 - (double)bobup);
+    }
+    float speed = sqrtf(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+    float bob = speed * bob_cvar;
+    bob = bob * 0.3f + bob * 0.7f * sinf((float)cycle);
+    if (bob > 4.0f) {
+        bob = 4.0f;
+    } else if (bob < -7.0f) {
+        bob = -7.0f;
+    }
+    return bob;
+}
+
+static inline float Q1_SmoothStairZ(double cur_z, bool onground, double dt,
+                                    double *oldz, bool *oldz_valid)
+{
+    if (!oldz || !oldz_valid) {
+        return 0.0f;
+    }
+    if (!*oldz_valid || fabs(cur_z - *oldz) > 36.0) {
+        *oldz = cur_z;
+        *oldz_valid = true;
+        return 0.0f;
+    }
+    if (onground && cur_z - *oldz > 0.0) {
+        double step_dt = dt;
+        if (step_dt < 0.0) step_dt = 0.0;
+        if (step_dt > 0.1) step_dt = 0.1;
+        *oldz += step_dt * 80.0;
+        if (*oldz > cur_z) {
+            *oldz = cur_z;
+        }
+        if (cur_z - *oldz > 12.0) {
+            *oldz = cur_z - 12.0;
+        }
+        return (float)(*oldz - cur_z);
+    }
+    *oldz = cur_z;
+    return 0.0f;
+}
+
+typedef struct {
+    const char *start;
+    int         len;
+} q1_wrapped_line_t;
+
+static inline int Q1_CountDecimalChars(int num)
+{
+    char buf[16];
+    Q_snprintf(buf, sizeof(buf), "%d", num);
+    return (int)strlen(buf);
+}
+
+static inline void Q1_FormatScoreboardMapName(const char *levelname, int max_chars,
+                                              char *out, size_t out_size)
+{
+    if (!out || out_size == 0) return;
+    out[0] = '\0';
+    if (!levelname || !levelname[0] || max_chars <= 0) return;
+
+    int limit = max_chars;
+    if ((size_t)limit >= out_size) {
+        limit = (int)out_size - 1;
+    }
+    int len = (int)strlen(levelname);
+    if (len <= limit) {
+        memcpy(out, levelname, (size_t)len);
+        out[len] = '\0';
+        return;
+    }
+    if (limit >= 4) {
+        memcpy(out, levelname, (size_t)(limit - 3));
+        out[limit - 3] = '.';
+        out[limit - 2] = '.';
+        out[limit - 1] = '.';
+        out[limit] = '\0';
+    } else {
+        memcpy(out, levelname, (size_t)limit);
+        out[limit] = '\0';
+    }
+}
+
+static inline int Q1_WrapTextLines(const char *text, int max_cols,
+                                   q1_wrapped_line_t *lines, int max_lines)
+{
+    if (!text || !text[0] || !lines || max_lines <= 0) return 0;
+    if (max_cols < 8) max_cols = 8;
+
+    int count = 0;
+    const char *p = text;
+    while (*p && count < max_lines) {
+        /* Preserve empty explicit newlines */
+        if (*p == '\n') {
+            lines[count].start = p;
+            lines[count].len = 0;
+            count++;
+            p++;
+            continue;
+        }
+
+        const char *line_start = p;
+        int len = 0;
+        int last_space = -1;
+        while (p[len] && p[len] != '\n' && len < max_cols) {
+            if (p[len] == ' ' || p[len] == '\t') {
+                last_space = len;
+            }
+            len++;
+        }
+
+        if (p[len] == '\0' || p[len] == '\n') {
+            lines[count].start = line_start;
+            lines[count].len = len;
+            count++;
+            p += len;
+            if (*p == '\n') p++;
+        } else if (last_space > 0) {
+            /* Wrap cleanly at word boundary and consume separating space */
+            lines[count].start = line_start;
+            lines[count].len = last_space;
+            count++;
+            p += last_space + 1;
+            while (*p == ' ' || *p == '\t') p++;
+        } else {
+            /* Single token longer than max_cols: hard-break */
+            lines[count].start = line_start;
+            lines[count].len = len;
+            count++;
+            p += len;
+        }
+    }
+    return count;
+}
+
+static inline void Q1_CalcFinaleVerticalLayout(int screen_h, int base_y, float scale,
+                                               int line_count, int header_bottom_y,
+                                               int *out_start_y, float *out_text_scale)
+{
+    float tscale = scale;
+    int row_h = (int)floorf(8.0f * tscale + 0.5f);
+    if (row_h < 1) row_h = 1;
+    int classic_y = base_y + (int)floorf(56.0f * scale + 0.5f);
+    int margin = (int)floorf(8.0f * scale + 0.5f);
+    if (margin < 4) margin = 4;
+    int total_h = line_count * row_h;
+
+    if (classic_y + total_h <= screen_h - margin) {
+        *out_start_y = classic_y;
+        *out_text_scale = tscale;
+        return;
+    }
+
+    int min_top = header_bottom_y + margin;
+    if (min_top < margin) min_top = margin;
+    int avail_h = screen_h - margin - min_top;
+    if (avail_h < 16) avail_h = 16;
+
+    if (total_h <= avail_h) {
+        *out_start_y = min_top + (avail_h - total_h) / 2;
+        *out_text_scale = tscale;
+        return;
+    }
+
+    /* Tall finale exceeds viewport even after shifting up: scale smoothly to fit */
+    if (line_count > 0) {
+        float fit_scale = (float)avail_h / (float)(line_count * 8);
+        if (fit_scale < 0.5f) fit_scale = 0.5f;
+        if (fit_scale < tscale) tscale = fit_scale;
+    }
+    *out_start_y = min_top;
+    *out_text_scale = tscale;
+}
 
 #ifdef __cplusplus
 }

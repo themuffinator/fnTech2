@@ -566,7 +566,10 @@ void Q1_CL_ParseBeam(int model_slot, sizebuf_t *msg)
     for (int i = 0; i < 3; i++) start[i] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
     for (int i = 0; i < 3; i++) end[i]   = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
 
-    qhandle_t model = (model_slot >= 0 && model_slot < 3) ? q1_cl.beam_models[model_slot] : 0;
+    qhandle_t model = (model_slot >= 0 && model_slot < 4) ? q1_cl.beam_models[model_slot] : 0;
+    if (!model && model_slot == 3) {
+        model = q1_cl.beam_models[1];
+    }
 
     for (int i = 0; i < Q1_MAX_BEAMS; i++) {
         if (q1_cl.beams[i].entity == ent) {
@@ -1407,7 +1410,7 @@ static void Q1_CL_UpdateParticlesAndEffects(double dt)
     }
 }
 
-static void Q1_CL_CalcViewValues(void)
+static void Q1_CL_CalcViewValues(double dt)
 {
     q1_cl_entity_t *ent = (q1_cl.viewentity >= 0 && q1_cl.viewentity < q1_cl.entities_cap)
                               ? &q1_cl.entities[q1_cl.viewentity]
@@ -1421,46 +1424,46 @@ static void Q1_CL_CalcViewValues(void)
     VectorCopy(q1_cl.viewangles, q1_cl.refdef_viewangles);
 
     if (!q1_cl.intermission) {
-        /* Calculate Q1 view bob */
-        float bob = 0.0f;
-        float bob_cvar = q1_cl_bob ? q1_cl_bob->value : 0.02f;
-        float bobcycle = (q1_cl_bobcycle && q1_cl_bobcycle->value > 0.01f) ? q1_cl_bobcycle->value : 0.6f;
-        float bobup = (q1_cl_bobup && q1_cl_bobup->value > 0.01f && q1_cl_bobup->value < 0.99f) ? q1_cl_bobup->value : 0.5f;
+        cvar_t *bobskip_cv = Cvar_FindVar("bobskip");
+        const bool skip_bob = (bobskip_cv && bobskip_cv->integer != 0);
 
-        if (q1_cl.onground && q1_cl.stats[Q1_STAT_HEALTH] > 0) {
-            float cycle = (float)(q1_cl.time - (int)(q1_cl.time / bobcycle) * bobcycle) / bobcycle;
-            if (cycle < bobup) cycle = (float)M_PI * cycle / bobup;
-            else cycle = (float)M_PI + (float)M_PI * (cycle - bobup) / (1.0f - bobup);
-            float speed = sqrtf(q1_cl.velocity[0] * q1_cl.velocity[0] +
-                                q1_cl.velocity[1] * q1_cl.velocity[1]);
-            bob = speed * bob_cvar;
-            bob = bob * 0.3f + bob * 0.7f * sinf(cycle);
-            if (bob > 4.0f) bob = 4.0f;
-            else if (bob < -7.0f) bob = -7.0f;
-        }
+        /* Classic NetQuake oldz stair-step vertical camera smoothing */
+        float stair_delta = Q1_SmoothStairZ(q1_cl.refdef_vieworg[2], q1_cl.onground, dt,
+                                            &q1_cl.oldz, &q1_cl.oldz_valid);
+        q1_cl.refdef_vieworg[2] += stair_delta;
+
+        /* Continuous vanilla V_CalcBob() (no onground jump/land snap) with bobskip parity */
+        float bob_cvar = q1_cl_bob ? q1_cl_bob->value : 0.02f;
+        float bobcycle = q1_cl_bobcycle ? q1_cl_bobcycle->value : 0.6f;
+        float bobup = q1_cl_bobup ? q1_cl_bobup->value : 0.5f;
+        float bob = Q1_CalcViewBob(q1_cl.time, q1_cl.velocity,
+                                   bob_cvar, bobcycle, bobup,
+                                   q1_cl.stats[Q1_STAT_HEALTH] > 0, skip_bob);
         q1_cl.bob = bob;
 
         q1_cl.refdef_vieworg[2] += q1_cl.viewheight + bob;
 
-        /* Strafe roll */
+        /* Strafe roll (suppressed when bobskip is active) */
         vec3_t fwd, right, up;
         AngleVectors(q1_cl.viewangles, fwd, right, up);
-        float side = DotProduct(q1_cl.velocity, right);
-        float sign = side < 0.0f ? -1.0f : 1.0f;
-        side = fabsf(side);
-        float rollspeed = q1_cl_rollspeed ? q1_cl_rollspeed->value : 200.0f;
-        float rollangle = q1_cl_rollangle ? q1_cl_rollangle->value : 2.0f;
-        if (rollspeed > 0.0f) {
-            float roll = (side < rollspeed) ? (side * rollangle / rollspeed) : rollangle;
-            q1_cl.refdef_viewangles[ROLL] += roll * sign;
-        }
+        if (!skip_bob) {
+            float side = DotProduct(q1_cl.velocity, right);
+            float sign = side < 0.0f ? -1.0f : 1.0f;
+            side = fabsf(side);
+            float rollspeed = q1_cl_rollspeed ? q1_cl_rollspeed->value : 200.0f;
+            float rollangle = q1_cl_rollangle ? q1_cl_rollangle->value : 2.0f;
+            if (rollspeed > 0.0f) {
+                float roll = (side < rollspeed) ? (side * rollangle / rollspeed) : rollangle;
+                q1_cl.refdef_viewangles[ROLL] += roll * sign;
+            }
 
-        /* Damage kick */
-        float kicktime = (q1_v_kicktime && q1_v_kicktime->value > 0.01f) ? q1_v_kicktime->value : 0.5f;
-        if (q1_cl.v_dmg_time > 0.0f) {
-            float frac = q1_cl.v_dmg_time / kicktime;
-            q1_cl.refdef_viewangles[ROLL] += frac * q1_cl.v_dmg_roll;
-            q1_cl.refdef_viewangles[PITCH] += frac * q1_cl.v_dmg_pitch;
+            /* Damage kick */
+            float kicktime = (q1_v_kicktime && q1_v_kicktime->value > 0.01f) ? q1_v_kicktime->value : 0.5f;
+            if (q1_cl.v_dmg_time > 0.0f) {
+                float frac = q1_cl.v_dmg_time / kicktime;
+                q1_cl.refdef_viewangles[ROLL] += frac * q1_cl.v_dmg_roll;
+                q1_cl.refdef_viewangles[PITCH] += frac * q1_cl.v_dmg_pitch;
+            }
         }
 
         /* Punchangle (weapon recoil / death tilt) */
@@ -1844,7 +1847,7 @@ void Q1_CL_RenderScene(void)
         AngleVectors(q1_cl.refdef_viewangles, fwd, right, up);
         VectorCopy(q1_cl.refdef_vieworg, vm->origin);
         VectorMA(vm->origin, q1_cl.bob * 0.4f, fwd, vm->origin);
-        vm->origin[2] += q1_cl.bob * 0.4f;
+        vm->origin[2] += q1_cl.bob;
         {
             int vs = q1_viewsize ? q1_viewsize->integer : 100;
             float z_fudge = 0.0f;
@@ -2146,7 +2149,7 @@ void Q1_CL_Frame(double frametime)
         if (Com_GameIsHexen2()) {
             H2_CL_RunEffects();
         }
-        Q1_CL_CalcViewValues();
+        Q1_CL_CalcViewValues(dt);
         Q1_CL_SendMove();
     } else if (q1_cls.state == Q1_CA_CONNECTED) {
         /* Flush signon reliable messages during handshake */
@@ -2577,9 +2580,9 @@ void Q1_CL_Init(void)
     q1_v_kickroll     = Cvar_Get("v_kickroll", "0.6", 0);
     q1_v_kickpitch    = Cvar_Get("v_kickpitch", "0.6", 0);
     q1_v_kicktime     = Cvar_Get("v_kicktime", "0.5", 0);
-    q1_cl_bob         = Cvar_Get("cl_bob", "0.02", 0);
-    q1_cl_bobcycle    = Cvar_Get("cl_bobcycle", "0.6", 0);
-    q1_cl_bobup       = Cvar_Get("cl_bobup", "0.5", 0);
+    q1_cl_bob         = Cvar_Get("cl_bob", "0.02", CVAR_ARCHIVE);
+    q1_cl_bobcycle    = Cvar_Get("cl_bobcycle", "0.6", CVAR_ARCHIVE);
+    q1_cl_bobup       = Cvar_Get("cl_bobup", "0.5", CVAR_ARCHIVE);
     q1_cl_rollangle   = Cvar_Get("cl_rollangle", "2.0", 0);
     q1_cl_rollspeed   = Cvar_Get("cl_rollspeed", "200", 0);
     q1_r_drawviewmodel= Cvar_Get("r_drawviewmodel", "1", CVAR_ARCHIVE);
@@ -2606,6 +2609,7 @@ void Q1_CL_Init(void)
     q1_scr_conscale->changed = Q1_ConScale_Changed;
     Cvar_Get("scr_menuscale", "0", CVAR_ARCHIVE);
     Cvar_Get("scr_sbarscale", "0", CVAR_ARCHIVE);
+    Cvar_Get("scr_usekfont", Com_GameIsQ1RE() ? "1" : "0", CVAR_ARCHIVE);
     Cvar_Get("scr_sbarstyle", "0", CVAR_ARCHIVE);
     Cvar_Get("scr_showspeed", "0", CVAR_ARCHIVE);
     Cvar_Get("scr_showtimer", "0", CVAR_ARCHIVE);
