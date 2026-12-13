@@ -14,6 +14,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "common/intreadwrite.h"
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define DDS_MAX_TEXTURE_SIZE 4096
@@ -42,6 +43,12 @@ the Free Software Foundation; either version 2 of the License, or
 #define DDS_FOURCC_DXT1 DDS_MAKEFOURCC('D', 'X', 'T', '1')
 #define DDS_FOURCC_DXT3 DDS_MAKEFOURCC('D', 'X', 'T', '3')
 #define DDS_FOURCC_DXT5 DDS_MAKEFOURCC('D', 'X', 'T', '5')
+#define DDS_FOURCC_ATI1 DDS_MAKEFOURCC('A', 'T', 'I', '1')
+#define DDS_FOURCC_BC4U DDS_MAKEFOURCC('B', 'C', '4', 'U')
+#define DDS_FOURCC_BC4S DDS_MAKEFOURCC('B', 'C', '4', 'S')
+#define DDS_FOURCC_ATI2 DDS_MAKEFOURCC('A', 'T', 'I', '2')
+#define DDS_FOURCC_BC5U DDS_MAKEFOURCC('B', 'C', '5', 'U')
+#define DDS_FOURCC_BC5S DDS_MAKEFOURCC('B', 'C', '5', 'S')
 #define DDS_FOURCC_DX10 DDS_MAKEFOURCC('D', 'X', '1', '0')
 
 typedef struct {
@@ -101,7 +108,12 @@ typedef enum {
     DDS_CODEC_UNCOMPRESSED,
     DDS_CODEC_BC1,
     DDS_CODEC_BC2,
-    DDS_CODEC_BC3
+    DDS_CODEC_BC3,
+    DDS_CODEC_BC4_UNORM,
+    DDS_CODEC_BC4_SNORM,
+    DDS_CODEC_BC5_UNORM,
+    DDS_CODEC_BC5_SNORM,
+    DDS_CODEC_BC7
 } dds_codec_t;
 
 static uint16_t dds_read_u16(const byte *data)
@@ -363,6 +375,428 @@ static void dds_decode_bc3(const byte *src, uint32_t width, uint32_t height,
     }
 }
 
+static void dds_decode_bc4_block_unorm(const byte *block, uint8_t out_values[16])
+{
+    uint8_t palette[8];
+    uint8_t e0 = block[0];
+    uint8_t e1 = block[1];
+    palette[0] = e0;
+    palette[1] = e1;
+
+    if (e0 > e1) {
+        palette[2] = (uint8_t)((6u * e0 + 1u * e1 + 3u) / 7u);
+        palette[3] = (uint8_t)((5u * e0 + 2u * e1 + 3u) / 7u);
+        palette[4] = (uint8_t)((4u * e0 + 3u * e1 + 3u) / 7u);
+        palette[5] = (uint8_t)((3u * e0 + 4u * e1 + 3u) / 7u);
+        palette[6] = (uint8_t)((2u * e0 + 5u * e1 + 3u) / 7u);
+        palette[7] = (uint8_t)((1u * e0 + 6u * e1 + 3u) / 7u);
+    } else {
+        palette[2] = (uint8_t)((4u * e0 + 1u * e1 + 2u) / 5u);
+        palette[3] = (uint8_t)((3u * e0 + 2u * e1 + 2u) / 5u);
+        palette[4] = (uint8_t)((2u * e0 + 3u * e1 + 2u) / 5u);
+        palette[5] = (uint8_t)((1u * e0 + 4u * e1 + 2u) / 5u);
+        palette[6] = 0;
+        palette[7] = 255;
+    }
+
+    uint64_t indices = 0;
+    for (uint32_t i = 0; i < 6; i++)
+        indices |= ((uint64_t)block[2 + i]) << (8u * i);
+
+    for (uint32_t i = 0; i < 16; i++) {
+        out_values[i] = palette[indices & 0x7u];
+        indices >>= 3;
+    }
+}
+
+static uint8_t dds_snorm_to_u8(int32_t v)
+{
+    if (v < -127)
+        v = -127;
+    if (v > 127)
+        v = 127;
+    return (uint8_t)(((v + 127) * 255 + 127) / 254);
+}
+
+static void dds_decode_bc4_block_snorm(const byte *block, uint8_t out_values[16])
+{
+    int32_t palette[8];
+    int32_t e0 = (int8_t)block[0];
+    int32_t e1 = (int8_t)block[1];
+    if (e0 == -128)
+        e0 = -127;
+    if (e1 == -128)
+        e1 = -127;
+    palette[0] = e0;
+    palette[1] = e1;
+
+    if (e0 > e1) {
+        palette[2] = (6 * e0 + 1 * e1) / 7;
+        palette[3] = (5 * e0 + 2 * e1) / 7;
+        palette[4] = (4 * e0 + 3 * e1) / 7;
+        palette[5] = (3 * e0 + 4 * e1) / 7;
+        palette[6] = (2 * e0 + 5 * e1) / 7;
+        palette[7] = (1 * e0 + 6 * e1) / 7;
+    } else {
+        palette[2] = (4 * e0 + 1 * e1) / 5;
+        palette[3] = (3 * e0 + 2 * e1) / 5;
+        palette[4] = (2 * e0 + 3 * e1) / 5;
+        palette[5] = (1 * e0 + 4 * e1) / 5;
+        palette[6] = -127;
+        palette[7] = 127;
+    }
+
+    uint64_t indices = 0;
+    for (uint32_t i = 0; i < 6; i++)
+        indices |= ((uint64_t)block[2 + i]) << (8u * i);
+
+    for (uint32_t i = 0; i < 16; i++) {
+        out_values[i] = dds_snorm_to_u8(palette[indices & 0x7u]);
+        indices >>= 3;
+    }
+}
+
+static void dds_decode_bc4(const byte *src, uint32_t width, uint32_t height,
+                           bool is_signed, byte *dst)
+{
+    uint32_t blocks_x = (width + 3u) / 4u;
+    uint32_t blocks_y = (height + 3u) / 4u;
+
+    for (uint32_t by = 0; by < blocks_y; by++) {
+        for (uint32_t bx = 0; bx < blocks_x; bx++) {
+            const byte *block = src + ((size_t)(by * blocks_x + bx) * 8u);
+            uint8_t vals[16];
+            if (is_signed)
+                dds_decode_bc4_block_snorm(block, vals);
+            else
+                dds_decode_bc4_block_unorm(block, vals);
+
+            for (uint32_t py = 0; py < 4; py++) {
+                uint32_t y = by * 4u + py;
+                if (y >= height)
+                    continue;
+                for (uint32_t px = 0; px < 4; px++) {
+                    uint32_t x = bx * 4u + px;
+                    if (x >= width)
+                        continue;
+                    uint8_t v = vals[py * 4u + px];
+                    byte *out = dst + (((size_t)y * width + x) * 4u);
+                    out[0] = v;
+                    out[1] = v;
+                    out[2] = v;
+                    out[3] = 255;
+                }
+            }
+        }
+    }
+}
+
+static void dds_decode_bc5(const byte *src, uint32_t width, uint32_t height,
+                           bool is_signed, byte *dst)
+{
+    uint32_t blocks_x = (width + 3u) / 4u;
+    uint32_t blocks_y = (height + 3u) / 4u;
+
+    for (uint32_t by = 0; by < blocks_y; by++) {
+        for (uint32_t bx = 0; bx < blocks_x; bx++) {
+            const byte *block = src + ((size_t)(by * blocks_x + bx) * 16u);
+            uint8_t r_vals[16];
+            uint8_t g_vals[16];
+            if (is_signed) {
+                dds_decode_bc4_block_snorm(block + 0, r_vals);
+                dds_decode_bc4_block_snorm(block + 8, g_vals);
+            } else {
+                dds_decode_bc4_block_unorm(block + 0, r_vals);
+                dds_decode_bc4_block_unorm(block + 8, g_vals);
+            }
+
+            for (uint32_t py = 0; py < 4; py++) {
+                uint32_t y = by * 4u + py;
+                if (y >= height)
+                    continue;
+                for (uint32_t px = 0; px < 4; px++) {
+                    uint32_t x = bx * 4u + px;
+                    if (x >= width)
+                        continue;
+                    byte *out = dst + (((size_t)y * width + x) * 4u);
+                    out[0] = r_vals[py * 4u + px];
+                    out[1] = g_vals[py * 4u + px];
+                    out[2] = 0;
+                    out[3] = 255;
+                }
+            }
+        }
+    }
+}
+
+/* BC7 decoder per Khronos Data Format Specification / Direct3D 11 BC7 spec */
+static const uint16_t bc7_part2[64] = {
+    0xccccu, 0x8888u, 0xeeeeu, 0xecc8u, 0xc880u, 0xfeecu, 0xfec8u, 0xec80u,
+    0xc800u, 0xffecu, 0xfe80u, 0xe800u, 0xffe8u, 0xff00u, 0xfff0u, 0xf000u,
+    0xf710u, 0x008eu, 0x7100u, 0x08ceu, 0x008cu, 0x7310u, 0x3100u, 0x8cceu,
+    0x088cu, 0x3110u, 0x6666u, 0x366cu, 0x17e8u, 0x0ff0u, 0x718eu, 0x399cu,
+    0xaaaau, 0xf0f0u, 0x5a5au, 0x33ccu, 0x3c3cu, 0x55aau, 0x9696u, 0xa55au,
+    0x73ceu, 0x13c8u, 0x324cu, 0x3bdcu, 0x6996u, 0xc33cu, 0x9966u, 0x0660u,
+    0x0272u, 0x04e4u, 0x4e40u, 0x2720u, 0xc936u, 0x936cu, 0x39c6u, 0x639cu,
+    0x9336u, 0x9cc6u, 0x817eu, 0xe718u, 0xccf0u, 0x0fccu, 0x7744u, 0xee22u,
+};
+
+static const uint32_t bc7_part3[64] = {
+    0xaa685050u, 0x6a5a5040u, 0x5a5a4200u, 0x5450a0a8u,
+    0xa5a50000u, 0xa0a05050u, 0x5555a0a0u, 0x5a5a5050u,
+    0xaa550000u, 0xaa555500u, 0xaaaa5500u, 0x90909090u,
+    0x94949494u, 0xa4a4a4a4u, 0xa9a59450u, 0x2a0a4250u,
+    0xa5945040u, 0x0a425054u, 0xa5a5a500u, 0x55a0a0a0u,
+    0xa8a85454u, 0x6a6a4040u, 0xa4a45000u, 0x1a1a0500u,
+    0x0050a4a4u, 0xaaa59090u, 0x14696914u, 0x69691400u,
+    0xa08585a0u, 0xaa821414u, 0x50a4a450u, 0x6a5a0200u,
+    0xa9a58000u, 0x5090a0a8u, 0xa8a09050u, 0x24242424u,
+    0x00aa5500u, 0x24924924u, 0x24499224u, 0x50a50a50u,
+    0x500aa550u, 0xaaaa4444u, 0x66660000u, 0xa5a0a5a0u,
+    0x50a050a0u, 0x69286928u, 0x44aaaa44u, 0x66666600u,
+    0xaa444444u, 0x54a854a8u, 0x95809580u, 0x96969600u,
+    0xa85454a8u, 0x80959580u, 0xaa141414u, 0x96960000u,
+    0xaaaa1414u, 0xa05050a0u, 0xa0a5a5a0u, 0x96000000u,
+    0x40804080u, 0xa9a8a9a8u, 0xaaaaaa44u, 0x2a4a5254u,
+};
+
+static const uint8_t bc7_anchor2[64] = {
+    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+    15,  2,  8,  2,  2,  8,  8, 15,  2,  8,  2,  2,  8,  8,  2,  2,
+    15, 15,  6,  8,  2,  8, 15, 15,  2,  8,  2,  2,  2, 15, 15,  6,
+     6,  2,  6,  8, 15, 15,  2,  2, 15, 15, 15, 15, 15,  2,  2, 15,
+};
+
+static const uint8_t bc7_anchor3_2[64] = {
+     3,  3, 15, 15,  8,  3, 15, 15,  8,  8,  6,  6,  6,  5,  3,  3,
+     3,  3,  8, 15,  3,  3,  6, 10,  5,  8,  8,  6,  8,  5, 15, 15,
+     8, 15,  3,  5,  6, 10,  8, 15, 15,  3, 15,  5, 15, 15, 15, 15,
+     3, 15,  5,  5,  5,  8,  5, 10,  5, 10,  8, 13, 15, 12,  3,  3,
+};
+
+static const uint8_t bc7_anchor3_3[64] = {
+    15,  8,  8,  3, 15, 15,  3,  8, 15, 15, 15, 15, 15, 15, 15,  8,
+    15,  8, 15,  3, 15,  8, 15,  8,  3, 15,  6, 10, 15, 15, 10,  8,
+    15,  3, 15, 10, 10,  8,  9, 10,  6, 15,  8, 15,  3,  6,  6,  8,
+    15,  3, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,  3, 15, 15,  8,
+};
+
+typedef struct {
+    uint8_t num_subsets;
+    uint8_t part_bits;
+    uint8_t rot_bits;
+    uint8_t idx_sel_bits;
+    uint8_t color_bits;
+    uint8_t alpha_bits;
+    uint8_t ep_pbits;
+    uint8_t shared_pbits;
+    uint8_t idx_bits;
+    uint8_t idx2_bits;
+} bc7_mode_info_t;
+
+static const bc7_mode_info_t bc7_modes[8] = {
+    { 3, 4, 0, 0, 4, 0, 1, 0, 3, 0 }, /* Mode 0 */
+    { 2, 6, 0, 0, 6, 0, 0, 1, 3, 0 }, /* Mode 1 */
+    { 3, 6, 0, 0, 5, 0, 0, 0, 2, 0 }, /* Mode 2 */
+    { 2, 6, 0, 0, 7, 0, 1, 0, 2, 0 }, /* Mode 3 */
+    { 1, 0, 2, 1, 5, 6, 0, 0, 2, 3 }, /* Mode 4 */
+    { 1, 0, 2, 0, 7, 8, 0, 0, 2, 2 }, /* Mode 5 */
+    { 1, 0, 0, 0, 7, 7, 1, 0, 4, 0 }, /* Mode 6 */
+    { 2, 6, 0, 0, 5, 5, 1, 0, 2, 0 }, /* Mode 7 */
+};
+
+static const uint8_t bc7_weights2[4] = { 0, 21, 43, 64 };
+static const uint8_t bc7_weights3[8] = { 0, 9, 18, 27, 37, 46, 55, 64 };
+static const uint8_t bc7_weights4[16] = {
+    0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64
+};
+
+static uint32_t bc7_read_bits(const byte *block, uint32_t *bit_pos, uint32_t count)
+{
+    uint32_t val = 0;
+    uint32_t pos = *bit_pos;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t b = (block[(pos + i) >> 3] >> ((pos + i) & 7u)) & 1u;
+        val |= b << i;
+    }
+    *bit_pos = pos + count;
+    return val;
+}
+
+static uint8_t bc7_unquantize(uint32_t val, uint32_t bits)
+{
+    val <<= (8u - bits);
+    return (uint8_t)(val | (val >> bits));
+}
+
+static uint8_t bc7_interp(uint8_t e0, uint8_t e1, uint32_t idx, uint32_t bits)
+{
+    uint32_t w;
+    if (bits == 2)
+        w = bc7_weights2[idx & 3u];
+    else if (bits == 3)
+        w = bc7_weights3[idx & 7u];
+    else
+        w = bc7_weights4[idx & 15u];
+    return (uint8_t)(((64u - w) * e0 + w * e1 + 32u) >> 6);
+}
+
+static void dds_decode_bc7_block(const byte *block, uint8_t out_rgba[16][4], bool *has_alpha)
+{
+    uint32_t mode = 0;
+    while (mode < 8 && ((block[0] >> mode) & 1u) == 0u)
+        mode++;
+
+    if (mode >= 8) {
+        memset(out_rgba, 0, 16 * 4);
+        *has_alpha = true;
+        return;
+    }
+
+    const bc7_mode_info_t *mi = &bc7_modes[mode];
+    uint32_t bit_pos = mode + 1u;
+
+    uint32_t part = mi->part_bits ? bc7_read_bits(block, &bit_pos, mi->part_bits) : 0u;
+    uint32_t rot = mi->rot_bits ? bc7_read_bits(block, &bit_pos, mi->rot_bits) : 0u;
+    uint32_t idx_sel = mi->idx_sel_bits ? bc7_read_bits(block, &bit_pos, mi->idx_sel_bits) : 0u;
+
+    uint32_t ep[6][4];
+    memset(ep, 0, sizeof(ep));
+    uint32_t num_ep = (uint32_t)mi->num_subsets * 2u;
+
+    for (uint32_t c = 0; c < 3; c++) {
+        for (uint32_t i = 0; i < num_ep; i++)
+            ep[i][c] = bc7_read_bits(block, &bit_pos, mi->color_bits);
+    }
+    if (mi->alpha_bits) {
+        for (uint32_t i = 0; i < num_ep; i++)
+            ep[i][3] = bc7_read_bits(block, &bit_pos, mi->alpha_bits);
+    }
+
+    uint32_t c_bits = mi->color_bits;
+    uint32_t a_bits = mi->alpha_bits;
+    if (mi->ep_pbits) {
+        for (uint32_t i = 0; i < num_ep; i++) {
+            uint32_t pb = bc7_read_bits(block, &bit_pos, 1);
+            for (uint32_t c = 0; c < 3; c++)
+                ep[i][c] = (ep[i][c] << 1) | pb;
+            if (a_bits)
+                ep[i][3] = (ep[i][3] << 1) | pb;
+        }
+        c_bits++;
+        if (a_bits)
+            a_bits++;
+    } else if (mi->shared_pbits) {
+        for (uint32_t s = 0; s < mi->num_subsets; s++) {
+            uint32_t pb = bc7_read_bits(block, &bit_pos, 1);
+            for (uint32_t k = 0; k < 2; k++) {
+                for (uint32_t c = 0; c < 3; c++)
+                    ep[s * 2u + k][c] = (ep[s * 2u + k][c] << 1) | pb;
+            }
+        }
+        c_bits++;
+    }
+
+    uint8_t ep8[6][4];
+    for (uint32_t i = 0; i < num_ep; i++) {
+        for (uint32_t c = 0; c < 3; c++)
+            ep8[i][c] = bc7_unquantize(ep[i][c], c_bits);
+        ep8[i][3] = a_bits ? bc7_unquantize(ep[i][3], a_bits) : 255u;
+    }
+
+    uint8_t subsets[16];
+    for (uint32_t i = 0; i < 16; i++) {
+        if (mi->num_subsets == 1)
+            subsets[i] = 0;
+        else if (mi->num_subsets == 2)
+            subsets[i] = (uint8_t)((bc7_part2[part] >> i) & 1u);
+        else
+            subsets[i] = (uint8_t)((bc7_part3[part] >> (i * 2u)) & 3u);
+    }
+
+    uint32_t idx1[16];
+    uint32_t idx2[16];
+    for (uint32_t i = 0; i < 16; i++) {
+        bool is_anchor = (i == 0) ||
+                         (mi->num_subsets == 2 && i == bc7_anchor2[part]) ||
+                         (mi->num_subsets == 3 && (i == bc7_anchor3_2[part] || i == bc7_anchor3_3[part]));
+        uint32_t b = is_anchor ? (uint32_t)(mi->idx_bits - 1u) : (uint32_t)mi->idx_bits;
+        idx1[i] = bc7_read_bits(block, &bit_pos, b);
+    }
+    if (mi->idx2_bits) {
+        for (uint32_t i = 0; i < 16; i++) {
+            uint32_t b = (i == 0) ? (uint32_t)(mi->idx2_bits - 1u) : (uint32_t)mi->idx2_bits;
+            idx2[i] = bc7_read_bits(block, &bit_pos, b);
+        }
+    }
+
+    for (uint32_t i = 0; i < 16; i++) {
+        uint32_t s = subsets[i];
+        const uint8_t *e0 = ep8[s * 2u + 0u];
+        const uint8_t *e1 = ep8[s * 2u + 1u];
+
+        uint32_t ci, cb, ai, ab;
+        if (!mi->idx2_bits) {
+            ci = ai = idx1[i];
+            cb = ab = mi->idx_bits;
+        } else if (idx_sel == 0) {
+            ci = idx1[i]; cb = mi->idx_bits;
+            ai = idx2[i]; ab = mi->idx2_bits;
+        } else {
+            ci = idx2[i]; cb = mi->idx2_bits;
+            ai = idx1[i]; ab = mi->idx_bits;
+        }
+
+        uint8_t r = bc7_interp(e0[0], e1[0], ci, cb);
+        uint8_t g = bc7_interp(e0[1], e1[1], ci, cb);
+        uint8_t b = bc7_interp(e0[2], e1[2], ci, cb);
+        uint8_t a = a_bits ? bc7_interp(e0[3], e1[3], ai, ab) : 255u;
+
+        if (rot == 1) {
+            uint8_t t = a; a = r; r = t;
+        } else if (rot == 2) {
+            uint8_t t = a; a = g; g = t;
+        } else if (rot == 3) {
+            uint8_t t = a; a = b; b = t;
+        }
+
+        out_rgba[i][0] = r;
+        out_rgba[i][1] = g;
+        out_rgba[i][2] = b;
+        out_rgba[i][3] = a;
+        if (a < 255)
+            *has_alpha = true;
+    }
+}
+
+static void dds_decode_bc7(const byte *src, uint32_t width, uint32_t height,
+                           byte *dst, bool *has_alpha)
+{
+    uint32_t blocks_x = (width + 3u) / 4u;
+    uint32_t blocks_y = (height + 3u) / 4u;
+
+    for (uint32_t by = 0; by < blocks_y; by++) {
+        for (uint32_t bx = 0; bx < blocks_x; bx++) {
+            const byte *block = src + ((size_t)(by * blocks_x + bx) * 16u);
+            uint8_t pixels[16][4];
+            dds_decode_bc7_block(block, pixels, has_alpha);
+
+            for (uint32_t py = 0; py < 4; py++) {
+                uint32_t y = by * 4u + py;
+                if (y >= height)
+                    continue;
+                for (uint32_t px = 0; px < 4; px++) {
+                    uint32_t x = bx * 4u + px;
+                    if (x >= width)
+                        continue;
+                    byte *out = dst + (((size_t)y * width + x) * 4u);
+                    memcpy(out, pixels[py * 4u + px], 4);
+                }
+            }
+        }
+    }
+}
+
 static int dds_decode_uncompressed(const byte *src, size_t src_len,
                                    uint32_t width, uint32_t height,
                                    const dds_uncompressed_desc_t *desc,
@@ -451,6 +885,191 @@ static bool dds_validate_dimensions(uint32_t width, uint32_t height)
            height <= DDS_MAX_TEXTURE_SIZE;
 }
 
+static bool dds_bc1_has_transparent_blocks(const byte *src, uint32_t width, uint32_t height)
+{
+    uint32_t blocks_x = (width + 3u) / 4u;
+    uint32_t blocks_y = (height + 3u) / 4u;
+    size_t count = (size_t)blocks_x * (size_t)blocks_y;
+    for (size_t i = 0; i < count; i++) {
+        const byte *block = src + i * 8u;
+        uint16_t c0 = dds_read_u16(block + 0);
+        uint16_t c1 = dds_read_u16(block + 2);
+        if (c0 <= c1) {
+            uint32_t indices = dds_read_u32(block + 4);
+            for (int p = 0; p < 16; p++) {
+                if ((indices & 3u) == 3u) {
+                    return true;
+                }
+                indices >>= 2;
+            }
+        }
+    }
+    return false;
+}
+
+int R_ParseDDS(const byte *rawdata, size_t rawlen,
+               r_compressed_image_t *out_img,
+               r_dds_alloc_fn alloc_fn,
+               void (*free_fn)(void *))
+{
+    if (!rawdata || !out_img || !alloc_fn) {
+        return Q_ERR_INVALID_FORMAT;
+    }
+    memset(out_img, 0, sizeof(*out_img));
+
+    if (rawlen < sizeof(dds_header_t)) {
+        return Q_ERR_FILE_TOO_SMALL;
+    }
+
+    dds_header_t header;
+    memcpy(&header, rawdata, sizeof(header));
+
+    uint32_t magic = LittleLong(header.magic);
+    uint32_t header_size = LittleLong(header.size);
+    uint32_t width = LittleLong(header.width);
+    uint32_t height = LittleLong(header.height);
+    uint32_t depth = LittleLong(header.depth);
+    uint32_t mip_count = LittleLong(header.mipMapCount);
+    uint32_t caps2 = LittleLong(header.caps2);
+    uint32_t pf_size = LittleLong(header.ddspf.size);
+    uint32_t pf_flags = LittleLong(header.ddspf.flags);
+    uint32_t pf_fourcc = LittleLong(header.ddspf.fourCC);
+
+    if (magic != DDS_MAGIC) {
+        return Q_ERR_UNKNOWN_FORMAT;
+    }
+    if (header_size != 124u || pf_size != 32u || !dds_validate_dimensions(width, height)) {
+        return Q_ERR_INVALID_FORMAT;
+    }
+    if ((caps2 & DDS_CUBEMAP) || (caps2 & DDS_FLAGS_VOLUME) || depth > 1u) {
+        return Q_ERR_INVALID_FORMAT;
+    }
+
+    size_t data_offset = sizeof(dds_header_t);
+    r_tex_compressed_fmt_t fmt = R_TEX_FMT_UNKNOWN;
+    bool is_srgb = false;
+    bool has_alpha = false;
+
+    if ((pf_flags & DDS_FOURCC) && pf_fourcc == DDS_FOURCC_DX10) {
+        if (rawlen < data_offset + sizeof(dds_header_dxt10_t)) {
+            return Q_ERR_FILE_TOO_SMALL;
+        }
+        dds_header_dxt10_t dx10;
+        memcpy(&dx10, rawdata + data_offset, sizeof(dx10));
+        data_offset += sizeof(dds_header_dxt10_t);
+
+        uint32_t dxgi = LittleLong(dx10.dxgi_format);
+        uint32_t dim = LittleLong(dx10.resource_dimension);
+        uint32_t misc = LittleLong(dx10.misc_flag);
+        uint32_t arr = LittleLong(dx10.array_size);
+        if (dim != DDS_RESOURCE_DIMENSION_TEXTURE2D || arr != 1u ||
+            (misc & DDS_RESOURCE_MISC_TEXTURECUBE)) {
+            return Q_ERR_INVALID_FORMAT;
+        }
+        switch (dxgi) {
+        case 71: fmt = R_TEX_FMT_BC1_RGBA; is_srgb = false; break;
+        case 72: fmt = R_TEX_FMT_BC1_RGBA; is_srgb = true;  break;
+        case 74: fmt = R_TEX_FMT_BC2;      is_srgb = false; has_alpha = true; break;
+        case 75: fmt = R_TEX_FMT_BC2;      is_srgb = true;  has_alpha = true; break;
+        case 77: fmt = R_TEX_FMT_BC3;      is_srgb = false; has_alpha = true; break;
+        case 78: fmt = R_TEX_FMT_BC3;      is_srgb = true;  has_alpha = true; break;
+        case 80: fmt = R_TEX_FMT_BC4_UNORM; is_srgb = false; break;
+        case 83: fmt = R_TEX_FMT_BC5_UNORM; is_srgb = false; break;
+        case 95: fmt = R_TEX_FMT_BC6H_UF16; is_srgb = false; break;
+        case 96: fmt = R_TEX_FMT_BC6H_SF16; is_srgb = false; break;
+        case 98: fmt = R_TEX_FMT_BC7;      is_srgb = false; has_alpha = true; break;
+        case 99: fmt = R_TEX_FMT_BC7;      is_srgb = true;  has_alpha = true; break;
+        default:
+            return Q_ERR_UNKNOWN_FORMAT;
+        }
+    } else if (pf_flags & DDS_FOURCC) {
+        switch (pf_fourcc) {
+        case DDS_FOURCC_DXT1: fmt = R_TEX_FMT_BC1_RGBA; break;
+        case DDS_FOURCC_DXT3: fmt = R_TEX_FMT_BC2; has_alpha = true; break;
+        case DDS_FOURCC_DXT5: fmt = R_TEX_FMT_BC3; has_alpha = true; break;
+        case DDS_FOURCC_ATI1:
+        case DDS_FOURCC_BC4U: fmt = R_TEX_FMT_BC4_UNORM; break;
+        case DDS_FOURCC_ATI2:
+        case DDS_FOURCC_BC5U: fmt = R_TEX_FMT_BC5_UNORM; break;
+        default:
+            return Q_ERR_UNKNOWN_FORMAT;
+        }
+    } else {
+        return Q_ERR_UNKNOWN_FORMAT;
+    }
+
+    if (data_offset >= rawlen) {
+        return Q_ERR_FILE_TOO_SMALL;
+    }
+
+    const byte *src = rawdata + data_offset;
+    size_t avail = rawlen - data_offset;
+
+    if (mip_count == 0u) {
+        mip_count = 1u;
+    }
+    if (mip_count > R_KTX2_MAX_MIP_LEVELS) {
+        mip_count = R_KTX2_MAX_MIP_LEVELS;
+    }
+
+    size_t total_bytes = 0;
+    uint32_t valid_mips = 0;
+    uint32_t mw = width;
+    uint32_t mh = height;
+
+    for (uint32_t l = 0; l < mip_count; l++) {
+        size_t msize = 0;
+        if (!R_CompressedFormat_CalcMipSize(fmt, mw, mh, &msize)) {
+            return Q_ERR_INVALID_FORMAT;
+        }
+        if (total_bytes > avail || msize > avail - total_bytes) {
+            if (l == 0) {
+                return Q_ERR_FILE_TOO_SMALL;
+            }
+            break;
+        }
+        out_img->mips[l].width = mw;
+        out_img->mips[l].height = mh;
+        out_img->mips[l].offset = total_bytes;
+        out_img->mips[l].size = msize;
+        total_bytes += msize;
+        valid_mips++;
+        if (mw == 1u && mh == 1u) {
+            break;
+        }
+        mw = (mw > 1u) ? (mw >> 1) : 1u;
+        mh = (mh > 1u) ? (mh >> 1) : 1u;
+    }
+
+    if (valid_mips == 0u || total_bytes == 0u) {
+        return Q_ERR_FILE_TOO_SMALL;
+    }
+
+    if (fmt == R_TEX_FMT_BC1_RGBA) {
+        has_alpha = dds_bc1_has_transparent_blocks(src, width, height);
+        if (!has_alpha) {
+            fmt = R_TEX_FMT_BC1_RGB;
+        }
+    }
+
+    byte *buf = (byte *)alloc_fn(total_bytes);
+    if (!buf) {
+        return Q_ERR(ENOMEM);
+    }
+    memcpy(buf, src, total_bytes);
+
+    out_img->format = fmt;
+    out_img->is_srgb = is_srgb;
+    out_img->has_alpha = has_alpha;
+    out_img->width = width;
+    out_img->height = height;
+    out_img->mip_count = valid_mips;
+    out_img->data = buf;
+    out_img->data_size = total_bytes;
+    (void)free_fn;
+    return Q_ERR_SUCCESS;
+}
+
 int R_DecodeDDS(const byte *rawdata, size_t rawlen,
                 int *out_width, int *out_height,
                 byte **out_rgba, bool *out_has_alpha,
@@ -463,6 +1082,25 @@ int R_DecodeDDS(const byte *rawdata, size_t rawlen,
     *out_height = 0;
     *out_rgba = NULL;
     *out_has_alpha = false;
+
+    /* Handle BC6H via shared R_ParseDDS + software decoder fallback (BC1-BC5/BC7 are decoded natively below). */
+    if (rawlen >= sizeof(dds_header_t)) {
+        r_compressed_image_t parsed;
+        if (R_ParseDDS(rawdata, rawlen, &parsed, malloc, free) == Q_ERR_SUCCESS) {
+            if (parsed.format == R_TEX_FMT_BC6H_UF16 || parsed.format == R_TEX_FMT_BC6H_SF16) {
+                bool has_alpha = parsed.has_alpha;
+                int dret = R_DecodeCompressedToRGBA(&parsed, out_rgba, &has_alpha, alloc_fn);
+                if (dret == Q_ERR_SUCCESS) {
+                    *out_width = (int)parsed.width;
+                    *out_height = (int)parsed.height;
+                    *out_has_alpha = has_alpha;
+                }
+                R_FreeCompressedImage(&parsed, free);
+                return dret;
+            }
+            R_FreeCompressedImage(&parsed, free);
+        }
+    }
 
     if (rawlen < sizeof(dds_header_t)) {
         Com_SetLastError("DDS: file too small");
@@ -576,6 +1214,22 @@ int R_DecodeDDS(const byte *rawdata, size_t rawlen,
         case 78: // DXGI_FORMAT_BC3_UNORM_SRGB
             codec = DDS_CODEC_BC3;
             break;
+        case 80: // DXGI_FORMAT_BC4_UNORM
+            codec = DDS_CODEC_BC4_UNORM;
+            break;
+        case 81: // DXGI_FORMAT_BC4_SNORM
+            codec = DDS_CODEC_BC4_SNORM;
+            break;
+        case 83: // DXGI_FORMAT_BC5_UNORM
+            codec = DDS_CODEC_BC5_UNORM;
+            break;
+        case 84: // DXGI_FORMAT_BC5_SNORM
+            codec = DDS_CODEC_BC5_SNORM;
+            break;
+        case 98: // DXGI_FORMAT_BC7_UNORM
+        case 99: // DXGI_FORMAT_BC7_UNORM_SRGB
+            codec = DDS_CODEC_BC7;
+            break;
         default:
             Com_SetLastError("DDS: unsupported DX10 format");
             return Q_ERR_INVALID_FORMAT;
@@ -590,6 +1244,20 @@ int R_DecodeDDS(const byte *rawdata, size_t rawlen,
             break;
         case DDS_FOURCC_DXT5:
             codec = DDS_CODEC_BC3;
+            break;
+        case DDS_FOURCC_ATI1:
+        case DDS_FOURCC_BC4U:
+            codec = DDS_CODEC_BC4_UNORM;
+            break;
+        case DDS_FOURCC_BC4S:
+            codec = DDS_CODEC_BC4_SNORM;
+            break;
+        case DDS_FOURCC_ATI2:
+        case DDS_FOURCC_BC5U:
+            codec = DDS_CODEC_BC5_UNORM;
+            break;
+        case DDS_FOURCC_BC5S:
+            codec = DDS_CODEC_BC5_SNORM;
             break;
         default:
             Com_SetLastError("DDS: unsupported FOURCC compression");
@@ -637,7 +1305,9 @@ int R_DecodeDDS(const byte *rawdata, size_t rawlen,
             return ret;
     } else {
         size_t needed = 0;
-        uint32_t block_bytes = (codec == DDS_CODEC_BC1) ? 8u : 16u;
+        uint32_t block_bytes = (codec == DDS_CODEC_BC1 ||
+                                codec == DDS_CODEC_BC4_UNORM ||
+                                codec == DDS_CODEC_BC4_SNORM) ? 8u : 16u;
         if (!dds_calc_block_size(width, height, block_bytes, &needed)) {
             Com_SetLastError("DDS: compressed texture size overflow");
             return Q_ERR_INVALID_FORMAT;
@@ -670,6 +1340,21 @@ int R_DecodeDDS(const byte *rawdata, size_t rawlen,
             break;
         case DDS_CODEC_BC3:
             dds_decode_bc3(pixel_data, width, height, rgba, &has_alpha);
+            break;
+        case DDS_CODEC_BC4_UNORM:
+            dds_decode_bc4(pixel_data, width, height, false, rgba);
+            break;
+        case DDS_CODEC_BC4_SNORM:
+            dds_decode_bc4(pixel_data, width, height, true, rgba);
+            break;
+        case DDS_CODEC_BC5_UNORM:
+            dds_decode_bc5(pixel_data, width, height, false, rgba);
+            break;
+        case DDS_CODEC_BC5_SNORM:
+            dds_decode_bc5(pixel_data, width, height, true, rgba);
+            break;
+        case DDS_CODEC_BC7:
+            dds_decode_bc7(pixel_data, width, height, rgba, &has_alpha);
             break;
         default:
             Q_assert(!"Unexpected DDS codec");

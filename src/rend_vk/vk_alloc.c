@@ -10,18 +10,15 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_alloc.h"
 #include "vk_debug.h"
 #include "common/mem_budget.h"
+#include "system/system.h"
 
 #include <stdlib.h>
 #include <string.h>
 
-// Keep 32-bit host-visible mapped slabs compact so Win32 x86 VA stays healthy.
-#if UINTPTR_MAX <= 0xffffffffu
-#define VK_ALLOC_DEVICE_BLOCK_SIZE (16ULL * 1024ULL * 1024ULL)
-#define VK_ALLOC_HOST_BLOCK_SIZE   (4ULL * 1024ULL * 1024ULL)
-#else
-#define VK_ALLOC_DEVICE_BLOCK_SIZE (32ULL * 1024ULL * 1024ULL)
-#define VK_ALLOC_HOST_BLOCK_SIZE   (16ULL * 1024ULL * 1024ULL)
-#endif
+#define VK_ALLOC_DEVICE_BLOCK_SIZE_DEFAULT (32ULL * 1024ULL * 1024ULL)
+#define VK_ALLOC_HOST_BLOCK_SIZE_DEFAULT   (16ULL * 1024ULL * 1024ULL)
+#define VK_ALLOC_DEVICE_BLOCK_SIZE_SMALL   (8ULL * 1024ULL * 1024ULL)
+#define VK_ALLOC_HOST_BLOCK_SIZE_SMALL     (4ULL * 1024ULL * 1024ULL)
 
 typedef struct vk_alloc_span_s {
     VkDeviceSize offset;
@@ -37,6 +34,7 @@ typedef struct vk_alloc_block_s {
     bool is_image;
     bool dedicated;
     bool in_use;
+    uint64_t empty_since_ms;
     vk_alloc_span_t *free_spans;
     uint32_t free_span_count;
     uint32_t free_span_capacity;
@@ -64,8 +62,11 @@ struct vk_allocator_s {
     vk_alloc_table_t image_table;
     uint32_t total_vk_allocs;
     uint32_t live_vk_blocks;
+    uint32_t idle_reclaimed_blocks;
     uint64_t live_allocated_bytes;
     uint32_t oom_fallback_count;
+    VkDeviceSize device_block_size;
+    VkDeviceSize host_block_size;
 };
 
 static uint64_t VK_Alloc_HashHandle(uint64_t x)
@@ -256,6 +257,7 @@ static bool VK_Alloc_TryBlock(vk_alloc_block_t *block,
         }
 
         block->used_bytes += size;
+        block->empty_since_ms = 0;
         *out_offset = aligned;
         return true;
     }
@@ -381,6 +383,16 @@ bool VK_Alloc_Init(vk_context_t *ctx)
         return false;
     }
     vkGetPhysicalDeviceMemoryProperties(ctx->physical_device, &alloc->mem_props);
+    const bool constrained =
+        (sizeof(void *) <= 4) ||
+        (ctx->local_vram_mib > 0 && ctx->local_vram_mib <= 2048u) ||
+        (ctx->device_type == VK_PHYSICAL_DEVICE_TYPE_CPU);
+    alloc->device_block_size = constrained
+        ? VK_ALLOC_DEVICE_BLOCK_SIZE_SMALL
+        : VK_ALLOC_DEVICE_BLOCK_SIZE_DEFAULT;
+    alloc->host_block_size = constrained
+        ? VK_ALLOC_HOST_BLOCK_SIZE_SMALL
+        : VK_ALLOC_HOST_BLOCK_SIZE_DEFAULT;
     ctx->allocator = alloc;
     return true;
 }
@@ -542,7 +554,7 @@ bool VK_Alloc_Memory(vk_context_t *ctx,
 
     bool host_visible = (properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
     const VkDeviceSize default_block = host_visible
-        ? VK_ALLOC_HOST_BLOCK_SIZE : VK_ALLOC_DEVICE_BLOCK_SIZE;
+        ? alloc->host_block_size : alloc->device_block_size;
     const VkDeviceSize align = max(requirements->alignment, (VkDeviceSize)256);
     const bool dedicated = requirements->size > (default_block / 2u);
 
@@ -574,7 +586,7 @@ bool VK_Alloc_Memory(vk_context_t *ctx,
             }
             block_index = VK_Alloc_CreateBlockWithStepDown(
                 ctx, fallback_type, requirements->size,
-                fb_host_visible ? VK_ALLOC_HOST_BLOCK_SIZE : default_block,
+                fb_host_visible ? alloc->host_block_size : default_block,
                 is_image, fb_host_visible, true, what);
             if (block_index != UINT32_MAX) {
                 alloc->oom_fallback_count++;
@@ -631,6 +643,9 @@ void VK_Alloc_Free(vk_context_t *ctx, vk_allocation_t *allocation)
         block->used_bytes -= allocation->size;
     } else {
         block->used_bytes = 0;
+    }
+    if (block->used_bytes == 0 && !block->dedicated) {
+        block->empty_since_ms = Sys_Milliseconds();
     }
 
     if (block->used_bytes == 0) {
@@ -866,4 +881,43 @@ uint64_t VK_Alloc_GetLiveAllocatedBytes(const vk_context_t *ctx)
 uint32_t VK_Alloc_GetOomFallbackCount(const vk_context_t *ctx)
 {
     return (ctx && ctx->allocator) ? ctx->allocator->oom_fallback_count : 0u;
+}
+
+uint32_t VK_Alloc_ReclaimIdleBlocks(vk_context_t *ctx, uint64_t now_ms, uint64_t idle_timeout_ms)
+{
+    if (!ctx || !ctx->allocator || !ctx->device || idle_timeout_ms == 0) {
+        return 0;
+    }
+    vk_allocator_t *alloc = ctx->allocator;
+    uint32_t reclaimed = 0;
+    for (uint32_t i = 0; i < alloc->block_count; ++i) {
+        vk_alloc_block_t *block = &alloc->blocks[i];
+        if (!block->in_use || block->dedicated || block->used_bytes != 0 ||
+            block->empty_since_ms == 0) {
+            continue;
+        }
+        if (now_ms >= block->empty_since_ms &&
+            (now_ms - block->empty_since_ms) >= idle_timeout_ms) {
+            if (alloc->live_allocated_bytes >= (uint64_t)block->size) {
+                alloc->live_allocated_bytes -= (uint64_t)block->size;
+            }
+            if (alloc->live_vk_blocks) {
+                alloc->live_vk_blocks--;
+            }
+            VK_Alloc_DestroyBlock(ctx, block);
+            alloc->idle_reclaimed_blocks++;
+            reclaimed++;
+        }
+    }
+    return reclaimed;
+}
+
+uint64_t VK_Alloc_GetDeviceSlabBytes(const vk_context_t *ctx)
+{
+    return (ctx && ctx->allocator) ? (uint64_t)ctx->allocator->device_block_size : 0;
+}
+
+uint64_t VK_Alloc_GetHostSlabBytes(const vk_context_t *ctx)
+{
+    return (ctx && ctx->allocator) ? (uint64_t)ctx->allocator->host_block_size : 0;
 }

@@ -138,21 +138,11 @@ void SV_LinkEdict(const cm_t *cm, edict_t *ent, server_entity_t* sv_ent)
 
     // set the abs box
     if (ent->solid == SOLID_BSP && !VectorEmpty(ent->s.angles)) {
-        // expand for rotation
-        float   max, v;
-
-        max = 0;
+        // expand for rotation using full 3D bounding-sphere radius so diagonal corners stay enclosed
+        float radius = RadiusFromBounds(ent->mins, ent->maxs);
         for (i = 0; i < 3; i++) {
-            v = fabsf(ent->mins[i]);
-            if (v > max)
-                max = v;
-            v = fabsf(ent->maxs[i]);
-            if (v > max)
-                max = v;
-        }
-        for (i = 0; i < 3; i++) {
-            ent->absmin[i] = ent->s.origin[i] - max;
-            ent->absmax[i] = ent->s.origin[i] + max;
+            ent->absmin[i] = ent->s.origin[i] - radius;
+            ent->absmax[i] = ent->s.origin[i] + radius;
         }
     } else {
         // normal

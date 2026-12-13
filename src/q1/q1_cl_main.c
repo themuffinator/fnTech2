@@ -1004,7 +1004,7 @@ void Q1_CL_AddBonusFlash(void)
     q1_cl.cshifts[Q1_CSHIFT_BONUS].destcolor[0] = 215;
     q1_cl.cshifts[Q1_CSHIFT_BONUS].destcolor[1] = 186;
     q1_cl.cshifts[Q1_CSHIFT_BONUS].destcolor[2] = 69;
-    q1_cl.cshifts[Q1_CSHIFT_BONUS].percent = 50;
+    q1_cl.cshifts[Q1_CSHIFT_BONUS].percent = 50.0f;
 }
 
 void Q1_CL_ParseDamage(int armor, int blood, const vec3_t from)
@@ -1014,9 +1014,9 @@ void Q1_CL_ParseDamage(int armor, int blood, const vec3_t from)
     float count = (float)(blood + armor) * 0.5f;
     if (count < 10.0f) count = 10.0f;
 
-    q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent += (int)(3.0f * count);
-    if (q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent < 0) q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent = 0;
-    if (q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent > 150) q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent = 150;
+    q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent += 3.0f * count;
+    if (q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent < 0.0f) q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent = 0.0f;
+    if (q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent > 150.0f) q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent = 150.0f;
 
     if (armor > blood) {
         q1_cl.cshifts[Q1_CSHIFT_DAMAGE].destcolor[0] = 200;
@@ -1099,6 +1099,21 @@ static void Q1_CL_RelinkEntities(float frac)
             VectorCopy(ent->msg_origins[0], ent->origin);
             VectorCopy(ent->msg_angles[0], ent->angles);
             ent->forcelink = false;
+        } else if (ent->is_step && (!q1_r_lerpmodels || q1_r_lerpmodels->integer)) {
+            vec3_t delta;
+            VectorSubtract(ent->step_origin_new, ent->step_origin_old, delta);
+            float f = 1.0f;
+            if (fabsf(delta[0]) <= 100.0f && fabsf(delta[1]) <= 100.0f && fabsf(delta[2]) <= 100.0f &&
+                ent->movelerp_interval > 0.001f) {
+                f = Q_clipf((float)((q1_cl.time - ent->movelerp_start) / ent->movelerp_interval), 0.0f, 1.0f);
+            }
+            for (int j = 0; j < 3; j++) {
+                ent->origin[j] = ent->step_origin_old[j] + f * delta[j];
+                float d = ent->step_angles_new[j] - ent->step_angles_old[j];
+                if (d > 180.0f) d -= 360.0f;
+                else if (d < -180.0f) d += 360.0f;
+                ent->angles[j] = ent->step_angles_old[j] + f * d;
+            }
         } else {
             float f = frac;
             vec3_t delta;
@@ -1286,11 +1301,11 @@ static void Q1_CL_UpdateParticlesAndEffects(double dt)
         if (q1_cl.centertime_off < 0.0) q1_cl.centertime_off = 0.0;
     }
 
-    /* Update cshifts */
-    q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent -= (int)(fdt * 150.0f);
-    if (q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent < 0) q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent = 0;
-    q1_cl.cshifts[Q1_CSHIFT_BONUS].percent -= (int)(fdt * 100.0f);
-    if (q1_cl.cshifts[Q1_CSHIFT_BONUS].percent < 0) q1_cl.cshifts[Q1_CSHIFT_BONUS].percent = 0;
+    /* Update cshifts in floating-point so high frame rates (>150 FPS) never truncate decay to zero */
+    q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent -= fdt * 150.0f;
+    if (q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent < 0.0f) q1_cl.cshifts[Q1_CSHIFT_DAMAGE].percent = 0.0f;
+    q1_cl.cshifts[Q1_CSHIFT_BONUS].percent -= fdt * 100.0f;
+    if (q1_cl.cshifts[Q1_CSHIFT_BONUS].percent < 0.0f) q1_cl.cshifts[Q1_CSHIFT_BONUS].percent = 0.0f;
 
     if (q1_cl.v_dmg_time > 0.0f) {
         q1_cl.v_dmg_time -= fdt;
@@ -1614,7 +1629,7 @@ static void Q1_AddRenderEntity(entity_t *out_list, int *out_count, int max_ents,
     re->oldframe = (unsigned)max(resolved_old, 0);
     re->skinnum = Q1_ModelMeta_ResolveSkin(mname, src->skinnum, (float)q1_cl.time);
 
-    if (!is_static && !is_bmodel && !src->nolerp &&
+    if (!is_static && !is_bmodel &&
         (!q1_r_lerpmodels || q1_r_lerpmodels->integer) &&
         re->frame != re->oldframe && src->frame_interval > 0.0f) {
         float t = (float)((q1_cl.time - src->frame_start_time) / src->frame_interval);
@@ -1773,8 +1788,15 @@ void Q1_CL_RenderScene(void)
     }
     for (int i = 0; i < q1_cl.num_static_entities && q1_cl.static_entities; i++) {
         const q1_cl_entity_t *se = &q1_cl.static_entities[i];
-        if (view_pvs && se->leaf_cluster >= 0 && !Q_IsBitSet(view_pvs, se->leaf_cluster)) {
-            continue;
+        if (view_pvs && se->num_clusters > 0) {
+            bool visible = false;
+            for (int c = 0; c < se->num_clusters; c++) {
+                if (Q_IsBitSet(view_pvs, se->leaf_clusters[c])) {
+                    visible = true;
+                    break;
+                }
+            }
+            if (!visible) continue;
         }
         Q1_AddRenderEntity(r_ents, &num_ents, MAX_ENTITIES - 1, se, 10000 + i, true);
     }
@@ -1808,7 +1830,10 @@ void Q1_CL_RenderScene(void)
         vm->frame = (unsigned)max(q1_cl.viewmodel_frame, 0);
         vm->oldframe = (unsigned)max(q1_cl.viewmodel_oldframe, 0);
         if ((!q1_r_lerpmodels || q1_r_lerpmodels->integer) && vm->frame != vm->oldframe) {
-            float t = (float)((q1_cl.time - q1_cl.viewmodel_frame_time) / 0.1);
+            double vm_interval = (q1_cl.viewmodel_frame_interval > 0.001f)
+                                     ? (double)q1_cl.viewmodel_frame_interval
+                                     : 0.1;
+            float t = (float)((q1_cl.time - q1_cl.viewmodel_frame_time) / vm_interval);
             vm->backlerp = Q_clipf(1.0f - t, 0.0f, 1.0f);
         }
         vm->flags = RF_WEAPONMODEL | RF_DEPTHHACK | RF_MINLIGHT;
@@ -2064,9 +2089,9 @@ void Q1_CL_Frame(double frametime)
 
     if (q1_cls.state == Q1_CA_CONNECTED) {
         Q1_CL_ReadFromServer();
-        if (q1_stuff_cmdbuf.cursize > 0) {
-            Cbuf_Execute(&q1_stuff_cmdbuf);
-        }
+    }
+    if (q1_stuff_cmdbuf.cursize > 0) {
+        Cbuf_Execute(&q1_stuff_cmdbuf);
     }
 
     if (q1_cls.state == Q1_CA_CONNECTED && q1_cls.signon == Q1_SIGNONS) {
@@ -2200,11 +2225,18 @@ static void Q1_Bf_f(void)
 
 static void Q1_VCshift_f(void)
 {
+    if (Cmd_Argc() <= 1) {
+        q1_cl.cshifts[Q1_CSHIFT_VCSHIFT].destcolor[0] = 0;
+        q1_cl.cshifts[Q1_CSHIFT_VCSHIFT].destcolor[1] = 0;
+        q1_cl.cshifts[Q1_CSHIFT_VCSHIFT].destcolor[2] = 0;
+        q1_cl.cshifts[Q1_CSHIFT_VCSHIFT].percent      = 0.0f;
+        return;
+    }
     if (Cmd_Argc() < 5) return;
-    q1_cl.cshifts[Q1_CSHIFT_CONTENTS].destcolor[0] = atoi(Cmd_Argv(1));
-    q1_cl.cshifts[Q1_CSHIFT_CONTENTS].destcolor[1] = atoi(Cmd_Argv(2));
-    q1_cl.cshifts[Q1_CSHIFT_CONTENTS].destcolor[2] = atoi(Cmd_Argv(3));
-    q1_cl.cshifts[Q1_CSHIFT_CONTENTS].percent      = atoi(Cmd_Argv(4));
+    q1_cl.cshifts[Q1_CSHIFT_VCSHIFT].destcolor[0] = Q_clip(atoi(Cmd_Argv(1)), 0, 255);
+    q1_cl.cshifts[Q1_CSHIFT_VCSHIFT].destcolor[1] = Q_clip(atoi(Cmd_Argv(2)), 0, 255);
+    q1_cl.cshifts[Q1_CSHIFT_VCSHIFT].destcolor[2] = Q_clip(atoi(Cmd_Argv(3)), 0, 255);
+    q1_cl.cshifts[Q1_CSHIFT_VCSHIFT].percent      = Q_clipf((float)atof(Cmd_Argv(4)), 0.0f, 255.0f);
 }
 
 static void Q1_ShowScoresDown_f(void) { q1_cl.showscores = true; }

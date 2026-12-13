@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "shared/shared.h"
+#include "common/cmd.h"
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
@@ -25,12 +26,42 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "refresh/refresh.h"
 #include "refresh/debug.h"
 #include "renderer/cvar_sync.h"
+#include "renderer/frame_snapshot.h"
 #include "renderer/renderer_backend.h"
 
 refcfg_t r_config;
 uint32_t d_8to24table[256];
 
 static const refexport_t *r_active_backend;
+static cvar_t *r_render_thread;
+static bool r_render_queue_cmd_registered;
+
+static void R_RenderThread_Changed(cvar_t *self)
+{
+    if (!self) {
+        return;
+    }
+    R_RenderQueue_SetThreaded(self->integer != 0);
+}
+
+static void R_RenderQueueStats_f(void)
+{
+    r_render_queue_stats_t s;
+    R_RenderQueue_GetStats(&s);
+    double avg_cap = s.frames_captured ? ((double)s.total_capture_us / (double)s.frames_captured) : 0.0;
+    double avg_wait = s.frames_threaded ? ((double)s.total_wait_us / (double)s.frames_threaded) : 0.0;
+    Com_Printf("renderQueueStats: initialized=%d threaded=%d captured=%llu threaded_frames=%llu "
+               "inline_frames=%llu avg_capture_us=%.1f avg_wait_us=%.1f lp_hits=%llu lp_misses=%llu\n",
+               s.initialized ? 1 : 0,
+               s.threaded ? 1 : 0,
+               (unsigned long long)s.frames_captured,
+               (unsigned long long)s.frames_threaded,
+               (unsigned long long)s.frames_inline,
+               avg_cap,
+               avg_wait,
+               (unsigned long long)s.lightpoint_cache_hits,
+               (unsigned long long)s.lightpoint_cache_misses);
+}
 
 static const refexport_t *R_EnsureBackend(void)
 {
@@ -104,20 +135,47 @@ bool VID_IsVulkanRenderer(void)
 
 bool R_Init(bool total)
 {
+    if (!r_render_thread) {
+        r_render_thread = Cvar_Get("r_render_thread", "1", CVAR_ARCHIVE);
+        if (r_render_thread) {
+            r_render_thread->changed = R_RenderThread_Changed;
+        }
+    }
+    if (total) {
+        R_RenderQueue_Init(r_render_thread && r_render_thread->integer != 0);
+        if (!r_render_queue_cmd_registered) {
+            Cmd_AddCommand("renderQueueStats", R_RenderQueueStats_f);
+            r_render_queue_cmd_registered = true;
+        }
+    }
     const refexport_t *re = R_EnsureBackend();
     return re && re->Init ? re->Init(total) : false;
 }
 
 void R_Shutdown(bool total)
 {
+    R_RenderQueue_WaitIdle();
+    R_RenderQueue_InvalidateLightPointCache();
     const refexport_t *re = R_EnsureBackend();
     if (re && re->Shutdown) {
         re->Shutdown(total);
+    }
+    if (total) {
+        if (r_render_thread && r_render_thread->changed == R_RenderThread_Changed) {
+            r_render_thread->changed = NULL;
+        }
+        if (r_render_queue_cmd_registered) {
+            Cmd_RemoveCommand("renderQueueStats");
+            r_render_queue_cmd_registered = false;
+        }
+        R_RenderQueue_Shutdown();
     }
 }
 
 void R_BeginRegistration(const char *map)
 {
+    R_RenderQueue_WaitIdle();
+    R_RenderQueue_InvalidateLightPointCache();
     const refexport_t *re = R_EnsureBackend();
     if (re && re->BeginRegistration) {
         re->BeginRegistration(map);
@@ -161,6 +219,8 @@ void R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t axis
 
 void R_EndRegistration(void)
 {
+    R_RenderQueue_WaitIdle();
+    R_RenderQueue_InvalidateLightPointCache();
     const refexport_t *re = R_EnsureBackend();
     if (re && re->EndRegistration) {
         re->EndRegistration();
@@ -170,15 +230,38 @@ void R_EndRegistration(void)
 void R_RenderFrame(const refdef_t *fd)
 {
     const refexport_t *re = R_EnsureBackend();
-    if (re && re->RenderFrame) {
-        re->RenderFrame(fd);
+    if (!re || !re->RenderFrame) {
+        return;
     }
+    if (!fd || !r_render_thread || !r_render_thread->integer) {
+        re->RenderFrame(fd);
+        return;
+    }
+    /* Vulkan executes shadow + world prep asynchronously on the dedicated
+     * render thread via R_RenderQueue_CaptureAndSubmit inside VK_R_RenderFrame.
+     * OpenGL captures an immutable double-buffered snapshot here so client
+     * entity/dlight arrays are never mutated or borrowed in place. */
+    if (re->is_vulkan) {
+        re->RenderFrame(fd);
+        return;
+    }
+    const r_frame_snapshot_t *snap = R_RenderQueue_CaptureAndSubmit(fd, NULL, NULL);
+    re->RenderFrame(snap ? &snap->fd : fd);
 }
 
 void R_LightPoint(const vec3_t origin, vec3_t light)
 {
     const refexport_t *re = R_EnsureBackend();
     if (re && re->LightPoint) {
+        if (r_render_thread && r_render_thread->integer && origin && light) {
+            if (R_RenderQueue_QueryCachedLightPoint(origin, light, 16.0f * 16.0f)) {
+                return;
+            }
+            R_RenderQueue_WaitIdle();
+            re->LightPoint(origin, light);
+            R_RenderQueue_CacheLightPoint(origin, light, 0);
+            return;
+        }
         re->LightPoint(origin, light);
     } else if (light) {
         VectorSet(light, 1.0f, 1.0f, 1.0f);
@@ -529,6 +612,7 @@ void R_BeginFrame(void)
 
 void R_EndFrame(void)
 {
+    R_RenderQueue_WaitIdle();
     const refexport_t *re = R_EnsureBackend();
     if (re && re->EndFrame) {
         re->EndFrame();
@@ -537,6 +621,8 @@ void R_EndFrame(void)
 
 void R_ModeChanged(int width, int height, int flags)
 {
+    R_RenderQueue_WaitIdle();
+    R_RenderQueue_InvalidateLightPointCache();
     const refexport_t *re = R_EnsureBackend();
     if (re && re->ModeChanged) {
         re->ModeChanged(width, height, flags);

@@ -73,7 +73,7 @@ typedef struct {
     char        map[MAX_QPATH];
     char        gametype[24];
     color_t     color;
-    char        name[1];
+    char        name[];
 } serverslot_t;
 
 typedef struct {

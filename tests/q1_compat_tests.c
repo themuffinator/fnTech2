@@ -180,6 +180,12 @@ const char *Cvar_VariableString(const char *var_name)
     return v ? v->string : "";
 }
 
+int Cvar_VariableInteger(const char *var_name)
+{
+    cvar_t *v = Cvar_FindVar(var_name);
+    return v ? v->integer : 0;
+}
+
 /* Minimal command & alias stubs */
 cmdbuf_t cmd_buffer;
 void Cbuf_AddText(cmdbuf_t *buf, const char *text)
@@ -2428,6 +2434,370 @@ static int test_external_ent_validation(void)
     return 0;
 }
 
+static size_t build_test_progs_dat(byte *out, size_t cap)
+{
+    static const char strings[] = "\0noop\0";
+    q1_dfunction_t funcs[2];
+    q1_dstatement_t stmts[2];
+    float globals[96];
+    q1_dprograms_t hdr;
+
+    memset(funcs, 0, sizeof(funcs));
+    memset(stmts, 0, sizeof(stmts));
+    memset(globals, 0, sizeof(globals));
+    memset(&hdr, 0, sizeof(hdr));
+
+    /* Function 1: simple OP_DONE no-op for PlayerPreThink / PlayerPostThink */
+    funcs[1].first_statement = 1;
+    funcs[1].s_name = 1;
+
+    hdr.version = Q1_PROG_VERSION;
+    hdr.crc = Q1_PROGHEADER_CRC;
+    hdr.ofs_statements = sizeof(hdr);
+    hdr.numstatements = 2;
+    hdr.ofs_globaldefs = hdr.ofs_statements + (int32_t)sizeof(stmts);
+    hdr.ofs_fielddefs = hdr.ofs_globaldefs;
+    hdr.ofs_functions = hdr.ofs_fielddefs;
+    hdr.numfunctions = 2;
+    hdr.ofs_strings = hdr.ofs_functions + (int32_t)sizeof(funcs);
+    hdr.numstrings = (int32_t)sizeof(strings);
+    hdr.ofs_globals = hdr.ofs_strings + hdr.numstrings;
+    hdr.numglobals = 96;
+    hdr.entityfields = (int32_t)(sizeof(q1_entvars_t) / 4);
+
+    size_t psz = (size_t)hdr.ofs_globals + sizeof(globals);
+    if (psz > cap) return 0;
+    memset(out, 0, psz);
+    memcpy(out, &hdr, sizeof(hdr));
+    memcpy(out + hdr.ofs_statements, stmts, sizeof(stmts));
+    memcpy(out + hdr.ofs_functions, funcs, sizeof(funcs));
+    memcpy(out + hdr.ofs_strings, strings, sizeof(strings));
+    memcpy(out + hdr.ofs_globals, globals, sizeof(globals));
+    return psz;
+}
+
+static int test_high_priority_bug_regressions(void)
+{
+    /* 1. #33: Q1_PF_vectoangles float precision & DP_QC_VECTOANGLES_WITH_ROLL */
+    CHECK(Q1_PR_HasExtension("DP_QC_VECTOANGLES_WITH_ROLL"));
+    {
+        /* Ensure progs globals memory is initialized (re-use VM globals from prior test) */
+        byte progs_buf[2048];
+        size_t progs_len = build_test_progs_dat(progs_buf, sizeof(progs_buf));
+        CHECK(Q1_PR_LoadProgsFromMemory(progs_buf, progs_len));
+
+        /* Modern mode (pr_checkextension != 0): fractional pitch/yaw preserved */
+        Cvar_Set("pr_checkextension", "1");
+        vec3_t fwd = { 1.0f, 0.25f, 0.125f };
+        test_set_parm_vec(0, fwd[0], fwd[1], fwd[2]);
+        test_call_builtin(51, 1); /* vectoangles(v) */
+        const float *ang = Q1_G_VECTOR(Q1_OFS_RETURN);
+        float expected_yaw = atan2f(0.25f, 1.0f) * (180.0f / (float)M_PI);
+        float expected_pitch = atan2f(0.125f, sqrtf(1.0f + 0.25f * 0.25f)) * (180.0f / (float)M_PI);
+        CHECK(fabsf(ang[1] - expected_yaw) < 0.01f);
+        CHECK(fabsf(ang[0] - expected_pitch) < 0.01f);
+        CHECK(fabsf(ang[1] - floorf(ang[1])) > 0.01f); /* Must NOT be integer-truncated */
+        CHECK(fabsf(ang[2]) < 0.01f);
+
+        /* 2-argument vectoangles(forward, up) computes roll */
+        test_set_parm_vec(0, 1.0f, 0.0f, 0.0f);
+        test_set_parm_vec(1, 0.0f, 1.0f, 1.0f); /* tilted 45 deg left */
+        test_call_builtin(51, 2);
+        ang = Q1_G_VECTOR(Q1_OFS_RETURN);
+        CHECK(fabsf(ang[0]) < 0.01f && fabsf(ang[1]) < 0.01f);
+        CHECK(fabsf(fabsf(ang[2]) - 45.0f) < 0.25f);
+
+        /* Classic strict mode (pr_checkextension == 0): integer truncation preserved */
+        Cvar_Set("pr_checkextension", "0");
+        test_set_parm_vec(0, fwd[0], fwd[1], fwd[2]);
+        test_call_builtin(51, 1);
+        ang = Q1_G_VECTOR(Q1_OFS_RETURN);
+        CHECK(ang[0] == (float)(int)expected_pitch);
+        CHECK(ang[1] == (float)(int)expected_yaw);
+        Cvar_Set("pr_checkextension", "1");
+        Q1_PR_Shutdown();
+    }
+
+    /* 2. #36 & #37: Single-port UDP NAT multiplexing (sv_natfix 1) & real CCREP_SERVER_INFO */
+    {
+        Q1_NET_Shutdown();
+        Q1_NET_Init();
+        Cvar_Set("sv_natfix", "1");
+        Cvar_Set("net_ip", "127.0.0.1");
+        Q1_NET_Listen(true, 0);
+        CHECK(Q1_NET_IsListening());
+        int listen_port = Q1_NET_ListenPort();
+        CHECK(listen_port > 0 && listen_port <= 65535);
+
+        char listen_str[64] = { 0 };
+        Q1_NET_GetListenAddress(listen_str, sizeof(listen_str));
+        char expected_listen[64];
+        Q_snprintf(expected_listen, sizeof(expected_listen), "127.0.0.1:%d", listen_port);
+        CHECK(strcmp(listen_str, expected_listen) == 0);
+
+        struct sockaddr_in srv;
+        memset(&srv, 0, sizeof(srv));
+        srv.sin_family = AF_INET;
+        srv.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        srv.sin_port = htons((uint16_t)listen_port);
+
+#ifdef _WIN32
+        SOCKET c1 = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        SOCKET c2 = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        CHECK(c1 != INVALID_SOCKET && c2 != INVALID_SOCKET);
+#else
+        int c1 = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        int c2 = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        CHECK(c1 >= 0 && c2 >= 0);
+#endif
+        struct sockaddr_in bnd;
+        memset(&bnd, 0, sizeof(bnd));
+        bnd.sin_family = AF_INET;
+        bnd.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        bnd.sin_port = 0;
+        CHECK(bind(c1, (struct sockaddr *)&bnd, sizeof(bnd)) == 0);
+        CHECK(bind(c2, (struct sockaddr *)&bnd, sizeof(bnd)) == 0);
+
+        /* Build NetQuake CCREQ_CONNECT packet */
+        byte creq[16];
+        sizebuf_t csb;
+        SZ_InitWrite(&csb, creq, sizeof(creq));
+        SZ_WriteLong(&csb, 0);
+        SZ_WriteByte(&csb, Q1_CCREQ_CONNECT);
+        SZ_WriteString(&csb, "QUAKE");
+        SZ_WriteByte(&csb, Q1_NET_PROTOCOL_VERSION);
+        uint32_t hdr = Q1_NETFLAG_CTL | (uint32_t)csb.cursize;
+        creq[0] = (byte)(hdr >> 24); creq[1] = (byte)(hdr >> 16);
+        creq[2] = (byte)(hdr >> 8);  creq[3] = (byte)(hdr);
+
+        /* Both clients dial the single server port */
+        CHECK(sendto(c1, (const char *)creq, (int)csb.cursize, 0, (struct sockaddr *)&srv, sizeof(srv)) == (int)csb.cursize);
+        CHECK(sendto(c2, (const char *)creq, (int)csb.cursize, 0, (struct sockaddr *)&srv, sizeof(srv)) == (int)csb.cursize);
+
+        q1_qsocket_t *sv1 = NULL, *sv2 = NULL;
+        for (int tries = 0; tries < 50 && (!sv1 || !sv2); tries++) {
+            q1_qsocket_t *ns = Q1_NET_CheckNewConnections();
+            if (ns) {
+                if (!sv1) sv1 = ns;
+                else if (!sv2) sv2 = ns;
+            }
+        }
+        CHECK(sv1 != NULL && sv2 != NULL);
+        CHECK(sv1->shared_udp_sock && sv2->shared_udp_sock);
+
+        /* Verify BOTH clients received Q1_CCREP_ACCEPT with the EXACT single listen_port */
+        byte rep1[64], rep2[64];
+        struct sockaddr_in from;
+        socklen_t fromlen = sizeof(from);
+        int n1 = recvfrom(c1, (char *)rep1, sizeof(rep1), 0, (struct sockaddr *)&from, &fromlen);
+        fromlen = sizeof(from);
+        int n2 = recvfrom(c2, (char *)rep2, sizeof(rep2), 0, (struct sockaddr *)&from, &fromlen);
+        CHECK(n1 == 9 && rep1[4] == Q1_CCREP_ACCEPT);
+        CHECK(n2 == 9 && rep2[4] == Q1_CCREP_ACCEPT);
+        int port1 = (int)RL32(rep1 + 5);
+        int port2 = (int)RL32(rep2 + 5);
+        CHECK(port1 == listen_port && port2 == listen_port);
+
+        /* Client 1 sends reliable payload "ALPHA", Client 2 sends unreliable "BETA" to SAME listen_port */
+        byte dpkt1[32], dpkt2[32];
+        const char *m1 = "ALPHA";
+        uint32_t d1_len = Q1_NET_HEADERSIZE + 5u;
+        uint32_t d1_hdr = d1_len | Q1_NETFLAG_DATA | Q1_NETFLAG_EOM;
+        dpkt1[0] = (byte)(d1_hdr >> 24); dpkt1[1] = (byte)(d1_hdr >> 16);
+        dpkt1[2] = (byte)(d1_hdr >> 8);  dpkt1[3] = (byte)(d1_hdr);
+        dpkt1[4] = 0; dpkt1[5] = 0; dpkt1[6] = 0; dpkt1[7] = 0; /* seq 0 */
+        memcpy(dpkt1 + 8, m1, 5);
+
+        const char *m2 = "BETA!";
+        uint32_t d2_len = Q1_NET_HEADERSIZE + 5u;
+        uint32_t d2_hdr = d2_len | Q1_NETFLAG_UNRELIABLE;
+        dpkt2[0] = (byte)(d2_hdr >> 24); dpkt2[1] = (byte)(d2_hdr >> 16);
+        dpkt2[2] = (byte)(d2_hdr >> 8);  dpkt2[3] = (byte)(d2_hdr);
+        dpkt2[4] = 0; dpkt2[5] = 0; dpkt2[6] = 0; dpkt2[7] = 0; /* seq 0 */
+        memcpy(dpkt2 + 8, m2, 5);
+
+        CHECK(sendto(c1, (const char *)dpkt1, (int)d1_len, 0, (struct sockaddr *)&srv, sizeof(srv)) == (int)d1_len);
+        CHECK(sendto(c2, (const char *)dpkt2, (int)d2_len, 0, (struct sockaddr *)&srv, sizeof(srv)) == (int)d2_len);
+
+        byte rbuf1[64], rbuf2[64];
+        sizebuf_t rsb1, rsb2;
+        SZ_InitWrite(&rsb1, rbuf1, sizeof(rbuf1));
+        SZ_InitWrite(&rsb2, rbuf2, sizeof(rbuf2));
+        int rc1 = 0, rc2 = 0;
+        for (int tries = 0; tries < 50 && (!rc1 || !rc2); tries++) {
+            if (!rc1) rc1 = Q1_NET_GetMessage(sv1, &rsb1);
+            if (!rc2) rc2 = Q1_NET_GetMessage(sv2, &rsb2);
+        }
+        /* Match whichever client socket was accepted first */
+        CHECK((rc1 == 1 && rsb1.cursize == 5 && memcmp(rbuf1, "ALPHA", 5) == 0 &&
+               rc2 == 2 && rsb2.cursize == 5 && memcmp(rbuf2, "BETA!", 5) == 0) ||
+              (rc2 == 1 && rsb2.cursize == 5 && memcmp(rbuf2, "ALPHA", 5) == 0 &&
+               rc1 == 2 && rsb1.cursize == 5 && memcmp(rbuf1, "BETA!", 5) == 0));
+
+        /* Closing sv1 must NOT close the shared listen socket: sv2 and CCREQ_SERVER_INFO stay alive */
+        Q1_NET_Close(sv1);
+        CHECK(Q1_NET_IsListening());
+        byte ireq[32];
+        size_t ireq_len = Q1_SList_BuildServerInfoRequest(ireq, sizeof(ireq));
+        CHECK(sendto(c2, (const char *)ireq, (int)ireq_len, 0, (struct sockaddr *)&srv, sizeof(srv)) == (int)ireq_len);
+        Q1_NET_Poll();
+        byte irep[256];
+        fromlen = sizeof(from);
+        int ni = recvfrom(c2, (char *)irep, sizeof(irep), 0, (struct sockaddr *)&from, &fromlen);
+        CHECK(ni > 12 && irep[4] == Q1_CCREP_SERVER_INFO);
+        CHECK(strcmp((const char *)(irep + 5), expected_listen) == 0);
+
+        Q1_NET_Close(sv2);
+#ifdef _WIN32
+        closesocket(c1);
+        closesocket(c2);
+#else
+        close(c1);
+        close(c2);
+#endif
+        Cvar_Set("net_ip", "");
+        Q1_NET_Shutdown();
+    }
+
+    /* 3. #108 & #32: Q1_SV_WalkMovePlayer stair-step FL_ONGROUND + Q1_SV_ClearWorld area cleanup */
+    {
+        byte progs_buf[2048];
+        size_t progs_len = build_test_progs_dat(progs_buf, sizeof(progs_buf));
+        CHECK(Q1_PR_LoadProgsFromMemory(progs_buf, progs_len));
+
+        /* Build a minimal 2-plane hull: floor at z=0, step riser at x>=32 up to z=16.
+         * Hull1 has clip_mins=(-16,-16,-24), clip_maxs=(16,16,32):
+         * In hull1 space (player origin = world origin), floor is z <= 24, step riser is x >= 32 and z <= 40. */
+        static cplane_t step_planes[3];
+        static q1_clipnode_t step_nodes[3];
+        memset(step_planes, 0, sizeof(step_planes));
+        memset(step_nodes, 0, sizeof(step_nodes));
+
+        /* Plane 0: z = 24 (floor for player origin whose feet are at z-24) */
+        step_planes[0].normal[2] = 1.0f; step_planes[0].dist = 24.0f; step_planes[0].type = 2;
+        /* Plane 1: x = 32 (vertical riser face; front is x >= 32) */
+        step_planes[1].normal[0] = 1.0f; step_planes[1].dist = 32.0f; step_planes[1].type = 0;
+        /* Plane 2: z = 40 (top of 16-unit step for player origin) */
+        step_planes[2].normal[2] = 1.0f; step_planes[2].dist = 40.0f; step_planes[2].type = 2;
+
+        /* Node 0: z >= 24 -> node 1; z < 24 -> SOLID */
+        step_nodes[0].planenum = 0;
+        step_nodes[0].children[0] = 1;
+        step_nodes[0].children[1] = Q1_CONTENTS_SOLID;
+        /* Node 1: x >= 32 -> node 2 (stepped zone); x < 32 -> EMPTY */
+        step_nodes[1].planenum = 1;
+        step_nodes[1].children[0] = 2;
+        step_nodes[1].children[1] = Q1_CONTENTS_EMPTY;
+        /* Node 2: z >= 40 -> EMPTY (on top of step); z < 40 -> SOLID (inside step) */
+        step_nodes[2].planenum = 2;
+        step_nodes[2].children[0] = Q1_CONTENTS_EMPTY;
+        step_nodes[2].children[1] = Q1_CONTENTS_SOLID;
+
+        bsp_t world_bsp;
+        q1_bsp_data_t world_q1;
+        q1_submodel_t sub0;
+        memset(&world_bsp, 0, sizeof(world_bsp));
+        memset(&world_q1, 0, sizeof(world_q1));
+        memset(&sub0, 0, sizeof(sub0));
+        VectorSet(sub0.mins, -512, -512, -512);
+        VectorSet(sub0.maxs,  512,  512,  512);
+        for (int h = 0; h < 4; h++) {
+            sub0.hulls[h].clipnodes = step_nodes;
+            sub0.hulls[h].planes = step_planes;
+            sub0.hulls[h].firstclipnode = 0;
+            sub0.hulls[h].lastclipnode = 2;
+        }
+        VectorSet(sub0.hulls[1].clip_mins, -16, -16, -24);
+        VectorSet(sub0.hulls[1].clip_maxs,  16,  16,  32);
+        world_q1.submodels = &sub0;
+        world_q1.num_submodels = 1;
+        world_bsp.q1_data = &world_q1;
+
+        memset(&q1_sv, 0, sizeof(q1_sv));
+        q1_sv.worldmodel = &world_bsp;
+        Q_strlcpy(q1_sv.model_precache[1], "maps/step_test.bsp", sizeof(q1_sv.model_precache[1]));
+        q1_sv.max_edicts = 16;
+        q1_sv.num_edicts = 4;
+        q1_sv.edicts = calloc((size_t)q1_sv.max_edicts, (size_t)q1_pr.edict_size);
+        CHECK(q1_sv.edicts != NULL);
+
+        q1_client_t cl;
+        memset(&cl, 0, sizeof(cl));
+        cl.active = true;
+        q1_svs.maxclients = 1;
+        q1_svs.clients = &cl;
+
+        Q1_SV_ClearWorld();
+
+        /* World edict 0 */
+        q1_edict_t *world = Q1_EDICT_NUM(0);
+        world->v.solid = Q1_SOLID_BSP;
+        world->v.modelindex = 1.0f;
+
+        /* Player edict 1 standing at x=28, z=24.1 walking straight into the 16-unit step at x=32 */
+        q1_edict_t *player = Q1_EDICT_NUM(1);
+        player->v.solid = Q1_SOLID_SLIDEBOX;
+        player->v.movetype = Q1_MOVETYPE_WALK;
+        player->v.flags = (float)Q1_FL_ONGROUND;
+        player->v.groundentity = Q1_EDICT_TO_PROG(world);
+        VectorSet(player->v.mins, -16, -16, -24);
+        VectorSet(player->v.maxs,  16,  16,  32);
+        VectorSet(player->v.origin, 28.0f, 0.0f, 24.1f);
+        VectorSet(player->v.velocity, 320.0f, 0.0f, 0.0f);
+        Q1_SV_LinkEdict(player, false);
+
+        /* Run one physics tick across the stair riser */
+        q1_host_frametime = 0.05;
+        q1_pr.global_struct->PlayerPreThink = 1;
+        q1_pr.global_struct->PlayerPostThink = 1;
+        q1_pr.global_struct->StartFrame = 0;
+        Q1_SV_Physics();
+
+        /* Player MUST have climbed onto the z=40 step AND retained Q1_FL_ONGROUND on world */
+        CHECK(player->v.origin[0] > 32.0f);
+        CHECK(player->v.origin[2] >= 39.9f);
+        CHECK(((int)player->v.flags & Q1_FL_ONGROUND) != 0);
+        CHECK(Q1_PROG_TO_EDICT(player->v.groundentity) == world);
+
+        /* #32: Link extra solid edicts (2 & 3), then clear area tree & unlink like Q1_SV_LoadGame */
+        q1_edict_t *box2 = Q1_EDICT_NUM(2);
+        box2->v.solid = Q1_SOLID_BBOX;
+        VectorSet(box2->v.mins, -16, -16, -16);
+        VectorSet(box2->v.maxs,  16,  16,  16);
+        VectorSet(box2->v.origin, 128.0f, 0.0f, 64.0f);
+        Q1_SV_LinkEdict(box2, false);
+        CHECK(box2->area.prev != NULL);
+
+        q1_trace_t tr_before = Q1_SV_Move((vec3_t){ 96, 0, 64 }, vec3_origin, vec3_origin,
+                                          (vec3_t){ 160, 0, 64 }, Q1_MOVE_NORMAL, player);
+        CHECK(tr_before.ent == box2 && tr_before.fraction < 1.0f);
+
+        /* Simulate loadgame world reset: unlink all edicts, clear world, only relink edict 1 */
+        for (int i = 0; i < q1_sv.num_edicts; i++) {
+            q1_edict_t *oe = Q1_EDICT_NUM(i);
+            Q1_SV_UnlinkEdict(oe);
+            if (i > 1) oe->free = true;
+        }
+        Q1_SV_ClearWorld();
+        Q1_SV_LinkEdict(player, false);
+        CHECK(box2->area.prev == NULL && box2->area.next == NULL);
+
+        /* Freed/unlinked box2 must no longer block traces in q1_areanodes */
+        q1_trace_t tr_after = Q1_SV_Move((vec3_t){ 96, 0, 64 }, vec3_origin, vec3_origin,
+                                         (vec3_t){ 160, 0, 64 }, Q1_MOVE_NORMAL, player);
+        CHECK(tr_after.fraction == 1.0f && tr_after.ent == NULL);
+
+        free(q1_sv.edicts);
+        q1_sv.edicts = NULL;
+        q1_sv.worldmodel = NULL;
+        q1_svs.clients = NULL;
+        q1_svs.maxclients = 0;
+        Q1_PR_Shutdown();
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_palette_and_wad2() != 0) return 1;
@@ -2439,7 +2809,8 @@ int main(void)
     if (test_q1_04_getsurface_and_rotating_bmodel() != 0) return 1;
     if (test_q1_05_06_07_ecosystem() != 0) return 1;
     if (test_external_ent_validation() != 0) return 1;
+    if (test_high_priority_bug_regressions() != 0) return 1;
 
-    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist, external .ent validation verified)\n");
+    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist, external .ent, vectoangles/NAT-mux/stair-phys/loadgame-area verified)\n");
     return 0;
 }

@@ -16,11 +16,15 @@ the Free Software Foundation; either version 2 of the License, or
 #include "vk_world_spv.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
+#include "common/files.h"
 #include "common/game_profile.h"
+#include "common/jobs.h"
 #include "format/sof.h"
 #include "renderer/cvar_sync.h"
+#include "renderer/gpu_driven.h"
 #include "renderer/hdr_params.h"
 #include "format/heretic2.h"
+#include "renderer/load_profiler.h"
 #include "renderer/view_setup.h"
 
 #include <math.h>
@@ -61,6 +65,7 @@ _Static_assert(sizeof(vk_world_frame_vertex_t) == 64,
 
 typedef struct {
     VkDescriptorSet descriptor_set;
+    qhandle_t texture_handle;
     uint32_t flags;
     uint8_t vertex_flags;
     int32_t unlit_head;
@@ -209,8 +214,107 @@ typedef struct {
     int lightmap_atlas_size;
     int lightmap_built_shift;
     int lightmap_built_cap;
+    float lightmap_built_sat;
     float style_cache[MAX_LIGHTSTYLES];
     bool style_cache_valid;
+
+    /* PERF-08: GPU compute lightmap style compositor */
+    struct {
+        VkDescriptorSetLayout desc_layout;
+        VkDescriptorPool desc_pool;
+        VkPipelineLayout pipe_layout;
+        VkPipeline pipe_ldr;
+        VkPipeline pipe_hdr;
+
+        VkBuffer face_ssbo;
+        VkDeviceMemory face_memory;
+        size_t face_bytes;
+        VkBuffer luxel_ssbo;
+        VkDeviceMemory luxel_memory;
+        size_t luxel_bytes;
+
+        struct {
+            VkBuffer tile_buffer;
+            VkDeviceMemory tile_memory;
+            void *tile_mapped;
+            size_t tile_bytes;
+            VkBuffer params_buffer;
+            VkDeviceMemory params_memory;
+            void *params_mapped;
+            VkDescriptorSet desc_set;
+            uint32_t pending_tiles;
+        } frames[VK_MAX_FRAMES_IN_FLIGHT];
+
+        struct vk_gpu_lm_face_s {
+            uint32_t atlas_x;
+            uint32_t atlas_y;
+            uint32_t width;
+            uint32_t height;
+            uint32_t luxel_offset;
+            uint32_t num_styles_flags;
+            uint32_t packed_styles;
+            uint32_t pad;
+        } *faces;
+        uint32_t num_faces;
+        uint32_t *animated_indices;
+        uint32_t num_animated;
+        bool pipelines_ready;
+        bool map_ready;
+    } gpu_lm;
+
+    /* PERF-09: Descriptor-indexed bindless world MDI + GPU compute culling */
+    struct {
+        VkDescriptorSetLayout bindless_desc_layout;
+        VkDescriptorSetLayout cull_desc_layout;
+        VkDescriptorPool desc_pool;
+        VkDescriptorSet bindless_desc_set;
+        VkPipelineLayout graphics_pipe_layout;
+        VkPipelineLayout cull_pipe_layout;
+        VkPipeline cull_pipeline;
+        VkPipeline pipeline;
+        VkPipeline pipeline_spec[VK_SHADOW_FILTER_SPEC_COUNT];
+
+        VkBuffer static_index_buffer;
+        VkDeviceMemory static_index_memory;
+        VkBuffer surf_buffer;
+        VkDeviceMemory surf_memory;
+        size_t surf_bytes;
+
+        struct {
+            VkBuffer uniform_buffer;
+            VkDeviceMemory uniform_memory;
+            void *uniform_mapped;
+            VkBuffer pvs_buffer;
+            VkDeviceMemory pvs_memory;
+            void *pvs_mapped;
+            size_t pvs_bytes;
+            VkBuffer cmd_buffer;
+            VkDeviceMemory cmd_memory;
+            void *cmd_mapped;
+            size_t cmd_bytes;
+            VkBuffer count_buffer;
+            VkDeviceMemory count_memory;
+            void *count_mapped;
+            VkDescriptorSet cull_desc_set;
+        } frames[VK_MAX_FRAMES_IN_FLIGHT];
+
+        int32_t *face_to_surf;
+        uint32_t *surf_mat_indices;
+        uint32_t *surf_first_indices;
+        uint32_t *surf_index_counts;
+        uint32_t num_surfs;
+        uint32_t pvs_words;
+        uint32_t sampler_gen;
+
+        bool infra_ready;
+        bool map_ready;
+        bool use_this_frame;
+        bool frame_use_gpu_cull;
+        bool frame_use_indirect_count;
+        uint32_t frame_face_count;
+        uint32_t frame_index_count;
+        uint32_t frame_cpu_cmd_count;
+    } mdi;
 
     qhandle_t sky_images[VK_WORLD_SKY_FACE_COUNT];
     VkDescriptorSet sky_descriptor_sets[VK_WORLD_SKY_FACE_COUNT];
@@ -257,6 +361,10 @@ static cvar_t *vk_world_fast_lit;
 static cvar_t *vk_world_fast_lit_no_fog;
 static cvar_t *vk_world_texture_replace_specialization;
 static cvar_t *vk_r_depth_prepass;
+static cvar_t *vk_r_gpu_lightstyles;
+static cvar_t *vk_r_parallel_pipelines;
+static cvar_t *vk_r_mdi;
+static cvar_t *vk_r_gpu_cull;
 
 // Lighting gain cvars shared with the OpenGL renderer so both backends read
 // the same archived configuration. The native Vulkan swapchain has no
@@ -1209,8 +1317,1289 @@ static void VK_World_ClearBatches(void)
     vk_world.texinfo_cache_count = 0;
 }
 
+static void VK_World_DestroyGpuLmBuffer(VkBuffer *buf, VkDeviceMemory *mem, void **mapped)
+{
+    if (!vk_world.ctx || !vk_world.ctx->device) {
+        if (buf) *buf = VK_NULL_HANDLE;
+        if (mem) *mem = VK_NULL_HANDLE;
+        if (mapped) *mapped = NULL;
+        return;
+    }
+    if (buf && *buf) {
+        VkBuffer handle = *buf;
+        vkDestroyBuffer(vk_world.ctx->device, handle, NULL);
+        VK_Alloc_FreeBuffer(vk_world.ctx, handle);
+        *buf = VK_NULL_HANDLE;
+    }
+    if (mem) *mem = VK_NULL_HANDLE;
+    if (mapped) *mapped = NULL;
+}
+
+static void VK_World_ClearGpuLightmapMapData(void)
+{
+    VK_World_DestroyGpuLmBuffer(&vk_world.gpu_lm.face_ssbo, &vk_world.gpu_lm.face_memory, NULL);
+    VK_World_DestroyGpuLmBuffer(&vk_world.gpu_lm.luxel_ssbo, &vk_world.gpu_lm.luxel_memory, NULL);
+    vk_world.gpu_lm.face_bytes = 0;
+    vk_world.gpu_lm.luxel_bytes = 0;
+    free(vk_world.gpu_lm.faces);
+    free(vk_world.gpu_lm.animated_indices);
+    vk_world.gpu_lm.faces = NULL;
+    vk_world.gpu_lm.animated_indices = NULL;
+    vk_world.gpu_lm.num_faces = 0;
+    vk_world.gpu_lm.num_animated = 0;
+    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+        vk_world.gpu_lm.frames[i].pending_tiles = 0;
+    }
+    vk_world.gpu_lm.map_ready = false;
+}
+
+static void VK_World_ShutdownGpuLightmap(vk_context_t *ctx)
+{
+    VK_World_ClearGpuLightmapMapData();
+    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+        VK_World_DestroyGpuLmBuffer(&vk_world.gpu_lm.frames[i].tile_buffer,
+                                    &vk_world.gpu_lm.frames[i].tile_memory,
+                                    &vk_world.gpu_lm.frames[i].tile_mapped);
+        vk_world.gpu_lm.frames[i].tile_bytes = 0;
+        VK_World_DestroyGpuLmBuffer(&vk_world.gpu_lm.frames[i].params_buffer,
+                                    &vk_world.gpu_lm.frames[i].params_memory,
+                                    &vk_world.gpu_lm.frames[i].params_mapped);
+        vk_world.gpu_lm.frames[i].desc_set = VK_NULL_HANDLE;
+    }
+    if (ctx && ctx->device) {
+        if (vk_world.gpu_lm.pipe_ldr) {
+            vkDestroyPipeline(ctx->device, vk_world.gpu_lm.pipe_ldr, NULL);
+            vk_world.gpu_lm.pipe_ldr = VK_NULL_HANDLE;
+        }
+        if (vk_world.gpu_lm.pipe_hdr) {
+            vkDestroyPipeline(ctx->device, vk_world.gpu_lm.pipe_hdr, NULL);
+            vk_world.gpu_lm.pipe_hdr = VK_NULL_HANDLE;
+        }
+        if (vk_world.gpu_lm.pipe_layout) {
+            vkDestroyPipelineLayout(ctx->device, vk_world.gpu_lm.pipe_layout, NULL);
+            vk_world.gpu_lm.pipe_layout = VK_NULL_HANDLE;
+        }
+        if (vk_world.gpu_lm.desc_pool) {
+            vkDestroyDescriptorPool(ctx->device, vk_world.gpu_lm.desc_pool, NULL);
+            vk_world.gpu_lm.desc_pool = VK_NULL_HANDLE;
+        }
+        if (vk_world.gpu_lm.desc_layout) {
+            vkDestroyDescriptorSetLayout(ctx->device, vk_world.gpu_lm.desc_layout, NULL);
+            vk_world.gpu_lm.desc_layout = VK_NULL_HANDLE;
+        }
+    }
+    vk_world.gpu_lm.pipelines_ready = false;
+}
+
+typedef struct {
+    float    weights[MAX_LIGHTSTYLES];
+    int32_t  shift_val;
+    int32_t  cap_val;
+    float    sat_scale;
+    uint32_t num_tiles;
+} vk_gpu_lm_params_t;
+
+static bool VK_World_InitGpuLightmap(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->device || !ctx->compute_supported) {
+        return false;
+    }
+
+    VkDescriptorSetLayoutBinding bindings[5] = {
+        { .binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
+        { .binding = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
+        { .binding = 2, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
+        { .binding = 3, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
+        { .binding = 4, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
+    };
+    VkDescriptorSetLayoutCreateInfo dsl_info = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = q_countof(bindings),
+        .pBindings = bindings,
+    };
+    if (vkCreateDescriptorSetLayout(ctx->device, &dsl_info, NULL, &vk_world.gpu_lm.desc_layout) != VK_SUCCESS) {
+        goto fail;
+    }
+
+    VkDescriptorPoolSize pool_sizes[2] = {
+        { .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 4u * VK_MAX_FRAMES_IN_FLIGHT },
+        { .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  .descriptorCount = 1u * VK_MAX_FRAMES_IN_FLIGHT },
+    };
+    VkDescriptorPoolCreateInfo pool_info = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .maxSets = VK_MAX_FRAMES_IN_FLIGHT,
+        .poolSizeCount = q_countof(pool_sizes),
+        .pPoolSizes = pool_sizes,
+    };
+    if (vkCreateDescriptorPool(ctx->device, &pool_info, NULL, &vk_world.gpu_lm.desc_pool) != VK_SUCCESS) {
+        goto fail;
+    }
+
+    VkPipelineLayoutCreateInfo pl_info = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1,
+        .pSetLayouts = &vk_world.gpu_lm.desc_layout,
+    };
+    if (vkCreatePipelineLayout(ctx->device, &pl_info, NULL, &vk_world.gpu_lm.pipe_layout) != VK_SUCCESS) {
+        goto fail;
+    }
+
+    VkShaderModule ldr_mod = VK_NULL_HANDLE;
+    VkShaderModule hdr_mod = VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo ldr_ci = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = vk_lightmap_compose_ldr_comp_spv_size,
+        .pCode = vk_lightmap_compose_ldr_comp_spv,
+    };
+    VkShaderModuleCreateInfo hdr_ci = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = vk_lightmap_compose_hdr_comp_spv_size,
+        .pCode = vk_lightmap_compose_hdr_comp_spv,
+    };
+    if (vkCreateShaderModule(ctx->device, &ldr_ci, NULL, &ldr_mod) != VK_SUCCESS ||
+        vkCreateShaderModule(ctx->device, &hdr_ci, NULL, &hdr_mod) != VK_SUCCESS) {
+        if (ldr_mod) vkDestroyShaderModule(ctx->device, ldr_mod, NULL);
+        if (hdr_mod) vkDestroyShaderModule(ctx->device, hdr_mod, NULL);
+        goto fail;
+    }
+
+    VkComputePipelineCreateInfo pipe_cis[2] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+            .stage = {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                .module = ldr_mod,
+                .pName = "main",
+            },
+            .layout = vk_world.gpu_lm.pipe_layout,
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+            .stage = {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                .module = hdr_mod,
+                .pName = "main",
+            },
+            .layout = vk_world.gpu_lm.pipe_layout,
+        },
+    };
+    VkPipeline pipes[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
+    VkResult pres = vkCreateComputePipelines(ctx->device, ctx->pipeline_cache, 2, pipe_cis, NULL, pipes);
+    vkDestroyShaderModule(ctx->device, ldr_mod, NULL);
+    vkDestroyShaderModule(ctx->device, hdr_mod, NULL);
+    if (pres != VK_SUCCESS) {
+        goto fail;
+    }
+    vk_world.gpu_lm.pipe_ldr = pipes[0];
+    vk_world.gpu_lm.pipe_hdr = pipes[1];
+
+    VkDescriptorSetLayout layouts[VK_MAX_FRAMES_IN_FLIGHT];
+    VkDescriptorSet sets[VK_MAX_FRAMES_IN_FLIGHT];
+    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+        layouts[i] = vk_world.gpu_lm.desc_layout;
+    }
+    VkDescriptorSetAllocateInfo alloc_info = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = vk_world.gpu_lm.desc_pool,
+        .descriptorSetCount = VK_MAX_FRAMES_IN_FLIGHT,
+        .pSetLayouts = layouts,
+    };
+    if (vkAllocateDescriptorSets(ctx->device, &alloc_info, sets) != VK_SUCCESS) {
+        goto fail;
+    }
+
+    const size_t init_tile_bytes = 65536u;
+    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+        vk_world.gpu_lm.frames[i].desc_set = sets[i];
+
+        VkBufferCreateInfo tbi = {
+            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .size = init_tile_bytes,
+            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        };
+        if (vkCreateBuffer(ctx->device, &tbi, NULL, &vk_world.gpu_lm.frames[i].tile_buffer) != VK_SUCCESS ||
+            !VK_Alloc_BindBufferTracked(ctx, vk_world.gpu_lm.frames[i].tile_buffer,
+                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                        &vk_world.gpu_lm.frames[i].tile_memory,
+                                        &vk_world.gpu_lm.frames[i].tile_mapped,
+                                        "gpu lm tiles")) {
+            goto fail;
+        }
+        vk_world.gpu_lm.frames[i].tile_bytes = init_tile_bytes;
+
+        VkBufferCreateInfo pbi = {
+            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .size = sizeof(vk_gpu_lm_params_t),
+            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        };
+        if (vkCreateBuffer(ctx->device, &pbi, NULL, &vk_world.gpu_lm.frames[i].params_buffer) != VK_SUCCESS ||
+            !VK_Alloc_BindBufferTracked(ctx, vk_world.gpu_lm.frames[i].params_buffer,
+                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                        &vk_world.gpu_lm.frames[i].params_memory,
+                                        &vk_world.gpu_lm.frames[i].params_mapped,
+                                        "gpu lm params")) {
+            goto fail;
+        }
+    }
+
+    vk_world.gpu_lm.pipelines_ready = true;
+    return true;
+
+fail:
+    VK_World_ShutdownGpuLightmap(ctx);
+    return false;
+}
+
+static bool VK_World_UploadStorageBuffer(const void *data, size_t bytes,
+                                         VkBuffer *out_buf, VkDeviceMemory *out_mem,
+                                         const char *label)
+{
+    VkDevice device = vk_world.ctx->device;
+    VkBufferCreateInfo bi = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = bytes,
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    if (!VK_World_Check(vkCreateBuffer(device, &bi, NULL, out_buf), label)) {
+        return false;
+    }
+    if (!VK_Alloc_BindBufferTracked(vk_world.ctx, *out_buf,
+                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                    out_mem, NULL, label)) {
+        VK_World_DestroyGpuLmBuffer(out_buf, out_mem, NULL);
+        return false;
+    }
+    VkBuffer staging = VK_NULL_HANDLE;
+    VkDeviceMemory staging_mem = VK_NULL_HANDLE;
+    void *staging_mapped = NULL;
+    if (!VK_World_CreateStagingBuffer(bytes, &staging, &staging_mem, &staging_mapped)) {
+        VK_World_DestroyGpuLmBuffer(out_buf, out_mem, NULL);
+        return false;
+    }
+    memcpy(staging_mapped, data, bytes);
+    bool ok = VK_World_CopyStagingToVertexBuffer(staging, *out_buf, bytes, label);
+    VK_World_DestroyStagingBuffer(&staging, &staging_mem, &staging_mapped);
+    if (!ok) {
+        VK_World_DestroyGpuLmBuffer(out_buf, out_mem, NULL);
+        return false;
+    }
+    return true;
+}
+
+static void VK_World_UpdateGpuLmDescriptorSet(uint32_t slot)
+{
+    if (!vk_world.gpu_lm.pipelines_ready || !vk_world.gpu_lm.face_ssbo ||
+        !vk_world.gpu_lm.luxel_ssbo || !vk_world.lightmap_handle) {
+        return;
+    }
+    VkImageView lm_view = VK_UI_GetImageView(vk_world.lightmap_handle);
+    if (!lm_view) {
+        return;
+    }
+    VkDescriptorBufferInfo b0 = { vk_world.gpu_lm.face_ssbo, 0, vk_world.gpu_lm.face_bytes };
+    VkDescriptorBufferInfo b1 = { vk_world.gpu_lm.luxel_ssbo, 0, vk_world.gpu_lm.luxel_bytes };
+    VkDescriptorBufferInfo b2 = { vk_world.gpu_lm.frames[slot].tile_buffer, 0, vk_world.gpu_lm.frames[slot].tile_bytes };
+    VkDescriptorBufferInfo b3 = { vk_world.gpu_lm.frames[slot].params_buffer, 0, sizeof(vk_gpu_lm_params_t) };
+    VkDescriptorImageInfo img4 = { VK_NULL_HANDLE, lm_view, VK_IMAGE_LAYOUT_GENERAL };
+    VkWriteDescriptorSet writes[5] = {
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = vk_world.gpu_lm.frames[slot].desc_set, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &b0 },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = vk_world.gpu_lm.frames[slot].desc_set, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &b1 },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = vk_world.gpu_lm.frames[slot].desc_set, .dstBinding = 2, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &b2 },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = vk_world.gpu_lm.frames[slot].desc_set, .dstBinding = 3, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &b3 },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = vk_world.gpu_lm.frames[slot].desc_set, .dstBinding = 4, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  .pImageInfo  = &img4 },
+    };
+    vkUpdateDescriptorSets(vk_world.ctx->device, q_countof(writes), writes, 0, NULL);
+}
+
+struct vk_world_face_lightmap_s {
+    bool has_lightmap;
+    uint16_t x;
+    uint16_t y;
+    uint16_t width;
+    uint16_t height;
+};
+
+static bool VK_World_DrawableFace(const mface_t *face);
+
+static bool VK_World_BuildGpuLightmapMapData(void)
+{
+    VK_World_ClearGpuLightmapMapData();
+
+    if (!vk_world.gpu_lm.pipelines_ready || !vk_world.bsp || !vk_world.face_lms ||
+        !vk_world.lightmap_handle || !VK_UI_ImageHasStorageUsage(vk_world.lightmap_handle)) {
+        return false;
+    }
+
+    const bsp_t *bsp = vk_world.bsp;
+    uint32_t face_count = 0;
+    uint32_t anim_count = 0;
+    size_t total_luxels = 0;
+
+    for (int i = 0; i < bsp->numfaces; i++) {
+        const mface_t *face = &bsp->faces[i];
+        const vk_world_face_lightmap_t *flm = &vk_world.face_lms[i];
+        if (!VK_World_DrawableFace(face) || !flm->has_lightmap || !face->lightmap || !face->numstyles) {
+            continue;
+        }
+        const uint32_t ns = (uint32_t)min(face->numstyles, MAX_LIGHTMAPS);
+        size_t fl = (size_t)flm->width * (size_t)flm->height * (size_t)ns;
+        if (total_luxels + fl > (64u * 1024u * 1024u) / sizeof(uint32_t)) {
+            return false;
+        }
+        total_luxels += fl;
+        face_count++;
+        for (uint32_t s = 0; s < ns; s++) {
+            if (face->styles[s] == 255) break;
+            if (face->styles[s] != 0) { anim_count++; break; }
+        }
+    }
+
+    if (face_count == 0 || total_luxels == 0) {
+        return false;
+    }
+
+    struct vk_gpu_lm_face_s *faces = calloc(face_count, sizeof(*faces));
+    uint32_t *anim = anim_count ? malloc(anim_count * sizeof(uint32_t)) : NULL;
+    uint32_t *luxels = malloc(total_luxels * sizeof(uint32_t));
+    if (!faces || (anim_count && !anim) || !luxels) {
+        free(faces); free(anim); free(luxels);
+        return false;
+    }
+
+    uint32_t fi = 0;
+    uint32_t ai = 0;
+    size_t loff = 0;
+    for (int i = 0; i < bsp->numfaces; i++) {
+        const mface_t *face = &bsp->faces[i];
+        const vk_world_face_lightmap_t *flm = &vk_world.face_lms[i];
+        if (!VK_World_DrawableFace(face) || !flm->has_lightmap || !face->lightmap || !face->numstyles) {
+            continue;
+        }
+        const uint32_t w = flm->width;
+        const uint32_t h = flm->height;
+        const uint32_t ns = (uint32_t)min(face->numstyles, MAX_LIGHTMAPS);
+        const bool hdr_src = vk_world.lightmap_is_hdr && face->lightmap_hdr != NULL;
+        const size_t nlux = (size_t)w * (size_t)h * (size_t)ns;
+
+        uint32_t packed = 0xFFFFFFFFu;
+        bool is_anim = false;
+        for (uint32_t s = 0; s < ns; s++) {
+            byte st = face->styles[s];
+            packed = (packed & ~(0xFFu << (s * 8u))) | ((uint32_t)st << (s * 8u));
+            if (st != 255 && st != 0) is_anim = true;
+        }
+
+        faces[fi] = (struct vk_gpu_lm_face_s) {
+            .atlas_x = flm->x,
+            .atlas_y = flm->y,
+            .width = w,
+            .height = h,
+            .luxel_offset = (uint32_t)loff,
+            .num_styles_flags = ns | (hdr_src ? 0x80000000u : 0u),
+            .packed_styles = packed,
+            .pad = 0,
+        };
+        if (is_anim && anim && ai < anim_count) {
+            anim[ai++] = fi;
+        }
+
+        if (hdr_src) {
+            memcpy(luxels + loff, face->lightmap_hdr, nlux * sizeof(uint32_t));
+        } else {
+            const byte *src = face->lightmap;
+            uint32_t *dst = luxels + loff;
+            for (size_t k = 0; k < nlux; k++, src += 3) {
+                dst[k] = (uint32_t)src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16);
+            }
+        }
+        loff += nlux;
+        fi++;
+    }
+
+    size_t face_bytes = (size_t)face_count * sizeof(*faces);
+    size_t luxel_bytes = total_luxels * sizeof(uint32_t);
+    bool ok = VK_World_UploadStorageBuffer(faces, face_bytes,
+                                           &vk_world.gpu_lm.face_ssbo,
+                                           &vk_world.gpu_lm.face_memory,
+                                           "gpu lm faces") &&
+              VK_World_UploadStorageBuffer(luxels, luxel_bytes,
+                                           &vk_world.gpu_lm.luxel_ssbo,
+                                           &vk_world.gpu_lm.luxel_memory,
+                                           "gpu lm luxels");
+    free(luxels);
+    if (!ok) {
+        free(faces);
+        free(anim);
+        VK_World_ClearGpuLightmapMapData();
+        return false;
+    }
+
+    vk_world.gpu_lm.face_bytes = face_bytes;
+    vk_world.gpu_lm.luxel_bytes = luxel_bytes;
+    vk_world.gpu_lm.faces = faces;
+    vk_world.gpu_lm.num_faces = face_count;
+    vk_world.gpu_lm.animated_indices = anim;
+    vk_world.gpu_lm.num_animated = ai;
+    for (uint32_t slot = 0; slot < VK_MAX_FRAMES_IN_FLIGHT; ++slot) {
+        VK_World_UpdateGpuLmDescriptorSet(slot);
+    }
+    vk_world.gpu_lm.map_ready = true;
+    Com_DPrintf("VK_World GPU lightstyles: ready faces=%u animated=%u luxels=%zu (%s)\n",
+                face_count, ai, total_luxels, vk_world.lightmap_is_hdr ? "RGBA16F" : "RGBA8");
+    return true;
+}
+
+/*
+=============================================================================
+
+PERF-09: VULKAN BINDLESS WORLD MDI + COMPUTE CULLING (r_vk_mdi, r_gpu_cull)
+
+=============================================================================
+*/
+
+#define VK_WORLD_MDI_MAX_MATERIALS 2048u
+
+static bool VK_World_MdiHardwareSupported(const vk_context_t *ctx)
+{
+    return ctx && ctx->device &&
+           ctx->descriptor_indexing_supported &&
+           ctx->multi_draw_indirect_supported &&
+           ctx->draw_indirect_first_instance_supported &&
+           ctx->compute_supported;
+}
+
+static bool VK_World_UploadIndexBuffer(const uint32_t *indices, size_t bytes,
+                                       VkBuffer *out_buf, VkDeviceMemory *out_mem,
+                                       const char *label)
+{
+    VkDevice device = vk_world.ctx->device;
+    VkBufferCreateInfo bi = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = bytes,
+        .usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    if (!VK_World_Check(vkCreateBuffer(device, &bi, NULL, out_buf), label)) {
+        return false;
+    }
+    if (!VK_Alloc_BindBufferTracked(vk_world.ctx, *out_buf,
+                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                    out_mem, NULL, label)) {
+        VK_World_DestroyGpuLmBuffer(out_buf, out_mem, NULL);
+        return false;
+    }
+    VkBuffer staging = VK_NULL_HANDLE;
+    VkDeviceMemory staging_mem = VK_NULL_HANDLE;
+    void *staging_mapped = NULL;
+    if (!VK_World_CreateStagingBuffer(bytes, &staging, &staging_mem, &staging_mapped)) {
+        VK_World_DestroyGpuLmBuffer(out_buf, out_mem, NULL);
+        return false;
+    }
+    memcpy(staging_mapped, indices, bytes);
+    bool ok = VK_World_CopyStagingToVertexBuffer(staging, *out_buf, bytes, label);
+    VK_World_DestroyStagingBuffer(&staging, &staging_mem, &staging_mapped);
+    if (!ok) {
+        VK_World_DestroyGpuLmBuffer(out_buf, out_mem, NULL);
+        return false;
+    }
+    return true;
+}
+
+static void VK_World_ClearMdiMapData(void)
+{
+    VK_World_DestroyGpuLmBuffer(&vk_world.mdi.static_index_buffer,
+                                &vk_world.mdi.static_index_memory, NULL);
+    VK_World_DestroyGpuLmBuffer(&vk_world.mdi.surf_buffer,
+                                &vk_world.mdi.surf_memory, NULL);
+    vk_world.mdi.surf_bytes = 0;
+
+    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+        VK_World_DestroyGpuLmBuffer(&vk_world.mdi.frames[i].pvs_buffer,
+                                    &vk_world.mdi.frames[i].pvs_memory,
+                                    &vk_world.mdi.frames[i].pvs_mapped);
+        vk_world.mdi.frames[i].pvs_bytes = 0;
+        VK_World_DestroyGpuLmBuffer(&vk_world.mdi.frames[i].cmd_buffer,
+                                    &vk_world.mdi.frames[i].cmd_memory,
+                                    &vk_world.mdi.frames[i].cmd_mapped);
+        vk_world.mdi.frames[i].cmd_bytes = 0;
+    }
+
+    free(vk_world.mdi.face_to_surf);
+    free(vk_world.mdi.surf_mat_indices);
+    free(vk_world.mdi.surf_first_indices);
+    free(vk_world.mdi.surf_index_counts);
+    vk_world.mdi.face_to_surf = NULL;
+    vk_world.mdi.surf_mat_indices = NULL;
+    vk_world.mdi.surf_first_indices = NULL;
+    vk_world.mdi.surf_index_counts = NULL;
+    vk_world.mdi.num_surfs = 0;
+    vk_world.mdi.pvs_words = 0;
+    vk_world.mdi.map_ready = false;
+    vk_world.mdi.use_this_frame = false;
+}
+
+static void VK_World_DestroyMdiSwapchainPipelines(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->device) {
+        return;
+    }
+    if (vk_world.mdi.pipeline) {
+        vkDestroyPipeline(ctx->device, vk_world.mdi.pipeline, NULL);
+        vk_world.mdi.pipeline = VK_NULL_HANDLE;
+    }
+    for (int s = 0; s < VK_SHADOW_FILTER_SPEC_COUNT; ++s) {
+        if (vk_world.mdi.pipeline_spec[s]) {
+            vkDestroyPipeline(ctx->device, vk_world.mdi.pipeline_spec[s], NULL);
+            vk_world.mdi.pipeline_spec[s] = VK_NULL_HANDLE;
+        }
+    }
+}
+
+static void VK_World_ShutdownMdi(vk_context_t *ctx)
+{
+    VK_World_ClearMdiMapData();
+    VK_World_DestroyMdiSwapchainPipelines(ctx);
+    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+        VK_World_DestroyGpuLmBuffer(&vk_world.mdi.frames[i].uniform_buffer,
+                                    &vk_world.mdi.frames[i].uniform_memory,
+                                    &vk_world.mdi.frames[i].uniform_mapped);
+        VK_World_DestroyGpuLmBuffer(&vk_world.mdi.frames[i].count_buffer,
+                                    &vk_world.mdi.frames[i].count_memory,
+                                    &vk_world.mdi.frames[i].count_mapped);
+        vk_world.mdi.frames[i].cull_desc_set = VK_NULL_HANDLE;
+    }
+    if (ctx && ctx->device) {
+        if (vk_world.mdi.cull_pipeline) {
+            vkDestroyPipeline(ctx->device, vk_world.mdi.cull_pipeline, NULL);
+            vk_world.mdi.cull_pipeline = VK_NULL_HANDLE;
+        }
+        if (vk_world.mdi.cull_pipe_layout) {
+            vkDestroyPipelineLayout(ctx->device, vk_world.mdi.cull_pipe_layout, NULL);
+            vk_world.mdi.cull_pipe_layout = VK_NULL_HANDLE;
+        }
+        if (vk_world.mdi.graphics_pipe_layout) {
+            vkDestroyPipelineLayout(ctx->device, vk_world.mdi.graphics_pipe_layout, NULL);
+            vk_world.mdi.graphics_pipe_layout = VK_NULL_HANDLE;
+        }
+        if (vk_world.mdi.desc_pool) {
+            vkDestroyDescriptorPool(ctx->device, vk_world.mdi.desc_pool, NULL);
+            vk_world.mdi.desc_pool = VK_NULL_HANDLE;
+        }
+        if (vk_world.mdi.cull_desc_layout) {
+            vkDestroyDescriptorSetLayout(ctx->device, vk_world.mdi.cull_desc_layout, NULL);
+            vk_world.mdi.cull_desc_layout = VK_NULL_HANDLE;
+        }
+        if (vk_world.mdi.bindless_desc_layout) {
+            vkDestroyDescriptorSetLayout(ctx->device, vk_world.mdi.bindless_desc_layout, NULL);
+            vk_world.mdi.bindless_desc_layout = VK_NULL_HANDLE;
+        }
+    }
+    vk_world.mdi.bindless_desc_set = VK_NULL_HANDLE;
+    vk_world.mdi.infra_ready = false;
+}
+
+static bool VK_World_InitMdi(vk_context_t *ctx)
+{
+    if (!VK_World_MdiHardwareSupported(ctx)) {
+        return false;
+    }
+
+    VkDescriptorSetLayout ui_set_layout = VK_UI_GetDescriptorSetLayout();
+    VkDescriptorSetLayout shadow_set_layout = VK_Shadow_GetDescriptorSetLayout();
+    if (!ui_set_layout || !shadow_set_layout) {
+        return false;
+    }
+
+    VkDescriptorBindingFlagsEXT bind_flags[2] = {
+        VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
+        VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT,
+    };
+    VkDescriptorSetLayoutBindingFlagsCreateInfoEXT flags_ci = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO_EXT,
+        .bindingCount = 2,
+        .pBindingFlags = bind_flags,
+    };
+    VkDescriptorSetLayoutBinding bindless_bindings[2] = {
+        {
+            .binding = 0,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .descriptorCount = VK_WORLD_MDI_MAX_MATERIALS,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+        },
+        {
+            .binding = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .descriptorCount = VK_WORLD_MDI_MAX_MATERIALS,
+            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+        },
+    };
+    VkDescriptorSetLayoutCreateInfo bindless_dsl = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .pNext = &flags_ci,
+        .bindingCount = 2,
+        .pBindings = bindless_bindings,
+    };
+    if (vkCreateDescriptorSetLayout(ctx->device, &bindless_dsl, NULL,
+                                    &vk_world.mdi.bindless_desc_layout) != VK_SUCCESS) {
+        goto fail;
+    }
+
+    VkDescriptorSetLayoutBinding cull_bindings[5] = {
+        { .binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
+        { .binding = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
+        { .binding = 2, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
+        { .binding = 3, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
+        { .binding = 4, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT },
+    };
+    VkDescriptorSetLayoutCreateInfo cull_dsl = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = q_countof(cull_bindings),
+        .pBindings = cull_bindings,
+    };
+    if (vkCreateDescriptorSetLayout(ctx->device, &cull_dsl, NULL,
+                                    &vk_world.mdi.cull_desc_layout) != VK_SUCCESS) {
+        goto fail;
+    }
+
+    VkDescriptorPoolSize pool_sizes[2] = {
+        { .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = VK_WORLD_MDI_MAX_MATERIALS * 2u },
+        { .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         .descriptorCount = 5u * VK_MAX_FRAMES_IN_FLIGHT },
+    };
+    VkDescriptorPoolCreateInfo pool_ci = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .maxSets = 1u + VK_MAX_FRAMES_IN_FLIGHT,
+        .poolSizeCount = q_countof(pool_sizes),
+        .pPoolSizes = pool_sizes,
+    };
+    if (vkCreateDescriptorPool(ctx->device, &pool_ci, NULL,
+                               &vk_world.mdi.desc_pool) != VK_SUCCESS) {
+        goto fail;
+    }
+
+    VkDescriptorSetAllocateInfo b_alloc = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = vk_world.mdi.desc_pool,
+        .descriptorSetCount = 1,
+        .pSetLayouts = &vk_world.mdi.bindless_desc_layout,
+    };
+    if (vkAllocateDescriptorSets(ctx->device, &b_alloc,
+                                 &vk_world.mdi.bindless_desc_set) != VK_SUCCESS) {
+        goto fail;
+    }
+
+    VkDescriptorSetLayout cull_layouts[VK_MAX_FRAMES_IN_FLIGHT];
+    VkDescriptorSet cull_sets[VK_MAX_FRAMES_IN_FLIGHT];
+    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+        cull_layouts[i] = vk_world.mdi.cull_desc_layout;
+    }
+    VkDescriptorSetAllocateInfo c_alloc = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = vk_world.mdi.desc_pool,
+        .descriptorSetCount = VK_MAX_FRAMES_IN_FLIGHT,
+        .pSetLayouts = cull_layouts,
+    };
+    if (vkAllocateDescriptorSets(ctx->device, &c_alloc, cull_sets) != VK_SUCCESS) {
+        goto fail;
+    }
+
+    VkPushConstantRange push_range = {
+        .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+        .offset = 0,
+        .size = sizeof(renderer_world_push_t),
+    };
+    VkDescriptorSetLayout gfx_sets[3] = {
+        vk_world.mdi.bindless_desc_layout,
+        ui_set_layout,
+        shadow_set_layout,
+    };
+    VkPipelineLayoutCreateInfo gfx_pl = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = q_countof(gfx_sets),
+        .pSetLayouts = gfx_sets,
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &push_range,
+    };
+    if (vkCreatePipelineLayout(ctx->device, &gfx_pl, NULL,
+                               &vk_world.mdi.graphics_pipe_layout) != VK_SUCCESS) {
+        goto fail;
+    }
+
+    VkPipelineLayoutCreateInfo cull_pl = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1,
+        .pSetLayouts = &vk_world.mdi.cull_desc_layout,
+    };
+    if (vkCreatePipelineLayout(ctx->device, &cull_pl, NULL,
+                               &vk_world.mdi.cull_pipe_layout) != VK_SUCCESS) {
+        goto fail;
+    }
+
+    VkShaderModule cull_mod = VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo mod_ci = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = vk_world_cull_comp_spv_size,
+        .pCode = vk_world_cull_comp_spv,
+    };
+    if (vkCreateShaderModule(ctx->device, &mod_ci, NULL, &cull_mod) != VK_SUCCESS) {
+        goto fail;
+    }
+    VkComputePipelineCreateInfo comp_ci = {
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+            .module = cull_mod,
+            .pName = "main",
+        },
+        .layout = vk_world.mdi.cull_pipe_layout,
+    };
+    VkResult pres = vkCreateComputePipelines(ctx->device, ctx->pipeline_cache, 1,
+                                             &comp_ci, NULL,
+                                             &vk_world.mdi.cull_pipeline);
+    vkDestroyShaderModule(ctx->device, cull_mod, NULL);
+    if (pres != VK_SUCCESS) {
+        goto fail;
+    }
+
+    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+        vk_world.mdi.frames[i].cull_desc_set = cull_sets[i];
+
+        VkBufferCreateInfo ubi = {
+            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .size = sizeof(r_gpu_cull_uniform_t),
+            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        };
+        if (vkCreateBuffer(ctx->device, &ubi, NULL, &vk_world.mdi.frames[i].uniform_buffer) != VK_SUCCESS ||
+            !VK_Alloc_BindBufferTracked(ctx, vk_world.mdi.frames[i].uniform_buffer,
+                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                        &vk_world.mdi.frames[i].uniform_memory,
+                                        &vk_world.mdi.frames[i].uniform_mapped,
+                                        "mdi cull uniform")) {
+            goto fail;
+        }
+
+        VkBufferCreateInfo cbi = {
+            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .size = 16u,
+            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        };
+        if (vkCreateBuffer(ctx->device, &cbi, NULL, &vk_world.mdi.frames[i].count_buffer) != VK_SUCCESS ||
+            !VK_Alloc_BindBufferTracked(ctx, vk_world.mdi.frames[i].count_buffer,
+                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                        &vk_world.mdi.frames[i].count_memory,
+                                        &vk_world.mdi.frames[i].count_mapped,
+                                        "mdi draw count")) {
+            goto fail;
+        }
+    }
+
+    vk_world.mdi.infra_ready = true;
+    return true;
+
+fail:
+    VK_World_ShutdownMdi(ctx);
+    return false;
+}
+
+static bool VK_World_CreateMdiPipeline(vk_context_t *ctx, int shadow_filter_spec,
+                                       VkPipeline *out_pipeline)
+{
+    if (out_pipeline) *out_pipeline = VK_NULL_HANDLE;
+    if (!ctx || !ctx->device || !vk_world.mdi.infra_ready || !ctx->scene_render_pass) {
+        return false;
+    }
+
+    VkShaderModule vert_shader = VK_NULL_HANDLE;
+    VkShaderModule frag_shader = VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo vert_ci = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = vk_world_mdi_vert_spv_size,
+        .pCode = vk_world_mdi_vert_spv,
+    };
+    const uint32_t *frag_code = ctx->scene_bloom_mrt_active
+        ? vk_world_mdi_mrt_frag_spv : vk_world_mdi_frag_spv;
+    const size_t frag_size = ctx->scene_bloom_mrt_active
+        ? vk_world_mdi_mrt_frag_spv_size : vk_world_mdi_frag_spv_size;
+    VkShaderModuleCreateInfo frag_ci = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = frag_size,
+        .pCode = frag_code,
+    };
+    if (vkCreateShaderModule(ctx->device, &vert_ci, NULL, &vert_shader) != VK_SUCCESS ||
+        vkCreateShaderModule(ctx->device, &frag_ci, NULL, &frag_shader) != VK_SUCCESS) {
+        if (vert_shader) vkDestroyShaderModule(ctx->device, vert_shader, NULL);
+        if (frag_shader) vkDestroyShaderModule(ctx->device, frag_shader, NULL);
+        return false;
+    }
+
+    int32_t spec_val = shadow_filter_spec;
+    VkSpecializationMapEntry spec_entry = {
+        .constantID = 0,
+        .offset = 0,
+        .size = sizeof(spec_val),
+    };
+    VkSpecializationInfo spec_info = {
+        .mapEntryCount = 1,
+        .pMapEntries = &spec_entry,
+        .dataSize = sizeof(spec_val),
+        .pData = &spec_val,
+    };
+
+    VkPipelineShaderStageCreateInfo stages[2] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_VERTEX_BIT,
+            .module = vert_shader,
+            .pName = "main",
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+            .module = frag_shader,
+            .pName = "main",
+            .pSpecializationInfo = (shadow_filter_spec >= 0) ? &spec_info : NULL,
+        },
+    };
+
+    VkVertexInputBindingDescription binding = {
+        .binding = 0,
+        .stride = sizeof(vk_world_vertex_t),
+        .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
+    };
+    VkVertexInputAttributeDescription attrs[6] = {
+        { .location = 0, .binding = 0, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = offsetof(vk_world_vertex_t, pos) },
+        { .location = 1, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT,    .offset = offsetof(vk_world_vertex_t, uv) },
+        { .location = 2, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT,    .offset = offsetof(vk_world_vertex_t, lm_uv) },
+        { .location = 3, .binding = 0, .format = VK_FORMAT_R8G8B8A8_UNORM,   .offset = offsetof(vk_world_vertex_t, color) },
+        { .location = 4, .binding = 0, .format = VK_FORMAT_R8_UINT,          .offset = offsetof(vk_world_vertex_t, flags) },
+        { .location = 5, .binding = 0, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = offsetof(vk_world_vertex_t, normal) },
+    };
+    VkPipelineVertexInputStateCreateInfo vi = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .vertexBindingDescriptionCount = 1,
+        .pVertexBindingDescriptions = &binding,
+        .vertexAttributeDescriptionCount = q_countof(attrs),
+        .pVertexAttributeDescriptions = attrs,
+    };
+    VkPipelineInputAssemblyStateCreateInfo ia = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+    };
+    VkPipelineViewportStateCreateInfo vp = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        .viewportCount = 1,
+        .scissorCount = 1,
+    };
+    VkPipelineRasterizationStateCreateInfo rs = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .polygonMode = VK_POLYGON_MODE_FILL,
+        .cullMode = ctx->opaque_cull_enabled ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE,
+        .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+        .lineWidth = 1.0f,
+    };
+    VkPipelineMultisampleStateCreateInfo ms = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .rasterizationSamples = ctx->scene_samples,
+    };
+    VkPipelineDepthStencilStateCreateInfo ds = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = VK_TRUE,
+        .depthWriteEnable = VK_TRUE,
+        .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+    };
+    VkPipelineColorBlendAttachmentState blend_atts[2] = {
+        { .blendEnable = VK_FALSE, .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT },
+        { .blendEnable = VK_FALSE, .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT },
+    };
+    VkPipelineColorBlendStateCreateInfo cb = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .attachmentCount = ctx->scene_bloom_mrt_active ? 2u : 1u,
+        .pAttachments = blend_atts,
+    };
+    VkDynamicState dyn_states[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkPipelineDynamicStateCreateInfo dyn = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .dynamicStateCount = 2,
+        .pDynamicStates = dyn_states,
+    };
+    VkGraphicsPipelineCreateInfo pci = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .stageCount = 2,
+        .pStages = stages,
+        .pVertexInputState = &vi,
+        .pInputAssemblyState = &ia,
+        .pViewportState = &vp,
+        .pRasterizationState = &rs,
+        .pMultisampleState = &ms,
+        .pDepthStencilState = &ds,
+        .pColorBlendState = &cb,
+        .pDynamicState = &dyn,
+        .layout = vk_world.mdi.graphics_pipe_layout,
+        .renderPass = ctx->scene_render_pass,
+        .subpass = 0,
+    };
+
+    bool ok = vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+                                        &pci, NULL, out_pipeline) == VK_SUCCESS;
+    if (ok && ctx->scene_single_sample_render_pass) {
+        VkPipeline single = VK_NULL_HANDLE;
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        pci.renderPass = ctx->scene_single_sample_render_pass;
+        if (vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
+                                      &pci, NULL, &single) == VK_SUCCESS) {
+            if (!VK_RegisterScenePipelineVariant(ctx, *out_pipeline, single)) {
+                vkDestroyPipeline(ctx->device, single, NULL);
+                vkDestroyPipeline(ctx->device, *out_pipeline, NULL);
+                *out_pipeline = VK_NULL_HANDLE;
+                ok = false;
+            }
+        } else {
+            vkDestroyPipeline(ctx->device, *out_pipeline, NULL);
+            *out_pipeline = VK_NULL_HANDLE;
+            ok = false;
+        }
+    }
+
+    vkDestroyShaderModule(ctx->device, vert_shader, NULL);
+    vkDestroyShaderModule(ctx->device, frag_shader, NULL);
+    return ok;
+}
+
+static bool VK_World_RefreshMdiBindlessSet(void)
+{
+    if (!vk_world.mdi.infra_ready || !vk_world.materials || !vk_world.material_count) {
+        return false;
+    }
+    const uint32_t count = min(vk_world.material_count, VK_WORLD_MDI_MAX_MATERIALS);
+    VkDescriptorImageInfo *diff_infos = malloc((size_t)count * sizeof(*diff_infos));
+    VkDescriptorImageInfo *glow_infos = malloc((size_t)count * sizeof(*glow_infos));
+    if (!diff_infos || !glow_infos) {
+        free(diff_infos);
+        free(glow_infos);
+        return false;
+    }
+
+    VkDescriptorImageInfo fallback_diff = { 0 };
+    VkDescriptorImageInfo fallback_glow = { 0 };
+    if (!VK_UI_GetMaterialImageInfos(vk_world.sky_lightmap_white_image,
+                                     &fallback_diff, &fallback_glow)) {
+        free(diff_infos);
+        free(glow_infos);
+        return false;
+    }
+
+    for (uint32_t m = 0; m < count; ++m) {
+        qhandle_t h = vk_world.materials[m].texture_handle;
+        if (!h || !VK_UI_GetMaterialImageInfos(h, &diff_infos[m], &glow_infos[m])) {
+            diff_infos[m] = fallback_diff;
+            glow_infos[m] = fallback_glow;
+        }
+    }
+
+    VkWriteDescriptorSet writes[2] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = vk_world.mdi.bindless_desc_set,
+            .dstBinding = 0,
+            .dstArrayElement = 0,
+            .descriptorCount = count,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = diff_infos,
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = vk_world.mdi.bindless_desc_set,
+            .dstBinding = 1,
+            .dstArrayElement = 0,
+            .descriptorCount = count,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = glow_infos,
+        },
+    };
+    vkUpdateDescriptorSets(vk_world.ctx->device, 2, writes, 0, NULL);
+    vk_world.mdi.sampler_gen = VK_UI_GetSamplerGeneration();
+
+    free(diff_infos);
+    free(glow_infos);
+    return true;
+}
+
+static void VK_World_UpdateMdiCullDescriptorSet(uint32_t slot)
+{
+    VkDescriptorBufferInfo b0 = { vk_world.mdi.frames[slot].uniform_buffer, 0, sizeof(r_gpu_cull_uniform_t) };
+    VkDescriptorBufferInfo b1 = { vk_world.mdi.surf_buffer, 0, vk_world.mdi.surf_bytes };
+    VkDescriptorBufferInfo b2 = { vk_world.mdi.frames[slot].pvs_buffer, 0, vk_world.mdi.frames[slot].pvs_bytes };
+    VkDescriptorBufferInfo b3 = { vk_world.mdi.frames[slot].cmd_buffer, 0, vk_world.mdi.frames[slot].cmd_bytes };
+    VkDescriptorBufferInfo b4 = { vk_world.mdi.frames[slot].count_buffer, 0, 16u };
+    VkWriteDescriptorSet writes[5] = {
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = vk_world.mdi.frames[slot].cull_desc_set, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &b0 },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = vk_world.mdi.frames[slot].cull_desc_set, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &b1 },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = vk_world.mdi.frames[slot].cull_desc_set, .dstBinding = 2, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &b2 },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = vk_world.mdi.frames[slot].cull_desc_set, .dstBinding = 3, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &b3 },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = vk_world.mdi.frames[slot].cull_desc_set, .dstBinding = 4, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &b4 },
+    };
+    vkUpdateDescriptorSets(vk_world.ctx->device, q_countof(writes), writes, 0, NULL);
+}
+
+static bool VK_World_BuildMdiMapData(void)
+{
+    VK_World_ClearMdiMapData();
+
+    if (!vk_world.mdi.infra_ready || !vk_world.bsp || !vk_world.face_infos ||
+        !vk_world.materials || !vk_world.material_count ||
+        vk_world.material_count > VK_WORLD_MDI_MAX_MATERIALS) {
+        return false;
+    }
+
+    const bsp_t *bsp = vk_world.bsp;
+    uint32_t eligible = 0;
+    size_t total_indices = 0;
+
+    for (uint32_t fi = 0; fi < vk_world.face_info_count; ++fi) {
+        const vk_world_face_info_t *info = &vk_world.face_infos[fi];
+        if (info->material_id == UINT32_MAX || info->num_indices == 0 || info->num_verts < 3) {
+            continue;
+        }
+        if (info->flags & (VK_WORLD_BATCH_ALPHA | VK_WORLD_BATCH_SKY)) {
+            continue;
+        }
+        if (info->vertex_flags & (VK_WORLD_VERTEX_ALPHATEST | VK_WORLD_VERTEX_WARP |
+                                  VK_WORLD_VERTEX_FLOWING | VK_WORLD_VERTEX_SKY)) {
+            continue;
+        }
+        eligible++;
+        total_indices += info->num_indices;
+    }
+
+    if (eligible == 0 || total_indices == 0) {
+        return false;
+    }
+
+    int32_t *face_to_surf = malloc((size_t)vk_world.face_info_count * sizeof(int32_t));
+    uint32_t *surf_mats = malloc((size_t)eligible * sizeof(uint32_t));
+    uint32_t *surf_first = malloc((size_t)eligible * sizeof(uint32_t));
+    uint32_t *surf_counts = malloc((size_t)eligible * sizeof(uint32_t));
+    r_gpu_cull_surface_t *surfs = calloc(eligible, sizeof(*surfs));
+    uint32_t *indices = malloc(total_indices * sizeof(uint32_t));
+    if (!face_to_surf || !surf_mats || !surf_first || !surf_counts || !surfs || !indices) {
+        free(face_to_surf); free(surf_mats); free(surf_first);
+        free(surf_counts); free(surfs); free(indices);
+        return false;
+    }
+
+    for (uint32_t fi = 0; fi < vk_world.face_info_count; ++fi) {
+        face_to_surf[fi] = -1;
+    }
+
+    uint32_t sidx = 0;
+    uint32_t idx_out = 0;
+    for (uint32_t fi = 0; fi < vk_world.face_info_count; ++fi) {
+        const vk_world_face_info_t *info = &vk_world.face_infos[fi];
+        if (info->material_id == UINT32_MAX || info->num_indices == 0 || info->num_verts < 3) {
+            continue;
+        }
+        if (info->flags & (VK_WORLD_BATCH_ALPHA | VK_WORLD_BATCH_SKY)) {
+            continue;
+        }
+        if (info->vertex_flags & (VK_WORLD_VERTEX_ALPHATEST | VK_WORLD_VERTEX_WARP |
+                                  VK_WORLD_VERTEX_FLOWING | VK_WORLD_VERTEX_SKY)) {
+            continue;
+        }
+
+        const uint32_t first_idx = idx_out;
+        const uint32_t fv = info->first_vertex;
+        for (uint32_t j = 1; j + 1 < info->num_verts; ++j) {
+            indices[idx_out++] = fv;
+            indices[idx_out++] = fv + j;
+            indices[idx_out++] = fv + j + 1u;
+        }
+        const uint32_t idx_cnt = idx_out - first_idx;
+
+        const mface_t *face = &bsp->faces[fi];
+        vec3_t bmin, bmax;
+        ClearBounds(bmin, bmax);
+        const msurfedge_t *se = face->firstsurfedge;
+        for (int e = 0; e < face->numsurfedges; ++e, ++se) {
+            const medge_t *edge = &bsp->edges[se->edge];
+            const mvertex_t *vert = &bsp->vertices[edge->v[se->vert]];
+            AddPointToBounds(vert->point, bmin, bmax);
+        }
+
+        r_gpu_cull_surface_t *cs = &surfs[sidx];
+        cs->bounds_min[0] = bmin[0];
+        cs->bounds_min[1] = bmin[1];
+        cs->bounds_min[2] = bmin[2];
+        memcpy(&cs->bounds_min[3], &first_idx, sizeof(uint32_t));
+        cs->bounds_max[0] = bmax[0];
+        cs->bounds_max[1] = bmax[1];
+        cs->bounds_max[2] = bmax[2];
+        memcpy(&cs->bounds_max[3], &idx_cnt, sizeof(uint32_t));
+        if (face->plane) {
+            if (face->drawflags & DSURF_PLANEBACK) {
+                cs->plane[0] = -face->plane->normal[0];
+                cs->plane[1] = -face->plane->normal[1];
+                cs->plane[2] = -face->plane->normal[2];
+                cs->plane[3] = -face->plane->dist;
+            } else {
+                cs->plane[0] = face->plane->normal[0];
+                cs->plane[1] = face->plane->normal[1];
+                cs->plane[2] = face->plane->normal[2];
+                cs->plane[3] = face->plane->dist;
+            }
+            cs->draw_flags = R_GPU_CULL_FLAG_BACKFACE;
+        }
+        cs->material_index = info->material_id;
+        cs->vertex_offset = 0;
+        cs->batch_id = fi;
+
+        surf_mats[sidx] = info->material_id;
+        surf_first[sidx] = first_idx;
+        surf_counts[sidx] = idx_cnt;
+        face_to_surf[fi] = (int32_t)sidx;
+        sidx++;
+    }
+
+    const size_t idx_bytes = (size_t)idx_out * sizeof(uint32_t);
+    const size_t surf_bytes = (size_t)sidx * sizeof(r_gpu_cull_surface_t);
+    const uint32_t pvs_words = (sidx + 31u) >> 5u;
+    const size_t pvs_bytes = (size_t)pvs_words * sizeof(uint32_t);
+    const size_t cmd_bytes = (size_t)sidx * sizeof(VkDrawIndexedIndirectCommand);
+
+    bool ok = VK_World_UploadIndexBuffer(indices, idx_bytes,
+                                         &vk_world.mdi.static_index_buffer,
+                                         &vk_world.mdi.static_index_memory,
+                                         "mdi static index buffer") &&
+              VK_World_UploadStorageBuffer(surfs, surf_bytes,
+                                           &vk_world.mdi.surf_buffer,
+                                           &vk_world.mdi.surf_memory,
+                                           "mdi cull surfaces") &&
+              VK_World_RefreshMdiBindlessSet();
+    free(indices);
+    free(surfs);
+
+    if (ok) {
+        vk_world.mdi.surf_bytes = surf_bytes;
+        for (uint32_t slot = 0; slot < VK_MAX_FRAMES_IN_FLIGHT; ++slot) {
+            VkBufferCreateInfo pbi = {
+                .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                .size = pvs_bytes,
+                .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+            };
+            VkBufferCreateInfo cbi = {
+                .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                .size = cmd_bytes,
+                .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+            };
+            if (vkCreateBuffer(vk_world.ctx->device, &pbi, NULL, &vk_world.mdi.frames[slot].pvs_buffer) != VK_SUCCESS ||
+                !VK_Alloc_BindBufferTracked(vk_world.ctx, vk_world.mdi.frames[slot].pvs_buffer,
+                                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                            &vk_world.mdi.frames[slot].pvs_memory,
+                                            &vk_world.mdi.frames[slot].pvs_mapped,
+                                            "mdi pvs mask") ||
+                vkCreateBuffer(vk_world.ctx->device, &cbi, NULL, &vk_world.mdi.frames[slot].cmd_buffer) != VK_SUCCESS ||
+                !VK_Alloc_BindBufferTracked(vk_world.ctx, vk_world.mdi.frames[slot].cmd_buffer,
+                                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                            &vk_world.mdi.frames[slot].cmd_memory,
+                                            &vk_world.mdi.frames[slot].cmd_mapped,
+                                            "mdi indirect cmds")) {
+                ok = false;
+                break;
+            }
+            vk_world.mdi.frames[slot].pvs_bytes = pvs_bytes;
+            vk_world.mdi.frames[slot].cmd_bytes = cmd_bytes;
+            VK_World_UpdateMdiCullDescriptorSet(slot);
+        }
+    }
+
+    if (!ok) {
+        free(face_to_surf);
+        free(surf_mats);
+        free(surf_first);
+        free(surf_counts);
+        VK_World_ClearMdiMapData();
+        return false;
+    }
+
+    vk_world.mdi.face_to_surf = face_to_surf;
+    vk_world.mdi.surf_mat_indices = surf_mats;
+    vk_world.mdi.surf_first_indices = surf_first;
+    vk_world.mdi.surf_index_counts = surf_counts;
+    vk_world.mdi.num_surfs = sidx;
+    vk_world.mdi.pvs_words = pvs_words;
+    vk_world.mdi.map_ready = true;
+    Com_DPrintf("VK_World bindless MDI: ready surfs=%u indices=%u materials=%u indirect_count=%d\n",
+                sidx, idx_out, vk_world.material_count,
+                vk_world.ctx->draw_indirect_count_supported ? 1 : 0);
+    return true;
+}
+
+static bool VK_World_ShouldUseMdi(void)
+{
+    if (!vk_world.mdi.infra_ready || !vk_world.mdi.map_ready || !vk_world.mdi.pipeline) {
+        return false;
+    }
+    if (!vk_r_mdi || !vk_r_mdi->integer) {
+        return false;
+    }
+    if (vk_r_depth_prepass && vk_r_depth_prepass->integer) {
+        return false;
+    }
+    if (vk_r_lightmap && vk_r_lightmap->integer && !VK_World_Fullbright()) {
+        return false;
+    }
+    if (vk_world.ctx && !vk_world.ctx->scene_bloom_mrt_active &&
+        vk_world.has_bloom_emission_map) {
+        return false;
+    }
+    return true;
+}
+
+static bool VK_World_EnsureGpuLmTileBuffer(uint32_t slot, size_t need_bytes)
+{
+    if (need_bytes <= vk_world.gpu_lm.frames[slot].tile_bytes) {
+        return true;
+    }
+    size_t new_bytes = max(need_bytes, vk_world.gpu_lm.frames[slot].tile_bytes * 2u);
+    if (new_bytes < 65536u) new_bytes = 65536u;
+
+    VK_World_DestroyGpuLmBuffer(&vk_world.gpu_lm.frames[slot].tile_buffer,
+                                &vk_world.gpu_lm.frames[slot].tile_memory,
+                                &vk_world.gpu_lm.frames[slot].tile_mapped);
+    vk_world.gpu_lm.frames[slot].tile_bytes = 0;
+
+    VkBufferCreateInfo tbi = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = new_bytes,
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    if (vkCreateBuffer(vk_world.ctx->device, &tbi, NULL,
+                       &vk_world.gpu_lm.frames[slot].tile_buffer) != VK_SUCCESS ||
+        !VK_Alloc_BindBufferTracked(vk_world.ctx,
+                                    vk_world.gpu_lm.frames[slot].tile_buffer,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                    &vk_world.gpu_lm.frames[slot].tile_memory,
+                                    &vk_world.gpu_lm.frames[slot].tile_mapped,
+                                    "gpu lm tiles")) {
+        return false;
+    }
+    vk_world.gpu_lm.frames[slot].tile_bytes = new_bytes;
+    VK_World_UpdateGpuLmDescriptorSet(slot);
+    return true;
+}
+
 static void VK_World_ClearLightmap(void)
 {
+    VK_World_ClearGpuLightmapMapData();
     if (vk_world.lightmap_handle) {
         VK_UI_UnregisterImage(vk_world.lightmap_handle);
         vk_world.lightmap_handle = 0;
@@ -1626,14 +3015,6 @@ static bool VK_World_DrawableFace(const mface_t *face)
     return true;
 }
 
-struct vk_world_face_lightmap_s {
-    bool has_lightmap;
-    uint16_t x;
-    uint16_t y;
-    uint16_t width;
-    uint16_t height;
-};
-
 static bool VK_World_AllocAtlasBlock(int atlas_size, int *inuse, int width, int height, int *out_x, int *out_y)
 {
     int best = atlas_size;
@@ -1933,8 +3314,131 @@ static bool VK_World_UploadLightmapDirtyRect(int x, int y, int w, int h)
 static bool VK_World_UpdateLightmapStyles(const refdef_t *fd)
 {
     if (!vk_world.bsp || !vk_world.lightmap_handle || !vk_world.face_lms ||
-        !vk_world.lightmap_rgba || vk_world.lightmap_atlas_size < 1) {
+        vk_world.lightmap_atlas_size < 1) {
         return true;
+    }
+
+    const bool use_gpu_lm = vk_r_gpu_lightstyles && vk_r_gpu_lightstyles->integer &&
+                            vk_world.gpu_lm.map_ready && vk_world.gpu_lm.pipelines_ready;
+    if (use_gpu_lm) {
+        const uint32_t slot = vk_world.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT;
+        vk_world.gpu_lm.frames[slot].pending_tiles = 0;
+
+        vk_gpu_lm_params_t params;
+        bool style_changed[MAX_LIGHTSTYLES];
+        bool any_changed = false;
+        for (int i = 0; i < MAX_LIGHTSTYLES; i++) {
+            float w = VK_World_LightStyleWhiteForRefdef(fd, (byte)i);
+            params.weights[i] = w;
+            bool diff = !vk_world.style_cache_valid ||
+                        fabsf(w - vk_world.style_cache[i]) > 0.0001f;
+            style_changed[i] = diff;
+            if (diff) any_changed = true;
+        }
+
+        const int cur_shift = VK_World_LightmapShift();
+        const int cur_cap = VK_World_LightmapCap();
+        const float cur_sat = VK_World_LightmapSaturation();
+        const bool gains_changed = !vk_world.style_cache_valid ||
+                                   vk_world.lightmap_built_shift != cur_shift ||
+                                   vk_world.lightmap_built_cap != cur_cap ||
+                                   fabsf(vk_world.lightmap_built_sat - cur_sat) > 0.0001f;
+
+        if (!any_changed && !gains_changed) {
+            return true;
+        }
+
+        const bool rebuild_all = gains_changed || style_changed[0];
+        const uint32_t scan_count = rebuild_all
+            ? vk_world.gpu_lm.num_faces : vk_world.gpu_lm.num_animated;
+
+        uint32_t total_tiles = 0;
+        for (uint32_t idx = 0; idx < scan_count; idx++) {
+            uint32_t fi = rebuild_all ? idx : vk_world.gpu_lm.animated_indices[idx];
+            const struct vk_gpu_lm_face_s *f = &vk_world.gpu_lm.faces[fi];
+            if (!rebuild_all) {
+                uint32_t ns = f->num_styles_flags & 0xFFu;
+                bool dirty = false;
+                for (uint32_t s = 0; s < ns; s++) {
+                    uint32_t st = (f->packed_styles >> (s * 8u)) & 0xFFu;
+                    if (st == 255u) break;
+                    if (style_changed[st]) { dirty = true; break; }
+                }
+                if (!dirty) continue;
+            }
+            uint32_t tw = (f->width + 2u + 7u) >> 3;
+            uint32_t th = (f->height + 2u + 7u) >> 3;
+            total_tiles += tw * th;
+        }
+
+        VK_World_CacheLightStyles(fd);
+        vk_world.lightmap_built_shift = cur_shift;
+        vk_world.lightmap_built_cap = cur_cap;
+        vk_world.lightmap_built_sat = cur_sat;
+
+        if (total_tiles == 0) {
+            return true;
+        }
+
+        size_t tile_bytes = (size_t)total_tiles * 2u * sizeof(uint32_t);
+        if (!VK_World_EnsureGpuLmTileBuffer(slot, tile_bytes) ||
+            !vk_world.gpu_lm.frames[slot].tile_mapped ||
+            !vk_world.gpu_lm.frames[slot].params_mapped) {
+            return false;
+        }
+
+        uint32_t *dst_tiles = (uint32_t *)vk_world.gpu_lm.frames[slot].tile_mapped;
+        uint32_t out_t = 0;
+        for (uint32_t idx = 0; idx < scan_count; idx++) {
+            uint32_t fi = rebuild_all ? idx : vk_world.gpu_lm.animated_indices[idx];
+            const struct vk_gpu_lm_face_s *f = &vk_world.gpu_lm.faces[fi];
+            if (!rebuild_all) {
+                uint32_t ns = f->num_styles_flags & 0xFFu;
+                bool dirty = false;
+                for (uint32_t s = 0; s < ns; s++) {
+                    uint32_t st = (f->packed_styles >> (s * 8u)) & 0xFFu;
+                    if (st == 255u) break;
+                    if (style_changed[st]) { dirty = true; break; }
+                }
+                if (!dirty) continue;
+            }
+            uint32_t tw = (f->width + 2u + 7u) >> 3;
+            uint32_t th = (f->height + 2u + 7u) >> 3;
+            for (uint32_t ty = 0; ty < th; ty++) {
+                for (uint32_t tx = 0; tx < tw; tx++) {
+                    dst_tiles[out_t * 2u + 0u] = fi;
+                    dst_tiles[out_t * 2u + 1u] = (tx << 16) | ty;
+                    out_t++;
+                }
+            }
+        }
+
+        params.shift_val = cur_shift;
+        params.cap_val = cur_cap;
+        params.sat_scale = cur_sat;
+        params.num_tiles = out_t;
+        memcpy(vk_world.gpu_lm.frames[slot].params_mapped, &params, sizeof(params));
+        vk_world.gpu_lm.frames[slot].pending_tiles = out_t;
+        return true;
+    }
+
+    // Live rollback to CPU path if lightmap_rgba was freed while GPU path was active.
+    if (!vk_world.lightmap_rgba) {
+        const size_t bpp = vk_world.lightmap_is_hdr ? 8u : 4u;
+        size_t atlas_bytes = 0;
+        if (!VK_World_ImageBytes(vk_world.lightmap_atlas_size, vk_world.lightmap_atlas_size,
+                                 bpp, &atlas_bytes, "lightmap rollback buffer")) {
+            return true;
+        }
+        vk_world.lightmap_rgba = calloc(1, atlas_bytes);
+        if (!vk_world.lightmap_rgba) {
+            return true;
+        }
+        VK_World_RebuildLightmapAtlasPixels(vk_world.bsp, vk_world.face_lms,
+                                            vk_world.lightmap_atlas_size, fd,
+                                            vk_world.lightmap_rgba,
+                                            vk_world.lightmap_is_hdr);
+        vk_world.style_cache_valid = false;
     }
 
     const bool gains_changed =
@@ -2572,6 +4076,37 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
     bool has_trans_warp = false;
     bool has_bloom_emission = false;
 
+    if (!bsp->q1_data && !bsp->is_sin_rbsp && !bsp->is_sof_bsp &&
+        !bsp->is_anox_bsp && !Com_GameIsHeretic2() &&
+        FS_ParallelIoEnabled() && Jobs_IsThreaded() && bsp->numtexinfo > 1) {
+        const char *pf_ext = Com_GameIsKingpin() ? ".tga" : ".wal";
+        char (*pf_paths)[MAX_QPATH] = malloc((size_t)bsp->numtexinfo * sizeof(*pf_paths));
+        const char **pf_ptrs = malloc((size_t)bsp->numtexinfo * sizeof(*pf_ptrs));
+        imageflags_t *pf_flags = malloc((size_t)bsp->numtexinfo * sizeof(*pf_flags));
+        if (pf_paths && pf_ptrs && pf_flags) {
+            uint32_t pf_count = 0;
+            for (int ti = 0; ti < bsp->numtexinfo; ++ti) {
+                const mtexinfo_t *tinfo = &bsp->texinfo[ti];
+                if (tinfo->draw_flags & (SURF_SKY | SURF_NODRAW)) {
+                    continue;
+                }
+                if (Q_concat(pf_paths[pf_count], sizeof(pf_paths[pf_count]),
+                             "textures/", tinfo->name, pf_ext) < sizeof(pf_paths[pf_count])) {
+                    pf_ptrs[pf_count] = pf_paths[pf_count];
+                    pf_flags[pf_count] = IF_REPEAT |
+                        ((tinfo->draw_flags & SURF_WARP) ? IF_TURBULENT : IF_NONE);
+                    pf_count++;
+                }
+            }
+            if (pf_count > 1u) {
+                VK_UI_PrefetchMapImages(pf_ptrs, pf_flags, pf_count, IT_WALL);
+            }
+        }
+        free(pf_flags);
+        free(pf_ptrs);
+        free(pf_paths);
+    }
+
     for (int i = 0; i < bsp->numfaces; ++i) {
         if (!VK_World_IsWorldFaceIndex(bsp, i)) {
             continue;
@@ -2745,6 +4280,7 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
                 mat_id = material_count++;
                 materials[mat_id] = (vk_world_material_t){
                     .descriptor_set = descriptor_set,
+                    .texture_handle = texture_handle,
                     .flags = batch_flags,
                     .vertex_flags = vertex_flags,
                     .unlit_head = -1,
@@ -2975,19 +4511,26 @@ static void VK_World_ClearFrame(void)
     vk_world.frame_active = false;
 }
 
-static bool VK_World_CreatePipelineVariantEx(vk_context_t *ctx, bool alpha_blend,
-                                             bool cutout, bool depth_test,
-                                             VkCullModeFlags cull_mode,
-                                             bool sky_array, bool bloom_extract,
-                                             bool fast_lit, bool fast_lit_glowmap,
-                                             bool fast_lit_no_fog,
-                                             bool fast_lit_glowmap_no_fog,
-                                             bool texture_replace,
-                                             bool texture_replace_no_fog,
-                                             bool lightmap_debug,
-                                             int shadow_filter_spec,
-                                             VkPipeline *out_pipeline)
+static bool VK_World_CreatePipelineVariantCached(vk_context_t *ctx,
+                                                 VkPipelineCache pipeline_cache,
+                                                 bool alpha_blend,
+                                                 bool cutout, bool depth_test,
+                                                 VkCullModeFlags cull_mode,
+                                                 bool sky_array, bool bloom_extract,
+                                                 bool fast_lit, bool fast_lit_glowmap,
+                                                 bool fast_lit_no_fog,
+                                                 bool fast_lit_glowmap_no_fog,
+                                                 bool texture_replace,
+                                                 bool texture_replace_no_fog,
+                                                 bool lightmap_debug,
+                                                 int shadow_filter_spec,
+                                                 VkPipeline *out_pipeline,
+                                                 VkPipeline *out_single_sample,
+                                                 bool deferred_register)
 {
+    if (out_pipeline) *out_pipeline = VK_NULL_HANDLE;
+    if (out_single_sample) *out_single_sample = VK_NULL_HANDLE;
+
     VkShaderModule vert_shader = VK_NULL_HANDLE;
     VkShaderModule frag_shader = VK_NULL_HANDLE;
     const bool mrt = !bloom_extract && ctx->scene_bloom_mrt_active;
@@ -3010,8 +4553,9 @@ static bool VK_World_CreatePipelineVariantEx(vk_context_t *ctx, bool alpha_blend
             : vk_world_animated_vert_spv,
     };
 
-    if (!VK_World_Check(vkCreateShaderModule(ctx->device, &vert_info, NULL, &vert_shader),
-                        "vkCreateShaderModule(world vert)")) {
+    VkResult vres = vkCreateShaderModule(ctx->device, &vert_info, NULL, &vert_shader);
+    if (deferred_register ? (vres != VK_SUCCESS)
+                          : !VK_World_Check(vres, "vkCreateShaderModule(world vert)")) {
         return false;
     }
 
@@ -3077,8 +4621,9 @@ static bool VK_World_CreatePipelineVariantEx(vk_context_t *ctx, bool alpha_blend
         .pCode = fragment_spv,
     };
 
-    if (!VK_World_Check(vkCreateShaderModule(ctx->device, &frag_info, NULL, &frag_shader),
-                        "vkCreateShaderModule(world frag)")) {
+    VkResult fres = vkCreateShaderModule(ctx->device, &frag_info, NULL, &frag_shader);
+    if (deferred_register ? (fres != VK_SUCCESS)
+                          : !VK_World_Check(fres, "vkCreateShaderModule(world frag)")) {
         vkDestroyShaderModule(ctx->device, vert_shader, NULL);
         return false;
     }
@@ -3324,9 +4869,8 @@ static bool VK_World_CreatePipelineVariantEx(vk_context_t *ctx, bool alpha_blend
         alpha_blend ? "vkCreateGraphicsPipelines(world alpha)" :
         cutout ? "vkCreateGraphicsPipelines(world cutout)" :
         "vkCreateGraphicsPipelines(world opaque)";
-    bool ok = VK_World_Check(vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1,
-                                                       &info, NULL, out_pipeline),
-                             pipeline_name);
+    VkResult pres = vkCreateGraphicsPipelines(ctx->device, pipeline_cache, 1, &info, NULL, out_pipeline);
+    bool ok = deferred_register ? (pres == VK_SUCCESS) : VK_World_Check(pres, pipeline_name);
 
     // Every scene pipeline gets a native one-sample companion while the
     // renderer has MSAA enabled. It is selected only for frames that need the
@@ -3336,13 +4880,22 @@ static bool VK_World_CreatePipelineVariantEx(vk_context_t *ctx, bool alpha_blend
         VkPipeline single_sample_pipeline = VK_NULL_HANDLE;
         multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         info.renderPass = ctx->scene_single_sample_render_pass;
-        ok = VK_World_Check(vkCreateGraphicsPipelines(
-                                ctx->device, ctx->pipeline_cache, 1, &info, NULL,
-                                &single_sample_pipeline),
-                            "vkCreateGraphicsPipelines(world single sample)");
+        VkResult sres = vkCreateGraphicsPipelines(ctx->device, pipeline_cache, 1, &info, NULL,
+                                                  &single_sample_pipeline);
+        ok = deferred_register
+            ? (sres == VK_SUCCESS)
+            : VK_World_Check(sres, "vkCreateGraphicsPipelines(world single sample)");
         if (ok) {
-            ok = VK_RegisterScenePipelineVariant(
-                ctx, *out_pipeline, single_sample_pipeline);
+            if (deferred_register) {
+                if (out_single_sample) {
+                    *out_single_sample = single_sample_pipeline;
+                } else {
+                    vkDestroyPipeline(ctx->device, single_sample_pipeline, NULL);
+                }
+            } else {
+                ok = VK_RegisterScenePipelineVariant(
+                    ctx, *out_pipeline, single_sample_pipeline);
+            }
         }
         if (!ok) {
             if (single_sample_pipeline) {
@@ -3357,6 +4910,26 @@ static bool VK_World_CreatePipelineVariantEx(vk_context_t *ctx, bool alpha_blend
     vkDestroyShaderModule(ctx->device, frag_shader, NULL);
 
     return ok;
+}
+
+static bool VK_World_CreatePipelineVariantEx(vk_context_t *ctx, bool alpha_blend,
+                                             bool cutout, bool depth_test,
+                                             VkCullModeFlags cull_mode,
+                                             bool sky_array, bool bloom_extract,
+                                             bool fast_lit, bool fast_lit_glowmap,
+                                             bool fast_lit_no_fog,
+                                             bool fast_lit_glowmap_no_fog,
+                                             bool texture_replace,
+                                             bool texture_replace_no_fog,
+                                             bool lightmap_debug,
+                                             int shadow_filter_spec,
+                                             VkPipeline *out_pipeline)
+{
+    return VK_World_CreatePipelineVariantCached(
+        ctx, ctx->pipeline_cache, alpha_blend, cutout, depth_test, cull_mode,
+        sky_array, bloom_extract, fast_lit, fast_lit_glowmap, fast_lit_no_fog,
+        fast_lit_glowmap_no_fog, texture_replace, texture_replace_no_fog,
+        lightmap_debug, shadow_filter_spec, out_pipeline, NULL, false);
 }
 
 static bool VK_World_CreatePipelineVariant(vk_context_t *ctx, bool alpha_blend,
@@ -3403,20 +4976,31 @@ void VK_World_EnsureShadowSpecPipelines(int filter_spec)
         ctx, true, true, true, VK_CULL_MODE_NONE, false, false, false, false,
         false, false, false, false, false, filter_spec,
         &vk_world.pipeline_alpha_spec[filter_spec]);
+    if (vk_world.mdi.infra_ready) {
+        (void)VK_World_CreateMdiPipeline(ctx, filter_spec,
+                                         &vk_world.mdi.pipeline_spec[filter_spec]);
+    }
 }
 
-static bool VK_World_CreateDepthPrepassPipeline(vk_context_t *ctx,
-                                                VkCullModeFlags cull_mode,
-                                                VkPipeline *out_pipeline)
+static bool VK_World_CreateDepthPrepassPipelineCached(vk_context_t *ctx,
+                                                      VkPipelineCache pipeline_cache,
+                                                      VkCullModeFlags cull_mode,
+                                                      VkPipeline *out_pipeline,
+                                                      VkPipeline *out_single_sample,
+                                                      bool deferred_register)
 {
+    if (out_pipeline) *out_pipeline = VK_NULL_HANDLE;
+    if (out_single_sample) *out_single_sample = VK_NULL_HANDLE;
+
     VkShaderModule vert_shader = VK_NULL_HANDLE;
     VkShaderModuleCreateInfo vert_info = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = vk_world_animated_vert_spv_size,
         .pCode = vk_world_animated_vert_spv,
     };
-    if (!VK_World_Check(vkCreateShaderModule(ctx->device, &vert_info, NULL, &vert_shader),
-                        "vkCreateShaderModule(world depth prepass vert)")) {
+    VkResult vres = vkCreateShaderModule(ctx->device, &vert_info, NULL, &vert_shader);
+    if (deferred_register ? (vres != VK_SUCCESS)
+                          : !VK_World_Check(vres, "vkCreateShaderModule(world depth prepass vert)")) {
         return false;
     }
 
@@ -3513,21 +5097,31 @@ static bool VK_World_CreateDepthPrepassPipeline(vk_context_t *ctx,
         .subpass = 0,
     };
 
-    bool ok = VK_World_Check(
-        vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1, &info,
-                                  NULL, out_pipeline),
-        "vkCreateGraphicsPipelines(world depth prepass)");
+    VkResult pres = vkCreateGraphicsPipelines(ctx->device, pipeline_cache, 1, &info,
+                                              NULL, out_pipeline);
+    bool ok = deferred_register
+        ? (pres == VK_SUCCESS)
+        : VK_World_Check(pres, "vkCreateGraphicsPipelines(world depth prepass)");
     if (ok && ctx->scene_single_sample_render_pass) {
         VkPipeline single_sample_pipeline = VK_NULL_HANDLE;
         multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         info.renderPass = ctx->scene_single_sample_render_pass;
-        ok = VK_World_Check(
-            vkCreateGraphicsPipelines(ctx->device, ctx->pipeline_cache, 1, &info,
-                                      NULL, &single_sample_pipeline),
-            "vkCreateGraphicsPipelines(world depth prepass single sample)");
+        VkResult sres = vkCreateGraphicsPipelines(ctx->device, pipeline_cache, 1, &info,
+                                                  NULL, &single_sample_pipeline);
+        ok = deferred_register
+            ? (sres == VK_SUCCESS)
+            : VK_World_Check(sres, "vkCreateGraphicsPipelines(world depth prepass single sample)");
         if (ok) {
-            ok = VK_RegisterScenePipelineVariant(ctx, *out_pipeline,
-                                                 single_sample_pipeline);
+            if (deferred_register) {
+                if (out_single_sample) {
+                    *out_single_sample = single_sample_pipeline;
+                } else {
+                    vkDestroyPipeline(ctx->device, single_sample_pipeline, NULL);
+                }
+            } else {
+                ok = VK_RegisterScenePipelineVariant(ctx, *out_pipeline,
+                                                     single_sample_pipeline);
+            }
         }
         if (!ok) {
             if (single_sample_pipeline) {
@@ -3539,6 +5133,14 @@ static bool VK_World_CreateDepthPrepassPipeline(vk_context_t *ctx,
     }
     vkDestroyShaderModule(ctx->device, vert_shader, NULL);
     return ok;
+}
+
+static bool VK_World_CreateDepthPrepassPipeline(vk_context_t *ctx,
+                                                VkCullModeFlags cull_mode,
+                                                VkPipeline *out_pipeline)
+{
+    return VK_World_CreateDepthPrepassPipelineCached(
+        ctx, ctx->pipeline_cache, cull_mode, out_pipeline, NULL, false);
 }
 
 bool VK_World_Init(vk_context_t *ctx)
@@ -3597,6 +5199,18 @@ bool VK_World_Init(vk_context_t *ctx)
     }
     if (!vk_r_depth_prepass) {
         vk_r_depth_prepass = Cvar_Get("r_depth_prepass", "0", CVAR_ARCHIVE);
+    }
+    if (!vk_r_gpu_lightstyles) {
+        vk_r_gpu_lightstyles = Cvar_Get("r_gpu_lightstyles", "1", CVAR_ARCHIVE);
+    }
+    if (!vk_r_parallel_pipelines) {
+        vk_r_parallel_pipelines = Cvar_Get("r_vk_parallel_pipelines", "1", CVAR_ARCHIVE);
+    }
+    if (!vk_r_mdi) {
+        vk_r_mdi = Cvar_Get("r_vk_mdi", "1", CVAR_ARCHIVE);
+    }
+    if (!vk_r_gpu_cull) {
+        vk_r_gpu_cull = Cvar_Get("r_gpu_cull", "1", CVAR_ARCHIVE);
     }
     if (!vk_gl_modulate) {
         vk_gl_modulate = Cvar_Get("gl_modulate", "2", CVAR_ARCHIVE);
@@ -3696,6 +5310,8 @@ bool VK_World_Init(vk_context_t *ctx)
             return false;
         }
     }
+    (void)VK_World_InitGpuLightmap(ctx);
+    (void)VK_World_InitMdi(ctx);
     VK_World_ClearFrame();
     return true;
 }
@@ -3815,7 +5431,64 @@ void VK_World_DestroySwapchainResources(vk_context_t *ctx)
         vk_world.pipeline_lightmap_debug_alpha = VK_NULL_HANDLE;
     }
 
+    VK_World_DestroyMdiSwapchainPipelines(vk_world.ctx);
+
     vk_world.swapchain_ready = false;
+}
+
+typedef struct {
+    bool            depth_prepass;
+    bool            alpha_blend;
+    bool            cutout;
+    bool            depth_test;
+    VkCullModeFlags cull_mode;
+    bool            sky_array;
+    bool            bloom_extract;
+    bool            fast_lit;
+    bool            fast_lit_glowmap;
+    bool            fast_lit_no_fog;
+    bool            fast_lit_glowmap_no_fog;
+    bool            texture_replace;
+    bool            texture_replace_no_fog;
+    bool            lightmap_debug;
+    bool            required;
+    const char     *warn_msg;
+    VkPipeline     *target;
+    VkPipeline      out_main;
+    VkPipeline      out_single;
+    bool            ok;
+} vk_world_pipe_job_t;
+
+typedef struct {
+    vk_context_t        *ctx;
+    vk_world_pipe_job_t *jobs;
+    VkPipelineCache     *worker_caches;
+    uint32_t             num_workers;
+} vk_world_pipe_batch_t;
+
+static void VK_World_PipelineWorkerFn(void *user, uint32_t begin, uint32_t end,
+                                      job_exec_ctx_t *jctx)
+{
+    vk_world_pipe_batch_t *b = (vk_world_pipe_batch_t *)user;
+    uint32_t cslot = (jctx && !jctx->is_inline && jctx->worker_index < b->num_workers)
+        ? jctx->worker_index : b->num_workers;
+    VkPipelineCache cache = b->worker_caches ? b->worker_caches[cslot] : VK_NULL_HANDLE;
+
+    for (uint32_t i = begin; i < end; ++i) {
+        vk_world_pipe_job_t *j = &b->jobs[i];
+        if (j->depth_prepass) {
+            j->ok = VK_World_CreateDepthPrepassPipelineCached(
+                b->ctx, cache, j->cull_mode, &j->out_main, &j->out_single, true);
+        } else {
+            j->ok = VK_World_CreatePipelineVariantCached(
+                b->ctx, cache, j->alpha_blend, j->cutout, j->depth_test,
+                j->cull_mode, j->sky_array, j->bloom_extract,
+                j->fast_lit, j->fast_lit_glowmap, j->fast_lit_no_fog,
+                j->fast_lit_glowmap_no_fog, j->texture_replace,
+                j->texture_replace_no_fog, j->lightmap_debug, -1,
+                &j->out_main, &j->out_single, true);
+        }
+    }
 }
 
 bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
@@ -3826,140 +5499,195 @@ bool VK_World_CreateSwapchainResources(vk_context_t *ctx)
 
     VK_World_DestroySwapchainResources(ctx);
 
+    const uint64_t t_pipe = R_LoadPerf_BeginStage();
     const VkCullModeFlags opaque_cull = ctx->opaque_cull_enabled
         ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
 
-    // Pure opaque world pipeline: discard-free fragment shader + backface
-    // culling (VK_CULL_MODE_FRONT_BIT under negative-Y viewport) so hardware
-    // Early-Z / Hi-Z stays enabled even under dynamic lights and shadows.
-    if (!VK_World_CreatePipelineVariant(ctx, false, false, true, opaque_cull, false, false,
-                                        false, false, false, false, false, false, false,
-                                        &vk_world.pipeline_opaque)) {
-        return false;
+    vk_world_pipe_job_t jobs[16];
+    memset(jobs, 0, sizeof(jobs));
+    uint32_t n = 0;
+
+    jobs[n++] = (vk_world_pipe_job_t){
+        .depth_test = true, .cull_mode = opaque_cull, .required = true,
+        .target = &vk_world.pipeline_opaque
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .cutout = true, .depth_test = true, .cull_mode = VK_CULL_MODE_NONE, .required = true,
+        .target = &vk_world.pipeline_cutout
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .depth_prepass = true, .cull_mode = opaque_cull,
+        .warn_msg = "Vulkan: optional world depth pre-pass pipeline unavailable\n",
+        .target = &vk_world.pipeline_depth_prepass
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .cutout = true, .depth_test = true, .cull_mode = VK_CULL_MODE_NONE,
+        .lightmap_debug = true,
+        .warn_msg = "Vulkan: native r_lightmap opaque pipeline unavailable; using the regular world pipeline\n",
+        .target = &vk_world.pipeline_lightmap_debug_opaque
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .depth_test = true, .cull_mode = opaque_cull, .fast_lit = true,
+        .warn_msg = "Vulkan: static world fast-light pipeline unavailable; using the general opaque pipeline\n",
+        .target = &vk_world.pipeline_fast_lit_opaque
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .depth_test = true, .cull_mode = opaque_cull, .fast_lit_no_fog = true,
+        .warn_msg = "Vulkan: static world no-fog fast-light pipeline unavailable; using the fog-aware static pipeline\n",
+        .target = &vk_world.pipeline_fast_lit_no_fog_opaque
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .depth_test = true, .cull_mode = opaque_cull, .fast_lit_glowmap = true,
+        .warn_msg = "Vulkan: static world fast-light glow-map pipeline unavailable; using the general opaque pipeline\n",
+        .target = &vk_world.pipeline_fast_lit_glowmap_opaque
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .depth_test = true, .cull_mode = opaque_cull, .fast_lit_glowmap_no_fog = true,
+        .warn_msg = "Vulkan: static world no-fog glow-map pipeline unavailable; using the fog-aware static pipeline\n",
+        .target = &vk_world.pipeline_fast_lit_glowmap_no_fog_opaque
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .depth_test = true, .cull_mode = opaque_cull, .texture_replace = true,
+        .warn_msg = "Vulkan: texture-replace world pipeline unavailable; using the general opaque pipeline\n",
+        .target = &vk_world.pipeline_texture_replace_opaque
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .depth_test = true, .cull_mode = opaque_cull, .texture_replace_no_fog = true,
+        .warn_msg = "Vulkan: no-fog texture-replace world pipeline unavailable; using the fog-aware texture-replace pipeline\n",
+        .target = &vk_world.pipeline_texture_replace_no_fog_opaque
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .alpha_blend = true, .cutout = true, .depth_test = true,
+        .cull_mode = VK_CULL_MODE_NONE, .required = true,
+        .target = &vk_world.pipeline_alpha
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .alpha_blend = true, .cutout = true, .depth_test = true,
+        .cull_mode = VK_CULL_MODE_NONE, .lightmap_debug = true,
+        .warn_msg = "Vulkan: native r_lightmap alpha pipeline unavailable; using the regular alpha pipeline\n",
+        .target = &vk_world.pipeline_lightmap_debug_alpha
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .cull_mode = VK_CULL_MODE_FRONT_BIT, .required = true,
+        .target = &vk_world.pipeline_sky
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .cull_mode = VK_CULL_MODE_FRONT_BIT, .sky_array = true, .required = true,
+        .target = &vk_world.pipeline_sky_array
+    };
+    jobs[n++] = (vk_world_pipe_job_t){
+        .depth_test = true, .cull_mode = opaque_cull, .sky_array = true, .required = true,
+        .target = &vk_world.pipeline_sky_portal
+    };
+    if (ctx->bloom_extract_render_pass) {
+        jobs[n++] = (vk_world_pipe_job_t){
+            .cutout = true, .depth_test = true, .cull_mode = VK_CULL_MODE_NONE,
+            .bloom_extract = true,
+            .warn_msg = "Vulkan: authored bloom emission extraction unavailable; using scene fallback.\n",
+            .target = &vk_world.pipeline_bloom_extract
+        };
     }
 
-    // Alpha-tested cutout materials (fences, grates, foliage) stay on a
-    // dedicated two-sided discard pipeline so opaque walls never pay for OpKill.
-    if (!VK_World_CreatePipelineVariant(ctx, false, true, true, VK_CULL_MODE_NONE, false, false,
-                                        false, false, false, false, false, false, false,
-                                        &vk_world.pipeline_cutout)) {
-        VK_World_DestroySwapchainResources(ctx);
-        return false;
+    const bool use_parallel = (!vk_r_parallel_pipelines || vk_r_parallel_pipelines->integer) &&
+                              Jobs_IsThreaded() && n > 1u;
+    if (use_parallel) {
+        uint32_t num_workers = min(Jobs_GetWorkerCount(), (uint32_t)JOBS_MAX_WORKERS);
+        uint32_t cache_count = num_workers + 1u;
+        VkPipelineCache caches[JOBS_MAX_WORKERS + 1u];
+        memset(caches, 0, sizeof(caches));
+        VkPipelineCacheCreateInfo cinfo = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+        };
+        for (uint32_t c = 0; c < cache_count; ++c) {
+            (void)vkCreatePipelineCache(ctx->device, &cinfo, NULL, &caches[c]);
+        }
+
+        vk_world_pipe_batch_t batch = {
+            .ctx = ctx,
+            .jobs = jobs,
+            .worker_caches = caches,
+            .num_workers = num_workers,
+        };
+        Jobs_ParallelFor("vk_world_pipelines", n, 1u, JOB_PRIORITY_HIGH,
+                         VK_World_PipelineWorkerFn, &batch, NULL);
+        R_LoadPerf_RecordParallelJob();
+
+        if (ctx->pipeline_cache) {
+            VkPipelineCache merge_list[JOBS_MAX_WORKERS + 1u];
+            uint32_t merge_n = 0;
+            for (uint32_t c = 0; c < cache_count; ++c) {
+                if (caches[c]) merge_list[merge_n++] = caches[c];
+            }
+            if (merge_n > 0) {
+                (void)vkMergePipelineCaches(ctx->device, ctx->pipeline_cache,
+                                            merge_n, merge_list);
+            }
+        }
+        for (uint32_t c = 0; c < cache_count; ++c) {
+            if (caches[c]) {
+                vkDestroyPipelineCache(ctx->device, caches[c], NULL);
+            }
+        }
+
+        bool failed_required = false;
+        for (uint32_t i = 0; i < n; ++i) {
+            vk_world_pipe_job_t *j = &jobs[i];
+            if (j->ok && j->out_main) {
+                if (j->out_single) {
+                    if (!VK_RegisterScenePipelineVariant(ctx, j->out_main, j->out_single)) {
+                        vkDestroyPipeline(ctx->device, j->out_single, NULL);
+                        vkDestroyPipeline(ctx->device, j->out_main, NULL);
+                        j->out_main = VK_NULL_HANDLE;
+                        j->out_single = VK_NULL_HANDLE;
+                        j->ok = false;
+                    }
+                }
+            } else if (j->out_single) {
+                vkDestroyPipeline(ctx->device, j->out_single, NULL);
+                j->out_single = VK_NULL_HANDLE;
+            }
+            if (j->ok && j->out_main) {
+                *j->target = j->out_main;
+            } else if (j->required) {
+                failed_required = true;
+            } else if (j->warn_msg) {
+                Com_WPrintf("%s", j->warn_msg);
+            }
+        }
+        if (failed_required) {
+            VK_World_DestroySwapchainResources(ctx);
+            R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
+            return false;
+        }
+    } else {
+        for (uint32_t i = 0; i < n; ++i) {
+            vk_world_pipe_job_t *j = &jobs[i];
+            bool ok = j->depth_prepass
+                ? VK_World_CreateDepthPrepassPipeline(ctx, j->cull_mode, j->target)
+                : VK_World_CreatePipelineVariant(
+                      ctx, j->alpha_blend, j->cutout, j->depth_test, j->cull_mode,
+                      j->sky_array, j->bloom_extract, j->fast_lit, j->fast_lit_glowmap,
+                      j->fast_lit_no_fog, j->fast_lit_glowmap_no_fog,
+                      j->texture_replace, j->texture_replace_no_fog,
+                      j->lightmap_debug, j->target);
+            if (!ok) {
+                if (j->required) {
+                    VK_World_DestroySwapchainResources(ctx);
+                    R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
+                    return false;
+                }
+                if (j->warn_msg) {
+                    Com_WPrintf("%s", j->warn_msg);
+                }
+            }
+        }
     }
 
-    if (!VK_World_CreateDepthPrepassPipeline(ctx, opaque_cull,
-                                             &vk_world.pipeline_depth_prepass)) {
-        Com_WPrintf("Vulkan: optional world depth pre-pass pipeline unavailable\n");
+    if (vk_world.mdi.infra_ready) {
+        (void)VK_World_CreateMdiPipeline(ctx, -1, &vk_world.mdi.pipeline);
     }
 
-    // Match OpenGL's shared r_lightmap diagnostic path natively: retain the
-    // authored receiver lightmap while replacing only the base material with
-    // white and suppressing intensity/glow contributions.
-    if (!VK_World_CreatePipelineVariant(ctx, false, true, true, VK_CULL_MODE_NONE, false, false,
-                                        false, false, false, false, false, false, true,
-                                        &vk_world.pipeline_lightmap_debug_opaque)) {
-        Com_WPrintf("Vulkan: native r_lightmap opaque pipeline unavailable; "
-                    "using the regular world pipeline\n");
-    }
-
-    // The fast receiver accepts only ordinary one-sided opaque BSP faces.
-    // Vulkan framebuffer coordinates are Y-down and our scene viewport uses
-    // negative height, so visually clockwise Quake II BSP faces retain positive
-    // (clockwise) framebuffer area. With frontFace = COUNTER_CLOCKWISE, front
-    // faces are CW (Vulkan back) and true back faces are CCW (Vulkan front), so
-    // FRONT culling matches OpenGL's CW/BACK world state.
-    if (!VK_World_CreatePipelineVariant(ctx, false, false, true, opaque_cull, false, false,
-                                        true, false, false, false, false, false, false,
-                                        &vk_world.pipeline_fast_lit_opaque)) {
-        // The general opaque pipeline remains a complete native fallback if a
-        // driver rejects the optional static-light specialization.
-        Com_WPrintf("Vulkan: static world fast-light pipeline unavailable; "
-                    "using the general opaque pipeline\n");
-    }
-
-    // Opaque receivers with no global or height fog select this companion
-    // every frame.  Keep the fog-aware fast pipeline above as a native
-    // fallback if a driver rejects the optional specialization.
-    if (!VK_World_CreatePipelineVariant(ctx, false, false, true, opaque_cull, false, false,
-                                        false, false, true, false, false, false, false,
-                                        &vk_world.pipeline_fast_lit_no_fog_opaque)) {
-        Com_WPrintf("Vulkan: static world no-fog fast-light pipeline unavailable; "
-                    "using the fog-aware static pipeline\n");
-    }
-
-    if (!VK_World_CreatePipelineVariant(ctx, false, false, true, opaque_cull, false, false,
-                                        false, true, false, false, false, false, false,
-                                        &vk_world.pipeline_fast_lit_glowmap_opaque)) {
-        Com_WPrintf("Vulkan: static world fast-light glow-map pipeline unavailable; "
-                    "using the general opaque pipeline\n");
-    }
-
-    if (!VK_World_CreatePipelineVariant(ctx, false, false, true, opaque_cull, false, false,
-                                        false, false, false, true, false, false, false,
-                                        &vk_world.pipeline_fast_lit_glowmap_no_fog_opaque)) {
-        Com_WPrintf("Vulkan: static world no-fog glow-map pipeline unavailable; "
-                    "using the fog-aware static pipeline\n");
-    }
-
-    if (!VK_World_CreatePipelineVariant(ctx, false, false, true, opaque_cull, false, false,
-                                        false, false, false, false, true, false, false,
-                                        &vk_world.pipeline_texture_replace_opaque)) {
-        Com_WPrintf("Vulkan: texture-replace world pipeline unavailable; "
-                    "using the general opaque pipeline\n");
-    }
-
-    if (!VK_World_CreatePipelineVariant(ctx, false, false, true, opaque_cull, false, false,
-                                        false, false, false, false, false, true, false,
-                                        &vk_world.pipeline_texture_replace_no_fog_opaque)) {
-        Com_WPrintf("Vulkan: no-fog texture-replace world pipeline unavailable; "
-                    "using the fog-aware texture-replace pipeline\n");
-    }
-
-    if (!VK_World_CreatePipelineVariant(ctx, true, true, true, VK_CULL_MODE_NONE, false, false,
-                                        false, false, false, false, false, false, false,
-                                        &vk_world.pipeline_alpha)) {
-        VK_World_DestroySwapchainResources(ctx);
-        return false;
-    }
-
-    if (!VK_World_CreatePipelineVariant(ctx, true, true, true, VK_CULL_MODE_NONE, false, false,
-                                        false, false, false, false, false, false, true,
-                                        &vk_world.pipeline_lightmap_debug_alpha)) {
-        Com_WPrintf("Vulkan: native r_lightmap alpha pipeline unavailable; "
-                    "using the regular alpha pipeline\n");
-    }
-
-    if (!VK_World_CreatePipelineVariant(ctx, false, false, false, VK_CULL_MODE_FRONT_BIT, false, false,
-                                        false, false, false, false, false, false, false,
-                                        &vk_world.pipeline_sky)) {
-        VK_World_DestroySwapchainResources(ctx);
-        return false;
-    }
-
-    if (!VK_World_CreatePipelineVariant(ctx, false, false, false, VK_CULL_MODE_FRONT_BIT, true, false,
-                                        false, false, false, false, false, false, false,
-                                        &vk_world.pipeline_sky_array)) {
-        VK_World_DestroySwapchainResources(ctx);
-        return false;
-    }
-
-    // Match OpenGL's normal cubemap route: render the visible BSP sky portal
-    // itself, with depth, after opaque world geometry so occluded sky pixels
-    // fail hardware Early-Z before sampling the sky cubemap array.
-    if (!VK_World_CreatePipelineVariant(ctx, false, false, true, opaque_cull, true, false,
-                                        false, false, false, false, false, false, false,
-                                        &vk_world.pipeline_sky_portal)) {
-        VK_World_DestroySwapchainResources(ctx);
-        return false;
-    }
-
-    if (ctx->bloom_extract_render_pass &&
-        !VK_World_CreatePipelineVariant(ctx, false, true, true, VK_CULL_MODE_NONE, false, true,
-                                        false, false, false, false, false, false, false,
-                                        &vk_world.pipeline_bloom_extract)) {
-        Com_WPrintf("Vulkan: authored bloom emission extraction unavailable; using scene fallback.\n");
-    }
-
+    R_LoadPerf_EndStage(LOAD_STAGE_PIPELINE_WARM, t_pipe);
     vk_world.swapchain_ready = true;
     return true;
 }
@@ -3981,6 +5709,7 @@ void VK_World_Shutdown(vk_context_t *ctx)
 
     VK_World_DestroySwapchainResources(ctx);
     VK_World_DestroyVertexBuffer();
+    VK_World_ClearMdiMapData();
     VK_World_ClearShowTrisPositions();
     for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
         VK_World_DestroyFrameVertexBuffer(&vk_world.frame_buffers[i]);
@@ -3988,6 +5717,8 @@ void VK_World_Shutdown(vk_context_t *ctx)
     VK_World_DestroySkyVertexBuffer();
     VK_World_ClearBatches();
     VK_World_ClearLightmap();
+    VK_World_ShutdownMdi(ctx);
+    VK_World_ShutdownGpuLightmap(ctx);
     VK_World_UnsetSky();
     VK_World_FreeBSP();
 
@@ -4024,12 +5755,20 @@ void VK_World_BeginRegistration(const char *map)
 
     if (vk_world.bsp == loaded) {
         loaded->refcount--;
+        VK_UI_TouchImage(vk_world.lightmap_handle);
+        for (int s = 0; s < VK_WORLD_SKY_FACE_COUNT; ++s) {
+            VK_UI_TouchImage(vk_world.sky_images[s]);
+        }
+        for (int t = 0; t < vk_world.texinfo_cache_count; ++t) {
+            VK_UI_TouchImage(vk_world.texinfo_handles[t]);
+        }
         return;
     }
 
     vkDeviceWaitIdle(vk_world.ctx->device);
 
     VK_World_DestroyVertexBuffer();
+    VK_World_ClearMdiMapData();
     VK_World_ClearShowTrisPositions();
     VK_World_ClearBatches();
     VK_World_ClearLightmap();
@@ -4067,12 +5806,14 @@ void VK_World_BeginRegistration(const char *map)
         return;
     }
 
-    qhandle_t lightmap_handle = atlas_is_hdr
-        ? VK_UI_RegisterRawImageRGBA16F("**world_lightmap**", atlas_size, atlas_size,
-                                        (const uint16_t *)atlas_rgba,
-                                        IT_SPRITE, IF_REPEAT)
-        : VK_UI_RegisterRawImage("**world_lightmap**", atlas_size, atlas_size,
-                                 atlas_rgba, IT_SPRITE, IF_REPEAT);
+    qhandle_t lightmap_handle = vk_world.gpu_lm.pipelines_ready
+        ? VK_UI_RegisterLightmapAtlas("**world_lightmap**", atlas_size, atlas_size,
+                                      atlas_rgba, atlas_is_hdr, true)
+        : (atlas_is_hdr
+           ? VK_UI_RegisterRawImageRGBA16F("**world_lightmap**", atlas_size, atlas_size,
+                                           (const uint16_t *)atlas_rgba, IT_PIC, IF_NONE)
+           : VK_UI_RegisterRawImage("**world_lightmap**", atlas_size, atlas_size,
+                                    atlas_rgba, IT_PIC, IF_NONE));
     if (!lightmap_handle) {
       free(face_lms);
       free(atlas_rgba);
@@ -4239,8 +5980,16 @@ void VK_World_BeginRegistration(const char *map)
     }
     vk_world.lightmap_built_shift = VK_World_LightmapShift();
     vk_world.lightmap_built_cap = VK_World_LightmapCap();
+    vk_world.lightmap_built_sat = VK_World_LightmapSaturation();
     vk_world.style_cache_valid = false;
     vk_world.first_draw_logged = false;
+
+    if (VK_World_BuildGpuLightmapMapData() &&
+        vk_r_gpu_lightstyles && vk_r_gpu_lightstyles->integer) {
+        free(vk_world.lightmap_rgba);
+        vk_world.lightmap_rgba = NULL;
+    }
+    (void)VK_World_BuildMdiMapData();
 
     // Synthesize 6-face Vulkan sky cubemap directly from embedded Quake 1 sky miptex
     if (vk_world.bsp && vk_world.bsp->q1_data &&
@@ -4409,6 +6158,27 @@ static bool VK_World_ResolveAnachronoxSkyFace(const char *name, const char *suf,
 
 void VK_World_EndRegistration(void)
 {
+    if (!vk_world.initialized) {
+        return;
+    }
+    if (vk_world.lightmap_handle) {
+        VK_UI_TouchImage(vk_world.lightmap_handle);
+    }
+    if (vk_world.sky_lightmap_white_image) {
+        VK_UI_TouchImage(vk_world.sky_lightmap_white_image);
+    }
+    for (int i = 0; i < VK_WORLD_SKY_FACE_COUNT; i++) {
+        if (vk_world.sky_images[i]) {
+            VK_UI_TouchImage(vk_world.sky_images[i]);
+        }
+    }
+    if (vk_world.texinfo_handles) {
+        for (int i = 0; i < vk_world.texinfo_cache_count; i++) {
+            if (vk_world.texinfo_handles[i]) {
+                VK_UI_TouchImage(vk_world.texinfo_handles[i]);
+            }
+        }
+    }
 }
 
 void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3_t axis)
@@ -4861,6 +6631,33 @@ static inline void VK_World_VisitNode(const mnode_t *node)
                     (uint32_t)face_index;
             }
         } else {
+            if (vk_world.mdi.use_this_frame && vk_world.mdi.face_to_surf) {
+                int32_t sidx = vk_world.mdi.face_to_surf[face_index];
+                if (sidx >= 0) {
+                    const uint32_t slot = vk_world.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT;
+                    vk_world.mdi.frame_face_count++;
+                    vk_world.mdi.frame_index_count += info->num_indices;
+                    if (vk_world.mdi.frame_use_gpu_cull) {
+                        uint32_t *pvs = (uint32_t *)vk_world.mdi.frames[slot].pvs_mapped;
+                        pvs[(uint32_t)sidx >> 5u] |= (1u << ((uint32_t)sidx & 31u));
+                    } else if (vk_world.mdi.frame_cpu_cmd_count < vk_world.mdi.num_surfs) {
+                        VkDrawIndexedIndirectCommand *cmds =
+                            (VkDrawIndexedIndirectCommand *)vk_world.mdi.frames[slot].cmd_mapped;
+                        uint32_t uidx = (uint32_t)sidx;
+                        cmds[vk_world.mdi.frame_cpu_cmd_count++] = (VkDrawIndexedIndirectCommand){
+                            .indexCount = vk_world.mdi.surf_index_counts[uidx],
+                            .instanceCount = 1u,
+                            .firstIndex = vk_world.mdi.surf_first_indices[uidx],
+                            .vertexOffset = 0,
+                            .firstInstance = vk_world.mdi.surf_mat_indices[uidx],
+                        };
+                    }
+                    if (info->flags & VK_WORLD_BATCH_BLOOM_EMISSION) {
+                        vk_world.visible_bloom_emission = true;
+                    }
+                    continue;
+                }
+            }
             vk_world_material_t *mat = &vk_world.materials[info->material_id];
             const bool face_dlit = vk_world.dlights_marked &&
                 (face->dlightframe == vk_world.dlightframe);
@@ -4963,6 +6760,25 @@ static bool VK_World_BuildVisibleLists(const refdef_t *fd)
     vk_world.visible_sky_head = -1;
     vk_world.visible_sky_tail = -1;
     vk_world.visible_bloom_emission = false;
+
+    vk_world.mdi.use_this_frame = VK_World_ShouldUseMdi();
+    vk_world.mdi.frame_use_gpu_cull = false;
+    vk_world.mdi.frame_use_indirect_count = false;
+    vk_world.mdi.frame_face_count = 0;
+    vk_world.mdi.frame_index_count = 0;
+    vk_world.mdi.frame_cpu_cmd_count = 0;
+    if (vk_world.mdi.use_this_frame) {
+        const uint32_t slot = vk_world.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT;
+        vk_world.mdi.frame_use_gpu_cull =
+            vk_r_gpu_cull && vk_r_gpu_cull->integer >= 1 && vk_world.mdi.cull_pipeline != VK_NULL_HANDLE;
+        vk_world.mdi.frame_use_indirect_count =
+            vk_world.mdi.frame_use_gpu_cull &&
+            vk_world.ctx->draw_indirect_count_supported &&
+            vk_world.ctx->cmd_draw_indexed_indirect_count != NULL;
+        if (vk_world.mdi.frame_use_gpu_cull && vk_world.mdi.frames[slot].pvs_mapped) {
+            memset(vk_world.mdi.frames[slot].pvs_mapped, 0, vk_world.mdi.frames[slot].pvs_bytes);
+        }
+    }
 
     if (!++vk_world.drawframe) {
         vk_world.drawframe = 1;
@@ -5118,7 +6934,176 @@ void VK_World_RenderFrame(const refdef_t *fd) {
   }
 
   VK_World_ComputeFramePush(fd, &vk_world.frame_push);
+  if (vk_world.mdi.use_this_frame && vk_world.mdi.frame_use_gpu_cull &&
+      vk_world.mdi.frame_face_count > 0 && vk_world.ctx) {
+    const uint32_t slot = vk_world.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT;
+    r_gpu_cull_uniform_t *u = (r_gpu_cull_uniform_t *)vk_world.mdi.frames[slot].uniform_mapped;
+    if (u) {
+      memset(u, 0, sizeof(*u));
+      R_GpuCull_ExtractFrustumPlanes(vk_world.frame_push.view_proj, u->frustum_planes);
+      memcpy(u->view_proj, vk_world.frame_push.view_proj, sizeof(u->view_proj));
+      VectorCopy(fd->vieworg, u->view_origin);
+      u->view_origin[3] = (float)(vk_r_gpu_cull ? Q_clip(vk_r_gpu_cull->integer, 0, 2) : 1);
+      u->surface_count = vk_world.mdi.num_surfs;
+      u->hiz_width = vk_world.ctx->scene_extent.width;
+      u->hiz_height = vk_world.ctx->scene_extent.height;
+      u->hiz_mip_count = vk_world.mdi.frame_use_indirect_count ? 0x80000000u : 0u;
+    }
+    uint32_t *cnt = (uint32_t *)vk_world.mdi.frames[slot].count_mapped;
+    if (cnt) {
+      cnt[0] = 0u;
+    }
+  }
   vk_world.frame_active = true;
+}
+
+bool VK_World_CanPrepAsync(void)
+{
+    if (!vk_world.initialized || !vk_world.bsp || !vk_world.vertex_count) {
+        return false;
+    }
+    if (vk_world.sky_enabled &&
+        (vk_world.sky_geometry_dirty || !vk_world.sky_vertex_buffer ||
+         vk_world.sky_vertex_count != VK_WORLD_SKY_TOTAL_VERTS)) {
+        return false;
+    }
+    /* When CPU lightmap fallback (r_gpu_lightstyles 0) is active, lightmap
+     * updates submit through VK_UI staging; keep those frames on main thread. */
+    if (vk_world.lightmap_handle && vk_world.face_lms) {
+        if (!vk_r_gpu_lightstyles || !vk_r_gpu_lightstyles->integer ||
+            !vk_world.gpu_lm.map_ready || !vk_world.gpu_lm.pipelines_ready) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void VK_World_EnsureMdiDescriptors(void)
+{
+    if (!vk_world.initialized || !vk_world.mdi.map_ready) {
+        return;
+    }
+    if (vk_world.mdi.sampler_gen != VK_UI_GetSamplerGeneration()) {
+        (void)VK_World_RefreshMdiBindlessSet();
+    }
+}
+
+void VK_World_RecordCullCompute(VkCommandBuffer cmd)
+{
+    if (!cmd || !vk_world.initialized || !vk_world.ctx || !vk_world.frame_active ||
+        !vk_world.mdi.use_this_frame || !vk_world.mdi.frame_use_gpu_cull ||
+        !vk_world.mdi.frame_face_count || !vk_world.mdi.cull_pipeline) {
+        return;
+    }
+    const uint32_t slot = vk_world.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_world.mdi.cull_pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                            vk_world.mdi.cull_pipe_layout, 0, 1,
+                            &vk_world.mdi.frames[slot].cull_desc_set, 0, NULL);
+    vkCmdDispatch(cmd, (vk_world.mdi.num_surfs + 63u) / 64u, 1u, 1u);
+
+    VkBufferMemoryBarrier barriers[2] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .buffer = vk_world.mdi.frames[slot].cmd_buffer,
+            .offset = 0,
+            .size = vk_world.mdi.frames[slot].cmd_bytes,
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .buffer = vk_world.mdi.frames[slot].count_buffer,
+            .offset = 0,
+            .size = 16u,
+        },
+    };
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                         0, 0, NULL, q_countof(barriers), barriers, 0, NULL);
+}
+
+void VK_World_RecordLightmapCompute(VkCommandBuffer cmd)
+{
+    if (!cmd || !vk_world.initialized || !vk_world.ctx ||
+        !vk_world.gpu_lm.map_ready || !vk_world.gpu_lm.pipelines_ready ||
+        !vk_world.lightmap_handle) {
+        return;
+    }
+    const uint32_t slot = vk_world.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT;
+    const uint32_t num_tiles = vk_world.gpu_lm.frames[slot].pending_tiles;
+    if (!num_tiles) {
+        return;
+    }
+    vk_world.gpu_lm.frames[slot].pending_tiles = 0;
+
+    VkImage lm_image = VK_UI_GetImage(vk_world.lightmap_handle);
+    if (!lm_image) {
+        return;
+    }
+
+    VkPipeline pipe = vk_world.lightmap_is_hdr ? vk_world.gpu_lm.pipe_hdr
+                                               : vk_world.gpu_lm.pipe_ldr;
+    if (!pipe) {
+        return;
+    }
+
+    VkImageMemoryBarrier to_general = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
+        .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = lm_image,
+        .subresourceRange = {
+            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        },
+    };
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0, 0, NULL, 0, NULL, 1, &to_general);
+
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                            vk_world.gpu_lm.pipe_layout, 0, 1,
+                            &vk_world.gpu_lm.frames[slot].desc_set, 0, NULL);
+    vkCmdDispatch(cmd, num_tiles, 1, 1);
+
+    VkImageMemoryBarrier to_shader = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = lm_image,
+        .subresourceRange = {
+            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        },
+    };
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         0, 0, NULL, 0, NULL, 1, &to_shader);
 }
 
 static bool VK_World_CanRecord(const VkExtent2D *extent)
@@ -5242,6 +7227,58 @@ void VK_World_RecordOpaque(VkCommandBuffer cmd, const VkExtent2D *extent)
 
     const bool render_sky_portals = draw_sky && vk_world.sky_enabled &&
         use_sky_array && vk_world.pipeline_sky_portal;
+
+    /* PERF-09: Descriptor-indexed Bindless Multi-Draw Indirect opaque world pass */
+    if (vk_world.mdi.use_this_frame && vk_world.mdi.frame_face_count > 0 &&
+        vk_world.mdi.pipeline && vk_world.mdi.static_index_buffer) {
+        const uint32_t slot = vk_world.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT;
+        VkDescriptorSet shadow_set = VK_Shadow_GetDescriptorSet();
+        const int shadow_spec = VK_Shadow_ActiveFilterSpec();
+        VkPipeline mdi_pipe =
+            (shadow_spec >= 0 && shadow_spec < VK_SHADOW_FILTER_SPEC_COUNT &&
+             vk_world.mdi.pipeline_spec[shadow_spec])
+            ? vk_world.mdi.pipeline_spec[shadow_spec]
+            : vk_world.mdi.pipeline;
+        VkPipeline target_mdi = VK_SelectScenePipeline(vk_world.ctx, mdi_pipe);
+        if (target_mdi && shadow_set) {
+            VkDeviceSize voff = 0;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target_mdi);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &vk_world.vertex_buffer, &voff);
+            vkCmdBindIndexBuffer(cmd, vk_world.mdi.static_index_buffer, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdPushConstants(cmd, vk_world.mdi.graphics_pipe_layout,
+                               VK_SHADER_STAGE_VERTEX_BIT,
+                               0, sizeof(vk_world.frame_push), &vk_world.frame_push);
+            VkDescriptorSet mdi_sets[3] = {
+                vk_world.mdi.bindless_desc_set,
+                vk_world.lightmap_descriptor_set,
+                shadow_set,
+            };
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    vk_world.mdi.graphics_pipe_layout,
+                                    0, 3, mdi_sets, 0, NULL);
+            if (vk_world.mdi.frame_use_indirect_count) {
+                vk_world.ctx->cmd_draw_indexed_indirect_count(
+                    cmd, vk_world.mdi.frames[slot].cmd_buffer, 0,
+                    vk_world.mdi.frames[slot].count_buffer, 0,
+                    vk_world.mdi.num_surfs,
+                    sizeof(VkDrawIndexedIndirectCommand));
+            } else {
+                const uint32_t draw_cnt = vk_world.mdi.frame_use_gpu_cull
+                    ? vk_world.mdi.num_surfs : vk_world.mdi.frame_cpu_cmd_count;
+                if (draw_cnt > 0) {
+                    vkCmdDrawIndexedIndirect(cmd, vk_world.mdi.frames[slot].cmd_buffer,
+                                             0, draw_cnt,
+                                             sizeof(VkDrawIndexedIndirectCommand));
+                }
+            }
+            VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_WORLD, 0, vk_world.mdi.frame_index_count);
+
+            /* Rebind standard pipeline layout state for remaining runs/sky portals */
+            if (vk_world.opaque_run_count > 0 || render_sky_portals) {
+                VK_World_BindFrame(cmd, extent, VK_NULL_HANDLE, world_buffers);
+            }
+        }
+    }
 
     // Optional opaque depth pre-pass (r_depth_prepass 1): populate Z-buffer
     // with a vertex-only pass before lighting/shadow fragment shading.
@@ -5636,25 +7673,25 @@ void VK_World_LightPointEx(const vec3_t origin, vec3_t light,
 
                 const lightgrid_sample_t *s =
                     BSP_LookupLightgrid(&bsp->lightgrid, p);
-                if (!s)
+                if (!s || s->style == LIGHTGRID_STYLE_OCCLUDED)
                     continue;
 
                 VectorClear(samples[i]);
-                int style_count = 0;
-                for (; style_count < (int)bsp->lightgrid.numstyles &&
-                       s->style != 255;
-                     style_count++, s++) {
-                    vec3_t shifted;
-                    VK_World_ShiftLightmapBytes(s->rgb, shifted);
-                    VectorMA(samples[i], VK_World_LightStyleWhite(s->style),
-                             shifted, samples[i]);
+                if (s->style != LIGHTGRID_STYLE_UNLIT) {
+                    for (int style_count = 0;
+                         style_count < (int)bsp->lightgrid.numstyles &&
+                         s->style < LIGHTGRID_STYLE_UNLIT;
+                         style_count++, s++) {
+                        vec3_t shifted;
+                        VK_World_ShiftLightmapBytes(s->rgb, shifted);
+                        VectorMA(samples[i], VK_World_LightStyleWhite(s->style),
+                                 shifted, samples[i]);
+                    }
                 }
 
-                if (style_count > 0) {
-                    mask |= BIT(i);
-                    VectorAdd(avg, samples[i], avg);
-                    numsamples++;
-                }
+                mask |= BIT(i);
+                VectorAdd(avg, samples[i], avg);
+                numsamples++;
             }
 
             if (mask) {

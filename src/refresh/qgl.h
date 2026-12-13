@@ -94,6 +94,12 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #ifndef GL_R16F
 #define GL_R16F 0x822D
 #endif
+#ifndef GL_R32F
+#define GL_R32F 0x822E
+#endif
+#ifndef GL_PARAMETER_BUFFER
+#define GL_PARAMETER_BUFFER 0x80EE
+#endif
 #ifndef GL_RG
 #define GL_RG 0x8227
 #endif
@@ -144,6 +150,52 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #endif
 #ifndef GL_SHADER_STORAGE_BARRIER_BIT
 #define GL_SHADER_STORAGE_BARRIER_BIT 0x00002000
+#endif
+#ifndef GL_SHADER_IMAGE_ACCESS_BARRIER_BIT
+#define GL_SHADER_IMAGE_ACCESS_BARRIER_BIT 0x00000020
+#endif
+#ifndef GL_TEXTURE_FETCH_BARRIER_BIT
+#define GL_TEXTURE_FETCH_BARRIER_BIT 0x00000008
+#endif
+#ifndef GL_COMMAND_BARRIER_BIT
+#define GL_COMMAND_BARRIER_BIT 0x00000040
+#endif
+#ifndef GL_DRAW_INDIRECT_BUFFER
+#define GL_DRAW_INDIRECT_BUFFER 0x8F3F
+#endif
+#ifndef GL_MAX_UNIFORM_BLOCK_SIZE
+#define GL_MAX_UNIFORM_BLOCK_SIZE 0x8A30
+#endif
+#ifndef GL_MAX_SHADER_STORAGE_BLOCK_SIZE
+#define GL_MAX_SHADER_STORAGE_BLOCK_SIZE 0x90DE
+#endif
+#ifndef GL_READ_ONLY
+#define GL_READ_ONLY 0x88B8
+#endif
+#ifndef GL_WRITE_ONLY
+#define GL_WRITE_ONLY 0x88B9
+#endif
+#ifndef GL_COMPRESSED_RGB_S3TC_DXT1_EXT
+#define GL_COMPRESSED_RGB_S3TC_DXT1_EXT 0x83F0
+#define GL_COMPRESSED_RGBA_S3TC_DXT1_EXT 0x83F1
+#define GL_COMPRESSED_RGBA_S3TC_DXT3_EXT 0x83F2
+#define GL_COMPRESSED_RGBA_S3TC_DXT5_EXT 0x83F3
+#endif
+#ifndef GL_COMPRESSED_SRGB_S3TC_DXT1_EXT
+#define GL_COMPRESSED_SRGB_S3TC_DXT1_EXT 0x8C4C
+#define GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT 0x8C4D
+#define GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT 0x8C4E
+#define GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT 0x8C4F
+#endif
+#ifndef GL_COMPRESSED_RED_RGTC1
+#define GL_COMPRESSED_RED_RGTC1 0x8DBB
+#define GL_COMPRESSED_RG_RGTC2 0x8DBD
+#endif
+#ifndef GL_COMPRESSED_RGBA_BPTC_UNORM
+#define GL_COMPRESSED_RGBA_BPTC_UNORM 0x8E8C
+#define GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM 0x8E8D
+#define GL_COMPRESSED_RGB_BPTC_SIGNED_FLOAT 0x8E8E
+#define GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT 0x8E8F
 #endif
 
 // GL 1.1
@@ -209,6 +261,7 @@ QGLAPI void (APIENTRYP qglPolygonMode)(GLenum face, GLenum mode);
 
 // GL 1.3
 QGLAPI void (APIENTRYP qglActiveTexture)(GLenum texture);
+QGLAPI void (APIENTRYP qglCompressedTexImage2D)(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLint border, GLsizei imageSize, const void *data);
 
 // GL 1.3, compat
 QGLAPI void (APIENTRYP qglClientActiveTexture)(GLenum texture);
@@ -296,6 +349,8 @@ QGLAPI void (APIENTRYP qglVertexAttribIPointer)(GLuint index, GLint size, GLenum
 QGLAPI void (APIENTRYP qglBindFragDataLocation)(GLuint program, GLuint colorNumber, const GLchar *name);
 
 // GL 3.1
+QGLAPI void (APIENTRYP qglDrawArraysInstanced)(GLenum mode, GLint first, GLsizei count, GLsizei instancecount);
+QGLAPI void (APIENTRYP qglDrawElementsInstanced)(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount);
 QGLAPI void (APIENTRYP qglGetActiveUniformBlockiv)(GLuint program, GLuint uniformBlockIndex, GLenum pname, GLint *params);
 QGLAPI GLuint (APIENTRYP qglGetUniformBlockIndex)(GLuint program, const GLchar *uniformBlockName);
 QGLAPI void (APIENTRYP qglTexBuffer)(GLenum target, GLenum internalformat, GLuint buffer);
@@ -305,6 +360,20 @@ QGLAPI void (APIENTRYP qglUniformBlockBinding)(GLuint program, GLuint uniformBlo
 QGLAPI GLenum (APIENTRYP qglClientWaitSync)(GLsync sync, GLbitfield flags, GLuint64 timeout);
 QGLAPI void (APIENTRYP qglDeleteSync)(GLsync sync);
 QGLAPI GLsync (APIENTRYP qglFenceSync)(GLenum condition, GLbitfield flags);
+QGLAPI void (APIENTRYP qglDrawElementsInstancedBaseVertex)(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLint basevertex);
+
+// GL 4.2 / ARB_shader_image_load_store
+QGLAPI void (APIENTRYP qglBindImageTexture)(GLuint unit, GLuint texture, GLint level, GLboolean layered, GLint layer, GLenum access, GLenum format);
+
+// GL 4.3 / ARB_multi_draw_indirect & GL 4.6 / ARB_indirect_parameters
+QGLAPI void (APIENTRYP qglMultiDrawElementsIndirect)(GLenum mode, GLenum type, const void *indirect, GLsizei drawcount, GLsizei stride);
+QGLAPI void (APIENTRYP qglMultiDrawElementsIndirectCount)(GLenum mode, GLenum type, const void *indirect, GLintptr drawcount, GLsizei maxdrawcount, GLsizei stride);
+
+// GL_ARB_bindless_texture
+QGLAPI GLuint64 (APIENTRYP qglGetTextureHandleARB)(GLuint texture);
+QGLAPI void (APIENTRYP qglMakeTextureHandleResidentARB)(GLuint64 handle);
+QGLAPI void (APIENTRYP qglMakeTextureHandleNonResidentARB)(GLuint64 handle);
+QGLAPI void (APIENTRYP qglUniformHandleui64ARB)(GLint location, GLuint64 value);
 
 // GL 4.1
 QGLAPI void (APIENTRYP qglClearDepthf)(GLfloat d);

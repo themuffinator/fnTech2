@@ -1,0 +1,31 @@
+{
+  "record": "2026-12-13-perf12-foundations",
+  "date": "2026-12-13",
+  "task_id": "PERF-12",
+  "status": "closed",
+  "platform": "windows",
+  "architectures": ["x64", "x86"],
+  "gpus": [
+    "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "Intel(R) Iris(R) Xe Graphics"
+  ],
+  "builds": {
+    "win64_dev_werror": {"meson_tests": "20/20"},
+    "win32_dev_werror": {"meson_tests": "20/20"},
+    "pytest": "91 passed",
+    "spirv_modules_validated": 79
+  },
+  "validation": {
+    "vk_vuids": 0,
+    "gl_errors": 0,
+    "steady_state_wait_idles": 0,
+    "jobs_self_test": "pass",
+    "shutdown_quiescence": "initialized=0 queued=0 running=0"
+  },
+  "rollbacks": {
+    "jobs_enable": 0,
+    "jobs_deterministic": 1,
+    "r_renderTier": "auto|legacy|baseline|modern|gpu_driven",
+    "r_vk_mt_record": 0
+  }
+}

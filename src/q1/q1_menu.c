@@ -141,61 +141,95 @@ static qhandle_t pic_bigbox;
 static qhandle_t pic_menudot[6];
 static qhandle_t pic_help[6];
 
-static int Q1_Menu_Scale(void)
+static inline int Q1_Menu_Px(float v, float scale)
 {
+    return (int)floorf(v * scale + 0.5f);
+}
+
+static float Q1_Menu_Scale(void)
+{
+    float max_fit = min((float)r_config.width / 320.0f,
+                        (float)r_config.height / 200.0f);
+    if (max_fit < 0.5f) {
+        max_fit = 0.5f;
+    }
+
     cvar_t *ms = Cvar_FindVar("scr_menuscale");
-    if (ms && ms->value >= 0.5f) {
-        return Q_clip((int)(ms->value + 0.5f), 1, 6);
+    if (ms && ms->value > 0.0f) {
+        return Q_clipf(ms->value, 0.5f, min(6.0f, max(max_fit, 0.5f)));
     }
     int sx = r_config.width / 320;
     int sy = r_config.height / 240;
     int s = (sx < sy) ? sx : sy;
     if (s < 1) s = 1;
-    return s;
+    return (float)s;
 }
 
-static void Q1_Menu_Pic(int bx, int by, int x, int y, int sc, qhandle_t pic)
+static void Q1_Menu_Pic(int bx, int by, int x, int y, float sc, qhandle_t pic)
 {
     if (!pic) return;
     int w = 0, h = 0;
     R_GetPicSize(&w, &h, pic);
     if (w <= 0 || h <= 0) return;
-    R_DrawStretchPic(bx + x * sc, by + y * sc, w * sc, h * sc, COLOR_WHITE, pic);
+    int x0 = bx + Q1_Menu_Px((float)x, sc);
+    int y0 = by + Q1_Menu_Px((float)y, sc);
+    int x1 = bx + Q1_Menu_Px((float)(x + w), sc);
+    int y1 = by + Q1_Menu_Px((float)(y + h), sc);
+    R_DrawStretchPic(x0, y0, max(1, x1 - x0), max(1, y1 - y0), COLOR_WHITE, pic);
 }
 
-static void Q1_Menu_Print(int bx, int by, int x, int y, int sc, const char *s, bool white)
+static void Q1_Menu_Print(int bx, int by, int x, int y, float sc, const char *s, bool white)
 {
     qhandle_t font = Q1_GetConcharsFont();
     if (!font || !s) return;
-    int px = bx + x * sc;
-    int py = by + y * sc;
+    int y0 = by + Q1_Menu_Px((float)y, sc);
+    int y1 = by + Q1_Menu_Px((float)(y + 8), sc);
+    int ch_h = max(1, y1 - y0);
+    int col = 0;
     while (*s) {
         unsigned char c = (unsigned char)*s++;
         if (!white) c |= 128; /* Gold / bronze Q1 menu text */
-        R_DrawStretchChar(px, py, 8 * sc, 8 * sc, 0, c, COLOR_WHITE, font);
-        px += 8 * sc;
+        int x0 = bx + Q1_Menu_Px((float)(x + col * 8), sc);
+        int x1 = bx + Q1_Menu_Px((float)(x + (col + 1) * 8), sc);
+        R_DrawStretchChar(x0, y0, max(1, x1 - x0), ch_h, 0, c, COLOR_WHITE, font);
+        col++;
     }
 }
 
-static void Q1_Menu_DrawSlider(int bx, int by, int x, int y, int sc, float range)
+static void Q1_Menu_DrawSlider(int bx, int by, int x, int y, float sc, float range)
 {
     range = Q_clipf(range, 0.0f, 1.0f);
     qhandle_t font = Q1_GetConcharsFont();
     if (!font) return;
-    R_DrawStretchChar(bx + (x - 8) * sc, by + y * sc, 8 * sc, 8 * sc, 0, 128, COLOR_WHITE, font);
+    int y0 = by + Q1_Menu_Px((float)y, sc);
+    int y1 = by + Q1_Menu_Px((float)(y + 8), sc);
+    int ch_h = max(1, y1 - y0);
+    int l0 = bx + Q1_Menu_Px((float)(x - 8), sc);
+    int l1 = bx + Q1_Menu_Px((float)x, sc);
+    R_DrawStretchChar(l0, y0, max(1, l1 - l0), ch_h, 0, 128, COLOR_WHITE, font);
     for (int i = 0; i < 10; i++) {
-        R_DrawStretchChar(bx + (x + i * 8) * sc, by + y * sc, 8 * sc, 8 * sc, 0, 129, COLOR_WHITE, font);
+        int c0 = bx + Q1_Menu_Px((float)(x + i * 8), sc);
+        int c1 = bx + Q1_Menu_Px((float)(x + (i + 1) * 8), sc);
+        R_DrawStretchChar(c0, y0, max(1, c1 - c0), ch_h, 0, 129, COLOR_WHITE, font);
     }
-    R_DrawStretchChar(bx + (x + 80) * sc, by + y * sc, 8 * sc, 8 * sc, 0, 130, COLOR_WHITE, font);
-    R_DrawStretchChar(bx + (x + (int)(72.0f * range)) * sc, by + y * sc, 8 * sc, 8 * sc, 0, 131, COLOR_WHITE, font);
+    int r0 = bx + Q1_Menu_Px((float)(x + 80), sc);
+    int r1 = bx + Q1_Menu_Px((float)(x + 88), sc);
+    R_DrawStretchChar(r0, y0, max(1, r1 - r0), ch_h, 0, 130, COLOR_WHITE, font);
+    int k0 = bx + Q1_Menu_Px((float)x + 72.0f * range, sc);
+    int k1 = bx + Q1_Menu_Px((float)x + 72.0f * range + 8.0f, sc);
+    R_DrawStretchChar(k0, y0, max(1, k1 - k0), ch_h, 0, 131, COLOR_WHITE, font);
 }
 
-static void Q1_Menu_DrawCursor(int bx, int by, int x, int y, int sc)
+static void Q1_Menu_DrawCursor(int bx, int by, int x, int y, float sc)
 {
     qhandle_t font = Q1_GetConcharsFont();
     if (!font) return;
     int ch = 12 + ((Sys_Milliseconds() / 250) & 1);
-    R_DrawStretchChar(bx + x * sc, by + y * sc, 8 * sc, 8 * sc, 0, ch, COLOR_WHITE, font);
+    int x0 = bx + Q1_Menu_Px((float)x, sc);
+    int y0 = by + Q1_Menu_Px((float)y, sc);
+    int x1 = bx + Q1_Menu_Px((float)(x + 8), sc);
+    int y1 = by + Q1_Menu_Px((float)(y + 8), sc);
+    R_DrawStretchChar(x0, y0, max(1, x1 - x0), max(1, y1 - y0), 0, ch, COLOR_WHITE, font);
 }
 
 static const char *Q1_Menu_ModFriendlyName(const char *dir)
@@ -464,9 +498,9 @@ void Q1_Menu_Draw(void)
     }
     if (!Q1_Menu_IsOpen()) return;
 
-    int sc = Q1_Menu_Scale();
-    int bx = (r_config.width - 320 * sc) / 2;
-    int by = (r_config.height - 200 * sc) / 2;
+    float sc = Q1_Menu_Scale();
+    int bx = (r_config.width - Q1_Menu_Px(320.0f, sc)) / 2;
+    int by = (r_config.height - Q1_Menu_Px(200.0f, sc)) / 2;
 
     if (Q1_CL_IsActive()) {
         /* Subtle dark veil over active 3D scene */

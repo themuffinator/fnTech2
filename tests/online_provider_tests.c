@@ -39,6 +39,13 @@ void *Z_Realloc(void *ptr, size_t size) { return realloc(ptr, size ? size : 1u);
 void *Z_TagMalloc(size_t size, memtag_t tag) { (void)tag; return malloc(size ? size : 1u); }
 void *Z_TagMallocz(size_t size, memtag_t tag) { (void)tag; return calloc(1u, size ? size : 1u); }
 void Z_Free(void *ptr) { free(ptr); }
+void Z_Freep(void *ptr) { void **p = (void **)ptr; if (p && *p) { free(*p); *p = NULL; } }
+cvar_t *Cvar_FindVar(const char *var_name) { (void)var_name; return NULL; }
+cvar_t *Cvar_Get(const char *var_name, const char *value, int flags)
+{
+    (void)var_name; (void)value; (void)flags;
+    return NULL;
+}
 void Com_LPrintf(print_type_t type, const char *fmt, ...) { (void)type; (void)fmt; }
 q_noreturn void Com_Error(error_type_t code, const char *fmt, ...)
 {

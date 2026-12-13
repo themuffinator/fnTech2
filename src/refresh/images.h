@@ -28,6 +28,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/zone.h"
 #include "common/error.h"
 #include "refresh/refresh.h"
+#include "renderer/ktx2.h"
 
 #define IMG_AllocPixels(x)  FS_AllocTempMem(x)
 #define IMG_FreePixels(x)   FS_FreeTempMem(x)
@@ -55,6 +56,7 @@ typedef enum {
     IM_PNG,
 #endif
     IM_DDS,
+    IM_KTX2,
     IM_ATD,
     IM_MAX
 } imageformat_t;
@@ -69,9 +71,12 @@ typedef struct image_s {
     uint16_t        upload_width, upload_height; // after power of two and picmip
     unsigned        registration_sequence;
     unsigned        texnum, texnum2; // gl texture binding
+    uint32_t        gpu_bytes; // estimated VRAM footprint (PERF-08/PERF-11)
+    uint64_t        fs_generation; // FS_Restart generation for LRU validity (PERF-11)
     float           sl, sh, tl, th;
     float           aspect;
     uint64_t        last_modified;
+    bool            bindless_locked; // ARB_bindless_texture handle created (PERF-09)
 } image_t;
 
 #define MAX_RIMAGES     8192
@@ -89,6 +94,8 @@ extern unsigned r_registration_sequence;
 extern uint32_t d_8to24table[256];
 
 image_t *IMG_Find(const char *name, imagetype_t type, imageflags_t flags);
+void IMG_PrefetchWalls(const char *const *paths, const imageflags_t *flags_arr,
+                       uint32_t count);
 void IMG_FreeUnused(void);
 void IMG_FreeAll(void);
 void IMG_Init(void);
@@ -99,6 +106,7 @@ image_t *IMG_ForHandle(qhandle_t h);
 
 void IMG_Unload(image_t *image);
 void IMG_Load(image_t *image, byte *pic);
+bool IMG_LoadCompressed(image_t *image, const r_compressed_image_t *cimg);
 
 typedef struct screenshot_s screenshot_t;
 

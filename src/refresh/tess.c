@@ -116,6 +116,67 @@ void GL_DrawParticles(void)
 
     bits = (gl_partstyle->integer ? GLS_BLEND_ADD : GLS_BLEND_BLEND) | GLS_DEPTHMASK_FALSE | glr.fog_bits;
 
+    /* PERF-09: GPU-instanced particle path (1 draw call, zero CPU billboard expansion) */
+    if (r_gl_instancing && r_gl_instancing->integer && gl_static.use_shaders &&
+        (gl_config.caps & (QGL_CAP_SHADER_STORAGE | QGL_CAP_DRAW_INSTANCED)) ==
+            (QGL_CAP_SHADER_STORAGE | QGL_CAP_DRAW_INSTANCED) &&
+        qglDrawArraysInstanced && !(gl_showtris->integer & SHOWTRIS_FX)) {
+        const size_t hdr_bytes = sizeof(glParticleHeader_t);
+        const size_t total_bytes = hdr_bytes + (size_t)glr.fd.num_particles * sizeof(glParticleInstance_t);
+        if (GL_EnsureInstanceSsbo(total_bytes)) {
+            byte stack_buf[sizeof(glParticleHeader_t) + 1024u * sizeof(glParticleInstance_t)];
+            byte *staging = (total_bytes <= sizeof(stack_buf)) ? stack_buf : malloc(total_bytes);
+            if (staging) {
+                glParticleHeader_t *hdr = (glParticleHeader_t *)staging;
+                VectorCopy(glr.viewaxis[1], hdr->view_right);
+                hdr->view_right[3] = gl_partscale->value;
+                VectorCopy(glr.viewaxis[2], hdr->view_up);
+                hdr->view_up[3] = 0.0f;
+                VectorCopy(glr.viewaxis[0], hdr->view_forward);
+                hdr->view_forward[3] = 0.0f;
+                VectorCopy(glr.fd.vieworg, hdr->view_origin);
+                hdr->view_origin[3] = 0.0f;
+
+                glParticleInstance_t *dst = (glParticleInstance_t *)(staging + hdr_bytes);
+                p = glr.fd.particles;
+                for (int i = 0; i < glr.fd.num_particles; i++, p++, dst++) {
+                    VectorCopy(p->origin, dst->origin_scale);
+                    dst->origin_scale[3] = p->scale;
+                    if (p->color == -1)
+                        color = p->rgba;
+                    else
+                        color.u32 = d_8to24table[p->color & 0xff];
+                    dst->color[0] = color.r * (1.0f / 255.0f);
+                    dst->color[1] = color.g * (1.0f / 255.0f);
+                    dst->color[2] = color.b * (1.0f / 255.0f);
+                    dst->color[3] = (color.a * p->alpha) * (1.0f / 255.0f);
+                }
+
+                qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.instance_ssbo);
+                qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)total_bytes, staging);
+                qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+                qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_INSTANCE_DATA, gl_static.instance_ssbo);
+
+                if (staging != stack_buf)
+                    free(staging);
+
+                GL_BindTexture(TMU_TEXTURE, TEXNUM_PARTICLE);
+                GL_ExtBits(GLSEXT_INSTANCED_PARTICLE);
+                GL_StateBits(bits);
+                GL_ArrayBits(GLA_NONE);
+                GL_LoadUniforms();
+                qglDrawArraysInstanced(GL_TRIANGLES, 0, 3, glr.fd.num_particles);
+                GL_ExtBits(GLSEXT_NONE);
+
+                c.trisDrawn += glr.fd.num_particles;
+                c.batchesDrawn++;
+                GL_DebugGroupEnd(&debug_group);
+                GL_ProfileCpuEnd(&cpu);
+                return;
+            }
+        }
+    }
+
     p = glr.fd.particles;
     total = glr.fd.num_particles;
     do {
@@ -1172,6 +1233,10 @@ void GL_DrawSolidFaces(void)
     // first-seen BSP order (preserving front-to-back face order inside each
     // collision-free bucket) so hardware Early-Z rejects occluded walls,
     // alpha-tested cutouts, and sky portals.
+    const bool use_mdi = (glr.ent == &gl_world) && GL_WorldMdi_IsReady();
+    if (use_mdi)
+        GL_WorldMdi_BeginPass();
+
     bool has_cutout_buckets = false;
     bool has_sky_buckets = false;
     for (uint32_t i = 0; i < faces_active_count; i++) {
@@ -1187,10 +1252,26 @@ void GL_DrawSolidFaces(void)
             has_cutout_buckets = true;
             continue;
         }
-        for (const mface_t *face = head; face; face = face->next)
-            GL_DrawFace(face);
+        if (use_mdi) {
+            for (const mface_t *face = head; face; face = face->next) {
+                int32_t mdi_idx = GL_WorldMdi_FaceIndex(face);
+                if (mdi_idx >= 0)
+                    GL_WorldMdi_AddFace(face, mdi_idx);
+                else
+                    GL_DrawFace(face);
+            }
+        } else {
+            for (const mface_t *face = head; face; face = face->next)
+                GL_DrawFace(face);
+        }
         faces_head[b] = NULL;
         faces_next[b] = &faces_head[b];
+    }
+
+    if (use_mdi) {
+        if (tess.numindices > 0)
+            GL_Flush3D();
+        GL_WorldMdi_FlushPass();
     }
 
     // Pass 2: draw alpha-tested cutout buckets after solid opaque walls fill Z.

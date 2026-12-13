@@ -525,14 +525,14 @@ typedef struct {
     list_t      entry;
     dltype_t    type;
     dlstate_t   state;
-    char        path[1];
+    char        path[];
 } dlqueue_t;
 
 typedef struct {
     int         framenum;
     unsigned    msglen;
     int64_t     filepos;
-    byte        data[1];
+    byte        data[];
 } demosnap_t;
 
 typedef struct {

@@ -1,0 +1,53 @@
+{
+  "record": "2026-12-13-perf10-render-thread-snapshot",
+  "date": "2026-12-13",
+  "task_id": "PERF-10",
+  "status": "closed",
+  "platform": "windows",
+  "architectures": ["x64", "x86"],
+  "gpus": [
+    "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "Intel(R) Iris(R) Xe Graphics"
+  ],
+  "builds": {
+    "win64_dev_werror": {"meson_tests": "20/20"},
+    "win32_dev_werror": {"meson_tests": "20/20"},
+    "pytest": "91 passed",
+    "spirv_modules": 79
+  },
+  "perf10_verification": {
+    "cases_passed": "10/10",
+    "gl_base1_mae": 1.22,
+    "gl_base1_avg_capture_us": 1.1,
+    "gl_base1_lp_hits": "335/336",
+    "gl_mgu2m2_mae": 0.36,
+    "gl_mgu2m2_lp_hits": "158/159",
+    "vk_base1_mae": 0.11,
+    "vk_base1_cpu_rt0_ms": 3.00,
+    "vk_base1_cpu_rt1_ms": 2.57,
+    "vk_base1_cpu_delta_pct": -14.3,
+    "vk_base1_threaded_frames": "285/286",
+    "vk_base1_avg_capture_us": 1.1,
+    "vk_base1_lp_hits": "285/286",
+    "vk_mgu2m2_mae": 0.015,
+    "vk_mgu2m2_threaded_frames": "189/190",
+    "vk_mgu2m2_lp_hits": "189/190",
+    "vk_3map_cycle": {"captured": 526, "threaded_frames": 523, "lp_hits": 523, "lp_misses": 3, "vuids": 0},
+    "gl_3map_cycle": {"captured": 559, "lp_hits": 556, "lp_misses": 3, "gl_errors": 0}
+  },
+  "final_perf01_12case": {
+    "all_cases_qwi": 0,
+    "q2re_base1_gl_irisxe": {"cpu_pre_ms": 2.357, "cpu_post_ms": 1.575, "gpu_pre_ms": 3.285, "gpu_post_ms": 2.849, "draws": 43},
+    "q2re_base1_vk_rtx4060": {"cpu_pre_ms": 3.429, "cpu_post_ms": 1.789, "gpu_pre_ms": 0.523, "gpu_post_ms": 0.488, "draws_pre": 83, "draws_post": 49},
+    "q2re_mine1_vk_rtx4060": {"cpu_pre_ms": 0.661, "cpu_post_ms": 0.823, "gpu_pre_ms": 0.350, "gpu_post_ms": 0.350, "draws_pre": 98, "draws_post": 83, "qwi_pre": 2, "qwi_post": 0},
+    "q2re_mgu2m2_vk_rtx4060": {"cpu_pre_ms": 1.953, "cpu_post_ms": 1.819, "gpu_pre_ms": 0.331, "gpu_post_ms": 0.356, "draws_pre": 611, "draws_post": 544, "qwi_pre": 2, "qwi_post": 0},
+    "q2_base1_win32_vk_rtx4060": {"cpu_pre_ms": 0.532, "cpu_post_ms": 0.449, "gpu_pre_ms": 0.204, "gpu_post_ms": 0.208, "draws_pre": 74, "draws_post": 43}
+  },
+  "validation": {
+    "vk_vuids": 0,
+    "gl_errors": 0
+  },
+  "rollbacks": {
+    "r_render_thread": 0
+  }
+}

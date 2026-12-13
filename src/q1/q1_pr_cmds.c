@@ -226,22 +226,46 @@ static void Q1_PF_vectoyaw(void)
 static void Q1_PF_vectoangles(void)
 {
     const float *v = Q1_G_VECTOR(Q1_OFS_PARM0);
-    float yaw, pitch;
+    const bool precise = Cvar_VariableInteger("pr_checkextension") != 0;
+    float yaw, pitch, roll = 0.0f;
 
     if (v[1] == 0.0f && v[0] == 0.0f) {
         yaw = 0.0f;
         pitch = (v[2] > 0.0f) ? 90.0f : 270.0f;
     } else {
-        yaw = (float)(int)(atan2f(v[1], v[0]) * 180.0f / M_PIf);
-        if (yaw < 0.0f) yaw += 360.0f;
+        float raw_yaw = atan2f(v[1], v[0]) * (180.0f / M_PIf);
         float forward = sqrtf(v[0] * v[0] + v[1] * v[1]);
-        pitch = (float)(int)(atan2f(v[2], forward) * 180.0f / M_PIf);
+        float raw_pitch = atan2f(v[2], forward) * (180.0f / M_PIf);
+
+        yaw = precise ? raw_yaw : (float)(int)raw_yaw;
+        pitch = precise ? raw_pitch : (float)(int)raw_pitch;
+        if (yaw < 0.0f) yaw += 360.0f;
         if (pitch < 0.0f) pitch += 360.0f;
+
+        /* DP_QC_VECTOANGLES_WITH_ROLL: optional second vector parameter supplies up axis */
+        if (precise && q1_pr.argc >= 2) {
+            const float *up_in = Q1_G_VECTOR(Q1_OFS_PARM1);
+            vec3_t fwd_n, left_n, up_n;
+            VectorCopy(v, fwd_n);
+            if (VectorNormalize(fwd_n) > 1e-6f) {
+                CrossProduct(up_in, fwd_n, left_n);
+                if (VectorNormalize(left_n) > 1e-6f) {
+                    CrossProduct(fwd_n, left_n, up_n);
+                    float yrad = raw_yaw * (M_PIf / 180.0f);
+                    float sy = sinf(yrad);
+                    float cy = cosf(yrad);
+                    vec3_t level_left = { -sy, cy, 0.0f };
+                    float left_dot = DotProduct(left_n, level_left);
+                    float up_dot = DotProduct(up_n, level_left);
+                    roll = -atan2f(up_dot, left_dot) * (180.0f / M_PIf);
+                }
+            }
+        }
     }
 
     Q1_G_FLOAT(Q1_OFS_RETURN + 0) = pitch;
     Q1_G_FLOAT(Q1_OFS_RETURN + 1) = yaw;
-    Q1_G_FLOAT(Q1_OFS_RETURN + 2) = 0.0f;
+    Q1_G_FLOAT(Q1_OFS_RETURN + 2) = roll;
 }
 
 static void Q1_PF_random(void)
@@ -3087,6 +3111,7 @@ static const char *const q1_supported_extensions[] = {
     "DP_QC_TOKENIZE_CONSOLE",
     "DP_QC_TRACEBOX",
     "DP_QC_TRACETOSS",
+    "DP_QC_VECTOANGLES_WITH_ROLL",
     "DP_QC_VECTORVECTORS",
     "DP_QC_WHICHPACK",
     "DP_REGISTERCVAR",

@@ -27,6 +27,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/client.h"
 #include "client/video.h"
 #include "refresh/refresh.h"
+#include "renderer/hw_caps.h"
+#include "renderer/render_graph.h"
 #include "renderer/renderer_backend.h"
 
 #include <stdint.h>
@@ -34,10 +36,16 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "qvk.h"
 
 #define VK_MAX_FRAMES_IN_FLIGHT 2
+#define VK_MAX_RECORD_WORKERS 8
+#define VK_WORKER_SECONDARY_CMDS_PER_POOL 16u
 #define VK_INVALID_FRAME_SLOT UINT32_MAX
 
 typedef struct vk_frame_context_s {
     VkCommandBuffer command_buffer;
+    VkCommandPool worker_cmd_pools[VK_MAX_RECORD_WORKERS];
+    VkCommandBuffer worker_secondary_cmds[VK_MAX_RECORD_WORKERS][VK_WORKER_SECONDARY_CMDS_PER_POOL];
+    uint32_t worker_cmd_used[VK_MAX_RECORD_WORKERS];
+    uint32_t worker_pool_count;
     VkSemaphore image_available;
     VkFence in_flight_fence;
     VkImage depth_image;
@@ -147,7 +155,29 @@ typedef struct vk_context_s {
     char device_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
     uint32_t vendor_id;
     VkPhysicalDeviceType device_type;
+    uint32_t api_version;
     uint32_t local_vram_mib;
+    uint32_t vram_budget_mib;
+    uint32_t max_texture_size;
+    uint32_t max_ubo_bytes;
+    uint32_t max_ssbo_bytes;
+    bool bc_compression_supported;
+    bool multi_draw_indirect_supported;
+    bool draw_indirect_first_instance_supported;
+    bool sampled_image_dynamic_indexing_supported;
+    bool descriptor_indexing_supported;
+    bool draw_indirect_count_supported;
+    bool dynamic_rendering_supported;
+    bool memory_budget_supported;
+    PFN_vkCmdDrawIndexedIndirectCountKHR cmd_draw_indexed_indirect_count;
+    PFN_vkCmdBeginRenderingKHR cmd_begin_rendering;
+    PFN_vkCmdEndRenderingKHR cmd_end_rendering;
+    PFN_vkGetPhysicalDeviceMemoryProperties2KHR get_phys_mem_props2;
+    r_hw_caps_t hw_caps;
+    r_rg_t frame_rg;
+    r_rg_pool_t rg_pool;
+    uint64_t rg_frame_counter;
+    uint64_t last_idle_check_ms;
     // Device-level sampler capability is selected once with the logical
     // device and then consumed by native material sampler creation.
     bool sampler_anisotropy_supported;
@@ -236,6 +266,9 @@ typedef struct vk_state_s {
     bool initialized;
     bool media_shutdown;
     bool swapchain_dirty;
+    bool surface_lost;
+    bool device_lost;
+    bool device_lost_recovery_queued;
     vid_native_window_t native_window;
     vk_context_t ctx;
 } vk_state_t;
@@ -248,3 +281,5 @@ bool VK_RegisterScenePipelineVariant(vk_context_t *ctx,
 VkPipeline VK_SelectScenePipeline(const vk_context_t *ctx,
                                   VkPipeline multisample_pipeline);
 float VK_GetZNear(void);
+bool VK_IsMtRecordEnabled(void);
+bool VK_WaitForSubmittedFrames(vk_context_t *ctx, const char *what);

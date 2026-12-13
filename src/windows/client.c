@@ -24,6 +24,36 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 win_state_t     win;
 
+/* Prefer the discrete GPU on NVIDIA Optimus and AMD PowerXpress hybrid systems. */
+__declspec(dllexport) DWORD NvOptimusEnablement = 0x00000001;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+
+static void Win_ApplyWindowCornerPreference(HWND wnd, bool disable_rounding)
+{
+    typedef HRESULT (WINAPI *pfnDwmSetWindowAttribute)(HWND, DWORD, LPCVOID, DWORD);
+    static bool loaded = false;
+    static pfnDwmSetWindowAttribute set_attr = NULL;
+
+    if (!wnd)
+        return;
+
+    if (!loaded) {
+        loaded = true;
+        HMODULE dwm = LoadLibraryA("dwmapi.dll");
+        if (dwm) {
+            set_attr = (pfnDwmSetWindowAttribute)(uintptr_t)GetProcAddress(
+                dwm, "DwmSetWindowAttribute");
+        }
+    }
+
+    if (set_attr) {
+        /* DWMWA_WINDOW_CORNER_PREFERENCE (33): DWMWCP_DONOTROUND (1) vs DWMWCP_DEFAULT (0).
+         * Fails benignly on Windows 10 and earlier releases. */
+        const DWORD pref = disable_rounding ? 1u : 0u;
+        set_attr(wnd, 33u, &pref, sizeof(pref));
+    }
+}
+
 static cvar_t   *vid_flip_on_switch;
 static cvar_t   *vid_hwgamma;
 static cvar_t   *win_noalttab;
@@ -475,6 +505,9 @@ static void Win_SetPosition(void)
 
     // set new window style and position
     SetWindowLong(win.wnd, GWL_STYLE, style);
+    Win_ApplyWindowCornerPreference(
+        win.wnd,
+        (win.flags & QVF_FULLSCREEN) || (win_noborder && win_noborder->integer));
     if (Com_IsHeadless()) {
         // Focus-free windowless / headless mode: keep window unshown and unactivated
         // so graphical probes and screenshots never steal OS desktop focus.

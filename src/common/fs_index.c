@@ -1,0 +1,518 @@
+/*
+Copyright (C) 2026 fnTech2 contributors
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, write to the Free Software Foundation, Inc.,
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+*/
+
+#include "common/fs_index.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <dirent.h>
+#include <sys/stat.h>
+#endif
+
+#define FS_INDEX_MAX_PATH 256u
+
+typedef struct {
+    uint64_t hash;
+    uint32_t str_offset;
+    uint16_t str_len;
+    uint8_t  occupied;
+} fs_path_slot_t;
+
+typedef struct {
+    uint64_t hash;
+    uint32_t str_offset;
+    uint16_t str_len;
+    uint32_t ext_mask;
+    uint8_t  occupied;
+} fs_stem_slot_t;
+
+struct fs_dir_index_s {
+    fs_path_slot_t *path_slots;
+    uint32_t        path_cap;
+    uint32_t        path_count;
+
+    fs_stem_slot_t *stem_slots;
+    uint32_t        stem_cap;
+    uint32_t        stem_count;
+
+    char           *str_pool;
+    size_t          str_used;
+    size_t          str_cap;
+
+    bool            valid;
+};
+
+static uint64_t fs_idx_hash_bytes(const char *s, size_t len)
+{
+    uint64_t h = UINT64_C(14695981039346656037);
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)(unsigned char)s[i];
+        h *= UINT64_C(1099511628211);
+    }
+    return h ? h : 1u;
+}
+
+static size_t fs_idx_normalize(const char *in, char *out, size_t out_size)
+{
+    if (!in || !out || out_size < 2) {
+        return 0;
+    }
+    while (*in == '/' || *in == '\\') {
+        in++;
+    }
+    size_t n = 0;
+    while (*in && n + 1 < out_size) {
+        unsigned char c = (unsigned char)*in++;
+        if (c == '\\') {
+            c = '/';
+        } else if (c >= 'A' && c <= 'Z') {
+            c = (unsigned char)(c - 'A' + 'a');
+        }
+        if (c == '/' && n > 0 && out[n - 1] == '/') {
+            continue;
+        }
+        out[n++] = (char)c;
+    }
+    out[n] = '\0';
+    return n;
+}
+
+static bool fs_idx_str_eq_ci(const char *a, const char *b)
+{
+    while (*a && *b) {
+        int ca = tolower((unsigned char)*a++);
+        int cb = tolower((unsigned char)*b++);
+        if (ca != cb) {
+            return false;
+        }
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+uint32_t FS_DirIndex_ExtBit(const char *ext)
+{
+    if (!ext || !*ext) {
+        return FS_EXT_BIT_NONE;
+    }
+    if (*ext == '.') {
+        ext++;
+    }
+    if (fs_idx_str_eq_ci(ext, "pcx"))    return FS_EXT_BIT_PCX;
+    if (fs_idx_str_eq_ci(ext, "wal"))    return FS_EXT_BIT_WAL;
+    if (fs_idx_str_eq_ci(ext, "tga"))    return FS_EXT_BIT_TGA;
+    if (fs_idx_str_eq_ci(ext, "png"))    return FS_EXT_BIT_PNG;
+    if (fs_idx_str_eq_ci(ext, "jpg") || fs_idx_str_eq_ci(ext, "jpeg")) return FS_EXT_BIT_JPG;
+    if (fs_idx_str_eq_ci(ext, "dds"))    return FS_EXT_BIT_DDS;
+    if (fs_idx_str_eq_ci(ext, "ktx2"))   return FS_EXT_BIT_KTX2;
+    if (fs_idx_str_eq_ci(ext, "wav"))    return FS_EXT_BIT_WAV;
+    if (fs_idx_str_eq_ci(ext, "ogg"))    return FS_EXT_BIT_OGG;
+    if (fs_idx_str_eq_ci(ext, "md2"))    return FS_EXT_BIT_MD2;
+    if (fs_idx_str_eq_ci(ext, "md3"))    return FS_EXT_BIT_MD3;
+    if (fs_idx_str_eq_ci(ext, "md5mesh") || fs_idx_str_eq_ci(ext, "md5")) return FS_EXT_BIT_MD5;
+    if (fs_idx_str_eq_ci(ext, "sp2"))    return FS_EXT_BIT_SP2;
+    if (fs_idx_str_eq_ci(ext, "bsp"))    return FS_EXT_BIT_BSP;
+    if (fs_idx_str_eq_ci(ext, "script")) return FS_EXT_BIT_SCRIPT;
+    if (fs_idx_str_eq_ci(ext, "ent"))    return FS_EXT_BIT_ENT;
+    if (fs_idx_str_eq_ci(ext, "lit"))    return FS_EXT_BIT_LIT;
+    if (fs_idx_str_eq_ci(ext, "lit2"))   return FS_EXT_BIT_LIT2;
+    if (fs_idx_str_eq_ci(ext, "json"))   return FS_EXT_BIT_JSON;
+    if (fs_idx_str_eq_ci(ext, "mat"))    return FS_EXT_BIT_MAT;
+    return FS_EXT_BIT_OTHER;
+}
+
+static uint32_t fs_idx_pow2(uint32_t v)
+{
+    uint32_t p = 64u;
+    while (p < v && p < (1u << 26)) {
+        p <<= 1;
+    }
+    return p;
+}
+
+static bool fs_idx_pool_append(fs_dir_index_t *idx, const char *s, size_t len, uint32_t *out_ofs)
+{
+    if (idx->str_used + len + 1u > idx->str_cap) {
+        size_t new_cap = idx->str_cap ? idx->str_cap * 2u : 4096u;
+        while (new_cap < idx->str_used + len + 1u) {
+            new_cap *= 2u;
+        }
+        char *grown = (char *)realloc(idx->str_pool, new_cap);
+        if (!grown) {
+            return false;
+        }
+        idx->str_pool = grown;
+        idx->str_cap = new_cap;
+    }
+    *out_ofs = (uint32_t)idx->str_used;
+    memcpy(idx->str_pool + idx->str_used, s, len);
+    idx->str_pool[idx->str_used + len] = '\0';
+    idx->str_used += len + 1u;
+    return true;
+}
+
+static bool fs_idx_rehash_paths(fs_dir_index_t *idx, uint32_t new_cap)
+{
+    fs_path_slot_t *ns = (fs_path_slot_t *)calloc(new_cap, sizeof(*ns));
+    if (!ns) {
+        return false;
+    }
+    uint32_t mask = new_cap - 1u;
+    for (uint32_t i = 0; i < idx->path_cap; i++) {
+        if (!idx->path_slots[i].occupied) continue;
+        uint32_t pos = (uint32_t)idx->path_slots[i].hash & mask;
+        while (ns[pos].occupied) {
+            pos = (pos + 1u) & mask;
+        }
+        ns[pos] = idx->path_slots[i];
+    }
+    free(idx->path_slots);
+    idx->path_slots = ns;
+    idx->path_cap = new_cap;
+    return true;
+}
+
+static bool fs_idx_rehash_stems(fs_dir_index_t *idx, uint32_t new_cap)
+{
+    fs_stem_slot_t *ns = (fs_stem_slot_t *)calloc(new_cap, sizeof(*ns));
+    if (!ns) {
+        return false;
+    }
+    uint32_t mask = new_cap - 1u;
+    for (uint32_t i = 0; i < idx->stem_cap; i++) {
+        if (!idx->stem_slots[i].occupied) continue;
+        uint32_t pos = (uint32_t)idx->stem_slots[i].hash & mask;
+        while (ns[pos].occupied) {
+            pos = (pos + 1u) & mask;
+        }
+        ns[pos] = idx->stem_slots[i];
+    }
+    free(idx->stem_slots);
+    idx->stem_slots = ns;
+    idx->stem_cap = new_cap;
+    return true;
+}
+
+fs_dir_index_t *FS_DirIndex_Create(uint32_t initial_capacity)
+{
+    fs_dir_index_t *idx = (fs_dir_index_t *)calloc(1, sizeof(*idx));
+    if (!idx) {
+        return NULL;
+    }
+    uint32_t cap = fs_idx_pow2(initial_capacity ? initial_capacity : 256u);
+    idx->path_slots = (fs_path_slot_t *)calloc(cap, sizeof(*idx->path_slots));
+    idx->stem_slots = (fs_stem_slot_t *)calloc(cap, sizeof(*idx->stem_slots));
+    if (!idx->path_slots || !idx->stem_slots) {
+        FS_DirIndex_Destroy(idx);
+        return NULL;
+    }
+    idx->path_cap = cap;
+    idx->stem_cap = cap;
+    idx->valid = true;
+    return idx;
+}
+
+void FS_DirIndex_Destroy(fs_dir_index_t *idx)
+{
+    if (!idx) {
+        return;
+    }
+    free(idx->path_slots);
+    free(idx->stem_slots);
+    free(idx->str_pool);
+    free(idx);
+}
+
+void FS_DirIndex_Clear(fs_dir_index_t *idx)
+{
+    if (!idx) {
+        return;
+    }
+    if (idx->path_slots) {
+        memset(idx->path_slots, 0, (size_t)idx->path_cap * sizeof(*idx->path_slots));
+    }
+    if (idx->stem_slots) {
+        memset(idx->stem_slots, 0, (size_t)idx->stem_cap * sizeof(*idx->stem_slots));
+    }
+    idx->path_count = 0;
+    idx->stem_count = 0;
+    idx->str_used = 0;
+    idx->valid = true;
+}
+
+bool FS_DirIndex_Insert(fs_dir_index_t *idx, const char *rel_path)
+{
+    if (!idx || !rel_path || !*rel_path) {
+        return false;
+    }
+    char norm[FS_INDEX_MAX_PATH];
+    size_t len = fs_idx_normalize(rel_path, norm, sizeof(norm));
+    if (len == 0) {
+        return false;
+    }
+
+    if ((idx->path_count + 1u) * 10u >= idx->path_cap * 7u) {
+        if (!fs_idx_rehash_paths(idx, idx->path_cap * 2u)) {
+            return false;
+        }
+    }
+
+    uint64_t h = fs_idx_hash_bytes(norm, len);
+    uint32_t mask = idx->path_cap - 1u;
+    uint32_t pos = (uint32_t)h & mask;
+    uint32_t stored_ofs = 0;
+    bool inserted_new = false;
+
+    for (;;) {
+        fs_path_slot_t *slot = &idx->path_slots[pos];
+        if (!slot->occupied) {
+            if (!fs_idx_pool_append(idx, norm, len, &stored_ofs)) {
+                return false;
+            }
+            slot->hash = h;
+            slot->str_offset = stored_ofs;
+            slot->str_len = (uint16_t)len;
+            slot->occupied = 1u;
+            idx->path_count++;
+            inserted_new = true;
+            break;
+        }
+        if (slot->hash == h && slot->str_len == (uint16_t)len &&
+            memcmp(idx->str_pool + slot->str_offset, norm, len) == 0) {
+            stored_ofs = slot->str_offset;
+            break;
+        }
+        pos = (pos + 1u) & mask;
+    }
+
+    /* Update stem -> extension bitmask table */
+    const char *slash = strrchr(norm, '/');
+    const char *dot = strrchr(norm, '.');
+    if (dot && (!slash || dot > slash) && dot > norm) {
+        size_t stem_len = (size_t)(dot - norm);
+        uint32_t ext_bit = FS_DirIndex_ExtBit(dot + 1);
+        if (ext_bit != FS_EXT_BIT_NONE) {
+            if ((idx->stem_count + 1u) * 10u >= idx->stem_cap * 7u) {
+                if (!fs_idx_rehash_stems(idx, idx->stem_cap * 2u)) {
+                    return inserted_new;
+                }
+            }
+            uint64_t sh = fs_idx_hash_bytes(norm, stem_len);
+            uint32_t smask = idx->stem_cap - 1u;
+            uint32_t spos = (uint32_t)sh & smask;
+            for (;;) {
+                fs_stem_slot_t *ss = &idx->stem_slots[spos];
+                if (!ss->occupied) {
+                    ss->hash = sh;
+                    ss->str_offset = stored_ofs; /* prefix of full path in pool */
+                    ss->str_len = (uint16_t)stem_len;
+                    ss->ext_mask = ext_bit;
+                    ss->occupied = 1u;
+                    idx->stem_count++;
+                    break;
+                }
+                if (ss->hash == sh && ss->str_len == (uint16_t)stem_len &&
+                    memcmp(idx->str_pool + ss->str_offset, norm, stem_len) == 0) {
+                    ss->ext_mask |= ext_bit;
+                    break;
+                }
+                spos = (spos + 1u) & smask;
+            }
+        }
+    }
+
+    idx->valid = true;
+    return true;
+}
+
+bool FS_DirIndex_Contains(const fs_dir_index_t *idx, const char *rel_path)
+{
+    if (!idx || !idx->valid || !idx->path_count || !rel_path || !*rel_path) {
+        return false;
+    }
+    char norm[FS_INDEX_MAX_PATH];
+    size_t len = fs_idx_normalize(rel_path, norm, sizeof(norm));
+    if (len == 0) {
+        return false;
+    }
+    uint64_t h = fs_idx_hash_bytes(norm, len);
+    uint32_t mask = idx->path_cap - 1u;
+    uint32_t pos = (uint32_t)h & mask;
+    for (uint32_t probe = 0; probe < idx->path_cap; probe++) {
+        const fs_path_slot_t *slot = &idx->path_slots[pos];
+        if (!slot->occupied) {
+            return false;
+        }
+        if (slot->hash == h && slot->str_len == (uint16_t)len &&
+            memcmp(idx->str_pool + slot->str_offset, norm, len) == 0) {
+            return true;
+        }
+        pos = (pos + 1u) & mask;
+    }
+    return false;
+}
+
+uint32_t FS_DirIndex_QueryStemExts(const fs_dir_index_t *idx, const char *stem)
+{
+    if (!idx || !idx->valid || !idx->stem_count || !stem || !*stem) {
+        return FS_EXT_BIT_NONE;
+    }
+    char norm[FS_INDEX_MAX_PATH];
+    size_t len = fs_idx_normalize(stem, norm, sizeof(norm));
+    if (len == 0) {
+        return FS_EXT_BIT_NONE;
+    }
+    uint64_t sh = fs_idx_hash_bytes(norm, len);
+    uint32_t smask = idx->stem_cap - 1u;
+    uint32_t spos = (uint32_t)sh & smask;
+    for (uint32_t probe = 0; probe < idx->stem_cap; probe++) {
+        const fs_stem_slot_t *ss = &idx->stem_slots[spos];
+        if (!ss->occupied) {
+            return FS_EXT_BIT_NONE;
+        }
+        if (ss->hash == sh && ss->str_len == (uint16_t)len &&
+            memcmp(idx->str_pool + ss->str_offset, norm, len) == 0) {
+            return ss->ext_mask;
+        }
+        spos = (spos + 1u) & smask;
+    }
+    return FS_EXT_BIT_NONE;
+}
+
+static void fs_idx_scan_recursive(fs_dir_index_t *idx,
+                                  const char *abs_dir,
+                                  const char *rel_prefix,
+                                  int depth_remaining)
+{
+    if (depth_remaining < 0) {
+        return;
+    }
+
+#ifdef _WIN32
+    char pattern[1024];
+    int pn = snprintf(pattern, sizeof(pattern), "%s\\*", abs_dir);
+    if (pn <= 0 || (size_t)pn >= sizeof(pattern)) {
+        return;
+    }
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    do {
+        if (fd.cFileName[0] == '.' &&
+            (fd.cFileName[1] == '\0' || (fd.cFileName[1] == '.' && fd.cFileName[2] == '\0'))) {
+            continue;
+        }
+        char child_rel[FS_INDEX_MAX_PATH];
+        if (rel_prefix && *rel_prefix) {
+            int rn = snprintf(child_rel, sizeof(child_rel), "%s/%s", rel_prefix, fd.cFileName);
+            if (rn <= 0 || (size_t)rn >= sizeof(child_rel)) continue;
+        } else {
+            int rn = snprintf(child_rel, sizeof(child_rel), "%s", fd.cFileName);
+            if (rn <= 0 || (size_t)rn >= sizeof(child_rel)) continue;
+        }
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (depth_remaining > 0) {
+                char child_abs[1024];
+                int an = snprintf(child_abs, sizeof(child_abs), "%s\\%s", abs_dir, fd.cFileName);
+                if (an > 0 && (size_t)an < sizeof(child_abs)) {
+                    fs_idx_scan_recursive(idx, child_abs, child_rel, depth_remaining - 1);
+                }
+            }
+        } else {
+            FS_DirIndex_Insert(idx, child_rel);
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    DIR *dir = opendir(abs_dir);
+    if (!dir) {
+        return;
+    }
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (ent->d_name[0] == '.' &&
+            (ent->d_name[1] == '\0' || (ent->d_name[1] == '.' && ent->d_name[2] == '\0'))) {
+            continue;
+        }
+        char child_abs[1024];
+        int an = snprintf(child_abs, sizeof(child_abs), "%s/%s", abs_dir, ent->d_name);
+        if (an <= 0 || (size_t)an >= sizeof(child_abs)) continue;
+
+        char child_rel[FS_INDEX_MAX_PATH];
+        if (rel_prefix && *rel_prefix) {
+            int rn = snprintf(child_rel, sizeof(child_rel), "%s/%s", rel_prefix, ent->d_name);
+            if (rn <= 0 || (size_t)rn >= sizeof(child_rel)) continue;
+        } else {
+            int rn = snprintf(child_rel, sizeof(child_rel), "%s", ent->d_name);
+            if (rn <= 0 || (size_t)rn >= sizeof(child_rel)) continue;
+        }
+
+        struct stat st;
+        if (stat(child_abs, &st) != 0) {
+            continue;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            if (depth_remaining > 0) {
+                fs_idx_scan_recursive(idx, child_abs, child_rel, depth_remaining - 1);
+            }
+        } else if (S_ISREG(st.st_mode)) {
+            FS_DirIndex_Insert(idx, child_rel);
+        }
+    }
+    closedir(dir);
+#endif
+}
+
+bool FS_DirIndex_ScanDirectory(fs_dir_index_t *idx, const char *root_dir, int max_depth)
+{
+    if (!idx || !root_dir || !*root_dir) {
+        return false;
+    }
+    FS_DirIndex_Clear(idx);
+    if (max_depth < 0) {
+        max_depth = 8;
+    }
+    fs_idx_scan_recursive(idx, root_dir, "", max_depth);
+    idx->valid = true;
+    return true;
+}
+
+uint32_t FS_DirIndex_Count(const fs_dir_index_t *idx)
+{
+    return idx ? idx->path_count : 0u;
+}
+
+bool FS_DirIndex_IsValid(const fs_dir_index_t *idx)
+{
+    return idx && idx->valid;
+}
+
+void FS_DirIndex_Invalidate(fs_dir_index_t *idx)
+{
+    if (idx) {
+        idx->valid = false;
+    }
+}

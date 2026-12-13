@@ -1533,3 +1533,227 @@ void GL_DrawAliasModel(const model_t *model)
     GL_DebugGroupEnd(&debug_group);
     GL_ProfileCpuEnd(&cpu);
 }
+
+/*
+ * PERF-09: GPU-instanced opaque MD2/MD3 alias batching (r_gl_instancing 1, rollback 0).
+ * Consumes a contiguous run of sorted opaque entities sharing model, skin,
+ * animation frame pair, and pipeline state, submitting each submesh in one
+ * glDrawElementsInstanced() call backed by SSBO_INSTANCE_DATA.
+ * Returns the first entity after the consumed run, or NULL if not batchable.
+ */
+static void resolve_alias_frames(const entity_t *ent, const model_t *model,
+                                 unsigned *out_new, unsigned *out_old)
+{
+    unsigned nf, of;
+    if (glr.fd.extended) {
+        nf = ent->frame % model->numframes;
+        of = ent->oldframe % model->numframes;
+    } else {
+        nf = (ent->frame < model->numframes) ? ent->frame : 0;
+        of = (ent->oldframe < model->numframes) ? ent->oldframe : 0;
+    }
+    if (ent->backlerp == 0.0f)
+        of = nf;
+    *out_new = nf;
+    *out_old = of;
+}
+
+static bool entity_instancing_eligible(const entity_t *ent, const model_t *model)
+{
+    if (!ent || !model || model->type != MOD_ALIAS || !model->buffers[0] || !model->buffers[1])
+        return false;
+    if (model->numframes <= 0 || model->nummeshes <= 0)
+        return false;
+    if (ent->flags & (RF_VIEWERMODEL | RF_WEAPONMODEL | RF_DEPTHHACK |
+                      RF_OUTLINE | RF_OUTLINE_NODEPTH | RF_TRANSLUCENT |
+                      RF_TRANS_ADDITIVE | RF_SHELL_MASK | RF_RIMLIGHT |
+                      RF_BRIGHTSKIN | RF_ITEM_COLORIZE | RF_ENVMAP))
+        return false;
+    if (ent->hidden_mesh_mask || ent->subobj_hide_mask)
+        return false;
+    for (int k = 0; k < ENTITY_MAX_SUBOBJ_SKINS; k++) {
+        if (ent->subobj_skins[k])
+            return false;
+    }
+#if USE_MD5
+    if (model->skeleton && gl_md5_use->integer &&
+        (ent->flags & RF_NO_LOD || gl_md5_distance->value <= 0 ||
+         Distance(ent->origin, glr.fd.vieworg) <= gl_md5_distance->value))
+        return false;
+#endif
+    for (int i = 0; i < model->nummeshes; i++) {
+        if (Kmq2Script_ForSkin(&model->meshes[i].script, ent->skinnum))
+            return false;
+    }
+    if (gl_shadows->integer > 0 && !(ent->flags & RF_NOSHADOW)) {
+        unsigned nf, of;
+        resolve_alias_frames(ent, model, &nf, &of);
+        float bl = ent->backlerp;
+        float fl = 1.0f - bl;
+        float scale = 1.0f;
+        for (int k = 0; k < 3; k++) {
+            float sc = isfinite(ent->scale[k]) && ent->scale[k] != 0.0f ? fabsf(ent->scale[k]) : 1.0f;
+            if (sc > scale)
+                scale = sc;
+        }
+        float rad = (model->frames[nf].radius * fl + model->frames[of].radius * bl) * scale;
+        if (!GL_Shadow_SuppressPlanar(ent->origin, rad))
+            return false;
+    }
+    return true;
+}
+
+entity_t *GL_TryDrawInstancedAliasRun(entity_t *start_ent)
+{
+    if (!start_ent || !r_gl_instancing || !r_gl_instancing->integer ||
+        !gl_static.use_gpu_lerp || !gl_static.use_shaders ||
+        !qglDrawElementsInstanced ||
+        (gl_config.caps & (QGL_CAP_SHADER_STORAGE | QGL_CAP_DRAW_INSTANCED)) !=
+            (QGL_CAP_SHADER_STORAGE | QGL_CAP_DRAW_INSTANCED))
+        return NULL;
+
+    if ((gl_showtris->integer & SHOWTRIS_MESH) ||
+        gl_celshading->value != 0.0f)
+        return NULL;
+
+    if (start_ent->model <= 0 || (start_ent->model & BIT(31)))
+        return NULL;
+
+    const model_t *model = MOD_ForHandle(start_ent->model);
+    if (!entity_instancing_eligible(start_ent, model))
+        return NULL;
+
+    unsigned start_new = 0, start_old = 0;
+    resolve_alias_frames(start_ent, model, &start_new, &start_old);
+    const bool start_lerp = (start_old != start_new);
+
+    uint32_t run_count = 1;
+    entity_t *end_ent = start_ent->next;
+    while (end_ent && run_count < 256u) {
+        if (end_ent->model != start_ent->model ||
+            end_ent->skin != start_ent->skin ||
+            end_ent->skinnum != start_ent->skinnum)
+            break;
+        if (!entity_instancing_eligible(end_ent, model))
+            break;
+        unsigned nf = 0, of = 0;
+        resolve_alias_frames(end_ent, model, &nf, &of);
+        if (nf != start_new || of != start_old)
+            break;
+        run_count++;
+        end_ent = end_ent->next;
+    }
+
+    if (run_count < 2u)
+        return NULL;
+
+    glCpuProfileGuard_t cpu = GL_ProfileCpuBegin(GL_CPU_PROFILE_ALIAS_MODELS);
+    glDebugGroup_t debug_group = GL_DebugGroupBegin("instanced alias models");
+
+    m_model = model;
+    newframenum = start_new;
+    oldframenum = start_old;
+    drawshadow = SHADOW_NO;
+
+    glMeshInstance_t instances[256];
+    uint32_t vis_count = 0;
+    uint64_t union_dlight_bits = 0;
+    bool any_dotshading = false;
+
+    for (entity_t *ent = start_ent; ent != end_ent; ent = ent->next) {
+        glr.ent = ent;
+        GL_SetEntityAxis();
+        backlerp = ent->backlerp;
+        frontlerp = 1.0f - backlerp;
+        VectorCopy(ent->origin, origin);
+
+        glCullResult_t cull = start_lerp ? cull_lerped_model(model) : cull_static_model(model);
+        if (cull == CULL_OUT)
+            continue;
+
+        setup_color(false);
+        setup_dotshading();
+        setup_frame_scale(model);
+        setup_lights();
+        union_dlight_bits |= glr.ppl_dlight_bits;
+        any_dotshading |= dotshading;
+
+        glMeshInstance_t *inst = &instances[vis_count++];
+        GL_RotationMatrix(inst->m_model);
+        VectorCopy(oldscale, inst->old_scale);
+        inst->old_scale[3] = backlerp;
+        VectorCopy(newscale, inst->new_scale);
+        inst->new_scale[3] = frontlerp;
+        VectorCopy(translate, inst->translate);
+        inst->translate[3] = 0.0f;
+        VectorCopy(shadedir, inst->shadedir);
+        inst->shadedir[3] = 0.0f;
+        Vector4Copy(color, inst->color);
+    }
+
+    if (vis_count == 0) {
+        GL_DebugGroupEnd(&debug_group);
+        GL_ProfileCpuEnd(&cpu);
+        return end_ent;
+    }
+
+    const size_t bytes = (size_t)vis_count * sizeof(glMeshInstance_t);
+    if (!GL_EnsureInstanceSsbo(bytes)) {
+        GL_DebugGroupEnd(&debug_group);
+        GL_ProfileCpuEnd(&cpu);
+        return NULL;
+    }
+
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.instance_ssbo);
+    qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)bytes, instances);
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_INSTANCE_DATA, gl_static.instance_ssbo);
+
+    glr.ent = start_ent;
+    glr.ppl_dlight_bits = union_dlight_bits;
+    glr.ppl_dlight_receiver_key = 0;
+
+    buffer = model->buffers[0];
+    GL_BindBuffer(GL_ARRAY_BUFFER, model->buffers[0]);
+    GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, model->buffers[1]);
+    GL_BindArrays(VA_NONE);
+    GL_LoadMatrix(gl_identity, glr.viewmatrix);
+    GL_LoadUniforms();
+    GL_LoadLights();
+
+    meshbits = GLS_MESH_MD2;
+    if (start_lerp)
+        meshbits |= GLS_MESH_LERP;
+    if (any_dotshading)
+        meshbits |= GLS_MESH_SHADE;
+
+    GL_ExtBits(GLSEXT_INSTANCED_MESH);
+    for (int i = 0; i < model->nummeshes; i++) {
+        const maliasmesh_t *mesh = &model->meshes[i];
+        const image_t *skin = skin_for_mesh(mesh->skins, mesh->numskins, i);
+        glStateBits_t state = GLS_INTENSITY_ENABLE | glr.fog_bits | meshbits;
+        if (skin->texnum2)
+            state |= GLS_GLOWMAP_ENABLE;
+        if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt)
+            state |= GLS_BLOOM_GENERATE;
+        if (union_dlight_bits || GL_Shadow_SunActive())
+            state |= glr.ppl_bits;
+
+        bind_alias_arrays(mesh);
+        GL_StateBits(state);
+        GL_BindTexture(TMU_TEXTURE, skin->texnum);
+        if (skin->texnum2)
+            GL_BindTexture(TMU_GLOWMAP, skin->texnum2);
+
+        qglDrawElementsInstanced(GL_TRIANGLES, mesh->numindices,
+                                 GL_UNSIGNED_SHORT, mesh->indices,
+                                 (GLsizei)vis_count);
+        c.trisDrawn += (mesh->numindices / 3) * (int)vis_count;
+        c.batchesDrawn++;
+    }
+    GL_ExtBits(GLSEXT_NONE);
+
+    GL_DebugGroupEnd(&debug_group);
+    GL_ProfileCpuEnd(&cpu);
+    return end_ent;
+}

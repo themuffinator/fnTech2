@@ -22,7 +22,12 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/cvar.h"
 #include "common/error.h"
 #include "common/files.h"
+#include "common/fs_index.h"
 #include "common/game_manager.h"
+#if USE_REF
+#include "renderer/load_profiler.h"
+#include "renderer/tex_lru.h"
+#endif
 #include "common/prompt.h"
 #include "common/intreadwrite.h"
 #include "common/mapdb.h"
@@ -45,6 +50,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <dirent.h>
 #endif
 
 #if USE_ZLIB
@@ -181,14 +188,15 @@ typedef struct {
     packfile_t  *files;
     packfile_t  **file_hash;
     char        *names;
-    char        filename[1];
+    char        filename[];
 } pack_t;
 
 typedef struct searchpath_s {
     struct searchpath_s *next;
     pack_t      *pack;        // only one of filename / pack will be used
+    fs_dir_index_t *dir_index; // PERF-11: O(1) loose-directory lookup index
     unsigned    mode;
-    char        filename[1];
+    char        filename[];
 } searchpath_t;
 
 typedef struct {
@@ -212,7 +220,7 @@ typedef struct {
     unsigned    targlen;
     unsigned    namelen;
     char        *target;
-    char        name[1];
+    char        name[];
 } symlink_t;
 
 // these point to user home directory
@@ -248,6 +256,8 @@ static unsigned     fs_count_strlwr;
 
 static cvar_t       *fs_autoexec;
 static cvar_t       *fs_portable;
+static cvar_t       *fs_dir_index;
+static cvar_t       *fs_parallel_io;
 
 #if USE_DEBUG
 static cvar_t       *fs_debug;
@@ -996,6 +1006,13 @@ static int64_t open_file_write(file_t *file, const char *name)
         goto fail;
     }
 
+    // PERF-11: Keep loose-directory searchpath indices coherent with writes
+    for (searchpath_t *sp = fs_searchpaths; sp; sp = sp->next) {
+        if (!sp->pack && sp->dir_index && !FS_pathcmp(sp->filename, fs_gamedir)) {
+            FS_DirIndex_Insert(sp->dir_index, normalized);
+        }
+    }
+
     FS_DPrintf("%s: %s: %"PRId64" bytes\n", __func__, fullpath, pos);
     return pos;
 
@@ -1472,6 +1489,19 @@ static int64_t open_file_read(file_t *file, const char *normalized, size_t namel
             if (valid == PATH_INVALID) {
                 continue;
             }
+            // PERF-11: O(1) loose-directory index check eliminates OS fopen() miss storms
+            if (fs_dir_index && fs_dir_index->integer &&
+                search->dir_index && FS_DirIndex_IsValid(search->dir_index)) {
+                if (!FS_DirIndex_Contains(search->dir_index, normalized)) {
+#if USE_REF
+                    R_LoadPerf_RecordVfsHit(false);
+#endif
+                    continue;
+                }
+#if USE_REF
+                R_LoadPerf_RecordVfsHit(true);
+#endif
+            }
             // check a file in the directory tree
             if (Q_concat(fullpath, sizeof(fullpath), search->filename,
                          "/", normalized) >= sizeof(fullpath)) {
@@ -1492,6 +1522,14 @@ static int64_t open_file_read(file_t *file, const char *normalized, size_t namel
                 if (ret != Q_ERR(ENOENT))
                     return ret;
             }
+            {
+                char resolved[MAX_OSPATH];
+                if (FS_ResolveCaseInsensitivePath(search->filename, normalized, resolved, sizeof(resolved))) {
+                    ret = open_from_disk(file, resolved);
+                    if (ret != Q_ERR(ENOENT))
+                        return ret;
+                }
+            }
 #endif
         }
     }
@@ -1502,6 +1540,162 @@ static int64_t open_file_read(file_t *file, const char *normalized, size_t namel
 fail:
     FS_DPrintf("%s: %s: %s\n", __func__, normalized, Q_ErrorString(ret));
     return ret;
+}
+
+static bool fs_is_safe_ci_segment(const char *seg, size_t len)
+{
+    if (len == 0)
+        return false;
+    if ((len == 1 && seg[0] == '.') || (len == 2 && seg[0] == '.' && seg[1] == '.'))
+        return false;
+    for (size_t i = 0; i < len; i++) {
+        if (seg[i] == '\\' || seg[i] == ':' || (unsigned char)seg[i] < 0x20)
+            return false;
+    }
+    return true;
+}
+
+#ifndef _WIN32
+static bool fs_resolve_ci_r(const char *cur, const char *rel, char *out, size_t out_size, int depth)
+{
+    if (++depth > 16 || !rel || !rel[0])
+        return false;
+
+    const char *slash = strchr(rel, '/');
+    size_t slen = slash ? (size_t)(slash - rel) : strlen(rel);
+    if (!fs_is_safe_ci_segment(rel, slen) || slen >= MAX_OSPATH)
+        return false;
+
+    const char *next = slash ? (slash + 1) : NULL;
+    if (next && !*next)
+        return false;
+
+    char seg[MAX_OSPATH];
+    memcpy(seg, rel, slen);
+    seg[slen] = '\0';
+
+    char cand[MAX_OSPATH];
+    if (Q_snprintf(cand, sizeof(cand), "%s/%s", cur, seg) < sizeof(cand) &&
+        os_access(cand, F_OK) == 0) {
+        if (!next) {
+            return Q_strlcpy(out, cand, out_size) < out_size;
+        }
+        if (fs_resolve_ci_r(cand, next, out, out_size, depth))
+            return true;
+    }
+
+    DIR *dir = opendir(cur);
+    if (!dir)
+        return false;
+
+    int scanned = 0;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (++scanned > 8192)
+            break;
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+            continue;
+        if (!Q_stricmp(ent->d_name, seg) && strcmp(ent->d_name, seg) != 0) {
+            if (Q_snprintf(cand, sizeof(cand), "%s/%s", cur, ent->d_name) >= sizeof(cand))
+                continue;
+            if (!next) {
+                closedir(dir);
+                return Q_strlcpy(out, cand, out_size) < out_size;
+            }
+            if (fs_resolve_ci_r(cand, next, out, out_size, depth)) {
+                closedir(dir);
+                return true;
+            }
+        }
+    }
+    closedir(dir);
+    return false;
+}
+
+static void fs_list_ci_dirs_r(listfiles_t *list, const char *cur, const char *rel,
+                              size_t base_root_len, unsigned flags, int depth)
+{
+    if (++depth > 16 || !rel || !rel[0] || list->count >= MAX_LISTED_FILES)
+        return;
+
+    const char *slash = strchr(rel, '/');
+    size_t slen = slash ? (size_t)(slash - rel) : strlen(rel);
+    if (!fs_is_safe_ci_segment(rel, slen) || slen >= MAX_OSPATH)
+        return;
+
+    const char *next = slash ? (slash + 1) : NULL;
+    if (next && !*next)
+        return;
+
+    char seg[MAX_OSPATH];
+    memcpy(seg, rel, slen);
+    seg[slen] = '\0';
+
+    DIR *dir = opendir(cur);
+    if (!dir)
+        return;
+
+    int scanned = 0;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL && list->count < MAX_LISTED_FILES) {
+        if (++scanned > 8192)
+            break;
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+            continue;
+        if (!Q_stricmp(ent->d_name, seg)) {
+            char cand[MAX_OSPATH];
+            if (Q_snprintf(cand, sizeof(cand), "%s/%s", cur, ent->d_name) >= sizeof(cand))
+                continue;
+            if (!next) {
+                list->baselen = (flags & FS_SEARCH_SAVEPATH) ? base_root_len : (strlen(cand) + 1);
+                Sys_ListFiles_r(list, cand, 0);
+            } else {
+                fs_list_ci_dirs_r(list, cand, next, base_root_len, flags, depth);
+            }
+        }
+    }
+    closedir(dir);
+}
+#endif
+
+bool FS_ResolveCaseInsensitivePath(const char *root, const char *rel, char *out, size_t out_size)
+{
+    if (!root || !root[0] || !rel || !rel[0] || !out || out_size == 0)
+        return false;
+    if (rel[0] == '/' || rel[0] == '\\')
+        return false;
+
+#ifdef _WIN32
+    /* Validate strict path containment even on case-insensitive Windows hosts */
+    const char *scan = rel;
+    int segs = 0;
+    while (*scan) {
+        const char *slash = strchr(scan, '/');
+        size_t slen = slash ? (size_t)(slash - scan) : strlen(scan);
+        if (!fs_is_safe_ci_segment(scan, slen) || ++segs > 16)
+            return false;
+        if (!slash)
+            break;
+        scan = slash + 1;
+        if (!*scan)
+            return false;
+    }
+    if (Q_concat(out, out_size, root, "/", rel) >= out_size)
+        return false;
+    return os_access(out, F_OK) == 0;
+#else
+    char cur[MAX_OSPATH];
+    if (Q_strlcpy(cur, root, sizeof(cur)) >= sizeof(cur))
+        return false;
+
+    /* Strip trailing slashes from root except bare "/" */
+    size_t cur_len = strlen(cur);
+    while (cur_len > 1 && cur[cur_len - 1] == '/') {
+        cur[--cur_len] = '\0';
+    }
+
+    return fs_resolve_ci_r(cur, rel, out, out_size, 0);
+#endif
 }
 
 // Normalizes quake path, expands symlinks
@@ -2253,6 +2447,13 @@ int FS_RemoveFile(const char *path)
     if (remove(fullpath))
         return Q_ERRNO;
 
+    // PERF-11: Invalidate gamedir loose-directory index after rename
+    for (searchpath_t *sp = fs_searchpaths; sp; sp = sp->next) {
+        if (!sp->pack && sp->dir_index && !FS_pathcmp(sp->filename, fs_gamedir)) {
+            FS_DirIndex_Invalidate(sp->dir_index);
+        }
+    }
+
     return Q_ERR_SUCCESS;
 }
 
@@ -2261,6 +2462,268 @@ bool FS_IsModActive(void)
     if (!fs_game || !fs_game->string[0])
         return false;
     return Q_stricmp(fs_game->string, FS_BaseGame()) != 0;
+}
+
+bool FS_ParallelIoEnabled(void)
+{
+    return !fs_parallel_io || fs_parallel_io->integer != 0;
+}
+
+int FS_LoadFileMallocParallelEx(const char *path, unsigned fs_flags, byte **out_buf, size_t *out_len)
+{
+    if (!path || !*path || !out_buf || !out_len || !fs_searchpaths) {
+        return Q_ERR_INVALID_PATH;
+    }
+    *out_buf = NULL;
+    *out_len = 0;
+
+    char normalized[MAX_OSPATH];
+    size_t namelen = FS_NormalizePathBuffer(normalized, path, sizeof(normalized));
+    if (!namelen || namelen >= sizeof(normalized)) {
+        return Q_ERR_INVALID_PATH;
+    }
+
+    unsigned path_mask = fs_flags & FS_PATH_MASK;
+    if (!path_mask || !fs_game || !fs_game->string[0]) {
+        path_mask = FS_PATH_MASK;
+    }
+
+    unsigned hash = FS_HashPath(normalized, 0);
+    path_valid_t valid = PATH_NOT_CHECKED;
+
+    for (searchpath_t *search = fs_searchpaths; search; search = search->next) {
+        if ((path_mask & search->mode & FS_PATH_MASK) == 0)
+            continue;
+        if (search->pack) {
+            if (namelen >= MAX_QPATH)
+                continue;
+            pack_t *pak = search->pack;
+            packfile_t *entry = pak->file_hash[hash & (pak->hash_size - 1)];
+            for (; entry; entry = entry->hash_next) {
+                if (entry->namelen != namelen)
+                    continue;
+                if (!FS_pathcmp(pak->names + entry->nameofs, normalized)) {
+                    if (entry->filelen < 0 || entry->filelen > MAX_LOADFILE)
+                        return Q_ERR(EFBIG);
+                    size_t flen = (size_t)entry->filelen;
+                    byte *buf = malloc(flen + 1u);
+                    if (!buf)
+                        return Q_ERR(ENOMEM);
+                    buf[flen] = 0;
+
+                    if (pak->type == FS_BUILTIN) {
+                        if (flen > 0) {
+                            memcpy(buf, (const byte *)pak->fp + entry->filepos, flen);
+                        }
+                        *out_buf = buf;
+                        *out_len = flen;
+                        return (int)flen;
+                    }
+
+                    FILE *fp = fopen(pak->filename, "rb");
+                    if (!fp) {
+                        free(buf);
+                        return Q_ERRNO;
+                    }
+                    int64_t data_pos = entry->filepos;
+#if USE_ZLIB
+                    if (pak->type == FS_ZIP && !entry->coherent) {
+                        byte hdr[ZIP_SIZELOCALHEADER];
+                        if (os_fseek(fp, data_pos, SEEK_SET) ||
+                            fread(hdr, sizeof(hdr), 1, fp) != 1 ||
+                            RL32(&hdr[0]) != ZIP_LOCALHEADERMAGIC) {
+                            fclose(fp);
+                            free(buf);
+                            return Q_ERR_NOT_COHERENT;
+                        }
+                        unsigned name_sz = RL16(&hdr[26]);
+                        unsigned xtra_sz = RL16(&hdr[28]);
+                        data_pos += (int64_t)(ZIP_SIZELOCALHEADER + name_sz + xtra_sz);
+                    }
+#endif
+                    if (os_fseek(fp, data_pos, SEEK_SET)) {
+                        fclose(fp);
+                        free(buf);
+                        return Q_ERRNO;
+                    }
+                    if (pak->type == FS_PAK && entry->dk_compressed) {
+                        if (flen == 0) {
+                            fclose(fp);
+                            *out_buf = buf;
+                            *out_len = 0;
+                            return 0;
+                        }
+                        if (entry->dk_complen <= 0 || entry->dk_complen > MAX_LOADFILE) {
+                            fclose(fp);
+                            free(buf);
+                            return Q_ERR_INVALID_FORMAT;
+                        }
+                        size_t clen = (size_t)entry->dk_complen;
+                        byte *comp = malloc(clen);
+                        if (!comp) {
+                            fclose(fp);
+                            free(buf);
+                            return Q_ERR(ENOMEM);
+                        }
+                        if (fread(comp, 1, clen, fp) != clen) {
+                            free(comp);
+                            fclose(fp);
+                            free(buf);
+                            return Q_ERR_UNEXPECTED_EOF;
+                        }
+                        fclose(fp);
+                        size_t written = 0;
+                        bool ok = DK_DecompressPakEntry(comp, clen, buf, flen, &written);
+                        free(comp);
+                        if (!ok || written != flen) {
+                            free(buf);
+                            return Q_ERR_INVALID_FORMAT;
+                        }
+                        *out_buf = buf;
+                        *out_len = flen;
+                        return (int)flen;
+                    }
+                    if (pak->type == FS_PAK && entry->adat_compressed) {
+                        if (flen == 0) {
+                            fclose(fp);
+                            *out_buf = buf;
+                            *out_len = 0;
+                            return 0;
+                        }
+                        if (entry->adat_complen <= 0 || entry->adat_complen > MAX_LOADFILE) {
+                            fclose(fp);
+                            free(buf);
+                            return Q_ERR_INVALID_FORMAT;
+                        }
+                        size_t clen = (size_t)entry->adat_complen;
+                        byte *comp = malloc(clen);
+                        if (!comp) {
+                            fclose(fp);
+                            free(buf);
+                            return Q_ERR(ENOMEM);
+                        }
+                        if (fread(comp, 1, clen, fp) != clen) {
+                            free(comp);
+                            fclose(fp);
+                            free(buf);
+                            return Q_ERR_UNEXPECTED_EOF;
+                        }
+                        fclose(fp);
+                        bool ok = Anox_DecompressZlib(comp, clen, buf, flen);
+                        free(comp);
+                        if (!ok) {
+                            free(buf);
+                            return Q_ERR_INFLATE_FAILED;
+                        }
+                        *out_buf = buf;
+                        *out_len = flen;
+                        return (int)flen;
+                    }
+#if USE_ZLIB
+                    if (pak->type == FS_ZIP && entry->compmtd) {
+                        if (entry->complen < 0 || entry->complen > MAX_LOADFILE) {
+                            fclose(fp);
+                            free(buf);
+                            return Q_ERR_BAD_COMPRESSION;
+                        }
+                        size_t clen = (size_t)entry->complen;
+                        byte *comp = malloc(clen ? clen : 1u);
+                        if (!comp) {
+                            fclose(fp);
+                            free(buf);
+                            return Q_ERR(ENOMEM);
+                        }
+                        if (clen > 0 && fread(comp, 1, clen, fp) != clen) {
+                            free(comp);
+                            fclose(fp);
+                            free(buf);
+                            return Q_ERR_UNEXPECTED_EOF;
+                        }
+                        fclose(fp);
+                        z_stream zs;
+                        memset(&zs, 0, sizeof(zs));
+                        if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
+                            free(comp);
+                            free(buf);
+                            return Q_ERR_LIBRARY_ERROR;
+                        }
+                        zs.next_in = comp;
+                        zs.avail_in = (uInt)clen;
+                        zs.next_out = buf;
+                        zs.avail_out = (uInt)flen;
+                        int zret = inflate(&zs, Z_FINISH);
+                        size_t total_out = (size_t)zs.total_out;
+                        inflateEnd(&zs);
+                        free(comp);
+                        if ((zret != Z_STREAM_END && zret != Z_OK) || total_out != flen) {
+                            free(buf);
+                            return Q_ERR_INFLATE_FAILED;
+                        }
+                        *out_buf = buf;
+                        *out_len = flen;
+                        return (int)flen;
+                    }
+#endif
+                    if (flen > 0 && fread(buf, 1, flen, fp) != flen) {
+                        fclose(fp);
+                        free(buf);
+                        return Q_ERR_UNEXPECTED_EOF;
+                    }
+                    fclose(fp);
+                    *out_buf = buf;
+                    *out_len = flen;
+                    return (int)flen;
+                }
+            }
+        } else {
+            if (valid == PATH_NOT_CHECKED)
+                valid = FS_ValidatePath(normalized);
+            if (valid == PATH_INVALID)
+                continue;
+            if (fs_dir_index && fs_dir_index->integer &&
+                search->dir_index && FS_DirIndex_IsValid(search->dir_index)) {
+                if (!FS_DirIndex_Contains(search->dir_index, normalized))
+                    continue;
+            }
+            char fullpath[MAX_OSPATH];
+            if (Q_concat(fullpath, sizeof(fullpath), search->filename, "/", normalized) >= sizeof(fullpath))
+                continue;
+            FILE *fp = fopen(fullpath, "rb");
+            if (!fp)
+                continue;
+            if (os_fseek(fp, 0, SEEK_END)) {
+                fclose(fp);
+                continue;
+            }
+            int64_t flen64 = os_ftell(fp);
+            if (flen64 < 0 || flen64 > MAX_LOADFILE || os_fseek(fp, 0, SEEK_SET)) {
+                fclose(fp);
+                return Q_ERR(EFBIG);
+            }
+            size_t flen = (size_t)flen64;
+            byte *buf = malloc(flen + 1u);
+            if (!buf) {
+                fclose(fp);
+                return Q_ERR(ENOMEM);
+            }
+            buf[flen] = 0;
+            if (flen > 0 && fread(buf, 1, flen, fp) != flen) {
+                fclose(fp);
+                free(buf);
+                return Q_ERR_UNEXPECTED_EOF;
+            }
+            fclose(fp);
+            *out_buf = buf;
+            *out_len = flen;
+            return (int)flen;
+        }
+    }
+    return Q_ERR(ENOENT);
+}
+
+int FS_LoadFileMallocParallel(const char *path, byte **out_buf, size_t *out_len)
+{
+    return FS_LoadFileMallocParallelEx(path, FS_PATH_ANY, out_buf, out_len);
 }
 
 /*
@@ -2323,7 +2786,7 @@ static pack_t *pack_alloc(FILE *fp, filetype_t type, const char *name,
     size_t len;
 
     len = strlen(name);
-    pack = FS_Malloc(sizeof(*pack) + len);
+    pack = FS_Malloc(sizeof(*pack) + len + 1);
     pack->type = type;
     pack->refcount = 0;
     pack->fp = fp;
@@ -3331,6 +3794,15 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
         return;
     }
 
+#ifndef _WIN32
+    if (os_access(fs_gamedir, F_OK) == -1) {
+        char resolved[MAX_OSPATH];
+        if (FS_ResolveCaseInsensitivePath(base, game, resolved, sizeof(resolved))) {
+            len = Q_strlcpy(fs_gamedir, resolved, sizeof(fs_gamedir));
+        }
+    }
+#endif
+
     if (skip_if_not_exist && os_access(fs_gamedir, F_OK) == -1) {
         Com_DPrintf("%s does not exist, skipping\n", fs_gamedir);
         return;
@@ -3341,9 +3813,16 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
 #endif
 
     // add the directory to the search path
-    search = FS_Malloc(sizeof(*search) + len);
+    search = FS_Malloc(sizeof(*search) + len + 1);
     search->mode = mode;
     search->pack = NULL;
+    search->dir_index = NULL;
+    if (!fs_dir_index || fs_dir_index->integer) {
+        search->dir_index = FS_DirIndex_Create(256u);
+        if (search->dir_index) {
+            FS_DirIndex_ScanDirectory(search->dir_index, fs_gamedir, MAX_LISTED_DEPTH);
+        }
+    }
     memcpy(search->filename, fs_gamedir, len + 1);
     search->next = fs_searchpaths;
     fs_searchpaths = search;
@@ -3408,10 +3887,11 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
             Com_EPrintf("Couldn't load %s: %s\n", path, Com_GetLastError());
             continue;
         }
-        search = FS_Malloc(sizeof(*search));
+        search = FS_Malloc(sizeof(*search) + 1);
         search->mode = mode;
         search->filename[0] = 0;
         search->pack = pack_get(pack);
+        search->dir_index = NULL;
         search->next = fs_searchpaths;
         fs_searchpaths = search;
     }
@@ -3458,7 +3938,7 @@ file_info_t *FS_CopyInfo(const char *name, int64_t size, time_t ctime, time_t mt
     }
 
     len = strlen(name);
-    out = FS_Mallocz(sizeof(*out) + len);
+    out = FS_Mallocz(sizeof(*out) + len + 1);
     out->size = size;
     out->ctime = ctime;
     out->mtime = mtime;
@@ -3697,13 +4177,20 @@ void **FS_ListFiles(const char *path, const char *filter, unsigned flags, int *c
                 if (valid == PATH_INVALID) {
                     continue;
                 }
+#ifndef _WIN32
+                /* On POSIX case-sensitive filesystems, scan all case-variant
+                 * sibling subdirectories (e.g., both maps/ and MAPS/). */
+                fs_list_ci_dirs_r(&list, search->filename, path, len, flags, 0);
+                continue;
+#else
                 if (Q_concat(buffer, sizeof(buffer), search->filename, "/", path) >= sizeof(buffer)) {
                     continue;
                 }
                 if (!(flags & FS_SEARCH_SAVEPATH)) {
-                    len += pathlen + 1; // skip path
+                    len = strlen(buffer) + 1; // skip path
                 }
                 s = buffer;
+#endif
             } else {
                 s = search->filename;
             }
@@ -3987,6 +4474,15 @@ recheck:
                 if (ret == Q_ERR_SUCCESS)
                     Com_Printf("Physical path found after converting to lower case.\n");
             }
+            if (ret == Q_ERR(ENOENT)) {
+                char resolved[MAX_OSPATH];
+                if (FS_ResolveCaseInsensitivePath(search->filename, normalized, resolved, sizeof(resolved))) {
+                    Q_strlcpy(fullpath, resolved, sizeof(fullpath));
+                    ret = get_path_info(fullpath, &info);
+                    if (ret == Q_ERR_SUCCESS)
+                        Com_Printf("Physical path found via case-insensitive resolution.\n");
+                }
+            }
 #endif
 
             if (ret == Q_ERR_SUCCESS) {
@@ -4268,7 +4764,7 @@ static void FS_Link_f(void)
     }
 
     // create new link
-    link = FS_Malloc(sizeof(*link) + namelen);
+    link = FS_Malloc(sizeof(*link) + namelen + 1);
     memcpy(link->name, name, namelen + 1);
     link->namelen = namelen;
     List_Append(list, &link->entry);
@@ -4280,6 +4776,8 @@ update:
 
 static void free_search_path(searchpath_t *path)
 {
+    FS_DirIndex_Destroy(path->dir_index);
+    path->dir_index = NULL;
     pack_put(path->pack);
     Z_Free(path);
 }
@@ -4317,10 +4815,11 @@ static void add_builtin_content(void)
     pack = load_builtin_file();
     if (!pack)
         return;
-    search = FS_Malloc(sizeof(*search));
+    search = FS_Malloc(sizeof(*search) + 1);
     search->mode = FS_PATH_BASE | FS_DIR_BASE;
     search->filename[0] = 0;
     search->pack = pack_get(pack);
+    search->dir_index = NULL;
     search->next = fs_searchpaths;
     fs_searchpaths = search;
 }
@@ -4338,14 +4837,24 @@ static void add_game_kpf(unsigned mode, const char *dir)
     if (Q_snprintf(path, sizeof(path), "%s/%s", dir, kpf_name) >= sizeof(path))
         return;
 
+#ifndef _WIN32
+    if (os_access(path, F_OK) == -1) {
+        char resolved[MAX_OSPATH];
+        if (FS_ResolveCaseInsensitivePath(dir, kpf_name, resolved, sizeof(resolved))) {
+            Q_strlcpy(path, resolved, sizeof(path));
+        }
+    }
+#endif
+
     pack = load_zip_file(path);
     if (!pack)
         return;
 
-    search = FS_Malloc(sizeof(*search));
+    search = FS_Malloc(sizeof(*search) + 1);
     search->mode = mode;
     search->filename[0] = 0;
     search->pack = pack_get(pack);
+    search->dir_index = NULL;
     search->next = fs_searchpaths;
     fs_searchpaths = search;
 #endif
@@ -4374,6 +4883,11 @@ static void setup_base_paths(void)
     const char *base_game = FS_BaseGame();
     const bool mount_kpf = !profile || (profile->archive_flags & FNTECH2_ARCHIVE_KPF) != 0u;
 
+    /* LIFO search-path order: mount KPF before base_game so base_game/pak0.pak
+     * sits at higher priority. Retail Steam Quake/rerelease/QuakeEX.kpf carries
+     * 27-byte placeholder localization/loc_*.txt stubs while rerelease/id1/pak0.pak
+     * holds the full localization tables, 44.1 kHz remastered WAVs, and MD5 models;
+     * Q2RE Q2Game.kpf likewise sits below baseq2/. */
     add_builtin_content();
     if (mount_kpf)
         add_game_kpf(FS_PATH_BASE | FS_DIR_BASE, base);
@@ -4454,6 +4968,9 @@ Unless total is true, reloads paks only up to base dir
 void FS_Restart(bool total)
 {
     Com_Printf("----- FS_Restart -----\n");
+#if USE_REF
+    R_TexLru_BumpFsGeneration();
+#endif
 
     if (total) {
         // perform full reset
@@ -4654,7 +5171,13 @@ static bool fs_dir_contains_file(const char *dir, const char *filename)
         return false;
     if (Q_concat(path, sizeof(path), dir, PATH_SEP_STRING, filename) >= sizeof(path))
         return false;
-    return os_access(path, F_OK) == 0;
+    if (os_access(path, F_OK) == 0)
+        return true;
+#ifndef _WIN32
+    return FS_ResolveCaseInsensitivePath(dir, filename, path, sizeof(path));
+#else
+    return false;
+#endif
 }
 
 bool FS_ValidateModDirectory(const char *mod_name, char *reason, size_t reason_size)
@@ -5031,9 +5554,25 @@ static bool fs_real_path_exists(const char *path)
     return path && path[0] && os_access(path, F_OK) == 0;
 }
 
-static bool fs_dir_has_profile_data(const char *dir, int rerelease_mode)
+static bool fs_real_rel_path_exists(const char *dir, const char *rel)
 {
     char probe[MAX_OSPATH];
+    if (!dir || !dir[0] || !rel || !rel[0])
+        return false;
+    if (Q_snprintf(probe, sizeof(probe), "%s/%s", dir, rel) < sizeof(probe) &&
+        fs_real_path_exists(probe)) {
+        return true;
+    }
+#ifndef _WIN32
+    return FS_ResolveCaseInsensitivePath(dir, rel, probe, sizeof(probe));
+#else
+    return false;
+#endif
+}
+
+static bool fs_dir_has_profile_data(const char *dir, int rerelease_mode)
+{
+    char rel[MAX_OSPATH];
     const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
 
     if (!dir || !dir[0])
@@ -5044,49 +5583,49 @@ static bool fs_dir_has_profile_data(const char *dir, int rerelease_mode)
         if (markers & profile->install_marker)
             return true;
         if (profile->archive_flags & FNTECH2_ARCHIVE_SIN) {
-            if (Q_snprintf(probe, sizeof(probe), "%s/%s/pak0.sin", dir, profile->base_game) < sizeof(probe) &&
-                fs_real_path_exists(probe)) {
+            if (Q_snprintf(rel, sizeof(rel), "%s/pak0.sin", profile->base_game) < sizeof(rel) &&
+                fs_real_rel_path_exists(dir, rel)) {
                 return true;
             }
             return false;
         }
         if (profile->archive_flags & FNTECH2_ARCHIVE_PK3) {
-            if (Q_snprintf(probe, sizeof(probe), "%s/%s/pak0.pk3", dir, profile->base_game) < sizeof(probe) &&
-                fs_real_path_exists(probe)) {
+            if (Q_snprintf(rel, sizeof(rel), "%s/pak0.pk3", profile->base_game) < sizeof(rel) &&
+                fs_real_rel_path_exists(dir, rel)) {
                 return true;
             }
             if (profile->id == FNTECH2_PROFILE_UFOAI &&
-                Q_snprintf(probe, sizeof(probe), "%s/%s/0ufos.pk3", dir, profile->base_game) < sizeof(probe) &&
-                fs_real_path_exists(probe)) {
+                Q_snprintf(rel, sizeof(rel), "%s/0ufos.pk3", profile->base_game) < sizeof(rel) &&
+                fs_real_rel_path_exists(dir, rel)) {
                 return true;
             }
-            if ((profile->archive_flags & FNTECH2_ARCHIVE_PAK) == 0u) {
+            if (!(profile->archive_flags & FNTECH2_ARCHIVE_PAK)) {
                 return false;
             }
         }
         if (profile->id == FNTECH2_PROFILE_HERETIC2) {
-            if (Q_snprintf(probe, sizeof(probe), "%s/%s/Htic2-0.pak", dir, profile->base_game) < sizeof(probe) &&
-                fs_real_path_exists(probe)) {
+            if (Q_snprintf(rel, sizeof(rel), "%s/Htic2-0.pak", profile->base_game) < sizeof(rel) &&
+                fs_real_rel_path_exists(dir, rel)) {
                 return true;
             }
         }
     }
 
     if (rerelease_mode == RERELEASE_MODE_YES) {
-        if (Q_snprintf(probe, sizeof(probe), "%s/Q2Game.kpf", dir) < sizeof(probe) &&
-            fs_real_path_exists(probe)) {
+        const char *kpf_name = Com_GameIsQ1RE() ? "QuakeEX.kpf" : "Q2Game.kpf";
+        if (fs_real_rel_path_exists(dir, kpf_name)) {
             return true;
         }
     }
 
-    if (Q_snprintf(probe, sizeof(probe), "%s/%s/pak0.pak", dir, FS_BaseGame()) < sizeof(probe) &&
-        fs_real_path_exists(probe)) {
+    if (Q_snprintf(rel, sizeof(rel), "%s/pak0.pak", FS_BaseGame()) < sizeof(rel) &&
+        fs_real_rel_path_exists(dir, rel)) {
         return true;
     }
 
     if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_DKPAK)) {
-        if (Q_snprintf(probe, sizeof(probe), "%s/%s/pak1.pak", dir, profile->base_game) < sizeof(probe) &&
-            fs_real_path_exists(probe)) {
+        if (Q_snprintf(rel, sizeof(rel), "%s/pak1.pak", profile->base_game) < sizeof(rel) &&
+            fs_real_rel_path_exists(dir, rel)) {
             return true;
         }
     }
@@ -5096,8 +5635,8 @@ static bool fs_dir_has_profile_data(const char *dir, int rerelease_mode)
             "maps.dat", "MAPS.dat", "models.dat", "MODELS.dat", "textures.dat", "TEXTURES.dat"
         };
         for (size_t i = 0; i < q_countof(dat_probes); i++) {
-            if (Q_snprintf(probe, sizeof(probe), "%s/%s/%s", dir, profile->base_game, dat_probes[i]) < sizeof(probe) &&
-                fs_real_path_exists(probe)) {
+            if (Q_snprintf(rel, sizeof(rel), "%s/%s", profile->base_game, dat_probes[i]) < sizeof(rel) &&
+                fs_real_rel_path_exists(dir, rel)) {
                 return true;
             }
         }
@@ -5200,6 +5739,8 @@ void FS_Init(void)
 
     fs_autoexec = Cvar_Get("fs_autoexec", "1", 0);
     fs_portable = Cvar_Get("fs_portable", "0", CVAR_NOSET);
+    fs_dir_index = Cvar_Get("fs_dir_index", "1", CVAR_ARCHIVE);
+    fs_parallel_io = Cvar_Get("fs_parallel_io", "1", CVAR_ARCHIVE);
 
 #if USE_DEBUG
     fs_debug = Cvar_Get("fs_debug", "0", 0);
@@ -5225,10 +5766,10 @@ void FS_Init(void)
     // Warn on a common misconfiguration: pointing basedir directly at the base game dir
     {
         const char *base_game = FS_BaseGame();
-        char direct_pak[MAX_OSPATH], nested_pak[MAX_OSPATH];
-        if (Q_snprintf(direct_pak, sizeof(direct_pak), "%s/pak0.pak", sys_basedir->string) < sizeof(direct_pak) &&
-            Q_snprintf(nested_pak, sizeof(nested_pak), "%s/%s/pak0.pak", sys_basedir->string, base_game) < sizeof(nested_pak) &&
-            fs_real_path_exists(direct_pak) && !fs_real_path_exists(nested_pak)) {
+        char nested_rel[MAX_OSPATH];
+        if (Q_snprintf(nested_rel, sizeof(nested_rel), "%s/pak0.pak", base_game) < sizeof(nested_rel) &&
+            fs_real_rel_path_exists(sys_basedir->string, "pak0.pak") &&
+            !fs_real_rel_path_exists(sys_basedir->string, nested_rel)) {
             Com_WPrintf("basedir '%s' contains pak0.pak directly; pass the parent directory containing '%s/' instead.\n",
                         sys_basedir->string, base_game);
         }

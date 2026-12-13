@@ -224,6 +224,9 @@ typedef struct {
     uint32_t children[8];
 } lightgrid_node_t;
 
+#define LIGHTGRID_STYLE_UNLIT       254
+#define LIGHTGRID_STYLE_OCCLUDED    255
+
 typedef struct {
     byte style;
     byte rgb[3];
@@ -345,7 +348,7 @@ typedef struct {
 
     struct q1_bsp_data_s *q1_data; // non-NULL for Quake 1 BSP29/BSP2/2PSB
 
-    char            name[1];
+    char            name[];
 } bsp_t;
 
 int BSP_Load(const char *name, bsp_t **bsp_p);

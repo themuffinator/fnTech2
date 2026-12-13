@@ -127,3 +127,114 @@ def test_hexen2_profile_and_runtime_isolation() -> None:
     assert "FNTECH2_MODULE_ABI_HEXENC" in profile_cpp
     assert "H2_CL_IsHexen2Protocol(q1_cl.protocol)" in cl_parse_c
     assert "H2_CL_ParseServerSubMessage" in cl_parse_c
+
+
+def test_kpf_mounts_below_base_game_dir_lifo() -> None:
+    files_c = (ROOT / "src/common/files.c").read_text(encoding="utf-8")
+    fn = files_c.split("static void setup_base_paths(", 1)[1].split("\n}\n", 1)[0]
+    kpf_idx = fn.index("add_game_kpf(FS_PATH_BASE | FS_DIR_BASE, base);")
+    dir_idx = fn.index("add_game_dir(FS_PATH_BASE | FS_DIR_BASE, base, base_game, *home);")
+    assert kpf_idx < dir_idx, "LIFO search path must keep id1/pak0.pak (Q1RE) & baseq2/ above KPF"
+
+
+def test_posix_case_insensitive_fs_and_cdtracks_wired() -> None:
+    files_c = (ROOT / "src/common/files.c").read_text(encoding="utf-8")
+    ogg_c = (ROOT / "src/client/sound/ogg.c").read_text(encoding="utf-8")
+    assert "bool FS_ResolveCaseInsensitivePath(" in files_c
+    assert "FS_ResolveCaseInsensitivePath(path, subdir, fullpath, sizeof(fullpath))" in ogg_c
+    assert 'add_music_subdir(path, "sound/cdtracks", flags);' in ogg_c
+
+
+def test_wayland_waits_for_initial_configure_before_ready() -> None:
+    wl_c = (ROOT / "src/unix/video/wayland.c").read_text(encoding="utf-8")
+    assert "wl.configured" in wl_c
+    assert "wl.ready" in wl_c
+    assert "libdecor_dispatch(wl.libdecor, 0)" in wl_c
+
+
+def test_mod_texture_precedence_and_vk_override_cvars() -> None:
+    gl_img = (ROOT / "src/refresh/images.c").read_text(encoding="utf-8")
+    vk_ui = (ROOT / "src/rend_vk/vk_ui.c").read_text(encoding="utf-8")
+    assert "const unsigned path_passes[2] = { FS_PATH_GAME, FS_PATH_BASE };" in gl_img
+    assert "const unsigned path_passes[2] = { FS_PATH_GAME, FS_PATH_BASE };" in vk_ui
+    assert 'Cvar_Get("r_override_textures"' in vk_ui
+    assert 'Cvar_Get("r_texture_overrides"' in vk_ui
+
+
+def test_double_precision_lightmap_extents_in_gl_and_q1() -> None:
+    surf_c = (ROOT / "src/refresh/surf.c").read_text(encoding="utf-8")
+    q1_bsp = (ROOT / "src/q1/q1_bsp.c").read_text(encoding="utf-8")
+    assert "double tc[2], mins[2], maxs[2];" in surf_c
+    assert "double mins[2] = { 999999.0, 999999.0 };" in q1_bsp
+
+
+def test_vk_device_and_surface_lost_recovery_guards() -> None:
+    vk_main = (ROOT / "src/rend_vk/vk_main.c").read_text(encoding="utf-8")
+    assert "VK_HandleDeviceLost(" in vk_main
+    assert "result == VK_ERROR_SURFACE_LOST_KHR" in vk_main
+    assert "if (ctx->device && !vk_state.device_lost)" in vk_main
+
+
+def test_no_legacy_trailing_one_element_flex_arrays() -> None:
+    import re
+    checked = [
+        "inc/common/bsp.h",
+        "inc/common/common.h",
+        "inc/shared/files.h",
+        "inc/format/pcx.h",
+        "src/common/files.c",
+        "src/common/cmd.c",
+        "src/client/client.h",
+        "src/client/main.c",
+        "src/client/locs.c",
+        "src/client/ui/demos.c",
+        "src/client/ui/mods.c",
+        "src/client/ui/servers.c",
+        "src/server/server.h",
+        "src/server/ac.c",
+        "src/server/mvd/client.h",
+    ]
+    pat = re.compile(r"\b(?:char|byte|uint8_t)\s+\w+\[1\]\s*;")
+    for rel in checked:
+        txt = (ROOT / rel).read_text(encoding="utf-8")
+        assert not pat.search(txt), f"Legacy [1] flexible array still present in {rel}"
+
+
+def test_posix_64bit_file_offset_bits_in_meson() -> None:
+    meson = (ROOT / "meson.build").read_text(encoding="utf-8")
+    assert "'-D_FILE_OFFSET_BITS=64'" in meson
+
+
+def test_sky_casts_local_dlight_shadows_only() -> None:
+    gl_sh = (ROOT / "src/refresh/shadow.c").read_text(encoding="utf-8")
+    vk_sh = (ROOT / "src/rend_vk/vk_shadow.c").read_text(encoding="utf-8")
+    assert "#define GL_SHADOW_FACE_SKY BIT(3)" in gl_sh
+    assert "#define VK_SHADOW_FACE_SKY BIT(3)" in vk_sh
+    assert "(fb->flags & GL_SHADOW_FACE_SKY) && view" in gl_sh
+    assert "(fb->flags & VK_SHADOW_FACE_SKY) && view" in vk_sh
+
+
+def test_wayland_cursor_shape_and_default_fallback() -> None:
+    wl_c = (ROOT / "src/unix/video/wayland.c").read_text(encoding="utf-8")
+    assert '"default", "left_ptr", "arrow"' in wl_c
+    assert "wp_cursor_shape_manager_v1" in wl_c
+    assert "wl_surface_commit(wl.cursor_surface);" in wl_c
+
+
+def test_windows_dwm_corners_and_discrete_gpu_exports() -> None:
+    win_c = (ROOT / "src/windows/client.c").read_text(encoding="utf-8")
+    assert "__declspec(dllexport) DWORD NvOptimusEnablement = 0x00000001;" in win_c
+    assert "__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;" in win_c
+    assert "Win_ApplyWindowCornerPreference(" in win_c
+
+
+def test_crosshair_cvars_archived_and_fractional_q1_hud_scale() -> None:
+    screen_c = (ROOT / "src/client/screen.c").read_text(encoding="utf-8")
+    for cv in ("ch_health", "ch_red", "ch_green", "ch_blue", "ch_alpha", "ch_scale", "ch_x", "ch_y"):
+        assert f'Cvar_Get("{cv}"' in screen_c
+        line = [ln for ln in screen_c.splitlines() if f'Cvar_Get("{cv}"' in ln][0]
+        assert "CVAR_ARCHIVE" in line, f"{cv} missing CVAR_ARCHIVE"
+    sbar_c = (ROOT / "src/q1/q1_sbar.c").read_text(encoding="utf-8")
+    menu_c = (ROOT / "src/q1/q1_menu.c").read_text(encoding="utf-8")
+    assert "static float Q1_Sbar_Scale(void)" in sbar_c
+    assert "static float Q1_Menu_Scale(void)" in menu_c

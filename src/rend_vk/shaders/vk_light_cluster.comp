@@ -2,6 +2,7 @@
 
 #define VK_SHADOW_MAX_PAGES 64
 #define VK_SHADOW_MAX_DLIGHTS 64
+#define VK_SHADOW_MAX_SSBO_DLIGHTS 256
 #define R_LIGHT_CLUSTER_X 16u
 #define R_LIGHT_CLUSTER_Y 8u
 #define R_LIGHT_CLUSTER_Z 24u
@@ -44,24 +45,28 @@ layout(std140, set = 0, binding = 1) uniform ShadowPages {
 };
 
 layout(std430, set = 0, binding = 4) writeonly buffer LightClusters {
-    uvec2 masks[];
+    uvec4 masks[];
 } light_clusters;
 
-shared vec4 s_light_view[VK_SHADOW_MAX_DLIGHTS];
-shared vec4 s_light_cone[VK_SHADOW_MAX_DLIGHTS];
+layout(std430, set = 0, binding = 5) readonly buffer LightTable {
+    shadow_dlight_t lights[];
+} light_table;
+
+shared vec4 s_light_view[VK_SHADOW_MAX_SSBO_DLIGHTS];
+shared vec4 s_light_cone[VK_SHADOW_MAX_SSBO_DLIGHTS];
 
 void main() {
-    int count = clamp(int(shadow_dlight_count.x + 0.5), 0, VK_SHADOW_MAX_DLIGHTS);
+    int count = clamp(int(shadow_dlight_count.x + 0.5), 0, VK_SHADOW_MAX_SSBO_DLIGHTS);
     uint lid = gl_LocalInvocationIndex;
-    if (int(lid) < count) {
-        vec4 pr = shadow_dlights[lid].position_radius;
-        vec4 lc = shadow_dlights[lid].color_intensity;
-        vec4 cn = shadow_dlights[lid].cone;
+    for (uint idx = lid; int(idx) < count; idx += 64u) {
+        vec4 pr = light_table.lights[idx].position_radius;
+        vec4 lc = light_table.lights[idx].color_intensity;
+        vec4 cn = light_table.lights[idx].cone;
         vec3 delta = pr.xyz - cluster_view_origin.xyz;
         float radius = (pr.w > 0.0 && lc.a != 0.0 && dot(lc.rgb, lc.rgb) > 0.0)
             ? pr.w
             : 0.0;
-        s_light_view[lid] = vec4(
+        s_light_view[idx] = vec4(
             dot(cluster_view_right.xyz, delta),
             dot(cluster_view_up.xyz, delta),
             dot(cluster_view_forward.xyz, delta),
@@ -72,11 +77,11 @@ void main() {
                 dot(cluster_view_up.xyz, cn.xyz),
                 dot(cluster_view_forward.xyz, cn.xyz));
             float len = length(dir_v);
-            s_light_cone[lid] = (len > 1e-4)
+            s_light_cone[idx] = (len > 1e-4)
                 ? vec4(dir_v / len, clamp(cn.w, 0.0, 0.9999))
                 : vec4(0.0, 0.0, 1.0, 0.0);
         } else {
-            s_light_cone[lid] = vec4(0.0);
+            s_light_cone[idx] = vec4(0.0);
         }
     }
     barrier();
@@ -90,7 +95,8 @@ void main() {
     uint cluster_idx = gid.x + gid.y * R_LIGHT_CLUSTER_X +
                        gid.z * (R_LIGHT_CLUSTER_X * R_LIGHT_CLUSTER_Y);
     if (count <= 0) {
-        light_clusters.masks[cluster_idx] = uvec2(0u, 0u);
+        light_clusters.masks[cluster_idx * 2u] = uvec4(0u);
+        light_clusters.masks[cluster_idx * 2u + 1u] = uvec4(0u);
         return;
     }
 
@@ -132,7 +138,10 @@ void main() {
     vec3 bcenter = 0.5 * (box_min + box_max);
     float bradius = length(0.5 * (box_max - box_min));
 
-    uvec2 mask = uvec2(0u, 0u);
+    uint words[8];
+    for (int w = 0; w < 8; w++) {
+        words[w] = 0u;
+    }
     for (int i = 0; i < count; i++) {
         vec4 lv = s_light_view[i];
         float r = lv.w;
@@ -156,13 +165,10 @@ void main() {
                     }
                 }
             }
-            if (i < 32) {
-                mask.x |= (1u << uint(i));
-            } else {
-                mask.y |= (1u << uint(i - 32));
-            }
+            words[uint(i) >> 5u] |= (1u << (uint(i) & 31u));
         }
     }
 
-    light_clusters.masks[cluster_idx] = mask;
+    light_clusters.masks[cluster_idx * 2u] = uvec4(words[0], words[1], words[2], words[3]);
+    light_clusters.masks[cluster_idx * 2u + 1u] = uvec4(words[4], words[5], words[6], words[7]);
 }

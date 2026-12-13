@@ -1977,7 +1977,7 @@ void CL_LoadFilterList(string_entry_t **list, const char *name, const char *comm
         if (*data && (!comments || !strchr(comments, *data))) {
             len = strlen(data);
             if (len < maxlen) {
-                entry = Z_Malloc(sizeof(*entry) + len);
+                entry = Z_Malloc(sizeof(*entry) + len + 1);
                 memcpy(entry->string, data, len + 1);
                 entry->next = *list;
                 *list = entry;
@@ -2007,7 +2007,7 @@ static void CL_LoadStuffTextWhiteList(void)
 typedef struct {
     list_t entry;
     unsigned hits;
-    char match[1];
+    char match[];
 } ignore_t;
 
 static list_t   cl_ignore_text;
@@ -2058,7 +2058,7 @@ static void add_ignore(list_t *list, const char *match, size_t minlen)
         return;
     }
 
-    ignore = Z_Malloc(sizeof(*ignore) + matchlen);
+    ignore = Z_Malloc(sizeof(*ignore) + matchlen + 1);
     ignore->hits = 0;
     memcpy(ignore->match, match, matchlen + 1);
     List_Append(list, &ignore->entry);
@@ -3126,7 +3126,7 @@ static void CL_InitLocal(void)
     cl_maxfps->changed = cl_sync_changed;
     cl_async = Cvar_Get("cl_async", "1", 0);
     cl_async->changed = cl_sync_changed;
-    r_maxfps = Cvar_Get("r_maxfps", "0", 0);
+    r_maxfps = Cvar_Get("r_maxfps", "0", CVAR_ARCHIVE);
     r_maxfps->changed = cl_sync_changed;
     cl_autopause = Cvar_Get("cl_autopause", "1", 0);
     cl_pause_on_unfocus = Cvar_Get("cl_pause_on_unfocus", "1", CVAR_ARCHIVE);

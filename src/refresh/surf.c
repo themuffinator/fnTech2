@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
  */
 #include "gl.h"
 #include "common/game_profile.h"
+#include "common/jobs.h"
 #include "format/heretic2.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
@@ -29,6 +30,1540 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 lightmap_builder_t lm;
 #define LM_MAX_TOTAL_BYTES (64u * 1024u * 1024u)
+
+/*
+=============================================================================
+
+PERF-08: GPU COMPUTE LIGHTMAP COMPOSITION (r_gpu_lightstyles 1, rollback 0)
+
+=============================================================================
+*/
+
+typedef struct {
+    uint32_t atlas_x;
+    uint32_t atlas_y;
+    uint32_t width;
+    uint32_t height;
+    uint32_t luxel_offset;
+    uint32_t num_styles_flags; /* bits 0..7 = numstyles, bit 31 = is_hdr_rgb9e5 */
+    uint32_t packed_styles;    /* styles[0..3] packed 8 bits each */
+    uint32_t page_index;
+} gl_gpu_lm_face_t;
+
+typedef struct {
+    float    weights[MAX_LIGHTSTYLES];
+    int32_t  shift;
+    int32_t  cap;
+    float    scale;
+    uint32_t num_tiles;
+} gl_gpu_lm_params_t;
+
+typedef struct {
+    GLuint            program_ldr;
+    GLuint            program_hdr;
+    bool              programs_attempted;
+
+    GLuint            face_ssbo;
+    GLuint            luxel_ssbo;
+    GLuint            tile_ssbo;
+    size_t            tile_ssbo_cap;
+    GLuint            params_ssbo;
+
+    gl_gpu_lm_face_t *faces;
+    mface_t         **face_ptrs;
+    uint32_t          num_faces;
+    uint32_t         *animated_indices;
+    uint32_t          num_animated;
+
+    uint32_t         *tile_scratch; /* pairs of uint32_t: (face_idx, (tx<<16)|ty) */
+    size_t            tile_scratch_cap;
+
+    float             cached_styles[MAX_LIGHTSTYLES];
+    bool              cached_styles_valid;
+    int               cached_shift;
+    int               cached_cap;
+    float             cached_scale;
+    bool              active;
+    bool              is_hdr;
+} gl_gpu_lm_state_t;
+
+static gl_gpu_lm_state_t gl_gpu_lm;
+
+static bool GL_GpuLm_HardwareSupported(void)
+{
+    const uint32_t req = QGL_CAP_COMPUTE_SHADER | QGL_CAP_SHADER_STORAGE | QGL_CAP_IMAGE_LOAD_STORE;
+    return !gl_config.ver_es &&
+           gl_config.ver_gl >= QGL_VER(4, 3) &&
+           gl_static.use_shaders &&
+           gl_backend && gl_backend->use_per_pixel_lighting &&
+           gl_backend->use_per_pixel_lighting() &&
+           (gl_config.caps & req) == req &&
+           qglDispatchCompute && qglMemoryBarrier && qglBindImageTexture;
+}
+
+static GLuint GL_GpuLm_CompileProgram(bool is_hdr)
+{
+    static const char *const src_ldr =
+        "#version 430 core\n"
+        "layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;\n"
+        "struct LmFace {\n"
+        "  uint atlas_x; uint atlas_y; uint width; uint height;\n"
+        "  uint luxel_offset; uint num_styles_flags; uint packed_styles; uint page_index;\n"
+        "};\n"
+        "layout(std430, binding = 4) readonly buffer FaceTable { LmFace faces[]; };\n"
+        "layout(std430, binding = 5) readonly buffer LuxelData { uint luxels[]; };\n"
+        "layout(std430, binding = 6) readonly buffer TileList { uvec2 tiles[]; };\n"
+        "layout(std430, binding = 7) readonly buffer StyleParams {\n"
+        "  float weights[256]; int shift_val; int cap_val; float sat_scale; uint num_tiles;\n"
+        "};\n"
+        "layout(rgba8, binding = 0) writeonly uniform image2D u_atlas;\n"
+        "void main() {\n"
+        "  uint tid = gl_WorkGroupID.x;\n"
+        "  if (tid >= num_tiles) return;\n"
+        "  uvec2 tile = tiles[tid];\n"
+        "  LmFace f = faces[tile.x];\n"
+        "  uint ox = (tile.y >> 16u) * 8u + gl_LocalInvocationID.x;\n"
+        "  uint oy = (tile.y & 0xFFFFu) * 8u + gl_LocalInvocationID.y;\n"
+        "  if (ox >= f.width || oy >= f.height) return;\n"
+        "  uint nstyles = f.num_styles_flags & 0xFFu;\n"
+        "  uint stride = f.width * f.height;\n"
+        "  uint local_idx = oy * f.width + ox;\n"
+        "  vec3 sum = vec3(0.0);\n"
+        "  for (uint s = 0u; s < nstyles; ++s) {\n"
+        "    uint raw = luxels[f.luxel_offset + s * stride + local_idx];\n"
+        "    int r = int(raw & 0xFFu);\n"
+        "    int g = int((raw >> 8u) & 0xFFu);\n"
+        "    int b = int((raw >> 16u) & 0xFFu);\n"
+        "    if (shift_val > 0) {\n"
+        "      r <<= shift_val; g <<= shift_val; b <<= shift_val;\n"
+        "      if ((r | g | b) > 255) {\n"
+        "        int m = max(r, max(g, b));\n"
+        "        r = (r * 255) / m; g = (g * 255) / m; b = (b * 255) / m;\n"
+        "      }\n"
+        "    } else if (shift_val < 0) {\n"
+        "      int ns = -shift_val;\n"
+        "      r >>= ns; g >>= ns; b >>= ns;\n"
+        "    }\n"
+        "    if (cap_val < 255) {\n"
+        "      r = min(r, cap_val); g = min(g, cap_val); b = min(b, cap_val);\n"
+        "    }\n"
+        "    uint st = (f.packed_styles >> (s * 8u)) & 0xFFu;\n"
+        "    sum += vec3(float(r), float(g), float(b)) * weights[st];\n"
+        "  }\n"
+        "  sum = max(sum, vec3(0.0));\n"
+        "  float mx = max(sum.r, max(sum.g, sum.b));\n"
+        "  if (mx > 255.0) sum *= (255.0 / mx);\n"
+        "  if (sat_scale != 1.0) {\n"
+        "    float y = dot(sum, vec3(0.2126, 0.7152, 0.0722));\n"
+        "    sum = mix(vec3(y), sum, sat_scale);\n"
+        "  }\n"
+        "  imageStore(u_atlas, ivec2(int(f.atlas_x + ox), int(f.atlas_y + oy)),\n"
+        "             vec4(floor(sum) / 255.0, 1.0));\n"
+        "}\n";
+
+    static const char *const src_hdr =
+        "#version 430 core\n"
+        "layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;\n"
+        "struct LmFace {\n"
+        "  uint atlas_x; uint atlas_y; uint width; uint height;\n"
+        "  uint luxel_offset; uint num_styles_flags; uint packed_styles; uint page_index;\n"
+        "};\n"
+        "layout(std430, binding = 4) readonly buffer FaceTable { LmFace faces[]; };\n"
+        "layout(std430, binding = 5) readonly buffer LuxelData { uint luxels[]; };\n"
+        "layout(std430, binding = 6) readonly buffer TileList { uvec2 tiles[]; };\n"
+        "layout(std430, binding = 7) readonly buffer StyleParams {\n"
+        "  float weights[256]; int shift_val; int cap_val; float sat_scale; uint num_tiles;\n"
+        "};\n"
+        "layout(rgba16f, binding = 0) writeonly uniform image2D u_atlas;\n"
+        "vec3 decode_rgb9e5(uint p) {\n"
+        "  float sc = exp2(float(int((p >> 27u) & 0x1Fu) - 24));\n"
+        "  return vec3(float(p & 0x1FFu), float((p >> 9u) & 0x1FFu), float((p >> 18u) & 0x1FFu)) * sc;\n"
+        "}\n"
+        "void main() {\n"
+        "  uint tid = gl_WorkGroupID.x;\n"
+        "  if (tid >= num_tiles) return;\n"
+        "  uvec2 tile = tiles[tid];\n"
+        "  LmFace f = faces[tile.x];\n"
+        "  uint ox = (tile.y >> 16u) * 8u + gl_LocalInvocationID.x;\n"
+        "  uint oy = (tile.y & 0xFFFFu) * 8u + gl_LocalInvocationID.y;\n"
+        "  if (ox >= f.width || oy >= f.height) return;\n"
+        "  uint nstyles = f.num_styles_flags & 0xFFu;\n"
+        "  bool hdr_src = (f.num_styles_flags & 0x80000000u) != 0u;\n"
+        "  uint stride = f.width * f.height;\n"
+        "  uint local_idx = oy * f.width + ox;\n"
+        "  float shift_scale = (shift_val > 0) ? float(1 << shift_val) :\n"
+        "                      (shift_val < 0) ? (1.0 / float(1 << (-shift_val))) : 1.0;\n"
+        "  vec3 sum = vec3(0.0);\n"
+        "  for (uint s = 0u; s < nstyles; ++s) {\n"
+        "    uint raw = luxels[f.luxel_offset + s * stride + local_idx];\n"
+        "    uint st = (f.packed_styles >> (s * 8u)) & 0xFFu;\n"
+        "    if (hdr_src) {\n"
+        "      sum += decode_rgb9e5(raw) * (weights[st] * shift_scale);\n"
+        "    } else {\n"
+        "      int r = int(raw & 0xFFu); int g = int((raw >> 8u) & 0xFFu); int b = int((raw >> 16u) & 0xFFu);\n"
+        "      if (shift_val > 0) {\n"
+        "        r <<= shift_val; g <<= shift_val; b <<= shift_val;\n"
+        "        if ((r | g | b) > 255) {\n"
+        "          int m = max(r, max(g, b));\n"
+        "          r = (r * 255) / m; g = (g * 255) / m; b = (b * 255) / m;\n"
+        "        }\n"
+        "      } else if (shift_val < 0) {\n"
+        "        int ns = -shift_val; r >>= ns; g >>= ns; b >>= ns;\n"
+        "      }\n"
+        "      if (cap_val < 255) { r = min(r, cap_val); g = min(g, cap_val); b = min(b, cap_val); }\n"
+        "      sum += (vec3(float(r), float(g), float(b)) / 255.0) * weights[st];\n"
+        "    }\n"
+        "  }\n"
+        "  sum = max(sum, vec3(0.0));\n"
+        "  if (sat_scale != 1.0) {\n"
+        "    float y = dot(sum, vec3(0.2126, 0.7152, 0.0722));\n"
+        "    sum = mix(vec3(y), sum, sat_scale);\n"
+        "  }\n"
+        "  imageStore(u_atlas, ivec2(int(f.atlas_x + ox), int(f.atlas_y + oy)),\n"
+        "             vec4(min(sum, vec3(65000.0)), 1.0));\n"
+        "}\n";
+
+    const char *src = is_hdr ? src_hdr : src_ldr;
+    GLuint sh = qglCreateShader(GL_COMPUTE_SHADER);
+    if (!sh)
+        return 0;
+    qglShaderSource(sh, 1, &src, NULL);
+    qglCompileShader(sh);
+    GLint ok = 0;
+    qglGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[512];
+        qglGetShaderInfoLog(sh, sizeof(log), NULL, log);
+        Com_WPrintf("OpenGL: GPU lightmap compute shader compile failed: %s\n", log);
+        qglDeleteShader(sh);
+        return 0;
+    }
+
+    GLuint prog = qglCreateProgram();
+    qglAttachShader(prog, sh);
+    qglLinkProgram(prog);
+    qglDeleteShader(sh);
+    qglGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[512];
+        qglGetProgramInfoLog(prog, sizeof(log), NULL, log);
+        Com_WPrintf("OpenGL: GPU lightmap compute program link failed: %s\n", log);
+        qglDeleteProgram(prog);
+        return 0;
+    }
+    return prog;
+}
+
+static void GL_GpuLm_FreeMapData(void)
+{
+    if (gl_gpu_lm.face_ssbo) {
+        qglDeleteBuffers(1, &gl_gpu_lm.face_ssbo);
+        gl_gpu_lm.face_ssbo = 0;
+    }
+    if (gl_gpu_lm.luxel_ssbo) {
+        qglDeleteBuffers(1, &gl_gpu_lm.luxel_ssbo);
+        gl_gpu_lm.luxel_ssbo = 0;
+    }
+    if (gl_gpu_lm.tile_ssbo) {
+        qglDeleteBuffers(1, &gl_gpu_lm.tile_ssbo);
+        gl_gpu_lm.tile_ssbo = 0;
+        gl_gpu_lm.tile_ssbo_cap = 0;
+    }
+    if (gl_gpu_lm.params_ssbo) {
+        qglDeleteBuffers(1, &gl_gpu_lm.params_ssbo);
+        gl_gpu_lm.params_ssbo = 0;
+    }
+    Z_Free(gl_gpu_lm.faces);
+    Z_Free(gl_gpu_lm.face_ptrs);
+    Z_Free(gl_gpu_lm.animated_indices);
+    Z_Free(gl_gpu_lm.tile_scratch);
+    gl_gpu_lm.faces = NULL;
+    gl_gpu_lm.face_ptrs = NULL;
+    gl_gpu_lm.animated_indices = NULL;
+    gl_gpu_lm.tile_scratch = NULL;
+    gl_gpu_lm.num_faces = 0;
+    gl_gpu_lm.num_animated = 0;
+    gl_gpu_lm.tile_scratch_cap = 0;
+    gl_gpu_lm.cached_styles_valid = false;
+    gl_gpu_lm.active = false;
+}
+
+static bool no_lightmaps(void);
+
+/*
+=============================================================================
+
+PERF-09: OPENGL BINDLESS WORLD MDI + GPU COMPUTE CULLING + HI-Z + INSTANCING
+
+=============================================================================
+*/
+
+#define GL_HIZ_WIDTH     256
+#define GL_HIZ_HEIGHT    128
+#define GL_HIZ_MIPS      9
+
+typedef struct {
+    uint32_t vis_count;
+    uint32_t cmd_count;
+    uint32_t face_count;
+    uint32_t tri_count;
+    uint64_t dlight_bits;
+    bool     active;
+} gl_world_mdi_pass_t;
+
+static gl_world_mdi_pass_t gl_mdi_pass;
+
+static void GL_WorldMdi_Build(void);
+
+static bool GL_WorldMdi_WantEnabled(void)
+{
+    if (!r_gl_mdi)
+        return false;
+    if (r_gl_mdi->integer == 0)
+        return false;
+    if (r_gl_mdi->integer > 0)
+        return true;
+    /* Auto (-1): enable GL bindless MDI on discrete Tier 3 GPUs where
+     * GL_ARB_bindless_texture + indirect draw outperforms bucketed TMU binds. */
+    return gl_config.hw_caps.effective_tier >= R_TIER_GPU_DRIVEN &&
+           gl_config.hw_caps.info.gpu_class == R_GPU_CLASS_DISCRETE;
+}
+
+static bool GL_WorldMdi_HardwareSupported(void)
+{
+    const uint32_t req = QGL_CAP_BINDLESS_TEXTURE | QGL_CAP_MULTI_DRAW_INDIRECT |
+                         QGL_CAP_SHADER_STORAGE | QGL_CAP_COMPUTE_SHADER;
+    return !gl_config.ver_es &&
+           gl_config.ver_gl >= QGL_VER(4, 6) &&
+           gl_static.use_shaders &&
+           !gl_static.world.vertices &&
+           gl_static.world.index_buffer != 0 &&
+           (gl_config.caps & req) == req &&
+           qglGetTextureHandleARB && qglMakeTextureHandleResidentARB &&
+           qglMakeTextureHandleNonResidentARB && qglMultiDrawElementsIndirect &&
+           qglDispatchCompute && qglMemoryBarrier;
+}
+
+static GLuint GL_CompileComputeSource(const char *src, const char *label)
+{
+    GLuint sh = qglCreateShader(GL_COMPUTE_SHADER);
+    if (!sh)
+        return 0;
+    qglShaderSource(sh, 1, &src, NULL);
+    qglCompileShader(sh);
+    GLint ok = 0;
+    qglGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[512];
+        qglGetShaderInfoLog(sh, sizeof(log), NULL, log);
+        Com_WPrintf("OpenGL: %s compute shader compile failed: %s\n", label, log);
+        qglDeleteShader(sh);
+        return 0;
+    }
+    GLuint prog = qglCreateProgram();
+    qglAttachShader(prog, sh);
+    qglLinkProgram(prog);
+    qglDeleteShader(sh);
+    qglGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[512];
+        qglGetProgramInfoLog(prog, sizeof(log), NULL, log);
+        Com_WPrintf("OpenGL: %s compute program link failed: %s\n", label, log);
+        qglDeleteProgram(prog);
+        return 0;
+    }
+    return prog;
+}
+
+static void GL_WorldMdi_EnsurePrograms(void)
+{
+    if (gl_static.mdi_programs_attempted)
+        return;
+    gl_static.mdi_programs_attempted = true;
+
+    static const char *const cull_src =
+        "#version 430 core\n"
+        "layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;\n"
+        "struct CullSurf {\n"
+        "  vec4 bounds_min;\n"
+        "  vec4 bounds_max;\n"
+        "  vec4 plane;\n"
+        "  uint material_index;\n"
+        "  uint draw_flags;\n"
+        "  int  vertex_offset;\n"
+        "  uint batch_id;\n"
+        "};\n"
+        "layout(std430, binding = 0) readonly buffer CullUniform {\n"
+        "  vec4 frustum_planes[6];\n"
+        "  mat4 view_proj;\n"
+        "  vec4 view_origin;\n"
+        "  uint surface_count;\n"
+        "  uint hiz_width;\n"
+        "  uint hiz_height;\n"
+        "  uint hiz_mip_count;\n"
+        "};\n"
+        "layout(std430, binding = 1) readonly buffer CullSurfaces { CullSurf b_surfs[]; };\n"
+        "layout(std430, binding = 4) readonly buffer VisIds { uint b_vis_ids[]; };\n"
+        "layout(std430, binding = 5) writeonly buffer IndirectCmds { uint b_cmds[]; };\n"
+        "layout(std430, binding = 7) buffer DrawCount { uint b_draw_count[]; };\n"
+        "uniform sampler2D u_hiz_depth;\n"
+        "void main() {\n"
+        "  uint tid = gl_GlobalInvocationID.x;\n"
+        "  if (tid >= surface_count) return;\n"
+        "  uint idx = b_vis_ids[tid];\n"
+        "  CullSurf s = b_surfs[idx];\n"
+        "  uint first_index = floatBitsToUint(s.bounds_min.w);\n"
+        "  uint index_count = floatBitsToUint(s.bounds_max.w);\n"
+        "  bool visible = true;\n"
+        "  int cull_mode = int(view_origin.w + 0.5);\n"
+        "  uint hiz_mips = hiz_mip_count & 0xFFFFu;\n"
+        "  bool compact = (hiz_mip_count & 0x80000000u) != 0u;\n"
+        "  if (cull_mode >= 1 && (s.draw_flags & 4u) == 0u) {\n"
+        "    if ((s.draw_flags & 1u) != 0u) {\n"
+        "      if (dot(view_origin.xyz, s.plane.xyz) - s.plane.w < -0.01)\n"
+        "        visible = false;\n"
+        "    }\n"
+        "    if (visible) {\n"
+        "      vec3 bmin = s.bounds_min.xyz;\n"
+        "      vec3 bmax = s.bounds_max.xyz;\n"
+        "      for (int p = 0; p < 6; ++p) {\n"
+        "        vec4 pl = frustum_planes[p];\n"
+        "        vec3 pos = mix(bmin, bmax, greaterThan(pl.xyz, vec3(0.0)));\n"
+        "        if (dot(pl.xyz, pos) + pl.w < 0.0) { visible = false; break; }\n"
+        "      }\n"
+        "    }\n"
+        "    if (visible && cull_mode >= 2 && hiz_mips > 0u) {\n"
+        "      vec3 bmin = s.bounds_min.xyz;\n"
+        "      vec3 bmax = s.bounds_max.xyz;\n"
+        "      vec3 ndc_min = vec3(1e30);\n"
+        "      vec3 ndc_max = vec3(-1e30);\n"
+        "      bool valid_proj = true;\n"
+        "      for (int c = 0; c < 8; ++c) {\n"
+        "        vec3 corner = vec3((c & 1) != 0 ? bmax.x : bmin.x,\n"
+        "                           (c & 2) != 0 ? bmax.y : bmin.y,\n"
+        "                           (c & 4) != 0 ? bmax.z : bmin.z);\n"
+        "        vec4 clip = view_proj * vec4(corner, 1.0);\n"
+        "        if (clip.w <= 0.1) { valid_proj = false; break; }\n"
+        "        vec3 ndc = clip.xyz / clip.w;\n"
+        "        ndc_min = min(ndc_min, ndc);\n"
+        "        ndc_max = max(ndc_max, ndc);\n"
+        "      }\n"
+        "      if (valid_proj && ndc_min.x >= -1.0 && ndc_max.x <= 1.0 &&\n"
+        "          ndc_min.y >= -1.0 && ndc_max.y <= 1.0) {\n"
+        "        vec2 uv_min = clamp(ndc_min.xy * 0.5 + 0.5, vec2(0.0), vec2(1.0));\n"
+        "        vec2 uv_max = clamp(ndc_max.xy * 0.5 + 0.5, vec2(0.0), vec2(1.0));\n"
+        "        float min_depth = clamp(ndc_min.z * 0.5 + 0.5, 0.0, 1.0);\n"
+        "        vec2 span = (uv_max - uv_min) * vec2(float(hiz_width), float(hiz_height));\n"
+        "        float max_span = max(span.x, span.y);\n"
+        "        float mip = clamp(ceil(log2(max(max_span, 1.0))), 0.0, float(hiz_mips - 1u));\n"
+        "        float z0 = textureLod(u_hiz_depth, vec2(uv_min.x, uv_min.y), mip).r;\n"
+        "        float z1 = textureLod(u_hiz_depth, vec2(uv_max.x, uv_min.y), mip).r;\n"
+        "        float z2 = textureLod(u_hiz_depth, vec2(uv_min.x, uv_max.y), mip).r;\n"
+        "        float z3 = textureLod(u_hiz_depth, vec2(uv_max.x, uv_max.y), mip).r;\n"
+        "        float max_z = max(max(z0, z1), max(z2, z3));\n"
+        "        if (max_z > 0.0 && max_z < 0.99999 && min_depth > max_z + 0.004)\n"
+        "          visible = false;\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "  if (compact) {\n"
+        "    if (!visible) return;\n"
+        "    uint slot = atomicAdd(b_draw_count[0], 1u);\n"
+        "    uint base = slot * 5u;\n"
+        "    b_cmds[base + 0u] = index_count;\n"
+        "    b_cmds[base + 1u] = 1u;\n"
+        "    b_cmds[base + 2u] = first_index;\n"
+        "    b_cmds[base + 3u] = uint(s.vertex_offset);\n"
+        "    b_cmds[base + 4u] = s.material_index;\n"
+        "  } else {\n"
+        "    uint base = tid * 5u;\n"
+        "    b_cmds[base + 0u] = index_count;\n"
+        "    b_cmds[base + 1u] = visible ? 1u : 0u;\n"
+        "    b_cmds[base + 2u] = first_index;\n"
+        "    b_cmds[base + 3u] = uint(s.vertex_offset);\n"
+        "    b_cmds[base + 4u] = s.material_index;\n"
+        "  }\n"
+        "}\n";
+
+    static const char *const hiz_build_src =
+        "#version 430 core\n"
+        "layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;\n"
+        "uniform sampler2D u_src_depth;\n"
+        "layout(r32f, binding = 0) writeonly uniform image2D u_dst_hiz;\n"
+        "void main() {\n"
+        "  ivec2 dst_size = imageSize(u_dst_hiz);\n"
+        "  ivec2 gid = ivec2(gl_GlobalInvocationID.xy);\n"
+        "  if (gid.x >= dst_size.x || gid.y >= dst_size.y) return;\n"
+        "  ivec2 src_size = textureSize(u_src_depth, 0);\n"
+        "  vec2 scale = vec2(src_size) / vec2(dst_size);\n"
+        "  ivec2 s0 = clamp(ivec2(floor(vec2(gid) * scale)), ivec2(0), src_size - ivec2(1));\n"
+        "  ivec2 s1 = clamp(ivec2(ceil(vec2(gid + ivec2(1)) * scale)) - ivec2(1), s0, src_size - ivec2(1));\n"
+        "  float max_z = 0.0;\n"
+        "  for (int y = s0.y; y <= s1.y; ++y) {\n"
+        "    for (int x = s0.x; x <= s1.x; ++x) {\n"
+        "      max_z = max(max_z, texelFetch(u_src_depth, ivec2(x, y), 0).r);\n"
+        "    }\n"
+        "  }\n"
+        "  imageStore(u_dst_hiz, gid, vec4(max_z, 0.0, 0.0, 1.0));\n"
+        "}\n";
+
+    static const char *const hiz_mip_src =
+        "#version 430 core\n"
+        "layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;\n"
+        "layout(r32f, binding = 0) readonly uniform image2D u_src_mip;\n"
+        "layout(r32f, binding = 1) writeonly uniform image2D u_dst_mip;\n"
+        "void main() {\n"
+        "  ivec2 dst_size = imageSize(u_dst_mip);\n"
+        "  ivec2 gid = ivec2(gl_GlobalInvocationID.xy);\n"
+        "  if (gid.x >= dst_size.x || gid.y >= dst_size.y) return;\n"
+        "  ivec2 src_size = imageSize(u_src_mip);\n"
+        "  ivec2 p = gid * 2;\n"
+        "  ivec2 p0 = clamp(p, ivec2(0), src_size - ivec2(1));\n"
+        "  ivec2 p1 = clamp(p + ivec2(1, 0), ivec2(0), src_size - ivec2(1));\n"
+        "  ivec2 p2 = clamp(p + ivec2(0, 1), ivec2(0), src_size - ivec2(1));\n"
+        "  ivec2 p3 = clamp(p + ivec2(1, 1), ivec2(0), src_size - ivec2(1));\n"
+        "  float z = max(max(imageLoad(u_src_mip, p0).r, imageLoad(u_src_mip, p1).r),\n"
+        "                max(imageLoad(u_src_mip, p2).r, imageLoad(u_src_mip, p3).r));\n"
+        "  imageStore(u_dst_mip, gid, vec4(z, 0.0, 0.0, 1.0));\n"
+        "}\n";
+
+    gl_static.mdi_cull_program = GL_CompileComputeSource(cull_src, "MDI cull");
+    if (gl_static.mdi_cull_program) {
+        qglUseProgram(gl_static.mdi_cull_program);
+        GLint loc = qglGetUniformLocation(gl_static.mdi_cull_program, "u_hiz_depth");
+        if (loc != -1)
+            qglUniform1i(loc, 0);
+    }
+    if ((gl_config.caps & QGL_CAP_IMAGE_LOAD_STORE) && qglBindImageTexture) {
+        gl_static.hiz_build_program = GL_CompileComputeSource(hiz_build_src, "Hi-Z build");
+        if (gl_static.hiz_build_program) {
+            qglUseProgram(gl_static.hiz_build_program);
+            GLint loc = qglGetUniformLocation(gl_static.hiz_build_program, "u_src_depth");
+            if (loc != -1)
+                qglUniform1i(loc, 0);
+        }
+        gl_static.hiz_mip_program = GL_CompileComputeSource(hiz_mip_src, "Hi-Z mip");
+    }
+    GL_RestoreShaderProgram();
+}
+
+static GLuint64 GL_WorldMdi_MakeResident(GLuint texnum,
+                                         GLuint64 **handles_arr,
+                                         uint32_t *num_handles,
+                                         uint32_t *cap_handles)
+{
+    if (!texnum)
+        return 0;
+    GLuint64 h = qglGetTextureHandleARB(texnum);
+    if (!h)
+        return 0;
+    for (uint32_t i = 0; i < *num_handles; i++) {
+        if ((*handles_arr)[i] == h)
+            return h;
+    }
+    if (*num_handles >= *cap_handles) {
+        uint32_t new_cap = (*cap_handles) ? (*cap_handles * 2u) : 256u;
+        GLuint64 *grown = R_Malloc((size_t)new_cap * sizeof(GLuint64));
+        if (*handles_arr) {
+            memcpy(grown, *handles_arr, (size_t)(*num_handles) * sizeof(GLuint64));
+            Z_Free(*handles_arr);
+        }
+        *handles_arr = grown;
+        *cap_handles = new_cap;
+    }
+    qglMakeTextureHandleResidentARB(h);
+    (*handles_arr)[(*num_handles)++] = h;
+    return h;
+}
+
+void GL_WorldMdi_Free(void)
+{
+    if (gl_static.world.mdi_resident_handles && qglMakeTextureHandleNonResidentARB) {
+        for (uint32_t i = 0; i < gl_static.world.mdi_num_resident; i++) {
+            if (gl_static.world.mdi_resident_handles[i])
+                qglMakeTextureHandleNonResidentARB(gl_static.world.mdi_resident_handles[i]);
+        }
+    }
+    Z_Free(gl_static.world.mdi_resident_handles);
+    gl_static.world.mdi_resident_handles = NULL;
+    gl_static.world.mdi_num_resident = 0;
+
+    if (gl_static.world.mdi_mat_ssbo) {
+        qglDeleteBuffers(1, &gl_static.world.mdi_mat_ssbo);
+        gl_static.world.mdi_mat_ssbo = 0;
+    }
+    if (gl_static.world.mdi_surf_ssbo) {
+        qglDeleteBuffers(1, &gl_static.world.mdi_surf_ssbo);
+        gl_static.world.mdi_surf_ssbo = 0;
+    }
+    for (unsigned s = 0; s < GL_RING_FRAMES; s++) {
+        if (gl_static.world.mdi_cmd_buf[s]) {
+            qglDeleteBuffers(1, &gl_static.world.mdi_cmd_buf[s]);
+            gl_static.world.mdi_cmd_buf[s] = 0;
+        }
+        if (gl_static.world.mdi_count_buf[s]) {
+            qglDeleteBuffers(1, &gl_static.world.mdi_count_buf[s]);
+            gl_static.world.mdi_count_buf[s] = 0;
+        }
+        if (gl_static.world.mdi_pvs_ssbo[s]) {
+            qglDeleteBuffers(1, &gl_static.world.mdi_pvs_ssbo[s]);
+            gl_static.world.mdi_pvs_ssbo[s] = 0;
+        }
+        if (gl_static.world.mdi_uniform_ssbo[s]) {
+            qglDeleteBuffers(1, &gl_static.world.mdi_uniform_ssbo[s]);
+            gl_static.world.mdi_uniform_ssbo[s] = 0;
+        }
+    }
+
+    Z_Free(gl_static.world.mdi_face_map);
+    Z_Free(gl_static.world.mdi_vis_ids);
+    Z_Free(gl_static.world.mdi_cpu_cmds);
+    Z_Free(gl_static.world.mdi_surf_mat_indices);
+    Z_Free(gl_static.world.mdi_surf_first_indices);
+    Z_Free(gl_static.world.mdi_surf_index_counts);
+    gl_static.world.mdi_face_map = NULL;
+    gl_static.world.mdi_vis_ids = NULL;
+    gl_static.world.mdi_cpu_cmds = NULL;
+    gl_static.world.mdi_surf_mat_indices = NULL;
+    gl_static.world.mdi_surf_first_indices = NULL;
+    gl_static.world.mdi_surf_index_counts = NULL;
+    gl_static.world.mdi_num_surfs = 0;
+    gl_static.world.mdi_num_mats = 0;
+    gl_static.world.mdi_pvs_words = 0;
+    gl_static.world.mdi_ready = false;
+    gl_static.hiz_valid = false;
+    memset(&gl_mdi_pass, 0, sizeof(gl_mdi_pass));
+}
+
+static void GL_WorldMdi_Build(void)
+{
+    GL_WorldMdi_Free();
+
+    const bsp_t *bsp = gl_static.world.cache;
+    if (!bsp || !bsp->models || bsp->nummodels < 1)
+        return;
+
+    /* Upload static world EBO whenever we have a static VBO + index array */
+    if (!gl_static.world.index_buffer && !gl_static.world.vertices &&
+        gl_static.world.indices && gl_static.world.num_indices > 0 && qglGenBuffers) {
+        qglGenBuffers(1, &gl_static.world.index_buffer);
+        GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_static.world.index_buffer);
+        qglBufferData(GL_ELEMENT_ARRAY_BUFFER,
+                      (GLsizeiptr)(gl_static.world.num_indices * sizeof(glIndex_t)),
+                      gl_static.world.indices, GL_STATIC_DRAW);
+        GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    }
+
+    if (!GL_WorldMdi_WantEnabled())
+        return;
+
+    if (!GL_WorldMdi_HardwareSupported() || lm.nummaps <= 0 || no_lightmaps()) {
+        Com_DPrintf("OpenGL MDI: unavailable (hw=%d lm=%d nolm=%d)\n",
+                    (int)GL_WorldMdi_HardwareSupported(), lm.nummaps, (int)no_lightmaps());
+        return;
+    }
+
+    GL_WorldMdi_EnsurePrograms();
+
+    if (bsp->numfaces <= 0)
+        return;
+
+    byte *bmodel_mask = R_Mallocz((size_t)bsp->numfaces);
+    for (int m = 1; m < bsp->nummodels; m++) {
+        const mmodel_t *mod = &bsp->models[m];
+        if (!mod->firstface || mod->numfaces <= 0)
+            continue;
+        ptrdiff_t first = mod->firstface - bsp->faces;
+        if (first < 0 || first >= bsp->numfaces)
+            continue;
+        int end = (int)min((ptrdiff_t)bsp->numfaces, first + (ptrdiff_t)mod->numfaces);
+        for (int f = (int)first; f < end; f++)
+            bmodel_mask[f] = 1;
+    }
+
+    int32_t *face_map = R_Malloc((size_t)bsp->numfaces * sizeof(int32_t));
+    for (int i = 0; i < bsp->numfaces; i++)
+        face_map[i] = -1;
+
+    uint32_t eligible = 0;
+    for (int i = 0; i < bsp->numfaces; i++) {
+        if (bmodel_mask[i])
+            continue;
+        const mface_t *surf = &bsp->faces[i];
+        if (surf->drawflags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK | SURF_WARP))
+            continue;
+        if (surf->statebits & (GLS_SKY_MASK | GLS_ALPHATEST_ENABLE | GLS_SCROLL_ENABLE |
+                               GLS_WARP_ENABLE | GLS_BLEND_MASK))
+            continue;
+        if (!(surf->statebits & GLS_TEXTURE_REPLACE))
+            continue;
+        if (!surf->light_m || !surf->texinfo || !surf->texinfo->image || surf->texinfo->next)
+            continue;
+        if (surf->numsurfedges < 3 || !surf->texinfo->image->texnum)
+            continue;
+        eligible++;
+    }
+
+    if (eligible == 0) {
+        Z_Free(bmodel_mask);
+        Z_Free(face_map);
+        return;
+    }
+
+    r_gpu_cull_surface_t *surfs = R_Mallocz((size_t)eligible * sizeof(*surfs));
+    uint32_t *surf_mats = R_Malloc((size_t)eligible * sizeof(uint32_t));
+    uint32_t *surf_first = R_Malloc((size_t)eligible * sizeof(uint32_t));
+    uint32_t *surf_count = R_Malloc((size_t)eligible * sizeof(uint32_t));
+
+    typedef struct {
+        GLuint tex;
+        GLuint lm_tex;
+        GLuint glow_tex;
+        uint32_t flags;
+    } mdi_mat_key_t;
+
+    uint32_t mat_cap = 256u;
+    uint32_t mat_count = 0;
+    glWorldMdiMat_t *mats = R_Mallocz((size_t)mat_cap * sizeof(*mats));
+    mdi_mat_key_t *mat_keys = R_Mallocz((size_t)mat_cap * sizeof(*mat_keys));
+
+    GLuint64 *res_handles = NULL;
+    uint32_t res_count = 0;
+    uint32_t res_cap = 0;
+
+    uint32_t out_idx = 0;
+    bool ok = true;
+
+    for (int i = 0; i < bsp->numfaces; i++) {
+        if (bmodel_mask[i])
+            continue;
+        const mface_t *surf = &bsp->faces[i];
+        if (surf->drawflags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK | SURF_WARP))
+            continue;
+        if (surf->statebits & (GLS_SKY_MASK | GLS_ALPHATEST_ENABLE | GLS_SCROLL_ENABLE |
+                               GLS_WARP_ENABLE | GLS_BLEND_MASK))
+            continue;
+        if (!(surf->statebits & GLS_TEXTURE_REPLACE))
+            continue;
+        if (!surf->light_m || !surf->texinfo || !surf->texinfo->image || surf->texinfo->next)
+            continue;
+        if (surf->numsurfedges < 3 || !surf->texinfo->image->texnum)
+            continue;
+
+        image_t *img = surf->texinfo->image;
+        int lm_idx = (int)(surf->light_m - lm.lightmaps);
+        if (lm_idx < 0 || lm_idx >= lm.nummaps || !lm.texnums[lm_idx])
+            continue;
+
+        uint32_t mflags = 0;
+        if (img->texnum2)
+            mflags |= 1u;
+        if (surf->statebits & GLS_INTENSITY_ENABLE)
+            mflags |= 2u;
+
+        mdi_mat_key_t mk = { img->texnum, lm.texnums[lm_idx], img->texnum2, mflags };
+        uint32_t mat_idx = UINT32_MAX;
+        for (uint32_t m = 0; m < mat_count; m++) {
+            if (mat_keys[m].tex == mk.tex && mat_keys[m].lm_tex == mk.lm_tex &&
+                mat_keys[m].glow_tex == mk.glow_tex && mat_keys[m].flags == mk.flags) {
+                mat_idx = m;
+                break;
+            }
+        }
+        if (mat_idx == UINT32_MAX) {
+            GLuint64 h_tex = GL_WorldMdi_MakeResident(mk.tex, &res_handles, &res_count, &res_cap);
+            GLuint64 h_lm = GL_WorldMdi_MakeResident(mk.lm_tex, &res_handles, &res_count, &res_cap);
+            GLuint64 h_glow = mk.glow_tex
+                ? GL_WorldMdi_MakeResident(mk.glow_tex, &res_handles, &res_count, &res_cap) : 0;
+            if (!h_tex || !h_lm) {
+                ok = false;
+                break;
+            }
+            img->bindless_locked = true;
+            lm.bindless_locked[lm_idx] = true;
+
+            if (mat_count >= mat_cap) {
+                uint32_t new_cap = mat_cap * 2u;
+                glWorldMdiMat_t *gm = R_Mallocz((size_t)new_cap * sizeof(*gm));
+                mdi_mat_key_t *gk = R_Mallocz((size_t)new_cap * sizeof(*gk));
+                memcpy(gm, mats, (size_t)mat_count * sizeof(*gm));
+                memcpy(gk, mat_keys, (size_t)mat_count * sizeof(*gk));
+                Z_Free(mats);
+                Z_Free(mat_keys);
+                mats = gm;
+                mat_keys = gk;
+                mat_cap = new_cap;
+            }
+            mat_idx = mat_count++;
+            mat_keys[mat_idx] = mk;
+            mats[mat_idx].tex_handle = h_tex;
+            mats[mat_idx].lm_handle = h_lm;
+            mats[mat_idx].glow_handle = h_glow;
+            mats[mat_idx].flags = mflags;
+            mats[mat_idx].pad = 0;
+        }
+
+        vec3_t bmin, bmax;
+        ClearBounds(bmin, bmax);
+        const msurfedge_t *se = surf->firstsurfedge;
+        for (int e = 0; e < surf->numsurfedges; e++, se++) {
+            const medge_t *edge = bsp->edges + se->edge;
+            const mvertex_t *vert = bsp->vertices + edge->v[se->vert];
+            AddPointToBounds(vert->point, bmin, bmax);
+        }
+
+        uint32_t first_idx = surf->firstindex;
+        uint32_t idx_cnt = (uint32_t)((surf->numsurfedges - 2) * 3);
+
+        r_gpu_cull_surface_t *cs = &surfs[out_idx];
+        cs->bounds_min[0] = bmin[0];
+        cs->bounds_min[1] = bmin[1];
+        cs->bounds_min[2] = bmin[2];
+        memcpy(&cs->bounds_min[3], &first_idx, sizeof(uint32_t));
+        cs->bounds_max[0] = bmax[0];
+        cs->bounds_max[1] = bmax[1];
+        cs->bounds_max[2] = bmax[2];
+        memcpy(&cs->bounds_max[3], &idx_cnt, sizeof(uint32_t));
+        if (surf->plane) {
+            if (surf->drawflags & DSURF_PLANEBACK) {
+                cs->plane[0] = -surf->plane->normal[0];
+                cs->plane[1] = -surf->plane->normal[1];
+                cs->plane[2] = -surf->plane->normal[2];
+                cs->plane[3] = -surf->plane->dist;
+            } else {
+                cs->plane[0] = surf->plane->normal[0];
+                cs->plane[1] = surf->plane->normal[1];
+                cs->plane[2] = surf->plane->normal[2];
+                cs->plane[3] = surf->plane->dist;
+            }
+            cs->draw_flags = R_GPU_CULL_FLAG_BACKFACE;
+        } else {
+            cs->draw_flags = 0;
+        }
+        cs->material_index = mat_idx;
+        cs->vertex_offset = 0;
+        cs->batch_id = (uint32_t)i;
+
+        surf_mats[out_idx] = mat_idx;
+        surf_first[out_idx] = first_idx;
+        surf_count[out_idx] = idx_cnt;
+        face_map[i] = (int32_t)out_idx;
+        out_idx++;
+    }
+
+    Z_Free(bmodel_mask);
+    Z_Free(mat_keys);
+
+    if (!ok || out_idx == 0 || mat_count == 0) {
+        Com_WPrintf("OpenGL MDI: build aborted (ok=%d surfs=%u mats=%u)\n",
+                    (int)ok, out_idx, mat_count);
+        if (res_handles && qglMakeTextureHandleNonResidentARB) {
+            for (uint32_t r = 0; r < res_count; r++)
+                qglMakeTextureHandleNonResidentARB(res_handles[r]);
+        }
+        Z_Free(res_handles);
+        Z_Free(mats);
+        Z_Free(surfs);
+        Z_Free(surf_mats);
+        Z_Free(surf_first);
+        Z_Free(surf_count);
+        Z_Free(face_map);
+        return;
+    }
+
+    uint32_t pvs_words = (out_idx + 31u) >> 5u;
+
+    qglGenBuffers(1, &gl_static.world.mdi_mat_ssbo);
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.world.mdi_mat_ssbo);
+    qglBufferData(GL_SHADER_STORAGE_BUFFER,
+                  (GLsizeiptr)((size_t)mat_count * sizeof(glWorldMdiMat_t)),
+                  mats, GL_STATIC_DRAW);
+
+    qglGenBuffers(1, &gl_static.world.mdi_surf_ssbo);
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.world.mdi_surf_ssbo);
+    qglBufferData(GL_SHADER_STORAGE_BUFFER,
+                  (GLsizeiptr)((size_t)out_idx * sizeof(r_gpu_cull_surface_t)),
+                  surfs, GL_STATIC_DRAW);
+
+    qglGenBuffers(GL_RING_FRAMES, gl_static.world.mdi_cmd_buf);
+    qglGenBuffers(GL_RING_FRAMES, gl_static.world.mdi_count_buf);
+    qglGenBuffers(GL_RING_FRAMES, gl_static.world.mdi_pvs_ssbo);
+    qglGenBuffers(GL_RING_FRAMES, gl_static.world.mdi_uniform_ssbo);
+    for (unsigned s = 0; s < GL_RING_FRAMES; s++) {
+        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.world.mdi_cmd_buf[s]);
+        qglBufferData(GL_SHADER_STORAGE_BUFFER,
+                      (GLsizeiptr)((size_t)out_idx * sizeof(r_draw_indexed_indirect_cmd_t)),
+                      NULL, GL_DYNAMIC_DRAW);
+
+        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.world.mdi_count_buf[s]);
+        uint32_t zero_count = 0;
+        qglBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(uint32_t),
+                      &zero_count, GL_DYNAMIC_DRAW);
+
+        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.world.mdi_pvs_ssbo[s]);
+        qglBufferData(GL_SHADER_STORAGE_BUFFER,
+                      (GLsizeiptr)((size_t)out_idx * sizeof(uint32_t)),
+                      NULL, GL_STREAM_DRAW);
+
+        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.world.mdi_uniform_ssbo[s]);
+        qglBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(r_gpu_cull_uniform_t),
+                      NULL, GL_STREAM_DRAW);
+    }
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+    Z_Free(mats);
+    Z_Free(surfs);
+
+    gl_static.world.mdi_num_surfs = out_idx;
+    gl_static.world.mdi_num_mats = mat_count;
+    gl_static.world.mdi_pvs_words = pvs_words;
+    gl_static.world.mdi_face_map = face_map;
+    gl_static.world.mdi_vis_ids = R_Malloc((size_t)out_idx * sizeof(uint32_t));
+    gl_static.world.mdi_cpu_cmds = R_Malloc((size_t)out_idx * sizeof(r_draw_indexed_indirect_cmd_t));
+    gl_static.world.mdi_surf_mat_indices = surf_mats;
+    gl_static.world.mdi_surf_first_indices = surf_first;
+    gl_static.world.mdi_surf_index_counts = surf_count;
+    gl_static.world.mdi_resident_handles = res_handles;
+    gl_static.world.mdi_num_resident = res_count;
+    gl_static.world.mdi_ready = true;
+
+    Com_DPrintf("OpenGL MDI: %u opaque world surfaces, %u bindless materials (%u handles, indirect_count=%d)\n",
+                out_idx, mat_count, res_count, qglMultiDrawElementsIndirectCount ? 1 : 0);
+}
+
+bool GL_WorldMdi_IsReady(void)
+{
+    if (!GL_WorldMdi_WantEnabled())
+        return false;
+    if (!gl_static.world.mdi_ready) {
+        if (gl_static.world.cache && gl_static.world.index_buffer &&
+            GL_WorldMdi_HardwareSupported() && lm.nummaps > 0 && !no_lightmaps()) {
+            GL_WorldMdi_Build();
+        }
+        if (!gl_static.world.mdi_ready)
+            return false;
+    }
+    if (gl_lightmap->integer || gl_fullbright->integer || gl_vertexlight->integer)
+        return false;
+    if (gl_showtris->integer & SHOWTRIS_WORLD)
+        return false;
+#if USE_DEBUG
+    if (gl_nobind->integer)
+        return false;
+#endif
+    return true;
+}
+
+int32_t GL_WorldMdi_FaceIndex(const mface_t *surf)
+{
+    const bsp_t *bsp = gl_static.world.cache;
+    if (!bsp || !gl_static.world.mdi_face_map || !surf)
+        return -1;
+    ptrdiff_t idx = surf - bsp->faces;
+    if (idx < 0 || idx >= bsp->numfaces)
+        return -1;
+    return gl_static.world.mdi_face_map[idx];
+}
+
+void GL_WorldMdi_BeginPass(void)
+{
+    memset(&gl_mdi_pass, 0, sizeof(gl_mdi_pass));
+    gl_mdi_pass.active = true;
+}
+
+void GL_WorldMdi_AddFace(const mface_t *surf, int32_t mdi_idx)
+{
+    if (!gl_mdi_pass.active || mdi_idx < 0 || (uint32_t)mdi_idx >= gl_static.world.mdi_num_surfs)
+        return;
+
+    uint32_t uidx = (uint32_t)mdi_idx;
+    uint32_t numtris = (uint32_t)(surf->numsurfedges - 2);
+    gl_mdi_pass.face_count++;
+    gl_mdi_pass.tri_count += numtris;
+
+    if (surf->dlightframe == glr.active_dlightframe)
+        gl_mdi_pass.dlight_bits |= surf->dlightbits;
+
+    const bool use_gpu_cull = r_gpu_cull && r_gpu_cull->integer >= 1 &&
+                              gl_static.mdi_cull_program != 0;
+    if (use_gpu_cull) {
+        if (gl_mdi_pass.vis_count < gl_static.world.mdi_num_surfs)
+            gl_static.world.mdi_vis_ids[gl_mdi_pass.vis_count++] = uidx;
+    } else if (gl_mdi_pass.cmd_count < gl_static.world.mdi_num_surfs) {
+        r_draw_indexed_indirect_cmd_t *cmd = &gl_static.world.mdi_cpu_cmds[gl_mdi_pass.cmd_count++];
+        cmd->index_count = gl_static.world.mdi_surf_index_counts[uidx];
+        cmd->instance_count = 1u;
+        cmd->first_index = gl_static.world.mdi_surf_first_indices[uidx];
+        cmd->vertex_offset = 0;
+        cmd->first_instance = gl_static.world.mdi_surf_mat_indices[uidx];
+    }
+}
+
+void GL_WorldMdi_FlushPass(void)
+{
+    if (!gl_mdi_pass.active || gl_mdi_pass.face_count == 0) {
+        gl_mdi_pass.active = false;
+        return;
+    }
+
+    const unsigned ring = glr.drawframe % GL_RING_FRAMES;
+    const GLuint cmd_buf = gl_static.world.mdi_cmd_buf[ring];
+    const GLuint count_buf = gl_static.world.mdi_count_buf[ring];
+    const GLuint pvs_ssbo = gl_static.world.mdi_pvs_ssbo[ring];
+    const GLuint uniform_ssbo = gl_static.world.mdi_uniform_ssbo[ring];
+
+    const bool use_gpu_cull = r_gpu_cull && r_gpu_cull->integer >= 1 &&
+                              gl_static.mdi_cull_program != 0;
+    const bool use_indirect_count = use_gpu_cull &&
+                                    qglMultiDrawElementsIndirectCount != NULL &&
+                                    count_buf != 0;
+    GLsizei draw_count = 0;
+
+    if (use_gpu_cull) {
+        if (gl_mdi_pass.vis_count == 0) {
+            gl_mdi_pass.active = false;
+            return;
+        }
+        r_gpu_cull_uniform_t u;
+        memset(&u, 0, sizeof(u));
+        R_GpuCull_ExtractFrustumPlanes(gls.u_block.m_view_proj, u.frustum_planes);
+        const bool use_hiz = (r_gpu_cull->integer >= 2) && gl_static.hiz_valid && gl_static.hiz_tex != 0;
+        if (use_hiz) {
+            memcpy(u.view_proj, gl_static.hiz_prev_view_proj, sizeof(u.view_proj));
+            u.hiz_width = GL_HIZ_WIDTH;
+            u.hiz_height = GL_HIZ_HEIGHT;
+            u.hiz_mip_count = (uint32_t)GL_HIZ_MIPS;
+        } else {
+            memcpy(u.view_proj, gls.u_block.m_view_proj, sizeof(u.view_proj));
+        }
+        if (use_indirect_count)
+            u.hiz_mip_count |= 0x80000000u;
+        VectorCopy(glr.fd.vieworg, u.view_origin);
+        u.view_origin[3] = use_hiz ? 2.0f : 1.0f;
+        u.surface_count = gl_mdi_pass.vis_count;
+
+        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, uniform_ssbo);
+        qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(u), &u);
+
+        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, pvs_ssbo);
+        qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                         (GLsizeiptr)((size_t)gl_mdi_pass.vis_count * sizeof(uint32_t)),
+                         gl_static.world.mdi_vis_ids);
+
+        if (use_indirect_count) {
+            uint32_t zero = 0;
+            qglBindBuffer(GL_SHADER_STORAGE_BUFFER, count_buf);
+            qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(zero), &zero);
+        }
+        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+        qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, uniform_ssbo);
+        qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gl_static.world.mdi_surf_ssbo);
+        qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, pvs_ssbo);
+        qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, cmd_buf);
+        qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, count_buf);
+        if (use_hiz) {
+            GL_ForceTexture(TMU_TEXTURE, gl_static.hiz_tex);
+            if (qglBindSampler)
+                qglBindSampler(TMU_TEXTURE, 0);
+        }
+
+        qglUseProgram(gl_static.mdi_cull_program);
+        qglDispatchCompute((gl_mdi_pass.vis_count + 63u) / 64u, 1u, 1u);
+        qglMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+        draw_count = (GLsizei)gl_mdi_pass.vis_count;
+    } else {
+        if (gl_mdi_pass.cmd_count == 0) {
+            gl_mdi_pass.active = false;
+            return;
+        }
+        qglBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmd_buf);
+        qglBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0,
+                         (GLsizeiptr)((size_t)gl_mdi_pass.cmd_count * sizeof(r_draw_indexed_indirect_cmd_t)),
+                         gl_static.world.mdi_cpu_cmds);
+        draw_count = (GLsizei)gl_mdi_pass.cmd_count;
+    }
+
+    glStateBits_t state = GLS_TEXTURE_REPLACE | GLS_LIGHTMAP_ENABLE | glr.fog_bits;
+    if (glr.framebuffer_bound && gl_bloom->integer && gl_static.postfx_bloom_mrt)
+        state |= GLS_BLOOM_GENERATE;
+    if ((gl_mdi_pass.dlight_bits || GL_Shadow_SunActive()) && glr.ppl_bits) {
+        glr.ppl_dlight_bits = gl_mdi_pass.dlight_bits;
+        glr.ppl_dlight_receiver_key = 0;
+        state |= glr.ppl_bits;
+    }
+
+    GL_BindArrays(VA_3D);
+    GL_ExtBits(GLSEXT_BINDLESS_WORLD);
+    /* Force shader rebind if compute shader changed active GL program */
+    gls.program_ext_bits = UINT64_MAX;
+    GL_StateBits(state);
+    GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_LMTC | GLA_NORMAL);
+    GL_LoadUniforms();
+    GL_LoadLights();
+
+    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, SSBO_WORLD_BINDLESS, gl_static.world.mdi_mat_ssbo);
+    GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_static.world.index_buffer);
+    qglBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmd_buf);
+
+    if (use_indirect_count) {
+        qglBindBuffer(GL_PARAMETER_BUFFER, count_buf);
+        qglMultiDrawElementsIndirectCount(GL_TRIANGLES, QGL_INDEX_TYPE, NULL, 0, draw_count, 0);
+        qglBindBuffer(GL_PARAMETER_BUFFER, 0);
+    } else {
+        qglMultiDrawElementsIndirect(GL_TRIANGLES, QGL_INDEX_TYPE, NULL, draw_count, 0);
+    }
+
+    qglBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+    GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    GL_ExtBits(GLSEXT_NONE);
+
+    c.facesDrawn += (int)gl_mdi_pass.face_count;
+    c.facesTris += (int)gl_mdi_pass.tri_count;
+    c.trisDrawn += (int)gl_mdi_pass.tri_count;
+    c.batchesDrawn++;
+
+    gl_mdi_pass.active = false;
+}
+
+void GL_WorldMdi_BuildHiZ(void)
+{
+    if (!gl_static.world.mdi_ready || !GL_WorldMdi_WantEnabled() ||
+        !r_gpu_cull || r_gpu_cull->integer < 2 ||
+        !glr.framebuffer_bound || !gl_static.postfx_dof ||
+        !gl_static.hiz_build_program || !gl_static.hiz_mip_program ||
+        !qglBindImageTexture) {
+        gl_static.hiz_valid = false;
+        return;
+    }
+
+    if (!gl_static.hiz_tex) {
+        qglGenTextures(1, &gl_static.hiz_tex);
+        GL_ForceTexture(TMU_TEXTURE, gl_static.hiz_tex);
+        int w = GL_HIZ_WIDTH, h = GL_HIZ_HEIGHT;
+        for (int mip = 0; mip < GL_HIZ_MIPS; mip++) {
+            qglTexImage2D(GL_TEXTURE_2D, mip, GL_R32F, w, h, 0, GL_RED, GL_FLOAT, NULL);
+            w = max(w >> 1, 1);
+            h = max(h >> 1, 1);
+        }
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, GL_HIZ_MIPS - 1);
+    }
+
+    /* Unbind FBO_SCENE before sampling TEXNUM_PP_DEPTH so drivers resolve
+     * hardware depth compression cleanly without an FBO attachment feedback hazard. */
+    qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+    qglMemoryBarrier(GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_DEPTH);
+    if (qglBindSampler)
+        qglBindSampler(TMU_TEXTURE, 0);
+    qglBindImageTexture(0, gl_static.hiz_tex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
+    qglUseProgram(gl_static.hiz_build_program);
+    qglDispatchCompute((GL_HIZ_WIDTH + 7) / 8, (GL_HIZ_HEIGHT + 7) / 8, 1);
+    qglMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+
+    /* Build conservative MAX depth mip chain (mip 1 .. GL_HIZ_MIPS - 1) */
+    qglUseProgram(gl_static.hiz_mip_program);
+    int w = GL_HIZ_WIDTH >> 1;
+    int h = GL_HIZ_HEIGHT >> 1;
+    for (int mip = 1; mip < GL_HIZ_MIPS; mip++) {
+        qglBindImageTexture(0, gl_static.hiz_tex, mip - 1, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
+        qglBindImageTexture(1, gl_static.hiz_tex, mip, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
+        qglDispatchCompute((w + 7) / 8, (h + 7) / 8, 1);
+        qglMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+        w = max(w >> 1, 1);
+        h = max(h >> 1, 1);
+    }
+    qglMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+
+    GL_ForceTexture(TMU_TEXTURE, 0);
+    qglBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
+    qglBindImageTexture(1, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
+    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE);
+
+    memcpy(gl_static.hiz_prev_view_proj, gls.u_block.m_view_proj, sizeof(gl_static.hiz_prev_view_proj));
+    gl_static.hiz_valid = true;
+
+    GL_RestoreShaderProgram();
+}
+
+bool GL_EnsureInstanceSsbo(size_t required_bytes)
+{
+    if (!(gl_config.caps & QGL_CAP_SHADER_STORAGE) || !qglGenBuffers || required_bytes == 0)
+        return false;
+    if (!gl_static.instance_ssbo)
+        qglGenBuffers(1, &gl_static.instance_ssbo);
+    if (!gl_static.instance_ssbo)
+        return false;
+    if (required_bytes > gl_static.instance_ssbo_size) {
+        size_t alloc_bytes = (required_bytes + 65535u) & ~((size_t)65535u);
+        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_static.instance_ssbo);
+        qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)alloc_bytes, NULL, GL_STREAM_DRAW);
+        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        gl_static.instance_ssbo_size = alloc_bytes;
+    }
+    return true;
+}
+
+void GL_ShutdownGpuDriven(void)
+{
+    GL_WorldMdi_Free();
+    if (gl_static.mdi_cull_program) {
+        qglDeleteProgram(gl_static.mdi_cull_program);
+        gl_static.mdi_cull_program = 0;
+    }
+    if (gl_static.hiz_build_program) {
+        qglDeleteProgram(gl_static.hiz_build_program);
+        gl_static.hiz_build_program = 0;
+    }
+    if (gl_static.hiz_mip_program) {
+        qglDeleteProgram(gl_static.hiz_mip_program);
+        gl_static.hiz_mip_program = 0;
+    }
+    if (gl_static.hiz_tex) {
+        qglDeleteTextures(1, &gl_static.hiz_tex);
+        gl_static.hiz_tex = 0;
+    }
+    if (gl_static.instance_ssbo) {
+        qglDeleteBuffers(1, &gl_static.instance_ssbo);
+        gl_static.instance_ssbo = 0;
+        gl_static.instance_ssbo_size = 0;
+    }
+    gl_static.mdi_programs_attempted = false;
+    gl_static.hiz_valid = false;
+}
+
+void GL_ShutdownGpuLightmaps(void)
+{
+    GL_GpuLm_FreeMapData();
+    if (gl_gpu_lm.program_ldr) {
+        qglDeleteProgram(gl_gpu_lm.program_ldr);
+        gl_gpu_lm.program_ldr = 0;
+    }
+    if (gl_gpu_lm.program_hdr) {
+        qglDeleteProgram(gl_gpu_lm.program_hdr);
+        gl_gpu_lm.program_hdr = 0;
+    }
+    gl_gpu_lm.programs_attempted = false;
+}
+
+static bool GL_GpuLm_BuildMapData(void)
+{
+    GL_GpuLm_FreeMapData();
+
+    if (!r_gpu_lightstyles || !r_gpu_lightstyles->integer ||
+        !GL_GpuLm_HardwareSupported() || !gl_static.world.cache || !lm.nummaps) {
+        return false;
+    }
+
+    if (!gl_gpu_lm.programs_attempted) {
+        gl_gpu_lm.programs_attempted = true;
+        gl_gpu_lm.program_ldr = GL_GpuLm_CompileProgram(false);
+        gl_gpu_lm.program_hdr = GL_GpuLm_CompileProgram(true);
+    }
+
+    GLuint prog = lm.is_hdr ? gl_gpu_lm.program_hdr : gl_gpu_lm.program_ldr;
+    if (!prog)
+        return false;
+
+    const bsp_t *bsp = gl_static.world.cache;
+    uint32_t face_count = 0;
+    uint32_t anim_count = 0;
+    size_t total_luxels = 0;
+
+    for (int i = 0; i < bsp->numfaces; i++) {
+        const mface_t *surf = &bsp->faces[i];
+        if (!surf->light_m || !surf->lightmap || !surf->numstyles)
+            continue;
+        size_t fl = (size_t)surf->lm_width * (size_t)surf->lm_height * (size_t)surf->numstyles;
+        if (total_luxels + fl > (64u * 1024u * 1024u) / sizeof(uint32_t))
+            return false;
+        total_luxels += fl;
+        face_count++;
+        if (surf->numstyles > 1 || surf->styles[0] != 0)
+            anim_count++;
+    }
+
+    if (face_count == 0 || total_luxels == 0)
+        return false;
+
+    gl_gpu_lm_face_t *faces = R_Malloc(face_count * sizeof(*faces));
+    mface_t **face_ptrs = R_Malloc(face_count * sizeof(*face_ptrs));
+    uint32_t *anim = anim_count ? R_Malloc(anim_count * sizeof(*anim)) : NULL;
+    uint32_t *luxels = R_Malloc(total_luxels * sizeof(uint32_t));
+
+    uint32_t fi = 0;
+    uint32_t ai = 0;
+    size_t loff = 0;
+    for (int i = 0; i < bsp->numfaces; i++) {
+        mface_t *surf = &bsp->faces[i];
+        if (!surf->light_m || !surf->lightmap || !surf->numstyles)
+            continue;
+
+        const uint32_t w = (uint32_t)surf->lm_width;
+        const uint32_t h = (uint32_t)surf->lm_height;
+        const uint32_t ns = (uint32_t)min(surf->numstyles, MAX_LIGHTMAPS);
+        const bool hdr_src = lm.is_hdr && surf->lightmap_hdr != NULL;
+        const size_t nlux = (size_t)w * (size_t)h * (size_t)ns;
+
+        uint32_t packed = 0;
+        for (uint32_t s = 0; s < ns; s++) {
+            packed |= ((uint32_t)surf->styles[s]) << (s * 8u);
+        }
+
+        faces[fi] = (gl_gpu_lm_face_t) {
+            .atlas_x = (uint32_t)surf->light_s,
+            .atlas_y = (uint32_t)surf->light_t,
+            .width = w,
+            .height = h,
+            .luxel_offset = (uint32_t)loff,
+            .num_styles_flags = ns | (hdr_src ? 0x80000000u : 0u),
+            .packed_styles = packed,
+            .page_index = (uint32_t)(surf->light_m - lm.lightmaps),
+        };
+        face_ptrs[fi] = surf;
+        if (ns > 1 || surf->styles[0] != 0)
+            anim[ai++] = fi;
+
+        if (hdr_src) {
+            memcpy(luxels + loff, surf->lightmap_hdr, nlux * sizeof(uint32_t));
+        } else {
+            const byte *src = surf->lightmap;
+            uint32_t *dst = luxels + loff;
+            for (size_t k = 0; k < nlux; k++, src += 3) {
+                dst[k] = (uint32_t)src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16);
+            }
+        }
+        loff += nlux;
+        fi++;
+    }
+
+    GL_ClearErrors();
+    qglGenBuffers(1, &gl_gpu_lm.face_ssbo);
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_gpu_lm.face_ssbo);
+    qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)(face_count * sizeof(*faces)),
+                  faces, GL_STATIC_DRAW);
+
+    qglGenBuffers(1, &gl_gpu_lm.luxel_ssbo);
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_gpu_lm.luxel_ssbo);
+    qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)(total_luxels * sizeof(uint32_t)),
+                  luxels, GL_STATIC_DRAW);
+
+    qglGenBuffers(1, &gl_gpu_lm.params_ssbo);
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_gpu_lm.params_ssbo);
+    qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)sizeof(gl_gpu_lm_params_t),
+                  NULL, GL_DYNAMIC_DRAW);
+
+    qglGenBuffers(1, &gl_gpu_lm.tile_ssbo);
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    Z_Free(luxels);
+
+    if (GL_ShowErrors("GL_GpuLm_BuildMapData")) {
+        Z_Free(faces);
+        Z_Free(face_ptrs);
+        Z_Free(anim);
+        GL_GpuLm_FreeMapData();
+        return false;
+    }
+
+    gl_gpu_lm.faces = faces;
+    gl_gpu_lm.face_ptrs = face_ptrs;
+    gl_gpu_lm.num_faces = face_count;
+    gl_gpu_lm.animated_indices = anim;
+    gl_gpu_lm.num_animated = anim_count;
+    gl_gpu_lm.is_hdr = lm.is_hdr;
+    gl_gpu_lm.cached_styles_valid = false;
+    gl_gpu_lm.active = true;
+
+    // Free large CPU lightmap page buffers now that GPU compute owns updates (PERF-08).
+    for (int p = 0; p < lm.nummaps; p++) {
+        Z_Free(lm.lightmaps[p].buffer);
+        lm.lightmaps[p].buffer = NULL;
+    }
+
+    Com_DPrintf("GL_GpuLm: active faces=%u animated=%u luxels=%zu (%s)\n",
+                face_count, anim_count, total_luxels, lm.is_hdr ? "RGBA16F" : "RGBA8");
+    return true;
+}
+
+static bool GL_GpuLm_EnsureTileScratch(size_t need_u32)
+{
+    if (need_u32 <= gl_gpu_lm.tile_scratch_cap)
+        return true;
+    size_t cap = max(need_u32, (size_t)2048u);
+    uint32_t *nb = R_Malloc(cap * sizeof(uint32_t));
+    if (gl_gpu_lm.tile_scratch && gl_gpu_lm.tile_scratch_cap)
+        memcpy(nb, gl_gpu_lm.tile_scratch, gl_gpu_lm.tile_scratch_cap * sizeof(uint32_t));
+    Z_Free(gl_gpu_lm.tile_scratch);
+    gl_gpu_lm.tile_scratch = nb;
+    gl_gpu_lm.tile_scratch_cap = cap;
+    return true;
+}
+
+static void GL_GpuLm_DispatchUpdates(void)
+{
+    if (!gl_gpu_lm.active || !glr.fd.lightstyles || !lm.nummaps)
+        return;
+
+    gl_gpu_lm_params_t params;
+    bool style_changed[MAX_LIGHTSTYLES];
+    bool any_style_changed = false;
+    for (int i = 0; i < MAX_LIGHTSTYLES; i++) {
+        const lightstyle_t *st = LIGHT_STYLE(i);
+        float w = st->white;
+        params.weights[i] = w;
+        bool diff = !gl_gpu_lm.cached_styles_valid || fabsf(w - gl_gpu_lm.cached_styles[i]) > 0.0001f;
+        style_changed[i] = diff;
+        if (diff)
+            any_style_changed = true;
+    }
+
+    const bool gains_changed = !gl_gpu_lm.cached_styles_valid ||
+                               gl_gpu_lm.cached_shift != gl_static.lightmap_shift ||
+                               gl_gpu_lm.cached_cap != gl_static.map_overbright_cap ||
+                               fabsf(gl_gpu_lm.cached_scale - lm.scale) > 0.0001f;
+
+    if (!any_style_changed && !gains_changed)
+        return;
+
+    const bool rebuild_all = gains_changed || style_changed[0];
+    const uint32_t scan_count = rebuild_all ? gl_gpu_lm.num_faces : gl_gpu_lm.num_animated;
+
+    // Count tiles per lightmap page so we can batch into one compute dispatch per dirty page.
+    uint32_t page_tile_counts[LM_MAX_LIGHTMAPS];
+    memset(page_tile_counts, 0, sizeof(page_tile_counts));
+    uint32_t total_tiles = 0;
+
+    for (uint32_t idx = 0; idx < scan_count; idx++) {
+        uint32_t fi = rebuild_all ? idx : gl_gpu_lm.animated_indices[idx];
+        const gl_gpu_lm_face_t *f = &gl_gpu_lm.faces[fi];
+        if (!rebuild_all) {
+            uint32_t ns = f->num_styles_flags & 0xFFu;
+            bool dirty = false;
+            for (uint32_t s = 0; s < ns; s++) {
+                uint32_t st = (f->packed_styles >> (s * 8u)) & 0xFFu;
+                if (style_changed[st]) {
+                    dirty = true;
+                    break;
+                }
+            }
+            if (!dirty)
+                continue;
+        }
+        uint32_t tw = (f->width + 7u) >> 3;
+        uint32_t th = (f->height + 7u) >> 3;
+        uint32_t nt = tw * th;
+        if (f->page_index < (uint32_t)lm.nummaps) {
+            page_tile_counts[f->page_index] += nt;
+            total_tiles += nt;
+        }
+    }
+
+    for (int i = 0; i < MAX_LIGHTSTYLES; i++)
+        gl_gpu_lm.cached_styles[i] = params.weights[i];
+    gl_gpu_lm.cached_shift = gl_static.lightmap_shift;
+    gl_gpu_lm.cached_cap = gl_static.map_overbright_cap;
+    gl_gpu_lm.cached_scale = lm.scale;
+    gl_gpu_lm.cached_styles_valid = true;
+
+    if (total_tiles == 0)
+        return;
+
+    uint32_t page_offsets[LM_MAX_LIGHTMAPS];
+    uint32_t page_write[LM_MAX_LIGHTMAPS];
+    uint32_t running = 0;
+    for (int p = 0; p < lm.nummaps; p++) {
+        page_offsets[p] = running;
+        page_write[p] = running;
+        running += page_tile_counts[p];
+    }
+
+    GL_GpuLm_EnsureTileScratch((size_t)total_tiles * 2u);
+    uint32_t *tiles = gl_gpu_lm.tile_scratch;
+
+    for (uint32_t idx = 0; idx < scan_count; idx++) {
+        uint32_t fi = rebuild_all ? idx : gl_gpu_lm.animated_indices[idx];
+        const gl_gpu_lm_face_t *f = &gl_gpu_lm.faces[fi];
+        if (f->page_index >= (uint32_t)lm.nummaps)
+            continue;
+        if (!rebuild_all) {
+            uint32_t ns = f->num_styles_flags & 0xFFu;
+            bool dirty = false;
+            for (uint32_t s = 0; s < ns; s++) {
+                uint32_t st = (f->packed_styles >> (s * 8u)) & 0xFFu;
+                if (style_changed[st]) {
+                    dirty = true;
+                    break;
+                }
+            }
+            if (!dirty)
+                continue;
+        }
+        uint32_t tw = (f->width + 7u) >> 3;
+        uint32_t th = (f->height + 7u) >> 3;
+        uint32_t wpos = page_write[f->page_index];
+        for (uint32_t ty = 0; ty < th; ty++) {
+            for (uint32_t tx = 0; tx < tw; tx++) {
+                tiles[wpos * 2u + 0u] = fi;
+                tiles[wpos * 2u + 1u] = (tx << 16) | ty;
+                wpos++;
+            }
+        }
+        page_write[f->page_index] = wpos;
+    }
+
+    glCpuProfileGuard_t cpu = GL_ProfileCpuBegin(GL_CPU_PROFILE_UPLOAD_LIGHTMAPS);
+    glDebugGroup_t debug_group = GL_DebugGroupBegin("gpu lightmap compose");
+    glGpuProfileGuard_t gpu = GL_ProfileGpuBegin(GL_GPU_PROFILE_LIGHTMAP_UPDATE);
+
+    params.shift = gl_static.lightmap_shift;
+    params.cap = gl_static.map_overbright_cap;
+    params.scale = lm.scale;
+
+    GLuint prog = gl_gpu_lm.is_hdr ? gl_gpu_lm.program_hdr : gl_gpu_lm.program_ldr;
+    GLenum img_fmt = gl_gpu_lm.is_hdr ? GL_RGBA16F : GL_RGBA8;
+
+    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, gl_gpu_lm.face_ssbo);
+    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, gl_gpu_lm.luxel_ssbo);
+    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gl_gpu_lm.tile_ssbo);
+    qglBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, gl_gpu_lm.params_ssbo);
+    qglUseProgram(prog);
+
+    for (int p = 0; p < lm.nummaps; p++) {
+        uint32_t nt = page_tile_counts[p];
+        if (!nt)
+            continue;
+
+        size_t tile_bytes = (size_t)nt * 2u * sizeof(uint32_t);
+        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_gpu_lm.tile_ssbo);
+        if (tile_bytes > gl_gpu_lm.tile_ssbo_cap) {
+            size_t new_cap = max(tile_bytes, (size_t)16384u);
+            qglBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)new_cap, NULL, GL_DYNAMIC_DRAW);
+            gl_gpu_lm.tile_ssbo_cap = new_cap;
+        }
+        qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)tile_bytes,
+                         tiles + (size_t)page_offsets[p] * 2u);
+
+        params.num_tiles = nt;
+        qglBindBuffer(GL_SHADER_STORAGE_BUFFER, gl_gpu_lm.params_ssbo);
+        qglBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr)sizeof(params), &params);
+
+        qglBindImageTexture(0, lm.texnums[p], 0, GL_FALSE, 0, GL_WRITE_ONLY, img_fmt);
+        qglDispatchCompute(nt, 1, 1);
+        c.lightTexels += (int)(nt * 64u);
+    }
+
+    qglBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    qglMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+    GL_RestoreShaderProgram();
+
+    GL_ProfileGpuEnd(&gpu);
+    GL_DebugGroupEnd(&debug_group);
+    GL_ProfileCpuEnd(&cpu);
+}
 
 /*
 =============================================================================
@@ -339,13 +1874,29 @@ static void update_dynamic_lightmap(mface_t *surf)
     m->maxs[1] = max(m->maxs[1], t1);
 }
 
-// updates lightmaps in RAM
+static void LM_RebuildSurfaces(void);
+static bool no_lightmaps(void);
+
+// updates lightmaps in RAM (skipped when PERF-08 GPU compute lightstyles is active)
 void GL_PushLights(mface_t *surf)
 {
     const lightstyle_t *style;
     int i;
 
     if (!surf->light_m) {
+        return;
+    }
+
+    if (gl_gpu_lm.active) {
+        if (r_gpu_lightstyles && r_gpu_lightstyles->integer &&
+            gl_backend->use_per_pixel_lighting()) {
+            return;
+        }
+        // Live rollback to CPU path: restore CPU buffers and rebuild once.
+        LM_RebuildSurfaces();
+    }
+
+    if (!surf->light_m->buffer) {
         return;
     }
 
@@ -373,12 +1924,25 @@ static void clear_dirty_region(lightmap_t *m)
     m->maxs[1] = 0;
 }
 
-// uploads dirty lightmap regions to GL
+// uploads dirty lightmap regions to GL (or runs PERF-08 GPU compute lightstyles)
 void GL_UploadLightmaps(void)
 {
     lightmap_t *m;
     bool any_dirty = false;
     int i;
+
+    const bool want_gpu = r_gpu_lightstyles && r_gpu_lightstyles->integer &&
+                          GL_GpuLm_HardwareSupported() && lm.nummaps > 0 && !no_lightmaps();
+    if (want_gpu && !gl_gpu_lm.active) {
+        GL_GpuLm_BuildMapData();
+    } else if (!want_gpu && gl_gpu_lm.active) {
+        LM_RebuildSurfaces();
+    }
+
+    if (gl_gpu_lm.active) {
+        GL_GpuLm_DispatchUpdates();
+        return;
+    }
 
     for (i = 0, m = lm.lightmaps; i < lm.nummaps; i++, m++) {
         if (m->mins[0] < m->maxs[0] && m->mins[1] < m->maxs[1]) {
@@ -445,8 +2009,26 @@ LIGHTMAPS BUILDING
 #define LM_AllocBlock(w, h, s, t) \
     GL_AllocBlock(lm.block_size, lm.block_size, lm.inuse, w, h, s, t)
 
+static void LM_RecycleBindlessTexnums(void)
+{
+    GL_WorldMdi_Free();
+    for (int i = 0; i < LM_MAX_LIGHTMAPS; i++) {
+        if (!lm.bindless_locked[i])
+            continue;
+        if (lm.texnums[i]) {
+            if (gls.texnums[TMU_LIGHTMAP] == lm.texnums[i])
+                gls.texnums[TMU_LIGHTMAP] = 0;
+            qglDeleteTextures(1, &lm.texnums[i]);
+            qglGenTextures(1, &lm.texnums[i]);
+        }
+        lm.bindless_locked[i] = false;
+    }
+}
+
 static void LM_FreeBuffers(void)
 {
+    GL_GpuLm_FreeMapData();
+    LM_RecycleBindlessTexnums();
     for (int i = 0; i < LM_MAX_LIGHTMAPS; i++) {
         Z_Free(lm.lightmaps[i].buffer);
         lm.lightmaps[i].buffer = NULL;
@@ -483,7 +2065,9 @@ static void LM_UploadBlock(void)
     clear_dirty_region(m);
 
     GL_ForceTexture(TMU_LIGHTMAP, lm.texnums[lm.nummaps]);
-    qglTexImage2D(GL_TEXTURE_2D, 0, lm.is_hdr ? GL_RGBA16F : lm.comp,
+    GLint internal_fmt = lm.is_hdr ? GL_RGBA16F
+        : ((gl_static.use_shaders && (gl_config.caps & QGL_CAP_IMAGE_LOAD_STORE)) ? GL_RGBA8 : lm.comp);
+    qglTexImage2D(GL_TEXTURE_2D, 0, internal_fmt,
                   lm.block_size, lm.block_size, 0,
                   GL_RGBA, lm.is_hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE,
                   m->buffer);
@@ -574,6 +2158,9 @@ static void LM_EndBuilding(void)
     // now build the real lightstyle map
     build_style_map(gl_dynamic->integer);
 
+    // PERF-08: Hand off animated lightmap composition to GPU compute when supported
+    GL_GpuLm_BuildMapData();
+
     Com_DPrintf("%s: %d lightmaps built\n", __func__, lm.nummaps);
 }
 
@@ -635,21 +2222,41 @@ static void LM_RebuildSurfaces(void)
     if (!lm.nummaps)
         return;
 
+    if (gl_gpu_lm.active) {
+        if (r_gpu_lightstyles && r_gpu_lightstyles->integer &&
+            GL_GpuLm_HardwareSupported()) {
+            gl_gpu_lm.cached_styles_valid = false;
+            return;
+        }
+        GL_GpuLm_FreeMapData();
+    }
+
+    for (i = 0; i < lm.nummaps; i++) {
+        if (!LM_EnsureBuffer(i))
+            return;
+    }
+
     for (i = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++)
         if (surf->light_m)
             build_primary_lightmap(surf);
 
     // upload all lightmaps
+    LM_RecycleBindlessTexnums();
+    GLint internal_fmt = lm.is_hdr ? GL_RGBA16F
+        : ((gl_static.use_shaders && (gl_config.caps & QGL_CAP_IMAGE_LOAD_STORE)) ? GL_RGBA8 : lm.comp);
     for (i = 0, m = lm.lightmaps; i < lm.nummaps; i++, m++) {
         GL_ForceTexture(TMU_LIGHTMAP, lm.texnums[i]);
-        qglTexImage2D(GL_TEXTURE_2D, 0, lm.is_hdr ? GL_RGBA16F : lm.comp,
+        qglTexImage2D(GL_TEXTURE_2D, 0, internal_fmt,
                       lm.block_size, lm.block_size, 0,
                       GL_RGBA, lm.is_hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE,
                       m->buffer);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         clear_dirty_region(m);
         c.texUploads++;
         c.textureUploadBytes += lm.block_bytes;
     }
+    GL_WorldMdi_Build();
 }
 
 /*
@@ -771,7 +2378,8 @@ static void build_surface_poly(mface_t *surf, vec_t *vbo, size_t normal_index)
     const medge_t *src_edge;
     const mtexinfo_t *texinfo = surf->texinfo;
     const uint32_t color = color_for_surface(surf);
-    vec2_t scale, tc, mins, maxs;
+    vec2_t scale;
+    double tc[2], mins[2], maxs[2];
     int i, bmins[2], bmaxs[2];
 
     // convert surface flags to state bits
@@ -798,8 +2406,8 @@ static void build_surface_poly(mface_t *surf, vec_t *vbo, size_t normal_index)
         scale[1] *= 0.5f;
     }
 
-    mins[0] = mins[1] = 99999;
-    maxs[0] = maxs[1] = -99999;
+    mins[0] = mins[1] = 99999.0;
+    maxs[0] = maxs[1] = -99999.0;
 
     src_surfedge = surf->firstsurfedge;
     for (i = 0; i < surf->numsurfedges; i++) {
@@ -813,12 +2421,12 @@ static void build_surface_poly(mface_t *surf, vec_t *vbo, size_t normal_index)
         // vertex color
         WN32(vbo + 3, color);
 
-        // texture0 coordinates
-        tc[0] = DotProductDouble(vbo, texinfo->axis[0]) + texinfo->offset[0];
-        tc[1] = DotProductDouble(vbo, texinfo->axis[1]) + texinfo->offset[1];
+        // texture0 coordinates (retain full double precision through extent calc)
+        tc[0] = DotProductDouble(vbo, texinfo->axis[0]) + (double)texinfo->offset[0];
+        tc[1] = DotProductDouble(vbo, texinfo->axis[1]) + (double)texinfo->offset[1];
 
-        vbo[4] = tc[0] * scale[0];
-        vbo[5] = tc[1] * scale[1];
+        vbo[4] = (float)(tc[0] * (double)scale[0]);
+        vbo[5] = (float)(tc[1] * (double)scale[1]);
 
         // texture1 coordinates
         if (bsp->lm_decoupled) {
@@ -831,8 +2439,8 @@ static void build_surface_poly(mface_t *surf, vec_t *vbo, size_t normal_index)
             if (mins[1] > tc[1]) mins[1] = tc[1];
             if (maxs[1] < tc[1]) maxs[1] = tc[1];
 
-            vbo[6] = tc[0] / 16;
-            vbo[7] = tc[1] / 16;
+            vbo[6] = (float)(tc[0] / 16.0);
+            vbo[7] = (float)(tc[1] / 16.0);
         }
 
         // normals
@@ -857,15 +2465,15 @@ static void build_surface_poly(mface_t *surf, vec_t *vbo, size_t normal_index)
     }
 
     // calculate surface extents
-    bmins[0] = floor(mins[0] / 16);
-    bmins[1] = floor(mins[1] / 16);
-    bmaxs[0] = ceil(maxs[0] / 16);
-    bmaxs[1] = ceil(maxs[1] / 16);
+    bmins[0] = (int)floor(mins[0] / 16.0);
+    bmins[1] = (int)floor(mins[1] / 16.0);
+    bmaxs[0] = (int)ceil(maxs[0] / 16.0);
+    bmaxs[1] = (int)ceil(maxs[1] / 16.0);
 
     VectorScale(texinfo->axis[0], 1.0f / 16, surf->lm_axis[0]);
     VectorScale(texinfo->axis[1], 1.0f / 16, surf->lm_axis[1]);
-    surf->lm_offset[0] = texinfo->offset[0] / 16 - bmins[0];
-    surf->lm_offset[1] = texinfo->offset[1] / 16 - bmins[1];
+    surf->lm_offset[0] = (float)((double)texinfo->offset[0] / 16.0 - (double)bmins[0]);
+    surf->lm_offset[1] = (float)((double)texinfo->offset[1] / 16.0 - (double)bmins[1]);
     surf->lm_width  = bmaxs[0] - bmins[0] + 1;
     surf->lm_height = bmaxs[1] - bmins[1] + 1;
     surf->lm_scale[0] = 16;
@@ -1181,6 +2789,9 @@ static void upload_world_surfaces(void)
     // end building lightmaps
     LM_EndBuilding();
 
+    // PERF-09: Upload static index buffer & build bindless world MDI structures
+    GL_WorldMdi_Build();
+
     fullbright_modified = gl_fullbright->modified_count;
     vertexlight_modified = gl_vertexlight->modified_count;
     lightmap_bits_modified = gl_lightmap_bits->modified_count;
@@ -1229,6 +2840,7 @@ void GL_RebuildLighting(void)
 
 void GL_FreeWorld(void)
 {
+    GL_WorldMdi_Free();
     LM_FreeBuffers();
 
     if (!gl_static.world.cache)
@@ -1239,6 +2851,10 @@ void GL_FreeWorld(void)
     Z_Free(gl_static.world.indices);
     GL_ResetFaceBuckets(0);
     GL_DeleteBuffers(1, &gl_static.world.buffer);
+    if (gl_static.world.index_buffer) {
+        GL_DeleteBuffers(1, &gl_static.world.index_buffer);
+        gl_static.world.index_buffer = 0;
+    }
 
     if (gls.currentva == VA_3D)
         gls.currentva = VA_NONE;
@@ -1404,6 +3020,35 @@ void GL_LoadWorld(const char *name)
             }
         }
     } else {
+        if (FS_ParallelIoEnabled() && Jobs_IsThreaded() && bsp->numtexinfo > 1 &&
+            !bsp->is_sin_rbsp && !bsp->is_dk_bsp && !bsp->is_anox_bsp &&
+            !bsp->is_sof_bsp && !Com_GameIsHeretic2() && !Com_GameIsKingpin() &&
+            !Com_GameIsPaintball2()) {
+            char (*pf_paths)[MAX_QPATH] = malloc((size_t)bsp->numtexinfo * sizeof(*pf_paths));
+            const char **pf_ptrs = malloc((size_t)bsp->numtexinfo * sizeof(*pf_ptrs));
+            imageflags_t *pf_flags = malloc((size_t)bsp->numtexinfo * sizeof(*pf_flags));
+            if (pf_paths && pf_ptrs && pf_flags) {
+                uint32_t pf_count = 0;
+                for (i = 0, info = bsp->texinfo; i < bsp->numtexinfo; i++, info++) {
+                    if ((info->draw_flags & SURF_SKY) ||
+                        ((info->draw_flags & SURF_NODRAW) && bsp->has_bspx))
+                        continue;
+                    if (Q_concat(pf_paths[pf_count], sizeof(pf_paths[pf_count]),
+                                 "textures/", info->name, ".wal") < sizeof(pf_paths[pf_count])) {
+                        pf_ptrs[pf_count] = pf_paths[pf_count];
+                        pf_flags[pf_count] = (info->draw_flags & SURF_WARP) ? IF_TURBULENT : IF_NONE;
+                        pf_count++;
+                    }
+                }
+                if (pf_count > 1u) {
+                    IMG_PrefetchWalls(pf_ptrs, pf_flags, pf_count);
+                }
+            }
+            free(pf_flags);
+            free(pf_ptrs);
+            free(pf_paths);
+        }
+
         for (i = 0, info = bsp->texinfo; i < bsp->numtexinfo; i++, info++) {
             if (info->draw_flags & SURF_SKY) {
                 if (!gl_static.use_cubemaps) {

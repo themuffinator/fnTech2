@@ -41,6 +41,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <dlfcn.h>
 #include <errno.h>
 #include <limits.h>
+#if HAVE_MALLOC_H && defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
 #endif
@@ -232,6 +235,13 @@ bool Sys_IsSteamDeck(void)
 #endif
 
     return false;
+}
+
+void Sys_ReleaseFreeHeapMemory(void)
+{
+#if HAVE_MALLOC_H && defined(__GLIBC__)
+    (void)malloc_trim(0);
+#endif
 }
 
 unsigned Sys_Milliseconds(void)

@@ -1,0 +1,53 @@
+{
+  "record": "2026-12-13-perf09-gpu-driven-submission",
+  "date": "2026-12-13",
+  "task_id": "PERF-09",
+  "status": "closed",
+  "platform": "windows",
+  "architectures": ["x64", "x86"],
+  "gpus": [
+    "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "Intel(R) Iris(R) Xe Graphics"
+  ],
+  "builds": {
+    "win64_dev_werror": {"meson_tests": "20/20"},
+    "win32_dev_werror": {"meson_tests": "20/20"},
+    "pytest": "91 passed",
+    "spirv_modules": 79
+  },
+  "draw_collapse": {
+    "gl_q2re_base1_forced_mdi": {"before": 43, "after": 9, "delta_pct": -79.1},
+    "gl_q2re_mgu2m2_forced_mdi": {"before": 169, "after": 77, "delta_pct": -54.4},
+    "vk_q2re_base1_rtx4060": {"before": 82, "after": 48, "delta_pct": -41.5},
+    "vk_q2re_mgu2m2_rtx4060": {"before": 611, "after": 545, "delta_pct": -10.8},
+    "vk_q2_base1_win32_rtx4060": {"before": 74, "after": 43, "delta_pct": -41.9}
+  },
+  "parity_mae": {
+    "gl_base1_cull0": 0.57,
+    "gl_base1_cull1": 0.49,
+    "gl_base1_cull2_hiz": 1.19,
+    "gl_mgu2m2_cull1": 0.35,
+    "gl_mgu2m2_cull2_hiz": 0.33,
+    "vk_base1_cull0": 0.58,
+    "vk_base1_cull1": 0.54,
+    "vk_base1_cull2_hiz": 0.65,
+    "vk_mgu2m2_cull1": 0.026
+  },
+  "igpu_ab_opengl_mgu2m2": {
+    "device": "Intel(R) Iris(R) Xe Graphics",
+    "auto_mdi_minus1_instancing_sort_cpu_ms": 1.68,
+    "auto_mdi_minus1_instancing_sort_gpu_ms": 1.25
+  },
+  "validation": {
+    "matrix_cases_passed": "13/13",
+    "vk_vuids": 0,
+    "gl_errors": 0
+  },
+  "rollbacks": {
+    "r_entity_sort": 0,
+    "r_gl_instancing": 0,
+    "r_gl_mdi": 0,
+    "r_vk_mdi": 0,
+    "r_gpu_cull": 0
+  }
+}

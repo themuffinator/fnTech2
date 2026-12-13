@@ -41,6 +41,8 @@ layout(location = 4) out vec3 out_world_pos;
 layout(location = 5) out vec3 out_normal;
 layout(location = 13) noperspective out vec2 out_uv_affine;
 
+#define VK_ENTITY_VERTEX_DOTSHADING 2097152u
+
 void main() {
     float frontlerp = clamp(in_origin_frontlerp.w, 0.0, 1.0);
     vec3 local_normal = mix(in_old_normal, in_new_normal, frontlerp);
@@ -56,6 +58,15 @@ void main() {
         local_normal.z * in_normal_axis2.xyz;
     world_normal = normalize(world_normal);
 
+    vec4 vert_color = in_color;
+    if ((in_flags & VK_ENTITY_VERTEX_DOTSHADING) != 0u) {
+        float d = dot(normalize(local_normal), in_shell.yzw);
+        if (d < 0.0) {
+            d *= 0.3;
+        }
+        vert_color.rgb = clamp(vert_color.rgb * (d + 1.0), 0.0, 1.0);
+    }
+
     vec4 clip = push_data.view_proj * vec4(world_pos, 1.0);
     if (shadow_glowmap_tuning.y > 0.5 && clip.w > 0.0001) {
         vec2 snap_grid = shadow_glowmap_tuning.yz * 0.5;
@@ -66,7 +77,7 @@ void main() {
     out_uv = in_uv;
     out_uv_affine = in_uv;
     out_lm_uv = vec2(0.0);
-    out_color = in_color;
+    out_color = vert_color;
     out_flags = in_flags;
     out_world_pos = world_pos;
     out_normal = world_normal;

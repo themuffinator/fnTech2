@@ -26,6 +26,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/mem_budget.h"
 #include "q1/q1_client.h"
 #include "renderer/dof_params.h"
+#include "renderer/load_profiler.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/cvar_sync.h"
 #include "system/system.h"
@@ -200,6 +201,11 @@ cvar_t *r_mapOverBrightCap;
 cvar_t *gl_brightness;
 cvar_t *r_lightmap_brightness;
 cvar_t *gl_dynamic;
+cvar_t *r_gpu_lightstyles;
+cvar_t *r_entity_sort;
+cvar_t *r_gl_instancing;
+cvar_t *r_gl_mdi;
+cvar_t *r_gpu_cull;
 cvar_t *gl_dlight_falloff;
 cvar_t *gl_modulate_entities;
 cvar_t *gl_glowmap_intensity;
@@ -249,6 +255,7 @@ cvar_t *gl_swapinterval;
 static cvar_t *r_vsync;
 static cvar_t *gl_multisamples;
 static cvar_t *r_multisamples;
+static cvar_t *gl_render_tier;
 cvar_t *r_dof;
 cvar_t *r_dof_allow_stencil;
 cvar_t *r_dofBlurRange;
@@ -1017,6 +1024,60 @@ static void GL_ClassifyEntities(void) {
     ent->next = glr.ents.alpha_back;
     glr.ents.alpha_back = ent;
   }
+
+  /* PERF-09: Sort opaque entities & bmodels by (model, skin, frame) to minimize
+     pipeline/texture/VBO switches and create contiguous runs for GPU instancing. */
+  if (r_entity_sort && r_entity_sort->integer) {
+    entity_t **lists[2] = { &glr.ents.opaque, &glr.ents.bmodels };
+    for (int li = 0; li < 2; li++) {
+      entity_t *head = *lists[li];
+      uint32_t count = 0;
+      for (entity_t *e = head; e; e = e->next)
+        count++;
+      if (count < 2u)
+        continue;
+
+      entity_t *stack_ptrs[512];
+      r_entity_sort_entry_t stack_entries[512];
+      entity_t **ptrs = (count <= 512u) ? stack_ptrs : malloc((size_t)count * sizeof(*ptrs));
+      r_entity_sort_entry_t *entries = (count <= 512u) ? stack_entries : malloc((size_t)count * sizeof(*entries));
+      if (!ptrs || !entries) {
+        if (ptrs != stack_ptrs)
+          free(ptrs);
+        if (entries != stack_entries)
+          free(entries);
+        continue;
+      }
+
+      uint32_t idx = 0;
+      for (entity_t *e = head; e; e = e->next, idx++) {
+        ptrs[idx] = e;
+        uint64_t k = ((uint64_t)((uint32_t)e->model & 0xFFFFu) << 40) |
+                     ((uint64_t)((uint32_t)e->skin & 0xFFFu) << 28) |
+                     ((uint64_t)((uint32_t)e->skinnum & 0xFFu) << 20) |
+                     ((uint64_t)((uint32_t)e->frame & 0x3FFu) << 10) |
+                     ((uint64_t)((uint32_t)e->oldframe & 0x3FFu));
+        entries[idx].sort_key = k;
+        entries[idx].original_index = idx;
+      }
+
+      R_SortEntityKeys(entries, count);
+
+      entity_t *new_head = ptrs[entries[0].original_index];
+      entity_t *tail = new_head;
+      for (uint32_t i = 1u; i < count; i++) {
+        tail->next = ptrs[entries[i].original_index];
+        tail = tail->next;
+      }
+      tail->next = NULL;
+      *lists[li] = new_head;
+
+      if (ptrs != stack_ptrs)
+        free(ptrs);
+      if (entries != stack_entries)
+        free(entries);
+    }
+  }
 }
 
 static void GL_DrawEntity(entity_t *ent) {
@@ -1071,6 +1132,20 @@ static void GL_DrawEntity(entity_t *ent) {
 static void GL_DrawEntities(entity_t *ent) {
   for (; ent; ent = ent->next)
     GL_DrawEntity(ent);
+}
+
+static void GL_DrawOpaqueEntities(entity_t *ent) {
+  while (ent) {
+    if (!gl_showorigins->integer) {
+      entity_t *next = GL_TryDrawInstancedAliasRun(ent);
+      if (next) {
+        ent = next;
+        continue;
+      }
+    }
+    GL_DrawEntity(ent);
+    ent = ent->next;
+  }
 }
 
 static void GL_DrawTearing(void) {
@@ -1817,7 +1892,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
   // open-close cycles while r_dof remains enabled so toggling DOF never
   // reallocates all post-process FBOs or resets HDR auto-exposure.
   bool dof_fb_needed =
-      dof_enabled && (dof_requested || gl_static.postfx_dof_allocated);
+      (dof_enabled && (dof_requested || gl_static.postfx_dof_allocated)) ||
+      (r_gpu_cull && r_gpu_cull->integer >= 2 && allow_world_postfx);
   if (resized || gl_waterwarp->modified_count != gl_waterwarp_modified ||
       gl_bloom->modified_count != gl_bloom_modified ||
       gl_bloom_iterations->modified_count != gl_bloom_iterations_modified ||
@@ -1922,12 +1998,15 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   if (!gl_static.use_shaders) {
     shadow_policy.enabled = false;
   }
+  const int tier_max_shadow_res = gl_config.hw_caps.max_shadow_resolution
+      ? min((int)gl_config.hw_caps.max_shadow_resolution, GL_SHADOW_MAX_RESOLUTION)
+      : 1024;
   shadow_policy.max_resolution =
-      min(shadow_policy.max_resolution, GL_SHADOW_MAX_RESOLUTION);
+      min(shadow_policy.max_resolution, tier_max_shadow_res);
   shadow_policy.default_resolution =
-      min(shadow_policy.default_resolution, GL_SHADOW_MAX_RESOLUTION);
+      min(shadow_policy.default_resolution, tier_max_shadow_res);
   shadow_policy.sun_resolution =
-      min(shadow_policy.sun_resolution, GL_SHADOW_MAX_RESOLUTION);
+      min(shadow_policy.sun_resolution, tier_max_shadow_res);
   const bool shadowmaps_active = shadow_policy.enabled;
 
   if (!gl_dynamic->integer ||
@@ -1962,6 +2041,79 @@ void GL_R_RenderFrame(const refdef_t *fd) {
 
   pp_flags_t pp_flags = GL_BindFramebuffer();
 
+  /* Compile lightweight zero-allocation frame render-graph (PERF-12) */
+  {
+    const uint64_t rg_now_ms = Sys_Milliseconds();
+    r_rg_t *rg = &gl_static.frame_rg;
+    R_RG_BeginFrame(rg);
+    const uint32_t rw = (uint32_t)max(glr.render_width, 1);
+    const uint32_t rh = (uint32_t)max(glr.render_height, 1);
+    const uint32_t bw = (uint32_t)max(r_config.width, 1);
+    const uint32_t bh = (uint32_t)max(r_config.height, 1);
+    const uint64_t scene_bytes = (uint64_t)rw * rh * (gl_static.hdr_active ? 8ULL : 4ULL);
+    r_rg_image_desc_t back_desc = {
+        .width = bw,
+        .height = bh,
+        .format_key = 0x8058u, /* GL_RGBA8 */
+        .samples = 1u,
+        .usage = R_RG_USAGE_COLOR_ATTACH,
+        .estimated_bytes = (uint64_t)bw * bh * 4ULL,
+    };
+    r_rg_image_desc_t scene_desc = {
+        .width = rw,
+        .height = rh,
+        .format_key = gl_static.hdr_active ? 0x881Au : 0x8058u,
+        .samples = 1u,
+        .usage = R_RG_USAGE_COLOR_ATTACH | R_RG_USAGE_SAMPLED,
+        .estimated_bytes = scene_bytes,
+    };
+    uint32_t res_back = R_RG_ImportExternal(rg, "backbuffer", &back_desc, R_RG_STATE_PRESENT);
+    uint32_t res_scene = (pp_flags != PP_NONE)
+        ? R_RG_DeclareTransient(rg, "gl_scene", &scene_desc) : res_back;
+    uint32_t res_bloom = R_RG_INVALID_RESOURCE;
+    uint32_t res_dof = R_RG_INVALID_RESOURCE;
+    uint32_t res_crt = R_RG_INVALID_RESOURCE;
+
+    if (shadowmaps_active) {
+      R_RG_AddPass(rg, "shadows", R_RG_PASS_GRAPHICS, false);
+    }
+    uint32_t p_scene = R_RG_AddPass(rg, "scene", R_RG_PASS_GRAPHICS, false);
+    R_RG_PassWrite(rg, p_scene, res_scene, R_RG_STATE_COLOR_WRITE);
+    if (pp_flags & PP_BLOOM) {
+      res_bloom = R_RG_DeclareTransient(rg, "gl_bloom", &scene_desc);
+      R_RG_PassWrite(rg, p_scene, res_bloom, R_RG_STATE_COLOR_WRITE);
+      uint32_t p_bloom = R_RG_AddPass(rg, "bloom", R_RG_PASS_GRAPHICS, false);
+      R_RG_PassRead(rg, p_bloom, res_bloom, R_RG_STATE_SHADER_READ);
+      R_RG_PassWrite(rg, p_bloom, res_bloom, R_RG_STATE_COLOR_WRITE);
+    }
+    if (pp_flags & PP_DOF) {
+      res_dof = R_RG_DeclareTransient(rg, "gl_dof", &scene_desc);
+      uint32_t p_dof = R_RG_AddPass(rg, "dof", R_RG_PASS_GRAPHICS, false);
+      R_RG_PassRead(rg, p_dof, res_scene, R_RG_STATE_SHADER_READ);
+      R_RG_PassWrite(rg, p_dof, res_dof, R_RG_STATE_COLOR_WRITE);
+    }
+    if (pp_flags & (PP_BLOOM | PP_WATERWARP | PP_DOF | PP_RESCALE | PP_REFRACT |
+                    PP_CRT | PP_POSTFX)) {
+      uint32_t post_dst = (pp_flags & PP_CRT)
+          ? (res_crt = R_RG_DeclareTransient(rg, "gl_crt", &back_desc))
+          : res_back;
+      uint32_t p_post = R_RG_AddPass(rg, "postprocess", R_RG_PASS_GRAPHICS, false);
+      R_RG_PassRead(rg, p_post,
+                    res_dof != R_RG_INVALID_RESOURCE ? res_dof : res_scene,
+                    R_RG_STATE_SHADER_READ);
+      if (res_bloom != R_RG_INVALID_RESOURCE) {
+        R_RG_PassRead(rg, p_post, res_bloom, R_RG_STATE_SHADER_READ);
+      }
+      R_RG_PassWrite(rg, p_post, post_dst, R_RG_STATE_COLOR_WRITE);
+      if (res_crt != R_RG_INVALID_RESOURCE) {
+        uint32_t p_crt = R_RG_AddPass(rg, "crt", R_RG_PASS_GRAPHICS, false);
+        R_RG_PassRead(rg, p_crt, res_crt, R_RG_STATE_SHADER_READ);
+        R_RG_PassWrite(rg, p_crt, res_back, R_RG_STATE_COLOR_WRITE);
+      }
+    }
+    R_RG_Compile(rg, &gl_static.rg_pool, (uint64_t)glr.drawframe, rg_now_ms, NULL, NULL);
+  }
+
   GL_ClassifyEntities();
 
   {
@@ -1987,13 +2139,21 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   GL_Setup3D();
 
   const int orig_dlights = glr.fd.num_dlights;
-  static dlight_t gl_stress_dlights[MAX_DLIGHTS];
+  static dlight_t gl_stress_dlights[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
   cvar_t *dlight_stress = Cvar_Get("r_dlight_stress", "0", CVAR_NOARCHIVE);
   if (dlight_stress && dlight_stress->integer > 0 &&
       !(glr.fd.rdflags & RDF_NOWORLDMODEL) && gl_dynamic &&
       gl_dynamic->integer) {
+    const int max_stress = (gl_config.hw_caps.effective_tier >= R_TIER_MODERN &&
+                            gl_static.cluster_program &&
+                            gl_config.hw_caps.use_ssbo_lights)
+        ? (int)min(gl_config.hw_caps.max_lights
+                       ? gl_config.hw_caps.max_lights
+                       : R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO,
+                   R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO)
+        : MAX_DLIGHTS;
     const int stress_count = R_BuildStressDlights(
-        &glr.fd, dlight_stress->integer, gl_stress_dlights, MAX_DLIGHTS);
+        &glr.fd, dlight_stress->integer, gl_stress_dlights, max_stress);
     if (stress_count > orig_dlights) {
       glr.fd.dlights = gl_stress_dlights;
       glr.fd.num_dlights = stress_count;
@@ -2010,7 +2170,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     glDebugGroup_t group = GL_DebugGroupBegin("opaque entities");
     glGpuProfileGuard_t gpu_ents = GL_ProfileGpuBegin(GL_GPU_PROFILE_ENTITIES);
     GL_DrawEntities(glr.ents.bmodels);
-    GL_DrawEntities(glr.ents.opaque);
+    GL_DrawOpaqueEntities(glr.ents.opaque);
     GL_ProfileGpuEnd(&gpu_ents);
     GL_DebugGroupEnd(&group);
   }
@@ -2141,11 +2301,6 @@ void GL_R_EndFrame(void) {
   extern cvar_t *cl_async;
 #endif
 
-  if (SCR_StatActive()) {
-    GL_Flush2D();
-    SCR_DrawStats();
-  }
-
 #if USE_DEBUG
   if (gl_showscrap->integer)
     Draw_Scrap();
@@ -2164,6 +2319,14 @@ void GL_R_EndFrame(void) {
   GL_DebugGroupEnd(&gl_frame_debug_group);
   GL_ProfileEndFrame();
   GL_RingEndFrame();
+
+  /* Periodic 30-second idle reclamation for transient render-graph pool slots */
+  uint64_t now_ms = Sys_Milliseconds();
+  if (gl_static.last_idle_check_ms == 0 ||
+      now_ms - gl_static.last_idle_check_ms >= 5000ULL) {
+    gl_static.last_idle_check_ms = now_ms;
+    R_RG_PoolEvictIdle(&gl_static.rg_pool, now_ms, R_RG_IDLE_EVICT_MS, NULL, NULL);
+  }
 
   vid->swap_buffers();
 
@@ -2297,6 +2460,22 @@ static void GL_GfxInfo_f(void) {
              glr.framebuffer_height, render_w, render_h,
              gl_static.postfx_bloom_mrt ? "yes" : "no",
              gl_static.postfx_dof ? "yes" : "no");
+
+  {
+    char tier_buf[512];
+    R_FormatHwCapsSummary(&gl_config.hw_caps, tier_buf, sizeof(tier_buf));
+    if (tier_buf[0]) {
+      Com_Printf("%s\n", tier_buf);
+    }
+    Com_Printf("RenderGraph: passes=%u transients=%u aliased=%u pool_live=%u/%u reuse_hits=%llu idle_evicts=%llu\n",
+               gl_static.frame_rg.pass_count,
+               gl_static.frame_rg.transient_resources,
+               gl_static.frame_rg.aliased_resources,
+               gl_static.rg_pool.live_count,
+               gl_static.rg_pool.max_slots,
+               (unsigned long long)gl_static.rg_pool.reuse_hits,
+               (unsigned long long)gl_static.rg_pool.idle_evictions);
+  }
 
   if (Cmd_Argc() > 1) {
     Com_Printf("GL_EXTENSIONS: ");
@@ -2587,7 +2766,16 @@ static void gl_color_lut_changed(cvar_t *self) {
   qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
+static void GL_UpdateHwCaps(void);
+
+static void gl_render_tier_changed(cvar_t *self) {
+  (void)self;
+  GL_UpdateHwCaps();
+}
+
 static void GL_Register(void) {
+  gl_render_tier = Cvar_Get("r_renderTier", "auto", CVAR_ARCHIVE);
+  gl_render_tier->changed = gl_render_tier_changed;
   // regular variables
   gl_partscale = Cvar_Get("gl_partscale", "2", 0);
   gl_partstyle = Cvar_Get("gl_partstyle", "0", 0);
@@ -2629,6 +2817,11 @@ static void GL_Register(void) {
                       gl_lightmap_changed);
   gl_dynamic = Cvar_Get("gl_dynamic", "1", 0);
   gl_dynamic->changed = gl_lightmap_changed;
+  r_gpu_lightstyles = Cvar_Get("r_gpu_lightstyles", "1", CVAR_ARCHIVE);
+  r_entity_sort = Cvar_Get("r_entity_sort", "1", CVAR_ARCHIVE);
+  r_gl_instancing = Cvar_Get("r_gl_instancing", "1", CVAR_ARCHIVE);
+  r_gl_mdi = Cvar_Get("r_gl_mdi", "-1", CVAR_ARCHIVE);
+  r_gpu_cull = Cvar_Get("r_gpu_cull", "1", CVAR_ARCHIVE);
   gl_dlight_falloff = Cvar_Get("gl_dlight_falloff", "1", 0);
   gl_modulate_entities = Cvar_Get("gl_modulate_entities", "1", 0);
   gl_modulate_entities->changed = gl_modulate_entities_changed;
@@ -2646,7 +2839,7 @@ static void GL_Register(void) {
   gl_md5_distance = Cvar_Get("gl_md5_distance", "2048", 0);
 #endif
   gl_damageblend_frac = Cvar_Get("gl_damageblend_frac", "0.2", 0);
-  gl_waterwarp = Cvar_Get("gl_waterwarp", "1", 0);
+  gl_waterwarp = Cvar_Get("gl_waterwarp", "1", CVAR_ARCHIVE);
   gl_warp_refraction = Cvar_Get("gl_warp_refraction", "0.1", 0);
   gl_fog = Cvar_Get("gl_fog", "1", 0);
   gl_bloom = Cvar_Get("gl_bloom", "1", CVAR_ARCHIVE);
@@ -3053,6 +3246,20 @@ static void GL_SetupConfig(void) {
       Com_MemBudget_UpdateGPU((uint64_t)gl_config.dedicated_vram_mib * 1024ULL * 1024ULL, 0);
     }
     Com_MemBudget_ResetSession();
+    if (gl_config.caps & QGL_CAP_SHADER) {
+      GLint max_ubo = 0;
+      qglGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &max_ubo);
+      gl_config.max_ubo_bytes = max_ubo > 0 ? max_ubo : 16384;
+    }
+    if (gl_config.caps & QGL_CAP_SHADER_STORAGE) {
+      GLint max_ssbo = 0;
+      qglGetIntegerv(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &max_ssbo);
+      gl_config.max_ssbo_bytes = max_ssbo > 0 ? max_ssbo : 0;
+    }
+    R_RG_PoolInit(&gl_static.rg_pool, 32u,
+                  (sizeof(void *) <= 4) ? (128ULL * 1024ULL * 1024ULL)
+                                        : (512ULL * 1024ULL * 1024ULL));
+    GL_UpdateHwCaps();
   }
   Com_Printf("GL_RENDERER: %s\n", gl_config.renderer);
   Com_Printf("OpenGL: framebuffer MSAA %dx%s.\n",
@@ -3294,6 +3501,8 @@ void GL_R_Shutdown(bool total) {
   Com_DPrintf("GL_Shutdown( %i )\n", total);
 
   GL_FreeWorld();
+  GL_ShutdownGpuDriven();
+  GL_ShutdownGpuLightmaps();
   GL_DeleteQueries();
   GL_UI_ShutdownGeometry();
   GL_DestroyRetroPaletteLut();
@@ -3403,6 +3612,7 @@ R_BeginRegistration
 ===============
 */
 void GL_R_BeginRegistration(const char *name) {
+  R_LoadPerf_BeginMap(name, "opengl");
   gl_static.registering = true;
   r_registration_sequence++;
 
@@ -3425,6 +3635,8 @@ void GL_R_EndRegistration(void) {
   MOD_FreeUnused();
   Scrap_Upload();
   gl_static.registering = false;
+  Sys_ReleaseFreeHeapMemory();
+  R_LoadPerf_EndMap();
 }
 
 /*
@@ -3471,6 +3683,31 @@ static bool GL_R_GetHardwareInfo(r_hw_info_t *out) {
   Q_strlcpy(out->renderer, gl_config.renderer, sizeof(out->renderer));
   out->gpu_class = R_ClassifyGLAdapter(out->vendor, out->renderer);
   return true;
+}
+
+static void GL_UpdateHwCaps(void) {
+  r_hw_caps_t caps;
+  memset(&caps, 0, sizeof(caps));
+  GL_R_GetHardwareInfo(&caps.info);
+  caps.is_64bit_process = sizeof(void *) >= 8;
+  caps.ssbo_supported = (gl_config.caps & QGL_CAP_SHADER_STORAGE) != 0;
+  caps.bindless_supported = (gl_config.caps & QGL_CAP_BINDLESS_TEXTURE) != 0;
+  caps.mdi_supported = (gl_config.caps & QGL_CAP_MULTI_DRAW_INDIRECT) != 0;
+  caps.draw_indirect_count_supported = false;
+  caps.dynamic_rendering_supported = false;
+  caps.bc_compression_supported =
+      (gl_config.caps & (QGL_CAP_COMPRESSED_S3TC | QGL_CAP_COMPRESSED_RGTC)) != 0;
+  caps.bptc_supported = (gl_config.caps & QGL_CAP_COMPRESSED_BPTC) != 0;
+  caps.vram_budget_mib = gl_config.dedicated_vram_mib;
+  caps.max_texture_size = (uint32_t)max(gl_config.max_texture_size, 0);
+  caps.max_ubo_bytes = (uint32_t)max(gl_config.max_ubo_bytes, 0);
+  caps.max_ssbo_bytes = (uint32_t)max(gl_config.max_ssbo_bytes, 0);
+
+  r_render_tier_t req = gl_render_tier ? R_ParseRenderTier(gl_render_tier->string)
+                                       : R_TIER_AUTO;
+  R_EvaluateHwCaps(&caps, req);
+  gl_config.hw_caps = caps;
+  R_SetActiveHwCaps(&caps);
 }
 
 static bool GL_R_SupportsDebugLines(void) {

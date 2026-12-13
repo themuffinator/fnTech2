@@ -36,6 +36,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #define GL_SHADOW_FACE_SKIP BIT(0)
 #define GL_SHADOW_FACE_ALPHA BIT(1)
 #define GL_SHADOW_FACE_PLANEBACK BIT(2)
+#define GL_SHADOW_FACE_SKY BIT(3)
 
 typedef struct {
   int pages[SHADOW_FRONTEND_POINT_FACES];
@@ -2586,16 +2587,24 @@ static bool GL_Shadow_DrawBspCaster(const shadow_caster_t *caster,
   glShadowCasterTransform_t transform;
   GL_Shadow_BuildCasterTransform(ent, &transform);
 
+  const bool skip_sky = (view && view->view_type == SHADOW_VIEW_SUN_CASCADE);
+
   if (GL_Shadow_CanUseWorldGpu()) {
     GL_Shadow_FlushPositions();
     gl_shadow.opaque_indices_count = 0;
     gl_shadow.alpha_faces_count = 0;
+    bool has_cpu_sky = false;
 
     for (int i = 0; i < model->numfaces; i++) {
       const mface_t *face = &model->firstface[i];
       int flags = face->drawflags | (face->texinfo ? face->texinfo->draw_flags : 0);
       if (!face->firstsurfedge || face->numsurfedges < 3 ||
-          (flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK))) {
+          (flags & (SURF_NODRAW | SURF_TRANS_MASK)) ||
+          (skip_sky && (flags & SURF_SKY))) {
+        continue;
+      }
+      if ((flags & SURF_SKY) && !gl_static.use_cubemaps) {
+        has_cpu_sky = true;
         continue;
       }
       GL_Shadow_QueueWorldFaceGpu(face);
@@ -2608,6 +2617,33 @@ static bool GL_Shadow_DrawBspCaster(const shadow_caster_t *caster,
       gl_shadow.matrix_is_identity = false;
       GL_Shadow_FlushWorldGpuBatches(view, transform.reflected);
     }
+    if (!has_cpu_sky) {
+      return true;
+    }
+    for (int i = 0; i < model->numfaces; i++) {
+      const mface_t *face = &model->firstface[i];
+      int flags = face->drawflags | (face->texinfo ? face->texinfo->c.flags : 0);
+      if (!face->firstsurfedge || face->numsurfedges < 3 ||
+          !(flags & SURF_SKY) || (flags & (SURF_NODRAW | SURF_TRANS_MASK))) {
+        continue;
+      }
+      const mvertex_t *v0 = GL_Shadow_SurfEdgeVertex(bsp, &face->firstsurfedge[0]);
+      if (!v0) {
+        continue;
+      }
+      for (int j = 1; j < face->numsurfedges - 1; j++) {
+        const mvertex_t *v1 = GL_Shadow_SurfEdgeVertex(bsp, &face->firstsurfedge[j]);
+        const mvertex_t *v2 = GL_Shadow_SurfEdgeVertex(bsp, &face->firstsurfedge[j + 1]);
+        if (!v1 || !v2) {
+          continue;
+        }
+        vec3_t p0, p1, p2;
+        GL_Shadow_TransformCasterPoint(&transform, v0->point, p0);
+        GL_Shadow_TransformCasterPoint(&transform, v1->point, p1);
+        GL_Shadow_TransformCasterPoint(&transform, v2->point, p2);
+        GL_Shadow_AddTriangle(p0, p1, p2);
+      }
+    }
     return true;
   }
 
@@ -2615,7 +2651,8 @@ static bool GL_Shadow_DrawBspCaster(const shadow_caster_t *caster,
     const mface_t *face = &model->firstface[i];
     int flags = face->drawflags | (face->texinfo ? face->texinfo->draw_flags : 0);
     if (!face->firstsurfedge || face->numsurfedges < 3 ||
-        (flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK))) {
+        (flags & (SURF_NODRAW | SURF_TRANS_MASK)) ||
+        (skip_sky && (flags & SURF_SKY))) {
       continue;
     }
 
@@ -2747,11 +2784,14 @@ static const glShadowFaceBounds_t *GL_Shadow_WorldFaceBounds(const bsp_t *bsp) {
     int surf_flags =
         face->drawflags | (face->texinfo ? face->texinfo->draw_flags : 0);
     if (!face->firstsurfedge || face->numsurfedges < 3 ||
-        (surf_flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK))) {
+        (surf_flags & (SURF_NODRAW | SURF_TRANS_MASK))) {
       bounds[i].flags = GL_SHADOW_FACE_SKIP;
       continue;
     }
     uint8_t face_flags = 0;
+    if (surf_flags & SURF_SKY) {
+      face_flags |= GL_SHADOW_FACE_SKY;
+    }
     if (surf_flags & SURF_ALPHATEST) {
       face_flags |= GL_SHADOW_FACE_ALPHA;
     }
@@ -2788,6 +2828,10 @@ static void GL_Shadow_EmitWorldFace(const bsp_t *bsp,
   if (!face || (fb->flags & GL_SHADOW_FACE_SKIP)) {
     return;
   }
+  if ((fb->flags & GL_SHADOW_FACE_SKY) && view &&
+      view->view_type == SHADOW_VIEW_SUN_CASCADE) {
+    return;
+  }
 
   gl_shadow.world_faces_considered++;
   if (allow_cull && view && !(fb->flags & GL_SHADOW_FACE_ALPHA) &&
@@ -2810,7 +2854,7 @@ static void GL_Shadow_EmitWorldFace(const bsp_t *bsp,
   }
   gl_shadow.world_faces_submitted++;
 
-  if (use_gpu) {
+  if (use_gpu && (!(fb->flags & GL_SHADOW_FACE_SKY) || gl_static.use_cubemaps)) {
     GL_Shadow_QueueWorldFaceGpu(face);
     return;
   }

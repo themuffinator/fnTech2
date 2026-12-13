@@ -159,6 +159,12 @@ float Cvar_VariableValue(const char *var_name)
     return v ? v->value : 0.0f;
 }
 
+int Cvar_VariableInteger(const char *var_name)
+{
+    cvar_t *v = Cvar_FindVar(var_name);
+    return v ? v->integer : 0;
+}
+
 const char *Cvar_VariableString(const char *var_name)
 {
     cvar_t *v = Cvar_FindVar(var_name);

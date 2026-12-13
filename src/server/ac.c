@@ -73,7 +73,7 @@ typedef struct ac_file_s {
     struct ac_file_s *next;
     byte hash[20];
     int flags;
-    char path[1];
+    char path[];
 } ac_file_t;
 
 typedef struct ac_cvar_s {
@@ -276,7 +276,7 @@ badhash:
         }
     }
 
-    file = SV_Malloc(sizeof(*file) + pathlen);
+    file = SV_Malloc(sizeof(*file) + pathlen + 1);
     memcpy(file->hash, hash, sizeof(file->hash));
     memcpy(file->path, pstr, pathlen + 1);
     file->flags = flags;
@@ -385,7 +385,7 @@ static void AC_ParseToken(char *data, int linenum, const char *path)
     string_entry_t *tok;
     size_t len = strlen(data);
 
-    tok = SV_Malloc(sizeof(*tok) + len);
+    tok = SV_Malloc(sizeof(*tok) + len + 1);
     memcpy(tok->string, data, len + 1);
     tok->next = acs.tokens;
     acs.tokens = tok;
@@ -813,7 +813,7 @@ static void AC_ParseFileViolation(void)
         return;
     }
 
-    bad = SV_Malloc(sizeof(*bad) + pathlen);
+    bad = SV_Malloc(sizeof(*bad) + pathlen + 1);
     memcpy(bad->string, path, pathlen + 1);
     bad->next = cl->ac_bad_files;
     cl->ac_bad_files = bad;

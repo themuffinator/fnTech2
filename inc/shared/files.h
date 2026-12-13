@@ -22,7 +22,7 @@ typedef struct {
     int64_t size;
     int64_t ctime;
     int64_t mtime;
-    char    name[1];
+    char    name[];
 } file_info_t;
 
 // file opening mode

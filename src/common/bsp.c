@@ -28,7 +28,11 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/files.h"
 #include "common/game_profile.h"
 #include "common/intreadwrite.h"
+#include "common/jobs.h"
 #include "format/anachronox.h"
+#if USE_REF
+#include "renderer/load_profiler.h"
+#endif
 #include "common/math.h"
 #include "common/mdfour.h"
 #include "common/sizebuf.h"
@@ -906,6 +910,9 @@ static void BSP_ParseDecoupledLM(bsp_t *bsp, const byte *in, size_t filelen)
 
 const lightgrid_sample_t *BSP_LookupLightgrid(const lightgrid_t *grid, const uint32_t point[3])
 {
+    if (!grid || !grid->leafs || !grid->samples || !grid->numstyles)
+        return NULL;
+
     uint32_t nodenum = grid->rootnode;
 
     while (1) {
@@ -913,19 +920,40 @@ const lightgrid_sample_t *BSP_LookupLightgrid(const lightgrid_t *grid, const uin
             return NULL;
 
         if (nodenum & FLAG_LEAF) {
-            const lightgrid_leaf_t *leaf = &grid->leafs[nodenum & ~FLAG_LEAF];
+            uint32_t leafnum = nodenum & ~FLAG_LEAF;
+            if (leafnum >= grid->numleafs)
+                return NULL;
+
+            const lightgrid_leaf_t *leaf = &grid->leafs[leafnum];
+
+            if (point[0] < leaf->mins[0] ||
+                point[1] < leaf->mins[1] ||
+                point[2] < leaf->mins[2])
+                return NULL;
 
             uint32_t pos[3];
             VectorSubtract(point, leaf->mins, pos);
 
             uint32_t w = leaf->size[0];
             uint32_t h = leaf->size[1];
-            uint32_t index = w * (h * pos[2] + pos[1]) + pos[0];
-            if (index >= leaf->numsamples)
+            uint32_t d = leaf->size[2];
+            if (pos[0] >= w || pos[1] >= h || pos[2] >= d)
                 return NULL;
 
-            return &grid->samples[leaf->firstsample + index * grid->numstyles];
+            uint64_t index64 = (uint64_t)w * ((uint64_t)h * pos[2] + pos[1]) + pos[0];
+            if (index64 >= leaf->numsamples)
+                return NULL;
+
+            uint64_t sample_ofs = (uint64_t)leaf->firstsample + index64 * (uint64_t)grid->numstyles;
+            uint64_t total_slots = (uint64_t)grid->numsamples * (uint64_t)grid->numstyles;
+            if (sample_ofs + grid->numstyles > total_slots)
+                return NULL;
+
+            return &grid->samples[sample_ofs];
         }
+
+        if (!grid->nodes || nodenum >= grid->numnodes)
+            return NULL;
 
         const lightgrid_node_t *node = &grid->nodes[nodenum];
         nodenum = node->children[
@@ -963,19 +991,35 @@ static bool BSP_ParseLightgridHeader_(lightgrid_t *grid, sizebuf_t *s)
         return false;
 
     for (i = 0; i < grid->numleafs; i++) {
-        uint32_t x, y, z, numsamples;
+        uint32_t x, y, z;
+        uint64_t numsamples64;
+
+        if (SZ_Remaining(s) < 24)
+            return false;
 
         s->readcount += 12;
         x = SZ_ReadLong(s);
         y = SZ_ReadLong(s);
         z = SZ_ReadLong(s);
 
-        numsamples = x * y * z;
+        if (x > 1024 || y > 1024 || z > 1024)
+            return false;
+
+        numsamples64 = (uint64_t)x * (uint64_t)y * (uint64_t)z;
+        if (numsamples64 > (1ULL << 22) ||
+            numsamples64 > (uint64_t)UINT32_MAX - (uint64_t)grid->numsamples)
+            return false;
+
+        uint32_t numsamples = (uint32_t)numsamples64;
         grid->numsamples += numsamples;
+        if ((uint64_t)grid->numsamples * (uint64_t)grid->numstyles > (1ULL << 26))
+            return false;
 
         while (numsamples--) {
+            if (SZ_Remaining(s) < 1)
+                return false;
             unsigned numstyles = SZ_ReadByte(s);
-            if (numstyles == 255)
+            if (numstyles == LIGHTGRID_STYLE_OCCLUDED)
                 continue;
             if (numstyles > grid->numstyles)
                 return false;
@@ -1102,10 +1146,15 @@ static void BSP_ParseLightgrid(bsp_t *bsp, const byte *in, size_t filelen)
 
         for (j = 0; j < leaf->numsamples; j++, sample += grid->numstyles) {
             unsigned numstyles = SZ_ReadByte(&s);
-            if (numstyles == 255)
+            if (numstyles == LIGHTGRID_STYLE_OCCLUDED)
                 continue;
 
             Q_assert(numstyles <= grid->numstyles);
+            if (numstyles == 0) {
+                sample[0].style = LIGHTGRID_STYLE_UNLIT;
+                sample[0].rgb[0] = sample[0].rgb[1] = sample[0].rgb[2] = 0;
+                continue;
+            }
             data = SZ_ReadData(&s, sizeof(*sample) * numstyles);
             Q_assert(data);
             memcpy(sample, data, sizeof(*sample) * numstyles);
@@ -1250,6 +1299,53 @@ static void BSP_MergeLeafContents(bsp_t *bsp)
             leaf->contents[1] |= leaf->firstleafbrush[j]->contents;
 }
 
+typedef struct {
+    const bsp_t *bsp;
+    byte        *pvs_matrix;
+    byte        *pvs2_matrix;
+    size_t       rowsize;
+    uint32_t     numclusters;
+} bsp_pvs2_job_t;
+
+static void bsp_build_pvs2_range(void *user, uint32_t begin, uint32_t end, job_exec_ctx_t *ctx)
+{
+    bsp_pvs2_job_t *job = (bsp_pvs2_job_t *)user;
+    const size_t rowsize = job->rowsize;
+    const uint32_t numclusters = job->numclusters;
+    (void)ctx;
+
+    for (uint32_t cluster = begin; cluster < end; cluster++) {
+        const byte *src = job->pvs_matrix + rowsize * cluster;
+        byte *dst = job->pvs2_matrix + rowsize * cluster;
+        memcpy(dst, src, rowsize);
+
+        for (size_t byte_idx = 0; byte_idx < rowsize; byte_idx++) {
+            byte bits = src[byte_idx];
+            if (!bits)
+                continue;
+
+            for (int bit = 0; bit < 8; bit++) {
+                if (!(bits & (1u << bit)))
+                    continue;
+                uint32_t other = (uint32_t)(byte_idx * 8 + (size_t)bit);
+                if (other >= numclusters || other == cluster)
+                    continue;
+                const byte *other_row = job->pvs_matrix + rowsize * other;
+                size_t j = 0;
+                for (; j + sizeof(uint64_t) <= rowsize; j += sizeof(uint64_t)) {
+                    uint64_t a, b;
+                    memcpy(&a, dst + j, sizeof(a));
+                    memcpy(&b, other_row + j, sizeof(b));
+                    a |= b;
+                    memcpy(dst + j, &a, sizeof(a));
+                }
+                for (; j < rowsize; j++)
+                    dst[j] |= other_row[j];
+            }
+        }
+    }
+}
+
 /*
 ==================
 BSP_Load
@@ -1284,12 +1380,18 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
         return Q_ERR(ENOENT);
 
     if ((bsp = BSP_Find(name)) != NULL) {
+#if USE_REF
+        R_LoadPerf_RecordBspCacheHit();
+#endif
         Com_PageInMemory(bsp->hunk.base, bsp->hunk.cursize);
         bsp->refcount++;
         *bsp_p = bsp;
         return Q_ERR_SUCCESS;
     }
 
+#if USE_REF
+    uint64_t bsp_t0 = R_LoadPerf_BeginStage();
+#endif
     //
     // load the file
     //
@@ -1306,6 +1408,9 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
                 List_Append(&bsp_cache, &bsp->entry);
                 *bsp_p = bsp;
             }
+#if USE_REF
+            R_LoadPerf_EndStage(LOAD_STAGE_BSP_LOAD, bsp_t0);
+#endif
             return ret;
         }
         ret = Q_ERR_FILE_TOO_SMALL;
@@ -1319,6 +1424,9 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
             List_Append(&bsp_cache, &bsp->entry);
             *bsp_p = bsp;
         }
+#if USE_REF
+        R_LoadPerf_EndStage(LOAD_STAGE_BSP_LOAD, bsp_t0);
+#endif
         return ret;
     }
 
@@ -1461,7 +1569,7 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
 
     // load into hunk
     len = strlen(name);
-    bsp = Z_Mallocz(sizeof(*bsp) + len);
+    bsp = Z_Mallocz(sizeof(*bsp) + len + 1);
     memcpy(bsp->name, name, len + 1);
     bsp->refcount = 1;
     bsp->extended = extended;
@@ -1560,38 +1668,17 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
             }
 
             // Build 2-hop PVS (PVS2): union of PVS(k) for every cluster k in PVS(c).
-            // Used by the shadow frontend so local lights around doorways and corners
-            // stay active while their influence sphere touches the viewer's PVS.
-            for (uint32_t cluster = 0; cluster < bsp->vis->numclusters; cluster++) {
-                const byte *src = pvs_matrix + rowsize * cluster;
-                byte *dst = pvs2_matrix + rowsize * cluster;
-                memcpy(dst, src, rowsize);
-
-                for (size_t byte_idx = 0; byte_idx < rowsize; byte_idx++) {
-                    byte bits = src[byte_idx];
-                    if (!bits)
-                        continue;
-
-                    for (int bit = 0; bit < 8; bit++) {
-                        if (!(bits & (1u << bit)))
-                            continue;
-                        uint32_t other = (uint32_t)(byte_idx * 8 + (size_t)bit);
-                        if (other >= bsp->vis->numclusters || other == cluster)
-                            continue;
-                        const byte *other_row = pvs_matrix + rowsize * other;
-                        size_t j = 0;
-                        for (; j + sizeof(uint64_t) <= rowsize; j += sizeof(uint64_t)) {
-                            uint64_t a, b;
-                            memcpy(&a, dst + j, sizeof(a));
-                            memcpy(&b, other_row + j, sizeof(b));
-                            a |= b;
-                            memcpy(dst + j, &a, sizeof(a));
-                        }
-                        for (; j < rowsize; j++)
-                            dst[j] |= other_row[j];
-                    }
-                }
-            }
+            // Parallelized across PERF-12 workers for large maps; byte-identical to serial.
+            bsp_pvs2_job_t pvs2_job = {
+                .bsp = bsp,
+                .pvs_matrix = pvs_matrix,
+                .pvs2_matrix = pvs2_matrix,
+                .rowsize = rowsize,
+                .numclusters = bsp->vis->numclusters,
+            };
+            Jobs_ParallelFor("bsp_pvs2", bsp->vis->numclusters, 32u,
+                             JOB_PRIORITY_HIGH, bsp_build_pvs2_range,
+                             &pvs2_job, NULL);
 
             bsp->pvs_matrix = pvs_matrix;
             bsp->pvs2_matrix = pvs2_matrix;
@@ -1603,6 +1690,9 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
     FS_FreeFile(buf);
 
     *bsp_p = bsp;
+#if USE_REF
+    R_LoadPerf_EndStage(LOAD_STAGE_BSP_LOAD, bsp_t0);
+#endif
     return Q_ERR_SUCCESS;
 
 fail1:

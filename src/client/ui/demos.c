@@ -50,7 +50,7 @@ typedef struct {
     unsigned    type;
     int64_t     size;
     time_t      mtime;
-    char        name[1];
+    char        name[];
 } demoEntry_t;
 
 typedef struct {
@@ -244,7 +244,7 @@ static void CalcHash(void **list)
     mdfour_begin(&md);
     while (*list) {
         info = *list++;
-        len = sizeof(*info) + strlen(info->name) - 1;
+        len = offsetof(file_info_t, name) + strlen(info->name);
         mdfour_update(&md, (uint8_t *)info, len);
     }
     mdfour_result(&md, m_demos.hash);

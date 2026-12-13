@@ -1052,6 +1052,12 @@ static void add_music_subdir(const char *path, const char *subdir, unsigned flag
     if (len >= sizeof(fullpath))
         return;
 
+#ifndef _WIN32
+    if (!FS_ResolveCaseInsensitivePath(path, subdir, fullpath, sizeof(fullpath)))
+        return;
+    len = strlen(fullpath);
+#endif
+
     listfiles_t list = { .filter = extensions, .flags = flags };
     Sys_ListFiles_r(&list, fullpath, 0);
     FS_FinalizeList(&list);
@@ -1083,6 +1089,9 @@ static void add_music_dir(const char *path, unsigned flags)
     add_music_subdir(path, "music", flags);
     if (Com_GameIsHeretic2())
         add_music_subdir(path, "Music", flags);
+    if (Com_GameUsesQ1Runtime()) {
+        add_music_subdir(path, "sound/cdtracks", flags);
+    }
 }
 
 static void free_track_list(void)
