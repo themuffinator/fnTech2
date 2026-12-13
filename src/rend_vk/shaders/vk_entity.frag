@@ -75,6 +75,10 @@ layout(std140, set = 2, binding = 1) uniform ShadowPages {
     shadow_dlight_t shadow_dlights[VK_SHADOW_MAX_DLIGHTS];
     vec4 fx_params;
     mat4 reflect_vp;
+    vec4 present_world;
+    vec4 depth_fade_params;
+    vec4 ripple_pos[4];
+    vec4 ripple_params[4];
 };
 layout(set = 2, binding = 2) uniform sampler2DArray shadow_moments[VK_SHADOW_RESOLUTION_POOL_COUNT];
 layout(std430, set = 2, binding = 4) readonly buffer LightClusters {
@@ -1015,6 +1019,12 @@ void main() {
                      base.a * in_color.a);
     if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
         out_color.rgb *= texture_intensity;
+    }
+    if (present_world.z >= 1.5 && !lightmapped) {
+        float cel_steps = clamp(present_world.z, 2.0, 8.0);
+        float cel_luma = max(dot(out_color.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+        float cel_q = (floor(cel_luma * cel_steps + 0.35) + 0.15) / cel_steps;
+        out_color.rgb *= clamp(cel_q / cel_luma, 0.25, 2.0);
     }
     // Skin glow maps are premultiplied during registration and are added
     // after the lit base, just as the OpenGL GLS_GLOWMAP_ENABLE path does.

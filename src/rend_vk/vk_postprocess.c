@@ -166,10 +166,16 @@ typedef struct {
     float voodoo[4];
     // x = virt width, y = virt height, z = inv virt width, w = inv virt height.
     float voodoo2[4];
+    // REND-09 / REND-08 trailing controls.
+    float hdr_out[4];
+    float hdr_out2[4];
+    float present_fx[4];
+    float present_fx2[4];
+    float present_fx3[4];
 } vk_postprocess_blur_kernel_t;
 
 _Static_assert(sizeof(vk_postprocess_blur_kernel_t) ==
-                   (R_BLOOM_GAUSS_MAX_TAPS + 5) * 4 * sizeof(float),
+                   (R_BLOOM_GAUSS_MAX_TAPS + 10) * 4 * sizeof(float),
                "post-process uniform layout must match Vulkan shaders");
 
 typedef struct {
@@ -328,6 +334,16 @@ typedef struct {
     float hdr_precomputed_controls[4];
     float voodoo_controls[4];
     float voodoo2_controls[4];
+    float hdr_out_controls[4];
+    float hdr_out2_controls[4];
+    float present_fx_controls[4];
+    float present_fx2_controls[4];
+    float present_fx3_controls[4];
+    bool present_fx_active;
+    r_exposure_guard_t exposure_guard;
+    r_underwater_state_t uw_state;
+    r_motion_blur_state_t mb_state;
+    uint32_t last_map_checksum;
     vk_postprocess_push_t push;
     vk_postprocess_bloom_push_t bloom_push;
     vk_postprocess_crt_push_t crt_push;
@@ -669,6 +685,16 @@ static void VK_PostProcess_UpdateBlurKernel(float sigma)
            sizeof(mapped->voodoo));
     memcpy(mapped->voodoo2, vk_postprocess.voodoo2_controls,
            sizeof(mapped->voodoo2));
+    memcpy(mapped->hdr_out, vk_postprocess.hdr_out_controls,
+           sizeof(mapped->hdr_out));
+    memcpy(mapped->hdr_out2, vk_postprocess.hdr_out2_controls,
+           sizeof(mapped->hdr_out2));
+    memcpy(mapped->present_fx, vk_postprocess.present_fx_controls,
+           sizeof(mapped->present_fx));
+    memcpy(mapped->present_fx2, vk_postprocess.present_fx2_controls,
+           sizeof(mapped->present_fx2));
+    memcpy(mapped->present_fx3, vk_postprocess.present_fx3_controls,
+           sizeof(mapped->present_fx3));
 
     sigma = Q_clipf(sigma, R_BLOOM_MIN_SIGMA, R_BLOOM_MAX_SIGMA);
     if (frame->blur_kernel_initialized &&
@@ -2723,6 +2749,101 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     vk_postprocess.auto_exposure_controls[2] = hdr_auto_max;
     vk_postprocess.auto_exposure_controls[3] = hdr_auto_alpha;
 
+    const bool linear_pipe = VK_IsLinearPipeline();
+    const r_hdr_output_mode_t hdr_out_mode = VK_GetHdrOutputMode();
+    const uint32_t map_gen = rl_bsp ? (uint32_t)rl_bsp->checksum : 0u;
+    const uint32_t exp_domain = (linear_pipe ? 1u : 0u) |
+                                ((uint32_t)hdr_tonemap << 2) |
+                                ((uint32_t)hdr_out_mode << 5) |
+                                (vk_postprocess.hdr_active ? 128u : 0u);
+    if (fd && R_ExposureGuard_ShouldSnap(&vk_postprocess.exposure_guard,
+                                         map_gen, exp_domain, fd->vieworg)) {
+        vk_postprocess.auto_exposure_valid = false;
+    }
+
+    const cvar_t *cv_dither = Cvar_FindVar("r_outputDither");
+    const cvar_t *cv_cal = Cvar_FindVar("r_hdrOutputCalibration");
+    const cvar_t *cv_pw = Cvar_FindVar("r_hdrOutputPaperWhite");
+    const cvar_t *cv_nits = Cvar_FindVar("r_hdrOutputMaxNits");
+    const cvar_t *cv_gui = Cvar_FindVar("r_gamma_ui");
+    const cvar_t *cv_celw = Cvar_FindVar("r_celShadingWorld");
+    const cvar_t *cv_mb = Cvar_FindVar("r_motionBlur");
+    const cvar_t *cv_mbs = Cvar_FindVar("r_motionBlurStrength");
+    const cvar_t *cv_uw = Cvar_FindVar("r_underwater");
+
+    const int cal_mode = (allow_world_postfx && cv_cal)
+        ? R_HdrOutput_ClampCalibration(cv_cal->integer) : 0;
+    const float cel_world = (allow_world_postfx && cv_celw && cv_celw->value > 0.0f)
+        ? Q_clipf(cv_celw->value, 0.0f, 1.0f) : 0.0f;
+
+    vec2_t mb_vel = { 0.0f, 0.0f };
+    if (allow_world_postfx && fd && cv_mb && cv_mb->integer > 0) {
+        const float strength = cv_mbs ? cv_mbs->value : 0.65f;
+        R_MotionBlur_Update(&vk_postprocess.mb_state, map_gen,
+                            fd->vieworg, fd->viewangles,
+                            fd->frametime, strength, mb_vel);
+    } else {
+        R_MotionBlur_Reset(&vk_postprocess.mb_state);
+    }
+
+    r_liquid_type_t uw_type = R_LIQUID_TYPE_NONE;
+    const bool submerged = allow_world_postfx && fd && ((fd->rdflags & RDF_UNDERWATER) != 0);
+    if (submerged) {
+        uw_type = R_LIQUID_TYPE_WATER;
+        if (rl_bsp && rl_bsp->nodes) {
+            const mleaf_t *leaf = BSP_PointLeaf(rl_bsp->nodes, fd->vieworg);
+            if (leaf) {
+                if (leaf->contents[0] & CONTENTS_LAVA)
+                    uw_type = R_LIQUID_TYPE_LAVA;
+                else if (leaf->contents[0] & CONTENTS_SLIME)
+                    uw_type = R_LIQUID_TYPE_SLIME;
+            }
+        }
+    }
+    if (allow_world_postfx && cv_uw && cv_uw->integer > 0) {
+        R_Underwater_Update(submerged, uw_type, fd ? fd->frametime : 0.0f,
+                            &vk_postprocess.uw_state);
+    } else {
+        R_Underwater_Reset();
+        memset(&vk_postprocess.uw_state, 0, sizeof(vk_postprocess.uw_state));
+        VectorSet(vk_postprocess.uw_state.absorption_rgb, 1.0f, 1.0f, 1.0f);
+    }
+
+    vk_postprocess.hdr_out_controls[0] = linear_pipe ? 1.0f : 0.0f;
+    vk_postprocess.hdr_out_controls[1] = (!cv_dither || cv_dither->integer) ? 1.0f : 0.0f;
+    vk_postprocess.hdr_out_controls[2] = (float)cal_mode;
+    vk_postprocess.hdr_out_controls[3] = (float)hdr_out_mode;
+
+    vk_postprocess.hdr_out2_controls[0] = cv_pw
+        ? R_HdrOutput_ClampPaperWhite(cv_pw->value) : R_HDR_PAPER_WHITE_DEFAULT;
+    vk_postprocess.hdr_out2_controls[1] = cv_nits
+        ? R_HdrOutput_ClampMaxNits(cv_nits->value) : R_HDR_MAX_NITS_DEFAULT;
+    vk_postprocess.hdr_out2_controls[2] = (cv_gui && cv_gui->integer) ? 1.0f : 0.0f;
+    vk_postprocess.hdr_out2_controls[3] = 0.0f;
+
+    vk_postprocess.present_fx_controls[0] = mb_vel[0];
+    vk_postprocess.present_fx_controls[1] = mb_vel[1];
+    vk_postprocess.present_fx_controls[2] = cel_world;
+    vk_postprocess.present_fx_controls[3] = vk_postprocess.uw_state.blend;
+
+    vk_postprocess.present_fx2_controls[0] = vk_postprocess.uw_state.absorption_rgb[0];
+    vk_postprocess.present_fx2_controls[1] = vk_postprocess.uw_state.absorption_rgb[1];
+    vk_postprocess.present_fx2_controls[2] = vk_postprocess.uw_state.absorption_rgb[2];
+    vk_postprocess.present_fx2_controls[3] = vk_postprocess.uw_state.dispersion;
+
+    vk_postprocess.present_fx3_controls[0] = vk_postprocess.uw_state.vignette;
+    vk_postprocess.present_fx3_controls[1] = 0.0f;
+    vk_postprocess.present_fx3_controls[2] = 0.0f;
+    vk_postprocess.present_fx3_controls[3] = 0.0f;
+
+    vk_postprocess.present_fx_active = allow_world_postfx && (
+        linear_pipe ||
+        hdr_out_mode != R_HDR_OUT_SDR ||
+        cal_mode > 0 ||
+        cel_world > 0.001f ||
+        (cv_mb && cv_mb->integer > 0) ||
+        vk_postprocess.uw_state.blend > 0.001f);
+
     const int retro_out_w = (int)max(vk_postprocess.push.output_size[0], 1.0f);
     const int retro_out_h = (int)max(vk_postprocess.push.output_size[1], 1.0f);
     const r_retro_post_params_t retro_post = R_Retro_BuildPostParams(
@@ -2821,8 +2942,9 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
         vk_postprocess.bloom_firefly, 0.0f, 1000.0f);
     vk_postprocess.bloom_push.params[3] = vk_postprocess.bloom_prefilter_step;
     vk_postprocess.bloom_push.aux[0] = 0.0f;
-    vk_postprocess.bloom_push.aux[1] =
-        (vk_postprocess.hdr_active && hdr_gamma > 1.0f) ? hdr_gamma : 1.0f;
+    vk_postprocess.bloom_push.aux[1] = linear_pipe
+        ? 1.0f
+        : ((vk_postprocess.hdr_active && hdr_gamma > 1.0f) ? hdr_gamma : 1.0f);
     vk_postprocess.bloom_push.aux[2] = 0.0f;
     vk_postprocess.bloom_push.aux[3] = 0.0f;
     /* In single-level mode (active levels == 1), sigma drives the full
@@ -3615,7 +3737,7 @@ bool VK_PostProcess_UsesCompositePass(void)
          vk_postprocess.split_active || vk_postprocess.lut_active ||
          vk_postprocess.hdr_active || vk_postprocess.display_gamma_active ||
          vk_postprocess.bloom_active || vk_postprocess.dof_active ||
-         vk_postprocess.voodoo_active) &&
+         vk_postprocess.voodoo_active || vk_postprocess.present_fx_active) &&
         vk_postprocess.final_pipeline;
 }
 
@@ -3632,7 +3754,7 @@ bool VK_PostProcess_AllowsScaledSceneBlit(void)
         !vk_postprocess.split_active && !vk_postprocess.lut_active &&
         !vk_postprocess.hdr_active && !vk_postprocess.display_gamma_active &&
         !vk_postprocess.bloom_active && !vk_postprocess.dof_active &&
-        !vk_postprocess.voodoo_active;
+        !vk_postprocess.voodoo_active && !vk_postprocess.present_fx_active;
 }
 
 bool VK_PostProcess_UsesBloom(void)

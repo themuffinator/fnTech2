@@ -432,7 +432,10 @@ static void write_block(sizebuf_t *buf, glStateBits_t bits) {
        vec4 u_postfx_split_shadow; vec4 u_postfx_split_highlight;
        vec4 u_postfx_split_params; vec4 u_postfx_lut; vec4 u_viewdir;
        vec4 u_postfx_voodoo; vec4 u_postfx_voodoo2; vec4 u_retro_3d;
-       vec4 u_fx_params; mat4 m_reflect_vp;)
+       vec4 u_fx_params; mat4 m_reflect_vp;
+       vec4 u_hdr_out_params; vec4 u_hdr_out_params2;
+       vec4 u_present_fx; vec4 u_present_fx2; vec4 u_present_fx3;
+       vec4 u_ripple_pos[4]; vec4 u_ripple_params[4];)
   GLSF("};\n");
 }
 
@@ -1402,7 +1405,11 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
   if (ext_bits & GLSEXT_BINDLESS_WORLD)
     GLSL(flat out uint v_mat_index;)
 
-  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
+  const bool warp_world =
+      ((bits & GLS_WARP_ENABLE) != 0) &&
+      ((bits & (GLS_POSTFX | GLS_MESH_ANY | GLS_DOF_MASK | GLS_CRT | GLS_SKY_MASK)) == 0);
+  if ((bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
+      warp_world)
     GLSL(out vec3 v_world_pos;)
   if (bits & (GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) {
     GLSL(in vec3 a_norm;)
@@ -1429,7 +1436,8 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
   if (!(bits & GLS_TEXTURE_REPLACE))
     GLSL(v_color = a_color;)
 
-  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) {
+  if ((bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
+      warp_world) {
     GLSL(vec4 world_pos = m_model * a_pos;
          v_world_pos = world_pos.xyz;)
     if (bits & (GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
@@ -1535,7 +1543,7 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   }
 
   if ((bits & GLS_UNIFORM_MASK) || retro_3d_tex ||
-      ((ext_bits & GLSEXT_GPU_ITEM_COLORIZE) && (bits & GLS_MESH_ANY)))
+      (ext_bits & GLSEXT_DEPTH_FADE) || (bits & GLS_MESH_ANY))
     write_block(buf, bits);
 
   if (bits & GLS_DYNAMIC_LIGHTS) {
@@ -1567,6 +1575,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
       GLSL(uniform sampler2D u_refract;)
     if (bits & GLS_REFLECT_ENABLE)
       GLSL(uniform sampler2D u_reflect;)
+    else if ((ext_bits & GLSEXT_DEPTH_FADE) || (bits & GLS_POSTFX))
+      GLSL(uniform sampler2D u_scene_depth;)
   }
 
   if (bits & (GLS_DOF_DOWNSAMPLE | GLS_DOF))
@@ -1614,7 +1624,11 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     GLSL(out vec4 o_bloom;)
   }
 
-  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
+  const bool warp_world_fs =
+      ((bits & GLS_WARP_ENABLE) != 0) &&
+      ((bits & (GLS_POSTFX | GLS_MESH_ANY | GLS_DOF_MASK | GLS_CRT | GLS_SKY_MASK)) == 0);
+  if ((bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) ||
+      warp_world_fs)
     GLSL(in vec3 v_world_pos;)
 
   if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
@@ -1628,7 +1642,7 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   else if (bits & GLS_BLUR_BOX)
     write_box_blur(buf);
 
-  if (bits & GLS_DOF_COC) {
+  if ((bits & (GLS_DOF_COC | GLS_POSTFX)) || (ext_bits & GLSEXT_DEPTH_FADE)) {
     GLSL(float linearize_depth(float z_near, float z_far, float raw_depth) {
       float z = raw_depth * 2.0 - 1.0;
       return (2.0 * z_near) / max(z_far + z_near - z * (z_far - z_near), 1e-5);
@@ -1952,7 +1966,9 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     }
     GLSL(
           if (u_postfx_hdr.w > 0.5) {
-            postfx_color = postfx_scene_to_linear(postfx_color, u_postfx_hdr.z);)
+            if (u_hdr_out_params.x < 0.5) {
+              postfx_color = postfx_scene_to_linear(postfx_color, u_postfx_hdr.z);
+            })
     if (bits & GLS_BLOOM_OUTPUT) {
       GLSL(
             postfx_color =
@@ -1965,6 +1981,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
                                                 u_postfx_hdr.y, u_postfx_hdr2.y);
             postfx_color = postfx_linear_to_display(postfx_color, u_postfx_hdr.z,
                                                     u_postfx_tint.w);
+          } else if (u_hdr_out_params.x > 0.5) {
+            postfx_color = postfx_linear_to_srgb_iec(clamp(postfx_color, 0.0, 1.0));
           })
     if (bits & GLS_BLOOM_OUTPUT) {
       GLSL(else {
@@ -2032,7 +2050,9 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
            for (int sx = 0; sx < 4; ++sx) {
              vec2 uv = cell + (vec2(float(sx), float(sy)) + vec2(0.5)) / 64.0;
              vec3 s = postfx_sanitize(textureLod(u_texture, uv, 0.0).rgb);
-             s = postfx_scene_to_linear(s, u_postfx_hdr.z);
+             if (u_hdr_out_params.x < 0.5) {
+               s = postfx_scene_to_linear(s, u_postfx_hdr.z);
+             }
              float l = clamp(postfx_luma(s), luma_lo, luma_hi);
              log_sum += log(l);
            }
@@ -2121,6 +2141,28 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
         GLSL(tc += warp_ofs;)
       } else {
         GLSL(tc += w_amp * sin(tc.ts * w_phase + u_time);)
+      }
+      if (warp_world_fs) {
+        GLSL(float liq_spec = 0.0;
+             if (u_present_fx3.z > 0.5) {
+               vec2 liq_ofs = vec2(0.0);
+               for (int ri = 0; ri < 4; ++ri) {
+                 if (u_ripple_params[ri].w > 0.5) {
+                   vec2 dxy = v_world_pos.xy - u_ripple_pos[ri].xy;
+                   float rdist = length(dxy);
+                   float age = u_ripple_pos[ri].w;
+                   float rad = max(u_ripple_params[ri].x, 4.0);
+                   float ring = age * rad * 1.15;
+                   float env = exp(-abs(rdist - ring) / max(rad * 0.28, 8.0)) *
+                               max(1.0 - age * u_ripple_params[ri].z, 0.0);
+                   float wave = sin((rdist - ring) * 0.22) * env * u_ripple_params[ri].y;
+                   vec2 rdir = dxy / max(rdist, 1.0);
+                   liq_ofs += rdir * (wave * 0.045);
+                   liq_spec += max(wave, 0.0) * 0.35;
+                 }
+               }
+               tc += liq_ofs;
+             })
       }
     }
 
@@ -2226,8 +2268,11 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
           float firefly = u_postfx_bloom2.z;
           float step_scale = u_postfx_bloom_pass.z;
           float hdr_gamma =
-              (u_postfx_hdr.w > 0.5 && u_postfx_hdr.z > 1.0) ? u_postfx_hdr.z
-                                                             : 1.0;
+              (u_hdr_out_params.x > 0.5)
+                  ? 1.0
+                  : ((u_postfx_hdr.w > 0.5 && u_postfx_hdr.z > 1.0)
+                         ? u_postfx_hdr.z
+                         : 1.0);
           vec3 bright = vec3(0.0);
           vec3 glow = vec3(0.0);
           if (step_scale <= 0.0) {
@@ -2394,6 +2439,13 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
       GLSL(lightmap.rgb += calc_dynamic_lights(frag_normal);)
     }
 
+    GLSL(if (u_hdr_out_params.x > 0.5 && u_hdr_out_params.w < 0.5) {
+      vec3 lm_s = max(lightmap.rgb, vec3(0.0));
+      bvec3 lm_lo = lessThanEqual(lm_s, vec3(0.04045));
+      lightmap.rgb = mix(pow((lm_s + vec3(0.055)) / 1.055, vec3(2.4)),
+                         lm_s / 12.92, lm_lo);
+    })
+
     GLSL(diffuse.rgb *= (lightmap.rgb + u_add) * u_modulate;)
   } else if ((bits & GLS_DYNAMIC_LIGHTS) && !(bits & GLS_TEXTURE_REPLACE)) {
     GLSL(color.rgb *= shadow_sun_factor(v_world_pos, frag_normal);)
@@ -2420,6 +2472,35 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   } else if (!(bits & GLS_TEXTURE_REPLACE)) {
     if (!(bits & GLS_ITEM_COLORIZE_BASE))
       GLSL(diffuse *= color;)
+  }
+
+  if (bits & GLS_MESH_ANY) {
+    GLSL(if (u_hdr_out_params2.w >= 1.5) {
+      float cel_steps = clamp(u_hdr_out_params2.w, 2.0, 8.0);
+      float cel_luma = max(dot(diffuse.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+      float cel_q = (floor(cel_luma * cel_steps + 0.35) + 0.15) / cel_steps;
+      diffuse.rgb *= clamp(cel_q / cel_luma, 0.25, 2.0);
+    })
+  }
+
+  if (warp_world_fs) {
+    GLSL(if (u_present_fx3.z > 0.5 && liq_spec > 0.001) {
+      diffuse.rgb += vec3(0.85, 0.95, 1.0) * clamp(liq_spec, 0.0, 0.65);
+    })
+  }
+
+  if (ext_bits & GLSEXT_DEPTH_FADE) {
+    GLSL(if (u_present_fx.w > 0.0001) {
+      vec2 df_uv = gl_FragCoord.xy * u_crt_texel.xy;
+      float z_near = max(u_present_fx3.w, 0.5);
+      float z_far = max(u_dof_screen.w, z_near + 16.0);
+      float scene_d = linearize_depth(z_near, z_far, texture(u_scene_depth, df_uv).r) * z_far;
+      float part_d = linearize_depth(z_near, z_far, gl_FragCoord.z) * z_far;
+      float fade = clamp((scene_d - part_d) * u_present_fx.w, 0.0, 1.0);
+      diffuse.a *= fade;)
+    if (bits & GLS_BLEND_ADD)
+      GLSL(diffuse.rgb *= fade;)
+    GLSL(})
   }
 
   if (!(bits & GLS_LIGHTMAP_ENABLE) && (bits & GLS_GLOWMAP_ENABLE)) {
@@ -2620,13 +2701,87 @@ if (bits & GLS_POSTFX) {
          }
          postfx_color = retro_col;
        } else {
-         postfx_color = postfx_grade_color(diffuse.rgb, tc);
+         vec3 src_rgb = diffuse.rgb;
+         if (dot(u_present_fx.xy, u_present_fx.xy) > 1e-8) {
+           vec2 mb_v = u_present_fx.xy;
+           vec3 mb_sum = src_rgb;
+           for (int mi = -3; mi <= 3; ++mi) {
+             if (mi != 0) {
+               vec2 mtc = clamp(tc + mb_v * (float(mi) * (1.0 / 3.0)), vec2(0.001), vec2(0.999));
+               mb_sum += texture(u_texture, mtc).rgb;
+             }
+           }
+           src_rgb = mb_sum * (1.0 / 7.0);
+         }
+         if (u_present_fx2.a > 0.001) {
+           float uw_b = clamp(u_present_fx2.a, 0.0, 1.0);
+           vec2 uw_dir = (tc - vec2(0.5)) * (u_present_fx3.x * uw_b);
+           float uw_r = texture(u_texture, clamp(tc + uw_dir, vec2(0.001), vec2(0.999))).r;
+           float uw_bch = texture(u_texture, clamp(tc - uw_dir, vec2(0.001), vec2(0.999))).b;
+           src_rgb = vec3(mix(src_rgb.r, uw_r, 0.75 * uw_b),
+                          src_rgb.g,
+                          mix(src_rgb.b, uw_bch, 0.75 * uw_b));
+           src_rgb *= mix(vec3(1.0), u_present_fx2.rgb, uw_b);
+         }
+         postfx_color = postfx_grade_color(src_rgb, tc);
+         if (u_present_fx2.a > 0.001 && u_present_fx3.y > 0.001) {
+           vec2 vp = (v_tc - vec2(0.5)) * 2.0;
+           float vig = clamp(1.0 - dot(vp, vp) * (0.38 * u_present_fx3.y * u_present_fx2.a), 0.35, 1.0);
+           postfx_color *= vig;
+         }
+         if (u_present_fx.z > 0.001) {
+           vec2 tx = u_crt_texel.xy;
+           float z_near = max(u_present_fx3.w, 0.5);
+           float z_far = max(u_dof_screen.w, z_near + 16.0);
+           float dc = linearize_depth(z_near, z_far, texture(u_scene_depth, tc).r);
+           float dl = linearize_depth(z_near, z_far, texture(u_scene_depth, clamp(tc + vec2(-tx.x, 0.0), vec2(0.0), vec2(1.0))).r);
+           float dr = linearize_depth(z_near, z_far, texture(u_scene_depth, clamp(tc + vec2( tx.x, 0.0), vec2(0.0), vec2(1.0))).r);
+           float du = linearize_depth(z_near, z_far, texture(u_scene_depth, clamp(tc + vec2(0.0, -tx.y), vec2(0.0), vec2(1.0))).r);
+           float dd = linearize_depth(z_near, z_far, texture(u_scene_depth, clamp(tc + vec2(0.0,  tx.y), vec2(0.0), vec2(1.0))).r);
+           float edge = (abs(dl - dr) + abs(du - dd)) / max(dc, 0.002);
+           float ink = smoothstep(0.045, 0.16, edge) * clamp(u_present_fx.z, 0.0, 1.0);
+           postfx_color *= (1.0 - 0.85 * ink);
+         }
          if (u_postfx_split_params.z > 0.5) {
            vec2 bp = floor(mod(v_tc * u_crt_texel.zw, 4.0));
            float b2 = mod(bp.x, 2.0) * 2.0 + mod(bp.y, 2.0);
            float b4 = floor(bp.x * 0.5) * 2.0 + floor(bp.y * 0.5);
            float d = (mod(b2 * 3.0, 4.0) * 4.0 + mod(b4 * 3.0, 4.0) + 0.5) / 16.0 - 0.5;
            postfx_color = floor(clamp(postfx_color, 0.0, 1.0) * 31.0 + d + 0.5) / 31.0;
+         }
+         if (u_hdr_out_params.z > 0.5) {
+           vec2 uv = vec2(v_tc.x, 1.0 - v_tc.y);
+           if (u_hdr_out_params.z < 1.5) {
+             float peak_norm = clamp(u_hdr_out_params2.y / 1000.0, 0.25, 4.0);
+             float pw_norm = clamp(u_hdr_out_params2.x / 400.0, 0.2, 1.0);
+             vec3 cal = vec3(0.08);
+             if (uv.x < 0.5) {
+               float step_idx = floor(uv.y * 8.0);
+               cal = vec3(step_idx / 28.0);
+             } else {
+               float bg = clamp(0.75 + 0.15 * peak_norm, 0.75, 0.96);
+               float patch_v = clamp(bg + 0.06, 0.82, 1.0);
+               bool in_patch = (uv.x > 0.62 && uv.x < 0.88 && uv.y > 0.25 && uv.y < 0.75);
+               cal = vec3(in_patch ? patch_v : bg);
+               if (uv.y < 0.12)
+                 cal = vec3(pw_norm);
+             }
+             postfx_color = cal;
+           } else {
+             float ramp = uv.x;
+             if (uv.y < 0.33)
+               postfx_color = vec3(postfx_linear_to_srgb_iec(vec3(ramp)).r);
+             else if (uv.y < 0.66)
+               postfx_color = vec3(ramp);
+             else
+               postfx_color = vec3(floor(ramp * 16.0) / 15.0);
+           }
+         }
+         if (u_hdr_out_params.y > 0.5) {
+           vec2 dpx = gl_FragCoord.xy;
+           float ign1 = fract(52.9829189 * fract(dot(dpx, vec2(0.06711056, 0.00583715))));
+           float ign2 = fract(52.9829189 * fract(dot(dpx + vec2(17.0, 31.0), vec2(0.06711056, 0.00583715))));
+           postfx_color += ((ign1 + ign2) - 1.0) * (1.0 / 255.0);
          }
        }
        diffuse.rgb = clamp(postfx_sanitize(postfx_color), 0.0, 1.0);)
@@ -2888,6 +3043,8 @@ static GLuint create_and_use_program(glProgramKey_t pkey) {
     bind_texture_unit(program, "u_refract", TMU_REFRACT);
   if (bits & GLS_REFLECT_ENABLE)
     bind_texture_unit(program, "u_reflect", TMU_REFLECT);
+  else if ((pkey.ext_bits & GLSEXT_DEPTH_FADE) || (bits & GLS_POSTFX))
+    bind_texture_unit(program, "u_scene_depth", TMU_REFLECT);
 
   if (bits & (GLS_POSTFX | GLS_EXPOSURE_UPDATE | GLS_BLOOM_SHOW))
     bind_texture_unit(program, "u_exposure", TMU_EXPOSURE);

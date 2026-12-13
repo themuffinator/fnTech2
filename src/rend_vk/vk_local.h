@@ -28,6 +28,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/video.h"
 #include "refresh/refresh.h"
 #include "renderer/hw_caps.h"
+#include "renderer/hdr_output.h"
+#include "renderer/presentation_fx.h"
 #include "renderer/render_graph.h"
 #include "renderer/renderer_backend.h"
 
@@ -128,6 +130,7 @@ typedef struct vk_frame_context_s {
 typedef struct vk_swapchain_s {
     VkSwapchainKHR handle;
     VkFormat format;
+    VkColorSpaceKHR color_space;
     VkFormat depth_format;
     VkExtent2D extent;
     VkImage *images;
@@ -187,6 +190,10 @@ typedef struct vk_context_s {
     bool draw_indirect_count_supported;
     bool dynamic_rendering_supported;
     bool memory_budget_supported;
+    bool swapchain_colorspace_supported;
+    bool hdr_metadata_supported;
+    r_hdr_output_mode_t hdr_output_mode;
+    PFN_vkSetHdrMetadataEXT set_hdr_metadata;
     PFN_vkCmdDrawIndexedIndirectCountKHR cmd_draw_indexed_indirect_count;
     PFN_vkCmdBeginRenderingKHR cmd_begin_rendering;
     PFN_vkCmdEndRenderingKHR cmd_end_rendering;
@@ -301,6 +308,8 @@ bool VK_RegisterScenePipelineVariant(vk_context_t *ctx,
 VkPipeline VK_SelectScenePipeline(const vk_context_t *ctx,
                                   VkPipeline multisample_pipeline);
 float VK_GetZNear(void);
+bool VK_IsLinearPipeline(void);
+r_hdr_output_mode_t VK_GetHdrOutputMode(void);
 bool VK_IsMtRecordEnabled(void);
 bool VK_WaitForSubmittedFrames(vk_context_t *ctx, const char *what);
 bool VK_UseNearestUpscale(void);

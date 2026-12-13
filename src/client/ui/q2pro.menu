@@ -197,6 +197,20 @@ begin effects
     values "particle style" r_particles_style "classic" "soft" "enhanced"
     values "underwater caustics" r_caustics "off" "subtle" "vivid"
     toggle "reflective water" r_reflectivewater
+    toggle "interactive liquids" r_liquid
+    toggle "cinematic underwater" r_underwater
+    toggle "soft particles" r_depthFade
+    toggle "msaa alpha-to-coverage" r_ext_alpha_to_coverage
+    toggle "camera motion blur" r_motionBlur
+    values "cel-shading bands" r_celShadingSteps "off" "2" "3" "4" "6" "8"
+    toggle "world cel outlines" r_celShadingWorld
+    toggle "surface light proxies" r_surfaceLightProxies
+    strings "color pipeline" r_colorPipeline legacy linear
+    toggle "hdr display output" r_hdrDisplay
+    toggle "output dithering" r_outputDither
+    values "hdr calibration" r_hdrOutputCalibration "off" "peak/black" "ramps"
+    values "player highlights" cl_playerHighlight "off" "rim" "outline" "both"
+    range "view shake scale" cl_viewShake 0.0 1.0 0.1
     toggle "nearest lightmaps" r_lightmap_nearest
     toggle "filter 2D pics" gl_bilerp_pics
     toggle "filter 2D font" gl_bilerp_chars

@@ -1,0 +1,69 @@
+{
+  "record": "2026-12-13-rend08-rend09-presentation-and-linear-hdr",
+  "date": "2026-12-13",
+  "tasks_closed": [
+    "REND-08",
+    "REND-09"
+  ],
+  "gpus_and_drivers": {
+    "windows_opengl": "NVIDIA GeForce RTX 4060 Laptop GPU/PCIe/SSE2",
+    "windows_vulkan": "NVIDIA GeForce RTX 4060 Laptop GPU (vendor=0x10de api=1.4.325 colorspace_ext=1 hdr_meta_ext=1)"
+  },
+  "builds": [
+    {
+      "dir": "meson/build/win64-dev",
+      "arch": "x64",
+      "status": "pass",
+      "renderer_tests": "pass",
+      "presets_tests": "pass"
+    },
+    {
+      "dir": "meson/build/win32-dev",
+      "arch": "x86",
+      "werror": true,
+      "status": "pass",
+      "renderer_tests": "pass",
+      "presets_tests": "pass"
+    }
+  ],
+  "vulkan_spirv_validation": {
+    "modules_validated": 89,
+    "failures": 0
+  },
+  "runtime_matrix": {
+    "cases_total": 16,
+    "cases_passed": 16,
+    "gl_debug_errors": 0,
+    "vulkan_validation_vuids": 0,
+    "profiles": [
+      "q2re",
+      "q1",
+      "q2"
+    ],
+    "pfm_export": {
+      "width": 960,
+      "height": 540,
+      "payload_bytes": 6220800,
+      "opengl_valid": true,
+      "vulkan_valid": true
+    },
+    "hdr_output_probe": {
+      "vulkan_colorspace_ext": true,
+      "vulkan_hdr_metadata_ext": true,
+      "desktop_display_mode": "sdr",
+      "graceful_sdr_fallback": true
+    },
+    "calibration_parity": {
+      "mode1_gl_rgb": [125.87, 125.81, 125.77],
+      "mode1_vk_rgb": [125.87, 125.81, 125.77],
+      "mode2_gl_rgb": [142.23, 142.18, 142.14],
+      "mode2_vk_rgb": [142.19, 142.14, 142.10]
+    }
+  },
+  "perf01_timerefresh_q2re_base1_1280x720": {
+    "opengl_vanilla_off": { "seconds": 0.078, "fps": 1641.0, "frame_ms": 0.609 },
+    "opengl_linear_fx_on": { "seconds": 0.119, "fps": 1075.6, "frame_ms": 0.930 },
+    "vulkan_vanilla_off": { "seconds": 0.112, "fps": 1142.9, "frame_ms": 0.875 },
+    "vulkan_linear_fx_on": { "seconds": 0.107, "fps": 1196.3, "frame_ms": 0.836 }
+  }
+}

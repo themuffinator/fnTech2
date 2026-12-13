@@ -771,6 +771,8 @@ void ShadowFrontend_RegisterCvars(shadow_frontend_cvars_t *vars,
     // baked light, not just a sun term. Until sun light is separated from
     // the lightmap, sun shadows are opt-in.
     vars->sun_enabled = Cvar_Get("r_shadow_sun", "0", CVAR_ARCHIVE);
+    ShadowFrontend_RegisterCvarAliasPair(
+        vars->sun_enabled, Cvar_Get("r_csmShadows", vars->sun_enabled->string, CVAR_NOARCHIVE));
     vars->sun_cascades = Cvar_Get("r_shadow_sun_cascades", "3", CVAR_ARCHIVE);
     vars->sun_resolution = Cvar_Get("r_shadow_sun_resolution", "1024", CVAR_ARCHIVE);
     vars->sun_direction = Cvar_Get("r_shadow_sun_direction", "0.3 0.5 -1", CVAR_ARCHIVE);

@@ -35,6 +35,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "renderer/bloom_params.h"
 #include "renderer/crt_params.h"
 #include "renderer/hdr_params.h"
+#include "renderer/hdr_output.h"
+#include "renderer/presentation_fx.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/hw_caps.h"
 #include "renderer/program_key.h"
@@ -69,7 +71,7 @@ typedef uint64_t glStateBits_t;
 #define TAB_COS(x)  gl_static.sintab[((x) + 64) & 255]
 
 // auto textures
-#define NUM_AUTO_TEXTURES       31
+#define NUM_AUTO_TEXTURES       32
 #define AUTO_TEX(n)             gl_static.texnums[n]
 
 #define TEXNUM_DEFAULT          AUTO_TEX(0)
@@ -103,9 +105,10 @@ typedef uint64_t glStateBits_t;
 #define TEXNUM_DECAL_ATLAS      AUTO_TEX(28)
 #define TEXNUM_PARTICLE_ATLAS   AUTO_TEX(29)
 #define TEXNUM_PP_REFLECT       AUTO_TEX(30)
+#define TEXNUM_PP_DEPTH_COPY    AUTO_TEX(31)
 
 // framebuffers
-#define FBO_COUNT       18
+#define FBO_COUNT       19
 #define FBO_SCENE       gl_static.framebuffers[0]
 #define FBO_BLUR_0      gl_static.framebuffers[1]
 #define FBO_BLUR_1      gl_static.framebuffers[2]
@@ -124,6 +127,7 @@ typedef uint64_t glStateBits_t;
 #define FBO_LUMA        gl_static.framebuffers[15]
 #define FBO_SCENE_RESOLVE gl_static.framebuffers[16]
 #define FBO_REFLECT     gl_static.framebuffers[17]
+#define FBO_DEPTH_COPY  gl_static.framebuffers[18]
 
 typedef struct {
     GLuint query;
@@ -263,6 +267,11 @@ typedef struct {
     GLuint          msaa_stencil_rbo;
     int             postfx_msaa_samples;
     bool            postfx_msaa_depth_stencil;
+    bool            depth_copy_allocated;
+    int             depth_copy_width;
+    int             depth_copy_height;
+    bool            hdr_output_supported;
+    r_hdr_output_mode_t hdr_output_mode;
 } glStatic_t;
 
 typedef struct {
@@ -590,6 +599,36 @@ extern cvar_t *gl_bloom_sigma;
 extern cvar_t *gl_hdr;
 extern cvar_t *gl_hdr_auto;
 extern cvar_t *r_dof_allow_stencil;
+
+/* REND-09: Linear HDR & Display Color Management */
+extern cvar_t *r_colorPipeline;
+extern cvar_t *r_outputBackend;
+extern cvar_t *r_hdrDisplay;
+extern cvar_t *r_hdrOutputPaperWhite;
+extern cvar_t *r_hdrOutputMaxNits;
+extern cvar_t *r_hdrOutputCalibration;
+extern cvar_t *r_outputDither;
+extern cvar_t *r_gamma_ui;
+
+/* REND-08: Modern Presentation & Visibility Suite */
+extern cvar_t *r_depthFade;
+extern cvar_t *r_depthFadeScale;
+extern cvar_t *r_ext_alpha_to_coverage;
+extern cvar_t *r_liquid;
+extern cvar_t *r_liquidRipples;
+extern cvar_t *r_underwater;
+extern cvar_t *r_motionBlur;
+extern cvar_t *r_motionBlurStrength;
+extern cvar_t *r_celShadingSteps;
+extern cvar_t *r_celShadingWeaponScale;
+extern cvar_t *r_celShadingWorld;
+extern cvar_t *r_surfaceLightProxies;
+
+static inline bool GL_IsLinearPipeline(void)
+{
+    return gl_static.use_shaders && r_colorPipeline &&
+           R_ColorPipeline_Parse(r_colorPipeline->string) == R_COLOR_PIPELINE_LINEAR;
+}
 
 // development variables
 extern cvar_t *gl_znear;
@@ -1274,6 +1313,13 @@ typedef struct {
     vec4_t      retro_3d; // x = PSX snap width, y = PSX snap height, z = PSX affine strength, w = N64 3-point enable
     vec4_t      fx_params; // x = caustics strength, y = reflect strength (>0 water, <0 mirror), z = cam underwater, w = pad
     mat4_t      m_reflect_vp;
+    vec4_t      hdr_out_params; // x = linear_pipeline (0/1), y = output_dither (0/1), z = calibration (0..2), w = lm_is_hdr (0/1)
+    vec4_t      hdr_out_params2; // x = paper_white_nits, y = max_nits, z = gamma_ui (0/1), w = cel_steps (0 or 2..8)
+    vec4_t      present_fx; // xy = motion_blur_vel, z = cel_world (0..1), w = depth_fade_inv_dist (0 = off)
+    vec4_t      present_fx2; // rgb = underwater absorption, a = underwater blend (0..1)
+    vec4_t      present_fx3; // x = uw_dispersion, y = uw_vignette, z = liquid_enable (0/1), w = depth_fade_znear
+    vec4_t      ripple_pos[R_LIQUID_SHADER_RIPPLES]; // xyz = world pos, w = age (sec)
+    vec4_t      ripple_params[R_LIQUID_SHADER_RIPPLES]; // x = radius, y = strength, z = inv_dur, w = active
 } glUniformBlock_t;
 
 typedef struct {
@@ -1588,6 +1634,7 @@ bool GL_InitFramebuffers(bool dof_active, bool crt_active, bool refract_active,
                          bool postfx_active, bool hdr_requested);
 void GL_ResolveSceneFramebuffer(bool resolve_color, bool resolve_bloom,
                                 bool resolve_depth);
+bool GL_CopySceneDepthForFX(void);
 void GL_EnsureRefractionTexture(int w, int h);
 bool GL_EnsureCrtFramebuffer(int w, int h);
 

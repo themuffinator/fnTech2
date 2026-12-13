@@ -141,8 +141,12 @@ reads them without modifying them.
   GPU BC1–BC7 `.dds` + `.ktx2` textures, bindless Multi-Draw Indirect & compute
   frustum/backface/Hi-Z culling, double-buffered immutable render-thread frame
   snapshots, `O(1)` loose-dir VFS indexing, cross-map texture LRU, parallel
-  archive I/O & Vulkan pipeline warming, bloom, HDR tone mapping, optical bokeh
-  DOF, LUTs, non-destructive SlopStudio `slopmap2` `RLIT` (`.relight`) external
+  archive I/O & Vulkan pipeline warming, gateable scene-referred linear HDR
+  (`r_colorPipeline`) + OS HDR output (`r_hdrDisplay`) + HDR calibration +
+  `.pfm` export, bloom, HDR tone mapping, optical bokeh DOF, LUTs, optional
+  lit BSP decals/caustics/planar reflections/soft particles/MSAA A2C/liquid
+  ripples/cinematic underwater/camera motion blur/full cel shading/player
+  highlights, non-destructive SlopStudio `slopmap2` `RLIT` (`.relight`) external
   HDR/indirect/deluxemap/lightgrid/atmosphere relighting (`r_relight*`,
   `relightinfo`, `relightcheck`), and unified support for `.bsp`
   (`BSP29`/`2PSB`/`BSP2`/`IBSP` v38/v41/v46/`RBSP` v1/`QBSP`/`BSPX`/BSP v78),
@@ -195,15 +199,13 @@ reads them without modifying them.
 
 Active post-`1.0` and qualification tracks in the
 [Development Roadmap](docs/fntech2/ROADMAP.md) include: general `kmq2`/Lazarus
-profile (`Q2CL-03`), lit BSP decals/caustics/mirrors (`REND-06`), true
-scene-referred linear HDR + OS HDR output (`REND-08`–`REND-09`), unified legacy
-+ PBR/IBL materials (`REND-10`), zero-tweak realtime lighting & Sun CSM
-(`REND-11`), scalable volumetric lighting & fog (`REND-12`), additional
-1996–1998 accelerator & analog display stages (`REND-13`), wall-occluded
-spatial audio & `.azb` zones (`AUD-03`), in-game 3D Dear ImGui Entity Editor
-(`UXLN-09`), interactive console & pro screenshot/FFmpeg capture (`UXLN-10`),
-engine sidecar package & offline HTML manual (`REL-03`), and deferred optional
-unified Vulkan path tracing (`OPT-01`).
+profile (`Q2CL-03`), unified legacy + PBR/IBL materials (`REND-10`), zero-tweak
+realtime lighting & Sun CSM (`REND-11`), scalable volumetric lighting & fog
+(`REND-12`), additional 1996–1998 accelerator & analog display stages
+(`REND-13`), wall-occluded spatial audio & `.azb` zones (`AUD-03`), in-game 3D
+Dear ImGui Entity Editor (`UXLN-09`), interactive console & pro screenshot/FFmpeg
+capture (`UXLN-10`), engine sidecar package & offline HTML manual (`REL-03`),
+and deferred optional unified Vulkan path tracing (`OPT-01`).
 
 ## 3. Getting Started
 

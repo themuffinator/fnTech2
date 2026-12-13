@@ -173,6 +173,10 @@ typedef struct {
     vk_shadow_uniform_dlight_t dlights[MAX_DLIGHTS];
     float fx_params[4];
     float reflect_vp[16];
+    float present_world[4];
+    float depth_fade_params[4];
+    float ripple_pos[R_LIQUID_SHADER_RIPPLES][4];
+    float ripple_params[R_LIQUID_SHADER_RIPPLES][4];
 } vk_shadow_uniform_t;
 
 _Static_assert(sizeof(vk_shadow_uniform_t) <= 16384,
@@ -606,9 +610,10 @@ static void VK_Shadow_UploadUniform(void)
                 : sizeof(vk_shadow.uniform);
         memcpy(frame->uniform_mapped, &vk_shadow.uniform, copy_bytes);
         if (copy_bytes < sizeof(vk_shadow.uniform)) {
-            memcpy((byte *)frame->uniform_mapped + offsetof(vk_shadow_uniform_t, fx_params),
-                   vk_shadow.uniform.fx_params,
-                   sizeof(vk_shadow.uniform.fx_params) + sizeof(vk_shadow.uniform.reflect_vp));
+            const size_t tail_ofs = offsetof(vk_shadow_uniform_t, fx_params);
+            memcpy((byte *)frame->uniform_mapped + tail_ofs,
+                   (const byte *)&vk_shadow.uniform + tail_ofs,
+                   sizeof(vk_shadow.uniform) - tail_ofs);
         }
     }
     if (frame && frame->dlight_ssbo_mapped && vk_shadow.dlights_ssbo_count > 0) {
@@ -4521,9 +4526,45 @@ void VK_Shadow_SetFxParams(float caustics_strength, float time_sec,
     if (vk_shadow.initialized) {
         vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
         if (frame && frame->uniform_mapped) {
-            memcpy((byte *)frame->uniform_mapped + offsetof(vk_shadow_uniform_t, fx_params),
-                   vk_shadow.uniform.fx_params,
-                   sizeof(vk_shadow.uniform.fx_params) + sizeof(vk_shadow.uniform.reflect_vp));
+            const size_t tail_ofs = offsetof(vk_shadow_uniform_t, fx_params);
+            memcpy((byte *)frame->uniform_mapped + tail_ofs,
+                   (const byte *)&vk_shadow.uniform + tail_ofs,
+                   sizeof(vk_shadow.uniform) - tail_ofs);
+        }
+    }
+}
+
+void VK_Shadow_SetPresentationParams(bool linear_pipeline, bool lm_is_hdr,
+                                     float cel_steps, bool liquid_enable,
+                                     float depth_fade_inv_dist, float znear,
+                                     const r_liquid_ripple_uniforms_t *ripples)
+{
+    vk_shadow.uniform.present_world[0] = linear_pipeline ? 1.0f : 0.0f;
+    vk_shadow.uniform.present_world[1] = lm_is_hdr ? 1.0f : 0.0f;
+    vk_shadow.uniform.present_world[2] = cel_steps;
+    vk_shadow.uniform.present_world[3] = liquid_enable ? 1.0f : 0.0f;
+    vk_shadow.uniform.depth_fade_params[0] = depth_fade_inv_dist;
+    vk_shadow.uniform.depth_fade_params[1] = znear;
+    vk_shadow.uniform.depth_fade_params[2] = 0.0f;
+    vk_shadow.uniform.depth_fade_params[3] = 0.0f;
+    if (ripples) {
+        memcpy(vk_shadow.uniform.ripple_pos, ripples->pos_time,
+               sizeof(vk_shadow.uniform.ripple_pos));
+        memcpy(vk_shadow.uniform.ripple_params, ripples->params,
+               sizeof(vk_shadow.uniform.ripple_params));
+    } else {
+        memset(vk_shadow.uniform.ripple_pos, 0,
+               sizeof(vk_shadow.uniform.ripple_pos));
+        memset(vk_shadow.uniform.ripple_params, 0,
+               sizeof(vk_shadow.uniform.ripple_params));
+    }
+    if (vk_shadow.initialized) {
+        vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
+        if (frame && frame->uniform_mapped) {
+            const size_t tail_ofs = offsetof(vk_shadow_uniform_t, present_world);
+            memcpy((byte *)frame->uniform_mapped + tail_ofs,
+                   (const byte *)&vk_shadow.uniform + tail_ofs,
+                   sizeof(vk_shadow.uniform) - tail_ofs);
         }
     }
 }

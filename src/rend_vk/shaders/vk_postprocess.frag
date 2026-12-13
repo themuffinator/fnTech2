@@ -15,6 +15,11 @@ layout(std140, set = 1, binding = 0) uniform PostControls {
     vec4 hdr_precomputed;
     vec4 voodoo;
     vec4 voodoo2;
+    vec4 hdr_out;      // x = linear_pipeline (0/1), y = output_dither (0/1), z = calibration (0..2), w = hdr_out_mode (0=SDR,1=scRGB,2=HDR10)
+    vec4 hdr_out2;     // x = paper_white_nits, y = max_nits, z = gamma_ui (0/1), w = pad
+    vec4 present_fx;   // xy = motion_blur_vel, z = cel_world (0..1), w = uw_blend (0..1)
+    vec4 present_fx2;  // rgb = uw_absorption, a = uw_dispersion
+    vec4 present_fx3;  // x = uw_vignette, yzw = pad
 } post_controls;
 
 layout(push_constant) uniform Push {
@@ -86,6 +91,38 @@ vec3 linear_to_display(vec3 c, float hdr_gamma, float inv_hdr_gamma) {
     }
     return mix(vec3(0.0), pow(max(c, vec3(1e-12)), vec3(inv_hdr_gamma)),
                greaterThan(c, vec3(0.0)));
+}
+
+vec3 nits_to_pq(vec3 nits) {
+    vec3 y = clamp(max(nits, vec3(0.0)) / 10000.0, vec3(0.0), vec3(1.0));
+    const float m1 = 2610.0 / 16384.0;
+    const float m2 = (2523.0 / 4096.0) * 128.0;
+    const float c1 = 3424.0 / 4096.0;
+    const float c2 = (2413.0 / 4096.0) * 32.0;
+    const float c3 = (2392.0 / 4096.0) * 32.0;
+    vec3 ym1 = pow(max(y, vec3(0.0)), vec3(m1));
+    vec3 num = vec3(c1) + c2 * ym1;
+    vec3 den = vec3(1.0) + c3 * ym1;
+    return clamp(pow(max(num / max(den, vec3(1e-6)), vec3(0.0)), vec3(m2)), vec3(0.0), vec3(1.0));
+}
+
+vec3 rec709_to_rec2020(vec3 c) {
+    c = max(c, vec3(0.0));
+    return vec3(
+        0.6274040 * c.r + 0.3292820 * c.g + 0.0433136 * c.b,
+        0.0690970 * c.r + 0.9195400 * c.g + 0.0113612 * c.b,
+        0.0163916 * c.r + 0.0880132 * c.g + 0.8955950 * c.b);
+}
+
+vec3 compress_peak_nits(vec3 lin_scene, float paper_white, float max_nits) {
+    float pw = clamp(paper_white, 80.0, 500.0);
+    float peak = max(clamp(max_nits, 250.0, 10000.0), pw * 1.25);
+    vec3 nits = max(lin_scene, vec3(0.0)) * pw;
+    float knee = pw * 0.85;
+    float headroom = max(peak - knee, 1.0);
+    vec3 over = max(nits - vec3(knee), vec3(0.0));
+    vec3 shoulder = vec3(knee) + headroom * (over / (over + vec3(headroom)));
+    return mix(nits, shoulder, greaterThan(nits, vec3(knee)));
 }
 
 vec3 tonemap_aces(vec3 x, float inv_white) {
@@ -256,14 +293,32 @@ vec4 grade_sample(vec2 base_tc) {
     }
 
     vec4 color = texture(scene_sampler, tc);
+    if (dot(post_controls.present_fx.xy, post_controls.present_fx.xy) > 1e-8) {
+        vec2 mb_v = post_controls.present_fx.xy;
+        vec3 mb_sum = color.rgb;
+        for (int mi = -3; mi <= 3; ++mi) {
+            if (mi != 0) {
+                vec2 mtc = clamp(tc + mb_v * (float(mi) * (1.0 / 3.0)), vec2(0.001), vec2(0.999));
+                mb_sum += texture(scene_sampler, mtc).rgb;
+            }
+        }
+        color.rgb = mb_sum * (1.0 / 7.0);
+    }
+    if (post_controls.present_fx.w > 0.001) {
+        float uw_b = clamp(post_controls.present_fx.w, 0.0, 1.0);
+        vec2 uw_dir = (tc - vec2(0.5)) * (post_controls.present_fx2.a * uw_b);
+        float uw_r = texture(scene_sampler, clamp(tc + uw_dir, vec2(0.001), vec2(0.999))).r;
+        float uw_bch = texture(scene_sampler, clamp(tc - uw_dir, vec2(0.001), vec2(0.999))).b;
+        color.rgb = vec3(mix(color.rgb.r, uw_r, 0.75 * uw_b),
+                         color.rgb.g,
+                         mix(color.rgb.b, uw_bch, 0.75 * uw_b));
+        color.rgb *= mix(vec3(1.0), post_controls.present_fx2.rgb, uw_b);
+    }
     color.rgb = sanitize_hdr(color.rgb);
     if (post_controls.hdr.w > 0.5) {
-        // Linearize scene first so HDR bloom adds physically in linear light
-        // before exposure, tone mapping, and output gamma encoding.
-        // hdr.y = 1 / ACES(white_point), hdr_precomputed.x = 1 / hdr_gamma,
-        // hdr_precomputed.y = display_gamma, hdr_precomputed.z = tonemap mode,
-        // hdr_precomputed.w = white_point.
-        color.rgb = scene_to_linear(color.rgb, post_controls.hdr.z);
+        if (post_controls.hdr_out.x < 0.5) {
+            color.rgb = scene_to_linear(color.rgb, post_controls.hdr.z);
+        }
         if (push_data.bloom_final.w > 0.5) {
             float scene_luma = calc_luma(color.rgb);
             color.rgb = max(mix(vec3(scene_luma), color.rgb,
@@ -277,18 +332,17 @@ vec4 grade_sample(vec2 base_tc) {
             }
         }
         color.rgb = max(color.rgb * current_exposure(), vec3(0.0));
-        color.rgb = tonemap_apply(color.rgb, post_controls.hdr_precomputed.z,
-                                  post_controls.hdr.y,
-                                  post_controls.hdr_precomputed.w);
-        color.rgb = linear_to_display(color.rgb, post_controls.hdr.z,
-                                      post_controls.hdr_precomputed.x);
+        if (post_controls.hdr_out.w < 0.5) {
+            color.rgb = tonemap_apply(color.rgb, post_controls.hdr_precomputed.z,
+                                      post_controls.hdr.y,
+                                      post_controls.hdr_precomputed.w);
+            color.rgb = linear_to_display(color.rgb, post_controls.hdr.z,
+                                          post_controls.hdr_precomputed.x);
+        }
     } else if (push_data.bloom_final.w > 0.5) {
         float scene_luma = calc_luma(color.rgb);
         color.rgb = max(mix(vec3(scene_luma), color.rgb,
                             push_data.bloom_final.y), vec3(0.0));
-        // The progressive downsample/upsample pyramid accumulates all active
-        // octaves back into level zero, so the final composite needs only a
-        // single mip-0 bilinear fetch regardless of vk_bloom_levels.
         if (push_data.bloom_final.x > 0.0) {
             vec3 bloom_tex = sanitize_hdr(textureLod(bloom_sampler, tc, 0.0).rgb);
             float bloom_luma = calc_luma(bloom_tex);
@@ -296,6 +350,11 @@ vec4 grade_sample(vec2 base_tc) {
                                 push_data.bloom_final.z), vec3(0.0));
             color.rgb += bloom_tex * push_data.bloom_final.x;
         }
+        if (post_controls.hdr_out.x > 0.5 && post_controls.hdr_out.w < 0.5) {
+            color.rgb = linear_to_srgb_iec(clamp(color.rgb, 0.0, 1.0));
+        }
+    } else if (post_controls.hdr_out.x > 0.5 && post_controls.hdr_out.w < 0.5) {
+        color.rgb = linear_to_srgb_iec(clamp(color.rgb, 0.0, 1.0));
     }
     if (push_data.color_enabled > 0.5) {
         // Keep the OpenGL color-correction order: contrast, brightness,
@@ -346,7 +405,9 @@ vec4 grade_sample(vec2 base_tc) {
                            texture(lut_sampler, uv1).rgb, t);
         color.rgb = mix(color.rgb, graded, push_data.lut_params.x);
     }
-    color.rgb = apply_display_gamma(color.rgb, post_controls.hdr_precomputed.y);
+    if (post_controls.hdr_out.w < 0.5) {
+        color.rgb = apply_display_gamma(color.rgb, post_controls.hdr_precomputed.y);
+    }
     return color;
 }
 
@@ -364,7 +425,9 @@ void main() {
             for (int sx = 0; sx < 4; ++sx) {
                 vec2 uv = cell + (vec2(float(sx), float(sy)) + vec2(0.5)) / 64.0;
                 vec3 s = sanitize_hdr(textureLod(scene_sampler, uv, 0.0).rgb);
-                s = scene_to_linear(s, post_controls.hdr.z);
+                if (post_controls.hdr_out.x < 0.5) {
+                    s = scene_to_linear(s, post_controls.hdr.z);
+                }
                 float l = clamp(calc_luma(s), luma_lo, luma_hi);
                 log_sum += log(l);
             }
@@ -495,6 +558,21 @@ void main() {
         color = vec4(retro_col, s0.a);
     } else {
         color = grade_sample(base_tc);
+        if (post_controls.present_fx.w > 0.001 && post_controls.present_fx3.x > 0.001) {
+            vec2 vp = (base_tc - vec2(0.5)) * 2.0;
+            float vig = clamp(1.0 - dot(vp, vp) * (0.38 * post_controls.present_fx3.x * post_controls.present_fx.w), 0.35, 1.0);
+            color.rgb *= vig;
+        }
+        if (post_controls.present_fx.z > 0.001) {
+            vec2 tx = 1.0 / output_size;
+            vec3 cl = texture(scene_sampler, clamp(base_tc + vec2(-tx.x, 0.0), vec2(0.0), vec2(1.0))).rgb;
+            vec3 cr = texture(scene_sampler, clamp(base_tc + vec2( tx.x, 0.0), vec2(0.0), vec2(1.0))).rgb;
+            vec3 cu = texture(scene_sampler, clamp(base_tc + vec2(0.0, -tx.y), vec2(0.0), vec2(1.0))).rgb;
+            vec3 cd = texture(scene_sampler, clamp(base_tc + vec2(0.0,  tx.y), vec2(0.0), vec2(1.0))).rgb;
+            float edge = length(cl - cr) + length(cu - cd);
+            float ink = smoothstep(0.18, 0.55, edge) * clamp(post_controls.present_fx.z, 0.0, 1.0);
+            color.rgb *= (1.0 - 0.85 * ink);
+        }
         if (push_data.split_params.z > 0.5) {
             vec2 bp = floor(mod(gl_FragCoord.xy, 4.0));
             float b2 = mod(bp.x, 2.0) * 2.0 + mod(bp.y, 2.0);
@@ -502,6 +580,59 @@ void main() {
             float d = (mod(b2 * 3.0, 4.0) * 4.0 + mod(b4 * 3.0, 4.0) + 0.5) / 16.0 - 0.5;
             color.rgb = floor(clamp(color.rgb, 0.0, 1.0) * 31.0 + d + 0.5) / 31.0;
         }
+        if (post_controls.hdr_out.z > 0.5) {
+            vec2 uv = base_tc;
+            if (post_controls.hdr_out.z < 1.5) {
+                float peak_norm = clamp(post_controls.hdr_out2.y / 1000.0, 0.25, 4.0);
+                float pw_norm = clamp(post_controls.hdr_out2.x / 400.0, 0.2, 1.0);
+                vec3 cal = vec3(0.08);
+                if (uv.x < 0.5) {
+                    float step_idx = floor(uv.y * 8.0);
+                    cal = vec3(step_idx / 28.0);
+                } else {
+                    float bg = clamp(0.75 + 0.15 * peak_norm, 0.75, 0.96);
+                    float patch_v = clamp(bg + 0.06, 0.82, 1.0);
+                    bool in_patch = (uv.x > 0.62 && uv.x < 0.88 && uv.y > 0.25 && uv.y < 0.75);
+                    cal = vec3(in_patch ? patch_v : bg);
+                    if (uv.y < 0.12) {
+                        cal = vec3(pw_norm);
+                    }
+                }
+                color.rgb = cal;
+            } else {
+                float ramp = uv.x;
+                if (uv.y < 0.33) {
+                    color.rgb = vec3(linear_to_srgb_iec(vec3(ramp)).r);
+                } else if (uv.y < 0.66) {
+                    color.rgb = vec3(ramp);
+                } else {
+                    color.rgb = vec3(floor(ramp * 16.0) / 15.0);
+                }
+            }
+        }
+        if (post_controls.hdr_out.w > 1.5) {
+            vec3 lin_in = (post_controls.hdr.w > 0.5 || post_controls.hdr_out.x > 0.5)
+                ? max(color.rgb, vec3(0.0))
+                : srgb_to_linear_iec(clamp(color.rgb, 0.0, 1.0));
+            vec3 nits709 = compress_peak_nits(lin_in, post_controls.hdr_out2.x, post_controls.hdr_out2.y);
+            color.rgb = nits_to_pq(rec709_to_rec2020(nits709));
+        } else if (post_controls.hdr_out.w > 0.5) {
+            vec3 lin_in = (post_controls.hdr.w > 0.5 || post_controls.hdr_out.x > 0.5)
+                ? max(color.rgb, vec3(0.0))
+                : srgb_to_linear_iec(clamp(color.rgb, 0.0, 1.0));
+            vec3 nits709 = compress_peak_nits(lin_in, post_controls.hdr_out2.x, post_controls.hdr_out2.y);
+            color.rgb = nits709 / 80.0;
+        }
+        if (post_controls.hdr_out.y > 0.5 && post_controls.hdr_out.w < 0.5) {
+            vec2 dpx = gl_FragCoord.xy;
+            float ign1 = fract(52.9829189 * fract(dot(dpx, vec2(0.06711056, 0.00583715))));
+            float ign2 = fract(52.9829189 * fract(dot(dpx + vec2(17.0, 31.0), vec2(0.06711056, 0.00583715))));
+            color.rgb += ((ign1 + ign2) - 1.0) * (1.0 / 255.0);
+        }
     }
-    out_color = vec4(clamp(sanitize_hdr(color.rgb), 0.0, 1.0), color.a);
+    if (post_controls.hdr_out.w > 0.5 && post_controls.hdr_out.w < 1.5) {
+        out_color = vec4(sanitize_hdr(color.rgb), color.a);
+    } else {
+        out_color = vec4(clamp(sanitize_hdr(color.rgb), 0.0, 1.0), color.a);
+    }
 }

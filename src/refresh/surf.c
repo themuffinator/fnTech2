@@ -3282,6 +3282,7 @@ void GL_LoadWorld(const char *name)
 
     gl_static.world.cache = bsp;
     R_Decals_SetWorld(bsp);
+    R_PresentationFX_ResetMap(bsp, name);
 
     // calculate world size for far clip plane and sky box
     set_world_size(bsp->nodes);

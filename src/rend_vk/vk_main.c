@@ -127,7 +127,72 @@ typedef enum {
     VK_SCREENSHOT_PNG = 0,
     VK_SCREENSHOT_JPG = 1,
     VK_SCREENSHOT_TGA = 2,
+    VK_SCREENSHOT_PFM = 3,
 } vk_screenshot_fmt_t;
+
+/* REND-09 & REND-08 shared cvars (Vulkan side) */
+static cvar_t *vk_r_colorPipeline;
+static cvar_t *vk_r_outputBackend;
+static cvar_t *vk_r_hdrDisplay;
+static cvar_t *vk_r_hdrOutputPaperWhite;
+static cvar_t *vk_r_hdrOutputMaxNits;
+static cvar_t *vk_r_hdrOutputCalibration;
+static cvar_t *vk_r_outputDither;
+static cvar_t *vk_r_gamma_ui;
+static cvar_t *vk_r_depthFade;
+static cvar_t *vk_r_depthFadeScale;
+static cvar_t *vk_r_ext_alpha_to_coverage;
+static cvar_t *vk_r_liquid;
+static cvar_t *vk_r_liquidRipples;
+static cvar_t *vk_r_underwater;
+static cvar_t *vk_r_motionBlur;
+static cvar_t *vk_r_motionBlurStrength;
+static cvar_t *vk_r_celShadingSteps;
+static cvar_t *vk_r_celShadingWeaponScale;
+static cvar_t *vk_r_celShadingWorld;
+static cvar_t *vk_r_surfaceLightProxies;
+
+bool VK_IsLinearPipeline(void)
+{
+    return vk_r_colorPipeline &&
+           R_ColorPipeline_Parse(vk_r_colorPipeline->string) == R_COLOR_PIPELINE_LINEAR;
+}
+
+r_hdr_output_mode_t VK_GetHdrOutputMode(void)
+{
+    return vk_state.ctx.hdr_output_mode;
+}
+
+static void VK_HdrDisplayChanged(cvar_t *self)
+{
+    (void)self;
+    if (vk_state.initialized) {
+        vk_state.swapchain_dirty = true;
+    }
+}
+
+static float VK_HalfToFloat(uint16_t h)
+{
+    const uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
+    const uint32_t exp = (h >> 10) & 0x1Fu;
+    const uint32_t mant = h & 0x03FFu;
+    uint32_t bits;
+    if (exp == 0) {
+        if (mant == 0) {
+            bits = sign;
+        } else {
+            float v = ldexpf((float)mant, -24);
+            return sign ? -v : v;
+        }
+    } else if (exp == 31) {
+        bits = sign | 0x7F800000u | (mant << 13);
+    } else {
+        bits = sign | ((exp + 112u) << 23) | (mant << 13);
+    }
+    float f = 0.0f;
+    memcpy(&f, &bits, sizeof(f));
+    return f;
+}
 
 // Swapchain readback for the screenshot commands. A request latches in
 // vk_screenshot_pending; the next presented frame records a copy of its
@@ -979,6 +1044,16 @@ static bool VK_CollectInstanceExtensions(const VkExtensionProperties *exts, uint
         }
     }
 
+#ifdef VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME
+    vk_state.ctx.swapchain_colorspace_supported = false;
+    if (VK_InstanceHasExtension(exts, ext_count, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)) {
+        if (VK_AddInstanceExtension(extensions, capacity, &enabled_count,
+                                    VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)) {
+            vk_state.ctx.swapchain_colorspace_supported = true;
+        }
+    }
+#endif
+
     *out_count = enabled_count;
     *out_flags = create_flags;
     return true;
@@ -1535,6 +1610,16 @@ static bool VK_CreateDevice(void)
         vk_state.ctx.draw_indirect_count_supported = true;
     }
 
+#ifdef VK_EXT_HDR_METADATA_EXTENSION_NAME
+    vk_state.ctx.hdr_metadata_supported = false;
+    if (VK_DeviceHasExtension(vk_state.ctx.physical_device,
+                              VK_EXT_HDR_METADATA_EXTENSION_NAME) &&
+        enabled_ext_count < q_countof(extensions)) {
+        extensions[enabled_ext_count++] = VK_EXT_HDR_METADATA_EXTENSION_NAME;
+        vk_state.ctx.hdr_metadata_supported = true;
+    }
+#endif
+
     if (get_feat2 &&
         VK_DeviceHasExtension(vk_state.ctx.physical_device,
                               VK_KHR_MAINTENANCE3_EXTENSION_NAME) &&
@@ -1682,6 +1767,13 @@ static bool VK_CreateDevice(void)
             vk_state.ctx.draw_indirect_count_supported = false;
         }
     }
+#ifdef VK_EXT_HDR_METADATA_EXTENSION_NAME
+    if (vk_state.ctx.hdr_metadata_supported) {
+        vk_state.ctx.set_hdr_metadata =
+            (PFN_vkSetHdrMetadataEXT)vkGetDeviceProcAddr(
+                vk_state.ctx.device, "vkSetHdrMetadataEXT");
+    }
+#endif
     if (vk_state.ctx.dynamic_rendering_supported) {
         vk_state.ctx.cmd_begin_rendering =
             (PFN_vkCmdBeginRenderingKHR)vkGetDeviceProcAddr(
@@ -1969,8 +2061,50 @@ static bool VK_CreateCommandPool(vk_context_t *ctx)
 }
 
 static VkSurfaceFormatKHR VK_ChooseSurfaceFormat(const VkSurfaceFormatKHR *formats,
-                                                 uint32_t count)
+                                                 uint32_t count,
+                                                 r_hdr_output_mode_t *out_hdr_mode)
 {
+    if (out_hdr_mode) {
+        *out_hdr_mode = R_HDR_OUT_SDR;
+    }
+
+    const bool want_hdr = vk_state.ctx.swapchain_colorspace_supported &&
+        ((vk_r_hdrDisplay && vk_r_hdrDisplay->integer > 0) ||
+         (vk_r_outputBackend && (!Q_stricmp(vk_r_outputBackend->string, "scrgb") ||
+                                 !Q_stricmp(vk_r_outputBackend->string, "hdr10"))));
+    if (want_hdr) {
+        const bool prefer_hdr10 = vk_r_outputBackend &&
+            !Q_stricmp(vk_r_outputBackend->string, "hdr10");
+        const bool prefer_scrgb = vk_r_outputBackend &&
+            !Q_stricmp(vk_r_outputBackend->string, "scrgb");
+        for (int pass = 0; pass < 2; ++pass) {
+            const bool try_pq = prefer_hdr10 ? (pass == 0) : (pass == 1);
+            if (prefer_scrgb && try_pq)
+                continue;
+            if (prefer_hdr10 && !try_pq)
+                continue;
+            for (uint32_t i = 0; i < count; ++i) {
+#ifdef VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME
+                if (!try_pq &&
+                    formats[i].format == VK_FORMAT_R16G16B16A16_SFLOAT &&
+                    formats[i].colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT) {
+                    if (out_hdr_mode)
+                        *out_hdr_mode = R_HDR_OUT_SCRGB;
+                    return formats[i];
+                }
+                if (try_pq &&
+                    formats[i].format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 &&
+                    formats[i].colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT) {
+                    if (out_hdr_mode)
+                        *out_hdr_mode = R_HDR_OUT_HDR10_PQ;
+                    return formats[i];
+                }
+#endif
+            }
+        }
+        Com_Printf("Vulkan: OS HDR display surface format unavailable; falling back to SDR.\n");
+    }
+
     if (count == 1 && formats[0].format == VK_FORMAT_UNDEFINED) {
         VkSurfaceFormatKHR chosen = {
             .format = VK_FORMAT_B8G8R8A8_UNORM,
@@ -3707,7 +3841,8 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
         return false;
     }
 
-    VkSurfaceFormatKHR chosen_format = VK_ChooseSurfaceFormat(formats, format_count);
+    r_hdr_output_mode_t chosen_hdr_mode = R_HDR_OUT_SDR;
+    VkSurfaceFormatKHR chosen_format = VK_ChooseSurfaceFormat(formats, format_count, &chosen_hdr_mode);
     Z_Free(formats);
 
     uint32_t present_count = 0;
@@ -3864,7 +3999,32 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
 
     ctx->swapchain.image_count = image_count;
     ctx->swapchain.format = chosen_format.format;
+    ctx->swapchain.color_space = chosen_format.colorSpace;
+    ctx->hdr_output_mode = chosen_hdr_mode;
     ctx->swapchain.extent = extent;
+#ifdef VK_EXT_HDR_METADATA_EXTENSION_NAME
+    if (ctx->hdr_output_mode != R_HDR_OUT_SDR && ctx->set_hdr_metadata) {
+        const float max_nits = vk_r_hdrOutputMaxNits
+            ? R_HdrOutput_ClampMaxNits(vk_r_hdrOutputMaxNits->value)
+            : R_HDR_MAX_NITS_DEFAULT;
+        const float paper_white = vk_r_hdrOutputPaperWhite
+            ? R_HdrOutput_ClampPaperWhite(vk_r_hdrOutputPaperWhite->value)
+            : R_HDR_PAPER_WHITE_DEFAULT;
+        const bool is_2020 = (ctx->hdr_output_mode == R_HDR_OUT_HDR10_PQ);
+        VkHdrMetadataEXT meta = {
+            .sType = VK_STRUCTURE_TYPE_HDR_METADATA_EXT,
+            .displayPrimaryRed   = is_2020 ? (VkXYColorEXT){ 0.708f, 0.292f } : (VkXYColorEXT){ 0.640f, 0.330f },
+            .displayPrimaryGreen = is_2020 ? (VkXYColorEXT){ 0.170f, 0.797f } : (VkXYColorEXT){ 0.300f, 0.600f },
+            .displayPrimaryBlue  = is_2020 ? (VkXYColorEXT){ 0.131f, 0.046f } : (VkXYColorEXT){ 0.150f, 0.060f },
+            .whitePoint          = { 0.3127f, 0.3290f },
+            .maxLuminance        = max_nits,
+            .minLuminance        = 0.001f,
+            .maxContentLightLevel      = max_nits,
+            .maxFrameAverageLightLevel = paper_white,
+        };
+        ctx->set_hdr_metadata(ctx->device, 1, &ctx->swapchain.handle, &meta);
+    }
+#endif
     ctx->frame_count = min((uint32_t)VK_MAX_FRAMES_IN_FLIGHT, image_count);
     if (!ctx->frame_count) {
         Com_SetLastError("Vulkan: swapchain has no usable frame contexts");
@@ -3888,7 +4048,9 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
     const VkExtent2D scaled_extent = VK_ResolutionScaleExtent(extent);
     const bool scale_requested = scaled_extent.width != extent.width ||
         scaled_extent.height != extent.height;
-    if (vk_hdr_startup && vk_hdr_startup->integer &&
+    if (((vk_hdr_startup && vk_hdr_startup->integer) ||
+         VK_IsLinearPipeline() ||
+         ctx->hdr_output_mode != R_HDR_OUT_SDR) &&
         ctx->linear_scene_supported) {
         ctx->scene_format = ctx->linear_scene_format;
         ctx->scene_is_float = true;
@@ -4768,10 +4930,11 @@ static void VK_Screenshot_Complete(void)
 
     uint32_t width = ctx->swapchain.extent.width;
     uint32_t height = ctx->swapchain.extent.height;
-    size_t rgba_bytes = 0;
+    const size_t src_bpp = (ctx->swapchain.format == VK_FORMAT_R16G16B16A16_SFLOAT) ? 8u : 4u;
+    size_t src_bytes = 0;
     size_t rgb_bytes = 0;
     size_t row_stride = 0;
-    if (!VK_ImageBytes(width, height, 4, &rgba_bytes, "screenshot readback") ||
+    if (!VK_ImageBytes(width, height, src_bpp, &src_bytes, "screenshot readback") ||
         !VK_ImageBytes(width, height, 3, &rgb_bytes, "screenshot RGB conversion") ||
         !VK_ArrayBytes((size_t)width, 3, &row_stride, "screenshot row stride")) {
         Com_EPrintf("Vulkan screenshot: image dimensions are too large\n");
@@ -4779,31 +4942,19 @@ static void VK_Screenshot_Complete(void)
     }
     if (width > (uint32_t)INT_MAX || height > (uint32_t)INT_MAX ||
         row_stride > (size_t)INT_MAX) {
-        Com_EPrintf("Vulkan screenshot: image dimensions exceed PNG writer limits\n");
+        Com_EPrintf("Vulkan screenshot: image dimensions exceed writer limits\n");
         return;
     }
 
-    size_t pixel_count = rgba_bytes / 4;
+    size_t pixel_count = (size_t)width * (size_t)height;
 
-    bool swap_red_blue;
-    switch (ctx->swapchain.format) {
-    case VK_FORMAT_B8G8R8A8_UNORM:
-    case VK_FORMAT_B8G8R8A8_SRGB:
-        swap_red_blue = true;
-        break;
-    case VK_FORMAT_R8G8B8A8_UNORM:
-    case VK_FORMAT_R8G8B8A8_SRGB:
-        swap_red_blue = false;
-        break;
-    default:
-        Com_EPrintf("Vulkan screenshot: unsupported swapchain format %d\n",
-                    ctx->swapchain.format);
-        return;
-    }
-
-    byte *rgb = Z_TagMalloc(rgb_bytes, TAG_RENDERER);
-    if (!rgb) {
-        Com_EPrintf("Vulkan screenshot: out of memory for RGB conversion\n");
+    const VkFormat fmt = ctx->swapchain.format;
+    const bool is_bgra = (fmt == VK_FORMAT_B8G8R8A8_UNORM || fmt == VK_FORMAT_B8G8R8A8_SRGB);
+    const bool is_rgba = (fmt == VK_FORMAT_R8G8B8A8_UNORM || fmt == VK_FORMAT_R8G8B8A8_SRGB);
+    const bool is_scrgb = (fmt == VK_FORMAT_R16G16B16A16_SFLOAT);
+    const bool is_pq10 = (fmt == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+    if (!is_bgra && !is_rgba && !is_scrgb && !is_pq10) {
+        Com_EPrintf("Vulkan screenshot: unsupported swapchain format %d\n", (int)fmt);
         return;
     }
 
@@ -4811,21 +4962,110 @@ static void VK_Screenshot_Complete(void)
     if (!VK_Check(vkMapMemory(ctx->device, vk_screenshot_memory, 0,
                               VK_WHOLE_SIZE, 0, &mapped),
                   "vkMapMemory(screenshot)")) {
-        Z_Free(rgb);
         return;
     }
 
-    const byte *src = mapped;
-    byte *dst = rgb;
-    for (size_t i = 0; i < pixel_count; i++, src += 4, dst += 3) {
-        if (swap_red_blue) {
-            dst[0] = src[2];
-            dst[1] = src[1];
-            dst[2] = src[0];
+    const float paper_white = vk_r_hdrOutputPaperWhite
+        ? R_HdrOutput_ClampPaperWhite(vk_r_hdrOutputPaperWhite->value)
+        : R_HDR_PAPER_WHITE_DEFAULT;
+
+    if (vk_screenshot_fmt == VK_SCREENSHOT_PFM) {
+        float *lin_rgb = Z_TagMalloc(pixel_count * 3u * sizeof(float), TAG_RENDERER);
+        if (!lin_rgb) {
+            vkUnmapMemory(ctx->device, vk_screenshot_memory);
+            Com_EPrintf("Vulkan screenshot: out of memory for PFM export\n");
+            return;
+        }
+        if (is_scrgb) {
+            const uint16_t *src16 = (const uint16_t *)mapped;
+            const float scale = R_HDR_SCRGB_REF_NITS / paper_white;
+            for (size_t i = 0; i < pixel_count; ++i) {
+                lin_rgb[i * 3 + 0] = max(VK_HalfToFloat(src16[i * 4 + 0]) * scale, 0.0f);
+                lin_rgb[i * 3 + 1] = max(VK_HalfToFloat(src16[i * 4 + 1]) * scale, 0.0f);
+                lin_rgb[i * 3 + 2] = max(VK_HalfToFloat(src16[i * 4 + 2]) * scale, 0.0f);
+            }
+        } else if (is_pq10) {
+            const uint32_t *src32 = (const uint32_t *)mapped;
+            const float inv_pw = 1.0f / paper_white;
+            for (size_t i = 0; i < pixel_count; ++i) {
+                uint32_t p = src32[i];
+                float r = (float)(p & 0x3FFu) * (1.0f / 1023.0f);
+                float g = (float)((p >> 10) & 0x3FFu) * (1.0f / 1023.0f);
+                float b = (float)((p >> 20) & 0x3FFu) * (1.0f / 1023.0f);
+                lin_rgb[i * 3 + 0] = R_Hdr_PQToNits(r) * inv_pw;
+                lin_rgb[i * 3 + 1] = R_Hdr_PQToNits(g) * inv_pw;
+                lin_rgb[i * 3 + 2] = R_Hdr_PQToNits(b) * inv_pw;
+            }
         } else {
-            dst[0] = src[0];
-            dst[1] = src[1];
-            dst[2] = src[2];
+            const byte *src = (const byte *)mapped;
+            for (size_t i = 0; i < pixel_count; ++i, src += 4) {
+                byte r8 = is_bgra ? src[2] : src[0];
+                byte g8 = src[1];
+                byte b8 = is_bgra ? src[0] : src[2];
+                lin_rgb[i * 3 + 0] = R_Hdr_SrgbToLinear((float)r8 * (1.0f / 255.0f));
+                lin_rgb[i * 3 + 1] = R_Hdr_SrgbToLinear((float)g8 * (1.0f / 255.0f));
+                lin_rgb[i * 3 + 2] = R_Hdr_SrgbToLinear((float)b8 * (1.0f / 255.0f));
+            }
+        }
+        vkUnmapMemory(ctx->device, vk_screenshot_memory);
+        const bool ok_pfm = R_Hdr_WritePFM(vk_screenshot_path, (int)width, (int)height, lin_rgb, true);
+        Z_Free(lin_rgb);
+        if (!ok_pfm) {
+            Com_EPrintf("Couldn't write %s\n", vk_screenshot_path);
+            return;
+        }
+        Com_Printf("Wrote %s (%ux%u linear HDR PFM)\n", vk_screenshot_path, width, height);
+        return;
+    }
+
+    byte *rgb = Z_TagMalloc(rgb_bytes, TAG_RENDERER);
+    if (!rgb) {
+        vkUnmapMemory(ctx->device, vk_screenshot_memory);
+        Com_EPrintf("Vulkan screenshot: out of memory for RGB conversion\n");
+        return;
+    }
+
+    byte *dst = rgb;
+    if (is_scrgb) {
+        const uint16_t *src16 = (const uint16_t *)mapped;
+        const float scale = R_HDR_SCRGB_REF_NITS / paper_white;
+        for (size_t i = 0; i < pixel_count; ++i, dst += 3) {
+            for (int c = 0; c < 3; ++c) {
+                float lin = max(VK_HalfToFloat(src16[i * 4 + c]) * scale, 0.0f);
+                float mapped_sdr = lin / (1.0f + max(lin - 0.8f, 0.0f));
+                int v = (int)(R_Hdr_LinearToSrgb(Q_clipf(mapped_sdr, 0.0f, 1.0f)) * 255.0f + 0.5f);
+                dst[c] = (byte)Q_clip(v, 0, 255);
+            }
+        }
+    } else if (is_pq10) {
+        const uint32_t *src32 = (const uint32_t *)mapped;
+        const float inv_pw = 1.0f / paper_white;
+        for (size_t i = 0; i < pixel_count; ++i, dst += 3) {
+            uint32_t p = src32[i];
+            float pq[3] = {
+                (float)(p & 0x3FFu) * (1.0f / 1023.0f),
+                (float)((p >> 10) & 0x3FFu) * (1.0f / 1023.0f),
+                (float)((p >> 20) & 0x3FFu) * (1.0f / 1023.0f),
+            };
+            for (int c = 0; c < 3; ++c) {
+                float lin = R_Hdr_PQToNits(pq[c]) * inv_pw;
+                float mapped_sdr = lin / (1.0f + max(lin - 0.8f, 0.0f));
+                int v = (int)(R_Hdr_LinearToSrgb(Q_clipf(mapped_sdr, 0.0f, 1.0f)) * 255.0f + 0.5f);
+                dst[c] = (byte)Q_clip(v, 0, 255);
+            }
+        }
+    } else {
+        const byte *src = (const byte *)mapped;
+        for (size_t i = 0; i < pixel_count; i++, src += 4, dst += 3) {
+            if (is_bgra) {
+                dst[0] = src[2];
+                dst[1] = src[1];
+                dst[2] = src[0];
+            } else {
+                dst[0] = src[0];
+                dst[1] = src[1];
+                dst[2] = src[2];
+            }
         }
     }
     vkUnmapMemory(ctx->device, vk_screenshot_memory);
@@ -5067,6 +5307,16 @@ static void VK_ScreenShotTGA_f(void)
     }
     VK_RequestScreenshot(Cmd_Argc() > 1 ? Cmd_Argv(1) : NULL,
                          ".tga", VK_SCREENSHOT_TGA, -1);
+}
+
+static void VK_ScreenShotPFM_f(void)
+{
+    if (Cmd_Argc() > 2) {
+        Com_Printf("Usage: %s [name]\n", Cmd_Argv(0));
+        return;
+    }
+    VK_RequestScreenshot(Cmd_Argc() > 1 ? Cmd_Argv(1) : NULL,
+                         ".pfm", VK_SCREENSHOT_PFM, -1);
 }
 
 static void VK_ImageBarrier(VkCommandBuffer cmd, VkImage image,
@@ -6515,10 +6765,12 @@ static bool VK_DrawFrame(void)
 
     vk_screenshot_armed = false;
     if (vk_screenshot_pending) {
+        const size_t shot_bpp =
+            (ctx->swapchain.format == VK_FORMAT_R16G16B16A16_SFLOAT) ? 8u : 4u;
         size_t needed_bytes = 0;
         if (vk_screenshot_supported &&
             VK_ImageBytes(ctx->swapchain.extent.width, ctx->swapchain.extent.height,
-                          4, &needed_bytes, "screenshot readback") &&
+                          shot_bpp, &needed_bytes, "screenshot readback") &&
             VK_Screenshot_EnsureBuffer((VkDeviceSize)needed_bytes)) {
             vk_screenshot_armed = true;
         } else {
@@ -6696,13 +6948,31 @@ static void VK_GfxInfo_f(void)
                VK_VERSION_MAJOR(ctx->api_version),
                VK_VERSION_MINOR(ctx->api_version),
                VK_VERSION_PATCH(ctx->api_version));
-    Com_Printf("Swapchain: %ux%u format=%d msaa=%dx scene=%ux%u filter=%s\n",
+    Com_Printf("Swapchain: %ux%u format=%d color_space=%d msaa=%dx scene=%ux%u filter=%s\n",
                ctx->swapchain.extent.width, ctx->swapchain.extent.height,
                (int)ctx->swapchain.format,
+               (int)ctx->swapchain.color_space,
                (int)VK_SampleCountValue(ctx->scene_samples),
                ctx->scene_extent.width, ctx->scene_extent.height,
                (vk_resolutionscale_filter && vk_resolutionscale_filter->integer)
                    ? "nearest" : "linear");
+    Com_Printf("ColorPipeline: %s | OutputHDR: requested=%d effective=%s "
+               "(backend=%s colorspace_ext=%d hdr_meta_ext=%d paper_white=%.0f max_nits=%.0f dither=%d)\n",
+               R_ColorPipeline_Name(VK_IsLinearPipeline() ? R_COLOR_PIPELINE_LINEAR
+                                                          : R_COLOR_PIPELINE_LEGACY),
+               vk_r_hdrDisplay ? vk_r_hdrDisplay->integer : 0,
+               ctx->hdr_output_mode == R_HDR_OUT_SCRGB ? "scrgb"
+                   : (ctx->hdr_output_mode == R_HDR_OUT_HDR10_PQ ? "hdr10_pq" : "sdr"),
+               vk_r_outputBackend ? vk_r_outputBackend->string : "auto",
+               ctx->swapchain_colorspace_supported ? 1 : 0,
+               ctx->hdr_metadata_supported ? 1 : 0,
+               vk_r_hdrOutputPaperWhite
+                   ? R_HdrOutput_ClampPaperWhite(vk_r_hdrOutputPaperWhite->value)
+                   : R_HDR_PAPER_WHITE_DEFAULT,
+               vk_r_hdrOutputMaxNits
+                   ? R_HdrOutput_ClampMaxNits(vk_r_hdrOutputMaxNits->value)
+                   : R_HDR_MAX_NITS_DEFAULT,
+               (!vk_r_outputDither || vk_r_outputDither->integer) ? 1 : 0);
     Com_Printf("Allocator: total_vk_allocs=%u live_blocks=%u live_mb=%.1f slabs=%llu/%llu MiB\n",
                VK_Alloc_GetTotalVkAllocations(ctx),
                VK_Alloc_GetLiveVkBlocks(ctx),
@@ -6813,6 +7083,57 @@ static bool VK_R_Init(bool total)
     if (!vk_screenshot_template) {
         vk_screenshot_template = Cvar_Get("r_screenshot_template", "quakeXXX", 0);
     }
+
+    /* REND-09: Scene-referred linear HDR & display color management */
+    if (!vk_r_colorPipeline) {
+        vk_r_colorPipeline = Cvar_Get("r_colorPipeline", "legacy", CVAR_ARCHIVE | CVAR_FILES);
+        vk_r_colorPipeline->changed = VK_HdrDisplayChanged;
+    }
+    if (!vk_r_outputBackend) {
+        vk_r_outputBackend = Cvar_Get("r_outputBackend", "auto", CVAR_ARCHIVE);
+        vk_r_outputBackend->changed = VK_HdrDisplayChanged;
+    }
+    if (!vk_r_hdrDisplay) {
+        vk_r_hdrDisplay = Cvar_Get("r_hdrDisplay", "0", CVAR_ARCHIVE);
+        vk_r_hdrDisplay->changed = VK_HdrDisplayChanged;
+    }
+    if (!vk_r_hdrOutputPaperWhite)
+        vk_r_hdrOutputPaperWhite = Cvar_Get("r_hdrOutputPaperWhite", "200", CVAR_ARCHIVE);
+    if (!vk_r_hdrOutputMaxNits)
+        vk_r_hdrOutputMaxNits = Cvar_Get("r_hdrOutputMaxNits", "1000", CVAR_ARCHIVE);
+    if (!vk_r_hdrOutputCalibration)
+        vk_r_hdrOutputCalibration = Cvar_Get("r_hdrOutputCalibration", "0", CVAR_NOARCHIVE);
+    if (!vk_r_outputDither)
+        vk_r_outputDither = Cvar_Get("r_outputDither", "1", CVAR_ARCHIVE);
+    if (!vk_r_gamma_ui)
+        vk_r_gamma_ui = Cvar_Get("r_gamma_ui", "0", CVAR_ARCHIVE);
+
+    /* REND-08: Modern Presentation & Visibility Suite */
+    if (!vk_r_depthFade)
+        vk_r_depthFade = Cvar_Get("r_depthFade", "0", CVAR_ARCHIVE);
+    if (!vk_r_depthFadeScale)
+        vk_r_depthFadeScale = Cvar_Get("r_depthFadeScale", "18", CVAR_ARCHIVE);
+    if (!vk_r_ext_alpha_to_coverage)
+        vk_r_ext_alpha_to_coverage = Cvar_Get("r_ext_alpha_to_coverage", "0", CVAR_ARCHIVE);
+    if (!vk_r_liquid)
+        vk_r_liquid = Cvar_Get("r_liquid", "0", CVAR_ARCHIVE);
+    if (!vk_r_liquidRipples)
+        vk_r_liquidRipples = Cvar_Get("r_liquidRipples", "1", CVAR_ARCHIVE);
+    if (!vk_r_underwater)
+        vk_r_underwater = Cvar_Get("r_underwater", "0", CVAR_ARCHIVE);
+    if (!vk_r_motionBlur)
+        vk_r_motionBlur = Cvar_Get("r_motionBlur", "0", CVAR_ARCHIVE);
+    if (!vk_r_motionBlurStrength)
+        vk_r_motionBlurStrength = Cvar_Get("r_motionBlurStrength", "0.65", CVAR_ARCHIVE);
+    if (!vk_r_celShadingSteps)
+        vk_r_celShadingSteps = Cvar_Get("r_celShadingSteps", "0", CVAR_ARCHIVE);
+    if (!vk_r_celShadingWeaponScale)
+        vk_r_celShadingWeaponScale = Cvar_Get("r_celShadingWeaponScale", "0.5", CVAR_ARCHIVE);
+    if (!vk_r_celShadingWorld)
+        vk_r_celShadingWorld = Cvar_Get("r_celShadingWorld", "0", CVAR_ARCHIVE);
+    if (!vk_r_surfaceLightProxies)
+        vk_r_surfaceLightProxies = Cvar_Get("r_surfaceLightProxies", "0", CVAR_ARCHIVE);
+    R_PresentationFX_Init();
     if (!vk_resolutionscale) {
         vk_resolutionscale = Cvar_Get("r_resolutionscale", "0", CVAR_ARCHIVE);
         vk_resolutionscale_aggressive = Cvar_Get(
@@ -7005,6 +7326,7 @@ static bool VK_R_Init(bool total)
         Cmd_AddCommand("screenshotpng", VK_ScreenShotPNG_f);
         Cmd_AddCommand("screenshotjpg", VK_ScreenShotJPG_f);
         Cmd_AddCommand("screenshottga", VK_ScreenShotTGA_f);
+        Cmd_AddCommand("screenshotpfm", VK_ScreenShotPFM_f);
         vk_commands_registered = true;
     }
 
@@ -7076,6 +7398,12 @@ static void VK_R_Shutdown(bool total)
     VK_UnregisterMultisampleCvars();
     if (vk_clearcolor && vk_clearcolor->changed == VK_ClearColorChanged)
         vk_clearcolor->changed = NULL;
+    if (vk_r_colorPipeline && vk_r_colorPipeline->changed == VK_HdrDisplayChanged)
+        vk_r_colorPipeline->changed = NULL;
+    if (vk_r_outputBackend && vk_r_outputBackend->changed == VK_HdrDisplayChanged)
+        vk_r_outputBackend->changed = NULL;
+    if (vk_r_hdrDisplay && vk_r_hdrDisplay->changed == VK_HdrDisplayChanged)
+        vk_r_hdrDisplay->changed = NULL;
     R_CvarSync_ClearAll();
     VK_DestroyContext();
     if (vk_shadow_frontend) {
@@ -7091,6 +7419,7 @@ static void VK_R_Shutdown(bool total)
         Cmd_RemoveCommand("screenshotpng");
         Cmd_RemoveCommand("screenshotjpg");
         Cmd_RemoveCommand("screenshottga");
+        Cmd_RemoveCommand("screenshotpfm");
         vk_commands_registered = false;
     }
     vk_shadow_frontend_cvars_registered = false;
@@ -7255,9 +7584,26 @@ static void VK_ThreadedPrepWorker(const r_frame_snapshot_t *snap, void *userdata
         return;
     }
 
+    static dlight_t vk_rt_combined_dlights[MAX_DLIGHTS];
     rt->shadow_fd = snap->fd;
     if (!rt->gl_dynamic_enabled) {
         rt->shadow_fd.num_dlights = 0;
+    } else if (!(rt->shadow_fd.rdflags & RDF_NOWORLDMODEL)) {
+        const r_map_light_set_t *mls = R_MapLights_GetCurrent();
+        const bool want_proxies = vk_r_surfaceLightProxies && vk_r_surfaceLightProxies->integer > 0;
+        const bool want_sidecar = mls && mls->count > 0;
+        if (want_sidecar || want_proxies) {
+            int base_n = min(rt->shadow_fd.num_dlights, MAX_DLIGHTS);
+            if (base_n > 0 && rt->shadow_fd.dlights)
+                memcpy(vk_rt_combined_dlights, rt->shadow_fd.dlights, (size_t)base_n * sizeof(dlight_t));
+            int total_n = R_MapLights_AppendToDlights(
+                rt->shadow_fd.vieworg, want_sidecar, want_proxies,
+                vk_rt_combined_dlights, base_n, MAX_DLIGHTS);
+            if (total_n > base_n) {
+                rt->shadow_fd.dlights = vk_rt_combined_dlights;
+                rt->shadow_fd.num_dlights = total_n;
+            }
+        }
     }
 
     rt->t0 = VK_HighResMicroseconds();
@@ -7373,9 +7719,26 @@ static void VK_R_RenderFrame(const refdef_t *fd)
         ? R_RenderQueue_CaptureAndSubmit(fd, NULL, NULL) : NULL;
     const refdef_t *src_fd = snap ? &snap->fd : fd;
 
+    static dlight_t vk_combined_dlights[MAX_DLIGHTS];
     refdef_t shadow_fd = *src_fd;
     if (!gl_dynamic_enabled) {
         shadow_fd.num_dlights = 0;
+    } else if (!(shadow_fd.rdflags & RDF_NOWORLDMODEL)) {
+        const r_map_light_set_t *mls = R_MapLights_GetCurrent();
+        const bool want_proxies = vk_r_surfaceLightProxies && vk_r_surfaceLightProxies->integer > 0;
+        const bool want_sidecar = mls && mls->count > 0;
+        if (want_sidecar || want_proxies) {
+            int base_n = min(shadow_fd.num_dlights, MAX_DLIGHTS);
+            if (base_n > 0 && shadow_fd.dlights)
+                memcpy(vk_combined_dlights, shadow_fd.dlights, (size_t)base_n * sizeof(dlight_t));
+            int total_n = R_MapLights_AppendToDlights(
+                shadow_fd.vieworg, want_sidecar, want_proxies,
+                vk_combined_dlights, base_n, MAX_DLIGHTS);
+            if (total_n > base_n) {
+                shadow_fd.dlights = vk_combined_dlights;
+                shadow_fd.num_dlights = total_n;
+            }
+        }
     }
     const uint64_t t0 = VK_HighResMicroseconds();
     if (!preserve_world_shadows) {

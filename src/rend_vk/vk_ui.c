@@ -244,6 +244,7 @@ static cvar_t *r_texture_filter;
 static cvar_t *r_picmip;
 static cvar_t *r_nomip;
 static cvar_t *r_picmip_filter;
+static cvar_t *r_picmip_filter_legacy;
 static cvar_t *vk_gl_downsample_skins;
 static cvar_t *vk_gl_saturation_legacy;
 static cvar_t *r_texture_saturation;
@@ -1442,6 +1443,83 @@ static bool VK_UI_SupportsStorageFormat(VkFormat format)
     return (props.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
 }
 
+static bool vk_ui_srgb_lut_ready = false;
+static float vk_ui_srgb_to_lin_lut[256];
+
+static void VK_UI_EnsureSrgbLut(void)
+{
+    if (vk_ui_srgb_lut_ready)
+        return;
+    for (int i = 0; i < 256; ++i)
+        vk_ui_srgb_to_lin_lut[i] = R_Hdr_SrgbToLinear((float)i * (1.0f / 255.0f));
+    vk_ui_srgb_lut_ready = true;
+}
+
+static bool VK_UI_UseSrgbFormat(imagetype_t type, imageflags_t flags)
+{
+    if (!VK_IsLinearPipeline())
+        return false;
+    if (flags & (IF_NO_COLOR_ADJUST | IF_LINEAR | IF_SCRAP))
+        return false;
+    if (flags & IF_SRGB)
+        return true;
+    return (type == IT_WALL || type == IT_SKIN || type == IT_SPRITE || type == IT_SKY);
+}
+
+static void VK_UI_BoxDownsampleSrgbRGBA(const byte *src, int src_w, int src_h,
+                                        byte *dst, int dst_w, int dst_h)
+{
+    VK_UI_EnsureSrgbLut();
+    for (int y = 0; y < dst_h; ++y) {
+        const int y0 = min(y * 2, src_h - 1);
+        const int y1 = min(y0 + 1, src_h - 1);
+        for (int x = 0; x < dst_w; ++x) {
+            const int x0 = min(x * 2, src_w - 1);
+            const int x1 = min(x0 + 1, src_w - 1);
+            const byte *p00 = src + ((size_t)y0 * (size_t)src_w + (size_t)x0) * 4u;
+            const byte *p10 = src + ((size_t)y0 * (size_t)src_w + (size_t)x1) * 4u;
+            const byte *p01 = src + ((size_t)y1 * (size_t)src_w + (size_t)x0) * 4u;
+            const byte *p11 = src + ((size_t)y1 * (size_t)src_w + (size_t)x1) * 4u;
+            byte *out = dst + ((size_t)y * (size_t)dst_w + (size_t)x) * 4u;
+            for (int c = 0; c < 3; ++c) {
+                float avg = 0.25f * (vk_ui_srgb_to_lin_lut[p00[c]] +
+                                     vk_ui_srgb_to_lin_lut[p10[c]] +
+                                     vk_ui_srgb_to_lin_lut[p01[c]] +
+                                     vk_ui_srgb_to_lin_lut[p11[c]]);
+                int enc = (int)(R_Hdr_LinearToSrgb(avg) * 255.0f + 0.5f);
+                out[c] = (byte)Q_clip(enc, 0, 255);
+            }
+            out[3] = (byte)((p00[3] + p10[3] + p01[3] + p11[3] + 2) >> 2);
+        }
+    }
+}
+
+static VkFormat VK_UI_CompressedVkFormatForColorSpace(r_tex_compressed_fmt_t fmt, bool use_srgb)
+{
+    if (!vk_ui.ctx || !vk_ui.ctx->physical_device || !vk_ui.ctx->bc_compression_supported) {
+        return VK_FORMAT_UNDEFINED;
+    }
+    VkFormat vk_fmt = VK_FORMAT_UNDEFINED;
+    switch (fmt) {
+    case R_TEX_FMT_BC1_RGB:   vk_fmt = use_srgb ? VK_FORMAT_BC1_RGB_SRGB_BLOCK  : VK_FORMAT_BC1_RGB_UNORM_BLOCK;  break;
+    case R_TEX_FMT_BC1_RGBA:  vk_fmt = use_srgb ? VK_FORMAT_BC1_RGBA_SRGB_BLOCK : VK_FORMAT_BC1_RGBA_UNORM_BLOCK; break;
+    case R_TEX_FMT_BC2:       vk_fmt = use_srgb ? VK_FORMAT_BC2_SRGB_BLOCK      : VK_FORMAT_BC2_UNORM_BLOCK;      break;
+    case R_TEX_FMT_BC3:       vk_fmt = use_srgb ? VK_FORMAT_BC3_SRGB_BLOCK      : VK_FORMAT_BC3_UNORM_BLOCK;      break;
+    case R_TEX_FMT_BC4_UNORM: vk_fmt = VK_FORMAT_BC4_UNORM_BLOCK; break;
+    case R_TEX_FMT_BC5_UNORM: vk_fmt = VK_FORMAT_BC5_UNORM_BLOCK; break;
+    case R_TEX_FMT_BC6H_UF16: vk_fmt = VK_FORMAT_BC6H_UFLOAT_BLOCK; break;
+    case R_TEX_FMT_BC6H_SF16: vk_fmt = VK_FORMAT_BC6H_SFLOAT_BLOCK; break;
+    case R_TEX_FMT_BC7:       vk_fmt = use_srgb ? VK_FORMAT_BC7_SRGB_BLOCK      : VK_FORMAT_BC7_UNORM_BLOCK;      break;
+    default:                  return VK_FORMAT_UNDEFINED;
+    }
+    VkFormatProperties props;
+    vkGetPhysicalDeviceFormatProperties(vk_ui.ctx->physical_device, vk_fmt, &props);
+    if (!(props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
+        return VK_FORMAT_UNDEFINED;
+    }
+    return vk_fmt;
+}
+
 static VkFormat VK_UI_CompressedVkFormat(r_tex_compressed_fmt_t fmt)
 {
     if (!vk_ui.ctx || !vk_ui.ctx->physical_device || !vk_ui.ctx->bc_compression_supported) {
@@ -1484,7 +1562,8 @@ static bool VK_UI_CreateImageStorage(vk_ui_image_t *image, int width, int height
     const bool is_compressed = (format >= VK_FORMAT_BC1_RGB_UNORM_BLOCK &&
                                 format <= VK_FORMAT_BC7_SRGB_BLOCK);
     if (!is_compressed) {
-        image->mip_levels = (format == VK_FORMAT_R8G8B8A8_UNORM)
+        image->mip_levels = (format == VK_FORMAT_R8G8B8A8_UNORM ||
+                             format == VK_FORMAT_R8G8B8A8_SRGB)
             ? VK_UI_ImageMipLevelCount(image, width, height) : 1u;
     } else if (image->mip_levels == 0) {
         image->mip_levels = 1u;
@@ -2132,6 +2211,8 @@ static void VK_UI_RegisterGammaCvars(void)
 static void VK_UI_UnregisterGammaCvars(void)
 {
     R_CvarSync_Unregister(vk_r_gamma, vk_vid_gamma_legacy);
+    R_CvarSync_Unregister(r_picmip_filter, r_picmip_filter_legacy);
+    r_picmip_filter_legacy = NULL;
     vk_r_gamma = NULL;
     vk_vid_gamma_legacy = NULL;
 }
@@ -2480,23 +2561,37 @@ static bool VK_UI_UploadImageDataCpuMips(vk_ui_image_t *image, int width, int he
         // uncached write-combined staging memory, then copy sequentially.
         const size_t tail_bytes = total_bytes - base_bytes;
         byte *mip_buf = tail_bytes ? malloc(tail_bytes) : NULL;
+        const bool srgb_mips = (VK_UI_ImageFormat(image) == VK_FORMAT_R8G8B8A8_SRGB);
         if (mip_buf) {
             const byte *prev_ptr = rgba;
             for (uint32_t level = 1; level < mip_levels; ++level) {
                 byte *dst_ptr = mip_buf + (mip_offsets[level] - base_bytes);
-                VK_UI_BoxDownsampleRGBA(prev_ptr,
-                                        mip_w[level - 1], mip_h[level - 1],
-                                        dst_ptr, mip_w[level], mip_h[level]);
+                if (srgb_mips) {
+                    VK_UI_BoxDownsampleSrgbRGBA(prev_ptr,
+                                                mip_w[level - 1], mip_h[level - 1],
+                                                dst_ptr, mip_w[level], mip_h[level]);
+                } else {
+                    VK_UI_BoxDownsampleRGBA(prev_ptr,
+                                            mip_w[level - 1], mip_h[level - 1],
+                                            dst_ptr, mip_w[level], mip_h[level]);
+                }
                 prev_ptr = dst_ptr;
             }
             memcpy(base + base_bytes, mip_buf, tail_bytes);
             free(mip_buf);
         } else {
             for (uint32_t level = 1; level < mip_levels; ++level) {
-                VK_UI_BoxDownsampleRGBA(base + mip_offsets[level - 1],
-                                        mip_w[level - 1], mip_h[level - 1],
-                                        base + mip_offsets[level],
-                                        mip_w[level], mip_h[level]);
+                if (srgb_mips) {
+                    VK_UI_BoxDownsampleSrgbRGBA(base + mip_offsets[level - 1],
+                                                mip_w[level - 1], mip_h[level - 1],
+                                                base + mip_offsets[level],
+                                                mip_w[level], mip_h[level]);
+                } else {
+                    VK_UI_BoxDownsampleRGBA(base + mip_offsets[level - 1],
+                                            mip_w[level - 1], mip_h[level - 1],
+                                            base + mip_offsets[level],
+                                            mip_w[level], mip_h[level]);
+                }
             }
         }
     }
@@ -2700,9 +2795,11 @@ static bool VK_UI_UploadCompressedImageData(vk_ui_image_t *image,
 
 static bool VK_UI_UploadImageData(vk_ui_image_t *image, int width, int height,
                                   const byte *rgba, VkImageLayout old_layout) {
-  if (r_gpu_mipmaps && !r_gpu_mipmaps->integer &&
-      VK_UI_ImageFormat(image) == VK_FORMAT_R8G8B8A8_UNORM &&
-      image->mip_levels > 1u) {
+  const VkFormat fmt = VK_UI_ImageFormat(image);
+  if (image->mip_levels > 1u &&
+      (fmt == VK_FORMAT_R8G8B8A8_SRGB ||
+       (r_gpu_mipmaps && !r_gpu_mipmaps->integer &&
+        fmt == VK_FORMAT_R8G8B8A8_UNORM))) {
     return VK_UI_UploadImageDataCpuMips(image, width, height, rgba, old_layout);
   }
   const size_t bpp = VK_UI_ImageBytesPerPixel(image);
@@ -4452,6 +4549,9 @@ static qhandle_t VK_UI_CreateImage(const char *name, imagetype_t type, imageflag
     image->fs_generation = R_TexLru_GetFsGeneration();
     image->type = type;
     image->flags = flags;
+    image->format = VK_UI_UseSrgbFormat(type, flags)
+        ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+    image->bytes_per_pixel = 4u;
     image->width = width;
     image->height = height;
     image->logical_width = width;
@@ -4528,7 +4628,10 @@ static qhandle_t VK_UI_CreateCompressedImage(const char *name, imagetype_t type,
         return 0;
     }
 
-    const VkFormat vk_fmt = VK_UI_CompressedVkFormat(cimg->format);
+    const bool use_srgb = VK_UI_UseSrgbFormat(type, flags);
+    const VkFormat vk_fmt = use_srgb
+        ? VK_UI_CompressedVkFormatForColorSpace(cimg->format, true)
+        : VK_UI_CompressedVkFormat(cimg->format);
     if (vk_fmt == VK_FORMAT_UNDEFINED) {
         return 0;
     }
@@ -5121,6 +5224,9 @@ bool VK_UI_Init(vk_context_t *ctx)
     r_nomip = Cvar_Get("r_nomip", "0", CVAR_ARCHIVE | CVAR_FILES);
     r_picmip_filter = Cvar_Get("r_picmip_filter", "3",
                                CVAR_ARCHIVE | CVAR_FILES);
+    r_picmip_filter_legacy = Cvar_Get("r_picmipFilter", r_picmip_filter->string,
+                                      CVAR_NOARCHIVE);
+    R_CvarSync_Register(r_picmip_filter, r_picmip_filter_legacy, NULL);
     vk_gl_downsample_skins = Cvar_Get("gl_downsample_skins", "1",
                                       CVAR_FILES);
     vk_bilerp_chars = Cvar_Get("vk_bilerp_chars", "0", CVAR_ARCHIVE);
@@ -6268,11 +6374,13 @@ qhandle_t VK_UI_RegisterRawImage(const char *name, int width, int height, byte *
     const char *resolved_name = name ? name : "**raw**";
     vk_ui_image_t *existing = VK_UI_FindImageByName(resolved_name, type);
     if (existing) {
-        if (VK_UI_ImageFormat(existing) != VK_FORMAT_R8G8B8A8_UNORM) {
+        const VkFormat want_fmt = VK_UI_UseSrgbFormat(type, flags)
+            ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+        if (VK_UI_ImageFormat(existing) != want_fmt) {
             VK_Debug_RecordWaitIdle(true);
             vkDeviceWaitIdle(vk_ui.ctx->device);
             VK_UI_DestroyImageResources(existing);
-            existing->format = VK_FORMAT_R8G8B8A8_UNORM;
+            existing->format = want_fmt;
             existing->bytes_per_pixel = 4u;
         }
         if (!VK_UI_SetImagePixels(existing, width, height, pic)) {

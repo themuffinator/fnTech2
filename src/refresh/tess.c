@@ -290,6 +290,18 @@ void GL_DrawParticles(void)
     GL_LoadUniforms();
     GL_BindArrays(VA_EFFECT);
 
+    const bool depth_fade = r_depthFade && r_depthFade->integer &&
+        gl_static.use_shaders && glr.framebuffer_bound &&
+        gl_static.postfx_dof && !(gl_showtris->integer & SHOWTRIS_FX) &&
+        GL_CopySceneDepthForFX();
+    const uint64_t df_ext = depth_fade ? GLSEXT_DEPTH_FADE : GLSEXT_NONE;
+    if (depth_fade) {
+        GLuint depth_tex = (gl_static.postfx_msaa_samples > 0)
+            ? TEXNUM_PP_DEPTH : TEXNUM_PP_DEPTH_COPY;
+        GL_BindTexture(TMU_REFLECT, depth_tex);
+        GL_ExtBits(df_ext);
+    }
+
     int std_count = 0;
     int custom_count = 0;
     for (int i = 0; i < glr.fd.num_particles; i++) {
@@ -450,12 +462,12 @@ void GL_DrawParticles(void)
                         free(staging);
 
                     GL_BindTexture(TMU_TEXTURE, TEXNUM_PARTICLE);
-                    GL_ExtBits(GLSEXT_INSTANCED_PARTICLE);
+                    GL_ExtBits(GLSEXT_INSTANCED_PARTICLE | df_ext);
                     GL_StateBits(bits);
                     GL_ArrayBits(GLA_NONE);
                     GL_LoadUniforms();
                     qglDrawArraysInstanced(GL_TRIANGLES, 0, 3, std_count);
-                    GL_ExtBits(GLSEXT_NONE);
+                    GL_ExtBits(df_ext);
 
                     c.trisDrawn += std_count;
                     c.batchesDrawn++;
@@ -528,6 +540,8 @@ void GL_DrawParticles(void)
 draw_custom:
     if (custom_count > 0)
         GL_DrawCustomParticles();
+    if (depth_fade)
+        GL_ExtBits(GLSEXT_NONE);
 
     GL_DebugGroupEnd(&debug_group);
     GL_ProfileCpuEnd(&cpu);

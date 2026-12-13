@@ -68,6 +68,17 @@ open gates.
 
 ## Dated evidence records
 
+- [2026-12-13 REND-08 & REND-09 presentation FX, linear HDR & OS HDR output](fntech2/2026-12-13-rend08-rend09-presentation-and-linear-hdr.md)
+  ([JSON](fntech2/2026-12-13-rend08-rend09-presentation-and-linear-hdr.json)) —
+  gateable `r_colorPipeline legacy|linear` with typed `IF_SRGB` uploads, linear
+  CPU mipgen, exact IEC 61966-2-1 8-bit lightmaps preserving native FP16 Q1
+  `.lit2`, 1-LSB triangular dithering, interactive HDR calibration
+  (`r_hdrOutputCalibration 1|2`), `screenshotpfm` linear float export, Vulkan
+  `VK_EXT_swapchain_colorspace`/`VK_EXT_hdr_metadata` OS HDR output with
+  graceful SDR fallback, depth-fade soft particles, MSAA Alpha-to-Coverage,
+  interactive liquid ripples, 200 ms cinematic underwater, camera motion blur,
+  full cel shading, `maps/<map>.lights.json` sidecars, and `cl_playerHighlight`
+  / `cl_viewShake` (`16/16` live GL/VK captures, `0` GL errors, `0` VUIDs).
 - [2026-12-13 REND-06 & REND-07 visual FX, 1997 Software-Look, `gl_zfix` & ES 3.0](fntech2/2026-12-13-rend06-rend07-fx-and-software-look.md)
   ([JSON](fntech2/2026-12-13-rend06-rend07-fx-and-software-look.json)) — dual
   GL/VK BSP-clipped lit decals, tiered procedural GPU particles, analytical

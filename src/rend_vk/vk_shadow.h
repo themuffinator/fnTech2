@@ -26,6 +26,10 @@ void VK_Shadow_SetRefdef(const refdef_t *fd);
 void VK_Shadow_SetFxParams(float caustics_strength, float time_sec,
                            float cam_underwater, float reflect_strength,
                            const float reflect_vp[16]);
+void VK_Shadow_SetPresentationParams(bool linear_pipeline, bool lm_is_hdr,
+                                     float cel_steps, bool liquid_enable,
+                                     float depth_fade_inv_dist, float znear,
+                                     const r_liquid_ripple_uniforms_t *ripples);
 void VK_Shadow_UpdateDlights(const refdef_t *fd);
 void VK_Shadow_BeginSwapchainFrame(void);
 bool VK_Shadow_WorldRenderedThisFrame(void);

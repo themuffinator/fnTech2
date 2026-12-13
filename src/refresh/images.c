@@ -41,6 +41,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "format/anachronox.h"
 #include "q1/q1_wad.h"
 #include "images.h"
+#include "renderer/hdr_output.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/dds.h"
 #include "renderer/image_codec.h"
@@ -1365,6 +1366,43 @@ static void IMG_ScreenShotPNG_f(void)
                     r_screenshot_async->integer > 0, compression);
 }
 #endif
+
+static void IMG_ScreenShotPFM_f(void)
+{
+    char buffer[MAX_OSPATH];
+    FILE *fp = NULL;
+    int ret;
+
+    if (Cmd_Argc() > 2) {
+        Com_Printf("Usage: %s [name]\n", Cmd_Argv(0));
+        return;
+    }
+
+    ret = create_screenshot(buffer, sizeof(buffer), &fp, Cmd_Argv(1), ".pfm");
+    if (ret < 0) {
+        Com_EPrintf("Couldn't create PFM screenshot: %s\n", Q_ErrorString(ret));
+        return;
+    }
+    fclose(fp);
+
+    int w = 0, h = 0;
+    float *rgb = NULL;
+    if (!IMG_ReadLinearFloatPixels(&w, &h, &rgb) || !rgb) {
+        Com_EPrintf("Couldn't read linear float pixels for %s\n", buffer);
+        remove(buffer);
+        return;
+    }
+
+    /* GL pixels are already bottom-to-top, matching PFM row order (flip_y = false). */
+    const bool ok = R_Hdr_WritePFM(buffer, w, h, rgb, false);
+    Z_Free(rgb);
+    if (!ok) {
+        Com_EPrintf("Couldn't write %s\n", buffer);
+        remove(buffer);
+        return;
+    }
+    Com_Printf("Wrote %s (%dx%d linear HDR PFM)\n", buffer, w, h);
+}
 
 /*
 =========================================================
@@ -3452,6 +3490,7 @@ static const cmdreg_t img_cmd[] = {
 #if USE_PNG
     { "screenshotpng", IMG_ScreenShotPNG_f },
 #endif
+    { "screenshotpfm", IMG_ScreenShotPFM_f },
 
     { NULL }
 };

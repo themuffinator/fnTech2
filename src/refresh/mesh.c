@@ -464,8 +464,12 @@ static void setup_celshading(void)
 
     if (value == 0 || (glr.ent->flags & (RF_TRANSLUCENT | RF_SHELL_MASK | RF_TRACKER)) || !qglPolygonMode || !qglLineWidth)
         celscale = 0;
-    else
+    else {
         celscale = 1.0f - Distance(origin, glr.fd.vieworg) / 700.0f;
+        if ((glr.ent->flags & RF_WEAPONMODEL) && r_celShadingWeaponScale) {
+            celscale *= Q_clipf(r_celShadingWeaponScale->value, 0.0f, 4.0f);
+        }
+    }
 }
 
 static void uniform_mesh_color(float r, float g, float b, float a)

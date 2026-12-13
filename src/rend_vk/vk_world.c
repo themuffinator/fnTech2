@@ -6062,6 +6062,7 @@ void VK_World_BeginRegistration(const char *map)
     VK_World_FreeBSP();
     vk_world.bsp = loaded;
     R_Decals_SetWorld(loaded);
+    R_PresentationFX_ResetMap(loaded, map);
     vk_world.has_reflect_faces = false;
     for (int f = 0; f < loaded->numfaces; ++f) {
         const mface_t *face = &loaded->faces[f];
@@ -7396,6 +7397,28 @@ void VK_World_RenderFrame(const refdef_t *fd) {
   VK_Shadow_SetFxParams(caustics_str, fd->time,
                         (fd->rdflags & RDF_UNDERWATER) ? 1.0f : 0.0f,
                         reflect_strength, reflect_vp_mat);
+  {
+    const cvar_t *cv_cel = Cvar_FindVar("r_celShadingSteps");
+    const cvar_t *cv_liq = Cvar_FindVar("r_liquid");
+    const cvar_t *cv_rip = Cvar_FindVar("r_liquidRipples");
+    const cvar_t *cv_df  = Cvar_FindVar("r_depthFade");
+    const cvar_t *cv_dfs = Cvar_FindVar("r_depthFadeScale");
+    const bool liq_on = cv_liq && cv_liq->integer > 0;
+    const float cel_steps = (cv_cel && cv_cel->integer >= 2)
+        ? (float)Q_clip(cv_cel->integer, 2, 8) : 0.0f;
+    const float df_inv = (cv_df && cv_df->integer > 0)
+        ? (1.0f / max(cv_dfs ? cv_dfs->value : 18.0f, 1.0f)) : 0.0f;
+    r_liquid_ripple_uniforms_t rip;
+    if (liq_on && (!cv_rip || cv_rip->integer > 0)) {
+      R_LiquidRipples_PackUniforms(fd->vieworg, fd->time, &rip);
+    } else {
+      memset(&rip, 0, sizeof(rip));
+    }
+    VK_Shadow_SetPresentationParams(VK_IsLinearPipeline(),
+                                    vk_world.lightmap_is_hdr,
+                                    cel_steps, liq_on, df_inv,
+                                    VK_GetZNear(), &rip);
+  }
   if (vk_world.mdi.use_this_frame && vk_world.mdi.frame_use_gpu_cull &&
       vk_world.mdi.frame_face_count > 0 && vk_world.ctx) {
     const uint32_t slot = vk_world.ctx->current_frame % VK_MAX_FRAMES_IN_FLIGHT;

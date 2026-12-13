@@ -4825,7 +4825,13 @@ static float VK_Entity_CelShadingLineWidth(const entity_t *ent,
 
     // setup_celshading() fades both OpenGL's black alpha and line width over
     // 700 world units, then skips visually negligible replays.
-    const float scale = 1.0f - Distance(ent->origin, fd->vieworg) / 700.0f;
+    float scale = 1.0f - Distance(ent->origin, fd->vieworg) / 700.0f;
+    if (ent->flags & RF_WEAPONMODEL) {
+        const cvar_t *wscale = Cvar_FindVar("r_celShadingWeaponScale");
+        if (wscale) {
+            scale *= Q_clipf(wscale->value, 0.0f, 4.0f);
+        }
+    }
     if (scale < 0.01f) {
         return 0.0f;
     }
@@ -11285,10 +11291,16 @@ static bool VK_Entity_CreatePipelineSpecCached(vk_context_t *ctx,
         .depthBiasSlopeFactor = planar_shadow ? -1.0f : 0.0f,
         .lineWidth = 1.0f,
     };
+    const cvar_t *cv_a2c = Cvar_FindVar("r_ext_alpha_to_coverage");
+    const bool enable_a2c = (!bloom_extract && !bloom_depth_sample &&
+                             ctx->scene_samples > VK_SAMPLE_COUNT_1_BIT &&
+                             (cutout || opaque_alphatest) && !alpha && !celshading &&
+                             cv_a2c && cv_a2c->integer > 0);
     VkPipelineMultisampleStateCreateInfo multisample = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
         .rasterizationSamples = (bloom_extract || bloom_depth_sample)
             ? VK_SAMPLE_COUNT_1_BIT : ctx->scene_samples,
+        .alphaToCoverageEnable = enable_a2c ? VK_TRUE : VK_FALSE,
     };
     VkStencilOpState stencil = {
         .failOp = VK_STENCIL_OP_KEEP,

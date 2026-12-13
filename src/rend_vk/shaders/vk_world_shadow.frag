@@ -69,6 +69,10 @@ layout(std140, set = 2, binding = 1) uniform ShadowPages {
     shadow_dlight_t shadow_dlights[VK_SHADOW_MAX_DLIGHTS];
     vec4 fx_params;
     mat4 reflect_vp;
+    vec4 present_world;
+    vec4 depth_fade_params;
+    vec4 ripple_pos[4];
+    vec4 ripple_params[4];
 };
 layout(set = 2, binding = 2) uniform sampler2DArray shadow_moments[VK_SHADOW_RESOLUTION_POOL_COUNT];
 layout(std430, set = 2, binding = 4) readonly buffer LightClusters {
@@ -744,6 +748,15 @@ vec4 sample_retro_base(sampler2D tex, vec2 uv) {
                                             : texture(tex, uv);
 }
 
+vec3 decode_lm_linear(vec3 lm) {
+    if (present_world.x > 0.5 && present_world.y < 0.5) {
+        vec3 s = max(lm, vec3(0.0));
+        bvec3 lo = lessThanEqual(s, vec3(0.04045));
+        return mix(pow((s + vec3(0.055)) / 1.055, vec3(2.4)), s / 12.92, lo);
+    }
+    return lm;
+}
+
 #ifdef VK_WORLD_STATIC_FAST_LIT
 // Selected only for ordinary opaque lightmapped world batches while no sun or
 // dynamic receiver lighting is active.  Keep the lightmap/intensity/fog
@@ -753,7 +766,7 @@ void main() {
     vec2 uv = retro_resolve_uv(in_uv, in_uv_affine, shadow_glowmap_tuning.w);
     vec4 base = sample_retro_base(tex_sampler, uv);
     vec4 lm = texture(lm_sampler, in_lm_uv);
-    vec3 lighting = max((lm.rgb + vec3(shadow_dlight_count.z)) *
+    vec3 lighting = max((decode_lm_linear(lm.rgb) + vec3(shadow_dlight_count.z)) *
                         max(shadow_dlight_count.y, 0.0), vec3(0.0));
     vec4 color = base * vec4(lighting, lm.a) * in_color;
     if ((in_flags & VK_WORLD_VERTEX_INTENSITY) != 0u) {
@@ -783,7 +796,7 @@ void main() {
         glow_scale *= max(shadow_moment_tuning.z, 1.0);
     }
     lm.rgb = mix(lm.rgb, vec3(1.0), glow_sample * glow_scale);
-    vec3 lighting = max((lm.rgb + vec3(shadow_dlight_count.z)) *
+    vec3 lighting = max((decode_lm_linear(lm.rgb) + vec3(shadow_dlight_count.z)) *
                         max(shadow_dlight_count.y, 0.0), vec3(0.0));
     vec4 color = base * vec4(lighting, lm.a) * in_color;
     if ((in_flags & VK_WORLD_VERTEX_INTENSITY) != 0u) {
@@ -845,7 +858,7 @@ void main() {
             }
             lighting = mix(lighting, vec3(1.0), glow_sample * glow_scale);
         }
-        lighting = max((lighting + vec3(shadow_dlight_count.z)) *
+        lighting = max((decode_lm_linear(lighting) + vec3(shadow_dlight_count.z)) *
                        max(shadow_dlight_count.y, 0.0), vec3(0.0));
     }
     vec4 color = base * vec4(lighting, 1.0) * in_color;
@@ -867,12 +880,30 @@ void main() {
 #else
 void main() {
     vec2 uv = retro_resolve_uv(in_uv, in_uv_affine, shadow_glowmap_tuning.w);
+    float liq_spec = 0.0;
 #ifdef VK_WORLD_ANIMATED
     vec2 warp_ofs = vec2(0.0);
     if (in_effects_enabled != 0u && (in_flags & 1u) != 0u) {
         // Keep turbulent warp per-fragment, as in the OpenGL shader. Doing
         // this in the vertex stage flattens the sine wave over large faces.
         warp_ofs = 0.0625 * sin(uv.yx * 4.0 + in_time);
+        if (present_world.w > 0.5) {
+            for (int ri = 0; ri < 4; ++ri) {
+                if (ripple_params[ri].w > 0.5) {
+                    vec2 dxy = in_world_pos.xy - ripple_pos[ri].xy;
+                    float rdist = length(dxy);
+                    float age = ripple_pos[ri].w;
+                    float rad = max(ripple_params[ri].x, 4.0);
+                    float ring = age * rad * 1.15;
+                    float env = exp(-abs(rdist - ring) / max(rad * 0.28, 8.0)) *
+                                max(1.0 - age * ripple_params[ri].z, 0.0);
+                    float wave = sin((rdist - ring) * 0.22) * env * ripple_params[ri].y;
+                    vec2 rdir = dxy / max(rdist, 1.0);
+                    warp_ofs += rdir * (wave * 0.045);
+                    liq_spec += max(wave, 0.0) * 0.35;
+                }
+            }
+        }
         uv += warp_ofs;
     }
 #endif
@@ -940,6 +971,12 @@ void main() {
         vec3 normal = normalize(in_normal);
         lighting *= shadow_sun_factor(in_world_pos, normal);
         lighting += calc_dynamic_lights(in_world_pos, normal);
+        if (present_world.x > 0.5 && present_world.y < 0.5) {
+            vec3 lm_s = max(lighting, vec3(0.0));
+            bvec3 lm_lo = lessThanEqual(lm_s, vec3(0.04045));
+            lighting = mix(pow((lm_s + vec3(0.055)) / 1.055, vec3(2.4)),
+                           lm_s / 12.92, lm_lo);
+        }
         lighting = max((lighting + vec3(shadow_dlight_count.z)) *
                        max(shadow_dlight_count.y, 0.0), vec3(0.0));
     }
@@ -947,6 +984,9 @@ void main() {
 #ifndef VK_WORLD_LIGHTMAP_DEBUG
     if ((in_flags & VK_WORLD_VERTEX_INTENSITY) != 0u) {
         color.rgb *= max(shadow_moment_tuning.z, 1.0);
+    }
+    if (present_world.w > 0.5 && liq_spec > 0.001) {
+        color.rgb += vec3(0.85, 0.95, 1.0) * clamp(liq_spec, 0.0, 0.65);
     }
     if (fx_params.x > 0.001 && (in_flags & VK_WORLD_VERTEX_UNDERWATER) != 0u) {
         vec2 cp = in_world_pos.xy * 0.032 + vec2(in_world_pos.z * 0.014, -in_world_pos.z * 0.011);

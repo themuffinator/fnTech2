@@ -53,6 +53,7 @@ extern "C" {
 #define GLSEXT_VOLUMETRIC_FOG       (1ULL << 10) /* Reserved for REND-12 volumetrics */
 #define GLSEXT_MESH_ENVMAP          (1ULL << 11) /* KMQuake2 / Blendo spherical envmap UVs */
 #define GLSEXT_RETRO_3D             (1ULL << 12) /* PSX vertex snap/affine UV or N64 3-point filter */
+#define GLSEXT_DEPTH_FADE           (1ULL << 13) /* REND-08: depth-fade soft particles */
 
 typedef struct {
     uint64_t core_bits;     /* GLS_SHADER_MASK bits (0..63) */

@@ -256,6 +256,36 @@ cvar_t *gl_hdr_auto;
 cvar_t *gl_hdr_auto_min;
 cvar_t *gl_hdr_auto_max;
 cvar_t *gl_hdr_auto_speed;
+/* REND-09: Linear HDR & Display Color Management */
+cvar_t *r_colorPipeline;
+cvar_t *r_outputBackend;
+cvar_t *r_hdrDisplay;
+cvar_t *r_hdrOutputPaperWhite;
+cvar_t *r_hdrOutputMaxNits;
+cvar_t *r_hdrOutputCalibration;
+cvar_t *r_outputDither;
+cvar_t *r_gamma_ui;
+/* REND-08: Modern Presentation & Visibility Suite */
+cvar_t *r_depthFade;
+cvar_t *r_depthFadeScale;
+cvar_t *r_ext_alpha_to_coverage;
+cvar_t *r_liquid;
+cvar_t *r_liquidRipples;
+cvar_t *r_underwater;
+cvar_t *r_motionBlur;
+cvar_t *r_motionBlurStrength;
+cvar_t *r_celShadingSteps;
+cvar_t *r_celShadingWeaponScale;
+cvar_t *r_celShadingWorld;
+cvar_t *r_surfaceLightProxies;
+
+static r_exposure_guard_t gl_exposure_guard;
+static r_underwater_state_t gl_uw_state;
+static r_motion_blur_state_t gl_mb_state;
+static int32_t gl_color_pipeline_modified = 0;
+static int32_t gl_depth_fade_modified = 0;
+static int32_t gl_cel_world_modified = 0;
+static int32_t gl_hdr_cal_modified = 0;
 cvar_t *gl_swapinterval;
 static cvar_t *r_vsync;
 static cvar_t *gl_multisamples;
@@ -1623,7 +1653,13 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
   float display_gamma = allow_world_postfx ? GL_GetDisplayGamma() : 1.0f;
 
   static unsigned gl_auto_exposure_reg_seq = 0;
-  if (gl_auto_exposure_reg_seq != r_registration_sequence) {
+  const uint32_t exp_domain_key =
+      (GL_IsLinearPipeline() ? 1u : 0u) |
+      ((uint32_t)hdr_tonemap << 2) |
+      (hdr_enabled ? 64u : 0u);
+  if (gl_auto_exposure_reg_seq != r_registration_sequence ||
+      R_ExposureGuard_ShouldSnap(&gl_exposure_guard, r_registration_sequence,
+                                 exp_domain_key, glr.fd.vieworg)) {
     gl_auto_exposure_valid = false;
     gl_auto_exposure_reg_seq = r_registration_sequence;
   }
@@ -1730,6 +1766,25 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
   gls.u_block.postfx_voodoo2[1] = retro_post.grid[1];
   gls.u_block.postfx_voodoo2[2] = retro_post.grid[2];
   gls.u_block.postfx_voodoo2[3] = retro_post.grid[3];
+
+  const bool linear_pipe = GL_IsLinearPipeline();
+  const int cal_mode = r_hdrOutputCalibration
+      ? R_HdrOutput_ClampCalibration(r_hdrOutputCalibration->integer) : 0;
+  const float paper_white = r_hdrOutputPaperWhite
+      ? R_HdrOutput_ClampPaperWhite(r_hdrOutputPaperWhite->value)
+      : R_HDR_PAPER_WHITE_DEFAULT;
+  const float max_nits = r_hdrOutputMaxNits
+      ? R_HdrOutput_ClampMaxNits(r_hdrOutputMaxNits->value)
+      : R_HDR_MAX_NITS_DEFAULT;
+  gls.u_block.hdr_out_params[0] = linear_pipe ? 1.0f : 0.0f;
+  gls.u_block.hdr_out_params[1] = (!r_outputDither || r_outputDither->integer) ? 1.0f : 0.0f;
+  gls.u_block.hdr_out_params[2] = allow_world_postfx ? (float)cal_mode : 0.0f;
+  gls.u_block.hdr_out_params[3] = lm.is_hdr ? 1.0f : 0.0f;
+  gls.u_block.hdr_out_params2[0] = paper_white;
+  gls.u_block.hdr_out_params2[1] = max_nits;
+  gls.u_block.hdr_out_params2[2] = (r_gamma_ui && r_gamma_ui->integer) ? 1.0f : 0.0f;
+  gls.u_block.hdr_out_params2[3] = (r_celShadingSteps && r_celShadingSteps->integer >= 2)
+      ? (float)Q_clip(r_celShadingSteps->integer, 2, 8) : 0.0f;
   gls.u_block_dirty = true;
 }
 
@@ -1828,6 +1883,8 @@ static void GL_DrawPostProcess(pp_flags_t flags, GLuint base_tex,
               : (gl_color_lut_valid ? gl_color_lut_texnum : TEXNUM_WHITE);
       GL_ForceTexture(TMU_EXPOSURE, exposure_tex);
       GL_ForceTexture(TMU_LUT, lut_tex);
+      GL_ForceTexture(TMU_REFLECT,
+                      gl_static.postfx_dof ? TEXNUM_PP_DEPTH : TEXNUM_WHITE);
     }
   }
 
@@ -1997,6 +2054,19 @@ static pp_flags_t GL_BindFramebuffer(void) {
       postfx_enabled = true;
       hdr_requested = true;
     }
+    if (GL_IsLinearPipeline()) {
+      postfx_enabled = true;
+      hdr_requested = true;
+    }
+    if (r_hdrOutputCalibration && r_hdrOutputCalibration->integer > 0)
+      postfx_enabled = true;
+    if (r_celShadingWorld && r_celShadingWorld->value > 0.0f)
+      postfx_enabled = true;
+    if (r_motionBlur && r_motionBlur->integer > 0)
+      postfx_enabled = true;
+    if (r_underwater && r_underwater->integer > 0 &&
+        ((glr.fd.rdflags & RDF_UNDERWATER) || gl_uw_state.blend > 0.001f))
+      postfx_enabled = true;
     if (!R_Gamma_IsIdentity(GL_GetDisplayGamma()))
       postfx_enabled = true;
   }
@@ -2016,10 +2086,16 @@ static pp_flags_t GL_BindFramebuffer(void) {
   // reallocates all post-process FBOs or resets HDR auto-exposure.
   bool dof_fb_needed =
       (dof_enabled && (dof_requested || gl_static.postfx_dof_allocated)) ||
-      (r_gpu_cull && r_gpu_cull->integer >= 2 && allow_world_postfx);
+      (r_gpu_cull && r_gpu_cull->integer >= 2 && allow_world_postfx) ||
+      (allow_world_postfx && r_depthFade && r_depthFade->integer > 0) ||
+      (allow_world_postfx && r_celShadingWorld && r_celShadingWorld->value > 0.0f);
   const bool hdr_changed =
       (gl_hdr && gl_hdr->modified_count != gl_hdr_modified) ||
-      (gl_hdr_auto && gl_hdr_auto->modified_count != gl_hdr_auto_modified);
+      (gl_hdr_auto && gl_hdr_auto->modified_count != gl_hdr_auto_modified) ||
+      (r_colorPipeline && r_colorPipeline->modified_count != gl_color_pipeline_modified) ||
+      (r_depthFade && r_depthFade->modified_count != gl_depth_fade_modified) ||
+      (r_celShadingWorld && r_celShadingWorld->modified_count != gl_cel_world_modified) ||
+      (r_hdrOutputCalibration && r_hdrOutputCalibration->modified_count != gl_hdr_cal_modified);
   if (resized || gl_waterwarp->modified_count != gl_waterwarp_modified ||
       gl_bloom->modified_count != gl_bloom_modified ||
       gl_bloom_iterations->modified_count != gl_bloom_iterations_modified ||
@@ -2058,6 +2134,14 @@ static pp_flags_t GL_BindFramebuffer(void) {
       gl_hdr_modified = gl_hdr->modified_count;
     if (gl_hdr_auto)
       gl_hdr_auto_modified = gl_hdr_auto->modified_count;
+    if (r_colorPipeline)
+      gl_color_pipeline_modified = r_colorPipeline->modified_count;
+    if (r_depthFade)
+      gl_depth_fade_modified = r_depthFade->modified_count;
+    if (r_celShadingWorld)
+      gl_cel_world_modified = r_celShadingWorld->modified_count;
+    if (r_hdrOutputCalibration)
+      gl_hdr_cal_modified = r_hdrOutputCalibration->modified_count;
     gl_postfx_allocated = postfx_enabled;
     if (gl_color_split_strength)
       gl_color_split_strength_modified =
@@ -2436,6 +2520,121 @@ void GL_R_RenderFrame(const refdef_t *fd) {
 
   GL_ClassifyEntities();
 
+  /* REND-08: Append classic-map static light sidecars & SURF_LIGHT proxies */
+  static dlight_t gl_combined_dlights[MAX_DLIGHTS];
+  if (!(glr.fd.rdflags & RDF_NOWORLDMODEL) && gl_dynamic && gl_dynamic->integer) {
+    const r_map_light_set_t *mls = R_MapLights_GetCurrent();
+    const bool want_proxies = r_surfaceLightProxies && r_surfaceLightProxies->integer > 0;
+    const bool want_sidecar = mls && mls->count > 0;
+    if (want_sidecar || want_proxies) {
+      int base_n = min(glr.fd.num_dlights, MAX_DLIGHTS);
+      if (base_n > 0 && glr.fd.dlights)
+        memcpy(gl_combined_dlights, glr.fd.dlights, (size_t)base_n * sizeof(dlight_t));
+      int total_n = R_MapLights_AppendToDlights(
+          glr.fd.vieworg, want_sidecar, want_proxies,
+          gl_combined_dlights, base_n, MAX_DLIGHTS);
+      if (total_n > base_n) {
+        glr.fd.dlights = gl_combined_dlights;
+        glr.fd.num_dlights = total_n;
+      }
+    }
+  }
+
+  /* REND-08 & REND-09: Update per-frame presentation FX & linear HDR uniforms */
+  {
+    const bool world_view = !(glr.fd.rdflags & RDF_NOWORLDMODEL);
+    const bool linear_pipe = GL_IsLinearPipeline();
+    const float znear = Cvar_ClampValue(gl_znear, 1.0f, 16.0f);
+    const float zfar = max(gl_static.world.size * 2.0f, 4096.0f);
+    const float rw = (float)max(glr.render_width ? glr.render_width : glr.fd.width, 1);
+    const float rh = (float)max(glr.render_height ? glr.render_height : glr.fd.height, 1);
+
+    gls.u_block.dof_screen[0] = rw;
+    gls.u_block.dof_screen[1] = rh;
+    gls.u_block.dof_screen[2] = znear;
+    gls.u_block.dof_screen[3] = zfar;
+    gls.u_block.crt_texel[0] = 1.0f / rw;
+    gls.u_block.crt_texel[1] = 1.0f / rh;
+
+    gls.u_block.hdr_out_params[0] = linear_pipe ? 1.0f : 0.0f;
+    gls.u_block.hdr_out_params[1] = (!r_outputDither || r_outputDither->integer) ? 1.0f : 0.0f;
+    gls.u_block.hdr_out_params[2] = (world_view && r_hdrOutputCalibration)
+        ? (float)R_HdrOutput_ClampCalibration(r_hdrOutputCalibration->integer) : 0.0f;
+    gls.u_block.hdr_out_params[3] = lm.is_hdr ? 1.0f : 0.0f;
+
+    gls.u_block.hdr_out_params2[0] = r_hdrOutputPaperWhite
+        ? R_HdrOutput_ClampPaperWhite(r_hdrOutputPaperWhite->value)
+        : R_HDR_PAPER_WHITE_DEFAULT;
+    gls.u_block.hdr_out_params2[1] = r_hdrOutputMaxNits
+        ? R_HdrOutput_ClampMaxNits(r_hdrOutputMaxNits->value)
+        : R_HDR_MAX_NITS_DEFAULT;
+    gls.u_block.hdr_out_params2[2] = (r_gamma_ui && r_gamma_ui->integer) ? 1.0f : 0.0f;
+    gls.u_block.hdr_out_params2[3] = (r_celShadingSteps && r_celShadingSteps->integer >= 2)
+        ? (float)Q_clip(r_celShadingSteps->integer, 2, 8) : 0.0f;
+
+    vec2_t mb_vel = { 0.0f, 0.0f };
+    if (world_view && r_motionBlur && r_motionBlur->integer > 0) {
+      float strength = r_motionBlurStrength ? r_motionBlurStrength->value : 0.65f;
+      R_MotionBlur_Update(&gl_mb_state, r_registration_sequence,
+                          glr.fd.vieworg, glr.fd.viewangles,
+                          glr.fd.frametime, strength, mb_vel);
+    } else {
+      R_MotionBlur_Reset(&gl_mb_state);
+    }
+
+    r_liquid_type_t uw_type = R_LIQUID_TYPE_NONE;
+    const bool submerged = world_view && ((glr.fd.rdflags & RDF_UNDERWATER) != 0);
+    if (submerged) {
+      uw_type = R_LIQUID_TYPE_WATER;
+      if (gl_static.world.cache && gl_static.world.cache->nodes) {
+        const mleaf_t *leaf = BSP_PointLeaf(gl_static.world.cache->nodes, glr.fd.vieworg);
+        if (leaf) {
+          if (leaf->contents[0] & CONTENTS_LAVA)
+            uw_type = R_LIQUID_TYPE_LAVA;
+          else if (leaf->contents[0] & CONTENTS_SLIME)
+            uw_type = R_LIQUID_TYPE_SLIME;
+        }
+      }
+    }
+    if (world_view && r_underwater && r_underwater->integer > 0) {
+      R_Underwater_Update(submerged, uw_type, glr.fd.frametime, &gl_uw_state);
+    } else {
+      R_Underwater_Reset();
+      memset(&gl_uw_state, 0, sizeof(gl_uw_state));
+      VectorSet(gl_uw_state.absorption_rgb, 1.0f, 1.0f, 1.0f);
+    }
+
+    const float df_scale = (r_depthFade && r_depthFade->integer > 0)
+        ? (1.0f / max(r_depthFadeScale ? r_depthFadeScale->value : 18.0f, 1.0f))
+        : 0.0f;
+    gls.u_block.present_fx[0] = mb_vel[0];
+    gls.u_block.present_fx[1] = mb_vel[1];
+    gls.u_block.present_fx[2] = (world_view && r_celShadingWorld && r_celShadingWorld->value > 0.0f)
+        ? Q_clipf(r_celShadingWorld->value, 0.0f, 1.0f) : 0.0f;
+    gls.u_block.present_fx[3] = df_scale;
+
+    gls.u_block.present_fx2[0] = gl_uw_state.absorption_rgb[0];
+    gls.u_block.present_fx2[1] = gl_uw_state.absorption_rgb[1];
+    gls.u_block.present_fx2[2] = gl_uw_state.absorption_rgb[2];
+    gls.u_block.present_fx2[3] = gl_uw_state.blend;
+
+    const bool liquid_on = world_view && r_liquid && r_liquid->integer > 0;
+    gls.u_block.present_fx3[0] = gl_uw_state.dispersion;
+    gls.u_block.present_fx3[1] = gl_uw_state.vignette;
+    gls.u_block.present_fx3[2] = liquid_on ? 1.0f : 0.0f;
+    gls.u_block.present_fx3[3] = znear;
+
+    r_liquid_ripple_uniforms_t rip;
+    if (liquid_on && (!r_liquidRipples || r_liquidRipples->integer > 0)) {
+      R_LiquidRipples_PackUniforms(glr.fd.vieworg, glr.fd.time, &rip);
+    } else {
+      memset(&rip, 0, sizeof(rip));
+    }
+    memcpy(gls.u_block.ripple_pos, rip.pos_time, sizeof(gls.u_block.ripple_pos));
+    memcpy(gls.u_block.ripple_params, rip.params, sizeof(gls.u_block.ripple_params));
+    gls.u_block_dirty = true;
+  }
+
   {
     glCpuProfileGuard_t cpu_shadows = GL_ProfileCpuBegin(GL_CPU_PROFILE_SHADOWS);
     glDebugGroup_t shadow_group = GL_DebugGroupBegin("shadows");
@@ -2549,10 +2748,13 @@ void GL_R_RenderFrame(const refdef_t *fd) {
 
   if (glr.framebuffer_bound) {
     if (gl_static.postfx_msaa_samples > 0) {
+      const bool need_depth_resolve =
+          (pp_flags & PP_DOF) != 0 ||
+          (r_celShadingWorld && r_celShadingWorld->value > 0.0f);
       GL_ResolveSceneFramebuffer(
           true,
           (pp_flags & PP_BLOOM) != 0 && gl_static.postfx_bloom_mrt,
-          (pp_flags & PP_DOF) != 0);
+          need_depth_resolve);
     }
     qglBindFramebuffer(GL_FRAMEBUFFER, 0);
     glr.framebuffer_bound = false;
@@ -2802,6 +3004,20 @@ static void GL_GfxInfo_f(void) {
              glr.render_scale_w, glr.render_scale_h,
              (r_resolutionscale_filter && r_resolutionscale_filter->integer)
                  ? "nearest" : "linear");
+
+  Com_Printf("ColorPipeline: %s | OutputHDR: requested=%d effective=sdr "
+             "(backend=%s paper_white=%.0f max_nits=%.0f dither=%d)\n",
+             R_ColorPipeline_Name(GL_IsLinearPipeline() ? R_COLOR_PIPELINE_LINEAR
+                                                        : R_COLOR_PIPELINE_LEGACY),
+             r_hdrDisplay ? r_hdrDisplay->integer : 0,
+             r_outputBackend ? r_outputBackend->string : "auto",
+             r_hdrOutputPaperWhite
+                 ? R_HdrOutput_ClampPaperWhite(r_hdrOutputPaperWhite->value)
+                 : R_HDR_PAPER_WHITE_DEFAULT,
+             r_hdrOutputMaxNits
+                 ? R_HdrOutput_ClampMaxNits(r_hdrOutputMaxNits->value)
+                 : R_HDR_MAX_NITS_DEFAULT,
+             (!r_outputDither || r_outputDither->integer) ? 1 : 0);
 
   {
     char tier_buf[512];
@@ -3241,6 +3457,31 @@ static void GL_Register(void) {
   gl_hdr_auto_min = Cvar_Get("gl_hdr_auto_min_luma", "0.05", CVAR_ARCHIVE);
   gl_hdr_auto_max = Cvar_Get("gl_hdr_auto_max_luma", "4.0", CVAR_ARCHIVE);
   gl_hdr_auto_speed = Cvar_Get("gl_hdr_auto_speed", "2.0", CVAR_ARCHIVE);
+
+  /* REND-09: Scene-referred linear HDR & display color management */
+  r_colorPipeline = Cvar_Get("r_colorPipeline", "legacy", CVAR_ARCHIVE | CVAR_FILES);
+  r_outputBackend = Cvar_Get("r_outputBackend", "auto", CVAR_ARCHIVE);
+  r_hdrDisplay = Cvar_Get("r_hdrDisplay", "0", CVAR_ARCHIVE);
+  r_hdrOutputPaperWhite = Cvar_Get("r_hdrOutputPaperWhite", "200", CVAR_ARCHIVE);
+  r_hdrOutputMaxNits = Cvar_Get("r_hdrOutputMaxNits", "1000", CVAR_ARCHIVE);
+  r_hdrOutputCalibration = Cvar_Get("r_hdrOutputCalibration", "0", CVAR_NOARCHIVE);
+  r_outputDither = Cvar_Get("r_outputDither", "1", CVAR_ARCHIVE);
+  r_gamma_ui = Cvar_Get("r_gamma_ui", "0", CVAR_ARCHIVE);
+
+  /* REND-08: Modern Presentation & Visibility Suite */
+  r_depthFade = Cvar_Get("r_depthFade", "0", CVAR_ARCHIVE);
+  r_depthFadeScale = Cvar_Get("r_depthFadeScale", "18", CVAR_ARCHIVE);
+  r_ext_alpha_to_coverage = Cvar_Get("r_ext_alpha_to_coverage", "0", CVAR_ARCHIVE);
+  r_liquid = Cvar_Get("r_liquid", "0", CVAR_ARCHIVE);
+  r_liquidRipples = Cvar_Get("r_liquidRipples", "1", CVAR_ARCHIVE);
+  r_underwater = Cvar_Get("r_underwater", "0", CVAR_ARCHIVE);
+  r_motionBlur = Cvar_Get("r_motionBlur", "0", CVAR_ARCHIVE);
+  r_motionBlurStrength = Cvar_Get("r_motionBlurStrength", "0.65", CVAR_ARCHIVE);
+  r_celShadingSteps = Cvar_Get("r_celShadingSteps", "0", CVAR_ARCHIVE);
+  r_celShadingWeaponScale = Cvar_Get("r_celShadingWeaponScale", "0.5", CVAR_ARCHIVE);
+  r_celShadingWorld = Cvar_Get("r_celShadingWorld", "0", CVAR_ARCHIVE);
+  r_surfaceLightProxies = Cvar_Get("r_surfaceLightProxies", "0", CVAR_ARCHIVE);
+  R_PresentationFX_Init();
 
   if (gl_bloom_iterations->modified_count == 0 && gl_bloom->integer > 1) {
     int legacy_iters = Cvar_ClampInteger(gl_bloom, 1, 8);

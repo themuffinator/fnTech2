@@ -25,9 +25,11 @@ version.
 #include "renderer/fx_atlas.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/hdr_params.h"
+#include "renderer/hdr_output.h"
 #include "renderer/hw_caps.h"
 #include "renderer/light_cluster.h"
 #include "renderer/planar_reflect.h"
+#include "renderer/presentation_fx.h"
 #include "renderer/program_key.h"
 #include "renderer/render_graph.h"
 #include "renderer/render_scale.h"
@@ -3532,6 +3534,148 @@ static int test_rend06_rend07_decals_particles_reflect_shadows_znear(void)
     return 0;
 }
 
+static int test_rend08_rend09_linear_hdr_output_and_presentation_fx(void)
+{
+    /* 1. REND-09: Color pipeline parsing & naming */
+    CHECK(R_ColorPipeline_Parse(NULL) == R_COLOR_PIPELINE_LEGACY);
+    CHECK(R_ColorPipeline_Parse("legacy") == R_COLOR_PIPELINE_LEGACY);
+    CHECK(R_ColorPipeline_Parse("linear") == R_COLOR_PIPELINE_LINEAR);
+    CHECK(R_ColorPipeline_Parse("1") == R_COLOR_PIPELINE_LINEAR);
+    CHECK(strcmp(R_ColorPipeline_Name(R_COLOR_PIPELINE_LEGACY), "legacy") == 0);
+    CHECK(strcmp(R_ColorPipeline_Name(R_COLOR_PIPELINE_LINEAR), "linear") == 0);
+
+    /* 2. REND-09: SMPTE ST 2084 PQ round-trip across 0..10000 nits */
+    const float test_nits[] = { 0.0f, 1.0f, 80.0f, 200.0f, 1000.0f, 4000.0f, 10000.0f };
+    for (size_t i = 0; i < q_countof(test_nits); ++i) {
+        const float pq = R_Hdr_NitsToPQ(test_nits[i]);
+        CHECK(pq >= 0.0f && pq <= 1.0f);
+        const float rt = R_Hdr_PQToNits(pq);
+        CHECK(fabsf(rt - test_nits[i]) <= max(0.05f, test_nits[i] * 0.001f));
+    }
+
+    /* 3. REND-09: Rec.709 -> Rec.2020 preserves D65 neutral white point */
+    const float white709[3] = { 1.0f, 1.0f, 1.0f };
+    float white2020[3] = { 0 };
+    R_Hdr_Rec709ToRec2020(white709, white2020);
+    CHECK(fabsf(white2020[0] - 1.0f) < 0.001f);
+    CHECK(fabsf(white2020[1] - 1.0f) < 0.001f);
+    CHECK(fabsf(white2020[2] - 1.0f) < 0.001f);
+
+    /* 4. REND-09: HDR peak compression & display encoding (SDR, scRGB, HDR10 PQ) */
+    const float scene_mid[3] = { 0.5f, 0.5f, 0.5f };
+    const float scene_hi[3]  = { 10.0f, 10.0f, 10.0f };
+    float out_sdr[3], out_scrgb[3], out_pq[3];
+    R_Hdr_EncodeDisplaySignal(R_HDR_OUT_SDR, scene_mid, 200.0f, 1000.0f, out_sdr);
+    CHECK(out_sdr[0] > 0.72f && out_sdr[0] < 0.75f); /* IEC sRGB OETF(0.5) ~= 0.735 */
+    R_Hdr_EncodeDisplaySignal(R_HDR_OUT_SCRGB, scene_mid, 200.0f, 1000.0f, out_scrgb);
+    CHECK(fabsf(out_scrgb[0] - (100.0f / 80.0f)) < 0.02f); /* 0.5 * 200 = 100 nits -> 1.25 scRGB */
+    R_Hdr_EncodeDisplaySignal(R_HDR_OUT_SCRGB, scene_hi, 200.0f, 1000.0f, out_scrgb);
+    CHECK(out_scrgb[0] > 5.0f && out_scrgb[0] <= (1000.0f / 80.0f + 0.01f));
+    R_Hdr_EncodeDisplaySignal(R_HDR_OUT_HDR10_PQ, scene_mid, 200.0f, 1000.0f, out_pq);
+    CHECK(out_pq[0] > 0.48f && out_pq[0] < 0.54f); /* PQ(100 nits) ~= 0.508 */
+
+    /* 5. REND-09: Triangular PDF 1-LSB dither bounds & exposure discontinuity guard */
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            float d = R_Hdr_TriangularDitherOffset(x, y, 255.0f);
+            CHECK(d >= -(1.0f / 255.0f) - 1e-6f && d <= (1.0f / 255.0f) + 1e-6f);
+        }
+    }
+    r_exposure_guard_t guard;
+    memset(&guard, 0, sizeof(guard));
+    vec3_t org = { 0.0f, 0.0f, 0.0f };
+    CHECK(R_ExposureGuard_ShouldSnap(&guard, 1u, 0u, org));  /* first init snaps */
+    CHECK(!R_ExposureGuard_ShouldSnap(&guard, 1u, 0u, org)); /* steady frame does not */
+    org[0] = 300.0f;
+    CHECK(R_ExposureGuard_ShouldSnap(&guard, 1u, 0u, org));  /* >256u teleport snaps */
+    CHECK(!R_ExposureGuard_ShouldSnap(&guard, 1u, 0u, org));
+    CHECK(R_ExposureGuard_ShouldSnap(&guard, 2u, 0u, org));  /* map load snaps */
+    CHECK(R_ExposureGuard_ShouldSnap(&guard, 2u, 1u, org));  /* domain switch snaps */
+
+    /* 6. REND-09: Diagnostic PFM writer verifies header & little-endian float payload */
+    {
+        const float px[6] = { 0.25f, 0.5f, 1.5f, 2.0f, 4.0f, 8.0f };
+        const char *pfm_path = "rend09_unit_test.pfm";
+        CHECK(R_Hdr_WritePFM(pfm_path, 2, 1, px, false));
+        FILE *fp = fopen(pfm_path, "rb");
+        CHECK(fp != NULL);
+        char hdr[64] = { 0 };
+        CHECK(fgets(hdr, sizeof(hdr), fp) != NULL && strncmp(hdr, "PF", 2) == 0);
+        CHECK(fgets(hdr, sizeof(hdr), fp) != NULL && strncmp(hdr, "2 1", 3) == 0);
+        CHECK(fgets(hdr, sizeof(hdr), fp) != NULL && strncmp(hdr, "-1.0", 4) == 0);
+        float read_px[6] = { 0 };
+        CHECK(fread(read_px, sizeof(float), 6, fp) == 6);
+        fclose(fp);
+        remove(pfm_path);
+        for (int i = 0; i < 6; ++i) {
+            CHECK(fabsf(read_px[i] - px[i]) < 1e-6f);
+        }
+    }
+
+    /* 7. REND-08: Interactive liquid ripples ring buffer & packing */
+    R_PresentationFX_Init();
+    vec3_t r0 = { 10.0f, 20.0f, 0.0f };
+    vec3_t r1 = { 500.0f, 0.0f, 0.0f };
+    R_LiquidRipples_Add(r0, 64.0f, 1.0f, 10.0f);
+    R_LiquidRipples_Add(r1, 96.0f, 1.2f, 10.2f);
+    r_liquid_ripple_uniforms_t ru;
+    vec3_t viewer = { 0.0f, 0.0f, 0.0f };
+    R_LiquidRipples_PackUniforms(viewer, 10.5f, &ru);
+    CHECK(ru.params[0][3] > 0.5f);
+    CHECK(ru.params[1][3] > 0.5f);
+    CHECK(fabsf(ru.pos_time[0][0] - 10.0f) < 1e-4f); /* nearest ripple sorted first */
+    CHECK(fabsf(ru.pos_time[0][3] - 0.5f) < 1e-4f);  /* age = 0.5s */
+
+    /* 8. REND-08: Smooth 200ms cinematic underwater transition (water/slime/lava) */
+    R_Underwater_Reset();
+    r_underwater_state_t uw;
+    R_Underwater_Update(true, R_LIQUID_TYPE_WATER, 0.10f, &uw);
+    CHECK(fabsf(uw.blend - 0.5f) < 0.02f); /* 100ms of 200ms fade */
+    CHECK(uw.absorption_rgb[2] > uw.absorption_rgb[0]); /* water absorbs red */
+    R_Underwater_Update(true, R_LIQUID_TYPE_LAVA, 0.15f, &uw);
+    CHECK(uw.blend >= 0.99f);
+    CHECK(uw.absorption_rgb[0] > uw.absorption_rgb[2]); /* lava absorbs blue */
+    R_Underwater_Update(false, R_LIQUID_TYPE_NONE, 0.10f, &uw);
+    R_Underwater_Update(false, R_LIQUID_TYPE_NONE, 0.10f, &uw);
+    CHECK(uw.blend <= 0.001f);
+
+    /* 9. REND-08: Camera motion blur fast-turn clamp & teleport reset */
+    r_motion_blur_state_t mb;
+    R_MotionBlur_Reset(&mb);
+    vec2_t vel = { 0 };
+    vec3_t p0 = { 0, 0, 0 }, a0 = { 0, 0, 0 };
+    vec3_t a1 = { 0, 10.0f, 0 };
+    vec3_t p_tele = { 500.0f, 0, 0 };
+    R_MotionBlur_Update(&mb, 1u, p0, a0, 0.016f, 0.8f, vel);
+    CHECK(vel[0] == 0.0f && vel[1] == 0.0f); /* first frame zero */
+    R_MotionBlur_Update(&mb, 1u, p0, a1, 0.016f, 0.8f, vel);
+    CHECK(fabsf(vel[0]) > 0.001f && fabsf(vel[0]) <= 0.035f + 1e-5f);
+    R_MotionBlur_Update(&mb, 1u, p_tele, a0, 0.016f, 0.8f, vel);
+    CHECK(vel[0] == 0.0f && vel[1] == 0.0f); /* >192u teleport snaps to zero */
+
+    /* 10. REND-08: Classic-map static light sidecar JSON parser & malformed guard */
+    r_map_light_set_t ls;
+    const char *sidecar =
+        "{\n"
+        "  \"sun\": { \"dir\": [0.2, 0.4, -0.9], \"color\": [1.0, 0.95, 0.85], \"intensity\": 1.2 },\n"
+        "  \"lights\": [\n"
+        "    { \"origin\": [100, -50, 64], \"color\": [1.0, 0.6, 0.2], \"radius\": 240, \"intensity\": 1.5, \"shadow\": true },\n"
+        "    { \"origin\": [-20, 40, 12], \"radius\": 180 }\n"
+        "  ]\n"
+        "}\n";
+    CHECK(R_MapLights_ParseJson(sidecar, &ls));
+    CHECK(ls.has_sun_override);
+    CHECK(ls.count == 2u);
+    CHECK(fabsf(ls.lights[0].origin[0] - 100.0f) < 1e-4f);
+    CHECK(fabsf(ls.lights[0].radius - 240.0f) < 1e-4f);
+    CHECK(ls.lights[0].cast_shadow);
+    CHECK(ls.lights[0].from_sidecar);
+    CHECK(!R_MapLights_ParseJson("not valid json", &ls));
+    CHECK(ls.count == 0u);
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -3587,6 +3731,8 @@ int main(void)
     if (test_rend03_rend04_msaa_and_render_scale())
         return 1;
     if (test_rend06_rend07_decals_particles_reflect_shadows_znear())
+        return 1;
+    if (test_rend08_rend09_linear_hdr_output_and_presentation_fx())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

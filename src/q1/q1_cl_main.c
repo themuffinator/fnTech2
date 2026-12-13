@@ -1645,10 +1645,12 @@ static void Q1_CL_CalcViewValues(double dt)
                 q1_cl.refdef_viewangles[ROLL] += roll * sign;
             }
 
-            /* Damage kick */
+            /* Damage kick (scaled by REND-08 cl_viewShake 0..1) */
             float kicktime = (q1_v_kicktime && q1_v_kicktime->value > 0.01f) ? q1_v_kicktime->value : 0.5f;
             if (q1_cl.v_dmg_time > 0.0f) {
-                float frac = q1_cl.v_dmg_time / kicktime;
+                const cvar_t *vs = Cvar_FindVar("cl_viewShake");
+                const float shake_scale = vs ? Q_clipf(vs->value, 0.0f, 1.0f) : 1.0f;
+                float frac = (q1_cl.v_dmg_time / kicktime) * shake_scale;
                 q1_cl.refdef_viewangles[ROLL] += frac * q1_cl.v_dmg_roll;
                 q1_cl.refdef_viewangles[PITCH] += frac * q1_cl.v_dmg_pitch;
             }

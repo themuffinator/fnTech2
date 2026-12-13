@@ -161,6 +161,13 @@ void GL_CommonStateBits(glStateBits_t bits)
         else
             qglEnable(GL_CULL_FACE);
     }
+
+    if (r_ext_alpha_to_coverage && r_ext_alpha_to_coverage->integer &&
+        gl_static.postfx_msaa_samples >= 2 && (bits & GLS_ALPHATEST_ENABLE)) {
+        qglEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    } else if (diff & GLS_ALPHATEST_ENABLE) {
+        qglDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    }
 }
 
 void GL_ScrollPos(vec2_t scroll, glStateBits_t bits)
@@ -379,6 +386,7 @@ void GL_ClearState(void)
     qglFrontFace(GL_CW);
     qglCullFace(GL_BACK);
     qglEnable(GL_CULL_FACE);
+    qglDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
 
     // unbind buffers
     if (qglBindBuffer) {

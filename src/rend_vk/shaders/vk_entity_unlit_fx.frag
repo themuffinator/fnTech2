@@ -14,6 +14,23 @@
 
 layout(constant_id = 1) const int RETRO_3D_SPEC = 0;
 
+#define VK_SHADOW_MAX_PAGES 64
+#define VK_SHADOW_MAX_DLIGHTS 64
+
+struct shadow_page_t {
+    mat4 matrix;
+    vec4 params;
+    vec4 location;
+};
+
+struct shadow_dlight_t {
+    vec4 position_radius;
+    vec4 color_intensity;
+    vec4 cone;
+    vec4 shadow_pages0;
+    vec4 shadow_pages1;
+};
+
 layout(set = 0, binding = 0) uniform sampler2D tex_sampler;
 layout(std140, set = 2, binding = 1) uniform ShadowPages {
     vec4 shadow_global;
@@ -26,6 +43,18 @@ layout(std140, set = 2, binding = 1) uniform ShadowPages {
     vec4 shadow_heightfog_start;
     vec4 shadow_heightfog_end;
     vec4 shadow_fog_params;
+    vec4 cluster_view_right;
+    vec4 cluster_view_up;
+    vec4 cluster_view_forward;
+    vec4 cluster_view_origin;
+    vec4 cluster_viewport;
+    vec4 cluster_depth;
+    shadow_page_t shadow_pages[VK_SHADOW_MAX_PAGES];
+    shadow_dlight_t shadow_dlights[VK_SHADOW_MAX_DLIGHTS];
+    vec4 fx_params;
+    mat4 reflect_vp;
+    vec4 present_world;
+    vec4 depth_fade_params;
 };
 
 layout(location = 0) in vec2 in_uv;
@@ -105,6 +134,11 @@ void main() {
         base.rgb *= in_color.a;
     }
     vec4 color = vec4(base.rgb * in_color.rgb, base.a * in_color.a);
+    if (depth_fade_params.x > 0.0001) {
+        float cam_d = max(length(in_world_pos - view_origin.xyz) - depth_fade_params.y, 0.0);
+        float near_fade = clamp(cam_d * depth_fade_params.x, 0.0, 1.0);
+        color.a *= near_fade;
+    }
     float texture_intensity = max(shadow_moment_tuning.z, 1.0);
     if ((in_flags & VK_ENTITY_VERTEX_INTENSITY) != 0u) {
         color.rgb *= texture_intensity;

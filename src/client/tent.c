@@ -24,6 +24,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/mdfour.h"
 #include "common/game_profile.h"
 #include "renderer/decals.h"
+#include "renderer/presentation_fx.h"
 #include "shared/kmq2_game.h"
 
 static void CL_AddCombatDecal(const vec3_t pos, const vec3_t dir, float radius,
@@ -1610,6 +1611,10 @@ void CL_ParseTEnt(void)
             CL_ParticleEffect(te.pos1, te.dir, r, te.count);
         }
 
+        if (te.color == SPLASH_BLUE_WATER || te.color == SPLASH_BROWN_WATER ||
+            te.color == SPLASH_SLIME || te.color == SPLASH_LAVA) {
+            R_LiquidRipples_Add(te.pos1, 56.0f, 0.9f, (float)cl.time * 0.001f);
+        }
         if (te.color == SPLASH_SPARKS) {
             r = Q_rand() & 3;
             if (r == 0)
@@ -1827,6 +1832,7 @@ void CL_ParseTEnt(void)
 
     case TE_EXPLOSION1:
     case TE_EXPLOSION1_NL:
+        R_LiquidRipples_Add(te.pos1, 140.0f, 1.4f, (float)cl.time * 0.001f);
     case TE_PLASMA_EXPLOSION:
         if (Com_GameIsBlendo()) {
             CL_BlendoExplosion(te.pos1, 0.0f, false, true, te.type == TE_PLASMA_EXPLOSION);

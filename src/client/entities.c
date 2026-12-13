@@ -1240,6 +1240,37 @@ static void CL_AddPacketEntities(void)
         // add to refresh list
         V_AddEntity(&ent);
 
+        /* REND-08: Competitive & accessibility client-only player highlight
+         * (rim-light glow and/or stencil outline on other players). */
+        if (s1->modelindex == MODELINDEX_PLAYER &&
+            s1->number != cl.frame.clientNum + 1) {
+            const cvar_t *hl = Cvar_FindVar("cl_playerHighlight");
+            const int hl_mode = hl ? Q_clip(hl->integer, 0, 3) : 0;
+            if (hl_mode > 0) {
+                const cvar_t *col_var = Cvar_FindVar("cl_playerHighlightEnemy");
+                color_t hl_col = COLOR_RGBA(255, 48, 48, 220);
+                if (col_var && col_var->string[0]) {
+                    SCR_ParseColor(col_var->string, &hl_col);
+                    if (hl_col.a == 0)
+                        hl_col.a = 220;
+                }
+                if (hl_mode & 2) {
+                    entity_t ol = ent;
+                    ol.flags = (ent.flags & ~RF_TRANSLUCENT) | RF_OUTLINE;
+                    ol.rgba = hl_col;
+                    ol.alpha = 1.0f;
+                    V_AddEntity(&ol);
+                }
+                if (hl_mode & 1) {
+                    entity_t rim = ent;
+                    rim.flags = RF_RIMLIGHT | RF_TRANSLUCENT;
+                    rim.rgba = hl_col;
+                    rim.alpha = 0.85f;
+                    V_AddEntity(&rim);
+                }
+            }
+        }
+
         // color shells generate a separate entity for the main model
         if (effects & EF_COLOR_SHELL) {
             // PMM - at this point, all of the shells have been handled
@@ -1774,11 +1805,15 @@ static void CL_AddBlendoGunArms(const player_state_t *ps, const player_state_t *
 
 static void CL_SetupFirstPersonView(void)
 {
-    // add kick angles
+    // add kick angles (scaled by REND-08 cl_viewShake 0..1)
     if (cl_kickangles->integer && !(info_bobskip && info_bobskip->integer)) {
-        vec3_t kickangles;
-        LerpAngles(CL_OLDKEYPS->kick_angles, CL_KEYPS->kick_angles, CL_KEYLERPFRAC, kickangles);
-        VectorAdd(cl.refdef.viewangles, kickangles, cl.refdef.viewangles);
+        const cvar_t *vs = Cvar_FindVar("cl_viewShake");
+        const float shake_scale = vs ? Q_clipf(vs->value, 0.0f, 1.0f) : 1.0f;
+        if (shake_scale > 0.0f) {
+            vec3_t kickangles;
+            LerpAngles(CL_OLDKEYPS->kick_angles, CL_KEYPS->kick_angles, CL_KEYLERPFRAC, kickangles);
+            VectorMA(cl.refdef.viewangles, shake_scale, kickangles, cl.refdef.viewangles);
+        }
     }
 
     // add the weapon

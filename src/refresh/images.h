@@ -122,6 +122,7 @@ struct screenshot_s {
 };
 
 int IMG_ReadPixels(screenshot_t *s);
+bool IMG_ReadLinearFloatPixels(int *out_width, int *out_height, float **out_rgb_floats);
 
 qhandle_t GL_R_RegisterImage(const char *name, imagetype_t type, imageflags_t flags);
 qhandle_t GL_R_RegisterRawImage(const char *name, int width, int height, byte *pic,

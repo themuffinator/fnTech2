@@ -336,6 +336,52 @@ static void IMG_MipMap(byte *out, const byte *in, int width, int height)
     }
 }
 
+static bool gl_srgb_lut_ready = false;
+static float gl_srgb_to_lin_lut[256];
+
+static void GL_EnsureSrgbLut(void)
+{
+    if (gl_srgb_lut_ready)
+        return;
+    for (int i = 0; i < 256; i++)
+        gl_srgb_to_lin_lut[i] = R_Hdr_SrgbToLinear((float)i * (1.0f / 255.0f));
+    gl_srgb_lut_ready = true;
+}
+
+static void IMG_MipMapSrgb(byte *out, const byte *in, int width, int height)
+{
+    int i, j;
+    GL_EnsureSrgbLut();
+    width <<= 2;
+    height >>= 1;
+    for (i = 0; i < height; i++, in += width) {
+        for (j = 0; j < width; j += 8, out += 4, in += 8) {
+            for (int c = 0; c < 3; c++) {
+                float avg = 0.25f * (gl_srgb_to_lin_lut[in[c]] +
+                                     gl_srgb_to_lin_lut[in[4 + c]] +
+                                     gl_srgb_to_lin_lut[in[width + c]] +
+                                     gl_srgb_to_lin_lut[in[width + 4 + c]]);
+                int enc = (int)(R_Hdr_LinearToSrgb(avg) * 255.0f + 0.5f);
+                out[c] = (byte)Q_clip(enc, 0, 255);
+            }
+            out[3] = (in[3] + in[7] + in[width + 3] + in[width + 7]) >> 2;
+        }
+    }
+}
+
+static bool GL_UseSrgbFormat(imagetype_t type, imageflags_t flags)
+{
+    if (!GL_IsLinearPipeline())
+        return false;
+    if (gl_config.ver_gl < QGL_VER(2, 1) && gl_config.ver_es < QGL_VER(3, 0))
+        return false;
+    if (flags & (IF_NO_COLOR_ADJUST | IF_LINEAR | IF_SCRAP))
+        return false;
+    if (flags & IF_SRGB)
+        return true;
+    return (type == IT_WALL || type == IT_SKIN || type == IT_SPRITE || type == IT_SKY);
+}
+
 /*
 =============================================================================
 
@@ -607,6 +653,8 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
     GL_LightScaleTexture(data, width, height, type, flags);
     GL_ColorInvertTexture(data, width, height, type, flags);
 
+    const bool use_srgb = GL_UseSrgbFormat(type, flags);
+
     if (scaled_width == width && scaled_height == height) {
         // optimized case, do nothing
         scaled = data;
@@ -614,7 +662,10 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
         // optimized case, use faster mipmap operation
         scaled = data;
         while (width > scaled_width || height > scaled_height) {
-            IMG_MipMap(scaled, scaled, width, height);
+            if (use_srgb)
+                IMG_MipMapSrgb(scaled, scaled, width, height);
+            else
+                IMG_MipMap(scaled, scaled, width, height);
             width >>= 1;
             height >>= 1;
         }
@@ -635,9 +686,11 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
 
     if (upload_alpha)
         comp = gl_tex_alpha_format;
+    if (use_srgb)
+        comp = GL_SRGB8_ALPHA8;
 
     if (flags & IF_CUBEMAP) {
-        qglTexImage2D(upload_target, baselevel, GL_RGBA, scaled_width,
+        qglTexImage2D(upload_target, baselevel, use_srgb ? GL_SRGB8_ALPHA8 : GL_RGBA, scaled_width,
                       scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaled);
     } else {
         const bool check_oom = (sizeof(void *) == 4) || (auto_bias > 0) ||
@@ -653,7 +706,10 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
         if (check_oom) {
             while (qglGetError() == GL_OUT_OF_MEMORY && (scaled_width > 64 || scaled_height > 64)) {
                 Com_MemBudget_NoteOOMFallback("opengl-texture-downscale");
-                IMG_MipMap(scaled, scaled, scaled_width, scaled_height);
+                if (use_srgb)
+                    IMG_MipMapSrgb(scaled, scaled, scaled_width, scaled_height);
+                else
+                    IMG_MipMap(scaled, scaled, scaled_width, scaled_height);
                 scaled_width = max(scaled_width >> 1, 1);
                 scaled_height = max(scaled_height >> 1, 1);
                 upload_width = scaled_width;
@@ -670,14 +726,17 @@ static void GL_Upload32(byte *data, int width, int height, int baselevel, imaget
     upload_bytes = (uint32_t)min(level0_bytes, (uint64_t)UINT32_MAX);
 
     if (type == IT_WALL || type == IT_SKIN) {
-        if (qglGenerateMipmap && (!r_gpu_mipmaps || r_gpu_mipmaps->integer)) {
+        if (!use_srgb && qglGenerateMipmap && (!r_gpu_mipmaps || r_gpu_mipmaps->integer)) {
             qglGenerateMipmap(GL_TEXTURE_2D);
             upload_bytes = (uint32_t)min((level0_bytes * 4ULL) / 3ULL, (uint64_t)UINT32_MAX);
         } else {
             int miplevel = 0;
 
             while (scaled_width > 1 || scaled_height > 1) {
-                IMG_MipMap(scaled, scaled, scaled_width, scaled_height);
+                if (use_srgb)
+                    IMG_MipMapSrgb(scaled, scaled, scaled_width, scaled_height);
+                else
+                    IMG_MipMap(scaled, scaled, scaled_width, scaled_height);
                 scaled_width >>= 1;
                 scaled_height >>= 1;
                 if (scaled_width < 1)
@@ -1095,17 +1154,25 @@ Returns false if the GPU lacks the format extension or CPU post-processing is
 required, so the caller cleanly falls back to software RGBA decode.
 ================
 */
-static GLenum GL_CompressedFormatForImg(r_tex_compressed_fmt_t fmt)
+static GLenum GL_CompressedFormatForImg(r_tex_compressed_fmt_t fmt, bool use_srgb)
 {
     switch (fmt) {
     case R_TEX_FMT_BC1_RGB:
-        return (gl_config.caps & QGL_CAP_COMPRESSED_S3TC) ? GL_COMPRESSED_RGB_S3TC_DXT1_EXT : 0;
+        if (!(gl_config.caps & QGL_CAP_COMPRESSED_S3TC))
+            return 0;
+        return use_srgb ? GL_COMPRESSED_SRGB_S3TC_DXT1_EXT : GL_COMPRESSED_RGB_S3TC_DXT1_EXT;
     case R_TEX_FMT_BC1_RGBA:
-        return (gl_config.caps & QGL_CAP_COMPRESSED_S3TC) ? GL_COMPRESSED_RGBA_S3TC_DXT1_EXT : 0;
+        if (!(gl_config.caps & QGL_CAP_COMPRESSED_S3TC))
+            return 0;
+        return use_srgb ? GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT : GL_COMPRESSED_RGBA_S3TC_DXT1_EXT;
     case R_TEX_FMT_BC2:
-        return (gl_config.caps & QGL_CAP_COMPRESSED_S3TC) ? GL_COMPRESSED_RGBA_S3TC_DXT3_EXT : 0;
+        if (!(gl_config.caps & QGL_CAP_COMPRESSED_S3TC))
+            return 0;
+        return use_srgb ? GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT : GL_COMPRESSED_RGBA_S3TC_DXT3_EXT;
     case R_TEX_FMT_BC3:
-        return (gl_config.caps & QGL_CAP_COMPRESSED_S3TC) ? GL_COMPRESSED_RGBA_S3TC_DXT5_EXT : 0;
+        if (!(gl_config.caps & QGL_CAP_COMPRESSED_S3TC))
+            return 0;
+        return use_srgb ? GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
     case R_TEX_FMT_BC4_UNORM:
         return (gl_config.caps & QGL_CAP_COMPRESSED_RGTC) ? GL_COMPRESSED_RED_RGTC1 : 0;
     case R_TEX_FMT_BC5_UNORM:
@@ -1115,7 +1182,9 @@ static GLenum GL_CompressedFormatForImg(r_tex_compressed_fmt_t fmt)
     case R_TEX_FMT_BC6H_SF16:
         return (gl_config.caps & QGL_CAP_COMPRESSED_BPTC) ? GL_COMPRESSED_RGB_BPTC_SIGNED_FLOAT : 0;
     case R_TEX_FMT_BC7:
-        return (gl_config.caps & QGL_CAP_COMPRESSED_BPTC) ? GL_COMPRESSED_RGBA_BPTC_UNORM : 0;
+        if (!(gl_config.caps & QGL_CAP_COMPRESSED_BPTC))
+            return 0;
+        return use_srgb ? GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM : GL_COMPRESSED_RGBA_BPTC_UNORM;
     default:
         return 0;
     }
@@ -1143,7 +1212,8 @@ bool IMG_LoadCompressed(image_t *image, const r_compressed_image_t *cimg)
         (image->type == IT_WALL || image->type == IT_SKIN))
         return false;
 
-    const GLenum gl_fmt = GL_CompressedFormatForImg(cimg->format);
+    const bool use_srgb = GL_UseSrgbFormat(image->type, image->flags);
+    const GLenum gl_fmt = GL_CompressedFormatForImg(cimg->format, use_srgb);
     if (!gl_fmt)
         return false;
 
@@ -1296,6 +1366,69 @@ int IMG_ReadPixels(screenshot_t *s)
         return Q_ERR_FAILURE;
 
     return Q_ERR_SUCCESS;
+}
+
+bool IMG_ReadLinearFloatPixels(int *out_width, int *out_height, float **out_rgb_floats)
+{
+    if (!out_width || !out_height || !out_rgb_floats)
+        return false;
+    *out_width = 0;
+    *out_height = 0;
+    *out_rgb_floats = NULL;
+
+    /* Prefer reading linear FP16/FP32 scene FBO directly when HDR scene is live on desktop GL. */
+    if (!gl_config.ver_es && gl_static.use_shaders && gl_static.hdr_active &&
+        glr.framebuffer_ok && glr.framebuffer_width > 0 && glr.framebuffer_height > 0) {
+        const int w = glr.framebuffer_width;
+        const int h = glr.framebuffer_height;
+        float *rgb = R_Malloc((size_t)w * (size_t)h * 3u * sizeof(float));
+        GLuint read_fbo = (gl_static.postfx_msaa_samples > 0) ? FBO_SCENE_RESOLVE : FBO_SCENE;
+        GLint prev_read = 0;
+        qglGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_read);
+        qglBindFramebuffer(GL_READ_FRAMEBUFFER, read_fbo);
+        qglPixelStorei(GL_PACK_ALIGNMENT, 1);
+        GL_ClearErrors();
+        qglReadPixels(0, 0, w, h, GL_RGB, GL_FLOAT, rgb);
+        qglBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prev_read);
+        if (!GL_ShowErrors("IMG_ReadLinearFloatPixels")) {
+            /* If running legacy pipeline, scene FBO holds display-referred sRGB-like radiance;
+             * linearize so the diagnostic .pfm is always linear-light RGB. */
+            if (!GL_IsLinearPipeline()) {
+                const size_t n = (size_t)w * (size_t)h * 3u;
+                for (size_t i = 0; i < n; i++)
+                    rgb[i] = R_Hdr_SrgbToLinear(max(rgb[i], 0.0f));
+            }
+            *out_width = w;
+            *out_height = h;
+            *out_rgb_floats = rgb;
+            return true;
+        }
+        Z_Free(rgb);
+    }
+
+    /* Fallback: read backbuffer SDR pixels and decode exact IEC 61966-2-1 EOTF. */
+    screenshot_t s;
+    memset(&s, 0, sizeof(s));
+    if (IMG_ReadPixels(&s) < 0 || !s.pixels || s.width <= 0 || s.height <= 0) {
+        Z_Free(s.pixels);
+        return false;
+    }
+    float *rgb = R_Malloc((size_t)s.width * (size_t)s.height * 3u * sizeof(float));
+    GL_EnsureSrgbLut();
+    for (int y = 0; y < s.height; y++) {
+        const byte *row = s.pixels + (size_t)y * (size_t)s.rowbytes;
+        float *dst = rgb + (size_t)y * (size_t)s.width * 3u;
+        for (int x = 0; x < s.width; x++) {
+            dst[x * 3 + 0] = gl_srgb_to_lin_lut[row[x * s.bpp + 0]];
+            dst[x * 3 + 1] = gl_srgb_to_lin_lut[row[x * s.bpp + 1]];
+            dst[x * 3 + 2] = gl_srgb_to_lin_lut[row[x * s.bpp + 2]];
+        }
+    }
+    Z_Free(s.pixels);
+    *out_width = s.width;
+    *out_height = s.height;
+    *out_rgb_floats = rgb;
+    return true;
 }
 
 static void GL_BuildIntensityTable(void)
@@ -2413,6 +2546,13 @@ static bool GL_InitFramebuffersVariant(bool dof_active, bool crt_active,
             gl_hdr_warned = false;
             return true;
         }
+        if (GL_InitFramebuffersForColorFormat(
+                dof_active, crt_active, refract_active, postfx_active,
+                bloom_mrt, msaa_samples, GL_R11F_G11F_B10F, GL_RGB, GL_HALF_FLOAT)) {
+            gl_static.hdr_active = true;
+            gl_hdr_warned = false;
+            return true;
+        }
 
         if (!gl_hdr_warned) {
             Com_WPrintf("HDR framebuffer unsupported, falling back to LDR.\n");
@@ -2533,6 +2673,65 @@ bool GL_InitFramebuffers(bool dof_active, bool crt_active, bool refract_active,
     gl_static.postfx_dof = false;
     gl_static.postfx_msaa_samples = 0;
     return false;
+}
+
+bool GL_CopySceneDepthForFX(void)
+{
+    if (!gl_static.use_shaders || !glr.framebuffer_bound || !gl_static.postfx_dof ||
+        glr.framebuffer_width <= 0 || glr.framebuffer_height <= 0 || !qglBlitFramebuffer)
+        return false;
+
+    const int w = glr.framebuffer_width;
+    const int h = glr.framebuffer_height;
+
+    if (gl_static.postfx_msaa_samples > 0) {
+        /* MSAA FBO_SCENE uses msaa_depth_rbo; resolving into FBO_SCENE_RESOLVE writes
+         * TEXNUM_PP_DEPTH with zero feedback loop. */
+        GL_ResolveSceneFramebuffer(false, false, true);
+        qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE);
+        return true;
+    }
+
+    if (!FBO_DEPTH_COPY || !TEXNUM_PP_DEPTH_COPY)
+        return false;
+
+    if (!gl_static.depth_copy_allocated ||
+        gl_static.depth_copy_width != w || gl_static.depth_copy_height != h) {
+        GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_DEPTH_COPY);
+        qglTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, w, h, 0,
+                      GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, NULL);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        qglBindFramebuffer(GL_FRAMEBUFFER, FBO_DEPTH_COPY);
+        qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
+                                GL_TEXTURE_2D, TEXNUM_PP_DEPTH_COPY, 0);
+        if (qglCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            /* Fallback to pure 24-bit depth texture */
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
+                                    GL_TEXTURE_2D, GL_NONE, 0);
+            GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_DEPTH_COPY);
+            qglTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, w, h, 0,
+                          GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                    GL_TEXTURE_2D, TEXNUM_PP_DEPTH_COPY, 0);
+            if (qglCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE);
+                gl_static.depth_copy_allocated = false;
+                return false;
+            }
+        }
+        gl_static.depth_copy_allocated = true;
+        gl_static.depth_copy_width = w;
+        gl_static.depth_copy_height = h;
+    }
+
+    qglBindFramebuffer(GL_READ_FRAMEBUFFER, FBO_SCENE);
+    qglBindFramebuffer(GL_DRAW_FRAMEBUFFER, FBO_DEPTH_COPY);
+    qglBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_SCENE);
+    return true;
 }
 
 bool GL_EnsureReflectTarget(int w, int h)

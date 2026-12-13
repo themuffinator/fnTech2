@@ -187,6 +187,27 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("r_n64", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_lerpmodels", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_lightmap_saturation", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_colorPipeline", &env), "legacy") == 0);
+    CHECK(strcmp(mock_get("r_depthFade", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_liquid", &env), "0") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_VANILLA, &h));
+
+    CHECK(Presets_ApplyWithHost(PRESET_QUALITY, &h));
+    CHECK(strcmp(mock_get("r_colorPipeline", &env), "linear") == 0);
+    CHECK(strcmp(mock_get("r_depthFade", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_ext_alpha_to_coverage", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_liquid", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_underwater", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_surfaceLightProxies", &env), "1") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_QUALITY, &h));
+
+    CHECK(Presets_ApplyWithHost(PRESET_COMPETITIVE, &h));
+    CHECK(strcmp(mock_get("r_colorPipeline", &env), "legacy") == 0);
+    CHECK(strcmp(mock_get("r_depthFade", &env), "0") == 0);
+    CHECK(strcmp(mock_get("cl_viewShake", &env), "0") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_COMPETITIVE, &h));
+
+    CHECK(Presets_ApplyWithHost(PRESET_VANILLA, &h));
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_VANILLA, &h));
 
     /* Modifying a row triggers Custom / reset mark, resetting clears it. */
