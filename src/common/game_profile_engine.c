@@ -107,12 +107,12 @@ void Com_InitGameProfile(void)
             Com_GameManagerFormatMarkerProfiles(det.matched_markers, matched, sizeof(matched));
             Com_Error(ERR_FATAL,
                       "Ambiguous game data detected (%s) via %s. "
-                      "Launch via fntech2-launcher or pass +set com_gameProfile <q1|q1re|q2|q2-demo|q2-test|q2re|gravitybone|tfol|aqtion|dday|paintball2|kingpin>.",
+                      "Launch via fntech2-launcher or pass +set com_gameProfile <q1|q1re|q2|q2-demo|q2-test|q2re|gravitybone|tfol|aqtion|dday|paintball2|kingpin|sin>.",
                       matched, Com_GameDetectionEvidenceName(det.evidence));
         } else if (det.status == FNTECH2_DETECTION_UNRECOGNIZED_PAK) {
             Com_Error(ERR_FATAL,
                       "Unrecognized archive data found in '%s'. "
-                      "Pass an explicit +set com_gameProfile <q1|q1re|q2|q2-demo|q2-test|q2re|gravitybone|tfol|aqtion|dday|paintball2|kingpin> if using custom archives.",
+                      "Pass an explicit +set com_gameProfile <q1|q1re|q2|q2-demo|q2-test|q2re|gravitybone|tfol|aqtion|dday|paintball2|kingpin|sin> if using custom archives.",
                       explicit_basedir ? sys_basedir->string : (sys_basedir ? sys_basedir->string : "."));
         } else {
             /* Nothing found by archive markers yet (e.g. headless tool/help or GOG/Xbox-only install);

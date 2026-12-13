@@ -31,6 +31,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/sizebuf.h"
 #include "system/system.h"
 #include "format/pcx.h"
+#include "format/sin.h"
 #include "format/skm.h"
 #include "format/wal.h"
 #include "q1/q1_wad.h"
@@ -426,6 +427,33 @@ IMG_LOAD(WAL)
     image->upload_height = image->height = h;
     image->flags |= IMG_Unpack8((uint32_t *)*pic, rawdata + offset, w, h);
 
+    return Q_ERR_SUCCESS;
+}
+
+IMG_LOAD(SWL)
+{
+    sin_swl_info_t info;
+    byte *rgba = NULL;
+
+    if (!Sin_DecodeSWL(rawdata, rawlen, &info, &rgba) || !rgba) {
+        Com_SetLastError("Invalid SWL texture");
+        return Q_ERR_INVALID_FORMAT;
+    }
+
+    if (check_image_size(info.width, info.height)) {
+        Z_Free(rgba);
+        Com_SetLastError("Invalid SWL image dimensions");
+        return Q_ERR_INVALID_FORMAT;
+    }
+
+    const size_t bytes = (size_t)info.width * (size_t)info.height * 4u;
+    *pic = IMG_AllocPixels(bytes);
+    memcpy(*pic, rgba, bytes);
+    Z_Free(rgba);
+
+    image->upload_width = image->width = (uint16_t)info.width;
+    image->upload_height = image->height = (uint16_t)info.height;
+    image->flags |= IF_PALETTED | (info.has_alpha ? IF_TRANSPARENT : IF_OPAQUE);
     return Q_ERR_SUCCESS;
 }
 
@@ -1651,6 +1679,7 @@ static const struct {
 } img_loaders[IM_MAX] = {
     { "pcx", IMG_LoadPCX },
     { "wal", IMG_LoadWAL },
+    { "swl", IMG_LoadSWL },
     { "lmp", IMG_LoadLMP },
 #if USE_TGA
     { "tga", IMG_LoadTGA },
@@ -1863,6 +1892,7 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
 {
     imageformat_t   fmt;
     int             i, ret;
+    int             last_err = Q_ERR(ENOENT);
 
     // search through all the 32-bit formats
     bool tried_tga = (orig == IM_TGA);
@@ -1874,8 +1904,10 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
             tried_tga = true;
 
         ret = try_replace_ext(fmt, image, pic);
+        if (ret >= 0)
+            return ret; // loaded successfully
         if (ret != Q_ERR(ENOENT))
-            return ret; // found something
+            last_err = ret; // keep trying fallbacks (e.g. unsupported DX10 DDS -> SWL/WAL)
     }
 
 #if USE_TGA
@@ -1889,11 +1921,17 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
 #endif
 
     // fall back to 8-bit formats
-    fmt = (image->type == IT_WALL) ? IM_WAL : IM_PCX;
+    if (image->type == IT_WALL)
+        fmt = Com_GameIsSiN() ? IM_SWL : IM_WAL;
+    else
+        fmt = IM_PCX;
     if (fmt == orig)
-        return Q_ERR(ENOENT); // don't retry twice
+        return last_err; // don't retry twice
 
-    return try_replace_ext(fmt, image, pic);
+    ret = try_replace_ext(fmt, image, pic);
+    if (ret >= 0)
+        return ret;
+    return (last_err != Q_ERR(ENOENT)) ? last_err : ret;
 }
 
 static void get_image_dimensions(imageformat_t fmt, image_t *image)
@@ -1915,6 +1953,12 @@ static void get_image_dimensions(imageformat_t fmt, image_t *image)
         if (FS_Read(&mt, sizeof(mt), f) == sizeof(mt)) {
             w = LittleLong(mt.width);
             h = LittleLong(mt.height);
+        }
+    } else if (fmt == IM_SWL) {
+        byte swl_hdr[72];
+        if (FS_Read(swl_hdr, sizeof(swl_hdr), f) == sizeof(swl_hdr)) {
+            w = RL32(swl_hdr + 64);
+            h = RL32(swl_hdr + 68);
         }
     } else {
         dpcx_t pcx;
@@ -1958,7 +2002,7 @@ static void r_texture_formats_changed(cvar_t *self)
         int i;
 
         // handle "png jpg tga dds" format
-        for (i = IM_WAL + 1; i < IM_MAX; i++) {
+        for (i = IM_SWL + 1; i < IM_MAX; i++) {
             if (!Q_stricmp(tok, img_loaders[i].ext)) {
                 add_texture_format(i);
                 break;
@@ -1969,7 +2013,7 @@ static void r_texture_formats_changed(cvar_t *self)
 
         // handle legacy "pjtd" format
         while (*tok) {
-            for (i = IM_WAL + 1; i < IM_MAX; i++) {
+            for (i = IM_SWL + 1; i < IM_MAX; i++) {
                 if (Q_tolower(*tok) == img_loaders[i].ext[0]) {
                     add_texture_format(i);
                     break;
@@ -1984,7 +2028,7 @@ static bool need_override_image(imagetype_t type, imageformat_t fmt)
 {
     if (r_override_textures->integer < 1)
         return false;
-    if (r_override_textures->integer == 1 && fmt > IM_WAL)
+    if (r_override_textures->integer == 1 && fmt > IM_SWL)
         return false;
     return r_texture_overrides->integer & (1 << type);
 }
@@ -2083,7 +2127,7 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
 
     // if we are replacing 8-bit texture with a higher resolution 32-bit
     // texture, we need to recover original image dimensions
-    if (need_dimensions && fmt <= IM_WAL && ret > IM_WAL)
+    if (need_dimensions && fmt <= IM_SWL && ret > IM_SWL)
         get_image_dimensions(fmt, image);
 #else
     if (fmt == IM_MAX)
@@ -2718,7 +2762,7 @@ fail:
     {
         const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
         const char *base_game = FS_BaseGame();
-        if (Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2()) {
+        if (Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2() || Com_GameIsSiN()) {
             Com_WPrintf("Couldn't load %s (%s); using built-in fallback palette for profile '%s'.\n",
                         R_COLORMAP_PCX, Q_ErrorString(ret), profile ? profile->key : base_game);
             for (i = 0; i < 255; i++)

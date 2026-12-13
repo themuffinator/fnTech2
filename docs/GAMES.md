@@ -1,8 +1,8 @@
 # Games Guide
 
-Every build of fnTech2 includes all twelve registered game profiles (`q1`,
+Every build of fnTech2 includes all thirteen registered game profiles (`q1`,
 `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`,
-`dday`, `paintball2`, and `kingpin`) and,
+`dday`, `paintball2`, `kingpin`, and `sin`) and,
 when built with
 Vulkan headers (`-Dvulkan=auto`, enabled by default when available), both the
 **OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
@@ -380,3 +380,39 @@ behind each gate.
   `v1.00`–`v1.21` campaign playthroughs, retail `kingpin.exe` bidirectional
   multiplayer interop, and physical audio/input verification await a
   user-supplied full retail installation.
+
+## SiN (`sin`)
+
+- **Canonical key**: `sin` (aliases: `sin-gold`, `singold`, `sin1`, `wages-of-sin`)
+- **Base directory**: `base` (standalone — does not require `baseq2/`; mounts
+  `.sin` `SPAK`/`SRPK`, `.pak`, and `.pkz` archives in natural order; supports
+  *Wages of Sin* `+set game 2015` and *SiN Capture the Flag* `+set game ctf`)
+- **Scope**: Ritual Entertainment's *SiN* (1998) / *SiN Gold* (Steam App
+  `1313`), including `SPAK` and `SRPK` `.sin` archives, `RBSP` v1 maps (`180 B`
+  texinfo, `36 B` faces, `16` lightmap styles, `BSPX` `DECOUPLED_LM`/
+  `FACENORMALS`), `.swl` mipmapped paletted textures (256-entry magenta
+  color-key transparency with edge RGB bleed), `SDEF` (`.def`) + `SBM` + `SAM`
+  animated models (per-group hit-location damage multipliers, bones, frame
+  commands, weighted random aliases), `SPRT` (`.spr`) sprites, `.mus`
+  interactive soundtracks, SiN HUD (health/armor icons, head/body/legs armor
+  zones, clip/reserve ammo, exit sign, powerup timer), and `fntech2-launcher`
+  Steam/local discovery.
+- **Native module boundary**: Retail 1998 *SiN* and *SiN Gold* ship 32-bit x86
+  `gamex86.dll` exporting `GetGameApi` (API v13 / v14, 90 `sin_game_import_t`
+  slots and 29 `sin_game_export_t` fields), isolated through
+  `inc/shared/sin_game.h` and `src/server/sin_proxy/` (SiN feet-at-origin
+  `Sin_Pmove`, Möller–Trumbore `fulltrace` hit-location raycasting, `Surf_*`,
+  `CalcCRC`, `SoundLength`, and ASCII85/JSON savegame bridging). Loading retail
+  32-bit `gamex86.dll` requires a 32-bit Windows x86 build (`win32-dev`).
+- **Protocols**: Extended Q2PRO v2 (`1038`) and extended `.dm2` demos (`3436`)
+  for local/fnTech2 play, with retail SiN Protocol `41` admitted by the profile
+  (native Protocol `41` wire interop remains open).
+- **Current status**: **Assets & ABI verified (Windows x64 & x86)**. Real SiN
+  `SRPK` (`pak0.sin`), `RBSP` v1 (`silo`, `museum`), `.swl`, `.def`/`.sbm`/
+  `.sam` multi-frame animated characters & viewmodels, `.mus` OpenAL playback,
+  SiN HUD, save/load round-trip, `.dm2` demo record/playback, and live OpenGL ↔
+  Vulkan visual parity are verified alongside a clean-room v14 ABI probe DLL
+  (`sin_probe_game`) on both `win64-dev` and `win32-dev`. Live verification
+  against a legitimate retail 1998 *SiN* / *SiN Gold* installation (32-bit
+  `gamex86.dll`, retail `SPAK` `pak0.sin`, *Wages of Sin* `2015/`) and retail
+  Protocol `41` multiplayer interop remain open in the ledger.

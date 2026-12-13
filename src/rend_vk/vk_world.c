@@ -2368,7 +2368,7 @@ static qhandle_t VK_World_GetFaceTexture(const bsp_t *bsp, const mface_t *face,
         }
     } else {
         Q_concat(path, sizeof(path), "textures/", face->texinfo->name,
-                 Com_GameIsKingpin() ? ".tga" : ".wal");
+                 bsp->is_sin_rbsp ? ".swl" : (Com_GameIsKingpin() ? ".tga" : ".wal"));
         handle = VK_UI_RegisterImage(path, IT_WALL, flags);
         if (handle) {
             VK_UI_GetPicSize(&tex_w, &tex_h, handle);
@@ -2610,7 +2610,10 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         if (surf_flags & SURF_WARP) {
             vertex_flags |= VK_WORLD_VERTEX_WARP;
         }
-        if (surf_flags & SURF_ALPHATEST) {
+        if ((surf_flags & SURF_ALPHATEST) ||
+            (bsp->is_sin_rbsp && texture_handle &&
+             VK_UI_IsImageTransparent(texture_handle) &&
+             !(surf_flags & (SURF_TRANS33 | SURF_TRANS66 | SURF_SKY)))) {
             vertex_flags |= VK_WORLD_VERTEX_ALPHATEST;
         }
         if (surf_flags & SURF_FLOWING) {
@@ -5818,7 +5821,8 @@ bool VK_World_GetFaceShadowMaterial(const mface_t *face,
         flags |= IF_TURBULENT;
     }
     Q_concat(path, sizeof(path), "textures/", face->texinfo->name,
-             Com_GameIsKingpin() ? ".tga" : ".wal");
+             (vk_world.bsp && vk_world.bsp->is_sin_rbsp) ? ".swl"
+                                                         : (Com_GameIsKingpin() ? ".tga" : ".wal"));
     qhandle_t handle = VK_UI_RegisterImage(path, IT_WALL, flags);
     VkDescriptorSet descriptor_set = VK_UI_GetDescriptorSetForImage(handle);
     if (!handle || !descriptor_set) {

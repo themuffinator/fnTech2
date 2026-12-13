@@ -46,9 +46,23 @@ enum {
 
 #endif
 
+typedef struct sin_bsp_texinfo_s {
+    uint32_t    raw_flags;
+    float       trans_mag;
+    float       trans_angle;
+    float       translucence;
+    float       animtime;
+    float       nonlit;
+    float       restitution;
+    float       friction;
+    float       direct;
+    vec3_t      color;
+    char        groupname[64];
+} sin_bsp_texinfo_t;
+
 typedef struct mtexinfo_s {  // used internally due to name len probs //ZOID
     csurface_t          c;
-    char                name[MAX_TEXNAME];
+    char                name[MAX_QPATH];
 
 #if USE_REF
     surfflags_t         draw_flags; // profile-normalized renderer surface flags
@@ -320,6 +334,8 @@ typedef struct {
 #endif
     bool            extended;   // QBSP extended format
     bool            has_bspx;   // has BSPX header
+    bool            is_sin_rbsp; // Ritual SiN RBSP v1 format
+    sin_bsp_texinfo_t *sin_texinfo; // numtexinfo entries (hunk-allocated) when is_sin_rbsp
 
     struct q1_bsp_data_s *q1_data; // non-NULL for Quake 1 BSP29/BSP2/2PSB
 

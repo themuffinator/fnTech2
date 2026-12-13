@@ -125,7 +125,8 @@ BSP_LOAD(Texinfo)
 #endif
 
         memcpy(out->c.name, in, sizeof(out->c.name) - 1);
-        memcpy(out->name, in, sizeof(out->name) - 1);
+        memcpy(out->name, in, MAX_TEXNAME - 1);
+        out->name[MAX_TEXNAME - 1] = '\0';
         Q_strlcpy(out->c.surface_v3.name, out->c.name, sizeof(out->c.surface_v3.name));
         out->c.surface_v3.flags = out->c.flags;
         out->c.surface_v3.value = out->c.value;

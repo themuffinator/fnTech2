@@ -1,0 +1,101 @@
+{
+  "record": "2026-12-13-sin-support",
+  "schema_version": 1,
+  "date": "2026-12-13",
+  "title": "SiN / SiN Gold profile, SPAK/SRPK archive loaders, RBSP v1, SWL/SDEF/SBM/SAM/SPRT/MUS asset pipeline, 90-slot v13/v14 server proxy, SiN HUD, and OpenGL/Vulkan parity",
+  "base_commit": "8bd90a65",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "toolchain": "MSVC 19.44.35222 (VS 2022 Community)",
+    "opengl_device": "Intel(R) Iris(R) Xe Graphics",
+    "vulkan_device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "audio": "OpenAL Soft WASAPI",
+    "architectures_built": ["x86_64", "x86"]
+  },
+  "asset_source": {
+    "edition": "SiN Reloaded Demo (read-only real SiN assets, SRPK base/pak0.sin)",
+    "base_game": "base",
+    "archive_files": 3954,
+    "probe_module": "tests/sin_probe_game.c (clean-room SiN API v14 test-only probe DLL)"
+  },
+  "automated_tests": {
+    "win64_meson_passed": 17,
+    "win64_meson_total": 17,
+    "win32_meson_passed": 17,
+    "win32_meson_total": 17,
+    "python_suites_all_passed": true
+  },
+  "live_probes": [
+    {
+      "name": "sin_win64_dedicated_silo_museum",
+      "arch": "x86_64",
+      "profile": "sin",
+      "module": "sin_probe_game.dll (API v14)",
+      "maps": ["silo", "museum"],
+      "silo_surfaces": 8018,
+      "museum_surfaces": 3520,
+      "crc16_ccitt": "0x29b1",
+      "fulltrace_hit": true,
+      "fulltrace_damage_multiplier": 1.0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "sin_win32_dedicated_and_root_fallback",
+      "arch": "x86",
+      "profile": "sin",
+      "module": "base/gamex86.dll and root gamex86.dll (sin_probe_game.dll x86)",
+      "maps": ["silo", "museum"],
+      "auto_profile_detected": true,
+      "fulltrace_hit": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "sin_win64_win32_opengl_vulkan_visual_parity",
+      "arch": "x86_64 and x86",
+      "profile": "sin",
+      "renderers": ["opengl", "vulkan"],
+      "maps": ["silo", "museum"],
+      "swl_magenta_cutout_verified": true,
+      "sam_multiframe_animation_verified": true,
+      "mus_openal_playback_verified": true,
+      "hud_verified": true,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "sin_win64_saveload_roundtrip",
+      "arch": "x86_64",
+      "profile": "sin",
+      "renderer": "vulkan",
+      "map": "silo",
+      "save_marker": 7777,
+      "frames_restored": 13,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "sin_win64_demo_roundtrip_and_live_renderer_switch",
+      "arch": "x86_64",
+      "profile": "sin",
+      "demo_protocol": 3436,
+      "demos": ["sindemo.dm2", "sinmuseum.dm2"],
+      "live_switch": "opengl -> vulkan",
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "multi_profile_non_regression",
+      "profiles": ["q2re", "q1", "q2", "q2-test"],
+      "exit_code": 0,
+      "result": "pass"
+    }
+  ],
+  "open_limits": [
+    "No retail 1998 SiN or SiN Gold installation (sin.exe, SPAK pak0.sin, 32-bit retail gamex86.dll) was locally available on this host; retail gamex86.dll, retail SPAK pak0.sin, and Wages of Sin (2015/) live probes remain open.",
+    "Retail SiN Protocol 41 wire multiplayer interoperability and retail savegame exchange with sin.exe remain open.",
+    "Interactive 3D in-world computer consoles (SIN_SVC_CONSOLE_COMMAND) are currently dropped safely on the Q2 wire and remain open."
+  ]
+}

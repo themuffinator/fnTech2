@@ -682,6 +682,26 @@ static void MapDB_PopulateQ1Fallback(void)
 	                                     default_maps, q_countof(default_maps), "map start");
 }
 
+static void MapDB_PopulateSiNFallback(void)
+{
+	static const classic_mapdb_entry_t default_maps[] = {
+		{ "bank",    "Freeport Bank",            1 },
+		{ "docks",   "Freeport Docks",           2 },
+		{ "silo",    "Missile Silo",             3 },
+		{ "dam",     "Hoover Dam",               4 },
+		{ "museum",  "Something of a Paradox",   5 },
+		{ "behind",  "Behind the Scenes",        6 },
+		{ "sin1",    "SinTEK Complex",           7 },
+	};
+	const bool is_wos = fs_game && !Q_stricmp(fs_game->string, "2015");
+	MapDB_PopulateStandaloneMapsFallback(
+		is_wos ? "2015" : "base",
+		is_wos ? "SiN: Wages of Sin" : "SiN",
+		is_wos ? "WOS" : "SIN",
+		default_maps, q_countof(default_maps),
+		is_wos ? "map behind" : "map bank");
+}
+
 static void MapDB_PopulateClassicFallback(void)
 {
 	const fntech2_profile_id_t profile_id = Com_ActiveGameProfileId();
@@ -707,6 +727,10 @@ static void MapDB_PopulateClassicFallback(void)
 	}
 	if (profile_id == FNTECH2_PROFILE_Q1 || profile_id == FNTECH2_PROFILE_Q1RE) {
 		MapDB_PopulateQ1Fallback();
+		return;
+	}
+	if (profile_id == FNTECH2_PROFILE_SIN) {
+		MapDB_PopulateSiNFallback();
 		return;
 	}
 

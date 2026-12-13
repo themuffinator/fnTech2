@@ -153,7 +153,7 @@ bool InstallationHasNativeModuleForArch(const Installation &installation, const 
     const stdfs::path baseDir = fs::FindChild(installation.root, profile->base_game);
     if (DirHasNativeModuleForArch(baseDir, profile, arch)) return true;
     if (profile->id == FNTECH2_PROFILE_Q2 || profile->id == FNTECH2_PROFILE_Q2_DEMO ||
-        profile->id == FNTECH2_PROFILE_Q2_TEST) {
+        profile->id == FNTECH2_PROFILE_Q2_TEST || profile->id == FNTECH2_PROFILE_SIN) {
         if (DirHasNativeModuleForArch(installation.root, profile, arch)) return true;
     }
     return false;
@@ -173,6 +173,11 @@ std::uint32_t ReadLE32(const unsigned char *p)
 {
     return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) |
            (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
+}
+
+std::uint64_t ReadLE64(const unsigned char *p)
+{
+    return std::uint64_t(ReadLE32(p)) | (std::uint64_t(ReadLE32(p + 4)) << 32);
 }
 
 void RecordMapEntry(const std::string &rawPath, bool isQ1, std::map<std::string, std::string> &seen)
@@ -270,6 +275,58 @@ void ScanZipMaps(const stdfs::path &zipPath, bool isQ1, std::map<std::string, st
     }
 }
 
+void ScanSinMaps(const stdfs::path &sinPath, bool isQ1, std::map<std::string, std::string> &seen)
+{
+    std::ifstream file(sinPath, std::ios::binary | std::ios::ate);
+    const std::streamoff totalSize = file.tellg();
+    if (!file || totalSize < 12) return;
+
+    unsigned char header[32] = {};
+    const std::size_t headLen = std::size_t(std::min<std::streamoff>(totalSize, 32));
+    file.seekg(0, std::ios::beg);
+    if (!file.read(reinterpret_cast<char *>(header), std::streamsize(headLen))) return;
+
+    if (std::memcmp(header, "SPAK", 4) == 0) {
+        const std::uint32_t dirOfs = ReadLE32(header + 4);
+        const std::uint32_t dirLen = ReadLE32(header + 8);
+        if (dirLen == 0 || (dirLen % 128u) != 0 || dirLen > 64u * 1024u * 128u) return;
+        if (std::uint64_t(dirOfs) + std::uint64_t(dirLen) > std::uint64_t(totalSize)) return;
+        file.seekg(std::streamoff(dirOfs), std::ios::beg);
+        const std::uint32_t count = std::min<std::uint32_t>(dirLen / 128u, 32768u);
+        std::vector<unsigned char> buf(static_cast<std::size_t>(count) * 128u);
+        if (!file.read(reinterpret_cast<char *>(buf.data()), std::streamsize(buf.size()))) return;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const char *entryName = reinterpret_cast<const char *>(buf.data() + std::size_t(i) * 128u);
+            std::size_t len = 0;
+            while (len < 120 && entryName[len] != '\0') ++len;
+            if (len > 0) RecordMapEntry(std::string(entryName, len), isQ1, seen);
+        }
+    } else if (headLen >= 32 && std::memcmp(header, "SRPK", 4) == 0) {
+        const std::uint32_t version = ReadLE32(header + 4);
+        const std::uint64_t entriesOfs = ReadLE64(header + 8);
+        const std::uint64_t namesOfs = ReadLE64(header + 16);
+        const std::uint32_t count = ReadLE32(header + 24);
+        const std::uint32_t namesLen = ReadLE32(header + 28);
+        if (version != 0 || count == 0 || count > 65536u || namesLen == 0 || namesLen > 16u * 1024u * 1024u) return;
+        const std::uint64_t tableBytes = std::uint64_t(count) * 16u;
+        if (entriesOfs > std::uint64_t(totalSize) || tableBytes > std::uint64_t(totalSize) - entriesOfs) return;
+        if (namesOfs > std::uint64_t(totalSize) || std::uint64_t(namesLen) > std::uint64_t(totalSize) - namesOfs) return;
+        std::vector<char> names(namesLen);
+        file.seekg(std::streamoff(namesOfs), std::ios::beg);
+        if (!file.read(names.data(), std::streamsize(namesLen))) return;
+        std::vector<unsigned char> table(static_cast<std::size_t>(tableBytes));
+        file.seekg(std::streamoff(entriesOfs), std::ios::beg);
+        if (!file.read(reinterpret_cast<char *>(table.data()), std::streamsize(tableBytes))) return;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const std::uint32_t nofs = ReadLE32(table.data() + std::size_t(i) * 16u + 12);
+            if (nofs >= namesLen) continue;
+            std::size_t len = 0;
+            while (nofs + len < namesLen && names[nofs + len] != '\0') ++len;
+            if (len > 0) RecordMapEntry(std::string(names.data() + nofs, len), isQ1, seen);
+        }
+    }
+}
+
 void ScanGameDirMaps(const stdfs::path &gameDir, bool isQ1, std::map<std::string, std::string> &seen)
 {
     if (gameDir.empty() || !fs::IsDirectory(gameDir)) return;
@@ -297,6 +354,8 @@ void ScanGameDirMaps(const stdfs::path &gameDir, bool isQ1, std::map<std::string
             const stdfs::path &p = it->path();
             if (HasExtension(p, ".pak")) {
                 ScanPakMaps(p, isQ1, seen);
+            } else if (HasExtension(p, ".sin")) {
+                ScanSinMaps(p, isQ1, seen);
             } else if (HasExtension(p, ".pkz") || HasExtension(p, ".pk3") || HasExtension(p, ".kpf")) {
                 ScanZipMaps(p, isQ1, seen);
             }
@@ -602,6 +661,7 @@ std::vector<std::string> FindMods(const Installation &installation,
         if (base != "baseq2" && lower == "baseq2") continue;
         if (base != "id1" && lower == "id1") continue;
         if (base != "main" && lower == "main") continue;
+        if (base != "base" && lower == "base") continue;
         bool hasContent = false;
         try {
             std::error_code error;
@@ -611,9 +671,9 @@ std::vector<std::string> FindMods(const Installation &installation,
                 const stdfs::path &p = it->path();
                 const std::string leaf = fs::Lower(fs::ToUtf8(p.filename()));
                 if (HasExtension(p, ".pak") || HasExtension(p, ".pkz") || HasExtension(p, ".pk3") ||
-                    HasExtension(p, ".kpf") || HasExtension(p, ".zip") || HasExtension(p, ".dll") ||
-                    HasExtension(p, ".so") || HasExtension(p, ".dylib") || leaf == "progs.dat" ||
-                    leaf == "mapdb.json" || (leaf == "maps" && fs::IsDirectory(p))) {
+                    HasExtension(p, ".sin") || HasExtension(p, ".kpf") || HasExtension(p, ".zip") ||
+                    HasExtension(p, ".dll") || HasExtension(p, ".so") || HasExtension(p, ".dylib") ||
+                    leaf == "progs.dat" || leaf == "mapdb.json" || (leaf == "maps" && fs::IsDirectory(p))) {
                     hasContent = true;
                 }
             }
@@ -724,7 +784,11 @@ std::string ModDisplayName(const std::string &folder, const fntech2_game_profile
         if (profile && profile->id == FNTECH2_PROFILE_Q1) return "Dissolution of Eternity (rogue)";
         return "Ground Zero (rogue)";
     }
-    if (fs::EqualsNoCase(folder, "ctf")) return "Threewave CTF (ctf)";
+    if (fs::EqualsNoCase(folder, "ctf")) {
+        if (profile && profile->id == FNTECH2_PROFILE_SIN) return "SiN Capture the Flag (ctf)";
+        return "Threewave CTF (ctf)";
+    }
+    if (fs::EqualsNoCase(folder, "2015")) return "Wages of Sin (2015)";
     if (fs::EqualsNoCase(folder, "zaero")) return "Zaero (zaero)";
     if (fs::EqualsNoCase(folder, "zaereo")) return "ZaeREo (zaereo)";
     if (fs::EqualsNoCase(folder, "juggernaut")) return "Juggernaut: The New Story (juggernaut)";

@@ -213,7 +213,8 @@ static void ReportArchitectureMismatchHint(const fntech2_game_profile_t *profile
         }
         if (profile->id == FNTECH2_PROFILE_Q2 ||
             profile->id == FNTECH2_PROFILE_Q2_DEMO ||
-            profile->id == FNTECH2_PROFILE_Q2_TEST) {
+            profile->id == FNTECH2_PROFILE_Q2_TEST ||
+            profile->id == FNTECH2_PROFILE_SIN) {
             if (Q_concat(retail_path, sizeof(retail_path), libdir,
                          PATH_SEP_STRING, cand->retail_win_module) < sizeof(retail_path)) {
                 ReportMismatchForFile(profile, cand, retail_path);
@@ -460,7 +461,8 @@ void *GameDll_Load(void)
     // Check root strictly after mod dir and baseq2/ so 3.20 precedence wins.
     if (!gamelib && (profile->id == FNTECH2_PROFILE_Q2 ||
                      profile->id == FNTECH2_PROFILE_Q2_DEMO ||
-                     profile->id == FNTECH2_PROFILE_Q2_TEST)) {
+                     profile->id == FNTECH2_PROFILE_Q2_TEST ||
+                     profile->id == FNTECH2_PROFILE_SIN)) {
         for (size_t i = 0; i < roots.count && !gamelib; i++)
             gamelib = LoadGameLibraryForProfile(profile, roots.paths[i], NULL);
     }

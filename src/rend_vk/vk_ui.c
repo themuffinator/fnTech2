@@ -19,6 +19,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/hdr_params.h"
 #include "renderer/image_codec.h"
 #include "format/pcx.h"
+#include "common/intreadwrite.h"
+#include "format/sin.h"
 #include "format/skm.h"
 #include "format/wal.h"
 #include "q1/q1_wad.h"
@@ -2871,7 +2873,7 @@ static imageflags_t VK_UI_EncodedImageFlags(const char *path,
                                             size_t file_len)
 {
     const char *ext = VK_UI_PathExtension(path);
-    if (ext && (!Q_stricmp(ext, ".pcx") || !Q_stricmp(ext, ".wal"))) {
+    if (ext && (!Q_stricmp(ext, ".pcx") || !Q_stricmp(ext, ".wal") || !Q_stricmp(ext, ".swl"))) {
         return IF_PALETTED;
     }
 
@@ -2938,6 +2940,26 @@ static bool VK_UI_LoadRgbaFromFile(const char *path, int *out_w, int *out_h,
                 *out_flags = encoded_flags;
             }
             return true;
+        }
+    } else if (ext && !Q_stricmp(ext, ".swl")) {
+        sin_swl_info_t swl_info;
+        byte *z_rgba = NULL;
+        if (Sin_DecodeSWL(file_data, (size_t)file_len, &swl_info, &z_rgba) && z_rgba) {
+            size_t bytes = (size_t)swl_info.width * (size_t)swl_info.height * 4u;
+            native_rgba = (byte *)malloc(bytes);
+            if (native_rgba) {
+                memcpy(native_rgba, z_rgba, bytes);
+                Z_Free(z_rgba);
+                FS_FreeFile(file_data);
+                *out_w = (int)swl_info.width;
+                *out_h = (int)swl_info.height;
+                *out_rgba = native_rgba;
+                if (out_flags) {
+                    *out_flags = encoded_flags | IF_PALETTED | (swl_info.has_alpha ? IF_TRANSPARENT : IF_OPAQUE);
+                }
+                return true;
+            }
+            Z_Free(z_rgba);
         }
     } else if (ext && !Q_stricmp(ext, ".lmp")) {
         bool has_alpha = false;
@@ -3086,7 +3108,7 @@ static bool VK_UI_ReplaceExtension(char *path, size_t path_size, const char *ext
     return true;
 }
 
-static void VK_UI_ReadPalettedDimensions(const char *path, bool is_wal,
+static void VK_UI_ReadPalettedDimensions(const char *path, bool is_wal, bool is_swl,
                                          int *out_w, int *out_h)
 {
     qhandle_t f = 0;
@@ -3102,6 +3124,12 @@ static void VK_UI_ReadPalettedDimensions(const char *path, bool is_wal,
         if (FS_Read(&mt, sizeof(mt), f) == sizeof(mt)) {
             w = LittleLong(mt.width);
             h = LittleLong(mt.height);
+        }
+    } else if (is_swl) {
+        byte swl_hdr[72];
+        if (FS_Read(swl_hdr, sizeof(swl_hdr), f) == sizeof(swl_hdr)) {
+            w = RL32(swl_hdr + 64);
+            h = RL32(swl_hdr + 68);
         }
     } else {
         dpcx_t pcx;
@@ -3135,8 +3163,9 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
     }
     const char *ext = VK_UI_PathExtension(normalized_name);
     bool is_wal = ext && !Q_stricmp(ext, ".wal");
+    bool is_swl = ext && !Q_stricmp(ext, ".swl");
     bool is_pcx = ext && !Q_stricmp(ext, ".pcx");
-    bool paletted = is_wal || is_pcx;
+    bool paletted = is_wal || is_swl || is_pcx;
     char candidate[MAX_QPATH];
 
     if (Com_GameIsPaintball2()) {
@@ -3178,7 +3207,7 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
                                        out_flags)) {
                 int lw = *out_w;
                 int lh = *out_h;
-                VK_UI_ReadPalettedDimensions(normalized_name, is_wal, &lw, &lh);
+                VK_UI_ReadPalettedDimensions(normalized_name, is_wal, is_swl, &lw, &lh);
                 if (Com_GameIsPaintball2())
                     Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);
                 if (out_logical_w)
@@ -3204,7 +3233,7 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
     }
 
     const char *fallback_exts[] = {
-        ".wal", ".dds", ".png", ".tga", ".jpg", ".jpeg", ".pcx"
+        ".wal", ".swl", ".dds", ".png", ".tga", ".jpg", ".jpeg", ".pcx"
     };
 
     for (size_t i = 0; i < q_countof(fallback_exts); ++i) {
@@ -3218,8 +3247,9 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
             int lw = *out_w;
             int lh = *out_h;
             if (paletted && Q_stricmp(fallback_exts[i], ".wal") &&
+                Q_stricmp(fallback_exts[i], ".swl") &&
                 Q_stricmp(fallback_exts[i], ".pcx")) {
-                VK_UI_ReadPalettedDimensions(normalized_name, is_wal, &lw, &lh);
+                VK_UI_ReadPalettedDimensions(normalized_name, is_wal, is_swl, &lw, &lh);
             }
             if (Com_GameIsPaintball2())
                 Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);

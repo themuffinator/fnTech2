@@ -22,6 +22,7 @@ Copyright (C) 2026
 #if USE_MD3
 #include "format/md3.h"
 #endif
+#include "format/sin.h"
 #include "format/skm.h"
 #include "format/sp2.h"
 #include "q1/q1_bsp.h"
@@ -5507,7 +5508,7 @@ static bool VK_Entity_GetBspTexinfoTexture(const bsp_t *bsp,
     imageflags_t flags = IF_REPEAT;
     if (texinfo->draw_flags & SURF_TRANS_MASK) {
         flags |= IF_TRANSPARENT;
-    } else if (!(texinfo->draw_flags & SURF_WARP)) {
+    } else if (!(texinfo->draw_flags & SURF_WARP) && !bsp->is_sin_rbsp) {
         flags |= IF_OPAQUE;
     }
     if (texinfo->draw_flags & SURF_WARP) {
@@ -5561,7 +5562,7 @@ static bool VK_Entity_GetBspTexinfoTexture(const bsp_t *bsp,
     } else {
         char path[MAX_QPATH];
         if (Q_concat(path, sizeof(path), "textures/", texinfo->name,
-                     Com_GameIsKingpin() ? ".tga" : ".wal") >= sizeof(path)) {
+                     bsp->is_sin_rbsp ? ".swl" : (Com_GameIsKingpin() ? ".tga" : ".wal")) >= sizeof(path)) {
             return false;
         }
 
@@ -5731,9 +5732,10 @@ static bool VK_Entity_EnsureBspGpuGeometry(const bsp_t *bsp)
         float inv_tex_w = 1.0f;
         float inv_tex_h = 1.0f;
         VkDescriptorSet set = VK_NULL_HANDLE;
+        bool texture_transparent = false;
         bool has_glowmap = false;
         if (!VK_Entity_GetBspFaceTexture(bsp, face, &set, &inv_tex_w,
-                                         &inv_tex_h, NULL, &has_glowmap) ||
+                                         &inv_tex_h, &texture_transparent, &has_glowmap) ||
             !set) {
             continue;
         }
@@ -5762,7 +5764,8 @@ static bool VK_Entity_EnsureBspGpuGeometry(const bsp_t *bsp)
                 flags |= VK_ENTITY_VERTEX_GLOWMAP;
             }
         }
-        if (surf_flags & SURF_ALPHATEST) {
+        if ((surf_flags & SURF_ALPHATEST) ||
+            (bsp->is_sin_rbsp && texture_transparent && !(surf_flags & SURF_TRANS_MASK))) {
             flags |= VK_ENTITY_VERTEX_ALPHATEST;
         }
         if (VK_World_SurfaceUsesIntensity(bsp, face)) {
@@ -6257,7 +6260,8 @@ static bool VK_Entity_AddBspModel(const entity_t *ent, const refdef_t *fd, const
                 flags |= VK_ENTITY_VERTEX_GLOWMAP;
             }
         }
-        if (surf_flags & SURF_ALPHATEST) {
+        if ((surf_flags & SURF_ALPHATEST) ||
+            (bsp->is_sin_rbsp && texture_transparent && !(surf_flags & SURF_TRANS_MASK))) {
             flags |= VK_ENTITY_VERTEX_ALPHATEST;
         }
         if (VK_World_SurfaceUsesIntensity(bsp, face)) {
@@ -8635,6 +8639,160 @@ fail:
 #endif
 }
 
+static bool VK_Entity_LoadSiNModel(vk_model_t *model, const char *sin_path,
+                                   const byte *raw, size_t len)
+{
+    sin_baked_model_t *baked = NULL;
+    if (!Sin_LoadBakedModelFromMemory(sin_path, raw, len, &baked) || !baked) {
+        return false;
+    }
+
+    const uint32_t num_frames = (uint32_t)baked->num_frames;
+    const uint32_t num_meshes = (uint32_t)baked->num_groups;
+    if (!num_frames || !num_meshes) {
+        Sin_FreeBakedModel(baked);
+        return false;
+    }
+
+#if USE_MD3
+    vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "SiN meshes");
+    vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
+        num_frames, sizeof(*model_bounds), "SiN model bounds");
+    if (!meshes || !model_bounds) {
+        free(meshes);
+        free(model_bounds);
+        Sin_FreeBakedModel(baked);
+        return false;
+    }
+
+    for (uint32_t f = 0; f < num_frames; f++) {
+        VectorCopy(baked->frames[f].mins, model_bounds[f].mins);
+        VectorCopy(baked->frames[f].maxs, model_bounds[f].maxs);
+    }
+
+    for (uint32_t m = 0; m < num_meshes; m++) {
+        const sin_baked_mesh_t *sm = &baked->groups[m];
+        vk_md2_t *mesh = &meshes[m];
+        const uint32_t num_verts = (uint32_t)sm->num_verts;
+        const uint32_t num_indices = (uint32_t)sm->num_indices;
+        const uint32_t num_skins = (uint32_t)baked->num_skins;
+        size_t frame_vertices = 0;
+        size_t vector_components = 0;
+        size_t uv_components = 0;
+
+        if (!VK_Entity_ArrayBytes(num_frames, num_verts, &frame_vertices, "SiN frame vertices") ||
+            !VK_Entity_ArrayBytes(frame_vertices, 3, &vector_components, "SiN vectors") ||
+            !VK_Entity_ArrayBytes(num_verts, 2, &uv_components, "SiN UVs") ||
+            num_verts > UINT16_MAX) {
+            goto fail;
+        }
+
+        mesh->positions = VK_Entity_CallocArray(vector_components, sizeof(float), "SiN positions");
+        mesh->normals = VK_Entity_CallocArray(vector_components, sizeof(float), "SiN normals");
+        mesh->frame_radii = VK_Entity_CallocArray(num_frames, sizeof(float), "SiN frame radii");
+        mesh->frame_bounds = VK_Entity_CallocArray(num_frames, sizeof(*mesh->frame_bounds), "SiN mesh bounds");
+        mesh->uv = VK_Entity_CallocArray(uv_components, sizeof(float), "SiN UVs");
+        mesh->indices = VK_Entity_CallocArray(num_indices, sizeof(uint16_t), "SiN indices");
+        mesh->skins = num_skins
+            ? VK_Entity_CallocArray(num_skins, sizeof(qhandle_t), "SiN skins")
+            : NULL;
+        if (!mesh->positions || !mesh->normals || !mesh->frame_radii ||
+            !mesh->frame_bounds || !mesh->uv || !mesh->indices ||
+            (num_skins && !mesh->skins)) {
+            goto fail;
+        }
+
+        mesh->num_frames = num_frames;
+        mesh->num_vertices = num_verts;
+        mesh->num_indices = num_indices;
+        mesh->num_skins = num_skins;
+
+        for (uint32_t s = 0; s < num_skins; s++) {
+            mesh->skins[s] = VK_UI_RegisterImage(baked->skins[s].path, IT_SKIN, IF_NONE);
+        }
+
+        for (uint32_t v = 0; v < num_verts; v++) {
+            mesh->uv[v * 2 + 0] = sm->texcoords[v * 2 + 0];
+            mesh->uv[v * 2 + 1] = sm->texcoords[v * 2 + 1];
+        }
+
+        for (uint32_t i = 0; i < num_indices; i++) {
+            mesh->indices[i] = sm->indices[i];
+        }
+
+        for (uint32_t f = 0; f < num_frames; f++) {
+            vec3_t mins, maxs;
+            ClearBounds(mins, maxs);
+            size_t base = (size_t)f * (size_t)num_verts;
+            for (uint32_t v = 0; v < num_verts; v++) {
+                float *dst_pos = &mesh->positions[(base + v) * 3u];
+                float *dst_nrm = &mesh->normals[(base + v) * 3u];
+                Sin_EvaluateVertex(baked, (int)f, sm->vert_map[v], dst_pos, dst_nrm);
+                AddPointToBounds(dst_pos, mins, maxs);
+            }
+            mesh->frame_radii[f] = RadiusFromBounds(mins, maxs);
+            VectorCopy(mins, mesh->frame_bounds[f].mins);
+            VectorCopy(maxs, mesh->frame_bounds[f].maxs);
+        }
+    }
+
+    Sin_FreeBakedModel(baked);
+    model->type = VK_MODEL_MD3;
+    model->md3.meshes = meshes;
+    model->md3.num_meshes = num_meshes;
+    model->md3.num_frames = num_frames;
+    model->md3.frame_bounds = model_bounds;
+    return true;
+
+fail:
+    for (uint32_t m = 0; m < num_meshes; m++) {
+        VK_Entity_FreeMd2Mesh(&meshes[m]);
+    }
+    free(meshes);
+    free(model_bounds);
+    Sin_FreeBakedModel(baked);
+    return false;
+#else
+    Sin_FreeBakedModel(baked);
+    return false;
+#endif
+}
+
+static bool VK_Entity_LoadSiNSprite(vk_model_t *model, const byte *raw, size_t len)
+{
+    sin_sprite_data_t spr;
+    if (!Sin_ParseSpriteText(raw, len, &spr) || spr.num_frames < 1) {
+        return false;
+    }
+
+    vk_sprite_frame_t *frames = VK_Entity_CallocArray((size_t)spr.num_frames,
+                                                      sizeof(*frames),
+                                                      "SiN SPRT frames");
+    if (!frames) {
+        return false;
+    }
+
+    for (int i = 0; i < spr.num_frames; i++) {
+        frames[i].image = VK_UI_RegisterImage(spr.frames[i], IT_SPRITE, IF_NONE);
+        int iw = 32, ih = 32;
+        if (frames[i].image) {
+            VK_UI_GetPicSize(&iw, &ih, frames[i].image);
+        }
+        int w = (int)lroundf((float)iw * spr.scale);
+        int h = (int)lroundf((float)ih * spr.scale);
+        if (w < 1) w = 1;
+        if (h < 1) h = 1;
+        frames[i].width = w;
+        frames[i].height = h;
+        frames[i].origin_x = w / 2;
+        frames[i].origin_y = h / 2;
+    }
+
+    model->type = VK_MODEL_SPRITE;
+    model->sprite.frames = frames;
+    model->sprite.num_frames = (uint32_t)spr.num_frames;
+    return true;
+}
 static bool VK_Entity_BuildQ1Alias(vk_model_t *model, q1_baked_alias_t *baked)
 {
     const uint32_t num_frames = baked->num_frames;
@@ -10760,6 +10918,16 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
     if (!raw) {
         filelen = FS_LoadFile(normalized, (void **)&raw);
     }
+    if (!raw && Com_GameIsSiN()) {
+        char sin_resolved[MAX_QPATH];
+        Sin_ResolveModelPath(normalized, sin_resolved, sizeof(sin_resolved));
+        if (sin_resolved[0] && FS_pathcmp(sin_resolved, normalized)) {
+            filelen = FS_LoadFile(sin_resolved, (void **)&raw);
+            if (raw) {
+                Q_strlcpy(load_path, sin_resolved, sizeof(load_path));
+            }
+        }
+    }
     if (!raw) {
         if (filelen != Q_ERR(ENOENT)) {
             Com_EPrintf("Couldn't load %s: %s\n", normalized, Q_ErrorString(filelen));
@@ -10801,6 +10969,10 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
 #endif
         } else if (ident == SKM_IDENT) {
             loaded = VK_Entity_LoadSKM(slot, load_path, raw, (size_t)filelen);
+        } else if (ident == SIN_SDEF_IDENT || ident == SIN_SBM_IDENT) {
+            loaded = VK_Entity_LoadSiNModel(slot, load_path, raw, (size_t)filelen);
+        } else if (ident == SIN_SPRT_IDENT) {
+            loaded = VK_Entity_LoadSiNSprite(slot, raw, (size_t)filelen);
         } else if (ident == Q1_MDL_IDENT) {
             loaded = VK_Entity_LoadQ1MDL(slot, raw, (size_t)filelen);
         } else if (ident == Q1_SPR_IDENT) {

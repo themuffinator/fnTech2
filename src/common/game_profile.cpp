@@ -40,6 +40,7 @@ const fntech2_game_title_t g_titles[] = {
     { FNTECH2_TITLE_KINGPIN,          "kingpin",     "Kingpin: Life of Crime" },
     { FNTECH2_TITLE_QUAKE1,           "q1",          "Quake" },
     { FNTECH2_TITLE_QUAKE1_RERELEASE, "q1re",        "Quake Rerelease" },
+    { FNTECH2_TITLE_SIN,              "sin",         "SiN" },
 };
 
 const fntech2_game_profile_t g_profiles[] = {
@@ -415,6 +416,37 @@ const fntech2_game_profile_t g_profiles[] = {
         /* protocols_summary         */ "15 (NetQuake), 666 (FitzQuake), 999 (RMQ), .dem demos",
         /* status_summary            */ "Experimental (2021 Quake Rerelease rerelease/ + QuakeEX.kpf profile; full Q1-06 content parity open)",
     },
+    {
+        /* id                        */ FNTECH2_PROFILE_SIN,
+        /* title_id                  */ FNTECH2_TITLE_SIN,
+        /* key                       */ "sin",
+        /* aliases                   */ { "sin1", "singold", "sin-gold", "sin_gold" },
+        /* title                     */ "SiN",
+        /* base_game                 */ "base",
+        /* config_file               */ "fntech2_sin.cfg",
+        /* server_config_file        */ "fntech2_sin_server.cfg",
+        /* steam_app_id              */ "1313",
+        /* steam_install_dir         */ "SiN 1",
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_STEAM_APP,
+        /* module_abi                */ FNTECH2_MODULE_ABI_SIN,
+        /* install_marker            */ FNTECH2_MARKER_SIN,
+        /* archive_flags             */ FNTECH2_ARCHIVE_SIN | FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PKZ,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_SIN,
+        /* preferred_protocol        */ 1038,
+        /* max_clients               */ 256,
+        /* max_edicts                */ 1024,
+        /* max_models                */ 640,
+        /* max_sounds                */ 512,
+        /* max_images                */ 256,
+        /* max_stats                 */ 32,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "gamex86.dll",
+        /* retail_win_arch           */ "x86",
+        /* protocols_summary         */ "SiN ABI v13/v14 (loopback/UDP 1038; classic SiN / SiN Gold / Wages of Sin)",
+        /* status_summary            */ "Playable (SPAK/SRPK .sin, RBSP v1, SWL, SBM/SAM/DEF, SPRT, MUS, SiN API v13/v14 proxy; retail gamex86.dll live check open)",
+    },
 };
 
 constexpr size_t g_title_count = sizeof(g_titles) / sizeof(g_titles[0]);
@@ -545,6 +577,12 @@ uint32_t LE32(const unsigned char *p)
 {
     return static_cast<uint32_t>(LE16(p)) |
            (static_cast<uint32_t>(LE16(p + 2)) << 16);
+}
+
+uint64_t LE64(const unsigned char *p)
+{
+    return static_cast<uint64_t>(LE32(p)) |
+           (static_cast<uint64_t>(LE32(p + 4)) << 32);
 }
 
 struct ArchiveEntryInfo {
@@ -1279,6 +1317,138 @@ bool EntriesHaveKingpinMarkers(const std::vector<ArchiveEntryInfo> &entries)
 }
 
 /*
+ * Bounded SiN .sin archive directory reader supporting both classic Ritual
+ * SPAK ("SPAK", 128-byte entries with 120-byte paths) and SiN Reloaded SRPK
+ * ("SRPK", 32-byte header, 16-byte 64-bit entries, packed string table).
+ */
+bool ReadSinArchiveDirectory(const stdfs::path &path, std::vector<ArchiveEntryInfo> &out)
+{
+    out.clear();
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const std::streamoff end = file.tellg();
+    if (!file || end < 12) {
+        return false;
+    }
+    const uint64_t file_size = static_cast<uint64_t>(end);
+    unsigned char hdr[32] = {};
+    const size_t head_len = file_size < sizeof(hdr) ? static_cast<size_t>(file_size) : sizeof(hdr);
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char *>(hdr), static_cast<std::streamsize>(head_len))) {
+        return false;
+    }
+
+    if (hdr[0] == 'S' && hdr[1] == 'P' && hdr[2] == 'A' && hdr[3] == 'K') {
+        if (file_size > static_cast<uint64_t>(UINT32_MAX)) {
+            return false;
+        }
+        const uint32_t dir_ofs = LE32(hdr + 4);
+        const uint32_t dir_len = LE32(hdr + 8);
+        if (dir_len == 0 || (dir_len % 128u) != 0 || dir_len > 16u * 1024u * 1024u) {
+            return false;
+        }
+        if (static_cast<uint64_t>(dir_ofs) + dir_len > file_size) {
+            return false;
+        }
+        const uint32_t count = dir_len / 128u;
+        if (count == 0 || count > 65536u) {
+            return false;
+        }
+        std::vector<unsigned char> dir(dir_len);
+        file.seekg(static_cast<std::streamoff>(dir_ofs));
+        if (!file.read(reinterpret_cast<char *>(dir.data()), static_cast<std::streamsize>(dir_len))) {
+            return false;
+        }
+        out.reserve(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            const unsigned char *rec = dir.data() + static_cast<size_t>(i) * 128u;
+            const uint32_t entry_ofs = LE32(rec + 120);
+            const uint32_t entry_len = LE32(rec + 124);
+            if (static_cast<uint64_t>(entry_ofs) + entry_len > file_size) {
+                return false;
+            }
+            size_t nlen = 0;
+            while (nlen < 120u && rec[nlen] != '\0') {
+                ++nlen;
+            }
+            if (nlen == 0) {
+                continue;
+            }
+            std::string raw(reinterpret_cast<const char *>(rec), nlen);
+            out.push_back({ NormalizeLowerAscii(raw), entry_len, 0u });
+        }
+        return !out.empty();
+    }
+
+    if (head_len >= 32 && hdr[0] == 'S' && hdr[1] == 'R' && hdr[2] == 'P' && hdr[3] == 'K') {
+        const uint32_t version = LE32(hdr + 4);
+        const uint64_t entries_ofs = LE64(hdr + 8);
+        const uint64_t names_ofs = LE64(hdr + 16);
+        const uint32_t entry_count = LE32(hdr + 24);
+        const uint32_t names_size = LE32(hdr + 28);
+        if (version != 0u || entry_count == 0u || entry_count > 65536u ||
+            names_size == 0u || names_size > 16u * 1024u * 1024u) {
+            return false;
+        }
+        const uint64_t entries_bytes = static_cast<uint64_t>(entry_count) * 16u;
+        if (entries_ofs > file_size || entries_bytes > file_size - entries_ofs ||
+            names_ofs > file_size || static_cast<uint64_t>(names_size) > file_size - names_ofs) {
+            return false;
+        }
+        std::vector<unsigned char> names(names_size);
+        file.seekg(static_cast<std::streamoff>(names_ofs));
+        if (!file.read(reinterpret_cast<char *>(names.data()), static_cast<std::streamsize>(names_size))) {
+            return false;
+        }
+        std::vector<unsigned char> table(static_cast<size_t>(entries_bytes));
+        file.seekg(static_cast<std::streamoff>(entries_ofs));
+        if (!file.read(reinterpret_cast<char *>(table.data()), static_cast<std::streamsize>(entries_bytes))) {
+            return false;
+        }
+        out.reserve(entry_count);
+        for (uint32_t i = 0; i < entry_count; ++i) {
+            const unsigned char *rec = table.data() + static_cast<size_t>(i) * 16u;
+            const uint64_t entry_ofs = LE64(rec + 0);
+            const uint32_t entry_len = LE32(rec + 8);
+            const uint32_t name_ofs = LE32(rec + 12);
+            if (entry_ofs > file_size || static_cast<uint64_t>(entry_len) > file_size - entry_ofs ||
+                name_ofs >= names_size) {
+                return false;
+            }
+            size_t nlen = 0;
+            while (name_ofs + nlen < names_size && names[name_ofs + nlen] != '\0') {
+                ++nlen;
+            }
+            if (nlen == 0 || name_ofs + nlen >= names_size) {
+                return false;
+            }
+            std::string raw(reinterpret_cast<const char *>(names.data() + name_ofs), nlen);
+            out.push_back({ NormalizeLowerAscii(raw), entry_len, 0u });
+        }
+        return !out.empty();
+    }
+
+    return false;
+}
+
+bool EntriesHaveSiNMarkers(const std::vector<ArchiveEntryInfo> &entries)
+{
+    for (const auto &entry : entries) {
+        const std::string &n = entry.name;
+        if (EndsWithIgnoreCase(n.c_str(), ".swl") ||
+            EndsWithIgnoreCase(n.c_str(), ".sbm") ||
+            EndsWithIgnoreCase(n.c_str(), ".sam") ||
+            EndsWithIgnoreCase(n.c_str(), ".hdh") ||
+            EndsWithIgnoreCase(n.c_str(), ".mnu") ||
+            (n.rfind("models/", 0) == 0 && EndsWithIgnoreCase(n.c_str(), ".def")) ||
+            (n.rfind("music/", 0) == 0 && EndsWithIgnoreCase(n.c_str(), ".mus")) ||
+            (n.rfind("maps/", 0) == 0 && EndsWithIgnoreCase(n.c_str(), ".bsp"))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
  * Classify a Kingpin: Life of Crime `main/` directory.
  * Checks loose Kingpin maps/actors/navdata/pics markers and `.pak`/`.pkz`
  * archives (retail and official demo ship `main/pak0.pak` / `main/Pak0.pak`).
@@ -1351,6 +1521,67 @@ unsigned ClassifyKingpinDir(const stdfs::path &main_dir)
     }
 
     return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
+}
+
+bool FileHasMagic(const stdfs::path &path, const char magic[4])
+{
+    std::ifstream file(path, std::ios::binary);
+    char buf[4] = {};
+    return file && file.read(buf, 4) && std::memcmp(buf, magic, 4) == 0;
+}
+
+unsigned ClassifySiNDir(const stdfs::path &base_dir)
+{
+    bool saw_sin_archive = false;
+    std::error_code ec;
+    stdfs::directory_iterator it(base_dir, stdfs::directory_options::skip_permission_denied, ec);
+    const stdfs::directory_iterator end;
+    for (unsigned seen = 0; !ec && it != end && seen < 64u; it.increment(ec), ++seen) {
+        if (!IsRegularFile(it->path())) {
+            continue;
+        }
+        const std::string leaf = it->path().filename().u8string();
+        if (EndsWithIgnoreCase(leaf.c_str(), ".sin")) {
+            saw_sin_archive = true;
+            std::vector<ArchiveEntryInfo> entries;
+            if (ReadSinArchiveDirectory(it->path(), entries) && EntriesHaveSiNMarkers(entries)) {
+                return FNTECH2_MARKER_SIN;
+            }
+        }
+    }
+
+    // Check loose SiN RBSP v1 maps or SDEF models inside base/
+    const stdfs::path maps_dir = ResolveCaseInsensitiveEntry(base_dir, "maps", true);
+    if (!maps_dir.empty()) {
+        std::error_code mec;
+        stdfs::directory_iterator mit(maps_dir, stdfs::directory_options::skip_permission_denied, mec);
+        for (unsigned seen = 0; !mec && mit != end && seen < 64u; mit.increment(mec), ++seen) {
+            if (!IsRegularFile(mit->path())) {
+                continue;
+            }
+            const std::string leaf = mit->path().filename().u8string();
+            if (EndsWithIgnoreCase(leaf.c_str(), ".bsp") && FileHasMagic(mit->path(), "RBSP")) {
+                return FNTECH2_MARKER_SIN;
+            }
+        }
+    }
+
+    const stdfs::path models_dir = ResolveCaseInsensitiveEntry(base_dir, "models", true);
+    if (!models_dir.empty()) {
+        std::error_code mec;
+        stdfs::directory_iterator mit(models_dir, stdfs::directory_options::skip_permission_denied, mec);
+        for (unsigned seen = 0; !mec && mit != end && seen < 64u; mit.increment(mec), ++seen) {
+            if (!IsRegularFile(mit->path())) {
+                continue;
+            }
+            const std::string leaf = mit->path().filename().u8string();
+            if (EndsWithIgnoreCase(leaf.c_str(), ".def") && FileHasMagic(mit->path(), "SDEF")) {
+                return FNTECH2_MARKER_SIN;
+            }
+        }
+    }
+
+    return saw_sin_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
 }
 
 fntech2_detection_result_t MakeDetectionResult(fntech2_detection_status_t status,
@@ -1447,6 +1678,24 @@ int Kmq2ArchiveGroup(const char *filename, unsigned long &out_num)
         return 2; // non-numbered *.pak
     }
     return 3; // non-numbered *.pk3 (highest priority, e.g. pak3_deck.pk3)
+}
+
+int SinArchiveGroup(const char *filename, unsigned long &out_num)
+{
+    out_num = 0;
+    if (ParseNumberedPak(filename, ".sin", out_num)) {
+        return 0; // pak0..99.sin (lowest priority)
+    }
+    if (EndsWithIgnoreCase(filename, ".sin")) {
+        return 1; // named *.sin
+    }
+    if (ParseNumberedPak(filename, ".pak", out_num)) {
+        return 2; // pak0..99.pak
+    }
+    if (EndsWithIgnoreCase(filename, ".pak")) {
+        return 3; // named *.pak
+    }
+    return 4; // *.pkz overrides (highest priority)
 }
 
 bool CopyName(const std::string &src, char *dst, size_t capacity)
@@ -1598,6 +1847,9 @@ bool Com_GameManagerAllowsPak(const fntech2_game_profile_t *profile, const char 
     if (EndsWithIgnoreCase(filename, ".kpf")) {
         return (profile->archive_flags & FNTECH2_ARCHIVE_KPF) != 0u;
     }
+    if (EndsWithIgnoreCase(filename, ".sin")) {
+        return (profile->archive_flags & FNTECH2_ARCHIVE_SIN) != 0u;
+    }
     return false;
 }
 
@@ -1617,6 +1869,19 @@ int Com_GameManagerComparePaks(const fntech2_game_profile_t *profile,
             return lgrp < rgrp ? -1 : 1;
         }
         if ((lgrp == 0 || lgrp == 1) && lnum != rnum) {
+            return lnum < rnum ? -1 : 1;
+        }
+        return CompareStringsIgnoreCase(left, right);
+    }
+
+    if (profile && profile->module_abi == FNTECH2_MODULE_ABI_SIN) {
+        unsigned long lnum = 0, rnum = 0;
+        const int lgrp = SinArchiveGroup(left, lnum);
+        const int rgrp = SinArchiveGroup(right, rnum);
+        if (lgrp != rgrp) {
+            return lgrp < rgrp ? -1 : 1;
+        }
+        if ((lgrp == 0 || lgrp == 2) && lnum != rnum) {
             return lnum < rnum ? -1 : 1;
         }
         return CompareStringsIgnoreCase(left, right);
@@ -1828,6 +2093,7 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
     case FNTECH2_MODULE_ABI_AQTION:
     case FNTECH2_MODULE_ABI_PAINTBALL2:
     case FNTECH2_MODULE_ABI_KINGPIN:
+    case FNTECH2_MODULE_ABI_SIN:
     default: {
         if (is_dll) {
             if (is_x86) {
@@ -1907,6 +2173,7 @@ bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *pro
     case FNTECH2_MODULE_ABI_KMQ2_GB:
     case FNTECH2_MODULE_ABI_PAINTBALL2:
     case FNTECH2_MODULE_ABI_KINGPIN:
+    case FNTECH2_MODULE_ABI_SIN:
         return is_dll && is_x86;
     case FNTECH2_MODULE_ABI_KMQ2_TFOL:
         return (is_dll && (is_x86 || is_x64)) || ((is_so || is_dylib) && is_x64);
@@ -2035,6 +2302,13 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
             markers |= ClassifyKingpinDir(main_dir);
         }
 
+        // SiN uses base/ with .sin (SPAK/SRPK) archives or RBSP/SDEF assets;
+        // probe unconditionally so mixed roots report AMBIGUOUS.
+        const stdfs::path sin_base_dir = ResolveCaseInsensitiveEntry(root, "base", true);
+        if (!sin_base_dir.empty()) {
+            markers |= ClassifySiNDir(sin_base_dir);
+        }
+
         // Only probe standalone non-baseq2 titles when baseq2/ did not yield a
         // recognized installation so classic Quake II installs containing an
         // AQ2, D-Day, or Paintball 2 mod subfolder stay q2.
@@ -2135,7 +2409,7 @@ bool Com_ResolveGameProfileRequest(const char *requested,
     if (!found) {
         if (err_buf && err_size > 0) {
             std::snprintf(err_buf, err_size,
-                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2, kingpin (or auto).",
+                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2, kingpin, sin (or auto).",
                           requested);
         }
         return false;
@@ -2262,6 +2536,11 @@ bool Com_GameIsQ1RE(void)
     return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_Q1RE;
 }
 
+bool Com_GameIsSiN(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_SIN;
+}
+
 unsigned Com_ProtocolFamilyForVersion(int protocol)
 {
     unsigned families = 0u;
@@ -2304,16 +2583,23 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
     case 37:
     case 3434:
     case 3435:
-    case 3436:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_AQTION |
                     FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2;
+        break;
+    case 3436:
+        families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_AQTION |
+                    FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2 |
+                    FNTECH2_PROTO_FAMILY_SIN;
+        break;
+    case 41:
+        families |= FNTECH2_PROTO_FAMILY_SIN;
         break;
     case 57:
         families |= FNTECH2_PROTO_FAMILY_KMQ2_TFOL;
         break;
     case 1038:
         families |= FNTECH2_PROTO_FAMILY_Q2RE | FNTECH2_PROTO_FAMILY_KMQ2_GB |
-                    FNTECH2_PROTO_FAMILY_KMQ2_TFOL;
+                    FNTECH2_PROTO_FAMILY_KMQ2_TFOL | FNTECH2_PROTO_FAMILY_SIN;
         break;
     case 2022:
     case 2023:

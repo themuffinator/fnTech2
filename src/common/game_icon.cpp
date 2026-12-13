@@ -49,6 +49,7 @@ enum class EmblemKind {
     DDay,
     Paintball2,
     Kingpin,
+    SiN,
     Q1,
     Q1RE
 };
@@ -76,6 +77,7 @@ EmblemKind EmblemKindForProfile(const fntech2_game_profile_t *profile)
     case FNTECH2_PROFILE_DDAY:        return EmblemKind::DDay;
     case FNTECH2_PROFILE_PAINTBALL2:  return EmblemKind::Paintball2;
     case FNTECH2_PROFILE_KINGPIN:     return EmblemKind::Kingpin;
+    case FNTECH2_PROFILE_SIN:         return EmblemKind::SiN;
     case FNTECH2_PROFILE_Q1:          return EmblemKind::Q1;
     case FNTECH2_PROFILE_Q1RE:        return EmblemKind::Q1RE;
     default:                          return EmblemKind::App;
@@ -162,6 +164,13 @@ PaletteColors GetPalette(EmblemKind kind)
         p.accent  = { 0.92f, 0.20f, 0.18f, 1.0f };
         p.accent2 = { 0.96f, 0.76f, 0.28f, 1.0f };
         p.rim     = { 0.96f, 0.76f, 0.28f, 0.62f };
+        break;
+    case EmblemKind::SiN:
+        p.bgTop   = { 0.24f, 0.08f, 0.08f, 1.0f };
+        p.bgBot   = { 0.09f, 0.04f, 0.06f, 1.0f };
+        p.accent  = { 0.95f, 0.22f, 0.18f, 1.0f };
+        p.accent2 = { 0.98f, 0.78f, 0.26f, 1.0f };
+        p.rim     = { 0.95f, 0.22f, 0.18f, 0.58f };
         break;
     case EmblemKind::Q1:
         p.bgTop   = { 0.26f, 0.16f, 0.10f, 1.0f };
@@ -361,6 +370,18 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         out = Blend(out, { accent.r, accent.g, accent.b, SmoothAlpha(jewel, aa) });
         const float bar = SdSegment(u, v, -0.46f, 0.50f, 0.46f, 0.50f, 0.042f);
         out = Blend(out, { accent.r, accent.g, accent.b, 0.90f * SmoothAlpha(bar, aa) });
+    } else if (kind == EmblemKind::SiN) {
+        // SiN (1998) corporate crimson-gold mutagenic chevron ring + bold angular S-blade
+        const float ring = std::fabs(SdCircle(u, v, 0.0f, 0.0f, 0.58f)) - 0.050f;
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.90f * SmoothAlpha(ring, aa) });
+        float sShape = 1.0f;
+        sShape = std::min(sShape, SdSegment(u, v,  0.30f, -0.36f, -0.22f, -0.36f, 0.072f));
+        sShape = std::min(sShape, SdSegment(u, v, -0.22f, -0.36f, -0.28f, -0.04f, 0.072f));
+        sShape = std::min(sShape, SdSegment(u, v, -0.28f, -0.04f,  0.28f,  0.04f, 0.072f));
+        sShape = std::min(sShape, SdSegment(u, v,  0.28f,  0.04f,  0.22f,  0.36f, 0.072f));
+        sShape = std::min(sShape, SdSegment(u, v,  0.22f,  0.36f, -0.30f,  0.36f, 0.072f));
+        const Color sCol = Lerp(accent2, accent, grad * 0.45f);
+        out = Blend(out, { sCol.r, sCol.g, sCol.b, SmoothAlpha(sShape, aa) });
     } else if (kind == EmblemKind::Q1 || kind == EmblemKind::Q1RE) {
         const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.05f, 0.52f)) - 0.095f;
         const float topCut = (v < -0.25f && std::fabs(u) < 0.30f) ? 1.0f : 0.0f;
@@ -519,6 +540,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     static const char *const kDDayCandidates[] = { "dday.exe", "q2pro.exe", "quake2.exe", NULL };
     static const char *const kPB2Candidates[] = { "paintball2.exe", "dpball.ico", NULL };
     static const char *const kKingpinCandidates[] = { "kingpin.exe", "kingpin_demo.exe", "kingpin.ico", NULL };
+    static const char *const kSiNCandidates[] = { "sin.exe", "singold.exe", "sin.ico", NULL };
 
     const char *const *candidates = kQ2Candidates;
     switch (profile->id) {
@@ -532,6 +554,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     case FNTECH2_PROFILE_DDAY:        candidates = kDDayCandidates; break;
     case FNTECH2_PROFILE_PAINTBALL2:  candidates = kPB2Candidates; break;
     case FNTECH2_PROFILE_KINGPIN:     candidates = kKingpinCandidates; break;
+    case FNTECH2_PROFILE_SIN:         candidates = kSiNCandidates; break;
     default:                          candidates = kQ2Candidates; break;
     }
 

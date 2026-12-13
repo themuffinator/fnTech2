@@ -62,6 +62,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | `dday` | `dday-normandy`, `ddaynormandy`, `normandy` | `dday` | Explicit (`-1`) / local | Q2PRO `36`, R1Q2 `35`, Vanilla `34`, `26`–`34` demos | Classic `GetGameAPI` v3 (`gamex86_64`/`gamex86` + `.real` fallback in `dday/` or `dday/<platform>/`, x64/x86) |
 | `paintball2` | `pb2`, `pball`, `dpball` | `pball` | Explicit (`-1`) / local | Vanilla `34` (PB2 extensions), Q2PRO `36`, `26`–`34` demos | Classic `GetGameAPI` v3 (`pball/gamex86.dll` + `dp_botlib.dll`, Windows x86) |
 | `kingpin` | `kp`, `kpin`, `kingpin-life-of-crime` | `main` | Steam App `38430` / GOG / Interplay / local | Kingpin Protocol `31`/`32` (default UDP `31510`, `.dm2` demos) | Kingpin `GetGameAPI` v3 (`main/gamex86.dll`, Retail 49-import & 1999 Demo 48-import auto-detected, Windows x86) |
+| `sin` | `sin-gold`, `singold`, `sin1`, `wages-of-sin` | `base` | Steam App `1313` / local | Extended `1038`, `.dm2` `3436`, retail SiN `41` | SiN `GetGameApi` v13/v14, 90 imports (`gamex86.dll`, Windows x86) |
 
 ### Selection, launcher, and immutability
 
@@ -94,10 +95,10 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
 
 ### Filesystem and archives
 
-[`src/common/files.c`](../../src/common/files.c) mounts `.pak`, `.pkz`, and
-`.kpf` archives under the active profile's `FS_BaseGame()` directory (`id1`,
-`baseq2`, `action`, `dday`, `pball`, or `main`, exposing `FS_ServerGameDir()` for
-server info and downloads) using
+[`src/common/files.c`](../../src/common/files.c) mounts `.pak`, `.pkz`, `.kpf`,
+and `.sin` (`SPAK`/`SRPK`) archives under the active profile's `FS_BaseGame()`
+directory (`id1`, `baseq2`, `action`, `dday`, `pball`, `main`, or `base`, exposing
+`FS_ServerGameDir()` for server info and downloads) using
 natural sorting (`src/common/natsort.c`, matching Rerelease precedence) and
 embeds `fntech2.menu` (with a `q2repro.menu` compatibility alias). `FS_FindBaseDir`
 queries Steam (`src/common/steam.c`), GOG, and Xbox/MS Store paths according to
@@ -178,6 +179,19 @@ and curated `MapDB` fallbacks with bounded BSP `worldspawn` title extraction in
   codec (`3104` configstrings, UDP `31510`), OpenAL `voice_pitch` + Kingpin
   sexed sounds, world fog, lightflares, directional `CS_JUNIORS`, and the
   Kingpin HUD/layout renderer.
+- [`inc/format/sin.h`](../../inc/format/sin.h),
+  [`src/common/sin_assets.c`](../../src/common/sin_assets.c),
+  [`src/common/sin_model.c`](../../src/common/sin_model.c),
+  [`inc/shared/sin_game.h`](../../inc/shared/sin_game.h), and
+  [`src/server/sin_proxy/`](../../src/server/sin_proxy/sin_proxy.c) implement
+  clean-room SiN (`sin`) asset and module support: `SPAK`/`SRPK` `.sin`
+  archives, `RBSP` v1 maps (`180 B` texinfo, `36 B` faces, `16` lightmap
+  styles, `BSPX`), `.swl` mipmapped paletted textures (256-slot magenta
+  color-key transparency), `SDEF`+`SBM`+`SAM` animated models and `SPRT`
+  sprites across OpenGL and Vulkan, `.mus` soundtracks (`src/client/sound/ogg.c`),
+  SiN HUD (`HUD_DrawSiN()` in `src/client/screen.c`), and the isolated 90-slot
+  `GetGameApi` v13/v14 server proxy with SiN `Sin_Pmove` and Möller–Trumbore
+  `fulltrace` hit-location raycasting.
 - [`inc/q1/`](../../inc/q1/q1_defs.h) and [`src/q1/`](../../src/q1/q1_progs.c)
   implement the self-contained Quake 1 (`q1`) runtime when the `q1` startup
   profile is selected: WAD2/`palette.lmp`/`QPIC`/`CONCHARS` decoding

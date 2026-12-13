@@ -187,6 +187,18 @@ void CL_LoadClientinfo(clientinfo_t *ci, const char *s)
     CL_ParsePlayerSkin(ci->name, model_name, skin_name, dogtag_name, parse_dogtag, s);
     ci->skm_skinnum = -1;
 
+    if (Com_GameIsSiN()) {
+        /* SiN players use .def/.sbm/.sam models rather than Q2 players/male/tris.md2. */
+        ci->model = 0;
+        ci->skin = 0;
+        ci->icon_name[0] = 0;
+        ci->weaponmodel[0] = 0;
+        Q_strlcpy(ci->model_name, model_name, sizeof(ci->model_name));
+        Q_strlcpy(ci->skin_name, skin_name, sizeof(ci->skin_name));
+        ci->dogtag_name[0] = 0;
+        return;
+    }
+
     // model file
     Q_concat(model_filename, sizeof(model_filename),
              "players/", model_name, "/tris.md2");
@@ -455,6 +467,10 @@ void CL_SetSky(void)
                 Q_strlcpy(skyname, "unit1_", sizeof(skyname));
         }
         raw_sky = skyname;
+    }
+
+    if (Com_GameIsSiN() && (!raw_sky || !raw_sky[0])) {
+        raw_sky = "sky_";
     }
 
     R_SetSky(raw_sky, rotate, autorotate, axis);
