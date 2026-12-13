@@ -339,10 +339,10 @@ bool Q1_SV_LoadGame(const char *name)
         Cvar_SetByVar(q1_skill, va("%d", (int)(tfloat + 0.1f)), FROM_CODE);
     }
 
-    // Map name
+    // Map name (allow safe relative map subpaths like vault/tim14; reject traversal)
     char mapname[64];
-    if (!Q1_ReadSaveLine(&p, end, mapname, sizeof(mapname)) || !mapname[0] ||
-        strstr(mapname, "..") || strchr(mapname, '/') || strchr(mapname, '\\')) {
+    if (!Q1_ReadSaveLine(&p, end, mapname, sizeof(mapname)) ||
+        !Q1_SV_IsValidSaveMapName(mapname)) {
         Com_EPrintf("Q1_SV_LoadGame: invalid mapname in %s\n", path);
         Z_Free(text);
         return false;
@@ -374,9 +374,16 @@ bool Q1_SV_LoadGame(const char *name)
         return false;
     }
 
-    // Force single-player mode and spawn the target map cleanly
+    // Preserve saved coop flag prior to spawning the map so worldspawn/entity
+    // precache order matches the saved session (#65).
+    float saved_coop = 0.0f;
+    Q1_SV_PeekSaveGlobalFloat(p, end, "coop", &saved_coop);
+
     if (q1_deathmatch) Cvar_SetByVar(q1_deathmatch, "0", FROM_CODE);
-    if (q1_coop)       Cvar_SetByVar(q1_coop, "0", FROM_CODE);
+    if (q1_coop) {
+        Cvar_SetByVar(q1_coop, (saved_coop != 0.0f) ? va("%g", saved_coop) : "0", FROM_CODE);
+    }
+    Cvar_GetLatchedVars();
     q1_svs.maxclients = 1;
 
     if (!Q1_SV_SpawnServer(mapname)) {

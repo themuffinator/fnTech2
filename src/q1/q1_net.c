@@ -207,6 +207,8 @@ static intptr_t Q1_NET_OpenUDPSocket(int port, bool bind_net_ip)
     return (intptr_t)fd;
 }
 
+static inline int Q1_NET_DefaultPort(void);
+
 static void Q1_NET_FormatServerAddress(const struct sockaddr_in *peer, char *out, size_t out_size)
 {
     if (!out || out_size == 0) return;

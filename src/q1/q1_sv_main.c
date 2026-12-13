@@ -2120,6 +2120,9 @@ bool Q1_SV_SpawnServer(const char *mapname)
     worldent->v.solid = Q1_SOLID_BSP;
     worldent->v.movetype = Q1_MOVETYPE_PUSH;
 
+    // Apply any latched server cvars (coop, deathmatch, skill, maxclients) before reading globals (#65)
+    Cvar_GetLatchedVars();
+
     if (q1_coop && q1_coop->value) {
         q1_pr.global_struct->coop = q1_coop->value;
     } else {
@@ -2663,14 +2666,14 @@ void Q1_SV_FinishGameSwitch(const char *mod_name)
 static void Q1_Map_c(genctx_t *ctx, int argnum)
 {
     if (argnum == 1) {
-        FS_File_g("maps", ".bsp", FS_SEARCH_STRIPEXT, ctx);
+        FS_File_g("maps", ".bsp", FS_SEARCH_STRIPEXT | FS_SEARCH_RECURSIVE, ctx);
     }
 }
 
 static void Q1_Cmd_Maps_f(void)
 {
     int count = 0;
-    void **list = FS_ListFiles("maps", ".bsp", FS_SEARCH_STRIPEXT, &count);
+    void **list = FS_ListFiles("maps", ".bsp", FS_SEARCH_STRIPEXT | FS_SEARCH_RECURSIVE, &count);
     if (!list || count <= 0) {
         Com_Printf("No maps found in mounted search paths.\n");
         if (list) FS_FreeList(list);
@@ -2683,7 +2686,7 @@ static void Q1_Cmd_Maps_f(void)
                (fs_game && fs_game->string[0]) ? fs_game->string : "id1");
     for (int i = 0; i < count; i++) {
         const char *name = (const char *)list[i];
-        if (!name || !Q_strncasecmp(name, "b_", 2)) continue;
+        if (!name || !Q_strncasecmp(COM_SkipPath(name), "b_", 2)) continue;
         if (filter && filter[0] && !Q_stristr(name, filter)) continue;
         char title[128];
         if (Q1_BSP_ReadTitleFromVFS(name, title, sizeof(title))) {

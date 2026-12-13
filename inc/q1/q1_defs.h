@@ -143,6 +143,21 @@ extern "C" {
 #define Q1_PRFL_INT32COORD          (1u << 7)
 #define Q1_PRFL_MOREFLAGS           (1u << 31)
 
+#define Q1_PRFL_SUPPORTED_MASK ( \
+    Q1_PRFL_SHORTANGLE | Q1_PRFL_FLOATANGLE | \
+    Q1_PRFL_24BITCOORD | Q1_PRFL_FLOATCOORD | \
+    Q1_PRFL_EDICTSCALE | Q1_PRFL_ALPHASANITY | \
+    Q1_PRFL_INT32COORD )
+
+static inline bool Q1_ValidateRMQProtocolFlags(uint32_t flags, uint32_t *out_unsupported)
+{
+    uint32_t unsupported = flags & ~Q1_PRFL_SUPPORTED_MASK;
+    if (out_unsupported) {
+        *out_unsupported = unsupported;
+    }
+    return unsupported == 0u;
+}
+
 /* Server -> client messages */
 enum {
     Q1_SVC_BAD              = 0,

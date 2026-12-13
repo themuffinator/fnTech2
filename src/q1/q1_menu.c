@@ -297,6 +297,69 @@ static bool Q1_Menu_DirHasModContent(const char *fullpath)
 #endif
 }
 
+static bool Q1_Menu_HasModEntry(const char *dir_name)
+{
+    for (int i = 0; i < m_browser_mod_count; i++) {
+        if (!Q_stricmp(m_browser_mods[i].dir, dir_name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void Q1_Menu_ScanModsDir(const char *root)
+{
+    if (!root || !root[0]) return;
+
+#ifdef _WIN32
+    char pattern[MAX_OSPATH];
+    Q_snprintf(pattern, sizeof(pattern), "%s\\*", root);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            const char *n = fd.cFileName;
+            if (n[0] == '.' || !Q_stricmp(n, "id1") || !Q_stricmp(n, "docs") ||
+                !Q_stricmp(n, "logs") || !Q_stricmp(n, "screenshots") || !Q_stricmp(n, "save")) {
+                continue;
+            }
+            if (Q1_Menu_HasModEntry(n)) continue;
+            if (m_browser_mod_count >= Q1_MAX_BROWSER_MODS) break;
+            char sub[MAX_OSPATH];
+            Q_snprintf(sub, sizeof(sub), "%s\\%s", root, n);
+            if (!Q1_Menu_DirHasModContent(sub)) continue;
+            q1_mod_entry_t *e = &m_browser_mods[m_browser_mod_count++];
+            Q_strlcpy(e->dir, n, sizeof(e->dir));
+            Q_strlcpy(e->label, Q1_Menu_ModFriendlyName(n), sizeof(e->label));
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *d = opendir(root);
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL && m_browser_mod_count < Q1_MAX_BROWSER_MODS) {
+            const char *n = de->d_name;
+            if (n[0] == '.' || !Q_stricmp(n, "id1") || !Q_stricmp(n, "docs") ||
+                !Q_stricmp(n, "logs") || !Q_stricmp(n, "screenshots") || !Q_stricmp(n, "save")) {
+                continue;
+            }
+            if (Q1_Menu_HasModEntry(n)) continue;
+            char sub[MAX_OSPATH];
+            Q_snprintf(sub, sizeof(sub), "%s/%s", root, n);
+            struct stat st;
+            if (stat(sub, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+            if (!Q1_Menu_DirHasModContent(sub)) continue;
+            q1_mod_entry_t *e = &m_browser_mods[m_browser_mod_count++];
+            Q_strlcpy(e->dir, n, sizeof(e->dir));
+            Q_strlcpy(e->label, Q1_Menu_ModFriendlyName(n), sizeof(e->label));
+        }
+        closedir(d);
+    }
+#endif
+}
+
 static void Q1_Menu_ScanMods(void)
 {
     m_browser_mod_count = 0;
@@ -310,49 +373,12 @@ static void Q1_Menu_ScanMods(void)
 
     cvar_t *bd = Cvar_FindVar("basedir");
     const char *base = (bd && bd->string[0]) ? bd->string : ".";
+    Q1_Menu_ScanModsDir(base);
 
-#ifdef _WIN32
-    char pattern[MAX_OSPATH];
-    Q_snprintf(pattern, sizeof(pattern), "%s\\*", base);
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pattern, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-            const char *n = fd.cFileName;
-            if (n[0] == '.' || !Q_stricmp(n, "id1") || !Q_stricmp(n, "docs") ||
-                !Q_stricmp(n, "logs") || !Q_stricmp(n, "screenshots") || !Q_stricmp(n, "save")) {
-                continue;
-            }
-            if (m_browser_mod_count >= Q1_MAX_BROWSER_MODS) break;
-            char sub[MAX_OSPATH];
-            Q_snprintf(sub, sizeof(sub), "%s\\%s", base, n);
-            if (!Q1_Menu_DirHasModContent(sub)) continue;
-            q1_mod_entry_t *e = &m_browser_mods[m_browser_mod_count++];
-            Q_strlcpy(e->dir, n, sizeof(e->dir));
-            Q_strlcpy(e->label, Q1_Menu_ModFriendlyName(n), sizeof(e->label));
-        } while (FindNextFileA(h, &fd));
-        FindClose(h);
+    cvar_t *hd = Cvar_FindVar("homedir");
+    if (hd && hd->string[0] && Q_stricmp(hd->string, base) != 0) {
+        Q1_Menu_ScanModsDir(hd->string);
     }
-#else
-    DIR *d = opendir(base);
-    if (d) {
-        struct dirent *de;
-        while ((de = readdir(d)) != NULL && m_browser_mod_count < Q1_MAX_BROWSER_MODS) {
-            const char *n = de->d_name;
-            if (n[0] == '.' || !Q_stricmp(n, "id1")) continue;
-            char sub[MAX_OSPATH];
-            Q_snprintf(sub, sizeof(sub), "%s/%s", base, n);
-            struct stat st;
-            if (stat(sub, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-            if (!Q1_Menu_DirHasModContent(sub)) continue;
-            q1_mod_entry_t *e = &m_browser_mods[m_browser_mod_count++];
-            Q_strlcpy(e->dir, n, sizeof(e->dir));
-            Q_strlcpy(e->label, Q1_Menu_ModFriendlyName(n), sizeof(e->label));
-        }
-        closedir(d);
-    }
-#endif
 }
 
 static void Q1_Menu_ScanMaps(void)
@@ -365,14 +391,14 @@ static void Q1_Menu_ScanMaps(void)
     m_maps_skill = sk ? Q_clip(sk->integer, 0, 3) : 1;
 
     int count = 0;
-    void **list = FS_ListFiles("maps", ".bsp", FS_SEARCH_STRIPEXT, &count);
+    void **list = FS_ListFiles("maps", ".bsp", FS_SEARCH_STRIPEXT | FS_SEARCH_RECURSIVE, &count);
     if (!list || count <= 0) {
         if (list) FS_FreeList(list);
         return;
     }
     for (int i = 0; i < count && m_browser_map_count < Q1_MAX_BROWSER_MAPS; i++) {
         const char *name = (const char *)list[i];
-        if (!name || !name[0] || name[0] == '.' || !Q_strncasecmp(name, "b_", 2)) continue;
+        if (!name || !name[0] || name[0] == '.' || !Q_strncasecmp(COM_SkipPath(name), "b_", 2)) continue;
         q1_map_entry_t *me = &m_browser_maps[m_browser_map_count++];
         Q_strlcpy(me->name, name, sizeof(me->name));
         if (!Q1_BSP_ReadTitleFromVFS(name, me->title, sizeof(me->title))) {

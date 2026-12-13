@@ -1763,13 +1763,25 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
     char anim_path[MAX_QPATH];
     bool q1_adjacent = false;
 
+    /* Respect mod-vs-base searchpath precedence (#58): when the active mod ships
+     * its own .mdl (e.g. Copper 1.17+), only allow MD5 replacement from FS_PATH_GAME
+     * unless r_q1_md5 >= 2 explicitly forces base MD5s (with frame-count fallback). */
+    unsigned md5_fs_flags = FS_PATH_ANY;
+    if (Com_GameUsesQ1Runtime()) {
+        cvar_t *q1_md5 = Cvar_FindVar("r_q1_md5");
+        bool force_md5 = (q1_md5 && q1_md5->integer >= 2);
+        if (!force_md5 && FS_FileExistsEx(model->name, FS_PATH_GAME)) {
+            md5_fs_flags = FS_PATH_GAME;
+        }
+    }
+
     COM_SplitPath(model->name, model_name, sizeof(model_name), base_path, sizeof(base_path), true);
     if (Q_concat(mesh_path, sizeof(mesh_path), base_path, "md5/", model_name, ".md5mesh") >= sizeof(mesh_path) ||
         Q_concat(anim_path, sizeof(anim_path), base_path, "md5/", model_name, ".md5anim") >= sizeof(anim_path)) {
         return false;
     }
 
-    if (!FS_FileExists(mesh_path) || !FS_FileExists(anim_path)) {
+    if (!FS_FileExistsEx(mesh_path, md5_fs_flags) || !FS_FileExistsEx(anim_path, md5_fs_flags)) {
         if (!Com_GameUsesQ1Runtime()) {
             return false;
         }
@@ -1777,7 +1789,7 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
             Q_concat(anim_path, sizeof(anim_path), base_path, model_name, ".md5anim") >= sizeof(anim_path)) {
             return false;
         }
-        if (!FS_FileExists(mesh_path) || !FS_FileExists(anim_path)) {
+        if (!FS_FileExistsEx(mesh_path, md5_fs_flags) || !FS_FileExistsEx(anim_path, md5_fs_flags)) {
             return false;
         }
         q1_adjacent = true;
@@ -1785,7 +1797,7 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
 
     char *mesh_data = NULL;
     char *anim_data = NULL;
-    int mesh_len = FS_LoadFile(mesh_path, (void **)&mesh_data);
+    int mesh_len = FS_LoadFileEx(mesh_path, (void **)&mesh_data, md5_fs_flags, TAG_FILESYSTEM);
     if (!mesh_data || mesh_len < 0) {
         if (mesh_data) {
             FS_FreeFile(mesh_data);
@@ -1793,7 +1805,7 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
         return false;
     }
 
-    int anim_len = FS_LoadFile(anim_path, (void **)&anim_data);
+    int anim_len = FS_LoadFileEx(anim_path, (void **)&anim_data, md5_fs_flags, TAG_FILESYSTEM);
     if (!anim_data || anim_len < 0) {
         FS_FreeFile(mesh_data);
         if (anim_data) {
@@ -1813,8 +1825,10 @@ static bool VK_Entity_LoadMD5Replacement(vk_model_t *model)
     }
 
     if (model->md2.num_frames && parsed.num_frames < model->md2.num_frames) {
-        Com_WPrintf("%s has less frames than %s (%u < %u)\n",
+        Com_WPrintf("%s has fewer frames than %s (%u < %u); keeping original model\n",
                     anim_path, model->name, parsed.num_frames, model->md2.num_frames);
+        VK_MD5_Free(&parsed);
+        return false;
     }
 
     qhandle_t *replacement_skins = NULL;

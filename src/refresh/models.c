@@ -2356,14 +2356,15 @@ static bool MD5_ParseAnim(model_t *model, const char *s, const char *path)
     return true;
 }
 
-static bool MD5_LoadFile(model_t *model, const char *path, bool (*parse)(model_t *, const char *, const char *))
+static bool MD5_LoadFile(model_t *model, const char *path, unsigned fs_flags,
+                         bool (*parse)(model_t *, const char *, const char *))
 {
     void *data;
-    int ret = FS_LoadFile(path, &data);
+    int ret = FS_LoadFileEx(path, &data, fs_flags, TAG_FILESYSTEM);
     if (!data) {
-    MOD_PrintError(path, ret);
-    return false;
-}
+        MOD_PrintError(path, ret);
+        return false;
+    }
 
     ret = parse(model, data, path);
     FS_FreeFile(data);
@@ -2458,30 +2459,47 @@ static void MOD_LoadMD5(model_t *model)
     char mesh_path[MAX_QPATH], anim_path[MAX_QPATH];
     bool q1_adjacent = false;
 
+    /* Respect mod-vs-base searchpath precedence (#58): when the active mod ships
+     * its own .mdl/.md2 (e.g. Copper 1.17+), only allow MD5 replacement from the
+     * mod tier (FS_PATH_GAME) unless r_q1_md5 >= 2 explicitly forces base MD5s. */
+    unsigned md5_fs_flags = FS_PATH_ANY;
+    if (Com_GameUsesQ1Runtime()) {
+        cvar_t *q1_md5 = Cvar_FindVar("r_q1_md5");
+        bool force_md5 = (q1_md5 && q1_md5->integer >= 2);
+        if (!force_md5 && FS_FileExistsEx(model->name, FS_PATH_GAME)) {
+            md5_fs_flags = FS_PATH_GAME;
+        }
+    }
+
     COM_SplitPath(model->name, model_name, sizeof(model_name), base_path, sizeof(base_path), true);
 
     if (Q_concat(mesh_path, sizeof(mesh_path), base_path, "md5/", model_name, ".md5mesh") >= sizeof(mesh_path) ||
         Q_concat(anim_path, sizeof(anim_path), base_path, "md5/", model_name, ".md5anim") >= sizeof(anim_path))
         return;
 
-    // don't bother if we don't have both
-    if (!FS_FileExists(mesh_path) || !FS_FileExists(anim_path)) {
+    // don't bother if we don't have both in the allowed searchpath tier
+    if (!FS_FileExistsEx(mesh_path, md5_fs_flags) || !FS_FileExistsEx(anim_path, md5_fs_flags)) {
         if (!Com_GameUsesQ1Runtime())
             return;
         if (Q_concat(mesh_path, sizeof(mesh_path), base_path, model_name, ".md5mesh") >= sizeof(mesh_path) ||
             Q_concat(anim_path, sizeof(anim_path), base_path, model_name, ".md5anim") >= sizeof(anim_path))
             return;
-        if (!FS_FileExists(mesh_path) || !FS_FileExists(anim_path))
+        if (!FS_FileExistsEx(mesh_path, md5_fs_flags) || !FS_FileExistsEx(anim_path, md5_fs_flags))
             return;
         q1_adjacent = true;
     }
 
     size_t watermark = model->hunk.cursize;
 
-    if (!MD5_LoadFile(model, mesh_path, MD5_ParseMesh))
+    if (!MD5_LoadFile(model, mesh_path, md5_fs_flags, MD5_ParseMesh))
         goto fail;
-    if (!MD5_LoadFile(model, anim_path, MD5_ParseAnim))
+    if (!MD5_LoadFile(model, anim_path, md5_fs_flags, MD5_ParseAnim))
         goto fail;
+    if (model->numframes && model->skeleton && model->skeleton->num_frames < (uint32_t)model->numframes) {
+        Com_WPrintf("%s has fewer frames than %s (%u < %d); keeping original model\n",
+                    anim_path, model->name, model->skeleton->num_frames, model->numframes);
+        goto fail;
+    }
     if (!MD5_LoadSkins(model, q1_adjacent, base_path, model_name))
         goto fail;
 

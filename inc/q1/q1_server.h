@@ -224,6 +224,107 @@ void Q1_SV_UserFriction(void);
 void Q1_SV_DropToFloor(q1_edict_t *ent);
 
 /* Retail savegame (.sav) codec */
+static inline bool Q1_SV_IsValidSaveMapName(const char *mapname)
+{
+    if (!mapname || !mapname[0] || mapname[0] == '/') {
+        return false;
+    }
+    const char *seg_start = mapname;
+    size_t seg_len = 0;
+    for (const char *s = mapname; ; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '/' || c == '\0') {
+            if (seg_len == 0) {
+                return false; /* reject trailing slash or "//" */
+            }
+            if ((seg_len == 1 && seg_start[0] == '.') ||
+                (seg_len == 2 && seg_start[0] == '.' && seg_start[1] == '.')) {
+                return false; /* reject "." and ".." path segments */
+            }
+            if (c == '\0') {
+                break;
+            }
+            seg_start = s + 1;
+            seg_len = 0;
+            continue;
+        }
+        if (c < 0x20u || c == 0x7fu || c == '\\' || c == ':') {
+            return false;
+        }
+        seg_len++;
+    }
+    return true;
+}
+
+static inline bool Q1_SV_PeekSaveGlobalFloat(const char *globals_brace, const char *end,
+                                             const char *target_key, float *out_val)
+{
+    if (!globals_brace || globals_brace >= end || *globals_brace != '{' || !target_key) {
+        return false;
+    }
+
+    const char *s = globals_brace + 1;
+    char key[128], val[256];
+    while (s < end) {
+        while (s < end) {
+            while (s < end && (unsigned char)*s <= ' ') s++;
+            if (s + 1 < end && s[0] == '/' && s[1] == '/') {
+                while (s < end && *s != '\n') s++;
+                continue;
+            }
+            if (s + 1 < end && s[0] == '/' && s[1] == '*') {
+                s += 2;
+                while (s + 1 < end && !(s[0] == '*' && s[1] == '/')) s++;
+                s = (s + 1 < end) ? (s + 2) : end;
+                continue;
+            }
+            break;
+        }
+        if (s >= end || *s == '}') break;
+
+        size_t ki = 0;
+        if (*s == '"') {
+            s++;
+            while (s < end && *s != '"') {
+                if (ki + 1 < sizeof(key)) key[ki++] = *s;
+                s++;
+            }
+            if (s < end && *s == '"') s++;
+        } else {
+            while (s < end && (unsigned char)*s > ' ' && *s != '}') {
+                if (ki + 1 < sizeof(key)) key[ki++] = *s;
+                s++;
+            }
+        }
+        key[ki] = '\0';
+
+        while (s < end && (unsigned char)*s <= ' ') s++;
+        if (s >= end || *s == '}') break;
+
+        size_t vi = 0;
+        if (*s == '"') {
+            s++;
+            while (s < end && *s != '"') {
+                if (vi + 1 < sizeof(val)) val[vi++] = *s;
+                s++;
+            }
+            if (s < end && *s == '"') s++;
+        } else {
+            while (s < end && (unsigned char)*s > ' ' && *s != '}') {
+                if (vi + 1 < sizeof(val)) val[vi++] = *s;
+                s++;
+            }
+        }
+        val[vi] = '\0';
+
+        if (!strcmp(key, target_key)) {
+            if (out_val) *out_val = (float)atof(val);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool Q1_SV_SaveGame(const char *name);
 bool Q1_SV_LoadGame(const char *name);
 bool Q1_SV_Quicksave(void);
