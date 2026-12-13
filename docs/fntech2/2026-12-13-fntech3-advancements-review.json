@@ -1,0 +1,105 @@
+{
+  "date": "2026-12-13",
+  "record": "2026-12-13-fntech3-advancements-review",
+  "version": "0.1.0",
+  "audited_commit": "9b86708b7e50e5086ba02f48555a01d77e1a0924",
+  "evidence_level": "Source",
+  "architectural_references": [
+    {
+      "name": "fnTech3",
+      "url": "https://github.com/themuffinator/fnTech3",
+      "commit": "b2f4f37e35e5d06dadb94892c386a86c8b947131",
+      "license": "GPL-2.0-or-later",
+      "usage": "sister-engine-architectural-and-ux-reference",
+      "areas": [
+        "vid-restart-fast-window-reuse-and-safe-gamma",
+        "per-game-highres-window-icons-and-32bit-va-oom-hardening",
+        "real-os-hdr-display-output-scrgb-hdr10-edr-wayland",
+        "depth-fade-soft-particles-interactive-liquids-motion-blur",
+        "full-cel-shading-classic-static-lights-csm-player-highlights",
+        "loading-and-asset-pipeline-parallelization-and-lru-cache",
+        "openal-occlusion-air-absorption-doppler-audiozones-menu-dry-bus",
+        "ingame-dear-imgui-3d-entity-editor",
+        "interactive-modern-console-and-pro-screenshot-cubemap-video-suite",
+        "deterministic-sidecar-fnz-package-and-offline-html-player-manual",
+        "unified-vulkan-path-tracing-with-compute-bvh-fallback"
+      ]
+    }
+  ],
+  "advancements": [
+    {
+      "id": "F1-WINDOW-GAMMA-ICONS-32BIT-OOM",
+      "source_docs": ["E:/Repositories/fnTech3/docs/DISPLAY.md"],
+      "summary": "vid_restart fast window reuse, safe Alt+Tab FBO gamma guard, high-res per-game cl_gameIcon, focus-free com_headless 2, and 32-bit VA/VRAM OOM hardening.",
+      "roadmap_tasks": ["CORE-04"]
+    },
+    {
+      "id": "F2-HDR-OUTPUT-SOFTPART-LIQUIDS-CEL-LIGHTS-HIGHLIGHTS",
+      "source_docs": [
+        "E:/Repositories/fnTech3/docs/DISPLAY.md",
+        "E:/Repositories/fnTech3/docs/VISUALS.md"
+      ],
+      "summary": "Real OS HDR display output (scRGB/HDR10/EDR/Wayland), depth-fade soft particles, interactive water ripples/wakes & cinematic underwater, camera motion blur, full cel shading, alpha-to-coverage/picmipFilter, classic-map static lights + Sun CSM, and competitive/accessibility player highlights + cl_viewShake.",
+      "roadmap_tasks": ["REND-08"]
+    },
+    {
+      "id": "F3-LOADING-PIPELINE-ACCELERATION",
+      "source_docs": ["E:/Repositories/fnTech3/docs/fntech3/roadmap/loading.md"],
+      "summary": "Load-stage profiler, O(1) per-searchpath file/extension index, duplicate-free local BSP sharing, cross-map LRU GPU/image cache, KTX2 + GPU mipmaps, parallel pak reader, and parallel cold Vulkan pipeline warming.",
+      "roadmap_tasks": ["PERF-11"]
+    },
+    {
+      "id": "F4-SPATIAL-ACOUSTIC-REALISM",
+      "source_docs": ["E:/Repositories/fnTech3/docs/AUDIO.md"],
+      "summary": "Ray-traced wall/door/liquid sound occlusion, per-source air absorption, Doppler, 5.1/7.1 speaker modes & named HRTF sets, menu/UI dry-bus isolation, and offline BSP .azb acoustic zone compiler.",
+      "roadmap_tasks": ["AUD-03"]
+    },
+    {
+      "id": "F5-INGAME-ENTITY-EDITOR",
+      "source_docs": ["E:/Repositories/fnTech3/docs/ENTITY_EDITOR.md"],
+      "summary": "In-game 3D Dear ImGui Entity Editor (entityeditor) with gizmos, multi-select, grid/surface snap, undo/redo, validated maps/<map>.ent save, and live local/rcon apply.",
+      "roadmap_tasks": ["UXLN-09"]
+    },
+    {
+      "id": "F6-INTERACTIVE-CONSOLE-AND-CAPTURE-SUITE",
+      "source_docs": [
+        "E:/Repositories/fnTech3/docs/CONSOLE.md",
+        "E:/Repositories/fnTech3/docs/SCREENSHOTS.md"
+      ],
+      "summary": "Interactive console completion popup, mouse scrollback/input selection, smooth scroll, power commands, template screenshot naming, clipboard shots, viewpos sidecars, watermarks, levelshots, 6-face cubemaps, and FFmpeg video recording.",
+      "roadmap_tasks": ["UXLN-10"]
+    },
+    {
+      "id": "F7-ENGINE-SIDECAR-PACKAGE-AND-HTML-MANUAL",
+      "source_docs": [
+        "E:/Repositories/fnTech3/docs/fntech3/PACKAGES.md",
+        "E:/Repositories/fnTech3/docs/manual/README.md"
+      ],
+      "summary": "Deterministic profile-namespaced fntech2-pkg.fnz engine sidecar archive, plain-language player guides, and searchable offline HTML player manual generated at package time.",
+      "roadmap_tasks": ["REL-03"]
+    },
+    {
+      "id": "F8-UNIFIED-VULKAN-PATH-TRACING-BLUEPRINT",
+      "source_docs": [
+        "E:/Repositories/fnTech3/docs/RAYTRACING.md",
+        "E:/Repositories/fnTech3/docs/fntech3/RTX_Q2RTX_PARITY.md"
+      ],
+      "summary": "Refined OPT-01 deferred blueprint adopting fnTech3's in-rend_vk r_rt_mode 0|1 design with dual hardware + compute-BVH tracing, PBR material packs, animated emitters, and traced liquids.",
+      "roadmap_tasks": ["OPT-01"]
+    }
+  ],
+  "roadmap_tasks_added": [
+    "CORE-04",
+    "REND-08",
+    "PERF-11",
+    "AUD-03",
+    "UXLN-09",
+    "UXLN-10",
+    "REL-03"
+  ],
+  "deferred_decisions_refined": [
+    "OPT-01"
+  ],
+  "gates_updated": [],
+  "gates_closed": []
+}

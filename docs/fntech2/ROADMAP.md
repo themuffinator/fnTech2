@@ -9,13 +9,13 @@ This is fnTech2's single active development plan: where each engineering track s
 - [Report and issue traceability](roadmap/traceability.md): GitHub issues and dated engineering records mapped to work items.
 - [Compatibility ledger](COMPATIBILITY.md): authoritative per-profile gate matrix, evidence levels, and release sign-off for `q2`, `q2-demo`, `q2-test`, and `q2re`.
 
-Status reconciled on 13 December 2026 against the task checkboxes, dated evidence records, and committed source (including `0a71b767`, `PERF-06`–`PERF-07`, classic `q2`/`q2-demo`/`q2-test` closing `Q2DT-01`, Quake 1 `Q1-02`–`Q1-07` & `q1re`/`ONL-01`, vanilla-to-modern presets + RmlUi 6.3 modern UI closing `UXLN-04`/`UXLN-05`, de facto Quake II ecosystem + multi-arch launcher dispatch closing `UXLN-03`, full `q2re`/`q2` compatibility verification in [`2026-12-12-q2re-and-q2-full-compatibility-verification.md`](2026-12-12-q2re-and-q2-full-compatibility-verification.md), and the Yamagi Quake II & KMQuake2 UX scrutiny in [`2026-12-13-yamagi-kmquake2-ux-scrutiny.md`](2026-12-13-yamagi-kmquake2-ux-scrutiny.md) adding `CORE-03`, `Q2CL-03`, `REND-06`, `REND-07`, `AUD-02`, `INP-02`, and `UXLN-08`). Uncommitted work and other branches are not credited.
+Status reconciled on 13 December 2026 against the task checkboxes, dated evidence records, and committed source (including `9b86708b`, `PERF-06`–`PERF-07`, classic `q2`/`q2-demo`/`q2-test` closing `Q2DT-01`, Quake 1 `Q1-02`–`Q1-07` & `q1re`/`ONL-01`, vanilla-to-modern presets + RmlUi 6.3 modern UI closing `UXLN-04`/`UXLN-05`, de facto Quake II ecosystem + multi-arch launcher dispatch closing `UXLN-03`, full `q2re`/`q2` compatibility verification in [`2026-12-12-q2re-and-q2-full-compatibility-verification.md`](2026-12-12-q2re-and-q2-full-compatibility-verification.md), the Yamagi Quake II & KMQuake2 UX scrutiny in [`2026-12-13-yamagi-kmquake2-ux-scrutiny.md`](2026-12-13-yamagi-kmquake2-ux-scrutiny.md), and the sister-engine fnTech3 advancements review in [`2026-12-13-fntech3-advancements-review.md`](2026-12-13-fntech3-advancements-review.md) adding `CORE-04`, `REND-08`, `PERF-11`, `AUD-03`, `UXLN-09`, `UXLN-10`, and `REL-03` plus refining `OPT-01`). Uncommitted work and other branches are not credited.
 
 ## Progress overview
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **24 / 58** (34 open) |
+| Roadmap tasks closed | **24 / 65** (41 open) |
 | Categories | 9: 0 complete, 9 partial, 0 not started; the remaining OPT decisions are not scored |
 | Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2-test` 4/4 `PASS` on Win32 x86; `q2re` 6/8 `PASS` on Win64 x64 across all 5 campaigns, weapon wheel, `SSV2` saves, KEX `2022`/`2023` + `1038` + `.mvd2` demos, and bidirectional `Q2REPRO` interop; `q1` & `q1re` playable on Win64/Win32 OpenGL & Vulkan with `id1`/`hipnotic`/`rogue`/AD 1.80/`QuakeEX.kpf`/CSQC & `QuakeSpasm-Spiked` proto `15`/`.sav` interop; `q2` & `q2-demo` playable on Win32 x86 with bidirectional retail `quake2.exe` saves & proto 34 interop, demos `26`–`34`, 8 classic mods, MVD/GTV, and Linux `libcurl` HTTP downloads; `gravitybone`, `aqtion`, `dday`, `paintball2` playable) |
 | Renderer performance audit | Completed 11 December 2026 ([audit](2026-12-11-renderer-performance-audit.md)); `PERF-01` baseline recorded ([baseline](2026-12-11-renderer-performance-baseline.md)) |
@@ -25,15 +25,15 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 
 | Category | Estimate | Closed | Main remaining work |
 | --- | ---: | ---: | --- |
-| [Profiles (PROF) and core runtime (CORE)](#profiles-and-core-runtime) | 100% / 70% | 4 / 4, 0 / 3 | Linux x64 SDL3 (`CORE-01`), X11/Wayland vsync/pacing (`CORE-02`), and borderless/multi-monitor, rotating quicksaves, `cl_loadpaused` & classic `.ent` fixes (`CORE-03`) |
+| [Profiles (PROF) and core runtime (CORE)](#profiles-and-core-runtime) | 100% / 60% | 4 / 4, 0 / 4 | Linux x64 SDL3 (`CORE-01`), X11/Wayland vsync/pacing (`CORE-02`), borderless/multi-monitor, rotating quicksaves, `cl_loadpaused` & classic `.ent` fixes (`CORE-03`), and `vid_restart fast`/safe gamma/per-game icons/32-bit OOM hardening (`CORE-04`) |
 | [Initial game profiles (Q2CL/Q2DT/Q2RE/Q2MP)](#initial-game-profiles-and-compatibility) | 75% | 0 / 3, 1 / 2, 0 / 1, 0 / 1 | `q2re` physical audio/controller sign-off (`AUD-01`/`INP-01`), classic `3.05`–`3.19` installers & full manual campaigns, external classic mods (`Q2CL-02`), general KMQuake2/Lazarus profile & world `.script`/`.pk3`/`.savz`/`.arena` (`Q2CL-03`), and live public internet MP servers (`Q2MP-01`) |
 | [Quake 1 and community ecosystem (Q1)](#quake-1-and-community-ecosystem) | 92% | 6 / 7 | 1997 WinQuake interactive interop, full retail campaign playthroughs & physical audio/controller checks (`Q1-01`) |
-| [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 50% | 2 / 7 | MSAA with GLSL post-processing (`#25`), supersampling & `gl_resolution_scale` (`#26`), AMD & Linux X11/Wayland driver qualification, opt-in decals/particles/caustics/mirrors/classic dlight shadows (`REND-06`), and 1997 Software-Look GPU pipeline/`gl_zfix`/GLES 3.0 (`REND-07`) |
-| [Renderer performance and optimization (PERF)](#renderer-performance-and-optimization) | 75% | 7 / 10 | Ironwail-style GPU lightstyles/BCn DDS, MDI/bindless/instancing/compute culling, render-thread feasibility |
+| [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 45% | 2 / 8 | MSAA with GLSL post-processing (`#25`), supersampling (`#26`), AMD & Linux driver qualification, decals/particles/caustics/mirrors (`REND-06`), 1997 Software-Look/`gl_zfix`/GLES 3.0 (`REND-07`), and OS HDR output/soft particles/interactive liquids/motion blur/full cel/static lights+CSM/player highlights (`REND-08`) |
+| [Renderer performance and optimization (PERF)](#renderer-performance-and-optimization) | 68% | 7 / 11 | Ironwail-style GPU lightstyles/BCn DDS, MDI/bindless/instancing/compute culling, render-thread feasibility, and fnTech3-inspired loading/asset pipeline acceleration (`PERF-11`) |
 | [Bots and runtime navigation (BOT)](#bots-and-runtime-navigation) | 65% | 0 / 2 | Dated `q2re`/`q2` soak & p95 qualification records, gametype breadth (CTF, Horde, Co-op, mission packs) & Start Server bot UI |
-| [Audio (AUD), input (INP) and UX (UXLN)](#audio-input-ui-and-launcher) | 25% / 40% / 55% | 0 / 2, 0 / 2, 3 / 8 | OpenAL listening/HRTF/hotplug (`AUD-01`/`AUD-02`), physical SDL3 gamepad (`#27`), native gyro/Flick Stick/haptics (`INP-02`), KFont & classic menu controls (`#23`/`#24`), RmlUi optimizations/breadth (`UXLN-06`/`UXLN-07`), and ultrawide HUD/4-digit/viewmodel/vector crosshair/launcher companion UX (`UXLN-08`) |
+| [Audio (AUD), input (INP) and UX (UXLN)](#audio-input-ui-and-launcher) | 20% / 40% / 45% | 0 / 3, 0 / 2, 3 / 10 | OpenAL listening/hotplug/UI (`AUD-01`/`AUD-02`), wall occlusion/air absorption/Doppler/`.azb` zones (`AUD-03`), physical gamepad & gyro/Flick Stick/haptics (`INP-01`/`INP-02`), KFont/RmlUi/ultrawide HUD (`UXLN-01`–`08`), 3D Entity Editor (`UXLN-09`), and interactive console + pro screenshot/cubemap/FFmpeg capture (`UXLN-10`) |
 | [Optional online services (ONL)](#optional-online-services) | 50% | 1 / 2 | Live `q1re` (`Q1-06` alignment) and `q2re` (`Q2RE-01`) cross-platform online-services qualification (`ONL-02`) |
-| [Platforms (PLAT) and release (REL)](#platforms-packaging-and-release-qualification) | 45% / 45% | 0 / 2, 0 / 2 | Linux x64 graphical OpenGL/Vulkan runtime sign-off (`PLAT-01`), 1.0 compatibility sign-off (`REL-01`), physical Steam Deck/macOS/ARM64 hardware runs (`PLAT-02`), target-host Flatpak/macOS `.app` & first tagged release (`REL-02`) |
+| [Platforms (PLAT) and release (REL)](#platforms-packaging-and-release-qualification) | 45% / 35% | 0 / 2, 0 / 3 | Linux x64 graphical OpenGL/Vulkan sign-off (`PLAT-01`), 1.0 sign-off (`REL-01`), Steam Deck/macOS/ARM64 hardware runs (`PLAT-02`), target-host Flatpak/macOS `.app` & first release (`REL-02`), and `fntech2-pkg.fnz` sidecar package + offline HTML player manual (`REL-03`) |
 | [Deferred decisions (OPT)](#deferred-design-decisions) | Not scored | 4 open (OPT-03 promoted to ONL) | Choose scope and budgets before any implementation |
 
 ## Priorities and sequence
@@ -45,7 +45,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 3. **Core game compatibility and frame-time budgets**: end-to-end retail `q2`/`q2-demo`/`q2-test`/`q2re` verification, MSAA/post-process parity, and structural GPU/CPU bottlenecks (`Q2CL-01`, `Q2DT-01..02`, `Q2RE-01`, `REND-03`, `PERF-03..07`, `AUD-01`, `INP-01`).
 4. **Ironwail-style GPU modernization and player UX**: GPU lightstyles/BCn DDS, MDI/bindless/instanced submission, compute culling, render-thread evaluation, bots qualification, KFont/classic menus, unified launcher dispatch, vanilla-to-modern experience presets, and the openQ4-inspired RmlUi modern UI alternative (`PERF-08..10`, `REND-04`, `BOT-01..02`, `UXLN-01..07`).
 5. **Platform and release qualification**: exact engine-only packages pass Windows x64, Windows x86, and Linux x64 compatibility gates (`PLAT-01`, `REL-01`).
-6. **De facto ecosystem and turnkey distribution**: classic/Rerelease/KMQuake2-Lazarus community mods & mega-maps, opt-in combat/retro FX & GLES 3.0 reach, native gyro/Flick Stick/haptics, live audio hotplug & singleplayer/display QoL, Q2PRO multiplayer/server browser/demo scrubbing, native POSIX 64-bit game modules & Steam Deck/macOS/ARM64, and turnkey Flatpak/AppImage/unified Windows packages + migration UX (`CORE-03`, `Q2CL-02`–`03`, `Q2MP-01`, `REND-06`–`07`, `AUD-02`, `INP-02`, `UXLN-08`, `PLAT-02`, `REL-02`, alongside `Q1-01..07`).
+6. **De facto ecosystem and turnkey distribution**: classic/Rerelease/KMQuake2-Lazarus community mods & mega-maps, opt-in combat/retro/HDR/liquid/visibility FX & GLES 3.0 reach, loading-pipeline acceleration, native gyro/Flick Stick/haptics, acoustic occlusion/hotplug/zones & singleplayer/display QoL, 3D Entity Editor & interactive console/capture suite, Q2PRO multiplayer/server browser/demo scrubbing, native POSIX 64-bit game modules & Steam Deck/macOS/ARM64, and turnkey Flatpak/AppImage/unified Windows packages, `fntech2-pkg.fnz` sidecars & offline HTML player manual (`CORE-03`–`04`, `Q2CL-02`–`03`, `Q2MP-01`, `REND-06`–`08`, `PERF-11`, `AUD-02`–`03`, `INP-02`, `UXLN-08`–`10`, `PLAT-02`, `REL-02`–`03`, alongside `Q1-01..07`).
 
 Dependencies between workstreams are recorded in [delivery sequence and dependencies](roadmap/baseline.md#delivery-sequence-and-dependencies).
 
@@ -62,6 +62,7 @@ All four profile foundation tasks (`PROF-01`–`PROF-04`) are closed: immutable 
 - **CORE-01** Core client/server parity, SDL3 runtime, and stability fixes. *P1, partial.*
 - **CORE-02** High-refresh frame pacing, sub-millisecond frame cap, and vsync/present fixes. *P1, partial.*
 - **CORE-03** Borderless/multi-monitor windowing, rotating quicksaves (`F6`/`F9`), `cl_loadpaused`, opt-in classic map `.ent` fixes, and per-mod config isolation. *P2, not started.*
+- **CORE-04** `vid_restart fast` window reuse, safe Alt+Tab gamma guard, per-game window icons (`cl_gameIcon`), `com_headless 2`, and 32-bit VA / VRAM OOM hardening. *P2, not started.*
 
 Closed: PROF-01, PROF-02, PROF-03, PROF-04.
 
@@ -101,6 +102,7 @@ The pluggable OpenGL/Vulkan boundary (`REND-01`) and end-to-end `q2re` dynamic l
 - **REND-05** Renderer correctness, Vulkan 1.0 spec compliance, and cross-platform driver breadth. *P1, partial.*
 - **REND-06** Optional atmospheric & combat visual FX suite (lit BSP-clipped decals, tiered GPU particles, procedural caustics, planar water/mirrors, classic-`q2` dynamic shadows). *P2, not started.*
 - **REND-07** Authentic 1997 Software-Look GPU pipeline, `gl_zfix` Z-fighting mitigation, and OpenGL ES 3.0 / CPU software-GL fallback. *P2, not started.*
+- **REND-08** fnTech3 modern presentation & visibility suite (OS HDR display output, soft particles, interactive liquids, motion blur, full cel shading, classic static lights/Sun CSM, player highlights). *P2, not started.*
 
 Closed: REND-01, REND-02.
 
@@ -113,6 +115,7 @@ Checkpoints, acceptance and evidence: [roadmap/rendering.md](roadmap/rendering.m
 - **PERF-08** Ironwail-style GPU lightstyles / compute lightmaps, native GPU BC1–BC7 DDS passthrough, and async decode. *P2, not started.*
 - **PERF-09** Ironwail-style GPU-driven submission: cross-entity instancing, bindless textures, Multi-Draw Indirect, and compute culling. *P2, not started.*
 - **PERF-10** Render-thread decoupling feasibility and immutable frame-snapshot command queue. *P2, not started.*
+- **PERF-11** fnTech3-inspired loading & asset pipeline acceleration (load-stage profiler, O(1) VFS index, cross-map LRU retention, KTX2, parallel pak I/O, cold pipeline warming). *P2, not started.*
 
 Closed: PERF-01, PERF-02, PERF-03, PERF-04, PERF-05, PERF-06, PERF-07.
 
@@ -133,6 +136,7 @@ OpenAL Soft EFX reverb caching, per-map `.environments` overrides (`#9`, `#19`),
 
 - **AUD-01** OpenAL Soft spatial audio, EFX reverb, music, and device lifecycle qualification. *P1, partial.*
 - **AUD-02** Live OpenAL device hotplug recovery, in-menu device/HRTF/spatial controls, and enhanced soundtrack UX. *P2, not started.*
+- **AUD-03** fnTech3 spatial acoustic realism (wall/liquid occlusion, air absorption, Doppler, speaker modes, menu dry bus, `.azb` BSP acoustic zones). *P2, not started.*
 - **INP-01** SDL3 gamepad and controller input support (`#27`) across gameplay and menus. *P1, partial.*
 - **INP-02** Native SDL3 gyro aiming, Flick Stick, adaptive stick aiming, and combat/audio-driven haptics. *P2, not started.*
 - **UXLN-01** Standalone SDL3 + Dear ImGui game discovery launcher, demo browser, and QoL UX. *P2, partial.*
@@ -140,6 +144,8 @@ OpenAL Soft EFX reverb caching, per-map `.environments` overrides (`#9`, `#19`),
 - **UXLN-06** RmlUi optimization architecture (fixed-slot active row updates, initial font warm-up, GPU SDF styling, `Com_QueueAsyncWork` prefetch, declared budgets). *P2, partial.*
 - **UXLN-07** Modern RmlUi menu suite, save thumbnails, physical controller/Win32-Linux/mod overlay qualification, and optional modern HUD graduation. *P2, partial.*
 - **UXLN-08** Ultrawide HUD anchoring, 4-digit/HD HUD scaling, viewmodel & vector crosshair UI, SP telemetry, and Launcher mod/companion ergonomics. *P2, not started.*
+- **UXLN-09** In-game 3D Dear ImGui Entity Editor (`entityeditor`) and live `.ent` override workflow. *P2, not started.*
+- **UXLN-10** Interactive modern console and pro screenshot / levelshot / cubemap / FFmpeg video capture suite. *P2, not started.*
 
 Closed: UXLN-03, UXLN-04, UXLN-05.
 
@@ -163,6 +169,7 @@ Windows x64, Windows x86, and WSL2 Linux x64 (`-Dwerror=true`) builds and C/C++/
 - **PLAT-02** Native POSIX/64-bit game-module integration, Steam Deck, macOS (Apple Silicon), and Linux ARM64 support. *P2, partial.*
 - **REL-01** Engine-only release packaging, compatibility-gate sign-off, and ordinary release verification. *P1, not started.*
 - **REL-02** Turnkey cross-platform distribution channels and Yamagi / Q2PRO / KEX migration UX. *P2, partial.*
+- **REL-03** Deterministic engine sidecar package (`fntech2-pkg.fnz`), plain-language player guides, and offline HTML player manual. *P2, not started.*
 
 Checkpoints, acceptance and evidence: [roadmap/release.md](roadmap/release.md).
 
