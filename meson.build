@@ -73,6 +73,8 @@ common_src = [
   'src/common/q2proto-glue.c',
   'src/common/q2proto-packing.c',
   'src/common/skm.c',
+  'src/common/anox_assets.c',
+  'src/common/anox_model.c',
 
   'src/q1/q1_wad.c',
   'src/q1/q1_bsp.c',
@@ -165,6 +167,7 @@ common_src = [
 
 client_src = [
   'src/client/ascii.c',
+  'src/client/anox_hud.c',
   'src/client/cgame.c',
   'src/client/cgame_classic.c',
   'src/client/console.c',
@@ -210,6 +213,9 @@ client_src = [
   'src/server/kmq2_proxy/kmq2_pmove.c',
   'src/server/kmq2_proxy/kmq2_proxy.c',
   'src/server/q2test_proxy/q2test_proxy.c',
+  'src/anachronox/anox_entities.c',
+  'src/anachronox/anox_game.c',
+  'src/anachronox/anox_rpg.c',
   'src/server/init.c',
   'src/server/main.c',
   'src/server/send.c',
@@ -305,6 +311,9 @@ server_src = [
   'src/server/kmq2_proxy/kmq2_pmove.c',
   'src/server/kmq2_proxy/kmq2_proxy.c',
   'src/server/q2test_proxy/q2test_proxy.c',
+  'src/anachronox/anox_entities.c',
+  'src/anachronox/anox_game.c',
+  'src/anachronox/anox_rpg.c',
   'src/server/init.c',
   'src/server/main.c',
   'src/server/send.c',
@@ -1166,6 +1175,19 @@ if get_option('unit-tests')
     install: false,
   )
   test('q1_compat_tests', q1_compat_tests)
+
+  anachronox_compat_tests = executable('anachronox_compat_tests',
+    'tests/anachronox_compat_tests.c',
+    'src/common/anox_assets.c',
+    'src/common/anox_model.c',
+    'src/common/math.c',
+    'src/shared/shared.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + ['-DFNTECH2_ANOX_NO_VFS=1'],
+    dependencies: [zlib, cc.find_library('m', required: false)],
+    install: false,
+  )
+  test('anachronox_compat_tests', anachronox_compat_tests)
 
   if sdl3.found()
     sdl3_test_args = sdl3.type_name() == 'internal' ? ['-DFNTECH2_SDL3_INTERNAL=1'] : []

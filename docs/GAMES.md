@@ -1,8 +1,8 @@
 # Games Guide
 
-Every build of fnTech2 includes all eleven registered game profiles (`q1`,
+Every build of fnTech2 includes all twelve registered game profiles (`q1`,
 `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`,
-`dday`, and `paintball2`) and,
+`dday`, `paintball2`, and `anachronox`) and,
 when built with
 Vulkan headers (`-Dvulkan=auto`, enabled by default when available), both the
 **OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
@@ -317,3 +317,36 @@ behind each gate.
   UDP Protocol `34` are live-verified. Interop Direction B (retail graphical
   `paintball2.exe` client → `fntech2.ded`), custom Paintball 2 `.txt` menus,
   client-side scoreboard/vote UI, and 3D world flag indicators remain open.
+
+## Anachronox (`anachronox`)
+
+- **Canonical key**: `anachronox` (aliases: `anox`, `anoxdata`)
+- **Base directory**: `anoxdata` (standalone — does not require `baseq2/`;
+  mounts all 11 retail `ADAT` v9 `.dat` archives — `BATTLE.dat`,
+  `GAMEFLOW.dat`, `GRAPHICS.dat`, `MAPS.dat`, `MODELS.dat`, `OBJECTS.dat`,
+  `PARTICLES.dat`, `SCRIPTS.dat`, `SOUND.dat`, `SPRITES.dat`, `TEXTURES.dat` —
+  plus loose `MUSIC/`, `SOUND/`, and `CONFIGS/` folders)
+- **Scope**: 2001 Ion Storm / Eidos Interactive *Anachronox* (full 2-CD retail
+  release, Steam App `242940`, GOG, and the official July 2001 Demo), including
+  `IBSP` v38 maps (98 retail maps across Anachronox, Sunder, Democratus,
+  Hephaestus, Sender Station, Krapton, Hive, and Limbus), `ATD1` procedural /
+  animated textures, 8/24/32-bit `BMP`, multi-surface `MD2` v15 (`ver_hi=0/1/2`)
+  and `MDA1` model profiles, two-sided alpha-tested foliage and world grates on
+  OpenGL and Vulkan, VFS MP3 soundtrack playback, native `GRAPHICS.dat` party
+  HUD (portraits, plaques, FatStat, Fatima dialogue), `.dm2` demo recording and
+  playback, and cross-process JSON save/load.
+- **Module boundary**: Architecture-neutral clean-room built-in RPG server
+  runtime (`FNTECH2_MODULE_ABI_ANACHRONOX`), runnable identically on Windows x64
+  (`win64-dev`), Windows x86 (`win32-dev`), Linux, and macOS with zero
+  proprietary retail DLL dependencies (`anox.exe`, `gamex86.dll`, `anoxgfx.dll`,
+  and `PLUGINS/*.dll` are intentionally never loaded).
+- **Current status**: Playable on both Windows x64 (`win64-dev`) and Windows
+  x86 (`win32-dev`). Full 2-CD retail (`18,645` archive files, `98` BSP maps)
+  and July 2001 Demo mounting, OpenGL and Vulkan visual parity (`whitendon`,
+  `bricksb`, `hephaestus`, `levant`, `rowdys`, `baltown`, `senderss`,
+  `demo_levant` with alpha-tested foliage, grates, skyboxes, and fog), native
+  `GRAPHICS.dat` HUD, party switching/combat/MysTech/FatStat commands, live
+  GL ↔ VK ↔ GL switching, cross-process JSON save/load, and `.dm2` demo
+  record/playback are live-verified. Full binary `.ape` bytecode VM quest
+  scripts, Cinemachronox `.s` cutscenes, and full 98-map campaign playthrough
+  sign-off remain open in the ledger.

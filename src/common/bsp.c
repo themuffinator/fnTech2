@@ -26,7 +26,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/common.h"
 #include "common/cvar.h"
 #include "common/files.h"
+#include "common/game_profile.h"
 #include "common/intreadwrite.h"
+#include "format/anachronox.h"
 #include "common/math.h"
 #include "common/mdfour.h"
 #include "common/sizebuf.h"
@@ -937,6 +939,7 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
     memcpy(bsp->name, name, len + 1);
     bsp->refcount = 1;
     bsp->extended = extended;
+    bsp->is_anox_bsp = Com_GameIsAnachronox();
 
 #if USE_REF
     lump_t ext[q_countof(bspx_lumps)] = { 0 };

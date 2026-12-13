@@ -316,6 +316,7 @@ typedef struct {
 #endif
     bool            extended;   // QBSP extended format
     bool            has_bspx;   // has BSPX header
+    bool            is_anox_bsp; // Anachronox IBSP v38
 
     struct q1_bsp_data_s *q1_data; // non-NULL for Quake 1 BSP29/BSP2/2PSB
 

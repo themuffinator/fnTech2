@@ -55,6 +55,47 @@ void WriteText(const stdfs::path &path, const std::string &text)
     file << text;
 }
 
+void WriteAdat(const stdfs::path &path, const std::vector<std::pair<std::string, std::string>> &entries)
+{
+    std::string data = "ADAT";
+    Put32(data, 0);
+    Put32(data, 0);
+    Put32(data, 9);
+    struct Rec { std::string name; std::uint32_t ofs; std::uint32_t len; };
+    std::vector<Rec> recs;
+    for (const auto &kv : entries) {
+        const std::uint32_t ofs = std::uint32_t(data.size());
+        data += kv.second;
+        recs.push_back({ kv.first, ofs, std::uint32_t(kv.second.size()) });
+    }
+    const std::uint32_t dirOfs = std::uint32_t(data.size());
+    const std::uint32_t dirLen = std::uint32_t(recs.size() * 144u);
+    for (const Rec &r : recs) {
+        char block[144] = {};
+        std::memcpy(block, r.name.data(), std::min<std::size_t>(r.name.size(), 127u));
+        block[128] = char(r.ofs & 0xffu);
+        block[129] = char((r.ofs >> 8) & 0xffu);
+        block[130] = char((r.ofs >> 16) & 0xffu);
+        block[131] = char((r.ofs >> 24) & 0xffu);
+        block[132] = char(r.len & 0xffu);
+        block[133] = char((r.len >> 8) & 0xffu);
+        block[134] = char((r.len >> 16) & 0xffu);
+        block[135] = char((r.len >> 24) & 0xffu);
+        data.append(block, 144);
+    }
+    data[4]  = char(dirOfs & 0xffu);
+    data[5]  = char((dirOfs >> 8) & 0xffu);
+    data[6]  = char((dirOfs >> 16) & 0xffu);
+    data[7]  = char((dirOfs >> 24) & 0xffu);
+    data[8]  = char(dirLen & 0xffu);
+    data[9]  = char((dirLen >> 8) & 0xffu);
+    data[10] = char((dirLen >> 16) & 0xffu);
+    data[11] = char((dirLen >> 24) & 0xffu);
+    stdfs::create_directories(path.parent_path());
+    std::ofstream file(path, std::ios::binary);
+    file.write(data.data(), std::streamsize(data.size()));
+}
+
 void WritePak(const stdfs::path &path, const std::vector<std::pair<std::string, std::string>> &entries)
 {
     std::string data = "PACK";
@@ -277,7 +318,7 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 11);
+    CHECK(Com_GameManagerProfileCount() == 12);
     CHECK(ModDisplayName("hipnotic") == "Scourge of Armagon (hipnotic)");
     CHECK(ModDisplayName("xatrix") == "The Reckoning (xatrix)");
     CHECK(ModDisplayName("rogue") == "Ground Zero (rogue)");
@@ -348,6 +389,14 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     const auto pb2Probes = ProbeFolder(pb2Dir);
     CHECK(pb2Probes.size() == 1 && pb2Probes[0].markers == FNTECH2_MARKER_PAINTBALL2);
 
+    const stdfs::path anoxDir = scratch / "Anachronox";
+    WriteAdat(anoxDir / "ANOXDATA" / "MAPS.dat", {
+        { "demo_whitendon.bsp", "IBSP" },
+        { "demo_levant.bsp", "IBSP" },
+    });
+    const auto anoxProbes = ProbeFolder(anoxDir);
+    CHECK(anoxProbes.size() == 1 && anoxProbes[0].markers == FNTECH2_MARKER_ANACHRONOX);
+
     DiscoveryOptions opts;
     opts.scanStores = false;
     opts.scanCommonFolders = false;
@@ -365,6 +414,11 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(FindGroup(res.installations, "aqtion") != nullptr);
     CHECK(FindGroup(res.installations, "dday") != nullptr);
     CHECK(FindGroup(res.installations, "paintball2") != nullptr);
+    const Installation *anoxInst = FindGroup(res.installations, "anachronox");
+    CHECK(anoxInst != nullptr);
+    const auto anoxMaps = FindMaps(*anoxInst, Com_GameManagerFindProfile("anachronox"), "");
+    CHECK(std::find(anoxMaps.begin(), anoxMaps.end(), "demo_whitendon") != anoxMaps.end());
+    CHECK(std::find(anoxMaps.begin(), anoxMaps.end(), "demo_levant") != anoxMaps.end());
 
     const Installation *q1Inst = FindGroup(res.installations, "q1");
     const auto q1Mods = FindMods(*q1Inst, Com_GameManagerFindProfile("q1"));
@@ -412,6 +466,9 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     // q1 (QuakeC VM) works on either and tags as QuakeC
     CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("q1"), q1Inst, "", false, &resolved, &reason));
     CHECK(resolved.archTag == "QuakeC");
+    // anachronox (built-in GPL runtime) works on either and tags as Built-in
+    CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("anachronox"), anoxInst, "", false, &resolved, &reason));
+    CHECK(resolved.archTag == "Built-in");
 
     // Single-arch launcher honestly rejects opposite-arch retail profiles.
     const stdfs::path x64OnlyDir = scratch / "x64-only-launcher";

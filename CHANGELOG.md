@@ -91,3 +91,14 @@ rules.
   bridge, 9 screens, 3 profile themes, live 3D Player Setup, optional Modern
   HUD, `presets_tests`, `rmlui_core_tests`, and `rmlui_bench`;
   [record](docs/fntech2/2026-12-12-rmlui-modern-ui.md)).
+- Add standalone **Anachronox** (`anachronox`, aliases `anox`, `anoxdata`)
+  support across Windows x64 and x86 (and portable POSIX targets): `ADAT` v9
+  `.dat` archive mounting (all 11 retail archives / `18,645` files / `98` BSP
+  maps), `IBSP` v38 surface flag sanitization, `ATD1` and 8/24/32-bit `BMP`
+  textures, multi-surface `MD2` v15 (`ver_hi=0/1/2`) & `MDA1` model baker with
+  two-sided alpha-tested foliage and world grates on OpenGL and Vulkan, VFS MP3
+  music, `entity.dat`/`.gdb`/`textureinfo.dat`/`.ape`/`.bed` loaders, an
+  architecture-neutral built-in clean-room RPG server runtime with cross-process
+  JSON saves, native `GRAPHICS.dat` HUD, `.dm2` demos, and launcher Steam App
+  `242940` / `MAPS.dat` discovery
+  ([record](docs/fntech2/2026-12-13-anachronox-support.md)).

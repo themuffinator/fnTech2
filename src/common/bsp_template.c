@@ -114,6 +114,10 @@ BSP_LOAD(Texinfo)
         memcpy(out->name, in, sizeof(out->name) - 1);
         in += MAX_TEXNAME;
 
+        if (bsp->is_anox_bsp) {
+            out->c.flags = (int)Anox_SanitizeSurfFlags((uint32_t)out->c.flags, out->name);
+        }
+
 #if USE_REF
         int32_t next = (int32_t)BSP_Long();
         if (next > 0) {

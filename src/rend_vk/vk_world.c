@@ -2629,7 +2629,9 @@ static bool VK_World_BuildMesh(vk_world_vertex_t **out_vertices,
         if (surf_flags & SURF_WARP) {
             vertex_flags |= VK_WORLD_VERTEX_WARP;
         }
-        if (surf_flags & SURF_ALPHATEST) {
+        if ((surf_flags & SURF_ALPHATEST) ||
+            (bsp->is_anox_bsp && !(surf_flags & (SURF_TRANS_MASK | SURF_SKY)) &&
+             VK_UI_IsImageTransparent(texture_handle))) {
             vertex_flags |= VK_WORLD_VERTEX_ALPHATEST;
         }
         if (surf_flags & SURF_FLOWING) {
@@ -4364,6 +4366,25 @@ static bool VK_World_ResolveQ1SkyFace(const char *name, const char *suf, char *o
     return false;
 }
 
+static bool VK_World_ResolveAnachronoxSkyFace(const char *name, const char *suf, char *out, size_t out_sz)
+{
+    static const char *const prefixes[] = { "graphics/sky/", "env/" };
+    static const char *const exts[] = { ".tga", ".png", ".pcx", ".bmp" };
+
+    for (size_t p = 0; p < q_countof(prefixes); p++) {
+        for (size_t e = 0; e < q_countof(exts); e++) {
+            char cand[MAX_QPATH];
+            if (Q_snprintf(cand, sizeof(cand), "%s%s%s%s",
+                           prefixes[p], name, suf, exts[e]) < sizeof(cand) &&
+                FS_FileExists(cand)) {
+                Q_strlcpy(out, cand, out_sz);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void VK_World_EndRegistration(void)
 {
 }
@@ -4404,10 +4425,18 @@ void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3
 
     char q1_face_paths[VK_WORLD_SKY_FACE_COUNT][MAX_QPATH];
     const bool is_q1 = Com_GameIsQ1();
+    const bool is_anox = Com_GameIsAnachronox();
     if (is_q1) {
         for (int i = 0; i < VK_WORLD_SKY_FACE_COUNT; i++) {
             if (!VK_World_ResolveQ1SkyFace(name, com_env_suf[i], q1_face_paths[i], sizeof(q1_face_paths[i]))) {
                 Com_DPrintf("Vulkan Q1 sky '%s' missing face '%s'; keeping classic sky\n", name, com_env_suf[i]);
+                return;
+            }
+        }
+    } else if (is_anox) {
+        for (int i = 0; i < VK_WORLD_SKY_FACE_COUNT; i++) {
+            if (!VK_World_ResolveAnachronoxSkyFace(name, com_env_suf[i], q1_face_paths[i], sizeof(q1_face_paths[i]))) {
+                Com_DPrintf("Vulkan Anachronox sky '%s' missing face '%s'\n", name, com_env_suf[i]);
                 return;
             }
         }
@@ -4426,7 +4455,7 @@ void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3
     for (int i = 0; i < VK_WORLD_SKY_FACE_COUNT; i++) {
         char pathname[MAX_QPATH];
         imageflags_t sky_flags = IF_NONE;
-        if (is_q1) {
+        if (is_q1 || is_anox) {
             Q_strlcpy(pathname, q1_face_paths[i], sizeof(pathname));
             sky_flags = IF_KEEP_EXTENSION;
         } else if (Q_concat(pathname, sizeof(pathname), "env/", name, com_env_suf[i], ".tga") >= sizeof(pathname)) {

@@ -168,12 +168,67 @@ bool WriteZipFile(const stdfs::path &path, const std::vector<std::pair<std::stri
     return out.good();
 }
 
+bool WriteAdatFile(const stdfs::path &path, const std::vector<std::pair<std::string, std::string>> &entries)
+{
+    std::error_code ec;
+    stdfs::create_directories(path.parent_path(), ec);
+
+    std::vector<unsigned char> data;
+    data.insert(data.end(), { 'A', 'D', 'A', 'T' });
+    WriteLE32(data, 0); // dirofs placeholder
+    WriteLE32(data, 0); // dirlen placeholder
+    WriteLE32(data, 9); // ADAT version 9
+
+    struct DirRec {
+        std::string name;
+        uint32_t ofs;
+        uint32_t len;
+    };
+    std::vector<DirRec> recs;
+    for (const auto &kv : entries) {
+        const uint32_t ofs = static_cast<uint32_t>(data.size());
+        data.insert(data.end(), kv.second.begin(), kv.second.end());
+        recs.push_back({ kv.first, ofs, static_cast<uint32_t>(kv.second.size()) });
+    }
+
+    const uint32_t dir_ofs = static_cast<uint32_t>(data.size());
+    const uint32_t dir_len = static_cast<uint32_t>(recs.size() * 144u);
+    for (const auto &r : recs) {
+        unsigned char entry[144] = {};
+        const size_t nlen = r.name.size() < 127u ? r.name.size() : 127u;
+        std::memcpy(entry, r.name.data(), nlen);
+        entry[128] = static_cast<unsigned char>(r.ofs & 0xFFu);
+        entry[129] = static_cast<unsigned char>((r.ofs >> 8) & 0xFFu);
+        entry[130] = static_cast<unsigned char>((r.ofs >> 16) & 0xFFu);
+        entry[131] = static_cast<unsigned char>((r.ofs >> 24) & 0xFFu);
+        entry[132] = static_cast<unsigned char>(r.len & 0xFFu);
+        entry[133] = static_cast<unsigned char>((r.len >> 8) & 0xFFu);
+        entry[134] = static_cast<unsigned char>((r.len >> 16) & 0xFFu);
+        entry[135] = static_cast<unsigned char>((r.len >> 24) & 0xFFu);
+        // comp_len = 0 (uncompressed)
+        data.insert(data.end(), entry, entry + 144);
+    }
+
+    data[4]  = static_cast<unsigned char>(dir_ofs & 0xFFu);
+    data[5]  = static_cast<unsigned char>((dir_ofs >> 8) & 0xFFu);
+    data[6]  = static_cast<unsigned char>((dir_ofs >> 16) & 0xFFu);
+    data[7]  = static_cast<unsigned char>((dir_ofs >> 24) & 0xFFu);
+    data[8]  = static_cast<unsigned char>(dir_len & 0xFFu);
+    data[9]  = static_cast<unsigned char>((dir_len >> 8) & 0xFFu);
+    data[10] = static_cast<unsigned char>((dir_len >> 16) & 0xFFu);
+    data[11] = static_cast<unsigned char>((dir_len >> 24) & 0xFFu);
+
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
+    return out.good();
+}
+
 int test_catalog_and_titles()
 {
-    CHECK(Com_GameProfileCount() == 11);
-    CHECK(Com_GameManagerProfileCount() == 11);
-    CHECK(Com_GameManagerTitleCount() == 9);
-    CHECK(Com_GameProfileByIndex(11) == nullptr);
+    CHECK(Com_GameProfileCount() == 12);
+    CHECK(Com_GameManagerProfileCount() == 12);
+    CHECK(Com_GameManagerTitleCount() == 10);
+    CHECK(Com_GameProfileByIndex(12) == nullptr);
     CHECK(Com_GameProfileById(FNTECH2_PROFILE_INVALID) == nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1_RERELEASE) != nullptr);
@@ -181,6 +236,7 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_AQTION) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_DDAY) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_PAINTBALL2) != nullptr);
+    CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_ANACHRONOX) != nullptr);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1_RERELEASE) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2) == 3);
@@ -190,6 +246,20 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_AQTION) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_DDAY) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_PAINTBALL2) == 1);
+    CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_ANACHRONOX) == 1);
+
+    const fntech2_game_profile_t *anox = Com_FindGameProfile("anachronox");
+    CHECK(anox != nullptr && anox->id == FNTECH2_PROFILE_ANACHRONOX);
+    CHECK(anox->module_abi == FNTECH2_MODULE_ABI_ANACHRONOX);
+    CHECK(std::strcmp(anox->base_game, "anoxdata") == 0);
+    CHECK(std::strcmp(anox->steam_app_id, "242940") == 0);
+    CHECK(Com_FindGameProfile("anox") == anox);
+    CHECK(Com_FindGameProfile("anoxdata") == anox);
+    CHECK(Com_GameManagerCanActivate(anox));
+    CHECK(Com_GameManagerAllowsPak(anox, "MAPS.dat"));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(anox, "x86_64", ".dll"));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(anox, "x86", ".dll"));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(anox, "x86_64", ".so"));
 
     const fntech2_game_profile_t *q1 = Com_FindGameProfile("q1");
     CHECK(q1 != nullptr && q1->id == FNTECH2_PROFILE_Q1);
@@ -779,6 +849,42 @@ int test_marker_probing_and_detection()
     }));
     CHECK(Com_ProbeGameProfileMarkers(dir_pb2_pak.u8string().c_str()) == FNTECH2_MARKER_PAINTBALL2);
 
+    // 21. Standalone Anachronox via anoxdata/MAPS.dat (ADAT v9)
+    const stdfs::path dir_anox = tmp_root / "anachronox_inst";
+    CHECK(WriteAdatFile(dir_anox / "anoxdata" / "MAPS.dat", {
+        { "demo_whitendon.bsp", "IBSP" },
+        { "demo_levant.bsp", "IBSP" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_anox.u8string().c_str()) == FNTECH2_MARKER_ANACHRONOX);
+    std::string anox_str = dir_anox.u8string();
+    det_in.base_path = anox_str.c_str();
+    const fntech2_detection_result_t det_anox = Com_DetectGameProfile(&det_in);
+    CHECK(det_anox.status == FNTECH2_DETECTION_OK);
+    CHECK(det_anox.evidence == FNTECH2_EVIDENCE_BASE_PATH);
+    CHECK(det_anox.profile != nullptr && det_anox.profile->id == FNTECH2_PROFILE_ANACHRONOX);
+
+    // 22. Mixed anoxdata/ + baseq2/ must report BOTH markers -> AMBIGUOUS
+    const stdfs::path dir_anox_q2 = tmp_root / "anox_plus_q2";
+    CHECK(WriteAdatFile(dir_anox_q2 / "anoxdata" / "MAPS.dat", {
+        { "demo_whitendon.bsp", "IBSP" },
+    }));
+    CHECK(WritePakFile(dir_anox_q2 / "baseq2" / "pak0.pak", {
+        { "default.cfg", "bind w +forward\n" },
+        { "maps/base1.bsp", "IBSP" },
+        { "maps/boss1.bsp", "IBSP" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_anox_q2.u8string().c_str()) ==
+          (FNTECH2_MARKER_ANACHRONOX | FNTECH2_MARKER_Q2));
+
+    // 23. Corrupt anoxdata/MAPS.dat must be flagged unrecognized
+    const stdfs::path dir_bad_anox = tmp_root / "anox_bad_dat";
+    stdfs::create_directories(dir_bad_anox / "anoxdata", ec);
+    {
+        std::ofstream bad(dir_bad_anox / "anoxdata" / "MAPS.dat", std::ios::binary);
+        bad << "not_an_adat_archive";
+    }
+    CHECK(Com_ProbeGameProfileMarkers(dir_bad_anox.u8string().c_str()) == FNTECH2_MARKER_UNRECOGNIZED_PAK);
+
     // 21. Classic Quake II retail + pball/ mod folder must remain q2 (not ambiguous)
     const stdfs::path dir_q2_with_pb2_mod = tmp_root / "q2_with_pb2_mod";
     CHECK(WritePakFile(dir_q2_with_pb2_mod / "baseq2" / "pak0.pak", {
@@ -1016,6 +1122,15 @@ int test_resolution_and_immutability()
     CHECK(!Com_GameIsQ2RE());
     CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_q1re.cfg") == 0);
     Com_ResetGameProfileForTests();
+
+    CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_ANACHRONOX, err, sizeof(err)));
+    CHECK(Com_GameIsAnachronox());
+    CHECK(!Com_GameIsQ2());
+    CHECK(!Com_GameIsQ2RE());
+    CHECK(!Com_GameIsQ1());
+    CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_anachronox.cfg") == 0);
+    CHECK(!Com_ActivateGameProfileId(FNTECH2_PROFILE_Q2, err, sizeof(err)));
+    Com_ResetGameProfileForTests();
     return 0;
 }
 
@@ -1158,6 +1273,6 @@ int main()
     if (test_resolution_and_immutability() != 0) return 1;
     if (test_binary_arch_probing() != 0) return 1;
 
-    std::printf("game_profile_tests: PASS (10 profiles, 8 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
+    std::printf("game_profile_tests: PASS (12 profiles, 10 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
     return 0;
 }

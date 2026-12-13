@@ -61,6 +61,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | `aqtion` | `aq2`, `action`, `actionquake2` | `action` | Steam App `1978800` / local | Q2PRO `36`, R1Q2 `35`, Vanilla `34`, `26`–`34` demos | Classic `GetGameAPI` v3 (`gamex86_64`/`gamex64`/`gamex86` in `action/` or `action/<platform>/`, x64/x86) |
 | `dday` | `dday-normandy`, `ddaynormandy`, `normandy` | `dday` | Explicit (`-1`) / local | Q2PRO `36`, R1Q2 `35`, Vanilla `34`, `26`–`34` demos | Classic `GetGameAPI` v3 (`gamex86_64`/`gamex86` + `.real` fallback in `dday/` or `dday/<platform>/`, x64/x86) |
 | `paintball2` | `pb2`, `pball`, `dpball` | `pball` | Explicit (`-1`) / local | Vanilla `34` (PB2 extensions), Q2PRO `36`, `26`–`34` demos | Classic `GetGameAPI` v3 (`pball/gamex86.dll` + `dp_botlib.dll`, Windows x86) |
+| `anachronox` | `anox`, `anoxdata` | `anoxdata` | Steam App `242940` / local | Loopback Q2PRO `36` (SP-only), `.dm2` demos | Built-in clean-room RPG runtime (`FNTECH2_MODULE_ABI_ANACHRONOX`, architecture-neutral x64/x86/Linux/macOS) |
 
 ### Selection, launcher, and immutability
 
@@ -93,10 +94,10 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
 
 ### Filesystem and archives
 
-[`src/common/files.c`](../../src/common/files.c) mounts `.pak`, `.pkz`, and
-`.kpf` archives under the active profile's `FS_BaseGame()` directory (`id1`,
-`baseq2`, `action`, `dday`, or `pball`, exposing `FS_ServerGameDir()` for
-server info and downloads) using
+[`src/common/files.c`](../../src/common/files.c) mounts `.pak`, `.pkz`, `.kpf`,
+and Anachronox `ADAT` v9 `.dat` archives under the active profile's `FS_BaseGame()`
+directory (`id1`, `baseq2`, `action`, `dday`, `pball`, or `anoxdata`, exposing
+`FS_ServerGameDir()` for server info and downloads) using
 natural sorting (`src/common/natsort.c`, matching Rerelease precedence) and
 embeds `fntech2.menu` (with a `q2repro.menu` compatibility alias). `FS_FindBaseDir`
 queries Steam (`src/common/steam.c`), GOG, and Xbox/MS Store paths according to
@@ -156,6 +157,18 @@ without overwriting it with the Windows `Saved Games` rerelease path.
   (`q1_net.c`), and Q1 client/demos/Status Bar/Menus (`q1_cl_parse.c`,
   `q1_cl_main.c`, `q1_sbar.c`, `q1_menu.c`) feeding both the OpenGL and Vulkan
   renderers.
+- [`inc/format/anachronox.h`](../../inc/format/anachronox.h),
+  [`inc/format/anox_model.h`](../../inc/format/anox_model.h),
+  [`src/common/anox_assets.c`](../../src/common/anox_assets.c),
+  [`src/common/anox_model.c`](../../src/common/anox_model.c),
+  [`src/anachronox/`](../../src/anachronox/anox_game.c), and
+  [`src/client/anox_hud.c`](../../src/client/anox_hud.c) implement the
+  strictly clean-room Anachronox (`anachronox`) subsystem: `ADAT` v9 `.dat`
+  archive mounting (all 11 retail archives), `ATD1`/8-24-32-bit `BMP` textures,
+  multi-surface `MD2` v15 (`ver_hi=0/1/2`) & `MDA1` model baking with two-sided
+  alpha-tested foliage on OpenGL and Vulkan, `entity.dat`/`.gdb`/`textureinfo.dat`/
+  `.ape`/`.bed` parsers, an architecture-neutral built-in RPG server runtime
+  with cross-process JSON saves, and the native `GRAPHICS.dat` HUD.
 - [`src/client/cgame.c`](../../src/client/cgame.c) and
   [`src/client/cgame_classic.c`](../../src/client/cgame_classic.c) host
   rerelease `GetCGameAPI` and classic/Blendo client-side presentation

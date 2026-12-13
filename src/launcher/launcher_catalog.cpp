@@ -270,6 +270,44 @@ void ScanZipMaps(const stdfs::path &zipPath, bool isQ1, std::map<std::string, st
     }
 }
 
+void ScanAdatMaps(const stdfs::path &datPath, std::map<std::string, std::string> &seen)
+{
+    std::ifstream file(datPath, std::ios::binary);
+    if (!file) return;
+    unsigned char header[16];
+    if (!file.read(reinterpret_cast<char *>(header), sizeof(header))) return;
+    if (std::memcmp(header, "ADAT", 4) != 0) return;
+    const std::uint32_t dirOfs = ReadLE32(header + 4);
+    const std::uint32_t dirLen = ReadLE32(header + 8);
+    const std::uint32_t ver = ReadLE32(header + 12);
+    if (ver != 9u || dirLen == 0 || (dirLen % 144u) != 0 || dirLen > 32u * 1024u * 1024u) return;
+
+    file.seekg(0, std::ios::end);
+    const std::streamoff totalSize = file.tellg();
+    if (totalSize < 0 || std::uint64_t(dirOfs) + std::uint64_t(dirLen) > std::uint64_t(totalSize)) return;
+
+    file.seekg(std::streamoff(dirOfs), std::ios::beg);
+    const std::uint32_t count = std::min<std::uint32_t>(dirLen / 144u, 32768u);
+    std::vector<unsigned char> buf(std::size_t(count) * 144u);
+    if (!file.read(reinterpret_cast<char *>(buf.data()), std::streamsize(buf.size()))) return;
+
+    const std::string stemLower = fs::Lower(fs::ToUtf8(datPath.stem()));
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const char *entryName = reinterpret_cast<const char *>(buf.data() + std::size_t(i) * 144u);
+        std::size_t len = 0;
+        while (len < 128 && entryName[len] != '\0') ++len;
+        if (len == 0) continue;
+        std::string raw(entryName, len);
+        if (stemLower == "maps") {
+            std::string lower = fs::Lower(raw);
+            if (lower.rfind("maps/", 0) != 0 && lower.rfind("maps\\", 0) != 0) {
+                raw = "maps/" + raw;
+            }
+        }
+        RecordMapEntry(raw, false, seen);
+    }
+}
+
 void ScanGameDirMaps(const stdfs::path &gameDir, bool isQ1, std::map<std::string, std::string> &seen)
 {
     if (gameDir.empty() || !fs::IsDirectory(gameDir)) return;
@@ -299,6 +337,8 @@ void ScanGameDirMaps(const stdfs::path &gameDir, bool isQ1, std::map<std::string
                 ScanPakMaps(p, isQ1, seen);
             } else if (HasExtension(p, ".pkz") || HasExtension(p, ".pk3") || HasExtension(p, ".kpf")) {
                 ScanZipMaps(p, isQ1, seen);
+            } else if (HasExtension(p, ".dat")) {
+                ScanAdatMaps(p, seen);
             }
         }
     } catch (const std::exception &) {
@@ -591,10 +631,12 @@ std::vector<std::string> FindMods(const Installation &installation,
         if (name.empty() || name[0] == '.' || lower == base || lower == "rerelease" ||
             lower == "docs" || lower == "manual" || lower == "redist" || lower == "_commonredist" ||
             lower == "saves" || lower == "save" || lower == "screenshots" || lower == "scrnshot" ||
-            lower == "demos" || lower == "configs" || lower == "logs" || lower == "cache") continue;
+            lower == "demos" || lower == "configs" || lower == "logs" || lower == "cache" ||
+            lower == "plugins" || lower == "miles") continue;
         // Avoid treating another profile's standalone base directory as a mod under non-baseq2 installs.
         if (base != "baseq2" && lower == "baseq2") continue;
         if (base != "id1" && lower == "id1") continue;
+        if (base != "anoxdata" && lower == "anoxdata") continue;
         bool hasContent = false;
         try {
             std::error_code error;
@@ -604,9 +646,9 @@ std::vector<std::string> FindMods(const Installation &installation,
                 const stdfs::path &p = it->path();
                 const std::string leaf = fs::Lower(fs::ToUtf8(p.filename()));
                 if (HasExtension(p, ".pak") || HasExtension(p, ".pkz") || HasExtension(p, ".pk3") ||
-                    HasExtension(p, ".kpf") || HasExtension(p, ".zip") || HasExtension(p, ".dll") ||
-                    HasExtension(p, ".so") || HasExtension(p, ".dylib") || leaf == "progs.dat" ||
-                    leaf == "mapdb.json" || (leaf == "maps" && fs::IsDirectory(p))) {
+                    HasExtension(p, ".kpf") || HasExtension(p, ".zip") || HasExtension(p, ".dat") ||
+                    HasExtension(p, ".dll") || HasExtension(p, ".so") || HasExtension(p, ".dylib") ||
+                    leaf == "progs.dat" || leaf == "mapdb.json" || (leaf == "maps" && fs::IsDirectory(p))) {
                     hasContent = true;
                 }
             }
@@ -736,7 +778,9 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
             return false;
         }
         if (out) {
-            out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) ? "QuakeC" : BinaryArchLabel(
+            out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) ? "QuakeC"
+                         : (profile->module_abi == FNTECH2_MODULE_ABI_ANACHRONOX) ? "Built-in"
+                         : BinaryArchLabel(
 #if defined(_M_AMD64) || defined(__x86_64__) || defined(__amd64__)
                 FNTECH2_ARCH_X64
 #elif defined(_M_IX86) || defined(__i386__)
@@ -751,15 +795,16 @@ bool ResolveEngineFor(const EngineBinaries &binaries, const fntech2_game_profile
         return true;
     }
 
-    // QuakeC VM profiles are architecture-neutral: use the primary discovered binary.
-    if (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) {
+    // QuakeC VM and built-in runtime profiles are architecture-neutral: use the primary discovered binary.
+    if (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC ||
+        profile->module_abi == FNTECH2_MODULE_ABI_ANACHRONOX) {
         for (const EngineBinary &entry : binaries.entries) {
             const stdfs::path &exe = dedicated ? entry.dedicated : entry.client;
             if (exe.empty()) continue;
             if (out) {
                 out->executable = exe;
                 out->arch = entry.arch;
-                out->archTag = "QuakeC";
+                out->archTag = (profile->module_abi == FNTECH2_MODULE_ABI_QUAKEC) ? "QuakeC" : "Built-in";
             }
             return true;
         }

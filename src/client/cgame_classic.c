@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "common/cvar.h"
 #include "common/game_profile.h"
+#include "anachronox/anox_game.h"
 #include "common/game3_convert.h"
 #include "common/game3_pmove.h"
 #include "common/utils.h"
@@ -1104,6 +1105,11 @@ static void SCR_DrawCenterString(vrect_t hud_vrect)
 static void CGC_DrawHUD (int32_t isplit, const cg_server_data_t *data, vrect_t hud_vrect, vrect_t hud_safe, int32_t scale, int32_t playernum, const player_state_t *ps)
 {
     // Note: isplit is ignored, due to missing split screen support
+    if (Com_GameIsAnachronox()) {
+        Anox_DrawHud(hud_vrect, ps, csr, cgi.get_configstring);
+        SCR_DrawCenterString(hud_vrect);
+        return;
+    }
 
     draw_stats(hud_vrect, playernum, ps);
 
@@ -1116,6 +1122,11 @@ static void CGC_DrawHUD (int32_t isplit, const cg_server_data_t *data, vrect_t h
 
 static void CGC_TouchPics(void)
 {
+    if (Com_GameIsAnachronox()) {
+        Anox_TouchHudPics();
+        return;
+    }
+
     if (Com_GameIsPaintball2()) {
         for (int j = 0; j < STAT_PICS; j++)
             cgi.Draw_RegisterPic(sb_nums[1][j]);
@@ -1149,7 +1160,12 @@ static void CGC_Pmove(pmove_t *pmove)
     Pmove(pmove, cgix.GetPmoveParams());
 }
 
-static void CGC_ParseConfigString(int32_t i, const char *s) {}
+static void CGC_ParseConfigString(int32_t i, const char *s)
+{
+    if (Com_GameIsAnachronox()) {
+        Anox_HandleConfigString(i, s);
+    }
+}
 
 static void CGC_ParseCenterPrint(const char *str, int isplit, bool instant)
 {

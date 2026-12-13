@@ -1329,7 +1329,7 @@ void GL_LoadWorld(const char *name)
                 } else {
                     info->image = R_SKYTEXTURE;
                 }
-            } else if (info->c.flags & SURF_NODRAW && bsp->has_bspx) {
+            } else if ((info->c.flags & SURF_NODRAW) && (bsp->has_bspx || bsp->is_anox_bsp)) {
                 info->image = R_NOTEXTURE;
             } else {
                 imageflags_t flags = (info->c.flags & SURF_WARP) ? IF_TURBULENT : IF_NONE;
@@ -1373,9 +1373,17 @@ void GL_LoadWorld(const char *name)
 
         // ignore NODRAW bit in vanilla maps for compatibility
         if (surf->drawflags & SURF_NODRAW) {
-            if (bsp->has_bspx)
+            if (bsp->has_bspx || bsp->is_anox_bsp)
                 continue;
             surf->drawflags &= ~SURF_NODRAW;
+        }
+
+        // Anachronox grates/fences encode alpha transparency in 32-bit TGA/PNG
+        // without setting classic Q2 SURF_ALPHATEST in the BSP surface flags.
+        if (bsp->is_anox_bsp && surf->texinfo->image &&
+            (surf->texinfo->image->flags & IF_TRANSPARENT) &&
+            !(surf->drawflags & (SURF_TRANS_MASK | SURF_SKY | SURF_NODRAW))) {
+            surf->drawflags |= SURF_ALPHATEST;
         }
 
         if (surf->drawflags & (SURF_N64_UV | SURF_N64_SCROLL_X | SURF_N64_SCROLL_Y))

@@ -1,7 +1,7 @@
 # fnTech2 compatibility ledger
 
-All eleven registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`) are accessible in every build.
+All twelve registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `anachronox`) are accessible in every build.
 Experimental status describes incomplete compatibility evidence, not a startup
 restriction.
 Native-module architecture requirements (32-bit x86 vs 64-bit x64) and every
@@ -26,6 +26,7 @@ immutable startup profiles:
 | AQtion (Action Quake 2 Standalone / Steam App `1978800`) | `aqtion` (`aq2`, `action`) | Playable (Win64 `gamex86_64.dll` & Win32 `gamex86.dll` via AQ2-TNG ABI). Live-verified standalone `action/` `base_game` on Win64 & Win32 OpenGL, `action/win64/` subfolder lookup, `teamplay 1` menu, `aq2rtx.pkz` MD3 viewmodels, and Win64 Protocol `36` MP; Steam AQtion content pack & Vulkan re-check remain `PARTIAL`. |
 | D-Day: Normandy (Standalone WWII Q2PRO FPS) | `dday` (`dday-normandy`, `normandy`) | Playable (Win64 `gamex86_64.dll` / `.real.dll` & Win32 `gamex86.dll` via `InFerYes/dday` ABI). Live-verified standalone `dday/` `base_game` on Win64 OpenGL & native Vulkan and Win32 OpenGL, `dday/ents/*.ent` & `dday/motd.txt` scoped CWD loading, Team & Class menus, and Win64 Protocol `36` MP; full upstream `DDaynormandyFPS` asset pack & public servers remain `PARTIAL`. |
 | Digital Paint: Paintball 2 (Standalone Q2 FPS) | `paintball2` (`pb2`, `pball`, `dpball`) | Playable (Win32 x86 official Build 48 `pball\gamex86.dll` + `dp_botlib.dll`). Live-verified standalone `pball/` `base_game` on OpenGL & native Vulkan (`arenaball`, `castle1`, `pb2dm1`, 6-map ded sweep), SKM1+SKP multi-mesh skeletal players & weapons, `hr4/` textures & HD skyboxes, native Paintball 2 HUD, Protocol `34` `.dm2` demos, and live Protocol `34` retail server interop (Direction A); retail graphical client Direction B & custom `.txt` menus/scoreboard UI remain `PARTIAL`. |
+| Anachronox (2001 Ion Storm / id Tech 2 RPG) | `anachronox` (`anox`, `anoxdata`) | Playable (Win64 x64 & Win32 x86 via architecture-neutral clean-room built-in RPG runtime). Live-verified on full 2-CD retail (`11` `ADAT` v9 archives / `18,645` files / `98` BSP maps) and July 2001 Demo across OpenGL & Vulkan (`whitendon`, `bricksb`, `hephaestus`, `levant`, `rowdys`, `baltown`, `senderss`, `demo_levant`), multi-surface `MD2` v15 (`ver_hi=0/1/2`) & `MDA1` models, `ATD1`/`BMP` textures, alpha-tested world grates & two-sided foliage, native `GRAPHICS.dat` HUD, live GL ↔ VK switching, cross-process JSON saves, and `.dm2` demos; full binary `.ape` bytecode VM quest scripts, `.s` cutscenes, and full 98-map campaign playthrough remain `PARTIAL`. |
 
 **Full unified compatibility across all four initial profiles is not yet
 complete** (`q2-test` has closed its profile gates on Windows x86, while `q2`,
@@ -58,6 +59,26 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-13 (Anachronox `anachronox` standalone profile, clean-room asset codecs, built-in RPG runtime & full retail 2-CD verification)**:
+  Added immutable startup profile `anachronox` (aliases `anox`, `anoxdata`;
+  standalone `base_game = "anoxdata"`, Steam App `242940`, launcher discovery +
+  `MAPS.dat` scanning + emblem), bounds-checked `ADAT` v9 archive mounting (all
+  11 retail `.dat` archives including `SPRITES.dat`, `18,645` files), `IBSP` v38
+  surface flag sanitization, `ATD1` & 8/24/32-bit `BMP` textures, shared
+  multi-surface `MD2` v15 (`ver_hi=0/1/2`) & `MDA1` model baker, two-sided
+  alpha-tested alias foliage & world grates on both OpenGL and Vulkan, VFS MP3
+  music, `entity.dat`/`.gdb`/`textureinfo.dat`/`.ape`/`.bed` loaders, an
+  architecture-neutral built-in clean-room RPG server runtime (party companions,
+  combat/MysTech, FatStat, doors, dialogue, cross-process JSON saves), and the
+  native `GRAPHICS.dat` HUD. Verified clean `win64-dev` and `win32-dev` builds
+  (`/W2 /WX`, `18/18` Meson tests each), full retail 2-CD & July 2001 Demo
+  OpenGL/Vulkan visual parity (`whitendon`, `bricksb`, `hephaestus`, `levant`,
+  `rowdys`, `baltown`, `senderss`, `demo_levant`), live GL ↔ VK ↔ GL switching,
+  cross-process JSON save/load, `.dm2` record/playback, Win32 x86 runtime, and
+  sibling non-regression (`q2re`, `q2`, `q2-test`)
+  ([record](2026-12-13-anachronox-support.md)). Full binary `.ape` bytecode VM
+  quest scripts, Cinemachronox `.s` cutscenes, and full campaign playthrough
+  remain `PARTIAL`.
 - **2026-12-12 (Quake II Rerelease `q2re`, classic `q2`, community mods & MVD/HTTP verification)**:
   Fixed `cgame` session lifecycle tracking (`CG_InitSession`/`CG_ShutdownSession`,
   `cl.attractloop` in `CG_CL_InAutoDemoLoop`), `cgame.c` KFont `scale` metrics
@@ -444,3 +465,13 @@ unresolved regressions.
 | Wire protocol (`34` PB2 extensions) & retail multiplayer interop | Live + Interop | `PARTIAL` | Interop Direction A (fnTech2 Win32 Vulkan → retail `paintball2.exe` Build 48 dedicated server on UDP `27922`, Protocol `34`, `0` spurious downloads) and `fntech2.exe` ↔ `fntech2.ded.exe` UDP `27923` Protocol `34` verified in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). Interop Direction B (retail graphical `paintball2.exe` client → `fntech2.ded`) blocked on this host inside retail `ref_pbgl.dll` startup. |
 | Demo playback & recording (`.dm2`, Protocol `34`) | Fixture + Live | `PASS` | Protocol `34` `record` → `stop` → `demo` round-trip (`8,727 B` `pb2_test.dm2`) verified on `arenaball` in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). |
 | Rendering (OpenGL & Vulkan SKM/skybox parity), HUD, menus & audio | Live | `PARTIAL` | OpenGL & native Vulkan visual parity (`arenaball`, `castle1`, `pb2dm1`, `1024×1024` `env/hr4/*.jpg` skyboxes with `CS_SKY` fog-suffix stripping and Vulkan `SURF_SKY \| SURF_NODRAW` portal fix, 7-mesh SKM1+SKP team players & weapons, native Paintball 2 HUD, OpenAL Soft WASAPI) verified in [2026-12-12 Paintball 2 support](2026-12-12-paintball2-support.md). Custom Paintball 2 `.txt` menus, scoreboard/vote UI, 3D world flag indicators, `char_colors.tga` colored text, and `CS_SKY` fog activation remain open. |
+
+## Anachronox (`anachronox`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, `anoxdata/` ADAT marker probing & startup profile isolation | Unit + Fixture + Live | `PASS` | `anachronox` profile catalog, `anox`/`anoxdata` aliases, `anoxdata/` `ADAT` v9 marker probing without colliding with `baseq2/` or `id1/`, mixed-game ambiguity rejection, `fntech2_anachronox.cfg` isolation, and `fntech2-launcher` Steam App `242940` + `MAPS.dat` scanning + emblem verified in `game_profile_tests`, `launcher_core_tests`, and [2026-12-13 Anachronox support](2026-12-13-anachronox-support.md). |
+| Standalone `anoxdata/` filesystem, `ADAT` v9 archives & asset codecs (`ATD1`, `BMP`, `MD2` v15, `MDA1`, `entity.dat`, `.gdb`, `.ape`, `.bed`) | Unit + Fixture + Live | `PASS` | All 11 retail `ADAT` v9 archives (`18,645` files, `98` BSPs) + July 2001 Demo (`10` archives) mounted with path-traversal hardening; `ATD1`, 8/24/32-bit `BMP`, `MD2` v15 (`ver_hi=0/1/2` + `ofs_surfaces`), `MDA1`, `entity.dat` (`2,090`), `.gdb` (`235`), `textureinfo.dat`, `.ape`, and `.bed` verified in `anachronox_compat_tests` (both `win64-dev` and `win32-dev`) and live retail/demo runs in [2026-12-13 Anachronox support](2026-12-13-anachronox-support.md). |
+| Architecture-neutral clean-room RPG server runtime (`FNTECH2_MODULE_ABI_ANACHRONOX`) | Build (x64/x86) + Unit + Live | `PARTIAL` | Built-in clean-room RPG runtime verified on both `win64-dev` and `win32-dev` across 7 retail planets + demo (worldspawn sky/fog, NPCs & patrols, `.gdb`-backed monsters, 3-member party companions, melee/MysTech combat, FatStat, doors, `.ape` dialogue extraction, zero proprietary binaries loaded) in [2026-12-13 Anachronox support](2026-12-13-anachronox-support.md). Full binary `.ape` bytecode VM quest scripts, puzzle minigames, and Cinemachronox `.s` cutscenes remain open. |
+| Savegames (cross-process JSON) & demos (`.dm2`) | Fixture + Live | `PASS` | Cross-process JSON save/load (`anoxtest` restoring party leader, `$750`, `HPx8`) and `.dm2` demo `record` → `stop` → `demo` playback (`5,987 B` `anoxdemo.dm2`) verified with `0` console errors in [2026-12-13 Anachronox support](2026-12-13-anachronox-support.md). Retail binary `.sav` files are intentionally not loaded. |
+| Rendering (OpenGL & Vulkan parity), native HUD & audio | Live | `PARTIAL` | Pixel-verified OpenGL & Vulkan parity across retail `whitendon`, `bricksb`, `hephaestus`, `levant`, `rowdys`, `baltown`, `senderss`, and demo `demo_levant` (`IBSP` v38 surface flag sanitization, `ob_wtree1` two-sided alpha-tested foliage, world grates/fences, skyboxes, fog, `GRAPHICS.dat` portraits/bars/font HUD, live GL ↔ VK ↔ GL switching, Win32 x86 parity) verified in [2026-12-13 Anachronox support](2026-12-13-anachronox-support.md). Subjective physical OpenAL Soft audio/MP3 listening, physical gamepad checks, and full 98-map campaign playthrough remain open. |

@@ -19,8 +19,8 @@
 > [!IMPORTANT]
 > **fnTech2 is in active development.** `q2-test` has met its Windows x86
 > compatibility gates, `q2re` has passed `6 / 8` gates on Windows x64, and
-> `q1`, `q1re`, `q2`, `q2-demo`, `gravitybone`, `aqtion`, `dday`, and `paintball2` are
-> playable, but full unified sign-off across all initial profiles is not yet
+> `q1`, `q1re`, `q2`, `q2-demo`, `gravitybone`, `aqtion`, `dday`, `paintball2`,
+> and `anachronox` are playable, but full unified sign-off across all initial profiles is not yet
 > complete. Check the [compatibility ledger](docs/fntech2/COMPATIBILITY.md) for
 > verified evidence and open gates before relying on any profile.
 
@@ -55,6 +55,7 @@ release) and draws architectural and UX inspiration from
 | AQtion (Action Quake 2 Standalone / Steam App `1978800`) | `aqtion` (`aq2`, `action`) | **Playable (Win64 x64 / Win32 x86)** — standalone `action/` `base_game`, x64/x86 `aq2-tng` ABI, `action/<platform>/` search, OpenGL HUD/teamplay menu, and Protocol `36` MP live-verified; Steam AQtion content pack & Vulkan re-check open ([Games Guide](docs/GAMES.md#aqtion-aqtion)). |
 | D-Day: Normandy (Standalone WWII Q2PRO FPS) | `dday` (`dday-normandy`, `normandy`) | **Playable (Win64 x64 / Win32 x86)** — standalone `dday/` `base_game`, x64/x86 `InFerYes/dday` ABI + `.real.dll` fallback, scoped `basedir` CWD (`ents/`, `motd.txt`), OpenGL & native Vulkan Team/Class menus, and Protocol `36` MP live-verified; full upstream `DDaynormandyFPS` asset pack & public servers open ([Games Guide](docs/GAMES.md#d-day-normandy-dday)). |
 | Digital Paint: Paintball 2 (Standalone Q2 FPS) | `paintball2` (`pb2`, `pball`, `dpball`) | **Playable (Win32 x86)** — standalone `pball/` `base_game`, official Build 48 `gamex86.dll` + `dp_botlib.dll`, SKM1+SKP multi-mesh team players & weapons, `hr4/` textures & HD skyboxes, native HUD on OpenGL & native Vulkan, Protocol `34` `.dm2` demos, and live Protocol `34` retail server interop (Direction A) verified; retail client Direction B & custom `.txt` menus/scoreboard UI open ([Games Guide](docs/GAMES.md#digital-paint-paintball-2-paintball2)). |
+| Anachronox (2001 Ion Storm / id Tech 2 RPG) | `anachronox` (`anox`, `anoxdata`) | **Playable (Win64 x64 / Win32 x86)** — standalone `anoxdata/` `base_game`, all 11 retail `ADAT` v9 `.dat` archives (`18,645` files / `98` BSP maps) + July 2001 Demo, `ATD1`/`BMP`/`MD2` v15/`MDA1` clean-room codecs, alpha-tested world grates & foliage on OpenGL & Vulkan, architecture-neutral built-in RPG runtime, native `GRAPHICS.dat` HUD, cross-process JSON saves, and `.dm2` demos live-verified; full `.ape` bytecode VM quest scripts & `.s` cutscenes open ([Games Guide](docs/GAMES.md#anachronox-anachronox)). |
 
 **Unified compatibility across all profiles is still in progress.** The
 [Games Guide](docs/GAMES.md) states plainly what each profile expects and what
@@ -73,7 +74,7 @@ fnTech3 unified feature set:
 
 - **Immutable startup game profiles & native launcher** — one engine for
   multiple id Tech 2 titles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`), plus the standalone SDL3 + Dear
+  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `anachronox`), plus the standalone SDL3 + Dear
   ImGui `fntech2-launcher`
   for read-only Steam/GOG/Xbox/local installation discovery. Select a profile
   once at startup via `+set com_gameProfile <key>` (or deterministic
@@ -152,6 +153,9 @@ folder (`basedir`), and isolated writable folder (`homedir`).
 # Digital Paint: Paintball 2 (Windows x86 build for official Build 48 pball/gamex86.dll)
 .\fntech2.exe +set com_gameProfile paintball2 +set basedir "<Paintball 2 folder>" +set homedir ".\.tmp\pb2-home" +set vid_fullscreen 0
 
+# Anachronox (Windows x64 or x86 build; architecture-neutral clean-room RPG runtime)
+.\fntech2.exe +set com_gameProfile anachronox +set basedir "<Anachronox folder>" +set homedir ".\.tmp\anox-home" +set vid_fullscreen 0
+
 # Or launch the native desktop game manager
 .\fntech2-launcher.exe
 ```
@@ -181,9 +185,9 @@ record.
   Yamagi Quake II, or Q2PRO.
 - [Getting Started](docs/GETTING_STARTED.md) — launching profiles, home
   folders, console basics, and dedicated servers.
-- [Games Guide](docs/GAMES.md) — `q1`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-  `gravitybone`, `tfol`, `aqtion`, `dday`, and `paintball2` requirements,
-  architecture boundaries, and current status.
+- [Games Guide](docs/GAMES.md) — `q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, and `anachronox`
+  requirements, architecture boundaries, and current status.
 
 ### Technical and maintainer docs
 

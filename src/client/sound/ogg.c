@@ -429,6 +429,8 @@ static const char *lookup_track_path(const char *name)
     }
 }
 
+static bool ogg_play_q1_vfs(const char *name);
+
 void OGG_Play(void)
 {
     const char *s, *path;
@@ -494,6 +496,8 @@ void OGG_Play(void)
             ogg_play(path);
         } else if (Com_GameIsBlendo() && ogg_play_blendo_track(s)) {
             /* opened directly from .pk3 archive */
+        } else if (Com_GameIsAnachronox() && ogg_play_q1_vfs(s)) {
+            /* opened directly from Anachronox music/ or VFS */
         } else {
             Com_DPrintf("No such track: %s\n", s);
         }

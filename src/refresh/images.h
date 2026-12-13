@@ -51,6 +51,8 @@ typedef enum {
     IM_PNG,
 #endif
     IM_DDS,
+    IM_BMP,
+    IM_ATD,
     IM_MAX
 } imageformat_t;
 

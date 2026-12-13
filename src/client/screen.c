@@ -1437,6 +1437,18 @@ void SCR_RegisterMedia(void)
         return;
     }
 
+    if (Com_GameIsAnachronox()) {
+        scr.loading_pic = R_RegisterImage("graphics/menu/loading1.tga", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+        scr.pause_pic = 0;
+        scr.net_pic = 0;
+        scr.hit_marker_pic = 0;
+        scr.crosshair_pic = 0;
+        if (cgame && cgame->TouchPics)
+            cgame->TouchPics();
+        scr_font_changed(scr_font);
+        return;
+    }
+
     for (i = 0; i < STAT_MINUS; i++)
         scr.sb_pics[0][i] = R_RegisterPic(va("num_%d", i));
     scr.sb_pics[0][i] = R_RegisterPic("num_minus");

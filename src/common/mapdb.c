@@ -411,6 +411,94 @@ static void MapDB_PopulateClassicFallback(void)
 		MapDB_PopulateQ1Fallback();
 		return;
 	}
+	if (profile_id == FNTECH2_PROFILE_ANACHRONOX) {
+		static const classic_mapdb_entry_t anox_known[] = {
+			{ "demo_whitendon", "Whitendon Village (Demo)",           1 },
+			{ "demo_levant",    "Hephaestus: Levant (Demo)",          2 },
+			{ "demo_flashback", "The Bricks Flashback (Demo)",        3 },
+			{ "black",          "Anachronox Title / Intro",           4 },
+			{ "bricks",         "Anachronox: The Bricks",             5 },
+			{ "slums",          "Anachronox: The Slums",              6 },
+			{ "rowdy",          "Rowdy's Bar & Boots' Office",        7 },
+			{ "tours",          "Tours District",                     8 },
+			{ "sender",         "Sender Station",                     9 },
+			{ "sunder",         "Sunder: MysTech Research",          10 },
+			{ "democratus",     "Democratus",                        11 },
+			{ "whitendon",      "Democratus: Whitendon",             12 },
+			{ "hephaestus",     "Hephaestus",                        13 },
+			{ "levant",         "Hephaestus: Levant",                14 },
+			{ "limbus",         "Limbus",                            15 },
+			{ "krapton",        "Krapton",                           16 },
+			{ "hive",           "The Hive",                          17 },
+		};
+		int fs_count = 0;
+		void **bsp_files = FS_ListFiles("maps", ".bsp", 0, &fs_count);
+		size_t out_count = (bsp_files && fs_count > 0) ? (size_t)fs_count : 4;
+		if (out_count > 128)
+			out_count = 128;
+
+		mapdb.num_episodes = 1;
+		mapdb.episodes = Z_TagMallocz(sizeof(mapdb_episode_t), TAG_MAPDB);
+		Q_strlcpy(mapdb.episodes[0].id, "anachronox", sizeof(mapdb.episodes[0].id));
+		Q_strlcpy(mapdb.episodes[0].name, "Anachronox", sizeof(mapdb.episodes[0].name));
+		mapdb.episodes[0].needsSkillSelect = false;
+
+		mapdb.num_maps = out_count;
+		mapdb.maps = Z_TagMallocz(sizeof(mapdb_map_t) * out_count, TAG_MAPDB);
+
+		if (bsp_files && fs_count > 0) {
+			const char *preferred_start = NULL;
+			for (size_t i = 0; i < out_count; i++) {
+				char stem[MAX_QPATH];
+				COM_StripExtension(stem, (const char *)bsp_files[i], sizeof(stem));
+				mapdb_map_t *m = &mapdb.maps[i];
+				Q_strlcpy(m->bsp, stem, sizeof(m->bsp));
+				const char *nice_title = stem;
+				for (size_t k = 0; k < q_countof(anox_known); k++) {
+					if (!Q_stricmp(stem, anox_known[k].bsp)) {
+						nice_title = anox_known[k].title;
+						break;
+					}
+				}
+				Q_strlcpy(m->title, nice_title, sizeof(m->title));
+				Q_strlcpy(m->episode, "anachronox", sizeof(m->episode));
+				Q_strlcpy(m->short_name, "ANOX", sizeof(m->short_name));
+				m->unit = (uint8_t)((i < 255) ? (i + 1) : 255);
+				m->sp = true;
+				if (!Q_stricmp(stem, "bricks") || !Q_stricmp(stem, "demo_whitendon")) {
+					preferred_start = m->bsp;
+				}
+			}
+			if (!preferred_start) {
+				for (size_t i = 0; i < out_count; i++) {
+					if (Q_stricmp(mapdb.maps[i].bsp, "black")) {
+						preferred_start = mapdb.maps[i].bsp;
+						break;
+					}
+				}
+			}
+			Q_snprintf(mapdb.episodes[0].command, sizeof(mapdb.episodes[0].command),
+			           "maxclients 1 ; deathmatch 0 ; map %s",
+			           preferred_start ? preferred_start : mapdb.maps[0].bsp);
+			FS_FreeList(bsp_files);
+		} else {
+			for (size_t i = 0; i < out_count; i++) {
+				mapdb_map_t *m = &mapdb.maps[i];
+				Q_strlcpy(m->bsp, anox_known[i].bsp, sizeof(m->bsp));
+				Q_strlcpy(m->title, anox_known[i].title, sizeof(m->title));
+				Q_strlcpy(m->episode, "anachronox", sizeof(m->episode));
+				Q_strlcpy(m->short_name, "ANOX", sizeof(m->short_name));
+				m->unit = anox_known[i].unit;
+				m->sp = true;
+			}
+			Q_strlcpy(mapdb.episodes[0].command, "maxclients 1 ; deathmatch 0 ; map demo_whitendon",
+			          sizeof(mapdb.episodes[0].command));
+			if (bsp_files)
+				FS_FreeList(bsp_files);
+		}
+		Com_DPrintf("Loaded Anachronox mapdb fallback (%zu maps)\n", mapdb.num_maps);
+		return;
+	}
 
 	static const classic_mapdb_entry_t q2_units[] = {
 		{ "base1",   "Unit 1: Base",            1 },

@@ -1,0 +1,146 @@
+{
+  "record": "2026-12-13-anachronox-support",
+  "schema_version": 1,
+  "date": "2026-12-13",
+  "title": "Anachronox standalone profile, ADAT/ATD1/MD2v15/MDA1 clean-room codecs, built-in RPG runtime, native HUD, OpenGL/Vulkan parity, and full retail 2-CD verification",
+  "base_commit": "c5e1fdad",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "toolchain": "MSVC Visual Studio 2026 Insiders 18.4.0 (Meson + Ninja, /W2 /WX)",
+    "opengl_device": "Intel(R) Iris(R) Xe Graphics",
+    "vulkan_device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "audio": "OpenAL Soft WASAPI",
+    "architectures_built": ["x86_64", "x86"]
+  },
+  "retail_install": {
+    "edition": "Anachronox 2-CD US Retail (AnachronoxUSA.zip, data-only extract) + Official July 2001 Demo",
+    "base_game": "anoxdata",
+    "native_module": "Architecture-neutral clean-room built-in RPG server runtime (FNTECH2_MODULE_ABI_ANACHRONOX); zero proprietary binaries loaded",
+    "adat_archives": 11,
+    "adat_file_count": 18645,
+    "retail_bsp_maps": 98,
+    "music_mp3_tracks": 113
+  },
+  "automated_tests": {
+    "win64_meson_passed": 18,
+    "win64_meson_total": 18,
+    "win64_werror": true,
+    "win32_meson_passed": 18,
+    "win32_meson_total": 18,
+    "win32_werror": true,
+    "python_suites_all_passed": true
+  },
+  "live_probes": [
+    {
+      "name": "anachronox_retail_ded_multi_planet_sweep",
+      "arch": "x86_64",
+      "profile": "anachronox",
+      "adat_archives": 11,
+      "adat_files": 18645,
+      "entity_defs": 2090,
+      "gdb_records": 235,
+      "maps": ["bricksb", "rowdys", "whitendon", "hephaestus", "baltown", "senderss", "limbus"],
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "anachronox_retail_opengl_visual_and_alphatest",
+      "arch": "x86_64",
+      "profile": "anachronox",
+      "renderer": "opengl",
+      "maps": ["whitendon", "bricksb", "hephaestus"],
+      "foliage_alphatest_verified": true,
+      "console_errors": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "anachronox_retail_vulkan_visual_and_alphatest",
+      "arch": "x86_64",
+      "profile": "anachronox",
+      "renderer": "vulkan",
+      "maps": ["whitendon", "bricksb", "hephaestus", "levant", "rowdys", "baltown", "senderss"],
+      "foliage_alphatest_verified": true,
+      "console_errors": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "anachronox_demo_gl_and_vk_parity",
+      "arch": "x86_64",
+      "profile": "anachronox",
+      "renderers": ["opengl", "vulkan"],
+      "maps": ["demo_levant"],
+      "console_errors": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "anachronox_rpg_gameplay_commands",
+      "arch": "x86_64",
+      "profile": "anachronox",
+      "renderer": "vulkan",
+      "commands": ["give", "switchparty", "fatstat", "attack", "castmystech", "cyclemystech", "heal"],
+      "golem_hp_after_combat": "64/140",
+      "console_errors": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "anachronox_live_gl_vk_gl_switch",
+      "arch": "x86_64",
+      "profile": "anachronox",
+      "map": "bricksb",
+      "transitions": ["gl->vk", "vk->gl"],
+      "console_errors": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "anachronox_cross_process_json_save_load",
+      "arch": "x86_64",
+      "profile": "anachronox",
+      "renderer": "vulkan",
+      "map": "whitendon",
+      "restored_leader": "PAL-18",
+      "restored_money": 750,
+      "restored_boosters": 8,
+      "console_errors": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "anachronox_dm2_demo_record_and_playback",
+      "arch": "x86_64",
+      "profile": "anachronox",
+      "renderer": "vulkan",
+      "map": "bricksb",
+      "demo_bytes": 5987,
+      "console_errors": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "anachronox_win32_x86_live_client_and_ded",
+      "arch": "x86",
+      "profile": "anachronox",
+      "renderer": "opengl",
+      "maps": ["bricksb", "whitendon"],
+      "console_errors": 0,
+      "exit_code": 0,
+      "result": "pass"
+    },
+    {
+      "name": "multi_profile_non_regression",
+      "profiles": ["q2re", "q2", "q2-test"],
+      "exit_code": 0,
+      "result": "pass"
+    }
+  ],
+  "open_limits": [
+    "Full binary .ape bytecode VM quest scripting, puzzle minigames, and Cinemachronox .s cutscene playback are not yet implemented; the clean-room runtime currently provides exploration, .ape dialogue lookup, party management, combat, doors, and JSON saves.",
+    "Proprietary closed-source retail plugins (PLUGINS/*.dll, anoxgfx.dll, gamex86.dll) and retail binary .sav files are intentionally not loaded to preserve strict clean-room GPL compliance and cross-architecture portability.",
+    "Subjective physical OpenAL Soft audio/MP3 listening, physical gamepad checks, and full 98-map campaign playthrough sign-off remain open."
+  ]
+}

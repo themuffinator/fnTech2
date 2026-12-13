@@ -86,7 +86,8 @@ enum class EmblemKind {
     AQtion,
     DDay,
     Paintball2,
-    Q1
+    Q1,
+    Anachronox
 };
 
 Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
@@ -170,6 +171,13 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         accent = { 0.76f, 0.45f, 0.20f, 1.0f };
         accent2 = { 0.94f, 0.74f, 0.44f, 1.0f };
         rim = { 0.82f, 0.52f, 0.24f, 0.56f };
+        break;
+    case EmblemKind::Anachronox:
+        bgTop = { 0.08f, 0.13f, 0.24f, 1.0f };
+        bgBot = { 0.04f, 0.05f, 0.12f, 1.0f };
+        accent = { 0.16f, 0.84f, 0.92f, 1.0f };
+        accent2 = { 0.98f, 0.72f, 0.22f, 1.0f };
+        rim = { 0.16f, 0.84f, 0.92f, 0.60f };
         break;
     }
 
@@ -293,6 +301,23 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         const float spike = std::min(nail, nailCap);
         const Color spikeCol = Lerp(accent2, accent, std::clamp((v + 0.4f) * 0.7f, 0.0f, 1.0f));
         out = Blend(out, { spikeCol.r, spikeCol.g, spikeCol.b, SmoothAlpha(spike, aa) });
+    } else if (kind == EmblemKind::Anachronox) {
+        // Anachronox MysTech hexagonal orbital ring + radiant planetoid core
+        const float ax = std::fabs(u), ay = std::fabs(v);
+        const float hexOuter = std::max(ax * 0.8660254f + ay * 0.5f, ay) - 0.58f;
+        const float hexRing = std::fabs(hexOuter) - 0.052f;
+        const Color ringCol = Lerp(accent, accent2, grad * 0.45f);
+        out = Blend(out, { ringCol.r, ringCol.g, ringCol.b, SmoothAlpha(hexRing, aa) });
+        // Diagonal orbital bands crossing the planetoid
+        float diag = SdSegment(u, v, -0.50f,  0.34f,  0.50f, -0.34f, 0.036f);
+        diag = std::min(diag, SdSegment(u, v, -0.50f, -0.34f,  0.50f,  0.34f, 0.036f));
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.72f * SmoothAlpha(diag, aa) });
+        // Golden MysTech core orb
+        const float halo = SdCircle(u, v, 0.0f, 0.0f, 0.30f);
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.32f * SmoothAlpha(halo, aa) });
+        const float orb = SdCircle(u, v, 0.0f, 0.0f, 0.21f);
+        const Color orbCol = Lerp(accent2, { 1.0f, 0.94f, 0.70f, 1.0f }, std::clamp(0.55f - (u + v) * 0.7f, 0.0f, 1.0f));
+        out = Blend(out, { orbCol.r, orbCol.g, orbCol.b, SmoothAlpha(orb, aa) });
     } else {
         // Industrial id Tech 2 emblem: forged crescent arc + twin vertical pillars ("II")
         const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.06f, 0.52f)) - 0.085f;
@@ -384,6 +409,7 @@ IconImage RenderProfileIcon(const fntech2_game_profile_t *profile, int size)
     case FNTECH2_PROFILE_PAINTBALL2:  return RenderEmblem(EmblemKind::Paintball2, size);
     case FNTECH2_PROFILE_Q1:          return RenderEmblem(EmblemKind::Q1, size);
     case FNTECH2_PROFILE_Q1RE:        return RenderEmblem(EmblemKind::Q1, size);
+    case FNTECH2_PROFILE_ANACHRONOX:  return RenderEmblem(EmblemKind::Anachronox, size);
     default:                          return RenderEmblem(EmblemKind::App, size);
     }
 }

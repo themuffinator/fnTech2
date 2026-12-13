@@ -25,6 +25,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/loc.h"
 #include "common/gamedll.h"
 #include "common/game_profile.h"
+#include "anachronox/anox_game.h"
 
 #if USE_CLIENT
 #include "client/video.h"
@@ -1144,22 +1145,15 @@ void SV_InitGameProgs(void)
     // unload anything we have now
     SV_ShutdownGameProgs();
 
-    game_library = GameDll_Load();
-    if (game_library)
-        entry = Sys_GetProcAddress(game_library, "GetGameAPI");
-    if (!entry)
-        Com_Error(ERR_DROP, "Failed to load game library");
-
-    // load a new game dll
+    // load a new game dll (or built-in clean-room game runtime)
     import = game_import;
     import.tick_rate = SV_FRAMERATE;
     import.frame_time_s = SV_FRAMETIME * 0.001f;
     import.frame_time_ms = SV_FRAMETIME;
 
-    // get extended api if present
-    void *entry_ex = Sys_GetProcAddress(game_library, "GetGameAPIEx");
-
     const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    bool use_anox_builtin = profile &&
+        profile->module_abi == FNTECH2_MODULE_ABI_ANACHRONOX;
     bool use_kmq2_abi = profile &&
         (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_GB ||
          profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL);
@@ -1167,7 +1161,29 @@ void SV_InitGameProgs(void)
         profile->module_abi == FNTECH2_MODULE_ABI_Q2TEST;
     bool use_rerelease_abi = !profile || profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE;
 
-    if (use_kmq2_abi) {
+    void *entry_ex = NULL;
+    if (!use_anox_builtin) {
+        game_library = GameDll_Load();
+        if (game_library)
+            entry = Sys_GetProcAddress(game_library, "GetGameAPI");
+        if (!entry)
+            Com_Error(ERR_DROP, "Failed to load game library");
+        entry_ex = Sys_GetProcAddress(game_library, "GetGameAPIEx");
+    }
+
+    if (use_anox_builtin) {
+        ge = Anox_GetGameAPI(&import);
+        if (!ge) {
+            Com_Error(ERR_DROP, "Built-in Anachronox runtime failed to initialize");
+        }
+        Com_DPrintf("... using built-in clean-room Anachronox runtime\n");
+        svs.game_api = Q2PROTO_GAME_Q2PRO_EXTENDED_V2;
+        Cvar_SetInteger(g_features,
+                        GMF_CLIENTNUM | GMF_PROPERINUSE | GMF_WANT_ALL_DISCONNECTS |
+                        GMF_ENHANCED_SAVEGAMES | GMF_ALLOW_INDEX_OVERFLOW |
+                        GMF_PROTOCOL_EXTENSIONS,
+                        FROM_CODE);
+    } else if (use_kmq2_abi) {
         int kmq2_apiversion = 0;
         bool is_tfol = (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL);
         ge = GetKmq2Proxy(&import, entry, is_tfol, &kmq2_apiversion);
