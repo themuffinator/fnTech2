@@ -1,0 +1,123 @@
+{
+  "date": "2026-12-13",
+  "record": "2026-12-13-modern-renderer-architecture-plan",
+  "version": "0.1.0",
+  "audited_commit": "c5e1fdad978ec141fa489e61377382bbeec83108",
+  "evidence_level": "Source",
+  "architectural_references": [
+    {
+      "name": "openQ4",
+      "url": "https://github.com/themuffinator/openQ4",
+      "commit": "f171761c31731cd644eb839a5d32ce1c5ae81fc0",
+      "license": "GPL-3.0 engine / SDK-EULA game (reference only — zero code imported)",
+      "usage": "clean-room-architectural-inspiration-only",
+      "areas": [
+        "bounded-parallel-job-system-and-glibc-heap-release",
+        "explicit-renderer-capability-tiers-and-fail-closed-rollback",
+        "outdoor-csm-source-plane-clipping-crop-guards-turn-steady-spheres-whole-light-far-cascade",
+        "angular-sun-pcss-ray-plane-point-bias-bilinear-gather-pcss-offscreen-live-caster-culling",
+        "atlas-hand-back-rate-independent-residency-and-idle-vram-reclamation",
+        "exposure-preserving-volumetric-radiometry-soft-ceilings-and-oriented-fog-volumes",
+        "pbr-energy-compensation-toksvig-aa-orm-packing-legacy-irradiance-parity-and-box-probes",
+        "hdr-display-output-calibration-screen-and-exposure-generation-guards"
+      ]
+    },
+    {
+      "name": "fnTech3",
+      "url": "https://github.com/themuffinator/fnTech3",
+      "commit": "b2f4f37e35e5d06dadb94892c386a86c8b947131",
+      "license": "GPL-2.0-or-later",
+      "usage": "sister-engine-coordination-reference",
+      "areas": [
+        "os-hdr-display-output-scrgb-hdr10-edr-wayland",
+        "static-map-light-sidecars-and-csm-integration",
+        "safe-fbo-gamma-and-32bit-va-oom-hardening"
+      ]
+    }
+  ],
+  "audit_findings_unrelated_defects": [
+    {
+      "id": "AUDIT-PRESET-DEAD-SHADOW-RES",
+      "location": "src/client/presets.c:91,112,133,154,175,196,217",
+      "summary": "All presets write nonexistent r_shadow_res (up to 2048) instead of live r_shadowmap_size (currently clamped to 1024 on GL/VK).",
+      "owner": "PERF-12"
+    },
+    {
+      "id": "AUDIT-PRESET-FABRICATED-GPU-CAPS",
+      "location": "src/client/presets.c:701-725",
+      "summary": "engine_observe_hw() hardcodes is_discrete_gpu=true and dedicated_vram_mib=2048 for all Vulkan and GL>=3.3 devices, ignoring real adapter type and VRAM.",
+      "owner": "PERF-12"
+    },
+    {
+      "id": "AUDIT-STATIC-64MIB-LM-BUFFER",
+      "location": "src/refresh/surf.c:28",
+      "summary": "64 MiB static BSS lm_buffer pinned unconditionally in process VA space, pressuring Win32 x86 2-4 GiB address space.",
+      "owner": "PERF-12"
+    },
+    {
+      "id": "AUDIT-AUTO-EXPOSURE-JENSEN",
+      "location": "src/refresh/shader.c:1513-1543;src/rend_vk/shaders/vk_postprocess.frag:172-201",
+      "summary": "Auto-exposure averages gamma-encoded pixels through mipmaps before applying pow(scene, hdr_gamma) to the final 1x1 texel.",
+      "owner": "REND-09"
+    },
+    {
+      "id": "AUDIT-AGX-HARDCODED-2P2",
+      "location": "inc/renderer/hdr_params.h:147-149;src/refresh/shader.c:1462;src/rend_vk/shaders/vk_postprocess.frag:78",
+      "summary": "AgX tonemapper decodes with hardcoded pow(2.2) instead of exact IEC sRGB EOTF/OETF, creating mismatch when hdr_gamma!=2.2.",
+      "owner": "REND-09"
+    },
+    {
+      "id": "AUDIT-Q1-LIT2-HDR-QUANTIZATION",
+      "location": "src/q1/q1_bsp.c:1241-1256",
+      "summary": "Q1_BSP_DecodeRGB9E5 immediately truncates HDR .lit2 and LIGHTING_E5BGR9 lightmaps down to 8-bit RGB on load.",
+      "owner": "REND-09"
+    },
+    {
+      "id": "AUDIT-FRAGMENTED-CVAR-SYNC",
+      "location": "src/renderer/shadow_frontend.c;src/refresh/texture.c;src/refresh/images.c;src/refresh/main.c;src/rend_vk/vk_ui.c;src/rend_vk/vk_world.c",
+      "summary": "Six+ ad-hoc var->changed sync chains bypass src/renderer/cvar_sync.c (256-entry static cap).",
+      "owner": "PERF-12"
+    }
+  ],
+  "modernization_tracks": [
+    {
+      "id": "PERF-12",
+      "category_doc": "docs/fntech2/roadmap/renderer-performance.md",
+      "priority": "P2",
+      "summary": "Portable bounded parallel job system, multi-threaded renderer frontend & Vulkan secondary command recording, truthful 4-tier hardware capability ladder & preset/VA hardening, GL glProgramKey_t, lightweight GL/VK render-graph, SSBO light/shadow/cluster scaling, and unified cvar sync."
+    },
+    {
+      "id": "REND-09",
+      "category_doc": "docs/fntech2/roadmap/rendering.md",
+      "priority": "P2",
+      "summary": "True scene-referred linear HDR pipeline (r_colorPipeline legacy|linear), typed IF_SRGB uploads & linear mipmaps, native HDR Q1 .lit2/E5BGR9 lightmaps, exact IEC sRGB EOTF/OETF, linear log-luma auto-exposure, unified display gamma & 1-LSB output dithering, and REND-08 OS HDR output + calibration integration."
+    },
+    {
+      "id": "REND-10",
+      "category_doc": "docs/fntech2/roadmap/rendering.md",
+      "priority": "P2",
+      "summary": "Unified legacy + PBR material registry (r_pbr 0|1|2), zero-config companion PBR discovery & ORM packing, .mat/extended .script authoring, bounded heuristic stock PBR synthesis, job-parallelized BSP & model tangent frames, shared GL/VK energy-compensated GGX + Toksvig AA + POM kernel, DELUXEMAP, and split-sum IBL / auto-synthesized irradiance & box-parallax reflection probes."
+    },
+    {
+      "id": "REND-11",
+      "category_doc": "docs/fntech2/roadmap/rendering.md",
+      "priority": "P2",
+      "summary": "Gateable r_lighting_mode classic|hybrid|realtime, zero-tweak automatic BSP entity/SURF_LIGHT/sun-sky extraction (map_lights.c), sky-exposure roof-masking & automatic indirect GI bounce + optional SSAO/GTAO, and openQ4-inspired shadowing & Sun CSM overhaul across OpenGL and Vulkan."
+    },
+    {
+      "id": "REND-12",
+      "category_doc": "docs/fntech2/roadmap/rendering.md",
+      "priority": "P2",
+      "summary": "Scalable volumetric lighting & volumetric fog (r_volumetrics 0|1|2): Tier 2/3 compute 3D froxels (temporal reprojection, Beer-Lambert integration, opaque bilateral composite, direct 3D transparent sampling), Tier 1 half-res analytical raymarch fallback, unified global/height/underwater/noise/volume fog media, and openQ4-informed exposure-preserving radiometry."
+    }
+  ],
+  "roadmap_tasks_added": [
+    "PERF-12",
+    "REND-09",
+    "REND-10",
+    "REND-11",
+    "REND-12"
+  ],
+  "gates_updated": [],
+  "gates_closed": []
+}
