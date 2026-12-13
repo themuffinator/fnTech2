@@ -67,12 +67,13 @@ static void M3D_Mat4Mul(float out[16], const float a[16], const float b[16])
     memcpy(out, r, sizeof(r));
 }
 
-static GLuint M3D_CompileShader(GLenum type, const char *src)
+static GLuint M3D_CompileShader(GLenum type, const char *header, const char *body)
 {
     GLuint sh = qglCreateShader(type);
     if (!sh)
         return 0;
-    qglShaderSource(sh, 1, &src, NULL);
+    const char *srcs[2] = { header, body };
+    qglShaderSource(sh, 2, srcs, NULL);
     qglCompileShader(sh);
     GLint ok = 0;
     qglGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
@@ -98,9 +99,12 @@ static bool M3D_EnsureProgram(void)
         return false;
 
     const bool use_es = gl_config.ver_es >= QGL_VER(3, 0);
+    const char *glsl_ver = use_es
+        ? "#version 300 es\nprecision highp float;\n"
+        : (gl_config.ver_sl >= QGL_VER(1, 50)
+               ? "#version 150\n"
+               : (gl_config.ver_sl >= QGL_VER(1, 40) ? "#version 140\n" : "#version 130\n"));
     const char *vs_src = use_es ?
-        "#version 300 es\n"
-        "precision highp float;\n"
         "layout(location = 0) in vec3 a_pos;\n"
         "layout(location = 1) in vec3 a_normal;\n"
         "layout(location = 2) in vec2 a_uv;\n"
@@ -122,7 +126,6 @@ static bool M3D_EnsureProgram(void)
         "  v_color = a_color;\n"
         "}\n"
         :
-        "#version 150\n"
         "in vec3 a_pos;\n"
         "in vec3 a_normal;\n"
         "in vec2 a_uv;\n"
@@ -144,40 +147,7 @@ static bool M3D_EnsureProgram(void)
         "  v_color = a_color;\n"
         "}\n";
 
-    const char *fs_src = use_es ?
-        "#version 300 es\n"
-        "precision highp float;\n"
-        "in vec3 v_normal;\n"
-        "in vec2 v_uv;\n"
-        "in vec2 v_lm_uv;\n"
-        "in vec4 v_color;\n"
-        "uniform sampler2D u_tex0;\n"
-        "uniform sampler2D u_tex1;\n"
-        "uniform vec4 u_color;\n"
-        "uniform vec3 u_light_dir;\n"
-        "uniform vec3 u_ambient;\n"
-        "uniform vec3 u_diffuse;\n"
-        "uniform int u_flags;\n"
-        "out vec4 o_color;\n"
-        "void main() {\n"
-        "  vec4 c = texture(u_tex0, v_uv) * v_color * u_color;\n"
-        "  if ((u_flags & 512) != 0 && c.a < 0.5) discard;\n"
-        "  if ((u_flags & 128) != 0) {\n"
-        "    vec3 lm = texture(u_tex1, v_lm_uv).rgb;\n"
-        "    if ((u_flags & 2048) != 0) lm *= 2.0;\n"
-        "    c.rgb *= lm;\n"
-        "  }\n"
-        "  if ((u_flags & 4096) != 0) {\n"
-        "    c.a *= texture(u_tex1, v_lm_uv).a;\n"
-        "  }\n"
-        "  if ((u_flags & 256) != 0) {\n"
-        "    float ndl = max(dot(normalize(v_normal), normalize(u_light_dir)), 0.0);\n"
-        "    c.rgb *= (u_ambient + u_diffuse * ndl);\n"
-        "  }\n"
-        "  o_color = c;\n"
-        "}\n"
-        :
-        "#version 150\n"
+    const char *fs_src =
         "in vec3 v_normal;\n"
         "in vec2 v_uv;\n"
         "in vec2 v_lm_uv;\n"
@@ -208,8 +178,8 @@ static bool M3D_EnsureProgram(void)
         "  o_color = c;\n"
         "}\n";
 
-    GLuint vs = M3D_CompileShader(GL_VERTEX_SHADER, vs_src);
-    GLuint fs = M3D_CompileShader(GL_FRAGMENT_SHADER, fs_src);
+    GLuint vs = M3D_CompileShader(GL_VERTEX_SHADER, glsl_ver, vs_src);
+    GLuint fs = M3D_CompileShader(GL_FRAGMENT_SHADER, glsl_ver, fs_src);
     if (!vs || !fs) {
         if (vs) qglDeleteShader(vs);
         if (fs) qglDeleteShader(fs);

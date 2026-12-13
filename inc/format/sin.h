@@ -131,10 +131,6 @@ bool Sin_GetSWLDimensions(const char *path_or_stem, int *out_width, int *out_hei
 /* Check if a raw buffer begins with RBSP v1 magic/version. */
 bool BSP_IsSiNHeader(const byte *buf, size_t len);
 
-/* Load a SiN RBSP v1 map into fnTech2's bsp_t representation. */
-struct bsp_s;
-int BSP_LoadSiN(const char *name, const byte *buf, size_t filelen, struct bsp_s **bsp_p);
-
 /*
  * SiN SBM (base mesh) + SAM (vertex animation) + SDEF (.def script) + SPRT (.spr)
  */

@@ -29,24 +29,51 @@ FORBIDDEN_EXTENSIONS = {
     ".kpf",
     ".pk3",
     ".pkz",
+    ".sin",
     ".bsp",
     ".wal",
+    ".swl",
+    ".m8",
+    ".m32",
+    ".bk",
+    ".fnt",
+    ".wad",
+    ".lmp",
+    ".atd",
     ".md2",
     ".md3",
     ".md5mesh",
     ".md5anim",
+    ".mdx",
+    ".fm",
+    ".dkm",
+    ".sbm",
+    ".sam",
+    ".def",
+    ".skm",
+    ".skp",
+    ".mda",
+    ".ape",
+    ".gdb",
+    ".vsc",
+    ".dkf",
     ".wav",
     ".ogg",
+    ".mp3",
     ".cin",
     ".roq",
+    ".smk",
     ".dm2",
+    ".dem",
     ".mvd2",
     ".sav",
+    ".savx",
     ".dat",
 }
 
 # Exact basenames (lowercase) forbidden in engine-only release packages.
 FORBIDDEN_FILENAMES = {
+    "game.dll",
     "gamex86.dll",
     "gamex64.dll",
     "gamex86_64.dll",
@@ -59,6 +86,12 @@ FORBIDDEN_FILENAMES = {
     "kmq2gamex64.dll",
     "kmq2gamex86_64.dll",
     "dp_botlib.dll",
+    "player.dll",
+    "h2common.dll",
+    "physics.dll",
+    "world.dll",
+    "weapons.dll",
+    "gce.dll",
     "progs.dat",
     "game.so",
     "gamex86.so",
@@ -81,9 +114,21 @@ FORBIDDEN_FILENAMES = {
     "libsteam_api.so",
     "libsteam_api.dylib",
     "xaudio2_9redist.dll",
+    "quake.exe",
+    "winquake.exe",
+    "glquake.exe",
+    "quake_x64_steam.exe",
     "quake2.exe",
     "quake2ex_steam.exe",
     "q2test.exe",
+    "kingpin.exe",
+    "sin.exe",
+    "heretic2.exe",
+    "daikatana.exe",
+    "anox.exe",
+    "ufo.exe",
+    "ufoded.exe",
+    "quakeex.kpf",
     "q2game.kpf",
 }
 
@@ -270,8 +315,12 @@ def _copy_runtime_tree(
             continue
         if rel.name.lower() in MESON_BUILD_SKIP_NAMES:
             continue
-        # Skip compiled unit test executables if packaging directly from a Meson builddir
-        if rel.stem.lower().endswith("_tests") or rel.stem.lower() == "pngtest":
+        # Skip compiled unit test, benchmark, and probe executables/DLLs if packaging directly from a Meson builddir
+        stem_lower = rel.stem.lower()
+        if (
+            stem_lower.endswith(("_tests", "_probe_game", "_provider"))
+            or stem_lower in {"pngtest", "rmlui_bench"}
+        ):
             continue
         dst = dest_dir / rel
         dst.parent.mkdir(parents=True, exist_ok=True)

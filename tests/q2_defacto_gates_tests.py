@@ -41,6 +41,23 @@ def test_package_release_auditor_rejects_retail_and_proprietary_files() -> None:
         "PartyWin.dll",
         "xaudio2_9redist.dll",
         "quake2.exe",
+        "kingpin.exe",
+        "sin.exe",
+        "heretic2.exe",
+        "daikatana.exe",
+        "anox.exe",
+        "ufo.exe",
+        "base/pak0.sin",
+        "base/H2Common.dll",
+        "base/Player.dll",
+        "base/game.dll",
+        "base/video/Bumper.smk",
+        "textures/wall.swl",
+        "models/hero.fm",
+        "models/hiro.dkm",
+        "models/thug.mdx",
+        "rerelease/QuakeEX.kpf",
+        "save/slot0.savx",
         "maps/q2dm1.bsp",
         "../escape.txt",
         "/etc/passwd",
@@ -74,9 +91,13 @@ def test_package_release_unified_windows_layout_and_arch_enforcement(tmp_path: P
     _write_fake_pe(win32 / "fntech2.exe", package_release.PE_MACHINE_X86)
     _write_fake_pe(win32 / "fntech2.ded.exe", package_release.PE_MACHINE_X86)
     _write_fake_pe(win32 / "bin" / "fmt.dll", package_release.PE_MACHINE_X86)
-    # Dev-only symbols should be stripped automatically
+    # Dev-only symbols, tests, probes, and benchmarks should be stripped automatically
     (win64 / "fntech2.pdb").write_bytes(b"pdb")
     (win64 / "game_profile_tests.exe").write_bytes(b"test")
+    (win64 / "sin_probe_game.dll").write_bytes(b"probe")
+    (win64 / "heretic2_probe_game.dll").write_bytes(b"probe")
+    (win64 / "fntech2_test_online_provider.dll").write_bytes(b"prov")
+    (win64 / "rmlui_bench.exe").write_bytes(b"bench")
 
     out_zip = tmp_path / "fntech2-test-windows-unified.zip"
     sums_path = tmp_path / "SHA256SUMS.txt"
@@ -97,6 +118,10 @@ def test_package_release_unified_windows_layout_and_arch_enforcement(tmp_path: P
     assert "MIGRATION.md" in names
     assert "win64/fntech2.pdb" not in names
     assert "win64/game_profile_tests.exe" not in names
+    assert "win64/sin_probe_game.dll" not in names
+    assert "win64/heretic2_probe_game.dll" not in names
+    assert "win64/fntech2_test_online_provider.dll" not in names
+    assert "win64/rmlui_bench.exe" not in names
     assert "win64/fntech2-launcher.exe" not in names
 
     sum_text = sums_path.read_text(encoding="utf-8")

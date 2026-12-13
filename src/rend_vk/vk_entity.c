@@ -46,9 +46,7 @@ typedef enum {
     VK_MODEL_FREE = 0,
     VK_MODEL_SPRITE,
     VK_MODEL_MD2,
-#if USE_MD3
     VK_MODEL_MD3,
-#endif
 } vk_model_type_t;
 
 typedef struct {
@@ -220,14 +218,12 @@ typedef struct {
             uint32_t num_frames;
         } sprite;
         vk_md2_t md2;
-#if USE_MD3
         struct {
             vk_md2_t *meshes;
             uint32_t num_meshes;
             uint32_t num_frames;
             vk_md2_frame_bounds_t *frame_bounds;
         } md3;
-#endif
     };
 #if USE_MD5
     vk_md5_t md5;
@@ -2402,7 +2398,6 @@ static void VK_Entity_FreeModel(vk_model_t *model)
         free(model->sprite.frames);
     } else if (model->type == VK_MODEL_MD2) {
         VK_Entity_FreeMd2Mesh(&model->md2);
-#if USE_MD3
     } else if (model->type == VK_MODEL_MD3) {
         if (model->md3.meshes) {
             for (uint32_t i = 0; i < model->md3.num_meshes; i++) {
@@ -2411,7 +2406,6 @@ static void VK_Entity_FreeModel(vk_model_t *model)
             free(model->md3.meshes);
         }
         free(model->md3.frame_bounds);
-#endif
     }
 #if USE_MD5
     VK_Entity_DestroyMd5GpuResources(&model->md5);
@@ -4705,11 +4699,9 @@ static bool VK_Entity_ModelBoundsForRefdef(const vk_model_t *model,
     if (model->type == VK_MODEL_MD2) {
         bounds = model->md2.frame_bounds;
         num_frames = model->md2.num_frames;
-#if USE_MD3
     } else if (model->type == VK_MODEL_MD3) {
         bounds = model->md3.frame_bounds;
         num_frames = model->md3.num_frames;
-#endif
     } else {
         return false;
     }
@@ -7379,7 +7371,6 @@ bool VK_Entity_EmitShadowCaster(const entity_t *ent, const refdef_t *fd,
 #endif
         return VK_Entity_EmitShadowAliasMesh(ent, fd, &model->md2, emit, userdata);
     }
-#if USE_MD3
     if (model->type == VK_MODEL_MD3) {
         for (uint32_t m = 0; m < model->md3.num_meshes; m++) {
             if ((m < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(m))) ||
@@ -7396,7 +7387,6 @@ bool VK_Entity_EmitShadowCaster(const entity_t *ent, const refdef_t *fd,
         }
         return true;
     }
-#endif
 
     return true;
 }
@@ -7644,7 +7634,6 @@ bool VK_Entity_ResolveGpuShadowCaster(const entity_t *ent, const refdef_t *fd,
         return true;
     }
 
-#if USE_MD3
     if (model->type == VK_MODEL_MD3) {
         if (!model->md3.num_meshes ||
             model->md3.num_meshes > VK_SHADOW_MAX_ENTITY_MESHES) {
@@ -7671,7 +7660,6 @@ bool VK_Entity_ResolveGpuShadowCaster(const entity_t *ent, const refdef_t *fd,
         out_desc->mesh_count = count;
         return true;
     }
-#endif
 
     return false;
 }
@@ -7853,7 +7841,6 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
         return VK_Entity_EmitShadowAliasMesh(ent, fd, &model->md2,
                                              VK_Entity_EmitPlanarShadowTri, &ctx);
     }
-#if USE_MD3
     if (model->type == VK_MODEL_MD3) {
         for (uint32_t m = 0; m < model->md3.num_meshes; m++) {
             if ((m < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(m))) ||
@@ -7870,7 +7857,6 @@ static bool VK_Entity_AddPlanarShadow(const entity_t *ent, const refdef_t *fd,
             }
         }
     }
-#endif
     return true;
 }
 
@@ -8451,7 +8437,6 @@ static bool VK_Entity_LoadSKM(vk_model_t *model, const char *skm_path,
         return false;
     }
 
-#if USE_MD3
     vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "SKM meshes");
     vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
         num_frames, sizeof(*model_bounds), "SKM model bounds");
@@ -8549,10 +8534,6 @@ fail:
     free(model_bounds);
     SKM_FreeBaked(&baked);
     return false;
-#else
-    SKM_FreeBaked(&baked);
-    return false;
-#endif
 }
 
 static bool VK_Entity_LoadMDX(vk_model_t *model, const byte *raw, size_t len)
@@ -8562,7 +8543,6 @@ static bool VK_Entity_LoadMDX(vk_model_t *model, const byte *raw, size_t len)
         return false;
     }
 
-#if USE_MD3
     const uint32_t num_frames = baked.num_frames;
     const uint32_t num_meshes = baked.num_subobjects;
     vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "MDX meshes");
@@ -8679,10 +8659,6 @@ fail:
     free(model_bounds);
     MDX_FreeBaked(&baked);
     return false;
-#else
-    MDX_FreeBaked(&baked);
-    return false;
-#endif
 }
 
 static bool VK_Entity_LoadSiNModel(vk_model_t *model, const char *sin_path,
@@ -8700,7 +8676,6 @@ static bool VK_Entity_LoadSiNModel(vk_model_t *model, const char *sin_path,
         return false;
     }
 
-#if USE_MD3
     vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "SiN meshes");
     vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
         num_frames, sizeof(*model_bounds), "SiN model bounds");
@@ -8798,10 +8773,6 @@ fail:
     free(model_bounds);
     Sin_FreeBakedModel(baked);
     return false;
-#else
-    Sin_FreeBakedModel(baked);
-    return false;
-#endif
 }
 
 static bool VK_Entity_LoadSiNSprite(vk_model_t *model, const byte *raw, size_t len)
@@ -8854,7 +8825,6 @@ static bool VK_Entity_LoadFM(vk_model_t *model, const byte *raw, size_t len)
         return false;
     }
 
-#if USE_MD3
     vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "FM meshes");
     vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
         num_frames, sizeof(*model_bounds), "FM model bounds");
@@ -8959,11 +8929,6 @@ fail:
     free(model_bounds);
     H2_FreeBakedFM(&baked);
     return false;
-#else
-    (void)model;
-    H2_FreeBakedFM(&baked);
-    return false;
-#endif
 }
 
 static bool VK_Entity_LoadDKM(vk_model_t *model, const char *dkm_path,
@@ -8981,7 +8946,6 @@ static bool VK_Entity_LoadDKM(vk_model_t *model, const char *dkm_path,
         return false;
     }
 
-#if USE_MD3
     vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "DKM meshes");
     vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
         num_frames, sizeof(*model_bounds), "DKM model bounds");
@@ -9081,10 +9045,6 @@ fail:
     free(model_bounds);
     DKM_FreeBaked(&baked);
     return false;
-#else
-    DKM_FreeBaked(&baked);
-    return false;
-#endif
 }
 
 static bool VK_Entity_BuildAnoxAlias(vk_model_t *model, anox_baked_model_t *baked)
@@ -9095,7 +9055,6 @@ static bool VK_Entity_BuildAnoxAlias(vk_model_t *model, anox_baked_model_t *bake
         return false;
     }
 
-#if USE_MD3
     vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "Anox meshes");
     vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
         num_frames, sizeof(*model_bounds), "Anox model bounds");
@@ -9192,9 +9151,6 @@ fail:
     free(meshes);
     free(model_bounds);
     return false;
-#else
-    return false;
-#endif
 }
 
 static bool VK_Entity_LoadAnoxMD2(vk_model_t *model, const char *path,
@@ -9228,7 +9184,6 @@ static bool VK_Entity_BuildQ1Alias(vk_model_t *model, q1_baked_alias_t *baked)
         return false;
     }
 
-#if USE_MD3
     vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "Q1 alias meshes");
     vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
         num_frames, sizeof(*model_bounds), "Q1 alias bounds");
@@ -9338,9 +9293,6 @@ fail:
     free(meshes);
     free(model_bounds);
     return false;
-#else
-    return false;
-#endif
 }
 
 static bool VK_Entity_LoadQ1MDL(vk_model_t *model, const byte *raw, size_t len)
@@ -11436,7 +11388,6 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
                     "(%s); using CPU interpolation\n", slot->name,
                     error && *error ? error : "unknown failure");
     }
-#if USE_MD3
     if (slot->type == VK_MODEL_MD3) {
         for (uint32_t m = 0; m < slot->md3.num_meshes; m++) {
             if (slot->md3.meshes[m].num_indices < 3) {
@@ -11450,7 +11401,6 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
             }
         }
     }
-#endif
 
 #if USE_MD5
     if (slot->type == VK_MODEL_MD2) {
@@ -11589,11 +11539,7 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
         // culled, so perform this after the diagnostic above. Sprites keep
         // their billboard-specific path; only MD2/MD5 source bounds are
         // cached by VK_Entity_ModelBounds.
-        if (model->type == VK_MODEL_MD2
-#if USE_MD3
-            || model->type == VK_MODEL_MD3
-#endif
-            ) {
+        if (model->type == VK_MODEL_MD2 || model->type == VK_MODEL_MD3) {
             vec3_t local_mins;
             vec3_t local_maxs;
             if (VK_Entity_ModelBoundsForRefdef(model, ent, fd, local_mins,
@@ -11662,7 +11608,6 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
             if (!VK_Entity_AddPlanarShadow(ent, fd, model, active_cull_frustum)) {
                 return;
             }
-#if USE_MD3
         } else if (model->type == VK_MODEL_MD3) {
             vk_entity.showtris_category = VK_DEBUG_SHOWTRIS_MESH;
             for (uint32_t m = 0; m < model->md3.num_meshes; m++) {
@@ -11687,7 +11632,6 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
             if (!VK_Entity_AddPlanarShadow(ent, fd, model, active_cull_frustum)) {
                 return;
             }
-#endif
         }
     }
 

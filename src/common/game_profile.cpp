@@ -170,7 +170,7 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_module         */ "game_x64.dll",
         /* retail_win_arch           */ "x64",
         /* protocols_summary         */ "1038 (Q2REPRO), 2023 (KEX), 2022 (KEX demos)",
-        /* status_summary            */ "Experimental; inherited q2repro baseline; compatibility gates open",
+        /* status_summary            */ "Playable (Win64 x64 retail game_x64.dll, Q2Game.kpf, all 5 campaigns, weapon wheel, SSV2 saves, KEX/Q2REPRO/MVD demos & MP)",
     },
     {
         /* id                        */ FNTECH2_PROFILE_GRAVITYBONE,
@@ -418,7 +418,7 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_module         */ "progs.dat",
         /* retail_win_arch           */ "any",
         /* protocols_summary         */ "15 (NetQuake), 666 (FitzQuake), 999 (RMQ), .dem demos",
-        /* status_summary            */ "Experimental (2021 Quake Rerelease rerelease/ + QuakeEX.kpf profile; full Q1-06 content parity open)",
+        /* status_summary            */ "Playable (Win64/Win32 QuakeC VM, QuakeEX.kpf, dopa & mg1, localization, NIN OGG music & MD5/glowmap overrides)",
     },
     {
         /* id                        */ FNTECH2_PROFILE_SIN,

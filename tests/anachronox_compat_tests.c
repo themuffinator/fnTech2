@@ -162,6 +162,14 @@ static int test_bsp_surface_flags_and_texinfo(void)
     CHECK(Anox_LookupTextureMaterial(&tbl, "bricks/cobble") == ANOX_MAT_STONE);
     CHECK(Anox_LookupTextureMaterial(&tbl, "missing/tex") == ANOX_MAT_DEFAULT);
     Anox_FreeTextureInfo(&tbl);
+
+    /* Surface-flag material classification */
+    CHECK(Anox_MaterialFromSurfFlags(0x00008000u) == ANOX_MAT_SNOW);
+    CHECK(Anox_MaterialFromSurfFlags(0x00000400u) == ANOX_MAT_WOOD);
+    CHECK(Anox_MaterialFromSurfFlags(0x00000800u) == ANOX_MAT_METAL);
+    CHECK(Anox_MaterialFromSurfFlags(0x00001000u) == ANOX_MAT_STONE);
+    CHECK(Anox_MaterialFromSurfFlags(SURF_WARP) == ANOX_MAT_WATER);
+    CHECK(Anox_MaterialFromSurfFlags(0u) == ANOX_MAT_DEFAULT);
     return 0;
 }
 

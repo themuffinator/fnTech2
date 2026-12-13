@@ -3030,6 +3030,58 @@ void GL_R_AttachRawGlowmap(image_t *base, int width, int height, const byte *glo
     Z_Free(copy);
 }
 
+void GL_R_AttachGlowmapFile(image_t *base, const char *path)
+{
+    extern cvar_t *gl_shaders;
+    if (!base || !path || !path[0] || !r_glowmaps || !r_glowmaps->integer) {
+        return;
+    }
+    if (!gl_shaders || !gl_shaders->integer) {
+        return;
+    }
+    if (base->texnum2) {
+        return;
+    }
+
+    char normalized[MAX_QPATH];
+    size_t len = FS_NormalizePathBuffer(normalized, path, sizeof(normalized));
+    if (len == 0 || len >= sizeof(normalized)) {
+        return;
+    }
+
+    const char *ext = COM_FileExtension(normalized);
+    if (!ext || ext[0] != '.' || !ext[1]) {
+        return;
+    }
+
+    imageformat_t fmt = IM_MAX;
+    for (int i = 0; i < IM_MAX; i++) {
+        if (!Q_stricmp(ext + 1, img_loaders[i].ext)) {
+            fmt = (imageformat_t)i;
+            break;
+        }
+    }
+    if (fmt == IM_MAX) {
+        return;
+    }
+
+    image_t temporary = {
+        .type = base->type,
+        .flags = (base->flags & IF_REPEAT) | IF_TURBULENT | IF_KEEP_EXTENSION | IF_OPTIONAL,
+        .baselen = (uint8_t)(ext - normalized),
+    };
+    Q_strlcpy(temporary.name, normalized, sizeof(temporary.name));
+
+    byte *glow_pic = NULL;
+    if (try_image_format(fmt, &temporary, &glow_pic) < 0 || !glow_pic) {
+        return;
+    }
+
+    IMG_Load(&temporary, glow_pic);
+    base->texnum2 = temporary.texnum;
+    Z_Free(glow_pic);
+}
+
 void GL_R_UnregisterImage(qhandle_t handle)
 {
     if (!handle)

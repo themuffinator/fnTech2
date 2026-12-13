@@ -1396,10 +1396,7 @@ void GL_LoadWorld(const char *name)
                 }
                 if (info->image != R_NOTEXTURE) {
                     if (mt->ext_glow_path[0]) {
-                        image_t *gimg = IMG_Find(mt->ext_glow_path, IT_WALL, IF_REPEAT | IF_KEEP_EXTENSION | IF_OPTIONAL);
-                        if (gimg && gimg != R_NOTEXTURE) {
-                            info->image->texnum2 = gimg->texnum;
-                        }
+                        GL_R_AttachGlowmapFile(info->image, mt->ext_glow_path);
                     } else if (mt->glow_rgba) {
                         GL_R_AttachRawGlowmap(info->image, mt->width, mt->height, mt->glow_rgba);
                     }

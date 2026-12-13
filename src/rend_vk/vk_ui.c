@@ -2714,7 +2714,8 @@ static bool VK_UI_LoadPcxRgba(const byte *raw_data, size_t raw_len,
 
     const dpcx_t *pcx = (const dpcx_t *)raw_data;
     if (pcx->manufacturer != 10 || pcx->version != 5 ||
-        pcx->encoding != 1 || pcx->bits_per_pixel != 8 || pcx->color_planes != 1) {
+        pcx->encoding != 1 || pcx->bits_per_pixel != 8 ||
+        (pcx->color_planes != 1 && pcx->color_planes != 3)) {
         return false;
     }
 
@@ -2722,10 +2723,64 @@ static bool VK_UI_LoadPcxRgba(const byte *raw_data, size_t raw_len,
     int height = (LittleShort(pcx->ymax) - LittleShort(pcx->ymin)) + 1;
     int scan = LittleShort(pcx->bytes_per_line);
 
-    int max_w = Com_GameIsKingpin() ? VK_UI_MAX_TEXTURE_SIZE : 640;
-    int max_h = Com_GameIsKingpin() ? VK_UI_MAX_TEXTURE_SIZE : 480;
-    if (width < 1 || height < 1 || width > max_w || height > max_h || scan < width) {
+    int max_w = (Com_GameIsKingpin() || pcx->color_planes == 3) ? VK_UI_MAX_TEXTURE_SIZE : 640;
+    int max_h = (Com_GameIsKingpin() || pcx->color_planes == 3) ? VK_UI_MAX_TEXTURE_SIZE : 480;
+    if (width < 1 || height < 1 || width > max_w || height > max_h ||
+        scan < width || scan > VK_UI_MAX_TEXTURE_SIZE) {
         return false;
+    }
+
+    const byte *raw = pcx->data;
+    const byte *end = raw_data + raw_len;
+
+    if (pcx->color_planes == 3) {
+        size_t rgba_bytes;
+        if (!VK_UI_TextureByteSize(width, height, sizeof(uint32_t), &rgba_bytes)) {
+            return false;
+        }
+        int scanline_len = scan * 3;
+        byte *scanline = malloc((size_t)scanline_len);
+        byte *rgba = malloc(rgba_bytes);
+        if (!scanline || !rgba) {
+            free(scanline);
+            free(rgba);
+            return false;
+        }
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < scanline_len;) {
+                if (raw >= end) {
+                    free(scanline);
+                    free(rgba);
+                    return false;
+                }
+                int data_byte = *raw++;
+                int run_length = 1;
+                if ((data_byte & 0xC0) == 0xC0) {
+                    run_length = data_byte & 0x3F;
+                    if (x + run_length > scanline_len || raw >= end) {
+                        free(scanline);
+                        free(rgba);
+                        return false;
+                    }
+                    data_byte = *raw++;
+                }
+                while (run_length--) {
+                    scanline[x++] = (byte)data_byte;
+                }
+            }
+            byte *dst = rgba + (size_t)y * (size_t)width * 4u;
+            for (int x = 0; x < width; x++, dst += 4) {
+                dst[0] = scanline[x];
+                dst[1] = scanline[x + scan];
+                dst[2] = scanline[x + scan * 2];
+                dst[3] = 255;
+            }
+        }
+        free(scanline);
+        *out_w = width;
+        *out_h = height;
+        *out_rgba = rgba;
+        return true;
     }
 
     size_t indexed_bytes;
@@ -2737,9 +2792,6 @@ static bool VK_UI_LoadPcxRgba(const byte *raw_data, size_t raw_len,
     if (!indexed) {
         return false;
     }
-
-    const byte *raw = pcx->data;
-    const byte *end = raw_data + raw_len;
 
     for (int y = 0; y < height; y++) {
         uint8_t *dst = indexed + (size_t)y * (size_t)width;
@@ -2919,7 +2971,7 @@ static imageflags_t VK_UI_EncodedImageFlags(const char *path,
     return IF_NONE;
 }
 
-static bool VK_UI_LoadRgbaFromFile(const char *path, bool alpha_key_zero,
+static bool VK_UI_LoadRgbaFromFile(const char *path, imagetype_t type, bool alpha_key_zero,
                                    int *out_w, int *out_h,
                                    byte **out_rgba, imageflags_t *out_flags);
 
@@ -2973,7 +3025,7 @@ static bool anox_vk_atd_load_rgba(const char *vpath, byte **out_rgba, int *out_w
         FS_NormalizePath(cand);
         const char *cext = VK_UI_PathExtension(cand);
         if (!cext || Q_stricmp(cext, ".atd") != 0) {
-            if (VK_UI_LoadRgbaFromFile(cand, false, out_w, out_h, out_rgba, NULL)) {
+            if (VK_UI_LoadRgbaFromFile(cand, IT_WALL, false, out_w, out_h, out_rgba, NULL)) {
                 return true;
             }
         }
@@ -2982,7 +3034,7 @@ static bool anox_vk_atd_load_rgba(const char *vpath, byte **out_rgba, int *out_w
         for (size_t e = 0; e < q_countof(alt_exts); e++) {
             char alt[MAX_QPATH];
             if (Q_snprintf(alt, sizeof(alt), "%s%s", stem, alt_exts[e]) < sizeof(alt) &&
-                VK_UI_LoadRgbaFromFile(alt, false, out_w, out_h, out_rgba, NULL)) {
+                VK_UI_LoadRgbaFromFile(alt, IT_WALL, false, out_w, out_h, out_rgba, NULL)) {
                 return true;
             }
         }
@@ -2990,7 +3042,7 @@ static bool anox_vk_atd_load_rgba(const char *vpath, byte **out_rgba, int *out_w
     return false;
 }
 
-static bool VK_UI_LoadRgbaFromFile(const char *path, bool alpha_key_zero,
+static bool VK_UI_LoadRgbaFromFile(const char *path, imagetype_t type, bool alpha_key_zero,
                                    int *out_w, int *out_h,
                                    byte **out_rgba, imageflags_t *out_flags)
 {
@@ -3016,8 +3068,7 @@ static bool VK_UI_LoadRgbaFromFile(const char *path, bool alpha_key_zero,
 
     const char *ext = VK_UI_PathExtension(path);
     if (ext && !Q_stricmp(ext, ".pcx")) {
-        bool alpha_key = !Q_strncasecmp(path, "pics/", 5) ||
-                         !Q_strncasecmp(path, "sprites/", 8);
+        bool alpha_key = (type == IT_PIC || type == IT_SPRITE);
         if (VK_UI_LoadPcxRgba(file_data, (size_t)file_len, alpha_key, &width, &height, &native_rgba)) {
             FS_FreeFile(file_data);
             *out_w = width;
@@ -3403,7 +3454,8 @@ static void VK_UI_ReadPalettedDimensions(const char *path, bool is_wal, bool is_
     }
 }
 
-static bool VK_UI_LoadImageData(const char *normalized_name, imageflags_t req_flags,
+static bool VK_UI_LoadImageData(const char *normalized_name, imagetype_t type,
+                                imageflags_t req_flags,
                                 bool alpha_key_zero,
                                 int *out_w, int *out_h,
                                 int *out_logical_w, int *out_logical_h,
@@ -3413,7 +3465,7 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imageflags_t req_fl
         *out_flags = IF_NONE;
     }
     if (req_flags & IF_KEEP_EXTENSION) {
-        if (VK_UI_LoadRgbaFromFile(normalized_name, alpha_key_zero, out_w, out_h, out_rgba,
+        if (VK_UI_LoadRgbaFromFile(normalized_name, type, alpha_key_zero, out_w, out_h, out_rgba,
                                    out_flags)) {
             if (out_logical_w)
                 *out_logical_w = *out_w;
@@ -3443,7 +3495,7 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imageflags_t req_fl
                 if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), hr4_exts[i])) {
                     continue;
                 }
-                if (VK_UI_LoadRgbaFromFile(candidate, alpha_key_zero, out_w, out_h, out_rgba, out_flags)) {
+                if (VK_UI_LoadRgbaFromFile(candidate, type, alpha_key_zero, out_w, out_h, out_rgba, out_flags)) {
                     int lw = max(1, *out_w / 4);
                     int lh = max(1, *out_h / 4);
                     Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);
@@ -3464,7 +3516,7 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imageflags_t req_fl
             if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), anox_exts[i])) {
                 continue;
             }
-            if (VK_UI_LoadRgbaFromFile(candidate, alpha_key_zero, out_w, out_h, out_rgba, out_flags)) {
+            if (VK_UI_LoadRgbaFromFile(candidate, type, alpha_key_zero, out_w, out_h, out_rgba, out_flags)) {
                 if (out_logical_w)
                     *out_logical_w = *out_w;
                 if (out_logical_h)
@@ -3486,7 +3538,7 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imageflags_t req_fl
                 continue;
             }
 
-            if (VK_UI_LoadRgbaFromFile(candidate, alpha_key_zero, out_w, out_h, out_rgba,
+            if (VK_UI_LoadRgbaFromFile(candidate, type, alpha_key_zero, out_w, out_h, out_rgba,
                                        out_flags)) {
                 int lw = *out_w;
                 int lh = *out_h;
@@ -3502,7 +3554,7 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imageflags_t req_fl
         }
     }
 
-    if (VK_UI_LoadRgbaFromFile(normalized_name, alpha_key_zero, out_w, out_h, out_rgba,
+    if (VK_UI_LoadRgbaFromFile(normalized_name, type, alpha_key_zero, out_w, out_h, out_rgba,
                                out_flags)) {
         int lw = *out_w;
         int lh = *out_h;
@@ -3529,7 +3581,7 @@ static bool VK_UI_LoadImageData(const char *normalized_name, imageflags_t req_fl
             continue;
         }
 
-        if (VK_UI_LoadRgbaFromFile(candidate, alpha_key_zero, out_w, out_h, out_rgba,
+        if (VK_UI_LoadRgbaFromFile(candidate, type, alpha_key_zero, out_w, out_h, out_rgba,
                                    out_flags)) {
             int lw = *out_w;
             int lh = *out_h;
@@ -3567,12 +3619,12 @@ static bool VK_UI_LoadGlowmapData(const char *canonical_name,
         if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), override_exts[i])) {
             continue;
         }
-        if (VK_UI_LoadRgbaFromFile(candidate, false, out_w, out_h, out_rgba, NULL)) {
+        if (VK_UI_LoadRgbaFromFile(candidate, IT_WALL, false, out_w, out_h, out_rgba, NULL)) {
             return true;
         }
     }
 
-    return VK_UI_LoadRgbaFromFile(canonical_name, false, out_w, out_h, out_rgba,
+    return VK_UI_LoadRgbaFromFile(canonical_name, IT_WALL, false, out_w, out_h, out_rgba,
                                   NULL);
 }
 
@@ -3600,9 +3652,9 @@ static qhandle_t VK_UI_CreateImage(const char *name, imagetype_t type, imageflag
     }
 
     if (image->transparent) {
-        image->flags |= IF_TRANSPARENT;
+        image->flags = (image->flags & ~IF_OPAQUE) | IF_TRANSPARENT;
     } else {
-        image->flags |= IF_OPAQUE;
+        image->flags = (image->flags & ~IF_TRANSPARENT) | IF_OPAQUE;
     }
 
     byte *saturation_rgba = NULL;
@@ -5058,7 +5110,7 @@ qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t f
 
     bool alpha_key_zero = (type == IT_PIC || type == IT_FONT ||
                            type == IT_SPRITE || (flags & IF_TRANSPARENT));
-    if (!VK_UI_LoadImageData(normalized, flags, alpha_key_zero, &width, &height,
+    if (!VK_UI_LoadImageData(normalized, type, flags, alpha_key_zero, &width, &height,
                              &logical_width, &logical_height,
                              &rgba, &loaded_flags)) {
         if (optional_or_2d) {

@@ -119,5 +119,6 @@ qhandle_t GL_R_RegisterImage(const char *name, imagetype_t type, imageflags_t fl
 qhandle_t GL_R_RegisterRawImage(const char *name, int width, int height, byte *pic,
                                 imagetype_t type, imageflags_t flags);
 void GL_R_AttachRawGlowmap(image_t *base, int width, int height, const byte *glow_rgba);
+void GL_R_AttachGlowmapFile(image_t *base, const char *path);
 void GL_R_UnregisterImage(qhandle_t handle);
 bool GL_R_GetPicSize(int *w, int *h, qhandle_t pic);
