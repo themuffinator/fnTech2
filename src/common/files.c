@@ -38,6 +38,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "format/pak.h"
 #include "format/sin.h"
 #include "format/daikatana.h"
+#include "format/anachronox.h"
 #include "q1/q1_server.h"
 
 #include <fcntl.h>
@@ -137,6 +138,7 @@ typedef enum {
     FS_REAL,
     FS_PAK,
     FS_DKMEM,
+    FS_ADAT,
     FS_BUILTIN,
 #if USE_ZLIB
     FS_ZIP,
@@ -158,6 +160,8 @@ typedef struct packfile_s {
     int64_t     filelen;
     int64_t     dk_complen;
     bool        dk_compressed;
+    int64_t     adat_complen;
+    bool        adat_compressed;
 #if USE_ZLIB
     int64_t     complen;
     uint16_t    compmtd;    // compression method, 0 (stored) or Z_DEFLATED
@@ -197,6 +201,7 @@ typedef struct {
     packfile_t  *entry;     // pack entry this handle is tied to
     pack_t      *pack;      // points to the pack entry is from
     byte        *dk_buf;    // lazily decompressed buffer for FS_DKMEM
+    byte        *adat_buf;  // lazily decompressed buffer for FS_ADAT
     int         error;      // stream error indicator from read/write operation
     int64_t     position;   // reading position for FS_PAK/FS_ZIP/FS_BUILTIN
     int64_t     length;     // total cached file length
@@ -536,6 +541,7 @@ int64_t FS_Tell(qhandle_t f)
         return ret;
     case FS_PAK:
     case FS_DKMEM:
+    case FS_ADAT:
     case FS_BUILTIN:
         return file->position;
 #if USE_ZLIB
@@ -624,6 +630,7 @@ int FS_Seek(qhandle_t f, int64_t offset, int whence)
     case FS_PAK:
         return seek_pak_file(file, offset, whence);
     case FS_DKMEM:
+    case FS_ADAT:
     case FS_BUILTIN:
         return seek_builtin_file(file, offset, whence);
 #if USE_ZLIB
@@ -720,9 +727,14 @@ int FS_CloseFile(qhandle_t f)
         break;
     case FS_PAK:
     case FS_DKMEM:
+    case FS_ADAT:
         if (file->dk_buf) {
             Z_Free(file->dk_buf);
             file->dk_buf = NULL;
+        }
+        if (file->adat_buf) {
+            Z_Free(file->adat_buf);
+            file->adat_buf = NULL;
         }
         if (IS_UNIQUE(file)) {
             fclose(file->fp);
@@ -1248,12 +1260,15 @@ static int64_t open_from_pack(file_t *file, pack_t *pack, packfile_t *entry)
     file->entry = entry;
     file->pack = pack;
     file->dk_buf = NULL;
+    file->adat_buf = NULL;
     file->error = Q_ERR_SUCCESS;
     file->position = 0;
     file->length = entry->filelen;
 
     if (pack->type == FS_PAK && entry->dk_compressed) {
         file->type = FS_DKMEM;
+    } else if (pack->type == FS_PAK && entry->adat_compressed) {
+        file->type = FS_ADAT;
     }
 
 #if USE_ZLIB
@@ -1568,6 +1583,52 @@ static int read_dkmem_file(file_t *file, void *buf, size_t len)
     return (int)len;
 }
 
+static int read_adat_file(file_t *file, void *buf, size_t len)
+{
+    packfile_t *entry = file->entry;
+
+    Q_assert(file->position <= file->length);
+
+    if (!file->adat_buf && file->length > 0) {
+        if (entry->adat_complen <= 0 || entry->adat_complen > MAX_LOADFILE ||
+            file->length > MAX_LOADFILE) {
+            file->error = Q_ERR_INVALID_FORMAT;
+            return file->error;
+        }
+
+        byte *comp = FS_AllocTempMem((size_t)entry->adat_complen);
+        if (os_fseek(file->fp, entry->filepos, SEEK_SET)) {
+            FS_FreeTempMem(comp);
+            file->error = Q_ERRNO;
+            return file->error;
+        }
+        if (fread(comp, 1, (size_t)entry->adat_complen, file->fp) != (size_t)entry->adat_complen) {
+            FS_FreeTempMem(comp);
+            file->error = FS_ERR_READ(file->fp);
+            return file->error;
+        }
+
+        byte *decomp = FS_Malloc((size_t)file->length);
+        bool ok = Anox_DecompressZlib(comp, (size_t)entry->adat_complen,
+                                      decomp, (size_t)file->length);
+        FS_FreeTempMem(comp);
+        if (!ok) {
+            Z_Free(decomp);
+            file->error = Q_ERR_INFLATE_FAILED;
+            return file->error;
+        }
+        file->adat_buf = decomp;
+    }
+
+    len = min(len, (size_t)(file->length - file->position));
+    if (!len)
+        return 0;
+
+    memcpy(buf, file->adat_buf + file->position, len);
+    file->position += len;
+    return (int)len;
+}
+
 static int read_pak_file(file_t *file, void *buf, size_t len)
 {
     size_t result;
@@ -1657,6 +1718,8 @@ int FS_Read(void *buf, size_t len, qhandle_t f)
         return read_pak_file(file, buf, len);
     case FS_DKMEM:
         return read_dkmem_file(file, buf, len);
+    case FS_ADAT:
+        return read_adat_file(file, buf, len);
     case FS_BUILTIN:
         return read_builtin_file(file, buf, len);
 #if USE_ZLIB
@@ -2731,6 +2794,134 @@ fail1:
     return NULL;
 }
 
+// Loads an Anachronox ADAT (.dat) archive file.
+static pack_t *load_adat_file(const char *packfile)
+{
+    byte            header[ANOX_ADAT_HEADER_SIZE];
+    byte            *raw_dir = NULL;
+    uint32_t        dirofs = 0, dirlen = 0, num_files = 0;
+    packfile_t      *file;
+    char            *name;
+    size_t          names_len = 0;
+    pack_t          *pack = NULL;
+    int64_t         file_size;
+    FILE            *fp;
+
+    fp = fopen(packfile, "rb");
+    if (!fp) {
+        Com_SetLastError(Q_ErrorString(Q_ERRNO));
+        return NULL;
+    }
+
+    if (os_fseek(fp, 0, SEEK_END)) {
+        Com_SetLastError("Seeking to end failed");
+        goto fail1;
+    }
+    file_size = os_ftell(fp);
+    if (file_size < (int64_t)ANOX_ADAT_HEADER_SIZE || os_fseek(fp, 0, SEEK_SET)) {
+        Com_SetLastError("Reading ADAT header failed");
+        goto fail1;
+    }
+    if (fread(header, 1, sizeof(header), fp) != sizeof(header)) {
+        Com_SetLastError("Reading ADAT header failed");
+        goto fail1;
+    }
+    if (!Anox_ValidateAdatHeader(header, (uint64_t)file_size, &dirofs, &dirlen, &num_files)) {
+        Com_SetLastError("Invalid ADAT archive header");
+        goto fail1;
+    }
+    if (num_files > MAX_FILES_IN_PACK) {
+        Com_SetLastError("Too many files in ADAT archive");
+        goto fail1;
+    }
+    if (os_fseek(fp, (int64_t)dirofs, SEEK_SET)) {
+        Com_SetLastError("Seeking to ADAT directory failed");
+        goto fail1;
+    }
+
+    raw_dir = FS_AllocTempMem(dirlen);
+    if (fread(raw_dir, 1, dirlen, fp) != dirlen) {
+        Com_SetLastError("Reading ADAT directory failed");
+        goto fail2;
+    }
+
+    const char *vprefix = Anox_AdatVirtualPrefix(packfile);
+    size_t vprefix_len = vprefix ? strlen(vprefix) : 0;
+
+    unsigned valid_count = 0;
+    for (uint32_t i = 0; i < num_files; i++) {
+        anox_adat_entry_t entry;
+        if (!Anox_ParseAdatEntry(raw_dir + (size_t)i * ANOX_ADAT_ENTRY_SIZE,
+                                 (uint64_t)file_size, &entry)) {
+            Com_SetLastError("Corrupt ADAT directory entry");
+            goto fail2;
+        }
+        bool add_prefix = vprefix && vprefix_len > 0 &&
+                          Q_stricmpn(entry.name, vprefix, vprefix_len) != 0;
+        size_t full_len = (add_prefix ? vprefix_len : 0) + strlen(entry.name);
+        if (full_len >= 255)
+            continue;
+        names_len += full_len + 1;
+        valid_count++;
+    }
+
+    if (valid_count == 0) {
+        Com_SetLastError("Empty ADAT archive");
+        goto fail2;
+    }
+
+    pack = pack_alloc(fp, FS_PAK, packfile, valid_count, names_len);
+    file = pack->files;
+    name = pack->names;
+    for (uint32_t i = 0; i < num_files; i++) {
+        anox_adat_entry_t entry;
+        if (!Anox_ParseAdatEntry(raw_dir + (size_t)i * ANOX_ADAT_ENTRY_SIZE,
+                                 (uint64_t)file_size, &entry))
+            continue;
+        bool add_prefix = vprefix && vprefix_len > 0 &&
+                          Q_stricmpn(entry.name, vprefix, vprefix_len) != 0;
+        size_t elen = strlen(entry.name);
+        size_t full_len = (add_prefix ? vprefix_len : 0) + elen;
+        if (full_len >= 255)
+            continue;
+
+        if (add_prefix) {
+            memcpy(name, vprefix, vprefix_len);
+            memcpy(name + vprefix_len, entry.name, elen);
+        } else {
+            memcpy(name, entry.name, elen);
+        }
+        name[full_len] = 0;
+
+        file->namelen = FS_NormalizePath(name);
+        file->nameofs = (uint32_t)(name - pack->names);
+        name += file->namelen + 1;
+
+        file->filepos = entry.filepos;
+        file->filelen = entry.uncomp_len;
+        file->adat_complen = entry.comp_len;
+        file->adat_compressed = (entry.comp_len > 0u);
+#if USE_ZLIB
+        file->complen = file->adat_compressed ? file->adat_complen : file->filelen;
+        file->compmtd = 0;
+        file->coherent = true;
+#endif
+        file++;
+    }
+
+    pack_calc_hashes(pack);
+    FS_DPrintf("%s (ADAT): %u files, %u hash\n",
+               packfile, pack->num_files, pack->hash_size);
+    FS_FreeTempMem(raw_dir);
+    return pack;
+
+fail2:
+    FS_FreeTempMem(raw_dir);
+fail1:
+    fclose(fp);
+    return NULL;
+}
+
 // Loads the built-in "pak".
 static pack_t *load_builtin_file(void)
 {
@@ -3165,6 +3356,8 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
         list.filter = ".pak;.pk3;.zip";
     else if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_SIN))
         list.filter = ".sin;.pak;.pkz";
+    else if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_ADAT))
+        list.filter = ".dat;.pak;.pkz";
     else if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_PK3))
         list.filter = ".pak;.pk3";
     else
@@ -3172,6 +3365,8 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
 #else
     if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_SIN))
         list.filter = ".sin;.pak";
+    else if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_ADAT))
+        list.filter = ".dat;.pak";
     else
         list.filter = ".pak";
 #endif
@@ -3194,6 +3389,9 @@ static void add_game_dir(unsigned mode, const char *base, const char *game, bool
             Com_EPrintf("%s: refusing oversize path\n", __func__);
             continue;
         }
+        if (len > 4 && !Q_stricmp(path + len - 4, ".dat"))
+            pack = load_adat_file(path);
+        else
 #if USE_ZLIB
         if (len > 4 && (!Q_stricmp(path + len - 4, ".pkz") || !Q_stricmp(path + len - 4, ".pk3") || is_q1_zip))
             pack = load_zip_file(path);
@@ -4419,7 +4617,7 @@ static bool fs_mod_dir_is_reserved(const char *name)
         "saves", "save", "screenshots", "scrnshot", "demos", "configs",
         "logs", "cache", "navcache", "navdata", "bots", "bin",
         "drivers", "gamespy", "help", "music", "sponsors", "user",
-        "dlls", "install"
+        "dlls", "install", "plugins", "miles"
     };
     const char *base = FS_BaseGame();
 
@@ -4436,6 +4634,8 @@ static bool fs_mod_dir_is_reserved(const char *name)
     if (Q_stricmp(base, "main") && !Q_stricmp(name, "main"))
         return true;
     if (Q_stricmp(base, "base") && !Q_stricmp(name, "base"))
+        return true;
+    if (Q_stricmp(base, "anoxdata") && !Q_stricmp(name, "anoxdata"))
         return true;
     return false;
 }
@@ -4854,6 +5054,18 @@ static bool fs_dir_has_profile_data(const char *dir, int rerelease_mode)
         if (Q_snprintf(probe, sizeof(probe), "%s/%s/pak1.pak", dir, profile->base_game) < sizeof(probe) &&
             fs_real_path_exists(probe)) {
             return true;
+        }
+    }
+
+    if (profile && (profile->archive_flags & FNTECH2_ARCHIVE_ADAT)) {
+        static const char *const dat_probes[] = {
+            "maps.dat", "MAPS.dat", "models.dat", "MODELS.dat", "textures.dat", "TEXTURES.dat"
+        };
+        for (size_t i = 0; i < q_countof(dat_probes); i++) {
+            if (Q_snprintf(probe, sizeof(probe), "%s/%s/%s", dir, profile->base_game, dat_probes[i]) < sizeof(probe) &&
+                fs_real_path_exists(probe)) {
+                return true;
+            }
         }
     }
 

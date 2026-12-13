@@ -568,6 +568,8 @@ void OGG_Play(void)
             /* opened directly from .pk3 archive */
         } else if (Com_GameIsSiN() && ogg_play_q1_vfs(s)) {
             /* opened directly from .sin archive / .mus script */
+        } else if (Com_GameIsAnachronox() && ogg_play_q1_vfs(s)) {
+            /* opened directly from Anachronox music/ or VFS */
         } else {
             Com_DPrintf("No such track: %s\n", s);
         }

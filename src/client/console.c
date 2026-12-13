@@ -718,6 +718,18 @@ void Con_RegisterMedia(void)
         return;
     }
 
+    if (Com_GameIsAnachronox()) {
+        con.charsetImage = R_RegisterFont("conchars");
+        if (!con.charsetImage) {
+            con.charsetImage = R_RegisterFont("/fonts/default.tga");
+        }
+        con.backImage = R_RegisterImage("graphics/anoxstartup.png", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+        if (!con.backImage) {
+            con.backImage = R_RegisterImage("graphics/menu/loading1.tga", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
+        }
+        return;
+    }
+
     con.charsetImage = R_RegisterFont(con_font->string);
     if (!con.charsetImage) {
         if (strcmp(con_font->string, con_font->default_string)) {

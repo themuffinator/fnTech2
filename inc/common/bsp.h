@@ -340,6 +340,7 @@ typedef struct {
     bool            is_dk_bsp;  // Daikatana IBSP v41 format
     uint32_t        *dk_surf_flags; // numtexinfo raw Daikatana SURF_* flags
     vec3_t          *dk_surf_colors; // numtexinfo RGB colors from lump 19
+    bool            is_anox_bsp; // Anachronox IBSP v38
 
     struct q1_bsp_data_s *q1_data; // non-NULL for Quake 1 BSP29/BSP2/2PSB
 

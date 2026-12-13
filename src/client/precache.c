@@ -259,6 +259,16 @@ void CL_LoadClientinfo(clientinfo_t *ci, const char *s)
         return;
     }
 
+    if (Com_GameIsAnachronox()) {
+        ci->model = 0;
+        ci->skin = 0;
+        ci->weaponmodel[0] = 0;
+        ci->icon_name[0] = 0;
+        Q_strlcpy(ci->model_name, model_name, sizeof(ci->model_name));
+        Q_strlcpy(ci->skin_name, skin_name, sizeof(ci->skin_name));
+        return;
+    }
+
     // model file
     Q_concat(model_filename, sizeof(model_filename),
              "players/", model_name, "/tris.md2");

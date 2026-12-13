@@ -43,6 +43,7 @@ const fntech2_game_title_t g_titles[] = {
     { FNTECH2_TITLE_SIN,              "sin",         "SiN" },
     { FNTECH2_TITLE_HERETIC2,         "heretic2",    "Heretic II" },
     { FNTECH2_TITLE_DAIKATANA,        "daikatana",   "Daikatana" },
+    { FNTECH2_TITLE_ANACHRONOX,       "anachronox",  "Anachronox" },
 };
 
 const fntech2_game_profile_t g_profiles[] = {
@@ -510,6 +511,37 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_arch           */ "any",
         /* protocols_summary         */ "36 (fnTech2 Q2PRO extended v2 on UDP 27992 & .dm2 demos); closed-source retail Daikatana wire open",
         /* status_summary            */ "Playable (x64/x86 clean-room runtime, 72-byte DK PAK, IBSP v41, WAL v3, BMP, DKM v1/v2, OpenGL & Vulkan)",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_ANACHRONOX,
+        /* title_id                  */ FNTECH2_TITLE_ANACHRONOX,
+        /* key                       */ "anachronox",
+        /* aliases                   */ { "anox", "anoxdata", nullptr, nullptr },
+        /* title                     */ "Anachronox",
+        /* base_game                 */ "anoxdata",
+        /* config_file               */ "fntech2_anachronox.cfg",
+        /* server_config_file        */ "fntech2_anachronox_server.cfg",
+        /* steam_app_id              */ "242940",
+        /* steam_install_dir         */ "Anachronox",
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_STEAM_APP,
+        /* module_abi                */ FNTECH2_MODULE_ABI_ANACHRONOX,
+        /* install_marker            */ FNTECH2_MARKER_ANACHRONOX,
+        /* archive_flags             */ FNTECH2_ARCHIVE_ADAT | FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PKZ,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_ANACHRONOX,
+        /* preferred_protocol        */ 36,
+        /* max_clients               */ 16,
+        /* max_edicts                */ 8192,
+        /* max_models                */ 8192,
+        /* max_sounds                */ 2048,
+        /* max_images                */ 2048,
+        /* max_stats                 */ 64,
+        /* single_player_only        */ true,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "builtin",
+        /* retail_win_arch           */ "any",
+        /* protocols_summary         */ "36 (Q2PRO extended loopback / clean-room built-in Anachronox runtime)",
+        /* status_summary            */ "Playable (clean-room GPL built-in runtime on x64/x86, ADAT .dat archives, IBSP v38, MD2 v15, MDA1, ATD1, OpenGL & Vulkan)",
     },
 };
 
@@ -1926,6 +1958,155 @@ int Heretic2ArchiveGroup(const char *filename, unsigned long &out_num)
     return 3; // *.pkz overrides
 }
 
+/*
+ * Bounded ADAT (Anachronox .dat) directory reader.
+ * Layout: 16-byte header ("ADAT", uint32 dirofs, uint32 dirlen, uint32 version == 9)
+ * followed by 144-byte entries (char name[128], uint32 ofs, uint32 uncomp, uint32 comp, uint32 hash).
+ */
+bool ReadAdatDirectory(const stdfs::path &path, std::vector<ArchiveEntryInfo> &out)
+{
+    out.clear();
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const std::streamoff end = file.tellg();
+    if (!file || end < 16 || end > static_cast<std::streamoff>(UINT32_MAX)) {
+        return false;
+    }
+    const uint32_t file_size = static_cast<uint32_t>(end);
+    unsigned char header[16];
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char *>(header), sizeof(header))) {
+        return false;
+    }
+    if (header[0] != 'A' || header[1] != 'D' || header[2] != 'A' || header[3] != 'T') {
+        return false;
+    }
+    const uint32_t dir_ofs = LE32(header + 4);
+    const uint32_t dir_len = LE32(header + 8);
+    const uint32_t version = LE32(header + 12);
+    if (version != 9u || dir_len == 0 || (dir_len % 144u) != 0 || dir_len > 32u * 1024u * 1024u) {
+        return false;
+    }
+    if (static_cast<uint64_t>(dir_ofs) + dir_len > file_size) {
+        return false;
+    }
+    const uint32_t count = dir_len / 144u;
+    if (count == 0 || count > 65535u) {
+        return false;
+    }
+    std::vector<unsigned char> dir(dir_len);
+    file.seekg(static_cast<std::streamoff>(dir_ofs));
+    if (!file.read(reinterpret_cast<char *>(dir.data()), static_cast<std::streamsize>(dir_len))) {
+        return false;
+    }
+    out.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        const unsigned char *rec = dir.data() + static_cast<size_t>(i) * 144u;
+        const uint32_t entry_ofs = LE32(rec + 128);
+        const uint32_t uncomp_len = LE32(rec + 132);
+        const uint32_t comp_len = LE32(rec + 136);
+        const uint32_t stored_len = comp_len > 0u ? comp_len : uncomp_len;
+        if (static_cast<uint64_t>(entry_ofs) + stored_len > file_size) {
+            return false;
+        }
+        size_t nlen = 0;
+        while (nlen < 128u && rec[nlen] != '\0') {
+            ++nlen;
+        }
+        if (nlen == 0) {
+            continue;
+        }
+        std::string raw(reinterpret_cast<const char *>(rec), nlen);
+        out.push_back({ NormalizeLowerAscii(raw), uncomp_len, LE32(rec + 140) });
+    }
+    return !out.empty();
+}
+
+/*
+ * Classify an Anachronox `anoxdata/` directory.
+ * Checks canonical ADAT `.dat` archives (`MAPS.dat`, `MODELS.dat`, `TEXTURES.dat`,
+ * `GRAPHICS.dat`, `GAMEFLOW.dat`, `OBJECTS.dat`, `SOUND.dat`, etc.) and distinctive
+ * loose configs/markers (`configs/anox.cfg`, `models/entity.dat`, `textures/textureinfo.dat`).
+ */
+unsigned ClassifyAnachronoxDir(const stdfs::path &anox_dir)
+{
+    if (anox_dir.empty() || !IsDirectory(anox_dir)) {
+        return FNTECH2_MARKER_NONE;
+    }
+
+    bool saw_dat = false;
+    bool valid_adat = false;
+    bool has_anox_content = false;
+
+    std::error_code ec;
+    stdfs::directory_iterator it(anox_dir, stdfs::directory_options::skip_permission_denied, ec);
+    const stdfs::directory_iterator end;
+    for (unsigned seen = 0; !ec && it != end && seen < 128u; it.increment(ec), ++seen) {
+        if (!IsRegularFile(it->path())) {
+            continue;
+        }
+        const std::string leaf = it->path().filename().u8string();
+        if (!EndsWithIgnoreCase(leaf.c_str(), ".dat")) {
+            continue;
+        }
+        saw_dat = true;
+        std::vector<ArchiveEntryInfo> entries;
+        if (!ReadAdatDirectory(it->path(), entries)) {
+            continue;
+        }
+        valid_adat = true;
+        if (EqualsIgnoreCase(leaf.c_str(), "maps.dat") ||
+            EqualsIgnoreCase(leaf.c_str(), "models.dat") ||
+            EqualsIgnoreCase(leaf.c_str(), "textures.dat") ||
+            EqualsIgnoreCase(leaf.c_str(), "graphics.dat") ||
+            EqualsIgnoreCase(leaf.c_str(), "gameflow.dat") ||
+            EqualsIgnoreCase(leaf.c_str(), "objects.dat") ||
+            EqualsIgnoreCase(leaf.c_str(), "sound.dat") ||
+            EqualsIgnoreCase(leaf.c_str(), "scripts.dat") ||
+            EqualsIgnoreCase(leaf.c_str(), "battle.dat") ||
+            EqualsIgnoreCase(leaf.c_str(), "particles.dat")) {
+            has_anox_content = true;
+            break;
+        }
+        for (const auto &e : entries) {
+            if (EndsWithIgnoreCase(e.name.c_str(), ".bsp") ||
+                EndsWithIgnoreCase(e.name.c_str(), ".mda") ||
+                EndsWithIgnoreCase(e.name.c_str(), ".ape") ||
+                EndsWithIgnoreCase(e.name.c_str(), ".gdb") ||
+                e.name == "entity.dat" ||
+                e.name == "textureinfo.dat") {
+                has_anox_content = true;
+                break;
+            }
+        }
+        if (has_anox_content) {
+            break;
+        }
+    }
+
+    if (has_anox_content) {
+        return FNTECH2_MARKER_ANACHRONOX;
+    }
+
+    const stdfs::path configs_dir = ResolveCaseInsensitiveEntry(anox_dir, "configs", true);
+    if (!configs_dir.empty() && !ResolveCaseInsensitiveEntry(configs_dir, "anox.cfg", false).empty()) {
+        return FNTECH2_MARKER_ANACHRONOX;
+    }
+    const stdfs::path models_dir = ResolveCaseInsensitiveEntry(anox_dir, "models", true);
+    if (!models_dir.empty() && !ResolveCaseInsensitiveEntry(models_dir, "entity.dat", false).empty()) {
+        return FNTECH2_MARKER_ANACHRONOX;
+    }
+    const stdfs::path textures_dir = ResolveCaseInsensitiveEntry(anox_dir, "textures", true);
+    if (!textures_dir.empty() && !ResolveCaseInsensitiveEntry(textures_dir, "textureinfo.dat", false).empty()) {
+        return FNTECH2_MARKER_ANACHRONOX;
+    }
+
+    if (valid_adat) {
+        return FNTECH2_MARKER_ANACHRONOX;
+    }
+
+    return saw_dat ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
+}
+
 fntech2_detection_result_t MakeDetectionResult(fntech2_detection_status_t status,
                                                fntech2_detection_evidence_t evidence,
                                                const fntech2_game_profile_t *profile,
@@ -2192,6 +2373,9 @@ bool Com_GameManagerAllowsPak(const fntech2_game_profile_t *profile, const char 
     if (EndsWithIgnoreCase(filename, ".sin")) {
         return (profile->archive_flags & FNTECH2_ARCHIVE_SIN) != 0u;
     }
+    if (EndsWithIgnoreCase(filename, ".dat")) {
+        return (profile->archive_flags & FNTECH2_ARCHIVE_ADAT) != 0u;
+    }
     return false;
 }
 
@@ -2440,8 +2624,8 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
 
     case FNTECH2_MODULE_ABI_QUAKEC:
     case FNTECH2_MODULE_ABI_DAIKATANA:
-        // Quake 1 executes QuakeC bytecode (progs.dat) and Daikatana uses
-        // fnTech2's built-in architecture-neutral clean-room game runtime.
+    case FNTECH2_MODULE_ABI_ANACHRONOX:
+        // Architecture-independent VM / built-in GPL runtime: no native game DLL required.
         return false;
 
     case FNTECH2_MODULE_ABI_CLASSIC_V3:
@@ -2541,6 +2725,7 @@ bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *pro
                ((is_so || is_dylib) && (is_x64 || is_arm64 || is_x86));
     case FNTECH2_MODULE_ABI_QUAKEC:
     case FNTECH2_MODULE_ABI_DAIKATANA:
+    case FNTECH2_MODULE_ABI_ANACHRONOX:
         return is_dll || is_so || is_dylib;
     default:
         return false;
@@ -2678,6 +2863,13 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
             markers |= ClassifyDaikatanaDir(data_dir);
         }
 
+        // Anachronox uses anoxdata/, which never collides with Quake or Quake II mods;
+        // probe unconditionally so mixed roots report AMBIGUOUS.
+        const stdfs::path anox_dir = ResolveCaseInsensitiveEntry(root, "anoxdata", true);
+        if (!anox_dir.empty()) {
+            markers |= ClassifyAnachronoxDir(anox_dir);
+        }
+
         // Only probe standalone non-baseq2 titles when baseq2/ did not yield a
         // recognized installation so classic Quake II installs containing an
         // AQ2, D-Day, or Paintball 2 mod subfolder stay q2.
@@ -2778,7 +2970,7 @@ bool Com_ResolveGameProfileRequest(const char *requested,
     if (!found) {
         if (err_buf && err_size > 0) {
             std::snprintf(err_buf, err_size,
-                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2, kingpin, sin, heretic2, daikatana (or auto).",
+                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2, kingpin, sin, heretic2, daikatana, anachronox (or auto).",
                           requested);
         }
         return false;
@@ -2920,6 +3112,11 @@ bool Com_GameIsDaikatana(void)
     return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_DAIKATANA;
 }
 
+bool Com_GameIsAnachronox(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_ANACHRONOX;
+}
+
 unsigned Com_ProtocolFamilyForVersion(int protocol)
 {
     unsigned families = 0u;
@@ -2964,7 +3161,8 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
     case 3435:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_AQTION |
                     FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2 |
-                    FNTECH2_PROTO_FAMILY_HERETIC2 | FNTECH2_PROTO_FAMILY_DAIKATANA;
+                    FNTECH2_PROTO_FAMILY_HERETIC2 | FNTECH2_PROTO_FAMILY_DAIKATANA |
+                    FNTECH2_PROTO_FAMILY_ANACHRONOX;
         break;
     case 51:
         families |= FNTECH2_PROTO_FAMILY_HERETIC2;
@@ -2973,7 +3171,7 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_AQTION |
                     FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2 |
                     FNTECH2_PROTO_FAMILY_SIN | FNTECH2_PROTO_FAMILY_HERETIC2 |
-                    FNTECH2_PROTO_FAMILY_DAIKATANA;
+                    FNTECH2_PROTO_FAMILY_DAIKATANA | FNTECH2_PROTO_FAMILY_ANACHRONOX;
         break;
     case 41:
         families |= FNTECH2_PROTO_FAMILY_SIN;

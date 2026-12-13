@@ -14,7 +14,7 @@ releases, official mission packs `xatrix`/`rogue`/`ctf`, and community mods),
 II Test** (`q2-test`, October 1997 pre-release), **Quake II Rerelease** (`q2re`),
 **Gravity Bone** (`gravitybone`), **Thirty Flights of Loving** (`tfol`),
 **AQtion** (`aqtion`), **D-Day: Normandy** (`dday`), **Digital Paint:
-Paintball 2** (`paintball2`), **Kingpin: Life of Crime** (`kingpin`), **SiN / SiN Gold** (`sin`), **Heretic II** (`heretic2`), and **Daikatana** (`daikatana`). **`q2-test` has passed all four of its Windows x86
+Paintball 2** (`paintball2`), **Kingpin: Life of Crime** (`kingpin`), **SiN / SiN Gold** (`sin`), **Heretic II** (`heretic2`), **Daikatana** (`daikatana`), and **Anachronox** (`anachronox`). **`q2-test` has passed all four of its Windows x86
 compatibility gates and `q2re` has passed `6 / 8` Windows x64 gates, while
 unified sign-off across all initial profiles is still in progress.** Check the
 [compatibility ledger](fntech2/COMPATIBILITY.md) for observed evidence and open
@@ -30,8 +30,9 @@ gates.
 - [Getting Started](GETTING_STARTED.md) — installing, choosing a profile,
   setting `basedir` and `homedir`, console basics, and dedicated servers.
 - [Games Guide](GAMES.md) — `q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`, `heretic2`, and `daikatana` requirements,
-  native module architecture notes, and current compatibility status.
+  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`,
+  `heretic2`, `daikatana`, and `anachronox` requirements, native module
+  architecture notes, and current compatibility status.
 
 ## Building, releasing, and maintaining
 
@@ -86,6 +87,12 @@ gates.
   Vulkan, architecture-neutral clean-room GPL runtime & native HUD, 9-map
   official Demo sweep, live GL ↔ VK ↔ GL switch, cross-process JSON saves,
   `.dm2` demos, and live UDP `27992` MP.
+- [2026-12-13 Anachronox (`anachronox`) standalone support](fntech2/2026-12-13-anachronox-support.md)
+  ([JSON](fntech2/2026-12-13-anachronox-support.json)) — `anoxdata/` `base_game`,
+  all 11 retail `ADAT` v9 `.dat` archives (`18,645` files / `98` BSP maps),
+  `ATD1`/`BMP`/`MD2` v15/`MDA1` clean-room codecs, two-sided alpha-tested
+  foliage & world grates on OpenGL and Vulkan, architecture-neutral built-in RPG
+  runtime, native `GRAPHICS.dat` HUD, cross-process JSON saves, and `.dm2` demos.
 - [2026-12-12 Quake II Rerelease (`q2re`), classic `q2`, community mods & MVD/HTTP verification](fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.md)
   ([JSON](fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.json)) —
   `cgame` lifecycle, KFont scaling (`#23` partial), KEX `2023` demo seek (`#22`),

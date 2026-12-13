@@ -52,6 +52,7 @@ enum class EmblemKind {
     SiN,
     Heretic2,
     Daikatana,
+    Anachronox,
     Q1,
     Q1RE
 };
@@ -82,6 +83,7 @@ EmblemKind EmblemKindForProfile(const fntech2_game_profile_t *profile)
     case FNTECH2_PROFILE_SIN:         return EmblemKind::SiN;
     case FNTECH2_PROFILE_HERETIC2:    return EmblemKind::Heretic2;
     case FNTECH2_PROFILE_DAIKATANA:   return EmblemKind::Daikatana;
+    case FNTECH2_PROFILE_ANACHRONOX:  return EmblemKind::Anachronox;
     case FNTECH2_PROFILE_Q1:          return EmblemKind::Q1;
     case FNTECH2_PROFILE_Q1RE:        return EmblemKind::Q1RE;
     default:                          return EmblemKind::App;
@@ -189,6 +191,13 @@ PaletteColors GetPalette(EmblemKind kind)
         p.accent  = { 0.22f, 0.88f, 0.46f, 1.0f };
         p.accent2 = { 0.95f, 0.82f, 0.34f, 1.0f };
         p.rim     = { 0.22f, 0.88f, 0.46f, 0.58f };
+        break;
+    case EmblemKind::Anachronox:
+        p.bgTop   = { 0.08f, 0.13f, 0.24f, 1.0f };
+        p.bgBot   = { 0.04f, 0.05f, 0.12f, 1.0f };
+        p.accent  = { 0.16f, 0.84f, 0.92f, 1.0f };
+        p.accent2 = { 0.98f, 0.72f, 0.22f, 1.0f };
+        p.rim     = { 0.16f, 0.84f, 0.92f, 0.60f };
         break;
     case EmblemKind::Q1:
         p.bgTop   = { 0.26f, 0.16f, 0.10f, 1.0f };
@@ -432,6 +441,22 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         out = Blend(out, { accent2.r, accent2.g, accent2.b, SmoothAlpha(tsuba, aa) });
         const float pommel = SdCircle(u, v, -0.54f, 0.54f, 0.065f);
         out = Blend(out, { accent2.r, accent2.g, accent2.b, SmoothAlpha(pommel, aa) });
+    } else if (kind == EmblemKind::Anachronox) {
+        // Anachronox MysTech hexagonal orbital ring + radiant planetoid core
+        const float ax = std::fabs(u), ay = std::fabs(v);
+        const float hexOuter = std::max(ax * 0.8660254f + ay * 0.5f, ay) - 0.58f;
+        const float hexRing = std::fabs(hexOuter) - 0.052f;
+        const Color ringCol = Lerp(accent, accent2, grad * 0.45f);
+        out = Blend(out, { ringCol.r, ringCol.g, ringCol.b, SmoothAlpha(hexRing, aa) });
+        float diag = SdSegment(u, v, -0.50f,  0.34f,  0.50f, -0.34f, 0.036f);
+        diag = std::min(diag, SdSegment(u, v, -0.50f, -0.34f,  0.50f,  0.34f, 0.036f));
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.72f * SmoothAlpha(diag, aa) });
+        const float halo = SdCircle(u, v, 0.0f, 0.0f, 0.30f);
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.32f * SmoothAlpha(halo, aa) });
+        const float orb = SdCircle(u, v, 0.0f, 0.0f, 0.21f);
+        const Color orbCol = Lerp(accent2, { 1.0f, 0.94f, 0.70f, 1.0f },
+                                  std::clamp(0.55f - (u + v) * 0.7f, 0.0f, 1.0f));
+        out = Blend(out, { orbCol.r, orbCol.g, orbCol.b, SmoothAlpha(orb, aa) });
     } else if (kind == EmblemKind::Q1 || kind == EmblemKind::Q1RE) {
         const float arcDist = std::fabs(SdCircle(u, v, 0.0f, -0.05f, 0.52f)) - 0.095f;
         const float topCut = (v < -0.25f && std::fabs(u) < 0.30f) ? 1.0f : 0.0f;
@@ -593,6 +618,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     static const char *const kSiNCandidates[] = { "sin.exe", "singold.exe", "sin.ico", NULL };
     static const char *const kHeretic2Candidates[] = { "Heretic2.exe", "heretic2.exe", "heretic2.ico", NULL };
     static const char *const kDaikatanaCandidates[] = { "daikatana.exe", "daikatana.ico", NULL };
+    static const char *const kAnachronoxCandidates[] = { "anox.exe", "anachronox.ico", NULL };
 
     const char *const *candidates = kQ2Candidates;
     switch (profile->id) {
@@ -609,6 +635,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     case FNTECH2_PROFILE_SIN:         candidates = kSiNCandidates; break;
     case FNTECH2_PROFILE_HERETIC2:    candidates = kHeretic2Candidates; break;
     case FNTECH2_PROFILE_DAIKATANA:   candidates = kDaikatanaCandidates; break;
+    case FNTECH2_PROFILE_ANACHRONOX:  candidates = kAnachronoxCandidates; break;
     default:                          candidates = kQ2Candidates; break;
     }
 

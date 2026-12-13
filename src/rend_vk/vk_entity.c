@@ -27,6 +27,7 @@ Copyright (C) 2026
 #include "format/sin.h"
 #include "format/skm.h"
 #include "format/sp2.h"
+#include "format/anox_model.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 #include "q1/q1_model.h"
@@ -6605,6 +6606,10 @@ static qhandle_t VK_Entity_SelectMD5Skin(const entity_t *ent, const vk_md5_t *md
 static bool VK_Entity_ShouldUseGpuAliasMesh(const entity_t *ent,
                                             const vk_md2_t *md2)
 {
+    if (Com_GameIsAnachronox() && ent && md2 && !(ent->flags & RF_SHELL_MASK) &&
+        VK_UI_IsImageTransparent(VK_Entity_SelectMD2Skin(ent, md2))) {
+        return false;
+    }
     return ent && md2 && vk_md2_gpu_lerp && vk_md2_gpu_lerp->integer &&
            vk_entity.gpu_md2_available && md2->gpu_ready &&
            !VK_Debug_ShowTris(VK_DEBUG_SHOWTRIS_MESH) &&
@@ -6764,6 +6769,11 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
             flags |= VK_ENTITY_VERTEX_ALPHATEST;
         }
     }
+    const bool anox_alphatest = Com_GameIsAnachronox() && !shell && !alpha &&
+                                VK_UI_IsImageTransparent(skin);
+    if (anox_alphatest) {
+        flags |= VK_ENTITY_VERTEX_ALPHATEST;
+    }
     if (no_static_lighting) {
         flags |= VK_ENTITY_VERTEX_NO_ENTITY_MODULATE;
     }
@@ -6792,7 +6802,7 @@ static bool VK_Entity_AddAliasMesh(const entity_t *ent, const refdef_t *fd,
     vec3_t shadedir = { 0.0f, 0.0f, 1.0f };
     VK_Entity_SetupDotShading(ent, shell, &dotshade, shadedir);
 
-    const bool twosided = sc && sc->twosided;
+    const bool twosided = (sc && sc->twosided) || anox_alphatest;
     const bool has_tcmod = sc && (sc->has_tcmod_scroll || sc->has_tcmod_turb);
     const bool has_envmap = !shell && ((sc && sc->envmap > 0.0f) || (ent->flags & RF_ENVMAP));
     const bool has_extra_pass = (script_glow_handle != 0) || has_envmap || (sc && sc->nodiffuse);
@@ -9068,6 +9078,140 @@ fail:
     return false;
 #endif
 }
+
+static bool VK_Entity_BuildAnoxAlias(vk_model_t *model, anox_baked_model_t *baked)
+{
+    const uint32_t num_frames = baked->num_frames;
+    const uint32_t num_meshes = baked->num_meshes;
+    if (!num_frames || !num_meshes) {
+        return false;
+    }
+
+#if USE_MD3
+    vk_md2_t *meshes = VK_Entity_CallocArray(num_meshes, sizeof(*meshes), "Anox meshes");
+    vk_md2_frame_bounds_t *model_bounds = VK_Entity_CallocArray(
+        num_frames, sizeof(*model_bounds), "Anox model bounds");
+    if (!meshes || !model_bounds) {
+        free(meshes);
+        free(model_bounds);
+        return false;
+    }
+
+    for (uint32_t f = 0; f < num_frames; f++) {
+        VectorCopy(baked->frame_mins[f], model_bounds[f].mins);
+        VectorCopy(baked->frame_maxs[f], model_bounds[f].maxs);
+    }
+
+    for (uint32_t m = 0; m < num_meshes; m++) {
+        const anox_baked_mesh_t *sm = &baked->meshes[m];
+        vk_md2_t *mesh = &meshes[m];
+        const uint32_t num_verts = sm->num_verts;
+        const uint32_t num_indices = sm->num_tris * 3u;
+        size_t frame_vertices = 0;
+        size_t vector_components = 0;
+        size_t uv_components = 0;
+
+        if (!VK_Entity_ArrayBytes(num_frames, num_verts, &frame_vertices, "Anox frame vertices") ||
+            !VK_Entity_ArrayBytes(frame_vertices, 3, &vector_components, "Anox vectors") ||
+            !VK_Entity_ArrayBytes(num_verts, 2, &uv_components, "Anox UVs") ||
+            num_verts > UINT16_MAX) {
+            goto fail;
+        }
+
+        mesh->positions = VK_Entity_CallocArray(vector_components, sizeof(float), "Anox positions");
+        mesh->normals = VK_Entity_CallocArray(vector_components, sizeof(float), "Anox normals");
+        mesh->frame_radii = VK_Entity_CallocArray(num_frames, sizeof(float), "Anox frame radii");
+        mesh->frame_bounds = VK_Entity_CallocArray(num_frames, sizeof(*mesh->frame_bounds), "Anox mesh bounds");
+        mesh->uv = VK_Entity_CallocArray(uv_components, sizeof(float), "Anox UVs");
+        mesh->indices = VK_Entity_CallocArray(num_indices, sizeof(uint16_t), "Anox indices");
+        mesh->skins = sm->num_skins
+            ? VK_Entity_CallocArray(sm->num_skins, sizeof(qhandle_t), "Anox skins")
+            : NULL;
+        if (!mesh->positions || !mesh->normals || !mesh->frame_radii ||
+            !mesh->frame_bounds || !mesh->uv || !mesh->indices ||
+            (sm->num_skins && !mesh->skins)) {
+            goto fail;
+        }
+
+        mesh->num_frames = num_frames;
+        mesh->num_vertices = num_verts;
+        mesh->num_indices = num_indices;
+        mesh->num_skins = sm->num_skins;
+
+        for (uint32_t s = 0; s < sm->num_skins; s++) {
+            mesh->skins[s] = sm->skin_names[s][0]
+                ? VK_UI_RegisterImage(sm->skin_names[s], IT_SKIN, IF_NONE)
+                : 0;
+        }
+
+        for (uint32_t v = 0; v < num_verts; v++) {
+            mesh->uv[v * 2 + 0] = sm->tcoords[v][0];
+            mesh->uv[v * 2 + 1] = sm->tcoords[v][1];
+        }
+
+        for (uint32_t i = 0; i < num_indices; i++) {
+            mesh->indices[i] = (uint16_t)sm->indices[i];
+        }
+
+        for (uint32_t f = 0; f < num_frames; f++) {
+            vec3_t mins, maxs;
+            ClearBounds(mins, maxs);
+            size_t base = (size_t)f * (size_t)num_verts;
+            for (uint32_t v = 0; v < num_verts; v++) {
+                float *dst_pos = &mesh->positions[(base + v) * 3u];
+                float *dst_nrm = &mesh->normals[(base + v) * 3u];
+                VectorCopy(sm->positions[base + v], dst_pos);
+                VectorCopy(sm->normals[base + v], dst_nrm);
+                AddPointToBounds(dst_pos, mins, maxs);
+            }
+            mesh->frame_radii[f] = RadiusFromBounds(mins, maxs);
+            VectorCopy(mins, mesh->frame_bounds[f].mins);
+            VectorCopy(maxs, mesh->frame_bounds[f].maxs);
+        }
+    }
+
+    model->type = VK_MODEL_MD3;
+    model->md3.meshes = meshes;
+    model->md3.num_meshes = num_meshes;
+    model->md3.num_frames = num_frames;
+    model->md3.frame_bounds = model_bounds;
+    return true;
+
+fail:
+    for (uint32_t m = 0; m < num_meshes; m++) {
+        VK_Entity_FreeMd2Mesh(&meshes[m]);
+    }
+    free(meshes);
+    free(model_bounds);
+    return false;
+#else
+    return false;
+#endif
+}
+
+static bool VK_Entity_LoadAnoxMD2(vk_model_t *model, const char *path,
+                                  const byte *raw, size_t len)
+{
+    anox_baked_model_t baked;
+    if (Anox_LoadMD2Baked(path, raw, len, &baked) < 0) {
+        return false;
+    }
+    bool ok = VK_Entity_BuildAnoxAlias(model, &baked);
+    Anox_FreeBakedModel(&baked);
+    return ok;
+}
+
+static bool VK_Entity_LoadAnoxMDA(vk_model_t *model, const char *path,
+                                  const byte *raw, size_t len)
+{
+    anox_baked_model_t baked;
+    if (Anox_LoadMDABaked(path, raw, len, &baked) < 0) {
+        return false;
+    }
+    bool ok = VK_Entity_BuildAnoxAlias(model, &baked);
+    Anox_FreeBakedModel(&baked);
+    return ok;
+}
 static bool VK_Entity_BuildQ1Alias(vk_model_t *model, q1_baked_alias_t *baked)
 {
     const uint32_t num_frames = baked->num_frames;
@@ -11235,7 +11379,13 @@ qhandle_t VK_Entity_RegisterModel(const char *name)
         if (ident == SP2_IDENT) {
             loaded = VK_Entity_LoadSP2(slot, raw, (size_t)filelen);
         } else if (ident == MD2_IDENT) {
-            loaded = VK_Entity_LoadMD2(slot, raw, (size_t)filelen);
+            if (filelen >= 8 && (LittleLong(((const uint32_t *)raw)[1]) & 0xFFFFu) == ANOX_MD2_VERSION) {
+                loaded = VK_Entity_LoadAnoxMD2(slot, load_path, raw, (size_t)filelen);
+            } else {
+                loaded = VK_Entity_LoadMD2(slot, raw, (size_t)filelen);
+            }
+        } else if (ident == ANOX_MDA_IDENT) {
+            loaded = VK_Entity_LoadAnoxMDA(slot, load_path, raw, (size_t)filelen);
         } else if (ident == MDX_IDENT) {
             loaded = VK_Entity_LoadMDX(slot, raw, (size_t)filelen);
 #if USE_MD3

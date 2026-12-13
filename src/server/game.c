@@ -30,6 +30,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game_profile.h"
 #include "common/q2_expansions.h"
 #include "daikatana/dk_game.h"
+#include "anachronox/anox_game.h"
 
 #if USE_CLIENT
 #include "client/video.h"
@@ -1214,6 +1215,26 @@ void SV_InitGameProgs(void)
                         GMF_PROTOCOL_EXTENSIONS,
                         FROM_CODE);
         Com_Printf("Daikatana: using built-in clean-room GPL runtime (closed-source dlls/physics.dll is not loaded).\n");
+        goto game_loaded;
+    }
+
+    if (profile && profile->module_abi == FNTECH2_MODULE_ABI_ANACHRONOX) {
+        import = game_import;
+        import.tick_rate = SV_FRAMERATE;
+        import.frame_time_s = SV_FRAMETIME * 0.001f;
+        import.frame_time_ms = SV_FRAMETIME;
+
+        ge = Anox_GetGameAPI(&import);
+        if (!ge) {
+            Com_Error(ERR_DROP, "Built-in Anachronox runtime failed to initialize");
+        }
+        Com_DPrintf("... using built-in clean-room Anachronox runtime\n");
+        svs.game_api = Q2PROTO_GAME_Q2PRO_EXTENDED_V2;
+        Cvar_SetInteger(g_features,
+                        GMF_CLIENTNUM | GMF_PROPERINUSE | GMF_WANT_ALL_DISCONNECTS |
+                        GMF_ENHANCED_SAVEGAMES | GMF_ALLOW_INDEX_OVERFLOW |
+                        GMF_PROTOCOL_EXTENSIONS,
+                        FROM_CODE);
         goto game_loaded;
     }
 

@@ -55,6 +55,47 @@ void WriteText(const stdfs::path &path, const std::string &text)
     file << text;
 }
 
+void WriteAdat(const stdfs::path &path, const std::vector<std::pair<std::string, std::string>> &entries)
+{
+    std::string data = "ADAT";
+    Put32(data, 0);
+    Put32(data, 0);
+    Put32(data, 9);
+    struct Rec { std::string name; std::uint32_t ofs; std::uint32_t len; };
+    std::vector<Rec> recs;
+    for (const auto &kv : entries) {
+        const std::uint32_t ofs = std::uint32_t(data.size());
+        data += kv.second;
+        recs.push_back({ kv.first, ofs, std::uint32_t(kv.second.size()) });
+    }
+    const std::uint32_t dirOfs = std::uint32_t(data.size());
+    const std::uint32_t dirLen = std::uint32_t(recs.size() * 144u);
+    for (const Rec &r : recs) {
+        char block[144] = {};
+        std::memcpy(block, r.name.data(), std::min<std::size_t>(r.name.size(), 127u));
+        block[128] = char(r.ofs & 0xffu);
+        block[129] = char((r.ofs >> 8) & 0xffu);
+        block[130] = char((r.ofs >> 16) & 0xffu);
+        block[131] = char((r.ofs >> 24) & 0xffu);
+        block[132] = char(r.len & 0xffu);
+        block[133] = char((r.len >> 8) & 0xffu);
+        block[134] = char((r.len >> 16) & 0xffu);
+        block[135] = char((r.len >> 24) & 0xffu);
+        data.append(block, 144);
+    }
+    data[4]  = char(dirOfs & 0xffu);
+    data[5]  = char((dirOfs >> 8) & 0xffu);
+    data[6]  = char((dirOfs >> 16) & 0xffu);
+    data[7]  = char((dirOfs >> 24) & 0xffu);
+    data[8]  = char(dirLen & 0xffu);
+    data[9]  = char((dirLen >> 8) & 0xffu);
+    data[10] = char((dirLen >> 16) & 0xffu);
+    data[11] = char((dirLen >> 24) & 0xffu);
+    stdfs::create_directories(path.parent_path());
+    std::ofstream file(path, std::ios::binary);
+    file.write(data.data(), std::streamsize(data.size()));
+}
+
 void WritePak(const stdfs::path &path, const std::vector<std::pair<std::string, std::string>> &entries)
 {
     std::string data = "PACK";
@@ -346,7 +387,7 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 15);
+    CHECK(Com_GameManagerProfileCount() == 16);
     CHECK(ModDisplayName("2015", Com_GameManagerFindProfile("sin")) == "Wages of Sin (2015)");
     CHECK(ModDisplayName("ctf", Com_GameManagerFindProfile("sin")) == "SiN Capture the Flag (ctf)");
     CHECK(ModDisplayName("hipnotic") == "Scourge of Armagon (hipnotic)");
@@ -471,6 +512,14 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     const auto dkProbes = ProbeFolder(dkDir);
     CHECK(dkProbes.size() == 1 && dkProbes[0].markers == FNTECH2_MARKER_DAIKATANA);
 
+    const stdfs::path anoxDir = scratch / "Anachronox";
+    WriteAdat(anoxDir / "ANOXDATA" / "MAPS.dat", {
+        { "demo_whitendon.bsp", "IBSP" },
+        { "demo_levant.bsp", "IBSP" },
+    });
+    const auto anoxProbes = ProbeFolder(anoxDir);
+    CHECK(anoxProbes.size() == 1 && anoxProbes[0].markers == FNTECH2_MARKER_ANACHRONOX);
+
     DiscoveryOptions opts;
     opts.scanStores = false;
     opts.scanCommonFolders = false;
@@ -492,6 +541,7 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(FindGroup(res.installations, "sin") != nullptr);
     CHECK(FindGroup(res.installations, "heretic2") != nullptr);
     CHECK(FindGroup(res.installations, "daikatana") != nullptr);
+    CHECK(FindGroup(res.installations, "anachronox") != nullptr);
 
     const Installation *sinInst = FindGroup(res.installations, "sin");
     const auto sinMods = FindMods(*sinInst, Com_GameManagerFindProfile("sin"));
@@ -505,6 +555,12 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(std::find(dkMods.begin(), dkMods.end(), "dlls") == dkMods.end());
     const auto dkMaps = FindMaps(*dkInst, Com_GameManagerFindProfile("daikatana"), "");
     CHECK(std::find(dkMaps.begin(), dkMaps.end(), "e1m1a") != dkMaps.end());
+
+    const Installation *anoxInst = FindGroup(res.installations, "anachronox");
+    CHECK(anoxInst != nullptr);
+    const auto anoxMaps = FindMaps(*anoxInst, Com_GameManagerFindProfile("anachronox"), "");
+    CHECK(std::find(anoxMaps.begin(), anoxMaps.end(), "demo_whitendon") != anoxMaps.end());
+    CHECK(std::find(anoxMaps.begin(), anoxMaps.end(), "demo_levant") != anoxMaps.end());
 
     const Installation *q1Inst = FindGroup(res.installations, "q1");
     const auto q1Mods = FindMods(*q1Inst, Com_GameManagerFindProfile("q1"));
@@ -562,6 +618,10 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     // daikatana (built-in clean-room runtime) works on either and tags as Native
     CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("daikatana"), dkInst, "", false, &resolved, &reason));
     CHECK(resolved.archTag == "Native");
+
+    // anachronox (built-in GPL runtime) works on either and tags as Built-in
+    CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("anachronox"), anoxInst, "", false, &resolved, &reason));
+    CHECK(resolved.archTag == "Built-in");
 
     // Single-arch launcher honestly rejects opposite-arch retail profiles.
     const stdfs::path x64OnlyDir = scratch / "x64-only-launcher";

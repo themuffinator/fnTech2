@@ -136,6 +136,14 @@ BSP_LOAD(Texinfo)
         out->c.surface_v3.value = out->c.value;
         in += MAX_TEXNAME;
 
+        if (bsp->is_anox_bsp) {
+            out->c.flags = (int)Anox_SanitizeSurfFlags((uint32_t)out->c.flags, out->name);
+            out->c.surface_v3.flags = out->c.flags;
+#if USE_REF
+            out->draw_flags = out->c.flags;
+#endif
+        }
+
 #if USE_REF
         int32_t next = (int32_t)BSP_Long();
         if (next > 0) {

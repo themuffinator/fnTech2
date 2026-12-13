@@ -482,10 +482,10 @@ static const shadow_backend_ops_t vk_shadow_backend_ops = {
     .describe_materialization = VK_Shadow_DescribeMaterialization,
 };
 
-static bool VK_LoadPaletteFromColormap(void)
+static bool VK_LoadPaletteFromPcx(const char *path)
 {
     byte *data = NULL;
-    int len = FS_LoadFile("pics/colormap.pcx", (void **)&data);
+    int len = FS_LoadFile(path, (void **)&data);
     if (len < (int)sizeof(dpcx_t) || !data) {
         if (data) {
             FS_FreeFile(data);
@@ -513,6 +513,11 @@ static bool VK_LoadPaletteFromColormap(void)
 
     FS_FreeFile(data);
     return true;
+}
+
+static bool VK_LoadPaletteFromColormap(void)
+{
+    return VK_LoadPaletteFromPcx("pics/colormap.pcx");
 }
 
 static void VK_InitPalette(void)
@@ -545,6 +550,18 @@ static void VK_InitPalette(void)
         }
         d_8to24table[255] = COLOR_RGBA(0, 0, 0, 0).u32;
         Com_WPrintf("Vulkan: couldn't load pics/colormap.bmp; using fallback grayscale palette for daikatana.\n");
+        return;
+    }
+
+    if (Com_GameIsAnachronox()) {
+        if (VK_LoadPaletteFromPcx("graphics/fonts/conchars.pcx")) {
+            d_8to24table[255] = COLOR_RGBA(0, 0, 0, 0).u32;
+            return;
+        }
+        for (int i = 0; i < 255; i++) {
+            d_8to24table[i] = COLOR_RGB(i, i, i).u32;
+        }
+        d_8to24table[255] = COLOR_RGBA(0, 0, 0, 0).u32;
         return;
     }
 

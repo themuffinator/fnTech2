@@ -85,6 +85,8 @@ common_src = [
   'src/common/sin_assets.c',
   'src/common/sin_model.c',
   'src/common/skm.c',
+  'src/common/anox_assets.c',
+  'src/common/anox_model.c',
 
   'src/q1/q1_wad.c',
   'src/q1/q1_bsp.c',
@@ -187,6 +189,7 @@ common_src = [
 
 client_src = [
   'src/client/ascii.c',
+  'src/client/anox_hud.c',
   'src/client/cgame.c',
   'src/client/cgame_classic.c',
   'src/client/daikatana_hud.c',
@@ -253,6 +256,9 @@ client_src = [
   'src/daikatana/dk_entities.c',
   'src/daikatana/dk_game.c',
   'inc/daikatana/dk_game.h',
+  'src/anachronox/anox_entities.c',
+  'src/anachronox/anox_game.c',
+  'src/anachronox/anox_rpg.c',
   'src/server/init.c',
   'src/server/main.c',
   'src/server/send.c',
@@ -360,6 +366,9 @@ server_src = [
   'src/daikatana/dk_entities.c',
   'src/daikatana/dk_game.c',
   'inc/daikatana/dk_game.h',
+  'src/anachronox/anox_entities.c',
+  'src/anachronox/anox_game.c',
+  'src/anachronox/anox_rpg.c',
   'src/server/init.c',
   'src/server/main.c',
   'src/server/send.c',
@@ -1402,6 +1411,19 @@ if get_option('unit-tests')
     c_args: common_args,
     install: false,
   )
+
+  anachronox_compat_tests = executable('anachronox_compat_tests',
+    'tests/anachronox_compat_tests.c',
+    'src/common/anox_assets.c',
+    'src/common/anox_model.c',
+    'src/common/math.c',
+    'src/shared/shared.c',
+    include_directories: ['inc', 'src', 'version'],
+    c_args: common_args + ['-DFNTECH2_ANOX_NO_VFS=1'],
+    dependencies: [zlib, cc.find_library('m', required: false)],
+    install: false,
+  )
+  test('anachronox_compat_tests', anachronox_compat_tests)
 
   if sdl3.found()
     sdl3_test_args = sdl3.type_name() == 'internal' ? ['-DFNTECH2_SDL3_INTERNAL=1'] : []

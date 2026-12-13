@@ -1,7 +1,7 @@
 # fnTech2 compatibility ledger
 
-All fifteen registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`) are accessible in every build.
+All sixteen registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`, `anachronox`) are accessible in every build.
 Experimental status describes incomplete compatibility evidence, not a startup
 restriction.
 Native-module architecture requirements (32-bit x86 vs 64-bit x64) and every
@@ -30,6 +30,7 @@ immutable startup profiles:
 | SiN / SiN Gold (1998 Ritual Entertainment / Steam App `1313`) | `sin` (`sin-gold`, `singold`, `sin1`, `wages-of-sin`) | Assets & ABI verified (Win64 x64 & Win32 x86). Live-verified standalone `base/` `base_game` (`com_gameProfile auto`, `2015`/`ctf` mod discovery), `SRPK` `pak0.sin` (`3,954` files) & `SPAK` archive parsers, `RBSP` v1 (`silo` `8,018` surfs, `museum` `3,520` surfs, `BSPX` `DECOUPLED_LM`/`FACENORMALS`), `.swl` 256-slot magenta color-key transparency, `SDEF`+`SBM`+`SAM` multi-frame animated characters & viewmodels on OpenGL & native Vulkan, `.mus` OpenAL playback, SiN HUD, save/load round-trip, `.dm2` (`3436`) demo playback + live GL -> VK switch, and 90-slot `GetGameApi` v14 `sin_proxy` + `Sin_Pmove` + `fulltrace` via clean-room probe DLL (`base/gamex86.dll` & root-dir fallback); live retail 1998/Gold 32-bit `gamex86.dll`, retail `SPAK` `pak0.sin`, *Wages of Sin* (`2015/`), and retail Protocol `41` interop remain `OPEN`/`PARTIAL`. |
 | Heretic II (1998 Raven Software / Activision) | `heretic2` (`h2`, `heretic-2`) | Playable (Win32 x86 retail `base/gamex86.dll` + `Player.dll` + `H2Common.dll` via clean-room `quake2.dll` shim & 77-slot proxy; Win64 honest arch boundary + 64-bit probe verified). Live-verified `base/` + `Htic2-*.pak` precedence, OpenGL & Vulkan parity (`.m8`, `.m32`, 16-node `.fm` Corvus mesh hiding, `.sp2`, `.fnt`, `.bk`, `pics/Skies/`, `H2_NormalizeSurfFlags`), FFmpeg `.smk` video/audio, OGG music, third-person camera, Client Effects, native `CS_STATUSBAR` HUD, `.dm2` record/playback, cross-process retail saves (`123,136 B` `.sv2`) + retail `save0`, and UDP `28910` `fntech2.ded` ↔ `fntech2` MP (`0` failed downloads); bidirectional retail `Heretic2.exe` Protocol `51` interop, retail Protocol `51` `.dm2` playback, full campaign playthrough, and custom Heretic II menus remain `PARTIAL`. |
 | John Romero's Daikatana (2000 Ion Storm / Steam App `242980`) | `daikatana` (`dk`, `dk1`, `john-romeros-daikatana`) | Playable (Win64 x64 & Win32 x86 via architecture-neutral clean-room GPL runtime). Live-verified on official April 2000 Daikatana Demo (`data/pak1..3.pak`, 9-map sweep `e1m1a`–`e3dm2`), 72-byte compressed PAK, IBSP v41 (`21` lumps), WAL v3, BMP (8/24/32-bit + magenta chroma-key), DKF, VSC (`CVSC` XOR `0x96`), DKM v1 & v2 (11-10-11), Microsoft IMA ADPCM (`0x0011`) WAV + MP3 soundtrack, OpenGL & native Vulkan parity (`e1m1a`, `e2m2a`, `e3m2a`, `e1dm1`) with live GL ↔ VK ↔ GL switching, native Daikatana HUD & Superfly/Mikiko sidekicks, cross-process JSON saves, `.dm2` demos, and live UDP `27992` MP; full 4-episode retail campaign data & closed-source retail `dlls/physics.dll` / `daikatana.exe` interop remain `OPEN`/`PARTIAL`. |
+| Anachronox (2001 Ion Storm / id Tech 2 RPG) | `anachronox` (`anox`, `anoxdata`) | Playable (Win64 x64 & Win32 x86 via architecture-neutral clean-room built-in RPG runtime). Live-verified on full 2-CD retail (`11` `ADAT` v9 archives / `18,645` files / `98` BSP maps) and July 2001 Demo across OpenGL & Vulkan (`whitendon`, `bricksb`, `hephaestus`, `levant`, `rowdys`, `baltown`, `senderss`, `demo_levant`), multi-surface `MD2` v15 (`ver_hi=0/1/2`) & `MDA1` models, `ATD1`/`BMP` textures, alpha-tested world grates & two-sided foliage, native `GRAPHICS.dat` HUD, live GL ↔ VK switching, cross-process JSON saves, and `.dm2` demos; full binary `.ape` bytecode VM quest scripts, `.s` cutscenes, and full 98-map campaign playthrough remain `PARTIAL`. |
 
 **Full unified compatibility across all four initial profiles is not yet
 complete** (`q2-test` has closed its profile gates on Windows x86, while `q2`,
@@ -231,6 +232,26 @@ unresolved regressions.
   retail `dlls/physics.dll`/`world.dll`/`weapons.dll`/`gce.dll` loading,
   closed-source retail `daikatana.exe` wire/save interoperability, and full
   4-episode retail campaign verification remain honestly recorded as open.
+- **2026-12-13 (Anachronox `anachronox` standalone profile, clean-room asset codecs, built-in RPG runtime & full retail 2-CD verification)**:
+  Added immutable startup profile `anachronox` (aliases `anox`, `anoxdata`;
+  standalone `base_game = "anoxdata"`, Steam App `242940`, launcher discovery +
+  `MAPS.dat` scanning + emblem), bounds-checked `ADAT` v9 archive mounting (all
+  11 retail `.dat` archives including `SPRITES.dat`, `18,645` files), `IBSP` v38
+  surface flag sanitization, `ATD1` & 8/24/32-bit `BMP` textures, shared
+  multi-surface `MD2` v15 (`ver_hi=0/1/2`) & `MDA1` model baker, two-sided
+  alpha-tested alias foliage & world grates on both OpenGL and Vulkan, VFS MP3
+  music, `entity.dat`/`.gdb`/`textureinfo.dat`/`.ape`/`.bed` loaders, an
+  architecture-neutral built-in clean-room RPG server runtime (party companions,
+  combat/MysTech, FatStat, doors, dialogue, cross-process JSON saves), and the
+  native `GRAPHICS.dat` HUD. Verified clean `win64-dev` and `win32-dev` builds
+  (`/W2 /WX`, `18/18` Meson tests each), full retail 2-CD & July 2001 Demo
+  OpenGL/Vulkan visual parity (`whitendon`, `bricksb`, `hephaestus`, `levant`,
+  `rowdys`, `baltown`, `senderss`, `demo_levant`), live GL ↔ VK ↔ GL switching,
+  cross-process JSON save/load, `.dm2` record/playback, Win32 x86 runtime, and
+  sibling non-regression (`q2re`, `q2`, `q2-test`)
+  ([record](2026-12-13-anachronox-support.md)). Full binary `.ape` bytecode VM
+  quest scripts, Cinemachronox `.s` cutscenes, and full campaign playthrough
+  remain `PARTIAL`.
 - **2026-12-12 (Quake II Rerelease `q2re`, classic `q2`, community mods & MVD/HTTP verification)**:
   Fixed `cgame` session lifecycle tracking (`CG_InitSession`/`CG_ShutdownSession`,
   `cl.attractloop` in `CG_CL_InAutoDemoLoop`), `cgame.c` KFont `scale` metrics
@@ -661,3 +682,13 @@ unresolved regressions.
 | Retail closed-source modules (`dlls/physics.dll`, `world.dll`, `weapons.dll`, `gce.dll`) | Build + Live | `OPEN` | Retail Daikatana game DLLs are closed-source proprietary binaries without a public GPL-compatible SDK; fnTech2 does not reverse-engineer or load them and runs its built-in clean-room GPL runtime instead. |
 | Wire protocol (UDP `27992`, Protocol `36`) & `.dm2` demos | Live + Interop | `PARTIAL` | Live `fntech2.exe` (Vulkan) ↔ `fntech2.ded.exe` UDP `27992` multiplayer on `e1dm1` (`0` download failures) and `.dm2` `record` → `stop` → `demo` playback verified in [2026-12-13 Daikatana support](2026-12-13-daikatana-support.md). Closed-source retail `daikatana.exe` wire/save interoperability remains open. |
 | Rendering (OpenGL & Vulkan DKM/WALv3/skybox/fog parity), HUD & audio | Live | `PARTIAL` | Windowed OpenGL & native Vulkan visual parity (`e1m1a` + Daikatana + Superfly/Mikiko, `e2m2a`, `e3m2a`, `e1dm1`), live GL ↔ VK ↔ GL switching, authentic `pics/statusbar/` HUD (`bottom_1..3.tga`, `rnum0..9.bmp` chroma-key, Hiro/Superfly/Mikiko portraits, 7-slot weapon strip), `dkchars`/`dkqcon` console, OpenAL Soft + IMA ADPCM SFX (`0` decode errors), and MP3 music indexing verified in [2026-12-13 Daikatana support](2026-12-13-daikatana-support.md). Subjective physical audio/controller sign-off and custom Daikatana menu/DKF proportional text layout remain open. |
+
+## Anachronox (`anachronox`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, `anoxdata/` ADAT marker probing & startup profile isolation | Unit + Fixture + Live | `PASS` | `anachronox` profile catalog, `anox`/`anoxdata` aliases, `anoxdata/` `ADAT` v9 marker probing without colliding with `baseq2/` or `id1/`, mixed-game ambiguity rejection, `fntech2_anachronox.cfg` isolation, and `fntech2-launcher` Steam App `242940` + `MAPS.dat` scanning + emblem verified in `game_profile_tests`, `launcher_core_tests`, and [2026-12-13 Anachronox support](2026-12-13-anachronox-support.md). |
+| Standalone `anoxdata/` filesystem, `ADAT` v9 archives & asset codecs (`ATD1`, `BMP`, `MD2` v15, `MDA1`, `entity.dat`, `.gdb`, `.ape`, `.bed`) | Unit + Fixture + Live | `PASS` | All 11 retail `ADAT` v9 archives (`18,645` files, `98` BSPs) + July 2001 Demo (`10` archives) mounted with path-traversal hardening; `ATD1`, 8/24/32-bit `BMP`, `MD2` v15 (`ver_hi=0/1/2` + `ofs_surfaces`), `MDA1`, `entity.dat` (`2,090`), `.gdb` (`235`), `textureinfo.dat`, `.ape`, and `.bed` verified in `anachronox_compat_tests` (both `win64-dev` and `win32-dev`) and live retail/demo runs in [2026-12-13 Anachronox support](2026-12-13-anachronox-support.md). |
+| Architecture-neutral clean-room RPG server runtime (`FNTECH2_MODULE_ABI_ANACHRONOX`) | Build (x64/x86) + Unit + Live | `PARTIAL` | Built-in clean-room RPG runtime verified on both `win64-dev` and `win32-dev` across 7 retail planets + demo (worldspawn sky/fog, NPCs & patrols, `.gdb`-backed monsters, 3-member party companions, melee/MysTech combat, FatStat, doors, `.ape` dialogue extraction, zero proprietary binaries loaded) in [2026-12-13 Anachronox support](2026-12-13-anachronox-support.md). Full binary `.ape` bytecode VM quest scripts, puzzle minigames, and Cinemachronox `.s` cutscenes remain open. |
+| Savegames (cross-process JSON) & demos (`.dm2`) | Fixture + Live | `PASS` | Cross-process JSON save/load (`anoxtest` restoring party leader, `$750`, `HPx8`) and `.dm2` demo `record` → `stop` → `demo` playback (`5,987 B` `anoxdemo.dm2`) verified with `0` console errors in [2026-12-13 Anachronox support](2026-12-13-anachronox-support.md). Retail binary `.sav` files are intentionally not loaded. |
+| Rendering (OpenGL & Vulkan parity), native HUD & audio | Live | `PARTIAL` | Pixel-verified OpenGL & Vulkan parity across retail `whitendon`, `bricksb`, `hephaestus`, `levant`, `rowdys`, `baltown`, `senderss`, and demo `demo_levant` (`IBSP` v38 surface flag sanitization, `ob_wtree1` two-sided alpha-tested foliage, world grates/fences, skyboxes, fog, `GRAPHICS.dat` portraits/bars/font HUD, live GL ↔ VK ↔ GL switching, Win32 x86 parity) verified in [2026-12-13 Anachronox support](2026-12-13-anachronox-support.md). Subjective physical OpenAL Soft audio/MP3 listening, physical gamepad checks, and full 98-map campaign playthrough remain open. |

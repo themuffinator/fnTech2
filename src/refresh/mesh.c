@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "gl.h"
 #include "common/aspect.h"
+#include "common/game_profile.h"
 
 typedef enum {
     SHADOW_NO,
@@ -876,6 +877,10 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     }
 
     skin = skin_for_mesh(skins, num_skins, mesh_index);
+    if (Com_GameIsAnachronox() && skin && (skin->flags & IF_TRANSPARENT) &&
+        !(state & (GLS_BLEND_ADD | GLS_BLEND_BLEND))) {
+        state |= GLS_ALPHATEST_ENABLE | GLS_CULL_DISABLE;
+    }
     const bool use_script_glow_pass = m_script && m_script_glow && m_script->glow_wave.type != KMQ2_WAVE_NONE;
     GLuint glow_texnum = skin->texnum2;
     if (!glow_texnum && m_script_glow && !use_script_glow_pass)

@@ -36,6 +36,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "format/sin.h"
 #include "format/skm.h"
 #include "format/wal.h"
+#include "format/anachronox.h"
 #include "q1/q1_wad.h"
 #include "images.h"
 #include "renderer/cvar_sync.h"
@@ -445,23 +446,36 @@ IMG_LOAD(M32)
 IMG_LOAD(BMP)
 {
     int w = 0, h = 0;
-    byte *rgba = NULL;
     bool has_alpha = false;
-    if (!DK_DecodeBMP(rawdata, rawlen, Com_GameIsDaikatana(),
-                      &rgba, &w, &h, &has_alpha) || !rgba) {
-        Com_SetLastError("Invalid BMP image");
-        return Q_ERR_INVALID_FORMAT;
-    }
-    if (check_image_size((unsigned)w, (unsigned)h)) {
-        free(rgba);
-        Com_SetLastError("Invalid image dimensions");
-        return Q_ERR_INVALID_FORMAT;
-    }
+    if (Com_GameIsDaikatana()) {
+        byte *rgba = NULL;
+        if (!DK_DecodeBMP(rawdata, rawlen, true,
+                          &rgba, &w, &h, &has_alpha) || !rgba) {
+            Com_SetLastError("Invalid BMP image");
+            return Q_ERR_INVALID_FORMAT;
+        }
+        if (check_image_size((unsigned)w, (unsigned)h)) {
+            free(rgba);
+            Com_SetLastError("Invalid image dimensions");
+            return Q_ERR_INVALID_FORMAT;
+        }
 
-    const size_t bytes = (size_t)w * (size_t)h * 4;
-    *pic = IMG_AllocPixels(bytes);
-    memcpy(*pic, rgba, bytes);
-    free(rgba);
+        const size_t bytes = (size_t)w * (size_t)h * 4;
+        *pic = IMG_AllocPixels(bytes);
+        memcpy(*pic, rgba, bytes);
+        free(rgba);
+    } else {
+        if (!Anox_DecodeBMP(rawdata, rawlen, img_alloc_pixels, pic, &w, &h, &has_alpha)) {
+            Com_SetLastError("Invalid BMP image");
+            return Q_ERR_INVALID_FORMAT;
+        }
+        if (check_image_size((unsigned)w, (unsigned)h)) {
+            IMG_FreePixels(*pic);
+            *pic = NULL;
+            Com_SetLastError("Invalid image dimensions");
+            return Q_ERR_INVALID_FORMAT;
+        }
+    }
 
     image->upload_width = image->width = (uint16_t)w;
     image->upload_height = image->height = (uint16_t)h;
@@ -1775,6 +1789,155 @@ int         r_numImages;
 
 // d_8to24table is defined in src/renderer/renderer.c
 
+static int img_decode_buffer_for_atd(const char *path, byte **out_rgba, int *out_w, int *out_h)
+{
+    void *raw = NULL;
+    int len = FS_LoadFile(path, &raw);
+    if (len <= 0 || !raw)
+        return Q_ERR(ENOENT);
+
+    const char *ext = COM_FileExtension(path);
+    image_t tmp = { 0 };
+    Q_strlcpy(tmp.name, path, sizeof(tmp.name));
+    byte *pic = NULL;
+    int ret = Q_ERR_INVALID_FORMAT;
+
+    if (!Q_stricmp(ext, ".bmp")) {
+        bool has_alpha = false;
+        int w = 0, h = 0;
+        if (Anox_DecodeBMP((const byte *)raw, (size_t)len, img_alloc_pixels, &pic, &w, &h, &has_alpha)) {
+            tmp.width = (uint16_t)w;
+            tmp.height = (uint16_t)h;
+            ret = Q_ERR_SUCCESS;
+        }
+    } else if (!Q_stricmp(ext, ".pcx")) {
+        ret = IMG_LoadPCX((const byte *)raw, (size_t)len, &tmp, &pic);
+    }
+#if USE_TGA
+    else if (!Q_stricmp(ext, ".tga")) {
+        ret = IMG_LoadTGA((const byte *)raw, (size_t)len, &tmp, &pic);
+    }
+#endif
+#if USE_PNG
+    else if (!Q_stricmp(ext, ".png")) {
+        ret = IMG_LoadPNG((const byte *)raw, (size_t)len, &tmp, &pic);
+    }
+#endif
+#if USE_JPG
+    else if (!Q_stricmp(ext, ".jpg")) {
+        ret = IMG_LoadJPG((const byte *)raw, (size_t)len, &tmp, &pic);
+    }
+#endif
+    else if (!Q_stricmp(ext, ".dds")) {
+        ret = IMG_LoadDDS((const byte *)raw, (size_t)len, &tmp, &pic);
+    }
+
+    FS_FreeFile(raw);
+    if (ret < 0 || !pic || tmp.width < 1 || tmp.height < 1) {
+        if (pic)
+            IMG_FreePixels(pic);
+        return ret < 0 ? ret : Q_ERR_INVALID_FORMAT;
+    }
+
+    *out_rgba = pic;
+    *out_w = tmp.width;
+    *out_h = tmp.height;
+    return Q_ERR_SUCCESS;
+}
+
+static bool anox_gl_atd_load_rgba(const char *vpath, byte **out_rgba, int *out_w, int *out_h, void *user)
+{
+    const char *atd_path = (const char *)user;
+    if (!vpath || !*vpath)
+        return false;
+
+    char atd_dir[MAX_QPATH] = { 0 };
+    char atd_root[32] = { 0 };
+    if (atd_path && *atd_path) {
+        const char *last_slash = strrchr(atd_path, '/');
+        if (last_slash) {
+            size_t dlen = (size_t)(last_slash - atd_path + 1);
+            if (dlen < sizeof(atd_dir)) {
+                memcpy(atd_dir, atd_path, dlen);
+                atd_dir[dlen] = '\0';
+            }
+        }
+        const char *first_slash = strchr(atd_path, '/');
+        if (first_slash) {
+            size_t rlen = (size_t)(first_slash - atd_path + 1);
+            if (rlen < sizeof(atd_root)) {
+                memcpy(atd_root, atd_path, rlen);
+                atd_root[rlen] = '\0';
+            }
+        }
+    }
+
+    const char *prefixes[7] = {
+        "",
+        atd_dir[0] ? atd_dir : NULL,
+        atd_root[0] ? atd_root : NULL,
+        "textures/",
+        "models/",
+        "graphics/",
+        "gameflow/"
+    };
+    static const char *const alt_exts[] = { ".tga", ".png", ".pcx", ".bmp" };
+
+    for (size_t p = 0; p < q_countof(prefixes); p++) {
+        if (!prefixes[p])
+            continue;
+        char cand[MAX_QPATH];
+        if (Q_snprintf(cand, sizeof(cand), "%s%s", prefixes[p], vpath) >= sizeof(cand))
+            continue;
+        FS_NormalizePath(cand);
+        if (img_decode_buffer_for_atd(cand, out_rgba, out_w, out_h) >= 0)
+            return true;
+
+        char stem[MAX_QPATH];
+        COM_StripExtension(stem, cand, sizeof(stem));
+        for (size_t e = 0; e < q_countof(alt_exts); e++) {
+            char alt[MAX_QPATH];
+            if (Q_snprintf(alt, sizeof(alt), "%s%s", stem, alt_exts[e]) < sizeof(alt) &&
+                img_decode_buffer_for_atd(alt, out_rgba, out_w, out_h) >= 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void anox_gl_atd_free_rgba(void *ptr)
+{
+    if (ptr)
+        IMG_FreePixels(ptr);
+}
+
+IMG_LOAD(ATD)
+{
+    anox_atd_desc_t desc;
+    if (!Anox_ParseATD((const char *)rawdata, rawlen, &desc))
+        return Q_ERR_INVALID_FORMAT;
+
+    bool has_alpha = false;
+    int width = 0;
+    int height = 0;
+    if (!Anox_SynthesizeATD(&desc, anox_gl_atd_load_rgba, anox_gl_atd_free_rgba,
+                            (void *)image->name, img_alloc_pixels,
+                            pic, &width, &height, &has_alpha)) {
+        return Q_ERR_INVALID_FORMAT;
+    }
+    if (check_image_size((unsigned)width, (unsigned)height)) {
+        IMG_FreePixels(*pic);
+        *pic = NULL;
+        return Q_ERR_INVALID_FORMAT;
+    }
+
+    image->upload_width = image->width = (uint16_t)width;
+    image->upload_height = image->height = (uint16_t)height;
+    image->flags |= has_alpha ? IF_TRANSPARENT : IF_OPAQUE;
+    return Q_ERR_SUCCESS;
+}
+
 static const struct {
     char    ext[4];
     int     (*load)(const byte *, size_t, image_t *, byte **);
@@ -1796,6 +1959,7 @@ static const struct {
     { "png", IMG_LoadPNG },
 #endif
     { "dds", IMG_LoadDDS },
+    { "atd", IMG_LoadATD },
 };
 
 #if USE_PNG || USE_JPG || USE_TGA || USE_DDS
@@ -2002,6 +2166,14 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
     int             i, ret;
     int             last_err = Q_ERR(ENOENT);
 
+    // For Anachronox, prefer procedural/animated .atd definitions before static
+    // fallbacks when resolving extensionless/WAL wall/skin references.
+    if (Com_GameIsAnachronox() && orig != IM_ATD) {
+        ret = try_replace_ext(IM_ATD, image, pic);
+        if (ret != Q_ERR(ENOENT))
+            return ret;
+    }
+
     // search through all the 32-bit formats
     bool tried_tga = (orig == IM_TGA);
     for (i = 0; i < img_total; i++) {
@@ -2038,6 +2210,12 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
             if (ret != Q_ERR(ENOENT))
                 return ret;
         }
+    }
+
+    if (Com_GameIsAnachronox() && orig != IM_BMP) {
+        ret = try_replace_ext(IM_BMP, image, pic);
+        if (ret != Q_ERR(ENOENT))
+            return ret;
     }
 
     // fall back to 8-bit formats
@@ -2159,18 +2337,18 @@ static void r_texture_formats_changed(cvar_t *self)
         int i;
 
         // handle "png jpg tga dds" format
-        for (i = IM_BMP + 1; i < IM_MAX; i++) {
+        for (i = IM_BMP + 1; i <= IM_DDS; i++) {
             if (!Q_stricmp(tok, img_loaders[i].ext)) {
                 add_texture_format(i);
                 break;
             }
         }
-        if (i != IM_MAX)
+        if (i <= IM_DDS)
             continue;
 
         // handle legacy "pjtd" format
         while (*tok) {
-            for (i = IM_BMP + 1; i < IM_MAX; i++) {
+            for (i = IM_BMP + 1; i <= IM_DDS; i++) {
                 if (Q_tolower(*tok) == img_loaders[i].ext[0]) {
                     add_texture_format(i);
                     break;
@@ -2204,6 +2382,10 @@ static void print_error(const char *name, imageflags_t flags, int err)
         break;
     case Q_ERR(ENOENT):
         if (flags == -1) {
+            return;
+        } else if (Com_GameIsAnachronox() && !COM_DEVELOPER &&
+                   (!Q_stricmpn(name, "graphics/m_", 11) ||
+                    !Q_stricmpn(name, "graphics/ch", 11))) {
             return;
         } else if ((flags & (IF_PERMANENT | IF_OPTIONAL)) == IF_PERMANENT) {
             // ugly hack for console code
@@ -2677,6 +2859,21 @@ qhandle_t GL_R_RegisterImage(const char *name, imagetype_t type, imageflags_t fl
                 len = COM_DefaultExtension(fullname, ".m32", sizeof(fullname));
             }
         }
+    } else if (Com_GameIsAnachronox() && (type == IT_PIC || type == IT_FONT)) {
+        if (!Q_stricmp(name, "conchars") || !Q_stricmp(name, "conchars.pcx")) {
+            len = Q_strlcpy(fullname, "graphics/fonts/conchars.pcx", sizeof(fullname));
+        } else if (!Q_stricmpn(name, "graphics/", 9) || !Q_stricmpn(name, "pics/", 5) ||
+                   !Q_stricmpn(name, "textures/", 9) || !Q_stricmpn(name, "models/", 7)) {
+            len = FS_NormalizePathBuffer(fullname, name, sizeof(fullname));
+            if (len < sizeof(fullname))
+                len = COM_DefaultExtension(fullname, ".tga", sizeof(fullname));
+        } else {
+            len = Q_concat(fullname, sizeof(fullname), "graphics/", name);
+            if (len < sizeof(fullname)) {
+                FS_NormalizePath(fullname);
+                len = COM_DefaultExtension(fullname, ".tga", sizeof(fullname));
+            }
+        }
     } else {
         len = Q_concat(fullname, sizeof(fullname), "pics/", name);
         if (len < sizeof(fullname)) {
@@ -2922,6 +3119,24 @@ void IMG_GetPalette(void)
             }
         }
         Com_WPrintf("Couldn't load pics/colormap.bmp; using fallback grayscale palette for daikatana.\n");
+        for (i = 0; i < 255; i++)
+            d_8to24table[i] = COLOR_RGB((byte)i, (byte)i, (byte)i).u32;
+        d_8to24table[255] = COLOR_RGBA(0, 0, 0, 0).u32;
+        return;
+    }
+
+    if (Com_GameIsAnachronox()) {
+        ret = FS_LoadFile("graphics/fonts/conchars.pcx", (void **)&data);
+        if (data) {
+            int pcx_ret = load_pcx(data, ret, NULL, pal, NULL);
+            FS_FreeFile(data);
+            if (pcx_ret >= 0) {
+                for (i = 0, src = pal; i < 255; i++, src += 3)
+                    d_8to24table[i] = COLOR_RGB(src[0], src[1], src[2]).u32;
+                d_8to24table[255] = COLOR_RGBA(0, 0, 0, 0).u32;
+                return;
+            }
+        }
         for (i = 0; i < 255; i++)
             d_8to24table[i] = COLOR_RGB((byte)i, (byte)i, (byte)i).u32;
         d_8to24table[255] = COLOR_RGBA(0, 0, 0, 0).u32;

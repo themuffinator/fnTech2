@@ -28,6 +28,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/files.h"
 #include "common/game_profile.h"
 #include "common/intreadwrite.h"
+#include "format/anachronox.h"
 #include "common/math.h"
 #include "common/mdfour.h"
 #include "common/sizebuf.h"
@@ -1289,6 +1290,7 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
     bsp->extended = extended;
     bsp->is_sin_rbsp = sin_rbsp;
     bsp->is_dk_bsp = is_dk_bsp;
+    bsp->is_anox_bsp = Com_GameIsAnachronox();
 
 #if USE_REF
     lump_t ext[q_countof(bspx_lumps)] = { 0 };

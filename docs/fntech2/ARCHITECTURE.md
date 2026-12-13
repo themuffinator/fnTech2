@@ -65,6 +65,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | `sin` | `sin-gold`, `singold`, `sin1`, `wages-of-sin` | `base` | Steam App `1313` / local | Extended `1038`, `.dm2` `3436`, retail SiN `41` | SiN `GetGameApi` v13/v14, 90 imports (`gamex86.dll`, Windows x86) |
 | `heretic2` | `h2`, `heretic-2` | `base` | Explicit (`-1`) / local | Protocol `51` codec + `1038` transport (UDP `28910`), `.dm2` (`51`/`3436`) | Heretic II `GetGameAPI` v3, 77 imports (`base/gamex86.dll` + `Player.dll` + `H2Common.dll` via `quake2.dll` shim, Windows x86) |
 | `daikatana` | `dk`, `dk1`, `john-romeros-daikatana` | `data` | Steam App `242980` / GOG / local | Q2PRO `36` (default UDP `27992`), `.dm2` demos | Built-in clean-room GPL runtime (`src/daikatana/`, architecture-neutral x64/x86/Linux/macOS; closed-source `dlls/*.dll` not loaded) |
+| `anachronox` | `anox`, `anoxdata` | `anoxdata` | Steam App `242940` / local | Loopback Q2PRO `36` (SP-only), `.dm2` demos | Built-in clean-room RPG runtime (`FNTECH2_MODULE_ABI_ANACHRONOX`, architecture-neutral x64/x86/Linux/macOS) |
 
 ### Selection, launcher, and immutability
 
@@ -99,9 +100,10 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
 
 [`src/common/files.c`](../../src/common/files.c) mounts `.pak` (including
 72-byte Daikatana compressed `.pak` archives via `FS_DKMEM`), `.pkz`, `.kpf`,
-and `.sin` (`SPAK`/`SRPK`) archives under the active profile's `FS_BaseGame()`
-directory (`id1`, `baseq2`, `action`, `dday`, `pball`, `main`, `base`, or `data`,
-exposing `FS_ServerGameDir()` for server info and downloads) using
+`.sin` (`SPAK`/`SRPK`), and Anachronox `ADAT` v9 `.dat` (`FS_ADAT`) archives
+under the active profile's `FS_BaseGame()` directory (`id1`, `baseq2`, `action`,
+`dday`, `pball`, `main`, `base`, `data`, or `anoxdata`, exposing
+`FS_ServerGameDir()` for server info and downloads) using
 natural sorting (`src/common/natsort.c`, matching Rerelease precedence) and
 embeds `fntech2.menu` (with a `q2repro.menu` compatibility alias). `FS_FindBaseDir`
 queries Steam (`src/common/steam.c`), GOG, and Xbox/MS Store paths according to
@@ -235,6 +237,18 @@ and curated `MapDB` fallbacks with bounded BSP `worldspawn` title extraction in
   (`q1_net.c`), and Q1 client/demos/Status Bar/Menus (`q1_cl_parse.c`,
   `q1_cl_main.c`, `q1_sbar.c`, `q1_menu.c`) feeding both the OpenGL and Vulkan
   renderers.
+- [`inc/format/anachronox.h`](../../inc/format/anachronox.h),
+  [`inc/format/anox_model.h`](../../inc/format/anox_model.h),
+  [`src/common/anox_assets.c`](../../src/common/anox_assets.c),
+  [`src/common/anox_model.c`](../../src/common/anox_model.c),
+  [`src/anachronox/`](../../src/anachronox/anox_game.c), and
+  [`src/client/anox_hud.c`](../../src/client/anox_hud.c) implement the
+  strictly clean-room Anachronox (`anachronox`) subsystem: `ADAT` v9 `.dat`
+  archive mounting (all 11 retail archives), `ATD1`/8-24-32-bit `BMP` textures,
+  multi-surface `MD2` v15 (`ver_hi=0/1/2`) & `MDA1` model baking with two-sided
+  alpha-tested foliage on OpenGL and Vulkan, `entity.dat`/`.gdb`/`textureinfo.dat`/
+  `.ape`/`.bed` parsers, an architecture-neutral built-in RPG server runtime
+  with cross-process JSON saves, and the native `GRAPHICS.dat` HUD.
 - [`src/client/cgame.c`](../../src/client/cgame.c) and
   [`src/client/cgame_classic.c`](../../src/client/cgame_classic.c) host
   rerelease `GetCGameAPI` and classic/Blendo client-side presentation

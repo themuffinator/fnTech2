@@ -37,6 +37,7 @@ typedef enum fntech2_profile_id_e {
     FNTECH2_PROFILE_SIN,
     FNTECH2_PROFILE_HERETIC2,
     FNTECH2_PROFILE_DAIKATANA,
+    FNTECH2_PROFILE_ANACHRONOX,
     FNTECH2_PROFILE_COUNT
 } fntech2_profile_id_t;
 
@@ -54,7 +55,8 @@ typedef enum fntech2_title_id_e {
     FNTECH2_TITLE_QUAKE1_RERELEASE,
     FNTECH2_TITLE_SIN,
     FNTECH2_TITLE_HERETIC2,
-    FNTECH2_TITLE_DAIKATANA
+    FNTECH2_TITLE_DAIKATANA,
+    FNTECH2_TITLE_ANACHRONOX
 } fntech2_title_id_t;
 
 typedef enum fntech2_module_abi_e {
@@ -70,7 +72,8 @@ typedef enum fntech2_module_abi_e {
     FNTECH2_MODULE_ABI_SIN,
     FNTECH2_MODULE_ABI_HERETIC2,
     FNTECH2_MODULE_ABI_QUAKEC,
-    FNTECH2_MODULE_ABI_DAIKATANA
+    FNTECH2_MODULE_ABI_DAIKATANA,
+    FNTECH2_MODULE_ABI_ANACHRONOX
 } fntech2_module_abi_t;
 
 typedef enum fntech2_discovery_mode_e {
@@ -113,7 +116,8 @@ enum {
     FNTECH2_MARKER_SIN              = 1u << 12,
     FNTECH2_MARKER_HERETIC2         = 1u << 13,
     FNTECH2_MARKER_DAIKATANA        = 1u << 14,
-    FNTECH2_MARKER_UNRECOGNIZED_PAK = 1u << 15
+    FNTECH2_MARKER_ANACHRONOX       = 1u << 15,
+    FNTECH2_MARKER_UNRECOGNIZED_PAK = 1u << 16
 };
 
 enum {
@@ -122,7 +126,8 @@ enum {
     FNTECH2_ARCHIVE_PK3   = 1u << 2,
     FNTECH2_ARCHIVE_KPF   = 1u << 3,
     FNTECH2_ARCHIVE_SIN   = 1u << 4,
-    FNTECH2_ARCHIVE_DKPAK = 1u << 5
+    FNTECH2_ARCHIVE_DKPAK = 1u << 5,
+    FNTECH2_ARCHIVE_ADAT  = 1u << 6
 };
 
 enum {
@@ -139,7 +144,8 @@ enum {
     FNTECH2_PROTO_FAMILY_KINGPIN    = 1u << 10,
     FNTECH2_PROTO_FAMILY_SIN        = 1u << 11,
     FNTECH2_PROTO_FAMILY_HERETIC2   = 1u << 12,
-    FNTECH2_PROTO_FAMILY_DAIKATANA  = 1u << 13
+    FNTECH2_PROTO_FAMILY_DAIKATANA  = 1u << 13,
+    FNTECH2_PROTO_FAMILY_ANACHRONOX = 1u << 14
 };
 
 #define FNTECH2_MAX_PROFILE_ALIASES 4
@@ -246,6 +252,7 @@ bool Com_GameIsQ1RE(void);
 bool Com_GameIsSiN(void);
 bool Com_GameIsHeretic2(void);
 bool Com_GameIsDaikatana(void);
+bool Com_GameIsAnachronox(void);
 
 unsigned Com_ProtocolFamilyForVersion(int protocol);
 bool Com_GameProfileAllowsProtocol(const fntech2_game_profile_t *profile, int protocol);

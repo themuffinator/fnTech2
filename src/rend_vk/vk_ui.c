@@ -25,6 +25,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "format/sin.h"
 #include "format/skm.h"
 #include "format/wal.h"
+#include "format/anachronox.h"
 #include "q1/q1_wad.h"
 #include "vk_ui2d_spv.h"
 
@@ -2918,6 +2919,77 @@ static imageflags_t VK_UI_EncodedImageFlags(const char *path,
 
 static bool VK_UI_LoadRgbaFromFile(const char *path, bool alpha_key_zero,
                                    int *out_w, int *out_h,
+                                   byte **out_rgba, imageflags_t *out_flags);
+
+static bool anox_vk_atd_load_rgba(const char *vpath, byte **out_rgba, int *out_w, int *out_h, void *user)
+{
+    const char *atd_path = (const char *)user;
+    if (!vpath || !*vpath) {
+        return false;
+    }
+
+    char atd_dir[MAX_QPATH] = { 0 };
+    char atd_root[32] = { 0 };
+    if (atd_path && *atd_path) {
+        const char *last_slash = strrchr(atd_path, '/');
+        if (last_slash) {
+            size_t dlen = (size_t)(last_slash - atd_path + 1);
+            if (dlen < sizeof(atd_dir)) {
+                memcpy(atd_dir, atd_path, dlen);
+                atd_dir[dlen] = '\0';
+            }
+        }
+        const char *first_slash = strchr(atd_path, '/');
+        if (first_slash) {
+            size_t rlen = (size_t)(first_slash - atd_path + 1);
+            if (rlen < sizeof(atd_root)) {
+                memcpy(atd_root, atd_path, rlen);
+                atd_root[rlen] = '\0';
+            }
+        }
+    }
+
+    const char *prefixes[7] = {
+        "",
+        atd_dir[0] ? atd_dir : NULL,
+        atd_root[0] ? atd_root : NULL,
+        "textures/",
+        "models/",
+        "graphics/",
+        "gameflow/"
+    };
+    static const char *const alt_exts[] = { ".tga", ".png", ".pcx", ".bmp" };
+
+    for (size_t p = 0; p < q_countof(prefixes); p++) {
+        if (!prefixes[p]) {
+            continue;
+        }
+        char cand[MAX_QPATH];
+        if (Q_snprintf(cand, sizeof(cand), "%s%s", prefixes[p], vpath) >= sizeof(cand)) {
+            continue;
+        }
+        FS_NormalizePath(cand);
+        const char *cext = VK_UI_PathExtension(cand);
+        if (!cext || Q_stricmp(cext, ".atd") != 0) {
+            if (VK_UI_LoadRgbaFromFile(cand, false, out_w, out_h, out_rgba, NULL)) {
+                return true;
+            }
+        }
+        char stem[MAX_QPATH];
+        COM_StripExtension(stem, cand, sizeof(stem));
+        for (size_t e = 0; e < q_countof(alt_exts); e++) {
+            char alt[MAX_QPATH];
+            if (Q_snprintf(alt, sizeof(alt), "%s%s", stem, alt_exts[e]) < sizeof(alt) &&
+                VK_UI_LoadRgbaFromFile(alt, false, out_w, out_h, out_rgba, NULL)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool VK_UI_LoadRgbaFromFile(const char *path, bool alpha_key_zero,
+                                   int *out_w, int *out_h,
                                    byte **out_rgba, imageflags_t *out_flags)
 {
     if (!path || !*path || !out_w || !out_h || !out_rgba) {
@@ -3055,9 +3127,12 @@ static bool VK_UI_LoadRgbaFromFile(const char *path, bool alpha_key_zero,
     } else if (ext && !Q_stricmp(ext, ".bmp")) {
         bool has_alpha = false;
         byte *bmp_rgba = NULL;
-        if (DK_DecodeBMP(file_data, (size_t)file_len, Com_GameIsDaikatana(),
-                         &bmp_rgba, &width, &height, &has_alpha) &&
-            bmp_rgba && width > 0 && height > 0 &&
+        bool bmp_ok = Com_GameIsDaikatana()
+            ? DK_DecodeBMP(file_data, (size_t)file_len, true,
+                           &bmp_rgba, &width, &height, &has_alpha)
+            : Anox_DecodeBMP(file_data, (size_t)file_len, malloc,
+                             &bmp_rgba, &width, &height, &has_alpha);
+        if (bmp_ok && bmp_rgba && width > 0 && height > 0 &&
             width <= VK_UI_MAX_TEXTURE_SIZE && height <= VK_UI_MAX_TEXTURE_SIZE) {
             FS_FreeFile(file_data);
             *out_w = width;
@@ -3081,6 +3156,21 @@ static bool VK_UI_LoadRgbaFromFile(const char *path, bool alpha_key_zero,
             *out_rgba = native_rgba;
             if (out_flags) {
                 *out_flags = encoded_flags;
+            }
+            return true;
+        }
+    } else if (ext && !Q_stricmp(ext, ".atd")) {
+        anox_atd_desc_t desc;
+        bool has_alpha = false;
+        if (Anox_ParseATD((const char *)file_data, (size_t)file_len, &desc) &&
+            Anox_SynthesizeATD(&desc, anox_vk_atd_load_rgba, free, (void *)path,
+                               malloc, &native_rgba, &width, &height, &has_alpha)) {
+            FS_FreeFile(file_data);
+            *out_w = width;
+            *out_h = height;
+            *out_rgba = native_rgba;
+            if (out_flags) {
+                *out_flags = encoded_flags | (has_alpha ? IF_TRANSPARENT : IF_OPAQUE);
             }
             return true;
         }
@@ -3153,6 +3243,22 @@ static bool VK_UI_NormalizeImagePath(char *out_name, size_t out_size,
                 len = FS_NormalizePathBuffer(out_name, name, out_size);
                 if (Com_GameIsHeretic2() && len < out_size) {
                     len = COM_DefaultExtension(out_name, ".m32", out_size);
+                }
+            }
+        } else if (Com_GameIsAnachronox()) {
+            if (!Q_stricmp(name, "conchars") || !Q_stricmp(name, "conchars.pcx")) {
+                len = Q_strlcpy(out_name, "graphics/fonts/conchars.pcx", out_size);
+            } else if (!Q_stricmpn(name, "graphics/", 9) || !Q_stricmpn(name, "pics/", 5) ||
+                       !Q_stricmpn(name, "textures/", 9) || !Q_stricmpn(name, "models/", 7)) {
+                len = FS_NormalizePathBuffer(out_name, name, out_size);
+                if (len < out_size) {
+                    len = COM_DefaultExtension(out_name, ".tga", out_size);
+                }
+            } else {
+                len = Q_concat(out_name, out_size, "graphics/", name);
+                if (len < out_size) {
+                    FS_NormalizePath(out_name);
+                    len = COM_DefaultExtension(out_name, ".tga", out_size);
                 }
             }
         } else {
@@ -3314,6 +3420,23 @@ static bool VK_UI_LoadImageData(const char *normalized_name, bool alpha_key_zero
         }
     }
 
+    if (Com_GameIsAnachronox()) {
+        static const char *const anox_exts[] = { ".atd", ".tga", ".png", ".pcx", ".bmp", ".jpg", ".dds" };
+        for (size_t i = 0; i < q_countof(anox_exts); ++i) {
+            Q_strlcpy(candidate, normalized_name, sizeof(candidate));
+            if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), anox_exts[i])) {
+                continue;
+            }
+            if (VK_UI_LoadRgbaFromFile(candidate, alpha_key_zero, out_w, out_h, out_rgba, out_flags)) {
+                if (out_logical_w)
+                    *out_logical_w = *out_w;
+                if (out_logical_h)
+                    *out_logical_h = *out_h;
+                return true;
+            }
+        }
+    }
+
     // Match the GL renderer's default r_override_textures behavior: paletted
     // formats prefer 32-bit overrides in "png jpg tga dds" order before the
     // original file, and recover the original .wal/.pcx/.m8/.m32 logical dimensions so
@@ -3356,7 +3479,7 @@ static bool VK_UI_LoadImageData(const char *normalized_name, bool alpha_key_zero
     }
 
     const char *fallback_exts[] = {
-        ".m32", ".m8", ".wal", ".swl", ".bmp", ".dds", ".png", ".tga", ".jpg", ".jpeg", ".pcx"
+        ".m32", ".m8", ".wal", ".swl", ".bmp", ".atd", ".dds", ".png", ".tga", ".jpg", ".jpeg", ".pcx"
     };
 
     for (size_t i = 0; i < q_countof(fallback_exts); ++i) {
