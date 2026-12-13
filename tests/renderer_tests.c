@@ -1411,6 +1411,114 @@ static int test_shadow_frontend_sun_slots_cone_twophase_and_robustness(void)
     return 0;
 }
 
+typedef struct {
+    uint32_t last_required_pages;
+    int begin_calls;
+} mock_compact_pages_backend_t;
+
+static void mock_compact_begin_frame(void *userdata,
+                                     const shadow_frontend_policy_t *policy,
+                                     uint32_t required_page_count)
+{
+    mock_compact_pages_backend_t *m = userdata;
+    (void)policy;
+    m->last_required_pages = required_page_count;
+    m->begin_calls++;
+}
+
+static bool mock_compact_render_view(void *userdata,
+                                     const shadow_view_desc_t *view,
+                                     const shadow_caster_t *casters,
+                                     const int *caster_indices,
+                                     int caster_count)
+{
+    (void)userdata;
+    (void)view;
+    (void)casters;
+    (void)caster_indices;
+    (void)caster_count;
+    return true;
+}
+
+static int test_shadow_frontend_filter_recycle_and_compact_pages(void)
+{
+    shadow_frontend_state_t *state = calloc(1, sizeof(*state));
+    CHECK(state != NULL);
+    ShadowFrontend_Init(state);
+
+    mock_compact_pages_backend_t mb;
+    memset(&mb, 0, sizeof(mb));
+    shadow_backend_ops_t ops = {
+        .backend_name = "mock-compact",
+        .max_pages = 64,
+        .max_resolution = 1024,
+        .supports_array_2d_pages = true,
+        .supports_depth_compare_pages = true,
+        .supports_moment_pages = true,
+        .userdata = &mb,
+        .begin_frame = mock_compact_begin_frame,
+        .render_view = mock_compact_render_view,
+    };
+
+    shadow_frontend_policy_t policy = make_shadow_policy(4);
+    policy.pcss_max_lights = 1;
+    policy.sun_enabled = true;
+    policy.sun_cascades = 3;
+    policy.cull_cube_faces = false;
+
+    dlight_t spots[2];
+    spots[0] = make_spot_dlight(0, 0.0f, -96.0f, 0.0f, 45.0f, 10.0f);
+    spots[1] = make_spot_dlight(1, 0.0f,  96.0f, 0.0f, 45.0f, 10.0f);
+
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    fd.fov_x = 90.0f;
+    fd.fov_y = 60.0f;
+    fd.dlights = spots;
+    fd.num_dlights = 2;
+
+    // 1. With 3 sun cascades (logical slots 61..63) + 2 spots (slots 0..1),
+    // required_page_count passed to begin_frame must be the compact active view
+    // count (5), not 64.
+    policy.filter_family = SHADOW_FILTER_PCF;
+    ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+    CHECK(state->view_count == 5);
+    CHECK(mb.last_required_pages == 5u);
+    CHECK(state->views[0].page.index == 61u);
+    CHECK(state->views[1].page.index == 62u);
+    CHECK(state->views[2].page.index == 63u);
+    CHECK(state->views[3].page.index == 0u);
+    CHECK(state->views[4].page.index == 1u);
+
+    // 2. Switching PCF -> VSM -> EVSM -> PCSS -> HARD must invalidate stale
+    // filter slots and immediately recycle local slots from index 0 with
+    // static_dirty set (never piling up slots 2..9 behind dead entries).
+    const shadow_filter_family_t seq[] = {
+        SHADOW_FILTER_VSM,
+        SHADOW_FILTER_EVSM,
+        SHADOW_FILTER_PCSS,
+        SHADOW_FILTER_HARD,
+        SHADOW_FILTER_PCF,
+    };
+    for (size_t i = 0; i < q_countof(seq); i++) {
+        policy.filter_family = seq[i];
+        ShadowFrontend_BuildFrame(state, &fd, NULL, &policy, &ops);
+        CHECK(state->view_count == 5);
+        CHECK(mb.last_required_pages == 5u);
+        CHECK(state->views[0].page.index == 61u);
+        CHECK(state->views[1].page.index == 62u);
+        CHECK(state->views[2].page.index == 63u);
+        CHECK(state->views[3].page.index == 0u);
+        CHECK(state->views[4].page.index == 1u);
+        CHECK(state->views[3].static_dirty);
+        CHECK(state->views[4].static_dirty);
+    }
+
+    ShadowFrontend_Shutdown(state);
+    free(state);
+    return 0;
+}
+
 static int test_dof_dispatch_math(void)
 {
     // Spec resolution divisor: max(1, (uint32_t)(height / 400.0 + 0.5))
@@ -2017,6 +2125,8 @@ int main(void)
     if (test_shadow_frontend_motion_tracking_and_static_reuse())
         return 1;
     if (test_shadow_frontend_sun_slots_cone_twophase_and_robustness())
+        return 1;
+    if (test_shadow_frontend_filter_recycle_and_compact_pages())
         return 1;
     if (test_perf07_view_proj_and_push_equivalence())
         return 1;

@@ -261,10 +261,12 @@ static void update_dynamic_lightmap(mface_t *surf)
     add_light_styles(surf);
 
     // add all the dynamic lights
-    if (surf->dlightframe == glr.dlightframe && !gl_backend->use_per_pixel_lighting())
-        add_dynamic_lights(surf);
-    else
-        surf->dlightframe = 0;
+    if (!gl_backend->use_per_pixel_lighting()) {
+        if (surf->dlightframe == glr.dlightframe)
+            add_dynamic_lights(surf);
+        else
+            surf->dlightframe = 0;
+    }
 
     // put into texture format
     put_blocklights(surf);

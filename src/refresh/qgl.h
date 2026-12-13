@@ -100,6 +100,15 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #ifndef GL_RG16F
 #define GL_RG16F 0x822F
 #endif
+#ifndef GL_RG32F
+#define GL_RG32F 0x8230
+#endif
+#ifndef GL_RGBA16F
+#define GL_RGBA16F 0x881A
+#endif
+#ifndef GL_RGBA32F
+#define GL_RGBA32F 0x8814
+#endif
 #ifndef GL_R11F_G11F_B10F
 #define GL_R11F_G11F_B10F 0x8C3A
 #endif
@@ -247,6 +256,7 @@ QGLAPI GLint (APIENTRYP qglGetUniformLocation)(GLuint program, const GLchar *nam
 QGLAPI void (APIENTRYP qglLinkProgram)(GLuint program);
 QGLAPI void (APIENTRYP qglShaderSource)(GLuint shader, GLsizei count, const GLchar *const*string, const GLint *length);
 QGLAPI void (APIENTRYP qglUniform1i)(GLint location, GLint v0);
+QGLAPI void (APIENTRYP qglUniform4f)(GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3);
 QGLAPI void (APIENTRYP qglUseProgram)(GLuint program);
 QGLAPI void (APIENTRYP qglVertexAttrib4f)(GLuint index, GLfloat x, GLfloat y, GLfloat z, GLfloat w);
 QGLAPI void (APIENTRYP qglVertexAttribPointer)(GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, const void *pointer);

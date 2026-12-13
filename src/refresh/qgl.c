@@ -268,6 +268,7 @@ static const glsection_t sections[] = {
             QGL_FN(LinkProgram),
             QGL_FN(ShaderSource),
             QGL_FN(Uniform1i),
+            QGL_FN(Uniform4f),
             QGL_FN(UseProgram),
             QGL_FN(VertexAttrib4f),
             QGL_FN(VertexAttribPointer),

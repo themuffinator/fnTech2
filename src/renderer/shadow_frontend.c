@@ -3134,6 +3134,27 @@ static void ShadowFrontend_BuildViews(shadow_frontend_state_t *state,
                                       const shadow_backend_ops_t *backend,
                                       const shadow_cam_frustum_t *cam)
 {
+    // Invalidate resident pages whose filter or storage family is no longer
+    // compatible with the active policy so runtime filter changes immediately
+    // recycle low page indices instead of stacking dead slots behind them.
+    const shadow_storage_family_t active_storage =
+        ShadowFrontend_StorageForFilter(policy->filter_family);
+    for (int i = 0; i < SHADOW_FRONTEND_MAX_RESIDENT_PAGES; i++) {
+        shadow_resident_view_t *slot = &state->resident[i];
+        if (!slot->valid) {
+            continue;
+        }
+        const bool filter_ok =
+            slot->key.filter_family == (uint8_t)policy->filter_family ||
+            (policy->filter_family == SHADOW_FILTER_PCSS &&
+             slot->key.filter_family == (uint8_t)SHADOW_FILTER_PCF);
+        if (!filter_ok || slot->key.storage_family != (uint8_t)active_storage) {
+            slot->valid = false;
+            slot->has_static_layer = false;
+            slot->dirty_reasons = SHADOW_DIRTY_NONE;
+        }
+    }
+
     int pcss_remaining = policy->filter_family == SHADOW_FILTER_PCSS
         ? policy->pcss_max_lights
         : 0;
@@ -3247,14 +3268,15 @@ static void ShadowFrontend_RunBackend(shadow_frontend_state_t *state,
         return;
     }
 
-    uint32_t required_page_count = 1;
+    uint32_t supported_views = 0;
     for (int i = 0; i < state->view_count; i++) {
         const shadow_view_desc_t *view = &state->views[i];
         if (!ShadowFrontend_BackendSupportsView(backend, view)) {
             continue;
         }
-        required_page_count = max(required_page_count, view->page.index + 1);
+        supported_views++;
     }
+    uint32_t required_page_count = max(1u, supported_views);
 
     if (backend->begin_frame) {
         backend->begin_frame(backend->userdata, policy, required_page_count);

@@ -1022,10 +1022,14 @@ enum { SSBO_WEIGHTS, SSBO_JOINTNUMS, SSBO_LIGHT_CLUSTERS };
 // blocked samples, bringing filtered local shadows closer to Q2 Rerelease.
 #define GL_SHADOW_VISIBILITY_EXPONENT_GLSL "2.0"
 
-// EVSM warp exponent shared by the moment writer (shadow.c) and the receiver
-// (shader.c). Moments are stored as (w, w*w) in RGBA16F, so exp(2*e) must stay
-// below the fp16 max of 65504, which caps e at ~5.54.
-#define GL_SHADOW_EVSM_EXPONENT 5.4
+// EVSM4 warp exponents shared by the moment writer (shadow.c) and receiver
+// (shader.c). Depth is remapped linearly to x in [-1, 1] and encoded into
+// (exp(+c*x), exp(+2*c*x), -exp(-c*x), exp(-2*c*x)).
+// FP32 RGBA32F uses c = 15.0 (max exp(30) ~ 1.07e13 << 3.4e38);
+// FP16 RGBA16F fallback caps c = 5.0 (max exp(10) ~ 22026 < 65504).
+#define GL_SHADOW_EVSM_EXPONENT_FP32 15.0f
+#define GL_SHADOW_EVSM_EXPONENT_FP16 5.0f
+#define GL_SHADOW_EVSM_EXPONENT 5.0
 #define GL_SHADOW_EVSM_EXPONENT_GLSL STRINGIFY(GL_SHADOW_EVSM_EXPONENT)
 
 typedef struct {
@@ -1108,12 +1112,14 @@ typedef struct {
 
 typedef struct {
     mat4_t      matrix;
-    vec4_t      params; // x = resolution, y = inv resolution, z = bias, w = normal offset
+    vec4_t      params; // x = filter mode, y = inv resolution, z = bias, w = normal offset
+    vec4_t      location; // x = physical array layer, y = pad, z = linear near_z, w = linear inv_range (0 = ortho)
 } glShadowPage_t;
 
 typedef struct {
     vec4_t          params; // x = active pages, y = strength, z = filter softness, w = filter family
     vec4_t          sun; // x = first page, y = count, z = bias, w = strength
+    vec4_t          moment_tuning; // x = min_var_scale, y = evsm_exponent, z = fp_eps, w = pad
     glShadowPage_t  pages[GL_SHADOW_MAX_PAGES];
 } glUniformShadowPages_t;
 
@@ -1406,6 +1412,7 @@ const char *GL_Shadow_DescribeMaterialization(void *userdata);
 void GL_Shadow_FillDlight(int source_index, glDlight_t *out);
 GLuint GL_Shadow_DepthTexture(void);
 GLuint GL_Shadow_MomentTexture(void);
+GLuint GL_Shadow_RawSampler(void);
 GLuint GL_Shadow_CompareSampler(void);
 bool GL_Shadow_HasHardwareCompare(void);
 glStateBits_t GL_Shadow_FilterStateBitsForPolicy(const shadow_frontend_policy_t *policy);

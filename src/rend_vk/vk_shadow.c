@@ -35,12 +35,16 @@ Copyright (C) 2026
 #define VK_SHADOW_RESOLUTION_POOL_COUNT 5u
 #define VK_SHADOW_MAX_MOMENT_MIPS 3
 
-// EVSM warp exponent shared by the moment pass (push constant) and the world
-// receiver (shadow_moment_tuning UBO member). Moments are stored as (w, w*w)
-// in a 16-bit float format, so exp(2*e) must stay below the fp16 max of
-// 65504, which caps e at ~5.54.
-#define VK_SHADOW_EVSM_EXPONENT 5.4f
-#define VK_SHADOW_MOMENT_MIN_VARIANCE 0.00002f
+// EVSM4 warp exponents shared by the moment pass (push constant) and the world/
+// entity receivers (shadow_moment_tuning UBO member). Linear depth d in [0, 1]
+// is remapped to x = 2*d - 1 in [-1, 1] and encoded into
+// (exp(+c*x), exp(+2*c*x), -exp(-c*x), exp(-2*c*x)).
+// FP32 R32G32B32A32_SFLOAT uses c = 15.0 (max exp(30) ~ 1.07e13 << 3.4e38);
+// FP16 R16G16B16A16_SFLOAT caps c = 5.0 (max exp(10) ~ 22026 < 65504).
+#define VK_SHADOW_EVSM_EXPONENT_FP32 15.0f
+#define VK_SHADOW_EVSM_EXPONENT_FP16 5.0f
+#define VK_SHADOW_MOMENT_MIN_VARIANCE_FP32 0.000004f
+#define VK_SHADOW_MOMENT_MIN_VARIANCE_FP16 0.00004f
 
 enum {
     VK_FOG_GLOBAL = BIT(0),
@@ -73,7 +77,8 @@ typedef struct {
     float view_proj[16];
     float filter;
     float evsm_exponent;
-    float pad[2];
+    float depth_near;
+    float depth_inv_range;
 } vk_shadow_push_t;
 
 _Static_assert(sizeof(vk_shadow_push_t) <= 128,
@@ -232,6 +237,7 @@ typedef struct {
 typedef struct {
     bool resources_ok;
     bool has_static_cache;
+    bool moment_is_evsm;
     uint32_t slot_count;
     VkFormat depth_format;
     VkFormat moment_format;
@@ -277,6 +283,7 @@ typedef struct {
     bool frame_active;
     bool resources_ok;
     bool has_static_cache;
+    bool moment_is_evsm;
     uint32_t slot_count;
     bool pool_reallocated_this_frame[VK_SHADOW_RESOLUTION_POOL_COUNT];
     uint64_t swapchain_frame_id;
@@ -398,7 +405,12 @@ static vk_shadow_page_mapping_t vk_shadow_page_mappings[VK_SHADOW_MAX_PAGES];
 // particular image family. Keep it outside the swappable pool resources so an
 // empty pool can be materialized after another pool has been parked.
 static VkFormat vk_shadow_preferred_depth_format;
-static VkFormat vk_shadow_preferred_moment_format;
+static VkFormat vk_shadow_preferred_vsm_format;
+static VkFormat vk_shadow_preferred_evsm_format;
+static bool vk_shadow_vsm_linear_filtering;
+static bool vk_shadow_evsm_linear_filtering;
+static bool vk_shadow_vsm_mips_supported;
+static bool vk_shadow_evsm_mips_supported;
 static void VK_Shadow_SwapResources(vk_shadow_resources_t *other);
 static cvar_t *vk_fog;
 static cvar_t *vk_shadow_shrink_frames;
@@ -525,8 +537,17 @@ static float VK_Shadow_ViewReceiverBias(const shadow_view_desc_t *view)
 static float VK_Shadow_ViewNormalOffset(const shadow_view_desc_t *view)
 {
     float normal_offset = max(vk_shadow.policy.normal_offset, 0.0f);
-    if (view && view->view_type == SHADOW_VIEW_CONE) {
+    if (!view) {
+        return normal_offset;
+    }
+    if (view->view_type == SHADOW_VIEW_CONE) {
         normal_offset = min(normal_offset, VK_SHADOW_CONE_NORMAL_OFFSET);
+    } else if (view->view_type == SHADOW_VIEW_SUN_CASCADE &&
+               view->ortho_size > 0.0f && vk_shadow.resolution > 0) {
+        float texel_world = view->ortho_size / (float)vk_shadow.resolution;
+        normal_offset = max(
+            normal_offset,
+            normal_offset * Q_clipf(texel_world * 0.75f, 1.0f, 3.0f));
     }
     return normal_offset;
 }
@@ -823,6 +844,11 @@ static bool VK_Shadow_RequestCapacityShrink(uint32_t pool_index,
     }
 
     if (required_pages == 0) {
+        if (pool_index == 0 && vk_shadow.page_capacity <= 1) {
+            vk_shadow_pool_shrink_target_capacity[pool_index] = 0;
+            vk_shadow_pool_shrink_stable_frames[pool_index] = 0;
+            return false;
+        }
         vk_shadow_pool_shrink_target_capacity[pool_index] = 0;
         if (vk_shadow_pool_shrink_stable_frames[pool_index] < UINT32_MAX) {
             vk_shadow_pool_shrink_stable_frames[pool_index]++;
@@ -928,20 +954,77 @@ static bool VK_Shadow_ColorFormatMipBlitUsable(VkFormat format)
     return (props.optimalTilingFeatures & required) == required;
 }
 
-static VkFormat VK_Shadow_ChooseMomentFormat(bool *linear_filtering)
+static bool VK_Shadow_FormatIsFp32(VkFormat format)
 {
-    // Prefer 2-channel R16G16_SFLOAT (50% VRAM and bandwidth vs RGBA16F);
-    // receiver shaders only read .xy moments.
-    static const VkFormat candidates[] = {
+    return format == VK_FORMAT_R32G32_SFLOAT ||
+           format == VK_FORMAT_R32G32B32A32_SFLOAT;
+}
+
+static float VK_Shadow_EvsmExponent(void)
+{
+    return VK_Shadow_FormatIsFp32(vk_shadow_preferred_evsm_format)
+        ? VK_SHADOW_EVSM_EXPONENT_FP32
+        : VK_SHADOW_EVSM_EXPONENT_FP16;
+}
+
+static void VK_Shadow_ViewLinearDepthParams(const shadow_view_desc_t *view,
+                                            float *out_near,
+                                            float *out_inv_range)
+{
+    if (!view || view->view_type == SHADOW_VIEW_SUN_CASCADE) {
+        if (out_near) {
+            *out_near = 0.0f;
+        }
+        if (out_inv_range) {
+            *out_inv_range = 0.0f;
+        }
+        return;
+    }
+    float near_z = max(view->near_z, 1.0f);
+    float far_z = max(view->far_z, near_z + 1.0f);
+    if (out_near) {
+        *out_near = near_z;
+    }
+    if (out_inv_range) {
+        *out_inv_range = 1.0f / (far_z - near_z);
+    }
+}
+
+static VkFormat VK_Shadow_ChooseMomentFormat(bool evsm4, bool *linear_filtering)
+{
+    // EVSM4 stores 4 channels (pos, pos^2, neg, neg^2); prefer 32-bit float
+    // when linear filtering and mipmap blits are supported so high warp
+    // exponents avoid FP16 quantization, falling back to RGBA16F.
+    // VSM stores 2 channels (d, d^2); prefer R32G32F when linear+blit is
+    // supported, falling back to R16G16F (50% VRAM vs RGBA16F) and RGBA16F.
+    static const VkFormat evsm_candidates[] = {
+        VK_FORMAT_R32G32B32A32_SFLOAT,
+        VK_FORMAT_R16G16B16A16_SFLOAT,
+    };
+    static const VkFormat vsm_candidates[] = {
+        VK_FORMAT_R32G32_SFLOAT,
         VK_FORMAT_R16G16_SFLOAT,
         VK_FORMAT_R16G16B16A16_SFLOAT,
         VK_FORMAT_R32G32B32A32_SFLOAT,
     };
+    const VkFormat *candidates = evsm4 ? evsm_candidates : vsm_candidates;
+    const size_t count = evsm4 ? q_countof(evsm_candidates)
+                               : q_countof(vsm_candidates);
 
     if (linear_filtering) {
         *linear_filtering = false;
     }
-    for (size_t i = 0; i < q_countof(candidates); i++) {
+    for (size_t i = 0; i < count; i++) {
+        if (VK_Shadow_ColorFormatUsable(candidates[i]) &&
+            VK_Shadow_FormatSupportsLinearFiltering(candidates[i]) &&
+            VK_Shadow_ColorFormatMipBlitUsable(candidates[i])) {
+            if (linear_filtering) {
+                *linear_filtering = true;
+            }
+            return candidates[i];
+        }
+    }
+    for (size_t i = 0; i < count; i++) {
         if (VK_Shadow_ColorFormatUsable(candidates[i]) &&
             VK_Shadow_FormatSupportsLinearFiltering(candidates[i])) {
             if (linear_filtering) {
@@ -950,7 +1033,7 @@ static VkFormat VK_Shadow_ChooseMomentFormat(bool *linear_filtering)
             return candidates[i];
         }
     }
-    for (size_t i = 0; i < q_countof(candidates); i++) {
+    for (size_t i = 0; i < count; i++) {
         if (VK_Shadow_ColorFormatUsable(candidates[i])) {
             return candidates[i];
         }
@@ -963,6 +1046,8 @@ static const char *VK_Shadow_MomentFormatName(VkFormat format)
     switch (format) {
     case VK_FORMAT_R16G16_SFLOAT:
         return "R16G16F";
+    case VK_FORMAT_R32G32_SFLOAT:
+        return "R32G32F";
     case VK_FORMAT_R16G16B16A16_SFLOAT:
         return "R16G16B16A16F";
     case VK_FORMAT_R32G32B32A32_SFLOAT:
@@ -972,13 +1057,13 @@ static const char *VK_Shadow_MomentFormatName(VkFormat format)
     }
 }
 
-static int VK_Shadow_MipLevels(int resolution)
+static int VK_Shadow_MipLevels(int resolution, bool mips_supported)
 {
-    if (!vk_shadow.moment_mips_supported) {
+    if (!mips_supported) {
         return 1;
     }
 
-    // Receiver shaders clamp moment LOD to [0, 2]; capping at 3 mip levels
+    // Receiver shaders clamp moment LOD to [0, 1.5]; capping at 3 mip levels
     // reduces per-frame moment blits/barriers from 10/31 down to 2/7.
     int levels = 1;
     while (resolution > 1 && levels < VK_SHADOW_MAX_MOMENT_MIPS) {
@@ -1794,6 +1879,7 @@ static void VK_Shadow_SwapResources(vk_shadow_resources_t *other)
 
     VK_SHADOW_SWAP_RESOURCE(bool, resources_ok);
     VK_SHADOW_SWAP_RESOURCE(bool, has_static_cache);
+    VK_SHADOW_SWAP_RESOURCE(bool, moment_is_evsm);
     VK_SHADOW_SWAP_RESOURCE(uint32_t, slot_count);
     VK_SHADOW_SWAP_RESOURCE(VkFormat, depth_format);
     VK_SHADOW_SWAP_RESOURCE(VkFormat, moment_format);
@@ -2070,7 +2156,12 @@ static void VK_Shadow_DestroyResolutionPools(void)
     memset(vk_shadow_page_mappings, 0, sizeof(vk_shadow_page_mappings));
     vk_shadow_active_resolution_pool = 0;
     vk_shadow_preferred_depth_format = VK_FORMAT_UNDEFINED;
-    vk_shadow_preferred_moment_format = VK_FORMAT_UNDEFINED;
+    vk_shadow_preferred_vsm_format = VK_FORMAT_UNDEFINED;
+    vk_shadow_preferred_evsm_format = VK_FORMAT_UNDEFINED;
+    vk_shadow_vsm_linear_filtering = false;
+    vk_shadow_evsm_linear_filtering = false;
+    vk_shadow_vsm_mips_supported = false;
+    vk_shadow_evsm_mips_supported = false;
 }
 
 static bool VK_Shadow_CreateRenderPassOne(VkDevice device,
@@ -2701,7 +2792,14 @@ static bool VK_Shadow_EnsureResources(int requested_resolution,
     if (depth_format == VK_FORMAT_UNDEFINED) {
         return false;
     }
-    VkFormat moment_format = vk_shadow_preferred_moment_format;
+    const bool want_evsm = (storage == SHADOW_STORAGE_MOMENT) &&
+        (vk_shadow.policy.filter_family == SHADOW_FILTER_EVSM);
+    VkFormat moment_format = want_evsm ? vk_shadow_preferred_evsm_format
+                                       : vk_shadow_preferred_vsm_format;
+    const bool moment_linear = want_evsm ? vk_shadow_evsm_linear_filtering
+                                         : vk_shadow_vsm_linear_filtering;
+    const bool moment_mips = want_evsm ? vk_shadow_evsm_mips_supported
+                                       : vk_shadow_vsm_mips_supported;
     if (storage == SHADOW_STORAGE_MOMENT &&
         moment_format == VK_FORMAT_UNDEFINED) {
         return false;
@@ -2712,6 +2810,9 @@ static bool VK_Shadow_EnsureResources(int requested_resolution,
     if (vk_shadow.resources_ok && vk_shadow.resolution == resolution &&
         vk_shadow.depth_format == depth_format &&
         vk_shadow.storage_family == storage &&
+        (storage != SHADOW_STORAGE_MOMENT ||
+         (vk_shadow.moment_format == moment_format &&
+          vk_shadow.moment_is_evsm == want_evsm)) &&
         vk_shadow.page_capacity == page_capacity &&
         vk_shadow.slot_count == desired_slots &&
         vk_shadow.has_static_cache == want_static_cache) {
@@ -2734,9 +2835,12 @@ static bool VK_Shadow_EnsureResources(int requested_resolution,
     }
     vk_shadow.depth_format = depth_format;
     vk_shadow.moment_format = moment_format;
+    vk_shadow.moment_is_evsm = want_evsm;
+    vk_shadow.moment_linear_filtering = moment_linear;
+    vk_shadow.moment_mips_supported = moment_mips;
     vk_shadow.storage_family = storage;
     vk_shadow.mip_levels = storage == SHADOW_STORAGE_MOMENT
-        ? VK_Shadow_MipLevels(resolution)
+        ? VK_Shadow_MipLevels(resolution, moment_mips)
         : 1;
     vk_shadow.page_capacity = page_capacity;
     vk_shadow.slot_count = desired_slots;
@@ -3973,6 +4077,10 @@ static void VK_Shadow_RegisterView(const shadow_view_desc_t *view)
         mapping->pool_index != vk_shadow_active_resolution_pool) {
         return;
     }
+    float linear_near = 0.0f;
+    float linear_inv_range = 0.0f;
+    VK_Shadow_ViewLinearDepthParams(view, &linear_near, &linear_inv_range);
+
     VK_Shadow_BuildPush(view, page->matrix);
     page->params[0] = (float)view->filter_family;
     page->params[1] = 1.0f / (float)max(vk_shadow.resolution, 1);
@@ -3980,6 +4088,8 @@ static void VK_Shadow_RegisterView(const shadow_view_desc_t *view)
     page->params[3] = VK_Shadow_ViewNormalOffset(view);
     page->location[0] = (float)mapping->pool_layer;
     page->location[1] = (float)mapping->pool_index;
+    page->location[2] = linear_near;
+    page->location[3] = linear_inv_range;
 
     vk_shadow.max_active_page = max(vk_shadow.max_active_page,
                                     (int)view->page.index);
@@ -4030,15 +4140,23 @@ bool VK_Shadow_Init(vk_context_t *ctx)
         memset(&vk_shadow, 0, sizeof(vk_shadow));
         return false;
     }
-    vk_shadow.moment_format =
-        VK_Shadow_ChooseMomentFormat(&vk_shadow.moment_linear_filtering);
-    if (vk_shadow.moment_format == VK_FORMAT_UNDEFINED) {
+    vk_shadow_preferred_vsm_format =
+        VK_Shadow_ChooseMomentFormat(false, &vk_shadow_vsm_linear_filtering);
+    vk_shadow_preferred_evsm_format =
+        VK_Shadow_ChooseMomentFormat(true, &vk_shadow_evsm_linear_filtering);
+    if (vk_shadow_preferred_vsm_format == VK_FORMAT_UNDEFINED ||
+        vk_shadow_preferred_evsm_format == VK_FORMAT_UNDEFINED) {
         Com_EPrintf("Vulkan shadow: no color format supports moment pages\n");
         memset(&vk_shadow, 0, sizeof(vk_shadow));
         return false;
     }
-    vk_shadow.moment_mips_supported =
-        VK_Shadow_ColorFormatMipBlitUsable(vk_shadow.moment_format);
+    vk_shadow_vsm_mips_supported =
+        VK_Shadow_ColorFormatMipBlitUsable(vk_shadow_preferred_vsm_format);
+    vk_shadow_evsm_mips_supported =
+        VK_Shadow_ColorFormatMipBlitUsable(vk_shadow_preferred_evsm_format);
+    vk_shadow.moment_format = vk_shadow_preferred_vsm_format;
+    vk_shadow.moment_linear_filtering = vk_shadow_vsm_linear_filtering;
+    vk_shadow.moment_mips_supported = vk_shadow_vsm_mips_supported;
     if (!VK_Shadow_CreateDescriptors()) {
         VK_Shadow_DestroyResources();
         VK_Shadow_DestroyDescriptors();
@@ -4046,7 +4164,6 @@ bool VK_Shadow_Init(vk_context_t *ctx)
         return false;
     }
     vk_shadow_preferred_depth_format = vk_shadow.depth_format;
-    vk_shadow_preferred_moment_format = vk_shadow.moment_format;
     memset(&vk_shadow.uniform, 0, sizeof(vk_shadow.uniform));
     vk_shadow.uniform.sun[0] = -1.0f;
     for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
@@ -4525,8 +4642,14 @@ void VK_Shadow_BeginFrame(void *userdata,
     vk_shadow.uniform.sun[0] = -1.0f;
     vk_shadow.uniform.dlight_count[1] = 1.0f;
     vk_shadow.uniform.dlight_count[3] = 1.0f;
-    vk_shadow.uniform.moment_tuning[0] = VK_SHADOW_MOMENT_MIN_VARIANCE;
-    vk_shadow.uniform.moment_tuning[1] = VK_SHADOW_EVSM_EXPONENT;
+    const bool init_evsm = vk_shadow.policy.filter_family == SHADOW_FILTER_EVSM;
+    const bool init_fp32 = VK_Shadow_FormatIsFp32(
+        init_evsm ? vk_shadow_preferred_evsm_format
+                  : vk_shadow_preferred_vsm_format);
+    vk_shadow.uniform.moment_tuning[0] = init_fp32
+        ? VK_SHADOW_MOMENT_MIN_VARIANCE_FP32
+        : VK_SHADOW_MOMENT_MIN_VARIANCE_FP16;
+    vk_shadow.uniform.moment_tuning[1] = VK_Shadow_EvsmExponent();
     vk_shadow.uniform.moment_tuning[2] = 1.0f;
     vk_shadow.uniform.moment_tuning[3] = VK_World_Fullbright() ? 1.0f : 0.0f;
     vk_shadow.uniform.glowmap_tuning[0] = 1.0f;
@@ -4651,9 +4774,9 @@ bool VK_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
     job->save_static = !can_reuse_static && has_static_cache;
     VK_Shadow_BuildPush(view, job->push.view_proj);
     job->push.filter = (float)view->filter_family;
-    job->push.evsm_exponent = VK_SHADOW_EVSM_EXPONENT;
-    job->push.pad[0] = 0.0f;
-    job->push.pad[1] = 0.0f;
+    job->push.evsm_exponent = VK_Shadow_EvsmExponent();
+    VK_Shadow_ViewLinearDepthParams(view, &job->push.depth_near,
+                                    &job->push.depth_inv_range);
 
     const bool use_gpu_casters = VK_Shadow_UseGpuCasters();
     const VkBuffer world_vbuf = use_gpu_casters
@@ -4850,6 +4973,15 @@ void VK_Shadow_EndFrame(void *userdata,
     vk_shadow.uniform.dlight_count[1] = VK_World_LightmapModulate();
     vk_shadow.uniform.dlight_count[2] = VK_World_LightmapAdd();
     vk_shadow.uniform.dlight_count[3] = VK_World_EntityModulate();
+    const bool evsm_active = vk_shadow.policy.filter_family == SHADOW_FILTER_EVSM;
+    const VkFormat active_moment_fmt = evsm_active
+        ? vk_shadow_preferred_evsm_format
+        : vk_shadow_preferred_vsm_format;
+    const bool moment_fp32 = VK_Shadow_FormatIsFp32(active_moment_fmt);
+    vk_shadow.uniform.moment_tuning[0] = moment_fp32
+        ? VK_SHADOW_MOMENT_MIN_VARIANCE_FP32
+        : VK_SHADOW_MOMENT_MIN_VARIANCE_FP16;
+    vk_shadow.uniform.moment_tuning[1] = VK_Shadow_EvsmExponent();
     vk_shadow.uniform.moment_tuning[2] = VK_World_Intensity();
     vk_shadow.uniform.moment_tuning[3] = VK_World_Fullbright() ? 1.0f : 0.0f;
     vk_shadow.uniform.glowmap_tuning[0] = VK_World_GlowmapIntensity();
@@ -5000,7 +5132,10 @@ const char *VK_Shadow_DescribeMaterialization(void *userdata)
               vk_shadow.max_active_page + 1,
               vk_shadow.depth_linear_filtering ? "linear" : "nearest",
               vk_shadow.moment_linear_filtering ? "linear" : "nearest",
-              VK_Shadow_MomentFormatName(vk_shadow_preferred_moment_format),
+              VK_Shadow_MomentFormatName(
+                  vk_shadow.policy.filter_family == SHADOW_FILTER_EVSM
+                      ? vk_shadow_preferred_evsm_format
+                      : vk_shadow_preferred_vsm_format),
               max_mips,
               max_slots,
               vk_shadow.shrink_count,
@@ -5797,7 +5932,9 @@ static void VK_Shadow_RecordResolutionPool(
         { .color = { .float32 = { 1.0f, 1.0f, 0.0f, 1.0f } } },
         { .depthStencil = { 1.0f, 0 } },
     };
-    const float evsm_clear_moment = expf(VK_SHADOW_EVSM_EXPONENT);
+    const float evsm_exp = VK_Shadow_EvsmExponent();
+    const float evsm_pos_far = expf(evsm_exp);
+    const float evsm_neg_far = -expf(-evsm_exp);
     VkClearValue clear = { .depthStencil = { 1.0f, 0 } };
 
     for (uint32_t i = 0; i < vk_shadow.job_count; i++) {
@@ -5808,12 +5945,15 @@ static void VK_Shadow_RecordResolutionPool(
             continue;
         }
         if ((int)(job->push.filter + 0.5f) == SHADOW_FILTER_EVSM) {
-            clear_values[0].color.float32[0] = evsm_clear_moment;
-            clear_values[0].color.float32[1] =
-                evsm_clear_moment * evsm_clear_moment;
+            clear_values[0].color.float32[0] = evsm_pos_far;
+            clear_values[0].color.float32[1] = evsm_pos_far * evsm_pos_far;
+            clear_values[0].color.float32[2] = evsm_neg_far;
+            clear_values[0].color.float32[3] = evsm_neg_far * evsm_neg_far;
         } else {
             clear_values[0].color.float32[0] = 1.0f;
             clear_values[0].color.float32[1] = 1.0f;
+            clear_values[0].color.float32[2] = 0.0f;
+            clear_values[0].color.float32[3] = 1.0f;
         }
 
         const bool can_use_static = vk_shadow.has_static_cache &&

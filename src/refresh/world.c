@@ -709,6 +709,7 @@ void GL_DrawWorld(void)
     gl_world.frame = (int)(glr.fd.time * 2);
 
     glr.ent = &gl_world;
+    glr.entscale = 1.0f;
 
     tess.dlight_bits = 0;
 
