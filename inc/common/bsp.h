@@ -98,6 +98,8 @@ typedef struct {
 #define SURF_NOLM_MASK_DEFAULT      (SURF_COLOR_MASK | SURF_NOLM_MASK_REMASTER)
 
 #define DSURF_PLANEBACK     1
+#define DSURF_UNDERWATER    BIT(26)
+#define DSURF_REFLECT       BIT(27)
 
 typedef struct mface_s {
     msurfedge_t     *firstsurfedge;

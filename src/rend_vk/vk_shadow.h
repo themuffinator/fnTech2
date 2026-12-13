@@ -23,6 +23,9 @@ bool VK_Shadow_SuppressPlanar(const vec3_t origin, float radius);
 bool VK_Shadow_HasActiveSurfaceFog(void);
 bool VK_Shadow_GetSkyFogClearColor(vec3_t out_color);
 void VK_Shadow_SetRefdef(const refdef_t *fd);
+void VK_Shadow_SetFxParams(float caustics_strength, float time_sec,
+                           float cam_underwater, float reflect_strength,
+                           const float reflect_vp[16]);
 void VK_Shadow_UpdateDlights(const refdef_t *fd);
 void VK_Shadow_BeginSwapchainFrame(void);
 bool VK_Shadow_WorldRenderedThisFrame(void);

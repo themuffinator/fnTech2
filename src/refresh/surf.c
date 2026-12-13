@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
  *
  */
 #include "gl.h"
+#include "renderer/decals.h"
 #include "common/game_profile.h"
 #include "common/jobs.h"
 #include "common/relight.h"
@@ -1063,6 +1064,8 @@ static void GL_WorldMdi_Build(void)
     gl_static.world.mdi_surf_index_counts = surf_count;
     gl_static.world.mdi_resident_handles = res_handles;
     gl_static.world.mdi_num_resident = res_count;
+    gl_static.world.mdi_lightmap_nearest =
+        r_lightmap_nearest && r_lightmap_nearest->integer != 0;
     gl_static.world.mdi_ready = true;
 
     Com_DPrintf("OpenGL MDI: %u opaque world surfaces, %u bindless materials (%u handles, indirect_count=%d)\n",
@@ -1082,6 +1085,11 @@ bool GL_WorldMdi_IsReady(void)
             return false;
     }
     if (gl_lightmap->integer || gl_fullbright->integer || gl_vertexlight->integer)
+        return false;
+    if (gl_static.world.mdi_lightmap_nearest !=
+        (r_lightmap_nearest && r_lightmap_nearest->integer != 0))
+        return false;
+    if (r_caustics && r_caustics->value > 0.0f)
         return false;
     if (gl_showtris->integer & SHOWTRIS_WORLD)
         return false;
@@ -2266,12 +2274,54 @@ static void LM_UploadBlock(void)
                   lm.block_size, lm.block_size, 0,
                   GL_RGBA, lm.is_hdr ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE,
                   m->buffer);
-    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    const GLint lm_filter = (r_lightmap_nearest && r_lightmap_nearest->integer)
+        ? GL_NEAREST : GL_LINEAR;
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, lm_filter);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, lm_filter);
 
     lm.nummaps++;
     lm.dirty = false;
     c.textureUploadBytes += lm.block_bytes;
+}
+
+void GL_UpdateLightmapFilter(void)
+{
+    const bool nearest = r_lightmap_nearest && r_lightmap_nearest->integer != 0;
+    const GLint filter = nearest ? GL_NEAREST : GL_LINEAR;
+    bool any_bindless_locked = false;
+
+    for (int i = 0; i < lm.nummaps; i++) {
+        if (!lm.texnums[i])
+            continue;
+        if (lm.bindless_locked[i]) {
+            any_bindless_locked = true;
+            continue;
+        }
+        GL_ForceTexture(TMU_LIGHTMAP, lm.texnums[i]);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+        qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    }
+
+    if (qglBindSampler) {
+        if (nearest && any_bindless_locked) {
+            if (!gl_static.lm_nearest_sampler && qglGenSamplers && qglSamplerParameteri) {
+                qglGenSamplers(1, &gl_static.lm_nearest_sampler);
+                if (gl_static.lm_nearest_sampler) {
+                    qglSamplerParameteri(gl_static.lm_nearest_sampler,
+                                         GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                    qglSamplerParameteri(gl_static.lm_nearest_sampler,
+                                         GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                    qglSamplerParameteri(gl_static.lm_nearest_sampler,
+                                         GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                    qglSamplerParameteri(gl_static.lm_nearest_sampler,
+                                         GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                }
+            }
+            qglBindSampler(TMU_LIGHTMAP, gl_static.lm_nearest_sampler);
+        } else {
+            qglBindSampler(TMU_LIGHTMAP, 0);
+        }
+    }
 }
 
 static void build_style_map(int dynamic)
@@ -3231,6 +3281,7 @@ void GL_LoadWorld(const char *name)
     GL_InitQueries();
 
     gl_static.world.cache = bsp;
+    R_Decals_SetWorld(bsp);
 
     // calculate world size for far clip plane and sky box
     set_world_size(bsp->nodes);
@@ -3355,7 +3406,45 @@ void GL_LoadWorld(const char *name)
     // setup drawflags, etc
     for (i = n64surfs = 0, surf = bsp->faces; i < bsp->numfaces; i++, surf++) {
         // hack surface flags into drawflags for faster access
-        surf->drawflags |= surf->texinfo->draw_flags & ~DSURF_PLANEBACK;
+        surf->drawflags &= ~(DSURF_UNDERWATER | DSURF_REFLECT);
+        surf->drawflags |= surf->texinfo->draw_flags & ~(DSURF_PLANEBACK | DSURF_UNDERWATER | DSURF_REFLECT);
+
+        if (surf->texinfo && (Q_stristr(surf->texinfo->name, "mirror") ||
+                              Q_stristr(surf->texinfo->name, "reflect"))) {
+            surf->drawflags |= DSURF_REFLECT;
+        }
+
+        // Tag submerged solid world faces for single-pass analytical caustics (REND-06).
+        if (bsp->nodes && bsp->edges && bsp->vertices && surf->plane &&
+            surf->numsurfedges >= 3 &&
+            !(surf->drawflags & (SURF_SKY | SURF_NODRAW | SURF_WARP))) {
+            vec3_t center = { 0.0f, 0.0f, 0.0f };
+            int vcnt = 0;
+            for (int k = 0; k < surf->numsurfedges; k++) {
+                const msurfedge_t *se = &surf->firstsurfedge[k];
+                if ((int)se->edge < bsp->numedges) {
+                    uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+                    if ((int)vidx < bsp->numvertices) {
+                        VectorAdd(center, bsp->vertices[vidx].point, center);
+                        vcnt++;
+                    }
+                }
+            }
+            if (vcnt > 0) {
+                VectorScale(center, 1.0f / (float)vcnt, center);
+                vec3_t fn;
+                if (surf->drawflags & DSURF_PLANEBACK)
+                    VectorNegate(surf->plane->normal, fn);
+                else
+                    VectorCopy(surf->plane->normal, fn);
+                vec3_t probe;
+                VectorMA(center, 2.0f, fn, probe);
+                const mleaf_t *leaf = BSP_PointLeaf(bsp->nodes, probe);
+                if (leaf && (leaf->contents[0] & CONTENTS_WATER)) {
+                    surf->drawflags |= DSURF_UNDERWATER;
+                }
+            }
+        }
 
         // Daikatana WAL v3 textures with index-255 transparency render cutout
         // alpha-tested when not already translucent/sky/nodraw.

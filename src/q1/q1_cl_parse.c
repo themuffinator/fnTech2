@@ -28,6 +28,23 @@ version.
 #include "common/intreadwrite.h"
 #include "common/math.h"
 #include "common/relight.h"
+#include "renderer/decals.h"
+
+static void Q1_CL_AddWorldDecal(const vec3_t pos, float radius, r_decal_kind_t kind)
+{
+    if (!R_Decals_Enabled())
+        return;
+    static const vec3_t dirs[6] = {
+        {  0.0f,  0.0f,  1.0f }, {  0.0f,  0.0f, -1.0f },
+        {  1.0f,  0.0f,  0.0f }, { -1.0f,  0.0f,  0.0f },
+        {  0.0f,  1.0f,  0.0f }, {  0.0f, -1.0f,  0.0f },
+    };
+    const float now = (float)q1_cl.time;
+    for (int i = 0; i < 6; i++) {
+        R_Decals_Add(pos, dirs[i], radius, frand() * (2.0f * M_PIf),
+                     kind, COLOR_WHITE, now);
+    }
+}
 #include "common/zone.h"
 #include "system/system.h"
 
@@ -1118,6 +1135,7 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         Q1_CL_RunParticleEffect(pos, vec3_origin, 0, (type == Q1_TE_SUPERSPIKE) ? 20 : 10);
+        Q1_CL_AddWorldDecal(pos, 5.0f, R_DECAL_BULLET);
         int r = rand() % 5;
         if (r == 0 && q1_cl.sfx_tink1) {
             S_StartSound(pos, -1, 0, q1_cl.sfx_tink1, 1.0f, 1.0f, 0.0f);
@@ -1134,6 +1152,7 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         Q1_CL_RunParticleEffect(pos, vec3_origin, 0, 20);
+        Q1_CL_AddWorldDecal(pos, 5.0f, R_DECAL_BULLET);
         break;
 
     case Q1_TE_EXPLOSION: {
@@ -1141,6 +1160,7 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         pos[1] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         pos[2] = Q1_MSG_ReadCoord(msg, q1_cl.protocol_flags);
         Q1_CL_ParticleExplosion(pos);
+        Q1_CL_AddWorldDecal(pos, 30.0f, R_DECAL_SCORCH);
         q1_dlight_t *dl = Q1_CL_AllocDlight(0);
         if (dl) {
             Q1_CL_NudgeExplosionOrigin(q1_cl.worldmodel, pos, dl->origin);

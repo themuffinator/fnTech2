@@ -112,6 +112,16 @@ typedef struct vk_frame_context_s {
     VkFramebuffer bloom_emission_framebuffer;
     VkFramebuffer bloom_rim_emission_framebuffer;
     bool bloom_emission_initialized;
+    /* REND-06: Lazy single-bounce planar reflection target (zero VRAM when off). */
+    VkImage reflect_image;
+    VkDeviceMemory reflect_memory;
+    VkImageView reflect_view;
+    VkImage reflect_depth_image;
+    VkDeviceMemory reflect_depth_memory;
+    VkImageView reflect_depth_view;
+    VkFramebuffer reflect_framebuffer;
+    VkDescriptorSet reflect_scene_descriptor_set;
+    VkExtent2D reflect_extent;
     bool submitted;
 } vk_frame_context_t;
 
@@ -213,6 +223,7 @@ typedef struct vk_context_s {
     // currently share LDR attachments, but must diverge when the frame-slot
     // floating scene target is enabled.
     VkRenderPass scene_render_pass;
+    VkRenderPass reflect_render_pass;
     // A compatible MSAA scene pass that resolves colour but leaves the
     // single-sample depth attachment untouched. It is selected only when no
     // later native pass consumes resolved scene depth.

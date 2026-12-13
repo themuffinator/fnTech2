@@ -116,3 +116,18 @@ static inline int R_Msaa_SanitizeSamples(int requested, int max_supported)
         pow2 <<= 1;
     return pow2;
 }
+
+#define R_ZNEAR_MIN     0.5f
+#define R_ZNEAR_MAX     8.0f
+#define R_ZNEAR_DEFAULT 2.0f
+
+static inline float R_ClampZNear(float znear)
+{
+    if (!isfinite(znear))
+        return R_ZNEAR_DEFAULT;
+    if (znear < R_ZNEAR_MIN)
+        return R_ZNEAR_MIN;
+    if (znear > R_ZNEAR_MAX)
+        return R_ZNEAR_MAX;
+    return znear;
+}

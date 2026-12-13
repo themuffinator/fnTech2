@@ -18,6 +18,7 @@
 #define VK_ENTITY_VERTEX_TEXTURE_REPLACE 65536u
 #define VK_ENTITY_VERTEX_NO_ENTITY_MODULATE 524288u
 #define VK_ENTITY_VERTEX_WEAPON 1048576u
+#define VK_ENTITY_VERTEX_UNDERWATER 2097152u
 #define VK_FOG_GLOBAL 1u
 #define VK_FOG_HEIGHT 2u
 #define SHADOW_VISIBILITY_EXPONENT 2.0
@@ -72,6 +73,8 @@ layout(std140, set = 2, binding = 1) uniform ShadowPages {
     vec4 cluster_depth;
     shadow_page_t shadow_pages[VK_SHADOW_MAX_PAGES];
     shadow_dlight_t shadow_dlights[VK_SHADOW_MAX_DLIGHTS];
+    vec4 fx_params;
+    mat4 reflect_vp;
 };
 layout(set = 2, binding = 2) uniform sampler2DArray shadow_moments[VK_SHADOW_RESOLUTION_POOL_COUNT];
 layout(std430, set = 2, binding = 4) readonly buffer LightClusters {
@@ -1016,6 +1019,27 @@ void main() {
     // Skin glow maps are premultiplied during registration and are added
     // after the lit base, just as the OpenGL GLS_GLOWMAP_ENABLE path does.
     out_color.rgb += glow_emission;
+    if (fx_params.x > 0.001 && (in_flags & VK_ENTITY_VERTEX_UNDERWATER) != 0u) {
+        vec2 cp = in_world_pos.xy * 0.032 + vec2(in_world_pos.z * 0.014, -in_world_pos.z * 0.011);
+        float ct = fx_params.y * 1.15;
+        float w1r = sin(cp.x * 2.1 + ct + sin(cp.y * 1.7 - ct * 0.7)) *
+                    cos(cp.y * 2.3 - ct * 0.8 + cos(cp.x * 1.9 + ct * 0.6));
+        float w2r = sin((cp.x - cp.y) * 1.65 - ct * 0.9 + cos((cp.x + cp.y) * 1.4 + ct * 0.5));
+        float w1g = sin((cp.x + 0.06) * 2.1 + ct + sin(cp.y * 1.7 - ct * 0.7)) *
+                    cos((cp.y - 0.04) * 2.3 - ct * 0.8 + cos(cp.x * 1.9 + ct * 0.6));
+        float w1b = sin((cp.x - 0.06) * 2.1 + ct + sin((cp.y + 0.05) * 1.7 - ct * 0.7)) *
+                    cos((cp.y + 0.04) * 2.3 - ct * 0.8 + cos(cp.x * 1.9 + ct * 0.6));
+        vec3 cpat = vec3(
+            pow(clamp(0.5 + 0.5 * (w1r * 0.65 + w2r * 0.35), 0.0, 1.0), 4.0),
+            pow(clamp(0.5 + 0.5 * (w1g * 0.65 + w2r * 0.35), 0.0, 1.0), 4.0),
+            pow(clamp(0.5 + 0.5 * (w1b * 0.65 + w2r * 0.35), 0.0, 1.0), 4.0));
+        vec3 wn = normalize(in_normal);
+        float up_w = mix(0.35, 1.0, smoothstep(-0.25, 0.85, wn.z));
+        float cam_dist = length(view_origin.xyz - in_world_pos);
+        float dist_fade = clamp(1.0 - cam_dist * (1.0 / 1100.0), 0.15, 1.0);
+        out_color.rgb += out_color.rgb * cpat * vec3(0.75, 0.95, 1.15) *
+                         (fx_params.x * 0.65 * up_w * dist_fade);
+    }
     float fog_atten = apply_fog(out_color.rgb, (in_flags & VK_ENTITY_VERTEX_NO_FOG) != 0u);
 #ifdef VK_ENTITY_BLOOM_MRT
     vec3 mrt_emission = vec3(0.0);

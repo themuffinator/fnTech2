@@ -152,6 +152,13 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("r_retro_software", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_retro_software_palette", &env), "1") == 0);
     CHECK(strcmp(mock_get("r_lightmap_saturation", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_lightmap_nearest", &env), "1") == 0);
+    CHECK(strcmp(mock_get("gl_bilerp_pics", &env), "0") == 0);
+    CHECK(strcmp(mock_get("gl_bilerp_chars", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_decals", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_particles_style", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_caustics", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_reflectivewater", &env), "0") == 0);
     CHECK(strcmp(mock_get("gl_texturemode", &env), "GL_NEAREST_MIPMAP_NEAREST") == 0);
     CHECK(strcmp(mock_get("r_voodoo", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_psx", &env), "0") == 0);

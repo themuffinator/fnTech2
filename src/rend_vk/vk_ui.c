@@ -1960,6 +1960,30 @@ static void VK_UI_BilerpChanged(cvar_t *self)
     VK_UI_RebindImageDescriptors();
 }
 
+void VK_UI_SetImageFilterOverride(qhandle_t pic, bool nearest)
+{
+    vk_ui_image_t *image = VK_UI_ImageForHandle(pic);
+    if (!image || !vk_ui.initialized || !vk_ui.ctx || !vk_ui.ctx->device) {
+        return;
+    }
+
+    const imageflags_t want_flag = nearest ? IF_NEAREST : IF_LINEAR;
+    const imageflags_t clear_flag = nearest ? IF_LINEAR : IF_NEAREST;
+    if ((image->flags & want_flag) && !(image->flags & clear_flag)) {
+        return;
+    }
+
+    if (!VK_UI_Check(vkDeviceWaitIdle(vk_ui.ctx->device),
+                     "vkDeviceWaitIdle(image filter override)")) {
+        return;
+    }
+
+    image->flags = (image->flags & ~clear_flag) | want_flag;
+    if (image->descriptor_set) {
+        VK_UI_UpdateDescriptorSet(image);
+    }
+}
+
 static void VK_UI_RecreateSamplers(const char *wait_label)
 {
     if (!vk_ui.initialized || !vk_ui.ctx || !vk_ui.ctx->device) {

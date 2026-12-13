@@ -431,7 +431,8 @@ static void write_block(sizebuf_t *buf, glStateBits_t bits) {
        vec4 u_postfx_color; vec4 u_postfx_tint; vec4 u_postfx_auto;
        vec4 u_postfx_split_shadow; vec4 u_postfx_split_highlight;
        vec4 u_postfx_split_params; vec4 u_postfx_lut; vec4 u_viewdir;
-       vec4 u_postfx_voodoo; vec4 u_postfx_voodoo2; vec4 u_retro_3d;)
+       vec4 u_postfx_voodoo; vec4 u_postfx_voodoo2; vec4 u_retro_3d;
+       vec4 u_fx_params; mat4 m_reflect_vp;)
   GLSF("};\n");
 }
 
@@ -940,15 +941,15 @@ static void write_skel_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
     }
   }
 
-  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
+  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
     GLSL(out vec3 v_world_pos;)
-  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
+  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
     GLSL(out vec3 v_norm;)
 
   if (bits & GLS_MESH_SHADE)
     write_shadedot(buf);
 
-  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
+  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
     write_normal_transform(buf);
 
   GLSF("void main() {\n");
@@ -987,10 +988,10 @@ static void write_skel_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
   if (bits & GLS_MESH_SHELL)
     GLSL(out_pos += out_norm * u_shellscale;)
 
-  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)) {
+  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) {
     GLSL(vec4 world_pos = m_model * vec4(out_pos, 1.0);
          v_world_pos = world_pos.xyz;)
-    if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
+    if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
       GLSL(v_norm = transform_normal(out_norm);)
     GLSL(vec4 clip_pos = m_view_proj * world_pos;)
   } else {
@@ -1079,13 +1080,13 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
     }
   }
 
-  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
+  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
     GLSL(out vec3 v_world_pos;)
-  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
+  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
     GLSL(out vec3 v_norm;)
 
   if (envmap ||
-      (bits & (GLS_MESH_SHELL | GLS_MESH_SHADE | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT)))
+      (bits & (GLS_MESH_SHELL | GLS_MESH_SHADE | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)))
     write_getnormal(buf);
 
   if (bits & GLS_MESH_SHADE) {
@@ -1101,7 +1102,7 @@ static void write_mesh_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext_b
     }
   }
 
-  if (envmap || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))) {
+  if (envmap || (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))) {
     if (instanced) {
       GLSL(vec3 transform_normal_mat(vec3 normal, mat4 mat) {
         vec3 axis_x = mat[0].xyz;
@@ -1401,9 +1402,9 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
   if (ext_bits & GLSEXT_BINDLESS_WORLD)
     GLSL(flat out uint v_mat_index;)
 
-  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS))
+  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
     GLSL(out vec3 v_world_pos;)
-  if (bits & GLS_DYNAMIC_LIGHTS) {
+  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) {
     GLSL(in vec3 a_norm;)
     GLSL(out vec3 v_norm;)
     write_normal_transform(buf);
@@ -1428,10 +1429,10 @@ static void write_vertex_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t ext
   if (!(bits & GLS_TEXTURE_REPLACE))
     GLSL(v_color = a_color;)
 
-  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS)) {
+  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)) {
     GLSL(vec4 world_pos = m_model * a_pos;
          v_world_pos = world_pos.xyz;)
-    if (bits & GLS_DYNAMIC_LIGHTS)
+    if (bits & (GLS_DYNAMIC_LIGHTS | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
       GLSL(v_norm = transform_normal(a_norm);)
     GLSL(vec4 clip_pos = m_view_proj * world_pos;)
   } else {
@@ -1564,6 +1565,8 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
       GLSL(uniform sampler2D u_bloom;)
     if (bits & GLS_REFRACT_ENABLE)
       GLSL(uniform sampler2D u_refract;)
+    if (bits & GLS_REFLECT_ENABLE)
+      GLSL(uniform sampler2D u_reflect;)
   }
 
   if (bits & (GLS_DOF_DOWNSAMPLE | GLS_DOF))
@@ -1611,10 +1614,10 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     GLSL(out vec4 o_bloom;)
   }
 
-  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
+  if (bits & (GLS_FOG_HEIGHT | GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
     GLSL(in vec3 v_world_pos;)
 
-  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
+  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
     GLSL(in vec3 v_norm;)
 
   if (bits & GLS_DYNAMIC_LIGHTS)
@@ -2353,7 +2356,7 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
   if (bits & GLS_BLOOM_GENERATE)
     GLSL(vec4 bloom = vec4(0.0);)
 
-  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT))
+  if (bits & (GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE))
     GLSL(float nlen2 = dot(v_norm, v_norm);
          vec3 frag_normal = (nlen2 > 1e-6) ? v_norm * inversesqrt(nlen2) : vec3(0.0, 0.0, 1.0);)
 
@@ -2438,6 +2441,52 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
          float rim = 1.0 - max(dot(frag_normal, view_dir), 0.0);
          rim *= rim;
          diffuse = vec4(v_color.rgb * rim, v_color.a * rim);)
+  }
+
+  if (bits & GLS_CAUSTICS_ENABLE) {
+    GLSL(if (u_fx_params.x > 0.001) {
+      vec2 cp = v_world_pos.xy * 0.032 + vec2(v_world_pos.z * 0.014, -v_world_pos.z * 0.011);
+      float ct = u_time * 1.15;
+      float w1r = sin(cp.x * 2.1 + ct + sin(cp.y * 1.7 - ct * 0.7)) *
+                  cos(cp.y * 2.3 - ct * 0.8 + cos(cp.x * 1.9 + ct * 0.6));
+      float w2r = sin((cp.x - cp.y) * 1.65 - ct * 0.9 + cos((cp.x + cp.y) * 1.4 + ct * 0.5));
+      float w1g = sin((cp.x + 0.06) * 2.1 + ct + sin(cp.y * 1.7 - ct * 0.7)) *
+                  cos((cp.y - 0.04) * 2.3 - ct * 0.8 + cos(cp.x * 1.9 + ct * 0.6));
+      float w1b = sin((cp.x - 0.06) * 2.1 + ct + sin((cp.y + 0.05) * 1.7 - ct * 0.7)) *
+                  cos((cp.y + 0.04) * 2.3 - ct * 0.8 + cos(cp.x * 1.9 + ct * 0.6));
+      vec3 cpat = vec3(
+          pow(clamp(0.5 + 0.5 * (w1r * 0.65 + w2r * 0.35), 0.0, 1.0), 4.0),
+          pow(clamp(0.5 + 0.5 * (w1g * 0.65 + w2r * 0.35), 0.0, 1.0), 4.0),
+          pow(clamp(0.5 + 0.5 * (w1b * 0.65 + w2r * 0.35), 0.0, 1.0), 4.0));
+      float up_w = mix(0.35, 1.0, smoothstep(-0.25, 0.85, frag_normal.z));
+      float cam_dist = length(u_vieworg.xyz - v_world_pos);
+      float dist_fade = clamp(1.0 - cam_dist * (1.0 / 1100.0), 0.15, 1.0);
+      diffuse.rgb += diffuse.rgb * cpat * vec3(0.75, 0.95, 1.15) *
+                     (u_fx_params.x * 0.65 * up_w * dist_fade);
+    })
+  }
+
+  if (bits & GLS_REFLECT_ENABLE) {
+    GLSL(if (abs(u_fx_params.y) > 0.001) {
+      vec4 rclip = m_reflect_vp * vec4(v_world_pos, 1.0);
+      if (rclip.w > 0.001) {
+        vec2 ruv = (rclip.xy / rclip.w) * 0.5 + 0.5;
+        if (u_fx_params.y > 0.0) {
+          vec2 ripple = vec2(sin(v_world_pos.y * 0.045 + u_time * 2.2),
+                             cos(v_world_pos.x * 0.045 - u_time * 1.9)) * 0.012;
+          ruv = clamp(ruv + ripple, vec2(0.004), vec2(0.996));
+          vec3 refl = texture(u_reflect, ruv).rgb;
+          vec3 vdir = normalize(u_vieworg.xyz - v_world_pos);
+          float ndv = clamp(abs(dot(frag_normal, vdir)), 0.0, 1.0);
+          float fresnel = mix(0.14, 0.82, pow(1.0 - ndv, 3.5)) * clamp(u_fx_params.y, 0.0, 1.0);
+          diffuse.rgb = mix(diffuse.rgb, refl, fresnel);
+        } else {
+          ruv = clamp(ruv, vec2(0.002), vec2(0.998));
+          vec3 refl = texture(u_reflect, ruv).rgb;
+          diffuse.rgb = mix(diffuse.rgb, refl, clamp(-u_fx_params.y, 0.0, 1.0));
+        }
+      }
+    })
   }
 
   if (bits & GLS_BLOOM_GENERATE) {
@@ -2837,6 +2886,8 @@ static GLuint create_and_use_program(glProgramKey_t pkey) {
 
   if (bits & GLS_REFRACT_ENABLE)
     bind_texture_unit(program, "u_refract", TMU_REFRACT);
+  if (bits & GLS_REFLECT_ENABLE)
+    bind_texture_unit(program, "u_reflect", TMU_REFLECT);
 
   if (bits & (GLS_POSTFX | GLS_EXPOSURE_UPDATE | GLS_BLOOM_SHOW))
     bind_texture_unit(program, "u_exposure", TMU_EXPOSURE);
@@ -3359,7 +3410,7 @@ void GL_ClusteredLights_BeginFrame(int orig_dlights) {
     vp_w = (float)max(glr.fd.width, 1);
     vp_h = (float)max(glr.fd.height, 1);
   }
-  const float znear = gl_znear ? max(gl_znear->value, 1.0f) : 2.0f;
+  const float znear = R_ClampZNear(gl_znear ? gl_znear->value : R_ZNEAR_DEFAULT);
   const float zfar = max(gl_static.world.size * 2.0f, 4096.0f);
   R_BuildLightClusterUniform(&glr.fd, znear, zfar, vp_x, vp_y, vp_w, vp_h,
                              1.0f, false, true, &gls.u_dlights.cluster);

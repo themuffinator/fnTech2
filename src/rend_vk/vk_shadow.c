@@ -171,6 +171,8 @@ typedef struct {
     renderer_light_cluster_uniform_t cluster;
     vk_shadow_uniform_page_t pages[VK_SHADOW_MAX_PAGES];
     vk_shadow_uniform_dlight_t dlights[MAX_DLIGHTS];
+    float fx_params[4];
+    float reflect_vp[16];
 } vk_shadow_uniform_t;
 
 _Static_assert(sizeof(vk_shadow_uniform_t) <= 16384,
@@ -603,6 +605,11 @@ static void VK_Shadow_UploadUniform(void)
                 ? offsetof(vk_shadow_uniform_t, dlights)
                 : sizeof(vk_shadow.uniform);
         memcpy(frame->uniform_mapped, &vk_shadow.uniform, copy_bytes);
+        if (copy_bytes < sizeof(vk_shadow.uniform)) {
+            memcpy((byte *)frame->uniform_mapped + offsetof(vk_shadow_uniform_t, fx_params),
+                   vk_shadow.uniform.fx_params,
+                   sizeof(vk_shadow.uniform.fx_params) + sizeof(vk_shadow.uniform.reflect_vp));
+        }
     }
     if (frame && frame->dlight_ssbo_mapped && vk_shadow.dlights_ssbo_count > 0) {
         int n = min(vk_shadow.dlights_ssbo_count,
@@ -4494,6 +4501,31 @@ static void VK_Shadow_UpdateFog(const refdef_t *fd)
         flags |= VK_FOG_SKY;
     }
     vk_shadow.uniform.fog_params[3] = (float)flags;
+}
+
+void VK_Shadow_SetFxParams(float caustics_strength, float time_sec,
+                           float cam_underwater, float reflect_strength,
+                           const float reflect_vp[16])
+{
+    vk_shadow.uniform.fx_params[0] = caustics_strength;
+    vk_shadow.uniform.fx_params[1] = time_sec;
+    vk_shadow.uniform.fx_params[2] = cam_underwater;
+    vk_shadow.uniform.fx_params[3] = reflect_strength;
+    if (reflect_vp) {
+        memcpy(vk_shadow.uniform.reflect_vp, reflect_vp,
+               sizeof(vk_shadow.uniform.reflect_vp));
+    } else {
+        memset(vk_shadow.uniform.reflect_vp, 0,
+               sizeof(vk_shadow.uniform.reflect_vp));
+    }
+    if (vk_shadow.initialized) {
+        vk_shadow_frame_resources_t *frame = VK_Shadow_CurrentFrameResources();
+        if (frame && frame->uniform_mapped) {
+            memcpy((byte *)frame->uniform_mapped + offsetof(vk_shadow_uniform_t, fx_params),
+                   vk_shadow.uniform.fx_params,
+                   sizeof(vk_shadow.uniform.fx_params) + sizeof(vk_shadow.uniform.reflect_vp));
+        }
+    }
 }
 
 void VK_Shadow_SetRefdef(const refdef_t *fd)

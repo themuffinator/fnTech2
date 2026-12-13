@@ -22,7 +22,9 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/game_profile.h"
 #include "common/mem_budget.h"
 #include "common/prompt.h"
+#include "renderer/decals.h"
 #include "renderer/dof_params.h"
+#include "renderer/fx_atlas.h"
 #include "renderer/render_scale.h"
 
 static int gl_filter_min;
@@ -1403,45 +1405,75 @@ static void GL_InitDefaultTexture(void)
 static void GL_InitParticleTexture(void)
 {
     byte pixels[16 * 16 * 4];
-    byte *dst;
-    float x, y, f;
-    int i, j;
-    int shape = Cvar_ClampInteger(gl_partshape, 0, 2);
     int flags = IF_TRANSPARENT;
 
-    if (shape == 0 || shape == 2) {
-        dst = pixels;
-        for (i = 0; i < 16; i++) {
-            for (j = 0; j < 16; j++) {
-                x = j - 16 / 2 + 0.5f;
-                y = i - 16 / 2 + 0.5f;
-                f = sqrtf(x * x + y * y);
-                f = 1.0f - f / ((16 - shape) / 2 - 0.5f);
-                f *= 1 << shape;
-                dst[0] = 255;
-                dst[1] = 255;
-                dst[2] = 255;
-                dst[3] = 255 * Q_clipf(f, 0, 1 - shape * 0.2f);
-                dst += 4;
-            }
-        }
+    const int pstyle = r_particles_style
+        ? R_Particles_ClampStyle(r_particles_style->integer)
+        : R_PARTICLES_CLASSIC;
+    if (pstyle == R_PARTICLES_SOFT || pstyle == R_PARTICLES_ENHANCED) {
+        R_Particle_GenerateBasicRGBA(R_PARTICLES_SOFT, pixels);
     } else {
-        flags |= IF_NEAREST;
-        memset(pixels, 0, sizeof(pixels));
-        for (i = 3; i <= 12; i++) {
-            for (j = 3; j <= 12; j++) {
-                dst = pixels + (i * 16 + j) * 4;
-                dst[0] = 255;
-                dst[1] = 255;
-                dst[2] = 255;
-                dst[3] = 255 * 0.6f;
+        int shape = gl_partshape ? Cvar_ClampInteger(gl_partshape, 0, 2) : 0;
+        if (shape == 0 || shape == 2) {
+            byte *dst = pixels;
+            for (int i = 0; i < 16; i++) {
+                for (int j = 0; j < 16; j++) {
+                    float x = j - 16 / 2 + 0.5f;
+                    float y = i - 16 / 2 + 0.5f;
+                    float f = sqrtf(x * x + y * y);
+                    f = 1.0f - f / ((16 - shape) / 2 - 0.5f);
+                    f *= 1 << shape;
+                    dst[0] = 255;
+                    dst[1] = 255;
+                    dst[2] = 255;
+                    dst[3] = (byte)(255 * Q_clipf(f, 0, 1 - shape * 0.2f));
+                    dst += 4;
+                }
             }
+        } else {
+            flags |= IF_NEAREST;
+            R_Particle_GenerateBasicRGBA(R_PARTICLES_CLASSIC, pixels);
         }
     }
 
     GL_ForceTexture(TMU_TEXTURE, TEXNUM_PARTICLE);
     GL_Upload32(pixels, 16, 16, 0, IT_SPRITE, flags, NULL);
     GL_SetFilterAndRepeat(IT_SPRITE, flags);
+}
+
+void GL_UpdateParticleTexture(void)
+{
+    if (!TEXNUM_PARTICLE)
+        return;
+    GL_InitParticleTexture();
+}
+
+void GL_EnsureDecalAtlas(void)
+{
+    if (gl_static.decal_atlas_uploaded || !TEXNUM_DECAL_ATLAS)
+        return;
+    byte *rgba = R_Malloc(R_DECAL_ATLAS_WIDTH * R_DECAL_ATLAS_HEIGHT * 4);
+    R_Decal_GenerateAtlasRGBA(rgba);
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_DECAL_ATLAS);
+    GL_Upload32(rgba, R_DECAL_ATLAS_WIDTH, R_DECAL_ATLAS_HEIGHT, 0,
+                IT_SPRITE, IF_TRANSPARENT, NULL);
+    GL_SetFilterAndRepeat(IT_SPRITE, IF_TRANSPARENT);
+    Z_Free(rgba);
+    gl_static.decal_atlas_uploaded = true;
+}
+
+void GL_EnsureParticleAtlas(void)
+{
+    if (gl_static.particle_atlas_uploaded || !TEXNUM_PARTICLE_ATLAS)
+        return;
+    byte *rgba = R_Malloc(R_PARTICLE_ATLAS_WIDTH * R_PARTICLE_ATLAS_HEIGHT * 4);
+    R_Particle_GenerateEnhancedAtlasRGBA(rgba);
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PARTICLE_ATLAS);
+    GL_Upload32(rgba, R_PARTICLE_ATLAS_WIDTH, R_PARTICLE_ATLAS_HEIGHT, 0,
+                IT_SPRITE, IF_TRANSPARENT, NULL);
+    GL_SetFilterAndRepeat(IT_SPRITE, IF_TRANSPARENT);
+    Z_Free(rgba);
+    gl_static.particle_atlas_uploaded = true;
 }
 
 static void GL_InitWhiteImage(void)
@@ -2503,6 +2535,47 @@ bool GL_InitFramebuffers(bool dof_active, bool crt_active, bool refract_active,
     return false;
 }
 
+bool GL_EnsureReflectTarget(int w, int h)
+{
+    if (!gl_static.use_shaders || !FBO_REFLECT || !TEXNUM_PP_REFLECT || w <= 0 || h <= 0)
+        return false;
+    if (gl_static.reflect_width == w && gl_static.reflect_height == h &&
+        gl_static.reflect_depth_rbo) {
+        return true;
+    }
+
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_REFLECT);
+    qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    if (!gl_static.reflect_depth_rbo)
+        qglGenRenderbuffers(1, &gl_static.reflect_depth_rbo);
+    qglBindRenderbuffer(GL_RENDERBUFFER, gl_static.reflect_depth_rbo);
+    qglRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+    qglBindRenderbuffer(GL_RENDERBUFFER, 0);
+
+    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_REFLECT);
+    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                            GL_TEXTURE_2D, TEXNUM_PP_REFLECT, 0);
+    qglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                               GL_RENDERBUFFER, gl_static.reflect_depth_rbo);
+    const GLenum status = qglCheckFramebufferStatus(GL_FRAMEBUFFER);
+    qglBindFramebuffer(GL_FRAMEBUFFER, glr.framebuffer_bound ? FBO_SCENE : 0);
+
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        gl_static.reflect_width = 0;
+        gl_static.reflect_height = 0;
+        return false;
+    }
+
+    gl_static.reflect_width = w;
+    gl_static.reflect_height = h;
+    return true;
+}
+
 static void gl_partshape_changed(cvar_t *self)
 {
     GL_InitParticleTexture();
@@ -2525,9 +2598,9 @@ void GL_InitImages(void)
     gl_bloom_alloc_format = 0;
     gl_msaa_warned = false;
 
-    gl_bilerp_chars = Cvar_Get("gl_bilerp_chars", "0", 0);
+    gl_bilerp_chars = Cvar_Get("gl_bilerp_chars", "0", CVAR_ARCHIVE);
     gl_bilerp_chars->changed = gl_bilerp_chars_changed;
-    gl_bilerp_pics = Cvar_Get("gl_bilerp_pics", "0", 0);
+    gl_bilerp_pics = Cvar_Get("gl_bilerp_pics", "0", CVAR_ARCHIVE);
     gl_bilerp_pics->changed = gl_bilerp_pics_changed;
     gl_bilerp_skies = Cvar_Get("gl_bilerp_skies", "1", 0);
     gl_bilerp_skies->changed = gl_bilerp_skies_changed;
@@ -2692,7 +2765,22 @@ void GL_ShutdownImages(void)
 
         qglDeleteRenderbuffers(1, &gl_static.renderbuffer);
         gl_static.renderbuffer = 0;
+        if (gl_static.reflect_depth_rbo) {
+            qglDeleteRenderbuffers(1, &gl_static.reflect_depth_rbo);
+            gl_static.reflect_depth_rbo = 0;
+        }
         GL_DeleteMsaaRenderbuffers();
+    }
+    gl_static.reflect_width = 0;
+    gl_static.reflect_height = 0;
+    gl_static.decal_atlas_uploaded = false;
+    gl_static.particle_atlas_uploaded = false;
+    if (gl_static.lm_nearest_sampler) {
+        if (qglBindSampler)
+            qglBindSampler(TMU_LIGHTMAP, 0);
+        if (qglDeleteSamplers)
+            qglDeleteSamplers(1, &gl_static.lm_nearest_sampler);
+        gl_static.lm_nearest_sampler = 0;
     }
 
     gl_static.postfx_dof = false;

@@ -192,6 +192,16 @@ begin effects
     values "entity cel-shading" gl_celshading no 1x 2x 3x
     toggle "entity glowing" cl_noglow ~
     values "ground shadows" gl_shadows no yes fade
+    toggle "classic dlight shadows" r_shadowmaps_classic_dlights
+    toggle "world decals" r_decals
+    values "particle style" r_particles_style "classic" "soft" "enhanced"
+    values "underwater caustics" r_caustics "off" "subtle" "vivid"
+    toggle "reflective water" r_reflectivewater
+    toggle "nearest lightmaps" r_lightmap_nearest
+    toggle "filter 2D pics" gl_bilerp_pics
+    toggle "filter 2D font" gl_bilerp_chars
+    toggle "coplanar Z-fix" gl_zfix
+    range "near clip (znear)" gl_znear 0.5 8.0 0.5
     toggle "screen blending" gl_polyblend
     toggle "screen warping" gl_waterwarp
     toggle "depth of field" r_dof

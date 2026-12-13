@@ -152,9 +152,7 @@ static uint64_t vk_frame_sync_wait_us;
 
 float VK_GetZNear(void)
 {
-    if (!vk_znear)
-        return 2.0f;
-    return Q_clipf(vk_znear->value, 0.1f, 64.0f);
+    return R_ClampZNear(vk_znear ? vk_znear->value : R_ZNEAR_DEFAULT);
 }
 
 static void VK_ClearColorChanged(cvar_t *self)
@@ -2620,6 +2618,226 @@ static bool VK_CreateSceneDepthAndMsaaResources(vk_context_t *ctx)
     return true;
 }
 
+static void VK_DestroyReflectResources(vk_context_t *ctx, bool destroy_render_pass)
+{
+    if (!ctx || !ctx->device) {
+        return;
+    }
+    for (uint32_t i = 0; i < VK_MAX_FRAMES_IN_FLIGHT; ++i) {
+        vk_frame_context_t *frame = &ctx->frames[i];
+        VK_UI_DestroyExternalImageDescriptor(&frame->reflect_scene_descriptor_set);
+        frame->reflect_scene_descriptor_set = VK_NULL_HANDLE;
+        if (frame->reflect_framebuffer) {
+            vkDestroyFramebuffer(ctx->device, frame->reflect_framebuffer, NULL);
+            frame->reflect_framebuffer = VK_NULL_HANDLE;
+        }
+        if (frame->reflect_view) {
+            vkDestroyImageView(ctx->device, frame->reflect_view, NULL);
+            frame->reflect_view = VK_NULL_HANDLE;
+        }
+        if (frame->reflect_image) {
+            VkImage img = frame->reflect_image;
+            vkDestroyImage(ctx->device, img, NULL);
+            VK_Alloc_FreeImage(ctx, img);
+            frame->reflect_image = VK_NULL_HANDLE;
+        }
+        frame->reflect_memory = VK_NULL_HANDLE;
+        if (frame->reflect_depth_view) {
+            vkDestroyImageView(ctx->device, frame->reflect_depth_view, NULL);
+            frame->reflect_depth_view = VK_NULL_HANDLE;
+        }
+        if (frame->reflect_depth_image) {
+            VkImage img = frame->reflect_depth_image;
+            vkDestroyImage(ctx->device, img, NULL);
+            VK_Alloc_FreeImage(ctx, img);
+            frame->reflect_depth_image = VK_NULL_HANDLE;
+        }
+        frame->reflect_depth_memory = VK_NULL_HANDLE;
+        frame->reflect_extent.width = 0;
+        frame->reflect_extent.height = 0;
+    }
+    if (destroy_render_pass && ctx->reflect_render_pass) {
+        vkDestroyRenderPass(ctx->device, ctx->reflect_render_pass, NULL);
+        ctx->reflect_render_pass = VK_NULL_HANDLE;
+    }
+}
+
+static bool VK_EnsureReflectResources(vk_context_t *ctx, vk_frame_context_t *frame,
+                                      VkExtent2D extent, VkImageView refract_view)
+{
+    if (!ctx || !ctx->device || !frame || extent.width == 0 || extent.height == 0) {
+        return false;
+    }
+    if (!ctx->reflect_render_pass) {
+        VkAttachmentDescription attachments[2] = {
+            {
+                .format = ctx->swapchain.format,
+                .samples = VK_SAMPLE_COUNT_1_BIT,
+                .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+                .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            },
+            {
+                .format = ctx->swapchain.depth_format,
+                .samples = VK_SAMPLE_COUNT_1_BIT,
+                .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+                .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            },
+        };
+        VkAttachmentReference color_ref = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+        VkAttachmentReference depth_ref = { 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+        VkSubpassDescription subpass = {
+            .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+            .colorAttachmentCount = 1,
+            .pColorAttachments = &color_ref,
+            .pDepthStencilAttachment = &depth_ref,
+        };
+        VkSubpassDependency deps[2] = {
+            {
+                .srcSubpass = VK_SUBPASS_EXTERNAL,
+                .dstSubpass = 0,
+                .srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                .srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
+                .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            },
+            {
+                .srcSubpass = 0,
+                .dstSubpass = VK_SUBPASS_EXTERNAL,
+                .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+            },
+        };
+        VkRenderPassCreateInfo rp_info = {
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+            .attachmentCount = 2,
+            .pAttachments = attachments,
+            .subpassCount = 1,
+            .pSubpasses = &subpass,
+            .dependencyCount = 2,
+            .pDependencies = deps,
+        };
+        if (vkCreateRenderPass(ctx->device, &rp_info, NULL, &ctx->reflect_render_pass) != VK_SUCCESS) {
+            return false;
+        }
+    }
+
+    if (frame->reflect_framebuffer &&
+        frame->reflect_extent.width == extent.width &&
+        frame->reflect_extent.height == extent.height &&
+        frame->reflect_scene_descriptor_set) {
+        return true;
+    }
+
+    if (frame->reflect_framebuffer) {
+        VK_UI_DestroyExternalImageDescriptor(&frame->reflect_scene_descriptor_set);
+        frame->reflect_scene_descriptor_set = VK_NULL_HANDLE;
+        vkDestroyFramebuffer(ctx->device, frame->reflect_framebuffer, NULL);
+        frame->reflect_framebuffer = VK_NULL_HANDLE;
+        vkDestroyImageView(ctx->device, frame->reflect_view, NULL);
+        frame->reflect_view = VK_NULL_HANDLE;
+        vkDestroyImage(ctx->device, frame->reflect_image, NULL);
+        VK_Alloc_FreeImage(ctx, frame->reflect_image);
+        frame->reflect_image = VK_NULL_HANDLE;
+        vkDestroyImageView(ctx->device, frame->reflect_depth_view, NULL);
+        frame->reflect_depth_view = VK_NULL_HANDLE;
+        vkDestroyImage(ctx->device, frame->reflect_depth_image, NULL);
+        VK_Alloc_FreeImage(ctx, frame->reflect_depth_image);
+        frame->reflect_depth_image = VK_NULL_HANDLE;
+    }
+
+    VkImageCreateInfo color_info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = ctx->swapchain.format,
+        .extent = { extent.width, extent.height, 1 },
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    if (vkCreateImage(ctx->device, &color_info, NULL, &frame->reflect_image) != VK_SUCCESS ||
+        !VK_Alloc_BindImageTracked(ctx, frame->reflect_image,
+                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                   &frame->reflect_memory, "planar reflect color")) {
+        return false;
+    }
+    VkImageViewCreateInfo cview = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = frame->reflect_image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = ctx->swapchain.format,
+        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+    };
+    if (vkCreateImageView(ctx->device, &cview, NULL, &frame->reflect_view) != VK_SUCCESS) {
+        return false;
+    }
+
+    VkImageCreateInfo depth_info = color_info;
+    depth_info.format = ctx->swapchain.depth_format;
+    depth_info.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    if (vkCreateImage(ctx->device, &depth_info, NULL, &frame->reflect_depth_image) != VK_SUCCESS ||
+        !VK_Alloc_BindImageTracked(ctx, frame->reflect_depth_image,
+                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                   &frame->reflect_depth_memory, "planar reflect depth")) {
+        return false;
+    }
+    VkImageAspectFlags refl_depth_aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
+    if (ctx->swapchain.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+        ctx->swapchain.depth_format == VK_FORMAT_D24_UNORM_S8_UINT) {
+        refl_depth_aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
+    }
+    VkImageViewCreateInfo dview = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = frame->reflect_depth_image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = ctx->swapchain.depth_format,
+        .subresourceRange = { refl_depth_aspect, 0, 1, 0, 1 },
+    };
+    if (vkCreateImageView(ctx->device, &dview, NULL, &frame->reflect_depth_view) != VK_SUCCESS) {
+        return false;
+    }
+
+    VkImageView fb_views[2] = { frame->reflect_view, frame->reflect_depth_view };
+    VkFramebufferCreateInfo fb_info = {
+        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        .renderPass = ctx->reflect_render_pass,
+        .attachmentCount = 2,
+        .pAttachments = fb_views,
+        .width = extent.width,
+        .height = extent.height,
+        .layers = 1,
+    };
+    if (vkCreateFramebuffer(ctx->device, &fb_info, NULL, &frame->reflect_framebuffer) != VK_SUCCESS) {
+        return false;
+    }
+
+    VkImageView first_view = refract_view ? refract_view : frame->reflect_view;
+    frame->reflect_scene_descriptor_set = VK_UI_CreateExternalImagePairDescriptor(
+        first_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        frame->reflect_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (!frame->reflect_scene_descriptor_set) {
+        return false;
+    }
+
+    frame->reflect_extent = extent;
+    return true;
+}
+
 static void VK_DestroyLiquidSceneResources(vk_context_t *ctx)
 {
     if (!ctx || !ctx->device) {
@@ -3345,6 +3563,7 @@ static void VK_DestroySwapchain(vk_context_t *ctx)
         frame->submitted = false;
     }
 
+    VK_DestroyReflectResources(ctx, true);
     VK_DestroySceneDepthAndMsaaResources(ctx);
 
     if (ctx->swapchain.render_finished) {
@@ -5827,9 +6046,36 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         R_RG_Compile(rg, &ctx->rg_pool, ++vk_rg_frame_id, rg_now_ms, NULL, NULL);
     }
 
+    VkExtent2D reflect_extent = { 0, 0 };
+    VkDescriptorSet reflect_scene_set = VK_NULL_HANDLE;
+    if (draw_world && VK_World_HasPlanarReflection(&reflect_extent)) {
+        VkImageView refract_view = linear_scene
+            ? frame->linear_scene_copy_view
+            : frame->liquid_scene_view;
+        if (VK_EnsureReflectResources(ctx, frame, reflect_extent, refract_view)) {
+            VkClearValue reflect_clears[2] = {
+                { .color = { .float32 = { 0.0f, 0.0f, 0.0f, 1.0f } } },
+                { .depthStencil = { 1.0f, 0 } },
+            };
+            VkRenderPassBeginInfo rpass_info = {
+                .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                .renderPass = ctx->reflect_render_pass,
+                .framebuffer = frame->reflect_framebuffer,
+                .renderArea = { { 0, 0 }, reflect_extent },
+                .clearValueCount = 2,
+                .pClearValues = reflect_clears,
+            };
+            vkCmdBeginRenderPass(cmd, &rpass_info, VK_SUBPASS_CONTENTS_INLINE);
+            VK_World_RecordReflectionOpaque(cmd, &reflect_extent);
+            vkCmdEndRenderPass(cmd);
+            reflect_scene_set = frame->reflect_scene_descriptor_set;
+        }
+    }
+
     vkCmdBeginRenderPass(cmd, &render_info, VK_SUBPASS_CONTENTS_INLINE);
     if (draw_world) {
         VK_World_RecordOpaque(cmd, &ctx->scene_extent);
+        VK_World_RecordDecals(cmd, &ctx->scene_extent);
     }
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_OPAQUE_WORLD);
     if (draw_entities) {
@@ -5845,7 +6091,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         // is disabled: alpha-back entities must be in the scene before world
         // alpha faces, while effects and alpha-front entities remain late.
         if (transparent_world) {
-            VK_World_RecordAlpha(cmd, &ctx->scene_extent, VK_NULL_HANDLE);
+            VK_World_RecordAlpha(cmd, &ctx->scene_extent, reflect_scene_set);
         }
         if (draw_entities && transparent_world) {
             VK_Entity_RecordAfterLiquid(cmd, &ctx->scene_extent);
@@ -5891,7 +6137,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             : ctx->scene_load_render_pass;
         vkCmdBeginRenderPass(cmd, &liquid_info, VK_SUBPASS_CONTENTS_INLINE);
         VK_World_RecordAlpha(cmd, &ctx->scene_extent,
-                             liquid_scene_descriptor_set);
+                             reflect_scene_set ? reflect_scene_set
+                                               : liquid_scene_descriptor_set);
         if (!vk_draw_entities || vk_draw_entities->integer) {
             VK_Entity_RecordAfterLiquid(cmd, &ctx->scene_extent);
         }
@@ -6135,6 +6382,7 @@ static bool VK_RecreateSceneTargets(void)
     // resolved scene depth, MSAA color/depth, and bloom emission).
     VK_DestroyBloomEmissionImages(ctx);
     VK_DestroyLinearSceneResources(ctx);
+    VK_DestroyReflectResources(ctx, false);
     VK_DestroySceneDepthAndMsaaResources(ctx);
     ctx->scene_extent = requested_extent;
     VK_UpdateLinearSceneMipLevels(ctx);
@@ -6524,7 +6772,7 @@ static bool VK_R_Init(bool total)
         vk_fontshadow = Cvar_Get("gl_fontshadow", "0", 0);
     }
     if (!vk_znear) {
-        vk_znear = Cvar_Get("gl_znear", "2", CVAR_CHEAT);
+        vk_znear = Cvar_Get("gl_znear", "2", CVAR_ARCHIVE);
     }
     if (!vk_clear) {
         vk_clear = Cvar_Get("gl_clear", "0", 0);

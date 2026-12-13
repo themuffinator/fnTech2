@@ -23,7 +23,36 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/aspect.h"
 #include "common/mdfour.h"
 #include "common/game_profile.h"
+#include "renderer/decals.h"
 #include "shared/kmq2_game.h"
+
+static void CL_AddCombatDecal(const vec3_t pos, const vec3_t dir, float radius,
+                              r_decal_kind_t kind, color_t color)
+{
+    if (!R_Decals_Enabled())
+        return;
+    const float angle = frand() * (2.0f * M_PIf);
+    R_Decals_Add(pos, dir, radius, angle, kind, color, cl.time * 0.001f);
+}
+
+static void CL_AddExplosionDecals(const vec3_t pos, float radius)
+{
+    if (!R_Decals_Enabled())
+        return;
+    static const vec3_t dirs[6] = {
+        {  0.0f,  0.0f,  1.0f },
+        {  0.0f,  0.0f, -1.0f },
+        {  1.0f,  0.0f,  0.0f },
+        { -1.0f,  0.0f,  0.0f },
+        {  0.0f,  1.0f,  0.0f },
+        {  0.0f, -1.0f,  0.0f },
+    };
+    const float now = cl.time * 0.001f;
+    for (int i = 0; i < 6; i++) {
+        R_Decals_Add(pos, dirs[i], radius, frand() * (2.0f * M_PIf),
+                     R_DECAL_SCORCH, COLOR_WHITE, now);
+    }
+}
 
 static cvar_t *cl_compass_time;
 
@@ -1452,6 +1481,12 @@ void CL_ParseTEnt(void)
             else
                 CL_ParticleEffect(te.pos1, te.dir, 0xe8, 60);
         }
+        if (!Com_GameIsBlendo()) {
+            vec3_t back_pos;
+            VectorMA(te.pos1, -24.0f, te.dir, back_pos);
+            CL_AddCombatDecal(back_pos, te.dir, 14.0f + frand() * 6.0f,
+                              R_DECAL_BLOOD, COLOR_WHITE);
+        }
         break;
 
     case TE_GUNSHOT:            // bullet hitting wall
@@ -1483,6 +1518,8 @@ void CL_ParseTEnt(void)
 
         if (te.type != TE_SPARKS) {
             CL_SmokeAndFlash(te.pos1);
+            CL_AddCombatDecal(te.pos1, te.dir, 4.5f + frand() * 1.5f,
+                              R_DECAL_BULLET, COLOR_WHITE);
 
             // impact sound
             r = Q_rand() & 15;
@@ -1514,6 +1551,8 @@ void CL_ParseTEnt(void)
         }
         CL_ParticleEffect(te.pos1, te.dir, 0, 20);
         CL_SmokeAndFlash(te.pos1);
+        CL_AddCombatDecal(te.pos1, te.dir, 4.0f + frand() * 1.5f,
+                          R_DECAL_BULLET, COLOR_WHITE);
         break;
 
     case TE_SPLASH:         // bullet hitting water
@@ -1689,12 +1728,22 @@ void CL_ParseTEnt(void)
         ex->start = cl.servertime - CL_FRAMETIME;
         ex->ent.model = cl_mod_explode;
         ex->frames = 4;
+        CL_AddCombatDecal(te.pos1, te.dir, 8.5f + frand() * 2.5f,
+                          R_DECAL_BLASTER, COLOR_WHITE);
         S_StartSound(te.pos1,  0, 0, cl_sfx_lashit, 1, ATTN_NORM, 0);
         break;
 
     case TE_RAILTRAIL:          // railgun effect
     case TE_RAILTRAIL2:
         CL_RailTrail();
+        {
+            vec3_t rail_dir;
+            VectorSubtract(te.pos1, te.pos2, rail_dir);
+            if (VectorNormalize(rail_dir) > 0.01f) {
+                CL_AddCombatDecal(te.pos2, rail_dir, 10.0f,
+                                  R_DECAL_RAIL, COLOR_WHITE);
+            }
+        }
         S_StartSound(te.pos2, 0, 0, cl_sfx_railg, 1, ATTN_NORM, 0);
         break;
 
@@ -1772,6 +1821,7 @@ void CL_ParseTEnt(void)
             S_StartSound(te.pos1, 0, 0, cl_sfx_watrexp, 1, ATTN_NORM, 0);
         else
             S_StartSound(te.pos1, 0, 0, cl_sfx_rockexp, 1, ATTN_NORM, 0);
+        CL_AddExplosionDecals(te.pos1, 32.0f);
         IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 720.0f, 1.0f);
         break;
 
@@ -1789,6 +1839,7 @@ void CL_ParseTEnt(void)
         if (te.type == TE_EXPLOSION1_NL)
             ex->light = 0;
         CL_ExplosionParticles(te.pos1);
+        CL_AddExplosionDecals(te.pos1, 30.0f);
         S_StartSound(te.pos1, 0, 0, cl_sfx_rockexp, 1, ATTN_NORM, 0);
         IN_Gamepad_HapticExplosion(Distance(te.pos1, cl.refdef.vieworg), 680.0f, 0.92f);
         break;

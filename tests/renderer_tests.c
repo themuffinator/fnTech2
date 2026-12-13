@@ -19,12 +19,15 @@ version.
 #include "renderer/crt_params.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/dds.h"
+#include "renderer/decals.h"
 #include "renderer/dof_params.h"
 #include "renderer/frame_snapshot.h"
+#include "renderer/fx_atlas.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/hdr_params.h"
 #include "renderer/hw_caps.h"
 #include "renderer/light_cluster.h"
+#include "renderer/planar_reflect.h"
 #include "renderer/program_key.h"
 #include "renderer/render_graph.h"
 #include "renderer/render_scale.h"
@@ -3357,6 +3360,178 @@ static int test_rend03_rend04_msaa_and_render_scale(void)
     return 0;
 }
 
+static int test_rend06_rend07_decals_particles_reflect_shadows_znear(void)
+{
+    /* 1. REND-07: Non-cheat gl_znear clamp [0.5..8.0] */
+    CHECK_NEAR(R_ClampZNear(0.01f), 0.5, 1e-6);
+    CHECK_NEAR(R_ClampZNear(-4.0f), 0.5, 1e-6);
+    CHECK_NEAR(R_ClampZNear(2.0f),  2.0, 1e-6);
+    CHECK_NEAR(R_ClampZNear(6.5f),  6.5, 1e-6);
+    CHECK_NEAR(R_ClampZNear(64.0f), 8.0, 1e-6);
+    CHECK_NEAR(R_ClampZNear(NAN),   2.0, 1e-6);
+    CHECK_NEAR(R_ClampZNear(INFINITY), 2.0, 1e-6);
+
+    /* 2. REND-06: BSP polygon decal clipping (zero wall-corner overhang) */
+    const vec3_t face_verts[4] = {
+        {  0.0f,  0.0f, 0.0f },
+        { 64.0f,  0.0f, 0.0f },
+        { 64.0f, 64.0f, 0.0f },
+        {  0.0f, 64.0f, 0.0f },
+    };
+    const vec3_t face_n = { 0.0f, 0.0f, 1.0f };
+    vec3_t out_v[R_DECAL_MAX_VERTS_PER_POLY];
+    vec2_t out_uv[R_DECAL_MAX_VERTS_PER_POLY];
+    int out_n = 0;
+
+    /* Corner impact: radius 16 at (60, 60, 0) must clip strictly to x<=64, y<=64 */
+    const vec3_t corner_impact = { 60.0f, 60.0f, 0.5f };
+    CHECK(R_Decal_ClipToConvexFace(corner_impact, face_n, 16.0f, 0.0f,
+                                   face_n, 0.0f, face_verts, 4,
+                                   out_v, out_uv, R_DECAL_MAX_VERTS_PER_POLY, &out_n));
+    CHECK(out_n >= 3);
+    for (int i = 0; i < out_n; i++) {
+        CHECK(out_v[i][0] >= -0.05f && out_v[i][0] <= 64.05f);
+        CHECK(out_v[i][1] >= -0.05f && out_v[i][1] <= 64.05f);
+        CHECK(fabsf(out_v[i][2]) < 0.05f);
+    }
+
+    /* Back-facing normal must reject cleanly */
+    const vec3_t back_n = { 0.0f, 0.0f, -1.0f };
+    CHECK(!R_Decal_ClipToConvexFace(corner_impact, back_n, 16.0f, 0.0f,
+                                    face_n, 0.0f, face_verts, 4,
+                                    out_v, out_uv, R_DECAL_MAX_VERTS_PER_POLY, &out_n));
+
+    /* Far off-plane impact must reject cleanly */
+    const vec3_t far_impact = { 32.0f, 32.0f, 64.0f };
+    CHECK(!R_Decal_ClipToConvexFace(far_impact, face_n, 8.0f, 0.0f,
+                                    face_n, 0.0f, face_verts, 4,
+                                    out_v, out_uv, R_DECAL_MAX_VERTS_PER_POLY, &out_n));
+
+    /* Procedural decal atlas must populate all 5 combat decal tiles */
+    byte *decal_atlas = calloc(R_DECAL_ATLAS_WIDTH * R_DECAL_ATLAS_HEIGHT, 4);
+    CHECK(decal_atlas != NULL);
+    R_Decal_GenerateAtlasRGBA(decal_atlas);
+    for (int k = 0; k < R_DECAL_COUNT; k++) {
+        const int col = k % R_DECAL_ATLAS_COLS;
+        const int row = k / R_DECAL_ATLAS_COLS;
+        int cx = col * R_DECAL_ATLAS_TILE_SIZE + R_DECAL_ATLAS_TILE_SIZE / 2;
+        int cy = row * R_DECAL_ATLAS_TILE_SIZE + R_DECAL_ATLAS_TILE_SIZE / 2;
+        CHECK(decal_atlas[(cy * R_DECAL_ATLAS_WIDTH + cx) * 4 + 3] > 64);
+    }
+    free(decal_atlas);
+
+    /* 3. REND-06: Tiered procedural GPU particle atlas & classification */
+    byte classic_tex[16 * 16 * 4], soft_tex[16 * 16 * 4];
+    R_Particle_GenerateBasicRGBA(R_PARTICLES_CLASSIC, classic_tex);
+    R_Particle_GenerateBasicRGBA(R_PARTICLES_SOFT, soft_tex);
+    CHECK(memcmp(classic_tex, soft_tex, sizeof(classic_tex)) != 0);
+    CHECK(classic_tex[(0 * 16 + 0) * 4 + 3] == 0);
+    CHECK(classic_tex[(8 * 16 + 8) * 4 + 3] > 100);
+    CHECK(soft_tex[(8 * 16 + 8) * 4 + 3] > 200);
+
+    byte *part_atlas = calloc(R_PARTICLE_ATLAS_WIDTH * R_PARTICLE_ATLAS_HEIGHT, 4);
+    CHECK(part_atlas != NULL);
+    R_Particle_GenerateEnhancedAtlasRGBA(part_atlas);
+    for (int t = 0; t < R_PARTICLE_ATLAS_COLS; t++) {
+        int nonzero = 0;
+        for (int y = 0; y < R_PARTICLE_ATLAS_TILE_SIZE; y++) {
+            for (int x = 0; x < R_PARTICLE_ATLAS_TILE_SIZE; x++) {
+                int gx = t * R_PARTICLE_ATLAS_TILE_SIZE + x;
+                if (part_atlas[(y * R_PARTICLE_ATLAS_WIDTH + gx) * 4 + 3] > 40)
+                    nonzero++;
+            }
+        }
+        CHECK(nonzero > 200);
+    }
+    free(part_atlas);
+
+    r_particle_tile_t tile;
+    bool is_add = false;
+    float smult = 0.0f;
+    R_Particle_ClassifyEnhanced(COLOR_RGBA(128, 128, 128, 255), 1.0f, false, &tile, &is_add, &smult);
+    CHECK(tile == R_PART_TILE_SMOKE && !is_add && smult > 1.5f);
+    R_Particle_ClassifyEnhanced(COLOR_RGBA(255, 210, 60, 255), 1.0f, false, &tile, &is_add, &smult);
+    CHECK(tile == R_PART_TILE_SPARK && is_add);
+    R_Particle_ClassifyEnhanced(COLOR_RGBA(140, 190, 255, 255), 1.0f, true, &tile, &is_add, &smult);
+    CHECK(tile == R_PART_TILE_BUBBLE && !is_add);
+
+    /* 4. REND-06: Single-bounce planar reflection matrix & oblique clipping */
+    const vec3_t water_n = { 0.0f, 0.0f, 1.0f };
+    const float water_z = 32.0f;
+    const vec3_t cam = { 100.0f, -50.0f, 96.0f };
+    vec3_t mirrored;
+    R_PlanarReflect_MirrorPoint(cam, water_n, water_z, mirrored);
+    CHECK_NEAR(mirrored[0], 100.0, 1e-4);
+    CHECK_NEAR(mirrored[1], -50.0, 1e-4);
+    CHECK_NEAR(mirrored[2], -32.0, 1e-4);
+
+    float rmat[16];
+    R_PlanarReflect_BuildMatrix(water_n, water_z, rmat);
+    float cam4[4] = { cam[0], cam[1], cam[2], 1.0f };
+    float rcam4[4];
+    mat4_mul_vec4(rmat, cam4, rcam4);
+    CHECK_NEAR(rcam4[0], mirrored[0], 1e-4);
+    CHECK_NEAR(rcam4[1], mirrored[1], 1e-4);
+    CHECK_NEAR(rcam4[2], mirrored[2], 1e-4);
+
+    /* Verify oblique clip maps a point on plane z=-40 to near plane (z=-w in GL, z=0 in VK). */
+    float p_gl[16] = { 1,0,0,0,  0,1,0,0,  0,0,-1.001f,-1,  0,0,-4.0f,0 };
+    float p_vk[16] = { 1,0,0,0,  0,1,0,0,  0,0,-1.0005f,-1, 0,0,-2.0f,0 };
+    const vec4_t plane_cam = { 0.0f, 0.0f, -1.0f, -40.0f }; /* z_cam <= -40 */
+    R_PlanarReflect_ObliqueProjectionGL(p_gl, plane_cam);
+    R_PlanarReflect_ObliqueProjectionVK(p_vk, plane_cam);
+    float on_plane[4] = { 10.0f, -5.0f, -40.0f, 1.0f };
+    float clip_gl[4], clip_vk[4];
+    mat4_mul_vec4(p_gl, on_plane, clip_gl);
+    mat4_mul_vec4(p_vk, on_plane, clip_vk);
+    CHECK_NEAR(clip_gl[2] / clip_gl[3], -1.0, 1e-3);
+    CHECK_NEAR(clip_vk[2] / clip_vk[3],  0.0, 1e-3);
+
+    /* 5. REND-06: Classic-q2 dynamic-light shadowmap opt-in promotion */
+    shadow_frontend_state_t *sstate = calloc(1, sizeof(*sstate));
+    CHECK(sstate != NULL);
+    ShadowFrontend_Init(sstate);
+    mock_compact_pages_backend_t mb;
+    memset(&mb, 0, sizeof(mb));
+    shadow_backend_ops_t ops = {
+        .backend_name = "mock-classic-dl",
+        .max_pages = 64,
+        .max_resolution = 512,
+        .supports_array_2d_pages = true,
+        .supports_depth_compare_pages = true,
+        .userdata = &mb,
+        .begin_frame = mock_compact_begin_frame,
+        .render_view = mock_compact_render_view,
+    };
+    dlight_t classic_dl;
+    memset(&classic_dl, 0, sizeof(classic_dl));
+    VectorSet(classic_dl.origin, 128.0f, 0.0f, 16.0f);
+    VectorSet(classic_dl.color, 1.0f, 0.6f, 0.2f);
+    classic_dl.radius = 220.0f;
+    classic_dl.shadow = DL_SHADOW_NONE;
+
+    refdef_t fd;
+    memset(&fd, 0, sizeof(fd));
+    fd.fov_x = 90.0f;
+    fd.fov_y = 60.0f;
+    fd.dlights = &classic_dl;
+    fd.num_dlights = 1;
+
+    shadow_frontend_policy_t pol = make_shadow_policy(4);
+    pol.cull_cube_faces = false;
+    pol.classic_dlights = false;
+    ShadowFrontend_BuildFrame(sstate, &fd, NULL, &pol, &ops);
+    CHECK(sstate->view_count == 0);
+
+    pol.classic_dlights = true;
+    ShadowFrontend_BuildFrame(sstate, &fd, NULL, &pol, &ops);
+    CHECK(sstate->view_count == 6);
+
+    ShadowFrontend_Shutdown(sstate);
+    free(sstate);
+    return 0;
+}
+
 int main(void)
 {
     if (test_cvar_sync_transitive_and_isolated())
@@ -3410,6 +3585,8 @@ int main(void)
     if (test_perf08_dds_bcn_mip_chains())
         return 1;
     if (test_rend03_rend04_msaa_and_render_scale())
+        return 1;
+    if (test_rend06_rend07_decals_particles_reflect_shadows_znear())
         return 1;
 #if USE_VULKAN
     if (test_qvk_loader_lifecycle())

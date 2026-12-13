@@ -68,6 +68,13 @@ open gates.
 
 ## Dated evidence records
 
+- [2026-12-13 REND-06 & REND-07 visual FX, 1997 Software-Look, `gl_zfix` & ES 3.0](fntech2/2026-12-13-rend06-rend07-fx-and-software-look.md)
+  ([JSON](fntech2/2026-12-13-rend06-rend07-fx-and-software-look.json)) — dual
+  GL/VK BSP-clipped lit decals, tiered procedural GPU particles, analytical
+  underwater caustics, single-bounce planar reflections, classic-`q2` dynamic-light
+  shadowmaps, `r_lightmap_nearest` & `Software (1997)` parity, `gl_zfix` +
+  non-cheat `gl_znear`, and Windows WGL `es3.0` + Linux Mesa `llvmpipe`
+  qualification (`21/21` live captures, `0` GL errors, `0` VUIDs).
 - [2026-12-13 REND-03 & REND-04 MSAA, render scaling & supersampling](fntech2/2026-12-13-rend03-rend04-msaa-and-scaling.md)
   ([JSON](fntech2/2026-12-13-rend03-rend04-msaa-and-scaling.json)) — OpenGL
   multisampled `FBO_SCENE` + `FBO_SCENE_RESOLVE`, Vulkan `VK_RecreateSceneTargets`

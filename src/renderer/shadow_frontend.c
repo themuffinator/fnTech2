@@ -751,6 +751,7 @@ void ShadowFrontend_RegisterCvars(shadow_frontend_cvars_t *vars,
     vars->size = Cvar_Get("r_shadowmap_size", "512", CVAR_ARCHIVE);
     vars->lights = Cvar_Get("r_shadowmap_lights", "6", CVAR_ARCHIVE);
     vars->dynamic = Cvar_Get("r_shadowmap_dynamic", "1", CVAR_ARCHIVE);
+    vars->classic_dlights = Cvar_Get("r_shadowmaps_classic_dlights", "0", CVAR_ARCHIVE);
     vars->cache_mode = Cvar_Get("r_shadowmap_cache_mode", "1", CVAR_ARCHIVE);
     vars->filter = Cvar_Get("r_shadow_filter", "1", CVAR_ARCHIVE);
     vars->pcss_max_lights = Cvar_Get("r_shadow_pcss_max_lights", "1", CVAR_ARCHIVE);
@@ -856,6 +857,7 @@ void ShadowFrontend_PolicyFromCvars(shadow_frontend_cvars_t *vars,
 
     policy->enabled = ShadowFrontend_CvarInteger(vars->enabled, vars->alias_enabled) != 0;
     policy->dynamic_lights = ShadowFrontend_CvarInteger(vars->dynamic, vars->alias_dynamic) != 0;
+    policy->classic_dlights = vars->classic_dlights && vars->classic_dlights->integer != 0;
     policy->freeze_selection =
         ShadowFrontend_CvarInteger(vars->freeze_selection, vars->alias_freeze_selection) != 0;
     policy->freeze_dirtying =
@@ -1596,8 +1598,36 @@ static void ShadowFrontend_CollectLights(shadow_frontend_state_t *state,
     light_capacity = max(light_capacity, 0);
     for (int i = 0; i < fd->num_dlights && state->light_count < light_capacity; i++) {
         const dlight_t *dl = &fd->dlights[i];
+        dlight_t promoted_dl;
         if (dl->shadow == DL_SHADOW_NONE) {
-            continue;
+            /* REND-06: Optional classic-q2 dynamic-light shadowmaps. Promote
+             * bright dynamic weapon/projectile/explosion lights into GPU
+             * cubemap shadow casters when r_shadowmaps_classic_dlights 1. */
+            if (!policy->classic_dlights || !policy->dynamic_lights) {
+                continue;
+            }
+            if (!isfinite(dl->radius) || dl->radius < 96.0f) {
+                continue;
+            }
+            const float lum = max(dl->color[0], max(dl->color[1], dl->color[2]));
+            if (!isfinite(lum) || lum < 0.08f) {
+                continue;
+            }
+            promoted_dl = *dl;
+            promoted_dl.shadow = DL_SHADOW_DYNAMIC;
+            if (promoted_dl.intensity <= 0.0f) {
+                promoted_dl.intensity = 1.0f;
+            }
+            if (promoted_dl.shadow_resolution <= 0) {
+                promoted_dl.shadow_resolution = min(policy->default_resolution, 256);
+            }
+            /* Quantized spatial key keeps moving projectile slots coherent. */
+            uint32_t qx = (uint32_t)(int32_t)floorf(promoted_dl.origin[0] * (1.0f / 64.0f));
+            uint32_t qy = (uint32_t)(int32_t)floorf(promoted_dl.origin[1] * (1.0f / 64.0f));
+            uint32_t qz = (uint32_t)(int32_t)floorf(promoted_dl.origin[2] * (1.0f / 64.0f));
+            promoted_dl.shadow_stable_id = 0xC1A50000u ^
+                ShadowFrontend_HashU32(ShadowFrontend_HashU32(qx, qy), qz);
+            dl = &promoted_dl;
         }
         if (dl->shadow == DL_SHADOW_DYNAMIC && !policy->dynamic_lights) {
             continue;

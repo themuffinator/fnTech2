@@ -44,6 +44,7 @@ qhandle_t VK_UI_RegisterRawImageRGBA16F(const char *name, int width, int height,
 qhandle_t VK_UI_RegisterLightmapAtlas(const char *name, int width, int height,
                                       const void *pixels, bool is_rgba16f,
                                       bool request_storage);
+void VK_UI_SetImageFilterOverride(qhandle_t pic, bool nearest);
 bool VK_UI_ImageHasStorageUsage(qhandle_t pic);
 VkFormat VK_UI_GetImageFormat(qhandle_t pic);
 void VK_UI_AttachRawGlowmap(qhandle_t base_handle, int width, int height, const byte *glow_rgba);

@@ -18,6 +18,7 @@ Copyright (C) 2026
 #include "common/relight.h"
 #define JSMN_HEADER
 #include "common/jsmn.h"
+#include "renderer/fx_atlas.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/load_profiler.h"
 #include "renderer/view_setup.h"
@@ -655,6 +656,8 @@ typedef struct {
     VkDescriptorSet white_set;
     qhandle_t particle_image;
     VkDescriptorSet particle_set;
+    qhandle_t particle_atlas_image;
+    VkDescriptorSet particle_atlas_set;
     qhandle_t beam_image;
     VkDescriptorSet beam_set;
     const bsp_t *bmodel_texture_bsp;
@@ -692,6 +695,8 @@ static cvar_t *vk_lerpmodels;
 static cvar_t *vk_draworder;
 static cvar_t *vk_partscale;
 static cvar_t *vk_particle_style;
+static cvar_t *vk_r_particles_style;
+static cvar_t *vk_r_caustics;
 static cvar_t *vk_particle_shape;
 static cvar_t *vk_particle_gpu_instancing;
 static cvar_t *vk_beam_style;
@@ -706,6 +711,7 @@ static cvar_t *vk_bmodel_texture_replace_specialization;
 static cvar_t *vk_bmodel_binding_cache;
 static cvar_t *vk_cull_models;
 static cvar_t *vk_celshading;
+static cvar_t *vk_zfix;
 static cvar_t *vk_showorigins;
 static cvar_t *vk_shadows;
 static cvar_t *vk_dotshading;
@@ -7161,16 +7167,47 @@ static void VK_Entity_DestroyParticleTexture(void)
         vk_entity.particle_image = 0;
     }
     vk_entity.particle_set = vk_entity.white_set;
+    if (vk_entity.particle_atlas_image) {
+        VK_UI_UnregisterImage(vk_entity.particle_atlas_image);
+        vk_entity.particle_atlas_image = 0;
+    }
+    vk_entity.particle_atlas_set = VK_NULL_HANDLE;
+}
+
+static void VK_Entity_EnsureParticleAtlas(void)
+{
+    if (vk_entity.particle_atlas_set) {
+        return;
+    }
+    byte *rgba = malloc(R_PARTICLE_ATLAS_WIDTH * R_PARTICLE_ATLAS_HEIGHT * 4);
+    if (!rgba) {
+        return;
+    }
+    R_Particle_GenerateEnhancedAtlasRGBA(rgba);
+    vk_entity.particle_atlas_image = VK_UI_RegisterRawImage(
+        "**vk_entity_particle_atlas**",
+        R_PARTICLE_ATLAS_WIDTH, R_PARTICLE_ATLAS_HEIGHT,
+        rgba, IT_SPRITE, IF_PERMANENT | IF_TRANSPARENT | IF_LINEAR);
+    free(rgba);
+    if (vk_entity.particle_atlas_image) {
+        vk_entity.particle_atlas_set =
+            VK_UI_GetDescriptorSetForImage(vk_entity.particle_atlas_image);
+    }
 }
 
 static void VK_Entity_InitParticleTexture(void)
 {
     byte pixels[VK_ENTITY_PARTICLE_TEX_SIZE * VK_ENTITY_PARTICLE_TEX_SIZE * 4];
+    const int pstyle = vk_r_particles_style
+        ? R_Particles_ClampStyle(vk_r_particles_style->integer)
+        : R_PARTICLES_CLASSIC;
     const int shape = vk_particle_shape
         ? Cvar_ClampInteger(vk_particle_shape, 0, 2) : 0;
     int flags = IF_PERMANENT | IF_TRANSPARENT;
 
-    if (shape == 0 || shape == 2) {
+    if (pstyle == R_PARTICLES_SOFT || pstyle == R_PARTICLES_ENHANCED) {
+        R_Particle_GenerateBasicRGBA(R_PARTICLES_SOFT, pixels);
+    } else if (shape == 0 || shape == 2) {
         byte *dst = pixels;
         for (int y = 0; y < VK_ENTITY_PARTICLE_TEX_SIZE; y++) {
             for (int x = 0; x < VK_ENTITY_PARTICLE_TEX_SIZE; x++) {
@@ -7193,16 +7230,7 @@ static void VK_Entity_InitParticleTexture(void)
         }
     } else {
         flags |= IF_NEAREST;
-        memset(pixels, 0, sizeof(pixels));
-        for (int y = 3; y <= 12; y++) {
-            for (int x = 3; x <= 12; x++) {
-                byte *dst = pixels + (y * VK_ENTITY_PARTICLE_TEX_SIZE + x) * 4;
-                dst[0] = 255;
-                dst[1] = 255;
-                dst[2] = 255;
-                dst[3] = (byte)(255.0f * 0.6f);
-            }
-        }
+        R_Particle_GenerateBasicRGBA(R_PARTICLES_CLASSIC, pixels);
     }
 
     vk_entity.particle_image = VK_UI_RegisterRawImage("**vk_entity_particle**",
@@ -7288,7 +7316,15 @@ static bool VK_Entity_AddParticles(const refdef_t *fd, const vec3_t view_axis[3]
     extern uint32_t d_8to24table[256];
     float partscale = (vk_partscale ? max(vk_partscale->value, 0.0f) : 2.0f);
     bool additive = vk_particle_style && vk_particle_style->integer;
-    const bool gpu_particles = vk_particle_gpu_instancing &&
+    const int pstyle = vk_r_particles_style
+        ? R_Particles_ClampStyle(vk_r_particles_style->integer)
+        : R_PARTICLES_CLASSIC;
+    const bool enhanced_particles = (pstyle >= R_PARTICLES_ENHANCED);
+    if (enhanced_particles) {
+        VK_Entity_EnsureParticleAtlas();
+    }
+    const bool cam_underwater = (fd->rdflags & RDF_UNDERWATER) != 0;
+    const bool gpu_particles = !enhanced_particles && vk_particle_gpu_instancing &&
         vk_particle_gpu_instancing->integer && vk_entity.gpu_particle_available;
 
     for (int i = 0; i < fd->num_particles; i++) {
@@ -7391,6 +7427,47 @@ static bool VK_Entity_AddParticles(const refdef_t *fd, const vec3_t view_axis[3]
             }
             if (!VK_Entity_EmitTriBlend(&q0, &q1, &q2, custom_set, true, custom_add, false, false) ||
                 !VK_Entity_EmitTriBlend(&q0, &q2, &q3, custom_set, true, custom_add, false, false)) {
+                return false;
+            }
+            continue;
+        }
+
+        if (enhanced_particles && vk_entity.particle_atlas_set) {
+            r_particle_tile_t tile;
+            bool enh_add = false;
+            float smult = 1.0f;
+            R_Particle_ClassifyEnhanced(color, p->alpha, cam_underwater,
+                                        &tile, &enh_add, &smult);
+            const float half = scale * smult * 0.65f;
+            vec3_t ax_r, ax_u;
+            if (tile == R_PART_TILE_SPARK) {
+                float ang = (float)((i * 73) & 255) * (2.0f * M_PIf / 256.0f);
+                float ca = cosf(ang), sa = sinf(ang);
+                for (int j = 0; j < 3; j++) {
+                    ax_r[j] = (view_axis[1][j] * ca + view_axis[2][j] * sa) * (half * 1.45f);
+                    ax_u[j] = (-view_axis[1][j] * sa + view_axis[2][j] * ca) * (half * 0.72f);
+                }
+            } else {
+                VectorScale(view_axis[1], half, ax_r);
+                VectorScale(view_axis[2], half, ax_u);
+            }
+            const float u0 = (float)tile * 0.25f + (1.0f / (float)R_PARTICLE_ATLAS_WIDTH);
+            const float u1 = (float)(tile + 1) * 0.25f - (1.0f / (float)R_PARTICLE_ATLAS_WIDTH);
+            uint32_t eflags = VK_ENTITY_VERTEX_FULLBRIGHT |
+                              VK_ENTITY_VERTEX_NO_SHADOW |
+                              VK_ENTITY_VERTEX_NO_DLIGHT;
+            vk_vertex_t q0 = { .uv = { u0, 1.0f }, .color = color.u32, .flags = eflags, .normal = { 0, 0, 1 } };
+            vk_vertex_t q1 = { .uv = { u1, 1.0f }, .color = color.u32, .flags = eflags, .normal = { 0, 0, 1 } };
+            vk_vertex_t q2 = { .uv = { u1, 0.0f }, .color = color.u32, .flags = eflags, .normal = { 0, 0, 1 } };
+            vk_vertex_t q3 = { .uv = { u0, 0.0f }, .color = color.u32, .flags = eflags, .normal = { 0, 0, 1 } };
+            for (int j = 0; j < 3; j++) {
+                q0.pos[j] = p->origin[j] - ax_r[j] - ax_u[j];
+                q1.pos[j] = p->origin[j] + ax_r[j] - ax_u[j];
+                q2.pos[j] = p->origin[j] + ax_r[j] + ax_u[j];
+                q3.pos[j] = p->origin[j] - ax_r[j] + ax_u[j];
+            }
+            if (!VK_Entity_EmitTriBlend(&q0, &q1, &q2, vk_entity.particle_atlas_set, true, enh_add, false, false) ||
+                !VK_Entity_EmitTriBlend(&q0, &q2, &q3, vk_entity.particle_atlas_set, true, enh_add, false, false)) {
                 return false;
             }
             continue;
@@ -11437,6 +11514,13 @@ bool VK_Entity_Init(vk_context_t *ctx)
     if (!vk_particle_style) {
         vk_particle_style = Cvar_Get("vk_particle_style", "0", 0);
     }
+    if (!vk_r_particles_style) {
+        vk_r_particles_style = Cvar_Get("r_particles_style", "0", CVAR_ARCHIVE);
+        vk_r_particles_style->changed = VK_Entity_ParticleShapeChanged;
+    }
+    if (!vk_r_caustics) {
+        vk_r_caustics = Cvar_Get("r_caustics", "0", CVAR_ARCHIVE);
+    }
     if (!vk_particle_shape) {
         vk_particle_shape = Cvar_Get("vk_particle_shape", "0", CVAR_ARCHIVE);
         vk_particle_shape->changed = VK_Entity_ParticleShapeChanged;
@@ -11511,6 +11595,9 @@ bool VK_Entity_Init(vk_context_t *ctx)
         // Mirror the OpenGL cel-pass default. This is renderer-exclusive
         // because the Vulkan replay has independent device requirements.
         vk_celshading = Cvar_Get("vk_celshading", "0", 0);
+    }
+    if (!vk_zfix) {
+        vk_zfix = Cvar_Get("gl_zfix", "0", CVAR_ARCHIVE);
     }
     if (!vk_showorigins) {
         vk_showorigins = Cvar_Get("vk_showorigins", "0", CVAR_CHEAT);
@@ -14877,6 +14964,14 @@ static void VK_Entity_RecordPhase(VkCommandBuffer cmd, const VkExtent2D *extent,
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target_pipeline);
                 bound_pipeline = target_pipeline;
                 last_set = VK_NULL_HANDLE;
+            }
+            if (batch->gpu_bmodel) {
+                if (vk_zfix && vk_zfix->integer) {
+                    const float bias_const = -1.0f - (float)(batch->first_instance & 3u) * 0.5f;
+                    vkCmdSetDepthBias(cmd, bias_const, 0.0f, -1.0f);
+                } else {
+                    vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
+                }
             }
 
             if (batch->set != last_set) {

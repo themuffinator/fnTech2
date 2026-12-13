@@ -100,9 +100,12 @@ typedef uint64_t glStateBits_t;
 #define TEXNUM_PP_BLOOM_MIP4    AUTO_TEX(25)
 #define TEXNUM_PP_BLOOM_MIP5    AUTO_TEX(26)
 #define TEXNUM_PP_LUMA          AUTO_TEX(27)
+#define TEXNUM_DECAL_ATLAS      AUTO_TEX(28)
+#define TEXNUM_PARTICLE_ATLAS   AUTO_TEX(29)
+#define TEXNUM_PP_REFLECT       AUTO_TEX(30)
 
 // framebuffers
-#define FBO_COUNT       17
+#define FBO_COUNT       18
 #define FBO_SCENE       gl_static.framebuffers[0]
 #define FBO_BLUR_0      gl_static.framebuffers[1]
 #define FBO_BLUR_1      gl_static.framebuffers[2]
@@ -182,7 +185,14 @@ typedef struct {
         GLuint64    *mdi_resident_handles;
         uint32_t    mdi_num_resident;
         bool        mdi_ready;
+        bool        mdi_lightmap_nearest;
     } world;
+    GLuint          lm_nearest_sampler;
+    GLuint          reflect_depth_rbo;
+    int             reflect_width;
+    int             reflect_height;
+    bool            decal_atlas_uploaded;
+    bool            particle_atlas_uploaded;
     GLuint          mdi_cull_program;
     GLuint          hiz_build_program;
     GLuint          hiz_mip_program;
@@ -291,6 +301,13 @@ typedef struct {
     int             render_height;
     float           render_scale_w;
     float           render_scale_h;
+    bool            in_reflection_pass;
+    bool            reflect_valid;
+    bool            reflect_is_mirror;
+    float           reflect_plane_z;
+    vec3_t          reflect_plane_normal;
+    float           reflect_plane_dist;
+    mat4_t          reflect_vp;
     int             framebuffer_width;
     int             framebuffer_height;
     bool            framebuffer_ok;
@@ -576,6 +593,12 @@ extern cvar_t *r_dof_allow_stencil;
 
 // development variables
 extern cvar_t *gl_znear;
+extern cvar_t *gl_zfix;
+extern cvar_t *r_lightmap_nearest;
+extern cvar_t *r_particles_style;
+extern cvar_t *r_caustics;
+extern cvar_t *r_reflectivewater;
+extern cvar_t *r_reflectivewater_scale;
 extern cvar_t *gl_drawsky;
 extern cvar_t *r_fastsky;
 extern cvar_t *gl_showtris;
@@ -602,6 +625,12 @@ extern cvar_t *gl_per_pixel_lighting; // use_shaders only
 extern int32_t gl_shaders_modified;
 
 void GL_UpdateOverbright(void);
+void GL_UpdateLightmapFilter(void);
+void GL_UpdateParticleTexture(void);
+void GL_EnsureDecalAtlas(void);
+void GL_EnsureParticleAtlas(void);
+bool GL_EnsureReflectTarget(int w, int h);
+void GL_DrawDecals(void);
 void GL_RebuildGammaTables(void);
 float GL_GetDisplayGamma(void);
 
@@ -988,6 +1017,8 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
 #define GLS_BLOOM_UPSAMPLE      BIT_ULL(53)
 #define GLS_BLOOM_SHOW          BIT_ULL(54)
 #define GLS_LUMA_DOWNSAMPLE     BIT_ULL(55)
+#define GLS_CAUSTICS_ENABLE     BIT_ULL(56)
+#define GLS_REFLECT_ENABLE      BIT_ULL(57)
 
 #define GLS_SHADOW_FILTER_HARD   0ULL
 #define GLS_SHADOW_FILTER_PCF    GLS_SHADOW_FILTER_BIT0
@@ -1015,12 +1046,14 @@ static inline float GL_DlightInfluenceRadius(const dlight_t *dl)
                                  GLS_RIMLIGHT | GLS_DOF_MASK | GLS_CRT | GLS_POSTFX | GLS_BLOOM_PREFILTER | \
                                  GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW | \
                                  GLS_EXPOSURE_UPDATE | GLS_LUMA_DOWNSAMPLE | \
+                                 GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE | \
                                  GLS_ITEM_COLORIZE | GLS_ITEM_COLORIZE_BASE)
 #define GLS_UNIFORM_MASK        (GLS_WARP_ENABLE | GLS_REFRACT_ENABLE | GLS_LIGHTMAP_ENABLE | GLS_INTENSITY_ENABLE | \
                                  GLS_SKY_MASK | GLS_FOG_MASK | GLS_BLOOM_OUTPUT | GLS_BLOOM_PREFILTER | \
                                  GLS_BLOOM_DOWNSAMPLE | GLS_BLOOM_UPSAMPLE | GLS_BLOOM_SHOW | GLS_BLUR_MASK | \
                                  GLS_DYNAMIC_LIGHTS | GLS_RIMLIGHT | GLS_DOF_MASK | GLS_CRT | GLS_POSTFX | \
-                                 GLS_EXPOSURE_UPDATE | GLS_LUMA_DOWNSAMPLE)
+                                 GLS_EXPOSURE_UPDATE | GLS_LUMA_DOWNSAMPLE | \
+                                 GLS_CAUSTICS_ENABLE | GLS_REFLECT_ENABLE)
 #define GLS_SCROLL_MASK         (GLS_SCROLL_ENABLE | GLS_SCROLL_X | GLS_SCROLL_Y | GLS_SCROLL_FLIP | GLS_SCROLL_SLOW)
 
 typedef enum {
@@ -1065,6 +1098,7 @@ typedef enum {
     VA_MESH_FLAT,  // also used for per-pixel lighting
     VA_2D,
     VA_3D,
+    VA_DECAL,
 
     VA_TOTAL,
 
@@ -1083,6 +1117,7 @@ typedef enum {
     TMU_LIGHTMAP,
     TMU_GLOWMAP,
     TMU_REFRACT,
+    TMU_REFLECT,
     TMU_EXPOSURE,
     TMU_LUT,
     TMU_SHADOW,
@@ -1237,6 +1272,8 @@ typedef struct {
     vec4_t      postfx_voodoo; // x = retro mode (0..4), y = dither mode, z = filter/palette param, w = 1/gamma
     vec4_t      postfx_voodoo2; // x = virt width, y = virt height, z = inv virt width, w = inv virt height
     vec4_t      retro_3d; // x = PSX snap width, y = PSX snap height, z = PSX affine strength, w = N64 3-point enable
+    vec4_t      fx_params; // x = caustics strength, y = reflect strength (>0 water, <0 mirror), z = cam underwater, w = pad
+    mat4_t      m_reflect_vp;
 } glUniformBlock_t;
 
 typedef struct {

@@ -17,6 +17,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "renderer/render_scale.h"
 
 glState_t gls;
 
@@ -249,7 +250,7 @@ void GL_Frustum(GLfloat fov_x, GLfloat fov_y, GLfloat reflect_x)
 {
     mat4_t matrix;
 
-    float znear = gl_znear->value, zfar;
+    float znear = R_ClampZNear(gl_znear ? gl_znear->value : R_ZNEAR_DEFAULT), zfar;
 
     if (glr.fd.rdflags & RDF_NOWORLDMODEL)
         zfar = 2048;

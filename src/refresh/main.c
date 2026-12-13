@@ -26,8 +26,11 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/mem_budget.h"
 #include "common/relight.h"
 #include "q1/q1_client.h"
+#include "renderer/decals.h"
 #include "renderer/dof_params.h"
+#include "renderer/fx_atlas.h"
 #include "renderer/load_profiler.h"
+#include "renderer/planar_reflect.h"
 #include "renderer/render_scale.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/cvar_sync.h"
@@ -319,6 +322,12 @@ cvar_t *gl_resolution_scale;
 
 // development variables
 cvar_t *gl_znear;
+cvar_t *gl_zfix;
+cvar_t *r_lightmap_nearest;
+cvar_t *r_particles_style;
+cvar_t *r_caustics;
+cvar_t *r_reflectivewater;
+cvar_t *r_reflectivewater_scale;
 cvar_t *gl_drawworld;
 cvar_t *gl_drawentities;
 cvar_t *gl_drawsky;
@@ -1434,7 +1443,7 @@ static void GL_DrawDof(GLuint target_fbo) {
   int scene_h = max(glr.render_height, 1);
   int down_w = (int)dof.downsample_width;
   int down_h = (int)dof.downsample_height;
-  float znear = max(gl_znear ? gl_znear->value : 2.0f, 0.01f);
+  float znear = R_ClampZNear(gl_znear ? gl_znear->value : R_ZNEAR_DEFAULT);
   float zfar = (glr.fd.rdflags & RDF_NOWORLDMODEL)
                    ? 2048.0f
                    : max(gl_static.world.size * 2.0f, znear + 1.0f);
@@ -2101,6 +2110,192 @@ static pp_flags_t GL_BindFramebuffer(void) {
   return flags;
 }
 
+static bool GL_FindPlanarReflectPlane(vec3_t out_normal, float *out_dist,
+                                      bool *out_is_mirror) {
+  const bsp_t *bsp = gl_static.world.cache;
+  if (!bsp || !bsp->faces || !bsp->edges || !bsp->vertices)
+    return false;
+
+  const bool want_water = r_reflectivewater && r_reflectivewater->integer > 0;
+  float best_dist2 = 2048.0f * 2048.0f;
+  bool found = false;
+  bool best_mirror = false;
+
+  for (int i = 0; i < bsp->numfaces; i++) {
+    const mface_t *face = &bsp->faces[i];
+    if (!face->plane || face->numsurfedges < 3)
+      continue;
+    const bool is_mirror = (face->drawflags & DSURF_REFLECT) != 0;
+    const bool is_water = want_water && (face->drawflags & SURF_WARP) != 0;
+    if (!is_mirror && !is_water)
+      continue;
+
+    vec3_t fn;
+    float fd;
+    if (face->drawflags & DSURF_PLANEBACK) {
+      VectorNegate(face->plane->normal, fn);
+      fd = -face->plane->dist;
+    } else {
+      VectorCopy(face->plane->normal, fn);
+      fd = face->plane->dist;
+    }
+
+    if (is_water && !is_mirror && fn[2] < 0.85f)
+      continue;
+
+    const float cam_side = DotProduct(glr.fd.vieworg, fn) - fd;
+    if (cam_side <= 1.0f)
+      continue;
+
+    vec3_t center = {0.0f, 0.0f, 0.0f};
+    int vcnt = 0;
+    for (int k = 0; k < face->numsurfedges; k++) {
+      const msurfedge_t *se = &face->firstsurfedge[k];
+      if ((int)se->edge < bsp->numedges) {
+        uint32_t vidx = bsp->edges[se->edge].v[se->vert];
+        if ((int)vidx < bsp->numvertices) {
+          VectorAdd(center, bsp->vertices[vidx].point, center);
+          vcnt++;
+        }
+      }
+    }
+    if (vcnt == 0)
+      continue;
+    VectorScale(center, 1.0f / (float)vcnt, center);
+
+    const float d2 = DistanceSquared(center, glr.fd.vieworg);
+    if (!found || (is_mirror && !best_mirror) ||
+        (is_mirror == best_mirror && d2 < best_dist2)) {
+      VectorCopy(fn, out_normal);
+      *out_dist = fd;
+      *out_is_mirror = is_mirror;
+      best_dist2 = d2;
+      best_mirror = is_mirror;
+      found = true;
+    }
+  }
+  return found;
+}
+
+static void GL_RenderPlanarReflection(void) {
+  glr.reflect_valid = false;
+  if (glr.in_reflection_pass || !gl_static.use_shaders ||
+      (glr.fd.rdflags & RDF_NOWORLDMODEL) || !gl_drawworld->integer) {
+    return;
+  }
+
+  vec3_t plane_n = {0.0f, 0.0f, 1.0f};
+  float plane_d = 0.0f;
+  bool is_mirror = false;
+  if (!GL_FindPlanarReflectPlane(plane_n, &plane_d, &is_mirror))
+    return;
+
+  const float scale = R_PlanarReflect_ClampScale(
+      r_reflectivewater_scale ? r_reflectivewater_scale->value
+                              : R_REFLECT_SCALE_DEFAULT);
+  const int base_w = glr.framebuffer_bound ? glr.render_width : glr.fd.width;
+  const int base_h = glr.framebuffer_bound ? glr.render_height : glr.fd.height;
+  const int rw = max(16, (int)((float)max(base_w, 1) * scale + 0.5f));
+  const int rh = max(16, (int)((float)max(base_h, 1) * scale + 0.5f));
+  if (!GL_EnsureReflectTarget(rw, rh))
+    return;
+
+  const bool saved_fb_bound = glr.framebuffer_bound;
+  const int saved_rw = glr.render_width;
+  const int saved_rh = glr.render_height;
+  const refdef_t saved_fd = glr.fd;
+
+  vec3_t orig_axis[3];
+  AnglesToAxis(glr.fd.viewangles, orig_axis);
+  vec3_t mirror_org, mirror_fwd, mirror_up;
+  R_PlanarReflect_MirrorPoint(glr.fd.vieworg, plane_n, plane_d, mirror_org);
+  R_PlanarReflect_MirrorDirection(orig_axis[0], plane_n, mirror_fwd);
+  R_PlanarReflect_MirrorDirection(orig_axis[2], plane_n, mirror_up);
+  VectorNormalize(mirror_fwd);
+  VectorNormalize(mirror_up);
+
+  vec3_t mirror_left;
+  CrossProduct(mirror_up, mirror_fwd, mirror_left);
+  VectorNormalize(mirror_left);
+  CrossProduct(mirror_fwd, mirror_left, mirror_up);
+
+  vec3_t mirror_axis[3];
+  VectorCopy(mirror_fwd, mirror_axis[0]);
+  VectorCopy(mirror_left, mirror_axis[1]);
+  VectorCopy(mirror_up, mirror_axis[2]);
+
+  glr.in_reflection_pass = true;
+  glr.framebuffer_bound = true;
+  glr.render_width = rw;
+  glr.render_height = rh;
+  glr.viewcluster1 = -2;
+  glr.viewcluster2 = -2;
+  VectorCopy(mirror_org, glr.fd.vieworg);
+  vectoangles2(mirror_fwd, glr.fd.viewangles);
+
+  qglBindFramebuffer(GL_FRAMEBUFFER, FBO_REFLECT);
+  qglViewport(0, 0, rw, rh);
+  GL_StateBits(GLS_DEFAULT);
+  qglClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+  qglClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+  mat4_t proj, view, refl_mat, view_reflected;
+  const float znear = R_ClampZNear(gl_znear ? gl_znear->value : R_ZNEAR_DEFAULT);
+  const float zfar = max(gl_static.world.size * 2.0f, 4096.0f);
+  Matrix_Frustum(saved_fd.fov_x, saved_fd.fov_y, 1.0f, znear, zfar, proj);
+  Matrix_FromOriginAxis(saved_fd.vieworg, orig_axis, view);
+  R_PlanarReflect_BuildMatrix(plane_n, plane_d, refl_mat);
+  GL_MultMatrix(view_reflected, view, refl_mat);
+
+  vec3_t p_on_plane;
+  VectorScale(plane_n, plane_d, p_on_plane);
+  vec3_t cam_n, cam_p;
+  cam_n[0] = view_reflected[0] * plane_n[0] + view_reflected[4] * plane_n[1] + view_reflected[8] * plane_n[2];
+  cam_n[1] = view_reflected[1] * plane_n[0] + view_reflected[5] * plane_n[1] + view_reflected[9] * plane_n[2];
+  cam_n[2] = view_reflected[2] * plane_n[0] + view_reflected[6] * plane_n[1] + view_reflected[10] * plane_n[2];
+  cam_p[0] = view_reflected[0] * p_on_plane[0] + view_reflected[4] * p_on_plane[1] + view_reflected[8] * p_on_plane[2] + view_reflected[12];
+  cam_p[1] = view_reflected[1] * p_on_plane[0] + view_reflected[5] * p_on_plane[1] + view_reflected[9] * p_on_plane[2] + view_reflected[13];
+  cam_p[2] = view_reflected[2] * p_on_plane[0] + view_reflected[6] * p_on_plane[1] + view_reflected[10] * p_on_plane[2] + view_reflected[14];
+  vec4_t clip_plane_cam = { cam_n[0], cam_n[1], cam_n[2], -DotProduct(cam_n, cam_p) };
+  if (clip_plane_cam[2] < 0.0f) {
+    clip_plane_cam[0] = -clip_plane_cam[0];
+    clip_plane_cam[1] = -clip_plane_cam[1];
+    clip_plane_cam[2] = -clip_plane_cam[2];
+    clip_plane_cam[3] = -clip_plane_cam[3];
+  }
+  R_PlanarReflect_ObliqueProjectionGL(proj, clip_plane_cam);
+
+  gl_backend->load_matrix(GL_PROJECTION, proj, gl_identity);
+  memcpy(glr.viewmatrix, view_reflected, sizeof(glr.viewmatrix));
+  memcpy(glr.viewaxis, mirror_axis, sizeof(glr.viewaxis));
+  GL_ForceMatrix(glr.entmatrix, glr.viewmatrix);
+  GL_MultMatrix(glr.reflect_vp, proj, view_reflected);
+
+  qglFrontFace(GL_CCW);
+  GL_SetupFrustum();
+  GL_DrawWorld();
+  GL_DrawEntities(glr.ents.bmodels);
+  GL_DrawOpaqueEntities(glr.ents.opaque);
+  GL_Flush3D();
+  qglFrontFace(GL_CW);
+
+  glr.in_reflection_pass = false;
+  glr.framebuffer_bound = saved_fb_bound;
+  glr.render_width = saved_rw;
+  glr.render_height = saved_rh;
+  glr.viewcluster1 = -2;
+  glr.viewcluster2 = -2;
+  glr.drawframe++;
+  glr.fd = saved_fd;
+  qglBindFramebuffer(GL_FRAMEBUFFER, saved_fb_bound ? FBO_SCENE : 0);
+
+  VectorCopy(plane_n, glr.reflect_plane_normal);
+  glr.reflect_plane_dist = plane_d;
+  glr.reflect_plane_z = plane_d;
+  glr.reflect_is_mirror = is_mirror;
+  glr.reflect_valid = true;
+}
+
 void GL_R_RenderFrame(const refdef_t *fd) {
   GL_Flush2D();
   uint64_t draw_start_us = Sys_Microseconds();
@@ -2259,6 +2454,14 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   }
 
   gls.u_block.vieworg[3] = 0.0f;
+  GL_RenderPlanarReflection();
+  gls.u_block.fx_params[0] = (r_caustics && r_caustics->value > 0.0f)
+      ? Q_clipf(r_caustics->value, 0.0f, 3.0f) : 0.0f;
+  gls.u_block.fx_params[1] = glr.reflect_valid
+      ? (glr.reflect_is_mirror ? -0.88f : 1.0f) : 0.0f;
+  gls.u_block.fx_params[2] = (glr.fd.rdflags & RDF_UNDERWATER) ? 1.0f : 0.0f;
+  gls.u_block.fx_params[3] = glr.reflect_plane_z;
+  memcpy(gls.u_block.m_reflect_vp, glr.reflect_vp, sizeof(gls.u_block.m_reflect_vp));
   gls.u_block_dirty = true;
 
   GL_Setup3D();
@@ -2298,6 +2501,7 @@ void GL_R_RenderFrame(const refdef_t *fd) {
     glGpuProfileGuard_t gpu_ents = GL_ProfileGpuBegin(GL_GPU_PROFILE_ENTITIES);
     GL_DrawEntities(glr.ents.bmodels);
     GL_DrawOpaqueEntities(glr.ents.opaque);
+    GL_DrawDecals();
     GL_ProfileGpuEnd(&gpu_ents);
     GL_DebugGroupEnd(&group);
   }
@@ -2662,6 +2866,16 @@ static size_t GL_ViewLeaf_m(char *buffer, size_t size) {
 }
 
 #endif
+
+static void gl_particles_style_changed(cvar_t *self) {
+  (void)self;
+  GL_UpdateParticleTexture();
+}
+
+static void gl_lightmap_nearest_changed(cvar_t *self) {
+  (void)self;
+  GL_UpdateLightmapFilter();
+}
 
 static void gl_lightmap_changed(cvar_t *self) {
   lm.scale = Cvar_ClampValue(
@@ -3137,7 +3351,16 @@ static void GL_Register(void) {
   gl_register_multisample_cvars();
 
   // development variables
-  gl_znear = Cvar_Get("gl_znear", "2", CVAR_CHEAT);
+  gl_znear = Cvar_Get("gl_znear", "2", CVAR_ARCHIVE);
+  gl_zfix = Cvar_Get("gl_zfix", "0", CVAR_ARCHIVE);
+  r_lightmap_nearest = Cvar_Get("r_lightmap_nearest", "0", CVAR_ARCHIVE);
+  r_lightmap_nearest->changed = gl_lightmap_nearest_changed;
+  r_particles_style = Cvar_Get("r_particles_style", "0", CVAR_ARCHIVE);
+  r_particles_style->changed = gl_particles_style_changed;
+  r_caustics = Cvar_Get("r_caustics", "0", CVAR_ARCHIVE);
+  r_reflectivewater = Cvar_Get("r_reflectivewater", "0", CVAR_ARCHIVE);
+  r_reflectivewater_scale = Cvar_Get("r_reflectivewater_scale", "0.5", CVAR_ARCHIVE);
+  R_Decals_Init();
   gl_drawworld = Cvar_Get("gl_drawworld", "1", CVAR_CHEAT);
   gl_drawentities = Cvar_Get("gl_drawentities", "1", CVAR_CHEAT);
   gl_drawsky = Cvar_Get("gl_drawsky", "1", 0);
@@ -3217,6 +3440,10 @@ static void GL_Unregister(void) {
   r_multisamples = NULL;
   R_CvarSync_Unregister(gl_resolution_scale, r_resolutionscale_fixedscale_w);
   R_CvarSync_Unregister(gl_resolution_scale, r_resolutionscale_fixedscale_h);
+  if (r_lightmap_nearest)
+    r_lightmap_nearest->changed = NULL;
+  if (r_particles_style)
+    r_particles_style->changed = NULL;
   R_CvarSync_Unregister(r_lightmap, gl_lightmap);
   R_CvarSync_Unregister(r_lightgrid, gl_lightgrid);
   r_lightgrid = NULL;

@@ -17,6 +17,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "renderer/decals.h"
+#include "renderer/fx_atlas.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 
@@ -300,6 +302,105 @@ void GL_DrawParticles(void)
     bits = (gl_partstyle->integer ? GLS_BLEND_ADD : GLS_BLEND_BLEND) | GLS_DEPTHMASK_FALSE | glr.fog_bits;
 
     if (std_count > 0) {
+        const int pstyle = r_particles_style
+            ? R_Particles_ClampStyle(r_particles_style->integer)
+            : R_PARTICLES_CLASSIC;
+        if (pstyle >= R_PARTICLES_ENHANCED && !(gl_showtris->integer & SHOWTRIS_FX)) {
+            GL_EnsureParticleAtlas();
+            const bool cam_underwater = (glr.fd.rdflags & RDF_UNDERWATER) != 0;
+            for (int pass = 0; pass < 2; pass++) {
+                const bool want_add = (pass == 1);
+                const glStateBits_t pbits =
+                    (want_add ? GLS_BLEND_ADD : GLS_BLEND_BLEND) |
+                    GLS_DEPTHMASK_FALSE | glr.fog_bits;
+                GL_BindTexture(TMU_TEXTURE, TEXNUM_PARTICLE_ATLAS);
+                GL_StateBits(pbits);
+                GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR);
+
+                dst_vert = tess.vertices;
+                numverts = 0;
+                p = glr.fd.particles;
+                for (int i = 0; i < glr.fd.num_particles; i++, p++) {
+                    if (p->image || p->flags)
+                        continue;
+                    if (p->color == -1)
+                        color = p->rgba;
+                    else
+                        color.u32 = d_8to24table[p->color & 0xff];
+
+                    r_particle_tile_t tile;
+                    bool is_add = false;
+                    float smult = 1.0f;
+                    R_Particle_ClassifyEnhanced(color, p->alpha, cam_underwater,
+                                                &tile, &is_add, &smult);
+                    if (is_add != want_add)
+                        continue;
+
+                    if (numverts + 6 > TESS_MAX_VERTICES) {
+                        GL_LockArrays(numverts);
+                        qglDrawArrays(GL_TRIANGLES, 0, numverts);
+                        GL_UnlockArrays();
+                        c.trisDrawn += numverts / 3;
+                        c.batchesDrawn++;
+                        dst_vert = tess.vertices;
+                        numverts = 0;
+                    }
+
+                    VectorSubtract(p->origin, glr.fd.vieworg, transformed);
+                    dist = DotProduct(transformed, glr.viewaxis[0]);
+                    scale = 1.0f;
+                    if (dist > 20.0f)
+                        scale += dist * 0.004f;
+                    scale *= gl_partscale->value * p->scale * smult * 0.65f;
+
+                    vec3_t ax_r, ax_u;
+                    if (tile == R_PART_TILE_SPARK) {
+                        /* Stretch spark along deterministic screen-space streak angle */
+                        float ang = (float)((i * 73) & 255) * (2.0f * M_PIf / 256.0f);
+                        float ca = cosf(ang), sa = sinf(ang);
+                        for (int k = 0; k < 3; k++) {
+                            ax_r[k] = (glr.viewaxis[1][k] * ca + glr.viewaxis[2][k] * sa) * (scale * 1.45f);
+                            ax_u[k] = (-glr.viewaxis[1][k] * sa + glr.viewaxis[2][k] * ca) * (scale * 0.72f);
+                        }
+                    } else {
+                        VectorScale(glr.viewaxis[1], scale, ax_r);
+                        VectorScale(glr.viewaxis[2], scale, ax_u);
+                    }
+
+                    const float u0 = (float)tile * 0.25f + (1.0f / (float)R_PARTICLE_ATLAS_WIDTH);
+                    const float u1 = (float)(tile + 1) * 0.25f - (1.0f / (float)R_PARTICLE_ATLAS_WIDTH);
+                    color.a = (byte)Q_clip((int)(color.a * p->alpha), 0, 255);
+
+                    vec3_t q0, q1, q2, q3;
+                    for (int k = 0; k < 3; k++) {
+                        q0[k] = p->origin[k] - ax_r[k] - ax_u[k];
+                        q1[k] = p->origin[k] + ax_r[k] - ax_u[k];
+                        q2[k] = p->origin[k] + ax_r[k] + ax_u[k];
+                        q3[k] = p->origin[k] - ax_r[k] + ax_u[k];
+                    }
+
+                    VectorCopy(q0, dst_vert +  0); dst_vert[ 3] = u0; dst_vert[ 4] = 1.0f; WN32(dst_vert +  5, color.u32);
+                    VectorCopy(q1, dst_vert +  6); dst_vert[ 9] = u1; dst_vert[10] = 1.0f; WN32(dst_vert + 11, color.u32);
+                    VectorCopy(q2, dst_vert + 12); dst_vert[15] = u1; dst_vert[16] = 0.0f; WN32(dst_vert + 17, color.u32);
+                    VectorCopy(q0, dst_vert + 18); dst_vert[21] = u0; dst_vert[22] = 1.0f; WN32(dst_vert + 23, color.u32);
+                    VectorCopy(q2, dst_vert + 24); dst_vert[27] = u1; dst_vert[28] = 0.0f; WN32(dst_vert + 29, color.u32);
+                    VectorCopy(q3, dst_vert + 30); dst_vert[33] = u0; dst_vert[34] = 0.0f; WN32(dst_vert + 35, color.u32);
+
+                    dst_vert += 36;
+                    numverts += 6;
+                }
+
+                if (numverts > 0) {
+                    GL_LockArrays(numverts);
+                    qglDrawArrays(GL_TRIANGLES, 0, numverts);
+                    GL_UnlockArrays();
+                    c.trisDrawn += numverts / 3;
+                    c.batchesDrawn++;
+                }
+            }
+            goto draw_custom;
+        }
+
         /* PERF-09: GPU-instanced particle path (1 draw call, zero CPU billboard expansion) */
         if (r_gl_instancing && r_gl_instancing->integer && gl_static.use_shaders &&
             (gl_config.caps & (QGL_CAP_SHADER_STORAGE | QGL_CAP_DRAW_INSTANCED)) ==
@@ -838,6 +939,13 @@ static const glVaDesc_t arraydescs[VA_TOTAL][VERT_ATTR_COUNT] = {
         [VERT_ATTR_COLOR] = ATTR_UBYTE(4, 5, 4),
     },
     [VA_3D] = {
+        [VERT_ATTR_POS]    = ATTR_FLOAT(3, VERTEX_SIZE, 0),
+        [VERT_ATTR_TC]     = ATTR_FLOAT(2, VERTEX_SIZE, 4),
+        [VERT_ATTR_LMTC]   = ATTR_FLOAT(2, VERTEX_SIZE, 6),
+        [VERT_ATTR_COLOR]  = ATTR_UBYTE(4, VERTEX_SIZE, 3),
+        [VERT_ATTR_NORMAL] = ATTR_FLOAT(3, VERTEX_SIZE, 8),
+    },
+    [VA_DECAL] = {
         [VERT_ATTR_POS]    = ATTR_FLOAT(3, VERTEX_SIZE, 0),
         [VERT_ATTR_TC]     = ATTR_FLOAT(2, VERTEX_SIZE, 4),
         [VERT_ATTR_LMTC]   = ATTR_FLOAT(2, VERTEX_SIZE, 6),
@@ -1402,6 +1510,16 @@ static void GL_DrawFace(const mface_t *surf)
     }
     if (gl_static.use_shaders && (state & GLS_REFRACT_ENABLE) && gl_warp_refraction->value > 0.0f)
         texnum[TMU_REFRACT] = TEXNUM_PP_REFRACT;
+    if (gl_static.use_shaders && r_caustics && r_caustics->value > 0.0f &&
+        (surf->drawflags & DSURF_UNDERWATER) && !glr.in_reflection_pass) {
+        state |= GLS_CAUSTICS_ENABLE;
+    }
+    if (gl_static.use_shaders && glr.reflect_valid && !glr.in_reflection_pass &&
+        ((surf->drawflags & DSURF_REFLECT) ||
+         ((surf->drawflags & SURF_WARP) && r_reflectivewater && r_reflectivewater->integer > 0))) {
+        state |= GLS_REFLECT_ENABLE;
+        texnum[TMU_REFLECT] = TEXNUM_PP_REFLECT;
+    }
     if (q_likely(surf->light_m)) {
         texnum[TMU_LIGHTMAP] = lm.texnums[surf->light_m - lm.lightmaps];
         texnum[TMU_GLOWMAP ] = image->texnum2;
@@ -1480,7 +1598,7 @@ void GL_DrawSolidFaces(void)
     // first-seen BSP order (preserving front-to-back face order inside each
     // collision-free bucket) so hardware Early-Z rejects occluded walls,
     // alpha-tested cutouts, and sky portals.
-    const bool use_mdi = (glr.ent == &gl_world) && GL_WorldMdi_IsReady();
+    const bool use_mdi = (glr.ent == &gl_world) && !glr.in_reflection_pass && GL_WorldMdi_IsReady();
     if (use_mdi)
         GL_WorldMdi_BeginPass();
 
@@ -1668,6 +1786,12 @@ void GL_DrawAlphaFaces(void)
         qsort(alpha_sort_buf, count, sizeof(*alpha_sort_buf), GL_CompareAlphaFacesDesc);
     }
 
+    const bool use_zfix = gl_zfix && gl_zfix->integer != 0;
+    if (use_zfix) {
+        qglEnable(GL_POLYGON_OFFSET_FILL);
+        qglPolygonOffset(-0.5f, -1.0f);
+    }
+
     for (uint32_t i = 0; i < count; i++) {
         const mface_t *face = alpha_sort_buf[i].face;
         if (glr.ent != face->entity) {
@@ -1682,6 +1806,122 @@ void GL_DrawAlphaFaces(void)
     faces_alpha = NULL;
 
     GL_Flush3D();
+
+    if (use_zfix) {
+        qglDisable(GL_POLYGON_OFFSET_FILL);
+    }
+}
+
+void GL_DrawDecals(void)
+{
+    if (!R_Decals_Enabled() || !gl_static.world.cache || glr.in_reflection_pass)
+        return;
+
+    const r_decal_poly_t *polys[512];
+    float alphas[512];
+    const uint32_t count = R_Decals_CollectActive(
+        gl_static.world.cache, glr.fd.time, polys, alphas, q_countof(polys));
+    if (count == 0)
+        return;
+
+    GL_EnsureDecalAtlas();
+    GL_LoadMatrix(gl_identity, glr.viewmatrix);
+    GL_BindArrays(VA_DECAL);
+
+    const bool use_dlights = gl_static.use_shaders && glr.ppl_bits &&
+                             (glr.fd.num_dlights > 0 || glr.clustered_lights_active || GL_Shadow_SunActive());
+    const glStateBits_t base_state =
+        GLS_BLEND_BLEND | GLS_DEPTHMASK_FALSE | glr.fog_bits |
+        (use_dlights ? glr.ppl_bits : 0);
+
+    qglEnable(GL_POLYGON_OFFSET_FILL);
+    qglPolygonOffset(-1.0f, -2.0f);
+
+    const bsp_t *bsp = gl_static.world.cache;
+    GLuint cur_lm = 0;
+    bool cur_has_lm = false;
+    int numverts = 0;
+    vec_t *dst = tess.vertices;
+
+    for (uint32_t i = 0; i < count; i++) {
+        const r_decal_poly_t *dp = polys[i];
+        const mface_t *face = &bsp->faces[dp->face_index];
+        const bool has_lm = face->light_m != NULL && lm.scale > 0.0f && !gl_fullbright->integer;
+        const GLuint lm_tex = has_lm ? lm.texnums[face->light_m - lm.lightmaps] : 0;
+        const int tri_verts = (int)(dp->num_verts - 2u) * 3;
+        if (tri_verts <= 0)
+            continue;
+
+        if (numverts > 0 && (lm_tex != cur_lm || has_lm != cur_has_lm ||
+                             numverts + tri_verts > TESS_MAX_VERTICES)) {
+            GL_BindTexture(TMU_TEXTURE, TEXNUM_DECAL_ATLAS);
+            if (cur_has_lm && cur_lm)
+                GL_BindTexture(TMU_LIGHTMAP, cur_lm);
+            GL_StateBits(base_state | (cur_has_lm ? GLS_LIGHTMAP_ENABLE : 0));
+            GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR | GLA_NORMAL |
+                         (cur_has_lm ? GLA_LMTC : 0));
+            GL_LockArrays(numverts);
+            qglDrawArrays(GL_TRIANGLES, 0, numverts);
+            GL_UnlockArrays();
+            c.trisDrawn += numverts / 3;
+            c.batchesDrawn++;
+            numverts = 0;
+            dst = tess.vertices;
+        }
+
+        cur_lm = lm_tex;
+        cur_has_lm = has_lm;
+
+        color_t col = dp->color;
+        col.a = (byte)Q_clip((int)(col.a * alphas[i]), 0, 255);
+
+        const r_decal_vert_t *v0 = &dp->verts[0];
+        const float lm_s0 = has_lm ? (face->light_s + v0->lm_local[0]) * lm.scale : 0.0f;
+        const float lm_t0 = has_lm ? (face->light_t + v0->lm_local[1]) * lm.scale : 0.0f;
+
+        for (uint32_t t = 1; t + 1 < dp->num_verts; t++) {
+            const r_decal_vert_t *v1 = &dp->verts[t];
+            const r_decal_vert_t *v2 = &dp->verts[t + 1];
+            const r_decal_vert_t *tri[3] = { v0, v1, v2 };
+            const float lms[3] = {
+                lm_s0,
+                has_lm ? (face->light_s + v1->lm_local[0]) * lm.scale : 0.0f,
+                has_lm ? (face->light_s + v2->lm_local[0]) * lm.scale : 0.0f,
+            };
+            const float lmt[3] = {
+                lm_t0,
+                has_lm ? (face->light_t + v1->lm_local[1]) * lm.scale : 0.0f,
+                has_lm ? (face->light_t + v2->lm_local[1]) * lm.scale : 0.0f,
+            };
+            for (int k = 0; k < 3; k++) {
+                VectorCopy(tri[k]->pos, dst);
+                WN32(dst + 3, col.u32);
+                dst[4] = tri[k]->tc[0];
+                dst[5] = tri[k]->tc[1];
+                dst[6] = lms[k];
+                dst[7] = lmt[k];
+                VectorCopy(dp->normal, dst + 8);
+                dst += VERTEX_SIZE;
+                numverts++;
+            }
+        }
+    }
+
+    if (numverts > 0) {
+        GL_BindTexture(TMU_TEXTURE, TEXNUM_DECAL_ATLAS);
+        if (cur_has_lm && cur_lm)
+            GL_BindTexture(TMU_LIGHTMAP, cur_lm);
+        GL_StateBits(base_state | (cur_has_lm ? GLS_LIGHTMAP_ENABLE : 0));
+        GL_ArrayBits(GLA_VERTEX | GLA_TC | GLA_COLOR | GLA_NORMAL |
+                     (cur_has_lm ? GLA_LMTC : 0));
+        GL_LockArrays(numverts);
+        qglDrawArrays(GL_TRIANGLES, 0, numverts);
+        GL_UnlockArrays();
+        c.trisDrawn += numverts / 3;
+        c.batchesDrawn++;
+    }
+
+    qglDisable(GL_POLYGON_OFFSET_FILL);
 }
 
 void GL_AddSolidFace(mface_t *face)

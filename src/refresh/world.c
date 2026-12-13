@@ -662,7 +662,7 @@ void GL_DrawBspModel(mmodel_t *model)
             GL_PushLights(face);
 
         if (ent_translucent || (face->drawflags & SURF_TRANS_MASK)) {
-            if (model->drawframe != glr.drawframe)
+            if (!glr.in_reflection_pass && model->drawframe != glr.drawframe)
                 GL_AddAlphaFace(face);
             continue;
         }
@@ -673,9 +673,19 @@ void GL_DrawBspModel(mmodel_t *model)
     if (gl_dynamic->integer)
         GL_UploadLightmaps();
 
+    const bool use_zfix = gl_zfix && gl_zfix->integer != 0;
+    if (use_zfix) {
+        qglEnable(GL_POLYGON_OFFSET_FILL);
+        qglPolygonOffset(-1.0f, -1.0f - (float)(ent->id & 3) * 0.5f);
+    }
+
     GL_DrawSolidFaces();
 
     GL_Flush3D();
+
+    if (use_zfix) {
+        qglDisable(GL_POLYGON_OFFSET_FILL);
+    }
 
     // protect against infinite loop if the same inline model
     // with alpha faces is referenced by multiple entities
@@ -745,7 +755,8 @@ static inline void GL_DrawNode(const mnode_t *node)
             GL_PushLights(face);
 
         if (face->drawflags & SURF_TRANS_MASK) {
-            GL_AddAlphaFace(face);
+            if (!glr.in_reflection_pass)
+                GL_AddAlphaFace(face);
         } else
             GL_AddSolidFace(face);
     }
@@ -817,7 +828,8 @@ void GL_DrawWorld(void)
 
     GL_Flush3D();
 
-    GL_WorldMdi_BuildHiZ();
+    if (!glr.in_reflection_pass)
+        GL_WorldMdi_BuildHiZ();
 
     R_DrawSkyBox();
     GL_DebugGroupEnd(&debug_group);

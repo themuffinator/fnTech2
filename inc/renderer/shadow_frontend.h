@@ -207,6 +207,7 @@ typedef struct {
 typedef struct {
     bool enabled;
     bool dynamic_lights;
+    bool classic_dlights;
     bool freeze_selection;
     bool freeze_dirtying;
     bool sun_enabled;
@@ -242,6 +243,7 @@ typedef struct {
     cvar_t *size;
     cvar_t *lights;
     cvar_t *dynamic;
+    cvar_t *classic_dlights;
     cvar_t *cache_mode;
     cvar_t *filter;
     cvar_t *pcss_max_lights;
