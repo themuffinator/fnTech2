@@ -51,26 +51,38 @@ typedef struct {
     q1_group_range_t    *pose_groups;
     int                 num_skin_groups;
     q1_group_range_t    *skin_groups;
+    int                 skin_w;
+    int                 skin_h;
+    int                 num_indexed_skins;
+    byte                **indexed_skins;
 } q1_model_meta_t;
 
 static q1_model_meta_t  q1_meta[Q1_MAX_META_MODELS];
 static int              q1_num_meta;
 
-static byte             *q1_player_skin_indexed;
-static int              q1_player_skin_w;
-static int              q1_player_skin_h;
+static void Q1_ModelMeta_FreeSkins(q1_model_meta_t *m)
+{
+    if (!m) return;
+    if (m->indexed_skins) {
+        for (int s = 0; s < m->num_indexed_skins; s++) {
+            Z_Freep(&m->indexed_skins[s]);
+        }
+        Z_Freep(&m->indexed_skins);
+    }
+    m->num_indexed_skins = 0;
+    m->skin_w = 0;
+    m->skin_h = 0;
+}
 
 void Q1_ModelMeta_Clear(void)
 {
     for (int i = 0; i < q1_num_meta; i++) {
         Z_Freep(&q1_meta[i].pose_groups);
         Z_Freep(&q1_meta[i].skin_groups);
+        Q1_ModelMeta_FreeSkins(&q1_meta[i]);
     }
     memset(q1_meta, 0, sizeof(q1_meta));
     q1_num_meta = 0;
-    Z_Freep(&q1_player_skin_indexed);
-    q1_player_skin_w = 0;
-    q1_player_skin_h = 0;
 }
 
 static q1_model_meta_t *Q1_ModelMeta_FindOrAlloc(const char *name)
@@ -82,6 +94,7 @@ static q1_model_meta_t *Q1_ModelMeta_FindOrAlloc(const char *name)
         if (!FS_pathcmp(q1_meta[i].name, name)) {
             Z_Freep(&q1_meta[i].pose_groups);
             Z_Freep(&q1_meta[i].skin_groups);
+            Q1_ModelMeta_FreeSkins(&q1_meta[i]);
             q1_meta[i].num_pose_groups = 0;
             q1_meta[i].num_skin_groups = 0;
             return &q1_meta[i];
@@ -159,30 +172,50 @@ int Q1_ModelMeta_ResolveSkin(const char *model_name, int skin, float time)
     return Q1_ResolveGroup(m->skin_groups, m->num_skin_groups, skin, time);
 }
 
-bool Q1_BuildTranslatedPlayerSkin(int top_color, int bottom_color,
-                                  int *out_w, int *out_h, byte **out_rgba)
+bool Q1_BuildTranslatedModelSkin(const char *model_name, int skin_index,
+                                 int top_color, int bottom_color,
+                                 int *out_w, int *out_h,
+                                 byte **out_rgba, bool *out_transparent)
 {
-    if (!q1_player_skin_indexed || q1_player_skin_w <= 0 || q1_player_skin_h <= 0 || !out_rgba) {
+    if (!model_name || !model_name[0] || !out_rgba) {
         return false;
     }
+    const q1_model_meta_t *m = Q1_ModelMeta_Find(model_name);
+    if (!m || !m->indexed_skins || m->num_indexed_skins <= 0 || m->skin_w <= 0 || m->skin_h <= 0) {
+        return false;
+    }
+    int si = (skin_index >= 0 && skin_index < m->num_indexed_skins) ? skin_index : 0;
+    const byte *src = m->indexed_skins[si];
+    if (!src) {
+        return false;
+    }
+
     byte map[256];
     Q1_BuildPlayerColorMap(map, top_color, bottom_color);
 
-    const size_t pixels = (size_t)q1_player_skin_w * (size_t)q1_player_skin_h;
+    const size_t pixels = (size_t)m->skin_w * (size_t)m->skin_h;
     byte *translated = Z_Malloc(pixels);
     for (size_t i = 0; i < pixels; i++) {
-        translated[i] = map[q1_player_skin_indexed[i]];
+        translated[i] = map[src[i]];
     }
 
+    const bool holey = (m->flags & Q1_MF_HOLEY) != 0;
     byte *rgba = Z_Malloc(pixels * 4);
-    Q1_UnpackIndexedRGBA(translated, q1_player_skin_w, q1_player_skin_h,
-                         false, false, rgba, NULL);
+    Q1_UnpackIndexedRGBA(translated, m->skin_w, m->skin_h, holey, false, rgba, NULL);
     Z_Free(translated);
 
-    if (out_w) *out_w = q1_player_skin_w;
-    if (out_h) *out_h = q1_player_skin_h;
+    if (out_w) *out_w = m->skin_w;
+    if (out_h) *out_h = m->skin_h;
+    if (out_transparent) *out_transparent = holey;
     *out_rgba = rgba;
     return true;
+}
+
+bool Q1_BuildTranslatedPlayerSkin(int top_color, int bottom_color,
+                                  int *out_w, int *out_h, byte **out_rgba)
+{
+    return Q1_BuildTranslatedModelSkin("progs/player.mdl", 0, top_color, bottom_color,
+                                       out_w, out_h, out_rgba, NULL);
 }
 
 void Q1_FreeBakedAlias(q1_baked_alias_t *baked)
@@ -527,10 +560,11 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
     }
     Z_Free(src_vert);
 
-    // Unpack embedded skins (opaque or Hexen II T7G1/T4A4/Holey RGBA + optional fullbright glow)
+    // Unpack embedded skins (Q1 opaque or MF_HOLEY index-255 alpha-test, or Hexen II T7G1/T4A4/Holey)
     q1_baked_skin_t *skins = Z_Mallocz(sizeof(q1_baked_skin_t) * (size_t)total_skins);
     const bool use_h2_trans = (Com_GameIsHexen2() || is_rapo) &&
                               ((mdl_flags & (H2_MF_TRANSPARENT | H2_MF_HOLEY | H2_MF_SPECIAL_TRANS)) != 0);
+    const bool q1_holey = (!use_h2_trans) && ((mdl_flags & Q1_MF_HOLEY) != 0);
     for (uint32_t s = 0; s < total_skins; s++) {
         skins[s].width = skinwidth;
         skins[s].height = skinheight;
@@ -540,27 +574,19 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
                               mdl_flags, skins[s].rgba, &skins[s].transparent);
         } else {
             Q1_UnpackIndexedRGBA(skin_ptrs[s], skinwidth, skinheight,
-                                 false, false, skins[s].rgba, NULL);
+                                 q1_holey, false, skins[s].rgba, NULL);
+            skins[s].transparent = q1_holey;
         }
 
         byte *glow = Z_Malloc(skin_bytes * 4);
-        if (Q1_ExtractFullbrightRGBA(skin_ptrs[s], skinwidth, skinheight, false, glow)) {
+        if (Q1_ExtractFullbrightRGBA(skin_ptrs[s], skinwidth, skinheight, q1_holey, glow)) {
             skins[s].glow_rgba = glow;
         } else {
             Z_Free(glow);
         }
     }
 
-    // Cache base indexed skin of progs/player.mdl for multiplayer shirt/pants color translation
-    if (path && !FS_pathcmp(path, "progs/player.mdl") && total_skins > 0) {
-        Z_Freep(&q1_player_skin_indexed);
-        q1_player_skin_indexed = Z_Malloc(skin_bytes);
-        memcpy(q1_player_skin_indexed, skin_ptrs[0], skin_bytes);
-        q1_player_skin_w = skinwidth;
-        q1_player_skin_h = skinheight;
-    }
-
-    // Record metadata for frame/skin groups and model flags
+    // Record metadata for frame/skin groups, flags, and indexed skins (for #57 player color translation)
     if (path && path[0]) {
         q1_model_meta_t *meta = Q1_ModelMeta_FindOrAlloc(path);
         if (meta) {
@@ -571,6 +597,17 @@ int Q1_LoadBakedMDL(const char *path, const byte *raw, size_t len, q1_baked_alia
             meta->skin_groups = skin_groups;
             pose_groups = NULL;
             skin_groups = NULL;
+
+            if (!is_rapo && total_skins > 0 && skin_bytes > 0 && skin_bytes <= (2048u * 2048u)) {
+                meta->indexed_skins = Z_Mallocz(sizeof(byte *) * (size_t)total_skins);
+                meta->num_indexed_skins = (int)total_skins;
+                meta->skin_w = skinwidth;
+                meta->skin_h = skinheight;
+                for (uint32_t s = 0; s < total_skins; s++) {
+                    meta->indexed_skins[s] = Z_Malloc(skin_bytes);
+                    memcpy(meta->indexed_skins[s], skin_ptrs[s], skin_bytes);
+                }
+            }
         }
     }
 

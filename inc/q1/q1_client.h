@@ -642,6 +642,93 @@ static inline void Q1_CalcFinaleVerticalLayout(int screen_h, int base_y, float s
     *out_text_scale = tscale;
 }
 
+/* Probe whether a point falls inside a solid BSP leaf using tree walk (header-only, #68). */
+static inline bool Q1_CL_PointInSolidBSP(const bsp_t *bsp, const vec3_t p)
+{
+    if (!bsp || !bsp->nodes) {
+        return false;
+    }
+    const mnode_t *node = bsp->nodes;
+    while (node && node->plane) {
+        const cplane_t *pl = node->plane;
+        vec_t d = (pl->type < 3) ? (p[pl->type] - pl->dist) : (DotProduct(p, pl->normal) - pl->dist);
+        node = node->children[d < 0];
+    }
+    if (!node) {
+        return false;
+    }
+    const mleaf_t *leaf = (const mleaf_t *)node;
+    return (leaf->contents[0] & CONTENTS_SOLID) != 0;
+}
+
+/* Nudge quantized Q1 explosion dlight origin out of solid/coplanar BSP surfaces (#68)
+ * so point-light shadow cubemaps are not occluded by the impacted wall. */
+static inline void Q1_CL_NudgeExplosionOrigin(const bsp_t *bsp, const vec3_t pos, vec3_t out)
+{
+    VectorCopy(pos, out);
+    if (!bsp || !bsp->nodes) {
+        return;
+    }
+
+    static const float dirs[6][3] = {
+        {  1.0f,  0.0f,  0.0f }, { -1.0f,  0.0f,  0.0f },
+        {  0.0f,  1.0f,  0.0f }, {  0.0f, -1.0f,  0.0f },
+        {  0.0f,  0.0f,  1.0f }, {  0.0f,  0.0f, -1.0f },
+    };
+
+    const bool origin_solid = Q1_CL_PointInSolidBSP(bsp, pos);
+    vec3_t nudge = { 0.0f, 0.0f, 0.0f };
+    for (int i = 0; i < 6; i++) {
+        vec3_t near_pt, opp_pt;
+        VectorMA(pos, 2.0f, dirs[i], near_pt);
+        VectorMA(pos, -4.0f, dirs[i], opp_pt);
+        if (Q1_CL_PointInSolidBSP(bsp, near_pt) && !Q1_CL_PointInSolidBSP(bsp, opp_pt)) {
+            VectorSubtract(nudge, dirs[i], nudge);
+        }
+    }
+
+    float nlen = VectorLength(nudge);
+    if (nlen > 0.01f) {
+        VectorScale(nudge, 1.0f / nlen, nudge);
+        vec3_t cand;
+        VectorMA(pos, 4.0f, nudge, cand);
+        if (!Q1_CL_PointInSolidBSP(bsp, cand)) {
+            VectorCopy(cand, out);
+            return;
+        }
+        VectorMA(pos, 2.0f, nudge, cand);
+        if (!Q1_CL_PointInSolidBSP(bsp, cand)) {
+            VectorCopy(cand, out);
+            return;
+        }
+    }
+
+    if (!origin_solid) {
+        return;
+    }
+
+    /* Fallback for deeply embedded origins (corners/wedges): radial shell probe */
+    static const float radii[3] = { 2.0f, 4.0f, 8.0f };
+    for (int r = 0; r < 3; r++) {
+        float dist = radii[r];
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (dx == 0 && dy == 0 && dz == 0) continue;
+                    vec3_t d = { (float)dx, (float)dy, (float)dz };
+                    VectorNormalize(d);
+                    vec3_t cand;
+                    VectorMA(pos, dist, d, cand);
+                    if (!Q1_CL_PointInSolidBSP(bsp, cand)) {
+                        VectorCopy(cand, out);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #ifdef __cplusplus
 }
 #endif

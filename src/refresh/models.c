@@ -1646,8 +1646,9 @@ static int MOD_BuildQ1Alias(model_t *model, q1_baked_alias_t *baked)
 #if USE_MD5
             Q_strlcpy(dm->skinnames[s], skname, sizeof(dm->skinnames[s]));
 #endif
+            imageflags_t sk_flags = IF_REPEAT | (sm->skins[s].transparent ? IF_TRANSPARENT : IF_NONE);
             qhandle_t h = GL_R_RegisterRawImage(skname, sm->skins[s].width, sm->skins[s].height,
-                                                sm->skins[s].rgba, IT_SKIN, IF_REPEAT);
+                                                sm->skins[s].rgba, IT_SKIN, sk_flags);
             dm->skins[s] = h ? IMG_ForHandle(h) : R_NOTEXTURE;
             if (h && sm->skins[s].glow_rgba) {
                 GL_R_AttachRawGlowmap(dm->skins[s], sm->skins[s].width, sm->skins[s].height,

@@ -478,6 +478,7 @@ typedef struct {
     VkPipeline pipeline_bloom_extract_additive_depth_sample;
     VkPipeline pipeline_cutout;
     VkPipeline pipeline_alpha;
+    VkPipeline pipeline_alpha_depth_write;
     VkPipeline pipeline_additive;
     VkPipeline pipeline_celshading;
     VkPipeline pipeline_depthhack_opaque;
@@ -485,6 +486,7 @@ typedef struct {
     VkPipeline pipeline_depthhack_opaque_no_depth_write;
     VkPipeline pipeline_depthhack_cutout;
     VkPipeline pipeline_depthhack_alpha;
+    VkPipeline pipeline_depthhack_alpha_depth_write;
     VkPipeline pipeline_depthhack_additive;
     VkPipeline pipeline_gpu_md2_opaque;
     VkPipeline pipeline_gpu_md2_bloom_extract;
@@ -2121,7 +2123,8 @@ static bool VK_Entity_AddMD5(const entity_t *ent, const refdef_t *fd, const vk_m
             return false;
         }
 
-        qhandle_t skin = preferred_skin ? preferred_skin : mesh->shader_image;
+        qhandle_t sub_skin = (i < ENTITY_MAX_SUBOBJ_SKINS) ? ent->subobj_skins[i] : 0;
+        qhandle_t skin = sub_skin ? sub_skin : (preferred_skin ? preferred_skin : mesh->shader_image);
         VkDescriptorSet set = shell ? vk_entity.white_set : VK_Entity_SetForImage(skin);
         if (!set) {
             continue;
@@ -2214,8 +2217,8 @@ static bool VK_Entity_AddMD5(const entity_t *ent, const refdef_t *fd, const vk_m
             }
             if (!VK_Entity_AppendIndexedBatch(first_vertex, mesh->num_verts,
                                               first_index, index_count, set,
-                                              alpha, additive, depth_hack,
-                                              weapon_model)) {
+                                              alpha, additive, false,
+                                              depth_hack, weapon_model)) {
                 return false;
             }
             continue;
@@ -2383,7 +2386,8 @@ static bool VK_Entity_AddGpuMD5(const entity_t *ent, const refdef_t *fd,
         if (!mesh->gpu_ready || !mesh->num_verts || !mesh->num_indices) {
             return false;
         }
-        qhandle_t skin = preferred_skin ? preferred_skin : mesh->shader_image;
+        qhandle_t sub_skin = (i < ENTITY_MAX_SUBOBJ_SKINS) ? ent->subobj_skins[i] : 0;
+        qhandle_t skin = sub_skin ? sub_skin : (preferred_skin ? preferred_skin : mesh->shader_image);
         VkDescriptorSet set = shell ? vk_entity.white_set : VK_Entity_SetForImage(skin);
         if (!set) {
             continue;
@@ -3637,6 +3641,7 @@ static bool VK_Entity_AppendIndexedBatch(uint32_t first_vertex,
                                          uint32_t index_count,
                                          VkDescriptorSet set,
                                          bool alpha, bool additive,
+                                         bool alpha_depth_write,
                                          bool depth_hack, bool weapon_model)
 {
     if (!set || !vertex_count || !index_count) {

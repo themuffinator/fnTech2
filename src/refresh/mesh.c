@@ -877,12 +877,14 @@ static void draw_alias_mesh(const uint16_t *indices, int num_indices,
     }
 
     skin = skin_for_mesh(skins, num_skins, mesh_index);
-    if (Com_GameIsAnachronox() && skin && (skin->flags & IF_TRANSPARENT) &&
+    if ((Com_GameIsAnachronox() || Com_GameUsesQ1Runtime()) && skin && (skin->flags & IF_TRANSPARENT) &&
         !(state & (GLS_BLEND_ADD | GLS_BLEND_BLEND))) {
-        state |= GLS_ALPHATEST_ENABLE | GLS_CULL_DISABLE;
+        state |= GLS_ALPHATEST_ENABLE;
+        if (Com_GameIsAnachronox())
+            state |= GLS_CULL_DISABLE;
     }
     const bool use_script_glow_pass = m_script && m_script_glow && m_script->glow_wave.type != KMQ2_WAVE_NONE;
-    GLuint glow_texnum = skin->texnum2;
+    GLuint glow_texnum = use_script_glow_pass ? 0 : skin->texnum2;
     if (!glow_texnum && m_script_glow && !use_script_glow_pass)
         glow_texnum = m_script_glow->texnum;
     if (glow_texnum)

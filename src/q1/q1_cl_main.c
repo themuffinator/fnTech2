@@ -91,6 +91,7 @@ static bool         q1_viewer_underwater = false;
 
 static void Q1_Load24Bit_Changed(cvar_t *self);
 static void Q1_MD5_Changed(cvar_t *self);
+static void Q1_CL_ClearPlayerSkinCache(int slot);
 
 q1_cl_entity_t *Q1_CL_EnsureEntity(int num)
 {
@@ -465,6 +466,7 @@ void Q1_CL_RegisterMedia(void)
         H2_Sbar_RegisterMedia();
     }
     Q1_CSQC_InvalidatePics();
+    Q1_CL_ClearPlayerSkinCache(-1);
     if (q1_r_md5) {
         Q1_MD5_Changed(q1_r_md5);
     }
@@ -488,69 +490,230 @@ void Q1_CL_OnGameChanged(void)
     OGG_LoadTrackList();
 }
 
+#define Q1_PLAYER_SKIN_CACHE_SIZE 64
+
+typedef struct {
+    bool        in_use;
+    int         slot;
+    int         colors;
+    int         skin_index;
+    int         submesh_index;  /* -1 = MDL single skin, >= 0 = MD5 submesh */
+    bool        is_md5;
+    char        model_name[MAX_QPATH];
+    qhandle_t   handle;
+    uint32_t    last_used;
+} q1_player_skin_cache_t;
+
+static q1_player_skin_cache_t q1_player_skin_cache[Q1_PLAYER_SKIN_CACHE_SIZE];
+static uint32_t               q1_player_skin_cache_clock;
+
+static void Q1_CL_ClearPlayerSkinCache(int slot)
+{
+    for (int i = 0; i < Q1_PLAYER_SKIN_CACHE_SIZE; i++) {
+        if (slot < 0 || q1_player_skin_cache[i].slot == slot) {
+            q1_player_skin_cache[i].in_use = false;
+            q1_player_skin_cache[i].handle = 0;
+        }
+    }
+}
+
 void Q1_CL_InvalidatePlayerSkin(int slot)
 {
     if (slot < 0 || slot >= Q1_MAX_SCOREBOARD) return;
     q1_cl.scores[slot].translated_colors = -1;
+    Q1_CL_ClearPlayerSkinCache(slot);
 }
 
-static qhandle_t Q1_CL_GetPlayerSkin(int slot, int skin_index)
+static q1_player_skin_cache_t *Q1_CL_FindOrAllocPlayerSkinSlot(int slot, const char *model_name,
+                                                               int skin_index, int submesh_index,
+                                                               bool is_md5, int colors,
+                                                               bool *out_hit)
 {
-    if (slot < 0 || slot >= Q1_MAX_SCOREBOARD) return 0;
-    q1_scoreboard_t *sc = &q1_cl.scores[slot];
-    int colors = sc->colors;
+    uint32_t oldest_tick = UINT32_MAX;
+    int oldest_idx = 0;
+    int free_idx = -1;
 
-    if (sc->translated_skin && sc->translated_colors == colors && sc->translated_skin_index == skin_index) {
-        return sc->translated_skin;
+    for (int i = 0; i < Q1_PLAYER_SKIN_CACHE_SIZE; i++) {
+        q1_player_skin_cache_t *e = &q1_player_skin_cache[i];
+        if (!e->in_use) {
+            if (free_idx < 0) free_idx = i;
+            continue;
+        }
+        if (e->slot == slot && e->skin_index == skin_index &&
+            e->submesh_index == submesh_index && e->is_md5 == is_md5 &&
+            !Q_stricmp(e->model_name, model_name)) {
+            e->last_used = ++q1_player_skin_cache_clock;
+            if (e->colors == colors && e->handle) {
+                *out_hit = true;
+                return e;
+            }
+            *out_hit = false;
+            return e;
+        }
+        if (e->last_used < oldest_tick) {
+            oldest_tick = e->last_used;
+            oldest_idx = i;
+        }
+    }
+
+    int target = (free_idx >= 0) ? free_idx : oldest_idx;
+    q1_player_skin_cache_t *e = &q1_player_skin_cache[target];
+    memset(e, 0, sizeof(*e));
+    e->in_use = true;
+    e->slot = slot;
+    e->skin_index = skin_index;
+    e->submesh_index = submesh_index;
+    e->is_md5 = is_md5;
+    Q_strlcpy(e->model_name, model_name, sizeof(e->model_name));
+    e->last_used = ++q1_player_skin_cache_clock;
+    *out_hit = false;
+    return e;
+}
+
+static qhandle_t Q1_CL_GetTranslatedMD5LmpSkin(int slot, const char *model_name,
+                                               int skin_index, int submesh_index,
+                                               const char *lmp_path, int colors)
+{
+    bool hit = false;
+    q1_player_skin_cache_t *entry = Q1_CL_FindOrAllocPlayerSkinSlot(
+        slot, model_name, skin_index, submesh_index, true, colors, &hit);
+    if (hit) {
+        return entry->handle;
+    }
+
+    byte *raw = NULL;
+    int len = FS_LoadFile(lmp_path, (void **)&raw);
+    if (!raw || len < 8) {
+        if (raw) FS_FreeFile(raw);
+        entry->in_use = false;
+        return 0;
+    }
+
+    uint32_t lw = RL32(raw);
+    uint32_t lh = RL32(raw + 4);
+    if (lw < 1 || lw > 4096 || lh < 1 || lh > 4096 ||
+        8ULL + (uint64_t)lw * (uint64_t)lh > (uint64_t)len) {
+        FS_FreeFile(raw);
+        entry->in_use = false;
+        return 0;
+    }
+
+    int top = (colors >> 4) & 15;
+    int bottom = colors & 15;
+    byte map[256];
+    Q1_BuildPlayerColorMap(map, top, bottom);
+
+    size_t pixels = (size_t)lw * (size_t)lh;
+    byte *translated = Z_Malloc(pixels);
+    for (size_t p = 0; p < pixels; p++) {
+        translated[p] = map[raw[8 + p]];
+    }
+    FS_FreeFile(raw);
+
+    const bool holey = (Q1_ModelMeta_Flags(model_name) & Q1_MF_HOLEY) != 0;
+    byte *rgba = Z_Malloc(pixels * 4);
+    Q1_UnpackIndexedRGBA(translated, (int)lw, (int)lh, holey, false, rgba, NULL);
+    Z_Free(translated);
+
+    char regname[128];
+    Q_snprintf(regname, sizeof(regname), "*q1pl_md5/%d_%d_%d_%s",
+               slot, submesh_index, skin_index, COM_SkipPath(model_name));
+    imageflags_t rflags = IF_NOSCRAP | (holey ? IF_TRANSPARENT : IF_NONE);
+    entry->handle = R_RegisterRawImage(regname, (int)lw, (int)lh, rgba, IT_SKIN, rflags);
+    if (entry->handle) {
+        R_UpdateImageRGBA(entry->handle, (int)lw, (int)lh, rgba);
+    }
+    Z_Free(rgba);
+    entry->colors = colors;
+    return entry->handle;
+}
+
+static void Q1_CL_ApplyPlayerSkins(entity_t *re, int slot, const char *model_name, int skin_index)
+{
+    if (!re || slot < 0 || slot >= Q1_MAX_SCOREBOARD || !model_name || !model_name[0]) {
+        return;
+    }
+    int colors = q1_cl.scores[slot].colors;
+
+    /* Check if this model uses Q1RE MD5 replacement with per-submesh .lmp skins (#57) */
+    if (q1_r_md5 && q1_r_md5->integer) {
+        char base_path[MAX_QPATH], stem[MAX_QPATH], md5_path[MAX_QPATH];
+        COM_SplitPath(model_name, stem, sizeof(stem), base_path, sizeof(base_path), true);
+        bool mod_mdl = (q1_r_md5->integer < 2) && FS_FileExistsEx(model_name, FS_PATH_GAME);
+        unsigned md5_flags = mod_mdl ? FS_PATH_GAME : FS_PATH_ANY;
+
+        bool has_md5 = false;
+        if (Q_snprintf(md5_path, sizeof(md5_path), "%s%s.md5mesh", base_path, stem) < sizeof(md5_path) &&
+            FS_FileExistsEx(md5_path, md5_flags)) {
+            has_md5 = true;
+        } else if (Q_snprintf(md5_path, sizeof(md5_path), "%smd5/%s.md5mesh", base_path, stem) < sizeof(md5_path) &&
+                   FS_FileExistsEx(md5_path, md5_flags)) {
+            has_md5 = true;
+        }
+
+        if (has_md5) {
+            int bound_submeshes = 0;
+            for (int mesh = 0; mesh < ENTITY_MAX_SUBOBJ_SKINS; mesh++) {
+                char lmp_path[MAX_QPATH];
+                bool found = false;
+                if (skin_index > 0 &&
+                    Q_snprintf(lmp_path, sizeof(lmp_path), "%s%s_%02d_%02d.lmp",
+                               base_path, stem, mesh, skin_index) < sizeof(lmp_path) &&
+                    FS_FileExistsEx(lmp_path, md5_flags)) {
+                    found = true;
+                } else if (Q_snprintf(lmp_path, sizeof(lmp_path), "%s%s_%02d_00.lmp",
+                                      base_path, stem, mesh) < sizeof(lmp_path) &&
+                           FS_FileExistsEx(lmp_path, md5_flags)) {
+                    found = true;
+                }
+                if (!found) {
+                    if (mesh > 0) break;
+                    continue;
+                }
+                qhandle_t h = Q1_CL_GetTranslatedMD5LmpSkin(slot, model_name, skin_index, mesh, lmp_path, colors);
+                if (h) {
+                    re->subobj_skins[mesh] = h;
+                    bound_submeshes++;
+                }
+            }
+            if (bound_submeshes > 0) {
+                /* Multi-mesh MD5: subobj_skins[] preserves per-submesh textures without global re->skin override */
+                re->skin = 0;
+                return;
+            }
+        }
+    }
+
+    /* Classic MDL / custom player model / h_player.mdl translation for any skin_index (#57, #71) */
+    bool hit = false;
+    q1_player_skin_cache_t *entry = Q1_CL_FindOrAllocPlayerSkinSlot(
+        slot, model_name, skin_index, -1, false, colors, &hit);
+    if (hit) {
+        re->skin = entry->handle;
+        return;
     }
 
     int top = (colors >> 4) & 15;
     int bottom = colors & 15;
     int w = 0, h = 0;
     byte *rgba = NULL;
-    bool built_md5_skin = false;
-    if (q1_r_md5 && q1_r_md5->integer &&
-        FS_FileExists("progs/player.md5mesh") && FS_FileExists("progs/player_00_00.lmp")) {
-        byte *raw = NULL;
-        int len = FS_LoadFile("progs/player_00_00.lmp", (void **)&raw);
-        if (raw && len >= 8) {
-            uint32_t lw = RL32(raw);
-            uint32_t lh = RL32(raw + 4);
-            if (lw >= 1 && lw <= 4096 && lh >= 1 && lh <= 4096 &&
-                8ULL + (uint64_t)lw * (uint64_t)lh <= (uint64_t)len) {
-                byte map[256];
-                Q1_BuildPlayerColorMap(map, top, bottom);
-                size_t pixels = (size_t)lw * (size_t)lh;
-                byte *translated = Z_Malloc(pixels);
-                for (size_t p = 0; p < pixels; p++) {
-                    translated[p] = map[raw[8 + p]];
-                }
-                rgba = Z_Malloc(pixels * 4);
-                Q1_UnpackIndexedRGBA(translated, (int)lw, (int)lh, false, false, rgba, NULL);
-                Z_Free(translated);
-                w = (int)lw;
-                h = (int)lh;
-                built_md5_skin = true;
-            }
-        }
-        if (raw) {
-            FS_FreeFile(raw);
-        }
-    }
-    if (!built_md5_skin && !Q1_BuildTranslatedPlayerSkin(top, bottom, &w, &h, &rgba)) {
-        return 0;
+    bool holey = false;
+    if (!Q1_BuildTranslatedModelSkin(model_name, skin_index, top, bottom, &w, &h, &rgba, &holey)) {
+        entry->in_use = false;
+        return;
     }
 
-    char regname[64];
-    Q_snprintf(regname, sizeof(regname), "*q1player/%d_%s", slot, built_md5_skin ? "md5" : "mdl");
-    sc->translated_skin = R_RegisterRawImage(regname, w, h, rgba, IT_SKIN, IF_NOSCRAP);
-    if (sc->translated_skin) {
-        R_UpdateImageRGBA(sc->translated_skin, w, h, rgba);
+    char regname[128];
+    Q_snprintf(regname, sizeof(regname), "*q1pl_mdl/%d_%d_%s",
+               slot, skin_index, COM_SkipPath(model_name));
+    imageflags_t rflags = IF_NOSCRAP | (holey ? IF_TRANSPARENT : IF_NONE);
+    entry->handle = R_RegisterRawImage(regname, w, h, rgba, IT_SKIN, rflags);
+    if (entry->handle) {
+        R_UpdateImageRGBA(entry->handle, w, h, rgba);
     }
     Z_Free(rgba);
-    sc->translated_colors = colors;
-    sc->translated_skin_index = skin_index;
-    return sc->translated_skin;
+    entry->colors = colors;
+    re->skin = entry->handle;
 }
 
 /* =========================================================================
@@ -911,7 +1074,7 @@ void Q1_CL_ExplosionRGB(const vec3_t org, const vec3_t color)
     IN_Gamepad_HapticExplosion(Distance(org, q1_cl.refdef_vieworg), 700.0f, 0.95f);
     q1_dlight_t *dl = Q1_CL_AllocDlight(0);
     if (dl) {
-        VectorCopy(org, dl->origin);
+        Q1_CL_NudgeExplosionOrigin(q1_cl.worldmodel, org, dl->origin);
         dl->radius = 350.0f;
         dl->die = q1_cl.time + 0.5;
         dl->decay = 300.0f;
@@ -1694,10 +1857,10 @@ static void Q1_AddRenderEntity(entity_t *out_list, int *out_count, int max_ents,
         re->backlerp = 0.0f;
     }
 
-    /* Player shirt/pants color translation */
-    if (!is_bmodel && src->colormap >= 1 && src->colormap <= q1_cl.maxclients &&
-        !Q_stricmp(mname, "progs/player.mdl")) {
-        re->skin = Q1_CL_GetPlayerSkin(src->colormap - 1, re->skinnum);
+    /* Player shirt/pants color translation for player.mdl, h_player.mdl, custom models,
+     * non-zero skins, and multi-mesh MD5 models (#57, #71) */
+    if (!is_bmodel && src->colormap >= 1 && src->colormap <= q1_cl.maxclients) {
+        Q1_CL_ApplyPlayerSkins(re, src->colormap - 1, mname, re->skinnum);
     }
 
     /* Alpha translucency (FitzQuake/RMQ U_ALPHA or Hexen II DRF_TRANSLUCENT / MLS_*) */

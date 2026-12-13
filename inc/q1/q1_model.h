@@ -34,6 +34,7 @@ extern "C" {
 #define Q1_MF_ZOMGIB        32
 #define Q1_MF_TRACER2       64
 #define Q1_MF_TRACER3       128
+#define Q1_MF_HOLEY         0x4000
 
 typedef struct {
     int         width;
@@ -96,7 +97,13 @@ int Q1_ModelMeta_Flags(const char *model_name);
 int Q1_ModelMeta_ResolveFrame(const char *model_name, int pose, float time);
 int Q1_ModelMeta_ResolveSkin(const char *model_name, int skin, float time);
 
-/* Build color-translated RGBA32 skin for progs/player.mdl (caller frees via Z_Free). */
+/* Build color-translated RGBA32 skin for any cached Q1 MDL and skin index (#57, #71). */
+bool Q1_BuildTranslatedModelSkin(const char *model_name, int skin_index,
+                                 int top_color, int bottom_color,
+                                 int *out_w, int *out_h,
+                                 byte **out_rgba, bool *out_transparent);
+
+/* Build color-translated RGBA32 skin for progs/player.mdl skin 0 (caller frees via Z_Free). */
 bool Q1_BuildTranslatedPlayerSkin(int top_color, int bottom_color,
                                   int *out_w, int *out_h, byte **out_rgba);
 

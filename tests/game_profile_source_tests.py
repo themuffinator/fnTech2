@@ -411,3 +411,75 @@ def test_round3_q1_client_ui_save_protocol_guards() -> None:
     assert "Q1_ValidateRMQProtocolFlags(" in q1_parse
     assert 'Q1_SV_PeekSaveGlobalFloat(p, end, "coop", &saved_coop)' in q1_save
 
+
+def test_round4_q1_renderer_asset_guards() -> None:
+    # #53: OpenGL bmodel translucency, continuous r_wateralpha, and depth-sorted alpha faces
+    gl_world = (ROOT / "src/refresh/world.c").read_text(encoding="utf-8")
+    gl_tess = (ROOT / "src/refresh/tess.c").read_text(encoding="utf-8")
+    assert "ent_translucent || (face->drawflags & SURF_TRANS_MASK)" in gl_world
+    assert "GL_CompareAlphaFacesDesc" in gl_tess
+    assert "RF_TRANS_ADDITIVE" in gl_tess
+
+    # #54: Water-vis heuristic and un-watervised PVS bypass policy
+    q1_bsp = (ROOT / "src/q1/q1_bsp.c").read_text(encoding="utf-8")
+    vk_world = (ROOT / "src/rend_vk/vk_world.c").read_text(encoding="utf-8")
+    q1_cl = (ROOT / "src/q1/q1_cl_main.c").read_text(encoding="utf-8")
+    assert "Q1_BSP_DetectWaterVis(" in q1_bsp
+    assert "Q1_BSP_ShouldBypassPVSForUnvisedWater(" in gl_world
+    assert "Q1_BSP_ShouldBypassPVSForUnvisedWater(" in vk_world
+    assert 'Cvar_Get("r_q1_unvised_water"' in q1_cl
+
+    # #55: Flexible classic sky dimensions, external 24-bit skies, and .dds skybox faces
+    gl_sky = (ROOT / "src/refresh/sky.c").read_text(encoding="utf-8")
+    gl_surf = (ROOT / "src/refresh/surf.c").read_text(encoding="utf-8")
+    assert '".tga", ".png", ".jpg", ".dds", ".pcx"' in gl_sky
+    assert '".tga", ".png", ".jpg", ".dds", ".pcx"' in vk_world
+    assert "Q1_BSP_PackSkySheetRGBA(" in gl_surf
+    assert "Q1_BSP_PackSkyLayersRGBA(" in vk_world
+
+    # #56: Q1 lightpoint skips back-facing and SURF_ALPHATEST grate surfaces
+    assert "Q1_BSP_LightPoint(" in gl_world
+    assert "Q1_BSP_LightPoint(" in vk_world
+    assert "Q1_BSP_ShouldSkipLightPointFace(" in q1_bsp
+
+    # #57 & #71: Generalized player color translation, multi-mesh MD5 subobj_skins, and MF_HOLEY
+    q1_model_h = (ROOT / "inc/q1/q1_model.h").read_text(encoding="utf-8")
+    gl_mesh = (ROOT / "src/refresh/mesh.c").read_text(encoding="utf-8")
+    vk_ent = (ROOT / "src/rend_vk/vk_entity.c").read_text(encoding="utf-8")
+    assert "#define Q1_MF_HOLEY         0x4000" in q1_model_h
+    assert "Q1_CL_ApplyPlayerSkins(" in q1_cl
+    assert "ent->subobj_skins[i]" in vk_ent
+    assert "(Com_GameIsAnachronox() || Com_GameUsesQ1Runtime())" in gl_mesh
+    assert "(Com_GameIsAnachronox() || Com_GameUsesQ1Runtime())" in vk_ent
+
+    # #68, #69, #70: Explosion dlight nudge, gl_load24bit / r_override_textures, unnamed<N> miptex
+    q1_parse = (ROOT / "src/q1/q1_cl_parse.c").read_text(encoding="utf-8")
+    assert "Q1_CL_NudgeExplosionOrigin(" in q1_parse
+    assert "Q1_CL_NudgeExplosionOrigin(" in q1_cl
+    assert 'Cvar_Get("gl_load24bit"' in q1_cl
+    assert "Q1_BSP_AllowExternalTextures(" in q1_bsp
+    assert 'Q_snprintf(mt->name, sizeof(mt->name), "unnamed%d", i)' in q1_bsp
+
+
+def test_gravitybone_waiter_and_briefcase_renderer_guards() -> None:
+    gl_mesh = (ROOT / "src/refresh/mesh.c").read_text(encoding="utf-8")
+    vk_ent = (ROOT / "src/rend_vk/vk_entity.c").read_text(encoding="utf-8")
+
+    # Waiter / glassware: scripted blendfunc blend on opaque entities keeps depth writes ON
+    # in both OpenGL and Vulkan, preventing two-sided character models from overdrawing inside-out.
+    assert "else if (m_script && m_script->blend_alpha)" in gl_mesh
+    assert "VK_ENTITY_BLEND_ALPHA_DEPTH_WRITE" in vk_ent
+    assert "pipeline_alpha_depth_write" in vk_ent
+    assert "pipeline_depthhack_alpha_depth_write" in vk_ent
+    assert "const bool emit_backfaces = twosided && !alpha;" in vk_ent
+
+    # Briefcase / wineglass / platter: Vulkan MD2 loader must not reject high-res
+    # skins (> 640x480) such as suitcase/tris.md2 (512x1024), and neither renderer
+    # may double-apply auto-loaded *_glow maps alongside scripted glow passes.
+    assert "MD2_MAX_SKINHEIGHT" not in vk_ent
+    assert "MD2_MAX_SKINWIDTH" not in vk_ent
+    assert "GLuint glow_texnum = use_script_glow_pass ? 0 : skin->texnum2;" in gl_mesh
+    assert "const bool has_glowmap = !shell && !script_glow_handle && VK_UI_HasGlowmap(skin);" in vk_ent
+
+
+

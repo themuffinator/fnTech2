@@ -90,8 +90,8 @@ void Q1_CL_ReloadMapMedia(void)
     /* Invalidate cached player translated skins & CSQC pics so they re-upload on the active renderer */
     for (int i = 0; i < Q1_MAX_SCOREBOARD; i++) {
         q1_cl.scores[i].translated_skin = 0;
-        q1_cl.scores[i].translated_colors = -1;
         q1_cl.scores[i].translated_skin_index = -1;
+        Q1_CL_InvalidatePlayerSkin(i);
     }
     Q1_CSQC_InvalidatePics();
 
@@ -1108,7 +1108,7 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         Q1_CL_ParticleExplosion(pos);
         q1_dlight_t *dl = Q1_CL_AllocDlight(0);
         if (dl) {
-            VectorCopy(pos, dl->origin);
+            Q1_CL_NudgeExplosionOrigin(q1_cl.worldmodel, pos, dl->origin);
             dl->radius = 350.0f;
             dl->die = q1_cl.time + 0.5;
             dl->decay = 300.0f;
@@ -1162,7 +1162,7 @@ static void Q1_CL_ParseTempEntity(sizebuf_t *msg)
         Q1_CL_ParticleExplosion2(pos, cstart, clen);
         q1_dlight_t *dl = Q1_CL_AllocDlight(0);
         if (dl) {
-            VectorCopy(pos, dl->origin);
+            Q1_CL_NudgeExplosionOrigin(q1_cl.worldmodel, pos, dl->origin);
             dl->radius = 350.0f;
             dl->die = q1_cl.time + 0.5;
             dl->decay = 300.0f;

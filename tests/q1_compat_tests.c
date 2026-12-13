@@ -3103,6 +3103,361 @@ static int test_round3_q1_client_ui_save_protocol_regressions(void)
     return 0;
 }
 
+/* =========================================================================
+ * 11. Round 4 Q1/Q1RE Renderer & Asset Regressions
+ *     (#54, #55, #56, #57, #68, #69, #70, #71)
+ * ========================================================================= */
+
+static uint32_t test_float_bits(float f)
+{
+    uint32_t u = 0;
+    memcpy(&u, &f, sizeof(u));
+    return u;
+}
+
+static size_t build_test_q1_miptex_vis_bsp(byte *buf, size_t cap,
+                                           const char *miptex_name,
+                                           uint32_t tex_w, uint32_t tex_h,
+                                           bool watervised)
+{
+    /* Minimal valid BSP29 with 1 miptex, 1 plane, 3 leafs (solid + air + water),
+     * 1 node, 1 model, and configurable air->water PVS bit. */
+    memset(buf, 0, cap);
+    put_le32(buf + 0, Q1_BSPVERSION);
+    size_t pos = 4 + Q1_HEADER_LUMPS * 8;
+
+    /* Entities */
+    const char *ents = "{ \"classname\" \"worldspawn\" }\n";
+    size_t ent_len = strlen(ents) + 1;
+    memcpy(buf + pos, ents, ent_len);
+    put_le32(buf + 4 + Q1_LUMP_ENTITIES * 8 + 0, (uint32_t)pos);
+    put_le32(buf + 4 + Q1_LUMP_ENTITIES * 8 + 4, (uint32_t)ent_len);
+    pos = (pos + ent_len + 3u) & ~3u;
+
+    /* 1 plane: x = 0 */
+    size_t pl_ofs = pos;
+    put_le32(buf + pos + 0, test_float_bits(1.0f));
+    put_le32(buf + pos + 12, test_float_bits(0.0f));
+    put_le32(buf + pos + 16, 0u);
+    pos += 20;
+    put_le32(buf + 4 + Q1_LUMP_PLANES * 8 + 0, (uint32_t)pl_ofs);
+    put_le32(buf + 4 + Q1_LUMP_PLANES * 8 + 4, 20u);
+
+    /* 1 miptex (mip0 only) */
+    size_t tex_ofs = pos;
+    uint32_t pix_cnt = tex_w * tex_h;
+    uint32_t mip_sz = 40u + pix_cnt;
+    if (pos + 8u + mip_sz + 512u > cap) return 0;
+    put_le32(buf + pos + 0, 1u);   /* num_miptex */
+    put_le32(buf + pos + 4, 8u);   /* offset to miptex 0 */
+    byte *mt = buf + pos + 8u;
+    if (miptex_name && miptex_name[0]) {
+        Q_strlcpy((char *)mt, miptex_name, 16);
+    }
+    put_le32(mt + 16, tex_w);
+    put_le32(mt + 20, tex_h);
+    put_le32(mt + 24, 40u);
+    /* Fill left half with sky cloud idx 15 (and idx 0 holes) and right half with idx 32 */
+    for (uint32_t y = 0; y < tex_h; y++) {
+        for (uint32_t x = 0; x < tex_w; x++) {
+            byte px = (x < tex_w / 2) ? (((x + y) & 1) ? 15 : 0) : 32;
+            mt[40u + y * tex_w + x] = px;
+        }
+    }
+    pos += 8u + mip_sz;
+    pos = (pos + 3u) & ~3u;
+    put_le32(buf + 4 + Q1_LUMP_TEXTURES * 8 + 0, (uint32_t)tex_ofs);
+    put_le32(buf + 4 + Q1_LUMP_TEXTURES * 8 + 4, (uint32_t)(pos - tex_ofs));
+
+    /* Visibility lump: 2 clusters (cluster 0 = air leaf 1, cluster 1 = water leaf 2) */
+    size_t vis_ofs = pos;
+    buf[pos + 0] = watervised ? 0x03 : 0x01; /* air cluster PVS */
+    buf[pos + 1] = watervised ? 0x03 : 0x02; /* water cluster PVS */
+    pos += 4;
+    put_le32(buf + 4 + Q1_LUMP_VISIBILITY * 8 + 0, (uint32_t)vis_ofs);
+    put_le32(buf + 4 + Q1_LUMP_VISIBILITY * 8 + 4, 2u);
+
+    /* 1 node: children = leaf 1 (~1 = -2) on front, leaf 2 (~2 = -3) on back */
+    size_t nd_ofs = pos;
+    put_le32(buf + pos + 0, 0u);
+    buf[pos + 4] = (byte)((int16_t)-2 & 0xff);
+    buf[pos + 5] = (byte)(((int16_t)-2 >> 8) & 0xff);
+    buf[pos + 6] = (byte)((int16_t)-3 & 0xff);
+    buf[pos + 7] = (byte)(((int16_t)-3 >> 8) & 0xff);
+    pos += 24;
+    put_le32(buf + 4 + Q1_LUMP_NODES * 8 + 0, (uint32_t)nd_ofs);
+    put_le32(buf + 4 + Q1_LUMP_NODES * 8 + 4, 24u);
+
+    /* 4 leafs (28 bytes each): 0=SOLID, 1=EMPTY (visofs 0), 2=WATER (visofs 1),
+     * 3=EMPTY submodel leaf beyond visleafs (visofs -1 -> all-0xFF PVS row) */
+    size_t lf_ofs = pos;
+    put_le32(buf + pos + 0, (uint32_t)Q1_CONTENTS_SOLID);
+    put_le32(buf + pos + 4, (uint32_t)-1);
+    pos += 28;
+    put_le32(buf + pos + 0, (uint32_t)Q1_CONTENTS_EMPTY);
+    put_le32(buf + pos + 4, 0u);
+    pos += 28;
+    put_le32(buf + pos + 0, (uint32_t)Q1_CONTENTS_WATER);
+    put_le32(buf + pos + 4, 1u);
+    pos += 28;
+    put_le32(buf + pos + 0, (uint32_t)Q1_CONTENTS_EMPTY);
+    put_le32(buf + pos + 4, (uint32_t)-1);
+    pos += 28;
+    put_le32(buf + 4 + Q1_LUMP_LEAFS * 8 + 0, (uint32_t)lf_ofs);
+    put_le32(buf + 4 + Q1_LUMP_LEAFS * 8 + 4, 4u * 28u);
+
+    /* 1 world model (64 bytes) */
+    size_t md_ofs = pos;
+    put_le32(buf + pos + 52, 2u); /* visleafs = 2 */
+    pos += 64;
+    put_le32(buf + 4 + Q1_LUMP_MODELS * 8 + 0, (uint32_t)md_ofs);
+    put_le32(buf + 4 + Q1_LUMP_MODELS * 8 + 4, 64u);
+
+    return pos;
+}
+
+static size_t build_test_q1_mdl_skins(byte *buf, size_t cap, int flags, int num_skins)
+{
+    /* Minimal valid IDPO v6 MDL with 4x4 skins containing shirt (16), pants (96),
+     * opaque (15), and holey cutout (255) pixels; skin 1 swaps shirt/pants positions. */
+    const int sw = 4, sh = 4;
+    const int skin_px = sw * sh;
+    memset(buf, 0, cap);
+    put_le32(buf + 0, Q1_MDL_IDENT);
+    put_le32(buf + 4, Q1_MDL_VERSION);
+    put_le32(buf + 8, test_float_bits(1.0f));
+    put_le32(buf + 12, test_float_bits(1.0f));
+    put_le32(buf + 16, test_float_bits(1.0f));
+    put_le32(buf + 48, (uint32_t)num_skins);
+    put_le32(buf + 52, (uint32_t)sw);
+    put_le32(buf + 56, (uint32_t)sh);
+    put_le32(buf + 60, 3u); /* numverts */
+    put_le32(buf + 64, 1u); /* numtris */
+    put_le32(buf + 68, 1u); /* numframes */
+    put_le32(buf + 76, (uint32_t)flags);
+
+    size_t pos = 84;
+    for (int s = 0; s < num_skins; s++) {
+        put_le32(buf + pos, 0u); /* single skin */
+        pos += 4;
+        for (int p = 0; p < skin_px; p++) {
+            byte c = 15;
+            if (p == 0) c = (s == 0) ? 16 : 96;
+            else if (p == 1) c = (s == 0) ? 96 : 16;
+            else if (p == 2) c = 255;
+            buf[pos + p] = c;
+        }
+        pos += (size_t)skin_px;
+    }
+
+    /* 3 stverts (12 bytes each) */
+    pos += 3u * 12u;
+    /* 1 triangle (16 bytes): facesfront=1, verts=(0,1,2) */
+    put_le32(buf + pos + 0, 1u);
+    put_le32(buf + pos + 4, 0u);
+    put_le32(buf + pos + 8, 1u);
+    put_le32(buf + pos + 12, 2u);
+    pos += 16;
+    /* 1 simple frame: type(4) + bboxmin(4) + bboxmax(4) + name(16) + 3*trivert(12) */
+    put_le32(buf + pos, 0u);
+    pos += 4 + 4 + 4 + 16 + 3 * 4;
+    return (pos <= cap) ? pos : 0;
+}
+
+static int test_round4_q1_renderer_asset_regressions(void)
+{
+    /* 1. #54: Un-watervised vs water-vised Q1 BSP detection */
+    {
+        byte bsp_buf[4096];
+        size_t len_unvis = build_test_q1_miptex_vis_bsp(bsp_buf, sizeof(bsp_buf), "wall01", 16, 16, false);
+        CHECK(len_unvis > 0);
+        bsp_t *bsp_u = NULL;
+        CHECK(BSP_LoadQ1("maps/unvis_test.bsp", bsp_buf, len_unvis, &bsp_u) == Q_ERR_SUCCESS);
+        CHECK(bsp_u && bsp_u->q1_data);
+        CHECK(bsp_u->q1_data->has_liquid_leafs);
+        CHECK(!bsp_u->q1_data->is_watervised);
+        BSP_Free(bsp_u);
+
+        size_t len_vis = build_test_q1_miptex_vis_bsp(bsp_buf, sizeof(bsp_buf), "wall01", 16, 16, true);
+        CHECK(len_vis > 0);
+        bsp_t *bsp_v = NULL;
+        CHECK(BSP_LoadQ1("maps/vis_test.bsp", bsp_buf, len_vis, &bsp_v) == Q_ERR_SUCCESS);
+        CHECK(bsp_v && bsp_v->q1_data);
+        CHECK(bsp_v->q1_data->has_liquid_leafs);
+        CHECK(bsp_v->q1_data->is_watervised);
+        BSP_Free(bsp_v);
+    }
+
+    /* 2. #55 & #70: Non-256x128 classic skies (512x256 & 128x128), external sky packing, and unnamed<N> miptex */
+    {
+        size_t big_cap = 512u * 256u + 4096u;
+        byte *big_buf = (byte *)malloc(big_cap);
+        CHECK(big_buf != NULL);
+
+        /* 512x256 dual-layer classic sky */
+        size_t len_big = build_test_q1_miptex_vis_bsp(big_buf, big_cap, "sky_hi", 512, 256, true);
+        CHECK(len_big > 0);
+        bsp_t *bsp_sky = NULL;
+        CHECK(BSP_LoadQ1("maps/sky_hi.bsp", big_buf, len_big, &bsp_sky) == Q_ERR_SUCCESS);
+        CHECK(bsp_sky && bsp_sky->q1_data && bsp_sky->q1_data->sky_miptex_index == 0);
+        const q1_miptex_t *smt = &bsp_sky->q1_data->miptex[0];
+        CHECK(smt->is_sky && smt->sky_layer_w == 256 && smt->sky_layer_h == 256);
+        byte *faces[6];
+        for (int f = 0; f < 6; f++) faces[f] = (byte *)calloc(1, 32 * 32 * 4);
+        CHECK(Q1_BSP_SynthesizeSkyCubemap(smt, 32, faces));
+        CHECK(faces[0][3] == 255);
+        for (int f = 0; f < 6; f++) free(faces[f]);
+        BSP_Free(bsp_sky);
+
+        /* 128x128 non-2:1 single-layer classic sky */
+        size_t len_sq = build_test_q1_miptex_vis_bsp(big_buf, big_cap, "sky_sq", 128, 128, true);
+        bsp_t *bsp_sq = NULL;
+        CHECK(BSP_LoadQ1("maps/sky_sq.bsp", big_buf, len_sq, &bsp_sq) == Q_ERR_SUCCESS);
+        CHECK(bsp_sq && bsp_sq->q1_data && bsp_sq->q1_data->sky_miptex_index == 0);
+        CHECK(bsp_sq->q1_data->miptex[0].sky_layer_w == 128 && bsp_sq->q1_data->miptex[0].sky_layer_h == 128);
+        BSP_Free(bsp_sq);
+
+        /* #70: Empty miptex name synthesizes unnamed0 */
+        size_t len_un = build_test_q1_miptex_vis_bsp(big_buf, big_cap, "", 16, 16, true);
+        bsp_t *bsp_un = NULL;
+        CHECK(BSP_LoadQ1("maps/unnamed_test.bsp", big_buf, len_un, &bsp_un) == Q_ERR_SUCCESS);
+        CHECK(bsp_un && bsp_un->q1_data && bsp_un->q1_data->num_miptex == 1);
+        CHECK(strcmp(bsp_un->q1_data->miptex[0].name, "unnamed0") == 0);
+        BSP_Free(bsp_un);
+        free(big_buf);
+
+        /* External 24-bit 2:1 classic sky sheet & separate _solid/_alpha packing */
+        byte ext_sheet[32 * 16 * 4];
+        memset(ext_sheet, 255, sizeof(ext_sheet));
+        /* Pure black pixel (0,0,0,255) on left half becomes alpha==0 hole */
+        ext_sheet[0] = 0; ext_sheet[1] = 0; ext_sheet[2] = 0; ext_sheet[3] = 255;
+        int lw = 0, lh = 0;
+        byte *packed = NULL;
+        CHECK(Q1_BSP_PackSkySheetRGBA(ext_sheet, 32, 16, &lw, &lh, &packed));
+        CHECK(lw == 16 && lh == 16 && packed != NULL);
+        CHECK(packed[3] == 0); /* black hole turned transparent */
+        CHECK(packed[16 * 16 * 4 + 3] == 255); /* solid layer opaque */
+        Z_Free(packed);
+
+        byte solid_px[16 * 16 * 4], alpha_px[8 * 8 * 4];
+        memset(solid_px, 200, sizeof(solid_px));
+        memset(alpha_px, 128, sizeof(alpha_px));
+        packed = NULL;
+        CHECK(Q1_BSP_PackSkyLayersRGBA(solid_px, 16, 16, alpha_px, 8, 8, &lw, &lh, &packed));
+        CHECK(lw == 16 && lh == 16 && packed != NULL && packed[3] == 128 && packed[16 * 16 * 4] == 200);
+        Z_Free(packed);
+    }
+
+    /* 3. #56: Q1 lightpoint face filter skips back-facing surfaces and SURF_ALPHATEST grates */
+    {
+        const int planeback = 1; /* DSURF_PLANEBACK */
+        CHECK(!Q1_BSP_ShouldSkipLightPointFace(0, 0, SURF_SKY));
+        CHECK(Q1_BSP_ShouldSkipLightPointFace(planeback, 0, SURF_SKY));
+        CHECK(!Q1_BSP_ShouldSkipLightPointFace(planeback, 1, SURF_SKY));
+        CHECK(Q1_BSP_ShouldSkipLightPointFace(0, 1, SURF_SKY));
+        CHECK(Q1_BSP_ShouldSkipLightPointFace(SURF_ALPHATEST, 0, SURF_SKY));
+        CHECK(Q1_BSP_ShouldSkipLightPointFace(SURF_SKY, 0, SURF_SKY));
+    }
+
+    /* 4. #57 & #71: Multi-model/multi-skin player color translation & MF_HOLEY index-255 alpha-test */
+    {
+        Q1_ModelMeta_Clear();
+        byte mdl_buf[1024];
+
+        /* Holey custom player model with 2 skins */
+        size_t hlen = build_test_q1_mdl_skins(mdl_buf, sizeof(mdl_buf), Q1_MF_HOLEY, 2);
+        CHECK(hlen > 84);
+        q1_baked_alias_t baked;
+        CHECK(Q1_LoadBakedMDL("progs/h_player.mdl", mdl_buf, hlen, &baked) == Q_ERR_SUCCESS);
+        CHECK(baked.meshes[0].num_skins == 2);
+        CHECK(baked.meshes[0].skins[0].transparent);
+        CHECK(baked.meshes[0].skins[0].rgba[2 * 4 + 3] == 0);   /* index 255 -> alpha 0 */
+        CHECK(baked.meshes[0].skins[0].rgba[3 * 4 + 3] == 255); /* index 15 -> opaque */
+        Q1_FreeBakedAlias(&baked);
+
+        /* Translate skin 0 and skin 1 of progs/h_player.mdl with distinct shirt/pants colors */
+        int tw = 0, th = 0;
+        byte *rgba0 = NULL, *rgba1 = NULL;
+        bool trans0 = false, trans1 = false;
+        CHECK(Q1_BuildTranslatedModelSkin("progs/h_player.mdl", 0, 4, 11, &tw, &th, &rgba0, &trans0));
+        CHECK(Q1_BuildTranslatedModelSkin("progs/h_player.mdl", 1, 4, 11, &tw, &th, &rgba1, &trans1));
+        CHECK(tw == 4 && th == 4 && trans0 && trans1);
+        CHECK(rgba0[2 * 4 + 3] == 0 && rgba1[2 * 4 + 3] == 0); /* MF_HOLEY preserved on translated skins */
+        /* Pixel 0 is shirt on skin 0 and pants on skin 1 -> must differ for top=4 vs bottom=11 */
+        CHECK(memcmp(rgba0, rgba1, 4) != 0);
+        Z_Free(rgba0);
+        Z_Free(rgba1);
+
+        /* Non-holey MDL keeps index 255 opaque */
+        size_t olen = build_test_q1_mdl_skins(mdl_buf, sizeof(mdl_buf), 0, 1);
+        CHECK(Q1_LoadBakedMDL("progs/custom_player.mdl", mdl_buf, olen, &baked) == Q_ERR_SUCCESS);
+        CHECK(!baked.meshes[0].skins[0].transparent);
+        CHECK(baked.meshes[0].skins[0].rgba[2 * 4 + 3] == 255);
+        Q1_FreeBakedAlias(&baked);
+        Q1_ModelMeta_Clear();
+    }
+
+    /* 5. #68: Explosion dlight nudging out of solid/coplanar BSP walls */
+    {
+        cplane_t wall_plane;
+        memset(&wall_plane, 0, sizeof(wall_plane));
+        wall_plane.normal[0] = 1.0f;
+        wall_plane.dist = 0.0f;
+        wall_plane.type = 0;
+
+        mleaf_t leaves[2];
+        memset(leaves, 0, sizeof(leaves));
+        leaves[0].contents[0] = 0;              /* x >= 0: open air */
+        leaves[1].contents[0] = CONTENTS_SOLID; /* x < 0: solid wall */
+
+        mnode_t root_node;
+        memset(&root_node, 0, sizeof(root_node));
+        root_node.plane = &wall_plane;
+        root_node.children[0] = (mnode_t *)&leaves[0];
+        root_node.children[1] = (mnode_t *)&leaves[1];
+
+        bsp_t wall_bsp;
+        memset(&wall_bsp, 0, sizeof(wall_bsp));
+        wall_bsp.nodes = &root_node;
+
+        vec3_t out;
+        /* Slightly embedded behind wall (-0.125) -> nudged into open air (+X) */
+        vec3_t emb = { -0.125f, 10.0f, 10.0f };
+        Q1_CL_NudgeExplosionOrigin(&wall_bsp, emb, out);
+        CHECK(!Q1_CL_PointInSolidBSP(&wall_bsp, out));
+        CHECK(out[0] > 2.0f);
+
+        /* Coplanar on wall (0.0) -> nudged ~4 units off wall */
+        vec3_t cop = { 0.0f, 10.0f, 10.0f };
+        Q1_CL_NudgeExplosionOrigin(&wall_bsp, cop, out);
+        CHECK(!Q1_CL_PointInSolidBSP(&wall_bsp, out));
+        CHECK(out[0] >= 3.5f);
+
+        /* Open air (32.0) -> unchanged */
+        vec3_t air = { 32.0f, 10.0f, 10.0f };
+        Q1_CL_NudgeExplosionOrigin(&wall_bsp, air, out);
+        CHECK(fabsf(out[0] - 32.0f) < 1e-4f);
+    }
+
+    /* 6. #69: r_override_textures & gl_load24bit gating */
+    {
+        g_num_test_cvars = 0;
+        Cvar_Get("r_override_textures", "1", 0);
+        Cvar_Get("gl_load24bit", "1", 0);
+        CHECK(Q1_BSP_AllowExternalTextures());
+        Cvar_Set("r_override_textures", "0");
+        CHECK(!Q1_BSP_AllowExternalTextures());
+        Cvar_Set("r_override_textures", "1");
+        CHECK(Q1_BSP_AllowExternalTextures());
+        Cvar_Set("gl_load24bit", "0");
+        CHECK(!Q1_BSP_AllowExternalTextures());
+        Cvar_Set("gl_load24bit", "1");
+        CHECK(Q1_BSP_AllowExternalTextures());
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_palette_and_wad2() != 0) return 1;
@@ -3116,7 +3471,8 @@ int main(void)
     if (test_external_ent_validation() != 0) return 1;
     if (test_high_priority_bug_regressions() != 0) return 1;
     if (test_round3_q1_client_ui_save_protocol_regressions() != 0) return 1;
+    if (test_round4_q1_renderer_asset_regressions() != 0) return 1;
 
-    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist, external .ent, Round1+Round3 regressions verified)\n");
+    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist, external .ent, Round1+Round3+Round4 regressions verified)\n");
     return 0;
 }
