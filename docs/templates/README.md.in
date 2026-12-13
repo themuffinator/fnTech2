@@ -152,15 +152,20 @@ reads them without modifying them.
   (`BSP29`/`2PSB`/`BSP2`/`IBSP` v38/v41/v46/`RBSP` v1/`QBSP`/`BSPX`/BSP v78),
   `.mdl`/`RAPO`, `.md2` (incl. v15/`MDA1`), `.md3`, `.md5mesh`, `.mdx`,
   `.sbm`/`.sam`, `.fm`, `.dkm`, `.ghb`, and `.skm`/`.skp` models.
-- **11-tier vanilla-to-modern & era-authentic retro preset spectrum** —
+- **14-tier vanilla-to-modern & era-authentic retro preset spectrum (`REND-13`)** —
   one-click presets from **Vanilla / Purist**, **Retro CRT**, **Software
-  (1997)** (GPU-emulated 256-color palette/Bayer dithering), **3dfx Voodoo2**
-  (RGB565 + 4×1 horizontal DAC filter), **PlayStation 1** (GTE vertex snap +
-  affine UVs + RGB555), and **Nintendo 64** (3-point barycentric filtering + VI
-  AA) through **Low Power**, **Performance / Competitive**, **Balanced**,
-  **Quality**, and **Ultra**, paired with truthful hardware auto-detect,
-  per-row reset marks, dependent-row capability gates, and a 15-second
-  Keep-or-Revert transactional display guard.
+  (1997)** (GPU-emulated 256-color palette/Bayer dithering), **Rendition
+  Verité (1996)** (`vQuake` crisp 480p bilinear RGB565), **Matrox Mystique
+  (1996)** (sharp nearest texels + smooth Gouraud), **PowerVR PCX2 (1997)**
+  (tile 2×2 RGB565 dither), **3dfx Voodoo2** (RGB565 + 4×1 horizontal DAC
+  filter), **PlayStation 1** (GTE vertex snap + affine UVs + RGB555), and
+  **Nintendo 64** (3-point barycentric filtering + VI AA) through **Low Power**,
+  **Performance / Competitive**, **Balanced**, **Quality**, and **Ultra** —
+  composable with **NTSC Composite / S-Video**, **1998 TFT/LCD** (RGB subpixel
+  grid + RGB666 FRC + motion ghosting), and **Monochrome Amber / Green / White
+  CRT phosphor** (with temporal persistence), paired with truthful hardware
+  auto-detect, per-row reset marks, dependent-row capability gates, and a
+  15-second Keep-or-Revert transactional display guard.
 - **Classic menus & opt-in RmlUi 6.3 Modern UI** — classic `fntech2.menu`,
   Quake 1 `gfx/*.lmp`, Hexen II gothic menus, and UFO:AI declarative UI remain
   first-class (`ui_backend classic`, zero overhead, never linked into
@@ -201,8 +206,7 @@ Active post-`1.0` and qualification tracks in the
 [Development Roadmap](docs/fntech2/ROADMAP.md) include: general `kmq2`/Lazarus
 profile (`Q2CL-03`), unified legacy + PBR/IBL materials (`REND-10`), zero-tweak
 realtime lighting & Sun CSM (`REND-11`), scalable volumetric lighting & fog
-(`REND-12`), additional 1996–1998 accelerator & analog display stages
-(`REND-13`), wall-occluded spatial audio & `.azb` zones (`AUD-03`), in-game 3D
+(`REND-12`), wall-occluded spatial audio & `.azb` zones (`AUD-03`), in-game 3D
 Dear ImGui Entity Editor (`UXLN-09`), interactive console & pro screenshot/FFmpeg
 capture (`UXLN-10`), engine sidecar package & offline HTML manual (`REL-03`),
 and deferred optional unified Vulkan path tracing (`OPT-01`).
@@ -262,7 +266,7 @@ isolated writable folder (`homedir`):
 
 Useful console commands once in-game: `gameList` (inspect all 19 profiles),
 `r_renderer vulkan` / `opengl` (switch renderer live), `preset vanilla` /
-`software` / `voodoo2` / `psx` / `n64` / `competitive` / `balanced` / `ultra`,
+`software` / `verite` / `mystique` / `powervr` / `voodoo2` / `psx` / `n64` / `competitive` / `balanced` / `ultra`,
 `ui_backend modern` / `classic`, and `addbot` (zero-authoring Recast/Detour
 bots).
 
@@ -302,7 +306,7 @@ record.
 - [Architecture Overview](docs/fntech2/ARCHITECTURE.md) — profiles, boundaries,
   `q2proto`, filesystem, renderers, bots, audio, input, and verification.
 - [Vanilla-to-Modern Presets & RmlUi Modern UI](docs/fntech2/RMLUI_MODERN_UI.md) —
-  11-tier experience preset spectrum, transactional settings engine (`UXLN-04`),
+  14-tier experience preset spectrum, transactional settings engine (`UXLN-04`),
   and opt-in MIT RmlUi 6.3 architecture and budgets (`UXLN-05`–`UXLN-07`).
 - [Compatibility Ledger](docs/fntech2/COMPATIBILITY.md) — unified goal,
   evidence levels, per-profile gate matrices, and release sign-off rules.

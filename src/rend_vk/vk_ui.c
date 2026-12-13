@@ -1945,8 +1945,8 @@ static bool VK_UI_CreateSamplers(vk_context_t *ctx, VkSampler *out_repeat,
         .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
         .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
         .mipLodBias = 0.0f,
-        .anisotropyEnable = anisotropy > 1.0f ? VK_TRUE : VK_FALSE,
-        .maxAnisotropy = anisotropy,
+        .anisotropyEnable = VK_FALSE,
+        .maxAnisotropy = 1.0f,
         .compareEnable = VK_FALSE,
         .compareOp = VK_COMPARE_OP_ALWAYS,
         .minLod = 0.0f,
@@ -1958,6 +1958,8 @@ static bool VK_UI_CreateSamplers(vk_context_t *ctx, VkSampler *out_repeat,
         .unnormalizedCoordinates = VK_FALSE,
     };
     VkSamplerCreateInfo material_info = sampler_info;
+    material_info.anisotropyEnable = anisotropy > 1.0f ? VK_TRUE : VK_FALSE;
+    material_info.maxAnisotropy = anisotropy;
 
     if (!VK_UI_Check(vkCreateSampler(ctx->device, &sampler_info, NULL,
                                      out_repeat),
@@ -2073,26 +2075,41 @@ static void VK_UI_RecreateSamplers(const char *wait_label)
         return;
     }
 
-    VkSampler repeat = VK_NULL_HANDLE;
-    VkSampler clamp = VK_NULL_HANDLE;
-    VkSampler nearest_repeat = VK_NULL_HANDLE;
-    VkSampler nearest_clamp = VK_NULL_HANDLE;
+    /* Keep sampler_repeat / sampler_clamp / sampler_nearest_* immutable for the
+     * device lifetime because external post-process, refraction, history, and
+     * 2D descriptors reference them directly. Only sampler_material_repeat
+     * depends on r_texture_filter and r_anisotropy. */
+    const float anisotropy = VK_UI_Anisotropy();
+    VkSamplerCreateInfo material_info = {
+        .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+        .magFilter = VK_FILTER_LINEAR,
+        .minFilter = VK_FILTER_LINEAR,
+        .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR,
+        .addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+        .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+        .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+        .mipLodBias = 0.0f,
+        .anisotropyEnable = anisotropy > 1.0f ? VK_TRUE : VK_FALSE,
+        .maxAnisotropy = anisotropy,
+        .compareEnable = VK_FALSE,
+        .compareOp = VK_COMPARE_OP_ALWAYS,
+        .minLod = 0.0f,
+        .maxLod = VK_LOD_CLAMP_NONE,
+        .borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE,
+        .unnormalizedCoordinates = VK_FALSE,
+    };
+    VK_UI_ConfigureMaterialSampler(&material_info);
+
     VkSampler material_repeat = VK_NULL_HANDLE;
-    if (!VK_UI_CreateSamplers(vk_ui.ctx, &repeat, &clamp,
-                              &nearest_repeat, &nearest_clamp,
-                              &material_repeat)) {
+    if (!VK_UI_Check(vkCreateSampler(vk_ui.ctx->device, &material_info, NULL,
+                                     &material_repeat),
+                     "vkCreateSampler(material repeat)")) {
         return;
     }
 
-    VK_UI_DestroySamplers(vk_ui.ctx->device, &vk_ui.sampler_repeat,
-                          &vk_ui.sampler_clamp,
-                          &vk_ui.sampler_nearest_repeat,
-                          &vk_ui.sampler_nearest_clamp,
-                          &vk_ui.sampler_material_repeat);
-    vk_ui.sampler_repeat = repeat;
-    vk_ui.sampler_clamp = clamp;
-    vk_ui.sampler_nearest_repeat = nearest_repeat;
-    vk_ui.sampler_nearest_clamp = nearest_clamp;
+    if (vk_ui.sampler_material_repeat) {
+        vkDestroySampler(vk_ui.ctx->device, vk_ui.sampler_material_repeat, NULL);
+    }
     vk_ui.sampler_material_repeat = material_repeat;
     vk_ui.sampler_generation++;
     VK_UI_RebindImageDescriptors();

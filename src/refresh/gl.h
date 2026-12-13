@@ -71,7 +71,7 @@ typedef uint64_t glStateBits_t;
 #define TAB_COS(x)  gl_static.sintab[((x) + 64) & 255]
 
 // auto textures
-#define NUM_AUTO_TEXTURES       32
+#define NUM_AUTO_TEXTURES       33
 #define AUTO_TEX(n)             gl_static.texnums[n]
 
 #define TEXNUM_DEFAULT          AUTO_TEX(0)
@@ -106,9 +106,10 @@ typedef uint64_t glStateBits_t;
 #define TEXNUM_PARTICLE_ATLAS   AUTO_TEX(29)
 #define TEXNUM_PP_REFLECT       AUTO_TEX(30)
 #define TEXNUM_PP_DEPTH_COPY    AUTO_TEX(31)
+#define TEXNUM_PP_CRT_HIST      AUTO_TEX(32)
 
 // framebuffers
-#define FBO_COUNT       19
+#define FBO_COUNT       20
 #define FBO_SCENE       gl_static.framebuffers[0]
 #define FBO_BLUR_0      gl_static.framebuffers[1]
 #define FBO_BLUR_1      gl_static.framebuffers[2]
@@ -128,6 +129,7 @@ typedef uint64_t glStateBits_t;
 #define FBO_SCENE_RESOLVE gl_static.framebuffers[16]
 #define FBO_REFLECT     gl_static.framebuffers[17]
 #define FBO_DEPTH_COPY  gl_static.framebuffers[18]
+#define FBO_CRT_HIST    gl_static.framebuffers[19]
 
 typedef struct {
     GLuint query;
@@ -1295,6 +1297,8 @@ typedef struct {
     vec4_t      crt_params; // x = amount, y = scanline strength, z = mask strength, w = curvature
     vec4_t      crt_params2; // x = chromatic, y = time seconds, z = inv width, w = inv height
     vec4_t      crt_texel; // x = inv width, y = inv height, z = width, w = height
+    vec4_t      crt_signal; // x = ntsc mode (0..2), y = ntsc strength, z = lcd enable, w = lcd grid
+    vec4_t      crt_display; // x = lcd ghosting, y = mono mode (0..3), z = mono persist, w = frame_mod4
     vec4_t      postfx_bloom; // x = threshold, y = knee, z = intensity, w = scene saturation
     vec4_t      postfx_bloom2; // x = bloom saturation, y = glow enable, z = firefly clamp, w = bloom levels
     vec4_t      postfx_bloom_pass; // x = src inv width, y = src inv height, z = sample step / tent radius, w = scatter alpha
@@ -1637,6 +1641,7 @@ void GL_ResolveSceneFramebuffer(bool resolve_color, bool resolve_bloom,
 bool GL_CopySceneDepthForFX(void);
 void GL_EnsureRefractionTexture(int w, int h);
 bool GL_EnsureCrtFramebuffer(int w, int h);
+bool GL_EnsureCrtHistoryFramebuffer(int w, int h, bool *out_fresh);
 
 extern cvar_t *r_resolutionscale;
 extern cvar_t *r_resolutionscale_filter;

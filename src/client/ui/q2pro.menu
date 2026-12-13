@@ -149,7 +149,7 @@ begin options
     action "address book" pushmenu addressbook
     blank
     pairs "menu style" ui_backend Classic classic Modern modern
-    pairs "experience preset" ui_experience_preset Vanilla vanilla "Retro CRT" retro_crt "Software (1997)" software "3dfx Voodoo2" voodoo2 "PlayStation 1" psx "Nintendo 64" n64 "Low Power" low_power Competitive competitive Balanced balanced Quality quality Ultra ultra
+    pairs "experience preset" ui_experience_preset Vanilla vanilla "Retro CRT" retro_crt "Software (1997)" software "Rendition Verite" verite "Matrox Mystique" mystique "PowerVR PCX2" powervr "3dfx Voodoo2" voodoo2 "PlayStation 1" psx "Nintendo 64" n64 "Low Power" low_power Competitive competitive Balanced balanced Quality quality Ultra ultra
 end
 
 begin sound
@@ -216,6 +216,11 @@ begin effects
     toggle "filter 2D font" gl_bilerp_chars
     toggle "coplanar Z-fix" gl_zfix
     range "near clip (znear)" gl_znear 0.5 8.0 0.5
+    values "analog video signal" r_signal_ntsc "off" "S-Video" "NTSC Composite"
+    toggle "1998 TFT/LCD display" r_display_lcd
+    range "LCD ghosting" r_display_lcd_ghosting 0.0 0.9 0.1
+    values "monochrome phosphor" r_display_mono "off" "amber (P3)" "green (P1)" "white (P4)"
+    range "phosphor persistence" r_display_mono_persistence 0.0 0.9 0.1
     toggle "screen blending" gl_polyblend
     toggle "screen warping" gl_waterwarp
     toggle "depth of field" r_dof

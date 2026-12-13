@@ -79,6 +79,9 @@
                         <div class="chip" data-class-active="preset_key == 'vanilla'" data-event-click="apply_preset('vanilla')">Vanilla / Purist</div>
                         <div class="chip" data-class-active="preset_key == 'retro_crt'" data-event-click="apply_preset('retro_crt')">Retro CRT</div>
                         <div class="chip" data-class-active="preset_key == 'software'" data-event-click="apply_preset('software')">Software (1997)</div>
+                        <div class="chip" data-class-active="preset_key == 'verite'" data-event-click="apply_preset('verite')">Verite</div>
+                        <div class="chip" data-class-active="preset_key == 'mystique'" data-event-click="apply_preset('mystique')">Mystique</div>
+                        <div class="chip" data-class-active="preset_key == 'powervr'" data-event-click="apply_preset('powervr')">PowerVR</div>
                         <div class="chip" data-class-active="preset_key == 'voodoo2'" data-event-click="apply_preset('voodoo2')">3dfx Voodoo2</div>
                         <div class="chip" data-class-active="preset_key == 'psx'" data-event-click="apply_preset('psx')">PSX</div>
                         <div class="chip" data-class-active="preset_key == 'n64'" data-event-click="apply_preset('n64')">N64</div>

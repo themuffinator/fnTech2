@@ -65,6 +65,8 @@ typedef struct {
     float params2[4];
     float texel[4];
     float precomputed[4];
+    float signal_params[4];
+    float display_params[4];
 } vk_postprocess_crt_push_t;
 
 typedef struct {
@@ -77,7 +79,7 @@ _Static_assert(sizeof(vk_postprocess_push_t) == 128,
                "final post-process push constants must match vk_postprocess.frag");
 _Static_assert(sizeof(vk_postprocess_bloom_push_t) == 48,
                "bloom push constants must match Vulkan bloom shaders");
-_Static_assert(sizeof(vk_postprocess_crt_push_t) == 64,
+_Static_assert(sizeof(vk_postprocess_crt_push_t) == 96,
                "CRT push constants must match vk_crt.frag");
 _Static_assert(sizeof(vk_postprocess_dof_push_t) == 48,
                "DOF push constants must match vk_dof.frag");
@@ -183,6 +185,7 @@ typedef struct {
     bool initialized;
     bool swapchain_ready;
     VkPipelineLayout pipeline_layout;
+    VkPipelineLayout crt_pipeline_layout;
     VkPipeline final_pipeline;
     // Dedicated native pipelines for each progressive dual-filter bloom stage
     // and the optional symmetric separable Gaussian fallback/refinement pass.
@@ -252,6 +255,13 @@ typedef struct {
     cvar_t *crt_curvature_legacy;
     cvar_t *crt_chromatic;
     cvar_t *crt_chromatic_legacy;
+    cvar_t *signal_ntsc;
+    cvar_t *signal_ntsc_strength;
+    cvar_t *display_lcd;
+    cvar_t *display_lcd_grid;
+    cvar_t *display_lcd_ghosting;
+    cvar_t *display_mono;
+    cvar_t *display_mono_persistence;
     cvar_t *voodoo;
     cvar_t *voodoo_legacy;
     cvar_t *voodoo_dither;
@@ -297,6 +307,8 @@ typedef struct {
     bool dof_requested;
     bool dof_active;
     bool crt_active;
+    bool display_history_active;
+    uint32_t display_signal_frame;
     bool voodoo_active;
     bool retro_palette_lut_active;
     bool bloom_resources_dirty;
@@ -1854,6 +1866,17 @@ bool VK_PostProcess_Init(vk_context_t *ctx)
                         vk_postprocess.crt_curvature_legacy, NULL);
     R_CvarSync_Register(vk_postprocess.crt_chromatic,
                         vk_postprocess.crt_chromatic_legacy, NULL);
+    vk_postprocess.signal_ntsc = Cvar_Get("r_signal_ntsc", "0", CVAR_ARCHIVE);
+    vk_postprocess.signal_ntsc_strength =
+        Cvar_Get("r_signal_ntsc_strength", "0.75", CVAR_ARCHIVE);
+    vk_postprocess.display_lcd = Cvar_Get("r_display_lcd", "0", CVAR_ARCHIVE);
+    vk_postprocess.display_lcd_grid =
+        Cvar_Get("r_display_lcd_grid", "0.45", CVAR_ARCHIVE);
+    vk_postprocess.display_lcd_ghosting =
+        Cvar_Get("r_display_lcd_ghosting", "0.35", CVAR_ARCHIVE);
+    vk_postprocess.display_mono = Cvar_Get("r_display_mono", "0", CVAR_ARCHIVE);
+    vk_postprocess.display_mono_persistence =
+        Cvar_Get("r_display_mono_persistence", "0.45", CVAR_ARCHIVE);
     vk_postprocess.voodoo = Cvar_Get("r_voodoo", "0", CVAR_ARCHIVE);
     vk_postprocess.voodoo_legacy =
         Cvar_Get("r_voodoo2", vk_postprocess.voodoo->string, CVAR_NOARCHIVE);
@@ -1924,6 +1947,25 @@ bool VK_PostProcess_Init(vk_context_t *ctx)
     if (!VK_PostProcess_Check(vkCreatePipelineLayout(ctx->device, &layout_info, NULL,
                                                      &vk_postprocess.pipeline_layout),
                               "vkCreatePipelineLayout")) {
+        VK_PostProcess_DestroyBlurKernelResources();
+        return false;
+    }
+    VkDescriptorSetLayout crt_set_layouts[] = {
+        scene_set_layout,
+        scene_set_layout,
+    };
+    VkPipelineLayoutCreateInfo crt_layout_info = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = q_countof(crt_set_layouts),
+        .pSetLayouts = crt_set_layouts,
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &push_range,
+    };
+    if (!VK_PostProcess_Check(vkCreatePipelineLayout(ctx->device, &crt_layout_info, NULL,
+                                                     &vk_postprocess.crt_pipeline_layout),
+                              "vkCreatePipelineLayout(CRT)")) {
+        vkDestroyPipelineLayout(ctx->device, vk_postprocess.pipeline_layout, NULL);
+        vk_postprocess.pipeline_layout = VK_NULL_HANDLE;
         VK_PostProcess_DestroyBlurKernelResources();
         return false;
     }
@@ -2405,6 +2447,7 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
             "vkCreateGraphicsPipelines(DOF combine)");
     }
     if (created) {
+        pipeline_info.layout = vk_postprocess.crt_pipeline_layout;
         pipeline_info.renderPass = ctx->presentation_load_render_pass;
         stages[1].module = crt_frag_shader;
         created = VK_PostProcess_Check(
@@ -2412,6 +2455,7 @@ bool VK_PostProcess_CreateSwapchainResources(vk_context_t *ctx)
                                       &pipeline_info, NULL,
                                       &vk_postprocess.crt_pipeline),
             "vkCreateGraphicsPipelines(CRT)");
+        pipeline_info.layout = vk_postprocess.pipeline_layout;
     }
     vkDestroyShaderModule(ctx->device, vert_shader, NULL);
     vkDestroyShaderModule(ctx->device, frag_shader, NULL);
@@ -2454,6 +2498,9 @@ void VK_PostProcess_Shutdown(vk_context_t *ctx)
     if (vk_postprocess.retro_palette_lut_image) {
         VK_UI_UnregisterImage(vk_postprocess.retro_palette_lut_image);
         vk_postprocess.retro_palette_lut_image = 0;
+    }
+    if (ctx && ctx->device && vk_postprocess.crt_pipeline_layout) {
+        vkDestroyPipelineLayout(ctx->device, vk_postprocess.crt_pipeline_layout, NULL);
     }
     if (ctx && ctx->device && vk_postprocess.pipeline_layout) {
         vkDestroyPipelineLayout(ctx->device, vk_postprocess.pipeline_layout, NULL);
@@ -2537,8 +2584,27 @@ void VK_PostProcess_RefreshCrtState(void)
         vk_postprocess.crt_chromatic ? vk_postprocess.crt_chromatic->value
                                      : R_CRT_DEFAULT_CHROMATIC,
         (float)Sys_Milliseconds() * 0.001f, crt_out_w, crt_out_h);
-    vk_postprocess.crt_active = crt.active;
-    vk_postprocess.crt_push.params[0] = crt.amount;
+    const r_display_signal_params_t sig = R_DisplaySignal_BuildParams(
+        vk_postprocess.signal_ntsc ? vk_postprocess.signal_ntsc->integer
+                                   : R_SIGNAL_NTSC_OFF,
+        vk_postprocess.signal_ntsc_strength
+            ? vk_postprocess.signal_ntsc_strength->value
+            : R_SIGNAL_NTSC_DEFAULT_STRENGTH,
+        vk_postprocess.display_lcd && vk_postprocess.display_lcd->integer != 0,
+        vk_postprocess.display_lcd_grid
+            ? vk_postprocess.display_lcd_grid->value
+            : R_DISPLAY_LCD_DEFAULT_GRID,
+        vk_postprocess.display_lcd_ghosting
+            ? vk_postprocess.display_lcd_ghosting->value
+            : R_DISPLAY_LCD_DEFAULT_GHOSTING,
+        vk_postprocess.display_mono ? vk_postprocess.display_mono->integer
+                                    : R_DISPLAY_MONO_OFF,
+        vk_postprocess.display_mono_persistence
+            ? vk_postprocess.display_mono_persistence->value
+            : R_DISPLAY_MONO_DEFAULT_PERSIST);
+    vk_postprocess.crt_active = crt.active || sig.active;
+    vk_postprocess.display_history_active = sig.needs_history;
+    vk_postprocess.crt_push.params[0] = crt.active ? crt.amount : 0.0f;
     vk_postprocess.crt_push.params[1] = crt.scanline_strength;
     vk_postprocess.crt_push.params[2] = crt.mask_strength;
     vk_postprocess.crt_push.params[3] = crt.curvature;
@@ -2554,6 +2620,16 @@ void VK_PostProcess_RefreshCrtState(void)
     vk_postprocess.crt_push.precomputed[1] = 0.0f;
     vk_postprocess.crt_push.precomputed[2] = 0.0f;
     vk_postprocess.crt_push.precomputed[3] = 0.0f;
+    vk_postprocess.crt_push.signal_params[0] = (float)sig.ntsc_mode;
+    vk_postprocess.crt_push.signal_params[1] = sig.ntsc_strength;
+    vk_postprocess.crt_push.signal_params[2] = sig.lcd_enabled ? 1.0f : 0.0f;
+    vk_postprocess.crt_push.signal_params[3] = sig.lcd_grid;
+    vk_postprocess.crt_push.display_params[0] = sig.lcd_ghosting;
+    vk_postprocess.crt_push.display_params[1] = (float)sig.mono_mode;
+    vk_postprocess.crt_push.display_params[2] = sig.mono_persistence;
+    vk_postprocess.crt_push.display_params[3] =
+        (float)(vk_postprocess.display_signal_frame & 3u);
+    vk_postprocess.display_signal_frame++;
 }
 
 void VK_PostProcess_ResetAutoExposure(void)
@@ -3796,7 +3872,13 @@ bool VK_PostProcess_RequiresSceneCopy(void)
 bool VK_PostProcess_UsesCrtPass(void)
 {
     return vk_postprocess.initialized && vk_postprocess.swapchain_ready &&
-        vk_postprocess.crt_active && vk_postprocess.crt_pipeline;
+        vk_postprocess.crt_active && vk_postprocess.crt_pipeline &&
+        vk_postprocess.crt_pipeline_layout;
+}
+
+bool VK_PostProcess_UsesDisplayHistory(void)
+{
+    return VK_PostProcess_UsesCrtPass() && vk_postprocess.display_history_active;
 }
 
 bool VK_PostProcess_UsesFinalPass(void)
@@ -3863,7 +3945,9 @@ void VK_PostProcess_RecordFinal(VkCommandBuffer cmd, const VkExtent2D *extent,
 }
 
 void VK_PostProcess_RecordCrt(VkCommandBuffer cmd, const VkExtent2D *extent,
-                              VkDescriptorSet scene_descriptor_set)
+                              VkDescriptorSet scene_descriptor_set,
+                              VkDescriptorSet history_descriptor_set,
+                              bool history_valid)
 {
     if (!VK_PostProcess_UsesCrtPass() || !cmd || !extent ||
         !scene_descriptor_set) {
@@ -3881,17 +3965,26 @@ void VK_PostProcess_RecordCrt(VkCommandBuffer cmd, const VkExtent2D *extent,
         .offset = { 0, 0 },
         .extent = *extent,
     };
+    vk_postprocess_crt_push_t push = vk_postprocess.crt_push;
+    const bool use_hist = history_valid && history_descriptor_set != VK_NULL_HANDLE;
+    if (!use_hist) {
+        push.display_params[0] = 0.0f;
+        push.display_params[2] = 0.0f;
+    }
+    VkDescriptorSet sets[2] = {
+        scene_descriptor_set,
+        use_hist ? history_descriptor_set : scene_descriptor_set,
+    };
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                       vk_postprocess.crt_pipeline);
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            vk_postprocess.pipeline_layout, 0, 1,
-                            &scene_descriptor_set, 0, NULL);
-    vkCmdPushConstants(cmd, vk_postprocess.pipeline_layout,
+                            vk_postprocess.crt_pipeline_layout, 0,
+                            q_countof(sets), sets, 0, NULL);
+    vkCmdPushConstants(cmd, vk_postprocess.crt_pipeline_layout,
                        VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof(vk_postprocess.crt_push),
-                       &vk_postprocess.crt_push);
+                       sizeof(push), &push);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     VK_Debug_RecordDraw(VK_DEBUG_DOMAIN_POSTPROCESS, 3, 0);
 }

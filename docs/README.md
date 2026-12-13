@@ -31,7 +31,7 @@ open gates.
 - [Launcher Guide](LAUNCHER.md) — discovering local game installations and
   auto-dispatching 64-bit/32-bit profiles with `fntech2-launcher`.
 - [Getting Started](GETTING_STARTED.md) — installing, choosing a profile,
-  11-tier presets, renderers, `basedir`/`homedir`, bots, console basics, and
+  14-tier presets, renderers, `basedir`/`homedir`, bots, console basics, and
   dedicated servers.
 - [Games Guide](GAMES.md) — all nineteen profiles (`q1`, `q1re`, `hexen2`,
   `q2`, `q2-demo`, `q2-test`, `q2re`, `sin`, `heretic2`, `kingpin`,
@@ -51,7 +51,7 @@ open gates.
   module boundaries, `q2proto`, filesystem, renderers, bots, audio, and input
   fit together.
 - [Vanilla-to-Modern Presets & RmlUi Modern UI](fntech2/RMLUI_MODERN_UI.md) —
-  11-tier experience preset ladder (`Vanilla / Purist` and era-authentic retro
+  14-tier experience preset ladder (`Vanilla / Purist` and era-authentic retro
   hardware modes through `Ultra`), transactional settings engine (`UXLN-04`),
   and opt-in MIT `RmlUi 6.3` modern UI architecture and budgets
   (`UXLN-05`–`UXLN-07`).
@@ -68,6 +68,15 @@ open gates.
 
 ## Dated evidence records
 
+- [2026-12-13 REND-13 retro accelerators & display signal stages](fntech2/2026-12-13-rend13-retro-accelerators-and-display-signals.md)
+  ([JSON](fntech2/2026-12-13-rend13-retro-accelerators-and-display-signals.json)) —
+  14-tier retro hardware & display suite (`verite`, `mystique`, `powervr`,
+  `voodoo2`, `psx`, `n64`, `software`), composable NTSC Composite / S-Video YIQ
+  chroma & dot-crawl (`r_signal_ntsc*`), 1998 TFT/LCD subpixel grid + RGB666
+  FRC + temporal motion ghosting (`r_display_lcd*`), Monochrome Amber/Green/White
+  CRT phosphor with persistence (`r_display_mono*`), live-preset Vulkan
+  sampler-lifetime fix (`vk_ui.c`), and `24/24` live GL/VK captures (`0` GL
+  errors, `0` VUIDs, `PERF-01` verified).
 - [2026-12-13 REND-08 & REND-09 presentation FX, linear HDR & OS HDR output](fntech2/2026-12-13-rend08-rend09-presentation-and-linear-hdr.md)
   ([JSON](fntech2/2026-12-13-rend08-rend09-presentation-and-linear-hdr.json)) —
   gateable `r_colorPipeline legacy|linear` with typed `IF_SRGB` uploads, linear

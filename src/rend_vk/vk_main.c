@@ -2999,6 +2999,94 @@ static void VK_DestroyLiquidSceneResources(vk_context_t *ctx)
     }
 }
 
+static void VK_DestroyDisplayHistoryResources(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->device) {
+        return;
+    }
+    VK_UI_DestroyExternalImageDescriptor(&ctx->display_history_descriptor_set);
+    ctx->display_history_descriptor_set = VK_NULL_HANDLE;
+    if (ctx->display_history_view) {
+        vkDestroyImageView(ctx->device, ctx->display_history_view, NULL);
+        ctx->display_history_view = VK_NULL_HANDLE;
+    }
+    if (ctx->display_history_image) {
+        VkImage img = ctx->display_history_image;
+        vkDestroyImage(ctx->device, img, NULL);
+        VK_Alloc_FreeImage(ctx, img);
+        ctx->display_history_image = VK_NULL_HANDLE;
+    }
+    ctx->display_history_memory = VK_NULL_HANDLE;
+    ctx->display_history_initialized = false;
+}
+
+static bool VK_CreateDisplayHistoryResources(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->device || !ctx->swapchain.extent.width ||
+        !ctx->swapchain.extent.height || !ctx->presentation_scene_copy_supported) {
+        return false;
+    }
+    VK_DestroyDisplayHistoryResources(ctx);
+
+    VkImageCreateInfo image_info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = ctx->swapchain.format,
+        .extent = {
+            .width = ctx->swapchain.extent.width,
+            .height = ctx->swapchain.extent.height,
+            .depth = 1,
+        },
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    if (vkCreateImage(ctx->device, &image_info, NULL,
+                      &ctx->display_history_image) != VK_SUCCESS) {
+        goto fail;
+    }
+    if (!VK_Alloc_BindImageTracked(ctx, ctx->display_history_image,
+                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                   &ctx->display_history_memory,
+                                   "display history image")) {
+        goto fail;
+    }
+    VkImageViewCreateInfo view_info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = ctx->display_history_image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = ctx->swapchain.format,
+        .subresourceRange = {
+            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        },
+    };
+    if (vkCreateImageView(ctx->device, &view_info, NULL,
+                          &ctx->display_history_view) != VK_SUCCESS) {
+        goto fail;
+    }
+    ctx->display_history_descriptor_set =
+        VK_UI_CreateExternalImageDescriptor(
+            ctx->display_history_view,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (!ctx->display_history_descriptor_set) {
+        goto fail;
+    }
+    ctx->display_history_initialized = false;
+    return true;
+
+fail:
+    VK_DestroyDisplayHistoryResources(ctx);
+    return false;
+}
+
 static void VK_DestroyLinearSceneResources(vk_context_t *ctx)
 {
     if (!ctx || !ctx->device) {
@@ -3644,6 +3732,7 @@ static void VK_DestroySwapchain(vk_context_t *ctx)
     VK_DestroyScenePipelineVariants(ctx);
     VK_DestroyBloomEmissionResources(ctx);
     VK_DestroyLinearSceneResources(ctx);
+    VK_DestroyDisplayHistoryResources(ctx);
     ctx->scene_bloom_mrt_active = false;
     ctx->direct_scene_sample_active = false;
 
@@ -5767,6 +5856,81 @@ static void VK_SceneCopy_Record(VkCommandBuffer cmd, uint32_t image_index)
     frame->liquid_scene_initialized = true;
 }
 
+static void VK_DisplayHistoryCopy_Record(VkCommandBuffer cmd, uint32_t image_index)
+{
+    vk_context_t *ctx = &vk_state.ctx;
+    if (!ctx->display_history_image ||
+        image_index >= ctx->swapchain.image_count) {
+        return;
+    }
+    VkImage swap_image = ctx->swapchain.images[image_index];
+    VkImage hist_image = ctx->display_history_image;
+    VkImageMemoryBarrier pre_barriers[2] = {
+        VK_MakeColorImageBarrier(swap_image,
+                                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                                 VK_ACCESS_TRANSFER_READ_BIT),
+        VK_MakeColorImageBarrier(hist_image,
+                                 ctx->display_history_initialized
+                                     ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                     : VK_IMAGE_LAYOUT_UNDEFINED,
+                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 ctx->display_history_initialized
+                                     ? VK_ACCESS_SHADER_READ_BIT : 0,
+                                 VK_ACCESS_TRANSFER_WRITE_BIT),
+    };
+    vkCmdPipelineBarrier(cmd,
+                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                             (ctx->display_history_initialized
+                                  ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                  : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT),
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         0, NULL, 0, NULL, q_countof(pre_barriers),
+                         pre_barriers);
+
+    VkImageCopy copy = {
+        .srcSubresource = {
+            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .mipLevel = 0,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        },
+        .dstSubresource = {
+            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .mipLevel = 0,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        },
+        .extent = {
+            .width = ctx->swapchain.extent.width,
+            .height = ctx->swapchain.extent.height,
+            .depth = 1,
+        },
+    };
+    vkCmdCopyImage(cmd, swap_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   hist_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+
+    VkImageMemoryBarrier post_barriers[2] = {
+        VK_MakeColorImageBarrier(hist_image,
+                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                 VK_ACCESS_TRANSFER_WRITE_BIT,
+                                 VK_ACCESS_SHADER_READ_BIT),
+        VK_MakeColorImageBarrier(swap_image,
+                                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                                 VK_ACCESS_TRANSFER_READ_BIT,
+                                 0),
+    };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                             VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                         0, 0, NULL, 0, NULL, q_countof(post_barriers),
+                         post_barriers);
+    ctx->display_history_initialized = true;
+}
+
 static void VK_LinearSceneCopy_Record(VkCommandBuffer cmd,
                                       bool generate_exposure_mips)
 {
@@ -6531,8 +6695,13 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
         vkCmdBeginRenderPass(cmd, &crt_info, VK_SUBPASS_CONTENTS_INLINE);
         VK_PostProcess_RecordCrt(
             cmd, &ctx->swapchain.extent,
-            frame->liquid_scene_descriptor_set);
+            frame->liquid_scene_descriptor_set,
+            ctx->display_history_descriptor_set,
+            ctx->display_history_initialized);
         vkCmdEndRenderPass(cmd);
+        if (VK_PostProcess_UsesDisplayHistory() && ctx->display_history_image) {
+            VK_DisplayHistoryCopy_Record(cmd, image_index);
+        }
     }
 
     VK_Debug_MarkGpuPhase(cmd, VK_DEBUG_GPU_PHASE_POSTPROCESS);
@@ -6701,6 +6870,35 @@ static void VK_UpdateCrtSceneCopyResources(vk_context_t *ctx)
     }
 }
 
+static bool VK_DisplayHistoryResourcesNeedUpdate(const vk_context_t *ctx)
+{
+    if (!ctx || !ctx->swapchain.handle || !ctx->presentation_scene_copy_supported) {
+        return false;
+    }
+    const bool want_history = VK_PostProcess_UsesDisplayHistory();
+    const bool have_history =
+        ctx->display_history_image && ctx->display_history_descriptor_set;
+    return want_history != have_history;
+}
+
+static void VK_UpdateDisplayHistoryResources(vk_context_t *ctx)
+{
+    if (!ctx || !ctx->swapchain.handle || !ctx->presentation_scene_copy_supported) {
+        return;
+    }
+    const bool want_history = VK_PostProcess_UsesDisplayHistory();
+    const bool have_history =
+        ctx->display_history_image && ctx->display_history_descriptor_set;
+    if (want_history == have_history) {
+        return;
+    }
+    if (want_history) {
+        (void)VK_CreateDisplayHistoryResources(ctx);
+    } else {
+        VK_DestroyDisplayHistoryResources(ctx);
+    }
+}
+
 static bool VK_DrawFrame(void)
 {
     vk_context_t *ctx = &vk_state.ctx;
@@ -6718,7 +6916,10 @@ static bool VK_DrawFrame(void)
         VK_PostProcess_NeedsSafeResourceUpdate();
     const bool crt_scene_copy_needs_update =
         VK_CrtSceneCopyResourcesNeedUpdate(ctx);
-    if (postprocess_resources_need_update || crt_scene_copy_needs_update) {
+    const bool display_history_needs_update =
+        VK_DisplayHistoryResourcesNeedUpdate(ctx);
+    if (postprocess_resources_need_update || crt_scene_copy_needs_update ||
+        display_history_needs_update) {
         const uint64_t sync_begin_us = VK_HighResMicroseconds();
         const bool submitted_frames_ready = VK_WaitForSubmittedFrames(
             ctx, "vkWaitForFences(postprocess resource rebuild)");
@@ -6728,6 +6929,7 @@ static bool VK_DrawFrame(void)
         }
     }
     VK_UpdateCrtSceneCopyResources(ctx);
+    VK_UpdateDisplayHistoryResources(ctx);
     VK_PostProcess_PrepareFrame();
 
     uint32_t image_index = 0;

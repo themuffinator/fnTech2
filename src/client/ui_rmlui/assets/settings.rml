@@ -52,6 +52,18 @@
                             <div class="preset-name">Software (1997)</div>
                             <div class="preset-desc">Active-game 256-color palette LUT, ordered dither, nearest mipmaps, monochrome lightmaps.</div>
                         </div>
+                        <div class="preset-card" data-class-active="preset_key == 'verite'" data-event-click="apply_preset('verite')">
+                            <div class="preset-name">Rendition Verite (1996)</div>
+                            <div class="preset-desc">1996 vQuake crisp 480p bilinear textures, 16-bit RGB565 dither without DAC blur, 1.05 contrast.</div>
+                        </div>
+                        <div class="preset-card" data-class-active="preset_key == 'mystique'" data-event-click="apply_preset('mystique')">
+                            <div class="preset-name">Matrox Mystique (1996)</div>
+                            <div class="preset-desc">Sharp point-sampled nearest textures paired with smooth Gouraud lightmaps and crisp 480p RGB565.</div>
+                        </div>
+                        <div class="preset-card" data-class-active="preset_key == 'powervr'" data-event-click="apply_preset('powervr')">
+                            <div class="preset-name">PowerVR PCX2 (1997)</div>
+                            <div class="preset-desc">Tile-deferred 480p bilinear mipmaps, 2x2 RGB565 dither without analog blur, clean 1.12 gamma.</div>
+                        </div>
                         <div class="preset-card" data-class-active="preset_key == 'voodoo2'" data-event-click="apply_preset('voodoo2')">
                             <div class="preset-name">3dfx Voodoo2</div>
                             <div class="preset-desc">1998 bilinear textures, 16-bit RGB565 dither, 22-bit 4x1 DAC filter, and 3dfx gamma.</div>

@@ -42,6 +42,7 @@ bool VK_PostProcess_AllowsScaledSceneBlit(void);
 bool VK_PostProcess_UsesAutoExposure(void);
 bool VK_PostProcess_RequiresSceneCopy(void);
 bool VK_PostProcess_UsesCrtPass(void);
+bool VK_PostProcess_UsesDisplayHistory(void);
 bool VK_PostProcess_UsesDof(void);
 void VK_PostProcess_RecordBloom(VkCommandBuffer cmd);
 void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd);
@@ -50,4 +51,6 @@ void VK_PostProcess_RecordFinal(VkCommandBuffer cmd, const VkExtent2D *extent,
                                 VkDescriptorSet scene_descriptor_set,
                                 bool direct_linear_scene);
 void VK_PostProcess_RecordCrt(VkCommandBuffer cmd, const VkExtent2D *extent,
-                              VkDescriptorSet scene_descriptor_set);
+                              VkDescriptorSet scene_descriptor_set,
+                              VkDescriptorSet history_descriptor_set,
+                              bool history_valid);

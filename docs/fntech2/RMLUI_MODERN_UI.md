@@ -87,7 +87,7 @@ flowchart TD
 
 Inspired by openQ4's `PerformancePreset` + `SettingsTransaction` + `SettingsEffectPlan` architecture, fnTech2 centralizes configuration presets and safe settings editing in client core so **both** the classic menu/console and the modern RmlUi UI share one authoritative engine:
 
-### 4.1 The 11-tier preset ladder
+### 4.1 The 14-tier preset ladder
 
 Every preset is an immutable, unit-tested data table (`inc/client/presets.h`, `src/client/presets.c`) mapping explicit engine cvars — never touching user keybinds, display resolution/monitor choice, or render scale unless explicitly reset:
 
@@ -96,6 +96,9 @@ Every preset is an immutable, unit-tested data table (`inc/client/presets.h`, `s
 | **Vanilla / Purist** | Original 1996–1998 aesthetic purists | `ui_backend classic`; classic 4:3 HUD (`conchars` / `gfx.wad`); crisp `GL_NEAREST` or `GL_NEAREST_MIPMAP_LINEAR` texture filtering; `r_shadowmaps 0` & classic planar/off shadows; bloom, HDR, LUT, and DOF off; classic lightmaps (`2x` overbright on `q1`); optional palette dithering & classic waterwarp; optional non-EFX audio. |
 | **Retro CRT** | Classic aesthetic with CRT display character | Vanilla / Purist visual baseline paired with fnTech2's built-in full-screen post-UI CRT emulation (`r_crt*`), optional nearest-neighbor integer render scaling, and subtle curvature/scanline defaults. |
 | **Software (1997)** | Authentic 1997 `ref_soft` CPU software-renderer look at modern framerates | GPU-emulated 256-color quantization driven by the active game's palette LUT (`r_retro_software*`), ordered 4×4/2×2 Bayer dithering, aspect-preserving virtual pixel grid, monochrome lightmaps, nearest mipmaps, and square particles across OpenGL & Vulkan. |
+| **Rendition Verité (1996)** | Authentic 1996 `vQuake` early hardware-accelerated aesthetic | Crisp 480p bilinear mipmaps, 16-bit RGB565 4×4 ordered dither without 3dfx analog DAC blur (`r_voodoo_filter 0.0`), and rich `1.05` contrast. |
+| **Matrox Mystique (1996)** | Authentic 1996–1997 Matrox Mystique point-sampled + Gouraud aesthetic | Sharp `GL_NEAREST` point-sampled textures paired with smooth Gouraud lightmaps and crisp 480p 16-bit RGB565 (`r_voodoo_filter 0.0`, `r_voodoo_gamma 1.0`). |
+| **PowerVR PCX2 (1997)** | Authentic 1997 PowerVR PCX2 tile-deferred aesthetic | Crisp 480p bilinear mipmaps, 2×2 RGB565 tile dither without analog blur (`r_voodoo_dither 2`, `r_voodoo_filter 0.0`), and clean `1.12` gamma. |
 | **3dfx Voodoo2** | 1997–1998 `3dfxgl` / Glide accelerator aesthetic | 16-bit RGB565 quantization with SST-2 ordered dithering, symmetric 22-bit 4×1 horizontal video DAC post-filter (`r_voodoo*`), 3dfx RAMDAC gamma lift, virtual Voodoo2 pixel grid (`480p`/`600p`/`768p` SLI) with crisp HUD, and non-anisotropic bilinear textures. |
 | **PlayStation 1** | 1999 *Quake II PSX* / HammerHead console aesthetic | Clip-space GTE vertex snapping (`240p`), `noperspective` affine UV interpolation blend (`r_psx*`), RGB555 15-bit Bayer dithering, nearest unmipmapped textures, and keyframe animation stepping (`r_lerpmodels 0`). |
 | **Nintendo 64** | 1999 *Quake II N64* / Midway console aesthetic | 3-point barycentric texture filtering (`r_n64*`), RDP Magic Square RGB555 dithering, VI anti-alias blur, and N64 atmospheric tuning. |

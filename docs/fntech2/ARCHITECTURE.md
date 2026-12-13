@@ -364,10 +364,11 @@ engine-only distributions (maintainer details in
     `r_relight_indirect`, `r_relight_color_pipeline`, `r_relight_atmosphere`,
     and `r_relight_deluxemap`, and inspected with `relightinfo`,
     `relightcheck`, and `bsplist verbose` (`FS_EXT_BIT_RELIGHT`).
-- **UI & 11-tier Experience Presets**: `src/client/presets.c`
-  (`inc/client/presets.h`) owns the shared **11-tier** vanilla-to-modern &
+- **UI & 14-tier Experience Presets**: `src/client/presets.c`
+  (`inc/client/presets.h`) owns the shared **14-tier** vanilla-to-modern &
   era-authentic retro experience preset ladder (`Vanilla / Purist`, `Retro CRT`,
-  `Software (1997)`, `3dfx Voodoo2`, `PlayStation 1`, `Nintendo 64`,
+  `Software (1997)`, `Rendition Verite (1996)`, `Matrox Mystique (1996)`,
+  `PowerVR PCX2 (1997)`, `3dfx Voodoo2`, `PlayStation 1`, `Nintendo 64`,
   `Low Power`, `Competitive`, `Balanced`, `Quality`, `Ultra`), truthful live
   hardware auto-detect, 15-second Keep-or-Revert transactional display guard,
   per-row reset marks, and dependent-row capability gates across console,

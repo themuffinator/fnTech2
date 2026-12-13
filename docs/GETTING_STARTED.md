@@ -104,12 +104,16 @@ Steam/GOG/Xbox auto-discovery.
 fnTech2 never forces purists into modern effects or modern players into 1997
 limits — every enhancement turns cleanly on or off with zero disabled overhead:
 
-- **11-tier experience presets**: open **Video / Settings → Presets** or run
+- **14-tier experience presets**: open **Video / Settings → Presets** or run
   `preset <key>` in the console — choose from `vanilla` (1996–1998 purist),
-  `retro_crt`, `software` (1997 256-color software-renderer look), `voodoo2`
-  (3dfx Voodoo2 RGB565 + 4×1 DAC filter), `psx` (PlayStation 1 GTE snap +
-  affine UVs), `n64` (Nintendo 64 3-point filtering + VI AA), `low_power`,
-  `competitive`, `balanced`, `quality`, or `ultra`.
+  `retro_crt`, `software` (1997 256-color software-renderer look), `verite`
+  (1996 Rendition Verité `vQuake`), `mystique` (1996 Matrox Mystique nearest +
+  Gouraud), `powervr` (1997 PowerVR PCX2 tile dither), `voodoo2` (3dfx Voodoo2
+  RGB565 + 4×1 DAC filter), `psx` (PlayStation 1 GTE snap + affine UVs), `n64`
+  (Nintendo 64 3-point filtering + VI AA), `low_power`, `competitive`,
+  `balanced`, `quality`, or `ultra` — composable with `r_signal_ntsc` (S-Video /
+  NTSC Composite), `r_display_lcd` (1998 TFT/LCD + ghosting), `r_display_mono`
+  (Amber/Green/White CRT phosphor + persistence), and `r_crt`.
 - **Renderer backend**: switch live between OpenGL and Vulkan via **Video
   Setup → renderer** or `r_renderer opengl` / `r_renderer vulkan`. Non-destructive
   SlopStudio `slopmap2` `RLIT` (`.relight`) external relight packages load

@@ -302,6 +302,13 @@ cvar_t *r_crt_scanline_strength;
 cvar_t *r_crt_mask_strength;
 cvar_t *r_crt_curvature;
 cvar_t *r_crt_chromatic;
+cvar_t *r_signal_ntsc;
+cvar_t *r_signal_ntsc_strength;
+cvar_t *r_display_lcd;
+cvar_t *r_display_lcd_grid;
+cvar_t *r_display_lcd_ghosting;
+cvar_t *r_display_mono;
+cvar_t *r_display_mono_persistence;
 cvar_t *r_voodoo;
 cvar_t *r_voodoo_dither;
 cvar_t *r_voodoo_filter;
@@ -1949,23 +1956,50 @@ static r_crt_params_t GL_BuildCrtParams(int width, int height) {
       (float)Sys_Milliseconds() * 0.001f, width, height);
 }
 
-static void GL_SetCrtUniforms(int width, int height) {
-  r_crt_params_t crt = GL_BuildCrtParams(width, height);
+static r_display_signal_params_t GL_BuildDisplaySignalParams(void) {
+  return R_DisplaySignal_BuildParams(
+      r_signal_ntsc ? r_signal_ntsc->integer : R_SIGNAL_NTSC_OFF,
+      r_signal_ntsc_strength ? r_signal_ntsc_strength->value
+                             : R_SIGNAL_NTSC_DEFAULT_STRENGTH,
+      r_display_lcd && r_display_lcd->integer != 0,
+      r_display_lcd_grid ? r_display_lcd_grid->value : R_DISPLAY_LCD_DEFAULT_GRID,
+      r_display_lcd_ghosting ? r_display_lcd_ghosting->value
+                             : R_DISPLAY_LCD_DEFAULT_GHOSTING,
+      r_display_mono ? r_display_mono->integer : R_DISPLAY_MONO_OFF,
+      r_display_mono_persistence ? r_display_mono_persistence->value
+                                 : R_DISPLAY_MONO_DEFAULT_PERSIST);
+}
 
-  gls.u_block.crt_params[0] = crt.amount;
-  gls.u_block.crt_params[1] = crt.scanline_strength;
-  gls.u_block.crt_params[2] = crt.mask_strength;
-  gls.u_block.crt_params[3] = crt.curvature;
+static uint32_t gl_display_signal_frame = 0;
 
-  gls.u_block.crt_params2[0] = crt.chromatic;
-  gls.u_block.crt_params2[1] = crt.time_seconds;
-  gls.u_block.crt_params2[2] = crt.inv_width;
-  gls.u_block.crt_params2[3] = crt.inv_height;
+static void GL_SetCrtUniforms(int width, int height,
+                              const r_crt_params_t *crt,
+                              const r_display_signal_params_t *sig,
+                              bool history_valid) {
+  gls.u_block.crt_params[0] = crt->active ? crt->amount : 0.0f;
+  gls.u_block.crt_params[1] = crt->scanline_strength;
+  gls.u_block.crt_params[2] = crt->mask_strength;
+  gls.u_block.crt_params[3] = crt->curvature;
 
-  gls.u_block.crt_texel[0] = crt.inv_width;
-  gls.u_block.crt_texel[1] = crt.inv_height;
-  gls.u_block.crt_texel[2] = crt.width;
-  gls.u_block.crt_texel[3] = crt.height;
+  gls.u_block.crt_params2[0] = crt->chromatic;
+  gls.u_block.crt_params2[1] = crt->time_seconds;
+  gls.u_block.crt_params2[2] = crt->inv_width;
+  gls.u_block.crt_params2[3] = crt->inv_height;
+
+  gls.u_block.crt_texel[0] = crt->inv_width;
+  gls.u_block.crt_texel[1] = crt->inv_height;
+  gls.u_block.crt_texel[2] = crt->width;
+  gls.u_block.crt_texel[3] = crt->height;
+
+  gls.u_block.crt_signal[0] = (float)sig->ntsc_mode;
+  gls.u_block.crt_signal[1] = sig->ntsc_strength;
+  gls.u_block.crt_signal[2] = sig->lcd_enabled ? 1.0f : 0.0f;
+  gls.u_block.crt_signal[3] = sig->lcd_grid;
+
+  gls.u_block.crt_display[0] = history_valid ? sig->lcd_ghosting : 0.0f;
+  gls.u_block.crt_display[1] = (float)sig->mono_mode;
+  gls.u_block.crt_display[2] = history_valid ? sig->mono_persistence : 0.0f;
+  gls.u_block.crt_display[3] = (float)(gl_display_signal_frame & 3u);
 
   gls.u_block_dirty = true;
 }
@@ -1976,13 +2010,25 @@ static void GL_DrawCrtEndFrame(void) {
     return;
 
   r_crt_params_t crt = GL_BuildCrtParams(r_config.width, r_config.height);
-  if (!crt.active) {
+  r_display_signal_params_t sig = GL_BuildDisplaySignalParams();
+  if (!crt.active && !sig.active) {
     GL_EnsureCrtFramebuffer(0, 0);
+    GL_EnsureCrtHistoryFramebuffer(0, 0, NULL);
     return;
   }
 
   if (!GL_EnsureCrtFramebuffer(r_config.width, r_config.height))
     return;
+
+  bool hist_fresh = false;
+  bool hist_ready = false;
+  if (sig.needs_history) {
+    hist_ready = GL_EnsureCrtHistoryFramebuffer(r_config.width, r_config.height,
+                                                &hist_fresh);
+  } else {
+    GL_EnsureCrtHistoryFramebuffer(0, 0, NULL);
+  }
+  const bool hist_valid = hist_ready && !hist_fresh;
 
   GL_Setup2D();
   qglBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
@@ -1992,9 +2038,20 @@ static void GL_DrawCrtEndFrame(void) {
                      GL_COLOR_BUFFER_BIT, GL_NEAREST);
   qglBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-  GL_SetCrtUniforms(r_config.width, r_config.height);
+  GL_SetCrtUniforms(r_config.width, r_config.height, &crt, &sig, hist_valid);
   GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_CRT);
+  GL_ForceTexture(TMU_LIGHTMAP, hist_valid ? TEXNUM_PP_CRT_HIST : TEXNUM_PP_CRT);
   GL_PostProcess(GLS_CRT, 0, 0, r_config.width, r_config.height);
+
+  if (hist_ready) {
+    qglBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    qglBindFramebuffer(GL_DRAW_FRAMEBUFFER, FBO_CRT_HIST);
+    qglBlitFramebuffer(0, 0, r_config.width, r_config.height,
+                       0, 0, r_config.width, r_config.height,
+                       GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+  }
+  gl_display_signal_frame++;
 }
 
 static pp_flags_t GL_BindFramebuffer(void) {
@@ -3517,6 +3574,14 @@ static void GL_Register(void) {
   r_crt_chromatic = Cvar_Get("r_crt_chromatic", "1.35", CVAR_ARCHIVE);
   r_crt_chromatic_legacy =
       Cvar_Get("r_crtChromatic", r_crt_chromatic->string, CVAR_NOARCHIVE);
+  r_signal_ntsc = Cvar_Get("r_signal_ntsc", "0", CVAR_ARCHIVE);
+  r_signal_ntsc_strength = Cvar_Get("r_signal_ntsc_strength", "0.75", CVAR_ARCHIVE);
+  r_display_lcd = Cvar_Get("r_display_lcd", "0", CVAR_ARCHIVE);
+  r_display_lcd_grid = Cvar_Get("r_display_lcd_grid", "0.45", CVAR_ARCHIVE);
+  r_display_lcd_ghosting = Cvar_Get("r_display_lcd_ghosting", "0.35", CVAR_ARCHIVE);
+  r_display_mono = Cvar_Get("r_display_mono", "0", CVAR_ARCHIVE);
+  r_display_mono_persistence =
+      Cvar_Get("r_display_mono_persistence", "0.45", CVAR_ARCHIVE);
   r_voodoo = Cvar_Get("r_voodoo", "0", CVAR_ARCHIVE);
   r_voodoo_legacy = Cvar_Get("r_voodoo2", r_voodoo->string, CVAR_NOARCHIVE);
   r_voodoo_dither = Cvar_Get("r_voodoo_dither", "1", CVAR_ARCHIVE);

@@ -1,0 +1,64 @@
+{
+  "record": "2026-12-13-rend13-retro-accelerators-and-display-signals",
+  "date": "2026-12-13",
+  "tasks_closed": [
+    "REND-13"
+  ],
+  "gpus_and_drivers": {
+    "windows_opengl": "NVIDIA GeForce RTX 4060 Laptop GPU/PCIe/SSE2",
+    "windows_vulkan": "NVIDIA GeForce RTX 4060 Laptop GPU (vendor=0x10de api=1.4.325)"
+  },
+  "builds": [
+    {
+      "arch": "x64",
+      "werror": true,
+      "status": "pass",
+      "renderer_tests": "pass",
+      "presets_tests": "pass"
+    },
+    {
+      "arch": "x86",
+      "werror": true,
+      "status": "pass",
+      "renderer_tests": "pass",
+      "presets_tests": "pass"
+    }
+  ],
+  "vulkan_spirv_validation": {
+    "modules_validated": 89,
+    "failures": 0
+  },
+  "runtime_matrix": {
+    "cases_total": 24,
+    "cases_passed": 24,
+    "gl_debug_errors": 0,
+    "vulkan_validation_vuids": 0,
+    "profiles": [
+      "q2re",
+      "q1",
+      "q2"
+    ],
+    "modes_verified": [
+      "voodoo2",
+      "psx",
+      "n64",
+      "verite",
+      "mystique",
+      "powervr",
+      "ntsc_composite_crt",
+      "ntsc_svideo",
+      "lcd_1998_ghosting",
+      "mono_amber_crt_persistence",
+      "mono_green_q1_crt_persistence",
+      "win32_q2_mystique_ntsc_crt"
+    ]
+  },
+  "perf01_timerefresh_q2re_base1_1280x720": {
+    "opengl_vanilla_off": { "seconds": 0.088, "fps": 1454.5, "frame_ms": 0.688 },
+    "opengl_lcd_ghost_on": { "seconds": 0.098, "fps": 1306.1, "frame_ms": 0.766 },
+    "opengl_ntsc_crt_on": { "seconds": 0.104, "fps": 1230.8, "frame_ms": 0.813 },
+    "vulkan_vanilla_off": { "seconds": 0.099, "fps": 1292.9, "frame_ms": 0.773 },
+    "vulkan_lcd_ghost_on": { "seconds": 0.114, "fps": 1122.8, "frame_ms": 0.891 },
+    "vulkan_ntsc_crt_on": { "seconds": 0.128, "fps": 1000.0, "frame_ms": 1.000 }
+  }
+}

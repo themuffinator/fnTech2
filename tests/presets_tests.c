@@ -109,6 +109,14 @@ static int test_preset_catalog_and_apply(void)
     CHECK(Presets_FindByKey("ref_soft") == PRESET_SOFTWARE);
     CHECK(Presets_FindByKey("soft") == PRESET_SOFTWARE);
     CHECK(Presets_FindByKey("1997") == PRESET_SOFTWARE);
+    CHECK(Presets_FindByKey("verite") == PRESET_VERITE);
+    CHECK(Presets_FindByKey("rendition") == PRESET_VERITE);
+    CHECK(Presets_FindByKey("vquake") == PRESET_VERITE);
+    CHECK(Presets_FindByKey("mystique") == PRESET_MYSTIQUE);
+    CHECK(Presets_FindByKey("matrox") == PRESET_MYSTIQUE);
+    CHECK(Presets_FindByKey("powervr") == PRESET_POWERVR);
+    CHECK(Presets_FindByKey("pcx2") == PRESET_POWERVR);
+    CHECK(Presets_FindByKey("videologic") == PRESET_POWERVR);
     CHECK(Presets_FindByKey("voodoo2") == PRESET_VOODOO2);
     CHECK(Presets_FindByKey("voodoo") == PRESET_VOODOO2);
     CHECK(Presets_FindByKey("3dfx") == PRESET_VOODOO2);
@@ -181,7 +189,33 @@ static int test_preset_catalog_and_apply(void)
     CHECK(strcmp(mock_get("r_psx", &env), "0") == 0);
     CHECK(!Presets_AnyRowModifiedWithHost(PRESET_N64, &h));
 
+    /* Early 1996-1997 non-3dfx accelerator presets (Verite, Mystique, PowerVR). */
+    CHECK(Presets_ApplyWithHost(PRESET_VERITE, &h));
+    CHECK(strcmp(mock_get("r_voodoo", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_voodoo_filter", &env), "0.0") == 0);
+    CHECK(strcmp(mock_get("r_voodoo_gamma", &env), "1.05") == 0);
+    CHECK(strcmp(mock_get("r_voodoo_res_height", &env), "480") == 0);
+    CHECK(strcmp(mock_get("gl_texturemode", &env), "GL_LINEAR_MIPMAP_NEAREST") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_VERITE, &h));
+
+    CHECK(Presets_ApplyWithHost(PRESET_MYSTIQUE, &h));
+    CHECK(strcmp(mock_get("r_voodoo", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_voodoo_filter", &env), "0.0") == 0);
+    CHECK(strcmp(mock_get("r_voodoo_gamma", &env), "1.0") == 0);
+    CHECK(strcmp(mock_get("gl_texturemode", &env), "GL_NEAREST") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_MYSTIQUE, &h));
+
+    CHECK(Presets_ApplyWithHost(PRESET_POWERVR, &h));
+    CHECK(strcmp(mock_get("r_voodoo", &env), "1") == 0);
+    CHECK(strcmp(mock_get("r_voodoo_dither", &env), "2") == 0);
+    CHECK(strcmp(mock_get("r_voodoo_filter", &env), "0.0") == 0);
+    CHECK(strcmp(mock_get("r_voodoo_gamma", &env), "1.12") == 0);
+    CHECK(!Presets_AnyRowModifiedWithHost(PRESET_POWERVR, &h));
+
     CHECK(Presets_ApplyWithHost(PRESET_VANILLA, &h));
+    CHECK(strcmp(mock_get("r_signal_ntsc", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_display_lcd", &env), "0") == 0);
+    CHECK(strcmp(mock_get("r_display_mono", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_retro_software", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_psx", &env), "0") == 0);
     CHECK(strcmp(mock_get("r_n64", &env), "0") == 0);

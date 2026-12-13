@@ -2808,6 +2808,53 @@ static int test_crt_params_math(void)
     CHECK_NEAR(nan_p.chromatic, R_CRT_DEFAULT_CHROMATIC, 1e-6);
     CHECK_NEAR(nan_p.time_seconds, 0.0f, 1e-6);
 
+    /* REND-13 composable analog / 1998 TFT LCD / Monochrome phosphor stages. */
+    r_display_signal_params_t sig_off = R_DisplaySignal_BuildParams(
+        0, 0.75f, false, 0.45f, 0.35f, 0, 0.45f);
+    CHECK(!sig_off.active);
+    CHECK(!sig_off.needs_history);
+    CHECK(sig_off.ntsc_mode == R_SIGNAL_NTSC_OFF);
+    CHECK(sig_off.mono_mode == R_DISPLAY_MONO_OFF);
+
+    /* NTSC Composite with near-zero strength collapses cleanly to inactive. */
+    r_display_signal_params_t sig_ntsc_zero = R_DisplaySignal_BuildParams(
+        R_SIGNAL_NTSC_COMPOSITE, 0.0005f, false, 0.45f, 0.35f, 0, 0.45f);
+    CHECK(!sig_ntsc_zero.active);
+    CHECK(sig_ntsc_zero.ntsc_mode == R_SIGNAL_NTSC_OFF);
+
+    /* S-Video and NTSC Composite require no temporal history buffer. */
+    r_display_signal_params_t sig_ntsc = R_DisplaySignal_BuildParams(
+        R_SIGNAL_NTSC_COMPOSITE, 0.8f, false, 0.45f, 0.35f, 0, 0.45f);
+    CHECK(sig_ntsc.active);
+    CHECK(!sig_ntsc.needs_history);
+    CHECK(sig_ntsc.ntsc_mode == R_SIGNAL_NTSC_COMPOSITE);
+    CHECK_NEAR(sig_ntsc.ntsc_strength, 0.8f, 1e-6);
+
+    /* 1998 TFT/LCD without ghosting does not allocate history; with ghosting it does. */
+    r_display_signal_params_t sig_lcd_nohist = R_DisplaySignal_BuildParams(
+        0, 0.0f, true, 0.6f, 0.0f, 0, 0.0f);
+    CHECK(sig_lcd_nohist.active);
+    CHECK(!sig_lcd_nohist.needs_history);
+    CHECK_NEAR(sig_lcd_nohist.lcd_grid, 0.6f, 1e-6);
+
+    r_display_signal_params_t sig_lcd_hist = R_DisplaySignal_BuildParams(
+        0, 0.0f, true, 0.5f, 0.4f, 0, 0.0f);
+    CHECK(sig_lcd_hist.active);
+    CHECK(sig_lcd_hist.needs_history);
+    CHECK_NEAR(sig_lcd_hist.lcd_ghosting, 0.4f, 1e-6);
+
+    /* Monochrome Amber/Green/White clamps out-of-range & sanitizes NaN/Inf. */
+    r_display_signal_params_t sig_mono = R_DisplaySignal_BuildParams(
+        99, NAN, true, INFINITY, 5.0f, 99, -INFINITY);
+    CHECK(sig_mono.active);
+    CHECK(sig_mono.needs_history);
+    CHECK(sig_mono.ntsc_mode == R_SIGNAL_NTSC_COMPOSITE);
+    CHECK_NEAR(sig_mono.ntsc_strength, R_SIGNAL_NTSC_DEFAULT_STRENGTH, 1e-6);
+    CHECK_NEAR(sig_mono.lcd_grid, R_DISPLAY_LCD_DEFAULT_GRID, 1e-6);
+    CHECK_NEAR(sig_mono.lcd_ghosting, R_DISPLAY_LCD_MAX_GHOSTING, 1e-6);
+    CHECK(sig_mono.mono_mode == R_DISPLAY_MONO_WHITE);
+    CHECK_NEAR(sig_mono.mono_persistence, R_DISPLAY_MONO_DEFAULT_PERSIST, 1e-6);
+
     return 0;
 }
 

@@ -132,4 +132,128 @@ static inline r_crt_params_t R_Crt_BuildParams(
     return out;
 }
 
+/*
+ * Composable analog & display signal stages (REND-13):
+ *   1. NTSC Composite / S-Video YIQ chroma subsampling & dot-crawl.
+ *   2. 1998 TFT/LCD RGB subpixel triad grid, RGB666 FRC dithering, & motion ghosting.
+ *   3. Monochrome CRT phosphor (Amber P3 / Green P1 / White P4) with persistence trail.
+ * All stages compose cleanly with fnTech3's final-pass CRT and incur strictly zero
+ * overhead and zero temporal-history VRAM when disabled.
+ */
+#define R_SIGNAL_NTSC_OFF               0
+#define R_SIGNAL_NTSC_SVIDEO            1
+#define R_SIGNAL_NTSC_COMPOSITE         2
+#define R_SIGNAL_NTSC_DEFAULT_STRENGTH  0.75f
+#define R_SIGNAL_NTSC_MIN_STRENGTH      0.0f
+#define R_SIGNAL_NTSC_MAX_STRENGTH      1.0f
+
+#define R_DISPLAY_LCD_DEFAULT_GRID      0.45f
+#define R_DISPLAY_LCD_MIN_GRID          0.0f
+#define R_DISPLAY_LCD_MAX_GRID          1.0f
+#define R_DISPLAY_LCD_DEFAULT_GHOSTING  0.35f
+#define R_DISPLAY_LCD_MIN_GHOSTING      0.0f
+#define R_DISPLAY_LCD_MAX_GHOSTING      0.95f
+
+#define R_DISPLAY_MONO_OFF              0
+#define R_DISPLAY_MONO_AMBER            1
+#define R_DISPLAY_MONO_GREEN            2
+#define R_DISPLAY_MONO_WHITE            3
+#define R_DISPLAY_MONO_DEFAULT_PERSIST  0.45f
+#define R_DISPLAY_MONO_MIN_PERSIST      0.0f
+#define R_DISPLAY_MONO_MAX_PERSIST      0.95f
+
+#define R_DISPLAY_SIGNAL_ACTIVE_EPS     0.001f
+
+typedef struct {
+    int   ntsc_mode;        /* 0 = off, 1 = S-Video, 2 = NTSC Composite */
+    float ntsc_strength;    /* 0..1 */
+    bool  lcd_enabled;
+    float lcd_grid;         /* 0..1 */
+    float lcd_ghosting;     /* 0..0.95 */
+    int   mono_mode;        /* 0 = off, 1 = Amber, 2 = Green, 3 = White */
+    float mono_persistence; /* 0..0.95 */
+    bool  active;           /* true if any analog/LCD/mono stage is active */
+    bool  needs_history;    /* true if temporal LCD ghosting or phosphor persistence needs prev frame */
+} r_display_signal_params_t;
+
+static inline int R_DisplaySignal_ClampNtscMode(int mode)
+{
+    if (mode < R_SIGNAL_NTSC_OFF)
+        return R_SIGNAL_NTSC_OFF;
+    if (mode > R_SIGNAL_NTSC_COMPOSITE)
+        return R_SIGNAL_NTSC_COMPOSITE;
+    return mode;
+}
+
+static inline float R_DisplaySignal_ClampNtscStrength(float strength)
+{
+    return R_Crt_SanitizeFloat(strength, R_SIGNAL_NTSC_DEFAULT_STRENGTH,
+                               R_SIGNAL_NTSC_MIN_STRENGTH,
+                               R_SIGNAL_NTSC_MAX_STRENGTH);
+}
+
+static inline float R_DisplaySignal_ClampLcdGrid(float grid)
+{
+    return R_Crt_SanitizeFloat(grid, R_DISPLAY_LCD_DEFAULT_GRID,
+                               R_DISPLAY_LCD_MIN_GRID,
+                               R_DISPLAY_LCD_MAX_GRID);
+}
+
+static inline float R_DisplaySignal_ClampLcdGhosting(float ghosting)
+{
+    return R_Crt_SanitizeFloat(ghosting, R_DISPLAY_LCD_DEFAULT_GHOSTING,
+                               R_DISPLAY_LCD_MIN_GHOSTING,
+                               R_DISPLAY_LCD_MAX_GHOSTING);
+}
+
+static inline int R_DisplaySignal_ClampMonoMode(int mode)
+{
+    if (mode < R_DISPLAY_MONO_OFF)
+        return R_DISPLAY_MONO_OFF;
+    if (mode > R_DISPLAY_MONO_WHITE)
+        return R_DISPLAY_MONO_WHITE;
+    return mode;
+}
+
+static inline float R_DisplaySignal_ClampMonoPersistence(float persist)
+{
+    return R_Crt_SanitizeFloat(persist, R_DISPLAY_MONO_DEFAULT_PERSIST,
+                               R_DISPLAY_MONO_MIN_PERSIST,
+                               R_DISPLAY_MONO_MAX_PERSIST);
+}
+
+static inline r_display_signal_params_t R_DisplaySignal_BuildParams(
+    int ntsc_mode, float ntsc_strength,
+    bool lcd_enabled, float lcd_grid, float lcd_ghosting,
+    int mono_mode, float mono_persistence)
+{
+    r_display_signal_params_t out;
+    out.ntsc_mode = R_DisplaySignal_ClampNtscMode(ntsc_mode);
+    out.ntsc_strength = (out.ntsc_mode > R_SIGNAL_NTSC_OFF)
+        ? R_DisplaySignal_ClampNtscStrength(ntsc_strength)
+        : 0.0f;
+    if (out.ntsc_strength <= R_DISPLAY_SIGNAL_ACTIVE_EPS) {
+        out.ntsc_mode = R_SIGNAL_NTSC_OFF;
+        out.ntsc_strength = 0.0f;
+    }
+
+    out.lcd_enabled = lcd_enabled;
+    out.lcd_grid = lcd_enabled ? R_DisplaySignal_ClampLcdGrid(lcd_grid) : 0.0f;
+    out.lcd_ghosting = lcd_enabled ? R_DisplaySignal_ClampLcdGhosting(lcd_ghosting) : 0.0f;
+
+    out.mono_mode = R_DisplaySignal_ClampMonoMode(mono_mode);
+    out.mono_persistence = (out.mono_mode > R_DISPLAY_MONO_OFF)
+        ? R_DisplaySignal_ClampMonoPersistence(mono_persistence)
+        : 0.0f;
+
+    out.active = (out.ntsc_mode > R_SIGNAL_NTSC_OFF) ||
+                 out.lcd_enabled ||
+                 (out.mono_mode > R_DISPLAY_MONO_OFF);
+    out.needs_history =
+        (out.lcd_enabled && out.lcd_ghosting > R_DISPLAY_SIGNAL_ACTIVE_EPS) ||
+        (out.mono_mode > R_DISPLAY_MONO_OFF &&
+         out.mono_persistence > R_DISPLAY_SIGNAL_ACTIVE_EPS);
+    return out;
+}
+
 #endif /* RENDERER_CRT_PARAMS_H */

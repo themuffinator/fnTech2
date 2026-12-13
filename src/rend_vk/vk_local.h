@@ -286,6 +286,13 @@ typedef struct vk_context_s {
     bool linear_scene_supported;
     bool linear_scene_mips_supported;
     uint32_t linear_scene_mip_levels;
+    // REND-13: lazily-allocated single swapchain-extent previous-frame history
+    // image for temporal 1998 TFT/LCD ghosting and Monochrome phosphor trails.
+    VkImage display_history_image;
+    VkDeviceMemory display_history_memory;
+    VkImageView display_history_view;
+    VkDescriptorSet display_history_descriptor_set;
+    bool display_history_initialized;
     vk_swapchain_t swapchain;
 } vk_context_t;
 

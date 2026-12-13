@@ -523,6 +523,9 @@ def test_retro_software_psx_n64_and_fullscreen_crt_parity_contracts():
     # Presets wired into catalog, RmlUi, and classic menu.
     for enum_name, key in (
         ("PRESET_SOFTWARE", "software"),
+        ("PRESET_VERITE", "verite"),
+        ("PRESET_MYSTIQUE", "mystique"),
+        ("PRESET_POWERVR", "powervr"),
         ("PRESET_PSX", "psx"),
         ("PRESET_N64", "n64"),
     ):
@@ -531,6 +534,35 @@ def test_retro_software_psx_n64_and_fullscreen_crt_parity_contracts():
         assert f"apply_preset('{key}')" in settings_rml
         assert f"apply_preset('{key}')" in title_rml
         assert key in menu_txt
+
+    # REND-13 composable analog / 1998 TFT LCD / Monochrome phosphor stages.
+    crt_h = (REPO_ROOT / "inc" / "renderer" / "crt_params.h").read_text(encoding="utf-8")
+    vk_crt_frag = (REPO_ROOT / "src" / "rend_vk" / "shaders" / "vk_crt.frag").read_text(
+        encoding="utf-8"
+    )
+    assert "R_DisplaySignal_BuildParams" in crt_h
+    for helper in (
+        "display_ntsc_sample",
+        "display_lcd_apply",
+        "display_mono_apply",
+    ):
+        assert helper in gl_shader
+        assert helper in vk_crt_frag
+    for cvar_name in (
+        '"r_signal_ntsc"',
+        '"r_signal_ntsc_strength"',
+        '"r_display_lcd"',
+        '"r_display_lcd_grid"',
+        '"r_display_lcd_ghosting"',
+        '"r_display_mono"',
+        '"r_display_mono_persistence"',
+    ):
+        assert cvar_name in gl_main
+        assert cvar_name in vk_post
+        assert cvar_name in rml_cpp
+    assert "GL_EnsureCrtHistoryFramebuffer" in gl_tex
+    assert "VK_PostProcess_UsesDisplayHistory" in vk_post
+    assert "VK_DisplayHistoryCopy_Record" in vk_main
 
     # CRT must apply as a final post-UI full-screen pass (3D + HUD + menus + console)
     # on both OpenGL and Vulkan.

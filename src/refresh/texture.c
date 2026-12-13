@@ -1798,6 +1798,60 @@ bool GL_EnsureCrtFramebuffer(int w, int h)
     return ok;
 }
 
+static int crt_hist_fb_width;
+static int crt_hist_fb_height;
+static bool crt_hist_fb_ready;
+
+bool GL_EnsureCrtHistoryFramebuffer(int w, int h, bool *out_fresh)
+{
+    if (out_fresh)
+        *out_fresh = false;
+    if (!gl_static.use_shaders)
+        return false;
+
+    if (w <= 0 || h <= 0) {
+        if (crt_hist_fb_width || crt_hist_fb_height || crt_hist_fb_ready) {
+            GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_CRT_HIST);
+            qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 0, 0, 0,
+                          GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            qglBindFramebuffer(GL_FRAMEBUFFER, FBO_CRT_HIST);
+            qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                    GL_TEXTURE_2D, GL_NONE, 0);
+            qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+            crt_hist_fb_width = 0;
+            crt_hist_fb_height = 0;
+            crt_hist_fb_ready = false;
+        }
+        return false;
+    }
+
+    if (crt_hist_fb_ready && crt_hist_fb_width == w && crt_hist_fb_height == h)
+        return true;
+
+    GL_ClearErrors();
+    GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_CRT_HIST);
+    qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0,
+                  GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    qglBindFramebuffer(GL_FRAMEBUFFER, FBO_CRT_HIST);
+    qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                            GL_TEXTURE_2D, TEXNUM_PP_CRT_HIST, 0);
+    bool ok = GL_CheckFramebufferStatus(true, "FBO_CRT_HIST", w, h,
+                                        GL_RGBA, GL_UNSIGNED_BYTE, GL_RGBA8);
+    qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    crt_hist_fb_width = ok ? w : 0;
+    crt_hist_fb_height = ok ? h : 0;
+    crt_hist_fb_ready = ok;
+    if (ok && out_fresh)
+        *out_fresh = true;
+    return ok;
+}
+
 static void GL_InitDepthTexture(int w, int h, GLenum internal_format, GLenum format, GLenum type)
 {
     if (w <= 0 || h <= 0) {
@@ -2792,6 +2846,9 @@ void GL_InitImages(void)
     crt_fb_width = 0;
     crt_fb_height = 0;
     crt_fb_ready = false;
+    crt_hist_fb_width = 0;
+    crt_hist_fb_height = 0;
+    crt_hist_fb_ready = false;
     gl_exposure_alloc_w = 0;
     gl_exposure_alloc_format = 0;
     gl_bloom_alloc_format = 0;
@@ -2952,6 +3009,9 @@ void GL_ShutdownImages(void)
     crt_fb_width = 0;
     crt_fb_height = 0;
     crt_fb_ready = false;
+    crt_hist_fb_width = 0;
+    crt_hist_fb_height = 0;
+    crt_hist_fb_ready = false;
     gl_exposure_alloc_w = 0;
     gl_exposure_alloc_format = 0;
     gl_bloom_alloc_format = 0;
