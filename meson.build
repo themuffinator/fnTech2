@@ -508,6 +508,80 @@ endif
 add_project_arguments(common_args, language: 'c')
 add_project_link_arguments(common_link_args, language: 'c')
 
+if cc.get_id() == 'msvc' or cpp.get_id() == 'msvc'
+  if cc.get_id() == 'msvc' and cpp.get_id() == 'msvc'
+    cc_ver_parts = cc.version().split('.')
+    cpp_ver_parts = cpp.version().split('.')
+    if cc_ver_parts.length() >= 2 and cpp_ver_parts.length() >= 2
+      cc_mm = cc_ver_parts[0] + '.' + cc_ver_parts[1]
+      cpp_mm = cpp_ver_parts[0] + '.' + cpp_ver_parts[1]
+      if cc_mm != cpp_mm
+        error(
+          'MSVC C/C++ compiler mismatch: C is ' + cc.version()
+          + ' but C++ is ' + cpp.version()
+          + '. Activate a single consistent Visual Studio environment and run "meson setup --wipe <builddir>".'
+        )
+      endif
+    endif
+  endif
+
+  msvc_ref = cc.get_id() == 'msvc' ? cc : cpp
+  msvc_ver_parts = msvc_ref.version().split('.')
+  if msvc_ver_parts.length() >= 2
+    msvc_major_minor = msvc_ver_parts[0] + '.' + msvc_ver_parts[1]
+    msvc_msc_ver = (msvc_ver_parts[0].to_int() * 100 + msvc_ver_parts[1].to_int()).to_string()
+
+    # Catch reconfigure/regenerate attempts invoked from a different VS shell
+    # (Meson caches cc.version() in coredata.dat across --reconfigure).
+    msvc_cmd = msvc_ref.cmd_array()
+    if msvc_cmd.length() == 1 and (msvc_cmd[0].to_lower().endswith('cl') or msvc_cmd[0].to_lower().endswith('cl.exe'))
+      cl_probe = run_command(msvc_cmd[0], check: false)
+      cl_banner = (cl_probe.stderr() + '\n' + cl_probe.stdout()).strip()
+      if cl_banner != '' and not cl_banner.contains(msvc_major_minor + '.')
+        cl_first_line = cl_banner.split('\n')[0].strip()
+        error(
+          'MSVC toolset mismatch: this build directory was configured with MSVC ' + msvc_ref.version()
+          + ', but the active compiler is "' + cl_first_line
+          + '". Activate the matching Visual Studio environment (or use .vscode/build-release.ps1) '
+          + 'or reconfigure cleanly with "meson setup --wipe <builddir>".'
+        )
+      endif
+    endif
+
+    msvc_arch_macro = '_M_X64'
+    msvc_arch_name = 'x64'
+    if host_machine.cpu_family() == 'x86'
+      msvc_arch_macro = '_M_IX86'
+      msvc_arch_name = 'x86'
+    elif host_machine.cpu_family() == 'aarch64'
+      msvc_arch_macro = '_M_ARM64'
+      msvc_arch_name = 'arm64'
+    elif host_machine.cpu_family() == 'arm'
+      msvc_arch_macro = '_M_ARM'
+      msvc_arch_name = 'arm'
+    endif
+
+    msvc_guard_conf = configuration_data()
+    msvc_guard_conf.set('FNTECH2_CONFIGURED_MSC_VER', msvc_msc_ver)
+    msvc_guard_conf.set('FNTECH2_CONFIGURED_MSVC_VERSION', msvc_ref.version())
+    msvc_guard_conf.set('FNTECH2_CONFIGURED_MSC_ARCH', msvc_arch_name)
+    msvc_guard_conf.set('FNTECH2_CONFIGURED_MSC_ARCH_MACRO', msvc_arch_macro)
+
+    configure_file(
+      input: 'inc/common/msvc_toolset_guard.h.in',
+      output: 'msvc_toolset_guard.h',
+      configuration: msvc_guard_conf,
+    )
+    msvc_guard_arg = '/FI' + (meson.current_build_dir() / 'msvc_toolset_guard.h')
+    if cc.get_id() == 'msvc'
+      add_project_arguments(msvc_guard_arg, language: 'c')
+    endif
+    if cpp.get_id() == 'msvc'
+      add_project_arguments(msvc_guard_arg, language: 'cpp')
+    endif
+  endif
+endif
+
 bot_cpp_args = ['-DHAVE_CONFIG_H']
 if win32
   bot_cpp_args += '-D_USE_MATH_DEFINES'

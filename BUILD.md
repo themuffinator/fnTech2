@@ -120,13 +120,13 @@ python scripts/package_release.py unified-windows \
   --checksums dist/SHA256SUMS.txt
 ```
 
-## Quick start on Windows (Visual Studio 2022)
+## Quick start on Windows (Visual Studio)
 
-Install Visual Studio 2022 with the **Desktop development with C++** workload,
-Python 3, Meson (`>= 1.10.0`), and Ninja. Optionally install NASM if building
-SIMD-accelerated `libjpeg-turbo`.
+Install Visual Studio 2022 (`17.x`) or Visual Studio 2026 (`18.x`) with the
+**Desktop development with C++** workload, Python 3, Meson (`>= 1.10.0`), and
+Ninja. Optionally install NASM if building SIMD-accelerated `libjpeg-turbo`.
 
-From an **x64 Native Tools Command Prompt for VS 2022** (or **x86 Native Tools
+From a matching **x64 Native Tools Command Prompt** (or **x86 Native Tools
 Command Prompt** for `win32-dev`) at the repository root:
 
 ```bat
@@ -134,6 +134,20 @@ meson setup meson/build/win64-dev --buildtype=debugoptimized --wrap-mode=forcefa
 meson compile -C meson/build/win64-dev
 meson test -C meson/build/win64-dev
 ```
+
+> [!IMPORTANT]
+> **Keep one MSVC toolset per build directory.** Visual Studio 2022 (`17.14`,
+> MSVC `19.44`) and Visual Studio 2026 (`18.x`, MSVC `19.50`) cannot be mixed in
+> the same Meson build directory: linking objects compiled with a newer MSVC STL
+> (for example `libfntech2_bot.a` emitting `__std_unique_4` under MSVC `19.50`)
+> against an older Visual Studio `msvcprt.lib` fails with `LNK2019`. fnTech2
+> enforces a compile-time and link-time `_MSC_VER` guard (`msvc_toolset_guard.h`)
+> to reject mismatched shells immediately. Always compile with the same Visual
+> Studio prompt that configured the directory, run `meson setup --wipe <builddir>`
+> when switching Visual Studio versions, or use `.vscode/build-release.ps1`
+> (which defaults to the latest stable Visual Studio for fresh directories,
+> automatically matches an existing directory's configured toolset in `-Toolset auto`
+> mode, and performs a clean `--wipe` when switching `-Toolset`).
 
 Run the Python source and documentation contract suite:
 
