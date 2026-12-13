@@ -224,9 +224,29 @@ typedef struct {
     int         width;
     int         height;
     vidFlags_t  flags;
+    int         phys_width;
+    int         phys_height;
+    int         crop_x;
+    int         crop_y;
 } refcfg_t;
 
 extern refcfg_t r_config;
+
+static inline int R_PhysicalWidth(void)
+{
+    return r_config.phys_width > 0 ? r_config.phys_width : r_config.width;
+}
+
+static inline int R_PhysicalHeight(void)
+{
+    return r_config.phys_height > 0 ? r_config.phys_height : r_config.height;
+}
+
+static inline bool R_CropActive(void)
+{
+    return (r_config.crop_x > 0 || r_config.crop_y > 0) &&
+           r_config.width > 0 && r_config.height > 0;
+}
 
 typedef enum {
     IF_NONE             = 0,

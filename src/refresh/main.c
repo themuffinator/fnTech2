@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
  */
 
 #include "gl.h"
+#include "common/aspect.h"
 #include "common/game_profile.h"
 #include "common/mem_budget.h"
 #include "common/relight.h"
@@ -2030,13 +2031,23 @@ static void GL_DrawCrtEndFrame(void) {
   }
   const bool hist_valid = hist_ready && !hist_fresh;
 
+  const int phys_h = R_PhysicalHeight();
+  const int gl_crop_y = phys_h - (r_config.crop_y + r_config.height);
+
   GL_Setup2D();
+  qglDisable(GL_SCISSOR_TEST);
   qglBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
   qglBindFramebuffer(GL_DRAW_FRAMEBUFFER, FBO_CRT);
-  qglBlitFramebuffer(0, 0, r_config.width, r_config.height,
+  qglBlitFramebuffer(r_config.crop_x, gl_crop_y,
+                     r_config.crop_x + r_config.width,
+                     gl_crop_y + r_config.height,
                      0, 0, r_config.width, r_config.height,
                      GL_COLOR_BUFFER_BIT, GL_NEAREST);
   qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+  if (R_CropActive()) {
+    qglEnable(GL_SCISSOR_TEST);
+    qglScissor(r_config.crop_x, gl_crop_y, r_config.width, r_config.height);
+  }
 
   GL_SetCrtUniforms(r_config.width, r_config.height, &crt, &sig, hist_valid);
   GL_ForceTexture(TMU_TEXTURE, TEXNUM_PP_CRT);
@@ -2044,12 +2055,19 @@ static void GL_DrawCrtEndFrame(void) {
   GL_PostProcess(GLS_CRT, 0, 0, r_config.width, r_config.height);
 
   if (hist_ready) {
+    qglDisable(GL_SCISSOR_TEST);
     qglBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     qglBindFramebuffer(GL_DRAW_FRAMEBUFFER, FBO_CRT_HIST);
-    qglBlitFramebuffer(0, 0, r_config.width, r_config.height,
+    qglBlitFramebuffer(r_config.crop_x, gl_crop_y,
+                       r_config.crop_x + r_config.width,
+                       gl_crop_y + r_config.height,
                        0, 0, r_config.width, r_config.height,
                        GL_COLOR_BUFFER_BIT, GL_NEAREST);
     qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (R_CropActive()) {
+      qglEnable(GL_SCISSOR_TEST);
+      qglScissor(r_config.crop_x, gl_crop_y, r_config.width, r_config.height);
+    }
   }
   gl_display_signal_frame++;
 }
@@ -2828,18 +2846,27 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   GL_UpdatePostFxUniforms((pp_flags & PP_BLOOM) != 0);
 
   GLuint base_tex = TEXNUM_PP_SCENE;
-
+  const bool bloom_built = (pp_flags & PP_BLOOM) != 0 &&
+      (gls.u_block.postfx_bloom[2] > 0.0f || gl_showbloom->integer != 0);
+  const bool run_offscreen_postfx = (pp_flags & PP_DOF) != 0 || bloom_built ||
+      (gl_hdr && gl_hdr->integer && gl_hdr_auto && gl_hdr_auto->integer);
+  if (run_offscreen_postfx && draw.scissor) {
+    /* Offscreen post-processing FBOs start at (0,0) and must not be clipped by
+     * the screen-space 4:3 crop scissor. */
+    qglDisable(GL_SCISSOR_TEST);
+    draw.scissor = false;
+  }
   if (pp_flags & PP_DOF) {
     GL_DrawDof(FBO_POST);
     base_tex = TEXNUM_PP_POST;
   }
-
-  const bool bloom_built = (pp_flags & PP_BLOOM) != 0 &&
-      (gls.u_block.postfx_bloom[2] > 0.0f || gl_showbloom->integer != 0);
   if (bloom_built)
     GL_BuildBloom();
 
   GL_UpdateAutoExposure();
+
+  if (run_offscreen_postfx)
+    GL_Setup2D();
 
   if (pp_flags & (PP_BLOOM | PP_WATERWARP | PP_DOF | PP_RESCALE | PP_REFRACT |
                   PP_POSTFX))
@@ -2878,6 +2905,14 @@ void GL_R_BeginFrame(void) {
 
   if (gl_finish->integer)
     qglFinish();
+
+  if (R_CropActive()) {
+    qglDisable(GL_SCISSOR_TEST);
+    qglViewport(0, 0, R_PhysicalWidth(), R_PhysicalHeight());
+    qglClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    qglClear(GL_COLOR_BUFFER_BIT);
+    qglClearColor(Vector4Unpack(gl_static.clearcolor));
+  }
 
   GL_Setup2D();
 
@@ -4362,8 +4397,14 @@ void GL_R_ModeChanged(int width, int height, int flags) {
   if (qglFenceSync)
     flags |= QVF_VIDEOSYNC;
 
-  r_config.width = width;
-  r_config.height = height;
+  const bool crop_43 = Cvar_VariableInteger("r_crop_43") != 0;
+  const aspect_crop_rect_t crop = Aspect_CalcCrop43(width, height, crop_43);
+  r_config.phys_width = width;
+  r_config.phys_height = height;
+  r_config.width = crop.width;
+  r_config.height = crop.height;
+  r_config.crop_x = crop.x;
+  r_config.crop_y = crop.y;
   r_config.flags = flags;
 
   if (r_overBrightBits) {

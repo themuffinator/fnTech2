@@ -60,3 +60,17 @@ int Aspect_CalcAutoScale(int width, int height, int dpi_scale);
 // (clamped to [1, 10]) while capping the effective scale so the virtual canvas remains
 // at least ASPECT_UI_MIN_WIDTH x ASPECT_UI_MIN_HEIGHT.
 float Aspect_ClampScale(int width, int height, int dpi_scale, float requested_scale);
+
+typedef struct {
+    int  x;
+    int  y;
+    int  width;
+    int  height;
+    bool active;
+} aspect_crop_rect_t;
+
+// Compute a centered 4:3 active viewport rectangle inside a physical drawable of
+// (phys_w, phys_h). Pillarboxes widescreen displays (aspect > 4:3), letterboxes
+// tall/portrait displays (aspect < 4:3), and leaves exact 4:3 or disabled modes
+// uncropped with active == false.
+aspect_crop_rect_t Aspect_CalcCrop43(int phys_w, int phys_h, bool enable_43);

@@ -26,6 +26,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "vk_shadow.h"
 #include "vk_ui.h"
 #include "vk_world.h"
+#include "common/aspect.h"
 #include "common/game_profile.h"
 #include "common/jobs.h"
 #include "common/utils.h"
@@ -3020,6 +3021,81 @@ static void VK_DestroyDisplayHistoryResources(vk_context_t *ctx)
     ctx->display_history_initialized = false;
 }
 
+static VkExtent2D VK_ActiveExtent(const vk_context_t *ctx)
+{
+    VkExtent2D swap = ctx ? ctx->swapchain.extent : (VkExtent2D){ 1, 1 };
+    if (!swap.width) {
+        swap.width = 1;
+    }
+    if (!swap.height) {
+        swap.height = 1;
+    }
+    if (R_CropActive() && r_config.width > 0 && r_config.height > 0) {
+        VkExtent2D active = {
+            .width = min((uint32_t)r_config.width, swap.width),
+            .height = min((uint32_t)r_config.height, swap.height),
+        };
+        if (active.width > 0 && active.height > 0) {
+            return active;
+        }
+    }
+    return swap;
+}
+
+static void VK_RecordCropBarsClear(VkCommandBuffer cmd, const VkExtent2D *extent)
+{
+    if (!cmd || !extent || !R_CropActive()) {
+        return;
+    }
+    const int sw = (int)extent->width;
+    const int sh = (int)extent->height;
+    const int cx = max(0, min(r_config.crop_x, sw));
+    const int cy = max(0, min(r_config.crop_y, sh));
+    const int cr = max(cx, min(cx + r_config.width, sw));
+    const int cb = max(cy, min(cy + r_config.height, sh));
+
+    VkClearRect rects[4];
+    uint32_t rect_count = 0;
+    if (cx > 0 && sh > 0) {
+        rects[rect_count++] = (VkClearRect){
+            .rect = { { 0, 0 }, { (uint32_t)cx, (uint32_t)sh } },
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        };
+    }
+    if (cr < sw && sh > 0) {
+        rects[rect_count++] = (VkClearRect){
+            .rect = { { cr, 0 }, { (uint32_t)(sw - cr), (uint32_t)sh } },
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        };
+    }
+    if (cy > 0 && cr > cx) {
+        rects[rect_count++] = (VkClearRect){
+            .rect = { { cx, 0 }, { (uint32_t)(cr - cx), (uint32_t)cy } },
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        };
+    }
+    if (cb < sh && cr > cx) {
+        rects[rect_count++] = (VkClearRect){
+            .rect = { { cx, cb }, { (uint32_t)(cr - cx), (uint32_t)(sh - cb) } },
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        };
+    }
+    if (!rect_count) {
+        return;
+    }
+
+    VkClearAttachment clear_att = {
+        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+        .colorAttachment = 0,
+        .clearValue = { .color = { .float32 = { 0.0f, 0.0f, 0.0f, 1.0f } } },
+    };
+    vkCmdClearAttachments(cmd, 1, &clear_att, rect_count, rects);
+}
+
 static bool VK_CreateDisplayHistoryResources(vk_context_t *ctx)
 {
     if (!ctx || !ctx->device || !ctx->swapchain.extent.width ||
@@ -3028,13 +3104,14 @@ static bool VK_CreateDisplayHistoryResources(vk_context_t *ctx)
     }
     VK_DestroyDisplayHistoryResources(ctx);
 
+    const VkExtent2D active_extent = VK_ActiveExtent(ctx);
     VkImageCreateInfo image_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
         .format = ctx->swapchain.format,
         .extent = {
-            .width = ctx->swapchain.extent.width,
-            .height = ctx->swapchain.extent.height,
+            .width = active_extent.width,
+            .height = active_extent.height,
             .depth = 1,
         },
         .mipLevels = 1,
@@ -3647,13 +3724,14 @@ static bool VK_CreateLiquidSceneResources(vk_context_t *ctx)
     }
 
     VkResult result = VK_SUCCESS;
+    const VkExtent2D active_extent = VK_ActiveExtent(ctx);
     VkImageCreateInfo image_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
         .format = ctx->swapchain.format,
         .extent = {
-            .width = ctx->swapchain.extent.width,
-            .height = ctx->swapchain.extent.height,
+            .width = active_extent.width,
+            .height = active_extent.height,
             .depth = 1,
         },
         .mipLevels = 1,
@@ -4133,8 +4211,9 @@ static bool VK_CreateSwapchain(uint32_t width, uint32_t height)
     ctx->scene_extent = extent;
     ctx->scene_format = chosen_format.format;
     ctx->scene_is_float = false;
-    VK_UpdateResolutionScale((int)extent.width, (int)extent.height);
-    const VkExtent2D scaled_extent = VK_ResolutionScaleExtent(extent);
+    const VkExtent2D active_extent = VK_ActiveExtent(ctx);
+    VK_UpdateResolutionScale((int)active_extent.width, (int)active_extent.height);
+    const VkExtent2D scaled_extent = VK_ResolutionScaleExtent(active_extent);
     const bool scale_requested = scaled_extent.width != extent.width ||
         scaled_extent.height != extent.height;
     if (((vk_hdr_startup && vk_hdr_startup->integer) ||
@@ -5530,8 +5609,40 @@ static bool VK_BlitScaledSceneToPresentation(VkCommandBuffer cmd,
                          0, NULL, 0, NULL, q_countof(pre_barriers),
                          pre_barriers);
 
-    if (ctx->scene_extent.width == ctx->swapchain.extent.width &&
-        ctx->scene_extent.height == ctx->swapchain.extent.height) {
+    const bool cropped = R_CropActive();
+    const VkExtent2D active_extent = VK_ActiveExtent(ctx);
+    const int32_t dst_x = cropped
+        ? max(0, min(r_config.crop_x,
+                     (int32_t)ctx->swapchain.extent.width - (int32_t)active_extent.width))
+        : 0;
+    const int32_t dst_y = cropped
+        ? max(0, min(r_config.crop_y,
+                     (int32_t)ctx->swapchain.extent.height - (int32_t)active_extent.height))
+        : 0;
+
+    if (cropped) {
+        const VkClearColorValue black = { .float32 = { 0.0f, 0.0f, 0.0f, 1.0f } };
+        const VkImageSubresourceRange range = {
+            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .levelCount = 1,
+            .layerCount = 1,
+        };
+        vkCmdClearColorImage(cmd, presentation_image,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                             &black, 1, &range);
+        VkImageMemoryBarrier clear_barrier = VK_MakeColorImageBarrier(
+            presentation_image,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_TRANSFER_WRITE_BIT);
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                             0, NULL, 0, NULL, 1, &clear_barrier);
+    }
+
+    if (ctx->scene_extent.width == active_extent.width &&
+        ctx->scene_extent.height == active_extent.height) {
         VkImageCopy copy = {
             .srcSubresource = {
                 .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
@@ -5541,9 +5652,10 @@ static bool VK_BlitScaledSceneToPresentation(VkCommandBuffer cmd,
                 .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
                 .layerCount = 1,
             },
+            .dstOffset = { dst_x, dst_y, 0 },
             .extent = {
-                .width = ctx->scene_extent.width,
-                .height = ctx->scene_extent.height,
+                .width = active_extent.width,
+                .height = active_extent.height,
                 .depth = 1,
             },
         };
@@ -5567,9 +5679,9 @@ static bool VK_BlitScaledSceneToPresentation(VkCommandBuffer cmd,
                 .layerCount = 1,
             },
             .dstOffsets = {
-                { 0, 0, 0 },
-                { (int32_t)ctx->swapchain.extent.width,
-                  (int32_t)ctx->swapchain.extent.height, 1 },
+                { dst_x, dst_y, 0 },
+                { dst_x + (int32_t)active_extent.width,
+                  dst_y + (int32_t)active_extent.height, 1 },
             },
         };
         vkCmdBlitImage(cmd, frame->linear_scene_image,
@@ -5813,6 +5925,15 @@ static void VK_SceneCopy_Record(VkCommandBuffer cmd, uint32_t image_index)
                          0, NULL, 0, NULL, q_countof(pre_barriers),
                          pre_barriers);
 
+    const VkExtent2D active_extent = VK_ActiveExtent(ctx);
+    const int32_t src_x = R_CropActive()
+        ? max(0, min(r_config.crop_x,
+                     (int32_t)ctx->swapchain.extent.width - (int32_t)active_extent.width))
+        : 0;
+    const int32_t src_y = R_CropActive()
+        ? max(0, min(r_config.crop_y,
+                     (int32_t)ctx->swapchain.extent.height - (int32_t)active_extent.height))
+        : 0;
     VkImageCopy copy = {
         .srcSubresource = {
             .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
@@ -5820,6 +5941,7 @@ static void VK_SceneCopy_Record(VkCommandBuffer cmd, uint32_t image_index)
             .baseArrayLayer = 0,
             .layerCount = 1,
         },
+        .srcOffset = { src_x, src_y, 0 },
         .dstSubresource = {
             .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
             .mipLevel = 0,
@@ -5827,8 +5949,8 @@ static void VK_SceneCopy_Record(VkCommandBuffer cmd, uint32_t image_index)
             .layerCount = 1,
         },
         .extent = {
-            .width = ctx->swapchain.extent.width,
-            .height = ctx->swapchain.extent.height,
+            .width = active_extent.width,
+            .height = active_extent.height,
             .depth = 1,
         },
     };
@@ -5889,6 +6011,15 @@ static void VK_DisplayHistoryCopy_Record(VkCommandBuffer cmd, uint32_t image_ind
                          0, NULL, 0, NULL, q_countof(pre_barriers),
                          pre_barriers);
 
+    const VkExtent2D active_extent = VK_ActiveExtent(ctx);
+    const int32_t src_x = R_CropActive()
+        ? max(0, min(r_config.crop_x,
+                     (int32_t)ctx->swapchain.extent.width - (int32_t)active_extent.width))
+        : 0;
+    const int32_t src_y = R_CropActive()
+        ? max(0, min(r_config.crop_y,
+                     (int32_t)ctx->swapchain.extent.height - (int32_t)active_extent.height))
+        : 0;
     VkImageCopy copy = {
         .srcSubresource = {
             .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
@@ -5896,6 +6027,7 @@ static void VK_DisplayHistoryCopy_Record(VkCommandBuffer cmd, uint32_t image_ind
             .baseArrayLayer = 0,
             .layerCount = 1,
         },
+        .srcOffset = { src_x, src_y, 0 },
         .dstSubresource = {
             .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
             .mipLevel = 0,
@@ -5903,8 +6035,8 @@ static void VK_DisplayHistoryCopy_Record(VkCommandBuffer cmd, uint32_t image_ind
             .layerCount = 1,
         },
         .extent = {
-            .width = ctx->swapchain.extent.width,
-            .height = ctx->swapchain.extent.height,
+            .width = active_extent.width,
+            .height = active_extent.height,
             .depth = 1,
         },
     };
@@ -6624,6 +6756,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
                 },
             };
             vkCmdBeginRenderPass(cmd, &final_info, VK_SUBPASS_CONTENTS_INLINE);
+            VK_RecordCropBarsClear(cmd, &ctx->swapchain.extent);
             VK_PostProcess_RecordFinal(
                 cmd, &ctx->swapchain.extent,
                 direct_linear_presentation
@@ -6651,6 +6784,7 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             .pClearValues = overlay_clear_values,
         };
         vkCmdBeginRenderPass(cmd, &ui_overlay_info, VK_SUBPASS_CONTENTS_INLINE);
+        VK_RecordCropBarsClear(cmd, &ctx->swapchain.extent);
         if (!vk_draw_ui || vk_draw_ui->integer) {
             VK_UI_Record(cmd, &ctx->swapchain.extent);
         }
@@ -6776,7 +6910,7 @@ static bool VK_RecreateSceneTargets(void)
     }
 
     const VkExtent2D requested_extent =
-        VK_ResolutionScaleExtent(ctx->swapchain.extent);
+        VK_ResolutionScaleExtent(VK_ActiveExtent(ctx));
     if (requested_extent.width == ctx->scene_extent.width &&
         requested_extent.height == ctx->scene_extent.height) {
         return true;
@@ -6787,7 +6921,7 @@ static bool VK_RecreateSceneTargets(void)
     // extent-only target refresh.
     if (!ctx->frames[0].linear_scene_image) {
         vk_state.swapchain_dirty = true;
-        return VK_RecreateSwapchain(r_config.width, r_config.height);
+        return VK_RecreateSwapchain(R_PhysicalWidth(), R_PhysicalHeight());
     }
 
     if (!VK_WaitForSubmittedFrames(
@@ -6814,7 +6948,7 @@ static bool VK_RecreateSceneTargets(void)
         !VK_CreateLinearSceneFramebuffers(ctx)) {
         Com_WPrintf("Vulkan: scaled scene target refresh failed; rebuilding the full swapchain.\n");
         vk_state.swapchain_dirty = true;
-        return VK_RecreateSwapchain(r_config.width, r_config.height);
+        return VK_RecreateSwapchain(R_PhysicalWidth(), R_PhysicalHeight());
     }
 
     // Authored bloom remains optional, but when supported its extent follows
@@ -7404,7 +7538,7 @@ static bool VK_R_Init(bool total)
             }
             vk_state.media_shutdown = false;
             vk_state.swapchain_dirty = true;
-            if (!VK_RecreateSwapchain(r_config.width, r_config.height)) {
+            if (!VK_RecreateSwapchain(R_PhysicalWidth(), R_PhysicalHeight())) {
                 vk_state.swapchain_dirty = true;
             }
         } else {
@@ -7536,7 +7670,7 @@ static bool VK_R_Init(bool total)
     vk_state.swapchain_dirty = true;
     VK_UpdateHwCaps();
 
-    if (!VK_RecreateSwapchain(r_config.width, r_config.height)) {
+    if (!VK_RecreateSwapchain(R_PhysicalWidth(), R_PhysicalHeight())) {
         vk_state.swapchain_dirty = true;
     }
 
@@ -8265,13 +8399,14 @@ static void VK_R_BeginFrame(void)
     if (!vk_state.initialized || vk_state.device_lost)
         return;
 
-    VK_UpdateResolutionScale(r_config.width, r_config.height);
     vk_context_t *ctx = &vk_state.ctx;
+    const VkExtent2D active_extent = VK_ActiveExtent(ctx);
+    VK_UpdateResolutionScale((int)active_extent.width, (int)active_extent.height);
     const VkExtent2D requested_scene_extent =
-        VK_ResolutionScaleExtent(ctx->swapchain.extent);
+        VK_ResolutionScaleExtent(active_extent);
 
     if (vk_state.swapchain_dirty || vk_state.surface_lost) {
-        if (!VK_RecreateSwapchain(r_config.width, r_config.height))
+        if (!VK_RecreateSwapchain(R_PhysicalWidth(), R_PhysicalHeight()))
             return;
     } else if (ctx->swapchain.handle && ctx->scene_offscreen_supported &&
                (requested_scene_extent.width != ctx->scene_extent.width ||
@@ -8309,7 +8444,7 @@ static void VK_R_EndFrame(void)
     VK_FinishPendingThreadedFrame();
 
     if (vk_state.swapchain_dirty || vk_state.surface_lost) {
-        if (!VK_RecreateSwapchain(r_config.width, r_config.height))
+        if (!VK_RecreateSwapchain(R_PhysicalWidth(), R_PhysicalHeight()))
             return;
     }
 
@@ -8345,8 +8480,14 @@ static void VK_R_EndFrame(void)
 static void VK_R_ModeChanged(int width, int height, int flags)
 {
     VK_DiscardPendingThreadedFrame();
-    r_config.width = width;
-    r_config.height = height;
+    const bool crop_43 = Cvar_VariableInteger("r_crop_43") != 0;
+    const aspect_crop_rect_t crop = Aspect_CalcCrop43(width, height, crop_43);
+    r_config.phys_width = width;
+    r_config.phys_height = height;
+    r_config.width = crop.width;
+    r_config.height = crop.height;
+    r_config.crop_x = crop.x;
+    r_config.crop_y = crop.y;
     r_config.flags = flags;
 
     if (!vk_state.initialized || vk_state.device_lost)

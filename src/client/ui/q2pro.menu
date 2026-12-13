@@ -73,6 +73,7 @@ begin video
     displaydevice "monitor" vid_display
     values "video mode" vid_fullscreen windowed $$vid_modelist
     values "fov scaling" cl_adjustfov "fixed hor" "hor+/vert+" "fixed vert"
+    toggle "4:3 screen crop" r_crop_43
     pairs "vertical sync" gl_swapinterval Off 0 On 1 Adaptive -1
     pairs "anti-aliasing" gl_multisamples no 0 "2x MSAA" 2 "4x MSAA" 4 "8x MSAA" 8
     pairs "resolution scale" gl_resolution_scale "50%" 0.5 "75%" 0.75 "100% (Native)" 1.0 "125%" 1.25 "150% (SSAA)" 1.5 "200% (SSAA)" 2.0

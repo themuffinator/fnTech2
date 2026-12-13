@@ -294,6 +294,94 @@ static int test_ui_auto_scale_and_clamp(void)
     return 0;
 }
 
+static int test_crop_43_geometry(void)
+{
+    // Disabled crop is an exact identity no-op for any valid resolution
+    aspect_crop_rect_t off = Aspect_CalcCrop43(1920, 1080, false);
+    CHECK(!off.active);
+    CHECK(off.x == 0 && off.y == 0);
+    CHECK(off.width == 1920 && off.height == 1080);
+
+    // 16:9 widescreen -> exact centered pillarbox
+    aspect_crop_rect_t hd1080 = Aspect_CalcCrop43(1920, 1080, true);
+    CHECK(hd1080.active);
+    CHECK(hd1080.x == 240 && hd1080.y == 0);
+    CHECK(hd1080.width == 1440 && hd1080.height == 1080);
+
+    aspect_crop_rect_t hd720 = Aspect_CalcCrop43(1280, 720, true);
+    CHECK(hd720.active);
+    CHECK(hd720.x == 160 && hd720.y == 0);
+    CHECK(hd720.width == 960 && hd720.height == 720);
+
+    aspect_crop_rect_t qhd540 = Aspect_CalcCrop43(960, 540, true);
+    CHECK(qhd540.active);
+    CHECK(qhd540.x == 120 && qhd540.y == 0);
+    CHECK(qhd540.width == 720 && qhd540.height == 540);
+
+    // 16:10 widescreen (Steam Deck 1280x800) -> pillarbox
+    aspect_crop_rect_t deck = Aspect_CalcCrop43(1280, 800, true);
+    CHECK(deck.active);
+    CHECK(deck.y == 0 && deck.height == 800);
+    CHECK(deck.width == 1067);
+    CHECK(deck.x == 106);
+
+    // 21:9 & 32:9 ultrawide -> pillarbox
+    aspect_crop_rect_t uw21 = Aspect_CalcCrop43(2560, 1080, true);
+    CHECK(uw21.active);
+    CHECK(uw21.x == 560 && uw21.y == 0);
+    CHECK(uw21.width == 1440 && uw21.height == 1080);
+
+    aspect_crop_rect_t uw32 = Aspect_CalcCrop43(3840, 1080, true);
+    CHECK(uw32.active);
+    CHECK(uw32.x == 1200 && uw32.y == 0);
+    CHECK(uw32.width == 1440 && uw32.height == 1080);
+
+    // Exact 4:3 resolutions -> no crop bars needed (active == false)
+    static const struct { int w; int h; } exact_43[] = {
+        { 640, 480 }, { 800, 600 }, { 1024, 768 }, { 1600, 1200 },
+    };
+    for (size_t i = 0; i < sizeof(exact_43) / sizeof(exact_43[0]); i++) {
+        aspect_crop_rect_t r = Aspect_CalcCrop43(exact_43[i].w, exact_43[i].h, true);
+        CHECK(!r.active);
+        CHECK(r.x == 0 && r.y == 0);
+        CHECK(r.width == exact_43[i].w && r.height == exact_43[i].h);
+    }
+
+    // Narrower than 4:3 (5:4, 1:1, portrait) -> exact centered letterbox
+    aspect_crop_rect_t sxga = Aspect_CalcCrop43(1280, 1024, true);
+    CHECK(sxga.active);
+    CHECK(sxga.x == 0 && sxga.y == 32);
+    CHECK(sxga.width == 1280 && sxga.height == 960);
+
+    aspect_crop_rect_t sq = Aspect_CalcCrop43(1080, 1080, true);
+    CHECK(sq.active);
+    CHECK(sq.x == 0 && sq.y == 135);
+    CHECK(sq.width == 1080 && sq.height == 810);
+
+    aspect_crop_rect_t port = Aspect_CalcCrop43(600, 900, true);
+    CHECK(port.active);
+    CHECK(port.x == 0 && port.y == 225);
+    CHECK(port.width == 600 && port.height == 450);
+
+    // Odd / non-divisible dimensions stay strictly inside physical bounds
+    aspect_crop_rect_t laptop = Aspect_CalcCrop43(1366, 768, true);
+    CHECK(laptop.active);
+    CHECK(laptop.x >= 0 && laptop.y == 0);
+    CHECK(laptop.width == 1024 && laptop.height == 768);
+    CHECK(laptop.x + laptop.width <= 1366);
+
+    // Degenerate / non-positive dimensions stay safe
+    aspect_crop_rect_t zero = Aspect_CalcCrop43(0, 0, true);
+    CHECK(!zero.active && zero.x == 0 && zero.y == 0);
+    CHECK(zero.width == 0 && zero.height == 0);
+
+    aspect_crop_rect_t neg = Aspect_CalcCrop43(-1920, 1080, true);
+    CHECK(!neg.active && neg.x == 0 && neg.y == 0);
+    CHECK(neg.width == 0 && neg.height == 0);
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_fov_reference_values())
@@ -301,6 +389,8 @@ int main(void)
     if (test_fov_aspect_invariants_and_clamping())
         return 1;
     if (test_ui_auto_scale_and_clamp())
+        return 1;
+    if (test_crop_43_geometry())
         return 1;
 
     printf("aspect_tests: all tests passed\n");

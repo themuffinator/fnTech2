@@ -1331,35 +1331,37 @@ int IMG_ReadPixels(screenshot_t *s)
 {
     int format = gl_config.ver_es ? GL_RGBA : GL_RGB;
     int align = 4, bpp = format == GL_RGBA ? 4 : 3;
+    const int read_w = R_PhysicalWidth();
+    const int read_h = R_PhysicalHeight();
 
-    if (r_config.width < 1 || r_config.height < 1)
+    if (read_w < 1 || read_h < 1)
         return Q_ERR(EINVAL);
 
     qglGetIntegerv(GL_PACK_ALIGNMENT, &align);
 
-    if (r_config.width > (INT_MAX - align + 1) / bpp)
+    if (read_w > (INT_MAX - align + 1) / bpp)
         return Q_ERR(EOVERFLOW);
 
-    int rowbytes = Q_ALIGN(r_config.width * bpp, align);
+    int rowbytes = Q_ALIGN(read_w * bpp, align);
 
-    if (r_config.height > INT_MAX / rowbytes)
+    if (read_h > INT_MAX / rowbytes)
         return Q_ERR(EOVERFLOW);
 
-    int buf_size = rowbytes * r_config.height;
+    int buf_size = rowbytes * read_h;
 
     s->bpp = bpp;
     s->rowbytes = rowbytes;
     s->pixels = R_Malloc(buf_size);
-    s->width = r_config.width;
-    s->height = r_config.height;
+    s->width = read_w;
+    s->height = read_h;
 
     GL_ClearErrors();
 
     if (qglReadnPixels)
-        qglReadnPixels(0, 0, r_config.width, r_config.height,
+        qglReadnPixels(0, 0, read_w, read_h,
                        format, GL_UNSIGNED_BYTE, buf_size, s->pixels);
     else
-        qglReadPixels(0, 0, r_config.width, r_config.height,
+        qglReadPixels(0, 0, read_w, read_h,
                       format, GL_UNSIGNED_BYTE, s->pixels);
 
     if (GL_ShowErrors("Failed to read pixels"))

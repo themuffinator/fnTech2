@@ -19,7 +19,7 @@ layout(std140, set = 1, binding = 0) uniform PostControls {
     vec4 hdr_out2;     // x = paper_white_nits, y = max_nits, z = gamma_ui (0/1), w = pad
     vec4 present_fx;   // xy = motion_blur_vel, z = cel_world (0..1), w = uw_blend (0..1)
     vec4 present_fx2;  // rgb = uw_absorption, a = uw_dispersion
-    vec4 present_fx3;  // x = uw_vignette, yzw = pad
+    vec4 present_fx3;  // x = uw_vignette, yz = crop_origin_px, w = pad
 } post_controls;
 
 layout(push_constant) uniform Push {
@@ -493,7 +493,8 @@ void main() {
         return;
     }
     vec2 output_size = max(push_data.output_size, vec2(1.0));
-    vec2 base_tc = gl_FragCoord.xy / output_size;
+    vec2 frag_local = gl_FragCoord.xy - post_controls.present_fx3.yz;
+    vec2 base_tc = frag_local / output_size;
     vec4 color;
     if (post_controls.voodoo.x > 0.5) {
         float retro_mode = post_controls.voodoo.x;
@@ -574,7 +575,7 @@ void main() {
             color.rgb *= (1.0 - 0.85 * ink);
         }
         if (push_data.split_params.z > 0.5) {
-            vec2 bp = floor(mod(gl_FragCoord.xy, 4.0));
+            vec2 bp = floor(mod(frag_local, 4.0));
             float b2 = mod(bp.x, 2.0) * 2.0 + mod(bp.y, 2.0);
             float b4 = floor(bp.x * 0.5) * 2.0 + floor(bp.y * 0.5);
             float d = (mod(b2 * 3.0, 4.0) * 4.0 + mod(b4 * 3.0, 4.0) + 0.5) / 16.0 - 0.5;
@@ -624,7 +625,7 @@ void main() {
             color.rgb = nits709 / 80.0;
         }
         if (post_controls.hdr_out.y > 0.5 && post_controls.hdr_out.w < 0.5) {
-            vec2 dpx = gl_FragCoord.xy;
+            vec2 dpx = frag_local;
             float ign1 = fract(52.9829189 * fract(dot(dpx, vec2(0.06711056, 0.00583715))));
             float ign2 = fract(52.9829189 * fract(dot(dpx + vec2(17.0, 31.0), vec2(0.06711056, 0.00583715))));
             color.rgb += ((ign1 + ign2) - 1.0) * (1.0 / 255.0);

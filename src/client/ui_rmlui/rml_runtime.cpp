@@ -236,6 +236,8 @@ const std::vector<SettingDef> &GetSettingDefs()
           { { "0", "Linear (Smooth)" }, { "1", "Nearest (Crisp)" } } },
         { "cl_adjustfov", "Aspect / FOV Scaling", "Horizontal vs Hor+/Vert+ widescreen scaling", 1, false, false, SETTINGS_DEP_ALWAYS,
           { { "0", "Fixed Hor" }, { "1", "Hor+ / Vert+" }, { "2", "Fixed Vert" } } },
+        { "r_crop_43", "4:3 Screen Crop", "Frame active gameplay, HUD, menus, and retro displays in true 4:3 with black bars", 1, false, false, SETTINGS_DEP_ALWAYS,
+          { { "0", "Off" }, { "1", "On (4:3)" } } },
         { "r_gamma", "Display Gamma", "Live full-scene gamma curve (<1.0 brighter, >1.0 darker)", 1, false, false, SETTINGS_DEP_ALWAYS,
           { { "0.6", "0.6 (Bright)" }, { "0.8", "0.8" }, { "1.0", "1.0 (Default)" }, { "1.2", "1.2" }, { "1.4", "1.4 (Dark)" } } },
         { "r_ignorehwgamma", "Gamma Method", "Safe shader/FBO gamma (recommended) vs legacy OS LUT gamma", 1, false, false, SETTINGS_DEP_ALWAYS,

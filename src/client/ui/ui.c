@@ -446,6 +446,9 @@ void UI_MouseEvent(int x, int y)
         return;
     }
 
+    x -= r_config.crop_x;
+    y -= r_config.crop_y;
+
     if (Com_GameIsUfoAI()) {
         static int ufo_last_x = -1;
         static int ufo_last_y = -1;

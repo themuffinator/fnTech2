@@ -390,19 +390,21 @@ void GL_R_Mesh3D_BeginView(const r_mesh3d_view_t *view)
     gl_m3d.last_vbo = 0;
     gl_m3d.last_ebo = 0;
 
-    const int gl_y = r_config.height - (view->y + view->height);
-    qglViewport(view->x, gl_y, view->width, view->height);
+    const int phys_h = R_PhysicalHeight();
+    const int gl_y = phys_h - (r_config.crop_y + view->y + view->height);
+    qglViewport(r_config.crop_x + view->x, gl_y, view->width, view->height);
 
     if (view->enable_scissor) {
         int sx = max(0, view->scissor_px.left);
         int sy_top = max(0, view->scissor_px.top);
-        int sw = max(0, view->scissor_px.right - sx);
-        int sh = max(0, view->scissor_px.bottom - sy_top);
+        int sw = max(0, min(r_config.width, view->scissor_px.right) - sx);
+        int sh = max(0, min(r_config.height, view->scissor_px.bottom) - sy_top);
         qglEnable(GL_SCISSOR_TEST);
-        qglScissor(sx, r_config.height - (sy_top + sh), sw, sh);
+        qglScissor(r_config.crop_x + sx,
+                   phys_h - (r_config.crop_y + sy_top + sh), sw, sh);
     } else {
         qglEnable(GL_SCISSOR_TEST);
-        qglScissor(view->x, gl_y, view->width, view->height);
+        qglScissor(r_config.crop_x + view->x, gl_y, view->width, view->height);
     }
 
     qglFrontFace(GL_CW);

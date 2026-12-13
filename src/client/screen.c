@@ -28,6 +28,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "shared/sin_game.h"
 
 static cvar_t   *scr_viewsize;
+static cvar_t   *r_crop_43;
 static cvar_t   *scr_showpause;
 #if USE_DEBUG
 static cvar_t   *scr_showstats;
@@ -1813,9 +1814,25 @@ static const cmdreg_t scr_cmds[] = {
 SCR_Init
 ==================
 */
+static void scr_crop_43_changed(cvar_t *self)
+{
+    (void)self;
+    if (!cls.ref_initialized)
+        return;
+
+    const int phys_w = R_PhysicalWidth();
+    const int phys_h = R_PhysicalHeight();
+    if (phys_w > 0 && phys_h > 0) {
+        R_ModeChanged(phys_w, phys_h, r_config.flags);
+        SCR_ModeChanged();
+    }
+}
+
 void SCR_Init(void)
 {
     scr_viewsize = Cvar_Get("viewsize", "100", CVAR_ARCHIVE);
+    r_crop_43 = Cvar_Get("r_crop_43", "0", CVAR_ARCHIVE);
+    r_crop_43->changed = scr_crop_43_changed;
     scr_showpause = Cvar_Get("scr_showpause", "1", 0);
     scr_demobar = Cvar_Get("scr_demobar", "1", 0);
     scr_font = Cvar_Get("scr_font",

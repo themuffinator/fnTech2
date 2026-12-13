@@ -216,3 +216,51 @@ float Aspect_ClampScale(int width, int height, int dpi_scale, float requested_sc
 
     return 1.0f / (float)Aspect_CalcAutoScale(width, height, dpi_scale);
 }
+
+aspect_crop_rect_t Aspect_CalcCrop43(int phys_w, int phys_h, bool enable_43)
+{
+    aspect_crop_rect_t out = { 0, 0, 0, 0, false };
+    if (phys_w <= 0 || phys_h <= 0) {
+        return out;
+    }
+
+    out.width = phys_w;
+    out.height = phys_h;
+    if (!enable_43) {
+        return out;
+    }
+
+    const long long lhs = (long long)phys_w * 3LL;
+    const long long rhs = (long long)phys_h * 4LL;
+    if (lhs > rhs) {
+        /* Widescreen -> centered 4:3 pillarbox */
+        int w = (int)((rhs + 1LL) / 3LL);
+        if (w < 1) {
+            w = 1;
+        }
+        if (w > phys_w) {
+            w = phys_w;
+        }
+        out.width = w;
+        out.height = phys_h;
+        out.x = (phys_w - w) / 2;
+        out.y = 0;
+        out.active = (w < phys_w);
+    } else if (lhs < rhs) {
+        /* Portrait / tall -> centered 4:3 letterbox */
+        int h = (int)((lhs + 2LL) / 4LL);
+        if (h < 1) {
+            h = 1;
+        }
+        if (h > phys_h) {
+            h = phys_h;
+        }
+        out.width = phys_w;
+        out.height = h;
+        out.x = 0;
+        out.y = (phys_h - h) / 2;
+        out.active = (h < phys_h);
+    }
+
+    return out;
+}

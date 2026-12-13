@@ -41,3 +41,19 @@ def test_ui_scaling_and_layout_support_wide_and_tall() -> None:
     assert "m_demos.list.numcolumns = 1;" in demos_c
     assert "m_servers.list.numItems > 0" in servers_c
     assert "scr.vrect.width * scr.hud_scale" in screen_c
+
+
+def test_crop_43_wiring_across_client_menus_and_backends() -> None:
+    screen_c = _read("src/client/screen.c")
+    ui_c = _read("src/client/ui/ui.c")
+    menu = _read("src/client/ui/q2pro.menu")
+    rml_cpp = _read("src/client/ui_rmlui/rml_runtime.cpp")
+    gl_main = _read("src/refresh/main.c")
+    vk_main = _read("src/rend_vk/vk_main.c")
+
+    assert 'Cvar_Get("r_crop_43", "0", CVAR_ARCHIVE)' in screen_c
+    assert "r_config.crop_x" in ui_c
+    assert 'toggle "4:3 screen crop" r_crop_43' in menu
+    assert '"r_crop_43"' in rml_cpp
+    assert "Aspect_CalcCrop43" in gl_main
+    assert "Aspect_CalcCrop43" in vk_main

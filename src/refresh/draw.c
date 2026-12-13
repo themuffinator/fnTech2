@@ -241,7 +241,13 @@ void GL_R_SetClipRect(const clipRect_t *clip)
 
     if (!clip) {
 clear:
-        if (draw.scissor) {
+        if (R_CropActive()) {
+            const int phys_h = R_PhysicalHeight();
+            const int gl_crop_y = phys_h - (r_config.crop_y + r_config.height);
+            qglEnable(GL_SCISSOR_TEST);
+            qglScissor(r_config.crop_x, gl_crop_y, r_config.width, r_config.height);
+            draw.scissor = true;
+        } else if (draw.scissor) {
             qglDisable(GL_SCISSOR_TEST);
             draw.scissor = false;
         }
@@ -269,8 +275,10 @@ clear:
     if (rc.bottom < rc.top)
         goto clear;
 
+    const int phys_h = R_PhysicalHeight();
     qglEnable(GL_SCISSOR_TEST);
-    qglScissor(rc.left, r_config.height - rc.bottom,
+    qglScissor(r_config.crop_x + rc.left,
+               phys_h - (r_config.crop_y + rc.bottom),
                rc.right - rc.left, rc.bottom - rc.top);
     draw.scissor = true;
     gl_ui_scissor_active = false;
@@ -444,8 +452,18 @@ static uint32_t gl_ui_geom_capacity;
 
 static void GL_UI_ApplyPhysicalScissor(const clipRect_t *scissor_px)
 {
+    const int phys_h = R_PhysicalHeight();
     if (!scissor_px) {
-        if (draw.scissor || gl_ui_scissor_active) {
+        if (R_CropActive()) {
+            const int gl_crop_y = phys_h - (r_config.crop_y + r_config.height);
+            if (gl_ui_scissor_active || !draw.scissor) {
+                GL_Flush2D();
+                qglEnable(GL_SCISSOR_TEST);
+                qglScissor(r_config.crop_x, gl_crop_y, r_config.width, r_config.height);
+                draw.scissor = true;
+                gl_ui_scissor_active = false;
+            }
+        } else if (draw.scissor || gl_ui_scissor_active) {
             GL_Flush2D();
             qglDisable(GL_SCISSOR_TEST);
             draw.scissor = false;
@@ -471,9 +489,9 @@ static void GL_UI_ApplyPhysicalScissor(const clipRect_t *scissor_px)
     GL_Flush2D();
     int w = max(0, rc.right - rc.left);
     int h = max(0, rc.bottom - rc.top);
-    int y_gl = max(0, r_config.height - rc.bottom);
+    int y_gl = max(0, phys_h - (r_config.crop_y + rc.bottom));
     qglEnable(GL_SCISSOR_TEST);
-    qglScissor(rc.left, y_gl, w, h);
+    qglScissor(r_config.crop_x + rc.left, y_gl, w, h);
     draw.scissor = true;
     gl_ui_scissor_active = true;
     gl_ui_scissor_rect = rc;

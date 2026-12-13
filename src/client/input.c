@@ -1375,9 +1375,13 @@ static void IN_Synthesize_f(void)
             Com_Printf("Usage: in_synthesize abs <x> <y>\n");
             return;
         }
+        int pw = R_PhysicalWidth();
+        int ph = R_PhysicalHeight();
         in_pointer_pos_t pos = IN_ProjectPointerToDrawable(
-            x, y, r_config.width, r_config.height, r_config.width, r_config.height);
-        bool in_bounds = IN_PointerInBounds(pos.x, pos.y, r_config.width, r_config.height);
+            x, y, pw, ph, pw, ph);
+        bool in_bounds = IN_PointerInBounds(
+            pos.x - r_config.crop_x, pos.y - r_config.crop_y,
+            r_config.width, r_config.height);
         IN_NotifyPointerWindowState(in_bounds);
         UI_MouseEvent(pos.x, pos.y);
         return;

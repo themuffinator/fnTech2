@@ -2517,14 +2517,16 @@ void VK_PostProcess_FillRetro3D(const refdef_t *fd, float *out_snap_x,
     }
     const bool allow_3d = vk_postprocess.initialized && fd &&
                           !(fd->rdflags & RDF_NOWORLDMODEL);
-    const int out_w = (vk_postprocess.ctx &&
-                       vk_postprocess.ctx->swapchain.extent.width)
-        ? (int)vk_postprocess.ctx->swapchain.extent.width
-        : (fd && fd->width > 0 ? fd->width : 1);
-    const int out_h = (vk_postprocess.ctx &&
-                       vk_postprocess.ctx->swapchain.extent.height)
-        ? (int)vk_postprocess.ctx->swapchain.extent.height
-        : (fd && fd->height > 0 ? fd->height : 1);
+    const int out_w = (R_CropActive() && r_config.width > 0)
+        ? r_config.width
+        : ((vk_postprocess.ctx && vk_postprocess.ctx->swapchain.extent.width)
+               ? (int)vk_postprocess.ctx->swapchain.extent.width
+               : (fd && fd->width > 0 ? fd->width : 1));
+    const int out_h = (R_CropActive() && r_config.height > 0)
+        ? r_config.height
+        : ((vk_postprocess.ctx && vk_postprocess.ctx->swapchain.extent.height)
+               ? (int)vk_postprocess.ctx->swapchain.extent.height
+               : (fd && fd->height > 0 ? fd->height : 1));
     const r_retro_3d_params_t p = R_Retro_Build3DParams(
         allow_3d,
         vk_postprocess.psx && vk_postprocess.psx->integer != 0,
@@ -2561,14 +2563,16 @@ void VK_PostProcess_RefreshCrtState(void)
     if (!vk_postprocess.initialized) {
         return;
     }
-    const int crt_out_w = (vk_postprocess.ctx &&
-                           vk_postprocess.ctx->swapchain.extent.width)
-        ? (int)vk_postprocess.ctx->swapchain.extent.width
-        : (int)max(vk_postprocess.push.output_size[0], 1.0f);
-    const int crt_out_h = (vk_postprocess.ctx &&
-                           vk_postprocess.ctx->swapchain.extent.height)
-        ? (int)vk_postprocess.ctx->swapchain.extent.height
-        : (int)max(vk_postprocess.push.output_size[1], 1.0f);
+    const int crt_out_w = (R_CropActive() && r_config.width > 0)
+        ? r_config.width
+        : ((vk_postprocess.ctx && vk_postprocess.ctx->swapchain.extent.width)
+               ? (int)vk_postprocess.ctx->swapchain.extent.width
+               : (int)max(vk_postprocess.push.output_size[0], 1.0f));
+    const int crt_out_h = (R_CropActive() && r_config.height > 0)
+        ? r_config.height
+        : ((vk_postprocess.ctx && vk_postprocess.ctx->swapchain.extent.height)
+               ? (int)vk_postprocess.ctx->swapchain.extent.height
+               : (int)max(vk_postprocess.push.output_size[1], 1.0f));
     const r_crt_params_t crt = R_Crt_BuildParams(
         vk_postprocess.crt && vk_postprocess.crt->integer != 0,
         vk_postprocess.crt_amount ? vk_postprocess.crt_amount->value
@@ -2616,8 +2620,8 @@ void VK_PostProcess_RefreshCrtState(void)
     vk_postprocess.crt_push.texel[1] = crt.inv_height;
     vk_postprocess.crt_push.texel[2] = crt.width;
     vk_postprocess.crt_push.texel[3] = crt.height;
-    vk_postprocess.crt_push.precomputed[0] = 0.0f;
-    vk_postprocess.crt_push.precomputed[1] = 0.0f;
+    vk_postprocess.crt_push.precomputed[0] = R_CropActive() ? (float)max(0, r_config.crop_x) : 0.0f;
+    vk_postprocess.crt_push.precomputed[1] = R_CropActive() ? (float)max(0, r_config.crop_y) : 0.0f;
     vk_postprocess.crt_push.precomputed[2] = 0.0f;
     vk_postprocess.crt_push.precomputed[3] = 0.0f;
     vk_postprocess.crt_push.signal_params[0] = (float)sig.ntsc_mode;
@@ -2646,14 +2650,16 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     memset(&vk_postprocess.push, 0, sizeof(vk_postprocess.push));
     vk_postprocess.push.time = fd ? fd->time : 0.0f;
     vk_postprocess.push.waterwarp = vk_postprocess.waterwarp_active ? 1.0f : 0.0f;
-    vk_postprocess.push.output_size[0] = vk_postprocess.ctx &&
-        vk_postprocess.ctx->swapchain.extent.width
-        ? (float)vk_postprocess.ctx->swapchain.extent.width
-        : (fd && fd->width ? (float)fd->width : 1.0f);
-    vk_postprocess.push.output_size[1] = vk_postprocess.ctx &&
-        vk_postprocess.ctx->swapchain.extent.height
-        ? (float)vk_postprocess.ctx->swapchain.extent.height
-        : (fd && fd->height ? (float)fd->height : 1.0f);
+    vk_postprocess.push.output_size[0] = (R_CropActive() && r_config.width > 0)
+        ? (float)r_config.width
+        : (vk_postprocess.ctx && vk_postprocess.ctx->swapchain.extent.width
+               ? (float)vk_postprocess.ctx->swapchain.extent.width
+               : (fd && fd->width ? (float)fd->width : 1.0f));
+    vk_postprocess.push.output_size[1] = (R_CropActive() && r_config.height > 0)
+        ? (float)r_config.height
+        : (vk_postprocess.ctx && vk_postprocess.ctx->swapchain.extent.height
+               ? (float)vk_postprocess.ctx->swapchain.extent.height
+               : (fd && fd->height ? (float)fd->height : 1.0f));
 
     memset(&vk_postprocess.dof_push, 0, sizeof(vk_postprocess.dof_push));
     {
@@ -2908,8 +2914,8 @@ void VK_PostProcess_RenderFrame(const refdef_t *fd)
     vk_postprocess.present_fx2_controls[3] = vk_postprocess.uw_state.dispersion;
 
     vk_postprocess.present_fx3_controls[0] = vk_postprocess.uw_state.vignette;
-    vk_postprocess.present_fx3_controls[1] = 0.0f;
-    vk_postprocess.present_fx3_controls[2] = 0.0f;
+    vk_postprocess.present_fx3_controls[1] = R_CropActive() ? (float)max(0, r_config.crop_x) : 0.0f;
+    vk_postprocess.present_fx3_controls[2] = R_CropActive() ? (float)max(0, r_config.crop_y) : 0.0f;
     vk_postprocess.present_fx3_controls[3] = 0.0f;
 
     vk_postprocess.present_fx_active = allow_world_postfx && (
@@ -3912,17 +3918,28 @@ void VK_PostProcess_RecordFinal(VkCommandBuffer cmd, const VkExtent2D *extent,
         !descriptor_set || !frame || !kernel_descriptor_set) {
         return;
     }
+    const uint32_t cx = R_CropActive()
+        ? (uint32_t)max(0, min(r_config.crop_x, (int)extent->width)) : 0u;
+    const uint32_t cy = R_CropActive()
+        ? (uint32_t)max(0, min(r_config.crop_y, (int)extent->height)) : 0u;
+    const uint32_t cw = (R_CropActive() && r_config.width > 0)
+        ? min((uint32_t)r_config.width, extent->width - cx) : extent->width;
+    const uint32_t ch = (R_CropActive() && r_config.height > 0)
+        ? min((uint32_t)r_config.height, extent->height - cy) : extent->height;
+    if (!cw || !ch) {
+        return;
+    }
     VkViewport viewport = {
-        .x = 0.0f,
-        .y = (float)extent->height,
-        .width = (float)extent->width,
-        .height = -(float)extent->height,
+        .x = (float)cx,
+        .y = (float)(cy + ch),
+        .width = (float)cw,
+        .height = -(float)ch,
         .minDepth = 0.0f,
         .maxDepth = 1.0f,
     };
     VkRect2D scissor = {
-        .offset = { 0, 0 },
-        .extent = *extent,
+        .offset = { (int32_t)cx, (int32_t)cy },
+        .extent = { cw, ch },
     };
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                       vk_postprocess.final_pipeline);
@@ -3953,17 +3970,28 @@ void VK_PostProcess_RecordCrt(VkCommandBuffer cmd, const VkExtent2D *extent,
         !scene_descriptor_set) {
         return;
     }
+    const uint32_t cx = R_CropActive()
+        ? (uint32_t)max(0, min(r_config.crop_x, (int)extent->width)) : 0u;
+    const uint32_t cy = R_CropActive()
+        ? (uint32_t)max(0, min(r_config.crop_y, (int)extent->height)) : 0u;
+    const uint32_t cw = (R_CropActive() && r_config.width > 0)
+        ? min((uint32_t)r_config.width, extent->width - cx) : extent->width;
+    const uint32_t ch = (R_CropActive() && r_config.height > 0)
+        ? min((uint32_t)r_config.height, extent->height - cy) : extent->height;
+    if (!cw || !ch) {
+        return;
+    }
     VkViewport viewport = {
-        .x = 0.0f,
-        .y = (float)extent->height,
-        .width = (float)extent->width,
-        .height = -(float)extent->height,
+        .x = (float)cx,
+        .y = (float)(cy + ch),
+        .width = (float)cw,
+        .height = -(float)ch,
         .minDepth = 0.0f,
         .maxDepth = 1.0f,
     };
     VkRect2D scissor = {
-        .offset = { 0, 0 },
-        .extent = *extent,
+        .offset = { (int32_t)cx, (int32_t)cy },
+        .extent = { cw, ch },
     };
     vk_postprocess_crt_push_t push = vk_postprocess.crt_push;
     const bool use_hist = history_valid && history_descriptor_set != VK_NULL_HANDLE;

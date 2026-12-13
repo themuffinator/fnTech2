@@ -865,9 +865,17 @@ void VK_Mesh3D_RecordCmd(VkCommandBuffer cmd, const VkExtent2D *extent,
     vk_m3d_frame_t *f = &vk_m3d.frames[slot];
 
     if (c->kind == VK_M3D_CMD_BEGIN_VIEW) {
+        const int cx = R_CropActive() ? max(0, r_config.crop_x) : 0;
+        const int cy = R_CropActive() ? max(0, r_config.crop_y) : 0;
+        const int max_r = R_CropActive()
+            ? min((int)extent->width, cx + max(r_config.width, 0))
+            : (int)extent->width;
+        const int max_b = R_CropActive()
+            ? min((int)extent->height, cy + max(r_config.height, 0))
+            : (int)extent->height;
         VkViewport vp = {
-            .x = (float)c->view.x,
-            .y = (float)c->view.y,
+            .x = (float)(cx + c->view.x),
+            .y = (float)(cy + c->view.y),
             .width = (float)c->view.width,
             .height = (float)c->view.height,
             .minDepth = 0.0f,
@@ -875,14 +883,14 @@ void VK_Mesh3D_RecordCmd(VkCommandBuffer cmd, const VkExtent2D *extent,
         };
         vkCmdSetViewport(cmd, 0, 1, &vp);
 
-        int sx = c->view.enable_scissor ? c->view.scissor_px.left : c->view.x;
-        int sy = c->view.enable_scissor ? c->view.scissor_px.top : c->view.y;
-        int sr = c->view.enable_scissor ? c->view.scissor_px.right : (c->view.x + c->view.width);
-        int sb = c->view.enable_scissor ? c->view.scissor_px.bottom : (c->view.y + c->view.height);
-        sx = max(0, min(sx, (int)extent->width));
-        sy = max(0, min(sy, (int)extent->height));
-        sr = max(sx, min(sr, (int)extent->width));
-        sb = max(sy, min(sb, (int)extent->height));
+        int sx = cx + (c->view.enable_scissor ? c->view.scissor_px.left : c->view.x);
+        int sy = cy + (c->view.enable_scissor ? c->view.scissor_px.top : c->view.y);
+        int sr = cx + (c->view.enable_scissor ? c->view.scissor_px.right : (c->view.x + c->view.width));
+        int sb = cy + (c->view.enable_scissor ? c->view.scissor_px.bottom : (c->view.y + c->view.height));
+        sx = max(cx, min(sx, max_r));
+        sy = max(cy, min(sy, max_b));
+        sr = max(sx, min(sr, max_r));
+        sb = max(sy, min(sb, max_b));
 
         VkRect2D sc = {
             .offset = { sx, sy },

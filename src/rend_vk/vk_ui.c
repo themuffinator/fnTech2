@@ -4833,11 +4833,13 @@ static void VK_UI_EnsureDefaultImages(void)
 
 static VkRect2D VK_UI_DefaultScissor(void)
 {
+    const int cx = R_CropActive() ? max(0, r_config.crop_x) : 0;
+    const int cy = R_CropActive() ? max(0, r_config.crop_y) : 0;
     VkRect2D scissor = {
-        .offset = { 0, 0 },
+        .offset = { cx, cy },
         .extent = {
-            .width = (uint32_t)r_config.width,
-            .height = (uint32_t)r_config.height,
+            .width = (uint32_t)max(r_config.width, 0),
+            .height = (uint32_t)max(r_config.height, 0),
         },
     };
 
@@ -4860,8 +4862,10 @@ static VkRect2D VK_UI_CurrentScissor(void)
         return empty;
     }
 
+    const int cx = R_CropActive() ? max(0, r_config.crop_x) : 0;
+    const int cy = R_CropActive() ? max(0, r_config.crop_y) : 0;
     VkRect2D scissor = {
-        .offset = { left, top },
+        .offset = { cx + left, cy + top },
         .extent = {
             .width = (uint32_t)(right - left),
             .height = (uint32_t)(bottom - top),
@@ -5940,11 +5944,19 @@ static void VK_UI_RecordWithPipelines(VkCommandBuffer cmd,
         frame->vertex_buffer && frame->index_buffer &&
         frame->vertex_upload_bytes && frame->index_upload_bytes;
 
+    const uint32_t cx = R_CropActive()
+        ? (uint32_t)max(0, min(r_config.crop_x, (int)extent->width)) : 0u;
+    const uint32_t cy = R_CropActive()
+        ? (uint32_t)max(0, min(r_config.crop_y, (int)extent->height)) : 0u;
+    const uint32_t cw = (R_CropActive() && r_config.width > 0)
+        ? min((uint32_t)r_config.width, extent->width - cx) : extent->width;
+    const uint32_t ch = (R_CropActive() && r_config.height > 0)
+        ? min((uint32_t)r_config.height, extent->height - cy) : extent->height;
     VkViewport viewport = {
-        .x = 0.0f,
-        .y = (float)extent->height,
-        .width = (float)extent->width,
-        .height = -(float)extent->height,
+        .x = (float)cx,
+        .y = (float)(cy + ch),
+        .width = (float)cw,
+        .height = -(float)ch,
         .minDepth = 0.0f,
         .maxDepth = 1.0f,
     };
@@ -7188,8 +7200,10 @@ void VK_UI_DrawGeometry(const r_ui_vertex_t *verts, uint32_t num_verts,
         int bottom = min(r_config.height, scissor_px->bottom);
         if (right <= left || bottom <= top)
             return;
-        scissor.offset.x = left;
-        scissor.offset.y = top;
+        const int cx = R_CropActive() ? max(0, r_config.crop_x) : 0;
+        const int cy = R_CropActive() ? max(0, r_config.crop_y) : 0;
+        scissor.offset.x = cx + left;
+        scissor.offset.y = cy + top;
         scissor.extent.width = (uint32_t)(right - left);
         scissor.extent.height = (uint32_t)(bottom - top);
     } else {

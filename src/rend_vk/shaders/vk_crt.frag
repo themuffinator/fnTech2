@@ -12,7 +12,7 @@ layout(push_constant) uniform CrtPush {
     vec4 params;         // amount, scanline strength, mask strength, curvature
     vec4 params2;        // chromatic, time seconds, inv width, inv height
     vec4 texel;          // inv width, inv height, width, height
-    vec4 precomputed;    // reserved
+    vec4 precomputed;    // xy = crop_origin_px, zw = reserved
     vec4 signal_params;  // x = ntsc mode (0..2), y = ntsc strength, z = lcd enable, w = lcd grid
     vec4 display_params; // x = lcd ghosting, y = mono mode (0..3), z = mono persist, w = frame_mod4
 } push_data;
@@ -240,6 +240,7 @@ vec3 crt_apply(vec2 uv, vec2 pos)
 
 void main()
 {
-    vec2 uv = gl_FragCoord.xy * push_data.texel.xy;
-    out_color = vec4(crt_apply(uv, gl_FragCoord.xy), 1.0);
+    vec2 frag_local = gl_FragCoord.xy - push_data.precomputed.xy;
+    vec2 uv = frag_local * push_data.texel.xy;
+    out_color = vec4(crt_apply(uv, frag_local), 1.0);
 }

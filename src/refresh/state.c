@@ -234,14 +234,20 @@ static void GL_Update2DView(void)
 
 void GL_Setup2D(void)
 {
-    qglViewport(0, 0, r_config.width, r_config.height);
+    const int phys_h = R_PhysicalHeight();
+    const int gl_crop_y = phys_h - (r_config.crop_y + r_config.height);
+    qglViewport(r_config.crop_x, gl_crop_y, r_config.width, r_config.height);
 
     GL_Update2DView();
 
     GL_Ortho(0, draw.virtual_width, draw.virtual_height, 0, -1, 1);
     draw.scale = 1;
 
-    if (draw.scissor) {
+    if (R_CropActive()) {
+        qglEnable(GL_SCISSOR_TEST);
+        qglScissor(r_config.crop_x, gl_crop_y, r_config.width, r_config.height);
+        draw.scissor = true;
+    } else if (draw.scissor) {
         qglDisable(GL_SCISSOR_TEST);
         draw.scissor = false;
     }
@@ -281,11 +287,24 @@ static void GL_RotateForViewer(void)
 
 void GL_Setup3D(void)
 {
-    if (glr.framebuffer_bound)
+    if (glr.framebuffer_bound) {
+        if (draw.scissor) {
+            qglDisable(GL_SCISSOR_TEST);
+            draw.scissor = false;
+        }
         qglViewport(0, 0, glr.render_width, glr.render_height);
-    else
-        qglViewport(glr.fd.x, r_config.height - (glr.fd.y + glr.fd.height),
+    } else {
+        const int phys_h = R_PhysicalHeight();
+        qglViewport(r_config.crop_x + glr.fd.x,
+                    phys_h - (r_config.crop_y + glr.fd.y + glr.fd.height),
                     glr.fd.width, glr.fd.height);
+        if (R_CropActive()) {
+            const int gl_crop_y = phys_h - (r_config.crop_y + r_config.height);
+            qglEnable(GL_SCISSOR_TEST);
+            qglScissor(r_config.crop_x, gl_crop_y, r_config.width, r_config.height);
+            draw.scissor = true;
+        }
+    }
 
     if (gl_backend->setup_3d)
         gl_backend->setup_3d();
