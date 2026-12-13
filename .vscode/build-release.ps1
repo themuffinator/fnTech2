@@ -619,10 +619,22 @@ $setupArgs = @(
 	'-Dffmpeg:werror=false',
 	'-Dopenal-soft:werror=false',
 	'-Dlibpng:werror=false',
+	'-Dlibjpeg-turbo:werror=false',
+	'-Dzlib-ng:werror=false',
 	'-Dimgui:werror=false',
+	'-Dfreetype2:werror=false',
+	'-Drmlui:werror=false',
+	'-Drecastnavigation:werror=false',
+	'-Dffmpeg:mpegaudio_parser=enabled',
+	'-Dffmpeg:mp3_decoder=enabled',
+	'-Dffmpeg:mp3float_decoder=enabled',
+	'-Dffmpeg:mp3_demuxer=enabled',
 	'-Dffmpeg:roq_decoder=enabled',
 	'-Dffmpeg:roq_dpcm_decoder=enabled',
-	'-Dffmpeg:roq_demuxer=enabled'
+	'-Dffmpeg:roq_demuxer=enabled',
+	'-Dffmpeg:smacker_decoder=enabled',
+	'-Dffmpeg:smackaud_decoder=enabled',
+	'-Dffmpeg:smacker_demuxer=enabled'
 )
 
 $forceWipe = $false

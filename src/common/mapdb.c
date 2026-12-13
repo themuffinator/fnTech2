@@ -898,6 +898,11 @@ static void MapDB_PopulateClassicFallback(void)
 		MapDB_PopulateDaikatanaFallback();
 		return;
 	}
+	if (profile_id == FNTECH2_PROFILE_UFOAI) {
+		// UFO:AI manages its own campaigns, geoscape, and skirmish map definitions
+		// via base/ufos/*.ufo scripts rather than Quake II's mapdb.json.
+		return;
+	}
 	if (profile_id == FNTECH2_PROFILE_ANACHRONOX) {
 		static const classic_mapdb_entry_t anox_known[] = {
 			{ "demo_whitendon", "Whitendon Village (Demo)",           1 },

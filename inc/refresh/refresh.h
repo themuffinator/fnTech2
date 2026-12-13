@@ -239,8 +239,8 @@ typedef enum {
     IF_FAKE_EMISSIVE    = BIT(14),  // use fake emissive synthesis
     IF_EXACT            = BIT(15),  // exact sizing (no resample)
 
-    // these flags only affect R_RegisterImage() behavior,
-    // and are not stored in image
+    // these flags affect R_RegisterImage() behavior (IF_OPTIONAL and IF_KEEP_EXTENSION
+    // are load-time only; IF_NO_COLOR_ADJUST, IF_NOSCRAP, and IF_LINEAR are stored in image_t)
     IF_OPTIONAL         = BIT(16),  // don't warn if not found
     IF_KEEP_EXTENSION   = BIT(17),  // don't override extension
     IF_NO_COLOR_ADJUST  = BIT(22),  // skip gamma/saturation adjustments

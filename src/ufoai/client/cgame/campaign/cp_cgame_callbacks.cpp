@@ -97,6 +97,7 @@ static inline const char* CP_ToDifficultyName (const int difficulty)
 		return _("Insane");
 	default:
 		cgi->Com_Error(ERR_DROP, "Unknown difficulty id %i", difficulty);
+		return "";
 	}
 }
 

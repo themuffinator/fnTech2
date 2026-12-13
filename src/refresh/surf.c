@@ -1420,7 +1420,9 @@ void GL_LoadWorld(const char *name)
                 } else {
                     info->image = R_SKYTEXTURE;
                 }
-            } else if ((info->draw_flags & SURF_NODRAW) && (bsp->has_bspx || bsp->is_dk_bsp || bsp->is_anox_bsp)) {
+            } else if ((info->draw_flags & SURF_NODRAW) &&
+                       (bsp->has_bspx || bsp->is_sin_rbsp || bsp->is_dk_bsp || bsp->is_anox_bsp ||
+                        Com_GameIsKingpin() || Com_GameIsHeretic2())) {
                 info->image = R_NOTEXTURE;
             } else {
                 imageflags_t flags = (info->draw_flags & SURF_WARP) ? IF_TURBULENT : IF_NONE;
@@ -1434,7 +1436,6 @@ void GL_LoadWorld(const char *name)
                 if (bsp->is_sin_rbsp && info->image &&
                     (info->image->flags & IF_TRANSPARENT) &&
                     !(info->draw_flags & (SURF_TRANS_MASK | SURF_WARP))) {
-                    info->c.flags |= SURF_ALPHATEST;
                     info->draw_flags |= SURF_ALPHATEST;
                 }
             }
@@ -1481,9 +1482,10 @@ void GL_LoadWorld(const char *name)
             surf->drawflags &= ~SURF_NODRAW;
         }
 
-        // ignore NODRAW bit in vanilla maps for compatibility
+        // ignore NODRAW bit in vanilla Q2 maps for compatibility
         if (surf->drawflags & SURF_NODRAW) {
-            if (bsp->has_bspx || bsp->is_dk_bsp || bsp->is_anox_bsp)
+            if (bsp->has_bspx || bsp->is_sin_rbsp || bsp->is_dk_bsp || bsp->is_anox_bsp ||
+                Com_GameIsKingpin() || Com_GameIsHeretic2())
                 continue;
             surf->drawflags &= ~SURF_NODRAW;
         }
@@ -1503,8 +1505,9 @@ void GL_LoadWorld(const char *name)
             gl_static.world.has_trans_warp = true;
     }
 
-    // remove fake sky faces in vanilla maps (not Quake 1 or Daikatana BSPs)
-    if (!bsp->has_bspx && !bsp->q1_data && !bsp->is_dk_bsp && gl_static.use_cubemaps)
+    // remove fake sky faces in vanilla Q2 maps only (not Q1/SiN/Kingpin/Heretic II/Daikatana/Anachronox)
+    if (!bsp->has_bspx && !bsp->q1_data && !bsp->is_sin_rbsp && !bsp->is_dk_bsp && !bsp->is_anox_bsp &&
+        !Com_GameIsKingpin() && !Com_GameIsHeretic2() && gl_static.use_cubemaps)
         remove_fake_sky_faces(bsp);
 
     // calculate vertex buffer size in bytes

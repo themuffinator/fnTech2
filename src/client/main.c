@@ -1262,14 +1262,15 @@ static void CL_PingServers_f(void)
     address.type = NA_BROADCAST;
     address.port = BigShort(NET_DefaultPort());
 
+    const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    const int info_proto = (profile && profile->preferred_protocol > 0)
+                               ? profile->preferred_protocol
+                               : PROTOCOL_VERSION_DEFAULT;
+
     Com_DPrintf("Pinging broadcast...\n");
     CL_AddRequest(&address, REQ_INFO);
 
-    if (Com_GameIsKingpin()) {
-        OOB_PRINT(NS_CLIENT, &address, "info 31");
-    } else {
-        OOB_PRINT(NS_CLIENT, &address, "info 34");
-    }
+    Netchan_OutOfBand(NS_CLIENT, &address, "info %d", info_proto);
 
     // send a packet to each address book entry
     for (i = 0; i < 64; i++) {
@@ -1288,11 +1289,7 @@ static void CL_PingServers_f(void)
         Com_DPrintf("Pinging %s...\n", var->string);
         CL_AddRequest(&address, REQ_INFO);
 
-        if (Com_GameIsKingpin()) {
-            OOB_PRINT(NS_CLIENT, &address, "info 31");
-        } else {
-            OOB_PRINT(NS_CLIENT, &address, "info 34");
-        }
+        Netchan_OutOfBand(NS_CLIENT, &address, "info %d", info_proto);
     }
 }
 
@@ -2538,13 +2535,16 @@ static void CL_SyncModUserinfo(void)
     if (zaero_active) {
         if (!polyblend) {
             polyblend = Cvar_Get("gl_polyblend", "1", CVAR_USERINFO);
+            CL_UpdateUserinfo(polyblend, FROM_CODE);
         } else if (!(polyblend->flags & CVAR_USERINFO)) {
             polyblend->flags |= CVAR_USERINFO;
             cvar_modified |= CVAR_USERINFO;
+            CL_UpdateUserinfo(polyblend, FROM_CODE);
         }
     } else if (polyblend && (polyblend->flags & CVAR_USERINFO)) {
         polyblend->flags &= ~CVAR_USERINFO;
         cvar_modified |= CVAR_USERINFO;
+        CL_UpdateUserinfo(polyblend, FROM_CODE);
     }
 }
 
@@ -2592,6 +2592,9 @@ void CL_RestartFilesystem(bool total)
     }
 
     if (cls.ref_initialized) {
+        if (Com_GameIsUfoAI()) {
+            UFOAI_OnRendererRestart(true);
+        }
         R_Shutdown(false);
 
         FS_Restart(total);
@@ -2601,6 +2604,10 @@ void CL_RestartFilesystem(bool total)
         SCR_RegisterMedia();
         Con_RegisterMedia();
         UI_Init();
+        if (Com_GameIsUfoAI()) {
+            UFOAI_OnVideoModeChanged(r_config.width, r_config.height);
+            UFOAI_OnRendererRestart(false);
+        }
     } else {
         FS_Restart(total);
     }
@@ -2939,7 +2946,10 @@ static void CL_ModSwitch_f(void)
         CL_Disconnect(ERR_DISCONNECT);
     }
 
-    Cvar_FullSet("game", target_buf, CVAR_LATCH | CVAR_SERVERINFO | CVAR_NOARCHIVE, FROM_CONSOLE);
+    Cvar_FullSet("game", target_buf,
+                 Com_GameIsQ1() ? (CVAR_SERVERINFO | CVAR_NOARCHIVE)
+                                : (CVAR_LATCH | CVAR_SERVERINFO | CVAR_NOARCHIVE),
+                 FROM_CONSOLE);
     Com_Printf("Active mod switched to: %s (profile '%s' unchanged)\n",
                target_buf[0] ? target_buf : FS_BaseGame(),
                Com_ActiveGameProfile() ? Com_ActiveGameProfile()->key : "unknown");

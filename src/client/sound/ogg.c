@@ -568,6 +568,8 @@ void OGG_Play(void)
             /* opened directly from .pk3 archive */
         } else if (Com_GameIsSiN() && ogg_play_q1_vfs(s)) {
             /* opened directly from .sin archive / .mus script */
+        } else if (Com_GameIsDaikatana() && ogg_play_q1_vfs(s)) {
+            /* opened directly from Daikatana music/ or VFS archive */
         } else if (Com_GameIsAnachronox() && ogg_play_q1_vfs(s)) {
             /* opened directly from Anachronox music/ or VFS */
         } else {
@@ -614,14 +616,9 @@ static bool ogg_play_q1_vfs(const char *name)
     if (FS_NormalizePathBuffer(base, name, sizeof(base)) >= sizeof(base))
         return false;
 
-    if (FS_FileExists(base))
-        return ogg_play_vfs(base);
-
     if (Com_GameIsSiN()) {
-        if (Q_snprintf(path, sizeof(path), "sound/%s", base) < sizeof(path) &&
-            FS_FileExists(path)) {
-            return ogg_play_vfs(path);
-        }
+        // Resolve SiN .mus text scripts BEFORE trying raw audio open so FFmpeg
+        // does not intercept and reject an existing VFS .mus script path.
         sin_music_script_t mus;
         if (Sin_LoadMusicScript(base, &mus)) {
             static const int mood_order[] = { 1, 2, 4, 3, 7, 5, 6 };
@@ -636,7 +633,15 @@ static bool ogg_play_q1_vfs(const char *name)
                     return ogg_play_vfs(path);
             }
         }
+        if (Q_stricmp(COM_FileExtension(base), ".mus") != 0 &&
+            Q_snprintf(path, sizeof(path), "sound/%s", base) < sizeof(path) &&
+            FS_FileExists(path)) {
+            return ogg_play_vfs(path);
+        }
     }
+
+    if (Q_stricmp(COM_FileExtension(base), ".mus") != 0 && FS_FileExists(base))
+        return ogg_play_vfs(base);
 
     char *ext = COM_FileExtension(base);
     if (find_format(ext))

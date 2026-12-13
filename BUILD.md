@@ -44,22 +44,24 @@ git submodule update --init q2proto
 
 Native Quake II game libraries must match the engine's CPU architecture:
 
-- **Windows x64 (`win64-dev`)** — matches retail Quake 1 (`progs.dat` QuakeC
-  VM), Anachronox (architecture-neutral built-in clean-room RPG runtime),
-  retail Quake II Rerelease (`game_x64.dll`), 64-bit Thirty Flights of
-  Loving (`kmq2gamex64.dll`), 64-bit AQtion / D-Day, and 64-bit source-port
-  mods.
-- **Windows x86 (`win32-dev`)** — matches retail Quake 1 (`progs.dat` QuakeC
-  VM), Anachronox (architecture-neutral built-in clean-room RPG runtime),
-  original retail Quake II (`3.05`–`3.20`), mission packs (`xatrix`,
-  `rogue`, `ctf`), official Q2 demos, pre-release `q2test` (`gamex86.dll`),
-  Gravity Bone (`kmq2gamex86.dll`), 32-bit Thirty Flights of Loving
-  (`kmq2gamex86.dll`), 32-bit AQtion / D-Day, Digital Paint: Paintball 2
-  Build 48 (`pball/gamex86.dll`), Kingpin: Life of Crime
-  (`main/gamex86.dll`), retail SiN / SiN Gold (`gamex86.dll`,
-  `GetGameApi` API v13/v14), Heretic II (`base/gamex86.dll`,
-  `base/Player.dll`, `H2Common.dll` via fnTech2's clean-room `quake2.dll`
-  bridge), and UFO: Alien Invasion 2.5 (`base/game.dll`).
+- **Windows x64 (`win64-dev`)** — matches retail Quake 1 and Quake Rerelease
+  (`q1`, `q1re`, `progs.dat` QuakeC VM), Daikatana (architecture-neutral
+  built-in clean-room GPL runtime), Anachronox (architecture-neutral built-in
+  clean-room RPG runtime), retail Quake II Rerelease (`game_x64.dll`), 64-bit
+  Thirty Flights of Loving (`kmq2gamex64.dll`), 64-bit AQtion / D-Day, and
+  64-bit source-port mods.
+- **Windows x86 (`win32-dev`)** — matches retail Quake 1 and Quake Rerelease
+  (`q1`, `q1re`, `progs.dat` QuakeC VM), Daikatana (architecture-neutral
+  built-in clean-room GPL runtime), Anachronox (architecture-neutral built-in
+  clean-room RPG runtime), original retail Quake II (`3.05`–`3.20`), mission
+  packs (`xatrix`, `rogue`, `ctf`), official Q2 demos, pre-release `q2test`
+  (`gamex86.dll`), Gravity Bone (`kmq2gamex86.dll`), 32-bit Thirty Flights of
+  Loving (`kmq2gamex86.dll`), 32-bit AQtion / D-Day, Digital Paint: Paintball 2
+  Build 48 (`pball/gamex86.dll`), Kingpin: Life of Crime (`main/gamex86.dll`),
+  retail SiN / SiN Gold (`gamex86.dll`, `GetGameApi` API v13/v14), Heretic II
+  (`base/gamex86.dll`, `base/Player.dll`, `H2Common.dll` via fnTech2's
+  clean-room `quake2.dll` bridge), and UFO: Alien Invasion 2.5
+  (`base/game.dll`).
 - **Linux (`x86_64` / `aarch64` / `i686`)** — dedicated server, launcher, and
   native client targets for matching Linux game libraries (including 64-bit
   `kmq2gamex64.so`, `gamex86_64.so`, `gameaarch64.so`, and distro `game.so`).
@@ -175,8 +177,8 @@ Install Meson (`>= 1.10.0`), Ninja, a C11 compiler (`gcc` or `clang`), Python
 
 ```sh
 sudo apt-get install meson ninja-build gcc libc6-dev libsdl3-dev \
-  libopenal-dev libpng-dev libjpeg-dev zlib1g-dev mesa-common-dev \
-  libcurl4-gnutls-dev libx11-dev libxi-dev libwayland-dev \
+  libopenal-dev libpng-dev libjpeg-dev zlib1g-dev libfreetype-dev \
+  mesa-common-dev libcurl4-gnutls-dev libx11-dev libxi-dev libwayland-dev \
   wayland-protocols libdecor-0-dev libavcodec-dev libavformat-dev \
   libavutil-dev libswresample-dev libswscale-dev
 ```
@@ -207,7 +209,7 @@ The fnTech2-specific options are:
 | `-Dbase-game=baseq2` | `baseq2` | Default base game directory name. |
 | `-Dsdl3=auto\|enabled\|disabled` | `auto` | SDL3 video, input, launcher, and audio backend. |
 | `-Dopenal=auto\|enabled\|disabled` | `auto` | OpenAL spatial sound backend (with reverb support). |
-| `-Davcodec=auto\|enabled\|disabled` | `auto` | FFmpeg decoding for `.cin`, `.roq` (Blendo cinematics), `.smk` (Heretic II Smacker cinematics), Ogg Theora cinematics, and Ogg Vorbis music. |
+| `-Davcodec=auto\|enabled\|disabled` | `auto` | FFmpeg decoding for `.cin`, `.roq` (Blendo cinematics), `.smk` (Heretic II Smacker cinematics), Ogg Theora cinematics, and Ogg Vorbis / MP3 music. |
 | `-Dlibcurl=auto\|enabled\|disabled` | `auto` | Fast HTTP content downloads via libcurl. |
 | `-Dmd3=true\|false` | `true` | MD3 model loading support (OpenGL and Vulkan). |
 | `-Dmd5=true\|false` | `true` | MD5 (Quake II Rerelease) model loading support (OpenGL and Vulkan). |

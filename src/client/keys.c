@@ -342,8 +342,8 @@ void Key_SetDest(keydest_t dest)
 {
     int diff;
 
-// if not connected, console or menu should be up
-    if (cls.state < ca_active && !(dest & (KEY_MENU | KEY_CONSOLE))) {
+// if not connected, console or menu should be up (UFO:AI manages its own menu/client state)
+    if (cls.state < ca_active && !(dest & (KEY_MENU | KEY_CONSOLE)) && !Com_GameIsUfoAI()) {
         dest |= KEY_CONSOLE;
     }
 
@@ -1051,7 +1051,7 @@ void Key_Event(unsigned key, bool down, unsigned time)
         }
 
         if (cls.key_dest & KEY_CONSOLE) {
-            if (cls.state < ca_active && !(cls.key_dest & KEY_MENU)) {
+            if (cls.state < ca_active && !(cls.key_dest & KEY_MENU) && !Com_GameIsUfoAI()) {
                 UI_OpenMenu(UIMENU_MAIN);
             } else {
                 Con_Close(true);

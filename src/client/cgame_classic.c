@@ -1112,11 +1112,6 @@ static void draw_stats(vrect_t hud_vrect, int32_t playernum, const player_state_
         return;
     }
 
-    if (Com_GameIsHeretic2()) {
-        H2_CL_DrawHUD(hud_vrect, ps);
-        return;
-    }
-
     if (Com_GameIsDaikatana()) {
         DK_DrawHud(&cgi, &cgix, hud_vrect, ps);
         return;
@@ -1251,13 +1246,17 @@ static void CGC_DrawHUD (int32_t isplit, const cg_server_data_t *data, vrect_t h
 {
     // Note: isplit is ignored, due to missing split screen support
     if (Com_GameIsHeretic2()) {
-        H2_CL_DrawHUD(hud_vrect, ps);
+        if (scr_draw2d->integer > 1 && !(ps->stats[STAT_LAYOUTS] & LAYOUTS_HIDE_HUD)) {
+            H2_CL_DrawHUD(hud_vrect, ps);
+        }
         SCR_DrawCenterString(hud_vrect);
         return;
     }
 
     if (Com_GameIsAnachronox()) {
-        Anox_DrawHud(hud_vrect, ps, csr, cgi.get_configstring);
+        if (scr_draw2d->integer > 1 && !(ps->stats[STAT_LAYOUTS] & LAYOUTS_HIDE_HUD)) {
+            Anox_DrawHud(hud_vrect, ps, csr, cgi.get_configstring);
+        }
         SCR_DrawCenterString(hud_vrect);
         return;
     }

@@ -2170,18 +2170,24 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
     // fallbacks when resolving extensionless/WAL wall/skin references.
     if (Com_GameIsAnachronox() && orig != IM_ATD) {
         ret = try_replace_ext(IM_ATD, image, pic);
-        if (ret != Q_ERR(ENOENT))
+        if (ret >= 0)
             return ret;
+        if (ret != Q_ERR(ENOENT))
+            last_err = ret;
     }
 
     // search through all the 32-bit formats
+#if USE_TGA
     bool tried_tga = (orig == IM_TGA);
+#endif
     for (i = 0; i < img_total; i++) {
         fmt = img_search[i];
         if (fmt == orig)
             continue;   // don't retry twice
+#if USE_TGA
         if (fmt == IM_TGA)
             tried_tga = true;
+#endif
 
         ret = try_replace_ext(fmt, image, pic);
         if (ret >= 0)
@@ -2195,8 +2201,10 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
     // r_textureformats was customized to omit it.
     if (!tried_tga && Com_GameIsKingpin()) {
         ret = try_replace_ext(IM_TGA, image, pic);
-        if (ret != Q_ERR(ENOENT))
+        if (ret >= 0)
             return ret;
+        if (ret != Q_ERR(ENOENT))
+            last_err = ret;
     }
 #endif
 
@@ -2207,15 +2215,19 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
             if (fmt == orig)
                 continue;
             ret = try_replace_ext(fmt, image, pic);
-            if (ret != Q_ERR(ENOENT))
+            if (ret >= 0)
                 return ret;
+            if (ret != Q_ERR(ENOENT))
+                last_err = ret;
         }
     }
 
     if (Com_GameIsAnachronox() && orig != IM_BMP) {
         ret = try_replace_ext(IM_BMP, image, pic);
-        if (ret != Q_ERR(ENOENT))
+        if (ret >= 0)
             return ret;
+        if (ret != Q_ERR(ENOENT))
+            last_err = ret;
     }
 
     // fall back to 8-bit formats
@@ -2294,6 +2306,23 @@ static void get_image_dimensions(imageformat_t fmt, image_t *image)
             H2_ReadTextureDimensions(hdr, need, fmt == IM_M32, &iw, &ih)) {
             w = (unsigned)iw;
             h = (unsigned)ih;
+        }
+    } else if (fmt == IM_BMP) {
+        byte hdr[26];
+        if (FS_Read(hdr, sizeof(hdr), f) == (int)sizeof(hdr) &&
+            hdr[0] == 'B' && hdr[1] == 'M' && RL32(hdr + 14) >= 12u) {
+            int32_t bw = (int32_t)RL32(hdr + 18);
+            int32_t bh = (int32_t)RL32(hdr + 22);
+            if (bw > 0 && bh != 0) {
+                w = (unsigned)bw;
+                h = (unsigned)(bh < 0 ? -bh : bh);
+            }
+        }
+    } else if (fmt == IM_LMP) {
+        byte hdr[8];
+        if (FS_Read(hdr, sizeof(hdr), f) == (int)sizeof(hdr)) {
+            w = RL32(hdr + 0);
+            h = RL32(hdr + 4);
         }
     } else if (fmt == IM_PCX) {
         dpcx_t pcx;
@@ -2453,8 +2482,12 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
             ret = Q_ERR_INVALID_PATH;
         }
     } else if (need_override_image(image->type, fmt)) {
-        // forcibly replace the extension
+        // forcibly replace the extension; fall back to the original format
+        // if no override or generic 8-bit fallback matched (e.g. .lmp, non-wall .swl, .bmp)
         ret = try_other_formats(IM_MAX, image, pic);
+        if (ret == Q_ERR(ENOENT)) {
+            ret = try_image_format(fmt, image, pic);
+        }
     } else {
         // first try with original extension
         ret = try_image_format(fmt, image, pic);
@@ -2857,6 +2890,8 @@ qhandle_t GL_R_RegisterImage(const char *name, imagetype_t type, imageflags_t fl
             len = FS_NormalizePathBuffer(fullname, name, sizeof(fullname));
             if (Com_GameIsHeretic2() && len < sizeof(fullname)) {
                 len = COM_DefaultExtension(fullname, ".m32", sizeof(fullname));
+            } else if (Com_GameIsAnachronox() && len < sizeof(fullname)) {
+                len = COM_DefaultExtension(fullname, ".tga", sizeof(fullname));
             }
         }
     } else if (Com_GameIsAnachronox() && (type == IT_PIC || type == IT_FONT)) {

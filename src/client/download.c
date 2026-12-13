@@ -381,9 +381,9 @@ to prevent the server from uploading arbitrary files.
 bool CL_CheckDownloadExtension(const char *ext)
 {
     static const char allowed[][4] = {
-        "bk", "bsp", "dm2", "ent", "fm", "fnt", "jpg", "loc", "m32", "m8",
-        "md2", "md3", "ogg", "pcx", "png", "skm", "skp", "sp2", "tga", "txt",
-        "wal", "wav",
+        "bk", "bmp", "bsp", "dkm", "dm2", "ent", "fm", "fnt", "jpg", "loc",
+        "m32", "m8", "md2", "md3", "mdx", "ogg", "pcx", "png", "skm", "skp",
+        "sp2", "swl", "tga", "txt", "wal", "wav",
     };
 
     for (int i = 0; i < q_countof(allowed); i++)
@@ -839,7 +839,8 @@ void CL_RequestNextDownload(void)
             }
         }
 
-        if (allow_download_players->integer && !Com_GameIsKingpin() && !Com_GameIsDaikatana()) {
+        if (allow_download_players->integer && !Com_GameIsKingpin() &&
+            !Com_GameIsSiN() && !Com_GameIsDaikatana()) {
             // find sexed sounds
             precache_sexed_total = 0;
             for (i = 1; i < cl.csr.max_sounds; i++) {

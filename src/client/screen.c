@@ -1349,7 +1349,9 @@ static void scr_crosshair_changed(cvar_t *self)
             ch_scale_changed(ch_scale);
             return;
         }
-        int flags = IF_PERMANENT | ((Com_GameIsQ2Test() || Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2() || Com_GameIsSiN()) ? IF_OPTIONAL : 0);
+        int flags = IF_PERMANENT | ((Com_GameIsQ2Test() || Com_GameIsAQtion() || Com_GameIsDDay() ||
+                                     Com_GameIsPaintball2() || Com_GameIsKingpin() || Com_GameIsSiN() ||
+                                     Com_GameIsHeretic2()) ? IF_OPTIONAL : 0);
         scr.crosshair_pic = R_RegisterImage(va("ch%i", self->integer), IT_PIC, flags);
         if (!scr.crosshair_pic && (Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2() || Com_GameIsSiN()) && self->integer != 1)
             scr.crosshair_pic = R_RegisterImage("ch1", IT_PIC, flags);
@@ -1468,6 +1470,8 @@ void SCR_RegisterMedia(void)
     if (Com_GameIsDaikatana()) {
         scr.net_pic = R_RegisterImage("connect", IT_PIC, IF_PERMANENT | IF_OPTIONAL);
         scr.hit_marker_pic = 0;
+        if (cgame && cgame->TouchPics)
+            cgame->TouchPics();
         scr_crosshair_changed(scr_crosshair);
         scr_font_changed(scr_font);
         return;

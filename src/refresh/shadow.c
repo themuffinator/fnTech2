@@ -1714,7 +1714,7 @@ static void GL_Shadow_AddAlphaTriangle(const vec3_t a, const vec3_t b,
   if (image->width < 1 || image->height < 1) {
     return;
   }
-  const int surf_flags = face->drawflags | face->texinfo->c.flags;
+  const int surf_flags = face->drawflags | face->texinfo->draw_flags;
   const float n64_scale = (surf_flags & SURF_N64_UV) ? 0.5f : 1.0f;
   const float inv_w = n64_scale / (float)image->width;
   const float inv_h = n64_scale / (float)image->height;
@@ -2543,7 +2543,7 @@ static void GL_Shadow_QueueWorldFaceGpu(const mface_t *face) {
     return;
   }
   if (face->texinfo &&
-      ((face->drawflags | face->texinfo->c.flags) & SURF_ALPHATEST) &&
+      ((face->drawflags | face->texinfo->draw_flags) & SURF_ALPHATEST) &&
       face->texinfo->image && face->texinfo->image->texnum) {
     if (GL_Shadow_EnsureAlphaFaces(gl_shadow.alpha_faces_count + 1u)) {
       glShadowAlphaFace_t *entry =
@@ -2593,11 +2593,7 @@ static bool GL_Shadow_DrawBspCaster(const shadow_caster_t *caster,
 
     for (int i = 0; i < model->numfaces; i++) {
       const mface_t *face = &model->firstface[i];
-      uint32_t tflags = face->texinfo ? face->texinfo->c.flags : 0u;
-      if (Com_GameIsHeretic2()) {
-        tflags = H2_NormalizeSurfFlags(tflags);
-      }
-      int flags = face->drawflags | (int)tflags;
+      int flags = face->drawflags | (face->texinfo ? face->texinfo->draw_flags : 0);
       if (!face->firstsurfedge || face->numsurfedges < 3 ||
           (flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK))) {
         continue;
@@ -2617,11 +2613,7 @@ static bool GL_Shadow_DrawBspCaster(const shadow_caster_t *caster,
 
   for (int i = 0; i < model->numfaces; i++) {
     const mface_t *face = &model->firstface[i];
-    uint32_t tflags = face->texinfo ? face->texinfo->c.flags : 0u;
-    if (Com_GameIsHeretic2()) {
-      tflags = H2_NormalizeSurfFlags(tflags);
-    }
-    int flags = face->drawflags | (int)tflags;
+    int flags = face->drawflags | (face->texinfo ? face->texinfo->draw_flags : 0);
     if (!face->firstsurfedge || face->numsurfedges < 3 ||
         (flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK))) {
       continue;
@@ -2753,7 +2745,7 @@ static const glShadowFaceBounds_t *GL_Shadow_WorldFaceBounds(const bsp_t *bsp) {
     const mface_t *face = &bsp->faces[i];
     ClearBounds(bounds[i].mins, bounds[i].maxs);
     int surf_flags =
-        face->drawflags | (face->texinfo ? face->texinfo->c.flags : 0);
+        face->drawflags | (face->texinfo ? face->texinfo->draw_flags : 0);
     if (!face->firstsurfedge || face->numsurfedges < 3 ||
         (surf_flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK))) {
       bounds[i].flags = GL_SHADOW_FACE_SKIP;

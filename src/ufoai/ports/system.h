@@ -51,7 +51,7 @@ const char* Sys_GetLocale(void);
 
 const char* Sys_ConsoleInput(void);
 void Sys_ConsoleOutput(const char* string);
-void Sys_Error(const char* error, ...) __attribute__((noreturn, format(__printf__, 1, 2)));
+[[noreturn]] void Sys_Error(const char* error, ...) __attribute__((noreturn, format(__printf__, 1, 2)));
 void Sys_Quit(void);
 char* Sys_GetHomeDirectory(void);
 

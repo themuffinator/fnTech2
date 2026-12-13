@@ -44,7 +44,8 @@ define the static profile catalog, deterministic archive-marker probing
 (`Com_ProbeGameProfileMarkers`), archive/module precedence rules, and immutable
 startup selector. Each catalog entry owns its compatibility-sensitive identity:
 canonical key and aliases, display title, base directory, profile-scoped config
-names, archive flags (`.pak`, `.pkz`, `.pk3`, `.kpf`), store auto-discovery
+names, archive flags (`.pak`, `.pkz`, `.pk3`, `.kpf`, `.sin`, `DKPAK`, `ADAT`
+`.dat`), store auto-discovery
 policy, expected retail game-module ABI and architecture, single-player
 enforcement (`single_player_only`), and supported protocol families.
 
@@ -62,8 +63,8 @@ enforcement (`single_player_only`), and supported protocol families.
 | `dday` | `dday-normandy`, `ddaynormandy`, `normandy` | `dday` | Explicit (`-1`) / local | Q2PRO `36`, R1Q2 `35`, Vanilla `34`, `26`–`34` demos | Classic `GetGameAPI` v3 (`gamex86_64`/`gamex86` + `.real` fallback in `dday/` or `dday/<platform>/`, x64/x86) |
 | `paintball2` | `pb2`, `pball`, `dpball` | `pball` | Explicit (`-1`) / local | Vanilla `34` (PB2 extensions), Q2PRO `36`, `26`–`34` demos | Classic `GetGameAPI` v3 (`pball/gamex86.dll` + `dp_botlib.dll`, Windows x86) |
 | `kingpin` | `kp`, `kpin`, `kingpin-life-of-crime` | `main` | Steam App `38430` / GOG / Interplay / local | Kingpin Protocol `31`/`32` (default UDP `31510`, `.dm2` demos) | Kingpin `GetGameAPI` v3 (`main/gamex86.dll`, Retail 49-import & 1999 Demo 48-import auto-detected, Windows x86) |
-| `sin` | `sin-gold`, `singold`, `sin1`, `wages-of-sin` | `base` | Steam App `1313` / local | Extended `1038`, `.dm2` `3436`, retail SiN `41` | SiN `GetGameApi` v13/v14, 90 imports (`gamex86.dll`, Windows x86) |
-| `heretic2` | `h2`, `heretic-2` | `base` | Explicit (`-1`) / local | Protocol `51` codec + `1038` transport (UDP `28910`), `.dm2` (`51`/`3436`) | Heretic II `GetGameAPI` v3, 77 imports (`base/gamex86.dll` + `Player.dll` + `H2Common.dll` via `quake2.dll` shim, Windows x86) |
+| `sin` | `sin1`, `singold`, `sin-gold`, `sin_gold` | `base` | Steam App `1313` / local | Extended `1038`, `.dm2` `3436`, retail SiN `41` | SiN `GetGameApi` v13/v14, 90 imports (`gamex86.dll`, Windows x86) |
+| `heretic2` | `h2`, `htic2`, `heretic-ii`, `heretic-2` | `base` | Explicit (`-1`) / local | Protocol `51` codec + `1038` transport (UDP `28910`), `.dm2` (`51`/`3436`) | Heretic II `GetGameAPI` v3, 77 imports (`base/gamex86.dll` + `Player.dll` + `H2Common.dll` via `quake2.dll` shim, Windows x86) |
 | `daikatana` | `dk`, `dk1`, `john-romeros-daikatana` | `data` | Steam App `242980` / GOG / local | Q2PRO `36` (default UDP `27992`), `.dm2` demos | Built-in clean-room GPL runtime (`src/daikatana/`, architecture-neutral x64/x86/Linux/macOS; closed-source `dlls/*.dll` not loaded) |
 | `anachronox` | `anox`, `anoxdata` | `anoxdata` | Steam App `242940` / local | Loopback Q2PRO `36` (SP-only), `.dm2` demos | Built-in clean-room RPG runtime (`FNTECH2_MODULE_ABI_ANACHRONOX`, architecture-neutral x64/x86/Linux/macOS) |
 | `ufoai` | `ufo`, `ufo-ai`, `ufoalieninvasion` | `base` | Explicit (`-1`) / local | UFO:AI TCP Protocol `18` (port `27910`) | UFO:AI 2.5 `GetGameAPI` v10 (`base/game.dll`, Windows x86; 64-bit `game.dll`/`game.so` on x64) |
@@ -79,7 +80,9 @@ after early command-line `+set` parsing and `Sys_Init`, and strictly before
    An explicit canonical key or alias wins. An unknown value terminates
    immediately with `ERR_FATAL` listing valid profiles.
 2. With `"auto"`, fnTech2 probes archive markers (`pak0.pak`, `pak0.pk3`,
-   `Q2Game.kpf`) in `basedir`, application directories, and store paths via
+   `pak0.sin`, `Htic2-0.pak`, `data/pak1.pak`, `anoxdata/*.dat`,
+   `base/0ufos.pk3`, `QuakeEX.kpf`, `Q2Game.kpf`, `gfx.wad`, `progs.dat`) in
+   `basedir`, application directories, and store paths via
    `Com_DetectGameProfile`, rejecting mixed or contradictory installations
    explicitly. Legacy `+set com_rerelease` is bridged into startup selection
    and locked read-only once activated.
@@ -128,10 +131,11 @@ and curated `MapDB` fallbacks with bounded BSP `worldspawn` title extraction in
 
 - [`src/common/gamedll.c`](../../src/common/gamedll.c) resolves profile-scoped
   game DLLs/SOs (`gamex86`, `gamex86_64`, `gamex64`, `gamex86_64.real`,
-  `gamex86.real`, `game_x64`, `kmq2gamex86`, `kmq2gamex64`) with explicit
-  PE/ELF architecture diagnostics, AQtion/D-Day `<base_game>/<platform>/`
-  subfolder lookup, and pre-3.20 root-directory `gamex86.dll` fallback (after
-  mod dir and `baseq2/`) for `q2` and `q2-demo`.
+  `gamex86.real`, `game_x64`, `kmq2gamex86`, `kmq2gamex64`, `game.dll`/`game.so`)
+  with explicit PE/ELF architecture diagnostics, AQtion/D-Day
+  `<base_game>/<platform>/` subfolder lookup, and root-directory `gamex86.dll`
+  fallback (after mod dir and base dir) for `q2`, `q2-demo`, `q2-test`, and
+  `sin`.
 - [`src/server/game.c`](../../src/server/game.c) hosts the server game
   boundary, delegating classic API v1/v2/v3, AQtion, and D-Day: Normandy modules
   through [`src/server/game3_proxy/game3_proxy.c`](../../src/server/game3_proxy/game3_proxy.c)
@@ -364,9 +368,12 @@ engine-only distributions (maintainer details in
 
 - `meson test -C <builddir>` runs C/C++ unit tests (`game_profile_tests`,
   `q2_classic_compat_tests`, `kmq2_abi_tests`, `skm_tests`, `q1_compat_tests`,
-  `ufoai_compat_tests`, `input_policy_tests`, `presets_tests`, `rmlui_core_tests`,
-  `aspect_tests`, `sdl3_tests`, `renderer_tests`, `launcher_core_tests`,
-  `bot_core_tests`, `bot_nav_tests`, `bot_combat_tests`, `libpng:pngtest`);
+  `kingpin_compat_tests`, `sin_compat_tests`, `heretic2_compat_tests`,
+  `daikatana_compat_tests`, `anachronox_compat_tests`, `ufoai_compat_tests`,
+  `core_features_tests`, `input_policy_tests`, `presets_tests`,
+  `rmlui_core_tests`, `aspect_tests`, `sdl3_tests`, `renderer_tests`,
+  `launcher_core_tests`, `bot_core_tests`, `bot_nav_tests`, `bot_combat_tests`,
+  `libpng:pngtest`);
   `rmlui_bench` benchmarks RmlUi frame and layout budgets across 720p–4K.
 - `tests/bot_soak_test.py` runs headless multi-bot soak and p95 frame-time
   verification against user-supplied retail installations with isolated

@@ -110,8 +110,8 @@ char* Com_ConvertToASCII7 (char* s)
  */
 static int Com_FilterAfterStar (const char* pattern, const char* text)
 {
-	register const char* p = pattern, *t = text;
-	register char c, c1;
+	const char* p = pattern, *t = text;
+	char c, c1;
 
 	while ((c = *p++) == '?' || c == '*')
 		if (c == '?' && *t++ == '\0')
@@ -149,8 +149,8 @@ static int Com_FilterAfterStar (const char* pattern, const char* text)
  */
 int Com_Filter (const char* pattern, const char* text)
 {
-	register const char* p = pattern, *t = text;
-	register char c;
+	const char* p = pattern, *t = text;
+	char c;
 
 	while ((c = *p++) != '\0')
 		switch (c) {
@@ -171,7 +171,7 @@ int Com_Filter (const char* pattern, const char* text)
 
 		case '[':
 			{
-				register char c1 = *t++;
+				char c1 = *t++;
 				int invert;
 
 				if (!c1)
@@ -183,7 +183,7 @@ int Com_Filter (const char* pattern, const char* text)
 
 				c = *p++;
 				while (1) {
-					register char cstart = c, cend = c;
+					char cstart = c, cend = c;
 
 					if (c == '\\') {
 						cstart = *p++;

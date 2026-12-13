@@ -1198,6 +1198,11 @@ void SV_InitGameProgs(void)
     SV_ShutdownGameProgs();
 
     const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
+    bool use_kingpin_abi = profile &&
+        profile->module_abi == FNTECH2_MODULE_ABI_KINGPIN;
+    bool use_sin_abi = profile &&
+        profile->module_abi == FNTECH2_MODULE_ABI_SIN;
+
     if (profile && profile->module_abi == FNTECH2_MODULE_ABI_DAIKATANA) {
         import = game_import;
         import.tick_rate = SV_FRAMERATE;
@@ -1238,9 +1243,6 @@ void SV_InitGameProgs(void)
         goto game_loaded;
     }
 
-    bool use_sin_abi = profile &&
-        profile->module_abi == FNTECH2_MODULE_ABI_SIN;
-
     game_library = GameDll_Load();
     if (game_library) {
         if (use_sin_abi) {
@@ -1268,8 +1270,6 @@ void SV_InitGameProgs(void)
          profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL);
     bool use_q2test_abi = profile &&
         profile->module_abi == FNTECH2_MODULE_ABI_Q2TEST;
-    bool use_kingpin_abi = profile &&
-        profile->module_abi == FNTECH2_MODULE_ABI_KINGPIN;
     bool use_heretic2_abi = profile &&
         profile->module_abi == FNTECH2_MODULE_ABI_HERETIC2;
     bool use_rerelease_abi = !profile || profile->module_abi == FNTECH2_MODULE_ABI_RERELEASE;

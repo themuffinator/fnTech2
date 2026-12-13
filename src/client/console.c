@@ -140,8 +140,8 @@ void Con_Close(bool force)
         return;
     }
 
-    // if not connected, console or menu should be up
-    if (cls.state < ca_active && !(cls.key_dest & KEY_MENU)) {
+    // if not connected, console or menu should be up (UFO:AI manages its own menu/client state)
+    if (cls.state < ca_active && !(cls.key_dest & KEY_MENU) && !Com_GameIsUfoAI()) {
         return;
     }
 

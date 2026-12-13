@@ -190,6 +190,7 @@ const char* E_GetEmployeeString (employeeType_t type, int n)
 		return ngettext("UGV", "UGVs", n);
 	default:
 		cgi->Com_Error(ERR_DROP, "Unknown employee type '%i'\n", type);
+		return "";
 	}
 }
 

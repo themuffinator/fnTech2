@@ -436,6 +436,7 @@ bool AIR_IsAircraftOnGeoscape (const aircraft_t* aircraft)
 	}
 
 	cgi->Com_Error(ERR_FATAL, "Unknown aircraft status %i", aircraft->status);
+	return false;
 }
 
 /**

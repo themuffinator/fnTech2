@@ -51,7 +51,7 @@ typedef enum {
 #if USE_JPG
     IM_JPG,
 #endif
-#if USE_PNG || USE_STB_PNG
+#if USE_PNG
     IM_PNG,
 #endif
     IM_DDS,
@@ -64,7 +64,7 @@ typedef struct image_s {
     char            name[MAX_QPATH]; // game path
     uint8_t         baselen; // without extension
     uint8_t         type;
-    uint16_t        flags;
+    imageflags_t    flags;
     uint16_t        width, height; // source image
     uint16_t        upload_width, upload_height; // after power of two and picmip
     unsigned        registration_sequence;

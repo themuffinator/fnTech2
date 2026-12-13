@@ -384,7 +384,7 @@ behind each gate.
 
 ## SiN (`sin`)
 
-- **Canonical key**: `sin` (aliases: `sin-gold`, `singold`, `sin1`, `wages-of-sin`)
+- **Canonical key**: `sin` (aliases: `sin1`, `singold`, `sin-gold`, `sin_gold`)
 - **Base directory**: `base` (standalone — does not require `baseq2/`; mounts
   `.sin` `SPAK`/`SRPK`, `.pak`, and `.pkz` archives in natural order; supports
   *Wages of Sin* `+set game 2015` and *SiN Capture the Flag* `+set game ctf`)
@@ -420,7 +420,7 @@ behind each gate.
 
 ## Heretic II (`heretic2`)
 
-- **Canonical key**: `heretic2` (aliases: `h2`, `heretic-2`)
+- **Canonical key**: `heretic2` (aliases: `h2`, `htic2`, `heretic-ii`, `heretic-2`)
 - **Base directory**: `base` (standalone — mounts `Htic2-*.pak` archives with
   `Htic2-1.pak > Htic2-0.pak` precedence, `Music/track%02d.ogg`, and
   `base/video/*.smk`)

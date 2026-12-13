@@ -617,10 +617,27 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     // q1 (QuakeC VM) works on either and tags as QuakeC
     CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("q1"), q1Inst, "", false, &resolved, &reason));
     CHECK(resolved.archTag == "QuakeC");
-    // heretic2 auto-dispatches win32
+    // heretic2, kingpin, sin, and ufoai auto-dispatch win32
     const Installation *h2Inst = FindGroup(res.installations, "heretic2");
     CHECK(h2Inst != nullptr);
     CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("heretic2"), h2Inst, "", false, &resolved, &reason));
+    CHECK(resolved.arch == FNTECH2_ARCH_X86 && resolved.archTag == "x86");
+    CHECK(fs::ToUtf8(resolved.executable).find("win32") != std::string::npos);
+
+    const Installation *kpInst = FindGroup(res.installations, "kingpin");
+    CHECK(kpInst != nullptr);
+    CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("kingpin"), kpInst, "", false, &resolved, &reason));
+    CHECK(resolved.arch == FNTECH2_ARCH_X86 && resolved.archTag == "x86");
+    CHECK(fs::ToUtf8(resolved.executable).find("win32") != std::string::npos);
+
+    CHECK(sinInst != nullptr);
+    CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("sin"), sinInst, "", false, &resolved, &reason));
+    CHECK(resolved.arch == FNTECH2_ARCH_X86 && resolved.archTag == "x86");
+    CHECK(fs::ToUtf8(resolved.executable).find("win32") != std::string::npos);
+
+    const Installation *ufoInst = FindGroup(res.installations, "ufoai");
+    CHECK(ufoInst != nullptr);
+    CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("ufoai"), ufoInst, "", false, &resolved, &reason));
     CHECK(resolved.arch == FNTECH2_ARCH_X86 && resolved.archTag == "x86");
     CHECK(fs::ToUtf8(resolved.executable).find("win32") != std::string::npos);
 
@@ -639,6 +656,9 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("q2re"), q2reInst, "", false, &resolved, &reason));
     CHECK(!ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("q2"), q2Inst, "", false, &resolved, &reason));
     CHECK(!ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("heretic2"), h2Inst, "", false, &resolved, &reason));
+    CHECK(!ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("kingpin"), kpInst, "", false, &resolved, &reason));
+    CHECK(!ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("sin"), sinInst, "", false, &resolved, &reason));
+    CHECK(!ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("ufoai"), ufoInst, "", false, &resolved, &reason));
     CHECK(!reason.empty());
 #endif
 }

@@ -1069,7 +1069,7 @@ static void CL_CheckForIP(const char *s)
                     break; // privileged or invalid port
                 }
             } else {
-                port = PORT_SERVER;
+                port = NET_DefaultPort();
             }
 
             a = &cls.recent_addr[cls.recent_head++ & RECENT_MASK];

@@ -282,6 +282,7 @@ int FS_Seek (qFILE * f, long offset, int origin)
 
 		default:
 			Sys_Error("Bad origin in FS_Seek");
+			return -1;
 		}
 	} else if (f->f) {
 		int _origin;
@@ -297,10 +298,13 @@ int FS_Seek (qFILE * f, long offset, int origin)
 			break;
 		default:
 			Sys_Error("Bad origin in FS_Seek");
+			return -1;
 		}
 		return fseek(f->f, offset, _origin);
-	} else
+	} else {
 		Sys_Error("FS_Seek: no file opened");
+		return -1;
+	}
 }
 
 /**

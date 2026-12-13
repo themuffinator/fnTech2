@@ -119,7 +119,7 @@ static int write_classic_server_file(savetype_t autosave)
             Z_Free(raw);
             return -1;
         }
-        int ret = FS_WriteFile("save/" SAVE_CURRENT "/server.ssv", raw, written);
+        int ret = FS_WriteFileAtomic("save/" SAVE_CURRENT "/server.ssv", raw, written);
         Z_Free(raw);
         if (ret < 0)
             return -1;
@@ -169,7 +169,7 @@ static int write_classic_server_file(savetype_t autosave)
         return -1;
     }
 
-    int ret = FS_WriteFile("save/" SAVE_CURRENT "/server.ssv", raw, written);
+    int ret = FS_WriteFileAtomic("save/" SAVE_CURRENT "/server.ssv", raw, written);
     Z_Free(raw);
     if (ret < 0)
         return -1;
@@ -217,7 +217,7 @@ static int write_classic_level_file(void)
             Z_Free(sv2_buf);
             return -1;
         }
-        int ret = FS_WriteFile(name, sv2_buf, H2_SAVE_SV2_SIZE);
+        int ret = FS_WriteFileAtomic(name, sv2_buf, H2_SAVE_SV2_SIZE);
         Z_Free(sv2_buf);
         if (ret < 0)
             return -1;
@@ -656,7 +656,10 @@ static bool is_cinematic_or_pic_name(const char *s)
         return false;
     const char *ext = COM_FileExtension(s);
     return !Q_stricmp(ext, ".cin") || !Q_stricmp(ext, ".roq") ||
-           !Q_stricmp(ext, ".ogv") || !Q_stricmp(ext, ".pcx");
+           !Q_stricmp(ext, ".smk") || !Q_stricmp(ext, ".ogv") ||
+           !Q_stricmp(ext, ".pcx") || !Q_stricmp(ext, ".m8") ||
+           !Q_stricmp(ext, ".m32") || !Q_stricmp(ext, ".tga") ||
+           !Q_stricmp(ext, ".png") || !Q_stricmp(ext, ".jpg");
 }
 
 // Pure, side-effect-free extraction of the target BSP name from a mapcmd string
@@ -1301,7 +1304,8 @@ void SV_CheckForEnhancedSavegames(void)
     else if (svs.gamedetecthack == 4)
         Com_Printf("Game supports YQ2 enhanced savegames.\n");
     else if (use_classic_retail_savegames())
-        Com_Printf("Game supports classic retail Quake II savegames.\n");
+        Com_Printf("Game supports classic retail %s savegames.\n",
+                   Com_GameIsHeretic2() ? "Heretic II" : "Quake II");
     else if (sys_allow_unsafe_savegames->integer)
         Com_WPrintf("Use of unsafe savegames forced from command line.\n");
     else

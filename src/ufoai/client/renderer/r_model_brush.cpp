@@ -633,7 +633,7 @@ static void R_LoadBspVertexArrays (model_t* mod)
 
 	R_ReallocateStateArrays(vertOfs / 3);
 
-	if (qglBindBuffer) {
+	{
 		/* and also the vertex buffer objects */
 		qglGenBuffers(1, &mod->bsp.vertex_buffer);
 		qglBindBuffer(GL_ARRAY_BUFFER, mod->bsp.vertex_buffer);
@@ -887,7 +887,7 @@ static void R_GenerateTriangleSoup ()
 	Com_Printf("World model: %i triangles\n", totalBspTriangles);
 
 	/* Create buffer objects for indexes */
-	if (qglBindBuffer) {
+	{
 		for (i = 0; i < r_numMapTiles; i++) {
 			mBspModel_t* bsp = &r_mapTiles[i]->bsp;
 

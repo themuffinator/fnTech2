@@ -686,7 +686,8 @@ std::vector<stdfs::path> ManualProbeOrder(const stdfs::path &picked)
         leaf == "xatrix" || leaf == "rogue" || leaf == "ctf" ||
         leaf == "zaero" || leaf == "zaereo" || leaf == "oblivion" ||
         leaf == "juggernaut" || leaf == "jugfull" || leaf == "jugg" ||
-        leaf == "jug" || leaf == "canopy" || leaf == "hipnotic";
+        leaf == "jug" || leaf == "canopy" || leaf == "hipnotic" ||
+        leaf == "2015" || leaf == "dopa" || leaf == "mg1";
     if ((baseDirectory || knownExpansionSubdir || leaf == "gamedata" || leaf == "game") &&
         folder.has_parent_path() && folder.parent_path() != folder) {
         order.push_back(folder.parent_path());
@@ -716,6 +717,7 @@ std::vector<std::string> FindMods(const Installation &installation,
         if (base != "main" && lower == "main") continue;
         if (base != "base" && lower == "base") continue;
         if (base != "anoxdata" && lower == "anoxdata") continue;
+        if (base != "data" && lower == "data") continue;
         bool hasContent = false;
         try {
             std::error_code error;
@@ -836,7 +838,8 @@ std::string ModDisplayName(const std::string &folder, const fntech2_game_profile
 {
     if (fs::EqualsNoCase(folder, "xatrix")) return "The Reckoning (xatrix)";
     if (fs::EqualsNoCase(folder, "rogue")) {
-        if (profile && profile->id == FNTECH2_PROFILE_Q1) return "Dissolution of Eternity (rogue)";
+        if (profile && (profile->id == FNTECH2_PROFILE_Q1 || profile->id == FNTECH2_PROFILE_Q1RE))
+            return "Dissolution of Eternity (rogue)";
         return "Ground Zero (rogue)";
     }
     if (fs::EqualsNoCase(folder, "ctf")) {

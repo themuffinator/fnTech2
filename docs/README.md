@@ -6,7 +6,7 @@ fnTech2 is a unified, engine-only source port for id Tech 2 games, built on
 client (`fntech2`) and one dedicated server (`fntech2.ded`) — selects an
 immutable game profile at startup and keeps it for the lifetime of the process.
 
-The current profile scope covers all twelve registered profiles: **Quake**
+The current profile scope covers all seventeen registered profiles: **Quake**
 (`q1`, retail `id1` + mission packs `hipnotic`/`rogue` & QuakeC mods), **Quake
 Rerelease** (`q1re`, 2021 Nightdive / id Software), **Quake II** (`q2`, retail
 releases, official mission packs `xatrix`/`rogue`/`ctf`, and community mods),
@@ -57,6 +57,13 @@ gates.
 
 ## Dated evidence records
 
+- [2026-12-13 Quake II commercial expansions: Zaero & Juggernaut support](fntech2/2026-12-13-zaero-and-juggernaut-support.md)
+  ([JSON](fntech2/2026-12-13-zaero-and-juggernaut-support.json)) — shared
+  `q2_expansions` rules (`-zaero` / `-juggernaut`), Yamagi-compatible
+  `sv_entfile` (`<map>@<crc>.ent` mapfixes), streaming VFS `.cin` fallback,
+  classic sound-table overflow resilience (`sv_allow_index_overflow`), and full
+  Win32 x86 OpenGL & Vulkan verification across all 20 retail *Zaero* maps and
+  all 25 retail 1998 *Juggernaut* maps.
 - [2026-12-13 Kingpin: Life of Crime (`kingpin`) standalone support & 1999 Demo verification](fntech2/2026-12-13-kingpin-support.md)
   ([JSON](fntech2/2026-12-13-kingpin-support.json)) — immutable `kingpin`
   profile (`main/` `base_game`), clean-room `IDPX` v4 MDX baker & embedded-palette

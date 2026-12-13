@@ -12,7 +12,7 @@ honestly, and launches `fntech2` with an explicit, immutable
 On startup (and whenever you click **Rescan**), `fntech2-launcher` probes
 read-only archive markers (`pak0.pak`, `pak0.pk3`, `pak0.sin`, `Htic2-0.pak`,
 `data/pak1.pak`, `anoxdata/*.dat` `ADAT` v9 archives, `base/0ufos.pk3` /
-`0base.pk3`, `Q2Game.kpf`, `gfx.wad`, `progs.dat`) across all seventeen
+`0base.pk3`, `QuakeEX.kpf`, `Q2Game.kpf`, `gfx.wad`, `progs.dat`) across all seventeen
 registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
 `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`,
 `heretic2`, `daikatana`, `anachronox`, and `ufoai`):
@@ -33,7 +33,7 @@ Each discovered folder is classified through the same deterministic marker
 prober (`Com_ProbeGameProfileMarkers` in `src/common/game_profile.cpp`) that
 `fntech2` and `fntech2.ded` use at startup. Selecting a playable card reveals
 inline **Mod**, **Map** (scanned across loose `maps/*.bsp` and `.pak`/`.pkz`/
-`.pk3`/`.kpf`/`.sin` archives), and **Skill** pickers directly on the card as well as
+`.pk3`/`.kpf`/`.sin`/`.dat` archives), and **Skill** pickers directly on the card as well as
 in **Name, mod and options…**.
 
 ## Unified multi-architecture dispatch
@@ -43,13 +43,16 @@ Quake 1 uses an architecture-neutral QuakeC bytecode VM):
 
 - **Both Windows x64 (`win64/`) and Windows x86 (`win32/`)** run retail Quake 1
   (`q1`) and Quake Rerelease (`q1re`, `progs.dat` QuakeC VM, labeled `QuakeC`),
+  Daikatana (`daikatana`, built-in clean-room GPL runtime, labeled `Native`),
   Anachronox (`anachronox`, built-in clean-room RPG runtime, labeled
   `Built-in`), as well as dual-arch standalone titles when their matching native
   DLL is present (Thirty Flights of Loving `kmq2gamex64`/`x86.dll`, AQtion
   `gamex86_64`/`gamex86.dll`, D-Day: Normandy `gamex86_64`/`gamex86.dll`).
 - **Windows x86 (`win32/`)** loads 32-bit `gamex86.dll` (classic Quake II,
   mission packs, demos, `q2test`, Digital Paint: Paintball 2
-  `pball/gamex86.dll`), 32-bit `kmq2gamex86.dll` (Gravity Bone, 32-bit
+  `pball/gamex86.dll`, Kingpin: Life of Crime `main/gamex86.dll`, retail SiN /
+  SiN Gold `gamex86.dll`, Heretic II `base/gamex86.dll` + `Player.dll` +
+  `H2Common.dll`), 32-bit `kmq2gamex86.dll` (Gravity Bone, 32-bit
   Thirty Flights of Loving), and 32-bit `base/game.dll` (UFO: Alien Invasion
   2.5).
 - **Windows x64 (`win64/`)** loads 64-bit `game_x64.dll` (Quake II Rerelease)

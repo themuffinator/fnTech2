@@ -5521,6 +5521,8 @@ static bool VK_Entity_GetBspTexinfoTexture(const bsp_t *bsp,
     imageflags_t flags = IF_REPEAT;
     if (texinfo->draw_flags & SURF_TRANS_MASK) {
         flags |= IF_TRANSPARENT;
+    } else if (Com_GameIsHeretic2() && (texinfo->c.flags & H2_SURF_ALPHA_TEXTURE)) {
+        flags |= IF_TRANSPARENT;
     } else if (!(texinfo->draw_flags & SURF_WARP) && !bsp->is_sin_rbsp) {
         flags |= IF_OPAQUE;
     }
@@ -5574,8 +5576,10 @@ static bool VK_Entity_GetBspTexinfoTexture(const bsp_t *bsp,
         tex_h = mt->height;
     } else {
         char path[MAX_QPATH];
-        if (Q_concat(path, sizeof(path), "textures/", texinfo->name,
-                     bsp->is_sin_rbsp ? ".swl" : (Com_GameIsKingpin() ? ".tga" : ".wal")) >= sizeof(path)) {
+        const char *wal_ext = bsp->is_sin_rbsp ? ".swl"
+                              : Com_GameIsHeretic2() ? ".m8"
+                              : Com_GameIsKingpin() ? ".tga" : ".wal";
+        if (Q_concat(path, sizeof(path), "textures/", texinfo->name, wal_ext) >= sizeof(path)) {
             return false;
         }
 
@@ -5779,7 +5783,8 @@ static bool VK_Entity_EnsureBspGpuGeometry(const bsp_t *bsp)
             }
         }
         if ((surf_flags & SURF_ALPHATEST) ||
-            ((bsp->is_sin_rbsp || bsp->is_dk_bsp) && texture_transparent && !(surf_flags & SURF_TRANS_MASK))) {
+            ((bsp->is_sin_rbsp || bsp->is_dk_bsp || bsp->is_anox_bsp) && texture_transparent &&
+             !(surf_flags & SURF_TRANS_MASK))) {
             flags |= VK_ENTITY_VERTEX_ALPHATEST;
         }
         if (VK_World_SurfaceUsesIntensity(bsp, face)) {
@@ -6068,7 +6073,8 @@ static bool VK_Entity_AddGpuBspModel(const entity_t *ent, const refdef_t *fd,
         }
         const uint8_t alpha_u8 = (uint8_t)Q_clipf(
             face_alpha * 255.0f + 0.5f, 0.0f, 255.0f);
-        const bool cutout_alphatest = (bsp->is_dk_bsp || bsp->is_sin_rbsp) && texture_transparent &&
+        const bool cutout_alphatest = (bsp->is_dk_bsp || bsp->is_sin_rbsp || bsp->is_anox_bsp) &&
+                                      texture_transparent &&
                                       !(surf_flags & SURF_TRANS_MASK);
         const bool alpha = (ent->flags & RF_TRANSLUCENT) || alpha_u8 < 255 ||
                            (surf_flags & SURF_TRANS_MASK) ||
@@ -6241,7 +6247,8 @@ static bool VK_Entity_AddBspModel(const entity_t *ent, const refdef_t *fd, const
         }
         uint8_t alpha_u8 = (uint8_t)Q_clipf(alpha_f * 255.0f + 0.5f, 0.0f, 255.0f);
 
-        const bool cutout_alphatest = (bsp->is_dk_bsp || bsp->is_sin_rbsp) && texture_transparent &&
+        const bool cutout_alphatest = (bsp->is_dk_bsp || bsp->is_sin_rbsp || bsp->is_anox_bsp) &&
+                                      texture_transparent &&
                                       !(surf_flags & SURF_TRANS_MASK);
         bool alpha = (ent->flags & RF_TRANSLUCENT) || (alpha_u8 < 255) ||
                      (surf_flags & SURF_TRANS_MASK) ||
@@ -6604,10 +6611,11 @@ static qhandle_t VK_Entity_SelectMD5Skin(const entity_t *ent, const vk_md5_t *md
 }
 
 static bool VK_Entity_ShouldUseGpuAliasMesh(const entity_t *ent,
-                                            const vk_md2_t *md2)
+                                            const vk_md2_t *md2,
+                                            int subobj_index)
 {
     if (Com_GameIsAnachronox() && ent && md2 && !(ent->flags & RF_SHELL_MASK) &&
-        VK_UI_IsImageTransparent(VK_Entity_SelectMD2Skin(ent, md2))) {
+        VK_UI_IsImageTransparent(VK_Entity_SelectMD2Skin(ent, md2, subobj_index))) {
         return false;
     }
     return ent && md2 && vk_md2_gpu_lerp && vk_md2_gpu_lerp->integer &&
@@ -11642,7 +11650,7 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
                 continue;
             }
 #endif
-            if (VK_Entity_ShouldUseGpuAliasMesh(ent, &model->md2)) {
+            if (VK_Entity_ShouldUseGpuAliasMesh(ent, &model->md2, 0)) {
                 if (!VK_Entity_AddGpuAliasMesh(ent, fd, &model->md2, depth_hack,
                                                weapon_model, 0)) {
                     return;
@@ -11666,7 +11674,7 @@ void VK_Entity_RenderFrame(const refdef_t *fd)
                 if (mesh->num_indices < 3 || !mesh->num_vertices) {
                     continue;
                 }
-                if (VK_Entity_ShouldUseGpuAliasMesh(ent, mesh)) {
+                if (VK_Entity_ShouldUseGpuAliasMesh(ent, mesh, (int)m)) {
                     if (!VK_Entity_AddGpuAliasMesh(ent, fd, mesh, depth_hack,
                                                    weapon_model, (int)m)) {
                         return;

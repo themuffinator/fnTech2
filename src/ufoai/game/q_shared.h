@@ -58,7 +58,7 @@ SYSTEM SPECIFIC
 */
 
 /* this is only here so the functions in q_shared.c can link */
-void Sys_Error(const char* error, ...) __attribute__((noreturn, format(__printf__, 1, 2)));
+[[noreturn]] void Sys_Error(const char* error, ...) __attribute__((noreturn, format(__printf__, 1, 2)));
 void Com_Printf(const char* msg, ...) __attribute__((format(__printf__, 1, 2)));
 void Com_DPrintf(int level, const char* msg, ...) __attribute__((format(__printf__, 2, 3)));
 

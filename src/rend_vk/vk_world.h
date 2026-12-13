@@ -53,6 +53,7 @@ bool VK_World_GetFaceLightmapUV(const mface_t *face, const vec3_t point,
 bool VK_World_GetFaceShadowMaterial(const mface_t *face,
                                     VkDescriptorSet *out_descriptor_set,
                                     vec2_t out_inv_size);
+bool VK_World_FaceIsAlphaCutout(const mface_t *face);
 VkBuffer VK_World_GetStaticVertexBuffer(uint32_t *out_stride);
 bool VK_World_GetFaceShadowGeometry(int face_index,
                                     uint32_t *out_first_vertex,

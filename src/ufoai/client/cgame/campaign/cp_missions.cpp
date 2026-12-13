@@ -610,6 +610,7 @@ const char* MIS_GetModel (const mission_t* mission)
 		break;
 	}
 	cgi->Com_Error(ERR_DROP, "Unknown mission interest category");
+	return "";
 }
 
 /**

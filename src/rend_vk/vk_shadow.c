@@ -3293,7 +3293,7 @@ static const vk_shadow_face_bounds_t *VK_Shadow_WorldFaceBounds(const bsp_t *bsp
             continue;
         }
         uint8_t face_flags = 0;
-        if (surf_flags & SURF_ALPHATEST) {
+        if ((surf_flags & SURF_ALPHATEST) || VK_World_FaceIsAlphaCutout(face)) {
             face_flags |= VK_SHADOW_FACE_ALPHA_SURF;
             bounds[i].alpha_test = VK_World_GetFaceShadowMaterial(
                 face, &bounds[i].alpha_descriptor_set,

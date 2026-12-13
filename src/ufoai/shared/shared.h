@@ -166,7 +166,7 @@ char const* Q_strstart(char const* str, char const* start) __attribute__((nonnul
 
 void Com_Printf(const char* fmt, ...) __attribute__((format(__printf__, 1, 2)));
 void Com_DPrintf(int level, const char* msg, ...) __attribute__((format(__printf__, 2, 3)));
-void Com_Error(int code, const char* fmt, ...) __attribute__((noreturn, format(__printf__, 2, 3)));
+[[noreturn]] void Com_Error(int code, const char* fmt, ...) __attribute__((noreturn, format(__printf__, 2, 3)));
 
 #define OBJSET(obj, val) (memset(&(obj), (val), sizeof(obj)))
 #define OBJZERO(obj)     OBJSET((obj), 0)

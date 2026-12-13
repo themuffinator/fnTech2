@@ -746,7 +746,10 @@ static bool SCR_StartCinematic(const char *name)
         for (int i = 0; i < q_countof(formats); i++) {
             if (!(supported & BIT(i)))
                 continue;
-            if (!is_h2 && !Q2Exp_CinAllowsVfs(formats[i].ext, is_blendo))
+            const bool h2_vfs_ok = is_h2 && (!Q_stricmp(formats[i].ext, ".smk") ||
+                                             !Q_stricmp(formats[i].ext, ".roq") ||
+                                             !Q_stricmp(formats[i].ext, ".cin"));
+            if (!h2_vfs_ok && !Q2Exp_CinAllowsVfs(formats[i].ext, is_blendo))
                 continue;
 
             if (Q_snprintf(fullname, sizeof(fullname), "video/%s%s",
@@ -946,7 +949,10 @@ int SCR_CheckForCinematic(const char *name)
         for (int i = 0; i < q_countof(formats); i++) {
             if (!(supported & BIT(i)))
                 continue;
-            if (!is_h2 && !Q2Exp_CinAllowsVfs(formats[i].ext, is_blendo))
+            const bool h2_vfs_ok = is_h2 && (!Q_stricmp(formats[i].ext, ".smk") ||
+                                             !Q_stricmp(formats[i].ext, ".roq") ||
+                                             !Q_stricmp(formats[i].ext, ".cin"));
+            if (!h2_vfs_ok && !Q2Exp_CinAllowsVfs(formats[i].ext, is_blendo))
                 continue;
             ret = FS_LoadFileEx(va("%.*s%s", len, name, formats[i].ext),
                                 NULL, 0, TAG_FREE);
@@ -970,7 +976,9 @@ void SCR_Cinematic_g(genctx_t *ctx)
 {
     const unsigned real_flags = FS_SEARCH_RECURSIVE | FS_SEARCH_STRIPEXT | FS_TYPE_REAL;
     const unsigned vfs_flags  = FS_SEARCH_RECURSIVE | FS_SEARCH_STRIPEXT;
-    const char *vfs_exts = Com_GameIsBlendo() ? ".cin;.roq" : ".cin";
+    const char *vfs_exts = Com_GameIsHeretic2() ? ".cin;.roq;.smk"
+                           : Com_GameIsBlendo() ? ".cin;.roq"
+                           : ".cin";
     int count;
     void **list;
 

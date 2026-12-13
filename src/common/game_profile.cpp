@@ -1834,12 +1834,6 @@ unsigned ClassifyHeretic2Dir(const stdfs::path &root, const stdfs::path &base_di
         return FNTECH2_MARKER_NONE;
     }
 
-    // Never misclassify SiN installs that also use a base/ directory with *.sin archives.
-    const stdfs::path pak0_sin = ResolveCaseInsensitiveEntry(base_dir, "pak0.sin", false);
-    if (!pak0_sin.empty()) {
-        return FNTECH2_MARKER_NONE;
-    }
-
     bool saw_archive = false;
 
     for (const char *pak_name : { "Htic2-0.pak", "Htic2-1.pak" }) {

@@ -970,6 +970,8 @@ static bool Parse_File(const char *path, int depth)
                     const char *fname = Cmd_Argv(1);
                     if (Com_GameIsDaikatana() && !Q_stricmp(fname, "conchars"))
                         fname = "dkchars";
+                    else if (Com_GameIsHeretic2() && !Q_stricmp(fname, "conchars"))
+                        fname = "misc/conchars";
                     qhandle_t font = R_RegisterFont(fname);
                     if (!font)
                         font = R_RegisterFont("/fonts/default.tga");
@@ -979,6 +981,8 @@ static bool Parse_File(const char *path, int depth)
                     const char *cname = Cmd_Argv(1);
                     if (Com_GameIsDaikatana() && !Q_stricmp(cname, "ch1"))
                         cname = "crosshair/ch_center";
+                    else if (Com_GameIsHeretic2() && !Q_stricmp(cname, "ch1"))
+                        cname = "misc/dot";
                     uis.cursorHandle = R_RegisterPic(cname);
                     R_GetPicSize(&uis.cursorWidth,
                                  &uis.cursorHeight, uis.cursorHandle);

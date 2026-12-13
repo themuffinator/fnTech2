@@ -196,6 +196,7 @@ const char* PR_GetName (const productionData_t* data)
 		return UFO_TypeToName(data->data.ufo->ufoTemplate->ufotype);
 	default:
 		cgi->Com_Error(ERR_DROP, "Invalid production type given: %i", data->type);
+		return "";
 	}
 }
 

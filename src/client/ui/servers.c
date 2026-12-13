@@ -609,7 +609,7 @@ static void AddServer(const netadr_t *address, const char *hostname)
         if (!hostname)
             return;
 
-        if (!NET_StringToAdr(hostname, &tmp, PORT_SERVER)) {
+        if (!NET_StringToAdr(hostname, &tmp, NET_DefaultPort())) {
             Com_Printf("Bad server address: %s\n", hostname);
             return;
         }
@@ -778,7 +778,7 @@ static void ParseMasterToken(char *s, netadr_t *broadcast)
 
     if (!strncmp(s, "broadcast://", 12)) {
         broadcast->type = NA_BROADCAST;
-        broadcast->port = BigShort(PORT_SERVER);
+        broadcast->port = BigShort(NET_DefaultPort());
         return;
     }
 
@@ -806,7 +806,7 @@ static void ParseMasterArgs(netadr_t *broadcast)
         ParseAddressBook();
         ParseRecentServers();
         broadcast->type = NA_BROADCAST;
-        broadcast->port = BigShort(PORT_SERVER);
+        broadcast->port = BigShort(NET_DefaultPort());
         return;
     }
 

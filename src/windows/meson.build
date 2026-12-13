@@ -3,7 +3,12 @@ windows = import('windows')
 common_src += files('system.c', 'hunk.c')
 client_src += files('client.c', 'wgl.c')
 
-common_deps += cc.find_library('ws2_32')
+common_deps += [
+  cc.find_library('ws2_32'),
+  cc.find_library('user32'),
+  cc.find_library('gdi32'),
+  cc.find_library('shell32'),
+]
 client_deps += cc.find_library('opengl32')
 
 rc_args = ['-DHAVE_CONFIG_H']

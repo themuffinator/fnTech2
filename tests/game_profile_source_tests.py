@@ -51,6 +51,18 @@ def test_proxy_write_dir_and_pos_guard_null() -> None:
         assert "if (dir)" in dir_fn and "VectorClear(op->v)" in dir_fn, str(rel)
         assert "if (pos)" in pos_fn and "VectorClear(op->v)" in pos_fn, str(rel)
 
+    kp_src = (ROOT / "src/server/kingpin_proxy/kingpin_proxy.c").read_text(encoding="utf-8")
+    kp_pos = kp_src.split("static void wrap_WritePosition(vec3_t pos)", 1)[1].split("\n}", 1)[0]
+    kp_dir = kp_src.split("static void wrap_WriteDir(vec3_t dir)", 1)[1].split("\n}", 1)[0]
+    assert "pos ? pos : zero" in kp_pos
+    assert "dir ? dir : zero" in kp_dir
+
+    h2_src = (ROOT / "src/server/heretic2_proxy/heretic2_proxy.c").read_text(encoding="utf-8")
+    h2_pos = h2_src.split("static void h2_pf_WritePosition(vec3_t pos)", 1)[1].split("\n}", 1)[0]
+    h2_dir = h2_src.split("static void h2_pf_WriteDir(vec3_t dir)", 1)[1].split("\n}", 1)[0]
+    assert "if (op && pos)" in h2_pos
+    assert "if (op && dir)" in h2_dir
+
 
 def test_blendo_padlock_and_freon_temp_entities() -> None:
     tent_c = (ROOT / "src/client/tent.c").read_text(encoding="utf-8")
@@ -63,6 +75,9 @@ def test_blendo_padlock_and_freon_temp_entities() -> None:
 
 
 def test_heretic2_surface_flag_normalization_parity() -> None:
+    bsp_tmpl = (ROOT / "src/common/bsp_template.c").read_text(encoding="utf-8")
+    assert "out->draw_flags = H2_NormalizeSurfFlags(out->c.flags);" in bsp_tmpl
+
     for rel in (
         Path("src/refresh/surf.c"),
         Path("src/refresh/shadow.c"),
@@ -70,7 +85,7 @@ def test_heretic2_surface_flag_normalization_parity() -> None:
         Path("src/rend_vk/vk_shadow.c"),
     ):
         src = (ROOT / rel).read_text(encoding="utf-8")
-        assert "H2_NormalizeSurfFlags" in src, str(rel)
+        assert "draw_flags" in src, str(rel)
 
 
 def test_heretic2_hidden_mesh_mask_parity() -> None:

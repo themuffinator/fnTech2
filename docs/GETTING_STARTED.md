@@ -25,7 +25,7 @@ command line:
 | `dday` | `dday-normandy`, `ddaynormandy`, `normandy` | D-Day: Normandy Standalone |
 | `paintball2` | `pb2`, `pball`, `dpball` | Digital Paint: Paintball 2 |
 | `kingpin` | `kp`, `kpin`, `kingpin-life-of-crime` | Kingpin: Life of Crime (1999 Xatrix / Interplay) |
-| `sin` | `sin-gold`, `singold`, `sin1`, `wages-of-sin` | SiN / SiN Gold (1998 Ritual Entertainment) |
+| `sin` | `sin1`, `singold`, `sin-gold`, `sin_gold` | SiN / SiN Gold (1998 Ritual Entertainment) |
 | `heretic2` | `h2`, `htic2`, `heretic-ii`, `heretic-2` | Heretic II (1998 Raven Software / Activision) |
 | `daikatana` | `dk`, `dk1`, `john-romeros-daikatana` | John Romero's Daikatana (2000 Ion Storm) |
 | `anachronox` | `anox`, `anoxdata` | Anachronox (2001 Ion Storm) |
@@ -33,7 +33,8 @@ command line:
 
 If you omit `com_gameProfile` (or pass `auto`), fnTech2 probes deterministic
 archive markers (`pak0.pak`, `pak0.pk3`, `pak0.sin`, `Htic2-0.pak`,
-`data/pak1.pak`, `anoxdata/*.dat`, `base/0ufos.pk3`, `Q2Game.kpf`) via
+`data/pak1.pak`, `anoxdata/*.dat`, `base/0ufos.pk3`, `QuakeEX.kpf`,
+`Q2Game.kpf`, `gfx.wad`, `progs.dat`) via
 `Com_ProbeGameProfileMarkers` in `basedir`, application directories, and store
 paths, rejecting missing or mixed-game folders with an actionable error. Legacy
 `+set com_rerelease` is bridged into startup selection and locked read-only.
@@ -85,6 +86,7 @@ directory, fnTech2 prefers it over Steam/GOG/Xbox auto-discovery.
 - Press **~** (the key below **Esc**) to open or close the console.
 - Type `gameList` to check available profiles and active selection.
 - Type `version` to see the running fnTech2 build string.
-- Settings are stored in `fntech2config.cfg` inside your `homedir`.
+- Settings are stored in `fntech2config.cfg` (or the active profile's scoped
+  `fntech2_<profile>.cfg`) inside your `homedir`.
 - Switching from Steam KEX, Yamagi Quake II, or Q2PRO? See the
   [Migration Guide](MIGRATION.md).

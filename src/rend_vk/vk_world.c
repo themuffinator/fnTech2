@@ -5854,6 +5854,28 @@ bool VK_World_GetFaceLightmapUV(const mface_t *face, const vec3_t point,
     return true;
 }
 
+bool VK_World_FaceIsAlphaCutout(const mface_t *face)
+{
+    if (!vk_world.bsp || !face || !face->texinfo ||
+        (!vk_world.bsp->is_sin_rbsp && !vk_world.bsp->is_dk_bsp && !vk_world.bsp->is_anox_bsp)) {
+        return false;
+    }
+    const surfflags_t sf = face->drawflags | face->texinfo->draw_flags;
+    if (sf & (SURF_TRANS_MASK | SURF_SKY | SURF_NODRAW)) {
+        return false;
+    }
+    int tex_index = (int)(face->texinfo - vk_world.bsp->texinfo);
+    if (tex_index < 0 || tex_index >= vk_world.texinfo_cache_count || !vk_world.texinfo_handles) {
+        return false;
+    }
+    qhandle_t handle = vk_world.texinfo_handles[tex_index];
+    if (!handle && vk_world.texinfo_inv_sizes) {
+        handle = VK_World_GetFaceTexture(vk_world.bsp, face, vk_world.texinfo_handles,
+                                         vk_world.texinfo_inv_sizes);
+    }
+    return handle != 0 && VK_UI_IsImageTransparent(handle);
+}
+
 bool VK_World_GetFaceShadowMaterial(const mface_t *face,
                                     VkDescriptorSet *out_descriptor_set,
                                     vec2_t out_inv_size)

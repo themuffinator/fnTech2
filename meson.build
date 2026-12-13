@@ -775,11 +775,14 @@ ffmpeg_defaults = [
   'bsfs=disabled',
 
   'parsers=disabled',
+  'mpegaudio_parser=enabled',
   'vp3_parser=enabled',
   'vorbis_parser=enabled',
 
   'decoders=disabled',
   'idcin_decoder=enabled',
+  'mp3_decoder=enabled',
+  'mp3float_decoder=enabled',
   'roq_decoder=enabled',
   'roq_dpcm_decoder=enabled',
   'smacker_decoder=enabled',
@@ -821,6 +824,7 @@ ffmpeg_defaults = [
 
   'demuxers=disabled',
   'idcin_demuxer=enabled',
+  'mp3_demuxer=enabled',
   'roq_demuxer=enabled',
   'smacker_demuxer=enabled',
   'ogg_demuxer=enabled',
@@ -1224,7 +1228,12 @@ if get_option('unit-tests')
 
   launcher_test_deps = []
   if win32
-    launcher_test_deps += cc.find_library('advapi32')
+    launcher_test_deps += [
+      cc.find_library('advapi32'),
+      cc.find_library('user32'),
+      cc.find_library('gdi32'),
+      cc.find_library('shell32'),
+    ]
   else
     launcher_test_deps += dependency('threads')
   endif
@@ -1267,6 +1276,7 @@ if get_option('unit-tests')
   sin_probe_game = shared_module('sin_probe_game',
     'tests/sin_probe_game.c',
     'src/shared/shared.c',
+    name_prefix: '',
     dependencies: [cc.find_library('m', required: false)],
     include_directories: ['inc', 'src', 'version'],
     c_args: common_args,
@@ -1596,6 +1606,7 @@ if get_option('unit-tests')
     'src/common/game_profile.cpp',
     'src/common/math.c',
     'src/common/mem_budget.c',
+    'src/common/q2_expansions.c',
     'src/shared/shared.c',
     include_directories: ['inc', 'src', 'version'],
     c_args: common_args + ['-DUSE_CLIENT=1'],

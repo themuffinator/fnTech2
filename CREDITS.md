@@ -98,6 +98,14 @@ remain authoritative.
   (`src/server/kingpin_proxy/`), Protocol `31`/`32` wire & `.dm2` demo codec
   (`inc/common/kingpin_proto.h`, `src/common/kingpin_proto.c`), and Kingpin
   client/HUD/audio/effects subsystem (`src/client/kingpin_client.{h,c}`).
+- **Heretic II clean-room interoperability subsystem**: `inc/format/heretic2.h`,
+  `src/common/heretic2_assets.c`, `inc/shared/heretic2_game.h`,
+  `src/common/h2_quake2_shim.c`, `src/common/h2_shim_host.c`,
+  `src/server/heretic2_proxy/`, `inc/common/heretic2_proto.h`,
+  `src/common/heretic2_proto.c`, and `src/client/heretic2_client.c` are
+  clean-room `GPL-2.0-or-later` implementations built from published Quake II /
+  Heretic II format specifications, official mod SDK conventions, and lawful
+  black-box interoperability observation of user-supplied retail installations.
 - [Yamagi Quake II `pakextract`](https://github.com/yquake2/pakextract)
   (BSD-2-Clause), [Yamagi Quake II `ref_vk`](https://github.com/yquake2/ref_vk)
   (GPL-2.0-or-later), and [TrenchBroom](https://github.com/TrenchBroom/TrenchBroom)
@@ -141,8 +149,8 @@ wraps under `subprojects/*.wrap`:
 - [libcurl](https://curl.se/libcurl/) — HTTP content downloads.
 - [FFmpeg](https://ffmpeg.org/) (`libavcodec`, `libavformat`, `libavutil`,
   `libswresample`, `libswscale`) — cinematic (`idcin`, `roq`/`roq_dpcm`,
-  `smackvideo`/`smackaudio` `.smk`, Ogg Theora) and music (Ogg Vorbis, PCM)
-  decoding.
+  `smackvideo`/`smackaudio` `.smk`, Ogg Theora) and music (Ogg Vorbis, MP3,
+  PCM) decoding.
 - [Dear ImGui](https://github.com/ocornut/imgui) (`v1.92.9b`, MIT License) —
   immediate-mode GUI toolkit powering the standalone `fntech2-launcher`
   (`subprojects/imgui.wrap`).

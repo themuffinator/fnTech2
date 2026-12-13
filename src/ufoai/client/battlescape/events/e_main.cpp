@@ -226,7 +226,7 @@ const char* CL_ConvertSoundFromEvent (char* sound, size_t size)
 		return sound;
 
 	for (int i = 1; i <= 99; i++) {
-		if (!FS_CheckFile("sounds/%s%02i", sound, i) == -1)
+		if (FS_CheckFile("sounds/%s%02i", sound, i) != -1)
 			continue;
 		sound[length] = '\0';
 		Q_strcat(sound, size, "%02i", rand() % i + 1);

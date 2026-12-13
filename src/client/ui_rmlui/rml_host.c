@@ -526,14 +526,14 @@ static void Host_RequestServerRefresh(void)
     netadr_t broadcast;
     memset(&broadcast, 0, sizeof(broadcast));
     broadcast.type = NA_BROADCAST;
-    broadcast.port = BigShort(PORT_SERVER);
+    broadcast.port = BigShort(NET_DefaultPort());
     CL_SendStatusRequest(&broadcast);
 
     for (int i = 0; i < 16; ++i) {
         cvar_t *v = Cvar_FindVar(va("adr%d", i));
         if (!v || !v->string[0]) continue;
         netadr_t adr;
-        if (NET_StringToAdr(v->string, &adr, PORT_SERVER)) {
+        if (NET_StringToAdr(v->string, &adr, NET_DefaultPort())) {
             CL_SendStatusRequest(&adr);
         }
     }

@@ -441,12 +441,14 @@ static void BSP_PrintStats(const bsp_t *bsp)
     }
 #endif
 
-    if (bsp->extended || bsp->has_bspx || bsp->is_sin_rbsp || bsp->is_dk_bsp) {
+    if (bsp->extended || bsp->has_bspx || bsp->is_sin_rbsp || bsp->is_dk_bsp || bsp->is_anox_bsp) {
         Com_Printf("Features :");
         if (bsp->is_sin_rbsp)
             Com_Printf(" RBSP");
         if (bsp->is_dk_bsp)
             Com_Printf(" DK_IBSP41");
+        if (bsp->is_anox_bsp)
+            Com_Printf(" ANOX_IBSP38");
         if (bsp->extended)
             Com_Printf(" QBSP");
         if (bsp->has_bspx)
@@ -1290,7 +1292,7 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
     bsp->extended = extended;
     bsp->is_sin_rbsp = sin_rbsp;
     bsp->is_dk_bsp = is_dk_bsp;
-    bsp->is_anox_bsp = Com_GameIsAnachronox();
+    bsp->is_anox_bsp = !sin_rbsp && !is_dk_bsp && Com_GameIsAnachronox();
 
 #if USE_REF
     lump_t ext[q_countof(bspx_lumps)] = { 0 };

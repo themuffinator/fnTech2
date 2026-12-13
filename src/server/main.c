@@ -2413,7 +2413,8 @@ void SV_Init(void)
     sv_allow_nodelta = Cvar_Get("sv_allow_nodelta", "1", 0);
     sv_fps = Cvar_Get("sv_fps", (Com_GameIsAQtion() || Com_GameIsDDay() ||
                                  Com_GameIsPaintball2() || Com_GameIsKingpin() ||
-                                 Com_GameIsSiN() || Com_GameIsHeretic2()) ? "10" : "40", CVAR_LATCH);
+                                 Com_GameIsSiN() || Com_GameIsHeretic2() ||
+                                 Com_GameIsDaikatana() || Com_GameIsAnachronox()) ? "10" : "40", CVAR_LATCH);
     sv_force_reconnect = Cvar_Get("sv_force_reconnect", "", CVAR_LATCH);
     sv_show_name_changes = Cvar_Get("sv_show_name_changes", "0", 0);
 

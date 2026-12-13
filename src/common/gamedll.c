@@ -189,10 +189,11 @@ static void ReportArchitectureMismatchHint(const fntech2_game_profile_t *profile
 
     for (size_t i = 0; i < count; i++) {
         const fntech2_game_profile_t *cand = Com_GameProfileByIndex(i);
-        if (!cand || !cand->retail_win_module || !cand->retail_win_module[0])
+        if (!cand || !cand->retail_win_module || !cand->retail_win_module[0] ||
+            !Q_stricmp(cand->retail_win_module, "builtin"))
             continue;
 
-        // Avoid reporting duplicates for profiles that share the same retail filename
+        // Avoid reporting duplicates for profiles that share the same retail filename.
         bool seen = false;
         for (size_t j = 0; j < i; j++) {
             const fntech2_game_profile_t *prev = Com_GameProfileByIndex(j);
@@ -205,11 +206,19 @@ static void ReportArchitectureMismatchHint(const fntech2_game_profile_t *profile
         if (seen)
             continue;
 
+        // When multiple profiles share the same retail module filename (e.g. gamex86.dll),
+        // attribute it to the active profile rather than whichever profile appeared first
+        // in the catalog so architecture mismatches aren't misreported as cross-profile errors.
+        const fntech2_game_profile_t *owner =
+            (profile->retail_win_module && !Q_stricmp(profile->retail_win_module, cand->retail_win_module))
+                ? profile
+                : cand;
+
         if (gamedir && gamedir[0]) {
             if (Q_concat(retail_path, sizeof(retail_path), libdir,
                          PATH_SEP_STRING, gamedir, PATH_SEP_STRING,
                          cand->retail_win_module) < sizeof(retail_path)) {
-                ReportMismatchForFile(profile, cand, retail_path);
+                ReportMismatchForFile(profile, owner, retail_path);
             }
         }
         if (profile->id == FNTECH2_PROFILE_Q2 ||
@@ -218,7 +227,7 @@ static void ReportArchitectureMismatchHint(const fntech2_game_profile_t *profile
             profile->id == FNTECH2_PROFILE_SIN) {
             if (Q_concat(retail_path, sizeof(retail_path), libdir,
                          PATH_SEP_STRING, cand->retail_win_module) < sizeof(retail_path)) {
-                ReportMismatchForFile(profile, cand, retail_path);
+                ReportMismatchForFile(profile, owner, retail_path);
             }
         }
     }

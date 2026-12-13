@@ -75,7 +75,7 @@ static ptlArt_t r_particlesArt[MAX_PTL_ART];
 static int r_numParticlesArt;
 
 #define	V_VECS		((1 << V_FLOAT) | (1 << V_POS) | (1 << V_VECTOR) | (1 << V_COLOR))
-#define PTL_ONLY_ONE_TYPE		(1<<31)
+#define PTL_ONLY_ONE_TYPE		(1u << 31)
 #define V_UNTYPED   0x7FFF
 
 /** @brief particle functions enums - see pf_strings and pf_values */

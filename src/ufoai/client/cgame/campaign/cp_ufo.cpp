@@ -120,6 +120,7 @@ const aircraft_t* UFO_GetByType (const ufoType_t type)
 	}
 
 	cgi->Com_Error(ERR_DROP, "No ufo with type %i found", type);
+	return nullptr;
 }
 
 /**
@@ -147,6 +148,7 @@ const char* UFO_TypeToName (const ufoType_t type)
 	if (tech)
 		return _(tech->name);
 	cgi->Com_Error(ERR_DROP, "UFO_TypeToName(): Unknown UFO type %i\n", type);
+	return "";
 }
 
 /**

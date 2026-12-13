@@ -1394,6 +1394,23 @@ int test_marker_probing_and_detection()
     CHECK(Com_ProbeGameProfileMarkers(dir_ufo_q2.u8string().c_str()) ==
           (FNTECH2_MARKER_UFOAI | FNTECH2_MARKER_Q2));
 
+    // 41. Mixed SiN (base/pak0.sin) + Heretic II (base/Htic2-0.pak) -> AMBIGUOUS
+    const stdfs::path dir_sin_h2 = tmp_root / "sin_and_heretic2";
+    CHECK(WriteSpakFile(dir_sin_h2 / "base" / "pak0.sin", {
+        { "maps/silo.bsp", "RBSP" },
+        { "models/10mm.def", "SDEF" },
+    }));
+    CHECK(WritePakFile(dir_sin_h2 / "base" / "Htic2-0.pak", {
+        { "maps/ssdocks.bsp", "IBSP" },
+        { "pics/misc/conchars.m32", "M32" },
+    }));
+    CHECK(Com_ProbeGameProfileMarkers(dir_sin_h2.u8string().c_str()) ==
+          (FNTECH2_MARKER_SIN | FNTECH2_MARKER_HERETIC2));
+    std::string sin_h2_str = dir_sin_h2.u8string();
+    det_in.base_path = sin_h2_str.c_str();
+    const fntech2_detection_result_t det_sin_h2 = Com_DetectGameProfile(&det_in);
+    CHECK(det_sin_h2.status == FNTECH2_DETECTION_AMBIGUOUS);
+
     stdfs::remove_all(tmp_root, ec);
     return 0;
 }
@@ -1469,16 +1486,34 @@ int test_resolution_and_immutability()
     CHECK(Com_ResolveGameProfileRequest("dk", 0, false, &resolved, err, sizeof(err)));
     CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_DAIKATANA);
 
+    CHECK(Com_ResolveGameProfileRequest("anachronox", 1, true, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_ANACHRONOX);
+
+    CHECK(Com_ResolveGameProfileRequest("anox", 0, false, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_ANACHRONOX);
+
+    CHECK(Com_ResolveGameProfileRequest("ufoai", 1, true, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_UFOAI);
+
+    CHECK(Com_ResolveGameProfileRequest("ufo", 0, false, &resolved, err, sizeof(err)));
+    CHECK(resolved != nullptr && resolved->id == FNTECH2_PROFILE_UFOAI);
+
     CHECK(!Com_ResolveGameProfileRequest("invalid-game", 1, false, &resolved, err, sizeof(err)));
     CHECK(resolved == nullptr);
     CHECK(std::strstr(err, "Unknown com_gameProfile") != nullptr);
     CHECK(std::strstr(err, "q1") != nullptr);
+    CHECK(std::strstr(err, "q1re") != nullptr);
     CHECK(std::strstr(err, "gravitybone") != nullptr);
     CHECK(std::strstr(err, "tfol") != nullptr);
     CHECK(std::strstr(err, "aqtion") != nullptr);
     CHECK(std::strstr(err, "dday") != nullptr);
     CHECK(std::strstr(err, "paintball2") != nullptr);
     CHECK(std::strstr(err, "kingpin") != nullptr);
+    CHECK(std::strstr(err, "sin") != nullptr);
+    CHECK(std::strstr(err, "heretic2") != nullptr);
+    CHECK(std::strstr(err, "daikatana") != nullptr);
+    CHECK(std::strstr(err, "anachronox") != nullptr);
+    CHECK(std::strstr(err, "ufoai") != nullptr);
 
     Com_ResetGameProfileForTests();
     CHECK(!Com_GameProfileIsActivated());
@@ -1521,14 +1556,6 @@ int test_resolution_and_immutability()
     CHECK(!Com_GameIsDDay());
     CHECK(!Com_GameIsBlendo());
     CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_paintball2.cfg") == 0);
-    Com_ResetGameProfileForTests();
-
-    CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_DAIKATANA, err, sizeof(err)));
-    CHECK(Com_GameIsDaikatana());
-    CHECK(!Com_GameIsQ2());
-    CHECK(!Com_GameIsQ1());
-    CHECK(!Com_GameIsBlendo());
-    CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_daikatana.cfg") == 0);
     Com_ResetGameProfileForTests();
 
     CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_Q1, err, sizeof(err)));
@@ -1581,6 +1608,15 @@ int test_resolution_and_immutability()
     CHECK(!Com_GameIsQ2RE());
     CHECK(!Com_GameIsQ1());
     CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_anachronox.cfg") == 0);
+    CHECK(!Com_ActivateGameProfileId(FNTECH2_PROFILE_Q2, err, sizeof(err)));
+    Com_ResetGameProfileForTests();
+
+    CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_UFOAI, err, sizeof(err)));
+    CHECK(Com_GameIsUfoAI());
+    CHECK(!Com_GameIsQ2());
+    CHECK(!Com_GameIsQ2RE());
+    CHECK(!Com_GameIsQ1());
+    CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_ufoai.cfg") == 0);
     CHECK(!Com_ActivateGameProfileId(FNTECH2_PROFILE_Q2, err, sizeof(err)));
     Com_ResetGameProfileForTests();
     return 0;
@@ -1725,6 +1761,6 @@ int main()
     if (test_resolution_and_immutability() != 0) return 1;
     if (test_binary_arch_probing() != 0) return 1;
 
-    std::printf("game_profile_tests: PASS (12 profiles, 10 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
+    std::printf("game_profile_tests: PASS (17 profiles, 15 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
     return 0;
 }

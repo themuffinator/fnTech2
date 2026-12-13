@@ -3,8 +3,8 @@
 ## Scope and intent
 
 Implement clean-room `GPL-2.0-or-later` support for Ritual Entertainment's
-**SiN** (1998) / **SiN Gold** (`sin` startup profile, aliases `sin-gold`,
-`singold`, `sin1`, `wages-of-sin`, `base_game = "base"`, Steam App `1313`,
+**SiN** (1998) / **SiN Gold** (`sin` startup profile, aliases `sin1`,
+`singold`, `sin-gold`, `sin_gold`, `base_game = "base"`, Steam App `1313`,
 supporting *Wages of Sin* `2015/` and *SiN Capture the Flag* `ctf/` mods) plus
 `SRPK` `.sin` archive loading so legitimate real SiN assets from
 `SiN Reloaded Demo` (`base/pak0.sin`) can be mounted, animated, and rendered

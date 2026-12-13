@@ -39,6 +39,8 @@ General Public License, version 2 or (at your option) any later version.
 cvar_t *cvar_vars = NULL;
 static cvar_t g_stub_developer = { .name = "developer", .string = "0", .integer = 0 };
 cvar_t *developer = &g_stub_developer;
+static cvar_t g_stub_fs_game = { .name = "game", .string = "", .integer = 0 };
+cvar_t *fs_game = &g_stub_fs_game;
 
 const char *Q_ErrorString(int error) { (void)error; return "stub error"; }
 bool Com_ParseMapName(char *out, const char *in, size_t size)
@@ -185,14 +187,13 @@ static int test_vid_clamp_and_gamma(void)
 
 static int test_game_icons_and_themes(void)
 {
-    const char *keys[] = { "q2", "q2-demo", "q2-test", "q2re", "q1", "q1re", "aqtion", "q2pro" };
     uint8_t buf_engine[64 * 64 * 4];
     uint8_t buf_builtin[64 * 64 * 4];
 
-    for (size_t i = 0; i < q_countof(keys); i++) {
-        const fntech2_game_profile_t *p = Com_FindGameProfile(keys[i]);
-        if (!p)
-            continue;
+    CHECK(Com_GameProfileCount() == 17);
+    for (size_t i = 0; i < Com_GameProfileCount(); i++) {
+        const fntech2_game_profile_t *p = Com_GameProfileByIndex(i);
+        CHECK(p != NULL);
 
         memset(buf_engine, 0, sizeof(buf_engine));
         fntech2_game_icon_source_t s0 = Com_GameIcon_RenderRGBA(p, FNTECH2_ICON_MODE_ENGINE, NULL, 64, buf_engine);

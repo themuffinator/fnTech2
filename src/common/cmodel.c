@@ -487,9 +487,15 @@ static void load_entstring_override(cm_t *cm)
 {
     char buffer[MAX_QPATH], name[MAX_QPATH], err[160], *data = NULL;
     const bsp_t *bsp = cm->cache;
+    // Priority 1: Explicit server-admin map_override_path or Yamagi-compatible sv_entfile
+    // (supports @crc and unhashed fallback with FS_PATH_GAME mod isolation).
+    // Keep sv_entfile scoped away from Q1, Q2RE (remaster maps), and UFO:AI so
+    // unhashed maps/<map>.ent files never override remaster or non-Q2 maps.
+    const bool allow_entfile = sv_entfile && sv_entfile->integer &&
+                               !Com_GameIsQ1() && !Com_GameIsQ2RE() && !Com_GameIsUfoAI();
     const char *path = (map_override_path && map_override_path->string[0])
                            ? map_override_path->string
-                           : ((sv_entfile && sv_entfile->integer && !Com_GameIsQ1()) ? "maps" : "");
+                           : (allow_entfile ? "maps" : "");
     int ret;
     uint16_t crc = 0;
 
@@ -533,14 +539,15 @@ static void load_entstring_override(cm_t *cm)
             }
             if (!CM_ValidateExternalEntityString(data, (size_t)ret, (unsigned)bsp->nummodels, err, sizeof(err))) {
                 FS_FreeFile(data);
-                Com_WPrintf("Rejected entity override %s: %s (using embedded BSP entities)\n",
+                data = NULL;
+                Com_WPrintf("Rejected entity override %s: %s (falling back to embedded BSP entities)\n",
                             buffer, err[0] ? err : "invalid entity syntax");
+            } else {
+                Com_Printf("Loaded entity string from %s\n", buffer);
+                cm->entitystring = data;
+                cm->override_bits |= OVERRIDE_ENTS;
                 return;
             }
-            Com_Printf("Loaded entity string from %s\n", buffer);
-            cm->entitystring = data;
-            cm->override_bits |= OVERRIDE_ENTS;
-            return;
         }
     }
 

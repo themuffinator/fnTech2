@@ -2328,7 +2328,7 @@ static pack_t *pack_alloc(FILE *fp, filetype_t type, const char *name,
     pack->refcount = 0;
     pack->fp = fp;
     pack->num_files = num_files;
-    pack->files = FS_Malloc(num_files * sizeof(pack->files[0]));
+    pack->files = FS_Mallocz(num_files * sizeof(pack->files[0]));
     pack->hash_size = 0;
     pack->file_hash = NULL;
     pack->names = FS_Malloc(names_len);
@@ -4640,6 +4640,8 @@ static bool fs_mod_dir_is_reserved(const char *name)
         return true;
     if (Q_stricmp(base, "anoxdata") && !Q_stricmp(name, "anoxdata"))
         return true;
+    if (Q_stricmp(base, "data") && !Q_stricmp(name, "data"))
+        return true;
     return false;
 }
 
@@ -4707,6 +4709,12 @@ bool FS_ValidateModDirectory(const char *mod_name, char *reason, size_t reason_s
 
 static const char *fs_mod_friendly_title(const char *dir)
 {
+    if (Com_GameIsSiN()) {
+        if (!Q_stricmp(dir, "2015"))
+            return "Wages of Sin (2015)";
+        if (!Q_stricmp(dir, "ctf"))
+            return "SiN Capture the Flag (ctf)";
+    }
     return Q2Exp_ModFriendlyTitle(dir, Com_GameIsQ1());
 }
 
@@ -4750,7 +4758,7 @@ static void fs_inspect_mod_root(const char *root, const char *mod_name,
 
     listfiles_t list = {
         .flags = 0,
-        .filter = ".pak;.pkz;.pk3;.kpf;.dll;.so;.dylib",
+        .filter = ".pak;.pkz;.pk3;.kpf;.sin;.dat;.dll;.so;.dylib",
         .baselen = strlen(mod_dir) + 1,
     };
     Sys_ListFiles_r(&list, mod_dir, 0);
@@ -5037,7 +5045,20 @@ static bool fs_dir_has_profile_data(const char *dir, int rerelease_mode)
                 fs_real_path_exists(probe)) {
                 return true;
             }
-            return false;
+            if (profile->id == FNTECH2_PROFILE_UFOAI &&
+                Q_snprintf(probe, sizeof(probe), "%s/%s/0ufos.pk3", dir, profile->base_game) < sizeof(probe) &&
+                fs_real_path_exists(probe)) {
+                return true;
+            }
+            if ((profile->archive_flags & FNTECH2_ARCHIVE_PAK) == 0u) {
+                return false;
+            }
+        }
+        if (profile->id == FNTECH2_PROFILE_HERETIC2) {
+            if (Q_snprintf(probe, sizeof(probe), "%s/%s/Htic2-0.pak", dir, profile->base_game) < sizeof(probe) &&
+                fs_real_path_exists(probe)) {
+                return true;
+            }
         }
     }
 

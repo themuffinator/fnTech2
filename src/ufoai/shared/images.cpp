@@ -33,11 +33,15 @@
  * and SDL, too. */
 #undef HAVE_STDLIB_H
 
+#if HAVE_LIBJPEG
 #include <jpeglib.h>
+#endif
+#if HAVE_LIBPNG
 #include <png.h>
+#endif
 #include <zlib.h>
 
-#if JPEG_LIB_VERSION < 80
+#if HAVE_LIBJPEG && JPEG_LIB_VERSION < 80
 #	include <jerror.h>
 #endif
 
@@ -61,6 +65,7 @@ char const* const* Img_GetImageTypes (void)
  */
 void R_WritePNG (qFILE *f, byte* buffer, int width, int height)
 {
+#if HAVE_LIBPNG
 	int			i;
 	png_structp	png_ptr;
 	png_infop	info_ptr;
@@ -97,6 +102,12 @@ void R_WritePNG (qFILE *f, byte* buffer, int width, int height)
 	png_destroy_write_struct(&png_ptr, &info_ptr);
 
 	free(row_pointers);
+#else
+	(void)f;
+	(void)buffer;
+	(void)width;
+	(void)height;
+#endif
 }
 
 #define TGA_CHANNELS 3
@@ -233,6 +244,7 @@ void R_WriteCompressedTGA (qFILE *f, const byte* buffer, int width, int height)
  */
 void R_WriteJPG (qFILE *f, byte* buffer, int width, int height, int quality)
 {
+#if HAVE_LIBJPEG
 	int offset, w3;
 	struct jpeg_compress_struct cinfo;
 	struct jpeg_error_mgr jerr;
@@ -266,6 +278,13 @@ void R_WriteJPG (qFILE *f, byte* buffer, int width, int height, int quality)
 	/* Finish compression */
 	jpeg_finish_compress(&cinfo);
 	jpeg_destroy_compress(&cinfo);
+#else
+	(void)f;
+	(void)buffer;
+	(void)width;
+	(void)height;
+	(void)quality;
+#endif
 }
 
 static byte* readFile(char const* const name, char const* const suffix, size_t& len)
@@ -288,6 +307,7 @@ static SDL_Surface* createSurface(int const height, int const width)
 	);
 }
 
+#if HAVE_LIBPNG
 struct bufState_t
 {
 	byte*       ptr;
@@ -353,7 +373,9 @@ static SDL_Surface* Img_LoadPNG(char const* const name)
 
 	return res;
 }
+#endif
 
+#if HAVE_LIBJPEG
 #if JPEG_LIB_VERSION < 80
 static void djpeg_nop(jpeg_decompress_struct*) {}
 
@@ -434,6 +456,7 @@ static SDL_Surface* Img_LoadJPG(char const* const name)
 
 	return res;
 }
+#endif
 
 /**
  * @brief Loads the specified image from the game filesystem and populates
@@ -444,10 +467,15 @@ static SDL_Surface* Img_LoadJPG(char const* const name)
  */
 SDL_Surface* Img_LoadImage (char const* name)
 {
+#if HAVE_LIBPNG
 	if (SDL_Surface* const s = Img_LoadPNG(name))
 		return s;
+#endif
+#if HAVE_LIBJPEG
 	if (SDL_Surface* const s = Img_LoadJPG(name))
 		return s;
+#endif
+	(void)name;
 	return 0;
 }
 

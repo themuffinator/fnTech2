@@ -3245,6 +3245,8 @@ static bool VK_UI_NormalizeImagePath(char *out_name, size_t out_size,
                 len = FS_NormalizePathBuffer(out_name, name, out_size);
                 if (Com_GameIsHeretic2() && len < out_size) {
                     len = COM_DefaultExtension(out_name, ".m32", out_size);
+                } else if (Com_GameIsAnachronox() && len < out_size) {
+                    len = COM_DefaultExtension(out_name, ".tga", out_size);
                 }
             }
         } else if (Com_GameIsAnachronox()) {
@@ -3326,6 +3328,8 @@ static void VK_UI_ReadPalettedDimensions(const char *path, bool is_wal, bool is_
     const char *ext = VK_UI_PathExtension(path);
     bool is_m8 = ext && !Q_stricmp(ext, ".m8");
     bool is_m32 = ext && !Q_stricmp(ext, ".m32");
+    bool is_bmp = ext && !Q_stricmp(ext, ".bmp");
+    bool is_lmp = ext && !Q_stricmp(ext, ".lmp");
     qhandle_t f = 0;
     FS_OpenFile(path, &f, FS_MODE_READ | FS_FLAG_LOADFILE);
     if (!f) {
@@ -3342,6 +3346,23 @@ static void VK_UI_ReadPalettedDimensions(const char *path, bool is_wal, bool is_
             H2_ReadTextureDimensions(hdr, need, is_m32, &iw, &ih)) {
             w = (uint32_t)iw;
             h = (uint32_t)ih;
+        }
+    } else if (is_bmp) {
+        byte hdr[26];
+        if (FS_Read(hdr, sizeof(hdr), f) == (int)sizeof(hdr) &&
+            hdr[0] == 'B' && hdr[1] == 'M' && RL32(hdr + 14) >= 12u) {
+            int32_t bw = (int32_t)RL32(hdr + 18);
+            int32_t bh = (int32_t)RL32(hdr + 22);
+            if (bw > 0 && bh != 0) {
+                w = (uint32_t)bw;
+                h = (uint32_t)(bh < 0 ? -bh : bh);
+            }
+        }
+    } else if (is_lmp) {
+        byte hdr[8];
+        if (FS_Read(hdr, sizeof(hdr), f) == (int)sizeof(hdr)) {
+            w = RL32(hdr + 0);
+            h = RL32(hdr + 4);
         }
     } else if (is_wal) {
         miptex_t mt;
@@ -3382,7 +3403,8 @@ static void VK_UI_ReadPalettedDimensions(const char *path, bool is_wal, bool is_
     }
 }
 
-static bool VK_UI_LoadImageData(const char *normalized_name, bool alpha_key_zero,
+static bool VK_UI_LoadImageData(const char *normalized_name, imageflags_t req_flags,
+                                bool alpha_key_zero,
                                 int *out_w, int *out_h,
                                 int *out_logical_w, int *out_logical_h,
                                 byte **out_rgba, imageflags_t *out_flags)
@@ -3390,13 +3412,26 @@ static bool VK_UI_LoadImageData(const char *normalized_name, bool alpha_key_zero
     if (out_flags) {
         *out_flags = IF_NONE;
     }
+    if (req_flags & IF_KEEP_EXTENSION) {
+        if (VK_UI_LoadRgbaFromFile(normalized_name, alpha_key_zero, out_w, out_h, out_rgba,
+                                   out_flags)) {
+            if (out_logical_w)
+                *out_logical_w = *out_w;
+            if (out_logical_h)
+                *out_logical_h = *out_h;
+            return true;
+        }
+        return false;
+    }
     const char *ext = VK_UI_PathExtension(normalized_name);
     bool is_wal = ext && !Q_stricmp(ext, ".wal");
     bool is_swl = ext && !Q_stricmp(ext, ".swl");
     bool is_pcx = ext && !Q_stricmp(ext, ".pcx");
     bool is_m8 = ext && !Q_stricmp(ext, ".m8");
     bool is_m32 = ext && !Q_stricmp(ext, ".m32");
-    bool paletted = is_wal || is_swl || is_pcx || is_m8 || is_m32;
+    bool is_bmp = ext && !Q_stricmp(ext, ".bmp");
+    bool is_lmp = ext && !Q_stricmp(ext, ".lmp");
+    bool paletted = is_wal || is_swl || is_pcx || is_m8 || is_m32 || is_bmp || is_lmp;
     char candidate[MAX_QPATH];
 
     if (Com_GameIsPaintball2()) {
@@ -3481,7 +3516,7 @@ static bool VK_UI_LoadImageData(const char *normalized_name, bool alpha_key_zero
     }
 
     const char *fallback_exts[] = {
-        ".m32", ".m8", ".wal", ".swl", ".bmp", ".atd", ".dds", ".png", ".tga", ".jpg", ".jpeg", ".pcx"
+        ".m32", ".m8", ".wal", ".swl", ".lmp", ".bmp", ".atd", ".dds", ".png", ".tga", ".jpg", ".jpeg", ".pcx"
     };
 
     for (size_t i = 0; i < q_countof(fallback_exts); ++i) {
@@ -5023,7 +5058,7 @@ qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t f
 
     bool alpha_key_zero = (type == IT_PIC || type == IT_FONT ||
                            type == IT_SPRITE || (flags & IF_TRANSPARENT));
-    if (!VK_UI_LoadImageData(normalized, alpha_key_zero, &width, &height,
+    if (!VK_UI_LoadImageData(normalized, flags, alpha_key_zero, &width, &height,
                              &logical_width, &logical_height,
                              &rgba, &loaded_flags)) {
         if (optional_or_2d) {

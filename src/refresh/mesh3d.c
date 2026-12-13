@@ -114,7 +114,9 @@ static bool M3D_EnsureProgram(void)
         "out vec4 v_color;\n"
         "void main() {\n"
         "  gl_Position = u_mvp * vec4(a_pos, 1.0);\n"
-        "  v_normal = normalize(mat3(u_model) * a_normal);\n"
+        "  vec3 n = mat3(u_model) * a_normal;\n"
+        "  float nl = length(n);\n"
+        "  v_normal = (nl > 1e-5) ? (n / nl) : vec3(0.0, 0.0, 1.0);\n"
         "  v_uv = a_uv;\n"
         "  v_lm_uv = a_lm_uv;\n"
         "  v_color = a_color;\n"
@@ -444,10 +446,10 @@ r_mesh3d_geom_t GL_R_Mesh3D_Compile(const r_mesh3d_vertex_t *verts, uint32_t num
     qglBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(num_verts * sizeof(*verts)), verts, GL_STATIC_DRAW);
     qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, slot->ebo);
     qglBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(num_indices * sizeof(*indices)), indices, GL_STATIC_DRAW);
-    qglBindBuffer(GL_ARRAY_BUFFER, 0);
-    qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     if (gl_m3d.vao && qglBindVertexArray)
         qglBindVertexArray(gl_static.array_object);
+    qglBindBuffer(GL_ARRAY_BUFFER, 0);
+    qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     gls.currentbuffer[GLB_VBO] = 0;
     gls.currentbuffer[GLB_EBO] = 0;
     gls.currentva = VA_NONE;
@@ -554,6 +556,8 @@ void GL_R_Mesh3D_EndView(void)
         qglUseProgram(0);
 
     // Re-sync fnTech2 GL state cache so subsequent 2D/3D passes never use stale bindings
+    if (qglActiveTexture)
+        qglActiveTexture(GL_TEXTURE0);
     gls.server_tmu = TMU_TEXTURE;
     gls.client_tmu = TMU_TEXTURE;
     gls.currentbuffer[GLB_VBO] = 0;

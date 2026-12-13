@@ -838,7 +838,8 @@ static VkPipeline VK_M3D_GetPipeline(uint32_t flags, bool multisampled_scene)
         .pColorBlendState = &cb,
         .pDynamicState = &dyn,
         .layout = vk_m3d.pipeline_layout,
-        .renderPass = ms ? ctx->scene_render_pass : ctx->presentation_render_pass,
+        .renderPass = (ms || ctx->scene_bloom_mrt_active) ? ctx->scene_render_pass
+                                                          : ctx->presentation_render_pass,
         .subpass = 0,
     };
 

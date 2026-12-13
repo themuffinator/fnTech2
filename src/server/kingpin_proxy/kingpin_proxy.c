@@ -917,8 +917,16 @@ static void wrap_WriteShort(int32_t c)       { game_import.WriteShort(c); }
 static void wrap_WriteLong(int32_t c)        { game_import.WriteLong(c); }
 static void wrap_WriteFloat(float f)         { game_import.WriteFloat(f); }
 static void wrap_WriteString(const char *s)  { game_import.WriteString(s ? s : ""); }
-static void wrap_WritePosition(vec3_t pos)   { game_import.WritePosition(pos); }
-static void wrap_WriteDir(vec3_t dir)        { game_import.WriteDir(dir); }
+static void wrap_WritePosition(vec3_t pos)
+{
+    vec3_t zero = { 0.0f, 0.0f, 0.0f };
+    game_import.WritePosition(pos ? pos : zero);
+}
+static void wrap_WriteDir(vec3_t dir)
+{
+    vec3_t zero = { 0.0f, 0.0f, 0.0f };
+    game_import.WriteDir(dir ? dir : zero);
+}
 static void wrap_WriteAngle(float f)         { game_import.WriteAngle(f); }
 
 static void *wrap_TagMalloc(int32_t size, int32_t tag)

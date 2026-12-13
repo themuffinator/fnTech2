@@ -915,7 +915,7 @@ static int MOD_LoadMDX(model_t *model, const void *rawdata, size_t length)
     if (ret < 0)
         return ret;
 
-    MOD_HunkBegin(model);
+    MOD_HunkBeginSized(model, length);
 
     model->type = MOD_ALIAS;
     model->numframes = (int)baked.num_frames;
@@ -1149,7 +1149,7 @@ static int MOD_LoadFM(model_t *model, const void *rawdata, size_t length)
         return Q_ERR_SUCCESS;
     }
 
-    MOD_HunkBegin(model);
+    MOD_HunkBeginSized(model, length);
 
     model->type = MOD_ALIAS;
     model->numframes = (int)baked.num_frames;
@@ -1262,7 +1262,7 @@ static int MOD_LoadDKM(model_t *model, const void *rawdata, size_t length)
     if (ret < 0)
         return ret;
 
-    MOD_HunkBegin(model);
+    MOD_HunkBeginSized(model, length);
 
     model->type = MOD_ALIAS;
     model->numframes = (int)baked.num_frames;

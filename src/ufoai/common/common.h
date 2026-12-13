@@ -279,7 +279,7 @@ public:
 	virtual ~comRestart_t () { free(static_cast<void*>(const_cast<char*>(gamedir))); }
 };
 
-void Com_Drop(void) __attribute__((noreturn));
+[[noreturn]] void Com_Drop(void) __attribute__((noreturn));
 void Com_Quit(void);
 void Com_BreakIntoDebugger(void);
 void Com_WriteConfigToFile(const char* filename);

@@ -613,6 +613,7 @@ components_t* CP_GetComponentsByItem (const objDef_t* item)
 		}
 	}
 	cgi->Com_Error(ERR_DROP, "CP_GetComponentsByItem: could not find components id for: %s", item->id);
+	return nullptr;
 }
 
 /**
@@ -631,6 +632,7 @@ components_t* CP_GetComponentsByID (const char* id)
 		}
 	}
 	cgi->Com_Error(ERR_DROP, "CP_GetComponentsByID: could not find components id for: %s", id);
+	return nullptr;
 }
 
 /**

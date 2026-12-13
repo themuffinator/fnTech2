@@ -327,7 +327,7 @@ if cpp.get_id() == 'msvc'
     '/wd4996', # deprecated POSIX names
   ]
 else
-  ufoai_cpp_args += [
+  ufoai_cpp_args += cpp.get_supported_arguments([
     '-Wno-unused-parameter',
     '-Wno-unused-variable',
     '-Wno-sign-compare',
@@ -336,17 +336,21 @@ else
     '-Wno-missing-field-initializers',
     '-Wno-deprecated-declarations',
     '-Wno-strict-aliasing',
-  ]
+  ])
 endif
 
 ufoai_common_deps = [zlib]
 if png.found()
   ufoai_common_deps += png
   ufoai_cpp_args += '-DHAVE_LIBPNG=1'
+else
+  ufoai_cpp_args += '-DHAVE_LIBPNG=0'
 endif
 if jpeg.found()
   ufoai_common_deps += jpeg
   ufoai_cpp_args += '-DHAVE_LIBJPEG=1'
+else
+  ufoai_cpp_args += '-DHAVE_LIBJPEG=0'
 endif
 if win32
   ufoai_common_deps += [
@@ -394,7 +398,15 @@ ufoai_ded_dep = declare_dependency(
 )
 
 ufoai_freetype_dep = dependency('freetype2',
-  default_options: fallback_opt,
+  default_options: fallback_opt + [
+    'warning_level=0',
+    'bzip2=disabled',
+    'brotli=disabled',
+    'harfbuzz=disabled',
+    'png=disabled',
+    'zlib=disabled',
+    'tests=disabled',
+  ],
   required:        get_option('build-client'),
 )
 
