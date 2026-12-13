@@ -199,6 +199,54 @@ void CL_LoadClientinfo(clientinfo_t *ci, const char *s)
         return;
     }
 
+    if (Com_GameIsHeretic2()) {
+        Q_concat(model_filename, sizeof(model_filename),
+                 "players/", model_name, "/tris.fm");
+        ci->model = R_RegisterModel(model_filename);
+        if (!ci->model && Q_stricmp(model_name, "male")) {
+            strcpy(model_name, "male");
+            strcpy(model_filename, "players/male/tris.fm");
+            ci->model = R_RegisterModel(model_filename);
+        }
+
+        Q_concat(skin_filename, sizeof(skin_filename),
+                 "players/", model_name, "/", skin_name, ".m8");
+        ci->skin = R_RegisterSkin(skin_filename);
+        if (!ci->skin && !Q_stricmp(model_name, "female")) {
+            strcpy(skin_name, "Kiera");
+            strcpy(skin_filename, "players/female/Kiera.m8");
+            ci->skin = R_RegisterSkin(skin_filename);
+        }
+        if (!ci->skin) {
+            strcpy(model_name, "male");
+            strcpy(model_filename, "players/male/tris.fm");
+            if (!ci->model)
+                ci->model = R_RegisterModel(model_filename);
+            strcpy(skin_name, "Corvus");
+            strcpy(skin_filename, "players/male/Corvus.m8");
+            ci->skin = R_RegisterSkin(skin_filename);
+        }
+
+        Q_concat(icon_filename, sizeof(icon_filename),
+                 "/players/", model_name, "/", skin_name, "_i.m8");
+        Q_strlcpy(ci->icon_name, icon_filename, sizeof(ci->icon_name));
+        strcpy(ci->model_name, model_name);
+        strcpy(ci->skin_name, skin_name);
+        ci->dogtag_name[0] = 0;
+
+        if (ci == &cl.baseclientinfo)
+            return;
+
+        if (!ci->model || !ci->skin) {
+            ci->skin = 0;
+            ci->icon_name[0] = 0;
+            ci->model = 0;
+            ci->model_name[0] = 0;
+            ci->skin_name[0] = 0;
+        }
+        return;
+    }
+
     // model file
     Q_concat(model_filename, sizeof(model_filename),
              "players/", model_name, "/tris.md2");
@@ -485,6 +533,17 @@ Hack to handle RF_CUSTOMSKIN for remaster
 */
 static qhandle_t CL_RegisterImage(const char *s)
 {
+    if (Com_GameIsHeretic2()) {
+        if (*s != '/' && *s != '\\') {
+            if (!FS_pathcmpn(s, CONST_STR_LEN("sprites/")))
+                return R_RegisterSprite(s);
+            if (!FS_pathcmpn(s, CONST_STR_LEN("models/")) ||
+                !FS_pathcmpn(s, CONST_STR_LEN("players/")))
+                return R_RegisterSkin(s);
+        }
+        return R_RegisterPic(s);
+    }
+
     // if it's in a subdir and has an extension, it's either a sprite or a skin
     // allow /some/pic.pcx escape syntax
     if (cl.csr.extended && *s != '/' && *s != '\\' && *COM_FileExtension(s)) {
@@ -850,12 +909,12 @@ void CL_PrepRefresh(void)
         }
 
         CL_LoadClientinfo(&cl.baseclientinfo,
+                          Com_GameIsHeretic2() ? "Corvus\\male/Corvus\\default" :
                           Com_GameIsPaintball2() ? "unnamed\\male/pb2b\\default" : "unnamed\\male/grunt\\default");
 
         // set sky textures and speed
         CL_SetSky();
     }
-
     // load wheel data
     // az: doesn't make sense to access configstrings that don't exist
     if (cl.csr.extended) {

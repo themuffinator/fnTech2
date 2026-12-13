@@ -93,6 +93,7 @@ typedef struct entity_s {
     qhandle_t   subobj_skins[ENTITY_MAX_SUBOBJ_SKINS]; // optional per-subobject skin handles
     vec3_t      scale;
     float       bottom_z; // for shadows
+    uint16_t    hidden_mesh_mask; // per-mesh hide bitmask (Heretic II .fm nodes 0..15)
 
     struct entity_s *next;
 } entity_t;

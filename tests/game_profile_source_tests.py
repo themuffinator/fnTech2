@@ -60,3 +60,35 @@ def test_blendo_padlock_and_freon_temp_entities() -> None:
     assert "CL_BlendoElectricSparks(te.pos1, te.dir);" in tent_c
     assert "void CL_BlendoSparkParticles(" in effects_c
     assert "void CL_BlendoElectricSparks(" in effects_c
+
+
+def test_heretic2_surface_flag_normalization_parity() -> None:
+    for rel in (
+        Path("src/refresh/surf.c"),
+        Path("src/refresh/shadow.c"),
+        Path("src/rend_vk/vk_world.c"),
+        Path("src/rend_vk/vk_shadow.c"),
+    ):
+        src = (ROOT / rel).read_text(encoding="utf-8")
+        assert "H2_NormalizeSurfFlags" in src, str(rel)
+
+
+def test_heretic2_hidden_mesh_mask_parity() -> None:
+    for rel in (
+        Path("src/refresh/mesh.c"),
+        Path("src/refresh/shadow.c"),
+        Path("src/rend_vk/vk_entity.c"),
+    ):
+        src = (ROOT / rel).read_text(encoding="utf-8")
+        assert "hidden_mesh_mask" in src, str(rel)
+
+
+def test_sprite_additive_blend_parity() -> None:
+    gl_main = (ROOT / "src/refresh/main.c").read_text(encoding="utf-8")
+    gl_sprite = gl_main.split("static void GL_DrawSpriteModel(", 1)[1].split("static void GL_DrawNullModel(", 1)[0]
+    assert "RF_TRANS_ADDITIVE" in gl_sprite and "GLS_BLEND_ADD" in gl_sprite
+
+    vk_ent = (ROOT / "src/rend_vk/vk_entity.c").read_text(encoding="utf-8")
+    vk_sprite = vk_ent.split("static bool VK_Entity_AddSprite(", 1)[1].split("static vk_vertex_t VK_Entity_BeamVertex(", 1)[0]
+    assert "RF_TRANS_ADDITIVE" in vk_sprite and "VK_Entity_EmitTriBlend" in vk_sprite
+    assert "VK_ENTITY_VERTEX_NO_FOG" in vk_sprite

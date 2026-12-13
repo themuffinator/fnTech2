@@ -656,7 +656,8 @@ std::vector<std::string> FindMods(const Installation &installation,
             lower == "docs" || lower == "manual" || lower == "redist" || lower == "_commonredist" ||
             lower == "saves" || lower == "save" || lower == "screenshots" || lower == "scrnshot" ||
             lower == "demos" || lower == "configs" || lower == "logs" || lower == "cache" ||
-            lower == "navdata") continue;
+            lower == "navdata" || lower == "drivers" || lower == "gamespy" || lower == "help" ||
+            lower == "music" || lower == "sponsors" || lower == "user") continue;
         // Avoid treating another profile's standalone base directory as a mod under non-baseq2 installs.
         if (base != "baseq2" && lower == "baseq2") continue;
         if (base != "id1" && lower == "id1") continue;

@@ -2158,7 +2158,7 @@ void GL_InitImages(void)
 
 #if USE_DEBUG
     if (!Com_GameIsQ1()) {
-        r_charset = R_RegisterFont("conchars");
+        r_charset = R_RegisterFont(Com_GameIsHeretic2() ? "misc/conchars" : "conchars");
     }
 #endif
 

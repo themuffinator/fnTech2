@@ -119,6 +119,10 @@ BSP_LOAD(Texinfo)
                                                SURF_WARP | SURF_TRANS33 | SURF_TRANS66 |
                                                SURF_FLOWING | SURF_NODRAW)) |
                               ((out->c.flags & 0x1000u) ? SURF_ALPHATEST : 0u);
+        } else if (Com_GameIsHeretic2()) {
+            // Preserve Heretic II material bits in c.flags for collision & game DLLs,
+            // and normalize visual flags into draw_flags once at BSP load.
+            out->draw_flags = H2_NormalizeSurfFlags(out->c.flags);
         } else {
             out->draw_flags = out->c.flags;
         }

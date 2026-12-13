@@ -1,7 +1,7 @@
 # fnTech2 compatibility ledger
 
-All thirteen registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`) are accessible in every build.
+All fourteen registered profiles (`q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
+`gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`, `heretic2`) are accessible in every build.
 Experimental status describes incomplete compatibility evidence, not a startup
 restriction.
 Native-module architecture requirements (32-bit x86 vs 64-bit x64) and every
@@ -28,6 +28,7 @@ immutable startup profiles:
 | Digital Paint: Paintball 2 (Standalone Q2 FPS) | `paintball2` (`pb2`, `pball`, `dpball`) | Playable (Win32 x86 official Build 48 `pball\gamex86.dll` + `dp_botlib.dll`). Live-verified standalone `pball/` `base_game` on OpenGL & native Vulkan (`arenaball`, `castle1`, `pb2dm1`, 6-map ded sweep), SKM1+SKP multi-mesh skeletal players & weapons, `hr4/` textures & HD skyboxes, native Paintball 2 HUD, Protocol `34` `.dm2` demos, and live Protocol `34` retail server interop (Direction A); retail graphical client Direction B & custom `.txt` menus/scoreboard UI remain `PARTIAL`. |
 | Kingpin: Life of Crime (1999 Xatrix / Interplay) | `kingpin` (`kp`, `kpin`, `kingpin-life-of-crime`) | Playable on 1999 Kingpin Demo (Win32 x86 `main\gamex86.dll`). Live-verified standalone `main/` `base_game` (`auto` detection, 7-map ded sweep `sr1`–`bike`), clean-room `IDPX` v4 MDX multi-subobject actors/viewmodels, embedded-palette PCX & `.tga` textures, OpenGL & native Vulkan pixel-parity (`pawn_sr`, `sr1`, `sewer`, `bar_sr`, `sr2`, `bike`), Kingpin HUD, cross-process `save`/`load`, Protocol `31` `.dm2` record/playback, live UDP `31510` MP (`fntech2.exe` ↔ `fntech2.ded.exe`), and launcher discovery/emblem; full retail `v1.00`–`v1.21` campaign playthroughs and retail `kingpin.exe` bidirectional interop remain `PARTIAL` awaiting a user-supplied full retail install. |
 | SiN / SiN Gold (1998 Ritual Entertainment / Steam App `1313`) | `sin` (`sin-gold`, `singold`, `sin1`, `wages-of-sin`) | Assets & ABI verified (Win64 x64 & Win32 x86). Live-verified standalone `base/` `base_game` (`com_gameProfile auto`, `2015`/`ctf` mod discovery), `SRPK` `pak0.sin` (`3,954` files) & `SPAK` archive parsers, `RBSP` v1 (`silo` `8,018` surfs, `museum` `3,520` surfs, `BSPX` `DECOUPLED_LM`/`FACENORMALS`), `.swl` 256-slot magenta color-key transparency, `SDEF`+`SBM`+`SAM` multi-frame animated characters & viewmodels on OpenGL & native Vulkan, `.mus` OpenAL playback, SiN HUD, save/load round-trip, `.dm2` (`3436`) demo playback + live GL -> VK switch, and 90-slot `GetGameApi` v14 `sin_proxy` + `Sin_Pmove` + `fulltrace` via clean-room probe DLL (`base/gamex86.dll` & root-dir fallback); live retail 1998/Gold 32-bit `gamex86.dll`, retail `SPAK` `pak0.sin`, *Wages of Sin* (`2015/`), and retail Protocol `41` interop remain `OPEN`/`PARTIAL`. |
+| Heretic II (1998 Raven Software / Activision) | `heretic2` (`h2`, `heretic-2`) | Playable (Win32 x86 retail `base/gamex86.dll` + `Player.dll` + `H2Common.dll` via clean-room `quake2.dll` shim & 77-slot proxy; Win64 honest arch boundary + 64-bit probe verified). Live-verified `base/` + `Htic2-*.pak` precedence, OpenGL & Vulkan parity (`.m8`, `.m32`, 16-node `.fm` Corvus mesh hiding, `.sp2`, `.fnt`, `.bk`, `pics/Skies/`, `H2_NormalizeSurfFlags`), FFmpeg `.smk` video/audio, OGG music, third-person camera, Client Effects, native `CS_STATUSBAR` HUD, `.dm2` record/playback, cross-process retail saves (`123,136 B` `.sv2`) + retail `save0`, and UDP `28910` `fntech2.ded` ↔ `fntech2` MP (`0` failed downloads); bidirectional retail `Heretic2.exe` Protocol `51` interop, retail Protocol `51` `.dm2` playback, full campaign playthrough, and custom Heretic II menus remain `PARTIAL`. |
 
 **Full unified compatibility across all four initial profiles is not yet
 complete** (`q2-test` has closed its profile gates on Windows x86, while `q2`,
@@ -158,6 +159,42 @@ unresolved regressions.
   verification against a retail 1998 *SiN* / *SiN Gold* 32-bit `gamex86.dll`,
   retail `SPAK` `pak0.sin`, *Wages of Sin* (`2015/`), and retail Protocol `41`
   multiplayer interop remain open.
+- **2026-12-13 (Heretic II `heretic2` support, clean-room `quake2.dll` shim, `.m8`/`.m32`/`.fm`/`.fnt`/`.bk`/`.smk` pipeline & OpenGL/Vulkan parity)**:
+  Registered the immutable `heretic2` profile (`base_game = "base"`, aliases
+  `h2`/`heretic-2`, `Htic2-*.pak` precedence, `fntech2_heretic2.cfg`, 41-map
+  fallback `mapdb`, UDP `28910`, Protocol `51` codec + internal `1038`
+  transport, demo protocols `51`/`3436`, and `fntech2-launcher` auto-discovery
+  + emblem with automatic Win32 dispatch). Implemented the full Heretic II asset
+  pipeline with OpenGL and Vulkan parity (`inc/format/heretic2.h`,
+  `src/common/heretic2_assets.c`: `.m8` palettized & `.m32` RGBA textures,
+  16-node `.fm` Flex Models with `hidden_mesh_mask`, `.sp2`, `.fnt`, `.bk`
+  tiled book backgrounds, `pics/Skies/<sky>*.m8`, `H2_NormalizeSurfFlags`
+  preventing material bit 25 from colliding with `SURF_ALPHATEST`, FFmpeg
+  `smackvideo`/`smackaudio` `.smk`, `Music/track%02d.ogg`, `gamemsg.txt`/
+  `levelmsg.txt`, and `CS_MODELS`/`CS_SOUNDS` token decompression). Built the
+  frozen Heretic II ABI (`inc/shared/heretic2_game.h`), clean-room Win32 x86
+  9-export `quake2.dll` bridge (`src/common/h2_quake2_shim.c`,
+  `src/common/h2_shim_host.c`, `H2_ReserveNativeModuleBase()`), isolated
+  77-slot server proxy (`src/server/heretic2_proxy/` with `h2_pf_trace_box`,
+  `PersistantEffects`, `Heretic2_Pmove`), retail Heretic II savegames
+  (`server.ssv`, `123,136 B` `<map>.sv2` with full 24-slot contiguous
+  `CS_STATUSBAR`, `game.ssv`, `<map>.sav`), Protocol `51` codec
+  (`src/common/heretic2_proto.c`, keeping `q2proto/` upstream-clean), and
+  Heretic II client (`src/client/heretic2_client.c`: damped third-person
+  camera, clean-room Client Effects, native `CS_STATUSBAR` HUD interpreter,
+  `.bk` Tome of Power console background, and zero-spurious-download checks).
+  Verified clean `win32-dev` and `win64-dev` (`-Dwerror=true`) builds (`18/18`
+  Meson tests each + `88/88` Python tests), live Win32 retail `E:\Games\Heretic II`
+  6-map dedicated sweep + coop, visually verified OpenGL & Vulkan parity
+  (`ssdocks`, `dmandoria`, console, live `VK -> GL` `vid_restart force`), OGG
+  music & `.smk` decoding, `.dm2` record/playback, cross-process `save`/`load`
+  (`ssdocks` & `sswarehouse`) + retail `save0`, live UDP `28910` `fntech2.ded`
+  ↔ `fntech2` Vulkan multiplayer (`0` failed downloads), Win64 honest x86
+  rejection + 64-bit `heretic2_probe_game.dll` live boot, and `q2`/`q2re`/
+  `q2-test`/`q1` non-regression ([record](2026-12-13-heretic2-support.md)).
+  Bidirectional live multiplayer interop against retail `Heretic2.exe` on
+  Protocol `51`, retail Protocol `51` `.dm2` demo playback, full campaign
+  playthrough, and custom Heretic II `.cfg`/book menus remain open.
 - **2026-12-12 (Quake II Rerelease `q2re`, classic `q2`, community mods & MVD/HTTP verification)**:
   Fixed `cgame` session lifecycle tracking (`CG_InitSession`/`CG_ShutdownSession`,
   `cl.attractloop` in `CG_CL_InAutoDemoLoop`), `cgame.c` KFont `scale` metrics
@@ -565,3 +602,15 @@ unresolved regressions.
 | Native module ABI (`gamex86.dll` `GetGameApi` v13/v14, 90 imports, `sin_proxy`) | Build (x86/x64) + Unit + Live | `PARTIAL` | Frozen 90-slot `sin_game_import_t` (`_Static_assert`) and 29-field `sin_game_export_t`, `Sin_Pmove`, Möller–Trumbore `fulltrace` (`fulltrace=1`), `CreateSurfaces`/`Surf_*`, `CalcCRC` (`0x29B1`), `SoundLength`, bones/aliases, and `base/gamex86.dll` + root-dir fallback verified on both `win64-dev` and `win32-dev` via `sin_compat_tests` and clean-room v14 probe DLL (`sin_probe_game`) in [2026-12-13 SiN support](2026-12-13-sin-support.md). Live execution with retail 1998 *SiN* / *SiN Gold* 32-bit `gamex86.dll` remains open. |
 | Wire protocol (`1038` / retail `41`), demos (`.dm2` `3436`) & savegames | Fixture + Live + Interop | `PARTIAL` | Protocol `1038` local client/server, `.dm2` (`3436`) record → playback round-trip (`sinmuseum.dm2`, `sindemo.dm2`), and ASCII85/JSON `save`/`load` round-trip (`WriteGame`/`WriteLevel`/`ReadGame`/`ReadLevel`) verified in [2026-12-13 SiN support](2026-12-13-sin-support.md). Retail SiN Protocol `41` wire interop and retail `.ssv`/`.sav` exchange with `sin.exe` remain open. |
 | Rendering (OpenGL & Vulkan), HUD, menus & audio | Live | `PARTIAL` | Pixel-verified OpenGL & native Vulkan parity on real SiN `silo` and `museum` (world `.swl` + `DECOUPLED_LM`, razor-wire alpha cutouts, skyboxes, multi-frame animated `tech_guard_museum.def` & `grunt_ass.def`, `view_asrifle.def`, live GL -> VK switching on Win64 & Win32, SiN HUD with `p_health_50`/`a_vest`/`anum_*`/`exitsign_*`/H-B-L armor zones, and OpenAL Soft `.mus` audio) verified in [2026-12-13 SiN support](2026-12-13-sin-support.md). Retail 1998/Gold campaign playthrough, interactive 3D computer consoles (`SIN_SVC_CONSOLE_COMMAND`), and physical audio/controller sign-off remain open. |
+
+## Heretic II (`heretic2`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, `base/Htic2-*.pak` probing & startup profile isolation | Unit + Fixture + Live | `PASS` | `heretic2` profile catalog, aliases (`h2`, `heretic-2`), immutability, `base/Htic2-0.pak` marker probing (`com_gameProfile auto`), `fntech2_heretic2.cfg` isolation, 41-map fallback `mapdb`, and `fntech2-launcher` discovery + emblem + unified Win32 auto-dispatch verified in `game_profile_tests`, `launcher_core_tests`, and [2026-12-13 Heretic II support](2026-12-13-heretic2-support.md). |
+| Filesystem, `Htic2-*.pak` precedence & `.m8`/`.m32`/`.fm`/`.fnt`/`.bk`/`.smk` assets | Unit + Fixture + Live | `PASS` | `Htic2-1.pak > Htic2-0.pak` (`4,290` files), bounds-checked `.m8`, `.m32`, 16-node `.fm` Flex Models, `.sp2`, `.fnt`, `.bk`, `pics/Skies/<sky>*.m8`, `H2_NormalizeSurfFlags` parity across OpenGL & Vulkan, `CS_MODELS`/`CS_SOUNDS` token decompression, `gamemsg.txt`/`levelmsg.txt`, FFmpeg `.smk` video/audio (`Bumper.smk`), and 14-track `Music/track%02d.ogg` discovery verified in `heretic2_compat_tests` and [2026-12-13 Heretic II support](2026-12-13-heretic2-support.md). |
+| Native module ABI (`gamex86.dll` + `Player.dll` + `H2Common.dll` & 64-bit probe) | Build (x86/x64) + Unit + Live | `PASS` | Frozen `inc/shared/heretic2_game.h` (`52 B` `h2_trace_t`, `h2_trace_box_t`, `428 B` `h2_entity_state_t` with `solid` at `+0x084` and 16-node `fmnodeinfo` at `+0x0a4`, 77-slot `h2_game_import_t`), Win32 x86 9-export `quake2.dll` shim (`H2_ReserveNativeModuleBase`), 6-map Win32 retail dedicated sweep (`ssdocks`, `sswarehouse`, `sstown`, `tutorial`, `dmandoria`, `andplaza` + coop), honest Win64 x86-on-x64 rejection, and live Win64 64-bit `heretic2_probe_game.dll` boot verified in [2026-12-13 Heretic II support](2026-12-13-heretic2-support.md). Retail Heretic II ships Win32 x86 DLLs only. |
+| Wire protocol (`51` / `1038`) & multiplayer interop | Unit + Live + Interop | `PARTIAL` | Protocol `51` codec (`heretic2_proto.c`, keeping `q2proto/` upstream-clean) unit-tested in `heretic2_compat_tests`, and live UDP `28910` `fntech2.ded.exe` ↔ `fntech2.exe` (Vulkan, `dmandoria`, `0` failed downloads, teleport-in Client Effect) verified in [2026-12-13 Heretic II support](2026-12-13-heretic2-support.md). Direct bidirectional Protocol `51` wire interop against retail `Heretic2.exe` remains open. |
+| Demo playback & recording (`.dm2`) | Unit + Live | `PARTIAL` | Protocol `51` demo block framing verified in `heretic2_compat_tests`; live `record h2demo` (`11,814 B`) → `stop` → `demo h2demo` playback (Protocol `3436`) visually verified in [2026-12-13 Heretic II support](2026-12-13-heretic2-support.md). Playback of an authentic retail `Heretic2.exe` Protocol `51` `.dm2` capture remains open (no retail `.dm2` shipped in fixture). |
+| Savegames (`server.ssv`, `123,136 B` `.sv2`, `game.ssv`, `.sav`) & campaign | Unit + Live | `PARTIAL` | Retail `server.ssv` + `123,136 B` `<map>.sv2` (full 24-slot contiguous `CS_STATUSBAR`) unit-tested in `heretic2_compat_tests`; live cross-process `save`/`load` round-trips (`ssdocks` and `sswarehouse`, clean `EXIT=0`) and direct loading of retail `user/save/save0` (`130` overhealed health + Ring of Repulsion) visually verified in [2026-12-13 Heretic II support](2026-12-13-heretic2-support.md). Full single-player campaign playthrough and loading a fnTech2-written save back inside retail `Heretic2.exe` remain open. |
+| Rendering (OpenGL & Vulkan parity), camera, FX, HUD, menus & audio | Live | `PARTIAL` | Visual OpenGL & native Vulkan parity (`ssdocks`, `dmandoria`, live `VK -> GL` `vid_restart force`), exact 16-node Corvus mesh hiding, damped third-person camera, clean-room Client Effects, native `CS_STATUSBAR` HUD (`conchars.m32` + emerald alt-color tint), `.bk` Tome of Power console background, OGG soundtrack, `.smk` video/audio, and OpenAL Soft WASAPI verified in [2026-12-13 Heretic II support](2026-12-13-heretic2-support.md). Custom Heretic II `.cfg`/book menus, full Client Effects visual polish across all 100+ effect IDs, subjective audio listening, and physical controller checks remain open. |

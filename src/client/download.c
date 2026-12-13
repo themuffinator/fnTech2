@@ -381,13 +381,48 @@ to prevent the server from uploading arbitrary files.
 bool CL_CheckDownloadExtension(const char *ext)
 {
     static const char allowed[][4] = {
-        "bsp", "dm2", "ent", "jpg", "loc", "md2", "md3", "ogg", "pcx", "png",
-        "skm", "skp", "sp2", "tga", "txt", "wal", "wav",
+        "bk", "bsp", "dm2", "ent", "fm", "fnt", "jpg", "loc", "m32", "m8",
+        "md2", "md3", "ogg", "pcx", "png", "skm", "skp", "sp2", "tga", "txt",
+        "wal", "wav",
     };
 
     for (int i = 0; i < q_countof(allowed); i++)
         if (!Q_stricmp(ext, allowed[i]))
             return true;
+
+    return false;
+}
+
+static bool h2_asset_exists_locally(const char *buffer, const char *ext)
+{
+    char stem[MAX_QPATH];
+    char alt[MAX_QPATH];
+
+    COM_StripExtension(stem, buffer, sizeof(stem));
+
+    if (!Q_stricmp(ext, ".md2") || !Q_stricmp(ext, ".fm")) {
+        if (Q_concat(alt, sizeof(alt), stem, ".fm") < sizeof(alt) && FS_FileExists(alt))
+            return true;
+        return false;
+    }
+
+    if (!Q_stricmp(ext, ".wal") || !Q_stricmp(ext, ".pcx") ||
+        !Q_stricmp(ext, ".tga") || !Q_stricmp(ext, ".m8") || !Q_stricmp(ext, ".m32")) {
+        static const char *const h2_exts[] = { ".m32", ".m8", ".png", ".tga", ".jpg", ".pcx", ".wal" };
+        for (size_t i = 0; i < q_countof(h2_exts); i++) {
+            if (Q_concat(alt, sizeof(alt), stem, h2_exts[i]) < sizeof(alt) &&
+                FS_FileExists(alt))
+                return true;
+        }
+        /* Heretic II HUD icons live under pics/icons/*.m8 and skies under pics/Skies/*.m8. */
+        if (Q_concat(alt, sizeof(alt), "pics/", buffer) < sizeof(alt) && FS_FileExists(alt))
+            return true;
+        if (!Q_strncasecmp(stem, "env/", 4)) {
+            if (Q_concat(alt, sizeof(alt), "pics/Skies/", stem + 4, ".m8") < sizeof(alt) &&
+                FS_FileExists(alt))
+                return true;
+        }
+    }
 
     return false;
 }
@@ -477,6 +512,7 @@ static int check_file_len(const char *path, size_t len, dltype_t type)
         return Q_ERR_INVALID_PATH;
 
     if (FS_FileExists(buffer) ||
+        (Com_GameIsHeretic2() && h2_asset_exists_locally(buffer, ext)) ||
         (Com_GameIsPaintball2() && pb2_asset_exists_locally(buffer, ext)))
         // it exists, no need to download
         return Q_ERR(EEXIST);
@@ -604,6 +640,15 @@ static void check_player(const char *name)
     bool parse_dogtag = cls.serverProtocol == PROTOCOL_VERSION_RERELEASE;
 
     CL_ParsePlayerSkin(NULL, model, skin, dogtag, parse_dogtag, name);
+
+    if (Com_GameIsHeretic2()) {
+        len = Q_concat(fn, sizeof(fn), "players/", model, "/tris.fm");
+        check_file_len(fn, len, DL_OTHER);
+
+        len = Q_concat(fn, sizeof(fn), "players/", model, "/", skin, ".m8");
+        check_file_len(fn, len, DL_OTHER);
+        return;
+    }
 
     // model
     len = Q_concat(fn, sizeof(fn), "players/", model, "/tris.md2");
@@ -847,7 +892,9 @@ void CL_RequestNextDownload(void)
         CL_RegisterBspModels();
 
         if (allow_download_textures->integer) {
-            const char *tex_ext = Com_GameIsKingpin() ? ".tga" : ".wal";
+            const char *tex_ext = cl.bsp->is_sin_rbsp ? ".swl"
+                                  : Com_GameIsHeretic2() ? ".m8"
+                                  : Com_GameIsKingpin() ? ".tga" : ".wal";
             for (i = 0; i < cl.bsp->numtexinfo; i++) {
                 if (cl.bsp->texinfo[i].c.flags & SURF_NODRAW && cl.bsp->has_bspx)
                     continue;

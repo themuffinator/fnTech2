@@ -41,6 +41,7 @@ const fntech2_game_title_t g_titles[] = {
     { FNTECH2_TITLE_QUAKE1,           "q1",          "Quake" },
     { FNTECH2_TITLE_QUAKE1_RERELEASE, "q1re",        "Quake Rerelease" },
     { FNTECH2_TITLE_SIN,              "sin",         "SiN" },
+    { FNTECH2_TITLE_HERETIC2,         "heretic2",    "Heretic II" },
 };
 
 const fntech2_game_profile_t g_profiles[] = {
@@ -446,6 +447,37 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_arch           */ "x86",
         /* protocols_summary         */ "SiN ABI v13/v14 (loopback/UDP 1038; classic SiN / SiN Gold / Wages of Sin)",
         /* status_summary            */ "Playable (SPAK/SRPK .sin, RBSP v1, SWL, SBM/SAM/DEF, SPRT, MUS, SiN API v13/v14 proxy; retail gamex86.dll live check open)",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_HERETIC2,
+        /* title_id                  */ FNTECH2_TITLE_HERETIC2,
+        /* key                       */ "heretic2",
+        /* aliases                   */ { "h2", "htic2", "heretic-ii", "heretic-2" },
+        /* title                     */ "Heretic II",
+        /* base_game                 */ "base",
+        /* config_file               */ "fntech2_heretic2.cfg",
+        /* server_config_file        */ "fntech2_heretic2_server.cfg",
+        /* steam_app_id              */ nullptr,
+        /* steam_install_dir         */ nullptr,
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_EXPLICIT,
+        /* module_abi                */ FNTECH2_MODULE_ABI_HERETIC2,
+        /* install_marker            */ FNTECH2_MARKER_HERETIC2,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PKZ,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_HERETIC2,
+        /* preferred_protocol        */ 51,
+        /* max_clients               */ 32,
+        /* max_edicts                */ 1024,
+        /* max_models                */ 256,
+        /* max_sounds                */ 768,
+        /* max_images                */ 256,
+        /* max_stats                 */ 64,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "gamex86.dll",
+        /* retail_win_arch           */ "x86",
+        /* protocols_summary         */ "51 (Heretic II retail UDP 28910 & .dm2 demos)",
+        /* status_summary            */ "Playable (Win32 x86 retail gamex86.dll/Player.dll/H2Common.dll, M8/M32/FM/SP2/FNT/BK/SMK, third-person camera, FX, HUD, proto 51)",
     },
 };
 
@@ -1448,6 +1480,24 @@ bool EntriesHaveSiNMarkers(const std::vector<ArchiveEntryInfo> &entries)
     return false;
 }
 
+bool EntriesHaveHeretic2Markers(const std::vector<ArchiveEntryInfo> &entries)
+{
+    for (const ArchiveEntryInfo &e : entries) {
+        if (e.name == "maps/ssdocks.bsp" ||
+            e.name == "maps/tutorial.bsp" ||
+            e.name == "maps/sswarehouse.bsp" ||
+            e.name == "maps/dmandoria.bsp" ||
+            e.name == "models/player/elf/tris.fm" ||
+            e.name == "pics/misc/font1.fnt" ||
+            e.name == "book/back/b_conback8.bk" ||
+            e.name == "gamemsg.txt" ||
+            e.name == "levelmsg.txt") {
+            return true;
+        }
+    }
+    return false;
+}
+
 /*
  * Classify a Kingpin: Life of Crime `main/` directory.
  * Checks loose Kingpin maps/actors/navdata/pics markers and `.pak`/`.pkz`
@@ -1523,6 +1573,64 @@ unsigned ClassifyKingpinDir(const stdfs::path &main_dir)
     return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
 }
 
+unsigned ClassifyHeretic2Dir(const stdfs::path &root, const stdfs::path &base_dir)
+{
+    if (!IsDirectory(base_dir)) {
+        return FNTECH2_MARKER_NONE;
+    }
+
+    // Never misclassify SiN installs that also use a base/ directory with *.sin archives.
+    const stdfs::path pak0_sin = ResolveCaseInsensitiveEntry(base_dir, "pak0.sin", false);
+    if (!pak0_sin.empty()) {
+        return FNTECH2_MARKER_NONE;
+    }
+
+    bool saw_archive = false;
+
+    for (const char *pak_name : { "Htic2-0.pak", "Htic2-1.pak" }) {
+        const stdfs::path pak_path = ResolveCaseInsensitiveEntry(base_dir, pak_name, false);
+        if (!pak_path.empty()) {
+            saw_archive = true;
+            std::vector<ArchiveEntryInfo> entries;
+            if (ReadPakDirectory(pak_path, entries) && EntriesHaveHeretic2Markers(entries)) {
+                return FNTECH2_MARKER_HERETIC2;
+            }
+        }
+    }
+
+    const stdfs::path h2common = ResolveCaseInsensitiveEntry(root, "H2Common.dll", false);
+    const stdfs::path player_dll = ResolveCaseInsensitiveEntry(base_dir, "Player.dll", false);
+    const stdfs::path fx_dll = ResolveCaseInsensitiveEntry(base_dir, "Client Effects.dll", false);
+    if (!h2common.empty() && (!player_dll.empty() || !fx_dll.empty())) {
+        return FNTECH2_MARKER_HERETIC2;
+    }
+
+    std::error_code ec;
+    stdfs::directory_iterator it(base_dir, stdfs::directory_options::skip_permission_denied, ec);
+    const stdfs::directory_iterator end;
+    for (unsigned seen = 0; !ec && it != end && seen < 512; it.increment(ec), ++seen) {
+        std::error_code f_ec;
+        if (!it->is_regular_file(f_ec) || f_ec) {
+            continue;
+        }
+        const std::string leaf = NormalizeLowerAscii(it->path().filename().string());
+        std::vector<ArchiveEntryInfo> entries;
+        if (EndsWithIgnoreCase(leaf.c_str(), ".pak")) {
+            saw_archive = true;
+            if (ReadPakDirectory(it->path(), entries) && EntriesHaveHeretic2Markers(entries)) {
+                return FNTECH2_MARKER_HERETIC2;
+            }
+        } else if (EndsWithIgnoreCase(leaf.c_str(), ".pkz")) {
+            saw_archive = true;
+            if (ReadZipDirectory(it->path(), entries) && EntriesHaveHeretic2Markers(entries)) {
+                return FNTECH2_MARKER_HERETIC2;
+            }
+        }
+    }
+
+    return saw_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
+}
+
 bool FileHasMagic(const stdfs::path &path, const char magic[4])
 {
     std::ifstream file(path, std::ios::binary);
@@ -1582,6 +1690,49 @@ unsigned ClassifySiNDir(const stdfs::path &base_dir)
     }
 
     return saw_sin_archive ? FNTECH2_MARKER_UNRECOGNIZED_PAK : FNTECH2_MARKER_NONE;
+}
+
+bool ParseNumberedPak(const char *filename, const char *ext, unsigned long &out_num);
+
+bool ParseHtic2Pak(const char *filename, unsigned long &out_num)
+{
+    if (!filename) {
+        return false;
+    }
+    if (std::strlen(filename) <= 6 ||
+        AsciiLower(static_cast<unsigned char>(filename[0])) != 'h' ||
+        AsciiLower(static_cast<unsigned char>(filename[1])) != 't' ||
+        AsciiLower(static_cast<unsigned char>(filename[2])) != 'i' ||
+        AsciiLower(static_cast<unsigned char>(filename[3])) != 'c' ||
+        filename[4] != '2' || filename[5] != '-') {
+        return false;
+    }
+    const char *p = filename + 6;
+    if (!std::isdigit(static_cast<unsigned char>(*p))) {
+        return false;
+    }
+    char *endptr = nullptr;
+    const unsigned long value = std::strtoul(p, &endptr, 10);
+    if (!endptr || !EqualsIgnoreCase(endptr, ".pak")) {
+        return false;
+    }
+    out_num = value;
+    return true;
+}
+
+int Heretic2ArchiveGroup(const char *filename, unsigned long &out_num)
+{
+    out_num = 0;
+    if (ParseHtic2Pak(filename, out_num)) {
+        return 0; // Htic2-0.pak, Htic2-1.pak, ...
+    }
+    if (ParseNumberedPak(filename, ".pak", out_num)) {
+        return 1; // pak0.pak, pak1.pak, ...
+    }
+    if (EndsWithIgnoreCase(filename, ".pak")) {
+        return 2; // other *.pak
+    }
+    return 3; // *.pkz overrides
 }
 
 fntech2_detection_result_t MakeDetectionResult(fntech2_detection_status_t status,
@@ -1860,6 +2011,19 @@ int Com_GameManagerComparePaks(const fntech2_game_profile_t *profile,
         return left ? 1 : (right ? -1 : 0);
     }
 
+    if (profile && profile->module_abi == FNTECH2_MODULE_ABI_HERETIC2) {
+        unsigned long lnum = 0, rnum = 0;
+        const int lgrp = Heretic2ArchiveGroup(left, lnum);
+        const int rgrp = Heretic2ArchiveGroup(right, rnum);
+        if (lgrp != rgrp) {
+            return lgrp < rgrp ? -1 : 1;
+        }
+        if ((lgrp == 0 || lgrp == 1) && lnum != rnum) {
+            return lnum < rnum ? -1 : 1;
+        }
+        return CompareStringsIgnoreCase(left, right);
+    }
+
     if (profile && (profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_GB ||
                     profile->module_abi == FNTECH2_MODULE_ABI_KMQ2_TFOL)) {
         unsigned long lnum = 0, rnum = 0;
@@ -2094,6 +2258,7 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
     case FNTECH2_MODULE_ABI_PAINTBALL2:
     case FNTECH2_MODULE_ABI_KINGPIN:
     case FNTECH2_MODULE_ABI_SIN:
+    case FNTECH2_MODULE_ABI_HERETIC2:
     default: {
         if (is_dll) {
             if (is_x86) {
@@ -2174,6 +2339,7 @@ bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *pro
     case FNTECH2_MODULE_ABI_PAINTBALL2:
     case FNTECH2_MODULE_ABI_KINGPIN:
     case FNTECH2_MODULE_ABI_SIN:
+    case FNTECH2_MODULE_ABI_HERETIC2:
         return is_dll && is_x86;
     case FNTECH2_MODULE_ABI_KMQ2_TFOL:
         return (is_dll && (is_x86 || is_x64)) || ((is_so || is_dylib) && is_x64);
@@ -2302,11 +2468,14 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
             markers |= ClassifyKingpinDir(main_dir);
         }
 
-        // SiN uses base/ with .sin (SPAK/SRPK) archives or RBSP/SDEF assets;
-        // probe unconditionally so mixed roots report AMBIGUOUS.
-        const stdfs::path sin_base_dir = ResolveCaseInsensitiveEntry(root, "base", true);
-        if (!sin_base_dir.empty()) {
-            markers |= ClassifySiNDir(sin_base_dir);
+        // SiN and Heretic II both use base/, so probe both classifiers and only retain
+        // UNRECOGNIZED_PAK if neither classifier recognized a known game in base/.
+        const stdfs::path base_dir = ResolveCaseInsensitiveEntry(root, "base", true);
+        if (!base_dir.empty()) {
+            const unsigned sin_m = ClassifySiNDir(base_dir);
+            const unsigned h2_m  = ClassifyHeretic2Dir(root, base_dir);
+            const unsigned known_base = (sin_m | h2_m) & ~FNTECH2_MARKER_UNRECOGNIZED_PAK;
+            markers |= known_base ? known_base : (sin_m | h2_m);
         }
 
         // Only probe standalone non-baseq2 titles when baseq2/ did not yield a
@@ -2409,7 +2578,7 @@ bool Com_ResolveGameProfileRequest(const char *requested,
     if (!found) {
         if (err_buf && err_size > 0) {
             std::snprintf(err_buf, err_size,
-                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2, kingpin, sin (or auto).",
+                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, q2, q2-demo, q2-test, q2re, gravitybone, tfol, aqtion, dday, paintball2, kingpin, sin, heretic2 (or auto).",
                           requested);
         }
         return false;
@@ -2541,6 +2710,11 @@ bool Com_GameIsSiN(void)
     return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_SIN;
 }
 
+bool Com_GameIsHeretic2(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_HERETIC2;
+}
+
 unsigned Com_ProtocolFamilyForVersion(int protocol)
 {
     unsigned families = 0u;
@@ -2584,7 +2758,11 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
     case 3434:
     case 3435:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_AQTION |
-                    FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2;
+                    FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2 |
+                    FNTECH2_PROTO_FAMILY_HERETIC2;
+        break;
+    case 51:
+        families |= FNTECH2_PROTO_FAMILY_HERETIC2;
         break;
     case 3436:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_AQTION |
@@ -2599,7 +2777,8 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
         break;
     case 1038:
         families |= FNTECH2_PROTO_FAMILY_Q2RE | FNTECH2_PROTO_FAMILY_KMQ2_GB |
-                    FNTECH2_PROTO_FAMILY_KMQ2_TFOL | FNTECH2_PROTO_FAMILY_SIN;
+                    FNTECH2_PROTO_FAMILY_KMQ2_TFOL | FNTECH2_PROTO_FAMILY_SIN |
+                    FNTECH2_PROTO_FAMILY_HERETIC2;
         break;
     case 2022:
     case 2023:

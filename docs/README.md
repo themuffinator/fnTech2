@@ -14,7 +14,7 @@ releases, official mission packs `xatrix`/`rogue`/`ctf`, and community mods),
 II Test** (`q2-test`, October 1997 pre-release), **Quake II Rerelease** (`q2re`),
 **Gravity Bone** (`gravitybone`), **Thirty Flights of Loving** (`tfol`),
 **AQtion** (`aqtion`), **D-Day: Normandy** (`dday`), **Digital Paint:
-Paintball 2** (`paintball2`), **Kingpin: Life of Crime** (`kingpin`), and **SiN / SiN Gold** (`sin`). **`q2-test` has passed all four of its Windows x86
+Paintball 2** (`paintball2`), **Kingpin: Life of Crime** (`kingpin`), **SiN / SiN Gold** (`sin`), and **Heretic II** (`heretic2`). **`q2-test` has passed all four of its Windows x86
 compatibility gates and `q2re` has passed `6 / 8` Windows x64 gates, while
 unified sign-off across all initial profiles is still in progress.** Check the
 [compatibility ledger](fntech2/COMPATIBILITY.md) for observed evidence and open
@@ -30,7 +30,7 @@ gates.
 - [Getting Started](GETTING_STARTED.md) — installing, choosing a profile,
   setting `basedir` and `homedir`, console basics, and dedicated servers.
 - [Games Guide](GAMES.md) — `q1`, `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`,
-  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, and `sin` requirements,
+  `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`, and `heretic2` requirements,
   native module architecture notes, and current compatibility status.
 
 ## Building, releasing, and maintaining
@@ -71,6 +71,14 @@ gates.
   music, SiN HUD, 90-slot `GetGameApi` v13/v14 `sin_proxy` + `Sin_Pmove` +
   Möller–Trumbore `fulltrace`, OpenGL & native Vulkan parity (`silo`, `museum`),
   `.dm2` (`3436`) demo round-trip, save/load, and Win64/Win32 verification.
+- [2026-12-13 Heretic II (`heretic2`) support, clean-room `quake2.dll` shim & OpenGL/Vulkan parity](fntech2/2026-12-13-heretic2-support.md)
+  ([JSON](fntech2/2026-12-13-heretic2-support.json)) — immutable `heretic2`
+  profile (`base/`, `Htic2-*.pak`), `.m8`/`.m32`/16-node `.fm`/`.sp2`/`.fnt`/
+  `.bk`/`.smk`/OGG asset pipeline with OpenGL & Vulkan parity, clean-room Win32
+  `quake2.dll` shim & 77-slot proxy, Protocol `51` codec, third-person camera,
+  Client Effects, native `CS_STATUSBAR` HUD, `.dm2` demos, cross-process retail
+  saves + retail `save0`, UDP `28910` MP, Win64 probe, and multi-profile
+  non-regression.
 - [2026-12-12 Quake II Rerelease (`q2re`), classic `q2`, community mods & MVD/HTTP verification](fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.md)
   ([JSON](fntech2/2026-12-12-q2re-and-q2-full-compatibility-verification.json)) —
   `cgame` lifecycle, KFont scaling (`#23` partial), KEX `2023` demo seek (`#22`),

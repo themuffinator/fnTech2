@@ -771,12 +771,17 @@ static void GL_DrawSpriteModel(const model_t *model) {
   const mspriteframe_t *frame =
       &model->spriteframes[e->frame % model->numframes];
   const image_t *image = frame->image;
-  const float alpha = (e->flags & RF_TRANSLUCENT) ? e->alpha : 1.0f;
+  const bool additive = (e->flags & RF_TRANS_ADDITIVE) != 0;
+  const float alpha = (e->flags & RF_TRANSLUCENT)
+                          ? e->alpha
+                          : ((additive && e->alpha > 0.0f) ? e->alpha : 1.0f);
   const float scale = e->scale[0] ? e->scale[0] : 1.0f;
-  glStateBits_t bits = GLS_DEPTHMASK_FALSE | glr.fog_bits;
+  glStateBits_t bits = GLS_DEPTHMASK_FALSE | (additive ? 0 : glr.fog_bits);
   vec3_t up, down, left, right;
 
-  if (alpha == 1.0f) {
+  if (additive) {
+    bits |= GLS_BLEND_ADD;
+  } else if (alpha == 1.0f) {
     if (image->flags & IF_TRANSPARENT) {
       if (image->flags & IF_PALETTED)
         bits |= GLS_ALPHATEST_ENABLE;
@@ -997,7 +1002,7 @@ static void GL_ClassifyEntities(void) {
       }
     }
 
-    if (!(ent->flags & RF_TRANSLUCENT) && !scripted_trans) {
+    if (!(ent->flags & (RF_TRANSLUCENT | RF_TRANS_ADDITIVE)) && !scripted_trans) {
       ent->next = glr.ents.opaque;
       glr.ents.opaque = ent;
       continue;

@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client/gamepad.h"
 #include "sound/qal_hotplug.h"
 #include "kingpin_client.h"
+#include "client/heretic2_client.h"
 #include "common/game_profile.h"
 #include "shared/kmq2_game.h"
 
@@ -1194,6 +1195,11 @@ static void CL_AddPacketEntities(void)
 
         VectorSet(ent.scale, s1->scale, s1->scale, s1->scale);
 
+        if (Com_GameIsHeretic2()) {
+            ent.hidden_mesh_mask = (uint16_t)(((unsigned)s1->modelindex3 & 0xFFu) |
+                                              (((unsigned)s1->modelindex4 & 0xFFu) << 8));
+        }
+
         // add to refresh list
         V_AddEntity(&ent);
 
@@ -1239,7 +1245,7 @@ static void CL_AddPacketEntities(void)
         ent.alpha = custom_alpha;
 
         // duplicate for linked models
-        if (s1->modelindex2) {
+        if (!Com_GameIsHeretic2() && s1->modelindex2) {
             if (s1->modelindex2 == MODELINDEX_PLAYER) {
                 // custom weapon
                 if (cl.game_api == Q2PROTO_GAME_RERELEASE) {
@@ -1275,12 +1281,12 @@ static void CL_AddPacketEntities(void)
             ent.alpha = custom_alpha;
         }
 
-        if (s1->modelindex3) {
+        if (!Com_GameIsHeretic2() && s1->modelindex3) {
             ent.model = cl.model_draw[s1->modelindex3];
             V_AddEntity(&ent);
         }
 
-        if (s1->modelindex4) {
+        if (!Com_GameIsHeretic2() && s1->modelindex4) {
             ent.model = cl.model_draw[s1->modelindex4];
             V_AddEntity(&ent);
         }
@@ -1821,6 +1827,10 @@ static void CL_SetupThirdPersionView(void)
 
 static void CL_FinishViewValues(void)
 {
+    if (Com_GameIsHeretic2()) {
+        H2_CL_ApplyThirdPersonCamera();
+        return;
+    }
     if (cl_thirdperson->integer && get_player_entity())
         CL_SetupThirdPersionView();
     else
@@ -2034,6 +2044,7 @@ void CL_AddEntities(void)
     CL_FinishViewValues();
     CL_AddPacketEntities();
     CL_AddTEnts();
+    H2_CL_AddEffects();
     CL_AddParticles();
     CL_AddDLights();
     CL_AddLightStyles();

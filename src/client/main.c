@@ -20,12 +20,14 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "client.h"
 #include "client/mod_config.h"
 #include "kingpin_client.h"
+#include "client/heretic2_client.h"
 #include "client/presets.h"
 #include "client/save_ui.h"
 #include "common/online.h"
 #include "common/game_manager.h"
 #include "common/game_profile.h"
 #include "common/q2_expansions.h"
+#include "shared/heretic2_game.h"
 #include "q1/q1_client.h"
 #include "q1/q1_server.h"
 
@@ -450,7 +452,7 @@ void CL_CheckForResend(void)
         cls.serverAddress.type = NA_LOOPBACK;
         cls.serverProtocol = cl_protocol->integer;
         if (profile && profile->module_abi != FNTECH2_MODULE_ABI_RERELEASE &&
-            !Com_GameIsKMQ2() && !Com_GameIsSiN()) {
+            !Com_GameIsKMQ2() && !Com_GameIsSiN() && !Com_GameIsHeretic2()) {
             if (Com_GameIsPaintball2() && !cls.serverProtocol) {
                 cls.serverProtocol = profile->preferred_protocol;
             } else if (!Com_GameProfileAllowsProtocol(profile, cls.serverProtocol) ||
@@ -652,7 +654,9 @@ static void CL_Connect_f(void)
         }
     }
 
-    if (!NET_StringToAdr(server, &address, Com_GameIsKingpin() ? PORT_SERVER_KINGPIN : PORT_SERVER)) {
+    if (!NET_StringToAdr(server, &address,
+                         Com_GameIsKingpin() ? PORT_SERVER_KINGPIN :
+                         Com_GameIsHeretic2() ? H2_PORT_SERVER : PORT_SERVER)) {
         Com_Printf("Bad server address\n");
         return;
     }
@@ -771,7 +775,9 @@ static void CL_Rcon_f(void)
                        "to issue rcon commands.\n");
             return;
         }
-        if (!NET_StringToAdr(rcon_address->string, &address, Com_GameIsKingpin() ? PORT_SERVER_KINGPIN : PORT_SERVER)) {
+        if (!NET_StringToAdr(rcon_address->string, &address,
+                             Com_GameIsKingpin() ? PORT_SERVER_KINGPIN :
+                             Com_GameIsHeretic2() ? H2_PORT_SERVER : PORT_SERVER)) {
             Com_Printf("Bad address: %s\n", rcon_address->string);
             return;
         }
@@ -797,6 +803,7 @@ void CL_ClearState(void)
     SCR_StopCinematic();
     CL_ClearEffects();
     CL_ClearTEnts();
+    H2_CL_ClearState();
     LOC_FreeLocations();
     CL_FreeDemoSnapshots();
     SCR_Clear();
@@ -955,7 +962,7 @@ static void CL_ServerStatus_f(void)
         }
     } else {
         s = Cmd_Argv(1);
-        if (!NET_StringToAdr(s, &adr, PORT_SERVER)) {
+        if (!NET_StringToAdr(s, &adr, Com_GameIsHeretic2() ? H2_PORT_SERVER : PORT_SERVER)) {
             Com_Printf("Bad address: %s\n", s);
             return;
         }
@@ -4111,6 +4118,8 @@ void CL_Init(void)
 
     if (Com_GameIsQ1()) {
         Q1_CL_Init();
+    } else if (Com_GameIsHeretic2()) {
+        H2_CL_Init();
     }
 
 #if USE_ZLIB
@@ -4172,6 +4181,9 @@ void CL_Shutdown(void)
     if (Com_GameIsQ1()) {
         Q1_CL_Shutdown();
     } else {
+        if (Com_GameIsHeretic2()) {
+            H2_CL_Shutdown();
+        }
         CL_Disconnect(ERR_FATAL);
     }
 

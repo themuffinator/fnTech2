@@ -1,8 +1,8 @@
 # Games Guide
 
-Every build of fnTech2 includes all thirteen registered game profiles (`q1`,
+Every build of fnTech2 includes all fourteen registered game profiles (`q1`,
 `q1re`, `q2`, `q2-demo`, `q2-test`, `q2re`, `gravitybone`, `tfol`, `aqtion`,
-`dday`, `paintball2`, `kingpin`, and `sin`) and,
+`dday`, `paintball2`, `kingpin`, `sin`, and `heretic2`) and,
 when built with
 Vulkan headers (`-Dvulkan=auto`, enabled by default when available), both the
 **OpenGL** and **Vulkan** renderers (`+set r_renderer opengl` or
@@ -416,3 +416,45 @@ behind each gate.
   against a legitimate retail 1998 *SiN* / *SiN Gold* installation (32-bit
   `gamex86.dll`, retail `SPAK` `pak0.sin`, *Wages of Sin* `2015/`) and retail
   Protocol `41` multiplayer interop remain open in the ledger.
+
+## Heretic II (`heretic2`)
+
+- **Canonical key**: `heretic2` (aliases: `h2`, `heretic-2`)
+- **Base directory**: `base` (standalone — mounts `Htic2-*.pak` archives with
+  `Htic2-1.pak > Htic2-0.pak` precedence, `Music/track%02d.ogg`, and
+  `base/video/*.smk`)
+- **Scope**: Raven Software / Activision's *Heretic II* (1998, retail v1.06 /
+  v1.07h Enhancement Pack), including `.m8` palettized and `.m32` RGBA textures,
+  16-node `.fm` Flex Models (with per-node `H2_FMNI_NO_DRAW` mesh hiding for
+  Corvus's armor, weapons, and limbs), `.sp2` sprites, `.fnt` proportional
+  fonts, `.bk` tiled book backgrounds (`book/Back/b_conback8.bk`), `pics/Skies/`
+  skyboxes, `H2_NormalizeSurfFlags` material-bit isolation, FFmpeg
+  `smackvideo`/`smackaudio` `.smk` cinematics, 14-track OGG music, `gamemsg.txt`
+  / `levelmsg.txt` localization, `CS_MODELS`/`CS_SOUNDS` token decompression,
+  damped third-person camera (`cl_camera_*`), clean-room Client Effects, native
+  `CS_STATUSBAR` HUD interpreter, retail `server.ssv` + `123,136 B` `<map>.sv2`
+  savegames, and UDP port `28910` networking (Protocol `51` codec + internal
+  `1038` transport).
+- **Native module boundary**: Retail Windows *Heretic II* ships 32-bit x86 DLLs
+  (`base/gamex86.dll`, `base/Player.dll`, and root `H2Common.dll`, which imports
+  9 symbols from `quake2.dll`). fnTech2 provides a clean-room Win32 x86
+  `quake2.dll` bridge shim (`src/common/h2_quake2_shim.c`), pre-init fixed base
+  reservation (`H2_ReserveNativeModuleBase()` so retail non-ASLR saves restore
+  cleanly across restarts), and an isolated 77-slot server proxy
+  (`src/server/heretic2_proxy/`). Running retail `gamex86.dll` requires a
+  32-bit Windows x86 build (`win32-dev`); 64-bit builds (`win64-dev`) report
+  the x86-on-x64 mismatch honestly and support 64-bit Heretic II modules (as
+  verified with `heretic2_probe_game.dll`).
+- **Current status**: Playable on Windows x86 (`win32-dev`). Auto-detection
+  (`Htic2-0.pak`), launcher discovery with automatic Win32 dispatch, 6-map
+  dedicated sweep + coop (`ssdocks`, `sswarehouse`, `sstown`, `tutorial`,
+  `dmandoria`, `andplaza`), OpenGL and native Vulkan visual parity (including
+  live `VK -> GL` `vid_restart force`), exact 16-node Corvus mesh hiding,
+  third-person camera, native HUD, Tome of Power `.bk` console background,
+  OGG music, `.smk` video/audio decoding, `.dm2` demo record/playback,
+  cross-process `save`/`load` (`ssdocks` & `sswarehouse`) + direct retail
+  `save0` loading, and live UDP `28910` `fntech2.ded` ↔ `fntech2` Vulkan
+  multiplayer (`0` failed downloads) are live-verified. Bidirectional Protocol
+  `51` wire interop directly against retail `Heretic2.exe`, playback of retail
+  Protocol `51` `.dm2` captures, full single-player campaign playthrough, and
+  custom Heretic II `.cfg`/book menus remain open in the ledger.

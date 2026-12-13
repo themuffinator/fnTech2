@@ -10,6 +10,8 @@ Copyright (C) 2026
 #include "vk_postprocess.h"
 #include "vk_world.h"
 #include "vk_world_spv.h"
+#include "common/game_profile.h"
+#include "format/heretic2.h"
 #include "renderer/light_cluster.h"
 #include "renderer/view_setup.h"
 

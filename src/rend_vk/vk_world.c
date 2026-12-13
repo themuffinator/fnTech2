@@ -19,6 +19,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "common/game_profile.h"
 #include "renderer/cvar_sync.h"
 #include "renderer/hdr_params.h"
+#include "format/heretic2.h"
 #include "renderer/view_setup.h"
 
 #include <math.h>
@@ -2367,8 +2368,13 @@ static qhandle_t VK_World_GetFaceTexture(const bsp_t *bsp, const mface_t *face,
             tex_h = mt->height;
         }
     } else {
-        Q_concat(path, sizeof(path), "textures/", face->texinfo->name,
-                 bsp->is_sin_rbsp ? ".swl" : (Com_GameIsKingpin() ? ".tga" : ".wal"));
+        if (Com_GameIsHeretic2() && (face->texinfo->c.flags & H2_SURF_ALPHA_TEXTURE)) {
+            flags |= IF_TRANSPARENT;
+        }
+        const char *wal_ext = bsp->is_sin_rbsp ? ".swl"
+                              : Com_GameIsHeretic2() ? ".m8"
+                              : Com_GameIsKingpin() ? ".tga" : ".wal";
+        Q_concat(path, sizeof(path), "textures/", face->texinfo->name, wal_ext);
         handle = VK_UI_RegisterImage(path, IT_WALL, flags);
         if (handle) {
             VK_UI_GetPicSize(&tex_w, &tex_h, handle);
@@ -4419,6 +4425,16 @@ void VK_World_SetSky(const char *name, float rotate, bool autorotate, const vec3
         if (is_q1) {
             Q_strlcpy(pathname, q1_face_paths[i], sizeof(pathname));
             sky_flags = IF_KEEP_EXTENSION;
+        } else if (Com_GameIsHeretic2()) {
+            if (Q_concat(pathname, sizeof(pathname), "pics/Skies/", name, com_env_suf[i], ".m8") >= sizeof(pathname)) {
+                for (int k = 0; k < i; k++) {
+                    if (new_images[k]) {
+                        VK_UI_UnregisterImage(new_images[k]);
+                    }
+                }
+                Com_WPrintf("Vulkan sky path too long for %s\n", name);
+                return;
+            }
         } else if (Q_concat(pathname, sizeof(pathname), "env/", name, com_env_suf[i], ".tga") >= sizeof(pathname)) {
             for (int k = 0; k < i; k++) {
                 if (new_images[k]) {
@@ -5820,9 +5836,13 @@ bool VK_World_GetFaceShadowMaterial(const mface_t *face,
     if (face->texinfo->draw_flags & SURF_WARP) {
         flags |= IF_TURBULENT;
     }
-    Q_concat(path, sizeof(path), "textures/", face->texinfo->name,
-             (vk_world.bsp && vk_world.bsp->is_sin_rbsp) ? ".swl"
-                                                         : (Com_GameIsKingpin() ? ".tga" : ".wal"));
+    if (Com_GameIsHeretic2() && (face->texinfo->c.flags & H2_SURF_ALPHA_TEXTURE)) {
+        flags |= IF_TRANSPARENT;
+    }
+    const char *wal_ext = (vk_world.bsp && vk_world.bsp->is_sin_rbsp) ? ".swl"
+                          : Com_GameIsHeretic2() ? ".m8"
+                          : Com_GameIsKingpin() ? ".tga" : ".wal";
+    Q_concat(path, sizeof(path), "textures/", face->texinfo->name, wal_ext);
     qhandle_t handle = VK_UI_RegisterImage(path, IT_WALL, flags);
     VkDescriptorSet descriptor_set = VK_UI_GetDescriptorSetForImage(handle);
     if (!handle || !descriptor_set) {

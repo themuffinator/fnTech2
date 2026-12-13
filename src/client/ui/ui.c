@@ -760,11 +760,11 @@ void UI_Init(void)
     UI_Modern_Init();
     UI_ModeChanged();
 
-    uis.fontHandle = R_RegisterFont("conchars");
+    uis.fontHandle = R_RegisterFont(Com_GameIsHeretic2() ? "misc/conchars" : "conchars");
     if (!uis.fontHandle) {
         uis.fontHandle = R_RegisterFont("/fonts/default.tga");
     }
-    uis.cursorHandle = R_RegisterPic("ch1");
+    uis.cursorHandle = R_RegisterPic(Com_GameIsHeretic2() ? "misc/dot" : "ch1");
     R_GetPicSize(&uis.cursorWidth, &uis.cursorHeight, uis.cursorHandle);
 
     for (int i = 0; i < NUM_CURSOR_FRAMES; i++) {

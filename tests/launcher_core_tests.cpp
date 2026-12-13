@@ -312,6 +312,15 @@ void MakeSiN(const stdfs::path &root)
     });
 }
 
+void MakeHeretic2(const stdfs::path &root)
+{
+    WritePak(root / "base" / "Htic2-0.pak", {
+        { "maps/ssdocks.bsp", "IBSP" },
+        { "maps/dmandoria.bsp", "IBSP" },
+        { "pics/misc/conchars.m32", "M32" },
+    });
+}
+
 const Installation *FindGroup(const std::vector<Installation> &list, const char *group)
 {
     for (const Installation &installation : list) {
@@ -337,7 +346,7 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 13);
+    CHECK(Com_GameManagerProfileCount() == 14);
     CHECK(ModDisplayName("2015", Com_GameManagerFindProfile("sin")) == "Wages of Sin (2015)");
     CHECK(ModDisplayName("ctf", Com_GameManagerFindProfile("sin")) == "SiN Capture the Flag (ctf)");
     CHECK(ModDisplayName("hipnotic") == "Scourge of Armagon (hipnotic)");
@@ -420,6 +429,11 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     const auto sinProbes = ProbeFolder(sinDir);
     CHECK(sinProbes.size() == 1 && sinProbes[0].markers == FNTECH2_MARKER_SIN);
 
+    const stdfs::path h2Dir = scratch / "Heretic II";
+    MakeHeretic2(h2Dir);
+    const auto h2Probes = ProbeFolder(h2Dir);
+    CHECK(h2Probes.size() == 1 && h2Probes[0].markers == FNTECH2_MARKER_HERETIC2);
+
     DiscoveryOptions opts;
     opts.scanStores = false;
     opts.scanCommonFolders = false;
@@ -439,6 +453,7 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(FindGroup(res.installations, "paintball2") != nullptr);
     CHECK(FindGroup(res.installations, "kingpin") != nullptr);
     CHECK(FindGroup(res.installations, "sin") != nullptr);
+    CHECK(FindGroup(res.installations, "heretic2") != nullptr);
 
     const Installation *sinInst = FindGroup(res.installations, "sin");
     const auto sinMods = FindMods(*sinInst, Com_GameManagerFindProfile("sin"));
@@ -492,6 +507,12 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     // q1 (QuakeC VM) works on either and tags as QuakeC
     CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("q1"), q1Inst, "", false, &resolved, &reason));
     CHECK(resolved.archTag == "QuakeC");
+    // heretic2 auto-dispatches win32
+    const Installation *h2Inst = FindGroup(res.installations, "heretic2");
+    CHECK(h2Inst != nullptr);
+    CHECK(ResolveEngineFor(unifiedBins, Com_GameManagerFindProfile("heretic2"), h2Inst, "", false, &resolved, &reason));
+    CHECK(resolved.arch == FNTECH2_ARCH_X86 && resolved.archTag == "x86");
+    CHECK(fs::ToUtf8(resolved.executable).find("win32") != std::string::npos);
 
     // Single-arch launcher honestly rejects opposite-arch retail profiles.
     const stdfs::path x64OnlyDir = scratch / "x64-only-launcher";
@@ -499,6 +520,7 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     const EngineBinaries x64OnlyBins = DiscoverEngineBinaries(x64OnlyDir);
     CHECK(ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("q2re"), q2reInst, "", false, &resolved, &reason));
     CHECK(!ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("q2"), q2Inst, "", false, &resolved, &reason));
+    CHECK(!ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("heretic2"), h2Inst, "", false, &resolved, &reason));
     CHECK(!reason.empty());
 #endif
 }

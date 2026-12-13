@@ -702,6 +702,42 @@ static void MapDB_PopulateSiNFallback(void)
 		is_wos ? "map behind" : "map bank");
 }
 
+static void MapDB_PopulateHeretic2Fallback(void)
+{
+	static const classic_mapdb_entry_t default_maps[] = {
+		{ "ssdocks",       "Silverspring Docks",        1 },
+		{ "sswarehouse",   "Silverspring Warehouses",   2 },
+		{ "sstown",        "The Town of Silverspring",  3 },
+		{ "sspalace",      "Silverspring Palace",       4 },
+		{ "Dmireswamp",    "Darkmire Swamps",           5 },
+		{ "andhealer",     "Andoria Healer's Tower",    6 },
+		{ "andslums",      "Andoria Slums",             7 },
+		{ "andplaza",      "Andoria Plaza",             8 },
+		{ "andacademic",   "Andoria Academic Quarters", 9 },
+		{ "kellcaves",     "Kell Caves",                10 },
+		{ "canyon",        "Katlit'k Canyon",           11 },
+		{ "hive1",         "K'Chekrik Hive",            12 },
+		{ "hive2",         "K'Chekrik Hive 2",          13 },
+		{ "gauntlet",      "The Gauntlet",              14 },
+		{ "hivetrialpit",  "The Trial Pit",             15 },
+		{ "hivepriestess", "Lair of the Mothers",       16 },
+		{ "oglemine1",     "Ogle Mines",                17 },
+		{ "oglemine2",     "Ogle Mines 2",              18 },
+		{ "dungeon",       "Morcalavin's Dungeon",      19 },
+		{ "cloudhub",      "Cloud Fortress",            20 },
+		{ "cloudlabs",     "Cloud Fortress Labs",       21 },
+		{ "cloudquarters", "Cloud Living Quarters",     22 },
+		{ "cloudsanctum",  "Morcalavin's Inner Sanctum",23 },
+		{ "tutorial",      "Heretic II Training Level", 24 },
+		{ "dmandoria",     "Andoria Arena (DM)",        25 },
+		{ "dmcanyon",      "Canyon Arena (DM)",         26 },
+		{ "dmcloud",       "Cloud Arena (DM)",          27 },
+		{ "dmhive",        "Hive Arena (DM)",           28 },
+	};
+	MapDB_PopulateStandaloneMapsFallback("base", "Heretic II", "H2",
+	                                     default_maps, q_countof(default_maps), "map ssdocks");
+}
+
 static void MapDB_PopulateClassicFallback(void)
 {
 	const fntech2_profile_id_t profile_id = Com_ActiveGameProfileId();
@@ -731,6 +767,10 @@ static void MapDB_PopulateClassicFallback(void)
 	}
 	if (profile_id == FNTECH2_PROFILE_SIN) {
 		MapDB_PopulateSiNFallback();
+		return;
+	}
+	if (profile_id == FNTECH2_PROFILE_HERETIC2) {
+		MapDB_PopulateHeretic2Fallback();
 		return;
 	}
 

@@ -30,6 +30,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/intreadwrite.h"
 #include "common/sizebuf.h"
 #include "system/system.h"
+#include "format/heretic2.h"
 #include "format/pcx.h"
 #include "format/sin.h"
 #include "format/skm.h"
@@ -387,6 +388,56 @@ IMG_LOAD(LMP)
     image->upload_width = image->width = (uint16_t)w;
     image->upload_height = image->height = (uint16_t)h;
     image->flags |= IF_PALETTED | (has_alpha ? IF_TRANSPARENT : IF_OPAQUE);
+    return Q_ERR_SUCCESS;
+}
+
+IMG_LOAD(M8)
+{
+    byte *rgba = NULL;
+    h2_tex_info_t info;
+    bool alpha_key_zero = (image->type == IT_PIC || image->type == IT_FONT ||
+                           image->type == IT_SPRITE || (image->flags & IF_TRANSPARENT));
+    int ret = H2_DecodeM8(rawdata, rawlen, alpha_key_zero, &rgba, &info);
+    if (ret < 0)
+        return ret;
+    if (check_image_size((unsigned)info.width, (unsigned)info.height)) {
+        Z_Free(rgba);
+        Com_SetLastError("Invalid .m8 image dimensions");
+        return Q_ERR_INVALID_FORMAT;
+    }
+
+    const size_t bytes = (size_t)info.width * (size_t)info.height * 4u;
+    *pic = IMG_AllocPixels(bytes);
+    memcpy(*pic, rgba, bytes);
+    Z_Free(rgba);
+
+    image->upload_width = image->width = (uint16_t)info.width;
+    image->upload_height = image->height = (uint16_t)info.height;
+    image->flags |= IF_PALETTED | (info.has_alpha ? IF_TRANSPARENT : IF_OPAQUE);
+    return Q_ERR_SUCCESS;
+}
+
+IMG_LOAD(M32)
+{
+    byte *rgba = NULL;
+    h2_tex_info_t info;
+    int ret = H2_DecodeM32(rawdata, rawlen, &rgba, &info);
+    if (ret < 0)
+        return ret;
+    if (check_image_size((unsigned)info.width, (unsigned)info.height)) {
+        Z_Free(rgba);
+        Com_SetLastError("Invalid .m32 image dimensions");
+        return Q_ERR_INVALID_FORMAT;
+    }
+
+    const size_t bytes = (size_t)info.width * (size_t)info.height * 4u;
+    *pic = IMG_AllocPixels(bytes);
+    memcpy(*pic, rgba, bytes);
+    Z_Free(rgba);
+
+    image->upload_width = image->width = (uint16_t)info.width;
+    image->upload_height = image->height = (uint16_t)info.height;
+    image->flags |= info.has_alpha ? IF_TRANSPARENT : IF_OPAQUE;
     return Q_ERR_SUCCESS;
 }
 
@@ -1681,6 +1732,8 @@ static const struct {
     { "wal", IMG_LoadWAL },
     { "swl", IMG_LoadSWL },
     { "lmp", IMG_LoadLMP },
+    { "m8",  IMG_LoadM8 },
+    { "m32", IMG_LoadM32 },
 #if USE_TGA
     { "tga", IMG_LoadTGA },
 #endif
@@ -1882,8 +1935,11 @@ static int try_image_format(imageformat_t fmt, image_t *image, byte **pic)
 
 static int try_replace_ext(imageformat_t fmt, image_t *image, byte **pic)
 {
+    size_t extlen = strlen(img_loaders[fmt].ext);
+    if (image->baselen + 1 + extlen >= sizeof(image->name))
+        return Q_ERR(ENAMETOOLONG);
     // replace the extension
-    memcpy(image->name + image->baselen + 1, img_loaders[fmt].ext, 4);
+    memcpy(image->name + image->baselen + 1, img_loaders[fmt].ext, extlen + 1);
     return try_image_format(fmt, image, pic);
 }
 
@@ -1920,6 +1976,18 @@ static int try_other_formats(imageformat_t orig, image_t *image, byte **pic)
     }
 #endif
 
+    if (Com_GameIsHeretic2()) {
+        static const imageformat_t h2_fmts[] = { IM_M32, IM_M8 };
+        for (i = 0; i < (int)q_countof(h2_fmts); i++) {
+            fmt = h2_fmts[i];
+            if (fmt == orig)
+                continue;
+            ret = try_replace_ext(fmt, image, pic);
+            if (ret != Q_ERR(ENOENT))
+                return ret;
+        }
+    }
+
     // fall back to 8-bit formats
     if (image->type == IT_WALL)
         fmt = Com_GameIsSiN() ? IM_SWL : IM_WAL;
@@ -1939,9 +2007,13 @@ static void get_image_dimensions(imageformat_t fmt, image_t *image)
     char        buffer[MAX_QPATH];
     qhandle_t   f;
     unsigned    w, h;
+    size_t      extlen = strlen(img_loaders[fmt].ext);
+
+    if (image->baselen + 1 + extlen >= sizeof(buffer))
+        return;
 
     memcpy(buffer, image->name, image->baselen + 1);
-    memcpy(buffer + image->baselen + 1, img_loaders[fmt].ext, 4);
+    memcpy(buffer + image->baselen + 1, img_loaders[fmt].ext, extlen + 1);
 
     FS_OpenFile(buffer, &f, FS_MODE_READ | FS_FLAG_LOADFILE);
     if (!f)
@@ -1959,6 +2031,15 @@ static void get_image_dimensions(imageformat_t fmt, image_t *image)
         if (FS_Read(swl_hdr, sizeof(swl_hdr), f) == sizeof(swl_hdr)) {
             w = RL32(swl_hdr + 64);
             h = RL32(swl_hdr + 68);
+        }
+    } else if (fmt == IM_M8 || fmt == IM_M32) {
+        byte hdr[H2_M8_HEADER_SIZE];
+        size_t need = (fmt == IM_M32) ? H2_M32_HEADER_SIZE : H2_M8_HEADER_SIZE;
+        int iw = 0, ih = 0;
+        if (FS_Read(hdr, need, f) == (int)need &&
+            H2_ReadTextureDimensions(hdr, need, fmt == IM_M32, &iw, &ih)) {
+            w = (unsigned)iw;
+            h = (unsigned)ih;
         }
     } else {
         dpcx_t pcx;
@@ -2127,7 +2208,7 @@ static int load_image_data(image_t *image, imageformat_t fmt, bool need_dimensio
 
     // if we are replacing 8-bit texture with a higher resolution 32-bit
     // texture, we need to recover original image dimensions
-    if (need_dimensions && fmt <= IM_SWL && ret > IM_SWL)
+    if (need_dimensions && fmt <= IM_M32 && ret > IM_M32)
         get_image_dimensions(fmt, image);
 #else
     if (fmt == IM_MAX)
@@ -2503,15 +2584,28 @@ qhandle_t GL_R_RegisterImage(const char *name, imagetype_t type, imageflags_t fl
     } else if (*name == '/' || *name == '\\') {
         len = FS_NormalizePathBuffer(fullname, name + 1, sizeof(fullname));
         if (type == IT_PIC && len < sizeof(fullname)) {
-            len = COM_DefaultExtension(fullname, ".pcx", sizeof(fullname));
+            len = COM_DefaultExtension(fullname, Com_GameIsHeretic2() ? ".m8" : ".pcx", sizeof(fullname));
         }
     } else if (type == IT_FONT && (strchr(name, '/') || strchr(name, '\\'))) {
-        len = FS_NormalizePathBuffer(fullname, name, sizeof(fullname));
+        if (Com_GameIsHeretic2() &&
+            Q_strncasecmp(name, "pics/", 5) != 0 &&
+            Q_strncasecmp(name, "fonts/", 6) != 0) {
+            len = Q_concat(fullname, sizeof(fullname), "pics/", name);
+            if (len < sizeof(fullname)) {
+                FS_NormalizePath(fullname);
+                len = COM_DefaultExtension(fullname, ".m32", sizeof(fullname));
+            }
+        } else {
+            len = FS_NormalizePathBuffer(fullname, name, sizeof(fullname));
+            if (Com_GameIsHeretic2() && len < sizeof(fullname)) {
+                len = COM_DefaultExtension(fullname, ".m32", sizeof(fullname));
+            }
+        }
     } else {
         len = Q_concat(fullname, sizeof(fullname), "pics/", name);
         if (len < sizeof(fullname)) {
             FS_NormalizePath(fullname);
-            len = COM_DefaultExtension(fullname, ".pcx", sizeof(fullname));
+            len = COM_DefaultExtension(fullname, Com_GameIsHeretic2() ? ".m8" : ".pcx", sizeof(fullname));
         }
     }
 
@@ -2762,7 +2856,8 @@ fail:
     {
         const fntech2_game_profile_t *profile = Com_ActiveGameProfile();
         const char *base_game = FS_BaseGame();
-        if (Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay() || Com_GameIsPaintball2() || Com_GameIsSiN()) {
+        if (Com_GameIsBlendo() || Com_GameIsAQtion() || Com_GameIsDDay() ||
+            Com_GameIsPaintball2() || Com_GameIsSiN() || Com_GameIsHeretic2()) {
             Com_WPrintf("Couldn't load %s (%s); using built-in fallback palette for profile '%s'.\n",
                         R_COLORMAP_PCX, Q_ErrorString(ret), profile ? profile->key : base_game);
             for (i = 0; i < 255; i++)

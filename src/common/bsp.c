@@ -33,6 +33,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/sizebuf.h"
 #include "common/utils.h"
 #include "format/sin.h"
+#include "format/heretic2.h"
 #include "q1/q1_bsp.h"
 #include "system/hunk.h"
 

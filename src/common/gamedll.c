@@ -21,6 +21,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "common/gamedll.h"
 #include "common/game_manager.h"
 #include "common/q2_expansions.h"
+#include "common/h2_quake2_shim.h"
 #include "system/system.h"
 #include "common/common.h"
 
@@ -429,6 +430,9 @@ void *GameDll_Load(void)
     const char *base_game = (profile && profile->base_game) ? profile->base_game : BASEGAME;
 
     // for debugging or `proxy' mods
+    if (Com_GameIsHeretic2())
+        H2_PrepareNativeModuleHost(sys_basedir ? sys_basedir->string : "");
+
     if (sys_forcegamelib->string[0])
         return LoadGameLibraryFrom(sys_forcegamelib->string);
 

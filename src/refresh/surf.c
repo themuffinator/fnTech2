@@ -22,6 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
  */
 #include "gl.h"
 #include "common/game_profile.h"
+#include "format/heretic2.h"
 #include "q1/q1_bsp.h"
 #include "q1/q1_client.h"
 #include "renderer/hdr_params.h"
@@ -1423,8 +1424,11 @@ void GL_LoadWorld(const char *name)
                 info->image = R_NOTEXTURE;
             } else {
                 imageflags_t flags = (info->draw_flags & SURF_WARP) ? IF_TURBULENT : IF_NONE;
+                if (Com_GameIsHeretic2() && (info->c.flags & H2_SURF_ALPHA_TEXTURE))
+                    flags |= IF_TRANSPARENT;
                 const char *wal_ext = bsp->is_sin_rbsp ? ".swl"
-                                                       : (Com_GameIsKingpin() ? ".tga" : ".wal");
+                                      : Com_GameIsHeretic2() ? ".m8"
+                                      : Com_GameIsKingpin() ? ".tga" : ".wal";
                 Q_concat(buffer, sizeof(buffer), "textures/", info->name, wal_ext);
                 info->image = IMG_Find(buffer, IT_WALL, flags);
                 if (bsp->is_sin_rbsp && info->image &&

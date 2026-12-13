@@ -18,6 +18,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "renderer/dds.h"
 #include "renderer/hdr_params.h"
 #include "renderer/image_codec.h"
+#include "format/heretic2.h"
 #include "format/pcx.h"
 #include "common/intreadwrite.h"
 #include "format/sin.h"
@@ -2873,7 +2874,8 @@ static imageflags_t VK_UI_EncodedImageFlags(const char *path,
                                             size_t file_len)
 {
     const char *ext = VK_UI_PathExtension(path);
-    if (ext && (!Q_stricmp(ext, ".pcx") || !Q_stricmp(ext, ".wal") || !Q_stricmp(ext, ".swl"))) {
+    if (ext && (!Q_stricmp(ext, ".pcx") || !Q_stricmp(ext, ".wal") ||
+                !Q_stricmp(ext, ".swl") || !Q_stricmp(ext, ".m8"))) {
         return IF_PALETTED;
     }
 
@@ -2893,7 +2895,8 @@ static imageflags_t VK_UI_EncodedImageFlags(const char *path,
     return IF_NONE;
 }
 
-static bool VK_UI_LoadRgbaFromFile(const char *path, int *out_w, int *out_h,
+static bool VK_UI_LoadRgbaFromFile(const char *path, bool alpha_key_zero,
+                                   int *out_w, int *out_h,
                                    byte **out_rgba, imageflags_t *out_flags)
 {
     if (!path || !*path || !out_w || !out_h || !out_rgba) {
@@ -2982,6 +2985,52 @@ static bool VK_UI_LoadRgbaFromFile(const char *path, int *out_w, int *out_h,
             }
             Z_Free(z_rgba);
         }
+    } else if (ext && !Q_stricmp(ext, ".m8")) {
+        byte *z_rgba = NULL;
+        h2_tex_info_t info;
+        if (H2_DecodeM8(file_data, (size_t)file_len, alpha_key_zero, &z_rgba, &info) == Q_ERR_SUCCESS &&
+            z_rgba && info.width > 0 && info.height > 0 &&
+            info.width <= VK_UI_MAX_TEXTURE_SIZE && info.height <= VK_UI_MAX_TEXTURE_SIZE) {
+            size_t bytes = (size_t)info.width * (size_t)info.height * 4u;
+            native_rgba = (byte *)malloc(bytes);
+            if (native_rgba) {
+                memcpy(native_rgba, z_rgba, bytes);
+                Z_Free(z_rgba);
+                FS_FreeFile(file_data);
+                *out_w = info.width;
+                *out_h = info.height;
+                *out_rgba = native_rgba;
+                if (out_flags) {
+                    *out_flags = encoded_flags | IF_PALETTED |
+                        (info.has_alpha ? IF_TRANSPARENT : IF_OPAQUE);
+                }
+                return true;
+            }
+            Z_Free(z_rgba);
+        }
+    } else if (ext && !Q_stricmp(ext, ".m32")) {
+        byte *z_rgba = NULL;
+        h2_tex_info_t info;
+        if (H2_DecodeM32(file_data, (size_t)file_len, &z_rgba, &info) == Q_ERR_SUCCESS &&
+            z_rgba && info.width > 0 && info.height > 0 &&
+            info.width <= VK_UI_MAX_TEXTURE_SIZE && info.height <= VK_UI_MAX_TEXTURE_SIZE) {
+            size_t bytes = (size_t)info.width * (size_t)info.height * 4u;
+            native_rgba = (byte *)malloc(bytes);
+            if (native_rgba) {
+                memcpy(native_rgba, z_rgba, bytes);
+                Z_Free(z_rgba);
+                FS_FreeFile(file_data);
+                *out_w = info.width;
+                *out_h = info.height;
+                *out_rgba = native_rgba;
+                if (out_flags) {
+                    *out_flags = encoded_flags |
+                        (info.has_alpha ? IF_TRANSPARENT : IF_OPAQUE);
+                }
+                return true;
+            }
+            Z_Free(z_rgba);
+        }
     } else if (ext && !Q_stricmp(ext, ".dds")) {
         bool has_alpha = false;
         int dds_ret = R_DecodeDDS(file_data, (size_t)file_len,
@@ -3049,15 +3098,32 @@ static bool VK_UI_NormalizeImagePath(char *out_name, size_t out_size,
         if (*name == '/' || *name == '\\') {
             len = FS_NormalizePathBuffer(out_name, name + 1, out_size);
             if (type == IT_PIC && len < out_size) {
-                len = COM_DefaultExtension(out_name, ".pcx", out_size);
+                len = COM_DefaultExtension(out_name,
+                                           Com_GameIsHeretic2() ? ".m8" : ".pcx",
+                                           out_size);
             }
         } else if (type == IT_FONT && (strchr(name, '/') || strchr(name, '\\'))) {
-            len = FS_NormalizePathBuffer(out_name, name, out_size);
+            if (Com_GameIsHeretic2() &&
+                Q_strncasecmp(name, "pics/", 5) != 0 &&
+                Q_strncasecmp(name, "fonts/", 6) != 0) {
+                len = Q_concat(out_name, out_size, "pics/", name);
+                if (len < out_size) {
+                    FS_NormalizePath(out_name);
+                    len = COM_DefaultExtension(out_name, ".m32", out_size);
+                }
+            } else {
+                len = FS_NormalizePathBuffer(out_name, name, out_size);
+                if (Com_GameIsHeretic2() && len < out_size) {
+                    len = COM_DefaultExtension(out_name, ".m32", out_size);
+                }
+            }
         } else {
             len = Q_concat(out_name, out_size, "pics/", name);
             if (len < out_size) {
                 FS_NormalizePath(out_name);
-                len = COM_DefaultExtension(out_name, ".pcx", out_size);
+                len = COM_DefaultExtension(out_name,
+                                           Com_GameIsHeretic2() ? ".m8" : ".pcx",
+                                           out_size);
             }
         }
     } else {
@@ -3111,6 +3177,9 @@ static bool VK_UI_ReplaceExtension(char *path, size_t path_size, const char *ext
 static void VK_UI_ReadPalettedDimensions(const char *path, bool is_wal, bool is_swl,
                                          int *out_w, int *out_h)
 {
+    const char *ext = VK_UI_PathExtension(path);
+    bool is_m8 = ext && !Q_stricmp(ext, ".m8");
+    bool is_m32 = ext && !Q_stricmp(ext, ".m32");
     qhandle_t f = 0;
     FS_OpenFile(path, &f, FS_MODE_READ | FS_FLAG_LOADFILE);
     if (!f) {
@@ -3119,7 +3188,16 @@ static void VK_UI_ReadPalettedDimensions(const char *path, bool is_wal, bool is_
 
     uint32_t w = 0;
     uint32_t h = 0;
-    if (is_wal) {
+    if (is_m8 || is_m32) {
+        byte hdr[H2_M8_HEADER_SIZE];
+        size_t need = is_m32 ? H2_M32_HEADER_SIZE : H2_M8_HEADER_SIZE;
+        int iw = 0, ih = 0;
+        if (FS_Read(hdr, need, f) == (int)need &&
+            H2_ReadTextureDimensions(hdr, need, is_m32, &iw, &ih)) {
+            w = (uint32_t)iw;
+            h = (uint32_t)ih;
+        }
+    } else if (is_wal) {
         miptex_t mt;
         if (FS_Read(&mt, sizeof(mt), f) == sizeof(mt)) {
             w = LittleLong(mt.width);
@@ -3153,7 +3231,7 @@ static void VK_UI_ReadPalettedDimensions(const char *path, bool is_wal, bool is_
     }
 }
 
-static bool VK_UI_LoadImageData(const char *normalized_name,
+static bool VK_UI_LoadImageData(const char *normalized_name, bool alpha_key_zero,
                                 int *out_w, int *out_h,
                                 int *out_logical_w, int *out_logical_h,
                                 byte **out_rgba, imageflags_t *out_flags)
@@ -3165,7 +3243,9 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
     bool is_wal = ext && !Q_stricmp(ext, ".wal");
     bool is_swl = ext && !Q_stricmp(ext, ".swl");
     bool is_pcx = ext && !Q_stricmp(ext, ".pcx");
-    bool paletted = is_wal || is_swl || is_pcx;
+    bool is_m8 = ext && !Q_stricmp(ext, ".m8");
+    bool is_m32 = ext && !Q_stricmp(ext, ".m32");
+    bool paletted = is_wal || is_swl || is_pcx || is_m8 || is_m32;
     char candidate[MAX_QPATH];
 
     if (Com_GameIsPaintball2()) {
@@ -3177,7 +3257,7 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
                 if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), hr4_exts[i])) {
                     continue;
                 }
-                if (VK_UI_LoadRgbaFromFile(candidate, out_w, out_h, out_rgba, out_flags)) {
+                if (VK_UI_LoadRgbaFromFile(candidate, alpha_key_zero, out_w, out_h, out_rgba, out_flags)) {
                     int lw = max(1, *out_w / 4);
                     int lh = max(1, *out_h / 4);
                     Paintball2_OverrideLogicalDimensions(normalized_name, &lw, &lh);
@@ -3193,7 +3273,7 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
 
     // Match the GL renderer's default r_override_textures behavior: paletted
     // formats prefer 32-bit overrides in "png jpg tga dds" order before the
-    // original file, and recover the original .wal/.pcx logical dimensions so
+    // original file, and recover the original .wal/.pcx/.m8/.m32 logical dimensions so
     // BSP world UVs and HUD pics scale identically to OpenGL.
     if (paletted) {
         static const char *const override_exts[] = { ".png", ".jpg", ".tga", ".dds" };
@@ -3203,7 +3283,7 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
                 continue;
             }
 
-            if (VK_UI_LoadRgbaFromFile(candidate, out_w, out_h, out_rgba,
+            if (VK_UI_LoadRgbaFromFile(candidate, alpha_key_zero, out_w, out_h, out_rgba,
                                        out_flags)) {
                 int lw = *out_w;
                 int lh = *out_h;
@@ -3219,7 +3299,7 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
         }
     }
 
-    if (VK_UI_LoadRgbaFromFile(normalized_name, out_w, out_h, out_rgba,
+    if (VK_UI_LoadRgbaFromFile(normalized_name, alpha_key_zero, out_w, out_h, out_rgba,
                                out_flags)) {
         int lw = *out_w;
         int lh = *out_h;
@@ -3233,22 +3313,28 @@ static bool VK_UI_LoadImageData(const char *normalized_name,
     }
 
     const char *fallback_exts[] = {
-        ".wal", ".swl", ".dds", ".png", ".tga", ".jpg", ".jpeg", ".pcx"
+        ".m32", ".m8", ".wal", ".swl", ".dds", ".png", ".tga", ".jpg", ".jpeg", ".pcx"
     };
 
     for (size_t i = 0; i < q_countof(fallback_exts); ++i) {
+        if (!Com_GameIsHeretic2() &&
+            (!Q_stricmp(fallback_exts[i], ".m32") || !Q_stricmp(fallback_exts[i], ".m8"))) {
+            continue;
+        }
         Q_strlcpy(candidate, normalized_name, sizeof(candidate));
         if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), fallback_exts[i])) {
             continue;
         }
 
-        if (VK_UI_LoadRgbaFromFile(candidate, out_w, out_h, out_rgba,
+        if (VK_UI_LoadRgbaFromFile(candidate, alpha_key_zero, out_w, out_h, out_rgba,
                                    out_flags)) {
             int lw = *out_w;
             int lh = *out_h;
             if (paletted && Q_stricmp(fallback_exts[i], ".wal") &&
                 Q_stricmp(fallback_exts[i], ".swl") &&
-                Q_stricmp(fallback_exts[i], ".pcx")) {
+                Q_stricmp(fallback_exts[i], ".pcx") &&
+                Q_stricmp(fallback_exts[i], ".m8") &&
+                Q_stricmp(fallback_exts[i], ".m32")) {
                 VK_UI_ReadPalettedDimensions(normalized_name, is_wal, is_swl, &lw, &lh);
             }
             if (Com_GameIsPaintball2())
@@ -3278,12 +3364,12 @@ static bool VK_UI_LoadGlowmapData(const char *canonical_name,
         if (!VK_UI_ReplaceExtension(candidate, sizeof(candidate), override_exts[i])) {
             continue;
         }
-        if (VK_UI_LoadRgbaFromFile(candidate, out_w, out_h, out_rgba, NULL)) {
+        if (VK_UI_LoadRgbaFromFile(candidate, false, out_w, out_h, out_rgba, NULL)) {
             return true;
         }
     }
 
-    return VK_UI_LoadRgbaFromFile(canonical_name, out_w, out_h, out_rgba,
+    return VK_UI_LoadRgbaFromFile(canonical_name, false, out_w, out_h, out_rgba,
                                   NULL);
 }
 
@@ -4716,7 +4802,9 @@ qhandle_t VK_UI_RegisterImage(const char *name, imagetype_t type, imageflags_t f
     byte *rgba = NULL;
     imageflags_t loaded_flags = IF_NONE;
 
-    if (!VK_UI_LoadImageData(normalized, &width, &height,
+    bool alpha_key_zero = (type == IT_PIC || type == IT_FONT ||
+                           type == IT_SPRITE || (flags & IF_TRANSPARENT));
+    if (!VK_UI_LoadImageData(normalized, alpha_key_zero, &width, &height,
                              &logical_width, &logical_height,
                              &rgba, &loaded_flags)) {
         if (optional_or_2d) {

@@ -35,6 +35,7 @@ typedef enum fntech2_profile_id_e {
     FNTECH2_PROFILE_Q1,
     FNTECH2_PROFILE_Q1RE,
     FNTECH2_PROFILE_SIN,
+    FNTECH2_PROFILE_HERETIC2,
     FNTECH2_PROFILE_COUNT
 } fntech2_profile_id_t;
 
@@ -50,7 +51,8 @@ typedef enum fntech2_title_id_e {
     FNTECH2_TITLE_KINGPIN,
     FNTECH2_TITLE_QUAKE1,
     FNTECH2_TITLE_QUAKE1_RERELEASE,
-    FNTECH2_TITLE_SIN
+    FNTECH2_TITLE_SIN,
+    FNTECH2_TITLE_HERETIC2
 } fntech2_title_id_t;
 
 typedef enum fntech2_module_abi_e {
@@ -64,6 +66,7 @@ typedef enum fntech2_module_abi_e {
     FNTECH2_MODULE_ABI_PAINTBALL2,
     FNTECH2_MODULE_ABI_KINGPIN,
     FNTECH2_MODULE_ABI_SIN,
+    FNTECH2_MODULE_ABI_HERETIC2,
     FNTECH2_MODULE_ABI_QUAKEC
 } fntech2_module_abi_t;
 
@@ -105,7 +108,8 @@ enum {
     FNTECH2_MARKER_Q1RE             = 1u << 10,
     FNTECH2_MARKER_KINGPIN          = 1u << 11,
     FNTECH2_MARKER_SIN              = 1u << 12,
-    FNTECH2_MARKER_UNRECOGNIZED_PAK = 1u << 13
+    FNTECH2_MARKER_HERETIC2         = 1u << 13,
+    FNTECH2_MARKER_UNRECOGNIZED_PAK = 1u << 14
 };
 
 enum {
@@ -128,7 +132,8 @@ enum {
     FNTECH2_PROTO_FAMILY_PAINTBALL2 = 1u << 8,
     FNTECH2_PROTO_FAMILY_Q1         = 1u << 9,
     FNTECH2_PROTO_FAMILY_KINGPIN    = 1u << 10,
-    FNTECH2_PROTO_FAMILY_SIN        = 1u << 11
+    FNTECH2_PROTO_FAMILY_SIN        = 1u << 11,
+    FNTECH2_PROTO_FAMILY_HERETIC2   = 1u << 12
 };
 
 #define FNTECH2_MAX_PROFILE_ALIASES 4
@@ -233,6 +238,7 @@ bool Com_GameIsKingpin(void);
 bool Com_GameIsQ1(void);
 bool Com_GameIsQ1RE(void);
 bool Com_GameIsSiN(void);
+bool Com_GameIsHeretic2(void);
 
 unsigned Com_ProtocolFamilyForVersion(int protocol);
 bool Com_GameProfileAllowsProtocol(const fntech2_game_profile_t *profile, int protocol);

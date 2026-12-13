@@ -1499,7 +1499,8 @@ void GL_DrawAliasModel(const model_t *model)
     else
 #endif
     for (int i = 0; i < model->nummeshes; i++) {
-        if (i < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(i)))
+        if ((i < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(i))) ||
+            (i < 16 && (ent->hidden_mesh_mask & (1u << i))))
             continue;
         const maliasmesh_t *mesh = &model->meshes[i];
         if (mesh->numindices < 3 || mesh->numverts <= 0)

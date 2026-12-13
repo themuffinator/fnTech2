@@ -95,6 +95,7 @@ static const avformat_t formats[] = {
     { ".mp4", "mp4", AV_CODEC_ID_H264 },
     { ".roq", "roq", AV_CODEC_ID_ROQ },
     { ".cin", "idcin", AV_CODEC_ID_IDCIN },
+    { ".smk", "smk", AV_CODEC_ID_SMACKVIDEO },
 };
 
 static int cin_vfs_read(void *opaque, uint8_t *buf, int buf_size)
@@ -737,14 +738,15 @@ static bool SCR_StartCinematic(const char *name)
 
     // Stream idcin (.cin) cinematics directly from VFS archives (e.g., baseq2/pak0.pak
     // video/idlog.cin, zaero/pak0.pak video/elogo.cin + zlogo.cin, Juggernaut pak0.pak),
-    // and .roq/.cin from Blendo .pk3 archives. Keep modern container formats (.ogv/.mkv/.mp4)
-    // restricted to loose filesystem files.
+    // .roq/.cin from Blendo .pk3 archives, and VFS-resolved cinematics (.smk/.roq/.cin)
+    // for Heretic II. Keep modern container formats (.ogv/.mkv/.mp4) restricted to loose files.
     if (ret == AVERROR(ENOENT)) {
         const bool is_blendo = Com_GameIsBlendo();
+        const bool is_h2 = Com_GameIsHeretic2();
         for (int i = 0; i < q_countof(formats); i++) {
             if (!(supported & BIT(i)))
                 continue;
-            if (!Q2Exp_CinAllowsVfs(formats[i].ext, is_blendo))
+            if (!is_h2 && !Q2Exp_CinAllowsVfs(formats[i].ext, is_blendo))
                 continue;
 
             if (Q_snprintf(fullname, sizeof(fullname), "video/%s%s",
@@ -886,14 +888,15 @@ void SCR_PlayCinematic(const char *name)
     OGG_Stop();
 
     if (!Q_stricmp(ext, ".pcx") || !Q_stricmp(ext, ".png") ||
-        !Q_stricmp(ext, ".tga") || !Q_stricmp(ext, ".jpg")) {
+        !Q_stricmp(ext, ".tga") || !Q_stricmp(ext, ".jpg") ||
+        !Q_stricmp(ext, ".m8") || !Q_stricmp(ext, ".m32")) {
         cin.static_pic = R_RegisterTempPic(name);
         if (!cin.static_pic) {
             SCR_FinishCinematic();
             return;
         }
         R_GetPicSize(&cin.width, &cin.height, cin.static_pic);
-    } else if (!Q_stricmp(ext, ".cin") || !Q_stricmp(ext, ".roq")) {
+    } else if (!Q_stricmp(ext, ".cin") || !Q_stricmp(ext, ".roq") || !Q_stricmp(ext, ".smk")) {
         if (!SCR_StartCinematic(name)) {
             SCR_FinishCinematic();
             return;
@@ -928,6 +931,7 @@ int SCR_CheckForCinematic(const char *name)
     int len = (int)(ext - name);
     int ret = Q_ERR(ENOSYS);
     const bool is_blendo = Com_GameIsBlendo();
+    const bool is_h2 = Com_GameIsHeretic2();
 
     for (int i = 0; i < q_countof(formats); i++) {
         if (!(supported & BIT(i)))
@@ -942,7 +946,7 @@ int SCR_CheckForCinematic(const char *name)
         for (int i = 0; i < q_countof(formats); i++) {
             if (!(supported & BIT(i)))
                 continue;
-            if (!Q2Exp_CinAllowsVfs(formats[i].ext, is_blendo))
+            if (!is_h2 && !Q2Exp_CinAllowsVfs(formats[i].ext, is_blendo))
                 continue;
             ret = FS_LoadFileEx(va("%.*s%s", len, name, formats[i].ext),
                                 NULL, 0, TAG_FREE);

@@ -17,6 +17,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "gl.h"
+#include "common/game_profile.h"
+#include "format/heretic2.h"
 
 #include <float.h>
 #include <math.h>
@@ -2247,7 +2249,7 @@ static bool GL_Shadow_DrawAliasCasterGpu(const model_t *model,
                                          unsigned oldframe,
                                          float backlerp,
                                          float frontlerp,
-                                         uint8_t subobj_hide_mask) {
+                                         uint16_t hidden_mesh_mask) {
   if (!model->buffers[0] || !model->buffers[1]) {
     return false;
   }
@@ -2299,8 +2301,7 @@ static bool GL_Shadow_DrawAliasCasterGpu(const model_t *model,
   GL_Shadow_SetCullState(true, view, transform->reflected);
 
   for (int mesh_index = 0; mesh_index < model->nummeshes; mesh_index++) {
-    if (mesh_index < ENTITY_MAX_SUBOBJ_SKINS &&
-        (subobj_hide_mask & BIT(mesh_index))) {
+    if (mesh_index < 16 && (hidden_mesh_mask & (1u << mesh_index))) {
       continue;
     }
     const maliasmesh_t *mesh = &model->meshes[mesh_index];
@@ -2364,7 +2365,7 @@ static bool GL_Shadow_DrawAliasCaster(int caster_index,
 #endif
     return GL_Shadow_DrawAliasCasterGpu(model, &transform, view, view_matrix,
                                         frame, oldframe, backlerp, frontlerp,
-                                        ent->subobj_hide_mask);
+                                        (uint16_t)(ent->hidden_mesh_mask | ent->subobj_hide_mask));
   }
 
   // Non-VBO client-VA path (gl_static.use_gpu_lerp == false): mesh->verts and
@@ -2378,8 +2379,8 @@ static bool GL_Shadow_DrawAliasCaster(int caster_index,
 #endif
 
   for (int mesh_index = 0; mesh_index < model->nummeshes; mesh_index++) {
-    if (mesh_index < ENTITY_MAX_SUBOBJ_SKINS &&
-        (ent->subobj_hide_mask & BIT(mesh_index))) {
+    if ((mesh_index < ENTITY_MAX_SUBOBJ_SKINS && (ent->subobj_hide_mask & BIT(mesh_index))) ||
+        (mesh_index < 16 && (ent->hidden_mesh_mask & (1u << mesh_index)))) {
       continue;
     }
     const maliasmesh_t *mesh = &model->meshes[mesh_index];
@@ -2592,7 +2593,11 @@ static bool GL_Shadow_DrawBspCaster(const shadow_caster_t *caster,
 
     for (int i = 0; i < model->numfaces; i++) {
       const mface_t *face = &model->firstface[i];
-      int flags = face->drawflags | (face->texinfo ? face->texinfo->c.flags : 0);
+      uint32_t tflags = face->texinfo ? face->texinfo->c.flags : 0u;
+      if (Com_GameIsHeretic2()) {
+        tflags = H2_NormalizeSurfFlags(tflags);
+      }
+      int flags = face->drawflags | (int)tflags;
       if (!face->firstsurfedge || face->numsurfedges < 3 ||
           (flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK))) {
         continue;
@@ -2612,7 +2617,11 @@ static bool GL_Shadow_DrawBspCaster(const shadow_caster_t *caster,
 
   for (int i = 0; i < model->numfaces; i++) {
     const mface_t *face = &model->firstface[i];
-    int flags = face->drawflags | (face->texinfo ? face->texinfo->c.flags : 0);
+    uint32_t tflags = face->texinfo ? face->texinfo->c.flags : 0u;
+    if (Com_GameIsHeretic2()) {
+      tflags = H2_NormalizeSurfFlags(tflags);
+    }
+    int flags = face->drawflags | (int)tflags;
     if (!face->firstsurfedge || face->numsurfedges < 3 ||
         (flags & (SURF_SKY | SURF_NODRAW | SURF_TRANS_MASK))) {
       continue;

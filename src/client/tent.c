@@ -19,6 +19,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "client.h"
 #include "client/gamepad.h"
+#include "client/heretic2_client.h"
 #include "common/aspect.h"
 #include "common/mdfour.h"
 #include "common/game_profile.h"
@@ -260,6 +261,11 @@ CL_RegisterTEntSounds
 */
 void CL_RegisterTEntSounds(void)
 {
+    if (Com_GameIsHeretic2()) {
+        CL_RegisterFootsteps();
+        return;
+    }
+
     if (Com_GameIsPaintball2()) {
         cl_sfx_pb2_splat[0] = S_RegisterSound("splat/splat1.wav");
         cl_sfx_pb2_splat[1] = S_RegisterSound("splat/splat2.wav");
@@ -317,6 +323,12 @@ void CL_RegisterTEntModels(void)
 {
     void *data;
     int len;
+
+    if (Com_GameIsHeretic2()) {
+        H2_CL_RegisterMedia();
+        cl.need_powerscreen_scale = false;
+        return;
+    }
 
     if (Com_GameIsPaintball2()) {
         cl_mod_smoke = R_RegisterModel("sprites/smoke.sp2");
@@ -1722,6 +1734,10 @@ void CL_ParseTEnt(void)
         break;
 
     case TE_LIGHTNING:
+        if (Com_GameIsHeretic2()) {
+            H2_CL_ParseEffectBridge(te.entity1, te.entity2, te.pos1, te.pos2);
+            break;
+        }
         VectorClear(te.offset);
         CL_ParseBeam(cl_mod_lightning);
         break;
@@ -1888,6 +1904,8 @@ void CL_ClearTEnts(void)
     CL_ClearExplosions();
     CL_ClearLasers();
     CL_ClearSustains();
+    if (Com_GameIsHeretic2())
+        H2_CL_ClearState();
 }
 
 void CL_InitTEnts(void)

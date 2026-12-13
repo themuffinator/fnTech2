@@ -499,7 +499,7 @@ void GL_R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t a
     if (gl_static.use_cubemaps) {
         TransposeAxis(skymatrix);
 
-        if (!Com_GameIsQ1()) {
+        if (!Com_GameIsQ1() && !Com_GameIsHeretic2()) {
             if (Q_concat(pathname, sizeof(pathname), "sky/", name, ".tga") >= sizeof(pathname)) {
                 R_UnsetSky();
                 return;
@@ -538,8 +538,15 @@ void GL_R_SetSky(const char *name, float rotate, bool autorotate, const vec3_t a
 
     // load legacy skybox
     for (i = 0; i < 6; i++) {
-        if (Q_concat(pathname, sizeof(pathname), "env/", name,
-                     com_env_suf[i], ".tga") >= sizeof(pathname)) {
+        size_t path_len;
+        if (Com_GameIsHeretic2()) {
+            path_len = Q_concat(pathname, sizeof(pathname), "pics/Skies/", name,
+                                com_env_suf[i], ".m8");
+        } else {
+            path_len = Q_concat(pathname, sizeof(pathname), "env/", name,
+                                com_env_suf[i], ".tga");
+        }
+        if (path_len >= sizeof(pathname)) {
             R_UnsetSky();
             return;
         }

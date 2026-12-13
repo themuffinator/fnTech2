@@ -63,6 +63,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | `paintball2` | `pb2`, `pball`, `dpball` | `pball` | Explicit (`-1`) / local | Vanilla `34` (PB2 extensions), Q2PRO `36`, `26`–`34` demos | Classic `GetGameAPI` v3 (`pball/gamex86.dll` + `dp_botlib.dll`, Windows x86) |
 | `kingpin` | `kp`, `kpin`, `kingpin-life-of-crime` | `main` | Steam App `38430` / GOG / Interplay / local | Kingpin Protocol `31`/`32` (default UDP `31510`, `.dm2` demos) | Kingpin `GetGameAPI` v3 (`main/gamex86.dll`, Retail 49-import & 1999 Demo 48-import auto-detected, Windows x86) |
 | `sin` | `sin-gold`, `singold`, `sin1`, `wages-of-sin` | `base` | Steam App `1313` / local | Extended `1038`, `.dm2` `3436`, retail SiN `41` | SiN `GetGameApi` v13/v14, 90 imports (`gamex86.dll`, Windows x86) |
+| `heretic2` | `h2`, `heretic-2` | `base` | Explicit (`-1`) / local | Protocol `51` codec + `1038` transport (UDP `28910`), `.dm2` (`51`/`3436`) | Heretic II `GetGameAPI` v3, 77 imports (`base/gamex86.dll` + `Player.dll` + `H2Common.dll` via `quake2.dll` shim, Windows x86) |
 
 ### Selection, launcher, and immutability
 
@@ -145,9 +146,25 @@ and curated `MapDB` fallbacks with bounded BSP `worldspawn` title extraction in
   Blendo TE tunneling, `renderfx` bit remapping, and save/load bridging).
 - [`src/server/save_classic.c`](../../src/server/save_classic.c) and
   [`src/server/save.c`](../../src/server/save.c) implement the pure
-  bounds-checked retail classic savegame codec (`server.ssv` and `137,216 B`
-  `<map>.sv2`, default for `q2`, `q2-demo`, and `q2-test` while preserving
-  `SSV2` for `q2re`).
+  bounds-checked retail classic savegame codecs (`server.ssv` and `137,216 B`
+  `<map>.sv2` for `q2`/`q2-demo`/`q2-test`, plus Heretic II `64 B`-comment
+  `server.ssv` and `123,136 B` `<map>.sv2` preserving the 24-slot contiguous
+  `CS_STATUSBAR`, while preserving `SSV2` for `q2re`).
+- [`inc/shared/heretic2_game.h`](../../inc/shared/heretic2_game.h),
+  [`src/common/h2_quake2_shim.c`](../../src/common/h2_quake2_shim.c),
+  [`src/common/h2_shim_host.c`](../../src/common/h2_shim_host.c),
+  [`src/server/heretic2_proxy/`](../../src/server/heretic2_proxy/heretic2_proxy.c),
+  [`inc/format/heretic2.h`](../../inc/format/heretic2.h),
+  [`src/common/heretic2_assets.c`](../../src/common/heretic2_assets.c),
+  [`inc/common/heretic2_proto.h`](../../inc/common/heretic2_proto.h),
+  [`src/common/heretic2_proto.c`](../../src/common/heretic2_proto.c), and
+  [`src/client/heretic2_client.c`](../../src/client/heretic2_client.c) implement
+  the isolated Heretic II subsystem: frozen 77-import game ABI and clean-room
+  Win32 x86 `quake2.dll` 9-export bridge (with pre-init preferred-base
+  reservation for retail non-ASLR DLLs), `.m8`/`.m32`/16-node `.fm`/`.sp2`/
+  `.fnt`/`.bk`/`pics/Skies/`/`H2_NormalizeSurfFlags` OpenGL+Vulkan parity,
+  Protocol `51` codec (keeping `q2proto/` upstream-clean), damped third-person
+  camera, clean-room Client Effects, and native `CS_STATUSBAR` HUD interpreter.
 - [`inc/common/kmq2_script.h`](../../inc/common/kmq2_script.h) and
   [`src/common/kmq2_script.c`](../../src/common/kmq2_script.c) parse KMQuake2
   model `.script` files shared across both OpenGL (`src/refresh/mesh.c`) and

@@ -18,6 +18,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 // console.c
 
 #include "client.h"
+#include "client/heretic2_client.h"
 #include "common/game_profile.h"
 #include "q1/q1_client.h"
 
@@ -463,9 +464,9 @@ void Con_Init(void)
     con_alpha = Cvar_Get("con_alpha", "1", CVAR_ARCHIVE);
     con_scale = Cvar_Get("con_scale", "0", CVAR_ARCHIVE);
     con_scale->changed = con_width_changed;
-    con_font = Cvar_Get("con_font", "conchars", 0);
+    con_font = Cvar_Get("con_font", Com_GameIsHeretic2() ? "misc/conchars" : "conchars", 0);
     con_font->changed = con_media_changed;
-    con_background = Cvar_Get("con_background", "conback", 0);
+    con_background = Cvar_Get("con_background", Com_GameIsHeretic2() ? "misc/conback" : "conback", 0);
     con_background->changed = con_media_changed;
     con_scroll = Cvar_Get("con_scroll", "0", 0);
     con_history = Cvar_Get("con_history", STRINGIFY(HISTORY_SIZE), 0);
@@ -672,6 +673,24 @@ void Con_RegisterMedia(void)
         return;
     }
 
+    if (Com_GameIsHeretic2()) {
+        const char *font_name = (!con_font->string[0] || !strcmp(con_font->string, "conchars"))
+            ? "misc/conchars" : con_font->string;
+        const char *back_name = (!con_background->string[0] || !strcmp(con_background->string, "conback"))
+            ? "misc/conback" : con_background->string;
+        con.charsetImage = R_RegisterFont(font_name);
+        if (!con.charsetImage)
+            con.charsetImage = R_RegisterFont("misc/conchars");
+        if (!con.charsetImage)
+            con.charsetImage = R_RegisterFont("/fonts/default.tga");
+        if (!con.charsetImage)
+            Com_Error(ERR_FATAL, "%s", Com_GetLastError());
+        con.backImage = R_RegisterPic(back_name);
+        if (!con.backImage)
+            con.backImage = R_RegisterPic("misc/conback");
+        return;
+    }
+
     con.charsetImage = R_RegisterFont(con_font->string);
     if (!con.charsetImage) {
         if (strcmp(con_font->string, con_font->default_string)) {
@@ -725,6 +744,10 @@ static int Con_DrawLine(int v, int row, float alpha, bool notify)
 
     switch (line->color) {
     case COLOR_INDEX_ALT:
+        if (Com_GameIsHeretic2()) {
+            color = COLOR_RGBA(120, 235, 120, 255);
+            break;
+        }
         flags = UI_ALTCOLOR;
         // fall through
     case COLOR_INDEX_NONE:
@@ -845,8 +868,11 @@ static void Con_DrawSolidConsole(void)
 
 // draw the background
     if (cls.state < ca_active || (cls.key_dest & KEY_MENU) || con_alpha->value) {
-        R_DrawKeepAspectPic(0, vislines - con.vidHeight,
-                            con.vidWidth, con.vidHeight, color, con.backImage);
+        if (!Com_GameIsHeretic2() ||
+            !H2_CL_DrawBK("book/Back/b_conback8.bk", 0, vislines - con.vidHeight, con.vidWidth, con.vidHeight)) {
+            R_DrawKeepAspectPic(0, vislines - con.vidHeight,
+                                con.vidWidth, con.vidHeight, color, con.backImage);
+        }
     }
 
 // draw the text

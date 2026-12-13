@@ -262,10 +262,11 @@ static server_state_t get_server_state(const char *s)
     s = COM_FileExtension(s);
 
     if (!Q_stricmp(s, ".pcx") || !Q_stricmp(s, ".png") ||
-        !Q_stricmp(s, ".tga") || !Q_stricmp(s, ".jpg"))
+        !Q_stricmp(s, ".tga") || !Q_stricmp(s, ".jpg") ||
+        !Q_stricmp(s, ".m8") || !Q_stricmp(s, ".m32"))
         return ss_pic;
 
-    if (!Q_stricmp(s, ".cin") || !Q_stricmp(s, ".roq"))
+    if (!Q_stricmp(s, ".cin") || !Q_stricmp(s, ".roq") || !Q_stricmp(s, ".smk"))
         return ss_cinematic;
 
     if (!Q_stricmp(s, ".dm2"))
