@@ -42,6 +42,32 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _MSC_VER
+#include <intrin.h>
+static volatile long r_pbr_ext_spinlock = 0;
+static inline void r_pbr_ext_lock(void)
+{
+    while (_InterlockedExchange(&r_pbr_ext_spinlock, 1L) != 0L) {
+        _mm_pause();
+    }
+}
+static inline void r_pbr_ext_unlock(void)
+{
+    _InterlockedExchange(&r_pbr_ext_spinlock, 0L);
+}
+#else
+static volatile int r_pbr_ext_spinlock = 0;
+static inline void r_pbr_ext_lock(void)
+{
+    while (__atomic_test_and_set(&r_pbr_ext_spinlock, __ATOMIC_ACQUIRE)) {
+    }
+}
+static inline void r_pbr_ext_unlock(void)
+{
+    __atomic_clear(&r_pbr_ext_spinlock, __ATOMIC_RELEASE);
+}
+#endif
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -1870,7 +1896,7 @@ void R_Material_HeuristicExtendedParams(const char *tex_name,
     if (out_wetness_scale) *out_wetness_scale = wet;
 }
 
-void R_Material_ResetExtTable(void)
+static void r_material_reset_ext_table_locked(void)
 {
     memset(&r_pbr_ext_table, 0, sizeof(r_pbr_ext_table));
     /* Slot 0 is always neutral legacy/non-PBR fallback */
@@ -1879,6 +1905,13 @@ void R_Material_ResetExtTable(void)
     r_pbr_ext_table.entries[0].p1[3] = 1.0f;
     r_pbr_ext_table.count = 1u;
     r_pbr_ext_table.generation++;
+}
+
+void R_Material_ResetExtTable(void)
+{
+    r_pbr_ext_lock();
+    r_material_reset_ext_table_locked();
+    r_pbr_ext_unlock();
 }
 
 static bool r_ext_mat_equal(const r_pbr_ext_mat_gpu_t *a, const r_pbr_ext_mat_gpu_t *b)
@@ -1898,11 +1931,13 @@ uint8_t R_Material_AllocExtSlot(const r_pbr_ext_mat_gpu_t *entry)
     if (!entry) {
         return 0;
     }
+    r_pbr_ext_lock();
     if (r_pbr_ext_table.count == 0) {
-        R_Material_ResetExtTable();
+        r_material_reset_ext_table_locked();
     }
     for (uint32_t i = 1; i < r_pbr_ext_table.count; ++i) {
         if (r_ext_mat_equal(&r_pbr_ext_table.entries[i], entry)) {
+            r_pbr_ext_unlock();
             return (uint8_t)i;
         }
     }
@@ -1910,14 +1945,17 @@ uint8_t R_Material_AllocExtSlot(const r_pbr_ext_mat_gpu_t *entry)
         uint32_t slot = r_pbr_ext_table.count++;
         r_pbr_ext_table.entries[slot] = *entry;
         r_pbr_ext_table.generation++;
+        r_pbr_ext_unlock();
         return (uint8_t)slot;
     }
     /* Table full: match closest mask4 entry */
     for (uint32_t i = 1; i < r_pbr_ext_table.count; ++i) {
         if (fabsf(r_pbr_ext_table.entries[i].p2[0] - entry->p2[0]) < 0.5f) {
+            r_pbr_ext_unlock();
             return (uint8_t)i;
         }
     }
+    r_pbr_ext_unlock();
     return 1;
 }
 
