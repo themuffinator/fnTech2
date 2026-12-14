@@ -7,6 +7,7 @@ layout(set = 1, binding = 1) uniform sampler2D auto_exposure_sampler;
 layout(set = 1, binding = 2) uniform sampler2D scene_depth_sampler;
 layout(set = 1, binding = 3) uniform sampler3D vol_froxel_sampler;
 layout(set = 1, binding = 4) uniform sampler2D vol_raymarch_sampler;
+layout(set = 1, binding = 5) uniform sampler2D temporal_hist_sampler;
 
 // The symmetric paired Gaussian weights occupy the first 26 vec4s in the
 // shared per-frame post-process UBO. Only the final pass consumes the trailing
@@ -29,6 +30,9 @@ layout(std140, set = 1, binding = 0) uniform PostControls {
     vec4 vol2;         // x = log_scale, y = log_bias, z = total_limit, w = sky_preserve
     vec4 r18_grade;    // x = scotopic, y = cas_sharpness, z = contact_strength, w = contact_dist
     vec4 r14_contact;  // xyz = view_space_light_dir, w = contact_on (0/1)
+    vec4 r14_ssr;      // x = ssr_mode (0/1/2), y = max_rough, z = thickness, w = ssr_hist_valid
+    vec4 r19_taa;      // x = taa_on, y = hist_valid, z = taa_sharpness, w = pad
+    mat4 r19_reproj;   // prev_vp * inv(cur_vp)
 } post_controls;
 
 layout(push_constant) uniform Push {
@@ -462,6 +466,161 @@ vec3 apply_scotopic(vec3 lin_rgb, float amount) {
     return mix(lin_rgb, scot, dark_w * 0.65);
 }
 
+vec3 rgb_to_ycocg(vec3 c) {
+    return vec3( 0.25 * c.r + 0.5 * c.g + 0.25 * c.b,
+                 0.50 * c.r             - 0.50 * c.b,
+                -0.25 * c.r + 0.5 * c.g - 0.25 * c.b);
+}
+
+vec3 ycocg_to_rgb(vec3 y) {
+    float tmp = y.x - y.z;
+    return max(vec3(tmp + y.y, y.x + y.z, tmp - y.y), vec3(0.0));
+}
+
+// REND-14: Energy-conserving Forward+ Hi-Z SSR (zero specular double-counting).
+vec3 eval_ssr(vec2 uv, vec3 base_rgb) {
+    if (post_controls.r14_ssr.x < 0.5) {
+        return base_rgb;
+    }
+    float raw_c = texture(scene_depth_sampler, uv).r;
+    if (raw_c <= 0.305 || raw_c >= 0.9998) {
+        return base_rgb;
+    }
+    float z_near = max(post_controls.ssao_depth.x, 0.5);
+    float z_far = max(post_controls.ssao_depth.y, z_near + 16.0);
+    vec2 scene_sz = max(post_controls.ssao_depth.zw, vec2(1.0));
+    float aspect = scene_sz.x / scene_sz.y;
+    float tan_hy = max(post_controls.ssao.w, 0.25);
+    vec2 px_step = max(vec2(1.0) / scene_sz, vec2(1.0 / 4096.0));
+    vec3 p_c = ssao_view_pos(uv, z_near, z_far, aspect, tan_hy);
+    vec3 p_r = ssao_view_pos(uv + vec2(px_step.x, 0.0), z_near, z_far, aspect, tan_hy);
+    vec3 p_l = ssao_view_pos(uv - vec2(px_step.x, 0.0), z_near, z_far, aspect, tan_hy);
+    vec3 p_u = ssao_view_pos(uv - vec2(0.0, px_step.y), z_near, z_far, aspect, tan_hy);
+    vec3 p_d = ssao_view_pos(uv + vec2(0.0, px_step.y), z_near, z_far, aspect, tan_hy);
+    vec3 ddx = (abs(p_r.z - p_c.z) < abs(p_l.z - p_c.z)) ? (p_r - p_c) : (p_c - p_l);
+    vec3 ddy = (abs(p_u.z - p_c.z) < abs(p_d.z - p_c.z)) ? (p_u - p_c) : (p_c - p_d);
+    vec3 nrm = cross(ddx, ddy);
+    float n2 = dot(nrm, nrm);
+    if (n2 <= 1e-10) {
+        return base_rgb;
+    }
+    nrm *= inversesqrt(n2);
+    if (nrm.z > 0.0) {
+        nrm = -nrm;
+    }
+    vec3 vdir = normalize(-p_c);
+    float ndv = clamp(dot(nrm, vdir), 0.0, 1.0);
+    vec3 rdir = normalize(reflect(-vdir, nrm));
+    if (rdir.z < -0.55) {
+        return base_rgb;
+    }
+    float max_rough = clamp(post_controls.r14_ssr.y, 0.05, 0.95);
+    float thick = clamp(post_controls.r14_ssr.z, 1.0, 64.0);
+    float max_ray = min(480.0, max(120.0, p_c.z * 1.25));
+    float jitter = fract(52.9829189 *
+                         fract(dot(uv * scene_sz + vec2(push_data.time * 13.0), vec2(0.06711056, 0.00583715))));
+    bool hit = false;
+    vec2 hit_uv = uv;
+    float hit_t = 1.0;
+    float prev_t = 0.0;
+    for (int s = 1; s <= 14; ++s) {
+        float frac = (float(s) - 0.35 + jitter * 0.65) / 14.0;
+        float t = max_ray * (frac * frac);
+        vec3 sp = p_c + rdir * t;
+        if (sp.z <= z_near + 0.5) break;
+        vec2 ndc = vec2(sp.x / (sp.z * aspect * tan_hy), sp.y / (sp.z * tan_hy));
+        vec2 suv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        if (suv.x <= 0.002 || suv.x >= 0.998 || suv.y <= 0.002 || suv.y >= 0.998) break;
+        float sraw = texture(scene_depth_sampler, suv).r;
+        if (sraw <= 0.305 || sraw >= 0.9998) { prev_t = t; continue; }
+        float sz = ssao_linearize_depth(z_near, z_far, sraw);
+        float dz = sp.z - sz;
+        if (dz > 0.25 && dz < thick + sp.z * 0.025) {
+            float lo = prev_t, hi = t;
+            for (int b = 0; b < 4; ++b) {
+                float mid = 0.5 * (lo + hi);
+                vec3 mp = p_c + rdir * mid;
+                vec2 mndc = vec2(mp.x / (mp.z * aspect * tan_hy), mp.y / (mp.z * tan_hy));
+                vec2 muv = vec2(mndc.x * 0.5 + 0.5, 0.5 - mndc.y * 0.5);
+                float mraw = texture(scene_depth_sampler, clamp(muv, vec2(0.002), vec2(0.998))).r;
+                float mz = ssao_linearize_depth(z_near, z_far, mraw);
+                if (mp.z > mz) { hi = mid; hit_uv = muv; } else { lo = mid; }
+            }
+            hit = true;
+            hit_t = frac;
+            break;
+        }
+        prev_t = t;
+    }
+    if (!hit) {
+        return base_rgb;
+    }
+    vec2 edge = min(hit_uv, vec2(1.0) - hit_uv);
+    float edge_fade = smoothstep(0.0, 0.09, min(edge.x, edge.y));
+    float back_fade = smoothstep(-0.55, 0.15, rdir.z);
+    float ray_fade = 1.0 - hit_t * 0.35;
+    vec3 refl = sanitize_hdr(texture(scene_sampler, hit_uv).rgb);
+    if (post_controls.r14_ssr.x > 1.5) {
+        vec2 cone = px_step * (1.2 + hit_t * 3.0);
+        refl = refl * 0.4 + 0.15 * (
+            sanitize_hdr(texture(scene_sampler, clamp(hit_uv + vec2(cone.x, 0.0), vec2(0.002), vec2(0.998))).rgb) +
+            sanitize_hdr(texture(scene_sampler, clamp(hit_uv - vec2(cone.x, 0.0), vec2(0.002), vec2(0.998))).rgb) +
+            sanitize_hdr(texture(scene_sampler, clamp(hit_uv + vec2(0.0, cone.y), vec2(0.002), vec2(0.998))).rgb) +
+            sanitize_hdr(texture(scene_sampler, clamp(hit_uv - vec2(0.0, cone.y), vec2(0.002), vec2(0.998))).rgb));
+        if (post_controls.r14_ssr.w > 0.5) {
+            vec3 hrefl = sanitize_hdr(texture(temporal_hist_sampler, hit_uv).rgb);
+            refl = mix(refl, hrefl, 0.25);
+        }
+    }
+    float fres = (0.04 + 0.96 * pow(1.0 - ndv, 5.0)) * clamp(max_rough * 1.4, 0.15, 0.85);
+    float w = clamp(edge_fade * back_fade * ray_fade * fres, 0.0, 0.72);
+    return mix(base_rgb, refl, w);
+}
+
+// REND-19: Opt-in Halton-jittered TAA with YCoCg variance clamping & sharpening.
+vec3 eval_taa(vec2 uv, vec3 cur_rgb) {
+    if (post_controls.r19_taa.x < 0.5 || post_controls.r19_taa.y < 0.5) {
+        return cur_rgb;
+    }
+    float raw_c = texture(scene_depth_sampler, uv).r;
+    if (raw_c <= 0.305) {
+        return cur_rgb;
+    }
+    vec4 clip_c = vec4(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0, raw_c * 2.0 - 1.0, 1.0);
+    vec4 clip_p = post_controls.r19_reproj * clip_c;
+    if (abs(clip_p.w) < 1e-5) {
+        return cur_rgb;
+    }
+    vec2 pndc = clip_p.xy / clip_p.w;
+    vec2 prev_uv = vec2(pndc.x * 0.5 + 0.5, 0.5 - pndc.y * 0.5);
+    if (prev_uv.x <= 0.001 || prev_uv.x >= 0.999 || prev_uv.y <= 0.001 || prev_uv.y >= 0.999) {
+        return cur_rgb;
+    }
+    vec2 scene_sz = max(post_controls.ssao_depth.zw, max(push_data.output_size, vec2(1.0)));
+    vec2 tx = vec2(1.0) / scene_sz;
+    vec3 m1 = vec3(0.0), m2 = vec3(0.0);
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            vec2 nuv = clamp(uv + vec2(float(dx), float(dy)) * tx, vec2(0.001), vec2(0.999));
+            vec3 nc = rgb_to_ycocg(sanitize_hdr(texture(scene_sampler, nuv).rgb));
+            m1 += nc;
+            m2 += nc * nc;
+        }
+    }
+    vec3 mu = m1 * (1.0 / 9.0);
+    vec3 sigma = sqrt(max(m2 * (1.0 / 9.0) - mu * mu, vec3(0.0)));
+    vec3 hist_y = rgb_to_ycocg(sanitize_hdr(texture(temporal_hist_sampler, prev_uv).rgb));
+    vec3 clamped_h = ycocg_to_rgb(clamp(hist_y, mu - sigma * 1.25, mu + sigma * 1.25));
+    float vel = length(prev_uv - uv);
+    float alpha = mix(0.86, 0.55, clamp(vel * 18.0, 0.0, 1.0));
+    vec3 resolved = mix(cur_rgb, clamped_h, alpha);
+    if (post_controls.r19_taa.z > 0.001) {
+        vec3 sharp_c = eval_cas(uv, resolved);
+        resolved = mix(resolved, sharp_c, clamp(post_controls.r19_taa.z, 0.0, 1.0));
+    }
+    return resolved;
+}
+
 vec3 apply_volumetrics(vec3 src_rgb, vec2 uv) {
     float vmode = post_controls.vol.x;
     if (vmode < 0.5) {
@@ -812,8 +971,13 @@ void main() {
     } else {
         vec2 tc = postfx_warp_tc(base_tc);
         vec4 raw_c = texture(scene_sampler, tc);
-        if (post_controls.r18_grade.y > 0.001) {
+        if (post_controls.r19_taa.x > 0.5) {
+            raw_c.rgb = eval_taa(tc, sanitize_hdr(raw_c.rgb));
+        } else if (post_controls.r18_grade.y > 0.001) {
             raw_c.rgb = eval_cas(tc, sanitize_hdr(raw_c.rgb));
+        }
+        if (post_controls.r14_ssr.x > 0.5) {
+            raw_c.rgb = eval_ssr(tc, sanitize_hdr(raw_c.rgb));
         }
         if (post_controls.ssao.x > 0.5) {
             raw_c.rgb *= eval_ssao(tc);

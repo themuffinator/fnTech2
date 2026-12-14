@@ -36,6 +36,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include "format/pcx.h"
 #include "q1/q1_wad.h"
 #include "renderer/blue_noise.h"
+#include "renderer/ssr.h"
+#include "renderer/taa.h"
 #include "renderer/shadow_frontend.h"
 #include "renderer/map_lights.h"
 #include "renderer/material.h"
@@ -3252,8 +3254,8 @@ static bool VK_CreateLinearSceneResources(vk_context_t *ctx)
     };
     VkImageCreateInfo copy_info = scene_info;
     copy_info.mipLevels = copy_mip_levels;
-    copy_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-        (copy_mip_levels > 1 ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
+    copy_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                      VK_IMAGE_USAGE_SAMPLED_BIT;
     VkImageViewCreateInfo view_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .viewType = VK_IMAGE_VIEW_TYPE_2D,
@@ -3743,7 +3745,8 @@ static bool VK_CreateLiquidSceneResources(vk_context_t *ctx)
         .arrayLayers = 1,
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                 VK_IMAGE_USAGE_SAMPLED_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
@@ -6491,7 +6494,8 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
     const bool final_postprocess = ctx->presentation_load_render_pass &&
         scene_descriptor_set && postprocess_composite;
     const bool depth_ssao = !entity_overlay && final_postprocess &&
-        (VK_PostProcess_UsesSsao() || VK_PostProcess_UsesContactShadows());
+        (VK_PostProcess_UsesSsao() || VK_PostProcess_UsesContactShadows() ||
+         VK_PostProcess_UsesSsr() || VK_PostProcess_UsesTaa());
     const bool depth_vol = !entity_overlay && final_postprocess &&
         VK_PostProcess_UsesVolumetrics();
     const bool scaled_scene_blit = linear_scene &&
@@ -6795,6 +6799,13 @@ static bool VK_RecordCommandBuffer(VkCommandBuffer cmd, uint32_t image_index)
             }
             ui_recorded = true;
             vkCmdEndRenderPass(cmd);
+            if (!entity_overlay && VK_PostProcess_UsesTemporalHistory()) {
+                VkImage hist_src = direct_linear_presentation
+                    ? frame->linear_scene_image
+                    : (linear_scene ? frame->linear_scene_copy_image : frame->liquid_scene_image);
+                VkExtent2D hist_ext = linear_scene ? ctx->scene_extent : ctx->swapchain.extent;
+                VK_PostProcess_RecordTemporalHistoryCopy(cmd, hist_src, hist_ext);
+            }
         }
         if (depth_for_post) {
             VK_DepthToAttachment(cmd, frame);
@@ -8256,11 +8267,28 @@ static void VK_R_RenderFrame(const refdef_t *fd)
     VK_Debug_SetSceneCounts((uint32_t)max(shadow_fd.num_entities, 0),
                             (uint32_t)max(shadow_fd.num_dlights, 0),
                             (uint32_t)max(shadow_fd.num_particles, 0));
+    if (world_view) {
+        r_taa_frame_params_t vk_taa_j;
+        static uint32_t vk_taa_j_frame = 0;
+        const int rs_filt = vk_resolutionscale_filter ? vk_resolutionscale_filter->integer : 0;
+        const uint32_t sw = max(vk_state.ctx.scene_extent.width, (uint32_t)max(shadow_fd.width, 1));
+        const uint32_t sh = max(vk_state.ctx.scene_extent.height, (uint32_t)max(shadow_fd.height, 1));
+        r_taa_history_state_t tmp_st;
+        memset(&tmp_st, 0, sizeof(tmp_st));
+        tmp_st.frame_index = vk_taa_j_frame++;
+        R_TAA_BeginFrame(&tmp_st, vk_state.ctx.hw_caps.effective_tier,
+                         shadow_fd.vieworg, shadow_fd.viewangles, sw, sh, rs_filt,
+                         &vk_taa_j);
+        R_TAA_SetActiveJitter(vk_taa_j.jitter_ndc_x, vk_taa_j.jitter_ndc_y);
+    } else {
+        R_TAA_SetActiveJitter(0.0f, 0.0f);
+    }
     VK_World_RenderFrame(&shadow_fd);
     const uint64_t t2 = VK_HighResMicroseconds();
 
     VK_PostProcess_RenderFrame(src_fd);
     VK_Entity_RenderFrame(&shadow_fd);
+    R_TAA_SetActiveJitter(0.0f, 0.0f);
     const uint64_t t3 = VK_HighResMicroseconds();
 
     VK_Debug_AddCpuPhaseMs(

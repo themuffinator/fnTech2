@@ -75,6 +75,10 @@ void  R_TAA_HaltonJitter(uint32_t frame_index, float *out_jx, float *out_jy);
 /* Column-major 4x4 projection jitter / unjitter (preserves 2D/HUD crispness) */
 void R_TAA_ApplyProjectionJitter(float proj[16], float jitter_ndc_x, float jitter_ndc_y);
 void R_TAA_UnjitterProjection(float proj[16], float jitter_ndc_x, float jitter_ndc_y);
+void R_TAA_SetActiveJitter(float jitter_ndc_x, float jitter_ndc_y);
+void R_TAA_GetActiveJitter(float *out_jx, float *out_jy);
+bool R_TAA_ComputeReprojMatrix(const float cur_vp[16], const float prev_vp[16],
+                               float out_prev_from_cur[16]);
 
 /* Camera discontinuity / teleport / resize history reset detector */
 bool R_TAA_ShouldResetHistory(const r_taa_history_state_t *st,

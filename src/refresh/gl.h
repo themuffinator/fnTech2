@@ -1396,6 +1396,8 @@ typedef struct {
     vec4_t      r14_ssr;         // x = ssr_mode, y = max_rough, z = thickness, w = contact_strength
     vec4_t      r14_contact;     // x = contact_on, y = contact_dist, z = taa_on, w = taa_sharpness
     vec4_t      r15_cookies;     // x = cookies_on, y = ies_on, z = cookie_layers, w = time_sec
+    vec4_t      r19_taa;         // x = taa_active, y = hist_valid, z = taa_sharpness, w = ssr_hist_valid
+    mat4_t      r19_reproj;      // prev_vp * inv(cur_vp)
 } glUniformBlock_t;
 
 typedef struct {

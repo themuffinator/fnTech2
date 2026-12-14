@@ -46,7 +46,13 @@ bool VK_PostProcess_UsesDisplayHistory(void);
 bool VK_PostProcess_UsesDof(void);
 bool VK_PostProcess_UsesSsao(void);
 bool VK_PostProcess_UsesContactShadows(void);
+bool VK_PostProcess_UsesSsr(void);
+bool VK_PostProcess_UsesTaa(void);
+bool VK_PostProcess_UsesTemporalHistory(void);
 bool VK_PostProcess_UsesVolumetrics(void);
+void VK_PostProcess_RecordTemporalHistoryCopy(VkCommandBuffer cmd,
+                                              VkImage src_image,
+                                              VkExtent2D src_extent);
 void VK_PostProcess_RecordBloom(VkCommandBuffer cmd);
 void VK_PostProcess_RecordAutoExposure(VkCommandBuffer cmd);
 void VK_PostProcess_RecordDof(VkCommandBuffer cmd);

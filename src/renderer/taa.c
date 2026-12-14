@@ -24,6 +24,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include <string.h>
 
 static r_taa_stats_t r_taa_stats;
+static float r_taa_active_jx;
+static float r_taa_active_jy;
 
 #ifndef FNTECH2_JOBS_TEST_ONLY
 static cvar_t *r_taa;
@@ -256,6 +258,95 @@ void R_TAA_YCoCgToRgb(const vec3_t ycocg, vec3_t rgb)
     rgb[0] = tmp + co;
     rgb[1] = y + cg;
     rgb[2] = tmp - co;
+}
+
+void R_TAA_SetActiveJitter(float jitter_ndc_x, float jitter_ndc_y)
+{
+    r_taa_active_jx = isfinite(jitter_ndc_x) ? Q_clipf(jitter_ndc_x, -0.05f, 0.05f) : 0.0f;
+    r_taa_active_jy = isfinite(jitter_ndc_y) ? Q_clipf(jitter_ndc_y, -0.05f, 0.05f) : 0.0f;
+}
+
+void R_TAA_GetActiveJitter(float *out_jx, float *out_jy)
+{
+    if (out_jx) *out_jx = r_taa_active_jx;
+    if (out_jy) *out_jy = r_taa_active_jy;
+}
+
+static bool r_taa_invert_mat4(const float m[16], float inv_out[16])
+{
+    double inv[16];
+    inv[0] = (double)m[5]*m[10]*m[15] - (double)m[5]*m[11]*m[14] - (double)m[9]*m[6]*m[15]
+           + (double)m[9]*m[7]*m[14] + (double)m[13]*m[6]*m[11] - (double)m[13]*m[7]*m[10];
+    inv[4] = -(double)m[4]*m[10]*m[15] + (double)m[4]*m[11]*m[14] + (double)m[8]*m[6]*m[15]
+           - (double)m[8]*m[7]*m[14] - (double)m[12]*m[6]*m[11] + (double)m[12]*m[7]*m[10];
+    inv[8] = (double)m[4]*m[9]*m[15] - (double)m[4]*m[11]*m[13] - (double)m[8]*m[5]*m[15]
+           + (double)m[8]*m[7]*m[13] + (double)m[12]*m[5]*m[11] - (double)m[12]*m[7]*m[9];
+    inv[12] = -(double)m[4]*m[9]*m[14] + (double)m[4]*m[10]*m[13] + (double)m[8]*m[5]*m[14]
+            - (double)m[8]*m[6]*m[13] - (double)m[12]*m[5]*m[10] + (double)m[12]*m[6]*m[9];
+
+    inv[1] = -(double)m[1]*m[10]*m[15] + (double)m[1]*m[11]*m[14] + (double)m[9]*m[2]*m[15]
+           - (double)m[9]*m[3]*m[14] - (double)m[13]*m[2]*m[11] + (double)m[13]*m[3]*m[10];
+    inv[5] = (double)m[0]*m[10]*m[15] - (double)m[0]*m[11]*m[14] - (double)m[8]*m[2]*m[15]
+           + (double)m[8]*m[3]*m[14] + (double)m[12]*m[2]*m[11] - (double)m[12]*m[3]*m[10];
+    inv[9] = -(double)m[0]*m[9]*m[15] + (double)m[0]*m[11]*m[13] + (double)m[8]*m[1]*m[15]
+           - (double)m[8]*m[3]*m[13] - (double)m[12]*m[1]*m[11] + (double)m[12]*m[3]*m[9];
+    inv[13] = (double)m[0]*m[9]*m[14] - (double)m[0]*m[10]*m[13] - (double)m[8]*m[1]*m[14]
+            + (double)m[8]*m[2]*m[13] + (double)m[12]*m[1]*m[10] - (double)m[12]*m[2]*m[9];
+
+    inv[2] = (double)m[1]*m[6]*m[15] - (double)m[1]*m[7]*m[14] - (double)m[5]*m[2]*m[15]
+           + (double)m[5]*m[3]*m[14] + (double)m[13]*m[2]*m[7] - (double)m[13]*m[3]*m[6];
+    inv[6] = -(double)m[0]*m[6]*m[15] + (double)m[0]*m[7]*m[14] + (double)m[4]*m[2]*m[15]
+           - (double)m[4]*m[3]*m[14] - (double)m[12]*m[2]*m[7] + (double)m[12]*m[3]*m[6];
+    inv[10] = (double)m[0]*m[5]*m[15] - (double)m[0]*m[7]*m[13] - (double)m[4]*m[1]*m[15]
+            + (double)m[4]*m[3]*m[13] + (double)m[12]*m[1]*m[7] - (double)m[12]*m[3]*m[5];
+    inv[14] = -(double)m[0]*m[5]*m[14] + (double)m[0]*m[6]*m[13] + (double)m[4]*m[1]*m[14]
+            - (double)m[4]*m[2]*m[13] - (double)m[12]*m[1]*m[6] + (double)m[12]*m[2]*m[5];
+
+    inv[3] = -(double)m[1]*m[6]*m[11] + (double)m[1]*m[7]*m[10] + (double)m[5]*m[2]*m[11]
+           - (double)m[5]*m[3]*m[10] - (double)m[9]*m[2]*m[7] + (double)m[9]*m[3]*m[6];
+    inv[7] = (double)m[0]*m[6]*m[11] - (double)m[0]*m[7]*m[10] - (double)m[4]*m[2]*m[11]
+           + (double)m[4]*m[3]*m[10] + (double)m[8]*m[2]*m[7] - (double)m[8]*m[3]*m[6];
+    inv[11] = -(double)m[0]*m[5]*m[11] + (double)m[0]*m[7]*m[9] + (double)m[4]*m[1]*m[11]
+            - (double)m[4]*m[3]*m[9] - (double)m[8]*m[1]*m[7] + (double)m[8]*m[3]*m[5];
+    inv[15] = (double)m[0]*m[5]*m[10] - (double)m[0]*m[6]*m[9] - (double)m[4]*m[1]*m[10]
+            + (double)m[4]*m[2]*m[9] + (double)m[8]*m[1]*m[6] - (double)m[8]*m[2]*m[5];
+
+    double det = (double)m[0]*inv[0] + (double)m[1]*inv[4] + (double)m[2]*inv[8] + (double)m[3]*inv[12];
+    if (fabs(det) < 1e-18 || !isfinite(det)) {
+        return false;
+    }
+    double idet = 1.0 / det;
+    for (int i = 0; i < 16; ++i) {
+        inv_out[i] = (float)(inv[i] * idet);
+    }
+    return true;
+}
+
+bool R_TAA_ComputeReprojMatrix(const float cur_vp[16], const float prev_vp[16],
+                               float out_prev_from_cur[16])
+{
+    if (!out_prev_from_cur) {
+        return false;
+    }
+    memset(out_prev_from_cur, 0, 16 * sizeof(float));
+    out_prev_from_cur[0] = out_prev_from_cur[5] = out_prev_from_cur[10] = out_prev_from_cur[15] = 1.0f;
+    if (!cur_vp || !prev_vp) {
+        return false;
+    }
+    float inv_cur[16];
+    if (!r_taa_invert_mat4(cur_vp, inv_cur)) {
+        return false;
+    }
+    for (int col = 0; col < 4; ++col) {
+        for (int row = 0; row < 4; ++row) {
+            float sum = 0.0f;
+            for (int k = 0; k < 4; ++k) {
+                sum += prev_vp[k * 4 + row] * inv_cur[col * 4 + k];
+            }
+            out_prev_from_cur[col * 4 + row] = sum;
+        }
+    }
+    return true;
 }
 
 void R_TAA_SetRuntimeStats(const r_taa_stats_t *stats)

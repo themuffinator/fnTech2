@@ -1633,6 +1633,67 @@ void GL_UpdateRetro3DUniforms(bool enable_3d) {
   gls.u_block_dirty = true;
 }
 
+static r_taa_history_state_t gl_taa_state;
+static r_taa_frame_params_t gl_taa_params;
+static GLuint gl_temporal_hist_tex;
+static GLuint gl_temporal_hist_fbo;
+static int gl_temporal_hist_w;
+static int gl_temporal_hist_h;
+static bool gl_temporal_hist_valid;
+static mat4_t gl_cur_unjittered_vp;
+static bool gl_cur_unjittered_vp_valid;
+
+static void GL_DestroyTemporalHistoryTarget(void) {
+  if (gl_temporal_hist_fbo && qglDeleteFramebuffers) {
+    qglDeleteFramebuffers(1, &gl_temporal_hist_fbo);
+  }
+  if (gl_temporal_hist_tex && qglDeleteTextures) {
+    qglDeleteTextures(1, &gl_temporal_hist_tex);
+  }
+  gl_temporal_hist_fbo = 0;
+  gl_temporal_hist_tex = 0;
+  gl_temporal_hist_w = 0;
+  gl_temporal_hist_h = 0;
+  gl_temporal_hist_valid = false;
+}
+
+static bool GL_SyncTemporalHistoryTarget(bool need_hist, int w, int h) {
+  if (!need_hist || w <= 0 || h <= 0 || !gl_static.use_shaders || !qglGenFramebuffers) {
+    GL_DestroyTemporalHistoryTarget();
+    return false;
+  }
+  if (gl_temporal_hist_tex && gl_temporal_hist_fbo &&
+      gl_temporal_hist_w == w && gl_temporal_hist_h == h) {
+    return true;
+  }
+  GL_DestroyTemporalHistoryTarget();
+  qglGenTextures(1, &gl_temporal_hist_tex);
+  qglGenFramebuffers(1, &gl_temporal_hist_fbo);
+  if (!gl_temporal_hist_tex || !gl_temporal_hist_fbo) {
+    GL_DestroyTemporalHistoryTarget();
+    return false;
+  }
+  GL_ForceTexture(TMU_REFRACT, gl_temporal_hist_tex);
+  qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_FLOAT, NULL);
+  qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  qglBindFramebuffer(GL_FRAMEBUFFER, gl_temporal_hist_fbo);
+  qglFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                          GL_TEXTURE_2D, gl_temporal_hist_tex, 0);
+  bool ok = (qglCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+  qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+  if (!ok) {
+    GL_DestroyTemporalHistoryTarget();
+    return false;
+  }
+  gl_temporal_hist_w = w;
+  gl_temporal_hist_h = h;
+  gl_temporal_hist_valid = false;
+  return true;
+}
+
 static void GL_UpdatePostFxUniforms(bool bloom_active) {
   float bloom_threshold = Cvar_ClampValue(gl_bloom_threshold, 0.0f, 10.0f);
   float bloom_knee = Cvar_ClampValue(gl_bloom_knee, 0.0f, 1.0f);
@@ -1807,14 +1868,56 @@ static void GL_UpdatePostFxUniforms(bool bloom_active) {
     r_ssr_frame_params_t ssr_p;
     R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_p);
     const bool cs_on = allow_world_postfx && gl_static.postfx_dof && ssr_p.contact_shadows;
-    gls.u_block.r14_ssr[0] = allow_world_postfx ? (float)ssr_p.ssr_effective : 0.0f;
+    const bool ssr_on = allow_world_postfx && gl_static.postfx_dof && (ssr_p.ssr_effective > 0);
+    const bool taa_on = allow_world_postfx && gl_static.postfx_dof && gl_taa_params.taa_effective;
+    const bool need_hist = taa_on || (ssr_on && ssr_p.ssr_effective >= 2);
+    const int hist_w = max(glr.framebuffer_width ? glr.framebuffer_width : glr.render_width, 1);
+    const int hist_h = max(glr.framebuffer_height ? glr.framebuffer_height : glr.render_height, 1);
+    const bool hist_ready = GL_SyncTemporalHistoryTarget(need_hist, hist_w, hist_h);
+    const bool hist_usable = hist_ready && gl_temporal_hist_valid && !gl_taa_params.reset_history;
+
+    gls.u_block.r14_ssr[0] = ssr_on ? (float)ssr_p.ssr_effective : 0.0f;
     gls.u_block.r14_ssr[1] = ssr_p.ssr_max_roughness;
     gls.u_block.r14_ssr[2] = ssr_p.ssr_thickness;
     gls.u_block.r14_ssr[3] = cs_on ? ssr_p.contact_shadows_strength : 0.0f;
     gls.u_block.r14_contact[0] = cs_on ? 1.0f : 0.0f;
     gls.u_block.r14_contact[1] = ssr_p.contact_shadows_distance;
-    gls.u_block.r14_contact[2] = 0.0f;
-    gls.u_block.r14_contact[3] = 0.0f;
+    gls.u_block.r14_contact[2] = taa_on ? 1.0f : 0.0f;
+    gls.u_block.r14_contact[3] = taa_on ? gl_taa_params.taa_sharpness : 0.0f;
+    gls.u_block.r19_taa[0] = taa_on ? 1.0f : 0.0f;
+    gls.u_block.r19_taa[1] = (taa_on && hist_usable) ? 1.0f : 0.0f;
+    gls.u_block.r19_taa[2] = taa_on ? gl_taa_params.taa_sharpness : 0.0f;
+    gls.u_block.r19_taa[3] = (ssr_on && ssr_p.ssr_effective >= 2 && hist_usable) ? 1.0f : 0.0f;
+    if (hist_usable && gl_cur_unjittered_vp_valid && gl_taa_state.valid) {
+      R_TAA_ComputeReprojMatrix(gl_cur_unjittered_vp, gl_taa_state.prev_view_proj,
+                                gls.u_block.r19_reproj);
+    } else {
+      memset(gls.u_block.r19_reproj, 0, sizeof(gls.u_block.r19_reproj));
+      gls.u_block.r19_reproj[0] = gls.u_block.r19_reproj[5] =
+          gls.u_block.r19_reproj[10] = gls.u_block.r19_reproj[15] = 1.0f;
+    }
+
+    const uint64_t hist_vram = (hist_ready && gl_temporal_hist_tex)
+        ? (uint64_t)hist_w * (uint64_t)hist_h * 8ULL : 0ULL;
+    r_ssr_stats_t ssr_st = {
+      .ssr_mode = ssr_on ? ssr_p.ssr_effective : 0,
+      .contact_shadows = cs_on,
+      .target_width = ssr_on ? (uint32_t)hist_w : 0u,
+      .target_height = ssr_on ? (uint32_t)hist_h : 0u,
+      .vram_bytes = (ssr_on && ssr_p.ssr_effective >= 2 && !taa_on) ? hist_vram : 0ULL,
+      .gpu_ms = 0.0f,
+    };
+    R_SSR_SetRuntimeStats(&ssr_st);
+    r_taa_stats_t taa_st = {
+      .active = taa_on,
+      .cas_active = cas_on,
+      .scene_w = taa_on ? (uint32_t)hist_w : 0u,
+      .scene_h = taa_on ? (uint32_t)hist_h : 0u,
+      .vram_bytes = taa_on ? hist_vram : 0ULL,
+      .resets = gl_taa_state.reset_count,
+      .gpu_ms = 0.0f,
+    };
+    R_TAA_SetRuntimeStats(&taa_st);
   }
 
   r_retro_post_params_t retro_post = R_Retro_BuildPostParams(
@@ -1984,6 +2087,9 @@ static void GL_DrawPostProcess(pp_flags_t flags, GLuint base_tex,
       GL_ForceTexture(TMU_LUT, lut_tex);
       GL_ForceTexture(TMU_REFLECT,
                       gl_static.postfx_dof ? TEXNUM_PP_DEPTH : TEXNUM_WHITE);
+      GL_ForceTexture(TMU_REFRACT,
+                      (gl_temporal_hist_tex && gl_temporal_hist_valid)
+                          ? gl_temporal_hist_tex : base_tex);
       GL_Volumetrics_BindForPostFx();
     }
   }
@@ -2242,6 +2348,8 @@ static pp_flags_t GL_BindFramebuffer(void) {
       R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_chk);
       if (ssr_chk.contact_shadows || ssr_chk.ssr_effective > 0)
         postfx_enabled = true;
+      if (gl_taa_params.taa_effective)
+        postfx_enabled = true;
       if (r_resolutionscale_filter &&
           R_ResolutionScale_ClampFilter(r_resolutionscale_filter->integer) == R_RESCALE_FILTER_CAS)
         postfx_enabled = true;
@@ -2278,7 +2386,7 @@ static pp_flags_t GL_BindFramebuffer(void) {
   if (!dof_fb_needed && allow_world_postfx) {
     r_ssr_frame_params_t ssr_fb;
     R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_fb);
-    if (ssr_fb.contact_shadows || ssr_fb.ssr_effective > 0)
+    if (ssr_fb.contact_shadows || ssr_fb.ssr_effective > 0 || gl_taa_params.taa_effective)
       dof_fb_needed = true;
   }
   const bool hdr_changed =
@@ -2758,12 +2866,20 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   {
     const bool world_view = !(glr.fd.rdflags & RDF_NOWORLDMODEL);
   if (world_view) {
+    const int rs_filt = r_resolutionscale_filter ? r_resolutionscale_filter->integer : 0;
+    const uint32_t taa_w = (uint32_t)max(glr.render_width ? glr.render_width : glr.fd.width, 1);
+    const uint32_t taa_h = (uint32_t)max(glr.render_height ? glr.render_height : glr.fd.height, 1);
+    R_TAA_BeginFrame(&gl_taa_state, gl_config.hw_caps.effective_tier,
+                     glr.fd.vieworg, glr.fd.viewangles, taa_w, taa_h, rs_filt,
+                     &gl_taa_params);
     R_BlueNoise_AdvanceFrame();
     R_Material_TickWeather(glr.fd.frametime);
     R_MapLights_UpdateDynamicGiEx(gl_static.world.cache, glr.fd.dlights,
                                   glr.fd.num_dlights,
                                   gl_config.hw_caps.effective_tier);
     GL_GiGrid_Update();
+  } else {
+    memset(&gl_taa_params, 0, sizeof(gl_taa_params));
   }
     R_MapLights_ResolveFrameState(
         world_view ? gl_static.world.cache : NULL,
@@ -2939,7 +3055,19 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   memcpy(gls.u_block.m_reflect_vp, glr.reflect_vp, sizeof(gls.u_block.m_reflect_vp));
   gls.u_block_dirty = true;
 
+  R_TAA_SetActiveJitter(gl_taa_params.jitter_ndc_x, gl_taa_params.jitter_ndc_y);
   GL_Setup3D();
+  R_TAA_SetActiveJitter(0.0f, 0.0f);
+  if (!(glr.fd.rdflags & RDF_NOWORLDMODEL)) {
+    mat4_t unjit_proj;
+    float zn = R_ClampZNear(gl_znear ? gl_znear->value : R_ZNEAR_DEFAULT);
+    float zf = max(gl_static.world.size * 2.0f, 4096.0f);
+    Matrix_Frustum(glr.fd.fov_x, glr.fd.fov_y, 1.0f, zn, zf, unjit_proj);
+    GL_MultMatrix(gl_cur_unjittered_vp, unjit_proj, glr.viewmatrix);
+    gl_cur_unjittered_vp_valid = true;
+  } else {
+    gl_cur_unjittered_vp_valid = false;
+  }
 
   const int orig_dlights = glr.fd.num_dlights;
   static dlight_t gl_stress_dlights[R_LIGHT_CLUSTER_MAX_LIGHTS_SSBO];
@@ -3046,11 +3174,16 @@ void GL_R_RenderFrame(const refdef_t *fd) {
 
   if (glr.framebuffer_bound) {
     if (gl_static.postfx_msaa_samples > 0) {
+      r_ssr_frame_params_t ssr_msaa;
+      R_SSR_GetFrameParams(gl_config.hw_caps.effective_tier, &ssr_msaa);
       const bool need_depth_resolve =
           (pp_flags & PP_DOF) != 0 ||
           (r_celShadingWorld && r_celShadingWorld->value > 0.0f) ||
           R_MapLights_GetSsaoMode() > 0 ||
-          GL_Volumetrics_IsActive();
+          GL_Volumetrics_IsActive() ||
+          ssr_msaa.contact_shadows ||
+          (ssr_msaa.ssr_effective > 0) ||
+          gl_taa_params.taa_effective;
       GL_ResolveSceneFramebuffer(
           true,
           (pp_flags & PP_BLOOM) != 0 && gl_static.postfx_bloom_mrt,
@@ -3106,6 +3239,26 @@ void GL_R_RenderFrame(const refdef_t *fd) {
   if (pp_flags & (PP_BLOOM | PP_WATERWARP | PP_DOF | PP_RESCALE | PP_REFRACT |
                   PP_POSTFX))
     GL_DrawPostProcess(pp_flags, base_tex, 0, bloom_built);
+
+  /* REND-14 / REND-19: Capture resolved linear scene into lazy temporal history when active. */
+  if (gl_temporal_hist_fbo && gl_temporal_hist_tex &&
+      !(glr.fd.rdflags & RDF_NOWORLDMODEL) && gl_static.postfx_dof) {
+    qglBindFramebuffer(GL_READ_FRAMEBUFFER,
+                       gl_static.postfx_msaa_samples > 0 ? FBO_SCENE_RESOLVE : FBO_SCENE);
+    qglBindFramebuffer(GL_DRAW_FRAMEBUFFER, gl_temporal_hist_fbo);
+    qglBlitFramebuffer(0, 0, gl_temporal_hist_w, gl_temporal_hist_h,
+                       0, 0, gl_temporal_hist_w, gl_temporal_hist_h,
+                       GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    qglBindFramebuffer(GL_FRAMEBUFFER, 0);
+    gl_temporal_hist_valid = true;
+    if (gl_cur_unjittered_vp_valid) {
+      R_TAA_CommitFrame(&gl_taa_state, glr.fd.vieworg, glr.fd.viewangles,
+                        (uint32_t)gl_temporal_hist_w, (uint32_t)gl_temporal_hist_h,
+                        gl_cur_unjittered_vp);
+    }
+  } else if (!(glr.fd.rdflags & RDF_NOWORLDMODEL) && !gl_temporal_hist_tex) {
+    gl_temporal_hist_valid = false;
+  }
 
   if (r_polyblend->integer)
     GL_Blend();
@@ -4548,6 +4701,8 @@ void GL_R_Shutdown(bool total) {
     free(gl_shadow_frontend);
     gl_shadow_frontend = NULL;
   }
+  GL_DestroyTemporalHistoryTarget();
+  R_TAA_ResetHistory(&gl_taa_state);
   GL_PBR_Shutdown();
   GL_Volumetrics_Shutdown();
   GL_Shadow_Shutdown();
