@@ -289,6 +289,11 @@ cvar_t *developer = NULL;
 cvar_t *fs_game = NULL;
 char fs_gamedir[MAX_OSPATH] = "";
 bool Com_GameIsHexen2(void) { return false; }
+bool Com_GameIsQW(void) { return false; }
+void QW_SV_Listen(bool enable, int port) { (void)enable; (void)port; }
+const char *QW_Info_ValueForKey(const char *s, const char *key) { (void)s; (void)key; return ""; }
+q1_builtin_t qw_pr_builtins[1] = { NULL };
+const int qw_pr_numbuiltins = 1;
 const char *Q_ErrorString(int error) { (void)error; return "err"; }
 void Com_SetLastError(const char *msg) { (void)msg; }
 int strnatcasecmp(const char *s1, const char *s2) { return Q_stricmp(s1, s2); }

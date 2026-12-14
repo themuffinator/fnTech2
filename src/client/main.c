@@ -755,7 +755,7 @@ static void CL_Rcon_f(void)
 {
     netadr_t    address;
 
-    if (Com_GameIsQ1()) {
+    if (Com_GameIsQ1() || Com_GameIsQW()) {
         Q1_CL_Rcon_f();
         return;
     }

@@ -13,6 +13,7 @@ version.
 */
 
 #include "q1/h2_defs.h"
+#include "q1/qw_defs.h"
 #include "q1/q1_server.h"
 #include "q1/q1_client.h"
 #include "q1/q1_effectinfo.h"
@@ -378,6 +379,10 @@ static void Q1_SV_WriteSoundToMsg(sizebuf_t *dst, int ent, int channel, int soun
 void Q1_SV_StartSound(q1_edict_t *entity, int channel, const char *sample,
                       int volume, float attenuation)
 {
+    if (Com_GameIsQW()) {
+        QW_SV_StartSound(entity, channel, sample, volume, attenuation);
+        return;
+    }
     if (volume < 0 || volume > 255) volume = Q_clip(volume, 0, 255);
     if (attenuation < 0.0f || attenuation > 4.0f) attenuation = Q_clipf(attenuation, 0.0f, 4.0f);
     if (channel < 0 || channel > 7) channel &= 7;
@@ -2374,6 +2379,9 @@ static void Q1_SV_FreeModels(void)
 
 bool Q1_SV_SpawnServer(const char *mapname)
 {
+    if (Com_GameIsQW()) {
+        return QW_SV_SpawnServer(mapname);
+    }
     if (!mapname || !mapname[0]) {
         return false;
     }
@@ -2571,6 +2579,11 @@ bool Q1_SV_SpawnServer(const char *mapname)
 void Q1_SV_Shutdown(bool crash)
 {
     if (!q1_sv_initialized) return;
+    if (Com_GameIsQW()) {
+        QW_SV_Shutdown(crash);
+        Cvar_Set("sv_running", "0");
+        return;
+    }
 
     if (q1_sv.active && q1_svs.clients) {
         for (int i = 0; i < q1_svs.maxclients; i++) {
@@ -2625,6 +2638,9 @@ bool Q1_SV_GetInterpolationPhase(double *out_accum, double *out_step)
 
 unsigned Q1_SV_Frame(unsigned msec)
 {
+    if (Com_GameIsQW()) {
+        return QW_SV_Frame(msec);
+    }
     Q1_NET_Poll();
 
     if (!q1_sv.active) {
@@ -3251,6 +3267,22 @@ static void Q1_SV_ExecuteRconCommand(const char *command, char *reply_buf, size_
 void Q1_SV_Init(void)
 {
     if (q1_sv_initialized) return;
+    if (Com_GameIsQW()) {
+        static const char *const qw_override_cmds[] = {
+            "map", "changelevel", "status", "kick", "serverinfo", "localinfo"
+        };
+        for (size_t i = 0; i < q_countof(qw_override_cmds); i++) {
+            if (Cmd_Exists(qw_override_cmds[i])) {
+                Cmd_RemoveCommand(qw_override_cmds[i]);
+            }
+        }
+        if (COM_DEDICATED && Cmd_Exists("say")) {
+            Cmd_RemoveCommand("say");
+        }
+        QW_SV_Init();
+        q1_sv_initialized = true;
+        return;
+    }
 
     q1_skill            = Cvar_Get("skill", "1", 0);
     q1_coop             = Cvar_Get("coop", "0", 0);

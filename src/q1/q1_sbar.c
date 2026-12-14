@@ -13,6 +13,7 @@ version.
 */
 
 #include "q1/h2_defs.h"
+#include "q1/qw_defs.h"
 #include "q1/q1_client.h"
 #include "q1/q1_loc.h"
 #include "q1/q1_server.h"
@@ -441,8 +442,112 @@ static void Q1_DrawSoloScoreboard(int base_x, int base_y, float scale)
     }
 }
 
+static void QW_DrawDeathmatchOverlay(float scale)
+{
+    int base_x = (r_config.width - Q1_Sbar_Px(320.0f, scale)) / 2;
+    int base_y = (r_config.height - Q1_Sbar_Px(200.0f, scale)) / 2;
+
+    if (pic_ranking) {
+        int w = 0, h = 0;
+        R_GetPicSize(&w, &h, pic_ranking);
+        Q1_DrawScaledPic(base_x, base_y, (320 - w) / 2, 8, scale, pic_ranking);
+    }
+
+    /* Darkened scoreboard backdrop for high legibility on both GL and Vulkan */
+    R_DrawFill32(base_x + Q1_Sbar_Px(4.0f, scale),
+                 base_y + Q1_Sbar_Px(28.0f, scale),
+                 max(1, Q1_Sbar_Px(312.0f, scale)),
+                 max(1, Q1_Sbar_Px(164.0f, scale)),
+                 COLOR_RGBA(0, 0, 0, 165));
+
+    const char *teamplay_str = QW_CL_GetServerInfoValue("teamplay");
+    bool show_team = (teamplay_str && atoi(teamplay_str) != 0);
+
+    if (show_team) {
+        Q1_DrawScaledString(base_x, base_y, 8, 32, scale, "ping pl time frags team name", true);
+        Q1_DrawScaledString(base_x, base_y, 8, 40, scale, "---- -- ---- ----- ---- ----", false);
+    } else {
+        Q1_DrawScaledString(base_x, base_y, 8, 32, scale, "ping pl time frags  name", true);
+        Q1_DrawScaledString(base_x, base_y, 8, 40, scale, "---- -- ---- -----  ----", false);
+    }
+
+    int order[QW_MAX_CLIENTS];
+    int count = 0;
+    int maxp = QW_CL_GetMaxPlayers();
+    for (int i = 0; i < maxp && i < QW_MAX_CLIENTS; i++) {
+        const qw_player_info_t *pi = QW_CL_GetPlayerInfo(i);
+        if (pi && pi->name[0]) {
+            order[count++] = i;
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        for (int j = i + 1; j < count; j++) {
+            const qw_player_info_t *a = QW_CL_GetPlayerInfo(order[i]);
+            const qw_player_info_t *b = QW_CL_GetPlayerInfo(order[j]);
+            int sa = a->spectator ? -99999 : a->frags;
+            int sb = b->spectator ? -99999 : b->frags;
+            if (sb > sa) {
+                int tmp = order[i];
+                order[i] = order[j];
+                order[j] = tmp;
+            }
+        }
+    }
+
+    int y = 50;
+    const uint32_t *pal = Q1_Palette_RGBA_Opaque();
+    double now = QW_CL_GetRealTime();
+    for (int i = 0; i < count && y <= 180; i++) {
+        const qw_player_info_t *pi = QW_CL_GetPlayerInfo(order[i]);
+        int mins = (pi->entertime > 0.0 && now >= pi->entertime)
+                       ? (int)((now - pi->entertime) / 60.0)
+                       : 0;
+        char left[32];
+        Q_snprintf(left, sizeof(left), "%4d %2d %4d", Q_clip(pi->ping, 0, 9999), Q_clip(pi->pl, 0, 99), Q_clip(mins, 0, 9999));
+        Q1_DrawScaledString(base_x, base_y, 8, y, scale, left, false);
+
+        if (pi->spectator) {
+            Q1_DrawScaledString(base_x, base_y, 112, y, scale, "(spec)", true);
+            Q1_DrawScaledString(base_x, base_y, show_team ? 200 : 168, y, scale, pi->name, false);
+        } else {
+            int top = Q_clip(pi->topcolor, 0, 13) * 16 + 8;
+            int bot = Q_clip(pi->bottomcolor, 0, 13) * 16 + 8;
+            color_t ctop = { .u32 = pal[top] };
+            color_t cbot = { .u32 = pal[bot] };
+            int bar_x = base_x + Q1_Sbar_Px(112.0f, scale);
+            int bar_w = max(1, Q1_Sbar_Px(40.0f, scale));
+            int bar_y0 = base_y + Q1_Sbar_Px((float)y, scale);
+            int bar_y1 = base_y + Q1_Sbar_Px((float)(y + 4), scale);
+            int bar_y2 = base_y + Q1_Sbar_Px((float)(y + 8), scale);
+            R_DrawFill32(bar_x, bar_y0, bar_w, max(1, bar_y1 - bar_y0), ctop);
+            R_DrawFill32(bar_x, bar_y1, bar_w, max(1, bar_y2 - bar_y1), cbot);
+
+            char fnum[16];
+            Q_snprintf(fnum, sizeof(fnum), "%3d", pi->frags);
+            Q1_DrawScaledString(base_x, base_y, 120, y, scale, fnum, false);
+            if (order[i] == q1_cl.viewentity - 1) {
+                Q1_DrawScaledString(base_x, base_y, 104, y, scale, "\x10", false);
+                Q1_DrawScaledString(base_x, base_y, 152, y, scale, "\x11", false);
+            }
+            if (show_team) {
+                char tbuf[8];
+                Q_snprintf(tbuf, sizeof(tbuf), "%-4.4s", pi->team);
+                Q1_DrawScaledString(base_x, base_y, 160, y, scale, tbuf, true);
+                Q1_DrawScaledString(base_x, base_y, 200, y, scale, pi->name, false);
+            } else {
+                Q1_DrawScaledString(base_x, base_y, 168, y, scale, pi->name, false);
+            }
+        }
+        y += 10;
+    }
+}
+
 static void Q1_DrawDeathmatchOverlay(float scale)
 {
+    if (Com_GameIsQW()) {
+        QW_DrawDeathmatchOverlay(scale);
+        return;
+    }
     int base_x = (r_config.width - Q1_Sbar_Px(320.0f, scale)) / 2;
     int base_y = (r_config.height - Q1_Sbar_Px(200.0f, scale)) / 2;
 

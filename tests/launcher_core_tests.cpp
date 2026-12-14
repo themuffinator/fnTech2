@@ -387,8 +387,10 @@ void TestJsonAndVdf()
 
 void TestCatalogAndProbing(const stdfs::path &scratch)
 {
-    CHECK(Com_GameManagerProfileCount() == 20);
+    CHECK(Com_GameManagerProfileCount() == 21);
     CHECK(ModDisplayName("lazarus") == "Lazarus (lazarus)");
+    CHECK(ModDisplayName("fortress", Com_GameManagerFindProfile("qw")) == "TeamFortress (fortress)");
+    CHECK(ModDisplayName("ktx", Com_GameManagerFindProfile("qw")) == "KTX (ktx)");
     CHECK(ModDisplayName("arena") == "Rocket Arena 2 (arena)");
     CHECK(ModDisplayName("2015", Com_GameManagerFindProfile("sin")) == "Wages of Sin (2015)");
     CHECK(ModDisplayName("ctf", Com_GameManagerFindProfile("sin")) == "SiN Capture the Flag (ctf)");
@@ -475,6 +477,25 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     WriteText(q1Dir / "hipnotic" / "pak0.pak", "PACK");
     const auto q1Probes = ProbeFolder(q1Dir);
     CHECK(q1Probes.size() == 2);
+
+    // Classic Quake install with companion qw/ directory or glqwcl.exe surfaces BOTH q1 and qw cards.
+    const stdfs::path q1QwDir = scratch / "QuakeWithQW";
+    MakeQuake1(q1QwDir);
+    WriteText(q1QwDir / "qw" / "qwprogs.dat", "QWQC");
+    const auto q1QwProbes = ProbeFolder(q1QwDir);
+    CHECK(q1QwProbes.size() == 1 && (q1QwProbes[0].markers & FNTECH2_MARKER_Q1));
+    Candidate q1QwCand;
+    q1QwCand.path = q1QwDir;
+    q1QwCand.store = Store::Local;
+    const auto q1QwInstalls = InstallationsFromProbe(q1QwProbes[0], q1QwCand);
+    CHECK(q1QwInstalls.size() == 2);
+    bool saw_q1_card = false;
+    bool saw_qw_card = false;
+    for (const auto &inst : q1QwInstalls) {
+        if (!inst.modes.empty() && inst.modes[0] && inst.modes[0]->id == FNTECH2_PROFILE_Q1) saw_q1_card = true;
+        if (!inst.modes.empty() && inst.modes[0] && inst.modes[0]->id == FNTECH2_PROFILE_QW) saw_qw_card = true;
+    }
+    CHECK(saw_q1_card && saw_qw_card);
 
     const stdfs::path pb2Dir = scratch / "Paintball2";
     MakePaintball2(pb2Dir);
@@ -704,6 +725,15 @@ void TestCatalogAndProbing(const stdfs::path &scratch)
     CHECK(ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("hexen2"), &hx2Inst, "", false, &resolved, &reason));
     CHECK(resolved.archTag == "HexenC");
     CHECK(ModDisplayName("portals").find("Portal of Praevus") != std::string::npos);
+
+    // QuakeWorld (qwprogs.dat QuakeC bytecode) is architecture-neutral and launches on 64-bit engines directly.
+    Installation qwInst;
+    qwInst.title = FNTECH2_TITLE_QUAKEWORLD;
+    qwInst.group = "qw";
+    qwInst.root = scratch / "qw_fake";
+    qwInst.rootUtf8 = qwInst.root.u8string();
+    CHECK(ResolveEngineFor(x64OnlyBins, Com_GameManagerFindProfile("qw"), &qwInst, "", false, &resolved, &reason));
+    CHECK(resolved.archTag == "QuakeC");
 #endif
 }
 

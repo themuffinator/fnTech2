@@ -338,14 +338,15 @@ bool WriteAdatFile(const stdfs::path &path, const std::vector<std::pair<std::str
 
 int test_catalog_and_titles()
 {
-    CHECK(Com_GameProfileCount() == 20);
-    CHECK(Com_GameManagerProfileCount() == 20);
-    CHECK(Com_GameManagerTitleCount() == 18);
-    CHECK(Com_GameProfileByIndex(20) == nullptr);
+    CHECK(Com_GameProfileCount() == 21);
+    CHECK(Com_GameManagerProfileCount() == 21);
+    CHECK(Com_GameManagerTitleCount() == 19);
+    CHECK(Com_GameProfileByIndex(21) == nullptr);
     CHECK(Com_GameProfileById(FNTECH2_PROFILE_INVALID) == nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_KMQ2) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE1_RERELEASE) != nullptr);
+    CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKEWORLD) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_HEXEN2) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_QUAKE2) != nullptr);
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_AQTION) != nullptr);
@@ -360,6 +361,7 @@ int test_catalog_and_titles()
     CHECK(Com_GameManagerTitleById(FNTECH2_TITLE_SOF) != nullptr);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE1_RERELEASE) == 1);
+    CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKEWORLD) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_HEXEN2) == 1);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2) == 3);
     CHECK(Com_GameManagerTitleProfileCount(FNTECH2_TITLE_QUAKE2_RERELEASE) == 1);
@@ -579,6 +581,28 @@ int test_catalog_and_titles()
     CHECK(Com_GameProfileAllowsProtocol(hx2, 19));
     CHECK(!Com_GameProfileAllowsProtocol(hx2, 15));
     CHECK(!Com_GameProfileAllowsProtocol(hx2, 34));
+
+    const fntech2_game_profile_t *qw = Com_FindGameProfile("qw");
+    CHECK(qw != nullptr && qw->id == FNTECH2_PROFILE_QW);
+    CHECK(qw->module_abi == FNTECH2_MODULE_ABI_QUAKEC_QW);
+    CHECK(std::strcmp(qw->base_game, "id1") == 0);
+    CHECK(std::strcmp(qw->steam_app_id, "2310") == 0);
+    CHECK(std::strcmp(qw->retail_win_module, "qwprogs.dat") == 0);
+    CHECK(qw->preferred_protocol == 28);
+    CHECK(Com_FindGameProfile("quakeworld") == qw);
+    CHECK(Com_FindGameProfile("qworld") == qw);
+    CHECK(Com_FindGameProfile("qwcl") == qw);
+    CHECK(Com_FindGameProfile("qwsv") == qw);
+    CHECK(Com_GameManagerCanActivate(qw));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(qw, "x86_64", ".dll"));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(qw, "x86", ".dll"));
+    CHECK(Com_GameManagerSupportsRetailNativeModule(qw, "x86_64", ".so"));
+    CHECK(Com_GameProfileAllowsProtocol(qw, 26));
+    CHECK(Com_GameProfileAllowsProtocol(qw, 27));
+    CHECK(Com_GameProfileAllowsProtocol(qw, 28));
+    CHECK(!Com_GameProfileAllowsProtocol(qw, 15));
+    CHECK(!Com_GameProfileAllowsProtocol(qw, 19));
+    CHECK(!Com_GameProfileAllowsProtocol(qw, 34));
 
     // "h2" is ambiguous between Heretic II and Hexen II and must not resolve.
     CHECK(Com_FindGameProfile("h2") == nullptr);
@@ -1301,6 +1325,35 @@ int test_marker_probing_and_detection()
     }
     CHECK(Com_ProbeGameProfileMarkers(dir_q1_loose.u8string().c_str()) == FNTECH2_MARKER_Q1);
 
+    // 24b. Quake 1 install with companion qw/ folder preserves Q1 auto-detection (no ambiguity),
+    // while standalone qw/ without id1/ resolves cleanly to FNTECH2_PROFILE_QW.
+    const stdfs::path dir_q1_with_qw = tmp_root / "q1_with_qw";
+    CHECK(WritePakFile(dir_q1_with_qw / "id1" / "pak0.pak", {
+        { "gfx.wad", "WAD2" },
+        { "progs.dat", "QC" },
+        { "maps/start.bsp", "BSP" },
+    }));
+    stdfs::create_directories(dir_q1_with_qw / "qw", ec);
+    {
+        std::ofstream qp(dir_q1_with_qw / "qw" / "qwprogs.dat", std::ios::binary);
+        qp << "QWQC";
+    }
+    CHECK(Com_ProbeGameProfileMarkers(dir_q1_with_qw.u8string().c_str()) == FNTECH2_MARKER_Q1);
+
+    const stdfs::path dir_qw_standalone = tmp_root / "qw_standalone";
+    stdfs::create_directories(dir_qw_standalone / "qw", ec);
+    {
+        std::ofstream qp(dir_qw_standalone / "qw" / "qwprogs.dat", std::ios::binary);
+        qp << "QWQC";
+    }
+    CHECK(Com_ProbeGameProfileMarkers(dir_qw_standalone.u8string().c_str()) == FNTECH2_MARKER_QW);
+    std::string qw_standalone_str = dir_qw_standalone.u8string();
+    det_in.base_path = qw_standalone_str.c_str();
+    const fntech2_detection_result_t det_qw = Com_DetectGameProfile(&det_in);
+    CHECK(det_qw.status == FNTECH2_DETECTION_OK);
+    CHECK(det_qw.evidence == FNTECH2_EVIDENCE_BASE_PATH);
+    CHECK(det_qw.profile != nullptr && det_qw.profile->id == FNTECH2_PROFILE_QW);
+
     // 25. Mixed Quake 1 (id1/) + Quake II (baseq2/) -> AMBIGUOUS
     const stdfs::path dir_q1_q2 = tmp_root / "q1_and_q2";
     CHECK(WritePakFile(dir_q1_q2 / "id1" / "pak0.pak", {
@@ -1879,6 +1932,18 @@ int test_resolution_and_immutability()
     CHECK(!Com_GameProfileAllowsProtocol(Com_GameManagerFindProfile("hexen2"), 34));
     CHECK(!Com_ActivateGameProfileId(FNTECH2_PROFILE_Q2, err, sizeof(err)));
     Com_ResetGameProfileForTests();
+
+    CHECK(Com_ActivateGameProfileId(FNTECH2_PROFILE_QW, err, sizeof(err)));
+    CHECK(Com_GameIsQW());
+    CHECK(Com_GameUsesQ1Runtime());
+    CHECK(!Com_GameIsQ1());
+    CHECK(!Com_GameIsQ1RE());
+    CHECK(!Com_GameIsHexen2());
+    CHECK(!Com_GameIsQ2());
+    CHECK(std::strcmp(Com_GameConfigFile(), "fntech2_qw.cfg") == 0);
+    CHECK(!Com_ActivateGameProfileId(FNTECH2_PROFILE_Q1, err, sizeof(err)));
+    CHECK(!Com_ActivateGameProfileId(FNTECH2_PROFILE_Q2, err, sizeof(err)));
+    Com_ResetGameProfileForTests();
     return 0;
 }
 
@@ -2021,6 +2086,6 @@ int main()
     if (test_resolution_and_immutability() != 0) return 1;
     if (test_binary_arch_probing() != 0) return 1;
 
-    std::printf("game_profile_tests: PASS (20 profiles, 17 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
+    std::printf("game_profile_tests: PASS (21 profiles, 19 titles, marker probe, PE/ELF arch & protocol policies verified)\n");
     return 0;
 }

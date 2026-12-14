@@ -48,6 +48,7 @@ const fntech2_game_title_t g_titles[] = {
     { FNTECH2_TITLE_SOF,              "sof",         "Soldier of Fortune" },
     { FNTECH2_TITLE_HEXEN2,           "hexen2",      "Hexen II" },
     { FNTECH2_TITLE_KMQ2,             "kmq2",        "KMQuake2 / Lazarus" },
+    { FNTECH2_TITLE_QUAKEWORLD,       "qw",          "QuakeWorld" },
 };
 
 const fntech2_game_profile_t g_profiles[] = {
@@ -670,6 +671,37 @@ const fntech2_game_profile_t g_profiles[] = {
         /* retail_win_arch           */ "x64/x86",
         /* protocols_summary         */ "1038 (fnTech2/Q2REPRO extended), 57 (KMQuake2 0.20u8)",
         /* status_summary            */ "Playable (Win64 kmq2gamex64.dll & Win32 kmq2gamex86.dll, Lazarus/KMQuake2 mods, .pk3, .savz, .arena, world/model .script shaders)",
+    },
+    {
+        /* id                        */ FNTECH2_PROFILE_QW,
+        /* title_id                  */ FNTECH2_TITLE_QUAKEWORLD,
+        /* key                       */ "qw",
+        /* aliases                   */ { "quakeworld", "qworld", "qwcl", "qwsv" },
+        /* title                     */ "QuakeWorld",
+        /* base_game                 */ "id1",
+        /* config_file               */ "fntech2_qw.cfg",
+        /* server_config_file        */ "fntech2_qw_server.cfg",
+        /* steam_app_id              */ "2310",
+        /* steam_install_dir         */ "Quake",
+        /* steam_subdir              */ nullptr,
+        /* discovery_mode            */ FNTECH2_DISCOVERY_EXPLICIT,
+        /* module_abi                */ FNTECH2_MODULE_ABI_QUAKEC_QW,
+        /* install_marker            */ FNTECH2_MARKER_QW,
+        /* archive_flags             */ FNTECH2_ARCHIVE_PAK | FNTECH2_ARCHIVE_PK3,
+        /* allowed_protocol_families */ FNTECH2_PROTO_FAMILY_QW,
+        /* preferred_protocol        */ 28,
+        /* max_clients               */ 32,
+        /* max_edicts                */ 8192,
+        /* max_models                */ 2048,
+        /* max_sounds                */ 2048,
+        /* max_images                */ 256,
+        /* max_stats                 */ 256,
+        /* single_player_only        */ false,
+        /* supports_mods             */ true,
+        /* retail_win_module         */ "qwprogs.dat",
+        /* retail_win_arch           */ "any",
+        /* protocols_summary         */ "28 (QuakeWorld UDP 27500), 26-28 (.qwd / .mvd demos)",
+        /* status_summary            */ "Playable (QuakeWorld Protocol 28 UDP/loopback, qwprogs.dat VM on x64/x86, client-side pmove prediction, .qwd/.mvd demos, OpenGL & Vulkan)",
     },
 };
 
@@ -2975,6 +3007,7 @@ bool Com_GameManagerNativeModuleFilename(const fntech2_game_profile_t *profile,
     }
 
     case FNTECH2_MODULE_ABI_QUAKEC:
+    case FNTECH2_MODULE_ABI_QUAKEC_QW:
     case FNTECH2_MODULE_ABI_HEXENC:
     case FNTECH2_MODULE_ABI_DAIKATANA:
     case FNTECH2_MODULE_ABI_ANACHRONOX:
@@ -3106,6 +3139,7 @@ bool Com_GameManagerSupportsRetailNativeModule(const fntech2_game_profile_t *pro
         return (is_dll && (is_x64 || is_x86)) ||
                ((is_so || is_dylib) && (is_x64 || is_arm64 || is_x86));
     case FNTECH2_MODULE_ABI_QUAKEC:
+    case FNTECH2_MODULE_ABI_QUAKEC_QW:
     case FNTECH2_MODULE_ABI_HEXENC:
     case FNTECH2_MODULE_ABI_DAIKATANA:
     case FNTECH2_MODULE_ABI_ANACHRONOX:
@@ -3240,6 +3274,21 @@ unsigned Com_ProbeGameProfileMarkers(const char *root_path)
                 markers |= FNTECH2_MARKER_Q1RE;
             } else {
                 markers |= q1_marker;
+            }
+        } else {
+            // Standalone qw/ tree without id1/ (e.g., dedicated QW asset/test root)
+            // resolves unambiguously to qw while preserving q1 auto-detection on standard
+            // Quake installs that carry both id1/ and qw/.
+            const stdfs::path qw_dir = ResolveCaseInsensitiveEntry(root, "qw", true);
+            if (!qw_dir.empty()) {
+                const bool has_qw_marker =
+                    !ResolveCaseInsensitiveEntry(qw_dir, "qwprogs.dat", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(qw_dir, "pak0.pak", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(qw_dir, "pak0.pk3", false).empty() ||
+                    !ResolveCaseInsensitiveEntry(qw_dir, "skins", true).empty();
+                if (has_qw_marker) {
+                    markers |= FNTECH2_MARKER_QW;
+                }
             }
         }
 
@@ -3385,7 +3434,7 @@ bool Com_ResolveGameProfileRequest(const char *requested,
     if (!found) {
         if (err_buf && err_size > 0) {
             std::snprintf(err_buf, err_size,
-                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, hexen2, q2, q2-demo, q2-test, q2re, kmq2, gravitybone, tfol, aqtion, dday, paintball2, kingpin, sin, heretic2, daikatana, anachronox, ufoai, sof (or auto).",
+                          "Unknown com_gameProfile '%s'. Valid profiles: q1, q1re, qw, hexen2, q2, q2-demo, q2-test, q2re, kmq2, gravitybone, tfol, aqtion, dday, paintball2, kingpin, sin, heretic2, daikatana, anachronox, ufoai, sof (or auto).",
                           requested);
         }
         return false;
@@ -3518,6 +3567,11 @@ bool Com_GameIsQ1RE(void)
     return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_Q1RE;
 }
 
+bool Com_GameIsQW(void)
+{
+    return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_QW;
+}
+
 bool Com_GameIsSiN(void)
 {
     return g_active_profile && g_active_profile->id == FNTECH2_PROFILE_SIN;
@@ -3555,7 +3609,7 @@ bool Com_GameIsHexen2(void)
 
 bool Com_GameUsesQ1Runtime(void)
 {
-    return Com_GameIsQ1() || Com_GameIsHexen2();
+    return Com_GameIsQ1() || Com_GameIsQW() || Com_GameIsHexen2();
 }
 
 unsigned Com_ProtocolFamilyForVersion(int protocol)
@@ -3579,10 +3633,15 @@ unsigned Com_ProtocolFamilyForVersion(int protocol)
     case 26:
         families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO |
                     FNTECH2_PROTO_FAMILY_Q2_TEST | FNTECH2_PROTO_FAMILY_AQTION |
-                    FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2;
+                    FNTECH2_PROTO_FAMILY_DDAY | FNTECH2_PROTO_FAMILY_PAINTBALL2 |
+                    FNTECH2_PROTO_FAMILY_QW;
         break;
     case 27:
     case 28:
+        families |= FNTECH2_PROTO_FAMILY_Q2_CLASSIC | FNTECH2_PROTO_FAMILY_Q2_DEMO |
+                    FNTECH2_PROTO_FAMILY_AQTION | FNTECH2_PROTO_FAMILY_DDAY |
+                    FNTECH2_PROTO_FAMILY_PAINTBALL2 | FNTECH2_PROTO_FAMILY_QW;
+        break;
     case 29:
     case 30:
     case 33:

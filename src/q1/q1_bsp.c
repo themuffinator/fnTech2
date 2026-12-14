@@ -1498,6 +1498,19 @@ int BSP_LoadQ1(const char *name, const byte *buf, size_t filelen, bsp_t **bsp_p)
     q1->sky_miptex_index = -1;
     q1->has_external_ent = (ext_ent_data != NULL);
     q1->has_lit2 = lit_is_hdr;
+
+    // Compute QuakeWorld lump checksums (MD4 XOR over non-entity lumps)
+    for (int i = 0; i < Q1_HEADER_LUMPS; i++) {
+        if (i == Q1_LUMP_ENTITIES) {
+            continue;
+        }
+        uint32_t lump_crc = Com_BlockChecksum(buf + lump_ofs[i], lump_len[i]);
+        q1->qw_checksum ^= lump_crc;
+        if (i == Q1_LUMP_VISIBILITY || i == Q1_LUMP_LEAFS || i == Q1_LUMP_NODES) {
+            continue;
+        }
+        q1->qw_checksum2 ^= lump_crc;
+    }
     q1->has_bspx_brushlist = (bspx.brushlist.len > 0);
     bsp->q1_data = q1;
 

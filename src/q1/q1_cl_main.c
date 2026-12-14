@@ -13,6 +13,7 @@ version.
 */
 
 #include "q1/h2_defs.h"
+#include "q1/qw_defs.h"
 #include "q1/q1_client.h"
 #include "q1/q1_csqc.h"
 #include "q1/q1_effectinfo.h"
@@ -485,6 +486,9 @@ void Q1_CL_RegisterMedia(void)
     }
     Q1_CSQC_InvalidatePics();
     Q1_CL_ClearPlayerSkinCache(-1);
+    if (Com_GameIsQW()) {
+        QW_CL_RegisterMedia();
+    }
     if (q1_r_md5) {
         Q1_MD5_Changed(q1_r_md5);
     }
@@ -505,6 +509,9 @@ void Q1_CL_OnGameChanged(void)
     Q1_EffectInfo_LoadFromVFS();
     Q1_Loc_LoadFromVFS();
     Q1_CL_RegisterMedia();
+    if (Com_GameIsQW()) {
+        QW_CL_OnGameChanged();
+    }
     OGG_LoadTrackList();
 }
 
@@ -648,10 +655,27 @@ static qhandle_t Q1_CL_GetTranslatedMD5LmpSkin(int slot, const char *model_name,
 
 static void Q1_CL_ApplyPlayerSkins(entity_t *re, int slot, const char *model_name, int skin_index)
 {
-    if (!re || slot < 0 || slot >= Q1_MAX_SCOREBOARD || !model_name || !model_name[0]) {
+    if (!re || slot < 0 || !model_name || !model_name[0]) {
         return;
     }
-    int colors = q1_cl.scores[slot].colors;
+    int colors = 0;
+    if (Com_GameIsQW()) {
+        if (slot >= QW_MAX_CLIENTS) {
+            return;
+        }
+        qhandle_t custom_pcx = QW_CL_GetPlayerSkinHandle(slot, skin_index);
+        if (custom_pcx) {
+            re->skin = custom_pcx;
+            return;
+        }
+        const qw_player_info_t *pi = QW_CL_GetPlayerInfo(slot);
+        colors = pi ? ((pi->topcolor << 4) | (pi->bottomcolor & 15)) : 0;
+    } else {
+        if (slot >= Q1_MAX_SCOREBOARD) {
+            return;
+        }
+        colors = q1_cl.scores[slot].colors;
+    }
 
     /* Check if this model uses Q1RE MD5 replacement with per-submesh .lmp skins (#57) */
     if (q1_r_md5 && q1_r_md5->integer) {
@@ -2570,6 +2594,10 @@ void Q1_CL_Draw2D(void)
 
 void Q1_CL_Disconnect(void)
 {
+    if (Com_GameIsQW()) {
+        QW_CL_Disconnect();
+        return;
+    }
     S_StopAllSounds();
 
     if (q1_cls.demorecording) {
@@ -2598,6 +2626,10 @@ void Q1_CL_Disconnect(void)
 void Q1_CL_EstablishConnection(const char *host)
 {
     if (COM_DEDICATED) return;
+    if (Com_GameIsQW()) {
+        QW_CL_Connect(host);
+        return;
+    }
     if (q1_cls.demoplayback) return;
 
     Q1_CL_Disconnect();
@@ -2616,16 +2648,26 @@ void Q1_CL_EstablishConnection(const char *host)
 
 bool Q1_CL_IsConnected(void)
 {
+    if (Com_GameIsQW()) {
+        return QW_CL_IsConnected();
+    }
     return q1_cls.state == Q1_CA_CONNECTED;
 }
 
 bool Q1_CL_IsActive(void)
 {
+    if (Com_GameIsQW()) {
+        return QW_CL_IsActive();
+    }
     return q1_cls.state == Q1_CA_CONNECTED && q1_cls.signon == Q1_SIGNONS;
 }
 
 void Q1_Cmd_ForwardToServer(void)
 {
+    if (Com_GameIsQW()) {
+        QW_CL_ForwardToServer();
+        return;
+    }
     if (q1_cls.state != Q1_CA_CONNECTED || q1_cls.demoplayback) {
         Com_Printf("Can't \"%s\", not connected\n", Cmd_Argv(0));
         return;
@@ -2649,6 +2691,27 @@ void Q1_CL_Frame(double frametime)
     if (frametime < 0.0) frametime = 0.0;
 
     Q1_SList_Poll();
+
+    if (Com_GameIsQW()) {
+        QW_CL_Frame(frametime);
+        if (q1_stuff_cmdbuf.cursize > 0) {
+            Cbuf_Execute(&q1_stuff_cmdbuf);
+        }
+        if (QW_CL_IsActive()) {
+            q1_cl.last_frametime_ms = (float)(frametime * 1000.0);
+            if (q1_cl.mapname_banner_time > 0.0) {
+                q1_cl.mapname_banner_time -= frametime;
+                if (q1_cl.mapname_banner_time < 0.0) {
+                    q1_cl.mapname_banner_time = 0.0;
+                }
+            }
+            Q1_CL_UpdateParticlesAndEffects(frametime);
+            Q1_CL_CalcViewValues(frametime);
+        }
+        CL_Q1_SyncState(QW_CL_IsActive(), QW_CL_IsDemoPlayback(),
+                        (q1_cl.viewentity > 0) ? (q1_cl.viewentity - 1) : 0);
+        return;
+    }
 
     double dt = frametime;
     if (q1_cls.state == Q1_CA_CONNECTED && q1_cls.signon == Q1_SIGNONS) {
@@ -2714,6 +2777,10 @@ static void Q1_Connect_f(void)
 
 void Q1_CL_Rcon_f(void)
 {
+    if (Com_GameIsQW()) {
+        QW_CL_Rcon_f();
+        return;
+    }
     if (Cmd_Argc() < 2) {
         Com_Printf("Usage: rcon <command>\n");
         return;
@@ -3407,6 +3474,21 @@ void Q1_CL_Init(void)
     Q1_Loc_LoadFromVFS();
     Q1_CL_RegisterMedia();
 
+    if (Com_GameIsQW()) {
+        Cmd_RemoveCommand("cmd");
+        Cmd_RemoveCommand("reconnect");
+        Cmd_RemoveCommand("color");
+        Cmd_RemoveCommand("say");
+        Cmd_RemoveCommand("say_team");
+        Cmd_RemoveCommand("kill");
+        Cmd_RemoveCommand("pause");
+        Cmd_AddCommand("say", Q1_Cmd_ForwardToServer);
+        Cmd_AddCommand("say_team", Q1_Cmd_ForwardToServer);
+        Cmd_AddCommand("kill", Q1_Cmd_ForwardToServer);
+        Cmd_AddCommand("pause", Q1_Cmd_ForwardToServer);
+        QW_CL_Init();
+    }
+
     q1_cl_initialized = true;
 }
 
@@ -3414,6 +3496,9 @@ void Q1_CL_Shutdown(void)
 {
     if (!q1_cl_initialized) return;
 
+    if (Com_GameIsQW()) {
+        QW_CL_Shutdown();
+    }
     Q1_CL_Disconnect();
     Q1_CSQC_Shutdown();
     Q1_SList_Shutdown();

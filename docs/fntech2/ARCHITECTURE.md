@@ -53,6 +53,7 @@ enforcement (`single_player_only`), and supported protocol families.
 | --- | --- | --- | --- | --- | --- |
 | `q1` | `quake`, `quake1`, `id1` | `id1` | Steam App `2310` / local | NetQuake `15`, FitzQuake `666`, RMQ `999`, `.dem` demos | QuakeC v6 bytecode VM (`progs.dat`, architecture-neutral x64/x86/Linux/macOS) |
 | `q1re` | `quake1re`, `q1-rerelease`, `quake-rerelease` | `id1` | Steam App `2310` (`rerelease/`) / local | NetQuake `15`, FitzQuake `666`, RMQ `999`, `.dem` demos | QuakeC bytecode VM (`progs.dat`) + `QuakeEX.kpf` + optional online boundary |
+| `qw` | `quakeworld`, `qworld`, `qwcl`, `qwsv` | `id1` (`qw/` layered) | Companion card / standalone `qw/` / explicit | QuakeWorld Protocol `28` (UDP `27500`), `.qwd` / `.mvd` demos (`26`–`28`) | QuakeC QW bytecode VM (`qwprogs.dat` CRC `54730`, architecture-neutral x64/x86/Linux/macOS) |
 | `hexen2` | `hx2`, `hexen-2`, `hexenii`, `hexen-ii` | `data1` | Steam App `9060` / local | Raven `18` (v1.11), Raven `19` (v1.12 / *Portal of Praevus*), UDP `26900` | HexenC v6 bytecode VM (`progs.dat` / `progs2.dat`, architecture-neutral x64/x86/Linux/macOS) |
 | `q2` | `quake2`, `q2-retail` | `baseq2` | Classic Steam/GOG/local | Vanilla `34` (R1Q2 `35`, Q2PRO `36`, classic `26`–`34` demos) | Classic `GetGameAPI` v1/v2/v3 (`gamex86.dll`, Windows x86) |
 | `q2-demo` | `q2demo`, `quake2-demo` | `baseq2` | Explicit (`-1`) | Legacy demo `26`–`34` | Classic demo `GetGameAPI` v1/v2/v3 + root-dir fallback (`gamex86.dll`, Windows x86) |
@@ -246,13 +247,18 @@ and curated `MapDB` fallbacks with bounded BSP `worldspawn` title extraction in
   `pics/interface2` HUD across OpenGL and Vulkan.
 - [`inc/q1/`](../../inc/q1/q1_defs.h) and [`src/q1/`](../../src/q1/q1_progs.c)
   implement the self-contained **Quake 1** (`q1`), **Quake Rerelease** (`q1re`),
-  and **Hexen II** (`hexen2`) bytecode-VM runtimes when selected at startup:
+  **QuakeWorld** (`qw`), and **Hexen II** (`hexen2`) bytecode-VM runtimes when
+  selected at startup:
   WAD2/`palette.lmp`/`QPIC`/`CONCHARS` decoding (`q1_wad.c`),
-  BSP29/`2PSB`/`BSP2`/`BSPX`/`.lit`/HDR `LIT2` + scrolling sky & Vulkan sky
+  BSP29/`2PSB`/`BSP2`/`BSPX`/`.lit`/HDR `LIT2` + QuakeWorld MD4 `qw_checksum`/
+  `qw_checksum2` + scrolling sky & Vulkan sky
   cubemap baking (`q1_bsp.c`), MDL `IDPO` v6 / `RAPO` v50 / SPR `IDSP` v1 & v2 /
   standalone item `.bsp` / Remaster `.md5mesh`+`.lmp` bakers (`q1_model.c`),
   64-bit-safe QuakeC v6 / FTE v7 (`PR_EXT_QC_32BIT`) + isolated CSQC
-  (`q1_csqc.c`) + HexenC v6 (`h2_defs.h`, `h2_*.c`, 118 builtins, 8-hull BSP29,
+  (`q1_csqc.c`) + QuakeWorld `qwprogs.dat` (`CRC 54730`, `qw_pr_cmds.c` builtins
+  `#0..#82`, Protocol `28` netchan/delta/OOB/demos in `qw_defs.h`, `qw_common.c`,
+  `qw_pmove.c`, `qw_sv.c`, `qw_cl.c`, UDP `27500`) + HexenC v6 (`h2_defs.h`,
+  `h2_*.c`, 118 builtins, 8-hull BSP29,
   6-hull physics & `movechain`, hub persistence, `H2_CE_*`, Raven Protocols
   `18`/`19`, UDP `26900`) VMs, `effectinfo.txt` (`q1_effectinfo.c`),
   `q1_loc.c` (`$qc_*` localization), retail `SAVEGAME_VERSION = 5` `.sav`

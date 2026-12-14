@@ -13,6 +13,7 @@ version.
 */
 
 #include "q1/h2_defs.h"
+#include "q1/qw_defs.h"
 #include "q1/q1_client.h"
 #include "q1/q1_csqc.h"
 #include "q1/q1_loc.h"
@@ -257,6 +258,10 @@ void Q1_CL_FinishTimeDemo(void)
 
 void Q1_CL_StopPlayback(void)
 {
+    if (Com_GameIsQW()) {
+        QW_CL_StopPlayback();
+        return;
+    }
     if (!q1_cls.demoplayback) return;
 
     if (q1_cls.demofile) {
@@ -301,6 +306,10 @@ void Q1_CL_NextDemo(void)
 
 void Q1_CL_PlayDemo(const char *name, bool timedemo)
 {
+    if (Com_GameIsQW()) {
+        QW_CL_PlayDemo(name, timedemo);
+        return;
+    }
     if (!name || !name[0]) {
         Com_Printf("Usage: playdemo <demoname>\n");
         return;
@@ -412,6 +421,12 @@ void Q1_CL_PlayDemo(const char *name, bool timedemo)
 
 void Q1_CL_RecordDemo(const char *name, const char *mapname, int track)
 {
+    if (Com_GameIsQW()) {
+        (void)mapname;
+        (void)track;
+        QW_CL_RecordDemo(name);
+        return;
+    }
     if (!name || !name[0]) {
         Com_Printf("Usage: record <demoname> [map [cdtrack]]\n");
         return;
@@ -480,6 +495,10 @@ void Q1_CL_WriteDemoMessage(const sizebuf_t *msg)
 
 void Q1_CL_StopDemo(void)
 {
+    if (Com_GameIsQW()) {
+        QW_CL_StopDemo();
+        return;
+    }
     if (!q1_cls.demorecording) return;
 
     byte end_buf[16];
@@ -600,12 +619,19 @@ bool Q1_CL_DemoRewind(double delta_seconds)
 
 bool Q1_CL_IsDemoPlayback(void)
 {
+    if (Com_GameIsQW()) {
+        return QW_CL_IsDemoPlayback();
+    }
     return q1_cls.demoplayback;
 }
 
 bool Q1_CL_GetDemoBarInfo(float *out_progress, bool *out_paused, float *out_speed,
                           double *out_cur_time, double *out_total_time)
 {
+    if (Com_GameIsQW()) {
+        return QW_CL_GetDemoBarInfo(out_progress, out_paused, out_speed,
+                                    out_cur_time, out_total_time);
+    }
     if (!q1_cls.demoplayback || q1_cls.signon != Q1_SIGNONS) {
         return false;
     }
@@ -655,6 +681,10 @@ void Q1_CL_DemoStep(int delta_frames)
 
 void Q1_CL_DemoAdjustSpeed(bool faster)
 {
+    if (Com_GameIsQW()) {
+        QW_CL_DemoAdjustSpeed(faster);
+        return;
+    }
     static const double speeds[] = { 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0 };
     double cur = (q1_cls.demo_speed > 0.0) ? q1_cls.demo_speed : 1.0;
     int idx = 3;
@@ -675,6 +705,10 @@ void Q1_CL_DemoAdjustSpeed(bool faster)
 
 void Q1_CL_DemoPauseToggle(void)
 {
+    if (Com_GameIsQW()) {
+        QW_CL_DemoPauseToggle();
+        return;
+    }
     if (!q1_cls.demoplayback) return;
     q1_cls.demo_paused = !q1_cls.demo_paused;
 }

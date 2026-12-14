@@ -5268,6 +5268,9 @@ const char *FS_ServerGameDir(void)
     if (fs_game && fs_game->string[0])
         return fs_game->string;
 
+    if (Com_GameIsQW())
+        return "qw";
+
     const char *base_game = FS_BaseGame();
     return Q_stricmp(base_game, BASEGAME) != 0 ? base_game : "";
 }
@@ -5294,6 +5297,15 @@ static void setup_base_paths(void)
         if (mount_kpf)
             add_game_kpf(FS_PATH_BASE | FS_DIR_HOME, home);
         add_game_dir(FS_PATH_BASE | FS_DIR_HOME, home, base_game, false);
+    }
+
+    // QuakeWorld layers qw/ on top of id1/ so QW assets, skins, configs, and
+    // qwprogs.dat override base Quake data while preserving mod stacking above qw/.
+    if (Com_GameIsQW()) {
+        add_game_dir(FS_PATH_BASE | FS_DIR_BASE, base, "qw", *home);
+        if (*home) {
+            add_game_dir(FS_PATH_BASE | FS_DIR_HOME, home, "qw", false);
+        }
     }
 
     fs_base_searchpaths = fs_searchpaths;
@@ -5359,7 +5371,7 @@ static void setup_game_paths(void)
 
 static void setup_base_gamedir(void)
 {
-    const char *base_game = FS_BaseGame();
+    const char *base_game = Com_GameIsQW() ? "qw" : FS_BaseGame();
     if (sys_homedir->string[0]) {
         Q_snprintf(fs_gamedir, sizeof(fs_gamedir), "%s/%s", sys_homedir->string, base_game);
     } else {
@@ -5661,7 +5673,19 @@ static const char *fs_mod_friendly_title(const char *dir)
         if (!Q_stricmp(dir, "siege"))
             return "HexenWorld: Siege (siege)";
     }
-    return Q2Exp_ModFriendlyTitle(dir, Com_GameIsQ1());
+    if (Com_GameIsQW()) {
+        if (!Q_stricmp(dir, "fortress"))
+            return "TeamFortress (fortress)";
+        if (!Q_stricmp(dir, "ktx"))
+            return "KTX (ktx)";
+        if (!Q_stricmp(dir, "ktpro"))
+            return "KTPro (ktpro)";
+        if (!Q_stricmp(dir, "arena"))
+            return "Rocket Arena (arena)";
+        if (!Q_stricmp(dir, "ctf"))
+            return "Threewave CTF (ctf)";
+    }
+    return Q2Exp_ModFriendlyTitle(dir, Com_GameIsQ1() || Com_GameIsQW());
 }
 
 static bool fs_filename_matches_profile_module(const fntech2_game_profile_t *profile,
@@ -5698,6 +5722,7 @@ static void fs_inspect_mod_root(const char *root, const char *mod_name,
     // Check common mod indicators (archives, maps dir, mapdb.json, progs.dat, or native libraries).
     if (fs_dir_contains_file(mod_dir, "mapdb.json") ||
         fs_dir_contains_file(mod_dir, "progs.dat") ||
+        fs_dir_contains_file(mod_dir, "qwprogs.dat") ||
         fs_dir_contains_file(mod_dir, "maps")) {
         *has_content = true;
     }
@@ -5875,7 +5900,7 @@ static void fs_game_changed(cvar_t *self)
 
     // validate it
     if (*s) {
-        if (!Q_stricmp(s, FS_BaseGame())) {
+        if (!Q_stricmp(s, FS_BaseGame()) || (Com_GameIsQW() && !Q_stricmp(s, "qw"))) {
             Cvar_SetByVar(self, "", FROM_CODE);
         } else if (Com_GameUsesQ1Runtime() && (strchr(s, ',') || strchr(s, ';'))) {
             char copy[256];

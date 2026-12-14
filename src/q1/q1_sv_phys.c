@@ -15,6 +15,7 @@ version.
 #include "q1/q1_server.h"
 #include "q1/h2_defs.h"
 #include "common/common.h"
+#include "common/game_profile.h"
 #include "common/math.h"
 #include "common/zone.h"
 
@@ -1087,6 +1088,17 @@ static void Q1_SV_Physics_Client(q1_edict_t *ent, int num)
     Q1_PR_ExecuteProgram(q1_pr.global_struct->PlayerPostThink);
 }
 
+void Q1_SV_Physics_TossSingle(q1_edict_t *ent, double dt)
+{
+    if (!ent || ent->free || dt <= 0.0) {
+        return;
+    }
+    double saved = q1_host_frametime;
+    q1_host_frametime = dt;
+    Q1_SV_Physics_Toss(ent);
+    q1_host_frametime = saved;
+}
+
 void Q1_SV_Physics(void)
 {
     q1_pr.global_struct->self = Q1_EDICT_TO_PROG(Q1_EDICT_NUM(0));
@@ -1105,7 +1117,9 @@ void Q1_SV_Physics(void)
         }
 
         if (i > 0 && i <= q1_svs.maxclients) {
-            Q1_SV_Physics_Client(ent, i);
+            if (!Com_GameIsQW()) {
+                Q1_SV_Physics_Client(ent, i);
+            }
             continue;
         }
 

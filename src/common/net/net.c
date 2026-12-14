@@ -1893,6 +1893,8 @@ static const char *NET_EnableIP6(void)
 
 int NET_DefaultPort(void)
 {
+    if (Com_GameIsQW())
+        return 27500;
     if (Com_GameIsKingpin())
         return PORT_SERVER_KINGPIN;
     if (Com_GameIsHeretic2())

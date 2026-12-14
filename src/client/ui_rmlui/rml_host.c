@@ -463,7 +463,10 @@ static void Host_EnumMods(void (*sink)(const char *title, const char *dir, void 
         FS_FreeMods(mods);
 
     const char *base = FS_BaseGame();
-    sink(Com_GameIsHexen2() ? "Hexen II (data1)" : Com_GameIsQ1() ? "Quake (id1)" : "Base Game", base, ctx);
+    sink(Com_GameIsHexen2() ? "Hexen II (data1)"
+         : Com_GameIsQW()   ? "QuakeWorld (qw)"
+         : Com_GameIsQ1()   ? "Quake (id1)"
+                            : "Base Game", base, ctx);
 }
 
 static void Host_EnumPlayerModels(void (*sink)(const char *model, void *ctx), void *ctx)

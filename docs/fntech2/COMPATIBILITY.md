@@ -1,6 +1,6 @@
 # fnTech2 compatibility ledger
 
-All twenty registered profiles (`q1`, `q1re`, `hexen2`, `q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`,
+All twenty-one registered profiles (`q1`, `q1re`, `qw`, `hexen2`, `q2`, `q2-demo`, `q2-test`, `q2re`, `kmq2`,
 `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `kingpin`, `sin`, `heretic2`, `daikatana`, `anachronox`, `ufoai`, `sof`) are accessible in every build.
 Experimental status describes incomplete compatibility evidence, not a startup
 restriction.
@@ -11,15 +11,16 @@ open compatibility gate remain in force.
 
 fnTech2's unified goal is one modern, everything-to-everyone id Tech 2 engine
 distribution and shared executable set (`fntech2`, `fntech2.ded`, and
-`fntech2-launcher`) supporting all twenty immutable startup profiles across
-seventeen titles (with the `1.0` core milestone gating `q2`, `q2-demo`,
-`q2-test`, and `q2re` across Windows x64/x86 and Linux x64 while all twenty
+`fntech2-launcher`) supporting all twenty-one immutable startup profiles across
+eighteen titles (with the `1.0` core milestone gating `q2`, `q2-demo`,
+`q2-test`, and `q2re` across Windows x64/x86 and Linux x64 while all twenty-one
 profiles progress independently through this ledger):
 
 | Game / edition | Startup profile | Current availability & status |
 | --- | --- | --- |
 | Quake (retail `id1` + mission packs `hipnotic`, `rogue` & mods) | `q1` (`quake`, `quake1`, `id1`) | Playable (Win64 x64 & Win32 x86 via 64-bit-safe QuakeC v6/v7 + CSQC VM). Live-verified on OpenGL & Vulkan (`id1`, `hipnotic`, `rogue`, Arcane Dimensions 1.80 with `csprogs.dat` & `effectinfo.txt`, live `game <mod>` switching, Mods/Maps/Server Browsers, widescreen HUD, speedrun demo tooling, `.dem` playback/recording, cross-process `.sav`, UDP `slist` & Protocol `15`, and bidirectional Protocol `15` + `.sav` interop with `QuakeSpasm-Spiked` 0.93.2); direct interactive desktop interop with 1997 `Winquake.exe` and full campaign playthroughs remain `PARTIAL`. |
 | Quake Rerelease (2021 Nightdive / id Software) | `q1re` (`quake1re`, `q1-rerelease`, `quake-rerelease`) | Playable (Win64 x64 & Win32 x86). Immutable `q1re` profile (`auto` → `QuakeEX.kpf` + `id1/`), launcher discovery, `localization/loc_english.txt` (`$qc_*` + `{0}`..`{7}`), `dopa` (`e5m1`), `mg1` (`start`), Nine Inch Nails OGG music, live-toggleable GPU-skinned MD5 + `.lmp` glowmap overrides (`r_q1_md5`) on OpenGL & Vulkan, and quiet optional online-services boundary verified; full Remaster campaign playthroughs and live `ONL-02` sign-off remain open. |
+| QuakeWorld (`qw` / Protocol `28` + `qwprogs.dat`) | `qw` (`quakeworld`, `qworld`, `qwcl`, `qwsv`) | Playable (Win64 x64 & Win32 x86 via 64-bit-safe `qwprogs.dat` QuakeC VM, CRC `54730`). Live-verified `qw/` over `id1/` VFS layering, launcher companion card discovery & `"QW"` emblem, Protocol `28` UDP `27500` & loopback (`QW_BlockSequenceCRCByte`, `qw_netchan`, delta `svc_packetentities`/`svc_playerinfo`, `svc_nails`, `QW_PlayerMove` prediction, `pmodel`/`emodel` CRC-16 `33168`/`6967`), OpenGL & native Vulkan parity (`dm4`/`dm6`, QW Rankings scoreboard `ping`/`pl`/`time`/`frags`/`team`/`name`), `.qwd` recording/playback + corrupt `.qwd` rejection, and **bidirectional Protocol `28` peer interop** against both **FTEQW64** and **ezQuake**; real tournament `.mvd` playback, major QW mods (`fortress`/`ktx`/`arena`), retail 1998 `qwsv`/`glqwcl` interop, and physical audio/input checks remain `PARTIAL`. |
 | Hexen II (retail `data1` + *Portal of Praevus* `portals` & demo) | `hexen2` (`hx2`, `hexen-2`, `hexenii`, `hexen-ii`) | Fixture-verified (Win64 x64 & Win32 x86 via architecture-neutral HexenC VM). Immutable `hexen2` profile (`data1`, Steam App `9060`), 8-hull BSP29, `RAPO` v50 MDL + T7G1/T4A4/HOLEY alpha, `IDSP` v2 SPR, HexenC VM (CRCs `38488`/`26905`/`14046`, `CALL1H..8H`, `FETCH_GBL_*`, `CSTATE`/`CWSTATE`, 118 builtins), 6-hull physics & `movechain`, Protocol `18`/`19` (UDP `26900`, `"HEXENII"`, `svc_update_inv`/`svc_reference`), `H2_CE_*` effects, hub saves, HUD/RPG sheet/objectives, and gothic native menus verified via `hexen2_compat_tests` and live OpenGL/Vulkan synthetic fixture captures; retail `data1/pak0.pak`/`pak1.pak`/`portals/pak3.pak` and retail peer interop gates await user-supplied retail files. |
 | Quake II (retail `3.05`–`3.20`/`3.21` + mission packs & expansions) | `q2` (`quake2`) | Playable (Win32 x86 retail `3.20` `baseq2`, `xatrix`, `rogue`, `ctf`, full retail *Zaero* 20/20 maps + VFS `.cin` + Protocol `31` demos, and full retail 1998 *Juggernaut* 25/25 maps + Yamagi `jug13@7ed4.ent`/`jug19@a903.ent` + Protocol `26` demos on OpenGL & Vulkan; exhaustive **109 / 109** retail map sweep, bidirectional retail 1998 `quake2.exe` classic saves on **both OpenGL and Vulkan** after Win32 preferred base reservation + `-448.76 MiB` `.bss` reduction, hub transitions, `idlog.cin+base1`, demos `26`–`34` + MVD/GTV, 25+ classic community mods including *Rocket Arena 2*, 1998 *JailBreak*, *Eraser Bot*, *WOD Xtreme*, and opt-in `fs_allow_pk3` HD packs, bidirectional proto `34` interop with retail `quake2.exe`, and Linux `libcurl` HTTP downloads); standalone `3.05`–`3.19` DLL probes, full manual campaign playthroughs, and physical audio/input checks remain `PARTIAL`. |
 | Quake II Demo (all official shareware/demo versions) | `q2-demo` (`q2demo`) | Playable on `3.20` demo subset (Win32 x86, `auto` marker detection, OpenGL & Vulkan, classic saves, proto `26`–`34` demos, pre-3.20 root-dir `gamex86.dll` fallback); standalone `3.05`–`3.20` shareware installer probes remain `PARTIAL`. |
@@ -40,7 +41,7 @@ profiles progress independently through this ledger):
 | Soldier of Fortune (2000 Raven Software / Activision) | `sof` (`soldieroffortune`, `sof1`, `sof-platinum`, `sof-gold`) | Playable (Win64 x64 & Win32 x86 via clean-room built-in `GetSoFGameAPI`). Live-verified standalone `base/` `base_game` on OpenGL & native Vulkan across all 52 retail maps (dedicated sweep), `IBSP` v46 decoupled lightmaps & `SOF_SURF_ALPHA_TEXTURE`, `.m32`/`.ifl`/`.adp`/`pics/sky/*.txt`/`.sp`/`.fnt`/`.rof`, full uncompressed & compressed multi-frame `.ghb` GHOUL models (`477 / 477`, including all 12 animated first-person `ghoul/weapon/inview/*` viewmodels with per-frame part visibility), native `pics/interface2` HUD, cross-process JSON saves, `.dm2` demos, Protocol `36` UDP MP, and launcher discovery; retail `gamex86.dll`/Protocol `3434`–`3436` interop, `.rmf`/`.os`/`.dms`, and Demo `tut1` GL timeout remain `PARTIAL`. |
 
 **Full unified compatibility across both the `1.0` core milestone (`q2`,
-`q2-demo`, `q2-test`, `q2re`) and the complete twenty-profile catalog is not
+`q2-demo`, `q2-test`, `q2re`) and the complete twenty-one-profile catalog is not
 yet complete** (`q2-test` has closed all four of its Windows x86 gates and
 `q2re` has passed `6 / 8` Windows x64 gates, while every other profile still
 carries open or partial gates). Inheriting code from `q2repro` or compiling
@@ -71,6 +72,29 @@ unresolved regressions.
 
 ## Status
 
+- **2026-12-14 (QuakeWorld `qw` clean-room profile, Protocol `28` runtime & bidirectional peer interoperability)**:
+  Added **QuakeWorld** (`qw`, aliases `quakeworld`/`qworld`/`qwcl`/`qwsv`) as
+  fnTech2's 21st registered immutable startup profile (`21` profiles across `18`
+  titles / `19` title entries) with LIFO `qw/`-over-`id1/` VFS mounting,
+  launcher companion card discovery & procedural `"QW"` emblem, exact
+  Protocol `28` wire codec (`QW_BlockSequenceCRCByte` 1028-byte table isolated
+  from Q2, `qw_netchan_t`, OOB `getchallenge`/`connect`/`status`/`ping`/`rcon`,
+  delta `svc_packetentities`/`svc_playerinfo`, 48-bit `svc_nails`, `sv_mapcheck`
+  MD4 `qw_checksum`/`qw_checksum2`, 16-bit `pmodel`/`emodel` CRCs `33168`/`6967`,
+  sandboxed `svc_download`), shared `QW_PlayerMove` client/server physics,
+  64-bit-safe `qwprogs.dat` (`CRC 54730`) QuakeC VM with dynamic field remapping
+  and builtins `#0..#82`, QW Rankings scoreboard (`ping`/`pl`/`time`/`frags`/
+  `team`/`name`), `slist` UDP `27500` `status` queries, and `.qwd`/`.mvd` demo
+  tooling. Passed `34 / 34` Meson tests on both Win64 and Win32 (including new
+  `qw_compat_tests`), live Win64 OpenGL & Vulkan + Win32 OpenGL rendering on
+  `dm4`/`dm6`, live UDP `27500` `fntech2.exe` ↔ `fntech2.ded.exe` teamplay,
+  `.qwd` record/playback round-trip (`9,350 B`) + corrupt `.qwd` rejection,
+  **bidirectional Protocol `28` peer interoperability** against both
+  **FTEQW64** (fnTech2 Vulkan client → FTEQW server with `0` warnings; FTEQW
+  client → `fntech2.ded.exe`) and **ezQuake** (`ezquake.exe` →
+  `fntech2.ded.exe`), and `q1`/`q2`/`q2-test`/`q2re` non-regression
+  ([record](2026-12-14-quakeworld-support.md),
+  [JSON](2026-12-14-quakeworld-support.json)).
 - **2026-12-14 (Q2CL-01 Vulkan classic save interop & 109-map sweep, Q2CL-02 classic mod/HD pack breadth, and Q2CL-03 general KMQuake2 / Lazarus `kmq2` profile closure)**:
   Resolved the Win32 Vulkan classic savegame DLL base-relocation blocker by
   reserving the preferred Win32 DLL base (`0x20000000`/`0x10000000`) in
@@ -893,3 +917,13 @@ unresolved regressions.
 | Wire protocol (`18`/`19`), UDP `26900` & retail multiplayer interop | Fixture + Live + Interop | `PARTIAL` | Protocol `19` loopback & UDP `26900` (`"HEXENII"`) server/client (`svc_spawnbaseline`, `svc_clientdata`, `svc_update_inv`, `svc_reference` + `H2_U_*` + `svc_clear_edicts`, `H2_TE_STREAM_*`, `clc_move` + `light_level`) verified in `hexen2_compat_tests`, headless `fntech2.ded.exe`, and windowed OpenGL/Vulkan runs in [2026-12-13 Hexen II support](2026-12-13-hexen2-support.md). Bidirectional interop with retail `h2.exe`/`glh2.exe` or *Hammer of Thyrion* awaits retail data. |
 | Hub saves, campaign, demos (`.dem`) & *Portal of Praevus* | Live + Interop | `OPEN` | Hub level snapshot persistence (`H2_Hub_*` on `changelevel <map> [startspot]`), `maplist.txt` (`progs2.dat`), and 5th-class Demoness support are implemented and unit-tested; live multi-map hub playthroughs, `.dem` demo playback/recording, and retail save exchange await user-supplied retail installations. |
 | Rendering (OpenGL & Vulkan), HUD, menus, `H2_CE_*` effects & audio | Live | `PARTIAL` | Windowed OpenGL & Vulkan pixel-parity renders of 8-hull BSP29, rotating `RAPO` v50 crystal relic, Hexen II HUD (`+showinfo`, `+infoplaque`, `invleft`/`invright`/`invuse`), and gothic native menu (`menu_singleplayer`) verified against the synthetic fixture with zero console warnings in [2026-12-13 Hexen II support](2026-12-13-hexen2-support.md). Retail `.lmp` HUD/menu artwork, native `.mid` synthesis (beyond external `music/<track>.ogg`), and physical audio/input checks remain open. |
+
+## QuakeWorld (`qw`) gate matrix
+
+| Gate | Required level | Status | Evidence / blockers |
+| --- | --- | --- | --- |
+| Identity, `qw/` layering & startup profile isolation | Unit + Fixture + Live | `PASS` | `qw` profile catalog (`FNTECH2_PROFILE_QW`, aliases `quakeworld`/`qworld`/`qwcl`/`qwsv`), standalone `qw/` marker probing without breaking `q1`/`q1re` auto-detection, LIFO `qw/`-over-`id1/` VFS mounting, `fntech2_qw.cfg` / `fntech2_qw_server.cfg` scoping, launcher companion card discovery, `"QuakeC"` arch-neutral dispatch, and procedural `"QW"` emblem verified in `game_profile_tests`, `launcher_core_tests`, `core_features_tests`, and [2026-12-14 QuakeWorld support](2026-12-14-quakeworld-support.md). |
+| `qwprogs.dat` QuakeC VM (`CRC 54730`), BSP MD4 checksums & shared `QW_PlayerMove` | Build (x64/x86) + Unit + Live | `PASS` | Win64 & Win32 clean builds (`34 / 34` Meson tests each including `qw_compat_tests`), real compiled GPL `qwprogs.dat` (`CRC 54730`) entity field remapping + builtins `#0..#82` (`bprint`/`sprint`/`multicast`/`infokey`/`stof`/`logfrag`/`aim`), exact BSP29 MD4 `qw_checksum`/`qw_checksum2` (`dm4` `326737183/2624578751`, `dm6` `247150701/1376311851`, `e1m1` `523840258/2902972546`), and shared `QW_PlayerMove` server/client prediction verified live in [2026-12-14 QuakeWorld support](2026-12-14-quakeworld-support.md). |
+| Wire protocol (`28`, UDP `27500`) & bidirectional peer interoperability | Unit + Live + Interop | `PARTIAL` | Exact `QW_BlockSequenceCRCByte` (1028-byte QW table), `qw_netchan_t`, OOB `getchallenge`/`connect`/`status`/`ping`/`rcon`, `pmodel`/`emodel` CRC-16 (`33168`/`6967`), delta entities, `svc_nails`, and sandboxed `svc_download` verified in `qw_compat_tests`, live UDP `27500` `fntech2.exe` ↔ `fntech2.ded.exe` teamplay, and **live bidirectional Protocol `28` peer interop** against both **FTEQW64** (fnTech2 Vulkan client → FTEQW server with `0` warnings; FTEQW client → `fntech2.ded.exe`) and **ezQuake** (`ezquake.exe` → `fntech2.ded.exe`) in [2026-12-14 QuakeWorld support](2026-12-14-quakeworld-support.md). Direct 1998 retail `qwsv.exe`/`glqwcl.exe` interop and custom `.pcx` skin UDP download round-trip remain open. |
+| Demos (`.qwd` record/playback & `.mvd` playback) | Unit + Fixture + Live | `PARTIAL` | Bounds-checked `.qwd`/`.mvd` frame header parser (`qw_compat_tests`), live `.qwd` recording (`9,350 B` `qw_verify.qwd`) → cross-process playback with demo scrubber bar + replayed chat, and corrupt `.qwd` (`0x7fffffff` packet length) clean rejection verified in [2026-12-14 QuakeWorld support](2026-12-14-quakeworld-support.md). Live playback of external multi-player tournament `.mvd` archives remains open. |
+| Rendering (OpenGL & Vulkan parity), QW scoreboard, skins, mods & audio | Live | `PARTIAL` | Windowed Win64 OpenGL & native Vulkan visual parity (`dm4`, Red Armor/Shells pickups, QW Rankings scoreboard `PING \| PL \| TIME \| FRAGS \| TEAM \| NAME`), Win32 OpenGL (`dm6`), and OpenAL Soft audio verified in [2026-12-14 QuakeWorld support](2026-12-14-quakeworld-support.md). Major QW mods (*TeamFortress* `fortress/`, *KTX* `ktx/`, *Rocket Arena*), custom `.pcx` player skins in multi-player combat, Win32 Vulkan ICD investigation, and physical audio/input playtesting remain open. |

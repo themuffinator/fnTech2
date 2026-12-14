@@ -213,6 +213,21 @@ def test_hexen2_profile_and_runtime_isolation() -> None:
     assert "H2_CL_ParseServerSubMessage" in cl_parse_c
 
 
+def test_qw_profile_and_runtime_isolation() -> None:
+    profile_cpp = (ROOT / "src/common/game_profile.cpp").read_text(encoding="utf-8")
+    files_c = (ROOT / "src/common/files.c").read_text(encoding="utf-8")
+    qw_common_c = (ROOT / "src/q1/qw_common.c").read_text(encoding="utf-8")
+    q1_sv_main_c = (ROOT / "src/q1/q1_sv_main.c").read_text(encoding="utf-8")
+    q1_cl_main_c = (ROOT / "src/q1/q1_cl_main.c").read_text(encoding="utf-8")
+    assert "FNTECH2_PROFILE_QW" in profile_cpp
+    assert "FNTECH2_MODULE_ABI_QUAKEC_QW" in profile_cpp
+    assert "QW_BlockSequenceCRCByte" in qw_common_c
+    assert "0x78,0xd2,0x94,0xe3" in qw_common_c
+    assert "QW_SV_Frame" in q1_sv_main_c
+    assert "QW_CL_Frame" in q1_cl_main_c
+    assert "Com_GameIsQW()" in files_c
+
+
 def test_kpf_mounts_below_base_game_dir_lifo() -> None:
     files_c = (ROOT / "src/common/files.c").read_text(encoding="utf-8")
     fn = files_c.split("static void setup_base_paths(", 1)[1].split("\n}\n", 1)[0]

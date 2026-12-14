@@ -1,7 +1,7 @@
 # Games Guide
 
-Every build of fnTech2 includes all twenty registered id Tech 2 profiles
-spanning seventeen titles (`q1`, `q1re`, `hexen2`, `q2`, `q2-demo`, `q2-test`,
+Every build of fnTech2 includes all twenty-one registered id Tech 2 profiles
+spanning eighteen titles (`q1`, `q1re`, `qw`, `hexen2`, `q2`, `q2-demo`, `q2-test`,
 `q2re`, `kmq2`, `sin`, `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`,
 `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, and `ufoai`) and, when
 built with Vulkan headers (`-Dvulkan=auto`, enabled by default when available),
@@ -17,7 +17,7 @@ and launch installed copies through the standalone
 game.
 
 **Full unified compatibility across the `1.0` core milestone and the complete
-twenty-profile catalog is not yet complete** (`q2-test` has met all four of
+twenty-one-profile catalog is not yet complete** (`q2-test` has met all four of
 its compatibility gates on Windows x86 and `q2re` has passed `6 / 8` gates on
 Windows x64, while every other profile still carries open or partial gates) —
 see the [compatibility ledger](fntech2/COMPATIBILITY.md) for the exact evidence
@@ -29,6 +29,7 @@ behind each gate.
 | --- | --- | --- | --- | --- |
 | Quake | `q1` | `id1` | Architecture-neutral QuakeC v6/v7 + CSQC VM (x64 / x86 / Linux / macOS) | [Quake (`q1`)](#quake-q1) |
 | Quake | `q1re` | `id1` | Architecture-neutral QuakeC VM + `QuakeEX.kpf` (x64 / x86 / Linux / macOS) | [Quake Rerelease (`q1re`)](#quake-rerelease-q1re) |
+| Quake | `qw` | `id1` (`qw/` layered) | Architecture-neutral `qwprogs.dat` QuakeC VM, Protocol `28` (x64 / x86 / Linux / macOS) | [QuakeWorld (`qw`)](#quakeworld-qw) |
 | Quake | `hexen2` | `data1` | Architecture-neutral HexenC v6 VM (x64 / x86 / Linux / macOS) | [Hexen II (`hexen2`)](#hexen-ii-hexen2) |
 | Quake II | `q2` | `baseq2` | Native classic API v1/v2/v3 (`gamex86.dll` Win32 x86; native `.so`/`.dylib` on POSIX) | [Quake II (`q2`)](#quake-ii-q2) |
 | Quake II | `q2-demo` | `baseq2` | Native classic demo API (`gamex86.dll` Win32 x86) | [Quake II Demo (`q2-demo`)](#quake-ii-demo-q2-demo) |
@@ -115,6 +116,35 @@ behind each gate.
   `mg1` (`start`) live switching, OGG soundtrack playback, and live-toggleable
   `r_q1_md5` MD5 ↔ MDL rendering on both OpenGL and Vulkan are live-verified.
   Full campaign playthroughs remain open in the ledger.
+
+## QuakeWorld (`qw`)
+
+- **Canonical key**: `qw` (aliases: `quakeworld`, `qworld`, `qwcl`, `qwsv`)
+- **Base directory**: `id1` with `qw/` layered on top (`homedir/qw` > `basedir/qw` > `homedir/id1` > `basedir/id1`; optional QW mods such as `fortress`, `ktx`, `ktpro`, `arena`, and `ctf` stack above `qw/` via `-game <mod>` or `+set game <mod>`)
+- **Scope**: id Software's internet multiplayer Quake expansion (**QuakeWorld**
+  Protocol `28`, UDP `27500`), running on user-supplied Quake `id1/pak0.pak` +
+  `pak1.pak` and `qw/qwprogs.dat` (with `progs.dat` fallback). Includes client-side
+  `QW_PlayerMove` prediction (ground, 18-unit steps, edge friction, `+270` jump,
+  canonical QW air acceleration, waterjump, spectator fly), delta-compressed
+  entities & 48-bit `svc_nails`, `QW_BlockSequenceCRCByte` proxy checksums,
+  BSP29 MD4 `sv_mapcheck` checksums, 16-bit `pmodel`/`emodel` CRCs, custom 8-bit
+  `.pcx` player skins with shirt/pants translation, sandboxed `svc_download`,
+  QuakeWorld Rankings scoreboard (`ping`, `pl`, `time`, `frags`, `team`, `name`,
+  spectators), `slist` OOB `status` queries, `.qwd` demo recording/playback with
+  interactive scrubber controls, `.mvd` playback, and OpenGL + native Vulkan
+  rendering with OpenAL Soft audio.
+- **Module boundary**: Architecture-neutral 64-bit-safe QuakeC VM supporting
+  `qwprogs.dat` (`CRC 54730`, dynamic entity field remapping, `newmis`, spectator
+  callbacks, and QW builtins `#0..#82`) identically across Windows x64, Windows
+  x86, Linux, and macOS.
+- **Current status**: Playable on both Windows x64 (`win64-dev`) and Windows
+  x86 (`win32-dev`). Dedicated `dm4`/`dm6` servers, Win64 OpenGL & Vulkan +
+  Win32 OpenGL parity, live UDP `27500` teamplay, `.qwd` record/playback
+  round-trip + corrupt `.qwd` rejection, launcher companion discovery, and
+  **live bidirectional Protocol `28` peer interoperability** against both
+  **FTEQW64** and **ezQuake** are verified. Real tournament `.mvd` playback,
+  major QW mod packs (`fortress`/`ktx`), retail 1998 `qwsv`/`glqwcl` interop,
+  and physical audio/input checks remain open in the ledger.
 
 ## Hexen II (`hexen2`)
 

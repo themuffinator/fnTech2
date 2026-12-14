@@ -803,12 +803,21 @@ void Q1_Menu_Open(int menu_id)
         Q1_SList_SetConsolePrint(false);
         Q1_SList_Refresh(true, false);
     } else if (m_state == Q1_M_SETUP) {
-        cvar_t *nm = Cvar_FindVar("_cl_name");
-        cvar_t *co = Cvar_FindVar("_cl_color");
-        Q_strlcpy(m_setup_name, (nm && nm->string[0]) ? nm->string : "player", sizeof(m_setup_name));
-        int c = co ? co->integer : 0;
-        m_setup_top = (c >> 4) & 15;
-        m_setup_bottom = c & 15;
+        if (Com_GameIsQW()) {
+            cvar_t *nm = Cvar_FindVar("name");
+            cvar_t *tc = Cvar_FindVar("topcolor");
+            cvar_t *bc = Cvar_FindVar("bottomcolor");
+            Q_strlcpy(m_setup_name, (nm && nm->string[0]) ? nm->string : "player", sizeof(m_setup_name));
+            m_setup_top = tc ? Q_clip(tc->integer, 0, 13) : 0;
+            m_setup_bottom = bc ? Q_clip(bc->integer, 0, 13) : 0;
+        } else {
+            cvar_t *nm = Cvar_FindVar("_cl_name");
+            cvar_t *co = Cvar_FindVar("_cl_color");
+            Q_strlcpy(m_setup_name, (nm && nm->string[0]) ? nm->string : "player", sizeof(m_setup_name));
+            int c = co ? co->integer : 0;
+            m_setup_top = (c >> 4) & 15;
+            m_setup_bottom = c & 15;
+        }
     }
 
     Key_SetDest((Key_GetDest() & ~KEY_CONSOLE) | KEY_MENU);
@@ -1601,7 +1610,7 @@ void Q1_Menu_KeyEvent(int key, bool down)
             int dir = (key == K_RIGHTARROW) ? 1 : -1;
             S_StartLocalSound("misc/menu3.wav");
             if (m_newmp_cursor == 0) {
-                m_mp_maxplayers = Q_clip(m_mp_maxplayers + dir, 2, 16);
+                m_mp_maxplayers = Q_clip(m_mp_maxplayers + dir, 2, Com_GameIsQW() ? 32 : 16);
             } else if (m_newmp_cursor == 1) {
                 int n = (int)q_countof(m_mp_maps);
                 m_mp_map_idx = (m_mp_map_idx + n + dir) % n;
@@ -1609,8 +1618,13 @@ void Q1_Menu_KeyEvent(int key, bool down)
         } else if (key == K_ENTER || key == K_KP_ENTER) {
             char cmd[128];
             Q1_Menu_Close();
-            Q_snprintf(cmd, sizeof(cmd), "disconnect\ndeathmatch 1\nmaxplayers %d\nlisten 1\nmap %s\n",
-                       m_mp_maxplayers, m_mp_maps[m_mp_map_idx]);
+            if (Com_GameIsQW()) {
+                Q_snprintf(cmd, sizeof(cmd), "disconnect\ndeathmatch 1\nmaxclients %d\nmap %s\n",
+                           m_mp_maxplayers, m_mp_maps[m_mp_map_idx]);
+            } else {
+                Q_snprintf(cmd, sizeof(cmd), "disconnect\ndeathmatch 1\nmaxplayers %d\nlisten 1\nmap %s\n",
+                           m_mp_maxplayers, m_mp_maps[m_mp_map_idx]);
+            }
             Cbuf_AddText(&cmd_buffer, cmd);
         }
         break;

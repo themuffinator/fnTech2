@@ -233,6 +233,7 @@ void Q1_SV_SetIdealPitch(void);
 
 /* Physics & monster navigation */
 void Q1_SV_Physics(void);
+void Q1_SV_Physics_TossSingle(q1_edict_t *ent, double dt);
 bool Q1_SV_CheckBottom(q1_edict_t *ent);
 bool Q1_SV_movestep(q1_edict_t *ent, const vec3_t move, bool relink);
 void Q1_SV_MoveToGoal(void);

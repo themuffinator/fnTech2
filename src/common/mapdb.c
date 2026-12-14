@@ -1106,6 +1106,21 @@ static void MapDB_PopulateClassicFallback(void)
 		Com_DPrintf("Loaded Anachronox mapdb fallback (%zu maps)\n", mapdb.num_maps);
 		return;
 	}
+	if (profile_id == FNTECH2_PROFILE_QW) {
+		static const classic_mapdb_entry_t qw_maps[] = {
+			{ "dm4",   "The Bad Place",               1 },
+			{ "dm6",   "The Dark Zone",               2 },
+			{ "dm2",   "Claustrophobopolis",          3 },
+			{ "dm3",   "The Abandoned Base",          4 },
+			{ "dm1",   "Place of Two Deaths",         5 },
+			{ "dm5",   "The Cistern",                 6 },
+			{ "start", "Introduction",                7 },
+			{ "e1m1",  "The Slipgate Complex",        8 },
+		};
+		MapDB_PopulateStandaloneMapsFallback("qw", "QuakeWorld", "QW",
+		                                     qw_maps, q_countof(qw_maps), "deathmatch 1 ; map dm4");
+		return;
+	}
 	if (profile_id == FNTECH2_PROFILE_HEXEN2) {
 		static const classic_mapdb_entry_t h2_hubs[] = {
 			{ "demo1",    "Hub 1: Blackmarsh",             1 },

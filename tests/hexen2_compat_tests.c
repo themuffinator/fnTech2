@@ -61,6 +61,10 @@ static cvar_t  g_fs_game_cvar = { .name = "game", .string = g_fs_game_str };
 cvar_t        *fs_game = &g_fs_game_cvar;
 
 bool Com_GameIsHexen2(void) { return g_is_hexen2; }
+bool Com_GameIsQW(void) { return false; }
+void QW_SV_Listen(bool enable, int port) { (void)enable; (void)port; }
+q1_builtin_t qw_pr_builtins[1] = { NULL };
+const int qw_pr_numbuiltins = 1;
 
 q1_server_static_t q1_svs;
 q1_server_t        q1_sv;

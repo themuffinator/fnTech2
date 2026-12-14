@@ -1360,7 +1360,13 @@ void Qcommon_Init(int argc, char **argv)
             // UFO:AI runs its own main menu / campaign / server flow on startup.
         } else if (Com_GameUsesQ1Runtime()) {
             if (!COM_DEDICATED) {
-                if (Com_GameIsHexen2() && FS_FileExists("hexen.rc")) {
+                if (Com_GameIsQW()) {
+                    /* QuakeWorld opens straight to menu/console (never auto-loops NQ demo1.dem). */
+                    if (FS_FileExists("qw.rc")) {
+                        Cbuf_AddText(&cmd_buffer, "exec qw.rc\n");
+                        Cbuf_Execute(&cmd_buffer);
+                    }
+                } else if (Com_GameIsHexen2() && FS_FileExists("hexen.rc")) {
                     Cbuf_AddText(&cmd_buffer, "exec hexen.rc\n");
                     Cbuf_Execute(&cmd_buffer);
                 } else if (FS_FileExists("quake.rc")) {
@@ -1406,8 +1412,11 @@ void Qcommon_Init(int argc, char **argv)
             // UFO:AI server manages TCP stream protocol 18 listening sockets itself.
         } else if (Com_GameUsesQ1Runtime()) {
             cvar_t *q1port = Cvar_FindVar("port");
-            int def_port = Com_GameIsHexen2() ? 26900 : Q1_DEFAULT_PORT;
-            Q1_NET_Listen(true, q1port ? q1port->integer : def_port);
+            if ((!q1port || q1port->integer <= 0) && Com_GameIsQW()) {
+                q1port = Cvar_FindVar("net_port");
+            }
+            int def_port = Com_GameIsQW() ? 27500 : (Com_GameIsHexen2() ? 26900 : Q1_DEFAULT_PORT);
+            Q1_NET_Listen(true, (q1port && q1port->integer > 0) ? q1port->integer : def_port);
         } else {
             NET_Config(NET_SERVER);
         }

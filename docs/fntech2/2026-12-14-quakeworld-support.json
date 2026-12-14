@@ -1,0 +1,100 @@
+{
+  "record": "2026-12-14-quakeworld-support",
+  "schema_version": 1,
+  "date": "2026-12-14",
+  "profile_key": "qw",
+  "profile_aliases": ["quakeworld", "qworld", "qwcl", "qwsv"],
+  "title_id": "FNTECH2_TITLE_QUAKEWORLD",
+  "catalog_profiles": 21,
+  "catalog_titles": 19,
+  "base_commit": "a5ea2f4eb1aff6142ec6908be70d5eda82695304",
+  "q2proto_commit": "17cdce41baa1032dee9e79cfe2f110a90f7b13e8",
+  "host": {
+    "os": "Windows 11",
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "toolchains": [
+      "MSVC 19.50.35724 (VS 18 Insiders, x64)",
+      "MSVC 19.44.35222 (VS 2022 Community, x86)"
+    ],
+    "architectures_built": ["x86_64", "x86"]
+  },
+  "automated_tests": {
+    "win64_meson_passed": 34,
+    "win64_meson_total": 34,
+    "win32_meson_passed": 34,
+    "win32_meson_total": 34,
+    "qw_compat_tests": "pass",
+    "game_profile_tests": "pass",
+    "launcher_core_tests": "pass",
+    "core_features_tests": "pass",
+    "test_qw_profile_and_runtime_isolation": "pass"
+  },
+  "live_verification": {
+    "win64_dedicated_dm4": {
+      "status": "pass",
+      "udp_port": 27500,
+      "progs": "qwprogs.dat (CRC 54730)",
+      "checksum": 326737183,
+      "checksum2": 2624578751
+    },
+    "win32_dedicated_dm6": {
+      "status": "pass",
+      "udp_port": 27500,
+      "progs": "qwprogs.dat (CRC 54730)",
+      "checksum": 247150701,
+      "checksum2": 1376311851
+    },
+    "rendering": {
+      "win64_opengl_dm4": "pass",
+      "win64_vulkan_dm4": "pass",
+      "win32_opengl_dm6": "pass",
+      "win32_vulkan_dm6": "timeout_unrelated_host_icd",
+      "qw_scoreboard_gl_vk": "pass"
+    },
+    "udp_self_play": {
+      "status": "pass",
+      "port": 27500,
+      "map": "dm4",
+      "teamplay": 1,
+      "chat_verified": true
+    },
+    "demos": {
+      "qwd_record_bytes": 9350,
+      "qwd_playback": "pass",
+      "corrupt_qwd_rejection": "pass"
+    },
+    "bidirectional_peer_interop": {
+      "direction_a_fntech2_vk_to_fteqw64_server": {
+        "status": "pass",
+        "port": 27501,
+        "map": "dm4",
+        "pmodel_crc16": 33168,
+        "emodel_crc16": 6967,
+        "warnings": 0
+      },
+      "direction_b1_ezquake_to_fntech2_ded": {
+        "status": "pass",
+        "port": 27502,
+        "map": "dm4",
+        "spawned": true
+      },
+      "direction_b2_fteqw64_to_fntech2_ded": {
+        "status": "pass",
+        "port": 27503,
+        "map": "dm4",
+        "spawned": true
+      }
+    },
+    "sibling_non_regression": {
+      "q1_win64": "pass",
+      "q2_win32": "pass",
+      "q2_test_win32": "pass",
+      "q2re_win64": "pass"
+    }
+  },
+  "remaining_gaps": [
+    "Real tournament .mvd demo playback and major QW mods (TeamFortress, KTX, Rocket Arena) live verification",
+    "Direct 1998 retail qwsv.exe / glqwcl.exe interop alongside verified ezQuake and FTEQW64 Protocol 28 peers",
+    "Extended multiplayer combat playtesting, custom .pcx skin UDP download round-trip, and physical audio/input checks"
+  ]
+}

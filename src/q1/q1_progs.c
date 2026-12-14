@@ -14,6 +14,7 @@ version.
 
 #include "q1/q1_progs.h"
 #include "q1/h2_defs.h"
+#include "q1/qw_defs.h"
 #include "q1/q1_server.h"
 #include "common/common.h"
 #include "common/crc.h"
@@ -416,6 +417,8 @@ void Q1_PR_Shutdown(void)
     q1_pr.ofs_modelflags = -1;
     q1_pr.ofs_pitch_speed = -1;
     q1_pr.ofs_weaponskin = -1;
+    q1_pr.ofs_maxspeed = -1;
+    q1_pr.ofs_lastruntime = -1;
     memset(&q1_pr.h2_g, -1, sizeof(q1_pr.h2_g));
     q1_pr.h2_g.fn_ClassChangeWeapon = 0;
     q1_pr.h2_g.fn_ClientReEnter = 0;
@@ -790,7 +793,7 @@ static void H2_PR_BindSymbols(void)
 
 void Q1_PR_SyncH2GlobalsIn(void)
 {
-    if (!q1_pr.is_hexen2 || !q1_pr.globals || !q1_pr.progs) return;
+    if ((!q1_pr.is_hexen2 && !q1_pr.is_qw) || !q1_pr.globals || !q1_pr.progs) return;
     const int n = q1_pr.progs->numglobals;
     const q1_globalvars_t *s = &q1_pr.h2_shadow_globals;
     const h2_global_ofs_t *g = &q1_pr.h2_g;
@@ -806,6 +809,7 @@ void Q1_PR_SyncH2GlobalsIn(void)
     H2_IN_I(g->world, s->world);
     H2_IN_F(g->time, s->time);
     H2_IN_F(g->frametime, s->frametime);
+    H2_IN_I(g->newmis, q1_pr.qw_newmis);
     H2_IN_F(g->force_retouch, s->force_retouch);
     H2_IN_I(g->mapname, s->mapname);
     H2_IN_F(g->deathmatch, s->deathmatch);
@@ -841,7 +845,7 @@ void Q1_PR_SyncH2GlobalsIn(void)
 
 void Q1_PR_SyncH2GlobalsOut(void)
 {
-    if (!q1_pr.is_hexen2 || !q1_pr.globals || !q1_pr.progs) return;
+    if ((!q1_pr.is_hexen2 && !q1_pr.is_qw) || !q1_pr.globals || !q1_pr.progs) return;
     const int n = q1_pr.progs->numglobals;
     q1_globalvars_t *s = &q1_pr.h2_shadow_globals;
     const h2_global_ofs_t *g = &q1_pr.h2_g;
@@ -857,6 +861,7 @@ void Q1_PR_SyncH2GlobalsOut(void)
     H2_OUT_I(g->world, s->world);
     H2_OUT_F(g->time, s->time);
     H2_OUT_F(g->frametime, s->frametime);
+    H2_OUT_I(g->newmis, q1_pr.qw_newmis);
     H2_OUT_F(g->force_retouch, s->force_retouch);
     H2_OUT_I(g->mapname, s->mapname);
     H2_OUT_F(g->deathmatch, s->deathmatch);
@@ -994,6 +999,9 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
                            hdr->crc == H2_PROGHEADER_CRC_111 ||
                            hdr->crc == H2_PROGHEADER_CRC_MP ||
                            hdr->crc == H2_PROGHEADER_CRC_103;
+    const bool is_qw = !is_hexen2 &&
+                       (hdr->crc == (int32_t)QW_PROGHEADER_CRC ||
+                        (Com_GameIsQW() && hdr->crc != Q1_PROGHEADER_CRC));
 
     if (is_hexen2) {
         if (hdr->crc != H2_PROGHEADER_CRC_111 &&
@@ -1001,6 +1009,11 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
             hdr->crc != H2_PROGHEADER_CRC_103) {
             Com_WPrintf("Q1_PR_LoadProgs: Hexen II progs.dat CRC %d differs from standard 38488/26905/14046 (continuing)\n",
                         hdr->crc);
+        }
+    } else if (is_qw) {
+        if (hdr->crc != (int32_t)QW_PROGHEADER_CRC) {
+            Com_WPrintf("Q1_PR_LoadProgs: QuakeWorld qwprogs.dat CRC %d differs from standard %u (continuing)\n",
+                        hdr->crc, QW_PROGHEADER_CRC);
         }
     } else if (hdr->crc != Q1_PROGHEADER_CRC) {
         Com_WPrintf("Q1_PR_LoadProgs: progs.dat header CRC %d differs from standard %d (continuing)\n",
@@ -1021,8 +1034,9 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
         return false;
     }
 
-    if (hdr->numglobals < (is_hexen2 ? 32 : (int32_t)(sizeof(q1_globalvars_t) / 4)) ||
-        hdr->entityfields < (is_hexen2 ? 16 : (int32_t)(sizeof(q1_entvars_t) / 4)) ||
+    const bool relaxed_layout = is_hexen2 || is_qw;
+    if (hdr->numglobals < (relaxed_layout ? 32 : (int32_t)(sizeof(q1_globalvars_t) / 4)) ||
+        hdr->entityfields < (relaxed_layout ? 16 : (int32_t)(sizeof(q1_entvars_t) / 4)) ||
         hdr->entityfields > 16384 ||
         hdr->numfunctions < 1 || hdr->numstatements < 1) {
         Com_EPrintf("Q1_PR_LoadProgs: invalid global/entity field counts\n");
@@ -1105,6 +1119,7 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
     q1_pr.crc = crc;
     q1_pr.is_32bit = is_32bit;
     q1_pr.is_hexen2 = is_hexen2;
+    q1_pr.is_qw = is_qw;
     q1_pr.functions = (q1_dfunction_t *)(copy + hdr->ofs_functions);
     q1_pr.strings = (char *)(copy + hdr->ofs_strings);
     q1_pr.strings_size = hdr->numstrings;
@@ -1156,6 +1171,11 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
         }
         H2_PR_RemapFields();
         H2_PR_BindSymbols();
+    } else if (is_qw) {
+        // Remap QuakeWorld qwprogs.dat entity fields (shifting lastruntime out of canonical q1_entvars_t)
+        // and bind qw_globalvars_t shadow sync so all shared Q1 physics/world/builtins work natively.
+        H2_PR_RemapFields();
+        H2_PR_BindSymbols();
     }
 
     // Validate whether all statement non-jump operand indices are within [0, numglobals)
@@ -1191,6 +1211,8 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
     q1_ddef32_t *f_modelflags = Q1_ED_FindField("modelflags");
     q1_ddef32_t *f_pitch_spd  = Q1_ED_FindField("pitch_speed");
     q1_ddef32_t *f_weaponskin = Q1_ED_FindField("weaponskin");
+    q1_ddef32_t *f_maxspeed   = Q1_ED_FindField("maxspeed");
+    q1_ddef32_t *f_lastrun    = Q1_ED_FindField("lastruntime");
     q1_pr.ofs_alpha      = f_alpha      ? (int)f_alpha->ofs      : -1;
     q1_pr.ofs_scale      = f_scale      ? (int)f_scale->ofs      : -1;
     q1_pr.ofs_items2     = f_items2     ? (int)f_items2->ofs     : -1;
@@ -1201,9 +1223,14 @@ bool Q1_PR_LoadProgsFromMemory(const byte *raw, size_t len)
     q1_pr.ofs_modelflags = f_modelflags ? (int)f_modelflags->ofs : -1;
     q1_pr.ofs_pitch_speed = f_pitch_spd ? (int)f_pitch_spd->ofs  : -1;
     q1_pr.ofs_weaponskin = f_weaponskin ? (int)f_weaponskin->ofs : -1;
+    q1_pr.ofs_maxspeed   = f_maxspeed   ? (int)f_maxspeed->ofs   : -1;
+    q1_pr.ofs_lastruntime = f_lastrun   ? (int)f_lastrun->ofs    : -1;
 
     q1_dfunction_t *fn_pcc = Q1_ED_FindFunction("SV_ParseClientCommand");
     q1_pr.fn_SV_ParseClientCommand = fn_pcc ? (q1_func_t)(fn_pcc - q1_pr.functions) : 0;
+    q1_pr.fn_SpectatorConnect      = H2_FindFuncIdx("SpectatorConnect");
+    q1_pr.fn_SpectatorThink        = H2_FindFuncIdx("SpectatorThink");
+    q1_pr.fn_SpectatorDisconnect   = H2_FindFuncIdx("SpectatorDisconnect");
 
     Com_DPrintf("Q1_PR_LoadProgs: loaded v%d%s (%d stmts, %d funcs, %d globals, %d entityfields, edict=%d B)\n",
                 hdr->version, is_32bit ? " (32-bit)" : "",
@@ -1434,7 +1461,7 @@ const char *Q1_ED_ParseGlobals(const char *data)
             Com_Error(ERR_DROP, "Q1_ED_ParseGlobals: EOF without closing brace");
         }
         if (token[0] == '}') {
-            if (q1_pr.is_hexen2) {
+            if (q1_pr.is_hexen2 || q1_pr.is_qw) {
                 Q1_PR_SyncH2GlobalsOut();
             }
             return data;
@@ -1628,7 +1655,7 @@ static const char *Q1_PR_UglyValueString(int type, const q1_eval_t *val, char *b
 void Q1_ED_WriteGlobals(qhandle_t f)
 {
     char valbuf[512];
-    if (q1_pr.is_hexen2) {
+    if (q1_pr.is_hexen2 || q1_pr.is_qw) {
         Q1_PR_SyncH2GlobalsIn();
     }
     FS_FPrintf(f, "{\n");
@@ -1823,7 +1850,7 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
         Q1_PR_RunError("NULL or invalid function %d", fnum);
     }
 
-    if (q1_pr.is_hexen2) {
+    if (q1_pr.is_hexen2 || q1_pr.is_qw) {
         Q1_PR_SyncH2GlobalsIn();
     }
 
@@ -2149,6 +2176,23 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
                     } else {
                         h2_pr_builtins[builtin_idx]();
                     }
+                } else if (q1_pr.is_qw || Com_GameIsQW()) {
+                    q1_builtin_t fn = (builtin_idx >= 0 && builtin_idx < qw_pr_numbuiltins)
+                                          ? qw_pr_builtins[builtin_idx]
+                                          : NULL;
+                    if (!fn) {
+                        fn = Q1_PR_GetCoreBuiltin(builtin_idx);
+                    }
+                    if (!fn) {
+                        Q1_PR_RunError("Bad QuakeWorld builtin call number %d", builtin_idx);
+                    }
+                    if (q1_pr.is_qw && H2_BuiltinNeedsGlobalSync(builtin_idx)) {
+                        Q1_PR_SyncH2GlobalsOut();
+                        fn();
+                        Q1_PR_SyncH2GlobalsIn();
+                    } else {
+                        fn();
+                    }
                 } else {
                     if (builtin_idx >= q1_pr_numbuiltins || !q1_pr_builtins[builtin_idx]) {
                         Q1_PR_RunError("Bad builtin call number %d", builtin_idx);
@@ -2179,7 +2223,7 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
             local_profile = 0;
             s = Q1_PR_LeaveFunction();
             if (q1_pr.depth == exitdepth) {
-                if (q1_pr.is_hexen2) {
+                if (q1_pr.is_hexen2 || q1_pr.is_qw) {
                     Q1_PR_SyncH2GlobalsOut();
                 }
                 return;
@@ -2188,10 +2232,11 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
         }
 
         case Q1_OP_STATE: {
-            int32_t self_ofs = q1_pr.is_hexen2 && q1_pr.h2_g.self >= 0
+            const bool use_shadow = q1_pr.is_hexen2 || q1_pr.is_qw;
+            int32_t self_ofs = use_shadow && q1_pr.h2_g.self >= 0
                                    ? ((int32_t *)q1_pr.globals)[q1_pr.h2_g.self]
                                    : q1_pr.global_struct->self;
-            float cur_time = q1_pr.is_hexen2 && q1_pr.h2_g.time >= 0
+            float cur_time = use_shadow && q1_pr.h2_g.time >= 0
                                  ? q1_pr.globals[q1_pr.h2_g.time]
                                  : q1_pr.global_struct->time;
             q1_edict_t *ed = Q1_PROG_TO_EDICT(self_ofs);
@@ -2333,7 +2378,7 @@ void Q1_PR_ExecuteProgram(q1_func_t fnum)
         }
         case Q1_OP_THINKTIME: {
             q1_edict_t *ed = Q1_PROG_TO_EDICT(a->edict);
-            float cur_time = q1_pr.is_hexen2 && q1_pr.h2_g.time >= 0
+            float cur_time = (q1_pr.is_hexen2 || q1_pr.is_qw) && q1_pr.h2_g.time >= 0
                                  ? q1_pr.globals[q1_pr.h2_g.time]
                                  : q1_pr.global_struct->time;
             ed->v.nextthink = cur_time + b->_float;

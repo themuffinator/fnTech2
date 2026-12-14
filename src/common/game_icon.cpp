@@ -56,6 +56,7 @@ enum class EmblemKind {
     UfoAI,
     Q1,
     Q1RE,
+    QW,
     SoF,
     Hexen2,
     Kmq2
@@ -91,6 +92,7 @@ EmblemKind EmblemKindForProfile(const fntech2_game_profile_t *profile)
     case FNTECH2_PROFILE_UFOAI:       return EmblemKind::UfoAI;
     case FNTECH2_PROFILE_Q1:          return EmblemKind::Q1;
     case FNTECH2_PROFILE_Q1RE:        return EmblemKind::Q1RE;
+    case FNTECH2_PROFILE_QW:          return EmblemKind::QW;
     case FNTECH2_PROFILE_SOF:         return EmblemKind::SoF;
     case FNTECH2_PROFILE_HEXEN2:      return EmblemKind::Hexen2;
     case FNTECH2_PROFILE_KMQ2:        return EmblemKind::Kmq2;
@@ -227,6 +229,13 @@ PaletteColors GetPalette(EmblemKind kind)
         p.accent  = { 0.86f, 0.55f, 0.22f, 1.0f };
         p.accent2 = { 0.96f, 0.82f, 0.48f, 1.0f };
         p.rim     = { 0.52f, 0.78f, 0.96f, 0.58f };
+        break;
+    case EmblemKind::QW:
+        p.bgTop   = { 0.10f, 0.16f, 0.26f, 1.0f };
+        p.bgBot   = { 0.04f, 0.07f, 0.13f, 1.0f };
+        p.accent  = { 0.28f, 0.72f, 0.96f, 1.0f };
+        p.accent2 = { 0.96f, 0.66f, 0.22f, 1.0f };
+        p.rim     = { 0.28f, 0.72f, 0.96f, 0.62f };
         break;
     case EmblemKind::SoF:
         p.bgTop   = { 0.17f, 0.19f, 0.15f, 1.0f };
@@ -552,6 +561,25 @@ Color SampleEmblem(EmblemKind kind, float u, float v, float aa)
         out = Blend(out, { accent.r, accent.g, accent.b, SmoothAlpha(reticle, aa) });
         const float centerDot = SdCircle(u, v, 0.0f, 0.08f, 0.055f);
         out = Blend(out, { accent2.r, accent2.g, accent2.b, SmoothAlpha(centerDot, aa) });
+    } else if (kind == EmblemKind::QW) {
+        // QuakeWorld emblem: glowing globe meridians + iconic amber Quake nail
+        const float globeRing = std::fabs(SdCircle(u, v, 0.0f, -0.02f, 0.54f)) - 0.042f;
+        const float equator = SdSegment(u, v, -0.52f, -0.02f, 0.52f, -0.02f, 0.024f);
+        const float meridianL = std::fabs(SdCircle(u - 0.30f, v, 0.0f, -0.02f, 0.58f)) - 0.022f;
+        const float meridianR = std::fabs(SdCircle(u + 0.30f, v, 0.0f, -0.02f, 0.58f)) - 0.022f;
+        const float insideGlobe = SdCircle(u, v, 0.0f, -0.02f, 0.54f);
+        float globe = globeRing;
+        if (insideGlobe < 0.02f) {
+            globe = std::min({ globe, equator, meridianL, meridianR });
+        }
+        out = Blend(out, { accent.r, accent.g, accent.b, 0.85f * SmoothAlpha(globe, aa) });
+        const float arc = std::fabs(SdCircle(u, v, 0.0f, -0.08f, 0.40f)) - 0.068f;
+        if (!(v < -0.26f && std::fabs(u) < 0.24f)) {
+            out = Blend(out, { accent2.r, accent2.g, accent2.b, SmoothAlpha(arc, aa) });
+        }
+        const float nail = SdSegment(u, v, 0.0f, -0.32f, 0.0f, 0.56f, 0.068f);
+        const float tip  = SdSegment(u, v, 0.0f,  0.46f, 0.0f, 0.64f, 0.036f);
+        out = Blend(out, { accent2.r, accent2.g, accent2.b, SmoothAlpha(std::min(nail, tip), aa) });
     } else if (kind == EmblemKind::Hexen2) {
         // Stylized medieval Serpent Rider "H2" crest: gothic twin pillars + cross-trident + crimson diamond
         const float shieldRing = std::fabs(SdCircle(u, v, 0.0f, 0.0f, 0.60f)) - 0.045f;
@@ -715,6 +743,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     static const char *const kQ2RECandidates[] = { "quake2ex_steam.exe", "quake2ex_gog.exe", "quake2ex_ms.exe", "quake2ex.exe", NULL };
     static const char *const kQ1Candidates[] = { "winquake.exe", "glquake.exe", "quake.ico", NULL };
     static const char *const kQ1RECandidates[] = { "Quake_x64_steam.exe", "Quake_x64_gog.exe", "Quake_x64_ms.exe", "quake_x64.exe", NULL };
+    static const char *const kQWCandidates[] = { "qwcl2.ico", "glqwcl.exe", "qwcl.exe", "ezquake.exe", "fteqw64.exe", "quake.ico", NULL };
     static const char *const kHexen2Candidates[] = { "h2.exe", "glh2.exe", "hexen2.exe", "h2mp.exe", "glh2mp.exe", "hexen2.ico", NULL };
     static const char *const kGBCandidates[] = { "gravitybone.exe", "kmquake2.exe", NULL };
     static const char *const kTFOLCandidates[] = { "thirtyflightsofloving.exe", "kmquake2.exe", NULL };
@@ -735,6 +764,7 @@ bool TryLoadInstallIconRGBA(const fntech2_game_profile_t *profile, const char *i
     case FNTECH2_PROFILE_Q2RE:        candidates = kQ2RECandidates; break;
     case FNTECH2_PROFILE_Q1:          candidates = kQ1Candidates; break;
     case FNTECH2_PROFILE_Q1RE:        candidates = kQ1RECandidates; break;
+    case FNTECH2_PROFILE_QW:          candidates = kQWCandidates; break;
     case FNTECH2_PROFILE_HEXEN2:      candidates = kHexen2Candidates; break;
     case FNTECH2_PROFILE_GRAVITYBONE: candidates = kGBCandidates; break;
     case FNTECH2_PROFILE_TFOL:        candidates = kTFOLCandidates; break;

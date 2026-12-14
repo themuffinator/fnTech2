@@ -14,8 +14,10 @@ version.
 
 #include "q1/q1_slist.h"
 #include "q1/q1_net.h"
+#include "q1/qw_defs.h"
 #include "common/common.h"
 #include "common/cvar.h"
+#include "common/game_profile.h"
 #include "common/intreadwrite.h"
 #include "common/sizebuf.h"
 #include "system/system.h"
@@ -227,12 +229,63 @@ static void Q1_SL_AddOrUpdate(const q1_slist_entry_t *entry)
 static void Q1_SL_SendServerInfoToAddr(const struct sockaddr_in *dst)
 {
     if (q1_sl_sock == Q1_SL_INVALID_SOCK || !dst) return;
+    if (Com_GameIsQW()) {
+        static const char qw_status[] = "\xff\xff\xff\xffstatus\n";
+        sendto(q1_sl_sock, qw_status, (int)(sizeof(qw_status) - 1), 0,
+               (const struct sockaddr *)dst, sizeof(*dst));
+        return;
+    }
     byte req[32];
     size_t req_len = Q1_SList_BuildServerInfoRequest(req, sizeof(req));
     if (req_len > 0) {
         sendto(q1_sl_sock, (const char *)req, (int)req_len, 0,
                (const struct sockaddr *)dst, sizeof(*dst));
     }
+}
+
+static bool QW_SList_ParseStatusReply(const byte *data, size_t len,
+                                      const char *sender_addr, int ping_ms,
+                                      q1_slist_entry_t *out_entry)
+{
+    if (!data || len < 6 || !out_entry) return false;
+    if (data[0] != 0xff || data[1] != 0xff || data[2] != 0xff || data[3] != 0xff ||
+        data[4] != (byte)QW_A2C_PRINT) {
+        return false;
+    }
+    char body[1400];
+    size_t n = min(len - 5u, sizeof(body) - 1u);
+    memcpy(body, data + 5, n);
+    body[n] = '\0';
+
+    char *nl = strchr(body, '\n');
+    int players = 0;
+    if (nl) {
+        *nl++ = '\0';
+        const char *p = nl;
+        while (*p) {
+            while (*p == '\r' || *p == '\n') p++;
+            if (!*p) break;
+            players++;
+            while (*p && *p != '\n') p++;
+        }
+    }
+
+    const char *host = QW_Info_ValueForKey(body, "hostname");
+    const char *map  = QW_Info_ValueForKey(body, "map");
+    const char *maxc = QW_Info_ValueForKey(body, "maxclients");
+    if (!host[0] && !map[0]) {
+        return false;
+    }
+
+    memset(out_entry, 0, sizeof(*out_entry));
+    Q_strlcpy(out_entry->address, sender_addr ? sender_addr : "", sizeof(out_entry->address));
+    Q_strlcpy(out_entry->hostname, host[0] ? host : "QuakeWorld Server", sizeof(out_entry->hostname));
+    Q_strlcpy(out_entry->mapname, map[0] ? map : "unknown", sizeof(out_entry->mapname));
+    out_entry->players = players;
+    out_entry->maxplayers = maxc[0] ? atoi(maxc) : 8;
+    out_entry->protocol = QW_PROTOCOL_VERSION;
+    out_entry->ping_ms = max(0, ping_ms);
+    return true;
 }
 
 static void Q1_SL_QueryMaster(const char *host)
@@ -299,7 +352,8 @@ void Q1_SList_Refresh(bool query_lan, bool query_master)
     q1_sl_searching = true;
 
     if (query_lan) {
-        int port = Q1_DEFAULT_PORT;
+        int default_port = Com_GameIsQW() ? QW_PORT_SERVER : Q1_DEFAULT_PORT;
+        int port = default_port;
         cvar_t *port_cv = Cvar_FindVar("port");
         if (port_cv && port_cv->integer > 0 && port_cv->integer <= 65535) {
             port = port_cv->integer;
@@ -321,9 +375,9 @@ void Q1_SList_Refresh(bool query_lan, bool query_master)
         lo.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         Q1_SL_SendServerInfoToAddr(&lo);
 
-        if (port != Q1_DEFAULT_PORT) {
-            bcast.sin_port = htons(Q1_DEFAULT_PORT);
-            lo.sin_port = htons(Q1_DEFAULT_PORT);
+        if (port != default_port) {
+            bcast.sin_port = htons((uint16_t)default_port);
+            lo.sin_port = htons((uint16_t)default_port);
             Q1_SL_SendServerInfoToAddr(&bcast);
             Q1_SL_SendServerInfoToAddr(&lo);
         }
@@ -395,7 +449,10 @@ void Q1_SList_Poll(void)
         Q_snprintf(addrstr, sizeof(addrstr), "%s:%u", ipstr, (unsigned)ntohs(from.sin_port));
 
         q1_slist_entry_t entry;
-        if (Q1_SList_ParseServerInfoReply(buf, (size_t)n, addrstr, elapsed, &entry)) {
+        bool parsed = Com_GameIsQW()
+                          ? QW_SList_ParseStatusReply(buf, (size_t)n, addrstr, elapsed, &entry)
+                          : Q1_SList_ParseServerInfoReply(buf, (size_t)n, addrstr, elapsed, &entry);
+        if (parsed) {
             int prev_count = q1_sl_count;
             Q1_SL_AddOrUpdate(&entry);
             if (q1_sl_print_on_finish && q1_sl_count > prev_count) {

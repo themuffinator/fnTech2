@@ -140,6 +140,8 @@ typedef struct {
     float               *globals;
     bool                is_32bit;
     bool                is_hexen2;
+    bool                is_qw;
+    int32_t             qw_newmis;
     q1_globalvars_t     h2_shadow_globals;
     h2_global_ofs_t     h2_g;
     h2_field_ofs_t      h2_f;
@@ -170,9 +172,14 @@ typedef struct {
     int                 ofs_modelflags; // optional modelflags override
     int                 ofs_pitch_speed; // optional pitch_speed for changepitch
     int                 ofs_weaponskin; // optional weaponskin for first-person vm->skinnum (#99)
+    int                 ofs_maxspeed;   // QuakeWorld per-player maxspeed field
+    int                 ofs_lastruntime; // QuakeWorld qwprogs.dat lastruntime field
 
     /* Optional mod callback function indices (0 if absent) */
     q1_func_t           fn_SV_ParseClientCommand;
+    q1_func_t           fn_SpectatorConnect;
+    q1_func_t           fn_SpectatorThink;
+    q1_func_t           fn_SpectatorDisconnect;
 
     /* VM execution state */
     q1_prstack_t        stack[Q1_MAX_STACK_DEPTH];
@@ -260,11 +267,13 @@ void Q1_ED_Print(q1_edict_t *ed);
 void Q1_PR_ExecuteProgram(q1_func_t fnum);
 void Q1_PR_RunError(const char *fmt, ...) q_printf(1, 2);
 
-/* Builtins tables (defined in q1_pr_cmds.c and h2_pr_cmds.c) */
+/* Builtins tables (defined in q1_pr_cmds.c, h2_pr_cmds.c, and qw_pr_cmds.c) */
 extern q1_builtin_t q1_pr_builtins[];
 extern const int    q1_pr_numbuiltins;
 extern q1_builtin_t h2_pr_builtins[];
 extern const int    h2_pr_numbuiltins;
+extern q1_builtin_t qw_pr_builtins[];
+extern const int    qw_pr_numbuiltins;
 
 /* Hexen II global shadow sync & entity field helpers */
 void        Q1_PR_SyncH2GlobalsIn(void);

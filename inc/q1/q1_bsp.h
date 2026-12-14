@@ -177,8 +177,10 @@ typedef struct q1_bsp_data_s {
     // First sky miptex index (-1 if map has no sky texture)
     int             sky_miptex_index;
 
-    // World BSP checksum (for Q1 serverinfo/client matching)
+    // World BSP checksum (for Q1 serverinfo/client matching and QW prespawn mapcheck)
     uint32_t        bsp_version_raw;
+    uint32_t        qw_checksum;
+    uint32_t        qw_checksum2;
     bool            is_hexen2;
 
     // Worldspawn visual metadata (sky, fog, liquid alphas)

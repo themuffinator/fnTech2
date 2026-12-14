@@ -174,6 +174,6 @@ Checkpoints, acceptance and evidence: [roadmap/release.md](roadmap/release.md).
 
 ## Deferred design decisions
 
-Six remaining deferred ambitions, not promised features: Vulkan hardware path tracing (`OPT-01`), additional id Tech 2 / Quake-lineage titles beyond the nineteen registered profiles (`OPT-02`), higher-than-stock server tick rates (`OPT-04`), Weighted Blended OIT transparency (`OPT-05`), headset-free Stereoscopic 3D & OpenXR VR (`OPT-06`), and Android/iOS mobile clients (`OPT-07`; `OPT-03` promoted to `ONL-01` / `ONL-02`). Promote one into a scored task with scope, rollback, and acceptance before implementing it.
+Six remaining deferred ambitions, not promised features: Vulkan hardware path tracing (`OPT-01`), additional id Tech 2 / Quake-lineage titles beyond the twenty-one registered profiles (`OPT-02`), higher-than-stock server tick rates (`OPT-04`), Weighted Blended OIT transparency (`OPT-05`), headset-free Stereoscopic 3D & OpenXR VR (`OPT-06`), and Android/iOS mobile clients (`OPT-07`; `OPT-03` promoted to `ONL-01` / `ONL-02`). Promote one into a scored task with scope, rollback, and acceptance before implementing it.
 
 Checkpoints, acceptance and evidence: [roadmap/deferred-decisions.md](roadmap/deferred-decisions.md).

@@ -12,19 +12,19 @@
   <a href="LICENSE"><img alt="GPL-2.0 License" src="https://img.shields.io/badge/License-GPL--2.0-c2410c?style=for-the-badge"></a>
 </p>
 
-*20 profiles across 17 titles: ${compatibility_target} · Base version: `${base_version}` · Current build: `${version}`*
+*21 profiles across 18 titles: ${compatibility_target} · Base version: `${base_version}` · Current build: `${version}`*
 
 </div>
 
 > [!IMPORTANT]
-> **fnTech2 is in active development.** Every build ships all twenty
+> **fnTech2 is in active development.** Every build ships all twenty-one
 > registered id Tech 2 profiles with zero gating flags: `q2-test` has passed
 > all `4 / 4` Windows x86 gates, `q2re` has passed `6 / 8` Windows x64 gates,
-> `q1`, `q1re`, `q2`, `q2-demo`, `kmq2` (`Q2CL-03` closed), `gravitybone`, `aqtion`, `dday`, `paintball2`,
+> `q1`, `q1re`, `qw`, `q2`, `q2-demo`, `kmq2` (`Q2CL-03` closed), `gravitybone`, `aqtion`, `dday`, `paintball2`,
 > `kingpin` (1999 Demo), `heretic2`, `daikatana`, `anachronox`, `ufoai`, and
 > `sof` are playable, `sin` assets and v14 ABI are verified, `tfol` is
 > ABI-verified, and `hexen2` is fixture-verified. Full compatibility sign-off
-> across the `1.0` core milestone and the full twenty-profile catalog is not
+> across the `1.0` core milestone and the full twenty-one-profile catalog is not
 > yet complete — check the [compatibility ledger](docs/fntech2/COMPATIBILITY.md)
 > for observed evidence and open gates.
 
@@ -37,8 +37,8 @@ compromise. It is the id Tech 2 counterpart to
 [fnTech3](https://github.com/themuffinator/fnTech3): one unified distribution
 — one client (`${executable_basename}`), one dedicated server
 (`${executable_basename}.ded`), and one native desktop launcher
-(`${executable_basename}-launcher`) — currently spanning twenty registered
-profiles across seventeen id Tech 2 titles, from *Quake*, *Hexen II*, and
+(`${executable_basename}-launcher`) — currently spanning twenty-one registered
+profiles across eighteen id Tech 2 titles, from *Quake*, *QuakeWorld*, *Hexen II*, and
 *Q2Test* through classic *Quake II*, official mission packs, commercial
 expansions (*Zaero*, *Juggernaut*), and *KMQuake2 / Lazarus*, commercial licensees (*SiN*, *Heretic II*,
 *Kingpin*, *Daikatana*, *Soldier of Fortune*, *Anachronox*), indie and
@@ -82,7 +82,7 @@ ${project_name_short} spans the complete player spectrum out of the box:
 
 ### Games and status
 
-All twenty registered profiles are available in every build. Each game's
+All twenty-one registered profiles are available in every build. Each game's
 requirements, native-module architecture boundary, and verified evidence are
 documented in the [Games Guide](docs/GAMES.md) and
 [Compatibility Ledger](docs/fntech2/COMPATIBILITY.md):
@@ -91,6 +91,7 @@ documented in the [Games Guide](docs/GAMES.md) and
 | --- | --- | --- | --- |
 | Quake | Quake (retail `id1` + `hipnotic`, `rogue` & QuakeC/CSQC mods) | `q1` (`quake`, `quake1`, `id1`) | **Playable (Win64 / Win32 / POSIX)** — 64-bit-safe QuakeC v6/v7 + CSQC VM (`progs.dat`/`csprogs.dat`), `id1`/`hipnotic`/`rogue`/Arcane Dimensions 1.80 on OpenGL & Vulkan, live `game <mod>`, Mods/Maps/Server Browsers, widescreen HUD, speedrun demo tooling, `.dem`/`.sav`, UDP `slist` & Protocol `15`, and bidirectional `QuakeSpasm-Spiked` interop live-verified; 1997 `Winquake.exe` desktop interop & full campaign playthroughs open ([guide](docs/GAMES.md#quake-q1)). |
 | Quake | Quake Rerelease (2021 Nightdive / id Software) | `q1re` (`quake1re`, `q1-rerelease`, `quake-rerelease`) | **Playable (Win64 / Win32 / POSIX)** — immutable `q1re` profile (`QuakeEX.kpf` + `id1/`), `$$qc_*` localization, `dopa`/`mg1`, Nine Inch Nails OGG music, and live-toggleable `r_q1_md5` GPU-skinned MD5 + `.lmp` glowmap overrides live-verified on OpenGL & Vulkan; full campaign playthroughs open ([guide](docs/GAMES.md#quake-rerelease-q1re)). |
+| Quake | QuakeWorld (`qw` / Protocol `28` + `qwprogs.dat`) | `qw` (`quakeworld`, `qworld`, `qwcl`, `qwsv`) | **Playable (Win64 / Win32 / POSIX)** — `qw/` layered over `id1/`, 64-bit-safe `qwprogs.dat` (`CRC 54730`) QuakeC VM, Protocol `28` UDP `27500` (`QW_PlayerMove` prediction, delta entities, `svc_nails`, `.pcx` skins, QW scoreboard), OpenGL & Vulkan parity, `.qwd` record/playback + corrupt rejection, and **live bidirectional Protocol `28` peer interop** with **FTEQW64** and **ezQuake** verified; tournament `.mvd` playback, major QW mods (`fortress`/`ktx`), and retail 1998 `qwsv`/`glqwcl` interop open ([guide](docs/GAMES.md#quakeworld-qw)). |
 | Quake | Hexen II (retail `data1` + *Portal of Praevus* `portals` & demo) | `hexen2` (`hx2`, `hexen-2`, `hexenii`, `hexen-ii`) | **Fixture-verified (Win64 / Win32 / POSIX)** — architecture-neutral HexenC VM (`progs.dat`/`progs2.dat`, 118 builtins), 8-hull BSP29, `RAPO` v50 MDL, `IDSP` v2 SPR, 6-hull physics & `movechain`, Protocol `18`/`19` (UDP `26900`), `H2_CE_*` effects, hub saves, HUD/RPG sheet/objectives, and gothic native menus verified on OpenGL & Vulkan synthetic fixtures; live retail `data1/pak0.pak`/`pak1.pak`/`portals/pak3.pak` and retail peer interop await user-supplied retail files ([guide](docs/GAMES.md#hexen-ii-hexen2)). |
 | Quake II | Quake II (retail `3.05`–`3.20`/`3.21` + `xatrix`, `rogue`, `ctf`, *Zaero*, *Juggernaut*) | `q2` (`quake2`, `q2-retail`) | **Playable (Win32 x86)** — retail `3.20` `baseq2`, `xatrix`, `rogue`, `ctf`, full retail *Zaero* (20/20 maps) and *Juggernaut* (25/25 maps) on OpenGL & Vulkan, exhaustive `109 / 109` retail map sweep, bidirectional 1998 retail `quake2.exe` saves on **both OpenGL & Vulkan** (`0x20000000` DLL base reservation) & Protocol `34` interop, 25+ classic mods (*Rocket Arena 2*, *JailBreak*, *Eraser Bot*, *WOD Xtreme*, etc.) + opt-in `fs_allow_pk3` HD packs, demos `26`–`34` + MVD/GTV, and Linux `libcurl` HTTP downloads live-verified; standalone `3.05`–`3.19` DLLs & full manual campaign playthroughs open ([guide](docs/GAMES.md#quake-ii-q2)). |
 | Quake II | Quake II Demo (official shareware / demo releases, `3.05`–`3.20`) | `q2-demo` (`q2demo`, `quake2-demo`) | **Playable on `3.20` demo subset (Win32 x86)** — `auto` marker detection, OpenGL & Vulkan, classic saves, protocols `26`–`34` demos, and pre-3.20 root-dir `gamex86.dll` fallback verified; standalone `3.05`–`3.20` shareware installer probes open ([guide](docs/GAMES.md#quake-ii-demo-q2-demo)). |
@@ -124,8 +125,8 @@ reads them without modifying them.
 
 ### Available today
 
-- **Immutable startup profiles & unified multi-arch launcher** — twenty
-  registered profiles across seventeen id Tech 2 titles with deterministic
+- **Immutable startup profiles & unified multi-arch launcher** — twenty-one
+  registered profiles across eighteen id Tech 2 titles with deterministic
   archive-marker detection (`com_gameProfile auto`), strict per-profile ABI and
   protocol isolation, and the standalone SDL3 + Dear ImGui
   `${executable_basename}-launcher` (discovering Steam, GOG, Xbox/MS Store, and
