@@ -56,6 +56,17 @@
                 <div class="settings-list">
                     <div class="setting-row">
                         <div class="setting-info">
+                            <div class="setting-label">Rules</div>
+                            <div class="setting-desc">Match gametype (DM, TDM, CTF, or Co-op)</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_host('rules', -1)">-</div>
+                            <div class="setting-val">{{host_rules_label}}</div>
+                            <div class="btn btn-sm" data-event-click="step_host('rules', 1)">+</div>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
                             <div class="setting-label">Map</div>
                             <div class="setting-desc">Starting map for the hosted match</div>
                         </div>
@@ -88,12 +99,23 @@
                     <div class="setting-row">
                         <div class="setting-info">
                             <div class="setting-label">Bot Skill</div>
-                            <div class="setting-desc">Continuous skill tier (1 = Easy .. 5 = Nightmare)</div>
+                            <div class="setting-desc">Skill tier (1 Novice .. 5 Nightmare)</div>
                         </div>
                         <div class="setting-controls">
                             <div class="btn btn-sm" data-event-click="step_host('bot_skill', -1)">-</div>
-                            <div class="setting-val">{{host_bot_skill}}</div>
+                            <div class="setting-val">{{host_bot_skill_label}}</div>
                             <div class="btn btn-sm" data-event-click="step_host('bot_skill', 1)">+</div>
+                        </div>
+                    </div>
+                    <div class="setting-row">
+                        <div class="setting-info">
+                            <div class="setting-label">Bot Auto-Fill</div>
+                            <div class="setting-desc">Minimum active players kept filled by bots (bot_minClients)</div>
+                        </div>
+                        <div class="setting-controls">
+                            <div class="btn btn-sm" data-event-click="step_host('bot_autofill', -2)">-</div>
+                            <div class="setting-val">{{host_bot_autofill_label}}</div>
+                            <div class="btn btn-sm" data-event-click="step_host('bot_autofill', 2)">+</div>
                         </div>
                     </div>
                 </div>

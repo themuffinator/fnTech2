@@ -318,14 +318,18 @@ begin startserver
     //title "Start Server"
     banner m_banner_start_server
     strings "initial map" _ui_nextserver $$com_maplist
-    values "rules" coop deathmatch cooperative
+    pairs "rules" _ui_start_rules Deathmatch dm "Team Deathmatch" tdm "Capture The Flag" ctf Cooperative coop
     field --integer --status "0 - no time limit" --width 3 "time limit" timelimit
     field --integer --status "0 - no frag limit" --width 3 "frag limit" fraglimit
     field --integer --width 3 "max players" maxclients
     field --width 16 "host name" hostname
     blank
+    pairs --status "Bots added immediately when match begins" "bot count" bot_startCount None 0 1 1 2 2 3 3 4 4 6 6 8 8 12 12 16 16
+    pairs --status "Bot skill tier (1 Novice to 5 Nightmare)" "bot skill" bot_skill Novice 1 Casual 2 Veteran 3 Hardcore 4 Nightmare 5
+    pairs --status "Keep server populated with bots automatically" "bot auto-fill" bot_minClients Off 0 "2 players" 2 "4 players" 4 "6 players" 6 "8 players" 8 "12 players" 12 "16 players" 16
+    blank
     action --align "deathmatch flags..." pushmenu gameflags
-    action --align "begin game!" "forcemenuoff; if $coop == 1 then deathmatch 0 else deathmatch 1; map $_ui_nextserver force"
+    action --align "begin game!" "forcemenuoff; bot_startmatch"
 end
 
 begin directconnect

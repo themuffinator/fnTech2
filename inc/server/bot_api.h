@@ -289,6 +289,7 @@ typedef struct {
     uint8_t     waterlevel;
     bool        is_bot;
     bool        is_dead;
+    bool        is_frozen;
     bool        is_spectator;
     bool        is_intermission;
     bool        is_locked_door;
@@ -305,6 +306,7 @@ typedef struct {
     uint16_t    pm_flags;
     uint16_t    pm_time;
     int16_t     gravity;
+    uint32_t    classic_weapon_mask; /* per-life inferred owned weapons on classic Q2 */
     float       origin[3];
     float       old_origin[3];
     float       mins[3];
@@ -321,6 +323,7 @@ typedef struct {
     const char *classname;
     const char *targetname;
     const char *netname;
+    const char *pickup_item_name; /* optional classic STAT_PICKUP_STRING text */
     const int32_t *inventory; /* optional array[BOT_MAX_ITEMS], NULL on classic */
 } bot_entity_snapshot_t;
 

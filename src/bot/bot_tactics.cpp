@@ -191,10 +191,10 @@ void UpdateBotTactics(BotAgent &bot,
 
     /* ========== Priority 1: Emergency Survival (escape lava/slime / surface for breath) ========== */
     if (inHazard || drowning) {
-        if (bot.goalType != BotGoalType::EmergencyEscape || !bot.path.Valid() || now >= bot.nextReplanTime) {
-            const int32_t safePoly = graph.FindNearestNode(origin, 480.0f, -64.0f, 220.0f, BOT_PFLAG_WALK, false);
+        bot.goalType = BotGoalType::EmergencyEscape;
+        if (!bot.path.Valid() || now >= bot.nextReplanTime) {
+            const int32_t safePoly = graph.FindNearestNode(origin, 560.0f, -64.0f, 256.0f, BOT_PFLAG_WALK, false);
             if (safePoly >= 0) {
-                bot.goalType = BotGoalType::EmergencyEscape;
                 bot.goalPos = graph.NodePosition(safePoly);
                 bot.goalNode = safePoly;
                 bot.goalEnt = -1;
@@ -202,6 +202,11 @@ void UpdateBotTactics(BotAgent &bot,
                 PlanPathTo(bot, graph, query, bridge, bot.goalPos, 24.0f, searchBudgetRemaining, stats, true);
                 return;
             }
+            /* Fallback: aim upward to surface / nearest ledge */
+            bot.goalPos = origin + Vec3{0.0f, 0.0f, 128.0f};
+            bot.goalNode = -1;
+            bot.goalEnt = -1;
+            bot.nextReplanTime = now + 0.35f;
         }
         return;
     }
@@ -284,6 +289,9 @@ void UpdateBotTactics(BotAgent &bot,
     if (currentGoalValid && now < bot.nextReplanTime) {
         return;
     }
+    if (now < bot.replanCooldownUntil && !wantsRetreat) {
+        return;
+    }
     if (searchBudgetRemaining <= 0) {
         bot.needsPathSearch = true;
         return;
@@ -292,6 +300,7 @@ void UpdateBotTactics(BotAgent &bot,
     const int32_t startNode = graph.FindNearestNode(origin, 144.0f, -64.0f, 128.0f,
                                                     BOT_PFLAG_WALK | BOT_PFLAG_WATER, false);
     if (startNode < 0) {
+        bot.replanCooldownUntil = now + 0.50f;
         return;
     }
 
@@ -385,6 +394,10 @@ void UpdateBotTactics(BotAgent &bot,
     if (candCount > 0) {
         const NavQueryFilter filter = BuildBotFilter(bot);
         NavCandidateResult bestItem{};
+        if (searchBudgetRemaining > 0) {
+            --searchBudgetRemaining;
+        }
+        bot.replanCooldownUntil = now + 0.35f;
         if (query.SelectBestCandidate(graph, startNode, filter, cands.data(), candCount,
                                       wantsRetreat ? 2200.0f : 1800.0f, stats, bestItem) &&
             bestItem.candidateIndex >= 0 && bestItem.userTag >= 0 &&
@@ -404,7 +417,6 @@ void UpdateBotTactics(BotAgent &bot,
                                                        bot.goalPos, bestItem.node, filter, bot.path)) {
                     bot.waypointIdx = (bot.path.waypoints.size() > 1 && Dist2D(origin, bot.path.waypoints[0].pos) < 32.0f) ? 1u : 0u;
                     bot.needsPathSearch = false;
-                    if (searchBudgetRemaining > 0) --searchBudgetRemaining;
                     return;
                 }
                 if (PlanPathTo(bot, graph, query, bridge, bot.goalPos, 32.0f, searchBudgetRemaining, stats)) {
@@ -442,6 +454,39 @@ void UpdateBotTactics(BotAgent &bot,
                 bot.goalExpireTime = now + 2.5f;
                 bot.nextReplanTime = now + 0.85f;
                 if (PlanPathTo(bot, graph, query, bridge, bot.goalPos, 40.0f, searchBudgetRemaining, stats)) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /* ========== Priority 6b: Co-op & Horde active monster hunt ========== */
+    if ((mode.coop || mode.horde) && !activeCombat && !cache.monsters.empty()) {
+        int32_t nearestMonEnt = -1;
+        Vec3 nearestMonPos{};
+        float nearestDistSq = 1e30f;
+        for (int32_t midx : cache.monsters) {
+            const bot_entity_snapshot_t &m = cache.all[static_cast<size_t>(midx)];
+            if (!IsHostile(bot.self, m, mode)) {
+                continue;
+            }
+            const float dSq = DistSq(origin, Vec3{m.origin});
+            if (dSq < nearestDistSq) {
+                nearestDistSq = dSq;
+                nearestMonEnt = m.entnum;
+                nearestMonPos = Vec3{m.origin};
+            }
+        }
+        if (nearestMonEnt > 0 && nearestDistSq < 2200.0f * 2200.0f) {
+            const int32_t monNode = graph.FindNearestNode(nearestMonPos, 160.0f, -64.0f, 128.0f, BOT_PFLAG_WALK, false);
+            if (monNode >= 0 && graph.CanPossiblyReach(startNode, monNode)) {
+                bot.goalType = BotGoalType::CombatPosition;
+                bot.goalPos = graph.NodePosition(monNode);
+                bot.goalNode = monNode;
+                bot.goalEnt = nearestMonEnt;
+                bot.goalExpireTime = now + 4.5f;
+                bot.nextReplanTime = now + 1.0f;
+                if (PlanPathTo(bot, graph, query, bridge, bot.goalPos, 96.0f, searchBudgetRemaining, stats)) {
                     return;
                 }
             }
@@ -502,9 +547,12 @@ void UpdateBotTactics(BotAgent &bot,
             bot.goalEnt = -1;
             bot.goalExpireTime = now + 10.0f * (0.6f + 0.8f * bot.traits.roamPatience);
             bot.nextReplanTime = now + 1.25f;
+            bot.replanCooldownUntil = now + 0.45f;
             PlanPathTo(bot, graph, query, bridge, bot.goalPos, 40.0f, searchBudgetRemaining, stats);
+            return;
         }
     }
+    bot.replanCooldownUntil = now + 0.55f;
 }
 
 } // namespace fntech2::bot

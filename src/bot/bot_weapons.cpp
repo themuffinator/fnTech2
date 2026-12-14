@@ -234,12 +234,15 @@ bool WeaponCatalog::HasWeaponAndAmmo(const bot_entity_snapshot_t &botSnap,
     }
 
     /* Classic Q2 fallback: current weapon always usable if ammo_current suffices;
-     * blaster always available; higher weapons probed via switching if picked up. */
+     * blaster always available; per-life owned weapons tracked in classic_weapon_mask. */
     if (kind == WeaponKind::Blaster) {
         return true;
     }
     if (FromWeaponItemId(botSnap.weapon) == kind) {
         return spec.ammoPerShot <= 0 || infiniteAmmo || botSnap.ammo_current >= spec.ammoPerShot;
+    }
+    if (!isRerelease && idx < 32 && (botSnap.classic_weapon_mask & (1u << idx)) != 0u) {
+        return true;
     }
     return false;
 }

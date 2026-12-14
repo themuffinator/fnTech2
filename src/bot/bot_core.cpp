@@ -62,7 +62,9 @@ void BotCore::OnMapLoad(const char *mapName) {
     mapName_ = mapName ? mapName : "";
     mapLoaded_ = !mapName_.empty();
     if (mapLoaded_) {
-        nav_.OnMapLoad(mapName_, config_.nav_lazy, bridge_, profiler_.Nav());
+        /* Never eagerly build navmesh when bots are disabled (bot_enable 0) */
+        const bool effectiveLazy = config_.nav_lazy || !config_.enable;
+        nav_.OnMapLoad(mapName_, effectiveLazy, bridge_, profiler_.Nav());
         manager_.OnMapLoad(bridge_, config_);
     }
 }
@@ -86,8 +88,10 @@ void BotCore::PreFrame() {
     }
     const uint64_t t0 = NowUs();
 
-    nav_.UpdateDynamic(bridge_);
-    manager_.PreFrame(bridge_, config_, registry_, nav_, profiler_.Nav());
+    if (manager_.ActiveCount() > 0 || config_.min_clients > 0) {
+        nav_.UpdateDynamic(bridge_);
+        manager_.PreFrame(bridge_, config_, registry_, nav_, profiler_.Nav());
+    }
 
     if (config_.nav_debug > 0) {
         if (!nav_.IsReady(NavHull::Player)) {
@@ -179,7 +183,7 @@ bool BotCore::GetPathToGoal(const bot_path_request_t &request, bot_path_info_t &
 
 int32_t BotCore::AddBot(const char *nameOrChar, float skillOverride,
                         int32_t teamOverride, const char *styleOverride) {
-    if (!mapLoaded_) {
+    if (!config_.enable || !mapLoaded_) {
         return -1;
     }
     return manager_.AddBot(bridge_, config_, nav_, profiler_.Nav(),

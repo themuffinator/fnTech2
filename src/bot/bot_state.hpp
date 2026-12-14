@@ -163,6 +163,11 @@ struct BotAgent {
     float       burstUntilTime = -100.0f;
     float       nextBurstTime = -100.0f;
     float       combatAdvantage = 0.0f;
+    uint32_t    classicOwnedWeapons = (1u << 1); /* Blaster always owned */
+    uint32_t    classicEmptyWeapons = 0u;
+    WeaponKind  pendingSwitchWeapon = WeaponKind::None;
+    float       pendingSwitchTime = -100.0f;
+    float       nextThawUseTime = 0.0f;
     Vec3        dodgeDir{};
     float       dodgeUntilTime = -100.0f;
     float       dodgeDelayUntilTime = -100.0f;
@@ -177,6 +182,7 @@ struct BotAgent {
     int32_t     goalNode = -1;
     float       goalExpireTime = 0.0f;
     float       nextReplanTime = 0.0f;
+    float       replanCooldownUntil = 0.0f;
     bool        needsPathSearch = false;
 
     NavPathResult path{};
@@ -229,6 +235,7 @@ struct BotAgent {
         goalNode = -1;
         goalExpireTime = 0.0f;
         nextReplanTime = 0.0f;
+        replanCooldownUntil = 0.0f;
         needsPathSearch = false;
         path.Clear();
         waypointIdx = 0;
@@ -244,6 +251,11 @@ struct BotAgent {
         scriptedStarted = false;
         recentNodes.fill(-1);
         recentNodeHead = 0;
+        classicOwnedWeapons = (1u << 1);
+        classicEmptyWeapons = 0u;
+        pendingSwitchWeapon = WeaponKind::None;
+        pendingSwitchTime = -100.0f;
+        nextThawUseTime = 0.0f;
         wasDead = true;
     }
 
@@ -454,20 +466,23 @@ struct ItemRespawnTracker {
         cachedNodeByEnt.fill(-2); /* -2 = uncached, -1 = no node, >=0 = nav node */
     }
 
-    static float DefaultRespawnDelay(const bot_entity_snapshot_t &snap) {
+    static float DefaultRespawnDelay(const bot_entity_snapshot_t &snap, bool weaponsStay) {
         if (snap.categories & BOT_ENTCAT_POWERUP) {
+            if (snap.categories & BOT_ENTCAT_HEALTH) {
+                return 30.0f; /* Megahealth */
+            }
             return 60.0f;
         }
         if (snap.categories & BOT_ENTCAT_ARMOR) {
             return 20.0f;
         }
         if (snap.categories & BOT_ENTCAT_WEAPON) {
-            return 30.0f;
+            return weaponsStay ? 0.0f : 30.0f;
         }
         return 30.0f;
     }
 
-    void UpdateFromSnapshot(const EntityFrameCache &cache, float now) {
+    void UpdateFromSnapshot(const EntityFrameCache &cache, float now, bool weaponsStay = false) {
         for (int32_t idx : cache.items) {
             const bot_entity_snapshot_t &item = cache.all[static_cast<size_t>(idx)];
             const bool isMajor = (item.categories & (BOT_ENTCAT_POWERUP | BOT_ENTCAT_ARMOR | BOT_ENTCAT_WEAPON)) != 0;
@@ -475,6 +490,9 @@ struct ItemRespawnTracker {
                 continue;
             }
             const bool available = !item.is_hidden && item.modelindex > 0 && item.solid != 0;
+            const float gameRespawn = (item.respawntime > 0)
+                                          ? static_cast<float>(item.respawntime) * 0.001f
+                                          : 0.0f;
 
             TimedItemRecord *rec = nullptr;
             for (uint32_t i = 0; i < count; ++i) {
@@ -491,14 +509,21 @@ struct ItemRespawnTracker {
                 rec->entnum = item.entnum;
                 rec->origin = Vec3{item.origin};
                 rec->wasAvailable = available;
-                rec->estimatedRespawnTime = available ? 0.0f : (now + DefaultRespawnDelay(item));
+                rec->estimatedRespawnTime = available
+                                                ? 0.0f
+                                                : ((gameRespawn > now) ? gameRespawn
+                                                                       : (now + DefaultRespawnDelay(item, weaponsStay)));
                 rec->baseImportance = (item.categories & BOT_ENTCAT_POWERUP) ? 3.5f
                                     : (item.categories & BOT_ENTCAT_ARMOR)   ? 2.2f
                                                                               : 1.6f;
             } else {
                 if (rec->wasAvailable && !available) {
                     /* Item was just picked up -> start respawn timer */
-                    rec->estimatedRespawnTime = now + DefaultRespawnDelay(item);
+                    rec->estimatedRespawnTime = (gameRespawn > now)
+                                                    ? gameRespawn
+                                                    : (now + DefaultRespawnDelay(item, weaponsStay));
+                } else if (!available && gameRespawn > now) {
+                    rec->estimatedRespawnTime = gameRespawn;
                 } else if (available) {
                     rec->estimatedRespawnTime = 0.0f;
                 }
@@ -533,6 +558,9 @@ inline bool IsHostile(const bot_entity_snapshot_t &self,
         return false;
     }
     if (mode.coop || mode.horde) {
+        return false;
+    }
+    if (mode.freeze_tag && (other.is_frozen || other.pm_type == BOT_PM_FREEZE)) {
         return false;
     }
     if ((mode.teamplay || mode.ctf || mode.freeze_tag) &&

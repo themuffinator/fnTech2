@@ -15,7 +15,7 @@ Status reconciled on 13 December 2026 against the task checkboxes, dated evidenc
 
 | Measure | Result |
 | --- | --- |
-| Roadmap tasks closed | **42 / 71** (29 open) |
+| Roadmap tasks closed | **43 / 71** (28 open) |
 | Categories | 9: 2 complete, 7 partial, 0 not started; the remaining OPT decisions are not scored |
 | Profile compatibility gates | Tracked in [COMPATIBILITY.md](COMPATIBILITY.md) (`q2-test` 4/4 `PASS` on Win32 x86; `q2re` 6/8 `PASS` on Win64 x64 across all 5 campaigns, weapon wheel, `SSV2` saves, KEX `2022`/`2023` + `1038` + `.mvd2` demos, and bidirectional `Q2REPRO` interop; `q1` & `q1re` playable on Win64/Win32 OpenGL & Vulkan with `id1`/`hipnotic`/`rogue`/AD 1.80/`QuakeEX.kpf`/CSQC & `QuakeSpasm-Spiked` proto `15`/`.sav` interop; `q2` & `q2-demo` playable on Win32 x86 with full *Zaero* (20/20) & *Juggernaut* (25/25), bidirectional retail `quake2.exe` saves & proto 34 interop, demos `26`–`34`, 8 classic mods, MVD/GTV, and Linux `libcurl` HTTP downloads; `gravitybone`, `aqtion`, `dday`, `paintball2`, `kingpin` (1999 Demo), `heretic2`, `daikatana`, `anachronox`, `ufoai`, and `sof` playable; `sin` assets & v14 ABI verified; `hexen2` fixture-verified awaiting retail data) |
 | Renderer performance audit | Completed 11 December 2026 ([audit](2026-12-11-renderer-performance-audit.md)); `PERF-01` baseline recorded ([baseline](2026-12-11-renderer-performance-baseline.md)) |
@@ -30,7 +30,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 | [Quake 1 and community ecosystem (Q1)](#quake-1-and-community-ecosystem) | 92% | 6 / 7 | 1997 WinQuake interactive interop, full retail campaign playthroughs & physical audio/controller checks (`Q1-01`) |
 | [Rendering architecture and parity (REND)](#rendering-architecture-and-feature-parity) | 92% | 11 / 13 | AMD & Linux driver qualification (`REND-05`) and unified legacy+PBR/IBL (`REND-10`) |
 | [Renderer performance and optimization (PERF)](#renderer-performance-and-optimization) | 100% | 12 / 12 | Complete (`PERF-01`–`PERF-12` closed across OpenGL & Vulkan) |
-| [Bots and runtime navigation (BOT)](#bots-and-runtime-navigation) | 65% | 0 / 2 | Dated `q2re`/`q2` soak & p95 qualification records, gametype breadth (CTF, Horde, Co-op, mission packs) & Start Server bot UI |
+| [Bots and runtime navigation (BOT)](#bots-and-runtime-navigation) | 85% | 1 / 2 | Dated `q2re`/`q2` long-duration soak & cold/warm `.fnnav` cache qualification (`BOT-01`); `BOT-02` closed across DM/TDM/CTF/Freeze Tag/Horde/Co-op, mission packs, classic `q2`/`q2-demo`, and Start Server bot UI |
 | [Audio (AUD), input (INP) and UX (UXLN)](#audio-input-ui-and-launcher) | 45% / 75% / 45% | 0 / 3, 0 / 2, 3 / 10 | OpenAL listening & Linux hotplug qualification (`AUD-01`/`AUD-02`), wall occlusion/air absorption/Doppler/`.azb` zones (`AUD-03`), physical gamepad & gyro/Flick Stick/haptics hardware sign-off (`INP-01`/`INP-02`), KFont/RmlUi/ultrawide HUD (`UXLN-01`–`08`), 3D Entity Editor (`UXLN-09`), and interactive console + pro screenshot/cubemap/FFmpeg capture (`UXLN-10`) |
 | [Optional online services (ONL)](#optional-online-services) | 50% | 1 / 2 | Live `q1re` (`Q1-06` alignment) and `q2re` (`Q2RE-01`) cross-platform online-services qualification (`ONL-02`) |
 | [Platforms (PLAT) and release (REL)](#platforms-packaging-and-release-qualification) | 45% / 35% | 0 / 2, 0 / 3 | Linux x64 graphical OpenGL/Vulkan sign-off (`PLAT-01`), 1.0 sign-off (`REL-01`), Steam Deck/macOS/ARM64 hardware runs (`PLAT-02`), target-host Flatpak/macOS `.app` & first release (`REL-02`), and `fntech2-pkg.fnz` sidecar package + offline HTML player manual (`REL-03`) |
@@ -43,7 +43,7 @@ Completion estimates are engineering judgments, accurate to about ±10 points, n
 1. **Bootstrap and baseline**, complete: version SSOT, immutable profile catalog, dual GL/VK boundary, and static renderer audit exist (`PROF-01`, `REND-01`, `REND-02`).
 2. **Isolation, correctness, and measurement**, mostly complete: installation markers, strict module/protocol walls, core pacing, and baseline/streaming renderer telemetry are closed (`PROF-02..04`, `CORE-01..02`, `PERF-01..02`); multi-vendor Linux/AMD driver qualification stays open (`REND-05`).
 3. **Core game compatibility and frame-time budgets**: `PERF-03..07`, `Q2DT-01`, and `REND-03` are closed; remaining work closes `q2`/`q2-demo`/`q2re` compatibility and physical audio/controller sign-off (`Q2CL-01`, `Q2DT-02`, `Q2RE-01`, `AUD-01`, `INP-01`).
-4. **Ironwail-style GPU modernization and player UX**: `PERF-08..10`, `REND-04`, and `UXLN-04..05` are closed; remaining work closes bots qualification, KFont/classic menu exposure, and remaining RmlUi optimization & breadth (`BOT-01..02`, `UXLN-01..02`, `UXLN-06..07`).
+4. **Ironwail-style GPU modernization and player UX**: `PERF-08..10`, `REND-04`, `UXLN-04..05`, and `BOT-02` are closed; remaining work closes bot soak qualification, KFont/classic menu exposure, and remaining RmlUi optimization & breadth (`BOT-01`, `UXLN-01..02`, `UXLN-06..07`).
 5. **Platform and release qualification**: exact engine-only packages pass Windows x64, Windows x86, and Linux x64 compatibility gates (`PLAT-01`, `REL-01`).
 6. **De facto id Tech 2 ecosystem and turnkey distribution**: `CORE-03..04`, `PERF-11`, `REND-06..08`, `REND-13`, `UXLN-03`, `ONL-01`, and `Q1-02..07` are closed, alongside all nineteen registered id Tech 2 profiles (`q1`, `q1re`, `hexen2`, `q2`, `q2-demo`, `q2-test`, `q2re`, `sin`, `heretic2`, `kingpin`, `daikatana`, `sof`, `anachronox`, `gravitybone`, `tfol`, `aqtion`, `dday`, `paintball2`, `ufoai`); remaining work closes classic/Rerelease/KMQuake2-Lazarus mods, Q2PRO multiplayer, acoustic occlusion/hotplug, gyro/Flick Stick/haptics physical sign-off, 3D Entity Editor, pro console/capture, native POSIX/Steam Deck/macOS/ARM64 qualification, and turnkey packages + `fntech2-pkg.fnz`/offline manual (`Q1-01`, `Q2CL-02..03`, `Q2MP-01`, `AUD-02..03`, `INP-02`, `UXLN-08..10`, `ONL-02`, `PLAT-02`, `REL-02..03`).
 7. **Next-generation modern rendering & multi-core jobbing**: `PERF-12` (bounded parallel job system, truthful 4-tier hardware capability ladder & renderer hardening), `REND-09` (true scene-referred linear HDR & modern color/gamma management), `REND-11` (zero-tweak realtime modern lighting mode, automatic map-light/Sun/GI extraction & openQ4-inspired unified shadowmapping/Sun CSM), and `REND-12` (scalable compute-froxel / Tier 1 raymarched volumetric lighting & unified fog media) are closed; remaining work delivers unified legacy + PBR materials & IBL (`REND-10`).
@@ -110,10 +110,11 @@ Checkpoints, acceptance and evidence: [roadmap/renderer-performance.md](roadmap/
 
 ## Bots and runtime navigation
 
-The clean-room runtime Recast/Detour navmesh, 3D `VolumeNav`, portal synthesis, and bot brain landed in `ff4d0fb6` with three C++ unit test suites (`bot_core_tests`, `bot_nav_tests`, `bot_combat_tests`). Open: dated multi-bot soak and p95 qualification records and full gametype/classic-profile breadth.
+The clean-room runtime Recast/Detour navmesh, 3D `VolumeNav`, portal synthesis, and bot brain landed in `ff4d0fb6` with three C++ unit test suites (`bot_core_tests`, `bot_nav_tests`, `bot_combat_tests`). `BOT-02` closed gametype breadth (DM, TDM, CTF, Freeze Tag `role=thaw`, Horde Wave 1 `role=horde`, Co-op), official mission-pack (`xatrix`, `rogue`, `ctf`) and classic `q2`/`q2-demo` weapon/team support, lava-rim/replan tuning, Start Server bot controls in both `fntech2.menu` and RmlUi `multiplayer.rml`, and `bot_enable 0` / demo non-regression ([record](2026-12-14-bot02-gametype-classic-and-menu.md)). Open: dated multi-bot soak and cold/warm `.fnnav` cache qualification (`BOT-01`).
 
 - **BOT-01** Runtime Recast/Detour navigation and bot core soak qualification. *P2, partial.*
-- **BOT-02** Bot combat, gametype breadth (CTF, Horde, Co-op, mission packs), and classic profile qualification. *P2, not started.*
+
+Closed: BOT-02.
 
 Checkpoints, acceptance and evidence: [roadmap/bots-and-nav.md](roadmap/bots-and-nav.md).
 

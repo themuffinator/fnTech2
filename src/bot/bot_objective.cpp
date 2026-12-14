@@ -25,8 +25,9 @@ namespace fntech2::bot::BotObjective {
 
 namespace {
 
-constexpr uint64_t kEfFlag1 = (1ULL << 25);
-constexpr uint64_t kEfFlag2 = (1ULL << 26);
+/* EF_FLAG1 = BIT(18), EF_FLAG2 = BIT(19) from inc/shared/shared.h */
+constexpr uint64_t kEfFlag1 = (1ULL << 18);
+constexpr uint64_t kEfFlag2 = (1ULL << 19);
 
 bool StartsWithI(const char *s, const char *prefix) {
     if (!s || !prefix) {
@@ -95,9 +96,13 @@ void InspectCtfFlags(const EntityFrameCache &cache,
 
     for (int32_t idx : cache.objectives) {
         const bot_entity_snapshot_t &e = cache.all[static_cast<size_t>(idx)];
-        const bool isRed = (e.classname && StartsWithI(e.classname, "item_flag_team1")) ||
+        const bool isRed = (e.classname && (StartsWithI(e.classname, "item_flag_team1") ||
+                                            StartsWithI(e.classname, "item_flag_team_red") ||
+                                            StartsWithI(e.classname, "team_CTF_redflag"))) ||
                            (e.effects & kEfFlag1) != 0;
-        const bool isBlue = (e.classname && StartsWithI(e.classname, "item_flag_team2")) ||
+        const bool isBlue = (e.classname && (StartsWithI(e.classname, "item_flag_team2") ||
+                                             StartsWithI(e.classname, "item_flag_team_blue") ||
+                                             StartsWithI(e.classname, "team_CTF_blueflag"))) ||
                             (e.effects & kEfFlag2) != 0;
         if (!isRed && !isBlue) {
             continue;
@@ -260,7 +265,7 @@ void AssignTeamRoles(const TeamBotDesc *bots,
     if (mode.freeze_tag) {
         for (int32_t idx : cache.players) {
             const bot_entity_snapshot_t &p = cache.all[static_cast<size_t>(idx)];
-            if (p.is_spectator || p.pm_type != BOT_PM_FREEZE) {
+            if (p.is_spectator || (!p.is_frozen && p.pm_type != BOT_PM_FREEZE)) {
                 continue;
             }
             const int32_t pick = PickClosestFree(bots, outAssignments, botCount, p.team, Vec3{p.origin});

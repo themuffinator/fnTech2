@@ -104,31 +104,37 @@ bool IsStepSafeFromFallAndHazard(const bot_world_bridge_t &bridge,
     const float probeDist = Clamp(26.0f + speed2D * 0.14f, 26.0f, 76.0f);
     const Vec3 probeOrigin = origin + dir * probeDist + Vec3{0.0f, 0.0f, kStepSize};
 
-    /* Quick hazard contents check at foot level */
+    /* Quick hazard contents check at foot level and shallow recessed pool level */
     if (bridge.point_contents) {
         float footProbe[3] = {probeOrigin.x, probeOrigin.y, origin.z - 16.0f};
-        if (bridge.point_contents(bridge.user_data, footProbe) & BOT_MASK_HAZARD) {
+        float deepProbe[3] = {probeOrigin.x, probeOrigin.y, origin.z - 40.0f};
+        if ((bridge.point_contents(bridge.user_data, footProbe) & BOT_MASK_HAZARD) ||
+            (bridge.point_contents(bridge.user_data, deepProbe) & BOT_MASK_HAZARD)) {
             return false;
         }
     }
 
-    /* 1-trace downward floor fast path: check slightly past momentum carry-over with
-     * a tight center footprint so ledge edges are never falsely treated as flat ground,
-     * while normal interior floors succeed in 1 trace instead of the 60-step ballistic arc. */
+    /* 2-trace downward floor fast path: verify BOTH a near step (24u, catches narrow lava
+     * trenches) and the momentum carry-over point have safe solid ground without hazard. */
     {
         const float carryDist = std::max(speed2D, 180.0f) * 0.14f;
+        const Vec3 nearOrigin = origin + dir * 24.0f + Vec3{0.0f, 0.0f, kStepSize};
         const Vec3 fastOrigin = probeOrigin + dir * carryDist;
-        float ps[3], pe[3];
         const float tightMn[3] = {-4.0f, -4.0f, kPlayerMinsZ};
         const float tightMx[3] = { 4.0f,  4.0f, kPlayerStandMaxsZ};
-        fastOrigin.ToArray(ps);
-        const Vec3 quickEnd{fastOrigin.x, fastOrigin.y, origin.z - (kStepSize + 14.0f)};
-        quickEnd.ToArray(pe);
-        const bot_trace_t floorTr = bridge.trace(bridge.user_data, ps, tightMn, tightMx, pe,
-                                                 botSnap.entnum, BOT_MASK_DEADSOLID);
-        if (!floorTr.startsolid && !floorTr.allsolid && floorTr.fraction < 1.0f &&
-            floorTr.plane_normal[2] >= kMinStepNormal &&
-            (origin.z - floorTr.endpos[2]) <= kStepSize + 12.0f) {
+
+        auto probeFlatSafe = [&](const Vec3 &start) -> bool {
+            float ps[3], pe[3];
+            start.ToArray(ps);
+            const Vec3 quickEnd{start.x, start.y, origin.z - (kStepSize + 14.0f)};
+            quickEnd.ToArray(pe);
+            const bot_trace_t floorTr = bridge.trace(bridge.user_data, ps, tightMn, tightMx, pe,
+                                                     botSnap.entnum, BOT_MASK_DEADSOLID);
+            if (floorTr.startsolid || floorTr.allsolid || floorTr.fraction >= 1.0f ||
+                floorTr.plane_normal[2] < kMinStepNormal ||
+                (origin.z - floorTr.endpos[2]) > kStepSize + 12.0f) {
+                return false;
+            }
             if (bridge.point_contents) {
                 float landPt[3] = {floorTr.endpos[0], floorTr.endpos[1],
                                    floorTr.endpos[2] + kPlayerMinsZ + 4.0f};
@@ -136,6 +142,10 @@ bool IsStepSafeFromFallAndHazard(const bot_world_bridge_t &bridge,
                     return false;
                 }
             }
+            return true;
+        };
+
+        if (probeFlatSafe(nearOrigin) && probeFlatSafe(fastOrigin)) {
             return true;
         }
     }
@@ -465,12 +475,31 @@ MovementOutput UpdateBotMovement(BotAgent &bot,
         }
     }
 
-    /* 6. Water swimming 3D vertical control */
+    /* 6. Water swimming 3D vertical control & hazard/drowning emergency jump */
     if (bot.self.in_water || bot.self.waterlevel >= 2 || targetIsVolume) {
-        if (targetPos.z > origin.z + 18.0f) {
+        if (bot.goalType == BotGoalType::EmergencyEscape || targetPos.z > origin.z + 18.0f) {
             out.buttons |= BOT_BUTTON_JUMP;
         } else if (targetPos.z < origin.z - 28.0f) {
             out.buttons |= BOT_BUTTON_CROUCH;
+        }
+    } else if (bot.goalType == BotGoalType::EmergencyEscape && bot.self.on_ground &&
+               now >= bot.jumpCooldownUntil) {
+        /* Hop out of shallow lava/slime pools onto safe ledges */
+        out.buttons |= BOT_BUTTON_JUMP;
+        bot.jumpCooldownUntil = now + 0.35f;
+    }
+
+    /* 6b. Freeze Tag rescue hold: brake within thaw radius and pulse BUTTON_USE */
+    if (bot.goalType == BotGoalType::TeamObjective && bot.teamRole == BotTeamRole::RescueFrozen) {
+        const float thawDist = Dist(origin, bot.goalPos);
+        if (thawDist <= 84.0f) {
+            if (thawDist <= 56.0f) {
+                speedScale = ComputeScaledBrakeFactor(thawDist, vel.Length2D(), 24.0f);
+            }
+            if (now >= bot.nextThawUseTime) {
+                out.buttons |= BOT_BUTTON_USE;
+                bot.nextThawUseTime = now + 0.40f;
+            }
         }
     }
 
@@ -591,19 +620,33 @@ MovementOutput UpdateBotMovement(BotAgent &bot,
     if (bot.self.on_ground && wishDir.Length2DSq() > 0.01f &&
         bot.goalType != BotGoalType::EmergencyEscape &&
         !IsStepSafeFromFallAndHazard(bridge, bot.self, wishDir, gravity, noFalling, intentionalDrop)) {
-        /* Try steering along left/right tangent before braking cleanly */
+        /* Try steering along left/right tangent before actively counter-braking */
         const Vec3 left{-wishDir.y, wishDir.x, 0.0f};
         const Vec3 right{wishDir.y, -wishDir.x, 0.0f};
+        out.buttons &= static_cast<uint8_t>(~BOT_BUTTON_JUMP);
         if (IsStepSafeFromFallAndHazard(bridge, bot.self, left, gravity, noFalling, false)) {
             wishDir = left;
+            bot.smoothMoveWorld = left;
         } else if (IsStepSafeFromFallAndHazard(bridge, bot.self, right, gravity, noFalling, false)) {
             wishDir = right;
+            bot.smoothMoveWorld = right;
         } else {
-            /* Brake safely instead of stepping off into void/lava */
-            wishDir = {};
-            speedScale = 0.0f;
-            out.buttons &= static_cast<uint8_t>(~BOT_BUTTON_JUMP);
-            out.requestReplan = true;
+            /* Actively counter-brake running momentum instead of sliding over lava/void lips */
+            const float curSpeed = vel.Length2D();
+            if (curSpeed > 35.0f) {
+                wishDir = -vel.Normalized2D();
+                speedScale = 0.85f;
+                bot.smoothMoveWorld = wishDir;
+            } else {
+                wishDir = {};
+                speedScale = 0.0f;
+                bot.smoothMoveWorld = {};
+            }
+            if (bot.path.Valid()) {
+                bot.path.Clear();
+                bot.waypointIdx = 0;
+                out.requestReplan = true;
+            }
         }
     }
 

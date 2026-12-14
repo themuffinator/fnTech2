@@ -49,6 +49,7 @@ static cvar_t *bot_debug;
 static cvar_t *bot_skill;
 static cvar_t *bot_skillVariance;
 static cvar_t *bot_minClients;
+static cvar_t *bot_startCount;
 static cvar_t *bot_chat;
 static cvar_t *bot_chatDelayScale;
 static cvar_t *bot_thinkBudgetUs;
@@ -58,6 +59,7 @@ static cvar_t *bot_searchBudget;
 /* Forward declarations of bridge callbacks */
 static void bot_sync_config(void);
 static void bridge_emit_client_cmd(void *ud, int32_t client_num, const char *cmd_text);
+static void bridge_get_gamemode(void *ud, bot_gamemode_info_t *out);
 
 static uint64_t bridge_microseconds(void *ud)
 {
@@ -350,18 +352,23 @@ static int32_t classic_weapon_from_model(const char *model)
     if (strstr(model, "v_shotg2") || strstr(model, "g_shotg2")) return 3;
     if (strstr(model, "v_shotg") || strstr(model, "g_shotg")) return 2;
     if (strstr(model, "v_machn") || strstr(model, "g_machn")) return 4;
+    if (strstr(model, "v_chainf") || strstr(model, "g_chainf")) return 12;
     if (strstr(model, "v_chain") || strstr(model, "g_chain")) return 5;
     if (strstr(model, "v_handgr")) return 6;
+    if (strstr(model, "v_plaunch") || strstr(model, "g_plaunch")) return 16;
     if (strstr(model, "v_launch") || strstr(model, "g_launch")) return 7;
     if (strstr(model, "v_rocket") || strstr(model, "g_rocket")) return 8;
     if (strstr(model, "v_hyperb") || strstr(model, "g_hyperb")) return 9;
     if (strstr(model, "v_rail") || strstr(model, "g_rail")) return 10;
     if (strstr(model, "v_bfg") || strstr(model, "g_bfg")) return 11;
+    if (strstr(model, "v_boomer") || strstr(model, "g_boom")) return 13;
+    if (strstr(model, "v_shotx") || strstr(model, "g_shotx") ||
+        strstr(model, "v_mag") || strstr(model, "g_mag")) return 14;
     if (strstr(model, "v_etf") || strstr(model, "g_etf")) return 15;
-    if (strstr(model, "v_plasb") || strstr(model, "g_plasb")) return 17;
-    if (strstr(model, "v_disint") || strstr(model, "g_disint")) return 18;
-    if (strstr(model, "v_boomer") || strstr(model, "g_boomer")) return 13;
-    if (strstr(model, "v_mag") || strstr(model, "g_mag")) return 14;
+    if (strstr(model, "v_beamer") || strstr(model, "g_beamer") ||
+        strstr(model, "v_plasb") || strstr(model, "g_plasb")) return 17;
+    if (strstr(model, "v_dist") || strstr(model, "g_dist") ||
+        strstr(model, "v_disint") || strstr(model, "g_disint")) return 18;
     return 0;
 }
 
@@ -417,6 +424,10 @@ static const char *classic_classname_from_model(const char *model, uint32_t *out
         *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_ARMOR;
         return "item_armor_body";
     }
+    if (strstr(model, "items/armor/screen")) {
+        *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_ARMOR | BOT_ENTCAT_POWERUP;
+        return "item_power_screen";
+    }
     if (strstr(model, "items/armor/shield")) {
         *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_ARMOR | BOT_ENTCAT_POWERUP;
         return "item_power_shield";
@@ -425,13 +436,31 @@ static const char *classic_classname_from_model(const char *model, uint32_t *out
         *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_POWERUP;
         return "item_quad";
     }
+    if (strstr(model, "items/quadfire")) {
+        *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_POWERUP;
+        return "item_quadfire";
+    }
+    if (strstr(model, "items/ddamage")) {
+        *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_POWERUP;
+        return "item_double";
+    }
     if (strstr(model, "items/invulner")) {
         *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_POWERUP;
         return "item_invulnerability";
     }
-    if (strstr(model, "items/adrenaline")) {
+    if (strstr(model, "items/adrenal")) {
         *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_POWERUP | BOT_ENTCAT_HEALTH;
         return "item_adrenaline";
+    }
+    if (strstr(model, "items/defender") || strstr(model, "items/hunter") ||
+        strstr(model, "items/vengnce") || strstr(model, "items/dopple")) {
+        *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_POWERUP;
+        return "item_sphere";
+    }
+    if (strstr(model, "ctf/resistance") || strstr(model, "ctf/strength") ||
+        strstr(model, "ctf/haste") || strstr(model, "ctf/regeneration")) {
+        *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_POWERUP;
+        return "item_tech";
     }
     if (strstr(model, "items/ammo/shells")) {
         *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_AMMO;
@@ -457,6 +486,26 @@ static const char *classic_classname_from_model(const char *model, uint32_t *out
         *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_AMMO;
         return "ammo_grenades";
     }
+    if (strstr(model, "objects/ammo")) {
+        *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_AMMO;
+        return "ammo_magslug";
+    }
+    if (strstr(model, "ammo/am_flechette")) {
+        *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_AMMO;
+        return "ammo_flechettes";
+    }
+    if (strstr(model, "ammo/am_prox")) {
+        *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_AMMO;
+        return "ammo_prox";
+    }
+    if (strstr(model, "ammo/am_tesl")) {
+        *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_AMMO;
+        return "ammo_tesla";
+    }
+    if (strstr(model, "ammo/am_disr")) {
+        *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_AMMO;
+        return "ammo_disruptor";
+    }
     if (strstr(model, "objects/rocket")) {
         *out_extra_cat |= BOT_ENTCAT_PROJECTILE | BOT_ENTCAT_EXPLOSIVE;
         return "rocket";
@@ -465,9 +514,19 @@ static const char *classic_classname_from_model(const char *model, uint32_t *out
         *out_extra_cat |= BOT_ENTCAT_PROJECTILE | BOT_ENTCAT_EXPLOSIVE;
         return "grenade";
     }
-    if (strstr(model, "objects/laser")) {
+    if (strstr(model, "objects/plas1") || strstr(model, "proj/disintegrator")) {
+        *out_extra_cat |= BOT_ENTCAT_PROJECTILE | BOT_ENTCAT_EXPLOSIVE;
+        return "plasma";
+    }
+    if (strstr(model, "objects/laser") || strstr(model, "objects/blaser") ||
+        strstr(model, "objects/boomrang") || strstr(model, "proj/flechette")) {
         *out_extra_cat |= BOT_ENTCAT_PROJECTILE;
         return "bolt";
+    }
+    if (strstr(model, "weapons/g_prox") || strstr(model, "weapons/g_tesla") ||
+        strstr(model, "weapons/g_nuke") || strstr(model, "weapons/z_trap")) {
+        *out_extra_cat |= BOT_ENTCAT_PROJECTILE | BOT_ENTCAT_EXPLOSIVE;
+        return "prox";
     }
     if (strstr(model, "ctf/flag1") || strstr(model, "flag1")) {
         *out_extra_cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_OBJECTIVE;
@@ -560,9 +619,10 @@ static uint32_t classify_entity(const edict_t *ent, bool is_rerelease, int32_t e
             cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_AMMO;
         else if (!Q_strncasecmp(cls, "item_quad", 9) || !Q_strncasecmp(cls, "item_invul", 10) ||
                  !Q_strncasecmp(cls, "item_invis", 10) || !Q_strncasecmp(cls, "item_double", 11) ||
-                 !Q_strncasecmp(cls, "item_adrenaline", 15) || !Q_strncasecmp(cls, "item_megahealth", 15))
+                 !Q_strncasecmp(cls, "item_adrenaline", 15) || !Q_strncasecmp(cls, "item_megahealth", 15) ||
+                 !Q_strncasecmp(cls, "item_tech", 9) || !Q_strncasecmp(cls, "item_sphere", 11))
             cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_POWERUP;
-        else if (!Q_strncasecmp(cls, "item_flag_", 10))
+        else if (!Q_strncasecmp(cls, "item_flag_", 10) || !Q_strncasecmp(cls, "team_CTF_", 9))
             cat |= BOT_ENTCAT_ITEM | BOT_ENTCAT_OBJECTIVE;
         else if (!Q_strncasecmp(cls, "func_door", 9))
             cat |= BOT_ENTCAT_DOOR;
@@ -597,6 +657,11 @@ static uint32_t classify_entity(const edict_t *ent, bool is_rerelease, int32_t e
             uint32_t extra = 0;
             int32_t iid = 0;
             const char *inferred = classic_classname_from_model_cached(ent->s.modelindex, mname, &extra, &iid);
+            /* Rotating ground pickups (e.g. Rogue prox/tesla/trap pickups) are items, not live explosives */
+            if ((ent->s.effects & EF_ROTATE) && (extra & BOT_ENTCAT_PROJECTILE)) {
+                extra &= ~(BOT_ENTCAT_PROJECTILE | BOT_ENTCAT_EXPLOSIVE);
+                extra |= BOT_ENTCAT_ITEM | BOT_ENTCAT_AMMO;
+            }
             cat |= extra;
             if (out_classic_cls && inferred)
                 *out_classic_cls = inferred;
@@ -606,6 +671,69 @@ static uint32_t classify_entity(const edict_t *ent, bool is_rerelease, int32_t e
     }
 
     return cat;
+}
+
+static bool bridge_uses_worr_team_enum(void)
+{
+    /* Pure WORR q2re game DLLs (g_gametype without MMREX g_factory) use:
+     * Team::None=0, Spectator=1, Free=2, Red=3, Blue=4.
+     * Stock q2re, MMREX (g_factory), and classic Q2 CTF use: 0=None, 1=Red, 2=Blue. */
+    return (svs.game_api == Q2PROTO_GAME_RERELEASE) &&
+           (Cvar_FindVar("g_gametype") != NULL) &&
+           (Cvar_FindVar("g_factory") == NULL);
+}
+
+static int32_t bridge_normalize_team_id(int32_t raw_team, bool worr_enum)
+{
+    if (raw_team == 3) return 1; /* Team::Red -> canonical 1 */
+    if (raw_team == 4) return 2; /* Team::Blue -> canonical 2 */
+    if (worr_enum) {
+        return 0;                /* None / Spectator / Free */
+    }
+    if (raw_team == 1 || raw_team == 2)
+        return raw_team;
+    return 0;
+}
+
+static int32_t bridge_classic_client_team(int32_t client_num, bool is_ctf, uint32_t dmflags)
+{
+    if (client_num < 0 || client_num >= svs.maxclients)
+        return 0;
+
+    const char *pskin = NULL;
+    if (svs.csr.playerskins + client_num < svs.csr.end) {
+        pskin = sv.configstrings[svs.csr.playerskins + client_num];
+    }
+
+    if (is_ctf) {
+        /* Classic Threewave CTF assigns /ctf_r or /ctf_b in CS_PLAYERSKINS only after
+         * the client actually joins a team via 'team red'/'team blue'. Do not fall back
+         * to userinfo ctf_team here, otherwise bridge_alloc_bot_slot skips the team cmd. */
+        if (pskin && *pskin) {
+            if (strstr(pskin, "/ctf_r") || strstr(pskin, "\\ctf_r"))
+                return 1;
+            if (strstr(pskin, "/ctf_b") || strstr(pskin, "\\ctf_b"))
+                return 2;
+        }
+        return 0;
+    }
+
+    if ((dmflags & (DF_MODELTEAMS | DF_SKINTEAMS)) && pskin && *pskin) {
+        const char *bs = strchr(pskin, '\\');
+        const char *ms = bs ? (bs + 1) : pskin;
+        const char *slash = strchr(ms, '/');
+        const char *key = (dmflags & DF_SKINTEAMS) ? (slash ? slash + 1 : ms) : ms;
+        size_t len = (dmflags & DF_MODELTEAMS) && slash ? (size_t)(slash - ms) : strlen(key);
+        if (len > 0) {
+            uint32_t h = 2166136261u;
+            for (size_t i = 0; i < len; i++) {
+                h ^= (uint8_t)Q_tolower(key[i]);
+                h *= 16777619u;
+            }
+            return (int32_t)((h % 16u) + 1u);
+        }
+    }
+    return 0;
 }
 
 static bool bridge_read_entity(void *ud, int32_t entnum, bot_entity_snapshot_t *out)
@@ -626,6 +754,12 @@ static bool bridge_read_entity(void *ud, int32_t entnum, bot_entity_snapshot_t *
         return false;
 
     const bool is_rerelease = (svs.game_api == Q2PROTO_GAME_RERELEASE);
+    const bool worr_teams = bridge_uses_worr_team_enum();
+    bot_gamemode_info_t mode_info;
+    memset(&mode_info, 0, sizeof(mode_info));
+    if (ent->client) {
+        bridge_get_gamemode(ud, &mode_info);
+    }
 
     out->inuse = true;
     out->solid = (uint32_t)ent->solid;
@@ -668,15 +802,38 @@ static bool bridge_read_entity(void *ud, int32_t entnum, bot_entity_snapshot_t *
         out->armor_value = ps->stats[STAT_ARMOR];
         out->ammo_current = ps->stats[STAT_AMMO];
         out->frags = ps->stats[STAT_FRAGS];
-        out->is_spectator = (ps->stats[STAT_SPECTATOR] != 0) || (ps->pmove.pm_type == PM_SPECTATOR);
         out->is_intermission = (ps->stats[STAT_LAYOUTS] & LAYOUTS_INTERMISSION) != 0;
         out->is_dead = (ps->pmove.pm_type == PM_DEAD || ps->pmove.pm_type == PM_GIB || out->health <= 0);
+        if (is_rerelease) {
+            /* Rely on authoritative spectator signals (STAT_SPECTATOR, PM_SPECTATOR, and
+             * SVFL_IS_SPECTATOR below). Never treat ps->team_id == 1 as spectator because
+             * Q2RE/MMREX wire player_state team_id uses 1=Red, 2=Blue. */
+            out->is_spectator = (ps->stats[STAT_SPECTATOR] != 0) ||
+                                (ps->pmove.pm_type == PM_SPECTATOR);
+            if (ps->team_id == 1 || ps->team_id == 3)
+                out->team = 1;
+            else if (ps->team_id == 2 || ps->team_id == 4)
+                out->team = 2;
+            else
+                out->team = 0;
+        } else {
+            /* Classic Threewave CTF reuses stat index 17 (STAT_SPECTATOR) for STAT_CTF_TEAM1_PIC,
+             * so detect classic spectators from PM_SPECTATOR / non-solid hidden body instead. */
+            out->is_spectator = (ps->pmove.pm_type == PM_SPECTATOR) ||
+                                (!out->is_dead && ent->solid == SOLID_NOT && ent->s.modelindex == 0) ||
+                                (!mode_info.ctf && ps->stats[STAT_SPECTATOR] != 0 && ent->solid == SOLID_NOT);
+            out->team = bridge_classic_client_team(out->client_num, mode_info.ctf, mode_info.dmflags);
+            int pstr = ps->stats[STAT_PICKUP_STRING];
+            if (pstr > 0 && pstr < svs.csr.end && sv.configstrings[pstr][0]) {
+                out->pickup_item_name = sv.configstrings[pstr];
+            }
+        }
         out->on_ground = (ps->pmove.pm_flags & PMF_ON_GROUND) != 0;
         out->on_ladder = (ps->pmove.pm_flags & PMF_ON_LADDER) != 0;
         out->is_crouching = (ps->pmove.pm_flags & PMF_DUCKED) != 0;
         out->viewheight = ps->pmove.viewheight ? (int32_t)ps->pmove.viewheight
                                                : (int32_t)ps->viewoffset[2];
-        out->team = ps->team_id;
+        out->is_frozen = (out->pm_type == BOT_PM_FREEZE);
     }
 
     if (is_rerelease) {
@@ -690,8 +847,11 @@ static bool bridge_read_entity(void *ud, int32_t entnum, bot_entity_snapshot_t *
         }
         out->max_health = ent->sv.max_health;
         out->weapon = ent->sv.weapon;
-        if (ent->sv.team != 0)
-            out->team = ent->sv.team;
+        if (ent->sv.team != 0) {
+            int32_t norm = bridge_normalize_team_id(ent->sv.team, worr_teams);
+            if (norm != 0 || !ent->client)
+                out->team = norm;
+        }
         out->respawntime = ent->sv.respawntime;
         out->last_attackertime = ent->sv.last_attackertime;
         if (ent->sv.viewheight != 0)
@@ -734,7 +894,18 @@ static bool bridge_read_entity(void *ud, int32_t entnum, bot_entity_snapshot_t *
         if (ent->sv.ent_flags & SVFL_IS_SPECTATOR)
             out->is_spectator = true;
         if (ent->client) {
-            out->is_dead = (out->pm_type == BOT_PM_DEAD || out->pm_type == BOT_PM_GIB ||
+            if (mode_info.freeze_tag && !(ent->sv.ent_flags & SVFL_IS_SPECTATOR) &&
+                ent->solid != SOLID_NOT &&
+                (out->pm_type == BOT_PM_FREEZE ||
+                 (out->pm_type == BOT_PM_SPECTATOR && (ent->sv.ent_flags & SVFL_NO_TARGET)) ||
+                 ((ent->s.effects & EF_COLOR_SHELL) &&
+                  (ent->s.renderfx & (RF_SHELL_BLUE | RF_SHELL_GREEN)) &&
+                  (out->pm_type == BOT_PM_DEAD || out->health <= 1)))) {
+                out->is_frozen = true;
+                out->is_spectator = false;
+            }
+            out->is_dead = !out->is_frozen &&
+                           (out->pm_type == BOT_PM_DEAD || out->pm_type == BOT_PM_GIB ||
                             out->health <= 0 ||
                             (!out->is_spectator && ent->solid == SOLID_NOT && ent->sv.init));
         }
@@ -745,6 +916,13 @@ static bool bridge_read_entity(void *ud, int32_t entnum, bot_entity_snapshot_t *
                              (entnum >= 1 && entnum <= svs.maxclients && !out->is_dead)) &&
                             ((ent->svflags & SVF_DEADMONSTER) == 0);
         out->is_hidden = (ent->svflags & SVF_NOCLIENT) != 0;
+        if (!ent->client && (ent->svflags & SVF_MONSTER) &&
+            !(ent->svflags & SVF_DEADMONSTER) && ent->solid != SOLID_NOT) {
+            /* Classic game3_proxy does not expose monster health; mark live monsters healthy */
+            out->health = 100;
+            out->max_health = 100;
+            out->takes_damage = true;
+        }
         if (ent->client) {
             int gidx = ent->client->ps.gunindex;
             if (gidx > 0 && gidx < svs.csr.max_models) {
@@ -779,25 +957,43 @@ static const char *bridge_get_configstring(void *ud, int32_t index)
     return sv.configstrings[index];
 }
 
+static bool factory_matches_token(const char *factory, const char *token)
+{
+    if (!factory || !*factory || !token || !*token)
+        return false;
+    if (!Q_stricmp(factory, token))
+        return true;
+    size_t tlen = strlen(token);
+    if (!Q_strncasecmp(factory, token, tlen) && factory[tlen] == '_')
+        return true;
+    size_t flen = strlen(factory);
+    if (flen > tlen && !Q_stricmp(factory + flen - tlen, token))
+        return true;
+    return false;
+}
+
 static void bridge_get_gamemode(void *ud, bot_gamemode_info_t *out)
 {
     (void)ud;
     if (!out)
         return;
 
-    static cvar_t *cv_deathmatch, *cv_coop, *cv_ctf, *cv_teamplay;
-    static cvar_t *cv_freezetag, *cv_horde, *cv_dmflags, *cv_gravity;
-    static cvar_t *cv_fraglimit, *cv_timelimit;
-    if (!cv_deathmatch) cv_deathmatch = Cvar_FindVar("deathmatch");
-    if (!cv_coop)       cv_coop       = Cvar_FindVar("coop");
-    if (!cv_ctf)        cv_ctf        = Cvar_FindVar("ctf");
-    if (!cv_teamplay)   cv_teamplay   = Cvar_FindVar("teamplay");
-    if (!cv_freezetag)  cv_freezetag  = Cvar_FindVar("freezetag");
-    if (!cv_horde)      cv_horde      = Cvar_FindVar("horde");
-    if (!cv_dmflags)    cv_dmflags    = Cvar_FindVar("dmflags");
-    if (!cv_gravity)    cv_gravity    = Cvar_FindVar("sv_gravity");
-    if (!cv_fraglimit)  cv_fraglimit  = Cvar_FindVar("fraglimit");
-    if (!cv_timelimit)  cv_timelimit  = Cvar_FindVar("timelimit");
+    cvar_t *cv_deathmatch = Cvar_FindVar("deathmatch");
+    cvar_t *cv_coop       = Cvar_FindVar("coop");
+    cvar_t *cv_ctf        = Cvar_FindVar("ctf");
+    cvar_t *cv_teamplay   = Cvar_FindVar("teamplay");
+    cvar_t *cv_freezetag  = Cvar_FindVar("freezetag");
+    cvar_t *cv_horde      = Cvar_FindVar("horde");
+    cvar_t *cv_gametype   = Cvar_FindVar("g_gametype");
+    cvar_t *cv_factory    = Cvar_FindVar("g_factory");
+    cvar_t *cv_ft_thaw    = Cvar_FindVar("g_freezetag_thaw_time");
+    cvar_t *cv_horde_wave = Cvar_FindVar("g_horde_starting_wave");
+    cvar_t *cv_dmflags    = Cvar_FindVar("dmflags");
+    cvar_t *cv_nofall     = Cvar_FindVar("g_dm_no_fall_damage");
+    cvar_t *cv_wstay      = Cvar_FindVar("g_dm_weapons_stay");
+    cvar_t *cv_gravity    = Cvar_FindVar("sv_gravity");
+    cvar_t *cv_fraglimit  = Cvar_FindVar("fraglimit");
+    cvar_t *cv_timelimit  = Cvar_FindVar("timelimit");
 
     memset(out, 0, sizeof(*out));
     out->is_rerelease = (svs.game_api == Q2PROTO_GAME_RERELEASE);
@@ -807,7 +1003,60 @@ static void bridge_get_gamemode(void *ud, bot_gamemode_info_t *out)
     out->teamplay = out->ctf || (cv_teamplay && cv_teamplay->integer != 0);
     out->freeze_tag = cv_freezetag && cv_freezetag->integer != 0;
     out->horde = cv_horde && cv_horde->integer != 0;
+
+    /* Detect extended q2re gametypes (MMREX factories / WORR g_gametype) */
+    if (cv_factory && cv_factory->string[0]) {
+        const char *fac = cv_factory->string;
+        if (factory_matches_token(fac, "horde")) {
+            out->horde = true;
+            out->ctf = false;
+            out->teamplay = false;
+        } else if (factory_matches_token(fac, "ft") || Q_stristr(fac, "freeze")) {
+            out->freeze_tag = true;
+            out->teamplay = true;
+        } else if (factory_matches_token(fac, "ctf") || factory_matches_token(fac, "strike")) {
+            out->ctf = true;
+            out->teamplay = true;
+        } else if (factory_matches_token(fac, "tdm") || factory_matches_token(fac, "ca") ||
+                   factory_matches_token(fac, "rr")) {
+            out->teamplay = true;
+        }
+    } else if (cv_gametype) {
+        const char *gs = cv_gametype->string;
+        int gi = cv_gametype->integer;
+        if (Q_stristr(gs, "horde")) {
+            out->horde = true;
+        } else if (Q_stristr(gs, "freeze") || !Q_stricmp(gs, "ft")) {
+            out->freeze_tag = true;
+            out->teamplay = true;
+        } else if (Q_stristr(gs, "ctf")) {
+            out->ctf = true;
+            out->teamplay = true;
+        } else if (cv_factory != NULL) {
+            /* MMREX g_gametype numbering: 3=tdm, 4=ctf, 5=ca, 6=ft, 7=strike, 8=rr, 10=horde */
+            if (gi == 10) out->horde = true;
+            else if (gi == 6) { out->freeze_tag = true; out->teamplay = true; }
+            else if (gi == 4 || gi == 7) { out->ctf = true; out->teamplay = true; }
+            else if (gi == 3 || gi == 5 || gi == 8) { out->teamplay = true; }
+        } else if (cv_ft_thaw != NULL || cv_horde_wave != NULL) {
+            /* WORR g_gametype numbering: 3=tdm, 4=dom, 5=ctf, 6=ca, 7=1f, 8=har, 9=ovld, 10=ft, 11=strike, 12=rr, 14=lts, 15=horde */
+            if (gi == 15) out->horde = true;
+            else if (gi == 10) { out->freeze_tag = true; out->teamplay = true; }
+            else if (gi == 5 || gi == 7 || gi == 8 || gi == 9 || gi == 11) { out->ctf = true; out->teamplay = true; }
+            else if (gi == 3 || gi == 4 || gi == 6 || gi == 12 || gi == 14 || gi == 17) { out->teamplay = true; }
+        }
+    }
+
     out->dmflags = cv_dmflags ? (uint32_t)cv_dmflags->integer : 0u;
+    if (cv_nofall && cv_nofall->integer != 0)
+        out->dmflags |= BOT_DMFLAG_NO_FALLING;
+    if (cv_wstay && cv_wstay->integer != 0)
+        out->dmflags |= BOT_DMFLAG_WEAPONS_STAY;
+    if (!out->is_rerelease && (out->dmflags & (DF_MODELTEAMS | DF_SKINTEAMS)))
+        out->teamplay = true;
+    if (out->freeze_tag)
+        out->teamplay = true;
+
     out->maxclients = svs.maxclients;
     out->server_frame = (uint32_t)sv.framenum;
     out->frame_time_ms = (uint32_t)SV_FRAMETIME;
@@ -965,10 +1214,16 @@ static int32_t bridge_alloc_bot_slot(void *ud, const char *name, const char *ski
     sv_client = prev_client;
     sv_player = prev_player;
 
-    /* Ensure explicit CTF/teamplay team join if requested */
+    /* Ensure explicit CTF/teamplay/Freeze Tag team join if requested */
+    bot_gamemode_info_t mode_info;
+    bridge_get_gamemode(ud, &mode_info);
     if ((preferred_team == 1 || preferred_team == 2) &&
-        (Cvar_VariableInteger("ctf") != 0 || Cvar_VariableInteger("teamplay") != 0)) {
-        if (newcl->edict->sv.team != preferred_team) {
+        (mode_info.ctf || mode_info.teamplay || mode_info.freeze_tag)) {
+        bot_entity_snapshot_t snap;
+        int32_t cur_team = 0;
+        if (bridge_read_entity(ud, slot + 1, &snap))
+            cur_team = snap.team;
+        if (cur_team != preferred_team) {
             bridge_emit_client_cmd(ud, slot, preferred_team == 1 ? "team red" : "team blue");
         }
     }
@@ -1360,6 +1615,24 @@ static void SV_BotStatus_f(void)
     char buf[2048];
     BotCore_FormatStatus(bot_core, buf, sizeof(buf));
     Com_Printf("%s", buf);
+
+    if (Cmd_Argc() > 1 && !Q_stricmp(Cmd_Argv(1), "verbose") && svs.client_pool && ge) {
+        for (int i = 0; i < svs.maxclients; i++) {
+            const client_t *cl = &svs.client_pool[i];
+            if (!cl->is_bot || cl->state <= cs_zombie || !cl->edict)
+                continue;
+            const edict_t *e = cl->edict;
+            bot_entity_snapshot_t snap;
+            memset(&snap, 0, sizeof(snap));
+            bridge_read_entity(NULL, i + 1, &snap);
+            Com_Printf("  diag slot=%2d pm=%d solid=%d spec=%d dead=%d frz=%d sv_init=%d sv_team=%d ps_team=%d svfl=0x%llx\n",
+                       i, (int)snap.pm_type, (int)e->solid, (int)snap.is_spectator,
+                       (int)snap.is_dead, (int)snap.is_frozen, (int)e->sv.init,
+                       (int)e->sv.team,
+                       e->client ? (int)e->client->ps.team_id : -1,
+                       (unsigned long long)e->sv.ent_flags);
+        }
+    }
 }
 
 static void SV_NavInfo_f(void)
@@ -1393,6 +1666,10 @@ static void SV_AddBot_f(void)
         Com_Printf("No server running.\n");
         return;
     }
+    if (!bot_enable || !bot_enable->integer) {
+        Com_Printf("Bots are disabled (set bot_enable 1 to enable).\n");
+        return;
+    }
     const char *name = Cmd_Argc() > 1 ? Cmd_Argv(1) : "";
     float skill = Cmd_Argc() > 2 ? Q_atof(Cmd_Argv(2)) : -1.0f;
     int32_t team = Cmd_Argc() > 3 ? Q_atoi(Cmd_Argv(3)) : -1;
@@ -1402,6 +1679,91 @@ static void SV_AddBot_f(void)
     if (slot < 0) {
         Com_Printf("Failed to add bot.\n");
     }
+}
+
+static void SV_AddBots_f(void)
+{
+    if (!bot_core || !svs.initialized) {
+        Com_Printf("No server running.\n");
+        return;
+    }
+    if (!bot_enable || !bot_enable->integer) {
+        Com_Printf("Bots are disabled (set bot_enable 1 to enable).\n");
+        return;
+    }
+    int count = Cmd_Argc() > 1 ? Q_atoi(Cmd_Argv(1)) : 1;
+    float skill = Cmd_Argc() > 2 ? Q_atof(Cmd_Argv(2)) : -1.0f;
+    count = Q_clip(count, 0, 32);
+
+    int added = 0;
+    for (int i = 0; i < count; i++) {
+        if (BotCore_AddBot(bot_core, "", skill, -1, "") >= 0) {
+            added++;
+        } else {
+            break;
+        }
+    }
+    Com_Printf("Added %d bot%s.\n", added, added == 1 ? "" : "s");
+}
+
+static void SV_BotStartMatch_f(void)
+{
+    const char *map_name = Cvar_VariableString("_ui_nextserver");
+    if (!map_name || !*map_name)
+        map_name = "q2dm1";
+
+    const char *rules = Cvar_VariableString("_ui_start_rules");
+    if (!rules || !*rules) {
+        rules = Cvar_VariableInteger("coop") ? "coop" : "dm";
+    }
+
+    int start_bots = bot_startCount ? Q_clip(bot_startCount->integer, 0, 32) : 0;
+    int min_clients = bot_minClients ? Q_clip(bot_minClients->integer, 0, 32) : 0;
+
+    if (!Q_stricmp(rules, "coop")) {
+        Cvar_Set("coop", "1");
+        Cvar_Set("deathmatch", "0");
+        Cvar_Set("ctf", "0");
+        Cvar_Set("teamplay", "0");
+    } else if (!Q_stricmp(rules, "ctf")) {
+        Cvar_Set("coop", "0");
+        Cvar_Set("deathmatch", "1");
+        Cvar_Set("ctf", "1");
+        Cvar_Set("teamplay", "0");
+    } else if (!Q_stricmp(rules, "tdm")) {
+        Cvar_Set("coop", "0");
+        Cvar_Set("deathmatch", "1");
+        Cvar_Set("ctf", "0");
+        Cvar_Set("teamplay", "1");
+    } else {
+        Cvar_Set("coop", "0");
+        Cvar_Set("deathmatch", "1");
+        Cvar_Set("ctf", "0");
+        Cvar_Set("teamplay", "0");
+    }
+
+    int cur_max = Cvar_VariableInteger("maxclients");
+    int needed = max(cur_max, max(start_bots + 1, min_clients));
+    if (needed < 2)
+        needed = 8;
+    if (needed > MAX_CLIENTS)
+        needed = MAX_CLIENTS;
+    Cvar_SetInteger(Cvar_Get("maxclients", "8", 0), needed, FROM_CONSOLE);
+
+    if (start_bots > 0 || min_clients > 0) {
+        if (bot_enable)
+            Cvar_SetInteger(bot_enable, 1, FROM_CONSOLE);
+        bot_sync_config();
+    }
+
+    if (start_bots > 0) {
+        int immediate = (min_clients > 0) ? min(start_bots, max(0, min_clients - 1)) : start_bots;
+        if (immediate > 0) {
+            Cbuf_InsertText(&cmd_buffer, va("map \"%s\" force\naddbots %d", map_name, immediate));
+            return;
+        }
+    }
+    Cbuf_InsertText(&cmd_buffer, va("map \"%s\" force", map_name));
 }
 
 static void SV_RemoveBot_f(void)
@@ -1427,13 +1789,15 @@ static void SV_KickBots_f(void)
 }
 
 static const cmdreg_t c_bot[] = {
-    { "bot_profile", SV_BotProfile_f },
-    { "bot_status",  SV_BotStatus_f },
-    { "nav_info",    SV_NavInfo_f },
-    { "nav_build",   SV_NavBuild_f },
-    { "addbot",      SV_AddBot_f },
-    { "removebot",   SV_RemoveBot_f },
-    { "kickbots",    SV_KickBots_f },
+    { "bot_profile",    SV_BotProfile_f },
+    { "bot_status",     SV_BotStatus_f },
+    { "nav_info",       SV_NavInfo_f },
+    { "nav_build",      SV_NavBuild_f },
+    { "addbot",         SV_AddBot_f },
+    { "addbots",        SV_AddBots_f },
+    { "bot_startmatch", SV_BotStartMatch_f },
+    { "removebot",      SV_RemoveBot_f },
+    { "kickbots",       SV_KickBots_f },
     { NULL }
 };
 
@@ -1464,9 +1828,11 @@ void SV_Bot_Init(void)
     bot_nav_debug       = Cvar_Get("bot_nav_debug", "0", 0);
     bot_nav_debug_range = Cvar_Get("bot_nav_debug_range", "768", 0);
     bot_debug           = Cvar_Get("bot_debug", "0", 0);
-    bot_skill           = Cvar_Get("bot_skill", "3.0", CVAR_ARCHIVE);
+    bot_skill           = Cvar_Get("bot_skill", "3", CVAR_ARCHIVE);
     bot_skillVariance   = Cvar_Get("bot_skillVariance", "0.35", CVAR_ARCHIVE);
     bot_minClients      = Cvar_Get("bot_minClients", "0", 0);
+    bot_startCount      = Cvar_Get("bot_startCount", "0", CVAR_ARCHIVE);
+    Cvar_Get("_ui_start_rules", "dm", 0);
     bot_chat            = Cvar_Get("bot_chat", "1", CVAR_ARCHIVE);
     bot_chatDelayScale  = Cvar_Get("bot_chatDelayScale", "1.0", CVAR_ARCHIVE);
     bot_thinkBudgetUs   = Cvar_Get("bot_thinkBudgetUs", "2000", 0);
@@ -1515,6 +1881,7 @@ void SV_Bot_LoadMap(const char *map_name)
 
 void SV_Bot_UnloadMap(void)
 {
+    memset(s_classic_model_cache, 0, sizeof(s_classic_model_cache));
     if (!bot_core)
         return;
     BotCore_OnMapUnload(bot_core);
@@ -1522,14 +1889,14 @@ void SV_Bot_UnloadMap(void)
 
 void SV_Bot_PreFrame(void)
 {
-    if (!bot_core)
+    if (!bot_core || !bot_enable || !bot_enable->integer)
         return;
     BotCore_PreFrame(bot_core);
 }
 
 void SV_Bot_PostFrame(void)
 {
-    if (!bot_core)
+    if (!bot_core || !bot_enable || !bot_enable->integer)
         return;
     BotCore_PostFrame(bot_core);
 }
@@ -1538,7 +1905,7 @@ void SV_Bot_OnSound(const vec3_t origin, const edict_t *ent,
                     soundchan_t channel, int soundindex,
                     float volume, float attenuation)
 {
-    if (!bot_core || !origin)
+    if (!bot_core || !origin || !bot_enable || !bot_enable->integer)
         return;
 
     bot_sound_event_t ev;
@@ -1556,7 +1923,7 @@ void SV_Bot_OnSound(const vec3_t origin, const edict_t *ent,
 
 void SV_Bot_OnChat(int sender_client, bool team_only, const char *text)
 {
-    if (!bot_core || !text)
+    if (!bot_core || !text || !bot_enable || !bot_enable->integer)
         return;
     BotCore_OnChatHeard(bot_core, sender_client, team_only, text);
 }
@@ -1570,7 +1937,7 @@ void SV_Bot_OnClientDisconnect(int client_num)
 
 void SV_Bot_OnMapChanged(void)
 {
-    if (!svs.initialized || !ge || sv.state != ss_game)
+    if (!svs.initialized || !ge || sv.state != ss_game || !bot_enable || !bot_enable->integer)
         return;
 
     client_t *cl;

@@ -1147,9 +1147,14 @@ struct RmlRuntime::Impl {
     std::string servers_total_label = "0 servers";
     std::string servers_window_label = "0 / 0";
     std::string host_map = "q2dm1";
+    int host_rules = 0;
+    std::string host_rules_label = "Deathmatch";
     int host_maxclients = 8;
     int host_bots = 4;
-    int host_bot_skill = 2;
+    int host_bot_skill = 3;
+    std::string host_bot_skill_label = "Veteran (3)";
+    int host_bot_autofill = 0;
+    std::string host_bot_autofill_label = "Off";
 
     /* Saves (virtualized) */
     std::vector<SaveItem> vis_saves;
@@ -1738,6 +1743,34 @@ struct RmlRuntime::Impl {
             }
             RebuildMapsWindow();
         } else if (screen == "multiplayer") {
+            static const char *const kRuleNames[] = {
+                "Deathmatch", "Team Deathmatch", "Capture The Flag", "Cooperative"
+            };
+            static const char *const kBotSkills[] = {
+                "Novice (1)", "Casual (2)", "Veteran (3)", "Hardcore (4)", "Nightmare (5)"
+            };
+            std::string nextMap = GetCvar("_ui_nextserver", "");
+            if (!nextMap.empty()) {
+                SetBound(host_map, nextMap, "host_map");
+            }
+            std::string rstr = GetCvar("_ui_start_rules", "dm");
+            int rIdx = 0;
+            if (EqualsIcase(rstr, "tdm")) rIdx = 1;
+            else if (EqualsIcase(rstr, "ctf")) rIdx = 2;
+            else if (EqualsIcase(rstr, "coop")) rIdx = 3;
+            host_rules = rIdx;
+            SetBound(host_rules_label, std::string(kRuleNames[host_rules]), "host_rules_label");
+            int mc = std::atoi(GetCvar("maxclients", "8").c_str());
+            if (mc >= 2 && mc <= 32) SetBound(host_maxclients, mc, "host_maxclients");
+            int bc = std::clamp(std::atoi(GetCvar("bot_startCount", "4").c_str()), 0, 16);
+            SetBound(host_bots, bc, "host_bots");
+            int bs = std::clamp((int)std::lround(std::atof(GetCvar("bot_skill", "3").c_str())), 1, 5);
+            SetBound(host_bot_skill, bs, "host_bot_skill");
+            SetBound(host_bot_skill_label, std::string(kBotSkills[bs - 1]), "host_bot_skill_label");
+            int af = std::clamp(std::atoi(GetCvar("bot_minClients", "0").c_str()), 0, 16);
+            host_bot_autofill = af;
+            SetBound(host_bot_autofill_label, af <= 0 ? std::string("Off") : (std::to_string(af) + " players"), "host_bot_autofill_label");
+
             if (all_servers.empty() && host.request_server_refresh) host.request_server_refresh();
             RebuildServersWindow();
         } else if (screen == "saves") {
@@ -1975,16 +2008,18 @@ struct RmlRuntime::Impl {
             }
         } else if (act == "start_server") {
             if (host.exec_cmd && !host_map.empty()) {
-                char buf[256];
+                static const char *const kRuleKeys[] = { "dm", "tdm", "ctf", "coop" };
+                const char *rk = kRuleKeys[std::clamp(host_rules, 0, 3)];
+                const int needed = std::max(host_maxclients, std::max(host_bots + 1, host_bot_autofill));
+                char buf[384];
                 std::snprintf(buf, sizeof(buf),
-                              "deathmatch 1; maxclients %d; map %s\n",
-                              host_maxclients, host_map.c_str());
+                              "set _ui_nextserver \"%s\"; set _ui_start_rules \"%s\"; "
+                              "set maxclients %d; set bot_startCount %d; "
+                              "set bot_skill %d; set bot_minClients %d; "
+                              "bot_startmatch\n",
+                              host_map.c_str(), rk, needed, host_bots,
+                              host_bot_skill, host_bot_autofill);
                 host.exec_cmd(buf);
-                for (int i = 0; i < host_bots; ++i) {
-                    char bcmd[64];
-                    std::snprintf(bcmd, sizeof(bcmd), "addbot %d\n", host_bot_skill);
-                    host.exec_cmd(bcmd);
-                }
                 if (host.on_close_menu) host.on_close_menu();
             }
         }
@@ -2203,9 +2238,12 @@ struct RmlRuntime::Impl {
         ctor.Bind("servers_total_label", &servers_total_label);
         ctor.Bind("servers_window_label", &servers_window_label);
         ctor.Bind("host_map", &host_map);
+        ctor.Bind("host_rules_label", &host_rules_label);
         ctor.Bind("host_maxclients", &host_maxclients);
         ctor.Bind("host_bots", &host_bots);
         ctor.Bind("host_bot_skill", &host_bot_skill);
+        ctor.Bind("host_bot_skill_label", &host_bot_skill_label);
+        ctor.Bind("host_bot_autofill_label", &host_bot_autofill_label);
 
         ctor.Bind("vis_saves", &vis_saves);
         ctor.Bind("save_modal_open", &save_modal_open);
@@ -2290,9 +2328,29 @@ struct RmlRuntime::Impl {
             if (args.size() < 2) return;
             std::string field = args[0].Get<Rml::String>();
             int delta = args[1].Get<int>();
-            if (field == "maxclients") SetBound(host_maxclients, std::clamp(host_maxclients + delta, 2, 32), "host_maxclients");
-            else if (field == "bots") SetBound(host_bots, std::clamp(host_bots + delta, 0, 16), "host_bots");
-            else if (field == "bot_skill") SetBound(host_bot_skill, std::clamp(host_bot_skill + delta, 1, 5), "host_bot_skill");
+            if (field == "rules") {
+                static const char *const kRuleNames[] = {
+                    "Deathmatch", "Team Deathmatch", "Capture The Flag", "Cooperative"
+                };
+                int next = (host_rules + delta) % 4;
+                if (next < 0) next += 4;
+                host_rules = next;
+                SetBound(host_rules_label, std::string(kRuleNames[host_rules]), "host_rules_label");
+            } else if (field == "maxclients") {
+                SetBound(host_maxclients, std::clamp(host_maxclients + delta, 2, 32), "host_maxclients");
+            } else if (field == "bots") {
+                SetBound(host_bots, std::clamp(host_bots + delta, 0, 16), "host_bots");
+            } else if (field == "bot_skill") {
+                static const char *const kBotSkills[] = {
+                    "Novice (1)", "Casual (2)", "Veteran (3)", "Hardcore (4)", "Nightmare (5)"
+                };
+                SetBound(host_bot_skill, std::clamp(host_bot_skill + delta, 1, 5), "host_bot_skill");
+                SetBound(host_bot_skill_label, std::string(kBotSkills[host_bot_skill - 1]), "host_bot_skill_label");
+            } else if (field == "bot_autofill") {
+                host_bot_autofill = std::clamp(host_bot_autofill + delta, 0, 16);
+                std::string lbl = (host_bot_autofill <= 0) ? "Off" : (std::to_string(host_bot_autofill) + " players");
+                SetBound(host_bot_autofill_label, lbl, "host_bot_autofill_label");
+            }
         });
         ctor.BindEventCallback("load_save", [this](Rml::DataModelHandle, Rml::Event &, const Rml::VariantList &args) {
             if (!args.empty() && host.exec_cmd) {
@@ -2540,6 +2598,10 @@ bool RmlRuntime::OpenScreen(const std::string &screen_name)
     impl_->screen_stack.clear();
     impl_->SetBound(impl_->quit_modal_open, false, "quit_modal_open");
     impl_->SetBound(impl_->save_modal_open, false, "save_modal_open");
+    if (screen_name == "startserver") {
+        impl_->SetBound(impl_->mp_tab, 1, "mp_tab");
+        return impl_->SwitchScreen("multiplayer", false);
+    }
     return impl_->SwitchScreen(screen_name, false);
 }
 

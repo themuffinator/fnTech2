@@ -605,6 +605,229 @@ int TestAimChatAndZeroPerFrameAllocs() {
     return 0;
 }
 
+int TestCtfFlagsAndExtendedModes() {
+    SyntheticCombatWorld w;
+    w.AddBox({-512, -512, -32}, {512, 512, 0});
+    bot_world_bridge_t br = w.MakeBridge();
+
+    /* 1. CTF InspectCtfFlags recognizes BOTH item_flag_team1/2 AND item_flag_team_red/blue + EF_FLAG1/2 (bits 18/19) */
+    EntityFrameCache cache;
+    cache.Init();
+
+    bot_entity_snapshot_t redFlagEnt{};
+    redFlagEnt.inuse = true;
+    redFlagEnt.entnum = 40;
+    redFlagEnt.solid = 1;
+    redFlagEnt.modelindex = 5;
+    redFlagEnt.classname = "item_flag_team_red";
+    redFlagEnt.categories = BOT_ENTCAT_ITEM | BOT_ENTCAT_OBJECTIVE;
+    redFlagEnt.origin[0] = -400.0f; redFlagEnt.origin[1] = 0.0f; redFlagEnt.origin[2] = 24.0f;
+
+    bot_entity_snapshot_t blueFlagEnt{};
+    blueFlagEnt.inuse = true;
+    blueFlagEnt.entnum = 41;
+    blueFlagEnt.solid = 1;
+    blueFlagEnt.modelindex = 6;
+    blueFlagEnt.classname = "item_flag_team_blue";
+    blueFlagEnt.categories = BOT_ENTCAT_ITEM | BOT_ENTCAT_OBJECTIVE;
+    blueFlagEnt.origin[0] = 400.0f; blueFlagEnt.origin[1] = 0.0f; blueFlagEnt.origin[2] = 24.0f;
+
+    bot_entity_snapshot_t redCarrier = MakePlayerSnap(1, 1, {0, 0, 24});
+    redCarrier.effects = (1ULL << 19); /* EF_FLAG2 (blue flag carried by red player) */
+    bot_entity_snapshot_t blueDefender = MakePlayerSnap(2, 2, {250, 0, 24});
+
+    cache.all = {redFlagEnt, blueFlagEnt, redCarrier, blueDefender};
+    cache.objectives = {0, 1};
+    cache.players = {2, 3};
+
+    BotObjective::FlagInfo rf{}, bf{};
+    BotObjective::InspectCtfFlags(cache, rf, bf);
+    CHECK(rf.present && rf.atBase);
+    CHECK(bf.present && bf.carried && bf.carrierEnt == redCarrier.entnum);
+
+    bot_gamemode_info_t ctfMode{};
+    ctfMode.ctf = true;
+    ctfMode.teamplay = true;
+
+    BotObjective::TeamBotDesc descs[2]{};
+    descs[0] = {0, 1, 1, {0, 0, 24}, true, true, false, 0.8f};
+    descs[1] = {1, 2, 2, {250, 0, 24}, true, false, false, 0.8f};
+    BotObjective::TeamRoleAssignment assigns[2]{};
+    BotObjective::AssignTeamRoles(descs, 2, cache, ctfMode, rf, bf, assigns);
+    CHECK(assigns[0].role == BotTeamRole::CaptureFlag);
+    CHECK(assigns[1].role == BotTeamRole::InterceptCarrier);
+
+    /* 2. Freeze Tag: frozen enemy not hostile, frozen teammate triggers RescueFrozen + BOT_BUTTON_USE */
+    bot_gamemode_info_t ftMode{};
+    ftMode.freeze_tag = true;
+    ftMode.teamplay = true;
+    ftMode.gravity = 800.0f;
+
+    bot_entity_snapshot_t rescuer = MakePlayerSnap(1, 1, {0, 0, 24});
+    bot_entity_snapshot_t frozenMate = MakePlayerSnap(2, 1, {40, 0, 24});
+    frozenMate.is_frozen = true;
+    frozenMate.pm_type = BOT_PM_FREEZE;
+    bot_entity_snapshot_t frozenEnemy = MakePlayerSnap(3, 2, {120, 0, 24});
+    frozenEnemy.is_frozen = true;
+    frozenEnemy.pm_type = BOT_PM_FREEZE;
+    bot_entity_snapshot_t activeEnemy = MakePlayerSnap(4, 2, {220, 0, 24});
+
+    CHECK(!IsHostile(rescuer, frozenEnemy, ftMode));
+    CHECK(IsHostile(rescuer, activeEnemy, ftMode));
+    CHECK(IsTeammate(rescuer, frozenMate, ftMode));
+
+    EntityFrameCache ftCache;
+    ftCache.Init();
+    ftCache.all = {rescuer, frozenMate, frozenEnemy, activeEnemy};
+    ftCache.players = {0, 1, 2, 3};
+
+    BotObjective::TeamBotDesc ftDescs[2]{};
+    ftDescs[0] = {0, 1, 1, {0, 0, 24}, true, false, false, 0.8f};
+    ftDescs[1] = {1, 2, 1, {40, 0, 24}, false, false, true, 0.8f};
+    BotObjective::TeamRoleAssignment ftAssigns[2]{};
+    BotObjective::AssignTeamRoles(ftDescs, 2, ftCache, ftMode, rf, bf, ftAssigns);
+    CHECK(ftAssigns[0].role == BotTeamRole::RescueFrozen);
+    CHECK(ftAssigns[0].targetEnt == frozenMate.entnum);
+
+    BotAgent rescueBot{};
+    rescueBot.active = true;
+    rescueBot.clientNum = 0;
+    rescueBot.entnum = 1;
+    rescueBot.self = rescuer;
+    rescueBot.goalType = BotGoalType::TeamObjective;
+    rescueBot.teamRole = BotTeamRole::RescueFrozen;
+    rescueBot.goalPos = Vec3{frozenMate.origin};
+    rescueBot.traits = EvaluateSkillCurve(3.0f);
+    NavGraph emptyGraph;
+    PortalReservationTable resTable;
+    const MovementOutput rescueOut = UpdateBotMovement(
+        rescueBot, emptyGraph, br, ftCache, ftMode, resTable, {}, false, 0.025f, 10.0f);
+    CHECK((rescueOut.buttons & BOT_BUTTON_USE) != 0);
+
+    /* 3. Horde & Co-op: players are teammates (never hostile), monsters ARE hostile */
+    bot_gamemode_info_t hordeMode{};
+    hordeMode.horde = true;
+    hordeMode.deathmatch = true;
+    bot_entity_snapshot_t human = MakePlayerSnap(1, 0, {600, 0, 24});
+    human.is_bot = false;
+    bot_entity_snapshot_t botMate = MakePlayerSnap(2, 0, {0, 0, 24});
+    botMate.is_bot = true;
+    bot_entity_snapshot_t monster{};
+    monster.inuse = true;
+    monster.entnum = 30;
+    monster.categories = BOT_ENTCAT_MONSTER;
+    monster.takes_damage = true;
+    monster.health = 100;
+    monster.max_health = 100;
+
+    CHECK(!IsHostile(botMate, human, hordeMode));
+    CHECK(IsTeammate(botMate, human, hordeMode));
+    CHECK(IsHostile(botMate, monster, hordeMode));
+
+    EntityFrameCache hordeCache;
+    hordeCache.Init();
+    hordeCache.all = {human, botMate, monster};
+    hordeCache.players = {0, 1};
+    hordeCache.monsters = {2};
+    BotObjective::TeamBotDesc hDesc{0, 2, 0, {0, 0, 24}, true, false, false, 0.8f};
+    BotObjective::TeamRoleAssignment hAssign{};
+    BotObjective::AssignTeamRoles(&hDesc, 1, hordeCache, hordeMode, rf, bf, &hAssign);
+    CHECK(hAssign.role == BotTeamRole::HordeDefend);
+
+    bot_gamemode_info_t coopMode{};
+    coopMode.coop = true;
+    CHECK(!IsHostile(botMate, human, coopMode));
+    CHECK(IsHostile(botMate, monster, coopMode));
+    BotObjective::AssignTeamRoles(&hDesc, 1, hordeCache, coopMode, rf, bf, &hAssign);
+    CHECK(hAssign.role == BotTeamRole::CoopEscort);
+
+    /* 4. Hazard EmergencyEscape applies jump to climb out of lava/water */
+    BotAgent hazBot{};
+    hazBot.active = true;
+    hazBot.self = MakePlayerSnap(1, 0, {0, 0, 24});
+    hazBot.self.in_water = true;
+    hazBot.self.waterlevel = 3;
+    hazBot.goalType = BotGoalType::EmergencyEscape;
+    hazBot.goalPos = {0, 0, 150};
+    hazBot.traits = EvaluateSkillCurve(3.0f);
+    const MovementOutput escOut = UpdateBotMovement(
+        hazBot, emptyGraph, br, ftCache, coopMode, resTable, {}, false, 0.025f, 10.0f);
+    CHECK((escOut.buttons & BOT_BUTTON_JUMP) != 0);
+
+    return 0;
+}
+
+int TestClassicWeaponMemoryAndZeroInterference() {
+    SyntheticCombatWorld w;
+    w.AddBox({-400, -400, -32}, {400, 400, 0});
+    w.AddBox({-400, -400, 160}, {400, 400, 192});
+    w.AddBox({-400, -400, 0}, {-368, 400, 160});
+    w.AddBox({ 368, -400, 0}, { 400, 400, 160});
+    w.AddBox({-400, -400, 0}, { 400, -368, 160});
+    w.AddBox({-400,  368, 0}, { 400,  400, 160});
+    bot_world_bridge_t br = w.MakeBridge();
+
+    /* 1. Classic Q2 weapon selection uses classic_weapon_mask (no inventory array!) */
+    WeaponCatalog wc;
+    wc.Bind(br, false);
+    bot_gamemode_info_t classicMode{};
+    classicMode.is_rerelease = false;
+    classicMode.deathmatch = true;
+
+    bot_entity_snapshot_t cbot = MakePlayerSnap(1, 0, {0, 0, 24});
+    cbot.inventory = nullptr;
+    cbot.weapon = static_cast<int32_t>(WeaponKind::Shotgun);
+    cbot.ammo_current = 12;
+    cbot.classic_weapon_mask = (1u << static_cast<size_t>(WeaponKind::Blaster)) |
+                               (1u << static_cast<size_t>(WeaponKind::Shotgun)) |
+                               (1u << static_cast<size_t>(WeaponKind::SuperShotgun)) |
+                               (1u << static_cast<size_t>(WeaponKind::Railgun));
+    BotTraits traits = EvaluateSkillCurve(4.0f);
+
+    const auto longClassic = BotCombat::SelectBestWeapon(
+        cbot, WeaponKind::Shotgun, 950.0f, 50.0f, false, 1, traits, wc, classicMode);
+    CHECK(longClassic.weapon == WeaponKind::Railgun);
+
+    const auto closeClassic = BotCombat::SelectBestWeapon(
+        cbot, WeaponKind::Railgun, 140.0f, 100.0f, false, 1, traits, wc, classicMode);
+    CHECK(closeClassic.weapon == WeaponKind::SuperShotgun);
+
+    /* Classic Rogue underwater electric discharge guard rejects PlasmaBeam */
+    cbot.classic_weapon_mask |= (1u << static_cast<size_t>(WeaponKind::PlasmaBeam));
+    cbot.in_water = true;
+    cbot.waterlevel = 3;
+    traits.weaponBias[static_cast<size_t>(WeaponKind::PlasmaBeam)] = 3.0f;
+    const auto uwClassic = BotCombat::SelectBestWeapon(
+        cbot, WeaponKind::Shotgun, 220.0f, 100.0f, false, 1, traits, wc, classicMode);
+    CHECK(uwClassic.weapon != WeaponKind::PlasmaBeam);
+
+    /* 2. Zero interference when bot_enable == 0 (even with nav_lazy == 0) */
+    BotCore disabledCore(br);
+    bot_config_t disabledCfg{};
+    disabledCfg.enable = false;
+    disabledCfg.nav_lazy = false;
+    disabledCfg.min_clients = 8;
+    disabledCfg.skill = 3.0f;
+    disabledCore.UpdateConfig(disabledCfg);
+    disabledCore.OnMapLoad("test_arena");
+
+    CHECK(disabledCore.AddBot("Vanguard", 3.0f, -1, "") < 0);
+    w.usercmdCount = 0;
+    for (int f = 0; f < 10; ++f) {
+        w.serverTimeMs += 25;
+        disabledCore.PreFrame();
+        disabledCore.PostFrame();
+    }
+    bot_profile_stats_t st{};
+    disabledCore.GetProfileStats(st);
+    CHECK(!st.nav.nav_ready);
+    CHECK(st.active_bots == 0);
+    CHECK(st.sample_count == 0);
+    CHECK(w.usercmdCount == 0);
+
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -613,6 +836,8 @@ int main() {
     if (TestWeaponScoringAndDodge() != 0) return 1;
     if (TestFallGuardAndObjectiveAllocation() != 0) return 1;
     if (TestAimChatAndZeroPerFrameAllocs() != 0) return 1;
+    if (TestCtfFlagsAndExtendedModes() != 0) return 1;
+    if (TestClassicWeaponMemoryAndZeroInterference() != 0) return 1;
 
     std::printf("bot_combat_tests: ALL PASSED\n");
     return 0;

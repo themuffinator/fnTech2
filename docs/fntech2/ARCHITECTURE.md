@@ -437,8 +437,12 @@ engine-only distributions (maintainer details in
   `BotObjective` team-role allocation (CTF, Freeze Tag, Horde, Co-op), utility
   tactics with witnessed item respawn timing, separate `.chat` banks with typing
   delay and throttling, and a 257-bucket quarter-ms frame profiler
-  (`bot_profile`, `bot_status`, `nav_info`, `nav_build`, `addbot`, `removebot`,
-  `kickbots`).
+  (`bot_profile`, `bot_status`, `nav_info`, `nav_build`, `addbot`, `addbots`,
+  `bot_startmatch`, `removebot`, `kickbots`). One-click Start Server bot
+  controls (`rules`, `bot_startCount`, `bot_skill`, `bot_minClients`, and
+  `bot_startmatch`) are exposed synchronously in both classic `fntech2.menu`
+  and modern RmlUi `multiplayer.rml`, while `bot_enable 0` guarantees zero
+  server-frame or navmesh overhead in bot-free matches and demos.
 
 ## Verification
 

@@ -29,8 +29,107 @@ namespace fntech2::bot {
 
 namespace {
 
-constexpr uint64_t kEfFlag1 = (1ULL << 25);
-constexpr uint64_t kEfFlag2 = (1ULL << 26);
+/* EF_FLAG1 = BIT(18), EF_FLAG2 = BIT(19) from inc/shared/shared.h */
+constexpr uint64_t kEfFlag1 = (1ULL << 18);
+constexpr uint64_t kEfFlag2 = (1ULL << 19);
+
+const char *TeamRoleName(BotTeamRole r) {
+    switch (r) {
+    case BotTeamRole::CaptureFlag:      return "cap";
+    case BotTeamRole::ReturnFlag:       return "return";
+    case BotTeamRole::InterceptCarrier: return "intercept";
+    case BotTeamRole::EscortCarrier:    return "escort";
+    case BotTeamRole::AttackFlag:       return "attack";
+    case BotTeamRole::DefendFlag:       return "defend";
+    case BotTeamRole::RescueFrozen:     return "thaw";
+    case BotTeamRole::CoopEscort:       return "coop";
+    case BotTeamRole::HordeDefend:      return "horde";
+    default:                            return "free";
+    }
+}
+
+bool ContainsI(const char *hay, const char *needle) {
+    if (!hay || !needle || !*needle) return false;
+    const size_t nlen = std::strlen(needle);
+    for (const char *p = hay; *p; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i] &&
+               std::tolower(static_cast<unsigned char>(p[i])) ==
+                   std::tolower(static_cast<unsigned char>(needle[i]))) {
+            ++i;
+        }
+        if (i == nlen) return true;
+    }
+    return false;
+}
+
+void UpdateClassicWeaponMemory(BotAgent &bot, const WeaponCatalog &weapons, float now, bool infiniteAmmo) {
+    const WeaponKind cur = weapons.FromWeaponItemId(bot.self.weapon);
+    const size_t curIdx = static_cast<size_t>(cur);
+    if (cur != WeaponKind::None && curIdx < 32) {
+        bot.classicOwnedWeapons |= (1u << curIdx);
+        const WeaponSpec &spec = weapons.Spec(cur);
+        if (spec.ammoPerShot <= 0 || infiniteAmmo || bot.self.ammo_current >= spec.ammoPerShot) {
+            bot.classicEmptyWeapons &= ~(1u << curIdx);
+        } else {
+            bot.classicEmptyWeapons |= (1u << curIdx);
+        }
+        if (bot.pendingSwitchWeapon == cur) {
+            bot.pendingSwitchWeapon = WeaponKind::None;
+        }
+    }
+
+    /* If a classic `use <weapon>` command failed to switch after 0.60s, mark weapon empty until ammo pickup */
+    if (bot.pendingSwitchWeapon != WeaponKind::None && (now - bot.pendingSwitchTime) > 0.60f) {
+        const size_t pi = static_cast<size_t>(bot.pendingSwitchWeapon);
+        if (pi > 1 && pi < 32 && bot.pendingSwitchWeapon != cur) {
+            bot.classicEmptyWeapons |= (1u << pi);
+        }
+        bot.pendingSwitchWeapon = WeaponKind::None;
+    }
+
+    /* Learn picked-up weapons and ammo refills from classic STAT_PICKUP_STRING */
+    const char *pickup = bot.self.pickup_item_name;
+    if (pickup && pickup[0]) {
+        auto grantW = [&](WeaponKind wk) {
+            const size_t wi = static_cast<size_t>(wk);
+            bot.classicOwnedWeapons |= (1u << wi);
+            bot.classicEmptyWeapons &= ~(1u << wi);
+        };
+        auto refillW = [&](WeaponKind wk) {
+            bot.classicEmptyWeapons &= ~(1u << static_cast<size_t>(wk));
+        };
+
+        if (ContainsI(pickup, "Super Shotgun"))        grantW(WeaponKind::SuperShotgun);
+        else if (ContainsI(pickup, "Shotgun"))         grantW(WeaponKind::Shotgun);
+        else if (ContainsI(pickup, "Machinegun"))      grantW(WeaponKind::Machinegun);
+        else if (ContainsI(pickup, "Chaingun"))        grantW(WeaponKind::Chaingun);
+        else if (ContainsI(pickup, "Grenade Launcher"))grantW(WeaponKind::GrenadeLauncher);
+        else if (ContainsI(pickup, "Rocket Launcher")) grantW(WeaponKind::RocketLauncher);
+        else if (ContainsI(pickup, "HyperBlaster"))    grantW(WeaponKind::HyperBlaster);
+        else if (ContainsI(pickup, "Railgun"))         grantW(WeaponKind::Railgun);
+        else if (ContainsI(pickup, "BFG"))             grantW(WeaponKind::Bfg10k);
+        else if (ContainsI(pickup, "Chainfist"))       grantW(WeaponKind::Chainfist);
+        else if (ContainsI(pickup, "Ionripper"))       grantW(WeaponKind::IonRipper);
+        else if (ContainsI(pickup, "Phalanx"))         grantW(WeaponKind::Phalanx);
+        else if (ContainsI(pickup, "ETF"))             grantW(WeaponKind::EtfRifle);
+        else if (ContainsI(pickup, "Prox"))            grantW(WeaponKind::ProxLauncher);
+        else if (ContainsI(pickup, "Plasma Beam"))     grantW(WeaponKind::PlasmaBeam);
+        else if (ContainsI(pickup, "Disruptor"))       grantW(WeaponKind::Disruptor);
+        else if (ContainsI(pickup, "Shells"))          { refillW(WeaponKind::Shotgun); refillW(WeaponKind::SuperShotgun); }
+        else if (ContainsI(pickup, "Bullets"))         { refillW(WeaponKind::Machinegun); refillW(WeaponKind::Chaingun); }
+        else if (ContainsI(pickup, "Rockets"))         { refillW(WeaponKind::RocketLauncher); }
+        else if (ContainsI(pickup, "Slugs"))           { refillW(WeaponKind::Railgun); }
+        else if (ContainsI(pickup, "Cells"))           { refillW(WeaponKind::HyperBlaster); refillW(WeaponKind::Bfg10k); refillW(WeaponKind::IonRipper); refillW(WeaponKind::PlasmaBeam); }
+        else if (ContainsI(pickup, "Grenades"))        { refillW(WeaponKind::GrenadeLauncher); refillW(WeaponKind::HandGrenade); }
+        else if (ContainsI(pickup, "Mag Slug"))        { refillW(WeaponKind::Phalanx); }
+        else if (ContainsI(pickup, "Flechette"))       { refillW(WeaponKind::EtfRifle); }
+        else if (ContainsI(pickup, "Rounds"))          { refillW(WeaponKind::Disruptor); }
+    }
+
+    bot.classicOwnedWeapons |= (1u << static_cast<size_t>(WeaponKind::Blaster));
+    bot.self.classic_weapon_mask = bot.classicOwnedWeapons & ~bot.classicEmptyWeapons;
+}
 
 bool EqIgnoreCase(const char *a, const char *b) {
     if (!a || !b) return false;
@@ -474,7 +573,7 @@ void BotManager::PreFrame(const bot_world_bridge_t &bridge,
 
     /* 1. Refresh shared entity snapshot cache ONCE for all bots */
     entityCache_.Refresh(bridge, registry, mode.maxclients);
-    itemTracker_.UpdateFromSnapshot(entityCache_, simTime_);
+    itemTracker_.UpdateFromSnapshot(entityCache_, simTime_, (mode.dmflags & BOT_DMFLAG_WEAPONS_STAY) != 0);
 
     /* 2. Refresh each bot's self snapshot & build deterministic team-role descriptors */
     size_t descCount = 0;
@@ -518,6 +617,13 @@ void BotManager::PreFrame(const bot_world_bridge_t &bridge,
             b.stuckRecoveryStep = 0;
             b.inAirUnexpected = false;
             b.submergedSince = simTime_;
+            b.classicOwnedWeapons = (1u << static_cast<size_t>(WeaponKind::Blaster));
+            b.classicEmptyWeapons = 0u;
+            b.pendingSwitchWeapon = WeaponKind::None;
+        }
+
+        if (!mode.is_rerelease && !b.self.is_dead && !b.self.is_spectator) {
+            UpdateClassicWeaponMemory(b, weapons_, simTime_, (mode.dmflags & BOT_DMFLAG_INFINITE_AMMO) != 0);
         }
 
         if (b.self.waterlevel >= 3) {
@@ -538,7 +644,7 @@ void BotManager::PreFrame(const bot_world_bridge_t &bridge,
             if (b.preferredTeam != 1 && b.preferredTeam != 2) {
                 b.preferredTeam = ((di & 1u) == 0u) ? 1 : 2;
             }
-            if (bridge.emit_client_cmd && (mode.server_frame % 40u) == (static_cast<uint32_t>(s) % 40u)) {
+            if (bridge.emit_client_cmd && (mode.server_frame % 10u) == (static_cast<uint32_t>(s) % 10u)) {
                 bridge.emit_client_cmd(bridge.user_data, b.clientNum,
                                        b.preferredTeam == 1 ? "team red" : "team blue");
             }
@@ -546,9 +652,9 @@ void BotManager::PreFrame(const bot_world_bridge_t &bridge,
 
         d.team = b.self.team > 0 ? b.self.team : b.preferredTeam;
         d.origin = Vec3{b.self.origin};
-        d.alive = !b.self.is_dead && !b.self.is_spectator;
+        d.alive = !b.self.is_dead && !b.self.is_spectator && !b.self.is_frozen;
         d.carryingFlag = (b.self.effects & (kEfFlag1 | kEfFlag2)) != 0;
-        d.frozen = (b.self.pm_type == BOT_PM_FREEZE);
+        d.frozen = b.self.is_frozen || (b.self.pm_type == BOT_PM_FREEZE);
         d.objectiveFocus = b.traits.objectiveFocus;
         assignIdxBySlot_[s] = static_cast<int32_t>(di);
     }
@@ -646,7 +752,7 @@ void BotManager::TickSingleBot(BotAgent &bot,
         return;
     }
 
-    if (bot.self.is_spectator) {
+    if (bot.self.is_spectator || bot.self.is_frozen) {
         if (bridge.emit_usercmd) {
             bridge.emit_usercmd(bridge.user_data, bot.clientNum, &cmd);
         }
@@ -740,6 +846,10 @@ void BotManager::TickSingleBot(BotAgent &bot,
         if (wid > 0) {
             bridge.set_weapon(bridge.user_data, bot.entnum, wid, false);
             bot.lastWeaponSwitchTime = now;
+            if (!mode.is_rerelease) {
+                bot.pendingSwitchWeapon = choice.weapon;
+                bot.pendingSwitchTime = now;
+            }
         }
     }
 
@@ -889,10 +999,12 @@ uint32_t BotManager::FormatStatus(char *buf, size_t bufSize,
         }
         const int w = std::snprintf(
             buf + pos, bufSize - static_cast<size_t>(pos),
-            "  slot=%2d %-14s skill=%.2f style=%-10s hp=%3d ar=%3d frags=%3d goal=%-9s enemy=%d\n",
+            "  slot=%2d %-14s skill=%.2f style=%-10s hp=%3d ar=%3d frags=%3d goal=%-9s enemy=%d team=%d role=%s\n",
             b.clientNum, b.name, b.traits.effectiveSkill, b.styleName,
             b.self.health, b.self.armor_value, b.self.frags,
-            GoalTypeName(b.goalType), b.currentEnemyEnt);
+            GoalTypeName(b.goalType), b.currentEnemyEnt,
+            b.self.team > 0 ? b.self.team : b.preferredTeam,
+            TeamRoleName(b.teamRole));
         if (w > 0) pos += w;
     }
     return static_cast<uint32_t>(pos);
