@@ -24,6 +24,10 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 #include <float.h>
 #include <math.h>
 
+#ifndef GL_DEPTH_CLAMP
+#define GL_DEPTH_CLAMP 0x864F
+#endif
+
 #define GL_SHADOW_DEFAULT_STRENGTH 1.0f
 #define GL_SHADOW_DEFAULT_RECEIVER_BIAS 0.0008f
 #define GL_SHADOW_DEFAULT_MIN_BIAS 0.00005f
@@ -269,6 +273,18 @@ static bool GL_Shadow_EnsureAlphaFaces(size_t needed) {
   return true;
 }
 
+static int GL_Shadow_ClampResolution(int requested);
+
+static int GL_Shadow_ViewResolution(const shadow_view_desc_t *view) {
+  if (!gl_shadow.resources_ok || gl_shadow.resolution <= 0) {
+    return 64;
+  }
+  if (!view || !qglBlitFramebuffer) {
+    return gl_shadow.resolution;
+  }
+  return min(GL_Shadow_ClampResolution(view->resolution), gl_shadow.resolution);
+}
+
 static float GL_Shadow_ViewReceiverBias(const shadow_view_desc_t *view) {
   float bias_scale = max(gl_shadow.policy.bias_scale, 0.0f);
   if (bias_scale <= 0.0f) {
@@ -286,20 +302,19 @@ static float GL_Shadow_ViewReceiverBias(const shadow_view_desc_t *view) {
     return bias_scale * world_base;
   }
 
+  if (view && view->view_type == SHADOW_VIEW_SUN_CASCADE) {
+    // Convert world-space sun receiver bias (~0.55 texel, capped tightly) into
+    // orthographic [0, 1] depth so thin walls & ledges never bleed sunlight.
+    int view_res = GL_Shadow_ViewResolution(view);
+    float texel_world = (view->ortho_size > 0.0f && view_res > 0)
+        ? (view->ortho_size / (float)view_res) : 1.5f;
+    float depth_range = max(view->far_z - view->near_z, 256.0f);
+    float world_bias = Q_clipf(texel_world * 0.55f, 0.35f, 2.0f) * bias_scale;
+    return Q_clipf(world_bias / depth_range, 0.00008f, 0.0012f);
+  }
+
   return max(GL_SHADOW_DEFAULT_MIN_BIAS,
              bias_scale * GL_SHADOW_DEFAULT_RECEIVER_BIAS);
-}
-
-static int GL_Shadow_ClampResolution(int requested);
-
-static int GL_Shadow_ViewResolution(const shadow_view_desc_t *view) {
-  if (!gl_shadow.resources_ok || gl_shadow.resolution <= 0) {
-    return 64;
-  }
-  if (!view || !qglBlitFramebuffer) {
-    return gl_shadow.resolution;
-  }
-  return min(GL_Shadow_ClampResolution(view->resolution), gl_shadow.resolution);
 }
 
 static float GL_Shadow_ViewNormalOffset(const shadow_view_desc_t *view) {
@@ -311,12 +326,13 @@ static float GL_Shadow_ViewNormalOffset(const shadow_view_desc_t *view) {
     normal_offset = min(normal_offset, GL_SHADOW_CONE_NORMAL_OFFSET);
   } else if (view->view_type == SHADOW_VIEW_SUN_CASCADE &&
              view->ortho_size > 0.0f && gl_shadow.resolution > 0) {
-    // Scale sun cascade normal offset gently with world-space texel size so
-    // distant cascades stay free of grazing acne without detaching Cascade 0.
+    // Scale sun cascade normal offset proportionally to world-space texel size
+    // with a tight cap so thin Quake brush ledges never leak light.
     int view_res = GL_Shadow_ViewResolution(view);
     float texel_world = view->ortho_size / (float)max(view_res, 1);
-    normal_offset = max(normal_offset,
-                        normal_offset * Q_clipf(texel_world * 0.75f, 1.0f, 3.0f));
+    normal_offset = Q_clipf(
+        normal_offset * Q_clipf(texel_world * 0.70f, 0.65f, 2.0f),
+        0.25f, 2.2f);
   }
   return normal_offset;
 }
@@ -1478,8 +1494,11 @@ static void GL_Shadow_RecordLightPage(const shadow_view_desc_t *view) {
       }
     }
     gls.u_shadows.sun[1] = (float)cascade_count;
-    gls.u_shadows.sun[2] = gl_shadow.pages_all[view->page.index].params[2];
-    gls.u_shadows.sun[3] = GL_SHADOW_DEFAULT_STRENGTH;
+    const r_map_lighting_info_t *ml = R_MapLights_GetLastInfo();
+    gls.u_shadows.sun[2] = (ml && ml->sun_shadow_floor > 0.05f)
+        ? Q_clipf(ml->sun_shadow_floor, 0.24f, 0.75f) : 0.42f;
+    gls.u_shadows.sun[3] = (ml && ml->sun_ref_luma > 0.05f)
+        ? Q_clipf(ml->sun_ref_luma, 0.25f, 1.50f) : 0.72f;
     if (view->is_far_cascade) {
       gl_shadow.far_cascade_active = true;
     }
@@ -3145,6 +3164,9 @@ static void GL_Shadow_ExitPass(void) {
     return;
   }
   qglDisable(GL_POLYGON_OFFSET_FILL);
+  if (gl_config.ver_gl >= QGL_VER(3, 2)) {
+    qglDisable(GL_DEPTH_CLAMP);
+  }
   qglFrontFace(GL_CW);
   qglCullFace(GL_BACK);
   qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -3600,6 +3622,13 @@ bool GL_Shadow_RenderView(void *userdata, const shadow_view_desc_t *view,
   }
 
   GL_Shadow_SetCullState(true, view, false);
+  if (gl_config.ver_gl >= QGL_VER(3, 2)) {
+    if (view->view_type == SHADOW_VIEW_SUN_CASCADE) {
+      qglEnable(GL_DEPTH_CLAMP);
+    } else {
+      qglDisable(GL_DEPTH_CLAMP);
+    }
+  }
   const float slope_bias = GL_Shadow_ViewSlopeBias(view);
   const float const_bias = GL_Shadow_ViewConstantBias(view);
   if (!gl_shadow.pass_polygon_offset_set ||

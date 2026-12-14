@@ -2023,6 +2023,74 @@ static int test_shadow_frontend_hierarchical_cull_pssm_and_cone_guard(void)
               SHADOW_CULL_OUTSIDE);
     }
 
+    /* Verify FitSunCascade pulls up-sun depth past tall world roofs and keeps
+     * fitted cascades strictly sharper than the whole-map far cascade. */
+    {
+        shadow_frontend_state_t *st = calloc(1, sizeof(*st));
+        CHECK(st != NULL);
+        ShadowFrontend_Init(st);
+        mock_shadow_backend_t mock;
+        memset(&mock, 0, sizeof(mock));
+        shadow_backend_ops_t ops = {
+            .backend_name = "mock-csm",
+            .supports_depth_compare_pages = true,
+            .supports_moment_pages = true,
+            .supports_array_2d_pages = true,
+            .max_pages = 32,
+            .max_resolution = 1024,
+            .userdata = &mock,
+            .begin_frame = mock_shadow_begin_frame,
+            .resolve_caster_bounds = mock_shadow_resolve_bounds,
+            .model_name = mock_shadow_model_name,
+            .ensure_page = mock_shadow_ensure_page,
+            .render_view = mock_shadow_render_view,
+            .end_frame = mock_shadow_end_frame,
+            .describe_materialization = mock_shadow_describe,
+        };
+        bsp_t tall_bsp;
+        memset(&tall_bsp, 0, sizeof(tall_bsp));
+        mnode_t root;
+        memset(&root, 0, sizeof(root));
+        VectorSet(root.mins, -1000.0f, -1000.0f, -128.0f);
+        VectorSet(root.maxs,  1000.0f,  1000.0f, 1200.0f);
+        tall_bsp.nodes = &root;
+        tall_bsp.numnodes = 1;
+
+        refdef_t fd;
+        memset(&fd, 0, sizeof(fd));
+        VectorSet(fd.vieworg, 0.0f, 0.0f, 32.0f);
+        VectorSet(fd.viewangles, 0.0f, 0.0f, 0.0f);
+        fd.fov_x = 100.0f;
+        fd.fov_y = 65.0f;
+
+        shadow_frontend_policy_t pol = make_shadow_policy(6);
+        pol.sun_enabled = true;
+        pol.sun_cascades = 3;
+        pol.sun_resolution = 1024;
+        pol.sun_distance = 4096.0f;
+        pol.sun_size = 2048.0f;
+        pol.csm_far_map = true;
+        pol.csm_stable_cascades = 2;
+        VectorSet(pol.sun_direction, 0.0f, 0.0f, -1.0f);
+
+        ShadowFrontend_BuildFrame(st, &fd, &tall_bsp, &pol, &ops);
+        CHECK(st->view_count == 3);
+        /* Fitted cascades stay strictly tighter than whole-map far cascade */
+        CHECK(st->views[0].ortho_size < st->views[1].ortho_size);
+        CHECK(st->views[1].ortho_size <= st->views[2].ortho_size * 1.05f);
+        CHECK(st->views[1].ortho_size < 3000.0f);
+
+        /* High roof at z=1150 directly above camera must be inside Cascade 0! */
+        shadow_view_cull_t c0_cull;
+        ShadowFrontend_InitViewCull(&st->views[0], &c0_cull);
+        const vec3_t roof_min = { -64.0f, -64.0f, 1100.0f };
+        const vec3_t roof_max = {  64.0f,  64.0f, 1180.0f };
+        CHECK(ShadowFrontend_ViewCullTouchesBounds(&c0_cull, roof_min, roof_max));
+
+        ShadowFrontend_Shutdown(st);
+        free(st);
+    }
+
     {
         shadow_view_desc_t spot_view;
         memset(&spot_view, 0, sizeof(spot_view));
@@ -3906,6 +3974,111 @@ static int test_rend11_realtime_lighting_and_shadows(void)
     CHECK(sky_sun_dir[2] < -0.5f);
     CHECK(sky_sun_col[0] > sky_sun_col[2]);
     CHECK(sky_amb[2] > 0.05f);
+
+    /* 7b. Skybox analyzer ignores bright horizon glow bands (elevation >= 35 deg) */
+    for (int f = 0; f < 6; f++) {
+        for (int p = 0; p < 16 * 16; p++) {
+            sky_faces[f][p * 4 + 0] = 60;
+            sky_faces[f][p * 4 + 1] = 55;
+            sky_faces[f][p * 4 + 2] = 50;
+            sky_faces[f][p * 4 + 3] = 255;
+        }
+    }
+    /* Paint blazing orange horizon band near y=7 (just above horizon) on side face 0 */
+    for (int x = 0; x < 16; x++) {
+        int p = 7 * 16 + x;
+        sky_faces[0][p * 4 + 0] = 255;
+        sky_faces[0][p * 4 + 1] = 160;
+        sky_faces[0][p * 4 + 2] = 40;
+    }
+    CHECK(R_MapLights_AnalyzeSkyboxFaces(face_ptrs, face_w, face_h,
+                                         sky_sun_dir, sky_sun_col, sky_amb));
+    CHECK(sky_sun_dir[2] <= -0.57f);
+
+    /* 7c. Baked-lightmap sun extraction matches floor contrast & directional wall bias */
+    {
+        bsp_t lm_bsp;
+        memset(&lm_bsp, 0, sizeof(lm_bsp));
+        mvertex_t verts[12] = {
+            /* Face 0: horizontal floor (+Z), 256x256 */
+            {{   0.0f,   0.0f,   0.0f }}, {{ 256.0f,   0.0f,   0.0f }},
+            {{ 256.0f, 256.0f,   0.0f }}, {{   0.0f, 256.0f,   0.0f }},
+            /* Face 1: east-facing wall (+X), bright sunlit */
+            {{   0.0f,   0.0f,   0.0f }}, {{   0.0f, 256.0f,   0.0f }},
+            {{   0.0f, 256.0f, 256.0f }}, {{   0.0f,   0.0f, 256.0f }},
+            /* Face 2: west-facing wall (-X), shaded */
+            {{ 256.0f,   0.0f,   0.0f }}, {{ 256.0f,   0.0f, 256.0f }},
+            {{ 256.0f, 256.0f, 256.0f }}, {{ 256.0f, 256.0f,   0.0f }},
+        };
+        medge_t edges[12];
+        msurfedge_t sedges[12];
+        for (int f = 0; f < 3; ++f) {
+            for (int k = 0; k < 4; ++k) {
+                int idx = f * 4 + k;
+                edges[idx].v[0] = (uint32_t)(f * 4 + k);
+                edges[idx].v[1] = (uint32_t)(f * 4 + ((k + 1) & 3));
+                sedges[idx].edge = (uint32_t)idx;
+                sedges[idx].vert = 0;
+            }
+        }
+        cplane_t planes[3];
+        memset(planes, 0, sizeof(planes));
+        VectorSet(planes[0].normal,  0.0f, 0.0f, 1.0f);
+        VectorSet(planes[1].normal,  1.0f, 0.0f, 0.0f);
+        VectorSet(planes[2].normal, -1.0f, 0.0f, 0.0f);
+        mtexinfo_t tex;
+        memset(&tex, 0, sizeof(tex));
+
+        /* Floor lightmap: half warm sunlit (220,180,90), half warm shaded (90,72,38) */
+        byte floor_lm[4 * 4 * 3];
+        for (int i = 0; i < 16; ++i) {
+            floor_lm[i * 3 + 0] = (i < 8) ? 220 : 90;
+            floor_lm[i * 3 + 1] = (i < 8) ? 180 : 72;
+            floor_lm[i * 3 + 2] = (i < 8) ?  90 : 38;
+        }
+        byte east_lm[4 * 4 * 3];
+        byte west_lm[4 * 4 * 3];
+        for (int i = 0; i < 16; ++i) {
+            east_lm[i * 3 + 0] = 210; east_lm[i * 3 + 1] = 170; east_lm[i * 3 + 2] = 85;
+            west_lm[i * 3 + 0] =  80; west_lm[i * 3 + 1] =  65; west_lm[i * 3 + 2] = 36;
+        }
+        mface_t faces[3];
+        memset(faces, 0, sizeof(faces));
+        byte *lms[3] = { floor_lm, east_lm, west_lm };
+        for (int f = 0; f < 3; ++f) {
+            faces[f].plane = &planes[f];
+            faces[f].texinfo = &tex;
+            faces[f].firstsurfedge = &sedges[f * 4];
+            faces[f].numsurfedges = 4;
+            faces[f].lightmap = lms[f];
+            faces[f].lm_width = 4;
+            faces[f].lm_height = 4;
+            faces[f].numstyles = 1;
+            faces[f].styles[0] = 0;
+        }
+        lm_bsp.vertices = verts;
+        lm_bsp.numvertices = 12;
+        lm_bsp.edges = edges;
+        lm_bsp.numedges = 12;
+        lm_bsp.surfedges = sedges;
+        lm_bsp.numsurfedges = 12;
+        lm_bsp.faces = faces;
+        lm_bsp.numfaces = 3;
+
+        uint8_t sky_exp[3] = { 255, 220, 220 };
+        vec3_t b_dir, b_col, b_amb;
+        float b_floor = 0.0f, b_ref = 0.0f;
+        CHECK(R_MapLights_AnalyzeBakedSun(&lm_bsp, sky_exp, 3,
+                                          b_dir, b_col, b_amb,
+                                          &b_floor, &b_ref));
+        /* Bright east (+X) wall -> light arrives from +X and travels toward -X, -Z */
+        CHECK(b_dir[0] < -0.1f && b_dir[2] < -0.5f);
+        /* Warm sun color & warm shadow ambient, natural non-zero shadow floor */
+        CHECK(b_col[0] > b_col[2]);
+        CHECK(b_amb[0] > b_amb[2]);
+        CHECK(b_floor >= 0.28f && b_floor <= 0.68f);
+        CHECK(b_ref > 0.50f && b_ref < 1.0f);
+    }
 
     /* 8. Full R_MapLights lifecycle: BuildForBsp + dedup GatherFrameLights + dynamic GI bounce */
     R_MapLights_Init();

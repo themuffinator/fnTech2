@@ -62,6 +62,13 @@ typedef struct {
     vec3_t                skybox_ambient;
     char                  current_sky_name[MAX_QPATH];
 
+    bool                  has_baked_sun;
+    vec3_t                baked_sun_dir;
+    vec3_t                baked_sun_color;
+    vec3_t                baked_sky_ambient;
+    float                 baked_shadow_floor;
+    float                 baked_ref_luma;
+
     uint32_t              sky_face_count;
     float                 sky_total_area;
     bool                  has_sky;
@@ -137,6 +144,7 @@ const char *R_SunSource_Name(r_sun_source_t src)
     case R_SUN_SRC_WORLDSPAWN:       return "worldspawn";
     case R_SUN_SRC_SKYBOX:           return "skybox";
     case R_SUN_SRC_OUTDOOR_FALLBACK: return "outdoor-fallback";
+    case R_SUN_SRC_BAKED_LM:         return "baked-lightmap";
     case R_SUN_SRC_NONE:
     default:                         return "disabled";
     }
@@ -461,8 +469,9 @@ uint32_t R_MapLights_ParseEntityString(const char *entitystring,
                 } else if (val[0]) {
                     Q_strlcpy(e.sun_target, val, sizeof(e.sun_target));
                 }
-            } else if (!Q_stricmp(tok, "_sun_mangle") || !Q_stricmp(tok, "_sun_angle") ||
-                       !Q_stricmp(tok, "_sun_angles") || !Q_stricmp(tok, "sun_angles")) {
+            } else if (!Q_stricmp(tok, "_sun_mangle") || !Q_stricmp(tok, "_sunlight_mangle") ||
+                       !Q_stricmp(tok, "_sun_angle") || !Q_stricmp(tok, "_sun_angles") ||
+                       !Q_stricmp(tok, "sun_angles")) {
                 float y = 0.0f, pt = 0.0f, r = 0.0f;
                 int cnt = sscanf(val, "%f %f %f", &y, &pt, &r);
                 if (cnt >= 2 && isfinite(y) && isfinite(pt)) {
@@ -547,12 +556,15 @@ uint32_t R_MapLights_ParseEntityString(const char *entitystring,
                     }
                     ml_clamp_sun_dir(out_sun->sun_dir);
                     out_sun->has_sun = true;
+                    out_sun->has_sun_dir = true;
                 } else if (e->has_sun_mangle) {
                     ml_mangle_to_dir(e->sun_mangle[0], e->sun_mangle[1], out_sun->sun_dir);
                     out_sun->has_sun = true;
+                    out_sun->has_sun_dir = true;
                 }
                 if (e->has_sun_color) {
                     VectorCopy(e->sun_color, out_sun->sun_color);
+                    out_sun->has_sun_color = true;
                 }
                 if (e->has_sun_light) {
                     /* Normalize qrad3/ericw sunlight values (typically 100..400) or scalar [0.1..4] */
@@ -594,9 +606,11 @@ uint32_t R_MapLights_ParseEntityString(const char *entitystring,
                 if (has_target_dir) {
                     VectorCopy(target_dir, out_sun->sun_dir);
                     ml_clamp_sun_dir(out_sun->sun_dir);
+                    out_sun->has_sun_dir = true;
                 }
                 if (e->has_color) {
                     VectorCopy(e->color, out_sun->sun_color);
+                    out_sun->has_sun_color = true;
                 }
                 if (e->has_light_val) {
                     out_sun->sun_intensity = Q_clipf(e->light_val / 250.0f, 0.35f, 2.2f);
@@ -1126,17 +1140,23 @@ bool R_MapLights_AnalyzeSkyboxFaces(const uint8_t *const face_rgba[6],
                 amb_acc[2] += (double)lb * (double)solid_angle;
                 amb_w += (double)solid_angle;
 
-                double w_sun = (double)(lum * lum * lum) * (double)solid_angle;
-                if (w_sun > 1e-9) {
-                    dir_acc[0] += (double)world_dir[0] * w_sun;
-                    dir_acc[1] += (double)world_dir[1] * w_sun;
-                    dir_acc[2] += (double)world_dir[2] * w_sun;
-                    dir_w += w_sun;
+                /* Exclude bright horizon glow/fog bands (elevation <= ~17.5 deg)
+                 * from the solar centroid and favor higher-elevation sky domes so
+                 * horizon haze never drags the inferred sun into courtyard walls. */
+                if (world_dir[2] > 0.30f) {
+                    double elev_w = (double)(world_dir[2] * world_dir[2]);
+                    double w_sun = (double)(lum * lum * lum) * (double)solid_angle * elev_w;
+                    if (w_sun > 1e-9) {
+                        dir_acc[0] += (double)world_dir[0] * w_sun;
+                        dir_acc[1] += (double)world_dir[1] * w_sun;
+                        dir_acc[2] += (double)world_dir[2] * w_sun;
+                        dir_w += w_sun;
 
-                    sun_col_acc[0] += (double)lr * w_sun;
-                    sun_col_acc[1] += (double)lg * w_sun;
-                    sun_col_acc[2] += (double)lb * w_sun;
-                    sun_col_w += w_sun;
+                        sun_col_acc[0] += (double)lr * w_sun;
+                        sun_col_acc[1] += (double)lg * w_sun;
+                        sun_col_acc[2] += (double)lb * w_sun;
+                        sun_col_w += w_sun;
+                    }
                 }
             }
         }
@@ -1155,6 +1175,18 @@ bool R_MapLights_AnalyzeSkyboxFaces(const uint8_t *const face_rgba[6],
         return false;
     }
     VectorNormalize(to_sun);
+    /* Enforce >= 35 deg minimum elevation on skybox-inferred sun */
+    if (to_sun[2] < 0.5736f) {
+        float xy_len = sqrtf(to_sun[0] * to_sun[0] + to_sun[1] * to_sun[1]);
+        if (xy_len > 1e-4f) {
+            to_sun[0] = (to_sun[0] / xy_len) * 0.8192f;
+            to_sun[1] = (to_sun[1] / xy_len) * 0.8192f;
+            to_sun[2] = 0.5736f;
+        } else {
+            VectorSet(to_sun, -0.25f, -0.35f, 0.90f);
+            VectorNormalize(to_sun);
+        }
+    }
     /* sun_dir points FROM sun TOWARD ground */
     VectorNegate(to_sun, out_sun_dir);
     ml_clamp_sun_dir(out_sun_dir);
@@ -1340,38 +1372,67 @@ void R_MapLights_OnSkyChanged(const char *sky_name)
 }
 
 /* =========================================================================
- * Parallel per-face sky-exposure computation & point evaluation
+ * Parallel per-face sky-dome openness & baked-lightmap sun extraction
  * ========================================================================= */
 
-static void ml_build_sun_cone_rays(const vec3_t sun_dir, vec3_t rays[5])
-{
-    vec3_t to_sun;
-    VectorNegate(sun_dir, to_sun);
-    if (VectorNormalize(to_sun) < 1e-4f || to_sun[2] < 0.25f) {
-        VectorSet(to_sun, -0.3f, -0.5f, 1.0f);
-        VectorNormalize(to_sun);
-    }
-    vec3_t right, up;
-    MakeNormalVectors(to_sun, right, up);
+/* Sun-independent 9-ray upper-hemisphere sky-dome basis (dx, dy, dz, weight).
+ * Weights sum to 1.0. Because sky openness does not depend on sun azimuth,
+ * adjacent coplanar BSP faces stay completely free of polygonal lightmap seams
+ * and remain valid regardless of when R_SetSky arrives. */
+static const float k_sky_dome_rays[9][4] = {
+    {  0.0000f,  0.0000f, 1.0000f, 0.24f }, /* zenith (90 deg) */
+    {  0.5736f,  0.0000f, 0.8192f, 0.11f }, /* +X (55 deg) */
+    { -0.5736f,  0.0000f, 0.8192f, 0.11f }, /* -X (55 deg) */
+    {  0.0000f,  0.5736f, 0.8192f, 0.11f }, /* +Y (55 deg) */
+    {  0.0000f, -0.5736f, 0.8192f, 0.11f }, /* -Y (55 deg) */
+    {  0.5792f,  0.5792f, 0.5736f, 0.08f }, /* +X+Y (35 deg) */
+    { -0.5792f,  0.5792f, 0.5736f, 0.08f }, /* -X+Y (35 deg) */
+    {  0.5792f, -0.5792f, 0.5736f, 0.08f }, /* +X-Y (35 deg) */
+    { -0.5792f, -0.5792f, 0.5736f, 0.08f }, /* -X-Y (35 deg) */
+};
 
-    /* Ray 0: straight toward sun; Rays 1..4: 26 deg sky cone around sun/zenith */
-    VectorCopy(to_sun, rays[0]);
-    const float tilt = 0.44f; /* ~26 degrees */
-    const vec3_t offsets[4] = {
-        {  tilt,  0.0f, 0.0f },
-        { -tilt,  0.0f, 0.0f },
-        {  0.0f,  tilt, 0.0f },
-        {  0.0f, -tilt, 0.0f },
-    };
-    for (int k = 0; k < 4; ++k) {
-        vec3_t r;
-        VectorCopy(to_sun, r);
-        VectorMA(r, offsets[k][0], right, r);
-        VectorMA(r, offsets[k][1], up, r);
-        r[2] = max(r[2], 0.22f);
-        VectorNormalize(r);
-        VectorCopy(r, rays[1 + k]);
+static float ml_eval_sky_dome_point(const bsp_t *bsp,
+                                    const vec3_t point,
+                                    const vec3_t normal)
+{
+    if (!bsp || !bsp->nodes || !point) {
+        return 0.0f;
     }
+
+    const bool has_normal = (normal && VectorLengthSquared(normal) > 1e-4f);
+    if (has_normal && normal[2] < -0.70f) {
+        /* Downward-facing indoor ceilings never receive direct sky light */
+        return 0.0f;
+    }
+
+    vec3_t start;
+    VectorCopy(point, start);
+    if (has_normal) {
+        VectorMA(start, 3.0f, normal, start);
+    } else {
+        start[2] += 3.0f;
+    }
+
+    float hit_w = 0.0f;
+    float total_w = 0.0f;
+    for (int k = 0; k < 9; ++k) {
+        const vec3_t ray = {
+            k_sky_dome_rays[k][0],
+            k_sky_dome_rays[k][1],
+            k_sky_dome_rays[k][2],
+        };
+        /* Skip rays entering behind the surface plane so vertical courtyard
+         * walls measure openness across their front hemisphere cleanly. */
+        if (has_normal && DotProduct(ray, normal) < -0.05f) {
+            continue;
+        }
+        const float w = k_sky_dome_rays[k][3];
+        total_w += w;
+        if (R_MapLights_RayHitsSky(bsp, start, ray, 8192.0f)) {
+            hit_w += w;
+        }
+    }
+    return (total_w > 1e-4f) ? Q_clipf(hit_w / total_w, 0.0f, 1.0f) : 0.0f;
 }
 
 float R_MapLights_EvalPointSkyExposure(const bsp_t *bsp,
@@ -1381,43 +1442,11 @@ float R_MapLights_EvalPointSkyExposure(const bsp_t *bsp,
     if (!bsp || !bsp->nodes || !point || !g_ml.has_sky) {
         return 0.0f;
     }
-
-    vec3_t sun_dir;
-    if (g_ml.last_info.sun_active) {
-        VectorCopy(g_ml.last_info.sun_dir, sun_dir);
-    } else if (g_ml.worldspawn_sun.has_sun) {
-        VectorCopy(g_ml.worldspawn_sun.sun_dir, sun_dir);
-    } else if (g_ml.has_skybox_sun) {
-        VectorCopy(g_ml.skybox_sun_dir, sun_dir);
-    } else {
-        VectorSet(sun_dir, 0.3f, 0.5f, -1.0f);
-        VectorNormalize(sun_dir);
-    }
-
-    vec3_t start;
-    VectorCopy(point, start);
-    if (normal && VectorLengthSquared(normal) > 1e-4f) {
-        VectorMA(start, 4.0f, normal, start);
-    } else {
-        start[2] += 4.0f;
-    }
-
-    vec3_t rays[5];
-    ml_build_sun_cone_rays(sun_dir, rays);
-    static const float weights[5] = { 0.60f, 0.10f, 0.10f, 0.10f, 0.10f };
-
-    float acc = 0.0f;
-    for (int k = 0; k < 5; ++k) {
-        if (R_MapLights_RayHitsSky(bsp, start, rays[k], 8192.0f)) {
-            acc += weights[k];
-        }
-    }
-    return Q_clipf(acc, 0.0f, 1.0f);
+    return ml_eval_sky_dome_point(bsp, point, normal);
 }
 
 typedef struct {
     const bsp_t *bsp;
-    vec3_t       rays[5];
     uint8_t     *face_sky;
     uint8_t     *face_mixed;
 } ml_sky_job_ctx_t;
@@ -1427,7 +1456,6 @@ static void ml_sky_exposure_job(void *user, uint32_t begin, uint32_t end,
 {
     ml_sky_job_ctx_t *j = (ml_sky_job_ctx_t *)user;
     (void)ctx;
-    static const float weights[5] = { 0.60f, 0.10f, 0.10f, 0.10f, 0.10f };
 
     for (uint32_t fi = begin; fi < end; ++fi) {
         const mface_t *face = &j->bsp->faces[fi];
@@ -1451,12 +1479,15 @@ static void ml_sky_exposure_job(void *user, uint32_t begin, uint32_t end,
         if (!ml_compute_face_geom(j->bsp, face, center, normal, &area)) {
             continue;
         }
+        if (normal[2] < -0.70f) {
+            continue;
+        }
 
-        /* Ceilings facing strictly downward rarely receive direct sun, but
-         * test center + up to 4 polygon vertices for mixed outdoor/roofed detection. */
+        /* Sample center + up to 4 inset polygon vertices to detect any
+         * overhang/doorway/courtyard transition requiring per-luxel sky mask. */
         vec3_t samples[5];
         int sample_count = 0;
-        VectorMA(center, 4.0f, normal, samples[sample_count]);
+        VectorCopy(center, samples[sample_count]);
         sample_count++;
 
         int vstep = max(face->numsurfedges / 4, 1);
@@ -1466,9 +1497,9 @@ static void ml_sky_exposure_job(void *user, uint32_t begin, uint32_t end,
                 uint32_t vi = j->bsp->edges[se->edge].v[se->vert];
                 if ((int)vi < j->bsp->numvertices) {
                     vec3_t p;
-                    /* Pull 15% inward from edge toward center to avoid corner walls */
-                    LerpVector(j->bsp->vertices[vi].point, center, 0.15f, p);
-                    VectorMA(p, 4.0f, normal, samples[sample_count]);
+                    /* Pull 10% inward from edge toward center to avoid corner walls */
+                    LerpVector(j->bsp->vertices[vi].point, center, 0.10f, p);
+                    VectorCopy(p, samples[sample_count]);
                     sample_count++;
                 }
             }
@@ -1478,25 +1509,7 @@ static void ml_sky_exposure_job(void *user, uint32_t begin, uint32_t end,
         float max_exp = 0.0f;
         float sum_exp = 0.0f;
         for (int s = 0; s < sample_count; ++s) {
-            float e_val = 0.0f;
-            /* Fast primary sun ray first */
-            if (R_MapLights_RayHitsSky(j->bsp, samples[s], j->rays[0], 8192.0f)) {
-                e_val += weights[0];
-            }
-            /* Test secondary sky-cone rays on center or when primary hit */
-            if (s == 0 || e_val > 0.0f) {
-                for (int r = 1; r < 5; ++r) {
-                    if (R_MapLights_RayHitsSky(j->bsp, samples[s], j->rays[r], 8192.0f)) {
-                        e_val += weights[r];
-                    }
-                }
-            } else {
-                /* Also check zenith ray on corner points for skylight/overhang transitions */
-                vec3_t zenith = { 0.0f, 0.0f, 1.0f };
-                if (R_MapLights_RayHitsSky(j->bsp, samples[s], zenith, 8192.0f)) {
-                    e_val += 0.40f;
-                }
-            }
+            float e_val = ml_eval_sky_dome_point(j->bsp, samples[s], normal);
             min_exp = min(min_exp, e_val);
             max_exp = max(max_exp, e_val);
             sum_exp += e_val;
@@ -1504,10 +1517,320 @@ static void ml_sky_exposure_job(void *user, uint32_t begin, uint32_t end,
 
         float avg = (sample_count > 0) ? (sum_exp / (float)sample_count) : 0.0f;
         j->face_sky[fi] = (uint8_t)Q_clipf(avg * 255.0f + 0.5f, 0.0f, 255.0f);
-        if (max_exp - min_exp >= 0.35f) {
+        if ((max_exp - min_exp >= 0.12f) || (avg > 0.04f && avg < 0.96f)) {
             j->face_mixed[fi] = 1;
         }
     }
+}
+
+static bool ml_read_face_luxel_rgb(const mface_t *face, int idx, float out_rgb[3])
+{
+    if (face->lightmap) {
+        const byte *rgb = face->lightmap + (size_t)idx * 3u;
+        out_rgb[0] = (float)rgb[0] * (1.0f / 255.0f);
+        out_rgb[1] = (float)rgb[1] * (1.0f / 255.0f);
+        out_rgb[2] = (float)rgb[2] * (1.0f / 255.0f);
+        return true;
+    }
+    if (face->lightmap_hdr) {
+        uint32_t v = face->lightmap_hdr[idx];
+        int exp = (int)((v >> 27) & 31u) - 15 - 9;
+        float scale = ldexpf(1.0f, exp);
+        out_rgb[0] = Q_clipf((float)(v & 0x1ffu) * scale, 0.0f, 4.0f);
+        out_rgb[1] = Q_clipf((float)((v >> 9) & 0x1ffu) * scale, 0.0f, 4.0f);
+        out_rgb[2] = Q_clipf((float)((v >> 18) & 0x1ffu) * scale, 0.0f, 4.0f);
+        return true;
+    }
+    return false;
+}
+
+static bool ml_hist_percentile(const double hist_w[64],
+                               const double hist_rgb[64][3],
+                               double total_w,
+                               double frac,
+                               float *out_luma,
+                               float out_rgb[3])
+{
+    if (total_w <= 1e-6) {
+        return false;
+    }
+    double target = total_w * frac;
+    double acc = 0.0;
+    for (int b = 0; b < 64; ++b) {
+        acc += hist_w[b];
+        if (acc >= target || b == 63) {
+            /* Average a narrow 3-bin neighborhood around the percentile bin
+             * for clean, noise-free color & luminance estimates. */
+            double nb_w = 0.0;
+            double nb_rgb[3] = { 0.0, 0.0, 0.0 };
+            for (int d = -1; d <= 1; ++d) {
+                int k = Q_clip(b + d, 0, 63);
+                nb_w += hist_w[k];
+                nb_rgb[0] += hist_rgb[k][0];
+                nb_rgb[1] += hist_rgb[k][1];
+                nb_rgb[2] += hist_rgb[k][2];
+            }
+            if (nb_w <= 1e-6) {
+                float lum = ((float)b + 0.5f) * (1.5f / 64.0f);
+                if (out_luma) *out_luma = lum;
+                if (out_rgb) { out_rgb[0] = out_rgb[1] = out_rgb[2] = lum; }
+                return true;
+            }
+            float r = (float)(nb_rgb[0] / nb_w);
+            float g = (float)(nb_rgb[1] / nb_w);
+            float bl = (float)(nb_rgb[2] / nb_w);
+            if (out_rgb) {
+                out_rgb[0] = r;
+                out_rgb[1] = g;
+                out_rgb[2] = bl;
+            }
+            if (out_luma) {
+                *out_luma = 0.2126f * r + 0.7152f * g + 0.0722f * bl;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool R_MapLights_AnalyzeBakedSun(const bsp_t *bsp,
+                                 const uint8_t *face_sky_exposure,
+                                 int face_sky_count,
+                                 vec3_t out_sun_dir,
+                                 vec3_t out_sun_color,
+                                 vec3_t out_sky_ambient,
+                                 float *out_shadow_floor,
+                                 float *out_ref_luma)
+{
+    if (!bsp || !bsp->faces || bsp->numfaces <= 0 ||
+        !face_sky_exposure || face_sky_count <= 0) {
+        return false;
+    }
+
+    double floor_hist_w[64];
+    double floor_hist_rgb[64][3];
+    double all_hist_w[64];
+    double all_hist_rgb[64][3];
+    memset(floor_hist_w, 0, sizeof(floor_hist_w));
+    memset(floor_hist_rgb, 0, sizeof(floor_hist_rgb));
+    memset(all_hist_w, 0, sizeof(all_hist_w));
+    memset(all_hist_rgb, 0, sizeof(all_hist_rgb));
+    double floor_total_w = 0.0;
+    double all_total_w = 0.0;
+
+    double wall_bin_lum[8] = { 0.0 };
+    double wall_bin_w[8] = { 0.0 };
+    double floor_lum_sum = 0.0;
+    double floor_lum_w = 0.0;
+
+    int count = min(bsp->numfaces, face_sky_count);
+    int sky_faces_used = 0;
+
+    for (int fi = 0; fi < count; ++fi) {
+        const float sky_exp = (float)face_sky_exposure[fi] * (1.0f / 255.0f);
+        if (sky_exp < 0.35f) {
+            continue;
+        }
+        const mface_t *face = &bsp->faces[fi];
+        if (!face->plane || !face->texinfo || face->numsurfedges < 3) {
+            continue;
+        }
+        if ((!face->lightmap && !face->lightmap_hdr) ||
+            face->lm_width == 0 || face->lm_height == 0) {
+            continue;
+        }
+        if (face->numstyles > 0 && face->styles[0] != 0) {
+            continue;
+        }
+        const int flags = face->texinfo->c.flags | face->drawflags;
+        if (flags & (SURF_SKY | SURF_LIGHT | SURF_WARP | SURF_NODRAW |
+                     SURF_TRANS33 | SURF_TRANS66)) {
+            continue;
+        }
+
+        vec3_t center, normal;
+        float area = 0.0f;
+        if (!ml_compute_face_geom(bsp, face, center, normal, &area)) {
+            continue;
+        }
+        if (area < 64.0f || normal[2] < -0.15f) {
+            continue;
+        }
+
+        const int n_lux = (int)face->lm_width * (int)face->lm_height;
+        const int step = max(n_lux / 48, 1);
+        const double face_w = (double)min(area, 8192.0f) * (double)sky_exp;
+        double f_lum_acc = 0.0;
+        int f_cnt = 0;
+        const bool is_floor = (normal[2] > 0.65f && sky_exp >= 0.60f);
+
+        for (int l = 0; l < n_lux; l += step) {
+            float rgb[3];
+            if (!ml_read_face_luxel_rgb(face, l, rgb)) {
+                continue;
+            }
+            float lum = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
+            if (!isfinite(lum) || lum <= 0.02f) {
+                continue;
+            }
+            f_lum_acc += (double)lum;
+            f_cnt++;
+
+            int bin = Q_clip((int)(lum * (64.0f / 1.5f)), 0, 63);
+            double lw = face_w / (double)max((n_lux + step - 1) / step, 1);
+            all_hist_w[bin] += lw;
+            all_hist_rgb[bin][0] += (double)rgb[0] * lw;
+            all_hist_rgb[bin][1] += (double)rgb[1] * lw;
+            all_hist_rgb[bin][2] += (double)rgb[2] * lw;
+            all_total_w += lw;
+
+            if (is_floor) {
+                floor_hist_w[bin] += lw;
+                floor_hist_rgb[bin][0] += (double)rgb[0] * lw;
+                floor_hist_rgb[bin][1] += (double)rgb[1] * lw;
+                floor_hist_rgb[bin][2] += (double)rgb[2] * lw;
+                floor_total_w += lw;
+            }
+        }
+
+        if (f_cnt <= 0) {
+            continue;
+        }
+        sky_faces_used++;
+        double mean_face_lum = f_lum_acc / (double)f_cnt;
+
+        if (normal[2] > 0.65f) {
+            floor_lum_sum += mean_face_lum * face_w;
+            floor_lum_w += face_w;
+        } else {
+            float xy_len = sqrtf(normal[0] * normal[0] + normal[1] * normal[1]);
+            if (xy_len > 0.35f) {
+                float ang = atan2f(normal[1], normal[0]);
+                int bi = (int)floorf((ang + (float)M_PI) / ((float)M_PI * 0.25f)) & 7;
+                wall_bin_lum[bi] += mean_face_lum * face_w;
+                wall_bin_w[bi] += face_w;
+            }
+        }
+    }
+
+    if (sky_faces_used < 2 || all_total_w <= 1e-3) {
+        return false;
+    }
+
+    const bool use_floor_hist = (floor_total_w >= all_total_w * 0.12);
+    float p15_luma = 0.30f, p85_luma = 0.72f;
+    float p15_rgb[3] = { 0.30f, 0.28f, 0.26f };
+    float p85_rgb[3] = { 1.00f, 0.94f, 0.82f };
+
+    if (use_floor_hist) {
+        ml_hist_percentile(floor_hist_w, floor_hist_rgb, floor_total_w, 0.18,
+                           &p15_luma, p15_rgb);
+        ml_hist_percentile(floor_hist_w, floor_hist_rgb, floor_total_w, 0.85,
+                           &p85_luma, p85_rgb);
+    } else {
+        ml_hist_percentile(all_hist_w, all_hist_rgb, all_total_w, 0.18,
+                           &p15_luma, p15_rgb);
+        ml_hist_percentile(all_hist_w, all_hist_rgb, all_total_w, 0.85,
+                           &p85_luma, p85_rgb);
+    }
+
+    float ref_luma = Q_clipf(p85_luma, 0.28f, 1.35f);
+    float shadow_floor = (ref_luma > 0.08f)
+        ? Q_clipf(p15_luma / ref_luma, 0.28f, 0.68f)
+        : 0.42f;
+
+    /* Geometry-unbiased 8-octant horizontal wall irradiance gradient */
+    double wall_means[8] = { 0.0 };
+    double wall_mean_acc = 0.0;
+    int pop_bins = 0;
+    for (int b = 0; b < 8; ++b) {
+        if (wall_bin_w[b] > 1e-3) {
+            wall_means[b] = wall_bin_lum[b] / wall_bin_w[b];
+            wall_mean_acc += wall_means[b];
+            pop_bins++;
+        }
+    }
+    double avg_wall = (pop_bins > 0) ? (wall_mean_acc / (double)pop_bins) : (double)ref_luma * 0.6;
+    double dx = 0.0, dy = 0.0;
+    for (int b = 0; b < 8; ++b) {
+        if (wall_bin_w[b] <= 1e-3) {
+            continue;
+        }
+        double ang = -(double)M_PI + ((double)b + 0.5) * ((double)M_PI * 0.25);
+        double delta = wall_means[b] - avg_wall;
+        dx += cos(ang) * delta;
+        dy += sin(ang) * delta;
+    }
+
+    float horiz_mag = (float)hypot(dx, dy);
+    float aniso = horiz_mag / max((float)avg_wall, 0.08f);
+
+    /* Determine solar elevation from directional anisotropy:
+     * - Low anisotropy (overhead sky radiosity like q2dm1): ~65..72 deg
+     *   so sunlight reaches courtyard floors & stairs naturally.
+     * - Strong directional wall anisotropy: ~38..58 deg matching baked shadows. */
+    float elev_deg = Q_clipf(70.0f - aniso * 48.0f, 38.0f, 72.0f);
+    if (floor_lum_w > 1e-3 && pop_bins >= 3) {
+        float floor_avg = (float)(floor_lum_sum / floor_lum_w);
+        if (floor_avg > (float)avg_wall * 1.10f) {
+            elev_deg = max(elev_deg, 58.0f);
+        }
+    }
+
+    float az_x = 0.35f, az_y = 0.25f;
+    if (horiz_mag > 1e-4f && aniso >= 0.05f) {
+        az_x = (float)(dx / (double)horiz_mag);
+        az_y = (float)(dy / (double)horiz_mag);
+    } else if (g_ml.has_skybox_sun) {
+        float sx = -g_ml.skybox_sun_dir[0];
+        float sy = -g_ml.skybox_sun_dir[1];
+        float sl = sqrtf(sx * sx + sy * sy);
+        if (sl > 1e-4f) {
+            az_x = sx / sl;
+            az_y = sy / sl;
+        }
+    } else {
+        float sl = sqrtf(az_x * az_x + az_y * az_y);
+        az_x /= sl;
+        az_y /= sl;
+    }
+
+    float elev_rad = DEG2RAD(elev_deg);
+    float cos_e = cosf(elev_rad);
+    float sin_e = sinf(elev_rad);
+    vec3_t to_sun = { az_x * cos_e, az_y * cos_e, sin_e };
+    VectorNormalize(to_sun);
+
+    if (out_sun_dir) {
+        /* sun_dir points FROM sun TOWARD ground (z < 0) */
+        VectorNegate(to_sun, out_sun_dir);
+        ml_clamp_sun_dir(out_sun_dir);
+    }
+    if (out_sun_color) {
+        vec3_t sc = { p85_rgb[0], p85_rgb[1], p85_rgb[2] };
+        float mx = max(sc[0], max(sc[1], sc[2]));
+        if (mx > 1e-4f) {
+            VectorScale(sc, 1.0f / mx, sc);
+            /* Preserve map's baked warmth/coolness while keeping clean white headroom */
+            for (int c = 0; c < 3; ++c) {
+                out_sun_color[c] = Q_clipf(sc[c] * 0.82f + 0.18f, 0.25f, 1.0f);
+            }
+        } else {
+            VectorSet(out_sun_color, 1.0f, 0.95f, 0.86f);
+        }
+    }
+    if (out_sky_ambient) {
+        for (int c = 0; c < 3; ++c) {
+            out_sky_ambient[c] = Q_clipf(p15_rgb[c], 0.10f, 0.65f);
+        }
+    }
+    if (out_shadow_floor) {
+        *out_shadow_floor = shadow_floor;
+    }
+    if (out_ref_luma) {
+        *out_ref_luma = ref_luma;
+    }
+    return true;
 }
 
 /* =========================================================================
@@ -1768,6 +2091,9 @@ void R_MapLights_BuildForBsp(const bsp_t *bsp, const char *map_name)
     g_ml.has_sky = false;
     g_ml.bsp = bsp;
     g_ml.bsp_checksum = bsp ? bsp->checksum : 0u;
+    g_ml.has_baked_sun = false;
+    g_ml.baked_shadow_floor = 0.42f;
+    g_ml.baked_ref_luma = 0.72f;
     memset(&g_ml.worldspawn_sun, 0, sizeof(g_ml.worldspawn_sun));
     memset(&g_ml.gi_grid, 0, sizeof(g_ml.gi_grid));
 
@@ -1855,27 +2181,15 @@ void R_MapLights_BuildForBsp(const bsp_t *bsp, const char *map_name)
         }
     }
 
-    /* 7. Compute per-face sky-exposure mask in parallel via PERF-12 Jobs_ParallelFor */
+    /* 7. Compute sun-independent per-face sky-dome openness in parallel via Jobs_ParallelFor */
     if (bsp->faces && bsp->numfaces > 0) {
         g_ml.face_sky_exposure = calloc((size_t)bsp->numfaces, sizeof(uint8_t));
         g_ml.face_sky_mixed = calloc((size_t)bsp->numfaces, sizeof(uint8_t));
         if (g_ml.face_sky_exposure && g_ml.face_sky_mixed) {
             g_ml.face_sky_count = bsp->numfaces;
             if (g_ml.has_sky) {
-                vec3_t sun_dir = { 0.3f, 0.5f, -1.0f };
-                VectorNormalize(sun_dir);
-                if (sidecar && sidecar->has_sun_override) {
-                    VectorCopy(sidecar->sun_dir, sun_dir);
-                } else if (g_ml.worldspawn_sun.has_sun) {
-                    VectorCopy(g_ml.worldspawn_sun.sun_dir, sun_dir);
-                } else if (g_ml.has_skybox_sun) {
-                    VectorCopy(g_ml.skybox_sun_dir, sun_dir);
-                }
-                ml_clamp_sun_dir(sun_dir);
-
                 ml_sky_job_ctx_t job;
                 job.bsp = bsp;
-                ml_build_sun_cone_rays(sun_dir, job.rays);
                 job.face_sky = g_ml.face_sky_exposure;
                 job.face_mixed = g_ml.face_sky_mixed;
 
@@ -1885,13 +2199,23 @@ void R_MapLights_BuildForBsp(const bsp_t *bsp, const char *map_name)
                 } else {
                     ml_sky_exposure_job(&job, 0u, (uint32_t)bsp->numfaces, NULL);
                 }
+
+                /* 7b. Extract natural sun direction, color, ambient bounce, and
+                 * baked shadow floor directly from sky-exposed baked lightmaps. */
+                g_ml.has_baked_sun = R_MapLights_AnalyzeBakedSun(
+                    bsp, g_ml.face_sky_exposure, g_ml.face_sky_count,
+                    g_ml.baked_sun_dir, g_ml.baked_sun_color,
+                    g_ml.baked_sky_ambient,
+                    &g_ml.baked_shadow_floor, &g_ml.baked_ref_luma);
             }
         }
     }
 
     /* 8. Synthesize automatic indirect GI bounce grid from baked lightmaps / LIGHTGRID_OCTREE */
     vec3_t amb_hint = { 0.24f, 0.28f, 0.36f };
-    if (g_ml.has_skybox_sun) {
+    if (g_ml.has_baked_sun) {
+        VectorCopy(g_ml.baked_sky_ambient, amb_hint);
+    } else if (g_ml.has_skybox_sun) {
         VectorCopy(g_ml.skybox_ambient, amb_hint);
     } else if (g_ml.worldspawn_sun.has_sun) {
         VectorCopy(g_ml.worldspawn_sun.sky_ambient, amb_hint);
@@ -1950,7 +2274,11 @@ void R_MapLights_ResolveFrameState(const bsp_t *bsp,
     VectorSet(info.sun_color, 1.0f, 0.95f, 0.86f);
     info.sun_intensity = 1.0f;
     VectorSet(info.sky_ambient, 0.24f, 0.28f, 0.36f);
-    if (g_ml.has_skybox_sun) {
+    info.sun_shadow_floor = g_ml.has_baked_sun ? g_ml.baked_shadow_floor : 0.42f;
+    info.sun_ref_luma = g_ml.has_baked_sun ? g_ml.baked_ref_luma : 0.72f;
+    if (g_ml.has_baked_sun) {
+        VectorCopy(g_ml.baked_sky_ambient, info.sky_ambient);
+    } else if (g_ml.has_skybox_sun) {
         VectorCopy(g_ml.skybox_ambient, info.sky_ambient);
     }
 
@@ -1994,6 +2322,27 @@ void R_MapLights_ResolveFrameState(const bsp_t *bsp,
             ml_clamp_sun_dir(info.sun_dir);
             VectorCopy(bsp->relight->atmosphere.sun_color, info.sun_color);
             info.sun_source = R_SUN_SRC_SIDECAR;
+        } else if (g_ml.worldspawn_sun.has_sun_dir) {
+            VectorCopy(g_ml.worldspawn_sun.sun_dir, info.sun_dir);
+            ml_clamp_sun_dir(info.sun_dir);
+            if (g_ml.worldspawn_sun.has_sun_color) {
+                VectorCopy(g_ml.worldspawn_sun.sun_color, info.sun_color);
+            } else if (g_ml.has_baked_sun) {
+                VectorCopy(g_ml.baked_sun_color, info.sun_color);
+            }
+            info.sun_intensity = max(g_ml.worldspawn_sun.sun_intensity, 0.25f);
+            info.sun_source = R_SUN_SRC_WORLDSPAWN;
+        } else if (g_ml.has_baked_sun) {
+            VectorCopy(g_ml.baked_sun_dir, info.sun_dir);
+            if (g_ml.worldspawn_sun.has_sun_color) {
+                VectorCopy(g_ml.worldspawn_sun.sun_color, info.sun_color);
+            } else {
+                VectorCopy(g_ml.baked_sun_color, info.sun_color);
+            }
+            VectorCopy(g_ml.baked_sky_ambient, info.sky_ambient);
+            info.sun_intensity = g_ml.worldspawn_sun.has_sun
+                ? max(g_ml.worldspawn_sun.sun_intensity, 0.55f) : 1.0f;
+            info.sun_source = R_SUN_SRC_BAKED_LM;
         } else if (g_ml.worldspawn_sun.has_sun) {
             VectorCopy(g_ml.worldspawn_sun.sun_dir, info.sun_dir);
             ml_clamp_sun_dir(info.sun_dir);
@@ -2393,7 +2742,7 @@ bool R_MapLights_BuildFaceLuxelSky(const bsp_t *bsp,
 
     const int total = width * height;
     int stride = 1;
-    while ((width + stride - 1) / stride * ((height + stride - 1) / stride) > 1024) {
+    while ((width + stride - 1) / stride * ((height + stride - 1) / stride) > 256) {
         stride <<= 1;
     }
 

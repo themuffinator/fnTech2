@@ -605,12 +605,12 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
       float layer = sp.location.x;
       float depth = tc_z - bias;
       float radius_uv = sp.params.y * radius_texels * 1.6;
-      float max_rp_shift = min(max(bias * 12.0, (radius_uv / uv_scale) * 2.5), 0.015);
+      float max_rp_shift = min(bias * 2.5, 0.0015);
       mat2 scaled_rot = rot * radius_uv;
       float result = 0.0;
       for (int i = 0; i < tap_count; i++) {
         vec2 tap_uv = clamp(uv + scaled_rot * k_shadow_poisson[i], uv_min, uv_max);
-        float tap_z = depth + clamp(dot(tap_uv - uv, rp_bias), -max_rp_shift, 0.0);
+        float tap_z = depth + clamp(dot(tap_uv - uv, rp_bias), -max_rp_shift, max_rp_shift * 0.5);
         result += shadow_compare_depth(layer, tap_uv, tap_z);
       }
       return result / float(tap_count);
@@ -627,7 +627,7 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
       float receiver = tc_z - bias;
       mat2 rot = shadow_disk_rotation();
       float search_uv = texel_uv * 4.5;
-      float max_rp_shift = min(max(bias * 16.0, (search_uv / uv_scale) * 2.5), 0.02);
+      float max_rp_shift = min(bias * 3.5, 0.0020);
       mat2 search_rot = rot * search_uv;
       float blockers = 0.0;
       float blocker_depth = 0.0;
@@ -653,7 +653,7 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
       for (int i = 0; i < 12; i++) {
         vec2 tap_uv = clamp(uv + search_rot * k_shadow_poisson[i], uv_min, uv_max);
         float sample_depth = shadow_raw_depth(layer, tap_uv);
-        float rp_ofs = clamp(dot(tap_uv - uv, rp_bias), -max_rp_shift, 0.0);
+        float rp_ofs = clamp(dot(tap_uv - uv, rp_bias), -max_rp_shift, max_rp_shift * 0.5);
         float tap_receiver = receiver + rp_ofs;
         if (sample_depth < tap_receiver) {
           blocker_depth += sample_depth - rp_ofs;
@@ -753,7 +753,13 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
       return 1.0;
 
     shadow_page_t sp = shadow_get_page(page);
-    vec3 sample_pos = world_pos + normal * sp.params.w;
+    float n_off = sp.params.w;
+    if (sp.location.w <= 0.0 && n_off > 0.0) {
+      float sc = clamp(dot(normal, -u_r11_sun_dir.xyz), 0.0, 1.0);
+      float sin_theta = sqrt(max(1.0 - sc * sc, 0.0));
+      n_off *= mix(0.25, 1.0, sin_theta);
+    }
+    vec3 sample_pos = world_pos + normal * n_off;
     vec4 clip = sp.matrix * vec4(sample_pos, 1.0);
     if (clip.w <= 0.0)
       return 1.0;
@@ -818,7 +824,6 @@ static void write_dynamic_lights(sizebuf_t *buf, glStateBits_t bits) {
                                     rp_bias, 12);)
   }
   GLSL(result = clamp(result, 0.0, 1.0);
-    result *= result;
     return mix(1.0, result, clamp(shadow_global.y, 0.0, 1.0));
   })
 
@@ -3038,40 +3043,72 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
 
     if (bits & GLS_DYNAMIC_LIGHTS) {
       GLSL(if (u_r11_lighting.x < 0.5) {
-             lightmap.rgb *= shadow_sun_factor(v_world_pos, frag_normal);
+             if (shadow_sun.y > 0.5) {
+               float sky_exp = clamp(lightmap.a, 0.0, 1.0);
+               float sun_ndotl = max(dot(frag_normal, -u_r11_sun_dir.xyz), 0.0);
+               if (sky_exp > 0.02 && sun_ndotl > 0.01) {
+                 float sun_vis = shadow_sun_factor(v_world_pos, frag_normal);
+                 float shadow_floor = (shadow_sun.z > 0.05) ? clamp(shadow_sun.z, 0.24, 0.75) : 0.42;
+                 float sun_ref = (shadow_sun.w > 0.05) ? clamp(shadow_sun.w, 0.25, 1.50) : 0.72;
+                 float lm_luma = dot(lightmap.rgb, vec3(0.2126, 0.7152, 0.0722));
+                 float hemi_scale = mix(0.68, 1.0, clamp(frag_normal.z * 0.5 + 0.5, 0.0, 1.0));
+                 float amb_luma = sun_ref * shadow_floor * hemi_scale;
+                 float excess = clamp((lm_luma - amb_luma * 0.85) / max(lm_luma, 0.001), 0.0, 1.0 - shadow_floor);
+                 float sun_share = smoothstep(0.02, 0.40, sky_exp) * smoothstep(0.01, 0.28, sun_ndotl) * excess;
+                 vec3 shadowed_lm = lightmap.rgb * (1.0 - sun_share);
+                 lightmap.rgb = mix(shadowed_lm, lightmap.rgb, sun_vis);
+               }
+             }
              lightmap.rgb += calc_dynamic_lights(frag_normal);
            } else {
              float sky_exp = clamp(lightmap.a, 0.0, 1.0);
              float direct_scale = max(u_r11_lighting.w, 0.05);
              float gi_strength = max(u_r11_lighting.z, 0.0);
-             vec3 sun_direct = vec3(0.0);
              float sun_int = u_r11_sun_color.a;
-             if (sky_exp > 0.004 && sun_int > 0.001) {
-               float sun_ndotl = max(dot(frag_normal, -u_r11_sun_dir.xyz), 0.0);
-               if (sun_ndotl > 0.001) {
-                 float sun_vis = shadow_sun_factor(v_world_pos, frag_normal);
-                 float sun_gain = (u_r11_lighting.x > 1.5) ? 1.35 : 1.05;
-                 sun_direct = u_r11_sun_color.rgb *
-                              (sun_int * sun_gain * direct_scale * sky_exp * sun_ndotl * sun_vis);
-               }
-             }
+             float shadow_floor = (shadow_sun.z > 0.05) ? clamp(shadow_sun.z, 0.24, 0.75) : 0.42;
+             float sun_ref = (shadow_sun.w > 0.05) ? clamp(shadow_sun.w, 0.25, 1.50) : 0.72;
              vec3 local_direct = calc_dynamic_lights(frag_normal) * direct_scale;
              vec4 gi_sample = (u_r11_lighting.y > 0.5) ? r11_sample_gi_grid(v_world_pos) : vec4(0.0);
              float hemi = 0.5 + 0.5 * frag_normal.z;
              if (u_r11_lighting.x < 1.5) {
                vec3 lm_base = lightmap.rgb;
-               if (sun_int > 0.001 && sky_exp > 0.004) {
-                 vec3 sky_fill = u_r11_sky_ambient.rgb * (0.16 * sky_exp * mix(0.5, 1.0, hemi)) * gi_strength;
-                 lm_base = lm_base * mix(1.0, 0.35, sky_exp) +
-                           (gi_sample.rgb * 0.12 * sky_exp * gi_strength) + sky_fill;
+               if (sun_int > 0.001 && sky_exp > 0.02) {
+                 float sun_ndotl = max(dot(frag_normal, -u_r11_sun_dir.xyz), 0.0);
+                 float sky_mask = smoothstep(0.02, 0.45, sky_exp);
+                 float sun_facing = smoothstep(0.01, 0.28, sun_ndotl);
+                 float lm_luma = dot(lm_base, vec3(0.2126, 0.7152, 0.0722));
+                 float hemi_scale = mix(0.68, 1.0, clamp(frag_normal.z * 0.5 + 0.5, 0.0, 1.0));
+                 float amb_luma = sun_ref * shadow_floor * hemi_scale;
+                 float excess = clamp((lm_luma - amb_luma * 0.85) / max(lm_luma, 0.001), 0.0, 1.0 - shadow_floor);
+                 float sun_share = sky_mask * sun_facing * excess;
+                 float sun_vis = (sun_ndotl > 0.001) ? shadow_sun_factor(v_world_pos, frag_normal) : 0.0;
+                 vec3 lm_ambient = lm_base * (1.0 - sun_share);
+                 vec3 baked_sun = lm_base * sun_share;
+                 vec3 analytic_sun = u_r11_sun_color.rgb *
+                                     (sun_ref * (1.0 - shadow_floor) * sun_int * direct_scale * sky_mask * sun_ndotl);
+                 vec3 sun_direct = mix(baked_sun, analytic_sun, 0.35) * sun_vis;
+                 vec3 gi_fill = (u_r11_lighting.y > 0.5)
+                     ? (gi_sample.rgb * (0.06 * sky_mask * gi_strength))
+                     : vec3(0.0);
+                 lm_base = lm_ambient + sun_direct + gi_fill;
                }
-               lightmap.rgb = lm_base + sun_direct + local_direct;
+               lightmap.rgb = lm_base + local_direct;
              } else {
+               vec3 sun_direct = vec3(0.0);
+               if (sky_exp > 0.004 && sun_int > 0.001) {
+                 float sun_ndotl = max(dot(frag_normal, -u_r11_sun_dir.xyz), 0.0);
+                 if (sun_ndotl > 0.001) {
+                   float sun_vis = shadow_sun_factor(v_world_pos, frag_normal);
+                   float rt_gain = clamp(sun_ref * 1.25, 0.75, 1.35);
+                   sun_direct = u_r11_sun_color.rgb *
+                                (sun_int * rt_gain * direct_scale * sky_exp * sun_ndotl * sun_vis);
+                 }
+               }
                vec3 base_indirect = (u_r11_lighting.y > 0.5)
-                   ? (lightmap.rgb * mix(0.24, 0.12, sky_exp))
-                   : (lightmap.rgb * 0.10);
+                   ? (lightmap.rgb * mix(0.24, 0.14, sky_exp))
+                   : (lightmap.rgb * 0.12);
                vec3 sky_fill = u_r11_sky_ambient.rgb *
-                               (0.20 * max(sky_exp, gi_sample.a * 0.45) * mix(0.45, 1.0, hemi));
+                               (0.28 * max(sky_exp, gi_sample.a * 0.45) * mix(0.45, 1.0, hemi));
                vec3 gi_indirect = (u_r11_lighting.y > 0.5)
                    ? ((gi_sample.rgb * 0.34 + sky_fill) * gi_strength)
                    : vec3(0.0);
@@ -3158,33 +3195,54 @@ static void write_fragment_shader(sizebuf_t *buf, glStateBits_t bits, uint64_t e
     }
   } else if ((bits & GLS_DYNAMIC_LIGHTS) && !(bits & GLS_TEXTURE_REPLACE)) {
     GLSL(if (u_r11_lighting.x < 0.5) {
-           color.rgb *= shadow_sun_factor(v_world_pos, frag_normal);
+           if (shadow_sun.y > 0.5) {
+             vec4 gi_sample = r11_sample_gi_grid(v_world_pos);
+             float ent_sky = clamp(gi_sample.a, 0.0, 1.0);
+             float sun_ndotl = max(dot(frag_normal, -u_r11_sun_dir.xyz), 0.0);
+             if (ent_sky > 0.02 && sun_ndotl > 0.01) {
+               float sun_vis = shadow_sun_factor(v_world_pos, frag_normal);
+               float shadow_floor = (shadow_sun.z > 0.05) ? clamp(shadow_sun.z, 0.24, 0.75) : 0.42;
+               float sun_weight = smoothstep(0.02, 0.40, ent_sky) * smoothstep(0.01, 0.28, sun_ndotl) * (1.0 - shadow_floor) * 0.85;
+               color.rgb *= mix(1.0 - sun_weight, 1.0, sun_vis);
+             }
+           }
            color.rgb += calc_dynamic_lights(frag_normal) * u_modulate;
          } else {
            vec4 gi_sample = r11_sample_gi_grid(v_world_pos);
            float ent_sky = clamp(gi_sample.a, 0.0, 1.0);
            float direct_scale = max(u_r11_lighting.w, 0.05);
            float gi_strength = max(u_r11_lighting.z, 0.0);
-           vec3 sun_direct = vec3(0.0);
            float sun_int = u_r11_sun_color.a;
-           if (ent_sky > 0.004 && sun_int > 0.001) {
-             float sun_ndotl = max(dot(frag_normal, -u_r11_sun_dir.xyz), 0.0);
-             if (sun_ndotl > 0.001) {
-               float sun_vis = shadow_sun_factor(v_world_pos, frag_normal);
-               float sun_gain = (u_r11_lighting.x > 1.5) ? 1.05 : 0.80;
-               sun_direct = u_r11_sun_color.rgb *
-                            (sun_int * sun_gain * direct_scale * ent_sky * sun_ndotl * sun_vis);
-             }
-           }
+           float shadow_floor = (shadow_sun.z > 0.05) ? clamp(shadow_sun.z, 0.24, 0.75) : 0.42;
+           float sun_ref = (shadow_sun.w > 0.05) ? clamp(shadow_sun.w, 0.25, 1.50) : 0.72;
            vec3 local_direct = calc_dynamic_lights(frag_normal) * (u_modulate * direct_scale);
            if (u_r11_lighting.x < 1.5) {
-             if (sun_int > 0.001 && ent_sky > 0.004) {
-               color.rgb = color.rgb * mix(1.0, 0.50, ent_sky) + sun_direct * u_modulate;
+             if (sun_int > 0.001 && ent_sky > 0.02) {
+               float sun_ndotl = max(dot(frag_normal, -u_r11_sun_dir.xyz), 0.0);
+               float sky_mask = smoothstep(0.02, 0.45, ent_sky);
+               float sun_facing = smoothstep(0.01, 0.28, sun_ndotl);
+               float sun_vis = (sun_ndotl > 0.001) ? shadow_sun_factor(v_world_pos, frag_normal) : 0.0;
+               float sun_share = sky_mask * sun_facing * (1.0 - shadow_floor) * 0.75;
+               vec3 ent_amb = color.rgb * (1.0 - sun_share);
+               vec3 analytic_sun = u_r11_sun_color.rgb *
+                                   (sun_ref * (1.0 - shadow_floor) * sun_int * direct_scale * sky_mask * sun_ndotl) * u_modulate;
+               vec3 ent_sun = mix(color.rgb * sun_share, analytic_sun, 0.35) * sun_vis;
+               color.rgb = ent_amb + ent_sun;
              }
              color.rgb += local_direct;
            } else {
+             vec3 sun_direct = vec3(0.0);
+             if (ent_sky > 0.004 && sun_int > 0.001) {
+               float sun_ndotl = max(dot(frag_normal, -u_r11_sun_dir.xyz), 0.0);
+               if (sun_ndotl > 0.001) {
+                 float sun_vis = shadow_sun_factor(v_world_pos, frag_normal);
+                 float rt_gain = clamp(sun_ref * 1.05, 0.65, 1.15);
+                 sun_direct = u_r11_sun_color.rgb *
+                              (sun_int * rt_gain * direct_scale * ent_sky * sun_ndotl * sun_vis);
+               }
+             }
              vec3 gi_fill = (u_r11_lighting.y > 0.5)
-                 ? ((gi_sample.rgb * 0.34 + u_r11_sky_ambient.rgb * (0.18 * ent_sky)) * gi_strength * u_modulate)
+                 ? ((gi_sample.rgb * 0.34 + u_r11_sky_ambient.rgb * (0.24 * ent_sky)) * gi_strength * u_modulate)
                  : vec3(0.0);
              color.rgb = color.rgb * 0.38 + gi_fill + sun_direct * u_modulate + local_direct;
            }

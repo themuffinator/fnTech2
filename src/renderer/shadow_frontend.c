@@ -3165,48 +3165,79 @@ static void ShadowFrontend_FitSunCascade(shadow_view_desc_t *view,
         : (1.6f * max(policy->softness, 0.5f));
     const float guard_texels = filter_texels + 0.75f + min(policy->normal_offset, 2.0f);
 
+    /* Compute world BSP bounds in light space once so every cascade pulls its
+     * up-sun plane past the highest roof/tower and never bloats beyond the map. */
+    bool has_world_bounds = false;
+    vec3_t world_center = { 0.0f, 0.0f, 0.0f };
+    vec3_t world_extents = { 0.0f, 0.0f, 0.0f };
+    float world_uv_radius = max(policy->sun_size * 0.5f, 1024.0f);
+    float world_up_dot = 0.0f;
+    float world_down_dot = 0.0f;
+    if (world_bsp && world_bsp->nodes && world_bsp->numnodes > 0) {
+        vec3_t mins, maxs;
+        VectorCopy(world_bsp->nodes[0].mins, mins);
+        VectorCopy(world_bsp->nodes[0].maxs, maxs);
+        if (isfinite(mins[0]) && isfinite(maxs[0]) && maxs[0] > mins[0] &&
+            isfinite(mins[1]) && isfinite(maxs[1]) && maxs[1] > mins[1] &&
+            isfinite(mins[2]) && isfinite(maxs[2]) && maxs[2] > mins[2]) {
+            has_world_bounds = true;
+            VectorAvg(mins, maxs, world_center);
+            world_extents[0] = (maxs[0] - mins[0]) * 0.5f;
+            world_extents[1] = (maxs[1] - mins[1]) * 0.5f;
+            world_extents[2] = (maxs[2] - mins[2]) * 0.5f;
+            float half_u = ShadowFrontend_BoxExtentOnAxis(world_extents, axis[1]);
+            float half_v = ShadowFrontend_BoxExtentOnAxis(world_extents, axis[2]);
+            world_uv_radius = max(max(half_u, half_v), 256.0f);
+            float fwd_center = DotProduct(world_center, axis[0]);
+            float fwd_ext = ShadowFrontend_BoxExtentOnAxis(world_extents, axis[0]);
+            /* axis[0] = sun_dir (downward): min dot = highest up-sun roof,
+             * max dot = deepest down-sun floor. */
+            world_up_dot = fwd_center - fwd_ext;
+            world_down_dot = fwd_center + fwd_ext;
+        }
+    }
+
     /* Cached whole-light far cascade: final slot covers static whole-map /
      * coarse-grid bounds so static far scenery reuses cached depth across frames
      * with a per-pixel 5% crop hold fade from the previous cascade. */
     const bool use_far_map = policy->csm_far_map && cascade_count >= 2 &&
                              cascade == cascade_count - 1;
     if (use_far_map) {
-        vec3_t world_center = { 0.0f, 0.0f, 0.0f };
-        float world_radius = max(policy->sun_size * 0.5f, 1024.0f);
-        if (world_bsp && world_bsp->nodes && world_bsp->numnodes > 0) {
-            vec3_t mins, maxs, extents;
-            VectorCopy(world_bsp->nodes[0].mins, mins);
-            VectorCopy(world_bsp->nodes[0].maxs, maxs);
-            if (isfinite(mins[0]) && isfinite(maxs[0]) && maxs[0] > mins[0]) {
-                VectorAvg(mins, maxs, world_center);
-                VectorSubtract(maxs, mins, extents);
-                world_radius = max(VectorLength(extents) * 0.5f, 512.0f);
-            }
-        }
+        vec3_t far_center;
+        VectorCopy(world_center, far_center);
+        float far_radius = world_uv_radius;
         const float max_far_rad = max(policy->sun_distance, policy->sun_size * 0.5f);
-        if (world_radius > max_far_rad) {
+        if (far_radius > max_far_rad) {
             /* Very large outdoor map: anchor far map to quantized 512u grid cells
              * around camera so it still stays static across normal movement. */
             for (int a = 0; a < 3; ++a) {
-                world_center[a] = floorf(fd->vieworg[a] / 512.0f + 0.5f) * 512.0f;
+                far_center[a] = floorf(fd->vieworg[a] / 512.0f + 0.5f) * 512.0f;
             }
-            world_radius = max_far_rad;
+            far_radius = max_far_rad;
         }
 
-        float snapped_r = ShadowFrontend_SnapLogLadder8(world_radius);
+        float snapped_r = ShadowFrontend_SnapLogLadder8(far_radius);
         int res = max(view->resolution, 64);
         float guard_scale = 1.0f + (2.0f * guard_texels) / (float)res;
         float ortho_size = max(snapped_r * 2.0f * guard_scale, 256.0f);
-        float depth_radius = max(snapped_r + 256.0f, 256.0f);
+
+        float c_dot = DotProduct(far_center, axis[0]);
+        float down_dot = c_dot + snapped_r + 256.0f;
+        float up_dot = c_dot - snapped_r - 256.0f;
+        if (has_world_bounds) {
+            down_dot = world_down_dot + 128.0f;
+            up_dot = world_up_dot - 128.0f;
+        }
 
         vec3_t origin;
-        VectorMA(world_center, depth_radius, axis[0], origin);
+        VectorMA(far_center, down_dot - c_dot, axis[0], origin);
         float texel = ortho_size / (float)res;
+        float depth_snap = 16.0f;
         if (texel > 0.0f) {
             float side = DotProduct(origin, axis[1]);
             float up = DotProduct(origin, axis[2]);
             float fwd = DotProduct(origin, axis[0]);
-            float depth_snap = min(texel, 32.0f);
+            depth_snap = min(texel, 32.0f);
             VectorMA(origin, floorf(side / texel + 0.5f) * texel - side, axis[1], origin);
             VectorMA(origin, floorf(up / texel + 0.5f) * texel - up, axis[2], origin);
             VectorMA(origin, floorf(fwd / depth_snap + 0.5f) * depth_snap - fwd, axis[0], origin);
@@ -3215,24 +3246,11 @@ static void ShadowFrontend_FitSunCascade(shadow_view_desc_t *view,
         VectorCopy(origin, view->origin);
         view->ortho_size = ortho_size;
         view->near_z = 0.0f;
-        view->far_z = max(depth_radius * 2.0f, 512.0f);
+        view->far_z = max((down_dot - up_dot) + depth_snap * 2.0f, 512.0f);
         view->is_far_cascade = true;
         view->far_hold_margin = SHADOW_CSM_FAR_HOLD_MARGIN;
         return;
     }
-
-    int fitted_count = (policy->csm_far_map && cascade_count >= 2)
-        ? (cascade_count - 1)
-        : cascade_count;
-    float near_dist = 4.0f;
-    float far_dist = max(policy->sun_distance * (fitted_count < cascade_count ? 0.55f : 1.0f),
-                         near_dist + 64.0f);
-    float split0 = cascade == 0
-        ? near_dist
-        : ShadowFrontend_SunSplitDistance(near_dist, far_dist,
-                                          (float)cascade / (float)fitted_count);
-    float split1 = ShadowFrontend_SunSplitDistance(near_dist, far_dist,
-                                                   (float)(cascade + 1) / (float)fitted_count);
 
     vec3_t view_axis[3];
     AnglesToAxis(fd->viewangles, view_axis);
@@ -3240,6 +3258,34 @@ static void ShadowFrontend_FitSunCascade(shadow_view_desc_t *view,
     float tan_y = tanf(DEG2RAD(max(fd->fov_y, 1.0f)) * 0.5f);
     int res = max(view->resolution, 64);
     float guard_scale = 1.0f + (2.0f * guard_texels) / (float)res;
+
+    int fitted_count = (policy->csm_far_map && cascade_count >= 2)
+        ? (cascade_count - 1)
+        : cascade_count;
+    float near_dist = 4.0f;
+    float far_dist = max(policy->sun_distance * (fitted_count < cascade_count ? 0.55f : 1.0f),
+                         near_dist + 64.0f);
+    if (has_world_bounds && fitted_count < cascade_count) {
+        /* Never let fitted cascades bloat coarser than the whole-map far
+         * cascade: size fitted far_dist proportionally to the map's light-space
+         * footprint so Cascade 0..N-2 stay strictly sharper than Cascade N-1. */
+        float max_far_ortho = min(world_uv_radius, max(policy->sun_distance, policy->sun_size * 0.5f)) *
+                              2.0f * guard_scale;
+        float frustum_rad_per_dist = sqrtf(0.25f + tan_x * tan_x + tan_y * tan_y);
+        float map_fitted_far = max((max_far_ortho * 0.78f) / max(2.0f * frustum_rad_per_dist, 1.0f),
+                                   384.0f);
+        far_dist = min(far_dist, map_fitted_far);
+    }
+
+    float split_near = min(14.0f, far_dist * 0.25f);
+    float split0 = cascade == 0
+        ? near_dist
+        : ShadowFrontend_SunSplitDistance(split_near, far_dist,
+                                          (float)cascade / (float)fitted_count);
+    float split1 = (cascade + 1 >= fitted_count)
+        ? far_dist
+        : ShadowFrontend_SunSplitDistance(split_near, far_dist,
+                                          (float)(cascade + 1) / (float)fitted_count);
 
     /* Build 8 world-space frustum slice corners */
     vec3_t corners[8];
@@ -3270,7 +3316,7 @@ static void ShadowFrontend_FitSunCascade(shadow_view_desc_t *view,
 
     vec3_t center;
     float ortho_size;
-    float depth_radius;
+    float recv_half_depth;
 
     if (cascade < policy->csm_stable_cascades) {
         /* Turn-steady sphere-fitted near cascades snapped on an 8-step/doubling
@@ -3286,8 +3332,7 @@ static void ShadowFrontend_FitSunCascade(shadow_view_desc_t *view,
 
         float snapped_r = ShadowFrontend_SnapLogLadder8(max(sphere_radius, 32.0f));
         ortho_size = max(snapped_r * 2.0f * guard_scale, 128.0f);
-        depth_radius = ceilf((snapped_r + 512.0f) * 0.0625f) * 16.0f;
-        depth_radius = Q_clipf(depth_radius, 128.0f, policy->sun_distance);
+        recv_half_depth = snapped_r;
     } else {
         /* Tight source-plane-clipped AABB bounds for mid/far fitted cascades */
         float min_u = FLT_MAX, max_u = -FLT_MAX;
@@ -3313,7 +3358,7 @@ static void ShadowFrontend_FitSunCascade(shadow_view_desc_t *view,
 
         float extent_uv = max(max_u - min_u, max_v - min_v);
         ortho_size = max(extent_uv * guard_scale, 128.0f);
-        depth_radius = Q_clipf(0.5f * (max_w - min_w) + 512.0f, 128.0f, policy->sun_distance);
+        recv_half_depth = max(0.5f * (max_w - min_w), 64.0f);
     }
 
     if (policy->sun_size > 0.0f) {
@@ -3322,15 +3367,37 @@ static void ShadowFrontend_FitSunCascade(shadow_view_desc_t *view,
         ortho_size = max(ortho_size, policy_min_size);
     }
 
+    /* Pull the up-sun near plane past the entire map's up-sun extent so tall
+     * roofs, arches, and towers above the cascade never clip and leak sun. */
+    float c_dot = DotProduct(center, axis[0]);
+    float down_offset;
+    float depth_span;
+    if (has_world_bounds) {
+        float down_dot = max(min(c_dot + recv_half_depth + 64.0f,
+                                 world_down_dot + 128.0f),
+                             c_dot + 64.0f);
+        float up_dot = min(c_dot - recv_half_depth - 64.0f,
+                           world_up_dot - 128.0f);
+        float max_span = max(policy->sun_distance * 2.0f, 4096.0f);
+        depth_span = min(down_dot - up_dot, max_span);
+        down_offset = down_dot - c_dot;
+    } else {
+        float depth_radius = ceilf((recv_half_depth + 512.0f) * 0.0625f) * 16.0f;
+        depth_radius = Q_clipf(depth_radius, 128.0f, policy->sun_distance);
+        down_offset = depth_radius;
+        depth_span = depth_radius * 2.0f;
+    }
+
     vec3_t origin;
-    VectorMA(center, depth_radius, axis[0], origin);
+    VectorMA(center, down_offset, axis[0], origin);
 
     float texel = ortho_size / (float)res;
+    float depth_snap = 0.0f;
     if (texel > 0.0f) {
         float side = DotProduct(origin, axis[1]);
         float up = DotProduct(origin, axis[2]);
         float fwd = DotProduct(origin, axis[0]);
-        float depth_snap = min(texel, 32.0f);
+        depth_snap = min(texel, 32.0f);
         float snapped_side = floorf(side / texel + 0.5f) * texel;
         float snapped_up = floorf(up / texel + 0.5f) * texel;
         float snapped_fwd = floorf(fwd / depth_snap + 0.5f) * depth_snap;
@@ -3342,7 +3409,7 @@ static void ShadowFrontend_FitSunCascade(shadow_view_desc_t *view,
     VectorCopy(origin, view->origin);
     view->ortho_size = ortho_size;
     view->near_z = 0.0f;
-    view->far_z = max(depth_radius * 2.0f, 256.0f);
+    view->far_z = max(depth_span + (has_world_bounds ? depth_snap * 2.0f : 0.0f), 256.0f);
 }
 
 void ShadowFrontend_PlanTileAtlasBudget(int *resolutions,

@@ -49,6 +49,7 @@ typedef enum {
     R_SUN_SRC_WORLDSPAWN       = 3,
     R_SUN_SRC_SKYBOX           = 4,
     R_SUN_SRC_OUTDOOR_FALLBACK = 5,
+    R_SUN_SRC_BAKED_LM         = 6,
 } r_sun_source_t;
 
 typedef enum {
@@ -100,6 +101,8 @@ typedef struct {
     vec3_t            sun_color;
     float             sun_intensity;
     vec3_t            sky_ambient;
+    float             sun_shadow_floor; /* natural baked shadowed/sunlit ratio [0.25..0.75] */
+    float             sun_ref_luma;     /* reference sunlit sky-exposed lightmap luma [0.25..1.50] */
     int               gi_mode;       /* 0 = off, 1 = static bounce, 2 = static + dynamic 1-bounce */
     float             gi_strength;
     float             direct_scale;
@@ -117,6 +120,8 @@ typedef struct {
 
 typedef struct {
     bool     has_sun;
+    bool     has_sun_dir;
+    bool     has_sun_color;
     vec3_t   sun_dir;
     vec3_t   sun_color;
     float    sun_intensity;
@@ -151,6 +156,15 @@ bool R_MapLights_AnalyzeSkyboxFaces(const uint8_t *const face_rgba[6],
                                     vec3_t out_sun_dir,
                                     vec3_t out_sun_color,
                                     vec3_t out_sky_ambient);
+
+bool R_MapLights_AnalyzeBakedSun(const bsp_t *bsp,
+                                 const uint8_t *face_sky_exposure,
+                                 int face_sky_count,
+                                 vec3_t out_sun_dir,
+                                 vec3_t out_sun_color,
+                                 vec3_t out_sky_ambient,
+                                 float *out_shadow_floor,
+                                 float *out_ref_luma);
 
 /* Thread-safe iterative BSP ray-to-sky test (Q1 & Q2 compatible) */
 bool R_MapLights_RayHitsSky(const bsp_t *bsp,

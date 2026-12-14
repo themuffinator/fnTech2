@@ -585,6 +585,17 @@ static float VK_Shadow_ViewReceiverBias(const shadow_view_desc_t *view)
         return bias_scale * world_base;
     }
 
+    if (view && view->view_type == SHADOW_VIEW_SUN_CASCADE) {
+        // Convert world-space sun receiver bias (~0.55 texel, capped tightly)
+        // into orthographic [0, 1] depth so thin walls & ledges never bleed sun.
+        int view_res = (view->resolution > 0) ? view->resolution : vk_shadow.resolution;
+        float texel_world = (view->ortho_size > 0.0f && view_res > 0)
+            ? (view->ortho_size / (float)view_res) : 1.5f;
+        float depth_range = max(view->far_z - view->near_z, 256.0f);
+        float world_bias = Q_clipf(texel_world * 0.55f, 0.35f, 2.0f) * bias_scale;
+        return Q_clipf(world_bias / depth_range, 0.00008f, 0.0012f);
+    }
+
     return max(VK_SHADOW_DEFAULT_MIN_BIAS,
                bias_scale * VK_SHADOW_DEFAULT_RECEIVER_BIAS);
 }
@@ -599,10 +610,11 @@ static float VK_Shadow_ViewNormalOffset(const shadow_view_desc_t *view)
         normal_offset = min(normal_offset, VK_SHADOW_CONE_NORMAL_OFFSET);
     } else if (view->view_type == SHADOW_VIEW_SUN_CASCADE &&
                view->ortho_size > 0.0f && vk_shadow.resolution > 0) {
-        float texel_world = view->ortho_size / (float)vk_shadow.resolution;
-        normal_offset = max(
-            normal_offset,
-            normal_offset * Q_clipf(texel_world * 0.75f, 1.0f, 3.0f));
+        int view_res = (view->resolution > 0) ? view->resolution : vk_shadow.resolution;
+        float texel_world = view->ortho_size / (float)max(view_res, 1);
+        normal_offset = Q_clipf(
+            normal_offset * Q_clipf(texel_world * 0.70f, 0.65f, 2.0f),
+            0.25f, 2.2f);
     }
     return normal_offset;
 }
@@ -4395,9 +4407,11 @@ static void VK_Shadow_RecordLightPage(const shadow_view_desc_t *view)
             }
         }
         vk_shadow.uniform.sun[1] = (float)cascade_count;
-        vk_shadow.uniform.sun[2] =
-            vk_shadow.pages_all[view->page.index].params[2];
-        vk_shadow.uniform.sun[3] = VK_SHADOW_DEFAULT_STRENGTH;
+        const r_map_lighting_info_t *ml = R_MapLights_GetLastInfo();
+        vk_shadow.uniform.sun[2] = (ml && ml->sun_shadow_floor > 0.05f)
+            ? Q_clipf(ml->sun_shadow_floor, 0.24f, 0.75f) : 0.42f;
+        vk_shadow.uniform.sun[3] = (ml && ml->sun_ref_luma > 0.05f)
+            ? Q_clipf(ml->sun_ref_luma, 0.25f, 1.50f) : 0.72f;
         return;
     }
 
@@ -4868,9 +4882,15 @@ void VK_Shadow_SetR11Lighting(const r_map_lighting_info_t *info,
             info->sun_active ? info->sun_intensity : 0.0f;
         VectorCopy(info->sky_ambient, vk_shadow.uniform.r11_sky_ambient);
         vk_shadow.uniform.r11_gi_inv_size[3] = info->has_sky ? 1.0f : 0.0f;
+        if (vk_shadow.uniform.sun[1] > 0.5f) {
+            vk_shadow.uniform.sun[2] = (info->sun_shadow_floor > 0.05f)
+                ? Q_clipf(info->sun_shadow_floor, 0.24f, 0.75f) : 0.42f;
+            vk_shadow.uniform.sun[3] = (info->sun_ref_luma > 0.05f)
+                ? Q_clipf(info->sun_ref_luma, 0.25f, 1.50f) : 0.72f;
+        }
 
         const r_gi_grid_t *gi = R_MapLights_GetGiGrid();
-        if (gi && gi->valid && info->mode != R_LIGHTING_CLASSIC) {
+        if (gi && gi->valid) {
             VectorCopy(gi->mins, vk_shadow.uniform.r11_gi_mins);
             vk_shadow.uniform.r11_gi_mins[3] = 1.0f;
             VectorCopy(gi->inv_size, vk_shadow.uniform.r11_gi_inv_size);
