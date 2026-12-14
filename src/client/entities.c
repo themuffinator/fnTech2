@@ -2033,6 +2033,33 @@ void CL_CalcViewValues(void)
                 lerp * (ps->pmove.origin[i] - ops->pmove.origin[i]);
         }
     }
+
+    /* Guard against retail SP level-exit out-of-world flash (#120): maps without
+     * info_player_intermission (e.g. fact1) place PM_FREEZE at (0,0,0) in solid
+     * void for one server tick before gamemap triggers. Hold the last valid
+     * non-solid view origin instead of jumping into solid void. */
+    {
+        static vec3_t s_last_valid_vieworg;
+        static int    s_last_valid_servercount = -1;
+
+        if (s_last_valid_servercount != cl.servercount) {
+            VectorCopy(cl.refdef.vieworg, s_last_valid_vieworg);
+            s_last_valid_servercount = cl.servercount;
+        }
+
+        if (ps->pmove.pm_type == PM_FREEZE &&
+            ps->pmove.origin[0] == 0.0f &&
+            ps->pmove.origin[1] == 0.0f &&
+            ps->pmove.origin[2] == 0.0f &&
+            cl.bsp && cl.bsp->nodes &&
+            (CM_PointContents(ps->pmove.origin, cl.bsp->nodes, cl.csr.extended) & CONTENTS_SOLID)) {
+            VectorCopy(s_last_valid_vieworg, cl.refdef.vieworg);
+        } else if (ps->pmove.pm_type < PM_DEAD &&
+                   cl.bsp && cl.bsp->nodes &&
+                   !(CM_PointContents(cl.refdef.vieworg, cl.bsp->nodes, cl.csr.extended) & CONTENTS_SOLID)) {
+            VectorCopy(cl.refdef.vieworg, s_last_valid_vieworg);
+        }
+    }
     
     // Record viewheight changes
     if (cl.current_viewheight != ps->pmove.viewheight) {
@@ -2182,6 +2209,17 @@ void CL_GetEntitySoundOrigin(unsigned entnum, vec3_t org)
 
     // interpolate origin
     ent = &cl_entities[entnum];
+    if (ent->serverframe != cl.frame.number &&
+        entnum <= (unsigned)cl.maxclients &&
+        (cl.frame.ps.pmove.pm_type == PM_SPECTATOR ||
+         cl.frame.ps.pmove.pm_type == PM_FREEZE)) {
+        /* Classic Protocol 34 first-person chasecam (e.g. OpenTDM/OpenFFA) omits
+         * the spectated player's entity from the spectator's frame without
+         * updating ps.clientnum; attach entity-sourced sounds to the listener
+         * instead of reading a stale pre-spectate origin (#119). */
+        VectorCopy(listener_origin, org);
+        return;
+    }
     LerpVector(ent->prev.origin, ent->current.origin, cl.lerpfrac, org);
 
     // For BSP brush models: q2re (cl.csr.extended) always uses nearest-point AABB

@@ -876,6 +876,47 @@ typedef struct {
     byte        impulse;
 } q1_usercmd_t;
 
+#define Q1_IMPULSE_QUEUE_SIZE       16
+
+typedef struct {
+    uint8_t     entries[Q1_IMPULSE_QUEUE_SIZE];
+    uint8_t     head;
+    uint8_t     count;
+} q1_impulse_queue_t;
+
+static inline void Q1_ImpulseQueue_Clear(q1_impulse_queue_t *q)
+{
+    if (!q) return;
+    q->head = 0;
+    q->count = 0;
+}
+
+static inline bool Q1_ImpulseQueue_Push(q1_impulse_queue_t *q, int impulse)
+{
+    if (!q) return false;
+    uint8_t val = (uint8_t)(impulse & 0xff);
+    if (!val) return false;
+    if (q->count >= Q1_IMPULSE_QUEUE_SIZE) {
+        /* Keep queue bounded by dropping the oldest queued impulse so the latest
+         * weapon-selection command in a long alias chain is never lost. */
+        q->head = (uint8_t)((q->head + 1u) % Q1_IMPULSE_QUEUE_SIZE);
+        q->count = Q1_IMPULSE_QUEUE_SIZE - 1u;
+    }
+    uint8_t tail = (uint8_t)((q->head + q->count) % Q1_IMPULSE_QUEUE_SIZE);
+    q->entries[tail] = val;
+    q->count++;
+    return true;
+}
+
+static inline int Q1_ImpulseQueue_Pop(q1_impulse_queue_t *q)
+{
+    if (!q || q->count == 0) return 0;
+    int val = (int)q->entries[q->head];
+    q->head = (uint8_t)((q->head + 1u) % Q1_IMPULSE_QUEUE_SIZE);
+    q->count--;
+    return val;
+}
+
 #ifdef __cplusplus
 }
 #endif

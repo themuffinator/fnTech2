@@ -296,9 +296,13 @@ void CL_PredictMovement(void)
         return;
     }
 
-    if (!cl_predict->integer || (cl.frame.ps.pmove.pm_flags & PMF_NO_PREDICTION)) {
-        // just set angles
-        CL_PredictAngles();
+    if (!cl_predict->integer ||
+        cl.frame.ps.pmove.pm_type >= PM_DEAD ||
+        (cl.frame.ps.pmove.pm_flags & PMF_NO_PREDICTION)) {
+        // just set angles when alive/unfrozen
+        if (cl.frame.ps.pmove.pm_type < PM_DEAD) {
+            CL_PredictAngles();
+        }
         return;
     }
 

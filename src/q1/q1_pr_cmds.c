@@ -415,7 +415,7 @@ static void Q1_PF_checkclient(void)
     }
 
     q1_edict_t *ent = Q1_EDICT_NUM(q1_sv.lastcheck);
-    if (ent->free || ent->v.health <= 0) {
+    if (ent->free || ent->v.health <= 0 || ((int)ent->v.flags & Q1_FL_NOTARGET)) {
         Q1_RETURN_EDICT(Q1_EDICT_NUM(0));
         return;
     }

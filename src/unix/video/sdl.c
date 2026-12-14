@@ -70,6 +70,26 @@ static struct {
     SDL_WindowFlags     focus_hack;
 } sdl;
 
+static cvar_t *sdl_in_grab_keyboard;
+
+static void sdl_apply_keyboard_grab(void)
+{
+    if (!sdl.window)
+        return;
+
+    bool want_kbd_grab = sdl.mouse_initialized &&
+                         sdl.pointer_mode.relative_motion &&
+                         ((sdl.flags & QVF_FULLSCREEN) != 0) &&
+                         (!sdl_in_grab_keyboard || sdl_in_grab_keyboard->integer != 0);
+    SDL_SetWindowKeyboardGrab(sdl.window, want_kbd_grab);
+}
+
+static void sdl_grab_keyboard_changed(cvar_t *self)
+{
+    (void)self;
+    sdl_apply_keyboard_grab();
+}
+
 /*
 ===============================================================================
 
@@ -349,6 +369,7 @@ static void set_mode(void)
 
     SDL_SyncWindow(sdl.window);
     mode_changed();
+    sdl_apply_keyboard_grab();
 }
 
 static void fatal_shutdown(void)
@@ -480,6 +501,10 @@ static int get_dpi_scale(void)
 
 static void shutdown(void)
 {
+    if (sdl_in_grab_keyboard) {
+        sdl_in_grab_keyboard->changed = NULL;
+    }
+
     if (sdl.context)
         SDL_GL_DestroyContext(sdl.context);
 
@@ -585,6 +610,9 @@ static bool init(void)
     Com_Printf("Using SDL %d.%d.%d video driver: %s\n",
                SDL_VERSIONNUM_MAJOR(ver), SDL_VERSIONNUM_MINOR(ver), SDL_VERSIONNUM_MICRO(ver),
                driver ? driver : "unknown");
+
+    sdl_in_grab_keyboard = Cvar_Get("in_grab_keyboard", "1", CVAR_ARCHIVE);
+    sdl_in_grab_keyboard->changed = sdl_grab_keyboard_changed;
 
     // activate wayland focus tracking fallback and detect headless SDL drivers
     sdl.wayland = driver && !strcmp(driver, "wayland");
@@ -1109,7 +1137,6 @@ static void apply_pointer_mode(const in_pointer_mode_t *mode)
 
     SDL_SetWindowRelativeMouseMode(sdl.window, mode->relative_motion);
     SDL_SetWindowMouseGrab(sdl.window, want_confine);
-    SDL_SetWindowKeyboardGrab(sdl.window, mode->relative_motion && ((sdl.flags & QVF_FULLSCREEN) != 0));
 
     if (mode->show_system_cursor)
         SDL_ShowCursor();
@@ -1123,6 +1150,7 @@ static void apply_pointer_mode(const in_pointer_mode_t *mode)
 
     sdl.pointer_mode = *mode;
     sdl.pointer_mode.confine_to_window = want_confine;
+    sdl_apply_keyboard_grab();
 }
 
 static const char *get_mouse_mode(void)

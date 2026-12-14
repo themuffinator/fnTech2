@@ -69,6 +69,7 @@ cvar_t *q1_sv_accelerate;
 cvar_t *q1_sv_idealpitchscale;
 cvar_t *q1_sv_aim;
 cvar_t *q1_sv_nostep;
+cvar_t *q1_sv_cheats;
 cvar_t *q1_sv_protocol;
 cvar_t *q1_sv_ticrate;
 cvar_t *q1_max_edicts;
@@ -1499,6 +1500,19 @@ const bsp_t *Q1_SV_GetEntityBspModel(const q1_edict_t *ent, int *out_submodel)
     return NULL;
 }
 
+static bool Q1_SV_CheatsAllowed(void)
+{
+    if (q1_sv_cheats) {
+        if (q1_sv_cheats->integer > 0) {
+            return true;
+        }
+        if (q1_sv_cheats->integer < 0) {
+            return false;
+        }
+    }
+    return !q1_deathmatch || !q1_deathmatch->integer;
+}
+
 void Q1_SV_ExecuteClientStringCmdDefault(const char *s)
 {
     if (!s || !s[0] || !q1_host_client) return;
@@ -1744,7 +1758,11 @@ void Q1_SV_ExecuteClientStringCmdDefault(const char *s)
     }
 
     if (!Q_stricmp(cmd, "god")) {
-        if (q1_sv_player && (!q1_deathmatch || !q1_deathmatch->integer)) {
+        if (q1_sv_player) {
+            if (!Q1_SV_CheatsAllowed()) {
+                Q1_SV_ClientPrintf("Cheats are disabled on this server (set sv_cheats 1 to enable).\n");
+                return;
+            }
             int f = (int)q1_sv_player->v.flags ^ Q1_FL_GODMODE;
             q1_sv_player->v.flags = (float)f;
             Q1_SV_ClientPrintf((f & Q1_FL_GODMODE) ? "godmode ON\n" : "godmode OFF\n");
@@ -1753,7 +1771,11 @@ void Q1_SV_ExecuteClientStringCmdDefault(const char *s)
     }
 
     if (!Q_stricmp(cmd, "notarget")) {
-        if (q1_sv_player && (!q1_deathmatch || !q1_deathmatch->integer)) {
+        if (q1_sv_player) {
+            if (!Q1_SV_CheatsAllowed()) {
+                Q1_SV_ClientPrintf("Cheats are disabled on this server (set sv_cheats 1 to enable).\n");
+                return;
+            }
             int f = (int)q1_sv_player->v.flags ^ Q1_FL_NOTARGET;
             q1_sv_player->v.flags = (float)f;
             Q1_SV_ClientPrintf((f & Q1_FL_NOTARGET) ? "notarget ON\n" : "notarget OFF\n");
@@ -1762,7 +1784,11 @@ void Q1_SV_ExecuteClientStringCmdDefault(const char *s)
     }
 
     if (!Q_stricmp(cmd, "noclip")) {
-        if (q1_sv_player && (!q1_deathmatch || !q1_deathmatch->integer)) {
+        if (q1_sv_player) {
+            if (!Q1_SV_CheatsAllowed()) {
+                Q1_SV_ClientPrintf("Cheats are disabled on this server (set sv_cheats 1 to enable).\n");
+                return;
+            }
             if (q1_sv_player->v.movetype != Q1_MOVETYPE_NOCLIP) {
                 q1_sv_player->v.movetype = Q1_MOVETYPE_NOCLIP;
                 Q1_SV_ClientPrintf("noclip ON\n");
@@ -1775,7 +1801,11 @@ void Q1_SV_ExecuteClientStringCmdDefault(const char *s)
     }
 
     if (!Q_stricmp(cmd, "fly")) {
-        if (q1_sv_player && (!q1_deathmatch || !q1_deathmatch->integer)) {
+        if (q1_sv_player) {
+            if (!Q1_SV_CheatsAllowed()) {
+                Q1_SV_ClientPrintf("Cheats are disabled on this server (set sv_cheats 1 to enable).\n");
+                return;
+            }
             if (q1_sv_player->v.movetype != Q1_MOVETYPE_FLY) {
                 q1_sv_player->v.movetype = Q1_MOVETYPE_FLY;
                 Q1_SV_ClientPrintf("flymode ON\n");
@@ -1788,7 +1818,11 @@ void Q1_SV_ExecuteClientStringCmdDefault(const char *s)
     }
 
     if (!Q_stricmp(cmd, "give")) {
-        if (!q1_sv_player || (q1_deathmatch && q1_deathmatch->integer)) return;
+        if (!q1_sv_player) return;
+        if (!Q1_SV_CheatsAllowed()) {
+            Q1_SV_ClientPrintf("Cheats are disabled on this server (set sv_cheats 1 to enable).\n");
+            return;
+        }
         const char *t = Cmd_Argv(1);
         int v = atoi(Cmd_Argv(2));
         if (!t || !t[0]) return;
@@ -1979,16 +2013,24 @@ void Q1_SV_RunClients(void)
 
 void Q1_SV_SaveSpawnparms(void)
 {
+    q1_client_t *old_host_client = q1_host_client;
+    q1_edict_t  *old_sv_player = q1_sv_player;
+
     q1_svs.serverflags = q1_pr.global_struct ? (int)q1_pr.global_struct->serverflags : 0;
     for (int i = 0; i < q1_svs.maxclients; i++) {
         q1_client_t *cl = &q1_svs.clients[i];
         if (!cl->active || !cl->edict || !q1_pr.progs) continue;
+        q1_host_client = cl;
+        q1_sv_player = cl->edict;
         q1_pr.global_struct->self = Q1_EDICT_TO_PROG(cl->edict);
         Q1_PR_ExecuteProgram(q1_pr.global_struct->SetChangeParms);
         for (int j = 0; j < Q1_NUM_SPAWN_PARMS; j++) {
             cl->spawn_parms[j] = (&q1_pr.global_struct->parm1)[j];
         }
     }
+
+    q1_host_client = old_host_client;
+    q1_sv_player = old_sv_player;
 }
 
 static void Q1_SV_FreeModels(void)
@@ -2122,6 +2164,17 @@ bool Q1_SV_SpawnServer(const char *mapname)
 
     // Apply any latched server cvars (coop, deathmatch, skill, maxclients) before reading globals (#65)
     Cvar_GetLatchedVars();
+
+    // Latch per-level skill matching WinQuake current_skill semantics (#111)
+    int latched_skill = 1;
+    if (q1_skill) {
+        latched_skill = (q1_skill->value >= 0.0f) ? (int)(q1_skill->value + 0.5f) : 0;
+        if (q1_skill->value < 0.0f || fabsf(q1_skill->value - (float)latched_skill) > 0.001f) {
+            Cvar_SetByVar(q1_skill, va("%d", latched_skill), FROM_CODE);
+        }
+    }
+    q1_sv.current_skill = latched_skill;
+    q1_sv.current_skill_latched = true;
 
     if (q1_coop && q1_coop->value) {
         q1_pr.global_struct->coop = q1_coop->value;
@@ -2766,6 +2819,7 @@ void Q1_SV_Init(void)
     q1_sv_idealpitchscale = Cvar_Get("sv_idealpitchscale", "0.8", 0);
     q1_sv_aim           = Cvar_Get("sv_aim", "0.93", CVAR_ARCHIVE);
     q1_sv_nostep        = Cvar_Get("sv_nostep", "0", 0);
+    q1_sv_cheats        = Cvar_Get("sv_cheats", "0", 0);
     Cvar_Get("external_ents", "1", CVAR_ARCHIVE);
     q1_sv_protocol      = Cvar_Get("sv_protocol", "0", 0);
     q1_sv_ticrate       = Cvar_Get("sv_ticrate", "0.0138889", CVAR_ARCHIVE);

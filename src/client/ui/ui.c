@@ -231,6 +231,10 @@ void UI_OpenMenu(uiMenu_t type)
         return;
     }
 
+    if (type != UIMENU_NONE) {
+        SCR_EndLoadingPlaque();
+    }
+
     if (UI_Modern_Enabled()) {
         UI_ForceMenuOff();
         if (UI_Modern_OpenMenu(type)) {

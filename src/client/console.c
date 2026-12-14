@@ -89,6 +89,7 @@ static console_t    con;
 static cvar_t   *con_notifytime;
 static cvar_t   *con_notifylines;
 static cvar_t   *con_clock;
+static cvar_t   *con_version;
 static cvar_t   *con_height;
 static cvar_t   *con_speed;
 static cvar_t   *con_alpha;
@@ -459,6 +460,7 @@ void Con_Init(void)
     con_notifytime->changed(con_notifytime);
     con_notifylines = Cvar_Get("con_notifylines", "4", 0);
     con_clock = Cvar_Get("con_clock", "0", 0);
+    con_version = Cvar_Get("con_version", "1", CVAR_ARCHIVE);
     con_height = Cvar_Get("con_height", "0.5", CVAR_ARCHIVE);
     con_speed = Cvar_Get("scr_conspeed", "3", 0);
     con_alpha = Cvar_Get("con_alpha", "1", CVAR_ARCHIVE);
@@ -1081,10 +1083,19 @@ static void Con_DrawSolidConsole(void)
         }
     }
 
-// draw version
-    if (!row || widths[0] + VER_WIDTH + CONCHAR_WIDTH <= con.vidWidth) {
-        R_DrawString(con.vidWidth - VER_WIDTH, y, UI_RIGHT,
-                     MAX_STRING_CHARS, APP_VERSION, COLOR_CYAN, con.charsetImage);
+// draw version (0 = hide, 1 = auto [top-right on Q1/Q1RE to avoid conback.lmp baked version overlap], 2 = top-right, 3 = bottom-right)
+    int ver_mode = con_version ? con_version->integer : 1;
+    if (ver_mode != 0) {
+        bool place_top = (ver_mode == 2) || (ver_mode == 1 && (Com_GameIsQ1() || Com_GameIsQ1RE()));
+        if (place_top) {
+            if (vislines >= CONCHAR_HEIGHT * 3 && con.vidWidth >= VER_WIDTH + CONCHAR_WIDTH) {
+                R_DrawString(con.vidWidth - VER_WIDTH, CONCHAR_HEIGHT / 2, UI_RIGHT,
+                             MAX_STRING_CHARS, APP_VERSION, COLOR_CYAN, con.charsetImage);
+            }
+        } else if (!row || widths[0] + VER_WIDTH + CONCHAR_WIDTH <= con.vidWidth) {
+            R_DrawString(con.vidWidth - VER_WIDTH, y, UI_RIGHT,
+                         MAX_STRING_CHARS, APP_VERSION, COLOR_CYAN, con.charsetImage);
+        }
     }
 }
 

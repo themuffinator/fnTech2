@@ -413,7 +413,10 @@ int BSP_Load(const char *name, bsp_t **bsp_p)
 
 const mleaf_t *BSP_PointLeaf(const mnode_t *node, const vec3_t p)
 {
-    (void)node; (void)p;
+    (void)p;
+    if (node && !node->plane) {
+        return (const mleaf_t *)node;
+    }
     return NULL;
 }
 
@@ -3458,6 +3461,384 @@ static int test_round4_q1_renderer_asset_regressions(void)
     return 0;
 }
 
+/* =========================================================================
+ * 12. Round 5 GitHub Issue Regressions
+ *     (#72, #81, #109, #111, #127)
+ * ========================================================================= */
+
+static size_t build_test_skill_progs_dat(byte *out, size_t cap)
+{
+    static const char strings[] = "\0noop\0classname\0spawnflags\0";
+    /* Offsets in strings: 1="noop", 6="classname", 16="spawnflags" */
+    q1_ddef_t fdefs[3];
+    q1_dfunction_t funcs[2];
+    q1_dstatement_t stmts[2];
+    float globals[96];
+    q1_dprograms_t hdr;
+
+    memset(fdefs, 0, sizeof(fdefs));
+    memset(funcs, 0, sizeof(funcs));
+    memset(stmts, 0, sizeof(stmts));
+    memset(globals, 0, sizeof(globals));
+    memset(&hdr, 0, sizeof(hdr));
+
+    fdefs[1].type   = Q1_EV_STRING;
+    fdefs[1].ofs    = (uint16_t)(offsetof(q1_entvars_t, classname) / 4);
+    fdefs[1].s_name = 6;
+    fdefs[2].type   = Q1_EV_FLOAT;
+    fdefs[2].ofs    = (uint16_t)(offsetof(q1_entvars_t, spawnflags) / 4);
+    fdefs[2].s_name = 16;
+
+    funcs[1].first_statement = 1;
+    funcs[1].s_name = 1;
+
+    hdr.version = Q1_PROG_VERSION;
+    hdr.crc = Q1_PROGHEADER_CRC;
+    hdr.ofs_statements = sizeof(hdr);
+    hdr.numstatements = 2;
+    hdr.ofs_globaldefs = hdr.ofs_statements + (int32_t)sizeof(stmts);
+    hdr.numglobaldefs = 0;
+    hdr.ofs_fielddefs = hdr.ofs_globaldefs;
+    hdr.numfielddefs = 3;
+    hdr.ofs_functions = hdr.ofs_fielddefs + (int32_t)sizeof(fdefs);
+    hdr.numfunctions = 2;
+    hdr.ofs_strings = hdr.ofs_functions + (int32_t)sizeof(funcs);
+    hdr.numstrings = (int32_t)sizeof(strings);
+    hdr.ofs_globals = hdr.ofs_strings + hdr.numstrings;
+    hdr.numglobals = 96;
+    hdr.entityfields = (int32_t)(sizeof(q1_entvars_t) / 4);
+
+    size_t total = (size_t)hdr.ofs_globals + sizeof(globals);
+    if (total > cap) return 0;
+    memcpy(out, &hdr, sizeof(hdr));
+    memcpy(out + hdr.ofs_statements, stmts, sizeof(stmts));
+    memcpy(out + hdr.ofs_fielddefs, fdefs, sizeof(fdefs));
+    memcpy(out + hdr.ofs_functions, funcs, sizeof(funcs));
+    memcpy(out + hdr.ofs_strings, strings, sizeof(strings));
+    memcpy(out + hdr.ofs_globals, globals, sizeof(globals));
+    return total;
+}
+
+static int test_round5_github_issue_regressions(void)
+{
+    /* 1. #81: Bounded Q1 impulse FIFO ring buffer */
+    {
+        q1_impulse_queue_t q;
+        Q1_ImpulseQueue_Clear(&q);
+        CHECK(Q1_ImpulseQueue_Pop(&q) == 0);
+        CHECK(!Q1_ImpulseQueue_Push(&q, 0));
+        CHECK(Q1_ImpulseQueue_Push(&q, 2));
+        CHECK(Q1_ImpulseQueue_Push(&q, 3));
+        CHECK(Q1_ImpulseQueue_Push(&q, 5));
+        CHECK(Q1_ImpulseQueue_Push(&q, 7));
+        CHECK(Q1_ImpulseQueue_Pop(&q) == 2);
+        CHECK(Q1_ImpulseQueue_Pop(&q) == 3);
+        CHECK(Q1_ImpulseQueue_Pop(&q) == 5);
+        CHECK(Q1_ImpulseQueue_Pop(&q) == 7);
+        CHECK(Q1_ImpulseQueue_Pop(&q) == 0);
+
+        /* Overflow (> 16 entries) retains latest 16 in FIFO order */
+        for (int i = 1; i <= 20; i++) {
+            CHECK(Q1_ImpulseQueue_Push(&q, i));
+        }
+        for (int expected = 5; expected <= 20; expected++) {
+            CHECK(Q1_ImpulseQueue_Pop(&q) == expected);
+        }
+        CHECK(Q1_ImpulseQueue_Pop(&q) == 0);
+
+        CHECK(Q1_ImpulseQueue_Push(&q, 9));
+        Q1_ImpulseQueue_Clear(&q);
+        CHECK(Q1_ImpulseQueue_Pop(&q) == 0);
+    }
+
+    /* 2. #72: Q1 chase_active BSP wall/ceiling tracing and smooth damping */
+    {
+        /* Solid wall at x < 0, solid ceiling at z > 128 */
+        static cplane_t chase_planes[2];
+        static q1_clipnode_t chase_nodes[2];
+        memset(chase_planes, 0, sizeof(chase_planes));
+        memset(chase_nodes, 0, sizeof(chase_nodes));
+        chase_planes[0].normal[0] = 1.0f; chase_planes[0].dist = 0.0f; chase_planes[0].type = 0;
+        chase_planes[1].normal[2] = -1.0f; chase_planes[1].dist = -128.0f; chase_planes[1].type = 3;
+
+        chase_nodes[0].planenum = 0;
+        chase_nodes[0].children[0] = 1;                  /* x >= 0 -> check ceiling */
+        chase_nodes[0].children[1] = Q1_CONTENTS_SOLID;  /* x < 0 -> solid wall */
+        chase_nodes[1].planenum = 1;
+        chase_nodes[1].children[0] = Q1_CONTENTS_EMPTY;  /* z <= 128 -> open air */
+        chase_nodes[1].children[1] = Q1_CONTENTS_SOLID;  /* z > 128 -> solid ceiling */
+
+        bsp_t chase_bsp;
+        q1_bsp_data_t chase_q1;
+        q1_submodel_t sub0;
+        memset(&chase_bsp, 0, sizeof(chase_bsp));
+        memset(&chase_q1, 0, sizeof(chase_q1));
+        memset(&sub0, 0, sizeof(sub0));
+        sub0.hulls[0].clipnodes = chase_nodes;
+        sub0.hulls[0].planes = chase_planes;
+        sub0.hulls[0].firstclipnode = 0;
+        sub0.hulls[0].lastclipnode = 1;
+        chase_q1.submodels = &sub0;
+        chase_q1.num_submodels = 1;
+        chase_bsp.q1_data = &chase_q1;
+
+        vec3_t chase_pos = { 0, 0, 0 }, out = { 0, 0, 0 };
+        bool chase_valid = false;
+        vec3_t angles_pos_x = { 0.0f, 0.0f, 0.0f }; /* forward = +X */
+
+        /* Open space: eye=(200,0,40) looking +X -> camera at (100,0,56) */
+        vec3_t eye_open = { 200.0f, 0.0f, 40.0f };
+        Q1_CL_UpdateChaseCam(&chase_bsp, eye_open, angles_pos_x, 100.0f, 16.0f, 0.0f, 0.0f, 0.016,
+                             chase_pos, &chase_valid, out);
+        CHECK(chase_valid);
+        CHECK(fabsf(out[0] - 100.0f) < 0.1f && fabsf(out[2] - 56.0f) < 0.1f);
+
+        /* Wall behind player: eye=(20,0,40) looking +X -> clipped cleanly in front of x=0 wall */
+        vec3_t eye_near_wall = { 20.0f, 0.0f, 40.0f };
+        chase_valid = false;
+        Q1_CL_UpdateChaseCam(&chase_bsp, eye_near_wall, angles_pos_x, 100.0f, 16.0f, 0.0f, 0.0f, 0.016,
+                             chase_pos, &chase_valid, out);
+        CHECK(out[0] >= 3.0f && out[0] <= 6.0f);
+        CHECK(Q1_CL_HullPointContents(&sub0.hulls[0], 0, out) != Q1_CONTENTS_SOLID);
+
+        /* Ceiling overhead: eye=(200,0,120) with up=32 -> clipped below z=128 ceiling */
+        vec3_t eye_near_ceil = { 200.0f, 0.0f, 120.0f };
+        chase_valid = false;
+        Q1_CL_UpdateChaseCam(&chase_bsp, eye_near_ceil, angles_pos_x, 0.0f, 32.0f, 0.0f, 0.0f, 0.016,
+                             chase_pos, &chase_valid, out);
+        CHECK(out[2] <= 125.0f && out[2] >= 120.0f);
+        CHECK(Q1_CL_HullPointContents(&sub0.hulls[0], 0, out) != Q1_CONTENTS_SOLID);
+
+        /* Smooth damping: stepping eye up by 16u damps smoothly partway rather than snapping */
+        vec3_t eye_step0 = { 200.0f, 0.0f, 40.0f };
+        vec3_t eye_step1 = { 200.0f, 0.0f, 56.0f };
+        chase_valid = false;
+        Q1_CL_UpdateChaseCam(&chase_bsp, eye_step0, angles_pos_x, 100.0f, 16.0f, 0.0f, 1.0f, 0.016,
+                             chase_pos, &chase_valid, out);
+        CHECK(fabsf(out[2] - 56.0f) < 0.1f);
+        Q1_CL_UpdateChaseCam(&chase_bsp, eye_step1, angles_pos_x, 100.0f, 16.0f, 0.0f, 1.0f, 0.016,
+                             chase_pos, &chase_valid, out);
+        CHECK(out[2] > 56.5f && out[2] < 71.5f);
+
+        /* Teleport > 256u snaps immediately */
+        vec3_t eye_tele = { 800.0f, 0.0f, 40.0f };
+        Q1_CL_UpdateChaseCam(&chase_bsp, eye_tele, angles_pos_x, 100.0f, 16.0f, 0.0f, 1.0f, 0.016,
+                             chase_pos, &chase_valid, out);
+        CHECK(fabsf(out[0] - 700.0f) < 0.1f);
+    }
+
+    /* 3. #109 & #127: MOVETYPE_TOSS FL_ONGROUND invalidation, SOLID_TRIGGER TestEntityPosition, & PF_checkclient NOTARGET */
+    {
+        byte progs_buf[2048];
+        size_t progs_len = build_test_skill_progs_dat(progs_buf, sizeof(progs_buf));
+        CHECK(Q1_PR_LoadProgsFromMemory(progs_buf, progs_len));
+
+        /* Simple floor at z = 0 */
+        static cplane_t floor_plane;
+        static q1_clipnode_t floor_node;
+        memset(&floor_plane, 0, sizeof(floor_plane));
+        memset(&floor_node, 0, sizeof(floor_node));
+        floor_plane.normal[2] = 1.0f;
+        floor_plane.dist = 0.0f;
+        floor_plane.type = 2;
+        floor_node.planenum = 0;
+        floor_node.children[0] = Q1_CONTENTS_EMPTY;
+        floor_node.children[1] = Q1_CONTENTS_SOLID;
+
+        mleaf_t open_leaf;
+        memset(&open_leaf, 0, sizeof(open_leaf));
+        open_leaf.cluster = 0;
+
+        bsp_t world_bsp;
+        q1_bsp_data_t world_q1;
+        q1_submodel_t sub0;
+        memset(&world_bsp, 0, sizeof(world_bsp));
+        memset(&world_q1, 0, sizeof(world_q1));
+        memset(&sub0, 0, sizeof(sub0));
+        world_bsp.nodes = (mnode_t *)&open_leaf;
+        VectorSet(sub0.mins, -512, -512, -512);
+        VectorSet(sub0.maxs,  512,  512,  512);
+        for (int h = 0; h < 4; h++) {
+            sub0.hulls[h].clipnodes = &floor_node;
+            sub0.hulls[h].planes = &floor_plane;
+            sub0.hulls[h].firstclipnode = 0;
+            sub0.hulls[h].lastclipnode = 0;
+        }
+        world_q1.submodels = &sub0;
+        world_q1.num_submodels = 1;
+        world_bsp.q1_data = &world_q1;
+
+        memset(&q1_sv, 0, sizeof(q1_sv));
+        q1_sv.worldmodel = &world_bsp;
+        Q_strlcpy(q1_sv.model_precache[1], "maps/toss_test.bsp", sizeof(q1_sv.model_precache[1]));
+        q1_sv.max_edicts = 16;
+        q1_sv.num_edicts = 6;
+        q1_sv.edicts = calloc((size_t)q1_sv.max_edicts, (size_t)q1_pr.edict_size);
+        CHECK(q1_sv.edicts != NULL);
+
+        q1_client_t cl;
+        memset(&cl, 0, sizeof(cl));
+        cl.active = true;
+        q1_svs.maxclients = 1;
+        q1_svs.clients = &cl;
+        Q1_SV_ClearWorld();
+
+        q1_edict_t *world = Q1_EDICT_NUM(0);
+        world->v.solid = Q1_SOLID_BSP;
+        world->v.modelindex = 1.0f;
+
+        /* Player edict 1 */
+        q1_edict_t *player = Q1_EDICT_NUM(1);
+        player->v.solid = Q1_SOLID_SLIDEBOX;
+        player->v.movetype = Q1_MOVETYPE_NONE;
+        player->v.health = 100.0f;
+        VectorSet(player->v.mins, -16, -16, -24);
+        VectorSet(player->v.maxs,  16,  16,  32);
+        VectorSet(player->v.origin, 100.0f, 0.0f, 32.0f);
+        Q1_SV_LinkEdict(player, false);
+
+        /* Dynamic supporting platform edict 2 (SOLID_BBOX at z = 64..80) */
+        q1_edict_t *plat = Q1_EDICT_NUM(2);
+        plat->v.solid = Q1_SOLID_BBOX;
+        plat->v.movetype = Q1_MOVETYPE_NONE;
+        VectorSet(plat->v.mins, -32, -32, 0);
+        VectorSet(plat->v.maxs,  32,  32, 16);
+        VectorSet(plat->v.origin, 0.0f, 0.0f, 64.0f);
+        Q1_SV_LinkEdict(plat, false);
+
+        /* Item edict 3 resting on plat (MOVETYPE_TOSS, FL_ONGROUND, groundentity = plat) */
+        q1_edict_t *item = Q1_EDICT_NUM(3);
+        item->v.solid = Q1_SOLID_BBOX;
+        item->v.movetype = Q1_MOVETYPE_TOSS;
+        item->v.flags = (float)Q1_FL_ONGROUND;
+        item->v.groundentity = Q1_EDICT_TO_PROG(plat);
+        VectorSet(item->v.mins, -8, -8, 0);
+        VectorSet(item->v.maxs,  8,  8, 16);
+        VectorSet(item->v.origin, 0.0f, 0.0f, 80.0f);
+        Q1_SV_LinkEdict(item, false);
+
+        /* World-grounded item edict 4 (stays put when velocity[2] == 0) */
+        q1_edict_t *world_item = Q1_EDICT_NUM(4);
+        world_item->v.solid = Q1_SOLID_BBOX;
+        world_item->v.movetype = Q1_MOVETYPE_TOSS;
+        world_item->v.flags = (float)Q1_FL_ONGROUND;
+        world_item->v.groundentity = 0;
+        VectorSet(world_item->v.mins, -8, -8, 0);
+        VectorSet(world_item->v.maxs,  8,  8, 16);
+        VectorSet(world_item->v.origin, -120.0f, 0.0f, 20.0f);
+        Q1_SV_LinkEdict(world_item, false);
+
+        /* SOLID_TRIGGER pickup edict 5 overlapping player at (100,0,32) */
+        q1_edict_t *trig = Q1_EDICT_NUM(5);
+        trig->v.solid = Q1_SOLID_TRIGGER;
+        trig->v.movetype = Q1_MOVETYPE_TOSS;
+        trig->v.flags = (float)Q1_FL_ONGROUND;
+        VectorSet(trig->v.mins, -16, -16, 0);
+        VectorSet(trig->v.maxs,  16,  16, 32);
+        VectorSet(trig->v.origin, 100.0f, 0.0f, 16.0f);
+        Q1_SV_LinkEdict(trig, false);
+
+        /* SOLID_TRIGGER overlapping a SOLID_SLIDEBOX player must NOT falsely test solid */
+        CHECK(Q1_SV_TestEntityPosition(trig) == NULL);
+
+        q1_host_frametime = 0.05;
+        q1_pr.global_struct->PlayerPreThink = 1;
+        q1_pr.global_struct->PlayerPostThink = 1;
+        q1_pr.global_struct->StartFrame = 0;
+
+        /* While plat is intact underneath, item stays supported at z=80 */
+        Q1_SV_Physics();
+        CHECK(fabsf(item->v.origin[2] - 80.0f) < 0.1f);
+        CHECK(((int)item->v.flags & Q1_FL_ONGROUND) != 0);
+        CHECK(fabsf(world_item->v.origin[2] - 20.0f) < 0.1f);
+
+        /* Case A: supporting brush becomes SOLID_NOT -> item loses FL_ONGROUND and falls */
+        plat->v.solid = Q1_SOLID_NOT;
+        Q1_SV_LinkEdict(plat, false);
+        Q1_SV_Physics();
+        CHECK(item->v.origin[2] < 80.0f);
+        CHECK(((int)item->v.flags & Q1_FL_ONGROUND) == 0);
+
+        /* Case B: reset item on plat, move plat horizontally away -> item loses FL_ONGROUND and falls */
+        plat->v.solid = Q1_SOLID_BBOX;
+        VectorSet(plat->v.origin, 0.0f, 0.0f, 64.0f);
+        Q1_SV_LinkEdict(plat, false);
+        VectorSet(item->v.origin, 0.0f, 0.0f, 80.0f);
+        VectorClear(item->v.velocity);
+        item->v.flags = (float)Q1_FL_ONGROUND;
+        item->v.groundentity = Q1_EDICT_TO_PROG(plat);
+        Q1_SV_LinkEdict(item, false);
+        VectorSet(plat->v.origin, 300.0f, 0.0f, 64.0f);
+        Q1_SV_LinkEdict(plat, false);
+        Q1_SV_Physics();
+        CHECK(item->v.origin[2] < 80.0f);
+        CHECK(((int)item->v.flags & Q1_FL_ONGROUND) == 0);
+
+        /* Case C: reset item on plat, free plat -> item loses FL_ONGROUND and falls */
+        VectorSet(plat->v.origin, 0.0f, 0.0f, 64.0f);
+        Q1_SV_LinkEdict(plat, false);
+        VectorSet(item->v.origin, 0.0f, 0.0f, 80.0f);
+        VectorClear(item->v.velocity);
+        item->v.flags = (float)Q1_FL_ONGROUND;
+        item->v.groundentity = Q1_EDICT_TO_PROG(plat);
+        Q1_SV_LinkEdict(item, false);
+        Q1_ED_Free(plat);
+        Q1_SV_Physics();
+        CHECK(item->v.origin[2] < 80.0f);
+
+        /* Case D: upward velocity on grounded item clears FL_ONGROUND and rises */
+        world_item->v.velocity[2] = 200.0f;
+        Q1_SV_Physics();
+        CHECK(world_item->v.origin[2] > 20.0f);
+        CHECK(((int)world_item->v.flags & Q1_FL_ONGROUND) == 0);
+
+        /* #127: PF_checkclient must respect FL_NOTARGET even in singleplayer (maxclients == 1) */
+        q1_sv.time = 5.0;
+        q1_sv.lastchecktime = 0.0;
+        q1_sv.lastcheck = 1;
+        q1_pr.global_struct->self = Q1_EDICT_TO_PROG(item);
+        player->v.flags = (float)Q1_FL_NOTARGET;
+        q1_pr_builtins[17](); /* builtin #17 = checkclient */
+        CHECK(Q1_G_EDICT(Q1_OFS_RETURN) == world);
+
+        q1_sv.time = 6.0;
+        player->v.flags = 0.0f;
+        q1_pr_builtins[17]();
+        CHECK(Q1_G_EDICT(Q1_OFS_RETURN) == player);
+
+        /* #111: Q1_ED_LoadFromFile honors latched q1_sv.current_skill over changed live skill cvar */
+        plat->free = false;
+        g_num_test_cvars = 0;
+        q1_skill = Cvar_Get("skill", "0", 0);
+        q1_deathmatch = Cvar_Get("deathmatch", "0", 0);
+        q1_sv.current_skill = 2; /* latched Hard */
+        q1_sv.current_skill_latched = true;
+        int prev_edicts = q1_sv.num_edicts;
+        /* NOT_HARD (1024) must be inhibited and NOT_EASY (256) must survive under latched skill 2 despite live skill 0 */
+        const char *skill_ents =
+            "{ \"classname\" \"noop\" }\n"
+            "{ \"classname\" \"noop\" \"spawnflags\" \"1024\" }\n"
+            "{ \"classname\" \"noop\" \"spawnflags\" \"256\" }\n";
+        Q1_ED_LoadFromFile(skill_ents);
+        CHECK(q1_sv.num_edicts >= prev_edicts + 1);
+        CHECK(Q1_EDICT_NUM(prev_edicts)->free);   /* NOT_HARD inhibited */
+        /* Note: Q1_ED_Alloc skips recently freed slots (< 2s) and allocates next slot for NOT_EASY */
+        CHECK(q1_sv.num_edicts == prev_edicts + 2);
+        CHECK(!Q1_EDICT_NUM(prev_edicts + 1)->free); /* NOT_EASY spawned alive */
+
+        free(q1_sv.edicts);
+        q1_sv.edicts = NULL;
+        q1_sv.worldmodel = NULL;
+        q1_svs.clients = NULL;
+        q1_svs.maxclients = 0;
+        q1_skill = NULL;
+        q1_deathmatch = NULL;
+        Q1_PR_Shutdown();
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     if (test_palette_and_wad2() != 0) return 1;
@@ -3472,7 +3853,8 @@ int main(void)
     if (test_high_priority_bug_regressions() != 0) return 1;
     if (test_round3_q1_client_ui_save_protocol_regressions() != 0) return 1;
     if (test_round4_q1_renderer_asset_regressions() != 0) return 1;
+    if (test_round5_github_issue_regressions() != 0) return 1;
 
-    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist, external .ent, Round1+Round3+Round4 regressions verified)\n");
+    printf("q1_compat_tests: PASS (palette/WAD2/LMP, MDL/SPR, QuakeC VM+32bit/Q1-04 extensions, NetQuake 15/666/999, BSP2/BSPX/LIT2/72Hz, GETSURFACE/ROTATINGBMODEL, effectinfo/loc/CSQC/slist, external .ent, Round1+Round3+Round4+Round5 regressions verified)\n");
     return 0;
 }

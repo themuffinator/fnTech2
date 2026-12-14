@@ -94,6 +94,8 @@ typedef struct {
     bool                paused;
     bool                loadgame;
     double              time;
+    int                 current_skill;
+    bool                current_skill_latched;
 
     int                 lastcheck;
     double              lastchecktime;
@@ -177,6 +179,7 @@ extern cvar_t *q1_sv_accelerate;
 extern cvar_t *q1_sv_idealpitchscale;
 extern cvar_t *q1_sv_aim;
 extern cvar_t *q1_sv_nostep;
+extern cvar_t *q1_sv_cheats;
 extern cvar_t *q1_sv_protocol;
 extern cvar_t *q1_sv_ticrate;
 extern cvar_t *q1_max_edicts;

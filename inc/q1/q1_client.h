@@ -308,6 +308,8 @@ typedef struct {
 
     /* Computed view state for audio & rendering */
     vec3_t              refdef_vieworg;
+    vec3_t              chase_pos;
+    bool                chase_pos_valid;
     vec3_t              refdef_viewangles;
     vec4_t              blend;
     float               v_dmg_time;
@@ -727,6 +729,215 @@ static inline void Q1_CL_NudgeExplosionOrigin(const bsp_t *bsp, const vec3_t pos
             }
         }
     }
+}
+
+/* Header-only client point trace against Q1 world BSP hull 0 for chase_active (#72). */
+static inline int Q1_CL_HullPointContents(const q1_hull_t *hull, int num, const vec3_t p)
+{
+    while (num >= 0) {
+        if (num < hull->firstclipnode || num > hull->lastclipnode) {
+            return Q1_CONTENTS_SOLID;
+        }
+        const q1_clipnode_t *node = &hull->clipnodes[num];
+        const cplane_t *plane = &hull->planes[node->planenum];
+        float d = (plane->type < 3) ? (p[plane->type] - plane->dist)
+                                    : (DotProduct(plane->normal, p) - plane->dist);
+        num = (d < 0.0f) ? node->children[1] : node->children[0];
+    }
+    return num;
+}
+
+typedef struct {
+    bool        allsolid;
+    bool        startsolid;
+    float       fraction;
+    vec3_t      endpos;
+    vec3_t      normal;
+} q1_cl_trace_t;
+
+static inline bool Q1_CL_RecursiveHullTrace(const q1_hull_t *hull, int num,
+                                            float p1f, float p2f,
+                                            const vec3_t p1, const vec3_t p2,
+                                            q1_cl_trace_t *trace)
+{
+    if (num < 0) {
+        if (num != Q1_CONTENTS_SOLID) {
+            trace->allsolid = false;
+        } else {
+            trace->startsolid = true;
+        }
+        return true;
+    }
+
+    if (num < hull->firstclipnode || num > hull->lastclipnode) {
+        return true;
+    }
+
+    const q1_clipnode_t *node = &hull->clipnodes[num];
+    const cplane_t *plane = &hull->planes[node->planenum];
+    float t1, t2;
+    if (plane->type < 3) {
+        t1 = p1[plane->type] - plane->dist;
+        t2 = p2[plane->type] - plane->dist;
+    } else {
+        t1 = DotProduct(plane->normal, p1) - plane->dist;
+        t2 = DotProduct(plane->normal, p2) - plane->dist;
+    }
+
+    if (t1 >= 0.0f && t2 >= 0.0f) {
+        return Q1_CL_RecursiveHullTrace(hull, node->children[0], p1f, p2f, p1, p2, trace);
+    }
+    if (t1 < 0.0f && t2 < 0.0f) {
+        return Q1_CL_RecursiveHullTrace(hull, node->children[1], p1f, p2f, p1, p2, trace);
+    }
+
+    const float eps = 0.03125f;
+    float frac = (t1 < 0.0f) ? ((t1 + eps) / (t1 - t2)) : ((t1 - eps) / (t1 - t2));
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+
+    float midf = p1f + (p2f - p1f) * frac;
+    vec3_t mid;
+    for (int i = 0; i < 3; i++) {
+        mid[i] = p1[i] + frac * (p2[i] - p1[i]);
+    }
+
+    int side = (t1 < 0.0f) ? 1 : 0;
+    if (!Q1_CL_RecursiveHullTrace(hull, node->children[side], p1f, midf, p1, mid, trace)) {
+        return false;
+    }
+    if (Q1_CL_HullPointContents(hull, node->children[side ^ 1], mid) != Q1_CONTENTS_SOLID) {
+        return Q1_CL_RecursiveHullTrace(hull, node->children[side ^ 1], midf, p2f, mid, p2, trace);
+    }
+    if (trace->allsolid) {
+        return false;
+    }
+
+    if (!side) {
+        VectorCopy(plane->normal, trace->normal);
+    } else {
+        VectorNegate(plane->normal, trace->normal);
+    }
+
+    while (Q1_CL_HullPointContents(hull, hull->firstclipnode, mid) == Q1_CONTENTS_SOLID) {
+        frac -= 0.1f;
+        if (frac < 0.0f) {
+            trace->fraction = midf;
+            VectorCopy(mid, trace->endpos);
+            return false;
+        }
+        midf = p1f + (p2f - p1f) * frac;
+        for (int i = 0; i < 3; i++) {
+            mid[i] = p1[i] + frac * (p2[i] - p1[i]);
+        }
+    }
+
+    trace->fraction = midf;
+    VectorCopy(mid, trace->endpos);
+    return false;
+}
+
+static inline void Q1_CL_ClipChaseTarget(const bsp_t *world, const vec3_t eye_org,
+                                         const vec3_t desired, vec3_t out_clipped)
+{
+    VectorCopy(desired, out_clipped);
+    if (!world || !world->q1_data || world->q1_data->num_submodels <= 0) {
+        return;
+    }
+    const q1_hull_t *hull = &world->q1_data->submodels[0].hulls[0];
+    if (!hull->clipnodes || !hull->planes) {
+        return;
+    }
+
+    vec3_t delta;
+    VectorSubtract(desired, eye_org, delta);
+    float dist = VectorLength(delta);
+    if (dist < 0.01f) {
+        return;
+    }
+
+    const float margin = 4.0f;
+    vec3_t dir;
+    VectorScale(delta, 1.0f / dist, dir);
+
+    /* Extend trace slightly past desired target so the near clip plane stays clear of walls. */
+    vec3_t probe_end;
+    VectorMA(eye_org, dist + margin, dir, probe_end);
+
+    q1_cl_trace_t tr;
+    memset(&tr, 0, sizeof(tr));
+    tr.fraction = 1.0f;
+    tr.allsolid = true;
+    VectorCopy(probe_end, tr.endpos);
+
+    Q1_CL_RecursiveHullTrace(hull, hull->firstclipnode, 0.0f, 1.0f, eye_org, probe_end, &tr);
+    if (tr.fraction < 1.0f) {
+        float hit_dist = tr.fraction * (dist + margin);
+        float safe_dist = hit_dist - margin;
+        if (safe_dist < 0.0f) {
+            safe_dist = 0.0f;
+        }
+        if (safe_dist < dist) {
+            VectorMA(eye_org, safe_dist, dir, out_clipped);
+        }
+        if (Q1_CL_HullPointContents(hull, hull->firstclipnode, out_clipped) == Q1_CONTENTS_SOLID) {
+            vec3_t pushed;
+            VectorMA(tr.endpos, margin, tr.normal, pushed);
+            if (Q1_CL_HullPointContents(hull, hull->firstclipnode, pushed) != Q1_CONTENTS_SOLID) {
+                VectorCopy(pushed, out_clipped);
+            } else {
+                VectorCopy(eye_org, out_clipped);
+            }
+        }
+    }
+}
+
+/* Compute wall-clipped, optionally smoothed third-person chasecam position (#72). */
+static inline void Q1_CL_UpdateChaseCam(const bsp_t *world, const vec3_t eye_org,
+                                        const vec3_t viewangles,
+                                        float chase_back, float chase_up, float chase_right,
+                                        float chase_smooth, double dt,
+                                        vec3_t chase_pos, bool *chase_pos_valid,
+                                        vec3_t out_vieworg)
+{
+    vec3_t fwd, right, up;
+    AngleVectors(viewangles, fwd, right, up);
+
+    vec3_t desired;
+    VectorMA(eye_org, -chase_back, fwd, desired);
+    VectorMA(desired, chase_right, right, desired);
+    desired[2] += chase_up;
+
+    vec3_t target;
+    Q1_CL_ClipChaseTarget(world, eye_org, desired, target);
+
+    bool snap = !chase_pos_valid || !*chase_pos_valid || chase_smooth <= 0.0f || dt <= 0.0;
+    if (!snap) {
+        float jump_dist = VectorDistance(chase_pos, target);
+        if (jump_dist > 256.0f) {
+            snap = true;
+        }
+    }
+
+    if (snap) {
+        VectorCopy(target, chase_pos);
+        if (chase_pos_valid) {
+            *chase_pos_valid = true;
+        }
+    } else {
+        float clamped_smooth = Q_clipf(chase_smooth, 0.1f, 4.0f);
+        float rate = 16.0f / clamped_smooth;
+        float alpha = 1.0f - expf(-rate * Q_clipf((float)dt, 0.0f, 0.25f));
+        vec3_t blended;
+        for (int i = 0; i < 3; i++) {
+            blended[i] = chase_pos[i] + alpha * (target[i] - chase_pos[i]);
+        }
+        /* Re-clip the smoothed position against BSP geometry so rapid turns never
+         * sweep the camera through walls or ceilings. */
+        Q1_CL_ClipChaseTarget(world, eye_org, blended, chase_pos);
+    }
+
+    VectorCopy(chase_pos, out_vieworg);
 }
 
 #ifdef __cplusplus

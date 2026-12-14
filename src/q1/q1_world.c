@@ -404,8 +404,11 @@ int Q1_SV_PointContents(const vec3_t p)
 
 q1_edict_t *Q1_SV_TestEntityPosition(q1_edict_t *ent)
 {
+    int movetype = (ent->v.solid == Q1_SOLID_TRIGGER || ent->v.solid == Q1_SOLID_NOT)
+                       ? Q1_MOVE_NOMONSTERS
+                       : Q1_MOVE_NORMAL;
     q1_trace_t tr = Q1_SV_Move(ent->v.origin, ent->v.mins, ent->v.maxs,
-                               ent->v.origin, Q1_MOVE_NORMAL, ent);
+                               ent->v.origin, movetype, ent);
     if (tr.startsolid) {
         return Q1_EDICT_NUM(0);
     }

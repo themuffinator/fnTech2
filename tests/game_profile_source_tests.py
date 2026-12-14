@@ -525,5 +525,54 @@ def test_crosshair_defaults_and_scaling_across_profiles() -> None:
     assert "Com_GameIsSiN() ? cl.frame.ps.stats[SIN_STAT_HEALTH] : cl.frame.ps.stats[STAT_HEALTH]" in screen_c
 
 
+def test_round5_github_issue_source_contracts() -> None:
+    # #72: Q1 chasecam BSP tracing and smoothing
+    q1_cl_c = (ROOT / "src/q1/q1_cl_main.c").read_text(encoding="utf-8")
+    assert "Q1_CL_UpdateChaseCam(" in q1_cl_c
+    assert 'Cvar_Get("chase_smooth", "1", CVAR_ARCHIVE)' in q1_cl_c
+
+    # #81 & #127: Q1 impulse FIFO queue and WinQuake cl_sidespeed/cl_run ratios
+    input_c = (ROOT / "src/client/input.c").read_text(encoding="utf-8")
+    assert "Q1_ImpulseQueue_Push(&q1_impulse_queue" in input_c
+    assert "Q1_ImpulseQueue_Pop(&q1_impulse_queue)" in input_c
+    assert "Q1_ImpulseQueue_Clear(&q1_impulse_queue)" in input_c
+    assert 'Com_GameIsQuake1Family() ? "350" : default_move_speed' in input_c
+    assert "Com_GameIsQuake1Family() ? 700.0f : 400.0f" in input_c
+
+    # #96: scr_showloading plaque toggle and con_version Q1 conback.lmp overlap avoidance
+    screen_c = (ROOT / "src/client/screen.c").read_text(encoding="utf-8")
+    q1_sbar_c = (ROOT / "src/q1/q1_sbar.c").read_text(encoding="utf-8")
+    console_c = (ROOT / "src/client/console.c").read_text(encoding="utf-8")
+    assert 'Cvar_Get("scr_showloading", "1", CVAR_ARCHIVE)' in screen_c
+    assert "if (scr_showloading && !scr_showloading->integer)" in screen_c
+    assert 'Cvar_FindVar("scr_showloading")' in q1_sbar_c
+    assert 'Cvar_Get("con_version", "1", CVAR_ARCHIVE)' in console_c
+    assert "(ver_mode == 1 && Com_GameIsQuake1())" in console_c
+
+    # #111 & #127: Q1 latched current_skill, SaveSpawnparms context save/restore, restartless sv_cheats
+    q1_sv_c = (ROOT / "src/q1/q1_sv_main.c").read_text(encoding="utf-8")
+    q1_save_c = (ROOT / "src/q1/q1_save.c").read_text(encoding="utf-8")
+    assert "q1_sv.current_skill_latched = true;" in q1_sv_c
+    assert "q1_sv.current_skill_latched" in q1_save_c
+    assert "q1_client_t *old_host_client = q1_host_client;" in q1_sv_c
+    assert 'q1_sv_cheats        = Cvar_Get("sv_cheats", "0", 0);' in q1_sv_c
+    assert "Q1_SV_CheatsAllowed()" in q1_sv_c
+
+    # #119: Q2 first-person spectator sound origin fallback when entity omitted from Protocol 34 frame
+    entities_c = (ROOT / "src/client/entities.c").read_text(encoding="utf-8")
+    assert "ent->serverframe != cl.frame.number" in entities_c
+    assert "cl.frame.ps.pmove.pm_type == PM_SPECTATOR" in entities_c
+
+    # #120: Loading plaque recovery & SP level-transition PM_FREEZE void guard
+    cin_c = (ROOT / "src/client/cin.c").read_text(encoding="utf-8")
+    ui_c = (ROOT / "src/client/ui/ui.c").read_text(encoding="utf-8")
+    predict_c = (ROOT / "src/client/predict.c").read_text(encoding="utf-8")
+    assert "if (cls.state >= ca_connected) {" in cin_c
+    assert "SCR_EndLoadingPlaque();" in ui_c
+    assert "cls.state == ca_disconnected && !Cvar_VariableInteger(\"sv_running\")" in screen_c
+    assert "cl.frame.ps.pmove.pm_type >= PM_DEAD" in predict_c
+    assert "ps->pmove.pm_type == PM_FREEZE" in entities_c
+
+
 
 

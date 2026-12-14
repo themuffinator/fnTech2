@@ -426,7 +426,7 @@ static kbutton_t *const in_all_buttons[] = {
 };
 
 static int          in_impulse;
-static int          q1_pending_impulse;
+static q1_impulse_queue_t q1_impulse_queue;
 static bool         in_crouch_toggled;
 static bool         in_sprint_toggled;
 
@@ -549,6 +549,7 @@ void CL_ClearKeyCommandInputState(void)
         memset(in_all_buttons[i], 0, sizeof(*in_all_buttons[i]));
     }
     in_impulse = 0;
+    Q1_ImpulseQueue_Clear(&q1_impulse_queue);
     in_crouch_toggled = false;
     in_sprint_toggled = false;
 
@@ -721,6 +722,10 @@ static void IN_Impulse(void)
         in_impulse = parsed;
     else
         in_impulse = Q_atoi(Cmd_Argv(1));
+
+    if (in_impulse) {
+        Q1_ImpulseQueue_Push(&q1_impulse_queue, in_impulse);
+    }
 }
 
 static void IN_CenterView(void)
@@ -1124,7 +1129,9 @@ static void CL_BaseMove(vec2_t move)
 
 static void CL_ClampSpeed(vec2_t move)
 {
-    const float speed = 400;    // default (maximum) running speed
+    /* Q1 family allows 350*2 = 700 sidemove matching WinQuake +speed SR40 ratios;
+     * Q1_SV_AirMove clamps wishspeed to sv_maxspeed (320). Q2 keeps 400. */
+    const float speed = Com_GameUsesQ1Runtime() ? 700.0f : 400.0f;
 
     move[0] = Q_clipf(IN_FiniteOr(move[0], 0.0f), -speed, speed);
     move[1] = Q_clipf(IN_FiniteOr(move[1], 0.0f), -speed, speed);
@@ -1551,9 +1558,10 @@ void CL_RegisterInput(void)
 
     const fntech2_game_profile_t *prof = Com_ActiveGameProfile();
     const char *default_move_speed = (prof && !Q_stricmp(prof->key, "tfol")) ? "150" : "200";
+    const char *default_side_speed = Com_GameUsesQ1Runtime() ? "350" : default_move_speed;
     cl_upspeed = Cvar_Get("cl_upspeed", "200", 0);
     cl_forwardspeed = Cvar_Get("cl_forwardspeed", default_move_speed, 0);
-    cl_sidespeed = Cvar_Get("cl_sidespeed", default_move_speed, 0);
+    cl_sidespeed = Cvar_Get("cl_sidespeed", default_side_speed, 0);
     cl_yawspeed = Cvar_Get("cl_yawspeed", "140", 0);
     cl_pitchspeed = Cvar_Get("cl_pitchspeed", "150", CVAR_CHEAT);
     cl_anglespeedkey = Cvar_Get("cl_anglespeedkey", "1.5", CVAR_CHEAT);
@@ -1691,9 +1699,6 @@ clear:
     KeyClear(&in_lookup);
     KeyClear(&in_lookdown);
 
-    if (in_impulse) {
-        q1_pending_impulse = in_impulse;
-    }
     in_impulse = 0;
 }
 
@@ -1719,9 +1724,11 @@ void CL_Q1_SampleInput(vec3_t out_viewangles, float *out_forward, float *out_sid
     if ((in_use.state & 3)    || (cmd->buttons & BUTTON_USE))    btns |= Q1_BUTTON_USE;
     if (out_buttons) *out_buttons = btns;
 
-    int imp = in_impulse ? in_impulse : q1_pending_impulse;
+    int imp = Q1_ImpulseQueue_Pop(&q1_impulse_queue);
+    if (!imp && in_impulse) {
+        imp = in_impulse & 0xff;
+    }
     in_impulse = 0;
-    q1_pending_impulse = 0;
     if (out_impulse) *out_impulse = imp;
 }
 

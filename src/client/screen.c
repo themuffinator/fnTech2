@@ -30,6 +30,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 static cvar_t   *scr_viewsize;
 static cvar_t   *r_crop_43;
 static cvar_t   *scr_showpause;
+static cvar_t   *scr_showloading;
 #if USE_DEBUG
 static cvar_t   *scr_showstats;
 static cvar_t   *scr_showpmove;
@@ -1834,6 +1835,7 @@ void SCR_Init(void)
     r_crop_43 = Cvar_Get("r_crop_43", "0", CVAR_ARCHIVE);
     r_crop_43->changed = scr_crop_43_changed;
     scr_showpause = Cvar_Get("scr_showpause", "1", 0);
+    scr_showloading = Cvar_Get("scr_showloading", "1", CVAR_ARCHIVE);
     scr_demobar = Cvar_Get("scr_demobar", "1", 0);
     scr_font = Cvar_Get("scr_font",
                         Com_GameIsHeretic2() ? "misc/conchars" :
@@ -1948,6 +1950,9 @@ void SCR_BeginLoadingPlaque(void)
     SCR_UpdateScreen();
 
     cls.disable_screen = Sys_Milliseconds();
+    if (!cls.disable_screen) {
+        cls.disable_screen = 1;
+    }
 }
 
 /*
@@ -2083,6 +2088,9 @@ static void SCR_DrawLoading(void)
         return;
 
     scr.draw_loading = false;
+
+    if (scr_showloading && !scr_showloading->integer)
+        return;
 
     if (Com_GameIsBlendo()) {
         SCR_DrawBlendoLoading();
@@ -2877,14 +2885,20 @@ void SCR_UpdateScreen(void)
 
     // if the screen is disabled (loading plaque is up), do nothing at all
     if (cls.disable_screen) {
-        unsigned delta = Sys_Milliseconds() - cls.disable_screen;
+        // Recover immediately if nothing is connecting/loading or the user opened UI/console (#120)
+        if ((cls.key_dest & (KEY_CONSOLE | KEY_MENU)) ||
+            (cls.state == ca_disconnected && !Cvar_VariableInteger("sv_running"))) {
+            cls.disable_screen = 0;
+        } else {
+            unsigned delta = Sys_Milliseconds() - cls.disable_screen;
 
-        if (delta < 120 * 1000) {
-            return;
+            if (delta < 120 * 1000) {
+                return;
+            }
+
+            cls.disable_screen = 0;
+            Com_Printf("Loading plaque timed out.\n");
         }
-
-        cls.disable_screen = 0;
-        Com_Printf("Loading plaque timed out.\n");
     }
 
     if (recursive > 1) {

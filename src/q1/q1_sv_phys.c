@@ -336,6 +336,7 @@ static void Q1_SV_PushMove(q1_edict_t *pusher, float movetime)
             if (check->v.solid == Q1_SOLID_NOT || check->v.solid == Q1_SOLID_TRIGGER) {
                 check->v.mins[0] = check->v.mins[1] = 0.0f;
                 VectorCopy(check->v.mins, check->v.maxs);
+                Q1_SV_LinkEdict(check, false);
                 continue;
             }
 
@@ -611,12 +612,67 @@ static void Q1_SV_CheckWaterTransition(q1_edict_t *ent)
     }
 }
 
+static bool Q1_SV_ValidateTossGround(q1_edict_t *ent)
+{
+    if (ent->v.velocity[2] > 0.0f) {
+        ent->v.flags = (float)((int)ent->v.flags & ~Q1_FL_ONGROUND);
+        ent->v.groundentity = 0;
+        return false;
+    }
+
+    if (ent->v.groundentity <= 0) {
+        return true; /* resting on worldspawn (edict 0) */
+    }
+
+    if (q1_pr.edict_size <= 0) {
+        ent->v.flags = (float)((int)ent->v.flags & ~Q1_FL_ONGROUND);
+        ent->v.groundentity = 0;
+        return false;
+    }
+
+    int ground_num = ent->v.groundentity / q1_pr.edict_size;
+    if (ground_num <= 0 || ground_num >= q1_sv.num_edicts) {
+        ent->v.flags = (float)((int)ent->v.flags & ~Q1_FL_ONGROUND);
+        ent->v.groundentity = 0;
+        return false;
+    }
+
+    q1_edict_t *ground = Q1_EDICT_NUM(ground_num);
+    if (ground->free ||
+        ground->v.solid == Q1_SOLID_NOT ||
+        ground->v.solid == Q1_SOLID_TRIGGER) {
+        ent->v.flags = (float)((int)ent->v.flags & ~Q1_FL_ONGROUND);
+        ent->v.groundentity = 0;
+        return false;
+    }
+
+    /* Non-world support may have moved/slid/teleported away (e.g. func_door or
+     * setorigin); verify solid support still exists immediately below. */
+    vec3_t down;
+    VectorCopy(ent->v.origin, down);
+    down[2] -= 1.0f;
+    int movetype = (ent->v.solid == Q1_SOLID_TRIGGER || ent->v.solid == Q1_SOLID_NOT)
+                       ? Q1_MOVE_NOMONSTERS
+                       : Q1_MOVE_NORMAL;
+    q1_trace_t tr = Q1_SV_Move(ent->v.origin, ent->v.mins, ent->v.maxs, down, movetype, ent);
+    if (tr.fraction == 1.0f && !tr.startsolid) {
+        ent->v.flags = (float)((int)ent->v.flags & ~Q1_FL_ONGROUND);
+        ent->v.groundentity = 0;
+        return false;
+    }
+
+    return true;
+}
+
 static void Q1_SV_Physics_Toss(q1_edict_t *ent)
 {
     if (!Q1_SV_RunThink(ent)) return;
-    if ((int)ent->v.flags & Q1_FL_ONGROUND) return;
-
     Q1_SV_CheckVelocity(ent);
+    if ((int)ent->v.flags & Q1_FL_ONGROUND) {
+        if (Q1_SV_ValidateTossGround(ent)) {
+            return;
+        }
+    }
     if (ent->v.movetype != Q1_MOVETYPE_FLY &&
         ent->v.movetype != Q1_MOVETYPE_FLYMISSILE &&
         ent->v.movetype != H2_MOVETYPE_BOUNCEMISSILE) {

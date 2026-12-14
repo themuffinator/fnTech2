@@ -158,8 +158,13 @@ bool Q1_SV_SaveGame(const char *name)
         FS_FPrintf(f, "%f\n", p);
     }
 
-    float cur_skill = q1_skill ? q1_skill->value : 1.0f;
-    FS_FPrintf(f, "%d\n", (int)cur_skill);
+    int cur_skill = q1_sv.current_skill_latched
+                        ? q1_sv.current_skill
+                        : (q1_skill && q1_skill->value >= 0.0f ? (int)(q1_skill->value + 0.5f) : 0);
+    if (!q1_sv.current_skill_latched && !q1_skill) {
+        cur_skill = 1;
+    }
+    FS_FPrintf(f, "%d\n", cur_skill);
     FS_FPrintf(f, "%s\n", q1_sv.name);
     FS_FPrintf(f, "%f\n", (float)q1_sv.time);
 
@@ -328,16 +333,14 @@ bool Q1_SV_LoadGame(const char *name)
         spawn_parms[i] = (float)atof(line);
     }
 
-    // Skill
+    // Skill (defer cvar mutation until header and globals block validate)
     if (!Q1_ReadSaveLine(&p, end, line, sizeof(line))) {
         Com_EPrintf("Q1_SV_LoadGame: truncated skill in %s\n", path);
         Z_Free(text);
         return false;
     }
     float tfloat = (float)atof(line);
-    if (q1_skill) {
-        Cvar_SetByVar(q1_skill, va("%d", (int)(tfloat + 0.1f)), FROM_CODE);
-    }
+    int saved_skill = (tfloat >= 0.0f) ? (int)(tfloat + 0.1f) : 0;
 
     // Map name (allow safe relative map subpaths like vault/tim14; reject traversal)
     char mapname[64];
@@ -379,6 +382,9 @@ bool Q1_SV_LoadGame(const char *name)
     float saved_coop = 0.0f;
     Q1_SV_PeekSaveGlobalFloat(p, end, "coop", &saved_coop);
 
+    if (q1_skill) {
+        Cvar_SetByVar(q1_skill, va("%d", saved_skill), FROM_CODE);
+    }
     if (q1_deathmatch) Cvar_SetByVar(q1_deathmatch, "0", FROM_CODE);
     if (q1_coop) {
         Cvar_SetByVar(q1_coop, (saved_coop != 0.0f) ? va("%g", saved_coop) : "0", FROM_CODE);
@@ -391,6 +397,8 @@ bool Q1_SV_LoadGame(const char *name)
         Z_Free(text);
         return false;
     }
+    q1_sv.current_skill = saved_skill;
+    q1_sv.current_skill_latched = true;
 
     /* Unlink all map-spawned edicts and reset q1_areanodes before restoring
      * saved edicts, preventing dangling/cyclic area links or ghost triggers
@@ -557,7 +565,10 @@ bool H2_Hub_SaveCurrentLevel(void)
         float p = q1_svs.clients ? q1_svs.clients[0].spawn_parms[i] : 0.0f;
         FS_FPrintf(f, "%f\n", p);
     }
-    FS_FPrintf(f, "%d\n", (int)(q1_skill ? q1_skill->value : 1.0f));
+    int hub_skill = q1_sv.current_skill_latched
+                        ? q1_sv.current_skill
+                        : (q1_skill && q1_skill->value >= 0.0f ? (int)(q1_skill->value + 0.5f) : (q1_skill ? 0 : 1));
+    FS_FPrintf(f, "%d\n", hub_skill);
     FS_FPrintf(f, "%s\n", q1_sv.name);
     FS_FPrintf(f, "%f\n", (float)q1_sv.time);
     for (int i = 0; i < Q1_MAX_LIGHTSTYLES; i++) {

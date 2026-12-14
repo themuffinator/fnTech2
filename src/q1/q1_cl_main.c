@@ -67,6 +67,8 @@ static cvar_t      *q1_v_bonusflash;
 static cvar_t      *q1_chase_active;
 static cvar_t      *q1_chase_back;
 static cvar_t      *q1_chase_up;
+static cvar_t      *q1_chase_right;
+static cvar_t      *q1_chase_smooth;
 static cvar_t      *q1_gl_overbright;
 static cvar_t      *q1_r_wateralpha;
 static cvar_t      *q1_r_lavaalpha;
@@ -1664,13 +1666,20 @@ static void Q1_CL_CalcViewValues(double dt)
             q1_cl.refdef_viewangles[ROLL] = 80.0f;
         }
 
-        /* Optional third-person chasecam */
+        /* Optional third-person chasecam with BSP wall tracing and smoothing (#72) */
         if (q1_chase_active && q1_chase_active->integer) {
-            AngleVectors(q1_cl.refdef_viewangles, fwd, right, up);
+            vec3_t eye_org;
+            VectorCopy(q1_cl.refdef_vieworg, eye_org);
             float back = q1_chase_back ? q1_chase_back->value : 100.0f;
             float cup = q1_chase_up ? q1_chase_up->value : 16.0f;
-            VectorMA(q1_cl.refdef_vieworg, -back, fwd, q1_cl.refdef_vieworg);
-            q1_cl.refdef_vieworg[2] += cup;
+            float cright = q1_chase_right ? q1_chase_right->value : 0.0f;
+            float csmooth = q1_chase_smooth ? q1_chase_smooth->value : 1.0f;
+            Q1_CL_UpdateChaseCam(q1_cl.worldmodel, eye_org, q1_cl.refdef_viewangles,
+                                 back, cup, cright, csmooth, dt,
+                                 q1_cl.chase_pos, &q1_cl.chase_pos_valid,
+                                 q1_cl.refdef_vieworg);
+        } else {
+            q1_cl.chase_pos_valid = false;
         }
     } else {
         /* Intermission camera */
@@ -2933,6 +2942,8 @@ void Q1_CL_Init(void)
     q1_chase_active   = Cvar_Get("chase_active", "0", 0);
     q1_chase_back     = Cvar_Get("chase_back", "100", 0);
     q1_chase_up       = Cvar_Get("chase_up", "16", 0);
+    q1_chase_right    = Cvar_Get("chase_right", "0", 0);
+    q1_chase_smooth   = Cvar_Get("chase_smooth", "1", CVAR_ARCHIVE);
 
     /* Ensure standard Q1 & community mod cvars exist so retail/AD configs run cleanly */
     Cvar_Get("gamma", "1", CVAR_ARCHIVE);
@@ -2953,6 +2964,7 @@ void Q1_CL_Init(void)
     Cvar_Get("scr_sbarstyle", "0", CVAR_ARCHIVE);
     Cvar_Get("scr_showspeed", "0", CVAR_ARCHIVE);
     Cvar_Get("scr_showtimer", "0", CVAR_ARCHIVE);
+    Cvar_Get("scr_showloading", "1", CVAR_ARCHIVE);
     q1_r_md5           = Cvar_Get("r_q1_md5", "1", CVAR_ARCHIVE);
     q1_r_md5->changed  = Q1_MD5_Changed;
     Q1_MD5_Changed(q1_r_md5);

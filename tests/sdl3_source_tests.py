@@ -83,3 +83,11 @@ def test_windows_system_cleanly_handles_sdl3_shutdown() -> None:
     assert "#include <SDL3/SDL.h>" in win_sys
     assert "vid->fatal_shutdown()" in win_sys
     assert "SDL_Quit();" in win_sys
+
+
+def test_sdl3_fullscreen_keyboard_grab_cvar() -> None:
+    video_sdl = (ROOT / "src" / "unix" / "video" / "sdl.c").read_text(encoding="utf-8")
+    assert 'Cvar_Get("in_grab_keyboard", "1", CVAR_ARCHIVE)' in video_sdl
+    assert "sdl_apply_keyboard_grab(" in video_sdl
+    assert "sdl_in_grab_keyboard->integer != 0" in video_sdl
+    assert "sdl_in_grab_keyboard->changed = NULL;" in video_sdl

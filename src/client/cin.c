@@ -253,7 +253,11 @@ void SCR_FinishCinematic(void)
     // stop cinematic, but keep static pic
     if (cin.fmt_ctx) {
         SCR_StopCinematic();
-        SCR_BeginLoadingPlaque();
+        if (cls.state >= ca_connected) {
+            SCR_BeginLoadingPlaque();
+        } else {
+            SCR_EndLoadingPlaque();
+        }
     }
 
     // tell the server to advance to the next map / cinematic

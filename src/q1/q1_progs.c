@@ -1487,7 +1487,9 @@ void Q1_ED_LoadFromFile(const char *data)
                     continue;
                 }
             } else {
-                int sk = q1_skill ? q1_skill->integer : 1;
+                int sk = q1_sv.current_skill_latched
+                             ? q1_sv.current_skill
+                             : (q1_skill ? q1_skill->integer : 1);
                 if ((sk == 0 && (sf & Q1_SPAWNFLAG_NOT_EASY)) ||
                     (sk == 1 && (sf & Q1_SPAWNFLAG_NOT_MEDIUM)) ||
                     (sk >= 2 && (sf & Q1_SPAWNFLAG_NOT_HARD))) {

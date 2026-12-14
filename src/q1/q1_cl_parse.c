@@ -839,6 +839,7 @@ static void Q1_CL_ParseClientdata(sizebuf_t *msg)
     if (bits & Q1_SU_WEAPONFRAME2) weaponframe |= (SZ_ReadByte(msg) << 8);
     q1_cl.viewmodel_alpha = (bits & Q1_SU_WEAPONALPHA) ? (byte)SZ_ReadByte(msg) : Q1_ENTALPHA_DEFAULT;
 
+    int prev_health = q1_cl.stats[Q1_STAT_HEALTH];
     q1_cl.stats[Q1_STAT_WEAPONFRAME]  = weaponframe;
     q1_cl.stats[Q1_STAT_ARMOR]        = armor;
     q1_cl.stats[Q1_STAT_WEAPON]       = weapon;
@@ -849,6 +850,17 @@ static void Q1_CL_ParseClientdata(sizebuf_t *msg)
     q1_cl.stats[Q1_STAT_ROCKETS]      = rockets;
     q1_cl.stats[Q1_STAT_CELLS]        = cells;
     q1_cl.stats[Q1_STAT_ACTIVEWEAPON] = activewep;
+
+    /* Clear any residual death/damage roll tilt when respawning (#127) */
+    if (prev_health <= 0 && health > 0) {
+        q1_cl.v_dmg_time = 0.0f;
+        q1_cl.v_dmg_roll = 0.0f;
+        q1_cl.v_dmg_pitch = 0.0f;
+        if (q1_cl.viewangles[ROLL] != 0.0f) {
+            q1_cl.viewangles[ROLL] = 0.0f;
+            CL_Q1_SetViewAngles(q1_cl.viewangles);
+        }
+    }
 
     if (weapon != q1_cl.viewmodel_index) {
         q1_cl.viewmodel_index = weapon;
