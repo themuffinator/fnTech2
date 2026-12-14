@@ -488,7 +488,7 @@ void GL_PBR_EnsureImage(image_t *image, const byte *opt_diffuse_rgba,
                         int opt_w, int opt_h,
                         surfflags_t surf_flags, int step_id)
 {
-    if (!image || !image->name[0] || !image->texnum) {
+    if (!image || !image->name[0] || (!image->texnum && (!opt_diffuse_rgba || opt_w <= 0 || opt_h <= 0))) {
         return;
     }
     if (image->type != IT_WALL && image->type != IT_SKIN) {

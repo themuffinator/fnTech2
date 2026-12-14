@@ -2616,6 +2616,18 @@ static image_t *find_or_load_image(const char *name, size_t len,
             check_for_glow_map(image);
     }
 
+    const int pic_w = image->upload_width;
+    const int pic_h = image->upload_height;
+    const bool pbr_want = R_Material_IsActive() && (type == IT_WALL || type == IT_SKIN) &&
+                          !(flags & IF_SPECIAL);
+    const bool pbr_pre = pbr_want && !image->texnum && pic && pic_w > 0 && pic_h > 0;
+    if (pbr_pre) {
+        /* Synthesize/load PBR maps from the clean pre-upload RGBA buffer using its
+         * true decoded dimensions (upload_width x upload_height), before IMG_Load
+         * can mutate pic in-place during lightscale/mipmap generation. */
+        GL_PBR_EnsureImage(image, pic, pic_w, pic_h, 0, 0);
+    }
+
     if (image->texnum) {
         // Already uploaded directly on GPU via IMG_LoadCompressed (PERF-08).
     } else if (type == IT_SKY && flags & IF_CLASSIC_SKY) {
@@ -2642,9 +2654,8 @@ static image_t *find_or_load_image(const char *name, size_t len,
         IMG_Load(image, pic);
     }
 
-    if (R_Material_IsActive() && (type == IT_WALL || type == IT_SKIN) &&
-        !(flags & IF_SPECIAL)) {
-        GL_PBR_EnsureImage(image, pic, image->width, image->height, 0, 0);
+    if (pbr_want && !pbr_pre) {
+        GL_PBR_EnsureImage(image, NULL, 0, 0, 0, 0);
     }
 
     // don't need pics in memory after GL upload
@@ -3206,7 +3217,9 @@ qhandle_t GL_R_RegisterRawImage(const char *name, int width, int height, byte *p
         IMG_Load(image, copy);
         if ((type == IT_WALL || type == IT_SKIN) &&
             !(name[0] == '*' && name[1] == '*') && R_Material_IsActive()) {
-            GL_PBR_EnsureImage(image, copy, width, height, 0, 0);
+            /* Pass the unmodified caller pic rather than copy, which IMG_Load
+             * may have modified in-place during mipmap generation. */
+            GL_PBR_EnsureImage(image, pic, width, height, 0, 0);
         }
     }
     Z_Free(copy);
