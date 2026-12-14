@@ -309,18 +309,27 @@ engine-only distributions (maintainer details in
 
 ### Renderer, UI, audio, input, and desktop runtime
 
-- **Renderer (`PERF-01`–`PERF-12`)**: `src/renderer/` provides the modular
+- **Renderer (`PERF-01`–`PERF-13`, `REND-01`–`REND-04`, `REND-06`–`REND-20`)**: `src/renderer/` provides the modular
   in-process `refexport_t` dispatch layer (`r_renderer` = `opengl` or `vulkan`,
   selectable from Video Setup or console with live switching and automatic
-  OpenGL fallback), shared view setup, shadow front-end (`shadow_frontend.c`),
+  OpenGL fallback), shared view setup, shadow front-end (`shadow_frontend.c`
+  with adaptive tiers, `80–90%` dual-watermark VRAM auto-budgeting, per-face
+  cube invalidation, and copy-free dual-cube static/dynamic split),
   `16×8×24` compute clustered dynamic lighting (`light_cluster.c`), truthful
   4-tier hardware capability ladder (`hw_caps.c`, `r_renderTier`), shared frame
   render-graph (`render_graph.c`), double-buffered immutable frame snapshot
-  (`frame_snapshot.c`), cross-map texture LRU (`tex_lru.c`), load-stage
-  profiler (`load_profiler.c`), DDS BC1–BC7 / KTX2 / PNG / JPG / TGA image
-  codecs (`dds.c`, `ktx2.c`, `image_codec.c`), era-authentic retro/CRT
-  parameters (`inc/renderer/retro_params.h`, `inc/renderer/crt_params.h`), and
-  unified `gl_*`/`vk_*`/`r_*` cvar synchronization (`cvar_sync.c`).
+  (`frame_snapshot.c`), cross-map texture LRU (`tex_lru.c`), progressive mip
+  streaming & unified 5-category residency (`asset_residency.c`, `listAssetResidency`),
+  load-stage profiler (`load_profiler.c`), DDS BC1–BC7 / KTX2 / PNG / JPG / TGA
+  image codecs (`dds.c`, `ktx2.c`, `image_codec.c`), Forward+ SSR / contact shadows
+  (`ssr.c`), CAS / opt-in Halton TAA (`taa.c`), projected light cookies / octahedral gobos /
+  IESNA LM-63 profiles & HDR coronas (`light_cookies.c`), clean-room `64×64`
+  Void-and-Cluster blue noise & 3D strip LUTs (`blue_noise.c`), generalized
+  1-bounce portals & security cameras (`portals.c`), crease-preserving Phong
+  model subdivision (`model_subdiv.c`), clean-room `glTF 2.0` replacement loader
+  (`gltf_loader.c`), era-authentic retro/CRT parameters (`inc/renderer/retro_params.h`,
+  `inc/renderer/crt_params.h`), and unified `gl_*`/`vk_*`/`r_*` cvar
+  synchronization (`cvar_sync.c`).
   `src/common/jobs.c` supplies the bounded parallel job system (parallel
   `pvs2`, archive I/O, Vulkan secondary shadow recording, and cold pipeline
   warming), while `src/common/fs_index.c` supplies the `O(1)` loose-dir VFS
@@ -343,9 +352,16 @@ engine-only distributions (maintainer details in
     and `common/aspect.h` parity. Linear HDR (`REND-09`), zero-tweak realtime
     lighting / automatic map-light & GI extraction / unified Sun CSM (`REND-11`),
     unified legacy + PBR materials, tangent frames, POM, BSPX deluxemaps,
-    and IBL/probes (`REND-10`), and scalable compute-froxel / Tier 1
-    raymarched volumetric lighting & volumetric fog (`REND-12`) are landed
-    across both backends; optional path tracing remains deferred roadmap work.
+    IBL/probes, SSS, clearcoat & outdoor weather wetness (`REND-10`, `REND-16`),
+    scalable compute-froxel / Tier 1 raymarched volumetric lighting & fog
+    (`REND-12`), Forward+ Hi-Z SSR & contact shadows (`REND-14`), single-TMU
+    light cookies/gobos/IES, HDR coronas & `r_realtime_gi 3` dynamic GI
+    (`REND-15`), optional 1-bounce portals & security cameras (`REND-17`),
+    blue-noise Vogel-disk PCF / cutout shadow dithering / lit smoke / reactive
+    decals / scotopic & 3D strip LUTs (`REND-18`), CAS upscale & opt-in Halton
+    TAA/TAAU (`REND-19`), and crease-preserving model subdivision + `glTF 2.0`
+    replacement models (`REND-20`) are landed across both backends; optional
+    path tracing (`OPT-01`) remains deferred roadmap work.
   - **External `.relight` (`RLIT` v1.0, `slopmap2`)**:
     [`inc/common/relight.h`](../../inc/common/relight.h) and
     [`src/common/relight.c`](../../src/common/relight.c) implement a clean-room

@@ -1,0 +1,88 @@
+{
+  "record": "2026-12-14-perf13-residency-mip-streaming-and-shadows",
+  "date": "2026-12-14",
+  "gate": "PERF-13",
+  "status": "passed",
+  "commit": "20d3b4c1",
+  "host": {
+    "os": "Windows 11",
+    "architectures": ["win64-x86_64", "win32-x86"],
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "vulkan_sdk": "1.4.313.1"
+  },
+  "automated_tests": {
+    "win64_meson_tests": "33/33 passed (-Dwerror=true)",
+    "win32_meson_tests": "33/33 passed (-Dwerror=true)",
+    "renderer_source_tests_py": "18/18 passed",
+    "vulkan_spirv_modules_validated": 93
+  },
+  "live_verification": {
+    "resolution": "1280x720",
+    "windowed": true,
+    "gl_errors": 0,
+    "vk_validation_vuids": 0,
+    "auto_budget_thrash_transitions": 0,
+    "cases": {
+      "perf13_base_mine1_opengl": {
+        "cpu_ms": 1.153,
+        "gpu_ms": 1.078,
+        "samples": 1088,
+        "vram_mb": 216.1
+      },
+      "perf13_enabled_mine1_opengl": {
+        "cpu_ms": 1.45,
+        "gpu_ms": 1.075,
+        "samples": 994,
+        "mip_full": 379,
+        "mip_tail": 0,
+        "evictions": 0,
+        "vram_mb": 212.1
+      },
+      "perf13_validated_mine1_opengl": {
+        "cpu_ms": 1.123,
+        "gpu_ms": 1.712,
+        "samples": 282,
+        "mip_full": 379,
+        "vram_mb": 212.1
+      },
+      "perf13_base_mine1_vulkan": {
+        "cpu_ms": 1.161,
+        "gpu_ms": 1.751,
+        "samples": 1198,
+        "vram_mb": 291.18
+      },
+      "perf13_enabled_mine1_vulkan": {
+        "cpu_ms": 0.742,
+        "gpu_ms": 2.162,
+        "samples": 346,
+        "mip_full": 546,
+        "mip_tail": 20,
+        "evictions": 191,
+        "vram_mb": 291.52
+      },
+      "perf13_validated_mine1_vulkan": {
+        "cpu_ms": 0.795,
+        "gpu_ms": 1.914,
+        "samples": 196,
+        "mip_full": 536,
+        "mip_tail": 30,
+        "evictions": 51,
+        "vram_mb": 291.46
+      },
+      "win32_q2_classic_all_opengl": {
+        "cpu_ms": 0.77,
+        "gpu_ms": 0.486,
+        "samples": 590,
+        "mip_full": 189,
+        "vram_mb": 16.58
+      },
+      "win32_q2_classic_all_vulkan": {
+        "cpu_ms": 0.535,
+        "gpu_ms": 0.658,
+        "samples": 1060,
+        "mip_full": 185,
+        "vram_mb": 31.55
+      }
+    }
+  }
+}

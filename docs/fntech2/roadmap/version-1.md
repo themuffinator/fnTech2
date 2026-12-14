@@ -73,8 +73,6 @@ Every other open task, keeping its assigned priority. These remain scheduled on 
 - **Core runtime & storage UX:** `CORE-05`.
 - **Quake II ecosystem and multiplayer:** `Q2CL-02`, `Q2MP-01`.
 - **Quake 1 and community ecosystem:** `Q1-01`.
-- **Rendering (SSR/contact shadows, light cookies/IES/coronas/dynamic GI, extended PBR, optional 1-bounce portals/cameras, blue-noise PCF/lit smoke/reactive decals/LUTs, CAS/TAA, and model subdivision/`glTF 2.0`):** `REND-14`, `REND-15`, `REND-16`, `REND-17`, `REND-18`, `REND-19`, `REND-20`.
-- **Renderer performance (progressive mip streaming, unified residency, & adaptive/per-face/dual-cube point shadows):** `PERF-13`.
 - **Bots and navigation:** `BOT-01`.
 - **Audio, motion/high-refresh input, UX, KFont, RmlUi modern UI, Entity/Lookdev/Profiler Editor, console/capture/camera-rig tools, and launcher:** `AUD-02`, `AUD-03`, `AUD-04`, `INP-02`, `INP-03`, `UXLN-01`, `UXLN-02`, `UXLN-06`, `UXLN-07`, `UXLN-08`, `UXLN-09`, `UXLN-10`.
 - **Optional online services (`q1re` / `q2re`):** `ONL-02`.
