@@ -1070,18 +1070,13 @@ static bool VK_UI_BuildShowTris(void)
     return true;
 }
 
-static void VK_UI_DestroyImageResources(vk_ui_image_t *image)
+static void VK_UI_DestroyImageStorageOnly(vk_ui_image_t *image)
 {
     if (!image || !vk_ui.ctx || !vk_ui.ctx->device) {
         return;
     }
 
     VkDevice device = vk_ui.ctx->device;
-
-    if (vk_ui.descriptor_pool && vk_ui.descriptor_set_layout && image->descriptor_set) {
-        vkFreeDescriptorSets(device, vk_ui.descriptor_pool, 1, &image->descriptor_set);
-        image->descriptor_set = VK_NULL_HANDLE;
-    }
 
     if (image->view) {
         vkDestroyImageView(device, image->view, NULL);
@@ -1108,6 +1103,22 @@ static void VK_UI_DestroyImageResources(vk_ui_image_t *image)
 
     image->image_memory = VK_NULL_HANDLE;
     image->mip_levels = 0;
+}
+
+static void VK_UI_DestroyImageResources(vk_ui_image_t *image)
+{
+    if (!image || !vk_ui.ctx || !vk_ui.ctx->device) {
+        return;
+    }
+
+    VkDevice device = vk_ui.ctx->device;
+
+    if (vk_ui.descriptor_pool && vk_ui.descriptor_set_layout && image->descriptor_set) {
+        vkFreeDescriptorSets(device, vk_ui.descriptor_pool, 1, &image->descriptor_set);
+        image->descriptor_set = VK_NULL_HANDLE;
+    }
+
+    VK_UI_DestroyImageStorageOnly(image);
 
     if (image->pbr_normal_image || image->pbr_normal_view) {
         VK_PBR_DestroyImage(&image->pbr_normal_image, &image->pbr_normal_memory, &image->pbr_normal_view);
@@ -3390,10 +3401,15 @@ static bool VK_UI_SetImagePixels(vk_ui_image_t *image, int width, int height, co
                            image->width != width || image->height != height);
 
     if (needs_recreate) {
-        if (image->image != VK_NULL_HANDLE || image->view != VK_NULL_HANDLE) {
+        const bool had_existing = (image->image != VK_NULL_HANDLE || image->view != VK_NULL_HANDLE);
+        const bool had_descriptor_set = (image->descriptor_set != VK_NULL_HANDLE);
+        if (had_existing) {
             VK_Debug_RecordWaitIdle(true);
             vkDeviceWaitIdle(vk_ui.ctx->device);
-            VK_UI_DestroyImageResources(image);
+            /* Preserve image->descriptor_set and PBR maps across in-place resizes
+             * (such as PERF-13 mip streaming promotions/demotions) so cached world/
+             * entity VkDescriptorSet handles never dangle. */
+            VK_UI_DestroyImageStorageOnly(image);
         }
 
         byte *fallback_buf = NULL;
@@ -3403,20 +3419,17 @@ static bool VK_UI_SetImagePixels(vk_ui_image_t *image, int width, int height, co
 
         while (!VK_UI_CreateImageStorage(image, upload_w, upload_h)) {
             if (VK_UI_ImageBytesPerPixel(image) != 4u || (upload_w <= 64 && upload_h <= 64)) {
-                free(fallback_buf);
-                return false;
+                goto fail_recreate;
             }
             int next_w = max(upload_w >> 1, 1);
             int next_h = max(upload_h >> 1, 1);
             size_t next_bytes = 0;
             if (!VK_UI_TextureByteSize(next_w, next_h, 4, &next_bytes)) {
-                free(fallback_buf);
-                return false;
+                goto fail_recreate;
             }
             byte *next_buf = malloc(next_bytes);
             if (!next_buf) {
-                free(fallback_buf);
-                return false;
+                goto fail_recreate;
             }
             VK_UI_MipMapRgba(upload_rgba, upload_w, upload_h, next_buf);
             free(fallback_buf);
@@ -3428,20 +3441,36 @@ static bool VK_UI_SetImagePixels(vk_ui_image_t *image, int width, int height, co
         }
 
         if (!VK_UI_AllocDescriptorSet(image)) {
-            free(fallback_buf);
-            VK_UI_DestroyImageResources(image);
-            return false;
+            goto fail_recreate;
         }
 
         if (!VK_UI_UploadImageData(image, upload_w, upload_h, upload_rgba, VK_IMAGE_LAYOUT_UNDEFINED)) {
-            free(fallback_buf);
-            VK_UI_DestroyImageResources(image);
-            return false;
+            goto fail_recreate;
         }
 
         free(fallback_buf);
         VK_UI_UpdateDescriptorSet(image);
+        if (had_existing) {
+            /* Notify VK_World bindless MDI descriptor table to refresh the replaced VkImageView. */
+            vk_ui.sampler_generation++;
+        }
         return true;
+
+fail_recreate:
+        free(fallback_buf);
+        if (had_descriptor_set) {
+            VK_UI_DestroyImageStorageOnly(image);
+            vk_ui_image_t *white = VK_UI_ImageForHandle(vk_ui.white_image);
+            if (white && white->view) {
+                image->view = white->view;
+                VK_UI_UpdateDescriptorSet(image);
+                image->view = VK_NULL_HANDLE;
+            }
+            vk_ui.sampler_generation++;
+        } else {
+            VK_UI_DestroyImageResources(image);
+        }
+        return false;
     }
 
     if (vk_ui.frame_upload_open && image->mip_levels == 1 &&
